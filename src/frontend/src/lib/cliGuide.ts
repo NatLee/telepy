@@ -371,6 +371,7 @@ export const CLI_ENV: readonly CliEnvVar[] = [
     { name: "TELEPY_SSH_FALLBACK", key: "sshFallback" },
     { name: "TELEPY_NO_KEY_CHECK", key: "noKeyCheck" },
     { name: "TELEPY_NO_MASCOT", key: "noMascot" },
+    { name: "TELEPY_PLAIN", key: "plain" },
     { name: "TELEPY_NO_UPDATE_CHECK", key: "noUpdateCheck" },
     { name: "TELEPY_RELEASES_URL", key: "releasesUrl" },
     { name: "NO_COLOR", key: "noColor" },

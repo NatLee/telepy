@@ -1,13 +1,14 @@
 "use client";
 
 /**
- * 最近的登入（成功與失敗）：時間、IP、瀏覽器 · 系統、方式。偏好設定的 Security 分頁看自己的
+ * 最近的登入（成功與失敗）：時間、IP、瀏覽器 · 系統、方式；位址跟自己某台裝置當時的公網位址相同時多一行
+ * 「跟 <裝置> 當時的位址相同」，比國家 + 業者好認。偏好設定的 Security 分頁看自己的
  * （`/api/auth/sign-ins`），管理員在「管理使用者」看別人的（`/api/user/users/{id}/sign-ins`）。
  * Recent sign-ins (successful and failed). Your own in the Security tab, any user's in the admin
  * "Manage user" modal.
  */
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, History, XCircle } from "lucide-react";
+import { CheckCircle2, History, Router, XCircle } from "lucide-react";
 import { apiFetch, readJson } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
@@ -25,6 +26,8 @@ export interface SignInEvent {
     second_factor: string | null;
     ip: string | null;
     geo?: IpGeo | null;
+    /** 當時從同一個公網位址連著的裝置（最多 3 台；舊後端沒有這欄）。/ Devices connected from the same public address at that time. */
+    devices?: { id: number; name: string }[];
     user_agent: string | null;
     reason: string | null;
 }
@@ -109,7 +112,7 @@ export function SignInHistory({ endpoint, description }: { endpoint: string; des
                                         <span className="font-medium text-foreground truncate" title={e.user_agent ?? undefined}>
                                             {describeUserAgent(e.user_agent) ?? t("security.unknownDevice")}
                                         </span>
-                                        <span className={cn("font-mono text-xs", e.ip ? "text-foreground/80" : "text-muted-foreground")}>
+                                        <span className={cn("min-w-0 break-all font-mono text-xs", e.ip ? "text-foreground/80" : "text-muted-foreground")}>
                                             {e.ip ?? t("security.unknownIp")}
                                         </span>
                                         <IpPlace geo={e.geo} className="text-xs" />
@@ -118,6 +121,12 @@ export function SignInHistory({ endpoint, description }: { endpoint: string; des
                                         {when(e.at)} · {how(e)}
                                         {!e.ok && e.reason && <span className="text-destructive"> · {label(REASON_KEYS, e.reason)}</span>}
                                     </p>
+                                    {e.devices && e.devices.length > 0 && (
+                                        <p className="mt-0.5 flex items-start gap-1 text-xs text-muted-foreground" title={t("security.signInSameAddressHint")}>
+                                            <Router size={12} className="mt-0.5 shrink-0" aria-hidden />
+                                            <span className="min-w-0 break-words">{t("security.signInSameAddress", { devices: e.devices.map((d) => d.name).join(", ") })}</span>
+                                        </p>
+                                    )}
                                 </div>
                             </li>
                         ))}

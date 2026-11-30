@@ -137,6 +137,49 @@ fn os_check_json(raw: Option<&str>, tz: i32) -> Value {
     v
 }
 
+/// 裝置真正的公網 IP（跟前端 `devicePublicIp` 同一條規則）：回報的那個，不然是 gateway 看到的來源（只在它是公網位址時）。
+/// The device's real public IP, by the same rule as the frontend's `devicePublicIp`.
+fn device_public_ip(last: &db::tunnel_endpoints::LastEndpoint) -> Option<String> {
+    if let Some(ip) = last.public_ip.as_deref().filter(|ip| !ip.is_empty()) {
+        return Some(ip.to_string());
+    }
+    let public = last.ip.parse::<std::net::IpAddr>().is_ok_and(|a| crate::geoip::scope(a) == crate::geoip::Scope::Public);
+    public.then(|| last.ip.clone())
+}
+
+/// 「同一台主機還能經由哪台裝置到達」（[`lan::paths`]）：只比對這個人看得到位址的裝置（`can_see_endpoint`）、
+/// 而且在 token 的隧道限制內（`allows`）；主機清單只讀跟別台共用公網 IP 的那幾台。
+/// The other paths to each LAN host ([`lan::paths`]): only devices whose address this person may see and that
+/// the token allows are compared, and hosts are loaded only for devices that share a public IP with another.
+pub async fn load_paths(state: &AppState, user: &User, allows: &(dyn Fn(i64) -> bool + Sync)) -> ApiResult<lan::paths::Paths> {
+    let tunnels = db::tunnels::visible_to(&state.db, user.id).await?;
+    let (mine, _) = db::sharing::permission_context(&state.db, user.id).await?;
+    let with_accounts = db::sharing::tunnels_with_allowed_usernames(&state.db, user.id).await?;
+    let last = db::tunnel_endpoints::visible_to(&state.db, user.id).await?;
+    let mut known: Vec<(&Tunnel, String)> = Vec::new();
+    for t in tunnels.iter().filter(|t| allows(t.id)) {
+        let eff = permissions::effective(user.id, t.user_id, mine.get(&t.id).map(String::as_str));
+        if !permissions::can_see_endpoint(eff, with_accounts.contains(&t.id), user.is_superuser) {
+            continue;
+        }
+        if let Some(ip) = last.get(&t.id).and_then(device_public_ip) {
+            known.push((t, ip));
+        }
+    }
+    let mut count: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (_, ip) in &known {
+        *count.entry(ip.as_str()).or_default() += 1;
+    }
+    let shared: Vec<&(&Tunnel, String)> = known.iter().filter(|(_, ip)| count.get(ip.as_str()).copied().unwrap_or(0) > 1).collect();
+    let mut hosts = Vec::with_capacity(shared.len());
+    for (t, _) in &shared {
+        hosts.push(db::lan::hosts_for_tunnel(&state.db, t.id).await?);
+    }
+    let devices: Vec<lan::paths::Device<'_>> =
+        shared.iter().zip(&hosts).map(|((t, ip), h)| lan::paths::Device { id: t.id, name: &t.host_friendly_name, public_ip: Some(ip.as_str()), hosts: h }).collect();
+    Ok(lan::paths::compute(&devices))
+}
+
 /// 一串主機的 JSON，加上「我有沒有在注意它」。/ Hosts as JSON, plus whether I watch each one.
 pub fn hosts_json(hosts: &[LanHost], tz: i32, oui: &crate::oui::Oui, meta: Option<&db::lan::LanMeta>, watched: &std::collections::HashSet<i64>) -> Vec<Value> {
     hosts
@@ -226,14 +269,18 @@ pub async fn prepare_scan(state: &AppState, user: &User, tunnel: &Tunnel, eff: p
 }
 
 #[utoipa::path(get, path = "/api/reverse/server/{id}/lan/hosts", tag = "LAN", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, body = super::schemas::LanHostList), (status = 404, body = super::schemas::ErrorBody)))]
-async fn list_hosts(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+async fn list_hosts(State(state): State<AppState>, AuthUser(user): AuthUser, d: crate::auth::extractor::Delegated, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let (t, eff) = visible(&state, user.id, id).await?;
     let tz = state.config.tz_offset_minutes;
     let hosts = db::lan::hosts_for_tunnel(&state.db, t.id).await?;
     let meta = db::lan::meta(&state.db, t.id).await?;
     let watched = db::lan::watched_by(&state.db, user.id, t.id).await?;
+    let paths = load_paths(&state, &user, &|id| d.allows(id)).await?;
+    let mut hosts = hosts_json(&hosts, tz, &state.oui, meta.as_ref(), &watched);
+    paths.attach(&mut hosts);
     Ok(Json(json!({
-        "hosts": hosts_json(&hosts, tz, &state.oui, meta.as_ref(), &watched),
+        "hosts": hosts,
+        "same_public_ip": paths.same_public_ip(t.id),
         "lan": meta_json(meta.as_ref(), tz),
         "schedule": schedule_json(&state, t.id).await?,
         "scan": state.lan_scans.get(t.id),
@@ -693,6 +740,7 @@ async fn topology(State(state): State<AppState>, AuthUser(user): AuthUser, d: cr
     let scans_enabled = db::settings::get_solo(&state.db).await?.lan_scan_enabled;
     let last = db::tunnel_endpoints::visible_to(&state.db, user.id).await?;
     let live = state.status.endpoints();
+    let paths = load_paths(&state, &user, &|id| d.allows(id)).await?;
     let mut out = Vec::with_capacity(tunnels.len());
     // API token / app 的隧道限制。/ A token's tunnel restriction.
     for t in tunnels.iter().filter(|t| d.allows(t.id)) {
@@ -710,7 +758,10 @@ async fn topology(State(state): State<AppState>, AuthUser(user): AuthUser, d: cr
         } else {
             Value::Null
         };
+        let mut hosts = hosts_json(&hosts, tz, &state.oui, meta.as_ref(), &watched);
+        paths.attach(&mut hosts);
         out.push(json!({
+            "same_public_ip": paths.same_public_ip(t.id),
             "id": t.id,
             "name": t.host_friendly_name,
             "reverse_port": t.reverse_port,
@@ -725,7 +776,7 @@ async fn topology(State(state): State<AppState>, AuthUser(user): AuthUser, d: cr
             "scan": state.lan_scans.get(t.id),
             "lan": meta_json(meta.as_ref(), tz),
             "schedule": schedule_json(&state, t.id).await?,
-            "hosts": hosts_json(&hosts, tz, &state.oui, meta.as_ref(), &watched),
+            "hosts": hosts,
         }));
     }
     Ok(Json(json!({ "tunnels": out })))

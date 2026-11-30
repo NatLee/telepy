@@ -40,6 +40,7 @@ pub mod sshcfg;
 pub mod table;
 pub mod target;
 pub mod tidy;
+pub mod ui;
 pub mod update;
 pub mod vpn;
 pub mod vpn_engine;
@@ -95,6 +96,9 @@ pub struct Cli {
     /// Colour the output: auto (a terminal that shows colour; NO_COLOR turns it off), always or never
     #[arg(long, global = true, value_enum, value_name = "WHEN", default_value_t = color::When::Auto)]
     pub color: color::When,
+    /// Print the stable format scripts read, even in a terminal: no grouping, no cut columns, no spinner (a pipe or a file gets it anyway)
+    #[arg(long, global = true, env = "TELEPY_PLAIN", value_parser = clap::builder::FalseyValueParser::new())]
+    pub plain: bool,
     #[command(subcommand)]
     pub command: Cmd,
 }
@@ -990,6 +994,7 @@ pub fn run(cli: Cli) -> Result<i32> {
 }
 
 fn run_command(cli: Cli) -> Result<i32> {
+    ui::set_plain(cli.plain);
     let server = cli.server.as_deref();
     let token = cli.token.as_deref();
     match cli.command {
@@ -1042,8 +1047,16 @@ fn run_command(cli: Cli) -> Result<i32> {
 }
 
 /// 表格印到標準輸出：終端機上標題粗體、每格照 `style(欄, 字)` 上色。/ A table on stdout: in a terminal, bold headers and cells styled by `style(column, text)`.
+/// 給人看時（終端機）表頭淡色、太寬的欄位縮到放得下；給腳本時（管線、`--plain`）是原本完整的格式。
+/// For people (a terminal) the headers are dim and too-wide columns shrink to fit; scripts (a pipe, `--plain`) get the
+/// full format as it always was.
 fn print_table(headers: &[&str], rows: &[Vec<String>], style: impl Fn(usize, &str) -> anstyle::Style) {
-    print!("{}", table::render_styled(headers, rows, color::enabled(color::Stream::Out), style));
+    let colour = color::enabled(color::Stream::Out);
+    if ui::human() {
+        print!("{}", table::render_human(headers, rows, colour, style, tapi::columns(tapi::Out::Stdout).unwrap_or(120)));
+    } else {
+        print!("{}", table::render_styled(headers, rows, colour, style));
+    }
 }
 
 fn plain(_: usize, _: &str) -> anstyle::Style {
@@ -1085,7 +1098,7 @@ fn login(a: LoginArgs, global_token: Option<&str>) -> Result<()> {
         }
     };
     let probe = Api::with_token(&server, &secret.access)?;
-    let me = probe.get("/api/auth/user/profile").context("check the sign-in")?;
+    let me = ui::wait("Checking the sign-in", || probe.get("/api/auth/user/profile")).context("check the sign-in")?;
     let store = creds::save_secret(&server, &secret)?;
     creds::save_profile(&api::profile_of(kind, &server, client_id, Some(s(&me, "username").to_string()), store))?;
     let msg = format!("Signed in to {server} as {} (credentials in the {}).", s(&me, "username"), if store == "keyring" { "system keyring" } else { "config file" });
@@ -1098,14 +1111,14 @@ fn login(a: LoginArgs, global_token: Option<&str>) -> Result<()> {
                 eprintln!("{line}");
             }
         }
-        None => eprintln!("{msg}"),
+        None => ui::say(ui::Mark::Ok, &msg),
     }
     Ok(())
 }
 
 fn logout() -> Result<()> {
     let Some(p) = creds::load_profile() else {
-        eprintln!("Not signed in.");
+        ui::say(ui::Mark::Off, "Not signed in.");
         return Ok(());
     };
     if p.kind == Kind::Oauth {
@@ -1118,17 +1131,40 @@ fn logout() -> Result<()> {
     }
     creds::forget(&p.server)?;
     complete::forget();
-    eprintln!("Signed out of {}.", p.server);
+    ui::say(ui::Mark::Ok, &format!("Signed out of {}.", p.server));
     if p.kind == Kind::Token {
-        eprintln!("The API token itself still works until you revoke it in Telepy (the API page → Your tokens).");
+        ui::hint("The API token itself still works until you revoke it in Telepy (the API page → Your tokens).");
     }
     Ok(())
 }
 
 fn whoami(api: &Api, as_json: bool) -> Result<()> {
-    let me = api.get("/api/auth/user/profile")?;
+    let me = ui::wait("Asking Telepy who you are", || api.get("/api/auth/user/profile"))?;
     if as_json {
         return print_json(&json!({ "server": api.server, "user": me }));
+    }
+    if ui::human() {
+        let mut g = ui::Group::new("");
+        g.row("account", s(&me, "username")).styled(color::BOLD);
+        g.row("server", api.server.clone());
+        if let Some(c) = me.get("credential").filter(|c| c.is_object()) {
+            g.row("signed in", format!("via {}", s(c, "name")));
+            let scopes: Vec<&str> = c["scopes"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            // 一行放四個，不讓一長串 scope 被終端機折得亂七八糟。/ Four a line, so a long run of scopes is never wrapped at random.
+            for chunk in scopes.chunks(4) {
+                g.row("scopes", chunk.join("  "));
+            }
+            g.row("tunnels", c["tunnel_ids"].as_array().map(|a| format!("{} tunnel(s)", a.len())).unwrap_or_else(|| "every tunnel".into()));
+            if let Some(e) = c["expires_at"].as_str() {
+                let soon = table::parse_iso(e).is_some_and(|t| t - now() <= 3 * 86_400);
+                let row = g.row("expires", ui::moment(e, now()));
+                if soon {
+                    row.styled(color::WARN);
+                }
+            }
+        }
+        ui::print(&[g]);
+        return Ok(());
     }
     println!("{} on {}", color::out(color::BOLD, s(&me, "username")), api.server);
     if let Some(c) = me.get("credential").filter(|c| c.is_object()) {
@@ -1151,7 +1187,7 @@ struct Dashboard {
 }
 
 fn dashboard(api: &Api) -> Result<Dashboard> {
-    let d = api.get("/api/reverse/server/dashboard")?;
+    let d = ui::wait("Reading your tunnels", || api.get("/api/reverse/server/dashboard"))?;
     let tunnels = d["tunnels"].as_array().cloned().unwrap_or_default();
     // Tab 補完的名字順手更新；CI 用環境變數的 token 時不留檔。/ Tab completion's names, refreshed on the way; none written for a token from the environment (CI).
     if api.is_stored() {
@@ -1292,7 +1328,7 @@ fn ls(api: &Api, a: &LsArgs) -> Result<()> {
         return print_json(&Value::Array(out));
     }
     if list.is_empty() {
-        eprintln!("No tunnels{}.", if a.label.is_empty() && a.group.is_none() && !a.online { "" } else { " match" });
+        ui::say(ui::Mark::Off, &format!("No tunnels{}.", if a.label.is_empty() && a.group.is_none() && !a.online { "" } else { " match" }));
         return Ok(());
     }
     let n = now();
@@ -1316,6 +1352,8 @@ fn ls(api: &Api, a: &LsArgs) -> Result<()> {
         _ if text == "-" => color::DIM,
         _ => color::PLAIN,
     });
+    let online = list.iter().filter(|t| s(t, "health") == "online").count();
+    ui::footer(&format!("{} tunnel{}, {online} online", list.len(), if list.len() == 1 { "" } else { "s" }));
     Ok(())
 }
 
@@ -1355,15 +1393,67 @@ fn address_lines(e: &Value) -> Vec<(&'static str, String)> {
     out
 }
 
+/// `status` 給人看的樣子：同樣的資訊分成四組（通道、位址、裝置、上線率）。
+/// `status` for people: the same facts in four groups (the tunnel, its addresses, the device, uptime).
+fn status_groups(t: &Value, latency: Option<f64>, acc: &[String], conn: &Value, facts: &Value) -> Vec<ui::Group> {
+    let mut tunnel = ui::Group::new("Tunnel");
+    tunnel.row("name", name_of(t)).styled(color::BOLD);
+    tunnel.row("health", s(t, "health")).styled(color::health(s(t, "health")));
+    tunnel.row("latency", table::ms(latency));
+    tunnel.row("accounts", if acc.is_empty() { "-".to_string() } else { acc.join(", ") });
+    if !label_list(t).is_empty() {
+        tunnel.row("labels", label_list(t).join("  "));
+    }
+    tunnel.row("permission", s(t, "user_permission"));
+    if t["require_step_up"].as_bool() == Some(true) {
+        tunnel.row("note", "this tunnel asks to confirm it's you").hint("tokens can't open sessions on it");
+    }
+    let mut addresses = ui::Group::new("Addresses");
+    for (k, v) in address_lines(&t["endpoint"]) {
+        // 時間寫成這台電腦的時區，附上多久了。/ Times in this computer's zone, with how long that is.
+        let v = match k {
+            "connected" => v.strip_prefix("since ").map(|at| format!("since {}", ui::moment(at, now()))).unwrap_or(v),
+            "last seen" => ui::moment(&v, now()),
+            _ => v,
+        };
+        addresses.row(k, v);
+    }
+    let mut device = ui::Group::new("Device");
+    if let Some(h) = t["endpoint"]["hostname"].as_str() {
+        device.row("hostname", h);
+    }
+    if facts.is_object() {
+        for k in ["os", "kernel", "uptime", "load", "disk", "memory"] {
+            if let Some(v) = facts.get(k).filter(|v| !v.is_null()) {
+                device.row(k, v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
+            }
+        }
+        for w in facts["warnings"].as_array().cloned().unwrap_or_default() {
+            device.row("warning", w.as_str().map(str::to_string).or_else(|| w.get("message").and_then(Value::as_str).map(str::to_string)).unwrap_or_else(|| w.to_string())).styled(color::WARN);
+        }
+    }
+    let mut uptime = ui::Group::new("Uptime");
+    let pct = |v: &Value| v.as_f64().map(|x| format!("{:.1}%", x * 100.0)).unwrap_or_else(|| "-".into());
+    if conn.is_object() {
+        uptime.row("24 hours", pct(&conn["uptime"]["h24"]));
+        uptime.row("7 days", pct(&conn["uptime"]["d7"]));
+    }
+    vec![tunnel, addresses, device, uptime]
+}
+
 fn status(api: &Api, a: &StatusArgs) -> Result<()> {
     let d = dashboard(api)?;
     let (t, _) = resolve(&d.tunnels, &a.tunnel)?;
     let id = t["id"].as_i64().unwrap_or_default();
-    let conn = api.get(&format!("/api/reverse/server/{id}/connections")).unwrap_or(Value::Null);
+    let conn = ui::wait("Reading its connections", || api.get(&format!("/api/reverse/server/{id}/connections"))).unwrap_or(Value::Null);
     let acc = accounts_of(api, std::slice::from_ref(&t)).pop().unwrap_or_default();
     let facts = t["endpoint"]["facts"].clone();
     if a.json {
         return print_json(&json!({ "tunnel": t, "latency_ms": latency_of(&d, &t), "accounts": acc, "connections": conn, "facts": facts }));
+    }
+    if ui::human() {
+        print!("{}", ui::render(&status_groups(&t, latency_of(&d, &t), &acc, &conn, &facts), color::enabled(color::Stream::Out)));
+        return Ok(());
     }
     let line = |k: &str, v: String| println!("{k:<12} {v}");
     line("name", color::out(color::BOLD, name_of(&t)));
@@ -1581,15 +1671,20 @@ fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
     let shown = forward::local_url(port, local, a.https).unwrap_or_else(|| format!("localhost:{local}"));
     let target_text = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
     println!("{shown}");
-    eprintln!("Forwarding {shown} → {target_text} behind {}. Press Ctrl+C to stop.", name_of(&t));
+    if ui::human_err() {
+        ui::say(ui::Mark::Ok, &format!("Forwarding {shown} → {target_text} behind {}", name_of(&t)));
+        ui::hint("Press Ctrl+C to stop.");
+    } else {
+        eprintln!("Forwarding {shown} → {target_text} behind {}. Press Ctrl+C to stop.", name_of(&t));
+    }
     if a.open {
         match forward::local_url(port, local, a.https) {
             Some(url) => {
                 if let Err(e) = open_in_browser(&url) {
-                    eprintln!("Could not open a browser ({e}); open {url} yourself.");
+                    ui::say(ui::Mark::Warn, &format!("Could not open a browser ({e}); open {url} yourself."));
                 }
             }
-            None => eprintln!("Port {port} is not a known web port, so nothing was opened (add --https or open it yourself)."),
+            None => ui::say(ui::Mark::Off, &format!("Port {port} is not a known web port, so nothing was opened (add --https or open it yourself).")),
         }
     }
     let status = child.wait()?;
@@ -1892,10 +1987,10 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
             return Ok(0);
         }
         if info["enabled"] == false {
-            eprintln!("The device proxy is turned off on this server. An administrator can turn it back on in Site settings → Features → Device proxy.");
+            ui::say(ui::Mark::Warn, "The device proxy is turned off on this server. An administrator can turn it back on in Site settings → Features → Device proxy.");
         }
         if tunnels.is_empty() {
-            eprintln!("No tunnels to proxy through.");
+            ui::say(ui::Mark::Off, "No tunnels to proxy through.");
             return Ok(0);
         }
         let rows: Vec<Vec<String>> = tunnels
@@ -1906,7 +2001,7 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
             })
             .collect();
         print_table(&["TUNNEL", "ACCOUNTS", "NOTE"], &rows, plain);
-        eprintln!("Start one: telepy proxy <tunnel>   (apps connect to {} with a token that has proxy:use)", s(&info["endpoints"], "websocket"));
+        ui::hint(&format!("Start one: telepy proxy <tunnel>   (apps connect to {} with a token that has proxy:use)", s(&info["endpoints"], "websocket")));
         return Ok(0);
     };
     let found = target::candidates(target).into_iter().find_map(|c| tunnels.iter().find(|t| s(t, "name") == c.tunnel || t["id"].to_string() == c.tunnel).map(|t| (t.clone(), c.account)));
@@ -1934,10 +2029,10 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
             let args = proxy::browser_args(port, &profile, Some(url.as_str()).filter(|u| !u.is_empty()));
             match proxy::browser_candidates().into_iter().find(|p| p.exists()) {
                 Some(exe) => match Command::new(&exe).args(&args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
-                    Ok(_) => eprintln!("Opened {} with the proxy (its own profile: your everyday browser is untouched).", exe.file_name().and_then(|n| n.to_str()).unwrap_or("a browser")),
-                    Err(e) => eprintln!("Could not start the browser ({e}). Set your browser's proxy to http://127.0.0.1:{port} yourself."),
+                    Ok(_) => ui::say(ui::Mark::Ok, &format!("Opened {} with the proxy (its own profile: your everyday browser is untouched).", exe.file_name().and_then(|n| n.to_str()).unwrap_or("a browser"))),
+                    Err(e) => ui::say(ui::Mark::Warn, &format!("Could not start the browser ({e}). Set your browser's proxy to http://127.0.0.1:{port} yourself.")),
                 },
-                None => eprintln!("No Chrome, Chromium, Edge or Brave found. Set your browser's proxy to http://127.0.0.1:{port} yourself."),
+                None => ui::say(ui::Mark::Warn, &format!("No Chrome, Chromium, Edge or Brave found. Set your browser's proxy to http://127.0.0.1:{port} yourself.")),
             }
         }
     })
@@ -2894,7 +2989,7 @@ mod admin {
     }
 
     pub fn status() -> Result<i32> {
-        let (good, warn, dim) = (color::out(color::GOOD, "✓"), color::out(color::WARN, "!"), color::out(color::DIM, "–"));
+        let (good, warn, dim) = (ui::Mark::Ok.paint(color::enabled(color::Stream::Out)), ui::Mark::Warn.paint(color::enabled(color::Stream::Out)), ui::Mark::Off.paint(color::enabled(color::Stream::Out)));
         let row = |label: &str, mark: &str, text: &str| println!("{}  {mark} {text}", color::out(color::BOLD, &format!("{label:<17}")));
         row("VPN admin rights", if prefs::vpn_admin().is_some() { &good } else { &dim }, way());
         match service_state() {
@@ -3134,7 +3229,7 @@ fn config_tidy(file: Option<PathBuf>, wildcards: bool, check: bool, yes: bool) -
             println!("  - {line}");
         }
     } else {
-        println!("{}: nothing to simplify.", target.display());
+        ui::say_out(ui::Mark::Ok, &format!("{}: nothing to simplify.", target.display()));
     }
     if !worth.is_empty() {
         println!("\nWorth a look:");
@@ -3180,14 +3275,14 @@ fn config_tidy(file: Option<PathBuf>, wildcards: bool, check: bool, yes: bool) -
         let mut answer = String::new();
         std::io::stdin().lock().read_line(&mut answer)?;
         if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
-            println!("Not written.");
+            ui::say_out(ui::Mark::Off, "Not written.");
             return Ok(0);
         }
     }
     std::fs::write(&backup, &text).with_context(|| format!("writing {}", backup.display()))?;
     // 覆寫既有的檔：權限（例如 600）照舊。/ Overwriting the existing file keeps its permissions (e.g. 600).
     std::fs::write(&target, &r.text).with_context(|| format!("writing {}", target.display()))?;
-    println!("Wrote {} ({} -> {} lines); the previous version is {}.", target.display(), r.before.lines, r.after.lines, backup.display());
+    ui::say_out(ui::Mark::Ok, &format!("Wrote {} ({} -> {} lines); the previous version is {}.", target.display(), r.before.lines, r.after.lines, backup.display()));
     Ok(0)
 }
 
@@ -3263,13 +3358,13 @@ fn config(api: &Api, a: ConfigArgs) -> Result<()> {
     }
     // 別台 Telepy 已經用了同名的裝置：留著它、這裡不寫，請使用者設前綴。/ Another Telepy server's device of the same name.
     if !done.kept.is_empty() {
-        eprintln!("Kept {}: another Telepy server already uses these names in {}. Set a name prefix for this server (web: SSH config dialog, or ssh_alias_prefix in your settings) and run this again.", done.kept.join(", "), target.display());
+        ui::say(ui::Mark::Warn, &format!("Kept {}: another Telepy server already uses these names in {}. Set a name prefix for this server (web: SSH config dialog, or ssh_alias_prefix in your settings) and run this again.", done.kept.join(", "), target.display()));
     }
     if !done.shadowed.is_empty() {
-        eprintln!("Note: {} also has its own `Host {}` outside Telepy's blocks; ssh uses whichever comes first.", target.display(), done.shadowed.join(" "));
+        ui::say(ui::Mark::Warn, &format!("Note: {} also has its own `Host {}` outside Telepy's blocks; ssh uses whichever comes first.", target.display(), done.shadowed.join(" ")));
     }
     let aliases: Vec<&str> = stanzas.iter().map(|s| s.alias.as_str()).filter(|a| *a != server && !done.kept.iter().any(|k| k == a)).collect();
-    eprintln!("Wrote {} host(s) to {}: {}. Connect with: ssh {}", aliases.len(), target.display(), aliases.join(", "), aliases.first().unwrap_or(&""));
+    ui::say(ui::Mark::Ok, &format!("Wrote {} host(s) to {}: {}. Connect with: ssh {}", aliases.len(), target.display(), aliases.join(", "), aliases.first().unwrap_or(&"")));
     Ok(())
 }
 
@@ -3664,7 +3759,7 @@ fn upload_in_parts(api: &Api, id: i64, user: &str, src: &Path, path: &str, name:
 fn sessions(api: &Api, a: &SessionsArgs) -> Result<()> {
     if let Some(SessionsAction::End { id }) = a.action {
         api.json(Method::DELETE, &format!("/api/sessions/{id}"), None)?;
-        eprintln!("Ended session {id}.");
+        ui::say(ui::Mark::Ok, &format!("Ended session {id}."));
         return Ok(());
     }
     let v = api.get("/api/sessions")?;
@@ -3673,7 +3768,7 @@ fn sessions(api: &Api, a: &SessionsArgs) -> Result<()> {
         return print_json(&Value::Array(list));
     }
     if list.is_empty() {
-        eprintln!("No live sessions.");
+        ui::say(ui::Mark::Off, "No live sessions.");
         return Ok(());
     }
     let n = now();
@@ -3711,7 +3806,7 @@ fn recordings(api: &Api, a: RecordingsArgs) -> Result<i32> {
                 return Ok(0);
             }
             if list.is_empty() {
-                eprintln!("No recordings.");
+                ui::say(ui::Mark::Off, "No recordings.");
                 return Ok(0);
             }
             let n = now();
@@ -3764,7 +3859,7 @@ fn snippet_list(api: &Api, a: SnippetsArgs) -> Result<()> {
         return print_json(&Value::Array(v));
     }
     if v.is_empty() {
-        eprintln!("No snippets.");
+        ui::say(ui::Mark::Off, "No snippets.");
         return Ok(());
     }
     let rows: Vec<Vec<String>> = v.iter().map(|x| vec![x["id"].to_string(), s(x, "scope").into(), s(x, "name").into(), s(x, "command").replace('\n', " ⏎ ")]).collect();
@@ -3810,7 +3905,7 @@ fn run_snippet(api: &Api, a: &RunArgs) -> Result<i32> {
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
         if !matches!(answer.trim(), "y" | "Y" | "yes") {
-            eprintln!("Not run.");
+            ui::say(ui::Mark::Off, "Not run.");
             return Ok(1);
         }
     }
@@ -3864,7 +3959,7 @@ fn keys_ls(api: &Api, as_json: bool) -> Result<()> {
         return print_json(&Value::Array(rows));
     }
     if mine.is_empty() {
-        println!("You have no SSH keys in Telepy yet; `telepy ssh` needs one. Add this computer's: telepy keys add");
+        ui::say_out(ui::Mark::Warn, "You have no SSH keys in Telepy yet; `telepy ssh` needs one. Add this computer's: telepy keys add");
         return Ok(());
     }
     let t = now();
@@ -3890,73 +3985,131 @@ fn keys_ls(api: &Api, as_json: bool) -> Result<()> {
     });
     if !mine.iter().any(|k| here(k).is_some() && k["expired"] != true) {
         println!();
-        println!("None of these is on this computer, so `telepy ssh` from here would be refused. Add its key: telepy keys add");
+        ui::say_out(ui::Mark::Warn, "None of these is on this computer, so `telepy ssh` from here would be refused. Add its key: telepy keys add");
     }
     Ok(())
 }
 
 // ---------------------------------------------------------------- doctor
 
-fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
-    let mut bad = 0;
-    let warn = || color::out(color::WARN, "!");
-    let mut check = |ok: bool, what: &str, detail: String| {
-        let mark = if ok { color::out(color::GOOD, "✓") } else { color::out(color::BAD, "✗") };
-        println!("{mark} {what}{}", if detail.is_empty() { String::new() } else { format!(": {detail}") });
-        if !ok {
-            bad += 1;
+/// `doctor` 的一項檢查。/ One of `doctor`'s checks.
+struct Check {
+    group: &'static str,
+    mark: ui::Mark,
+    what: String,
+    detail: String,
+    /// 給腳本的格式裡是 `  (…)` 那幾行。/ The `  (…)` lines of the script format.
+    notes: Vec<String>,
+}
+
+/// 給腳本的格式：一項一行 `✓ what: detail`（跟一直以來的一樣）。/ The script format: one line a check, `✓ what: detail` (as it always was).
+fn doctor_plain(checks: &[Check], colour: bool) -> String {
+    let mut out = String::new();
+    for c in checks {
+        out.push_str(&format!("{} {}{}\n", c.mark.paint(colour), c.what, if c.detail.is_empty() { String::new() } else { format!(": {}", c.detail) }));
+        for n in &c.notes {
+            out.push_str(&format!("  ({n})\n"));
         }
-    };
+    }
+    out
+}
+
+/// 給人看的樣子：照檢查的對象分組。/ For people: grouped by what is being checked.
+fn doctor_groups(checks: &[Check]) -> Vec<ui::Group> {
+    let mut groups: Vec<ui::Group> = Vec::new();
+    for c in checks {
+        if groups.last().is_none_or(|g| g.title != c.group) {
+            groups.push(ui::Group::new(c.group));
+        }
+        // 組名已經是 telepy，那一列說的是版本。/ The group is already called telepy; that row is its version.
+        let label = if c.what == "telepy" { "version" } else { c.what.as_str() };
+        let group = groups.last_mut().expect("just pushed");
+        // 一長串 scope 四個一行；「結論; 怎麼辦」拆成值與底下的提示；到期時間寫成給人看的樣子。
+        // A long run of scopes goes four a line; "finding; what to do" becomes the value and a hint under it; the expiry is written for people.
+        let (value, advice) = match c.detail.split_once("; ") {
+            Some((v, a)) => (v.to_string(), Some(a.to_string())),
+            None => (c.detail.clone(), None),
+        };
+        let row = if c.what == "scopes" {
+            let scopes: Vec<&str> = value.split_whitespace().collect();
+            let mut chunks = scopes.chunks(4);
+            group.marked(c.mark, label, chunks.next().unwrap_or_default().join("  "));
+            for more in chunks {
+                group.row(label, more.join("  "));
+            }
+            group.rows.last_mut().expect("just pushed")
+        } else if c.what == "expiry" {
+            let at = value.split(" (").next().unwrap_or(&value);
+            group.marked(c.mark, label, ui::moment(at, now()))
+        } else {
+            group.marked(c.mark, label, value)
+        };
+        for n in advice.iter().chain(&c.notes) {
+            row.hint(n.clone());
+        }
+    }
+    groups
+}
+
+fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
+    use ui::Mark::{Bad, Ok as Good, Warn};
+    let mut checks: Vec<Check> = Vec::new();
+    let mut add = |group: &'static str, mark: ui::Mark, what: &str, detail: String| checks.push(Check { group, mark, what: what.to_string(), detail, notes: Vec::new() });
+    let passed = |ok: bool| if ok { Good } else { Bad };
+    const CLI: &str = "telepy";
+    const SIGN_IN: &str = "Sign-in";
+    const HERE: &str = "This computer";
     // 這個 telepy 的版本與有沒有新版（舊版不算錯，只提醒）。/ This telepy's version and whether a newer one is out (a warning, not a failure).
     if update::release_build() {
-        match update::latest_tag(Duration::from_secs(5)) {
-            Ok(tag) if update::newer(&tag, VERSION) => println!("{} telepy: {VERSION} ({} is out: run `telepy update`)", warn(), update::plain(&tag)),
-            Ok(_) => check(true, "telepy", format!("{VERSION} (latest)")),
-            Err(e) => println!("{} telepy: {VERSION} (couldn't check for a newer release: {e:#})", warn()),
+        match ui::wait("Looking for a newer telepy", || update::latest_tag(Duration::from_secs(5))) {
+            Ok(tag) if update::newer(&tag, VERSION) => add(CLI, Warn, "telepy", format!("{VERSION} ({} is out: run `telepy update`)", update::plain(&tag))),
+            Ok(_) => add(CLI, Good, "telepy", format!("{VERSION} (latest)")),
+            Err(e) => add(CLI, Warn, "telepy", format!("{VERSION} (couldn't check for a newer release: {e:#})")),
         }
     } else {
-        check(true, "telepy", format!("{VERSION} (a local build, not checked for updates)"));
+        add(CLI, Good, "telepy", format!("{VERSION} (a local build, not checked for updates)"));
     }
     let profile = creds::load_profile();
     // Tapi 的顏色（帳號設定），最後全部通過時用。/ Tapi's colour from the account, for the all-good line.
     let mut tapi_color = String::new();
+    let mut scope_notes: Vec<String> = Vec::new();
     let server_url = server.map(creds::normalize_server).or_else(|| profile.as_ref().map(|p| p.server.clone()));
     match &server_url {
-        None => check(false, "server", "not signed in; run `telepy login <url>`".into()),
+        None => add(SIGN_IN, Bad, "server", "not signed in; run `telepy login <url>`".into()),
         Some(url) => {
-            let reachable = api::http_client().ok().and_then(|c| c.get(format!("{url}/api/auth/setup-status")).timeout(Duration::from_secs(10)).send().ok()).map(|r| r.status().is_success()).unwrap_or(false);
-            check(reachable, "server", url.clone());
+            let reachable = ui::wait("Reaching the server", || api::http_client().ok().and_then(|c| c.get(format!("{url}/api/auth/setup-status")).timeout(Duration::from_secs(10)).send().ok()).map(|r| r.status().is_success()).unwrap_or(false));
+            add(SIGN_IN, passed(reachable), "server", url.clone());
             match Api::open(server, token) {
-                Err(e) => check(false, "sign-in", format!("{e:#}")),
-                Ok(api) => match api.get("/api/auth/user/profile") {
-                    Err(e) => check(false, "sign-in", format!("{e:#}")),
+                Err(e) => add(SIGN_IN, Bad, "sign-in", format!("{e:#}")),
+                Ok(api) => match ui::wait("Checking the sign-in", || api.get("/api/auth/user/profile")) {
+                    Err(e) => add(SIGN_IN, Bad, "sign-in", format!("{e:#}")),
                     Ok(me) => {
                         let how = if token.is_some() { "token from the environment".to_string() } else { profile.as_ref().map(|p| format!("{:?} in the {}", p.kind, p.store.clone().unwrap_or_default())).unwrap_or_default() };
-                        check(true, "sign-in", format!("{} ({how})", s(&me, "username")));
+                        add(SIGN_IN, Good, "sign-in", format!("{} ({how})", s(&me, "username")));
                         tapi_color = s(&me, "tapi_color").to_string();
                         // 這台電腦的金鑰在不在 Telepy（ssh / scp / sftp 要它）；伺服器太舊讀不到就不說。
                         // Whether this computer's key is in Telepy (ssh / scp / sftp need it); silent on an older server.
-                        if let Ok(mine) = keycheck::my_keys(&api) {
+                        if let Ok(mine) = ui::wait("Looking at your SSH keys", || keycheck::my_keys(&api)) {
                             let offered = keys::offered_by_default(&ssh_dir(), &creds::home_dir());
                             let hit = mine.iter().find(|k| k["expired"] != true && k["fingerprint"].as_str().is_some_and(|fp| offered.find(fp).is_some()));
                             match (hit, offered.keys.is_empty()) {
-                                (Some(k), _) => check(true, "ssh key", format!("\"{}\" ({}) is in Telepy", s(k, "host_friendly_name"), s(k, "fingerprint"))),
+                                (Some(k), _) => add(SIGN_IN, Good, "ssh key", format!("\"{}\" ({}) is in Telepy", s(k, "host_friendly_name"), s(k, "fingerprint"))),
                                 // 只是提醒：只用 exec / cp 的人不需要金鑰。/ A warning only: exec / cp need no key.
-                                (None, true) => println!("{} ssh key: this computer has none; `telepy keys add` makes and adds one (ssh / scp / sftp need it)", warn()),
-                                (None, false) => println!("{} ssh key: none of this computer's keys is in Telepy; `telepy keys add` adds it (ssh / scp / sftp need it)", warn()),
+                                (None, true) => add(SIGN_IN, Warn, "ssh key", "this computer has none; `telepy keys add` makes and adds one (ssh / scp / sftp need it)".into()),
+                                (None, false) => add(SIGN_IN, Warn, "ssh key", "none of this computer's keys is in Telepy; `telepy keys add` adds it (ssh / scp / sftp need it)".into()),
                             }
                         }
                         if let Some(c) = me.get("credential").filter(|c| c.is_object()) {
                             let scopes: Vec<&str> = c["scopes"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-                            check(!scopes.is_empty(), "scopes", scopes.join(" "));
+                            add(SIGN_IN, passed(!scopes.is_empty()), "scopes", scopes.join(" "));
                             for (need, what) in [("tunnels:read", "ls / status / ssh"), ("ssh:exec", "exec / run / recordings"), ("ssh:files", "cp")] {
                                 if !scopes.contains(&need) {
-                                    println!("  (without {need}: {what} won't work)");
+                                    scope_notes.push(format!("without {need}: {what} won't work"));
                                 }
                             }
                             if let Some(e) = c["expires_at"].as_str() {
                                 let left = table::parse_iso(e).map(|t| (t - now()) / 86_400).unwrap_or(0);
-                                check(left > 0, "expiry", format!("{e} ({left} day(s) left)"));
+                                add(SIGN_IN, passed(left > 0), "expiry", format!("{e} ({left} day(s) left)"));
                             }
                         }
                     }
@@ -3966,26 +4119,37 @@ fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
     }
     for bin in ["ssh", "scp", "sftp"] {
         let found = Command::new(bin).arg("-V").output().is_ok();
-        check(found, bin, if found { "found".into() } else { format!("not found on PATH (needed for `telepy {bin}`)") });
+        add(HERE, passed(found), bin, if found { "found".into() } else { format!("not found on PATH (needed for `telepy {bin}`)") });
     }
     let dir = ssh_dir();
     let writable = std::fs::create_dir_all(&dir).is_ok();
-    check(writable, "ssh config dir", dir.display().to_string());
+    add(HERE, passed(writable), "ssh config dir", dir.display().to_string());
     if let Some(url) = &server_url {
         // `telepy ssh` 經網頁 port 連 Telepy；連不到時怎麼辦。/ `telepy ssh` rides the web port; what happens when it can't.
         let via = std::env::var("TELEPY_SSH_VIA").ok().filter(|v| v == "ssh").map(|_| "the SSH port (TELEPY_SSH_VIA)").unwrap_or("the web port");
-        check(true, "ssh way in", format!("{via}; if the web port can't be reached: {} (telepy config fallback)", prefs::fallback(url).as_str()));
+        add(HERE, Good, "ssh way in", format!("{via}; if the web port can't be reached: {} (telepy config fallback)", prefs::fallback(url).as_str()));
     }
     // `telepy vpn` 怎麼拿管理員權限，以及（有裝的話）VPN 服務的狀況。只在選過或裝過時列出。
     // How `telepy vpn` gets admin rights and, when installed, how the VPN service is. Listed only once chosen or installed.
+    const VPN: &str = "VPN";
     let service = admin::service_state();
     if prefs::vpn_admin().is_some() || service.is_some() {
-        check(true, "vpn admin rights", format!("{} (telepy config vpn-admin)", admin::way()));
+        add(VPN, Good, "vpn admin rights", format!("{} (telepy config vpn-admin)", admin::way()));
     }
     match service {
-        Some((true, state)) => check(true, "vpn service", state),
-        Some((false, state)) => println!("{} vpn service: {state}", warn()),
+        Some((true, state)) => add(VPN, Good, "vpn service", state),
+        Some((false, state)) => add(VPN, Warn, "vpn service", state),
         None => {}
+    }
+    if let Some(scopes) = checks.iter_mut().find(|c| c.what == "scopes") {
+        scopes.notes = scope_notes;
+    }
+    let bad = checks.iter().filter(|c| c.mark == Bad).count();
+    let colour = color::enabled(color::Stream::Out);
+    if ui::human() {
+        print!("{}", ui::render(&doctor_groups(&checks), colour));
+    } else {
+        print!("{}", doctor_plain(&checks, colour));
     }
     if bad == 0 {
         // 全部通過、而且是終端機：Tapi 開心一下。/ All good in a terminal: a happy Tapi.
@@ -3996,6 +4160,8 @@ fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
                 println!("{line}");
             }
         }
+    } else if ui::human() {
+        println!("\n{}", color::out(color::BAD, &format!("{bad} thing{} to fix (marked ✗).", if bad == 1 { "" } else { "s" })));
     }
     Ok(if bad > 0 { 1 } else { 0 })
 }
@@ -4024,14 +4190,14 @@ fn update_cmd(a: UpdateArgs) -> Result<i32> {
     let is_newer = update::newer(&tag, VERSION);
     if a.check {
         if is_newer {
-            println!("telepy {version} is out (you have {VERSION}): run `telepy update`.");
+            ui::say_out(ui::Mark::Warn, &format!("telepy {version} is out (you have {VERSION}): run `telepy update`."));
         } else {
-            println!("telepy {VERSION} is up to date (the latest release is {version}).");
+            ui::say_out(ui::Mark::Ok, &format!("telepy {VERSION} is up to date (the latest release is {version})."));
         }
         return Ok(0);
     }
     if version == VERSION || (a.to.is_none() && !is_newer) {
-        println!("telepy {VERSION} is up to date.");
+        ui::say_out(ui::Mark::Ok, &format!("telepy {VERSION} is up to date."));
         return Ok(0);
     }
     let exe = std::env::current_exe().and_then(|p| p.canonicalize()).context("find this telepy")?;
@@ -4039,26 +4205,37 @@ fn update_cmd(a: UpdateArgs) -> Result<i32> {
         bail!("this telepy ({}) was installed with {how}", exe.display());
     }
     update::clean_leftovers(&exe);
-    eprintln!("Downloading telepy {version} for {target}…");
-    let release = update::fetch_release(&tag, target)?;
+    // 給人看時一步一行：下載並檢查 → 換上去；給腳本的那一行不變。/ For people a line a step: downloaded and checked → swapped in; the script line is unchanged.
+    let human = ui::human_err();
+    if !human {
+        eprintln!("Downloading telepy {version} for {target}…");
+    }
+    let release = ui::wait(&format!("Downloading telepy {version} for {target}"), || update::fetch_release(&tag, target))?;
     let (archive, name) = (&release.archive, &release.name);
+    if human {
+        ui::say(ui::Mark::Ok, &format!("Downloaded telepy {version} for {target}"));
+        ui::say(ui::Mark::Ok, "Signed by a Telepy release key, and the checksum matches");
+    }
     let bytes = update::extract_binary(archive, name)?;
-    let reported = update::replace(&exe, &bytes)?;
+    let reported = ui::wait("Swapping it in and starting it once", || update::replace(&exe, &bytes))?;
     // Windows：`telepy vpn` 用的網卡驅動跟著發行檔一起來，放在 telepy.exe 旁邊。/ Windows: the adapter driver `telepy vpn`
     // uses comes in the release archive and lives beside telepy.exe.
     if let Some(dll) = update::extract_named(archive, name, wintun::DLL) {
         if let Err(e) = wintun::install(&exe, &dll) {
-            eprintln!("telepy was updated, but {} beside it was not ({e:#}); telepy vpn gets it again when it needs it.", wintun::DLL);
+            ui::say(ui::Mark::Warn, &format!("telepy was updated, but {} beside it was not ({e:#}); telepy vpn gets it again when it needs it.", wintun::DLL));
         }
     }
-    println!("Updated {} from {VERSION} to {version} ({reported}).", exe.display());
+    ui::say_out(ui::Mark::Ok, &format!("Updated {} from {VERSION} to {version} ({reported}).", exe.display()));
     // 裝了 VPN 服務的話，讓它跟著換成同一版（它自己驗簽章；換不成不算更新失敗，下次 telepy vpn 會再試）。
     // With the VPN service installed, it moves to the same version (it checks the signature itself; a failure is not a
     // failed update: the next telepy vpn tries again).
     if vpn_service::user_key_path().exists() {
-        match admin::sync_service(Some((&release, &version))) {
-            Ok(()) => println!("The Telepy VPN service is telepy {version} too."),
-            Err(e) => eprintln!("The Telepy VPN service was not updated ({e:#}). The next telepy vpn tries again; or replace it by hand: telepy vpn-service install"),
+        match ui::wait("Bringing the Telepy VPN service to the same version", || admin::sync_service(Some((&release, &version)))) {
+            Ok(()) => ui::say_out(ui::Mark::Ok, &format!("The Telepy VPN service is telepy {version} too.")),
+            Err(e) => {
+                ui::say(ui::Mark::Warn, &format!("The Telepy VPN service was not updated ({e:#})."));
+                ui::hint("The next telepy vpn tries again; or replace it by hand: telepy vpn-service install");
+            }
         }
     }
     Ok(0)
@@ -4116,12 +4293,12 @@ fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
             if !as_json {
                 println!("{}", s(&v, "id"));
                 if let Some(page) = v.get("page").filter(|p| p.is_object()) {
-                    eprintln!("Opened through {}: {}", name_of(&t), page_line(page));
+                    ui::say(ui::Mark::Ok, &format!("Opened through {}: {}", name_of(&t), page_line(page)));
                 } else {
-                    eprintln!("Opened through {}. Next: telepy browse go {} <url>", name_of(&t), s(&v, "id"));
+                    ui::say(ui::Mark::Ok, &format!("Opened through {}. Next: telepy browse go {} <url>", name_of(&t), s(&v, "id")));
                 }
                 if let Some(e) = v.get("navigate_error").and_then(Value::as_str) {
-                    eprintln!("The first page did not load: {e}");
+                    ui::say(ui::Mark::Warn, &format!("The first page did not load: {e}"));
                 }
                 return Ok(());
             }
@@ -4138,13 +4315,13 @@ fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
                     if v["listed"] == false {
                         eprintln!("{} has no tool that lists its ports (ss, netstat, lsof or PowerShell).", name_of(&t));
                     } else {
-                        eprintln!("Nothing on {} listens on localhost or every address.", name_of(&t));
+                        ui::say(ui::Mark::Off, &format!("Nothing on {} listens on localhost or every address.", name_of(&t)));
                     }
                     return Ok(());
                 }
                 print_table(&["PORT", "URL", "WHAT"], &port_rows(&list), plain);
                 if let Some(first) = list.iter().find_map(|p| p["url"].as_str()) {
-                    eprintln!("Open one through the device: telepy browse {target} {first}");
+                    ui::hint(&format!("Open one through the device: telepy browse {target} {first}"));
                 }
                 return Ok(());
             }
@@ -4155,7 +4332,7 @@ fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
             if !as_json {
                 let list = v.as_array().cloned().unwrap_or_default();
                 if list.is_empty() {
-                    eprintln!("No open browsers.");
+                    ui::say(ui::Mark::Off, "No open browsers.");
                     return Ok(());
                 }
                 let n = now();
@@ -4209,7 +4386,7 @@ fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
         BrowseAction::Close { id } => {
             api.json(Method::DELETE, &path(&id, ""), None)?;
             if !as_json {
-                eprintln!("Closed {id}.");
+                ui::say(ui::Mark::Ok, &format!("Closed {id}."));
                 return Ok(());
             }
             json!({ "id": id, "closed": true })
@@ -4219,7 +4396,7 @@ fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
         return print_json(&out);
     }
     if let Some(c) = out.get("clicked").and_then(Value::as_str) {
-        eprintln!("Clicked {c}.");
+        ui::say(ui::Mark::Ok, &format!("Clicked {c}."));
     }
     println!("{}", page_line(&out));
     Ok(())
@@ -4491,6 +4668,11 @@ fn lan_show_lines(h: &Value) -> Vec<String> {
     if h["watched"] == true {
         out.push("  you watch it (told when a scan finds it gone, back or with other ports)".into());
     }
+    // 公網 IP 相同的其他裝置也列了這台機器：另一條路。/ Other devices behind the same public IP list it too: other ways in.
+    let via: Vec<&str> = h["also_via"].as_array().into_iter().flatten().map(|v| s(v, "tunnel_name")).filter(|n| !n.is_empty()).collect();
+    if !via.is_empty() {
+        out.push(format!("  also reachable through: {}", via.join(", ")));
+    }
     let labels: Vec<&str> = h["labels"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     if !labels.is_empty() {
         out.push(format!("  labels: {}", labels.join(", ")));
@@ -4656,7 +4838,7 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
                 return print_json(&Value::Array(hosts));
             }
             if hosts.is_empty() {
-                eprintln!("No LAN hosts on {} yet. Scan in the web app (Network page) or add one: telepy lan add {} <address>", name_of(&t), name_of(&t));
+                ui::say(ui::Mark::Off, &format!("No LAN hosts on {} yet. Scan in the web app (Network page) or add one: telepy lan add {} <address>", name_of(&t), name_of(&t)));
                 return Ok(());
             }
             if let Some(line) = lan_meta_line(&v["lan"], local_offset()) {
@@ -4719,9 +4901,9 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
             let answered = st["hosts_found"].as_u64().unwrap_or(0) > 0;
             let ports = now["open_ports"].as_array().map(|p| p.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
             if answered {
-                println!("{} answered: ports {}.", s(&now, "address"), if ports.is_empty() { "-" } else { &ports });
+                ui::say_out(ui::Mark::Ok, &format!("{} answered: ports {}.", s(&now, "address"), if ports.is_empty() { "-" } else { &ports }));
             } else {
-                println!("{} didn't answer on any of the ports tried.", s(h, "address"));
+                ui::say_out(ui::Mark::Off, &format!("{} didn't answer on any of the ports tried.", s(h, "address")));
             }
             if let Some(line) = lan_changes_line(&st["changes"]).filter(|_| answered) {
                 eprintln!("{line}");
@@ -4735,7 +4917,7 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
                 None => api.get(&path)?,
                 Some(0) => {
                     api.json(Method::DELETE, &path, None)?;
-                    eprintln!("Stopped the rescans of {}.", name_of(&t));
+                    ui::say(ui::Mark::Ok, &format!("Stopped the rescans of {}.", name_of(&t)));
                     Value::Null
                 }
                 Some(secs) => {
@@ -4757,7 +4939,7 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
             }
             match lan_schedule_line(&shown, local_offset()) {
                 Some(line) => println!("{line}"),
-                None if every.is_none() => println!("No scheduled rescan for {}. Set one with: telepy lan schedule {} --every 6h", name_of(&t), name_of(&t)),
+                None if every.is_none() => ui::say_out(ui::Mark::Off, &format!("No scheduled rescan for {}. Set one with: telepy lan schedule {} --every 6h", name_of(&t), name_of(&t))),
                 None => {}
             }
         }
@@ -4792,8 +4974,8 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
             }
             let r = api.json(Method::POST, &format!("/api/reverse/server/{}/lan/hosts/{}/wake", t["id"], h["id"]), Some(&body))?;
             let to = if s(&r, "broadcast").is_empty() { String::new() } else { format!(" to {}", s(&r, "broadcast")) };
-            println!("Sent a wake-up packet for {} ({}){to} with {}.", s(h, "address"), s(&r, "mac"), s(&r, "tool"));
-            eprintln!("It usually takes 10–60 s to start. Then: telepy lan check {} {}", name_of(&t), s(h, "address"));
+            ui::say_out(ui::Mark::Ok, &format!("Sent a wake-up packet for {} ({}){to} with {}.", s(h, "address"), s(&r, "mac"), s(&r, "tool")));
+            ui::hint(&format!("It usually takes 10–60 s to start. Then: telepy lan check {} {}", name_of(&t), s(h, "address")));
         }
         LanAction::Os { tunnel, host, smb_port, account, json: as_json } => {
             let t = tunnel_of(&tunnel)?;
@@ -4853,9 +5035,9 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
             let method = if off { Method::DELETE } else { Method::PUT };
             api.json(method, &format!("/api/reverse/server/{}/lan/hosts/{}/watch", t["id"], h["id"]), None)?;
             if off {
-                eprintln!("No longer watching {}.", s(h, "address"));
+                ui::say(ui::Mark::Ok, &format!("No longer watching {}.", s(h, "address")));
             } else {
-                eprintln!("Watching {}: you'll be told when a scan finds it gone, back or with other ports.", s(h, "address"));
+                ui::say(ui::Mark::Ok, &format!("Watching {}: you'll be told when a scan finds it gone, back or with other ports.", s(h, "address")));
             }
         }
         LanAction::Show { tunnel, host, json: as_json } => {
@@ -4875,7 +5057,7 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
             let body = json!({ "address": address, "label": label, "username": user, "ssh_port": port });
             let h = api.json(Method::POST, &format!("/api/reverse/server/{}/lan/hosts", t["id"]), Some(&body))?;
             println!("{}", h["id"]);
-            eprintln!("Added {} behind {}.", s(&h, "address"), name_of(&t));
+            ui::say(ui::Mark::Ok, &format!("Added {} behind {}.", s(&h, "address"), name_of(&t)));
         }
         LanAction::Rm { tunnel, host } => {
             let t = tunnel_of(&tunnel)?;
@@ -4883,7 +5065,7 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
             let hosts = v["hosts"].as_array().cloned().unwrap_or_default();
             let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
             api.json(Method::DELETE, &format!("/api/reverse/server/{}/lan/hosts/{}", t["id"], h["id"]), None)?;
-            eprintln!("Removed {} from {}.", s(h, "address"), name_of(&t));
+            ui::say(ui::Mark::Ok, &format!("Removed {} from {}.", s(h, "address"), name_of(&t)));
         }
     }
     Ok(())
@@ -4904,7 +5086,7 @@ fn api_cmd(api: &Api, a: ApiArgs) -> Result<()> {
                 return print_json(&Value::Array(list));
             }
             if list.is_empty() {
-                eprintln!("No API tokens. Create one on the web app's API page.");
+                ui::say(ui::Mark::Off, "No API tokens. Create one on the web app's API page.");
                 return Ok(());
             }
             let (n, off) = (now(), local_offset());
@@ -4975,7 +5157,7 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
             return print_json(&Value::Array(rows));
         }
         if rows.is_empty() {
-            eprintln!("No API calls{}.", if f == (activity::Filters { all: f.all, ..Default::default() }) && since.is_none() { "" } else { " match" });
+            ui::say(ui::Mark::Off, &format!("No API calls{}.", if f == (activity::Filters { all: f.all, ..Default::default() }) && since.is_none() { "" } else { " match" }));
             return Ok(());
         }
         let cells: Vec<Vec<String>> = rows.iter().map(|c| activity::row(c, off, show_user)).collect();
@@ -5146,6 +5328,9 @@ mod tests {
     fn lan_labels_and_notes() {
         assert_eq!(lan_note(&json!({"labels": ["prod", "rack-2"], "since_last": null})), "#prod, #rack-2");
         let lines = lan_show_lines(&json!({"address": "10.0.0.5", "labels": ["prod"], "notes": "rack 2\nUPS left", "services": [], "web": []}));
+        let via = lan_show_lines(&json!({"address": "10.0.0.5", "also_via": [{"tunnel_id": 4, "tunnel_name": "garage-nas", "host_id": 9, "address": "10.0.0.5"}, {"tunnel_id": 5, "tunnel_name": "attic-pi", "host_id": 12, "address": "10.0.0.5"}]}));
+        assert!(via.contains(&"  also reachable through: garage-nas, attic-pi".to_string()), "{via:?}");
+        assert!(!lines.iter().any(|l| l.contains("also reachable")), "nothing without other paths");
         assert!(lines.contains(&"  labels: prod".to_string()), "{lines:?}");
         assert!(lines.contains(&"  note: rack 2".to_string()) && lines.contains(&"        UPS left".to_string()), "{lines:?}");
     }
