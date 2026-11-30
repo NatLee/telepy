@@ -404,7 +404,7 @@ telepy vpn box --all                                   # 全部流量都經過�
 telepy vpn box --all --check --probe 192.168.1.20:22   # 先試試看，不需要管理員權限
 ```
 
-`telepy vpn` 讓這台電腦連得到裝置後面的網段，直到按 Ctrl+C：`ssh`、瀏覽器、資料庫工具，任何走 TCP 的程式連 `192.168.1.20` 都像人在那個網路上一樣。它會在這台電腦加一張網路卡和路由，所以需要管理員權限：macOS 和 Linux 上 sudo 會問你的密碼；Windows 上要在「以系統管理員身分執行」的終端機裡跑（細節見下面的 **在 Windows 上**）。
+`telepy vpn` 讓這台電腦連得到裝置後面的網段，直到按 Ctrl+C：`ssh`、瀏覽器、資料庫工具，任何走 TCP 的程式連 `192.168.1.20` 都像人在那個網路上一樣。它會在這台電腦加一張網路卡和路由，所以需要管理員權限：macOS 和 Linux 上 sudo 會問你的密碼；Windows 上是系統自己的提示，或裝一次就好的服務（細節見下面的 **在 Windows 上**）。
 
 **它不打擾裝置。** 裝置上什麼都不裝、不複製、不執行：沒有 shell、沒有腳本、也沒有 Python。每條連線都是裝置的 sshd 本來就會為 `ssh -L`、`ssh -D` 做的 TCP 轉送，所以只要 sshd 允許 TCP 轉送就能用（路由器上的 Dropbear 也行），裝置的紀錄裡也只會看到一次帶轉送的 SSH 登入。跟它很像的 sshuttle 會在裝置上跑一小段 Python 程式，`telepy vpn` 不會——除非你加 `--carrier`（見下面），那會啟動裝置上本來就有的 Telepy carrier。
 
@@ -417,7 +417,7 @@ telepy vpn box --all --check --probe 192.168.1.20:22   # 先試試看，不需�
 | 名稱（`--dns-server`） | 這個網域底下的名稱改問那台 DNS 伺服器，經裝置走 TCP：拿到真正的答案（各種紀錄都有），裝置是 Mac 也行 |
 | 連線 | VPN 先從裝置連，連上了才讓你程式的連線接通，所以連到沒開的埠會馬上「連線被拒」，不會看起來像開著 |
 
-**在 Windows 上。** 用「以系統管理員身分執行」開終端機或 PowerShell，在裡面跑同一個指令；`--check` 不需要管理員。網路卡由 `telepy.exe` 旁邊的 `wintun.dll` 建立：它是 WireGuard 專案的 Wintun 0.14.1，原封不動，用它自己的授權（發行 zip 裡的 `wintun-LICENSE.txt`），不是 Telepy 的一部分。檔案不在時（從比這版舊的版本 `telepy update` 上來），`telepy vpn` 會從同一個簽過的 Telepy 發行版拿，而且每次載入前都核對它的 SHA-256。路由用 `netsh` 加，按 Ctrl+C 或關掉視窗時跟著網路卡一起消失。一次只能開一個 VPN。
+**在 Windows 上。** `telepy vpn` 需要系統管理員權限，第一次執行會問你要怎麼取得。一種是每次開 VPN 都過 Windows 自己的「是否允許」提示，什麼都不裝。另一種是 Telepy VPN 服務：安裝時提示一次，之後不再問。服務跟著 Windows 啟動，跑的是 `C:\Program Files\Telepy` 裡它自己那份 telepy（那個資料夾只有管理員改得了），而且只有安裝它的帳號能用。`telepy vpn-service` 顯示目前用哪一種，`telepy vpn-service install` / `telepy vpn-service remove` 可以切換；`remove` 會刪掉服務、那個資料夾和你這個帳號的金鑰。`telepy update` 之後再跑一次 `install`，服務那份才會跟著換新。終端機本來就是用系統管理員身分開的話不會有提示；`--check` 完全不需要這些。網路卡由 `telepy.exe` 旁邊的 `wintun.dll` 建立：它是 WireGuard 專案的 Wintun 0.14.1，原封不動，用它自己的授權（發行 zip 裡的 `wintun-LICENSE.txt`），不是 Telepy 的一部分。檔案不在時（從比這版舊的版本 `telepy update` 上來），`telepy vpn` 會從同一個簽過的 Telepy 發行版拿，而且每次載入前都核對它的 SHA-256。路由用 `netsh` 加，按 Ctrl+C 或關掉視窗時跟著網路卡一起消失。一次只能開一個 VPN。
 
 指令裡沒給網段時，`telepy vpn` 會用 Telepy 從裝置學到的網段，並略過這台電腦自己也在的網段（把自己的區網導走會斷線）；真的要導就自己指定。網段裡含有 Telepy 伺服器本身也沒關係：伺服器的位址會走原本的路，VPN 不會把自己的連線導進自己。預設只涵蓋裝置自己網卡所在的網段。雲端網路裡的裝置常常能經路由器連到別的子網：把那些也寫上，或用 `--all`。
 
@@ -502,7 +502,8 @@ telepy browse close "$ID"
 | `telepy sftp <target>` | 對裝置開 sftp | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy rsync [rsync 選項…] <from>… <to>` | 用同一個 ssh 跑 rsync 同步；`--identity`、`--ssh-opt`、`--via`、`--fallback` 放在 rsync 的選項前面 | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy forward <target> <host>[:port]` | 把裝置後面的一個 port 開到這台電腦（`ssh -L`）；`--open`、`--local`、`--https` | `tunnels:read` + 你的 SSH 金鑰 |
-| `telepy vpn <target> [<network>…]` | 直到按 Ctrl+C 前，連得到裝置後面的整個網段（TCP 與 DNS，`--dns-domain` 底下的名稱，可用 `--dns-server` 指定 DNS；加 `--carrier` 連 ping 和 UDP 也通）；沒加 `--carrier` 時裝置上不跑任何東西；斷了會自己重連；需要管理員權限（sudo；Windows 用系統管理員的終端機） | `tunnels:read` + 你的 SSH 金鑰 |
+| `telepy vpn-service [status\|install\|remove]` | 只有 Windows：選用的服務，裝了之後 `telepy vpn` 啟動時不必過 Windows 的提示；`status`（預設）顯示目前裝了什麼、用哪一種 | 不需要 |
+| `telepy vpn <target> [<network>…]` | 直到按 Ctrl+C 前，連得到裝置後面的整個網段（TCP 與 DNS，`--dns-domain` 底下的名稱，可用 `--dns-server` 指定 DNS；加 `--carrier` 連 ping 和 UDP 也通）；沒加 `--carrier` 時裝置上不跑任何東西；斷了會自己重連；需要管理員權限（sudo；Windows 是系統的提示或 Telepy VPN 服務） | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy config install` | 把 Telepy 的區塊放進 `~/.ssh/config`；指定通道或 `--all`、`--print`、`--file` | `tunnels:read` |
 | `telepy config fallback` | 顯示或設定網頁連接埠連不上時怎麼辦：`ask`、`always`、`never` | — |
 | `telepy config tidy` | 簡化 ssh 設定檔；`--check`、`--wildcards`、`--yes`、`--file`；不需要登入 | — |

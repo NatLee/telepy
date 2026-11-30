@@ -31,6 +31,7 @@ export const CLI_EXAMPLES = [
     { id: "forward", topic: "forward", lines: ["telepy forward <tunnel>@<account> localhost:80 --local 8080"], needs: ["tunnels:read", "ssh-key"], output: ["http://localhost:8080/", "Forwarding http://localhost:8080/ → localhost:80 behind office-pi. Press Ctrl+C to stop."] },
     { id: "forwardLan", topic: "forward", lines: ["telepy forward <tunnel>@<account> 192.168.1.1:443 --local 8443"], needs: ["tunnels:read", "ssh-key"], output: ["https://localhost:8443/", "Forwarding https://localhost:8443/ → 192.168.1.1:443 behind office-pi. Press Ctrl+C to stop."] },
     { id: "vpn", topic: "forward", lines: ["telepy vpn <tunnel>@<account> 192.168.1.0/24"], needs: ["tunnels:read", "ssh-key"], output: [] },
+    { id: "vpnService", topic: "forward", lines: ["telepy vpn-service install", "telepy vpn-service remove"], needs: [], output: [] },
     { id: "vpnAll", topic: "forward", lines: ["telepy vpn <tunnel>@<account> --all"], needs: ["tunnels:read", "ssh-key"], output: [] },
     { id: "vpnCheck", topic: "forward", lines: ["telepy vpn <tunnel>@<account> --all --check --probe 192.168.1.20:22"], needs: ["tunnels:read", "ssh-key"], output: [] },
     { id: "vpnDns", topic: "forward", lines: ["telepy vpn <tunnel>@<account> 192.168.1.0/24 --dns-domain corp.lan"], needs: ["tunnels:read", "ssh-key"], output: [] },

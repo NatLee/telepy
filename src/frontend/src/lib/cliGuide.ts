@@ -302,6 +302,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     { usage: "rsync [--identity …] [rsync options…] <from>… <to>", key: "rsync", needs: ["tunnels:read", "ssh-key"] },
     { usage: "forward <tunnel>[@account] <host>[:port] [--local N] [--open]", key: "forward", needs: ["tunnels:read", "ssh-key"] },
     { usage: "vpn <tunnel>[@account] [<network>… | --all] [--check [--probe <host:port>]] [--dns-domain <domain>] [--dns-server <ip>] [--carrier]", key: "vpn", needs: ["tunnels:read", "ssh-key"] },
+    { usage: "vpn-service [status|install|remove]", key: "vpn-service", needs: [] },
     { usage: "proxy [<tunnel>[@account]] [--port N] [--browser [<url>]]", key: "proxy", needs: ["proxy:use"] },
     { usage: "config install [<tunnel>…|--all] [--print] | tidy [--check] [--yes] | fallback [ask|always|never]", key: "config", needs: ["tunnels:read"] },
     { usage: "exec <tunnel>… [--label …] [--group …] -- <cmd>", key: "exec", needs: ["ssh:exec"] },

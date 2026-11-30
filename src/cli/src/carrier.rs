@@ -56,7 +56,7 @@ pub fn refusal(err: &str, tcp: &str, fallback: Fallback, tty: bool) -> String {
 
 /// 在終端機上問（ssh 自己問密碼也是這樣：stdin / stdout 是 SSH 連線本身）。沒有終端機 = None。
 /// Ask on the terminal (as ssh asks for passwords: stdin / stdout are the SSH stream). No terminal = None.
-fn ask_terminal(question: &str) -> Option<String> {
+pub(crate) fn ask_terminal(question: &str) -> Option<String> {
     use std::io::{BufRead, BufReader, Write};
     #[cfg(unix)]
     {
