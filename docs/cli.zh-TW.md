@@ -404,18 +404,20 @@ telepy vpn box --all                                   # 全部流量都經過�
 telepy vpn box --all --check --probe 192.168.1.20:22   # 先試試看，不需要管理員權限
 ```
 
-`telepy vpn` 讓這台電腦連得到裝置後面的網段，直到按 Ctrl+C：`ssh`、瀏覽器、資料庫工具，任何走 TCP 的程式連 `192.168.1.20` 都像人在那個網路上一樣。它會在這台電腦加一張網路卡和路由，所以會透過 sudo 問你的密碼。它在 macOS 和 Linux 上執行，目前沒有 Windows 版。在 Windows 上，`telepy forward` 可以連到一個位址，`telepy ssh <tunnel> -N -D 1080` 則給支援 SOCKS 代理的程式用。
+`telepy vpn` 讓這台電腦連得到裝置後面的網段，直到按 Ctrl+C：`ssh`、瀏覽器、資料庫工具，任何走 TCP 的程式連 `192.168.1.20` 都像人在那個網路上一樣。它會在這台電腦加一張網路卡和路由，所以需要管理員權限：macOS 和 Linux 上 sudo 會問你的密碼；Windows 上要在「以系統管理員身分執行」的終端機裡跑（細節見下面的 **在 Windows 上**）。
 
 **它不打擾裝置。** 裝置上什麼都不裝、不複製、不執行：沒有 shell、沒有腳本、也沒有 Python。每條連線都是裝置的 sshd 本來就會為 `ssh -L`、`ssh -D` 做的 TCP 轉送，所以只要 sshd 允許 TCP 轉送就能用（路由器上的 Dropbear 也行），裝置的紀錄裡也只會看到一次帶轉送的 SSH 登入。跟它很像的 sshuttle 會在裝置上跑一小段 Python 程式，`telepy vpn` 不會——除非你加 `--carrier`（見下面），那會啟動裝置上本來就有的 Telepy carrier。
 
 | | 會發生什麼事 |
 | --- | --- |
-| 這台電腦 | 一張網路卡（`utun` / `tun`），每個網段一條路由；用 `--dns-domain` 時再加上 `/etc/resolver/<網域>`（macOS）或這張網卡的 systemd-resolved 設定（Linux）。按 Ctrl+C 全部收掉。 |
+| 這台電腦 | 一張網路卡（`utun` / `tun`；Windows 上是名叫 `telepy` 的 Wintun 網路卡），每個網段一條路由；用 `--dns-domain` 時再加上 `/etc/resolver/<網域>`（macOS）、這張網卡的 systemd-resolved 設定（Linux）或一條名稱解析原則規則（Windows）。按 Ctrl+C 全部收掉。 |
 | 中間 | 一條經過 Telepy 的 SSH 連線（127.0.0.1 上的 `ssh -D`）。斷了的話 `telepy vpn` 會隔 1、2、4… 最多 30 秒重連，這段期間網路卡會留著。 |
 | 裝置上 | 它的 sshd 用你登入的帳號開出每條連線；加 `--carrier` 時還有 carrier 的 `vpn-agent`，只在 VPN 開著時跑 |
 | 名稱（`--dns-domain`） | 這台電腦用 198.18.128.0/17 裡的替身位址回答這個網域底下的名稱；連到替身位址的連線會用名稱交給裝置，由裝置的 sshd 照裝置自己的方式查（`/etc/hosts`、它的 DNS 伺服器…） |
 | 名稱（`--dns-server`） | 這個網域底下的名稱改問那台 DNS 伺服器，經裝置走 TCP：拿到真正的答案（各種紀錄都有），裝置是 Mac 也行 |
 | 連線 | VPN 先從裝置連，連上了才讓你程式的連線接通，所以連到沒開的埠會馬上「連線被拒」，不會看起來像開著 |
+
+**在 Windows 上。** 用「以系統管理員身分執行」開終端機或 PowerShell，在裡面跑同一個指令；`--check` 不需要管理員。網路卡由 `telepy.exe` 旁邊的 `wintun.dll` 建立：它是 WireGuard 專案的 Wintun 0.14.1，原封不動，用它自己的授權（發行 zip 裡的 `wintun-LICENSE.txt`），不是 Telepy 的一部分。檔案不在時（從比這版舊的版本 `telepy update` 上來），`telepy vpn` 會從同一個簽過的 Telepy 發行版拿，而且每次載入前都核對它的 SHA-256。路由用 `netsh` 加，按 Ctrl+C 或關掉視窗時跟著網路卡一起消失。一次只能開一個 VPN。
 
 指令裡沒給網段時，`telepy vpn` 會用 Telepy 從裝置學到的網段，並略過這台電腦自己也在的網段（把自己的區網導走會斷線）；真的要導就自己指定。網段裡含有 Telepy 伺服器本身也沒關係：伺服器的位址會走原本的路，VPN 不會把自己的連線導進自己。預設只涵蓋裝置自己網卡所在的網段。雲端網路裡的裝置常常能經路由器連到別的子網：把那些也寫上，或用 `--all`。
 
@@ -500,7 +502,7 @@ telepy browse close "$ID"
 | `telepy sftp <target>` | 對裝置開 sftp | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy rsync [rsync 選項…] <from>… <to>` | 用同一個 ssh 跑 rsync 同步；`--identity`、`--ssh-opt`、`--via`、`--fallback` 放在 rsync 的選項前面 | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy forward <target> <host>[:port]` | 把裝置後面的一個 port 開到這台電腦（`ssh -L`）；`--open`、`--local`、`--https` | `tunnels:read` + 你的 SSH 金鑰 |
-| `telepy vpn <target> [<network>…]` | 直到按 Ctrl+C 前，連得到裝置後面的整個網段（TCP 與 DNS，`--dns-domain` 底下的名稱，可用 `--dns-server` 指定 DNS；加 `--carrier` 連 ping 和 UDP 也通）；沒加 `--carrier` 時裝置上不跑任何東西；斷了會自己重連；會用 sudo 問密碼 | `tunnels:read` + 你的 SSH 金鑰 |
+| `telepy vpn <target> [<network>…]` | 直到按 Ctrl+C 前，連得到裝置後面的整個網段（TCP 與 DNS，`--dns-domain` 底下的名稱，可用 `--dns-server` 指定 DNS；加 `--carrier` 連 ping 和 UDP 也通）；沒加 `--carrier` 時裝置上不跑任何東西；斷了會自己重連；需要管理員權限（sudo；Windows 用系統管理員的終端機） | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy config install` | 把 Telepy 的區塊放進 `~/.ssh/config`；指定通道或 `--all`、`--print`、`--file` | `tunnels:read` |
 | `telepy config fallback` | 顯示或設定網頁連接埠連不上時怎麼辦：`ask`、`always`、`never` | — |
 | `telepy config tidy` | 簡化 ssh 設定檔；`--check`、`--wildcards`、`--yes`、`--file`；不需要登入 | — |

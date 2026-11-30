@@ -42,8 +42,8 @@ pub mod target;
 pub mod tidy;
 pub mod update;
 pub mod vpn;
-#[cfg(unix)]
 pub mod vpn_engine;
+pub mod wintun;
 
 /// `release_key.rs` 跟後端共用，兩邊都以 `crate::ssh_key` 找到 ssh-key crate。/ Shared with the backend: both reach ssh-key as `crate::ssh_key`.
 pub use ssh_key;
@@ -125,7 +125,7 @@ pub enum Cmd {
     Rsync(RsyncArgs),
     /// Bring a port behind a device to your computer (ssh -L through Telepy): `forward <tunnel> <host>[:port] --open` opens a LAN web page in your own browser
     Forward(ForwardArgs),
-    /// Reach whole networks behind a device as if you were there (TCP, plus names under chosen domains); nothing runs on the device, only its sshd forwards; asks for sudo here
+    /// Reach whole networks behind a device as if you were there (TCP, plus names under chosen domains); nothing runs on the device, only its sshd forwards; needs admin rights here (sudo, or an administrator terminal on Windows)
     Vpn(VpnArgs),
     /// A proxy on this computer whose connections leave from a device (HTTP proxy and SOCKS5 on 127.0.0.1): your own browser, curl or any tool then reaches the device's network and sites see its address; no SSH key, no admin rights; without a tunnel it lists the ones you may use
     Proxy(ProxyArgs),
@@ -1680,16 +1680,11 @@ fn rsync(api: &Api, a: &RsyncArgs) -> Result<i32> {
 /// （裝置的 sshd 開 direct-tcpip），再用 root 開虛擬網卡把網段導過去（`sudo telepy _vpn`）。裝置上不跑任何東西：
 /// 名稱也交給 sshd 用裝置自己的方式解析（假 IP，見 `vpn_engine.rs`）。SSH 斷了會自己重連。
 /// `telepy vpn <tunnel> [networks…]`: whole networks behind a device as if you were there. `ssh -D` gives SOCKS (the
-/// device's sshd opens direct-tcpip), then root brings up a TUN device routing the networks there (`sudo telepy _vpn`).
+/// device's sshd opens direct-tcpip), then root brings up a TUN device routing the networks there (`sudo telepy _vpn`; on Windows the whole command
+/// runs in an administrator terminal and the device is a Wintun adapter, see `wintun.rs`).
 /// Nothing runs on the device: names are handed to sshd too, which resolves them the device's way (fake IPs, see
 /// `vpn_engine.rs`). A dropped SSH connection is reconnected.
 fn vpn_cmd(api: &Api, a: &VpnArgs) -> Result<i32> {
-    // 這個平台沒有 VPN 引擎（Windows）：先講清楚並給能用的做法，不要先去查網段、路由再丟出不相干的錯。
-    // No VPN engine on this platform (Windows): say so first, with what does work there, instead of failing later on
-    // an unrelated check (the default-route lookup has no Windows form).
-    if !cfg!(unix) {
-        bail!(vpn::unsupported(&a.target));
-    }
     let d = dashboard(api)?;
     let (t, _) = resolve(&d.tunnels, &a.target)?;
     let name = name_of(&t);
@@ -1733,7 +1728,7 @@ fn vpn_cmd(api: &Api, a: &VpnArgs) -> Result<i32> {
         // 這邊另有其人的位址：自己的、閘道、DNS。/ Addresses that are someone else here: this computer's, its gateway, its DNS.
         let mut avoid: Vec<std::net::Ipv4Addr> = own.iter().map(|(ip, _)| *ip).collect();
         avoid.extend(own_default_route().and_then(|r| r.gateway));
-        avoid.extend(vpn::resolv_nameservers(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default()));
+        avoid.extend(own_nameservers());
         let (routes, skipped) = vpn::host_routes(&known, &shadow, &avoid);
         if !mine.is_empty() {
             let list = mine.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
@@ -1901,10 +1896,21 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
 
 /// 這台電腦原本的預設路由（不用 root 就讀得到）。/ This computer's own default route (readable without root).
 fn own_default_route() -> Option<vpn::DefaultRoute> {
-    let os = if cfg!(target_os = "macos") { vpn::Os::Macos } else { vpn::Os::Linux };
+    let os = vpn::this_os();
     let cmd = vpn::default_route_command(os);
     let out = Command::new(&cmd[0]).args(&cmd[1..]).stderr(std::process::Stdio::null()).output().ok()?;
     vpn::parse_default_route(os, &String::from_utf8_lossy(&out.stdout))
+}
+
+/// 這台電腦用的 DNS 伺服器（IPv4）。/ The DNS servers this computer uses (IPv4).
+fn own_nameservers() -> Vec<std::net::Ipv4Addr> {
+    if cfg!(windows) {
+        let cmd = vpn::windows_nameservers_command();
+        let out = Command::new(&cmd[0]).args(&cmd[1..]).stderr(std::process::Stdio::null()).output();
+        out.map(|o| vpn::address_lines(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+    } else {
+        vpn::resolv_nameservers(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default())
+    }
 }
 
 /// 這次 VPN 要做的事。/ What this VPN does.
@@ -1924,37 +1930,18 @@ struct VpnPlan {
 
 /// 這台電腦自己的 IPv4 位址與 prefix（不含回送）。/ This computer's own IPv4 addresses with their prefix (no loopback).
 pub(crate) fn local_addrs() -> Vec<(std::net::Ipv4Addr, u8)> {
-    #[cfg(unix)]
-    {
-        getifaddrs::getifaddrs()
-            .map(|it| {
-                it.filter_map(|i| match (i.address.ip_addr(), i.address.netmask()) {
-                    (Some(std::net::IpAddr::V4(ip)), Some(std::net::IpAddr::V4(mask))) if !ip.is_loopback() => Some((ip, u32::from(mask).count_ones() as u8)),
-                    _ => None,
-                })
-                .collect()
+    getifaddrs::getifaddrs()
+        .map(|it| {
+            it.filter_map(|i| match (i.address.ip_addr(), i.address.netmask()) {
+                (Some(std::net::IpAddr::V4(ip)), Some(std::net::IpAddr::V4(mask))) if !ip.is_loopback() => Some((ip, u32::from(mask).count_ones() as u8)),
+                _ => None,
             })
-            .unwrap_or_default()
-    }
-    #[cfg(not(unix))]
-    {
-        Vec::new()
-    }
-}
-
-#[cfg(not(unix))]
-fn vpn_run(_: &std::path::Path, _: &str, _: &[String], _: &VpnPlan, _: &str) -> Result<i32> {
-    bail!(vpn::unsupported("<tunnel>"))
-}
-
-#[cfg(not(unix))]
-#[allow(clippy::too_many_arguments)]
-fn vpn_check(_: &std::path::Path, _: &str, _: &[String], _: &VpnPlan, _: &str, _: &str, _: &[Value], _: &[String]) -> Result<i32> {
-    bail!(vpn::unsupported("<tunnel>"))
+            .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Ctrl-C / SIGTERM 之後收工（不讓 telepy 先走，等引擎把設定收回）。/ Set by Ctrl-C / SIGTERM: stop after the engine undid its setup.
-#[cfg(unix)]
 static VPN_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(unix)]
@@ -1962,14 +1949,17 @@ extern "C" fn vpn_on_stop(_: libc::c_int) {
     VPN_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
-#[cfg(unix)]
 fn vpn_stopping() -> bool {
     VPN_STOP.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// 引擎要收工了：顧 SSH 的那一邊不要再重連。/ The engine is stopping: the side keeping SSH up must not reconnect.
+pub(crate) fn vpn_stop_now() {
+    VPN_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Linux：telepy 被硬停（kill -9）時這個子程序跟著結束，不留一條連到裝置的線。
 /// Linux: the child ends with a killed telepy, so no line to the device is left behind.
-#[cfg(unix)]
 fn dies_with_us(c: &mut Command) {
     #[cfg(target_os = "linux")]
     unsafe {
@@ -1988,7 +1978,6 @@ fn dies_with_us(c: &mut Command) {
 /// The `--carrier` bridge: the privileged half connects to this 127.0.0.1 port and sends the 32-byte token first (kept
 /// in a file only this account can read); then another SSH session finds and starts the carrier's agent on the device,
 /// and the two are joined. One at a time; the engine reconnects when it drops.
-#[cfg(unix)]
 fn agent_bridge(make: impl Fn() -> Command + Send + 'static) -> Result<(u16, PathBuf, Vec<u8>)> {
     use rand::RngCore;
     use std::io::{Read, Write};
@@ -2000,8 +1989,16 @@ fn agent_bridge(make: impl Fn() -> Command + Send + 'static) -> Result<(u16, Pat
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("vpn-agent-{}.token", std::process::id()));
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path).context("writing the carrier bridge's token")?;
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create(true).truncate(true);
+        // Windows：設定目錄在使用者自己的 %APPDATA% 底下，本來就只有這個帳號（與管理員）讀得到。
+        // Windows: the config directory is under the user's own %APPDATA%, readable by this account (and administrators) only.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open.mode(0o600);
+        }
+        let mut f = open.open(&path).context("writing the carrier bridge's token")?;
         f.write_all(&token)?;
     }
     let expected = token.clone();
@@ -2045,7 +2042,6 @@ fn agent_bridge(make: impl Fn() -> Command + Send + 'static) -> Result<(u16, Pat
 /// 讀到多少就馬上寫多少。不用 `std::io::copy`：它在 Linux 用 splice，socket 到 pipe 會把資料留著等下一筆才送出，
 /// 一個 ping 要等到下一個 ping 才到裝置。/ Write whatever was read, at once. Not `std::io::copy`: on Linux it splices, and a
 /// socket-to-pipe splice holds data until more arrives, so one ping only reached the device with the next one.
-#[cfg(unix)]
 fn pump(from: &mut impl std::io::Read, to: &mut impl std::io::Write) {
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -2061,7 +2057,6 @@ fn pump(from: &mut impl std::io::Read, to: &mut impl std::io::Write) {
 }
 
 /// 開一條 `ssh -D`，等它的 SOCKS port 能連（最多 30 秒）。/ Start one `ssh -D` and wait until its SOCKS port answers.
-#[cfg(unix)]
 fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<std::process::Child, String> {
     let mut ssh = cmd.stderr(std::process::Stdio::piped()).spawn().map_err(|e| format!("cannot run ssh (is OpenSSH installed?): {e}"))?;
     // ssh 每條連不上的轉送都印一行（程式已經收到「連線被拒」，VPN 也說了）；裝置不准轉送要說清楚。
@@ -2102,7 +2097,6 @@ fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<std::process:
 }
 
 /// 顧著 `ssh -D`：斷了就隔 1、2、4…最多 30 秒重連，直到收工。/ Keep `ssh -D` up: reconnect after 1, 2, 4… ≤ 30 s until stopping.
-#[cfg(unix)]
 fn keep_socks(mut ssh: std::process::Child, make: impl Fn() -> Command, port: u16, tunnel: &str) {
     let pause = |secs: u64| {
         for _ in 0..secs * 10 {
@@ -2186,7 +2180,6 @@ fn wait_engine(helper: &mut std::process::Child) -> Result<i32> {
 /// `telepy vpn --check`: without starting the VPN, say what it would do (what is routed, what keeps its own path), then
 /// really open `ssh -D` and reach a few known hosts through the device (ones a scan saw with an open port, plus
 /// `--probe`). That walks the whole path except the TUN device, and needs no root.
-#[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
 fn vpn_check(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan, tunnel: &str, target: &str, hosts: &[Value], probes: &[String]) -> Result<i32> {
     let everything = plan.nets.iter().any(|n| n.prefix == 0);
@@ -2263,7 +2256,6 @@ fn vpn_check(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPl
 }
 
 /// 經本機的 SOCKS（`ssh -D`）連一個位址：連上就算。/ Connects to an address through the local SOCKS (`ssh -D`); connected = fine.
-#[cfg(unix)]
 fn socks_probe(socks_port: u16, ip: std::net::Ipv4Addr, port: u16) -> std::result::Result<(), String> {
     use std::io::{Read, Write};
     let limit = std::time::Duration::from_secs(8);
@@ -2290,8 +2282,19 @@ fn socks_probe(socks_port: u16, ip: std::net::Ipv4Addr, port: u16) -> std::resul
 
 /// `ssh -D` 開 SOCKS（裝置的 sshd 開 direct-tcpip，斷了自己重連），再用 root 開虛擬網卡把網段導過去。
 /// `ssh -D` for SOCKS (the device's sshd opens direct-tcpip; reconnected when it drops), then root brings up the TUN device.
-#[cfg(unix)]
+/// Windows：沒有 sudo 可以只把特權那一半升上去，所以整個指令要在系統管理員的終端機裡跑，引擎就在這個程序裡。
+/// Windows: there is no sudo to raise only the privileged half, so the whole command runs in an administrator terminal
+/// and the engine runs in this process.
 fn vpn_run(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan, tunnel: &str) -> Result<i32> {
+    #[cfg(windows)]
+    let wintun = {
+        if !wintun::elevated() {
+            bail!("telepy vpn adds a network adapter and routes, which needs administrator rights on Windows. Open the terminal as administrator (right-click Terminal or PowerShell → Run as administrator) and run the same command again. Everything else can be checked from here first: add --check.");
+        }
+        Some(wintun::ensure()?)
+    };
+    #[cfg(not(windows))]
+    let wintun: Option<PathBuf> = None;
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
     let make = {
         let (file, alias, extra) = (file.to_path_buf(), alias.to_string(), extra.to_vec());
@@ -2304,6 +2307,8 @@ fn vpn_run(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan
     };
     let ssh = start_socks(make(), port).map_err(|e| anyhow!("The SSH connection to {tunnel} didn't come up: {e}. Run with --ssh-opt -v to see why."))?;
     // 從這裡起 Ctrl-C 只是「收工」：等引擎收好再走。/ From here Ctrl-C means "stop": wait for the engine to clean up.
+    // （Windows：引擎自己接 Ctrl-C，收工時設 VPN_STOP。/ Windows: the engine takes Ctrl-C itself and sets VPN_STOP when it stops.)
+    #[cfg(unix)]
     unsafe {
         libc::signal(libc::SIGINT, vpn_on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
         libc::signal(libc::SIGTERM, vpn_on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
@@ -2327,7 +2332,11 @@ fn vpn_run(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan
     };
     let socks = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     // 已經是 root 就自己做；不然用 sudo 跑特權那一半（會問密碼）。/ As root do it here; otherwise sudo the privileged half.
-    let code = if unsafe { libc::geteuid() } == 0 {
+    #[cfg(unix)]
+    let in_process = unsafe { libc::geteuid() } == 0;
+    #[cfg(not(unix))]
+    let in_process = true;
+    let code = if in_process {
         let agent = bridge.as_ref().map(|(p, _, token)| (std::net::SocketAddr::from(([127, 0, 0, 1], *p)), token.clone()));
         vpn_engine::run(vpn_engine::Options {
             socks,
@@ -2339,6 +2348,7 @@ fn vpn_run(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan
             sshd_names: plan.sshd_names,
             bypass: plan.bypass.clone(),
             block_v6: plan.block_v6,
+            wintun,
         })
         .map(|_| 0)
     } else {
@@ -2355,8 +2365,7 @@ fn vpn_run(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan
             block_v6: plan.block_v6,
             owner: std::process::id(),
         };
-        let mut helper = Command::new("sudo").arg("--").arg(exe).args(vpn::helper_argv(&helper)).spawn().context("cannot run sudo")?;
-        wait_engine(&mut helper)
+        sudo_engine(&exe, &helper)
     };
     VPN_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = keeper.join();
@@ -2364,6 +2373,18 @@ fn vpn_run(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan
         let _ = std::fs::remove_file(path);
     }
     code
+}
+
+/// 用 sudo 跑特權那一半，等它結束。/ Run the privileged half under sudo and wait for it.
+#[cfg(unix)]
+fn sudo_engine(exe: &std::path::Path, helper: &vpn::Helper) -> Result<i32> {
+    let mut helper = Command::new("sudo").arg("--").arg(exe).args(vpn::helper_argv(helper)).spawn().context("cannot run sudo")?;
+    wait_engine(&mut helper)
+}
+
+#[cfg(not(unix))]
+fn sudo_engine(_: &std::path::Path, _: &vpn::Helper) -> Result<i32> {
+    bail!("telepy vpn runs its engine in the same process on this system")
 }
 
 /// `telepy _vpn`（root）：虛擬網卡、路由、DNS，轉到收工。/ `telepy _vpn` (root): the device, routes, DNS, until stopped.
@@ -2376,13 +2397,13 @@ fn vpn_helper(a: &VpnHelperArgs) -> Result<i32> {
             (Some(addr), Some(path)) => Some((addr, std::fs::read(path).context("reading the carrier bridge's token")?)),
             _ => None,
         };
-        vpn_engine::run(vpn_engine::Options { socks: a.socks, nets, dns_domains: domains, dns_server: a.dns_server, owner: a.owner, agent, sshd_names: !a.no_sshd_names, bypass: a.bypass.clone(), block_v6: a.block_v6 })?;
+        vpn_engine::run(vpn_engine::Options { socks: a.socks, nets, dns_domains: domains, dns_server: a.dns_server, owner: a.owner, agent, sshd_names: !a.no_sshd_names, bypass: a.bypass.clone(), block_v6: a.block_v6, wintun: None })?;
         Ok(0)
     }
     #[cfg(not(unix))]
     {
         let _ = a;
-        bail!(vpn::unsupported("<tunnel>"))
+        bail!("telepy vpn runs its engine in the same process on this system")
     }
 }
 
@@ -3344,8 +3365,16 @@ fn update_cmd(a: UpdateArgs) -> Result<i32> {
     }
     update::clean_leftovers(&exe);
     eprintln!("Downloading telepy {version} for {target}…");
-    let bytes = update::fetch_binary(&tag, target)?;
+    let (archive, name) = update::fetch_archive(&tag, target)?;
+    let bytes = update::extract_binary(&archive, &name)?;
     let reported = update::replace(&exe, &bytes)?;
+    // Windows：`telepy vpn` 用的網卡驅動跟著發行檔一起來，放在 telepy.exe 旁邊。/ Windows: the adapter driver `telepy vpn`
+    // uses comes in the release archive and lives beside telepy.exe.
+    if let Some(dll) = update::extract_named(&archive, &name, wintun::DLL) {
+        if let Err(e) = wintun::install(&exe, &dll) {
+            eprintln!("telepy was updated, but {} beside it was not ({e:#}); telepy vpn gets it again when it needs it.", wintun::DLL);
+        }
+    }
     println!("Updated {} from {VERSION} to {version} ({reported}).", exe.display());
     Ok(0)
 }

@@ -1,4 +1,4 @@
-//! `telepy vpn` 的引擎（要 root：開虛擬網卡、加路由）：虛擬網卡收到的 TCP 連線交給使用者空間的 TCP/IP 堆疊
+//! `telepy vpn` 的引擎（要 root，Windows 上是系統管理員：開虛擬網卡、加路由）：虛擬網卡收到的 TCP 連線交給使用者空間的 TCP/IP 堆疊
 //! （ipstack），每一條再經本機的 `ssh -D` SOCKS5（= 裝置的 sshd 開的 direct-tcpip）連到目的地。
 //!
 //! **先連再接**：新連線的 SYN 先攔下來，等裝置那頭真的連上了才交給堆疊回 SYN+ACK；連不上就回 RST，
@@ -9,7 +9,7 @@
 //! 問任何 DNS 伺服器的 UDP 查詢都改走 TCP 經裝置送過去。ping 與其他 UDP 不轉（SSH 只帶 TCP），回 ICMP
 //! 「禁止」讓程式馬上知道。SSH 斷了由 `lib.rs` 重連；這裡在斷線期間只是連不出去，不會收工。
 //!
-//! `telepy vpn`'s engine (needs root: a TUN device and routes). TCP connections reaching the TUN device are terminated
+//! `telepy vpn`'s engine (needs root, an administrator on Windows: a TUN device and routes). TCP connections reaching the TUN device are terminated
 //! by a userspace TCP/IP stack (ipstack), and each one goes on through the local `ssh -D` SOCKS5 (= a direct-tcpip
 //! channel the device's sshd opens).
 //!
@@ -56,6 +56,8 @@ pub struct Options {
     /// IPv6 也收進來拒絕掉（`--all`：不然雙協定的網站會直接從這台電腦出去）。
     /// Take IPv6 in and refuse it (`--all`: dual-stack sites would otherwise leave straight from this computer).
     pub block_v6: bool,
+    /// Windows：`wintun.dll` 的完整路徑（核對過的那一個）。/ Windows: the full path of `wintun.dll` (the checked one).
+    pub wintun: Option<std::path::PathBuf>,
 }
 
 /// 多久重查一次要繞開的主機（CDN 後面的伺服器會換位址）。/ How often the bypassed hosts are looked up again (a server behind a CDN changes addresses).
@@ -146,7 +148,7 @@ impl Bypass {
         if self.callers.len() >= CALLERS_MAX {
             // 滿了：放掉最久沒動靜的那個。/ Full: let go of the one quiet the longest.
             if let Some(oldest) = self.callers.iter().min_by_key(|(_, at)| **at).map(|(ip, _)| *ip) {
-                let _ = run_cmd(&vpn::bypass_del(os(), oldest));
+                let _ = run_cmd(&vpn::bypass_del(os(), &self.via, oldest));
                 self.callers.remove(&oldest);
             }
         }
@@ -168,7 +170,7 @@ impl Bypass {
         let now = Instant::now();
         let ages: Vec<(Ipv4Addr, Duration)> = self.callers.iter().map(|(ip, at)| (*ip, now.duration_since(*at))).collect();
         for ip in vpn::callers_gone(&ages, connected, CALLER_KEEP) {
-            let _ = run_cmd(&vpn::bypass_del(os(), ip));
+            let _ = run_cmd(&vpn::bypass_del(os(), &self.via, ip));
             self.callers.remove(&ip);
         }
         // 還連著的重新計時。/ Those still connected start their time again.
@@ -182,7 +184,7 @@ impl Bypass {
     fn undo(&mut self) {
         self.done = true;
         for ip in self.added.iter().chain(self.callers.keys()) {
-            let _ = run_cmd(&vpn::bypass_del(os(), *ip));
+            let _ = run_cmd(&vpn::bypass_del(os(), &self.via, *ip));
         }
         self.added.clear();
         self.callers.clear();
@@ -206,24 +208,43 @@ const READY_FOR: Duration = Duration::from_secs(30);
 const NOTE_EVERY: Duration = Duration::from_secs(60);
 
 fn os() -> Os {
-    if cfg!(target_os = "macos") {
-        Os::Macos
-    } else {
-        Os::Linux
-    }
+    vpn::this_os()
 }
+
+/// Windows 上虛擬網卡的名字（網路連線裡看得到）。/ The adapter's name on Windows (shown in Network Connections).
+#[cfg(windows)]
+const ADAPTER: &str = "telepy";
+#[cfg(windows)]
+const ADAPTER_GUID: u128 = 0x7e1e_9a00_5c1d_4b7e_9f3a_7465_6c65_7079;
 
 /// 開網卡、加路由、設 DNS，轉到 Ctrl-C / SIGTERM / SIGHUP / 啟動它的 telepy 不在為止，最後把 DNS 設定收回。
 /// Bring the device up, route, set DNS, relay until Ctrl-C / SIGTERM / SIGHUP / the starting telepy is gone, then undo DNS.
 pub fn run(o: Options) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     rt.block_on(async move {
-        let mut builder = tun_rs::DeviceBuilder::new().ipv4(TUN_ADDR, 30u8, Some(DNS_ADDR)).mtu(MTU);
+        // Windows：不給對端位址——tun-rs 在那裡會把它當成「預設閘道」加一條 0.0.0.0/0，只導一個網段的 VPN 也會搶走全部流量。
+        // 198.18.0.2 本來就在這張網卡的 /30 裡，直接到得了。
+        // Windows: no peer address — there tun-rs turns it into a default gateway (a 0.0.0.0/0 route), so a VPN for one
+        // network would take all traffic. 198.18.0.2 is inside the adapter's own /30 and reachable anyway.
+        let peer = if cfg!(windows) { None } else { Some(DNS_ADDR) };
+        let mut builder = tun_rs::DeviceBuilder::new().ipv4(TUN_ADDR, 30u8, peer).mtu(MTU);
         if o.block_v6 {
             builder = builder.ipv6(vpn::TUN_V6, 64u8);
         }
-        let dev = builder.build_async().context("cannot create the network device (run as root / with sudo)")?;
-        let name = dev.name().context("the network device has no name")?;
+        #[cfg(windows)]
+        {
+            // 固定的識別碼：Windows 每看到一張新識別碼的網卡就多記一個「網路 N」；固定就只有一個。
+            // A fixed identifier: Windows keeps one more "Network N" profile for every new adapter GUID; fixed means one.
+            builder = builder.name(ADAPTER).device_guid(ADAPTER_GUID);
+            if let Some(dll) = &o.wintun {
+                builder = builder.wintun_file(dll.display().to_string());
+            }
+        }
+        let how = if cfg!(windows) { "open the terminal as administrator" } else { "run as root / with sudo" };
+        let dev = builder.build_async().with_context(|| format!("cannot create the network device ({how})"))?;
+        let shown = dev.name().context("the network device has no name")?;
+        // 指令裡怎麼指這張網卡：Windows 用介面編號，其他用名字。/ How commands name the device: its interface index on Windows, its name elsewhere.
+        let name = if cfg!(windows) { dev.if_index().context("the network device has no interface index")?.to_string() } else { shown.clone() };
         // 先讓 Telepy 伺服器留在原本的路上，再把網段導進來（順序反了會有一瞬間自己咬自己）。
         // The Telepy server's exceptions go in first, the networks after (the other order swallows the connection for a moment).
         let bypass = Bypass::set_up(&o.bypass)?.map(|b| Arc::new(Mutex::new(b)));
@@ -258,7 +279,7 @@ pub fn run(o: Options) -> Result<()> {
             }
         }
         for cmd in vpn::route_commands(os(), &name, &routed) {
-            if let Err(e) = run_cmd(&cmd).with_context(|| format!("adding the route ({})", cmd.join(" "))) {
+            if let Err(e) = run_cmd_settled(&cmd).with_context(|| format!("adding the route ({})", cmd.join(" "))) {
                 undo_bypass(&bypass);
                 return Err(e);
             }
@@ -299,7 +320,7 @@ pub fn run(o: Options) -> Result<()> {
         };
         let v6 = if o.block_v6 { " IPv6 is refused while it runs, so nothing leaves around the VPN." } else { "" };
         let nets = if o.nets.iter().any(|n| n.prefix == 0) { "everything".to_string() } else { nets };
-        eprintln!("VPN up on {name}: {nets}{dns_note}. {carries}.{kept}{v6} Press Ctrl-C to stop.");
+        eprintln!("VPN up on {shown}: {nets}{dns_note}. {carries}.{kept}{v6} Press Ctrl-C to stop.");
         let block_v6 = o.block_v6;
 
         let dev = Arc::new(dev);
@@ -407,8 +428,12 @@ pub fn run(o: Options) -> Result<()> {
         let mut stack = IpStack::new(cfg, Packets { rx: from_dev, tx: to_dev });
 
         // 關掉終端機（SIGHUP）也要收好。/ A closed terminal (SIGHUP) cleans up too.
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
+        #[cfg(unix)]
+        let (mut term, mut hangup) = (tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?, tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?);
+        // Windows：關掉視窗、Ctrl+Break。關視窗後系統只給幾秒，路由會跟著網卡一起消失。
+        // Windows: a closed window, Ctrl+Break. After a closed window the system allows a few seconds; the routes go with the adapter anyway.
+        #[cfg(windows)]
+        let (mut term, mut hangup) = (tokio::signal::windows::ctrl_close()?, tokio::signal::windows::ctrl_break()?);
         let mut watch = tokio::time::interval(Duration::from_secs(2));
         // 例外路由的維護（另一條執行緒：查名稱、跑指令會卡住）：有人連進來就加、定期重查 Telepy 伺服器的位址、
         // 定期看連線表（在聽的埠、誰已經走了）。
@@ -478,6 +503,9 @@ pub fn run(o: Options) -> Result<()> {
                 }
             }
         };
+        // 先讓顧 SSH 的那一邊知道是收工，不是斷線（Windows 上 Ctrl-C 同時也停掉了 ssh）。
+        // Tell the side keeping SSH up that this is the end, not a drop (on Windows Ctrl-C stopped ssh too).
+        crate::vpn_stop_now();
         reader.abort();
         writer.abort();
         dns.undo();
@@ -489,6 +517,13 @@ pub fn run(o: Options) -> Result<()> {
 }
 
 /// 這個程序還在不在（root 對誰都能 `kill(pid, 0)`）。/ Whether a process still exists.
+#[cfg(not(unix))]
+fn alive(_: u32) -> bool {
+    // Windows 上引擎就在 `telepy vpn` 自己裡面，沒有另一個要顧的程序。/ On Windows the engine runs inside `telepy vpn` itself.
+    true
+}
+
+#[cfg(unix)]
 fn alive(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
     let found = unsafe { libc::kill(pid, 0) } == 0;
@@ -498,9 +533,26 @@ fn alive(pid: u32) -> bool {
 fn run_cmd(cmd: &[String]) -> Result<()> {
     let out = std::process::Command::new(&cmd[0]).args(&cmd[1..]).output().with_context(|| format!("cannot run {}", cmd[0]))?;
     if !out.status.success() {
-        bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
+        // netsh 把錯誤印在 stdout（而且是系統語言的編碼）。/ netsh prints its errors on stdout (in the system's own encoding).
+        let said = if out.stderr.iter().any(|b| !b.is_ascii_whitespace()) { &out.stderr } else { &out.stdout };
+        bail!("{}", String::from_utf8_lossy(said).trim());
     }
     Ok(())
+}
+
+/// 加路由。Windows 上網卡剛建好的頭一兩秒系統可能還沒認得它，所以失敗就再試幾次。
+/// Add a route. On Windows the system may not know a brand-new adapter for a second or two, so a failure is retried a few times.
+fn run_cmd_settled(cmd: &[String]) -> Result<()> {
+    let tries = if cfg!(windows) { 10 } else { 1 };
+    let mut last = run_cmd(cmd);
+    for _ in 1..tries {
+        if last.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        last = run_cmd(cmd);
+    }
+    last
 }
 
 /// (程式那頭, 目的地)。/ (the program's end, the destination).
@@ -1016,11 +1068,13 @@ async fn dns_relay(ctx: Arc<Ctx>, mut udp: ipstack::IpStackUdpStream, server: Ip
 struct Dns {
     domains: Vec<String>,
     files: Vec<String>,
+    /// 收工時要跑的指令（Windows 的名稱規則）。/ Commands to run at the end (the Windows name rules).
+    undo: Vec<Vec<String>>,
 }
 
 impl Dns {
     fn set_up(dev: &str, domains: &[String]) -> Result<Dns> {
-        let mut d = Dns { domains: vec![], files: vec![] };
+        let mut d = Dns { domains: vec![], files: vec![], undo: vec![] };
         if domains.is_empty() {
             return Ok(d);
         }
@@ -1044,6 +1098,17 @@ impl Dns {
                     eprintln!("  This computer has no systemd-resolved (resolvectl), so lookups aren't sent here on their own. Ask {DNS_ADDR} directly, e.g. dig @{DNS_ADDR} <name>.");
                 }
             }
+            Os::Windows => {
+                d.domains = domains.to_vec();
+                d.undo.push(vpn::windows_nrpt_remove(domains));
+                // 第一條是清掉上次留下的（沒有也無妨），其餘才是加規則。/ The first clears leftovers (fine if there are none); the rest add the rules.
+                let cmds = vpn::windows_nrpt_add(domains);
+                let _ = run_cmd(&cmds[0]);
+                let failed = cmds.iter().skip(1).filter_map(|c| run_cmd(c).err()).collect::<Vec<_>>().pop();
+                if let Some(e) = failed {
+                    eprintln!("  Windows did not take the name rule ({e:#}), so lookups aren't sent here on their own. Ask {DNS_ADDR} directly, e.g. nslookup <name> {DNS_ADDR}.");
+                }
+            }
         }
         Ok(d)
     }
@@ -1051,6 +1116,9 @@ impl Dns {
     fn undo(&self) {
         for f in &self.files {
             let _ = std::fs::remove_file(f);
+        }
+        for cmd in &self.undo {
+            let _ = run_cmd(cmd);
         }
     }
 }

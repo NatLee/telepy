@@ -22,6 +22,10 @@ use serde_json::Value;
 /// The TUN address and its "DNS server" (RFC 2544 benchmark range: never a real network).
 pub const TUN_ADDR: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
 pub const DNS_ADDR: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
+/// 虛擬網卡那一小段（198.18.0.0/30）的廣播位址。/ The broadcast address of the TUN device's own little network (198.18.0.0/30).
+pub const TUN_BROADCAST: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 3);
+/// 那一小段的網路位址：有些程式（Steam 的區網探索）拿它當廣播位址用。/ That network's own address: some programs (Steam's LAN discovery) broadcast to it.
+pub const TUN_NETWORK: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 0);
 /// 發給名稱的假位址從這裡來（198.18.128.0/17，三萬多個）。/ Fake addresses for names come from here (198.18.128.0/17).
 pub const FAKE_NET: Net = Net { addr: Ipv4Addr::new(198, 18, 128, 0), prefix: 17 };
 /// 假位址的 TTL：短，換了機器很快就重問。/ A short TTL for fake answers.
@@ -415,6 +419,13 @@ pub enum Refused {
 
 pub fn classify(p: &[u8]) -> Inbound {
     let Some(ip) = parse_ipv4(p) else { return Inbound::Drop };
+    // 群播與廣播（mDNS、LLMNR、SSDP、NetBIOS、IGMP…）是系統對每張網卡都會喊的，不是誰要連去哪裡：安靜丟掉，
+    // 不回「禁止」也不提醒。Windows 對新網卡喊得特別多。
+    // Multicast and broadcast (mDNS, LLMNR, SSDP, NetBIOS, IGMP…) are what a system shouts on every interface, not
+    // someone connecting somewhere: dropped quietly, with no refusal and no note. Windows shouts a lot on a new adapter.
+    if ip.dst.is_multicast() || ip.dst.is_broadcast() || ip.dst == TUN_BROADCAST || ip.dst == TUN_NETWORK {
+        return Inbound::Drop;
+    }
     match ip.proto {
         PROTO_TCP => tcp_syn(p).map_or(Inbound::Pass, Inbound::Connect),
         PROTO_UDP => {
@@ -552,6 +563,34 @@ pub fn helper_argv(h: &Helper) -> Vec<String> {
 pub enum Os {
     Macos,
     Linux,
+    /// 虛擬網卡是 Wintun；指令裡的「網卡」是介面編號（名稱可能有空白或被系統改掉）。
+    /// The device is a Wintun adapter; "the interface" in commands is its index (a name may hold blanks or be changed by the system).
+    Windows,
+}
+
+/// 這個 binary 跑在哪種系統。/ The OS this binary runs on.
+pub fn this_os() -> Os {
+    if cfg!(target_os = "macos") {
+        Os::Macos
+    } else if cfg!(windows) {
+        Os::Windows
+    } else {
+        Os::Linux
+    }
+}
+
+/// Windows：`netsh interface <ipv4|ipv6> <add|delete> route …` 的開頭。`store=active` = 不寫進開機設定，重開機就沒了。
+/// Windows: the start of `netsh interface <ipv4|ipv6> <add|delete> route …`. `store=active` = never written to the boot
+/// configuration, so a restart clears whatever a crash left.
+fn netsh_route(family: &str, verb: &str, prefix: &str, dev: &str) -> Vec<String> {
+    vec!["netsh".into(), "interface".into(), family.into(), verb.into(), "route".into(), format!("prefix={prefix}"), format!("interface={dev}"), "store=active".into()]
+}
+
+/// Windows PowerShell（每台 Windows 10 / 11 都有）跑一段指令：輸出是我們自己排的 ASCII，不受系統語言影響。
+/// One script through Windows PowerShell (on every Windows 10 / 11): the output is ASCII we format ourselves, so the
+/// system language doesn't matter.
+pub fn powershell(script: &str) -> Vec<String> {
+    vec!["powershell".into(), "-NoProfile".into(), "-NonInteractive".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-Command".into(), script.into()]
 }
 
 /// 把網段導進虛擬網卡的指令。/ The commands routing the networks into the TUN device.
@@ -560,8 +599,48 @@ pub fn route_commands(os: Os, dev: &str, nets: &[Net]) -> Vec<Vec<String>> {
         .map(|n| match os {
             Os::Macos => vec!["route".into(), "-q".into(), "-n".into(), "add".into(), "-net".into(), n.to_string(), "-interface".into(), dev.into()],
             Os::Linux => vec!["ip".into(), "route".into(), "replace".into(), n.to_string(), "dev".into(), dev.into()],
+            // 0.0.0.0 = 直接在這張網卡上（Wintun 是第三層的網卡，沒有鄰居要找）。/ 0.0.0.0 = on-link (Wintun is a layer-3 adapter: no neighbour to find).
+            Os::Windows => [netsh_route("ipv4", "add", &n.to_string(), dev), vec!["nexthop=0.0.0.0".into()]].concat(),
         })
         .collect()
+}
+
+/// Windows 的名稱規則（NRPT）註解：收工時靠它認出自己加的。/ The comment on Windows name rules (NRPT): how our own are found again.
+pub const NRPT_COMMENT: &str = "telepy vpn";
+
+/// Windows：這些網域底下的名字問 VPN（名稱解析原則表 NRPT，每個網域一條規則）。先清掉上次沒收乾淨的同名規則。
+/// Windows: names under these domains are asked of the VPN (the Name Resolution Policy Table, one rule per domain).
+/// Rules of ours left by a run that could not clean up are removed first.
+pub fn windows_nrpt_add(domains: &[String]) -> Vec<Vec<String>> {
+    let mut out = vec![windows_nrpt_remove(domains)];
+    for d in domains {
+        out.push(powershell(&format!("Add-DnsClientNrptRule -Namespace '.{d}' -NameServers '{DNS_ADDR}' -Comment '{NRPT_COMMENT}' -ErrorAction Stop")));
+    }
+    out
+}
+
+/// Windows：拿掉我們加的那些規則（只動註解是我們的、網域也對得上的）。/ Windows: remove those rules (only ones with our comment and one of these domains).
+pub fn windows_nrpt_remove(domains: &[String]) -> Vec<String> {
+    let names = domains.iter().map(|d| format!("'.{d}'")).collect::<Vec<_>>().join(",");
+    powershell(&format!(
+        "$n = @({names}); Get-DnsClientNrptRule | Where-Object {{ $_.Comment -eq '{NRPT_COMMENT}' -and ($_.Namespace | Where-Object {{ $n -contains $_ }}) }} | ForEach-Object {{ Remove-DnsClientNrptRule -Name $_.Name -Force }}"
+    ))
+}
+
+/// Windows：這台電腦用的 IPv4 DNS 伺服器，一行一個。/ Windows: this computer's IPv4 DNS servers, one a line.
+pub fn windows_nameservers_command() -> Vec<String> {
+    powershell("(Get-DnsClientServerAddress -AddressFamily IPv4).ServerAddresses")
+}
+
+/// 一行一個位址的輸出裡的 IPv4。/ The IPv4 addresses in one-a-line output.
+pub fn address_lines(text: &str) -> Vec<Ipv4Addr> {
+    let mut out: Vec<Ipv4Addr> = Vec::new();
+    for ip in text.lines().filter_map(|l| l.trim().parse().ok()) {
+        if !out.contains(&ip) {
+            out.push(ip);
+        }
+    }
+    out
 }
 
 /// macOS：每個網域一個 `/etc/resolver/<網域>`，只有這些名字問 VPN。/ macOS: one `/etc/resolver/<domain>` per domain.
@@ -617,6 +696,12 @@ pub fn default_route_command(os: Os) -> Vec<String> {
     match os {
         Os::Macos => ["route", "-n", "get", "default"].map(String::from).to_vec(),
         Os::Linux => ["ip", "-4", "route", "show", "default"].map(String::from).to_vec(),
+        // 每條預設路由一行「總 metric 下一站 介面編號」，只看接著的介面。`route print` 的欄位會跟著系統語言變，不用它。
+        // One line per default route, "total-metric next-hop interface-index", connected interfaces only. `route print`
+        // changes with the system language, so it isn't used.
+        Os::Windows => powershell(
+            "Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | ForEach-Object { $i = Get-NetIPInterface -InterfaceIndex $_.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue; if ($i -and $i.ConnectionState -eq 'Connected') { '{0} {1} {2}' -f ($_.RouteMetric + $i.InterfaceMetric), $_.NextHop, $_.ifIndex } }",
+        ),
     }
 }
 
@@ -636,6 +721,18 @@ pub fn parse_default_route(os: Os, text: &str) -> Option<DefaultRoute> {
             let after = |key: &str| words.iter().position(|w| *w == key).and_then(|i| words.get(i + 1)).copied();
             Some(DefaultRoute { gateway: after("via").and_then(|g| g.parse().ok()), dev: after("dev")?.to_string() })
         }
+        // 「metric 下一站 介面編號」：取 metric 最小的；下一站 0.0.0.0 = 沒有閘道（直接在那張網卡上）。
+        // "metric next-hop interface-index": the lowest metric wins; a next hop of 0.0.0.0 = no gateway (on-link).
+        Os::Windows => text
+            .lines()
+            .filter_map(|l| {
+                let w: Vec<&str> = l.split_whitespace().collect();
+                let [metric, hop, dev] = w.as_slice() else { return None };
+                let (metric, hop, _) = (metric.parse::<u64>().ok()?, hop.parse::<Ipv4Addr>().ok()?, dev.parse::<u32>().ok()?);
+                Some((metric, DefaultRoute { gateway: (!hop.is_unspecified()).then_some(hop), dev: dev.to_string() }))
+            })
+            .min_by_key(|(metric, _)| *metric)
+            .map(|(_, route)| route),
     }
 }
 
@@ -646,21 +743,25 @@ pub fn bypass_add(os: Os, via: &DefaultRoute, ip: Ipv4Addr) -> Vec<String> {
     let mut out: Vec<String> = match os {
         Os::Macos => vec!["route".into(), "-q".into(), "-n".into(), "add".into(), "-host".into(), ip.to_string()],
         Os::Linux => vec!["ip".into(), "route".into(), "replace".into(), format!("{ip}/32")],
+        Os::Windows => netsh_route("ipv4", "add", &format!("{ip}/32"), &via.dev),
     };
     match (os, via.gateway) {
         (Os::Macos, Some(gw)) => out.push(gw.to_string()),
         (Os::Macos, None) => out.extend(["-interface".to_string(), via.dev.clone()]),
         (Os::Linux, Some(gw)) => out.extend(["via".to_string(), gw.to_string(), "dev".to_string(), via.dev.clone()]),
         (Os::Linux, None) => out.extend(["dev".to_string(), via.dev.clone()]),
+        (Os::Windows, gw) => out.push(format!("nexthop={}", gw.unwrap_or(Ipv4Addr::UNSPECIFIED))),
     }
     out
 }
 
 /// 收工時把那條例外路由拿掉。/ Removes that exception when the VPN stops.
-pub fn bypass_del(os: Os, ip: Ipv4Addr) -> Vec<String> {
+pub fn bypass_del(os: Os, via: &DefaultRoute, ip: Ipv4Addr) -> Vec<String> {
     match os {
         Os::Macos => vec!["route".into(), "-q".into(), "-n".into(), "delete".into(), "-host".into(), ip.to_string()],
         Os::Linux => vec!["ip".into(), "route".into(), "del".into(), format!("{ip}/32")],
+        // netsh 刪路由要說是哪張網卡上的。/ netsh wants to know which interface the route is on.
+        Os::Windows => netsh_route("ipv4", "delete", &format!("{ip}/32"), &via.dev),
     }
 }
 
@@ -674,6 +775,7 @@ pub fn v6_routes(os: Os, dev: &str) -> Vec<Vec<String>> {
         .map(|n| match os {
             Os::Macos => vec!["route".into(), "-q".into(), "-n".into(), "add".into(), "-inet6".into(), "-net".into(), (*n).to_string(), "-interface".into(), dev.into()],
             Os::Linux => vec!["ip".into(), "-6".into(), "route".into(), "replace".into(), (*n).to_string(), "dev".into(), dev.into()],
+            Os::Windows => netsh_route("ipv6", "add", n, dev),
         })
         .collect()
 }
@@ -856,6 +958,9 @@ pub fn sockets_command(os: Os) -> Vec<String> {
     match os {
         Os::Macos => vec!["netstat".into(), "-anp".into(), "tcp".into()],
         Os::Linux => vec!["ss".into(), "-Htan".into()],
+        // 不加 `-p TCP`：那樣只列 IPv4，聽在 `[::]` 上（兩種協定都收）的埠就看不到。/ Without `-p TCP`, which lists IPv4 only
+        // and so misses ports listening on `[::]` (both protocols).
+        Os::Windows => vec!["netstat".into(), "-an".into()],
     }
 }
 
@@ -864,7 +969,7 @@ pub fn sockets_command(os: Os) -> Vec<String> {
 fn split_endpoint(os: Os, raw: &str) -> Option<(&str, &str)> {
     let (addr, port) = raw.rsplit_once(match os {
         Os::Macos => '.',
-        Os::Linux => ':',
+        Os::Linux | Os::Windows => ':',
     })?;
     Some((addr.trim_start_matches('[').trim_end_matches(']'), port))
 }
@@ -884,6 +989,10 @@ pub fn parse_sockets(os: Os, text: &str) -> Sockets {
         let (local, peer, state) = match os {
             Os::Macos if w.len() >= 6 && w[0].starts_with("tcp") => (w[3], w[4], w[5]),
             Os::Linux if w.len() >= 5 => (w[3], w[4], w[0]),
+            // Windows：TCP 本機 對方 狀態。狀態的字會跟著系統語言變，在聽的埠改用「對方是 …:0」認。
+            // Windows: TCP local peer state. The state word follows the system language, so a listening port is told
+            // by its peer being `…:0`.
+            Os::Windows if w.len() >= 3 && w[0] == "TCP" => (w[1], w[2], if w[2].ends_with(":0") { "LISTEN" } else { "" }),
             _ => continue,
         };
         let Some((_, port)) = split_endpoint(os, local) else { continue };
@@ -939,26 +1048,10 @@ pub fn reconnect_delay(attempt: u32) -> u64 {
     (1u64 << attempt.min(5)).min(30)
 }
 
-/// 沒有 VPN 引擎的平台（Windows）上的說明：講明白，並給那裡能用的兩條路。
-/// What `telepy vpn` says where it has no engine (Windows): the plain fact, and the two ways that do work there.
-pub fn unsupported(target: &str) -> String {
-    format!(
-        "telepy vpn runs on macOS and Linux; there is no Windows version yet.\n  One address: telepy forward {target} 192.168.1.20:8080\n  Programs that take a SOCKS proxy (browsers, curl): telepy ssh {target} -N -D 1080, then set the proxy to 127.0.0.1:1080"
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
-
-    #[test]
-    fn the_refusal_names_what_works_instead() {
-        let text = unsupported("box@pi");
-        assert!(text.starts_with("telepy vpn runs on macOS and Linux"));
-        assert!(text.contains("telepy forward box@pi "));
-        assert!(text.contains("telepy ssh box@pi -N -D 1080"));
-    }
 
     #[test]
     fn networks_are_read_and_aligned() {
@@ -1045,6 +1138,57 @@ mod tests {
     }
 
     #[test]
+    fn windows_commands_and_what_they_print() {
+        let nets = [parse_net("10.77.0.0/24").unwrap()];
+        // 網卡用介面編號指。/ The adapter is named by its interface index.
+        assert_eq!(route_commands(Os::Windows, "23", &nets), [["netsh", "interface", "ipv4", "add", "route", "prefix=10.77.0.0/24", "interface=23", "store=active", "nexthop=0.0.0.0"]]);
+        assert_eq!(v6_routes(Os::Windows, "23")[0], ["netsh", "interface", "ipv6", "add", "route", "prefix=::/1", "interface=23", "store=active"]);
+        // 兩條預設路由（有線 25、另一個 VPN 5 且沒有閘道）：取 metric 小的。/ Two default routes: the lower metric wins.
+        let via = parse_default_route(Os::Windows, "25 192.168.0.1 12\r\n").unwrap();
+        assert_eq!(via, DefaultRoute { gateway: Some(Ipv4Addr::new(192, 168, 0, 1)), dev: "12".into() });
+        let ip = Ipv4Addr::new(203, 0, 113, 9);
+        assert_eq!(bypass_add(Os::Windows, &via, ip), ["netsh", "interface", "ipv4", "add", "route", "prefix=203.0.113.9/32", "interface=12", "store=active", "nexthop=192.168.0.1"]);
+        assert_eq!(bypass_del(Os::Windows, &via, ip), ["netsh", "interface", "ipv4", "delete", "route", "prefix=203.0.113.9/32", "interface=12", "store=active"]);
+        let p2p = parse_default_route(Os::Windows, "25 192.168.0.1 12\r\n5 0.0.0.0 31\r\n").unwrap();
+        assert_eq!(p2p, DefaultRoute { gateway: None, dev: "31".into() });
+        assert_eq!(bypass_add(Os::Windows, &p2p, ip).last().unwrap(), "nexthop=0.0.0.0");
+        assert_eq!(parse_default_route(Os::Windows, ""), None);
+        assert_eq!(parse_default_route(Os::Windows, "Get-NetRoute : No MSFT_NetRoute objects found\r\n"), None);
+        assert_eq!(default_route_command(Os::Windows)[0], "powershell");
+
+        // `netstat -an`：狀態欄是系統語言（這裡是中文），UDP 與 IPv6 的行也在。/ `netstat -an`: the state column is in
+        // the system language, and UDP / IPv6 lines are there too.
+        let text = "\r\n使用中連線\r\n\r\n  協定   本機位址               外部位址               狀態\r\n  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING\r\n  TCP    0.0.0.0:3389           0.0.0.0:0              接聽中\r\n  TCP    192.168.0.211:3389     203.0.113.7:50544      ESTABLISHED\r\n  TCP    192.168.0.211:50112    198.51.100.4:443       ESTABLISHED\r\n  TCP    [::]:8080              [::]:0                 LISTENING\r\n  TCP    [fe80::1%12]:8080      [fe80::2%12]:51000     ESTABLISHED\r\n  UDP    0.0.0.0:500            *:*\r\n";
+        let s = parse_sockets(Os::Windows, text);
+        assert_eq!(s.listening, HashSet::from([135, 3389, 8080]));
+        assert_eq!(s.connected, [(3389, Ipv4Addr::new(203, 0, 113, 7)), (50112, Ipv4Addr::new(198, 51, 100, 4))]);
+        assert_eq!(s.callers(), [Ipv4Addr::new(203, 0, 113, 7)]);
+        assert_eq!(sockets_command(Os::Windows), ["netstat", "-an"]);
+
+        // 名稱規則：先清舊的，再一個網域一條；收工只拿掉自己的。/ Name rules: clear old ones, then one per domain; only ours are removed.
+        let rules = windows_nrpt_add(&["corp.lan".to_string()]);
+        assert_eq!(rules.len(), 2);
+        assert!(rules[0].last().unwrap().contains("Remove-DnsClientNrptRule") && rules[0].last().unwrap().contains("'telepy vpn'"));
+        assert!(rules[1].last().unwrap().starts_with("Add-DnsClientNrptRule -Namespace '.corp.lan' -NameServers '198.18.0.2' -Comment 'telepy vpn'"));
+        assert_eq!(address_lines("192.168.0.1\r\n8.8.8.8\r\n192.168.0.1\r\n\r\nfe80::1\r\n"), [Ipv4Addr::new(192, 168, 0, 1), Ipv4Addr::new(8, 8, 8, 8)]);
+    }
+
+    #[test]
+    fn what_a_system_shouts_on_every_interface_is_dropped_quietly() {
+        let udp = |dst: Ipv4Addr, port: u16| udp_packet(SocketAddrV4::new(TUN_ADDR, 5353), SocketAddrV4::new(dst, port), b"x");
+        assert_eq!(classify(&udp(Ipv4Addr::new(224, 0, 0, 251), 5353)), Inbound::Drop);
+        assert_eq!(classify(&udp(Ipv4Addr::new(239, 255, 255, 250), 1900)), Inbound::Drop);
+        assert_eq!(classify(&udp(Ipv4Addr::BROADCAST, 67)), Inbound::Drop);
+        assert_eq!(classify(&udp(TUN_BROADCAST, 137)), Inbound::Drop);
+        // 實機（Windows）看到的：Steam 對 198.18.0.0:27036 喊。/ Seen on a real Windows PC: Steam shouting at 198.18.0.0:27036.
+        assert_eq!(classify(&udp(TUN_NETWORK, 27036)), Inbound::Drop);
+        // IGMP（協定 2）到群播位址。/ IGMP (protocol 2) to a multicast address.
+        let igmp = [&ipv4_header(TUN_ADDR, Ipv4Addr::new(224, 0, 0, 22), 2, 8)[..], &[0u8; 8][..]].concat();
+        assert_eq!(classify(&igmp), Inbound::Drop);
+        assert!(matches!(classify(&udp(Ipv4Addr::new(10, 77, 0, 9), 9999)), Inbound::Udp(_)));
+    }
+
+    #[test]
     fn the_helper_and_the_commands() {
         let nets = [parse_net("10.77.0.0/24").unwrap()];
         let h = Helper { socks_port: 41234, nets: nets.to_vec(), dns_domains: vec!["corp.lan".into()], dns_server: Some(Ipv4Addr::new(10, 77, 0, 1)), agent: None, sshd_names: true, owner: 77, ..Default::default() };
@@ -1071,7 +1215,7 @@ mod tests {
         assert_eq!(via, DefaultRoute { gateway: Some(Ipv4Addr::new(192, 168, 1, 1)), dev: "en0".into() });
         let ip = Ipv4Addr::new(203, 0, 113, 9);
         assert_eq!(bypass_add(Os::Macos, &via, ip), ["route", "-q", "-n", "add", "-host", "203.0.113.9", "192.168.1.1"]);
-        assert_eq!(bypass_del(Os::Macos, ip), ["route", "-q", "-n", "delete", "-host", "203.0.113.9"]);
+        assert_eq!(bypass_del(Os::Macos, &via, ip), ["route", "-q", "-n", "delete", "-host", "203.0.113.9"]);
         // 另一個 VPN 當預設路由：沒有閘道位址，只有網卡。/ Another VPN as the default route: an interface, no gateway address.
         let p2p = parse_default_route(Os::Macos, "    gateway: link#24\n  interface: utun4\n").unwrap();
         assert_eq!(bypass_add(Os::Macos, &p2p, ip), ["route", "-q", "-n", "add", "-host", "203.0.113.9", "-interface", "utun4"]);
@@ -1081,7 +1225,7 @@ mod tests {
         let via = parse_default_route(Os::Linux, linux).unwrap();
         assert_eq!(bypass_add(Os::Linux, &via, ip), ["ip", "route", "replace", "203.0.113.9/32", "via", "10.0.0.1", "dev", "eth0"]);
         assert_eq!(bypass_add(Os::Linux, &parse_default_route(Os::Linux, "default dev ppp0 scope link\n").unwrap(), ip), ["ip", "route", "replace", "203.0.113.9/32", "dev", "ppp0"]);
-        assert_eq!(bypass_del(Os::Linux, ip), ["ip", "route", "del", "203.0.113.9/32"]);
+        assert_eq!(bypass_del(Os::Linux, &via, ip), ["ip", "route", "del", "203.0.113.9/32"]);
         assert_eq!(v6_routes(Os::Macos, "utun7")[0], ["route", "-q", "-n", "add", "-inet6", "-net", "::/1", "-interface", "utun7"]);
         assert_eq!(v6_routes(Os::Linux, "tun0")[1], ["ip", "-6", "route", "replace", "8000::/1", "dev", "tun0"]);
         let h = Helper { bypass: vec!["telepy.example.com".into()], block_v6: true, sshd_names: true, ..Default::default() };
