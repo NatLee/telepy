@@ -20,6 +20,16 @@ proprietary product), a commercial license is available from the copyright
 holder: https://github.com/NatLee
 
 
+Shipped alongside Telepy
+------------------------
+
+The Windows archive of the telepy command line carries wintun.dll (Wintun
+0.14.1, Copyright (C) WireGuard LLC), unchanged, under the Wintun Prebuilt
+Binaries License (wintun-LICENSE.txt in the same archive). It is a separate
+work and is not covered by Telepy's license: telepy loads it at run time for
+`telepy vpn` and uses it only through the interface of wintun.h.
+
+
 Earlier versions
 ----------------
 

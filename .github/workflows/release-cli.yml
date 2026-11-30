@@ -99,11 +99,34 @@ jobs:
           mkdir -p dist
           # AGPL：授權條款跟 binary 放在一起。/ AGPL: the licence travels with the binary.
           cp LICENSE NOTICE dist/
+          # Windows 的 `telepy vpn` 用 Wintun 的虛擬網卡：官方預編的 wintun.dll 原封不動附在 telepy.exe 旁邊（它的授權只
+          # 允許這樣散布，授權條款一起附上）。下載的 zip 與裡面的 DLL 都對過雜湊；DLL 的雜湊就是 CLI 載入前核對的那個值
+          # （src/cli/src/wintun.rs），兩邊不一樣就不發。
+          # `telepy vpn` on Windows uses a Wintun adapter: the official prebuilt wintun.dll goes beside telepy.exe untouched
+          # (the only way its licence lets it be distributed; the licence text travels with it). Both the downloaded zip
+          # and the DLL inside are checked; the DLL's hash is the value the CLI checks before loading it
+          # (src/cli/src/wintun.rs), and a mismatch fails the build.
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            # 相對路徑 + 從 stdin 算雜湊：Windows 的路徑有反斜線，sha256sum 會把那種檔名的輸出改樣子。
+            # Relative paths and hashes read from stdin: sha256sum changes its output for file names with backslashes.
+            mkdir -p wintun-dl
+            curl -fsSL --retry 3 -o wintun-dl/wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
+            got=$(sha256sum < wintun-dl/wintun.zip | cut -d' ' -f1)
+            [ "$got" = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51" ] || { echo "::error::wintun-0.14.1.zip is $got, not the published hash"; exit 1; }
+            (cd wintun-dl && 7z x -y wintun.zip >/dev/null)
+            cp wintun-dl/wintun/bin/amd64/wintun.dll dist/wintun.dll
+            cp wintun-dl/wintun/LICENSE.txt dist/wintun-LICENSE.txt
+            want=$(sed -n 's/^pub const SHA256: &str = "\([0-9a-f]\{64\}\)";.*$/\1/p' src/cli/src/wintun.rs)
+            got=$(sha256sum < dist/wintun.dll | cut -d' ' -f1)
+            [ -n "$want" ] && [ "$got" = "$want" ] || { echo "::error::wintun.dll is $got but src/cli/src/wintun.rs expects '$want'"; exit 1; }
+          fi
           pack() { # $1 = crate dir, $2 = binary, $3 = archive stem
-            local dir=$1/target/${{ matrix.target }}/release bin=$2 name=$3 archive
+            local dir=$1/target/${{ matrix.target }}/release bin=$2 name=$3 archive extra=""
             if [ "${{ runner.os }}" = "Windows" ]; then
               cp "$dir/$bin.exe" "dist/$bin.exe"
-              (cd dist && 7z a "../$name.zip" "$bin.exe" LICENSE NOTICE >/dev/null)
+              # 只有 telepy 的 zip 帶 Wintun；carrier 用不到。/ Only telepy's zip carries Wintun; the carrier has no use for it.
+              [ "$bin" = telepy ] && extra="wintun.dll wintun-LICENSE.txt"
+              (cd dist && 7z a "../$name.zip" "$bin.exe" LICENSE NOTICE $extra >/dev/null)
               archive="$name.zip"
             else
               cp "$dir/$bin" "dist/$bin"
@@ -130,6 +153,10 @@ jobs:
             echo "::warning::$TAG predates version stamping; its CLI reports '$out'"
           fi
           "$bin" --help >/dev/null
+          # Windows 的 zip 要帶著 Wintun 與它的授權。/ The Windows zip must carry Wintun and its licence.
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            7z l telepy-${{ matrix.target }}.zip | grep -q 'wintun\.dll' && 7z l telepy-${{ matrix.target }}.zip | grep -q 'wintun-LICENSE\.txt' || { echo "wintun.dll / wintun-LICENSE.txt missing from the zip"; exit 1; }
+          fi
           carrier=dist/telepy-carrier; [ "${{ runner.os }}" = "Windows" ] && carrier=dist/telepy-carrier.exe
           out=$("$carrier" --version)
           echo "$out"

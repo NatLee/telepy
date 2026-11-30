@@ -132,6 +132,33 @@ pub fn extract_binary(archive: &[u8], archive_name: &str) -> Result<Vec<u8>> {
     bail!("{archive_name} has no telepy binary in it")
 }
 
+/// 發行檔裡另一個檔（照檔名，不管資料夾）；沒有就是 `None`。/ Another file of a release archive (by file name, whatever the folder); `None` when it isn't there.
+pub fn extract_named(archive: &[u8], archive_name: &str, file: &str) -> Option<Vec<u8>> {
+    let is = |name: &str| name.replace('\\', "/").rsplit('/').next() == Some(file);
+    let mut out = Vec::new();
+    if archive_name.ends_with(".zip") {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).ok()?;
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i).ok()?;
+            if entry.is_file() && is(entry.name()) {
+                entry.read_to_end(&mut out).ok()?;
+                return Some(out);
+            }
+        }
+    } else {
+        let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
+        for entry in tar.entries().ok()? {
+            let mut entry = entry.ok()?;
+            let name = entry.path().ok()?.to_string_lossy().into_owned();
+            if entry.header().entry_type().is_file() && is(&name) {
+                entry.read_to_end(&mut out).ok()?;
+                return Some(out);
+            }
+        }
+    }
+    None
+}
+
 fn is_binary_name(name: &str) -> bool {
     let base = name.trim_start_matches("./").rsplit('/').next().unwrap_or(name);
     base == "telepy" || base == "telepy.exe"
@@ -242,6 +269,12 @@ fn download(url: &str) -> Result<Vec<u8>> {
 /// 下載並檢查一個發行版的 binary：`SHA256SUMS` 要是 Telepy 發行金鑰簽的（`SHA256SUMS.sig`），檔案的雜湊要對得上。
 /// Download a release's binary and check it: `SHA256SUMS` must be signed with a Telepy release key, the archive must match it.
 pub fn fetch_binary(tag: &str, target: &str) -> Result<Vec<u8>> {
+    let (archive, name) = fetch_archive(tag, target)?;
+    extract_binary(&archive, &name)
+}
+
+/// 下載並檢查一個發行版這個平台的發行檔，回（內容、檔名）。/ Download and check a release's archive for this platform; returns (bytes, file name).
+pub fn fetch_archive(tag: &str, target: &str) -> Result<(Vec<u8>, String)> {
     let base = format!("{}/download/{tag}", releases_url());
     let name = archive_name(target);
     let sums = download(&format!("{base}/SHA256SUMS")).context("the release has no SHA256SUMS, so it can't be checked")?;
@@ -253,7 +286,7 @@ pub fn fetch_binary(tag: &str, target: &str) -> Result<Vec<u8>> {
     if got != want {
         bail!("{name} doesn't match its checksum (expected {want}, got {got}); nothing was changed");
     }
-    extract_binary(&archive, &name)
+    Ok((archive, name))
 }
 
 // ---------------------------------------------------------------- replacing ourselves
@@ -417,6 +450,10 @@ mod tests {
         }
         assert_eq!(extract_binary(&zip_bytes, "telepy-x86_64-pc-windows-msvc.zip").unwrap(), b"MZ binary");
         assert!(extract_binary(&zip_bytes[..10], "telepy-x86_64-pc-windows-msvc.zip").is_err());
+        // 發行檔裡的其他檔照檔名拿；沒有就是 None。/ Other files of an archive by name; None when absent.
+        assert_eq!(extract_named(&zip_bytes, "telepy-x86_64-pc-windows-msvc.zip", "LICENSE").as_deref(), Some(&b"agpl"[..]));
+        assert_eq!(extract_named(&zip_bytes, "telepy-x86_64-pc-windows-msvc.zip", "telepy.exe").as_deref(), Some(&b"MZ binary"[..]));
+        assert_eq!(extract_named(&zip_bytes, "telepy-x86_64-pc-windows-msvc.zip", "wintun.dll"), None);
     }
 
     #[test]

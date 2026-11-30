@@ -1,0 +1,94 @@
+//! Windows 上 `telepy vpn` 的虛擬網卡驅動：Wintun（WireGuard 專案）的 `wintun.dll`，放在 `telepy.exe` 旁邊。
+//! 它不是 Telepy 的一部分，也不編進 telepy：發行檔把官方預編好的檔原封不動附在旁邊（它的授權只允許這樣散布：
+//! 跟著只透過 `wintun.h` 的介面使用它的軟體一起，見發行檔裡的 `wintun-LICENSE.txt`）。載入前核對 SHA-256——
+//! 載入它的是系統管理員權限的程序，旁邊被放了別的 DLL 不能照載。
+//!
+//! The adapter driver `telepy vpn` uses on Windows: Wintun's `wintun.dll` (from the WireGuard project), kept beside
+//! `telepy.exe`. It is not part of Telepy and is not compiled in: the release archive carries the official prebuilt
+//! file untouched next to telepy (its licence allows exactly that: alongside software that uses it only through the
+//! `wintun.h` interface; see `wintun-LICENSE.txt` in the archive). Its SHA-256 is checked before loading — the
+//! process loading it runs as an administrator, so a different DLL put in its place must not be loaded.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+
+pub const DLL: &str = "wintun.dll";
+/// 附的是哪一版。/ The version that is shipped.
+pub const VERSION: &str = "0.14.1";
+/// 官方 `wintun-0.14.1.zip` 裡 `bin/amd64/wintun.dll` 的 SHA-256（發版的 workflow 會拿打包的檔對這個值）。
+/// The SHA-256 of `bin/amd64/wintun.dll` in the official `wintun-0.14.1.zip` (the release workflow checks the packed
+/// file against this value).
+pub const SHA256: &str = "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce";
+
+/// `telepy.exe` 旁邊的那個位置。/ Its place beside `telepy.exe`.
+pub fn beside(exe: &Path) -> PathBuf {
+    exe.with_file_name(DLL)
+}
+
+/// 是不是我們附的那個檔（一個位元組都不差）。/ Whether these are exactly the bytes that are shipped.
+pub fn genuine(bytes: &[u8]) -> bool {
+    crate::update::sha256_hex(bytes) == SHA256
+}
+
+/// 核對過再寫到 `telepy.exe` 旁邊。/ Check, then write it beside `telepy.exe`.
+pub fn install(exe: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    if !genuine(bytes) {
+        bail!("that {DLL} is not Wintun {VERSION}'s (its SHA-256 is {}, expected {SHA256})", crate::update::sha256_hex(bytes));
+    }
+    let path = beside(exe);
+    if std::fs::read(&path).is_ok_and(|have| genuine(&have)) {
+        return Ok(path);
+    }
+    std::fs::write(&path, bytes).with_context(|| format!("writing {}", path.display()))?;
+    Ok(path)
+}
+
+/// 這個程序有沒有系統管理員權限（UAC 提升過）。/ Whether this process runs with administrator rights (elevated).
+#[cfg(windows)]
+pub fn elevated() -> bool {
+    // SAFETY: 沒有參數、沒有指標，只回一個 BOOL。/ No arguments, no pointers; it returns a BOOL.
+    unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0 }
+}
+
+/// 核對過的 `wintun.dll` 的路徑；旁邊沒有就從這一版的 Telepy 發行檔拿（簽章與雜湊照 `telepy update` 的規矩檢查）。
+/// The path of a checked `wintun.dll`; when it isn't beside telepy it is taken from this version's Telepy release
+/// archive (signature and checksum verified the way `telepy update` does).
+#[cfg(windows)]
+pub fn ensure() -> Result<PathBuf> {
+    use crate::update;
+    let exe = std::env::current_exe().context("find this telepy")?;
+    let path = beside(&exe);
+    if let Ok(have) = std::fs::read(&path) {
+        if genuine(&have) {
+            return Ok(path);
+        }
+        bail!("{} is not the {DLL} Telepy ships (Wintun {VERSION}), so it will not be loaded. Delete it and run this again: telepy gets the right one.", path.display());
+    }
+    let manual = format!("Or put bin\\amd64\\{DLL} from Wintun {VERSION} (https://www.wintun.net) beside {}.", exe.display());
+    let Some(target) = update::target() else { bail!("telepy has no release for this kind of Windows, so it can't get {DLL} by itself. {manual}") };
+    let tag = if update::release_build() { format!("v{}", crate::VERSION) } else { update::latest_tag(std::time::Duration::from_secs(10)).with_context(|| format!("looking for a Telepy release to take {DLL} from"))? };
+    eprintln!("Getting {DLL} (Wintun {VERSION}, the network adapter driver telepy vpn uses on Windows) from Telepy release {tag}…");
+    let (archive, name) = update::fetch_archive(&tag, target).with_context(|| format!("{DLL} is missing beside telepy.exe and could not be downloaded. {manual}"))?;
+    let Some(dll) = update::extract_named(&archive, &name, DLL) else { bail!("Telepy release {tag} has no {DLL} in it (it is older than telepy vpn on Windows). Run `telepy update` first. {manual}") };
+    install(&exe, &dll)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_shipped_file_is_accepted() {
+        assert!(!genuine(b"MZ something else"));
+        assert_eq!(SHA256.len(), 64);
+        let dir = std::env::temp_dir().join(format!("telepy-wintun-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("telepy.exe");
+        assert_eq!(beside(&exe), dir.join("wintun.dll"));
+        // 不是那個檔就不寫。/ Anything else is not written.
+        assert!(install(&exe, b"MZ something else").is_err());
+        assert!(!beside(&exe).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

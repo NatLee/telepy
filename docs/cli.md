@@ -404,18 +404,20 @@ telepy vpn box --all                                   # everything through the 
 telepy vpn box --all --check --probe 192.168.1.20:22   # try it first, without admin rights
 ```
 
-`telepy vpn` makes the networks behind a device reachable from this computer until Ctrl+C: `ssh`, a browser, a database client or anything else that speaks TCP connects to `192.168.1.20` as if you were on that network. It adds a network device and routes on this computer, so it asks for your password through sudo. It runs on macOS and Linux; there is no Windows version yet. On Windows, `telepy forward` reaches one address and `telepy ssh <tunnel> -N -D 1080` gives a SOCKS proxy for programs that take one.
+`telepy vpn` makes the networks behind a device reachable from this computer until Ctrl+C: `ssh`, a browser, a database client or anything else that speaks TCP connects to `192.168.1.20` as if you were on that network. It adds a network device and routes on this computer, so it needs admin rights: on macOS and Linux sudo asks for your password; on Windows you run it in a terminal opened as administrator (more under **On Windows** below).
 
 **It leaves the device alone.** Nothing is installed, copied or run there: no shell, no script, no Python. Each connection is the same TCP forward the device's sshd already makes for `ssh -L` and `ssh -D`, so any sshd that allows TCP forwarding works (Dropbear on a router too), and the device's logs show one SSH login with forwards. sshuttle, the tool this resembles, runs a small Python program on the device; `telepy vpn` doesn't — unless you ask for `--carrier` (below), which starts Telepy's own carrier that is already there.
 
 | | What happens |
 | --- | --- |
-| On this computer | a network device (`utun` / `tun`) and a route per network; with `--dns-domain` also `/etc/resolver/<domain>` (macOS) or that device's systemd-resolved settings (Linux). Ctrl+C removes them all. |
+| On this computer | a network device (`utun` / `tun`; on Windows a Wintun adapter named `telepy`) and a route per network; with `--dns-domain` also `/etc/resolver/<domain>` (macOS), that device's systemd-resolved settings (Linux) or a name resolution policy rule (Windows). Ctrl+C removes them all. |
 | In between | one SSH connection through Telepy (`ssh -D` on 127.0.0.1). If it drops, `telepy vpn` reconnects after 1, 2, 4… up to 30 seconds, and the network device stays up meanwhile. |
 | On the device | its sshd opens each connection, as the account you logged in with; with `--carrier` also the carrier's `vpn-agent`, only while the VPN runs |
 | Names (`--dns-domain`) | this computer answers a name under the domain with a stand-in address from 198.18.128.0/17; a connection to that address goes to the device by name, and the device's sshd looks the name up the device's own way (`/etc/hosts`, its DNS server…) |
 | Names (`--dns-server`) | names under the domain are asked of that DNS server instead, over TCP through the device: real answers (every record type), and it works for a Mac device too |
 | Connecting | the VPN connects from the device first and lets your program's connection through only once that worked, so a closed port answers "connection refused" at once instead of looking open |
+
+**On Windows.** Open Terminal or PowerShell with *Run as administrator* and run the same command there; `--check` works without it. The network device is made by `wintun.dll`, which sits beside `telepy.exe`: Wintun 0.14.1 from the WireGuard project, unchanged, under its own licence (`wintun-LICENSE.txt` in the release zip). It is not part of Telepy. When the file is missing (after a `telepy update` from a version older than this), `telepy vpn` takes it from the same signed Telepy release, and it checks the file's SHA-256 every time before loading it. Routes are added with `netsh`, and they go with the adapter when you press Ctrl+C or close the window. One VPN at a time.
 
 Without networks on the command line, `telepy vpn` takes the device's own networks Telepy learned from it, and leaves out any this computer is on too (routing your own LAN away would cut it); name one to route it anyway. A network that contains the Telepy server itself is fine: the server's addresses keep their own path, so the VPN never routes its own connection into itself. The default covers only the networks the device's own interfaces are on. A device in a cloud network often reaches other subnets through its router: name those too, or use `--all`.
 
@@ -500,7 +502,7 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy sftp <target>` | Open sftp to the device | `tunnels:read` + your SSH key |
 | `telepy rsync [rsync options…] <from>… <to>` | Sync with rsync over the same ssh; `--identity`, `--ssh-opt`, `--via`, `--fallback` go before rsync's options | `tunnels:read` + your SSH key |
 | `telepy forward <target> <host>[:port]` | Bring a port behind the device to this computer (`ssh -L`); `--open`, `--local`, `--https` | `tunnels:read` + your SSH key |
-| `telepy vpn <target> [<network>…]` | Reach whole networks behind the device until Ctrl+C (TCP and DNS, names under `--dns-domain`, optionally from `--dns-server`; ping and UDP with `--carrier`); nothing runs on the device unless `--carrier`; reconnects by itself; asks for sudo | `tunnels:read` + your SSH key |
+| `telepy vpn <target> [<network>…]` | Reach whole networks behind the device until Ctrl+C (TCP and DNS, names under `--dns-domain`, optionally from `--dns-server`; ping and UDP with `--carrier`); nothing runs on the device unless `--carrier`; reconnects by itself; needs admin rights (sudo, or an administrator terminal on Windows) | `tunnels:read` + your SSH key |
 | `telepy config install` | Put Telepy's blocks into `~/.ssh/config`; tunnels or `--all`, `--print`, `--file` | `tunnels:read` |
 | `telepy config fallback` | Show or set what to do when the web port can't be reached: `ask`, `always`, `never` | — |
 | `telepy config tidy` | Simplify an ssh config; `--check`, `--wildcards`, `--yes`, `--file`; no sign-in needed | — |
