@@ -939,10 +939,26 @@ pub fn reconnect_delay(attempt: u32) -> u64 {
     (1u64 << attempt.min(5)).min(30)
 }
 
+/// 沒有 VPN 引擎的平台（Windows）上的說明：講明白，並給那裡能用的兩條路。
+/// What `telepy vpn` says where it has no engine (Windows): the plain fact, and the two ways that do work there.
+pub fn unsupported(target: &str) -> String {
+    format!(
+        "telepy vpn runs on macOS and Linux; there is no Windows version yet.\n  One address: telepy forward {target} 192.168.1.20:8080\n  Programs that take a SOCKS proxy (browsers, curl): telepy ssh {target} -N -D 1080, then set the proxy to 127.0.0.1:1080"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_refusal_names_what_works_instead() {
+        let text = unsupported("box@pi");
+        assert!(text.starts_with("telepy vpn runs on macOS and Linux"));
+        assert!(text.contains("telepy forward box@pi "));
+        assert!(text.contains("telepy ssh box@pi -N -D 1080"));
+    }
 
     #[test]
     fn networks_are_read_and_aligned() {
