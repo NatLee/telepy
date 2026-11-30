@@ -13,7 +13,7 @@ import { Callout } from "@/components/ui/callout";
 import { Input } from "@/components/ui/input";
 import { Chip, Section } from "@/components/ui/section";
 import { Segmented } from "@/components/ui/segmented";
-import { SCOPE_META, ScopeImpact } from "@/components/oauth/ConnectFlow";
+import { SCOPE_META } from "@/components/oauth/ConnectFlow";
 import type { ConsentInfo, ConsentScope, ConsentTunnel } from "@/hooks/useOAuthConsent";
 import { useI18n } from "@/lib/i18n";
 import { TUNNEL_SEARCH_FROM } from "@/lib/oauthFlow";
@@ -89,7 +89,14 @@ export function ExistingConnection({
     );
 }
 
-/** 權限：每項可取消；會改東西的標成警告色。/ Permissions, each can be unticked; the ones that change things are flagged. */
+/** 說明預設展開的上限：超過就收起來，清單一行一項。/ Up to this many scopes the descriptions show; beyond it they fold. */
+export const SCOPE_DETAILS_UP_TO = 3;
+
+/**
+ * 權限：依「唯讀 / 可以變更」分兩組的緊湊清單，每項一行、可取消；項目多時說明收在「顯示說明」後面，頁面不會被撐長。
+ * Permissions as a compact list in two groups (read only / can make changes), one row each, each can be unticked;
+ * with many scopes the descriptions fold behind "Show descriptions" so the page stays short.
+ */
 export function ScopeChoices({
     scopes,
     selected,
@@ -105,40 +112,62 @@ export function ScopeChoices({
     needOne?: string;
 }) {
     const { t } = useI18n();
+    const foldable = scopes.length > SCOPE_DETAILS_UP_TO;
+    const [details, setDetails] = React.useState(!foldable);
+    const groups = [
+        { changes: false, items: scopes.filter((s) => !SCOPE_META[s.name]?.changes) },
+        { changes: true, items: scopes.filter((s) => SCOPE_META[s.name]?.changes) },
+    ].filter((g) => g.items.length > 0);
+    const action = foldable ? (
+        <button type="button" className="text-xs text-primary hover:underline" aria-expanded={details} onClick={() => setDetails((v) => !v)}>
+            {details ? t("oauth.scopeDetailsHide") : t("oauth.scopeDetailsShow")}
+        </button>
+    ) : undefined;
     return (
-        <Section as="h2" title={t("oauth.permissions")} description={hint ?? t("oauth.permissionsHint")}>
-            <ul className="space-y-2">
-                {scopes.map((s) => {
-                    const meta = SCOPE_META[s.name];
-                    const Icon = meta?.Icon;
-                    const checked = selected.includes(s.name);
+        <Section as="h2" title={t("oauth.permissions")} description={hint ?? t("oauth.permissionsHint")} action={action}>
+            <div className="overflow-hidden rounded-lg border border-border">
+                {groups.map((g) => {
+                    const picked = g.items.filter((s) => selected.includes(s.name)).length;
                     return (
-                        <li key={s.name}>
-                            <label
-                                className={cn(
-                                    "flex cursor-pointer items-start gap-3 rounded-lg border p-3 transition-colors",
-                                    checked ? "border-input bg-card" : "border-dashed border-border hover:bg-muted/40"
-                                )}
-                            >
-                                {/* data-tapi-scope：Tapi 版看到會改東西的權限被勾會提醒。/ The Tapi look warns when a scope that can change things is ticked. */}
-                                <input type="checkbox" className="mt-2 accent-primary" checked={checked} onChange={() => onToggle(s.name)} data-tapi-scope={meta?.changes ? "changes" : "read"} />
-                                {Icon && (
-                                    <span className={cn("grid size-8 shrink-0 place-items-center rounded-md border border-border bg-card", checked ? "text-foreground" : "text-muted-foreground")}>
-                                        <Icon size={16} aria-hidden />
-                                    </span>
-                                )}
-                                <span className="min-w-0 flex-1 text-sm">
-                                    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                                        <span className={checked ? "text-foreground" : "text-muted-foreground line-through decoration-muted-foreground/50"}>{meta ? t(meta.label) : s.name}</span>
-                                        <ScopeImpact scope={s.name} />
-                                    </span>
-                                    <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{meta ? t(meta.description) : s.description}</span>
-                                </span>
-                            </label>
-                        </li>
+                        <div key={String(g.changes)} className="border-b border-border last:border-b-0">
+                            {/* 組標題取代每一列的晶片：唯讀 / 可以變更 + 這組勾了幾項。/ The group header replaces a chip per row. */}
+                            <div className="flex items-center justify-between gap-3 border-b border-border bg-surface px-3 py-1.5 text-xs">
+                                <Chip tone={g.changes ? "warning" : "neutral"}>{t(g.changes ? "oauth.scope.canChange" : "oauth.scope.readOnly")}</Chip>
+                                <span className="text-muted-foreground tabular-nums">{t("oauth.scopeGroupCount", { count: picked, total: g.items.length })}</span>
+                            </div>
+                            <ul className="divide-y divide-border">
+                                {g.items.map((s) => {
+                                    const meta = SCOPE_META[s.name];
+                                    const Icon = meta?.Icon;
+                                    const checked = selected.includes(s.name);
+                                    const description = meta ? t(meta.description) : s.description;
+                                    return (
+                                        <li key={s.name}>
+                                            <label className={cn("flex cursor-pointer gap-3 px-3 py-2 hover:bg-muted/40", details && description ? "items-start" : "items-center")}>
+                                                {/* data-tapi-scope：Tapi 版看到會改東西的權限被勾會提醒。/ The Tapi look warns when a scope that can change things is ticked. */}
+                                                <input
+                                                    type="checkbox"
+                                                    className={cn("accent-primary", details && description && "mt-1")}
+                                                    checked={checked}
+                                                    onChange={() => onToggle(s.name)}
+                                                    data-tapi-scope={meta?.changes ? "changes" : "read"}
+                                                />
+                                                {Icon && <Icon size={16} className={cn("shrink-0", details && description && "mt-0.5", checked ? "text-foreground" : "text-muted-foreground")} aria-hidden />}
+                                                <span className="min-w-0 flex-1 text-sm">
+                                                    <span className={cn("block", checked ? "text-foreground" : "text-muted-foreground line-through decoration-muted-foreground/50")}>
+                                                        {meta ? t(meta.label) : s.name}
+                                                    </span>
+                                                    {details && description && <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{description}</span>}
+                                                </span>
+                                            </label>
+                                        </li>
+                                    );
+                                })}
+                            </ul>
+                        </div>
                     );
                 })}
-            </ul>
+            </div>
             {selected.length === 0 && <p className="text-xs text-destructive">{needOne ?? t("oauth.needOneScope")}</p>}
         </Section>
     );
