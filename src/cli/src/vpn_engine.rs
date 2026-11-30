@@ -26,7 +26,7 @@
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -61,30 +61,56 @@ pub struct Options {
 /// 多久重查一次要繞開的主機（CDN 後面的伺服器會換位址）。/ How often the bypassed hosts are looked up again (a server behind a CDN changes addresses).
 const BYPASS_EVERY: Duration = Duration::from_secs(30);
 
-/// 到 Telepy 伺服器的例外路由：每個位址一條 /32，走這台電腦原本的預設路由；收工時拿掉。
-/// The exceptions for the Telepy server: one /32 per address through this computer's own default route; removed at the end.
+/// 多久看一次這台電腦的連線表（在聽的埠、還連著的人）。/ How often this computer's sockets are read (listening ports, who is still connected).
+const SOCKETS_EVERY: Duration = Duration::from_secs(5);
+/// 連進來的人的例外路由最少留多久；之後連線表裡沒有它了才拿掉。/ How long a caller's exception stays at least; after that it goes once no connection to it is left.
+const CALLER_KEEP: Duration = Duration::from_secs(600);
+/// 最多替幾個連進來的人留路（對外的埠會被整個網際網路掃）。/ At most this many callers get an exception (a public port is scanned by the whole Internet).
+const CALLERS_MAX: usize = 1024;
+
+/// 例外路由：每個位址一條 /32，走這台電腦原本的預設路由；收工時拿掉。兩種位址——Telepy 伺服器（`hosts`），以及
+/// **連進這台電腦的人**（`callers`）：這台電腦回給他們的封包要照原路回去，不然這台電腦同時在服務別人時
+/// （Telepy 伺服器本身：每台裝置的通道）對方收不到回覆，連 VPN 自己走的通道也斷。
+/// The exceptions: one /32 per address through this computer's own default route, removed at the end. Two kinds — the
+/// Telepy server (`hosts`) and **whoever connected to this computer** (`callers`): its answers to them must go back
+/// the way they came, or a computer that also serves others (the Telepy server itself: every device's tunnel) leaves
+/// them without replies, the tunnel this VPN rides included.
 struct Bypass {
     via: vpn::DefaultRoute,
     hosts: Vec<String>,
     added: Vec<Ipv4Addr>,
+    callers: HashMap<Ipv4Addr, Instant>,
+    /// 說過「有人連進來」了。/ The note about callers was printed.
+    told: bool,
+    /// 已經收掉：之後不再加路由。/ Undone: no route is added after this.
+    done: bool,
 }
 
 impl Bypass {
-    fn set_up(hosts: &[String]) -> Result<Bypass> {
+    /// 沒有預設路由就沒有「原本的路」：有主機要留時是錯誤，否則就不留（`None`）。
+    /// Without a default route there is no original path: an error when hosts must keep it, otherwise nothing is kept.
+    fn set_up(hosts: &[String]) -> Result<Option<Bypass>> {
         let cmd = vpn::default_route_command(os());
-        let out = std::process::Command::new(&cmd[0]).args(&cmd[1..]).output().with_context(|| format!("cannot run {}", cmd[0]))?;
-        let via = vpn::parse_default_route(os(), &String::from_utf8_lossy(&out.stdout))
-            .context("this computer has no default route, so there is no path to keep the Telepy server on")?;
-        let mut b = Bypass { via, hosts: hosts.to_vec(), added: Vec::new() };
+        let via = std::process::Command::new(&cmd[0]).args(&cmd[1..]).output().ok().and_then(|out| vpn::parse_default_route(os(), &String::from_utf8_lossy(&out.stdout)));
+        let Some(via) = via else {
+            if hosts.is_empty() {
+                return Ok(None);
+            }
+            bail!("this computer has no default route, so there is no path to keep the Telepy server on");
+        };
+        let mut b = Bypass { via, hosts: hosts.to_vec(), added: Vec::new(), callers: HashMap::new(), told: false, done: false };
         b.refresh();
-        if b.added.is_empty() {
+        if !hosts.is_empty() && b.added.is_empty() {
             bail!("could not look up {} to keep it outside the VPN", hosts.join(", "));
         }
-        Ok(b)
+        Ok(Some(b))
     }
 
     /// 查一次名稱，新出現的位址補上例外路由。/ Look the names up and add an exception for every new address.
     fn refresh(&mut self) {
+        if self.done {
+            return;
+        }
         for host in &self.hosts {
             let Ok(addrs) = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), 443)) else { continue };
             for ip in addrs.filter_map(|a| match a.ip() {
@@ -92,6 +118,11 @@ impl Bypass {
                 _ => None,
             }) {
                 if self.added.contains(&ip) || ip.is_loopback() {
+                    continue;
+                }
+                // 之前當成「連進來的人」加過的同一個位址：路由已經在，改記成伺服器的。/ Already added as a caller: the route is there, keep it as the server's.
+                if self.callers.remove(&ip).is_some() {
+                    self.added.push(ip);
                     continue;
                 }
                 match run_cmd(&vpn::bypass_add(os(), &self.via, ip)) {
@@ -102,11 +133,67 @@ impl Bypass {
         }
     }
 
-    fn undo(&self) {
-        for ip in &self.added {
-            let _ = run_cmd(&vpn::bypass_del(os(), *ip));
+    /// 有人連進這台電腦：讓回給它的封包照原路走。回 true = 新加了一條。
+    /// Someone connected to this computer: its replies keep their original path. True = an exception was added.
+    fn caller(&mut self, ip: Ipv4Addr, port: Option<u16>) -> bool {
+        if self.done || self.added.contains(&ip) || !vpn::routable_caller(ip) {
+            return false;
+        }
+        if let Some(at) = self.callers.get_mut(&ip) {
+            *at = Instant::now();
+            return false;
+        }
+        if self.callers.len() >= CALLERS_MAX {
+            // 滿了：放掉最久沒動靜的那個。/ Full: let go of the one quiet the longest.
+            if let Some(oldest) = self.callers.iter().min_by_key(|(_, at)| **at).map(|(ip, _)| *ip) {
+                let _ = run_cmd(&vpn::bypass_del(os(), oldest));
+                self.callers.remove(&oldest);
+            }
+        }
+        if let Err(e) = run_cmd(&vpn::bypass_add(os(), &self.via, ip)) {
+            eprintln!("  could not keep the replies to {ip} outside the VPN: {e:#}");
+            return false;
+        }
+        self.callers.insert(ip, Instant::now());
+        if !self.told {
+            self.told = true;
+            let port = port.map(|p| format!(" (port {p})")).unwrap_or_default();
+            eprintln!("  {ip} connected to this computer{port}. Replies to whoever connects to this computer go back the way they came, not into the VPN.");
+        }
+        true
+    }
+
+    /// 放掉已經沒有連線的人（留滿 `CALLER_KEEP` 之後）。/ Let go of callers with no connection left (once `CALLER_KEEP` has passed).
+    fn sweep(&mut self, connected: &HashSet<Ipv4Addr>) {
+        let now = Instant::now();
+        let ages: Vec<(Ipv4Addr, Duration)> = self.callers.iter().map(|(ip, at)| (*ip, now.duration_since(*at))).collect();
+        for ip in vpn::callers_gone(&ages, connected, CALLER_KEEP) {
+            let _ = run_cmd(&vpn::bypass_del(os(), ip));
+            self.callers.remove(&ip);
+        }
+        // 還連著的重新計時。/ Those still connected start their time again.
+        for (ip, at) in self.callers.iter_mut() {
+            if connected.contains(ip) {
+                *at = now;
+            }
         }
     }
+
+    fn undo(&mut self) {
+        self.done = true;
+        for ip in self.added.iter().chain(self.callers.keys()) {
+            let _ = run_cmd(&vpn::bypass_del(os(), *ip));
+        }
+        self.added.clear();
+        self.callers.clear();
+    }
+}
+
+/// 這台電腦現在的 TCP 連線表（讀不到 = 沒有）。/ This computer's TCP sockets right now (unreadable = none).
+fn read_sockets() -> Option<vpn::Sockets> {
+    let cmd = vpn::sockets_command(os());
+    let out = std::process::Command::new(&cmd[0]).args(&cmd[1..]).stderr(std::process::Stdio::null()).output().ok()?;
+    out.status.success().then(|| vpn::parse_sockets(os(), &String::from_utf8_lossy(&out.stdout)))
 }
 
 /// 安靜多久的 TCP 連線才放掉：跟一般網路一樣幾乎不放（堆疊預設 60 秒，閒置的 SSH 一分鐘就被切）。
@@ -139,10 +226,10 @@ pub fn run(o: Options) -> Result<()> {
         let name = dev.name().context("the network device has no name")?;
         // 先讓 Telepy 伺服器留在原本的路上，再把網段導進來（順序反了會有一瞬間自己咬自己）。
         // The Telepy server's exceptions go in first, the networks after (the other order swallows the connection for a moment).
-        let bypass = if o.bypass.is_empty() { None } else { Some(Arc::new(Mutex::new(Bypass::set_up(&o.bypass)?))) };
+        let bypass = Bypass::set_up(&o.bypass)?.map(|b| Arc::new(Mutex::new(b)));
         let undo_bypass = |b: &Option<Arc<Mutex<Bypass>>>| {
             if let Some(b) = b {
-                if let Ok(b) = b.lock() {
+                if let Ok(mut b) = b.lock() {
                     b.undo();
                 }
             }
@@ -150,6 +237,25 @@ pub fn run(o: Options) -> Result<()> {
         let mut routed = vpn::routed_nets(&o.nets);
         if !o.dns_domains.is_empty() {
             routed.push(FAKE_NET);
+        }
+        // 已經連進這台電腦的人（Telepy 伺服器上 = 每台裝置的通道）也先留在原本的路上，路由一加他們才不會斷。
+        // Whoever is already connected to this computer (on the Telepy server: every device's tunnel) keeps the original
+        // path too, before the routes go in, so they don't stall when the routes appear.
+        let listening = Arc::new(RwLock::new(HashSet::<u16>::new()));
+        let mut already = 0usize;
+        if let (Some(b), Some(sockets)) = (&bypass, read_sockets()) {
+            if let Ok(mut b) = b.lock() {
+                b.told = true;
+                // 這台電腦自己所在的網段本來就直接到，不必（也不該）改走預設閘道。/ This computer's own networks are reached directly; they need no exception (and must not get one through the gateway).
+                let own: Vec<Net> = crate::local_addrs().into_iter().map(|(ip, prefix)| Net::new(ip, prefix)).collect();
+                for ip in sockets.callers().into_iter().filter(|ip| routed.iter().any(|n| n.contains(*ip)) && !own.iter().any(|n| n.contains(*ip))).take(CALLERS_MAX) {
+                    already += usize::from(b.caller(ip, None));
+                }
+                b.told = already > 0;
+            }
+            if let Ok(mut l) = listening.write() {
+                *l = sockets.listening;
+            }
         }
         for cmd in vpn::route_commands(os(), &name, &routed) {
             if let Err(e) = run_cmd(&cmd).with_context(|| format!("adding the route ({})", cmd.join(" "))) {
@@ -183,8 +289,13 @@ pub fn run(o: Options) -> Result<()> {
         };
         let carries = if o.agent.is_some() { "TCP and DNS go through; asking the device's carrier for ping and UDP" } else { "TCP and DNS go through; ping and other UDP don't" };
         let kept = match &bypass {
-            Some(b) => b.lock().map(|b| format!(" The Telepy server ({}) stays on your own network.", b.added.iter().map(Ipv4Addr::to_string).collect::<Vec<_>>().join(", "))).unwrap_or_default(),
+            Some(b) => b.lock().ok().filter(|b| !b.added.is_empty()).map(|b| format!(" The Telepy server ({}) stays on your own network.", b.added.iter().map(Ipv4Addr::to_string).collect::<Vec<_>>().join(", "))).unwrap_or_default(),
             None => String::new(),
+        };
+        let kept = match already {
+            0 => kept,
+            1 => format!("{kept} 1 computer connected to this one keeps its own path."),
+            n => format!("{kept} {n} computers connected to this one keep their own path."),
         };
         let v6 = if o.block_v6 { " IPv6 is refused while it runs, so nothing leaves around the VPN." } else { "" };
         let nets = if o.nets.iter().any(|n| n.prefix == 0) { "everything".to_string() } else { nets };
@@ -208,10 +319,14 @@ pub fn run(o: Options) -> Result<()> {
             sshd_names: o.sshd_names,
         });
         tokio::spawn(run_agent(ctx.clone()));
+        let (caller_tx, caller_rx) = std::sync::mpsc::channel::<(Ipv4Addr, u16)>();
         let reader = {
             let (dev, ctx) = (dev.clone(), ctx.clone());
+            let listening = bypass.is_some().then(|| listening.clone());
             tokio::spawn(async move {
                 let mut buf = vec![0u8; MTU as usize + 64];
+                // 剛報過的人（路由加好之前同一條連線還會再掉進來幾個封包）。/ Callers just reported (a few more packets arrive before the route is in).
+                let mut reported: HashMap<Ipv4Addr, Instant> = HashMap::new();
                 while let Ok(n) = dev.recv(&mut buf).await {
                     let p = buf[..n].to_vec();
                     if block_v6 && p.first().is_some_and(|b| b >> 4 == 6) {
@@ -219,6 +334,26 @@ pub fn run(o: Options) -> Result<()> {
                             let _ = ctx.to_dev.send(reply);
                         }
                         continue;
+                    }
+                    // 這台電腦在回答連進來的人：不是 VPN 的流量，替對方留原本的路，這個封包丟掉（TCP 會重送，那時就走對了）。
+                    // This computer answering someone who connected to it: not the VPN's traffic. Keep the caller's original
+                    // path and drop this packet (TCP resends it, and then it takes the right way).
+                    if let (Some(listening), Some(seg)) = (&listening, vpn::tcp_segment(&p)) {
+                        let from_listener = (seg.syn && seg.ack) || (!seg.syn && listening.read().is_ok_and(|l| l.contains(&seg.src.port())));
+                        if from_listener {
+                            let key = (seg.src, seg.dst);
+                            let known = ctx.conns.lock().is_ok_and(|c| c.live.contains(&key) || c.ready.contains_key(&key) || c.pending.contains(&key));
+                            let ports = listening.read().map(|l| l.clone()).unwrap_or_default();
+                            if let Some(ip) = vpn::answers_a_caller(&seg, known, &ports) {
+                                let now = Instant::now();
+                                if reported.get(&ip).is_none_or(|at| now.duration_since(*at) >= Duration::from_secs(1)) {
+                                    reported.retain(|_, at| now.duration_since(*at) < Duration::from_secs(60));
+                                    reported.insert(ip, now);
+                                    let _ = caller_tx.send((ip, seg.src.port()));
+                                }
+                                continue;
+                            }
+                        }
                     }
                     match vpn::classify(&p) {
                         Inbound::Pass => {
@@ -275,21 +410,40 @@ pub fn run(o: Options) -> Result<()> {
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
         let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;
         let mut watch = tokio::time::interval(Duration::from_secs(2));
-        // 定期重查要繞開的主機（另一條執行緒：查名稱會卡住）。/ Look the bypassed hosts up again now and then (its own thread: lookups block).
+        // 例外路由的維護（另一條執行緒：查名稱、跑指令會卡住）：有人連進來就加、定期重查 Telepy 伺服器的位址、
+        // 定期看連線表（在聽的埠、誰已經走了）。
+        // Keeping the exceptions (its own thread: lookups and commands block): add a caller when one shows up, look the
+        // Telepy server up again now and then, and read the sockets regularly (listening ports, who has left).
         let stop_refresh = Arc::new(AtomicBool::new(false));
         if let Some(b) = bypass.clone() {
-            let stop = stop_refresh.clone();
+            let (stop, listening) = (stop_refresh.clone(), listening.clone());
             std::thread::spawn(move || {
-                let mut waited = Duration::ZERO;
+                let (mut hosts_at, mut sockets_at) = (Instant::now(), Instant::now());
                 while !stop.load(Ordering::Relaxed) {
-                    std::thread::sleep(Duration::from_millis(500));
-                    waited += Duration::from_millis(500);
-                    if waited >= BYPASS_EVERY {
-                        waited = Duration::ZERO;
-                        if let Ok(mut b) = b.lock() {
-                            if !stop.load(Ordering::Relaxed) {
-                                b.refresh();
+                    match caller_rx.recv_timeout(Duration::from_millis(500)) {
+                        Ok((ip, port)) => {
+                            if let Ok(mut b) = b.lock() {
+                                b.caller(ip, Some(port));
                             }
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => std::thread::sleep(Duration::from_millis(500)),
+                    }
+                    if sockets_at.elapsed() >= SOCKETS_EVERY {
+                        sockets_at = Instant::now();
+                        if let Some(sockets) = read_sockets() {
+                            if let Ok(mut b) = b.lock() {
+                                b.sweep(&sockets.peers());
+                            }
+                            if let Ok(mut l) = listening.write() {
+                                *l = sockets.listening;
+                            }
+                        }
+                    }
+                    if hosts_at.elapsed() >= BYPASS_EVERY {
+                        hosts_at = Instant::now();
+                        if let Ok(mut b) = b.lock() {
+                            b.refresh();
                         }
                     }
                 }
