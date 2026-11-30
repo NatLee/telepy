@@ -101,6 +101,23 @@ pub async fn overlapping(db: &Db, tunnel_id: i64, since: &str) -> sqlx::Result<V
     .await
 }
 
+/// 從這些位址連上來過的連線：(tunnel_id, 位址, 連上, 斷線)。位址 = 裝置回報的公網 IP，沒有就是 gateway 看到的來源。
+/// 給登入紀錄對照「這次登入跟哪台裝置當時的位址相同」。
+/// Sessions that came from any of these addresses: (tunnel_id, address, connected, disconnected). The address is the
+/// device-reported public IP, else the gateway's peer. For matching sign-ins against device addresses.
+pub async fn from_addresses(db: &Db, ips: &[String]) -> sqlx::Result<Vec<(i64, String, String, Option<String>)>> {
+    if ips.is_empty() {
+        return Ok(Vec::new());
+    }
+    let marks = vec!["?"; ips.len()].join(", ");
+    let sql = format!("SELECT tunnel_id, COALESCE(public_ip, ip), connected_at, disconnected_at FROM {S} WHERE COALESCE(public_ip, ip) IN ({marks}) ORDER BY id");
+    let mut q = sqlx::query_as(&sql);
+    for ip in ips {
+        q = q.bind(ip);
+    }
+    q.fetch_all(&db.read).await
+}
+
 /// 最近幾次連線（新到舊）。/ The latest sessions, newest first.
 pub async fn recent(db: &Db, tunnel_id: i64, limit: i64) -> sqlx::Result<Vec<SessionRow>> {
     sqlx::query_as(&format!("SELECT {COLS} FROM {S} WHERE tunnel_id = ? ORDER BY connected_at DESC LIMIT ?"))

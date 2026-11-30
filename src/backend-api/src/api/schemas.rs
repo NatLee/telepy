@@ -944,6 +944,15 @@ pub struct DatasetsUpdateResponse {
     pub datasets: DatasetsView,
 }
 
+/// 登入紀錄旁的一台裝置。/ A device named next to a sign-in.
+#[derive(ToSchema)]
+pub struct SignInDevice {
+    /// Tunnel id
+    pub id: i64,
+    #[schema(example = "office-pi")]
+    pub name: String,
+}
+
 /// 一次登入嘗試（成功或失敗）。/ One sign-in attempt.
 #[derive(ToSchema)]
 pub struct SignInEvent {
@@ -960,6 +969,8 @@ pub struct SignInEvent {
     #[schema(example = "198.51.100.7")]
     pub ip: Option<String>,
     pub geo: Option<IpGeo>,
+    /// 當時從同一個公網位址連著的裝置（最多 3 台，只列你看得到位址的）。/ Devices connected from the same public address at that time (at most 3, only ones whose address you may see).
+    pub devices: Vec<SignInDevice>,
     pub user_agent: Option<String>,
     /// bad_password / inactive / mfa_failed / google_account_conflict
     pub reason: Option<String>,

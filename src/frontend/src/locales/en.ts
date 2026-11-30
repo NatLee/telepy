@@ -4254,6 +4254,8 @@ export const en = {
     "security.signInsLoadFailed": "Couldn't load the sign-in history.",
     "security.signInsShowAll": "Show all ({count})",
     "security.signInsShowLess": "Show less",
+    "security.signInSameAddress": "Same address as {devices} at the time",
+    "security.signInSameAddressHint": "This sign-in came from the public address that device was connected from at the time, so it was most likely on the same network.",
     "security.signInOk": "Signed in",
     "security.signInFailed": "Sign-in failed",
     "security.signInWith": "{method} + {factor}",
