@@ -33,6 +33,7 @@ import type { ConnectTarget } from "@/lib/forwardRecipes";
 import { hasSsh, hostKind, hostName, isValidLogin } from "@/lib/lanConnect";
 import { hostIcon } from "@/components/network/TopologyTree";
 import { HostServices } from "@/components/network/HostServices";
+import { HostOtherPaths, type OtherPath } from "@/components/network/HostOtherPaths";
 import { HostChangeNote } from "@/components/network/ScanChanges";
 import { CheckRow, LanAlertsInfoDialog, WatchButton } from "@/components/network/HostAlerts";
 import { WakeRow } from "@/components/network/HostWake";
@@ -95,9 +96,12 @@ interface Props {
     onIdentifyOs: (h: LanHost, deviceUser: string | null) => Promise<OsResult>;
     /** 點標籤 = 在頁面搜尋它。/ A label click searches the page for it. */
     onSearch?: (query: string) => void;
+    /** 這台主機也可以經由哪些裝置到達，與換過去。/ The other devices that reach this host, and switching to one. */
+    otherPaths?: OtherPath[];
+    onOpenPath?: (p: OtherPath) => void;
 }
 
-export function HostPanel({ host, tunnel, online, sessions, initialTab = "terminal", tabRequest = 0, onClose, onNavigate, onOpenTerminal, onOpenWeb, onShowSession, loadConnectTarget, updateHost, deleteHost, onCheck, onWatch, onWake, onIdentifyOs, onSearch }: Props) {
+export function HostPanel({ host, tunnel, online, sessions, initialTab = "terminal", tabRequest = 0, onClose, onNavigate, onOpenTerminal, onOpenWeb, onShowSession, loadConnectTarget, updateHost, deleteHost, onCheck, onWatch, onWake, onIdentifyOs, onSearch, otherPaths = [], onOpenPath }: Props) {
     const { t, locale } = useI18n();
     const [tab, setTab] = useState<HostPanelTab>(initialTab);
     // 同一台主機上再從列表要求別的分頁。/ Another tab requested for the same host from a list row.
@@ -204,6 +208,7 @@ export function HostPanel({ host, tunnel, online, sessions, initialTab = "termin
                     <X size={16} />
                 </Button>
             </header>
+            {!own && onOpenPath && <HostOtherPaths paths={otherPaths} device={tunnel.name} online={online} onOpen={onOpenPath} />}
             <div className="border-b border-border px-4 py-2">
                 <Segmented options={tabs} value={tab} onChange={setTab} kind="tabs" fullWidth size="sm" aria-label={name} />
             </div>

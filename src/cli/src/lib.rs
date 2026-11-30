@@ -3806,6 +3806,11 @@ fn lan_show_lines(h: &Value) -> Vec<String> {
     if h["watched"] == true {
         out.push("  you watch it (told when a scan finds it gone, back or with other ports)".into());
     }
+    // 公網 IP 相同的其他裝置也列了這台機器：另一條路。/ Other devices behind the same public IP list it too: other ways in.
+    let via: Vec<&str> = h["also_via"].as_array().into_iter().flatten().map(|v| s(v, "tunnel_name")).filter(|n| !n.is_empty()).collect();
+    if !via.is_empty() {
+        out.push(format!("  also reachable through: {}", via.join(", ")));
+    }
     let labels: Vec<&str> = h["labels"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     if !labels.is_empty() {
         out.push(format!("  labels: {}", labels.join(", ")));
@@ -4461,6 +4466,9 @@ mod tests {
     fn lan_labels_and_notes() {
         assert_eq!(lan_note(&json!({"labels": ["prod", "rack-2"], "since_last": null})), "#prod, #rack-2");
         let lines = lan_show_lines(&json!({"address": "10.0.0.5", "labels": ["prod"], "notes": "rack 2\nUPS left", "services": [], "web": []}));
+        let via = lan_show_lines(&json!({"address": "10.0.0.5", "also_via": [{"tunnel_id": 4, "tunnel_name": "garage-nas", "host_id": 9, "address": "10.0.0.5"}, {"tunnel_id": 5, "tunnel_name": "attic-pi", "host_id": 12, "address": "10.0.0.5"}]}));
+        assert!(via.contains(&"  also reachable through: garage-nas, attic-pi".to_string()), "{via:?}");
+        assert!(!lines.iter().any(|l| l.contains("also reachable")), "nothing without other paths");
         assert!(lines.contains(&"  labels: prod".to_string()), "{lines:?}");
         assert!(lines.contains(&"  note: rack 2".to_string()) && lines.contains(&"        UPS left".to_string()), "{lines:?}");
     }
