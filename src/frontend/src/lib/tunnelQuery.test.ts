@@ -65,6 +65,17 @@ test("text matches name, description, port, IP and users", () => {
     });
     for (const q of ["NAS", "garage", "1024", "203.0", "alice", "ip:203.0.113", "user:ali", `"in the garage"`]) assert.ok(match(q, t), q);
     assert.ok(!match("nas basement", t), "all terms must match");
+    // 經代理 / Docker 轉進來的裝置：gateway 看到的是內部位址，要找的是裝置回報的公網 IP 與內網 IP。
+    // Behind a proxy / Docker forward the gateway's peer is internal: the reported public IP and the LAN IPs match.
+    const internal = { scope: "private", country: null, org: null, asn: null, source: null };
+    const hidden = tunnel({
+        endpoint: { ip: "192.168.167.1", geo: internal, public_ip: "198.51.100.20", lan: [{ iface: "eth0", ip: "10.0.8.23", prefix: 24 }], live: true, connected_at: "", last_seen_at: null },
+    });
+    for (const q of ["ip:198.51.100", "198.51.100.20", "10.0.8.23"]) assert.ok(match(q, hidden), q);
+    for (const q of ["ip:192.168.167", "192.168.167.1", "ip:10.0.8"]) assert.ok(!match(q, hidden), q);
+    // 公網 IP 不明：內部位址不拿來充數。/ Unknown public IP: the internal peer does not stand in for it.
+    const unknown = tunnel({ endpoint: { ip: "192.168.167.1", geo: internal, live: true, connected_at: "", last_seen_at: null } });
+    assert.ok(!match("ip:192", unknown));
     // 裝置上的服務名稱（安裝代號）也找得到。/ A device's service name (the install id) finds it too.
     const named = tunnel({ device_install: { id: "k7m2q9xd", older: [] } });
     for (const q of ["k7m2q9xd", "telepy-k7m2q9xd", "telepy-k7m2"]) assert.ok(match(q, named), q);
