@@ -198,3 +198,58 @@ fn update_refuses_a_version_that_isnt_one() {
     let (ok, _, err) = telepy(&exe, tmp.path(), "http://127.0.0.1:9/releases", &["update", "--to", "latest-and-greatest"]);
     assert!(!ok && err.contains("is not a version"), "{err}");
 }
+
+/// VPN 服務換版（`vpn_service::apply_update`）：只收發行金鑰簽過、雜湊對得上、而且比自己新的發行版。
+/// The VPN service moving to a new version: only a release signed by a release key, matching its checksum, and newer than itself.
+#[test]
+fn the_vpn_service_only_moves_to_a_signed_newer_release() {
+    use telepy_cli::update::Release;
+    use telepy_cli::vpn_service::{apply_update, EXE};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (key, public) = release_key(dir, "release");
+    let keys = telepy_cli::release_key::parse_keys(&public);
+    let name = archive_name(target().unwrap());
+    // 「新版的 telepy」：一支會報版本的小程式。/ "The new telepy": a little program that reports a version.
+    let new_telepy = b"#!/bin/sh\necho 'telepy 9.9.9'\n";
+    let as_release = |files: &HashMap<String, Vec<u8>>| Release { name: name.clone(), sums: files["SHA256SUMS"].clone(), sig: files.get("SHA256SUMS.sig").cloned().unwrap_or_default(), archive: files[&name].clone() };
+    let service = dir.join("service");
+    std::fs::create_dir_all(&service).unwrap();
+    let running = service.join(EXE);
+    std::fs::write(&running, b"the telepy the service runs now").unwrap();
+    let untouched = |why: &str| {
+        assert_eq!(std::fs::read(&running).unwrap(), b"the telepy the service runs now", "{why}: the running telepy is left alone");
+        assert_eq!(std::fs::read_dir(&service).unwrap().count(), 1, "{why}: nothing is left beside it");
+    };
+
+    // 別的金鑰簽的。/ Signed with some other key.
+    let (stranger, _) = release_key(dir, "stranger");
+    let err = apply_update(&keys, &as_release(&release(dir, new_telepy, true, Some(&stranger))), &service, "2.0.0").unwrap_err();
+    assert!(format!("{err:#}").contains("not signed with a Telepy release key"), "{err:#}");
+    untouched("a stranger's signature");
+
+    // 沒簽。/ Not signed at all.
+    assert!(apply_update(&keys, &as_release(&release(dir, new_telepy, true, None)), &service, "2.0.0").is_err());
+    untouched("no signature");
+
+    // 簽章是真的，但發行檔被換過。/ A real signature, but the archive was swapped.
+    let good = release(dir, new_telepy, true, Some(&key));
+    let mut swapped = as_release(&good);
+    swapped.archive = archive(b"#!/bin/sh\necho 'telepy 99.0.0'\n");
+    let err = apply_update(&keys, &swapped, &service, "2.0.0").unwrap_err();
+    assert!(format!("{err:#}").contains("doesn't match its checksum"), "{err:#}");
+    untouched("a swapped archive");
+
+    // 簽過、也對得上，但不比現在的新（同版或舊版）：不換。/ Signed and matching, but not newer than what runs (same or older): no swap.
+    for current in ["9.9.9", "10.0.0"] {
+        let err = apply_update(&keys, &as_release(&good), &service, current).unwrap_err();
+        assert!(format!("{err:#}").contains("only moves to a newer release"), "{err:#}");
+        untouched("not newer");
+    }
+
+    // 簽過、對得上、比較新：換上去。/ Signed, matching and newer: it goes in.
+    assert_eq!(apply_update(&keys, &as_release(&good), &service, "2.0.0").unwrap(), "9.9.9");
+    assert_eq!(std::fs::read(&running).unwrap(), new_telepy);
+    assert_eq!(version(&running), "telepy 9.9.9");
+    assert_eq!(std::fs::read_dir(&service).unwrap().count(), 1, "the new file replaced the old one");
+}
