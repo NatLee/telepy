@@ -157,7 +157,8 @@ impl AppState {
             tokens: TokenStores::new(),
             http,
             status,
-            geoip: Arc::new(GeoIp::load(&config.geoip_dir)),
+            // 跟 gateway 共用同一份（資料更新時兩邊一起換）。/ Shared with the gateway, so a data update reaches both.
+            geoip: gateway.geoip(),
             oui: Arc::new(Oui::load(&config.oui_dir)),
             carriers,
             datasets: Arc::new(crate::datasets::Datasets::new(config.geoip_dir.clone(), config.oui_dir.clone())),

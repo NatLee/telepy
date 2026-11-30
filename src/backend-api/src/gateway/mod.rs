@@ -132,6 +132,7 @@ pub struct Gateway {
     hub: Arc<Hub>,
     /// webhook（AppState 共用同一份；gateway 發 IP 變更）。/ Webhooks, shared with AppState (the gateway sends IP changes).
     webhooks: Arc<crate::webhooks::Webhooks>,
+    geoip: Arc<crate::geoip::GeoIp>,
     /// 敏感隧道的 step-up（網頁與 gateway 共用）。/ Step-up confirmations, shared with the web side.
     step_ups: Arc<crate::step_up::StepUps>,
     /// 功能權限（網頁與 gateway 共用；筆電的 SSH 要有「個人 SSH 金鑰」）。/ Feature permissions, shared with the web side.
@@ -227,6 +228,7 @@ impl Gateway {
         let features = Arc::new(crate::features::Features::new(db.clone()));
         Self {
             server_config: server_config(keys),
+            geoip: Arc::new(crate::geoip::GeoIp::load(&config.geoip_dir)),
             config,
             db,
             status,
@@ -319,6 +321,11 @@ impl Gateway {
     /// webhook（AppState 共用同一份）。/ Webhooks, shared with AppState.
     pub fn webhooks(&self) -> Arc<crate::webhooks::Webhooks> {
         self.webhooks.clone()
+    }
+
+    /// 離線 GeoIP（AppState 共用同一份；換 IP 時用來分辨是不是同一個網路）。/ Offline GeoIP, shared with AppState.
+    pub fn geoip(&self) -> Arc<crate::geoip::GeoIp> {
+        self.geoip.clone()
     }
 
     /// step-up 紀錄（AppState 共用同一份）。/ Step-up confirmations, shared with AppState.
@@ -504,14 +511,34 @@ impl Gateway {
         }
     }
 
-    /// 裝置的公網 IP 換了：記 `ip_changed`、通知擁有者與 ADMIN sharee（可能是金鑰外流，也可能只是浮動 IP），
-    /// 也發給訂了的 webhook（他們自己的與全站的）。gateway 與 `device_info` 共用。
-    /// The device's public IP changed: log `ip_changed`, tell the owner and ADMIN sharees, and emit the webhook event.
+    /// 裝置的公網 IP 換了。先用離線 GeoIP 看新舊位址差在哪（[`crate::geoip::compare`]）：
+    /// - 同一個網路業者、國家沒變 = ISP 換發的浮動 IP：只記一筆 `ip_rotated`，不通知、不發 webhook；
+    /// - 換了業者 / 國家，或沒有資料分不出來：記 `ip_changed`、通知擁有者與 ADMIN sharee、發 webhook（可能搬了地方，
+    ///   也可能金鑰被複製），payload 帶 `change` 與新舊位址的 `geo`。
+    /// gateway 與 `device_info` 共用。
+    /// The device's public IP changed. Offline GeoIP grades it: the same network owner in the same country (an ISP
+    /// handing out a new address) is only logged as `ip_rotated`; another network or country, or no data to tell, is
+    /// logged as `ip_changed`, sent to the owner and ADMIN sharees and emitted as the webhook event, with `change`
+    /// and both addresses' `geo`.
     pub async fn announce_ip_change(&self, port: u16, ch: &db::tunnel_endpoints::IpChange, ip: &str, peer: Option<SocketAddr>) {
-        let message = format!("Tunnel {} now connects from {} (was {})", ch.tunnel_name, ip, ch.previous);
+        use crate::geoip::{brief, place, Move};
+        let (change, before, after) = self.geoip.moved(&ch.previous, ip);
+        let base = format!("Tunnel {} now connects from {} (was {})", ch.tunnel_name, ip, ch.previous);
+        let (from, to) = (place(before.as_ref()).unwrap_or_default(), place(after.as_ref()).unwrap_or_default());
+        let message = match change {
+            Move::SameNetwork => format!("{base}; same network ({to})"),
+            Move::Network => format!("{base}; another network ({from} -> {to})"),
+            Move::Country => format!("{base}; another country ({from} -> {to})"),
+            Move::Unknown => base,
+        };
+        if change.routine() {
+            self.event("ip_rotated", peer, Some(port), Some(ch.tunnel_id), message).await;
+            return;
+        }
         self.event("ip_changed", peer, Some(port), Some(ch.tunnel_id), message.clone()).await;
         let mut users = vec![ch.owner_id];
         users.extend(db::sharing::admin_sharee_ids(&self.db, ch.tunnel_id).await.unwrap_or_default());
+        let (geo, previous_geo) = (brief(after.as_ref()), brief(before.as_ref()));
         self.hub.notify_users(
             users.clone(),
             &serde_json::json!({
@@ -520,6 +547,9 @@ impl Gateway {
                 "tunnel_name": ch.tunnel_name,
                 "ip": ip,
                 "previous_ip": ch.previous,
+                "change": change.as_str(),
+                "geo": geo,
+                "previous_geo": previous_geo,
                 "details": message,
             }),
         );
@@ -528,7 +558,7 @@ impl Gateway {
             crate::webhooks::Event::new(crate::webhooks::Kind::TunnelIpChanged)
                 .tunnel_ref(tunnel)
                 .to(users, None)
-                .data(serde_json::json!({ "ip": ip, "previous_ip": ch.previous })),
+                .data(serde_json::json!({ "ip": ip, "previous_ip": ch.previous, "change": change.as_str(), "geo": geo, "previous_geo": previous_geo })),
         );
     }
 

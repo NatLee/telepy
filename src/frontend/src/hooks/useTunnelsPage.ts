@@ -8,10 +8,11 @@ import { NOTIFICATION_ACTIONS } from "@/types/notification";
 import { Tunnel, type DeviceWarningKind } from "@/types/tunnel";
 import { useLeaveTunnel, useTunnelModals } from "@/hooks/useTunnelModals";
 import { WARNING_KINDS } from "@/lib/deviceFacts";
+import { ipChangeNotice } from "@/lib/ipChange";
 import { useI18n } from "@/lib/i18n";
 
 export function useTunnelsPage() {
-    const { t } = useI18n();
+    const { t, locale } = useI18n();
     const [tunnels, setTunnels] = useState<Tunnel[]>([]);
     // 通知處理器讀「目前」的列表用（不必等 setState 的 updater 執行）。/ Latest list for notification handlers.
     const tunnelsRef = useRef<Tunnel[]>([]);
@@ -113,10 +114,10 @@ export function useTunnelsPage() {
             if (health === "degraded" && tunnel && allowNotification(msg, "toast")) showToast(t("tunnels.degradedToast", { name: tunnel.host_friendly_name }), "warning");
         },
         [NOTIFICATION_ACTIONS.TUNNEL_IP_CHANGED]: (msg) => {
-            // 可能是浮動 IP，也可能是金鑰外流：提醒一下，並刷新列表上的 IP。/ Dynamic IP or a leaked key: tell the owner.
-            if (typeof msg.ip === "string" && typeof msg.previous_ip === "string" && allowNotification(msg, "toast")) {
-                showToast(t("tunnels.ipChangedToast", { name: String(msg.tunnel_name ?? ""), ip: msg.ip, previous: msg.previous_ip }), "warning");
-            }
+            // 換了業者 / 國家（或分不出來）：可能搬了地方，也可能金鑰外流。同業者換發的浮動 IP 後端不會送來。
+            // Another network or country (or unknown): it moved, or the key leaked. Same-network renewals never arrive.
+            const notice = ipChangeNotice(msg, locale);
+            if (notice && allowNotification(msg, "toast")) showToast(t(notice.key, notice.vars), "warning");
             reloadSoon();
         },
         [NOTIFICATION_ACTIONS.DEVICE_WARNING]: (msg) => {

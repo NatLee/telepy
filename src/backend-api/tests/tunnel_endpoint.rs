@@ -197,15 +197,53 @@ async fn device_ip_on_the_tunnel_list() {
     assert_eq!(changes().await, 1);
     assert_eq!(db::tunnel_endpoints::update_public_ip(db_, t.id, "203.0.113.9", "device", &at).await.unwrap(), None);
 
+    // 有 GeoIP 資料時分輕重：同一個業者、同一個國家（ISP 換發的浮動 IP）只記一筆 `ip_rotated`，不通知任何人；
+    // 換了業者或國家才通知，payload 帶 `change` 與新舊位址的 geo。gateway 跟 AppState 用同一份 GeoIP。
+    // With GeoIP data a change is graded: the same network and country is only logged as `ip_rotated`; another
+    // network or country alerts, with `change` and both places. The gateway shares AppState's GeoIP.
+    let pin = |ip: &str, country: &str, asn: u32| {
+        let geo = telepy_server::geoip::Geo { country: Some(country.into()), org: Some(format!("Net {asn}")), asn: Some(asn), source: Some("test") };
+        lab.app.state.geoip.pin(ip.parse().unwrap(), geo);
+    };
+    pin("203.0.113.9", "TW", 64500);
+    pin("203.0.113.77", "TW", 64500);
+    pin("198.51.100.99", "TW", 64501);
+    pin("192.0.2.44", "JP", 64501);
+    let rotated = || async {
+        sqlx::query_scalar::<_, String>("SELECT message FROM telepy_gateway_event WHERE event = 'ip_rotated' AND tunnel_id = ?").bind(t.id).fetch_all(&lab.app.state.db.read).await.unwrap()
+    };
+    let ch = db::tunnel_endpoints::update_public_ip(db_, t.id, "203.0.113.77", "device", &at).await.unwrap().expect("a change");
+    lab.app.state.gateway.announce_ip_change(port, &ch, "203.0.113.77", None).await;
+    assert!(alice_rx.try_recv().is_err() && dave_rx.try_recv().is_err(), "a new address on the same network alerts nobody");
+    assert_eq!(changes().await, 1);
+    assert_eq!(rotated().await, vec![format!("Tunnel {} now connects from 203.0.113.77 (was 203.0.113.9); same network (AS64500 Net 64500, TW)", t.host_friendly_name)]);
+    // 列表照樣記得上一個位址。/ The list still keeps the previous address.
+    let now = endpoint(&lab, &alice.token, t.id).await;
+    assert_eq!((now["public_ip"].as_str(), now["previous_ip"].as_str()), (Some("203.0.113.77"), Some("203.0.113.9")), "{now}");
+    for (ip, change, previous) in [("198.51.100.99", "network", "203.0.113.77"), ("192.0.2.44", "country", "198.51.100.99")] {
+        let ch = db::tunnel_endpoints::update_public_ip(db_, t.id, ip, "device", &at).await.unwrap().expect("a change");
+        lab.app.state.gateway.announce_ip_change(port, &ch, ip, None).await;
+        for rx in [&mut alice_rx, &mut dave_rx] {
+            let msg: Value = serde_json::from_str(&rx.try_recv().expect("ip change notification")).unwrap();
+            let m = &msg["message"];
+            assert_eq!((m["action"].as_str(), m["ip"].as_str(), m["previous_ip"].as_str(), m["change"].as_str()), (Some("TUNNEL-IP-CHANGED"), Some(ip), Some(previous), Some(change)), "{msg}");
+            assert_eq!(m["geo"]["asn"], 64501, "{msg}");
+            assert!(m["previous_geo"]["country"] == "TW" && m["details"].as_str().unwrap().contains(&format!("another {change}")), "{msg}");
+        }
+        assert!(bob_rx.try_recv().is_err());
+    }
+    assert_eq!((changes().await, rotated().await.len()), (3, 1));
+
     // 裝置回報的 hostname / 內網網卡，以及「這次連線已經問過」。/ Reported hostname / LAN, and "already asked".
     let lan = r#"[{"iface":"eth0","ip":"192.168.1.23","prefix":24}]"#;
     db::tunnel_endpoints::record_probe(db_, t.id, Some("box"), Some(lan), None, None, &telepy_server::util::now_db()).await.unwrap();
     let now = endpoint(&lab, &alice.token, t.id).await;
     assert_eq!(now["ip"], "127.0.0.1", "{now}");
-    assert_eq!(now["public_ip"], "203.0.113.9");
+    assert_eq!(now["public_ip"], "192.0.2.44");
     assert_eq!(now["public_source"], "device");
     assert_eq!(now["public_geo"]["scope"], "public");
-    assert_eq!(now["previous_ip"], "198.51.100.20");
+    assert_eq!(now["public_geo"]["country"], "JP", "{now}");
+    assert_eq!(now["previous_ip"], "198.51.100.99");
     assert!(now["changed_at"].as_str().unwrap().ends_with('Z'), "{now}");
     assert_eq!(now["hostname"], "box");
     assert_eq!(now["lan"][0]["ip"], "192.168.1.23");

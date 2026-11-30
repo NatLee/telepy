@@ -43,6 +43,8 @@ struct Readers {
 #[derive(Default)]
 pub struct GeoIp {
     inner: RwLock<Readers>,
+    /// 測試用：指定某個位址查到什麼（不必做一個有紀錄的 mmdb）。/ For tests: what a given address looks up as.
+    pinned: RwLock<std::collections::HashMap<IpAddr, Geo>>,
 }
 
 /// 現在用的是哪個檔、哪裡來的、什麼時候建的（mmdb 的 build_epoch）。/ Which file is in use, from whom, built when.
@@ -103,7 +105,7 @@ fn in_use(l: &Loaded) -> InUse {
 
 impl GeoIp {
     pub fn load(dir: &Path) -> Self {
-        Self { inner: RwLock::new(Readers { country: open(dir, &COUNTRY_FILES), asn: open(dir, &ASN_FILES) }) }
+        Self { inner: RwLock::new(Readers { country: open(dir, &COUNTRY_FILES), asn: open(dir, &ASN_FILES) }), pinned: Default::default() }
     }
 
     /// 重讀資料夾裡的檔案（沒有檔案 = 只剩位址範圍）。/ Read the folder again (no files = scope only).
@@ -132,6 +134,9 @@ impl GeoIp {
         if scope(ip) != Scope::Public {
             return None;
         }
+        if let Some(g) = self.pinned.read().unwrap_or_else(|e| e.into_inner()).get(&ip) {
+            return Some(g.clone());
+        }
         let r = self.readers();
         if r.country.is_none() && r.asn.is_none() {
             return None;
@@ -151,6 +156,18 @@ impl GeoIp {
             }
         }
         (geo.country.is_some() || geo.org.is_some()).then_some(geo)
+    }
+
+    /// 測試用：之後查 `ip` 就回 `geo`。/ For tests: `ip` looks up as `geo` from now on.
+    pub fn pin(&self, ip: IpAddr, geo: Geo) {
+        self.pinned.write().unwrap_or_else(|e| e.into_inner()).insert(ip, geo);
+    }
+
+    /// 裝置從 `previous` 換到 `now`：換到哪裡去了（兩邊各查一次）。/ Where a device's address moved to.
+    pub fn moved(&self, previous: &str, now: &str) -> (Move, Option<Geo>, Option<Geo>) {
+        let look = |s: &str| s.parse::<IpAddr>().ok().and_then(|ip| self.lookup(ip));
+        let (before, after) = (look(previous), look(now));
+        (compare(before.as_ref(), after.as_ref()), before, after)
     }
 
     /// API 用的 `geo` 物件：`{scope, country, org, asn, source}`；ip 無法解析回 null。
@@ -223,9 +240,121 @@ pub fn scope(ip: IpAddr) -> Scope {
     }
 }
 
+/// 裝置換公網 IP 時，新舊位址差在哪：決定要不要提醒人。
+/// How a device's new public address differs from the old one; decides whether people are told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Move {
+    /// 同一個網路業者（ASN）、國家也沒變：多半是 ISP 換發的浮動 IP，只記進 Logs。
+    /// Same network owner (ASN), country unchanged: most likely the ISP handing out a new address. Logged only.
+    SameNetwork,
+    /// 換了網路業者（同一個國家或國家不明）。/ Another network owner.
+    Network,
+    /// 換了國家。/ Another country.
+    Country,
+    /// 沒有 GeoIP 資料（或只有一邊查得到）：分不出來，照舊提醒。/ No data to tell: alert as before.
+    Unknown,
+}
+
+impl Move {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Move::SameNetwork => "same_network",
+            Move::Network => "network",
+            Move::Country => "country",
+            Move::Unknown => "unknown",
+        }
+    }
+
+    /// 例行的換發：不發通知、不發 webhook。/ A routine renewal: no notification, no webhook.
+    pub fn routine(self) -> bool {
+        self == Move::SameNetwork
+    }
+}
+
+/// 純函式：國家兩邊都知道且不同 = 換國家；ASN 兩邊都知道，不同 = 換業者、相同 = 同一個網路；其餘 = 不明。
+/// 只有國家資料庫（沒有 ASN）時，同國家也算不明——同一個國家裡的另一家業者分不出來。
+/// Pure: both countries known and different = country; both ASNs known = network when they differ, same network
+/// when equal; anything else = unknown. With the country database alone the same country stays unknown, since
+/// another network in that country would look the same.
+pub fn compare(previous: Option<&Geo>, now: Option<&Geo>) -> Move {
+    let (Some(a), Some(b)) = (previous, now) else { return Move::Unknown };
+    if let (Some(x), Some(y)) = (&a.country, &b.country) {
+        if !x.eq_ignore_ascii_case(y) {
+            return Move::Country;
+        }
+    }
+    match (a.asn, b.asn) {
+        (Some(x), Some(y)) if x == y => Move::SameNetwork,
+        (Some(_), Some(_)) => Move::Network,
+        _ => Move::Unknown,
+    }
+}
+
+/// webhook / 通知用的精簡 `geo`：`{country, org, asn}`，沒有資料 = null。/ The short `geo` for webhooks and notifications.
+pub fn brief(geo: Option<&Geo>) -> Value {
+    geo.map_or(Value::Null, |g| json!({ "country": g.country, "org": g.org, "asn": g.asn }))
+}
+
+/// 一句話裡的地點：`AS3462 Example Net, TW`（有什麼寫什麼）；沒有資料 = None。/ A place for a sentence, from what is known.
+pub fn place(geo: Option<&Geo>) -> Option<String> {
+    let g = geo?;
+    let network = match (g.asn, g.org.as_deref().filter(|o| !o.is_empty())) {
+        (Some(n), Some(o)) => Some(format!("AS{n} {o}")),
+        (Some(n), None) => Some(format!("AS{n}")),
+        (None, Some(o)) => Some(o.to_string()),
+        (None, None) => None,
+    };
+    let parts: Vec<String> = [network, g.country.clone()].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn geo(country: Option<&str>, asn: Option<u32>) -> Geo {
+        Geo { country: country.map(str::to_string), org: asn.map(|n| format!("Net {n}")), asn, source: Some("test") }
+    }
+
+    #[test]
+    fn a_new_address_is_graded_by_network_and_country() {
+        let tw = geo(Some("TW"), Some(3462));
+        assert_eq!(compare(Some(&tw), Some(&geo(Some("TW"), Some(3462)))), Move::SameNetwork);
+        assert_eq!(compare(Some(&tw), Some(&geo(Some("tw"), Some(3462)))), Move::SameNetwork);
+        assert_eq!(compare(Some(&tw), Some(&geo(Some("TW"), Some(9924)))), Move::Network);
+        assert_eq!(compare(Some(&tw), Some(&geo(Some("JP"), Some(3462)))), Move::Country, "one network in two countries is still another country");
+        assert_eq!(compare(Some(&tw), Some(&geo(Some("JP"), Some(2516)))), Move::Country);
+        // 只有國家資料：同國家分不出業者。/ Country data alone cannot tell networks apart.
+        assert_eq!(compare(Some(&geo(Some("TW"), None)), Some(&geo(Some("TW"), None))), Move::Unknown);
+        assert_eq!(compare(Some(&geo(Some("TW"), None)), Some(&geo(Some("US"), None))), Move::Country);
+        // 只有 ASN 資料。/ ASN data alone.
+        assert_eq!(compare(Some(&geo(None, Some(1))), Some(&geo(None, Some(1)))), Move::SameNetwork);
+        assert_eq!(compare(Some(&geo(None, Some(1))), Some(&geo(None, Some(2)))), Move::Network);
+        // 查不到的一邊。/ One side unknown.
+        assert_eq!(compare(None, Some(&tw)), Move::Unknown);
+        assert_eq!(compare(Some(&tw), None), Move::Unknown);
+        assert_eq!(compare(None, None), Move::Unknown);
+        assert!(Move::SameNetwork.routine());
+        assert!(![Move::Network, Move::Country, Move::Unknown].iter().any(|m| m.routine()), "only a known same network is quiet");
+    }
+
+    #[test]
+    fn places_and_pinned_lookups() {
+        assert_eq!(place(Some(&geo(Some("TW"), Some(3462)))).as_deref(), Some("AS3462 Net 3462, TW"));
+        assert_eq!(place(Some(&geo(Some("TW"), None))).as_deref(), Some("TW"));
+        assert_eq!(place(Some(&Geo::default())), None);
+        assert_eq!(place(None), None);
+        assert_eq!(brief(Some(&geo(Some("TW"), Some(3462)))), json!({"country": "TW", "org": "Net 3462", "asn": 3462}));
+        assert_eq!(brief(None), Value::Null);
+        let g = GeoIp::load(Path::new("/nonexistent"));
+        assert_eq!(g.moved("198.51.100.1", "203.0.113.9").0, Move::Unknown, "no data");
+        g.pin("198.51.100.1".parse().unwrap(), geo(Some("TW"), Some(3462)));
+        g.pin("203.0.113.9".parse().unwrap(), geo(Some("TW"), Some(3462)));
+        g.pin("10.0.0.1".parse().unwrap(), geo(Some("TW"), Some(3462)));
+        assert_eq!(g.moved("198.51.100.1", "203.0.113.9").0, Move::SameNetwork);
+        assert_eq!(g.moved("10.0.0.1", "203.0.113.9").0, Move::Unknown, "a non-public address is never looked up");
+        assert_eq!(g.moved("junk", "203.0.113.9").0, Move::Unknown);
+    }
 
     fn s(ip: &str) -> &'static str {
         scope(ip.parse().unwrap()).as_str()

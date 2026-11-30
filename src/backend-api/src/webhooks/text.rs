@@ -49,6 +49,24 @@ fn s<'a>(data: &'a Value, key: &str) -> &'a str {
     data.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
+/// `geo` 物件裡的地點：`Example Net, TW`（沒有業者名稱就用 AS 號碼）；沒有資料 = 空字串。
+/// The place in a `geo` object: network owner (else the AS number) and country; empty without data.
+fn ip_place(geo: &Value) -> String {
+    let org = geo.get("org").and_then(Value::as_str).filter(|o| !o.is_empty()).map(str::to_string);
+    let network = org.or_else(|| geo.get("asn").and_then(Value::as_u64).map(|n| format!("AS{n}")));
+    let country = geo.get("country").and_then(Value::as_str).filter(|c| !c.is_empty()).map(str::to_string);
+    [network, country].into_iter().flatten().collect::<Vec<_>>().join(", ")
+}
+
+/// `203.0.113.9 (Example Net, TW)`；中日文用全形括號。/ An address with its place; full-width brackets in CJK.
+fn with_place(ip: &str, place: &str, lang: Lang) -> String {
+    match (place.is_empty(), lang) {
+        (true, _) => ip.to_string(),
+        (false, Lang::En) => format!("{ip} ({place})"),
+        (false, _) => format!("{ip}（{place}）"),
+    }
+}
+
 fn tri(lang: Lang, en: String, zh: String, ja: String) -> String {
     match lang {
         Lang::En => en,
@@ -154,7 +172,24 @@ pub fn sentence(kind: Kind, lang: Lang, tunnel: Option<&TunnelRef>, d: &Value) -
         Kind::TunnelRecovered => tri(lang, format!("{t} answers SSH again (port {port})"), format!("{t} 的 SSH 恢復回應了（port {port}）"), format!("{t} の SSH が再び応答しています（ポート {port}）")),
         Kind::TunnelIpChanged => {
             let (ip, prev) = (s(d, "ip"), s(d, "previous_ip"));
-            tri(lang, format!("{t} connected from a new IP address: {ip} (was {prev})"), format!("{t} 從新的 IP 連上來：{ip}（之前是 {prev}）"), format!("{t} が新しい IP アドレスから接続しました：{ip}（以前は {prev}）"))
+            // 換了業者 / 國家時說出來，並附上兩邊在哪（有資料才有）。/ Another network or country is named, with both places.
+            let (to, from) = (ip_place(&d["geo"]), ip_place(&d["previous_geo"]));
+            let (now, was) = (with_place(ip, &to, lang), with_place(prev, &from, lang));
+            match s(d, "change") {
+                "country" => tri(
+                    lang,
+                    format!("{t} connected from a new IP address in another country: {now}, was {was}"),
+                    format!("{t} 從另一個國家的新 IP 連上來：{now}，之前是 {was}"),
+                    format!("{t} が別の国の新しい IP アドレスから接続しました：{now}、以前は {was}"),
+                ),
+                "network" => tri(
+                    lang,
+                    format!("{t} connected from a new IP address on another network: {now}, was {was}"),
+                    format!("{t} 從另一家網路業者的新 IP 連上來：{now}，之前是 {was}"),
+                    format!("{t} が別のネットワークの新しい IP アドレスから接続しました：{now}、以前は {was}"),
+                ),
+                _ => tri(lang, format!("{t} connected from a new IP address: {ip} (was {prev})"), format!("{t} 從新的 IP 連上來：{ip}（之前是 {prev}）"), format!("{t} が新しい IP アドレスから接続しました：{ip}（以前は {prev}）")),
+            }
         }
         Kind::TunnelHostKeyChanged => {
             let fp = s(d, "fingerprint");
@@ -458,6 +493,16 @@ mod tests {
     #[test]
     fn sentences_use_the_fields() {
         let s = sentence(Kind::TunnelIpChanged, Lang::En, Some(&tunnel()), &json!({"ip": "203.0.113.9", "previous_ip": "198.51.100.1"}));
+        assert_eq!(s, "office-pi connected from a new IP address: 203.0.113.9 (was 198.51.100.1)");
+        // 換了業者 / 國家：說出來，附上兩邊在哪。/ Another network or country is named, with both places.
+        let moved = |change: &str| json!({"ip": "203.0.113.9", "previous_ip": "198.51.100.1", "change": change, "geo": {"country": "JP", "org": "Example Mobile", "asn": 64501}, "previous_geo": {"country": "TW", "org": null, "asn": 64500}});
+        let s = sentence(Kind::TunnelIpChanged, Lang::En, Some(&tunnel()), &moved("country"));
+        assert_eq!(s, "office-pi connected from a new IP address in another country: 203.0.113.9 (Example Mobile, JP), was 198.51.100.1 (AS64500, TW)");
+        let s = sentence(Kind::TunnelIpChanged, Lang::ZhTw, Some(&tunnel()), &moved("network"));
+        assert_eq!(s, "office-pi 從另一家網路業者的新 IP 連上來：203.0.113.9（Example Mobile, JP），之前是 198.51.100.1（AS64500, TW）");
+        let s = sentence(Kind::TunnelIpChanged, Lang::Ja, Some(&tunnel()), &json!({"ip": "203.0.113.9", "previous_ip": "198.51.100.1", "change": "country"}));
+        assert_eq!(s, "office-pi が別の国の新しい IP アドレスから接続しました：203.0.113.9、以前は 198.51.100.1");
+        let s = sentence(Kind::TunnelIpChanged, Lang::En, Some(&tunnel()), &moved("unknown"));
         assert_eq!(s, "office-pi connected from a new IP address: 203.0.113.9 (was 198.51.100.1)");
         let s = sentence(Kind::DeviceWarning, Lang::En, Some(&tunnel()), &json!({"warning": "disk", "avail": "1.2 GB", "total": "32 GB"}));
         assert_eq!(s, "office-pi: the root disk is almost full (1.2 GB free of 32 GB)");
