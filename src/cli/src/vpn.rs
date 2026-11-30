@@ -12,7 +12,7 @@
 //! TCP forward the device's sshd does natively (direct-tcpip via `ssh -D`); names are handed to sshd too (SOCKS5 with
 //! a name), which resolves them the device's own way. Nothing is looked up by running something there.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4};
 
@@ -770,52 +770,131 @@ pub fn config_hostnames(config: &str) -> Vec<String> {
     out
 }
 
-/// 產生的 ssh 設定裡，直接連 Telepy 的那一段的 SSH port 與它的 known_hosts 檔（釘住的閘道 host key 在裡面）。
-/// The SSH port of the generated config's stanza that dials Telepy directly, and its known_hosts file (which pins the
-/// gateway's host keys).
-pub fn config_gateway(config: &str) -> Option<(u16, String)> {
-    let mut block: (Option<u16>, Option<String>, bool, bool) = (None, None, false, false);
-    let done = |b: &(Option<u16>, Option<String>, bool, bool)| if b.3 && !b.2 { Some((b.0.unwrap_or(22), b.1.clone()?)) } else { None };
-    for line in config.lines() {
-        let mut words = line.split_whitespace();
-        let Some(key) = words.next() else { continue };
-        match key.to_ascii_lowercase().as_str() {
-            "host" | "match" => {
-                if let Some(found) = done(&block) {
-                    return Some(found);
-                }
-                block = (None, None, false, false);
+/// 一個 TCP 封包的兩頭與旗標。/ A TCP segment's two ends and its flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Segment {
+    pub src: SocketAddrV4,
+    pub dst: SocketAddrV4,
+    pub syn: bool,
+    pub ack: bool,
+}
+
+pub fn tcp_segment(p: &[u8]) -> Option<Segment> {
+    let ip = parse_ipv4(p).filter(|ip| ip.proto == PROTO_TCP)?;
+    let t = p.get(ip.ihl..ip.ihl + 20)?;
+    Some(Segment {
+        src: SocketAddrV4::new(ip.src, u16::from_be_bytes([t[0], t[1]])),
+        dst: SocketAddrV4::new(ip.dst, u16::from_be_bytes([t[2], t[3]])),
+        syn: t[13] & 0x02 != 0,
+        ack: t[13] & 0x10 != 0,
+    })
+}
+
+/// 這個從虛擬網卡讀到的 TCP 封包，是不是這台電腦在**回答連進來的人**：是的話回對方的位址，它要留在原本的路上。
+/// 這台電腦同時在對外服務時（Telepy 伺服器本身就是：每台裝置的通道都是連進來的），那些回覆會跟著路由掉進 VPN，
+/// 對方永遠收不到——VPN 自己走的那條通道也一樣。兩種認法：SYN+ACK（只有被連的一方會送；堆疊扮演的是遠端，
+/// 這台電腦的程式對它只會送 SYN）；或者是堆疊不認得的連線、來源埠又是這台電腦在聽的埠（VPN 起來之前就連著的）。
+/// Whether this TCP segment read from the TUN device is this computer **answering someone who connected to it**; if so,
+/// the caller's address, which must keep its original path. On a computer that also serves (the Telepy server itself
+/// does: every device's tunnel is an inbound connection) those answers follow the routes into the VPN and never arrive
+/// — the tunnel the VPN rides included. Two tells: a SYN+ACK (only the called side sends one; the stack plays the
+/// remote end, so this computer's programs only ever send it a SYN), or a segment of a connection the stack doesn't
+/// know whose source port is one this computer listens on (connected before the VPN came up).
+pub fn answers_a_caller(seg: &Segment, known_flow: bool, listening: &HashSet<u16>) -> Option<Ipv4Addr> {
+    let to = *seg.dst.ip();
+    if !routable_caller(to) {
+        return None;
+    }
+    match (seg.syn, seg.ack) {
+        (true, true) => Some(to),
+        (true, false) => None,
+        _ => (!known_flow && listening.contains(&seg.src.port())).then_some(to),
+    }
+}
+
+/// 能替它加例外路由的對方位址（不是這裡的假位址、loopback、群播之類）。
+/// A caller's address an exception can be added for (not our own fake range, loopback, multicast and the like).
+pub fn routable_caller(ip: Ipv4Addr) -> bool {
+    let fake = Net { addr: Ipv4Addr::new(198, 18, 0, 0), prefix: 15 };
+    !(fake.contains(ip) || ip.is_loopback() || ip.is_multicast() || ip.is_broadcast() || ip.is_unspecified() || ip.is_link_local())
+}
+
+/// 哪些「連進來的人」的例外路由可以收掉：留滿 `keep` 而且連線表裡已經沒有它。`callers` = (位址, 上次看到它連著到現在多久)。
+/// Which callers' exceptions can go: kept for `keep` already and no longer in the socket table. `callers` = (address,
+/// how long since it was last seen connected).
+pub fn callers_gone(callers: &[(Ipv4Addr, std::time::Duration)], connected: &HashSet<Ipv4Addr>, keep: std::time::Duration) -> Vec<Ipv4Addr> {
+    callers.iter().filter(|(ip, quiet)| *quiet >= keep && !connected.contains(ip)).map(|(ip, _)| *ip).collect()
+}
+
+/// 這台電腦的 TCP 連線表：在聽的埠，以及每條連著的連線（這邊的埠、對方）。
+/// This computer's TCP sockets: the ports it listens on and every connected one (local port, the other end).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Sockets {
+    pub listening: HashSet<u16>,
+    pub connected: Vec<(u16, Ipv4Addr)>,
+}
+
+impl Sockets {
+    /// 連到「在聽的埠」的對方 = 連進來的人。/ The other ends of connections on a listening port = the callers.
+    pub fn callers(&self) -> Vec<Ipv4Addr> {
+        let mut out: Vec<Ipv4Addr> = Vec::new();
+        for (port, peer) in &self.connected {
+            if self.listening.contains(port) && routable_caller(*peer) && !out.contains(peer) {
+                out.push(*peer);
             }
-            "hostname" => block.3 = true,
-            "port" => block.0 = words.next().and_then(|p| p.parse().ok()),
-            "userknownhostsfile" => block.1 = words.next().map(str::to_string),
-            "proxyjump" => block.2 = true,
-            "proxycommand" => block.2 |= line.split_whitespace().any(|w| w == "-W"),
-            _ => {}
+        }
+        out
+    }
+
+    pub fn peers(&self) -> HashSet<Ipv4Addr> {
+        self.connected.iter().map(|(_, ip)| *ip).collect()
+    }
+}
+
+/// 列出 TCP 連線表的指令（不用 root）。/ The command that lists the TCP sockets (no root needed).
+pub fn sockets_command(os: Os) -> Vec<String> {
+    match os {
+        Os::Macos => vec!["netstat".into(), "-anp".into(), "tcp".into()],
+        Os::Linux => vec!["ss".into(), "-Htan".into()],
+    }
+}
+
+/// `位址:埠`（Linux，IPv6 用 `[…]`）或 `位址.埠`（macOS）拆成位址與埠。
+/// Splits `address:port` (Linux, IPv6 in `[…]`) or `address.port` (macOS) into the address and the port.
+fn split_endpoint(os: Os, raw: &str) -> Option<(&str, &str)> {
+    let (addr, port) = raw.rsplit_once(match os {
+        Os::Macos => '.',
+        Os::Linux => ':',
+    })?;
+    Some((addr.trim_start_matches('[').trim_end_matches(']'), port))
+}
+
+/// 位址欄裡的 IPv4（`::ffff:1.2.3.4` 也算；IPv6 與 `*` 沒有）。/ The IPv4 in an address column (`::ffff:1.2.3.4` counts; IPv6 and `*` have none).
+fn endpoint_v4(addr: &str) -> Option<Ipv4Addr> {
+    let addr = addr.split('%').next()?;
+    addr.strip_prefix("::ffff:").unwrap_or(addr).parse().ok()
+}
+
+/// 讀 `netstat -anp tcp`（macOS）或 `ss -Htan`（Linux）的輸出。/ Reads `netstat -anp tcp` (macOS) or `ss -Htan` (Linux).
+pub fn parse_sockets(os: Os, text: &str) -> Sockets {
+    let mut out = Sockets::default();
+    for line in text.lines() {
+        let w: Vec<&str> = line.split_whitespace().collect();
+        // macOS：tcp4 0 0 本機 對方 狀態；Linux：狀態 0 0 本機 對方。/ macOS: proto recv send local peer state; Linux: state recv send local peer.
+        let (local, peer, state) = match os {
+            Os::Macos if w.len() >= 6 && w[0].starts_with("tcp") => (w[3], w[4], w[5]),
+            Os::Linux if w.len() >= 5 => (w[3], w[4], w[0]),
+            _ => continue,
+        };
+        let Some((_, port)) = split_endpoint(os, local) else { continue };
+        let Ok(port) = port.parse::<u16>() else { continue };
+        if state.eq_ignore_ascii_case("LISTEN") {
+            out.listening.insert(port);
+        } else if let Some(ip) = split_endpoint(os, peer).and_then(|(addr, _)| endpoint_v4(addr)) {
+            out.connected.push((port, ip));
         }
     }
-    done(&block)
-}
-
-/// known_hosts 或 `ssh-keyscan` 輸出裡的金鑰（`型別 內容`；註解與看不懂的行略過）。
-/// The keys in a known_hosts file or in `ssh-keyscan` output (`type blob`; comments and odd lines skipped).
-pub fn host_keys(text: &str) -> Vec<(String, String)> {
-    text.lines()
-        .filter(|l| !l.trim_start().starts_with('#'))
-        .filter_map(|l| {
-            let mut w = l.split_whitespace();
-            let (_host, kind, blob) = (w.next()?, w.next()?, w.next()?);
-            (kind.starts_with("ssh-") || kind.starts_with("ecdsa-") || kind.starts_with("sk-")).then(|| (kind.to_string(), blob.to_string()))
-        })
-        .collect()
-}
-
-/// 這台電腦自己答出來的 host key 有沒有一把是 Telepy 閘道釘住的那幾把：有 = 這台電腦就是 Telepy 伺服器。
-/// Whether a host key this computer itself answers with is one of the pinned Telepy gateway keys: if so, this computer
-/// is the Telepy server.
-pub fn same_gateway(local_scan: &str, pinned: &str) -> bool {
-    let pinned = host_keys(pinned);
-    host_keys(local_scan).iter().any(|k| pinned.contains(k))
+    out
 }
 
 /// `/etc/resolv.conf` 裡的 IPv4 名稱伺服器。/ The IPv4 name servers in `/etc/resolv.conf`.
@@ -1005,16 +1084,56 @@ mod tests {
     }
 
     #[test]
-    fn this_computer_is_recognised_as_the_telepy_server_by_its_pinned_host_key() {
-        let config = "# Written by the telepy CLI\nHost telepy-t.example-56767\n    HostName ssh.example.com\n    Port 56767\n    UserKnownHostsFile /home/a/.ssh/telepy/known_hosts-t.example\n    ProxyCommand /usr/local/bin/telepy _carrier --url wss://t.example/ws/gateway/\nHost box\n    HostName box\n    Port 22\n    UserKnownHostsFile /home/a/.ssh/telepy/known_hosts-t.example\n    ProxyCommand ssh -F /x -W %h:%p telepy-t.example-56767\n";
-        assert_eq!(config_gateway(config), Some((56767, "/home/a/.ssh/telepy/known_hosts-t.example".into())));
-        assert_eq!(config_gateway("Host box\n  HostName box\n  ProxyJump x\n"), None);
-        let pinned = "telepy-t.example-56767 ssh-ed25519 AAAAC3gateway\ntelepy-t.example-56767 ssh-rsa AAAAB3gateway\ntelepy-t.example-56767-device-5 ssh-ed25519 AAAAC3device\n";
-        let scan = "# 127.0.0.1:56767 SSH-2.0-russh_0.64.1\n[127.0.0.1]:56767 ssh-ed25519 AAAAC3gateway\n";
-        assert!(same_gateway(scan, pinned));
-        assert!(!same_gateway("[127.0.0.1]:56767 ssh-ed25519 AAAAC3someoneelse\n", pinned), "another sshd on that port is not the gateway");
-        assert!(!same_gateway("", pinned) && !same_gateway("# only a banner\n", pinned));
-        assert_eq!(host_keys("garbage line\nhost ssh-ed25519 AAA comment here\n"), [("ssh-ed25519".to_string(), "AAA".to_string())]);
+    fn answers_to_someone_who_connected_to_this_computer_are_recognised() {
+        fn seg(src: &str, dst: &str, flags: u8) -> Vec<u8> {
+            let (src, dst): (SocketAddrV4, SocketAddrV4) = (src.parse().unwrap(), dst.parse().unwrap());
+            let mut p = vec![0x45, 0, 0, 40, 0, 0, 0, 0, 64, PROTO_TCP, 0, 0];
+            p.extend(src.ip().octets());
+            p.extend(dst.ip().octets());
+            p.extend(src.port().to_be_bytes());
+            p.extend(dst.port().to_be_bytes());
+            p.extend([0u8; 8]);
+            p.extend([0x50, flags, 0, 0, 0, 0, 0, 0]);
+            p
+        }
+        let listening: HashSet<u16> = [56767, 443].into();
+        let caller = Ipv4Addr::new(52, 199, 214, 132);
+        let check = |src: &str, dst: &str, flags: u8, known: bool| answers_a_caller(&tcp_segment(&seg(src, dst, flags)).unwrap(), known, &listening);
+        // SYN+ACK：只有被連的一方會送，不必認得埠。/ A SYN+ACK is only sent by the called side; the port needn't be known.
+        assert_eq!(check("192.168.0.205:9000", "52.199.214.132:21439", 0x12, false), Some(caller));
+        // VPN 起來之前就連著的通道：來源是在聽的埠、堆疊不認得。/ A tunnel from before the VPN: from a listening port, unknown to the stack.
+        assert_eq!(check("192.168.0.205:56767", "52.199.214.132:21439", 0x10, false), Some(caller));
+        assert_eq!(check("192.168.0.205:56767", "52.199.214.132:21439", 0x18, false), Some(caller));
+        // 這台電腦自己連出去的：新的 SYN、堆疊在轉的連線、剛結束的連線的尾巴，都照舊。
+        // What this computer dials itself — a new SYN, a connection the stack relays, the tail of a finished one — is untouched.
+        assert_eq!(check("192.168.0.205:50123", "1.1.1.1:443", 0x02, false), None);
+        assert_eq!(check("192.168.0.205:50123", "1.1.1.1:443", 0x10, true), None);
+        assert_eq!(check("192.168.0.205:50123", "1.1.1.1:443", 0x11, false), None);
+        assert_eq!(check("192.168.0.205:443", "1.1.1.1:443", 0x10, true), None, "a flow the stack relays stays with the stack");
+        // 假位址、loopback 不加路由。/ No exception for the fake range or loopback.
+        assert_eq!(check("192.168.0.205:56767", "198.18.130.7:4000", 0x12, false), None);
+        assert_eq!(check("192.168.0.205:56767", "127.0.0.1:4000", 0x12, false), None);
+        assert_eq!(tcp_segment(&[0x45, 0, 0, 20]), None);
+    }
+
+    #[test]
+    fn this_computers_listening_ports_and_callers_are_read_from_its_socket_table() {
+        // 取自真的 `netstat -anp tcp`（macOS，Telepy 伺服器那台）。/ From a real `netstat -anp tcp` on the Mac that hosts Telepy.
+        let mac = "Active Internet connections (including servers)\nProto Recv-Q Send-Q  Local Address          Foreign Address        (state)    \ntcp4       0      0  192.168.0.205.56767    52.199.214.132.21439   ESTABLISHED\ntcp4       0      0  192.168.0.205.56767    52.199.214.132.2575    ESTABLISHED\ntcp4       0      0  192.168.0.205.61022    17.57.145.5.5223       ESTABLISHED\ntcp4       0      0  127.0.0.1.56767        127.0.0.1.60211        ESTABLISHED\ntcp46      0      0  *.56767                *.*                    LISTEN     \ntcp4       0      0  127.0.0.1.51982        *.*                    LISTEN     \ntcp6       0      0  fe80::1%lo0.8021       *.*                    LISTEN     \ntcp6       0      0  2001:db8::5.56767      2001:db8::9.40000      ESTABLISHED\n";
+        let s = parse_sockets(Os::Macos, mac);
+        assert_eq!(s.listening, [56767, 51982, 8021].into());
+        // 連進來的人只算一次；自己連出去的（5223）、loopback、IPv6 不算。/ A caller counts once; what this computer dialled (5223), loopback and IPv6 don't.
+        assert_eq!(s.callers(), [Ipv4Addr::new(52, 199, 214, 132)]);
+        assert!(s.peers().contains(&Ipv4Addr::new(17, 57, 145, 5)));
+        let linux = "LISTEN 0      128          0.0.0.0:22         0.0.0.0:*          \nLISTEN 0      4096               *:8080             *:*          \nLISTEN 0      128             [::]:22            [::]:*          \nESTAB  0      0         172.30.0.2:22      172.31.0.9:51514       \nESTAB  0      0      [::ffff:172.30.0.2]:8080  [::ffff:203.0.113.7]:40112 \nESTAB  0      0         172.30.0.2:40022   172.30.0.3:24951       \nSYN-RECV 0    0         172.30.0.2:22      198.51.100.4:1234      \n";
+        let s = parse_sockets(Os::Linux, linux);
+        assert_eq!(s.listening, [22, 8080].into());
+        assert_eq!(s.callers(), [Ipv4Addr::new(172, 31, 0, 9), Ipv4Addr::new(203, 0, 113, 7), Ipv4Addr::new(198, 51, 100, 4)]);
+        assert_eq!(sockets_command(Os::Linux), ["ss", "-Htan"]);
+        // 例外路由：還連著的留著；走了的留滿時間才收。/ An exception stays while its caller is connected, and for the keep time after it left.
+        let (min, a, b, c) = (std::time::Duration::from_secs(60), Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(2, 2, 2, 2), Ipv4Addr::new(3, 3, 3, 3));
+        assert_eq!(callers_gone(&[(a, min * 11), (b, min * 11), (c, min * 2)], &[a].into(), min * 10), [b]);
+        assert_eq!(parse_sockets(Os::Linux, "garbage\n\n"), Sockets::default());
     }
 
     #[test]
