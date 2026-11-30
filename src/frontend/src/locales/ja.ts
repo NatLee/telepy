@@ -4244,6 +4244,8 @@ export const ja: Record<TranslationKey, string> = {
     "security.signInsLoadFailed": "サインイン履歴を読み込めませんでした。",
     "security.signInsShowAll": "すべて表示（{count}）",
     "security.signInsShowLess": "折りたたむ",
+    "security.signInSameAddress": "当時の {devices} と同じアドレス",
+    "security.signInSameAddressHint": "このサインインのグローバル IP は、そのデバイスが当時接続していたアドレスと同じです。同じネットワークにいた可能性が高いです。",
     "security.signInOk": "サインイン成功",
     "security.signInFailed": "サインイン失敗",
     "security.signInWith": "{method} + {factor}",

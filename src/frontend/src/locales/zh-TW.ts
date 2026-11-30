@@ -4244,6 +4244,8 @@ export const zhTW: Record<TranslationKey, string> = {
     "security.signInsLoadFailed": "無法載入登入紀錄。",
     "security.signInsShowAll": "顯示全部（{count}）",
     "security.signInsShowLess": "收合",
+    "security.signInSameAddress": "跟 {devices} 當時的位址相同",
+    "security.signInSameAddressHint": "這次登入的公網位址，跟那台裝置當時連上來的位址相同，多半就在同一個網路裡。",
     "security.signInOk": "登入成功",
     "security.signInFailed": "登入失敗",
     "security.signInWith": "{method} + {factor}",

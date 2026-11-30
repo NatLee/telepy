@@ -75,6 +75,39 @@ async fn sign_ins_record_ip_agent_and_outcome() {
     assert_eq!(ev[1]["reason"], "bad_password");
     assert_eq!(ev[1]["ip"], "198.51.100.7", "the spoofed leftmost entry is ignored");
     assert!(ev[2]["ip"].is_null());
+    assert_eq!(ev[0]["devices"], json!([]), "no device was at that address");
+
+    // 登入的位址跟自己的裝置「當時」的公網位址相同：列出那台裝置。gateway 看到的是內部位址、公網 IP 是裝置回報的。
+    // 別人的裝置（看不到它的位址）不列；當時不在那個位址的也不列。
+    // A sign-in from the address one of your devices had at that time names the device (here the gateway saw an
+    // internal peer and the device reported its public IP). Someone else's device is not named, nor one that
+    // was at that address at another time.
+    let db = &app.state.db;
+    let bob_id = uid(&app, &bob).await;
+    let admin_id = uid(&app, &admin).await;
+    let tunnel = |user_id: i64, name: &'static str, port: i64| async move {
+        let key = format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{port:0>40} {name}");
+        telepy_server::db::tunnels::create(db, telepy_server::db::tunnels::NewTunnel { user_id, host_friendly_name: name, key: &key, reverse_port: port, description: None, default_username_id: None }).await.unwrap()
+    };
+    let (home, theirs, old) = (tunnel(bob_id, "home-pi", 2101).await, tunnel(admin_id, "admin-box", 2102).await, tunnel(bob_id, "old-pi", 2103).await);
+    let now = telepy_server::util::now_db();
+    for port in [2101u16, 2102] {
+        telepy_server::db::tunnel_sessions::open(db, port, "192.168.167.1", &now).await.unwrap();
+    }
+    telepy_server::db::tunnel_sessions::set_public_ip(db, home.id, "198.51.100.7", "device").await.unwrap();
+    telepy_server::db::tunnel_sessions::set_public_ip(db, theirs.id, "198.51.100.7", "device").await.unwrap();
+    // old-pi 上個月從那個位址連過，早就斷了。/ old-pi was there a month ago and is long gone.
+    let month_ago = telepy_server::util::db_time(chrono::Utc::now() - chrono::Duration::days(30));
+    telepy_server::db::tunnel_sessions::open(db, 2103, "198.51.100.7", &month_ago).await.unwrap();
+    telepy_server::db::tunnel_sessions::close(db, 2103, &month_ago).await.unwrap();
+    let _ = old;
+    let ev = sign_ins(&app, &bob).await;
+    assert_eq!(ev[0]["devices"], json!([{"id": home.id, "name": "home-pi"}]), "{}", ev[0]);
+    assert_eq!(ev[1]["devices"], json!([{"id": home.id, "name": "home-pi"}]), "failed attempts too");
+    assert_eq!(ev[2]["devices"], json!([]), "no address, no match");
+    // 管理員看 bob 的紀錄：列的是管理員自己看得到位址的裝置。/ An admin reading bob's history sees devices the admin may see.
+    let r = app.get(&format!("/api/user/users/{bob_id}/sign-ins"), Some(&admin)).await;
+    assert_eq!(r.json[0]["devices"], json!([{"id": theirs.id, "name": "admin-box"}]), "{}", r.json[0]);
     assert_eq!(app.get("/api/auth/sign-ins?limit=1", Some(&bob)).await.json.as_array().unwrap().len(), 1);
     assert_eq!(app.get("/api/auth/sign-ins", None).await.status, StatusCode::UNAUTHORIZED);
 
