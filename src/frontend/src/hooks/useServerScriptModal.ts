@@ -119,8 +119,8 @@ export function useServerScriptModal(tunnelId: number | null, defaultSshPort: nu
                         }
                         setScriptContent("");
                     }
-                } catch (e: any) {
-                    showError(e.message || t("scripts.loadFailed"));
+                } catch (e) {
+                    showError((e instanceof Error && e.message) || t("scripts.loadFailed"));
                 } finally {
                     setIsInitialLoading(false);
                     setIsFetchingScript(false);
@@ -197,9 +197,8 @@ export function useServerScriptModal(tunnelId: number | null, defaultSshPort: nu
                 const errData = await res.json().catch(() => null);
                 showError(errData?.error || t("scripts.generateUrlFailed"));
             }
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        } catch (e: any) {
-            showError(e.message || t("scripts.generateUrlFailed"));
+        } catch (e) {
+            showError((e instanceof Error && e.message) || t("scripts.generateUrlFailed"));
         } finally {
             setGeneratingCurl(false);
         }

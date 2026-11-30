@@ -9,6 +9,7 @@
  * connection and notes what the gateway saw; "Why an internal address?" opens the diagram.
  */
 import React, { useState } from "react";
+import Link from "next/link";
 import { Activity, Info, Monitor, Shuffle } from "lucide-react";
 import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
 import { Button } from "@/components/ui/button";
@@ -100,9 +101,9 @@ function PeerAddressDialog({ open, onClose, example }: { open: boolean; onClose:
                     {user?.is_superuser && (
                         <li>
                             {tn("tunnelDetails.peerWhyAdmin", { setting: code("GATEWAY_PROXY_PROTOCOL_FROM") })}{" "}
-                            <a href="/tunnels/settings?tab=server" className="text-primary underline-offset-2 hover:underline">
+                            <Link href="/tunnels/settings?tab=server" prefetch={false} className="text-primary underline-offset-2 hover:underline">
                                 {t("tunnelDetails.peerWhyAdminLink")}
-                            </a>
+                            </Link>
                         </li>
                     )}
                 </ul>
