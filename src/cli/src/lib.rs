@@ -1684,6 +1684,12 @@ fn rsync(api: &Api, a: &RsyncArgs) -> Result<i32> {
 /// Nothing runs on the device: names are handed to sshd too, which resolves them the device's way (fake IPs, see
 /// `vpn_engine.rs`). A dropped SSH connection is reconnected.
 fn vpn_cmd(api: &Api, a: &VpnArgs) -> Result<i32> {
+    // 這個平台沒有 VPN 引擎（Windows）：先講清楚並給能用的做法，不要先去查網段、路由再丟出不相干的錯。
+    // No VPN engine on this platform (Windows): say so first, with what does work there, instead of failing later on
+    // an unrelated check (the default-route lookup has no Windows form).
+    if !cfg!(unix) {
+        bail!(vpn::unsupported(&a.target));
+    }
     let d = dashboard(api)?;
     let (t, _) = resolve(&d.tunnels, &a.target)?;
     let name = name_of(&t);
@@ -1938,13 +1944,13 @@ pub(crate) fn local_addrs() -> Vec<(std::net::Ipv4Addr, u8)> {
 
 #[cfg(not(unix))]
 fn vpn_run(_: &std::path::Path, _: &str, _: &[String], _: &VpnPlan, _: &str) -> Result<i32> {
-    bail!("telepy vpn runs on macOS and Linux.")
+    bail!(vpn::unsupported("<tunnel>"))
 }
 
 #[cfg(not(unix))]
 #[allow(clippy::too_many_arguments)]
 fn vpn_check(_: &std::path::Path, _: &str, _: &[String], _: &VpnPlan, _: &str, _: &str, _: &[Value], _: &[String]) -> Result<i32> {
-    bail!("telepy vpn runs on macOS and Linux.")
+    bail!(vpn::unsupported("<tunnel>"))
 }
 
 /// Ctrl-C / SIGTERM 之後收工（不讓 telepy 先走，等引擎把設定收回）。/ Set by Ctrl-C / SIGTERM: stop after the engine undid its setup.
@@ -2376,7 +2382,7 @@ fn vpn_helper(a: &VpnHelperArgs) -> Result<i32> {
     #[cfg(not(unix))]
     {
         let _ = a;
-        bail!("telepy vpn runs on macOS and Linux.")
+        bail!(vpn::unsupported("<tunnel>"))
     }
 }
 

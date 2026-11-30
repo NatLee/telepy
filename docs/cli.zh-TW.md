@@ -404,7 +404,7 @@ telepy vpn box --all                                   # 全部流量都經過�
 telepy vpn box --all --check --probe 192.168.1.20:22   # 先試試看，不需要管理員權限
 ```
 
-`telepy vpn` 讓這台電腦連得到裝置後面的網段，直到按 Ctrl+C：`ssh`、瀏覽器、資料庫工具，任何走 TCP 的程式連 `192.168.1.20` 都像人在那個網路上一樣。它會在這台電腦加一張網路卡和路由，所以會透過 sudo 問你的密碼（macOS 和 Linux）。
+`telepy vpn` 讓這台電腦連得到裝置後面的網段，直到按 Ctrl+C：`ssh`、瀏覽器、資料庫工具，任何走 TCP 的程式連 `192.168.1.20` 都像人在那個網路上一樣。它會在這台電腦加一張網路卡和路由，所以會透過 sudo 問你的密碼。它在 macOS 和 Linux 上執行，目前沒有 Windows 版。在 Windows 上，`telepy forward` 可以連到一個位址，`telepy ssh <tunnel> -N -D 1080` 則給支援 SOCKS 代理的程式用。
 
 **它不打擾裝置。** 裝置上什麼都不裝、不複製、不執行：沒有 shell、沒有腳本、也沒有 Python。每條連線都是裝置的 sshd 本來就會為 `ssh -L`、`ssh -D` 做的 TCP 轉送，所以只要 sshd 允許 TCP 轉送就能用（路由器上的 Dropbear 也行），裝置的紀錄裡也只會看到一次帶轉送的 SSH 登入。跟它很像的 sshuttle 會在裝置上跑一小段 Python 程式，`telepy vpn` 不會——除非你加 `--carrier`（見下面），那會啟動裝置上本來就有的 Telepy carrier。
 

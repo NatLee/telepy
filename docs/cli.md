@@ -404,7 +404,7 @@ telepy vpn box --all                                   # everything through the 
 telepy vpn box --all --check --probe 192.168.1.20:22   # try it first, without admin rights
 ```
 
-`telepy vpn` makes the networks behind a device reachable from this computer until Ctrl+C: `ssh`, a browser, a database client or anything else that speaks TCP connects to `192.168.1.20` as if you were on that network. It adds a network device and routes on this computer, so it asks for your password through sudo (macOS and Linux).
+`telepy vpn` makes the networks behind a device reachable from this computer until Ctrl+C: `ssh`, a browser, a database client or anything else that speaks TCP connects to `192.168.1.20` as if you were on that network. It adds a network device and routes on this computer, so it asks for your password through sudo. It runs on macOS and Linux; there is no Windows version yet. On Windows, `telepy forward` reaches one address and `telepy ssh <tunnel> -N -D 1080` gives a SOCKS proxy for programs that take one.
 
 **It leaves the device alone.** Nothing is installed, copied or run there: no shell, no script, no Python. Each connection is the same TCP forward the device's sshd already makes for `ssh -L` and `ssh -D`, so any sshd that allows TCP forwarding works (Dropbear on a router too), and the device's logs show one SSH login with forwards. sshuttle, the tool this resembles, runs a small Python program on the device; `telepy vpn` doesn't — unless you ask for `--carrier` (below), which starts Telepy's own carrier that is already there.
 
