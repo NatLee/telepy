@@ -25,7 +25,18 @@ fn main() {
     match telepy_cli::run(cli) {
         Ok(code) => std::process::exit(code),
         Err(e) => {
-            eprintln!("{} {e:#}", color::err(color::ERROR, "telepy:"));
+            // 給人看時多一個 ✗，並把建議（訊息裡換行後縮排的那幾行）淡一點；給腳本的格式不變。
+            // For people a ✗ in front, and the advice (the indented lines after a newline) dimmer; the script format is unchanged.
+            let text = format!("{e:#}");
+            if telepy_cli::ui::human_err() {
+                let mut lines = text.lines();
+                eprintln!("{} {} {}", color::err(color::BAD, "✗"), color::err(color::ERROR, "telepy:"), lines.next().unwrap_or_default());
+                for l in lines {
+                    eprintln!("{}", color::err(color::DIM, l));
+                }
+            } else {
+                eprintln!("{} {text}", color::err(color::ERROR, "telepy:"));
+            }
             std::process::exit(1);
         }
     }

@@ -7666,6 +7666,7 @@ export const ja: Record<TranslationKey, string> = {
     "cli.env.sshFallback": "Web ポートに届かないとき：ask（標準。端末で確認し、端末がなければ切り替えない）、always、never で SSH ポートを使うか決めます。telepy config fallback より優先されます。",
     "cli.env.sshVia": "ssh / scp / sftp：web（標準。Web ポート経由で、Telepy が実際のアドレスを見られます）か ssh（SSH ポートに直接）。",
     "cli.env.noMascot": "login と doctor で Tapi を描かない。",
+    "cli.env.plain": "ターミナルでも、スクリプトが読む安定した形式で出力する。グループ分けも切り詰めもスピナーもなし。--plain と同じ。",
     "cli.env.releasesUrl": "telepy update と毎日の確認がリリースを探す場所（github.com/NatLee/telepy/releases のミラー）。",
     "cli.env.noUpdateCheck": "新しいリリースを確認しない（未設定なら telepy は 1 日 1 回 GitHub に問い合わせ、コマンドのあとに知らせます）。",
     "cli.env.noKeyCheck": "ssh / scp / sftp の前のキー確認をしない（--no-check と同じ）。ハードウェアトークンなど Telepy から見えないキー向け。",
