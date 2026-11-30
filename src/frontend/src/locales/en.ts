@@ -7684,6 +7684,7 @@ export const en = {
     "cli.env.sshFallback": "When the web port can't be reached: ask (default; asks in the terminal, no terminal = no), always or never use the SSH port. Overrides telepy config fallback.",
     "cli.env.sshVia": "ssh / scp / sftp: web (default: through the web port, so Telepy sees your real address) or ssh (straight to the SSH port).",
     "cli.env.noMascot": "Leave Tapi out of login and doctor.",
+    "cli.env.plain": "Always print the stable format scripts read, even in a terminal: nothing grouped or cut, no spinner. Same as --plain.",
     "cli.env.releasesUrl": "Where telepy update and the daily check look for releases (a mirror of github.com/NatLee/telepy/releases).",
     "cli.env.noUpdateCheck": "Don't look for a newer release (telepy otherwise asks GitHub once a day and mentions it after a command).",
     "cli.env.noKeyCheck": "Skip the key check before ssh / scp / sftp (same as --no-check), e.g. for a key Telepy can't see such as a hardware token.",

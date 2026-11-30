@@ -139,6 +139,8 @@ eval "$(telepy completions zsh)"     # 加在 ~/.zshrc
 
 `--color always`（或 `CLICOLOR_FORCE=1`）連管線也上色，例如搭配 `less -R`；`--color never` 只關掉這一次。指令上的選項優先於環境變數。
 
+**兩種格式：一種給你看，一種給腳本讀。** 在終端機上，telepy 會把內容排成好讀的樣子：`doctor`、`status`、`whoami` 分成幾小組、標籤對齊成一欄，時間換成你這台電腦的時區並附上「多久以前」，表格太寬時用 `…` 縮到視窗放得下，指令做了什麼前面有 ✓ / ! / ✗，等伺服器回應時有轉圈。輸出導到管線或檔案時，每個指令印的是穩定的格式：不分組、不切字、時間照伺服器給的、沒有轉圈。那就是腳本一直以來讀的格式，沒有改過。加 `--plain`（或設 `TELEPY_PLAIN=1`）在終端機上也用那種格式；指令有 `--json` 的話，要解析還是用它最好。
+
 ## 登入
 
 ```sh
@@ -685,6 +687,7 @@ telepy api activity --all --user bob       # 管理員：所有人的，或某�
 | `TELEPY_RELEASES_URL` | 發行版頁面的鏡像，給更新檢查與 `telepy update` 用 |
 | `TELEPY_RELEASE_KEYS` | 改信任這些發行公鑰，取代內建的（給重新簽名的鏡像用） |
 | `TELEPY_NO_MASCOT=1` | `login` 與 `doctor` 旁邊不顯示 Tapi |
+| `TELEPY_PLAIN=1` | 一律用給腳本讀的穩定格式，在終端機上也是；同 `--plain` |
 | `NO_COLOR` | 不上色，Tapi 也是（`--color` 優先） |
 | `CLICOLOR=0` | 一樣不上色 |
 | `CLICOLOR_FORCE=1` | 導到管線或檔案也上色，同 `--color always` |

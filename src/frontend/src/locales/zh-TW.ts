@@ -7666,6 +7666,7 @@ export const zhTW: Record<TranslationKey, string> = {
     "cli.env.sshFallback": "網頁 port 連不到時：ask（預設，在終端機問；沒有終端機就不退回）、always 或 never 改走 SSH 的 port。會蓋過 telepy config fallback。",
     "cli.env.sshVia": "ssh / scp / sftp：web（預設，走網頁 port，Telepy 看得到你真正的位址）或 ssh（直接連 SSH 的 port）。",
     "cli.env.noMascot": "login 與 doctor 不畫 Tapi。",
+    "cli.env.plain": "一律印給腳本讀的穩定格式，在終端機上也是：不分組、不切字、沒有轉圈。同 --plain。",
     "cli.env.releasesUrl": "telepy update 與每天的檢查去哪裡找發行版（github.com/NatLee/telepy/releases 的鏡像）。",
     "cli.env.noUpdateCheck": "不要檢查新版（不設的話，telepy 一天問一次 GitHub，有新版就在指令結束後提一下）。",
     "cli.env.noKeyCheck": "ssh / scp / sftp 之前不檢查金鑰（同 --no-check），例如 Telepy 看不到的硬體金鑰。",

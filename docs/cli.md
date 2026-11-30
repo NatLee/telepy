@@ -139,6 +139,8 @@ No colour when:
 
 `--color always` (or `CLICOLOR_FORCE=1`) colours a pipe too, say for `less -R`, and `--color never` turns colour off for one run. The flag wins over the environment.
 
+**Two formats: one for you, one for scripts.** In a terminal telepy lays things out to be read: `doctor`, `status` and `whoami` in small groups with their labels in one column, times in your own time zone with how long ago that was, tables cut with `…` to fit the window, a ✓ / ! / ✗ in front of what a command did, and a spinner while it waits for the server. When the output goes to a pipe or a file, every command prints its stable format instead: nothing grouped, nothing cut, times as the server gave them, no spinner. That is the format scripts have always read, and it has not changed. `--plain` (or `TELEPY_PLAIN=1`) gives that format in a terminal too, and `--json`, where a command has it, is still the best thing to parse.
+
 ## Sign in
 
 ```sh
@@ -685,6 +687,7 @@ telepy api activity --all --user bob       # admins: everyone's, or one person's
 | `TELEPY_RELEASES_URL` | A mirror of the releases page, for the update check and `telepy update` |
 | `TELEPY_RELEASE_KEYS` | Release public keys to trust instead of the built-in ones (for a re-signing mirror) |
 | `TELEPY_NO_MASCOT=1` | No Tapi next to `login` and `doctor` |
+| `TELEPY_PLAIN=1` | Always the stable format scripts read, even in a terminal; same as `--plain` |
 | `NO_COLOR` | No colour, Tapi included (`--color` wins over it) |
 | `CLICOLOR=0` | No colour either |
 | `CLICOLOR_FORCE=1` | Colour even into a pipe or a file, like `--color always` |

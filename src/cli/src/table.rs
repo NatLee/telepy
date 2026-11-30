@@ -63,6 +63,49 @@ pub fn render_styled(headers: &[&str], rows: &[Vec<String>], color: bool, style:
     out
 }
 
+/// 給人看的表格（終端機上）：表頭淡色，太寬就把最寬的欄位縮到 `max_width` 放得下（切掉的地方是「…」）。
+/// 給腳本的格式是 [`render`]，永遠不切字。
+/// The table for people (on a terminal): dim headers, and when it is too wide the widest columns shrink until it fits
+/// `max_width` ("…" where text was cut). Scripts get [`render`], which never cuts anything.
+pub fn render_human(headers: &[&str], rows: &[Vec<String>], color: bool, style: impl Fn(usize, &str) -> Style, max_width: usize) -> String {
+    let cols = headers.len();
+    let mut natural: Vec<usize> = headers.iter().map(|h| width(h)).collect();
+    for r in rows {
+        for (i, c) in r.iter().enumerate().take(cols) {
+            natural[i] = natural[i].max(width(c));
+        }
+    }
+    let limit = crate::ui::fit_columns(&natural, 2, max_width.max(40), 12);
+    let line = |cells: Vec<String>, pick: &dyn Fn(usize, &str) -> Style| {
+        let mut out = String::new();
+        for (i, c) in cells.iter().enumerate() {
+            out.push_str(&color::paint(color, pick(i, c), c));
+            if i + 1 < cells.len() {
+                out.push_str(&" ".repeat(limit[i] - width(c) + 2));
+            }
+        }
+        out.trim_end().to_string()
+    };
+    let mut out = line(headers.iter().enumerate().map(|(i, h)| crate::ui::clip(h, limit[i])).collect(), &|_, _| color::DIM);
+    out.push('\n');
+    for r in rows {
+        // 上色照原本的字決定（被切短的 `onli…` 也還是 online 的顏色）。/ The style follows the full text (a cut `onli…` keeps online's colour).
+        let full: Vec<&str> = (0..cols).map(|i| r.get(i).map(String::as_str).unwrap_or("")).collect();
+        let cells: Vec<String> = full.iter().enumerate().map(|(i, c)| crate::ui::clip(c, limit[i])).collect();
+        let styles: Vec<Style> = full.iter().enumerate().map(|(i, c)| style(i, c)).collect();
+        let mut text = String::new();
+        for (i, c) in cells.iter().enumerate() {
+            text.push_str(&color::paint(color, styles[i], c));
+            if i + 1 < cells.len() {
+                text.push_str(&" ".repeat(limit[i] - width(c) + 2));
+            }
+        }
+        out.push_str(text.trim_end());
+        out.push('\n');
+    }
+    out
+}
+
 /// 毫秒的往返時間 → `12 ms` / `1.2 s`；沒有 → `-`。/ A round trip for display.
 pub fn ms(v: Option<f64>) -> String {
     match v {
@@ -118,6 +161,22 @@ pub fn parse_iso(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_table_for_people_fits_the_terminal_and_scripts_get_everything() {
+        let rows = vec![vec!["laptop".to_string(), "tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:manage".to_string(), "active".to_string()]];
+        let human = render_human(&["NAME", "SCOPES", "STATE"], &rows, false, |_, _| color::PLAIN, 50);
+        assert!(human.lines().all(|l| width(l) <= 50), "{human}");
+        assert!(human.contains('…') && human.contains("active"));
+        // 欄位照樣對齊。/ The columns still line up.
+        let at = |l: &str, word: &str| width(&l[..l.find(word).unwrap()]);
+        let lines: Vec<&str> = human.lines().collect();
+        assert_eq!(at(lines[0], "STATE"), at(lines[1], "active"));
+        // 放得下時跟給腳本的一模一樣（只差表頭的樣式）。/ When it fits it is the script format to the letter (only the header's style differs).
+        let small = vec![vec!["a".to_string(), "b".to_string()]];
+        assert_eq!(render_human(&["X", "Y"], &small, false, |_, _| color::PLAIN, 80), render(&["X", "Y"], &small));
+        assert!(!render(&["NAME", "SCOPES", "STATE"], &rows).contains('…'));
+    }
 
     #[test]
     fn columns_line_up_with_wide_characters() {
