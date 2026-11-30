@@ -24,6 +24,8 @@ pub const TUN_ADDR: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 1);
 pub const DNS_ADDR: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 2);
 /// 虛擬網卡那一小段（198.18.0.0/30）的廣播位址。/ The broadcast address of the TUN device's own little network (198.18.0.0/30).
 pub const TUN_BROADCAST: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 3);
+/// 那一小段的網路位址：有些程式（Steam 的區網探索）拿它當廣播位址用。/ That network's own address: some programs (Steam's LAN discovery) broadcast to it.
+pub const TUN_NETWORK: Ipv4Addr = Ipv4Addr::new(198, 18, 0, 0);
 /// 發給名稱的假位址從這裡來（198.18.128.0/17，三萬多個）。/ Fake addresses for names come from here (198.18.128.0/17).
 pub const FAKE_NET: Net = Net { addr: Ipv4Addr::new(198, 18, 128, 0), prefix: 17 };
 /// 假位址的 TTL：短，換了機器很快就重問。/ A short TTL for fake answers.
@@ -421,7 +423,7 @@ pub fn classify(p: &[u8]) -> Inbound {
     // 不回「禁止」也不提醒。Windows 對新網卡喊得特別多。
     // Multicast and broadcast (mDNS, LLMNR, SSDP, NetBIOS, IGMP…) are what a system shouts on every interface, not
     // someone connecting somewhere: dropped quietly, with no refusal and no note. Windows shouts a lot on a new adapter.
-    if ip.dst.is_multicast() || ip.dst.is_broadcast() || ip.dst == TUN_BROADCAST {
+    if ip.dst.is_multicast() || ip.dst.is_broadcast() || ip.dst == TUN_BROADCAST || ip.dst == TUN_NETWORK {
         return Inbound::Drop;
     }
     match ip.proto {
@@ -1178,6 +1180,8 @@ mod tests {
         assert_eq!(classify(&udp(Ipv4Addr::new(239, 255, 255, 250), 1900)), Inbound::Drop);
         assert_eq!(classify(&udp(Ipv4Addr::BROADCAST, 67)), Inbound::Drop);
         assert_eq!(classify(&udp(TUN_BROADCAST, 137)), Inbound::Drop);
+        // 實機（Windows）看到的：Steam 對 198.18.0.0:27036 喊。/ Seen on a real Windows PC: Steam shouting at 198.18.0.0:27036.
+        assert_eq!(classify(&udp(TUN_NETWORK, 27036)), Inbound::Drop);
         // IGMP（協定 2）到群播位址。/ IGMP (protocol 2) to a multicast address.
         let igmp = [&ipv4_header(TUN_ADDR, Ipv4Addr::new(224, 0, 0, 22), 2, 8)[..], &[0u8; 8][..]].concat();
         assert_eq!(classify(&igmp), Inbound::Drop);
