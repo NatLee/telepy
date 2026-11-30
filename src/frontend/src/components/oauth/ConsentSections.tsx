@@ -32,15 +32,16 @@ const PERMISSION_LABELS: Record<string, TranslationKey> = {
 export function AccountRow({ username, onSwitch, disabled }: { username: string; onSwitch: () => void; disabled?: boolean }) {
     const { t } = useI18n();
     return (
-        <div className="flex items-center gap-3 rounded-lg border border-border bg-surface px-3 py-2.5">
+        // 窄螢幕 + 放大字級時按鈕換到下一行，帳號名稱不會被擠到看不見。/ On narrow, enlarged screens the button wraps below.
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-border bg-surface px-3 py-2.5">
             <span className="grid size-9 shrink-0 place-items-center rounded-full bg-foreground text-sm text-background" aria-hidden>
                 {username.slice(0, 1).toUpperCase()}
             </span>
-            <div className="min-w-0 flex-1">
+            <div className="min-w-[5rem] flex-1">
                 <p className="text-xs text-muted-foreground">{t("oauth.signedInAs")}</p>
-                <p className="truncate text-sm text-foreground">{username}</p>
+                <p className="text-sm text-foreground [overflow-wrap:anywhere]">{username}</p>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="ml-auto flex shrink-0 items-center gap-2">
                 <span className="hidden text-xs text-muted-foreground sm:inline">{t("oauth.notYou")}</span>
                 <Button type="button" variant="outline" size="sm" disabled={disabled} onClick={onSwitch} title={t("oauth.switchAccountHint")}>
                     {t("oauth.switchAccount")}

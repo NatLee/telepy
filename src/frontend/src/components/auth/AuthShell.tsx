@@ -55,14 +55,20 @@ export function AuthShell({ aside, wide = false, children }: { aside: React.Reac
  * Language and theme work before sign-in and sync to the account afterwards. Shared by both sign-in looks.
  */
 export function AuthPrefs() {
+    // 外層是 container，量的是頁首留給這排的空間（rem，跟著顯示比例放大）：放不下就收起主題切換，不會超出畫面右緣。
+    // 用 px 的 media query 不行——放大到 130% 時按鈕跟著變寬，360px 手機上就會被切掉。
+    // The outer box is a container measuring the room the header leaves for this bar (in rem, so it follows the
+    // display scale): when the bar won't fit, the theme switcher folds away instead of running off the right edge.
     return (
-        <div className="flex items-center gap-1 rounded-md border border-border bg-card p-1">
-            <div className="w-[8.5rem]">
-                <LanguageSwitcher />
-            </div>
-            <span className="h-5 w-px bg-border max-[359px]:hidden" aria-hidden />
-            <div className="w-[6.5rem] max-[359px]:hidden">
-                <ThemeSwitcher />
+        <div className="@container flex min-w-0 flex-1 justify-end">
+            <div className="flex items-center gap-1 rounded-md border border-border bg-card p-1">
+                <div className="w-[8.5rem]">
+                    <LanguageSwitcher />
+                </div>
+                <span className="h-5 w-px bg-border @max-[16.25rem]:hidden" aria-hidden />
+                <div className="w-[6.5rem] @max-[16.25rem]:hidden">
+                    <ThemeSwitcher />
+                </div>
             </div>
         </div>
     );
