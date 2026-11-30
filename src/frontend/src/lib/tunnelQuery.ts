@@ -1,16 +1,17 @@
 /**
  * 隧道列表的搜尋語法（參考 Tailscale 機器頁的 `property:value` 篩選）：空白分開的詞都要成立（AND）；
- * `key:a,b` 是「a 或 b」；前面加 `-` 是排除；其他詞比對名稱、說明、埠、IP 與正在使用的人。
+ * `key:a,b` 是「a 或 b」；前面加 `-` 是排除；其他詞比對名稱、說明、埠、IP（公網與內網）與正在使用的人。
  * 看起來像篩選（英文字母 + 冒號）但 key 或值不認得的詞會被略過並列出來，不會當成文字讓整個列表變空。
  * Search syntax for the tunnel list, after Tailscale's machine filters: whitespace-separated terms are ANDed,
  * `key:a,b` means a OR b, a leading `-` negates, anything else is free text over name, description, port,
- * IP and who is using it.
+ * IP (public and LAN) and who is using it.
  *
  *   status:online|degraded|offline|never|up|down   up = online + degraded，down = offline + never
  *   shared:in|out|no                                in = 別人分享給我；out = 我分享出去；no = 我的、沒分享
  *   port:1024 | port:1024-1100 | port:>2000         埠號、範圍或比較
  *   lastseen:>3h | lastseen:<1d | lastseen:never    最後上線多久以前（m/h/d/w）；連著的算「現在」
- *   ip:203.0.113                                    裝置公網 IP 的前綴
+ *   ip:203.0.113                                    裝置公網 IP 的前綴（列表上顯示的那個：裝置回報的，或 gateway 看到的
+ *                                                   公網來源；代理 / Docker 的內部位址不算）
  *   user:alice                                      現在正在用這條隧道的人（看得到細節時）
  *   label:prod | tag:prod                           標籤（tag 是別名）；也比對它所在通道群組的標籤
  *   pinned:yes|no                                   我有沒有釘選
@@ -24,6 +25,7 @@
  */
 import type { Tunnel, TunnelHealth } from "../types/tunnel";
 import { warningKinds } from "./deviceFacts.ts";
+import { devicePublicIp } from "./geo.ts";
 import { matchesOs, matchesVia, OS_QUERY, platformOf, VIA_QUERY, wayInOf } from "./devicePlatforms.ts";
 
 export const QUERY_KEYS = ["status", "shared", "port", "lastseen", "ip", "user", "label", "pinned", "warn", "group", "os", "via"] as const;
@@ -178,7 +180,7 @@ function matchOne(f: QueryFilter, v: string, t: Tunnel, ctx: MatchContext): bool
         case "lastseen":
             return matchLastSeen(v, t, ctx);
         case "ip":
-            return (t.endpoint?.ip ?? "").toLowerCase().startsWith(v);
+            return (devicePublicIp(t.endpoint) ?? "").toLowerCase().startsWith(v);
         case "user":
             return (t.presence?.sessions ?? []).some((s) => s.user.toLowerCase().includes(v));
         case "label":
@@ -204,7 +206,10 @@ function matchText(term: string, t: Tunnel, ctx: MatchContext): boolean {
         t.host_friendly_name,
         t.description ?? "",
         String(t.reverse_port),
-        t.endpoint?.ip ?? "",
+        // 列表上看得到的位址：公網 IP 與每張內網網卡（不含 gateway 看到的代理 / Docker 內部位址）。
+        // The addresses the row shows: the public IP and every LAN interface, never a proxy's internal peer.
+        devicePublicIp(t.endpoint) ?? "",
+        ...(t.endpoint?.lan ?? []).map((a) => a.ip),
         ...(t.presence?.sessions ?? []).map((s) => s.user),
         ...(t.labels ?? []),
         ...(ctx.groupLabels ?? []),
