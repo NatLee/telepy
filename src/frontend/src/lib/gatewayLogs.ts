@@ -34,6 +34,8 @@ export const EVENT_KINDS: Record<string, EventKind> = {
     preauth_close: { key: "logs.event.preauth_close", tone: "outline", category: "connection" },
     recovered: { key: "logs.event.recovered", tone: "success", category: "connection" },
     ip_changed: { key: "logs.event.ip_changed", tone: "warning", category: "connection" },
+    // 同一家業者換發的新位址：只是紀錄，不是警示。/ A new address from the same network: a record, not a warning.
+    ip_rotated: { key: "logs.event.ip_rotated", tone: "outline", category: "connection" },
     join: { key: "logs.event.join", tone: "outline", category: "connection" },
     refused_forward: { key: "logs.event.refused_forward", tone: "destructive", category: "problem" },
     refused_direct: { key: "logs.event.refused_direct", tone: "destructive", category: "problem" },

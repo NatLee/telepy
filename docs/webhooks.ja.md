@@ -56,7 +56,7 @@ Webhook は、Telepy の通知をブラウザーの外へ送る仕組みです�
 | --- | --- | --- | --- |
 | `tunnel.offline` / `tunnel.online` | トンネルの状態 | オーナーとすべての共有先 | ✓ |
 | `tunnel.degraded` / `tunnel.recovered` | トンネルの状態 | オーナーとすべての共有先 | ✓ |
-| `tunnel.ip_changed` | デバイスの識別 | オーナーと ADMIN の共有先 | ✓ |
+| `tunnel.ip_changed` | デバイスの識別 | オーナーと ADMIN の共有先。別のネットワークまたは別の国に移ったときだけ送られます（下記参照） | ✓ |
 | `tunnel.host_key_changed` | デバイスの識別 | オーナーとすべての共有先 | ✓ |
 | `device.claim_attempt` | デバイスの識別 | オーナーと ADMIN の共有先 | ✓ |
 | `tunnel.device_warning` | デバイスの識別 | オーナーと ADMIN の共有先 | ✓ |
@@ -150,16 +150,23 @@ Webhook ごとに「メッセージ形式」（既定は URL から判断）と�
   "title": "New device IP address",
   "severity": "warning",
   "at": "2026-10-26T12:00:00Z",
-  "text": "[Telepy] office-pi connected from a new IP address: 203.0.113.9 (was 198.51.100.1)",
+  "text": "[Telepy] office-pi connected from a new IP address on another network: 203.0.113.9 (Example Mobile, TW), was 198.51.100.1 (Example Net, TW)",
   "server": "https://telepy.example.com",
   "url": "https://telepy.example.com/tunnels/logs?tunnel=4",
   "tunnel": { "id": 4, "name": "office-pi", "reverse_port": 1025 },
-  "data": { "ip": "203.0.113.9", "previous_ip": "198.51.100.1" }
+  "data": {
+    "ip": "203.0.113.9",
+    "previous_ip": "198.51.100.1",
+    "change": "network",
+    "geo": { "country": "TW", "org": "Example Mobile", "asn": 64501 },
+    "previous_geo": { "country": "TW", "org": "Example Net", "asn": 64500 }
+  }
 }
 ```
 
 - `tunnel` はトンネルに関するイベントにだけ含まれます。
 - `data` はイベントごとに異なります（`by`、`command`、`reason` など）。
+- `tunnel.ip_changed` はサーバー自身の IP データで重要度を判定します（オンラインでの照会はしません）。`change` は `network`（別のネットワーク事業者）、`country`（別の国）、または `unknown` です。`unknown` はサーバーに IP データがなく区別できない場合で、アドレスが変わるたびに送られ、`geo` / `previous_geo` は `null` になります。同じ事業者・同じ国の中での新しいアドレスは、家庭用回線なら数日おきに起きることなので、ログに記録するだけで送りません。
 - リンクには `PUBLIC_URL` を使い、未設定なら `https://SERVER_DOMAIN` を使います。どちらもなければリンクは付きません。
 
 ## カスタムヘッダー

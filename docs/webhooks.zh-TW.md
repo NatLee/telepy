@@ -56,7 +56,7 @@ webhook 分兩種。每個人都能建立**個人 webhook**，收自己本來就
 | --- | --- | --- | --- |
 | `tunnel.offline` / `tunnel.online` | 通道狀態 | owner 與所有被分享者 | ✓ |
 | `tunnel.degraded` / `tunnel.recovered` | 通道狀態 | owner 與所有被分享者 | ✓ |
-| `tunnel.ip_changed` | 裝置身分 | owner 與 ADMIN 被分享者 | ✓ |
+| `tunnel.ip_changed` | 裝置身分 | owner 與 ADMIN 被分享者；換到另一家業者或另一個國家才送（見下方） | ✓ |
 | `tunnel.host_key_changed` | 裝置身分 | owner 與所有被分享者 | ✓ |
 | `device.claim_attempt` | 裝置身分 | owner 與 ADMIN 被分享者 | ✓ |
 | `tunnel.device_warning` | 裝置身分 | owner 與 ADMIN 被分享者 | ✓ |
@@ -150,16 +150,23 @@ webhook 分兩種。每個人都能建立**個人 webhook**，收自己本來就
   "title": "New device IP address",
   "severity": "warning",
   "at": "2026-10-26T12:00:00Z",
-  "text": "[Telepy] office-pi connected from a new IP address: 203.0.113.9 (was 198.51.100.1)",
+  "text": "[Telepy] office-pi connected from a new IP address on another network: 203.0.113.9 (Example Mobile, TW), was 198.51.100.1 (Example Net, TW)",
   "server": "https://telepy.example.com",
   "url": "https://telepy.example.com/tunnels/logs?tunnel=4",
   "tunnel": { "id": 4, "name": "office-pi", "reverse_port": 1025 },
-  "data": { "ip": "203.0.113.9", "previous_ip": "198.51.100.1" }
+  "data": {
+    "ip": "203.0.113.9",
+    "previous_ip": "198.51.100.1",
+    "change": "network",
+    "geo": { "country": "TW", "org": "Example Mobile", "asn": 64501 },
+    "previous_geo": { "country": "TW", "org": "Example Net", "asn": 64500 }
+  }
 }
 ```
 
 - `tunnel` 只有跟通道有關的事件才有。
 - `data` 依事件而不同，例如 `by`、`command`、`reason`。
+- `tunnel.ip_changed` 用伺服器自己的 IP 資料分輕重（不會上網查）。`change` 是 `network`（換了網路業者）、`country`（換了國家），或 `unknown`：伺服器沒有 IP 資料、分不出來，這時每次換位址都會送，`geo` / `previous_geo` 是 `null`。同一家業者、同一個國家裡換到的新位址，是家用線路每隔幾天就會發生的事，所以只記在日誌裡，不會送。
 - 連結用 `PUBLIC_URL`；沒設就用 `https://SERVER_DOMAIN`；兩個都沒有就不附連結。
 
 ## 自訂 header

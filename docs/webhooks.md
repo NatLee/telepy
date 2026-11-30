@@ -56,7 +56,7 @@ The last column marks the curated set that site-wide webhooks can subscribe to.
 | --- | --- | --- | --- |
 | `tunnel.offline` / `tunnel.online` | Tunnel status | The owner and all sharees | ✓ |
 | `tunnel.degraded` / `tunnel.recovered` | Tunnel status | The owner and all sharees | ✓ |
-| `tunnel.ip_changed` | Device identity | The owner and ADMIN sharees | ✓ |
+| `tunnel.ip_changed` | Device identity | The owner and ADMIN sharees. Only when the address moved to another network or country (see below) | ✓ |
 | `tunnel.host_key_changed` | Device identity | The owner and all sharees | ✓ |
 | `device.claim_attempt` | Device identity | The owner and ADMIN sharees | ✓ |
 | `tunnel.device_warning` | Device identity | The owner and ADMIN sharees | ✓ |
@@ -150,16 +150,23 @@ Names and commands are text that people typed, so every format neutralises menti
   "title": "New device IP address",
   "severity": "warning",
   "at": "2026-10-26T12:00:00Z",
-  "text": "[Telepy] office-pi connected from a new IP address: 203.0.113.9 (was 198.51.100.1)",
+  "text": "[Telepy] office-pi connected from a new IP address on another network: 203.0.113.9 (Example Mobile, TW), was 198.51.100.1 (Example Net, TW)",
   "server": "https://telepy.example.com",
   "url": "https://telepy.example.com/tunnels/logs?tunnel=4",
   "tunnel": { "id": 4, "name": "office-pi", "reverse_port": 1025 },
-  "data": { "ip": "203.0.113.9", "previous_ip": "198.51.100.1" }
+  "data": {
+    "ip": "203.0.113.9",
+    "previous_ip": "198.51.100.1",
+    "change": "network",
+    "geo": { "country": "TW", "org": "Example Mobile", "asn": 64501 },
+    "previous_geo": { "country": "TW", "org": "Example Net", "asn": 64500 }
+  }
 }
 ```
 
 - `tunnel` is present only for events about a tunnel.
 - `data` depends on the event, for example `by`, `command` or `reason`.
+- `tunnel.ip_changed` is graded with the server's own IP data (nothing is looked up online). `change` is `network` (another network owner), `country`, or `unknown` when the server has no IP data to tell, in which case every new address is sent and `geo` / `previous_geo` are `null`. A new address from the same network owner in the same country is what a home line does every few days, so it is written to the Logs and not sent.
 - The link uses `PUBLIC_URL`, or `https://SERVER_DOMAIN` when that's unset. With neither, no link is included.
 
 ## Custom headers

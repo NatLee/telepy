@@ -13,6 +13,7 @@ import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { NOTIFICATION_ACTIONS, type NotificationPayload } from "@/types/notification";
 import { WARNING_KINDS } from "@/lib/deviceFacts";
+import { ipChangeNotice } from "@/lib/ipChange";
 import { placeLabel, type IpGeo } from "@/lib/geo";
 import type { DeviceWarningKind } from "@/types/tunnel";
 import { useStoredChoice } from "./useStoredChoice";
@@ -124,8 +125,8 @@ export function useDesktopNotifications() {
         // The other events with an in-app notification: a desktop notification too while the tab is hidden (each
         // can be turned off in Preferences).
         [NOTIFICATION_ACTIONS.TUNNEL_IP_CHANGED]: (msg: NotificationPayload) => {
-            if (typeof msg.ip !== "string") return;
-            showPushed(`ip-${msg.tunnel_id}`, t("tunnels.ipChangedToast", { name: String(msg.tunnel_name ?? ""), ip: msg.ip, previous: String(msg.previous_ip ?? "") }), msg);
+            const notice = ipChangeNotice(msg, locale);
+            if (notice) showPushed(`ip-${msg.tunnel_id}`, t(notice.key, notice.vars), msg);
         },
         [NOTIFICATION_ACTIONS.HOST_KEY_CHANGED]: (msg: NotificationPayload) => {
             // 通知裡沒有隧道名稱，用後端的那句。/ No tunnel name in the payload: use the backend's sentence.
