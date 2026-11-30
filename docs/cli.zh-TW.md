@@ -417,7 +417,7 @@ telepy vpn box --all --check --probe 192.168.1.20:22   # 先試試看，不需�
 | 名稱（`--dns-server`） | 這個網域底下的名稱改問那台 DNS 伺服器，經裝置走 TCP：拿到真正的答案（各種紀錄都有），裝置是 Mac 也行 |
 | 連線 | VPN 先從裝置連，連上了才讓你程式的連線接通，所以連到沒開的埠會馬上「連線被拒」，不會看起來像開著 |
 
-**管理員權限。** 加網路卡和路由需要管理員權限，第一次執行 `telepy vpn` 時會問你要怎麼取得。*每次問*：sudo 問你的密碼（macOS、Linux），或 Windows 跳出「是否允許」的提示；什麼都不裝。*Touch ID*（macOS，那裡的預設）：sudo 改用你的指紋；telepy 會在 `/etc/pam.d/sudo_local` 加一行做了記號的設定，替整台 Mac 的 sudo 開啟 Touch ID，所以所有用 sudo 的地方都會改用指紋，不只 telepy。*Telepy VPN 服務*：安裝時問一次，之後不再問。`telepy config vpn-admin` 顯示目前用哪一種，也可以切換（`ask`、`touchid`、`password`、`service`），`telepy doctor` 也會列出來。用 root 或系統管理員的終端機執行時 `telepy vpn` 什麼都不問；`--check` 完全不需要這些。
+**管理員權限。** 加網路卡和路由需要管理員權限，第一次執行 `telepy vpn` 時會問你要怎麼取得。*每次問*：sudo 問你的密碼（macOS、Linux），或 Windows 跳出「是否允許」的提示；什麼都不裝。*Touch ID*（macOS；這個帳號有登記指紋時才會列出並當成預設，所以沒有 Touch ID 鍵盤的 Mac mini 不會有）：sudo 改用你的指紋；telepy 會在 `/etc/pam.d/sudo_local` 加一行做了記號的設定，替整台 Mac 的 sudo 開啟 Touch ID，所以所有用 sudo 的地方都會改用指紋，不只 telepy。*Telepy VPN 服務*：安裝時問一次，之後不再問。`telepy config vpn-admin` 顯示目前用哪一種，也可以切換（`ask`、`touchid`、`password`、`service`），`telepy doctor` 也會列出來。用 root 或系統管理員的終端機執行時 `telepy vpn` 什麼都不問；`--check` 完全不需要這些。
 
 **Telepy VPN 服務**（`telepy vpn-service install`、`remove`，不加任何字則顯示狀態）是一個常駐的小程式，替你建立網路卡：Windows 上是系統服務，macOS 上是 LaunchDaemon，Linux 上是 systemd 服務。它跟著電腦啟動，被砍掉時系統會把它再叫起來，所以不會第二次跟你要權限。它跑的是自己那份 telepy，放在只有管理員改得了的資料夾（`C:\Program Files\Telepy`、`/Library/PrivilegedHelperTools/telepy-vpn`、`/usr/local/lib/telepy-vpn`），只有安裝它的帳號能用，一次帶一個 VPN。它會跟著 `telepy update` 更新：發行檔交給服務，由它自己驗 Telepy 的簽章，而且只換成比較新的版本；落後的服務會在下一次 `telepy vpn` 時補上。`remove` 會刪掉服務、那個資料夾和你這個帳號的金鑰。
 

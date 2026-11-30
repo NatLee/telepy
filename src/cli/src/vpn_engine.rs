@@ -57,7 +57,7 @@ pub(crate) fn say_line(line: String) {
             return;
         }
     }
-    eprintln!("{line}");
+    eprintln!("{}", crate::vpn_line(&line));
 }
 
 macro_rules! say {
@@ -331,24 +331,27 @@ pub fn run(o: Options) -> Result<()> {
             }
         };
         let nets = o.nets.iter().map(Net::to_string).collect::<Vec<_>>().join(", ");
-        let dns_note = match (dns.domains.is_empty(), o.dns_server) {
-            (true, _) => String::new(),
-            (false, Some(server)) => format!("; names under {} are asked of {server}", dns.domains.join(", ")),
-            (false, None) => format!("; names under {} are found by the device", dns.domains.join(", ")),
-        };
-        let carries = if o.agent.is_some() { "TCP and DNS go through; asking the device's carrier for ping and UDP" } else { "TCP and DNS go through; ping and other UDP don't" };
-        let kept = match &bypass {
-            Some(b) => b.lock().ok().filter(|b| !b.added.is_empty()).map(|b| format!(" The Telepy server ({}) stays on your own network.", b.added.iter().map(Ipv4Addr::to_string).collect::<Vec<_>>().join(", "))).unwrap_or_default(),
-            None => String::new(),
-        };
-        let kept = match already {
-            0 => kept,
-            1 => format!("{kept} 1 computer connected to this one keeps its own path."),
-            n => format!("{kept} {n} computers connected to this one keep their own path."),
-        };
-        let v6 = if o.block_v6 { " IPv6 is refused while it runs, so nothing leaves around the VPN." } else { "" };
         let nets = if o.nets.iter().any(|n| n.prefix == 0) { "everything".to_string() } else { nets };
-        say!("VPN up on {shown}: {nets}{dns_note}. {carries}.{kept}{v6} Press Ctrl-C to stop.");
+        // 一件事一行、標籤對齊，不擠成一長串。/ One thing a line with aligned labels, not one long run of text.
+        say!("VPN up on {shown}: {nets}");
+        say!("{}", vpn::up_line("carried", if o.agent.is_some() { "TCP and DNS; asking the device's carrier for ping and UDP" } else { "TCP and DNS; not ping or other UDP (add --carrier for those)" }));
+        match (dns.domains.is_empty(), o.dns_server) {
+            (true, _) => {}
+            (false, Some(server)) => say!("{}", vpn::up_line("names", &format!("under {} are asked of {server}", dns.domains.join(", ")))),
+            (false, None) => say!("{}", vpn::up_line("names", &format!("under {} are found by the device", dns.domains.join(", ")))),
+        }
+        if let Some(ips) = bypass.as_ref().and_then(|b| b.lock().ok().filter(|b| !b.added.is_empty()).map(|b| b.added.iter().map(Ipv4Addr::to_string).collect::<Vec<_>>().join(", "))) {
+            say!("{}", vpn::up_line("kept", &format!("the Telepy server ({ips}) stays on your own network")));
+        }
+        match already {
+            0 => {}
+            1 => say!("{}", vpn::up_line("kept", "1 computer connected to this one keeps its own path")),
+            n => say!("{}", vpn::up_line("kept", &format!("{n} computers connected to this one keep their own path"))),
+        }
+        if o.block_v6 {
+            say!("{}", vpn::up_line("IPv6", "refused while it runs, so nothing leaves around the VPN"));
+        }
+        say!("  Press Ctrl-C to stop.");
         let block_v6 = o.block_v6;
 
         let dev = Arc::new(dev);

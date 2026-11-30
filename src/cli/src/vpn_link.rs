@@ -155,7 +155,7 @@ pub fn drive(stream: TcpStream, stopping: impl Fn() -> bool) -> i32 {
                     failed = true;
                     eprintln!("telepy: {err}");
                 }
-                None => eprintln!("{line}"),
+                None => eprintln!("{}", crate::vpn_line(&line)),
             }
         }
         let _ = tx.send(failed);

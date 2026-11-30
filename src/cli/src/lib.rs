@@ -1746,7 +1746,8 @@ fn vpn_cmd(api: &Api, a: &VpnArgs) -> Result<i32> {
         if nets.is_empty() {
             bail!("Telepy doesn't know {name}'s networks yet. Name them: telepy vpn {} 192.168.1.0/24 (or send everything through it: --all)", a.target);
         }
-        eprintln!("Networks behind {name}: {} — the ones its own interfaces are on. Other networks it can reach (another subnet, the internet) aren't included: name them, or use --all.", nets.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
+        eprintln!("Networks behind {name}: {}", nets.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
+        eprintln!("{}", color::err(color::DIM, "  The ones its own interfaces are on. Other networks it can reach (another subnet, the internet) aren't included: name them, or use --all."));
     }
     // 這台電腦自己的網段。自己指定的只提醒；預設的（與 --all 時裝置的內網）整段導過去會切斷自己的網路，改成把 Telepy
     // 知道的那幾台主機一台一台導過去。
@@ -2423,6 +2424,25 @@ fn vpn_run(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan
     code
 }
 
+/// VPN 的一行輸出上色（stderr；終端機不吃顏色、`NO_COLOR`、`--color never` 時就是原字）。
+/// One line of VPN output, coloured for stderr (the text as it is when the terminal takes no colour, with `NO_COLOR`,
+/// or `--color never`).
+pub(crate) fn vpn_line(line: &str) -> String {
+    let on = color::enabled(color::Stream::Err);
+    vpn::tones(line)
+        .into_iter()
+        .map(|(tone, text)| {
+            let style = match tone {
+                vpn::Tone::Plain => color::PLAIN,
+                vpn::Tone::Good => color::GOOD.bold(),
+                vpn::Tone::Dim => color::DIM,
+                vpn::Tone::Warn => color::WARN,
+            };
+            color::paint(on, style, text)
+        })
+        .collect()
+}
+
 /// 特權那一半在另一個程序時，怎麼把它叫起來。/ How the privileged half is started when it is another process.
 enum Far {
     /// sudo（密碼，或開了 Touch ID 的指紋）。/ sudo (a password, or a fingerprint where Touch ID is on).
@@ -2493,7 +2513,10 @@ mod admin {
         if how == VpnAdmin::Service {
             match service_ready() {
                 Ok(stream) => return Ok(Far::Service(stream)),
-                Err(e) => eprintln!("The Telepy VPN service can't be used right now ({e:#}), so this run asks for rights the usual way. Put the service back with: telepy vpn-service install"),
+                Err(e) => {
+                    eprintln!("{} The Telepy VPN service can't be used right now ({e:#}), so this run asks for rights the usual way.", color::err(color::WARN, "!"));
+                    eprintln!("{}", color::err(color::DIM, "  Put the service back with: telepy vpn-service install"));
+                }
             }
         }
         #[cfg(windows)]
@@ -2517,8 +2540,8 @@ mod admin {
         drop(stream);
         eprintln!("The Telepy VPN service is telepy {version} and this is {VERSION}: bringing it to the same version…");
         match sync_service(None) {
-            Ok(()) => eprintln!("The Telepy VPN service is telepy {VERSION} now."),
-            Err(e) => eprintln!("  It stays at {version} for now ({e:#}). To replace it by hand: telepy vpn-service install"),
+            Ok(()) => eprintln!("{} The Telepy VPN service is telepy {VERSION} now.", color::err(color::GOOD, "✓")),
+            Err(e) => eprintln!("{} It stays at {version} for now ({e:#}). To replace it by hand: telepy vpn-service install", color::err(color::WARN, "!")),
         }
         Ok(vpn_service::connect()?.0)
     }
@@ -2558,6 +2581,13 @@ mod admin {
         std::fs::read_to_string("/etc/pam.d/sudo").is_ok_and(|t| vpn::pam_reads_local(&t))
     }
 
+    /// 這個帳號有登記指紋嗎（沒有感應器的 Mac，例如 Mac mini，就是沒有）。/ Whether this account has a fingerprint enrolled
+    /// (a Mac without a sensor, a Mac mini for one, has none).
+    #[cfg(target_os = "macos")]
+    fn fingerprint_enrolled() -> bool {
+        Command::new("bioutil").arg("-c").stderr(std::process::Stdio::null()).output().is_ok_and(|o| vpn::enrolled_fingerprints(&String::from_utf8_lossy(&o.stdout)) > 0)
+    }
+
     #[cfg(target_os = "macos")]
     fn touch_id_on() -> bool {
         std::fs::read_to_string(vpn::PAM_SUDO_LOCAL).is_ok_and(|t| vpn::pam_tid_on(&t))
@@ -2572,6 +2602,9 @@ mod admin {
         }
         if touch_id_on() {
             return Ok(());
+        }
+        if !fingerprint_enrolled() {
+            eprintln!("{} No fingerprint is enrolled on this Mac, so sudo will still ask for your password until one is (System Settings → Touch ID & Password).", color::err(color::WARN, "!"));
         }
         eprintln!("Turning on Touch ID for sudo on this Mac (one line in {}): sudo asks for your password this once.", vpn::PAM_SUDO_LOCAL);
         let script = format!("printf '%s\\n' '{}' >> {}", vpn::pam_tid_line(), vpn::PAM_SUDO_LOCAL);
@@ -2596,64 +2629,106 @@ mod admin {
         Ok(())
     }
 
+    /// 選擇題的一個選項。/ One option of the question.
+    struct Choice {
+        how: VpnAdmin,
+        name: &'static str,
+        /// 一行一句，不讓終端機自己折行。/ A sentence a line, so the terminal never wraps it.
+        about: Vec<String>,
+    }
+
+    /// 這台電腦上有哪些選項，第一個是預設。Mac：有登記指紋才把 Touch ID 放第一個，否則不列（Mac mini 沒有感應器）。
+    /// The options on this computer, the default first. On a Mac Touch ID leads only when a fingerprint is enrolled, and
+    /// is not listed otherwise (a Mac mini has no sensor).
+    fn choices() -> Vec<Choice> {
+        let service = Choice {
+            how: VpnAdmin::Service,
+            name: "Service",
+            about: vec![
+                "The Telepy VPN service: asked once now, never again.".into(),
+                "It starts with the computer, only this account can use it, and it follows telepy update.".into(),
+                "Take it off any time: telepy vpn-service remove".into(),
+            ],
+        };
+        #[cfg(windows)]
+        let asked = Choice { how: VpnAdmin::Prompt, name: "Prompt", about: vec!["Windows shows its \"allow this app\" prompt whenever a VPN starts.".into(), "Nothing is installed.".into()] };
+        #[cfg(unix)]
+        let asked = Choice { how: VpnAdmin::Prompt, name: "Password", about: vec!["sudo asks for your password whenever a VPN starts, as it does now.".into(), "Nothing is installed or changed.".into()] };
+        #[cfg(target_os = "macos")]
+        if touch_id_available() && fingerprint_enrolled() {
+            let state = if touch_id_on() { "Touch ID is already on for sudo on this Mac.".to_string() } else { "This turns on Touch ID for sudo on this whole Mac, not only for telepy (your password once, now).".to_string() };
+            return vec![Choice { how: VpnAdmin::TouchId, name: "Touch ID", about: vec!["sudo takes your fingerprint instead of your password.".into(), state] }, asked, service];
+        }
+        vec![asked, service]
+    }
+
+    /// 選擇題的文字：標題、對齊的選項、最後一行怎麼答。/ The question's text: a heading, aligned options, and how to answer.
+    fn question(choices: &[Choice]) -> String {
+        let on = color::enabled(color::Stream::Err);
+        let width = choices.iter().map(|c| c.name.len()).max().unwrap_or(0);
+        let mut out = String::from("\n");
+        out += &color::paint(on, color::BOLD, &format!("telepy vpn needs admin rights on this computer to add its network {} and routes.", if cfg!(windows) { "adapter" } else { "device" }));
+        out += "\nHow should it get them?\n\n";
+        for (i, c) in choices.iter().enumerate() {
+            for (n, line) in c.about.iter().enumerate() {
+                let head = if n == 0 { format!("  {}  {}", color::paint(on, color::CODE.bold(), &(i + 1).to_string()), color::paint(on, color::BOLD, &format!("{:<width$}", c.name))) } else { format!("     {:<width$}", "") };
+                out += &format!("{head}   {}\n", if n == 0 { line.clone() } else { color::paint(on, color::DIM, line) });
+            }
+            out += "\n";
+        }
+        let numbers = (1..=choices.len()).map(|n| n.to_string()).collect::<Vec<_>>();
+        let pick = match numbers.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+            _ => "1".to_string(),
+        };
+        out += &format!("Choose {pick}, or press Enter for 1.  {}\n> ", color::paint(on, color::DIM, "Change it later: telepy config vpn-admin"));
+        out
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_question_lines_up_and_offers_what_this_computer_has() {
+            let choices = choices();
+            let text = question(&choices);
+            println!("{text}");
+            // 預設是第一個；服務永遠是最後一個。/ The default leads; the service is always last.
+            assert_eq!(choices.last().unwrap().how, VpnAdmin::Service);
+            assert!(choices.len() >= 2 && text.contains("press Enter for 1"));
+            // 沒登記指紋的 Mac（Mac mini）不列 Touch ID，預設是密碼。/ A Mac with no fingerprint enrolled (a Mac mini) lists no Touch ID and defaults to the password.
+            #[cfg(target_os = "macos")]
+            if !fingerprint_enrolled() {
+                assert_eq!(choices[0].how, VpnAdmin::Prompt);
+                assert!(!text.contains("Touch ID"));
+            }
+            // 說明都從同一欄開始，而且沒有一行超過 110 欄（不靠終端機折行）。/ Every description starts in the same column and no line passes 110 columns (no reliance on the terminal wrapping).
+            let starts: std::collections::HashSet<usize> = choices.iter().flat_map(|c| c.about.iter()).map(|about| text.lines().find_map(|l| l.find(about.as_str())).expect("every description is in the question")).collect();
+            assert_eq!(starts.len(), 1, "{starts:?}");
+            assert!(text.lines().all(|l| l.chars().count() <= 110), "a line is too long");
+        }
+    }
+
     /// 第一次：問要哪一種，照做並記下來。沒有終端機、或答的不是選項 = 這次每次問的那種，下次再問。
     /// The first run: ask which way, do it and remember it. No terminal, or an answer that is no option = the
     /// asked-each-time way for this run, and the question comes again next time.
     fn first_choice() -> Result<VpnAdmin> {
-        let service = "The Telepy VPN service: asked once now, never after that. It starts with the computer, only this\n\
-            \x20    account can use it, it follows telepy update, and `telepy vpn-service remove` takes it off again.";
-        let later = "(change it later: telepy config vpn-admin)";
-        #[cfg(windows)]
-        let (question, options) = (
-            format!(
-                "telepy vpn needs administrator rights on Windows to add its network adapter and routes. How should it get them?\n\
-                \x20 1  Ask each time: Windows shows its \"allow this app\" prompt whenever a VPN starts. Nothing is installed.\n\
-                \x20 2  {service}\n\
-                Choose 1 or 2 {later}: "
-            ),
-            vec![("1", VpnAdmin::Prompt), ("2", VpnAdmin::Service)],
-        );
-        #[cfg(target_os = "macos")]
-        let (question, options) = if touch_id_available() {
-            let state = if touch_id_on() { "It is already on for sudo on this Mac." } else { "This turns on Touch ID for sudo on this Mac, for everything that uses sudo\n\x20    and not only telepy (your password once, now)." };
-            (
-                format!(
-                    "telepy vpn needs admin rights on this Mac to add its network device and routes. How should it get them?\n\
-                    \x20 1  Touch ID: sudo takes your fingerprint instead of your password. {state}\n\
-                    \x20 2  Password: sudo asks for your password each time, as it does now. Nothing is changed.\n\
-                    \x20 3  {service}\n\
-                    Choose 1, 2 or 3, or press Enter for 1 {later}: "
-                ),
-                vec![("", VpnAdmin::TouchId), ("1", VpnAdmin::TouchId), ("2", VpnAdmin::Prompt), ("3", VpnAdmin::Service)],
-            )
-        } else {
-            (
-                format!(
-                    "telepy vpn needs admin rights on this Mac to add its network device and routes. How should it get them?\n\
-                    \x20 1  Password: sudo asks for your password each time, as it does now. Nothing is changed.\n\
-                    \x20 2  {service}\n\
-                    Choose 1 or 2, or press Enter for 1 {later}: "
-                ),
-                vec![("", VpnAdmin::Prompt), ("1", VpnAdmin::Prompt), ("2", VpnAdmin::Service)],
-            )
+        let choices = choices();
+        let Some(answer) = carrier::ask_terminal(&question(&choices)) else { return Ok(VpnAdmin::Prompt) };
+        let picked = match answer.trim() {
+            "" => choices.first(),
+            n => n.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|i| choices.get(i)),
         };
-        #[cfg(all(unix, not(target_os = "macos")))]
-        let (question, options) = (
-            format!(
-                "telepy vpn needs admin rights here to add its network device and routes. How should it get them?\n\
-                \x20 1  Password: sudo asks for your password each time, as it does now. Nothing is changed.\n\
-                \x20 2  {service}\n\
-                Choose 1 or 2, or press Enter for 1 {later}: "
-            ),
-            vec![("", VpnAdmin::Prompt), ("1", VpnAdmin::Prompt), ("2", VpnAdmin::Service)],
-        );
-        let Some(answer) = carrier::ask_terminal(&question) else { return Ok(VpnAdmin::Prompt) };
-        let Some((_, how)) = options.into_iter().find(|(key, _)| *key == answer.trim()) else { return Ok(VpnAdmin::Prompt) };
+        let Some(how) = picked.map(|c| c.how) else {
+            eprintln!("That is not one of the choices, so this run asks for rights the usual way; the question comes again next time.");
+            return Ok(VpnAdmin::Prompt);
+        };
         match set_way(how) {
             Ok(()) => Ok(how),
             Err(e) => {
                 // 選的那種沒設成：說清楚，這次照舊問，下次再問一次。/ The chosen way could not be set up: say so, ask the usual way now, and ask again next time.
-                eprintln!("{e:#}\nThis run asks for rights the usual way.");
+                eprintln!("{} {e:#}\n  This run asks for rights the usual way.", color::err(color::WARN, "!"));
                 Ok(VpnAdmin::Prompt)
             }
         }
@@ -2662,7 +2737,16 @@ mod admin {
     /// 改用這一種（該裝的裝、該開的開），並記下來。/ Switch to this way (install or turn on what it needs) and remember it.
     pub fn set_way(how: VpnAdmin) -> Result<()> {
         match how {
-            VpnAdmin::Service => return install(),
+            VpnAdmin::Service => {
+                install()?;
+                // 之前替 sudo 開的 Touch ID 用不到了，收回去（收不回只提醒，服務已經裝好）。
+                // Touch ID for sudo that we turned on is no longer needed: take it back (a failure is only a note; the service is in).
+                #[cfg(target_os = "macos")]
+                if let Err(e) = touch_id_disable() {
+                    eprintln!("{} {e:#}", color::err(color::WARN, "!"));
+                }
+                return Ok(());
+            }
             VpnAdmin::TouchId => {
                 #[cfg(target_os = "macos")]
                 touch_id_enable()?;
@@ -2670,11 +2754,10 @@ mod admin {
                 bail!("Touch ID is a Mac thing; here it is the password (sudo), Windows' prompt, or the service");
             }
             VpnAdmin::Prompt => {
-                // 之前是我們替 sudo 開的 Touch ID 就收回去。/ Touch ID for sudo that we turned on is taken back.
+                // 我們替 sudo 開的 Touch ID（做了記號的那一行）收回去；別人自己開的不動。
+                // Touch ID for sudo that we turned on (the marked line) is taken back; one someone turned on themselves stays.
                 #[cfg(target_os = "macos")]
-                if prefs::vpn_admin() == Some(VpnAdmin::TouchId) {
-                    touch_id_disable()?;
-                }
+                touch_id_disable()?;
             }
         }
         prefs::set_vpn_admin(Some(how))
@@ -2746,7 +2829,8 @@ mod admin {
         }
         last.map_err(|e| anyhow!("The Telepy VPN service was installed but is not answering ({e:#}). Look at it with: telepy vpn-service status"))?;
         prefs::set_vpn_admin(Some(VpnAdmin::Service))?;
-        eprintln!("The Telepy VPN service is installed. telepy vpn uses it from now on; take it off again with: telepy vpn-service remove");
+        eprintln!("{} The Telepy VPN service is installed; telepy vpn uses it from now on.", color::err(color::GOOD, "✓"));
+        eprintln!("{}", color::err(color::DIM, "  Take it off again with: telepy vpn-service remove"));
         Ok(())
     }
 
@@ -2786,7 +2870,8 @@ mod admin {
         if prefs::vpn_admin() == Some(VpnAdmin::Service) {
             prefs::set_vpn_admin(Some(VpnAdmin::Prompt))?;
         }
-        eprintln!("The Telepy VPN service is removed: the service, its folder and this account's key. From now on telepy vpn asks for rights each time: {ASKED}.");
+        eprintln!("{} The Telepy VPN service is removed: the service, its folder and this account's key.", color::err(color::GOOD, "✓"));
+        eprintln!("{}", color::err(color::DIM, &format!("  From now on telepy vpn asks for rights each time: {ASKED}.")));
         Ok(())
     }
 
@@ -2809,13 +2894,21 @@ mod admin {
     }
 
     pub fn status() -> Result<i32> {
+        let (good, warn, dim) = (color::out(color::GOOD, "✓"), color::out(color::WARN, "!"), color::out(color::DIM, "–"));
+        let row = |label: &str, mark: &str, text: &str| println!("{}  {mark} {text}", color::out(color::BOLD, &format!("{label:<17}")));
+        row("VPN admin rights", if prefs::vpn_admin().is_some() { &good } else { &dim }, way());
         match service_state() {
-            Some((_, state)) => println!("The Telepy VPN service: {state}."),
-            None => println!("The Telepy VPN service is not installed. Install it: telepy vpn-service install"),
+            Some((true, state)) => row("VPN service", &good, &state),
+            Some((false, state)) => row("VPN service", &warn, &state),
+            None => row("VPN service", &dim, "not installed (telepy vpn-service install)"),
         }
-        println!("telepy vpn gets admin rights through: {}.", way());
         #[cfg(target_os = "macos")]
-        println!("Touch ID for sudo on this Mac: {}.", if touch_id_on() { "on" } else if touch_id_available() { "off (telepy config vpn-admin touchid turns it on)" } else { "not available on this macOS" });
+        match (touch_id_on(), touch_id_available(), fingerprint_enrolled()) {
+            (true, _, _) => row("Touch ID for sudo", &good, "on"),
+            (false, true, true) => row("Touch ID for sudo", &dim, "off (telepy config vpn-admin touchid turns it on)"),
+            (false, true, false) => row("Touch ID for sudo", &dim, "off, and no fingerprint is enrolled on this Mac"),
+            (false, false, _) => row("Touch ID for sudo", &dim, "not available on this macOS"),
+        }
         Ok(0)
     }
 
