@@ -3077,6 +3077,26 @@ pub struct GoogleLoginError {
 
 // ---------------------------------------------------------------- LAN hosts / discovery (#20)
 
+/// Another device that also reaches the same LAN machine (same public IP, same MAC or address).
+#[derive(ToSchema)]
+pub struct LanHostVia {
+    pub tunnel_id: i64,
+    #[schema(example = "garage-nas")]
+    pub tunnel_name: String,
+    /// That device's own row for the machine
+    pub host_id: i64,
+    #[schema(example = "192.168.1.20")]
+    pub address: String,
+}
+
+/// A device behind the same public IP.
+#[derive(ToSchema)]
+pub struct LanPeerDevice {
+    /// Tunnel id
+    pub id: i64,
+    pub name: String,
+}
+
 #[derive(ToSchema)]
 pub struct LanHost {
     pub id: i64,
@@ -3086,6 +3106,8 @@ pub struct LanHost {
     #[schema(example = "nas.lan")]
     pub hostname: Option<String>,
     pub mac: Option<String>,
+    /// Other devices of yours behind the same public IP that list the same machine (at most 4): other ways in
+    pub also_via: Vec<LanHostVia>,
     /// Ports open at the last scan
     pub open_ports: Vec<i64>,
     /// Web ports with their URLs: the scheme a scan saw, else the port's usual one
@@ -3198,6 +3220,8 @@ pub struct LanScanStatus {
 #[derive(ToSchema)]
 pub struct LanHostList {
     pub hosts: Vec<LanHost>,
+    /// Other devices of yours with the same public IP (at most 8)
+    pub same_public_ip: Vec<LanPeerDevice>,
     pub scan: Option<LanScanStatus>,
     /// The last scan of the networks: `{networks, gateway, scanned_at, changes}`
     #[schema(value_type = Option<Object>)]
@@ -3312,6 +3336,8 @@ pub struct LanTopologyTunnel {
     pub id: i64,
     pub name: String,
     pub reverse_port: i64,
+    /// Other devices of yours with the same public IP (at most 8); only among devices whose address you may see
+    pub same_public_ip: Vec<LanPeerDevice>,
     /// null when the status source is unavailable
     pub online: Option<bool>,
     pub rtt_ms: Option<f64>,

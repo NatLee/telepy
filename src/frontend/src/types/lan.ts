@@ -14,6 +14,8 @@ export interface LanHost {
     address: string;
     hostname: string | null;
     mac: string | null;
+    /** 也列了同一台機器、公網 IP 相同的其他裝置（最多 4 個；舊後端沒有）。/ Other devices behind the same public IP that list the same machine. */
+    also_via?: { tunnel_id: number; tunnel_name: string; host_id: number; address: string }[];
     /** 網卡廠商（後端有 IEEE OUI 表才有）。/ NIC vendor (when the server has the OUI table). */
     vendor?: string | null;
     /** 隨機 / 私有 MAC（查不到廠商）。/ Randomized (private) MAC; no vendor. */
@@ -152,6 +154,8 @@ export interface TopologyTunnel {
     default_username: string | null;
     /** 裝置自己的位址（內網網卡、公網 IP），同隧道列表；不能登入裝置的人是 null。/ The device's own addresses, as on the tunnel list; null without an allowed account. */
     endpoint?: TunnelEndpoint | null;
+    /** 公網 IP 相同的其他裝置（只在你看得到位址的裝置之間）。/ Other devices with the same public IP, among those whose address you may see. */
+    same_public_ip?: { id: number; name: string }[];
     scan: LanScan | null;
     /** 最近一次掃描（網段、閘道、時間、變化）；沒掃過 = null。/ The last scan; null when never scanned. */
     lan?: LanSummary | null;

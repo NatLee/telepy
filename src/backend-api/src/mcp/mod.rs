@@ -811,7 +811,7 @@ impl TelepyMcp {
         })))
     }
 
-    #[tool(description = "Machines on the local network behind a tunnel's device, from earlier scans and manual entries: address, hostname, open ports, SSH banner, label, the login user to use, `web` (each web port with its URL), `own` (the device's own services, address `localhost`), `gateway` (the device's default gateway), `missing` (not seen in the last scan of its network) and `lan` (the last scan: networks, gateway, what changed). Reach them with ssh_exec on the device (e.g. `ssh -o BatchMode=yes user@address …`), open a `web` URL with browser_open on the same tunnel (the browser goes out through the device, so LAN addresses work), or let the user open a web terminal.", annotations(title = "LAN hosts", read_only_hint = true, open_world_hint = false))]
+    #[tool(description = "Machines on the local network behind a tunnel's device, from earlier scans and manual entries: address, hostname, open ports, SSH banner, label, the login user to use, `web` (each web port with its URL), `own` (the device's own services, address `localhost`), `gateway` (the device's default gateway), `missing` (not seen in the last scan of its network), `also_via` (other tunnels whose device sits behind the same public IP and lists the same machine: another way in when this device is offline) and `lan` (the last scan: networks, gateway, what changed). Reach them with ssh_exec on the device (e.g. `ssh -o BatchMode=yes user@address …`), open a `web` URL with browser_open on the same tunnel (the browser goes out through the device, so LAN addresses work), or let the user open a web terminal.", annotations(title = "LAN hosts", read_only_hint = true, open_world_hint = false))]
     async fn lan_hosts(&self, Extension(parts): Extension<axum::http::request::Parts>, Parameters(args): Parameters<TunnelArgs>) -> Result<CallToolResult, ErrorData> {
         let p = principal(&parts)?;
         let started = Instant::now();
@@ -830,7 +830,11 @@ impl TelepyMcp {
         let tz = self.state.config.tz_offset_minutes;
         let meta = db::lan::meta(db, tunnel.id).await.ok().flatten();
         let watched = db::lan::watched_by(db, p.user.id, tunnel.id).await.unwrap_or_default();
-        let hosts: Vec<Value> = crate::api::lan::hosts_json(&db::lan::hosts_for_tunnel(db, tunnel.id).await.unwrap_or_default(), tz, &self.state.oui, meta.as_ref(), &watched);
+        let mut hosts: Vec<Value> = crate::api::lan::hosts_json(&db::lan::hosts_for_tunnel(db, tunnel.id).await.unwrap_or_default(), tz, &self.state.oui, meta.as_ref(), &watched);
+        // 同一台機器還能經由哪台裝置到達（同公網 IP 的其他裝置）。/ Which other devices also reach each machine.
+        if let Ok(paths) = crate::api::lan::load_paths(&self.state, &p.user, &|id| p.tunnel_allowed(id)).await {
+            paths.attach(&mut hosts);
+        }
         let schedule = crate::api::lan::schedule_json(&self.state, tunnel.id).await.unwrap_or(Value::Null);
         self.audit(&p, "lan_hosts", started, Audit { tunnel_id: Some(tunnel.id), detail: Some(format!("{} hosts", hosts.len())), ..Default::default() }).await;
         Ok(CallToolResult::structured(json!({ "tunnel": { "id": tunnel.id, "name": tunnel.host_friendly_name }, "hosts": hosts, "lan": crate::api::lan::meta_json(meta.as_ref(), tz), "schedule": schedule, "last_scan": self.state.lan_scans.get(tunnel.id) })))

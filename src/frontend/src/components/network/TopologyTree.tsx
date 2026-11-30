@@ -295,6 +295,12 @@ function DeviceCard({ tn, online, onScan, onAdd, onChanges, focused, onCollapse 
                             <TunnelEndpointChip endpoint={tn.endpoint} />
                         </div>
                     )}
+                    {/* 同一個公網 IP 的其他裝置（同一個地方）：它們清單裡的同一台機器，就是另一條路。/ Devices behind the same public IP: another way in to the machines both list. */}
+                    {tn.same_public_ip && tn.same_public_ip.length > 0 && (
+                        <p className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]" title={t("network.paths.why")}>
+                            {t("network.samePublicIp", { devices: tn.same_public_ip.map((d) => d.name).join(", ") })}
+                        </p>
+                    )}
                     <ScanLine tn={tn} onOpenChanges={onChanges} />
                     <ScheduleLine tn={tn} onOpen={tn.can_scan ? () => onScan(tn, true) : undefined} />
                 </div>

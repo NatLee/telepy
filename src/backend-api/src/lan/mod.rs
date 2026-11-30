@@ -16,6 +16,7 @@ pub mod fingerprint;
 pub mod identify;
 pub mod os;
 pub mod os_probe;
+pub mod paths;
 pub mod scan;
 pub mod schedule;
 pub mod tls;

@@ -120,6 +120,25 @@ function NetworkInner() {
         // 窄螢幕面板在樹上方：捲過去。/ On narrow screens the panel sits above the tree: bring it into view.
         requestAnimationFrame(() => panelRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
     }, [remember]);
+    // 這台主機也可以經由哪些裝置到達（後端的 `also_via`），配上那台裝置現在的狀態；點了就開那台裝置底下的同一台主機。
+    // The other devices that reach this host (the backend's `also_via`) with each one's status; a click opens
+    // that device's own row for the machine.
+    const { isOnline } = actions;
+    const otherPaths = useMemo(
+        () =>
+            (host?.also_via ?? []).flatMap((v) => {
+                const tn = allTunnels.find((x) => x.id === v.tunnel_id);
+                return tn && tn.hosts.some((h) => h.id === v.host_id) ? [{ tunnelId: v.tunnel_id, hostId: v.host_id, name: tn.name, online: isOnline(tn) }] : [];
+            }),
+        [host, allTunnels, isOnline],
+    );
+    const onOpenPath = useCallback(
+        (p: { tunnelId: number; hostId: number }) => {
+            const h = allTunnels.find((x) => x.id === p.tunnelId)?.hosts.find((x) => x.id === p.hostId);
+            if (h) onOpenHost(h);
+        },
+        [allTunnels, onOpenHost],
+    );
     // dock 的瀏覽器屬於別台裝置時，先問要不要換。/ When the dock's browser belongs to another device, ask before switching.
     const [replaceAsk, setReplaceAsk] = useState<WebRequest | null>(null);
     const openWeb = (tn: TopologyTunnel, h: LanHost, url: string, deviceUser: string) => {
@@ -271,6 +290,8 @@ function NetworkInner() {
                             onIdentifyOs={actions.identifyOs}
                             onSearch={actions.setQuery}
                             deleteHost={actions.deleteHost}
+                            otherPaths={otherPaths}
+                            onOpenPath={onOpenPath}
                         />
                     </aside>
                 )}
