@@ -10,7 +10,6 @@
  * a row found through another language also shows that language's title, so it is clear why it is there.
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
 import { ArrowLeft, ArrowRight, ChevronDown, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MiniCommand } from "@/components/cheatsheet/CommandView";
@@ -18,8 +17,8 @@ import { ExampleOutput } from "@/components/cli/CliBlocks";
 import { WayMarks } from "@/components/cheatsheet/WayMarks";
 import { useI18n } from "@/lib/i18n";
 import { DICTIONARIES } from "@/lib/translate";
-import { fillAccount } from "@/lib/topicScenes";
-import { catalogue, fillTunnel, searchCatalogue, type CatalogueEntry, type SearchHit, type Way } from "@/lib/sheetCatalogue";
+import { fillExample, type CliContext } from "@/lib/cliGuide";
+import { catalogue, searchCatalogue, type CatalogueEntry, type SearchHit, type Way } from "@/lib/sheetCatalogue";
 import type { CliTopicId } from "@/lib/cliExamples.gen";
 import type { RecipeId } from "@/lib/forwardRecipes";
 import type { TranslationKey } from "@/locales/en";
@@ -78,12 +77,12 @@ export function SheetSearchBox({ value, onChange }: { value: string; onChange: (
     );
 }
 
-function Row({ hit, tunnel, account, open, onToggle, onTask, taskCommand }: { hit: SearchHit; tunnel: string; account: string | null; open: boolean; onToggle: () => void; onTask: (id: RecipeId) => void; taskCommand?: (id: RecipeId) => string }) {
+function Row({ hit, context, open, onToggle, onTask, onTopic, taskCommand }: { hit: SearchHit; context: CliContext; open: boolean; onToggle: () => void; onTask: (id: RecipeId) => void; onTopic: (id: CliTopicId) => void; taskCommand?: (id: RecipeId) => string }) {
     const { t } = useI18n();
     const e = hit.entry;
     // 任務的預覽是這一頁現在會給的指令（帳號、填好的數字都對）；範例是填上通道名的原文。
     // A task previews the command this page would give right now (account and numbers included); an example is its own lines with the tunnel filled in.
-    const lines = useMemo(() => (e.recipe && taskCommand ? [taskCommand(e.recipe)] : fillAccount(fillTunnel(e.lines, tunnel), account)), [e.lines, e.recipe, taskCommand, tunnel, account]);
+    const lines = useMemo(() => (e.recipe && taskCommand ? [taskCommand(e.recipe)] : fillExample(e.lines, context)), [e.lines, e.recipe, taskCommand, context]);
     const task = e.kind === "task";
     const via = hit.via ? DICTIONARIES[hit.via as keyof typeof DICTIONARIES]?.[e.title] : null;
     const body = (
@@ -123,7 +122,7 @@ function Row({ hit, tunnel, account, open, onToggle, onTask, taskCommand }: { hi
                     <ExampleOutput output={e.output} />
                     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-muted-foreground">
                         <span>{lines.some((l) => /<[^<>\s]+>/.test(l)) ? t("sheet.search.fillHint") : ""}</span>
-                        <Link href="/tunnels/cli?tab=examples" prefetch={false} className="underline underline-offset-2 hover:text-foreground">{t("sheet.search.openCli")}</Link>
+                        <button type="button" onClick={() => onTopic(e.topic)} className="underline underline-offset-2 hover:text-foreground">{t("sheet.search.openTopic", { topic: t(topicLabel(e.topic)) })}</button>
                     </div>
                 </div>
             )}
@@ -136,18 +135,18 @@ export interface SheetResultsProps {
     topic: CliTopicId | null;
     way: WayFilter;
     onWay: (w: WayFilter) => void;
-    /** 填進範例的通道名稱。/ The tunnel name filled into the examples. */
-    tunnel: string;
-    /** 填進範例的帳號（沒有可用的就留著 `<account>`）。/ The account filled into the examples (`<account>` stays when there is none). */
-    account: string | null;
+    /** 填進範例的「你的東西」（`useCliContext`）。/ What fills the examples (`useCliContext`). */
+    context: CliContext;
     onTask: (id: RecipeId) => void;
+    /** 打開某個主題的全部範例。/ Opens every example of a topic. */
+    onTopic: (id: CliTopicId) => void;
     /** 任務現在會給的指令（結果列的預覽）。/ The command a task gives right now (the row's preview). */
     taskCommand?: (id: RecipeId) => string;
     onBack: () => void;
 }
 
 /** 搜尋結果（或某個主題的全部）。/ The search results (or everything in a topic). */
-export function SheetResults({ query, topic, way, onWay, tunnel, account, onTask, taskCommand, onBack }: SheetResultsProps) {
+export function SheetResults({ query, topic, way, onWay, context, onTask, onTopic, taskCommand, onBack }: SheetResultsProps) {
     const { t, locale } = useI18n();
     const [open, setOpen] = useState<string | null>(null);
     const hits = useMemo(() => searchCatalogue(SHEET_CATALOGUE, query, DICTIONARIES, locale, { topic, way: way === "all" ? null : way }), [query, topic, way, locale]);
@@ -188,7 +187,7 @@ export function SheetResults({ query, topic, way, onWay, tunnel, account, onTask
             ) : (
                 <ul className="divide-y divide-border">
                     {hits.map((h) => (
-                        <Row key={h.entry.id} hit={h} tunnel={tunnel} account={account} open={open === h.entry.id} onToggle={() => setOpen((o) => (o === h.entry.id ? null : h.entry.id))} onTask={onTask} taskCommand={taskCommand} />
+                        <Row key={h.entry.id} hit={h} context={context} onTopic={onTopic} open={open === h.entry.id} onToggle={() => setOpen((o) => (o === h.entry.id ? null : h.entry.id))} onTask={onTask} taskCommand={taskCommand} />
                     ))}
                 </ul>
             )}

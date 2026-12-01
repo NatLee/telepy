@@ -307,7 +307,7 @@ pub struct CarrierArgs {
 
 #[derive(Args, Debug)]
 pub struct ExamplesArgs {
-    /// A topic (everyday, forward, many, files, sessions, toolbox, network, ci, setup) or a command (lan, lan wake…)
+    /// A topic (everyday, forward, vpn, many, files, sessions, toolbox, network, ci, setup) or a command (lan, lan wake…)
     pub query: Vec<String>,
     /// Also print what each example prints (sample output from a real run)
     #[arg(long, short = 'o')]

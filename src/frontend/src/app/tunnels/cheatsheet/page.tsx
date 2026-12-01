@@ -66,6 +66,7 @@ import { TOPIC_ICON, TopicBoard, TopicTiles } from "@/components/cheatsheet/Topi
 import { CLI_EXAMPLE_TOPICS, type CliTopicId } from "@/lib/cliExamples.gen";
 import type { TranslationKey } from "@/locales/en";
 import { useCheatsheetPage } from "@/hooks/useCheatsheetPage";
+import { useCliContext } from "@/hooks/useCliContext";
 import { useSetupChecklist, type SetupStepId } from "@/hooks/useSetupChecklist";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -200,6 +201,10 @@ function CheatsheetInner() {
         mode,
         cliSignIns,
     });
+
+    // 範例填的「你的東西」：跟 CLI 頁同一份（標籤、群組、片段也填，不只通道與帳號）。
+    // What fills the examples: the same as the CLI page (labels, groups and snippets too, not only the tunnel and account).
+    const cliContext = useCliContext(tunnels, selected, hasTargetUser && target ? target.username : null);
 
     const setupLoading = checklist.steps.some((s) => s.state === "loading");
     const [openRequest, setOpenRequest] = useState<{ id: SetupStepId; n: number } | null>(null);
@@ -689,7 +694,7 @@ function CheatsheetInner() {
             {topBar}
 
             {searching && boardTopic === null ? (
-                <SheetResults query={query} topic={browseTopic} way={wayFilter} onWay={setWayFilter} tunnel={target.tunnel} account={account} onTask={pickTask} taskCommand={(id) => segmentsToString(buildSegments(id, paramsById[id], target, options))} onBack={leaveSearch} />
+                <SheetResults query={query} topic={browseTopic} way={wayFilter} onWay={setWayFilter} context={cliContext} onTask={pickTask} onTopic={browse} taskCommand={(id) => segmentsToString(buildSegments(id, paramsById[id], target, options))} onBack={leaveSearch} />
             ) : (
                 <div className="@container">
                 <div className="grid items-start gap-4 @[52rem]:grid-cols-[15rem_minmax(0,1fr)]">
@@ -701,8 +706,7 @@ function CheatsheetInner() {
                             topics={moreTopics.map((tp) => tp.id)}
                             way={wayFilter}
                             onWay={setWayFilter}
-                            tunnel={target.tunnel}
-                            account={account}
+                            context={cliContext}
                             onTopic={browse}
                             onTask={pickTask}
                             onBack={leaveSearch}

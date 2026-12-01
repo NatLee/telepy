@@ -37,6 +37,15 @@ export const TOPIC_SCENES: Record<SceneTopic, TopicScene> = {
         ],
         links: ["sheet.topic.linkBoth", "sheet.ways.tunnel"],
     },
+    vpn: {
+        nodes: [
+            { spot: "you", sub: "sheet.topic.vpnYou" },
+            { spot: "telepy", sub: "sheet.ways.gateway" },
+            { spot: "device", sub: "sheet.topic.vpnDevice" },
+            { spot: "lan", sub: "sheet.topic.networkLan" },
+        ],
+        links: ["sheet.ways.linkSsh", "sheet.ways.tunnel", "sheet.topic.vpnLink"],
+    },
     many: {
         nodes: [
             { spot: "you", sub: "sheet.topic.manyYou" },
@@ -97,9 +106,3 @@ export const TOPIC_SCENES: Record<SceneTopic, TopicScene> = {
 
 /** 主題的一句話：這類指令是做什麼的。/ A topic's one sentence: what these commands are for. */
 export const topicWhat = (id: CliTopicId): TranslationKey => `sheet.topic.${id}What` as TranslationKey;
-
-/** 範例的指令填上這個人的帳號（沒有可用帳號時留著 `<account>`）。/ An example's lines with the person's account filled in (`<account>` stays when there is none). */
-export function fillAccount(lines: string[], account: string | null): string[] {
-    if (!account || !/^[A-Za-z0-9._-]+$/.test(account)) return lines;
-    return lines.map((l) => l.replaceAll("<account>", account));
-}

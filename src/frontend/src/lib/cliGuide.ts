@@ -231,18 +231,6 @@ function recipe(id: string, lines: readonly string[], needs: readonly string[], 
     };
 }
 
-/**
- * 一個主題的範例（`examples.rs` 那一份，填好這個人的名字）；「腳本與 CI」後面再加一個 GitHub Actions 的 job（檔案範本，不在 CLI 裡）。
- * A topic's examples (the ones in examples.rs, filled in); "Scripts & CI" adds a GitHub Actions job (a file template the CLI doesn't carry).
- */
-export function cliRecipes(topic: CliTopicId, c: CliContext): CliRecipe[] {
-    const out = CLI_EXAMPLES.filter((e) => e.topic === topic).map((e) => recipe(e.id, e.lines, e.needs, c, e.output));
-    if (topic === "ci") {
-        out.push({ ...recipe("ciActions", [], ["ssh:exec"], c), command: { language: "yaml", value: githubActions(c.base, c.label ? shq(c.label) : PLACEHOLDER.label) }, placeholder: !c.label });
-    }
-    return out;
-}
-
 /** 範例輸出的每一行：`$ ` 開頭的是指令（提示字元那種樣子），其他是輸出。/ A sample output's lines: `$ ` starts a command (shown as a prompt), the rest is output. */
 export function outputLines(output: readonly string[]): OutputLine[] {
     return output.map((l) => (l.startsWith("$ ") ? { text: l.slice(2), tone: "prompt" as const } : { text: l }));
