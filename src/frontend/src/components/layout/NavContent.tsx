@@ -40,21 +40,47 @@ const ADMIN_AREA_ICONS: Record<AdminAreaId, React.ReactNode> = {
 };
 
 // 導覽連結以翻譯 key 定義,依區段分組;Header 用攤平後的 navLinks 反查目前頁面標題。
-// Nav links carry translation keys and are grouped by section; the Header resolves the current
-// page title from the flattened navLinks.
+// 依「拿來做什麼」分五區，每區三、四項：連線（通道與連進去的畫面）、指令（在自己電腦上打的指令：速查、CLI、
+// SSH config）、紀錄（誰連著、錄影、日誌）、存取（金鑰、群組、指令規則）、整合（API、MCP、AI 活動、Webhook）。
+// 以前是一個 13 項的「工作區」加上「開發者」「AI」兩小區，速查和 CLI 分在兩邊。
+// Nav links carry translation keys and are grouped by section; the Header resolves the current page title from the
+// flattened navLinks. Five sections by what they are for, three or four links each: connect (tunnels and the screens
+// that get you in), commands (what you type on your own computer: the sheet, the CLI, the SSH config), records (who
+// is connected, recordings, logs), access (keys, groups, command rules) and integrations (API, MCP, agent activity,
+// webhooks). It used to be one 13-link "Workspace" plus small "Developers" and "AI" sections.
 export const navSections: { key: TranslationKey; links: NavLink[]; /** 只有管理員看得到。/ Admins only. */ admin?: boolean }[] = [
     {
-        key: "nav.sectionWorkspace",
+        key: "nav.sectionConnect",
         links: [
             { key: "nav.tunnels", href: "/tunnels", icon: <Network size={18} /> },
             { key: "nav.terminal", href: "/tunnels/terminal", icon: <TerminalSquare size={18} />, feature: "terminal" },
-            { key: "nav.cheatsheet", href: "/tunnels/cheatsheet", icon: <SquareTerminal size={18} /> },
-            { key: "nav.sshTidy", href: "/tunnels/ssh-config", icon: <FileCode2 size={18} /> },
-            { key: "nav.network", href: "/tunnels/network", icon: <Waypoints size={18} />, feature: "network" },
             { key: "nav.desktop", href: "/tunnels/desktop", icon: <ScreenShare size={18} />, feature: "remote_desktop" },
+            { key: "nav.network", href: "/tunnels/network", icon: <Waypoints size={18} />, feature: "network" },
+        ],
+    },
+    {
+        // 指令：速查（想做某件事 → 指令與範例）在前；CLI 頁是工具本身（安裝、所有指令、疑難排解）。CLI 用瀏覽器登入
+        // （OAuth app，要 mcp.connect）或 API token，任一個開著就顯示。
+        // Commands: the sheet (a task → its command and examples) first; the CLI page is the tool itself (install,
+        // every command, troubleshooting). The CLI signs in with the browser (mcp.connect) or a token.
+        key: "nav.sectionCommands",
+        links: [
+            { key: "nav.cheatsheet", href: "/tunnels/cheatsheet", icon: <SquareTerminal size={18} /> },
+            { key: "nav.cli", href: "/tunnels/cli", icon: <Terminal size={18} />, feature: ["mcp.connect", "api.tokens"] },
+            { key: "nav.sshTidy", href: "/tunnels/ssh-config", icon: <FileCode2 size={18} /> },
+        ],
+    },
+    {
+        key: "nav.sectionRecords",
+        links: [
             { key: "nav.sessions", href: "/tunnels/sessions", icon: <Activity size={18} /> },
             { key: "nav.recordings", href: "/tunnels/recordings", icon: <Clapperboard size={18} />, feature: "recordings.manage" },
-            { key: "nav.commands", href: "/tunnels/commands", icon: <ShieldCheck size={18} />, feature: "command_rules.manage" },
+            { key: "nav.logs", href: "/tunnels/logs", icon: <FileText size={18} /> },
+        ],
+    },
+    {
+        key: "nav.sectionAccess",
+        links: [
             {
                 key: "nav.keys",
                 href: "/tunnels/keys",
@@ -67,28 +93,18 @@ export const navSections: { key: TranslationKey; links: NavLink[]; /** 只有管
             },
             // 分享用的「人」的群組：自己的個人群組與自己所在的群組。/ People groups for sharing: mine and the ones I'm in.
             { key: "nav.peopleGroups", href: "/tunnels/groups", icon: <UsersRound size={18} /> },
-            { key: "nav.logs", href: "/tunnels/logs", icon: <FileText size={18} /> },
-            { key: "nav.webhooks", href: "/tunnels/webhooks", icon: <Webhook size={18} />, feature: "webhooks.personal" },
+            { key: "nav.commands", href: "/tunnels/commands", icon: <ShieldCheck size={18} />, feature: "command_rules.manage" },
         ],
     },
     {
-        // 開發者：從終端機、腳本、CI 用 Telepy。CLI 在前（多數人要的是它），API（token、可呼叫的端點、呼叫紀錄）在後。
-        // CLI 用瀏覽器登入（OAuth app，要 mcp.connect）或 API token，任一個開著就顯示。
-        // Developers: Telepy from a terminal, scripts and CI. The CLI first (what most people want), then the API
-        // (tokens, reachable endpoints, the call log). The CLI signs in with the browser (mcp.connect) or a token.
-        key: "nav.sectionDev",
+        // 整合：從別的程式用 Telepy——API（token、可呼叫的端點、呼叫紀錄）、MCP（連線設定 + 已連接的 app）與 AI 開的
+        // session、Webhook。/ Integrations: Telepy from other programs — the API, MCP and the agents' sessions, webhooks.
+        key: "nav.sectionIntegrations",
         links: [
-            { key: "nav.cli", href: "/tunnels/cli", icon: <Terminal size={18} />, feature: ["mcp.connect", "api.tokens"] },
             { key: "nav.api", href: "/tunnels/api", icon: <Braces size={18} />, feature: ["api.tokens", "mcp.connect"] },
-        ],
-    },
-    {
-        // AI 工具(MCP):連線設定 + 已連接的 app,以及 AI 開的 session 與紀錄。
-        // AI tools (MCP): connection setup + connected apps, and the sessions / audit log.
-        key: "nav.sectionAi",
-        links: [
             { key: "nav.mcp", href: "/tunnels/mcp", icon: <Plug size={18} />, feature: "mcp.connect" },
             { key: "nav.activity", href: "/tunnels/activity", icon: <Bot size={18} /> },
+            { key: "nav.webhooks", href: "/tunnels/webhooks", icon: <Webhook size={18} />, feature: "webhooks.personal" },
         ],
     },
     {
@@ -152,8 +168,10 @@ function navItemClass(active: boolean, collapsed: boolean, parentOfCurrent = fal
 
 function SectionLabel({ children, collapsed }: { children: React.ReactNode; collapsed: boolean }) {
     if (collapsed) return <div className="my-3 mx-2 border-t border-sidebar-border" />;
+    // 五區各有標題：上距收一點，第一個貼著頂端，多兩個標題也不會讓側欄長太多。
+    // Five headed sections: a little less space above, none above the first, so the extra headings add little height.
     return (
-        <p className="px-3 pt-5 pb-1 text-xs text-muted-foreground/80">
+        <p className="px-3 pt-4 pb-1 text-xs text-muted-foreground/80 first:pt-1">
             {children}
         </p>
     );
@@ -184,10 +202,15 @@ export function NavContent({ onNavigate, className = "", collapsed = false }: Na
     return (
         <>
             <nav className="flex-1 overflow-y-auto px-3 pb-4 space-y-0.5">
-                {navSections.filter((section) => !section.admin || user?.is_superuser).map((section) => (
+                {navSections
+                    .filter((section) => !section.admin || user?.is_superuser)
+                    // 功能全被關掉的區連標題都不顯示。/ A section whose pages are all turned off shows no heading either.
+                    .map((section) => ({ ...section, links: section.links.filter((link) => !link.feature || [link.feature].flat().some((f) => hasFeature(user, f))) }))
+                    .filter((section) => section.links.length > 0)
+                    .map((section) => (
                     <React.Fragment key={section.key}>
                         <SectionLabel collapsed={collapsed}>{t(section.key)}</SectionLabel>
-                        {section.links.filter((link) => !link.feature || [link.feature].flat().some((f) => hasFeature(user, f))).map((link) => {
+                        {section.links.map((link) => {
                             const active = isLinkActive(link, pathname);
                             // 等我核准的指令數。/ Commands waiting for my approval.
                             const badge = link.href === "/tunnels/commands" && approvals.pending.length > 0 ? approvals.pending.length : null;
