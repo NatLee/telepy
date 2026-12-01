@@ -285,6 +285,9 @@ pub struct VpnHelperArgs {
     /// The telepy that started it: stop once it is gone
     #[arg(long)]
     pub owner: Option<u32>,
+    /// Stop once standard input closes (how the telepy vpn that started this through sudo says "stop")
+    #[arg(long = "stop-stdin")]
+    pub stop_stdin: bool,
 }
 
 #[derive(Args, Debug)]
@@ -2293,8 +2296,11 @@ fn keep_socks(mut ssh: std::process::Child, make: impl Fn() -> Command, port: u1
     }
 }
 
-/// 等 sudo 跑的引擎結束；收工時請它收好（SIGTERM 給 sudo，它會轉過去），10 秒後還在就硬停。
-/// Wait for the engine under sudo; when stopping, ask it to finish (SIGTERM to sudo, which passes it on), force after 10 s.
+/// 等 sudo 跑的引擎結束；收工時請它收好：把它的標準輸入關掉（`--stop-stdin`），30 秒後還在就硬停。SIGTERM 也送，
+/// 但只是多一層：sudo 不轉送同一個程序群組送來的訊號，所以 Ctrl-C 漏接時它以前救不了，telepy 就卡著等。
+/// Wait for the engine under sudo; when stopping, ask it to finish by closing its standard input (`--stop-stdin`),
+/// force after 30 s. SIGTERM is sent too, but only as an extra: sudo does not pass on a signal sent from its own
+/// process group, so it never rescued a missed Ctrl-C and telepy sat waiting.
 #[cfg(unix)]
 fn wait_engine(helper: &mut std::process::Child) -> Result<i32> {
     loop {
@@ -2302,10 +2308,11 @@ fn wait_engine(helper: &mut std::process::Child) -> Result<i32> {
             return Ok(status.code().unwrap_or(1));
         }
         if vpn_stopping() {
+            drop(helper.stdin.take());
             if let Ok(pid) = libc::pid_t::try_from(helper.id()) {
                 unsafe { libc::kill(pid, libc::SIGTERM) };
             }
-            for _ in 0..100 {
+            for _ in 0..300 {
                 if let Some(status) = helper.try_wait()? {
                     return Ok(status.code().unwrap_or(0));
                 }
@@ -2555,7 +2562,9 @@ fn far_engine(exe: &std::path::Path, helper: &vpn::Helper, how: Far) -> Result<i
         #[cfg(unix)]
         Far::Sudo => {
             eprintln!("Bringing up the network device needs admin rights here: sudo may ask for your password.");
-            let mut helper = Command::new("sudo").arg("--").arg(exe).args(vpn::helper_argv(helper)).spawn().context("cannot run sudo")?;
+            // 標準輸入是一條管子：關掉它就是請引擎收工（sudo 問密碼用的是終端機本身，不是標準輸入）。
+            // Standard input is a pipe: closing it asks the engine to stop (sudo asks for the password on the terminal itself, not on standard input).
+            let mut helper = Command::new("sudo").arg("--").arg(exe).args(vpn::helper_argv(helper)).arg("--stop-stdin").stdin(std::process::Stdio::piped()).spawn().context("cannot run sudo")?;
             wait_engine(&mut helper)
         }
         #[cfg(windows)]
@@ -3157,7 +3166,24 @@ fn vpn_helper(a: &VpnHelperArgs) -> Result<i32> {
     }
     #[cfg(unix)]
     {
-        run_helper(a, None)?;
+        // sudo 那條路：啟動它的 `telepy vpn` 把標準輸入關掉 = 收工。不靠訊號：sudo 不轉送同一個程序群組送來的訊號，
+        // 而 `telepy vpn` 跟 sudo 就在同一組；root 的程序它也送不了訊號。
+        // The sudo way: the `telepy vpn` that started this closes standard input to say "stop". Not a signal: sudo does
+        // not pass on signals sent from its own process group, which is where `telepy vpn` is, and it may not signal a
+        // root process itself.
+        let stop = a.stop_stdin.then(|| {
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let flag = stop.clone();
+            std::thread::spawn(move || {
+                use std::io::Read;
+                let mut buf = [0u8; 64];
+                let mut stdin = std::io::stdin();
+                while matches!(stdin.read(&mut buf), Ok(n) if n > 0) {}
+                flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            stop
+        });
+        run_helper(a, stop)?;
         Ok(0)
     }
     #[cfg(not(unix))]

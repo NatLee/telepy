@@ -138,27 +138,27 @@ impl Bypass {
 
     /// 查一次名稱，新出現的位址補上例外路由。/ Look the names up and add an exception for every new address.
     fn refresh(&mut self) {
+        let found = look_up(&self.hosts);
+        self.keep(found);
+    }
+
+    /// 查到的位址裡新出現的補上例外路由。/ Add an exception for every address not kept yet.
+    fn keep(&mut self, found: Vec<(String, Ipv4Addr)>) {
         if self.done {
             return;
         }
-        for host in &self.hosts {
-            let Ok(addrs) = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), 443)) else { continue };
-            for ip in addrs.filter_map(|a| match a.ip() {
-                std::net::IpAddr::V4(ip) => Some(ip),
-                _ => None,
-            }) {
-                if self.added.contains(&ip) || ip.is_loopback() {
-                    continue;
-                }
-                // 之前當成「連進來的人」加過的同一個位址：路由已經在，改記成伺服器的。/ Already added as a caller: the route is there, keep it as the server's.
-                if self.callers.remove(&ip).is_some() {
-                    self.added.push(ip);
-                    continue;
-                }
-                match run_cmd(&vpn::bypass_add(os(), &self.via, ip)) {
-                    Ok(()) => self.added.push(ip),
-                    Err(e) => say!("  could not keep {ip} ({host}) outside the VPN: {e:#}"),
-                }
+        for (host, ip) in found {
+            if self.added.contains(&ip) || ip.is_loopback() {
+                continue;
+            }
+            // 之前當成「連進來的人」加過的同一個位址：路由已經在，改記成伺服器的。/ Already added as a caller: the route is there, keep it as the server's.
+            if self.callers.remove(&ip).is_some() {
+                self.added.push(ip);
+                continue;
+            }
+            match run_cmd(&vpn::bypass_add(os(), &self.via, ip)) {
+                Ok(()) => self.added.push(ip),
+                Err(e) => say!("  could not keep {ip} ({host}) outside the VPN: {e:#}"),
             }
         }
     }
@@ -219,6 +219,21 @@ impl Bypass {
     }
 }
 
+/// 查名稱（會卡住，網路不通時可以卡很久）：**不要拿著 `Bypass` 的鎖做**，不然收工時要等它。
+/// Look names up (blocking, for long when the network is down): **never while holding the `Bypass` lock**, or stopping
+/// waits for it.
+fn look_up(hosts: &[String]) -> Vec<(String, Ipv4Addr)> {
+    let mut found = Vec::new();
+    for host in hosts {
+        let Ok(addrs) = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), 443)) else { continue };
+        found.extend(addrs.filter_map(|a| match a.ip() {
+            std::net::IpAddr::V4(ip) => Some((host.clone(), ip)),
+            _ => None,
+        }));
+    }
+    found
+}
+
 /// 這台電腦現在的 TCP 連線表（讀不到 = 沒有）。/ This computer's TCP sockets right now (unreadable = none).
 fn read_sockets() -> Option<vpn::Sockets> {
     let cmd = vpn::sockets_command(os());
@@ -249,6 +264,14 @@ const ADAPTER_GUID: u128 = 0x7e1e_9a00_5c1d_4b7e_9f3a_7465_6c65_7079;
 /// Bring the device up, route, set DNS, relay until Ctrl-C / SIGTERM / SIGHUP / the starting telepy is gone, then undo DNS.
 pub fn run(o: Options) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    let result = run_on(&rt, o);
+    // 設定都收回了：剩下的工作最多再等 2 秒，不讓哪一個卡住的把程序留著（直接丟掉 `rt` 會一直等）。
+    // Everything is undone by now: leftover tasks get 2 s more, so a stuck one can't keep the process (dropping `rt` waits for good).
+    rt.shutdown_timeout(Duration::from_secs(2));
+    result
+}
+
+fn run_on(rt: &tokio::runtime::Runtime, o: Options) -> Result<()> {
     rt.block_on(async move {
         // Windows：不給對端位址——tun-rs 在那裡會把它當成「預設閘道」加一條 0.0.0.0/0，只導一個網段的 VPN 也會搶走全部流量。
         // 198.18.0.2 本來就在這張網卡的 /30 裡，直接到得了。
@@ -463,11 +486,18 @@ pub fn run(o: Options) -> Result<()> {
         // A closed terminal (SIGHUP), SIGTERM; on Windows a closed window or Ctrl+Break (the system allows a few seconds
         // after a closed window; the routes go with the adapter anyway). A service or a hidden process has no console
         // and nobody to press Ctrl-C: `stop` ends it there, and a signal that can't be registered is not an error.
+        #[cfg(windows)]
         let console = o.stop.is_none();
         let (sig_tx, mut sig_rx) = mpsc::channel::<()>(1);
         #[cfg(unix)]
-        for kind in [tokio::signal::unix::SignalKind::terminate(), tokio::signal::unix::SignalKind::hangup()] {
-            let (mut sig, tx) = (tokio::signal::unix::signal(kind)?, sig_tx.clone());
+        // Ctrl-C（SIGINT）也在這裡註冊一次、一直聽著。不能放在下面的 select 裡每圈重新聽：流量大時 Ctrl-C 跟封包
+        // 同時到，select 先挑到封包那一支，聽 Ctrl-C 的那個就被丟掉，按了等於沒按。
+        // Ctrl-C (SIGINT) is registered here once and listened to for good. Never inside the select below, which would
+        // listen anew every round: under load a Ctrl-C arriving together with a packet was dropped whenever the select
+        // picked the packet's branch first, so the key press did nothing.
+        for kind in [tokio::signal::unix::SignalKind::interrupt(), tokio::signal::unix::SignalKind::terminate(), tokio::signal::unix::SignalKind::hangup()] {
+            let Ok(mut sig) = tokio::signal::unix::signal(kind) else { continue };
+            let tx = sig_tx.clone();
             tokio::spawn(async move {
                 sig.recv().await;
                 let _ = tx.send(()).await;
@@ -475,6 +505,13 @@ pub fn run(o: Options) -> Result<()> {
         }
         #[cfg(windows)]
         if console {
+            if let Ok(mut sig) = tokio::signal::windows::ctrl_c() {
+                let tx = sig_tx.clone();
+                tokio::spawn(async move {
+                    sig.recv().await;
+                    let _ = tx.send(()).await;
+                });
+            }
             if let Ok(mut sig) = tokio::signal::windows::ctrl_close() {
                 let tx = sig_tx.clone();
                 tokio::spawn(async move {
@@ -523,20 +560,29 @@ pub fn run(o: Options) -> Result<()> {
                     }
                     if hosts_at.elapsed() >= BYPASS_EVERY {
                         hosts_at = Instant::now();
+                        // 鎖只拿來抄名單與記結果；查名稱在鎖外面。/ The lock only covers copying the list and recording the result.
+                        let hosts = b.lock().map(|b| b.hosts.clone()).unwrap_or_default();
+                        let found = look_up(&hosts);
                         if let Ok(mut b) = b.lock() {
-                            b.refresh();
+                            b.keep(found);
                         }
                     }
                 }
             });
         }
+        // 每條 TCP 連線的工作都記在這裡，收工時要在執行環境還活著的時候一條一條結束掉（原因見迴圈後面）。
+        // Every TCP connection's task is kept here: at the end they must be finished while the runtime is still alive
+        // (why: after the loop).
+        let mut relays = tokio::task::JoinSet::new();
         let result: Result<()> = loop {
             tokio::select! {
+                // 結束了的收掉，不然這個集合只會長大。/ Reap the finished ones, or the set only grows.
+                Some(_) = relays.join_next(), if !relays.is_empty() => {}
                 s = stack.accept() => match s {
                     Ok(IpStackStream::Tcp(tcp)) => {
                         let (SocketAddr::V4(src), SocketAddr::V4(dst)) = (tcp.local_addr(), tcp.peer_addr()) else { continue };
                         let up = ctx.accepted((src, dst));
-                        tokio::spawn(relay(ctx.clone(), tcp, (src, dst), up));
+                        relays.spawn(relay(ctx.clone(), tcp, (src, dst), up));
                     }
                     Ok(IpStackStream::Udp(udp)) => {
                         let SocketAddr::V4(to) = udp.peer_addr() else { continue };
@@ -549,7 +595,6 @@ pub fn run(o: Options) -> Result<()> {
                     Ok(_) => {}
                     Err(e) => break Err(anyhow!("the network stack stopped: {e:?}")),
                 },
-                _ = tokio::signal::ctrl_c(), if console => break Ok(()),
                 // `sig_tx` 還在這個範圍裡，所以 None 不會出現。/ `sig_tx` is still in scope, so this never yields None.
                 Some(()) = sig_rx.recv() => break Ok(()),
                 _ = watch.tick() => {
@@ -563,6 +608,15 @@ pub fn run(o: Options) -> Result<()> {
         // Tell the side keeping SSH up that this is the end, not a drop (on Windows Ctrl-C stopped ssh too).
         crate::vpn_stop_now();
         drop(sig_tx);
+        // 還開著的 TCP 連線先在這裡結束。ipstack 的連線被丟掉時會**同步等**它自己的背景工作結束；留到執行環境關閉時
+        // 才丟，那個工作永遠不會結束，程序就卡在「VPN down.」之後不退出——Ctrl-C 當下只要有一條連線開著就會這樣
+        // （`--all` 的電腦上一定有）。等不到 3 秒就不等了，後面 `run` 關執行環境時也有期限。
+        // Finish the TCP connections that are still open, here. An ipstack stream **waits synchronously** for its own
+        // background task when dropped; dropped only at runtime shutdown that task never ends, and the process hung
+        // after "VPN down." instead of exiting — with any connection open at Ctrl-C, which a computer running `--all`
+        // always has. Give up after 3 s; `run` also shuts the runtime down with a time limit.
+        relays.abort_all();
+        let _ = tokio::time::timeout(Duration::from_secs(3), async { while relays.join_next().await.is_some() {} }).await;
         reader.abort();
         writer.abort();
         dns.undo();
@@ -662,7 +716,9 @@ impl Ctx {
         let without = if self.agent.link.is_some() { "without a carrier on the device" } else { "without the device's carrier (--carrier)" };
         match why {
             Refused::Ping(ip) => self.note(format!("ping {ip}"), format!("ping {ip}: ping (ICMP) doesn't go through the VPN {without}; TCP does. To check a host, try a port: nc -vz {ip} 22")),
-            Refused::Udp(to) => self.note(format!("udp {to}"), format!("UDP to {to} doesn't go through the VPN {without}; DNS does, as TCP.")),
+            // 一分鐘一句就好，不要每個目的地各一句：`--all` 時瀏覽器的 QUIC 會連幾十個站。
+            // One line a minute, not one per destination: with `--all` a browser's QUIC reaches dozens of sites.
+            Refused::Udp(to) => self.note("udp".to_string(), format!("UDP (seen to {to}) doesn't go through the VPN {without}; DNS does, as TCP. Programs fall back to TCP.")),
             Refused::Other(proto) => self.note(format!("proto {proto}"), format!("IP protocol {proto} doesn't go through the VPN, only TCP does.")),
         }
     }
