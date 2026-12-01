@@ -273,20 +273,46 @@ pub fn fetch_binary(tag: &str, target: &str) -> Result<Vec<u8>> {
     extract_binary(&archive, &name)
 }
 
-/// 下載並檢查一個發行版這個平台的發行檔，回（內容、檔名）。/ Download and check a release's archive for this platform; returns (bytes, file name).
-pub fn fetch_archive(tag: &str, target: &str) -> Result<(Vec<u8>, String)> {
+/// 一個發行版裡這個平台的那一份，連同證明它是 Telepy 發的東西：`SHA256SUMS` 與它的簽章。
+/// One platform's part of a release, with what proves Telepy published it: `SHA256SUMS` and its signature.
+pub struct Release {
+    /// 發行檔的檔名（`telepy-<target>.tar.gz` / `.zip`）。/ The archive's file name.
+    pub name: String,
+    pub sums: Vec<u8>,
+    pub sig: Vec<u8>,
+    pub archive: Vec<u8>,
+}
+
+/// 檢查一份發行檔：`SHA256SUMS` 要是 `keys` 裡某一把簽的，發行檔的雜湊要跟它列的一樣。
+/// Check a release: `SHA256SUMS` must be signed by one of `keys`, and the archive must match the hash it lists.
+pub fn check_release(keys: &[crate::ssh_key::PublicKey], r: &Release) -> Result<()> {
+    crate::release_key::verify_with(keys, &r.sums, &String::from_utf8_lossy(&r.sig)).map_err(|e| anyhow!("the release's SHA256SUMS is not signed with a Telepy release key ({e}); nothing was changed"))?;
+    let want = sum_for(&String::from_utf8_lossy(&r.sums), &r.name).ok_or_else(|| anyhow!("the release's checksums don't list {}", r.name))?;
+    let got = sha256_hex(&r.archive);
+    if got != want {
+        bail!("{} doesn't match its checksum (expected {want}, got {got}); nothing was changed", r.name);
+    }
+    Ok(())
+}
+
+/// 下載並檢查一個發行版這個平台的那一份。/ Download and check a release's part for this platform.
+pub fn fetch_release(tag: &str, target: &str) -> Result<Release> {
     let base = format!("{}/download/{tag}", releases_url());
     let name = archive_name(target);
     let sums = download(&format!("{base}/SHA256SUMS")).context("the release has no SHA256SUMS, so it can't be checked")?;
     let sig = download(&format!("{base}/SHA256SUMS.sig")).context("the release has no SHA256SUMS.sig: telepy update only installs releases signed with a Telepy release key")?;
+    // 先驗簽章再下載大的那個檔。/ The signature is checked before the big file is downloaded.
     crate::release_key::verify(&sums, &String::from_utf8_lossy(&sig)).map_err(|e| anyhow!("the release's SHA256SUMS is not signed with a Telepy release key ({e}); nothing was changed"))?;
     let archive = download(&format!("{base}/{name}"))?;
-    let want = sum_for(&String::from_utf8_lossy(&sums), &name).ok_or_else(|| anyhow!("the release's checksums don't list {name}"))?;
-    let got = sha256_hex(&archive);
-    if got != want {
-        bail!("{name} doesn't match its checksum (expected {want}, got {got}); nothing was changed");
-    }
-    Ok((archive, name))
+    let release = Release { name, sums, sig, archive };
+    check_release(&crate::release_key::keys(), &release)?;
+    Ok(release)
+}
+
+/// 下載並檢查一個發行版這個平台的發行檔，回（內容、檔名）。/ Download and check a release's archive for this platform; returns (bytes, file name).
+pub fn fetch_archive(tag: &str, target: &str) -> Result<(Vec<u8>, String)> {
+    let r = fetch_release(tag, target)?;
+    Ok((r.archive, r.name))
 }
 
 // ---------------------------------------------------------------- replacing ourselves

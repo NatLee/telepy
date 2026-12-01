@@ -627,6 +627,96 @@ pub fn windows_nrpt_remove(domains: &[String]) -> Vec<String> {
     ))
 }
 
+/// Windows：拿掉所有我們加的名稱規則（服務啟動時用：上一次沒收乾淨的）。/ Windows: remove every name rule of ours (at service start: what an earlier run could not undo).
+pub fn windows_nrpt_remove_all() -> Vec<String> {
+    powershell(&format!("Get-DnsClientNrptRule | Where-Object {{ $_.Comment -eq '{NRPT_COMMENT}' }} | ForEach-Object {{ Remove-DnsClientNrptRule -Name $_.Name -Force }}"))
+}
+
+/// macOS：sudo 自己的設定檔（系統更新不會動它）。/ macOS: sudo's own local file (system updates leave it alone).
+pub const PAM_SUDO_LOCAL: &str = "/etc/pam.d/sudo_local";
+/// 我們加的那一行認這個。/ What marks the line we added.
+pub const PAM_MARK: &str = "added by telepy vpn";
+
+/// 讓 sudo 接受 Touch ID 的那一行。/ The line that lets sudo take Touch ID.
+pub fn pam_tid_line() -> String {
+    format!("auth       sufficient     pam_tid.so  # {PAM_MARK}")
+}
+
+/// 這份設定有沒有（沒被註解掉的）Touch ID。/ Whether this file has Touch ID on (not commented out).
+pub fn pam_tid_on(text: &str) -> bool {
+    text.lines().any(|l| {
+        let l = l.split('#').next().unwrap_or("").trim();
+        l.starts_with("auth") && l.contains("pam_tid.so")
+    })
+}
+
+/// `bioutil -c` 說這個帳號登記了幾枚指紋（`User 501:\t2 biometric template(s)`）；沒有感應器的 Mac（Mac mini）是 0。
+/// How many fingerprints `bioutil -c` says this account has enrolled; a Mac without a sensor (a Mac mini) has 0.
+pub fn enrolled_fingerprints(bioutil: &str) -> u32 {
+    bioutil
+        .lines()
+        .filter_map(|l| {
+            let before = l.split("biometric template").next().filter(|_| l.contains("biometric template"))?;
+            before.split_whitespace().last()?.parse::<u32>().ok()
+        })
+        .sum()
+}
+
+/// 一行 VPN 輸出裡的一段該用什麼語氣（上色用；沒有顏色時就是原字）。/ The tone of one piece of a VPN output line (for colour; without colour it is the text as is).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Plain,
+    /// 好消息：VPN 起來了、連線回來了。/ Good news: the VPN is up, the connection is back.
+    Good,
+    /// 次要的：標籤、提示、收工。/ Secondary: labels, hints, the end.
+    Dim,
+    /// 要注意：斷線重連中、有東西沒做成。/ Worth a look: reconnecting, something that could not be done.
+    Warn,
+}
+
+/// 「VPN up」底下每一行開頭的標籤（對齊成一欄）。/ The labels that start the lines under "VPN up" (aligned as one column).
+pub const UP_LABELS: [&str; 4] = ["carried", "names", "kept", "IPv6"];
+
+/// 標籤欄寬。/ The label column's width.
+pub fn up_line(label: &str, text: &str) -> String {
+    format!("  {label:<9}{text}")
+}
+
+/// 把引擎的一行輸出拆成有語氣的幾段：「VPN up」綠色、標籤與提示淡色、斷線與做不成的事黃色，其他照原樣。
+/// Split one line of the engine's output into toned pieces: "VPN up" green, labels and hints dim, drops and failures
+/// yellow, everything else as it is.
+pub fn tones(line: &str) -> Vec<(Tone, &str)> {
+    if let Some(rest) = line.strip_prefix("VPN up") {
+        return vec![(Tone::Good, "VPN up"), (Tone::Plain, rest)];
+    }
+    if line == "VPN down." || line.trim() == "Press Ctrl-C to stop." {
+        return vec![(Tone::Dim, line)];
+    }
+    if let Some(body) = line.strip_prefix("  ") {
+        if UP_LABELS.iter().any(|l| body.strip_prefix(l).is_some_and(|r| r.starts_with(' '))) && line.len() > 11 {
+            return vec![(Tone::Dim, &line[..11]), (Tone::Plain, &line[11..])];
+        }
+        if body.contains("is back") {
+            return vec![(Tone::Good, line)];
+        }
+        if body.contains("could not") || body.contains("is down") || body.contains("did not") || body.contains("No Telepy carrier") {
+            return vec![(Tone::Warn, line)];
+        }
+        if body.contains("doesn't go through the VPN") {
+            return vec![(Tone::Dim, line)];
+        }
+    }
+    vec![(Tone::Plain, line)]
+}
+
+/// `/etc/pam.d/sudo` 會不會讀 `sudo_local`（macOS 14 起）。/ Whether `/etc/pam.d/sudo` reads `sudo_local` (macOS 14 on).
+pub fn pam_reads_local(sudo: &str) -> bool {
+    sudo.lines().any(|l| {
+        let l = l.split('#').next().unwrap_or("");
+        l.contains("include") && l.contains("sudo_local")
+    })
+}
+
 /// Windows：這台電腦用的 IPv4 DNS 伺服器，一行一個。/ Windows: this computer's IPv4 DNS servers, one a line.
 pub fn windows_nameservers_command() -> Vec<String> {
     powershell("(Get-DnsClientServerAddress -AddressFamily IPv4).ServerAddresses")
@@ -1171,6 +1261,44 @@ mod tests {
         assert!(rules[0].last().unwrap().contains("Remove-DnsClientNrptRule") && rules[0].last().unwrap().contains("'telepy vpn'"));
         assert!(rules[1].last().unwrap().starts_with("Add-DnsClientNrptRule -Namespace '.corp.lan' -NameServers '198.18.0.2' -Comment 'telepy vpn'"));
         assert_eq!(address_lines("192.168.0.1\r\n8.8.8.8\r\n192.168.0.1\r\n\r\nfe80::1\r\n"), [Ipv4Addr::new(192, 168, 0, 1), Ipv4Addr::new(8, 8, 8, 8)]);
+    }
+
+    #[test]
+    fn vpn_lines_get_their_tone_and_stay_the_same_text() {
+        let up = "VPN up on utun8: everything";
+        assert_eq!(tones(up), [(Tone::Good, "VPN up"), (Tone::Plain, " on utun8: everything")]);
+        let kept = up_line("kept", "the Telepy server (203.0.113.9) stays on your own network");
+        assert_eq!(kept, "  kept     the Telepy server (203.0.113.9) stays on your own network");
+        assert_eq!(tones(&kept), [(Tone::Dim, "  kept     "), (Tone::Plain, "the Telepy server (203.0.113.9) stays on your own network")]);
+        assert_eq!(tones(&up_line("IPv6", "refused while it runs"))[0], (Tone::Dim, "  IPv6     "));
+        assert_eq!(tones("  Press Ctrl-C to stop."), [(Tone::Dim, "  Press Ctrl-C to stop.")]);
+        assert_eq!(tones("VPN down."), [(Tone::Dim, "VPN down.")]);
+        assert_eq!(tones("  The SSH connection to the device is down; telepy is reconnecting.")[0].0, Tone::Warn);
+        assert_eq!(tones("  The SSH connection is back.")[0].0, Tone::Good);
+        assert_eq!(tones("  ping 10.0.0.9: ping (ICMP) doesn't go through the VPN without the device's carrier (--carrier); TCP does.")[0].0, Tone::Dim);
+        assert_eq!(tones("  203.0.113.7 connected to this computer (port 22).")[0].0, Tone::Plain);
+        // 拆開再接回去一字不差（沒有顏色的終端機看到的就是原文）。/ The pieces join back into the very same text (what a terminal without colour shows).
+        for line in [up, kept.as_str(), "VPN down.", "  kept", "  carried", "anything else"] {
+            assert_eq!(tones(line).iter().map(|(_, t)| *t).collect::<String>(), line);
+        }
+    }
+
+    #[test]
+    fn fingerprints_enrolled_on_this_mac() {
+        assert_eq!(enrolled_fingerprints("User 501:\t0 biometric template(s)\nOperation performed successfully.\n"), 0);
+        assert_eq!(enrolled_fingerprints("User 501:\t2 biometric template(s)\nOperation performed successfully.\n"), 2);
+        assert_eq!(enrolled_fingerprints("bioutil: command not found\n"), 0);
+    }
+
+    #[test]
+    fn touch_id_for_sudo_is_read_from_its_files() {
+        assert!(pam_reads_local("# sudo: auth account password session\nauth       include        sudo_local\nauth       sufficient     pam_smartcard.so\n"));
+        assert!(!pam_reads_local("# sudo: auth account password session\nauth       sufficient     pam_smartcard.so\n"));
+        assert!(!pam_tid_on("# sudo_local: local config file which survives system update\n#auth       sufficient     pam_tid.so\n"));
+        assert!(pam_tid_on("auth       sufficient     pam_tid.so\n"));
+        assert!(pam_tid_on(&format!("# comment\n{}\n", pam_tid_line())));
+        assert!(pam_tid_line().contains(PAM_MARK));
+        assert!(windows_nrpt_remove_all().last().unwrap().contains("'telepy vpn'"));
     }
 
     #[test]

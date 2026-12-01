@@ -44,6 +44,8 @@ pub mod ui;
 pub mod update;
 pub mod vpn;
 pub mod vpn_engine;
+pub mod vpn_link;
+pub mod vpn_service;
 pub mod wintun;
 
 /// `release_key.rs` 跟後端共用，兩邊都以 `crate::ssh_key` 找到 ssh-key crate。/ Shared with the backend: both reach ssh-key as `crate::ssh_key`.
@@ -129,7 +131,7 @@ pub enum Cmd {
     Rsync(RsyncArgs),
     /// Bring a port behind a device to your computer (ssh -L through Telepy): `forward <tunnel> <host>[:port] --open` opens a LAN web page in your own browser
     Forward(ForwardArgs),
-    /// Reach whole networks behind a device as if you were there (TCP, plus names under chosen domains); nothing runs on the device, only its sshd forwards; needs admin rights here (sudo, or an administrator terminal on Windows)
+    /// Reach whole networks behind a device as if you were there (TCP, plus names under chosen domains); nothing runs on the device, only its sshd forwards; needs admin rights here, asked the way you chose: sudo, Touch ID, Windows' prompt or the Telepy VPN service
     Vpn(VpnArgs),
     /// A proxy on this computer whose connections leave from a device (HTTP proxy and SOCKS5 on 127.0.0.1): your own browser, curl or any tool then reaches the device's network and sites see its address; no SSH key, no admin rights; without a tunnel it lists the ones you may use
     Proxy(ProxyArgs),
@@ -173,6 +175,13 @@ pub enum Cmd {
     #[command(name = "_vpn")]
     #[command(hide = true)]
     VpnHelper(VpnHelperArgs),
+    /// The optional service that lets telepy vpn start without asking for admin rights each time (status, install, remove)
+    #[command(name = "vpn-service")]
+    VpnService(VpnServiceArgs),
+    /// The Telepy VPN service itself and its elevated install / removal (Windows)
+    #[command(name = "_vpn-service")]
+    #[command(hide = true)]
+    VpnServiceHelper(VpnServiceHelperArgs),
 }
 
 #[derive(Args, Debug)]
@@ -221,6 +230,25 @@ pub struct ProxyArgs {
 }
 
 #[derive(Args, Debug)]
+pub struct VpnServiceArgs {
+    /// status (default), install or remove
+    #[arg(value_parser = ["status", "install", "remove"], default_value = "status")]
+    pub action: String,
+}
+
+#[derive(Args, Debug)]
+pub struct VpnServiceHelperArgs {
+    #[arg(value_parser = ["run", "install", "remove"])]
+    pub action: String,
+    /// The installing account's key file
+    #[arg(long = "key-file")]
+    pub key_file: Option<PathBuf>,
+    /// Where to write what went wrong (the elevated process has no terminal)
+    #[arg(long)]
+    pub report: Option<PathBuf>,
+}
+
+#[derive(Args, Debug)]
 pub struct VpnHelperArgs {
     #[arg(long)]
     pub socks: std::net::SocketAddr,
@@ -236,6 +264,15 @@ pub struct VpnHelperArgs {
     /// The file holding the bridge's token
     #[arg(long = "agent-token")]
     pub agent_token: Option<PathBuf>,
+    /// The bridge's token itself, in hex (for the service, which reads no file for a caller)
+    #[arg(long = "agent-token-hex")]
+    pub agent_token_hex: Option<String>,
+    /// The telepy vpn to connect back to: output goes there, and it says when to stop
+    #[arg(long)]
+    pub control: Option<std::net::SocketAddr>,
+    /// The file holding the token for --control
+    #[arg(long = "control-token")]
+    pub control_token: Option<PathBuf>,
     /// Never hand names to the device's sshd (a Mac's drops the connection)
     #[arg(long = "no-sshd-names")]
     pub no_sshd_names: bool,
@@ -470,6 +507,13 @@ pub enum ConfigAction {
     Fallback {
         /// ask | always | never; omit to show the current setting
         #[arg(value_parser = ["ask", "always", "never"])]
+        value: Option<String>,
+    },
+    /// How telepy vpn gets admin rights on this computer: ask (ask again next time), touchid (macOS), password or service
+    #[command(name = "vpn-admin")]
+    VpnAdmin {
+        /// ask | touchid | password | service; omit to show the current way
+        #[arg(value_parser = ["ask", "touchid", "password", "prompt", "service"])]
         value: Option<String>,
     },
     /// Simplify ~/.ssh/config: shared lines once, repeats ssh never reads dropped; every name checked to read the same
@@ -937,7 +981,7 @@ pub fn run(cli: Cli) -> Result<i32> {
         update::clean_leftovers(&exe);
     }
     // `completions` 在每個 shell 開啟時跑（設定檔裡的那行），不該順便查新版。/ `completions` runs at every shell start; no update check there.
-    let check = if matches!(cli.command, Cmd::Update(_) | Cmd::Doctor | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::Completions(_) | Cmd::Examples(_)) { None } else { update::start() };
+    let check = if matches!(cli.command, Cmd::Update(_) | Cmd::Doctor | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnServiceHelper(_) | Cmd::Completions(_) | Cmd::Examples(_)) { None } else { update::start() };
     let result = run_command(cli);
     if matches!(result, Ok(0)) {
         update::finish(check);
@@ -966,8 +1010,12 @@ fn run_command(cli: Cli) -> Result<i32> {
         Cmd::Carrier(a) => carrier::run(&a.url, a.tcp.as_deref(), prefs::Fallback::parse(&a.fallback).unwrap_or_default(), &a.server),
         // sudo 跑的特權部分：不用登入（root 沒有你的登入資料，需要的都在參數裡）。/ Run under sudo: everything it needs is in its arguments.
         Cmd::VpnHelper(a) => vpn_helper(&a),
+        Cmd::VpnService(a) => vpn_service_cmd(&a.action),
+        Cmd::VpnServiceHelper(a) => vpn_service_helper(&a),
         // 只讀寫本機的檔，不用登入。/ Only touches a local file: no sign-in needed.
         Cmd::Config(ConfigArgs { action: ConfigAction::Tidy { file, wildcards, check, yes } }) => config_tidy(file, wildcards, check, yes),
+        // 這台電腦自己的設定，不用登入。/ This computer's own setting; no sign-in needed.
+        Cmd::Config(ConfigArgs { action: ConfigAction::VpnAdmin { value } }) => admin::config(value.as_deref()),
         cmd => {
             let api = Api::open(server, token)?;
             match cmd {
@@ -992,7 +1040,7 @@ fn run_command(cli: Cli) -> Result<i32> {
                 Cmd::Lan(a) => lan(&api, a).map(|_| 0),
                 Cmd::Api(a) => api_cmd(&api, a).map(|_| 0),
                 Cmd::Keys(a) => keys_cmd(&api, a),
-                Cmd::Login(_) | Cmd::Logout | Cmd::Doctor | Cmd::Update(_) | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::Completions(_) | Cmd::Examples(_) => unreachable!(),
+                Cmd::Login(_) | Cmd::Logout | Cmd::Doctor | Cmd::Update(_) | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnService(_) | Cmd::VpnServiceHelper(_) | Cmd::Completions(_) | Cmd::Examples(_) => unreachable!(),
             }
         }
     }
@@ -1793,7 +1841,8 @@ fn vpn_cmd(api: &Api, a: &VpnArgs) -> Result<i32> {
         if nets.is_empty() {
             bail!("Telepy doesn't know {name}'s networks yet. Name them: telepy vpn {} 192.168.1.0/24 (or send everything through it: --all)", a.target);
         }
-        eprintln!("Networks behind {name}: {} — the ones its own interfaces are on. Other networks it can reach (another subnet, the internet) aren't included: name them, or use --all.", nets.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
+        eprintln!("Networks behind {name}: {}", nets.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
+        eprintln!("{}", color::err(color::DIM, "  The ones its own interfaces are on. Other networks it can reach (another subnet, the internet) aren't included: name them, or use --all."));
     }
     // 這台電腦自己的網段。自己指定的只提醒；預設的（與 --all 時裝置的內網）整段導過去會切斷自己的網路，改成把 Telepy
     // 知道的那幾台主機一台一台導過去。
@@ -2377,19 +2426,19 @@ fn socks_probe(socks_port: u16, ip: std::net::Ipv4Addr, port: u16) -> std::resul
 
 /// `ssh -D` 開 SOCKS（裝置的 sshd 開 direct-tcpip，斷了自己重連），再用 root 開虛擬網卡把網段導過去。
 /// `ssh -D` for SOCKS (the device's sshd opens direct-tcpip; reconnected when it drops), then root brings up the TUN device.
-/// Windows：沒有 sudo 可以只把特權那一半升上去，所以整個指令要在系統管理員的終端機裡跑，引擎就在這個程序裡。
-/// Windows: there is no sudo to raise only the privileged half, so the whole command runs in an administrator terminal
-/// and the engine runs in this process.
+/// Windows 沒有 sudo：已經是管理員的終端機就在這個程序裡做；不然特權那一半在另一個程序裡，用 Windows 的提示（UAC）
+/// 啟動，或交給裝好的服務（第一次會問要哪一種），見 `vpn_link.rs`。
+/// Windows has no sudo: in an administrator terminal the engine runs in this process; otherwise the privileged half is
+/// another process, started through Windows' prompt (UAC) or handed to the installed service (asked the first time),
+/// see `vpn_link.rs`.
 fn vpn_run(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan, tunnel: &str) -> Result<i32> {
     #[cfg(windows)]
-    let wintun = {
-        if !wintun::elevated() {
-            bail!("telepy vpn adds a network adapter and routes, which needs administrator rights on Windows. Open the terminal as administrator (right-click Terminal or PowerShell → Run as administrator) and run the same command again. Everything else can be checked from here first: add --check.");
-        }
-        Some(wintun::ensure()?)
+    let (wintun, far) = {
+        let dll = wintun::ensure()?;
+        (Some(dll), if wintun::elevated() { None } else { Some(admin::far_half()?) })
     };
-    #[cfg(not(windows))]
-    let wintun: Option<PathBuf> = None;
+    #[cfg(unix)]
+    let (wintun, far): (Option<PathBuf>, Option<Far>) = (None, if unsafe { libc::geteuid() } == 0 { None } else { Some(admin::far_half()?) });
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
     let make = {
         let (file, alias, extra) = (file.to_path_buf(), alias.to_string(), extra.to_vec());
@@ -2426,12 +2475,9 @@ fn vpn_run(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan
         None
     };
     let socks = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    // 已經是 root 就自己做；不然用 sudo 跑特權那一半（會問密碼）。/ As root do it here; otherwise sudo the privileged half.
-    #[cfg(unix)]
-    let in_process = unsafe { libc::geteuid() } == 0;
-    #[cfg(not(unix))]
-    let in_process = true;
-    let code = if in_process {
+    // 已經是 root / 管理員就自己做；不然特權那一半在另一個程序（sudo、Windows 的提示或服務）。
+    // As root / an administrator do it here; otherwise the privileged half is another process (sudo, Windows' prompt or the service).
+    let code = if far.is_none() {
         let agent = bridge.as_ref().map(|(p, _, token)| (std::net::SocketAddr::from(([127, 0, 0, 1], *p)), token.clone()));
         vpn_engine::run(vpn_engine::Options {
             socks,
@@ -2444,10 +2490,10 @@ fn vpn_run(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan
             bypass: plan.bypass.clone(),
             block_v6: plan.block_v6,
             wintun,
+            stop: None,
         })
         .map(|_| 0)
     } else {
-        eprintln!("Bringing up the network device needs admin rights here: sudo may ask for your password.");
         let exe = std::env::current_exe().context("where is telepy?")?;
         let helper = vpn::Helper {
             socks_port: port,
@@ -2460,7 +2506,10 @@ fn vpn_run(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan
             block_v6: plan.block_v6,
             owner: std::process::id(),
         };
-        sudo_engine(&exe, &helper)
+        match far {
+            Some(how) => far_engine(&exe, &helper, how),
+            None => unreachable!(),
+        }
     };
     VPN_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = keeper.join();
@@ -2470,35 +2519,650 @@ fn vpn_run(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan
     code
 }
 
-/// 用 sudo 跑特權那一半，等它結束。/ Run the privileged half under sudo and wait for it.
-#[cfg(unix)]
-fn sudo_engine(exe: &std::path::Path, helper: &vpn::Helper) -> Result<i32> {
-    let mut helper = Command::new("sudo").arg("--").arg(exe).args(vpn::helper_argv(helper)).spawn().context("cannot run sudo")?;
-    wait_engine(&mut helper)
+/// VPN 的一行輸出上色（stderr；終端機不吃顏色、`NO_COLOR`、`--color never` 時就是原字）。
+/// One line of VPN output, coloured for stderr (the text as it is when the terminal takes no colour, with `NO_COLOR`,
+/// or `--color never`).
+pub(crate) fn vpn_line(line: &str) -> String {
+    let on = color::enabled(color::Stream::Err);
+    vpn::tones(line)
+        .into_iter()
+        .map(|(tone, text)| {
+            let style = match tone {
+                vpn::Tone::Plain => color::PLAIN,
+                vpn::Tone::Good => color::GOOD.bold(),
+                vpn::Tone::Dim => color::DIM,
+                vpn::Tone::Warn => color::WARN,
+            };
+            color::paint(on, style, text)
+        })
+        .collect()
 }
 
-#[cfg(not(unix))]
-fn sudo_engine(_: &std::path::Path, _: &vpn::Helper) -> Result<i32> {
-    bail!("telepy vpn runs its engine in the same process on this system")
+/// 特權那一半在另一個程序時，怎麼把它叫起來。/ How the privileged half is started when it is another process.
+enum Far {
+    /// sudo（密碼，或開了 Touch ID 的指紋）。/ sudo (a password, or a fingerprint where Touch ID is on).
+    #[cfg(unix)]
+    Sudo,
+    /// Windows 的「是否允許」提示。/ Windows' "allow this app" prompt.
+    #[cfg(windows)]
+    Uac,
+    /// 已經接上、確認過的服務。/ The service, connected and checked.
+    Service(std::net::TcpStream),
 }
 
-/// `telepy _vpn`（root）：虛擬網卡、路由、DNS，轉到收工。/ `telepy _vpn` (root): the device, routes, DNS, until stopped.
+fn far_engine(exe: &std::path::Path, helper: &vpn::Helper, how: Far) -> Result<i32> {
+    match how {
+        #[cfg(unix)]
+        Far::Sudo => {
+            eprintln!("Bringing up the network device needs admin rights here: sudo may ask for your password.");
+            let mut helper = Command::new("sudo").arg("--").arg(exe).args(vpn::helper_argv(helper)).spawn().context("cannot run sudo")?;
+            wait_engine(&mut helper)
+        }
+        #[cfg(windows)]
+        Far::Uac => {
+            let _ = exe;
+            admin::through_prompt(helper)
+        }
+        Far::Service(stream) => admin::through_service(stream, helper),
+    }
+}
+
+/// 沒有管理員權限的 `telepy vpn` 怎麼拿到權限：每次問（sudo / Windows 的提示）、macOS 的 Touch ID、或裝好的服務；
+/// 第一次問要哪一種，以及服務的安裝 / 移除 / 換版。
+/// How an unprivileged `telepy vpn` gets its rights: asked each time (sudo / Windows' prompt), Touch ID on macOS, or the
+/// installed service; the first-run question, and the service's install / removal / update.
+mod admin {
+    use super::*;
+    use crate::prefs::VpnAdmin;
+
+    /// 提升權限跑這個 telepy 的一個指令；回它的結束碼（Windows 不等的話是 0 = 已經啟動）。`vpn_link::DECLINED` = 沒跑起來。
+    /// Run one command of this telepy with admin rights; returns its exit code (on Windows without `wait`, 0 = started).
+    /// `vpn_link::DECLINED` = it was not started.
+    fn elevated(args: &[String], wait: bool) -> Result<i32> {
+        let exe = std::env::current_exe().context("where is telepy?")?;
+        #[cfg(windows)]
+        {
+            let cmd = vpn::powershell(&vpn_link::elevate_script(&exe.display().to_string(), args, wait));
+            let status = Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()).status().context("cannot run PowerShell to ask Windows for permission")?;
+            Ok(status.code().unwrap_or(1))
+        }
+        #[cfg(unix)]
+        {
+            let _ = wait;
+            let status = Command::new("sudo").arg("--").arg(exe).args(args).status().context("cannot run sudo")?;
+            Ok(status.code().unwrap_or(1))
+        }
+    }
+
+    const DECLINED: &str = if cfg!(windows) { "Windows did not start it: the prompt was declined, or this account may not approve it. Nothing was changed." } else { "sudo did not let it run. Nothing was changed." };
+    /// 這個系統上「每次問」是什麼。/ What "asked each time" is on this system.
+    const ASKED: &str = if cfg!(windows) { "Windows' prompt each time" } else { "sudo (your password each time)" };
+
+    /// 這次用哪一種（第一次問）；選了服務但它不能用，這次改用每次問的那種。
+    /// Which way this time (asked the first time); when the service was chosen but can't be used, the asked-each-time way.
+    pub fn far_half() -> Result<Far> {
+        let how = match prefs::vpn_admin() {
+            Some(how) => how,
+            None => first_choice()?,
+        };
+        if how == VpnAdmin::Service {
+            match service_ready() {
+                Ok(stream) => return Ok(Far::Service(stream)),
+                Err(e) => {
+                    eprintln!("{} The Telepy VPN service can't be used right now ({e:#}), so this run asks for rights the usual way.", color::err(color::WARN, "!"));
+                    eprintln!("{}", color::err(color::DIM, "  Put the service back with: telepy vpn-service install"));
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            Ok(Far::Uac)
+        }
+        #[cfg(unix)]
+        {
+            Ok(Far::Sudo)
+        }
+    }
+
+    /// 接上服務；版本跟這個 telepy 不一樣就先讓它換成一樣的（只在發行版；換不成就照舊用，不擋 VPN）。
+    /// Connect to the service; when its version differs from this telepy's, bring it to the same one first (release
+    /// builds only; when that fails it is used as it is: the VPN is not held up).
+    fn service_ready() -> Result<std::net::TcpStream> {
+        let (stream, version) = vpn_service::connect()?;
+        if version == VERSION {
+            return Ok(stream);
+        }
+        drop(stream);
+        eprintln!("The Telepy VPN service is telepy {version} and this is {VERSION}: bringing it to the same version…");
+        match sync_service(None) {
+            Ok(()) => eprintln!("{} The Telepy VPN service is telepy {VERSION} now.", color::err(color::GOOD, "✓")),
+            Err(e) => eprintln!("{} It stays at {version} for now ({e:#}). To replace it by hand: telepy vpn-service install", color::err(color::WARN, "!")),
+        }
+        Ok(vpn_service::connect()?.0)
+    }
+
+    /// 讓服務換成跟這個 telepy 一樣的版本：`release` = 手上已經有的那份發行檔（`telepy update` 剛下載的）與它的版本，
+    /// 沒有就下載這個 telepy 自己那一版。服務驗過簽章、確認比較新才換，換完自己重啟；這裡等到它用新版回應。
+    /// Bring the service to this telepy's version: `release` = a release already at hand (what `telepy update` just
+    /// downloaded) and its version; without one this telepy's own release is downloaded. The service checks the
+    /// signature and that it is newer, swaps and restarts itself; this waits until it answers as the new version.
+    pub fn sync_service(release: Option<(&update::Release, &str)>) -> Result<()> {
+        let fetched;
+        let (release, version) = match release {
+            Some(r) => r,
+            None => {
+                if !update::release_build() {
+                    bail!("this telepy is not a release build, so there is no signed release to hand over");
+                }
+                let target = update::target().ok_or_else(|| anyhow!("there is no release for this platform"))?;
+                fetched = update::fetch_release(&format!("v{VERSION}"), target)?;
+                (&fetched, VERSION)
+            }
+        };
+        let (mut stream, _) = vpn_service::connect()?;
+        vpn_service::push_update(&mut stream, release)?;
+        drop(stream);
+        for _ in 0..100 {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            if vpn_service::connect().is_ok_and(|(_, v)| v == version) {
+                return Ok(());
+            }
+        }
+        bail!("it took the new version but has not come back yet")
+    }
+
+    #[cfg(target_os = "macos")]
+    fn touch_id_available() -> bool {
+        std::fs::read_to_string("/etc/pam.d/sudo").is_ok_and(|t| vpn::pam_reads_local(&t))
+    }
+
+    /// 這個帳號有登記指紋嗎（沒有感應器的 Mac，例如 Mac mini，就是沒有）。/ Whether this account has a fingerprint enrolled
+    /// (a Mac without a sensor, a Mac mini for one, has none).
+    #[cfg(target_os = "macos")]
+    fn fingerprint_enrolled() -> bool {
+        Command::new("bioutil").arg("-c").stderr(std::process::Stdio::null()).output().is_ok_and(|o| vpn::enrolled_fingerprints(&String::from_utf8_lossy(&o.stdout)) > 0)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn touch_id_on() -> bool {
+        std::fs::read_to_string(vpn::PAM_SUDO_LOCAL).is_ok_and(|t| vpn::pam_tid_on(&t))
+    }
+
+    /// macOS：讓 sudo 接受 Touch ID（在 `/etc/pam.d/sudo_local` 加一行，做了記號）。已經開著就什麼都不做。
+    /// macOS: let sudo take Touch ID (one marked line in `/etc/pam.d/sudo_local`). Nothing is done when it is on already.
+    #[cfg(target_os = "macos")]
+    fn touch_id_enable() -> Result<()> {
+        if !touch_id_available() {
+            bail!("this macOS has no /etc/pam.d/sudo_local (it came with macOS 14), so Touch ID for sudo can't be turned on from here");
+        }
+        if touch_id_on() {
+            return Ok(());
+        }
+        if !fingerprint_enrolled() {
+            eprintln!("{} No fingerprint is enrolled on this Mac, so sudo will still ask for your password until one is (System Settings → Touch ID & Password).", color::err(color::WARN, "!"));
+        }
+        eprintln!("Turning on Touch ID for sudo on this Mac (one line in {}): sudo asks for your password this once.", vpn::PAM_SUDO_LOCAL);
+        let script = format!("printf '%s\\n' '{}' >> {}", vpn::pam_tid_line(), vpn::PAM_SUDO_LOCAL);
+        let ok = Command::new("sudo").args(["--", "/bin/sh", "-c", &script]).status().context("cannot run sudo")?.success();
+        if !ok || !touch_id_on() {
+            bail!("Touch ID for sudo was not turned on");
+        }
+        Ok(())
+    }
+
+    /// macOS：把我們加的那一行拿掉（別人自己加的不動）。/ macOS: take our line out again (one someone added themselves is left alone).
+    #[cfg(target_os = "macos")]
+    fn touch_id_disable() -> Result<()> {
+        if !std::fs::read_to_string(vpn::PAM_SUDO_LOCAL).is_ok_and(|t| t.contains(vpn::PAM_MARK)) {
+            return Ok(());
+        }
+        eprintln!("Taking telepy's Touch ID line out of {}: sudo may ask for your password.", vpn::PAM_SUDO_LOCAL);
+        let ok = Command::new("sudo").args(["--", "/usr/bin/sed", "-i", "", &format!("/{}/d", vpn::PAM_MARK), vpn::PAM_SUDO_LOCAL]).status().context("cannot run sudo")?.success();
+        if !ok {
+            bail!("the line is still in {}", vpn::PAM_SUDO_LOCAL);
+        }
+        Ok(())
+    }
+
+    /// 選擇題的一個選項。/ One option of the question.
+    struct Choice {
+        how: VpnAdmin,
+        name: &'static str,
+        /// 一行一句，不讓終端機自己折行。/ A sentence a line, so the terminal never wraps it.
+        about: Vec<String>,
+    }
+
+    /// 這台電腦上有哪些選項，第一個是預設。Mac：有登記指紋才把 Touch ID 放第一個，否則不列（Mac mini 沒有感應器）。
+    /// The options on this computer, the default first. On a Mac Touch ID leads only when a fingerprint is enrolled, and
+    /// is not listed otherwise (a Mac mini has no sensor).
+    fn choices() -> Vec<Choice> {
+        let service = Choice {
+            how: VpnAdmin::Service,
+            name: "Service",
+            about: vec![
+                "The Telepy VPN service: asked once now, never again.".into(),
+                "It starts with the computer, only this account can use it, and it follows telepy update.".into(),
+                "Take it off any time: telepy vpn-service remove".into(),
+            ],
+        };
+        #[cfg(windows)]
+        let asked = Choice { how: VpnAdmin::Prompt, name: "Prompt", about: vec!["Windows shows its \"allow this app\" prompt whenever a VPN starts.".into(), "Nothing is installed.".into()] };
+        #[cfg(unix)]
+        let asked = Choice { how: VpnAdmin::Prompt, name: "Password", about: vec!["sudo asks for your password whenever a VPN starts, as it does now.".into(), "Nothing is installed or changed.".into()] };
+        #[cfg(target_os = "macos")]
+        if touch_id_available() && fingerprint_enrolled() {
+            let state = if touch_id_on() { "Touch ID is already on for sudo on this Mac.".to_string() } else { "This turns on Touch ID for sudo on this whole Mac, not only for telepy (your password once, now).".to_string() };
+            return vec![Choice { how: VpnAdmin::TouchId, name: "Touch ID", about: vec!["sudo takes your fingerprint instead of your password.".into(), state] }, asked, service];
+        }
+        vec![asked, service]
+    }
+
+    /// 選擇題的文字：標題、對齊的選項、最後一行怎麼答。/ The question's text: a heading, aligned options, and how to answer.
+    fn question(choices: &[Choice]) -> String {
+        let on = color::enabled(color::Stream::Err);
+        let width = choices.iter().map(|c| c.name.len()).max().unwrap_or(0);
+        let mut out = String::from("\n");
+        out += &color::paint(on, color::BOLD, &format!("telepy vpn needs admin rights on this computer to add its network {} and routes.", if cfg!(windows) { "adapter" } else { "device" }));
+        out += "\nHow should it get them?\n\n";
+        for (i, c) in choices.iter().enumerate() {
+            for (n, line) in c.about.iter().enumerate() {
+                let head = if n == 0 { format!("  {}  {}", color::paint(on, color::CODE.bold(), &(i + 1).to_string()), color::paint(on, color::BOLD, &format!("{:<width$}", c.name))) } else { format!("     {:<width$}", "") };
+                out += &format!("{head}   {}\n", if n == 0 { line.clone() } else { color::paint(on, color::DIM, line) });
+            }
+            out += "\n";
+        }
+        let numbers = (1..=choices.len()).map(|n| n.to_string()).collect::<Vec<_>>();
+        let pick = match numbers.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+            _ => "1".to_string(),
+        };
+        out += &format!("Choose {pick}, or press Enter for 1.  {}\n> ", color::paint(on, color::DIM, "Change it later: telepy config vpn-admin"));
+        out
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_question_lines_up_and_offers_what_this_computer_has() {
+            let choices = choices();
+            let text = question(&choices);
+            println!("{text}");
+            // 預設是第一個；服務永遠是最後一個。/ The default leads; the service is always last.
+            assert_eq!(choices.last().unwrap().how, VpnAdmin::Service);
+            assert!(choices.len() >= 2 && text.contains("press Enter for 1"));
+            // 沒登記指紋的 Mac（Mac mini）不列 Touch ID，預設是密碼。/ A Mac with no fingerprint enrolled (a Mac mini) lists no Touch ID and defaults to the password.
+            #[cfg(target_os = "macos")]
+            if !fingerprint_enrolled() {
+                assert_eq!(choices[0].how, VpnAdmin::Prompt);
+                assert!(!text.contains("Touch ID"));
+            }
+            // 說明都從同一欄開始，而且沒有一行超過 110 欄（不靠終端機折行）。/ Every description starts in the same column and no line passes 110 columns (no reliance on the terminal wrapping).
+            let starts: std::collections::HashSet<usize> = choices.iter().flat_map(|c| c.about.iter()).map(|about| text.lines().find_map(|l| l.find(about.as_str())).expect("every description is in the question")).collect();
+            assert_eq!(starts.len(), 1, "{starts:?}");
+            assert!(text.lines().all(|l| l.chars().count() <= 110), "a line is too long");
+        }
+    }
+
+    /// 第一次：問要哪一種，照做並記下來。沒有終端機、或答的不是選項 = 這次每次問的那種，下次再問。
+    /// The first run: ask which way, do it and remember it. No terminal, or an answer that is no option = the
+    /// asked-each-time way for this run, and the question comes again next time.
+    fn first_choice() -> Result<VpnAdmin> {
+        let choices = choices();
+        let Some(answer) = carrier::ask_terminal(&question(&choices)) else { return Ok(VpnAdmin::Prompt) };
+        let picked = match answer.trim() {
+            "" => choices.first(),
+            n => n.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|i| choices.get(i)),
+        };
+        let Some(how) = picked.map(|c| c.how) else {
+            eprintln!("That is not one of the choices, so this run asks for rights the usual way; the question comes again next time.");
+            return Ok(VpnAdmin::Prompt);
+        };
+        match set_way(how) {
+            Ok(()) => Ok(how),
+            Err(e) => {
+                // 選的那種沒設成：說清楚，這次照舊問，下次再問一次。/ The chosen way could not be set up: say so, ask the usual way now, and ask again next time.
+                eprintln!("{} {e:#}\n  This run asks for rights the usual way.", color::err(color::WARN, "!"));
+                Ok(VpnAdmin::Prompt)
+            }
+        }
+    }
+
+    /// 改用這一種（該裝的裝、該開的開），並記下來。/ Switch to this way (install or turn on what it needs) and remember it.
+    pub fn set_way(how: VpnAdmin) -> Result<()> {
+        match how {
+            VpnAdmin::Service => {
+                install()?;
+                // 之前替 sudo 開的 Touch ID 用不到了，收回去（收不回只提醒，服務已經裝好）。
+                // Touch ID for sudo that we turned on is no longer needed: take it back (a failure is only a note; the service is in).
+                #[cfg(target_os = "macos")]
+                if let Err(e) = touch_id_disable() {
+                    eprintln!("{} {e:#}", color::err(color::WARN, "!"));
+                }
+                return Ok(());
+            }
+            VpnAdmin::TouchId => {
+                #[cfg(target_os = "macos")]
+                touch_id_enable()?;
+                #[cfg(not(target_os = "macos"))]
+                bail!("Touch ID is a Mac thing; here it is the password (sudo), Windows' prompt, or the service");
+            }
+            VpnAdmin::Prompt => {
+                // 我們替 sudo 開的 Touch ID（做了記號的那一行）收回去；別人自己開的不動。
+                // Touch ID for sudo that we turned on (the marked line) is taken back; one someone turned on themselves stays.
+                #[cfg(target_os = "macos")]
+                touch_id_disable()?;
+            }
+        }
+        prefs::set_vpn_admin(Some(how))
+    }
+
+    /// `telepy config vpn-admin [ask|touchid|password|service]`。
+    pub fn config(value: Option<&str>) -> Result<i32> {
+        match value {
+            None => return status(),
+            Some("ask") => {
+                prefs::set_vpn_admin(None)?;
+                println!("Forgotten: the next telepy vpn asks how it should get admin rights.");
+            }
+            Some(v) => {
+                let how = VpnAdmin::parse(v).ok_or_else(|| anyhow!("'{v}' is not one of ask, touchid, password, service"))?;
+                set_way(how)?;
+                println!("telepy vpn gets admin rights through: {}.", describe(Some(how)));
+                if how != VpnAdmin::Service && vpn_service::registered() {
+                    println!("The Telepy VPN service is still installed (just not used). Take it off with: telepy vpn-service remove");
+                }
+            }
+        }
+        Ok(0)
+    }
+
+    fn describe(how: Option<VpnAdmin>) -> &'static str {
+        match how {
+            Some(VpnAdmin::Service) => "the Telepy VPN service",
+            Some(VpnAdmin::TouchId) => "sudo with Touch ID",
+            Some(VpnAdmin::Prompt) => ASKED,
+            None => "not chosen yet (telepy vpn asks the first time)",
+        }
+    }
+
+    /// `telepy vpn-service install`：問一次權限，裝好並等它回應，之後 `telepy vpn` 就用它。
+    /// `telepy vpn-service install`: rights asked once, installed and answering, and `telepy vpn` uses it from then on.
+    pub fn install() -> Result<()> {
+        #[cfg(windows)]
+        wintun::ensure()?;
+        let dir = creds::config_dir();
+        std::fs::create_dir_all(&dir)?;
+        // 新金鑰先放旁邊：裝成功才換掉原本的，沒裝成不會弄壞已經裝好的服務。
+        // The new key goes beside the old one first: it replaces it only after a successful install, so a failed or
+        // declined install never breaks a service that was working.
+        let (fresh, report) = (dir.join("vpn-service.new.json"), dir.join("vpn-service-report.txt"));
+        write_private(&fresh, &serde_json::to_vec(&vpn_service::Key::new())?)?;
+        let _ = std::fs::remove_file(&report);
+        eprintln!("Installing the Telepy VPN service: {}", if cfg!(windows) { "Windows will ask once whether telepy may make changes." } else { "sudo asks for your password this once." });
+        let code = elevated(&["_vpn-service".into(), "install".into(), "--key-file".into(), fresh.display().to_string(), "--report".into(), report.display().to_string()], true);
+        let failed = match code {
+            Ok(0) => None,
+            Ok(vpn_link::DECLINED) => Some(DECLINED.to_string()),
+            Ok(_) => Some(std::fs::read_to_string(&report).map(|t| t.trim().to_string()).ok().filter(|t| !t.is_empty()).unwrap_or_else(|| DECLINED.to_string())),
+            Err(e) => Some(format!("{e:#}")),
+        };
+        let _ = std::fs::remove_file(&report);
+        if let Some(why) = failed {
+            let _ = std::fs::remove_file(&fresh);
+            bail!("The Telepy VPN service was not installed. {why}");
+        }
+        std::fs::rename(&fresh, vpn_service::user_key_path()).context("keeping this account's key for the service")?;
+        let mut last = vpn_service::connect();
+        for _ in 0..50 {
+            if last.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            last = vpn_service::connect();
+        }
+        last.map_err(|e| anyhow!("The Telepy VPN service was installed but is not answering ({e:#}). Look at it with: telepy vpn-service status"))?;
+        prefs::set_vpn_admin(Some(VpnAdmin::Service))?;
+        eprintln!("{} The Telepy VPN service is installed; telepy vpn uses it from now on.", color::err(color::GOOD, "✓"));
+        eprintln!("{}", color::err(color::DIM, "  Take it off again with: telepy vpn-service remove"));
+        Ok(())
+    }
+
+    /// 只有這個帳號讀得到的檔（Windows 的設定目錄本來就是）。/ A file only this account can read (the Windows config directory already is).
+    fn write_private(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+        use std::io::Write;
+        let _ = std::fs::remove_file(path);
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open.mode(0o600);
+        }
+        open.open(path).and_then(|mut f| f.write_all(bytes)).with_context(|| format!("writing {}", path.display()))
+    }
+
+    /// `telepy vpn-service remove`：問一次權限，停掉並刪除服務與它的檔案；之後 `telepy vpn` 每次問。
+    /// `telepy vpn-service remove`: rights asked once, the service and its files are gone; `telepy vpn` then asks each time.
+    pub fn remove() -> Result<()> {
+        if !vpn_service::registered() && !vpn_service::user_key_path().exists() {
+            eprintln!("The Telepy VPN service is not installed.");
+            return Ok(());
+        }
+        let report = creds::config_dir().join("vpn-service-report.txt");
+        let _ = std::fs::remove_file(&report);
+        eprintln!("Removing the Telepy VPN service: {}", if cfg!(windows) { "Windows will ask once whether telepy may make changes." } else { "sudo may ask for your password." });
+        let code = elevated(&["_vpn-service".into(), "remove".into(), "--report".into(), report.display().to_string()], true)?;
+        let why = std::fs::read_to_string(&report).map(|t| t.trim().to_string()).unwrap_or_default();
+        let _ = std::fs::remove_file(&report);
+        match code {
+            0 => {}
+            _ if why.is_empty() => bail!("The Telepy VPN service is still installed. {DECLINED}"),
+            _ => bail!("The Telepy VPN service was not removed cleanly: {why}"),
+        }
+        let _ = std::fs::remove_file(vpn_service::user_key_path());
+        if prefs::vpn_admin() == Some(VpnAdmin::Service) {
+            prefs::set_vpn_admin(Some(VpnAdmin::Prompt))?;
+        }
+        eprintln!("{} The Telepy VPN service is removed: the service, its folder and this account's key.", color::err(color::GOOD, "✓"));
+        eprintln!("{}", color::err(color::DIM, &format!("  From now on telepy vpn asks for rights each time: {ASKED}.")));
+        Ok(())
+    }
+
+    /// 服務現在怎樣：(好不好, 一句話)。好不好：true = 在回應而且版本一樣；false = 該注意。沒裝 = None。
+    /// How the service is: (fine or not, one sentence). Fine = answering with the same version; not fine = worth a look.
+    /// Not installed = None.
+    pub fn service_state() -> Option<(bool, String)> {
+        let registered = vpn_service::registered();
+        match vpn_service::connect() {
+            Ok((_, version)) if version == VERSION => Some((true, format!("answering, telepy {version} like this one"))),
+            Ok((_, version)) => Some((false, format!("answering, but it is telepy {version} and this is {VERSION}; the next telepy vpn brings it to the same version (or: telepy vpn-service install)"))),
+            Err(e) if registered || vpn_service::user_key_path().exists() => Some((false, format!("installed, but this account can't use it: {e:#}. Put it back with: telepy vpn-service install"))),
+            Err(_) => None,
+        }
+    }
+
+    /// 現在用哪一種。/ Which way is in use.
+    pub fn way() -> &'static str {
+        describe(prefs::vpn_admin())
+    }
+
+    pub fn status() -> Result<i32> {
+        let (good, warn, dim) = (ui::Mark::Ok.paint(color::enabled(color::Stream::Out)), ui::Mark::Warn.paint(color::enabled(color::Stream::Out)), ui::Mark::Off.paint(color::enabled(color::Stream::Out)));
+        let row = |label: &str, mark: &str, text: &str| println!("{}  {mark} {text}", color::out(color::BOLD, &format!("{label:<17}")));
+        row("VPN admin rights", if prefs::vpn_admin().is_some() { &good } else { &dim }, way());
+        match service_state() {
+            Some((true, state)) => row("VPN service", &good, &state),
+            Some((false, state)) => row("VPN service", &warn, &state),
+            None => row("VPN service", &dim, "not installed (telepy vpn-service install)"),
+        }
+        #[cfg(target_os = "macos")]
+        match (touch_id_on(), touch_id_available(), fingerprint_enrolled()) {
+            (true, _, _) => row("Touch ID for sudo", &good, "on"),
+            (false, true, true) => row("Touch ID for sudo", &dim, "off (telepy config vpn-admin touchid turns it on)"),
+            (false, true, false) => row("Touch ID for sudo", &dim, "off, and no fingerprint is enrolled on this Mac"),
+            (false, false, _) => row("Touch ID for sudo", &dim, "not available on this macOS"),
+        }
+        Ok(0)
+    }
+
+    /// 收到 Ctrl-C 就記下「收工」（特權那一半不在這個主控台，收不到）。/ Note "stop" on Ctrl-C (the privileged half is not on this console and never sees it).
+    #[cfg(windows)]
+    fn stop_on_ctrl_c() {
+        std::thread::spawn(|| {
+            let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+            if rt.block_on(tokio::signal::ctrl_c()).is_ok() {
+                vpn_stop_now();
+            }
+        });
+    }
+
+    /// Windows 的提示：這裡在 127.0.0.1 上等，提升權限後的 `telepy _vpn --control …` 連回來。
+    /// Windows' prompt: wait on 127.0.0.1 for the elevated `telepy _vpn --control …` to connect back.
+    #[cfg(windows)]
+    pub fn through_prompt(helper: &vpn::Helper) -> Result<i32> {
+        use rand::RngCore;
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        let addr = listener.local_addr()?;
+        let mut token = [0u8; vpn_link::KEY_LEN];
+        rand::thread_rng().fill_bytes(&mut token);
+        let dir = creds::config_dir();
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("vpn-control-{}.token", std::process::id()));
+        std::fs::write(&path, token).context("writing the token for the privileged half")?;
+        let mut argv = vpn::helper_argv(helper);
+        argv.extend(["--control".to_string(), addr.to_string(), "--control-token".to_string(), path.display().to_string()]);
+        stop_on_ctrl_c();
+        eprintln!("Windows will ask whether telepy may make changes: that is the network adapter and routes for this VPN. (No prompt each time: telepy vpn-service install)");
+        let started = elevated(&argv, false);
+        let stream = match started {
+            Ok(vpn_link::DECLINED) => Err(anyhow!("{DECLINED}")),
+            Err(e) => Err(e),
+            Ok(_) => (|| {
+                listener.set_nonblocking(true)?;
+                let begun = std::time::Instant::now();
+                loop {
+                    if let Ok((mut conn, _)) = listener.accept() {
+                        conn.set_nonblocking(false)?;
+                        conn.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+                        let mut got = [0u8; vpn_link::KEY_LEN];
+                        if conn.read_exact(&mut got).is_ok() && got == token {
+                            conn.set_read_timeout(None)?;
+                            return Ok(conn);
+                        }
+                        continue;
+                    }
+                    if vpn_stopping() {
+                        bail!("stopped before the VPN came up");
+                    }
+                    if begun.elapsed() > std::time::Duration::from_secs(60) {
+                        bail!("the privileged half of telepy vpn did not come up within a minute");
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            })(),
+        };
+        let _ = std::fs::remove_file(&path);
+        Ok(vpn_link::drive(stream?, vpn_stopping))
+    }
+
+    /// 服務：把這次的參數交給它（carrier 的通行碼直接給，服務不替人讀檔）。
+    /// The service: hand it this run's arguments (the carrier token itself, since the service reads no file for a caller).
+    pub fn through_service(mut stream: std::net::TcpStream, helper: &vpn::Helper) -> Result<i32> {
+        let mut inline = helper.clone();
+        let agent = inline.agent.take();
+        let mut argv = vpn::helper_argv(&inline);
+        if let Some((port, token_file)) = agent {
+            let token = std::fs::read(&token_file).context("reading the carrier bridge's token")?;
+            argv.extend(["--agent".to_string(), format!("127.0.0.1:{port}"), "--agent-token-hex".to_string(), vpn_service::hex(&token)]);
+        }
+        vpn_service::request(&mut stream, &argv)?;
+        #[cfg(windows)]
+        stop_on_ctrl_c();
+        Ok(vpn_link::drive(stream, vpn_stopping))
+    }
+}
+
+/// `telepy vpn-service [status|install|remove]`。
+fn vpn_service_cmd(action: &str) -> Result<i32> {
+    match action {
+        "install" => admin::install().map(|_| 0),
+        "remove" => admin::remove().map(|_| 0),
+        _ => admin::status(),
+    }
+}
+
+/// `telepy _vpn-service run | install | remove`：服務本體，以及提升權限後的安裝 / 移除（錯誤也寫到 `--report`：Windows 上
+/// 它沒有終端機）。
+/// `telepy _vpn-service run | install | remove`: the service itself, and the elevated install / removal (errors go to
+/// `--report` too: on Windows it has no terminal).
+fn vpn_service_helper(a: &VpnServiceHelperArgs) -> Result<i32> {
+    let result = match a.action.as_str() {
+        "run" => return vpn_service::run_service().map(|_| 0),
+        "install" => match &a.key_file {
+            Some(file) => vpn_service::install(file),
+            None => Err(anyhow!("--key-file is missing")),
+        },
+        _ => vpn_service::remove(),
+    };
+    if let (Err(e), Some(report)) = (&result, &a.report) {
+        let _ = std::fs::write(report, format!("{e:#}"));
+    }
+    result.map(|_| 0)
+}
+
+/// 一行 `_vpn …` 參數（服務收到的請求）讀成跟指令列一樣的結構。/ A `_vpn …` argument list (a request to the service) read into the same structure the command line gives.
+pub(crate) fn parse_helper_args(argv: &[String]) -> std::result::Result<VpnHelperArgs, String> {
+    #[derive(Parser)]
+    #[command(no_binary_name = true)]
+    enum Line {
+        #[command(name = "_vpn")]
+        Vpn(VpnHelperArgs),
+    }
+    Line::try_parse_from(argv).map(|Line::Vpn(a)| a).map_err(|e| e.kind().to_string())
+}
+
+/// 特權那一半真正做的事：照參數跑引擎。`stop` = 另一個程序裡的 `telepy vpn` 說收工的旗標。
+/// What the privileged half really does: run the engine from its arguments. `stop` = the flag the `telepy vpn` in
+/// another process raises to end it.
+pub(crate) fn run_helper(a: &VpnHelperArgs, stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) -> Result<()> {
+    let nets: Vec<vpn::Net> = a.nets.iter().map(|n| vpn::parse_net(n)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
+    let domains: Vec<String> = a.dns_domain.iter().map(|d| vpn::check_domain(d)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
+    let agent = match (a.agent, &a.agent_token, &a.agent_token_hex) {
+        (Some(addr), Some(path), _) => Some((addr, std::fs::read(path).context("reading the carrier bridge's token")?)),
+        (Some(addr), None, Some(hex)) => Some((addr, vpn_service::unhex(hex).ok_or_else(|| anyhow!("the carrier bridge's token is not hex"))?)),
+        _ => None,
+    };
+    #[cfg(windows)]
+    let wintun = Some(wintun::ensure()?);
+    #[cfg(not(windows))]
+    let wintun = None;
+    vpn_engine::run(vpn_engine::Options { socks: a.socks, nets, dns_domains: domains, dns_server: a.dns_server, owner: a.owner, agent, sshd_names: !a.no_sshd_names, bypass: a.bypass.clone(), block_v6: a.block_v6, wintun, stop })
+}
+
+/// `telepy _vpn`（root / 管理員）：虛擬網卡、路由、DNS，轉到收工。給了 `--control` 就連回啟動它的 `telepy vpn`：
+/// 輸出送過去，線一斷就收工（Windows 的提示那條路）。
+/// `telepy _vpn` (root / an administrator): the device, routes, DNS, until stopped. With `--control` it connects back to
+/// the `telepy vpn` that started it: output goes there and a dropped line ends it (the Windows prompt's way).
 fn vpn_helper(a: &VpnHelperArgs) -> Result<i32> {
+    if let Some(addr) = a.control {
+        use std::io::Write;
+        let token = std::fs::read(a.control_token.as_ref().ok_or_else(|| anyhow!("--control needs --control-token"))?).context("reading the token of the telepy vpn that started this")?;
+        let mut stream = std::net::TcpStream::connect(addr).context("the telepy vpn that started this is gone")?;
+        stream.write_all(&token)?;
+        vpn_link::serve(stream, |stop| run_helper(a, Some(stop)));
+        return Ok(0);
+    }
     #[cfg(unix)]
     {
-        let nets: Vec<vpn::Net> = a.nets.iter().map(|n| vpn::parse_net(n)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
-        let domains: Vec<String> = a.dns_domain.iter().map(|d| vpn::check_domain(d)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
-        let agent = match (a.agent, &a.agent_token) {
-            (Some(addr), Some(path)) => Some((addr, std::fs::read(path).context("reading the carrier bridge's token")?)),
-            _ => None,
-        };
-        vpn_engine::run(vpn_engine::Options { socks: a.socks, nets, dns_domains: domains, dns_server: a.dns_server, owner: a.owner, agent, sshd_names: !a.no_sshd_names, bypass: a.bypass.clone(), block_v6: a.block_v6, wintun: None })?;
+        run_helper(a, None)?;
         Ok(0)
     }
     #[cfg(not(unix))]
     {
-        let _ = a;
-        bail!("telepy vpn runs its engine in the same process on this system")
+        bail!("telepy _vpn is started by telepy vpn")
     }
 }
 
@@ -2633,7 +3297,7 @@ fn config(api: &Api, a: ConfigArgs) -> Result<()> {
     if let ConfigAction::Fallback { value } = &a.action {
         return config_fallback(api, value.as_deref());
     }
-    let ConfigAction::Install { tunnels, all, print, file } = a.action else { unreachable!("config tidy runs before signing in") };
+    let ConfigAction::Install { tunnels, all, print, file } = a.action else { unreachable!("config tidy and vpn-admin run before signing in") };
     let d = dashboard(api)?;
     let picked: Vec<Value> = if all {
         d.tunnels.clone()
@@ -3465,6 +4129,18 @@ fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
         let via = std::env::var("TELEPY_SSH_VIA").ok().filter(|v| v == "ssh").map(|_| "the SSH port (TELEPY_SSH_VIA)").unwrap_or("the web port");
         add(HERE, Good, "ssh way in", format!("{via}; if the web port can't be reached: {} (telepy config fallback)", prefs::fallback(url).as_str()));
     }
+    // `telepy vpn` 怎麼拿管理員權限，以及（有裝的話）VPN 服務的狀況。只在選過或裝過時列出。
+    // How `telepy vpn` gets admin rights and, when installed, how the VPN service is. Listed only once chosen or installed.
+    const VPN: &str = "VPN";
+    let service = admin::service_state();
+    if prefs::vpn_admin().is_some() || service.is_some() {
+        add(VPN, Good, "vpn admin rights", format!("{} (telepy config vpn-admin)", admin::way()));
+    }
+    match service {
+        Some((true, state)) => add(VPN, Good, "vpn service", state),
+        Some((false, state)) => add(VPN, Warn, "vpn service", state),
+        None => {}
+    }
     if let Some(scopes) = checks.iter_mut().find(|c| c.what == "scopes") {
         scopes.notes = scope_notes;
     }
@@ -3534,21 +4210,34 @@ fn update_cmd(a: UpdateArgs) -> Result<i32> {
     if !human {
         eprintln!("Downloading telepy {version} for {target}…");
     }
-    let (archive, name) = ui::wait(&format!("Downloading telepy {version} for {target}"), || update::fetch_archive(&tag, target))?;
+    let release = ui::wait(&format!("Downloading telepy {version} for {target}"), || update::fetch_release(&tag, target))?;
+    let (archive, name) = (&release.archive, &release.name);
     if human {
         ui::say(ui::Mark::Ok, &format!("Downloaded telepy {version} for {target}"));
         ui::say(ui::Mark::Ok, "Signed by a Telepy release key, and the checksum matches");
     }
-    let bytes = update::extract_binary(&archive, &name)?;
+    let bytes = update::extract_binary(archive, name)?;
     let reported = ui::wait("Swapping it in and starting it once", || update::replace(&exe, &bytes))?;
     // Windows：`telepy vpn` 用的網卡驅動跟著發行檔一起來，放在 telepy.exe 旁邊。/ Windows: the adapter driver `telepy vpn`
     // uses comes in the release archive and lives beside telepy.exe.
-    if let Some(dll) = update::extract_named(&archive, &name, wintun::DLL) {
+    if let Some(dll) = update::extract_named(archive, name, wintun::DLL) {
         if let Err(e) = wintun::install(&exe, &dll) {
             ui::say(ui::Mark::Warn, &format!("telepy was updated, but {} beside it was not ({e:#}); telepy vpn gets it again when it needs it.", wintun::DLL));
         }
     }
     ui::say_out(ui::Mark::Ok, &format!("Updated {} from {VERSION} to {version} ({reported}).", exe.display()));
+    // 裝了 VPN 服務的話，讓它跟著換成同一版（它自己驗簽章；換不成不算更新失敗，下次 telepy vpn 會再試）。
+    // With the VPN service installed, it moves to the same version (it checks the signature itself; a failure is not a
+    // failed update: the next telepy vpn tries again).
+    if vpn_service::user_key_path().exists() {
+        match ui::wait("Bringing the Telepy VPN service to the same version", || admin::sync_service(Some((&release, &version)))) {
+            Ok(()) => ui::say_out(ui::Mark::Ok, &format!("The Telepy VPN service is telepy {version} too.")),
+            Err(e) => {
+                ui::say(ui::Mark::Warn, &format!("The Telepy VPN service was not updated ({e:#})."));
+                ui::hint("The next telepy vpn tries again; or replace it by hand: telepy vpn-service install");
+            }
+        }
+    }
     Ok(0)
 }
 

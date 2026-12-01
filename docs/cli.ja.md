@@ -406,7 +406,7 @@ telepy vpn box --all                                   # すべてをデバイ�
 telepy vpn box --all --check --probe 192.168.1.20:22   # まず試す（管理者権限は不要）
 ```
 
-`telepy vpn` は、Ctrl+C を押すまで、デバイスの向こうのネットワークにこのコンピューターから届くようにします。`ssh`、ブラウザー、データベースクライアントなど TCP を使うものなら何でも、そのネットワークにいるのと同じように `192.168.1.20` に接続できます。このコンピューターにネットワークデバイスとルートを追加するため、管理者権限が必要です。macOS と Linux では sudo がパスワードを聞きます。Windows では管理者として開いたターミナルで実行します（詳しくは下の **Windows では**）。
+`telepy vpn` は、Ctrl+C を押すまで、デバイスの向こうのネットワークにこのコンピューターから届くようにします。`ssh`、ブラウザー、データベースクライアントなど TCP を使うものなら何でも、そのネットワークにいるのと同じように `192.168.1.20` に接続できます。このコンピューターにネットワークデバイスとルートを追加するため、管理者権限が必要です。初回にその与え方を聞かれます（詳しくは下の **管理者権限**）。
 
 **デバイスには手を出しません。** デバイスには何もインストール、コピー、実行しません。シェルもスクリプトも Python もありません。各接続は、デバイスの sshd が `ssh -L` や `ssh -D` のためにもともと行っている TCP 転送と同じものです。TCP 転送を許可している sshd なら動きます（ルーターの Dropbear でも）。デバイスのログに残るのは、転送付きの SSH ログイン 1 回だけです。よく似た sshuttle はデバイスで小さな Python プログラムを動かしますが、`telepy vpn` は動かしません。ただし `--carrier`（後述）を付けたときは、デバイスにもともとある Telepy の carrier を起動します。
 
@@ -419,7 +419,11 @@ telepy vpn box --all --check --probe 192.168.1.20:22   # まず試す（管理�
 | 名前（`--dns-server`） | ドメインの名前は、代わりにその DNS サーバーへデバイス経由の TCP で問い合わせます。本物の答え（すべてのレコード種別）が返り、デバイスが Mac でも使えます |
 | 接続 | VPN はまずデバイスから接続し、それが成功してからあなたのプログラムの接続を通します。閉じたポートは開いているように見えず、すぐに「接続拒否」になります |
 
-**Windows では。** ターミナルか PowerShell を「管理者として実行」で開き、その中で同じコマンドを実行します。`--check` は管理者でなくても使えます。ネットワークデバイスは `telepy.exe` の隣にある `wintun.dll` が作ります。WireGuard プロジェクトの Wintun 0.14.1 をそのまま同梱したもので、独自のライセンス（リリース zip の `wintun-LICENSE.txt`）に従い、Telepy の一部ではありません。ファイルがないとき（これより古いバージョンから `telepy update` した場合）は、`telepy vpn` が同じ署名済みの Telepy リリースから取得し、読み込む前に毎回 SHA-256 を確認します。ルートは `netsh` で追加し、Ctrl+C を押すかウィンドウを閉じるとアダプターと一緒に消えます。VPN は一度に 1 つです。
+**管理者権限。** ネットワークデバイスとルートの追加には管理者権限が必要で、最初の `telepy vpn` でその取り方を聞かれます。*毎回聞く*：sudo がパスワードを聞くか（macOS、Linux）、Windows が確認ダイアログを出します。何もインストールしません。*Touch ID*（macOS。このアカウントに指紋が登録されているときだけ表示され、既定になります。Touch ID キーボードのない Mac mini では出ません）：sudo がパスワードの代わりに指紋を使います。telepy が `/etc/pam.d/sudo_local` に目印付きの 1 行を加えて Mac 全体の sudo で Touch ID を有効にするので、telepy だけでなく sudo を使うものすべてが指紋になります。*Telepy VPN サービス*：インストール時に 1 回だけ聞かれ、その後は聞かれません。`telepy config vpn-admin` でいまの方法を表示・切り替えでき（`ask`、`touchid`、`password`、`service`）、`telepy doctor` にも表示されます。root または管理者のターミナルで実行すれば `telepy vpn` は何も聞きません。`--check` にはどれも要りません。
+
+**Telepy VPN サービス**（`telepy vpn-service install`、`remove`、何も付けなければ状態表示）は、ネットワークデバイスを代わりに作る常駐の小さなプログラムです。Windows ではシステムサービス、macOS では LaunchDaemon、Linux では systemd のサービスです。コンピューターと一緒に起動し、強制終了されてもシステムが起動し直すので、権限をもう一度聞かれることはありません。管理者だけが変更できるフォルダー（`C:\Program Files\Telepy`、`/Library/PrivilegedHelperTools/telepy-vpn`、`/usr/local/lib/telepy-vpn`）にある自分用の telepy を実行し、インストールしたアカウントだけが使え、一度に扱う VPN は 1 つです。`telepy update` に追従します。リリースをサービスに渡すと、サービス自身が Telepy の署名を確認し、新しいバージョンにだけ切り替わります。遅れているサービスは次の `telepy vpn` で追いつきます。`remove` はサービス、そのフォルダー、あなたのアカウントの鍵を削除します。
+
+**Windows では。** ネットワークデバイスは `telepy.exe` の隣にある `wintun.dll` が作ります。WireGuard プロジェクトの Wintun 0.14.1 をそのまま同梱したもので、独自のライセンス（リリース zip の `wintun-LICENSE.txt`）に従い、Telepy の一部ではありません。ファイルがないとき（これより古いバージョンから `telepy update` した場合）は、`telepy vpn` が同じ署名済みの Telepy リリースから取得し、読み込む前に毎回 SHA-256 を確認します。ルートは `netsh` で追加し、Ctrl+C を押すかウィンドウを閉じるとアダプターと一緒に消えます。VPN は一度に 1 つです。
 
 ネットワークを指定しないと、Telepy がデバイスから知ったネットワークを使い、このコンピューター自身も属しているものは除きます（自分の LAN をよそへ向けると切れてしまうため）。それでも向けたいときは指定してください。Telepy サーバー自身を含むネットワークでも問題ありません。サーバーのアドレスは元の経路のままなので、VPN が自分の接続を自分の中に向けることはありません。既定で対象になるのは、デバイス自身のインターフェースがつながっているネットワークだけです。クラウドのネットワークにあるデバイスは、ルーター経由でほかのサブネットにも届くことがよくあります。それらも指定するか、`--all` を使ってください。
 
@@ -504,7 +508,9 @@ telepy browse close "$ID"
 | `telepy sftp <target>` | デバイスへの sftp を開く | `tunnels:read` + 自分の SSH 鍵 |
 | `telepy rsync [rsync のオプション…] <from>… <to>` | 同じ ssh で rsync 同期。`--identity`、`--ssh-opt`、`--via`、`--fallback` は rsync のオプションより前に | `tunnels:read` + 自分の SSH 鍵 |
 | `telepy forward <target> <host>[:port]` | デバイスの向こうのポートをこのコンピューターに転送（`ssh -L`）。`--open`、`--local`、`--https` | `tunnels:read` + 自分の SSH 鍵 |
-| `telepy vpn <target> [<network>…]` | Ctrl+C までデバイスの向こうのネットワーク全体に届くようにします（TCP と DNS、`--dns-domain` の名前、`--dns-server` で DNS を指定可。`--carrier` で ping と UDP も）。`--carrier` なしならデバイスでは何も実行しません。切れたら自動でつなぎ直します。管理者権限が必要です（sudo、Windows では管理者のターミナル） | `tunnels:read` + あなたの SSH 鍵 |
+| `telepy vpn-service [status\|install\|remove]` | 任意のサービス。入れておくと `telepy vpn` の開始時に毎回管理者権限を取る必要がありません。`status`（既定）は何が入っていて何を使っているかを表示します | なし |
+| `telepy config vpn-admin [ask\|touchid\|password\|service]` | このコンピューターで `telepy vpn` が管理者権限をどう取るかを表示・選択します（`ask` = 次回もう一度聞く。`touchid` は macOS のみ） | なし |
+| `telepy vpn <target> [<network>…]` | Ctrl+C までデバイスの向こうのネットワーク全体に届くようにします（TCP と DNS、`--dns-domain` の名前、`--dns-server` で DNS を指定可。`--carrier` で ping と UDP も）。`--carrier` なしならデバイスでは何も実行しません。切れたら自動でつなぎ直します。管理者権限が必要で、選んだ方法で取得します | `tunnels:read` + あなたの SSH 鍵 |
 | `telepy config install` | Telepy のブロックを `~/.ssh/config` に入れる。トンネル名か `--all`、`--print`、`--file` | `tunnels:read` |
 | `telepy config fallback` | Web ポートに届かないときの動作を表示・設定：`ask`、`always`、`never` | — |
 | `telepy config tidy` | ssh の設定を簡略化。`--check`、`--wildcards`、`--yes`、`--file`。サインイン不要 | — |

@@ -46,6 +46,52 @@ impl Fallback {
 struct Prefs {
     #[serde(default)]
     servers: BTreeMap<String, ServerPrefs>,
+    /// `telepy vpn` 怎麼拿管理員權限（`prompt` / `touchid` / `service`）；跟伺服器無關。
+    /// How `telepy vpn` gets admin rights (`prompt` / `touchid` / `service`); not per server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    vpn_admin: Option<String>,
+}
+
+/// `telepy vpn` 怎麼拿管理員權限。/ How `telepy vpn` gets admin rights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VpnAdmin {
+    /// 每次問：sudo 的密碼，或 Windows 的「是否允許」提示。什麼都不裝。/ Asked each time: sudo's password, or Windows' "allow this app" prompt. Nothing installed.
+    Prompt,
+    /// macOS：sudo 用指紋（Touch ID）。/ macOS: sudo takes a fingerprint (Touch ID).
+    TouchId,
+    /// 裝好的 Telepy VPN 服務，不再問。/ The installed Telepy VPN service; never asked.
+    Service,
+}
+
+impl VpnAdmin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prompt => "prompt",
+            Self::TouchId => "touchid",
+            Self::Service => "service",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "prompt" | "password" => Some(Self::Prompt),
+            "touchid" => Some(Self::TouchId),
+            "service" => Some(Self::Service),
+            _ => None,
+        }
+    }
+}
+
+/// 選過了嗎（沒選過 = 第一次，要問）。/ The saved choice (none = first time: ask).
+pub fn vpn_admin() -> Option<VpnAdmin> {
+    load().vpn_admin.as_deref().and_then(VpnAdmin::parse)
+}
+
+/// 記下選擇；`None` = 忘掉，下次再問。/ Save the choice; `None` = forget it, so the next run asks again.
+pub fn set_vpn_admin(how: Option<VpnAdmin>) -> Result<()> {
+    let mut p = load();
+    p.vpn_admin = how.map(|h| h.as_str().to_string());
+    save(&p)
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]

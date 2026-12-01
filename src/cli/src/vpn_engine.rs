@@ -38,6 +38,32 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::vpn::{self, Datagram, Echo, FakeDns, Inbound, Net, Os, Refused, Syn, DNS_ADDR, FAKE_NET, MTU, TUN_ADDR};
 
+/// 引擎的輸出往哪裡去：平常是 stderr；特權那一半在另一個程序裡時（Windows 的 UAC / 服務）是連回 `telepy vpn` 的那條線。
+/// Where the engine's output goes: stderr usually; the line back to `telepy vpn` when the privileged half is another
+/// process (UAC / the service on Windows).
+static SINK: Mutex<Option<std::net::TcpStream>> = Mutex::new(None);
+
+pub fn set_sink(to: Option<std::net::TcpStream>) {
+    if let Ok(mut sink) = SINK.lock() {
+        *sink = to;
+    }
+}
+
+pub(crate) fn say_line(line: String) {
+    use std::io::Write;
+    if let Ok(mut sink) = SINK.lock() {
+        if let Some(s) = sink.as_mut() {
+            let _ = writeln!(s, "{line}").and_then(|_| s.flush());
+            return;
+        }
+    }
+    eprintln!("{}", crate::vpn_line(&line));
+}
+
+macro_rules! say {
+    ($($t:tt)*) => { say_line(format!($($t)*)) };
+}
+
 pub struct Options {
     pub socks: SocketAddr,
     pub nets: Vec<Net>,
@@ -58,6 +84,8 @@ pub struct Options {
     pub block_v6: bool,
     /// Windows：`wintun.dll` 的完整路徑（核對過的那一個）。/ Windows: the full path of `wintun.dll` (the checked one).
     pub wintun: Option<std::path::PathBuf>,
+    /// 變成 true = 收工（另一個程序裡的 `telepy vpn` 說的，或它不見了）。/ Turns true = stop (the `telepy vpn` in another process said so, or it is gone).
+    pub stop: Option<Arc<AtomicBool>>,
 }
 
 /// 多久重查一次要繞開的主機（CDN 後面的伺服器會換位址）。/ How often the bypassed hosts are looked up again (a server behind a CDN changes addresses).
@@ -129,7 +157,7 @@ impl Bypass {
                 }
                 match run_cmd(&vpn::bypass_add(os(), &self.via, ip)) {
                     Ok(()) => self.added.push(ip),
-                    Err(e) => eprintln!("  could not keep {ip} ({host}) outside the VPN: {e:#}"),
+                    Err(e) => say!("  could not keep {ip} ({host}) outside the VPN: {e:#}"),
                 }
             }
         }
@@ -153,14 +181,14 @@ impl Bypass {
             }
         }
         if let Err(e) = run_cmd(&vpn::bypass_add(os(), &self.via, ip)) {
-            eprintln!("  could not keep the replies to {ip} outside the VPN: {e:#}");
+            say!("  could not keep the replies to {ip} outside the VPN: {e:#}");
             return false;
         }
         self.callers.insert(ip, Instant::now());
         if !self.told {
             self.told = true;
             let port = port.map(|p| format!(" (port {p})")).unwrap_or_default();
-            eprintln!("  {ip} connected to this computer{port}. Replies to whoever connects to this computer go back the way they came, not into the VPN.");
+            say!("  {ip} connected to this computer{port}. Replies to whoever connects to this computer go back the way they came, not into the VPN.");
         }
         true
     }
@@ -289,7 +317,7 @@ pub fn run(o: Options) -> Result<()> {
             for cmd in vpn::v6_routes(os(), &name) {
                 if let Err(e) = run_cmd(&cmd) {
                     if !said {
-                        eprintln!("  IPv6 could not be taken into the VPN ({e:#}). If this computer has IPv6, sites that support it may still see its own address.");
+                        say!("  IPv6 could not be taken into the VPN ({e:#}). If this computer has IPv6, sites that support it may still see its own address.");
                         said = true;
                     }
                 }
@@ -303,24 +331,27 @@ pub fn run(o: Options) -> Result<()> {
             }
         };
         let nets = o.nets.iter().map(Net::to_string).collect::<Vec<_>>().join(", ");
-        let dns_note = match (dns.domains.is_empty(), o.dns_server) {
-            (true, _) => String::new(),
-            (false, Some(server)) => format!("; names under {} are asked of {server}", dns.domains.join(", ")),
-            (false, None) => format!("; names under {} are found by the device", dns.domains.join(", ")),
-        };
-        let carries = if o.agent.is_some() { "TCP and DNS go through; asking the device's carrier for ping and UDP" } else { "TCP and DNS go through; ping and other UDP don't" };
-        let kept = match &bypass {
-            Some(b) => b.lock().ok().filter(|b| !b.added.is_empty()).map(|b| format!(" The Telepy server ({}) stays on your own network.", b.added.iter().map(Ipv4Addr::to_string).collect::<Vec<_>>().join(", "))).unwrap_or_default(),
-            None => String::new(),
-        };
-        let kept = match already {
-            0 => kept,
-            1 => format!("{kept} 1 computer connected to this one keeps its own path."),
-            n => format!("{kept} {n} computers connected to this one keep their own path."),
-        };
-        let v6 = if o.block_v6 { " IPv6 is refused while it runs, so nothing leaves around the VPN." } else { "" };
         let nets = if o.nets.iter().any(|n| n.prefix == 0) { "everything".to_string() } else { nets };
-        eprintln!("VPN up on {shown}: {nets}{dns_note}. {carries}.{kept}{v6} Press Ctrl-C to stop.");
+        // 一件事一行、標籤對齊，不擠成一長串。/ One thing a line with aligned labels, not one long run of text.
+        say!("VPN up on {shown}: {nets}");
+        say!("{}", vpn::up_line("carried", if o.agent.is_some() { "TCP and DNS; asking the device's carrier for ping and UDP" } else { "TCP and DNS; not ping or other UDP (add --carrier for those)" }));
+        match (dns.domains.is_empty(), o.dns_server) {
+            (true, _) => {}
+            (false, Some(server)) => say!("{}", vpn::up_line("names", &format!("under {} are asked of {server}", dns.domains.join(", ")))),
+            (false, None) => say!("{}", vpn::up_line("names", &format!("under {} are found by the device", dns.domains.join(", ")))),
+        }
+        if let Some(ips) = bypass.as_ref().and_then(|b| b.lock().ok().filter(|b| !b.added.is_empty()).map(|b| b.added.iter().map(Ipv4Addr::to_string).collect::<Vec<_>>().join(", "))) {
+            say!("{}", vpn::up_line("kept", &format!("the Telepy server ({ips}) stays on your own network")));
+        }
+        match already {
+            0 => {}
+            1 => say!("{}", vpn::up_line("kept", "1 computer connected to this one keeps its own path")),
+            n => say!("{}", vpn::up_line("kept", &format!("{n} computers connected to this one keep their own path"))),
+        }
+        if o.block_v6 {
+            say!("{}", vpn::up_line("IPv6", "refused while it runs, so nothing leaves around the VPN"));
+        }
+        say!("  Press Ctrl-C to stop.");
         let block_v6 = o.block_v6;
 
         let dev = Arc::new(dev);
@@ -427,14 +458,39 @@ pub fn run(o: Options) -> Result<()> {
         cfg.with_tcp_config(tcp);
         let mut stack = IpStack::new(cfg, Packets { rx: from_dev, tx: to_dev });
 
-        // 關掉終端機（SIGHUP）也要收好。/ A closed terminal (SIGHUP) cleans up too.
+        // 關掉終端機（SIGHUP）、SIGTERM；Windows：關掉視窗、Ctrl+Break（關視窗後系統只給幾秒，路由會跟著網卡一起消失）。
+        // 服務或藏起來的程序沒有主控台，沒有人會按 Ctrl-C：那裡靠 `stop`，註冊不到訊號也不算錯。
+        // A closed terminal (SIGHUP), SIGTERM; on Windows a closed window or Ctrl+Break (the system allows a few seconds
+        // after a closed window; the routes go with the adapter anyway). A service or a hidden process has no console
+        // and nobody to press Ctrl-C: `stop` ends it there, and a signal that can't be registered is not an error.
+        let console = o.stop.is_none();
+        let (sig_tx, mut sig_rx) = mpsc::channel::<()>(1);
         #[cfg(unix)]
-        let (mut term, mut hangup) = (tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?, tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?);
-        // Windows：關掉視窗、Ctrl+Break。關視窗後系統只給幾秒，路由會跟著網卡一起消失。
-        // Windows: a closed window, Ctrl+Break. After a closed window the system allows a few seconds; the routes go with the adapter anyway.
+        for kind in [tokio::signal::unix::SignalKind::terminate(), tokio::signal::unix::SignalKind::hangup()] {
+            let (mut sig, tx) = (tokio::signal::unix::signal(kind)?, sig_tx.clone());
+            tokio::spawn(async move {
+                sig.recv().await;
+                let _ = tx.send(()).await;
+            });
+        }
         #[cfg(windows)]
-        let (mut term, mut hangup) = (tokio::signal::windows::ctrl_close()?, tokio::signal::windows::ctrl_break()?);
-        let mut watch = tokio::time::interval(Duration::from_secs(2));
+        if console {
+            if let Ok(mut sig) = tokio::signal::windows::ctrl_close() {
+                let tx = sig_tx.clone();
+                tokio::spawn(async move {
+                    sig.recv().await;
+                    let _ = tx.send(()).await;
+                });
+            }
+            if let Ok(mut sig) = tokio::signal::windows::ctrl_break() {
+                let tx = sig_tx.clone();
+                tokio::spawn(async move {
+                    sig.recv().await;
+                    let _ = tx.send(()).await;
+                });
+            }
+        }
+        let mut watch = tokio::time::interval(Duration::from_millis(500));
         // 例外路由的維護（另一條執行緒：查名稱、跑指令會卡住）：有人連進來就加、定期重查 Telepy 伺服器的位址、
         // 定期看連線表（在聽的埠、誰已經走了）。
         // Keeping the exceptions (its own thread: lookups and commands block): add a caller when one shows up, look the
@@ -493,11 +549,11 @@ pub fn run(o: Options) -> Result<()> {
                     Ok(_) => {}
                     Err(e) => break Err(anyhow!("the network stack stopped: {e:?}")),
                 },
-                _ = tokio::signal::ctrl_c() => break Ok(()),
-                _ = term.recv() => break Ok(()),
-                _ = hangup.recv() => break Ok(()),
+                _ = tokio::signal::ctrl_c(), if console => break Ok(()),
+                // `sig_tx` 還在這個範圍裡，所以 None 不會出現。/ `sig_tx` is still in scope, so this never yields None.
+                Some(()) = sig_rx.recv() => break Ok(()),
                 _ = watch.tick() => {
-                    if o.owner.is_some_and(|pid| !alive(pid)) {
+                    if o.owner.is_some_and(|pid| !alive(pid)) || o.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
                         break Ok(());
                     }
                 }
@@ -506,12 +562,13 @@ pub fn run(o: Options) -> Result<()> {
         // 先讓顧 SSH 的那一邊知道是收工，不是斷線（Windows 上 Ctrl-C 同時也停掉了 ssh）。
         // Tell the side keeping SSH up that this is the end, not a drop (on Windows Ctrl-C stopped ssh too).
         crate::vpn_stop_now();
+        drop(sig_tx);
         reader.abort();
         writer.abort();
         dns.undo();
         stop_refresh.store(true, Ordering::Relaxed);
         undo_bypass(&bypass);
-        eprintln!("VPN down.");
+        say!("VPN down.");
         result
     })
 }
@@ -597,7 +654,7 @@ impl Ctx {
             return;
         }
         said.insert(key, now);
-        eprintln!("  {line}");
+        say!("  {line}");
     }
 
     fn refused(&self, why: &Refused) {
@@ -850,7 +907,7 @@ async fn run_agent(ctx: Arc<Ctx>) {
         let end = agent_session(&ctx, addr, &token).await;
         ctx.agent.reset();
         if let AgentEnd::NoCarrier = end {
-            eprintln!("  No Telepy carrier that can help was found on the device (one is installed with the automatic or web-port way, and needs this release or newer), so ping and UDP other than DNS don't go through.");
+            say!("  No Telepy carrier that can help was found on the device (one is installed with the automatic or web-port way, and needs this release or newer), so ping and UDP other than DNS don't go through.");
             return;
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
@@ -979,13 +1036,13 @@ async fn socks_connect(ctx: &Ctx, request: &[u8]) -> std::result::Result<TcpStre
     let mut s = match tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(ctx.socks)).await {
         Ok(Ok(s)) => {
             if ctx.down.swap(false, Ordering::Relaxed) {
-                eprintln!("  The SSH connection is back.");
+                say!("  The SSH connection is back.");
             }
             s
         }
         _ => {
             if !ctx.down.swap(true, Ordering::Relaxed) {
-                eprintln!("  The SSH connection to the device is down; telepy is reconnecting.");
+                say!("  The SSH connection to the device is down; telepy is reconnecting.");
             }
             return Err(Fail::Down);
         }
@@ -1084,7 +1141,7 @@ impl Dns {
                 for domain in domains {
                     let (path, text) = vpn::macos_resolver(domain);
                     if std::path::Path::new(&path).exists() && !std::fs::read_to_string(&path).unwrap_or_default().contains("telepy vpn") {
-                        eprintln!("  {path} already exists and isn't Telepy's; names under {domain} keep using it.");
+                        say!("  {path} already exists and isn't Telepy's; names under {domain} keep using it.");
                         continue;
                     }
                     std::fs::write(&path, text).with_context(|| format!("writing {path}"))?;
@@ -1095,7 +1152,7 @@ impl Dns {
             Os::Linux => {
                 d.domains = domains.to_vec();
                 if !vpn::linux_resolved_commands(dev, domains).iter().all(|c| run_cmd(c).is_ok()) {
-                    eprintln!("  This computer has no systemd-resolved (resolvectl), so lookups aren't sent here on their own. Ask {DNS_ADDR} directly, e.g. dig @{DNS_ADDR} <name>.");
+                    say!("  This computer has no systemd-resolved (resolvectl), so lookups aren't sent here on their own. Ask {DNS_ADDR} directly, e.g. dig @{DNS_ADDR} <name>.");
                 }
             }
             Os::Windows => {
@@ -1106,7 +1163,7 @@ impl Dns {
                 let _ = run_cmd(&cmds[0]);
                 let failed = cmds.iter().skip(1).filter_map(|c| run_cmd(c).err()).collect::<Vec<_>>().pop();
                 if let Some(e) = failed {
-                    eprintln!("  Windows did not take the name rule ({e:#}), so lookups aren't sent here on their own. Ask {DNS_ADDR} directly, e.g. nslookup <name> {DNS_ADDR}.");
+                    say!("  Windows did not take the name rule ({e:#}), so lookups aren't sent here on their own. Ask {DNS_ADDR} directly, e.g. nslookup <name> {DNS_ADDR}.");
                 }
             }
         }

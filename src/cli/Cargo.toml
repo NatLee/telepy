@@ -42,6 +42,8 @@ ssh-key = { version = "0.7.0-rc.11", default-features = false, features = ["ed25
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+# `telepy vpn` 的 Windows 服務：呼叫者與服務用安裝時的金鑰互相證明（vpn_link.rs）。/ The Windows VPN service: caller and service prove the install-time key to each other (vpn_link.rs).
+hmac = "0.12"
 # 終端機寬度與字元欄寬：Tapi 旁邊的文字先折行，不讓終端機自己換行把圖切開。
 # Terminal width and character widths: the text beside Tapi is wrapped first, so the terminal never wraps it through the art.
 terminal_size = "0.4"
@@ -70,6 +72,8 @@ libc = "0.2"
 # `telepy vpn` 找系統管理員權限用（IsUserAnAdmin）。/ For `telepy vpn`'s administrator check (IsUserAnAdmin).
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_Shell"] }
+# 選用的 Telepy VPN 服務（註冊、啟動、跟 Windows 的服務管理員對話）。/ The optional Telepy VPN service (register, start, talk to the Windows service manager).
+windows-service = "0.8"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
