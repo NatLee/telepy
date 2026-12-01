@@ -15,7 +15,8 @@ const RS = new URL("../../../cli/src/examples.rs", import.meta.url);
 const GEN = new URL("./cliExamples.gen.ts", import.meta.url);
 
 const STRING = /"((?:[^"\\]|\\.)*)"/g;
-const unescape = (s: string) => s.replace(/\\(.)/g, "$1");
+// Rust 的 `\u{1b}`（範例輸出的顏色碼）先換成字元，其他 `\x` 是跳脫的那個字。/ Rust's `\u{1b}` (the sample output's colour codes) first, then `\x` = x.
+const unescape = (s: string) => s.replace(/\\u\{([0-9a-fA-F]+)\}|\\(.)/g, (_, hex: string | undefined, ch: string | undefined) => (hex ? String.fromCodePoint(parseInt(hex, 16)) : ch!));
 
 function str(block: string, name: string): string {
     const m = block.match(new RegExp(`\\n\\s*${name}: "((?:[^"\\\\]|\\\\.)*)",`));

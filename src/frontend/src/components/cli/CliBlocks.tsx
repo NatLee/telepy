@@ -13,6 +13,7 @@ import { Chip } from "@/components/ui/section";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { ShellText } from "@/components/ui/shell-text";
+import { ansiRuns, stripAnsi, type AnsiColour } from "@/lib/ansi";
 import { CLI_SUBCOMMANDS, outputLines, type CliNeed, type OutputLine } from "@/lib/cliGuide";
 
 /**
@@ -89,15 +90,50 @@ export function CliTerminal({ lines, art, label }: { lines: OutputLine[]; art?: 
 }
 
 const OUTPUT_FOLD = 16;
+/** 收起來時露出幾行：給人看的排版有小標題和分組，8 行常常只看得到第一組。/ Lines shown while folded: the layout for people has headed groups, and 8 lines often showed only the first. */
+const OUTPUT_PEEK = 12;
+
+/** 終端機的 8 色在這塊深色底上看得清楚的樣子。/ The terminal's eight colours as they read on this dark panel. */
+const ANSI_FG: Record<AnsiColour, string> = {
+    black: "text-white/40",
+    red: "text-[oklch(0.74_0.16_25)]",
+    green: "text-[oklch(0.82_0.13_150)]",
+    yellow: "text-[oklch(0.86_0.13_85)]",
+    blue: "text-[oklch(0.76_0.11_250)]",
+    magenta: "text-[oklch(0.78_0.13_330)]",
+    cyan: "text-[oklch(0.82_0.1_210)]",
+    white: "text-white",
+};
+
+/** 一行範例輸出照它的顏色碼畫。/ One line of sample output, drawn by its colour codes. */
+function AnsiLine({ text }: { text: string }) {
+    const runs = ansiRuns(text);
+    if (runs.length === 0) return " ";
+    return (
+        <>
+            {runs.map((r, i) =>
+                r.bold || r.dim || r.fg ? (
+                    <span key={i} className={cn(r.fg && ANSI_FG[r.fg], r.bold && "font-semibold", r.bold && !r.fg && "text-white", r.dim && "opacity-60")}>
+                        {r.text}
+                    </span>
+                ) : (
+                    <React.Fragment key={i}>{r.text}</React.Fragment>
+                ),
+            )}
+        </>
+    );
+}
 /** 表格那樣的行（欄位之間兩個以上的空白）不折，其他的照寬度折行。/ A table-like line (columns two or more spaces apart) never wraps; other lines wrap. */
 const TABULAR = /\S {2,}\S/;
 
 /**
- * 範例輸出：指令底下「跑起來長這樣」的終端機畫面。超過 16 行先收起來（一顆按鈕展開），頁面才不會被長輸出撐開；
- * 表格那種寬的輸出不折行、橫向捲（折了欄位就對不齊）。內容是真的跑出來的，名稱是示意的——標題那行說了。
- * Sample output: the terminal under a command showing what a run looks like. More than 16 lines start folded (one
+ * 範例輸出：指令底下「跑起來長這樣」的終端機畫面。超過 16 行先收起來、露出前 12 行（一顆按鈕展開），頁面才不會被長輸出撐開；
+ * 表格那種寬的輸出不折行、橫向捲（折了欄位就對不齊）。內容是真的跑出來的，名稱是示意的——標題那行說了；顏色是 CLI
+ * 在終端機上印的顏色碼（`lib/ansi.ts` 切段），粗體、淡色、綠黃紅都跟終端機一樣。
+ * Sample output: the terminal under a command showing what a run looks like. More than 16 lines start folded to the first 12 (one
  * button opens them) so long output doesn't stretch the page; wide table output scrolls sideways instead of wrapping
- * (wrapped columns no longer line up). It comes from a real run with sample names, as the caption says.
+ * (wrapped columns no longer line up). It comes from a real run with sample names, as the caption says; the colours
+ * are the CLI's own escape codes (cut by `lib/ansi.ts`), so bold, dim, green, yellow and red match the terminal.
  */
 export function ExampleOutput({ output, className }: { output: readonly string[]; className?: string }) {
     const { t } = useI18n();
@@ -105,7 +141,7 @@ export function ExampleOutput({ output, className }: { output: readonly string[]
     if (output.length === 0) return null;
     const lines = outputLines(output);
     const folded = !open && lines.length > OUTPUT_FOLD;
-    const shown = folded ? lines.slice(0, OUTPUT_FOLD / 2) : lines;
+    const shown = folded ? lines.slice(0, OUTPUT_PEEK) : lines;
     return (
         <figure className={cn("overflow-hidden rounded-lg bg-[oklch(0.2_0.012_260)] ring-1 ring-black/10 dark:bg-[oklch(0.14_0.01_260)] dark:ring-white/10", className)}>
             <figcaption className="flex flex-wrap items-baseline justify-between gap-x-3 px-3 pt-2 text-xs text-white/50">
@@ -114,8 +150,8 @@ export function ExampleOutput({ output, className }: { output: readonly string[]
             </figcaption>
             <pre className="overflow-x-auto px-3 py-2 font-mono text-[0.8125rem] leading-relaxed text-white/85">
                 {shown.map((l, i) => (
-                    <span key={i} className={cn("block", TABULAR.test(l.text) ? "whitespace-pre" : "whitespace-pre-wrap [overflow-wrap:anywhere]", l.tone === "prompt" && "text-white")}>
-                        {l.tone === "prompt" ? `$ ${l.text}` : l.text || " "}
+                    <span key={i} className={cn("block", TABULAR.test(stripAnsi(l.text)) ? "whitespace-pre" : "whitespace-pre-wrap [overflow-wrap:anywhere]", l.tone === "prompt" && "text-white")}>
+                        {l.tone === "prompt" ? `$ ${l.text}` : <AnsiLine text={l.text} />}
                     </span>
                 ))}
             </pre>

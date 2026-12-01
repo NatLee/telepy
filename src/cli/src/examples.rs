@@ -40,7 +40,9 @@ pub struct Example {
     /// 範例有好幾行指令時，`$ ` 開頭的那行是指令。
     /// What the terminal prints (a string per line; empty = nothing worth showing, e.g. an interactive command). From
     /// real runs on the SSH lab (`office-pi` / `nas-box`, account `pi`, user `alice`) with paths and the server address
-    /// made generic and long output cut with `…`. With several commands, a line starting with `$ ` is a command.
+    /// made generic and long output cut with `…`. It is the layout for people, in its colours: SGR escapes
+    /// (`\u{1b}[…m`, nothing else) as the CLI prints them in a terminal; `tests/samples.rs` takes the runs again
+    /// after a layout change. `telepy examples --output` strips them when colour is off, the web draws them. With several commands, a line starting with `$ ` is a command.
     pub output: &'static [&'static str],
 }
 
@@ -107,7 +109,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Every tunnel you can use, with health, latency, accounts and labels.",
         lines: &["telepy ls"],
         needs: &["tunnels:read"],
-        output: &["NAME       HEALTH  LATENCY  ACCOUNTS  LABELS    GROUP  SEEN", "office-pi  online  -        pi        env=prod         now", "nas-box    online  -        admin     env=prod         now"],
+        output: &["\u{1b}[2mNAME\u{1b}[0m       \u{1b}[2mHEALTH\u{1b}[0m  \u{1b}[2mLATENCY\u{1b}[0m  \u{1b}[2mACCOUNTS\u{1b}[0m  \u{1b}[2mLABELS\u{1b}[0m    \u{1b}[2mGROUP\u{1b}[0m  \u{1b}[2mSEEN\u{1b}[0m", "office-pi  \u{1b}[32monline\u{1b}[0m  \u{1b}[2m-\u{1b}[0m        pi        env=prod         now", "nas-box    \u{1b}[32monline\u{1b}[0m  \u{1b}[2m-\u{1b}[0m        admin     env=prod         now", "\u{1b}[2m2 tunnels, 2 online\u{1b}[0m"],
     },
     Example {
         id: "lsJson",
@@ -125,7 +127,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Health, latency, its public and LAN addresses, hostname, uptime, device facts and warnings.",
         lines: &["telepy status <tunnel>"],
         needs: &["tunnels:read"],
-        output: &["name         office-pi", "health       online", "latency      -", "accounts     pi", "labels       env=prod", "permission   owner", "address      203.0.113.7", "seen from    172.19.0.1", "lan          192.168.1.20/24 (eth0)", "lan          10.0.0.5/24 (wlan0)", "connected    since 2026-11-25T05:13:20Z", "hostname     office-pi", "uptime 24h   100.0%", "uptime 7d    100.0%"],
+        output: &["\u{1b}[1mTunnel\u{1b}[0m", "  \u{1b}[2mname\u{1b}[0m        \u{1b}[1moffice-pi\u{1b}[0m", "  \u{1b}[2mhealth\u{1b}[0m      \u{1b}[32monline\u{1b}[0m", "  \u{1b}[2mlatency\u{1b}[0m     -", "  \u{1b}[2maccounts\u{1b}[0m    pi", "  \u{1b}[2mlabels\u{1b}[0m      env=prod", "  \u{1b}[2mpermission\u{1b}[0m  owner", "", "\u{1b}[1mAddresses\u{1b}[0m", "  \u{1b}[2maddress\u{1b}[0m     203.0.113.7", "  \u{1b}[2mseen from\u{1b}[0m   172.19.0.1", "  \u{1b}[2mlan\u{1b}[0m         192.168.1.20/24 (eth0)", "              10.0.0.5/24 (wlan0)", "  \u{1b}[2mconnected\u{1b}[0m   since 2026-12-01 14:06 (3 hours ago)", "", "\u{1b}[1mDevice\u{1b}[0m", "  \u{1b}[2mhostname\u{1b}[0m    office-pi", "", "\u{1b}[1mUptime\u{1b}[0m", "  \u{1b}[2m24 hours\u{1b}[0m    100.0%", "  \u{1b}[2m7 days\u{1b}[0m      100.0%"],
     },
     Example {
         id: "ssh",
@@ -170,7 +172,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Afterwards plain ssh, rsync and VS Code Remote reach them too. Re-running replaces the blocks instead of adding more.",
         lines: &["telepy config install --all"],
         needs: &["tunnels:read", "ssh-key"],
-        output: &["Wrote 2 host(s) to ~/.ssh/config: office-pi, nas-box. Connect with: ssh office-pi"],
+        output: &["\u{1b}[32m✓\u{1b}[0m Wrote 2 host(s) to ~/.ssh/config: office-pi, nas-box. Connect with: ssh office-pi"],
     },
     Example {
         id: "configTidy",
@@ -179,7 +181,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Lines several hosts share are written once and repeats ssh never reads go; every name is checked to read the same. Shows the diff and asks first; no sign-in needed.",
         lines: &["telepy config tidy"],
         needs: &[],
-        output: &["~/.ssh/config: 32 -> 30 lines (26 -> 22 settings). Checked 3 names: ssh reads each one exactly as before.", "", "What changed:", "  - HostName, Port, Compression, StrictHostKeyChecking, UserKnownHostsFile written once for office-pi nas-box (10 lines moved into one telepy shared block)", "", "--- ~/.ssh/config", "+++ simplified", "…", "", "Not written. Run again with --yes to write it (the current file is kept as ~/.ssh/config.bak)."],
+        output: &["~/.ssh/config: 32 -> 30 lines (26 -> 22 settings). Checked 3 names: ssh reads each one exactly as before.", "", "What changed:", "  - HostName, Port, Compression, StrictHostKeyChecking, UserKnownHostsFile written once for office-pi nas-box (10 lines moved into one telepy shared block)", "", "\u{1b}[1m--- ~/.ssh/config\u{1b}[0m", "\u{1b}[1m+++ simplified\u{1b}[0m", "\u{1b}[36m@@\u{1b}[0m", " Host office-pi", "\u{1b}[31m-    HostName office-pi\u{1b}[0m", "\u{1b}[31m-    Port 22\u{1b}[0m", "…", "\u{1b}[32m+Host office-pi nas-box\u{1b}[0m", "\u{1b}[32m+    HostName %h\u{1b}[0m", "…", "", "Not written. Run again with --yes to write it (the current file is kept as ~/.ssh/config.bak)."],
     },
     // ---------------------------------------------------------------- port forwarding
     // 指令速查頁「用 telepy」的預設值產生的就是這幾行（網頁測試比對）。/ The command sheet's telepy way builds exactly these with its defaults.
@@ -190,7 +192,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Forwards the port through the device to localhost and opens it; the host can also be its label from telepy lan ls. Ctrl+C stops it.",
         lines: &["telepy forward <tunnel>@<account> 192.168.1.20:8080 --open"],
         needs: &["tunnels:read", "ssh-key"],
-        output: &["http://localhost:8080/", "Forwarding http://localhost:8080/ → 192.168.1.20:8080 behind office-pi. Press Ctrl+C to stop."],
+        output: &["http://localhost:8080/", "\u{1b}[32m✓\u{1b}[0m Forwarding http://localhost:8080/ → 192.168.1.20:8080 behind office-pi", "  \u{1b}[2mPress Ctrl+C to stop.\u{1b}[0m"],
     },
     Example {
         id: "forward",
@@ -199,7 +201,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "The device's port 80 shows up as http://localhost:8080 on your computer.",
         lines: &["telepy forward <tunnel>@<account> localhost:80 --local 8080"],
         needs: &["tunnels:read", "ssh-key"],
-        output: &["http://localhost:8080/", "Forwarding http://localhost:8080/ → localhost:80 behind office-pi. Press Ctrl+C to stop."],
+        output: &["http://localhost:8080/", "\u{1b}[32m✓\u{1b}[0m Forwarding http://localhost:8080/ → localhost:80 behind office-pi", "  \u{1b}[2mPress Ctrl+C to stop.\u{1b}[0m"],
     },
     Example {
         id: "forwardLan",
@@ -208,7 +210,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Its page at https://localhost:8443. The device opens the connection, so only the device has to reach 192.168.1.1.",
         lines: &["telepy forward <tunnel>@<account> 192.168.1.1:443 --local 8443"],
         needs: &["tunnels:read", "ssh-key"],
-        output: &["https://localhost:8443/", "Forwarding https://localhost:8443/ → 192.168.1.1:443 behind office-pi. Press Ctrl+C to stop."],
+        output: &["https://localhost:8443/", "\u{1b}[32m✓\u{1b}[0m Forwarding https://localhost:8443/ → 192.168.1.1:443 behind office-pi", "  \u{1b}[2mPress Ctrl+C to stop.\u{1b}[0m"],
     },
     Example {
         id: "forwardMany",
@@ -244,7 +246,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Then connect the RustDesk app to 127.0.0.1. Direct IP access must be on in RustDesk on the device.",
         lines: &["telepy forward <tunnel>@<account> localhost:21118 --local 21118"],
         needs: &["tunnels:read", "ssh-key"],
-        output: &["localhost:21118", "Forwarding localhost:21118 → localhost:21118 behind office-pi. Press Ctrl+C to stop."],
+        output: &["localhost:21118", "\u{1b}[32m✓\u{1b}[0m Forwarding localhost:21118 → localhost:21118 behind office-pi", "  \u{1b}[2mPress Ctrl+C to stop.\u{1b}[0m"],
     },
     // ---------------------------------------------------------------- whole network (vpn)
     Example {
@@ -327,7 +329,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "In parallel; each line starts with the device's name.",
         lines: &["telepy exec <tunnel> <tunnel2> -- df -h /"],
         needs: &["ssh:exec"],
-        output: &["office-pi | Filesystem        Size    Used   Avail Capacity iused ifree %iused  Mounted on", "office-pi | /dev/disk3s1s1   460Gi    13Gi   143Gi     9%    484k  1.5G    0%   /", "nas-box | Filesystem        Size    Used   Avail Capacity iused ifree %iused  Mounted on", "nas-box | /dev/disk3s1s1   460Gi    13Gi   143Gi     9%    484k  1.5G    0%   /", "office-pi | exit 0", "nas-box | exit 0", "2 ok, 0 failed"],
+        output: &["\u{1b}[36moffice-pi\u{1b}[0m \u{1b}[2m|\u{1b}[0m Filesystem        Size    Used   Avail Capacity iused ifree %iused  Mounted on", "\u{1b}[36moffice-pi\u{1b}[0m \u{1b}[2m|\u{1b}[0m /dev/disk3s1s1   460Gi    13Gi   143Gi     9%    484k  1.5G    0%   /", "\u{1b}[35mnas-box\u{1b}[0m \u{1b}[2m|\u{1b}[0m Filesystem        Size    Used   Avail Capacity iused ifree %iused  Mounted on", "\u{1b}[35mnas-box\u{1b}[0m \u{1b}[2m|\u{1b}[0m /dev/disk3s1s1   460Gi    13Gi   143Gi     9%    484k  1.5G    0%   /", "\u{1b}[36moffice-pi\u{1b}[0m \u{1b}[2m|\u{1b}[0m \u{1b}[32mexit 0\u{1b}[0m", "\u{1b}[35mnas-box\u{1b}[0m \u{1b}[2m|\u{1b}[0m \u{1b}[32mexit 0\u{1b}[0m", "\u{1b}[32m2 ok\u{1b}[0m, 0 failed"],
     },
     Example {
         id: "execLabel",
@@ -456,7 +458,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Yours, the site's and this device's.",
         lines: &["telepy snippets ls --tunnel <tunnel>"],
         needs: &["ssh:exec"],
-        output: &["ID  SCOPE  NAME  COMMAND", "1   user   disk  df -h /"],
+        output: &["\u{1b}[2mID\u{1b}[0m  \u{1b}[2mSCOPE\u{1b}[0m  \u{1b}[2mNAME\u{1b}[0m  \u{1b}[2mCOMMAND\u{1b}[0m", "1   user   disk  df -h /"],
     },
     Example {
         id: "run",
@@ -475,7 +477,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "The hosts Telepy knows there, from a scan or added by hand.",
         lines: &["telepy lan ls <tunnel>", "telepy lan map <tunnel>"],
         needs: &["tunnels:read"],
-        output: &["$ telepy lan ls office-pi", "ID  ADDRESS       NAME    WHAT  LOGIN  OPEN PORTS  SOURCE  NOTE", "1   192.168.1.20  nas                              manual", "2   192.168.1.1   router                           manual", "$ telepy lan map office-pi", "192.168.1.0/24  2 used, 254 free", "   .0 . # . . . . . . . . . . . . . .", "  .16 . . . . # . . . . . . . . . . .", "  .32 . . . . . . . . . . . . . . . .", "…", "", "# host  G gateway  D this device  x not seen this time  - network / broadcast  . free"],
+        output: &["$ telepy lan ls office-pi", "\u{1b}[2mID\u{1b}[0m  \u{1b}[2mADDRESS\u{1b}[0m       \u{1b}[2mNAME\u{1b}[0m    \u{1b}[2mWHAT\u{1b}[0m  \u{1b}[2mLOGIN\u{1b}[0m  \u{1b}[2mOPEN PORTS\u{1b}[0m  \u{1b}[2mSOURCE\u{1b}[0m  \u{1b}[2mNOTE\u{1b}[0m", "1   192.168.1.20  nas           admin              manual  \u{1b}[2m#prod, #rack-2\u{1b}[0m", "2   192.168.1.1   router                           manual", "$ telepy lan map office-pi", "192.168.1.0/24  2 used, 254 free", "   .0 \u{1b}[2m.\u{1b}[0m # \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m", "  .16 \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m # \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m", "  .32 \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m \u{1b}[2m.\u{1b}[0m", "…", "", "# host  G gateway  D this device  x not seen this time  - network / broadcast  . free"],
     },
     Example {
         id: "lanScan",
@@ -493,7 +495,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "schedule repeats the scan as you while the device is online (new machines are told to you and the tunnel's Admins); watch tells you when a scan finds that machine gone, back or with other ports; check probes just that machine now.",
         lines: &["telepy lan schedule <tunnel> --every 6h", "telepy lan watch <tunnel> 192.168.1.20", "telepy lan check <tunnel> 192.168.1.20"],
         needs: &["network:scan"],
-        output: &["$ telepy lan schedule office-pi --every 6h", "Rescans every 6 hours, next 2026-11-25 19:13 (set by alice).", "$ telepy lan watch office-pi 192.168.1.20", "Watching 192.168.1.20: you'll be told when a scan finds it gone, back or with other ports."],
+        output: &["$ telepy lan schedule office-pi --every 6h", "Rescans every 6 hours, next 2026-11-25 19:13 (set by alice).", "$ telepy lan watch office-pi 192.168.1.20", "\u{1b}[32m✓\u{1b}[0m Watching 192.168.1.20: you'll be told when a scan finds it gone, back or with other ports."],
     },
     Example {
         id: "lanWake",
@@ -538,7 +540,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "With a label, the login for its terminal and the SSH port.",
         lines: &["telepy lan add <tunnel> 192.168.1.20 --label nas --user admin", "telepy lan edit <tunnel> nas --labels rack-2,prod --note \"top shelf, UPS on the left\""],
         needs: &["tunnels:manage"],
-        output: &["$ telepy lan add office-pi 192.168.1.20 --label nas --user admin", "3", "Added 192.168.1.20 behind office-pi.", "$ telepy lan edit office-pi nas --labels rack-2,prod --note \"top shelf, UPS on the left\"", "192.168.1.20  nas", "  labels: prod, rack-2", "  note: top shelf, UPS on the left"],
+        output: &["$ telepy lan add office-pi 192.168.1.20 --label nas --user admin", "3", "\u{1b}[32m✓\u{1b}[0m Added 192.168.1.20 behind office-pi.", "$ telepy lan edit office-pi nas --labels rack-2,prod --note \"top shelf, UPS on the left\"", "192.168.1.20  nas", "  labels: prod, rack-2", "  note: top shelf, UPS on the left"],
     },
     Example {
         id: "proxy",
@@ -565,7 +567,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Lists the ports the device listens on, web pages first, with the URL to open. No need to run ss on it yourself.",
         lines: &["telepy browse ports <tunnel>"],
         needs: &["browser:use"],
-        output: &["PORT   URL                      WHAT", "5000   http://localhost:5000/   usually a web page", "8001   http://localhost:8001/   may be a web page", "8181   http://localhost:8181/   may be a web page"],
+        output: &["\u{1b}[2mPORT\u{1b}[0m  \u{1b}[2mURL\u{1b}[0m                     \u{1b}[2mWHAT\u{1b}[0m", "5000  http://localhost:5000/  usually a web page", "8001  http://localhost:8001/  may be a web page", "8181  http://localhost:8181/  may be a web page"],
     },
     Example {
         id: "browse",
@@ -592,7 +594,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "The API page's Activity tab, live in the terminal.",
         lines: &["telepy api activity --since 1h --follow"],
         needs: &[],
-        output: &["TIME                 TOKEN   METHOD  ROUTE                               TUNNEL     STATUS  DURATION  IP", "2026-11-25 13:17:01  laptop  GET     /api/reverse/server/{id}/lan/scan   office-pi  200     1 ms      127.0.0.1", "2026-11-25 13:17:01  laptop  POST    /api/reverse/server/{id}/ssh-check  office-pi  200     6 ms      127.0.0.1", "2026-11-25 13:16:59  laptop  GET     /api/reverse/server/{id}/lan/scan   office-pi  200     2 ms      127.0.0.1"],
+        output: &["\u{1b}[2mTIME\u{1b}[0m                 \u{1b}[2mTOKEN\u{1b}[0m   \u{1b}[2mMETHOD\u{1b}[0m  \u{1b}[2mROUTE\u{1b}[0m                               \u{1b}[2mTUNNEL\u{1b}[0m     \u{1b}[2mSTATUS\u{1b}[0m  \u{1b}[2mDURATION\u{1b}[0m  \u{1b}[2mIP\u{1b}[0m", "2026-11-25 13:17:01  laptop  GET     /api/reverse/server/{id}/lan/scan   office-pi  \u{1b}[32m200\u{1b}[0m     1 ms      198.51.100.23", "2026-11-25 13:17:01  laptop  POST    /api/reverse/server/{id}/ssh-check  office-pi  \u{1b}[32m200\u{1b}[0m     6 ms      198.51.100.23", "2026-11-25 13:16:59  laptop  GET     /api/reverse/server/{id}/lan/scan   office-pi  \u{1b}[32m200\u{1b}[0m     2 ms      198.51.100.23"],
     },
     // ---------------------------------------------------------------- sign-in & upkeep
     Example {
@@ -611,7 +613,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "No browser needed, e.g. on a server: make the token on the API page.",
         lines: &["telepy login <url> --with-token tpt_…"],
         needs: &[],
-        output: &["Signed in to https://telepy.example.com as alice (credentials in the config file)."],
+        output: &["\u{1b}[32m✓\u{1b}[0m Signed in to https://telepy.example.com as alice (credentials in the config file)."],
     },
     Example {
         id: "whoami",
@@ -620,7 +622,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "The account, the server and what the sign-in may do.",
         lines: &["telepy whoami"],
         needs: &[],
-        output: &["alice on https://telepy.example.com", "  via API token \"laptop\" · tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:manage", "  tunnels: every tunnel", "  expires: 2026-11-26T23:59:59Z"],
+        output: &["  \u{1b}[2maccount\u{1b}[0m    \u{1b}[1malice\u{1b}[0m", "  \u{1b}[2mserver\u{1b}[0m     https://telepy.example.com", "  \u{1b}[2msigned in\u{1b}[0m  via API token \"laptop\"", "  \u{1b}[2mscopes\u{1b}[0m     tunnels:read  ssh:exec  ssh:files  network:scan", "             browser:use  proxy:use  tunnels:manage", "  \u{1b}[2mtunnels\u{1b}[0m    every tunnel", "  \u{1b}[2mexpires\u{1b}[0m    \u{1b}[33m2026-12-02 18:08 (in 1 day)\u{1b}[0m"],
     },
     Example {
         id: "doctor",
@@ -629,7 +631,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Checks the server, the sign-in, its scopes and the local ssh, and says whether a newer telepy is out.",
         lines: &["telepy doctor"],
         needs: &[],
-        output: &["✓ server: https://telepy.example.com", "✓ sign-in: alice (Token in the file)", "✓ scopes: tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:manage", "✓ expiry: 2026-11-26T23:59:59Z (1 day(s) left)", "✓ ssh: found", "✓ scp: found", "✓ sftp: found", "✓ ssh config dir: ~/.ssh/telepy", "✓ ssh way in: the web port; if the web port can't be reached: ask (telepy config fallback)"],
+        output: &["\u{1b}[1mtelepy\u{1b}[0m", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mversion\u{1b}[0m         2.24.0 (latest)", "", "\u{1b}[1mSign-in\u{1b}[0m", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mserver\u{1b}[0m          https://telepy.example.com", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2msign-in\u{1b}[0m         alice (Token in the file)", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mssh key\u{1b}[0m         \"laptop\" (SHA256:3q2+7w8Jk1x0bQ…) is in Telepy", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mscopes\u{1b}[0m          tunnels:read  ssh:exec  ssh:files  network:scan", "                    browser:use  proxy:use  tunnels:manage", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mexpiry\u{1b}[0m          2026-12-02 18:08 (in 1 day)", "", "\u{1b}[1mThis computer\u{1b}[0m", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mssh\u{1b}[0m             found", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mscp\u{1b}[0m             found", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2msftp\u{1b}[0m            found", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mssh config dir\u{1b}[0m  ~/.ssh/telepy", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mssh way in\u{1b}[0m      the web port", "                    \u{1b}[2mif the web port can't be reached: ask (telepy config fallback)\u{1b}[0m"],
     },
     Example {
         id: "completions",
@@ -638,7 +640,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Prints the line to add for your shell. Tunnel names, accounts and labels complete too.",
         lines: &["telepy completions"],
         needs: &[],
-        output: &["Tab completion for zsh: add this line to ~/.zshrc and open a new terminal.", "", "  eval \"$(telepy completions zsh)\""],
+        output: &["Tab completion for zsh: add this line to ~/.zshrc and open a new terminal.", "", "  \u{1b}[36meval \"$(telepy completions zsh)\"\u{1b}[0m"],
     },
     Example {
         id: "update",
@@ -656,7 +658,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Each token with a summary of its calls; telepy api activity lists the calls themselves.",
         lines: &["telepy api tokens"],
         needs: &[],
-        output: &["NAME    PREFIX       SCOPES                                                                             TUNNELS  EXPIRES     LAST USED  24H  7D  ERRORS 7D  STATE", "laptop  tpt_fXjjtN…  tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:manage  all      2026-11-27  0s ago     0    0   0          active"],
+        output: &["\u{1b}[2mNAME\u{1b}[0m    \u{1b}[2mPREFIX\u{1b}[0m       \u{1b}[2mSCOPES\u{1b}[0m                                   \u{1b}[2mTUNNELS\u{1b}[0m  \u{1b}[2mEXPIRES\u{1b}[0m     \u{1b}[2mLAST USED\u{1b}[0m  \u{1b}[2m24H\u{1b}[0m  \u{1b}[2m7D\u{1b}[0m  \u{1b}[2mERRORS 7D\u{1b}[0m  \u{1b}[2mSTATE\u{1b}[0m", "laptop  tpt_fXjjtN…  tunnels:read ssh:exec ssh:files networ…  all      2026-11-27  0s ago     0    0   0          \u{1b}[32mactive\u{1b}[0m"],
     },
     Example {
         id: "examples",
@@ -674,7 +676,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Forgets the sign-in here and revokes it on the server.",
         lines: &["telepy logout"],
         needs: &[],
-        output: &["Signed out of https://telepy.example.com.", "The API token itself still works until you revoke it in Telepy (the API page → Your tokens)."],
+        output: &["\u{1b}[32m✓\u{1b}[0m Signed out of https://telepy.example.com.", "  \u{1b}[2mThe API token itself still works until you revoke it in Telepy (the API page → Your tokens).\u{1b}[0m"],
     },
 ];
 
@@ -896,9 +898,10 @@ fn width() -> Option<usize> {
 /// 一組範例：標題、開頭一句、每個範例的標題、說明（照 `cols` 折行、縮排）、指令（不折，複製得到整行）。
 /// A set of examples: heading, intro, then each example's title, note (wrapped to `cols`, indented) and commands
 /// (never wrapped, so they copy whole).
-/// `output` = 每個範例底下再印它的範例輸出（淡色、縮排；多行指令的範例輸出裡自己帶 `$ ` 行，就不重複印指令）。
-/// `output` = each example's sample output under it (dim, indented; a several-command example's output carries its
-/// own `$ ` lines, so the commands aren't printed twice).
+/// `output` = 每個範例底下再印它的範例輸出（縮排，照終端機上的顏色；沒顏色時去掉顏色碼。多行指令的範例輸出裡自己帶
+/// `$ ` 行，就不重複印指令）。
+/// `output` = each example's sample output under it (indented, in the terminal's colours, which are stripped when
+/// colour is off; a several-command example's output carries its own `$ ` lines, so the commands aren't printed twice).
 pub fn render(heading: &str, intro: &str, found: &[&Example], cols: Option<usize>, output: bool) -> String {
     let wrapped = |text: &str, indent: usize| -> Vec<String> {
         match cols {
@@ -932,7 +935,8 @@ pub fn render(heading: &str, intro: &str, found: &[&Example], cols: Option<usize
                         let _ = writeln!(s, "  {} {cmd}", color::out(color::DIM, "$"));
                     }
                     None => {
-                        let _ = writeln!(s, "  {}", color::out(color::DIM, l).trim_end());
+                        let line = if color::enabled(color::Stream::Out) { l.to_string() } else { crate::tapi::strip_ansi(l) };
+                        let _ = if line.is_empty() { writeln!(s) } else { writeln!(s, "  {}", line.trim_end()) };
                     }
                 }
             }
@@ -1045,10 +1049,29 @@ mod tests {
         assert!(text.contains("$ telepy ssh <tunnel>@<account> -N -R 9000:localhost:3000"), "commands are never wrapped");
         assert!(text.lines().all(|l| l.contains("$ telepy") || crate::tapi::visible_width(l) <= 40), "notes are wrapped to the width");
     }
+
+    /// 只有 SGR、而且結尾回到預設。/ SGR only, ending back at the default.
+    fn sgr_only(l: &str) -> bool {
+        let mut open = false;
+        let mut rest = l;
+        while let Some(at) = rest.find('\x1b') {
+            let after = &rest[at + 1..];
+            let Some(body) = after.strip_prefix('[') else { return false };
+            let Some(end) = body.find('m') else { return false };
+            let code = &body[..end];
+            if !code.chars().all(|c| c.is_ascii_digit() || c == ';') {
+                return false;
+            }
+            open = !(code.is_empty() || code == "0");
+            rest = &body[end + 1..];
+        }
+        !open
+    }
+
+    #[test]
     /// 範例輸出：沒有本機路徑、沒有尾端空白、不會太長；有好幾行指令的範例，輸出裡的 `$ ` 行就是它自己的指令（照順序）。
     /// Sample output: no local paths, no trailing spaces, not too long; in an example with several commands the
     /// `$ ` lines are its own commands, in order.
-    #[test]
     fn sample_outputs_are_clean_and_follow_their_commands() {
         let mut with = 0;
         for ex in EXAMPLES {
@@ -1058,8 +1081,12 @@ mod tests {
             with += 1;
             assert!(ex.output.len() <= 24, "{}: cut it with … ({} lines)", ex.id, ex.output.len());
             for l in ex.output {
+                // 顏色只能是 SGR（`ESC[…m`），而且每一段都收回來（`ESC[0m`）；拿掉之後的字照舊規矩。
+                // Colour is SGR only (`ESC[…m`), every run closed (`ESC[0m`); the text without it keeps the old rules.
+                assert!(sgr_only(l), "{}: only `\\u{{1b}}[…m` escapes, each closed: {l:?}", ex.id);
+                let l = &crate::tapi::strip_ansi(l);
                 assert_eq!(l.trim_end(), *l, "{}: trailing space in {l:?}", ex.id);
-                assert!(!l.contains('\t') && !l.contains('\x1b'), "{}: {l:?}", ex.id);
+                assert!(!l.contains('\t'), "{}: {l:?}", ex.id);
                 for bad in ["/var/folders", "/Users/", "/private/", "127.0.0.1:5", "mac-mini"] {
                     assert!(!l.contains(bad), "{}: {bad} in {l:?}", ex.id);
                 }
@@ -1087,7 +1114,9 @@ mod tests {
         let plain = render("x", "", &found, None, false);
         assert!(plain.contains("$ telepy ls") && !plain.contains("NAME       HEALTH"), "{plain}");
         let with = render("x", "", &found, None, true);
-        assert!(with.contains("$ telepy ls\n  NAME       HEALTH  LATENCY"), "{with}");
+        // 測試裡沒有終端機：顏色碼拿掉，排版不變。/ No terminal in a test: the escapes go, the layout stays.
+        assert!(with.contains("$ telepy ls\n  NAME       HEALTH  LATENCY") && !with.contains('\x1b'), "{with}");
+        assert!(with.contains("  2 tunnels, 2 online"), "{with}");
         // 多行指令的範例：輸出裡自己帶指令，不重複印 `<tunnel>` 那幾行。/ A several-command example: its output carries the commands.
         assert!(with.contains("$ telepy lan map office-pi") && !with.contains("telepy lan map <tunnel>"), "{with}");
         let none: Vec<&Example> = EXAMPLES.iter().filter(|e| e.id == "ssh").collect();

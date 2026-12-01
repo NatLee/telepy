@@ -96,12 +96,16 @@ async fn cli_against_the_server() {
     let table = telepy(h, &["ls"]).await.stdout;
     assert!(table.starts_with("NAME") && table.contains("box"), "{table}");
     // 範例輸出不是另外寫的一份：它的表頭 / 欄位名就是 CLI 現在印的。/ The sample outputs are not a second copy: their header / field names are what the CLI prints now.
-    let sample = |id: &str| telepy_cli::examples::EXAMPLES.iter().find(|e| e.id == id).unwrap().output;
+    // 範例是終端機上的樣子（給人看的排版、帶顏色）：比的時候拿掉顏色碼。/ Samples are the terminal's look (the layout for people, in colour): compared without the escapes.
+    let sample = |id: &str| telepy_cli::examples::EXAMPLES.iter().find(|e| e.id == id).unwrap().output.iter().map(|l| telepy_cli::tapi::strip_ansi(l)).collect::<Vec<_>>();
     assert_eq!(table.lines().next().unwrap().split_whitespace().collect::<Vec<_>>(), sample("ls")[0].split_whitespace().collect::<Vec<_>>(), "ls header");
-    let status = telepy(h, &["status", "box"]).await.stdout;
-    let keys = |text: &[&str]| text.iter().filter_map(|l| l.split("  ").next()).map(|k| k.trim().to_string()).collect::<std::collections::BTreeSet<_>>();
-    let real = keys(&status.lines().collect::<Vec<_>>());
-    let shown = keys(sample("status"));
+    let status = telepy_env(h, &["status", "box"], &[("TELEPY_UI", "human")]).await.stdout;
+    // 標籤從第 3 欄開始；更深的縮排是上一列的續行（第二張網卡），組名頂格。/ Labels start at column 3; deeper indents continue the row above, group titles start at 1.
+    let keys = |text: &[String]| {
+        text.iter().filter(|l| l.starts_with("  ") && !l.starts_with("   ")).filter_map(|l| l.trim_start().split("  ").next()).map(|k| k.trim().to_string()).collect::<std::collections::BTreeSet<_>>()
+    };
+    let real = keys(&status.lines().map(str::to_string).collect::<Vec<_>>());
+    let shown = keys(&sample("status"));
     for k in &real {
         assert!(shown.contains(k), "status prints `{k}`, the sample doesn't show it: {status}");
     }
