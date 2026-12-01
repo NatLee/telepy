@@ -6,7 +6,7 @@
 
 Scripts and CI use the same commands. Instead of a browser sign-in, they carry a **personal API token**.
 
-Tokens and CLI sign-ins live on the **API** page in the web (sidebar **Developers → API**), which has four tabs:
+Tokens and CLI sign-ins live on the **API** page in the web (sidebar **Integrations → API**), which has four tabs:
 
 - **CLI sign-ins**: every computer you ran `telepy login` on.
 - **Your tokens**: create, check and revoke tokens.
@@ -15,7 +15,7 @@ Tokens and CLI sign-ins live on the **API** page in the web (sidebar **Developer
 
 ## Install
 
-The easy way is the **CLI** page in the web (sidebar **Developers → CLI**). It picks the install command for your computer from your browser, gives you the sign-in command for your server, and fills its examples with your own tunnels, accounts, labels, groups and snippets.
+The easy way is the **CLI** page in the web (sidebar **Commands → CLI**). It picks the install command for your computer from your browser, gives you the sign-in command for your server, and fills its examples with your own tunnels, accounts, labels, groups and snippets.
 
 By hand, it goes like this. Every Telepy release from `v2.8.0` on carries the CLI for:
 
