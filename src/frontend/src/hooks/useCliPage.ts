@@ -14,11 +14,9 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { apiFetch, readJson } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { hasFeature } from "@/lib/features";
-import { useMcpServerUrl } from "@/hooks/useMcpPage";
-import { useTunnelGroups } from "@/hooks/useTunnelGroups";
-import { detectPlatform, type CliContext, type CliPlatform } from "@/lib/cliGuide";
+import { useCliContext } from "@/hooks/useCliContext";
+import { detectPlatform, type CliPlatform } from "@/lib/cliGuide";
 import { grantHost } from "@/lib/cliSignIns";
-import type { Snippet, SnippetList } from "@/lib/snippets";
 import type { OAuthGrant } from "@/types/oauth";
 import type { Tunnel } from "@/types/tunnel";
 
@@ -39,19 +37,6 @@ interface UsernamesReply {
 const noSubscribe = () => () => {};
 const browserHints = () => `${navigator.userAgent}\n${navigator.platform}`;
 
-/** 最常用、再來最近用的片段。/ The most used snippet, then the most recently used. */
-function favouriteSnippet(list: Snippet[]): Snippet | null {
-    return [...list].sort((a, b) => b.use_count - a.use_count || (b.last_used_at ?? "").localeCompare(a.last_used_at ?? ""))[0] ?? null;
-}
-
-/** 標籤：先挑 `k=v` 形式、又有好幾條隧道共用的（`--label` 才有意思）。/ Prefer a `k=v` label shared by several tunnels. */
-function pickLabel(tunnels: Tunnel[], selected: Tunnel | null): string | null {
-    const count = new Map<string, number>();
-    for (const t of tunnels) for (const l of t.labels ?? []) count.set(l, (count.get(l) ?? 0) + 1);
-    const score = (l: string) => (l.includes("=") ? 2 : 0) + ((count.get(l) ?? 0) > 1 ? 1 : 0) + ((selected?.labels ?? []).includes(l) ? 0.5 : 0);
-    return [...count.keys()].sort((a, b) => score(b) - score(a) || a.localeCompare(b))[0] ?? null;
-}
-
 export function useCliPage() {
     const { user } = useAuth();
     const router = useRouter();
@@ -61,16 +46,12 @@ export function useCliPage() {
     const browserSignIn = hasFeature(user, "mcp.connect");
     const tokensOn = hasFeature(user, "api.tokens");
 
-    // 伺服器網址 = RFC 9728 的 resource（反映 PUBLIC_URL）去掉 /mcp。/ The server URL = the RFC 9728 resource minus /mcp.
-    const mcpUrl = useMcpServerUrl();
-    const base = mcpUrl ? mcpUrl.replace(/\/mcp\/?$/, "") : "";
 
     const [tunnels, setTunnels] = useState<Tunnel[]>([]);
     const [ports, setPorts] = useState<Record<string, boolean>>({});
     const [loading, setLoading] = useState(true);
     const [keyCount, setKeyCount] = useState<number | null>(null);
     const [signIns, setSignIns] = useState<CliSignIn[] | null>(null);
-    const { groups } = useTunnelGroups();
 
     useEffect(() => {
         let cancelled = false;
@@ -123,44 +104,26 @@ export function useCliPage() {
         [params, pathname, router],
     );
 
-    // 選中那條隧道的帳號與片段。/ The selected tunnel's accounts and snippets.
+    // 選中那條隧道預設以外的帳號（範例才寫 `<tunnel>@<account>`）。/ An account of the selected tunnel other than the default.
     const [account, setAccount] = useState<string | null>(null);
-    const [snippet, setSnippet] = useState<Snippet | null>(null);
     const selectedId = selected?.id ?? null;
     useEffect(() => {
         if (selectedId === null) return;
         let cancelled = false;
         (async () => {
-            const [names, snips] = await Promise.all([
-                apiFetch(`/api/reverse/server/${selectedId}/usernames`).catch(() => null),
-                apiFetch(`/api/snippets?tunnel_id=${selectedId}`).catch(() => null),
-            ]);
+            const names = await apiFetch(`/api/reverse/server/${selectedId}/usernames`).catch(() => null);
             if (cancelled) return;
             const data = names?.ok ? await readJson<UsernamesReply>(names) : null;
             const list = data?.usernames ?? [];
             const other = list.length > 1 ? (list.find((u) => u.id !== data?.default_username_id) ?? null) : null;
-            setAccount(other?.username ?? null);
-            const sn = snips?.ok ? await readJson<SnippetList>(snips) : null;
-            setSnippet(favouriteSnippet(sn?.snippets ?? []));
+            if (!cancelled) setAccount(other?.username ?? null);
         })();
         return () => {
             cancelled = true;
         };
     }, [selectedId]);
 
-    const context: CliContext = useMemo(() => {
-        const group = groups.find((g) => selected && g.tunnel_ids.includes(selected.id)) ?? groups.find((g) => g.tunnel_ids.length > 0) ?? null;
-        const other = sorted.find((t) => t.id !== selected?.id) ?? null;
-        return {
-            base,
-            tunnel: selected?.host_friendly_name ?? null,
-            account,
-            other: other?.host_friendly_name ?? null,
-            label: pickLabel(tunnels, selected),
-            group: group?.name ?? null,
-            snippet: snippet ? { name: snippet.name, vars: snippet.variables.filter((v) => !v.default).map((v) => v.name) } : null,
-        };
-    }, [base, selected, account, sorted, tunnels, groups, snippet]);
+    const context = useCliContext(sorted, selected, account);
 
     // 平台：UA 先猜（render 時讀，伺服器端 = 還不知道），Chromium 再回報架構；自己選過的優先。
     // The platform: the UA guess (read while rendering; unknown on the server), then Chromium's architecture; a pick wins.
@@ -184,7 +147,7 @@ export function useCliPage() {
 
     return {
         loading,
-        base,
+        base: context.base,
         username: user?.username ?? "",
         tunnels: sorted,
         selected,

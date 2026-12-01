@@ -15,7 +15,7 @@ Tokens and CLI sign-ins live on the **API** page in the web (sidebar **Integrati
 
 ## Install
 
-The easy way is the **CLI** page in the web (sidebar **Commands → CLI**). It picks the install command for your computer from your browser, gives you the sign-in command for your server, and fills its examples with your own tunnels, accounts, labels, groups and snippets.
+The easy way is the **CLI** page in the web (sidebar **Commands → CLI**). It picks the install command for your computer from your browser, gives you the sign-in command for your server, and lists every command. The examples are on the **Command sheet** next to it (sidebar **Commands**), filled in with your own tunnels, accounts, labels, groups and snippets; `telepy examples` shows the same ones in the terminal.
 
 By hand, it goes like this. Every Telepy release from `v2.8.0` on carries the CLI for:
 

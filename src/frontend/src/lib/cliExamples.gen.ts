@@ -1,12 +1,13 @@
 // 由 src/cli/src/examples.rs 產生（`UPDATE_CLI_EXAMPLES=1 npm test`），不要手改。
 // Generated from src/cli/src/examples.rs (`UPDATE_CLI_EXAMPLES=1 npm test`); don't edit by hand.
 
-export type CliTopicId = "everyday" | "forward" | "many" | "files" | "sessions" | "toolbox" | "network" | "ci" | "setup";
+export type CliTopicId = "everyday" | "forward" | "vpn" | "many" | "files" | "sessions" | "toolbox" | "network" | "ci" | "setup";
 
 /** 主題順序；`intro` = 有沒有開頭一句（`cli.topic.<id>Intro`）。/ Topic order; `intro` = has an opening sentence. */
 export const CLI_EXAMPLE_TOPICS = [
     { id: "everyday", intro: false },
     { id: "forward", intro: true },
+    { id: "vpn", intro: true },
     { id: "many", intro: false },
     { id: "files", intro: false },
     { id: "sessions", intro: false },
@@ -30,17 +31,17 @@ export const CLI_EXAMPLES = [
     { id: "lanWeb", topic: "forward", lines: ["telepy forward <tunnel>@<account> 192.168.1.20:8080 --open"], needs: ["tunnels:read", "ssh-key"], output: ["http://localhost:8080/", "Forwarding http://localhost:8080/ → 192.168.1.20:8080 behind office-pi. Press Ctrl+C to stop."] },
     { id: "forward", topic: "forward", lines: ["telepy forward <tunnel>@<account> localhost:80 --local 8080"], needs: ["tunnels:read", "ssh-key"], output: ["http://localhost:8080/", "Forwarding http://localhost:8080/ → localhost:80 behind office-pi. Press Ctrl+C to stop."] },
     { id: "forwardLan", topic: "forward", lines: ["telepy forward <tunnel>@<account> 192.168.1.1:443 --local 8443"], needs: ["tunnels:read", "ssh-key"], output: ["https://localhost:8443/", "Forwarding https://localhost:8443/ → 192.168.1.1:443 behind office-pi. Press Ctrl+C to stop."] },
-    { id: "vpn", topic: "forward", lines: ["telepy vpn <tunnel>@<account> 192.168.1.0/24"], needs: ["tunnels:read", "ssh-key"], output: [] },
-    { id: "vpnService", topic: "forward", lines: ["telepy vpn-service install", "telepy vpn-service remove"], needs: [], output: [] },
-    { id: "vpnAll", topic: "forward", lines: ["telepy vpn <tunnel>@<account> --all"], needs: ["tunnels:read", "ssh-key"], output: [] },
-    { id: "vpnCheck", topic: "forward", lines: ["telepy vpn <tunnel>@<account> --all --check --probe 192.168.1.20:22"], needs: ["tunnels:read", "ssh-key"], output: [] },
-    { id: "vpnDns", topic: "forward", lines: ["telepy vpn <tunnel>@<account> 192.168.1.0/24 --dns-domain corp.lan"], needs: ["tunnels:read", "ssh-key"], output: [] },
-    { id: "vpnDnsServer", topic: "forward", lines: ["telepy vpn <tunnel>@<account> 192.168.1.0/24 --dns-domain corp.lan --dns-server 192.168.1.1"], needs: ["tunnels:read", "ssh-key"], output: [] },
-    { id: "vpnCarrier", topic: "forward", lines: ["telepy vpn <tunnel>@<account> 192.168.1.0/24 --carrier"], needs: ["tunnels:read", "ssh-key"], output: [] },
     { id: "forwardMany", topic: "forward", lines: ["telepy ssh <tunnel>@<account> -N -L 8080:localhost:80 -L 15432:localhost:5432"], needs: ["tunnels:read", "ssh-key"], output: [] },
     { id: "forwardSocks", topic: "forward", lines: ["telepy ssh <tunnel>@<account> -N -D 1080"], needs: ["tunnels:read", "ssh-key"], output: [] },
     { id: "forwardRemote", topic: "forward", lines: ["telepy ssh <tunnel>@<account> -N -R 9000:localhost:3000"], needs: ["tunnels:read", "ssh-key"], output: [] },
     { id: "forwardRustdesk", topic: "forward", lines: ["telepy forward <tunnel>@<account> localhost:21118 --local 21118"], needs: ["tunnels:read", "ssh-key"], output: ["localhost:21118", "Forwarding localhost:21118 → localhost:21118 behind office-pi. Press Ctrl+C to stop."] },
+    { id: "vpn", topic: "vpn", lines: ["telepy vpn <tunnel>@<account> 192.168.1.0/24"], needs: ["tunnels:read", "ssh-key"], output: [] },
+    { id: "vpnService", topic: "vpn", lines: ["telepy vpn-service install", "telepy vpn-service remove"], needs: [], output: [] },
+    { id: "vpnAll", topic: "vpn", lines: ["telepy vpn <tunnel>@<account> --all"], needs: ["tunnels:read", "ssh-key"], output: [] },
+    { id: "vpnCheck", topic: "vpn", lines: ["telepy vpn <tunnel>@<account> --all --check --probe 192.168.1.20:22"], needs: ["tunnels:read", "ssh-key"], output: [] },
+    { id: "vpnDns", topic: "vpn", lines: ["telepy vpn <tunnel>@<account> 192.168.1.0/24 --dns-domain corp.lan"], needs: ["tunnels:read", "ssh-key"], output: [] },
+    { id: "vpnDnsServer", topic: "vpn", lines: ["telepy vpn <tunnel>@<account> 192.168.1.0/24 --dns-domain corp.lan --dns-server 192.168.1.1"], needs: ["tunnels:read", "ssh-key"], output: [] },
+    { id: "vpnCarrier", topic: "vpn", lines: ["telepy vpn <tunnel>@<account> 192.168.1.0/24 --carrier"], needs: ["tunnels:read", "ssh-key"], output: [] },
     { id: "exec", topic: "many", lines: ["telepy exec <tunnel> -- uptime"], needs: ["ssh:exec"], output: ["13:13  up 21 days, 17:24, 1 user, load averages: 2.67 2.07 2.18"] },
     { id: "execTwo", topic: "many", lines: ["telepy exec <tunnel> <tunnel2> -- df -h /"], needs: ["ssh:exec"], output: ["office-pi | Filesystem        Size    Used   Avail Capacity iused ifree %iused  Mounted on", "office-pi | /dev/disk3s1s1   460Gi    13Gi   143Gi     9%    484k  1.5G    0%   /", "nas-box | Filesystem        Size    Used   Avail Capacity iused ifree %iused  Mounted on", "nas-box | /dev/disk3s1s1   460Gi    13Gi   143Gi     9%    484k  1.5G    0%   /", "office-pi | exit 0", "nas-box | exit 0", "2 ok, 0 failed"] },
     { id: "execLabel", topic: "many", lines: ["telepy exec --label <label> -- systemctl is-active nginx"], needs: ["ssh:exec"], output: [] },

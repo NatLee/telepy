@@ -11,7 +11,7 @@
  */
 import type { TranslationKey } from "../locales/en.ts";
 import { CLI_EXAMPLES, type CliTopicId } from "./cliExamples.gen.ts";
-import { invokedCommands } from "./cliGuide.ts";
+import { invokedCommands, type CliNeed } from "./cliGuide.ts";
 import { fold, queryWords, score, type Field } from "./fuzzy.ts";
 import { RECIPES, TELEPY_EXAMPLE, TELEPY_RSYNC_EXAMPLE, recipeWays, type RecipeId, type Way } from "./forwardRecipes.ts";
 
@@ -35,6 +35,8 @@ export interface CatalogueEntry {
     keywords: string[];
     /** 範例輸出（`examples.rs` 的 `output`；任務沒有）。/ The sample output (`output` in examples.rs; tasks have none). */
     output: readonly string[];
+    /** 要什麼（scope 或 `ssh-key`，`examples.rs` 的 `needs`）。/ What it needs (a scope or `ssh-key`, `needs` in examples.rs). */
+    needs: readonly CliNeed[];
 }
 
 /** 這些 telepy 子指令只是包住系統的 OpenSSH / rsync：單純的 ssh 也做得到。/ These telepy subcommands wrap the system's OpenSSH / rsync, so plain ssh can do the same. */
@@ -52,9 +54,19 @@ export const TASK_KEYWORDS: Record<RecipeId, string[]> = {
     rustdesk: ["rustdesk", "remote desktop", "21118", "遠端桌面", "リモートデスクトップ"],
 };
 
-const TASK_TOPIC: Record<RecipeId, CliTopicId> = { local: "forward", lan: "forward", socks: "forward", remote: "forward", rustdesk: "forward", jump: "everyday", copy: "files", vpn: "network" };
-
 const example = (id: string) => CLI_EXAMPLES.find((e) => e.id === id);
+
+/**
+ * 任務放在哪個主題：它的 telepy 寫法（`TELEPY_EXAMPLE`）在 `examples.rs` 的哪個主題就是哪個，不另外寫一份對照（以前
+ * 另寫的那份把 VPN 放進「網路與瀏覽器」，CLI 頁卻在「埠轉發」）。
+ * A task's topic is the topic of its telepy form in examples.rs, never a second table (the old one put VPN under
+ * "Network & browser" while the CLI page had it under "Port forwarding").
+ */
+export function taskTopic(id: RecipeId): CliTopicId {
+    const ex = TELEPY_EXAMPLE[id] ? example(TELEPY_EXAMPLE[id]!) : undefined;
+    if (!ex) throw new Error(`task ${id} has no telepy example to take its topic from`);
+    return ex.topic;
+}
 
 /** 整張目錄：任務在前（照速查頁的順序），再來是沒有併進任務的 CLI 範例（照 examples.rs 的順序）。/ The whole catalogue: tasks first, then the CLI examples not folded into a task. */
 export function catalogue(): CatalogueEntry[] {
@@ -66,13 +78,14 @@ export function catalogue(): CatalogueEntry[] {
             id: `task:${r.id}`,
             kind: "task",
             recipe: r.id,
-            topic: TASK_TOPIC[r.id],
+            topic: taskTopic(r.id),
             ways: recipeWays(r),
             title: r.title,
             alsoKeys: ex.flatMap((e) => [`cli.ex.${e.id}`, `cli.ex.${e.id}Note`] as TranslationKey[]),
             lines: ex.flatMap((e) => [...e.lines]),
             keywords: [r.flag, ...TASK_KEYWORDS[r.id]],
             output: [],
+            needs: [...new Set(ex.flatMap((e) => e.needs as readonly CliNeed[]))],
         };
     });
     const examples: CatalogueEntry[] = CLI_EXAMPLES.filter((e) => !folded.has(e.id)).map((e) => {
@@ -89,6 +102,7 @@ export function catalogue(): CatalogueEntry[] {
             lines: [...e.lines],
             keywords: [],
             output: e.output,
+            needs: e.needs as readonly CliNeed[],
         };
     });
     return [...tasks, ...examples];
@@ -156,12 +170,6 @@ export function searchCatalogue(entries: CatalogueEntry[], query: string, dicts:
     });
     hits.sort((a, b) => b.score - a.score || a.order - b.order);
     return hits.map(({ entry, score: s, via }) => ({ entry, score: s, via }));
-}
-
-/** 範例的指令填上這個人的通道名稱（其他的 `<…>` 留著讓人自己填）。/ An example's lines with this person's tunnel filled in; other `<…>` stay. */
-export function fillTunnel(lines: string[], tunnel: string): string[] {
-    const safe = /^[A-Za-z0-9._@%+=:,/-]+$/.test(tunnel) ? tunnel : `'${tunnel.replace(/'/g, `'\\''`)}'`;
-    return lines.map((l) => l.replaceAll("<tunnel>", safe));
 }
 
 /** 這張目錄裡每個工具做得到幾件事（對照圖的數字）。/ How many entries each tool can do (the comparison's numbers). */

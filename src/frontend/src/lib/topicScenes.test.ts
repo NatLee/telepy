@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { en } from "../locales/en.ts";
 import { CLI_EXAMPLE_TOPICS } from "./cliExamples.gen.ts";
-import { SPOT_TITLE, TOPIC_SCENES, fillAccount, topicWhat } from "./topicScenes.ts";
+import { SPOT_TITLE, TOPIC_SCENES, topicWhat } from "./topicScenes.ts";
 
 const has = (k: string) => typeof (en as Record<string, string>)[k] === "string";
 
@@ -23,10 +23,4 @@ test("a path is one line through Telepy: a link between every two spots, all of 
         }
         for (const l of scene.links) assert.ok(has(l), `${id}: ${l}`);
     }
-});
-
-test("the account is filled in only when it is safe to paste", () => {
-    assert.deepEqual(fillAccount(["telepy ssh pi@<account>", "telepy ls"], "ubuntu"), ["telepy ssh pi@ubuntu", "telepy ls"]);
-    assert.deepEqual(fillAccount(["telepy ssh pi@<account>"], null), ["telepy ssh pi@<account>"]);
-    assert.deepEqual(fillAccount(["telepy ssh pi@<account>"], "a b; rm"), ["telepy ssh pi@<account>"]);
 });

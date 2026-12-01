@@ -13,7 +13,6 @@
  * is the set of icon tiles that leads into a topic there.
  */
 import React from "react";
-import Link from "next/link";
 import {
     Activity,
     AppWindow,
@@ -51,17 +50,18 @@ import {
     Wrench,
     type LucideIcon,
 } from "lucide-react";
-import { CommandLine, ExampleOutput } from "@/components/cli/CliBlocks";
+import { CommandLine, ExampleOutput, NeedChips } from "@/components/cli/CliBlocks";
 import { WayMarks } from "@/components/cheatsheet/WayMarks";
 import { ForwardKinds } from "@/components/flow/ForwardKinds";
 import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
 import { Button } from "@/components/ui/button";
+import { CodeBlock } from "@/components/ui/CodeBlock";
 import { FlagText } from "@/components/ui/flag-text";
 import { NativeSelect } from "@/components/ui/native-select";
 import { useI18n } from "@/lib/i18n";
-import { invokedCommands, topicIntro } from "@/lib/cliGuide";
-import { fillTunnel, type CatalogueEntry, type Way } from "@/lib/sheetCatalogue";
-import { SPOT_TITLE, TOPIC_SCENES, fillAccount, topicWhat, type SceneSpot } from "@/lib/topicScenes";
+import { LOGIN_SCOPES, PLACEHOLDER, fillExample, githubActions, invokedCommands, shq, topicIntro, type CliContext, type CliNeed } from "@/lib/cliGuide";
+import type { CatalogueEntry, Way } from "@/lib/sheetCatalogue";
+import { SPOT_TITLE, TOPIC_SCENES, topicWhat, type SceneSpot } from "@/lib/topicScenes";
 import type { CliTopicId } from "@/lib/cliExamples.gen";
 import type { RecipeId } from "@/lib/forwardRecipes";
 import type { TranslationKey } from "@/locales/en";
@@ -74,6 +74,7 @@ const topicLabel = (id: CliTopicId) => `cli.topic.${id}` as TranslationKey;
 export const TOPIC_ICON: Record<CliTopicId, LucideIcon> = {
     everyday: Terminal,
     forward: ArrowRightLeft,
+    vpn: Network,
     many: Server,
     files: Files,
     sessions: MonitorPlay,
@@ -140,10 +141,18 @@ function TopicPath({ topic }: { topic: CliTopicId }) {
     );
 }
 
-function Example({ entry, tunnel, account }: { entry: CatalogueEntry; tunnel: string; account: string | null }) {
+/**
+ * 範例旁邊只標預設登入沒有的東西：要你的 SSH 金鑰（系統的 OpenSSH），或只有 API token 才有的 `tunnels:manage`。
+ * 其他 scope 預設的 `telepy login` 都會要，每列都標只是一排一樣的 chip。
+ * Next to an example, only what the default sign-in lacks: your SSH key (the system's OpenSSH) or `tunnels:manage`
+ * (tokens only). Every other scope comes with the default `telepy login`, so marking them would be the same chips on every row.
+ */
+const notByDefault = (needs: readonly CliNeed[]): CliNeed[] => needs.filter((n) => !LOGIN_SCOPES.includes(n));
+
+function Example({ entry, context }: { entry: CatalogueEntry; context: CliContext }) {
     const { t } = useI18n();
     const Icon = COMMAND_ICON[firstCommand(entry.lines)] ?? SquareTerminal;
-    const lines = fillAccount(fillTunnel(entry.lines, tunnel), account);
+    const lines = fillExample(entry.lines, context);
     return (
         <li className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 px-4 py-3.5">
             <span className="grid size-9 place-items-center rounded-lg bg-muted text-foreground" aria-hidden>
@@ -153,6 +162,7 @@ function Example({ entry, tunnel, account }: { entry: CatalogueEntry; tunnel: st
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                         <h3 className="min-w-0 text-sm text-foreground [overflow-wrap:anywhere]">{t(entry.title)}</h3>
                         <WayMarks ways={entry.ways} />
+                        <NeedChips needs={notByDefault(entry.needs)} />
                     </div>
                     {entry.note && <p className="text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]"><FlagText text={t(entry.note)} /></p>}
             </div>
@@ -178,6 +188,25 @@ function Example({ entry, tunnel, account }: { entry: CatalogueEntry; tunnel: st
     );
 }
 
+/** 「腳本與 CI」最後一列：GitHub Actions 的 job（檔案範本，不在 CLI 裡）。/ The last row of "Scripts & CI": a GitHub Actions job (a file template the CLI doesn't carry). */
+function CiActions({ context }: { context: CliContext }) {
+    const { t } = useI18n();
+    return (
+        <li className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-3 px-4 py-3.5">
+            <span className="grid size-9 place-items-center rounded-lg bg-muted text-foreground" aria-hidden>
+                <Workflow size={18} />
+            </span>
+            <div className="min-w-0 self-center">
+                <h3 className="min-w-0 text-sm text-foreground [overflow-wrap:anywhere]">{t("cli.ex.ciActions")}</h3>
+                <p className="text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{t("cli.ex.ciActionsNote")}</p>
+            </div>
+            <div className="col-span-2 mt-2 min-w-0 @[52rem]:col-span-1 @[52rem]:col-start-2">
+                <CodeBlock language="yaml" value={githubActions(context.base, context.label ? shq(context.label) : PLACEHOLDER.label)} />
+            </div>
+        </li>
+    );
+}
+
 export type BoardWay = Way | "all";
 
 export interface TopicBoardProps {
@@ -186,9 +215,8 @@ export interface TopicBoardProps {
     topics: readonly CliTopicId[];
     way: BoardWay;
     onWay: (w: BoardWay) => void;
-    /** 填進範例的通道名稱與帳號。/ The tunnel name and account filled into the examples. */
-    tunnel: string;
-    account: string | null;
+    /** 填進範例的「你的東西」（`useCliContext`，跟 CLI 頁同一份）。/ What fills the examples (`useCliContext`, the same as the CLI page). */
+    context: CliContext;
     onTopic: (id: CliTopicId) => void;
     onTask: (id: RecipeId) => void;
     onBack: () => void;
@@ -196,8 +224,8 @@ export interface TopicBoardProps {
     onCompare?: () => void;
 }
 
-export function TopicBoard({ topic, entries, topics, way, onWay, tunnel, account, onTopic, onTask, onBack, onCompare }: TopicBoardProps) {
-    const { t } = useI18n();
+export function TopicBoard({ topic, entries, topics, way, onWay, context, onTopic, onTask, onBack, onCompare }: TopicBoardProps) {
+    const { t, tn } = useI18n();
     const headId = React.useId();
     const Icon = TOPIC_ICON[topic];
     const inTopic = entries.filter((e) => e.topic === topic);
@@ -210,7 +238,8 @@ export function TopicBoard({ topic, entries, topics, way, onWay, tunnel, account
         { value: "telepy", label: "telepy" },
         { value: "ssh", label: "ssh" },
     ];
-    const anyPlaceholder = shown.some((e) => fillAccount(fillTunnel(e.lines, tunnel), account).some((l) => /<[^<>\s]+>/.test(l)));
+    const anyPlaceholder = shown.some((e) => fillExample(e.lines, context).some((l) => /<[^<>\s]+>/.test(l)));
+    const ci = topic === "ci" && way !== "ssh";
     return (
         <div className="min-w-0 space-y-3">
             {/* 窄螢幕：回到任務 + 換主題。/ Narrow screens: back to the tasks, and the topic select. */}
@@ -276,16 +305,17 @@ export function TopicBoard({ topic, entries, topics, way, onWay, tunnel, account
                         ))}
                     </div>
                 </header>
-                {shown.length === 0 ? (
+                {shown.length === 0 && !ci ? (
                     <p className="px-4 py-8 text-center text-sm text-muted-foreground">{t("sheet.topic.noneSsh")}</p>
                 ) : (
                     <ul className="divide-y divide-border">
-                        {shown.map((e) => <Example key={e.id} entry={e} tunnel={tunnel} account={account} />)}
+                        {shown.map((e) => <Example key={e.id} entry={e} context={context} />)}
+                        {ci && <CiActions context={context} />}
                     </ul>
                 )}
                 <footer className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-border px-4 py-2.5 text-xs text-muted-foreground">
                     <span>{anyPlaceholder ? t("sheet.search.fillHint") : ""}</span>
-                    <Link href="/tunnels/cli?tab=examples" prefetch={false} className="underline underline-offset-2 hover:text-foreground">{t("sheet.search.openCli")}</Link>
+                    <span>{tn("cli.ex.inTerminal", { cmd: <code className="font-mono text-foreground">telepy examples {topic}</code> })}</span>
                 </footer>
             </section>
         </div>

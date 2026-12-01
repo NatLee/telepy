@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { firstOpenStep } from "./stepTabs.ts";
+import { CLI_EXAMPLES } from "./cliExamples.gen.ts";
 import {
     CLI_COMMANDS,
     COMPLETION_SETUP,
@@ -11,8 +12,8 @@ import {
     archiveName,
     cliHost,
     cliLanes,
-    cliRecipes,
     examplesForCommand,
+    fillExample,
     invokedCommands,
     topicIntro,
     CLI_SUBCOMMANDS,
@@ -114,6 +115,14 @@ const FULL: CliContext = {
 };
 const EMPTY: CliContext = { base: "", tunnel: null, account: null, other: null, label: null, group: null, snippet: null };
 
+/** 一個主題的範例，照網頁的填法（指令速查與 CLI 頁都用 `fillExample`）。/ A topic's examples, filled the way the web does. */
+function cliRecipes(topic: (typeof CLI_TOPICS)[number], c: CliContext) {
+    return CLI_EXAMPLES.filter((e) => e.topic === topic).map((e) => {
+        const lines = fillExample(e.lines, c);
+        return { id: e.id, title: `cli.ex.${e.id}`, note: `cli.ex.${e.id}Note`, command: { value: lines.join("\n") }, needs: e.needs as readonly string[], placeholder: lines.some((l) => /<[a-z0-9]+>/.test(l)) };
+    });
+}
+
 test("examples use the person's own names, quoted", () => {
     const all = CLI_TOPICS.flatMap((topic) => cliRecipes(topic, FULL));
     const cmd = (id: string) => all.find((r) => r.id === id)!.command.value;
@@ -122,7 +131,7 @@ test("examples use the person's own names, quoted", () => {
     assert.equal(cmd("execTwo"), "telepy exec box nas -- df -h /");
     assert.equal(cmd("execGroup"), "telepy exec --group 'Home lab' -- free -h");
     assert.equal(cmd("run"), "telepy run 'restart service' box --var svc=…");
-    assert.match(cmd("ciActions"), /TELEPY_URL: https:\/\/telepy\.example\.com/);
+    assert.match(githubActions(FULL.base, FULL.label!), /TELEPY_URL: https:\/\/telepy\.example\.com/);
     assert.ok(all.every((r) => !r.placeholder), "nothing is a placeholder when everything is known");
     // 每個範例都有自己的翻譯 key。/ Every example has its own keys.
     const ids = all.map((r) => r.id);

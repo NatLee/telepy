@@ -111,4 +111,4 @@ export function shared(f: OverlapFamily): string[] {
 /** 速查頁的任務屬於哪一組（沒有重疊工具的任務不在這裡）。/ The family a sheet task belongs to (tasks without overlapping tools are absent). */
 export const TASK_FAMILY: Partial<Record<string, FamilyId>> = { local: "reach", lan: "reach", socks: "reach", remote: "reach", vpn: "reach", copy: "files" };
 /** CLI 主題屬於哪一組。/ The family of a CLI topic. */
-export const TOPIC_FAMILY: Partial<Record<string, FamilyId>> = { forward: "reach", files: "files", many: "run", toolbox: "run" };
+export const TOPIC_FAMILY: Partial<Record<string, FamilyId>> = { forward: "reach", vpn: "reach", files: "files", many: "run", toolbox: "run" };

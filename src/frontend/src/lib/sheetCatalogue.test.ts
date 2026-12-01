@@ -5,7 +5,7 @@ import { zhTW } from "../locales/zh-TW.ts";
 import { ja } from "../locales/ja.ts";
 import { CLI_EXAMPLES } from "./cliExamples.gen.ts";
 import { RECIPES } from "./forwardRecipes.ts";
-import { TASK_KEYWORDS, catalogue, fillTunnel, searchCatalogue, wayCounts } from "./sheetCatalogue.ts";
+import { TASK_KEYWORDS, catalogue, searchCatalogue, taskTopic, wayCounts } from "./sheetCatalogue.ts";
 
 const dicts = { en, "zh-TW": zhTW, ja };
 const all = catalogue();
@@ -79,13 +79,18 @@ test("`via` names the language that matched when it isn't the interface's", () =
     assert.equal(hit("whole network", "zh-TW").via, "en");
     assert.equal(hit("whole network", "en").via, null);
     // 靠主題名「Port forwarding」找到的範例，不會被說成「也叫做 …」。/ An example found by its topic name isn't given an "also called".
-    const byTopic = searchCatalogue(all, "port forward", dicts, "zh-TW").filter((h) => h.entry.kind === "example" && h.entry.example?.startsWith("vpn"));
-    assert.ok(byTopic.every((h) => h.via === null), JSON.stringify(byTopic.map((h) => [h.entry.id, h.via])));
+    // （lanWeb 的標題與說明都沒有 "port forward"，只能靠主題名找到。/ lanWeb's title and note don't say it; only its topic does.）
+    const byTopic = searchCatalogue(all, "port forward", dicts, "zh-TW").find((h) => h.entry.id === "ex:lanWeb");
+    assert.ok(byTopic && byTopic.via === null, JSON.stringify(byTopic));
 });
 
-test("example lines get the person's tunnel", () => {
-    assert.deepEqual(fillTunnel(["telepy status <tunnel>", "telepy ssh <tunnel>@<account>"], "office-pi"), ["telepy status office-pi", "telepy ssh office-pi@<account>"]);
-    assert.deepEqual(fillTunnel(["telepy status <tunnel>"], "my box"), ["telepy status 'my box'"]);
+test("a task sits in the topic of its telepy example, so the sheet and the CLI agree", () => {
+    for (const e of catalogue().filter((x) => x.kind === "task")) assert.equal(e.topic, taskTopic(e.recipe!), e.id);
+    // VPN 是自己的主題：任務和它的每個範例都在那裡（以前三個地方三種分法）。/ VPN is its own topic: the task and every vpn example.
+    assert.equal(taskTopic("vpn"), "vpn");
+    const vpn = catalogue().filter((e) => e.lines.some((l) => /^telepy vpn(-service)? /.test(l)));
+    assert.ok(vpn.length >= 7, String(vpn.length));
+    for (const e of vpn) assert.equal(e.topic, "vpn", e.id);
 });
 
 test("a device's IP or status is found by those words, in every language", () => {
