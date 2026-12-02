@@ -412,7 +412,7 @@ telepy vpn box --all --check --probe 192.168.1.20:22   # 先試試看，不需�
 
 | | 會發生什麼事 |
 | --- | --- |
-| 這台電腦 | 一張網路卡（`utun` / `tun`；Windows 上是名叫 `telepy` 的 Wintun 網路卡），每個網段一條路由；用 `--dns-domain` 時再加上 `/etc/resolver/<網域>`（macOS）、這張網卡的 systemd-resolved 設定（Linux）或一條名稱解析原則規則（Windows）。按 Ctrl+C 全部收掉。 |
+| 這台電腦 | 一張網路卡（`utun` / `tun`；Windows 上是名叫 `telepy` 的 Wintun 網路卡），每個網段一條路由；用 `--dns-domain` 時再加上 `/etc/resolver/<網域>`（macOS）、這張網卡的 systemd-resolved 設定（Linux）或一條名稱解析原則規則（Windows）。按 Ctrl+C 全部收掉。如果 `telepy vpn` 是被強制結束（或電腦斷電），網路卡和它的路由會自己消失，其他留下的東西由下一次 `telepy vpn` 收掉。 |
 | 中間 | 一條經過 Telepy 的 SSH 連線（127.0.0.1 上的 `ssh -D`）。斷了的話 `telepy vpn` 會隔 1、2、4… 最多 30 秒重連，這段期間網路卡會留著。 |
 | 裝置上 | 它的 sshd 用你登入的帳號開出每條連線；加 `--carrier` 時還有 carrier 的 `vpn-agent`，只在 VPN 開著時跑 |
 | 名稱（`--dns-domain`） | 這台電腦用 198.18.128.0/17 裡的替身位址回答這個網域底下的名稱；連到替身位址的連線會用名稱交給裝置，由裝置的 sshd 照裝置自己的方式查（`/etc/hosts`、它的 DNS 伺服器…） |

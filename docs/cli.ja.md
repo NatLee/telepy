@@ -412,7 +412,7 @@ telepy vpn box --all --check --probe 192.168.1.20:22   # まず試す（管理�
 
 | | 何が起きるか |
 | --- | --- |
-| このコンピューター | ネットワークデバイス（`utun` / `tun`、Windows では `telepy` という名前の Wintun アダプター）と、ネットワークごとのルート。`--dns-domain` を使うときは `/etc/resolver/<ドメイン>`（macOS）、そのデバイスの systemd-resolved 設定（Linux）、または名前解決ポリシーのルール（Windows）も。Ctrl+C ですべて削除します。 |
+| このコンピューター | ネットワークデバイス（`utun` / `tun`、Windows では `telepy` という名前の Wintun アダプター）と、ネットワークごとのルート。`--dns-domain` を使うときは `/etc/resolver/<ドメイン>`（macOS）、そのデバイスの systemd-resolved 設定（Linux）、または名前解決ポリシーのルール（Windows）も。Ctrl+C ですべて削除します。`telepy vpn` が強制終了された場合（電源が落ちた場合も）、ネットワークデバイスとそのルートは自然に消え、残ったものは次の `telepy vpn` が削除します。 |
 | その間 | Telepy を通る SSH 接続 1 本（127.0.0.1 の `ssh -D`）。切れたら `telepy vpn` が 1、2、4…最大 30 秒おきにつなぎ直し、その間もネットワークデバイスは残ります。 |
 | デバイス | その sshd が、ログインしたアカウントで各接続を開きます。`--carrier` のときは carrier の `vpn-agent` も、VPN が動いている間だけ動きます |
 | 名前（`--dns-domain`） | このコンピューターが、ドメインの名前に 198.18.128.0/17 の代わりのアドレスで答えます。そのアドレスへの接続は名前のままデバイスに渡り、デバイスの sshd がデバイス自身の方法（`/etc/hosts`、その DNS サーバー…）で名前を引きます |
