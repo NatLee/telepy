@@ -190,6 +190,8 @@ struct Ctx {
     tunnel: String,
     account: Option<String>,
     said: std::sync::Mutex<Vec<String>>,
+    /// 終端機訊息的開頭（`telepy proxy` / `telepy vpn`）。/ How terminal notes start (`telepy proxy` / `telepy vpn`).
+    label: &'static str,
 }
 
 impl Ctx {
@@ -202,7 +204,7 @@ impl Ctx {
             return;
         }
         said.push(key);
-        eprintln!("telepy proxy: {message}");
+        eprintln!("{}: {message}", self.label);
         if let Some(a) = advice(code, &self.api.server) {
             eprintln!("  {a}");
         }
@@ -348,7 +350,7 @@ pub fn run(api: Api, tunnel: String, account: Option<String>, port: u16, ready: 
     rt.block_on(async move {
         let listener = TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("port {port} on this computer is taken; pick another with --port"))?;
         let port = listener.local_addr()?.port();
-        let ctx = Arc::new(Ctx { api: Arc::new(api), tunnel, account, said: Default::default() });
+        let ctx = Arc::new(Ctx { api: Arc::new(api), tunnel, account, said: Default::default(), label: "telepy proxy" });
         // 先試一條不存在的目標前，確認 token 與通道沒問題：連裝置自己的一個幾乎一定關著的 port 太吵，改成直接讓第一條真的連線說話。
         // No probe connection here: the first real connection reports any problem (once), which is quieter than a made-up one.
         ready(port);
@@ -371,6 +373,80 @@ pub fn run(api: Api, tunnel: String, account: Option<String>, port: u16, ready: 
         Ok::<i32, anyhow::Error>(0)
     })
     .map_err(|e| anyhow!("{e:#}"))
+}
+
+/// 在背景跑的本機 SOCKS5（`telepy vpn --over proxy` 用）：跟 `telepy proxy` 同一套轉接，只是 port 隨便挑、不印說明、
+/// 不接 Ctrl-C，由 [`Background`] 被丟掉或 [`Background::stop`] 時收工。每條連線各自一條 WebSocket，所以沒有「斷線重連」這回事。
+/// A local SOCKS5 in the background (for `telepy vpn --over proxy`): the same relaying as `telepy proxy`, but on any free
+/// port, without the banner or Ctrl-C handling; it stops when the [`Background`] is dropped or stopped. Each connection
+/// is its own WebSocket, so there is nothing to reconnect.
+pub struct Background {
+    pub port: u16,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Background {
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+impl Drop for Background {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// 開背景 SOCKS5，回傳它聽的 port。/ Start the background SOCKS5; returns the port it listens on.
+pub fn spawn(api: Api, tunnel: String, account: Option<String>, label: &'static str) -> Result<Background> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = std::sync::mpsc::channel::<std::result::Result<u16, String>>();
+    let flag = stop.clone();
+    let thread = std::thread::spawn(move || {
+        let rt = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
+            Ok(rt) => rt,
+            Err(e) => {
+                let _ = tx.send(Err(e.to_string()));
+                return;
+            }
+        };
+        rt.block_on(async move {
+            let listener = match TcpListener::bind(("127.0.0.1", 0)).await.and_then(|l| l.local_addr().map(|a| (l, a.port()))) {
+                Ok((l, port)) => {
+                    let _ = tx.send(Ok(port));
+                    l
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e.to_string()));
+                    return;
+                }
+            };
+            let ctx = Arc::new(Ctx { api: Arc::new(api), tunnel, account, said: Default::default(), label });
+            while !flag.load(Ordering::Relaxed) {
+                tokio::select! {
+                    accepted = listener.accept() => {
+                        let Ok((client, _)) = accepted else { continue };
+                        let ctx = ctx.clone();
+                        tokio::spawn(async move {
+                            let _ = serve(ctx, client).await;
+                        });
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+                }
+            }
+        });
+        // 收工時還在轉的連線跟著 runtime 一起結束。/ Connections still relaying end with the runtime.
+        rt.shutdown_timeout(Duration::from_secs(1));
+    });
+    match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(Ok(port)) => Ok(Background { port, stop, thread: Some(thread) }),
+        Ok(Err(e)) => Err(anyhow!("cannot open a local SOCKS port: {e}")),
+        Err(_) => Err(anyhow!("the local SOCKS port didn't open")),
+    }
 }
 
 #[cfg(test)]
