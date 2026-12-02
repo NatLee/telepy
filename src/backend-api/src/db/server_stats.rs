@@ -64,7 +64,7 @@ pub async fn api_call_buckets(db: &Db, start: &str, end: &str, start_unix: i64) 
 /// Accounts: (all, active, active superusers, distinct accounts with a successful sign-in since `since`).
 pub async fn users(db: &Db, since: &str) -> sqlx::Result<(i64, i64, i64, i64)> {
     let (total, active, admins): (i64, i64, i64) = sqlx::query_as(
-        "SELECT COUNT(*), COALESCE(SUM(is_active), 0), COALESCE(SUM(is_active AND is_superuser), 0) FROM auth_user",
+        "SELECT COUNT(*), COALESCE(SUM(is_active), 0), COALESCE(SUM(is_active AND is_superuser), 0) FROM auth_user WHERE id NOT IN (SELECT user_id FROM telepy_machine_identity)",
     )
     .fetch_one(&db.read)
     .await?;

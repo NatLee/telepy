@@ -56,8 +56,14 @@ const S: &str = "tunnels_tunnelsharing";
 const S_COLS: &str = "id, tunnel_id, shared_by_id, shared_with_id, permission_type, shared_at, updated_at, expires_at, base_permission, permission_until, group_share_id";
 const A: &str = "tunnels_tunnelsharingallowedusername";
 
+/// 機器 token 的身分永遠不是分享的對象：以「我」為鍵的查詢都帶這個條件，所以就算資料表裡有一筆指著它的分享
+/// （正常的 API 建不出來），它也讀不到——權限、允許帳號、列表上的標籤全都不會因此改變。
+/// A machine identity never holds a share: every query keyed on "me" carries this condition, so a row pointing at one
+/// (which the API cannot create) is never read — permission, allowed accounts and list labels stay as they were.
+const A_PERSON: &str = "shared_with_id NOT IN (SELECT user_id FROM telepy_machine_identity)";
+
 pub async fn get(db: &Db, tunnel_id: i64, user_id: i64) -> sqlx::Result<Option<Sharing>> {
-    sqlx::query_as(&format!("SELECT {S_COLS} FROM {S} WHERE tunnel_id = ? AND shared_with_id = ?"))
+    sqlx::query_as(&format!("SELECT {S_COLS} FROM {S} WHERE tunnel_id = ? AND shared_with_id = ? AND {A_PERSON}"))
         .bind(tunnel_id)
         .bind(user_id)
         .fetch_optional(&db.read)
@@ -79,7 +85,7 @@ pub async fn sharee_ids(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<i64>> {
 }
 
 pub async fn user_has_any_share(db: &Db, user_id: i64) -> sqlx::Result<bool> {
-    let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {S} WHERE shared_with_id = ?")).bind(user_id).fetch_one(&db.read).await?;
+    let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {S} WHERE shared_with_id = ? AND {A_PERSON}")).bind(user_id).fetch_one(&db.read).await?;
     Ok(n > 0)
 }
 
@@ -87,12 +93,17 @@ pub async fn user_has_any_share(db: &Db, user_id: i64) -> sqlx::Result<bool> {
 pub async fn permission_context(db: &Db, user_id: i64) -> sqlx::Result<(HashMap<i64, String>, HashMap<i64, i64>)> {
     let mine: Vec<(i64, String)> = sqlx::query_as(&format!(
         "SELECT tunnel_id, CASE WHEN base_permission IS NOT NULL AND permission_until <= ? THEN base_permission ELSE permission_type END \
-         FROM {S} WHERE shared_with_id = ?"
+         FROM {S} WHERE shared_with_id = ? AND {A_PERSON}"
     ))
         .bind(now_db())
         .bind(user_id)
         .fetch_all(&db.read)
         .await?;
+    // 機器身分：自己那條隧道是 VIEW（同 `permissions::machine_effective`）。/ A machine identity: VIEW on its own tunnel.
+    let mine: Vec<(i64, String)> = match super::machines::by_user(db, user_id).await? {
+        Some(m) => vec![(m.tunnel_id, "view".to_string())],
+        None => mine,
+    };
     let counts: Vec<(i64, i64)> = sqlx::query_as(&format!("SELECT tunnel_id, COUNT(*) FROM {S} GROUP BY tunnel_id")).fetch_all(&db.read).await?;
     Ok((mine.into_iter().collect(), counts.into_iter().collect()))
 }
@@ -174,7 +185,7 @@ pub async fn expired(db: &Db) -> sqlx::Result<Vec<Sharing>> {
 
 /// 我被分享的隧道各自到什麼時候（只列有期限的）。/ When each share I hold ends (timed ones only).
 pub async fn my_expiries(db: &Db, user_id: i64) -> sqlx::Result<HashMap<i64, String>> {
-    let rows: Vec<(i64, String)> = sqlx::query_as(&format!("SELECT tunnel_id, expires_at FROM {S} WHERE shared_with_id = ? AND expires_at IS NOT NULL"))
+    let rows: Vec<(i64, String)> = sqlx::query_as(&format!("SELECT tunnel_id, expires_at FROM {S} WHERE shared_with_id = ? AND expires_at IS NOT NULL AND {A_PERSON}"))
         .bind(user_id)
         .fetch_all(&db.read)
         .await?;
@@ -227,12 +238,17 @@ pub async fn tunnels_with_allowed_usernames(db: &Db, user_id: i64) -> sqlx::Resu
     let ids: Vec<i64> = sqlx::query_scalar(&format!(
         "SELECT DISTINCT s.tunnel_id FROM {S} s JOIN {A} a ON a.tunnel_sharing_id = s.id \
          JOIN authorized_keys_reverseserverusernames u ON u.id = a.reverse_server_username_id AND u.reverse_server_id = s.tunnel_id \
-         WHERE s.shared_with_id = ? AND (a.expires_at IS NULL OR a.expires_at > ?)"
+         WHERE s.shared_with_id = ? AND s.{A_PERSON} AND (a.expires_at IS NULL OR a.expires_at > ?)"
     ))
     .bind(user_id)
     .bind(now_db())
     .fetch_all(&db.read)
     .await?;
+    // 機器身分：釘住的帳號還在的話，就是它自己那條隧道。/ A machine identity: its own tunnel, while its pinned account exists.
+    if let Some(m) = super::machines::by_user(db, user_id).await? {
+        let has: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM authorized_keys_reverseserverusernames WHERE reverse_server_id = ? AND username = ?").bind(m.tunnel_id).bind(&m.account).fetch_one(&db.read).await?;
+        return Ok(if has > 0 { [m.tunnel_id].into_iter().collect() } else { HashSet::new() });
+    }
     Ok(ids.into_iter().collect())
 }
 

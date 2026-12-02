@@ -71,7 +71,17 @@ pub fn effective(user_id: i64, tunnel_owner_id: i64, sharing_permission: Option<
     sharing_permission.and_then(Permission::parse).map(Effective::Shared)
 }
 
+/// 機器 token 的身分：自己那條隧道 VIEW，其他一律沒有（純函式）。/ A machine identity: VIEW on its own tunnel, nothing elsewhere (pure).
+pub fn machine_effective(machine_tunnel_id: i64, tunnel_id: i64) -> Option<Effective> {
+    (machine_tunnel_id == tunnel_id).then_some(Effective::Shared(Permission::View))
+}
+
 pub async fn effective_for(db: &Db, user_id: i64, tunnel: &Tunnel) -> sqlx::Result<Option<Effective>> {
+    // 機器身分先判斷，而且只看它自己的那一列：分享表、群組、甚至「它是 owner」都不會給它別的東西。
+    // A machine identity is decided first and from its own row only: no share, group or even ownership gives it more.
+    if let Some(m) = db::machines::by_user(db, user_id).await? {
+        return Ok(machine_effective(m.tunnel_id, tunnel.id));
+    }
     if user_id == tunnel.user_id {
         return Ok(Some(Effective::Owner));
     }
@@ -97,6 +107,10 @@ pub async fn check_share_access(db: &Db, user_id: i64, tunnel: &Tunnel) -> sqlx:
 /// Usable target accounts: everything for owner / ADMIN, exactly the allow-list for other sharees.
 pub async fn allowed_usernames(db: &Db, user_id: i64, tunnel: &Tunnel) -> sqlx::Result<Vec<UsernameWithCreator>> {
     let all = db::tunnels::usernames_for_tunnel(db, tunnel.id).await?;
+    // 機器身分：只有建立時釘住的那個帳號（帳號被刪掉 = 一個都沒有）。/ A machine identity: only its pinned account (deleted = none).
+    if let Some(m) = db::machines::by_user(db, user_id).await? {
+        return Ok(if m.tunnel_id == tunnel.id { all.into_iter().filter(|u| u.username == m.account).collect() } else { vec![] });
+    }
     let eff = effective_for(db, user_id, tunnel).await?;
     match eff {
         Some(e) if e.satisfies(Permission::Admin) => Ok(all),

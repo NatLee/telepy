@@ -69,6 +69,11 @@ pub fn token_client_name(name: &str) -> String {
     format!("API token \"{name}\"")
 }
 
+/// 機器 token 在稽核 / 通知裡的名稱。/ How a machine token is named in audit rows and notifications.
+pub fn machine_client_name(name: &str) -> String {
+    format!("Machine token \"{name}\"")
+}
+
 /// 一個已驗證的 MCP（或 REST 上的委派）呼叫者：哪個使用者、透過哪個 grant / token、允許哪些 scope 與隧道。
 /// An authenticated delegated caller: the user, the grant or token, its scopes and tunnels.
 #[derive(Debug, Clone)]
@@ -153,12 +158,30 @@ async fn resolve_api_token(state: &AppState, secret: &str) -> Result<McpPrincipa
     if !user.is_active {
         return Err(McpAuthError::Invalid);
     }
-    if !crate::api::mfa::enrollment_missing(state, user.id).await.map(|m| m.is_empty()).unwrap_or(false) {
+    // 機器 token：`user` 是它的機器身分，不是人。身分列要在、而且指著 token 記的那條隧道（對不上 = 無效）。
+    // 它沒有第二因素可設，所以不看「必須設兩步驟」；其他檢查照舊。
+    // A machine token: `user` is its machine identity, not a person. The identity row must exist and name the tunnel
+    // the token records (a mismatch = invalid). It has no second factor to enrol, so that requirement is skipped.
+    let machine = match t.machine_tunnel_id {
+        None => false,
+        Some(tunnel_id) => {
+            let m = db::machines::by_user(&state.db, user.id).await.ok().flatten().ok_or(McpAuthError::Invalid)?;
+            if m.tunnel_id != tunnel_id {
+                return Err(McpAuthError::Invalid);
+            }
+            true
+        }
+    };
+    if !machine && !crate::api::mfa::enrollment_missing(state, user.id).await.map(|m| m.is_empty()).unwrap_or(false) {
         return Err(McpAuthError::Invalid);
     }
     let policy = state.features.policy().await.map_err(|_| McpAuthError::Invalid)?;
-    // 「API token」被關掉 = 這個人的 token 全部不能用（跟撤銷一樣）。/ API tokens turned off = every token refused.
-    if !policy.allowed(&user, crate::features::Feature::ApiTokens) {
+    // 「API token」被關掉 = 這個人的 token 全部不能用（跟撤銷一樣）；機器 token 看「機器 token」那個功能
+    // （它的身分沒有個人設定，所以看的是「所有人」那一層 = 全站開關）。
+    // API tokens turned off = every token refused; a machine token follows "Machine tokens" (its identity has no
+    // rule of its own, so that is the everyone level: the site-wide switch).
+    let gate = if machine { crate::features::Feature::MachineTokens } else { crate::features::Feature::ApiTokens };
+    if !policy.allowed(&user, gate) {
         return Err(McpAuthError::Invalid);
     }
     let denied = crate::features::Feature::ALL.into_iter().filter(|f| !policy.allowed(&user, *f)).collect();
@@ -167,7 +190,7 @@ async fn resolve_api_token(state: &AppState, secret: &str) -> Result<McpPrincipa
         user,
         credential: Credential::Token(t.id),
         client_id: t.prefix.clone(),
-        client_name: token_client_name(&t.name),
+        client_name: if machine { machine_client_name(&t.name) } else { token_client_name(&t.name) },
         scopes: t.scopes(),
         ip: None,
         denied,

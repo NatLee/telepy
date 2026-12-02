@@ -32,6 +32,7 @@ const KEY_HOMES: Record<string, SiteTabId> = {
     // API token 的效期：一樣是帳號的事。/ API token lifetime: an account matter too.
     api_token_max_days: "general",
     api_token_allow_never: "general",
+    machine_token_allow_never: "general",
     lan_scan_enabled: "devices",
     device_ip_lookup_url: "devices",
     // 區網掃描辨識網頁時帶的 User-Agent。/ The LAN scan's identify User-Agent.

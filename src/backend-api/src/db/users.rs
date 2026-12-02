@@ -93,8 +93,14 @@ pub struct SocialAccount {
 
 const USER_COLS: &str = "id, password, last_login, is_superuser, username, last_name, email, is_staff, is_active, date_joined, first_name";
 
+/// 「是人」的條件：機器 token 的身分（`db::machines`）也是 auth_user 的列，但不是人，清單、選人、計數都不算它。
+/// `by_id` / `by_username` 不套這個條件（驗證 token 要找得到它）。
+/// The "is a person" condition: a machine token's identity is an auth_user row too, but not a person, so lists,
+/// pickers and counts leave it out. `by_id` / `by_username` do not apply it (resolving a token must find it).
+pub const PEOPLE: &str = "id NOT IN (SELECT user_id FROM telepy_machine_identity)";
+
 pub async fn count(db: &Db) -> sqlx::Result<i64> {
-    sqlx::query_scalar("SELECT COUNT(*) FROM auth_user").fetch_one(&db.read).await
+    sqlx::query_scalar(&format!("SELECT COUNT(*) FROM auth_user WHERE {PEOPLE}")).fetch_one(&db.read).await
 }
 
 pub async fn by_id(db: &Db, id: i64) -> sqlx::Result<Option<User>> {
@@ -104,15 +110,23 @@ pub async fn by_id(db: &Db, id: i64) -> sqlx::Result<Option<User>> {
         .await
 }
 
+/// 以 id 找「人」：機器身分回 None。管理使用者、分享對象、核准人這些「對象必須是人」的地方用這個。
+/// A person by id: None for a machine identity. For every place whose target has to be a person (managing users,
+/// share targets, approvers).
+pub async fn person_by_id(db: &Db, id: i64) -> sqlx::Result<Option<User>> {
+    sqlx::query_as(&format!("SELECT {USER_COLS} FROM auth_user WHERE id = ? AND {PEOPLE}")).bind(id).fetch_optional(&db.read).await
+}
+
+/// 以名稱找人（登入、SSO、SCIM、匯入金鑰）：機器身分找不到。/ A person by name (sign-in, SSO, SCIM, key import): never a machine identity.
 pub async fn by_username(db: &Db, username: &str) -> sqlx::Result<Option<User>> {
-    sqlx::query_as(&format!("SELECT {USER_COLS} FROM auth_user WHERE username = ?"))
+    sqlx::query_as(&format!("SELECT {USER_COLS} FROM auth_user WHERE username = ? AND {PEOPLE}"))
         .bind(username)
         .fetch_optional(&db.read)
         .await
 }
 
 pub async fn all_ordered(db: &Db) -> sqlx::Result<Vec<User>> {
-    sqlx::query_as(&format!("SELECT {USER_COLS} FROM auth_user ORDER BY id"))
+    sqlx::query_as(&format!("SELECT {USER_COLS} FROM auth_user WHERE {PEOPLE} ORDER BY id"))
         .fetch_all(&db.read)
         .await
 }
@@ -120,7 +134,7 @@ pub async fn all_ordered(db: &Db) -> sqlx::Result<Vec<User>> {
 /// `User.objects.exclude(id__in=...)`，回 (id, username, email)。
 pub async fn all_except(db: &Db, exclude: &[i64]) -> sqlx::Result<Vec<(i64, String, String)>> {
     let users: Vec<(i64, String, String)> =
-        sqlx::query_as("SELECT id, username, email FROM auth_user ORDER BY id").fetch_all(&db.read).await?;
+        sqlx::query_as(&format!("SELECT id, username, email FROM auth_user WHERE {PEOPLE} ORDER BY id")).fetch_all(&db.read).await?;
     Ok(users.into_iter().filter(|(id, _, _)| !exclude.contains(id)).collect())
 }
 
@@ -363,7 +377,7 @@ pub async fn usernames_for(db: &Db, ids: &[i64]) -> sqlx::Result<std::collection
 
 /// 啟用中的帳號（id, username），給核准人清單用。/ Active accounts (id, username), for approver pickers.
 pub async fn active_brief(db: &Db) -> sqlx::Result<Vec<(i64, String)>> {
-    sqlx::query_as("SELECT id, username FROM auth_user WHERE is_active = 1 ORDER BY username").fetch_all(&db.read).await
+    sqlx::query_as(&format!("SELECT id, username FROM auth_user WHERE is_active = 1 AND {PEOPLE} ORDER BY username")).fetch_all(&db.read).await
 }
 
 /// 一次載入所有使用者的 language（admin 使用者列表用，避免 N+1）。

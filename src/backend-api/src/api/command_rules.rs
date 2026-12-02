@@ -291,7 +291,7 @@ async fn check_approvers(state: &AppState, me: &User, reach: &Reach, site: bool,
     }
     let allowed = if site { None } else { Some(personal_candidates(state, me, reach).await?) };
     for id in new {
-        let user = db::users::by_id(&state.db, id).await?.filter(|u| u.is_active);
+        let user = db::users::person_by_id(&state.db, id).await?.filter(|u| u.is_active);
         let Some(user) = user else { return Err(ApiError::field("approver_ids", format!("User #{id} is not an active account."))) };
         if let Some(allowed) = &allowed {
             if !allowed.contains(&id) && !user.is_superuser {

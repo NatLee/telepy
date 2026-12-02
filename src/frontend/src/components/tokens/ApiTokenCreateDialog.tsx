@@ -19,7 +19,6 @@ import { CodeBlock } from "@/components/ui/CodeBlock";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Segmented } from "@/components/ui/segmented";
 import { Section } from "@/components/ui/section";
 import { ScopeChoices, TunnelChoice } from "@/components/oauth/ConsentSections";
 import type { ConsentTunnel } from "@/hooks/useOAuthConsent";
@@ -27,18 +26,9 @@ import type { CreateResult, NewTokenBody } from "@/hooks/useApiTokens";
 import { apiFetch } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { matchesTunnel } from "@/lib/oauthFlow";
-import { addDays } from "@/lib/keyExpiry";
-import { DEFAULT_SCOPES, TOKEN_SCOPES, UNUSED_DAYS, tokenExamples, tokenExpiryPresets, tokenExpiryValue, type TokenExpiryPreset, type TokenLimits } from "@/lib/apiTokens";
-import type { TranslationKey } from "@/locales/en";
+import { DEFAULT_SCOPES, TOKEN_SCOPES, tokenExamples, type TokenLimits } from "@/lib/apiTokens";
+import { TokenExpiryField } from "@/components/tokens/TokenExpiryField";
 
-const PRESET_LABEL: Record<TokenExpiryPreset, TranslationKey> = {
-    "7": "tokens.expiry7",
-    "30": "tokens.expiry30",
-    "90": "tokens.expiry90",
-    "365": "tokens.expiry365",
-    custom: "tokens.expiryCustom",
-    never: "tokens.expiryNever",
-};
 
 export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: boolean; onClose: () => void; onCreate: (body: NewTokenBody) => Promise<CreateResult> }) {
     const { t } = useI18n();
@@ -47,10 +37,8 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
     const [mode, setMode] = useState<"all" | "some">("all");
     const [picked, setPicked] = useState<number[]>([]);
     const [query, setQuery] = useState("");
-    const [preset, setPreset] = useState<TokenExpiryPreset>("30");
-    const [customDate, setCustomDate] = useState("");
-    // 選了「不會到期」要勾過確認。/ "Never" needs the tick.
-    const [neverOk, setNeverOk] = useState(false);
+    // 到期欄位（`TokenExpiryField`）回報的值；undefined = 還不能送。/ What the expiry field reports; undefined = not ready.
+    const [expiresAt, setExpiresAt] = useState<string | undefined>(undefined);
     // 站台的 token 規則；還沒載到之前不給「不會到期」（寧可晚一點出現，也不要給了又收回）。
     // The site's token rules; until they load "never" is not offered (better late than offered and taken back).
     const [limits, setLimits] = useState<TokenLimits | null>(null);
@@ -88,14 +76,7 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
     }, [isOpen]);
 
     const shown = useMemo(() => tunnels.filter((x) => matchesTunnel(x.name, query)), [tunnels, query]);
-    const maxDays = limits?.max_days ?? 0;
-    // 舊後端沒有 `allow_never`：照最長效期判斷。/ An older backend has no `allow_never`: go by the lifetime.
-    const allowNever = limits !== null && (limits.allow_never ?? maxDays === 0);
-    const presets = tokenExpiryPresets(maxDays, allowNever);
-    // 站台的上限比現在選的短：退到範圍內最長的那個。/ The site's limit is shorter than the choice: fall back to the longest one inside it.
-    const chosen: TokenExpiryPreset = presets.includes(preset) ? preset : (presets.filter((p) => p !== "custom" && p !== "never").at(-1) ?? "custom");
-    const expiresAt = tokenExpiryValue(chosen, customDate, new Date(), maxDays, allowNever);
-    const valid = name.trim() !== "" && scopes.length > 0 && expiresAt !== undefined && (mode === "all" || picked.length > 0) && (chosen !== "never" || neverOk);
+    const valid = name.trim() !== "" && scopes.length > 0 && expiresAt !== undefined && (mode === "all" || picked.length > 0);
 
     const submit = async () => {
         if (!valid || !expiresAt) return;
@@ -193,43 +174,7 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
                     emptyText={t("tokens.noTunnels")}
                 />
                 {errors.tunnel_ids && <p className="text-xs text-destructive">{errors.tunnel_ids}</p>}
-                <Section as="h2" title={t("tokens.expiry")} description={maxDays > 0 ? `${t("tokens.expiryHint")} ${t("tokens.expiryLimit", { days: maxDays })}` : limits !== null && !allowNever ? `${t("tokens.expiryHint")} ${t("tokens.expiryNoNever")}` : t("tokens.expiryHint")}>
-                    {/* 窄的時候排成三欄（六個選項擠一列會把字折成三行）；用 container query，放大顯示時也對。
-                        Three columns when narrow (six choices in one row fold their labels into three lines); a container query, so it also holds at larger display sizes. */}
-                    <div className="@container">
-                        <Segmented
-                            fullWidth
-                            size="sm"
-                            aria-label={t("tokens.expiry")}
-                            value={chosen}
-                            onChange={(p) => {
-                                setPreset(p);
-                                setNeverOk(false);
-                            }}
-                            options={presets.map((p) => ({ value: p, label: t(PRESET_LABEL[p]) }))}
-                            className={presets.length > 4 ? "@max-md:grid-flow-row @max-md:grid-cols-3" : undefined}
-                        />
-                    </div>
-                    {chosen === "custom" && (
-                        <Field
-                            label={t("tokens.expiryDate")}
-                            error={customDate && expiresAt === undefined ? (maxDays > 0 ? t("tokens.expiryInvalidLimit", { days: maxDays }) : t("tokens.expiryInvalid")) : errors.expires_at}
-                        >
-                            <Input type="date" value={customDate} min={addDays(1)} max={maxDays > 0 ? addDays(maxDays) : undefined} onChange={(e) => setCustomDate(e.target.value)} className="w-auto" />
-                        </Field>
-                    )}
-                    {chosen === "never" && (
-                        <Callout tone="warning" icon={<TriangleAlert />} title={t("tokens.neverWarningTitle")} data-testid="token-never-warning">
-                            <p>{t("tokens.neverWarning")}</p>
-                            <p className="mt-1">{t("tokens.neverNotice", { days: limits?.unused_days ?? UNUSED_DAYS })}</p>
-                            <label className="mt-2 flex cursor-pointer items-start gap-2 text-foreground">
-                                <input type="checkbox" className="mt-1 accent-primary" checked={neverOk} onChange={(e) => setNeverOk(e.target.checked)} data-testid="token-never-confirm" />
-                                <span>{t("tokens.neverConfirm")}</span>
-                            </label>
-                        </Callout>
-                    )}
-                    {chosen !== "custom" && errors.expires_at && <p className="text-xs text-destructive">{errors.expires_at}</p>}
-                </Section>
+                <TokenExpiryField limits={limits} onChange={setExpiresAt} error={errors.expires_at} />
             </div>
         </Modal>
     );

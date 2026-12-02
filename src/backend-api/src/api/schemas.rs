@@ -216,8 +216,10 @@ pub struct SignInPage {
 /// 呼叫用的委派 token。/ The delegated token the call came with.
 #[derive(ToSchema)]
 pub struct ProfileCredential {
-    /// api_token / oauth_app
+    /// api_token / machine_token / oauth_app
     pub kind: String,
+    /// A machine token's tunnel and account: {tunnel_id, tunnel_name, account}; null otherwise
+    pub machine: Option<serde_json::Value>,
     pub id: i64,
     pub name: String,
     pub scopes: Vec<String>,
@@ -5106,6 +5108,75 @@ pub struct ApiTokenCreate {
     pub expires_at: String,
     /// Second-factor proof, required once the account has a factor (see /api/auth/mfa/reauth/options)
     pub reauth: Option<serde_json::Value>,
+}
+
+#[derive(ToSchema)]
+pub struct MachineTokenCreator {
+    pub id: i64,
+    pub username: String,
+}
+
+/// An API token's fields plus what makes it a machine token
+#[derive(ToSchema)]
+pub struct MachineToken {
+    #[serde(flatten)]
+    pub token: ApiToken,
+    /// Always true
+    pub machine: bool,
+    /// The one account on the device it logs in as
+    pub account: Option<String>,
+    /// That account was removed from the tunnel since: the token can no longer log in
+    pub account_missing: bool,
+    pub created_by: Option<MachineTokenCreator>,
+}
+
+#[derive(ToSchema)]
+pub struct MachineTokenLimits {
+    /// The site's longest token lifetime in days (`api_token_max_days`); 0 = no limit
+    pub max_days: i64,
+    /// Whether a machine token may be created without an expiry (`machine_token_allow_never`, and no `max_days`)
+    pub allow_never: bool,
+    pub unused_days: i64,
+    /// Live machine tokens per tunnel at most
+    pub max_tokens: i64,
+}
+
+#[derive(ToSchema)]
+pub struct MachineTokenList {
+    pub tokens: Vec<MachineToken>,
+    /// The tunnel's accounts a token can be pinned to
+    pub accounts: Vec<String>,
+    pub default_account: Option<String>,
+    /// Scopes a machine token may carry (never tunnels:manage)
+    pub scopes: Vec<String>,
+    /// Scopes every machine token gets whatever is asked for (tunnels:read)
+    pub required_scopes: Vec<String>,
+    /// The tunnel asks for step-up, so it takes no machine tokens
+    pub step_up: bool,
+    /// The Machine tokens feature is on for the caller and the tunnel takes tokens
+    pub can_create: bool,
+    pub limits: MachineTokenLimits,
+}
+
+#[derive(ToSchema)]
+pub struct MachineTokenCreate {
+    pub name: String,
+    /// Any of ssh:exec, ssh:files, network:scan, browser:use, proxy:use; tunnels:read is always added
+    pub scopes: Vec<String>,
+    /// One of the tunnel's accounts
+    pub account: String,
+    /// RFC 3339 or YYYY-MM-DD (end of that day, UTC), or `"never"` where the site allows it
+    #[schema(example = "2027-01-31")]
+    pub expires_at: String,
+    /// Second-factor proof, required once the account has a factor
+    pub reauth: Option<serde_json::Value>,
+}
+
+#[derive(ToSchema)]
+pub struct MachineTokenCreated {
+    pub token: MachineToken,
+    /// The secret (`tpt_…`); shown only in this response
+    pub secret: String,
 }
 
 #[derive(ToSchema)]

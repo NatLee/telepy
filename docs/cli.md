@@ -602,6 +602,35 @@ The live version of this picture is behind the **Four ways in** button on the AP
 
 `ssh`, `scp` and `sftp` only need `tunnels:read`. Telepy hands over the ssh config, and from there your system's OpenSSH logs in with your personal SSH key through the gateway.
 
+### Machine tokens
+
+A personal token is you. That's the wrong fit for a build server or a nightly job: it sees every tunnel you can use, and it stops the day your account does. A **machine token** belongs to one tunnel instead.
+
+Create one on the tunnel's page: **Access → Machine tokens → New machine token**. Only the tunnel's owner and people with Admin on it can.
+
+- **One tunnel.** It sees and reaches that tunnel only. Sharing, groups and roles don't apply to it.
+- **One account.** You pick the account on the device when you create it; it can't log in as any other. If that account is later removed from the tunnel, the token can't log in at all.
+- **It always sees its tunnel.** `tunnels:read` is part of every machine token: without it nothing else works.
+- **No managing.** It can't carry `tunnels:manage`: no key changes, sharing, deleting, or new tokens. `network:scan`, `browser:use` and `proxy:use` are available but reach past the device, so the dialog says so when you tick them.
+- **Nobody's account.** It keeps working when the person who made it leaves or is disabled. It's revoked when the tunnel is deleted, and whoever manages the tunnel can revoke it at any time.
+- **Step-up tunnels take none.** A machine has no second factor.
+- **Expiry** works as for personal tokens, with its own site switch: **Machine tokens may never expire** (on by default).
+- **Admins** decide who may create them with the **Machine tokens** feature. Turned off for everyone, every machine token stops working.
+
+The external system uses the same `telepy` as everyone else:
+
+```bash
+export TELEPY_URL=https://telepy.example.com
+export TELEPY_TOKEN=tpt_…
+telepy whoami                      # machine of <tunnel>, logs in as <account>
+telepy exec build-box -- uptime
+telepy cp ./release.tar.gz build-box:/tmp/
+```
+
+`telepy ssh`, `scp`, `sftp`, `rsync`, `forward` and `vpn` go over SSH with a personal SSH key, which a machine token doesn't have. They say so and point at `exec`, `cp` and `proxy`.
+
+Everything a machine token does is recorded: creating and revoking it on the tunnel's log, every request under **Calls** on its row, commands and files in **AI activity**.
+
 ## Scripts, CI and other clients
 
 ### In CI

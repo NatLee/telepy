@@ -358,7 +358,7 @@ function Field({ icon, label, children, className }: { icon: React.ReactNode; la
     );
 }
 
-function Card({ item, nameHeader }: { item: CredentialItem; nameHeader: string }) {
+function Card({ item, nameHeader, tunnelsHeader }: { item: CredentialItem; nameHeader: string; tunnelsHeader?: string }) {
     const { t } = useI18n();
     const phrase = useScopePhrase();
     return (
@@ -381,7 +381,7 @@ function Card({ item, nameHeader }: { item: CredentialItem; nameHeader: string }
                 <Field icon={<ShieldCheck />} label={`${t("tokens.list.colScopes")} · ${phrase(item)}`} className="col-span-2">
                     <ScopeLines item={item} />
                 </Field>
-                <Field icon={<Network />} label={t("tokens.list.colTunnels")} className="col-span-2">
+                <Field icon={<Network />} label={tunnelsHeader ?? t("tokens.list.colTunnels")} className="col-span-2">
                     {item.tunnels}
                 </Field>
                 <Field icon={<Clock3 />} label={t("tokens.list.colUsed")}>
@@ -401,14 +401,15 @@ function Card({ item, nameHeader }: { item: CredentialItem; nameHeader: string }
     );
 }
 
-export function CredentialList({ items, view, nameHeader }: { items: CredentialItem[]; view: ViewMode; nameHeader: string }) {
+/** `tunnelsHeader`：那一欄不是通道時的標題（機器 token：用哪個帳號）。/ `tunnelsHeader`: that column's title when it is not tunnels (machine tokens: the account). */
+export function CredentialList({ items, view, nameHeader, tunnelsHeader }: { items: CredentialItem[]; view: ViewMode; nameHeader: string; tunnelsHeader?: string }) {
     const { t } = useI18n();
     if (view === "card") {
         return (
             <div className="@container">
                 <div data-refresh-list className="grid grid-cols-1 gap-3 @2xl:grid-cols-2 @5xl:grid-cols-3">
                     {items.map((item) => (
-                        <Card key={item.id} item={item} nameHeader={nameHeader} />
+                        <Card key={item.id} item={item} nameHeader={nameHeader} tunnelsHeader={tunnelsHeader} />
                     ))}
                 </div>
             </div>
@@ -420,7 +421,7 @@ export function CredentialList({ items, view, nameHeader }: { items: CredentialI
             <div className="hidden grid-cols-(--cred-cols) gap-x-3 border-b border-border bg-surface px-4 py-2 text-xs text-muted-foreground @3xl:grid" aria-hidden>
                 <span className="pl-11">{nameHeader}</span>
                 <span>{t("tokens.list.colScopes")}</span>
-                <span>{t("tokens.list.colTunnels")}</span>
+                <span>{tunnelsHeader ?? t("tokens.list.colTunnels")}</span>
                 <span>{t("tokens.list.colUseEnds")}</span>
                 <span>{t("tokens.list.colCalls")}</span>
                 <span className="w-[4.125rem]" />

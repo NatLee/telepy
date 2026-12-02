@@ -23,6 +23,14 @@ enum Auth {
     Oauth { secret: Secret, client_id: String },
 }
 
+impl Api {
+    /// 這次是用 API token（`--token` / `TELEPY_TOKEN` / `login --with-token`）而不是瀏覽器登入。
+    /// Whether this run uses an API token rather than the browser sign-in.
+    pub fn uses_token(&self) -> bool {
+        matches!(*self.auth.lock().unwrap_or_else(|e| e.into_inner()), Auth::Token(_))
+    }
+}
+
 pub struct Api {
     pub server: String,
     http: Client,

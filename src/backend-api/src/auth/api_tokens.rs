@@ -30,6 +30,14 @@ pub const MAX_DAYS_SETTING: i64 = 3650;
 pub const UNUSED_DAYS: i64 = 90;
 /// 每人最多幾把有效的 token。/ Live tokens per person at most.
 pub const MAX_PER_USER: i64 = 50;
+/// 每條隧道最多幾把有效的機器 token。/ Live machine tokens per tunnel at most.
+pub const MAX_PER_TUNNEL: i64 = 20;
+
+/// 機器 token 能拿的 scope：沒有 `tunnels:manage`（它不能管理隧道本身：改金鑰、分享、刪除、再發 token）。
+/// Scopes a machine token may carry: everything but `tunnels:manage` (it never manages the tunnel itself).
+pub fn machine_scopes() -> Vec<&'static str> {
+    all_scopes().into_iter().filter(|s| *s != MANAGE).collect()
+}
 pub const MAX_NAME_CHARS: usize = 100;
 /// 查詢結果快取多久（撤銷時直接清掉，所以這只影響其他 process）。/ How long a lookup is cached.
 pub const CACHE_TTL: Duration = Duration::from_secs(5);
@@ -138,7 +146,8 @@ impl TunnelFrom {
     }
 }
 
-const READ: &str = "tunnels:read";
+/// 看得到隧道（清單、狀態）；機器 token 一定有。/ Seeing tunnels (list, status); a machine token always has it.
+pub const READ: &str = "tunnels:read";
 const EXEC: &str = "ssh:exec";
 const FILES: &str = "ssh:files";
 const SCAN: &str = "network:scan";

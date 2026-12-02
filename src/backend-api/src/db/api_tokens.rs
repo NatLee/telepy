@@ -26,6 +26,11 @@ pub struct ApiToken {
     pub revoked_at: Option<String>,
     /// 累計呼叫次數（呼叫紀錄只留 90 天）。/ Calls made with it so far (the call log itself keeps 90 days).
     pub call_count: i64,
+    /// 機器 token：屬於這條隧道（`user_id` 是它的機器身分，不是人）；個人 token = None。
+    /// A machine token belongs to this tunnel (`user_id` is its machine identity, not a person); None = a personal token.
+    pub machine_tunnel_id: Option<i64>,
+    /// 誰建立的（機器 token 才記；個人 token 的建立者就是 `user_id`）。/ Who made it (machine tokens only).
+    pub created_by: Option<i64>,
 }
 
 impl ApiToken {
@@ -60,7 +65,7 @@ impl ApiToken {
 }
 
 const T: &str = "telepy_api_token";
-const COLS: &str = "id, user_id, name, prefix, token_hash, scope, tunnel_ids, expires_at, created_at, last_used_at, last_used_ip, revoked_at, call_count";
+const COLS: &str = "id, user_id, name, prefix, token_hash, scope, tunnel_ids, expires_at, created_at, last_used_at, last_used_ip, revoked_at, call_count, machine_tunnel_id, created_by";
 
 pub struct NewToken<'a> {
     pub user_id: i64,
@@ -70,11 +75,13 @@ pub struct NewToken<'a> {
     pub scope: &'a str,
     pub tunnel_ids: Option<&'a [i64]>,
     pub expires_at: &'a str,
+    /// 機器 token 的隧道與建立者。/ A machine token's tunnel and creator.
+    pub machine: Option<(i64, i64)>,
 }
 
 pub async fn create(db: &Db, new: NewToken<'_>) -> sqlx::Result<ApiToken> {
     let tunnels = new.tunnel_ids.map(|ids| serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_string()));
-    let id = sqlx::query(&format!("INSERT INTO {T} (user_id, name, prefix, token_hash, scope, tunnel_ids, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"))
+    let id = sqlx::query(&format!("INSERT INTO {T} (user_id, name, prefix, token_hash, scope, tunnel_ids, expires_at, created_at, machine_tunnel_id, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))
         .bind(new.user_id)
         .bind(new.name)
         .bind(new.prefix)
@@ -83,6 +90,8 @@ pub async fn create(db: &Db, new: NewToken<'_>) -> sqlx::Result<ApiToken> {
         .bind(tunnels)
         .bind(new.expires_at)
         .bind(now_db())
+        .bind(new.machine.map(|m| m.0))
+        .bind(new.machine.map(|m| m.1))
         .execute(&db.write)
         .await?
         .last_insert_rowid();
@@ -109,6 +118,26 @@ pub async fn for_user(db: &Db, user_id: i64) -> sqlx::Result<Vec<ApiToken>> {
     .bind(&since)
     .fetch_all(&db.read)
     .await
+}
+
+/// 一條隧道的機器 token：還有效的 + 最近 30 天內撤銷 / 到期的，新的在前。
+/// A tunnel's machine tokens: live ones plus those revoked / expired in the last 30 days, newest first.
+pub async fn for_machine_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<ApiToken>> {
+    let since = crate::util::db_time(chrono::Utc::now() - chrono::Duration::days(30));
+    sqlx::query_as(&format!(
+        "SELECT {COLS} FROM {T} WHERE machine_tunnel_id = ? AND (revoked_at IS NULL OR revoked_at > ?) AND expires_at > ? ORDER BY id DESC"
+    ))
+    .bind(tunnel_id)
+    .bind(&since)
+    .bind(&since)
+    .fetch_all(&db.read)
+    .await
+}
+
+/// 一條隧道還有效的機器 token。/ A tunnel's live machine tokens.
+pub async fn live_for_machine_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<ApiToken>> {
+    let now = now_db();
+    Ok(for_machine_tunnel(db, tunnel_id).await?.into_iter().filter(|t| t.is_active(&now)).collect())
 }
 
 pub async fn active_count(db: &Db, user_id: i64) -> sqlx::Result<i64> {

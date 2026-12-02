@@ -240,6 +240,12 @@ pub async fn run_cleanup(db: crate::db::Db) {
             Ok(n) => tracing::info!(rows = n, "API token cleanup"),
             Err(e) => tracing::warn!(error = %e, "API token cleanup failed"),
         }
+        // 機器 token 的身分：token 列清掉之後，身分與它的帳號也刪。/ Machine identities whose token row is gone.
+        match crate::db::machines::cleanup(&db).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(rows = n, "machine identity cleanup"),
+            Err(e) => tracing::warn!(error = %e, "machine identity cleanup failed"),
+        }
     }
 }
 
