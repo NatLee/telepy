@@ -1025,12 +1025,12 @@ fn run_command(cli: Cli) -> Result<i32> {
                 Cmd::Whoami(a) => whoami(&api, a.json).map(|_| 0),
                 Cmd::Ls(a) => ls(&api, &a).map(|_| 0),
                 Cmd::Status(a) => status(&api, &a).map(|_| 0),
-                Cmd::Ssh(a) => ssh(&api, &a),
-                Cmd::Scp(a) => scp(&api, &a),
-                Cmd::Rsync(a) => rsync(&api, &a),
-                Cmd::Sftp(a) => sftp(&api, &a),
-                Cmd::Forward(a) => forward_cmd(&api, &a),
-                Cmd::Vpn(a) => vpn_cmd(&api, &a),
+                Cmd::Ssh(a) => refuse_machine(&api, "ssh").and_then(|_| ssh(&api, &a)),
+                Cmd::Scp(a) => refuse_machine(&api, "scp").and_then(|_| scp(&api, &a)),
+                Cmd::Rsync(a) => refuse_machine(&api, "rsync").and_then(|_| rsync(&api, &a)),
+                Cmd::Sftp(a) => refuse_machine(&api, "sftp").and_then(|_| sftp(&api, &a)),
+                Cmd::Forward(a) => refuse_machine(&api, "forward").and_then(|_| forward_cmd(&api, &a)),
+                Cmd::Vpn(a) => refuse_machine(&api, "vpn").and_then(|_| vpn_cmd(&api, &a)),
                 Cmd::Proxy(a) => proxy_cmd(api, a),
                 Cmd::Config(a) => config(&api, a).map(|_| 0),
                 Cmd::Exec(a) => exec(&api, &a),
@@ -1141,6 +1141,38 @@ fn logout() -> Result<()> {
     Ok(())
 }
 
+/// 機器 token（屬於一條通道、不屬於任何人）：profile 的 `credential.machine` → (通道名稱, 裝置上的帳號)。
+/// A machine token (it belongs to one tunnel, not to a person): the profile's `credential.machine` → (tunnel, account).
+pub fn machine_of(me: &Value) -> Option<(String, String)> {
+    let m = me.get("credential")?.get("machine").filter(|m| m.is_object())?;
+    let tunnel = m["tunnel_name"].as_str().map(str::to_string).unwrap_or_else(|| format!("#{}", m["tunnel_id"]));
+    Some((tunnel, m["account"].as_str().unwrap_or("-").to_string()))
+}
+
+/// `telepy ssh` 那一類指令走的是 SSH，要一把屬於某個人的 SSH 金鑰；機器 token 沒有，所以先說清楚、指到能用的指令。
+/// `telepy ssh` and its kind go over SSH and need a person's SSH key; a machine token has none, so this says so
+/// first and points at the commands that work.
+pub fn machine_refusal(command: &str, tunnel: &str) -> String {
+    format!(
+        "telepy {command} needs a personal SSH key, and a machine token has none: it belongs to the tunnel \"{tunnel}\", not to a person.\n\
+         Use these with a machine token instead:\n  telepy exec {tunnel} -- <command>   run a command\n  telepy cp <from> <to>               copy files\n  telepy proxy {tunnel}                reach what the device can reach (needs proxy:use)"
+    )
+}
+
+/// 用 token 時先問一次自己是誰：是機器 token 就拒絕 SSH 類的指令。瀏覽器登入不多打這一趟。
+/// With a token, ask once who this is and refuse the SSH commands for a machine token. Browser sign-ins skip the call.
+fn refuse_machine(api: &Api, command: &str) -> Result<()> {
+    if !api.uses_token() {
+        return Ok(());
+    }
+    // 問不到就照舊往下走，讓原本的錯誤說話。/ When the answer can't be had, carry on and let the usual error speak.
+    let Ok(me) = api.get("/api/auth/user/profile") else { return Ok(()) };
+    match machine_of(&me) {
+        Some((tunnel, _)) => bail!("{}", machine_refusal(command, &tunnel)),
+        None => Ok(()),
+    }
+}
+
 fn whoami(api: &Api, as_json: bool) -> Result<()> {
     let me = ui::wait("Asking Telepy who you are", || api.get("/api/auth/user/profile"))?;
     if as_json {
@@ -1148,7 +1180,16 @@ fn whoami(api: &Api, as_json: bool) -> Result<()> {
     }
     if ui::human() {
         let mut g = ui::Group::new("");
-        g.row("account", s(&me, "username")).styled(color::BOLD);
+        // 機器 token 不是誰的帳號：說它是哪條通道的機器、以哪個帳號登入裝置。/ A machine token is nobody's account: name its tunnel and its account on the device.
+        match machine_of(&me) {
+            Some((tunnel, account)) => {
+                g.row("machine of", tunnel).styled(color::BOLD);
+                g.row("logs in as", account);
+            }
+            None => {
+                g.row("account", s(&me, "username")).styled(color::BOLD);
+            }
+        }
         g.row("server", api.server.clone());
         if let Some(c) = me.get("credential").filter(|c| c.is_object()) {
             g.row("signed in", format!("via {}", s(c, "name")));
@@ -1172,7 +1213,10 @@ fn whoami(api: &Api, as_json: bool) -> Result<()> {
         ui::print(&[g]);
         return Ok(());
     }
-    println!("{} on {}", color::out(color::BOLD, s(&me, "username")), api.server);
+    match machine_of(&me) {
+        Some((tunnel, account)) => println!("machine of {} (logs in as {account}) on {}", color::out(color::BOLD, &tunnel), api.server),
+        None => println!("{} on {}", color::out(color::BOLD, s(&me, "username")), api.server),
+    }
     if let Some(c) = me.get("credential").filter(|c| c.is_object()) {
         let scopes: Vec<&str> = c["scopes"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
         println!("  via {} · {}", s(c, "name"), scopes.join(" "));
@@ -5243,6 +5287,18 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_token_is_named_by_its_tunnel_and_refuses_the_ssh_commands() {
+        let me = json!({"username": "machine:4:abcd1234", "credential": {"kind": "machine_token", "machine": {"tunnel_id": 4, "tunnel_name": "build box", "account": "deploy"}}});
+        assert_eq!(machine_of(&me), Some(("build box".to_string(), "deploy".to_string())));
+        assert_eq!(machine_of(&json!({"username": "alice", "credential": {"kind": "api_token", "machine": null}})), None);
+        assert_eq!(machine_of(&json!({"username": "alice", "credential": null})), None);
+        let gone = json!({"credential": {"machine": {"tunnel_id": 9, "tunnel_name": null, "account": null}}});
+        assert_eq!(machine_of(&gone), Some(("#9".to_string(), "-".to_string())));
+        let msg = machine_refusal("ssh", "build box");
+        assert!(msg.contains("telepy ssh needs a personal SSH key") && msg.contains("telepy exec build box -- <command>") && msg.contains("telepy proxy build box"), "{msg}");
+    }
 
     #[test]
     fn status_lists_the_public_and_lan_addresses_and_since_when() {

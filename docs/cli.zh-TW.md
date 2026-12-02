@@ -602,6 +602,35 @@ telepy browse close "$ID"
 
 `ssh`、`scp`、`sftp` 只需要 `tunnels:read`。Telepy 把 ssh 設定檔交給你，接下來由你系統上的 OpenSSH 用你的個人 SSH 金鑰經過閘道登入。
 
+### 機器 token
+
+個人 token 就是你本人。拿它給建置伺服器或夜間排程用並不合適：它看得到你能用的每一條通道，而且你的帳號停用那天它也跟著失效。**機器 token** 改成屬於一條通道。
+
+在通道的頁面建立：**存取 → 機器 token → 新增機器 token**。只有通道的擁有者，以及對它有 Admin 權限的人可以建立。
+
+- **一條通道**：它只看得到、也只連得到那一條。分享、群組、角色都跟它無關。
+- **一個帳號**：建立時選定裝置上的帳號，之後不能用別的帳號登入。那個帳號如果後來從通道移除，這把 token 就完全登不進去。
+- **一定看得到自己的通道**：每把機器 token 都有 `tunnels:read`，沒有它其他事都做不了。
+- **不能管理**：它拿不到 `tunnels:manage`，不能換金鑰、分享、刪除，也不能再發 token。`network:scan`、`browser:use`、`proxy:use` 可以勾，但它們會走出這台裝置，勾的時候對話框會提醒。
+- **不是誰的帳號**：建立它的人離職或被停用，它照樣能用。通道刪除時它會被撤銷；管得了通道的人隨時可以撤銷它。
+- **需要 step-up 的通道不發**：機器沒有第二因素。
+- **到期**的規則和個人 token 一樣，另有自己的站台開關：「機器 token 可以不到期」（預設開啟）。
+- **管理員**用「機器 token」這個功能權限決定誰能建立。對所有人關掉時，機器 token 全部停用。
+
+外部系統用的是同一個 `telepy`：
+
+```bash
+export TELEPY_URL=https://telepy.example.com
+export TELEPY_TOKEN=tpt_…
+telepy whoami                      # machine of <通道>、logs in as <帳號>
+telepy exec build-box -- uptime
+telepy cp ./release.tar.gz build-box:/tmp/
+```
+
+`telepy ssh`、`scp`、`sftp`、`rsync`、`forward`、`vpn` 走的是 SSH，需要個人的 SSH 金鑰，而機器 token 沒有。這些指令會直接說明，並指到 `exec`、`cp`、`proxy`。
+
+機器 token 做的每件事都有紀錄：建立與撤銷在通道的日誌，每個請求在它那一列的**呼叫**，指令與檔案在 **AI 活動**。
+
 ## 腳本、CI 與其他用戶端
 
 ### 在 CI 裡

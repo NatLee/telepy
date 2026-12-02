@@ -12,32 +12,7 @@
  */
 import React, { useState } from "react";
 import Link from "next/link";
-import {
-    ArrowLeftRight,
-    Ban,
-    BookOpen,
-    Check,
-    Clapperboard,
-    FolderOpen,
-    Globe,
-    Info,
-    KeyRound,
-    MonitorPlay,
-    Plug,
-    Plus,
-    ScreenShare,
-    Search,
-    Share2,
-    Shield,
-    ShieldCheck,
-    TerminalSquare,
-    User,
-    Users,
-    Waypoints,
-    Webhook,
-    Wrench,
-    X,
-    type LucideIcon, KeySquare, BadgeCheck } from "lucide-react";
+import { ArrowLeftRight, BadgeCheck, Ban, BookOpen, Check, Clapperboard, FolderOpen, Globe, Info, KeyRound, KeySquare, MonitorPlay, Plug, Plus, ScreenShare, Search, Server, Share2, Shield, ShieldCheck, TerminalSquare, User, Users, Waypoints, Webhook, Wrench, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Input } from "@/components/ui/input";
@@ -84,6 +59,7 @@ const FEATURE_ICON: Record<FeatureId, LucideIcon> = {
     "webhooks.personal": Webhook,
     "mcp.connect": Plug,
     "api.tokens": KeySquare,
+    "tunnels.tokens": Server,
     "api.docs": BookOpen,
 };
 

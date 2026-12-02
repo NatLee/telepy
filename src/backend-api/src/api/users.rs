@@ -314,7 +314,7 @@ async fn update_user(State(state): State<AppState>, AuthUser(me): AuthUser, Path
     if !me.is_superuser {
         return Err(ApiError::forbidden("Permission denied. Only administrators can manage users."));
     }
-    let target = db::users::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
+    let target = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
     if target.id == me.id {
         if body.get("is_active") == Some(&Value::Bool(false)) {
             return Err(ApiError::bad_request("You cannot deactivate your own account."));
@@ -349,7 +349,7 @@ async fn update_user(State(state): State<AppState>, AuthUser(me): AuthUser, Path
         let lang = parse_language(v)?;
         db::users::settings_update(&state.db, id, SettingsPatch { language: Some(lang), ..SettingsPatch::default() }).await?;
     }
-    let target = db::users::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
+    let target = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
     let lang = db::users::settings_for(&state.db, id).await?.and_then(|s| s.language);
     let mfa_enabled = super::mfa::factors(&state, id).await?.any();
     let mut out = managed_user_json(&target, lang.as_deref(), mfa_enabled, state.config.tz_offset_minutes);
@@ -371,7 +371,7 @@ async fn disable_preview(State(state): State<AppState>, AuthUser(me): AuthUser, 
     if !me.is_superuser {
         return Err(ApiError::forbidden("Permission denied. Only administrators can manage users."));
     }
-    db::users::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
+    db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
     Ok(Json(crate::access_recheck::disable_preview(&state, id).await?.json()))
 }
 

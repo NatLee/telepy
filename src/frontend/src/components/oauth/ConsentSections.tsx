@@ -104,10 +104,14 @@ export function ScopeChoices({
     onToggle,
     hint,
     needOne,
+    locked = [],
 }: {
     scopes: ConsentScope[];
     selected: string[];
     onToggle: (name: string) => void;
+    /** 一定會有、不能取消的 scope（機器 token 的「查看通道」：沒有它什麼都做不了）。勾著、不能點。
+     *  Scopes that are always granted and can't be unticked (a machine token's "see the tunnel": nothing works without it). */
+    locked?: readonly string[];
     /** 換掉「app」的說法（API token 對話框用）。/ Replaces the app wording (the API token dialog). */
     hint?: string;
     needOne?: string;
@@ -140,23 +144,26 @@ export function ScopeChoices({
                                 {g.items.map((s) => {
                                     const meta = SCOPE_META[s.name];
                                     const Icon = meta?.Icon;
-                                    const checked = selected.includes(s.name);
+                                    const fixed = locked.includes(s.name);
+                                    const checked = fixed || selected.includes(s.name);
                                     const description = meta ? t(meta.description) : s.description;
                                     return (
                                         <li key={s.name}>
-                                            <label className={cn("flex cursor-pointer gap-3 px-3 py-2 hover:bg-muted/40", details && description ? "items-start" : "items-center")}>
+                                            <label className={cn("flex gap-3 px-3 py-2", fixed ? "cursor-default" : "cursor-pointer hover:bg-muted/40", details && description ? "items-start" : "items-center")}>
                                                 {/* data-tapi-scope：Tapi 版看到會改東西的權限被勾會提醒。/ The Tapi look warns when a scope that can change things is ticked. */}
                                                 <input
                                                     type="checkbox"
                                                     className={cn("accent-primary", details && description && "mt-1")}
                                                     checked={checked}
-                                                    onChange={() => onToggle(s.name)}
+                                                    disabled={fixed}
+                                                    onChange={() => !fixed && onToggle(s.name)}
                                                     data-tapi-scope={meta?.changes ? "changes" : "read"}
                                                 />
                                                 {Icon && <Icon size={16} className={cn("shrink-0", details && description && "mt-0.5", checked ? "text-foreground" : "text-muted-foreground")} aria-hidden />}
                                                 <span className="min-w-0 flex-1 text-sm">
                                                     <span className={cn("block", checked ? "text-foreground" : "text-muted-foreground line-through decoration-muted-foreground/50")}>
                                                         {meta ? t(meta.label) : s.name}
+                                                        {fixed && <span className="ml-2 text-xs text-muted-foreground">{t("oauth.scopeAlways")}</span>}
                                                     </span>
                                                     {details && description && <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{description}</span>}
                                                 </span>

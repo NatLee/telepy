@@ -42,7 +42,7 @@ No port forwarding, no VPN, no public IP. The device only needs to reach the int
 ### Automate
 
 - **The `telepy` command line.** List devices, SSH into one, run a command on twenty at once, copy files.
-- **REST API.** Personal tokens with scopes, device limits, an expiry date and a log of every call.
+- **REST API.** Personal tokens with scopes, device limits, an expiry date and a log of every call; machine tokens that belong to one tunnel, for CI and other unattended systems.
 - **MCP.** Let AI agents such as Claude Code or Cursor work on your devices. Each app is approved separately, every call is logged, and your command rules still apply.
 
 ## Screenshots

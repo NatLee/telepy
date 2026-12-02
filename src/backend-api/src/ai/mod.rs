@@ -747,6 +747,7 @@ mod tests {
             user_key_max_days: 0,
             api_token_max_days: 0,
             api_token_allow_never: true,
+            machine_token_allow_never: true,
             desktop_enabled: true,
             desktop_max_sessions: 4,
             desktop_session_idle_timeout: 900,

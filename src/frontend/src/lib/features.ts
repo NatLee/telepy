@@ -25,6 +25,7 @@ export type FeatureId =
     | "webhooks.personal"
     | "mcp.connect"
     | "api.tokens"
+    | "tunnels.tokens"
     | "api.docs";
 
 /** i18n key 的字尾（`access.f.<k>` / `access.f.<k>Hint`）。順序 = 矩陣的列順序（跟後端一樣）。
@@ -45,6 +46,7 @@ export const FEATURES: readonly { id: FeatureId; key: string }[] = [
     { id: "webhooks.personal", key: "webhooks" },
     { id: "mcp.connect", key: "mcp" },
     { id: "api.tokens", key: "apiTokens" },
+    { id: "tunnels.tokens", key: "tunnelsTokens" },
     { id: "api.docs", key: "apiDocs" },
 ];
 

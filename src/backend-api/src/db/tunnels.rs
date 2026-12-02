@@ -102,8 +102,12 @@ pub async fn owned_device_keys(db: &Db, user_id: i64) -> sqlx::Result<Vec<(i64, 
 /// `user_tunnels_queryset(user)`：owned ∪ shared，依 id 排序。
 pub async fn visible_to(db: &Db, user_id: i64) -> sqlx::Result<Vec<Tunnel>> {
     sqlx::query_as(&format!(
-        "SELECT {T_COLS} FROM {T} WHERE user_id = ? OR id IN (SELECT tunnel_id FROM tunnels_tunnelsharing WHERE shared_with_id = ?) ORDER BY id"
+        "SELECT {T_COLS} FROM {T} WHERE (? NOT IN (SELECT user_id FROM telepy_machine_identity) \
+           AND (user_id = ? OR id IN (SELECT tunnel_id FROM tunnels_tunnelsharing WHERE shared_with_id = ?))) \
+           OR id IN (SELECT tunnel_id FROM telepy_machine_identity WHERE user_id = ?) ORDER BY id"
     ))
+    .bind(user_id)
+    .bind(user_id)
     .bind(user_id)
     .bind(user_id)
     .fetch_all(&db.read)

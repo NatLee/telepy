@@ -76,14 +76,14 @@ pub(crate) fn summary_json(s: Option<&db::api_calls::Summary>) -> Value {
     })
 }
 
-async fn token_json(state: &AppState, t: &ApiToken) -> Value {
+pub(crate) async fn token_json(state: &AppState, t: &ApiToken) -> Value {
     let mut v = token_json_bare(state, t).await;
     let sums = db::api_calls::summaries(&state.db, &[t.id]).await.unwrap_or_default();
     v["calls"] = summary_json(sums.get(&t.id));
     v
 }
 
-async fn token_json_bare(state: &AppState, t: &ApiToken) -> Value {
+pub(crate) async fn token_json_bare(state: &AppState, t: &ApiToken) -> Value {
     let now = crate::util::now_db();
     let now_naive = chrono::Utc::now().naive_utc();
     let tunnels = match t.tunnel_id_list() {
@@ -145,7 +145,7 @@ async fn revoke(state: &AppState, t: &ApiToken, by: &User) -> ApiResult<()> {
     Ok(())
 }
 
-fn web_only(d: &Delegated) -> ApiResult<()> {
+pub(crate) fn web_only(d: &Delegated) -> ApiResult<()> {
     if d.0.is_some() {
         return Err(ApiError::new(StatusCode::FORBIDDEN, json!({ "error": "Manage API tokens in the Telepy web app.", "code": "token_route" })));
     }
@@ -205,7 +205,7 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     let scope = scopes.join(" ");
     let row = db::api_tokens::create(
         &state.db,
-        db::api_tokens::NewToken { user_id: me.id, name: &name, prefix: &prefix, token_hash: &hash, scope: &scope, tunnel_ids: tunnel_ids.as_deref(), expires_at: &expires_db },
+        db::api_tokens::NewToken { user_id: me.id, name: &name, prefix: &prefix, token_hash: &hash, scope: &scope, tunnel_ids: tunnel_ids.as_deref(), expires_at: &expires_db, machine: None },
     )
     .await?;
     state.api_tokens.invalidate();
@@ -243,7 +243,7 @@ struct CallsQuery {
 pub const CALLS_DEFAULT_LIMIT: i64 = 300;
 pub const CALLS_MAX_LIMIT: i64 = 1000;
 
-fn call_json(c: &db::api_calls::Call, visible: Option<&std::collections::HashSet<i64>>) -> Value {
+pub(crate) fn call_json(c: &db::api_calls::Call, visible: Option<&std::collections::HashSet<i64>>) -> Value {
     // 「我的」：隧道名稱只給看得到那條隧道的人（被拒絕的請求可能指向別人的隧道）。/ Tunnel names only for tunnels the viewer can see.
     let tunnel = c.tunnel_id.map(|id| {
         let name = if visible.map(|v| v.contains(&id)).unwrap_or(true) { c.tunnel_name.clone() } else { None };
@@ -424,7 +424,7 @@ fn admin_only(me: &User) -> ApiResult<()> {
 async fn list_for_user(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegated, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     web_only(&d)?;
     admin_only(&me)?;
-    db::users::by_id(&state.db, id).await?.ok_or_else(ApiError::drf_not_found)?;
+    db::users::person_by_id(&state.db, id).await?.ok_or_else(ApiError::drf_not_found)?;
     Ok(Json(list_json(&state, id).await?))
 }
 

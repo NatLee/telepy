@@ -23,6 +23,7 @@ fn api_router() -> OpenApiRouter<AppState> {
     OpenApiRouter::with_openapi(ApiDoc::openapi())
         .merge(api::auth::router())
         .merge(api::api_tokens::router())
+        .merge(api::machine_tokens::router())
         .merge(api::tunnels::router())
         .merge(api::usernames::router())
         .merge(api::user_keys::router())

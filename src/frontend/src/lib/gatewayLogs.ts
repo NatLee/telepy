@@ -105,6 +105,7 @@ export const EVENT_KINDS: Record<string, EventKind> = {
     datasets_updated: { key: "logs.event.datasets_updated", tone: "outline", category: "change" },
     datasets_update_failed: { key: "logs.event.datasets_update_failed", tone: "warning", category: "problem" },
     api_token: { key: "logs.event.api_token", tone: "outline", category: "change" },
+    machine_token: { key: "logs.event.machine_token", tone: "outline", category: "change" },
     user_key_import: { key: "logs.event.user_key_import", tone: "outline", category: "change" },
     token_call: { key: "logs.event.token_call", tone: "outline", category: "change" },
     host_key_pinned: { key: "logs.event.host_key_pinned", tone: "outline", category: "change" },

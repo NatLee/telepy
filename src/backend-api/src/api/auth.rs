@@ -169,12 +169,24 @@ async fn profile(State(state): State<AppState>, AuthUser(user): AuthUser, d: cra
         None => Value::Null,
         Some(p) => {
             // API token：到期時間，或「不會到期」。/ An API token's expiry, or that it never expires.
-            let (expires_at, never_expires) = match p.credential {
-                crate::auth::mcp::Credential::Token(id) => db::api_tokens::by_id(&state.db, id).await?.map(|t| (t.expires_iso(), t.never_expires())).unwrap_or((None, false)),
-                crate::auth::mcp::Credential::Grant(_) | crate::auth::mcp::Credential::Web(_) => (None, false),
+            let token = match p.credential {
+                crate::auth::mcp::Credential::Token(id) => db::api_tokens::by_id(&state.db, id).await?,
+                crate::auth::mcp::Credential::Grant(_) | crate::auth::mcp::Credential::Web(_) => None,
+            };
+            let (expires_at, never_expires) = token.as_ref().map(|t| (t.expires_iso(), t.never_expires())).unwrap_or((None, false));
+            // 機器 token：哪條隧道、哪個帳號（`telepy whoami` 用這個說「我是通道 X 的機器」）。
+            // A machine token: its tunnel and account (how `telepy whoami` says "the machine of tunnel X").
+            let machine = match token.as_ref().and_then(|t| t.machine_tunnel_id) {
+                Some(tunnel_id) => {
+                    let name = db::tunnels::by_id(&state.db, tunnel_id).await?.map(|t| t.host_friendly_name);
+                    let account = db::machines::by_user(&state.db, user.id).await?.map(|m| m.account);
+                    json!({ "tunnel_id": tunnel_id, "tunnel_name": name, "account": account })
+                }
+                None => Value::Null,
             };
             json!({
-                "kind": if p.credential.token_id().is_some() { "api_token" } else { "oauth_app" },
+                "kind": if !machine.is_null() { "machine_token" } else if p.credential.token_id().is_some() { "api_token" } else { "oauth_app" },
+                "machine": machine,
                 "id": p.credential.token_id().or(p.credential.grant_id()),
                 "name": p.client_name,
                 "scopes": p.scopes,

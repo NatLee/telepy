@@ -26,18 +26,30 @@ pub async fn run_once(state: &AppState, now: DateTime<Utc>) -> sqlx::Result<usiz
         if !t.unused_too_long(now) {
             continue;
         }
+        // 機器 token 沒有「擁有者」這個人：告訴建立它的人和隧道的 owner。/ A machine token has no person as owner: its creator and the tunnel's owner are told.
+        let (to, link) = match t.machine_tunnel_id {
+            Some(tunnel_id) => {
+                let owner = db::tunnels::by_id(&state.db, tunnel_id).await?.map(|x| x.user_id);
+                let mut to: Vec<i64> = t.created_by.into_iter().chain(owner).collect();
+                to.sort_unstable();
+                to.dedup();
+                (to, format!("/tunnels/{tunnel_id}?tab=machines"))
+            }
+            None => (vec![t.user_id], "/tunnels/api".to_string()),
+        };
         state.webhooks.emit(
             Event::new(Kind::TokenUnused)
-                .to([t.user_id], None)
+                .to(to, None)
                 .data(json!({
                     "token_id": t.id,
                     "name": t.name,
+                    "machine": t.machine_tunnel_id.is_some(),
                     "prefix": t.prefix,
                     "idle_days": t.idle_days(now).unwrap_or(UNUSED_DAYS),
                     "last_used_at": crate::util::opt_db_to_iso_utc_z(&t.last_used_at),
                     "created_at": crate::util::db_to_iso_utc_z(&t.created_at),
                 }))
-                .link("/tunnels/api"),
+                .link(&link),
         );
         db::api_tokens::mark_unused_notice(&state.db, t.id).await?;
         sent += 1;

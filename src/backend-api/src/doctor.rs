@@ -258,7 +258,7 @@ async fn database_checks(config: &Config, db: Result<&Db, &String>) -> Vec<Check
         }
     }
     if missing.is_empty() {
-        let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_user").fetch_one(&db.read).await.unwrap_or(0);
+        let users: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM auth_user WHERE {}", crate::db::users::PEOPLE)).fetch_one(&db.read).await.unwrap_or(0);
         let tunnels: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM authorized_keys_reverseserverauthorizedkeys").fetch_one(&db.read).await.unwrap_or(0);
         out.push(check("database", "database", Status::Ok, format!("{} ({users} users, {tunnels} tunnels)", config.db_path.display())).fp(&[]));
         if users == 0 {

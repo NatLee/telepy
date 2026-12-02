@@ -527,7 +527,7 @@ async fn set_grant(State(state): State<AppState>, AuthUser(me): AuthUser, AppJso
         }
         "user" => {
             let id = body.get("id").and_then(Value::as_i64).ok_or_else(|| ApiError::field("id", "This field is required."))?;
-            let u = db::users::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
+            let u = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
             if u.is_superuser {
                 return Err(ApiError::bad_request("Administrators always have every feature."));
             }
