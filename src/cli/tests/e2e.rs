@@ -67,7 +67,7 @@ async fn cli_against_the_server() {
     lab.username(&alice, &dev, "pi").await;
     let r = lab.app.put(&format!("/api/reverse/server/{}/labels", dev.tunnel_id), Some(&alice.token), json!({"labels": ["env=lab"]})).await;
     assert!(r.status.is_success(), "{}", r.text);
-    let expires = (std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let expires = (std::time::SystemTime::now() + std::time::Duration::from_secs(30 * 86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
     let expires = chrono_like(expires);
     let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "cli test", "scopes": ["tunnels:read", "ssh:exec", "ssh:files", "tunnels:manage"], "expires_at": expires})).await;
     assert_eq!(r.status.as_u16(), 201, "{}", r.text);
@@ -256,7 +256,7 @@ async fn cli_against_the_server() {
     let r = lab.app.delete(&format!("/api/auth/tokens/{token_id}"), Some(&alice.token)).await;
     assert_eq!(r.status.as_u16(), 204);
     let o = telepy(h, &["ls"]).await;
-    assert_eq!(o.code, 1);
+    assert_eq!(o.code, 3, "a refused sign-in (401) exits 3");
     assert!(o.stderr.contains("HTTP 401"), "{}", o.stderr);
     let o = telepy(h, &["logout"]).await;
     assert_eq!(o.code, 0);
@@ -283,7 +283,7 @@ async fn ssh_explains_and_fixes_a_missing_key() {
     m.account_home("pi");
     let dev = lab.device(&carol, "box", &m).await;
     lab.username(&carol, &dev, "pi").await;
-    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(30 * 86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
     let r = lab.app.post("/api/auth/tokens", Some(&carol.token), json!({"name": "laptop cli", "scopes": ["tunnels:read", "ssh:exec"], "expires_at": expires})).await;
     assert_eq!(r.status.as_u16(), 201, "{}", r.text);
     let secret = r.json["secret"].as_str().unwrap().to_string();
@@ -394,7 +394,7 @@ async fn rsync_syncs_a_folder_through_telepy() {
     let m = lab.machine_with("box", &[("pi", &[&lab.service, &alice.key])], MachineOpts { shell: true, stream_exec: true, ..Default::default() }).await;
     let dev = lab.device(&alice, "box", &m).await;
     lab.username(&alice, &dev, "pi").await;
-    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(30 * 86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
     let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "rsync", "scopes": ["tunnels:read"], "expires_at": expires})).await;
     assert_eq!(r.status.as_u16(), 201, "{}", r.text);
     let secret = r.json["secret"].as_str().unwrap().to_string();
@@ -586,7 +586,7 @@ async fn proxy_reaches_the_devices_network_from_this_computer() {
             });
         }
     });
-    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(30 * 86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
     let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "px", "scopes": ["proxy:use"], "expires_at": expires})).await;
     let secret = r.json["secret"].as_str().unwrap().to_string();
     let base = lab.ws_base().await.replace("ws://", "http://");
@@ -756,7 +756,7 @@ async fn vpn_check_goes_through_the_device_proxy_for_a_machine_token() {
     assert!(r.json.as_array().unwrap().iter().any(|s| s["client_name"] == "Machine token \"vpn\""), "{}", r.text);
 
     // 人也能不用 SSH 金鑰走同一條路（--over proxy）。/ A person can take the same path without an SSH key (--over proxy).
-    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(30 * 86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
     let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "mine", "scopes": ["tunnels:read", "proxy:use"], "expires_at": expires})).await;
     let mine = r.json["secret"].as_str().unwrap().to_string();
     let home = tempfile::tempdir().unwrap();
@@ -764,6 +764,102 @@ async fn vpn_check_goes_through_the_device_proxy_for_a_machine_token() {
     assert_eq!(telepy(h, &["login", &base, "--token", &mine]).await.code, 0);
     let o = telepy(h, &["vpn", "box", "127.0.0.1/32", "--check", "--probe", &probe, "--over", "proxy"]).await;
     assert!(o.code == 0 && o.stdout.contains(&format!("ok 127.0.0.1:{svc_port}: reached")), "{}\n{}", o.stdout, o.stderr);
+}
+
+/// 機器 token 的小地方：只看得到一條通道，所以通道名稱可以省略（exec、status、cp 的 `:路徑`、vpn 的網段）；token 可以從
+/// 檔案（`--token-file` / `TELEPY_TOKEN_FILE`）或標準輸入（`login --with-token -`）來；快到期時 stderr 提醒一次；
+/// 被拒的結束碼：401 = 3（換 token）、403 = 4（改權限）。
+/// The small things for a machine token: one tunnel in sight, so the name may be left out (exec, status, cp's `:path`,
+/// vpn's networks); the token may come from a file (`--token-file` / `TELEPY_TOKEN_FILE`) or standard input (`login
+/// --with-token -`); a notice on stderr when it ends soon; refusals exit 3 (401: replace the token) and 4 (403: change
+/// its permissions).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_token_needs_no_tunnel_name_reads_from_files_and_says_when_it_ends() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let m = lab.machine_with("box", &[("pi", &[&lab.service])], MachineOpts { shell: true, allow_jump: true, ..Default::default() }).await;
+    let dev = lab.device(&alice, "box", &m).await;
+    lab.username(&alice, &dev, "pi").await;
+    let svc = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let svc_port = svc.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = svc.accept().await else { break };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 64];
+                let _ = s.read(&mut buf).await;
+                let _ = s.write_all(b"hi").await;
+            });
+        }
+    });
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let in_days = |d: u64| chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(d * 86_400 + 3600)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let r = lab.app.post(&format!("/api/reverse/server/{}/machine-tokens", dev.tunnel_id), Some(&alice.token), json!({"name": "ci", "scopes": ["ssh:exec", "ssh:files", "proxy:use"], "account": "pi", "expires_at": in_days(3)})).await;
+    assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+    let tok = r.json["secret"].as_str().unwrap().to_string();
+    let tid = r.json["token"]["id"].as_i64().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+
+    // token 從檔案：不必 login。/ The token from a file: no login needed.
+    let file = h.join("telepy.token");
+    std::fs::write(&file, format!("{tok}\n")).unwrap();
+    let f = file.to_str().unwrap();
+    let o = telepy(h, &["--server", &base, "--token-file", f, "whoami"]).await;
+    assert!(o.code == 0 && o.stdout.contains("machine of box"), "{}\n{}", o.stdout, o.stderr);
+    // 快到期：stderr 提醒一次（stdout 給腳本的照舊乾淨）。/ Ending soon: one notice on stderr (stdout stays clean for scripts).
+    assert_eq!(o.stderr.matches("this API token expires in").count(), 1, "{}", o.stderr);
+    assert!(!o.stdout.contains("expires in"), "{}", o.stdout);
+    let o = telepy_env(h, &["--server", &base, "whoami"], &[("TELEPY_TOKEN_FILE", f)]).await;
+    assert!(o.code == 0 && o.stdout.contains("machine of box"), "{}\n{}", o.stdout, o.stderr);
+    std::fs::write(h.join("empty"), "\n").unwrap();
+    let o = telepy(h, &["--server", &base, "--token-file", h.join("empty").to_str().unwrap(), "whoami"]).await;
+    assert!(o.code != 0 && o.stderr.contains("empty"), "{}", o.stderr);
+
+    // `login --with-token -`：從標準輸入。/ From standard input.
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_telepy"))
+        .args(["login", &base, "--with-token", "-"])
+        .env("HOME", h)
+        .env("TELEPY_CONFIG_DIR", h.join("config"))
+        .env("TELEPY_NO_KEYRING", "1")
+        .env_remove("TELEPY_URL")
+        .env_remove("TELEPY_TOKEN")
+        .env_remove("TELEPY_TOKEN_FILE")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(format!("{tok}\n").as_bytes()).await.unwrap();
+    let out = child.wait_with_output().await.unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    // 通道名稱省略。/ The tunnel name left out.
+    let o = telepy(h, &["exec", "--", "echo", "hi-from-$USER"]).await;
+    assert!(o.code == 0 && o.stdout.trim() == "hi-from-pi", "{}\n{}", o.stdout, o.stderr);
+    let o = telepy(h, &["status"]).await;
+    assert!(o.code == 0 && o.stdout.contains("box"), "{}\n{}", o.stdout, o.stderr);
+    if sftp_server_bin().is_some() {
+        std::fs::write(h.join("up.txt"), "machine upload").unwrap();
+        let up = h.join("up.txt");
+        let o = telepy(h, &["cp", up.to_str().unwrap(), ":/tmp/telepy-machine-up.txt"]).await;
+        assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+        let back = h.join("back.txt");
+        let o = telepy(h, &["cp", ":/tmp/telepy-machine-up.txt", back.to_str().unwrap()]).await;
+        assert!(o.code == 0 && std::fs::read_to_string(&back).unwrap() == "machine upload", "{}\n{}", o.stdout, o.stderr);
+    }
+    let probe = format!("127.0.0.1:{svc_port}");
+    let o = telepy(h, &["vpn", "127.0.0.1/32", "--check", "--probe", &probe]).await;
+    assert!(o.code == 0 && o.stdout.contains(&format!("ok 127.0.0.1:{svc_port}: reached")) && o.stdout.contains("Start it: telepy vpn box 127.0.0.1"), "{}\n{}", o.stdout, o.stderr);
+
+    // 結束碼：沒有的權限 403 = 4；撤銷後 401 = 3。/ Exit codes: a missing permission (403) = 4; after a revoke (401) = 3.
+    let o = telepy(h, &["sessions", "end", "1"]).await;
+    assert_eq!(o.code, 4, "{}\n{}", o.stdout, o.stderr);
+    let r = lab.app.request(axum::http::Method::DELETE, &format!("/api/reverse/server/{}/machine-tokens/{tid}", dev.tunnel_id), Some(&alice.token), None).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let o = telepy(h, &["status"]).await;
+    assert_eq!(o.code, 3, "{}\n{}", o.stdout, o.stderr);
 }
 
 /// `telepy forward`：區網主機（lab 裡用本機的一個 TCP 服務代替，用標籤找）的 port 經裝置的 sshd 轉到這台電腦；
@@ -794,7 +890,7 @@ async fn forward_brings_a_lan_port_to_this_computer() {
     });
     let r = lab.app.post(&format!("/api/reverse/server/{}/lan/hosts", dev.tunnel_id), Some(&alice.token), json!({"address": "127.0.0.1", "label": "nas"})).await;
     assert!(r.status.is_success(), "{}", r.text);
-    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(30 * 86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
     let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "fwd", "scopes": ["tunnels:read", "ssh:exec"], "expires_at": expires})).await;
     let secret = r.json["secret"].as_str().unwrap().to_string();
     let base = lab.ws_base().await.replace("ws://", "http://");
@@ -868,7 +964,7 @@ async fn lan_scan_recognises_and_shows() {
             });
         }
     });
-    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(30 * 86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
     let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "scan", "scopes": ["tunnels:read", "network:scan", "tunnels:manage", "ssh:exec"], "expires_at": expires})).await;
     let secret = r.json["secret"].as_str().unwrap().to_string();
     let base = lab.ws_base().await.replace("ws://", "http://");
@@ -937,7 +1033,7 @@ async fn cp_reaches_a_lan_host_through_the_device() {
     std::fs::create_dir_all(nas.account_home("backup")).unwrap();
     let r = lab.app.post(&format!("/api/reverse/server/{}/lan/hosts", dev.tunnel_id), Some(&alice.token), json!({"address": "127.0.0.1", "label": "nas", "username": "admin", "ssh_port": nas.port})).await;
     assert!(r.status.is_success(), "{}", r.text);
-    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(30 * 86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
     let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "lan cp", "scopes": ["tunnels:read", "ssh:files"], "expires_at": expires})).await;
     let secret = r.json["secret"].as_str().unwrap().to_string();
     let base = lab.ws_base().await.replace("ws://", "http://");
@@ -997,7 +1093,7 @@ async fn lan_os_names_the_system_from_its_clues() {
     });
     let r = lab.app.post(&format!("/api/reverse/server/{}/lan/hosts", dev.tunnel_id), Some(&alice.token), json!({"address": "127.0.0.1", "label": "web1", "ssh_port": ssh_port})).await;
     assert!(r.status.is_success(), "{}", r.text);
-    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(30 * 86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
     let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "os", "scopes": ["tunnels:read", "network:scan"], "expires_at": expires})).await;
     let secret = r.json["secret"].as_str().unwrap().to_string();
     let base = lab.ws_base().await.replace("ws://", "http://");

@@ -555,6 +555,8 @@ telepy browse close "$ID"
 - 對單一目標執行的 `exec` 和 `run`，會以遠端指令的結束碼結束。逾時並被終止時是 124，Telepy 拒絕或無法執行時是 255。
 - 有多個目標時，只要其中一個失敗，`exec` 就以 1 結束。
 - `ssh`、`scp`、`sftp` 以 OpenSSH 的結束碼結束；金鑰檢查在 OpenSSH 之前就擋下時是 1（會印出原因）。
+- Telepy 不接受這個登入（HTTP 401：token 過期、被撤銷或打錯）時以 3 結束，讓 CI 分得出「該換 token」。
+- Telepy 接受了但不准這個請求（HTTP 403：少了 scope、功能或權限）時以 4 結束。
 - Telepy 的其他錯誤一律以 1 結束，並印出伺服器的訊息。
 
 ## Token 與 scope
@@ -625,9 +627,12 @@ telepy browse close "$ID"
 export TELEPY_URL=https://telepy.example.com
 export TELEPY_TOKEN=tpt_…
 telepy whoami                      # machine of <通道>、logs in as <帳號>
-telepy exec build-box -- uptime
-telepy cp ./release.tar.gz build-box:/tmp/
+telepy exec -- uptime              # 可以省略通道名稱：它只看得到自己那一條
+telepy cp ./release.tar.gz :/tmp/  # :路徑 = 它的通道
+telepy vpn 10.0.5.0/24             # 要有 proxy:use
 ```
+
+機器 token 只看得到自己的通道，所以 `exec`、`status`、`run`、`proxy`、`vpn` 都可以省略通道名稱，`cp` 用 `:路徑` 即可（只能用一條通道的人也一樣）。
 
 `telepy ssh`、`scp`、`sftp`、`rsync`、`forward` 走的是 SSH，需要個人的 SSH 金鑰，而機器 token 沒有。這些指令會直接說明，並指到 `exec`、`cp`、`proxy`、`vpn`。`telepy vpn` 可以用：它會自動改走 Telepy 的裝置代理（見 VPN 一節的**不用 SSH 金鑰**），所以要給 token `proxy:use`。
 
@@ -646,6 +651,8 @@ telepy exec --label env=prod -- uptime
 ```
 
 也可以在每個指令上改用 `--server` 和 `--token`。runner 上不會存任何東西；設了 `CI` 時，CLI 也不會去檢查更新。
+
+token 放在檔案裡的話（例如 Docker 或 Kubernetes 的 secret），用 `--token-file /run/secrets/telepy` 或 `TELEPY_TOKEN_FILE` 讀進來，結尾有換行也沒關係。要存在某台機器上、又不想留在 shell 歷史裡，就從管線送進去：`telepy login https://telepy.example.com --with-token - < token.txt`。token 在七天內到期時，每次執行都會在 stderr 說一次（stdout 維持腳本要的格式），CI 紀錄會在它失效之前先提醒你。
 
 ### 用 curl
 
@@ -713,7 +720,8 @@ telepy api activity --all --user bob       # 管理員：所有人的，或某�
 | 變數 | 作用 |
 | --- | --- |
 | `TELEPY_URL` | Telepy 伺服器，等同 `--server` |
-| `TELEPY_TOKEN` | 個人 API token，等同 `--token`；CI 用 |
+| `TELEPY_TOKEN` | API token（個人或機器），等同 `--token`；CI 用 |
+| `TELEPY_TOKEN_FILE` | 放 API token 的檔案，等同 `--token-file` |
 | `TELEPY_CONFIG_DIR` | 設定目錄（預設 `$XDG_CONFIG_HOME/telepy` 或 `~/.config/telepy`；Windows 為 `%APPDATA%\telepy`） |
 | `TELEPY_NO_KEYRING=1` | 登入資料存在 `credentials.json`，不用系統的鑰匙圈 |
 | `TELEPY_SSH_DIR` | `ssh` / `scp` / `sftp` 寫設定檔與 known_hosts 的地方（預設 `~/.ssh/telepy`） |

@@ -57,6 +57,19 @@ impl fmt::Display for Net {
 }
 
 /// `10.0.0.5/24` → `10.0.0.0/24`；只有位址 = /32。/ `10.0.0.5/24` → `10.0.0.0/24`; a bare address is a /32.
+/// `telepy vpn [<通道>] [網段…]` 的第一個字是通道還是網段：它是某條通道的名稱或 id 就是通道；不是、而且讀得成網段，
+/// 它就是第一個網段、通道留空（交給 `resolve` 挑唯一的那條）。回傳 (通道, 網段)。純函式。
+/// Is the first word of `telepy vpn [<tunnel>] [networks…]` a tunnel or a network: a tunnel's name or id is a tunnel;
+/// otherwise, when it reads as a network, it is the first network and the tunnel is left empty (for `resolve` to pick
+/// the only one). Returns (tunnel, networks). Pure.
+pub fn split_target(first: Option<&str>, rest: &[String], tunnels: &[String]) -> (String, Vec<String>) {
+    match first {
+        Some(w) if !tunnels.iter().any(|t| t == w) && parse_net(w).is_ok() => (String::new(), std::iter::once(w.to_string()).chain(rest.iter().cloned()).collect()),
+        Some(w) => (w.to_string(), rest.to_vec()),
+        None => (String::new(), rest.to_vec()),
+    }
+}
+
 pub fn parse_net(raw: &str) -> Result<Net, String> {
     let raw = raw.trim();
     let (ip, prefix) = match raw.split_once('/') {
@@ -1270,6 +1283,19 @@ pub fn reconnect_delay(attempt: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tunnel_may_be_left_out() {
+        let tunnels = ["box".to_string(), "7".to_string(), "10.0.0.0/8".to_string()];
+        let nets = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(split_target(Some("box"), &nets(&["192.168.1.0/24"]), &tunnels), ("box".into(), nets(&["192.168.1.0/24"])));
+        assert_eq!(split_target(Some("192.168.1.0/24"), &nets(&["10.1.0.0/16"]), &tunnels), (String::new(), nets(&["192.168.1.0/24", "10.1.0.0/16"])));
+        assert_eq!(split_target(Some("192.168.1.50"), &[], &tunnels), (String::new(), nets(&["192.168.1.50"])), "a single host");
+        assert_eq!(split_target(Some("10.0.0.0/8"), &[], &tunnels), ("10.0.0.0/8".into(), vec![]), "a tunnel named like a network stays a tunnel");
+        assert_eq!(split_target(Some("7"), &[], &tunnels), ("7".into(), vec![]), "an id");
+        assert_eq!(split_target(Some("nas"), &[], &tunnels), ("nas".into(), vec![]), "an unknown word is a tunnel name (resolve says it is not one)");
+        assert_eq!(split_target(None, &[], &tunnels), (String::new(), vec![]));
+    }
     use serde_json::json;
 
     #[test]

@@ -60,6 +60,7 @@ impl McpPrincipal {
             tunnel_ids: None,
             ip,
             denied: Vec::new(),
+            token_expires: None,
         }
     }
 }
@@ -89,6 +90,10 @@ pub struct McpPrincipal {
     pub ip: Option<String>,
     /// 管理員替這個人關掉的功能（tool 照 scope 對應的功能拒絕）。/ Features turned off for this person.
     pub denied: Vec<crate::features::Feature>,
+    /// API token 的到期時間（ISO，UTC）；不會到期 / OAuth / 網頁 = None。REST 回應帶 `Telepy-Token-Expires` 給 CLI 提醒用。
+    /// An API token's expiry (ISO, UTC); None when it never expires, and for OAuth / web. REST answers carry it as
+    /// `Telepy-Token-Expires` so the CLI can give notice.
+    pub token_expires: Option<String>,
 }
 
 impl McpPrincipal {
@@ -194,6 +199,7 @@ async fn resolve_api_token(state: &AppState, secret: &str) -> Result<McpPrincipa
         scopes: t.scopes(),
         ip: None,
         denied,
+        token_expires: t.expires_iso(),
     })
 }
 
@@ -239,5 +245,6 @@ async fn resolve_oauth(state: &AppState, token: &str) -> Result<McpPrincipal, Mc
         scopes,
         ip: None,
         denied,
+        token_expires: None,
     })
 }

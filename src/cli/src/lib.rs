@@ -93,6 +93,9 @@ pub struct Cli {
     /// Personal API token (tpt_…) instead of the stored sign-in; handy in CI
     #[arg(long, global = true, env = "TELEPY_TOKEN", hide_env_values = true)]
     pub token: Option<String>,
+    /// Read the API token from this file instead (a Docker or Kubernetes secret, say); --token wins when both are given
+    #[arg(long, global = true, env = "TELEPY_TOKEN_FILE", value_name = "PATH", value_hint = clap::ValueHint::FilePath)]
+    pub token_file: Option<PathBuf>,
     /// Colour the output: auto (a terminal that shows colour; NO_COLOR turns it off), always or never
     #[arg(long, global = true, value_enum, value_name = "WHEN", default_value_t = color::When::Auto)]
     pub color: color::When,
@@ -186,9 +189,9 @@ pub enum Cmd {
 
 #[derive(Args, Debug)]
 pub struct VpnArgs {
-    /// <tunnel>[@account] (account@tunnel works too)
+    /// <tunnel>[@account] (account@tunnel works too); may be left out when you can use only one tunnel, as with a machine token
     #[arg(add = ArgValueCompleter::new(complete::target))]
-    pub target: String,
+    pub target: Option<String>,
     /// Networks to reach through the device, e.g. 192.168.1.0/24 (default: the device's own networks Telepy knows)
     pub nets: Vec<String>,
     /// Send everything through the device, so sites see the device's address (the Telepy server itself stays on your own network; IPv6 is refused while it runs)
@@ -345,7 +348,7 @@ pub struct UpdateArgs {
 pub struct LoginArgs {
     /// Telepy server URL, e.g. https://telepy.example.com
     pub url: String,
-    /// Sign in with a personal API token (the API page → Your tokens) instead of the browser
+    /// Sign in with an API token (personal: the API page; machine: the tunnel's page) instead of the browser; - reads it from standard input
     #[arg(long = "with-token", alias = "api-token")]
     pub with_token: Option<String>,
     /// Scopes for the browser sign-in (space-separated)
@@ -374,9 +377,9 @@ pub struct LsArgs {
 
 #[derive(Args, Debug)]
 pub struct StatusArgs {
-    /// Tunnel name or id
+    /// Tunnel name or id (may be left out when you can use only one tunnel, as with a machine token)
     #[arg(add = ArgValueCompleter::new(complete::tunnel))]
-    pub tunnel: String,
+    pub tunnel: Option<String>,
     #[arg(long)]
     pub json: bool,
 }
@@ -681,9 +684,9 @@ pub struct RunArgs {
     /// Snippet name or id
     #[arg(add = ArgValueCompleter::new(complete::snippet))]
     pub snippet: String,
-    /// <tunnel>[@account]
+    /// <tunnel>[@account] (may be left out when you can use only one tunnel, as with a machine token)
     #[arg(add = ArgValueCompleter::new(complete::target))]
-    pub target: String,
+    pub target: Option<String>,
     /// Variable value: --var name=value (repeatable)
     #[arg(long = "var")]
     pub vars: Vec<String>,
@@ -999,10 +1002,28 @@ pub fn run(cli: Cli) -> Result<i32> {
     }
 }
 
+/// 錯誤的結束碼：Telepy 不收這個登入（401：token 過期、被撤銷、打錯）= 3；收了但不准（403：scope、功能、權限）= 4；
+/// 其他 = 1。給 CI 分辨「該換 token」與「該改權限」。
+/// The exit code of an error: Telepy refused the sign-in (401: the token expired, was revoked or is wrong) = 3; it
+/// was accepted but not allowed (403: scope, feature, permission) = 4; anything else = 1. Lets CI tell "replace the
+/// token" from "change its permissions".
+pub fn exit_code(e: &anyhow::Error) -> i32 {
+    match e.downcast_ref::<api::HttpError>().map(|h| h.status) {
+        Some(401) => 3,
+        Some(403) => 4,
+        _ => 1,
+    }
+}
+
 fn run_command(cli: Cli) -> Result<i32> {
     ui::set_plain(cli.plain);
     let server = cli.server.as_deref();
-    let token = cli.token.as_deref();
+    // `--token` 優先；沒有就讀 `--token-file` / `TELEPY_TOKEN_FILE`。/ `--token` first, else `--token-file` / `TELEPY_TOKEN_FILE`.
+    let from_file = match (&cli.token, &cli.token_file) {
+        (None, Some(path)) => Some(read_token_file(path)?),
+        _ => None,
+    };
+    let token = cli.token.as_deref().or(from_file.as_deref());
     match cli.command {
         Cmd::Login(a) => login(a, token).map(|_| 0),
         Cmd::Logout => logout().map(|_| 0),
@@ -1084,10 +1105,38 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
 
 // ---------------------------------------------------------------- login
 
+/// 從檔案讀 token：去掉前後空白（檔案結尾常有換行）；空的或看起來不是 token 就說清楚。
+/// Read a token from a file: surrounding whitespace dropped (files often end in a newline); empty or not a token is said plainly.
+fn read_token_file(path: &Path) -> Result<String> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("cannot read the token file {}", path.display()))?;
+    token_from_text(&text).map_err(|e| anyhow!("{} ({})", e, path.display()))
+}
+
+/// 一段文字裡的 token（純函式）。/ The token in a piece of text (pure).
+pub fn token_from_text(text: &str) -> std::result::Result<String, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Err("the token file is empty".into());
+    }
+    if !t.starts_with("tpt_") || t.contains(char::is_whitespace) {
+        return Err("that is not a Telepy API token (one line starting with tpt_)".into());
+    }
+    Ok(t.to_string())
+}
+
 fn login(a: LoginArgs, global_token: Option<&str>) -> Result<()> {
     let server = creds::normalize_server(&a.url);
+    // `--with-token -`：從標準輸入讀（不會留在 shell 的歷史裡）。/ `--with-token -`: read from standard input (stays out of the shell history).
+    let with_token = match a.with_token.as_deref() {
+        Some("-") => {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).context("reading the token from standard input")?;
+            Some(token_from_text(&text).map_err(|e| anyhow!("{e} (standard input)"))?)
+        }
+        _ => a.with_token,
+    };
     // `telepy login <url> --token tpt_…`（全域的 --token / TELEPY_TOKEN）或 `--with-token`。/ Either spelling.
-    let token = a.with_token.or_else(|| global_token.map(str::to_string)).filter(|t| !t.is_empty());
+    let token = with_token.or_else(|| global_token.map(str::to_string)).filter(|t| !t.is_empty());
     let (kind, secret, client_id) = match token {
         Some(t) => {
             if !t.starts_with("tpt_") {
@@ -1261,6 +1310,17 @@ fn find_tunnel<'a>(tunnels: &'a [Value], name: &str) -> Option<&'a Value> {
 
 /// `<tunnel>[@account]`（或 `account@tunnel`）→ 隧道 + 帳號。/ A target → the tunnel and the account.
 fn resolve(tunnels: &[Value], raw: &str) -> Result<(Value, Option<String>)> {
+    // 沒給通道名稱（`""`、`@帳號`）：看得到的只有一條時就是它（機器 token 永遠如此）。
+    // No tunnel name (`""`, `@account`): the only tunnel in sight, when there is just one (always so for a machine token).
+    let bare = raw.trim();
+    if bare.is_empty() || bare.starts_with('@') {
+        let account = bare.strip_prefix('@').filter(|a| !a.is_empty()).map(str::to_string);
+        return match tunnels {
+            [only] => Ok((only.clone(), account)),
+            [] => bail!("There are no tunnels you can use."),
+            _ => bail!("Name a tunnel. You can use: {}", tunnels.iter().map(name_of).collect::<Vec<_>>().join(", ")),
+        };
+    }
     for c in target::candidates(raw) {
         if let Some(t) = find_tunnel(tunnels, &c.tunnel) {
             return Ok((t.clone(), c.account));
@@ -1498,7 +1558,7 @@ fn status_groups(t: &Value, latency: Option<f64>, acc: &[String], conn: &Value, 
 
 fn status(api: &Api, a: &StatusArgs) -> Result<()> {
     let d = dashboard(api)?;
-    let (t, _) = resolve(&d.tunnels, &a.tunnel)?;
+    let (t, _) = resolve(&d.tunnels, a.tunnel.as_deref().unwrap_or(""))?;
     let id = t["id"].as_i64().unwrap_or_default();
     let conn = ui::wait("Reading its connections", || api.get(&format!("/api/reverse/server/{id}/connections"))).unwrap_or(Value::Null);
     let acc = accounts_of(api, std::slice::from_ref(&t)).pop().unwrap_or_default();
@@ -1884,8 +1944,13 @@ fn rsync(api: &Api, a: &RsyncArgs) -> Result<i32> {
 /// `vpn_engine.rs`). A dropped SSH connection is reconnected.
 fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     let d = dashboard(&api)?;
-    let (t, _) = resolve(&d.tunnels, &a.target)?;
+    // 通道名稱可以省略：第一個字是網段而不是通道時，它是網段。/ The tunnel may be left out: a first word that is a network and not a tunnel is a network.
+    let names: Vec<String> = d.tunnels.iter().flat_map(|t| [name_of(t).to_string(), t["id"].to_string()]).collect();
+    let (target, given_nets) = vpn::split_target(a.target.as_deref(), &a.nets, &names);
+    let (t, _) = resolve(&d.tunnels, &target)?;
     let name = name_of(&t);
+    // 之後的訊息（「開始：telepy vpn …」）要寫得出通道。/ Later messages ("Start it: telepy vpn …") name the tunnel.
+    let target = if target.is_empty() { name.to_string() } else { target };
     // 走哪條路：人預設用自己的 SSH 金鑰；機器 token 沒有，只能經 Telepy 的裝置代理。
     // Which path: people use their own SSH key by default; a machine token has none, so only the device proxy.
     let machine = if api.uses_token() { api.get("/api/auth/user/profile").ok().and_then(|me| machine_of(&me)) } else { None };
@@ -1897,16 +1962,16 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     if over_proxy && a.carrier {
         bail!("--carrier starts the device's carrier over SSH, and the proxy path has no SSH session on the device. Leave it out{}.", if machine.is_some() { "" } else { ", or use --over ssh" });
     }
-    let proxy_account = if over_proxy { Some(vpn_proxy_account(&api, &t, &a.target, machine.is_some())?) } else { None };
+    let proxy_account = if over_proxy { Some(vpn_proxy_account(&api, &t, &target, machine.is_some())?) } else { None };
     let device_nets = vpn::default_nets(&t["endpoint"]["lan"]);
-    let mut nets: Vec<vpn::Net> = a.nets.iter().map(|n| vpn::parse_net(n)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
+    let mut nets: Vec<vpn::Net> = given_nets.iter().map(|n| vpn::parse_net(n)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
     let named = !nets.is_empty();
     if a.all {
         nets = vec![vpn::EVERYTHING];
     } else if !named {
         nets = device_nets.clone();
         if nets.is_empty() {
-            bail!("Telepy doesn't know {name}'s networks yet. Name them: telepy vpn {} 192.168.1.0/24 (or send everything through it: --all)", a.target);
+            bail!("Telepy doesn't know {name}'s networks yet. Name them: telepy vpn {} 192.168.1.0/24 (or send everything through it: --all)", target);
         }
         eprintln!("Networks behind {name}: {}", nets.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
         eprintln!("{}", color::err(color::DIM, "  The ones its own interfaces are on. Other networks it can reach (another subnet, the internet) aren't included: name them, or use --all."));
@@ -1954,14 +2019,14 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
             eprintln!("  Not routed: {} (here that is this computer, its gateway or its DNS server).", skipped.iter().map(|ip| ip.to_string()).collect::<Vec<_>>().join(", "));
         }
         if !mine.is_empty() {
-            eprintln!("  A host that isn't listed? Name it: telepy vpn {} 192.168.1.50   (telepy lan scan {} finds them)", a.target, a.target);
+            eprintln!("  A host that isn't listed? Name it: telepy vpn {} 192.168.1.50   (telepy lan scan {} finds them)", target, target);
         }
         if !a.all {
             nets = keep;
         }
         nets.extend(routes);
         if nets.is_empty() {
-            bail!("Every network behind {name} is one this computer is on too, and Telepy knows no host there yet. Name the hosts you want, e.g. telepy vpn {} 192.168.1.50", a.target);
+            bail!("Every network behind {name} is one this computer is on too, and Telepy knows no host there yet. Name the hosts you want, e.g. telepy vpn {} 192.168.1.50", target);
         }
     }
     let domains: Vec<String> = a.dns_domain.iter().map(|d| vpn::check_domain(d)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
@@ -1978,10 +2043,10 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     if !domains.is_empty() && a.dns_server.is_none() && !a.carrier && mac {
         bail!(
             "{name} is a Mac: Apple's sshd ends the whole connection when asked to reach a name, so it can't find names for you. Use the device's carrier (--carrier), name the network's DNS server (--dns-server 192.168.1.1), use addresses (telepy lan ls {} lists the hosts), or put the names in this computer's /etc/hosts.",
-            a.target
+            target
         );
     }
-    let ssh = if over_proxy { None } else { Some(prepare_ssh(&api, &a.target, &a.opts)?) };
+    let ssh = if over_proxy { None } else { Some(prepare_ssh(&api, &target, &a.opts)?) };
     // 連 Telepy 的那條不能自己導進自己：路由範圍蓋到伺服器時，讓伺服器的位址照原本的路走（/32 例外）。
     // The connection to Telepy must not be routed into itself: when the routed networks cover the server, its addresses
     // keep their original path (a /32 exception each).
@@ -2012,7 +2077,7 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
         }
         let hosts = hosts_of(&api);
         let path = vpn_path(api, ssh, &t, proxy_account, &a.opts);
-        return vpn_check(path, &plan, name, &a.target, &hosts, &a.probe);
+        return vpn_check(path, &plan, name, &target, &hosts, &a.probe);
     }
     let path = vpn_path(api, ssh, &t, proxy_account, &a.opts);
     vpn_run(path, &plan, name)
@@ -2109,6 +2174,9 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
         }
     };
     let tunnels = info["tunnels"].as_array().cloned().unwrap_or_default();
+    // 機器 token 沒給通道：就是它那一條（不必先列出來）。/ A machine token without a tunnel: its own one (no list first).
+    let own = if a.target.is_none() && api.uses_token() { api.get("/api/auth/user/profile").ok().and_then(|me| machine_of(&me)).map(|(tunnel, _)| tunnel) } else { None };
+    let a = ProxyArgs { target: a.target.clone().or(own), ..a };
     let blocked = |t: &Value| match t["blocked"].as_str() {
         Some("step_up") => "asks for verification before every session: not through the proxy",
         Some("no_account") => "no device account you may use",
@@ -3617,7 +3685,9 @@ fn run_on(api: &Api, job: &Job, command: &str, timeout: u64, wait: bool) -> Outc
 fn exec_jobs(api: &Api, targets: &[String], labels: &[String], group: Option<&str>, user: Option<&str>) -> Result<Vec<Job>> {
     let d = dashboard(api)?;
     let mut jobs: Vec<Job> = Vec::new();
-    for raw in targets {
+    // 什麼都沒指定、而且只看得到一條通道（機器 token）：就是它。/ Nothing named and only one tunnel in sight (a machine token): that one.
+    let only: Vec<String> = if targets.is_empty() && labels.is_empty() && group.is_none() && d.tunnels.len() == 1 { vec![String::new()] } else { Vec::new() };
+    for raw in targets.iter().chain(&only) {
         let (t, acc) = resolve(&d.tunnels, raw)?;
         jobs.push(Job { tunnel: t, account: acc.or_else(|| user.map(str::to_string)) });
     }
@@ -4069,7 +4139,7 @@ fn snippets_for(api: &Api, tunnel: Option<&str>) -> Result<Vec<Value>> {
 
 fn run_snippet(api: &Api, a: &RunArgs) -> Result<i32> {
     let d = dashboard(api)?;
-    let (t, acc) = resolve(&d.tunnels, &a.target)?;
+    let (t, acc) = resolve(&d.tunnels, a.target.as_deref().unwrap_or(""))?;
     let list = snippets_for(api, Some(&t["id"].to_string()))?;
     let snip = list
         .iter()
@@ -5402,6 +5472,21 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tokens_from_files_and_the_exit_codes_of_refusals() {
+        assert_eq!(token_from_text("tpt_abc\n"), Ok("tpt_abc".to_string()));
+        assert_eq!(token_from_text("  tpt_abc  \r\n"), Ok("tpt_abc".to_string()));
+        assert!(token_from_text("\n").unwrap_err().contains("empty"));
+        assert!(token_from_text("hunter2").is_err());
+        assert!(token_from_text("tpt_a tpt_b").is_err(), "one token per file");
+        let http = |status: u16| anyhow::Error::from(api::HttpError { status, body: Value::Null });
+        assert_eq!(exit_code(&http(401)), 3);
+        assert_eq!(exit_code(&http(403)), 4);
+        assert_eq!(exit_code(&http(502)), 1);
+        assert_eq!(exit_code(&http(401).context("listing tunnels")), 3, "context keeps the code");
+        assert_eq!(exit_code(&anyhow!("no such tunnel")), 1);
+    }
 
     #[test]
     fn a_machine_token_is_named_by_its_tunnel_and_refuses_the_ssh_commands() {

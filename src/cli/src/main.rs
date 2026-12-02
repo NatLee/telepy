@@ -37,7 +37,8 @@ fn main() {
             } else {
                 eprintln!("{} {text}", color::err(color::ERROR, "telepy:"));
             }
-            std::process::exit(1);
+            // 401 = 3（換 token）、403 = 4（改權限）、其他 = 1。/ 401 = 3 (replace the token), 403 = 4 (change its permissions), else 1.
+            std::process::exit(telepy_cli::exit_code(&e));
         }
     }
 }

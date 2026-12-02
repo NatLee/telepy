@@ -190,7 +190,38 @@ impl Api {
     }
 }
 
+/// token 快到期（≤ 7 天）時在 stderr 說一次的那句話；還早、已過、看不懂 = None。純函式。
+/// The line said once on stderr when the token expires within 7 days; None when it is far off, past or unreadable. Pure.
+pub fn expiry_notice(expires: &str, now: i64) -> Option<String> {
+    let at = crate::table::parse_iso(expires)?;
+    let left = at - now;
+    if left <= 0 || left > 7 * 86_400 {
+        return None;
+    }
+    let days = (left + 86_399) / 86_400;
+    let when = if days <= 1 { "within a day".to_string() } else { format!("in {days} days") };
+    Some(format!(
+        "telepy: note: this API token expires {when} ({}). Make a new one before then: personal tokens on the API page, machine tokens on the tunnel's page (Access).",
+        expires.get(..10).unwrap_or(expires)
+    ))
+}
+
+static EXPIRY_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Telepy 在 token 的回應帶 `Telepy-Token-Expires`：快到期就提醒一次（CI 的紀錄裡看得到）。
+/// Telepy sends `Telepy-Token-Expires` with a token's answers: close to it, say so once (it shows in CI logs).
+fn note_expiry(res: &Response) {
+    let Some(at) = res.headers().get("telepy-token-expires").and_then(|v| v.to_str().ok()) else { return };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+    if let Some(line) = expiry_notice(at, now) {
+        if !EXPIRY_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("{}", crate::color::err(crate::color::WARN, &line));
+        }
+    }
+}
+
 pub fn read(res: Response) -> Result<Value> {
+    note_expiry(&res);
     let status = res.status().as_u16();
     let text = res.text().unwrap_or_default();
     let body: Value = if text.is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text)) };
@@ -218,4 +249,21 @@ pub fn secret_from_token_response(v: &Value) -> Result<Secret> {
 
 pub fn profile_of(kind: Kind, server: &str, client_id: Option<String>, username: Option<String>, store: &str) -> Profile {
     Profile { server: server.to_string(), kind, client_id, username, store: Some(store.to_string()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_token_close_to_its_end_is_mentioned() {
+        let now = crate::table::parse_iso("2026-12-01T12:00:00Z").unwrap();
+        assert_eq!(expiry_notice("2027-01-01T00:00:00Z", now), None, "a month away");
+        assert_eq!(expiry_notice("2026-11-30T00:00:00Z", now), None, "already past: the 401 says so");
+        assert_eq!(expiry_notice("soon", now), None);
+        let n = expiry_notice("2026-12-04T12:00:00Z", now).unwrap();
+        assert!(n.contains("expires in 3 days (2026-12-04)") && n.contains("tunnel's page"), "{n}");
+        assert!(expiry_notice("2026-12-01T20:00:00Z", now).unwrap().contains("expires within a day"));
+        assert!(expiry_notice("2026-12-08T12:00:00Z", now).unwrap().contains("in 7 days"));
+    }
 }

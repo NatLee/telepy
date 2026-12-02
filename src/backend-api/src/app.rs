@@ -154,8 +154,12 @@ async fn token_calls(axum::extract::State(state): axum::extract::State<AppState>
     let path = req.uri().path().to_string();
     let template = req.extensions().get::<axum::extract::MatchedPath>().map(|m| m.as_str().to_string());
     let started = std::time::Instant::now();
-    let resp = next.run(req).await;
+    let mut resp = next.run(req).await;
     if let Some(call) = slot.get() {
+        // 這把 token 什麼時候到期：CLI 在快到期時提醒（不用多問一次）。/ When this token expires: the CLI warns when it is close (no extra request).
+        if let Some(at) = call.token_expires.as_deref().and_then(|v| axum::http::HeaderValue::from_str(v).ok()) {
+            resp.headers_mut().insert(axum::http::HeaderName::from_static("telepy-token-expires"), at);
+        }
         let status = resp.status().as_u16();
         let route = template.unwrap_or_else(|| path.clone());
         state.api_calls.record(crate::api_calls::NewCall {
