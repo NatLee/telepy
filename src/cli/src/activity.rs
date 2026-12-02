@@ -210,7 +210,8 @@ pub fn token_row(t: &Value, now: i64, offset: FixedOffset) -> Vec<String> {
         None => "all".to_string(),
         Some(a) => a.iter().map(|x| x["name"].as_str().map(str::to_string).unwrap_or_else(|| format!("#{}", x["id"]))).collect::<Vec<_>>().join(","),
     };
-    let expires = local_time(t["expires_at"].as_str(), offset);
+    // 不會到期的寫 never（`expires_at` 是 null）。/ A token that never expires says so (`expires_at` is null).
+    let expires = if t["never_expires"].as_bool() == Some(true) { "never".to_string() } else { local_time(t["expires_at"].as_str(), offset) };
     let n = |k: &str| t["calls"][k].as_i64().map(|x| x.to_string()).unwrap_or_else(|| "0".into());
     vec![
         dash(t["name"].as_str()),
@@ -328,6 +329,9 @@ mod tests {
         let r = token_row(&all, now, utc());
         assert_eq!((r[3].as_str(), r[5].as_str(), r[6].as_str(), r[9].as_str()), ("all", "-", "0", "expired"));
         assert_eq!(token_state(&json!({"revoked_at": "2026-10-02T00:00:00Z", "expired": true})), "revoked");
+        let forever = json!({"id": 9, "name": "cron", "prefix": "tpt_ff", "scopes": ["tunnels:read"], "tunnels": null, "expires_at": null, "never_expires": true, "expired": false, "revoked_at": null, "calls": {}});
+        let r = token_row(&forever, now, utc());
+        assert_eq!((r[4].as_str(), r[9].as_str()), ("never", "active"));
         let list = vec![t, all];
         assert_eq!(find_token(&list, "CI DEPLOY"), Ok(3));
         assert_eq!(find_token(&list, "8"), Ok(8));

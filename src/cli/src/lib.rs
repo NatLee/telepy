@@ -1164,6 +1164,9 @@ fn whoami(api: &Api, as_json: bool) -> Result<()> {
                 if soon {
                     row.styled(color::WARN);
                 }
+            } else if c["never_expires"].as_bool() == Some(true) {
+                // 不會到期：只有撤銷才會停，所以標出來。/ Never expires: only a revoke stops it, so it is marked.
+                g.row("expires", "never").styled(color::WARN);
             }
         }
         ui::print(&[g]);
@@ -1177,6 +1180,8 @@ fn whoami(api: &Api, as_json: bool) -> Result<()> {
         println!("  tunnels: {tunnels}");
         if let Some(e) = c["expires_at"].as_str() {
             println!("  expires: {e}");
+        } else if c["never_expires"].as_bool() == Some(true) {
+            println!("  expires: never");
         }
     }
     Ok(())
@@ -4136,6 +4141,8 @@ fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
                             if let Some(e) = c["expires_at"].as_str() {
                                 let left = table::parse_iso(e).map(|t| (t - now()) / 86_400).unwrap_or(0);
                                 add(SIGN_IN, passed(left > 0), "expiry", format!("{e} ({left} day(s) left)"));
+                            } else if c["never_expires"].as_bool() == Some(true) {
+                                add(SIGN_IN, passed(true), "expiry", "never (only a revoke stops this token)".to_string());
                             }
                         }
                     }

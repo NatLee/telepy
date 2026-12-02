@@ -128,6 +128,7 @@ pub fn title(kind: Kind, lang: Lang) -> String {
         Kind::AccountSignInFailed => ("登入失敗", "サインイン失敗"),
         Kind::KeyExpiring => ("SSH 金鑰快到期", "SSH 鍵の期限が近い"),
         Kind::KeyExpired => ("SSH 金鑰已到期", "SSH 鍵の期限切れ"),
+        Kind::TokenUnused => ("API token 很久沒用了", "API トークンが長期間未使用"),
         Kind::UserCreated => ("新帳號", "新しいアカウント"),
         Kind::CarriersUpdated => ("裝置載體已更新", "デバイスのキャリアを更新"),
         Kind::CarriersUpdateFailed => ("裝置載體更新失敗", "デバイスのキャリアの更新に失敗"),
@@ -428,6 +429,15 @@ pub fn sentence(kind: Kind, lang: Lang, tunnel: Option<&TunnelRef>, d: &Value) -
                 n if n <= 1 => tri(lang, format!("Your SSH key {name} expires within a day ({when})"), format!("你的 SSH 金鑰 {name} 一天內就會到期（{when}）"), format!("SSH 鍵 {name} は 1 日以内に期限切れになります（{when}）")),
                 n => tri(lang, format!("Your SSH key {name} expires in {n} days ({when})"), format!("你的 SSH 金鑰 {name} 會在 {n} 天內到期（{when}）"), format!("SSH 鍵 {name} は {n} 日以内に期限切れになります（{when}）")),
             }
+        }
+        Kind::TokenUnused => {
+            let (name, days) = (s(d, "name"), d.get("idle_days").and_then(Value::as_i64).unwrap_or(crate::auth::api_tokens::UNUSED_DAYS));
+            tri(
+                lang,
+                format!("Your API token {name} never expires and has not been used for {days} days. Revoke it on the API page if nothing needs it any more."),
+                format!("你的 API token {name} 不會到期，而且已經 {days} 天沒用過了。如果已經沒有東西需要它，請到 API 頁撤銷。"),
+                format!("API トークン {name} は期限がなく、{days} 日間使われていません。もう不要であれば、API ページで取り消してください。"),
+            )
         }
         Kind::KeyExpired => {
             let name = s(d, "name");

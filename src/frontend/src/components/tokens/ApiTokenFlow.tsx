@@ -10,9 +10,17 @@
  * "How API tokens work": three ways into Telepy, each with its own key. The "After a revoke" switch cuts only the
  * token lane (its sessions close too); the web sign-in and MCP apps keep working. With a token picked, its lane shows
  * that token's scopes and tunnels. States come from `lib/apiTokens.tokenLanes` (tested); straight lines only.
+ *
+ * 下面第二張圖「token 怎麼停用」（`TokenLifeFlow`）：有到期日 = 建立 ─ 使用中 ─ 到期日（自己停）；不會到期 =
+ * 建立 ─ 使用中 ─ N 天沒用（只提醒，照樣能用）─ 你撤銷（唯一會停的事，等人動手）。開著一把不會到期的 token 就先看那種；
+ * 站台設了最長效期時說明新的 token 一定有日期。狀態來自 `lib/apiTokens.tokenLife`（有測試）。
+ * The second diagram, "How a token stops working" (`TokenLifeFlow`): with a date = created ─ in use ─ the date (stops
+ * by itself); never = created ─ in use ─ N days unused (a notice only, it keeps working) ─ you revoke it (the one
+ * thing that stops it, waiting for a person). It opens on "never" for a token that never expires. States come from
+ * `lib/apiTokens.tokenLife` (tested).
  */
 import React, { useState } from "react";
-import { Bot, Globe, HardDrive, Laptop, Scissors } from "lucide-react";
+import { BellRing, Bot, CalendarX2, Globe, HardDrive, KeyRound, Laptop, Scissors, Terminal } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
@@ -21,7 +29,7 @@ import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
 import { SCOPE_META } from "@/components/oauth/ConnectFlow";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { scopeAbilities, tokenLanes, type ApiToken, type Lane } from "@/lib/apiTokens";
+import { UNUSED_DAYS, lifeKindFor, scopeAbilities, tokenLanes, tokenLife, type ApiToken, type Lane, type LifeSpot, type TokenLifeKind } from "@/lib/apiTokens";
 import type { TranslationKey } from "@/locales/en";
 
 const LANE_TEXT: Record<Lane["id"], { title: TranslationKey; from: TranslationKey; fromSub: TranslationKey; link: TranslationKey; icon: typeof Laptop }> = {
@@ -29,6 +37,53 @@ const LANE_TEXT: Record<Lane["id"], { title: TranslationKey; from: TranslationKe
     web: { title: "tokens.lane.web", from: "tokens.lane.webFrom", fromSub: "tokens.lane.webFromSub", link: "tokens.lane.webLink", icon: Globe },
     apps: { title: "tokens.lane.apps", from: "tokens.lane.appsFrom", fromSub: "tokens.lane.appsFromSub", link: "tokens.lane.appsLink", icon: Bot },
 };
+
+const LIFE_SPOT: Record<LifeSpot, { icon: typeof Laptop; title: TranslationKey; sub: TranslationKey; state?: TranslationKey; link?: TranslationKey }> = {
+    made: { icon: KeyRound, title: "tokens.life.made", sub: "tokens.life.madeSub" },
+    used: { icon: Terminal, title: "tokens.life.used", sub: "tokens.life.usedSub", link: "tokens.life.linkWorks" },
+    expires: { icon: CalendarX2, title: "tokens.life.expires", sub: "tokens.life.expiresSub", state: "tokens.life.expiresState", link: "tokens.life.linkUntilDate" },
+    unused: { icon: BellRing, title: "tokens.life.unused", sub: "tokens.life.unusedSub", state: "tokens.life.unusedState", link: "tokens.life.linkIdle" },
+    revoke: { icon: Scissors, title: "tokens.life.revoke", sub: "tokens.life.revokeSub", state: "tokens.life.revokeState", link: "tokens.life.linkStill" },
+};
+
+/** 「token 怎麼停用」：有到期日 / 不會到期兩種的一生。/ "How a token stops working": the two kinds side by side, one at a time. */
+export function TokenLifeFlow({ token, maxDays = 0, unusedDays = UNUSED_DAYS }: { token?: ApiToken | null; maxDays?: number; unusedDays?: number }) {
+    const { t } = useI18n();
+    const [kind, setKind] = useState<TokenLifeKind>(lifeKindFor(token));
+    const life = tokenLife(kind);
+    return (
+        <section className="space-y-3 rounded-xl border border-border p-3" aria-label={t("tokens.life.title")} data-testid="token-life">
+            {/* 標題一行、切換鈕自己一行：切換鈕的字在窄螢幕放大後放不進標題旁邊。/ The switch gets its own line: beside the title it runs off narrow, enlarged screens. */}
+            <div className="space-y-2">
+                <p className="text-sm text-foreground">{t("tokens.life.title")}</p>
+                <Segmented
+                    size="sm"
+                    fullWidth
+                    aria-label={t("tokens.life.title")}
+                    value={kind}
+                    onChange={setKind}
+                    options={[
+                        { value: "dated", label: t("tokens.life.dated") },
+                        { value: "never", label: t("tokens.life.never") },
+                    ]}
+                />
+            </div>
+            <FlowPath stretch>
+                {life.spots.map((spot) => {
+                    const text = LIFE_SPOT[spot.id];
+                    return (
+                        <React.Fragment key={spot.id}>
+                            {spot.link && text.link && <FlowLink label={t(text.link)} state={spot.link} />}
+                            <FlowNode icon={text.icon} title={t(text.title, { days: unusedDays })} sub={t(text.sub)} state={spot.state} stateText={text.state ? t(text.state) : undefined} plain={!text.state} />
+                        </React.Fragment>
+                    );
+                })}
+            </FlowPath>
+            <p className="text-sm leading-relaxed text-muted-foreground">{t(life.endsByItself ? "tokens.life.noteDated" : "tokens.life.noteNever")}</p>
+            {maxDays > 0 && <p className="text-sm leading-relaxed text-muted-foreground">{t("tokens.life.noteLimit", { days: maxDays })}</p>}
+        </section>
+    );
+}
 
 export function ApiTokenFlow({ token }: { token?: ApiToken | null }) {
     const { t } = useI18n();
@@ -87,6 +142,7 @@ export function ApiTokenFlow({ token }: { token?: ApiToken | null }) {
                     </section>
                 );
             })}
+            <TokenLifeFlow token={token} />
             <ul className="list-disc space-y-1 pl-5 text-sm leading-relaxed text-muted-foreground">
                 <li>{t("tokens.infoPoint1")}</li>
                 <li>{t("tokens.infoPoint2")}</li>

@@ -184,6 +184,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     tokio::spawn(telepy_server::command_rules::run(state.clone()));
     // 個人 SSH 金鑰快到期 / 已到期的 webhook 事件。/ Webhook events for personal SSH keys about to expire or expired.
     tokio::spawn(telepy_server::webhooks::keys::run(state.clone()));
+    tokio::spawn(telepy_server::webhooks::tokens::run(state.clone()));
     tokio::spawn(telepy_server::db::audit_chain::run(state.db.clone()));
     tokio::spawn(telepy_server::ai::run_reaper(state.clone(), telepy_server::ai::REAP_INTERVAL));
     tokio::spawn(telepy_server::proxy::run(state.clone()));

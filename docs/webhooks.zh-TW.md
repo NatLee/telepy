@@ -77,6 +77,7 @@ webhook 分兩種。每個人都能建立**個人 webhook**，收自己本來就
 | `account.sign_in_failed` | 登入 | 帳號本人 | ✓（任何帳號） |
 | `key.expiring` | SSH 金鑰 | 金鑰的擁有者 | |
 | `key.expired` | SSH 金鑰 | 金鑰的擁有者 | |
+| `token.unused` | 登入 | token 的擁有者 | |
 | `user.created` | 管理 | — | ✓ |
 | `carriers.updated` | 管理 | — | ✓ |
 | `carriers.update_failed` | 管理 | — | ✓ |
@@ -105,6 +106,16 @@ webhook 分兩種。每個人都能建立**個人 webhook**，收自己本來就
 - 7 天內會到期的金鑰送 `key.expiring`，`days_left` 無條件進位。
 - 剛到期的金鑰送 `key.expired`：gateway 從此拒絕它，也會把它從裝置上移除。只送 48 小時內到期的，更早到期的不會補發。
 - 每把金鑰的每個階段，同一個到期時間只送一次。續期改了到期時間，就重新算。
+
+### 沒在用的 API token
+
+`token.unused` 講的是**不會到期的 API token**。這種 token 不會自己失效，所以看起來被忘記時，Telepy 會出聲。
+
+- Telepy 每小時檢查一次。
+- 不會到期、沒被撤銷、而且 90 天沒用過的 token 送 `token.unused`，帶 `idle_days`。從沒用過的 token 從建立那天算起。
+- 每把 token 只送一次。之後又用過，就重新計算。
+- Telepy 不會替你撤銷：一年才跑一次的排程應該照常運作。如果已經沒有東西需要它，請到 API 頁撤銷。
+- 有到期日的 token 不會送這個事件：反正到了那天就會停。
 
 ### 裝置載體更新
 

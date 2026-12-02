@@ -41,6 +41,8 @@ pub enum Kind {
     AccountSignInFailed,
     KeyExpiring,
     KeyExpired,
+    /// 不會到期的 API token 90 天沒用了。/ An API token that never expires has not been used for 90 days.
+    TokenUnused,
     UserCreated,
     /// 裝置載體（telepy-carrier）的快取換到新版。/ The cached device carriers were updated to a newer release.
     CarriersUpdated,
@@ -78,6 +80,7 @@ pub const ALL: &[Kind] = &[
     Kind::AccountSignInFailed,
     Kind::KeyExpiring,
     Kind::KeyExpired,
+    Kind::TokenUnused,
     Kind::UserCreated,
     Kind::CarriersUpdated,
     Kind::CarriersUpdateFailed,
@@ -189,6 +192,7 @@ impl Kind {
             Kind::AccountSignInFailed => "account.sign_in_failed",
             Kind::KeyExpiring => "key.expiring",
             Kind::KeyExpired => "key.expired",
+            Kind::TokenUnused => "token.unused",
             Kind::UserCreated => "user.created",
             Kind::CarriersUpdated => "carriers.updated",
             Kind::CarriersUpdateFailed => "carriers.update_failed",
@@ -209,7 +213,7 @@ impl Kind {
             Kind::ShareReceived | Kind::ShareEnded | Kind::AccessRequested | Kind::AccessDecided => Group::Sharing,
             Kind::CommandApprovalRequested | Kind::CommandApprovalDecided | Kind::CommandBlocked => Group::Commands,
             Kind::SessionStarted | Kind::SessionWatched | Kind::McpSessionOpened | Kind::McpSessionClosed => Group::Sessions,
-            Kind::AccountSignIn | Kind::AccountSignInNewDevice | Kind::AccountSignInFailed => Group::Account,
+            Kind::AccountSignIn | Kind::AccountSignInNewDevice | Kind::AccountSignInFailed | Kind::TokenUnused => Group::Account,
             Kind::KeyExpiring | Kind::KeyExpired => Group::Keys,
             Kind::UserCreated | Kind::CarriersUpdated | Kind::CarriersUpdateFailed | Kind::Test => Group::Admin,
         }
@@ -222,7 +226,7 @@ impl Kind {
             Kind::LanWatchedHost => Audience::Watchers,
             Kind::AccessRequested | Kind::CommandBlocked | Kind::SessionStarted => Audience::ManagersOthers,
             Kind::ShareEnded => Audience::ShareParties,
-            Kind::ShareReceived | Kind::SessionWatched | Kind::AccessDecided | Kind::CommandApprovalDecided | Kind::AccountSignIn | Kind::AccountSignInNewDevice | Kind::AccountSignInFailed | Kind::KeyExpiring | Kind::KeyExpired => Audience::You,
+            Kind::ShareReceived | Kind::SessionWatched | Kind::AccessDecided | Kind::CommandApprovalDecided | Kind::AccountSignIn | Kind::AccountSignInNewDevice | Kind::AccountSignInFailed | Kind::KeyExpiring | Kind::KeyExpired | Kind::TokenUnused => Audience::You,
             Kind::McpSessionOpened | Kind::McpSessionClosed => Audience::AgentAndOwner,
             Kind::UserCreated | Kind::CarriersUpdated | Kind::CarriersUpdateFailed | Kind::Test => Audience::SiteOnly,
         }
@@ -275,6 +279,7 @@ impl Kind {
             | Kind::AccountSignInNewDevice
             | Kind::KeyExpiring
             | Kind::KeyExpired
+            | Kind::TokenUnused
             | Kind::CarriersUpdateFailed => Severity::Warning,
             Kind::TunnelOnline | Kind::TunnelRecovered => Severity::Ok,
             _ => Severity::Info,
@@ -310,6 +315,7 @@ impl Kind {
             Kind::AccountSignInFailed => "Failed sign-in",
             Kind::KeyExpiring => "SSH key expiring soon",
             Kind::KeyExpired => "SSH key expired",
+            Kind::TokenUnused => "API token unused for a long time",
             Kind::UserCreated => "New account",
             Kind::CarriersUpdated => "Device carriers updated",
             Kind::CarriersUpdateFailed => "Device carrier update failed",

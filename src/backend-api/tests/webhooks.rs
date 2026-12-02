@@ -469,6 +469,44 @@ async fn failed_deliveries_can_be_sent_again() {
     assert!(row["error"].as_str().unwrap().contains("restarted"), "{row}");
 }
 
+/// 不會到期的 token 90 天沒用：提醒擁有者一次；又用了之後，再久沒用才再提醒。只提醒，不撤銷。
+/// A never-expiring token unused for 90 days: its owner is told once; a later use re-arms it. Never revoked.
+#[tokio::test]
+async fn a_never_expiring_token_unused_for_long_is_announced_once() {
+    let Some(lab) = Lab::start().await else { return };
+    settings(&lab, json!({"notify_private_targets": true})).await;
+    let hook = Receiver::start().await;
+    let alice = lab.user("alice").await;
+    create(&lab, &alice.token, json!({"url": hook.url, "events": ["token.unused"]})).await;
+    let token = |name: &'static str, at: Value| {
+        let (lab, web) = (&lab, alice.token.clone());
+        async move {
+            let r = lab.app.post("/api/auth/tokens", Some(&web), json!({"name": name, "scopes": ["tunnels:read"], "expires_at": at})).await;
+            assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+            r.json["secret"].as_str().unwrap().to_string()
+        }
+    };
+    let nightly = token("nightly", json!("never")).await;
+    token("dated", json!((chrono::Utc::now() + chrono::Duration::days(900)).to_rfc3339())).await;
+    let state = &lab.app.state;
+    use telepy_server::webhooks::tokens::run_once;
+    let now = chrono::Utc::now();
+
+    assert_eq!(run_once(state, now + chrono::Duration::days(89)).await.unwrap(), 0, "not yet");
+    assert_eq!(run_once(state, now + chrono::Duration::days(91)).await.unwrap(), 1, "only the one that never expires");
+    let got = hook.wait("token.unused").await.json();
+    assert_eq!((got["data"]["name"].as_str(), got["data"]["idle_days"].as_i64()), (Some("nightly"), Some(91)), "{got}");
+    assert!(got["text"].as_str().unwrap().contains("never expires and has not been used for 91 days"), "{got}");
+    assert_eq!(run_once(state, now + chrono::Duration::days(120)).await.unwrap(), 0, "once");
+
+    // 還能用（沒被撤銷）；用了之後記號清掉，再 90 天沒用才再提醒。/ Still works; using it re-arms the notice.
+    assert_eq!(lab.app.get("/api/auth/user/profile", Some(&nightly)).await.status, StatusCode::OK);
+    let id: i64 = sqlx::query_scalar("SELECT id FROM telepy_api_token WHERE name = 'nightly'").fetch_one(&state.db.read).await.unwrap();
+    db::api_tokens::touch(&state.db, id, None).await.unwrap();
+    assert_eq!(run_once(state, now + chrono::Duration::days(60)).await.unwrap(), 0);
+    assert_eq!(run_once(state, now + chrono::Duration::days(95)).await.unwrap(), 1);
+}
+
 #[tokio::test]
 async fn ssh_key_expiry_is_announced_once_per_stage() {
     let Some(lab) = Lab::start().await else { return };

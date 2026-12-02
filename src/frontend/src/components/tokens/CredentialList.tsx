@@ -37,7 +37,7 @@ export interface CredentialItem {
     prefix?: string;
     prefixTitle?: string;
     status?: { text: string; tone: "success" | "warning" | "muted" };
-    notes?: { text: string; tone: "primary" | "warning" }[];
+    notes?: { text: string; title?: string; tone: "primary" | "warning" }[];
     /** 已撤銷 / 到期：整列變淡。/ Revoked / expired: the row is dimmed. */
     dim?: boolean;
     scopes: string[];
@@ -145,13 +145,16 @@ function SubLine({ item, className }: { item: CredentialItem; className?: string
                 {item.status.text}
             </span>
         );
-    for (const [i, n] of (item.notes ?? []).entries())
+    // 警示的提醒自成一行：跟在後面的話，窄欄會把它折到下一行，上一行尾端留下一個孤立的「·」。
+    // Warning notes get a line of their own: inline they wrap in a narrow column and leave a stray "·" behind.
+    const warnings = (item.notes ?? []).filter((n) => n.tone === "warning");
+    for (const [i, n] of (item.notes ?? []).filter((n) => n.tone !== "warning").entries())
         parts.push(
-            <span key={`n${i}`} className={NOTE[n.tone]}>
+            <span key={`n${i}`} className={NOTE[n.tone]} title={n.title}>
                 {n.text}
             </span>
         );
-    if (!parts.length) return null;
+    if (!parts.length && !warnings.length) return null;
     return (
         <p className={cn("flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.75rem] text-muted-foreground", className)}>
             {parts.map((p, i) => (
@@ -163,6 +166,11 @@ function SubLine({ item, className }: { item: CredentialItem; className?: string
                     )}
                     {p}
                 </React.Fragment>
+            ))}
+            {warnings.map((n, i) => (
+                <span key={`w${i}`} className={cn("basis-full", NOTE[n.tone])} title={n.title}>
+                    {n.text}
+                </span>
             ))}
         </p>
     );

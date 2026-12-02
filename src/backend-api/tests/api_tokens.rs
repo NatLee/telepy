@@ -52,7 +52,7 @@ async fn tokens_scopes_restriction_expiry_and_revocation() {
     let r = app.post("/api/reverse/server/keys", Some(&web), json!({"host_friendly_name": "box-b", "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIboxb box-b", "reverse_port": 41002})).await;
     let b = r.json["id"].as_i64().unwrap();
 
-    // 欄位檢查：名稱、scope、到期（必填、≤ 1 年）、看得到的隧道。/ Field checks.
+    // 欄位檢查：名稱、scope、到期（一定要說）、看得到的隧道。/ Field checks.
     let bad = |body: Value, field: &'static str| {
         let app = &app;
         let web = web.clone();
@@ -66,7 +66,8 @@ async fn tokens_scopes_restriction_expiry_and_revocation() {
     bad(json!({"name": "x", "scopes": [], "expires_at": in_days(30)}), "scopes").await;
     bad(json!({"name": "x", "scopes": ["root"], "expires_at": in_days(30)}), "scopes").await;
     bad(json!({"name": "x", "scopes": ["tunnels:read"]}), "expires_at").await;
-    bad(json!({"name": "x", "scopes": ["tunnels:read"], "expires_at": in_days(400)}), "expires_at").await;
+    bad(json!({"name": "x", "scopes": ["tunnels:read"], "expires_at": null}), "expires_at").await;
+    bad(json!({"name": "x", "scopes": ["tunnels:read"], "expires_at": in_days(-1)}), "expires_at").await;
     bad(json!({"name": "x", "scopes": ["tunnels:read"], "expires_at": in_days(30), "tunnel_ids": [9999]}), "tunnel_ids").await;
 
     let (read, row) = create(&app, &web, json!({"name": "ci read", "scopes": ["tunnels:read"], "expires_at": in_days(30)})).await;
@@ -94,8 +95,6 @@ async fn tokens_scopes_restriction_expiry_and_revocation() {
     assert_eq!((r.status, r.json["code"].as_str(), r.json["scope"].as_str()), (StatusCode::FORBIDDEN, Some("token_scope"), Some("tunnels:manage")), "{}", r.text);
 
     // 隧道限制：清單只剩那條，別條 404，「不限隧道才能做」的寫入 403。/ Tunnel restriction.
-    let r = app.post("/api/auth/tokens", Some(&web), json!({"name": "too long", "scopes": ["tunnels:read"], "expires_at": "2099-01-01"})).await;
-    assert_eq!(r.status, StatusCode::BAD_REQUEST, "2099 is more than a year away");
     let (only_a, _) = create(&app, &web, json!({"name": "only a", "scopes": ["tunnels:read", "tunnels:manage"], "tunnel_ids": [a], "expires_at": in_days(10)})).await;
     let list = app.get("/api/reverse/server/keys", Some(&only_a)).await;
     let ids: Vec<i64> = list.json.as_array().unwrap().iter().map(|t| t["id"].as_i64().unwrap()).collect();
@@ -147,6 +146,52 @@ async fn tokens_scopes_restriction_expiry_and_revocation() {
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("feature_disabled")), "{}", r.text);
     // 列表與撤銷照常（收回權限永遠可以做）。/ Listing and revoking stay open.
     assert_eq!(app.get("/api/auth/tokens", Some(&bob_web)).await.status, StatusCode::OK);
+}
+
+/// 不會到期要明說（`"never"`）；站台設了最長效期之後不能不到期、也不能超過，但已經建立的照舊能用。
+/// "Never" has to be said; once the site sets a lifetime, new tokens must expire within it, and existing ones keep working.
+#[tokio::test]
+async fn tokens_may_never_expire_unless_the_site_sets_a_lifetime() {
+    let app = common::spawn().await;
+    let web = app.login("admin", "pw").await;
+    assert_eq!(app.get("/api/site/settings", Some(&web)).await.json["values"]["api_token_max_days"], 0, "no limit by default");
+
+    let (forever, row) = create(&app, &web, json!({"name": "nightly", "scopes": ["tunnels:read"], "expires_at": "never"})).await;
+    assert_eq!((row["expires_at"].clone(), row["never_expires"].as_bool(), row["expired"].as_bool(), row["active"].as_bool()), (Value::Null, Some(true), Some(false), Some(true)), "{row}");
+    assert_eq!((row["idle_days"].as_i64(), row["unused_too_long"].as_bool()), (Some(0), Some(false)), "{row}");
+    let (_, far) = create(&app, &web, json!({"name": "far", "scopes": ["tunnels:read"], "expires_at": in_days(2000)})).await;
+    assert_eq!((far["never_expires"].as_bool(), far["expires_at"].is_string()), (Some(false), true), "{far}");
+    // token 自己看得到自己不會到期。/ The token sees that it never expires.
+    let me = app.get("/api/auth/user/profile", Some(&forever)).await;
+    assert_eq!((me.status, me.json["credential"]["expires_at"].clone(), me.json["credential"]["never_expires"].as_bool()), (StatusCode::OK, Value::Null, Some(true)), "{}", me.text);
+    // 稽核事件說得出來。/ The audit event says so.
+    let ev = app.get("/api/log/ssh/events?scope=all&tunnel_id=none", Some(&web)).await;
+    assert!(ev.json.as_array().unwrap().iter().any(|e| e["message"].as_str().is_some_and(|m| m.contains("\"nightly\"") && m.contains("never expires"))), "{}", ev.text);
+
+    // 90 天沒用：標出來（沒用過的從建立那天算）。/ Unused for 90 days: flagged (never used counts from creation).
+    sqlx::query("UPDATE telepy_api_token SET created_at = ?, last_used_at = NULL WHERE name IN ('nightly', 'far')")
+        .bind(telepy_server::util::db_time(chrono::Utc::now() - chrono::Duration::days(100)))
+        .execute(&app.state.db.write)
+        .await
+        .unwrap();
+    let list = app.get("/api/auth/tokens", Some(&web)).await.json;
+    let by = |name: &str| list.as_array().unwrap().iter().find(|t| t["name"] == name).cloned().unwrap();
+    assert_eq!((by("nightly")["idle_days"].as_i64(), by("nightly")["unused_too_long"].as_bool()), (Some(100), Some(true)));
+    assert_eq!(by("far")["unused_too_long"].as_bool(), Some(false), "a token with an expiry is not flagged");
+
+    // 站台設了 30 天：不能不到期、不能超過；已經有的照舊。/ A 30-day site lifetime.
+    let r = app.post("/api/site/settings", Some(&web), json!({"api_token_max_days": 4000})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    let r = app.post("/api/site/settings", Some(&web), json!({"api_token_max_days": 30})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    // 上限有一天的寬限（網頁送的是「那天結束」）。/ The limit has a day of slack (the web sends the end of the day).
+    for at in [json!("never"), json!(in_days(33)), Value::Null] {
+        let r = app.post("/api/auth/tokens", Some(&web), json!({"name": "x", "scopes": ["tunnels:read"], "expires_at": at})).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+        assert!(r.json["expires_at"][0].as_str().unwrap().contains("30 days"), "{}", r.text);
+    }
+    create(&app, &web, json!({"name": "short", "scopes": ["tunnels:read"], "expires_at": in_days(30)})).await;
+    assert_eq!(app.get("/api/auth/user/profile", Some(&forever)).await.status, StatusCode::OK, "existing tokens keep working");
 }
 
 #[tokio::test]

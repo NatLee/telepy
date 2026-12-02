@@ -32,7 +32,7 @@ test("the misfiled keys left the registration tab", () => {
     assert.equal(siteTabOf("device_ip_lookup_url"), "devices");
     assert.equal(siteTabOf("recording_retention_days"), "commands");
     const general = backendKeys.filter((k) => siteTabOf(k) === "general").sort();
-    assert.deepEqual(general, ["allow_registration", "user_key_max_days", "valid_register_domains"]);
+    assert.deepEqual(general, ["allow_registration", "api_token_max_days", "user_key_max_days", "valid_register_domains"]);
 });
 
 test("prefix rules", () => {

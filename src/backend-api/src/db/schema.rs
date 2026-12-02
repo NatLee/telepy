@@ -1410,6 +1410,8 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     ("telepy_command_event", "token_id", "integer NULL"),
     // 個人金鑰最長效期（天，0 = 不限）。/ Longest a personal key may be valid, in days (0 = no limit).
     ("site_settings_sitesettings", "user_key_max_days", "integer NOT NULL DEFAULT 0"),
+    // API token 最長效期（天，0 = 不限、可以不到期）。/ Longest an API token may be valid, in days (0 = no limit; tokens may never expire).
+    ("site_settings_sitesettings", "api_token_max_days", "integer NOT NULL DEFAULT 0"),
     ("site_settings_sitesettings", "desktop_enabled", "bool NOT NULL DEFAULT 1"),
     ("site_settings_sitesettings", "desktop_max_sessions", "integer NOT NULL DEFAULT 4"),
     ("site_settings_sitesettings", "desktop_session_idle_timeout", "integer NOT NULL DEFAULT 900"),
@@ -1472,6 +1474,8 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     ("telepy_key_group", "labels", "text NOT NULL DEFAULT '[]'"),
     // 個人 API token 被呼叫了幾次（呼叫紀錄只留 90 天，這個一直累加）。/ Calls made with a token (the log keeps 90 days; this keeps counting).
     ("telepy_api_token", "call_count", "integer NOT NULL DEFAULT 0"),
+    // 不到期的 token 太久沒用的提醒，上次是什麼時候發的。/ When the "unused for a long time" notice of a never-expiring token last went out.
+    ("telepy_api_token", "unused_notice_at", "datetime NULL"),
     // 登入頁的樣子（standard = 產品介紹；discreet = 只寫 Telepy 的低調畫面）與低調畫面上的一句話（空白 = 內建的句子）。
     // How the sign-in pages look (standard = product highlights; discreet = a plain "Telepy" page) and the discreet page's line (blank = built-in).
     ("site_settings_sitesettings", "signin_page_style", "varchar(16) NOT NULL DEFAULT 'standard'"),

@@ -168,9 +168,10 @@ async fn profile(State(state): State<AppState>, AuthUser(user): AuthUser, d: cra
     let credential = match d.0.as_deref() {
         None => Value::Null,
         Some(p) => {
-            let expires_at = match p.credential {
-                crate::auth::mcp::Credential::Token(id) => db::api_tokens::by_id(&state.db, id).await?.map(|t| db_to_iso_utc_z(&t.expires_at)),
-                crate::auth::mcp::Credential::Grant(_) | crate::auth::mcp::Credential::Web(_) => None,
+            // API token：到期時間，或「不會到期」。/ An API token's expiry, or that it never expires.
+            let (expires_at, never_expires) = match p.credential {
+                crate::auth::mcp::Credential::Token(id) => db::api_tokens::by_id(&state.db, id).await?.map(|t| (t.expires_iso(), t.never_expires())).unwrap_or((None, false)),
+                crate::auth::mcp::Credential::Grant(_) | crate::auth::mcp::Credential::Web(_) => (None, false),
             };
             json!({
                 "kind": if p.credential.token_id().is_some() { "api_token" } else { "oauth_app" },
@@ -179,6 +180,7 @@ async fn profile(State(state): State<AppState>, AuthUser(user): AuthUser, d: cra
                 "scopes": p.scopes,
                 "tunnel_ids": p.tunnel_ids,
                 "expires_at": expires_at,
+                "never_expires": never_expires,
             })
         }
     };

@@ -29,6 +29,8 @@ const KEY_HOMES: Record<string, SiteTabId> = {
     valid_register_domains: "general",
     // 個人 SSH 金鑰的效期：帳號的事。/ Personal SSH key lifetime: an account matter.
     user_key_max_days: "general",
+    // API token 的效期：一樣是帳號的事。/ API token lifetime: an account matter too.
+    api_token_max_days: "general",
     lan_scan_enabled: "devices",
     device_ip_lookup_url: "devices",
     // 區網掃描辨識網頁時帶的 User-Agent。/ The LAN scan's identify User-Agent.
