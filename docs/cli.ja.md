@@ -170,7 +170,7 @@ telepy logout
 
 CLI はアクセストークンとリフレッシュトークンを保存します。
 
-- **macOS**：キーチェーン。
+- **macOS**：キーチェーン。Apple の `security` ツールを通して読み書きします。キーチェーンが信頼するのは telepy ではなくこのツールなので、`telepy update` のたびに Mac のパスワードを求めるウインドウが出ることはありません（古いバージョンが保存したサインインを移すときに、もう一度だけ聞かれることがあります）。
 - **Windows**：資格情報マネージャー。
 - **Linux**、および `TELEPY_NO_KEYRING=1` を設定した場合やキーリングが使えなかった場合：設定ディレクトリー内の `credentials.json`（モード 0600）。設定ディレクトリーは `TELEPY_CONFIG_DIR`、なければ `$XDG_CONFIG_HOME/telepy` か `~/.config/telepy` です（Windows では `%APPDATA%\telepy`）。
 

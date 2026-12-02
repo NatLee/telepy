@@ -170,7 +170,7 @@ telepy logout
 
 CLI 會存下一組 access token 與 refresh token：
 
-- **macOS**：存在鑰匙圈。
+- **macOS**：存在鑰匙圈，經 Apple 自己的 `security` 工具存取。鑰匙圈信任的是那支工具而不是 telepy，所以每次 `telepy update` 之後不會再跳出視窗要你的 Mac 密碼（舊版存的登入搬過來時，最多再問一次）。
 - **Windows**：存在認證管理員。
 - **Linux**，以及設定了 `TELEPY_NO_KEYRING=1`、或鑰匙圈出問題的環境：存在設定目錄裡的 `credentials.json`，權限 0600。設定目錄是 `TELEPY_CONFIG_DIR`，沒設的話就是 `$XDG_CONFIG_HOME/telepy` 或 `~/.config/telepy`（Windows 為 `%APPDATA%\telepy`）。
 

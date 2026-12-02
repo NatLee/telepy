@@ -170,7 +170,7 @@ The browser sign-in uses the same OAuth approval as MCP apps, which is why the a
 
 The CLI stores an access token and a refresh token:
 
-- **macOS**: in the Keychain.
+- **macOS**: in the Keychain, through Apple's own `security` tool. The Keychain then trusts that tool rather than telepy, so it doesn't ask for your Mac's password again after every `telepy update` (it asks at most once more, when a sign-in stored by an older version moves over).
 - **Windows**: in the Credential Manager.
 - **Linux**, and anywhere with `TELEPY_NO_KEYRING=1` or a keyring that fails: in `credentials.json`, mode 0600, in the config directory. That is `TELEPY_CONFIG_DIR` when set, else `$XDG_CONFIG_HOME/telepy` or `~/.config/telepy` (Windows: `%APPDATA%\telepy`).
 
