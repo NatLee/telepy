@@ -1,9 +1,10 @@
 //! 個人 API token（`Authorization: Bearer tpt_…`）：給 `telepy` CLI、腳本、CI 用，不必走瀏覽器的 OAuth 同意。
-//! 一把 token = 一個使用者 + 一組 scope（MCP 的 scope 加上 `tunnels:manage`）+ 可選的隧道限制 + 必填的到期時間。
+//! 一把 token = 一個使用者 + 一組 scope（MCP 的 scope 加上 `tunnels:manage`）+ 可選的隧道限制 + 到期時間（日期，或站台允許時明說「不會到期」）。
 //! REST extractor 與 `/mcp` 都收；REST 只開放 [`rest_route`] 列出的路由（其他一律 403 `token_route`，帳號設定、
 //! 密碼、兩步驟、建立 token 本身都不在裡面），每條路由要一個 scope。撤銷立即生效：查詢結果快取 ≤ 5 秒，撤銷時清掉。
 //! Personal API tokens for the `telepy` CLI, scripts and CI — no browser consent flow. A token is one user, a set of
-//! scopes (the MCP scopes plus `tunnels:manage`), an optional tunnel restriction and a required expiry. Both the REST
+//! scopes (the MCP scopes plus `tunnels:manage`), an optional tunnel restriction and an expiry (a date, or an explicit
+//! "never" where the site allows it). Both the REST
 //! extractor and `/mcp` accept it; on REST only the routes in [`rest_route`] are open (everything else, account
 //! settings and token creation included, is a 403 `token_route`), each needing one scope. Revocation is immediate:
 //! lookups are cached ≤ 5 s and the cache is cleared on revoke.
@@ -17,8 +18,16 @@ use crate::db::{self, api_tokens::ApiToken, Db};
 pub const PREFIX: &str = "tpt_";
 /// 列表上顯示的開頭長度（含前綴）。/ Characters of the secret shown in lists (prefix included).
 pub const SHOWN_PREFIX_LEN: usize = 10;
-/// 最長效期。/ Longest lifetime.
-pub const MAX_DAYS: i64 = 365;
+/// 「不會到期」在 `expires_at`（NOT NULL，字串比較）裡的寫法：一個到不了的時間，所以「還沒過期」的比較照舊成立。
+/// How "never expires" is stored in `expires_at` (NOT NULL, compared as text): a time that never comes, so every
+/// "not expired yet" comparison keeps working.
+pub const NEVER: &str = "9999-12-31 23:59:59.999999";
+/// 建立時用來說「不會到期」的值。/ The value that asks for a token without an expiry.
+pub const NEVER_WORD: &str = "never";
+/// 站台設定 `api_token_max_days` 的上限。/ Upper bound of the site setting.
+pub const MAX_DAYS_SETTING: i64 = 3650;
+/// 不會到期的 token 這麼多天沒用，就標出來並提醒一次。/ A never-expiring token unused this long is flagged and its owner told once.
+pub const UNUSED_DAYS: i64 = 90;
 /// 每人最多幾把有效的 token。/ Live tokens per person at most.
 pub const MAX_PER_USER: i64 = 50;
 pub const MAX_NAME_CHARS: usize = 100;

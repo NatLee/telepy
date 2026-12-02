@@ -40,6 +40,8 @@ pub struct SiteSettings {
     /// 每個人最多幾個個人 webhook。/ Personal webhooks per user.
     pub notify_max_webhooks: i64,
     pub user_key_max_days: i64,
+    /// API token 最長效期（天，0 = 不限，也可以不到期）。/ Longest an API token may be valid, in days (0 = no limit, "never" allowed).
+    pub api_token_max_days: i64,
     pub desktop_enabled: bool,
     pub desktop_max_sessions: i64,
     pub desktop_session_idle_timeout: i64,
@@ -121,6 +123,7 @@ pub const FIELDS: &[&str] = &[
     "notify_private_targets",
     "notify_max_webhooks",
     "user_key_max_days",
+    "api_token_max_days",
     "desktop_enabled",
     "desktop_max_sessions",
     "desktop_session_idle_timeout",
@@ -161,7 +164,7 @@ pub const FIELDS: &[&str] = &[
 const COLS: &str = "id, allow_registration, valid_register_domains, remote_browser_session_idle_timeout, \
     remote_browser_max_sessions, remote_browser_geometry, remote_browser_ssh_timeout, remote_browser_ssh_attempts, \
     remote_browser_kasm_create_timeout, remote_browser_homepage, remote_browser_language, ai_session_idle_timeout, \
-    ai_session_max_lifetime, ai_max_sessions_per_user, lan_scan_enabled, device_ip_lookup_url, lan_scan_user_agent, carrier_auto_update, proxy_enabled, proxy_max_connections, datasets_auto_update, notify_user_webhooks, notify_private_targets, notify_max_webhooks, user_key_max_days, \
+    ai_session_max_lifetime, ai_max_sessions_per_user, lan_scan_enabled, device_ip_lookup_url, lan_scan_user_agent, carrier_auto_update, proxy_enabled, proxy_max_connections, datasets_auto_update, notify_user_webhooks, notify_private_targets, notify_max_webhooks, user_key_max_days, api_token_max_days, \
     desktop_enabled, desktop_max_sessions, desktop_session_idle_timeout, desktop_clipboard, desktop_max_resolution, desktop_file_transfer, mfa_require_totp, mfa_require_passkey, recording_retention_days, command_approval_timeout, signin_lifetime, signin_access_lifetime, terminal_detach_max_secs, \
     signin_page_style, signin_oauth_style, signin_page_message, signin_cli_style, signin_consent_style, \
     client_ip_hops, client_ip_header, client_ip_cloudflare, server_device_probe, server_keep_shared_service_key, \

@@ -39,6 +39,24 @@ impl ApiToken {
     pub fn is_active(&self, now: &str) -> bool {
         self.revoked_at.is_none() && self.expires_at.as_str() > now
     }
+    /// 建立時選了「不會到期」。/ Created without an expiry.
+    pub fn never_expires(&self) -> bool {
+        self.expires_at == crate::auth::api_tokens::NEVER
+    }
+    /// 到期時間（ISO，UTC）；不會到期 = None。/ The expiry as ISO UTC; None when it never expires.
+    pub fn expires_iso(&self) -> Option<String> {
+        (!self.never_expires()).then(|| crate::util::db_to_iso_utc_z(&self.expires_at))
+    }
+    /// 上次使用（沒用過 = 建立）到現在幾天。/ Whole days since it was last used (never used = since it was made).
+    pub fn idle_days(&self, now: chrono::NaiveDateTime) -> Option<i64> {
+        let last = crate::util::parse_db_datetime(self.last_used_at.as_deref().unwrap_or(&self.created_at))?;
+        Some((now - last).num_days().max(0))
+    }
+    /// 不會到期、還有效、而且太久沒用：列表標出來，並提醒擁有者一次。
+    /// Never expires, still live and unused for too long: flagged in lists, and its owner is told once.
+    pub fn unused_too_long(&self, now: chrono::NaiveDateTime) -> bool {
+        self.never_expires() && self.revoked_at.is_none() && self.idle_days(now).is_some_and(|d| d >= crate::auth::api_tokens::UNUSED_DAYS)
+    }
 }
 
 const T: &str = "telepy_api_token";
@@ -102,7 +120,8 @@ pub async fn active_count(db: &Db, user_id: i64) -> sqlx::Result<i64> {
 }
 
 pub async fn touch(db: &Db, id: i64, ip: Option<&str>) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {T} SET last_used_at = ?, last_used_ip = COALESCE(?, last_used_ip) WHERE id = ?"))
+    // 又用了：之後再久沒用要重新提醒。/ Used again: a later long silence is a new notice.
+    sqlx::query(&format!("UPDATE {T} SET last_used_at = ?, last_used_ip = COALESCE(?, last_used_ip), unused_notice_at = NULL WHERE id = ?"))
         .bind(now_db())
         .bind(ip)
         .bind(id)
@@ -130,6 +149,24 @@ pub async fn detach_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<usize> {
         }
     }
     Ok(n)
+}
+
+/// 不會到期、還沒撤銷、擁有者仍啟用、還沒提醒過的 token（要不要提醒由 `ApiToken::unused_too_long` 決定）。
+/// Never-expiring, unrevoked tokens of active users whose notice has not gone out (whether one is due is
+/// `ApiToken::unused_too_long`).
+pub async fn never_expiring_unnoticed(db: &Db) -> sqlx::Result<Vec<ApiToken>> {
+    sqlx::query_as(&format!(
+        "SELECT {COLS} FROM {T} WHERE expires_at = ? AND revoked_at IS NULL AND unused_notice_at IS NULL \
+         AND user_id IN (SELECT id FROM auth_user WHERE is_active = 1) ORDER BY id"
+    ))
+    .bind(crate::auth::api_tokens::NEVER)
+    .fetch_all(&db.read)
+    .await
+}
+
+pub async fn mark_unused_notice(db: &Db, id: i64) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE {T} SET unused_notice_at = ? WHERE id = ?")).bind(now_db()).bind(id).execute(&db.write).await?;
+    Ok(())
 }
 
 /// 例行清理：撤銷 / 過期超過 30 天的、使用者已刪除的。/ Housekeeping: long-dead tokens and tokens of deleted users.

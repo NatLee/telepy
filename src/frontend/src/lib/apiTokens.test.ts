@@ -1,16 +1,43 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { OAUTH_SCOPES, TOKEN_SCOPES, scopeAbilities, scopeSummary, sortTokens, tokenExamples, tokenExpiryValue, tokenLanes, tokenState, type ApiToken } from "./apiTokens.ts";
+import { OAUTH_SCOPES, TOKEN_SCOPES, scopeAbilities, scopeSummary, sortTokens, tokenExamples, tokenExpiryPresets, tokenExpiryValue, tokenLanes, tokenLife, lifeKindFor, tokenState, type ApiToken } from "./apiTokens.ts";
 
 const NOW = new Date(2026, 9, 27, 10, 0, 0); // local 2026-10-27 10:00
 
-test("expiry presets end at the end of a local day, at most a year away", () => {
+test("expiry presets end at the end of a local day; never has to be said and the site may forbid it", () => {
     assert.equal(tokenExpiryValue("30", "", NOW), new Date(2026, 10, 26, 23, 59, 59).toISOString());
     assert.equal(tokenExpiryValue("custom", "2026-12-31", NOW), new Date(2026, 11, 31, 23, 59, 59).toISOString());
     assert.equal(tokenExpiryValue("custom", "", NOW), undefined);
     assert.equal(tokenExpiryValue("custom", "2026-10-26", NOW), undefined, "the past");
-    assert.equal(tokenExpiryValue("custom", "2027-12-01", NOW), undefined, "more than a year");
+    assert.ok(tokenExpiryValue("custom", "2031-12-01", NOW), "years away is fine without a site limit");
     assert.ok(tokenExpiryValue("365", "", NOW));
+    assert.equal(tokenExpiryValue("never", "", NOW), "never");
+    // 站台設了 90 天。/ The site allows 90 days.
+    assert.equal(tokenExpiryValue("never", "", NOW, 90), undefined);
+    assert.equal(tokenExpiryValue("365", "", NOW, 90), undefined);
+    assert.ok(tokenExpiryValue("90", "", NOW, 90));
+    assert.equal(tokenExpiryValue("custom", "2027-03-01", NOW, 90), undefined);
+    assert.deepEqual(tokenExpiryPresets(0), ["7", "30", "90", "365", "custom", "never"]);
+    assert.deepEqual(tokenExpiryPresets(90), ["7", "30", "90", "custom"]);
+    assert.deepEqual(tokenExpiryPresets(10), ["7", "custom"]);
+    assert.deepEqual(tokenExpiryPresets(3), ["custom"]);
+});
+
+test("a token that never expires is never soon or expired; the diagram shows it has no end of its own", () => {
+    const never = { revoked_at: null, expires_at: null, never_expires: true };
+    assert.equal(tokenState(never, NOW.getTime()), "active");
+    assert.equal(tokenState({ ...never, revoked_at: "x" }, NOW.getTime()), "revoked");
+    const dated = tokenLife("dated");
+    assert.deepEqual(dated.spots.map((s) => s.id), ["made", "used", "expires"]);
+    assert.equal(dated.spots.at(-1)?.state, "failed", "the date is where it stops");
+    assert.ok(dated.endsByItself);
+    const open = tokenLife("never");
+    assert.deepEqual(open.spots.map((s) => s.id), ["made", "used", "unused", "revoke"]);
+    assert.ok(!open.endsByItself);
+    assert.ok(open.spots.every((s) => s.state !== "failed"), "nothing ends it");
+    assert.equal(open.spots.at(-1)?.state, "waiting", "the revoke waits for a person");
+    assert.equal(lifeKindFor(null), "dated");
+    assert.equal(lifeKindFor({ never_expires: true }), "never");
 });
 
 test("state and ordering", () => {

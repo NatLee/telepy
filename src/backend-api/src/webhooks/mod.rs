@@ -12,6 +12,7 @@
 pub mod catalog;
 pub mod format;
 pub mod keys;
+pub mod tokens;
 pub mod sign;
 pub mod target;
 pub mod text;

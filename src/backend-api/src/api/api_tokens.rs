@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::Body;
-use crate::auth::api_tokens::{self, MAX_DAYS, MAX_PER_USER};
+use crate::auth::api_tokens::{self, MAX_PER_USER, NEVER, NEVER_WORD};
 use crate::auth::extractor::Delegated;
 use crate::auth::mcp::Credential;
 use crate::auth::AuthUser;
@@ -35,13 +35,22 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(revoke_for_user))
 }
 
-/// 到期時間：必填、在未來、最多一年（多給 10 分鐘，網頁送「那天結束」）。/ Required, in the future, at most a year away.
-pub fn check_expiry(at: Option<chrono::DateTime<chrono::Utc>>, now: chrono::DateTime<chrono::Utc>) -> Result<chrono::DateTime<chrono::Utc>, String> {
-    match at {
-        None => Err("Pick when the token expires (at most a year from now).".into()),
+/// 到期時間：一定要說（漏填不會變成不到期）；日期要在未來；`"never"` = 不會到期。站台設了 `api_token_max_days`
+/// （> 0）時不能不到期，也不能超過那個天數（多給一天，網頁送「那天結束」）。回傳 None = 不會到期。
+/// The expiry must be stated (leaving it out never means "no expiry"): a date in the future, or `"never"`. With the
+/// site's `api_token_max_days` (> 0) a token must expire, within that many days (a day of slack: the web sends the
+/// end of the chosen day). None = never expires.
+pub fn check_expiry(given: &Value, now: chrono::DateTime<chrono::Utc>, max_days: i64) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+    let limit = || format!("Tokens on this server must expire within {max_days} days.");
+    if given.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case(NEVER_WORD)) {
+        return if max_days > 0 { Err(limit()) } else { Ok(None) };
+    }
+    match crate::expiry::parse_expiry(given)? {
+        None if max_days > 0 => Err(format!("Pick when the token expires (within {max_days} days).")),
+        None => Err("Pick when the token expires, or \"never\" for a token that does not expire.".into()),
         Some(t) if t <= now => Err("Pick a time in the future.".into()),
-        Some(t) if t > now + chrono::Duration::days(MAX_DAYS) + chrono::Duration::days(1) => Err(format!("A token can be valid for at most {MAX_DAYS} days.")),
-        Some(t) => Ok(t),
+        Some(t) if max_days > 0 && t > now + chrono::Duration::days(max_days) + chrono::Duration::days(1) => Err(limit()),
+        Some(t) => Ok(Some(t)),
     }
 }
 
@@ -65,6 +74,7 @@ async fn token_json(state: &AppState, t: &ApiToken) -> Value {
 
 async fn token_json_bare(state: &AppState, t: &ApiToken) -> Value {
     let now = crate::util::now_db();
+    let now_naive = chrono::Utc::now().naive_utc();
     let tunnels = match t.tunnel_id_list() {
         None => Value::Null,
         Some(ids) => {
@@ -82,7 +92,11 @@ async fn token_json_bare(state: &AppState, t: &ApiToken) -> Value {
         "prefix": t.prefix,
         "scopes": t.scopes(),
         "tunnels": tunnels,
-        "expires_at": db_to_iso_utc_z(&t.expires_at),
+        // 不會到期 = null + `never_expires`。/ Never expires = null plus `never_expires`.
+        "expires_at": t.expires_iso(),
+        "never_expires": t.never_expires(),
+        "idle_days": t.idle_days(now_naive),
+        "unused_too_long": t.unused_too_long(now_naive),
         "created_at": db_to_iso_utc_z(&t.created_at),
         "last_used_at": opt_db_to_iso_utc_z(&t.last_used_at),
         "last_used_ip": t.last_used_ip,
@@ -144,8 +158,9 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     let name = api_tokens::validate_name(body.get("name").and_then(Value::as_str).unwrap_or_default()).map_err(|e| ApiError::field("name", e))?;
     let requested: Vec<String> = body.get("scopes").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     let scopes = api_tokens::parse_scopes(&requested).map_err(|e| ApiError::field("scopes", e))?;
-    let at = crate::expiry::parse_expiry(body.get("expires_at").unwrap_or(&Value::Null)).map_err(|e| ApiError::field("expires_at", e))?;
-    let expires = check_expiry(at, chrono::Utc::now()).map_err(|e| ApiError::field("expires_at", e))?;
+    let max_days = db::settings::get_solo(&state.db).await?.api_token_max_days;
+    let expires = check_expiry(body.get("expires_at").unwrap_or(&Value::Null), chrono::Utc::now(), max_days).map_err(|e| ApiError::field("expires_at", e))?;
+    let expires_db = expires.map(db_time).unwrap_or_else(|| NEVER.to_string());
     let tunnel_ids: Option<Vec<i64>> = match body.get("tunnel_ids") {
         None | Some(Value::Null) => None,
         Some(Value::Array(a)) => {
@@ -179,12 +194,12 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     let scope = scopes.join(" ");
     let row = db::api_tokens::create(
         &state.db,
-        db::api_tokens::NewToken { user_id: me.id, name: &name, prefix: &prefix, token_hash: &hash, scope: &scope, tunnel_ids: tunnel_ids.as_deref(), expires_at: &db_time(expires) },
+        db::api_tokens::NewToken { user_id: me.id, name: &name, prefix: &prefix, token_hash: &hash, scope: &scope, tunnel_ids: tunnel_ids.as_deref(), expires_at: &expires_db },
     )
     .await?;
     state.api_tokens.invalidate();
     let tunnels = tunnel_ids.as_ref().map(|ids| format!("{} tunnel(s)", ids.len())).unwrap_or_else(|| "every tunnel".into());
-    state.gateway.event("api_token", None, None, None, format!("{} created the API token \"{name}\" ({prefix}…; {scope}; {tunnels}; expires {})", me.username, db_to_iso_utc_z(&row.expires_at))).await;
+    state.gateway.event("api_token", None, None, None, format!("{} created the API token \"{name}\" ({prefix}…; {scope}; {tunnels}; {})", me.username, row.expires_iso().map(|at| format!("expires {at}")).unwrap_or_else(|| "never expires".into()))).await;
     Ok((StatusCode::CREATED, Json(json!({ "token": token_json(&state, &row).await, "secret": secret }))))
 }
 
@@ -379,6 +394,9 @@ async fn catalogue(State(state): State<AppState>, headers: HeaderMap, AuthUser(_
     Ok(Json(json!({
         "base_url": crate::oauth::issuer(state.config.public_base().as_deref(), &headers),
         "scopes": api_tokens::all_scopes(),
+        // 建立對話框用：站台的最長效期（0 = 不限，可以不到期）、太久沒用的天數、每人上限。
+        // For the create dialog: the site's longest lifetime (0 = no limit, "never" allowed), the unused threshold, the cap.
+        "limits": { "max_days": db::settings::get_solo(&state.db).await?.api_token_max_days, "unused_days": api_tokens::UNUSED_DAYS, "max_tokens": MAX_PER_USER },
         "routes": routes,
     })))
 }
@@ -414,11 +432,21 @@ mod tests {
     #[test]
     fn expiry_is_required_and_bounded() {
         let now = chrono::Utc::now();
-        assert!(check_expiry(None, now).is_err());
-        assert!(check_expiry(Some(now - chrono::Duration::minutes(1)), now).is_err());
-        assert!(check_expiry(Some(now + chrono::Duration::days(366) + chrono::Duration::hours(1)), now).is_err());
-        assert!(check_expiry(Some(now + chrono::Duration::days(365)), now).is_ok());
-        assert!(check_expiry(Some(now + chrono::Duration::days(30)), now).is_ok());
+        let at = |d: chrono::Duration| json!((now + d).to_rfc3339());
+        // 沒設上限：日期多遠都行，但「不會到期」一定要明說。/ No limit: any future date, and "never" only when said.
+        assert!(check_expiry(&Value::Null, now, 0).is_err(), "leaving it out is not \"never\"");
+        assert!(check_expiry(&json!(""), now, 0).is_err());
+        assert!(check_expiry(&at(-chrono::Duration::minutes(1)), now, 0).is_err());
+        assert_eq!(check_expiry(&json!("never"), now, 0), Ok(None));
+        assert_eq!(check_expiry(&json!(" Never "), now, 0), Ok(None));
+        assert!(check_expiry(&at(chrono::Duration::days(30)), now, 0).unwrap().is_some());
+        assert!(check_expiry(&at(chrono::Duration::days(3000)), now, 0).unwrap().is_some(), "years away is fine without a limit");
+        assert!(check_expiry(&json!("someday"), now, 0).is_err());
+        // 站台設了上限：不能不到期，也不能超過。/ With a site limit: no "never", nothing beyond it.
+        assert!(check_expiry(&json!("never"), now, 90).unwrap_err().contains("90 days"));
+        assert!(check_expiry(&Value::Null, now, 90).unwrap_err().contains("90 days"));
+        assert!(check_expiry(&at(chrono::Duration::days(90)), now, 90).is_ok());
+        assert!(check_expiry(&at(chrono::Duration::days(91) + chrono::Duration::hours(1)), now, 90).is_err());
     }
 
     #[test]

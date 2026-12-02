@@ -223,8 +223,10 @@ pub struct ProfileCredential {
     pub scopes: Vec<String>,
     /// null = every tunnel
     pub tunnel_ids: Option<Vec<i64>>,
-    /// API tokens only
+    /// API tokens only; null for a token that never expires (`never_expires`)
     pub expires_at: Option<String>,
+    /// An API token made without an expiry
+    pub never_expires: bool,
 }
 
 #[derive(ToSchema)]
@@ -5069,7 +5071,13 @@ pub struct ApiToken {
     pub scopes: Vec<String>,
     /// null = every tunnel the user can see
     pub tunnels: Option<Vec<ApiTokenTunnel>>,
-    pub expires_at: String,
+    /// null = it never expires (`never_expires`)
+    pub expires_at: Option<String>,
+    pub never_expires: bool,
+    /// Whole days since it was last used (never used: since it was created)
+    pub idle_days: Option<i64>,
+    /// It never expires and has not been used for 90 days or more: worth revoking
+    pub unused_too_long: bool,
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub last_used_ip: Option<String>,
@@ -5092,7 +5100,8 @@ pub struct ApiTokenCreate {
     pub scopes: Vec<String>,
     /// Tunnel ids, or null for every tunnel the user can see
     pub tunnel_ids: Option<Vec<i64>>,
-    /// Required, at most 365 days away: RFC 3339 or YYYY-MM-DD (end of that day, UTC)
+    /// Required: RFC 3339 or YYYY-MM-DD (end of that day, UTC), or `"never"` for a token that does not expire.
+    /// With the site setting `api_token_max_days` above 0 it must be a date within that many days.
     #[schema(example = "2027-01-31")]
     pub expires_at: String,
     /// Second-factor proof, required once the account has a factor (see /api/auth/mfa/reauth/options)
@@ -5290,6 +5299,17 @@ pub struct ApiRouteCatalogue {
     pub base_url: String,
     pub scopes: Vec<String>,
     pub routes: Vec<ApiRoute>,
+    pub limits: ApiTokenLimits,
+}
+
+#[derive(ToSchema)]
+pub struct ApiTokenLimits {
+    /// The site's longest token lifetime in days (`api_token_max_days`); 0 = no limit, and a token may never expire
+    pub max_days: i64,
+    /// A never-expiring token unused for this many days is flagged and its owner told once
+    pub unused_days: i64,
+    /// Live tokens per person at most
+    pub max_tokens: i64,
 }
 
 /// Per-channel values: `toast` (in-app) and / or `desktop` (desktop notification), only the channels the event has

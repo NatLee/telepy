@@ -77,6 +77,7 @@ The last column marks the curated set that site-wide webhooks can subscribe to.
 | `account.sign_in_failed` | Sign-ins | The account holder | ✓ (any account) |
 | `key.expiring` | SSH keys | The key's owner | |
 | `key.expired` | SSH keys | The key's owner | |
+| `token.unused` | Sign-ins | The token's owner | |
 | `user.created` | Administration | — | ✓ |
 | `carriers.updated` | Administration | — | ✓ |
 | `carriers.update_failed` | Administration | — | ✓ |
@@ -105,6 +106,16 @@ Online / recovered is only sent after an offline / degraded was sent. Only chang
 - A key that expires within 7 days sends `key.expiring`, with `days_left` rounded up.
 - A key that just expired sends `key.expired`: the gateway now refuses it and it's removed from devices. Only keys that expired in the last 48 hours are sent; older expiries aren't sent after the fact.
 - Each key sends each stage once per expiry time. A renewal that changes the expiry time starts over.
+
+### Unused API tokens
+
+`token.unused` is about **API tokens that never expire**. Nothing ends such a token by itself, so Telepy speaks up when one looks forgotten.
+
+- Telepy checks every hour.
+- A token that never expires, is not revoked and has not been used for 90 days sends `token.unused`, with `idle_days`. A token that was never used counts from the day it was made.
+- Each token sends it once. Using the token again starts the count over.
+- Telepy never revokes the token for you: a job that runs once a year should keep working. Revoke it on the API page if nothing needs it.
+- Tokens with an expiry date don't send it: they stop on their date anyway.
 
 ### Device carrier updates
 

@@ -99,7 +99,11 @@ export function ApiTokens({
             prefix: `${tok.prefix}…`,
             prefixTitle: t("tokens.list.prefixTitle"),
             status: { text: t(STATE[state].key), tone: STATE[state].tone },
-            notes: tok.sessions > 0 ? [{ text: t("tokens.sessions", { count: tok.sessions }), tone: "primary" as const }] : undefined,
+            notes: [
+                ...(tok.sessions > 0 ? [{ text: t("tokens.sessions", { count: tok.sessions }), tone: "primary" as const }] : []),
+                // 不會到期又太久沒用：該撤銷了。/ Never expires and long unused: worth revoking.
+                ...(live && tok.unused_too_long ? [{ text: t("tokens.unusedFor", { days: tok.idle_days ?? 0 }), title: t("tokens.unusedForTitle", { days: tok.idle_days ?? 0 }), tone: "warning" as const }] : []),
+            ],
             dim: !live,
             scopes: tok.scopes,
             slots: TOKEN_SCOPES,
@@ -110,9 +114,12 @@ export function ApiTokens({
             expiry:
                 state === "revoked" && tok.revoked_at
                     ? { text: t("tokens.revokedAt", { date: day(tok.revoked_at) }), tone: "muted" }
-                    : state === "expired"
-                      ? { text: t("tokens.expired", { date: day(tok.expires_at) }), tone: "muted" }
-                      : { text: t("tokens.expires", { date: day(tok.expires_at) }), title: when(tok.expires_at), tone: state === "soon" ? "warning" : undefined },
+                    : tok.expires_at === null
+                      ? // 不會到期：一直標著，提醒它不會自己停。/ Never expires: always marked, since nothing ends it.
+                        { text: t("tokens.neverExpires"), tone: "warning" }
+                      : state === "expired"
+                        ? { text: t("tokens.expired", { date: day(tok.expires_at) }), tone: "muted" }
+                        : { text: t("tokens.expires", { date: day(tok.expires_at) }), title: when(tok.expires_at), tone: state === "soon" ? "warning" : undefined },
             calls: tok.calls,
             onCalls: onShowCalls ? () => onShowCalls(tok) : undefined,
             onRemove: live ? () => setPending(tok) : undefined,
