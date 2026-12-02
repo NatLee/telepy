@@ -161,6 +161,11 @@ async fn tokens_may_never_expire_unless_the_site_sets_a_lifetime() {
     assert_eq!((row["idle_days"].as_i64(), row["unused_too_long"].as_bool()), (Some(0), Some(false)), "{row}");
     let (_, far) = create(&app, &web, json!({"name": "far", "scopes": ["tunnels:read"], "expires_at": in_days(2000)})).await;
     assert_eq!((far["never_expires"].as_bool(), far["expires_at"].is_string()), (Some(false), true), "{far}");
+    // REST 回應帶到期時間給 CLI；不會到期就不帶。/ REST answers carry the expiry for the CLI; none for "never".
+    assert!(app.get("/api/auth/user/profile", Some(&forever)).await.headers.get("telepy-token-expires").is_none());
+    let (far_tok, _) = create(&app, &web, json!({"name": "far 0", "scopes": ["tunnels:read"], "expires_at": in_days(20)})).await;
+    let got = app.get("/api/auth/user/profile", Some(&far_tok)).await.headers.get("telepy-token-expires").and_then(|v| v.to_str().ok()).map(str::to_string);
+    assert!(got.as_deref().is_some_and(|v| v.ends_with('Z') && v.len() >= 20), "{got:?}");
     // token 自己看得到自己不會到期。/ The token sees that it never expires.
     let me = app.get("/api/auth/user/profile", Some(&forever)).await;
     assert_eq!((me.status, me.json["credential"]["expires_at"].clone(), me.json["credential"]["never_expires"].as_bool()), (StatusCode::OK, Value::Null, Some(true)), "{}", me.text);

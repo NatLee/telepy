@@ -555,6 +555,8 @@ telepy browse close "$ID"
 - 1 つのターゲットに対する `exec` と `run` は、リモートコマンドの終了コードで終了します。タイムアウトして強制終了された場合は 124、Telepy が拒否したか実行できなかった場合は 255 です。
 - ターゲットが複数あるときは、どれかが失敗すると `exec` は 1 で終了します。
 - `ssh`・`scp`・`sftp` は OpenSSH の終了コードで終了します。鍵の確認で OpenSSH の前に止まった場合は 1 です（理由が表示されます）。
+- Telepy がサインインを受け付けない場合（HTTP 401：トークンの期限切れ、取り消し、誤り）は 3 で終了します。CI で「トークンを替える」を区別できます。
+- 受け付けたが許可されない場合（HTTP 403：スコープ、機能、権限が足りない）は 4 で終了します。
 - Telepy からのその他のエラーは 1 で終了し、サーバーのメッセージを表示します。
 
 ## トークンとスコープ
@@ -625,9 +627,12 @@ telepy browse close "$ID"
 export TELEPY_URL=https://telepy.example.com
 export TELEPY_TOKEN=tpt_…
 telepy whoami                      # machine of <トンネル>、logs in as <アカウント>
-telepy exec build-box -- uptime
-telepy cp ./release.tar.gz build-box:/tmp/
+telepy exec -- uptime              # トンネル名は省略できます。見えるのは自分のトンネルだけです
+telepy cp ./release.tar.gz :/tmp/  # :パス = そのトンネル
+telepy vpn 10.0.5.0/24             # proxy:use が必要
 ```
+
+マシントークンには自分のトンネルしか見えないため、`exec`、`status`、`run`、`proxy`、`vpn` ではトンネル名を省略でき、`cp` は `:パス` で指定できます（使えるトンネルが 1 本だけの人も同じです）。
 
 `telepy ssh`、`scp`、`sftp`、`rsync`、`forward` は SSH を使い、個人の SSH 鍵が必要ですが、マシントークンにはありません。これらのコマンドはその旨を伝え、`exec`、`cp`、`proxy`、`vpn` を案内します。`telepy vpn` は使えます。自動で Telepy のデバイスプロキシを通るため（VPN の節の **SSH 鍵なしで** を参照）、トークンに `proxy:use` を付けてください。
 
@@ -646,6 +651,8 @@ telepy exec --label env=prod -- uptime
 ```
 
 コマンドごとに `--server` と `--token` を渡しても同じです。ランナーには何も保存されず、`CI` が設定されていれば CLI は更新を確認しません。
+
+ファイルに入ったトークン（Docker や Kubernetes のシークレットなど）は、`--token-file /run/secrets/telepy` か `TELEPY_TOKEN_FILE` で読み込めます。末尾の改行はそのままで構いません。シェルの履歴に残さずにマシンへ保存するなら、パイプで渡します：`telepy login https://telepy.example.com --with-token - < token.txt`。トークンの期限が 7 日以内になると、実行のたびに stderr へ 1 回知らせます（stdout はスクリプト向けの形式のまま）。壊れる前に CI のログで気づけます。
 
 ### curl で
 
@@ -713,7 +720,8 @@ telepy api activity --all --user bob       # 管理者：全員分、または�
 | 変数 | 働き |
 | --- | --- |
 | `TELEPY_URL` | Telepy サーバー。`--server` と同じ |
-| `TELEPY_TOKEN` | 個人用 API トークン。`--token` と同じで、CI 向け |
+| `TELEPY_TOKEN` | API トークン（個人用またはマシン）。`--token` と同じで、CI 向け |
+| `TELEPY_TOKEN_FILE` | API トークンを入れたファイル。`--token-file` と同じ |
 | `TELEPY_CONFIG_DIR` | 設定ディレクトリー（デフォルトは `$XDG_CONFIG_HOME/telepy` か `~/.config/telepy`、Windows では `%APPDATA%\telepy`） |
 | `TELEPY_NO_KEYRING=1` | サインイン情報をシステムのキーリングではなく `credentials.json` に保存 |
 | `TELEPY_SSH_DIR` | `ssh` / `scp` / `sftp` が設定と known_hosts を書き込む場所（デフォルト `~/.ssh/telepy`） |

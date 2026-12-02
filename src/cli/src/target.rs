@@ -36,9 +36,7 @@ pub fn parse_remote(raw: &str) -> Option<(String, String)> {
     if host.len() == 1 && host.chars().all(|c| c.is_ascii_alphabetic()) {
         return None;
     }
-    if host.is_empty() {
-        return None;
-    }
+    // `:路徑` = 唯一看得到的那條通道（機器 token）；`resolve` 收空名稱。/ `:path` = the only tunnel in sight (a machine token); `resolve` takes the empty name.
     Some((host.to_string(), path.to_string()))
 }
 
@@ -96,6 +94,7 @@ mod tests {
         assert_eq!(parse_remote("./box:x"), None);
         assert_eq!(parse_remote("C:\\temp\\x"), None);
         assert_eq!(parse_remote("file.txt"), None);
+        assert_eq!(parse_remote(":/tmp/x"), Some((String::new(), "/tmp/x".into())), "the only tunnel");
     }
 
     #[test]

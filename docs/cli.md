@@ -555,6 +555,8 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 - `exec` and `run` on a single target exit with the remote command's code. It is 124 when the command timed out and was killed, and 255 when Telepy refused it or couldn't run it.
 - With several targets, `exec` exits 1 when any of them failed.
 - `ssh`, `scp` and `sftp` exit with OpenSSH's code, or 1 when the key check stopped them before OpenSSH started (the reason is printed).
+- Telepy refusing the sign-in (HTTP 401: the token expired, was revoked or is wrong) exits 3, so CI can tell "replace the token" apart.
+- Telepy accepting it but not allowing the request (HTTP 403: a scope, a feature or a permission is missing) exits 4.
 - Any other error from Telepy exits 1 and prints the server's message.
 
 ## Tokens and scopes
@@ -625,9 +627,12 @@ The external system uses the same `telepy` as everyone else:
 export TELEPY_URL=https://telepy.example.com
 export TELEPY_TOKEN=tpt_…
 telepy whoami                      # machine of <tunnel>, logs in as <account>
-telepy exec build-box -- uptime
-telepy cp ./release.tar.gz build-box:/tmp/
+telepy exec -- uptime              # the tunnel name may be left out: it sees only its own
+telepy cp ./release.tar.gz :/tmp/  # :path = its tunnel
+telepy vpn 10.0.5.0/24             # with proxy:use
 ```
+
+The tunnel name can be left out of `exec`, `status`, `run`, `proxy` and `vpn`, and `cp` takes `:path`, because a machine token sees only its own tunnel (the same works for anyone who can use just one).
 
 `telepy ssh`, `scp`, `sftp`, `rsync` and `forward` go over SSH with a personal SSH key, which a machine token doesn't have. They say so and point at `exec`, `cp`, `proxy` and `vpn`. `telepy vpn` does work: it goes through Telepy's device proxy by itself (see **Without an SSH key** under the VPN), so give the token `proxy:use`.
 
@@ -646,6 +651,8 @@ telepy exec --label env=prod -- uptime
 ```
 
 `--server` and `--token` do the same per command. Nothing is stored on the runner, and with `CI` set the CLI doesn't look for updates.
+
+A token kept in a file (a Docker or Kubernetes secret, say) goes in with `--token-file /run/secrets/telepy` or `TELEPY_TOKEN_FILE`; a trailing newline is fine. To store it on a machine without it landing in the shell history, pipe it in: `telepy login https://telepy.example.com --with-token - < token.txt`. When the token ends within seven days, every run says so once on stderr (stdout stays as scripts expect), so the CI log warns you before it breaks.
 
 ### With curl
 
@@ -713,7 +720,8 @@ telepy api activity --all --user bob       # admins: everyone's, or one person's
 | Variable | What it does |
 | --- | --- |
 | `TELEPY_URL` | The Telepy server, like `--server` |
-| `TELEPY_TOKEN` | A personal API token, like `--token`; for CI |
+| `TELEPY_TOKEN` | An API token (personal or machine), like `--token`; for CI |
+| `TELEPY_TOKEN_FILE` | A file holding the API token, like `--token-file` |
 | `TELEPY_CONFIG_DIR` | The config directory (default `$XDG_CONFIG_HOME/telepy` or `~/.config/telepy`; Windows `%APPDATA%\telepy`) |
 | `TELEPY_NO_KEYRING=1` | Keep the sign-in in `credentials.json` instead of the system keyring |
 | `TELEPY_SSH_DIR` | Where `ssh` / `scp` / `sftp` write their config and known_hosts (default `~/.ssh/telepy`) |

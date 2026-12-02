@@ -133,6 +133,8 @@ pub struct TokenCall {
     pub ip: Option<String>,
     /// 路由、scope、隧道、功能都檢查過了（handler 會跑）。/ Route, scope, tunnel and feature checks passed.
     pub passed: bool,
+    /// API token 的到期時間（不會到期 = None）。/ The API token's expiry (None = never).
+    pub token_expires: Option<String>,
 }
 
 fn token_error(status: StatusCode, code: &str, msg: String) -> ApiError {
@@ -157,7 +159,7 @@ async fn delegated(parts: &mut Parts, state: &AppState, token: &str) -> Result<U
             Some(api_tokens::TunnelRef::Path(id)) if p.tunnel_allowed(id) => Some(id),
             _ => None,
         };
-        slot.set(TokenCall { user_id: p.user.id, username: p.user.username.clone(), credential: p.credential, client_name: p.client_name.clone(), tunnel_id, ip: p.ip.clone(), passed: false });
+        slot.set(TokenCall { user_id: p.user.id, username: p.user.username.clone(), credential: p.credential, client_name: p.client_name.clone(), tunnel_id, ip: p.ip.clone(), passed: false, token_expires: p.token_expires.clone() });
     }
     let Some(route) = route else {
         return Err(token_error(StatusCode::FORBIDDEN, "token_route", format!("{method} {path} is not available to API tokens or connected apps. Use the Telepy web app for it.")));
