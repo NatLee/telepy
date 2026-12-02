@@ -5304,8 +5304,10 @@ pub struct ApiRouteCatalogue {
 
 #[derive(ToSchema)]
 pub struct ApiTokenLimits {
-    /// The site's longest token lifetime in days (`api_token_max_days`); 0 = no limit, and a token may never expire
+    /// The site's longest token lifetime in days (`api_token_max_days`); 0 = no limit
     pub max_days: i64,
+    /// Whether a personal token may be created without an expiry (`api_token_allow_never`, and no `max_days`)
+    pub allow_never: bool,
     /// A never-expiring token unused for this many days is flagged and its owner told once
     pub unused_days: i64,
     /// Live tokens per person at most

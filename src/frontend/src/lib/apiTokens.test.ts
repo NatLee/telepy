@@ -21,6 +21,10 @@ test("expiry presets end at the end of a local day; never has to be said and the
     assert.deepEqual(tokenExpiryPresets(90), ["7", "30", "90", "custom"]);
     assert.deepEqual(tokenExpiryPresets(10), ["7", "custom"]);
     assert.deepEqual(tokenExpiryPresets(3), ["custom"]);
+    // 站台關掉「可以不到期」：只少了 never。/ The site turned "never" off: only "never" goes.
+    assert.deepEqual(tokenExpiryPresets(0, false), ["7", "30", "90", "365", "custom"]);
+    assert.equal(tokenExpiryValue("never", "", NOW, 0, false), undefined);
+    assert.ok(tokenExpiryValue("365", "", NOW, 0, false));
 });
 
 test("a token that never expires is never soon or expired; the diagram shows it has no end of its own", () => {

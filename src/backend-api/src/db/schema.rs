@@ -1412,6 +1412,8 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     ("site_settings_sitesettings", "user_key_max_days", "integer NOT NULL DEFAULT 0"),
     // API token 最長效期（天，0 = 不限、可以不到期）。/ Longest an API token may be valid, in days (0 = no limit; tokens may never expire).
     ("site_settings_sitesettings", "api_token_max_days", "integer NOT NULL DEFAULT 0"),
+    // 個人 API token 可以不到期嗎（預設可以）。/ Whether a personal API token may never expire (allowed by default).
+    ("site_settings_sitesettings", "api_token_allow_never", "bool NOT NULL DEFAULT 1"),
     ("site_settings_sitesettings", "desktop_enabled", "bool NOT NULL DEFAULT 1"),
     ("site_settings_sitesettings", "desktop_max_sessions", "integer NOT NULL DEFAULT 4"),
     ("site_settings_sitesettings", "desktop_session_idle_timeout", "integer NOT NULL DEFAULT 900"),

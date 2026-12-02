@@ -191,6 +191,19 @@ async fn tokens_may_never_expire_unless_the_site_sets_a_lifetime() {
         assert!(r.json["expires_at"][0].as_str().unwrap().contains("30 days"), "{}", r.text);
     }
     create(&app, &web, json!({"name": "short", "scopes": ["tunnels:read"], "expires_at": in_days(30)})).await;
+
+    // 沒有天數上限，但站台關掉「個人 token 可以不到期」：never 被擋，再遠的日期都行。
+    // No day limit, but the site turned "personal tokens may never expire" off: "never" is refused, any date is fine.
+    let r = app.post("/api/site/settings", Some(&web), json!({"api_token_max_days": 0, "api_token_allow_never": false})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(app.get("/api/auth/tokens/routes", Some(&web)).await.json["limits"]["allow_never"], false);
+    let r = app.post("/api/auth/tokens", Some(&web), json!({"name": "x", "scopes": ["tunnels:read"], "expires_at": "never"})).await;
+    assert_eq!((r.status, r.json["expires_at"][0].as_str()), (StatusCode::BAD_REQUEST, Some("Tokens on this server must have an expiry date.")), "{}", r.text);
+    create(&app, &web, json!({"name": "far 2", "scopes": ["tunnels:read"], "expires_at": in_days(3000)})).await;
+    let r = app.post("/api/site/settings", Some(&web), json!({"api_token_allow_never": true})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(app.get("/api/auth/tokens/routes", Some(&web)).await.json["limits"]["allow_never"], true);
+    create(&app, &web, json!({"name": "forever 2", "scopes": ["tunnels:read"], "expires_at": "never"})).await;
     assert_eq!(app.get("/api/auth/user/profile", Some(&forever)).await.status, StatusCode::OK, "existing tokens keep working");
 }
 
