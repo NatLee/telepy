@@ -7203,7 +7203,7 @@ export const zhTW: Record<TranslationKey, string> = {
     "machineTokens.createDescription": "它屬於 {tunnel}，不屬於你。你的帳號被停用它照樣能用；通道刪除時它會被撤銷。",
     "machineTokens.scopesHint": "只勾那個系統需要的。機器 token 永遠不能管理通道本身。",
     "machineTokens.beyondTitle": "這會走出這台裝置",
-    "machineTokens.beyond": "你勾的 scope 會讓這把 token 從裝置再連到它的區網或網際網路。除非那個系統真的需要，否則不要勾。",
+    "machineTokens.beyond": "你勾的 scope 會讓這把 token 從裝置再連到它的區網或網際網路（proxy:use 也讓 telepy vpn 把整個網段經它導過去）。除非那個系統真的需要，否則不要勾。",
     "machineTokens.secretTitle": "現在就複製機器 token",
     "machineTokens.secretWarning": "Telepy 只會顯示這一次。請存進那個系統的 secret；拿到它的人就能在它的 scope 內使用這條通道。",
     "machineTokens.useCli": "用 telepy 命令列",

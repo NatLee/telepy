@@ -32,6 +32,9 @@ test("examples: environment for telepy, quoting, curl and MCP", () => {
     assert.equal(ex.cli, "export TELEPY_URL=https://t.example.com\nexport TELEPY_TOKEN=tpt_abc\ntelepy exec 'build box' -- uptime");
     assert.ok(ex.curl.includes("Bearer tpt_abc") && ex.curl.endsWith("https://t.example.com/api/reverse/server/keys"));
     assert.equal(JSON.parse(ex.mcp).mcpServers.telepy.url, "https://t.example.com/mcp");
+    assert.equal(machineExamples("https://t", "tpt_x", "box", ["tunnels:read", "proxy:use"]).cli.split("\n").at(-1), "telepy vpn box", "proxy:use = the VPN, through the device proxy");
+    assert.equal(machineExamples("https://t", "tpt_x", "box", ["tunnels:read", "ssh:exec", "proxy:use"]).cli.split("\n").slice(2).join(" | "), "telepy exec box -- uptime | telepy vpn box");
+    assert.equal(machineExamples("https://t", "tpt_x", "box", ["tunnels:read"]).cli.split("\n").at(-1), "telepy whoami");
     assert.equal(shellWord("box-1"), "box-1");
     assert.equal(shellWord("it's"), "'it'\\''s'");
 });

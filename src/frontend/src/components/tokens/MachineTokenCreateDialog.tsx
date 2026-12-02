@@ -48,7 +48,7 @@ export function MachineTokenCreateDialog({
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [message, setMessage] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
-    const [created, setCreated] = useState<{ name: string; secret: string } | null>(null);
+    const [created, setCreated] = useState<{ name: string; secret: string; scopes: string[] } | null>(null);
 
     const valid = name.trim() !== "" && account !== "" && scopes.length > 0 && expiresAt !== undefined;
     const beyond = beyondDevice(scopes);
@@ -60,7 +60,7 @@ export function MachineTokenCreateDialog({
         const r = await onCreate({ name: name.trim(), scopes, account, expires_at: expiresAt });
         setBusy(false);
         if (r.ok) {
-            setCreated({ name: r.token.name, secret: r.secret });
+            setCreated({ name: r.token.name, secret: r.secret, scopes: r.token.scopes });
         } else if (!("cancelled" in r)) {
             setErrors(r.errors);
             setMessage(Object.keys(r.errors).length === 0 ? r.message ?? t("tokens.createFailed") : null);
@@ -68,7 +68,7 @@ export function MachineTokenCreateDialog({
     };
 
     if (created) {
-        const ex = machineExamples(typeof window === "undefined" ? "" : window.location.origin, created.secret, tunnelName);
+        const ex = machineExamples(typeof window === "undefined" ? "" : window.location.origin, created.secret, tunnelName, created.scopes);
         return (
             <Modal isOpen={isOpen} onClose={onClose} title={t("machineTokens.secretTitle")} description={created.name} icon={<Server />} size="2xl" footer={<Button onClick={onClose}>{t("tokens.done")}</Button>}>
                 <div className="min-w-0 space-y-5">

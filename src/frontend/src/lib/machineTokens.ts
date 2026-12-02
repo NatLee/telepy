@@ -103,11 +103,21 @@ export function shellWord(s: string): string {
     return /^[A-Za-z0-9_.@:-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`;
 }
 
-/** 外部系統的三種用法：`telepy`（環境變數）、curl、MCP 設定。/ Three ways for the external system: `telepy` (environment), curl, an MCP config. */
-export function machineExamples(origin: string, secret: string, tunnel: string): { cli: string; curl: string; mcp: string } {
+/**
+ * 外部系統的三種用法：`telepy`（環境變數；照勾的 scope 給指令：跑指令、VPN）、curl、MCP 設定。
+ * Three ways for the external system: `telepy` (environment; the commands follow the ticked scopes: exec, the VPN),
+ * curl, an MCP config.
+ */
+export function machineExamples(origin: string, secret: string, tunnel: string, scopes: readonly string[] = ["tunnels:read", "ssh:exec"]): { cli: string; curl: string; mcp: string } {
     const base = origin.replace(/\/+$/, "");
+    const t = shellWord(tunnel);
+    const commands = [
+        ...(scopes.includes("ssh:exec") ? [`telepy exec ${t} -- uptime`] : []),
+        // 機器 token 的 VPN 一律經裝置代理（不用 SSH 金鑰）。/ A machine token's VPN always goes through the device proxy (no SSH key).
+        ...(scopes.includes("proxy:use") ? [`telepy vpn ${t}`] : []),
+    ];
     return {
-        cli: [`export TELEPY_URL=${base}`, `export TELEPY_TOKEN=${secret}`, `telepy exec ${shellWord(tunnel)} -- uptime`].join("\n"),
+        cli: [`export TELEPY_URL=${base}`, `export TELEPY_TOKEN=${secret}`, ...(commands.length ? commands : [`telepy whoami`])].join("\n"),
         curl: `curl -H "Authorization: Bearer ${secret}" ${base}/api/reverse/server/keys`,
         mcp: JSON.stringify({ mcpServers: { telepy: { url: `${base}/mcp`, headers: { Authorization: `Bearer ${secret}` } } } }, null, 2),
     };

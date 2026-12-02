@@ -682,6 +682,90 @@ async fn proxy_reaches_the_devices_network_from_this_computer() {
     child.kill().await.unwrap();
 }
 
+/// `telepy vpn` 用機器 token：沒有 SSH 金鑰，自動經 Telepy 的裝置代理走；`--check`（不需要 root）真的經裝置連到它網路上的
+/// 服務。缺 `proxy:use`、硬要 `--over ssh`、`--carrier` 都直接說明。人也能用 `--over proxy` 不帶 SSH 金鑰走同一條路。
+/// `telepy vpn` with a machine token: no SSH key, so it goes through Telepy's device proxy by itself; `--check` (no root
+/// needed) really reaches a service on the device's network. A missing `proxy:use`, `--over ssh` and `--carrier` are
+/// each explained. A person can take the same path with `--over proxy`, no SSH key either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn vpn_check_goes_through_the_device_proxy_for_a_machine_token() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let m = lab.machine_with("box", &[("pi", &[&lab.service])], MachineOpts { allow_jump: true, ..Default::default() }).await;
+    let dev = lab.device(&alice, "box", &m).await;
+    lab.username(&alice, &dev, "pi").await;
+    // 「裝置網路上的服務」。/ A "service on the device's network".
+    let svc = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let svc_port = svc.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = svc.accept().await else { break };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 256];
+                let _ = s.read(&mut buf).await;
+                let _ = s.write_all(b"hello").await;
+            });
+        }
+    });
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let machine = |scopes: Value| {
+        let (lab, web, id) = (&lab, alice.token.clone(), dev.tunnel_id);
+        async move {
+            let r = lab.app.post(&format!("/api/reverse/server/{id}/machine-tokens"), Some(&web), json!({"name": "vpn", "scopes": scopes, "account": "pi", "expires_at": "never"})).await;
+            assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+            r.json["secret"].as_str().unwrap().to_string()
+        }
+    };
+    let probe = format!("127.0.0.1:{svc_port}");
+    let check = ["vpn", "box", "127.0.0.1/32", "--check", "--probe", probe.as_str()];
+
+    // 沒有 proxy:use：說要哪一個、去哪裡做。/ Without proxy:use: it says which scope and where to make one.
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let no_proxy = machine(json!(["ssh:exec"])).await;
+    assert_eq!(telepy(h, &["login", &base, "--token", &no_proxy]).await.code, 0);
+    let o = telepy(h, &check).await;
+    assert!(o.code != 0 && o.stderr.contains("lacks proxy:use") && o.stderr.contains("Machine tokens"), "{}", o.stderr);
+
+    // 有 proxy:use：自動走裝置代理，真的連到。/ With proxy:use: the device proxy by itself, and it gets through.
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    let tok = machine(json!(["proxy:use"])).await;
+    assert_eq!(telepy(h, &["login", &base, "--token", &tok]).await.code, 0);
+    let o = telepy(h, &check).await;
+    assert!(o.stdout.contains("through Telepy's device proxy") && o.stdout.contains(&format!("ok 127.0.0.1:{svc_port}: reached")), "{}\n{}", o.stdout, o.stderr);
+    assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
+    assert!(o.stdout.contains("The path works. Start it: telepy vpn box 127.0.0.1"), "{}", o.stdout);
+    // 關著的 port：說連不到，不是成功。/ A closed port is reported as not reached.
+    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let dead_probe = format!("127.0.0.1:{dead}");
+    let o = telepy(h, &["vpn", "box", "127.0.0.1/32", "--check", "--probe", &dead_probe]).await;
+    assert!(o.code != 0 && o.stdout.contains("failed"), "{}\n{}", o.stdout, o.stderr);
+    // SSH 那條路與 --carrier：機器 token 沒有 SSH，直接說明。/ The SSH path and --carrier: a machine token has no SSH.
+    let o = telepy(h, &["vpn", "box", "--over", "ssh", "--check"]).await;
+    assert!(o.code != 0 && o.stderr.contains("has no SSH key") && o.stderr.contains("device proxy"), "{}", o.stderr);
+    let o = telepy(h, &["vpn", "box", "--carrier", "--check"]).await;
+    assert!(o.code != 0 && o.stderr.contains("--carrier"), "{}", o.stderr);
+    // 其他 SSH 指令會提到 vpn 可以用。/ The other SSH commands point at vpn too.
+    let o = telepy(h, &["ssh", "box"]).await;
+    assert!(o.code != 0 && o.stderr.contains("telepy vpn box"), "{}", o.stderr);
+
+    // 這段代理記在 Telepy：機器 token 的名稱。/ Telepy recorded the proxy session under the machine token's name.
+    let r = lab.app.get("/api/proxy/sessions?scope=all", Some(&lab.admin_token)).await;
+    assert!(r.json.as_array().unwrap().iter().any(|s| s["client_name"] == "Machine token \"vpn\""), "{}", r.text);
+
+    // 人也能不用 SSH 金鑰走同一條路（--over proxy）。/ A person can take the same path without an SSH key (--over proxy).
+    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "mine", "scopes": ["tunnels:read", "proxy:use"], "expires_at": expires})).await;
+    let mine = r.json["secret"].as_str().unwrap().to_string();
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    assert_eq!(telepy(h, &["login", &base, "--token", &mine]).await.code, 0);
+    let o = telepy(h, &["vpn", "box", "127.0.0.1/32", "--check", "--probe", &probe, "--over", "proxy"]).await;
+    assert!(o.code == 0 && o.stdout.contains(&format!("ok 127.0.0.1:{svc_port}: reached")), "{}\n{}", o.stdout, o.stderr);
+}
+
 /// `telepy forward`：區網主機（lab 裡用本機的一個 TCP 服務代替，用標籤找）的 port 經裝置的 sshd 轉到這台電腦；
 /// 沒給 port、又不知道它的網頁 port 就說要寫；不是網頁 port 時印 `localhost:<port>`，`--https` 印 https 網址。
 /// `telepy forward`: a LAN host's port (a local TCP service here, found by its label) reaches this computer through

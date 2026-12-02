@@ -440,6 +440,8 @@ telepy vpn box --all --check --probe 192.168.1.20:22   # 先試試看，不需�
 
 **先試試看（`--check`）。** `telepy vpn box --check` 什麼都不啟動，也不需要管理員權限。它會列出要導哪些流量、略過哪些與原因、哪些走原本的路，然後真的開 SSH 連線，經裝置去連幾台主機：掃描看過有開埠的，加上你用 `--probe 主機:埠` 指定的。這一步通了，VPN 就會通；不通的話，會寫出哪一台失敗、怎麼失敗。
 
+**不用 SSH 金鑰（`--over proxy`）。** VPN 也可以改走 Telepy 的裝置代理，不用你自己的 SSH 連線：`telepy vpn box --over proxy`。每條連線經網頁的埠送到 Telepy，再由裝置的 sshd 照常開出去，所以裝置那邊什麼都沒變。它需要 `proxy:use`（而且裝置代理要開著），不需要 SSH 金鑰；機器 token 不用加這個參數，一律走這條路。`--dns-domain` 底下的名稱由 Telepy 用裝置自己的方式查，所以 Mac 裝置不加 `--dns-server` 也行。`--carrier` 需要 SSH 那條路。Telepy 會把它記成通道上的一段代理，並套用站台的同時連線上限（站台設定 → **裝置代理** →「**每個憑證經每條通道的連線數**」，預設 64）。`--check` 一樣適用。
+
 TCP 會轉送，DNS 也會：問裝置後面任何一台 DNS 伺服器的查詢（UDP 53 埠）會改走 TCP 送過去，DNS 伺服器本來就都接受 TCP。沒加 `--carrier` 時，ping 和其他 UDP 不會過去，因為 SSH 只帶 TCP；它們會馬上收到「被過濾」，不會乾等到逾時，`telepy vpn` 第一次遇到也會說明。`--dns-domain` 以外的名稱留在本機。裝置是 Mac 時，`--dns-domain` 要搭配 `--dns-server` 或 `--carrier`：Apple 的 sshd 被要求連一個名稱時會把整條 SSH 連線斷掉，所以請用那個網路的 DNS 伺服器、位址（`telepy lan ls box` 會列出來），或這台電腦的 `/etc/hosts`。閒置的連線只要兩端還留著就不會被切（SSH 放著一小時也沒事）。存取規則跟 `telepy ssh` 一樣：要有 `tunnels:read`、你的個人 SSH 金鑰，以及你在這台裝置上可以用的帳號，裝置的 sshd 也要允許 TCP 轉送（不允許時 `telepy vpn` 會告訴你）。執行期間，Telepy 會在這條通道上把你顯示成一個 SSH 連線。
 
 **加 `--carrier`：ping 與 UDP 也通。** 用「自動」或「網頁 port」方式加進來的裝置（以及用內建 SSH client 的裝置），登入帳號的 `~/.ssh` 裡本來就有 Telepy 的 carrier。加上 `--carrier`，`telepy vpn` 會多開一條 SSH 連線，在 VPN 開著的期間啟動那個 carrier 的 `vpn-agent`；它只透過這條連線的輸入輸出工作，不寫任何檔案、不需要 root，連線一結束（按 Ctrl+C、連線斷了、`telepy` 被強制結束）它就跟著結束。多出來的能力：
@@ -627,7 +629,7 @@ telepy exec build-box -- uptime
 telepy cp ./release.tar.gz build-box:/tmp/
 ```
 
-`telepy ssh`、`scp`、`sftp`、`rsync`、`forward`、`vpn` 走的是 SSH，需要個人的 SSH 金鑰，而機器 token 沒有。這些指令會直接說明，並指到 `exec`、`cp`、`proxy`。
+`telepy ssh`、`scp`、`sftp`、`rsync`、`forward` 走的是 SSH，需要個人的 SSH 金鑰，而機器 token 沒有。這些指令會直接說明，並指到 `exec`、`cp`、`proxy`、`vpn`。`telepy vpn` 可以用：它會自動改走 Telepy 的裝置代理（見 VPN 一節的**不用 SSH 金鑰**），所以要給 token `proxy:use`。
 
 機器 token 做的每件事都有紀錄：建立與撤銷在通道的日誌，每個請求在它那一列的**呼叫**，指令與檔案在 **AI 活動**。
 

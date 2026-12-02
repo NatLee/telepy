@@ -209,6 +209,9 @@ pub struct VpnArgs {
     /// Also use the Telepy carrier already on the device (only while the VPN runs) for ping, UDP and names; nothing is installed or written there
     #[arg(long)]
     pub carrier: bool,
+    /// How the traffic reaches the device: ssh = your SSH key through the gateway (the default for people); proxy = Telepy's device proxy over the web port, no SSH key (needs proxy:use; the only way for a machine token)
+    #[arg(long, value_parser = ["ssh", "proxy"])]
+    pub over: Option<String>,
     #[command(flatten)]
     pub opts: SshOpts,
 }
@@ -1030,7 +1033,7 @@ fn run_command(cli: Cli) -> Result<i32> {
                 Cmd::Rsync(a) => refuse_machine(&api, "rsync").and_then(|_| rsync(&api, &a)),
                 Cmd::Sftp(a) => refuse_machine(&api, "sftp").and_then(|_| sftp(&api, &a)),
                 Cmd::Forward(a) => refuse_machine(&api, "forward").and_then(|_| forward_cmd(&api, &a)),
-                Cmd::Vpn(a) => refuse_machine(&api, "vpn").and_then(|_| vpn_cmd(&api, &a)),
+                Cmd::Vpn(a) => vpn_cmd(api, &a),
                 Cmd::Proxy(a) => proxy_cmd(api, a),
                 Cmd::Config(a) => config(&api, a).map(|_| 0),
                 Cmd::Exec(a) => exec(&api, &a),
@@ -1155,7 +1158,7 @@ pub fn machine_of(me: &Value) -> Option<(String, String)> {
 pub fn machine_refusal(command: &str, tunnel: &str) -> String {
     format!(
         "telepy {command} needs a personal SSH key, and a machine token has none: it belongs to the tunnel \"{tunnel}\", not to a person.\n\
-         Use these with a machine token instead:\n  telepy exec {tunnel} -- <command>   run a command\n  telepy cp <from> <to>               copy files\n  telepy proxy {tunnel}                reach what the device can reach (needs proxy:use)"
+         Use these with a machine token instead:\n  telepy exec {tunnel} -- <command>   run a command\n  telepy cp <from> <to>               copy files\n  telepy proxy {tunnel}                reach what the device can reach (needs proxy:use)\n  telepy vpn {tunnel}                  route networks through the device (needs proxy:use)"
     )
 }
 
@@ -1879,10 +1882,22 @@ fn rsync(api: &Api, a: &RsyncArgs) -> Result<i32> {
 /// runs in an administrator terminal and the device is a Wintun adapter, see `wintun.rs`).
 /// Nothing runs on the device: names are handed to sshd too, which resolves them the device's way (fake IPs, see
 /// `vpn_engine.rs`). A dropped SSH connection is reconnected.
-fn vpn_cmd(api: &Api, a: &VpnArgs) -> Result<i32> {
-    let d = dashboard(api)?;
+fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
+    let d = dashboard(&api)?;
     let (t, _) = resolve(&d.tunnels, &a.target)?;
     let name = name_of(&t);
+    // 走哪條路：人預設用自己的 SSH 金鑰；機器 token 沒有，只能經 Telepy 的裝置代理。
+    // Which path: people use their own SSH key by default; a machine token has none, so only the device proxy.
+    let machine = if api.uses_token() { api.get("/api/auth/user/profile").ok().and_then(|me| machine_of(&me)) } else { None };
+    let over_proxy = match (a.over.as_deref(), &machine) {
+        (Some("ssh"), Some((tunnel, _))) => bail!("A machine token has no SSH key: it belongs to the tunnel \"{tunnel}\", not to a person. Leave out --over ssh and the VPN goes through Telepy's device proxy instead."),
+        (Some("proxy"), _) | (None, Some(_)) => true,
+        _ => false,
+    };
+    if over_proxy && a.carrier {
+        bail!("--carrier starts the device's carrier over SSH, and the proxy path has no SSH session on the device. Leave it out{}.", if machine.is_some() { "" } else { ", or use --over ssh" });
+    }
+    let proxy_account = if over_proxy { Some(vpn_proxy_account(&api, &t, &a.target, machine.is_some())?) } else { None };
     let device_nets = vpn::default_nets(&t["endpoint"]["lan"]);
     let mut nets: Vec<vpn::Net> = a.nets.iter().map(|n| vpn::parse_net(n)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
     let named = !nets.is_empty();
@@ -1920,7 +1935,7 @@ fn vpn_cmd(api: &Api, a: &VpnArgs) -> Result<i32> {
         let shadow: Vec<vpn::Net> = if a.all { own_nets.clone() } else { mine.clone() };
         // 那邊已知的主機：掃描看過 / 手動加的，加上裝置自己的位址。/ The hosts known there: scanned or added by hand, plus the device's own addresses.
         let mut known: Vec<std::net::Ipv4Addr> = t["endpoint"]["lan"].as_array().into_iter().flatten().filter_map(|n| n["ip"].as_str()?.parse().ok()).collect();
-        known.extend(hosts_of(api).iter().filter_map(|h| h["address"].as_str()?.parse::<std::net::Ipv4Addr>().ok()));
+        known.extend(hosts_of(&api).iter().filter_map(|h| h["address"].as_str()?.parse::<std::net::Ipv4Addr>().ok()));
         // 這邊另有其人的位址：自己的、閘道、DNS。/ Addresses that are someone else here: this computer's, its gateway, its DNS.
         let mut avoid: Vec<std::net::Ipv4Addr> = own.iter().map(|(ip, _)| *ip).collect();
         avoid.extend(own_default_route().and_then(|r| r.gateway));
@@ -1958,19 +1973,20 @@ fn vpn_cmd(api: &Api, a: &VpnArgs) -> Result<i32> {
     // 名稱：有 DNS 伺服器就問它；有 carrier 就請裝置查；否則交給裝置的 sshd（SOCKS 帶名稱），Mac 的 sshd 不行。
     // Names: asked of the DNS server when given; looked up by the carrier with --carrier; else handed to the device's
     // sshd (SOCKS with a name), which a Mac's can't take.
-    let mac = vpn::device_is_mac(&t["endpoint"]["facts"]);
+    // 經代理時名稱由 Telepy 用裝置自己的方式查（Mac 也行），不交給 sshd。/ Over the proxy, Telepy looks names up the device's way (a Mac too).
+    let mac = vpn::device_is_mac(&t["endpoint"]["facts"]) && !over_proxy;
     if !domains.is_empty() && a.dns_server.is_none() && !a.carrier && mac {
         bail!(
             "{name} is a Mac: Apple's sshd ends the whole connection when asked to reach a name, so it can't find names for you. Use the device's carrier (--carrier), name the network's DNS server (--dns-server 192.168.1.1), use addresses (telepy lan ls {} lists the hosts), or put the names in this computer's /etc/hosts.",
             a.target
         );
     }
-    let (file, alias) = prepare_ssh(api, &a.target, &a.opts)?;
+    let ssh = if over_proxy { None } else { Some(prepare_ssh(&api, &a.target, &a.opts)?) };
     // 連 Telepy 的那條不能自己導進自己：路由範圍蓋到伺服器時，讓伺服器的位址照原本的路走（/32 例外）。
     // The connection to Telepy must not be routed into itself: when the routed networks cover the server, its addresses
     // keep their original path (a /32 exception each).
     let mut servers: Vec<String> = url::Url::parse(&api.server).ok().and_then(|u| u.host_str().map(str::to_string)).into_iter().collect();
-    for h in vpn::config_hostnames(&std::fs::read_to_string(&file).unwrap_or_default()) {
+    for h in ssh.as_ref().map(|(file, _)| vpn::config_hostnames(&std::fs::read_to_string(file).unwrap_or_default())).unwrap_or_default() {
         if !servers.contains(&h) {
             servers.push(h);
         }
@@ -1994,10 +2010,76 @@ fn vpn_cmd(api: &Api, a: &VpnArgs) -> Result<i32> {
         if !addrs.is_empty() {
             println!("{name} itself is {} on its network.", addrs.join(", "));
         }
-        let hosts = hosts_of(api);
-        return vpn_check(&file, &alias, &extra_opts(&a.opts), &plan, name, &a.target, &hosts, &a.probe);
+        let hosts = hosts_of(&api);
+        let path = vpn_path(api, ssh, &t, proxy_account, &a.opts);
+        return vpn_check(path, &plan, name, &a.target, &hosts, &a.probe);
     }
-    vpn_run(&file, &alias, &extra_opts(&a.opts), &plan, name)
+    let path = vpn_path(api, ssh, &t, proxy_account, &a.opts);
+    vpn_run(path, &plan, name)
+}
+
+/// VPN 的本機 SOCKS 從哪裡來：自己的 `ssh -D`，或 Telepy 的裝置代理（`/ws/proxy/`，用 token、不需 SSH 金鑰）。
+/// Where the VPN's local SOCKS comes from: one's own `ssh -D`, or Telepy's device proxy (`/ws/proxy/`, a token, no SSH key).
+enum VpnPath {
+    Ssh { file: PathBuf, alias: String, extra: Vec<String> },
+    Proxy { api: Api, tunnel: String, account: Option<String> },
+}
+
+fn vpn_path(api: Api, ssh: Option<(PathBuf, String)>, t: &Value, proxy_account: Option<Option<String>>, opts: &SshOpts) -> VpnPath {
+    match ssh {
+        Some((file, alias)) => VpnPath::Ssh { file, alias, extra: extra_opts(opts) },
+        None => VpnPath::Proxy { api, tunnel: t["id"].to_string(), account: proxy_account.flatten() },
+    }
+}
+
+/// 開著的 SOCKS 來源；丟掉 = 收掉。/ A running SOCKS source; dropping it stops it.
+enum SocksSource {
+    Ssh(std::process::Child),
+    Proxy(proxy::Background),
+}
+
+impl SocksSource {
+    fn end(self) {
+        match self {
+            SocksSource::Ssh(mut c) => {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            SocksSource::Proxy(mut b) => b.stop(),
+        }
+    }
+}
+
+/// 經代理走之前先問 Telepy：代理開著、這個憑證有 `proxy:use`、通道能走、用哪個帳號。回傳帳號（None = 交給 Telepy 選）。
+/// Before going over the proxy, ask Telepy: the proxy is on, this credential has `proxy:use`, the tunnel may be used,
+/// and with which account. Returns the account (None = Telepy picks).
+fn vpn_proxy_account(api: &Api, t: &Value, target: &str, machine: bool) -> Result<Option<String>> {
+    let info = match api.get("/api/proxy/tunnels") {
+        Ok(v) => v,
+        Err(e) => {
+            let code = e.downcast_ref::<api::HttpError>().and_then(|h| h.body["code"].as_str().map(str::to_string)).unwrap_or_default();
+            if machine && code == "token_scope" {
+                bail!("This machine token can't carry a VPN: it lacks proxy:use (\"Use your devices as a network proxy\"). Make one with it ticked on the tunnel's page: Access → Machine tokens.");
+            }
+            return match proxy::advice(&code, &api.server) {
+                Some(advice) => Err(anyhow!("{e:#}\n  {advice}")),
+                None => Err(e),
+            };
+        }
+    };
+    let name = name_of(t);
+    let tunnels = info["tunnels"].as_array().cloned().unwrap_or_default();
+    let Some(p) = tunnels.iter().find(|x| x["id"] == t["id"]) else {
+        bail!("{name} can't be used through the device proxy with this sign-in.");
+    };
+    match p["blocked"].as_str() {
+        Some("step_up") => bail!("{name} asks for verification before every session, so it can't carry a VPN over the device proxy."),
+        Some("no_account") => bail!("{name}: no device account you may use."),
+        Some("offline") => bail!("{name} is offline."),
+        _ => {}
+    }
+    let asked = target::candidates(target).into_iter().find(|c| c.tunnel == name || c.tunnel == t["id"].to_string()).and_then(|c| c.account);
+    Ok(asked.or_else(|| p["default_account"].as_str().map(str::to_string)))
 }
 
 /// `telepy proxy [<tunnel>[@account]]`：沒給通道 = 列出能代理的通道；給了 = 在這台電腦開代理（見 `proxy.rs`）。
@@ -2381,7 +2463,7 @@ fn wait_engine(helper: &mut std::process::Child) -> Result<i32> {
 /// really open `ssh -D` and reach a few known hosts through the device (ones a scan saw with an open port, plus
 /// `--probe`). That walks the whole path except the TUN device, and needs no root.
 #[allow(clippy::too_many_arguments)]
-fn vpn_check(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan, tunnel: &str, target: &str, hosts: &[Value], probes: &[String]) -> Result<i32> {
+fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &str, hosts: &[Value], probes: &[String]) -> Result<i32> {
     let everything = plan.nets.iter().any(|n| n.prefix == 0);
     let list = |nets: &[vpn::Net]| nets.iter().map(|n| if n.prefix == 32 { n.addr.to_string() } else { n.to_string() }).collect::<Vec<_>>().join(", ");
     println!("Would route through {tunnel}: {}", if everything { "everything (sites see the device's address)".to_string() } else { list(&plan.nets) });
@@ -2425,12 +2507,21 @@ fn vpn_check(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPl
         println!("Nothing to try: Telepy knows no host with an open port in these networks. Scan first (telepy lan scan {target}) or name one: --probe 192.168.1.20:22");
         return Ok(0);
     }
-    println!("Trying the device's network through its sshd (the same path the VPN uses)…");
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
-    let mut c = Command::new("ssh");
-    c.arg("-F").arg(file).args(["-N", "-o", "ExitOnForwardFailure=yes", "-D"]).arg(format!("127.0.0.1:{port}")).args(extra).arg(alias);
-    dies_with_us(&mut c);
-    let mut ssh = start_socks(c, port).map_err(|e| anyhow!("The SSH connection to {tunnel} didn't come up: {e}. Run with --ssh-opt -v to see why."))?;
+    let (port, source) = match path {
+        VpnPath::Ssh { file, alias, extra } => {
+            println!("Trying the device's network through its sshd (the same path the VPN uses)…");
+            let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
+            let mut c = Command::new("ssh");
+            c.arg("-F").arg(&file).args(["-N", "-o", "ExitOnForwardFailure=yes", "-D"]).arg(format!("127.0.0.1:{port}")).args(&extra).arg(&alias);
+            dies_with_us(&mut c);
+            (port, SocksSource::Ssh(start_socks(c, port).map_err(|e| anyhow!("The SSH connection to {tunnel} didn't come up: {e}. Run with --ssh-opt -v to see why."))?))
+        }
+        VpnPath::Proxy { api, tunnel: id, account } => {
+            println!("Trying the device's network through Telepy's device proxy (the same path the VPN uses)…");
+            let b = proxy::spawn(api, id, account, "telepy vpn")?;
+            (b.port, SocksSource::Proxy(b))
+        }
+    };
     let mut failed = 0;
     for (ip, p, label) in &tries {
         let started = std::time::Instant::now();
@@ -2443,8 +2534,7 @@ fn vpn_check(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPl
             }
         }
     }
-    let _ = ssh.kill();
-    let _ = ssh.wait();
+    source.end();
     if failed == 0 {
         // 開始的指令跟這次檢查的範圍一樣（自己指定的網段要寫回去）。/ The start command covers what was just checked (named networks included).
         let scope = if everything { " --all".to_string() } else { plan.nets.iter().map(|n| format!(" {}", if n.prefix == 32 { n.addr.to_string() } else { n.to_string() })).collect::<String>() };
@@ -2487,7 +2577,7 @@ fn socks_probe(socks_port: u16, ip: std::net::Ipv4Addr, port: u16) -> std::resul
 /// Windows has no sudo: in an administrator terminal the engine runs in this process; otherwise the privileged half is
 /// another process, started through Windows' prompt (UAC) or handed to the installed service (asked the first time),
 /// see `vpn_link.rs`.
-fn vpn_run(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan, tunnel: &str) -> Result<i32> {
+fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32> {
     #[cfg(windows)]
     let (wintun, far) = {
         let dll = wintun::ensure()?;
@@ -2495,17 +2585,33 @@ fn vpn_run(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan
     };
     #[cfg(unix)]
     let (wintun, far): (Option<PathBuf>, Option<Far>) = (None, if unsafe { libc::geteuid() } == 0 { None } else { Some(admin::far_half()?) });
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
-    let make = {
-        let (file, alias, extra) = (file.to_path_buf(), alias.to_string(), extra.to_vec());
+    // SOCKS 的來源：`ssh -D`（斷了由 keeper 重連），或背景的裝置代理（每條連線各自一條 WebSocket，不用重連）。
+    // The SOCKS source: `ssh -D` (the keeper reconnects it), or the background device proxy (one WebSocket per
+    // connection, nothing to reconnect).
+    let (port, ssh_parts, mut proxy_source) = match path {
+        VpnPath::Ssh { file, alias, extra } => {
+            let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
+            (port, Some((file, alias, extra)), None)
+        }
+        VpnPath::Proxy { api, tunnel: id, account } => {
+            let b = proxy::spawn(api, id, account, "telepy vpn")?;
+            eprintln!("Going through Telepy's device proxy (the web port; no SSH key).");
+            (b.port, None, Some(b))
+        }
+    };
+    let make = ssh_parts.as_ref().map(|(file, alias, extra)| {
+        let (file, alias, extra) = (file.clone(), alias.clone(), extra.clone());
         move || {
             let mut c = Command::new("ssh");
             c.arg("-F").arg(&file).args(["-N", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-D"]).arg(format!("127.0.0.1:{port}")).args(&extra).arg(&alias);
             dies_with_us(&mut c);
             c
         }
+    });
+    let ssh = match &make {
+        Some(make) => Some(start_socks(make(), port).map_err(|e| anyhow!("The SSH connection to {tunnel} didn't come up: {e}. Run with --ssh-opt -v to see why."))?),
+        None => None,
     };
-    let ssh = start_socks(make(), port).map_err(|e| anyhow!("The SSH connection to {tunnel} didn't come up: {e}. Run with --ssh-opt -v to see why."))?;
     // 從這裡起 Ctrl-C 只是「收工」：等引擎收好再走。/ From here Ctrl-C means "stop": wait for the engine to clean up.
     // （Windows：引擎自己接 Ctrl-C，收工時設 VPN_STOP。/ Windows: the engine takes Ctrl-C itself and sets VPN_STOP when it stops.)
     #[cfg(unix)]
@@ -2513,14 +2619,18 @@ fn vpn_run(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan
         libc::signal(libc::SIGINT, vpn_on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
         libc::signal(libc::SIGTERM, vpn_on_stop as extern "C" fn(libc::c_int) as libc::sighandler_t);
     }
-    let keeper = {
-        let tunnel = tunnel.to_string();
-        std::thread::spawn(move || keep_socks(ssh, make, port, &tunnel))
+    let keeper = match (ssh, make) {
+        (Some(ssh), Some(make)) => {
+            let tunnel = tunnel.to_string();
+            Some(std::thread::spawn(move || keep_socks(ssh, make, port, &tunnel)))
+        }
+        _ => None,
     };
-    // `--carrier`：另一條 SSH 在裝置上啟動 carrier 的 agent（只讀、不寫、SSH 一斷就結束）。
-    // `--carrier`: another SSH session starts the carrier's agent on the device (reads only, writes nothing, ends with SSH).
-    let bridge = if plan.carrier {
-        let (file, alias, extra) = (file.to_path_buf(), alias.to_string(), extra.to_vec());
+    // `--carrier`：另一條 SSH 在裝置上啟動 carrier 的 agent（只讀、不寫、SSH 一斷就結束）。只有 SSH 那條路有（vpn_cmd 已擋）。
+    // `--carrier`: another SSH session starts the carrier's agent on the device (reads only, writes nothing, ends with
+    // SSH). Only on the SSH path (vpn_cmd refuses it otherwise).
+    let bridge = if let (true, Some((file, alias, extra))) = (plan.carrier, ssh_parts.as_ref()) {
+        let (file, alias, extra) = (file.clone(), alias.clone(), extra.clone());
         Some(agent_bridge(move || {
             let mut c = Command::new("ssh");
             c.arg("-F").arg(&file).args(["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15"]).args(&extra).arg(&alias).arg(telepy_carrier::agent::remote_command());
@@ -2568,7 +2678,12 @@ fn vpn_run(file: &std::path::Path, alias: &str, extra: &[String], plan: &VpnPlan
         }
     };
     VPN_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = keeper.join();
+    if let Some(keeper) = keeper {
+        let _ = keeper.join();
+    }
+    if let Some(b) = proxy_source.as_mut() {
+        b.stop();
+    }
     if let Some((_, path, _)) = bridge {
         let _ = std::fs::remove_file(path);
     }
