@@ -376,7 +376,7 @@ fn run_on(rt: &tokio::runtime::Runtime, o: Options) -> Result<()> {
         let nets = if o.nets.iter().any(|n| n.prefix == 0) { "everything".to_string() } else { nets };
         // 一件事一行、標籤對齊，不擠成一長串。/ One thing a line with aligned labels, not one long run of text.
         say!("VPN up on {shown}: {nets}");
-        say!("{}", vpn::up_line("carried", if o.agent.is_some() { "TCP and DNS; asking the device's carrier for ping and UDP" } else { "TCP and DNS; not ping or other UDP (add --carrier for those)" }));
+        say!("{}", vpn::up_line("carried", if o.agent.is_some() { "TCP and DNS; asking the device's carrier for ping and UDP" } else { "TCP and DNS; not ping or other UDP" }));
         match (dns.domains.is_empty(), o.dns_server) {
             (true, _) => {}
             (false, Some(server)) => say!("{}", vpn::up_line("names", &format!("under {} are asked of {server}", dns.domains.join(", ")))),
@@ -861,7 +861,8 @@ impl Ctx {
 
     fn refused(&self, why: &Refused) {
         // 給了 --carrier 卻沒找到 carrier：不要再叫人加 --carrier。/ --carrier given but none found: don't suggest it again.
-        let without = if self.agent.link.is_some() { "without a carrier on the device" } else { "without the device's carrier (--carrier)" };
+        // 「加 --carrier」由 `telepy vpn` 自己在走 SSH 時說（經裝置代理時不能加）。/ "Add --carrier" is said by `telepy vpn` on the SSH path (the proxy path can't take it).
+        let without = if self.agent.link.is_some() { "without a carrier on the device" } else { "without the device's carrier" };
         match why {
             Refused::Ping(ip) => self.note(format!("ping {ip}"), format!("ping {ip}: ping (ICMP) doesn't go through the VPN {without}; TCP does. To check a host, try a port: nc -vz {ip} 22")),
             // 一分鐘一句就好，不要每個目的地各一句：`--all` 時瀏覽器的 QUIC 會連幾十個站。
