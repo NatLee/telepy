@@ -1,272 +1,115 @@
-# 我只是想連到裝置後面那台印表機
+# `telepy vpn` 這一個月
 
-## ——`telepy vpn` 在三個作業系統上的踩雷實錄
+## 從一個不在裝置上裝東西的 VPN，到它在 macOS、Linux、Windows 上各自的樣子
 
-> 從「每個埠都開著」到「按了 Ctrl+C 它說 VPN down 然後就不走了」：
-> 一個不在裝置上裝任何東西的 VPN，以及它在 macOS、Linux、Windows 上各自欠下的債。
-
----
-
-## 序章：需求只有一句話
-
-`telepy ssh` 能進裝置、`telepy forward` 能轉一個埠。然後就有人問：裝置後面那整個 `192.168.1.0/24`，能不能讓我的筆電直接用位址連？瀏覽器、資料庫工具、印表機的網頁，全部。
-
-這叫 VPN。這種東西大家都知道怎麼做：裝置上跑一個 WireGuard，或者至少跑個 sshuttle 的 Python。但 Telepy 有一條不能退的原則：**裝置上不裝、不複製、不執行任何東西**。路由器上的 Dropbear 沒有 Python，客戶的伺服器不想多一個常駐程式。
-
-所以手上只有一樣東西：裝置的 sshd 本來就會做的 `direct-tcpip`，也就是 `ssh -D` 那條 SOCKS5。
-
-結論是：VPN 的另一端不存在，所以兩端都要在這台電腦上演完。
+2026 年 11 月 8 日到 12 月 1 日，`telepy vpn` 從第一個 commit 走到可以在三個系統上用、可以全流量、可以在 Telepy 伺服器本機上跑。這篇照時間順序記下每一步為什麼變成現在這樣，中間踩到的東西大多是上一步留下來的。
 
 ---
 
-## 骨架：三個系統共用的那一半
+## 一開始的限制
 
-```mermaid
-flowchart LR
-  A[任何程式<br/>curl / 瀏覽器 / psql] -->|封包| T[虛擬網卡<br/>utun / tun0 / Wintun]
-  T --> S[使用者空間 TCP/IP 堆疊<br/>ipstack]
-  S -->|每條 TCP 一個 SOCKS5 請求| D[本機 ssh -D<br/>127.0.0.1]
-  D -->|經 Telepy 閘道的通道| R[裝置的 sshd<br/>direct-tcpip]
-  R --> L[裝置後面的主機]
+`telepy ssh` 進得了裝置，`telepy forward` 轉得了一個埠。接下來被問的是：裝置後面整個 `192.168.1.0/24`，能不能讓這台筆電直接用位址連，瀏覽器、資料庫工具都照常用。
+
+一般的答案是在裝置上跑 WireGuard，或者至少讓 sshuttle 在裝置上跑一段 Python。這兩個在 Telepy 都不行，因為裝置那邊的原則一直是不裝、不複製、不執行任何東西。路由器上的 Dropbear 沒有 Python，客戶的伺服器也不會想多一個常駐程式。
+
+能用的只有裝置的 sshd 本來就會做的事：`ssh -D` 的 SOCKS5，也就是一條一條的 `direct-tcpip`。所以 VPN 的兩端都得在這台電腦上：
+
+```
+程式 ──封包──▶ 虛擬網卡 ──▶ 使用者空間 TCP/IP 堆疊 (ipstack)
+                                   │ 每條 TCP 一個 SOCKS5 請求
+                                   ▼
+                         本機 ssh -D ──Telepy 通道──▶ 裝置的 sshd ──▶ 後面的主機
 ```
 
-- **虛擬網卡** `198.18.0.1/30`（198.18.0.0/15 是 RFC 2544 的測試網段，誰家的區網都不會用它）。對端 `198.18.0.2` 同時是 DNS 位址。
-- **使用者空間堆疊**（ipstack）把網卡收到的 TCP 連線「接起來」，每一條變成一個 SOCKS5 請求，交給本機的 `ssh -D`，再由裝置的 sshd 去連目的地。
-- **名稱**：`--dns-domain` 底下的名字，這裡自己發一個假位址（`198.18.128.0/17`，三萬多個），連到假位址時用**名稱**交給 SOCKS5，由裝置的 sshd 照它自己的方式解析。
-- **UDP 53** 改成 DNS over TCP 送過去（DNS 伺服器本來就得接受 TCP）。其他 UDP 和 ping 回一個 ICMP「禁止」，讓程式馬上知道，不要乾等。要 UDP 就加 `--carrier`，借用裝置上本來就有的 Telepy carrier。
-- **特權那一半**（開網卡、加路由）是 `telepy _vpn`；登入、ssh、輸出都在沒有特權的 `telepy vpn` 這邊。兩半之間怎麼接，每個系統都不一樣，後面講。
+虛擬網卡拿 `198.18.0.1/30`。198.18.0.0/15 是 RFC 2544 留給測試的網段，不會撞到誰家的區網；對端 `198.18.0.2` 順便當 DNS 位址。開網卡和加路由要 root，所以拆成兩半：登入、ssh、輸出留在一般權限的 `telepy vpn`，特權的部分是 `sudo telepy _vpn`。
 
-這一半是共用的。坑卻是共用的比較多。
+第一版只做 macOS 和 Linux。為了照顧已經習慣 sshuttle 的人，還留了一個「這台有 sshuttle、裝置有 python3 就交給它」的引擎。這個引擎當天就拿掉了：它要在裝置上跑 Python，正好違反那條原則，而且為了判斷要不要用它，還得先去裝置上探一下 python3 在不在。同一個 commit 也把 `--dns-domain` 改掉，不再去讀裝置的 `/etc/resolv.conf`。現在的做法是：網域底下的名字由這邊發一個假位址（`198.18.128.0/17`），連到假位址的連線用名稱交給 SOCKS5，讓裝置的 sshd 照它自己的方式解析。從那之後，裝置的紀錄裡就只看得到一次帶轉送的 SSH 登入。
 
----
+## 同一天在 lab 裡量出來的三件事
 
-## 第一章：共用的坑
+第一版能動，但在 container lab 裡實際量，有三個地方不對。
 
-### 雷 #1：每個埠都開著
+最明顯的是每個埠都是開的。連一個沒開的埠，`curl` 會先連上，然後等十秒。要等伺服器先開口的程式，像 SSH 或 MySQL，就一路等到自己逾時。原因是使用者空間的堆疊一看到 SYN 就回 SYN+ACK，那時裝置根本還沒去連。修法是把順序反過來：讀網卡的那一端先扣住新連線的 SYN，經裝置真的連上了才交給堆疊回 SYN+ACK，連不上就回 RST，程式馬上就看到「連線被拒」。等待期間程式自己重送的 SYN 直接丟掉；`ssh -D` 正在重連時則什麼都不回，讓程式之後再重送。
 
-第一版在 container lab 裡量，`curl` 一個沒開的埠：連上了，然後等十秒。等伺服器先開口的程式（SSH、SMTP、MySQL）直接等到自己逾時。
+第二件是閒置一分鐘就斷。開一個 SSH 到裝置後面的主機，去倒杯水回來，連線已經沒了。ipstack 的 TCP 閒置逾時預設是 60 秒，改成一週。
 
-原因：使用者空間堆疊看到 SYN 就回 SYN+ACK，那時裝置連都還沒去連。對程式來說，全世界的每個埠都很熱情。
+第三件是 DNS。問裝置後面某台 DNS 伺服器的 UDP 查詢過不去，因為 SSH 只帶 TCP。好在 DNS 伺服器本來就得接受 TCP，所以送往 53 埠的查詢一律改成 DNS over TCP 送過去。其他 UDP 和 ping 還是過不去，但至少不要讓程式乾等：回一個 ICMP「administratively prohibited」，ping 會直接印出 Packet filtered。
 
-修法是**先連再接**：網卡讀取端把新連線的 SYN 先扣住，經裝置真的連上了才放給堆疊回 SYN+ACK；連不上就回 RST。連線期間程式自己重送的 SYN 丟掉；`ssh -D` 正在重連時什麼都不回，讓程式之後重送的 SYN 再進來。
+這一輪還發現 Mac 裝置的 sshd 有個脾氣：要它連一個名稱時，它不是回失敗，而是把整條 SSH 連線斷掉，整個 VPN 只好重連。所以 Mac 裝置配 `--dns-domain` 時，要嘛加 `--dns-server` 改問那個網路自己的 DNS，要嘛用位址。
 
-> 一個 VPN 最基本的誠實：沒開的門要說沒開。
+當天晚上補上 `--carrier`，讓 ping 和 UDP 也過得去。用「自動」或「網頁 port」方式加進來的裝置，帳號的 `~/.ssh` 裡本來就有 Telepy carrier，所以 `telepy vpn` 可以多開一條 SSH，請那個 carrier 跑 `vpn-agent`。它只透過那條連線的輸入輸出工作，不寫檔案、不需要 root，連線結束它就結束，所以仍然不算在裝置上裝東西。這裡踩到一個小坑：本機橋接那條連線時用了 `std::io::copy`，Linux 上它會改用 `splice`，而 socket 到 pipe 的 splice 會把每個 frame 留到下一個 frame 來才送，結果一個 ping 要等下一個 ping 才到得了裝置。最後改回最樸素的 read / write 迴圈。
 
-### 雷 #2：閒置一分鐘就斷
+## 11 月 24 日：全部流量都走裝置
 
-開一個 SSH 去裝置後面的主機，去倒杯水，回來連線沒了。資料庫工具也一樣。
+接下來的需求是 `--all`：讓網站看到的是裝置的位址。
 
-ipstack 的 TCP 預設閒置逾時是 60 秒。調成一週。SSH 放一小時也沒事。
+最直覺的做法是換掉預設路由，但這台電腦只要當掉、被 kill 或斷電，預設路由就會停在一張已經不存在的網卡上，留下一台連不上網、又看不出原因的電腦。所以預設路由完全不碰，改加兩條 `0.0.0.0/1` 和 `128.0.0.0/1`。它們比預設路由具體，所以會贏；網卡消失時它們也跟著消失。直接連著的區網比 `/1` 更具體，所以留在本地。
 
-### 雷 #3：Apple 的 sshd 不接受名稱
+有了 `/1` 之後，第一個被導進 VPN 的就是 VPN 自己：往 Telepy 伺服器的那條 SSH 也在這兩條路由裡面。所以在加 VPN 路由之前，先替伺服器的每個位址加一條走原本預設閘道的 `/32`。要放過的主機除了 API host，還有生成的 ssh config 裡直接撥號的 `HostName`。只是裝置那一段的 `HostName` 其實是通道別名，不是 DNS 名稱，帶 `ProxyJump` 或 `ssh … -W` 的段落要跳過。這是在真的通道上跑 `--check` 才發現的。伺服器在 CDN 後面時位址會變，所以每 30 秒重查一次。
 
-`--dns-domain` 的設計是把名稱交給裝置的 sshd 去解析。對 OpenSSH、Dropbear 都沒問題。對 Mac 裝置：sshd 被要求連一個名稱時，不是回「失敗」，是**把整條 SSH 連線斷掉**。整個 VPN 跟著重連。
+IPv6 也要處理。只導 IPv4 的話，有 IPv6 的電腦連雙協定網站時，瀏覽器會很樂意走 IPv6，用自己的位址出去，`--all` 就白做了。所以網卡另外拿一個 `fd00:7e1e::1/64`，加上 `::/1` 和 `8000::/1`，TCP 一律回 RST，其他回 ICMPv6 unreachable。ICMPv6 本身、多播和 RST 不回，免得跟自己吵起來。雙協定的網站大約 3 ms 就退回 IPv4。
 
-所以 Mac 裝置配 `--dns-domain` 要搭 `--dns-server`（問那個網路自己的 DNS）或 `--carrier`（carrier 解析完用位址連）。文件裡有寫，第一次遇到時 CLI 也會說。
+同一天也加了 `--check`：不需要 root，把要導哪些、略過哪些、哪些走原路印出來，然後真的開 `ssh -D` 經裝置去連幾台主機。開 VPN 之前可以先確認會不會通。
 
-### 雷 #4：永遠不要碰預設路由
+## 那台 Mac mini
 
-`--all`（全部流量走裝置）最直覺的做法是換掉預設路由。問題是這台電腦當掉、被 kill、斷電，預設路由就停在一張已經不存在的網卡上，使用者會得到一台連不上網、而且不知道為什麼的電腦。
+`--all` 發出去當天，就在託管 prod 的那台 Mac mini 上跑了 `telepy vpn hd-dev --all`。`curl` 逾時，而且其他每一台裝置的通道一起卡住。
 
-做法是兩條 `/1`：`0.0.0.0/1` 加 `128.0.0.0/1`。比預設路由更具體，所以會贏；網卡消失時跟著消失，所以當掉也不會留下一台斷網的電腦。直接連著的區網比 `/1` 更具體，留在本地。預設路由一根指頭都沒動過。
+這台電腦是 Telepy 伺服器。每台裝置的反向通道都是連進來的連線，伺服器的回覆要回到那些裝置的公網位址，而 `/1` 把這些回覆全吸進了 VPN，連 VPN 自己騎著的那條通道也是。前一節放過的是「往伺服器去」的流量，這次的問題是「伺服器往外回」的流量。
 
-### 雷 #5：VPN 把自己的連線導進自己
+當天先擋下來：認出這台就是伺服器主機（本機 SSH 埠回應的 host key 是 config 裡釘的那把），在這裡拒絕 `--all`。但伺服器只是一個特例，任何同時在服務別人的電腦都會遇到同樣的事。一週後改成通用的規則：連進這台電腦的人，回覆照原路回去。
 
-`--all` 之後，往 Telepy 伺服器的那條 SSH（VPN 本身就騎在上面）也被導進了 VPN。蛇吃尾巴。
+難的是知道「誰連進來過」。啟動前先讀一次 socket 表（macOS 用 `netstat -anp tcp`，Linux 用 `ss -Htan`），在聽的埠上已經連著的遠端位址各給一條走預設路由的 `/32`，但排除自己區網的，區網的人絕對不能被導去閘道。啟動之後新來的人，要從網卡上認出來。這裡用到一個性質：只有被連的一方會送 SYN+ACK，而堆疊扮演的是遠端，本機程式只會對它送 SYN。所以網卡上一出現 SYN+ACK，就代表本機正在回覆一個連進來的人。另外，堆疊不認得、來源埠又是在聽的埠的 flow 也算進去。那個封包直接丟掉，讓 TCP 自己重送時走對的路，代價是新來的人第一次連線多等大約一秒。對方最後一條連線關掉十分鐘後拿掉路由，最多 1024 條，因為公開的埠每個人都會來掃。
 
-修法：伺服器的每個位址加一條 `/32` 走原本的預設閘道，在 VPN 路由**之前**加。伺服器的主機名稱除了 API host，還有生成的 ssh config 裡直接撥號的 `HostName`；但裝置那一段的 `HostName` 其實是通道別名，不是 DNS 名稱，有 `ProxyJump` 或 `ssh … -W` ProxyCommand 的段落要跳過（這是在真的通道上跑 `--check` 才發現的）。伺服器在 CDN 後面時位址會換，所以每 30 秒重查一次。
+在 lab 裡一開始重現不出這個問題。OrbStack 的轉送會把來源改成 bridge gateway，失敗剛好被藏起來，最後在 lab 裡放了一台不做 NAT 的路由器 container 才看到。11 月 30 日同一台 Mac mini 再跑一次：utun8 起來，「4 computers connected to this one keep their own path」，`curl ifconfig.me` 是 hd-dev 的位址，其他通道都還在線上。
 
-### 雷 #6：IPv6 從旁邊溜出去
+## 12 月 1 日：Windows
 
-只導 IPv4 的話，有 IPv6 的電腦連雙協定網站時，瀏覽器會很開心地走 IPv6，用自己的位址出去。`--all` 的意義就沒了。
+在這之前，Windows 上的 `telepy vpn` 只會告訴你這裡沒有這個指令，以及可以改用什麼。12 月 1 日決定真的做。引擎可以共用，但 macOS 和 Linux 上理所當然的東西，到了 Windows 幾乎都要換一種做法。
 
-不能只是「不管 IPv6」，要**拒絕**：網卡另外拿 `fd00:7e1e::1/64`，加 `::/1` 和 `8000::/1`，TCP 回 RST、其他回 ICMPv6 unreachable（ICMPv6 本身、多播、RST 不回，免得跟自己吵起來）。雙協定的網站 3 ms 內就退回 IPv4。
-
-### 雷 #7：Telepy 伺服器那台電腦上跑 `--all`
-
-使用者在託管 prod 的 Mac mini 上跑 `telepy vpn hd-dev --all`，`curl` 逾時，而且其他所有裝置的通道一起卡住。
-
-原因：這台電腦在**服務別人**。每台裝置的反向通道都是連進來的連線，伺服器的回覆要回到那些裝置的公網位址，而 `/1` 路由把這些回覆全部吸進 VPN。VPN 自己騎的那條通道也是其中之一。
-
-第一個版本是在伺服器主機上拒絕 `--all`。後來改成通用規則：**連進這台電腦的人，回覆照原路回去**。找出「誰連進來過」有三種方式，每找到一個就加一條 `/32` 走預設路由：
-
-1. 啟動前讀 socket 表（macOS `netstat -anp tcp`、Linux `ss -Htan`），在聽的埠上已經連著的遠端位址，排除自己區網的（區網的人絕不能被導去閘道）。
-2. 從網卡讀到 **SYN+ACK**：只有被連的一方會送 SYN+ACK，而堆疊扮演的是遠端，本機程式只會對它送 SYN。所以網卡上出現 SYN+ACK，就是本機在回覆一個連進來的人。
-3. 堆疊不認得的 flow，來源埠是在聽的埠（清單每 5 秒重讀）。
-
-那個封包丟掉，讓 TCP 自己重送走對的路，所以新來的人第一次連線多等約一秒。對方最後一條連線關掉十分鐘後拿掉路由，最多 1024 條（公開的埠每個人都會來掃）。
-
-lab 裡第一次重現不出來：OrbStack 自己的轉送會把來源改成 bridge gateway，失敗就被藏起來了。最後在 lab 裡放了一台**不做 NAT 的路由器 container** 才看到。
-
-> 任何全流量的設計都要先問一句：這台電腦上還有誰在接別人打進來的電話？
-
-### 雷 #8：Ctrl+C 之後它說 VPN down，然後就不走了
-
-v2.24.0 發出去之後，使用者在 Mac 上 `--all`，按 Ctrl+C：路由還原了，印了「VPN down.」，然後程序就停在那裡，永遠。
-
-lab 測過很多次「Ctrl+C 後路由乾淨」，每次都過。因為 lab 很安靜，按下去的那一刻沒有任何 TCP 連線開著。真的開 `--all` 的電腦則永遠有。
-
-在 lab 裡加上壓力（每輪 40 條連線、留一條不關）才重現，8 次裡 5 次卡住。用 gdb 看：**ipstack 的 `IpStackTcpStream` 被 drop 時會同步等它自己的背景 task**（`block_in_place` + `Handle::block_on`），而一個在 runtime 關閉時才被 drop 的 stream，會等一個再也不會被排程的 task。
-
-順便抓到的第二隻：`tokio::signal::ctrl_c()` 寫在 `select!` 的分支裡，每一輪都重新建立，Ctrl+C 跟封包同時到時，那次按鍵就不見了。
-
-修法：
-
-- 每條連線的 task 放進 `JoinSet`，迴圈結束後在 runtime 還活著時 abort 並等完（最多 3 秒）。
-- runtime 用 `shutdown_timeout(2 s)` 關，不再直接 drop。
-- 訊號在迴圈前註冊一次，餵進 channel。
-- 重查 bypass 主機的 DNS 不握著還原需要的那把鎖（網路已經斷了，resolver 會等很久）。
-- sudo 那條路上，`telepy vpn` 也關掉引擎的標準輸入（`--stop-stdin`）：一個不需要訊號的停止方式。
-
-> 教訓：任何會帶流量的東西，「停止」的測試要在流量還在跑、而且有連線開著的時候做。安靜的 lab 只會證明安靜的時候沒問題。
-
-### 雷 #9：瀏覽器的 QUIC 讓終端機變成跑馬燈
-
-`--all` 底下瀏覽器每個網站都先試 QUIC（UDP 443），每個都換來一行「UDP 不會經過裝置」。改成全部目的地共用，一分鐘一行。
-
-### 雷 #10：Linux 的 splice 把 ping 吃掉一半
-
-`--carrier` 的橋接（本機 127.0.0.1 ↔ 第二條 SSH 的 stdin/stdout）一開始用 `std::io::copy`。Linux 上它會用 `splice`，而 socket 到 pipe 的 splice 會把每個 frame 留到下一個 frame 來才送。結果是一個 ping 要等下一個 ping 才到裝置。改成最樸素的 read / write 迴圈。
-
----
-
-## 第二章：macOS 與 Linux 怎麼做
-
-兩個 Unix 長得很像，差在名字。
+先看兩個 Unix 之間的差別，大多只是名字不同：
 
 | | macOS | Linux |
 |---|---|---|
-| 網卡 | `utunN`（系統配號） | `tun0` 之類 |
-| 加網段路由 | `route -q -n add -net <net> -interface utunN` | `ip route replace <net> dev tun0` |
-| IPv6 拒絕 | `route … add -inet6 -net ::/1 -interface utunN` | `ip -6 route replace ::/1 dev tun0` |
-| 讀預設路由 | `route -n get default`（`gateway:`、`interface:`） | `ip -4 route show default`（第一行 = metric 最小） |
-| bypass 主機 | `route -q -n add -host <ip> <gw>`；點對點的預設路由（`gateway: link#24`）改用 `-interface` | `ip route replace <ip>/32 via <gw> dev <if>`；`ppp0` 這種沒 gateway 的就只給 `dev` |
-| `--dns-domain` | 每個網域一個 `/etc/resolver/<網域>`，`nameserver 198.18.0.2` | `resolvectl dns tun0 198.18.0.2` + `resolvectl domain tun0 ~corp.lan` |
-| 讀 socket 表 | `netstat -anp tcp` | `ss -Htan` |
-| 管理員權限 | sudo（密碼）、Touch ID、或服務 | sudo（密碼）、或服務 |
-| 服務 | LaunchDaemon `info.natlee.telepy.vpn` | `telepy-vpn.service`（沒有 systemd 就拒絕） |
-| 服務的程式放哪 | `/Library/PrivilegedHelperTools/telepy-vpn` | `/usr/local/lib/telepy-vpn` |
+| 網卡 | `utunN` | `tun0` 之類 |
+| 加路由 | `route -q -n add -net <net> -interface utunN` | `ip route replace <net> dev tun0` |
+| 讀預設路由 | `route -n get default` | `ip -4 route show default` |
+| 放過一台主機 | `route -q -n add -host <ip> <gw>`，點對點的預設路由改用 `-interface` | `ip route replace <ip>/32 via <gw> dev <if>`，`ppp0` 這類只給 `dev` |
+| `--dns-domain` | 每個網域一個 `/etc/resolver/<網域>` | `resolvectl dns` + `resolvectl domain tun0 ~<網域>` |
+| socket 表 | `netstat -anp tcp` | `ss -Htan` |
 
-幾個值得多講一句的：
+Windows 沒有核心內建的 TUN，網卡由 WireGuard 專案的 Wintun 0.14.1 建立，`wintun.dll` 放在 `telepy.exe` 旁邊。它不是 Telepy 的東西，所以不編進程式也不進 repo。release workflow 下載官方 zip（zip 的 hash 釘死），取出 amd64 的 DLL 和授權檔，DLL 的 SHA-256 跟程式裡寫死的值不一樣就讓 build 失敗。CLI 每次載入前也再核對一次，因為載入它的是一個有系統管理員權限的程序，旁邊的檔案被換掉就拒絕。Wintun 的授權只允許跟著使用它的軟體一起散布，所以只放進 Windows 的 zip。從舊版 `telepy update` 上來的人沒有這個 DLL（舊的 updater 只換 exe），這時就從同一版簽過章的發行檔裡拿。
 
-- **兩半怎麼接**：sudo 那條路是 `sudo -- telepy _vpn … --stop-stdin`，sudo 自己在終端機上問密碼，標準輸入是一條 pipe，`telepy vpn` 關掉它就是叫引擎停。SIGTERM 也照送（sudo 1.9.16 會轉過去），30 秒後強制。
-- **Touch ID**：其實還是 sudo，只是在 `/etc/pam.d/sudo_local`（macOS 14 以後）加一行做了記號（`added by telepy vpn`）的 `pam_tid`。這會替**整台 Mac 的 sudo** 開啟指紋，所以選項裡直接寫明。換回密碼時只拿掉我們那一行。
-- **沒有指紋就別推薦指紋**：一開始 Touch ID 一律排第一，使用者在沒有 Touch ID 鍵盤的 Mac mini 上看到它被推薦。現在用 `bioutil -c` 看有沒有登記的指紋，有才列出並當預設。
-- **systemd-resolved 以外的 Linux**：`--dns-domain` 靠 `resolvectl`，沒有它的發行版就沒有分網域 DNS。這是已知的邊界，不是 bug。
+第一次在 Windows 上跑，只導一個網段的 VPN 卻接管了全部流量。原因是 tun-rs 在 Windows 上會把建網卡時給的對端位址當成預設閘道，順手加一條 `0.0.0.0/0`。在 Unix 上給對端位址再正常不過，到了這裡卻是 bug。拿掉就好：`198.18.0.2` 本來就在這張網卡的 `/30` 裡，不給對端也到得了。
 
----
+再來是每跑一次，網路設定裡就多一個「網路 2」「網路 3」。Windows 每看到一張新網卡就建一個設定檔，所以網卡改用固定名稱 `telepy` 和固定 GUID，讓 Windows 認得是同一張。代價是一次只能開一個 VPN。
 
-## 第三章：Windows 怎麼做
+路由用 `netsh interface ipv4 add route … interface=<索引> store=active`，只放在記憶體裡，網卡消失就一起消失。用介面索引而不是名稱。網卡剛建好的那一瞬間，netsh 還會說找不到這個介面，所以加路由要重試，最多 3 秒。
 
-Windows 的版本一開始是「在 Windows 上說這裡沒有 vpn，以及有什麼可以用」。後來還是做了，然後付了學費。
+讀預設路由和 socket 表時，碰到的是語言問題。這台 Windows 是中文的，`route print` 和 netsh 的輸出都翻譯過，netstat 的 `LISTENING` 變成了「接聽中」。預設路由改用 PowerShell 的 `Get-NetRoute` 和 `Get-NetIPInterface`，自己印成固定格式；socket 表不看狀態欄，而是看遠端位址，遠端是 `…:0` 的就是在聽。單元測試直接用真的中文 `netstat` 輸出。netsh 還把錯誤印在 stdout，這只能記住。`--dns-domain` 在這裡對應的是 NRPT 規則，結束時清掉，加之前也先清一次，上次被砍掉留下的就不會疊上去。
 
-### 網卡：Wintun，不是我們的
+實機跑起來之後，終端機開始一行一行印「UDP 不會經過裝置」。新網卡一出現，Windows 就在上面發 mDNS、LLMNR、SSDP、NetBIOS 和 IGMP，每一個都得到一個拒絕和一行說明。Steam 也加進來，對 `198.18.0.0:27036` 廣播，找同一個區網裡的玩家。現在三個系統上的多播和廣播都直接安靜丟掉。
 
-網卡由 WireGuard 專案的 **Wintun 0.14.1** 建立，`wintun.dll` 放在 `telepy.exe` 旁邊。
+## 沒有 sudo 的系統
 
-- **不編進去、不 commit**。release workflow 下載官方 zip（zip 的 hash 釘死），取出 `bin/amd64/wintun.dll` 和授權檔，DLL 的 SHA-256 跟程式裡的 `wintun::SHA256` 不一樣就整個 build 失敗。
-- CLI **每次載入前**也核對同一個 hash。載入它的是一個有系統管理員權限的程序，旁邊的檔案被換掉就拒絕，絕不默默換回去。
-- Wintun 的授權只允許「跟著透過 `wintun.h` 使用它的軟體一起散布」，所以只放進 Windows 的 zip，`NOTICE` 有記。
-- 從舊版 `telepy update` 上來的人沒有這個 DLL（舊的 updater 只換 exe）：`wintun::ensure` 從同一版**簽過章**的 Telepy 發行檔裡拿。之後 `telepy update` 也會把它放好。
+在 Windows 上開網卡要系統管理員，而 Windows 沒有 sudo。最早的版本只能請使用者另外開一個系統管理員的終端機，用起來很彆扭。
 
-### 雷 #11：只導一個網段，結果全部流量都被搶走
+改成兩條路。一條是 Windows 的提示（UAC）：`telepy vpn` 在 127.0.0.1 開一個埠，寫一個 32 bytes 的 token 檔，再用 PowerShell `Start-Process -Verb RunAs -WindowStyle Hidden` 以系統管理員身分啟動 `telepy _vpn`，帶上那個埠和 token 檔的位置。60 秒內送對 token 的連線才收。之後兩半之間就是這條 loopback TCP：特權那半把要印的文字一行一行送過來，`telepy vpn` 關掉寫入端或自己消失，就代表該停了。
 
-Linux、macOS 上，建網卡時給一個對端位址是很正常的事。tun-rs 在 Windows 上會把這個對端位址當成**預設閘道**，順手加一條 `0.0.0.0/0`。一個只想導 `192.168.1.0/24` 的 VPN，就這樣接管了整台電腦。
+另一條是常駐服務，裝一次之後就不再問。既然 Windows 要做，就一起做到三個系統上：Windows 服務、macOS 的 LaunchDaemon、Linux 的 systemd。第一次執行時讓使用者選：macOS 是 Touch ID、密碼或服務；Linux 是密碼或服務；Windows 是提示或服務。Touch ID 其實還是 sudo，只是在 `/etc/pam.d/sudo_local` 加一行有記號的 `pam_tid`，這會讓整台 Mac 的 sudo 都改用指紋，所以選項裡直接寫明。一開始 Touch ID 一律排第一，後來發現在沒有 Touch ID 鍵盤的 Mac mini 上也被推薦，就改成用 `bioutil -c` 確認有登記指紋才列出來。
 
-修法：Windows 上不給對端。`198.18.0.2` 本來就在這張網卡的 `/30` 裡，on-link 直接到得了。
+一個以 root 或 SYSTEM 常駐的程式，做錯一點就是送給別人一個提權漏洞，所以服務的規則比其他地方多。它跑的是自己那一份程式，放在只有管理員改得了的資料夾，不跑使用者家目錄裡那個 telepy，否則那個帳號底下的任何程式都能把它換掉，然後變成 root。要更新時，呼叫方交出發行檔和簽章，服務用編譯在自己裡面的金鑰驗證，而且只接受比自己新的版本。只有安裝它的帳號能用它：兩邊各存一份隨機金鑰，用 HMAC 對兩個 nonce 互相證明，金鑰本身從不在線路上傳。送進來的參數也要過濾，例如不收 `--agent-token`，因為那是一個檔案路徑，服務會用 root 的身分替你去讀它。被砍掉時由系統重新叫起來，路由則已經跟著網卡一起消失了。
 
-### 雷 #12：每跑一次就多一個「網路 2、網路 3、網路 4…」
+## 發版之後：Ctrl+C
 
-Windows 每看到一張新網卡就建一個網路設定檔。每次執行 VPN 都是新網卡，設定檔就一直長。
+v2.24.0 發出去之後，回報很短：Mac 上 `--all`，按 Ctrl+C，路由還原了，也印了「VPN down.」，然後程序就停在那裡不結束。
 
-網卡用固定名稱 `telepy` 加固定 GUID，Windows 就認得它是同一張。代價是一次只能開一個 VPN，反正服務那邊本來也只允許一個。
+lab 裡「Ctrl+C 之後路由乾淨」測過很多次，每次都通過。差別在 lab 很安靜，按下去的那一刻沒有任何 TCP 連線開著；而真的開著 `--all` 的電腦，一定有。在 lab 裡加上每輪 40 條連線、並留一條不關，8 次裡就有 5 次卡住。用 gdb 一看，ipstack 的 TCP stream 被 drop 時會同步等它自己的背景 task；一個到 runtime 關閉時才被 drop 的 stream，會一直等一個不會再被排程的 task。
 
-### 雷 #13：網卡剛生出來，netsh 不認識它
+修法是讓每條連線的 task 都放在一個 `JoinSet` 裡，迴圈結束後趁 runtime 還活著，把它們 abort 並等完（最多 3 秒），runtime 本身則用有時限的 `shutdown_timeout` 關閉。查的過程裡還找到另一個問題：`tokio::signal::ctrl_c()` 寫在 `select!` 的分支裡，每一輪都重新建立，如果 Ctrl+C 剛好跟一個封包同時到，那次按鍵就會遺失。改成在迴圈前註冊一次。sudo 那條路上，`telepy vpn` 也會關掉引擎的標準輸入，給它一個不靠訊號的停止方式。v2.24.1 修好，在同一台 Mac mini 上確認過。
 
-指令用**介面索引**（`dev.if_index()`）指名網卡，不用名稱。路由用 `netsh interface ipv4|ipv6 add route prefix=… interface=<idx> store=active`：只放在記憶體，絕不 persistent，網卡消失就一起消失。
+## 現在還沒親眼看過的
 
-但網卡剛建好的那一瞬間，netsh 會說找不到這個介面。所以加路由要重試，最多 3 秒（`run_cmd_settled`）。刪 bypass 路由時 netsh 又一定要介面，所以拿預設路由的那張。
+Windows 上 Ctrl+C 之後的路由表、直接關視窗、NRPT、`--carrier`、缺 DLL 時的下載；macOS 上啟動後才從網卡認出的連入者、`--dns-domain` 和有感應器的 Touch ID；三個系統的服務跟著一個真正簽章的發行版更新，要等第一個帶服務的版本之後的下一版才能測。另外，沒有 userland proxy 的 Docker 主機上，轉發出去的 container 回覆不是在聽的 socket，只有 SYN+ACK 的規則抓得到，VPN 啟動前就已經連著的會漏掉。
 
-### 雷 #14：輸出跟著系統語言走
-
-`route print`、netsh 的輸出都會翻譯。使用者的 Windows 是中文。
-
-- **預設路由**改用 PowerShell 的 `Get-NetRoute` + `Get-NetIPInterface`，自己印成 `metric nexthop ifindex`，不解析人看的表格。
-- **socket 表**用 `netstat -an`，但狀態欄那個「LISTENING」會變成「接聽中」。改看遠端位址：**遠端是 `…:0` 的就是在聽**。單元測試用的是真的中文 `netstat` 輸出。
-- netsh 的錯誤訊息印在 stdout，不是 stderr。這個就只能記住了。
-
-### 雷 #15：新網卡一出生就開始大喊
-
-Windows 在新網卡上會立刻發 mDNS、LLMNR、SSDP、NetBIOS、IGMP，每一個都換來一個拒絕和一行說明。實機跑的時候 Steam 也加入，對 `198.18.0.0:27036`（這張網卡那一段的網路位址）廣播找同好。
-
-現在所有系統上的多播和廣播（含網卡自己那段的網路與廣播位址）都安靜丟掉。
-
-### 其他 Windows 版的對應
-
-- **`--dns-domain`** = NRPT 規則（`Add-DnsClientNrptRule -Namespace '.corp.lan' -NameServers '198.18.0.2' -Comment 'telepy vpn'`），結束時與加之前都清掉，所以上次被砍掉留下的不會疊上去。
-- **同網段的 DNS 伺服器**從 `Get-DnsClientServerAddress` 拿。
-- **停止** = Ctrl+C、Ctrl+Break、或直接關視窗（`tokio::signal::windows`）。引擎先呼叫 `vpn_stop_now`，免得 `keep_socks` 看到 Ctrl+C 一起殺掉的 ssh 又熱心地把它重連回來。
-
-### 沒有 sudo 的世界
-
-Windows 沒有 sudo，管理員權限只有兩條路：
-
-**Windows 的提示（UAC）**：`telepy vpn` 在 127.0.0.1 開一個埠，寫一個 32 bytes 的 token 檔，用 PowerShell `Start-Process -Verb RunAs -WindowStyle Hidden` 以系統管理員身分跑 `telepy _vpn … --control <addr> --control-token <file>`（exit 1223 = 使用者按了「否」）。60 秒內送對 token 的那條連線才收。之後兩半之間就是一條 loopback TCP：特權那半送文字行過來，`\x01` 開頭的是錯誤；`telepy vpn` 關掉寫入端或自己消失，就是叫它停。
-
-**服務**：Windows 服務 `TelepyVpn`，以 LocalSystem 執行。這條路三個系統共用同一個核心，所以放到下一章。
-
-已經是系統管理員的終端機就在同一個程序裡跑，什麼都不問。
-
----
-
-## 第四章：常駐的服務（三個系統共用，但每個都要小心）
-
-一個以 root / SYSTEM 常駐的程式，做錯一點就是送別人一個提權漏洞。使用者接受它的條件是：telepy 自己能拿掉、`telepy doctor` 會檢查、跟著 `telepy update` 更新、被砍掉不會再要第二次權限。另外幾條是安全上自己加的：
-
-- **跑自己那份程式**，放在只有管理員改得了的資料夾（`%ProgramFiles%\Telepy`、`/Library/PrivilegedHelperTools/telepy-vpn`、`/usr/local/lib/telepy-vpn`）。絕不跑使用者家目錄裡那個 telepy，不然那個帳號的任何程式都能把它換掉，然後變成 root。
-- **只換成簽過章、而且比較新的版本**：呼叫方遞上 `SHA256SUMS`、簽章和壓縮檔，服務用**編譯在自己裡面**的發行金鑰驗（不看 `TELEPY_RELEASE_KEYS`），跑新程式的 `--version`，不比自己新就拒絕。要降版請重新 `install`，也就是重新給一次權限。換完以非零狀態結束，讓系統把它叫起來（Windows 先把執行中的 exe 改名移開）。
-- **只有安裝的帳號能用**：隨機 32 bytes 金鑰加一個埠（20000–29999），一份在帳號的設定資料夾（0600），一份在服務旁邊（0600 root；Windows 用 `icacls` 依 SID 只留 SYSTEM 與 Administrators，**先設權限再寫內容**）。兩邊用 HMAC-SHA256 對兩個 nonce 證明自己有金鑰，服務先證明，金鑰本身從不上線。
-- **請求要過濾**：一行 JSON `{proto, argv}`，只收認得的 flag；`--socks` / `--agent` 只能是 loopback；不收 `--agent-token`（那是一個檔案路徑，服務會用 root 身分替你讀它），token 改成直接帶 `--agent-token-hex`；不收 `--control`。
-- **被砍了**：Windows 的失敗動作（1 / 5 / 30 秒，連非當掉的結束也算）、launchd `KeepAlive`、systemd `Restart=always`。路由跟網卡一起走了，啟動時清掉 `old-*` / `new-*` 殘檔，Windows 上再清一次殘留的 NRPT 規則。
-
----
-
-## 一張對照表
-
-| | macOS | Linux | Windows |
-|---|---|---|---|
-| 網卡 | utun（核心內建） | /dev/net/tun | Wintun（`wintun.dll`，hash 核對） |
-| 對端位址 | 有 | 有 | **沒有**（會變成預設閘道） |
-| 路由工具 | `route` | `ip route` | `netsh … store=active`（重試 3 秒） |
-| 讀預設路由 | `route -n get default` | `ip -4 route show default` | PowerShell `Get-NetRoute` |
-| 讀 socket 表 | `netstat -anp tcp` | `ss -Htan` | `netstat -an`，遠端 `:0` = 在聽 |
-| 分網域 DNS | `/etc/resolver/` | `resolvectl` | NRPT |
-| 權限（第一次問） | Touch ID（有指紋時）／密碼／服務 | 密碼／服務 | UAC 提示／服務 |
-| 兩半之間 | sudo + stdin pipe | sudo + stdin pipe | loopback TCP + token |
-| 服務 | LaunchDaemon | systemd | Windows 服務（LocalSystem） |
-| 停止 | Ctrl+C、SIGTERM、stdin 關閉 | 同左 | Ctrl+C、Ctrl+Break、關視窗、loopback 關閉 |
-
----
-
-## 還沒親眼看過的
-
-寫在這裡，下次有人回報時先查這幾個：
-
-- **Windows**：Ctrl+C 之後的路由表、關視窗、`--dns-domain`（NRPT）、`--carrier`、缺 DLL 時的下載、`telepy update` 放 DLL、連進來的人的例外路由、服務金鑰檔的 ACL 用肉眼確認。
-- **macOS**：啟動後才從網卡學到的連入者、Ctrl+C 之後的清理（`--all` 情況下）、`--dns-domain`、`--carrier`、有感應器的 Mac 上的 Touch ID。
-- **全部**：服務跟著一個**真的**簽章發行版更新（要等第一個帶服務的版本之後的那一版才測得到）、十分鐘移除與 1024 上限在真實流量下的表現、30 秒的 bypass 重查。
-- 沒有 userland proxy 的 Docker 主機：轉發出去的 container 回覆不是在聽的 socket，只有 SYN+ACK 規則抓得到，VPN 啟動前就連著的會漏。
-
----
-
-## 尾聲
-
-回頭看，這些坑大多不在「怎麼把封包送過去」，而在「封包送過去以外的所有事情」：沒開的埠要說沒開、回覆要找得到回家的路、停下來要真的停、Windows 要用中文跟它講話。
-
-最貴的三課：
-
-1. **安靜的 lab 只會證明安靜的時候沒問題。** 停止、清理、逾時，要在有流量、有連線開著的時候測。
-2. **全流量之前，先數一數這台電腦在服務誰。** 尤其當這台電腦就是 Telepy 伺服器本身。
-3. **別相信人看的輸出。** 會翻譯的表格、印在 stdout 的錯誤、偷偷變成預設閘道的對端位址；能拿結構化資料就拿，拿不到就用真機的輸出寫測試。
-
-至於那台印表機，它現在連得到了。卡紙的問題 VPN 幫不上忙。
+回頭看這一個月，真正把封包送過去的部分在第一天就能動，後面的時間幾乎都花在其他事情上：沒開的埠要說沒開、回覆要找得到回家的路、在中文的 Windows 上讀懂指令輸出、按下 Ctrl+C 之後要真的結束。這些都不在 lab 的預設情境裡，是在 Mac mini 和一台中文 Windows 上才遇到的。
