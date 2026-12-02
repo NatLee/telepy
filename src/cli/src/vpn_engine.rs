@@ -161,6 +161,15 @@ impl Bypass {
                 Err(e) => say!("  could not keep {ip} ({host}) outside the VPN: {e:#}"),
             }
         }
+        self.record();
+    }
+
+    /// 現在有哪些例外路由，記進記錄檔（引擎被硬砍時下一次照著收回）。/ Write the exceptions now in place to the record (undone by the next start when the engine is killed).
+    fn record(&self) {
+        ledger_update(|l| {
+            l.via = Some(self.via.clone());
+            l.ips = self.added.iter().chain(self.callers.keys()).copied().collect();
+        });
     }
 
     /// 有人連進這台電腦：讓回給它的封包照原路走。回 true = 新加了一條。
@@ -185,6 +194,7 @@ impl Bypass {
             return false;
         }
         self.callers.insert(ip, Instant::now());
+        self.record();
         if !self.told {
             self.told = true;
             let port = port.map(|p| format!(" (port {p})")).unwrap_or_default();
@@ -196,10 +206,15 @@ impl Bypass {
     /// 放掉已經沒有連線的人（留滿 `CALLER_KEEP` 之後）。/ Let go of callers with no connection left (once `CALLER_KEEP` has passed).
     fn sweep(&mut self, connected: &HashSet<Ipv4Addr>) {
         let now = Instant::now();
+        let mut changed = false;
         let ages: Vec<(Ipv4Addr, Duration)> = self.callers.iter().map(|(ip, at)| (*ip, now.duration_since(*at))).collect();
         for ip in vpn::callers_gone(&ages, connected, CALLER_KEEP) {
             let _ = run_cmd(&vpn::bypass_del(os(), &self.via, ip));
             self.callers.remove(&ip);
+            changed = true;
+        }
+        if changed {
+            self.record();
         }
         // 還連著的重新計時。/ Those still connected start their time again.
         for (ip, at) in self.callers.iter_mut() {
@@ -216,6 +231,7 @@ impl Bypass {
         }
         self.added.clear();
         self.callers.clear();
+        self.record();
     }
 }
 
@@ -296,6 +312,9 @@ fn run_on(rt: &tokio::runtime::Runtime, o: Options) -> Result<()> {
         let shown = dev.name().context("the network device has no name")?;
         // 指令裡怎麼指這張網卡：Windows 用介面編號，其他用名字。/ How commands name the device: its interface index on Windows, its name elsewhere.
         let name = if cfg!(windows) { dev.if_index().context("the network device has no interface index")?.to_string() } else { shown.clone() };
+        // 先收回上一次被硬砍時留下的，再開這一次的記錄。/ First undo what a killed earlier run left, then open this run's record.
+        sweep_leftovers();
+        let _ledger = Ledger::open();
         // 先讓 Telepy 伺服器留在原本的路上，再把網段導進來（順序反了會有一瞬間自己咬自己）。
         // The Telepy server's exceptions go in first, the networks after (the other order swallows the connection for a moment).
         let bypass = Bypass::set_up(&o.bypass)?.map(|b| Arc::new(Mutex::new(b)));
@@ -622,6 +641,7 @@ fn run_on(rt: &tokio::runtime::Runtime, o: Options) -> Result<()> {
         dns.undo();
         stop_refresh.store(true, Ordering::Relaxed);
         undo_bypass(&bypass);
+        end_socks_ssh(o.socks);
         say!("VPN down.");
         result
     })
@@ -639,6 +659,134 @@ fn alive(pid: u32) -> bool {
     let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
     let found = unsafe { libc::kill(pid, 0) } == 0;
     found || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// 這次執行的記錄檔與內容（[`vpn::Leftovers`]）。/ This run's record file and what it holds ([`vpn::Leftovers`]).
+static LEDGER: Mutex<Option<(std::path::PathBuf, vpn::Leftovers)>> = Mutex::new(None);
+
+/// 改記錄並寫回檔案（沒開記錄就什麼都不做）。/ Change the record and write it out (nothing when no record is open).
+fn ledger_update(f: impl FnOnce(&mut vpn::Leftovers)) {
+    let Ok(mut g) = LEDGER.lock() else { return };
+    if let Some((path, l)) = g.as_mut() {
+        f(l);
+        let _ = std::fs::write(path, l.to_text());
+    }
+}
+
+/// 開著的記錄；離開時（收工或啟動到一半出錯）全部收回了就刪掉檔案，還有沒收回的就留給下一次。
+/// The open record; when dropped (a stop, or an error halfway through the start) the file goes once everything was
+/// undone, and stays for the next start otherwise.
+struct Ledger;
+
+impl Ledger {
+    fn open() -> Ledger {
+        let dir = vpn::leftovers_dir(os());
+        if std::fs::create_dir_all(&dir).is_ok() {
+            if let Ok(mut g) = LEDGER.lock() {
+                *g = Some((dir.join(format!("{}.state", std::process::id())), vpn::Leftovers::default()));
+            }
+        }
+        Ledger
+    }
+}
+
+impl Drop for Ledger {
+    fn drop(&mut self) {
+        let Ok(mut g) = LEDGER.lock() else { return };
+        if let Some((path, l)) = g.take() {
+            if l.is_empty() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// 收回之前被硬砍的執行留下的（記錄檔裡程序已經不在的那些），macOS 上還有舊版留下、沒有記錄的 `/etc/resolver` 檔。
+/// Undo what killed earlier runs left (records whose process is gone), and on macOS `/etc/resolver` files an older
+/// version left with no record.
+fn sweep_leftovers() {
+    let dir = vpn::leftovers_dir(os());
+    let mut kept_files: HashSet<String> = HashSet::new();
+    let (mut routes, mut names) = (0usize, 0usize);
+    for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let file = entry.file_name().to_string_lossy().to_string();
+        let Some(pid) = vpn::leftovers_pid(&file) else { continue };
+        let l = vpn::Leftovers::parse(&std::fs::read_to_string(entry.path()).unwrap_or_default());
+        if pid == std::process::id() || pid_alive(pid) {
+            kept_files.extend(l.files);
+            continue;
+        }
+        if let Some(via) = &l.via {
+            for ip in &l.ips {
+                routes += usize::from(run_cmd(&vpn::bypass_del(os(), via, *ip)).is_ok());
+            }
+        }
+        for f in &l.files {
+            if std::fs::read_to_string(f).is_ok_and(|t| t.contains("telepy vpn")) && std::fs::remove_file(f).is_ok() {
+                names += 1;
+            }
+        }
+        if !l.nrpt.is_empty() && run_cmd(&vpn::windows_nrpt_remove(&l.nrpt)).is_ok() {
+            names += l.nrpt.len();
+        }
+        let _ = std::fs::remove_file(entry.path());
+    }
+    if os() == Os::Macos {
+        for entry in std::fs::read_dir("/etc/resolver").into_iter().flatten().flatten() {
+            let path = entry.path().display().to_string();
+            if !kept_files.contains(&path) && std::fs::read_to_string(&path).is_ok_and(|t| t.starts_with("# telepy vpn")) && std::fs::remove_file(&path).is_ok() {
+                names += 1;
+            }
+        }
+    }
+    let what = [(routes, "route"), (names, "name setting")].iter().filter(|(n, _)| *n > 0).map(|(n, w)| format!("{n} {w}{}", if *n == 1 { "" } else { "s" })).collect::<Vec<_>>();
+    if !what.is_empty() {
+        say!("  An earlier telepy vpn was stopped without cleaning up; removed what it left: {}.", what.join(" and "));
+    }
+}
+
+/// 啟動這個 VPN 的 `ssh -D` 如果還在（`telepy vpn` 被硬砍了），把它結束：不然它一直佔著 port、裝置那邊也一直看到
+/// 一個 SSH 連線。只動在那個 127.0.0.1 port 上聽、而且是 ssh 的程序。
+/// End the `ssh -D` this VPN used if it is still there (`telepy vpn` was killed): it would hold the port and keep an SSH
+/// session open on the device. Only a process that is ssh and listens on that 127.0.0.1 port.
+fn end_socks_ssh(socks: SocketAddr) {
+    if !socks.ip().is_loopback() {
+        return;
+    }
+    let Some(cmd) = vpn::socks_owner_command(os(), socks.port()) else { return };
+    let Ok(out) = std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output() else { return };
+    let Some((pid, name)) = vpn::parse_socks_owner(os(), &String::from_utf8_lossy(&out.stdout)) else { return };
+    if name != "ssh" {
+        return;
+    }
+    #[cfg(unix)]
+    if let Ok(pid) = libc::pid_t::try_from(pid) {
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+    }
+    #[cfg(windows)]
+    let _ = run_cmd(&["taskkill".into(), "/PID".into(), pid.to_string(), "/F".into()]);
+}
+
+/// 這個 pid 的程序還在不在（看記錄檔是不是還有人在用）。/ Whether the process with this pid still runs (is a record still in use).
+#[cfg(unix)]
+fn pid_alive(pid: u32) -> bool {
+    alive(pid)
+}
+
+#[cfg(windows)]
+fn pid_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return false;
+        }
+        let mut code = 0u32;
+        let ok = GetExitCodeProcess(h, &mut code) != 0;
+        CloseHandle(h);
+        ok && code == STILL_ACTIVE as u32
+    }
 }
 
 fn run_cmd(cmd: &[String]) -> Result<()> {
@@ -1223,6 +1371,12 @@ impl Dns {
                 }
             }
         }
+        ledger_update(|l| {
+            l.files = d.files.clone();
+            if os() == Os::Windows {
+                l.nrpt = d.domains.clone();
+            }
+        });
         Ok(d)
     }
 
@@ -1233,6 +1387,10 @@ impl Dns {
         for cmd in &self.undo {
             let _ = run_cmd(cmd);
         }
+        ledger_update(|l| {
+            l.files.clear();
+            l.nrpt.clear();
+        });
     }
 }
 

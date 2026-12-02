@@ -69,9 +69,9 @@ getifaddrs = "0.6"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# `telepy vpn` 找系統管理員權限用（IsUserAnAdmin）。/ For `telepy vpn`'s administrator check (IsUserAnAdmin).
+# `telepy vpn` 找系統管理員權限用（IsUserAnAdmin），以及看記錄檔的程序還在不在（OpenProcess）。/ For `telepy vpn`'s administrator check (IsUserAnAdmin) and whether a record's process still runs (OpenProcess).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell"] }
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell", "Win32_Foundation", "Win32_System_Threading"] }
 # 選用的 Telepy VPN 服務（註冊、啟動、跟 Windows 的服務管理員對話）。/ The optional Telepy VPN service (register, start, talk to the Windows service manager).
 windows-service = "0.8"
 

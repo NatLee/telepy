@@ -1,9 +1,16 @@
 //! 登入狀態：`config.json`（伺服器網址、登入方式——不含祕密）與祕密（API token 或 OAuth 的 access / refresh token）。
 //! 祕密放系統金鑰圈（macOS Keychain、Windows 認證管理員）；Linux、`TELEPY_NO_KEYRING=1` 或金鑰圈不能用時放
 //! `credentials.json`（權限 0600）。設定目錄：`TELEPY_CONFIG_DIR`，否則 `~/.config/telepy`（Windows：`%APPDATA%\telepy`）。
+//! macOS 的 Keychain 一律經 Apple 的 `/usr/bin/security` 讀寫：項目信任的是那支（有 Apple 簽章、不會變的）程式，
+//! 不是 telepy。telepy 自己只有 ad-hoc 簽章，每次更新雜湊都變，Keychain 就不認得它，每讀一次跳一個要登入密碼的視窗
+//! （一次 `telepy vpn` 連跳三個）。舊版直接存的項目（服務名 `telepy`）第一次讀到時搬過來。
 //! Sign-in state: `config.json` (server URL, how you signed in — no secrets) and the secret (an API token or the
 //! OAuth access / refresh tokens). Secrets go to the OS keyring on macOS / Windows; on Linux, with
 //! `TELEPY_NO_KEYRING=1` or when the keyring fails, to `credentials.json` (mode 0600).
+//! macOS's Keychain is always used through Apple's `/usr/bin/security`: the item trusts that (Apple-signed, unchanging)
+//! program, not telepy. telepy is only ad-hoc signed, so every update changes its hash, the Keychain no longer knows
+//! it, and each read popped a dialog asking for the login password (three in a row for one `telepy vpn`). An item an
+//! older telepy stored directly (service `telepy`) is moved over the first time it is read.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -11,7 +18,11 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+/// 舊版（keyring crate 直接存）的服務名；Windows 仍然用它。/ The service name older versions stored under directly (the keyring crate); Windows still uses it.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const SERVICE: &str = "telepy";
+/// macOS：經 `/usr/bin/security` 存的項目的服務名。/ macOS: the service name of the items stored through `/usr/bin/security`.
+const MAC_SERVICE: &str = "telepy-cli";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -101,19 +112,43 @@ fn read_file() -> BTreeMap<String, Secret> {
     std::fs::read_to_string(file_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "windows")]
 fn keyring_set(server: &str, data: &str) -> Result<()> {
     keyring::Entry::new(SERVICE, server)?.set_password(data)?;
     Ok(())
+}
+#[cfg(target_os = "macos")]
+fn keyring_set(server: &str, data: &str) -> Result<()> {
+    mac::set(server, data)
 }
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn keyring_set(_server: &str, _data: &str) -> Result<()> {
     anyhow::bail!("no keyring on this platform")
 }
 
+/// 舊版直接存的項目（Windows 一直是這個）。/ The item stored directly, as older versions did (always the one on Windows).
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn keyring_get(server: &str) -> Option<String> {
+fn legacy_get(server: &str) -> Option<String> {
     keyring::Entry::new(SERVICE, server).ok()?.get_password().ok()
+}
+
+#[cfg(target_os = "windows")]
+fn keyring_get(server: &str) -> Option<String> {
+    legacy_get(server)
+}
+/// macOS：先讀經 `security` 存的；沒有就讀舊版的（這一次 Keychain 可能還會問），搬過來後刪掉舊的。
+/// macOS: the item stored through `security` first; else an older version's (the Keychain may ask this one time),
+/// moved over and the old one deleted.
+#[cfg(target_os = "macos")]
+fn keyring_get(server: &str) -> Option<String> {
+    if let Some(raw) = mac::get(server) {
+        return Some(raw);
+    }
+    let raw = legacy_get(server)?;
+    if mac::set(server, &raw).is_ok() {
+        legacy_delete(server);
+    }
+    Some(raw)
 }
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn keyring_get(_server: &str) -> Option<String> {
@@ -121,13 +156,85 @@ fn keyring_get(_server: &str) -> Option<String> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn keyring_delete(server: &str) {
+fn legacy_delete(server: &str) {
     if let Ok(e) = keyring::Entry::new(SERVICE, server) {
         let _ = e.delete_credential();
     }
 }
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn keyring_delete(server: &str) {
+    #[cfg(target_os = "macos")]
+    mac::delete(server);
+    legacy_delete(server);
+}
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn keyring_delete(_server: &str) {}
+
+/// `security -i` 的一行：新增或更新項目，祕密寫成十六進位（`-X`），所以引號、反斜線都不必跳脫；這行從標準輸入送，
+/// 不會出現在指令列（`ps` 看得到的地方）。伺服器網址含空白、引號或反斜線就不做（None）。
+/// One `security -i` line adding or updating the item; the secret goes as hex (`-X`), so quotes and backslashes need no
+/// escaping, and the line travels on standard input, never on a command line (`ps` would show it). None when the server
+/// URL holds whitespace, a quote or a backslash.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn security_add_line(server: &str, data: &str) -> Option<String> {
+    if server.is_empty() || server.chars().any(|c| c.is_whitespace() || c == '"' || c == '\\' || c == '\'') {
+        return None;
+    }
+    let hex: String = data.bytes().map(|b| format!("{b:02x}")).collect();
+    Some(format!("add-generic-password -U -s {MAC_SERVICE} -a \"{server}\" -l \"Telepy CLI sign-in\" -X {hex}\n"))
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::{security_add_line, MAC_SERVICE};
+    use anyhow::{bail, Result};
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    const SECURITY: &str = "/usr/bin/security";
+
+    pub fn set(server: &str, data: &str) -> Result<()> {
+        set_in(None, server, data)
+    }
+
+    pub fn get(server: &str) -> Option<String> {
+        get_in(None, server)
+    }
+
+    pub fn delete(server: &str) {
+        delete_in(None, server)
+    }
+
+    /// `keychain` = 某個 keychain 檔（測試用）；None = 使用者預設的那些。/ `keychain` = one keychain file (tests); None = the user's default ones.
+    pub(super) fn set_in(keychain: Option<&str>, server: &str, data: &str) -> Result<()> {
+        let Some(mut line) = security_add_line(server, data) else { bail!("this server URL can't be stored in the Keychain") };
+        if let Some(k) = keychain {
+            line = format!("{} \"{k}\"\n", line.trim_end());
+        }
+        let mut child = Command::new(SECURITY).arg("-i").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        child.stdin.take().map(|mut i| i.write_all(line.as_bytes())).transpose()?;
+        child.wait()?;
+        // `security -i` 一行失敗也回 0：讀回來確認。/ `security -i` exits 0 even when the line failed: read it back.
+        if get_in(keychain, server).as_deref() != Some(data) {
+            bail!("the Keychain did not take the sign-in");
+        }
+        Ok(())
+    }
+
+    pub(super) fn get_in(keychain: Option<&str>, server: &str) -> Option<String> {
+        let out = Command::new(SECURITY).args(["find-generic-password", "-s", MAC_SERVICE, "-a", server, "-w"]).args(keychain).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8(out.stdout).ok()?;
+        Some(text.strip_suffix('\n').unwrap_or(&text).to_string())
+    }
+
+    pub(super) fn delete_in(keychain: Option<&str>, server: &str) {
+        let _ = Command::new(SECURITY).args(["delete-generic-password", "-s", MAC_SERVICE, "-a", server]).args(keychain).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+}
 
 /// 存祕密；回存在哪裡（`keyring` / `file`）。/ Store the secret; returns where it went.
 pub fn save_secret(server: &str, s: &Secret) -> Result<&'static str> {
@@ -185,5 +292,41 @@ mod tests {
     fn server_urls() {
         assert_eq!(normalize_server("t.example/"), "https://t.example");
         assert_eq!(normalize_server("http://127.0.0.1:8787/"), "http://127.0.0.1:8787");
+    }
+
+    /// 真的 `security`，對一個暫時的 keychain 檔（登入鑰匙圈在沒有畫面的 session 裡是鎖著的）：新增、讀回、更新、刪除。
+    /// The real `security` against a temporary keychain file (the login keychain is locked in a session without a
+    /// screen): add, read back, update, delete.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keychain_through_security() {
+        let dir = tempfile::tempdir().unwrap();
+        let kc = dir.path().join("t.keychain-db").display().to_string();
+        let ok = |args: &[&str]| std::process::Command::new("/usr/bin/security").args(args).output().is_ok_and(|o| o.status.success());
+        if !ok(&["create-keychain", "-p", "pw", &kc]) || !ok(&["unlock-keychain", "-p", "pw", &kc]) {
+            eprintln!("no keychain could be created here; skipped");
+            return;
+        }
+        let server = "https://t.example";
+        assert_eq!(mac::get_in(Some(&kc), server), None);
+        let first = "{\"access\":\"tpt_a\\\"b c\",\"refresh\":null}";
+        mac::set_in(Some(&kc), server, first).unwrap();
+        assert_eq!(mac::get_in(Some(&kc), server).as_deref(), Some(first));
+        mac::set_in(Some(&kc), server, "{\"access\":\"new\"}").unwrap();
+        assert_eq!(mac::get_in(Some(&kc), server).as_deref(), Some("{\"access\":\"new\"}"));
+        assert!(mac::set_in(Some(&kc), "https://a b", "{}").is_err());
+        mac::delete_in(Some(&kc), server);
+        assert_eq!(mac::get_in(Some(&kc), server), None);
+        ok(&["delete-keychain", &kc]);
+    }
+
+    #[test]
+    fn keychain_line_carries_the_secret_as_hex() {
+        let line = security_add_line("https://t.example", "{\"a\":\"x y\\\"\"}").unwrap();
+        assert_eq!(line, "add-generic-password -U -s telepy-cli -a \"https://t.example\" -l \"Telepy CLI sign-in\" -X 7b2261223a227820795c22227d\n");
+        assert!(!line.contains("x y"));
+        for bad in ["", "https://a b", "https://a\"b", "https://a\\b", "https://a'b", "https://a\nb"] {
+            assert_eq!(security_add_line(bad, "{}"), None, "{bad:?}");
+        }
     }
 }

@@ -774,6 +774,135 @@ pub fn routed_nets(nets: &[Net]) -> Vec<Net> {
     out
 }
 
+// ---------------------------------------------------------------- what a run leaves behind when it is killed
+
+/// 一次執行在這台電腦上改了什麼（例外路由、名稱設定），記在只有管理員寫得了的檔案裡（`<引擎 pid>.state`）。
+/// 正常收工時照樣自己收回並刪掉檔案；引擎被硬砍（`kill -9`、當掉、斷電）時，網卡和它的路由會跟著消失，這些卻不會：
+/// 下一次啟動先看哪些檔案的程序已經不在，照著收回。
+/// What one run changed on this computer (exception routes, name settings), written to a file only administrators can
+/// write (`<engine pid>.state`). A normal stop undoes them and deletes the file; when the engine is killed (`kill -9`, a
+/// crash, a power cut) the TUN device and its routes go away by themselves but these don't: the next start undoes the
+/// ones whose process is gone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Leftovers {
+    /// 例外路由走的預設路由（刪路由時 Windows 要知道網卡）。/ The default route the exceptions use (Windows needs its interface to delete them).
+    pub via: Option<DefaultRoute>,
+    /// 例外路由（/32）。/ The exception routes (/32).
+    pub ips: Vec<Ipv4Addr>,
+    /// macOS：寫過的 `/etc/resolver/<網域>`。/ macOS: the `/etc/resolver/<domain>` files written.
+    pub files: Vec<String>,
+    /// Windows：加過名稱規則的網域。/ Windows: the domains given a name rule.
+    pub nrpt: Vec<String>,
+}
+
+/// 名稱只能是字母、數字、`.`、`-`、`_`（檔案來自磁碟，拿來組指令前先擋掉其他字）。
+/// Only letters, digits, `.`, `-`, `_` (the file comes from disk: anything else is refused before it reaches a command).
+fn plain_word(w: &str) -> bool {
+    !w.is_empty() && w.len() <= 253 && !w.contains("..") && w.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+impl Leftovers {
+    pub fn is_empty(&self) -> bool {
+        self.ips.is_empty() && self.files.is_empty() && self.nrpt.is_empty()
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        if let Some(v) = &self.via {
+            out.push_str(&format!("via {} {}\n", v.gateway.map(|g| g.to_string()).unwrap_or_else(|| "-".into()), v.dev));
+        }
+        for ip in &self.ips {
+            out.push_str(&format!("ip {ip}\n"));
+        }
+        for f in &self.files {
+            out.push_str(&format!("file {f}\n"));
+        }
+        for d in &self.nrpt {
+            out.push_str(&format!("nrpt {d}\n"));
+        }
+        out
+    }
+
+    /// 讀回來；看不懂或不像我們寫的那一行就跳過（檔案只收 `/etc/resolver/` 底下的，名稱與網卡只收 [`plain_word`]）。
+    /// Read it back; a line that doesn't parse or doesn't look like ours is skipped (files only under `/etc/resolver/`,
+    /// names and interfaces only [`plain_word`]).
+    pub fn parse(text: &str) -> Leftovers {
+        let mut l = Leftovers::default();
+        for line in text.lines() {
+            let mut w = line.split_whitespace();
+            match (w.next(), w.next(), w.next(), w.next()) {
+                (Some("via"), Some(gw), Some(dev), None) if plain_word(dev) => {
+                    let gateway = if gw == "-" { None } else { gw.parse().ok() };
+                    if gw == "-" || gateway.is_some() {
+                        l.via = Some(DefaultRoute { gateway, dev: dev.to_string() });
+                    }
+                }
+                (Some("ip"), Some(ip), None, None) => l.ips.extend(ip.parse::<Ipv4Addr>().ok()),
+                (Some("file"), Some(f), None, None) => {
+                    if let Some(name) = f.strip_prefix("/etc/resolver/") {
+                        if plain_word(name) {
+                            l.files.push(f.to_string());
+                        }
+                    }
+                }
+                (Some("nrpt"), Some(d), None, None) if plain_word(d) => l.nrpt.push(d.to_string()),
+                _ => {}
+            }
+        }
+        l
+    }
+}
+
+/// 記錄檔放哪裡（只有 root / 系統管理員寫得了；macOS 與 Linux 的 `/var/run`、`/run` 開機時清空，路由也是）。
+/// Where the records go (writable by root / administrators only; macOS's `/var/run` and Linux's `/run` are emptied at
+/// boot, as the routes are).
+pub fn leftovers_dir(os: Os) -> std::path::PathBuf {
+    match os {
+        Os::Macos => "/var/run/telepy-vpn".into(),
+        Os::Linux => "/run/telepy-vpn".into(),
+        Os::Windows => {
+            let base = std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles")).unwrap_or_else(|| "C:\\Program Files".into());
+            std::path::PathBuf::from(base).join("Telepy").join("vpn-state")
+        }
+    }
+}
+
+/// 記錄檔名裡的 pid。/ The pid in a record's file name.
+pub fn leftovers_pid(file_name: &str) -> Option<u32> {
+    file_name.strip_suffix(".state")?.parse().ok()
+}
+
+/// 誰在 127.0.0.1 的這個 port 上聽（`ssh -D`）：`telepy vpn` 被硬砍時它會留下來，佔著 port、裝置那邊也一直看到一個
+/// SSH 連線。Linux 不用：那裡 ssh 跟著 telepy 一起結束（`PR_SET_PDEATHSIG`）。
+/// Who listens on this 127.0.0.1 port (the `ssh -D`): when `telepy vpn` is killed it stays, holding the port and showing
+/// the device an SSH session. Not on Linux, where ssh ends with telepy (`PR_SET_PDEATHSIG`).
+pub fn socks_owner_command(os: Os, port: u16) -> Option<Vec<String>> {
+    match os {
+        Os::Macos => Some(vec!["/usr/sbin/lsof".into(), "-nP".into(), format!("-iTCP@127.0.0.1:{port}"), "-sTCP:LISTEN".into(), "-Fpc".into()]),
+        Os::Windows => Some(powershell(&format!(
+            "Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort {port} -State Listen -ErrorAction SilentlyContinue | ForEach-Object {{ \"$($_.OwningProcess) $((Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName)\" }}"
+        ))),
+        Os::Linux => None,
+    }
+}
+
+/// 讀 [`socks_owner_command`] 的輸出：(pid, 程式名稱)。/ Reads [`socks_owner_command`]'s output: (pid, program name).
+pub fn parse_socks_owner(os: Os, out: &str) -> Option<(u32, String)> {
+    match os {
+        // lsof -F：`p<pid>` 一行、`c<名稱>` 一行。/ lsof -F: a `p<pid>` line, then a `c<name>` line.
+        Os::Macos => {
+            let pid = out.lines().find_map(|l| l.strip_prefix('p')?.parse().ok())?;
+            let name = out.lines().find_map(|l| l.strip_prefix('c'))?;
+            Some((pid, name.to_string()))
+        }
+        Os::Windows => {
+            let mut w = out.lines().next()?.split_whitespace();
+            Some((w.next()?.parse().ok()?, w.next()?.to_string()))
+        }
+        Os::Linux => None,
+    }
+}
+
 /// 這台電腦原本的預設路由：閘道（點對點連線沒有）與網卡。/ This computer's own default route: the gateway (none on a point-to-point link) and the interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DefaultRoute {
@@ -1327,6 +1456,37 @@ mod tests {
         assert_eq!(route_commands(Os::Linux, "tun0", &nets), [["ip", "route", "replace", "10.77.0.0/24", "dev", "tun0"]]);
         assert_eq!(route_commands(Os::Macos, "utun7", &nets), [["route", "-q", "-n", "add", "-net", "10.77.0.0/24", "-interface", "utun7"]]);
         assert!(macos_resolver("corp.lan").1.contains("nameserver 198.18.0.2"));
+    }
+
+    #[test]
+    fn leftovers_round_trip_and_refuse_what_is_not_ours() {
+        let l = Leftovers {
+            via: Some(DefaultRoute { gateway: Some(Ipv4Addr::new(192, 168, 1, 1)), dev: "en0".into() }),
+            ips: vec![Ipv4Addr::new(203, 0, 113, 9), Ipv4Addr::new(198, 51, 100, 7)],
+            files: vec!["/etc/resolver/corp.lan".into()],
+            nrpt: vec!["corp.lan".into()],
+        };
+        assert_eq!(Leftovers::parse(&l.to_text()), l);
+        let p2p = Leftovers { via: Some(DefaultRoute { gateway: None, dev: "utun4".into() }), ..Default::default() };
+        assert_eq!(Leftovers::parse(&p2p.to_text()), p2p);
+        assert!(Leftovers::default().is_empty());
+        // 檔案只收 /etc/resolver/ 底下的；名稱與網卡不能帶別的字。/ Files only under /etc/resolver/; names and interfaces no other characters.
+        let bad = Leftovers::parse("file /etc/passwd\nfile /etc/resolver/../passwd\nfile /etc/resolver/a b\nnrpt x';rm\nvia 1.2.3.4 en0;x\nip nope\nip 1.2.3.4 5\n");
+        assert!(bad.is_empty() && bad.via.is_none(), "{bad:?}");
+        assert_eq!(leftovers_pid("4242.state"), Some(4242));
+        assert_eq!(leftovers_pid("4242.tmp"), None);
+        assert_eq!(leftovers_pid("x.state"), None);
+    }
+
+    #[test]
+    fn who_listens_on_the_socks_port() {
+        assert_eq!(socks_owner_command(Os::Macos, 41234).unwrap(), ["/usr/sbin/lsof", "-nP", "-iTCP@127.0.0.1:41234", "-sTCP:LISTEN", "-Fpc"]);
+        assert!(socks_owner_command(Os::Windows, 41234).unwrap().last().unwrap().contains("-LocalPort 41234 -State Listen"));
+        assert_eq!(socks_owner_command(Os::Linux, 41234), None);
+        assert_eq!(parse_socks_owner(Os::Macos, "p8812\ncssh\n"), Some((8812, "ssh".into())));
+        assert_eq!(parse_socks_owner(Os::Macos, ""), None);
+        assert_eq!(parse_socks_owner(Os::Windows, "8812 ssh\r\n"), Some((8812, "ssh".into())));
+        assert_eq!(parse_socks_owner(Os::Windows, ""), None);
         assert_eq!(linux_resolved_commands("tun0", &["corp.lan".into()])[1], ["resolvectl", "domain", "tun0", "~corp.lan"]);
         assert_eq!((reconnect_delay(0), reconnect_delay(3), reconnect_delay(20)), (1, 8, 30));
     }
