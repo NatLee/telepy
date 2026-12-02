@@ -45,9 +45,35 @@ pub async fn among(db: &Db, ids: &[i64]) -> sqlx::Result<Vec<i64>> {
 
 /// 建立身分：一個不能登入的帳號（密碼不可用、沒有 email、永遠不是管理員）+ 這張表的一列。
 /// Create an identity: an account nobody can sign in to (unusable password, no email, never an administrator) plus its row here.
-pub async fn create(db: &Db, tunnel_id: i64, account: &str, created_by: i64) -> sqlx::Result<Machine> {
+/// 機器身分的顯示名稱（= 它的帳號名稱）：`通道/token 名稱`，日誌、即時連線、AI 活動都看得懂；太長就截短。純函式。
+/// A machine identity's shown name (its username): `tunnel/token name`, readable in logs, live sessions and the agent
+/// activity; cut when too long. Pure.
+pub fn base_name(tunnel: &str, token: &str) -> String {
+    let t: String = tunnel.chars().take(60).collect();
+    let k: String = token.chars().take(80).collect();
+    format!("{t}/{k}")
+}
+
+/// 第 n 個候選名稱（撞名時加 ` #2`、` #3`…）。純函式。/ The n-th candidate (` #2`, ` #3`… on a clash). Pure.
+pub fn candidate(base: &str, n: u32) -> String {
+    if n <= 1 { base.to_string() } else { format!("{base} #{n}") }
+}
+
+/// 還沒被用掉的名稱（人或別的機器）。/ A name nobody (person or machine) has taken yet.
+async fn free_name(db: &Db, base: &str, except: Option<i64>) -> sqlx::Result<String> {
+    for n in 1..1000 {
+        let name = candidate(base, n);
+        let taken: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_user WHERE username = ? AND id != ?").bind(&name).bind(except.unwrap_or(0)).fetch_one(&db.read).await?;
+        if taken == 0 {
+            return Ok(name);
+        }
+    }
+    Ok(format!("{base} #{}", crate::util::random_alnum(6)))
+}
+
+pub async fn create(db: &Db, tunnel_id: i64, account: &str, created_by: i64, label: &str) -> sqlx::Result<Machine> {
     let now = now_db();
-    let username = format!("machine:{tunnel_id}:{}", crate::util::random_alnum(8));
+    let username = free_name(db, label, None).await?;
     let mut tx = db.write.begin().await?;
     let user_id = sqlx::query(
         "INSERT INTO auth_user (password, last_login, is_superuser, username, last_name, email, is_staff, is_active, date_joined, first_name) \
@@ -81,11 +107,44 @@ pub async fn retire(db: &Db, user_id: i64) -> sqlx::Result<()> {
 
 /// 例行清理：token 列已經不在（撤銷 / 到期 30 天後被清掉）的身分連同帳號一起刪。
 /// Housekeeping: identities whose token row is gone (cleaned 30 days after it was revoked or expired) go, account included.
+/// 舊版建立的身分叫 `machine:<通道>:<亂碼>`：改成看得懂的 `通道/token 名稱`（例行清理時順便做）。
+/// Identities made by an earlier version are called `machine:<tunnel>:<random>`: give them the readable `tunnel/token
+/// name` (done with the housekeeping).
+pub async fn tidy_names(db: &Db) -> sqlx::Result<u64> {
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT u.id, COALESCE(t.host_friendly_name, '#' || m.tunnel_id), k.name FROM telepy_machine_identity m \
+         JOIN auth_user u ON u.id = m.user_id JOIN telepy_api_token k ON k.user_id = m.user_id \
+         LEFT JOIN authorized_keys_reverseserverauthorizedkeys t ON t.id = m.tunnel_id WHERE u.username LIKE 'machine:%'",
+    )
+    .fetch_all(&db.read)
+    .await?;
+    let mut n = 0;
+    for (id, tunnel, token) in rows {
+        let name = free_name(db, &base_name(&tunnel, &token), Some(id)).await?;
+        n += sqlx::query("UPDATE auth_user SET username = ? WHERE id = ?").bind(&name).bind(id).execute(&db.write).await?.rows_affected();
+    }
+    Ok(n)
+}
+
 pub async fn cleanup(db: &Db) -> sqlx::Result<u64> {
+    tidy_names(db).await?;
     let gone = "user_id NOT IN (SELECT user_id FROM telepy_api_token)";
     let mut tx = db.write.begin().await?;
     sqlx::query(&format!("DELETE FROM auth_user WHERE id IN (SELECT user_id FROM {T} WHERE {gone})")).execute(&mut *tx).await?;
     let n = sqlx::query(&format!("DELETE FROM {T} WHERE {gone}")).execute(&mut *tx).await?.rows_affected();
     tx.commit().await?;
     Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_read_as_tunnel_and_token() {
+        assert_eq!(base_name("hd-dev", "nightly backup"), "hd-dev/nightly backup");
+        assert_eq!(candidate("hd-dev/ci", 1), "hd-dev/ci");
+        assert_eq!(candidate("hd-dev/ci", 3), "hd-dev/ci #3");
+        assert_eq!(base_name(&"t".repeat(80), &"k".repeat(120)).chars().count(), 60 + 1 + 80, "fits auth_user.username (150)");
+    }
 }

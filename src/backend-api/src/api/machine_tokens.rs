@@ -164,7 +164,7 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     let hash = crate::oauth::hash_token(&secret);
     let prefix = api_tokens::shown_prefix(&secret);
     let scope = scopes.join(" ");
-    let machine = db::machines::create(&state.db, t.id, &account, me.id).await?;
+    let machine = db::machines::create(&state.db, t.id, &account, me.id, &db::machines::base_name(&t.host_friendly_name, &name)).await?;
     let row = db::api_tokens::create(
         &state.db,
         db::api_tokens::NewToken { user_id: machine.user_id, name: &name, prefix: &prefix, token_hash: &hash, scope: &scope, tunnel_ids: Some(&[t.id]), expires_at: &expires_db, machine: Some((t.id, me.id)) },

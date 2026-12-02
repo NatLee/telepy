@@ -75,6 +75,8 @@ async fn a_machine_token_works_on_its_own_tunnel_as_its_own_account_and_nothing_
     assert_ne!(me.json["id"].as_i64(), Some(alice.id));
     assert_eq!(me.json["is_superuser"], false);
     let machine_user = me.json["id"].as_i64().unwrap();
+    // 帳號名稱看得懂：通道/token 名稱（日誌、即時連線、AI 活動都顯示它）。/ A readable name: tunnel/token name.
+    assert_eq!(me.json["username"], "box/ci deploy", "{}", me.text);
 
     // 只看得到自己那條；另一條（同一個 owner 的）404。/ It sees its own tunnel only.
     let list = app.get("/api/reverse/server/keys", Some(&tok)).await;
@@ -164,6 +166,15 @@ async fn a_machine_identity_is_not_a_person() {
     let tok = r.json["secret"].as_str().unwrap().to_string();
     let machine = app.get("/api/auth/user/profile", Some(&tok)).await.json["id"].as_i64().unwrap();
     let name: String = sqlx::query_scalar("SELECT username FROM auth_user WHERE id = ?").bind(machine).fetch_one(&app.state.db.read).await.unwrap();
+    assert_eq!(name, "box/ci");
+    // 同名的第二把：加編號；舊版的 `machine:…` 名稱在例行清理時改成看得懂的。/ A second with the same name gets a number; old names are tidied.
+    let r = app.post(&url(dev.tunnel_id), Some(&alice.token), json!({"name": "ci", "scopes": ["tunnels:read"], "account": "pi", "expires_at": in_days(5)})).await;
+    let second = app.get("/api/auth/user/profile", Some(r.json["secret"].as_str().unwrap())).await;
+    assert_eq!(second.json["username"], "box/ci #2", "{}", second.text);
+    sqlx::query("UPDATE auth_user SET username = 'machine:1:abcd1234' WHERE id = ?").bind(machine).execute(&app.state.db.write).await.unwrap();
+    assert_eq!(telepy_server::db::machines::tidy_names(&app.state.db).await.unwrap(), 1);
+    let tidied: String = sqlx::query_scalar("SELECT username FROM auth_user WHERE id = ?").bind(machine).fetch_one(&app.state.db.read).await.unwrap();
+    assert_eq!(tidied, "box/ci");
 
     // 清單、選人、計數都沒有它。/ In no list, picker or count.
     let users = app.get("/api/user/users", Some(&lab.admin_token)).await;
@@ -174,7 +185,7 @@ async fn a_machine_identity_is_not_a_person() {
     assert!(!access.text.contains(&name), "{}", access.text);
     let people: i64 = telepy_server::db::users::count(&app.state.db).await.unwrap();
     let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_user").fetch_one(&app.state.db.read).await.unwrap();
-    assert_eq!(rows, people + 1, "one row more than there are people");
+    assert_eq!(rows, people + 2, "one row more than there are people for each machine token");
 
     // 不能登入、不能被管理、不能被分享、不能進群組或角色。/ No sign-in, no management, no share, no group or role.
     let r = app.post("/api/auth/token", None, json!({"username": name, "password": "!"})).await;

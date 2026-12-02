@@ -2663,6 +2663,9 @@ fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32> {
     // connection, nothing to reconnect).
     let (port, ssh_parts, mut proxy_source) = match path {
         VpnPath::Ssh { file, alias, extra } => {
+            if !plan.carrier {
+                eprintln!("{}", color::err(color::DIM, "Ping and other UDP need the device's carrier: add --carrier."));
+            }
             let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
             (port, Some((file, alias, extra)), None)
         }
