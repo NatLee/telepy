@@ -33,6 +33,32 @@ pub const IDLE: &[&str] = &[
     "..DOOD..DSSD..DSSD..DSSD..",
     "...DD....DD....DD....DD...",
 ];
+/// 抱著一把金色鑰匙（機器 token 跑 `telepy dig` 時：這條通道的鑰匙在它手上）。只在那個彩蛋裡。
+/// Holding a gold key (when a machine token runs `telepy dig`: it holds this tunnel's key). Only in that egg.
+pub const KEY: &[&str] = &[
+    "..........................",
+    "..........................",
+    "..........................",
+    "......DDD........DDD......",
+    "...DDDDFDDDDDDDDDDFDDDD...",
+    "...DODFFFDOOOOOODFFFDOD...",
+    "...DODDFDDOOOOOODDFDDOD...",
+    "...DOODDDOOOOOOOODDDOOD...",
+    "....DOOOOOOOOOOOOOOOOD....",
+    "....DOOOOOOOOOOOOOOOOD....",
+    "...DOHOOOOOOOOOOOOOOOOD...",
+    "...DHOOOEEEOOOOEEEOOOOD...",
+    "..DOHOOEOOOOOOOOOOEOOOOD..",
+    "..DOOPOPOOOEOEOEOOPOPOOD..",
+    "..DDDDOPOOOOEOEOOOPOPOSD..",
+    ".DJjjJDOOOOOOOOOOOOOSSSSD.",
+    ".DJDDJDDDDDDDDDDDDSSSSSSD.",
+    ".DJDDJJJJJJJJJJjJDSSSSSSD.",
+    ".DUJJUDDDDDDJDJJDDSSSSSSD.",
+    ".DDDDDDDOOOSDUDUUDDDSSSSD.",
+    "..DOOD..DSSDDDDDDD..DSSD..",
+    "...DD....DD....DD....DD...",
+];
 /// 開心大笑。/ Laughing.
 pub const HAPPY: &[&str] = &[
     "..........................",
@@ -138,8 +164,8 @@ pub const SIDE_B: &[&str] = &[
     "............",
 ];
 
-/// 色票（`.` = 透明）：D 外框、O/S/H 身體 / 陰影 / 光澤、E 眼睛與嘴、P 腮紅、T 張開的嘴、F 十字髮夾。
-/// Palette (`.` = transparent): outline, body / shade / gloss, eyes and mouth, blush, open mouth, the cross clips.
+/// 色票（`.` = 透明）：D 外框、O/S/H 身體 / 陰影 / 光澤、E 眼睛與嘴、P 腮紅、T 張開的嘴、F 十字髮夾、J/j/U 金鑰匙 / 亮面 / 陰影。
+/// Palette (`.` = transparent): outline, body / shade / gloss, eyes and mouth, blush, open mouth, the cross clips, the gold key / shine / shade.
 pub const PALETTE: &[(char, [u8; 3])] = &[
     ('D', [0x4a, 0x20, 0x26]),
     ('O', [0xf2, 0x8a, 0x38]),
@@ -149,6 +175,9 @@ pub const PALETTE: &[(char, [u8; 3])] = &[
     ('P', [0xff, 0x9a, 0x9a]),
     ('T', [0xe9, 0x67, 0x7a]),
     ('F', [0x8d, 0xe6, 0xcf]),
+    ('J', [0xff, 0xd3, 0x4d]),
+    ('j', [0xff, 0xf1, 0xb8]),
+    ('U', [0xd9, 0x9a, 0x1e]),
 ];
 
 /// 怎麼上色：無色（剪影，墨鏡與眼睛挖空）、256 色（每個終端機都支援）、24-bit。
@@ -247,8 +276,11 @@ fn sgr(paint: Paint, rgb: [u8; 3], background: bool) -> String {
 }
 
 /// 無色模式下哪些像素算「墨」：眼睛與嘴巴挖空，臉才看得出來。/ Ink in mono mode: the eyes and mouth are holes.
+/// 無色時哪些像素塗上：眼睛、嘴、鑰匙挖空（像剪影上的洞），不然它們會跟身體融成一塊。
+/// Which pixels are inked without colour: the eyes, the mouth and the key are cut out (holes in the silhouette), or
+/// they would melt into the body.
 fn ink(c: char) -> bool {
-    !matches!(c, '.' | 'E' | 'T') && color_of(c).is_some()
+    !matches!(c, '.' | 'E' | 'T' | 'J' | 'j' | 'U') && color_of(c).is_some()
 }
 
 /// 每一格（一個終端機欄位）的內容：顏色碼 + 半格字元（不含重設）；全透明的格是 `None`（動畫拿來疊在背景上）。

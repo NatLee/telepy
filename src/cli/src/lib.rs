@@ -1029,7 +1029,12 @@ fn run_command(cli: Cli) -> Result<i32> {
         Cmd::Logout => logout().map(|_| 0),
         Cmd::Doctor => doctor(server, token),
         Cmd::Update(a) => update_cmd(a),
-        Cmd::Dig => tapi::dig().map(|_| 0).map_err(Into::into),
+        // 用機器 token 跑：Tapi 最後抱著這條通道的鑰匙。只在用 token 時多問一次自己是誰；問不到就照舊。
+        // With a machine token Tapi ends holding this tunnel's key. Only a token run asks who it is; no answer = as before.
+        Cmd::Dig => {
+            let machine = Api::open(server, token).ok().filter(|api| api.uses_token()).and_then(|api| api.get("/api/auth/user/profile").ok()).and_then(|me| machine_of(&me)).map(|(tunnel, _)| tunnel);
+            tapi::dig(machine.as_deref()).map(|_| 0).map_err(Into::into)
+        }
         Cmd::Completions(a) => complete::run(a.shell.as_deref()),
         // 範例在 binary 裡，不用登入。/ The examples are built in: no sign-in needed.
         Cmd::Examples(a) => examples::run(&a.query, a.output, &command()),
