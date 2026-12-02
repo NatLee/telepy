@@ -300,6 +300,18 @@ fn backdrop(l: &Layout, paint: Paint, caption: &str) -> Grid {
 /// Every frame of `telepy dig` (pure): Tapi floats from under the device (the hem ripples) → pops up waving on
 /// Telepy's side → a packet runs back along the same tunnel. [`height`] lines of [`W`] columns each.
 pub fn frames(paint: Paint) -> Vec<Vec<String>> {
+    frames_for(paint, None)
+}
+
+/// 機器 token 跑的 `telepy dig`：最後 Tapi 抱著這條通道的鑰匙（[`mascot::KEY`]），說它替誰守著。
+/// `telepy dig` run with a machine token: at the end Tapi holds this tunnel's key ([`mascot::KEY`]) and says for whom.
+pub fn machine_caption(tunnel: &str) -> String {
+    let name: String = if tunnel.chars().count() > 18 { tunnel.chars().take(17).chain(std::iter::once('…')).collect() } else { tunnel.to_string() };
+    format!("Tapi keeps {name}'s key, day and night.")
+}
+
+/// 每一格；`machine` = 機器 token 的通道名稱。/ Every frame; `machine` = the machine token's tunnel.
+pub fn frames_for(paint: Paint, machine: Option<&str>) -> Vec<Vec<String>> {
     let l = layout();
     let mut out = Vec::new();
     // 飄：從裝置下面往左，後面留下隧道。/ Float leftwards from under the device, the tunnel behind.
@@ -345,9 +357,10 @@ pub fn frames(paint: Paint) -> Vec<Vec<String>> {
         out.push(g.lines(paint));
         px += 4;
     }
+    let last = machine.map(machine_caption);
     for _ in 0..6 {
-        let mut g = tunnel("You come back in through the same tunnel.");
-        g.sprite(l.sky_top, 1, mascot::HAPPY, paint);
+        let mut g = tunnel(last.as_deref().unwrap_or("You come back in through the same tunnel."));
+        g.sprite(l.sky_top, 1, if machine.is_some() { mascot::KEY } else { mascot::HAPPY }, paint);
         g.put(l.under, l.shaft_dev, "▲", Some(PACKET_STYLE), paint);
         out.push(g.lines(paint));
     }
@@ -362,7 +375,7 @@ pub fn animates(cols: Option<usize>) -> bool {
 
 /// `telepy dig`：終端機裡播動畫（原地重畫，不藏游標），否則印靜態的 Tapi 和說明。
 /// `telepy dig`: animate in place in a terminal (the cursor stays visible), else print a still Tapi and the text.
-pub fn dig() -> std::io::Result<()> {
+pub fn dig(machine: Option<&str>) -> std::io::Result<()> {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     let cols = columns(Out::Stdout);
@@ -370,13 +383,16 @@ pub fn dig() -> std::io::Result<()> {
     // 動畫靠游標控制碼：終端機不吃 ANSI（`TERM=dumb`、舊的 Windows 主控台）就印靜態的。
     // The animation moves the cursor with escape codes: a terminal without ANSI gets the still picture.
     let Some(paint) = paint.filter(|_| animates(cols) && color::escapes(Stream::Out)) else {
-        for line in beside(&mascot::render(mascot::WAVE, paint.unwrap_or(Paint::Mono)), &EXPLAIN, cols) {
+        let caption = machine.map(machine_caption);
+        let text: Vec<&str> = EXPLAIN.iter().copied().chain(caption.as_deref()).collect();
+        let pose = if machine.is_some() { mascot::KEY } else { mascot::WAVE };
+        for line in beside(&mascot::render(pose, paint.unwrap_or(Paint::Mono)), &text, cols) {
             writeln!(out, "{line}")?;
         }
         return Ok(());
     };
     let h = height();
-    for (i, frame) in frames(paint).iter().enumerate() {
+    for (i, frame) in frames_for(paint, machine).iter().enumerate() {
         if i > 0 {
             write!(out, "\x1b[{h}A")?;
         }
@@ -395,6 +411,22 @@ pub fn dig() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_token_ends_the_dig_holding_the_key() {
+        let plain = frames_for(Paint::Mono, None);
+        let machine = frames_for(Paint::Mono, Some("build-box"));
+        assert_eq!(plain.len(), machine.len(), "the same animation");
+        assert_eq!(plain[..plain.len() - 6], machine[..machine.len() - 6], "only the last frames change");
+        let last = machine.last().unwrap().join("\n");
+        assert!(last.contains("Tapi keeps build-box's key, day and night."), "{last}");
+        assert!(!plain.last().unwrap().join("\n").contains("key"));
+        assert_ne!(mascot::render(mascot::KEY, Paint::Mono), mascot::render(mascot::HAPPY, Paint::Mono));
+        assert!(mascot::KEY.iter().all(|r| r.len() == mascot::IDLE[0].len()) && mascot::KEY.len() == mascot::IDLE.len());
+        assert_eq!(machine_caption("a-very-long-tunnel-name-indeed"), "Tapi keeps a-very-long-tunne…'s key, day and night.");
+        // 無色時鑰匙是挖空的，看得出來（不然會跟身體融在一起）。/ Without colour the key is cut out, so it still shows.
+        assert_ne!(mascot::render(mascot::KEY, Paint::Mono), mascot::render(mascot::IDLE, Paint::Mono));
+    }
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         move |k| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())

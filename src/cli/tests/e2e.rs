@@ -853,6 +853,9 @@ async fn a_machine_token_needs_no_tunnel_name_reads_from_files_and_says_when_it_
     let o = telepy(h, &["vpn", "127.0.0.1/32", "--check", "--probe", &probe]).await;
     assert!(o.code == 0 && o.stdout.contains(&format!("ok 127.0.0.1:{svc_port}: reached")) && o.stdout.contains("Start it: telepy vpn box 127.0.0.1"), "{}\n{}", o.stdout, o.stderr);
 
+    // 彩蛋：機器 token 的 `telepy dig` 最後 Tapi 抱著這條通道的鑰匙。/ The egg: with a machine token Tapi ends holding the key.
+    let o = telepy(h, &["dig"]).await;
+    assert!(o.code == 0 && o.stdout.contains("Tapi keeps box's key, day and night."), "{}\n{}", o.stdout, o.stderr);
     // 結束碼：沒有的權限 403 = 4；撤銷後 401 = 3。/ Exit codes: a missing permission (403) = 4; after a revoke (401) = 3.
     let o = telepy(h, &["sessions", "end", "1"]).await;
     assert_eq!(o.code, 4, "{}\n{}", o.stdout, o.stderr);

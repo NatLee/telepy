@@ -148,6 +148,10 @@ export const MASCOT_PALETTE: Record<string, string> = {
     P: "#ff9a9a",
     T: "#e9677a",
     F: "#8de6cf",
+    // 機器 token 版 `telepy dig` 的金鑰匙（網頁沒有用到，與 mascot.rs 同步）。/ The gold key of the machine-token `telepy dig` (unused on the web; kept equal to mascot.rs).
+    J: "#ffd34d",
+    j: "#fff1b8",
+    U: "#d99a1e",
 };
 
 export interface PixelRun {
