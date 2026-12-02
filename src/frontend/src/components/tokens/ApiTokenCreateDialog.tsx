@@ -89,10 +89,12 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
 
     const shown = useMemo(() => tunnels.filter((x) => matchesTunnel(x.name, query)), [tunnels, query]);
     const maxDays = limits?.max_days ?? 0;
-    const presets = tokenExpiryPresets(maxDays).filter((p) => p !== "never" || limits !== null);
+    // 舊後端沒有 `allow_never`：照最長效期判斷。/ An older backend has no `allow_never`: go by the lifetime.
+    const allowNever = limits !== null && (limits.allow_never ?? maxDays === 0);
+    const presets = tokenExpiryPresets(maxDays, allowNever);
     // 站台的上限比現在選的短：退到範圍內最長的那個。/ The site's limit is shorter than the choice: fall back to the longest one inside it.
     const chosen: TokenExpiryPreset = presets.includes(preset) ? preset : (presets.filter((p) => p !== "custom" && p !== "never").at(-1) ?? "custom");
-    const expiresAt = tokenExpiryValue(chosen, customDate, new Date(), maxDays);
+    const expiresAt = tokenExpiryValue(chosen, customDate, new Date(), maxDays, allowNever);
     const valid = name.trim() !== "" && scopes.length > 0 && expiresAt !== undefined && (mode === "all" || picked.length > 0) && (chosen !== "never" || neverOk);
 
     const submit = async () => {
@@ -191,7 +193,7 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
                     emptyText={t("tokens.noTunnels")}
                 />
                 {errors.tunnel_ids && <p className="text-xs text-destructive">{errors.tunnel_ids}</p>}
-                <Section as="h2" title={t("tokens.expiry")} description={maxDays > 0 ? `${t("tokens.expiryHint")} ${t("tokens.expiryLimit", { days: maxDays })}` : t("tokens.expiryHint")}>
+                <Section as="h2" title={t("tokens.expiry")} description={maxDays > 0 ? `${t("tokens.expiryHint")} ${t("tokens.expiryLimit", { days: maxDays })}` : limits !== null && !allowNever ? `${t("tokens.expiryHint")} ${t("tokens.expiryNoNever")}` : t("tokens.expiryHint")}>
                     {/* 窄的時候排成三欄（六個選項擠一列會把字折成三行）；用 container query，放大顯示時也對。
                         Three columns when narrow (six choices in one row fold their labels into three lines); a container query, so it also holds at larger display sizes. */}
                     <div className="@container">

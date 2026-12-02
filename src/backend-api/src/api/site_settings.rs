@@ -69,6 +69,7 @@ const META: &[FieldMeta] = &[
     FieldMeta { name: "notify_max_webhooks", kind: Kind::Int, label: "Webhooks per person", description: "每個人最多可以建立幾個個人 webhook。0 到 100。" },
     FieldMeta { name: "user_key_max_days", kind: Kind::Int, label: "Personal key lifetime (days)", description: "個人 SSH 金鑰最長可以用幾天。設了之後,新增或續期的金鑰都必須在這個天數內到期(沒填就自動用最長效期);到期的金鑰會被 gateway 拒絕,並從裝置的 authorized_keys 移除。設 0 = 不限制。" },
     FieldMeta { name: "api_token_max_days", kind: Kind::Int, label: "API token lifetime (days)", description: "API token 最長可以用幾天。設了之後,新的 token 都必須在這個天數內到期,也不能選「不會到期」;已經建立的 token 不受影響。設 0 = 不限制(可以選不會到期)。" },
+    FieldMeta { name: "api_token_allow_never", kind: Kind::Bool, label: "Personal API tokens may never expire", description: "允許大家建立不會到期的個人 API token。關掉之後,新的個人 token 一定要有到期日;已經建立的 token 不受影響。設了「API token lifetime (days)」時,不論這個開關都一定要到期。" },
     FieldMeta { name: "mfa_require_totp", kind: Kind::Bool, label: "Require an authenticator app", description: "要求每個帳號都設定驗證器 App(TOTP)。還沒設定的使用者登入後只能先完成設定,才能使用其他功能。開啟前你自己的帳號必須已經設定好。變更後立即生效。" },
     FieldMeta { name: "mfa_require_passkey", kind: Kind::Bool, label: "Require a passkey", description: "要求每個帳號都至少註冊一把 passkey。還沒註冊的使用者登入後只能先完成註冊,才能使用其他功能。passkey 需要以網域名稱(不是 IP)開啟網站。開啟前你自己的帳號必須已經有 passkey。變更後立即生效。" },
     FieldMeta { name: "recording_retention_days", kind: Kind::Int, label: "Keep terminal recordings (days)", description: "開了「錄下網頁終端機」的通道，錄影檔要留幾天；超過就連檔案一起刪掉（每小時清一次）。設 0 = 一直留。" },
@@ -131,6 +132,7 @@ fn values_json(s: &SiteSettings) -> Value {
     m.insert("notify_max_webhooks".into(), json!(s.notify_max_webhooks));
     m.insert("user_key_max_days".into(), json!(s.user_key_max_days));
     m.insert("api_token_max_days".into(), json!(s.api_token_max_days));
+    m.insert("api_token_allow_never".into(), json!(s.api_token_allow_never));
     m.insert("desktop_enabled".into(), json!(s.desktop_enabled));
     m.insert("desktop_max_sessions".into(), json!(s.desktop_max_sessions));
     m.insert("desktop_session_idle_timeout".into(), json!(s.desktop_session_idle_timeout));

@@ -27,6 +27,8 @@ export const UNUSED_DAYS = 90;
  *  The site's token rules. `max_days` 0 = no limit, and a token may never expire. */
 export interface TokenLimits {
     max_days: number;
+    /** 個人 token 可以不到期嗎（站台開關開著、而且沒設最長效期）。/ Whether a personal token may never expire. */
+    allow_never?: boolean;
     unused_days: number;
     max_tokens: number;
 }
@@ -36,8 +38,8 @@ export interface TokenLimits {
  * The expiry choices this site offers: with a longest lifetime, "never" and the longer presets go (the date choice
  * stays; its field enforces the limit).
  */
-export function tokenExpiryPresets(maxDays: number): TokenExpiryPreset[] {
-    if (maxDays <= 0) return [...TOKEN_EXPIRY_PRESETS];
+export function tokenExpiryPresets(maxDays: number, allowNever = true): TokenExpiryPreset[] {
+    if (maxDays <= 0) return TOKEN_EXPIRY_PRESETS.filter((p) => allowNever || p !== "never");
     return TOKEN_EXPIRY_PRESETS.filter((p) => p === "custom" || (p !== "never" && Number(p) <= maxDays));
 }
 
@@ -73,8 +75,8 @@ export interface ApiToken {
  *  （`maxDays` > 0）、或站台不准不到期 = undefined（還不能送）。
  *  Choice → the `expires_at` to send: the end of that local day as ISO, or `"never"`. An invalid custom date, one past
  *  the site's longest lifetime (`maxDays` > 0), or "never" where the site forbids it = undefined. */
-export function tokenExpiryValue(preset: TokenExpiryPreset, customDate: string, now: Date = new Date(), maxDays = 0): string | undefined {
-    if (preset === "never") return maxDays > 0 ? undefined : NEVER;
+export function tokenExpiryValue(preset: TokenExpiryPreset, customDate: string, now: Date = new Date(), maxDays = 0, allowNever = true): string | undefined {
+    if (preset === "never") return maxDays > 0 || !allowNever ? undefined : NEVER;
     const date = preset === "custom" ? customDate : addDays(Number(preset), now);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return undefined;
     const [y, m, d] = date.split("-").map(Number);

@@ -39,14 +39,25 @@ pub fn router() -> OpenApiRouter<AppState> {
 /// （> 0）時不能不到期，也不能超過那個天數（多給一天，網頁送「那天結束」）。回傳 None = 不會到期。
 /// The expiry must be stated (leaving it out never means "no expiry"): a date in the future, or `"never"`. With the
 /// site's `api_token_max_days` (> 0) a token must expire, within that many days (a day of slack: the web sends the
-/// end of the chosen day). None = never expires.
-pub fn check_expiry(given: &Value, now: chrono::DateTime<chrono::Utc>, max_days: i64) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+/// end of the chosen day). None = never expires. `allow_never` = 站台准不准這種 token 不到期（`api_token_allow_never`）。
+/// `allow_never` = whether the site lets this kind of token go without an expiry (`api_token_allow_never`).
+/// 站台不准不到期時的訊息。/ The message when the site does not allow tokens without an expiry.
+pub const NEVER_OFF: &str = "Tokens on this server must have an expiry date.";
+
+pub fn check_expiry(given: &Value, now: chrono::DateTime<chrono::Utc>, max_days: i64, allow_never: bool) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
     let limit = || format!("Tokens on this server must expire within {max_days} days.");
     if given.as_str().is_some_and(|s| s.trim().eq_ignore_ascii_case(NEVER_WORD)) {
-        return if max_days > 0 { Err(limit()) } else { Ok(None) };
+        return if max_days > 0 {
+            Err(limit())
+        } else if !allow_never {
+            Err(NEVER_OFF.into())
+        } else {
+            Ok(None)
+        };
     }
     match crate::expiry::parse_expiry(given)? {
         None if max_days > 0 => Err(format!("Pick when the token expires (within {max_days} days).")),
+        None if !allow_never => Err("Pick when the token expires.".into()),
         None => Err("Pick when the token expires, or \"never\" for a token that does not expire.".into()),
         Some(t) if t <= now => Err("Pick a time in the future.".into()),
         Some(t) if max_days > 0 && t > now + chrono::Duration::days(max_days) + chrono::Duration::days(1) => Err(limit()),
@@ -158,8 +169,8 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     let name = api_tokens::validate_name(body.get("name").and_then(Value::as_str).unwrap_or_default()).map_err(|e| ApiError::field("name", e))?;
     let requested: Vec<String> = body.get("scopes").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     let scopes = api_tokens::parse_scopes(&requested).map_err(|e| ApiError::field("scopes", e))?;
-    let max_days = db::settings::get_solo(&state.db).await?.api_token_max_days;
-    let expires = check_expiry(body.get("expires_at").unwrap_or(&Value::Null), chrono::Utc::now(), max_days).map_err(|e| ApiError::field("expires_at", e))?;
+    let site = db::settings::get_solo(&state.db).await?;
+    let expires = check_expiry(body.get("expires_at").unwrap_or(&Value::Null), chrono::Utc::now(), site.api_token_max_days, site.api_token_allow_never).map_err(|e| ApiError::field("expires_at", e))?;
     let expires_db = expires.map(db_time).unwrap_or_else(|| NEVER.to_string());
     let tunnel_ids: Option<Vec<i64>> = match body.get("tunnel_ids") {
         None | Some(Value::Null) => None,
@@ -391,12 +402,13 @@ pub fn catalogue_entry(method: &str, path: &str, tag: &str, summary: &str) -> Va
 async fn catalogue(State(state): State<AppState>, headers: HeaderMap, AuthUser(_me): AuthUser, d: Delegated) -> ApiResult<Json<Value>> {
     web_only(&d)?;
     let routes: Vec<Value> = openapi_ops().iter().map(|(m, p, t, s)| catalogue_entry(m, p, t, s)).collect();
+    let site = db::settings::get_solo(&state.db).await?;
     Ok(Json(json!({
         "base_url": crate::oauth::issuer(state.config.public_base().as_deref(), &headers),
         "scopes": api_tokens::all_scopes(),
         // 建立對話框用：站台的最長效期（0 = 不限，可以不到期）、太久沒用的天數、每人上限。
         // For the create dialog: the site's longest lifetime (0 = no limit, "never" allowed), the unused threshold, the cap.
-        "limits": { "max_days": db::settings::get_solo(&state.db).await?.api_token_max_days, "unused_days": api_tokens::UNUSED_DAYS, "max_tokens": MAX_PER_USER },
+        "limits": { "max_days": site.api_token_max_days, "allow_never": site.api_token_allow_never && site.api_token_max_days == 0, "unused_days": api_tokens::UNUSED_DAYS, "max_tokens": MAX_PER_USER },
         "routes": routes,
     })))
 }
@@ -434,19 +446,23 @@ mod tests {
         let now = chrono::Utc::now();
         let at = |d: chrono::Duration| json!((now + d).to_rfc3339());
         // 沒設上限：日期多遠都行，但「不會到期」一定要明說。/ No limit: any future date, and "never" only when said.
-        assert!(check_expiry(&Value::Null, now, 0).is_err(), "leaving it out is not \"never\"");
-        assert!(check_expiry(&json!(""), now, 0).is_err());
-        assert!(check_expiry(&at(-chrono::Duration::minutes(1)), now, 0).is_err());
-        assert_eq!(check_expiry(&json!("never"), now, 0), Ok(None));
-        assert_eq!(check_expiry(&json!(" Never "), now, 0), Ok(None));
-        assert!(check_expiry(&at(chrono::Duration::days(30)), now, 0).unwrap().is_some());
-        assert!(check_expiry(&at(chrono::Duration::days(3000)), now, 0).unwrap().is_some(), "years away is fine without a limit");
-        assert!(check_expiry(&json!("someday"), now, 0).is_err());
+        assert!(check_expiry(&Value::Null, now, 0, true).is_err(), "leaving it out is not \"never\"");
+        assert!(check_expiry(&json!(""), now, 0, true).is_err());
+        assert!(check_expiry(&at(-chrono::Duration::minutes(1)), now, 0, true).is_err());
+        assert_eq!(check_expiry(&json!("never"), now, 0, true), Ok(None));
+        assert_eq!(check_expiry(&json!(" Never "), now, 0, true), Ok(None));
+        assert!(check_expiry(&at(chrono::Duration::days(30)), now, 0, true).unwrap().is_some());
+        assert!(check_expiry(&at(chrono::Duration::days(3000)), now, 0, true).unwrap().is_some(), "years away is fine without a limit");
+        assert!(check_expiry(&json!("someday"), now, 0, true).is_err());
         // 站台設了上限：不能不到期，也不能超過。/ With a site limit: no "never", nothing beyond it.
-        assert!(check_expiry(&json!("never"), now, 90).unwrap_err().contains("90 days"));
-        assert!(check_expiry(&Value::Null, now, 90).unwrap_err().contains("90 days"));
-        assert!(check_expiry(&at(chrono::Duration::days(90)), now, 90).is_ok());
-        assert!(check_expiry(&at(chrono::Duration::days(91) + chrono::Duration::hours(1)), now, 90).is_err());
+        assert!(check_expiry(&json!("never"), now, 90, true).unwrap_err().contains("90 days"));
+        assert!(check_expiry(&Value::Null, now, 90, true).unwrap_err().contains("90 days"));
+        assert!(check_expiry(&at(chrono::Duration::days(90)), now, 90, true).is_ok());
+        assert!(check_expiry(&at(chrono::Duration::days(91) + chrono::Duration::hours(1)), now, 90, true).is_err());
+        // 站台關掉「可以不到期」：只有 never 被擋，日期照舊。/ The site turned "never" off: only "never" is refused.
+        assert_eq!(check_expiry(&json!("never"), now, 0, false).unwrap_err(), NEVER_OFF);
+        assert!(check_expiry(&Value::Null, now, 0, false).is_err());
+        assert!(check_expiry(&at(chrono::Duration::days(3000)), now, 0, false).unwrap().is_some());
     }
 
     #[test]

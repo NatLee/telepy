@@ -1,0 +1,13 @@
+---
+paths:
+  - "src/backend-api/src/webhooks/tokens.rs"
+  - "src/backend-api/src/api/api_tokens.rs"
+  - "src/frontend/src/components/tokens/ApiTokenCreateDialog.tsx"
+  - "src/frontend/src/components/tokens/ApiTokenFlow.tsx"
+---
+
+# API tokens — expiry and lifetime rules
+
+The token model itself (scopes, allow-list, call log, the CLI) is in `cli.md`.
+
+- **Token expiry (`api::api_tokens::check_expiry` pure + unit-tested, `auth::api_tokens::{NEVER, NEVER_WORD, UNUSED_DAYS}`, `webhooks/tokens.rs`; tests `tokens_may_never_expire_unless_the_site_sets_a_lifetime` in `tests/api_tokens.rs`, `a_never_expiring_token_unused_for_long_is_announced_once` in `tests/webhooks.rs`):** `expires_at` must be stated on create: a date in the future or the word `"never"` — missing / null / `""` is a field error, so no token loses its expiry by accident. "Never" is stored as the sentinel `9999-12-31 23:59:59.999999` because the column is NOT NULL and every liveness check compares it as text; JSON gives `expires_at: null` + `never_expires: true` (`ApiToken::expires_iso`), also in the profile's `credential`. Two site settings: `api_token_max_days` (0 = no limit, the default; ≤ 3650): above 0 new tokens must expire within it (a day of slack: the web sends the end of the local day) and "never" is refused; `api_token_allow_never` (bool, default on): off = "never" is refused for personal tokens (`NEVER_OFF`), any date stays fine. Existing tokens are untouched by both. `GET /api/auth/tokens/routes` carries `limits {max_days, allow_never (= the switch and no max_days), unused_days, max_tokens}` for the create dialog. **Unused notice:** token JSON has `idle_days` (since last use, else creation) and `unused_too_long` (never expires + not revoked + ≥ 90 days); `webhooks::tokens::run` (hourly) emits `token.unused` (Account group, owner only, push too) once per token (`unused_notice_at`, cleared by `db::api_tokens::touch`, so a later silence is announced again). A notice only, never a revocation. Frontend (`lib/apiTokens.ts`, tested): `tokenExpiryPresets(maxDays)` / `tokenExpiryValue(.., maxDays)`; the create dialog offers Never only after `limits` loaded, shows a warning callout and needs the tick; six choices fold to three columns by container query; list rows show "Never expires" in the warning tone and an "Unused for N days" note; the info dialog's second diagram `TokenLifeFlow` (`tokenLife`: with a date = created ─ in use ─ the date, red; never = created ─ in use ─ N days unused ─ you revoke it, both waiting). CLI: `telepy api tokens` EXPIRES `never`, `whoami` / `doctor` say so. Copy `tokens.expiry*`, `tokens.never*`, `tokens.life.*`, `webhooks.ev.tokenUnused*`, `siteSettings.api_token_max_days.*`.
