@@ -118,6 +118,8 @@ The chain is Telepy users ─ the allow-list ─ OS accounts ─ the device's ss
 
 ![Who may log in as which account, and why the allow-list is the boundary](images/en/target-users.png)
 
+An account name is whatever the device calls the account, and it is copied as is into the SSH config of everyone who uses the tunnel. So Telepy refuses a name with a line break or with characters that mean something to ssh or the shell (`'`, `"`, `;`, `|`, `%` and their friends), which is the same check OpenSSH applies to user names. Names with a space or a domain, such as `John Doe` or `CORP\alice`, are fine. A name added before this rule that breaks it is marked **Can't be used** and stays out of generated configs and scripts until you remove it and add the account under its real name.
+
 ### Feature permissions
 
 Find it: **Admin → Users & access → Feature permissions → How it works**.

@@ -24,6 +24,8 @@ import { pageSlice } from "@/lib/pagination";
 import { accountCounts, matchesAccount, sortAccounts, type AccountFilter } from "@/lib/targetUsers";
 import { TunnelModalProps } from "@/types/tunnel";
 import { useManageUsersModal } from "@/hooks/useManageUsersModal";
+import { AccountNameChip, AccountNameHelp } from "@/components/tunnels/AccountNameHelp";
+import { accountNameProblem } from "@/lib/accountName";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
@@ -110,21 +112,29 @@ export function ManageUsersModal({ isOpen, onClose, tunnelId, readOnly = false }
             >
                 <div className="space-y-4">
                     {manage && (
-                        <form onSubmit={handleAddUser} className="flex gap-2">
-                            <Input
-                                type="text"
-                                className="flex-1 font-mono"
-                                placeholder={t("manageUsers.inputPlaceholder")}
-                                aria-label={t("manageUsers.inputPlaceholder")}
-                                value={newUsername}
-                                onChange={(e) => setNewUsername(e.target.value)}
-                                disabled={loading}
-                            />
-                            <Button type="submit" disabled={!newUsername.trim() || loading}>
-                                <UserPlus />
-                                {t("common.add")}
-                            </Button>
-                        </form>
+                        <div className="space-y-1.5">
+                            <form onSubmit={handleAddUser} className="flex gap-2">
+                                <Input
+                                    type="text"
+                                    className="flex-1 font-mono"
+                                    placeholder={t("manageUsers.inputPlaceholder")}
+                                    aria-label={t("manageUsers.inputPlaceholder")}
+                                    aria-invalid={accountNameProblem(newUsername.trim()) !== null && newUsername.trim() !== ""}
+                                    aria-describedby="manage-users-name-help"
+                                    autoComplete="off"
+                                    spellCheck={false}
+                                    value={newUsername}
+                                    onChange={(e) => setNewUsername(e.target.value)}
+                                    disabled={loading}
+                                />
+                                <Button type="submit" disabled={accountNameProblem(newUsername.trim()) !== null || loading}>
+                                    <UserPlus />
+                                    {t("common.add")}
+                                </Button>
+                            </form>
+                            {/* 名稱會寫進每個人的 ssh config：不能用的字當下就說。/ The name goes into everyone's ssh config: a refused character is named at once. */}
+                            <AccountNameHelp id="manage-users-name-help" value={newUsername} />
+                        </div>
                     )}
 
                     {loading && users.length === 0 ? null : users.length === 0 ? (
@@ -149,6 +159,7 @@ export function ManageUsersModal({ isOpen, onClose, tunnelId, readOnly = false }
                                         {/* 名稱與標籤：放不下時標籤換到下一行，名稱不被擠成「…」。/ The tags wrap below instead of squeezing the name. */}
                                         <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
                                             <span className="min-w-0 max-w-full truncate font-mono text-sm text-foreground" title={user.username}>{user.username}</span>
+                                            <AccountNameChip name={user.username} />
                                             {isDefault && <Chip tone="success"><Star />{t("manageUsers.defaultTag")}</Chip>}
                                             {typeof user.shared_with === "number" && user.shared_with > 0 && <Chip>{t("manageUsers.sharedWith", { count: user.shared_with })}</Chip>}
                                             {user.created_by && <Chip className="h-auto max-w-full whitespace-normal [overflow-wrap:anywhere]">{t("common.byUserTag", { user: user.created_by, id: user.created_by_id ?? "" })}</Chip>}

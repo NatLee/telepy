@@ -142,6 +142,20 @@ async fn alias_prefix(state: &AppState, user_id: i64) -> ApiResult<String> {
 /// 一台裝置的 Host 區塊（附在 `out` 後面）與給前端的別名清單。`used` = 已經用掉的別名（多台時避免重複）。
 /// One device's Host stanzas (appended to `out`) and the alias list for the frontend; `used` = aliases taken already.
 fn push_device_stanzas(out: &mut String, t: &Tunnel, accounts: &[&db::tunnels::UsernameWithCreator], server_alias: &str, prefix: &str, used: &mut HashSet<String>, key: &scripts::DeviceHostKey) -> Vec<Value> {
+    // 名稱不合規則的舊帳號（`crate::account_name`）不產生區塊，也不佔別名：名稱裡的換行會寫進別人筆電的 ssh config。
+    // Accounts whose name breaks the rule get no stanza and take no alias: a line break in the name would land in
+    // someone's ssh config.
+    let accounts: Vec<&db::tunnels::UsernameWithCreator> = accounts
+        .iter()
+        .copied()
+        .filter(|u| {
+            let ok = crate::account_name::safe(&u.username);
+            if !ok {
+                tracing::warn!(tunnel_id = t.id, username_id = u.id, "ssh config: skipped an account whose name is not a valid SSH user name; rename or remove it");
+            }
+            ok
+        })
+        .collect();
     let names: Vec<&str> = accounts.iter().map(|u| u.username.as_str()).collect();
     let aliases = scripts::device_aliases(prefix, &t.host_friendly_name, &names, used);
     // 結構化欄位給前端的指令速查（-L/-R/-D/-J 指令要用跟 config 一模一樣的 Host 別名）。
@@ -319,6 +333,11 @@ async fn render_for(
         let allowed = permissions::allowed_usernames(&state.db, user_id, t).await?;
         let selected = allowed.iter().find(|u| username_id.map(|id| u.id == id).unwrap_or(true));
         match selected {
+            // 名稱會寫進 systemd 的 `User=`（腳本用 sudo 跑）：不合規則的舊名稱不產生腳本。
+            // The name goes into systemd's `User=` (the script runs under sudo): no script for a name that breaks the rule.
+            Some(u) if !crate::account_name::safe(&u.username) => {
+                return Err(ApiError::field("username_id", "This account's name can't be used in a service file (line breaks or shell characters). Rename or remove it under Target Server Users first."));
+            }
             Some(u) => u.username.clone(),
             None => return Err(ApiError::not_found("No username found for this server")),
         }

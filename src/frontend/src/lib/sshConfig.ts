@@ -44,6 +44,51 @@ export function parseStanzas(text: string): ConfigStanza[] {
     return out;
 }
 
+/**
+ * 後端產生的 ssh config 會出現的關鍵字，就這些，而且每個區塊裡每個最多一次（後端 `scripts::CLIENT_CONFIG_KEYWORDS`，
+ * `sshConfig.test.ts` 讀 Rust 檔比對；CLI 的 `sshcfg.rs` 是同一張表）。
+ * Every keyword the backend's generated ssh config uses, each at most once per stanza (the backend's
+ * `scripts::CLIENT_CONFIG_KEYWORDS`, compared by the test; the CLI's `sshcfg.rs` holds the same list).
+ */
+export const CLIENT_CONFIG_KEYWORDS = ["HostName", "Port", "Compression", "StrictHostKeyChecking", "UserKnownHostsFile", "HostKeyAlias", "User", "ProxyCommand"] as const;
+
+const KNOWN_KEYWORDS: ReadonlySet<string> = new Set(CLIENT_CONFIG_KEYWORDS.map((k) => k.toLowerCase()));
+
+/**
+ * 這個區塊是不是後端會產生的樣子：別名只有英數與 `. _ -`（不是 `*` 這類樣式），每一行都是表上的關鍵字，而且沒有重複。
+ * 不是的話整個不用——伺服器送來的文字最後會寫進 `~/.ssh/config`，多出一行 `Match exec`、`LocalCommand` 或第二個
+ * `ProxyCommand`（ssh 用第一個讀到的值）就能在這台電腦上執行指令。後端已經不會產生這種區塊，這裡是第二道。
+ * Whether a stanza looks like what the backend generates: an alias of letters, digits, `. _ -` (not a pattern such as
+ * `*`), every line a listed keyword, none repeated. Anything else is dropped whole: the server's text ends up in
+ * `~/.ssh/config`, where one extra `Match exec`, `LocalCommand` or a second `ProxyCommand` (ssh keeps the first value
+ * it reads) runs commands on this computer. The backend no longer generates such a stanza; this is the second gate.
+ */
+export function trustedStanza(s: ConfigStanza): boolean {
+    if (!/^[A-Za-z0-9._-]+$/.test(s.alias)) return false;
+    const seen = new Set<string>();
+    for (const o of s.options) {
+        const key = o.key.toLowerCase();
+        if (!KNOWN_KEYWORDS.has(key) || seen.has(key)) return false;
+        seen.add(key);
+    }
+    return true;
+}
+
+/**
+ * 伺服器送來的 config 文字 → 可以安裝的 Host 區塊：[`parseStanzas`]，每個區塊要過 [`trustedStanza`]，而且別名要是回應自己
+ * 列出來的（`aliases` = `server.alias` 與 `hosts[].alias`）——文字裡多出來的區塊（例如替 `github.com` 加一個
+ * `ProxyCommand`）不會被裝進去。安裝指令與畫面上顯示的內容都從這裡拿；`parseStanzas` 只留給這台電腦自己整理過的文字
+ * （簡化寫法）。
+ * The server's config text → the stanzas that may be installed: `parseStanzas`, each passing `trustedStanza` and named
+ * by the response itself (`aliases` = `server.alias` and `hosts[].alias`), so an extra stanza in the text (say a
+ * `ProxyCommand` for `github.com`) is never installed. Install commands and what the dialogs show come from here;
+ * `parseStanzas` alone is for text this computer produced itself (the compact form).
+ */
+export function parseServerStanzas(text: string, aliases?: Iterable<string>): ConfigStanza[] {
+    const listed = aliases ? new Set(aliases) : null;
+    return parseStanzas(text).filter((s) => trustedStanza(s) && (!listed || listed.has(s.alias)));
+}
+
 /** 一個區塊的 config 文字（結尾有換行）。/ One stanza as config text (newline-terminated). */
 export function stanzaText(s: ConfigStanza): string {
     return [`Host ${s.alias}`, ...s.options.map((o) => `    ${o.key} ${o.value}`)].join("\n") + "\n";

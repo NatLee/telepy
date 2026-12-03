@@ -4,7 +4,7 @@
  * Pure helpers for the bulk ~/.ssh/config (`GET /tunnels/server/config`): split the backend's config per device,
  * pick the ticked ones, and tell from the key matrix whether my keys get in. No React.
  */
-import { parseStanzas, type ConfigStanza } from "./sshConfig.ts";
+import { parseServerStanzas, type ConfigStanza } from "./sshConfig.ts";
 import type { DeviceKeys, KeyDevice } from "../types/keys.ts";
 
 export type BulkAccounts = "default" | "all";
@@ -55,7 +55,7 @@ export function splitBulkConfig(data: Pick<BulkConfigData, "config" | "server" |
     for (const t of data.tunnels) for (const h of t.hosts) owner.set(h.alias, t.id);
     const byTunnel = new Map<number, ConfigStanza[]>();
     let server: ConfigStanza | null = null;
-    for (const s of parseStanzas(data.config)) {
+    for (const s of parseServerStanzas(data.config)) {
         if (s.alias === data.server.alias) {
             server = s;
             continue;

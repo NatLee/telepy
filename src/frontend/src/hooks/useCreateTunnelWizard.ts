@@ -14,6 +14,7 @@ import { useToast } from "@/components/ui/Toast";
 import { useTunnelConnectionWebSocket } from "@/lib/websocket";
 import { useI18n } from "@/lib/i18n";
 import { tunnelNameProblem } from "@/lib/tunnelName";
+import { accountNameProblem } from "@/lib/accountName";
 import { useTunnelNameError } from "@/components/tunnels/TunnelNameHelp";
 import { summonTapi } from "@/lib/tapiCameos";
 import {
@@ -257,7 +258,8 @@ export function useCreateTunnelWizard() {
 
     const addAccount = async (raw: string) => {
         const username = raw.trim();
-        if (!username || !created) return;
+        // 不合規則的名稱不送（欄位下面已經說了哪裡不行）。/ A refused name is not sent; the field already says why.
+        if (accountNameProblem(username) !== null || !created) return;
         if (accounts.some((a) => a.username === username)) {
             showError(t("wizard.accounts.duplicate", { name: username }));
             return;

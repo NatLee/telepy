@@ -13,6 +13,8 @@ import { useI18n } from "@/lib/i18n";
 import { commentUser } from "@/lib/tunnelSetup";
 import type { CreateTunnelWizard } from "@/hooks/useCreateTunnelWizard";
 import { Code, StepFooter, StepHeading } from "./parts";
+import { AccountNameHelp } from "@/components/tunnels/AccountNameHelp";
+import { accountNameProblem } from "@/lib/accountName";
 
 const COMMON_ACCOUNTS = ["root", "ubuntu", "pi", "admin", "ec2-user"];
 
@@ -61,12 +63,14 @@ export function StepAccounts({ wizard }: { wizard: CreateTunnelWizard }) {
                         placeholder={t("wizard.step3UserPlaceholder")}
                         autoComplete="off"
                         spellCheck={false}
+                        aria-describedby="wizard-account-help"
                         className="h-10 font-mono"
                     />
-                    <Button type="submit" variant="secondary" className="h-10" disabled={!a.newAccount.trim() || a.adding}>
+                    <Button type="submit" variant="secondary" className="h-10" disabled={accountNameProblem(a.newAccount.trim()) !== null || a.adding}>
                         {a.adding ? <Loader2 className="animate-spin" /> : <Plus />} {t("wizard.addUser")}
                     </Button>
                 </form>
+                <AccountNameHelp id="wizard-account-help" value={a.newAccount} />
                 {suggestions.length > 0 && (
                     <div className="flex flex-wrap items-center gap-1.5">
                         <span className="text-xs text-muted-foreground">{t("wizard.accounts.suggestions")}</span>

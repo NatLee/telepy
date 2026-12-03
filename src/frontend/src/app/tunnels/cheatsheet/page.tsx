@@ -770,6 +770,7 @@ function CheatsheetInner() {
                         mode={mode}
                         setMode={actions.setMode}
                         configText={config?.config ?? null}
+                        configAliases={config ? [config.server.alias, ...(config.hosts ?? []).map((h) => h.alias)] : undefined}
                         knownHosts={config?.known_hosts ?? null}
                         legacyAlias={config?.server.legacy_alias ?? null}
                         checklist={checklist}

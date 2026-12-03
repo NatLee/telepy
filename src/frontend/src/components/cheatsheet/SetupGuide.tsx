@@ -22,7 +22,7 @@ import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { useMcpServerUrl } from "@/hooks/useMcpPage";
 import type { ConnectMode } from "@/lib/forwardRecipes";
-import { parseStanzas, type ConfigStanza } from "@/lib/sshConfig";
+import { parseServerStanzas, type ConfigStanza } from "@/lib/sshConfig";
 import type { SetupChecklist, SetupStepId, SetupStepState } from "@/hooks/useSetupChecklist";
 
 /** 裝置區塊都經 ProxyCommand 跳過伺服器區塊。/ Device stanzas hop through the server one via ProxyCommand. */
@@ -132,6 +132,8 @@ interface SetupGuideProps {
     mode: ConnectMode;
     setMode: (m: ConnectMode) => void;
     configText: string | null;
+    /** 回應自己列出來的別名（伺服器區塊 + 每個帳號的）：只有這些區塊會被用。/ The aliases the response lists; only those stanzas are used. */
+    configAliases?: string[];
     /** 後端給的 known_hosts 行（Telepy 的主機金鑰）。/ The backend's known_hosts lines (Telepy's host key). */
     knownHosts?: string | null;
     /** 舊版共用的伺服器別名（安裝指令確定安全時清掉）。/ The old shared server alias. */
@@ -141,7 +143,7 @@ interface SetupGuideProps {
     openRequest?: { id: SetupStepId; n: number } | null;
 }
 
-export function SetupGuide({ openRequest, tunnelId, alias, username, online, mode, setMode, configText, knownHosts, legacyAlias, checklist }: SetupGuideProps) {
+export function SetupGuide({ openRequest, tunnelId, alias, username, online, mode, setMode, configText, configAliases, knownHosts, legacyAlias, checklist }: SetupGuideProps) {
     const { t, tn } = useI18n();
     // `telepy login` 的網址 = RFC 9728 的 resource 去掉 /mcp（跟 CLI 頁一樣，反映 PUBLIC_URL）。/ The sign-in URL, like the CLI page's.
     const mcpUrl = useMcpServerUrl();
@@ -334,7 +336,7 @@ export function SetupGuide({ openRequest, tunnelId, alias, username, online, mod
     const configStep = () => {
         if (mode === "telepy") return cliStep();
         const isDone = stateOf("config") === "done";
-        const stanzas = configText ? parseStanzas(configText) : [];
+        const stanzas = configText ? parseServerStanzas(configText, configAliases) : [];
         if (mode === "direct") {
             return {
                 summary: t("sheet.setup.directSummary"),
