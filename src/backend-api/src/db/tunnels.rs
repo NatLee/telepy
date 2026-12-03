@@ -116,15 +116,31 @@ pub async fn visible_to(db: &Db, user_id: i64) -> sqlx::Result<Vec<Tunnel>> {
 
 /// 以 `type base64` 前綴找隧道（gateway 的公鑰認證）。/ Tunnel whose key starts with the offered key.
 pub async fn by_key_prefix(db: &Db, like: &str) -> sqlx::Result<Option<Tunnel>> {
-    sqlx::query_as(&format!("SELECT {T_COLS} FROM {T} WHERE key LIKE ? ESCAPE '\\' ORDER BY id LIMIT 1"))
+    sqlx::query_as(&format!("SELECT {T_COLS} FROM {T} WHERE key GLOB ? ORDER BY id LIMIT 1"))
         .bind(like)
         .fetch_optional(&db.read)
         .await
 }
 
-pub fn like_prefix(prefix: &str) -> String {
-    let escaped = prefix.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
-    format!("{escaped}%")
+/// 「這把金鑰」的比對樣式：`type base64` 開頭（後面可以有註解）。用 `GLOB`，不用 `LIKE`：SQLite 的 `LIKE` 對 ASCII
+/// 不分大小寫，而 base64 分——只差大小寫的是另一把金鑰，不能被認成這一把。`*` `?` `[` 是 GLOB 的特殊字元，逐一包起來。
+/// The pattern for "this key": starts with `type base64` (a comment may follow). `GLOB`, never `LIKE`: SQLite's `LIKE`
+/// ignores ASCII case and base64 does not, so a key that differs only in letter case is another key and must not be
+/// taken for this one. GLOB's special characters are bracketed.
+pub fn key_pattern(bare: &str) -> String {
+    let mut out = String::with_capacity(bare.len() + 1);
+    for c in bare.chars() {
+        match c {
+            '*' | '?' | '[' => {
+                out.push('[');
+                out.push(c);
+                out.push(']');
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('*');
+    out
 }
 
 /// 依名稱找（名稱全站唯一）。/ By name (names are unique across all users).

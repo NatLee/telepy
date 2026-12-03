@@ -111,3 +111,47 @@ async fn a_tunnel_name_with_capitals_survives_ssh_lowercasing_it() {
     assert_eq!(lab.ssh_with_config(&bob_cfg, &bob_alias, "whereami").await.stdout, "ubuntu@caps2");
 
 }
+
+/// base64 分大小寫：只差大小寫的是另一把金鑰，gateway 用來認金鑰的三個查詢都不能把它認成登記的那一把
+/// （SQLite 的 `LIKE` 會；一把 RSA 公鑰可以被改幾個字母的大小寫，改到模數是攻擊者算得出私鑰的數）。
+/// base64 is case-sensitive: a key that differs only in letter case is another key, and none of the three lookups the
+/// gateway identifies keys with may take it for the registered one (SQLite's `LIKE` would; an RSA public key can have
+/// a few letters' case flipped until the modulus is one the attacker can compute a private key for).
+#[tokio::test]
+async fn a_key_that_differs_only_in_letter_case_is_another_key() {
+    use telepy_server::db::{self, tunnels::key_pattern};
+    let app = common::spawn().await;
+    let db = &app.state.db;
+    let u = db::users::create(db, db::users::NewUser { username: "alice", password_hash: "!", email: "", first_name: "", last_name: "" }).await.unwrap();
+    let flip = |bare: &str| {
+        // 型別與 blob 開頭不動，只把尾端的字母換大小寫。/ Type and blob header stay; only the tail's letters flip.
+        let (head, tail) = bare.split_at(bare.len() - 24);
+        format!("{head}{}", tail.chars().map(|c| if c.is_ascii_lowercase() { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() }).collect::<String>())
+    };
+    let device = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7vbqajDhAqWbnTnE3xYsFzKqLpMdRgHjUcVwBoIyNtSeXzLmQaPdGhJkLrTuVwXyZaBcDeFgHiJkLmNoPqRsTuVwXyZ";
+    let personal = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOImGUVF91v4SkbAF1fyhKvNvYOHAzaoMnVQkShaoyNY";
+    let service = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHkQmWzXcVbNmLkJhGfDsApOiUyTrEwQaSdFgHjKlZxC";
+    let t = db::tunnels::create(db, db::tunnels::NewTunnel { user_id: u.id, host_friendly_name: "box", key: &format!("{device} root@box"), reverse_port: 40001, description: None, default_username_id: None })
+        .await
+        .unwrap();
+    db::keys::user_key_create(db, u.id, "laptop", &format!("{personal} alice@laptop"), None, None).await.unwrap();
+    db::tunnel_keys::insert(db, t.id, &format!("{service} telepy-tunnel-{}", t.id), "sealed", "SHA256:x").await.unwrap();
+
+    // 原樣：認得（有沒有註解都一樣）。/ As registered: found, comment or not.
+    assert_eq!(db::tunnels::by_key_prefix(db, &key_pattern(device)).await.unwrap().map(|t| t.id), Some(t.id));
+    assert_eq!(db::keys::user_key_owner_by_prefix(db, &key_pattern(personal)).await.unwrap(), Some(u.id));
+    assert_eq!(db::tunnel_keys::tunnel_by_key_prefix(db, &key_pattern(service)).await.unwrap(), Some(t.id));
+    // 只差大小寫：不認得。/ Differing only in case: not found.
+    for (bare, what) in [(device, "device key"), (personal, "personal key"), (service, "service key")] {
+        let other = flip(bare);
+        assert_ne!(other, bare);
+        assert!(other.eq_ignore_ascii_case(bare));
+        assert!(db::tunnels::by_key_prefix(db, &key_pattern(&other)).await.unwrap().is_none(), "{what}");
+        assert!(db::keys::user_key_owner_by_prefix(db, &key_pattern(&other)).await.unwrap().is_none(), "{what}");
+        assert!(db::keys::user_key_owners_by_prefix(db, &key_pattern(&other)).await.unwrap().is_empty(), "{what}");
+        assert!(db::tunnel_keys::tunnel_by_key_prefix(db, &key_pattern(&other)).await.unwrap().is_none(), "{what}");
+    }
+    // 樣式裡的特殊字元只代表自己。/ Special characters in a pattern stand for themselves.
+    assert_eq!(key_pattern("a*b?c[d"), "a[*]b[?]c[[]d*");
+    assert!(db::tunnels::by_key_prefix(db, &key_pattern("ssh-rsa *")).await.unwrap().is_none());
+}

@@ -63,7 +63,7 @@ pub async fn delete(db: &Db, tunnel_id: i64) -> sqlx::Result<()> {
 
 /// 這把公鑰（`type base64` 前綴）是哪條隧道的服務金鑰。/ Which tunnel's service key this public key is.
 pub async fn tunnel_by_key_prefix(db: &Db, like: &str) -> sqlx::Result<Option<i64>> {
-    sqlx::query_scalar("SELECT tunnel_id FROM telepy_tunnel_service_key WHERE public_key LIKE ? ESCAPE '\\' LIMIT 1").bind(like).fetch_optional(&db.read).await
+    sqlx::query_scalar("SELECT tunnel_id FROM telepy_tunnel_service_key WHERE public_key GLOB ? LIMIT 1").bind(like).fetch_optional(&db.read).await
 }
 
 /// 全部隧道金鑰的公鑰（`type base64 comment`）。/ Every tunnel key's public line.
