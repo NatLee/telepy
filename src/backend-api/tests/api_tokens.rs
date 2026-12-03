@@ -47,9 +47,9 @@ fn code_at(secret_b32: &str, unix: i64) -> String {
 async fn tokens_scopes_restriction_expiry_and_revocation() {
     let app = common::spawn().await;
     let web = app.login("admin", "pw").await;
-    let r = app.post("/api/reverse/server/keys", Some(&web), json!({"host_friendly_name": "box-a", "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIboxa box-a", "reverse_port": 41001})).await;
+    let r = app.post("/api/reverse/server/keys", Some(&web), json!({"host_friendly_name": "box-a", "key": common::device_key("box-a"), "reverse_port": 41001})).await;
     let a = r.json["id"].as_i64().unwrap();
-    let r = app.post("/api/reverse/server/keys", Some(&web), json!({"host_friendly_name": "box-b", "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIboxb box-b", "reverse_port": 41002})).await;
+    let r = app.post("/api/reverse/server/keys", Some(&web), json!({"host_friendly_name": "box-b", "key": common::device_key("box-b"), "reverse_port": 41002})).await;
     let b = r.json["id"].as_i64().unwrap();
 
     // 欄位檢查：名稱、scope、到期（一定要說）、看得到的隧道。/ Field checks.
@@ -101,7 +101,7 @@ async fn tokens_scopes_restriction_expiry_and_revocation() {
     assert_eq!(ids, vec![a]);
     assert_eq!(app.get(&format!("/api/reverse/server/keys/{b}"), Some(&only_a)).await.status, StatusCode::NOT_FOUND);
     assert_eq!(app.get(&format!("/tunnels/server/config/{a}"), Some(&only_a)).await.status, StatusCode::OK);
-    let r = app.post("/api/reverse/server/keys", Some(&only_a), json!({"host_friendly_name": "box-c", "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIboxc box-c", "reverse_port": 41003})).await;
+    let r = app.post("/api/reverse/server/keys", Some(&only_a), json!({"host_friendly_name": "box-c", "key": common::device_key("box-c"), "reverse_port": 41003})).await;
     assert_eq!(r.json["code"], "token_tunnels", "{}", r.text);
     // 寫入成功 + 記一筆 token_call 事件（誰透過哪把 token）。/ A write succeeds and leaves a token_call event.
     let r = app.put(&format!("/api/reverse/server/{a}/labels"), Some(&only_a), json!({"labels": ["env=prod"]})).await;

@@ -765,6 +765,37 @@ async fn device_keys_are_unique_across_users_and_never_personal_or_service_keys(
     assert_eq!(app.post(&format!("/api/reverse/create/key/{t}"), Some(&bob), json!({"host_friendly_name": "mine", "key": KEY_B})).await.status, StatusCode::OK);
 }
 
+/// `POST /api/reverse/server/keys`（REST / API token 建通道）以前不檢查裝置金鑰：拿別人裝置的公鑰（不是祕密）換個註解
+/// 就能在自己帳號下登記，gateway 只認金鑰，那台裝置連上來就被當成你的。現在跟精靈、一行加入同一套檢查。
+/// Creating a tunnel over REST used to skip the device-key checks: another user's device public key (not a secret)
+/// under a new comment registered under your account, and the gateway, which knows devices by key alone, would treat
+/// that device as yours. Now the same checks as the wizard and the join.
+#[tokio::test]
+async fn rest_tunnel_create_checks_the_device_key_like_the_wizard() {
+    let app = common::spawn().await;
+    let admin = app.login("admin", "pw").await;
+    let bob_user = telepy_server::db::users::create(&app.state.db, telepy_server::db::users::NewUser { username: "bob", password_hash: "!", email: "", first_name: "", last_name: "" }).await.unwrap();
+    let bob = app.state.jwt.access(bob_user.id, std::time::Duration::from_secs(3600));
+    create_tunnel(&app, &admin, "box-a", KEY_A).await;
+    let post = |token: String, name: &'static str, key: String| {
+        let app = &app;
+        async move { app.post("/api/reverse/server/keys", Some(&token), json!({"host_friendly_name": name, "key": key, "reverse_port": 45001})).await }
+    };
+    // 別人的裝置金鑰換個註解。/ Another user's device key under a new comment.
+    let r = post(bob.clone(), "stolen", KEY_A.replace("device-a", "mine")).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    assert!(r.json["key"][0].as_str().unwrap_or("").starts_with("This key is already registered as a device key"), "{}", r.text);
+    // 別人的個人金鑰、格式錯的金鑰。/ Someone else's personal key, a malformed key.
+    assert_eq!(app.post("/api/reverse/user/keys", Some(&admin), json!({"host_friendly_name": "laptop", "key": USER_KEY})).await.status, StatusCode::CREATED);
+    let r = post(bob.clone(), "laptop-dev", USER_KEY.to_string()).await;
+    assert!(r.json["key"][0].as_str().unwrap_or("").starts_with("This is another user's personal key"), "{}", r.text);
+    let r = post(bob.clone(), "garbage", "ssh-ed25519 AAAAnotakey x".to_string()).await;
+    assert_eq!((r.status, r.json["key"][0].as_str()), (StatusCode::BAD_REQUEST, Some("Invalid SSH public key format")), "{}", r.text);
+    assert!(telepy_server::db::tunnels::by_name(&app.state.db, "stolen").await.unwrap().is_none());
+    // 自己的新金鑰照常。/ A fresh key of your own is fine.
+    assert_eq!(post(bob.clone(), "fresh", common::device_key("fresh")).await.status, StatusCode::CREATED);
+}
+
 /// 自訂終端機配色：自己的清單、後端產生的 id、嚴格的顏色驗證、每人 20 個、別人的 id 看起來像不存在、
 /// 刪掉後引用它的設定留著（前端回到預設配色）。
 /// Custom terminal schemes: own list, server-made ids, strict colour validation, 20 per person, someone

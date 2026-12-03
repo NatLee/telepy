@@ -19,7 +19,7 @@ async fn data_sealed_with_the_public_default_moves_to_the_new_key() {
     assert_eq!(app.state.config.secret_key, DJANGO_DEFAULT_SECRET_KEY, "tests run with the old default, like an upgraded server");
     let web = app.login("admin", "pw").await;
     // 舊金鑰加密的資料：通道服務私鑰、webhook 密鑰、待啟用的 TOTP。/ Sealed with the old key.
-    let r = app.post("/api/reverse/server/keys", Some(&web), json!({"host_friendly_name": "box", "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIsecretkeytestbox box", "reverse_port": 41071})).await;
+    let r = app.post("/api/reverse/server/keys", Some(&web), json!({"host_friendly_name": "box", "key": common::device_key("box"), "reverse_port": 41071})).await;
     let tid = r.json["id"].as_i64().unwrap();
     telepy_server::ssh::tunnel_keys::ensure(&app.state, tid).await.unwrap();
     let _ = app.post("/api/site/settings", Some(&web), json!({"notify_private_targets": true})).await;

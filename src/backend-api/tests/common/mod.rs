@@ -21,6 +21,15 @@ pub struct TestApp {
     _dir: tempfile::TempDir,
 }
 
+/// 一把真的、每次都不同的 ed25519 公鑰（`ssh-ed25519 AAAA… <comment>`）：建通道的裝置金鑰要過格式與重複檢查。
+/// A real, fresh ed25519 public key line: tunnel creation checks a device key's format and uniqueness.
+#[allow(dead_code)]
+pub fn device_key(comment: &str) -> String {
+    use russh::keys::{Algorithm, PrivateKey};
+    let k = PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519).unwrap();
+    format!("{} {comment}", k.public_key().to_openssh().unwrap())
+}
+
 pub async fn spawn() -> TestApp {
     spawn_with(|_| {}).await
 }
