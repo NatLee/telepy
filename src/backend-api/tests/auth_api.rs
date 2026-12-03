@@ -125,6 +125,25 @@ async fn malformed_json_is_a_400_with_detail() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
+/// 同時送出一批錯的密碼（全部在第一個雜湊算完前就到了）：真的比對密碼的最多只有上限那麼多個——登入紀錄裡的
+/// `bad_password` 一筆就是一次比對——其餘直接 429；之後連對的密碼也要等。
+/// A burst of wrong passwords that all arrive before the first hash finishes: only the cap's worth get their password
+/// checked (each check leaves one `bad_password` row in the sign-in history), the rest are refused at once, and
+/// afterwards even the right password waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_burst_of_parallel_wrong_passwords_gets_only_the_caps_worth_of_checks() {
+    let app = common::spawn().await;
+    app.login("admin", "pw").await;
+    sqlx::query("UPDATE site_settings_sitesettings SET signin_max_failures = 2").execute(&app.state.db.write).await.unwrap();
+    let burst = (0..8).map(|i| app.post("/api/auth/token", None, json!({"username": "admin", "password": format!("guess-{i}")})));
+    let answers: Vec<StatusCode> = futures::future::join_all(burst).await.into_iter().map(|r| r.status).collect();
+    assert!(answers.iter().all(|s| *s == StatusCode::UNAUTHORIZED || *s == StatusCode::TOO_MANY_REQUESTS), "{answers:?}");
+    let checked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_sign_in_event WHERE reason = 'bad_password'").fetch_one(&app.state.db.read).await.unwrap();
+    assert_eq!(checked, 2, "passwords checked in a burst of 8 with a cap of 2: {answers:?}");
+    let r = app.post("/api/auth/token", None, json!({"username": "admin", "password": "pw"})).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.text);
+}
+
 /// 密碼登入的失敗上限（預設 5 次、鎖 15 分鐘）：第 5 次錯就 429 `too_many_attempts`，鎖住期間連正確的密碼都不收；
 /// 別的帳號名稱不受影響；站台把上限設 0 就不擋。
 /// The password failure cap (5 by default, 15 minutes): the fifth wrong password answers 429 `too_many_attempts`, the
