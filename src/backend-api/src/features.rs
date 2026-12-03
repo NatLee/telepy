@@ -611,6 +611,7 @@ mod tests {
             ("DELETE", "/api/auth/tokens/3", None),
             ("POST", "/api/reverse/server/4/machine-tokens", Some(MachineTokens)),
             ("GET", "/api/reverse/server/4/machine-tokens", None),
+            ("GET", "/api/reverse/machine-tokens", None),
             ("DELETE", "/api/reverse/server/4/machine-tokens/3", None),
             ("GET", "/api/reverse/server/4/machine-tokens/3/calls", None),
             ("POST", "/api/ai/sessions", Some(Terminal)),

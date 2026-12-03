@@ -115,6 +115,8 @@ pub struct Call {
     pub token_id: Option<i64>,
     pub token_name: Option<String>,
     pub token_prefix: Option<String>,
+    /// 機器 token：它的隧道（個人 token = None）。/ A machine token's tunnel (None for a personal token).
+    pub token_machine_tunnel_id: Option<i64>,
     pub grant_id: Option<i64>,
     pub client_name: String,
     pub kind: String,
@@ -165,6 +167,10 @@ impl StatusFilter {
 pub struct Filter {
     pub user_id: Option<i64>,
     pub token_id: Option<i64>,
+    /// 除了 `user_id` 的呼叫，也要這幾把 token 的（這個人管理的隧道上的機器 token：它們記在機器身分名下）。
+    /// Besides `user_id`'s calls, also those of these tokens (machine tokens on tunnels the person manages: their
+    /// rows sit under the machine identity).
+    pub also_token_ids: Vec<i64>,
     pub grant_id: Option<i64>,
     pub status: Option<StatusFilter>,
     pub method: Option<String>,
@@ -175,13 +181,24 @@ pub struct Filter {
 
 pub async fn list(db: &Db, f: &Filter) -> sqlx::Result<Vec<Call>> {
     let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!(
-        "SELECT c.id, c.at, c.user_id, u.username, c.token_id, k.name AS token_name, k.prefix AS token_prefix, c.grant_id, c.client_name, c.kind, \
+        "SELECT c.id, c.at, c.user_id, u.username, c.token_id, k.name AS token_name, k.prefix AS token_prefix, k.machine_tunnel_id AS token_machine_tunnel_id, c.grant_id, c.client_name, c.kind, \
                 c.method, c.route, c.tunnel_id, t.host_friendly_name AS tunnel_name, c.status, c.duration_ms, c.ip, c.error \
          FROM {T} c LEFT JOIN auth_user u ON u.id = c.user_id LEFT JOIN telepy_api_token k ON k.id = c.token_id \
          LEFT JOIN authorized_keys_reverseserverauthorizedkeys t ON t.id = c.tunnel_id WHERE 1 = 1"
     ));
-    if let Some(u) = f.user_id {
-        q.push(" AND c.user_id = ").push_bind(u);
+    match (f.user_id, f.also_token_ids.is_empty()) {
+        (Some(u), true) => {
+            q.push(" AND c.user_id = ").push_bind(u);
+        }
+        (Some(u), false) => {
+            q.push(" AND (c.user_id = ").push_bind(u).push(" OR c.token_id IN (");
+            let mut ids = q.separated(", ");
+            for id in &f.also_token_ids {
+                ids.push_bind(*id);
+            }
+            q.push("))");
+        }
+        (None, _) => {}
     }
     if let Some(t) = f.token_id {
         q.push(" AND c.token_id = ").push_bind(t);

@@ -16,6 +16,15 @@ export interface MachineToken extends ApiToken {
     /** 那個帳號已經從通道拿掉：token 登不進去了。/ That account was removed from the tunnel: the token can no longer log in. */
     account_missing: boolean;
     created_by: { id: number; username: string } | null;
+    /** 它的通道（`GET /api/reverse/machine-tokens`，跨通道的清單才有）。/ Its tunnel (only in the list across tunnels). */
+    tunnel?: { id: number; name: string };
+}
+
+/** `GET /api/reverse/machine-tokens`：我管理的每一條通道上的機器 token。/ The machine tokens on every tunnel I manage. */
+export interface ManagedMachineTokens {
+    tokens: MachineToken[];
+    scopes: string[];
+    unused_days: number;
 }
 
 /** `GET /api/reverse/server/{id}/machine-tokens`。 */

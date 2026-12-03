@@ -5304,6 +5304,8 @@ pub struct ApiCallToken {
     pub id: i64,
     pub name: Option<String>,
     pub prefix: Option<String>,
+    /// A machine token (it belongs to a tunnel, not to a person)
+    pub machine: bool,
 }
 
 #[derive(ToSchema)]

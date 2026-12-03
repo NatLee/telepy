@@ -2,11 +2,12 @@
 
 /**
  * API 頁（可以建 API token 或用 `telepy login` 瀏覽器登入的人）：基底網址（頁首的動作列放資訊按鈕〔幾條進 Telepy 的路怎麼比〕、
- * CLI 頁與完整參考），以及四個分頁——你的 token（建立 / 撤銷 / 每把的呼叫摘要）、CLI 登入（每次 `telepy login` 一個，跟 MCP
- * app 一樣走 OAuth，但列在這裡而不是 MCP app 裡）、token 能打哪些端點（伺服器的白名單，CLI 登入也一樣）、活動（自己的呼叫紀錄）。
+ * CLI 頁與完整參考），以及幾個分頁——你的 token（建立 / 撤銷 / 每把的呼叫摘要）、機器 token（你管理的每一條通道上的，列在一起）、CLI 登入（每次 `telepy login` 一個，跟 MCP
+ * app 一樣走 OAuth，但列在這裡而不是 MCP app 裡）、token 能打哪些端點（伺服器的白名單，CLI 登入也一樣）、活動（自己的呼叫紀錄，加上那些機器 token 的）。
  * 分頁在 `?tab=`，活動的篩選在 `?token=` / `?grant=`，所以每一列都能直接連到它的紀錄。全站的紀錄在管理區。
  * The API page (everyone who may create API tokens or sign the CLI in with the browser): the base URL (header actions:
- * the info button for the ways into Telepy, the CLI guide and the full reference) and four tabs — your tokens, CLI
+ * the info button for the ways into Telepy, the CLI guide and the full reference) and the tabs — your tokens, machine
+ * tokens (those on every tunnel you manage, in one list), CLI
  * sign-ins (one per `telepy login`; OAuth like an MCP app, but listed here, not among MCP apps), what a token can call
  * (the server's allow-list, the same for CLI sign-ins) and the activity (your own call log). The tab lives in `?tab=`
  * and the activity's filter in `?token=` / `?grant=`, so each row links straight to its calls. Everyone's calls are in
@@ -20,6 +21,7 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { AdminViewLink } from "@/components/layout/AdminViews";
 import { Segmented } from "@/components/ui/segmented";
 import { ApiTokens } from "@/components/tokens/ApiTokens";
+import { ManagedMachineTokens } from "@/components/tokens/ManagedMachineTokens";
 import { CliSignIns } from "@/components/tokens/CliSignIns";
 import { Callout } from "@/components/ui/callout";
 import { Button } from "@/components/ui/button";
@@ -30,14 +32,14 @@ import { ApiCallsView } from "@/components/api/ApiCallsView";
 import { ProxyPanel } from "@/components/api/ProxyPanel";
 import { useApiCatalogue } from "@/hooks/useApiCatalogue";
 import { useApiTokens } from "@/hooks/useApiTokens";
+import { useManagedMachineTokens } from "@/hooks/useManagedMachineTokens";
 import { useOAuthGrants } from "@/hooks/useOAuthGrants";
 import { useAuth } from "@/lib/auth";
 import { hasFeature } from "@/lib/features";
 import { useI18n } from "@/lib/i18n";
-import type { ApiToken } from "@/lib/apiTokens";
 import type { OAuthGrant } from "@/types/oauth";
 
-const TABS = ["tokens", "cli", "endpoints", "proxy", "activity"] as const;
+const TABS = ["tokens", "machines", "cli", "endpoints", "proxy", "activity"] as const;
 type Tab = (typeof TABS)[number];
 
 function ApiPageInner() {
@@ -51,7 +53,11 @@ function ApiPageInner() {
     // "Your tokens" needs the API tokens feature; someone with only browser sign-in (MCP apps) starts on CLI sign-ins.
     const tokensOn = hasFeature(user, "api.tokens");
     // 「代理」要裝置代理這個功能。/ "Proxy" needs the device proxy feature.
-    const tabs = TABS.filter((x) => (x !== "tokens" || tokensOn) && (x !== "proxy" || hasFeature(user, "proxy")));
+    // 「機器 token」：開了這個功能的人，或已經管著幾把的人（功能關掉後既有的照樣列得出、撤銷得了）。
+    // "Machine tokens": people with the feature, or who already manage some (existing ones stay listed and revocable).
+    const machines = useManagedMachineTokens();
+    const machinesOn = hasFeature(user, "tunnels.tokens") || (machines.tokens?.length ?? 0) > 0;
+    const tabs = TABS.filter((x) => (x !== "tokens" || tokensOn) && (x !== "machines" || machinesOn) && (x !== "proxy" || hasFeature(user, "proxy")));
     const first: Tab = tokensOn ? "tokens" : "cli";
     const raw = params.get("tab");
     const tab: Tab = (tabs as readonly string[]).includes(raw ?? "") ? (raw as Tab) : first;
@@ -59,6 +65,7 @@ function ApiPageInner() {
     // 活動的篩選要 token 與 CLI 登入的清單；換到活動分頁時重抓（可能剛建了一把 / 剛登入）。
     // The activity filter needs the tokens and CLI sign-ins; refetched on the tab (one may have just been added).
     const { tokens, reload } = useApiTokens();
+    const reloadMachines = machines.reload;
     const { cli: cliSignIns, reload: reloadGrants } = useOAuthGrants();
 
     const go = useCallback(
@@ -72,13 +79,14 @@ function ApiPageInner() {
                 void reload();
                 void reloadGrants();
             }
+            if (next === "activity" || next === "machines") void reloadMachines();
         },
-        [router, pathname, reload, reloadGrants, first]
+        [router, pathname, reload, reloadGrants, reloadMachines, first]
     );
-    const showCalls = useCallback((tok: ApiToken) => go("activity", { token: String(tok.id) }), [go]);
+    const showCalls = useCallback((tok: { id: number }) => go("activity", { token: String(tok.id) }), [go]);
     const showSignInCalls = useCallback((g: OAuthGrant) => go("activity", { grant: String(g.id) }), [go]);
 
-    const labels: Record<Tab, string> = { tokens: t("apiPage.tab.tokens"), cli: t("apiPage.tab.cli"), endpoints: t("apiPage.tab.endpoints"), proxy: t("apiPage.tab.proxy"), activity: t("apiPage.tab.activity") };
+    const labels: Record<Tab, string> = { tokens: t("apiPage.tab.tokens"), machines: t("apiPage.tab.machines"), cli: t("apiPage.tab.cli"), endpoints: t("apiPage.tab.endpoints"), proxy: t("apiPage.tab.proxy"), activity: t("apiPage.tab.activity") };
 
     return (
         <div className="animate-fade-in-up space-y-6">
@@ -128,6 +136,12 @@ function ApiPageInner() {
                     <ApiTokens hideHeading onShowCalls={showCalls} />
                 </section>
             )}
+            {tab === "machines" && (
+                <section aria-label={labels.machines} className="space-y-3">
+                    <p className="text-sm leading-relaxed text-muted-foreground">{t("apiPage.machines.intro")}</p>
+                    <ManagedMachineTokens tokens={machines.tokens} scopes={machines.scopes} failed={machines.failed} revoke={machines.revoke} onShowCalls={showCalls} />
+                </section>
+            )}
             {tab === "cli" && (
                 <section aria-label={labels.cli} className="space-y-3">
                     <p className="text-sm leading-relaxed text-muted-foreground">{t("cliSignIns.description")}</p>
@@ -153,7 +167,7 @@ function ApiPageInner() {
             {tab === "activity" && (
                 <section aria-label={labels.activity}>
                     <p className="text-sm leading-relaxed text-muted-foreground">{t("apiPage.activityIntro")}</p>
-                    <ApiCallsView scope="mine" tokens={tokensOn ? tokens : []} signIns={cliSignIns} />
+                    <ApiCallsView scope="mine" tokens={tokensOn ? tokens : []} signIns={cliSignIns} machines={machines.tokens} />
                 </section>
             )}
         </div>

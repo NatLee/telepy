@@ -639,6 +639,8 @@ The tunnel name can be left out of `exec`, `status`, `run`, `proxy` and `vpn`, a
 
 Everything a machine token does is recorded: creating and revoking it on the tunnel's log, every request under **Calls** on its row, commands and files in **AI activity**.
 
+To see them all at once, open the **API** page: **Machine tokens** lists the ones on every tunnel you own or administer, and **Activity** shows their calls next to your own (pick one under **Token or sign-in** to see only its calls).
+
 ## Scripts, CI and other clients
 
 ### In CI

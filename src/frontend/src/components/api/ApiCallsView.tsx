@@ -11,7 +11,7 @@
  */
 import { LoadFailed, NoMatch } from "@/components/ui/tapi-note";
 import React, { useRef } from "react";
-import { Bot, ChevronDown, KeyRound, Loader2, Search, SquareTerminal } from "lucide-react";
+import { Bot, ChevronDown, KeyRound, Loader2, Search, Server, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { Input } from "@/components/ui/input";
@@ -23,6 +23,7 @@ import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { formatDuration, METHOD_FILTERS, STATUS_FILTERS, statusClass, type StatusFilter } from "@/lib/apiCalls";
 import type { ApiToken } from "@/lib/apiTokens";
+import type { MachineToken } from "@/lib/machineTokens";
 import { cliHost } from "@/lib/cliClient";
 import { grantHost } from "@/lib/cliSignIns";
 import type { OAuthGrant } from "@/types/oauth";
@@ -41,7 +42,7 @@ function CallLine({ c, query, showUser }: { c: ApiCallEntry; query: string; show
     // 哪一種憑證：token、CLI 登入（電腦名稱）、其他 OAuth app。/ Which credential: a token, a CLI sign-in, another app.
     const host = c.token ? null : cliHost(c.client_name);
     const who = c.token ? (c.token.name ?? `#${c.token.id}`) : host !== null ? t("apiPage.calls.cliWho", { host: host || t("cliSignIns.unnamed") }) : c.client_name;
-    const WhoIcon = c.token ? KeyRound : host !== null ? SquareTerminal : Bot;
+    const WhoIcon = c.token?.machine ? Server : c.token ? KeyRound : host !== null ? SquareTerminal : Bot;
     return (
         <li className="px-4 py-2.5 lg:px-5">
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs leading-5">
@@ -92,7 +93,7 @@ function CallLine({ c, query, showUser }: { c: ApiCallEntry; query: string; show
     );
 }
 
-export function ApiCallsView({ scope, tokens, signIns }: { scope: ViewScope; tokens?: ApiToken[] | null; signIns?: OAuthGrant[] | null }) {
+export function ApiCallsView({ scope, tokens, signIns, machines }: { scope: ViewScope; tokens?: ApiToken[] | null; signIns?: OAuthGrant[] | null; /** 我管理的通道上的機器 token（`mine` 才有）。/ The machine tokens on tunnels I manage (`mine` only). */ machines?: MachineToken[] | null }) {
     const { t, tn } = useI18n();
     const { state, actions } = useApiCalls(scope);
     const { all, rows, filtered, groups, counts, loading, initialLoading, failed, hasMore, noOlder, loadingMore, credFilter, userFilter, users, status, method, search, filtering, dropped } = state;
@@ -104,7 +105,7 @@ export function ApiCallsView({ scope, tokens, signIns }: { scope: ViewScope; tok
     // 篩選中的那一個不在清單上（被撤銷了、或是管理區看別人的）→ 從紀錄裡找名字。/ A filtered credential missing from the list: name from the rows.
     const [credKind, credId] = credFilter === ALL ? [null, null] : credFilter.split(":");
     const credName = (() => {
-        if (credKind === "token") return tokens?.find((x) => String(x.id) === credId)?.name ?? rows.find((r) => String(r.token?.id) === credId)?.token?.name ?? `#${credId}`;
+        if (credKind === "token") return tokens?.find((x) => String(x.id) === credId)?.name ?? machines?.find((x) => String(x.id) === credId)?.name ?? rows.find((r) => String(r.token?.id) === credId)?.token?.name ?? `#${credId}`;
         if (credKind === "grant") {
             const g = signIns?.find((x) => String(x.id) === credId);
             if (g) return signInLabel(g);
@@ -114,16 +115,17 @@ export function ApiCallsView({ scope, tokens, signIns }: { scope: ViewScope; tok
         }
         return null;
     })();
-    const credInList = credKind === "token" ? !!tokens?.some((x) => String(x.id) === credId) : credKind === "grant" ? !!signIns?.some((x) => String(x.id) === credId) : false;
+    const credInList = credKind === "token" ? !!tokens?.some((x) => String(x.id) === credId) || !!machines?.some((x) => String(x.id) === credId) : credKind === "grant" ? !!signIns?.some((x) => String(x.id) === credId) : false;
     const hasTokens = !!tokens && tokens.length > 0;
     const hasSignIns = !!signIns && signIns.length > 0;
+    const hasMachines = !!machines && machines.length > 0;
 
     return (
         <div ref={pageRef} className="flex flex-col" style={barStyle}>
             <div ref={barRef} className="z-20 flex flex-col gap-2 bg-background py-3 sm:sticky sm:top-16">
                 <div className="flex flex-col gap-2 lg:flex-row">
                     <div className="flex gap-2">
-                        {!all && (hasTokens || hasSignIns) && (
+                        {!all && (hasTokens || hasSignIns || hasMachines) && (
                             <Select value={credInList || credFilter === ALL ? credFilter : ALL} onValueChange={setCredFilter}>
                                 <SelectTrigger className="h-10 min-w-0 flex-1 text-sm lg:w-56 lg:flex-none" aria-label={t("apiPage.calls.filterToken")}>
                                     <SelectValue placeholder={t("apiPage.calls.filterToken")} />
@@ -136,6 +138,16 @@ export function ApiCallsView({ scope, tokens, signIns }: { scope: ViewScope; tok
                                             {tokens!.map((x) => (
                                                 <SelectItem key={`t${x.id}`} value={`token:${x.id}`}>
                                                     {x.name}
+                                                </SelectItem>
+                                            ))}
+                                        </SelectGroup>
+                                    )}
+                                    {hasMachines && (
+                                        <SelectGroup>
+                                            <SelectLabel>{t("apiPage.calls.groupMachines")}</SelectLabel>
+                                            {machines!.map((x) => (
+                                                <SelectItem key={`m${x.id}`} value={`token:${x.id}`}>
+                                                    {x.tunnel ? `${x.name} · ${x.tunnel.name}` : x.name}
                                                 </SelectItem>
                                             ))}
                                         </SelectGroup>

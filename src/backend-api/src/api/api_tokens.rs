@@ -253,7 +253,7 @@ pub(crate) fn call_json(c: &db::api_calls::Call, visible: Option<&std::collectio
         "id": c.id,
         "at": db_to_iso_utc_z(&c.at),
         "user": { "id": c.user_id, "username": c.username },
-        "token": c.token_id.map(|id| json!({ "id": id, "name": c.token_name, "prefix": c.token_prefix })),
+        "token": c.token_id.map(|id| json!({ "id": id, "name": c.token_name, "prefix": c.token_prefix, "machine": c.token_machine_tunnel_id.is_some() })),
         "grant_id": c.grant_id,
         "client_name": c.client_name,
         "kind": c.kind,
@@ -269,7 +269,7 @@ pub(crate) fn call_json(c: &db::api_calls::Call, visible: Option<&std::collectio
 
 #[utoipa::path(get, path = "/api/auth/tokens/calls", tag = "API Tokens", security(("bearer" = [])), params(
     ("scope" = Option<String>, Query, description = "`mine` (default): your own calls; `all`: everyone's (admins only, else 403 admin_only)"),
-    ("token_id" = Option<i64>, Query, description = "Only the calls of one personal API token"),
+    ("token_id" = Option<i64>, Query, description = "Only the calls of one API token: a personal one, or (from a web sign-in) a machine token on a tunnel you manage"),
     ("grant_id" = Option<i64>, Query, description = "Only the calls of one connected app (OAuth grant)"),
     ("user_id" = Option<i64>, Query, description = "Only one person's calls (needs scope=all)"),
     ("username" = Option<String>, Query, description = "Only one person's calls, by username (needs scope=all; 400 when there is no such user)"),
@@ -278,7 +278,7 @@ pub(crate) fn call_json(c: &db::api_calls::Call, visible: Option<&std::collectio
     ("limit" = Option<i64>, Query, description = "Rows, newest first (default 300, max 1000)"),
     ("before" = Option<i64>, Query, description = "Only rows with an id below this (page back)"),
 ), responses(
-    (status = 200, description = "Calls made with personal API tokens and connected apps' tokens (REST requests, reads included, and MCP tool calls of personal tokens), newest first. Route templates, never query strings", body = super::schemas::ApiCallPage),
+    (status = 200, description = "Calls made with personal API tokens and connected apps' tokens (REST requests, reads included, and MCP tool calls of personal tokens), newest first; from a web sign-in also the calls of machine tokens on tunnels you own or administer (`token.machine`). Route templates, never query strings", body = super::schemas::ApiCallPage),
     (status = 400, body = super::schemas::ErrorBody),
     (status = 403, description = "admin_only (scope=all without being an admin)", body = super::schemas::ErrorBody),
 ))]
@@ -303,9 +303,17 @@ async fn calls(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegat
         None => None,
         Some(raw) => Some(db::api_calls::StatusFilter::parse(raw).ok_or_else(|| ApiError::bad_request("status must be ok, 4xx, 5xx or error"))?),
     };
+    // 「我的」也包含我管理的隧道上的機器 token（它們不屬於任何人，紀錄記在機器身分名下）；只給網頁登入：
+    // token 讀到的仍然只有它自己的。/ "Mine" includes the machine tokens on tunnels I manage (they belong to nobody, so
+    // their rows sit under the machine identity). Web sign-ins only: a token still reads just its own.
+    let also_token_ids: Vec<i64> = match scope {
+        super::ViewScope::Mine if d.0.is_none() => super::machine_tokens::managed(&state, &me).await?.into_iter().flat_map(|(_, toks)| toks).map(|k| k.id).collect(),
+        _ => vec![],
+    };
     let filter = db::api_calls::Filter {
         user_id,
         token_id: q.token_id,
+        also_token_ids,
         grant_id: q.grant_id,
         status,
         method: q.method.filter(|m| !m.trim().is_empty()),

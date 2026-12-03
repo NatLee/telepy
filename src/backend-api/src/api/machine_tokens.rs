@@ -34,7 +34,7 @@ use crate::state::AppState;
 use crate::util::db_time;
 
 pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(list, create)).routes(routes!(revoke)).routes(routes!(calls))
+    OpenApiRouter::new().routes(routes!(list, create)).routes(routes!(revoke)).routes(routes!(calls)).routes(routes!(mine))
 }
 
 /// 這條隧道、而且這個人管得了它（owner / ADMIN）；看不到 = 404，看得到但管不了 = 403。
@@ -47,6 +47,36 @@ async fn managed_tunnel(state: &AppState, me: &User, id: i64) -> ApiResult<Tunne
         Some(_) => Err(ApiError::forbidden("Only the tunnel's owner or an admin of it can manage its machine tokens.")),
         None => Err(not_found()),
     }
+}
+
+/// 這個人管得了（owner / ADMIN）的隧道上的機器 token，依隧道分組（有效的 + 最近 30 天內撤銷 / 到期的）。API 頁的
+/// 「機器 token」分頁與「活動」用它：機器 token 不屬於任何人，所以「我的」= 我管理的隧道上的。
+/// The machine tokens on tunnels this person manages (owner / ADMIN), by tunnel (live plus revoked / expired in the
+/// last 30 days). The API page's Machine tokens tab and its Activity use it: a machine token is nobody's, so "mine"
+/// means "on the tunnels I manage".
+pub async fn managed(state: &AppState, me: &User) -> ApiResult<Vec<(Tunnel, Vec<ApiToken>)>> {
+    let mut out: Vec<(Tunnel, Vec<ApiToken>)> = Vec::new();
+    let mut refused: Vec<i64> = Vec::new();
+    for k in db::api_tokens::all_machine(&state.db).await? {
+        let Some(tid) = k.machine_tunnel_id else { continue };
+        if refused.contains(&tid) {
+            continue;
+        }
+        if let Some(group) = out.iter_mut().find(|(t, _)| t.id == tid) {
+            group.1.push(k);
+            continue;
+        }
+        let tunnel = db::tunnels::by_id(&state.db, tid).await?;
+        let manages = match &tunnel {
+            Some(t) => permissions::effective_for(&state.db, me.id, t).await?.is_some_and(|e| e.satisfies(permissions::Permission::Admin)),
+            None => false,
+        };
+        match tunnel {
+            Some(t) if manages => out.push((t, vec![k])),
+            _ => refused.push(tid),
+        }
+    }
+    Ok(out)
 }
 
 /// 一把機器 token 的 JSON：個人 token 的欄位 + 釘住的帳號、建立者、帳號還在不在。
@@ -201,6 +231,24 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegate
             "max_tokens": MAX_PER_TUNNEL,
         },
     })))
+}
+
+#[utoipa::path(get, path = "/api/reverse/machine-tokens", tag = "Machine Tokens", security(("bearer" = [])), responses(
+    (status = 200, description = "{tokens, scopes}: the machine tokens on every tunnel you own or administer (live ones plus those revoked or expired in the last 30 days), each with its `tunnel` {id, name}", body = Object),
+    (status = 403, description = "Called with a token", body = super::schemas::ErrorBody),
+))]
+async fn mine(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegated) -> ApiResult<Json<Value>> {
+    web_only(&d)?;
+    let mut tokens = Vec::new();
+    for (t, toks) in managed(&state, &me).await? {
+        let accounts: Vec<String> = db::tunnels::usernames_for_tunnel(&state.db, t.id).await?.into_iter().map(|u| u.username).collect();
+        for tok in &toks {
+            let mut v = machine_json(&state, tok, &accounts).await?;
+            v["tunnel"] = json!({ "id": t.id, "name": t.host_friendly_name });
+            tokens.push(v);
+        }
+    }
+    Ok(Json(json!({ "tokens": tokens, "scopes": api_tokens::machine_scopes(), "unused_days": api_tokens::UNUSED_DAYS })))
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/machine-tokens", tag = "Machine Tokens", security(("bearer" = [])), params(("id" = i64, Path)), request_body = super::schemas::MachineTokenCreate, responses(
