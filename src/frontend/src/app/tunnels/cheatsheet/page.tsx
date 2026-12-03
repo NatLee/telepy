@@ -15,6 +15,8 @@
  * by `forwardRecipes.test.ts`), not another copy. Tunnel in ?tunnel=<id>, the way in ?way=, task and values in
  * ?recipe=.
  */
+import { SelectBox } from "@/components/ui/select-box";
+import { tunnelOption } from "@/components/tunnels/tunnelOption";
 import React, { Suspense, useId, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -50,7 +52,6 @@ import { Modal } from "@/components/ui/Modal";
 import { Switch } from "@/components/ui/switch";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { StatusDot } from "@/components/tunnels/TunnelStatus";
 import { TunnelScene } from "@/components/cheatsheet/TunnelScene";
 import { sceneFor } from "@/components/cheatsheet/sceneSpec";
 import { InlineCommand, MiniCommand } from "@/components/cheatsheet/CommandView";
@@ -433,22 +434,9 @@ function CheatsheetInner() {
         <section className={cn(CARD, "px-4 py-3.5")} aria-label={t("sheet.device")}>
             <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
                 <Field label={t("sheet.device")} className="w-full sm:w-72">
-                    <Select value={selected ? String(selected.id) : ""} onValueChange={(v) => actions.setTunnel(Number(v))}>
-                        <SelectTrigger className="h-10 w-full text-sm" aria-label={t("sheet.device")}>
-                            <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                            {tunnels.map((tn) => (
-                                <SelectItem key={tn.id} value={String(tn.id)}>
-                                    <span className="flex items-center gap-2">
-                                        <StatusDot online={portsMap[String(tn.reverse_port)] === true} />
-                                        <span className="truncate">{tn.host_friendly_name}</span>
-                                        <span className="font-mono text-xs text-muted-foreground">:{tn.reverse_port}</span>
-                                    </span>
-                                </SelectItem>
-                            ))}
-                        </SelectContent>
-                    </Select>
+                    <SelectBox value={selected ? selected.id : ""} onValueChange={(v) => actions.setTunnel(Number(v))} className="h-10 w-full" aria-label={t("sheet.device")}>
+                        {tunnels.map((tn) => tunnelOption({ id: tn.id, name: tn.host_friendly_name, port: tn.reverse_port, online: portsMap[String(tn.reverse_port)] === true }))}
+                    </SelectBox>
                 </Field>
                 {config && config.usernames.length > 1 && (
                     <Field label={t("sheet.targetUser")} className="w-full sm:w-48">

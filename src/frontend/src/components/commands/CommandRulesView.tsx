@@ -12,6 +12,7 @@
  * section's Site command rules: admins add and change site-wide rules (every tunnel or picked ones). Both have the
  * command tester and the "how a command is decided" diagram beside them.
  */
+import { tunnelOption } from "@/components/tunnels/tunnelOption";
 import React, { useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Info, Plus, ShieldCheck } from "lucide-react";
@@ -201,11 +202,7 @@ export function CommandRulesView({ view }: { view: RulesView }) {
                     aria-label={t("commands.scopeLabel")}
                 >
                     <option value="">{t("commands.allTunnels")}</option>
-                    {page.tunnels.map((x) => (
-                        <option key={x.id} value={x.id}>
-                            {x.name}
-                        </option>
-                    ))}
+                    {page.tunnels.map((x) => tunnelOption(x))}
                 </SelectBox>
                 {site && (
                     <Link href="/tunnels/settings?tab=commands" className="ml-auto text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground">

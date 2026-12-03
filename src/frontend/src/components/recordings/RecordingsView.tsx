@@ -8,6 +8,7 @@
  * pages share it: `mine` = the Recordings page (yours plus everyone's on tunnels you own or ADMIN, admins too);
  * `all` = the admin section's site-wide view (everyone's, with a user filter). `?tunnel=<id>` narrows to one tunnel.
  */
+import { tunnelOption } from "@/components/tunnels/tunnelOption";
 import React, { useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Clapperboard, Download, Film, Play, Trash2 } from "lucide-react";
@@ -88,11 +89,7 @@ export function RecordingsView({ scope }: { scope: ViewScope }) {
                     aria-label={t("recordings.filterTunnel")}
                 >
                     <option value="">{t("recordings.allTunnels")}</option>
-                    {tunnels.map(([id, name]) => (
-                        <option key={id} value={id}>
-                            {name}
-                        </option>
-                    ))}
+                    {tunnels.map(([id, name]) => tunnelOption({ id, name }))}
                 </SelectBox>
                 {site && (
                     <SelectBox value={userId ?? ""} onValueChange={(v) => setUserId(v ? Number(v) : null)} className="h-9 w-44" aria-label={t("recordings.filterUser")}>

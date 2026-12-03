@@ -13,6 +13,12 @@ export interface SelectOption {
     value: string;
     label: ReactNode;
     disabled: boolean;
+    /** 名稱旁的灰色小字，用來分辨相似的項目（`:port · 擁有者`）；來自 `data-hint`。/ Small grey text next to the name that tells similar items apart (`:port · owner`); from `data-hint`. */
+    hint?: string;
+    /** 連線狀態的小圓點；沒給就不畫。來自 `data-online`。/ The status dot; none when not given. From `data-online`. */
+    online?: boolean;
+    /** 搜尋用的文字（小寫）：名稱 + 提示。/ What search looks at (lower case): the name and the hint. */
+    text: string;
 }
 
 export interface SelectOptionGroup {
@@ -48,6 +54,8 @@ interface OptionProps {
     disabled?: boolean;
     label?: string;
     children?: ReactNode;
+    "data-hint"?: string;
+    "data-online"?: boolean | "true" | "false";
 }
 
 /** 沒寫 value 的 <option> 以文字當值（同 HTML）。/ An <option> without a value uses its text (as in HTML). */
@@ -55,6 +63,7 @@ function textOf(node: ReactNode): string {
     let out = "";
     Children.forEach(node, (child) => {
         if (typeof child === "string" || typeof child === "number") out += String(child);
+        else if (isValidElement(child)) out += textOf((child.props as { children?: ReactNode }).children);
     });
     return out;
 }
@@ -70,11 +79,16 @@ function walk(children: ReactNode, groupDisabled: boolean, into: SelectEntry[], 
         } else if (child.type === "option") {
             const props = child.props as OptionProps;
             const label = props.children ?? props.label ?? "";
+            const hint = props["data-hint"] || undefined;
+            const online = props["data-online"];
             into.push({
                 key,
                 value: props.value === undefined ? textOf(props.children) : String(props.value),
                 label,
                 disabled: groupDisabled || Boolean(props.disabled),
+                hint,
+                online: online === undefined ? undefined : online === true || online === "true",
+                text: `${textOf(label)} ${hint ?? ""}`.trim().toLowerCase(),
             });
         } else if (child.type === "optgroup" && allowGroups) {
             const props = child.props as { label?: ReactNode; disabled?: boolean; children?: ReactNode };
@@ -105,4 +119,45 @@ export function flatOptions(entries: SelectEntry[]): SelectOption[] {
 export function selectedOption(entries: SelectEntry[], value: string | undefined): SelectOption | undefined {
     if (value === undefined) return undefined;
     return flatOptions(entries).find((option) => option.value === value);
+}
+
+/**
+ * 選項超過這個數目就是「長清單」：選單頂端有搜尋框、底部顯示總數，手機上改成底部面板。
+ * More options than this make a "long list": a search box at the top of the menu, the total at the
+ * bottom, and a bottom sheet on phones.
+ */
+export const LONG_LIST = 8;
+
+/**
+ * 搜尋：空白分開的每個字都要出現在名稱或提示裡（不分大小寫）。群組裡一個都不剩就整組拿掉。
+ * Search: every space-separated word has to appear in the name or the hint (case-insensitive). A
+ * group left with nothing is dropped.
+ */
+export function filterEntries(entries: SelectEntry[], query: string): SelectEntry[] {
+    const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length === 0) return entries;
+    const hit = (option: SelectOption) => words.every((word) => option.text.includes(word));
+    const out: SelectEntry[] = [];
+    for (const entry of entries) {
+        if (isOptionGroup(entry)) {
+            const options = entry.options.filter(hit);
+            if (options.length > 0) out.push({ ...entry, options });
+        } else if (hit(entry)) {
+            out.push(entry);
+        }
+    }
+    return out;
+}
+
+/**
+ * 鍵盤上下鍵：從 `from` 往 `step` 方向找下一個能選的，到頭就停在原地。`from` = -1 表示還沒有停在任何一項。
+ * Arrow keys: the next option that can be picked from `from` in direction `step`; stays put at either
+ * end. `from` = -1 means nothing is active yet.
+ */
+export function nextEnabled(options: SelectOption[], from: number, step: 1 | -1): number {
+    for (let i = from + step; i >= 0 && i < options.length; i += step) {
+        if (!options[i].disabled) return i;
+    }
+    if (from === -1 && step === -1) return nextEnabled(options, options.length, -1);
+    return from;
 }

@@ -5,7 +5,9 @@ import {
     decodeValue,
     EMPTY_VALUE,
     encodeValue,
+    filterEntries,
     flatOptions,
+    nextEnabled,
     isOptionGroup,
     readOptions,
     selectedOption,
@@ -84,4 +86,49 @@ test("the empty value survives the round trip", () => {
     assert.equal(decodeValue(encodeValue("")), "");
     assert.equal(encodeValue("view"), "view");
     assert.equal(decodeValue("view"), "view");
+});
+
+test("the hint and the status dot come from data attributes", () => {
+    const [a, b, c] = flatOptions(readOptions([
+        h("option", { key: "a", value: 1, "data-hint": ":24301 · nat", "data-online": true }, "Build box"),
+        h("option", { key: "b", value: 2, "data-online": "false" }, "Router"),
+        h("option", { key: "c", value: 3 }, h("span", null, "Plain ", h("b", null, "one"))),
+    ]));
+    assert.deepEqual([a.hint, a.online, a.text], [":24301 · nat", true, "build box :24301 · nat"]);
+    assert.deepEqual([b.hint, b.online, b.text], [undefined, false, "router"]);
+    assert.deepEqual([c.hint, c.online, c.text], [undefined, undefined, "plain one"]);
+});
+
+test("search: every word, name or hint, any case; empty groups go", () => {
+    const entries = readOptions([
+        h("option", { key: "all", value: "" }, "All tunnels"),
+        h("optgroup", { key: "g1", label: "Mine" },
+            h("option", { value: 1, "data-hint": ":24301 · nat" }, "Build box"),
+            h("option", { value: 2, "data-hint": ":24302 · amy" }, "Lab router")),
+        h("optgroup", { key: "g2", label: "Shared" }, h("option", { value: 3, "data-hint": ":24400 · amy" }, "Office NAS")),
+    ]);
+    const values = (q: string) => flatOptions(filterEntries(entries, q)).map((o) => o.value);
+    assert.deepEqual(values(""), ["", "1", "2", "3"]);
+    assert.equal(filterEntries(entries, "  "), entries);
+    assert.deepEqual(values("BOX"), ["1"]);
+    assert.deepEqual(values("amy"), ["2", "3"]);
+    assert.deepEqual(values("amy 243"), ["2"]);
+    assert.deepEqual(values("zzz"), []);
+    assert.deepEqual(filterEntries(entries, "nas").map((e) => (isOptionGroup(e) ? e.label : "-")), ["Shared"]);
+});
+
+test("arrow keys skip disabled options and stop at the ends", () => {
+    const options = flatOptions(readOptions([
+        h("option", { key: "a", value: "a", disabled: true }, "a"),
+        h("option", { key: "b", value: "b" }, "b"),
+        h("option", { key: "c", value: "c", disabled: true }, "c"),
+        h("option", { key: "d", value: "d" }, "d"),
+    ]));
+    assert.equal(nextEnabled(options, -1, 1), 1);
+    assert.equal(nextEnabled(options, 1, 1), 3);
+    assert.equal(nextEnabled(options, 3, 1), 3);
+    assert.equal(nextEnabled(options, 3, -1), 1);
+    assert.equal(nextEnabled(options, 1, -1), 1);
+    assert.equal(nextEnabled(options, -1, -1), 3);
+    assert.equal(nextEnabled([], -1, 1), -1);
 });

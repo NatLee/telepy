@@ -9,6 +9,7 @@
  * tunnel's event ─ site webhook (enforced / default) ─ opt-out (by whom) ─ the admins' channel, for a picked webhook
  * and tunnel, lit to show whether the event goes out and which layer decided.
  */
+import { tunnelOption } from "@/components/tunnels/tunnelOption";
 import React, { useMemo, useState } from "react";
 import { Activity, Lock, MessagesSquare, RadioTower, Undo2 } from "lucide-react";
 import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
@@ -164,11 +165,7 @@ export function OptOutInfoDialog({ isOpen, onClose, hooks }: { isOpen: boolean; 
                         </Field>
                         <Field label={t("webhooks.optout.pickTunnel")}>
                             <SelectBox value={tunnel.id} onValueChange={(v) => setTunnelId(Number(v))} disabled={pick?.example}>
-                                {pick?.tunnels.map((x) => (
-                                    <option key={x.id} value={x.id}>
-                                        {x.name}
-                                    </option>
-                                ))}
+                                {pick?.tunnels.map((x) => (pick.example ? <option key={x.id} value={x.id}>{x.name}</option> : tunnelOption(x)))}
                             </SelectBox>
                         </Field>
                     </div>

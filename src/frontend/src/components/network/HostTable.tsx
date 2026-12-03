@@ -9,6 +9,7 @@
  * row: the name opens the host panel; on the right open here / terminal page / commands. ↑↓ move between rows,
  * Enter opens. A table when wide, two lines per host when narrow (phones, or beside the panel).
  */
+import { tunnelOption } from "@/components/tunnels/tunnelOption";
 import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
@@ -132,7 +133,7 @@ export function HostTable({ rows, pageKey, selectedHostId, isOnline, onOpenHost,
                 </SelectBox>
                 <SelectBox value={deviceId === null ? "all" : String(deviceId)} onValueChange={(v) => setDevice(v)} aria-label={t("network.table.deviceAria")} className="h-8 w-auto min-w-0 max-w-full text-sm">
                     <option value="all">{t("network.table.allDevices", { count: devices.length })}</option>
-                    {devices.map((d) => <option key={d.tn.id} value={d.tn.id}>{`${d.tn.name} (${d.count})`}</option>)}
+                    {devices.map((d) => tunnelOption({ id: d.tn.id, name: d.tn.name, port: d.tn.reverse_port, online: d.tn.online, suffix: ` (${d.count})` }))}
                 </SelectBox>
                 {/* 窄的時候沒有表頭，排序用下拉。/ Narrow: no header row, so sorting is a select. */}
                 <SelectBox value={sort} onValueChange={(v) => onSort(v as HostSort)} aria-label={t("network.table.sortAria")} className="h-8 w-auto min-w-0 max-w-full text-sm @3xl:hidden">

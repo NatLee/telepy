@@ -10,6 +10,8 @@
  * stuck under the header. Agents' commands are often long, so they start collapsed to a few lines and can be expanded
  * or copied without ever widening the layout.
  */
+import { SelectBox } from "@/components/ui/select-box";
+import { tunnelOption } from "@/components/tunnels/tunnelOption";
 import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useRef, useState } from "react";
 import Link from "next/link";
@@ -265,17 +267,10 @@ export function AiActivityView({ scope }: { scope: ViewScope }) {
                 <div ref={barRef} className="z-20 flex flex-col gap-2 bg-background py-3 sm:sticky sm:top-16">
                     <div className="flex flex-col gap-2 lg:flex-row">
                         <div className="flex gap-2">
-                            <Select value={tunnelFilter} onValueChange={setTunnelFilter}>
-                                <SelectTrigger className="h-10 min-w-0 flex-1 text-sm lg:w-52 lg:flex-none" aria-label={t("activity.filterTunnel")}>
-                                    <SelectValue placeholder={t("activity.filterTunnel")} />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    <SelectItem value={ALL}>{t("activity.allTunnels")}</SelectItem>
-                                    {tunnels.map((x) => (
-                                        <SelectItem key={x.id} value={String(x.id)}>{x.label}</SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
+                            <SelectBox value={tunnelFilter} onValueChange={setTunnelFilter} className="h-10 min-w-0 flex-1 lg:w-52 lg:flex-none" aria-label={t("activity.filterTunnel")} placeholder={t("activity.filterTunnel")}>
+                                <option value={ALL}>{t("activity.allTunnels")}</option>
+                                {tunnels.map((x) => tunnelOption({ id: x.id, name: x.label }))}
+                            </SelectBox>
                             {!all && apps && apps.length > 0 && (
                                 <Select value={appFilter} onValueChange={setAppFilter}>
                                     <SelectTrigger className="h-10 min-w-0 flex-1 text-sm lg:w-44 lg:flex-none" aria-label={t("activity.filterApp")}>
