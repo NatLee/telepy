@@ -76,16 +76,23 @@ pub async fn set_profile(db: &Db, user_id: i64, first_name: &str, last_name: &st
     Ok(())
 }
 
-/// 單一登入第一次登入時找預先建好的帳號：email（不分大小寫）或使用者名稱相同。/ For a first SSO sign-in: by email or username.
-pub async fn provisioned_for(db: &Db, provider_id: i64, email: Option<&str>, username: Option<&str>) -> sqlx::Result<Option<i64>> {
+/// 單一登入第一次登入時找預先建好的帳號，都比完整的字串（不分大小寫）：`email`（呼叫端保證已驗證）對帳號的 email 或
+/// SCIM 送來的 `userName`；`login`（`preferred_username`）對 SCIM 送來的 `userName`。不比 Telepy 的使用者名稱：那是
+/// `@` 前面的部分，另一個網域的同名帳號也會對上。
+/// For a first SSO sign-in, whole strings compared without case: `email` (verified, the caller's job) against the
+/// account's email or the `userName` SCIM sent; `login` (`preferred_username`) against that `userName`. Never the
+/// Telepy username: it is the part before `@`, which the same name at another domain would match too.
+pub async fn provisioned_for(db: &Db, provider_id: i64, email: Option<&str>, login: Option<&str>) -> sqlx::Result<Option<i64>> {
     sqlx::query_scalar(&format!(
-        "SELECT s.user_id FROM {USER} s JOIN auth_user u ON u.id = s.user_id WHERE s.provider_id = ? AND s.deleted = 0 AND ((? IS NOT NULL AND lower(u.email) = lower(?)) OR (? IS NOT NULL AND u.username = ?)) ORDER BY s.user_id LIMIT 1"
+        "SELECT s.user_id FROM {USER} s JOIN auth_user u ON u.id = s.user_id WHERE s.provider_id = ? AND s.deleted = 0 \
+         AND ((? IS NOT NULL AND (lower(u.email) = lower(?) OR lower(s.user_name) = lower(?))) OR (? IS NOT NULL AND lower(s.user_name) = lower(?))) ORDER BY s.user_id LIMIT 1"
     ))
     .bind(provider_id)
     .bind(email)
     .bind(email)
-    .bind(username)
-    .bind(username)
+    .bind(email)
+    .bind(login)
+    .bind(login)
     .fetch_optional(&db.read)
     .await
 }

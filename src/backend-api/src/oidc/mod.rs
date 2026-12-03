@@ -242,25 +242,24 @@ pub fn username_for(claims: &Claims, from: UsernameFrom) -> Option<String> {
     }
 }
 
-/// 拿來找 SCIM 預建帳號的 (email, 使用者名稱)：從 email 來的（email 本身、取 @ 前面的名字）只有 `email_verified`
-/// 是 true 才算，否則同一個身分提供者裡的人改了自己的 email 就能接走別人的帳號。`preferred_username`（例如 Entra 的
-/// UPN，管理員管的）照用，所以不送 `email_verified` 的身分提供者照樣能用它對上。
-/// The (email, username) used to find an account provisioned over SCIM. Anything taken from the email (the email
-/// itself, a username from its local part) counts only when `email_verified` is true; otherwise anyone at the same
-/// provider could set their email to someone else's and take that account. `preferred_username` (an Entra UPN, which
-/// admins manage) still counts, so providers that never send `email_verified` can match through it.
+/// 拿來找 SCIM 預建帳號的 (已驗證的 email, 登入名稱)，兩個都是**完整**的字串：只比 `@` 前面的話，同一個身分提供者裡
+/// 另一個網域的同名帳號（`alice@other.example`）會在本人第一次登入前把帳號接走。
+/// - email 只有 `email_verified` 是 true 才算，否則同一個身分提供者裡的人改了自己的 email 就能接走別人的帳號。
+/// - 登入名稱 = `preferred_username`（例如 Entra 的 UPN，管理員管的），只在管理員選了用它當使用者名稱時才算；
+///   它對的是 SCIM 當初送來的 `userName`，所以不送 `email_verified` 的身分提供者照樣對得上。
+/// The (verified email, login name) used to find an account provisioned over SCIM, both as whole strings: matching
+/// only the part before `@` would let the same name at another domain of the provider take the account before its
+/// owner signs in. The email counts only when `email_verified` is true; the login name is `preferred_username` (an
+/// Entra UPN, which admins manage), used only when the admin chose it for usernames, and compared with the `userName`
+/// SCIM sent, so providers that never send `email_verified` still match.
 pub fn provisioned_keys(claims: &Claims, from: UsernameFrom) -> (Option<String>, Option<String>) {
-    let verified = claims.email_verified == Some(true);
-    let email = claims.email.clone().filter(|_| verified);
-    let from_email = || claims.email.as_deref().and_then(|e| e.split_once('@')).and_then(|(local, _)| clean_username(local)).filter(|_| verified);
-    let username = match from {
-        UsernameFrom::Email => from_email(),
-        UsernameFrom::PreferredUsername => {
-            let p = claims.preferred_username.as_deref().map(|p| p.split_once('@').map(|(l, _)| l).unwrap_or(p));
-            p.and_then(clean_username).or_else(from_email)
-        }
+    let clean = |v: &Option<String>| v.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(String::from);
+    let email = clean(&claims.email).filter(|_| claims.email_verified == Some(true));
+    let login = match from {
+        UsernameFrom::Email => None,
+        UsernameFrom::PreferredUsername => clean(&claims.preferred_username),
     };
-    (email, username)
+    (email, login)
 }
 
 /// email 的網域（小寫）。/ The email's domain, lowercased.
@@ -466,12 +465,14 @@ MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgoOS0b1VN1vPoF+hx
             ..Default::default()
         };
         let keys = |claims: Claims, from| provisioned_keys(&claims, from);
-        assert_eq!(keys(c(Some(true), None), UsernameFrom::Email), (Some("alice@corp.example".into()), Some("alice".into())));
+        assert_eq!(keys(c(Some(true), None), UsernameFrom::Email), (Some("alice@corp.example".into()), None), "the whole address, never its local part");
+        assert_eq!(keys(c(Some(true), Some("alice@corp.example")), UsernameFrom::Email), (Some("alice@corp.example".into()), None), "preferred_username only when the admin chose it");
         for v in [None, Some(false)] {
             assert_eq!(keys(c(v, None), UsernameFrom::Email), (None, None), "{v:?}");
             assert_eq!(keys(c(v, None), UsernameFrom::PreferredUsername), (None, None), "no preferred_username, an unverified email: nothing");
-            // Entra 不送 email_verified：UPN 照樣對得上。/ Entra sends no email_verified: the UPN still matches.
-            assert_eq!(keys(c(v, Some("alice@corp.example")), UsernameFrom::PreferredUsername), (None, Some("alice".into())));
+            // Entra 不送 email_verified：UPN 照樣對得上，而且是整個 UPN。/ Entra sends no email_verified: the whole UPN still matches.
+            assert_eq!(keys(c(v, Some(" alice@corp.example ")), UsernameFrom::PreferredUsername), (None, Some("alice@corp.example".into())));
+            assert_eq!(keys(c(v, Some("  ")), UsernameFrom::PreferredUsername), (None, None));
         }
     }
 }
