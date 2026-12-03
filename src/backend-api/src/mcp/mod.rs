@@ -73,10 +73,7 @@ pub fn router(state: AppState) -> Router<AppState> {
 }
 
 fn unauthorized(issuer: &str, err: McpAuthError) -> Response {
-    let (code, description) = match err {
-        McpAuthError::Missing => ("invalid_request", "An OAuth access token is required"),
-        McpAuthError::Invalid => ("invalid_token", "The access token is invalid, expired or revoked"),
-    };
+    let (code, description) = err.code_and_description();
     let mut resp = (StatusCode::UNAUTHORIZED, axum::Json(json!({ "error": code, "error_description": description }))).into_response();
     if let Ok(v) = HeaderValue::from_str(&mcp_auth::www_authenticate(issuer, err)) {
         resp.headers_mut().insert(header::WWW_AUTHENTICATE, v);

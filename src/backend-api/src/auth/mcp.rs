@@ -62,6 +62,7 @@ impl McpPrincipal {
             denied: Vec::new(),
             token_expires: None,
             proxy_destinations: None,
+            machine: false,
         }
     }
 }
@@ -98,6 +99,10 @@ pub struct McpPrincipal {
     /// API token 的裝置代理目的地清單（`proxy::destinations`）；None = 不限（OAuth / 網頁也是 None）。
     /// An API token's device proxy destinations; None = anywhere (always None for OAuth / web).
     pub proxy_destinations: Option<Vec<crate::proxy::destinations::Dest>>,
+    /// 這是通道 token（機器身分，不是人）。它能打 REST（CLI、腳本），但不能接 `/mcp`：MCP app 要一個人登入網站用 OAuth 同意。
+    /// A tunnel token (a machine identity, not a person). It may call REST (the CLI, scripts) but not `/mcp`: an MCP
+    /// app is approved by a person signed in to the web, through OAuth.
+    pub machine: bool,
 }
 
 impl McpPrincipal {
@@ -125,6 +130,20 @@ pub enum McpAuthError {
     Missing,
     /// token 無效 / 過期 / grant 已撤銷 → 401 `error="invalid_token"`。
     Invalid,
+    /// 通道 token 不能接 MCP → 401 `error="invalid_token"`，說明改用 OAuth（客戶端會照 resource_metadata 走登入）。
+    /// A tunnel token on `/mcp` → 401 `invalid_token` saying to use OAuth (the client can follow resource_metadata).
+    TunnelToken,
+}
+
+impl McpAuthError {
+    /// `error` 與 `error_description`（JSON 本文與 `WWW-Authenticate` 共用）。/ The `error` code and its description.
+    pub fn code_and_description(self) -> (&'static str, &'static str) {
+        match self {
+            McpAuthError::Missing => ("invalid_request", "An OAuth access token is required"),
+            McpAuthError::Invalid => ("invalid_token", "The access token is invalid, expired or revoked"),
+            McpAuthError::TunnelToken => ("invalid_token", "Tunnel tokens can't be used for MCP. Connect the app with OAuth (a person signs in to Telepy and approves it), or use a personal API token"),
+        }
+    }
 }
 
 /// `WWW-Authenticate` 標頭值（RFC 6750 + RFC 9728 的 resource_metadata）。
@@ -132,7 +151,10 @@ pub fn www_authenticate(issuer: &str, err: McpAuthError) -> String {
     let meta = oauth::resource_metadata_url(issuer);
     match err {
         McpAuthError::Missing => format!(r#"Bearer resource_metadata="{meta}""#),
-        McpAuthError::Invalid => format!(r#"Bearer error="invalid_token", error_description="The access token is invalid, expired or revoked", resource_metadata="{meta}""#),
+        _ => {
+            let (code, description) = err.code_and_description();
+            format!(r#"Bearer error="{code}", error_description="{description}", resource_metadata="{meta}""#)
+        }
     }
 }
 
@@ -140,10 +162,14 @@ pub fn www_authenticate(issuer: &str, err: McpAuthError) -> String {
 const TOUCH_INTERVAL_SECS: i64 = 60;
 
 /// `/mcp` 的 Bearer：OAuth access token 或個人 API token。API token 用 MCP 時「MCP app」功能也要開著
-/// （那個開關的意思就是「可以接 MCP」）。/ The `/mcp` bearer: an OAuth access token or a personal API token; a token
-/// used for MCP also needs the "MCP apps" feature (which means "may connect MCP").
+/// （那個開關的意思就是「可以接 MCP」）。通道 token 不行：MCP app 該由一個人登入網站、用 OAuth 同意。
+/// The `/mcp` bearer: an OAuth access token or a personal API token; a token used for MCP also needs the "MCP apps"
+/// feature (which means "may connect MCP"). Never a tunnel token: an MCP app is approved by a signed-in person.
 pub async fn resolve(state: &AppState, token: &str) -> Result<McpPrincipal, McpAuthError> {
     let p = resolve_delegated(state, token).await?;
+    if p.machine {
+        return Err(McpAuthError::TunnelToken);
+    }
     if matches!(p.credential, Credential::Token(_)) && p.feature_denied(crate::features::Feature::McpConnect) {
         return Err(McpAuthError::Invalid);
     }
@@ -205,6 +231,7 @@ async fn resolve_api_token(state: &AppState, secret: &str) -> Result<McpPrincipa
         denied,
         token_expires: t.expires_iso(),
         proxy_destinations: t.destination_list(),
+        machine,
     })
 }
 
@@ -252,5 +279,6 @@ async fn resolve_oauth(state: &AppState, token: &str) -> Result<McpPrincipal, Mc
         denied,
         token_expires: None,
         proxy_destinations: None,
+        machine: false,
     })
 }

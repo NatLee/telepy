@@ -5182,7 +5182,7 @@ pub struct MachineTokenList {
 #[derive(ToSchema)]
 pub struct MachineTokenCreate {
     pub name: String,
-    /// Any of ssh:exec, ssh:files, network:scan, browser:use, proxy:use; tunnels:read is always added
+    /// Any of ssh:exec, ssh:files, browser:use, proxy:use; tunnels:read is always added (never tunnels:manage or network:scan)
     pub scopes: Vec<String>,
     /// One of the tunnel's accounts
     pub account: String,

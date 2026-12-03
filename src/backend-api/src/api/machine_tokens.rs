@@ -270,8 +270,8 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     // "See the tunnel" is always granted: without its own tunnel in sight no other scope works (added, not an error).
     let requested: Vec<String> = requested.into_iter().chain(std::iter::once(api_tokens::READ.to_string())).collect();
     let scopes = api_tokens::parse_scopes(&requested).map_err(|e| ApiError::field("scopes", e))?;
-    if scopes.iter().any(|s| s == api_tokens::MANAGE) {
-        return Err(ApiError::field("scopes", "A tunnel token can't manage the tunnel (tunnels:manage)."));
+    if let Some(msg) = scopes.iter().find_map(|s| api_tokens::machine_scope_refusal(s)) {
+        return Err(ApiError::field("scopes", msg));
     }
     let destinations = super::api_tokens::destinations_field(&body, &scopes)?;
     let accounts: Vec<String> = db::tunnels::usernames_for_tunnel(&state.db, t.id).await?.into_iter().map(|u| u.username).collect();

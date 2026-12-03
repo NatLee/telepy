@@ -39,7 +39,6 @@ const MACHINE_SCOPE_COPY: Record<string, { label: TranslationKey; description: T
     "tunnels:read": { label: "machineTokens.scope.tunnelsRead", description: "machineTokens.scope.tunnelsReadDescription" },
     "ssh:exec": { label: "machineTokens.scope.sshExec", description: "machineTokens.scope.sshExecDescription" },
     "ssh:files": { label: "machineTokens.scope.sshFiles", description: "machineTokens.scope.sshFilesDescription" },
-    "network:scan": { label: "machineTokens.scope.networkScan", description: "machineTokens.scope.networkScanDescription" },
     "browser:use": { label: "machineTokens.scope.browserUse", description: "machineTokens.scope.browserUseDescription" },
     "proxy:use": { label: "machineTokens.scope.proxyUse", description: "machineTokens.scope.proxyUseDescription" },
 };

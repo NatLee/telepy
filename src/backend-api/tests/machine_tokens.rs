@@ -8,7 +8,8 @@
 //! feature permission; the audit trail on the tunnel's log and in the call log.
 mod common;
 
-use axum::http::{Method, StatusCode};
+use axum::body::Body;
+use axum::http::{header, Method, Request, StatusCode};
 use serde_json::{json, Value};
 
 use common::lab::{Lab, MachineOpts};
@@ -47,9 +48,12 @@ async fn a_machine_token_works_on_its_own_tunnel_as_its_own_account_and_nothing_
     assert_eq!(rules.status, StatusCode::OK, "{}", rules.text);
     assert_eq!(rules.json["accounts"], json!(["pi", "root"]));
     assert!(!rules.json["scopes"].as_array().unwrap().contains(&json!("tunnels:manage")), "{}", rules.text);
+    // 掃描要 owner / ADMIN，通道 token 只有 VIEW：不給選。/ Scans need owner or ADMIN; a tunnel token only has VIEW.
+    assert!(!rules.json["scopes"].as_array().unwrap().contains(&json!("network:scan")), "{}", rules.text);
     assert_eq!((rules.json["can_create"].as_bool(), rules.json["limits"]["allow_never"].as_bool()), (Some(true), Some(true)));
     for (patch, field) in [
         (json!({"scopes": ["tunnels:read", "tunnels:manage"]}), "scopes"),
+        (json!({"scopes": ["tunnels:read", "network:scan"]}), "scopes"),
         (json!({"account": "nobody"}), "account"),
         (json!({"account": ""}), "account"),
         (json!({"expires_at": null}), "expires_at"),
@@ -77,6 +81,22 @@ async fn a_machine_token_works_on_its_own_tunnel_as_its_own_account_and_nothing_
     let machine_user = me.json["id"].as_i64().unwrap();
     // 帳號名稱看得懂：通道/token 名稱（日誌、即時連線、AI 活動都顯示它）。/ A readable name: tunnel/token name.
     assert_eq!(me.json["username"], "box/ci deploy", "{}", me.text);
+
+    // MCP 不收通道 token：MCP app 要一個人登入網站用 OAuth 同意。401 + resource_metadata，說明改用 OAuth。
+    // No MCP for a tunnel token: an MCP app is approved by a signed-in person through OAuth.
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/mcp")
+        .header(header::HOST, "telepy.test")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header("mcp-protocol-version", "2025-06-18")
+        .header(header::AUTHORIZATION, format!("Bearer {tok}"))
+        .body(Body::from(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string()))
+        .unwrap();
+    let r = app.send(req).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);
+    assert!(r.json["error_description"].as_str().unwrap_or_default().contains("Tunnel tokens can't be used for MCP"), "{}", r.text);
 
     // 只看得到自己那條；另一條（同一個 owner 的）404。/ It sees its own tunnel only.
     let list = app.get("/api/reverse/server/keys", Some(&tok)).await;

@@ -46,6 +46,7 @@ MCP 端點是 `https://<你的主機>/mcp`（Streamable HTTP）。
 - 它開的 session、shell 和瀏覽器只屬於這把 token。稽核裡的 app 名稱是 `API token "<名稱>"`。
 - 每個 tool call 也會記在 API 頁的「活動」，顯示為 `MCP <tool>`，狀態 200；工具回錯誤時是 400。
 - 撤銷 token，它開著的 session 會立刻關閉。
+- 通道 token 不能用在這裡。`/mcp` 會回 401，並指引用戶端改走 OAuth：MCP app 要由一個人登入後核准。通道 token 是給用 `telepy` 或 REST 的無人值守系統，見[通道 token](cli.zh-TW.md#通道-token)。
 
 ## 核准 app
 

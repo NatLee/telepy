@@ -33,10 +33,22 @@ pub const MAX_PER_USER: i64 = 50;
 /// 每條隧道最多幾把有效的通道 token。/ Live tunnel tokens per tunnel at most.
 pub const MAX_PER_TUNNEL: i64 = 20;
 
-/// 通道 token 能拿的 scope：沒有 `tunnels:manage`（它不能管理隧道本身：改金鑰、分享、刪除、再發 token）。
-/// Scopes a tunnel token may carry: everything but `tunnels:manage` (it never manages the tunnel itself).
+/// 通道 token 能拿的 scope：沒有 `tunnels:manage`（它不能管理隧道本身：改金鑰、分享、刪除、再發 token），也沒有
+/// `network:scan`（掃描要隧道的 owner / ADMIN，通道 token 只有 VIEW，勾了也永遠被拒；要掃就用 `ssh:exec` 在裝置上跑）。
+/// Scopes a tunnel token may carry: everything but `tunnels:manage` (it never manages the tunnel itself) and
+/// `network:scan` (scans need owner or ADMIN and a tunnel token only has VIEW, so it could never be used; with
+/// `ssh:exec` it can run a scanner on the device itself).
 pub fn machine_scopes() -> Vec<&'static str> {
-    all_scopes().into_iter().filter(|s| *s != MANAGE).collect()
+    all_scopes().into_iter().filter(|s| *s != MANAGE && *s != SCAN).collect()
+}
+
+/// 通道 token 不能拿的 scope 為什麼不行（建立時的欄位錯誤）。/ Why a tunnel token may not carry a scope (the create field error).
+pub fn machine_scope_refusal(scope: &str) -> Option<&'static str> {
+    match scope {
+        MANAGE => Some("A tunnel token can't manage the tunnel (tunnels:manage)."),
+        SCAN => Some("A tunnel token can't scan networks (network:scan): scans need the tunnel's owner or an ADMIN. With ssh:exec it can run a scanner on the device."),
+        _ => None,
+    }
 }
 pub const MAX_NAME_CHARS: usize = 100;
 /// 查詢結果快取多久（撤銷時直接清掉，所以這只影響其他 process）。/ How long a lookup is cached.

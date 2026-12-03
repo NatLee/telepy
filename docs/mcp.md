@@ -46,6 +46,7 @@ Agents and CI jobs that can't open a browser can send a personal API token (`tpt
 - Its sessions, shells and browsers belong to that token alone. In the audit, the app is called `API token "<name>"`.
 - Each tool call also shows up under **Activity** on the API page, as `MCP <tool>` with status 200, or 400 when the tool returned an error.
 - Revoking the token closes its open sessions at once.
+- Tunnel tokens don't work here. `/mcp` answers 401 and points the client at OAuth: an MCP app is approved by a person who signs in. A tunnel token is for unattended systems using `telepy` or REST; see [Tunnel tokens](cli.md#tunnel-tokens).
 
 ## Approve the app
 
