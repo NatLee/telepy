@@ -100,7 +100,7 @@ Copy `.env.example` to `.env` and configure:
 - `SERVER_DOMAIN` — server hostname (default: `localhost`)
 - `SSH_SERVER_DOMAIN` — optional separate name for SSH (devices' tunnels, laptops' `HostName`, the join's `GATEWAY_HOST`); empty = `SERVER_DOMAIN`. For a web name behind a proxy that only carries web ports (Cloudflare's orange cloud, another CDN, an HTTP load balancer)
 - `INTERNAL_API_TOKEN` — secret for backend → kasm-browser session-manager calls
-- More variables (`TRUSTED_PROXY_HOPS` / `CLIENT_IP_HEADER`, `CARRIER_DIR` / `TELEPY_RELEASES_URL` / `TELEPY_RELEASE_KEYS`, `GEOIP_DIR` / `OUI_DIR`, `GATEWAY_PROXY_PROTOCOL_FROM`) and which ones are optional overrides of Site settings → Server: `.claude/rules/deploy.md`
+- More variables (`TRUSTED_PROXY_IPS` (whose forwarded headers Traefik believes), `TRUSTED_PROXY_HOPS` / `CLIENT_IP_HEADER`, `CARRIER_DIR` / `TELEPY_RELEASES_URL` / `TELEPY_RELEASE_KEYS`, `GEOIP_DIR` / `OUI_DIR`, `GATEWAY_PROXY_PROTOCOL_FROM`) and which ones are optional overrides of Site settings → Server: `.claude/rules/deploy.md`
 
 ## Architecture Notes
 
