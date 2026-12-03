@@ -14,7 +14,7 @@ import React, { useState } from "react";
 import { Globe, Laptop, Monitor, Router, Server } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
 import { useI18n } from "@/lib/i18n";
@@ -74,9 +74,9 @@ export function LanWebInfoDialog({ isOpen, onClose, host, tunnel, online, device
                 {links.length > 1 && (
                     <label className="flex flex-wrap items-center gap-2 text-sm text-foreground">
                         {t("network.web.flow.which")}
-                        <NativeSelect value={String(port)} onChange={(e) => setPort(Number(e.target.value))} className="w-auto font-mono">
+                        <SelectBox value={String(port)} onValueChange={(v) => setPort(Number(v))} className="w-auto font-mono" menuClassName="font-mono">
                             {links.map((l) => <option key={l.port} value={l.port}>{shortUrl(l.url)}</option>)}
-                        </NativeSelect>
+                        </SelectBox>
                     </label>
                 )}
                 <section className="space-y-2">

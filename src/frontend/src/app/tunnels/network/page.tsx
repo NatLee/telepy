@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { Callout } from "@/components/ui/callout";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Segmented } from "@/components/ui/segmented";
 import { KIND_ICON, KIND_TONE, TopologyTree, type HostActions } from "@/components/network/TopologyTree";
 import { HostPanel, type HostPanelTab, type OpenTerminalRequest } from "@/components/network/HostPanel";
@@ -355,9 +355,9 @@ function NetworkInner() {
                             aria-label={t("network.view.aria")}
                             options={viewOptions}
                         />
-                        <NativeSelect value={view} onChange={(e) => setView(e.target.value as NetworkView)} aria-label={t("network.view.aria")} className="h-8 w-auto min-w-0 max-w-full text-sm @lg:hidden">
+                        <SelectBox value={view} onValueChange={(v) => setView(v as NetworkView)} aria-label={t("network.view.aria")} className="h-8 w-auto min-w-0 max-w-full text-sm @lg:hidden">
                             {viewOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                        </NativeSelect>
+                        </SelectBox>
                         {view === "tree" && (
                             <>
                                 <Segmented
@@ -368,9 +368,9 @@ function NetworkInner() {
                                     aria-label={t("network.filterAria")}
                                     options={filterOptions}
                                 />
-                                <NativeSelect value={filter} onChange={(e) => setFilter(e.target.value as TopologyFilter)} aria-label={t("network.filterAria")} className="h-8 w-auto min-w-0 max-w-full text-sm @2xl:hidden">
+                                <SelectBox value={filter} onValueChange={(v) => setFilter(v as TopologyFilter)} aria-label={t("network.filterAria")} className="h-8 w-auto min-w-0 max-w-full text-sm @2xl:hidden">
                                     {filterOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                                </NativeSelect>
+                                </SelectBox>
                             </>
                         )}
                         {view === "tree" && !filtering && (

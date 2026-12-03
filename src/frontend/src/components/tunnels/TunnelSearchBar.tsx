@@ -7,7 +7,7 @@
 import React, { useEffect } from "react";
 import { Ghost, ListFilter, Sandwich, Search, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -123,13 +123,13 @@ export function TunnelSearchBar({ query, onQueryChange, invalid, reply, sort, on
                 <div className="ml-auto flex items-center gap-2">
                     <label className="flex items-center gap-2 text-xs text-muted-foreground">
                         <span className="hidden sm:inline">{t("tunnels.sortLabel")}</span>
-                        <NativeSelect value={sort} onChange={(e) => onSortChange(e.target.value as TunnelSort)} aria-label={t("tunnels.sortLabel")} className="w-52">
+                        <SelectBox value={sort} onValueChange={(v) => onSortChange(v as TunnelSort)} aria-label={t("tunnels.sortLabel")} className="w-52">
                             {TUNNEL_SORTS.map((s) => (
                                 <option key={s} value={s}>
                                     {t(SORT_LABEL[s])}
                                 </option>
                             ))}
-                        </NativeSelect>
+                        </SelectBox>
                     </label>
                     {viewToggle}
                 </div>

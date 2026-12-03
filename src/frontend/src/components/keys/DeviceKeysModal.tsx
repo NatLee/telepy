@@ -40,7 +40,7 @@ import {
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { NavTabLabel, NavTabs } from "@/components/ui/nav-tabs";
 import { Chip, SectionHeading } from "@/components/ui/section";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
@@ -180,11 +180,11 @@ function PlacementDialog({ d, isOpen, onClose }: { d: DeviceKeys; isOpen: boolea
                     {listed.length > 1 && (
                         <label className="flex items-center gap-2 text-sm text-muted-foreground">
                             {t("keys.place.pickKey")}
-                            <NativeSelect value={String(key.id)} onChange={(e) => setKeyId(Number(e.target.value))} className="h-8 max-w-xs">
+                            <SelectBox value={String(key.id)} onValueChange={(v) => setKeyId(Number(v))} className="h-8 max-w-xs">
                                 {listed.map((k) => (
                                     <option key={k.id} value={k.id}>{k.name}</option>
                                 ))}
-                            </NativeSelect>
+                            </SelectBox>
                         </label>
                     )}
                     <KeyPlacementFlow keyLabel={key.name} listLabel={d.tunnel.host_friendly_name} placements={placeKey(accounts, allowedIds, key.accounts)} />

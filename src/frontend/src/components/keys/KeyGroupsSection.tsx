@@ -11,7 +11,7 @@ import { Button } from "@/components/ui/button";
 import { ViewToggle } from "@/components/ui/ViewToggle";
 import { useViewMode } from "@/hooks/useViewMode";
 import { Modal } from "@/components/ui/Modal";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Chip } from "@/components/ui/section";
 import { TunnelLabels } from "@/components/tunnels/TunnelTags";
@@ -279,11 +279,11 @@ function KeyGroupsInfo({ open, onClose, groups, keys, tunnelGroups, devices }: {
                         <div className="flex flex-wrap items-center gap-2">
                             <span className="text-sm text-foreground">{t("groups.info.yours")}</span>
                             {groups.length > 1 && (
-                                <NativeSelect value={group.id} onChange={(e) => setPicked(Number(e.target.value))} aria-label={t("groups.info.pick")} className="w-56">
+                                <SelectBox value={group.id} onValueChange={(v) => setPicked(Number(v))} aria-label={t("groups.info.pick")} className="w-56">
                                     {groups.map((g) => (
                                         <option key={g.id} value={g.id}>{g.name}</option>
                                     ))}
-                                </NativeSelect>
+                                </SelectBox>
                             )}
                         </div>
                         <KeyGroupFlow group={group} keys={keys} tunnelGroups={tunnelGroups} devices={devices} />

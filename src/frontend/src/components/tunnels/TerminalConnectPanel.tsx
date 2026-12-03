@@ -17,7 +17,7 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
 import { BrowserNode, DeviceNode, NodeField, TelepyNode } from "@/components/flow/ConnectNodes";
 import { RequestAccessDialog } from "@/components/tunnels/AccessRequests";
@@ -119,14 +119,14 @@ export function TerminalConnectPage() {
                                             </Link>
                                         ) : undefined}
                                     >
-                                        <NativeSelect id="term-target" value={host ? String(host.id) : ""} onChange={(e) => actions.setHost(e.target.value ? Number(e.target.value) : null)} disabled={!tunnel}>
+                                        <SelectBox id="term-target" value={host ? String(host.id) : ""} onValueChange={(v) => actions.setHost(v ? Number(v) : null)} disabled={!tunnel}>
                                             <option value="">{t("connect.targetDevice")}</option>
                                             {tunnel?.hosts.map((h) => (
                                                 <option key={h.id} value={h.id}>
                                                     {hostName(h)}{hostName(h) !== h.address ? ` (${h.address})` : ""}{hasSsh(h) ? " · SSH" : ""}
                                                 </option>
                                             ))}
-                                        </NativeSelect>
+                                        </SelectBox>
                                     </NodeField>
                                     {host && (
                                         <NodeField id="term-login" label={t("connect.login")} hint={loginOk ? undefined : t("network.loginHint")}>

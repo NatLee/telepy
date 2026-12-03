@@ -1,9 +1,9 @@
 /**
- * Tapi：Telepy 的吉祥物（像素畫，格子在 lib/mascot.ts，與 CLI / gateway 的終端機版同一份）。只出現在彩蛋裡。
+ * Tapi：Telepy 的吉祥物（像素畫，格子在 lib/mascot.ts，與 CLI / gateway 的終端機版同一份）。出現在彩蛋裡，以及少數指定的地方（空的下拉選單）。
  * 十字髮夾的顏色跟著帳號、節日會換裝（hooks/useTapi）；`look` 可以指定別的（選色時的預覽）。
  * 顏色固定、不跟主題走，跟 logo 方塊一樣是插圖；`crispEdges` 讓任何大小都是清楚的方格。
  * Tapi, Telepy's mascot, as pixel art (grids in lib/mascot.ts, shared with the CLI / gateway terminal version); it
- * only appears in easter eggs. The clips follow the account's colour and festivals dress it up (hooks/useTapi);
+ * appears in easter eggs and in the few places chosen for it (the empty dropdown menu). The clips follow the account's colour and festivals dress it up (hooks/useTapi);
  * `look` overrides that (the colour picker's previews). Fixed colours like the logo tile; `crispEdges` keeps the
  * squares sharp at any size.
  */

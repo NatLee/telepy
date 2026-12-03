@@ -9,7 +9,7 @@
  */
 import React from "react";
 import { Laptop, Server } from "lucide-react";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { FlowNode } from "@/components/flow/PathFlow";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -71,20 +71,20 @@ export function DeviceNode({ tunnels, tunnel, onTunnel, account, onAccount, onli
             control={
                 <div className="grid gap-2.5 sm:grid-cols-2 @3xl:grid-cols-1">
                     <NodeField id={`${idPrefix}-device`} label={t("connect.device")}>
-                        <NativeSelect id={`${idPrefix}-device`} value={tunnel ? String(tunnel.id) : ""} onChange={(e) => onTunnel(Number(e.target.value))}>
+                        <SelectBox id={`${idPrefix}-device`} value={tunnel ? String(tunnel.id) : ""} onValueChange={(v) => onTunnel(Number(v))}>
                             {!tunnel && <option value="">—</option>}
                             {tunnels.map((tn) => (
                                 <option key={tn.id} value={tn.id}>
                                     {tn.name}{tn.online === false ? ` · ${t("desktop.offlineShort")}` : ""}
                                 </option>
                             ))}
-                        </NativeSelect>
+                        </SelectBox>
                     </NodeField>
                     <NodeField id={`${idPrefix}-account`} label={t("connect.account")} hint={noAccounts ? t("connect.noAccountHint") : accountHint}>
-                        <NativeSelect id={`${idPrefix}-account`} value={account} onChange={(e) => onAccount(e.target.value)} disabled={!tunnel || noAccounts} className="font-mono">
+                        <SelectBox id={`${idPrefix}-account`} value={account} onValueChange={(v) => onAccount(v)} disabled={!tunnel || noAccounts} className="font-mono" menuClassName="font-mono">
                             {(noAccounts || !tunnel) && <option value="">—</option>}
                             {tunnel?.usernames.map((u) => <option key={u} value={u}>{u}</option>)}
-                        </NativeSelect>
+                        </SelectBox>
                     </NodeField>
                 </div>
             }

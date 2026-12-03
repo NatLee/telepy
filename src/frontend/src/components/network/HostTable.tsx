@@ -11,7 +11,7 @@
  */
 import React, { useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Pagination } from "@/components/ui/pagination";
 import { Segmented } from "@/components/ui/segmented";
 import { usePagination } from "@/hooks/usePagination";
@@ -126,17 +126,17 @@ export function HostTable({ rows, pageKey, selectedHostId, isOnline, onOpenHost,
                 <div className="hidden max-w-full overflow-x-auto @2xl:block">
                     <Segmented size="sm" value={k} onChange={setKind} options={kindOptions} aria-label={t("network.table.kindAria")} />
                 </div>
-                <NativeSelect value={k} onChange={(e) => setKind(e.target.value as HostKind | "all")} aria-label={t("network.table.kindAria")} className="h-8 w-auto min-w-0 max-w-full text-sm @2xl:hidden">
+                <SelectBox value={k} onValueChange={(v) => setKind(v as HostKind | "all")} aria-label={t("network.table.kindAria")} className="h-8 w-auto min-w-0 max-w-full text-sm @2xl:hidden">
                     {kindOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                </NativeSelect>
-                <NativeSelect value={deviceId === null ? "all" : String(deviceId)} onChange={(e) => setDevice(e.target.value)} aria-label={t("network.table.deviceAria")} className="h-8 w-auto min-w-0 max-w-full text-sm">
+                </SelectBox>
+                <SelectBox value={deviceId === null ? "all" : String(deviceId)} onValueChange={(v) => setDevice(v)} aria-label={t("network.table.deviceAria")} className="h-8 w-auto min-w-0 max-w-full text-sm">
                     <option value="all">{t("network.table.allDevices", { count: devices.length })}</option>
                     {devices.map((d) => <option key={d.tn.id} value={d.tn.id}>{`${d.tn.name} (${d.count})`}</option>)}
-                </NativeSelect>
+                </SelectBox>
                 {/* 窄的時候沒有表頭，排序用下拉。/ Narrow: no header row, so sorting is a select. */}
-                <NativeSelect value={sort} onChange={(e) => onSort(e.target.value as HostSort)} aria-label={t("network.table.sortAria")} className="h-8 w-auto min-w-0 max-w-full text-sm @3xl:hidden">
+                <SelectBox value={sort} onValueChange={(v) => onSort(v as HostSort)} aria-label={t("network.table.sortAria")} className="h-8 w-auto min-w-0 max-w-full text-sm @3xl:hidden">
                     {HOST_SORTS.map((s) => <option key={s} value={s}>{t("network.table.sortBy", { field: t(SORT_LABEL[s]) })}</option>)}
-                </NativeSelect>
+                </SelectBox>
                 <span className="ml-auto text-xs tabular-nums text-muted-foreground">{t("network.table.count", { count: shown.length })}</span>
             </div>
 

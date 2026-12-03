@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Field } from "@/components/ui/field";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Segmented } from "@/components/ui/segmented";
 import { Section } from "@/components/ui/section";
 import { Modal } from "@/components/ui/Modal";
@@ -166,9 +166,9 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                                         <span className="tabular-nums text-foreground">{g.allowed_target_usernames.length}</span>
                                         {canAdd && <Pencil size={12} aria-hidden />}
                                     </button>
-                                    <NativeSelect
+                                    <SelectBox
                                         value={g.permission_type}
-                                        onChange={(e) => void update(g.id, { permission_type: e.target.value as SharePermission })}
+                                        onValueChange={(v) => void update(g.id, { permission_type: v as SharePermission })}
                                         disabled={!canAdd || busy}
                                         aria-label={t("share.thPermission")}
                                         className="h-8 w-28 text-xs"
@@ -176,7 +176,7 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                                         {(Object.keys(PERM_KEY) as SharePermission[]).map((p) => (
                                             <option key={p} value={p}>{t(PERM_KEY[p])}</option>
                                         ))}
-                                    </NativeSelect>
+                                    </SelectBox>
                                     {manage && (
                                         <Button
                                             variant="ghost"
@@ -241,11 +241,11 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                                 )}
                             </fieldset>
                             <Field label={t("share.thPermission")}>
-                                <NativeSelect value={perm} onChange={(e) => setPerm(e.target.value as SharePermission)}>
+                                <SelectBox value={perm} onValueChange={(v) => setPerm(v as SharePermission)}>
                                     {(Object.keys(PERM_KEY) as SharePermission[]).map((p) => (
                                         <option key={p} value={p}>{t(PERM_KEY[p])}</option>
                                     ))}
-                                </NativeSelect>
+                                </SelectBox>
                             </Field>
                         </div>
                         {pick !== null && tunnelUsernames.length > 0 && (

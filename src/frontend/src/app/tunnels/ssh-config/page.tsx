@@ -25,7 +25,7 @@ import { IssuesPanel } from "@/components/sshconfig/IssuesPanel";
 import { HostEditorDialog } from "@/components/sshconfig/HostEditorDialog";
 import { CliPanel } from "@/components/sshconfig/CliPanel";
 import { EDITOR_TABS, useConfigEditor, type EditorTab } from "@/hooks/useConfigEditor";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { TIDY_EXAMPLE, tidyConfig } from "@/lib/sshConfigTidy";
@@ -125,11 +125,11 @@ function EditorPage() {
 
             {/* 手機：一行選單（五個分頁的日文標籤放不下一列）；平板：一列分頁。/ Phones: a one-line select; tablets: one row of tabs. */}
             <div className="sm:hidden">
-                <NativeSelect value={ed.tab} onChange={(e) => ed.setTab(e.target.value as EditorTab)} aria-label={t("tidy.title")}>
+                <SelectBox value={ed.tab} onValueChange={(v) => ed.setTab(v as EditorTab)} aria-label={t("tidy.title")}>
                     {EDITOR_TABS.map((x) => (
                         <option key={x} value={x}>{tabLabel(x)}</option>
                     ))}
-                </NativeSelect>
+                </SelectBox>
             </div>
             <div className="max-sm:hidden lg:hidden">
                 <Segmented kind="tabs" aria-label={t("tidy.title")} value={ed.tab} onChange={ed.setTab} options={EDITOR_TABS.map((x) => ({ value: x, label: tabLabel(x) }))} />

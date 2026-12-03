@@ -15,7 +15,7 @@ import { Callout } from "@/components/ui/callout";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/Modal";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Pagination } from "@/components/ui/pagination";
 import { PeopleMembers } from "@/components/groups/PeopleMembers";
 import { usePagination, type PaginationState } from "@/hooks/usePagination";
@@ -62,18 +62,18 @@ export function ListControls({
     return (
         <div className="flex gap-2 px-1">
             {onSort && sort && (
-                <NativeSelect className="h-7 min-w-0 flex-1 text-xs" aria-label={sortLabel ?? t("members.sortAria")} value={sort} onChange={(e) => onSort(e.target.value as GroupSort)}>
+                <SelectBox className="h-7 min-w-0 flex-1 text-xs" aria-label={sortLabel ?? t("members.sortAria")} value={sort} onValueChange={(v) => onSort(v as GroupSort)}>
                     {GROUP_SORTS.map((s) => (
                         <option key={s} value={s}>{t(s === "name" ? "members.sortName" : "members.sortMembers")}</option>
                     ))}
-                </NativeSelect>
+                </SelectBox>
             )}
             {showSize && (
-                <NativeSelect className="h-7 w-28 shrink-0 text-xs" aria-label={t("ui.page.size")} value={pager.size} onChange={(e) => pager.setSize(Number(e.target.value))}>
+                <SelectBox className="h-7 w-28 shrink-0 text-xs" aria-label={t("ui.page.size")} value={pager.size} onValueChange={(v) => pager.setSize(Number(v))}>
                     {pager.sizes.map((n) => (
                         <option key={n} value={n}>{t("ui.page.sizeOption", { size: n })}</option>
                     ))}
-                </NativeSelect>
+                </SelectBox>
             )}
         </div>
     );

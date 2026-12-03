@@ -11,7 +11,7 @@ import { Modal } from "@/components/ui/Modal";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { Input } from "@/components/ui/input";
 import { Field } from "@/components/ui/field";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Terminal, Monitor, RefreshCw, Cog, Container, FileCode, Link2, Loader2, Rocket, Info } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -132,13 +132,13 @@ export function ServerScriptModal({ isOpen, onClose, tunnelId, sshPort: defaultS
                 {activeTab === "autossh-service" && (
                     usernames.length > 0 ? (
                         <Field id="script-username" label={t("scripts.targetUsername")} hint={t("scripts.usernameHelper")}>
-                            <NativeSelect value={selectedUsernameId ?? ""} onChange={(e) => setSelectedUsernameId(Number(e.target.value))}>
+                            <SelectBox value={selectedUsernameId ?? ""} onValueChange={(v) => setSelectedUsernameId(Number(v))}>
                                 {usernames.map((u) => (
                                     <option key={u.id} value={u.id}>
                                         {u.username}{u.created_by ? ` ${t("common.byUser", { user: u.created_by })}` : ""}
                                     </option>
                                 ))}
-                            </NativeSelect>
+                            </SelectBox>
                         </Field>
                     ) : (
                         <Callout tone="warning">

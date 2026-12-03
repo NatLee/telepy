@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Field } from "@/components/ui/field";
 import { Modal } from "@/components/ui/Modal";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Chip } from "@/components/ui/section";
 import { Switch } from "@/components/ui/switch";
 import { useAuth } from "@/lib/auth";
@@ -147,10 +147,10 @@ export function OptOutInfoDialog({ isOpen, onClose, hooks }: { isOpen: boolean; 
                 <div className="space-y-4">
                     <div className="grid gap-3 sm:grid-cols-2">
                         <Field label={t("webhooks.optout.pickHook")}>
-                            <NativeSelect
+                            <SelectBox
                                 value={hook.id}
-                                onChange={(e) => {
-                                    setHookId(Number(e.target.value));
+                                onValueChange={(v) => {
+                                    setHookId(Number(v));
                                     setTunnelId(null);
                                 }}
                             >
@@ -160,16 +160,16 @@ export function OptOutInfoDialog({ isOpen, onClose, hooks }: { isOpen: boolean; 
                                         {hookMode(h) === "enforced" ? ` (${t("webhooks.mode.enforced")})` : ""}
                                     </option>
                                 ))}
-                            </NativeSelect>
+                            </SelectBox>
                         </Field>
                         <Field label={t("webhooks.optout.pickTunnel")}>
-                            <NativeSelect value={tunnel.id} onChange={(e) => setTunnelId(Number(e.target.value))} disabled={pick?.example}>
+                            <SelectBox value={tunnel.id} onValueChange={(v) => setTunnelId(Number(v))} disabled={pick?.example}>
                                 {pick?.tunnels.map((x) => (
                                     <option key={x.id} value={x.id}>
                                         {x.name}
                                     </option>
                                 ))}
-                            </NativeSelect>
+                            </SelectBox>
                         </Field>
                     </div>
                     {!anyMine && <Callout tone="info">{t("webhooks.optout.noTunnels")}</Callout>}

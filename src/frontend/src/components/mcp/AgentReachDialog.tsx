@@ -15,7 +15,7 @@ import { TelepyGlyph } from "@/components/brand/TelepyGlyph";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/section";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { SCOPE_META } from "@/components/oauth/ConnectFlow";
 import { apiFetch } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
@@ -135,14 +135,14 @@ export function AgentReachDialog({ isOpen, onClose }: { isOpen: boolean; onClose
             toolbar={
                 <label className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
                     {t("mcp.reach.pickApp")}
-                    <NativeSelect value={picked} onChange={(e) => setPicked(e.target.value)} className="h-9 w-64 max-w-full">
+                    <SelectBox value={picked} onValueChange={(v) => setPicked(v)} className="h-9 w-64 max-w-full">
                         <option value="">{t("mcp.reach.everything")}</option>
                         {(grants ?? []).map((g) => (
                             <option key={g.id} value={String(g.id)}>
                                 {g.client_name}
                             </option>
                         ))}
-                    </NativeSelect>
+                    </SelectBox>
                 </label>
             }
             footer={<Button onClick={onClose}>{t("common.close")}</Button>}

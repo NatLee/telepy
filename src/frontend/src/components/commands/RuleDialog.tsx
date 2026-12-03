@@ -23,7 +23,7 @@ import { StepTabs, type StepTab } from "@/components/ui/step-tabs";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { RULE_PRESETS, WHO_KEY, formatWait, newRuleInput, pickableIds, ruleToInput, timeoutChoices, tunnelPickable } from "@/lib/commandRules";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { RuleErrors } from "@/hooks/useCommandRulesPage";
@@ -403,9 +403,9 @@ function RuleForm({ isOpen, onClose, rule, scope, startTunnel, tunnels, approver
 
                     {input.action === "approve" && (
                         <Field label={t("commands.form.wait")} error={errors.approval_timeout} hint={t("commands.form.waitHint")}>
-                            <NativeSelect
+                            <SelectBox
                                 value={input.approval_timeout ?? ""}
-                                onChange={(e) => set("approval_timeout", e.target.value ? Number(e.target.value) : null)}
+                                onValueChange={(v) => set("approval_timeout", v ? Number(v) : null)}
                                 className="h-9 w-full sm:w-72"
                                 aria-label={t("commands.form.wait")}
                             >
@@ -417,7 +417,7 @@ function RuleForm({ isOpen, onClose, rule, scope, startTunnel, tunnels, approver
                                             {formatWait(secs, locale)}
                                         </option>
                                     ))}
-                            </NativeSelect>
+                            </SelectBox>
                         </Field>
                     )}
 

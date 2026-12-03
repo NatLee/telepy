@@ -17,7 +17,7 @@ import { Callout } from "@/components/ui/callout";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/Modal";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Chip } from "@/components/ui/section";
 import { Segmented } from "@/components/ui/segmented";
 import { Switch } from "@/components/ui/switch";
@@ -202,22 +202,22 @@ function WebhookForm({ isOpen, onClose, hook, scope, catalog, tunnels, language,
                     </Field>
                     <div className="grid gap-4 sm:grid-cols-2">
                         <Field label={t("webhooks.form.format")} error={errors.format}>
-                            <NativeSelect value={input.format} onChange={(e) => set("format", e.target.value as WebhookInput["format"])}>
+                            <SelectBox value={input.format} onValueChange={(v) => set("format", v as WebhookInput["format"])}>
                                 {FORMATS.map((f) => (
                                     <option key={f} value={f}>
                                         {f === "auto" && detected ? t("webhooks.format.autoDetected", { service: FORMAT_SHORT[detected] }) : t(FORMAT_KEY[f])}
                                     </option>
                                 ))}
-                            </NativeSelect>
+                            </SelectBox>
                         </Field>
                         <Field label={t("webhooks.form.language")} error={errors.language} hint={t("webhooks.form.languageHint")}>
-                            <NativeSelect value={input.language} onChange={(e) => set("language", e.target.value as WebhookLanguage)}>
+                            <SelectBox value={input.language} onValueChange={(v) => set("language", v as WebhookLanguage)}>
                                 {LANGUAGES.map((l) => (
                                     <option key={l.value} value={l.value}>
                                         {l.label}
                                     </option>
                                 ))}
-                            </NativeSelect>
+                            </SelectBox>
                         </Field>
                     </div>
                     <Field label={t("webhooks.form.name")} addon={t("webhooks.form.optional")} error={errors.name}>
@@ -306,13 +306,13 @@ function WebhookForm({ isOpen, onClose, hook, scope, catalog, tunnels, language,
                     </div>
                 {showDelay && (
                     <Field label={t("webhooks.form.delay")} error={errors.delay} hint={t("webhooks.form.delayHint")}>
-                        <NativeSelect value={String(input.delay)} onChange={(e) => set("delay", Number(e.target.value))} className="sm:w-60">
+                        <SelectBox value={String(input.delay)} onValueChange={(v) => set("delay", Number(v))} className="sm:w-60">
                             {delays.map((d) => (
                                 <option key={d} value={d}>
                                     {delayLabel(d)}
                                 </option>
                             ))}
-                        </NativeSelect>
+                        </SelectBox>
                     </Field>
                 )}
                 </section>

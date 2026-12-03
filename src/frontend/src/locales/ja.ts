@@ -4622,6 +4622,7 @@ export const ja: Record<TranslationKey, string> = {
     "ui.wsOffline": "オフライン",
     "ui.wsOfflineHint": "リアルタイム更新が停止し、自動では再試行しません。クリックで再接続するか、ページを再読み込みしてください。",
     "ui.wsReconnectNow": "今すぐ再接続",
+    "ui.selectEmpty": "まだ選べる項目がありません",
     "ui.viewToggle": "表示切り替え",
     "ui.cardView": "カード表示",
     "ui.listView": "リスト表示",

@@ -11,7 +11,7 @@ import React, { useCallback, useDeferredValue, useMemo, useState } from "react";
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Segmented } from "@/components/ui/segmented";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
@@ -118,9 +118,9 @@ export function KeyListFilterBar({ filter }: { filter: KeyListFilterState }) {
                         className="hidden sm:inline-flex"
                         options={shown.map((b) => ({ value: b.value, label: `${t(b.label)} (${filter.counts[b.value]})` }))}
                     />
-                    <NativeSelect
+                    <SelectBox
                         value={filter.bucket}
-                        onChange={(e) => filter.setBucket(e.target.value as KeyListBucket)}
+                        onValueChange={(v) => filter.setBucket(v as KeyListBucket)}
                         aria-label={t("keys.list.bucketAria")}
                         className="w-auto min-w-0 sm:hidden h-8"
                     >
@@ -129,16 +129,16 @@ export function KeyListFilterBar({ filter }: { filter: KeyListFilterState }) {
                                 {`${t(b.label)} (${filter.counts[b.value]})`}
                             </option>
                         ))}
-                    </NativeSelect>
+                    </SelectBox>
                 </>
             )}
-            <NativeSelect value={filter.sort} onChange={(e) => filter.setSort(e.target.value as KeyListSort)} aria-label={t("keys.list.sort")} className="w-auto h-8">
+            <SelectBox value={filter.sort} onValueChange={(v) => filter.setSort(v as KeyListSort)} aria-label={t("keys.list.sort")} className="w-auto h-8">
                 {SORTS.map((s) => (
                     <option key={s.value} value={s.value}>
                         {t(s.label)}
                     </option>
                 ))}
-            </NativeSelect>
+            </SelectBox>
         </div>
     );
 }

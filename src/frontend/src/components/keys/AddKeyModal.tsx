@@ -11,7 +11,7 @@ import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Textarea } from "@/components/ui/textarea";
 import { Callout } from "@/components/ui/callout";
 import { useI18n } from "@/lib/i18n";
@@ -185,12 +185,12 @@ export function AddKeyModal({
                     {keyGroups.length > 0 && (
                         <div className="space-y-2">
                             <Label htmlFor="add-key-group">{t("groups.key.field")}</Label>
-                            <NativeSelect id="add-key-group" value={groupId ?? ""} onChange={(e) => setGroupId(e.target.value ? Number(e.target.value) : null)}>
+                            <SelectBox id="add-key-group" value={groupId ?? ""} onValueChange={(v) => setGroupId(v ? Number(v) : null)}>
                                 <option value="">{t("groups.key.fieldNone")}</option>
                                 {keyGroups.map((g) => (
                                     <option key={g.id} value={g.id}>{g.name}</option>
                                 ))}
-                            </NativeSelect>
+                            </SelectBox>
                             <p className="text-xs text-muted-foreground">{t("groups.key.fieldHint")}</p>
                         </div>
                     )}

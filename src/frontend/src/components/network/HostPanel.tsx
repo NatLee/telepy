@@ -19,7 +19,7 @@ import { Badge } from "@/components/ui/badge";
 import { Callout } from "@/components/ui/callout";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Segmented } from "@/components/ui/segmented";
 import { LanCommands } from "@/components/network/LanCommands";
 import { HostPorts } from "@/components/network/HostPorts";
@@ -219,9 +219,9 @@ export function HostPanel({ host, tunnel, online, sessions, initialTab = "termin
             {tunnel.usernames.length > 1 && (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-4 py-2">
                     <Label htmlFor="lan-jump" className="text-sm font-normal text-muted-foreground">{t("network.jumpAccount")}</Label>
-                    <NativeSelect id="lan-jump" value={deviceUser ?? tunnel.usernames[0]} onChange={(e) => setDeviceUser(e.target.value)} className="min-w-0 max-w-full font-mono [&_select]:h-8">
+                    <SelectBox id="lan-jump" value={deviceUser ?? tunnel.usernames[0]} onValueChange={(v) => setDeviceUser(v)} className="h-8 min-w-0 max-w-full font-mono" menuClassName="font-mono">
                         {tunnel.usernames.map((u) => <option key={u} value={u}>{u}</option>)}
-                    </NativeSelect>
+                    </SelectBox>
                     <span className="basis-full text-xs text-muted-foreground @md:basis-auto">{t("network.jumpAccountAll")}</span>
                 </div>
             )}

@@ -29,7 +29,7 @@ import { Button } from "@/components/ui/button";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { Callout } from "@/components/ui/callout";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { SectionHeading } from "@/components/ui/section";
 import { Segmented } from "@/components/ui/segmented";
 import { useCommandRulesPage, type RulesView } from "@/hooks/useCommandRulesPage";
@@ -194,9 +194,9 @@ export function CommandRulesView({ view }: { view: RulesView }) {
                         aria-label={t("commands.title")}
                     />
                 )}
-                <NativeSelect
+                <SelectBox
                     value={page.tunnelId ?? ""}
-                    onChange={(e) => page.go({ tunnel: e.target.value ? Number(e.target.value) : null })}
+                    onValueChange={(v) => page.go({ tunnel: v ? Number(v) : null })}
                     className="h-9 w-60 max-w-full"
                     aria-label={t("commands.scopeLabel")}
                 >
@@ -206,7 +206,7 @@ export function CommandRulesView({ view }: { view: RulesView }) {
                             {x.name}
                         </option>
                     ))}
-                </NativeSelect>
+                </SelectBox>
                 {site && (
                     <Link href="/tunnels/settings?tab=commands" className="ml-auto text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground">
                         {t("commands.admin.settingsLink")}

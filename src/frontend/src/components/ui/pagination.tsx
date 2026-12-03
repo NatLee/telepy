@@ -7,7 +7,7 @@
 import React from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { pageWindow } from "@/lib/pagination";
@@ -52,13 +52,13 @@ export function Pagination({
         <nav aria-label={t("ui.page.aria")} className={cn("flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-muted-foreground", className)}>
             <span className="tabular-nums">{t("ui.page.range", { from: pager.from, to: pager.to, total: pager.total })}</span>
             <div className="flex flex-wrap items-center gap-2">
-                <NativeSelect value={pager.size} onChange={(e) => pager.setSize(Number(e.target.value))} aria-label={t("ui.page.size")} className="w-auto h-8 text-xs">
+                <SelectBox value={pager.size} onValueChange={(v) => pager.setSize(Number(v))} aria-label={t("ui.page.size")} className="w-auto h-8 text-xs">
                     {pager.sizes.map((n) => (
                         <option key={n} value={n}>
                             {t("ui.page.sizeOption", { size: n })}
                         </option>
                     ))}
-                </NativeSelect>
+                </SelectBox>
                 {pager.count > 1 && (
                     <div className="flex items-center gap-0.5">
                         <Button variant="ghost" size="icon-sm" disabled={pager.page <= 1} onClick={() => go(pager.page - 1)} aria-label={t("ui.page.prev")} title={t("ui.page.prev")}>

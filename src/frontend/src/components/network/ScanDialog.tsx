@@ -9,7 +9,7 @@
  */
 import React, { useEffect, useRef, useState } from "react";
 import { Radar, Loader2, Repeat } from "lucide-react";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { ScheduleTimeline } from "@/components/network/ScheduleTimeline";
 import { EVERY, everyKey, scheduleChanged } from "@/lib/lanSchedule";
 import { useNow } from "@/hooks/useNow";
@@ -164,9 +164,9 @@ function ScanForm({ tunnel, onClose, startScan, saveSchedule, focusSchedule }: P
                 <div ref={repeatRef} className="space-y-2 rounded-lg border border-border p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <Label htmlFor="scan-every" className="flex items-center gap-1.5"><Repeat size={14} className="text-muted-foreground" /> {t("network.schedule.title")}</Label>
-                        <NativeSelect id="scan-every" value={String(every)} onChange={(e) => setEvery(Number(e.target.value))} className="h-8 w-auto min-w-0 text-sm">
+                        <SelectBox id="scan-every" value={String(every)} onValueChange={(v) => setEvery(Number(v))} className="h-8 w-auto min-w-0 text-sm">
                             {options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                        </NativeSelect>
+                        </SelectBox>
                     </div>
                     <p className="text-xs text-muted-foreground">{every === 0 ? t("network.schedule.offHint") : t("network.schedule.hint")}</p>
                     {every > 0 && <ScheduleTimeline lastAt={saved?.last_at ?? null} nextAt={nextAt} everySecs={every} now={now} />}

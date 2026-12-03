@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Chip } from "@/components/ui/section";
 import { Segmented } from "@/components/ui/segmented";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Switch } from "@/components/ui/switch";
 import { TelepyGlyph } from "@/components/brand/TelepyGlyph";
 import { TransportVisibility, useHttps } from "@/components/tunnels/TransportVisibility";
@@ -399,13 +399,13 @@ export function WayInInfoDialog({ isOpen, onClose, current, sshPort, onPick, dev
                         onChange={setViewed}
                         options={WAY_CHOICES.map((w) => ({ value: w, label: label(w) }))}
                     />
-                    <NativeSelect className="sm:hidden" aria-label={t("wayIn.pickAria")} value={viewed} onChange={(e) => setViewed(e.target.value as WayInSetup)}>
+                    <SelectBox className="sm:hidden" aria-label={t("wayIn.pickAria")} value={viewed} onValueChange={(v) => setViewed(v as WayInSetup)}>
                         {WAY_CHOICES.map((w) => (
                             <option key={w} value={w}>
                                 {label(w)}
                             </option>
                         ))}
-                    </NativeSelect>
+                    </SelectBox>
                     {/* 開關只是模擬：明說只改圖、不動裝置，不然會被當成「把裝置的 port 擋掉」或「現在被擋」。
                         The switches are a simulation: say they only change the picture, or they read as blocking the
                         device's port or as a live status. */}

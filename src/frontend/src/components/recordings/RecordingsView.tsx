@@ -19,7 +19,7 @@ import { RefreshButton } from "@/components/ui/refresh-button";
 import { Callout } from "@/components/ui/callout";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Modal } from "@/components/ui/Modal";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Chip } from "@/components/ui/section";
 import { useRecordings } from "@/hooks/useRecordings";
 import { clock, parseCast, type Cast } from "@/lib/asciicast";
@@ -81,9 +81,9 @@ export function RecordingsView({ scope }: { scope: ViewScope }) {
             )}
 
             <div className="mb-4 flex flex-wrap items-center gap-2">
-                <NativeSelect
+                <SelectBox
                     value={tunnelId ?? ""}
-                    onChange={(e) => router.replace(e.target.value ? `${pathname}?tunnel=${e.target.value}` : pathname)}
+                    onValueChange={(v) => router.replace(v ? `${pathname}?tunnel=${v}` : pathname)}
                     className="h-9 w-56"
                     aria-label={t("recordings.filterTunnel")}
                 >
@@ -93,16 +93,16 @@ export function RecordingsView({ scope }: { scope: ViewScope }) {
                             {name}
                         </option>
                     ))}
-                </NativeSelect>
+                </SelectBox>
                 {site && (
-                    <NativeSelect value={userId ?? ""} onChange={(e) => setUserId(e.target.value ? Number(e.target.value) : null)} className="h-9 w-44" aria-label={t("recordings.filterUser")}>
+                    <SelectBox value={userId ?? ""} onValueChange={(v) => setUserId(v ? Number(v) : null)} className="h-9 w-44" aria-label={t("recordings.filterUser")}>
                         <option value="">{t("recordings.allUsers")}</option>
                         {people.map((u) => (
                             <option key={u.id} value={u.id}>
                                 {u.username}
                             </option>
                         ))}
-                    </NativeSelect>
+                    </SelectBox>
                 )}
                 <span className="ml-auto text-xs text-muted-foreground tabular-nums">{t("recordings.count", { count: list?.length ?? 0 })}</span>
             </div>

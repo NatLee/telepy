@@ -20,7 +20,7 @@ import { Callout } from "@/components/ui/callout";
 import { Chip } from "@/components/ui/section";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { IpPlace } from "@/components/ui/IpPlace";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Segmented } from "@/components/ui/segmented";
 import { PRESENCE_KINDS } from "@/components/tunnels/TunnelPresence";
 import { WatchInfoDialog } from "@/components/watch/WatchInfoDialog";
@@ -144,9 +144,9 @@ export function LiveSessionsView({ scope }: { scope: ViewScope }) {
                         options={KIND_FILTERS.map((k) => ({ value: k, label: k === "all" ? t("sessions.allKinds") : t(PRESENCE_KINDS[k].label) }))}
                     />
                 </div>
-                <NativeSelect
+                <SelectBox
                     value={tunnelParam ?? ""}
-                    onChange={(e) => setTunnel(e.target.value ? Number(e.target.value) : null)}
+                    onValueChange={(v) => setTunnel(v ? Number(v) : null)}
                     className="h-9 w-48"
                     aria-label={t("sessions.filterTunnel")}
                 >
@@ -156,16 +156,16 @@ export function LiveSessionsView({ scope }: { scope: ViewScope }) {
                             {x.name}
                         </option>
                     ))}
-                </NativeSelect>
+                </SelectBox>
                 {site && (
-                    <NativeSelect value={userId ?? ""} onChange={(e) => setUserId(e.target.value ? Number(e.target.value) : null)} className="h-9 w-44" aria-label={t("sessions.filterUser")}>
+                    <SelectBox value={userId ?? ""} onValueChange={(v) => setUserId(v ? Number(v) : null)} className="h-9 w-44" aria-label={t("sessions.filterUser")}>
                         <option value="">{t("sessions.allUsers")}</option>
                         {people.map((u) => (
                             <option key={u.id} value={u.id}>
                                 {u.username}
                             </option>
                         ))}
-                    </NativeSelect>
+                    </SelectBox>
                 )}
                 <Segmented
                     size="sm"

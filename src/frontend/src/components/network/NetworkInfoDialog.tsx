@@ -14,7 +14,7 @@ import { ArrowDownToLine, Globe, Monitor, Radar, Router, ScreenShare, Server, Te
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { FlowLink, FlowNode, FlowNow, FlowPath, FlowSteps, StateLine } from "@/components/flow/PathFlow";
 import { useFeatures } from "@/hooks/useFeatures";
 import { useI18n } from "@/lib/i18n";
@@ -85,16 +85,16 @@ function NetworkInfo({ onClose, tunnels, startTunnel, startHost, isOnline }: { o
                 <div className="grid gap-3 sm:grid-cols-2">
                     <label className="space-y-1.5 text-sm text-foreground">
                         <span>{t("network.flow.device")}</span>
-                        <NativeSelect value={tunnelId ?? ""} onChange={(e) => { setTunnelId(Number(e.target.value)); setHostId(null); }} className="w-full">
+                        <SelectBox value={tunnelId ?? ""} onValueChange={(v) => { setTunnelId(Number(v)); setHostId(null); }} className="w-full">
                             {tunnels.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-                        </NativeSelect>
+                        </SelectBox>
                     </label>
                     <label className="space-y-1.5 text-sm text-foreground">
                         <span>{t("network.flow.host")}</span>
-                        <NativeSelect value={hostId ?? ""} onChange={(e) => setHostId(e.target.value ? Number(e.target.value) : null)} className="w-full" disabled={!tn || tn.hosts.length === 0}>
+                        <SelectBox value={hostId ?? ""} onValueChange={(v) => setHostId(v ? Number(v) : null)} className="w-full" disabled={!tn || tn.hosts.length === 0}>
                             <option value="">{t("network.flow.noHost")}</option>
                             {tn?.hosts.map((h) => <option key={h.id} value={h.id}>{isOwn(h) ? t("network.own.chip") : `${hostName(h)} · ${h.address}`}</option>)}
-                        </NativeSelect>
+                        </SelectBox>
                     </label>
                 </div>
 

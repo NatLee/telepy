@@ -25,7 +25,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Segmented } from "@/components/ui/segmented";
 import { Chip } from "@/components/ui/section";
 import { Modal } from "@/components/ui/Modal";
@@ -790,12 +790,12 @@ function ConnectPanel({ state, actions, onInfo, onCompare }: { state: PageState;
 
                 {savedLogins.length > 0 && (
                     <Field label={t("desktop.field.saved")} hint={t(isRustDesk ? "desktop.field.savedHintRd" : "desktop.field.savedHint")}>
-                        <NativeSelect value={form.savedId ? String(form.savedId) : ""} onChange={(e) => actions.update({ savedId: e.target.value ? Number(e.target.value) : null })}>
+                        <SelectBox value={form.savedId ? String(form.savedId) : ""} onValueChange={(v) => actions.update({ savedId: v ? Number(v) : null })}>
                             <option value="">{t("desktop.field.savedNone")}</option>
                             {savedLogins.map((c) => (
                                 <option key={c.id} value={c.id}>{c.label}{c.login ? ` (${c.login})` : ""}</option>
                             ))}
-                        </NativeSelect>
+                        </SelectBox>
                     </Field>
                 )}
 

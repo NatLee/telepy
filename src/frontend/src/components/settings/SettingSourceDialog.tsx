@@ -16,7 +16,7 @@ import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Field } from "@/components/ui/field";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Chip, SectionHeading } from "@/components/ui/section";
 import type { SettingMeta } from "@/hooks/useSettingsPage";
 import type { SpotState } from "@/lib/flow";
@@ -161,13 +161,13 @@ export function SettingSourceDialog({
                 ) : (
                     <section className="space-y-3">
                         <Field label={t("settingsEnv.pick")}>
-                            <NativeSelect value={picked} onChange={(e) => setPicked(e.target.value)} className="w-full sm:w-auto sm:min-w-80">
+                            <SelectBox value={picked} onValueChange={(v) => setPicked(v)} className="w-full sm:w-auto sm:min-w-80">
                                 {keys.map((k) => (
                                     <option key={k} value={k}>
                                         {`${labelOf(k, meta[k])} — ${env[k].var}`}
                                     </option>
                                 ))}
-                            </NativeSelect>
+                            </SelectBox>
                         </Field>
                         {diagram(picked)}
                     </section>

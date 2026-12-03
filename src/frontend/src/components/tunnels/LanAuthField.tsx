@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/Modal";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/Toast";
 import { useSavedLogins, type SavedLogin } from "@/hooks/useSavedLogins";
@@ -53,13 +53,13 @@ export function LanAuthSelect({ tunnelId, hostId, hostName, login, value, onChan
     return (
         <>
             <div className="flex gap-2">
-                <NativeSelect id={id} value={known ? current : "telepy"} onChange={(e) => onChange(lanAuthFromValue(e.target.value))} disabled={disabled} className="min-w-0 flex-1">
+                <SelectBox id={id} value={known ? current : "telepy"} onValueChange={(v) => onChange(lanAuthFromValue(v))} disabled={disabled} className="min-w-0 flex-1">
                     <option value="telepy">{t("lanAuth.telepy")}</option>
                     <option value="prompt">{t("lanAuth.prompt")}</option>
                     {saved.list.map((c) => (
                         <option key={c.id} value={`cred:${c.id}`}>{t("lanAuth.savedOption", { name: savedLoginText(c) })}</option>
                     ))}
-                </NativeSelect>
+                </SelectBox>
                 <Button type="button" variant="outline" size="icon" className="size-9 shrink-0" onClick={() => setOpen(true)} disabled={disabled} title={t("lanAuth.save")} aria-label={t("lanAuth.save")}>
                     <Plus size={16} />
                 </Button>

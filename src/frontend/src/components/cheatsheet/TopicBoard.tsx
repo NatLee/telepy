@@ -57,7 +57,7 @@ import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
 import { Button } from "@/components/ui/button";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { FlagText } from "@/components/ui/flag-text";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { useI18n } from "@/lib/i18n";
 import { LOGIN_SCOPES, PLACEHOLDER, fillExample, githubActions, invokedCommands, shq, topicIntro, type CliContext, type CliNeed } from "@/lib/cliGuide";
 import type { CatalogueEntry, Way } from "@/lib/sheetCatalogue";
@@ -247,11 +247,11 @@ export function TopicBoard({ topic, entries, topics, way, onWay, context, onTopi
                 <Button variant="ghost" size="sm" onClick={onBack} className="-ml-2">
                     <ArrowLeft size={15} /> {t("sheet.topic.back")}
                 </Button>
-                <NativeSelect className="h-9 min-w-0 flex-1 basis-40" aria-label={t("cli.ex.topic")} value={topic} onChange={(e) => onTopic(e.target.value as CliTopicId)}>
+                <SelectBox className="h-9 min-w-0 flex-1 basis-40" aria-label={t("cli.ex.topic")} value={topic} onValueChange={(v) => onTopic(v as CliTopicId)}>
                     {topics.map((id) => (
                         <option key={id} value={id}>{t(topicLabel(id))}</option>
                     ))}
-                </NativeSelect>
+                </SelectBox>
             </div>
 
             <section className={cn(CARD, "min-w-0 space-y-4 p-4 sm:p-5")} aria-labelledby={headId}>
