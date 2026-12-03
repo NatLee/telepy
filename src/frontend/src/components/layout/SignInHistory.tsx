@@ -48,6 +48,7 @@ const REASON_KEYS: Record<string, TranslationKey> = {
     inactive: "security.signInReason.inactive",
     mfa_failed: "security.signInReason.mfa_failed",
     google_account_conflict: "security.signInReason.google_account_conflict",
+    google_account_taken: "security.signInReason.google_account_taken",
 };
 
 const COLLAPSED = 6;

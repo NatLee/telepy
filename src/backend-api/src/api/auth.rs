@@ -312,8 +312,8 @@ fn google_verify_error(e: &GoogleError) -> ApiError {
 #[utoipa::path(post, path = "/api/auth/google/token", tag = "Login", request_body = super::schemas::GoogleLoginRequest, responses(
     (status = 200, body = super::schemas::LoginResponse),
     (status = 400, description = "google_invalid / google_expired / google_no_email, or a missing credential", body = super::schemas::GoogleLoginError),
-    (status = 403, description = "google_domain_not_allowed / registration_closed / account_disabled", body = super::schemas::GoogleLoginError),
-    (status = 409, description = "google_account_conflict: the username belongs to a password account", body = super::schemas::GoogleLoginError),
+    (status = 403, description = "google_email_unverified / google_domain_not_allowed / registration_closed / account_disabled", body = super::schemas::GoogleLoginError),
+    (status = 409, description = "google_account_conflict: the username belongs to a password account; google_account_taken: it is linked to a different Google account", body = super::schemas::GoogleLoginError),
     (status = 500, description = "google_not_configured / google_client_mismatch (server configuration)", body = super::schemas::GoogleLoginError),
     (status = 502, description = "google_unreachable", body = super::schemas::GoogleLoginError),
 ))]
@@ -337,6 +337,16 @@ pub async fn google_sign_in(state: &AppState, claims: GoogleClaims, meta: &Clien
         tracing::error!("[AUTH][GOOGLE] Token has no `email` claim");
         return Err(google_error(StatusCode::BAD_REQUEST, "google_no_email", "Your Google account did not share an email address.", json!({})));
     };
+    // 沒驗證過的 email 不能拿來認人（名字、網域白名單都看它）。/ An unverified email can't identify anyone.
+    if claims.email_verified != Some(true) {
+        tracing::warn!(email, "[AUTH][GOOGLE] email not verified");
+        return Err(google_error(
+            StatusCode::FORBIDDEN,
+            "google_email_unverified",
+            "Your Google account's email address is not verified. Verify it with Google, then try again.",
+            json!({}),
+        ));
+    }
     let (account, domain) = email.split_once('@').expect("checked above");
     let settings = db::settings::get_solo(&state.db).await?;
     let allowed = settings.register_domains(&state.config.default_register_domains);
@@ -352,9 +362,34 @@ pub async fn google_sign_in(state: &AppState, claims: GoogleClaims, meta: &Clien
     let first_name = claims.given_name.clone().unwrap_or_default();
     let last_name = claims.family_name.clone().unwrap_or_default();
 
-    let user = match db::users::by_username(&state.db, account).await? {
-        Some(u) => u,
-        None => {
+    // 先認 Google 帳號本身（`sub` 不會變，email 會）：連過的就是那個帳號，不管現在的 email 長怎樣。
+    // 沒連過才看 email 的 @ 前面：同名帳號已經連了另一個 Google 帳號（例如另一個允許網域的同名信箱）就拒絕，
+    // 以前這裡只比對名字，別人的 Google 帳號就能登入進來。
+    // The Google account itself decides (`sub` never changes, the email may): a linked one gets its account whatever
+    // the email is now. Only an unlinked one falls back to the email's local part, and a same-named account linked
+    // to another Google account (say the same name at another allowed domain) is refused; matching the name alone
+    // used to let that other Google account in.
+    let linked = match db::users::social_by_uid(&state.db, "google", &claims.sub).await? {
+        Some(link) => db::users::by_id(&state.db, link.user_id).await?,
+        None => None,
+    };
+    let by_name = if linked.is_some() { None } else { db::users::by_username(&state.db, account).await? };
+    let user = match (linked, by_name) {
+        (Some(u), _) => u,
+        (None, Some(u)) => {
+            if db::users::social_for(&state.db, u.id, "google").await?.is_some() {
+                tracing::warn!(username = u.username, email, "[AUTH][GOOGLE] username is linked to another Google account");
+                sign_ins::record(state, u.id, meta, Attempt::failed("google", None, "google_account_taken")).await;
+                return Err(google_error(
+                    StatusCode::CONFLICT,
+                    "google_account_taken",
+                    format!("The account \"{}\" belongs to a different Google account. Sign in with that one, or ask an administrator.", u.username),
+                    json!({ "username": u.username }),
+                ));
+            }
+            u
+        }
+        (None, None) => {
             if !registration_allowed(state).await? {
                 tracing::warn!(email, "[AUTH][GOOGLE] registration disabled");
                 return Err(google_error(

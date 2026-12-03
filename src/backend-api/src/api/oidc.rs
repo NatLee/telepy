@@ -166,9 +166,10 @@ async fn plan(state: &AppState, p: &Provider, claims: &Claims) -> ApiResult<Plan
     }
     // SCIM 預先建好的帳號：同一個身分提供者建的，email 或使用者名稱對得上就接上。
     // An account this provider provisioned over SCIM: matched by email or username.
+    // 從 email 來的比對只在 email 驗證過時才算（`provisioned_keys`）。/ Email-derived keys count only when verified.
     let from = UsernameFrom::parse(&p.username_from).unwrap_or(UsernameFrom::Email);
-    let derived = proto::username_for(claims, from);
-    if let Some(uid) = db::scim::provisioned_for(&state.db, p.id, claims.email.as_deref(), derived.as_deref()).await? {
+    let (email, derived) = proto::provisioned_keys(claims, from);
+    if let Some(uid) = db::scim::provisioned_for(&state.db, p.id, email.as_deref(), derived.as_deref()).await? {
         if db::oidc::sub_for(&state.db, p.id, uid).await?.is_none() {
             if let Some(u) = db::users::by_id(&state.db, uid).await? {
                 return Ok(Plan::Provisioned(u));

@@ -58,3 +58,44 @@ async fn google_sign_in_outcomes() {
     let (status, body) = err(google_sign_in(&app.state, claims(Some("ada@gmail.com"), "g-1"), &ClientMeta::default()).await.unwrap_err());
     assert_eq!((status, body["code"].as_str()), (StatusCode::FORBIDDEN, Some("account_disabled")));
 }
+
+fn verified(email: &str, sub: &str, verified: Option<bool>) -> GoogleClaims {
+    GoogleClaims { email_verified: verified, ..claims(Some(email), sub) }
+}
+
+/// Google 帳號只能進「自己的」Telepy 帳號：以前只比對 email 的 @ 前面，`ada@corp.example`（另一個允許的網域、
+/// 另一個 Google 帳號）會直接登入 `ada@gmail.com` 建立的 `ada`。現在先認 Google 的 `sub`；同名帳號連的是別的
+/// Google 帳號就拒絕。email 沒驗證過的也不收。換了 email 的同一個 Google 帳號照樣進原本的帳號。
+/// A Google account signs in only to its own Telepy account: matching on the email's local part let `ada@corp.example`
+/// (another allowed domain, another Google account) into the `ada` made by `ada@gmail.com`. Now the `sub` decides; a
+/// same-named account linked to another Google account is refused, and so is an unverified email.
+#[tokio::test]
+async fn a_google_account_signs_in_only_to_its_own_telepy_account() {
+    let app = common::spawn().await;
+    let err = |e: telepy_server::error::ApiError| (e.status, e.body);
+    sqlx::query("UPDATE site_settings_sitesettings SET valid_register_domains = 'gmail.com,corp.example', allow_registration = 1")
+        .execute(&app.state.db.write)
+        .await
+        .unwrap();
+    let meta = ClientMeta::default();
+    google_sign_in(&app.state, verified("ada@gmail.com", "g-ada", Some(true)), &meta).await.unwrap();
+    let ada = db::users::by_username(&app.state.db, "ada").await.unwrap().unwrap();
+
+    // 另一個 Google 帳號、同樣的 @ 前面 → 拒絕，而不是登入 ada。/ Another Google account with the same local part → refused.
+    let (status, body) = err(google_sign_in(&app.state, verified("ada@corp.example", "g-other", Some(true)), &meta).await.unwrap_err());
+    assert_eq!((status, body["code"].as_str(), body["username"].as_str()), (StatusCode::CONFLICT, Some("google_account_taken"), Some("ada")), "{body}");
+
+    // email 沒驗證過 → 拒絕（也不建立帳號）。/ An unverified email → refused, nothing created.
+    for v in [Some(false), None] {
+        let (status, body) = err(google_sign_in(&app.state, verified("eve@gmail.com", "g-eve", v), &meta).await.unwrap_err());
+        assert_eq!((status, body["code"].as_str()), (StatusCode::FORBIDDEN, Some("google_email_unverified")), "{v:?} {body}");
+    }
+    assert!(db::users::by_username(&app.state.db, "eve").await.unwrap().is_none());
+
+    // 同一個 Google 帳號換了 email → 還是原本的 ada（認的是 sub）。/ The same Google account with a new email → still ada.
+    let ok = google_sign_in(&app.state, verified("ada.lovelace@corp.example", "g-ada", Some(true)), &meta).await.unwrap();
+    let jwt = ok["access_token"].as_str().unwrap();
+    let me = app.get("/api/auth/user/profile", Some(jwt)).await;
+    assert_eq!(me.json["username"].as_str(), Some(ada.username.as_str()), "{}", me.text);
+    assert!(db::users::by_username(&app.state.db, "ada.lovelace").await.unwrap().is_none(), "no second account");
+}

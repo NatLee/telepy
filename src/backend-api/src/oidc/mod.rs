@@ -242,6 +242,27 @@ pub fn username_for(claims: &Claims, from: UsernameFrom) -> Option<String> {
     }
 }
 
+/// 拿來找 SCIM 預建帳號的 (email, 使用者名稱)：從 email 來的（email 本身、取 @ 前面的名字）只有 `email_verified`
+/// 是 true 才算，否則同一個身分提供者裡的人改了自己的 email 就能接走別人的帳號。`preferred_username`（例如 Entra 的
+/// UPN，管理員管的）照用，所以不送 `email_verified` 的身分提供者照樣能用它對上。
+/// The (email, username) used to find an account provisioned over SCIM. Anything taken from the email (the email
+/// itself, a username from its local part) counts only when `email_verified` is true; otherwise anyone at the same
+/// provider could set their email to someone else's and take that account. `preferred_username` (an Entra UPN, which
+/// admins manage) still counts, so providers that never send `email_verified` can match through it.
+pub fn provisioned_keys(claims: &Claims, from: UsernameFrom) -> (Option<String>, Option<String>) {
+    let verified = claims.email_verified == Some(true);
+    let email = claims.email.clone().filter(|_| verified);
+    let from_email = || claims.email.as_deref().and_then(|e| e.split_once('@')).and_then(|(local, _)| clean_username(local)).filter(|_| verified);
+    let username = match from {
+        UsernameFrom::Email => from_email(),
+        UsernameFrom::PreferredUsername => {
+            let p = claims.preferred_username.as_deref().map(|p| p.split_once('@').map(|(l, _)| l).unwrap_or(p));
+            p.and_then(clean_username).or_else(from_email)
+        }
+    };
+    (email, username)
+}
+
 /// email 的網域（小寫）。/ The email's domain, lowercased.
 pub fn email_domain(email: &str) -> Option<String> {
     email.rsplit_once('@').map(|(_, d)| d.trim().to_ascii_lowercase()).filter(|d| !d.is_empty())
@@ -433,5 +454,24 @@ MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgoOS0b1VN1vPoF+hx
         assert_eq!(username_for(&c(Some("bob@x.org"), None), UsernameFrom::PreferredUsername).as_deref(), Some("bob"));
         assert_eq!(username_for(&c(None, None), UsernameFrom::Email), None);
         assert_eq!(username_for(&c(Some("陳 小明@x.org"), None), UsernameFrom::Email).as_deref(), Some("陳-小明"));
+    }
+
+    #[test]
+    fn provisioned_accounts_match_on_the_email_only_when_it_is_verified() {
+        let c = |verified: Option<bool>, pref: Option<&str>| Claims {
+            sub: "s".into(),
+            email: Some("alice@corp.example".into()),
+            email_verified: verified,
+            preferred_username: pref.map(String::from),
+            ..Default::default()
+        };
+        let keys = |claims: Claims, from| provisioned_keys(&claims, from);
+        assert_eq!(keys(c(Some(true), None), UsernameFrom::Email), (Some("alice@corp.example".into()), Some("alice".into())));
+        for v in [None, Some(false)] {
+            assert_eq!(keys(c(v, None), UsernameFrom::Email), (None, None), "{v:?}");
+            assert_eq!(keys(c(v, None), UsernameFrom::PreferredUsername), (None, None), "no preferred_username, an unverified email: nothing");
+            // Entra 不送 email_verified：UPN 照樣對得上。/ Entra sends no email_verified: the UPN still matches.
+            assert_eq!(keys(c(v, Some("alice@corp.example")), UsernameFrom::PreferredUsername), (None, Some("alice".into())));
+        }
     }
 }

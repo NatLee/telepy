@@ -614,8 +614,15 @@ async fn scim_provisions_accounts_and_groups_that_sso_then_signs_in_to() {
     let admin_id = app.get("/api/auth/user/profile", Some(&admin)).await.json["id"].as_i64().unwrap();
     assert_eq!(scim(&app, Method::GET, &format!("/Users/{admin_id}"), &token, None).await.status, StatusCode::NOT_FOUND, "only its own accounts");
 
+    // 沒驗證過的 email（沒給或 false）不能拿來接上預建帳號：同一個身分提供者裡的別人改了自己的 email 就會變成 alice。
+    // An unverified email (absent or false) can't claim the provisioned account: anyone at the same provider who set
+    // their email to hers would become alice.
+    for claims in [json!({"sub": "u-mallory", "email": "alice@corp.example"}), json!({"sub": "u-mallory", "email": "alice@corp.example", "email_verified": false})] {
+        let err = sign_in(&app, &idp, "corp", claims.clone()).await.unwrap_err();
+        assert_eq!(err, "sso_not_linked", "{claims}");
+    }
     // 第一次單一登入：接上預先建好的帳號（沒開建帳號也可以）。/ The first SSO sign-in takes the provisioned account.
-    let t = sign_in(&app, &idp, "corp", json!({"sub": "u-alice", "email": "alice@corp.example"})).await.unwrap();
+    let t = sign_in(&app, &idp, "corp", json!({"sub": "u-alice", "email": "alice@corp.example", "email_verified": true})).await.unwrap();
     assert_eq!(whoami(&app, &t).await, "alice");
 
     // Entra 的停用：op 大寫、字串布林。帳號停用、登入撤銷。/ Entra's deactivation: the account is disabled, sign-ins revoked.
