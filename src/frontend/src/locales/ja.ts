@@ -4590,7 +4590,7 @@ export const ja: Record<TranslationKey, string> = {
     "siteSettings.desktop_session_idle_timeout.label": "デスクトップのアイドルタイムアウト（秒）",
     "siteSettings.desktop_session_idle_timeout.description": "キーボード・マウス・クリップボードの入力がこの時間ないと切断します。0 = 切断しない。すぐに反映されます。",
     "siteSettings.desktop_clipboard.label": "デスクトップのクリップボードの上限",
-    "siteSettings.desktop_clipboard.description": "各ユーザーが許可できる最大の方向。各自がデスクトップページか設定で方向を選び、狭いほうが使われます。RDP / VNC はサーバーが制限し、ブラウザーの RustDesk はタブ側で適用します。新しいセッションから反映されます。",
+    "siteSettings.desktop_clipboard.description": "各ユーザーが許可できる最大の方向。各自がデスクトップページか設定で方向を選び、狭いほうが使われます。RDP / VNC はサーバーが制限し、ブラウザーの RustDesk はタブ側で適用します。リモートブラウザーもこの上限に従い、ディスプレイサーバーが制限します。新しいセッションから反映されます。",
     "siteSettings.desktop_clipboard.both": "双方向",
     "siteSettings.desktop_clipboard.to_remote": "貼り付けのみ",
     "siteSettings.desktop_clipboard.off": "オフ",

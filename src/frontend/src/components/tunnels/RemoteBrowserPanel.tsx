@@ -152,6 +152,8 @@ export function RemoteBrowserPanel({
     const [notice, setNotice] = useState<string | null>(null);
     // 下次開始時要打開的網頁（一開始的那個，或停掉後又要求的）。/ The page the next start opens.
     const nextUrlRef = useRef<string | null>(startUrl);
+    // 這個 session 開放的剪貼簿方向（開始時後端回的；舊後端沒有這個欄位 = 雙向）。/ The clipboard direction this session allows.
+    const clipboardRef = useRef<"both" | "to_remote" | "off">("both");
     // 外面帶來、還沒答應的網頁（按「開啟」或「先不要」之後就沒有了）。/ A page asked for from outside, not agreed to yet.
     const [askedUrl, setAskedUrl] = useState<string | null>(startUrl && !autoStart ? startUrl : null);
     const phaseRef = useRef<RemoteBrowserPhase>("idle");
@@ -230,10 +232,13 @@ export function RemoteBrowserPanel({
         rfb.background = "#000";
         rfb.enableWebRTC = false;       // UDP/WebRTC 過不了我們的 WS 中繼,關掉免得它反覆嘗試
         rfb.enableWebP = true;          // 對齊 kasm 自家 standalone 預設
-        rfb.clipboardUp = true;         // 剪貼簿:本機 → 遠端
-        rfb.clipboardDown = true;       // 剪貼簿:遠端 → 本機
+        // 剪貼簿照這個 session 開放的方向（後端回的 `clipboard`：網站上限與個人選擇取窄的；伺服器端也照同一個方向擋）。
+        // The clipboard follows what this session allows (the backend's `clipboard`; the server enforces the same).
+        const clip = clipboardRef.current;
+        rfb.clipboardUp = clip !== "off";      // 剪貼簿:本機 → 遠端
+        rfb.clipboardDown = clip === "both";   // 剪貼簿:遠端 → 本機
         // seamless 剪貼簿走 navigator.clipboard;Safari 已知會壞(KASM-960),照上游 UI 排除
-        rfb.clipboardSeamless = !(/^((?!chrome|android).)*safari/i.test(navigator.userAgent));
+        rfb.clipboardSeamless = clip === "both" && !(/^((?!chrome|android).)*safari/i.test(navigator.userAgent));
         rfb.translateShortcuts = true;  // macOS:Cmd+C/V 轉 Ctrl+C/V 給遠端
         // 滑鼠按鍵對映:rfb.js 預設 mouseButtonMapper=null,且 _handleMouse 對「每一個」滑鼠事件
         // 都先 .get(ev.button) —— 不設定的話所有滑鼠事件都 TypeError,滑鼠整個不能用。
@@ -312,6 +317,7 @@ export function RemoteBrowserPanel({
             }
             const data = await res.json();
             sessionIdRef.current = data.session_id;
+            clipboardRef.current = data.clipboard === "off" || data.clipboard === "to_remote" ? data.clipboard : "both";
             setEvents((prev) => afterStart(prev, Date.now()));
 
             const ws = new WebSocket(`${getWsOrigin()}${data.ws_path}`);

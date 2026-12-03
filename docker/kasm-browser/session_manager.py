@@ -206,6 +206,24 @@ def write_vnc_password(user, password, path):
         raise RuntimeError(f"kasmvncpasswd failed: {out.stderr.strip() or out.stdout.strip()}")
 
 
+# 剪貼簿方向 → Xkasmvnc 的參數。SendCutText = 遠端 → 使用者,AcceptCutText = 使用者 → 遠端。在伺服器端關,
+# 所以前端怎麼設都繞不過。不認得的值當成 off;沒給(舊的後端)= both,跟以前一樣。
+# Clipboard direction → Xkasmvnc parameters. SendCutText = remote → person, AcceptCutText = person → remote. Switched
+# off on the server, so nothing the web client does gets around it. An unknown value counts as off; none (an older
+# backend) = both, as before.
+CLIPBOARD_FLAGS = {
+    "both": "",
+    "to_remote": "-SendCutText 0",
+    "off": "-SendCutText 0 -AcceptCutText 0",
+}
+
+
+def clipboard_flags(clipboard):
+    if clipboard is None:
+        return CLIPBOARD_FLAGS["both"]
+    return CLIPBOARD_FLAGS.get(clipboard, CLIPBOARD_FLAGS["off"])
+
+
 def _safe_geometry(geometry):
     """`寬x高`;不是就用預設(舊的設定值可能不合格式,不讓 session 因此開不起來)。/ WIDTHxHEIGHT, else the default."""
     g = (geometry or "").strip()
@@ -351,7 +369,7 @@ class SessionManager:
             pass
 
     # --- lifecycle --------------------------------------------------------
-    def create(self, proxy, geometry="1280x720", lang=None, homepage=None):
+    def create(self, proxy, geometry="1280x720", lang=None, homepage=None, clipboard=None):
         if not proxy:
             raise ValueError("proxy required")
         with self._lock:
@@ -371,6 +389,8 @@ class SessionManager:
             vnc_cmd = self.vnc_cmd.format(
                 vnc_bin=self.vnc_bin, display=display, geometry=geometry, ws_port=ws_port,
                 kasm_password_file=self.kasm_password_file, httpd_dir=self.httpd_dir)
+            # 接在後面,不是樣板裡的佔位符:自訂的 VNC_CMD 也一樣受限。/ Appended, not a placeholder: a custom VNC_CMD is limited too.
+            vnc_cmd = (vnc_cmd + " " + clipboard_flags(clipboard)).strip()
             logger.info("spawn vnc: %s", vnc_cmd)   # 便於診斷實際旗標
             procs.append(self._spawn(vnc_cmd, log_path=vnc_log))
             if not self._wait_for_ws_port(ws_port, timeout=self.ws_timeout):
@@ -637,6 +657,7 @@ class _Handler(BaseHTTPRequestHandler):
                 data.get("geometry", "1280x720"),
                 lang=data.get("lang"),
                 homepage=data.get("homepage"),
+                clipboard=data.get("clipboard"),
             )
         except Exception as e:
             logger.exception("create failed")

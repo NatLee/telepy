@@ -64,7 +64,11 @@ async fn start(State(state): State<AppState>, AuthUser(user): AuthUser, headers:
         }
         hub.notify_user(user.id, &msg);
     };
-    match state.remote_browser.start_observed(&state, &username, tunnel.reverse_port, id, url, on).await {
+    // 剪貼簿跟遠端桌面同一套：網站設定 `desktop_clipboard` 是上限，個人設定是選擇，取窄的那個。以前遠端瀏覽器不看
+    // 這個上限，雙向一律開著。/ The clipboard follows the remote desktop's rule: the site setting is the ceiling, the
+    // person's setting the choice, the narrower wins. The remote browser used to ignore the ceiling: both ways, always.
+    let clipboard = crate::remote_browser::clipboard_for(&state.db, user.id).await?;
+    match state.remote_browser.start_observed(&state, &username, tunnel.reverse_port, id, url, clipboard, on).await {
         Ok(v) => Ok(Json(v)),
         Err(StartError::Coded { message, code }) => Err(ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": message, "code": code }))),
         Err(StartError::Other(message)) => Err(ApiError::internal(message)),

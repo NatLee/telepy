@@ -4590,7 +4590,7 @@ export const zhTW: Record<TranslationKey, string> = {
     "siteSettings.desktop_session_idle_timeout.label": "桌面閒置逾時（秒）",
     "siteSettings.desktop_session_idle_timeout.description": "多久沒有鍵盤、滑鼠或剪貼簿輸入就自動斷線。0 = 不自動斷線。變更後立即生效。",
     "siteSettings.desktop_clipboard.label": "桌面剪貼簿上限",
-    "siteSettings.desktop_clipboard.description": "每個人最多能開到哪個方向。大家在桌面頁或偏好設定裡自己選，實際用的是兩者較窄的那個。RDP / VNC 由伺服器把關；瀏覽器裡的 RustDesk 由分頁套用。對新開的 session 生效。",
+    "siteSettings.desktop_clipboard.description": "每個人最多能開到哪個方向。大家在桌面頁或偏好設定裡自己選，實際用的是兩者較窄的那個。RDP / VNC 由伺服器把關；瀏覽器裡的 RustDesk 由分頁套用。遠端瀏覽器也照這個上限，由它的顯示伺服器把關。對新開的 session 生效。",
     "siteSettings.desktop_clipboard.both": "雙向",
     "siteSettings.desktop_clipboard.to_remote": "只能貼進去",
     "siteSettings.desktop_clipboard.off": "關閉",

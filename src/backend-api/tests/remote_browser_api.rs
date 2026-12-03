@@ -17,8 +17,9 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::connect_async;
 
+/// `.0` = 呼叫紀錄；`.1` = 每次建立 session 時收到的 `clipboard`。/ `.0` = the calls; `.1` = the `clipboard` of each create.
 #[derive(Clone, Default)]
-struct KasmLog(Arc<Mutex<Vec<String>>>);
+struct KasmLog(Arc<Mutex<Vec<String>>>, Arc<Mutex<Vec<String>>>);
 
 async fn mock_kasm(log: KasmLog, ws_port: u16) -> String {
     async fn create(State((log, port)): State<(KasmLog, u16)>, headers: HeaderMap, Json(body): Json<Value>) -> (StatusCode, Json<Value>) {
@@ -26,6 +27,7 @@ async fn mock_kasm(log: KasmLog, ws_port: u16) -> String {
             return (StatusCode::FORBIDDEN, Json(json!({"error": "forbidden"})));
         }
         log.0.lock().unwrap().push(format!("create proxy={} homepage={}", body["proxy"].as_str().unwrap_or(""), body["homepage"].as_str().unwrap_or("-")));
+        log.1.lock().unwrap().push(body["clipboard"].as_str().unwrap_or("(none)").to_string());
         (StatusCode::CREATED, Json(json!({"session_id": "kasm-1", "ws_port": port})))
     }
     // agent / 網頁的 CDP 動作：記下來，照動作回答。/ CDP actions: logged and answered per action.
@@ -101,6 +103,59 @@ fn progress(rx: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<str>>) -> V
         }
     }
     out
+}
+
+/// 遠端瀏覽器的剪貼簿跟遠端桌面同一套：網站設定是上限、個人設定是選擇，取窄的那個；結果送給 session manager
+/// （伺服器端擋）也回給前端。以前不管怎麼設都是雙向。
+/// The remote browser's clipboard follows the remote desktop's rule: the site setting is the ceiling, the person's
+/// setting the choice, the narrower wins; the result goes to the session manager (enforced server-side) and back to
+/// the web client. It used to be both ways whatever was set.
+#[tokio::test]
+async fn the_clipboard_follows_the_site_limit_and_the_persons_choice() {
+    let Some(mut lab) = common::lab::Lab::start().await else { return };
+    let log = KasmLog::default();
+    let vnc_port = mock_vnc_ws().await;
+    let kasm = mock_kasm(log.clone(), vnc_port).await;
+    lab.reconfigure(|c| {
+        c.kasm_api = kasm;
+        c.kasm_host = "127.0.0.1".to_string();
+        c.hostname = "127.0.0.1".to_string();
+        c.remote_browser_gc = false;
+    });
+    let alice = lab.user("alice").await;
+    let edge = lab.machine("edge", &[("ubuntu", &[&lab.service])], true).await;
+    let dev = lab.device(&alice, "edge", &edge).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let (app, token, id) = (&lab.app, alice.token.clone(), dev.tunnel_id);
+    let start = || async {
+        let r = app.post(&format!("/api/reverse/server/{id}/remote-browser/start"), Some(&token), json!({})).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        let sid = r.json["session_id"].as_str().unwrap().to_string();
+        let stopped = app.post(&format!("/api/reverse/server/remote-browser/{sid}/stop"), Some(&token), json!({})).await;
+        assert!(stopped.status.is_success(), "{}", stopped.text);
+        (r.json["clipboard"].as_str().unwrap_or("(none)").to_string(), log.1.lock().unwrap().last().cloned().unwrap_or_default())
+    };
+    let limit = |v: &'static str| async move {
+        sqlx::query("UPDATE site_settings_sitesettings SET desktop_clipboard = ? WHERE id = 1").bind(v).execute(&app.state.db.write).await.unwrap();
+    };
+    let choose = |v: &'static str| {
+        let token = token.clone();
+        async move {
+            let r = app.post("/api/user/settings", Some(&token), json!({"desktop_clipboard": v})).await;
+            assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        }
+    };
+
+    assert_eq!(start().await, ("both".into(), "both".into()), "nothing set: both ways, as before");
+    limit("to_remote").await;
+    assert_eq!(start().await, ("to_remote".into(), "to_remote".into()), "the site limit caps it");
+    choose("off").await;
+    assert_eq!(start().await, ("off".into(), "off".into()), "the person's narrower choice wins");
+    limit("both").await;
+    assert_eq!(start().await, ("off".into(), "off".into()));
+    choose("both").await;
+    limit("off").await;
+    assert_eq!(start().await, ("off".into(), "off".into()), "the limit wins over a wider choice");
 }
 
 #[tokio::test]

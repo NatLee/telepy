@@ -4608,7 +4608,7 @@ export const en = {
     "siteSettings.desktop_session_idle_timeout.label": "Desktop idle timeout (seconds)",
     "siteSettings.desktop_session_idle_timeout.description": "Disconnect a desktop after this long without keyboard, mouse or clipboard input. 0 = never. Applies right away.",
     "siteSettings.desktop_clipboard.label": "Desktop clipboard limit",
-    "siteSettings.desktop_clipboard.description": "The most anyone may allow. Each person picks their own direction on the desktop page or in Preferences, and the narrower of the two applies. RDP and VNC are enforced by the server; RustDesk in the browser applies it in the tab. Applies to new sessions.",
+    "siteSettings.desktop_clipboard.description": "The most anyone may allow. Each person picks their own direction on the desktop page or in Preferences, and the narrower of the two applies. RDP and VNC are enforced by the server; RustDesk in the browser applies it in the tab. The remote browser follows it too, enforced by its display server. Applies to new sessions.",
     "siteSettings.desktop_clipboard.both": "Both ways",
     "siteSettings.desktop_clipboard.to_remote": "Paste in only",
     "siteSettings.desktop_clipboard.off": "Off",

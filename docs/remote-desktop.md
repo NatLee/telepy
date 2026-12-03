@@ -370,7 +370,7 @@ Site settings → Remote desktop:
 | Allow remote desktop (`desktop_enabled`) | on | Off = no new sessions. Open ones aren't affected. |
 | Max concurrent desktops (`desktop_max_sessions`) | 4 | Across the whole site, RDP / VNC and RustDesk together, connections still starting included. 0 = no limit. |
 | Desktop idle timeout (`desktop_session_idle_timeout`) | 900 s | Disconnect after this long without keyboard, mouse or clipboard input. 0 = never. RDP / VNC only. |
-| Desktop clipboard limit (`desktop_clipboard`) | both | The most anyone may allow: `both` / `to_remote` / `off`. Each person picks within it. |
+| Desktop clipboard limit (`desktop_clipboard`) | both | The most anyone may allow: `both` / `to_remote` / `off`. Each person picks within it. The remote browser follows it too. |
 | Maximum resolution (`desktop_max_resolution`) | 2560 | Longer side in pixels (640–16384). Bigger requests are scaled down keeping their shape, at connect and during the session. |
 | RustDesk file transfer (`desktop_file_transfer`) | on | Off hides the Files panel, refuses file-transfer logins at the relay and closes open file connections. |
 
