@@ -15,6 +15,7 @@
 //! In-process SSH gateway terminating the devices' reverse tunnels (pubkey + tcpip-forward only).
 
 pub mod greeting;
+pub mod logfile;
 pub mod peers;
 pub mod preauth;
 pub mod proxy_protocol;
@@ -155,7 +156,7 @@ pub struct Gateway {
     /// 認證前事件的節流：每個來源每分鐘只記前幾筆。/ The throttle on pre-authentication events.
     noise: preauth::NoiseGate,
     next_id: AtomicU64,
-    log: Mutex<Option<tokio::fs::File>>,
+    log: Mutex<logfile::RotatingLog>,
     event_counter: AtomicU64,
     server_config: Arc<ServerConfig>,
     pub host_keys_loaded: usize,
@@ -236,6 +237,7 @@ impl Gateway {
             geoip: Arc::new(crate::geoip::GeoIp::load(&config.geoip_dir)),
             preauth: preauth::Preauth::new(config.gateway_preauth_per_source, config.gateway_preauth_max),
             noise: preauth::NoiseGate::default(),
+            log: Mutex::new(logfile::RotatingLog::new(config.ssh_logs_path.clone())),
             config,
             db,
             status,
@@ -250,7 +252,6 @@ impl Gateway {
             conns: DashMap::new(),
             live: AtomicUsize::new(0),
             next_id: AtomicU64::new(1),
-            log: Mutex::new(None),
             event_counter: AtomicU64::new(0),
             host_keys_loaded,
             peers: peers::PeerStats::default(),
@@ -324,21 +325,9 @@ impl Gateway {
         let ts = chrono::Utc::now().with_timezone(&offset).format("%Y-%m-%d %H:%M:%S%.9f");
         let line = format!("{ts}  {message}\n");
         tracing::info!(target: "gateway", "{message}");
-        let mut guard = self.log.lock().await;
-        if guard.is_none() {
-            if let Some(parent) = self.config.ssh_logs_path.parent() {
-                let _ = tokio::fs::create_dir_all(parent).await;
-            }
-            match tokio::fs::OpenOptions::new().create(true).append(true).open(&self.config.ssh_logs_path).await {
-                Ok(f) => *guard = Some(f),
-                Err(e) => {
-                    tracing::warn!(path = ?self.config.ssh_logs_path, error = %e, "gateway: cannot open log file");
-                    return;
-                }
-            }
-        }
-        if let Some(f) = guard.as_mut() {
-            let _ = f.write_all(line.as_bytes()).await;
+        // 檔案有上限：寫滿就輪替成 `.1`（`gateway/logfile.rs`）。/ The file is capped and rotates to `.1` when full.
+        if let Err(e) = self.log.lock().await.write(&line).await {
+            tracing::warn!(path = ?self.config.ssh_logs_path, error = %e, "gateway: cannot write the log file");
         }
     }
 
