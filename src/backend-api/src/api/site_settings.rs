@@ -474,6 +474,18 @@ fn validate(name: &str, value: &SettingValue) -> Result<(), ApiError> {
         ("device_ip_lookup_url", SettingValue::Str(s)) if !s.is_empty() && !crate::device_info::safe_url(s) => {
             Err(ApiError::field(name, "Use only letters, digits and . - _ : / ? = & in the address."))
         }
+        // 這三個值會進 kasm-browser 的命令列（Xkasmvnc 的參數、chromium 的啟動指令）：格式不對就不收。空字串 = 用預設。
+        // These three reach kasm-browser's command lines (Xkasmvnc's arguments, chromium's launch command): a
+        // malformed value is refused. Empty = the default.
+        ("remote_browser_geometry", SettingValue::Str(s)) if !s.is_empty() && !crate::remote_browser::valid_geometry(s) => {
+            Err(ApiError::field(name, "Use WIDTHxHEIGHT in pixels, for example 1280x720."))
+        }
+        ("remote_browser_language", SettingValue::Str(s)) if !s.is_empty() && !crate::remote_browser::valid_language(s) => {
+            Err(ApiError::field(name, "Use a language tag such as zh-TW, en-US or ja-JP."))
+        }
+        ("remote_browser_homepage", SettingValue::Str(s)) if !s.is_empty() && !crate::remote_browser::valid_homepage(s) => {
+            Err(ApiError::field(name, "Use an http:// or https:// address without spaces."))
+        }
         ("proxy_max_connections", SettingValue::Int(n)) if !(1..=1024).contains(n) => Err(ApiError::field(name, "Must be between 1 and 1024.")),
         ("api_token_max_days", SettingValue::Int(n)) if !(0..=crate::auth::api_tokens::MAX_DAYS_SETTING).contains(n) => Err(ApiError::field(name, "Must be between 0 and 3650 days.")),
         ("notify_max_webhooks", SettingValue::Int(n)) if !(0..=100).contains(n) => Err(ApiError::field(name, "Must be between 0 and 100.")),

@@ -68,6 +68,37 @@ pub async fn proxy_alive(port: u16) -> bool {
     tokio::time::timeout(Duration::from_millis(500), tokio::net::TcpStream::connect(("127.0.0.1", port))).await.map(|r| r.is_ok()).unwrap_or(false)
 }
 
+/// 解析度 `寬x高`（各 3–5 位數、不以 0 開頭）。跟 kasm-browser 的 `session_manager.py` `GEOMETRY_RE` 同一個樣子：值會進
+/// Xkasmvnc 的命令列。/ `WIDTHxHEIGHT` (3–5 digits each, no leading zero), the same shape as the session manager's
+/// `GEOMETRY_RE`: the value reaches Xkasmvnc's command line.
+pub fn valid_geometry(s: &str) -> bool {
+    let side = |p: &str| (3..=5).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()) && !p.starts_with('0');
+    s.split_once('x').is_some_and(|(w, h)| side(w) && side(h))
+}
+
+/// 語言標籤（`zh-TW`、`en-US`、`zh-Hant-TW`…），跟 `session_manager.py` 的 `LANG_RE` 同一個樣子：值會進 chromium 的啟動指令。
+/// A language tag, the same shape as the session manager's `LANG_RE`: the value reaches chromium's launch command.
+pub fn valid_language(s: &str) -> bool {
+    let mut parts = s.split('-');
+    let first = parts.next().unwrap_or("");
+    let rest: Vec<&str> = parts.collect();
+    (2..=3).contains(&first.len())
+        && first.bytes().all(|b| b.is_ascii_alphabetic())
+        && rest.len() <= 3
+        && rest.iter().all(|p| (2..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+/// 首頁：http / https 網址，沒有空白與控制字元，最多 2048 字（跟 `session_manager.py` 的 `_safe_homepage` 同一個樣子）。
+/// kasm-browser 那邊還會再包一次 shell 引號；這裡是讓管理員存檔時就知道填錯了。
+/// A homepage: an http / https URL without whitespace or control characters, at most 2048 characters (the same
+/// shape as the session manager's `_safe_homepage`). The session manager shell-quotes it as well; this check tells
+/// the administrator at save time.
+pub fn valid_homepage(s: &str) -> bool {
+    s.len() <= 2048
+        && !s.chars().any(|c| c.is_whitespace() || c.is_control())
+        && url::Url::parse(s).is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some_and(|h| !h.is_empty()))
+}
+
 impl RemoteBrowser {
     pub fn new(config: &Config, http: reqwest::Client) -> Self {
         Self { sessions: DashMap::new(), kasm: KasmClient::new(http, &config.kasm_api, &config.internal_api_token) }
@@ -287,6 +318,40 @@ impl RemoteBrowser {
 
 #[cfg(test)]
 mod tests {
+    /// kasm-browser 那邊（Python）的同一組規則與範例 token：兩邊的字面值要一樣。
+    /// The same rules and example token on the kasm-browser side (Python): the literals must match.
+    #[test]
+    fn the_session_manager_holds_the_same_shapes() {
+        let py = include_str!("../../../../docker/kasm-browser/session_manager.py");
+        assert!(py.contains(r#"GEOMETRY_RE = re.compile(r"^[1-9][0-9]{2,4}x[1-9][0-9]{2,4}$")"#));
+        assert!(py.contains(r#"LANG_RE = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$")"#));
+        assert!(py.contains(&format!("EXAMPLE_TOKEN = \"{}\"", crate::doctor::EXAMPLE_INTERNAL_API_TOKEN)));
+        // 值進 `sh -c` 之前包引號。/ Values are shell-quoted before they reach `sh -c`.
+        assert!(py.contains("homepage=shlex.quote(homepage)") && py.contains("lang=shlex.quote(lang)") && py.contains("proxy=shlex.quote(proxy)"));
+    }
+
+    #[test]
+    fn settings_that_reach_a_command_line_have_a_fixed_shape() {
+        for ok in ["1280x720", "1920x1080", "800x600", "3840x2160"] {
+            assert!(super::valid_geometry(ok), "{ok}");
+        }
+        for bad in ["", "1280", "1280x", "x720", "0x0", "1280x720x24", "1280x720 -ac", "1280X720", "999999x1", "012x345", "1280x720;id"] {
+            assert!(!super::valid_geometry(bad), "{bad}");
+        }
+        for ok in ["zh-TW", "en-US", "ja", "pt-BR", "zh-Hant-TW"] {
+            assert!(super::valid_language(ok), "{ok}");
+        }
+        for bad in ["", "en US", "en;id", "$(id)", "-x", "en_US", "e", "english-US", "en-US-a-b-c"] {
+            assert!(!super::valid_language(bad), "{bad}");
+        }
+        for ok in ["https://www.google.com", "http://intranet.local:8080/a?b=1&c=2", "https://例え.jp/"] {
+            assert!(super::valid_homepage(ok), "{ok}");
+        }
+        for bad in ["", "google.com", "file:///etc/passwd", "chrome://inspect", "javascript:alert(1)", "https://a b", "https://a\nb", "about:blank", "https://"] {
+            assert!(!super::valid_homepage(bad), "{bad}");
+        }
+    }
+
     use super::url_target;
 
     #[test]

@@ -63,6 +63,8 @@ Chromium 本身跑在 Telepy 這邊的瀏覽器容器裡。裝置只是借出它
 - **在手機上打字**：螢幕鍵盤彈起時，遠端瀏覽器維持原本大小，不會被擠成扁扁的視窗；畫面會往上推，讓你剛剛點的地方停在鍵盤上方，鍵盤收起就滑回原位。遠端瀏覽器不會因為鍵盤改變大小，所以也不會一開一收跳兩次。
 - **在手機上縮放**：遠端畫面會接走畫面上的每個觸控，所以在它上面捏不動。如果整頁被放大了（在標頭上兩指放大，或手機自己的縮放），遠端畫面會暫停接收觸控，直到頁面回到原本大小；同時會出現半透明蓋板，寫出放大倍數、用一張小地圖標出你看到的是哪一塊，並示範兩指縮小。兩指放在蓋板任何地方都能縮小，點蓋板也不會誤觸後面的按鈕。「試著還原縮放」在瀏覽器允許時有效（iPhone 的 Safari 通常不允許，這時蓋板會直接說明）。想放大看東西時，按「×」會把蓋板收成角落的「放大中 300%」小標籤，點一下再打開。
 - **下載被擋掉了**：檔案只會落在一個誰都拿不到的容器裡。保密到家，連你自己都看不到。
+- **打不開本機檔案與瀏覽器內部頁面**：`file://` 網址、Chromium 自己大部分的 `chrome://` 頁面（擴充功能、flags、檢查工具與其他內部頁面；設定、歷史紀錄、書籤仍然打得開）、開發者工具、檢視原始碼、選檔視窗都關掉了，也不能安裝擴充功能。所有 session 共用同一個容器，這些原本就是彼此之間的門。網站的上傳按鈕按了沒反應也是同一個原因；裡面本來就沒有你的檔案可以傳。
+- **WebRTC 也走裝置**：視訊通話這類 WebRTC 流量不能繞過代理送 UDP，因為那樣會從 Telepy 伺服器出去，對方看到的是伺服器的位址而不是裝置的。它會改走經過裝置的 TCP，不然就連不上。
 - **視窗不見了**：縮小的視窗可以從遠端桌面頂端的工作列點回來。如果是關掉了，按那條工具列上的「Open Browser」捷徑，或在桌面按右鍵選「Open Browser / 開啟瀏覽器」。已經有視窗就把它叫回來，沒有才開新的。
 - **Chromium 當掉了**：等幾秒就好。有個看門狗每 10 秒檢查一次，會自動把它開回來。沒有瀏覽器的遠端瀏覽器，只是一張很貴的桌布。
 
@@ -259,6 +261,8 @@ KasmVNC 已經偏離標準的 VNC（RFB）：它只開 websocket，沒有傳統�
 - **看門狗**：每 10 秒依 `--user-data-dir` 找這個工作階段的 Chromium，不見了就重開。工作階段啟動後先等 15 秒，兩次重開之間至少隔 30 秒。`REMOTE_BROWSER_RESPAWN=0` 可以關掉它。會有它，是因為有位使用者回到工作階段只看到空桌面，就以為整個功能壞了。
 - **視窗**：openbox 用自己的設定檔啟動（沒有標題列、最大化）。Chromium 自己的 `--start-maximized` 只給了 1050×720，還留邊、帶標題列。
 - **下載**：由 Chromium 的管理政策（`DownloadRestrictions: 3`）擋掉。要開放的話，得同時有配額和把檔案拿出來的方法。
+- **session 之間的隔離**：所有 session 共用一個容器、一個檔案系統（profile 都在 `/tmp` 底下）和同一個 loopback，所以管理政策擋掉會跨過去的東西：`file://`、`chrome://`（預設全擋；放行新分頁、設定、歷史紀錄、書籤，以及 `*.top-chrome` 底下瀏覽器自己的介面元件，例如網址列的下拉建議）、`devtools://`、`view-source:`、選檔視窗、安裝擴充功能（擴充功能的 proxy 設定優先於 `--proxy-server`，而 Debian 的 Chromium 預設開著線上商店）、以及不經代理的 WebRTC UDP。刻意不設 `DeveloperToolsAvailability`：關掉它會連 MCP agent 操作瀏覽器用的 DevTools 埠一起拒絕。`tests/isolation_probe.py` 在真的容器裡逐項檢查；Chromium 升版，或改了政策、啟動旗標之後都要跑一次。
+- **進命令列的值**：首頁、語系、畫面大小最後會出現在 Chromium 與顯示伺服器的命令列裡。網站設定不收格式不對的值，session manager 也會把每個值包上引號，仍然不合的就改用預設值。
 - **沙箱**：Chromium 在容器裡以 root 執行，而 Docker 預設的 seccomp 設定擋住了非特權的 user namespace，所以需要 `--no-sandbox`。`--test-type` 用來藏起黃色警告列；它不會改變 JavaScript 指紋，網頁也看不到那條警告列。真正的沙箱需要從 compose 掛上自訂的 seccomp 設定檔。這件事沒有做：隔離的邊界就是容器。
 - **停止**：程序用 `killpg(p.pid)` 整組收掉（`start_new_session` 讓群組 id 等於 pid）。不要用 `getpgid`：群組 leader 先死的話它會丟出例外，留下孤兒程序。
 
@@ -287,7 +291,7 @@ KasmVNC 已經偏離標準的 VNC（RFB）：它只開 websocket，沒有傳統�
 
 - `KASM_BROWSER_API`（預設 `http://kasm-browser:7000`）：session manager。
 - `KASM_BROWSER_HOST`（預設 `kasm-browser`）：KasmVNC websocket 所在的主機。
-- `INTERNAL_API_TOKEN`：後端以 `X-Internal-Token` 送給 session manager 的密鑰。
+- `INTERNAL_API_TOKEN`：後端以 `X-Internal-Token` 送給 session manager 的密鑰。請用一串夠長的隨機值；它是空的、或還是舊版 `.env.example` 裡的範例字串時，伺服器健康頁會提醒。
 
 瀏覽器容器裡的，或兩邊共用的：
 

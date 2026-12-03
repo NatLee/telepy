@@ -1,6 +1,7 @@
 {
     "_comment": "Telepy remote-browser 的 Chromium 管理策略(/etc/chromium/policies/managed)。DownloadRestrictions=3 封鎖所有下載:遠端容器裡下載的檔案使用者本來就拿不到(沒有取檔通道),只會累積吃掉容器磁碟;BackgroundModeEnabled=false 減少視窗關閉後行程賴著不走(不自動重啟,改由桌面 tint2 面板捷徑 open-browser.sh 再開)。",
     "_comment_search": "DefaultSearchProvider*:把預設搜尋引擎釘成「乾淨模板」的 Google。Debian chromium 150.0.7871.46 的打包 bug(Debian bug #1141488):ungoogled 系 patch 刪掉了 {google:searchSource} token 的處理,但內建 prepopulated Google 搜尋模板仍含該 token → 任何展開該模板的路徑(例:使用者在設定把預設搜尋切回內建 Google 後在網址列搜尋)都會 NOTREACHED() → 無聲 SIGTRAP 整個瀏覽器閃退。policy 定義的引擎只用 {searchTerms},不經 prepopulated 模板 → 安全;同時把預設搜尋從該 build 的 DuckDuckGo 拉回 Google(與 149 以前的行為一致),並鎖住不讓使用者切到會閃退的內建 Google 項目。Debian 修復版出來後此 policy 仍相容、可保留。",
+    "_comment_isolation": "隔離:每個 session 的 Chromium 都在同一個容器、同一個檔案系統、同一個網路裡(profile 在 /tmp 底下),而使用者能在網址列打任何東西。URLBlocklist 擋掉會讀到容器檔案或接上別的 session 的網址:file://(file:///tmp/ 會列出別人的 profile,cookie / 存下的密碼都在裡面)、chrome://(inspect 能接上同一個 loopback 上別的 session 的 DevTools 埠;settings / flags / extensions / net-export 也不該給)、devtools://、view-source:、chrome-untrusted://、filesystem:。chrome:// 是預設全擋,URLAllowlist 只放:新分頁、chrome://top-chrome(= 所有 *.top-chrome,也就是瀏覽器自己的介面元件:網址列的下拉建議、分頁搜尋、側邊欄——chromium 156 這些都是內部網頁,不放行的話網址列一打字就出現「此頁面已被封鎖」,實測)、設定、歷史、書籤。不要寫成 chrome://*.top-chrome(無效,實測)。AllowFileSelectionDialogs=false:沒有選檔器,網站的上傳欄位、另存新檔、DevTools 的工作區都拿不到容器的檔案(容器裡本來就沒有使用者的檔案可傳)。ExtensionInstallBlocklist=*:Debian 的 chromium 預設開著線上商店,而擴充功能的 proxy 設定優先於命令列的 --proxy-server,裝一個就能讓流量不經裝置、直接從這個容器的網路出去(後端、別的 session 的 VNC / DevTools 埠)。WebRtcIPHandling=disable_non_proxied_udp:SOCKS5 在 chromium 不帶 UDP,預設值下 STUN 直接從容器送出,網頁拿得到伺服器自己的公網 IP 而不是裝置的(實測);設了之後 WebRTC 只走代理的 TCP。不要改用 DeveloperToolsAvailability=2:它連 --remote-debugging-port 都拒絕(403),MCP agent 的瀏覽器動作全壞(實測)。改這些之前跑 tests/isolation_probe.py(見檔頭),它在真的容器裡逐項驗證。/ Isolation: every session's Chromium shares one container, filesystem and network (profiles live under /tmp) and the person can type any address. URLBlocklist refuses what reads the container's files or reaches another session; chrome:// is denied by default and URLAllowlist lets through only the new tab page, chrome://top-chrome (every *.top-chrome page, i.e. the browser's own UI surfaces such as the address bar's suggestions and tab search, which are internal pages in chromium 156: blocked, typing in the address bar shows \"This page is blocked\", measured), settings, history and bookmarks; AllowFileSelectionDialogs=false removes the file picker; ExtensionInstallBlocklist=* stops an extension from overriding --proxy-server (extension proxy settings win over the command line); WebRtcIPHandling keeps WebRTC from sending UDP straight out of the container (measured: pages saw the server's own public IP). Do not use DeveloperToolsAvailability=2: it also refuses the remote debugging port MCP agents use (measured, 403). Run tests/isolation_probe.py before changing any of this.",
     "DownloadRestrictions": 3,
     "BackgroundModeEnabled": false,
     "PromotionalTabsEnabled": false,
@@ -9,5 +10,26 @@
     "DefaultSearchProviderName": "Google",
     "DefaultSearchProviderKeyword": "google.com",
     "DefaultSearchProviderSearchURL": "https://www.google.com/search?q={searchTerms}",
-    "DefaultSearchProviderSuggestURL": "https://www.google.com/complete/search?output=chrome&q={searchTerms}"
+    "DefaultSearchProviderSuggestURL": "https://www.google.com/complete/search?output=chrome&q={searchTerms}",
+    "URLBlocklist": [
+        "file://*",
+        "chrome://*",
+        "devtools://*",
+        "view-source:*",
+        "chrome-untrusted://*",
+        "filesystem:*"
+    ],
+    "URLAllowlist": [
+        "chrome://newtab",
+        "chrome://new-tab-page",
+        "chrome://top-chrome",
+        "chrome://settings",
+        "chrome://history",
+        "chrome://bookmarks"
+    ],
+    "AllowFileSelectionDialogs": false,
+    "ExtensionInstallBlocklist": [
+        "*"
+    ],
+    "WebRtcIPHandling": "disable_non_proxied_udp"
 }

@@ -37,7 +37,9 @@ import shlex
 import shutil
 import signal
 import socket
+import hmac
 import logging
+import re
 import tempfile
 import threading
 import subprocess
@@ -155,6 +157,50 @@ PROFILE_TMP_BASE = os.getenv("REMOTE_BROWSER_PROFILE_TMP", "/tmp")
 KASM_PASSWORD_FILE = os.getenv("KASM_PASSWORD_FILE", "/etc/kasmvnc/kasmpasswd")
 # KasmVNC 內建 web server 要 serve 的 client 目錄(KasmVNC deb 內含 /usr/share/kasmvnc/www)。
 HTTPD_DIR = os.getenv("HTTPD_DIR", "/usr/share/kasmvnc/www")
+
+
+# 會進命令列的三個值的格式。geometry 進 Xkasmvnc 的參數(shlex.split),lang / homepage 進 BROWSER_CMD,
+# 最後由 open-browser.sh 的 `sh -c` 執行——值本身再用 shlex.quote 包一次(見 create)。
+# The shapes of the three values that reach a command line: geometry goes into Xkasmvnc's arguments, lang and
+# homepage into BROWSER_CMD, which open-browser.sh runs with `sh -c`; create() also shell-quotes them.
+GEOMETRY_RE = re.compile(r"^[1-9][0-9]{2,4}x[1-9][0-9]{2,4}$")
+LANG_RE = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$")
+DEFAULT_GEOMETRY = "1280x720"
+# 範例檔裡的值:照抄的部署等於用公開的 token。/ The example file's value: a deployment that copied it uses a public token.
+EXAMPLE_TOKEN = "your-random-secret-string"
+
+
+def _safe_geometry(geometry):
+    """`寬x高`;不是就用預設(舊的設定值可能不合格式,不讓 session 因此開不起來)。/ WIDTHxHEIGHT, else the default."""
+    g = (geometry or "").strip()
+    if GEOMETRY_RE.match(g):
+        return g
+    logger.warning("ignoring geometry %r (not WIDTHxHEIGHT); using %s", geometry, DEFAULT_GEOMETRY)
+    return DEFAULT_GEOMETRY
+
+
+def _safe_lang(lang, fallback):
+    """語言標籤(zh-TW、en-US…);不是就用 fallback。/ A language tag, else the fallback."""
+    l = (lang or "").strip()
+    if LANG_RE.match(l):
+        return l
+    if l:
+        logger.warning("ignoring language %r (not a language tag); using %s", lang, fallback)
+    return fallback
+
+
+def _safe_homepage(homepage, fallback):
+    """首頁:http(s) 網址或 about:blank,不含空白與控制字元;不是就用 fallback。/ An http(s) URL or about:blank."""
+    h = (homepage or "").strip()
+    ok = h == "about:blank" or (
+        (h.startswith("http://") or h.startswith("https://"))
+        and len(h) <= 2048
+        and not any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in h))
+    if ok:
+        return h
+    if h:
+        logger.warning("ignoring homepage %r (not an http(s) URL); using %s", homepage, fallback)
+    return fallback
 
 
 def _accept_lang(lang: str) -> str:
@@ -277,8 +323,11 @@ class SessionManager:
         ws_port = self.ws_base + display
         cdp_port = self.cdp_base + display
         disp = f":{display}"
-        lang = lang or self.lang            # 未指定 → 退回 env 預設(REMOTE_BROWSER_LANG)
-        homepage = homepage or self.homepage  # 未指定 → 退回 env 預設(REMOTE_BROWSER_HOMEPAGE)
+        # 未指定或格式不對 → 退回 env 預設(REMOTE_BROWSER_LANG / REMOTE_BROWSER_HOMEPAGE);env 的值也不合格式就用內建的。
+        # Unset or malformed → the env default; a malformed env default falls back to the built-in one.
+        geometry = _safe_geometry(geometry)
+        lang = _safe_lang(lang, _safe_lang(self.lang, "en-US"))
+        homepage = _safe_homepage(homepage, _safe_homepage(self.homepage, "about:blank"))
         profile_flag, profile_dir = self._make_profile_dir()
         vnc_log = f"/tmp/telepy-vnc-{display}.log"
         procs = []
@@ -293,9 +342,13 @@ class SessionManager:
                 raise RuntimeError(
                     f"KasmVNC ({self.vnc_bin}) websocket port {ws_port} did not come up. "
                     f"Last log lines:\n{self._tail(vnc_log)}")
+            # 每個值各包一次 shell 引號:這條指令最後是 `sh -c "$BROWSER_CMD"`(open-browser.sh),首頁網址裡的
+            # `&`、`;`、`$( )` 不包起來就是 shell 語法。安全的字串 shlex.quote 不會動它。
+            # Each value is shell-quoted: the command ends up in `sh -c "$BROWSER_CMD"`, where an unquoted `&`, `;`
+            # or `$( )` in the homepage is shell syntax. shlex.quote leaves a plain string as it is.
             browser_cmd = self.browser_cmd.format(
-                proxy=proxy, homepage=homepage, lang=lang,
-                accept_lang=_accept_lang(lang), profile_flag=profile_flag,
+                proxy=shlex.quote(proxy), homepage=shlex.quote(homepage), lang=shlex.quote(lang),
+                accept_lang=shlex.quote(_accept_lang(lang)), profile_flag=profile_flag,
                 cdp_flag=f"--remote-debugging-port={cdp_port} --remote-debugging-address=127.0.0.1")
             # 桌布(不黑)—— 一次性;失敗不致命。
             if WALLPAPER_CMD:
@@ -510,7 +563,8 @@ class _Handler(BaseHTTPRequestHandler):
     token = ""
 
     def _auth_ok(self):
-        return self.headers.get("X-Internal-Token", "") == self.token
+        # 固定時間比對。/ A constant-time comparison.
+        return hmac.compare_digest(self.headers.get("X-Internal-Token", "").encode(), self.token.encode())
 
     def _send(self, code, obj):
         body = json.dumps(obj).encode()
@@ -593,6 +647,12 @@ def main():
         mgr.start_watchdog()
     _Handler.manager = mgr
     _Handler.token = os.getenv("INTERNAL_API_TOKEN", "")
+    if not _Handler.token:
+        logger.warning("INTERNAL_API_TOKEN is empty: anything that can reach this port can start and drive browser sessions. "
+                       "Set a long random value in .env and recreate the backend and kasm-browser containers.")
+    elif _Handler.token == EXAMPLE_TOKEN:
+        logger.warning("INTERNAL_API_TOKEN is still the example value from .env.example, which is public. "
+                       "Set a long random value in .env and recreate the backend and kasm-browser containers.")
     port = int(os.getenv("SESSION_MANAGER_PORT", "7000"))
 
     def _graceful(*_a):

@@ -12,6 +12,10 @@ use serde::Serialize;
 use crate::config::Config;
 use crate::db::{self, Db};
 
+/// `.env.example` 以前給的範例值（kasm-browser 的 `session_manager.py` `EXAMPLE_TOKEN` 是同一個字串）。
+/// The example value `.env.example` used to carry (the same string as the session manager's `EXAMPLE_TOKEN`).
+pub const EXAMPLE_INTERNAL_API_TOKEN: &str = "your-random-secret-string";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
@@ -230,6 +234,9 @@ fn setting_checks(config: &Config) -> Vec<Check> {
     });
     out.push(if config.internal_api_token.is_empty() {
         check("internal_api_token", "INTERNAL_API_TOKEN", Status::Warn, "empty: the remote browser's session manager accepts calls without a token")
+    } else if config.internal_api_token == EXAMPLE_INTERNAL_API_TOKEN {
+        // 舊的 .env.example 裡的值：照抄的部署等於用公開的 token。/ The value older .env.example files carried: a public token.
+        check("internal_api_token", "INTERNAL_API_TOKEN", Status::Warn, "still the example value from .env.example, which is public: set a long random one")
     } else {
         check("internal_api_token", "INTERNAL_API_TOKEN", Status::Ok, "set")
     });
