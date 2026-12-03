@@ -118,3 +118,40 @@ async fn another_account_cannot_reach_your_machine_through_its_own_tunnel() {
     let r = app.get(&format!("/api/reverse/server/{}/host-key", b.tunnel_id), Some(&bob.token)).await;
     assert_eq!((r.json["pinned"].as_array().unwrap().len(), r.json["refused_claim"].is_null()), (1, true), "{}", r.text);
 }
+
+/// 釘選 = 認領這台機器，所以要先登得進去才算。只是連得到某台 sshd（隧道指過去）但登不進去的人，什麼都沒認領：
+/// 機器真正的主人之後照常加入，再來才輪到「屬於別的帳號」。
+/// Pinning claims the machine, so it takes a login. Someone who can merely reach a machine's sshd through a tunnel
+/// claims nothing; the real owner joins later as usual, and only then is the other tunnel "another account's".
+#[tokio::test]
+async fn reaching_a_machines_sshd_without_a_login_claims_nothing() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let bob = lab.user("bob").await;
+    // 這台機器的 root 只收主人自己放的金鑰，不收「指過來的隧道」的。/ root accepts only what its owner put there.
+    let owner_key = lab.keygen("owner");
+    let machine = lab.machine("alice-pc", &[("root", &[&owner_key])], false).await;
+
+    // Bob 搶先把隧道指到這台：握手會成功，但他的隧道金鑰登不進去。/ Bob points a tunnel there first; its key cannot log in.
+    let b = lab.device(&bob, "bob-box", &machine).await;
+    lab.username(&bob, &b, "root").await;
+    let err = format!("{:#}", lab.backend_exec(&b, "root", "whoami").await.unwrap_err());
+    assert!(err.contains("does not accept this tunnel's service key"), "{err}");
+    let r = app.get(&format!("/api/reverse/server/{}/host-key", b.tunnel_id), Some(&bob.token)).await;
+    assert_eq!(r.json["pinned"].as_array().unwrap().len(), 0, "no login, no claim: {}", r.text);
+    assert!(!events(&lab, &bob.token, b.tunnel_id).await.contains(&"host_key_pinned".to_string()));
+
+    // 主人之後加入（她的隧道金鑰在 root 的 authorized_keys 裡）：照常連線、釘選。/ The owner joins afterwards and pins.
+    let a = lab.device(&alice, "alice-box", &machine).await;
+    lab.trust_tunnel_key(&a, "root").await;
+    lab.username(&alice, &a, "root").await;
+    assert_eq!(lab.backend_exec(&a, "root", "whoami").await.unwrap(), "root");
+    let r = app.get(&format!("/api/reverse/server/{}/host-key", a.tunnel_id), Some(&alice.token)).await;
+    assert_eq!(r.json["pinned"].as_array().unwrap().len(), 1, "{}", r.text);
+    assert!(events(&lab, &alice.token, a.tunnel_id).await.contains(&"host_key_pinned".to_string()));
+
+    // 現在這台是 Alice 的：Bob 的隧道連握手都過不了。/ The machine is Alice's now: Bob's tunnel is refused at the handshake.
+    let err = format!("{:#}", lab.backend_exec(&b, "root", "whoami").await.unwrap_err());
+    assert!(err.contains("device managed by another account"), "{err}");
+}

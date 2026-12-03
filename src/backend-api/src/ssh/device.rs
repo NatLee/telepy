@@ -31,6 +31,8 @@ struct PinCheck {
     reverse_port: u16,
     /// 被拒絕時記下原因與這次看到的指紋（給錯誤訊息用）。/ Why and which fingerprint we refused, for the error message.
     refused: Arc<std::sync::Mutex<Option<(host_keys::Decision, String)>>>,
+    /// 還沒釘選、握手時看到的那把：登入成功後才釘（[`settle`]）。/ The not-yet-pinned key the handshake saw; pinned after a login.
+    unproven: Arc<std::sync::Mutex<Option<host_keys::KeyInfo>>>,
 }
 
 pub struct ClientHandler {
@@ -52,6 +54,10 @@ impl Handler for ClientHandler {
         let info = host_keys::key_info(key);
         match host_keys::verify(&pin.state, pin.tunnel_id, pin.reverse_port, &info).await {
             Ok(host_keys::Decision::Trust) => Ok(true),
+            Ok(host_keys::Decision::Unproven) => {
+                *pin.unproven.lock().unwrap() = Some(info);
+                Ok(true)
+            }
             Ok(why) => {
                 *pin.refused.lock().unwrap() = Some((why, info.fingerprint));
                 Ok(false)
@@ -117,11 +123,12 @@ async fn authenticate(state: &AppState, handle: &mut Handle<ClientHandler>, user
 }
 
 /// 到裝置的握手（含主機金鑰鎖定），還沒認證。/ The handshake with the device (host-key pinning included), not authenticated.
-async fn handshake(state: &AppState, reverse_port: i64, standby: bool) -> anyhow::Result<(Handle<ClientHandler>, Option<i64>)> {
+async fn handshake(state: &AppState, reverse_port: i64, standby: bool) -> anyhow::Result<(Handle<ClientHandler>, Option<i64>, Unproven)> {
     let port = u16::try_from(reverse_port).context("invalid reverse port")?;
     let refused = Arc::new(std::sync::Mutex::new(None));
+    let unproven = Arc::new(std::sync::Mutex::new(None));
     let tunnel_id = crate::db::tunnels::by_port(&state.db, reverse_port).await.ok().and_then(|t| t.first().map(|t| t.id));
-    let handler = || ClientHandler { pin: tunnel_id.map(|tunnel_id| PinCheck { state: state.clone(), tunnel_id, reverse_port: port, refused: refused.clone() }) };
+    let handler = || ClientHandler { pin: tunnel_id.map(|tunnel_id| PinCheck { state: state.clone(), tunnel_id, reverse_port: port, refused: refused.clone(), unproven: unproven.clone() }) };
     let connected = if state.config.gateway_enabled {
         let stream = if standby { state.gateway.open_standby_stream(port).await? } else { state.gateway.open_stream(port).await? };
         client::connect_stream(client_config(), stream, handler()).await.context("ssh handshake with the device")
@@ -130,20 +137,51 @@ async fn handshake(state: &AppState, reverse_port: i64, standby: bool) -> anyhow
         client::connect(client_config(), (host, port), handler()).await.with_context(|| format!("connect to {host}:{port}"))
     };
     match connected {
-        Ok(d) => Ok((d, tunnel_id)),
+        Ok(d) => Ok((d, tunnel_id, Unproven { tunnel_id, port, key: unproven.lock().unwrap().take() })),
         Err(e) => {
             match refused.lock().unwrap().take() {
-                Some((host_keys::Decision::Claimed, fp)) => bail!("{}: the device presented {fp}; {}.", host_keys::CLAIMED, host_keys::CLAIMED_HINT),
-                Some((_, fp)) => bail!("{}: the device presented {fp}, which is not the key Telepy pinned for this tunnel. The owner can review it in the tunnel's details.", host_keys::CHANGED),
+                Some((why, fp)) => Err(refusal(why, &fp)),
                 None => Err(e),
             }
         }
     }
 }
 
+fn refusal(why: host_keys::Decision, fingerprint: &str) -> anyhow::Error {
+    match why {
+        host_keys::Decision::Claimed => anyhow::anyhow!("{}: the device presented {fingerprint}; {}.", host_keys::CLAIMED, host_keys::CLAIMED_HINT),
+        _ => anyhow::anyhow!("{}: the device presented {fingerprint}, which is not the key Telepy pinned for this tunnel. The owner can review it in the tunnel's details.", host_keys::CHANGED),
+    }
+}
+
+/// 握手時看到、還沒釘選的主機金鑰。釘選等於認領這台機器，所以等登入成功才做。
+/// The host key a handshake saw while nothing was pinned. A pin claims the machine, so it waits for a login.
+struct Unproven {
+    tunnel_id: Option<i64>,
+    port: u16,
+    key: Option<host_keys::KeyInfo>,
+}
+
+impl Unproven {
+    /// 登入成功後呼叫：釘選。期間被別的金鑰釘走或機器被別的帳號認領 → 這條連線不能用。
+    /// Call after a successful login: pin. Pinned to another key or claimed by another account meanwhile → an error.
+    async fn settle(self, state: &AppState) -> anyhow::Result<()> {
+        let (Some(tunnel_id), Some(key)) = (self.tunnel_id, self.key) else { return Ok(()) };
+        match host_keys::confirm(state, tunnel_id, self.port, &key).await {
+            Ok(host_keys::Decision::Trust) => Ok(()),
+            Ok(why) => Err(refusal(why, &key.fingerprint)),
+            Err(e) => {
+                tracing::error!(tunnel_id, error = %e, "device host key could not be pinned; refusing the connection");
+                Err(refusal(host_keys::Decision::Changed, &key.fingerprint))
+            }
+        }
+    }
+}
+
 async fn connect_inner(state: &AppState, username: &str, reverse_port: i64, standby: bool) -> anyhow::Result<DeviceConn> {
-    let (mut device, tunnel_id) = handshake(state, reverse_port, standby).await?;
+    let (mut device, tunnel_id, unproven) = handshake(state, reverse_port, standby).await?;
     authenticate(state, &mut device, username, tunnel_id).await.context("device auth")?;
+    unproven.settle(state).await?;
     if let Some(id) = tunnel_id {
         crate::ssh::tunnel_keys::verified(state, id, username).await;
     }
@@ -164,9 +202,12 @@ pub async fn connect(state: &AppState, username: &str, reverse_port: i64) -> any
 /// in a candidate file logs in = the server reads that file.
 pub async fn accepts_key(state: &AppState, username: &str, reverse_port: i64, key: &Arc<PrivateKey>) -> anyhow::Result<bool> {
     let run = async {
-        let (mut device, _) = handshake(state, reverse_port, false).await?;
+        let (mut device, _, unproven) = handshake(state, reverse_port, false).await?;
         let ok = try_key(&mut device, username, key).await?;
         let _ = device.disconnect(russh::Disconnect::ByApplication, "", "en").await;
+        if ok {
+            unproven.settle(state).await?;
+        }
         anyhow::Ok(ok)
     };
     tokio::time::timeout(CONNECT_TIMEOUT, run).await.map_err(|_| anyhow::anyhow!("timed out connecting to the device"))?
