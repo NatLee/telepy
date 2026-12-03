@@ -189,7 +189,7 @@ pub enum Cmd {
 
 #[derive(Args, Debug)]
 pub struct VpnArgs {
-    /// <tunnel>[@account] (account@tunnel works too); may be left out when you can use only one tunnel, as with a machine token
+    /// <tunnel>[@account] (account@tunnel works too); may be left out when you can use only one tunnel, as with a tunnel token
     #[arg(add = ArgValueCompleter::new(complete::target))]
     pub target: Option<String>,
     /// Networks to reach through the device, e.g. 192.168.1.0/24 (default: the device's own networks Telepy knows)
@@ -212,7 +212,7 @@ pub struct VpnArgs {
     /// Also use the Telepy carrier already on the device (only while the VPN runs) for ping, UDP and names; nothing is installed or written there
     #[arg(long)]
     pub carrier: bool,
-    /// How the traffic reaches the device: ssh = your SSH key through the gateway (the default for people); proxy = Telepy's device proxy over the web port, no SSH key (needs proxy:use; the only way for a machine token)
+    /// How the traffic reaches the device: ssh = your SSH key through the gateway (the default for people); proxy = Telepy's device proxy over the web port, no SSH key (needs proxy:use; the only way for a tunnel token)
     #[arg(long, value_parser = ["ssh", "proxy"])]
     pub over: Option<String>,
     #[command(flatten)]
@@ -377,7 +377,7 @@ pub struct LsArgs {
 
 #[derive(Args, Debug)]
 pub struct StatusArgs {
-    /// Tunnel name or id (may be left out when you can use only one tunnel, as with a machine token)
+    /// Tunnel name or id (may be left out when you can use only one tunnel, as with a tunnel token)
     #[arg(add = ArgValueCompleter::new(complete::tunnel))]
     pub tunnel: Option<String>,
     #[arg(long)]
@@ -684,7 +684,7 @@ pub struct RunArgs {
     /// Snippet name or id
     #[arg(add = ArgValueCompleter::new(complete::snippet))]
     pub snippet: String,
-    /// <tunnel>[@account] (may be left out when you can use only one tunnel, as with a machine token)
+    /// <tunnel>[@account] (may be left out when you can use only one tunnel, as with a tunnel token)
     #[arg(add = ArgValueCompleter::new(complete::target))]
     pub target: Option<String>,
     /// Variable value: --var name=value (repeatable)
@@ -1029,8 +1029,8 @@ fn run_command(cli: Cli) -> Result<i32> {
         Cmd::Logout => logout().map(|_| 0),
         Cmd::Doctor => doctor(server, token),
         Cmd::Update(a) => update_cmd(a),
-        // 用機器 token 跑：Tapi 最後抱著這條通道的鑰匙。只在用 token 時多問一次自己是誰；問不到就照舊。
-        // With a machine token Tapi ends holding this tunnel's key. Only a token run asks who it is; no answer = as before.
+        // 用通道 token 跑：Tapi 最後抱著這條通道的鑰匙。只在用 token 時多問一次自己是誰；問不到就照舊。
+        // With a tunnel token Tapi ends holding this tunnel's key. Only a token run asks who it is; no answer = as before.
         Cmd::Dig => {
             let machine = Api::open(server, token).ok().filter(|api| api.uses_token()).and_then(|api| api.get("/api/auth/user/profile").ok()).and_then(|me| machine_of(&me)).map(|(tunnel, _)| tunnel);
             tapi::dig(machine.as_deref()).map(|_| 0).map_err(Into::into)
@@ -1198,26 +1198,26 @@ fn logout() -> Result<()> {
     Ok(())
 }
 
-/// 機器 token（屬於一條通道、不屬於任何人）：profile 的 `credential.machine` → (通道名稱, 裝置上的帳號)。
-/// A machine token (it belongs to one tunnel, not to a person): the profile's `credential.machine` → (tunnel, account).
+/// 通道 token（屬於一條通道、不屬於任何人）：profile 的 `credential.machine` → (通道名稱, 裝置上的帳號)。
+/// A tunnel token (it belongs to one tunnel, not to a person): the profile's `credential.machine` → (tunnel, account).
 pub fn machine_of(me: &Value) -> Option<(String, String)> {
     let m = me.get("credential")?.get("machine").filter(|m| m.is_object())?;
     let tunnel = m["tunnel_name"].as_str().map(str::to_string).unwrap_or_else(|| format!("#{}", m["tunnel_id"]));
     Some((tunnel, m["account"].as_str().unwrap_or("-").to_string()))
 }
 
-/// `telepy ssh` 那一類指令走的是 SSH，要一把屬於某個人的 SSH 金鑰；機器 token 沒有，所以先說清楚、指到能用的指令。
-/// `telepy ssh` and its kind go over SSH and need a person's SSH key; a machine token has none, so this says so
+/// `telepy ssh` 那一類指令走的是 SSH，要一把屬於某個人的 SSH 金鑰；通道 token 沒有，所以先說清楚、指到能用的指令。
+/// `telepy ssh` and its kind go over SSH and need a person's SSH key; a tunnel token has none, so this says so
 /// first and points at the commands that work.
 pub fn machine_refusal(command: &str, tunnel: &str) -> String {
     format!(
-        "telepy {command} needs a personal SSH key, and a machine token has none: it belongs to the tunnel \"{tunnel}\", not to a person.\n\
-         Use these with a machine token instead:\n  telepy exec {tunnel} -- <command>   run a command\n  telepy cp <from> <to>               copy files\n  telepy proxy {tunnel}                reach what the device can reach (needs proxy:use)\n  telepy vpn {tunnel}                  route networks through the device (needs proxy:use)"
+        "telepy {command} needs a personal SSH key, and a tunnel token has none: it belongs to the tunnel \"{tunnel}\", not to a person.\n\
+         Use these with a tunnel token instead:\n  telepy exec {tunnel} -- <command>   run a command\n  telepy cp <from> <to>               copy files\n  telepy proxy {tunnel}                reach what the device can reach (needs proxy:use)\n  telepy vpn {tunnel}                  route networks through the device (needs proxy:use)"
     )
 }
 
-/// 用 token 時先問一次自己是誰：是機器 token 就拒絕 SSH 類的指令。瀏覽器登入不多打這一趟。
-/// With a token, ask once who this is and refuse the SSH commands for a machine token. Browser sign-ins skip the call.
+/// 用 token 時先問一次自己是誰：是通道 token 就拒絕 SSH 類的指令。瀏覽器登入不多打這一趟。
+/// With a token, ask once who this is and refuse the SSH commands for a tunnel token. Browser sign-ins skip the call.
 fn refuse_machine(api: &Api, command: &str) -> Result<()> {
     if !api.uses_token() {
         return Ok(());
@@ -1237,10 +1237,10 @@ fn whoami(api: &Api, as_json: bool) -> Result<()> {
     }
     if ui::human() {
         let mut g = ui::Group::new("");
-        // 機器 token 不是誰的帳號：說它是哪條通道的機器、以哪個帳號登入裝置。/ A machine token is nobody's account: name its tunnel and its account on the device.
+        // 通道 token 不是誰的帳號：說它是哪條通道的機器、以哪個帳號登入裝置。/ A tunnel token is nobody's account: name its tunnel and its account on the device.
         match machine_of(&me) {
             Some((tunnel, account)) => {
-                g.row("machine of", tunnel).styled(color::BOLD);
+                g.row("tunnel token", tunnel).styled(color::BOLD);
                 g.row("logs in as", account);
             }
             None => {
@@ -1271,7 +1271,7 @@ fn whoami(api: &Api, as_json: bool) -> Result<()> {
         return Ok(());
     }
     match machine_of(&me) {
-        Some((tunnel, account)) => println!("machine of {} (logs in as {account}) on {}", color::out(color::BOLD, &tunnel), api.server),
+        Some((tunnel, account)) => println!("tunnel token of {} (logs in as {account}) on {}", color::out(color::BOLD, &tunnel), api.server),
         None => println!("{} on {}", color::out(color::BOLD, s(&me, "username")), api.server),
     }
     if let Some(c) = me.get("credential").filter(|c| c.is_object()) {
@@ -1315,8 +1315,8 @@ fn find_tunnel<'a>(tunnels: &'a [Value], name: &str) -> Option<&'a Value> {
 
 /// `<tunnel>[@account]`（或 `account@tunnel`）→ 隧道 + 帳號。/ A target → the tunnel and the account.
 fn resolve(tunnels: &[Value], raw: &str) -> Result<(Value, Option<String>)> {
-    // 沒給通道名稱（`""`、`@帳號`）：看得到的只有一條時就是它（機器 token 永遠如此）。
-    // No tunnel name (`""`, `@account`): the only tunnel in sight, when there is just one (always so for a machine token).
+    // 沒給通道名稱（`""`、`@帳號`）：看得到的只有一條時就是它（通道 token 永遠如此）。
+    // No tunnel name (`""`, `@account`): the only tunnel in sight, when there is just one (always so for a tunnel token).
     let bare = raw.trim();
     if bare.is_empty() || bare.starts_with('@') {
         let account = bare.strip_prefix('@').filter(|a| !a.is_empty()).map(str::to_string);
@@ -1956,11 +1956,11 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     let name = name_of(&t);
     // 之後的訊息（「開始：telepy vpn …」）要寫得出通道。/ Later messages ("Start it: telepy vpn …") name the tunnel.
     let target = if target.is_empty() { name.to_string() } else { target };
-    // 走哪條路：人預設用自己的 SSH 金鑰；機器 token 沒有，只能經 Telepy 的裝置代理。
-    // Which path: people use their own SSH key by default; a machine token has none, so only the device proxy.
+    // 走哪條路：人預設用自己的 SSH 金鑰；通道 token 沒有，只能經 Telepy 的裝置代理。
+    // Which path: people use their own SSH key by default; a tunnel token has none, so only the device proxy.
     let machine = if api.uses_token() { api.get("/api/auth/user/profile").ok().and_then(|me| machine_of(&me)) } else { None };
     let over_proxy = match (a.over.as_deref(), &machine) {
-        (Some("ssh"), Some((tunnel, _))) => bail!("A machine token has no SSH key: it belongs to the tunnel \"{tunnel}\", not to a person. Leave out --over ssh and the VPN goes through Telepy's device proxy instead."),
+        (Some("ssh"), Some((tunnel, _))) => bail!("A tunnel token has no SSH key: it belongs to the tunnel \"{tunnel}\", not to a person. Leave out --over ssh and the VPN goes through Telepy's device proxy instead."),
         (Some("proxy"), _) | (None, Some(_)) => true,
         _ => false,
     };
@@ -2129,7 +2129,7 @@ fn vpn_proxy_account(api: &Api, t: &Value, target: &str, machine: bool) -> Resul
         Err(e) => {
             let code = e.downcast_ref::<api::HttpError>().and_then(|h| h.body["code"].as_str().map(str::to_string)).unwrap_or_default();
             if machine && code == "token_scope" {
-                bail!("This machine token can't carry a VPN: it lacks proxy:use (\"Use your devices as a network proxy\"). Make one with it ticked on the tunnel's page: Access → Machine tokens.");
+                bail!("This tunnel token can't carry a VPN: it lacks proxy:use (\"Use your devices as a network proxy\"). Make one with it ticked on the tunnel's page: Access → Tunnel tokens.");
             }
             return match proxy::advice(&code, &api.server) {
                 Some(advice) => Err(anyhow!("{e:#}\n  {advice}")),
@@ -2179,7 +2179,7 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
         }
     };
     let tunnels = info["tunnels"].as_array().cloned().unwrap_or_default();
-    // 機器 token 沒給通道：就是它那一條（不必先列出來）。/ A machine token without a tunnel: its own one (no list first).
+    // 通道 token 沒給通道：就是它那一條（不必先列出來）。/ A tunnel token without a tunnel: its own one (no list first).
     let own = if a.target.is_none() && api.uses_token() { api.get("/api/auth/user/profile").ok().and_then(|me| machine_of(&me)).map(|(tunnel, _)| tunnel) } else { None };
     let a = ProxyArgs { target: a.target.clone().or(own), ..a };
     let blocked = |t: &Value| match t["blocked"].as_str() {
@@ -3761,7 +3761,7 @@ fn run_on(api: &Api, job: &Job, command: &str, timeout: u64, wait: bool, slots: 
 fn exec_jobs(api: &Api, targets: &[String], labels: &[String], group: Option<&str>, user: Option<&str>) -> Result<Vec<Job>> {
     let d = dashboard(api)?;
     let mut jobs: Vec<Job> = Vec::new();
-    // 什麼都沒指定、而且只看得到一條通道（機器 token）：就是它。/ Nothing named and only one tunnel in sight (a machine token): that one.
+    // 什麼都沒指定、而且只看得到一條通道（通道 token）：就是它。/ Nothing named and only one tunnel in sight (a tunnel token): that one.
     let only: Vec<String> = if targets.is_empty() && labels.is_empty() && group.is_none() && d.tunnels.len() == 1 { vec![String::new()] } else { Vec::new() };
     for raw in targets.iter().chain(&only) {
         let (t, acc) = resolve(&d.tunnels, raw)?;

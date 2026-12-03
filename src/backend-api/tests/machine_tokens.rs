@@ -1,7 +1,7 @@
-//! 機器 token 端到端（真的 gateway 與裝置）：只有隧道的 owner / ADMIN 能發；它只到自己那條隧道、只能用釘住的帳號、
+//! 通道 token 端到端（真的 gateway 與裝置）：只有隧道的 owner / ADMIN 能發；它只到自己那條隧道、只能用釘住的帳號、
 //! 拿不到 `tunnels:manage`；擁有者建的跟人脫鉤，ADMIN 分享對象建的在他失去 ADMIN 或被停用時結束；撤銷與刪隧道立即生效；它的身分不是「人」（清單、分享、群組、
 //! 管理使用者都碰不到它，硬塞的分享也不給它任何東西）；站台開關與功能權限；稽核落在隧道的日誌與呼叫紀錄。
-//! Machine tokens end to end (the real gateway and a device): only the tunnel's owner / ADMIN mint them; one reaches
+//! Tunnel tokens end to end (the real gateway and a device): only the tunnel's owner / ADMIN mint them; one reaches
 //! its own tunnel only, as its pinned account only, never with `tunnels:manage`; the owner's are decoupled from a
 //! person, an ADMIN sharee's end when they lose ADMIN or are disabled; revoking and deleting the tunnel bite at once; its identity is not a person (no list, share, group or
 //! user-management route reaches it, and a share forced into the table grants nothing); the site switches and the
@@ -113,19 +113,19 @@ async fn a_machine_token_works_on_its_own_tunnel_as_its_own_account_and_nothing_
         assert_eq!(r.status, StatusCode::FORBIDDEN, "{m} {p}: {}", r.text);
     }
 
-    // 稽核：建立事件在這條隧道的日誌；指令在 agent 稽核，行為者寫的是機器 token；owner 看得到它的呼叫紀錄。
-    // Audit: creation on the tunnel's log, the command in the agent audit under the machine token's name, its calls for the owner.
+    // 稽核：建立事件在這條隧道的日誌；指令在 agent 稽核，行為者寫的是通道 token；owner 看得到它的呼叫紀錄。
+    // Audit: creation on the tunnel's log, the command in the agent audit under the tunnel token's name, its calls for the owner.
     let ev = app.get(&format!("/api/log/ssh/events?tunnel_id={}", dev.tunnel_id), Some(&alice.token)).await;
-    assert!(ev.json.as_array().unwrap().iter().any(|e| e["event"] == "machine_token" && e["message"].as_str().is_some_and(|m| m.contains("alice created the machine token \"ci deploy\"") && m.contains("account pi"))), "{}", ev.text);
+    assert!(ev.json.as_array().unwrap().iter().any(|e| e["event"] == "machine_token" && e["message"].as_str().is_some_and(|m| m.contains("alice created the tunnel token \"ci deploy\"") && m.contains("account pi"))), "{}", ev.text);
     let (client, user_id): (String, i64) = sqlx::query_as("SELECT client_name, user_id FROM telepy_ai_audit_event WHERE tool = 'ssh_exec' ORDER BY id DESC LIMIT 1").fetch_one(&app.state.db.read).await.unwrap();
-    assert_eq!((client.as_str(), user_id), ("Machine token \"ci deploy\"", machine_user));
+    assert_eq!((client.as_str(), user_id), ("Tunnel token \"ci deploy\"", machine_user));
     app.state.api_calls.flush().await;
     let calls = app.get(&format!("{}/{tid}/calls", url(dev.tunnel_id)), Some(&alice.token)).await;
     assert_eq!(calls.status, StatusCode::OK, "{}", calls.text);
     assert!(calls.json["calls"].as_array().unwrap().iter().any(|c| c["route"] == "/api/auth/user/profile"), "{}", calls.text);
     assert_eq!(app.get(&format!("{}/{tid}/calls", url(dev.tunnel_id)), Some(&bob.token)).await.status, StatusCode::FORBIDDEN);
     assert_eq!(app.get(&format!("{}/{tid}/calls", url(other.tunnel_id)), Some(&alice.token)).await.status, StatusCode::NOT_FOUND, "a token of another tunnel");
-    // 整合的地方：管理者在「所有我管理的隧道的機器 token」清單與自己的呼叫紀錄裡都看得到它；VIEW 的分享對象與 token 自己看不到別人的。
+    // 整合的地方：管理者在「所有我管理的隧道的通道 token」清單與自己的呼叫紀錄裡都看得到它；VIEW 的分享對象與 token 自己看不到別人的。
     // The one place: a manager finds it in the list across the tunnels they manage and in their own call log; a VIEW sharee does not, and a token reads only its own.
     let hub = app.get("/api/reverse/machine-tokens", Some(&alice.token)).await;
     assert_eq!(hub.status, StatusCode::OK, "{}", hub.text);
@@ -142,11 +142,11 @@ async fn a_machine_token_works_on_its_own_tunnel_as_its_own_account_and_nothing_
     let rows = one.json["calls"].as_array().unwrap();
     assert!(!rows.is_empty() && rows.len() == of(&one.json).len(), "{}", one.text);
     let theirs = app.get("/api/auth/tokens/calls", Some(&bob.token)).await;
-    assert!(of(&theirs.json).is_empty(), "a VIEW sharee does not read the machine token's calls: {}", theirs.text);
+    assert!(of(&theirs.json).is_empty(), "a VIEW sharee does not read the tunnel token's calls: {}", theirs.text);
     let theirs = app.get(&format!("/api/auth/tokens/calls?token_id={tid}"), Some(&bob.token)).await;
     assert_eq!(theirs.json["calls"].as_array().map(Vec::len), Some(0), "{}", theirs.text);
 
-    // ADMIN 分享對象建的機器 token 跟著他：他被停用就結束（擁有者建的才跟人脫鉤）。
+    // ADMIN 分享對象建的通道 token 跟著他：他被停用就結束（擁有者建的才跟人脫鉤）。
     // One an ADMIN sharee made follows them: disabling them ends it (only the owner's are decoupled from a person).
     let r = app.patch(&format!("/tunnels/update-permission/{}/{}", dev.tunnel_id, bob.id), Some(&alice.token), json!({"permission_type": "admin"})).await;
     assert!(r.status.is_success(), "{}", r.text);
@@ -158,7 +158,7 @@ async fn a_machine_token_works_on_its_own_tunnel_as_its_own_account_and_nothing_
     assert!(r.status.is_success(), "{}", r.text);
     assert_eq!(app.get("/api/auth/user/profile", Some(&bob.token)).await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(r.json["disabled"]["machine_tokens"], 1, "{}", r.text);
-    assert_eq!(app.get("/api/auth/user/profile", Some(&bobs)).await.status, StatusCode::UNAUTHORIZED, "a sharee's machine token ends with their account");
+    assert_eq!(app.get("/api/auth/user/profile", Some(&bobs)).await.status, StatusCode::UNAUTHORIZED, "a sharee's tunnel token ends with their account");
     assert_eq!(app.get("/api/auth/user/profile", Some(&tok)).await.status, StatusCode::OK, "the owner's own token is untouched");
 
     // 撤銷：立即 401，它開的 session 一起關，事件記在隧道上。/ Revoking bites at once.
@@ -167,7 +167,7 @@ async fn a_machine_token_works_on_its_own_tunnel_as_its_own_account_and_nothing_
     assert_eq!(app.get("/api/auth/user/profile", Some(&tok)).await.status, StatusCode::UNAUTHORIZED);
     assert!(app.state.ai.get(&sid).is_none(), "its session closed with it");
 
-    // 刪隧道：剩下的機器 token 一起撤銷。/ Deleting the tunnel revokes the rest.
+    // 刪隧道：剩下的通道 token 一起撤銷。/ Deleting the tunnel revokes the rest.
     let r = app.request(Method::DELETE, &format!("/api/reverse/server/keys/{}", dev.tunnel_id), Some(&alice.token), None).await;
     assert!(r.status.is_success(), "{}", r.text);
     assert_eq!(app.get("/api/auth/user/profile", Some(&bobs)).await.status, StatusCode::UNAUTHORIZED);
@@ -208,7 +208,7 @@ async fn a_machine_identity_is_not_a_person() {
     assert!(!access.text.contains(&name), "{}", access.text);
     let people: i64 = telepy_server::db::users::count(&app.state.db).await.unwrap();
     let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_user").fetch_one(&app.state.db.read).await.unwrap();
-    assert_eq!(rows, people + 2, "one row more than there are people for each machine token");
+    assert_eq!(rows, people + 2, "one row more than there are people for each tunnel token");
 
     // 不能登入、不能被管理、不能被分享、不能進群組或角色。/ No sign-in, no management, no share, no group or role.
     let r = app.post("/api/auth/token", None, json!({"username": name, "password": "!"})).await;
@@ -282,15 +282,15 @@ async fn site_switches_the_feature_and_step_up() {
     assert_eq!(app.get("/api/auth/user/profile", Some(&tok)).await.status, StatusCode::OK, "existing tokens keep working");
     settings(json!({"api_token_max_days": 0})).await;
 
-    // 全站要求兩步驟：機器沒有第二因素可設，token 照樣能用。/ Required two-step sign-in doesn't stop a machine token.
+    // 全站要求兩步驟：機器沒有第二因素可設，token 照樣能用。/ Required two-step sign-in doesn't stop a tunnel token.
     sqlx::query("UPDATE site_settings_sitesettings SET mfa_require_totp = 1").execute(&app.state.db.write).await.unwrap();
     app.state.mfa.requirement.invalidate_all();
     assert_eq!(app.get("/api/auth/user/profile", Some(&tok)).await.status, StatusCode::OK, "a machine has no factor to enrol");
     sqlx::query("UPDATE site_settings_sitesettings SET mfa_require_totp = 0").execute(&app.state.db.write).await.unwrap();
     app.state.mfa.requirement.invalidate_all();
 
-    // 功能權限：對 alice 關掉 = 她不能發（既有的照樣能用）；對所有人關掉 = 機器 token 全部停用。
-    // The feature: off for alice = she can't mint (existing ones keep working); off for everyone = every machine token stops.
+    // 功能權限：對 alice 關掉 = 她不能發（既有的照樣能用）；對所有人關掉 = 通道 token 全部停用。
+    // The feature: off for alice = she can't mint (existing ones keep working); off for everyone = every tunnel token stops.
     let grant = |subject: &'static str, id: Value, value: &'static str| async move {
         let r = app.request(Method::PUT, "/api/access/grants", Some(admin), Some(json!({"subject": subject, "id": id, "feature": "tunnels.tokens", "value": value}))).await;
         assert!(r.status.is_success(), "{}", r.text);
@@ -322,9 +322,9 @@ async fn site_switches_the_feature_and_step_up() {
     assert_ne!(r.status, StatusCode::CREATED, "{}", r.text);
 }
 
-/// ADMIN 分享對象建的機器 token 跟著他的 ADMIN：取消分享、降級都撤銷；取消分享時管理者可以勾「留著」，留下的交給
+/// ADMIN 分享對象建的通道 token 跟著他的 ADMIN：取消分享、降級都撤銷；取消分享時管理者可以勾「留著」，留下的交給
 /// 擁有者（之後跟他無關）；擁有者自己建的不受影響；分享名單列出每個人建的。
-/// An ADMIN sharee's machine tokens follow their ADMIN: unsharing or downgrading revokes them; a manager may tick
+/// An ADMIN sharee's tunnel tokens follow their ADMIN: unsharing or downgrading revokes them; a manager may tick
 /// "keep" when unsharing and the kept ones go to the owner (no tie to that person after); the owner's own are untouched;
 /// the share list shows what each person made.
 #[tokio::test]

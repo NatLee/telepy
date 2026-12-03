@@ -2,9 +2,9 @@
 
 /**
  * 通道頁面的「存取」：你自己的權限（分享給你的話：到期日、申請更多存取）、分享給誰（擁有者 / Admin 管理）、能登入的
- * OS 帳號、機器 token（給無人值守的系統；owner / Admin 才看得到）、你的 SSH 金鑰放進這台裝置。實際的編輯都在原本的對話框裡（分享、登入帳號），這裡讓人找得到。
+ * OS 帳號、通道 token（給無人值守的系統；owner / Admin 才看得到）、你的 SSH 金鑰放進這台裝置。實際的編輯都在原本的對話框裡（分享、登入帳號），這裡讓人找得到。
  * A tunnel page's "Access": your own permission (when shared with you: when it ends, asking for more), who it is shared
- * with (owners / Admins manage it), the OS accounts, the machine tokens (for unattended systems; owners / Admins
+ * with (owners / Admins manage it), the OS accounts, the tunnel tokens (for unattended systems; owners / Admins
  * only), and your SSH keys on the device. The editing stays in the existing
  * dialogs (sharing, login accounts); this tab makes them findable.
  */
@@ -128,8 +128,8 @@ export function AccessPanel({ tunnel, role, manager, onShare, onUsers, onRequest
                 </div>
             </Section>
 
-            {/* 機器 token：給沒有人坐在前面的系統用，屬於這條通道。只有管得了通道的人看得到。
-                Machine tokens: for systems nobody sits at; they belong to this tunnel. Only for those who manage it. */}
+            {/* 通道 token：給沒有人坐在前面的系統用，屬於這條通道。只有管得了通道的人看得到。
+                Tunnel tokens: for systems nobody sits at; they belong to this tunnel. Only for those who manage it. */}
             {manager && <MachineTokens tunnelId={tunnel.id} tunnelName={tunnel.host_friendly_name} />}
 
             <Section icon={<KeyRound />} title={t("tunnelActions.deviceKeys")} description={t("tunnelPage.access.keysHint")}>

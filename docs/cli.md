@@ -440,7 +440,7 @@ Without networks on the command line, `telepy vpn` takes the device's own networ
 
 **Try it first (`--check`).** `telepy vpn box --check` starts nothing and needs no admin rights. It prints what would be routed, what is left out and why, and what keeps its own path, then opens the SSH connection and reaches a few hosts through the device: the ones a scan saw with an open port, plus any `--probe host:port`. If that works, so will the VPN; if not, the line says which host failed and how.
 
-**Without an SSH key (`--over proxy`).** The VPN can ride Telepy's device proxy instead of your own SSH connection: `telepy vpn box --over proxy`. Each connection then goes to Telepy over the web port, and the device's sshd opens it as before, so nothing changes on the device. It needs `proxy:use` (and the device proxy turned on), not an SSH key; a machine token always goes this way, without the flag. Names under `--dns-domain` are looked up by Telepy the device's way, so a Mac device works without `--dns-server`. `--carrier` needs the SSH path. Telepy shows it as a proxy session on the tunnel, and the site's limit on connections at once applies (Site settings → **Device proxy** → **Connections per credential and tunnel**, 64 by default). `--check` works the same way.
+**Without an SSH key (`--over proxy`).** The VPN can ride Telepy's device proxy instead of your own SSH connection: `telepy vpn box --over proxy`. Each connection then goes to Telepy over the web port, and the device's sshd opens it as before, so nothing changes on the device. It needs `proxy:use` (and the device proxy turned on), not an SSH key; a tunnel token always goes this way, without the flag. Names under `--dns-domain` are looked up by Telepy the device's way, so a Mac device works without `--dns-server`. `--carrier` needs the SSH path. Telepy shows it as a proxy session on the tunnel, and the site's limit on connections at once applies (Site settings → **Device proxy** → **Connections per credential and tunnel**, 64 by default). `--check` works the same way.
 
 TCP goes through, and so does DNS: a lookup sent to any DNS server behind the device (UDP port 53) is carried to it as TCP, which every DNS server also speaks. Without `--carrier`, ping and other UDP don't go through, because SSH carries TCP only; they get "packet filtered" at once instead of a silent timeout, and `telepy vpn` says so the first time. Names outside `--dns-domain` stay local. On a Mac device `--dns-domain` needs `--dns-server` or `--carrier`: Apple's sshd ends the whole SSH connection when asked to reach a name, so use the network's DNS server, addresses (`telepy lan ls box` lists them) or this computer's `/etc/hosts`. An idle connection stays open as long as both ends keep it (an SSH session left alone for an hour is fine). Access follows the same rules as `telepy ssh`: you need `tunnels:read`, your personal SSH key and an account you may use on the device, and the device's sshd must allow TCP forwarding (`telepy vpn` tells you when it doesn't). Telepy shows you as an SSH session on the tunnel while it runs.
 
@@ -606,40 +606,40 @@ The live version of this picture is behind the **Four ways in** button on the AP
 
 `ssh`, `scp` and `sftp` only need `tunnels:read`. Telepy hands over the ssh config, and from there your system's OpenSSH logs in with your personal SSH key through the gateway.
 
-### Machine tokens
+### Tunnel tokens
 
-A personal token is you. That's the wrong fit for a build server or a nightly job: it sees every tunnel you can use, and it stops the day your account does. A **machine token** belongs to one tunnel instead.
+A personal token is you. That's the wrong fit for a build server or a nightly job: it sees every tunnel you can use, and it stops the day your account does. A **tunnel token** belongs to one tunnel instead. (Earlier versions called it a machine token, and the API paths still do: `…/machine-tokens`.)
 
-Create one on the tunnel's page: **Access → Machine tokens → New machine token**. Only the tunnel's owner and people with Admin on it can.
+Create one on the tunnel's page: **Access → Tunnel tokens → New tunnel token**. Only the tunnel's owner and people with Admin on it can.
 
 - **One tunnel.** It sees and reaches that tunnel only. Sharing, groups and roles don't apply to it.
 - **One account.** You pick the account on the device when you create it; it can't log in as any other. If that account is later removed from the tunnel, the token can't log in at all.
-- **It always sees its tunnel.** `tunnels:read` is part of every machine token: without it nothing else works.
+- **It always sees its tunnel.** `tunnels:read` is part of every tunnel token: without it nothing else works.
 - **No managing.** It can't carry `tunnels:manage`: no key changes, sharing, deleting, or new tokens. `network:scan`, `browser:use` and `proxy:use` are available but reach past the device, so the dialog says so when you tick them.
 - **Nobody's account.** It keeps working when the person who made it leaves or is disabled. It's revoked when the tunnel is deleted, and whoever manages the tunnel can revoke it at any time.
-- **Step-up tunnels take none.** A machine has no second factor.
+- **Step-up tunnels take none.** A system nobody sits at has no second factor.
 - **Who made it matters once.** One the owner made doesn't care what happens to the owner's account. One an Admin sharee made stops working when that person loses Admin, leaves the share or is disabled. Whoever takes Admin away can tick the ones to keep, and the owner looks after those from then on.
-- **Expiry** works as for personal tokens, with its own site switch: **Machine tokens may never expire** (on by default).
-- **Admins** decide who may create them with the **Machine tokens** feature. Turned off for everyone, every machine token stops working.
+- **Expiry** works as for personal tokens, with its own site switch: **Tunnel tokens may never expire** (on by default).
+- **Admins** decide who may create them with the **Tunnel tokens** feature. Turned off for everyone, every tunnel token stops working.
 
 The external system uses the same `telepy` as everyone else:
 
 ```bash
 export TELEPY_URL=https://telepy.example.com
 export TELEPY_TOKEN=tpt_…
-telepy whoami                      # machine of <tunnel>, logs in as <account>
+telepy whoami                      # tunnel token of <tunnel>, logs in as <account>
 telepy exec -- uptime              # the tunnel name may be left out: it sees only its own
 telepy cp ./release.tar.gz :/tmp/  # :path = its tunnel
 telepy vpn 10.0.5.0/24             # with proxy:use
 ```
 
-The tunnel name can be left out of `exec`, `status`, `run`, `proxy` and `vpn`, and `cp` takes `:path`, because a machine token sees only its own tunnel (the same works for anyone who can use just one).
+The tunnel name can be left out of `exec`, `status`, `run`, `proxy` and `vpn`, and `cp` takes `:path`, because a tunnel token sees only its own tunnel (the same works for anyone who can use just one).
 
-`telepy ssh`, `scp`, `sftp`, `rsync` and `forward` go over SSH with a personal SSH key, which a machine token doesn't have. They say so and point at `exec`, `cp`, `proxy` and `vpn`. `telepy vpn` does work: it goes through Telepy's device proxy by itself (see **Without an SSH key** under the VPN), so give the token `proxy:use`.
+`telepy ssh`, `scp`, `sftp`, `rsync` and `forward` go over SSH with a personal SSH key, which a tunnel token doesn't have. They say so and point at `exec`, `cp`, `proxy` and `vpn`. `telepy vpn` does work: it goes through Telepy's device proxy by itself (see **Without an SSH key** under the VPN), so give the token `proxy:use`.
 
-Everything a machine token does is recorded: creating and revoking it on the tunnel's log, every request under **Calls** on its row, commands and files in **AI activity**.
+Everything a tunnel token does is recorded: creating and revoking it on the tunnel's log, every request under **Calls** on its row, commands and files in **AI activity**.
 
-To see them all at once, open the **API** page: **Machine tokens** lists the ones on every tunnel you own or administer, and **Activity** shows their calls next to your own (pick one under **Token or sign-in** to see only its calls).
+To see them all at once, open the **API** page: **Tunnel tokens** lists the ones on every tunnel you own or administer, and **Activity** shows their calls next to your own (pick one under **Token or sign-in** to see only its calls).
 
 ## Scripts, CI and other clients
 
@@ -716,7 +716,7 @@ telepy api activity --all --user bob       # admins: everyone's, or one person's
 - Writes made with a token (sharing, labels, LAN hosts, ending sessions…) also leave a `token_call` entry in the tunnel's **Logs**.
 - Log rows are written in batches in the background. If the queue is full, calls are dropped and counted; requests never wait.
 - Every call keeps its own row and time; calls are never merged. Rows are kept for 90 days and go with a deleted user.
-- Each token or sign-in keeps its latest 20,000 rows (a site setting), so a busy one (a machine token polling every second) only pushes out its own old rows, never anyone else's. Its oldest successful reads go first; failures and changes stay longest.
+- Each token or sign-in keeps its latest 20,000 rows (a site setting), so a busy one (a tunnel token polling every second) only pushes out its own old rows, never anyone else's. Its oldest successful reads go first; failures and changes stay longest.
 - Counts don't depend on those rows: **Call volume** above the activity list, and the per-token summaries, read hourly counts kept for 400 days. Pick a period (24 h to 90 days) to see calls and failures over time and the most-called routes.
 - An administrator sets the three limits under **Site settings → Registration & keys**: rows per token, rows on the whole site, and days of hourly counts. A token at its own limit loses only its own oldest rows, and the activity page says how far its detail goes back. If the whole site reaches its limit, the oldest rows go whoever they belong to, and **All API activity** warns administrators so they can raise it.
 - The call log is not hash-chained: it is high-volume, and deleting one person's rows would break a chain. The `token_call` events in **Logs** are chained.
@@ -726,7 +726,7 @@ telepy api activity --all --user bob       # admins: everyone's, or one person's
 | Variable | What it does |
 | --- | --- |
 | `TELEPY_URL` | The Telepy server, like `--server` |
-| `TELEPY_TOKEN` | An API token (personal or machine), like `--token`; for CI |
+| `TELEPY_TOKEN` | An API token (personal or tunnel), like `--token`; for CI |
 | `TELEPY_TOKEN_FILE` | A file holding the API token, like `--token-file` |
 | `TELEPY_CONFIG_DIR` | The config directory (default `$XDG_CONFIG_HOME/telepy` or `~/.config/telepy`; Windows `%APPDATA%\telepy`) |
 | `TELEPY_NO_KEYRING=1` | Keep the sign-in in `credentials.json` instead of the system keyring |

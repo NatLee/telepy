@@ -94,7 +94,7 @@ function CallLine({ c, query, showUser }: { c: ApiCallEntry; query: string; show
     );
 }
 
-export function ApiCallsView({ scope, tokens, signIns, machines }: { scope: ViewScope; tokens?: ApiToken[] | null; signIns?: OAuthGrant[] | null; /** 我管理的通道上的機器 token（`mine` 才有）。/ The machine tokens on tunnels I manage (`mine` only). */ machines?: MachineToken[] | null }) {
+export function ApiCallsView({ scope, tokens, signIns, machines }: { scope: ViewScope; tokens?: ApiToken[] | null; signIns?: OAuthGrant[] | null; /** 我管理的通道上的通道 token（`mine` 才有）。/ The tunnel tokens on tunnels I manage (`mine` only). */ machines?: MachineToken[] | null }) {
     const { t, tn } = useI18n();
     const { state, actions } = useApiCalls(scope);
     const { all, rows, filtered, groups, counts, loading, initialLoading, failed, hasMore, noOlder, loadingMore, credFilter, userFilter, users, status, method, search, filtering, dropped } = state;

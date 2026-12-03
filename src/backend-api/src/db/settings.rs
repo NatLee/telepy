@@ -44,7 +44,7 @@ pub struct SiteSettings {
     pub api_token_max_days: i64,
     /// 個人 API token 可以選「不會到期」嗎（`api_token_max_days` > 0 時一律不行）。/ Whether a personal API token may never expire (never while `api_token_max_days` is above 0).
     pub api_token_allow_never: bool,
-    /// 機器 token 可以選「不會到期」嗎（`api_token_max_days` > 0 時一律不行）。/ Whether a machine token may never expire.
+    /// 通道 token 可以選「不會到期」嗎（`api_token_max_days` > 0 時一律不行）。/ Whether a tunnel token may never expire.
     pub machine_token_allow_never: bool,
     /// API 呼叫紀錄：每個憑證（一把 token / 一個登入）留幾列明細。/ The API call log: detail rows kept per credential (a token or a sign-in).
     pub api_call_rows_per_credential: i64,

@@ -218,7 +218,7 @@ pub struct SignInPage {
 pub struct ProfileCredential {
     /// api_token / machine_token / oauth_app
     pub kind: String,
-    /// A machine token's tunnel and account: {tunnel_id, tunnel_name, account}; null otherwise
+    /// A tunnel token's tunnel and account: {tunnel_id, tunnel_name, account}; null otherwise
     pub machine: Option<serde_json::Value>,
     pub id: i64,
     pub name: String,
@@ -1418,8 +1418,8 @@ pub struct ShareRequest {
 pub struct PermissionUpdateRequest {
     #[schema(example = "edit")]
     pub permission_type: String,
-    /// 降到 ADMIN 以下時，他建的機器 token 裡要留下的 id（交給留下它的人；留不了自己建的）；其他的撤銷。
-    /// Below ADMIN: ids of the machine tokens they made to keep (whoever keeps them takes them over; never your own); the rest are revoked.
+    /// 降到 ADMIN 以下時，他建的通道 token 裡要留下的 id（交給留下它的人；留不了自己建的）；其他的撤銷。
+    /// Below ADMIN: ids of the tunnel tokens they made to keep (whoever keeps them takes them over; never your own); the rest are revoked.
     pub keep_machine_tokens: Option<Vec<i64>>,
 }
 
@@ -1427,7 +1427,7 @@ pub struct PermissionUpdateRequest {
 pub struct PermissionUpdated {
     pub message: String,
     pub permission_type: String,
-    /// 這次撤銷的、他建的機器 token 數。/ Machine tokens they made that were revoked by this change.
+    /// 這次撤銷的、他建的通道 token 數。/ Tunnel tokens they made that were revoked by this change.
     pub machine_tokens_revoked: i64,
 }
 
@@ -1454,8 +1454,8 @@ pub struct SharedUser {
     pub allowed_target_usernames: Vec<AllowedUsername>,
     /// 經由哪個群組（null = 直接分享給他）。/ The group it comes through (null = shared directly).
     pub via_group: Option<ViaGroup>,
-    /// 他在這條通道建的、還有效的機器 token（只給 owner / ADMIN 看；擁有者自己的不列）。
-    /// Live machine tokens this person made on the tunnel (owner / ADMIN only; the owner's own aren't listed).
+    /// 他在這條通道建的、還有效的通道 token（只給 owner / ADMIN 看；擁有者自己的不列）。
+    /// Live tunnel tokens this person made on the tunnel (owner / ADMIN only; the owner's own aren't listed).
     pub machine_tokens: Vec<SharedUserMachineToken>,
 }
 
@@ -1807,7 +1807,7 @@ pub struct DisableImpact {
     pub connected_apps: u64,
     /// Telepy 替他裝在裝置上的金鑰（移除；離線的裝置上線後才移除；手動加的不動）。/ Keys Telepy installed for them.
     pub device_keys: DisableDeviceKeys,
-    /// 他在別人通道上建的機器 token（撤銷，重新啟用也不會回來）。/ Machine tokens they made on others' tunnels (revoked for good).
+    /// 他在別人通道上建的通道 token（撤銷，重新啟用也不會回來）。/ Tunnel tokens they made on others' tunnels (revoked for good).
     pub machine_tokens: u64,
 }
 
@@ -5124,7 +5124,7 @@ pub struct MachineTokenCreator {
     pub username: String,
 }
 
-/// An API token's fields plus what makes it a machine token
+/// An API token's fields plus what makes it a tunnel token
 #[derive(ToSchema)]
 pub struct MachineToken {
     #[serde(flatten)]
@@ -5142,10 +5142,10 @@ pub struct MachineToken {
 pub struct MachineTokenLimits {
     /// The site's longest token lifetime in days (`api_token_max_days`); 0 = no limit
     pub max_days: i64,
-    /// Whether a machine token may be created without an expiry (`machine_token_allow_never`, and no `max_days`)
+    /// Whether a tunnel token may be created without an expiry (`machine_token_allow_never`, and no `max_days`)
     pub allow_never: bool,
     pub unused_days: i64,
-    /// Live machine tokens per tunnel at most
+    /// Live tunnel tokens per tunnel at most
     pub max_tokens: i64,
 }
 
@@ -5155,13 +5155,13 @@ pub struct MachineTokenList {
     /// The tunnel's accounts a token can be pinned to
     pub accounts: Vec<String>,
     pub default_account: Option<String>,
-    /// Scopes a machine token may carry (never tunnels:manage)
+    /// Scopes a tunnel token may carry (never tunnels:manage)
     pub scopes: Vec<String>,
-    /// Scopes every machine token gets whatever is asked for (tunnels:read)
+    /// Scopes every tunnel token gets whatever is asked for (tunnels:read)
     pub required_scopes: Vec<String>,
-    /// The tunnel asks for step-up, so it takes no machine tokens
+    /// The tunnel asks for step-up, so it takes no tunnel tokens
     pub step_up: bool,
-    /// The Machine tokens feature is on for the caller and the tunnel takes tokens
+    /// The Tunnel tokens feature is on for the caller and the tunnel takes tokens
     pub can_create: bool,
     pub limits: MachineTokenLimits,
 }
@@ -5294,7 +5294,7 @@ pub struct ApiCallToken {
     pub id: i64,
     pub name: Option<String>,
     pub prefix: Option<String>,
-    /// A machine token (it belongs to a tunnel, not to a person)
+    /// A tunnel token (it belongs to a tunnel, not to a person)
     pub machine: bool,
 }
 

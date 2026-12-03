@@ -1,10 +1,10 @@
 "use client";
 
 /**
- * token 的到期欄位（個人 token 與機器 token 的建立對話框共用）：7 / 30 / 90 天 / 1 年 / 自選 / 不會到期，站台設了最長
+ * token 的到期欄位（個人 token 與通道 token 的建立對話框共用）：7 / 30 / 90 天 / 1 年 / 自選 / 不會到期，站台設了最長
  * 效期或關掉「可以不到期」就只剩範圍內的選項並說明原因。選「不會到期」要先讀風險說明並勾選確認。往上回報要送給後端
  * 的 `expires_at`；還不能送（日期不合法、還沒勾確認）= undefined。
- * The expiry field shared by the personal and the machine token dialogs: 7 / 30 / 90 days / 1 year / a date / never,
+ * The expiry field shared by the personal and the tunnel token dialogs: 7 / 30 / 90 days / 1 year / a date / never,
  * narrowed (with the reason) by the site's lifetime or its "may never expire" switch. "Never" shows what it risks and
  * needs a tick. Reports the `expires_at` to send; undefined while it cannot be sent yet.
  */

@@ -1,7 +1,7 @@
 /**
- * 一條通道的機器 token：清單 + 建立規則（可選的帳號、scope、到期規則）/ 建立（帳號有第二因素時先再驗證一次）/ 撤銷 /
+ * 一條通道的通道 token：清單 + 建立規則（可選的帳號、scope、到期規則）/ 建立（帳號有第二因素時先再驗證一次）/ 撤銷 /
  * 一把 token 的呼叫紀錄。只有通道的 owner / ADMIN 打得到這些端點。
- * A tunnel's machine tokens: the list plus the rules for creating one (accounts, scopes, expiry rules), create
+ * A tunnel's tunnel tokens: the list plus the rules for creating one (accounts, scopes, expiry rules), create
  * (re-authenticating first once the account has a factor), revoke, and one token's calls. Owner / ADMIN only.
  */
 import { useCallback, useEffect, useState } from "react";

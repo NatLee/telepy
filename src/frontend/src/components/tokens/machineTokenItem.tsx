@@ -1,10 +1,10 @@
 "use client";
 
 /**
- * 把一把機器 token 整理成 `CredentialList` 的一列（狀態、提醒、到期、誰建立的）。通道頁的「機器 token」區塊與 API 頁的
- * 「機器 token」分頁共用，兩邊只差「帳號」那一欄寫什麼、點名稱做什麼。
- * Turns one machine token into a `CredentialList` row (state, notes, expiry, who made it). Shared by the tunnel page's
- * block and the API page's Machine tokens tab; they differ only in the account column's text and what the name opens.
+ * 把一把通道 token 整理成 `CredentialList` 的一列（狀態、提醒、到期、誰建立的）。通道頁的「通道 token」區塊與 API 頁的
+ * 「通道 token」分頁共用，兩邊只差「帳號」那一欄寫什麼、點名稱做什麼。
+ * Turns one tunnel token into a `CredentialList` row (state, notes, expiry, who made it). Shared by the tunnel page's
+ * block and the API page's Tunnel tokens tab; they differ only in the account column's text and what the name opens.
  */
 import React from "react";
 import { Server } from "lucide-react";

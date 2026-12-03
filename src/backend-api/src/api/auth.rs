@@ -226,8 +226,8 @@ async fn profile(State(state): State<AppState>, AuthUser(user): AuthUser, d: cra
                 crate::auth::mcp::Credential::Grant(_) | crate::auth::mcp::Credential::Web(_) => None,
             };
             let (expires_at, never_expires) = token.as_ref().map(|t| (t.expires_iso(), t.never_expires())).unwrap_or((None, false));
-            // 機器 token：哪條隧道、哪個帳號（`telepy whoami` 用這個說「我是通道 X 的機器」）。
-            // A machine token: its tunnel and account (how `telepy whoami` says "the machine of tunnel X").
+            // 通道 token：哪條隧道、哪個帳號（`telepy whoami` 用這個說「我是通道 X 的機器」）。
+            // A tunnel token: its tunnel and account (how `telepy whoami` says "the machine of tunnel X").
             let machine = match token.as_ref().and_then(|t| t.machine_tunnel_id) {
                 Some(tunnel_id) => {
                     let name = db::tunnels::by_id(&state.db, tunnel_id).await?.map(|t| t.host_friendly_name);

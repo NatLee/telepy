@@ -1,7 +1,7 @@
-//! 機器 token 的身分（`telepy_machine_identity`）：每把機器 token 一個不能登入的 `auth_user` 列，綁一條隧道、
+//! 通道 token 的身分（`telepy_machine_identity`）：每把通道 token 一個不能登入的 `auth_user` 列，綁一條隧道、
 //! 一個 OS 帳號。權限不走分享表：`permissions::effective_for` 看到這種身分就直接回「自己那條隧道 = VIEW、其他 = 沒有」，
 //! 所以就算有人硬塞一筆分享或把它加進群組，也拿不到別的隧道或更高的權限。
-//! The identity behind a machine token: one non-login `auth_user` row per token, bound to one tunnel and one OS
+//! The identity behind a tunnel token: one non-login `auth_user` row per token, bound to one tunnel and one OS
 //! account. Its access does not come from the sharing tables: `permissions::effective_for` answers VIEW on its own
 //! tunnel and nothing anywhere else, so a share or a group membership forced onto it grants nothing.
 

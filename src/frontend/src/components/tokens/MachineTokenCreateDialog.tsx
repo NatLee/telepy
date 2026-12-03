@@ -1,12 +1,12 @@
 "use client";
 
 /**
- * 建立機器 token：名稱、裝置上的帳號（只能用這一個；帳號多時 `AccountPicker` 可搜尋、可換頁）、scope（「查看通道」一定有、
- * 不能取消；沒有「管理通道」；文字是機器 token 自己的版本；會從裝置再往外連的 scope 在那一列寫明連到哪裡）、
+ * 建立通道 token：名稱、裝置上的帳號（只能用這一個；帳號多時 `AccountPicker` 可搜尋、可換頁）、scope（「查看通道」一定有、
+ * 不能取消；沒有「管理通道」；文字是通道 token 自己的版本；會從裝置再往外連的 scope 在那一列寫明連到哪裡）、
  * 路徑圖 `MachineReach`（這把 token 到得了哪裡，跟著表單即時變；寬的時候在表單右邊一欄，窄的時候在權限下面）、
  * 到期（跟個人 token 同一個欄位，規則來自這條通道的 `limits`）。建立後換成「現在就複製」的畫面：祕密只顯示這一次，
  * 下面是外部系統的三種用法（telepy 的環境變數、curl、MCP 設定）。帳號有第二因素時送出前會先確認是你（hook 處理）。
- * Create a machine token: name, the account on the device (the only one it may use), scopes (never "Manage tunnels";
+ * Create a tunnel token: name, the account on the device (the only one it may use), scopes (never "Manage tunnels";
  * its own wording; one that goes on from the device says where on its row), the live path diagram `MachineReach`
  * (where this token can reach; beside the form when wide, under the permissions when narrow), expiry (the personal token's field, with this tunnel's `limits`).
  * Afterwards the one-time secret view with three ways for the external system to use it. The hook asks to confirm
@@ -31,8 +31,8 @@ import { AccountPicker } from "./AccountPicker";
 import { MachineReach } from "./MachineReach";
 import { TokenExpiryField } from "./TokenExpiryField";
 
-/** 機器 token 自己的 scope 文字：它不屬於人，所以不說「你的通道 / 你的裝置」。
- *  A machine token's own scope wording: it is nobody's, so never "your tunnels / your devices". */
+/** 通道 token 自己的 scope 文字：它不屬於人，所以不說「你的通道 / 你的裝置」。
+ *  A tunnel token's own scope wording: it is nobody's, so never "your tunnels / your devices". */
 const MACHINE_SCOPE_COPY: Record<string, { label: TranslationKey; description: TranslationKey }> = {
     "tunnels:read": { label: "machineTokens.scope.tunnelsRead", description: "machineTokens.scope.tunnelsReadDescription" },
     "ssh:exec": { label: "machineTokens.scope.sshExec", description: "machineTokens.scope.sshExecDescription" },

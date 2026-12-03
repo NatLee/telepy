@@ -24,7 +24,7 @@ test("a person leaving cuts only the personal lane; deleting the tunnel cuts onl
     assert.ok(now.every((l) => !l.cut && l.target === "ok"));
     const [personal, machine] = machineLanes("person");
     assert.ok(personal.cut && personal.credential === "failed" && personal.target === "waiting");
-    assert.ok(!machine.cut && machine.target === "ok", "the machine token outlives the person who made it");
+    assert.ok(!machine.cut && machine.target === "ok", "the tunnel token outlives the person who made it");
     const [p2, m2] = machineLanes("tunnel");
     assert.ok(!p2.cut, "the person still has their other tunnels");
     assert.ok(m2.cut && m2.credential === "failed");

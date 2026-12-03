@@ -71,7 +71,7 @@ pub fn effective(user_id: i64, tunnel_owner_id: i64, sharing_permission: Option<
     sharing_permission.and_then(Permission::parse).map(Effective::Shared)
 }
 
-/// 機器 token 的身分：自己那條隧道 VIEW，其他一律沒有（純函式）。/ A machine identity: VIEW on its own tunnel, nothing elsewhere (pure).
+/// 通道 token 的身分：自己那條隧道 VIEW，其他一律沒有（純函式）。/ A machine identity: VIEW on its own tunnel, nothing elsewhere (pure).
 pub fn machine_effective(machine_tunnel_id: i64, tunnel_id: i64) -> Option<Effective> {
     (machine_tunnel_id == tunnel_id).then_some(Effective::Shared(Permission::View))
 }

@@ -70,9 +70,9 @@ pub fn token_client_name(name: &str) -> String {
     format!("API token \"{name}\"")
 }
 
-/// 機器 token 在稽核 / 通知裡的名稱。/ How a machine token is named in audit rows and notifications.
+/// 通道 token 在稽核 / 通知裡的名稱。/ How a tunnel token is named in audit rows and notifications.
 pub fn machine_client_name(name: &str) -> String {
-    format!("Machine token \"{name}\"")
+    format!("Tunnel token \"{name}\"")
 }
 
 /// 一個已驗證的 MCP（或 REST 上的委派）呼叫者：哪個使用者、透過哪個 grant / token、允許哪些 scope 與隧道。
@@ -163,9 +163,9 @@ async fn resolve_api_token(state: &AppState, secret: &str) -> Result<McpPrincipa
     if !user.is_active {
         return Err(McpAuthError::Invalid);
     }
-    // 機器 token：`user` 是它的機器身分，不是人。身分列要在、而且指著 token 記的那條隧道（對不上 = 無效）。
+    // 通道 token：`user` 是它的機器身分，不是人。身分列要在、而且指著 token 記的那條隧道（對不上 = 無效）。
     // 它沒有第二因素可設，所以不看「必須設兩步驟」；其他檢查照舊。
-    // A machine token: `user` is its machine identity, not a person. The identity row must exist and name the tunnel
+    // A tunnel token: `user` is its machine identity, not a person. The identity row must exist and name the tunnel
     // the token records (a mismatch = invalid). It has no second factor to enrol, so that requirement is skipped.
     let machine = match t.machine_tunnel_id {
         None => false,
@@ -181,9 +181,9 @@ async fn resolve_api_token(state: &AppState, secret: &str) -> Result<McpPrincipa
         return Err(McpAuthError::Invalid);
     }
     let policy = state.features.policy().await.map_err(|_| McpAuthError::Invalid)?;
-    // 「API token」被關掉 = 這個人的 token 全部不能用（跟撤銷一樣）；機器 token 看「機器 token」那個功能
+    // 「API token」被關掉 = 這個人的 token 全部不能用（跟撤銷一樣）；通道 token 看「通道 token」那個功能
     // （它的身分沒有個人設定，所以看的是「所有人」那一層 = 全站開關）。
-    // API tokens turned off = every token refused; a machine token follows "Machine tokens" (its identity has no
+    // API tokens turned off = every token refused; a tunnel token follows "Tunnel tokens" (its identity has no
     // rule of its own, so that is the everyone level: the site-wide switch).
     let gate = if machine { crate::features::Feature::MachineTokens } else { crate::features::Feature::ApiTokens };
     if !policy.allowed(&user, gate) {

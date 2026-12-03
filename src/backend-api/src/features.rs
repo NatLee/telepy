@@ -44,8 +44,8 @@ pub enum Feature {
     WebhooksPersonal,
     McpConnect,
     ApiTokens,
-    /// 替自己管理的隧道建立機器 token；對所有人關掉 = 機器 token 全部停用。
-    /// Creating machine tokens for tunnels you manage; off for everyone = every machine token stops working.
+    /// 替自己管理的隧道建立通道 token；對所有人關掉 = 通道 token 全部停用。
+    /// Creating tunnel tokens for tunnels you manage; off for everyone = every tunnel token stops working.
     MachineTokens,
     ApiDocs,
 }
@@ -116,7 +116,7 @@ impl Feature {
             Feature::WebhooksPersonal => "Personal webhooks",
             Feature::McpConnect => "MCP apps",
             Feature::ApiTokens => "API tokens",
-            Feature::MachineTokens => "Machine tokens",
+            Feature::MachineTokens => "Tunnel tokens",
             Feature::ApiDocs => "API docs",
         }
     }
@@ -229,7 +229,7 @@ pub fn for_route(method: &str, path: &str) -> Option<Feature> {
         (_, ["api", "oauth", "authorize"]) => McpConnect,
         // 建立個人 API token（列出、撤銷不擋：收回權限永遠可以做）。/ Creating API tokens (listing / revoking stay open).
         ("POST", ["api", "auth", "tokens"]) => ApiTokens,
-        // 替隧道建立機器 token（列出、撤銷不擋）。/ Creating a tunnel's machine tokens (listing / revoking stay open).
+        // 替隧道建立通道 token（列出、撤銷不擋）。/ Creating its tunnel tokens (listing / revoking stay open).
         ("POST", ["api", "reverse", "server", _, "machine-tokens"]) => MachineTokens,
         // REST 版的 agent session：跑指令 = 終端機。/ REST exec sessions: running commands = the terminal.
         ("POST", ["api", "ai", "sessions"]) => Terminal,

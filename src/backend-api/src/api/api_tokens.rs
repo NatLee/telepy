@@ -268,10 +268,10 @@ pub(crate) fn call_json(c: &db::api_calls::Call, visible: Option<&std::collectio
     })
 }
 
-/// 呼叫紀錄與它的圖表看得到誰的：`mine` = 自己的，加上（網頁登入時）自己管理的隧道上的機器 token——它們不屬於任何人，
+/// 呼叫紀錄與它的圖表看得到誰的：`mine` = 自己的，加上（網頁登入時）自己管理的隧道上的通道 token——它們不屬於任何人，
 /// 紀錄記在機器身分名下；token 讀到的仍然只有它自己的。`all` = 全站，只給管理員，可以再指定一個人。
 /// 回 (範圍, 限定的使用者, 另外也要的 token)。
-/// Whose calls the log and its chart show: `mine` = your own plus, from a web sign-in, those of machine tokens on
+/// Whose calls the log and its chart show: `mine` = your own plus, from a web sign-in, those of tunnel tokens on
 /// tunnels you manage (they belong to nobody, so their rows sit under the machine identity); a token still reads just
 /// its own. `all` = the whole site, admins only, optionally one person. Returns (scope, the user to limit to, tokens
 /// to include as well).
@@ -317,7 +317,7 @@ pub const STATS_TOP_ROUTES: i64 = 8;
 /// `detail` also says how far its detail rows go back.
 #[utoipa::path(get, path = "/api/auth/tokens/calls/stats", tag = "API Tokens", security(("bearer" = [])), params(
     ("scope" = Option<String>, Query, description = "`mine` (default) or `all` (admins only), as for the call log"),
-    ("token_id" = Option<i64>, Query, description = "Only one API token (a personal one, or from a web sign-in a machine token on a tunnel you manage)"),
+    ("token_id" = Option<i64>, Query, description = "Only one API token (a personal one, or from a web sign-in a tunnel token on a tunnel you manage)"),
     ("grant_id" = Option<i64>, Query, description = "Only one connected app (OAuth grant)"),
     ("user_id" = Option<i64>, Query, description = "Only one person (needs scope=all)"),
     ("username" = Option<String>, Query, description = "Only one person, by username (needs scope=all)"),
@@ -363,7 +363,7 @@ async fn call_stats(State(state): State<AppState>, AuthUser(me): AuthUser, d: De
 
 #[utoipa::path(get, path = "/api/auth/tokens/calls", tag = "API Tokens", security(("bearer" = [])), params(
     ("scope" = Option<String>, Query, description = "`mine` (default): your own calls; `all`: everyone's (admins only, else 403 admin_only)"),
-    ("token_id" = Option<i64>, Query, description = "Only the calls of one API token: a personal one, or (from a web sign-in) a machine token on a tunnel you manage"),
+    ("token_id" = Option<i64>, Query, description = "Only the calls of one API token: a personal one, or (from a web sign-in) a tunnel token on a tunnel you manage"),
     ("grant_id" = Option<i64>, Query, description = "Only the calls of one connected app (OAuth grant)"),
     ("user_id" = Option<i64>, Query, description = "Only one person's calls (needs scope=all)"),
     ("username" = Option<String>, Query, description = "Only one person's calls, by username (needs scope=all; 400 when there is no such user)"),
@@ -372,7 +372,7 @@ async fn call_stats(State(state): State<AppState>, AuthUser(me): AuthUser, d: De
     ("limit" = Option<i64>, Query, description = "Rows, newest first (default 300, max 1000)"),
     ("before" = Option<i64>, Query, description = "Only rows with an id below this (page back)"),
 ), responses(
-    (status = 200, description = "Calls made with personal API tokens and connected apps' tokens (REST requests, reads included, and MCP tool calls of personal tokens), newest first; from a web sign-in also the calls of machine tokens on tunnels you own or administer (`token.machine`). Route templates, never query strings", body = super::schemas::ApiCallPage),
+    (status = 200, description = "Calls made with personal API tokens and connected apps' tokens (REST requests, reads included, and MCP tool calls of personal tokens), newest first; from a web sign-in also the calls of tunnel tokens on tunnels you own or administer (`token.machine`). Route templates, never query strings", body = super::schemas::ApiCallPage),
     (status = 400, body = super::schemas::ErrorBody),
     (status = 403, description = "admin_only (scope=all without being an admin)", body = super::schemas::ErrorBody),
 ))]

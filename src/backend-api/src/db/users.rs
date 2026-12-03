@@ -93,9 +93,9 @@ pub struct SocialAccount {
 
 const USER_COLS: &str = "id, password, last_login, is_superuser, username, last_name, email, is_staff, is_active, date_joined, first_name";
 
-/// 「是人」的條件：機器 token 的身分（`db::machines`）也是 auth_user 的列，但不是人，清單、選人、計數都不算它。
+/// 「是人」的條件：通道 token 的身分（`db::machines`）也是 auth_user 的列，但不是人，清單、選人、計數都不算它。
 /// `by_id` / `by_username` 不套這個條件（驗證 token 要找得到它）。
-/// The "is a person" condition: a machine token's identity is an auth_user row too, but not a person, so lists,
+/// The "is a person" condition: a tunnel token's identity is an auth_user row too, but not a person, so lists,
 /// pickers and counts leave it out. `by_id` / `by_username` do not apply it (resolving a token must find it).
 pub const PEOPLE: &str = "id NOT IN (SELECT user_id FROM telepy_machine_identity)";
 

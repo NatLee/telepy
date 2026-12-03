@@ -33,8 +33,8 @@ pub const IDLE: &[&str] = &[
     "..DOOD..DSSD..DSSD..DSSD..",
     "...DD....DD....DD....DD...",
 ];
-/// 抱著一把金色鑰匙（機器 token 跑 `telepy dig` 時：這條通道的鑰匙在它手上）。只在那個彩蛋裡。
-/// Holding a gold key (when a machine token runs `telepy dig`: it holds this tunnel's key). Only in that egg.
+/// 抱著一把金色鑰匙（通道 token 跑 `telepy dig` 時：這條通道的鑰匙在它手上）。只在那個彩蛋裡。
+/// Holding a gold key (when a tunnel token runs `telepy dig`: it holds this tunnel's key). Only in that egg.
 pub const KEY: &[&str] = &[
     "..........................",
     "..........................",

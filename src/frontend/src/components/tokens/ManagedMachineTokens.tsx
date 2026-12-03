@@ -1,9 +1,9 @@
 "use client";
 
 /**
- * API 頁的「機器 token」分頁：我管理的每一條通道上的機器 token 列在同一張清單（哪條通道、用哪個帳號、scope、最後使用、
+ * API 頁的「通道 token」分頁：我管理的每一條通道上的通道 token 列在同一張清單（哪條通道、用哪個帳號、scope、最後使用、
  * 到期、呼叫摘要）。點名稱到那條通道的存取分頁（新增也在那裡）；呼叫紀錄 = 這一頁的「活動」只看那一把；撤銷要確認。
- * The API page's Machine tokens tab: the machine tokens on every tunnel I manage in one list (which tunnel, as which
+ * The API page's Tunnel tokens tab: the tunnel tokens on every tunnel I manage in one list (which tunnel, as which
  * account, scopes, last use, expiry, call summary). The name goes to that tunnel's Access tab (new ones are made
  * there); "calls" is this page's Activity narrowed to that token; revoking asks first.
  */

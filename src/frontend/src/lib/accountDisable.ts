@@ -24,7 +24,7 @@ export interface DisableImpact {
     api_tokens: number;
     connected_apps: number;
     device_keys: DeviceKeyImpact;
-    /** 他在別人通道上建的機器 token（撤銷，重新啟用也不會回來）。/ Machine tokens they made on others' tunnels (revoked for good). */
+    /** 他在別人通道上建的通道 token（撤銷，重新啟用也不會回來）。/ Tunnel tokens they made on others' tunnels (revoked for good). */
     machine_tokens: number;
 }
 

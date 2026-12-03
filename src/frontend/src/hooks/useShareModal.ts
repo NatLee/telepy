@@ -8,7 +8,7 @@ import { useI18n } from "@/lib/i18n";
 import { shareExpiryValue, type ShareExpiryPreset } from "@/lib/shareExpiry";
 import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
 
-/** 取消分享 / 降級前要確認的人：他建的機器 token 與勾了要留的。/ Whom an unshare / downgrade asks about. */
+/** 取消分享 / 降級前要確認的人：他建的通道 token 與勾了要留的。/ Whom an unshare / downgrade asks about. */
 export interface TokenConfirm {
     userId: number;
     username: string;
@@ -28,7 +28,7 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
     const [selectedUser, setSelectedUser] = useState<string>("");
     const [loading, setLoading] = useState(false);
     const [unshareConfirm, setUnshareConfirm] = useState<TokenConfirm | null>(null);
-    // 從 ADMIN 降級、而且他建過機器 token：先問要留哪些。/ A downgrade from ADMIN of someone with machine tokens asks first.
+    // 從 ADMIN 降級、而且他建過通道 token：先問要留哪些。/ A downgrade from ADMIN of someone with tunnel tokens asks first.
     const [downgradeConfirm, setDowngradeConfirm] = useState<TokenConfirm | null>(null);
     const [tunnelUsernames, setTunnelUsernames] = useState<ReverseServerUsername[]>([]);
     const [selectedAllowedIds, setSelectedAllowedIds] = useState<number[]>([]);
@@ -123,7 +123,7 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
         }
     };
 
-    /** 他建的機器 token 這次結束了幾把：說出來。/ Say how many of their machine tokens ended. */
+    /** 他建的通道 token 這次結束了幾把：說出來。/ Say how many of their tunnel tokens ended. */
     const reportRevoked = (data: unknown, username: string) => {
         const n = (data as { machine_tokens_revoked?: number } | null)?.machine_tokens_revoked ?? 0;
         if (n > 0) showToast(t("share.machineTokens.revoked", { username, count: n }), "warning");

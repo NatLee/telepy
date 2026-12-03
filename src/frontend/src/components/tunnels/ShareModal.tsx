@@ -161,7 +161,7 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
                 ) : undefined}
             </ConfirmDialog>
 
-            {/* 從 ADMIN 降級：他建的機器 token 會結束，先問要留哪些。/ Dropping below ADMIN ends their machine tokens: ask which to keep. */}
+            {/* 從 ADMIN 降級：他建的通道 token 會結束，先問要留哪些。/ Dropping below ADMIN ends their tunnel tokens: ask which to keep. */}
             <ConfirmDialog
                 isOpen={downgradeConfirm !== null}
                 onClose={() => setDowngradeConfirm(null)}

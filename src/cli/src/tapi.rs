@@ -303,14 +303,14 @@ pub fn frames(paint: Paint) -> Vec<Vec<String>> {
     frames_for(paint, None)
 }
 
-/// 機器 token 跑的 `telepy dig`：最後 Tapi 抱著這條通道的鑰匙（[`mascot::KEY`]），說它替誰守著。
-/// `telepy dig` run with a machine token: at the end Tapi holds this tunnel's key ([`mascot::KEY`]) and says for whom.
+/// 通道 token 跑的 `telepy dig`：最後 Tapi 抱著這條通道的鑰匙（[`mascot::KEY`]），說它替誰守著。
+/// `telepy dig` run with a tunnel token: at the end Tapi holds this tunnel's key ([`mascot::KEY`]) and says for whom.
 pub fn machine_caption(tunnel: &str) -> String {
     let name: String = if tunnel.chars().count() > 18 { tunnel.chars().take(17).chain(std::iter::once('…')).collect() } else { tunnel.to_string() };
     format!("Tapi keeps {name}'s key, day and night.")
 }
 
-/// 每一格；`machine` = 機器 token 的通道名稱。/ Every frame; `machine` = the machine token's tunnel.
+/// 每一格；`machine` = 通道 token 的通道名稱。/ Every frame; `machine` = the tunnel token's tunnel.
 pub fn frames_for(paint: Paint, machine: Option<&str>) -> Vec<Vec<String>> {
     let l = layout();
     let mut out = Vec::new();
