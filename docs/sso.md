@@ -40,7 +40,7 @@ Tip: save a new provider switched off, test it, then switch it on. Tests work on
 | Provider | Issuer URL | Worth knowing |
 | --- | --- | --- |
 | Okta | `https://<your-org>.okta.com` or `https://<your-org>.okta.com/oauth2/default` | Use the same one the app's sign-in policy belongs to |
-| Microsoft Entra ID | `https://login.microsoftonline.com/<tenant id>/v2.0` | `email` is often missing; choose **preferred_username** for usernames. Entra doesn't send `email_verified`, so linking by email never applies |
+| Microsoft Entra ID | `https://login.microsoftonline.com/<tenant id>/v2.0` | `email` is often missing; choose **preferred_username** for usernames. Entra doesn't send `email_verified`, so linking by email never applies and **Allowed email domains** must stay empty (limit by tenant or groups) |
 | Google Workspace | `https://accounts.google.com` | Google lets in *every* Google account. Always fill in **Allowed email domains** |
 | Keycloak | `https://<host>/realms/<realm>` | |
 | Authentik | `https://<host>/application/o/<app slug>/` | Keep the trailing slash exactly as Authentik shows it |
@@ -55,7 +55,7 @@ When someone signs in with a provider, Telepy decides the account in this order:
 3. **Create an account on first sign-in** (on by default): a new account named after the part of the email before the `@`, or after `preferred_username`. If that name is already taken, Telepy refuses rather than guess, and says so.
 4. Otherwise nobody gets in. People link their existing account themselves (next section).
 
-**Allowed email domains** (empty by default) applies to every sign-in through that provider, existing accounts included. Leave it empty when the provider only lets your own people in; fill it in when it lets in the whole world (Google, a multi-tenant Entra app).
+**Allowed email domains** (empty by default) applies to every sign-in through that provider, existing accounts included. Leave it empty when the provider only lets your own people in; fill it in when it lets in the whole world (Google). The email only counts when the provider marks it verified (`email_verified`): an unverified address is whatever the person typed, so its domain proves nothing. A provider that never sends the mark (Microsoft Entra ID) can't use this list; with a multi-tenant Entra app, use the tenant's own issuer or **Only these groups may sign in** instead.
 
 A provider's "create an account" switch does not depend on the Registration switch above it. Registration covers password sign-ups and Google sign-in.
 
@@ -170,6 +170,7 @@ Every change to a provider and every link or unlink appears in the admin **Audit
 | No Telepy account is linked to this sign-in yet | Creating accounts is off, and this person hasn't linked one. They sign in another way and link it, or you switch account creation on |
 | A Telepy account with your username already exists | Someone already has that username. They sign in with it and link the provider |
 | Accounts from that email domain can't sign in here | The email isn't in **Allowed email domains** |
+| The provider hasn't confirmed your email address, and this server only lets in confirmed addresses from certain email domains | **Allowed email domains** is set and the ID token doesn't say `email_verified: true`. Verify the address at the provider; if the provider never sends that claim, empty the list |
 | Finish signing in in the same browser you started in | The cookie was lost: another browser, a private window that closed, or cookies blocked for this site |
 | Single sign-on didn't work | Most often the client secret, the redirect URI or the clock. The backend log says which (`[OIDC]` lines) |
 | The sign-in provider refused the request | The provider's settings for Telepy: the redirect URI, the allowed scopes, or the app isn't assigned to this person |

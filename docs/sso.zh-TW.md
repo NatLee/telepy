@@ -40,7 +40,7 @@ Telepy 可以讓大家用公司或組織的身分提供者登入，不必另外�
 | 身分提供者 | Issuer 網址 | 值得知道 |
 | --- | --- | --- |
 | Okta | `https://<你的組織>.okta.com` 或 `https://<你的組織>.okta.com/oauth2/default` | 用應用程式登入政策所屬的那一個 |
-| Microsoft Entra ID | `https://login.microsoftonline.com/<租戶 id>/v2.0` | 常常沒有 `email`，使用者名稱請選 **preferred_username**。Entra 不送 `email_verified`，所以「依 email 連結」永遠不會生效 |
+| Microsoft Entra ID | `https://login.microsoftonline.com/<租戶 id>/v2.0` | 常常沒有 `email`，使用者名稱請選 **preferred_username**。Entra 不送 `email_verified`，所以「依 email 連結」永遠不會生效，**允許的 email 網域**也要留空（改用租戶或群組來限制） |
 | Google Workspace | `https://accounts.google.com` | Google 會放行**所有** Google 帳號，一定要填**允許的 email 網域** |
 | Keycloak | `https://<主機>/realms/<realm>` | |
 | Authentik | `https://<主機>/application/o/<應用程式代號>/` | 結尾的斜線照 Authentik 顯示的保留 |
@@ -55,7 +55,7 @@ Telepy 可以讓大家用公司或組織的身分提供者登入，不必另外�
 3. **第一次登入時建立帳號**（預設開啟）：用 email 的 `@` 前面，或 `preferred_username` 取名建一個新帳號。名字已經有人用了，Telepy 會拒絕並說明，不會自己亂猜。
 4. 其他情況一律不放行，由本人把既有帳號連結起來（下一節）。
 
-**允許的 email 網域**（預設空白）套用在透過這個身分提供者的每一次登入，既有帳號也一樣。身分提供者只放自己人進來時留空就好；它會放全世界進來時（Google、多租戶的 Entra 應用程式）就要填。
+**允許的 email 網域**（預設空白）套用在透過這個身分提供者的每一次登入，既有帳號也一樣。身分提供者只放自己人進來時留空就好；它會放全世界進來時（Google）就要填。Email 要身分提供者標成已驗證（`email_verified`）才算數：沒驗證的地址是使用者自己填的，網域對了也不代表什麼。從來不送這個標記的身分提供者（Microsoft Entra ID）不能用這份清單；多租戶的 Entra 應用程式請改用該租戶自己的 issuer，或是**只有這些群組能登入**。
 
 身分提供者的「建立帳號」開關跟上面的「註冊」設定無關，「註冊」管的是密碼註冊和 Google 登入。
 
@@ -170,6 +170,7 @@ Telepy 可以讓大家用公司或組織的身分提供者登入，不必另外�
 | 還沒有 Telepy 帳號連到這個登入 | 沒有開「建立帳號」，這個人也還沒連結。請他用其他方式登入再連結，或把建立帳號打開 |
 | 已經有同名的 Telepy 帳號 | 那個使用者名稱有人用了。請他用那個帳號登入，再連結身分提供者 |
 | 這個 email 網域的帳號不能在這裡登入 | Email 不在**允許的 email 網域**裡 |
+| 身分提供者沒有確認過你的 email，而這台伺服器只讓特定網域、且確認過的 email 登入 | 有設定**允許的 email 網域**，但 ID token 沒有 `email_verified: true`。請在身分提供者那邊驗證這個地址；如果它從來不送這個 claim，就把清單清空 |
 | 請在開始登入的同一個瀏覽器完成登入 | Cookie 不見了：換了瀏覽器、無痕視窗關掉了，或這個網站的 cookie 被擋 |
 | 單一登入沒有成功 | 最常見是 client secret、redirect URI 或時鐘。後端紀錄會寫是哪一個（`[OIDC]` 開頭的那幾行） |
 | 身分提供者拒絕了這次登入 | 身分提供者那邊給 Telepy 的設定：redirect URI、允許的 scope，或這個人沒被指派到這個應用程式 |
