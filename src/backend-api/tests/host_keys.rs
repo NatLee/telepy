@@ -21,6 +21,8 @@ async fn host_key_is_pinned_and_a_changed_key_is_refused_until_the_owner_accepts
     let real = lab.machine("real", &[("ubuntu", &[&lab.service])], false).await;
     let impostor = lab.machine("impostor", &[("ubuntu", &[&lab.service])], false).await;
     let dev = lab.device(&alice, "box", &real).await;
+    // 冒充的那台什麼金鑰都收（它要的就是讓後端登進來）：這條隧道的金鑰也是。/ The impostor accepts anything, this tunnel's key included.
+    impostor.trust_telepy(&lab.tunnel_service_key(&dev).await);
     let ubuntu = lab.username(&alice, &dev, "ubuntu").await;
     lab.share(&alice, &dev, &carol, "view", &[ubuntu]).await;
     let id = dev.tunnel_id;

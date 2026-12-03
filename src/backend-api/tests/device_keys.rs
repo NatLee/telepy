@@ -191,9 +191,11 @@ async fn device_key_list_installs_and_revokes() {
     let r = lab.app.delete(&path(dev.tunnel_id, &format!("device-keys/{alice_key}")), Some(&alice.token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
-    // 剩下手寫的那行、這條隧道自己的服務金鑰（同步裝的）與共用金鑰。/ Left: the hand-written line, the tunnel's own key, the shared key.
+    // 剩下手寫的那行與這條隧道自己的服務金鑰（同步裝的）。手動寫進去的共用金鑰被同步收掉了：這台機器只有這條隧道，
+    // 而它早就用自己的金鑰登入過這個帳號。/ Left: the hand-written line and the tunnel's own key. The shared key written
+    // in by hand went with the sync: this is the machine's only tunnel and it has logged in to the account with its own key.
     let own = lab.tunnel_service_key(&dev).await;
-    assert_eq!(boxm.authorized_keys("ubuntu"), format!("# written by hand\n{own}\n{}\n", lab.service.public));
+    assert_eq!(boxm.authorized_keys("ubuntu"), format!("# written by hand\n{own}\n"));
     assert!(!boxm.authorized_keys("root").contains(&alice.key.bare()));
     assert!(!lab.laptop_exec(&alice, &to_root, "whoami").await.ok);
 
@@ -300,11 +302,13 @@ async fn audit_lists_many_keys_and_removes_a_batch() {
     batch.extend([fp_of("service"), fp_of("managed"), "SHA256:not-there".to_string(), fps[0].clone()]);
     let r = lab.app.post(&remove, Some(&alice.token), json!({"username": "ubuntu", "fingerprints": batch})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    assert_eq!((r.json["keys"].as_i64(), r.json["removed"].as_i64()), (Some(250), Some(251)), "{}", r.text);
+    // 第一把 service 行是舊的共用金鑰：這條隧道已經用自己的金鑰登入過，所以它可以手動移掉（251 把、252 行）。
+    // The first service line is the old shared key: the tunnel has logged in with its own, so it may go by hand.
+    assert_eq!((r.json["keys"].as_i64(), r.json["removed"].as_i64()), (Some(251), Some(252)), "{}", r.text);
     let skipped: Vec<&str> = r.json["skipped"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
-    assert_eq!(skipped, vec!["service_key", "in_key_list", "not_found"]);
+    assert_eq!(skipped, vec!["in_key_list", "not_found"]);
     let ak = boxm.authorized_keys("ubuntu");
-    assert!(ak.starts_with(&format!("# fleet\n{}\n", lab.service.public)), "{ak}");
+    assert!(ak.starts_with("# fleet\n") && !ak.contains(&lab.service.bare()), "{ak}");
     assert_eq!(ak.lines().filter(|l| l.contains("fleet-")).count(), 50, "{ak}");
     assert!(!ak.contains(&fleet[0]) && ak.contains(&fleet[299]));
     assert!(ak.contains(&alice.key.bare()));
