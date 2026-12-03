@@ -87,6 +87,47 @@ pub fn parse_powershell_listing(stdout: &str) -> Vec<Value> {
         .collect()
 }
 
+/// 沒有 SFTP 時列目錄的指令。`path` 是瀏覽器送來的：一定要當成**一個參數**交給 `ls` / `Get-ChildItem`，不能是 shell 語法
+/// ——這條 socket 只需要檔案功能，不看終端機功能、指令規則，也不錄影，路徑裡的 `; 指令` 或 `$(指令)` 一旦被執行，
+/// 就等於繞過那三樣開一個 shell。
+/// - POSIX：`ls -la -- '<路徑>'`（`--` 之後不會被當成選項）；開頭的 `~` / `~/` 換成 `"$HOME"`（引號裡的 `~` 不會展開）。
+/// - PowerShell：`-LiteralPath '<路徑>'`（單引號裡什麼都不展開，`'` 寫兩次；`-LiteralPath` 也不解讀萬用字元）；
+///   開頭的 `~` 換成 `$HOME`。Windows 的檔名本來就不能有 `" < > | ? *` 與控制字元，含這些的路徑直接拒絕——sshd 把整條
+///   指令包進 `powershell -c "…"`，裡面的 `"` 會讓外層提早結束。
+/// 兩邊都不收 NUL。回 `Err` = 給使用者看的訊息。純函式。
+///
+/// The command that lists a directory when there is no SFTP. `path` comes from the browser, so it must reach `ls` /
+/// `Get-ChildItem` as **one argument**, never as shell syntax: this socket needs only the files feature — not the
+/// terminal feature, no command rules, no recording — so a `; command` or `$(command)` that ran would be a shell
+/// around all three. POSIX: `ls -la -- '<path>'`, a leading `~` / `~/` becoming `"$HOME"`. PowerShell:
+/// `-LiteralPath '<path>'` (nothing expands in single quotes; no wildcards), a leading `~` becoming `$HOME`; a path
+/// with `" < > | ? *` or a control character is refused, since Windows names cannot hold them and sshd wraps the
+/// whole command in `powershell -c "…"`. Neither takes a NUL. `Err` = the message for the person. Pure.
+pub fn exec_list_command(powershell: bool, path: &str) -> Result<String, String> {
+    use crate::tunnel_service::{ps_quote, sh_quote};
+    if path.contains('\0') {
+        return Err("Failed to list files: invalid path".into());
+    }
+    if powershell {
+        if path.chars().any(|c| c.is_control() || "\"<>|?*".contains(c)) {
+            return Err("Failed to list files: invalid path".into());
+        }
+        let target = match path.strip_prefix('~') {
+            Some("") => "$HOME".to_string(),
+            Some(rest) if rest.starts_with(['/', '\\']) => format!("(Join-Path $HOME {})", ps_quote(rest.trim_start_matches(['/', '\\']))),
+            _ => ps_quote(path),
+        };
+        Ok(format!("Get-ChildItem -LiteralPath {target} | Select-Object Mode, LastWriteTime, Length, Name | ConvertTo-Json"))
+    } else {
+        let target = match path.strip_prefix('~') {
+            Some("") => "\"$HOME\"".to_string(),
+            Some(rest) if rest.starts_with('/') => format!("\"$HOME\"{}", sh_quote(rest)),
+            _ => sh_quote(path),
+        };
+        Ok(format!("ls -la -- {target}"))
+    }
+}
+
 /// 沒有 SFTP 子系統時的備援：在連線池那條裝置連線上，每個指令開一條 exec channel（不再 spawn ssh）。
 /// Fallback without an SFTP subsystem: one exec channel per command on the shared device connection.
 struct ExecSession {
@@ -161,11 +202,7 @@ impl Backend {
             Backend::Exec(s) => {
                 let is_ps = s.is_powershell().await;
                 let path = requested.unwrap_or_else(|| if is_ps { "C:\\".into() } else { "~/".into() });
-                let command = if is_ps {
-                    format!("Get-ChildItem -Path \"{path}\" | Select-Object Mode, LastWriteTime, Length, Name | ConvertTo-Json")
-                } else {
-                    format!("ls -la {path}")
-                };
+                let command = exec_list_command(is_ps, &path)?;
                 let (stdout, stderr, code) = s.exec(&command).await;
                 if code != 0 {
                     return Err(format!("Failed to list files: {stderr}"));
@@ -379,6 +416,38 @@ mod tests {
         assert_eq!(format_size(512.0), "512.0 B");
         assert_eq!(format_size(4096.0), "4.0 KB");
         assert_eq!(format_size(1536.0 * 1024.0), "1.5 MB");
+    }
+
+    #[test]
+    fn the_fallback_listing_passes_the_path_as_one_argument() {
+        let sh = |p: &str| exec_list_command(false, p).unwrap();
+        assert_eq!(sh("~/"), "ls -la -- \"$HOME\"'/'");
+        assert_eq!(sh("~"), "ls -la -- \"$HOME\"");
+        assert_eq!(sh("~/my docs"), "ls -la -- \"$HOME\"'/my docs'");
+        assert_eq!(sh("/var/log"), "ls -la -- '/var/log'");
+        assert_eq!(sh("-rf"), "ls -la -- '-rf'", "after --, a leading dash is a name");
+        assert_eq!(sh("~user/x"), "ls -la -- '~user/x'", "only the caller's own home is expanded");
+        assert_eq!(sh("a; id"), "ls -la -- 'a; id'");
+        assert_eq!(sh("$(id)"), "ls -la -- '$(id)'");
+        assert_eq!(sh("it's"), "ls -la -- 'it'\\''s'");
+        assert_eq!(sh("~/$(id)`id`"), "ls -la -- \"$HOME\"'/$(id)`id`'");
+        assert_eq!(sh("a\nid"), "ls -la -- 'a\nid'", "a line break stays inside the quotes");
+        assert!(exec_list_command(false, "a\0b").is_err());
+
+        let ps = |p: &str| exec_list_command(true, p).unwrap();
+        let tail = " | Select-Object Mode, LastWriteTime, Length, Name | ConvertTo-Json";
+        assert_eq!(ps("C:\\"), format!("Get-ChildItem -LiteralPath 'C:\\'{tail}"));
+        assert_eq!(ps("C:\\Users\\John Doe"), format!("Get-ChildItem -LiteralPath 'C:\\Users\\John Doe'{tail}"));
+        assert_eq!(ps("~"), format!("Get-ChildItem -LiteralPath $HOME{tail}"));
+        assert_eq!(ps("~\\Desktop"), format!("Get-ChildItem -LiteralPath (Join-Path $HOME 'Desktop'){tail}"));
+        assert_eq!(ps("~/Desktop"), format!("Get-ChildItem -LiteralPath (Join-Path $HOME 'Desktop'){tail}"));
+        // 單引號裡 `$( )`、`;`、反引號都只是字；`'` 寫兩次。/ In single quotes `$( )`, `;` and backticks are text; `'` doubles.
+        assert_eq!(ps("C:\\a$(calc); b`n"), format!("Get-ChildItem -LiteralPath 'C:\\a$(calc); b`n'{tail}"));
+        assert_eq!(ps("C:\\it's"), format!("Get-ChildItem -LiteralPath 'C:\\it''s'{tail}"));
+        // Windows 檔名不能有的字（會影響外層的 `powershell -c "…"`）直接拒絕。/ Characters no Windows name can hold are refused.
+        for bad in ["C:\\a\"; calc; \"", "C:\\a|b", "C:\\a>b", "C:\\a<b", "C:\\*", "C:\\a?", "C:\\a\nb", "C:\\a\0"] {
+            assert!(exec_list_command(true, bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
