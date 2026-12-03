@@ -380,6 +380,31 @@ class HandlerAuthTest(unittest.TestCase):
         self.assertFalse(handler._auth_ok())
 
 
+class ClipboardTest(unittest.TestCase):
+    @mock.patch.object(sm.SessionManager, "_wait_for_ws_port", return_value=True)
+    @mock.patch("session_manager.subprocess.Popen")
+    def test_the_clipboard_direction_is_switched_on_the_server(self, popen, _wait):
+        mgr = sm.SessionManager()
+        def vnc(**kw):
+            popen.reset_mock()
+            popen.side_effect = lambda *a, **k: _fake_popen()
+            mgr.create("socks5://backend:1", **kw)
+            return [" ".join(c[0][0]) for c in popen.call_args_list if mgr.vnc_bin in " ".join(c[0][0])][-1]
+        both = vnc(clipboard="both")
+        self.assertNotIn("CutText", both)
+        self.assertNotIn("CutText", vnc(), "an older backend sends nothing: both ways, as before")
+        to_remote = vnc(clipboard="to_remote")
+        self.assertIn("-SendCutText 0", to_remote)
+        self.assertNotIn("AcceptCutText", to_remote)
+        off = vnc(clipboard="off")
+        self.assertIn("-SendCutText 0", off)
+        self.assertIn("-AcceptCutText 0", off)
+        # 不認得的值當成 off,而且不會進命令列。/ An unknown value counts as off and never reaches the command line.
+        odd = vnc(clipboard="both -rfbport 5900")
+        self.assertIn("-SendCutText 0 -AcceptCutText 0", odd)
+        self.assertNotIn("rfbport", odd)
+
+
 class VncPasswordTest(unittest.TestCase):
     def test_basic_auth_is_never_switched_off(self):
         # 這個旗標在 KasmVNC 1.4.0 會讓每個 session 的畫面不必帳密就接得上(實測)。

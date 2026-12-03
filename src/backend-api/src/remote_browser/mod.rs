@@ -142,8 +142,8 @@ impl RemoteBrowser {
 
     /// `start_remote_browser`：借一條裝置連線、開行程內 SOCKS（含重試）→ kasm session → 記錄。
     /// 回 `{"session_id","ws_path"}`。
-    pub async fn start(&self, state: &AppState, username: &str, reverse_port: i64, server_id: i64) -> Result<Value, StartError> {
-        self.start_observed(state, username, reverse_port, server_id, None, |_, _, _| {}).await
+    pub async fn start(&self, state: &AppState, username: &str, reverse_port: i64, server_id: i64, clipboard: crate::desktop::Clipboard) -> Result<Value, StartError> {
+        self.start_observed(state, username, reverse_port, server_id, None, clipboard, |_, _, _| {}).await
     }
 
     /// [`start`]，每一步開始 / 結束時呼叫 `on(step, state, extra)`：`proxy`（經裝置 SSH 開 SOCKS；`attempt` / `attempts` /
@@ -156,7 +156,7 @@ impl RemoteBrowser {
     /// `url` (already through `normalize_url`): Chromium starts on a blank page and is then sent there over CDP — the URL
     /// never enters the session-manager's shell command line (the homepage goes through `sh -c`). Navigating happens in
     /// the background, so the start isn't slowed down.
-    pub async fn start_observed(&self, state: &AppState, username: &str, reverse_port: i64, server_id: i64, url: Option<String>, on: impl Fn(&'static str, &'static str, Value)) -> Result<Value, StartError> {
+    pub async fn start_observed(&self, state: &AppState, username: &str, reverse_port: i64, server_id: i64, url: Option<String>, clipboard: crate::desktop::Clipboard, on: impl Fn(&'static str, &'static str, Value)) -> Result<Value, StartError> {
         let (config, db) = (&state.config, &state.db);
         let settings = db::settings::get_solo(db).await.map_err(|e| StartError::Other(e.to_string()))?;
         let max = settings.remote_browser_max_sessions;
@@ -221,7 +221,7 @@ impl RemoteBrowser {
         let lang = (!settings.remote_browser_language.is_empty()).then_some(settings.remote_browser_language.as_str());
         let kasm_timeout = Duration::from_secs(settings.remote_browser_kasm_create_timeout.max(1) as u64);
         on("browser", "active", json!({ "secs": kasm_timeout.as_secs() }));
-        let (kasm_id, ws_port) = match self.kasm.create_session(&proxy_url, &geometry, lang, homepage, kasm_timeout).await {
+        let (kasm_id, ws_port) = match self.kasm.create_session(&proxy_url, &geometry, lang, homepage, clipboard.as_str(), kasm_timeout).await {
             Ok(v) => {
                 on("browser", "done", json!({}));
                 v
@@ -263,7 +263,9 @@ impl RemoteBrowser {
                 }
             });
         }
-        Ok(json!({ "session_id": session_id, "ws_path": format!("/ws/remote-browser/{session_id}/") }))
+        // `clipboard`：這個 session 實際開放的方向（網站上限與個人選擇取窄的），前端照它開關剪貼簿。
+        // `clipboard`: the direction this session really allows (the narrower of the site limit and the person's choice).
+        Ok(json!({ "session_id": session_id, "ws_path": format!("/ws/remote-browser/{session_id}/"), "clipboard": clipboard.as_str() }))
     }
 
     /// agent 的動作：經 session-manager 的 CDP 端點（見 `kasm::KasmClient::cdp`）；順便續命。
@@ -342,6 +344,17 @@ impl RemoteBrowser {
             self.reap(&db).await;
         }
     }
+}
+
+/// 這個人開遠端瀏覽器時剪貼簿能走哪個方向：網站的 `desktop_clipboard` 是上限、個人的是選擇，取窄的那個；讀不懂的值
+/// 當作關閉。網頁面板與 MCP agent 開的瀏覽器都用這一個。
+/// Which way the clipboard may go when this person opens a remote browser: the site's `desktop_clipboard` is the
+/// ceiling, the person's the choice, the narrower wins; an unreadable value means off. The web panel and the browsers
+/// MCP agents open both use this.
+pub async fn clipboard_for(db: &crate::db::Db, user_id: i64) -> Result<crate::desktop::Clipboard, sqlx::Error> {
+    let limit = crate::db::settings::get_solo(db).await?.desktop_clipboard;
+    let saved = crate::db::users::settings_for(db, user_id).await?.map(|s| s.desktop_clipboard).unwrap_or_default();
+    Ok(crate::desktop::Clipboard::effective(&limit, None, &saved).unwrap_or(crate::desktop::Clipboard::Off))
 }
 
 #[cfg(test)]

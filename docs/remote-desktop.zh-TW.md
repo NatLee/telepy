@@ -370,7 +370,7 @@ guacd 自己的錯誤，例如 0x0203 / 0x0301（RDP 登入被拒），頁面會
 | 允許遠端桌面（`desktop_enabled`） | 開 | 關掉就不能開新的連線，已開著的不受影響。 |
 | 同時桌面數上限（`desktop_max_sessions`） | 4 | 整個網站合計，RDP / VNC 和 RustDesk 一起算，正在開的也算。0 = 不限。 |
 | 桌面閒置逾時（`desktop_session_idle_timeout`） | 900 秒 | 多久沒有鍵盤、滑鼠或剪貼簿輸入就斷線。0 = 不斷。只管 RDP / VNC。 |
-| 桌面剪貼簿上限（`desktop_clipboard`） | both | 最多能開到哪個方向：`both` / `to_remote` / `off`。每個人在這個範圍內自己選。 |
+| 桌面剪貼簿上限（`desktop_clipboard`） | both | 最多能開到哪個方向：`both` / `to_remote` / `off`。每個人在這個範圍內自己選。遠端瀏覽器也照這個上限。 |
 | 解析度上限（`desktop_max_resolution`） | 2560 | 長邊的像素數（640–16384）。超過就等比縮小，連線時和連線中都一樣。 |
 | RustDesk 檔案傳輸（`desktop_file_transfer`） | 開 | 關掉會隱藏「檔案」面板、讓中繼拒絕檔案傳輸的登入，並關掉開著的檔案連線。 |
 

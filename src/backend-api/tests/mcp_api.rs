@@ -247,7 +247,7 @@ async fn start_kasm(log: KasmLog) -> u16 {
     use axum::routing::{delete, post};
     use axum::Json;
     async fn create(State(log): State<KasmLog>, Json(body): Json<Value>) -> (StatusCode, Json<Value>) {
-        log.lock().unwrap().push(json!({"op": "create", "proxy": body["proxy"]}));
+        log.lock().unwrap().push(json!({"op": "create", "proxy": body["proxy"], "clipboard": body["clipboard"]}));
         (StatusCode::CREATED, Json(json!({"session_id": "kasm-1", "ws_port": 18443})))
     }
     async fn cdp(State(log): State<KasmLog>, UrlPath(sid): UrlPath<String>, Json(a): Json<Value>) -> (StatusCode, Json<Value>) {
@@ -941,6 +941,7 @@ async fn agent_browsers_are_remote_browser_sessions() {
     {
         let log = s.kasm.lock().unwrap();
         assert!(log[0]["proxy"].as_str().unwrap().starts_with("socks5://"), "{log:?}");
+        assert_eq!(log[0]["clipboard"], "both", "nothing narrowed: both ways");
         assert_eq!(log[1]["action"], json!({"action": "navigate", "url": "https://example.com/"}));
     }
 
@@ -991,9 +992,16 @@ async fn agent_browsers_are_remote_browser_sessions() {
     assert!(kinds.contains(&"browser_open") && kinds.contains(&"browser_close"), "{kinds:?}");
 
     // 撤銷 grant → 開著的瀏覽器立刻關。/ Revoking the grant closes its browsers at once.
+    // 這個瀏覽器也受網站的剪貼簿上限限制。/ The site's clipboard limit applies to this browser too.
+    sqlx::query("UPDATE site_settings_sitesettings SET desktop_clipboard = 'off' WHERE id = 1").execute(&app.state.db.write).await.unwrap();
     let (token2, grant2) = oauth_token(app, &s.web, "browser:use", json!(null)).await;
     let (_, v) = call(app, &token2, "browser_open", json!({"tunnel_id": s.tunnel_id})).await;
     let bid2 = v["browser_id"].as_str().unwrap().to_string();
+    {
+        let log = s.kasm.lock().unwrap();
+        let last = log.iter().rev().find(|e| e["op"] == "create").unwrap();
+        assert_eq!(last["clipboard"], "off", "{log:?}");
+    }
     assert_eq!(app.delete(&format!("/api/oauth/grants/{grant2}"), Some(&s.web)).await.status, StatusCode::NO_CONTENT);
     assert!(app.state.ai.browsers.get(&bid2).is_none());
 }

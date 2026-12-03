@@ -27,9 +27,12 @@ impl KasmClient {
         geometry: &str,
         lang: Option<&str>,
         homepage: Option<&str>,
+        clipboard: &str,
         timeout: Duration,
     ) -> Result<(String, u16), KasmError> {
-        let mut payload = json!({ "proxy": proxy, "geometry": geometry });
+        // `clipboard`（both / to_remote / off）：session manager 據此開關 KasmVNC 那兩個方向，在伺服器端擋。
+        // `clipboard` (both / to_remote / off): the session manager switches KasmVNC's two directions accordingly, server-side.
+        let mut payload = json!({ "proxy": proxy, "geometry": geometry, "clipboard": clipboard });
         if let Some(l) = lang {
             payload["lang"] = json!(l);
         }
