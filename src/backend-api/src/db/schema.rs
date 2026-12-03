@@ -1451,6 +1451,9 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     // Web sign-in lifetimes (seconds): how long a sign-in lasts without a visit (sliding, 30 days) and how often the access token is renewed (1 hour).
     ("site_settings_sitesettings", "signin_lifetime", "integer NOT NULL DEFAULT 2592000"),
     ("site_settings_sitesettings", "signin_access_lifetime", "integer NOT NULL DEFAULT 3600"),
+    // 密碼登入：同一個帳號名稱從同一個 IP 打錯幾次就鎖、鎖幾分鐘。/ Password sign-in: failures per (name, IP) before a lockout, and its minutes.
+    ("site_settings_sitesettings", "signin_max_failures", "integer NOT NULL DEFAULT 5"),
+    ("site_settings_sitesettings", "signin_lockout_minutes", "integer NOT NULL DEFAULT 15"),
     ("user_management_usersettings", "theme", "varchar(8) NOT NULL DEFAULT 'system'"),
     ("user_management_usersettings", "terminal_font_size", "smallint unsigned NOT NULL DEFAULT 14"),
     // 介面顯示大小（百分比，85–130；前端把它設成 <html> 的 font-size）。/ UI display scale in percent.

@@ -18,10 +18,13 @@ const CODE_KEYS: Record<string, TranslationKey> = {
     google_account_taken: "login.googleAccountTaken",
     google_email_unverified: "login.googleEmailUnverified",
     account_disabled: "login.accountDisabled",
+    too_many_attempts: "login.tooManyAttempts",
 };
 
 export function loginErrorMessage(t: Translate, body: unknown): string | null {
-    const b = (body ?? {}) as { code?: string; domain?: string; username?: string };
+    const b = (body ?? {}) as { code?: string; domain?: string; username?: string; retry_after?: number };
     const key = b.code ? CODE_KEYS[b.code] : undefined;
-    return key ? t(key, { domain: b.domain ?? "", username: b.username ?? "" }) : null;
+    // 密碼打錯太多次：還要等幾分鐘（至少 1）。/ Too many wrong passwords: the minutes left, at least 1.
+    const minutes = Math.max(1, Math.ceil((typeof b.retry_after === "number" ? b.retry_after : 60) / 60));
+    return key ? t(key, { domain: b.domain ?? "", username: b.username ?? "", minutes }) : null;
 }

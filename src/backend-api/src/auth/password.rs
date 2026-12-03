@@ -42,6 +42,13 @@ pub fn unusable_password() -> String {
     format!("!{}", crate::util::random_alnum(40))
 }
 
+/// 跑一次跟真的比對一樣久的雜湊、丟掉結果：帳號不存在或沒有密碼時用，回應時間就看不出差別。
+/// Spend as long as a real check and throw the result away: for a missing account or one without a password, so the
+/// timing doesn't tell them apart from a wrong password.
+pub fn burn(password: &str) {
+    let _ = std::hint::black_box(pbkdf2_sha256(password.as_bytes(), b"telepy-no-such-account", DEFAULT_ITERATIONS));
+}
+
 /// 常數時間比對；格式不符 / unusable 一律 false。/ Constant-time verify; malformed → false.
 pub fn check_password(password: &str, encoded: &str) -> bool {
     if encoded.starts_with('!') {
