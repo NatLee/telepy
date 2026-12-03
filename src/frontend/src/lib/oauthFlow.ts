@@ -10,9 +10,26 @@
 export const OAUTH_AUTHORIZE_PATH = "/oauth/authorize";
 export const OAUTH_LOGIN_PATH = "/oauth/login";
 
-/** 站內路徑才算數（跟 safeNextPath 同一條規則）。/ Same-origin paths only (the safeNextPath rule). */
+/** 解析時拿來當底的站：任何解析結果離開它 = 不是站內路徑。/ The base a path is resolved against; leaving it = not same-origin. */
+const SAFE_BASE = "http://same-origin.invalid";
+
+/**
+ * 站內路徑才算數（後端 `oidc::safe_next` 同一條規則）。除了 `//host` 與 `/\host`，還要擋：
+ * - 控制字元（tab、換行…）：瀏覽器解析網址時會直接丟掉它們，`/<tab>/evil.example` 就成了 `//evil.example`；
+ * - 任何位置的反斜線：瀏覽器把它當成 `/`；
+ * 最後再用瀏覽器自己的解析器確認一次，結果還在同一個站才放行。
+ * Same-origin paths only (the rule of the backend's `oidc::safe_next`). Besides `//host` and `/\host` it refuses
+ * control characters (URL parsing drops tabs and newlines, turning `/<tab>/evil.example` into `//evil.example`) and
+ * backslashes anywhere (browsers read them as `/`), then asks the URL parser itself whether the result stays put.
+ */
 export function isSafePath(path: string | null | undefined): path is string {
-    return !!path && path.startsWith("/") && !path.startsWith("//") && !path.startsWith("/\\");
+    if (!path || path.length > 2048 || !path.startsWith("/") || path.startsWith("//")) return false;
+    if (/[\u0000-\u001f\u007f\\]/.test(path)) return false;
+    try {
+        return new URL(path, SAFE_BASE).origin === SAFE_BASE;
+    } catch {
+        return false;
+    }
 }
 
 /** 這個 next 是同意頁嗎？/ Is this `next` the consent page? */

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { authorizeQuery, isAuthorizePath, loginPathFor, matchesTunnel, parseCliDone } from "./oauthFlow.ts";
+import { authorizeQuery, isAuthorizePath, isSafePath, loginPathFor, matchesTunnel, parseCliDone } from "./oauthFlow.ts";
 
 const consent = "/oauth/authorize?response_type=code&client_id=abc&state=x%26y";
 
@@ -47,4 +47,18 @@ test("the CLI's done page only understands the CLI's own words", () => {
     assert.deepEqual(q("result=failed&reason=Call+this+number").outcome, { kind: "failed", reason: "error" });
     assert.deepEqual(q("result=hacked").outcome, { kind: "failed", reason: "error" });
     assert.deepEqual(q(""), { clientId: null, outcome: { kind: "failed", reason: "error" } });
+});
+
+test("isSafePath refuses paths a browser would read as another site", () => {
+    // 瀏覽器解析網址時會丟掉 tab / 換行，所以 "/\t/evil.example" 其實是 "//evil.example"。
+    // URL parsing drops tabs and newlines, so "/\t/evil.example" is really "//evil.example".
+    for (const bad of ["/\t/evil.example", "/\n/evil.example", "/\r/evil.example", "/\t\\evil.example", "\t//evil.example", " //evil.example", "/\u0000/evil.example", "/a\\..\\..//evil.example", "//evil.example", "/\\evil.example", "https://evil.example", "javascript:alert(1)", "", null, undefined]) {
+        assert.equal(isSafePath(bad), false, JSON.stringify(bad));
+    }
+    // 從網址列讀出來的樣子（URLSearchParams 已經解過一次碼）。/ As read from the address bar (decoded once).
+    assert.equal(isSafePath(new URLSearchParams("next=/%09/evil.example").get("next")), false);
+    assert.equal(isSafePath(new URLSearchParams("next=/%0a/evil.example").get("next")), false);
+    for (const ok of ["/tunnels", "/tunnels/terminal?id=3&tab=files#x", "/oauth/authorize?client_id=a&redirect_uri=https%3A%2F%2Fapp.example%2Fcb", "/a%09b", "/search?q=a b"]) {
+        assert.equal(isSafePath(ok), true, ok);
+    }
 });
