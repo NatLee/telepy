@@ -7251,7 +7251,7 @@ export const en = {
     "machineTokens.createTitle": "New machine token",
     "machineTokens.createDescription": "It belongs to {tunnel}, not to you. It keeps working if your account is disabled, and is revoked when the tunnel is deleted.",
     "machineTokens.scopesHint": "Tick only what the system needs. A machine token can never manage the tunnel itself.",
-    "machineTokens.beyondTitle": "This reaches past the device",
+    "machineTokens.beyondShort": "Past the device",
     "machineTokens.beyond": "The ticked scopes let the token go on from the device to its network or the internet (proxy:use also lets telepy vpn route whole networks through it). Leave them off unless the system needs that.",
     "machineTokens.secretTitle": "Copy the machine token now",
     "machineTokens.secretWarning": "This is the only time Telepy shows it. Keep it in the system's secret store; anyone holding it can use this tunnel within its scopes.",

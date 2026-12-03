@@ -7,7 +7,7 @@
  */
 import React from "react";
 import Link from "next/link";
-import { CircleCheck, CircleX, CornerDownLeft, Search } from "lucide-react";
+import { CircleCheck, CircleX, CornerDownLeft, Search, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Input } from "@/components/ui/input";
@@ -105,6 +105,7 @@ export function ScopeChoices({
     hint,
     needOne,
     locked = [],
+    rowWarning,
 }: {
     scopes: ConsentScope[];
     selected: string[];
@@ -115,6 +116,12 @@ export function ScopeChoices({
     /** 換掉「app」的說法（API token 對話框用）。/ Replaces the app wording (the API token dialog). */
     hint?: string;
     needOne?: string;
+    /** 這一列要提醒的事（例如機器 token 勾了「會走出裝置」的 scope）：左邊的圖示變成警告色、滑過看說明，寬螢幕再在標題
+     *  同一行加一個短標籤。不加新行，所以勾選不會讓清單變高。
+     *  A warning for this row (a machine token's scopes that reach past the device): the row's icon turns amber with the
+     *  detail as its tooltip, and wide screens add a short label on the title line. No new line, so ticking never makes
+     *  the list taller. */
+    rowWarning?: (name: string, checked: boolean) => { label: string; detail: string } | null;
 }) {
     const { t } = useI18n();
     const foldable = scopes.length > SCOPE_DETAILS_UP_TO;
@@ -147,6 +154,7 @@ export function ScopeChoices({
                                     const fixed = locked.includes(s.name);
                                     const checked = fixed || selected.includes(s.name);
                                     const description = meta ? t(meta.description) : s.description;
+                                    const warning = rowWarning?.(s.name, checked) ?? null;
                                     return (
                                         <li key={s.name}>
                                             <label className={cn("flex gap-3 px-3 py-2", fixed ? "cursor-default" : "cursor-pointer hover:bg-muted/40", details && description ? "items-start" : "items-center")}>
@@ -159,11 +167,22 @@ export function ScopeChoices({
                                                     onChange={() => !fixed && onToggle(s.name)}
                                                     data-tapi-scope={meta?.changes ? "changes" : "read"}
                                                 />
-                                                {Icon && <Icon size={16} className={cn("shrink-0", details && description && "mt-0.5", checked ? "text-foreground" : "text-muted-foreground")} aria-hidden />}
+                                                {Icon && (
+                                                    <span className="shrink-0" title={warning?.detail}>
+                                                        <Icon size={16} className={cn(details && description && "mt-0.5", warning ? "text-warning" : checked ? "text-foreground" : "text-muted-foreground")} aria-hidden />
+                                                    </span>
+                                                )}
                                                 <span className="min-w-0 flex-1 text-sm">
                                                     <span className={cn("block", checked ? "text-foreground" : "text-muted-foreground line-through decoration-muted-foreground/50")}>
                                                         {meta ? t(meta.label) : s.name}
                                                         {fixed && <span className="ml-2 text-xs text-muted-foreground">{t("oauth.scopeAlways")}</span>}
+                                                        {warning && (
+                                                            <span className="ml-2 hidden items-center gap-1 whitespace-nowrap text-xs text-warning sm:inline-flex" title={warning.detail} data-testid="scope-warning">
+                                                                <TriangleAlert size={12} aria-hidden />
+                                                                {warning.label}
+                                                            </span>
+                                                        )}
+                                                        {warning && <span className="sr-only">{warning.detail}</span>}
                                                     </span>
                                                     {details && description && <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{description}</span>}
                                                 </span>

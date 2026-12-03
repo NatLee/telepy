@@ -7233,7 +7233,7 @@ export const ja: Record<TranslationKey, string> = {
     "machineTokens.createTitle": "マシントークンを追加",
     "machineTokens.createDescription": "これはあなたではなく {tunnel} に属します。あなたのアカウントが無効になっても使え、トンネルを削除すると取り消されます。",
     "machineTokens.scopesHint": "そのシステムに必要なものだけにチェックを入れてください。マシントークンはトンネル自体を管理できません。",
-    "machineTokens.beyondTitle": "デバイスの先まで届きます",
+    "machineTokens.beyondShort": "デバイスの先へ",
     "machineTokens.beyond": "チェックしたスコープは、デバイスからその LAN やインターネットへの接続を許可します（proxy:use では telepy vpn でネットワーク全体をデバイス経由にもできます）。システムに必要な場合以外は外してください。",
     "machineTokens.secretTitle": "マシントークンを今コピーしてください",
     "machineTokens.secretWarning": "Telepy が表示するのはこの 1 回だけです。そのシステムのシークレットに保管してください。持っている人は誰でも、スコープの範囲でこのトンネルを使えます。",
