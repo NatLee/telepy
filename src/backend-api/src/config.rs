@@ -72,8 +72,6 @@ pub struct Config {
     pub guacd_addr: String,
     /// guacd 連回後端的主機名稱（預設 = 自己的 hostname）。/ Host name guacd dials back to (default: our hostname).
     pub desktop_callback_host: String,
-    /// `ssh` client config/keys live here (mounted from ./ssh/backend_ssh_key in compose).
-    pub ssh_home: PathBuf,
     /// OpenSSH 客戶端執行檔（測試可換成假程式）。/ The ssh client binary (swappable in tests).
     pub ssh_binary: String,
     /// gateway 沒啟用時（開發環境、自帶 sshd 的測試）russh 直連裝置用的主機；有 gateway 時不用（行程內開通道）。
@@ -175,7 +173,6 @@ impl Config {
         // The variable, then `<DATA_DIR>/secret_key`, then the public legacy default (`serve` / `migrate` then generate one).
         let (secret_key, secret_key_source) = crate::secret_key::resolve(env("SECRET_KEY"), crate::secret_key::read_file(&data_dir));
         let secret_key_is_default = secret_key_source == crate::secret_key::Source::Legacy;
-        let home = env("HOME").unwrap_or_else(|| "/root".to_string());
         // gateway：有 host key 目錄就預設啟用（容器掛 /config/ssh_host_keys）。
         let gateway_host_keys_dir = env("GATEWAY_HOST_KEYS_DIR")
             .map(PathBuf::from)
@@ -226,7 +223,6 @@ impl Config {
             kasm_ws_path: env("KASM_WS_PATH").unwrap_or_else(|| "/websockify".to_string()),
             kasm_ws_subprotocol: std::env::var("KASM_WS_SUBPROTOCOL").unwrap_or_else(|_| "binary".to_string()),
             remote_browser_gc: env("REMOTE_BROWSER_GC").map(|v| v != "0").unwrap_or(true),
-            ssh_home: PathBuf::from(format!("{home}/.ssh")),
             ssh_binary: env("SSH_BINARY").unwrap_or_else(|| "ssh".to_string()),
             ssh_target_host: "127.0.0.1".to_string(),
             openapi_enabled: env_opt_bool("OPENAPI_ENABLED"),

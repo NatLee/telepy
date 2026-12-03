@@ -24,6 +24,7 @@ pub fn valid_login(s: &str) -> bool {
 /// 經裝置跳到它區網裡的機器（#20）的最後一跳：連 `ssh::bridge` 開在 `127.0.0.1:<local_port>` 的一次性入口
 /// （第一跳由連線池那條裝置連線的 direct-tcpip 負責）。允許密碼 / 鍵盤互動登入，提示直接出現在網頁終端機裡；
 /// `HostKeyAlias` 用區網主機的位址。/ The final hop to a LAN host, dialing the bridge's loopback entry point.
+/// 用戶端的設定全在這裡：容器裡沒有 `~/.ssh/config`。/ These options are the whole client config: the container has no `~/.ssh/config`.
 pub fn lan_terminal_args(lan_user: &str, lan_host: &str, local_port: u16) -> Vec<String> {
     let mut v: Vec<String> = [
         "-o", "GSSAPIAuthentication=no",
