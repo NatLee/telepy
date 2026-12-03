@@ -593,14 +593,17 @@ telepy browse close "$ID"
 
 ### スコープ
 
-| スコープ | トークンにできること | CLI コマンド |
-| --- | --- | --- |
-| `tunnels:read` | トンネル一覧、状態、稼働時間、アカウント、生成された ssh config、ライブセッションの取得 | `ls`、`status`、`ssh`、`scp`、`sftp`、`config install`、`sessions`、`lan ls` |
-| `ssh:exec` | exec セッションを開いてコマンドを実行（コマンドルールが適用されます）、録画とスニペットの読み取り | `exec`、`run`、`recordings`、`snippets` |
-| `ssh:files` | すべての SFTP 操作 | `cp` |
-| `network:scan` | LAN スキャン（MCP の `lan_scan`、スキャン用 REST ルート） | — |
-| `browser:use` | デバイス経由のスクリプト用ブラウザー：MCP のブラウザーツールと `/api/browser/sessions*` | `browse` |
-| `tunnels:manage` | トンネルの作成 / 変更 / 削除 / 共有、ラベル、LAN ホスト、セッションの終了（トークン専用） | `sessions end`、`lan add` / `rm` |
+| スコープ | どこで起きるか | トークンにできること | CLI コマンド |
+| --- | --- | --- | --- |
+| `tunnels:read` | Telepy 内のみ | トンネル一覧、状態、稼働時間、アカウント、生成された ssh config、ライブセッションの取得 | `ls`、`status`、`ssh`、`scp`、`sftp`、`config install`、`sessions`、`lan ls` |
+| `ssh:exec` | デバイスでシェル | exec セッションを開いてコマンドを実行（コマンドルールが適用されます）、録画とスニペットの読み取り | `exec`、`run`、`recordings`、`snippets` |
+| `ssh:files` | デバイスで SFTP | すべての SFTP 操作 | `cp` |
+| `network:scan` | デバイスからその LAN へ | LAN スキャン（MCP の `lan_scan`、スキャン用 REST ルート） | — |
+| `browser:use` | ブラウザは Telepy、通信はデバイス経由 | デバイス経由のスクリプト用ブラウザー：MCP のブラウザーツールと `/api/browser/sessions*` | `browse` |
+| `proxy:use` | デバイスから先へ接続、シェルなし | デバイスから出ていく接続。デバイスが届く任意の `host:port` へ（`/ws/proxy/`、プロキシアドレス） | `proxy`、`vpn` |
+| `tunnels:manage` | Telepy 内のみ | トンネルの作成 / 変更 / 削除 / 共有、ラベル、LAN ホスト、セッションの終了（トークン専用） | `sessions end`、`lan add` / `rm` |
+
+`tunnels:read` と `tunnels:manage` 以外は、トンネルのアカウントのどれかでデバイスにログインします。デバイスでシェルを開くのは `ssh:exec` だけです。Web では、権限を与える場所ならどこでも、名前の横にそのコードが出ます。
 
 `tunnels:read` には、デバイスの背後にある LAN ホストの一覧も含まれます（`telepy lan ls`、`GET /api/reverse/lan/topology`）。
 

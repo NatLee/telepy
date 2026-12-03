@@ -119,6 +119,24 @@ curl -x "https://box:$TELEPY_TOKEN@proxy.example.com:8444" https://ifconfig.me
 - Telepy 每 10 秒重新檢查一次。token 被撤銷、帳號被停用、分享被收回、裝置帳號被移除、功能或全站開關被關掉，任何一項都會切斷 session。
 - Telepy 不會看連線的內容。HTTPS 連線從你的程式到網站之間一直是加密的。
 
+## 讓裝置只通往一個服務
+
+勾了 `proxy:use` 的 token，裝置到得了的地方它都到得了：裝置的區網、裝置自己的 localhost，還有網際網路。如果這台裝置只是讓程式連到某個服務（例如一個資料庫），就在它的 sshd 裡寫清楚。這樣 token 外流時，被打開的只有那個資料庫，雖然這樣也夠糟了。
+
+在裝置的 `sshd_config` 裡，針對 Telepy 登入用的帳號（這裡是 `deploy`）：
+
+```
+Match User deploy
+    AllowTcpForwarding local
+    PermitOpen postgres:5432
+```
+
+`PermitOpen` 可以寫好幾個 `host:port`，用空白隔開，埠可以寫 `*`。改完先用 `sshd -t` 檢查，再重啟 sshd。Telepy 用通道或通道 token 選定的帳號登入裝置，所以只對那個帳號寫 `Match User`，其他人的轉送照舊。
+
+**寫程式送出的那個名稱。** Linux 裝置上，名稱會原封不動送到 sshd，所以 `PermitOpen postgres:5432` 對得上要求 `postgres:5432` 的程式。Mac 裝置上 Telepy 會先查好名稱（見「限制」），sshd 看到的是位址，那裡要寫 IP，例如 `PermitOpen 10.0.0.5:5432`。
+
+被裝置拒絕的目的地會回 `device_refused_destination` 並附上 `host:port`，不會只說連不上。
+
 ## 限制
 
 - 只有 TCP。沒有 UDP，也沒有 ping。
@@ -133,6 +151,7 @@ curl -x "https://box:$TELEPY_TOKEN@proxy.example.com:8444" https://ifconfig.me
 | `proxy_disabled` | 管理員把它關掉了，到「網站設定 → 裝置代理」開回來 |
 | `token_scope` | 再執行一次 `telepy login`（比較早的登入沒有這個權限），或建一把勾了 `proxy:use` 的 token |
 | `step_up_refused` | 那條通道要求每次連線前先驗證，請改用網頁或 ssh |
-| 每個目的地都是 `connect_failed` | 裝置的 sshd 可能不准轉送，在它的 `sshd_config` 設 `AllowTcpForwarding yes` |
+| `device_refused_destination` | 裝置的 sshd 不轉送到那裡（`PermitOpen`，或那個帳號的 `AllowTcpForwarding` 關著）。改用它列出的目的地，或在它的 `sshd_config` 加上去 |
+| `connect_failed` | 從裝置看出去，那個 `host:port` 沒有回應，或被防火牆擋掉。在裝置上試試：`nc -vz host port` |
 | 網頁的文字出來了，圖片沒出來 | 這個網頁需要的連線數超過上限，到「網站設定 → 裝置代理」調高 |
 | `telepy proxy` 說埠被占用 | 用 `--port` 換一個，或 `--port 0` 讓它自己挑 |

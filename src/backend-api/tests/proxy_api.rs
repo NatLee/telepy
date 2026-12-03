@@ -317,3 +317,26 @@ async fn a_standard_proxy_client_gets_through_with_the_tunnel_as_user_and_a_toke
     assert!(list[0]["connections_total"].as_u64().unwrap() >= 6, "{list}");
     assert!(boxm.logged_in("ubuntu", &lab.service));
 }
+
+/// 裝置的 sshd 不准轉發（`PermitOpen` / `AllowTcpForwarding`）時，說是裝置不准，不是籠統的「連不上」。
+/// When the device's sshd refuses forwarding (`PermitOpen` / `AllowTcpForwarding`), the answer says the device does
+/// not allow it rather than the generic "could not connect".
+#[tokio::test]
+async fn a_device_that_forbids_the_destination_says_so() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let base = lab.ws_base().await;
+    let alice = lab.user("alice").await;
+    let locked = lab.machine("locked", &[("ubuntu", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "locked", &locked).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let shout = shout_server().await;
+    let (tok, _) = token(app, &alice.token, json!({"name": "ci", "scopes": ["proxy:use"], "expires_at": in_days(3)})).await;
+    let q = format!("tunnel=locked&host=127.0.0.1&port={shout}");
+    let (status, body) = match dial(&base, Some(&tok), &q).await {
+        Ok(_) => panic!("the device does not forward"),
+        Err(e) => e,
+    };
+    assert_eq!((status, body["code"].as_str()), (StatusCode::FORBIDDEN, Some("device_refused_destination")), "{body}");
+    assert!(body["error"].as_str().unwrap().contains(&format!("127.0.0.1:{shout}")), "{body}");
+}

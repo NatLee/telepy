@@ -21,6 +21,8 @@ import { Chip, Property, PropertyList, Section } from "@/components/ui/section";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
 import { SCOPES, describeDetail, toolLabel } from "@/lib/aiAccess";
+import { ScopeCode } from "@/components/oauth/ConnectFlow";
+import { whereNote } from "@/lib/scopeWhere";
 import { cn } from "@/lib/utils";
 import { useConnectedApp } from "@/hooks/useConnectedApp";
 import { grantHost } from "@/lib/cliSignIns";
@@ -136,7 +138,14 @@ export function ConnectedAppDialog({ grantId, onClose, onRevoked }: ConnectedApp
                         <ul className="divide-y divide-border rounded-lg border border-border">
                             {granted.map((s) => (
                                 <li key={s.scope} className="px-3.5 py-2.5 text-sm">
-                                    <p className="text-foreground">{t(s.label)}</p>
+                                    {/* 名稱 · 在哪裡發生 ……… 代號。/ Name · where it acts ……… code. */}
+                                    <p className="flex items-start gap-3">
+                                        <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+                                            <span className="text-foreground">{t(s.label)}</span>
+                                            {whereNote(s.scope) && <span className="text-xs text-muted-foreground">{t(whereNote(s.scope)!)}</span>}
+                                        </span>
+                                        <ScopeCode scope={s.scope} className="shrink-0" />
+                                    </p>
                                     <p className="text-xs text-muted-foreground">{t(s.description)}</p>
                                     {/* MCP 工具名稱只對 MCP app 有意義。/ MCP tool names only mean something for MCP apps. */}
                                     {!isCli && (

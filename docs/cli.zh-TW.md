@@ -593,14 +593,17 @@ telepy browse close "$ID"
 
 ### Scope
 
-| Scope | 讓 token 可以 | CLI 指令 |
-| --- | --- | --- |
-| `tunnels:read` | 列出通道、狀態、上線時間、帳號、產生的 ssh 設定檔、即時連線 | `ls`、`status`、`ssh`、`scp`、`sftp`、`config install`、`sessions`、`lan ls` |
-| `ssh:exec` | 開 exec 連線並執行指令（指令規則照樣適用）、讀取錄影與片段 | `exec`、`run`、`recordings`、`snippets` |
-| `ssh:files` | 所有 SFTP 操作 | `cp` |
-| `network:scan` | 區網掃描（MCP 的 `lan_scan`、掃描用的 REST 路由） | — |
-| `browser:use` | 經由裝置使用腳本化瀏覽器：MCP 的瀏覽器工具與 `/api/browser/sessions*` | `browse` |
-| `tunnels:manage` | 建立 / 修改 / 刪除 / 分享通道、標籤、區網主機、結束連線（僅限 token） | `sessions end`、`lan add` / `rm` |
+| Scope | 在哪裡發生 | 讓 token 可以 | CLI 指令 |
+| --- | --- | --- | --- |
+| `tunnels:read` | 只在 Telepy | 列出通道、狀態、上線時間、帳號、產生的 ssh 設定檔、即時連線 | `ls`、`status`、`ssh`、`scp`、`sftp`、`config install`、`sessions`、`lan ls` |
+| `ssh:exec` | 在裝置上開 shell | 開 exec 連線並執行指令（指令規則照樣適用）、讀取錄影與片段 | `exec`、`run`、`recordings`、`snippets` |
+| `ssh:files` | 在裝置上走 SFTP | 所有 SFTP 操作 | `cp` |
+| `network:scan` | 從裝置連到它的區網 | 區網掃描（MCP 的 `lan_scan`、掃描用的 REST 路由） | — |
+| `browser:use` | 瀏覽器在 Telepy，經裝置上網 | 經由裝置使用腳本化瀏覽器：MCP 的瀏覽器工具與 `/api/browser/sessions*` | `browse` |
+| `proxy:use` | 從裝置往外連，不開 shell | 從裝置開出去的連線，到它到得了的任何 `host:port`（`/ws/proxy/`、代理位址） | `proxy`、`vpn` |
+| `tunnels:manage` | 只在 Telepy | 建立 / 修改 / 刪除 / 分享通道、標籤、區網主機、結束連線（僅限 token） | `sessions end`、`lan add` / `rm` |
+
+除了 `tunnels:read` 和 `tunnels:manage`，其他都會用通道的某個帳號登入裝置，而會在裝置上開 shell 的只有 `ssh:exec`。網頁上每個授權的地方，名稱旁邊都標著它的代號。
 
 `tunnels:read` 也涵蓋裝置背後的區網主機（`telepy lan ls`、`GET /api/reverse/lan/topology`）。
 

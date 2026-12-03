@@ -13,7 +13,8 @@ import { Callout } from "@/components/ui/callout";
 import { Input } from "@/components/ui/input";
 import { Chip, Section } from "@/components/ui/section";
 import { Segmented } from "@/components/ui/segmented";
-import { SCOPE_META } from "@/components/oauth/ConnectFlow";
+import { SCOPE_META, ScopeCode } from "@/components/oauth/ConnectFlow";
+import { scopeBeyond, whereNote } from "@/lib/scopeWhere";
 import type { ConsentInfo, ConsentScope, ConsentTunnel } from "@/hooks/useOAuthConsent";
 import { useI18n } from "@/lib/i18n";
 import { TUNNEL_SEARCH_FROM } from "@/lib/oauthFlow";
@@ -105,7 +106,7 @@ export function ScopeChoices({
     hint,
     needOne,
     locked = [],
-    rowNote,
+    warnBeyond,
     copy,
 }: {
     scopes: ConsentScope[];
@@ -117,12 +118,12 @@ export function ScopeChoices({
     /** 換掉「app」的說法（API token 對話框用）。/ Replaces the app wording (the API token dialog). */
     hint?: string;
     needOne?: string;
-    /** 這一列標題後面的一句附註（通道 token：這個 scope 會從裝置再連到哪裡）。勾不勾都在，所以勾選不會讓清單變高；
-     *  `warn` 時用警告色 + 警告圖示，左邊的圖示也變色；`detail` 是滑過看的說明。
-     *  A note after this row's title (a tunnel token: where the scope goes on to from the device). It is there ticked
-     *  or not, so ticking never changes the list's height; `warn` gives it and the row's icon the warning tone, and
-     *  `detail` is its tooltip. */
-    rowNote?: (name: string, checked: boolean) => { label: string; detail: string; warn: boolean } | null;
+    /** 給了 = 會從裝置再往外連的權限（`scopeBeyond`）勾了就用警告色 + 警告圖示，左邊的圖示也變色；值是滑過看的說明
+     *  （通道 token）。每一列標題後面都有「在哪裡發生」的附註（`whereNote`），勾不勾都在，所以勾選不會讓清單變高。
+     *  Given = a permission that goes on past the device (`scopeBeyond`) takes the warning tone and icon once ticked, and
+     *  so does the row's icon; the value is its tooltip (tunnel tokens). Every row's title is followed by a note saying
+     *  where it acts (`whereNote`), ticked or not, so ticking never changes the list's height. */
+    warnBeyond?: string;
     /** 換掉某些 scope 的名稱與說明（通道 token 不屬於人，不能寫「你的通道」）。
      *  Other names and descriptions for some scopes (a tunnel token is nobody's, so "your tunnels" would be wrong). */
     copy?: Readonly<Record<string, { label: TranslationKey; description: TranslationKey }>>;
@@ -141,7 +142,7 @@ export function ScopeChoices({
     ) : undefined;
     return (
         <Section as="h2" title={t("oauth.permissions")} description={hint ?? t("oauth.permissionsHint")} action={action}>
-            <div className="overflow-hidden rounded-lg border border-border">
+            <div className="@container overflow-hidden rounded-lg border border-border">
                 {groups.map((g) => {
                     const picked = g.items.filter((s) => selected.includes(s.name)).length;
                     return (
@@ -159,8 +160,10 @@ export function ScopeChoices({
                                     const checked = fixed || selected.includes(s.name);
                                     const text = copy?.[s.name] ?? meta;
                                     const description = text ? t(text.description) : s.description;
-                                    const note = rowNote?.(s.name, checked) ?? null;
-                                    const warn = note?.warn ?? false;
+                                    const noteKey = whereNote(s.name);
+                                    const beyond = scopeBeyond(s.name) !== null;
+                                    const warn = warnBeyond !== undefined && beyond && checked;
+                                    const note = noteKey ? { label: t(noteKey), detail: beyond && warnBeyond ? warnBeyond : undefined } : null;
                                     return (
                                         <li key={s.name}>
                                             <label className={cn("flex gap-3 px-3 py-2", fixed ? "cursor-default" : "cursor-pointer hover:bg-muted/40", details && description ? "items-start" : "items-center")}>
@@ -183,16 +186,21 @@ export function ScopeChoices({
                                                     <span className="flex flex-wrap items-baseline gap-x-2">
                                                         <span className={cn(checked ? "text-foreground" : "text-muted-foreground line-through decoration-muted-foreground/50")}>{text ? t(text.label) : s.name}</span>
                                                         {fixed && <span className="text-xs text-muted-foreground">{t("oauth.scopeAlways")}</span>}
+                                                        {/* 在哪裡發生；往裝置以外的帶箭頭。/ Where it acts; past the device gets an arrow. */}
                                                         {note && (
-                                                            <span className={cn("inline-flex items-start gap-1 text-xs", warn ? "text-warning" : "text-muted-foreground")} title={note.detail} data-testid="scope-note" data-warn={warn || undefined}>
-                                                                {warn ? <TriangleAlert size={12} className="mt-0.5 shrink-0" aria-hidden /> : <ArrowRight size={12} className="mt-0.5 shrink-0" aria-hidden />}
+                                                            <span className={cn("inline-flex items-start gap-1 text-xs", warn ? "text-warning" : "text-muted-foreground")} title={note.detail} data-testid="scope-note" data-warn={warn || undefined} data-beyond={beyond || undefined}>
+                                                                {warn ? <TriangleAlert size={12} className="mt-0.5 shrink-0" aria-hidden /> : beyond ? <ArrowRight size={12} className="mt-0.5 shrink-0" aria-hidden /> : null}
                                                                 {note.label}
                                                             </span>
                                                         )}
-                                                        {warn && note && <span className="sr-only">{note.detail}</span>}
+                                                        {warn && note?.detail && <span className="sr-only">{note.detail}</span>}
+                                                        {/* 窄的時候代號接在附註後面。/ When narrow the code follows the note. */}
+                                                        <ScopeCode scope={s.name} className="@sm:hidden" />
                                                     </span>
                                                     {details && description && <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{description}</span>}
                                                 </span>
+                                                {/* 代號固定在最右邊一欄，名稱換行也不會把它擠到下一行。/ The code keeps its own column on the right, so a wrapping name never pushes it down. */}
+                                                <ScopeCode scope={s.name} className={cn("hidden shrink-0 @sm:inline", details && description && "mt-px")} />
                                             </label>
                                         </li>
                                     );

@@ -8,6 +8,7 @@
  */
 import type { ApiToken, TokenLimits } from "./apiTokens.ts";
 import type { SpotState } from "./flow.ts";
+import { scopeBeyond } from "./scopeWhere.ts";
 
 export interface MachineToken extends ApiToken {
     machine: true;
@@ -61,9 +62,6 @@ export function toggleMachineScope(all: readonly string[], selected: readonly st
     return all.filter(want);
 }
 
-/** 這個 scope 會讓 token 從裝置再往外到哪裡：區網，或區網加網際網路。沒列的只到裝置為止。
- *  How far past the device a scope lets the token go: its network, or its network and the internet. Unlisted = the device only. */
-export const SCOPE_REACH: Readonly<Record<string, "lan" | "internet">> = { "network:scan": "lan", "browser:use": "internet", "proxy:use": "internet" };
 
 export interface MachineReach {
     /** 裝置這一站：只看得到狀態，還是會用帳號登入。/ The device stop: status only, or a login as the account. */
@@ -74,7 +72,7 @@ export interface MachineReach {
 
 /** 勾的 scope 合起來到得了哪裡（建立對話框的路徑圖）。/ Where the ticked scopes reach together (the create dialog's path diagram). */
 export function machineReach(scopes: readonly string[]): MachineReach {
-    const beyond = scopes.map((s) => SCOPE_REACH[s]).filter(Boolean);
+    const beyond = scopes.map(scopeBeyond).filter(Boolean);
     return {
         device: scopes.some((s) => !MACHINE_REQUIRED_SCOPES.includes(s)) ? "login" : "view",
         lan: beyond.length > 0,

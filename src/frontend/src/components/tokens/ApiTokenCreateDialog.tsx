@@ -28,6 +28,7 @@ import { useI18n } from "@/lib/i18n";
 import { matchesTunnel } from "@/lib/oauthFlow";
 import { DEFAULT_SCOPES, TOKEN_SCOPES, tokenExamples, type TokenLimits } from "@/lib/apiTokens";
 import { TokenExpiryField } from "@/components/tokens/TokenExpiryField";
+import { TokenReach } from "@/components/tokens/MachineReach";
 
 
 export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: boolean; onClose: () => void; onCreate: (body: NewTokenBody) => Promise<CreateResult> }) {
@@ -128,6 +129,8 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
         );
     }
 
+    // 路徑圖的裝置那一站：全部通道，或勾了幾條。/ The diagram's device stop: every tunnel, or how many are picked.
+    const reachTitle = mode === "all" ? t("tokens.reach.allTunnels", { count: tunnels.length }) : t("tokens.reach.someTunnels", { count: picked.length });
     return (
         <Modal
             isOpen={isOpen}
@@ -135,7 +138,7 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
             title={t("tokens.createTitle")}
             description={t("tokens.createDescription")}
             icon={<KeyRound />}
-            size="2xl"
+            size="4xl"
             footer={
                 <>
                     <Button variant="outline" onClick={onClose}>
@@ -147,6 +150,10 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
                 </>
             }
         >
+            {/* 寬的時候路徑圖在右邊一欄（勾的時候一直看得到），窄的時候在權限清單下面；跟通道 token 一樣。
+                When wide the path diagram sits in a column on the right (in view while ticking), when narrow under the permissions; as for tunnel tokens. */}
+            <div className="@container min-w-0">
+                <div className="grid items-start gap-6 @3xl:grid-cols-[minmax(0,1fr)_15rem]">
             <div className="min-w-0 space-y-6">
                 {message && <Callout tone="danger">{message}</Callout>}
                 <Field label={t("tokens.name")} hint={t("tokens.nameHint")} error={errors.name} required>
@@ -158,8 +165,10 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
                     onToggle={(s) => setScopes((prev) => (prev.includes(s) ? prev.filter((x) => x !== s) : TOKEN_SCOPES.filter((x) => x === s || prev.includes(x))))}
                     hint={t("tokens.scopesHint")}
                     needOne={t("tokens.needOneScope")}
+                    warnBeyond={t("tokens.beyond")}
                 />
                 {errors.scopes && <p className="text-xs text-destructive">{errors.scopes}</p>}
+                <TokenReach from={t("tokens.reach.from")} deviceTitle={reachTitle} account={null} scopes={scopes} className="@3xl:hidden" />
                 <TunnelChoice
                     all={tunnels}
                     shown={shown}
@@ -175,6 +184,9 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
                 />
                 {errors.tunnel_ids && <p className="text-xs text-destructive">{errors.tunnel_ids}</p>}
                 <TokenExpiryField limits={limits} onChange={setExpiresAt} error={errors.expires_at} />
+            </div>
+                    <TokenReach from={t("tokens.reach.from")} deviceTitle={reachTitle} account={null} scopes={scopes} className="sticky top-0 hidden @3xl:block" />
+                </div>
             </div>
         </Modal>
     );

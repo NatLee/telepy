@@ -119,6 +119,24 @@ curl -x "https://box:$TELEPY_TOKEN@proxy.example.com:8444" https://ifconfig.me
 - Telepy は 10 秒ごとに確認し直します。トークンの取り消し、アカウントの無効化、共有の解除、デバイスアカウントの削除、機能やサイト全体のスイッチのオフ、いずれでもセッションは切断されます。
 - Telepy は接続の中身を見ません。HTTPS 接続は、プログラムからサイトまで暗号化されたままです。
 
+## デバイスを 1 つの接続先専用にする
+
+`proxy:use` のトークンは、デバイスが届くところならどこへでも届きます。デバイスの LAN、デバイス自身の localhost、そしてインターネットです。デバイスがプログラムを 1 つのサービス（たとえばデータベース）へ通すためだけにあるなら、sshd にそう書いておきます。トークンが漏れても開くのはそのデータベースだけです。それだけでも十分困りますが。
+
+デバイスの `sshd_config` で、Telepy がログインするアカウント（ここでは `deploy`）に対して:
+
+```
+Match User deploy
+    AllowTcpForwarding local
+    PermitOpen postgres:5432
+```
+
+`PermitOpen` には `host:port` をスペース区切りで複数書け、ポートには `*` も使えます。`sshd -t` で確認してから sshd を再起動します。Telepy はトンネルまたはトンネルトークンで選んだアカウントでデバイスにログインするので、そのアカウントの `Match User` にすれば、ほかの人の転送はそのままです。
+
+**プログラムが送る名前で書きます。** Linux のデバイスでは名前がそのまま sshd に届くので、`PermitOpen postgres:5432` は `postgres:5432` を求めるプログラムに一致します。Mac のデバイスでは Telepy が先に名前を引くため（「制限」を参照）、sshd に届くのはアドレスです。そこでは `PermitOpen 10.0.0.5:5432` のように IP を書きます。
+
+デバイスが拒んだ接続先は、接続失敗ではなく `device_refused_destination` として `host:port` 付きで返ります。
+
 ## 制限
 
 - TCP のみです。UDP と ping は通りません。
@@ -133,6 +151,7 @@ curl -x "https://box:$TELEPY_TOKEN@proxy.example.com:8444" https://ifconfig.me
 | `proxy_disabled` | 管理者がオフにしています。「サイト設定 → デバイスプロキシ」でオンに戻します |
 | `token_scope` | もう一度 `telepy login` を実行するか（以前のサインインにはこの権限がありません）、`proxy:use` にチェックを入れたトークンを作ります |
 | `step_up_refused` | そのトンネルはセッションごとに確認を求めます。Web か ssh を使ってください |
-| どの宛先でも `connect_failed` | デバイスの sshd が転送を禁じている可能性があります。`sshd_config` で `AllowTcpForwarding yes` にします |
+| `device_refused_destination` | デバイスの sshd がその宛先へ転送しません（`PermitOpen`、またはそのアカウントの `AllowTcpForwarding` がオフ）。許可された宛先を使うか、`sshd_config` に追加します |
+| `connect_failed` | デバイスから見てその `host:port` が応答しないか、ファイアウォールが落としています。デバイス上で `nc -vz host port` を試してください |
 | ページの文字は出るが画像が出ない | そのページに必要な接続数が上限を超えています。「サイト設定 → デバイスプロキシ」で上げてください |
 | `telepy proxy` がポート使用中と言う | `--port` で別のポートにするか、`--port 0` で空いているものを使います |

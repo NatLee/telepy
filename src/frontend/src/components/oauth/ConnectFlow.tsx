@@ -51,6 +51,34 @@ export const SCOPE_META: Record<string, { Icon: LucideIcon; label: TranslationKe
     "tunnels:manage": { Icon: Settings2, label: "oauth.scope.tunnelsManage", description: "oauth.scope.tunnelsManageDescription", changes: true },
 };
 
+/**
+ * 權限代號（`proxy:use`）：等寬、淡色、不換行、不翻譯。放在列的最右邊或籤的最後面，佔的空間只有字本身。
+ * A permission's code (`proxy:use`): monospace, muted, never wrapped or translated. It sits at the right end of a row
+ * or the end of a chip and takes no more room than its letters.
+ */
+export function ScopeCode({ scope, className }: { scope: string; className?: string }) {
+    return (
+        <code translate="no" className={cn("whitespace-nowrap font-mono text-[0.75rem] leading-5 text-muted-foreground", className)} data-scope-code>
+            {scope}
+        </code>
+    );
+}
+
+/** 權限籤：圖示 + 名稱 + 代號；滑過看說明。窄的時候名稱可以換行，代號不拆開。
+ *  A permission chip: icon + name + code; hover for the description. When narrow the name may wrap, the code stays whole. */
+export function ScopeChip({ scope }: { scope: string }) {
+    const { t } = useI18n();
+    const meta = SCOPE_META[scope];
+    const Icon = meta?.Icon;
+    return (
+        <Chip tone={meta?.changes ? "warning" : "neutral"} title={meta ? t(meta.description) : undefined} className="flex-wrap whitespace-normal">
+            {Icon && <Icon aria-hidden />}
+            {meta && <span>{t(meta.label)}</span>}
+            <ScopeCode scope={scope} className={cn("text-[0.6875rem]", meta?.changes ? "text-current opacity-75" : "")} />
+        </Chip>
+    );
+}
+
 export function ScopeImpact({ scope }: { scope: string }) {
     const { t } = useI18n();
     const meta = SCOPE_META[scope];
@@ -169,18 +197,11 @@ export function AppRequestCard({ name, host, scopes, loading }: { name?: string;
                 <div className="mt-3 border-t border-border pt-3">
                     <p className="text-xs text-muted-foreground">{t("oauth.requestAsks")}</p>
                     <ul className="mt-1.5 flex flex-wrap gap-1.5">
-                        {scopes.map((s) => {
-                            const meta = SCOPE_META[s];
-                            const Icon = meta?.Icon;
-                            return (
-                                <li key={s}>
-                                    <Chip tone={meta?.changes ? "warning" : "neutral"}>
-                                        {Icon && <Icon aria-hidden />}
-                                        {meta ? t(meta.label) : s}
-                                    </Chip>
-                                </li>
-                            );
-                        })}
+                        {scopes.map((s) => (
+                            <li key={s} className="min-w-0 max-w-full">
+                                <ScopeChip scope={s} />
+                            </li>
+                        ))}
                     </ul>
                 </div>
             )}

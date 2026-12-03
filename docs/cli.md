@@ -593,14 +593,17 @@ The live version of this picture is behind the **Four ways in** button on the AP
 
 ### Scopes
 
-| Scope | Lets the token | CLI commands |
-| --- | --- | --- |
-| `tunnels:read` | list tunnels, status, uptime, accounts, the generated ssh config, live sessions | `ls`, `status`, `ssh`, `scp`, `sftp`, `config install`, `sessions`, `lan ls` |
-| `ssh:exec` | open exec sessions and run commands (command rules apply), read recordings and snippets | `exec`, `run`, `recordings`, `snippets` |
-| `ssh:files` | every SFTP operation | `cp` |
-| `network:scan` | LAN scans (MCP `lan_scan`, the scan REST route) | — |
-| `browser:use` | scripted browsers through a device: the MCP browser tools and `/api/browser/sessions*` | `browse` |
-| `tunnels:manage` | create / change / delete / share tunnels, labels, LAN hosts, end sessions (tokens only) | `sessions end`, `lan add` / `rm` |
+| Scope | Where it happens | Lets the token | CLI commands |
+| --- | --- | --- | --- |
+| `tunnels:read` | in Telepy only | list tunnels, status, uptime, accounts, the generated ssh config, live sessions | `ls`, `status`, `ssh`, `scp`, `sftp`, `config install`, `sessions`, `lan ls` |
+| `ssh:exec` | a shell on the device | open exec sessions and run commands (command rules apply), read recordings and snippets | `exec`, `run`, `recordings`, `snippets` |
+| `ssh:files` | SFTP on the device | every SFTP operation | `cp` |
+| `network:scan` | from the device to its network | LAN scans (MCP `lan_scan`, the scan REST route) | — |
+| `browser:use` | a browser in Telepy, online through the device | scripted browsers through a device: the MCP browser tools and `/api/browser/sessions*` | `browse` |
+| `proxy:use` | from the device onwards, no shell | connections that leave from the device to any `host:port` it can reach (`/ws/proxy/`, the proxy address) | `proxy`, `vpn` |
+| `tunnels:manage` | in Telepy only | create / change / delete / share tunnels, labels, LAN hosts, end sessions (tokens only) | `sessions end`, `lan add` / `rm` |
+
+Everything except `tunnels:read` and `tunnels:manage` logs in to the device as one of the tunnel's accounts, and only `ssh:exec` opens a shell there. The web shows each scope's code next to its name wherever you grant one.
 
 `tunnels:read` covers the LAN hosts behind a device too (`telepy lan ls`, `GET /api/reverse/lan/topology`).
 
