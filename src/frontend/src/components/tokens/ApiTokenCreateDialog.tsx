@@ -28,7 +28,7 @@ import { useI18n } from "@/lib/i18n";
 import { matchesTunnel } from "@/lib/oauthFlow";
 import { DEFAULT_SCOPES, TOKEN_SCOPES, tokenExamples, type TokenLimits } from "@/lib/apiTokens";
 import { TokenExpiryField } from "@/components/tokens/TokenExpiryField";
-import { TokenReach } from "@/components/tokens/MachineReach";
+import { TokenMap } from "@/components/tokens/TokenMap";
 import { ProxyDestinationsField } from "@/components/tokens/ProxyDestinationsField";
 import { destinationsValue, parseDestinations } from "@/lib/proxyDestinations";
 
@@ -158,26 +158,15 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
                 </>
             }
         >
-            {/* 寬的時候路徑圖在右邊一欄（勾的時候一直看得到），窄的時候在權限清單下面；跟通道 token 一樣。
-                When wide the path diagram sits in a column on the right (in view while ticking), when narrow under the permissions; as for tunnel tokens. */}
+            {/* 寬的時候權限地圖在右邊一欄（勾的時候一直看得到），窄的時候在權限清單下面；跟通道 token 一樣。順序：名稱 → 通道 → 權限 → 代理目的地 → 到期。
+                When wide the permission map sits in a column on the right (in view while ticking), when narrow under the permissions; as for tunnel tokens. Order: name → tunnels → permissions → proxy destinations → expiry. */}
             <div className="@container min-w-0">
                 <div className="grid items-start gap-6 @3xl:grid-cols-[minmax(0,1fr)_15rem]">
             <div className="min-w-0 space-y-6">
                 {message && <Callout tone="danger">{message}</Callout>}
-                <Field label={t("tokens.name")} hint={t("tokens.nameHint")} error={errors.name} required>
+                <Field label={t("tokens.name")} error={errors.name} required>
                     <Input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} placeholder={t("tokens.namePlaceholder")} autoFocus />
                 </Field>
-                <ScopeChoices
-                    scopes={TOKEN_SCOPES.map((s) => ({ name: s, description: "" }))}
-                    selected={scopes}
-                    onToggle={(s) => setScopes((prev) => (prev.includes(s) ? prev.filter((x) => x !== s) : TOKEN_SCOPES.filter((x) => x === s || prev.includes(x))))}
-                    hint={t("tokens.scopesHint")}
-                    needOne={t("tokens.needOneScope")}
-                    warnBeyond={t("tokens.beyond")}
-                />
-                {errors.scopes && <p className="text-xs text-destructive">{errors.scopes}</p>}
-                {proxy && <ProxyDestinationsField mode={destMode} text={destText} onMode={setDestMode} onText={setDestText} scopes={scopes} error={errors.proxy_destinations} />}
-                <TokenReach from={t("tokens.reach.from")} deviceTitle={reachTitle} account={null} scopes={scopes} destinations={shownDestinations} className="@3xl:hidden" />
                 <TunnelChoice
                     all={tunnels}
                     shown={shown}
@@ -188,13 +177,25 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
                     onToggle={(id) => setPicked((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))}
                     onQuery={setQuery}
                     onShown={(on) => setPicked((prev) => (on ? Array.from(new Set([...prev, ...shown.map((x) => x.id)])) : prev.filter((id) => !shown.some((x) => x.id === id))))}
-                    hint={t("tokens.tunnelsHint")}
+                    hint=""
                     emptyText={t("tokens.noTunnels")}
                 />
                 {errors.tunnel_ids && <p className="text-xs text-destructive">{errors.tunnel_ids}</p>}
+                <ScopeChoices
+                    scopes={TOKEN_SCOPES.map((s) => ({ name: s, description: "" }))}
+                    selected={scopes}
+                    onToggle={(s) => setScopes((prev) => (prev.includes(s) ? prev.filter((x) => x !== s) : TOKEN_SCOPES.filter((x) => x === s || prev.includes(x))))}
+                    hint=""
+                    needOne={t("tokens.needOneScope")}
+                    showWhere={false}
+                    warnBeyond={t("tokens.beyond")}
+                />
+                {errors.scopes && <p className="text-xs text-destructive">{errors.scopes}</p>}
+                {proxy && <ProxyDestinationsField mode={destMode} text={destText} onMode={setDestMode} onText={setDestText} scopes={scopes} error={errors.proxy_destinations} />}
+                <TokenMap from={t("tokens.reach.from")} deviceTitle={reachTitle} account={null} scopes={scopes} destinations={shownDestinations} guide="personal" className="@3xl:hidden" />
                 <TokenExpiryField limits={limits} onChange={setExpiresAt} error={errors.expires_at} />
             </div>
-                    <TokenReach from={t("tokens.reach.from")} deviceTitle={reachTitle} account={null} scopes={scopes} destinations={shownDestinations} className="sticky top-0 hidden @3xl:block" />
+                    <TokenMap from={t("tokens.reach.from")} deviceTitle={reachTitle} account={null} scopes={scopes} destinations={shownDestinations} guide="personal" className="sticky top-0 hidden @3xl:block" />
                 </div>
             </div>
         </Modal>
