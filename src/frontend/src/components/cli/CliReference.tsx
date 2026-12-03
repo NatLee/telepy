@@ -66,20 +66,22 @@ export function CliCommands({ context }: { context: CliContext }) {
                 ) : shown.length === 0 ? (
                     <NoMatch className="px-4 py-6 text-center">{t("cli.cmds.none")}</NoMatch>
                 ) : (
-                    <ul className="divide-y divide-border">
+                    <ul className="@container divide-y divide-border">
+                        {/* 三欄（指令、說明、範例）要夠寬才排：用清單本身的寬度判斷，不看視窗（820px 時說明曾被擠成一字一行）。
+                            Three columns only when the list itself is wide enough, not the window (at 820px the description was squeezed to a character a line). */}
                         {shown.map((c) => {
                             const examples = examplesForCommand(c.key, context);
                             const isOpen = open.has(c.key) !== byExampleOnly.has(c.key);
                             const panel = `cli-cmd-ex-${c.key}`;
                             return (
                                 <li key={c.key} className="min-w-0 px-4 py-2.5">
-                                    <div className="grid min-w-0 gap-x-4 gap-y-1 md:grid-cols-[minmax(0,25rem)_minmax(0,1fr)_auto] md:items-center">
+                                    <div className="grid min-w-0 gap-x-4 gap-y-1 @4xl:grid-cols-[minmax(0,22rem)_minmax(0,1fr)_auto] @4xl:items-center">
                                         {/* 只在空白處換行，不把 `[--follow]` 切成兩半。/ Wrap at spaces only, never inside a flag. */}
                                         <code className="min-w-0 font-mono text-sm text-foreground">
                                             <CommandText value={`telepy ${c.usage}`} synopsis />
                                         </code>
                                         <span className="min-w-0 text-sm leading-relaxed text-muted-foreground">{t(`cli.cmd.${c.key}` as TranslationKey)}</span>
-                                        <span className="flex flex-wrap items-center gap-2 md:justify-end">
+                                        <span className="flex flex-wrap items-center gap-2 @4xl:justify-end">
                                             <NeedChips needs={c.needs} />
                                             {examples.length > 0 && (
                                                 <button
@@ -96,7 +98,7 @@ export function CliCommands({ context }: { context: CliContext }) {
                                         </span>
                                     </div>
                                     {isOpen && (
-                                        <ul id={panel} className="mt-2.5 space-y-3 border-l-2 border-border pl-3 md:ml-1">
+                                        <ul id={panel} className="mt-2.5 space-y-3 border-l-2 border-border pl-3 @4xl:ml-1">
                                             {examples.map((ex) => (
                                                 <li key={ex.id} className="min-w-0 space-y-1.5">
                                                     <p className="text-sm text-foreground">

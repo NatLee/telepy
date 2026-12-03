@@ -49,7 +49,9 @@ export function TunnelCard({ tunnel, isActive, latencyMs, sharedCount, ...action
         >
             {/* 上半：整塊都能點（名稱仍是真的連結，給鍵盤與右鍵）。/ Upper part: all of it opens the page (the name stays a real link). */}
             <div className="group/open flex flex-1 flex-col transition-colors hover:bg-surface/50">
-            <div className="flex items-start gap-3 p-4 pb-3">
+            {/* 名稱至少留 10rem：狀態放不下時換到下一行（820px 時名稱曾被擠到只剩「gl-…」）。
+                The name keeps 10rem: the status moves to the next line when it doesn't fit (at 820px the name was cut to "gl-…"). */}
+            <div className="flex flex-wrap items-start gap-3 p-4 pb-3">
                 <div
                     className={cn(
                         "grid place-items-center size-9 rounded-md shrink-0 border transition-colors",
@@ -59,7 +61,7 @@ export function TunnelCard({ tunnel, isActive, latencyMs, sharedCount, ...action
                 >
                     <Server size={17} />
                 </div>
-                <div className="min-w-0 flex-1">
+                <div className="min-w-0 flex-[1_1_10rem]">
                     <div className="flex min-w-0 items-center gap-1">
                         {/* 名稱 = 通道頁面的連結（Ctrl / ⌘ 點開新分頁）。/ The name links to the tunnel's page. */}
                         <h3 className="flex min-w-0 items-center text-[1.125rem] leading-tight text-foreground" title={tunnel.host_friendly_name}>
@@ -87,7 +89,7 @@ export function TunnelCard({ tunnel, isActive, latencyMs, sharedCount, ...action
                         <TunnelLabels labels={tunnel.labels} onLabel={actions.onLabel} />
                     </div>
                 </div>
-                <div className="shrink-0 flex flex-col items-end gap-1.5">
+                <div className="ml-auto shrink-0 flex flex-col items-end gap-1.5">
                     <TunnelStatusPill health={health} lastSeenAt={tunnel.last_seen_at} />
                     {isActive && <LatencyIndicator rttMs={latencyMs} online={isActive} size="xs" />}
                     {health === "offline" && <TunnelLastSeen at={tunnel.last_seen_at} />}

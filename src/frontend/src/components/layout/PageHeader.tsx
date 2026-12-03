@@ -32,8 +32,11 @@ interface PageHeaderProps {
 export function PageHeader({ icon, title, titleAddon, description, actions, back, className }: PageHeaderProps) {
     const nav = useContext(PageHeaderNav);
     const head = (
-        <div className={cn("flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between", !nav && className)}>
-            <div className="min-w-0">
+        // 標題區至少留 20rem：動作按鈕放不下時整組換到下一行，不把標題與說明擠成一個字一行（指令規則頁曾經這樣）。
+        // The title block keeps at least 20rem: actions that don't fit move to the next line instead of squeezing the
+        // title and description to a word a line (as on the command rules page).
+        <div className={cn("flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between", !nav && className)}>
+            <div className="min-w-0 sm:flex-[1_1_20rem]">
                 {back && (
                     <Link
                         href={back.href}
@@ -50,7 +53,7 @@ export function PageHeader({ icon, title, titleAddon, description, actions, back
                 </h1>
                 {description && <p className="mt-1.5 max-w-3xl text-sm leading-relaxed text-muted-foreground">{description}</p>}
             </div>
-            {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
+            {actions && <div className="flex max-w-full flex-wrap items-center gap-2 sm:ml-auto">{actions}</div>}
         </div>
     );
     if (!nav) return head;

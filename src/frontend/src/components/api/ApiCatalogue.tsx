@@ -52,10 +52,11 @@ function RouteRow({ r, baseUrl, query }: { r: ApiRoute; baseUrl: string; query: 
         <li>
             <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex w-full flex-wrap items-center gap-x-2.5 gap-y-1 px-4 py-2.5 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60">
                 <MethodChip method={r.method} />
-                <span className="min-w-0 flex-1 font-mono text-[0.8125rem] text-foreground wrap-anywhere">
+                {/* 路由至少留 12rem：標籤放不下就換到下一行，路由不會被擠成一行兩個字。/ The route keeps 12rem: the chips wrap below instead of squeezing it to two characters a line. */}
+                <span className="min-w-0 flex-[1_1_12rem] font-mono text-[0.8125rem] text-foreground wrap-anywhere">
                     <Highlighted text={r.path} query={query} />
                 </span>
-                <span className="flex flex-wrap items-center gap-1.5">
+                <span className="ml-auto flex flex-wrap items-center gap-1.5">
                     {r.tunnel && r.tunnel !== "none" && <Chip title={t(TUNNEL_RULE[r.tunnel].hint)}>{t(TUNNEL_RULE[r.tunnel].label)}</Chip>}
                     {fk && fk !== "unknown" && <Chip title={t("apiPage.featureHint")}>{t(`access.f.${fk}` as TranslationKey)}</Chip>}
                     <ChevronDown size={14} className={cn("text-muted-foreground transition-transform", !open && "-rotate-90")} aria-hidden />

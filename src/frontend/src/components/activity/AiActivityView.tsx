@@ -314,23 +314,26 @@ export function AiActivityView({ scope }: { scope: ViewScope }) {
                                 </button>
                             </span>
                         )}
+                        {/* 日文窄螢幕時這組放不下：可以橫向捲，不把整頁撐寬。/ Too wide on narrow Japanese screens: it scrolls sideways instead of widening the page. */}
                         {!all && (
-                            <Segmented
-                                size="sm"
-                                aria-label={t("activity.filterWho")}
-                                value={who}
-                                onChange={setWho}
-                                options={WHO_FILTERS.map((w) => ({
-                                    value: w,
-                                    title: t(WHO_LABELS[w]),
-                                    label: (
-                                        <>
-                                            {t(WHO_LABELS[w])}
-                                            <span className="ml-1.5 tabular-nums text-muted-foreground">{counts.who[w]}</span>
-                                        </>
-                                    ),
-                                }))}
-                            />
+                            <div className="max-w-full overflow-x-auto">
+                                <Segmented
+                                    size="sm"
+                                    aria-label={t("activity.filterWho")}
+                                    value={who}
+                                    onChange={setWho}
+                                    options={WHO_FILTERS.map((w) => ({
+                                        value: w,
+                                        title: t(WHO_LABELS[w]),
+                                        label: (
+                                            <>
+                                                {t(WHO_LABELS[w])}
+                                                <span className="ml-1.5 tabular-nums text-muted-foreground">{counts.who[w]}</span>
+                                            </>
+                                        ),
+                                    }))}
+                                />
+                            </div>
                         )}
                         <div className="max-w-full overflow-x-auto">
                             <Segmented

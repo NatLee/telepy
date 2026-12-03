@@ -91,7 +91,7 @@ export function DurationField({ seconds, label, onSave, disabled = false }: { se
                 onChange={(e) => setAmount(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") commit(); }}
             />
-            <SelectBox className="h-8 w-28" value={unit} disabled={disabled} onValueChange={(v) => changeUnit(v as DurationUnit)} aria-label={t("settings.unitLabel")}>
+            <SelectBox className="h-8 w-auto min-w-28" value={unit} disabled={disabled} onValueChange={(v) => changeUnit(v as DurationUnit)} aria-label={t("settings.unitLabel")}>
                 {DURATION_UNITS.map((u) => <option key={u.id} value={u.id}>{t(u.label)}</option>)}
             </SelectBox>
             {!disabled && (

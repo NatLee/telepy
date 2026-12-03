@@ -16,6 +16,7 @@ import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useReducedMotion } from "@/hooks/useReducedMotion";
 import type { SpotState } from "@/lib/flow";
+import { lineCount, squeezed, words } from "@/lib/textFit";
 import type { TranslationKey } from "@/locales/en";
 
 export const STATE_TEXT: Record<SpotState, TranslationKey> = {
@@ -53,11 +54,78 @@ export function StateLine({ state, text, className }: { state: SpotState; text?:
     );
 }
 
-/** 橫排 / 直排的容器（container query）。/ The row / column container. */
+/**
+ * 橫排放得下嗎：線上的標籤換行了、名稱被從中間切斷（「tws-database」被切成「tws-」「database」）、或被擠成一行一兩個字，
+ * 都算放不下。/ Whether the row fits: a link label that wraps, a name split in the middle, or text squeezed to one or
+ * two characters a line means it doesn't.
+ */
+function rowCrowded(ol: HTMLElement): boolean {
+    const boxes = (r: Range) => [...r.getClientRects()];
+    for (const el of ol.querySelectorAll<HTMLElement>("[data-flow-label]")) {
+        const r = document.createRange();
+        r.selectNodeContents(el);
+        if (lineCount(boxes(r)) > (el.querySelector(".block") ? 2 : 1)) return true;
+    }
+    for (const el of ol.querySelectorAll<HTMLElement>("[data-flow-text]")) {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+            const text = n.textContent ?? "";
+            const all = document.createRange();
+            all.selectNodeContents(n);
+            if (squeezed(text, lineCount(boxes(all)))) return true;
+            for (const w of words(text)) {
+                const r = document.createRange();
+                r.setStart(n, w.start);
+                r.setEnd(n, w.end);
+                if (lineCount(boxes(r)) > 1) return true;
+            }
+        }
+    }
+    return false;
+}
+
+/**
+ * 橫排 / 直排的容器：容器夠寬（container query `@3xl`）時橫排；但橫排時要是標籤換行、名稱被切斷、字被擠成直排，就改成
+ * 直排（把容器限制在 `@3xl` 以下），直到它再變寬才重試橫排。量的是實際排出來的字，所以每張圖、每種語言、每種字級都對。
+ * The row / column container: a row once the container is wide enough (`@3xl`), but when the row makes a label wrap,
+ * splits a name or squeezes text to a character a line, it goes vertical (the container is held below `@3xl`) until
+ * it gets wider, when the row is tried again. It measures the text as laid out, so it holds for every diagram,
+ * language and display size.
+ */
 export function FlowPath({ children, className, stretch = false }: { children: React.ReactNode; className?: string; stretch?: boolean }) {
+    const outer = React.useRef<HTMLDivElement>(null);
+    // 比這個寬度窄就直排（橫排量過放不下的寬度 + 1）。/ Vertical below this width (the width the row was measured not to fit at, + 1).
+    const [columnBelow, setColumnBelow] = React.useState(0);
+    const [width, setWidth] = React.useState<number | null>(null);
+    const [fontsReady, setFontsReady] = React.useState(false);
+    const column = width !== null && width < columnBelow;
+    React.useEffect(() => {
+        const el = outer.current;
+        if (!el) return;
+        const ro = new ResizeObserver(() => setWidth(el.clientWidth));
+        ro.observe(el);
+        let alive = true;
+        void document.fonts?.ready.then(() => alive && setFontsReady(true));
+        return () => {
+            alive = false;
+            ro.disconnect();
+        };
+    }, []);
+    // 寬度、字型、內容變了就再量一次（畫面出來之前）。/ Measured again, before paint, when the width, the fonts or the content change.
+    React.useLayoutEffect(() => {
+        const el = outer.current;
+        const ol = el?.querySelector("ol");
+        if (!el || !ol || column || getComputedStyle(ol).flexDirection !== "row") return;
+        if (rowCrowded(ol)) {
+            setWidth(el.clientWidth);
+            setColumnBelow(el.clientWidth + 1);
+        }
+    }, [column, width, fontsReady, children]);
     return (
-        <div className={cn("@container", className)}>
-            <ol className={cn("flex flex-col items-stretch @3xl:flex-row", stretch ? "@3xl:items-stretch" : "@3xl:items-center")}>{children}</ol>
+        <div ref={outer} className={className} data-fonts={fontsReady || undefined}>
+            <div className="@container" style={column ? { maxWidth: "calc(48rem - 1px)" } : undefined} data-flow-column={column || undefined}>
+                <ol className={cn("flex flex-col items-stretch @3xl:flex-row", stretch ? "@3xl:items-stretch" : "@3xl:items-center")}>{children}</ol>
+            </div>
         </div>
     );
 }
@@ -96,10 +164,16 @@ export function FlowNode({ icon, brand, title, sub, state = "waiting", stateText
                     {tile("size-8", 16)}
                     <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-                            <span className="min-w-0 text-sm text-foreground [overflow-wrap:break-word]">{title}</span>
+                            <span className="min-w-0 text-sm text-foreground [overflow-wrap:break-word]" data-flow-text>
+                                {title}
+                            </span>
                             {!plain && <StateLine state={state} text={stateText} />}
                         </div>
-                        {sub && <span className="block text-xs leading-snug text-muted-foreground">{sub}</span>}
+                        {sub && (
+                            <span className="block text-xs leading-snug text-muted-foreground" data-flow-text>
+                                {sub}
+                            </span>
+                        )}
                     </div>
                 </div>
                 {control && <div className="min-w-0">{control}</div>}
@@ -109,8 +183,14 @@ export function FlowNode({ icon, brand, title, sub, state = "waiting", stateText
     return (
         <li className={cn("flex min-w-0 flex-col items-center gap-1.5 rounded-xl border bg-card px-3 py-3 text-center @3xl:basis-0", wide ? "@3xl:flex-[2_1_0%]" : "@3xl:flex-1", NODE_BORDER[state], className)}>
             {tile("size-10", 20)}
-            <span className="max-w-full text-sm text-foreground [overflow-wrap:break-word]">{title}</span>
-            {sub && <span className="text-xs leading-snug text-muted-foreground">{sub}</span>}
+            <span className="max-w-full text-sm text-foreground [overflow-wrap:break-word]" data-flow-text>
+                {title}
+            </span>
+            {sub && (
+                <span className="text-xs leading-snug text-muted-foreground" data-flow-text>
+                    {sub}
+                </span>
+            )}
             {!plain && <StateLine state={state} text={stateText} />}
         </li>
     );
@@ -135,7 +215,7 @@ export function FlowLink({ label, state = "waiting", note, slow, compact = false
     const dash = state === "waiting" ? "4 5" : state === "failed" ? "2 6" : "7 5";
     const line = (vertical: boolean) => (
         <svg
-            className={cn(vertical ? cn(compact ? "h-6" : "h-10", "w-3 @3xl:hidden") : "hidden h-3 w-full @3xl:block", STATE_TONE[state])}
+            className={cn(vertical ? cn(compact ? "h-6" : "h-10", "w-3 @3xl:hidden") : "hidden h-3 w-0 min-w-full @3xl:block", STATE_TONE[state])}
             viewBox={vertical ? "0 0 6 100" : "0 0 100 6"}
             preserveAspectRatio="none"
             aria-hidden
@@ -146,10 +226,13 @@ export function FlowLink({ label, state = "waiting", note, slow, compact = false
         </svg>
     );
     return (
-        <li className={cn("flex min-w-0 flex-row items-center gap-3 px-6 @3xl:w-24 @3xl:shrink-0 @3xl:flex-col @3xl:gap-1 @3xl:px-1.5 @3xl:self-center", className)}>
+        // 橫排時線的寬度跟著標籤（6–12rem），短標籤不必換行（「帶 proxy:use 的 token」曾經被折成兩行）。橫線本身寬度 0、
+        // 最小 100%：不算進寬度，只跟著撐滿。/ In a row the link is as wide as its label (6–12rem), so a short label doesn't
+        // wrap. The line itself is 0 wide with a 100 % minimum: it doesn't count towards the width, it only fills it.
+        <li className={cn("flex min-w-0 flex-row items-center gap-3 px-6 @3xl:w-max @3xl:min-w-24 @3xl:max-w-48 @3xl:shrink-0 @3xl:flex-col @3xl:gap-1 @3xl:px-1.5 @3xl:self-center", className)}>
             {line(true)}
             {line(false)}
-            <span className={cn("text-xs leading-tight @3xl:text-center", state === "failed" ? "text-destructive" : "text-muted-foreground")}>
+            <span data-flow-label className={cn("text-xs leading-tight @3xl:text-center", state === "failed" ? "text-destructive" : "text-muted-foreground")}>
                 {state === "failed" && <XCircle size={12} className="mr-1 inline-block align-[-2px]" aria-hidden />}
                 {label}
                 {note && <span className={cn("block font-mono tabular-nums", slow ? "text-warning" : "text-foreground")}>{note}</span>}

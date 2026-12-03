@@ -28,32 +28,36 @@ interface TunnelFilterTilesProps {
 export function TunnelFilterTiles({ counts, value, onChange }: TunnelFilterTilesProps) {
     const { t } = useI18n();
     return (
-        <div
-            className="grid grid-cols-2 gap-0.5 rounded-md border border-border bg-surface p-0.5 sm:inline-grid sm:auto-cols-fr sm:grid-flow-col"
-            role="group"
-            aria-label={t("tunnels.filterAria")}
-        >
-            {TILES.map(({ id, icon: Icon, label, iconClass }) => {
-                const active = value === id;
-                return (
-                    <button
-                        key={id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => onChange(active && id !== "all" ? "all" : id)}
-                        className={cn(
-                            "flex min-w-0 items-center justify-center gap-2 rounded-sm px-3 py-1.5 text-sm transition-[color,background-color,box-shadow] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
-                            active ? "bg-card text-foreground ring-1 ring-border dark:bg-secondary" : "text-muted-foreground hover:text-foreground"
-                        )}
-                    >
-                        <Icon size={15} className={cn("shrink-0", active ? iconClass : "")} aria-hidden />
-                        <span className="truncate">{t(label)}</span>
-                        <span className={cn("rounded-sm px-1.5 py-px font-mono text-xs tabular-nums", active ? "bg-muted text-foreground" : "bg-muted/70 text-muted-foreground")}>
-                            {counts[id]}
-                        </span>
-                    </button>
-                );
-            })}
+        // 一排放得下（看自己的寬度，不看視窗）才排成一排；否則兩欄。字放不下就換行，不截成「…」（820px 時「分享給你」曾被截掉）。
+        // One row only when it fits (its own width, not the window's), else two columns; a label wraps instead of being cut ("分享給你" was at 820px).
+        <div className="@container">
+            <div
+                className="grid grid-cols-2 gap-0.5 rounded-md border border-border bg-surface p-0.5 @2xl:inline-grid @2xl:auto-cols-fr @2xl:grid-flow-col"
+                role="group"
+                aria-label={t("tunnels.filterAria")}
+            >
+                {TILES.map(({ id, icon: Icon, label, iconClass }) => {
+                    const active = value === id;
+                    return (
+                        <button
+                            key={id}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => onChange(active && id !== "all" ? "all" : id)}
+                            className={cn(
+                                "flex min-w-0 items-center justify-center gap-2 rounded-sm px-3 py-1.5 text-sm transition-[color,background-color,box-shadow] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+                                active ? "bg-card text-foreground ring-1 ring-border dark:bg-secondary" : "text-muted-foreground hover:text-foreground"
+                            )}
+                        >
+                            <Icon size={15} className={cn("shrink-0", active ? iconClass : "")} aria-hidden />
+                            <span className="min-w-0 text-center leading-tight [overflow-wrap:break-word]">{t(label)}</span>
+                            <span className={cn("rounded-sm px-1.5 py-px font-mono text-xs tabular-nums", active ? "bg-muted text-foreground" : "bg-muted/70 text-muted-foreground")}>
+                                {counts[id]}
+                            </span>
+                        </button>
+                    );
+                })}
+            </div>
         </div>
     );
 }
