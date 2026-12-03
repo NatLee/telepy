@@ -44,6 +44,15 @@ pub const UNUSED_CLIENT_TTL: Duration = Duration::from_secs(86400);
 /// 已撤銷 / 已過期的 grant 保留多久（Connected apps 不顯示，只是延後刪除）。
 pub const DEAD_GRANT_TTL: Duration = Duration::from_secs(30 * 86400);
 pub const MAX_CLIENTS: i64 = 10_000;
+/// 一個來源位址一小時最多註冊幾個 client。註冊不必登入（MCP 的動態註冊就是這樣），`telepy login` 每次也會註冊一個，
+/// 所以門檻要放得下一整間辦公室共用一個對外 IP；它擋的是有人不停地註冊把資料庫灌大。
+/// How many clients one source address may register per hour. Registration needs no sign-in (that is what MCP's
+/// dynamic registration is) and every `telepy login` registers one, so the limit has to fit an office behind one
+/// address; it is there against someone registering without end to grow the database.
+pub const REGISTRATIONS_PER_HOUR: u32 = 120;
+/// 一次註冊的 redirect URI 加起來最多幾個位元組（真的 client 只有一到三個短網址）。
+/// The redirect URIs of one registration, in bytes, all together (real clients send one to three short ones).
+pub const MAX_REDIRECT_BYTES: usize = 4096;
 pub const MAX_REDIRECT_URIS: usize = 10;
 pub const MAX_URI_LEN: usize = 2000;
 pub const MAX_CLIENT_NAME_LEN: usize = 200;
@@ -79,6 +88,33 @@ pub fn scope_list(scope: &str) -> Vec<String> {
 
 fn is_loopback_host(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "::1")
+}
+
+/// loopback 的 http redirect URI（RFC 8252 §7.3）：只有那台電腦自己收得到回應。
+/// A loopback http redirect URI (RFC 8252 §7.3): only that computer itself receives the response.
+pub fn is_loopback_redirect(uri: &str) -> bool {
+    url::Url::parse(uri).is_ok_and(|u| u.scheme() == "http" && is_loopback_host(u.host_str().unwrap_or("")))
+}
+
+/// 名稱是不是保留給 `telepy` CLI 的：去頭尾空白、連續空白算一個、不分大小寫之後是 `telepy cli`，或以它開頭、後面接空白
+/// 或 `(`（`telepy clients` 這種只是剛好同字首的不算）。同意頁看到 CLI 的名稱會換成第一方的說法（「Telepy 自己的命令列，
+/// 不是 AI app」），所以這個名稱不能誰都拿去用。
+/// Whether a name is reserved for the `telepy` CLI: after trimming, collapsing whitespace and ignoring case it is
+/// `telepy cli`, or starts with that followed by a space or `(` (a mere shared prefix such as `telepy clients` is
+/// not). The consent page switches to first-party wording for the CLI's name, so not everyone may take it.
+pub fn reserved_cli_name(name: &str) -> bool {
+    let n = name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    n.strip_prefix("telepy cli").is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '(']))
+}
+
+/// 註冊時的名稱檢查：保留給 CLI 的名稱只給「每個 redirect URI 都是 loopback http」的 client——真的 CLI 就是這樣
+/// （`http://127.0.0.1/callback`），授權結果只會回到跑它的那台電腦；帶著 https 回呼網址、自稱 CLI 的是別人的網站。
+/// The name check at registration: a name reserved for the CLI is only for a client whose every redirect URI is
+/// loopback http — what the real CLI registers (`http://127.0.0.1/callback`), so the grant can only return to the
+/// computer running it. Something calling itself the CLI with an https callback is someone else's website.
+pub fn client_name_problem(name: &str, redirect_uris: &[String]) -> Option<&'static str> {
+    (reserved_cli_name(name) && !(!redirect_uris.is_empty() && redirect_uris.iter().all(|u| is_loopback_redirect(u))))
+        .then_some("client names starting with \"telepy CLI\" are reserved for the telepy command line, which returns to this computer (a loopback redirect URI)")
 }
 
 /// 註冊時檢查 redirect URI：絕對 URL、無 fragment；https、loopback 的 http（RFC 8252 §7.3），或原生 app 的
@@ -322,6 +358,14 @@ pub const MAX_CLI_SIGNINS: usize = 10;
 /// 名字是對方自己報的，只拿來分類與顯示（CLI 登入列在 API 頁、不混進 MCP app），不決定權限。對應前端 `lib/cliClient.ts`。
 /// The CLI registers as `telepy CLI (<host>)` → Some(host, maybe empty); any other app → None. Self-declared, so it
 /// only sorts and labels (CLI sign-ins live on the API page, apart from MCP apps), never grants anything.
+///
+/// 名稱本身是保留的：[`client_name_problem`] 在註冊時只讓 loopback 的 client 用它，規則之前就註冊、不符合的由 data
+/// migration 改名並撤銷（`schema.rs` `fake_cli_clients`）。所以「名稱像 CLI」=「回呼只會到本機」。有 `Client` 在手時用
+/// [`crate::db::oauth::Client::cli_host`]，它把 redirect URI 也看一次。
+/// The name itself is reserved: [`client_name_problem`] lets only loopback clients register it, and clients from
+/// before that rule that break it were renamed and revoked by a data migration. So "named like the CLI" means "the
+/// callback stays on this computer". With a `Client` in hand use [`crate::db::oauth::Client::cli_host`], which also
+/// looks at the redirect URIs.
 pub fn cli_host(client_name: &str) -> Option<String> {
     let rest = client_name.trim().strip_prefix("telepy CLI")?;
     if rest.is_empty() {
@@ -466,6 +510,40 @@ mod tests {
         assert_eq!(cli_host("telepy CLIx"), None);
         assert_eq!(cli_host("my telepy CLI (x)"), None);
         assert_eq!(cli_host("Claude Code"), None);
+    }
+
+    #[test]
+    fn the_cli_name_is_reserved_for_loopback_clients() {
+        let uris = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let lo = uris(&["http://127.0.0.1/callback"]);
+        // 真的 CLI 註冊的樣子。/ What the real CLI registers.
+        assert_eq!(client_name_problem("telepy CLI (mac-studio.local)", &lo), None);
+        assert_eq!(client_name_problem("telepy CLI", &uris(&["http://localhost:33418/callback", "http://[::1]/cb"])), None);
+        // 名稱像 CLI、回呼卻不在本機：拒絕；看起來像 loopback 的主機名稱也一樣。
+        // Named like the CLI with a callback elsewhere: refused, a host that merely looks like loopback included.
+        for bad in [
+            uris(&["https://127.0.0.1.attacker.example/cb"]),
+            uris(&["https://localhost.attacker.example/cb"]),
+            uris(&["https://attacker.example/cb"]),
+            uris(&["http://127.0.0.1/callback", "https://attacker.example/cb"]),
+            uris(&["myapp://callback"]),
+            uris(&["https://127.0.0.1/cb"]),
+            uris(&[]),
+        ] {
+            assert!(client_name_problem("telepy CLI (macbook-pro)", &bad).is_some(), "{bad:?}");
+        }
+        // 大小寫、空白的變化一樣算保留。/ Case and whitespace variants are reserved too.
+        for name in ["Telepy CLI", "TELEPY CLI (x)", "  telepy   cli (x)", "telepy\tCLI", "telepy CLI helper", "telepy CLI(x)"] {
+            assert!(reserved_cli_name(name), "{name}");
+            assert!(client_name_problem(name, &uris(&["https://a.example/cb"])).is_some(), "{name}");
+        }
+        // 其他名稱不受影響。/ Other names are unaffected.
+        for name in ["Claude Code", "my telepy CLI", "telepy", "Cursor", "telepy-cli", "telepy clients", "Telepy Client for iOS"] {
+            assert!(!reserved_cli_name(name), "{name}");
+            assert_eq!(client_name_problem(name, &uris(&["https://a.example/cb"])), None, "{name}");
+        }
+        assert!(is_loopback_redirect("http://127.0.0.1:5000/cb") && is_loopback_redirect("http://localhost/cb") && is_loopback_redirect("http://[::1]:1/"));
+        assert!(!is_loopback_redirect("https://127.0.0.1/cb") && !is_loopback_redirect("http://127.0.0.1.evil.example/") && !is_loopback_redirect("not a url"));
     }
 
     #[test]

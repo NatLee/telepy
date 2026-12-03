@@ -1649,6 +1649,14 @@ const WS_CARRIER_SHIPPED: &str = "2026-10-24 19:18:11";
 /// tunnel. Rules of tunnels that no longer exist are deleted.
 pub const PERSONAL_COMMAND_RULES: &str = "2026-10-28-personal-command-rules";
 
+/// `telepy CLI…` 這個 OAuth client 名稱改成保留給回呼到本機的 client（`oauth::client_name_problem`）。規則之前註冊、名稱像
+/// CLI 但回呼網址不在本機的，是冒用這個名稱的別人的網站：改名（之後列在一般的 app 那邊、同意頁不再用第一方的說法）並
+/// 撤銷它拿到的授權。
+/// The OAuth client name `telepy CLI…` became reserved for clients that return to the local computer. A client from
+/// before that rule with the CLI's name and a callback elsewhere is someone else's site using the name: it is renamed
+/// (so it is listed with ordinary apps and the consent page drops the first-party wording) and its grants are revoked.
+pub const FAKE_CLI_CLIENTS: &str = "2026-12-03-fake-cli-clients";
+
 async fn applied(pool: &SqlitePool, name: &str) -> sqlx::Result<bool> {
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_data_migration WHERE name = ?").bind(name).fetch_one(pool).await?;
     Ok(n > 0)
@@ -1660,6 +1668,7 @@ pub async fn run_data_migrations(pool: &SqlitePool) -> anyhow::Result<()> {
     site_webhook_from_settings(pool).await?;
     drop_rustdesk_server(pool).await?;
     cli_signin_style(pool).await?;
+    fake_cli_clients(pool).await?;
     personal_command_rules(pool).await?;
     tunnel_way_in(pool).await?;
     proxy_on_by_default(pool).await?;
@@ -1865,6 +1874,33 @@ async fn personal_command_rules(pool: &SqlitePool) -> anyhow::Result<()> {
     Ok(())
 }
 
+async fn fake_cli_clients(pool: &SqlitePool) -> anyhow::Result<()> {
+    if applied(pool, FAKE_CLI_CLIENTS).await? {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    let clients: Vec<(String, String, String)> = sqlx::query_as("SELECT client_id, client_name, redirect_uris FROM telepy_oauth_client").fetch_all(&mut *tx).await?;
+    let now = crate::util::now_db();
+    let (mut renamed, mut revoked) = (0u64, 0u64);
+    for (id, name, uris) in clients {
+        let uris: Vec<String> = serde_json::from_str(&uris).unwrap_or_default();
+        if crate::oauth::client_name_problem(&name, &uris).is_none() {
+            continue;
+        }
+        let new_name: String = format!("Unverified app ({})", name.trim()).chars().take(crate::oauth::MAX_CLIENT_NAME_LEN).collect();
+        sqlx::query("UPDATE telepy_oauth_client SET client_name = ? WHERE client_id = ?").bind(&new_name).bind(&id).execute(&mut *tx).await?;
+        revoked += sqlx::query("UPDATE telepy_oauth_grant SET revoked_at = ? WHERE client_id = ? AND revoked_at IS NULL").bind(&now).bind(&id).execute(&mut *tx).await?.rows_affected();
+        renamed += 1;
+        tracing::warn!(client_id = %id, name = %name, redirect_uris = ?uris, "data migration: an OAuth client used the telepy CLI's name with a callback that is not local; renamed and its grants revoked");
+    }
+    sqlx::query("INSERT INTO telepy_data_migration (name, applied_at) VALUES (?, ?)").bind(FAKE_CLI_CLIENTS).bind(&now).execute(&mut *tx).await?;
+    tx.commit().await?;
+    if renamed > 0 {
+        tracing::warn!(renamed, revoked, "data migration: OAuth clients posing as the telepy CLI were renamed and their grants revoked");
+    }
+    Ok(())
+}
+
 async fn cli_signin_style(pool: &SqlitePool) -> anyhow::Result<()> {
     if applied(pool, CLI_SIGNIN_STYLE).await? {
         return Ok(());
@@ -1970,6 +2006,37 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[tokio::test]
+    async fn clients_posing_as_the_cli_are_renamed_and_revoked_once() {
+        let db = Db::open_memory().await.unwrap();
+        ensure_schema(&db.write).await.unwrap();
+        sqlx::query("DELETE FROM telepy_data_migration WHERE name = ?").bind(FAKE_CLI_CLIENTS).execute(&db.write).await.unwrap();
+        let now = crate::util::now_db();
+        for (id, name, uris) in [
+            ("real", "telepy CLI (mac)", r#"["http://127.0.0.1/callback"]"#),
+            ("fake", "telepy CLI (mac)", r#"["https://127.0.0.1.attacker.example/cb"]"#),
+            ("mixed", "Telepy  cli", r#"["http://localhost/cb","https://evil.example/cb"]"#),
+            ("app", "Claude Code", r#"["https://claude.ai/api/mcp/auth_callback"]"#),
+        ] {
+            sqlx::query("INSERT INTO telepy_oauth_client (client_id, client_name, redirect_uris, token_endpoint_auth_method, created_at) VALUES (?, ?, ?, 'none', ?)")
+                .bind(id).bind(name).bind(uris).bind(&now).execute(&db.write).await.unwrap();
+            sqlx::query("INSERT INTO telepy_oauth_grant (user_id, client_id, scope, resource, refresh_expires_at, created_at) VALUES (1, ?, 'tunnels:read', 'r', '2099-01-01 00:00:00.000000', ?)")
+                .bind(id).bind(&now).execute(&db.write).await.unwrap();
+        }
+        ensure_schema(&db.write).await.unwrap();
+        ensure_schema(&db.write).await.unwrap();
+        let rows: Vec<(String, String, Option<String>)> =
+            sqlx::query_as("SELECT c.client_id, c.client_name, g.revoked_at FROM telepy_oauth_client c JOIN telepy_oauth_grant g ON g.client_id = c.client_id ORDER BY c.client_id").fetch_all(&db.read).await.unwrap();
+        let get = |id: &str| rows.iter().find(|r| r.0 == id).unwrap().clone();
+        assert_eq!((get("real").1.as_str(), get("real").2.is_none()), ("telepy CLI (mac)", true), "the real CLI is untouched");
+        assert_eq!((get("app").1.as_str(), get("app").2.is_none()), ("Claude Code", true));
+        for id in ["fake", "mixed"] {
+            let (_, name, revoked) = get(id);
+            assert!(name.starts_with("Unverified app (") && !crate::oauth::reserved_cli_name(&name) && crate::oauth::cli_host(&name).is_none(), "{name}");
+            assert!(revoked.is_some(), "{id}: its grant is revoked");
+        }
     }
 
     #[tokio::test]

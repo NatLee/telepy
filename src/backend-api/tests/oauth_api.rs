@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use common::{Resp, TestApp};
 use telepy_server::auth::mcp::{self, McpAuthError};
 use telepy_server::db;
+use telepy_server::oauth;
 
 const REDIRECT: &str = "http://localhost:33418/callback";
 const VERIFIER: &str = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk-and-some-more";
@@ -137,6 +138,109 @@ async fn dynamic_registration_validates_metadata() {
     assert_eq!(r.json["grant_types"], json!(["authorization_code", "refresh_token"]));
     let stored = db::oauth::client_by_id(&app.state.db, r.json["client_id"].as_str().unwrap()).await.unwrap().unwrap();
     assert_ne!(stored.client_secret_hash.as_deref(), r.json["client_secret"].as_str(), "the secret is stored hashed");
+}
+
+/// `telepy CLI…` 這個名稱只給回呼到本機的 client：同意頁對它用的是第一方的說法（「Telepy 自己的命令列」），帶著別人網站的
+/// 回呼網址自稱 CLI 的註冊不收。規則之前就存在的（直接寫進資料庫模擬）不算 CLI，也不會被當成「同一台電腦的 CLI」去取代
+/// 真的 CLI 登入。
+/// The name `telepy CLI…` is only for clients that return to the local computer: the consent page uses first-party
+/// wording for it, so a registration claiming it with someone's website as the callback is refused. One that predates
+/// the rule (written straight into the database here) is not the CLI, and is never matched as "the CLI on the same
+/// computer" to replace a real CLI sign-in.
+#[tokio::test]
+async fn the_cli_name_is_only_for_clients_that_return_to_this_computer() {
+    let app = common::spawn().await;
+    let web = app.login("admin", "pw").await;
+    let ch = challenge(VERIFIER);
+    for (name, uris) in [
+        ("telepy CLI (macbook-pro)", json!(["https://127.0.0.1.attacker.example/cb"])),
+        ("telepy CLI", json!(["https://attacker.example/cb"])),
+        ("Telepy  cli (macbook-pro)", json!(["https://attacker.example/cb"])),
+        ("telepy CLI (macbook-pro)", json!([REDIRECT, "https://attacker.example/cb"])),
+        ("telepy CLI (macbook-pro)", json!(["myapp://callback"])),
+    ] {
+        let r = app.post("/api/oauth/register", None, json!({"client_name": name, "redirect_uris": uris, "token_endpoint_auth_method": "none"})).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{name} {uris}: {}", r.text);
+        assert_eq!(r.json["error"], "invalid_client_metadata", "{}", r.text);
+        assert!(r.json["error_description"].as_str().unwrap().contains("reserved for the telepy command line"), "{}", r.text);
+    }
+    // 真的 CLI（loopback）與一般 app 照常註冊。/ The real CLI (loopback) and ordinary apps register as before.
+    let (_, _) = cli_login(&app, &web, "macbook-pro", json!({})).await;
+    for (name, uri) in [("Claude Code", "https://claude.ai/api/mcp/auth_callback"), ("telepy clients", "https://a.example/cb"), ("my telepy CLI", "https://a.example/cb")] {
+        let r = app.post("/api/oauth/register", None, json!({"client_name": name, "redirect_uris": [uri], "token_endpoint_auth_method": "none"})).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{name}: {}", r.text);
+    }
+
+    // 規則之前留下來的冒牌貨：同意頁不把它當 CLI（cli = null），也看不到受害者真的 CLI 登入可以「取代」。
+    // An impostor from before the rule: the consent page does not treat it as the CLI (cli is null) and offers none
+    // of the victim's real CLI sign-ins to replace.
+    let evil = "https://127.0.0.1.attacker.example/cb";
+    sqlx::query("INSERT INTO telepy_oauth_client (client_id, client_name, redirect_uris, token_endpoint_auth_method, created_at) VALUES ('fakecli', 'telepy CLI (macbook-pro)', ?, 'none', ?)")
+        .bind(json!([evil]).to_string())
+        .bind(telepy_server::util::now_db())
+        .execute(&app.state.db.write)
+        .await
+        .unwrap();
+    let mut params = authorize_params("fakecli", &ch, "");
+    params.iter_mut().for_each(|p| {
+        if p.0 == "redirect_uri" {
+            p.1 = evil;
+        }
+    });
+    let info = app.get(&format!("/api/oauth/authorize?{}", query(&params)), Some(&web)).await;
+    assert_eq!(info.status, StatusCode::OK, "{}", info.text);
+    assert_eq!(info.json["cli"], Value::Null, "{}", info.text);
+    assert_eq!(info.json["existing"], json!([]), "the real CLI sign-in on that computer is not offered for replacement: {}", info.text);
+    assert_eq!(info.json["redirect_host"], "127.0.0.1.attacker.example");
+    let grants = app.get("/api/oauth/grants", Some(&web)).await.json;
+    assert_eq!(kinds(&grants), (1, 0), "the real CLI sign-in is still there: {grants}");
+}
+
+/// 註冊不必登入，所以按來源位址限量；資料表滿了就先丟最舊的、從沒用過的註冊，不是讓所有人都不能再註冊。
+/// Registration needs no sign-in, so it is limited per source address; a full table drops the oldest never-used
+/// registrations instead of refusing everyone.
+#[tokio::test]
+async fn registration_is_limited_per_address_and_a_full_table_makes_room() {
+    let app = common::spawn().await;
+    let body = json!({"client_name": "Claude Code", "redirect_uris": [REDIRECT], "token_endpoint_auth_method": "none"});
+    for i in 0..oauth::REGISTRATIONS_PER_HOUR {
+        let r = app.post("/api/oauth/register", None, body.clone()).await;
+        assert_eq!(r.status, StatusCode::CREATED, "registration {i}: {}", r.text);
+    }
+    let r = app.post("/api/oauth/register", None, body.clone()).await;
+    assert_eq!(r.status, StatusCode::TOO_MANY_REQUESTS, "{}", r.text);
+    assert_eq!(r.json["error"], "invalid_client_metadata");
+    assert_eq!(db::oauth::client_count(&app.state.db).await.unwrap(), i64::from(oauth::REGISTRATIONS_PER_HOUR), "the refused one stored nothing");
+
+    // 一次註冊的 redirect URI 加起來有上限。/ One registration's redirect URIs are capped in total.
+    let app = common::spawn().await;
+    let long: Vec<String> = (0..3).map(|i| format!("https://a.example/{i}/{}", "x".repeat(1900))).collect();
+    let r = app.post("/api/oauth/register", None, json!({"redirect_uris": long})).await;
+    assert_eq!((r.status, r.json["error"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_redirect_uri")), "{}", r.text);
+
+    // 塞滿：10,000 個從沒用過的註冊，其中最舊的一個有 grant。再註冊一個照樣成功——最舊的沒用過的被丟掉，有 grant 的留著。
+    // Fill it: 10,000 never-used registrations, the oldest of which holds a grant. One more still succeeds: the
+    // oldest unused one goes, the one with a grant stays.
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?) \
+         INSERT INTO telepy_oauth_client (client_id, client_name, redirect_uris, token_endpoint_auth_method, created_at) \
+         SELECT printf('flood%05d', i), 'flood', '[\"https://a.example/cb\"]', 'none', printf('2026-01-01 00:00:%02d.%06d', i / 1000, i) FROM n",
+    )
+    .bind(oauth::MAX_CLIENTS)
+    .execute(&app.state.db.write)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO telepy_oauth_grant (user_id, client_id, scope, resource, refresh_expires_at, created_at) VALUES (1, 'flood00001', 'tunnels:read', 'r', '2099-01-01 00:00:00.000000', '2026-01-01 00:00:00.000000')")
+        .execute(&app.state.db.write)
+        .await
+        .unwrap();
+    assert_eq!(db::oauth::client_count(&app.state.db).await.unwrap(), oauth::MAX_CLIENTS);
+    let r = app.post("/api/oauth/register", None, body.clone()).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    assert_eq!(db::oauth::client_count(&app.state.db).await.unwrap(), oauth::MAX_CLIENTS);
+    assert!(db::oauth::client_by_id(&app.state.db, "flood00001").await.unwrap().is_some(), "a client with a grant is never dropped");
+    assert!(db::oauth::client_by_id(&app.state.db, "flood00002").await.unwrap().is_none(), "the oldest unused one made room");
+    assert!(db::oauth::client_by_id(&app.state.db, r.json["client_id"].as_str().unwrap()).await.unwrap().is_some());
 }
 
 #[tokio::test]

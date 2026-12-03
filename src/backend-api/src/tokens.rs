@@ -39,6 +39,10 @@ pub struct TokenStores {
     issue: Cache<String, i64>,
     script: Cache<String, ScriptTokenPayload>,
     oauth_code: Cache<String, OAuthCode>,
+    /// 每個來源位址這一小時註冊了幾個 OAuth client（`oauth::REGISTRATIONS_PER_HOUR`）。計數放在 `Arc<AtomicU32>` 裡原地加，
+    /// 不重新 insert——moka 的 insert 會把一小時重算。/ OAuth client registrations per source address in the current
+    /// hour; counted in place so the hour is not restarted by a re-insert.
+    oauth_registrations: Cache<String, std::sync::Arc<std::sync::atomic::AtomicU32>>,
 }
 
 impl TokenStores {
@@ -47,7 +51,15 @@ impl TokenStores {
             issue: Cache::builder().time_to_live(Duration::from_secs(600)).max_capacity(10_000).build(),
             script: Cache::builder().time_to_live(Duration::from_secs(600)).max_capacity(10_000).build(),
             oauth_code: Cache::builder().time_to_live(Duration::from_secs(600)).max_capacity(10_000).build(),
+            oauth_registrations: Cache::builder().time_to_live(Duration::from_secs(3600)).max_capacity(100_000).build(),
         }
+    }
+
+    /// 記一次這個來源的 OAuth client 註冊，回它這一小時的第幾次。/ Count one OAuth client registration from this
+    /// source; returns its number within the current hour.
+    pub fn count_oauth_registration(&self, source: &str) -> u32 {
+        let n = self.oauth_registrations.get_with(source.to_string(), || std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)));
+        n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
     }
 
     /// `reverse_keys.utils.issue_token`

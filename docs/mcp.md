@@ -102,7 +102,7 @@ MCP client ── POST /mcp ─────────────────�
 
 The `telepy` command line's browser sign-in goes through the same OAuth, and the approval page says it's the CLI asking. Telepy still keeps it apart from your MCP apps:
 
-- Each sign-in registers as `telepy CLI (<computer name>)`. The client reports that name itself, and Telepy only uses it to sort the lists.
+- Each sign-in registers as `telepy CLI (<computer name>)`. Telepy keeps that name for clients whose callback is on the computer itself (a loopback address), which is what the real CLI uses; an app that claims the name with a callback anywhere else is refused at registration. The computer name inside the brackets is still whatever the client says.
 - These sign-ins are listed on the API page under **CLI sign-ins**. The MCP page, Preferences and the AI activity page leave them out of their MCP app lists.
 - Signing in again from the same computer offers to replace the earlier sign-in.
 - Each person keeps at most 10 CLI sign-ins. The 11th signs out the one used least recently.
@@ -382,7 +382,7 @@ A short list of what to keep in mind before you approve an app:
 - Command rules check `ssh_exec` and every Enter at a shell prompt, but not Enter inside a full-screen program such as vim or less.
 - Tunnels that require step-up are off limits to agents.
 - When someone's agent connects to a tunnel you own, you're notified.
-- The `telepy CLI (<computer name>)` name is reported by the client itself, so treat it as a label, not proof.
+- The `telepy CLI (…)` name can only be registered by a client that returns to the local computer, so a website can't pose as the CLI on the approval page. The computer name in it is self-reported: a label, not proof. Other apps' names are entirely their own claim, which is why the approval page shows where each one returns to.
 
 ## Check it by hand
 
