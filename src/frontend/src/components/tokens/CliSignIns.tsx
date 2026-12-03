@@ -10,6 +10,7 @@
  * API tokens with its usage in the API activity. At most `CLI_SIGNIN_LIMIT` are kept; when full, the one the next
  * sign-in would sign out is marked.
  */
+import { LoadFailed } from "@/components/ui/tapi-note";
 import React, { useState } from "react";
 import Link from "next/link";
 import { Laptop, SquareTerminal } from "lucide-react";
@@ -93,7 +94,7 @@ export function CliSignIns({ userId, onShowCalls, hideHeading = false }: { userI
                 />
             )}
             {browserOff && <Callout tone="warning">{t("cliSignIns.browserOff")}</Callout>}
-            {failed && <p className="text-sm text-destructive">{t("cliSignIns.loadFailed")}</p>}
+            {failed && <LoadFailed>{t("cliSignIns.loadFailed")}</LoadFailed>}
             {cli === null ? (
                 <p className="text-sm text-muted-foreground">{t("common.loading")}</p>
             ) : list.length === 0 ? (

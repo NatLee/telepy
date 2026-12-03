@@ -9,6 +9,7 @@
  * company accounts are read-only). The admin-kept / personal split stays in the admin area; roles never appear here. The info button
  * opens the group sharing diagram. Refetches when someone leaves my group or a tunnel share changes.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useCallback, useState } from "react";
 import Link from "next/link";
 import { CircleHelp, UsersRound } from "lucide-react";
@@ -104,7 +105,7 @@ function MemberOfSection({ groups, onLeft }: { groups: MemberOfGroup[]; onLeft: 
             {groups.length === 0 ? (
                 <p className="text-sm text-muted-foreground">{t("peopleGroups.memberOfNone")}</p>
             ) : shown.length === 0 ? (
-                <p className="text-sm text-muted-foreground">{t("groups.noMatch")}</p>
+                <NoMatch>{t("groups.noMatch")}</NoMatch>
             ) : (
                 <ul className="divide-y divide-border/70 rounded-xl ring-1 ring-inset ring-border/80" data-refresh-list>
                     {pageSlice(shown, pager.page, pager.size).map((g) => (

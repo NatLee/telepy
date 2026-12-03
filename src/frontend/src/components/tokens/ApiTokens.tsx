@@ -8,6 +8,7 @@
  * `onShowCalls` opens its calls) and the admin's Manage-user modal (`userId`: list and revoke only). Each row: name,
  * secret prefix, scopes, tunnels, last use, expiry state, open sessions, recent calls.
  */
+import { LoadFailed } from "@/components/ui/tapi-note";
 import React, { useState } from "react";
 import { Info, KeyRound, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -162,7 +163,7 @@ export function ApiTokens({
                     action={headingActions}
                 />
             )}
-            {failed && <p className="text-sm text-destructive">{t("tokens.loadFailed")}</p>}
+            {failed && <LoadFailed>{t("tokens.loadFailed")}</LoadFailed>}
             {tokens === null ? (
                 <p className="text-sm text-muted-foreground">{t("common.loading")}</p>
             ) : tokens.length === 0 ? (

@@ -9,6 +9,7 @@
  * picked, or after Change, do the search box, the radio list and its pages (5 a page to start) open, and picking
  * folds them again. The search is the pure `filterAccounts` (tested); the page size is remembered in this browser.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useState } from "react";
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -68,7 +69,7 @@ export function AccountPicker({ accounts, value, onChange, label }: { accounts: 
                 />
             </div>
             {found.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-border px-3 py-3 text-sm text-muted-foreground">{t("machineTokens.accountNoMatch", { query: query.trim() })}</p>
+                <NoMatch className="rounded-lg border border-dashed border-border px-3 py-3">{t("machineTokens.accountNoMatch", { query: query.trim() })}</NoMatch>
             ) : (
                 <ul role="radiogroup" aria-label={label} className="divide-y divide-border overflow-hidden rounded-lg border border-border">
                     {shown.map((a) => (

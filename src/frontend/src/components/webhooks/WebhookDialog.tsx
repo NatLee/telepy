@@ -10,6 +10,7 @@
  * group, with who receives each one, and presets) → how long status events wait → which tunnels. Site-wide
  * webhooks always cover every tunnel, so they have no tunnel picker.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useMemo, useState } from "react";
 import { Eye, EyeOff, Plus, Search, Trash2, UserRound, Webhook as WebhookIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -355,7 +356,7 @@ function WebhookForm({ isOpen, onClose, hook, scope, catalog, tunnels, language,
                                                 </label>
                                             </li>
                                         ))}
-                                        {shownTunnels.length === 0 && gone.length === 0 && <li className="px-3 py-3 text-sm text-muted-foreground">{t("webhooks.form.noMatch")}</li>}
+                                        {shownTunnels.length === 0 && gone.length === 0 && <NoMatch as="li" className="px-3 py-3">{t("webhooks.form.noMatch")}</NoMatch>}
                                     </ul>
                                 )}
                                 {errors.tunnel_ids && <p className="text-xs text-destructive" role="alert">{errors.tunnel_ids}</p>}

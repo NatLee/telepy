@@ -8,6 +8,7 @@
  * and buckets (all / shared / not shared / default), applied to everything before paging; each row has the default
  * star, how many sharees hold it, who added it and remove. "What are these accounts for?" opens the explainer.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useMemo, useState } from "react";
 import { Info, Search, Star, User, UserPlus, Users, X } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
@@ -146,7 +147,7 @@ export function ManageUsersModal({ isOpen, onClose, tunnelId, readOnly = false }
                             <p className="mt-1 text-sm text-muted-foreground">{t("manageUsers.emptySubtext")}</p>
                         </div>
                     ) : filtered.length === 0 ? (
-                        <p className="py-6 text-center text-sm text-muted-foreground">{t("manageUsers.noMatch")}</p>
+                        <NoMatch className="py-6 text-center">{t("manageUsers.noMatch")}</NoMatch>
                     ) : (
                         <ul className="divide-y divide-border/70 rounded-xl ring-1 ring-inset ring-border/80">
                             {rows.map((user) => {

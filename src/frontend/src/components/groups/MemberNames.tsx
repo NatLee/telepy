@@ -5,6 +5,7 @@
  * A group's member names: the popover shows the count, a search from 8 names and pages of 20; `FoldedNames` = a row
  * lists the first few and "+N more" opens the same popover.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useState } from "react";
 import { Search, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -38,7 +39,7 @@ function NameList({ title, names }: { title: string; names: string[] }) {
             {names.length === 0 ? (
                 <p className="text-sm text-muted-foreground">{t("share.group.empty")}</p>
             ) : shown.length === 0 ? (
-                <p className="text-sm text-muted-foreground">{t("groups.noMatch")}</p>
+                <NoMatch>{t("groups.noMatch")}</NoMatch>
             ) : (
                 <ul className="space-y-1 text-sm">
                     {pageSlice(shown, pager.page, pager.size).map((n) => (

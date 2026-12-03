@@ -10,6 +10,7 @@
  * or yourself for "only me"; a note people see; on / off). Finished steps turn green; a failed save jumps to the
  * first step with an error.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useEffect, useState } from "react";
 import { Lock, Minus, Search, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -348,7 +349,7 @@ function RuleForm({ isOpen, onClose, rule, scope, startTunnel, tunnels, approver
                                             </li>
                                         );
                                     })}
-                                    {shownTunnels.length === 0 && <li className="px-3 py-3 text-sm text-muted-foreground">{t("commands.form.noMatch")}</li>}
+                                    {shownTunnels.length === 0 && <NoMatch as="li" className="px-3 py-3">{t("commands.form.noMatch")}</NoMatch>}
                                 </ul>
                             )}
                             {anyBlocked && <p className="text-xs text-muted-foreground">{t("commands.form.notManagedHint")}</p>}

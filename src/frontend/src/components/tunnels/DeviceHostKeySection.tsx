@@ -9,6 +9,7 @@
  * also the machine's identity: a machine owned by another account's tunnel is refused (explained here), and the
  * user's other tunnels on the same machine are listed.
  */
+import { LoadFailed } from "@/components/ui/tapi-note";
 import React, { useEffect, useRef, useState } from "react";
 import { Fingerprint, Layers, ShieldAlert, ShieldCheck, ShieldOff, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -61,7 +62,7 @@ export function DeviceHostKeySection({ tunnelId, isOpen, onChanged, onAlert }: {
             ) : undefined}
         >
             {!data ? (
-                <p className="text-sm text-muted-foreground">{t("hostKey.loadFailed")}</p>
+                <LoadFailed className="text-muted-foreground">{t("hostKey.loadFailed")}</LoadFailed>
             ) : (
                 <>
                     {data.refused_claim && (

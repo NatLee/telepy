@@ -9,6 +9,7 @@
  * row: the name opens the host panel; on the right open here / terminal page / commands. ↑↓ move between rows,
  * Enter opens. A table when wide, two lines per host when narrow (phones, or beside the panel).
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useMemo, useRef, useState } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { SelectBox } from "@/components/ui/select-box";
@@ -150,7 +151,7 @@ export function HostTable({ rows, pageKey, selectedHostId, isOnline, onOpenHost,
             </div>
 
             {shown.length === 0 ? (
-                <p className="px-4 py-8 text-center text-sm text-muted-foreground">{t("network.table.empty")}</p>
+                <NoMatch className="px-4 py-8 text-center">{t("network.table.empty")}</NoMatch>
             ) : (
                 <ul ref={listRef} onKeyDown={onKeyDown} data-refresh-list className="divide-y divide-border">
                     {page.map((r) => {

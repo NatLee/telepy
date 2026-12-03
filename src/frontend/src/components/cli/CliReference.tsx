@@ -9,6 +9,7 @@
  * and the environment variables. The egg: the hidden `telepy dig` is not in
  * the list; it only shows up when you search for `dig`.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useState } from "react";
 import { ChevronRight, Keyboard, Search, Stethoscope } from "lucide-react";
 import { Tapi } from "@/components/brand/Tapi";
@@ -63,7 +64,7 @@ export function CliCommands({ context }: { context: CliContext }) {
                         </div>
                     </div>
                 ) : shown.length === 0 ? (
-                    <p className="px-4 py-6 text-center text-sm text-muted-foreground">{t("cli.cmds.none")}</p>
+                    <NoMatch className="px-4 py-6 text-center">{t("cli.cmds.none")}</NoMatch>
                 ) : (
                     <ul className="divide-y divide-border">
                         {shown.map((c) => {

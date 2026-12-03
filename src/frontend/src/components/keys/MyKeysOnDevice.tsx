@@ -8,6 +8,7 @@
  * which accounts it goes into (adjustable) and its real state per account. Many keys get a search and short
  * sections with "show more".
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { ChevronDown, ChevronRight, FolderTree, KeyRound, Layers, Loader2, Plus, Search, Users } from "lucide-react";
@@ -266,7 +267,7 @@ export function MyKeysOnDevice({
             </div>
 
             {sections.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-border px-4 py-3 text-center text-sm text-muted-foreground">{t("keys.rows.noMatch")}</p>
+                <NoMatch className="rounded-xl border border-dashed border-border px-4 py-3 text-center">{t("keys.rows.noMatch")}</NoMatch>
             ) : (
                 <div className="divide-y divide-border/70 overflow-hidden rounded-xl ring-1 ring-inset ring-border">
                     {sections.map((s) => {

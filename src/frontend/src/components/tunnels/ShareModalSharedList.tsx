@@ -2,6 +2,7 @@
  * 分享彈窗內的「目前已分享」列表與操作。
  * Currently shared-with list and actions inside share modal.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useState } from "react";
 import { Search, Share2, Pencil, X, UserCog, Users, UserRoundCog } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -118,7 +119,7 @@ export function ShareModalSharedList({
                 </div>
             )}
             {view.shown.length === 0 && (
-                <p className="rounded-xl border border-dashed border-border py-5 text-center text-sm text-muted-foreground">{t("share.list.noMatch")}</p>
+                <NoMatch className="rounded-xl border border-dashed border-border py-5 text-center">{t("share.list.noMatch")}</NoMatch>
             )}
             <ul className="divide-y divide-border/70 overflow-hidden rounded-xl ring-1 ring-inset ring-border/80 empty:hidden">
                 {rows.map((sharedUser) => {

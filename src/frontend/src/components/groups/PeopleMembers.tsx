@@ -11,6 +11,7 @@
  * found and which were not before adding). Only the draft changes here; the caller sends it (the delta routes on the
  * admin pages, the dialog's Save for personal groups). Tunnel / key groups keep using MemberPicker.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useId, useMemo, useState } from "react";
 import { ClipboardPaste, Search, Shield, Undo2, User, UserPlus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -204,7 +205,7 @@ export function PeopleMembers({
                 {rows.length === 0 ? (
                     <p className="rounded-md px-3 py-2 text-sm text-muted-foreground ring-1 ring-inset ring-border/80">{t("members.none")}</p>
                 ) : shownRows.length === 0 ? (
-                    <p className="px-1 text-sm text-muted-foreground">{t("access.noMatch")}</p>
+                    <NoMatch className="px-1">{t("access.noMatch")}</NoMatch>
                 ) : (
                     <ul className="divide-y divide-border/70 rounded-md ring-1 ring-inset ring-border/80">
                         {pageSlice(shownRows, pager.page, pager.size).map((r) => {

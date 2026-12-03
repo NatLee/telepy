@@ -9,6 +9,7 @@
  * so command rules still apply); Insert types without Enter; Copy copies the text; editable ones can be changed or
  * deleted. An empty toolbox offers built-in examples. The info button opens the path diagram of the latest run.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useMemo, useState } from "react";
 import { Bookmark, Copy, Info, Loader2, Pencil, Play, Plus, Search, ShieldAlert, Star, TextCursorInput, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -217,7 +218,7 @@ export function ToolboxPanel({ target, tunnelName, onSent, embedded = false, cla
                         </ul>
                     </section>
                 ))}
-                {nothingMatches && <p className="py-4 text-center text-sm text-muted-foreground">{t("toolbox.noMatch")}</p>}
+                {nothingMatches && <NoMatch className="py-4 text-center">{t("toolbox.noMatch")}</NoMatch>}
 
                 {!loading && <Examples list={list} open={empty} adding={adding} onAdd={addBuiltin} />}
             </div>

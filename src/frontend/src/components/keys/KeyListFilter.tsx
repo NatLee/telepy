@@ -7,6 +7,7 @@
  * goes back to page 1. With few keys nothing appears and the order is unchanged. The device matrix below uses the
  * same result for its columns. Looks like DeviceFilter.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useCallback, useDeferredValue, useMemo, useState } from "react";
 import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -149,7 +150,7 @@ export function KeyListFilterFooter({ filter, anchor }: { filter: KeyListFilterS
     if (filter.keys.length === 0 && filter.total > 0) {
         return (
             <p className="flex flex-wrap items-center justify-center gap-x-2 rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
-                {t("keys.rows.noMatch")}
+                <NoMatch as="span">{t("keys.rows.noMatch")}</NoMatch>
                 <Button variant="ghost" size="xs" className="text-primary hover:text-primary" onClick={filter.reset}>
                     {t("keys.rows.clearFilter")}
                 </Button>

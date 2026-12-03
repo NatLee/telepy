@@ -9,6 +9,7 @@
  * explainer. A step-up tunnel or a turned-off feature says why nothing can be created (existing ones stay listed and
  * revocable).
  */
+import { LoadFailed } from "@/components/ui/tapi-note";
 import React, { useState } from "react";
 import { Info, Plus, Server } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -135,7 +136,7 @@ export function MachineTokens({ tunnelId, tunnelName }: { tunnelId: number; tunn
                 </div>
             }
         >
-            {failed && <p className="text-sm text-destructive">{t("tokens.loadFailed")}</p>}
+            {failed && <LoadFailed>{t("tokens.loadFailed")}</LoadFailed>}
             {blocked && <p className="text-sm text-muted-foreground">{blocked}</p>}
             {rules === null ? (
                 !failed && <p className="text-sm text-muted-foreground">{t("common.loading")}</p>

@@ -7,6 +7,7 @@
  * long). Used by key details, the add dialog, the key-group grant dialog and the device matrix (which pages
  * itself); the controls only appear once there are enough devices.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useMemo, useState } from "react";
 import { Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
@@ -123,7 +124,7 @@ export function DeviceFilterBar({ filter, onLabel, modes = ["on", "problems", "a
 export function DeviceFilterFooter({ filter }: { filter: DeviceFilterState }) {
     const { t } = useI18n();
     if (filter.filtered.length === 0 && filter.counts.all > 0) {
-        return <p className="py-3 text-center text-sm text-muted-foreground">{t("keys.filter.noMatch")}</p>;
+        return <NoMatch className="py-3 text-center">{t("keys.filter.noMatch")}</NoMatch>;
     }
     return filter.pager ? <Pagination pager={filter.pager} /> : null;
 }

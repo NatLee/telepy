@@ -10,6 +10,7 @@
  * site events, owners and the integrity check). The page itself scrolls: the filter bar sticks under the header (sm
  * and up) and each day's heading under the filter bar.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useRef } from "react";
 import { Search, FileText, AlertCircle, Filter, X, ShieldCheck, ChevronDown, ScrollText } from "lucide-react";
 import { AuditVerifyDialog } from "@/components/logs/AuditVerifyDialog";
@@ -236,7 +237,7 @@ export function LogsView({ scope }: { scope: ViewScope }) {
                         </div>
                     </div>
                 ) : filteredLogs.length === 0 ? (
-                    <p className="px-6 py-10 text-center text-sm text-muted-foreground">{t("logs.noMatch")}</p>
+                    <NoMatch className="px-6 py-10 text-center">{t("logs.noMatch")}</NoMatch>
                 ) : (
                     <div className={loading ? "opacity-60 transition-opacity" : undefined} aria-busy={loading}>
                         {groups.map((group, i) => (

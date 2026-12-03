@@ -9,6 +9,7 @@
  * remove (groups preview who gains / loses which tunnels first), and the Manage dialog's "Roles & groups" tab. Every
  * write uses the delta routes, so two admins editing at once never overwrite each other. Data from `GET /api/access`.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { BadgeCheck, Check, ChevronDown, Search, Server, Users, X } from "lucide-react";
@@ -121,7 +122,7 @@ function ChoiceList({
             <div role="radiogroup" aria-label={label} className="space-y-0.5">
                 {lead?.map((l) => option(`lead-${l.value}`, l.value, <span className="min-w-0 truncate">{l.label}</span>))}
                 {items.length === 0 && <p className="px-2.5 py-1 text-sm text-muted-foreground">{t(kind === "role" ? "roles.none" : "adminGroups.none")}</p>}
-                {items.length > 0 && shown.length === 0 && <p className="px-2.5 py-1 text-sm text-muted-foreground">{t("access.noMatch")}</p>}
+                {items.length > 0 && shown.length === 0 && <NoMatch className="px-2.5 py-1">{t("access.noMatch")}</NoMatch>}
                 {pageSlice(shown, pager.page, pager.size).map((g) =>
                     option(
                         String(g.id),

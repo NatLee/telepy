@@ -9,6 +9,7 @@
  * out this browser is a normal logout. Admins see anyone's in Manage user (`userId`; reason admin). The i button
  * beside the title opens the explainer diagram.
  */
+import { LoadFailed } from "@/components/ui/tapi-note";
 import React, { useCallback, useEffect, useState } from "react";
 import { Globe, Info, Laptop, LogOut, MonitorSmartphone, Smartphone } from "lucide-react";
 import { apiFetch, readJson, responseError } from "@/lib/api";
@@ -135,7 +136,7 @@ export function SignInDevices({ userId, userName }: { userId?: number; userName?
                 action={action}
             />
             {failed && !list ? (
-                <p className="text-xs text-destructive">{t("security.devices.loadFailed")}</p>
+                <LoadFailed className="text-xs">{t("security.devices.loadFailed")}</LoadFailed>
             ) : !list ? (
                 <p className="text-xs text-muted-foreground">{t("common.loading")}</p>
             ) : sessions.length === 0 ? (

@@ -5,6 +5,7 @@
  * groups and pages like the member picker (page size kept in `telepy.groupListPageSize`); the current choice is
  * appended when it is on another page, so it never disappears.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useState } from "react";
 import { Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
@@ -52,6 +53,6 @@ export function GroupSearchBox({ s }: { s: GroupSearchState }) {
 /** 分頁與「沒有符合的」。/ Pages and the no-match line. */
 export function GroupSearchFooter({ s }: { s: GroupSearchState }) {
     const { t } = useI18n();
-    if (s.matching === 0 && s.query) return <p className="py-2 text-center text-sm text-muted-foreground">{t("groups.noMatch")}</p>;
+    if (s.matching === 0 && s.query) return <NoMatch className="py-2 text-center">{t("groups.noMatch")}</NoMatch>;
     return <Pagination pager={s.pager} />;
 }
