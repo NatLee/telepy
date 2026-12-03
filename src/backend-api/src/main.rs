@@ -124,10 +124,31 @@ async fn open_db(config: &Config) -> anyhow::Result<Db> {
     Ok(db)
 }
 
-async fn serve(config: Config) -> anyhow::Result<()> {
-    if config.secret_key_is_default {
-        tracing::warn!("SECRET_KEY is not set; using the legacy Django default. Set SECRET_KEY in .env for production.");
+/// 沒設 `SECRET_KEY` 就在 DATA_DIR 產生一把（只有第一次），開 DB 後把舊金鑰加密的資料改用它重新加密。
+/// Without `SECRET_KEY`, generate one in DATA_DIR (the first time only); after the database opens, re-seal what the
+/// old key sealed.
+fn ensure_secret_key(config: &mut Config) -> anyhow::Result<()> {
+    if config.ensure_secret_key().map_err(|e| anyhow::anyhow!("cannot write {}: {e}", telepy_server::secret_key::path(&config.data_dir).display()))? {
+        tracing::warn!(
+            file = %telepy_server::secret_key::path(&config.data_dir).display(),
+            "SECRET_KEY was not set: generated a random one and saved it beside the database. Back it up with db.sqlite3. Everyone signs in again once."
+        );
     }
+    Ok(())
+}
+
+async fn reseal(config: &Config, db: &db::Db) {
+    let vault = telepy_server::vault::Vault::new(&config.secret_key);
+    let totp = telepy_server::mfa::SecretBox::new(&config.secret_key);
+    match telepy_server::secret_key::reseal_all(db, &vault, &totp).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(values = n, "re-encrypted saved secrets that still used the old public default key"),
+        Err(e) => tracing::warn!(error = %e, "cannot re-encrypt saved secrets (they still open; retried at the next start)"),
+    }
+}
+
+async fn serve(mut config: Config) -> anyhow::Result<()> {
+    ensure_secret_key(&mut config)?;
     tracing::info!(db = ?config.db_path, bind = %config.bind, debug = config.debug, "starting telepy-server");
     // 缺的金鑰在這裡補（gateway 主機金鑰、服務金鑰）；已有的不動。/ Missing keys are created here; existing ones are kept.
     for o in telepy_server::keygen::ensure(&config, std::env::var_os("SSH_IDENTITY").is_some()) {
@@ -138,6 +159,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         }
     }
     let db = open_db(&config).await?;
+    reseal(&config, &db).await;
     // 網站設定裡的伺服器設定（環境變數有設的照樣優先）；log 等級在這裡換成生效的那個。
     // The saved server settings (set variables still win); the log level switches to the one in effect here.
     config.reload_saved(&db).await?;
@@ -336,12 +358,14 @@ async fn main() -> anyhow::Result<()> {
         }
         return Ok(());
     }
-    let config = Config::from_env();
+    let mut config = Config::from_env();
     let _guards = init_logging(&config);
     match cli.command.unwrap_or(Command::Serve) {
         Command::Serve => serve(config).await,
         Command::Migrate => {
-            open_db(&config).await?;
+            ensure_secret_key(&mut config)?;
+            let db = open_db(&config).await?;
+            reseal(&config, &db).await;
             println!("schema is up to date: {}", config.db_path.display());
             Ok(())
         }
