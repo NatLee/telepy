@@ -23,7 +23,7 @@ import { Section } from "@/components/ui/section";
 import { ScopeChoices } from "@/components/oauth/ConsentSections";
 import type { MachineCreateResult, NewMachineTokenBody } from "@/hooks/useMachineTokens";
 import { useI18n } from "@/lib/i18n";
-import { MACHINE_DEFAULT_SCOPES, MACHINE_REQUIRED_SCOPES, beyondDevice, firstAccount, machineExamples, toggleMachineScope, type MachineTokenRules } from "@/lib/machineTokens";
+import { BEYOND_DEVICE_SCOPES, MACHINE_DEFAULT_SCOPES, MACHINE_REQUIRED_SCOPES, firstAccount, machineExamples, toggleMachineScope, type MachineTokenRules } from "@/lib/machineTokens";
 import { AccountPicker } from "./AccountPicker";
 import { TokenExpiryField } from "./TokenExpiryField";
 
@@ -51,7 +51,6 @@ export function MachineTokenCreateDialog({
     const [created, setCreated] = useState<{ name: string; secret: string; scopes: string[] } | null>(null);
 
     const valid = name.trim() !== "" && account !== "" && scopes.length > 0 && expiresAt !== undefined;
-    const beyond = beyondDevice(scopes);
 
     const submit = async () => {
         if (!valid || !expiresAt) return;
@@ -129,13 +128,11 @@ export function MachineTokenCreateDialog({
                     locked={MACHINE_REQUIRED_SCOPES}
                     hint={t("machineTokens.scopesHint")}
                     needOne={t("tokens.needOneScope")}
+                    // 會走出裝置的 scope：勾了就在那一列標出來（說明在提示裡），對話框不會因此長高。
+                    // A scope that reaches past the device is marked on its own row when ticked; the dialog doesn't grow.
+                    rowWarning={(s, checked) => (checked && BEYOND_DEVICE_SCOPES.includes(s) ? { label: t("machineTokens.beyondShort"), detail: t("machineTokens.beyond") } : null)}
                 />
                 {errors.scopes && <p className="text-xs text-destructive">{errors.scopes}</p>}
-                {beyond.length > 0 && (
-                    <Callout tone="warning" icon={<TriangleAlert />} title={t("machineTokens.beyondTitle")} data-testid="machine-token-beyond">
-                        {t("machineTokens.beyond")}
-                    </Callout>
-                )}
                 <TokenExpiryField limits={rules.limits} onChange={setExpiresAt} error={errors.expires_at} />
             </div>
         </Modal>
