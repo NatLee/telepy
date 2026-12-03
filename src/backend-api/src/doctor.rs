@@ -282,7 +282,7 @@ async fn database_checks(config: &Config, db: Result<&Db, &String>) -> Vec<Check
 async fn key_checks(config: &Config, db: Option<&Db>) -> Vec<Check> {
     let mut out = Vec::new();
     // 每條隧道自己的服務金鑰：都解得開才對（SECRET_KEY 換過會解不開，後端退回共用金鑰）。
-    // Per-tunnel service keys must all decrypt (a changed SECRET_KEY breaks them; the backend falls back to the shared key).
+    // Per-tunnel service keys must all decrypt (a changed SECRET_KEY breaks them, and the backend logs in with nothing else).
     if let Some(db) = db {
         let vault = crate::vault::Vault::new(&config.secret_key);
         match db::tunnel_keys::all_public_keys(db).await {
@@ -298,7 +298,7 @@ async fn key_checks(config: &Config, db: Option<&Db>) -> Vec<Check> {
                 out.push(if broken == 0 {
                     check("tunnel_keys", "tunnel keys", Status::Ok, format!("{} tunnel service keys, all readable", keys.len()))
                 } else {
-                    check("tunnel_keys", "tunnel keys", Status::Warn, format!("{broken} of {} tunnel service keys cannot be decrypted (SECRET_KEY changed?); those tunnels fall back to the shared key", keys.len()))
+                    check("tunnel_keys", "tunnel keys", Status::Fail, format!("{broken} of {} tunnel service keys cannot be decrypted (SECRET_KEY changed?); Telepy cannot log in to those devices until the previous SECRET_KEY is back", keys.len()))
                         .fp(&[&broken.to_string()])
                 });
             }

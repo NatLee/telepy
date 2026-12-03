@@ -159,7 +159,8 @@ async fn tunnel_row(lab: &Lab, owner: &common::lab::LabUser, name: &str, target:
     )
     .await
     .unwrap();
-    telepy_server::ssh::tunnel_keys::ensure(&lab.app.state, t.id).await.unwrap();
+    // 裝置授權的是這條隧道自己的金鑰（跟 `lab.device` 一樣）。/ The device authorizes the tunnel's own key, as `lab.device` does.
+    target.trust_telepy(&telepy_server::ssh::tunnel_keys::ensure(&lab.app.state, t.id).await.unwrap());
     common::lab::Device { tunnel_id: t.id, name: name.to_string(), reverse_port, target: target.clone(), key }
 }
 

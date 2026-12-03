@@ -38,6 +38,8 @@ use telepy_server::db;
 use super::TestApp;
 
 const RUN_TIMEOUT: Duration = Duration::from_secs(30);
+/// [`Lab::service`] 的名字。/ The name of [`Lab::service`].
+const SERVICE: &str = "service";
 
 pub fn have(bin: &str) -> bool {
     std::process::Command::new("which").arg(bin).output().map(|o| o.status.success()).unwrap_or(false)
@@ -124,9 +126,16 @@ pub struct Machine {
     commands: Arc<Mutex<Vec<String>>>,
     sftp_starts: Arc<AtomicUsize>,
     open_sessions: Arc<AtomicUsize>,
+    telepy_keys: Arc<Mutex<Vec<String>>>,
 }
 
 impl Machine {
+    /// 把一條隧道的服務金鑰（`type base64`）交給這台機器：列了 [`Lab::service`] 的帳號都收它（見 [`Lab::service`]）。
+    /// Hand this machine a tunnel's service key: every account that lists [`Lab::service`] accepts it.
+    pub fn trust_telepy(&self, public_line: &str) {
+        let bare = public_line.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
+        self.telepy_keys.lock().unwrap().push(bare);
+    }
     /// echo_shell：真的跑了的指令（按 Enter 送到 shell 的行）。/ echo_shell: lines that reached the shell with Enter.
     pub fn commands(&self) -> Vec<String> {
         self.commands.lock().unwrap().clone()
@@ -250,6 +259,8 @@ pub struct MachineOpts {
 struct MachineState {
     name: String,
     accounts: HashMap<String, Vec<LabKey>>,
+    /// 指到這台機器的隧道的服務金鑰（`type base64`）。/ Service keys of the tunnels pointed at this machine.
+    telepy_keys: Arc<Mutex<Vec<String>>>,
     opts: MachineOpts,
     home: PathBuf,
     logins: Arc<Mutex<Vec<Login>>>,
@@ -300,6 +311,11 @@ impl SshdHandler {
         let offered = key.to_openssh().ok()?.split_whitespace().take(2).collect::<Vec<_>>().join(" ");
         if let Some(k) = self.m.accounts.get(user).and_then(|keys| keys.iter().find(|k| k.bare() == offered)) {
             return Some((k.name.clone(), offered));
+        }
+        // 帳號列了 `lab.service`（= 信任 Telepy）：指到這台機器的每條隧道自己的金鑰都收，登入記在 "service" 名下。
+        // An account listing `lab.service` (= it trusts Telepy) accepts the own key of every tunnel pointed here.
+        if self.m.accounts.get(user).is_some_and(|keys| keys.iter().any(|k| k.name == SERVICE)) && self.m.telepy_keys.lock().unwrap().contains(&offered) {
+            return Some((SERVICE.to_string(), offered));
         }
         // Windows 管理員：只有共用的管理員檔算數。/ A Windows administrator: only the shared admin file counts.
         let file = if self.m.opts.pretend_windows && self.m.opts.windows_admins.contains(&user) {
@@ -727,9 +743,11 @@ pub async fn start_machine(dir: &Path, name: &str, accounts: &[(&str, &[&LabKey]
     let resolves = Arc::new(Mutex::new(Vec::new()));
     let commands = Arc::new(Mutex::new(Vec::new()));
     let (sftp_starts, open_sessions) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let telepy_keys = Arc::new(Mutex::new(Vec::new()));
     let state = Arc::new(MachineState {
         name: name.to_string(),
         accounts: accounts.iter().map(|(u, keys)| (u.to_string(), keys.iter().map(|k| (*k).clone()).collect())).collect(),
+        telepy_keys: telepy_keys.clone(),
         opts,
         home: home.clone(),
         logins: logins.clone(),
@@ -753,7 +771,7 @@ pub async fn start_machine(dir: &Path, name: &str, accounts: &[(&str, &[&LabKey]
             });
         }
     });
-    Machine { name: name.to_string(), port, home, host_key: host_key.bare(), logins, ptys, resizes, resolves, commands, sftp_starts, open_sessions }
+    Machine { name: name.to_string(), port, home, host_key: host_key.bare(), logins, ptys, resizes, resolves, commands, sftp_starts, open_sessions, telepy_keys }
 }
 
 // ------------------------------------------------------------------ lab
@@ -974,7 +992,13 @@ pub struct Lab {
     pub app: TestApp,
     pub dir: tempfile::TempDir,
     pub gw_port: u16,
-    /// 後端的服務金鑰（`ssh_identity` 與 OpenSSH 包裝程式都用它）。
+    /// 「這個帳號信任 Telepy」的記號，同時也是全站共用的舊服務金鑰（`ssh_identity`）。後端登入裝置只用隧道自己的金鑰，
+    /// 所以帳號列了它 = [`Lab::device`] 把隧道指過來時，那條隧道的金鑰就算裝好了（登入記在這把的名字下，
+    /// `logged_in(user, &lab.service)` 照舊）。要一台只信共用金鑰的舊裝置：帳號給 `&[]`，把 `service.public` 寫進
+    /// `authorized_keys` 檔。/ The "this account trusts Telepy" marker, and also the old site-wide shared key. The backend
+    /// logs in with the tunnel's own key only, so an account listing this accepts the key of every tunnel [`Lab::device`]
+    /// points at the machine (logins are recorded under this key's name). For a legacy device that trusts only the shared
+    /// key, give the account `&[]` and write `service.public` into its authorized_keys file.
     pub service: LabKey,
     pub admin_token: String,
     /// tunnel id → 裝置那端的 `ssh -NR`。
@@ -996,7 +1020,7 @@ impl Lab {
         }
         let dir = tempfile::tempdir().unwrap();
         keygen(dir.path(), "ssh_host_ed25519_key");
-        let service = keygen(dir.path(), "service");
+        let service = keygen(dir.path(), SERVICE);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gw_port = listener.local_addr().unwrap().port();
 
@@ -1086,7 +1110,7 @@ impl Lab {
         .await
         .unwrap();
         // 和正式的建立一樣：隧道自己的服務金鑰馬上產生。/ Like the real create: the tunnel's own service key exists at once.
-        telepy_server::ssh::tunnel_keys::ensure(&self.app.state, t.id).await.unwrap();
+        target.trust_telepy(&telepy_server::ssh::tunnel_keys::ensure(&self.app.state, t.id).await.unwrap());
         let ssh = self.spawn_tunnel(&key, reverse_port, target.port, name).await;
         self.tunnels.lock().unwrap().insert(t.id, ssh);
         Device { tunnel_id: t.id, name: name.to_string(), reverse_port, target: target.clone(), key }
@@ -1103,7 +1127,7 @@ impl Lab {
         )
         .await
         .unwrap();
-        telepy_server::ssh::tunnel_keys::ensure(&self.app.state, t.id).await.unwrap();
+        target.trust_telepy(&telepy_server::ssh::tunnel_keys::ensure(&self.app.state, t.id).await.unwrap());
         let mut opts: Vec<String> = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"].map(String::from).to_vec();
         opts.extend(extra_opts.iter().cloned());
         let ssh = self.spawn_tunnel_to(&key, reverse_port, target.port, name, gw_port, &opts).await;
@@ -1121,7 +1145,7 @@ impl Lab {
         )
         .await
         .unwrap();
-        telepy_server::ssh::tunnel_keys::ensure(&self.app.state, t.id).await.unwrap();
+        target.trust_telepy(&telepy_server::ssh::tunnel_keys::ensure(&self.app.state, t.id).await.unwrap());
         let no_pin = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"].map(String::from);
         let ssh = self.spawn_tunnel_requesting(&key, requested, reverse_port, target.port, name, self.gw_port, &no_pin).await;
         self.tunnels.lock().unwrap().insert(t.id, ssh);
@@ -1185,6 +1209,9 @@ impl Lab {
 
     /// 裝置斷線再連回來（同一把金鑰、同一個 port），等到新的 forward 註冊好。
     pub async fn reconnect_device(&self, device: &Device) {
+        // 這台機器（可能是改指過去的另一台）跟 `lab.device` 一樣拿到這條隧道的金鑰。/ The machine (possibly another one the
+        // tunnel is being pointed at) is handed the tunnel's key, as `lab.device` does.
+        device.target.trust_telepy(&telepy_server::ssh::tunnel_keys::ensure(&self.app.state, device.tunnel_id).await.unwrap());
         self.disconnect_device(device).await;
         let ssh = self.spawn_tunnel(&device.key, device.reverse_port, device.target.port, &device.name).await;
         self.tunnels.lock().unwrap().insert(device.tunnel_id, ssh);
@@ -1201,8 +1228,12 @@ impl Lab {
     }
 
     /// 一行指令加入的裝置：用 join 腳本的選項（釘住 gateway host key）把隧道連上來。`host_keys` 是 `type base64` 行。
-    /// A device that joined with the install script: connect with its options (pinned gateway host keys).
+    /// A device that joined with the install script: connect with its options (pinned gateway host keys). The script
+    /// also wrote the registration's `SERVICE_KEY` (the tunnel's own key) into the login account's authorized_keys
+    /// before connecting, so the machine is handed that key here.
+    /// 加入腳本在連線前也把註冊回應的 `SERVICE_KEY`（這條隧道自己的金鑰）寫進登入帳號的 authorized_keys，所以這裡把它交給機器。
     pub async fn connect_joined(&self, tunnel_id: i64, key: &LabKey, reverse_port: u16, target: &Machine, host_keys: &[String]) {
+        target.trust_telepy(&telepy_server::ssh::tunnel_keys::ensure(&self.app.state, tunnel_id).await.unwrap());
         let alias = format!("telepy-127.0.0.1-{}", self.gw_port);
         let known = self.dir.path().join(format!("known-{tunnel_id}"));
         std::fs::write(&known, host_keys.iter().map(|k| format!("{alias} {k}\n")).collect::<String>()).unwrap();

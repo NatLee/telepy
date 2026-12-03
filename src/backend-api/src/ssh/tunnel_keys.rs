@@ -3,12 +3,14 @@
 //! 以前全站只有一把服務金鑰（`SSH_IDENTITY`），每台裝置都信它：裝置分不出是哪條隧道的後端在登入，誰能把隧道指到
 //! 一台機器的 sshd，誰就能用那把金鑰登入它（#182 用 host key 擋下了「別人的機器」，這裡把根拔掉）。現在每條隧道
 //! 第一次需要時產生一把 ed25519 金鑰對（`ensure`）：公鑰給腳本 / 一鍵加入 / 精靈寫進 `authorized_keys`，私鑰以
-//! vault（`SECRET_KEY` 衍生）密封存在 `telepy_tunnel_service_key`。後端登入裝置先用它（`ssh::device`），裝置還沒裝它
-//! 才退回共用金鑰；登入成功記為該帳號「已驗證」（`telepy_tunnel_key_account`），`device_keys` 的同步把隧道金鑰裝進
+//! vault（`SECRET_KEY` 衍生）密封存在 `telepy_tunnel_service_key`。後端登入裝置只用它（`ssh::device`；共用金鑰不再
+//! 出示，裝置沒裝它就登不進去，要重新授權）；登入成功記為該帳號「已驗證」（`telepy_tunnel_key_account`），`device_keys` 的同步把隧道金鑰裝進
 //! 每個登入帳號，並在同一台機器上的每條隧道都驗證過後把共用金鑰從那個帳號移掉。
-//! 換掉 `SECRET_KEY` 之後舊的私鑰解不開（和 TOTP、憑證庫一樣）：退回共用金鑰；`doctor` 會指出。
+//! 換掉 `SECRET_KEY` 之後舊的私鑰解不開（和 TOTP、憑證庫一樣）：那些隧道後端登不進去，直到放回原本的
+//! `SECRET_KEY`；`doctor` 會指出。
 //! One ed25519 service key pair per tunnel, created on first use, private key sealed with the vault. Devices
-//! authorize only that key; the backend tries it first and falls back to the shared key for devices not migrated yet.
+//! authorize only that key and the backend logs in with nothing else: the shared key is never offered, it only gets
+//! removed from devices that still list it.
 
 use std::sync::Arc;
 
@@ -98,7 +100,7 @@ pub async fn private(state: &AppState, tunnel_id: i64) -> Option<Arc<PrivateKey>
         }
         None => {
             if state.tunnel_keys.broken.insert(tunnel_id, ()).is_none() {
-                tracing::warn!(tunnel_id, "the tunnel's service key cannot be decrypted (SECRET_KEY changed?); using the shared key");
+                tracing::warn!(tunnel_id, "the tunnel's service key cannot be decrypted (SECRET_KEY changed?); the backend cannot log in to its device");
             }
             None
         }

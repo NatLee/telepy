@@ -66,19 +66,9 @@ impl Handler for ClientHandler {
     }
 }
 
-/// 哪把金鑰登入成功。/ Which key authenticated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AuthKey {
-    /// 這條隧道自己的服務金鑰。/ The tunnel's own service key.
-    Tunnel,
-    /// 全站共用的服務金鑰（還沒遷移的裝置）。/ The shared service key (a device not migrated yet).
-    Shared,
-}
-
 /// 到裝置的一條 SSH 連線（drop 即關閉）。
 pub struct DeviceConn {
     pub device: Handle<ClientHandler>,
-    pub auth: AuthKey,
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -106,24 +96,24 @@ async fn try_key(handle: &mut Handle<ClientHandler>, user: &str, key: &Arc<Priva
     Ok(handle.authenticate_publickey(user, PrivateKeyWithHashAlg::new(key.clone(), hash)).await?.success())
 }
 
-/// 先隧道金鑰、再共用金鑰。/ The tunnel's key first, then the shared one.
-async fn authenticate(state: &AppState, handle: &mut Handle<ClientHandler>, user: &str, tunnel_id: Option<i64>) -> anyhow::Result<AuthKey> {
-    let own = match tunnel_id {
-        Some(id) => crate::ssh::tunnel_keys::private(state, id).await,
-        None => None,
+/// 這條隧道的金鑰不被接受時給人看的說明（終端機、檔案管理、API 的錯誤訊息都會帶到）。
+/// What people read when the device refuses the tunnel's key (terminal, file manager and API errors carry it).
+pub const KEY_REFUSED: &str = "the device does not accept this tunnel's service key";
+pub const KEY_REFUSED_HINT: &str =
+    "its authorized_keys does not list the key, so authorize the device again: run the one-line join again, or add the key from step 3 of the tunnel's setup (the tunnel's Service Keys shows it)";
+
+/// 只用這條隧道自己的金鑰：全站共用的那把（`SSH_IDENTITY`）不再出示——它在每台舊裝置的 authorized_keys 裡，誰能把隧道
+/// 指到一台機器就能讓後端用它登入。/ The tunnel's own key only. The site-wide shared key is never offered: every older
+/// device trusts it, so whoever could point a tunnel at a machine could make the backend log in there with it.
+async fn authenticate(state: &AppState, handle: &mut Handle<ClientHandler>, user: &str, tunnel_id: Option<i64>) -> anyhow::Result<()> {
+    let Some(id) = tunnel_id else { bail!("no tunnel owns this port, so there is no key to log in with") };
+    let Some(key) = crate::ssh::tunnel_keys::private(state, id).await else {
+        bail!("this tunnel's service key cannot be read (a changed SECRET_KEY makes the stored keys unreadable; `telepy-server doctor` lists them). Put the previous SECRET_KEY back");
     };
-    if let Some(key) = &own {
-        if try_key(handle, user, key).await? {
-            return Ok(AuthKey::Tunnel);
-        }
+    if try_key(handle, user, &key).await? {
+        return Ok(());
     }
-    match load_identity(&state.config.ssh_identity).await {
-        Ok(shared) if try_key(handle, user, &shared).await? => Ok(AuthKey::Shared),
-        Ok(_) => bail!("public key authentication failed for user '{user}'"),
-        // 沒有共用金鑰（新部署）：只剩隧道金鑰可用。/ No shared key (a fresh deployment): only the tunnel key counts.
-        Err(e) if own.is_some() => bail!("public key authentication failed for user '{user}' (the device does not accept this tunnel's key; no shared key: {e:#})"),
-        Err(e) => Err(e),
-    }
+    bail!("{KEY_REFUSED} for user '{user}': {KEY_REFUSED_HINT}")
 }
 
 /// 到裝置的握手（含主機金鑰鎖定），還沒認證。/ The handshake with the device (host-key pinning included), not authenticated.
@@ -153,11 +143,11 @@ async fn handshake(state: &AppState, reverse_port: i64, standby: bool) -> anyhow
 
 async fn connect_inner(state: &AppState, username: &str, reverse_port: i64, standby: bool) -> anyhow::Result<DeviceConn> {
     let (mut device, tunnel_id) = handshake(state, reverse_port, standby).await?;
-    let auth = authenticate(state, &mut device, username, tunnel_id).await.context("device auth")?;
-    if let (AuthKey::Tunnel, Some(id)) = (auth, tunnel_id) {
+    authenticate(state, &mut device, username, tunnel_id).await.context("device auth")?;
+    if let Some(id) = tunnel_id {
         crate::ssh::tunnel_keys::verified(state, id, username).await;
     }
-    Ok(DeviceConn { device, auth })
+    Ok(DeviceConn { device })
 }
 
 /// 連線 + 認證，整體 30s 逾時。每次都是新的一條；要共用請走 `ssh::pool`。
