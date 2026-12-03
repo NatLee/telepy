@@ -31,6 +31,9 @@ pub enum StartError {
 pub struct Session {
     pub id: String,
     pub server_id: i64,
+    /// 開這個 session 的人：只有他能接上畫面、開分頁、保活、停止（session id 不是通行證）。
+    /// Who started it: only they may attach, open tabs, keep it alive or stop it (the session id is not a pass).
+    pub user_id: i64,
     /// 這個 session 用的裝置帳號。/ The device account this session uses.
     pub username: String,
     pub proxy_port: u16,
@@ -132,6 +135,11 @@ impl RemoteBrowser {
         Self { sessions: DashMap::new(), kasm: KasmClient::new(http, &config.kasm_api, &config.internal_api_token) }
     }
 
+    /// 這個人自己開的 session；別人的跟不存在的一樣（回 None）。/ A session this person started; someone else's is as good as missing.
+    pub fn get_own(&self, id: &str, user_id: i64) -> Option<Arc<Session>> {
+        self.get(id).filter(|s| s.user_id == user_id)
+    }
+
     pub fn get(&self, id: &str) -> Option<Arc<Session>> {
         self.sessions.get(id).map(|s| s.clone())
     }
@@ -142,8 +150,8 @@ impl RemoteBrowser {
 
     /// `start_remote_browser`：借一條裝置連線、開行程內 SOCKS（含重試）→ kasm session → 記錄。
     /// 回 `{"session_id","ws_path"}`。
-    pub async fn start(&self, state: &AppState, username: &str, reverse_port: i64, server_id: i64, clipboard: crate::desktop::Clipboard) -> Result<Value, StartError> {
-        self.start_observed(state, username, reverse_port, server_id, None, clipboard, |_, _, _| {}).await
+    pub async fn start(&self, state: &AppState, user_id: i64, username: &str, reverse_port: i64, server_id: i64, clipboard: crate::desktop::Clipboard) -> Result<Value, StartError> {
+        self.start_observed(state, user_id, username, reverse_port, server_id, None, clipboard, |_, _, _| {}).await
     }
 
     /// [`start`]，每一步開始 / 結束時呼叫 `on(step, state, extra)`：`proxy`（經裝置 SSH 開 SOCKS；`attempt` / `attempts` /
@@ -156,7 +164,8 @@ impl RemoteBrowser {
     /// `url` (already through `normalize_url`): Chromium starts on a blank page and is then sent there over CDP — the URL
     /// never enters the session-manager's shell command line (the homepage goes through `sh -c`). Navigating happens in
     /// the background, so the start isn't slowed down.
-    pub async fn start_observed(&self, state: &AppState, username: &str, reverse_port: i64, server_id: i64, url: Option<String>, clipboard: crate::desktop::Clipboard, on: impl Fn(&'static str, &'static str, Value)) -> Result<Value, StartError> {
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_observed(&self, state: &AppState, user_id: i64, username: &str, reverse_port: i64, server_id: i64, url: Option<String>, clipboard: crate::desktop::Clipboard, on: impl Fn(&'static str, &'static str, Value)) -> Result<Value, StartError> {
         let (config, db) = (&state.config, &state.db);
         let settings = db::settings::get_solo(db).await.map_err(|e| StartError::Other(e.to_string()))?;
         let max = settings.remote_browser_max_sessions;
@@ -205,6 +214,7 @@ impl RemoteBrowser {
         let session = Arc::new(Session {
             id: session_id.clone(),
             server_id,
+            user_id,
             username: username.to_string(),
             proxy_port,
             ws_port: None,
@@ -235,6 +245,7 @@ impl RemoteBrowser {
         let session = Arc::new(Session {
             id: session_id.clone(),
             server_id,
+            user_id,
             username: username.to_string(),
             proxy_port,
             ws_port: Some(ws_port),

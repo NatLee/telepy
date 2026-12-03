@@ -214,6 +214,26 @@ async fn start_relay_and_stop() {
     let echo = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.unwrap().unwrap().unwrap();
     assert_eq!(echo, Message::Binary(bytes::Bytes::from_static(b"client-bytes")));
 
+    // 別人拿到 session id 也沒用：就算他看得到這條通道、也能用同一個裝置帳號（ADMIN 分享），接不上畫面（4404）、不能保活、
+    // 不能開分頁、也停不掉；回的跟不存在的 session 一樣。原本的人不受影響。
+    // Someone else holding the session id gets nowhere, even an ADMIN sharee who sees the tunnel and may use the same
+    // account: no attach (4404), no keep-alive, no new tab, no stop; the answers are those of a missing session.
+    let mallory = lab.user("mallory").await;
+    lab.share(&alice, &dev, &mallory, "admin", &[]).await;
+    for action in ["ping", "stop", "open"] {
+        let r = app.post(&format!("/api/reverse/server/remote-browser/{sid}/{action}"), Some(&mallory.token), json!({"url": "http://127.0.0.1:8080/"})).await;
+        assert_eq!((r.status, r.json["error"].as_str()), (StatusCode::NOT_FOUND, Some("Session not found")), "{action}: {}", r.text);
+    }
+    let (mut theirs, _) = connect_async(format!("{base}/ws/remote-browser/{sid}/")).await.unwrap();
+    theirs.send(Message::Text(json!({"type": "auth", "token": mallory.token}).to_string().into())).await.unwrap();
+    match tokio::time::timeout(Duration::from_secs(5), theirs.next()).await.unwrap().unwrap().unwrap() {
+        Message::Close(Some(f)) => assert_eq!(u16::from(f.code), 4404),
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(!log.0.lock().unwrap().iter().any(|l| l.starts_with("delete")), "the session was not stopped: {:?}", log.0.lock().unwrap());
+    let r = app.post(&format!("/api/reverse/server/remote-browser/{sid}/ping"), Some(&token), json!({})).await;
+    assert_eq!(r.json, json!({"status": "ok"}), "the person who started it is unaffected");
+
     // unknown session → 4404
     let (mut bad, _) = connect_async(format!("{base}/ws/remote-browser/nope/")).await.unwrap();
     bad.send(Message::Text(json!({"type": "auth", "token": token}).to_string().into())).await.unwrap();
