@@ -384,7 +384,7 @@ For the same device and account, there is no handshake from the second operation
 |---|---|---|---|
 | 24242, 8787 | Public: device tunnels and the web UI (devices on the web port use 8787 too) | Fixed | No |
 | `reverse_port` | One **number** per tunnel; the gateway files the device's forward under it. **No local port is bound** | 1 per tunnel | The number space allows about 64,500 tunnels |
-| SOCKS port | One per remote-browser session; the browser container connects in. Chromium's SOCKS takes no credentials, so one can't be shared | Up to the session cap | No |
+| SOCKS port | One per remote-browser session; the browser container connects in, and only its address is accepted. Chromium's SOCKS takes no credentials, so one can't be shared | Up to the session cap | No |
 | LAN host one-shot entry | For each LAN host terminal, `127.0.0.1:<ephemeral port>` waits for one connection (closed after 30 seconds if nobody comes) | Open LAN terminals | No |
 | Remote desktop call-back port | One one-shot listener per RDP / VNC session (random port, accepts only guacd's address). When guacd connects, it is joined to the device's direct-tcpip and the listener closes | Open desktop sessions | No |
 

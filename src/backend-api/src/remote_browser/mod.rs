@@ -66,11 +66,6 @@ pub fn url_target(url: &str) -> Option<String> {
     Some(format!("{host}:{port}"))
 }
 
-/// 探測 SOCKS 代理是否還活著（埠沒在聽 = 已收掉）。
-pub async fn proxy_alive(port: u16) -> bool {
-    tokio::time::timeout(Duration::from_millis(500), tokio::net::TcpStream::connect(("127.0.0.1", port))).await.map(|r| r.is_ok()).unwrap_or(false)
-}
-
 /// 沒有明確設定時 KasmVNC 那組 Basic Auth 的預設密碼（映像檔 build 時寫進去的；公開的字串）。
 /// The default KasmVNC basic-auth password when nothing is set (written into the image at build time; a public string).
 pub const DEFAULT_KASM_PASSWORD: &str = "telepyvnc";
@@ -176,7 +171,16 @@ impl RemoteBrowser {
         }
         let ssh_timeout = Duration::from_secs(settings.remote_browser_ssh_timeout.max(1) as u64);
         let attempts = settings.remote_browser_ssh_attempts.max(1);
-        let mut proxy: Option<SocksProxy> = None;
+        // 代理只聽在通往瀏覽器容器的介面、只收它的位址（`ssh::socks::listen_for`）。找不到瀏覽器容器是伺服器這邊的問題，
+        // 跟裝置無關：直接說清楚，不重試、也不退回「全部都收」。
+        // The proxy listens only towards the browser container and takes only its address. Not finding that container is
+        // a problem on the server, nothing to do with the device: say so at once, no retries, no fallback to "everyone".
+        let listen = match tokio::time::timeout(Duration::from_secs(10), crate::ssh::socks::listen_for(&config.kasm_host)).await {
+            Ok(Ok(l)) => l,
+            Ok(Err(e)) => return Err(StartError::Other(format!("The remote browser service cannot be reached: {e:#}. Check that the kasm-browser container is running (KASM_BROWSER_HOST)."))),
+            Err(_) => return Err(StartError::Other("The remote browser service cannot be reached: looking up the kasm-browser container timed out (KASM_BROWSER_HOST).".to_string())),
+        };
+        let mut proxy: Option<(SocksProxy, std::net::IpAddr)> = None;
         let mut offline = false;
         for attempt in 1..=attempts {
             if config.gateway_enabled && !state.gateway.has_forward(u16::try_from(reverse_port).unwrap_or(0)) {
@@ -188,19 +192,19 @@ impl RemoteBrowser {
             tracing::info!(server_id, attempt, attempts, "Starting SSH proxy for target");
             let opened = tokio::time::timeout(ssh_timeout, async {
                 let lease = state.pool.acquire(state, reverse_port, username).await?;
-                SocksProxy::start(state.clone(), lease, "0.0.0.0:0").await
+                Ok::<_, anyhow::Error>((SocksProxy::start(state.clone(), lease, &listen).await?, listen.bind))
             })
             .await;
             match opened {
-                Ok(Ok(p)) => {
-                    proxy = Some(p);
+                Ok(Ok((p, at))) => {
+                    proxy = Some((p, at));
                     break;
                 }
                 Ok(Err(e)) => tracing::warn!(server_id, attempt, attempts, error = format!("{e:#}"), "SSH proxy attempt failed"),
                 Err(_) => tracing::warn!(server_id, attempt, attempts, timeout = ?ssh_timeout, "SSH proxy attempt timed out"),
             }
         }
-        let Some(proxy) = proxy else {
+        let Some((proxy, proxy_at)) = proxy else {
             on("proxy", "failed", json!({ "reason": if offline { "offline" } else { "timeout" }, "attempts": attempts }));
             return Err(StartError::Coded {
                 message: format!("Failed to start SSH proxy for target {server_id} after {attempts} attempts (no SOCKS listener within {}s each — is the device online?).", ssh_timeout.as_secs()),
@@ -225,7 +229,8 @@ impl RemoteBrowser {
         });
         self.sessions.insert(session_id.clone(), session.clone());
 
-        let proxy_url = format!("socks5://{}:{proxy_port}", config.hostname);
+        // 給瀏覽器的就是實際在聽的那個位址（不靠主機名稱解析到對的介面）。/ The browser gets the very address we listen on.
+        let proxy_url = format!("socks5://{}", std::net::SocketAddr::new(proxy_at, proxy_port));
         let geometry = if settings.remote_browser_geometry.is_empty() { "1280x720".to_string() } else { settings.remote_browser_geometry.clone() };
         let homepage = if url.is_some() { Some("about:blank") } else { (!settings.remote_browser_homepage.is_empty()).then_some(settings.remote_browser_homepage.as_str()) };
         let lang = (!settings.remote_browser_language.is_empty()).then_some(settings.remote_browser_language.as_str());
@@ -296,7 +301,8 @@ impl RemoteBrowser {
     /// `ping_remote_browser`：先做健康檢查（SOCKS 死 → 就地回收、回 false），再續命。
     pub async fn ping(&self, db: &Db, id: &str) -> bool {
         let Some(session) = self.get(id) else { return false };
-        if !proxy_alive(session.proxy_port).await {
+        // 代理還在接連線、底下的裝置連線也還開著。/ The proxy still accepts and the device connection underneath is open.
+        if !session.proxy.lock().await.as_ref().is_some_and(|p| p.alive()) {
             tracing::info!(id, port = session.proxy_port, "ping: session proxy is dead — reaping");
             self.stop(db, id).await;
             return false;
