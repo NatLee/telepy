@@ -29,6 +29,8 @@ import { matchesTunnel } from "@/lib/oauthFlow";
 import { DEFAULT_SCOPES, TOKEN_SCOPES, tokenExamples, type TokenLimits } from "@/lib/apiTokens";
 import { TokenExpiryField } from "@/components/tokens/TokenExpiryField";
 import { TokenReach } from "@/components/tokens/MachineReach";
+import { ProxyDestinationsField } from "@/components/tokens/ProxyDestinationsField";
+import { destinationsValue, parseDestinations } from "@/lib/proxyDestinations";
 
 
 export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: boolean; onClose: () => void; onCreate: (body: NewTokenBody) => Promise<CreateResult> }) {
@@ -77,13 +79,19 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
     }, [isOpen]);
 
     const shown = useMemo(() => tunnels.filter((x) => matchesTunnel(x.name, query)), [tunnels, query]);
-    const valid = name.trim() !== "" && scopes.length > 0 && expiresAt !== undefined && (mode === "all" || picked.length > 0);
+    // 裝置代理的目的地：勾了 proxy:use 才有。/ The device proxy's destinations: only with proxy:use.
+    const [destMode, setDestMode] = useState<"any" | "only">("any");
+    const [destText, setDestText] = useState("");
+    const proxy = scopes.includes("proxy:use");
+    const destinations = proxy ? destinationsValue(destMode, destText) : null;
+    const shownDestinations = proxy && destMode === "only" ? parseDestinations(destText).list : null;
+    const valid = name.trim() !== "" && scopes.length > 0 && expiresAt !== undefined && (mode === "all" || picked.length > 0) && destinations !== undefined;
 
     const submit = async () => {
         if (!valid || !expiresAt) return;
         setBusy(true);
         setMessage(null);
-        const r = await onCreate({ name: name.trim(), scopes, tunnel_ids: mode === "all" ? null : picked, expires_at: expiresAt });
+        const r = await onCreate({ name: name.trim(), scopes, tunnel_ids: mode === "all" ? null : picked, expires_at: expiresAt, ...(proxy ? { proxy_destinations: destinations } : {}) });
         setBusy(false);
         if (r.ok) {
             setCreated({ name: r.token.name, secret: r.secret });
@@ -168,7 +176,8 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
                     warnBeyond={t("tokens.beyond")}
                 />
                 {errors.scopes && <p className="text-xs text-destructive">{errors.scopes}</p>}
-                <TokenReach from={t("tokens.reach.from")} deviceTitle={reachTitle} account={null} scopes={scopes} className="@3xl:hidden" />
+                {proxy && <ProxyDestinationsField mode={destMode} text={destText} onMode={setDestMode} onText={setDestText} scopes={scopes} error={errors.proxy_destinations} />}
+                <TokenReach from={t("tokens.reach.from")} deviceTitle={reachTitle} account={null} scopes={scopes} destinations={shownDestinations} className="@3xl:hidden" />
                 <TunnelChoice
                     all={tunnels}
                     shown={shown}
@@ -185,7 +194,7 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
                 {errors.tunnel_ids && <p className="text-xs text-destructive">{errors.tunnel_ids}</p>}
                 <TokenExpiryField limits={limits} onChange={setExpiresAt} error={errors.expires_at} />
             </div>
-                    <TokenReach from={t("tokens.reach.from")} deviceTitle={reachTitle} account={null} scopes={scopes} className="sticky top-0 hidden @3xl:block" />
+                    <TokenReach from={t("tokens.reach.from")} deviceTitle={reachTitle} account={null} scopes={scopes} destinations={shownDestinations} className="sticky top-0 hidden @3xl:block" />
                 </div>
             </div>
         </Modal>

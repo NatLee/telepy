@@ -14,6 +14,8 @@ export interface NewTokenBody {
     scopes: string[];
     tunnel_ids: number[] | null;
     expires_at: string;
+    /** 只有勾了 proxy:use 才送；null = 不限。/ Sent only with proxy:use; null = anywhere. */
+    proxy_destinations?: string[] | null;
 }
 
 export type CreateResult = { ok: true; token: ApiToken; secret: string } | { ok: false; errors: Record<string, string>; message?: string } | { ok: false; cancelled: true };

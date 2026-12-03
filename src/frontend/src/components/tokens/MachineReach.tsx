@@ -20,17 +20,20 @@ import React from "react";
 import { Globe, HardDrive, Network, Server, type LucideIcon } from "lucide-react";
 import { TelepyGlyph } from "@/components/brand/TelepyGlyph";
 import { useI18n } from "@/lib/i18n";
-import { machineReach } from "@/lib/machineTokens";
+import { machineReach, type Onward } from "@/lib/machineTokens";
+import { destinationsShort } from "@/lib/proxyDestinations";
 import { deviceUses } from "@/lib/scopeWhere";
 import { cn } from "@/lib/utils";
 
-type Tone = "always" | "on" | "off";
+/** on = 到得了（警告色）；listed = 只到清單上的（實線、一般色）；off = 到不了（虛線）。
+ *  on = reached (warning tone); listed = only the listed destinations (solid, plain); off = not reached (dashed). */
+type Tone = "always" | "on" | "listed" | "off";
 
 function Stop({ icon: Icon, brand, title, sub, tone, first, testId }: { icon?: LucideIcon; brand?: boolean; title: string; sub: string; tone: Tone; first?: boolean; testId: string }) {
     return (
         <li className="relative flex min-w-0 items-center gap-2.5 py-1.5" data-testid={testId} data-reach={tone}>
             {/* 從上一站的中心到這一站的中心；方塊蓋在線上。/ From the previous stop's centre to this one's; the tiles sit on the line. */}
-            {!first && <span className={cn("absolute bottom-1/2 left-4 h-full -translate-x-1/2 border-l-2", tone === "always" ? "border-foreground/40" : tone === "on" ? "border-warning" : "border-dashed border-border")} aria-hidden />}
+            {!first && <span className={cn("absolute bottom-1/2 left-4 h-full -translate-x-1/2 border-l-2", tone === "always" || tone === "listed" ? "border-foreground/40" : tone === "on" ? "border-warning" : "border-dashed border-border")} aria-hidden />}
             <span
                 className={cn(
                     "relative z-10 grid size-8 shrink-0 place-items-center rounded-lg",
@@ -58,6 +61,7 @@ export function TokenReach({
     deviceTitle,
     account,
     scopes,
+    destinations = null,
     className,
 }: {
     from: string;
@@ -65,10 +69,19 @@ export function TokenReach({
     /** 通道 token 的帳號（"" = 還沒選）；null = 個人 token：以你在每台裝置上的帳號。/ A tunnel token's account ("" = none yet); null = a personal token, as your accounts. */
     account: string | null;
     scopes: readonly string[];
+    /** 代理的目的地清單（null = 不限）。/ The proxy's destination list (null = anywhere). */
+    destinations?: readonly string[] | null;
     className?: string;
 }) {
     const { t, locale } = useI18n();
-    const reach = machineReach(scopes);
+    const reach = machineReach(scopes, destinations !== null && destinations.length > 0);
+    const short = destinationsShort(destinations ?? []);
+    const onward = (o: Onward) =>
+        o === "listed"
+            ? { sub: short.more > 0 ? t("tokens.dest.reachOnlyMore", { list: short.shown, count: short.more }) : t("tokens.dest.reachOnly", { list: short.shown }), tone: "listed" as const }
+            : { sub: o ? t("machineTokens.reach.yes") : t("machineTokens.reach.no"), tone: o ? ("on" as const) : ("off" as const) };
+    const lan = onward(reach.lan);
+    const internet = onward(reach.internet);
     // 裝置這一站：以哪個帳號登入、在上面做什麼（指令、檔案、轉發）；只有轉發時明說不開 shell。
     // The device stop: which account, and what happens there (commands, files, forwarding); forwarding alone says no shell.
     const uses = deviceUses(scopes);
@@ -86,7 +99,6 @@ export function TokenReach({
                 : forwardOnly
                   ? t("machineTokens.reach.forwardOnly", { account })
                   : t("machineTokens.reach.deviceDoes", { account, list });
-    const beyond = (on: boolean) => (on ? t("machineTokens.reach.yes") : t("machineTokens.reach.no"));
     return (
         <figure className={cn("rounded-lg border border-border bg-surface p-3", className)} data-testid="machine-reach">
             <figcaption className="mb-1.5 text-sm text-foreground">{t("machineTokens.reach.title")}</figcaption>
@@ -94,15 +106,15 @@ export function TokenReach({
                 <Stop first testId="reach-system" icon={Server} title={from} sub={t("machineTokens.reach.holds")} tone="always" />
                 <Stop testId="reach-telepy" brand title="Telepy" sub={t("machineTokens.reach.checks")} tone="always" />
                 <Stop testId="reach-device" icon={HardDrive} title={deviceTitle} sub={deviceSub} tone="always" />
-                <Stop testId="reach-lan" icon={Network} title={t("machineTokens.reach.lan")} sub={beyond(reach.lan)} tone={reach.lan ? "on" : "off"} />
-                <Stop testId="reach-internet" icon={Globe} title={t("machineTokens.reach.internet")} sub={beyond(reach.internet)} tone={reach.internet ? "on" : "off"} />
+                <Stop testId="reach-lan" icon={Network} title={t("machineTokens.reach.lan")} sub={lan.sub} tone={lan.tone} />
+                <Stop testId="reach-internet" icon={Globe} title={t("machineTokens.reach.internet")} sub={internet.sub} tone={internet.tone} />
             </ol>
             <p className="mt-1.5 border-t border-border pt-2 text-xs leading-relaxed text-muted-foreground">{t("machineTokens.reach.hint")}</p>
         </figure>
     );
 }
 
-export function MachineReach({ tunnelName, account, scopes, className }: { tunnelName: string; account: string; scopes: readonly string[]; className?: string }) {
+export function MachineReach({ tunnelName, account, scopes, destinations, className }: { tunnelName: string; account: string; scopes: readonly string[]; destinations?: readonly string[] | null; className?: string }) {
     const { t } = useI18n();
-    return <TokenReach from={t("machineTokens.lane.machineFrom")} deviceTitle={tunnelName} account={account} scopes={scopes} className={className} />;
+    return <TokenReach from={t("machineTokens.lane.machineFrom")} deviceTitle={tunnelName} account={account} scopes={scopes} destinations={destinations} className={className} />;
 }

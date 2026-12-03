@@ -22,7 +22,7 @@ import { usePagination } from "@/hooks/usePagination";
 import { useViewMode } from "@/hooks/useViewMode";
 import { CARD_PAGE_SIZES } from "@/lib/pagination";
 import { useI18n } from "@/lib/i18n";
-import { TOKEN_SCOPES, tokenState, type ApiToken, type TokenState } from "@/lib/apiTokens";
+import { TOKEN_SCOPES, destinationsNote, tokenState, type ApiToken, type TokenState } from "@/lib/apiTokens";
 import type { TranslationKey } from "@/locales/en";
 import { ApiTokenCreateDialog } from "./ApiTokenCreateDialog";
 import { ApiTokenInfoDialog } from "./ApiTokenFlow";
@@ -102,6 +102,8 @@ export function ApiTokens({
             status: { text: t(STATE[state].key), tone: STATE[state].tone },
             notes: [
                 ...(tok.sessions > 0 ? [{ text: t("tokens.sessions", { count: tok.sessions }), tone: "primary" as const }] : []),
+                // 代理只准連到清單上的。/ The proxy may connect to the listed destinations only.
+                ...((n) => (n ? [{ text: "one" in n ? t("tokens.dest.noteOne", { dest: n.one }) : t("tokens.dest.noteMany", { count: n.count }), title: (tok.proxy_destinations ?? []).join(", "), tone: "muted" as const }] : []))(destinationsNote(tok.proxy_destinations)),
                 // 不會到期又太久沒用：該撤銷了。/ Never expires and long unused: worth revoking.
                 ...(live && tok.unused_too_long ? [{ text: t("tokens.unusedFor", { days: tok.idle_days ?? 0 }), title: t("tokens.unusedForTitle", { days: tok.idle_days ?? 0 }), tone: "warning" as const }] : []),
             ],

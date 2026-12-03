@@ -8,7 +8,6 @@
  */
 import type { ApiToken, TokenLimits } from "./apiTokens.ts";
 import type { SpotState } from "./flow.ts";
-import { scopeBeyond } from "./scopeWhere.ts";
 
 export interface MachineToken extends ApiToken {
     machine: true;
@@ -63,20 +62,30 @@ export function toggleMachineScope(all: readonly string[], selected: readonly st
 }
 
 
+/** 往外的一站：到不了、到得了，或只到 token 清單上的目的地（只有代理受清單限制）。
+ *  An onward stop: not reached, reached, or only the token's listed destinations (only the proxy follows the list). */
+export type Onward = false | "open" | "listed";
+
 export interface MachineReach {
     /** 裝置這一站：只看得到狀態，還是會用帳號登入。/ The device stop: status only, or a login as the account. */
     device: "view" | "login";
-    lan: boolean;
-    internet: boolean;
+    lan: Onward;
+    internet: Onward;
 }
 
-/** 勾的 scope 合起來到得了哪裡（建立對話框的路徑圖）。/ Where the ticked scopes reach together (the create dialog's path diagram). */
-export function machineReach(scopes: readonly string[]): MachineReach {
-    const beyond = scopes.map(scopeBeyond).filter(Boolean);
+/**
+ * 勾的 scope 合起來到得了哪裡（建立對話框的路徑圖）。`listed` = 代理設了目的地清單：代理只到清單上的，
+ * 但瀏覽器（`browser:use`）與掃描（`network:scan`）不受清單限制，照樣到得了。
+ * Where the ticked scopes reach together (the create dialog's path diagram). `listed` = the proxy has a destination
+ * list: the proxy reaches only those, while the browser (`browser:use`) and scans (`network:scan`) are not limited.
+ */
+export function machineReach(scopes: readonly string[], listed = false): MachineReach {
+    const has = (s: string) => scopes.includes(s);
+    const proxy: Onward = has("proxy:use") ? (listed ? "listed" : "open") : false;
     return {
         device: scopes.some((s) => !MACHINE_REQUIRED_SCOPES.includes(s)) ? "login" : "view",
-        lan: beyond.length > 0,
-        internet: beyond.includes("internet"),
+        lan: has("network:scan") || has("browser:use") ? "open" : proxy,
+        internet: has("browser:use") ? "open" : proxy,
     };
 }
 

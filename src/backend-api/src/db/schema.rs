@@ -1534,6 +1534,9 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     // 通道 token：屬於哪條隧道（NULL = 個人 token）、誰建立的。/ A tunnel token's tunnel (NULL = a personal token) and its creator.
     ("telepy_api_token", "machine_tunnel_id", "integer NULL"),
     ("telepy_api_token", "created_by", "integer NULL"),
+    // 裝置代理只准連到哪些目的地（JSON 字串陣列 `host:port` / `host:*`；NULL = 不限）。`proxy::destinations`。
+    // Where the device proxy may connect for this token (JSON array of `host:port` / `host:*`; NULL = anywhere).
+    ("telepy_api_token", "proxy_destinations", "text NULL"),
     // 通道 token 可以不到期嗎（預設可以）。/ Whether a tunnel token may never expire (allowed by default).
     ("site_settings_sitesettings", "machine_token_allow_never", "bool NOT NULL DEFAULT 1"),
     // API 呼叫紀錄留多少：每個憑證的明細列數、全站明細列數（最後防線）、每小時統計的天數。

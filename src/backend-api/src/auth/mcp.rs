@@ -61,6 +61,7 @@ impl McpPrincipal {
             ip,
             denied: Vec::new(),
             token_expires: None,
+            proxy_destinations: None,
         }
     }
 }
@@ -94,6 +95,9 @@ pub struct McpPrincipal {
     /// An API token's expiry (ISO, UTC); None when it never expires, and for OAuth / web. REST answers carry it as
     /// `Telepy-Token-Expires` so the CLI can give notice.
     pub token_expires: Option<String>,
+    /// API token 的裝置代理目的地清單（`proxy::destinations`）；None = 不限（OAuth / 網頁也是 None）。
+    /// An API token's device proxy destinations; None = anywhere (always None for OAuth / web).
+    pub proxy_destinations: Option<Vec<crate::proxy::destinations::Dest>>,
 }
 
 impl McpPrincipal {
@@ -200,6 +204,7 @@ async fn resolve_api_token(state: &AppState, secret: &str) -> Result<McpPrincipa
         ip: None,
         denied,
         token_expires: t.expires_iso(),
+        proxy_destinations: t.destination_list(),
     })
 }
 
@@ -246,5 +251,6 @@ async fn resolve_oauth(state: &AppState, token: &str) -> Result<McpPrincipal, Mc
         ip: None,
         denied,
         token_expires: None,
+        proxy_destinations: None,
     })
 }

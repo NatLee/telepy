@@ -57,6 +57,8 @@ pub struct ProxyTunnels {
     /// A session with no connections closes after this many seconds
     pub idle_seconds: u64,
     pub endpoints: ProxyEndpoints,
+    /// A token's destination list (null = anywhere; always null for a web sign-in)
+    pub destinations: Option<Vec<String>>,
     pub tunnels: Vec<ProxyTunnel>,
 }
 
@@ -94,6 +96,10 @@ pub struct ProxySession {
     /// Distinct `host:port` destinations (the first 20)
     pub targets: Vec<String>,
     pub targets_more: u64,
+    /// The token's destination list (null = anywhere)
+    pub destinations: Option<Vec<String>>,
+    /// Connections refused because they were not on that list
+    pub refused: u64,
 }
 
 // ---------------------------------------------------------------- auth
@@ -5081,6 +5087,8 @@ pub struct ApiToken {
     pub scopes: Vec<String>,
     /// null = every tunnel the user can see
     pub tunnels: Option<Vec<ApiTokenTunnel>>,
+    /// Where the device proxy may connect for this token; null = anywhere
+    pub proxy_destinations: Option<Vec<String>>,
     /// null = it never expires (`never_expires`)
     pub expires_at: Option<String>,
     pub never_expires: bool,
@@ -5106,10 +5114,15 @@ pub struct ApiToken {
 #[derive(ToSchema)]
 pub struct ApiTokenCreate {
     pub name: String,
-    /// Any of tunnels:read, ssh:exec, ssh:files, network:scan, browser:use, tunnels:manage
+    /// Any of tunnels:read, ssh:exec, ssh:files, network:scan, browser:use, proxy:use, tunnels:manage
     pub scopes: Vec<String>,
     /// Tunnel ids, or null for every tunnel the user can see
     pub tunnel_ids: Option<Vec<i64>>,
+    /// Only with proxy:use: the `host:port` (or `host:*`) destinations the device proxy may open for this token,
+    /// matched against the name the program asks for; others get 403 `destination_not_allowed`. null = any.
+    /// The remote browser (browser:use) and LAN scans are not limited by it.
+    #[schema(example = json!(["postgres:5432", "cache.lan:*"]))]
+    pub proxy_destinations: Option<Vec<String>>,
     /// Required: RFC 3339 or YYYY-MM-DD (end of that day, UTC), or `"never"` for a token that does not expire.
     /// With the site setting `api_token_max_days` above 0 it must be a date within that many days.
     #[schema(example = "2027-01-31")]
@@ -5173,6 +5186,11 @@ pub struct MachineTokenCreate {
     pub scopes: Vec<String>,
     /// One of the tunnel's accounts
     pub account: String,
+    /// Only with proxy:use: the `host:port` (or `host:*`) destinations the device proxy may open for this token,
+    /// matched against the name the program asks for; others get 403 `destination_not_allowed`. null = any.
+    /// The remote browser (browser:use) and LAN scans are not limited by it.
+    #[schema(example = json!(["postgres:5432", "cache.lan:*"]))]
+    pub proxy_destinations: Option<Vec<String>>,
     /// RFC 3339 or YYYY-MM-DD (end of that day, UTC), or `"never"` where the site allows it
     #[schema(example = "2027-01-31")]
     pub expires_at: String,

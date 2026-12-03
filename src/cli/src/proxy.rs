@@ -118,6 +118,7 @@ pub fn advice(code: &str, server: &str) -> Option<String> {
         "feature_disabled" => Some("The device proxy is turned off for your account. Ask an administrator.".into()),
         "step_up_refused" => Some("This tunnel asks for a fresh verification before every session; the proxy can't give one. Use the web or ssh for it.".into()),
         "token_invalid" | "token_required" => Some(format!("Sign in again: telepy login {server}")),
+        "destination_not_allowed" => Some("This token was created with a list of destinations and only reaches those. A different destination needs a new token (or one without a list).".into()),
         "device_refused_destination" => Some("The device's sshd only forwards to what its PermitOpen lists (or AllowTcpForwarding is off for this account). Use one of those, or ask whoever runs the device.".into()),
         _ => None,
     }
@@ -140,9 +141,17 @@ pub fn http_error(status: u16, message: &str) -> Vec<u8> {
 }
 
 /// 啟動時印的那幾行。/ The lines printed at start.
-pub fn banner(tunnel: &str, account: Option<&str>, port: u16) -> Vec<String> {
+/// `only` = token 的目的地清單（空 = 不限）。/ `only` = the token's destination list (empty = anywhere).
+pub fn banner(tunnel: &str, account: Option<&str>, port: u16, only: &[String]) -> Vec<String> {
     let who = account.map(|a| format!(" as {a}")).unwrap_or_default();
     let url = format!("http://127.0.0.1:{port}");
+    if !only.is_empty() {
+        return vec![
+            format!("Proxy through {tunnel}{who} is on {url} (HTTP proxy and SOCKS5 on the same port). Ctrl-C stops it."),
+            format!("  This token only reaches {}; anything else is refused before it gets to the device.", only.join(", ")),
+            format!("  export HTTPS_PROXY={url} HTTP_PROXY={url}  # for programs that read the environment"),
+        ];
+    }
     vec![
         format!("Proxy through {tunnel}{who} is on {url} (HTTP proxy and SOCKS5 on the same port). Ctrl-C stops it."),
         format!("  curl -x {url} https://ifconfig.me          # shows the device's address"),
@@ -199,7 +208,7 @@ impl Ctx {
     /// 同一種拒絕只在終端機說一次。/ Say a kind of refusal once in the terminal.
     fn note(&self, code: &str, message: &str) {
         // 被裝置拒絕的目的地每一個都說一次（訊息裡有 host:port）。/ Each destination the device refuses is said once (the message names host:port).
-        let key = if code.is_empty() || code == "device_refused_destination" { message.to_string() } else { code.to_string() };
+        let key = if code.is_empty() || code == "device_refused_destination" || code == "destination_not_allowed" { message.to_string() } else { code.to_string() };
         let Ok(mut said) = self.said.lock() else { return };
         // 目標連不上是日常（關著的 port），不洗版。/ An unreachable target is everyday (a closed port): no noise.
         if code == "connect_failed" || code == "resolve_failed" || said.contains(&key) {
@@ -492,9 +501,12 @@ mod tests {
 
     #[test]
     fn the_banner_and_the_browser() {
-        let b = banner("hd-dev", Some("ubuntu"), 8118);
+        let b = banner("hd-dev", Some("ubuntu"), 8118, &[]);
         assert!(b[0].contains("Proxy through hd-dev as ubuntu is on http://127.0.0.1:8118"));
         assert!(b[1].contains("curl -x http://127.0.0.1:8118 https://ifconfig.me"));
+        let b = banner("nas", None, 8118, &["postgres:5432".into(), "cache:*".into()]);
+        assert!(b[1].contains("only reaches postgres:5432, cache:*") && !b.iter().any(|l| l.contains("ifconfig")), "{b:?}");
+        assert!(advice("destination_not_allowed", "x").unwrap().contains("new token"));
         let args = browser_args(8118, std::path::Path::new("/tmp/p"), Some("http://localhost:3000/"));
         assert_eq!(args, ["--proxy-server=http://127.0.0.1:8118", "--user-data-dir=/tmp/p", "--no-first-run", "--no-default-browser-check", "http://localhost:3000/"]);
         assert!(!browser_candidates().is_empty() || cfg!(not(any(target_os = "macos", windows))));
