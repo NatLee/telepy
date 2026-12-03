@@ -255,10 +255,16 @@ pub struct ListQuery {
 /// 在那裡能用的全部片段：自己的 + 那條隧道的（能開它的終端機時）+ 全站的。
 /// Everything usable there: your own + that tunnel's (when you can open its terminal) + site-wide.
 #[utoipa::path(get, path = "/api/snippets", tag = "Toolbox", security(("bearer" = [])), params(ListQuery), responses((status = 200, body = super::schemas::SnippetList), (status = 404, body = super::schemas::ErrorBody)))]
-async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, Query(q): Query<ListQuery>) -> ApiResult<Json<Value>> {
+async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, token: crate::auth::extractor::Delegated, Query(q): Query<ListQuery>) -> ApiResult<Json<Value>> {
     let mut out: Vec<Value> = db::snippets::for_user(&state.db, me.id).await?.iter().map(|s| snippet_json(s, true)).collect();
     let mut tunnel = Value::Null;
     if let Some(tid) = q.tunnel_id {
+        // token 限定了隧道：限制外的那條跟看不到的一樣（它的片段常寫著那台機器上的指令與路徑）。
+        // A token limited to some tunnels: one outside the limit looks like one you cannot see (its snippets tend to
+        // spell out that machine's commands and paths).
+        if !token.allows(tid) {
+            return Err(ApiError::not_found("Tunnel not found"));
+        }
         let (t, usable, admin) = tunnel_rights(&state, &me, tid).await?;
         if usable {
             out.extend(db::snippets::for_tunnel(&state.db, t.id).await?.iter().map(|s| snippet_json(s, admin)));

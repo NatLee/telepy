@@ -103,6 +103,23 @@ async fn tokens_scopes_restriction_expiry_and_revocation() {
     assert_eq!(app.get(&format!("/tunnels/server/config/{a}"), Some(&only_a)).await.status, StatusCode::OK);
     let r = app.post("/api/reverse/server/keys", Some(&only_a), json!({"host_friendly_name": "box-c", "key": common::device_key("box-c"), "reverse_port": 41003})).await;
     assert_eq!(r.json["code"], "token_tunnels", "{}", r.text);
+    // 指令片段也照隧道限制：限制外那條的片段讀不到（跟看不到的隧道一樣 404），限制內的照常，不指定隧道只有自己的與全站的。
+    // Snippets follow the tunnel limit too: another tunnel's are not readable (404, like a tunnel you cannot see).
+    for (tunnel, name) in [(a, "restart a"), (b, "restart b")] {
+        let r = app.post("/api/snippets", Some(&web), json!({"scope": "tunnel", "tunnel_id": tunnel, "name": name, "command": "systemctl restart app"})).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    }
+    let (exec_a, _) = create(&app, &web, json!({"name": "exec a", "scopes": ["ssh:exec"], "tunnel_ids": [a], "expires_at": in_days(10)})).await;
+    let names = |r: &common::Resp| r.json["snippets"].as_array().map(|l| l.iter().map(|s| s["name"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>()).unwrap_or_default();
+    let r = app.get(&format!("/api/snippets?tunnel_id={b}"), Some(&exec_a)).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND, "another tunnel's snippets: {}", r.text);
+    assert!(!r.text.contains("restart b"));
+    let r = app.get(&format!("/api/snippets?tunnel_id={a}"), Some(&exec_a)).await;
+    assert_eq!((r.status, names(&r)), (StatusCode::OK, vec!["restart a".to_string()]), "{}", r.text);
+    let r = app.get("/api/snippets", Some(&exec_a)).await;
+    assert_eq!((r.status, names(&r)), (StatusCode::OK, vec![]), "{}", r.text);
+    // 網頁登入（沒有限制）照常讀 b 的。/ The web sign-in, with no limit, still reads b's.
+    assert_eq!(names(&app.get(&format!("/api/snippets?tunnel_id={b}"), Some(&web)).await), vec!["restart b".to_string()]);
     // 寫入成功 + 記一筆 token_call 事件（誰透過哪把 token）。/ A write succeeds and leaves a token_call event.
     let r = app.put(&format!("/api/reverse/server/{a}/labels"), Some(&only_a), json!({"labels": ["env=prod"]})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
