@@ -11,7 +11,7 @@ The backend is a single Rust process (`src/backend-api/`, binary `telepy-server`
 - **Backend:** Rust (edition 2021) / axum 0.8 + tokio / sqlx (SQLite) / russh (SSH server for the gateway, SSH+SFTP client to devices) / jsonwebtoken / tower-http
 - **Frontend:** Next.js 16 (App Router) / TypeScript / Tailwind CSS 4 / Radix UI / xterm.js
 - **Database:** SQLite3 (`/data/db.sqlite3`, Django-era table names kept)
-- **Auth:** Google OAuth2 (id_token verified against Google JWKS) + OIDC single sign-on (any OpenID Connect provider, see **Single sign-on** in `.claude/rules/auth.md`) + JWT (simplejwt-compatible HS256; `SECRET_KEY` env, legacy default with a startup warning); sign-in lifetimes are site settings, see **Web sign-in sessions** in `.claude/rules/auth.md`
+- **Auth:** Google OAuth2 (id_token verified against Google JWKS) + OIDC single sign-on (any OpenID Connect provider, see **Single sign-on** in `.claude/rules/auth.md`) + JWT (simplejwt-compatible HS256; `SECRET_KEY` env, else generated into `<DATA_DIR>/secret_key`); sign-in lifetimes are site settings, see **Web sign-in sessions** in `.claude/rules/auth.md`
 - **Infra:** Docker Compose / Traefik v3 (reverse proxy)
 - **Browser:** KasmVNC + Chromium in the `kasm-browser` container (per-session Xkasmvnc, WS↔WS relay through the backend; the frontend uses the vendored KasmVNC noVNC fork in `src/frontend/src/vendor/kasm-novnc/`)
 
@@ -93,7 +93,7 @@ Copy `.env.example` to `.env` and configure:
 
 - `PROJECT_NAME` — container name suffix (default: `main`)
 - `DEBUG` — debug logging (default: `false`); `LOG_LEVEL` overrides the level
-- `SECRET_KEY` — JWT signing key (empty = legacy default + warning; set in production)
+- `SECRET_KEY` — JWT signing key and the root of every sealed secret (empty = generated once into `<DATA_DIR>/secret_key`; the variable wins over the file; see `secret_key.rs`)
 - `WEB_SERVER_PORT` — Traefik exposed port (default: `8787`)
 - `REVERSE_SERVER_SSH_PORT` — port devices connect their reverse SSH to (default: `24242`, published to the gateway's 2222)
 - `SOCIAL_GOOGLE_CLIENT_ID` — Google OAuth client ID

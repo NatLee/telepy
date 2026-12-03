@@ -18,6 +18,8 @@ pub struct Config {
     pub bind: String,
     pub secret_key: String,
     pub secret_key_is_default: bool,
+    /// 金鑰從哪裡來（環境變數 / 檔案 / 剛產生 / 還是舊預設值）。/ Where the key came from.
+    pub secret_key_source: crate::secret_key::Source,
     /// settings.REVERSE_SERVER_SSH_PORT 在 Django 是「字串」(env 原文)，create-key 回應裡的 `port`
     /// 也是字串；這裡保留原文以維持回應形狀。/ Kept as the raw string: the create-key response
     /// echoes it verbatim (Django returned the env string, not an int).
@@ -167,8 +169,10 @@ impl Config {
         let log_root = env("LOG_ROOT")
             .map(PathBuf::from)
             .unwrap_or_else(|| first_existing(&["/logs"], PathBuf::from("./logs")));
-        let secret_key = env("SECRET_KEY");
-        let secret_key_is_default = secret_key.is_none();
+        // 環境變數 → `<DATA_DIR>/secret_key` → 舊的公開預設值（`serve` / `migrate` 會在這時產生一把，見 `secret_key`）。
+        // The variable, then `<DATA_DIR>/secret_key`, then the public legacy default (`serve` / `migrate` then generate one).
+        let (secret_key, secret_key_source) = crate::secret_key::resolve(env("SECRET_KEY"), crate::secret_key::read_file(&data_dir));
+        let secret_key_is_default = secret_key_source == crate::secret_key::Source::Legacy;
         let home = env("HOME").unwrap_or_else(|| "/root".to_string());
         // gateway：有 host key 目錄就預設啟用（容器掛 /config/ssh_host_keys）。
         let gateway_host_keys_dir = env("GATEWAY_HOST_KEYS_DIR")
@@ -183,8 +187,9 @@ impl Config {
         Self {
             debug,
             bind: env("BIND_ADDR").unwrap_or_else(|| "0.0.0.0:8000".to_string()),
-            secret_key: secret_key.unwrap_or_else(|| DJANGO_DEFAULT_SECRET_KEY.to_string()),
+            secret_key,
             secret_key_is_default,
+            secret_key_source,
             reverse_server_ssh_port: env("REVERSE_SERVER_SSH_PORT").unwrap_or_default(),
             web_server_port: env("WEB_SERVER_PORT"),
             server_domain: env("SERVER_DOMAIN"),
@@ -253,5 +258,20 @@ impl Config {
         self.server_domain.as_ref().map(|d| {
             d.split("://").last().unwrap_or(d).trim_end_matches('/').to_string()
         })
+    }
+}
+
+impl Config {
+    /// 沒設 `SECRET_KEY`、`<DATA_DIR>` 也還沒有：產生一把存進去，從此用它（`serve` / `migrate` 在開 DB 前呼叫）。
+    /// No `SECRET_KEY` and none in `<DATA_DIR>` yet: generate one there and use it from now on (`serve` / `migrate`
+    /// call this before opening the database).
+    pub fn ensure_secret_key(&mut self) -> std::io::Result<bool> {
+        if self.secret_key_source != crate::secret_key::Source::Legacy {
+            return Ok(false);
+        }
+        self.secret_key = crate::secret_key::generate(&self.data_dir)?;
+        self.secret_key_source = crate::secret_key::Source::Generated;
+        self.secret_key_is_default = false;
+        Ok(true)
     }
 }

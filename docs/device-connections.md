@@ -316,7 +316,7 @@ How it plays out:
 - **No collisions**: a tunnel's service public key can't be registered as a device key or a personal key.
 
 > [!WARNING]
-> Changing `SECRET_KEY` makes the sealed keys unreadable, and those tunnels fall back to the shared key. `doctor`'s `tunnel keys` check reports how many. Devices whose shared key is already gone have to be authorised again (wizard step 3, or the one-command join).
+> Changing `SECRET_KEY` makes the sealed keys unreadable, and those tunnels fall back to the shared key. `doctor`'s `tunnel keys` check reports how many. This doesn't apply to a server that ran without `SECRET_KEY` (the old public default): when it first starts this release, or when you set a key for it, everything sealed is re-sealed under the new key automatically. Devices whose shared key is already gone have to be authorised again (wizard step 3, or the one-command join).
 
 ## One shared connection per device and account
 

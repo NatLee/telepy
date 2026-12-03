@@ -11,7 +11,8 @@ use base64::Engine;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 
-pub struct Vault(Aes256Gcm);
+/// 主要金鑰 + 舊金鑰（解得開舊資料，見 `secret_key`）。/ The primary key plus the old one (opens old data, see `secret_key`).
+pub struct Vault(Aes256Gcm, Option<Aes256Gcm>);
 
 /// 每一列的 AAD。/ The AAD of one row.
 pub fn aad(user_id: i64, credential_id: i64) -> String {
@@ -20,8 +21,22 @@ pub fn aad(user_id: i64, credential_id: i64) -> String {
 
 impl Vault {
     pub fn new(secret_key: &str) -> Self {
+        Self(Self::cipher(secret_key), crate::secret_key::fallback_for(secret_key).map(Self::cipher))
+    }
+
+    fn cipher(secret_key: &str) -> Aes256Gcm {
         let key = Sha256::digest(format!("telepy-vault-v1:{secret_key}").as_bytes());
-        Self(Aes256Gcm::new_from_slice(&key).expect("32-byte key"))
+        Aes256Gcm::new_from_slice(&key).expect("32-byte key")
+    }
+
+    /// 還是用舊金鑰加密的：改用目前的金鑰重新加密（已經是新的或解不開 = None）。
+    /// Sealed with the old key: re-sealed under the current one (already current, or unreadable = None).
+    pub fn reseal(&self, aad: &str, sealed: &str) -> Option<String> {
+        if Self::open_with(&self.0, aad, sealed).is_some() {
+            return None;
+        }
+        let plain = Self::open_with(self.1.as_ref()?, aad, sealed)?;
+        Some(self.seal(aad, &plain))
     }
 
     pub fn seal(&self, aad: &str, plaintext: &[u8]) -> String {
@@ -34,12 +49,16 @@ impl Vault {
     }
 
     pub fn open(&self, aad: &str, sealed: &str) -> Option<Vec<u8>> {
+        Self::open_with(&self.0, aad, sealed).or_else(|| Self::open_with(self.1.as_ref()?, aad, sealed))
+    }
+
+    fn open_with(cipher: &Aes256Gcm, aad: &str, sealed: &str) -> Option<Vec<u8>> {
         let blob = STANDARD.decode(sealed.strip_prefix("v1:")?).ok()?;
         if blob.len() < 12 + 16 {
             return None;
         }
         let (nonce, ct) = blob.split_at(12);
-        self.0.decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad: aad.as_bytes() }).ok()
+        cipher.decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad: aad.as_bytes() }).ok()
     }
 }
 
@@ -57,5 +76,18 @@ mod tests {
         assert_eq!(v.open(&aad(1, 8), &sealed), None, "another row");
         assert_eq!(Vault::new("other").open(&aad(1, 7), &sealed), None, "another SECRET_KEY");
         assert_ne!(v.seal(&aad(1, 7), b"hunter2"), sealed, "fresh nonce every time");
+    }
+
+    #[test]
+    fn data_sealed_with_the_old_default_opens_and_is_resealed() {
+        let old = Vault::new(crate::config::DJANGO_DEFAULT_SECRET_KEY);
+        let sealed = old.seal(&aad(1, 7), b"hunter2");
+        let new = Vault::new("a-new-key");
+        assert_eq!(new.open(&aad(1, 7), &sealed).as_deref(), Some(&b"hunter2"[..]), "the old default still opens");
+        let fresh = new.reseal(&aad(1, 7), &sealed).expect("re-sealed");
+        assert_eq!(old.open(&aad(1, 7), &fresh), None, "the public default no longer opens it");
+        assert_eq!(new.open(&aad(1, 7), &fresh).as_deref(), Some(&b"hunter2"[..]));
+        assert_eq!(new.reseal(&aad(1, 7), &fresh), None, "already current");
+        assert_eq!(Vault::new("x").reseal(&aad(1, 7), &Vault::new("y").seal(&aad(1, 7), b"z")), None, "neither key opens it");
     }
 }

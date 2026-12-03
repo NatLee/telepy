@@ -199,12 +199,26 @@ pub fn qr_svg(data: &str) -> String {
 /// TOTP secret 用 SECRET_KEY 衍生的 AES-256-GCM 金鑰加密後才存 DB（DB 檔或備份外流時拿不到 secret）。
 /// 換 SECRET_KEY 會讓既有的 TOTP 失效（使用者改用 passkey / 復原碼登入，或請管理員重設）。
 /// TOTP secrets are encrypted with a key derived from SECRET_KEY; rotating SECRET_KEY invalidates them.
-pub struct SecretBox(Aes256Gcm);
+/// 主要金鑰 + 舊金鑰（見 `secret_key`）。/ The primary key plus the old one (see `secret_key`).
+pub struct SecretBox(Aes256Gcm, Option<Aes256Gcm>);
 
 impl SecretBox {
     pub fn new(secret_key: &str) -> Self {
+        Self(Self::cipher(secret_key), crate::secret_key::fallback_for(secret_key).map(Self::cipher))
+    }
+
+    fn cipher(secret_key: &str) -> Aes256Gcm {
         let key = Sha256::digest(format!("telepy-mfa-v1:{secret_key}").as_bytes());
-        Self(Aes256Gcm::new_from_slice(&key).expect("32-byte key"))
+        Aes256Gcm::new_from_slice(&key).expect("32-byte key")
+    }
+
+    /// 舊金鑰加密的 → 用目前的重新加密。/ Sealed with the old key → re-sealed under the current one.
+    pub fn reseal(&self, sealed: &str) -> Option<String> {
+        if Self::open_with(&self.0, sealed).is_some() {
+            return None;
+        }
+        let plain = Self::open_with(self.1.as_ref()?, sealed)?;
+        Some(self.seal(&plain))
     }
 
     pub fn seal(&self, plaintext: &[u8]) -> String {
@@ -217,12 +231,16 @@ impl SecretBox {
     }
 
     pub fn open(&self, sealed: &str) -> Option<Vec<u8>> {
+        Self::open_with(&self.0, sealed).or_else(|| Self::open_with(self.1.as_ref()?, sealed))
+    }
+
+    fn open_with(cipher: &Aes256Gcm, sealed: &str) -> Option<Vec<u8>> {
         let blob = STANDARD.decode(sealed.strip_prefix("v1:")?).ok()?;
         if blob.len() < 12 + 16 {
             return None;
         }
         let (nonce, ct) = blob.split_at(12);
-        self.0.decrypt(Nonce::from_slice(nonce), ct).ok()
+        cipher.decrypt(Nonce::from_slice(nonce), ct).ok()
     }
 }
 
