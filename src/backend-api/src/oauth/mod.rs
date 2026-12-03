@@ -39,6 +39,21 @@ pub const AUTHORIZE_PAGE: &str = "/oauth/authorize";
 pub const CLI_DONE_PAGE: &str = "/oauth/done";
 pub const ACCESS_TOKEN_TTL: Duration = Duration::from_secs(3600);
 pub const REFRESH_TOKEN_TTL: Duration = Duration::from_secs(30 * 86400);
+/// 剛輪替掉的 refresh token 在這段時間內再出現，當成同一個客戶端的重送 / 兩個行程同時更新（只回 invalid_grant）；
+/// 過了這段時間才出現 = 外流的 token，整個 grant 撤銷（OAuth 2.1 §4.3.1、RFC 9700 §4.14.2 的重複使用偵測）。
+/// A refresh token seen again this soon after it was rotated is the same client retrying or two of its processes
+/// refreshing at once (plain invalid_grant); later than this it is a leaked token and the whole grant is revoked
+/// (refresh token reuse detection, OAuth 2.1 §4.3.1 / RFC 9700 §4.14.2).
+pub const REFRESH_REUSE_GRACE: Duration = Duration::from_secs(30);
+
+/// 純函式：輪替掉的 token 在 `now` 又出現，算不算外流（超過寬限）。時間看不懂就當作是。
+/// Pure: whether a rotated token showing up at `now` counts as leaked (past the grace). Unreadable times count as leaked.
+pub fn reuse_means_leak(rotated_at: &str, now: &str) -> bool {
+    match (crate::util::parse_db_datetime(rotated_at), crate::util::parse_db_datetime(now)) {
+        (Some(then), Some(now)) => now.signed_duration_since(then).to_std().map(|d| d > REFRESH_REUSE_GRACE).unwrap_or(false),
+        _ => true,
+    }
+}
 /// 動態註冊後一直沒換到 token 的 client 保留多久。/ How long a registered client without any grant is kept.
 pub const UNUSED_CLIENT_TTL: Duration = Duration::from_secs(86400);
 /// 已撤銷 / 已過期的 grant 保留多久（Connected apps 不顯示，只是延後刪除）。
@@ -395,6 +410,16 @@ pub fn cli_overflow(signins: &[(i64, String)], new_id: i64, keep: usize) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rotated_token_seen_again_is_a_leak_only_after_the_grace() {
+        assert!(!reuse_means_leak("2026-12-03 10:00:00.000000", "2026-12-03 10:00:05.000000"));
+        assert!(!reuse_means_leak("2026-12-03 10:00:00.000000", "2026-12-03 10:00:30.000000"));
+        assert!(reuse_means_leak("2026-12-03 10:00:00.000000", "2026-12-03 10:00:31.000000"));
+        assert!(reuse_means_leak("2026-11-03 10:00:00.000000", "2026-12-03 10:00:00.000000"));
+        assert!(!reuse_means_leak("2026-12-03 10:00:05.000000", "2026-12-03 10:00:00.000000"), "a clock step back is not a leak");
+        assert!(reuse_means_leak("garbage", "2026-12-03 10:00:00.000000"));
+    }
 
     #[test]
     fn grant_coverage_of_a_tunnel() {

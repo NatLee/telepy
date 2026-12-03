@@ -539,6 +539,7 @@ async fn code_exchange_refresh_rotation_and_revocation() {
     let r = form(&app, "/api/oauth/token", &[("grant_type", "password"), ("client_id", &client_id)], None).await;
     assert_eq!(r.json["error"], "unsupported_grant_type");
 
+
     // Connected apps：列出、別人刪不到、撤銷後 access 與 refresh 立即失效。
     // Connected apps: listed, not deletable by others, revocation kills access and refresh at once.
     let grants = app.get("/api/oauth/grants", Some(&web)).await.json;
@@ -573,6 +574,41 @@ async fn code_exchange_refresh_rotation_and_revocation() {
     assert!(mcp::resolve(&app.state, &access).await.is_ok());
     sqlx::query("UPDATE auth_user SET is_active = 0 WHERE id = ?").bind(me).execute(&app.state.db.write).await.unwrap();
     assert_eq!(mcp::resolve(&app.state, &access).await.unwrap_err(), McpAuthError::Invalid);
+}
+
+/// refresh token 重複使用偵測：剛輪替掉的舊 token 馬上再出現（同一個客戶端重送、兩個行程同時更新）只是被拒，grant 還在；
+/// 過了寬限才出現 = 外流的 token，整個 grant 撤銷——目前那把 refresh token 與 access token 一起失效，不管是幾代以前的舊 token。
+/// Refresh token reuse detection: a just-rotated token seen again at once (a retry, two processes refreshing) is only
+/// refused and the grant lives on; seen after the grace it is a leaked token and the whole grant is revoked, the
+/// current refresh and access tokens with it, however many rotations ago the old token was.
+#[tokio::test]
+async fn a_rotated_refresh_token_used_again_later_revokes_the_grant() {
+    let app = common::spawn().await;
+    let web = app.login("admin", "pw").await;
+    let client_id = register_public(&app).await;
+    let code = approve(&app, &web, &client_id, "", json!({"scopes": ["tunnels:read"]})).await;
+    let first = exchange(&app, &client_id, &code).await.json["refresh_token"].as_str().unwrap().to_string();
+    let refresh = |token: String| {
+        let (app, client_id) = (&app, client_id.clone());
+        async move { form(app, "/api/oauth/token", &[("grant_type", "refresh_token"), ("refresh_token", &token), ("client_id", &client_id)], None).await }
+    };
+    let second = refresh(first.clone()).await.json["refresh_token"].as_str().unwrap().to_string();
+    // 馬上重送舊的：被拒，但 grant 還在。/ An immediate replay of the old one: refused, and the grant lives on.
+    assert_eq!(refresh(first.clone()).await.json["error"], "invalid_grant");
+    let r = refresh(second.clone()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let (third, access) = (r.json["refresh_token"].as_str().unwrap().to_string(), r.json["access_token"].as_str().unwrap().to_string());
+    assert!(mcp::resolve(&app.state, &access).await.is_ok());
+
+    // 過了寬限（把紀錄的時間往回撥）：兩代以前的舊 token 再出現 → 整個 grant 撤銷。
+    // Past the grace (the recorded times moved back): the token from two rotations ago shows up → the grant is revoked.
+    sqlx::query("UPDATE telepy_oauth_refresh_used SET rotated_at = '2020-01-01 00:00:00.000000'").execute(&app.state.db.write).await.unwrap();
+    assert_eq!(refresh(first).await.json["error"], "invalid_grant");
+    let r = refresh(third).await;
+    assert_eq!(r.json["error"], "invalid_grant", "the current refresh token died with the grant: {}", r.text);
+    assert!(mcp::resolve(&app.state, &access).await.is_err(), "and so did its access token");
+    let grants = app.get("/api/oauth/grants", Some(&web)).await.json;
+    assert_eq!(grants, json!([]), "no longer a connected app");
 }
 
 #[tokio::test]

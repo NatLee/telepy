@@ -183,7 +183,18 @@ pub async fn grant_rotate_refresh(db: &Db, id: i64, old_hash: &str, new_hash: &s
     .execute(&db.write)
     .await?
     .rows_affected();
+    if n == 1 {
+        // 記下被換掉的那一把（重複使用偵測），順手清掉早就過期的。/ Remember the token just rotated away; drop long-dead ones.
+        sqlx::query("INSERT OR REPLACE INTO telepy_oauth_refresh_used (token_hash, grant_id, rotated_at) VALUES (?, ?, ?)").bind(old_hash).bind(id).bind(now_db()).execute(&db.write).await?;
+        let cutoff = crate::util::db_time(chrono::Utc::now() - chrono::Duration::from_std(crate::oauth::REFRESH_TOKEN_TTL).unwrap_or_default());
+        sqlx::query("DELETE FROM telepy_oauth_refresh_used WHERE rotated_at < ?").bind(cutoff).execute(&db.write).await?;
+    }
     Ok(n == 1)
+}
+
+/// 這把 refresh token 是不是已經被輪替掉的：(grant id, 何時換掉)。/ A refresh token that was rotated away: (grant, when).
+pub async fn refresh_used(db: &Db, hash: &str) -> sqlx::Result<Option<(i64, String)>> {
+    sqlx::query_as("SELECT grant_id, rotated_at FROM telepy_oauth_refresh_used WHERE token_hash = ?").bind(hash).fetch_optional(&db.read).await
 }
 
 pub async fn grant_touch(db: &Db, id: i64) -> sqlx::Result<()> {

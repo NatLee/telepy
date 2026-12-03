@@ -177,6 +177,17 @@ const TABLES: &[(&str, &str)] = &[
             "revoked_at" datetime NULL
         )"#,
     ),
+    // 輪替掉的 refresh token（只存雜湊）：舊的再出現 = 有人拿著外流的 token，整個 grant 撤銷（`api::oauth` 的 refresh）。
+    // 留到 refresh token 的壽命過了為止。/ Refresh tokens that were rotated away (hash only): one showing up again
+    // means a leaked token is in use, and the whole grant is revoked. Kept for a refresh token's lifetime.
+    (
+        "telepy_oauth_refresh_used",
+        r#"CREATE TABLE "telepy_oauth_refresh_used" (
+            "token_hash" varchar(64) NOT NULL PRIMARY KEY,
+            "grant_id" integer NOT NULL,
+            "rotated_at" datetime NOT NULL
+        )"#,
+    ),
     // Rust 自有：個人 API token（祕密只存 SHA-256；scope、隧道限制、必填的到期時間）。/ Personal API tokens.
     (
         "telepy_api_token",

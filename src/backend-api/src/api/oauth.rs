@@ -635,7 +635,23 @@ async fn token(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -
             let old_hash = oauth::hash_token(presented);
             let grant = match db::oauth::grant_by_refresh_hash(&state.db, &old_hash).await {
                 Ok(Some(g)) => g,
-                Ok(None) => return invalid_grant(),
+                Ok(None) => {
+                    // 已經輪替掉的 token 又出現：過了寬限就是外流的 token——拿著目前那把的不一定是本人，所以整個 grant
+                    // 撤銷（它開著的 session 也關掉），app 要重新連接。/ A token that was rotated away shows up again: past
+                    // the grace it is a leaked one, and whoever holds the current token may not be the owner, so the
+                    // whole grant ends (its sessions too) and the app has to connect again.
+                    let now = crate::util::now_db();
+                    if let Ok(Some((grant_id, rotated_at))) = db::oauth::refresh_used(&state.db, &old_hash).await {
+                        let active = matches!(db::oauth::grant_by_id(&state.db, grant_id).await, Ok(Some(g)) if g.is_active(&now));
+                        if active && oauth::reuse_means_leak(&rotated_at, &now) {
+                            tracing::warn!(grant_id, client = %client.client_name, "a rotated OAuth refresh token was used again; revoking the grant");
+                            if let Err(e) = revoke_grant_by_id(&state, grant_id).await {
+                                tracing::warn!(grant_id, error = %e, "could not revoke the grant after refresh token reuse");
+                            }
+                        }
+                    }
+                    return invalid_grant();
+                }
                 Err(e) => return ApiError::from(e).into_response(),
             };
             if grant.client_id != client.client_id || !grant.is_active(&crate::util::now_db()) || !user_is_active(&state, grant.user_id).await {
