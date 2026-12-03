@@ -273,11 +273,7 @@ async fn authenticate(state: &AppState, handle: &mut Handle<Seen>, tunnel_id: i6
                     return Ok(true);
                 }
             }
-            if let Ok(shared) = crate::ssh::device::load_identity(&state.config.ssh_identity).await {
-                if try_key(handle, login, shared).await? {
-                    return Ok(true);
-                }
-            }
+            // 全站共用的舊金鑰不交給區網主機（見 `prepare_lan_auth`）。/ The old shared key is never offered to a LAN host.
             Ok(false)
         }
         HostLogin::Password(pw) => try_password(handle, login, pw).await,

@@ -18,7 +18,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/Toast";
 import { useSavedLogins, type SavedLogin } from "@/hooks/useSavedLogins";
 import { useI18n } from "@/lib/i18n";
-import { lanAuthFromValue, lanAuthValue, type LanAuth } from "@/lib/lanAuth";
+import { lanAuthFromValue, lanAuthValue, telepyKeyRefused, type LanAuth } from "@/lib/lanAuth";
 import type { TranslationKey } from "@/locales/en";
 
 interface Props {
@@ -31,6 +31,8 @@ interface Props {
     onChange: (auth: LanAuth) => void;
     id?: string;
     disabled?: boolean;
+    /** 「Telepy 的金鑰」能用的登入名（`telepyKeyLogins`）；null / 沒給 = 任何帳號。/ Logins Telepy's key may use; null = any. */
+    telepyLogins?: string[] | null;
 }
 
 const HINT: Record<LanAuth["kind"], TranslationKey> = { telepy: "lanAuth.hint.telepy", prompt: "lanAuth.hint.prompt", credential: "lanAuth.hint.saved" };
@@ -41,7 +43,7 @@ export function savedLoginText(c: SavedLogin): string {
 }
 
 /** 只有選單與「存一組」按鈕，外層自己決定標籤的畫法。/ The select and the save button; the caller draws the label. */
-export function LanAuthSelect({ tunnelId, hostId, hostName, login, value, onChange, id, disabled }: Props) {
+export function LanAuthSelect({ tunnelId, hostId, hostName, login, value, onChange, id, disabled, telepyLogins = null }: Props) {
     const { t } = useI18n();
     const saved = useSavedLogins({ tunnelId, hostId, protocol: "ssh" }, true);
     const [open, setOpen] = useState(false);
@@ -62,7 +64,15 @@ export function LanAuthSelect({ tunnelId, hostId, hostName, login, value, onChan
                     <Plus size={16} />
                 </Button>
             </div>
-            <p className="mt-1 text-xs leading-snug text-muted-foreground">{t(HINT[known ? value.kind : "telepy"])}</p>
+            {/* 不是 owner / ADMIN：Telepy 的金鑰只能登入允許給你的帳號，先說清楚，免得按下去才被拒。
+                Below owner / ADMIN Telepy's key only logs in as accounts allowed to you: say so before the attempt. */}
+            {known && telepyKeyRefused(value, login, telepyLogins) ? (
+                <p className="mt-1 text-xs leading-snug text-warning" role="status">
+                    {t("lanAuth.hint.telepyNotAllowed", { login, accounts: (telepyLogins ?? []).join(", ") || "—" })}
+                </p>
+            ) : (
+                <p className="mt-1 text-xs leading-snug text-muted-foreground">{t(HINT[known ? value.kind : "telepy"])}</p>
+            )}
             <LanLoginDialog
                 isOpen={open}
                 onClose={() => setOpen(false)}

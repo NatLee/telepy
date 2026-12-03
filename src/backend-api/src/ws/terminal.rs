@@ -12,6 +12,7 @@
 //! - 斷線保留（`crate::terminal_detach`）：auth 之後先送 binary `{type:"shell", id, resumed, offset, reset, detach:{secs,by}, size}`；
 //!   socket 沒送 `{action:"end"}` 就斷了 → shell 照保留時間留著（0 = 立刻結束）；auth 帶 `resume: <id>`（+ 看過的
 //!   `offset`）接回並補送輸出。4015 = shell 已經不在、4016 = 在別的視窗接回去了。
+//! - 4018 = 區網那一跳用 Telepy 的金鑰登入不允許給這個人的帳號（owner / ADMIN 以外只能用允許的帳號）。
 //!
 //! Web terminal: a PTY channel on the shared device connection; the LAN hop is OpenSSH over a pool bridge. A shell
 //! outlives a dropped socket for the grace time and is resumed with `resume: <id>` (see `crate::terminal_detach`).
@@ -960,7 +961,20 @@ async fn open_shell(state: &AppState, user: &User, meta: &ClientMeta, msg: &Valu
                         }
                     }
                 }
-                _ => (LanAuth::Telepy, "Telepy's key".to_string()),
+                _ => {
+                    // 這條隧道的服務金鑰：不是 owner / ADMIN 的話，只能登入允許給他的帳號。
+                    // The tunnel's service key: below owner / ADMIN, only as an account allowed to this person.
+                    let tunnel = db::tunnels::by_id(&state.db, tunnel_id).await.ok().flatten();
+                    let ok = match &tunnel {
+                        Some(t) => permissions::may_hop_with_tunnel_key_for(&state.db, user.id, t, &login).await.unwrap_or(false),
+                        None => false,
+                    };
+                    if !ok {
+                        tracing::warn!(user = %user.username, lan_host = host.id, %login, "LAN terminal: Telepy's key refused for an account not allowed to this person");
+                        return Err(4018);
+                    }
+                    (LanAuth::Telepy, "Telepy's key".to_string())
+                }
             };
             lan_audit = Some(format!("Web terminal by {} to {}@{}:{} through {}@device with {}", user.username, login, host.address, host.ssh_port, username, auth_note));
             // 區網主機那一跳的 shell 不知道是什麼：不打任何東西，但要說清楚這裡不算。/ The hop's shell is unknown: say it isn't covered.
@@ -989,7 +1003,7 @@ async fn open_shell(state: &AppState, user: &User, meta: &ClientMeta, msg: &Valu
                 LanAuth::Telepy => crate::ssh::tunnel_keys::private(state, tunnel_id).await.and_then(|k| k.to_openssh(russh::keys::ssh_key::LineEnding::LF).ok()).map(|z| z.to_string()),
                 _ => None,
             };
-            let files = match prepare_lan_auth(&lan_auth, tunnel_key.as_deref(), Some(state.config.ssh_identity.as_path())) {
+            let files = match prepare_lan_auth(&lan_auth, tunnel_key.as_deref()) {
                 Ok(f) => f,
                 Err(e) => {
                     tracing::error!(error = %e, "Error preparing the LAN hop's credentials");

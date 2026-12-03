@@ -25,7 +25,7 @@ import { LanCommands } from "@/components/network/LanCommands";
 import { HostPorts } from "@/components/network/HostPorts";
 import { sessionLabel } from "@/components/network/TerminalDock";
 import { LanAuthSelect } from "@/components/tunnels/LanAuthField";
-import { TELEPY_AUTH, type LanAuth } from "@/lib/lanAuth";
+import { TELEPY_AUTH, telepyKeyLogins, type LanAuth } from "@/lib/lanAuth";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { desktopPorts } from "@/lib/desktop";
@@ -269,7 +269,7 @@ export function HostPanel({ host, tunnel, online, sessions, initialTab = "termin
                         {loginFields}
                         <div className="space-y-1.5">
                             <Label htmlFor="lan-auth">{t("lanAuth.label")}</Label>
-                            <LanAuthSelect id="lan-auth" tunnelId={tunnel.id} hostId={host.id} hostName={name} login={cleanLogin} value={auth} onChange={setAuth} />
+                            <LanAuthSelect id="lan-auth" tunnelId={tunnel.id} hostId={host.id} hostName={name} login={cleanLogin} value={auth} onChange={setAuth} telepyLogins={telepyKeyLogins(tunnel)} />
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
                             <SplitOpen

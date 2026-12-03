@@ -28,6 +28,7 @@ import { useTerminalConnect } from "@/hooks/useTerminalConnect";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { hasSsh, hostName } from "@/lib/lanConnect";
+import { telepyKeyLogins } from "@/lib/lanAuth";
 
 const CARD = "rounded-xl border border-border bg-card shadow-card";
 
@@ -135,7 +136,7 @@ export function TerminalConnectPage() {
                                     {host && tunnel && (
                                         <div className="sm:col-span-2 @3xl:col-span-1">
                                             <label htmlFor="term-auth" className="mb-1 block text-xs text-muted-foreground">{t("lanAuth.label")}</label>
-                                            <LanAuthSelect id="term-auth" tunnelId={tunnel.id} hostId={host.id} hostName={hostName(host)} login={login.trim()} value={auth} onChange={actions.setAuth} />
+                                            <LanAuthSelect id="term-auth" tunnelId={tunnel.id} hostId={host.id} hostName={hostName(host)} login={login.trim()} value={auth} onChange={actions.setAuth} telepyLogins={telepyKeyLogins(tunnel)} />
                                         </div>
                                     )}
                                 </div>

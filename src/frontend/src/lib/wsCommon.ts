@@ -34,7 +34,9 @@ export const SIGNED_OUT_CLOSE_CODE = 4010;
 export const FEATURE_DISABLED_CLOSE_CODE = 4012;
 // 4017 = 區網主機的檔案 session 已經關了，要從網路頁重新打開。/ 4017 = the LAN host's file session ended; open it again.
 export const LAN_FILES_GONE_CLOSE_CODE = 4017;
-export const NON_RETRYABLE_CLOSE_CODES = new Set([4000, 4001, 4002, 4003, 4004, 4006, 4009, SIGNED_OUT_CLOSE_CODE, FEATURE_DISABLED_CLOSE_CODE, LAN_FILES_GONE_CLOSE_CODE]);
+// 4018 = 區網跳板用 Telepy 的金鑰登入一個不允許給這個人的帳號。/ 4018 = Telepy's key for a LAN login not allowed to this person.
+export const LAN_KEY_NOT_ALLOWED_CLOSE_CODE = 4018;
+export const NON_RETRYABLE_CLOSE_CODES = new Set([4000, 4001, 4002, 4003, 4004, 4006, 4009, SIGNED_OUT_CLOSE_CODE, FEATURE_DISABLED_CLOSE_CODE, LAN_FILES_GONE_CLOSE_CODE, LAN_KEY_NOT_ALLOWED_CLOSE_CODE]);
 
 /** full-jitter 指數退避：delay ∈ [0, min(ceiling, base * 2^attempt)] */
 export function backoffDelay(attempt: number): number {

@@ -205,8 +205,9 @@ async fn lan_host_terminals_say_they_are_not_covered() {
     let app = &lab.app;
     let alice = lab.user("alice").await;
     let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], true).await;
-    let nas = lab.machine("nas", &[("admin", &[&lab.service])], false).await;
+    let nas = lab.machine("nas", &[("admin", &[])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
+    lab.trust_tunnel_key_on(&dev, &nas, "admin").await;
     lab.username(&alice, &dev, "ubuntu").await;
     let r = app.post(&format!("/api/reverse/server/{}/lan/hosts", dev.tunnel_id), Some(&alice.token), json!({"address": "127.0.0.1", "label": "nas", "username": "admin", "ssh_port": nas.port})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);

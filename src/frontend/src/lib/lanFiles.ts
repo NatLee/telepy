@@ -43,6 +43,7 @@ const ERRORS: Record<string, TranslationKey> = {
     lan_login: "lanFiles.err.loginInvalid",
     lan_password: "lanFiles.err.password",
     lan_credential: "lanFiles.err.credential",
+    lan_login_not_allowed: "lanFiles.err.keyNotAllowed",
     device_offline: "lanFiles.err.offline",
     no_account: "lanFiles.err.noAccount",
     feature_disabled: "lanFiles.err.feature",
@@ -52,9 +53,12 @@ export function lanFilesErrorKey(code: string | null | undefined): TranslationKe
     return code ? ERRORS[code] ?? null : null;
 }
 
-/** 那台主機不收 Telepy 的金鑰 / 存的登入：提議改打密碼。/ The host refused the key or saved login: offer a password. */
+/**
+ * 那台主機不收 Telepy 的金鑰 / 存的登入，或 Telepy 的金鑰不能登入這個帳號：提議改打密碼。
+ * The host refused the key or saved login, or Telepy's key may not be used for this login: offer a password.
+ */
 export function offerPassword(code: string | null | undefined, auth: LanAuth): boolean {
-    return code === "lan_files_login" && auth.kind !== "prompt";
+    return (code === "lan_files_login" || code === "lan_login_not_allowed") && auth.kind !== "prompt";
 }
 
 /** 錯誤的原文要不要也顯示（後端說了哪台、為什麼）。/ Whether the backend's own words add something. */
