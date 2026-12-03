@@ -4,8 +4,8 @@ example-*
 
 staticfiles/
 
-ssh/backend_ssh_key/id_rsa*
-ssh/backend_ssh_key/known_hosts*
+# the backend's old ssh client folder (no longer mounted); stays ignored so old checkouts never commit a key
+ssh/backend_ssh_key/
 
 # legacy OpenSSH container (removed); stays ignored so old checkouts never commit it
 ssh/root_ssh_key/

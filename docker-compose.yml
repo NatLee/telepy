@@ -132,8 +132,6 @@ services:
       - ./telepy-data:/data
       # Logging (telepy.log / error.log / ssh-gateway.log)
       - ./telepy-logs/backend:/logs
-      # SSH client config for hops to LAN hosts (the keys Telepy logs in with live in the database)
-      - ./ssh/backend_ssh_key:/root/.ssh
       # SSH gateway host keys (the backend creates missing ones at start, so the mount is writable)
       - ./ssh/ssh_host_keys:/config/ssh_host_keys
     ports:
