@@ -340,3 +340,71 @@ async fn a_device_that_forbids_the_destination_says_so() {
     assert_eq!((status, body["code"].as_str()), (StatusCode::FORBIDDEN, Some("device_refused_destination")), "{body}");
     assert!(body["error"].as_str().unwrap().contains(&format!("127.0.0.1:{shout}")), "{body}");
 }
+
+/// token 的目的地清單：只准清單上的（比對程式要求的名稱），其餘在碰到裝置之前就 403；建立時檢查欄位；關閉的那一行寫下擋了什麼。
+/// A token's destination list: only listed destinations pass (matched on the name the program asks for), the rest are
+/// refused with 403 before the device is touched; the field is checked on create; the close line says what was refused.
+#[tokio::test]
+async fn a_token_with_a_destination_list_reaches_only_those() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let base = lab.ws_base().await;
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], true).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let shout = shout_server().await;
+    let other = shout_server().await;
+
+    // 1) 欄位檢查。/ Field checks.
+    let r = app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "x", "scopes": ["ssh:exec"], "proxy_destinations": ["db:5432"], "expires_at": in_days(3)})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "a list needs proxy:use: {}", r.text);
+    assert!(r.json["proxy_destinations"].is_array(), "{}", r.text);
+    for list in [json!([]), json!(["db"]), json!(["fd00::5:22"]), json!([5432]), json!("db:5432")] {
+        let r = app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "x", "scopes": ["proxy:use"], "proxy_destinations": list, "expires_at": in_days(3)})).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{list}: {}", r.text);
+    }
+
+    // 2) 個人 token：只准 127.0.0.1:<shout>。/ A personal token allowed 127.0.0.1:<shout> only.
+    let r = app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "db only", "scopes": ["proxy:use"], "proxy_destinations": [format!("127.0.0.1:{shout}"), format!("127.0.0.1:{shout}")], "expires_at": in_days(3)})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    assert_eq!(r.json["token"]["proxy_destinations"], json!([format!("127.0.0.1:{shout}")]), "duplicates dropped");
+    let tok = r.json["secret"].as_str().unwrap().to_string();
+    let mut ws = dial(&base, Some(&tok), &format!("tunnel=box&host=127.0.0.1&port={shout}")).await.expect("listed");
+    assert_eq!(say(&mut ws, "listed").await, "LISTED");
+    let (status, body) = match dial(&base, Some(&tok), &format!("tunnel=box&host=127.0.0.1&port={other}")).await {
+        Ok(_) => panic!("another port is not on the list"),
+        Err(e) => e,
+    };
+    assert_eq!((status, body["code"].as_str()), (StatusCode::FORBIDDEN, Some("destination_not_allowed")), "{body}");
+    assert!(body["error"].as_str().unwrap().contains(&format!("127.0.0.1:{shout}")), "the refusal names what is allowed: {body}");
+    assert_eq!(refused(&base, Some(&tok), &format!("tunnel=box&host=localhost&port={shout}")).await, (StatusCode::FORBIDDEN, "destination_not_allowed".into()), "the name asked for counts, not what it resolves to");
+    assert_eq!(refused(&base, Some(&tok), "tunnel=box&host=www.google.com&port=443").await, (StatusCode::FORBIDDEN, "destination_not_allowed".into()));
+    assert_eq!(app.get("/api/proxy/tunnels", Some(&tok)).await.json["destinations"], json!([format!("127.0.0.1:{shout}")]));
+    assert_eq!(app.get("/api/auth/user/profile", Some(&tok)).await.json["credential"]["proxy_destinations"], json!([format!("127.0.0.1:{shout}")]));
+    let s = &app.get("/api/proxy/sessions", Some(&tok)).await.json[0];
+    assert_eq!((s["refused"].as_u64(), s["destinations"].clone()), (Some(3), json!([format!("127.0.0.1:{shout}")])), "{s}");
+    let sid = s["id"].as_str().unwrap().to_string();
+    assert_eq!(app.delete(&format!("/api/proxy/sessions/{sid}"), Some(&alice.token)).await.status, StatusCode::OK);
+    let close = events(app, dev.tunnel_id, "proxy_close").await.pop().unwrap();
+    assert!(close.contains("3 refused") && close.contains(&format!("127.0.0.1:{other}")) && close.contains("www.google.com:443"), "{close}");
+    let created = sqlx::query_scalar::<_, String>("SELECT message FROM telepy_gateway_event WHERE event = 'api_token' ORDER BY id DESC LIMIT 1").fetch_one(&app.state.db.read).await.unwrap();
+    assert!(created.contains(&format!("proxy only to 127.0.0.1:{shout}")), "{created}");
+
+    // 3) 通道 token，`host:*`：那台主機的任何埠。/ A tunnel token with `host:*`: any port on that host.
+    let r = app.post(&format!("/api/reverse/server/{}/machine-tokens", dev.tunnel_id), Some(&alice.token), json!({"name": "lan", "scopes": ["proxy:use"], "account": "ubuntu", "proxy_destinations": ["LOCALHOST:*"], "expires_at": in_days(3)})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    assert_eq!(r.json["token"]["proxy_destinations"], json!(["localhost:*"]));
+    let machine = r.json["secret"].as_str().unwrap().to_string();
+    for port in [shout, other] {
+        let mut ws = dial(&base, Some(&machine), &format!("host=localhost&port={port}&tunnel=box")).await.expect("any port on localhost");
+        assert_eq!(say(&mut ws, "any").await, "ANY");
+    }
+    assert_eq!(refused(&base, Some(&machine), &format!("tunnel=box&host=127.0.0.1&port={shout}")).await, (StatusCode::FORBIDDEN, "destination_not_allowed".into()));
+
+    // 4) 沒給清單 = 不限（照舊）。/ No list = anywhere, as before.
+    let (open_tok, _) = token(app, &alice.token, json!({"name": "open", "scopes": ["proxy:use"], "expires_at": in_days(3)})).await;
+    let mut ws = dial(&base, Some(&open_tok), &format!("tunnel=box&host=localhost&port={other}")).await.expect("no list");
+    assert_eq!(say(&mut ws, "open").await, "OPEN");
+    assert_eq!(app.get("/api/proxy/tunnels", Some(&open_tok)).await.json["destinations"], Value::Null);
+}

@@ -37,7 +37,7 @@ export interface CredentialItem {
     prefix?: string;
     prefixTitle?: string;
     status?: { text: string; tone: "success" | "warning" | "muted" };
-    notes?: { text: string; title?: string; tone: "primary" | "warning" }[];
+    notes?: { text: string; title?: string; tone: "primary" | "warning" | "muted" }[];
     /** 已撤銷 / 到期：整列變淡。/ Revoked / expired: the row is dimmed. */
     dim?: boolean;
     scopes: string[];
@@ -63,7 +63,7 @@ const COLS = "minmax(0,1.7fr) minmax(0,1.2fr) minmax(0,1fr) minmax(0,1.1fr) minm
 const TONE = { warning: "text-warning", danger: "text-destructive", muted: "text-muted-foreground" } as const;
 
 const DOT = { success: "bg-success", warning: "bg-warning", muted: "bg-muted-foreground/50" } as const;
-const NOTE = { primary: "text-primary", warning: "text-warning" } as const;
+const NOTE = { primary: "text-primary", warning: "text-warning", muted: "text-muted-foreground" } as const;
 
 /** 權限一句話：全部 / 只讀 / 幾項中的幾項。/ The scopes in one phrase. */
 function useScopePhrase() {

@@ -16,6 +16,8 @@ export interface NewMachineTokenBody {
     scopes: string[];
     account: string;
     expires_at: string;
+    /** 只有勾了 proxy:use 才送；null = 不限。/ Sent only with proxy:use; null = anywhere. */
+    proxy_destinations?: string[] | null;
 }
 
 export type MachineCreateResult = { ok: true; token: MachineToken; secret: string } | { ok: false; errors: Record<string, string>; message?: string } | { ok: false; cancelled: true };

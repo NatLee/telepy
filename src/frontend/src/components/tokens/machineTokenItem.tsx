@@ -9,7 +9,7 @@
 import React from "react";
 import { Server } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { tokenState, type TokenState } from "@/lib/apiTokens";
+import { destinationsNote, tokenState, type TokenState } from "@/lib/apiTokens";
 import type { MachineToken } from "@/lib/machineTokens";
 import type { TranslationKey } from "@/locales/en";
 import type { CredentialItem } from "./CredentialList";
@@ -52,6 +52,8 @@ export function useMachineTokenItem() {
             status: { text: t(STATE[state].key), tone: STATE[state].tone },
             notes: [
                 ...(tok.sessions > 0 ? [{ text: t("tokens.sessions", { count: tok.sessions }), tone: "primary" as const }] : []),
+                // 代理只准連到清單上的。/ The proxy may connect to the listed destinations only.
+                ...((n) => (n ? [{ text: "one" in n ? t("tokens.dest.noteOne", { dest: n.one }) : t("tokens.dest.noteMany", { count: n.count }), title: (tok.proxy_destinations ?? []).join(", "), tone: "muted" as const }] : []))(destinationsNote(tok.proxy_destinations)),
                 ...(live && tok.account_missing ? [{ text: t("machineTokens.accountMissing", { account: tok.account ?? "" }), tone: "warning" as const }] : []),
                 ...(live && tok.unused_too_long ? [{ text: t("tokens.unusedFor", { days: tok.idle_days ?? 0 }), title: t("tokens.unusedForTitle", { days: tok.idle_days ?? 0 }), tone: "warning" as const }] : []),
             ],

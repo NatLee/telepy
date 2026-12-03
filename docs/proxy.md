@@ -114,16 +114,18 @@ If no proxy address is set, nothing is lost: the device proxy rides WebSockets o
 
 All connections of one token (or app) through one tunnel as one device account form a **proxy session**.
 
-- Opening and closing a session each write one line to the tunnel's log. The closing line says how many connections there were, how much was sent and received, and where they went (the first 20 destinations).
+- Opening and closing a session each write one line to the tunnel's log. The closing line says how many connections there were, how much was sent and received, and where they went (the first 20 destinations). For a token with a destination list it also says how many connections the list refused, and to where.
 - Open sessions are listed on the API page's Proxy tab, where the person, the tunnel's owner or an administrator can end one. Ending it cuts every connection at once.
 - Telepy looks again every 10 seconds. A revoked token, a disabled account, a removed share, an account taken off the tunnel, the feature or the site switch turned off: any of these cuts the session.
 - Telepy never looks inside the connections. An HTTPS connection stays encrypted between your program and the site.
 
 ## Keeping a device to one destination
 
-A token with `proxy:use` reaches whatever the device can reach: its network, its own localhost and the internet. When a device is only there so programs can get to one service, say a database, tell its sshd so. A leaked token then opens that database and nothing else, which is bad enough.
+A token with `proxy:use` reaches whatever the device can reach: its network, its own localhost and the internet. When a device is only there so programs can get to one service, say a database, tell its sshd so. A leaked token then opens that database and nothing else, which is bad enough. There are two places to say it, and they stack.
 
-In the device's `sshd_config`, for the account Telepy logs in as (here `deploy`):
+**On the token.** When you create a token (personal or tunnel token) and tick `proxy:use`, **Where the proxy may connect** offers **Only these destinations**: one `host:port` per line, or `host:*` for any port. Telepy checks each connection against the list before anything reaches the device and refuses the rest with `destination_not_allowed`, so the list holds even when the device's sshd forwards anywhere. It matches the name the program asks for: `postgres:5432` and `10.0.0.5:5432` are different entries, even when one is the other. A list can't be edited afterwards; make a new token. It covers the proxy only: a token that also has `browser:use` or `network:scan` reaches past it through those, and the dialog says so when they are ticked.
+
+**On the device.** In the device's `sshd_config`, for the account Telepy logs in as (here `deploy`):
 
 ```
 Match User deploy
@@ -151,6 +153,7 @@ A destination the device refuses comes back as `device_refused_destination` with
 | `proxy_disabled` | An administrator turned it off; it is switched back on in Site settings → Device proxy |
 | `token_scope` | Run `telepy login` again (an older sign-in lacks the permission), or make a token with `proxy:use` ticked |
 | `step_up_refused` | That tunnel asks for verification before every session. Use the web or ssh for it |
+| `destination_not_allowed` | The token has a destination list and this one is not on it. Ask for the name exactly as listed, or make a new token |
 | `device_refused_destination` | The device's sshd doesn't forward there (`PermitOpen`, or `AllowTcpForwarding` off for that account). Use a destination it lists, or add it in its `sshd_config` |
 | `connect_failed` | Nothing answers at that `host:port` as seen from the device, or a firewall drops it. Try it on the device: `nc -vz host port` |
 | A page loads its text but not its pictures | The page needs more connections than the limit allows. Raise it in Site settings → Device proxy |

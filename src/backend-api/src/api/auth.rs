@@ -243,6 +243,7 @@ async fn profile(State(state): State<AppState>, AuthUser(user): AuthUser, d: cra
                 "name": p.client_name,
                 "scopes": p.scopes,
                 "tunnel_ids": p.tunnel_ids,
+                "proxy_destinations": p.proxy_destinations.as_deref().map(crate::proxy::destinations::shown_list),
                 "expires_at": expires_at,
                 "never_expires": never_expires,
             })

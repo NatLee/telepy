@@ -21,6 +21,7 @@
 //! open and one at close (connections, bytes, where they went).
 
 
+pub mod destinations;
 pub mod listener;
 pub mod request;
 
@@ -118,6 +119,14 @@ pub fn close_summary(who: &str, client: &str, account: &str, reason: &str, conne
     s
 }
 
+/// 關閉那一行的尾巴：被 token 的清單擋下幾次、擋了哪些。/ The close line's tail: how often the token's list refused, and what.
+pub fn refused_note(count: u64, targets: &[String]) -> String {
+    if count == 0 {
+        return String::new();
+    }
+    format!("; {count} refused (not on the token's destination list): {}", targets.join(", "))
+}
+
 type Key = (Credential, i64, String);
 
 /// 一個（憑證、通道、帳號）底下的所有代理連線。/ Everything one (credential, tunnel, account) has open.
@@ -139,6 +148,10 @@ pub struct ProxySession {
     up: AtomicU64,
     down: AtomicU64,
     targets: Mutex<(Vec<String>, usize)>,
+    /// token 的目的地清單（None = 不限）。/ The token's destination list (None = anywhere).
+    pub destinations: Option<Vec<destinations::Dest>>,
+    /// 被清單擋下的：前幾個不同的目的地 + 總次數。/ Refused by the list: the first distinct destinations and how many times in all.
+    refused: Mutex<(Vec<String>, u64)>,
     lease: Arc<Lease>,
     resolver: Resolver,
     closed: AtomicBool,
@@ -178,6 +191,15 @@ impl ProxySession {
         }
     }
 
+    fn note_refused(&self, target: &str) {
+        if let Ok(mut r) = self.refused.lock() {
+            r.1 += 1;
+            if r.0.len() < MAX_TARGETS && !r.0.iter().any(|x| x == target) {
+                r.0.push(target.to_string());
+            }
+        }
+    }
+
     pub fn json(&self, tz_offset_minutes: i32) -> Value {
         let (targets, more) = self.targets.lock().map(|t| (t.0.clone(), t.1)).unwrap_or_default();
         json!({
@@ -197,6 +219,8 @@ impl ProxySession {
             "bytes_down": self.down.load(Ordering::Relaxed),
             "targets": targets,
             "targets_more": more,
+            "destinations": self.destinations.as_deref().map(destinations::shown_list),
+            "refused": self.refused.lock().map(|r| r.1).unwrap_or(0),
         })
     }
 
@@ -210,6 +234,18 @@ impl ProxySession {
         }
         if !valid_host(host) || port == 0 {
             return Err(ProxyError::new(StatusCode::BAD_REQUEST, "bad_target", "The destination must be host:port, with a plain host name or address."));
+        }
+        // token 的目的地清單：在碰到裝置之前就擋，記下來（關閉時寫進通道紀錄）。/ The token's list: refused before the device is touched, and noted for the close event.
+        if let Some(list) = self.destinations.as_deref() {
+            if !destinations::allows(list, host, port) {
+                let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
+                self.note_refused(&target);
+                return Err(ProxyError::new(
+                    StatusCode::FORBIDDEN,
+                    "destination_not_allowed",
+                    format!("This token may only connect to {}; {target} is not on its list.", destinations::shown_list(list).join(", ")),
+                ));
+            }
         }
         // 先占位再連：一次湧進來的連線不會超過上限。/ Take the slot before connecting, so a burst can't exceed the limit.
         if self.open.fetch_add(1, Ordering::SeqCst) >= max {
@@ -401,6 +437,8 @@ pub async fn authorize(state: &AppState, p: &McpPrincipal, tunnel: &str, account
         up: AtomicU64::new(0),
         down: AtomicU64::new(0),
         targets: Mutex::new((Vec::new(), 0)),
+        destinations: p.proxy_destinations.clone(),
+        refused: Mutex::new((Vec::new(), 0)),
         lease: Arc::new(lease),
         resolver: Resolver::new(),
         closed: AtomicBool::new(false),
@@ -435,7 +473,9 @@ pub async fn close(state: &AppState, session: &Arc<ProxySession>, reason: &str) 
     }
     let _ = session.stop.send(Some(reason.to_string()));
     let (targets, more) = session.targets.lock().map(|t| (t.0.clone(), t.1)).unwrap_or_default();
-    let msg = close_summary(&session.user_name, &session.client_name, &session.account, reason, session.total.load(Ordering::Relaxed), session.up.load(Ordering::Relaxed), session.down.load(Ordering::Relaxed), &targets, more);
+    let mut msg = close_summary(&session.user_name, &session.client_name, &session.account, reason, session.total.load(Ordering::Relaxed), session.up.load(Ordering::Relaxed), session.down.load(Ordering::Relaxed), &targets, more);
+    let (refused, refused_count) = session.refused.lock().map(|r| (r.0.clone(), r.1)).unwrap_or_default();
+    msg.push_str(&refused_note(refused_count, &refused));
     state.gateway.event("proxy_close", None, None, Some(session.tunnel_id), msg).await;
     notify(state, session, "PROXY-SESSION-CLOSED", Some(reason));
     true
@@ -541,5 +581,7 @@ mod tests {
         let s = close_summary("bob", "Acme app", "root", "revoked", 0, 0, 0, &[], 0);
         assert!(s.ends_with("0 B received"), "{s}");
         assert!(close_summary("bob", "x", "root", "idle", 30, 1, 1, &["a:1".into()], 4).ends_with("to a:1 and 4 more"));
+        assert_eq!(refused_note(0, &[]), "");
+        assert_eq!(refused_note(3, &["www.google.com:443".into(), "10.0.0.9:22".into()]), "; 3 refused (not on the token's destination list): www.google.com:443, 10.0.0.9:22");
     }
 }

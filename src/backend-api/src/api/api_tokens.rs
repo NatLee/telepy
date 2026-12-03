@@ -77,6 +77,28 @@ pub(crate) fn summary_json(s: Option<&db::api_calls::Summary>) -> Value {
     })
 }
 
+/// 建立 token 時的 `proxy_destinations`：沒給 / null = 代理可連任何地方；給了清單就只准那些，而且 token 必須有 `proxy:use`。
+/// `proxy_destinations` on create: missing / null = the proxy may go anywhere; a list allows only those, and needs `proxy:use`.
+pub(crate) fn destinations_field(body: &Value, scopes: &[String]) -> ApiResult<Option<Vec<crate::proxy::destinations::Dest>>> {
+    const F: &str = "proxy_destinations";
+    match body.get(F) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(a)) => {
+            if !scopes.iter().any(|s| s == "proxy:use") {
+                return Err(ApiError::field(F, "Only a token with proxy:use has proxy destinations."));
+            }
+            let items = a.iter().map(|v| v.as_str().map(str::to_string)).collect::<Option<Vec<String>>>().ok_or_else(|| ApiError::field(F, "Expected a list of host:port strings."))?;
+            crate::proxy::destinations::parse_list(&items).map(Some).map_err(|e| ApiError::field(F, e))
+        }
+        Some(_) => Err(ApiError::field(F, "Expected a list of host:port strings, or null for any destination.")),
+    }
+}
+
+/// 事件文字裡的目的地：「; proxy only to a, b」或空字串。/ The destinations in an event line: "; proxy only to a, b", or nothing.
+pub(crate) fn destinations_note(list: Option<&[crate::proxy::destinations::Dest]>) -> String {
+    list.map(|l| format!("; proxy only to {}", crate::proxy::destinations::shown_list(l).join(", "))).unwrap_or_default()
+}
+
 pub(crate) async fn token_json(state: &AppState, t: &ApiToken) -> Value {
     let mut v = token_json_bare(state, t).await;
     let sums = db::api_calls::summaries(&state.db, &[t.id]).await.unwrap_or_default();
@@ -104,6 +126,8 @@ pub(crate) async fn token_json_bare(state: &AppState, t: &ApiToken) -> Value {
         "prefix": t.prefix,
         "scopes": t.scopes(),
         "tunnels": tunnels,
+        // 裝置代理只准連到這些（null = 不限）。/ Where the device proxy may connect (null = anywhere).
+        "proxy_destinations": t.destination_list().map(|l| crate::proxy::destinations::shown_list(&l)),
         // 不會到期 = null + `never_expires`。/ Never expires = null plus `never_expires`.
         "expires_at": t.expires_iso(),
         "never_expires": t.never_expires(),
@@ -195,6 +219,7 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
         }
         Some(_) => return Err(ApiError::field("tunnel_ids", "Expected a list of tunnel ids or null.")),
     };
+    let destinations = destinations_field(&body, &scopes)?;
     if db::api_tokens::active_count(&state.db, me.id).await? >= MAX_PER_USER {
         return Err(ApiError::field("name", format!("You already have {MAX_PER_USER} tokens. Revoke one first.")));
     }
@@ -206,12 +231,12 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     let scope = scopes.join(" ");
     let row = db::api_tokens::create(
         &state.db,
-        db::api_tokens::NewToken { user_id: me.id, name: &name, prefix: &prefix, token_hash: &hash, scope: &scope, tunnel_ids: tunnel_ids.as_deref(), expires_at: &expires_db, machine: None },
+        db::api_tokens::NewToken { user_id: me.id, name: &name, prefix: &prefix, token_hash: &hash, scope: &scope, tunnel_ids: tunnel_ids.as_deref(), expires_at: &expires_db, machine: None, proxy_destinations: destinations.as_deref() },
     )
     .await?;
     state.api_tokens.invalidate();
     let tunnels = tunnel_ids.as_ref().map(|ids| format!("{} tunnel(s)", ids.len())).unwrap_or_else(|| "every tunnel".into());
-    state.gateway.event("api_token", None, None, None, format!("{} created the API token \"{name}\" ({prefix}…; {scope}; {tunnels}; {})", me.username, row.expires_iso().map(|at| format!("expires {at}")).unwrap_or_else(|| "never expires".into()))).await;
+    state.gateway.event("api_token", None, None, None, format!("{} created the API token \"{name}\" ({prefix}…; {scope}{}; {tunnels}; {})", me.username, destinations_note(destinations.as_deref()), row.expires_iso().map(|at| format!("expires {at}")).unwrap_or_else(|| "never expires".into()))).await;
     Ok((StatusCode::CREATED, Json(json!({ "token": token_json(&state, &row).await, "secret": secret }))))
 }
 

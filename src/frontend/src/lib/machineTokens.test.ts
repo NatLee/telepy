@@ -5,9 +5,16 @@ import { filterAccounts, firstAccount, machineExamples, machineLanes, machineRea
 test("the ticked scopes say how far the token reaches", () => {
     assert.deepEqual(machineReach(["tunnels:read"]), { device: "view", lan: false, internet: false });
     assert.deepEqual(machineReach(["tunnels:read", "ssh:exec"]), { device: "login", lan: false, internet: false });
-    assert.deepEqual(machineReach(["tunnels:read", "network:scan"]), { device: "login", lan: true, internet: false });
-    assert.deepEqual(machineReach(["tunnels:read", "ssh:files", "proxy:use"]), { device: "login", lan: true, internet: true });
-    assert.deepEqual(machineReach(["browser:use"]), { device: "login", lan: true, internet: true });
+    assert.deepEqual(machineReach(["tunnels:read", "network:scan"]), { device: "login", lan: "open", internet: false });
+    assert.deepEqual(machineReach(["tunnels:read", "ssh:files", "proxy:use"]), { device: "login", lan: "open", internet: "open" });
+    assert.deepEqual(machineReach(["browser:use"]), { device: "login", lan: "open", internet: "open" });
+});
+
+test("a destination list narrows the proxy, not the browser or the scan", () => {
+    assert.deepEqual(machineReach(["tunnels:read", "proxy:use"], true), { device: "login", lan: "listed", internet: "listed" });
+    assert.deepEqual(machineReach(["proxy:use", "network:scan"], true), { device: "login", lan: "open", internet: "listed" });
+    assert.deepEqual(machineReach(["proxy:use", "browser:use"], true), { device: "login", lan: "open", internet: "open" });
+    assert.deepEqual(machineReach(["ssh:exec"], true), { device: "login", lan: false, internet: false }, "a list without the proxy changes nothing");
 });
 
 test("the first account is the tunnel's default, else the only one", () => {

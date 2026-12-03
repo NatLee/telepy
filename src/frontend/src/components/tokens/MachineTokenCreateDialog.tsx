@@ -23,6 +23,8 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Section } from "@/components/ui/section";
 import { ScopeChoices } from "@/components/oauth/ConsentSections";
+import { ProxyDestinationsField } from "@/components/tokens/ProxyDestinationsField";
+import { destinationsValue, parseDestinations } from "@/lib/proxyDestinations";
 import type { MachineCreateResult, NewMachineTokenBody } from "@/hooks/useMachineTokens";
 import { useI18n } from "@/lib/i18n";
 import { MACHINE_DEFAULT_SCOPES, MACHINE_REQUIRED_SCOPES, firstAccount, machineExamples, toggleMachineScope, type MachineTokenRules } from "@/lib/machineTokens";
@@ -65,13 +67,19 @@ export function MachineTokenCreateDialog({
     const [busy, setBusy] = useState(false);
     const [created, setCreated] = useState<{ name: string; secret: string; scopes: string[] } | null>(null);
 
-    const valid = name.trim() !== "" && account !== "" && scopes.length > 0 && expiresAt !== undefined;
+    // 裝置代理的目的地：勾了 proxy:use 才有。/ The device proxy's destinations: only with proxy:use.
+    const [destMode, setDestMode] = useState<"any" | "only">("any");
+    const [destText, setDestText] = useState("");
+    const proxy = scopes.includes("proxy:use");
+    const destinations = proxy ? destinationsValue(destMode, destText) : null;
+    const shownDestinations = proxy && destMode === "only" ? parseDestinations(destText).list : null;
+    const valid = name.trim() !== "" && account !== "" && scopes.length > 0 && expiresAt !== undefined && destinations !== undefined;
 
     const submit = async () => {
         if (!valid || !expiresAt) return;
         setBusy(true);
         setMessage(null);
-        const r = await onCreate({ name: name.trim(), scopes, account, expires_at: expiresAt });
+        const r = await onCreate({ name: name.trim(), scopes, account, expires_at: expiresAt, ...(proxy ? { proxy_destinations: destinations } : {}) });
         setBusy(false);
         if (r.ok) {
             setCreated({ name: r.token.name, secret: r.secret, scopes: r.token.scopes });
@@ -153,10 +161,11 @@ export function MachineTokenCreateDialog({
                             warnBeyond={t("machineTokens.beyond")}
                         />
                         {errors.scopes && <p className="text-xs text-destructive">{errors.scopes}</p>}
-                        <MachineReach tunnelName={tunnelName} account={account} scopes={scopes} className="@3xl:hidden" />
+                        {proxy && <ProxyDestinationsField mode={destMode} text={destText} onMode={setDestMode} onText={setDestText} scopes={scopes} error={errors.proxy_destinations} />}
+                        <MachineReach tunnelName={tunnelName} account={account} scopes={scopes} destinations={shownDestinations} className="@3xl:hidden" />
                         <TokenExpiryField limits={rules.limits} onChange={setExpiresAt} error={errors.expires_at} />
                     </div>
-                    <MachineReach tunnelName={tunnelName} account={account} scopes={scopes} className="sticky top-0 hidden @3xl:block" />
+                    <MachineReach tunnelName={tunnelName} account={account} scopes={scopes} destinations={shownDestinations} className="sticky top-0 hidden @3xl:block" />
                 </div>
             </div>
         </Modal>

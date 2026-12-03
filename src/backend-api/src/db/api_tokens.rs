@@ -31,11 +31,18 @@ pub struct ApiToken {
     pub machine_tunnel_id: Option<i64>,
     /// 誰建立的（通道 token 才記；個人 token 的建立者就是 `user_id`）。/ Who made it (tunnel tokens only).
     pub created_by: Option<i64>,
+    /// 裝置代理的目的地清單（JSON）；NULL = 不限。/ The device proxy's destination list (JSON); NULL = anywhere.
+    pub proxy_destinations: Option<String>,
 }
 
 impl ApiToken {
     pub fn tunnel_id_list(&self) -> Option<Vec<i64>> {
         self.tunnel_ids.as_deref().map(|s| serde_json::from_str(s).unwrap_or_default())
+    }
+    /// None = 代理可以連到任何地方；Some = 只有清單上的（讀不懂的清單是空的，什麼都不准）。
+    /// None = the proxy may go anywhere; Some = only the listed ones (an unreadable list is empty: nothing allowed).
+    pub fn destination_list(&self) -> Option<Vec<crate::proxy::destinations::Dest>> {
+        self.proxy_destinations.as_deref().map(crate::proxy::destinations::from_db)
     }
     pub fn scopes(&self) -> Vec<String> {
         self.scope.split_whitespace().map(str::to_string).collect()
@@ -65,7 +72,7 @@ impl ApiToken {
 }
 
 const T: &str = "telepy_api_token";
-const COLS: &str = "id, user_id, name, prefix, token_hash, scope, tunnel_ids, expires_at, created_at, last_used_at, last_used_ip, revoked_at, call_count, machine_tunnel_id, created_by";
+const COLS: &str = "id, user_id, name, prefix, token_hash, scope, tunnel_ids, expires_at, created_at, last_used_at, last_used_ip, revoked_at, call_count, machine_tunnel_id, created_by, proxy_destinations";
 
 pub struct NewToken<'a> {
     pub user_id: i64,
@@ -77,11 +84,13 @@ pub struct NewToken<'a> {
     pub expires_at: &'a str,
     /// 通道 token 的隧道與建立者。/ A tunnel token's tunnel and creator.
     pub machine: Option<(i64, i64)>,
+    /// 裝置代理的目的地清單；None = 不限。/ The device proxy's destinations; None = anywhere.
+    pub proxy_destinations: Option<&'a [crate::proxy::destinations::Dest]>,
 }
 
 pub async fn create(db: &Db, new: NewToken<'_>) -> sqlx::Result<ApiToken> {
     let tunnels = new.tunnel_ids.map(|ids| serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_string()));
-    let id = sqlx::query(&format!("INSERT INTO {T} (user_id, name, prefix, token_hash, scope, tunnel_ids, expires_at, created_at, machine_tunnel_id, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))
+    let id = sqlx::query(&format!("INSERT INTO {T} (user_id, name, prefix, token_hash, scope, tunnel_ids, expires_at, created_at, machine_tunnel_id, created_by, proxy_destinations) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"))
         .bind(new.user_id)
         .bind(new.name)
         .bind(new.prefix)
@@ -92,6 +101,7 @@ pub async fn create(db: &Db, new: NewToken<'_>) -> sqlx::Result<ApiToken> {
         .bind(now_db())
         .bind(new.machine.map(|m| m.0))
         .bind(new.machine.map(|m| m.1))
+        .bind(new.proxy_destinations.map(crate::proxy::destinations::to_db))
         .execute(&db.write)
         .await?
         .last_insert_rowid();

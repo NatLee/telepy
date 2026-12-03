@@ -273,6 +273,7 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     if scopes.iter().any(|s| s == api_tokens::MANAGE) {
         return Err(ApiError::field("scopes", "A tunnel token can't manage the tunnel (tunnels:manage)."));
     }
+    let destinations = super::api_tokens::destinations_field(&body, &scopes)?;
     let accounts: Vec<String> = db::tunnels::usernames_for_tunnel(&state.db, t.id).await?.into_iter().map(|u| u.username).collect();
     let account = body.get("account").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
     if account.is_empty() {
@@ -295,12 +296,12 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     let machine = db::machines::create(&state.db, t.id, &account, me.id, &db::machines::base_name(&t.host_friendly_name, &name)).await?;
     let row = db::api_tokens::create(
         &state.db,
-        db::api_tokens::NewToken { user_id: machine.user_id, name: &name, prefix: &prefix, token_hash: &hash, scope: &scope, tunnel_ids: Some(&[t.id]), expires_at: &expires_db, machine: Some((t.id, me.id)) },
+        db::api_tokens::NewToken { user_id: machine.user_id, name: &name, prefix: &prefix, token_hash: &hash, scope: &scope, tunnel_ids: Some(&[t.id]), expires_at: &expires_db, machine: Some((t.id, me.id)), proxy_destinations: destinations.as_deref() },
     )
     .await?;
     state.api_tokens.invalidate();
     let life = row.expires_iso().map(|at| format!("expires {at}")).unwrap_or_else(|| "never expires".into());
-    state.gateway.event("machine_token", None, None, Some(t.id), format!("{} created the tunnel token \"{name}\" ({prefix}…; {scope}; account {account}; {life})", me.username)).await;
+    state.gateway.event("machine_token", None, None, Some(t.id), format!("{} created the tunnel token \"{name}\" ({prefix}…; {scope}{}; account {account}; {life})", me.username, super::api_tokens::destinations_note(destinations.as_deref()))).await;
     Ok((StatusCode::CREATED, Json(json!({ "token": machine_json(&state, &row, &accounts).await?, "secret": secret }))))
 }
 

@@ -88,6 +88,8 @@ async fn tunnels(State(state): State<AppState>, AuthUser(me): AuthUser, d: Deleg
         "max_connections": settings.proxy_max_connections,
         "idle_seconds": proxy::IDLE.as_secs(),
         "endpoints": endpoints(&state, &headers),
+        // 這把 token 只准連到哪些（null = 不限；網頁登入永遠 null）。/ Where this token may connect (null = anywhere; always null for a web sign-in).
+        "destinations": d.0.as_ref().and_then(|p| p.proxy_destinations.as_deref()).map(proxy::destinations::shown_list),
         "tunnels": out,
     })))
 }

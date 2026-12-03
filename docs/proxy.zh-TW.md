@@ -114,16 +114,18 @@ curl -x "https://box:$TELEPY_TOKEN@proxy.example.com:8444" https://ifconfig.me
 
 同一把 token（或同一個 app）經同一條通道、用同一個裝置帳號開的所有連線，算一個**代理 session**。
 
-- session 開啟與關閉時，各在通道的紀錄寫一行。關閉那一行會寫連了幾條、送出與收到多少，以及連去了哪裡（前 20 個目的地）。
+- session 開啟與關閉時，各在通道的紀錄寫一行。關閉那一行會寫連了幾條、送出與收到多少，以及連去了哪裡（前 20 個目的地）。token 有目的地清單時，還會寫清單擋下了幾條連線、擋了哪些。
 - 開著的 session 列在 API 頁的「代理」分頁，本人、通道擁有者或管理員都能結束它。結束會立刻切斷它的所有連線。
 - Telepy 每 10 秒重新檢查一次。token 被撤銷、帳號被停用、分享被收回、裝置帳號被移除、功能或全站開關被關掉，任何一項都會切斷 session。
 - Telepy 不會看連線的內容。HTTPS 連線從你的程式到網站之間一直是加密的。
 
 ## 讓裝置只通往一個服務
 
-勾了 `proxy:use` 的 token，裝置到得了的地方它都到得了：裝置的區網、裝置自己的 localhost，還有網際網路。如果這台裝置只是讓程式連到某個服務（例如一個資料庫），就在它的 sshd 裡寫清楚。這樣 token 外流時，被打開的只有那個資料庫，雖然這樣也夠糟了。
+勾了 `proxy:use` 的 token，裝置到得了的地方它都到得了：裝置的區網、裝置自己的 localhost，還有網際網路。如果這台裝置只是讓程式連到某個服務（例如一個資料庫），就在它的 sshd 裡寫清楚。這樣 token 外流時，被打開的只有那個資料庫，雖然這樣也夠糟了。有兩個地方可以寫，兩個可以一起用。
 
-在裝置的 `sshd_config` 裡，針對 Telepy 登入用的帳號（這裡是 `deploy`）：
+**寫在 token 上。** 建立 token（個人或通道 token）時勾了 `proxy:use`，「代理可以連到哪裡」就可以選「只准這些目的地」：一行一個 `host:port`，或用 `host:*` 允許任何埠。每條連線 Telepy 都會在碰到裝置之前先比對清單，不在清單上的回 `destination_not_allowed`，所以就算裝置的 sshd 什麼都轉送，清單照樣有效。比對的是程式要求的名稱：`postgres:5432` 跟 `10.0.0.5:5432` 是兩項，即使它們指的是同一台。清單建立後不能改，要換就建一把新的。它只管代理：同時勾了 `browser:use` 或 `network:scan` 的 token，還是能透過它們走到清單以外，勾的時候對話框會提醒。
+
+**寫在裝置上。** 在裝置的 `sshd_config` 裡，針對 Telepy 登入用的帳號（這裡是 `deploy`）：
 
 ```
 Match User deploy
@@ -151,6 +153,7 @@ Match User deploy
 | `proxy_disabled` | 管理員把它關掉了，到「網站設定 → 裝置代理」開回來 |
 | `token_scope` | 再執行一次 `telepy login`（比較早的登入沒有這個權限），或建一把勾了 `proxy:use` 的 token |
 | `step_up_refused` | 那條通道要求每次連線前先驗證，請改用網頁或 ssh |
+| `destination_not_allowed` | 這把 token 有目的地清單，這個目的地不在上面。照清單上的寫法連，或建一把新的 token |
 | `device_refused_destination` | 裝置的 sshd 不轉送到那裡（`PermitOpen`，或那個帳號的 `AllowTcpForwarding` 關著）。改用它列出的目的地，或在它的 `sshd_config` 加上去 |
 | `connect_failed` | 從裝置看出去，那個 `host:port` 沒有回應，或被防火牆擋掉。在裝置上試試：`nc -vz host port` |
 | 網頁的文字出來了，圖片沒出來 | 這個網頁需要的連線數超過上限，到「網站設定 → 裝置代理」調高 |

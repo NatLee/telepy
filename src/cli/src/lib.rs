@@ -1230,6 +1230,12 @@ fn refuse_machine(api: &Api, command: &str) -> Result<()> {
     }
 }
 
+/// 憑證的代理目的地清單，給人看的一行（沒有清單 = None）。/ A credential's proxy destinations as one line (None = no list).
+fn destinations_of(c: &Value) -> Option<String> {
+    let list: Vec<&str> = c["proxy_destinations"].as_array()?.iter().filter_map(Value::as_str).collect();
+    Some(list.join(", "))
+}
+
 fn whoami(api: &Api, as_json: bool) -> Result<()> {
     let me = ui::wait("Asking Telepy who you are", || api.get("/api/auth/user/profile"))?;
     if as_json {
@@ -1256,6 +1262,9 @@ fn whoami(api: &Api, as_json: bool) -> Result<()> {
                 g.row("scopes", chunk.join("  "));
             }
             g.row("tunnels", c["tunnel_ids"].as_array().map(|a| format!("{} tunnel(s)", a.len())).unwrap_or_else(|| "every tunnel".into()));
+            if let Some(only) = destinations_of(c) {
+                g.row("proxy only to", only);
+            }
             if let Some(e) = c["expires_at"].as_str() {
                 let soon = table::parse_iso(e).is_some_and(|t| t - now() <= 3 * 86_400);
                 let row = g.row("expires", ui::moment(e, now()));
@@ -1279,6 +1288,9 @@ fn whoami(api: &Api, as_json: bool) -> Result<()> {
         println!("  via {} · {}", s(c, "name"), scopes.join(" "));
         let tunnels = c["tunnel_ids"].as_array().map(|a| format!("{} tunnel(s)", a.len())).unwrap_or_else(|| "every tunnel".into());
         println!("  tunnels: {tunnels}");
+        if let Some(only) = destinations_of(c) {
+            println!("  proxy only to: {only}");
+        }
         if let Some(e) = c["expires_at"].as_str() {
             println!("  expires: {e}");
         } else if c["never_expires"].as_bool() == Some(true) {
@@ -2227,8 +2239,9 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     }
     let browser = a.browser.clone();
     let (shown_name, shown_account) = (name.clone(), account.clone());
+    let only: Vec<String> = info["destinations"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     proxy::run(api, t["id"].to_string(), account, a.port, move |port| {
-        for line in proxy::banner(&shown_name, shown_account.as_deref(), port) {
+        for line in proxy::banner(&shown_name, shown_account.as_deref(), port, &only) {
             eprintln!("{line}");
         }
         if let Some(url) = browser {

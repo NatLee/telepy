@@ -43,12 +43,20 @@ export function tokenExpiryPresets(maxDays: number, allowNever = true): TokenExp
     return TOKEN_EXPIRY_PRESETS.filter((p) => p === "custom" || (p !== "never" && Number(p) <= maxDays));
 }
 
+/** 清單上那一列的附註：代理只准連到哪裡（沒有清單 = null）。/ The list row's note: where the proxy may connect (no list = null). */
+export function destinationsNote(list: readonly string[] | null | undefined): { one: string } | { count: number } | null {
+    if (!list || list.length === 0) return null;
+    return list.length === 1 ? { one: list[0] } : { count: list.length };
+}
+
 export interface ApiToken {
     id: number;
     name: string;
     prefix: string;
     scopes: string[];
     tunnels: { id: number; name: string | null }[] | null;
+    /** 裝置代理只准連到這些（null = 不限）。/ Where the device proxy may connect (null = anywhere). */
+    proxy_destinations?: string[] | null;
     /** null = 不會到期。/ null = it never expires. */
     expires_at: string | null;
     never_expires?: boolean;
