@@ -11,6 +11,8 @@
  * without one it says the default is the WebSocket, the way SSH rides the web port), examples filled with your tunnel,
  * and the proxy sessions open right now (which can be ended).
  */
+import { SelectBox } from "@/components/ui/select-box";
+import { tunnelOption } from "@/components/tunnels/tunnelOption";
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { AppWindow, ArrowRight, Globe, HardDrive, Unplug } from "lucide-react";
@@ -20,9 +22,7 @@ import { CodeBlock } from "@/components/ui/CodeBlock";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { Field } from "@/components/ui/field";
 import { RefreshButton } from "@/components/ui/refresh-button";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
-import { StatusDot } from "@/components/tunnels/TunnelStatus";
 import { useProxy } from "@/hooks/useProxy";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
@@ -150,22 +150,9 @@ export function ProxyPanel({ baseUrl }: { baseUrl: string }) {
                     <h3 className="text-sm text-foreground">{t("proxy.examples.title")}</h3>
                     {info.tunnels.length > 0 && (
                         <Field label={t("proxy.examples.tunnel")} className="w-full sm:w-64">
-                            <Select value={tunnel ? String(tunnel.id) : ""} onValueChange={(v) => setPicked(Number(v))}>
-                                <SelectTrigger className="h-9 w-full text-sm" aria-label={t("proxy.examples.tunnel")}>
-                                    <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                    {info.tunnels.map((x) => (
-                                        <SelectItem key={x.id} value={String(x.id)}>
-                                            <span className="flex items-center gap-2">
-                                                <StatusDot online={x.online === true} />
-                                                <span className="truncate">{x.name}</span>
-                                                {x.blocked && <span className="text-xs text-muted-foreground">{t(BLOCKED_KEY[x.blocked])}</span>}
-                                            </span>
-                                        </SelectItem>
-                                    ))}
-                                </SelectContent>
-                            </Select>
+                            <SelectBox value={tunnel ? tunnel.id : ""} onValueChange={(v) => setPicked(Number(v))} className="w-full" aria-label={t("proxy.examples.tunnel")}>
+                                {info.tunnels.map((x) => tunnelOption({ id: x.id, name: x.name, online: x.online === true, note: x.blocked ? t(BLOCKED_KEY[x.blocked]) : null }))}
+                            </SelectBox>
                         </Field>
                     )}
                 </div>

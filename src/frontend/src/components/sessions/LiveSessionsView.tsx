@@ -8,6 +8,7 @@
  * Live sessions page (your own plus everyone's on tunnels you own or ADMIN, admins too); `all` = the admin section's
  * site-wide view (everyone's, with a user filter). `?tunnel=<id>` narrows it to one tunnel.
  */
+import { tunnelOption } from "@/components/tunnels/tunnelOption";
 import React, { useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
@@ -151,11 +152,7 @@ export function LiveSessionsView({ scope }: { scope: ViewScope }) {
                     aria-label={t("sessions.filterTunnel")}
                 >
                     <option value="">{t("sessions.allTunnels")}</option>
-                    {tunnels.map((x) => (
-                        <option key={x.id} value={x.id}>
-                            {x.name}
-                        </option>
-                    ))}
+                    {tunnels.map((x) => tunnelOption(x))}
                 </SelectBox>
                 {site && (
                     <SelectBox value={userId ?? ""} onValueChange={(v) => setUserId(v ? Number(v) : null)} className="h-9 w-44" aria-label={t("sessions.filterUser")}>

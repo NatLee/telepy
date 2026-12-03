@@ -17,6 +17,12 @@ function PopoverTrigger({
   return <PopoverPrimitive.Trigger data-slot="popover-trigger" {...props} />
 }
 
+function PopoverAnchor({
+  ...props
+}: React.ComponentProps<typeof PopoverPrimitive.Anchor>) {
+  return <PopoverPrimitive.Anchor data-slot="popover-anchor" {...props} />
+}
+
 // 和 dropdown menu 同一種浮層：bg-popover + shadow-pop，高度不超過可用空間。
 // Same surface as the dropdown menu (bg-popover + shadow-pop), never taller than the space available.
 function PopoverContent({
@@ -43,4 +49,4 @@ function PopoverContent({
   )
 }
 
-export { Popover, PopoverTrigger, PopoverContent }
+export { Popover, PopoverAnchor, PopoverTrigger, PopoverContent }

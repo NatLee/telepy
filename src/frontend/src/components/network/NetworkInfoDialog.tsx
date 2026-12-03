@@ -9,6 +9,7 @@
  * scanning) — whether each works now and why not — and finally how a scan finds machines (with the device's last scan)
  * and what the device needs. It opens on the host the page has open.
  */
+import { tunnelOption } from "@/components/tunnels/tunnelOption";
 import React, { useState } from "react";
 import { ArrowDownToLine, Globe, Monitor, Radar, Router, ScreenShare, Server, Terminal } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
@@ -86,7 +87,7 @@ function NetworkInfo({ onClose, tunnels, startTunnel, startHost, isOnline }: { o
                     <label className="space-y-1.5 text-sm text-foreground">
                         <span>{t("network.flow.device")}</span>
                         <SelectBox value={tunnelId ?? ""} onValueChange={(v) => { setTunnelId(Number(v)); setHostId(null); }} className="w-full">
-                            {tunnels.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                            {tunnels.map((x) => tunnelOption({ id: x.id, name: x.name, port: x.reverse_port, online: isOnline(x) }))}
                         </SelectBox>
                     </label>
                     <label className="space-y-1.5 text-sm text-foreground">

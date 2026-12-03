@@ -7,6 +7,7 @@
  * The terminal and desktop pickers are both "browser ─ Telepy ─ device ─ target" and differ only in the last
  * node, so the first three live here.
  */
+import { tunnelOption } from "@/components/tunnels/tunnelOption";
 import React from "react";
 import { Laptop, Server } from "lucide-react";
 import { SelectBox } from "@/components/ui/select-box";
@@ -73,11 +74,7 @@ export function DeviceNode({ tunnels, tunnel, onTunnel, account, onAccount, onli
                     <NodeField id={`${idPrefix}-device`} label={t("connect.device")}>
                         <SelectBox id={`${idPrefix}-device`} value={tunnel ? String(tunnel.id) : ""} onValueChange={(v) => onTunnel(Number(v))}>
                             {!tunnel && <option value="">—</option>}
-                            {tunnels.map((tn) => (
-                                <option key={tn.id} value={tn.id}>
-                                    {tn.name}{tn.online === false ? ` · ${t("desktop.offlineShort")}` : ""}
-                                </option>
-                            ))}
+                            {tunnels.map((tn) => tunnelOption({ id: tn.id, name: tn.name, port: tn.reverse_port, online: tn.online, note: tn.online === false ? t("desktop.offlineShort") : null }))}
                         </SelectBox>
                     </NodeField>
                     <NodeField id={`${idPrefix}-account`} label={t("connect.account")} hint={noAccounts ? t("connect.noAccountHint") : accountHint}>

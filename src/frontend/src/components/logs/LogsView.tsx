@@ -10,6 +10,8 @@
  * site events, owners and the integrity check). The page itself scrolls: the filter bar sticks under the header (sm
  * and up) and each day's heading under the filter bar.
  */
+import { SelectBox } from "@/components/ui/select-box";
+import { tunnelOption } from "@/components/tunnels/tunnelOption";
 import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useRef } from "react";
 import { Search, FileText, AlertCircle, Filter, X, ShieldCheck, ChevronDown, ScrollText } from "lucide-react";
@@ -21,7 +23,6 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Segmented } from "@/components/ui/segmented";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 import { ALL_TUNNELS, SITE_EVENTS, useLogsPage, type LogEntry, type TunnelOption } from "@/hooks/useLogsPage";
 import { AdminChip, AdminViewLink, type ViewScope } from "@/components/layout/AdminViews";
@@ -159,21 +160,11 @@ export function LogsView({ scope }: { scope: ViewScope }) {
                 <div className="flex flex-col gap-2 sm:flex-row">
                     <div className="flex items-center gap-2 sm:w-64 xl:w-80">
                         <Filter size={16} className="text-muted-foreground shrink-0" aria-hidden />
-                        <Select value={tunnelFilter} onValueChange={setTunnelFilter}>
-                            <SelectTrigger className="h-10 flex-1 min-w-0 text-sm" aria-label={t("logs.tunnelFilter")}>
-                                <SelectValue placeholder={t("logs.tunnelFilter")} />
-                            </SelectTrigger>
-                            <SelectContent>
-                                <SelectItem value={ALL_TUNNELS}>{t("logs.allTunnels")}</SelectItem>
-                                {site && <SelectItem value={SITE_EVENTS}>{t("logs.siteEvents")}</SelectItem>}
-                                {tunnels.map((tunnel) => (
-                                    <SelectItem key={tunnel.id} value={String(tunnel.id)}>
-                                        {tunnel.host_friendly_name} · {tunnel.reverse_port}
-                                        {tunnel.owner ? ` · ${tunnel.owner}` : ""}
-                                    </SelectItem>
-                                ))}
-                            </SelectContent>
-                        </Select>
+                        <SelectBox value={tunnelFilter} onValueChange={setTunnelFilter} className="h-10 min-w-0 flex-1" aria-label={t("logs.tunnelFilter")} placeholder={t("logs.tunnelFilter")}>
+                            <option value={ALL_TUNNELS}>{t("logs.allTunnels")}</option>
+                            {site && <option value={SITE_EVENTS}>{t("logs.siteEvents")}</option>}
+                            {tunnels.map((tunnel) => tunnelOption({ id: tunnel.id, name: tunnel.host_friendly_name, port: tunnel.reverse_port, owner: tunnel.owner }))}
+                        </SelectBox>
                         {(selectedTunnel || tunnelFilter === SITE_EVENTS) && (
                             <Button variant="ghost" size="icon" className="size-10 shrink-0" onClick={() => setTunnelFilter(ALL_TUNNELS)} aria-label={t("logs.showAll")} title={t("logs.showAll")}>
                                 <X size={16} />
