@@ -288,8 +288,8 @@ While devices trust a shared service key (as all of them once did, and older one
 
 - A machine that belongs to another account is refused before the tunnel is created (409). The message suggests asking the owner for a share, or regenerating the host key if the machine is a cloned VM.
 - Your own other tunnel comes back as `SAME_MACHINE_AS`, and the web UI points it out.
-- The new tunnel's host key is pinned at once, so the first connection no longer trusts whatever it sees.
-- On a rejoin, a pin is added only when none exists yet or at least one key matches. If every key changed, the check at connect time refuses it.
+- The keys it sends are only a claim until a connection proves them. Anyone can paste another machine's public host key, so a sent key is recorded as unverified: it isn't a pin and claims no machine. Telepy's own test login a few seconds later pins the key the device really presents, and clears the rest.
+- On a rejoin, sent keys are recorded only when nothing is pinned yet. If every key changed, the check at connect time refuses it.
 
 **More rules in the same spirit:**
 

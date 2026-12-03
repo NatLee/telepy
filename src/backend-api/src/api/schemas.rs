@@ -2343,10 +2343,12 @@ pub struct DeviceHostKey {
 
 #[derive(ToSchema)]
 pub struct DeviceHostKeys {
-    /// Keys Telepy trusts for this device (pinned on first use, sent by the install script, or confirmed by the owner)
+    /// Keys Telepy trusts for this device (pinned on first use, sent by the install script and proven by the first connection, or confirmed by the owner)
     pub pinned: Vec<DeviceHostKey>,
     /// Different keys the device presented since; connections were refused
     pub rejected: Vec<DeviceHostKey>,
+    /// Keys the join script sent that no connection has proven yet: not pinned, and no claim on the machine
+    pub unverified: Vec<DeviceHostKey>,
     /// Owner or ADMIN sharee: may accept or forget
     pub can_manage: bool,
     /// Other tunnels of yours that trust the same host key, i.e. the same machine (only those you can see)

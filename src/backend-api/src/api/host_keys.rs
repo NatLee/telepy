@@ -57,7 +57,7 @@ async fn body(state: &AppState, user_id: i64, tunnel_id: i64, can_manage: bool) 
         }
     }
     let claim = state.host_keys.refused_claim(tunnel_id).map(|c| json!({ "key_type": c.key_type, "fingerprint": c.fingerprint, "at": db_to_iso_utc_z(&c.at) }));
-    Ok(json!({ "pinned": pick(db::host_keys::PINNED), "rejected": pick(db::host_keys::REJECTED), "can_manage": can_manage, "same_machine": same, "refused_claim": claim }))
+    Ok(json!({ "pinned": pick(db::host_keys::PINNED), "rejected": pick(db::host_keys::REJECTED), "unverified": pick(db::host_keys::UNVERIFIED), "can_manage": can_manage, "same_machine": same, "refused_claim": claim }))
 }
 
 #[utoipa::path(get, path = "/api/reverse/server/{id}/host-key", tag = "Device host key", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, body = super::schemas::DeviceHostKeys), (status = 404, body = super::schemas::ErrorBody)))]

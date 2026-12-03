@@ -3656,6 +3656,7 @@ export const ja: Record<TranslationKey, string> = {
     "logs.event.browser_open": "ブラウザー接続",
     "logs.event.browser_close": "ブラウザー切断",
     "logs.event.host_key_pinned": "ホスト鍵を記録",
+    "logs.event.host_key_sent": "ホスト鍵を受信",
     "logs.event.host_key_mismatch": "ホスト鍵の不一致",
     "logs.event.claim_refused": "別のアカウントのデバイス",
     "logs.event.claim_attempt": "別のアカウントからの接続",
