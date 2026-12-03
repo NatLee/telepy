@@ -30,6 +30,7 @@ import { MousePointerClick } from "lucide-react";
 import { getWsOrigin } from "@/lib/wsCommon";
 import { useI18n } from "@/lib/i18n";
 import { sessionFailure, type DesktopFailure, type DesktopStart } from "@/lib/desktop";
+import { keepTypingFocus, settledBlur } from "@/lib/desktopFocus";
 import { parseStats, PING_OPCODE, PONG_OPCODE, STATS_OPCODE, type StreamStats } from "@/lib/desktopStats";
 import { EMPTY_SNAPSHOT, pcmPeak, rawBytesPerSample, type SoundSnapshot } from "@/lib/desktopSound";
 import { sameSnapshot, sharedAudio, SoundTap } from "@/lib/soundTap";
@@ -326,7 +327,7 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
             frame.appendChild(sinkEl);
             sinkRef.current = sink;
             const onSinkFocus = () => setFocused(true);
-            const onSinkBlur = () => setFocused(false);
+            const [onSinkBlur, cancelSinkBlur] = settledBlur(() => document.activeElement === sinkEl, () => setFocused(false));
             sinkEl.addEventListener("focus", onSinkFocus);
             sinkEl.addEventListener("blur", onSinkBlur);
             const keyboard = new G.Keyboard(frame);
@@ -474,6 +475,7 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
                 keyboard.reset();
                 sinkEl.removeEventListener("focus", onSinkFocus);
                 sinkEl.removeEventListener("blur", onSinkBlur);
+                cancelSinkBlur();
                 sinkEl.remove();
                 client.onstatechange = null;
                 client.onerror = null;
@@ -500,7 +502,7 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
         <div
             ref={frameRef}
             tabIndex={0}
-            onMouseDown={() => sinkRef.current?.focus()}
+            onMouseDown={(e) => keepTypingFocus(e, () => sinkRef.current?.focus())}
             onFocus={(e) => { if (e.target === frameRef.current) sinkRef.current?.focus(); }}
             className="relative flex h-full w-full touch-none items-center justify-center overflow-hidden bg-black outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             aria-label={t("desktop.viewerLabel")}

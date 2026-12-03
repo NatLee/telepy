@@ -73,8 +73,8 @@ Once connected, the page scrolls so the picture sits just under the header. Clic
 
 | Preset | RDP | VNC |
 |---|---|---|
-| **Auto** (default) | Smooth fonts; guacd decides | No extra settings |
-| **Faster** | 16-bit colour, no font smoothing | 16-bit colour, more compression |
+| **Auto** (default) | Smooth fonts; guacd decides | Tight (JPEG) compression when the server has it |
+| **Faster** | 16-bit colour, no font smoothing | 16-bit colour, Tight (JPEG), more compression |
 | **Sharper** | 24-bit colour, lossless only | 24-bit colour, best quality, lossless only |
 
 Faster is for a slow tunnel; Sharper costs bandwidth. Sharper text on a HiDPI screen is a separate switch, under Display. Your choice is saved on your account, and Preferences → Remote desktop shows the same setting.
