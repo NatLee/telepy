@@ -88,6 +88,9 @@ axum = { version = "0.8", features = ["ws", "multipart", "macros"] }
 futures = "0.3"
 http-body-util = "0.1"
 russh = "0.64"
+# 後端的 tests/common（這裡的 e2e 用 #[path] 編進來）產生測試用金鑰要它；跟後端同一個版本與別名。
+# The backend's tests/common (compiled into the e2e here through #[path]) needs it for test keys; same version and alias as the backend.
+rand10 = { package = "rand", version = "0.10" }
 tempfile = "3"
 tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
