@@ -19,23 +19,16 @@ import { Section } from "@/components/ui/section";
 import { useToast } from "@/components/ui/Toast";
 import { useMachineTokens, type MachineCall } from "@/hooks/useMachineTokens";
 import { useI18n } from "@/lib/i18n";
-import { tokenState, type TokenState } from "@/lib/apiTokens";
 import type { MachineToken } from "@/lib/machineTokens";
-import type { TranslationKey } from "@/locales/en";
 import { CredentialList, type CredentialItem } from "./CredentialList";
 import { MachineTokenCreateDialog } from "./MachineTokenCreateDialog";
 import { MachineTokenInfoDialog } from "./MachineTokenFlow";
-
-const STATE: Record<TokenState, { key: TranslationKey; tone: "success" | "warning" | "muted" }> = {
-    active: { key: "tokens.state.active", tone: "success" },
-    soon: { key: "tokens.state.soon", tone: "warning" },
-    expired: { key: "tokens.state.expired", tone: "muted" },
-    revoked: { key: "tokens.state.revoked", tone: "muted" },
-};
+import { useMachineTokenItem } from "./machineTokenItem";
 
 export function MachineTokens({ tunnelId, tunnelName }: { tunnelId: number; tunnelName: string }) {
     const { t, locale } = useI18n();
     const { showError, showSuccess } = useToast();
+    const item = useMachineTokenItem();
     const { rules, failed, create, revoke, calls, reauthDialog } = useMachineTokens(tunnelId);
     const [creating, setCreating] = useState(false);
     const [createKey, setCreateKey] = useState(0);
@@ -43,10 +36,6 @@ export function MachineTokens({ tunnelId, tunnelName }: { tunnelId: number; tunn
     const [pending, setPending] = useState<MachineToken | null>(null);
     const [shown, setShown] = useState<{ token: MachineToken; calls: MachineCall[] | null; more: boolean } | null>(null);
 
-    const day = (iso: string) => {
-        const d = new Date(iso);
-        return Number.isNaN(d.getTime()) ? iso : new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(d);
-    };
     const when = (iso: string | null) => {
         if (!iso) return "";
         const d = new Date(iso);
@@ -65,45 +54,16 @@ export function MachineTokens({ tunnelId, tunnelName }: { tunnelId: number; tunn
     };
 
     const tokens = rules?.tokens ?? [];
-    const items: CredentialItem[] = tokens.map((tok) => {
-        const state = tokenState(tok);
-        const live = state === "active" || state === "soon";
-        return {
-            id: tok.id,
-            icon: <Server />,
-            name: tok.name,
+    const items: CredentialItem[] = tokens.map((tok) =>
+        item(tok, {
+            slots: rules?.scopes ?? [],
+            where: tok.account ? t("machineTokens.as", { account: tok.account }) : "—",
             onOpen: () => setInfo({ token: tok }),
             openLabel: t("tokens.showPath", { name: tok.name }),
-            prefix: `${tok.prefix}…`,
-            prefixTitle: t("tokens.list.prefixTitle"),
-            status: { text: t(STATE[state].key), tone: STATE[state].tone },
-            notes: [
-                ...(tok.sessions > 0 ? [{ text: t("tokens.sessions", { count: tok.sessions }), tone: "primary" as const }] : []),
-                ...(live && tok.account_missing ? [{ text: t("machineTokens.accountMissing", { account: tok.account ?? "" }), tone: "warning" as const }] : []),
-                ...(live && tok.unused_too_long ? [{ text: t("tokens.unusedFor", { days: tok.idle_days ?? 0 }), title: t("tokens.unusedForTitle", { days: tok.idle_days ?? 0 }), tone: "warning" as const }] : []),
-            ],
-            dim: !live,
-            scopes: tok.scopes,
-            slots: rules?.scopes ?? [],
-            tunnels: tok.account ? t("machineTokens.as", { account: tok.account }) : "—",
-            lastUsedAt: tok.last_used_at,
-            lastUsedIp: tok.last_used_ip,
-            neverUsed: t("tokens.neverUsed"),
-            expiry:
-                state === "revoked" && tok.revoked_at
-                    ? { text: t("tokens.revokedAt", { date: day(tok.revoked_at) }), tone: "muted" }
-                    : tok.expires_at === null
-                      ? { text: t("tokens.neverExpires"), tone: "warning" }
-                      : state === "expired"
-                        ? { text: t("tokens.expired", { date: day(tok.expires_at) }), tone: "muted" }
-                        : { text: t("tokens.expires", { date: day(tok.expires_at) }), tone: state === "soon" ? "warning" : undefined },
-            extra: tok.created_by ? t("machineTokens.by", { user: tok.created_by.username }) : undefined,
-            calls: tok.calls,
             onCalls: () => void showCalls(tok),
-            onRemove: live ? () => setPending(tok) : undefined,
-            removeLabel: t("tokens.revoke"),
-        };
-    });
+            onRevoke: () => setPending(tok),
+        })
+    );
 
     const blocked = rules === null ? null : rules.step_up ? t("machineTokens.stepUp") : !rules.can_create ? t("machineTokens.featureOff") : rules.accounts.length === 0 ? t("machineTokens.noAccounts") : null;
 

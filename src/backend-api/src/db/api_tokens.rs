@@ -134,6 +134,17 @@ pub async fn for_machine_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<Api
     .await
 }
 
+/// 每一條隧道的機器 token（跟 `for_machine_tunnel` 同一個範圍：有效的 + 最近 30 天內撤銷 / 到期的），新的在前。
+/// Every tunnel's machine tokens (the range of `for_machine_tunnel`: live plus revoked / expired in the last 30 days), newest first.
+pub async fn all_machine(db: &Db) -> sqlx::Result<Vec<ApiToken>> {
+    let since = crate::util::db_time(chrono::Utc::now() - chrono::Duration::days(30));
+    sqlx::query_as(&format!("SELECT {COLS} FROM {T} WHERE machine_tunnel_id IS NOT NULL AND (revoked_at IS NULL OR revoked_at > ?) AND expires_at > ? ORDER BY id DESC"))
+        .bind(&since)
+        .bind(&since)
+        .fetch_all(&db.read)
+        .await
+}
+
 /// 一條隧道還有效的機器 token。/ A tunnel's live machine tokens.
 pub async fn live_for_machine_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<ApiToken>> {
     let now = now_db();

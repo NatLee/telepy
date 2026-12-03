@@ -125,6 +125,26 @@ async fn a_machine_token_works_on_its_own_tunnel_as_its_own_account_and_nothing_
     assert!(calls.json["calls"].as_array().unwrap().iter().any(|c| c["route"] == "/api/auth/user/profile"), "{}", calls.text);
     assert_eq!(app.get(&format!("{}/{tid}/calls", url(dev.tunnel_id)), Some(&bob.token)).await.status, StatusCode::FORBIDDEN);
     assert_eq!(app.get(&format!("{}/{tid}/calls", url(other.tunnel_id)), Some(&alice.token)).await.status, StatusCode::NOT_FOUND, "a token of another tunnel");
+    // 整合的地方：管理者在「所有我管理的隧道的機器 token」清單與自己的呼叫紀錄裡都看得到它；VIEW 的分享對象與 token 自己看不到別人的。
+    // The one place: a manager finds it in the list across the tunnels they manage and in their own call log; a VIEW sharee does not, and a token reads only its own.
+    let hub = app.get("/api/reverse/machine-tokens", Some(&alice.token)).await;
+    assert_eq!(hub.status, StatusCode::OK, "{}", hub.text);
+    let row = hub.json["tokens"].as_array().unwrap().iter().find(|k| k["id"] == tid).unwrap_or_else(|| panic!("{}", hub.text));
+    assert_eq!((row["tunnel"]["name"].as_str(), row["tunnel"]["id"].as_i64(), row["account"].as_str()), (Some("box"), Some(dev.tunnel_id), Some("pi")), "{}", hub.text);
+    let hub = app.get("/api/reverse/machine-tokens", Some(&bob.token)).await;
+    assert_eq!((hub.status, hub.json["tokens"].as_array().map(Vec::len)), (StatusCode::OK, Some(0)), "{}", hub.text);
+    assert_eq!(app.get("/api/reverse/machine-tokens", Some(&tok)).await.status, StatusCode::FORBIDDEN, "web sign-ins only");
+    let of = |v: &Value| -> Vec<Value> { v["calls"].as_array().unwrap().iter().filter(|c| c["token"]["id"] == tid).cloned().collect() };
+    let mine = app.get("/api/auth/tokens/calls", Some(&alice.token)).await;
+    assert_eq!(mine.status, StatusCode::OK, "{}", mine.text);
+    assert!(of(&mine.json).iter().any(|c| c["route"] == "/api/auth/user/profile" && c["token"]["machine"] == true), "{}", mine.text);
+    let one = app.get(&format!("/api/auth/tokens/calls?token_id={tid}"), Some(&alice.token)).await;
+    let rows = one.json["calls"].as_array().unwrap();
+    assert!(!rows.is_empty() && rows.len() == of(&one.json).len(), "{}", one.text);
+    let theirs = app.get("/api/auth/tokens/calls", Some(&bob.token)).await;
+    assert!(of(&theirs.json).is_empty(), "a VIEW sharee does not read the machine token's calls: {}", theirs.text);
+    let theirs = app.get(&format!("/api/auth/tokens/calls?token_id={tid}"), Some(&bob.token)).await;
+    assert_eq!(theirs.json["calls"].as_array().map(Vec::len), Some(0), "{}", theirs.text);
 
     // ADMIN 分享對象建的機器 token 跟著他：他被停用就結束（擁有者建的才跟人脫鉤）。
     // One an ADMIN sharee made follows them: disabling them ends it (only the owner's are decoupled from a person).
