@@ -894,3 +894,16 @@ async fn terminal_schemes_crud() {
     assert_eq!(app.get(path, Some(&alice)).await.json.as_array().unwrap().len(), 19);
     assert_eq!(app.get("/api/user/settings", Some(&alice)).await.json["terminal_scheme"], id);
 }
+
+/// 後端的每個回應都帶 nosniff 與「不能被放進 iframe」，不管是 JSON、錯誤還是不必登入的端點。
+/// Every backend response carries nosniff and refuses framing: JSON, errors and unauthenticated endpoints alike.
+#[tokio::test]
+async fn every_response_refuses_sniffing_and_framing() {
+    let app = common::spawn().await;
+    let admin = app.login("admin", "pw").await;
+    for (path, token) in [("/healthz", None), ("/api/reverse/server/dashboard", Some(admin.as_str())), ("/api/reverse/server/dashboard", None), ("/api/no-such-route", None), ("/.well-known/oauth-authorization-server", None)] {
+        let r = app.get(path, token).await;
+        assert_eq!(r.headers.get("x-content-type-options").and_then(|v| v.to_str().ok()), Some("nosniff"), "{path} ({})", r.status);
+        assert_eq!(r.headers.get("x-frame-options").and_then(|v| v.to_str().ok()), Some("DENY"), "{path} ({})", r.status);
+    }
+}

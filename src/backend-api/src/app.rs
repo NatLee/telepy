@@ -4,6 +4,7 @@ use axum::http::header;
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
+use tower_http::set_header::SetResponseHeaderLayer;
 use tower_http::compression::predicate::{DefaultPredicate, NotForContentType, Predicate};
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::{AllowHeaders, AllowMethods, AllowOrigin, CorsLayer};
@@ -117,6 +118,12 @@ pub fn build(state: AppState) -> Router {
         // SCIM 帳號同步（自己的權杖、不在 OpenAPI 裡）。/ SCIM provisioning (its own tokens; not in the OpenAPI document).
         .merge(crate::scim::api::router())
         .layer(cors)
+        // 後端的每個回應：瀏覽器不猜內容型別（JSON、下載、錄影檔都不會被當成網頁），也不能被放進任何 iframe
+        // （後端自己唯一的網頁是 Swagger UI）。handler 自己設過的不蓋掉。
+        // Every backend response: no MIME sniffing (JSON, downloads and recordings are never rendered as a page) and
+        // no framing at all (the backend's only page is Swagger UI). A header a handler set itself is kept.
+        .layer(SetResponseHeaderLayer::if_not_present(header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff")))
+        .layer(SetResponseHeaderLayer::if_not_present(header::X_FRAME_OPTIONS, header::HeaderValue::from_static("DENY")))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
