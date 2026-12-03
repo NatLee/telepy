@@ -544,6 +544,10 @@ fn constant_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
 
+/// VNC 的編碼偏好（guacd 的 `encodings`）：Tight，再來是 guacd 自己的預設順序。
+/// VNC encoding preference (guacd's `encodings`): Tight, then guacd's own default order.
+pub const VNC_ENCODINGS: &str = "tight zrle ultra copyrect hextile zlib corre rre raw";
+
 /// guacd 的連線參數。`hostname` / `port` 指向後端的 rendezvous（guacd 連回來），真正的目標在通道另一端。
 /// 參數名依 guacd 的 `args` 清單查表，用不到的自然留空。畫質預設：speed 少位元（慢隧道用）、sharp 無損。
 /// guacd connection parameters; `hostname`/`port` point at the rendezvous, the real target sits behind the channel.
@@ -619,6 +623,14 @@ pub fn guacd_params(protocol: Protocol, creds: &Credentials, clipboard: Clipboar
                     p.insert("quality-level".into(), "9".into());
                 }
                 Quality::Auto => {}
+            }
+            // sharp 以外把 Tight 排第一：guacd 預設的清單沒有它，照片類的畫面只能走無損的 ZRLE —— 1080p 換一次全螢幕
+            // 是 4–6 MB，在 1 MB/s 的通道上就是幾秒一幀。Tight 用 JPEG，同樣的畫面約 1 MB。伺服器不會 Tight 就用清單的下一個。
+            // Tight first unless sharp: guacd's default list lacks it, so photo-like screens travel as lossless ZRLE
+            // (4–6 MB per full 1080p change, seconds per frame on a 1 MB/s tunnel). Tight uses JPEG, about 1 MB for
+            // the same change; a server without Tight takes the next one in the list.
+            if quality != Quality::Sharp {
+                p.insert("encodings".into(), VNC_ENCODINGS.into());
             }
         }
     }
@@ -734,8 +746,13 @@ mod tests {
         assert_eq!(p["enable-font-smoothing"], "true");
         let p = guacd_params(Protocol::Vnc, &creds, Clipboard::Both, Quality::Speed, false, false, "backend", 1, size);
         assert_eq!((p["color-depth"].as_str(), p["compress-level"].as_str(), p["quality-level"].as_str()), ("16", "6", "5"));
+        assert!(p["encodings"].starts_with("tight zrle "), "JPEG-compressed Tight first");
+        let p = guacd_params(Protocol::Vnc, &creds, Clipboard::Both, Quality::Auto, false, false, "backend", 1, size);
+        assert_eq!(p["encodings"], VNC_ENCODINGS);
+        assert!(!guacd_params(Protocol::Rdp, &creds, Clipboard::Both, Quality::Auto, false, true, "backend", 1, size).contains_key("encodings"));
         let p = guacd_params(Protocol::Vnc, &creds, Clipboard::Both, Quality::Sharp, false, false, "backend", 1, size);
         assert_eq!((p["color-depth"].as_str(), p["quality-level"].as_str(), p["force-lossless"].as_str()), ("24", "9", "true"));
+        assert!(!p.contains_key("encodings"), "sharp stays lossless");
         assert_eq!(Quality::parse(""), Some(Quality::Auto));
         assert_eq!(Quality::parse("sharp"), Some(Quality::Sharp));
         assert_eq!(Quality::parse("ultra"), None);

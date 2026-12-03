@@ -24,6 +24,7 @@ import { MousePointerClick } from "lucide-react";
 import { getWsOrigin } from "@/lib/wsCommon";
 import { useI18n } from "@/lib/i18n";
 import type { DesktopFailure } from "@/lib/desktop";
+import { keepTypingFocus, settledBlur } from "@/lib/desktopFocus";
 import type { StreamStats } from "@/lib/desktopStats";
 import { EMPTY_SNAPSHOT, type SoundSnapshot } from "@/lib/desktopSound";
 import { installRustDeskTap, sameSnapshot, SoundTap } from "@/lib/soundTap";
@@ -360,7 +361,7 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
             sink.value = "";
         };
         const onFocus = () => setFocused(true);
-        const onBlur = () => setFocused(false);
+        const [onBlur, cancelBlur] = settledBlur(() => document.activeElement === sink, () => setFocused(false));
         sink.addEventListener("keydown", onKeyDown);
         // 聲音的聽診器：核心建 AudioContext / AudioDecoder 時經過這裡。/ The sound tap the core's audio passes through.
         const tap = soundRef.current;
@@ -423,6 +424,7 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
             sink.removeEventListener("input", onInput);
             sink.removeEventListener("focus", onFocus);
             sink.removeEventListener("blur", onBlur);
+            cancelBlur();
             if (coreRef.current) {
                 try {
                     coreRef.current.setByName("session_close", "");
@@ -455,7 +457,7 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
             ref={frameRef}
             className="relative flex h-full w-full touch-none items-center justify-center overflow-hidden bg-black"
             aria-label={t("desktop.viewerLabel")}
-            onMouseDown={() => sinkRef.current?.focus()}
+            onMouseDown={(e) => keepTypingFocus(e, () => sinkRef.current?.focus())}
         >
             <div ref={hostRef} className="relative shrink-0 overflow-hidden">
                 <canvas ref={canvasRef} className="block max-w-none" width={0} height={0} />
