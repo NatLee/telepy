@@ -153,7 +153,7 @@ MCP client ── POST /mcp ─────────────────�
 | `sftp_list(session_id, path?)` | ディレクトリを一覧する（`~` = ホームディレクトリ） |
 | `sftp_read(session_id, path, offset?, max_bytes?)` | ファイルを読む。テキストは UTF-8、それ以外は base64 で返す。分割して読める |
 | `sftp_write(session_id, path, content, encoding?, append?)` | ファイルを書く、または追記する（`encoding`：`utf-8` / `base64`） |
-| `lan_files(tunnel_id, host, action, path?, content?, encoding?, append?, offset?, max_bytes?, login?, username?, credential_id?)` | 同じことを、デバイスの奥の LAN ホストに対して、セッションなしで行います：`action` = `list` / `read` / `write`。デバイスの sshd が中継を開き、Telepy は自分の鍵（このトンネルのサービス鍵、次に共有鍵）またはユーザーが保存した ssh ログイン（`credential_id`）でホストにログインします。ログインは 10 分間保たれ、その間は再利用します。ホストが Telepy の鍵を受け付けないときはツールがそう伝えるので、鍵をそのホストに追加するか、ログインを保存するようユーザーに頼んでください |
+| `lan_files(tunnel_id, host, action, path?, content?, encoding?, append?, offset?, max_bytes?, login?, username?, credential_id?)` | 同じことを、デバイスの奥の LAN ホストに対して、セッションなしで行います：`action` = `list` / `read` / `write`。デバイスの sshd が中継を開き、Telepy は自分の鍵（このトンネルのサービス鍵。トンネルの所有者か ADMIN でなければ、あなたに許可されたアカウントへのログインにだけ使えます）またはユーザーが保存した ssh ログイン（`credential_id`）でホストにログインします。ログインは 10 分間保たれ、その間は再利用します。ホストが Telepy の鍵を受け付けないときはツールがそう伝えるので、鍵をそのホストに追加するか、ログインを保存するようユーザーに頼んでください |
 
 ### LAN をスキャンする（`network:scan`）
 

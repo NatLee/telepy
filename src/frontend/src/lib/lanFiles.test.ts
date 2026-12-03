@@ -14,6 +14,8 @@ test("the open request follows the login method", () => {
 test("a refused key offers a password, a refused password doesn't", () => {
     assert.equal(offerPassword("lan_files_login", { kind: "telepy" }), true);
     assert.equal(offerPassword("lan_files_login", { kind: "credential", id: 1 }), true);
+    // Telepy 的金鑰不能登入這個帳號：一樣提議改打密碼。/ Telepy's key not allowed for this login: offer a password too.
+    assert.equal(offerPassword("lan_login_not_allowed", { kind: "telepy" }), true);
     assert.equal(offerPassword("lan_files_login", { kind: "prompt" }), false);
     assert.equal(offerPassword("lan_files_no_sftp", { kind: "telepy" }), false);
 });

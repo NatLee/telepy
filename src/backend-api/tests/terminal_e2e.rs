@@ -173,9 +173,10 @@ async fn offline_device_is_refused_quickly() {
 async fn lan_host_terminal_through_the_device() {
     let Some(lab) = Lab::start().await else { return };
     let alice = lab.user("alice").await;
-    let nas = lab.machine("nas", &[("backup", &[&lab.service])], false).await;
+    let nas = lab.machine("nas", &[("backup", &[])], false).await;
     let edge = lab.machine("edge", &[("ubuntu", &[&lab.service])], true).await;
     let dev = lab.device(&alice, "edge", &edge).await;
+    lab.trust_tunnel_key_on(&dev, &nas, "backup").await;
     lab.username(&alice, &dev, "ubuntu").await;
     let nas_id = lab.lan_host(&alice, &dev, "127.0.0.1", nas.port, Some("backup")).await;
 
@@ -184,7 +185,11 @@ async fn lan_host_terminal_through_the_device() {
     t.input("over-two-hops\r").await;
     t.expect("over-two-hops").await;
     assert!(edge.logged_in("ubuntu", &lab.service), "the device hop logged in with the service key");
-    assert!(nas.logged_in("backup", &lab.service));
+    // 第二跳用的是這條隧道自己的金鑰（從 authorized_keys 檔認證，名字是空字串），不是共用金鑰。
+    // The second hop used the tunnel's own key (from the authorized_keys file), never the shared one.
+    assert!(!nas.logged_in("backup", &lab.service));
+    let tunnel_key = lab.tunnel_service_key(&dev).await;
+    assert!(nas.logged_in_bare("backup", &telepy_server::ssh::tunnel_keys::bare(&tunnel_key)), "{:?}", nas.logins());
 }
 
 /// 檔案管理：有 SFTP 時走 SFTP；裝置沒有 sftp 子系統時退回 `ls -la`（池子連線上的 exec channel），兩種都與終端機
@@ -405,9 +410,10 @@ async fn only_the_owner_resumes_and_a_detached_shell_can_be_ended() {
 async fn a_lan_terminal_is_kept_too() {
     let Some(lab) = Lab::start().await else { return };
     let alice = lab.user("alice").await;
-    let nas = lab.machine_with("nas", &[("backup", &[&lab.service])], MachineOpts { echo_shell: true, ..Default::default() }).await;
+    let nas = lab.machine_with("nas", &[("backup", &[])], MachineOpts { echo_shell: true, ..Default::default() }).await;
     let edge = lab.machine("edge", &[("ubuntu", &[&lab.service])], true).await;
     let dev = lab.device(&alice, "edge", &edge).await;
+    lab.trust_tunnel_key_on(&dev, &nas, "backup").await;
     lab.username(&alice, &dev, "ubuntu").await;
     let nas_id = lab.lan_host(&alice, &dev, "127.0.0.1", nas.port, Some("backup")).await;
     set_detach(&lab, &alice, 300).await;
@@ -509,9 +515,10 @@ async fn turning_the_terminal_off_ends_detached_shells() {
 async fn turning_network_off_ends_detached_lan_shells_only() {
     let Some(lab) = Lab::start().await else { return };
     let alice = lab.user("alice").await;
-    let nas = lab.machine("nas", &[("backup", &[&lab.service])], false).await;
+    let nas = lab.machine("nas", &[("backup", &[])], false).await;
     let edge = lab.machine("edge", &[("ubuntu", &[&lab.service])], true).await;
     let dev = lab.device(&alice, "edge", &edge).await;
+    lab.trust_tunnel_key_on(&dev, &nas, "backup").await;
     lab.username(&alice, &dev, "ubuntu").await;
     let nas_id = lab.lan_host(&alice, &dev, "127.0.0.1", nas.port, Some("backup")).await;
     set_detach(&lab, &alice, 300).await;

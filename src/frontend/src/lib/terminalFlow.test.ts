@@ -11,6 +11,8 @@ test("close codes map to the hop where the terminal stopped", () => {
     // 4003 / 4004 差在裝置帳號還是區網主機。/ 4003 / 4004 mean the device account or the LAN host.
     assert.equal(closeFailure(4003, false)?.at, "device");
     assert.equal(closeFailure(4003, true)?.at, "target");
+    // 4018：Telepy 的金鑰不能登入那個帳號（只有區網那一跳會有）。/ 4018: Telepy's key may not log in as that account.
+    assert.equal(closeFailure(4018, true)?.key, "terminal.lanKeyNotAllowedCard");
     assert.equal(closeFailure(4004, false)?.at, "telepy");
     assert.equal(closeFailure(4004, true)?.at, "reach");
     assert.equal(closeFailure(4008, true)?.key, "stepUp.deniedCard");

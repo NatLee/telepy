@@ -1000,15 +1000,13 @@ impl Lab {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let gw_port = listener.local_addr().unwrap().port();
 
-        // 後端的 OpenSSH（只剩區網主機那一跳）：不讀開發者的 ~/.ssh、只用服務金鑰。
-        // The backend's OpenSSH client (only the LAN hop now): no developer ~/.ssh, only the service key.
+        // 後端的 OpenSSH（只剩區網主機那一跳）：不讀開發者的 ~/.ssh。/ The backend's OpenSSH client (only the LAN hop now): no developer ~/.ssh.
         let wrapper = dir.path().join("backend-ssh");
         std::fs::write(
             &wrapper,
-            format!(
-                "#!/bin/sh\nexec ssh -F /dev/null -i '{}' -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o LogLevel=ERROR -o ControlPath=/tmp/tl-%C -o ControlPersist=no \"$@\"\n",
-                service.path.display()
-            ),
+            // 跟正式環境一樣不額外出示任何金鑰（後端自己用 -i 帶這條隧道的金鑰；開發者的 ~/.ssh 也不讀，-F /dev/null 外加
+            // IdentitiesOnly 的 -i 才算數）。/ Like production, no extra key (the backend passes the tunnel's own key with -i).
+            "#!/bin/sh\nexec ssh -F /dev/null -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o LogLevel=ERROR -o ControlPath=/tmp/tl-%C -o ControlPersist=no \"$@\"\n".to_string(),
         )
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -1153,8 +1151,14 @@ impl Lab {
     /// 像裝置上的 `authorized_keys` 已經有這條隧道的服務金鑰（精靈 / 一鍵加入做的事）。
     /// As if the device's authorized_keys already held the tunnel's own key (what the wizard / join do).
     pub async fn trust_tunnel_key(&self, device: &Device, account: &str) {
+        self.trust_tunnel_key_on(device, &device.target, account).await;
+    }
+
+    /// 同上，但裝在別台機器（區網主機）的帳號上：區網跳板的「Telepy 的金鑰」只出示這把。
+    /// The same on another machine's account (a LAN host): "Telepy's key" on a LAN hop offers only this one.
+    pub async fn trust_tunnel_key_on(&self, device: &Device, machine: &Machine, account: &str) {
         let line = self.tunnel_service_key(device).await;
-        let dir = device.target.account_home(account).join(".ssh");
+        let dir = machine.account_home(account).join(".ssh");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("authorized_keys");
         let mut content = std::fs::read_to_string(&path).unwrap_or_default();

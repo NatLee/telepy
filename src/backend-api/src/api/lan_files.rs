@@ -65,7 +65,7 @@ async fn tunnel_for(state: &AppState, user: &User, id: i64, headers: &HeaderMap)
     responses(
         (status = 200, description = "A LAN file session: put `session` where the account goes in the file manager's routes (`/api/sftp/<op>/<id>/<session>`, `/ws/filemanager/`)", body = super::schemas::LanFilesSession),
         (status = 400, description = "code = lan_login_required | lan_login | lan_password | lan_credential | lan_files_login (the host refused it) | username | device_offline", body = super::schemas::LanError),
-        (status = 403, description = "code = no_account | feature_disabled | step_up_required", body = super::schemas::LanError),
+        (status = 403, description = "code = no_account | feature_disabled | step_up_required | lan_login_not_allowed (Telepy's key, a login not allowed to you)", body = super::schemas::LanError),
         (status = 404, body = super::schemas::ErrorBody),
         (status = 502, description = "code = lan_files_no_sftp | lan_files_failed (the device could not reach it, or the handshake failed)", body = super::schemas::LanError),
     ))]
@@ -113,7 +113,18 @@ pub async fn open_for(state: &AppState, user: &User, t: &Tunnel, h: &LanHost, bo
             let secret = crate::api::credentials::SshSecret::parse(&plain);
             (HostLogin::Credential { private_key: secret.private_key, password: secret.password }, format!("saved login '{}'", row.label))
         }
-        _ => (HostLogin::Telepy, "Telepy's key".to_string()),
+        _ => {
+            // 這條隧道的服務金鑰：不是 owner / ADMIN 的話，只能登入允許給他的帳號（同網頁終端機）。
+            // The tunnel's service key: below owner / ADMIN, only as an account allowed to this person (as the terminal).
+            if !permissions::may_hop_with_tunnel_key_for(&state.db, user.id, t, &login).await? {
+                return Err(coded(
+                    StatusCode::FORBIDDEN,
+                    "lan_login_not_allowed",
+                    format!("With Telepy's key you can only log in as an account allowed to you on '{}'. Use a password or a saved login for '{login}'.", t.host_friendly_name),
+                ));
+            }
+            (HostLogin::Telepy, "Telepy's key".to_string())
+        }
     };
     match files::open(state, user, t, &account, h, &login, how, note.clone(), opener).await {
         Ok(f) => {

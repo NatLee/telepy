@@ -4,7 +4,7 @@
 //! The OpenSSH client is only used for the LAN host hop now (password / keyboard-interactive prompts in a PTY).
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::process::Stdio;
 use std::time::Duration;
@@ -44,8 +44,10 @@ pub fn lan_terminal_args(lan_user: &str, lan_host: &str, local_port: u16) -> Vec
 /// 區網那一跳怎麼登入。/ How the LAN hop authenticates.
 #[derive(Debug, Clone, Default)]
 pub enum LanAuth {
-    /// Telepy 自己的金鑰：這條隧道的服務金鑰（OpenSSH 格式的私鑰）加上共用的服務金鑰檔；都不行就在終端機裡問密碼。
-    /// Telepy's own keys: the tunnel's service key (OpenSSH private key text) plus the shared identity file; else a prompt.
+    /// Telepy 自己的金鑰：只有這條隧道的服務金鑰（OpenSSH 格式的私鑰），不附全站共用的服務金鑰；不行就在終端機裡問密碼。
+    /// 只有 owner / ADMIN 能拿它登入任意帳號，其他人只能用允許給他的帳號（`permissions::may_hop_with_tunnel_key`）。
+    /// Telepy's own key: only the tunnel's service key (OpenSSH private key text), never the site-wide shared key; else a
+    /// prompt. Only owner / ADMIN may use it for any login; others only for accounts allowed to them.
     #[default]
     Telepy,
     /// 不出示金鑰，直接在終端機裡問密碼。/ Offer no key; ask for the password in the terminal.
@@ -67,7 +69,10 @@ pub struct LanAuthFiles {
 /// Prepares the hop's authentication: keys as 0600 files, the password behind a tiny askpass script
 /// (`SSH_ASKPASS_REQUIRE=force`: OpenSSH asks it, so the password never crosses the PTY or the command line).
 /// Without a key, public-key auth is turned off and the prompt shows in the terminal.
-pub fn prepare_lan_auth(auth: &LanAuth, tunnel_key: Option<&str>, shared_identity: Option<&Path>) -> io::Result<LanAuthFiles> {
+/// 「Telepy 的金鑰」只出示這條隧道自己的服務金鑰：全站共用的舊金鑰不交給任意主機（不然誰都能拿它試別人的機器）。
+/// "Telepy's key" offers only this tunnel's own service key: the old site-wide shared key is never handed to an
+/// arbitrary host (anyone could otherwise try it on someone else's machine).
+pub fn prepare_lan_auth(auth: &LanAuth, tunnel_key: Option<&str>) -> io::Result<LanAuthFiles> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let dir = tempfile::Builder::new().prefix("telepy-lan-").tempdir()?;
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
@@ -89,9 +94,6 @@ pub fn prepare_lan_auth(auth: &LanAuth, tunnel_key: Option<&str>, shared_identit
         LanAuth::Telepy => {
             if let Some(pem) = tunnel_key {
                 keys.push(write("tunnel_key", pem, 0o600)?);
-            }
-            if let Some(p) = shared_identity.filter(|p| p.is_file()) {
-                keys.push(p.to_path_buf());
             }
         }
         LanAuth::Prompt => {}
@@ -260,25 +262,24 @@ mod tests {
     #[test]
     fn lan_hop_auth_files() {
         use std::os::unix::fs::PermissionsExt;
-        let shared = tempfile::NamedTempFile::new().unwrap();
         let pref = "PreferredAuthentications=publickey,keyboard-interactive,password".to_string();
 
-        let f = prepare_lan_auth(&LanAuth::Telepy, Some("-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----"), Some(shared.path())).unwrap();
+        let f = prepare_lan_auth(&LanAuth::Telepy, Some("-----BEGIN OPENSSH PRIVATE KEY-----\nx\n-----END OPENSSH PRIVATE KEY-----")).unwrap();
         let keys: Vec<&String> = f.args.windows(2).filter(|w| w[0] == "-i").map(|w| &w[1]).collect();
-        assert_eq!(keys.len(), 2, "{:?}", f.args);
-        assert!(keys[0].ends_with("/tunnel_key") && keys[1] == &shared.path().to_string_lossy());
+        assert_eq!(keys.len(), 1, "only the tunnel's own key, never the shared one: {:?}", f.args);
+        assert!(keys[0].ends_with("/tunnel_key"));
         assert_eq!(std::fs::metadata(keys[0]).unwrap().permissions().mode() & 0o777, 0o600);
         assert!(f.args.contains(&"IdentitiesOnly=yes".to_string()) && f.args.contains(&pref));
         assert!(f.envs.is_empty());
-        // 沒有隧道金鑰、共用金鑰檔也不存在 → 跟 prompt 一樣。/ No tunnel key and no shared file → like prompt.
-        let f = prepare_lan_auth(&LanAuth::Telepy, None, Some(std::path::Path::new("/nonexistent/id"))).unwrap();
+        // 沒有隧道金鑰 → 跟 prompt 一樣。/ No tunnel key → like prompt.
+        let f = prepare_lan_auth(&LanAuth::Telepy, None).unwrap();
         assert!(f.args.contains(&"PubkeyAuthentication=no".to_string()) && !f.args.contains(&"-i".to_string()));
 
-        let f = prepare_lan_auth(&LanAuth::Prompt, Some("k"), Some(shared.path())).unwrap();
+        let f = prepare_lan_auth(&LanAuth::Prompt, Some("k")).unwrap();
         assert!(f.args.contains(&"PubkeyAuthentication=no".to_string()) && !f.args.contains(&"-i".to_string()));
 
         let auth = LanAuth::Credential { private_key: "KEY".into(), password: "it's s3cret".into() };
-        let f = prepare_lan_auth(&auth, Some("tunnel"), Some(shared.path())).unwrap();
+        let f = prepare_lan_auth(&auth, Some("tunnel")).unwrap();
         let keys: Vec<&String> = f.args.windows(2).filter(|w| w[0] == "-i").map(|w| &w[1]).collect();
         assert_eq!(keys.len(), 1, "a saved login never adds Telepy's keys: {:?}", f.args);
         assert!(keys[0].ends_with("/key"));

@@ -151,7 +151,7 @@ These also work inside a session, opened with `ssh_session_open`.
 | `sftp_list(session_id, path?)` | Lists a directory (`~` = the home directory) |
 | `sftp_read(session_id, path, offset?, max_bytes?)` | Reads a file: text comes back as UTF-8, anything else as base64. Can be read in pieces |
 | `sftp_write(session_id, path, content, encoding?, append?)` | Writes or appends to a file (`encoding`: `utf-8` / `base64`) |
-| `lan_files(tunnel_id, host, action, path?, content?, encoding?, append?, offset?, max_bytes?, login?, username?, credential_id?)` | The same for a LAN host behind the device, without a session: `action` = `list` / `read` / `write`. The device's sshd opens the hop and Telepy logs in to the host with its key (the tunnel's service key, then the shared one) or a saved ssh login of the user's (`credential_id`); the login is kept for 10 minutes and reused. If the host refuses Telepy's key, the tool says so: ask the user to add the key there or save a login |
+| `lan_files(tunnel_id, host, action, path?, content?, encoding?, append?, offset?, max_bytes?, login?, username?, credential_id?)` | The same for a LAN host behind the device, without a session: `action` = `list` / `read` / `write`. The device's sshd opens the hop and Telepy logs in to the host with its key (the tunnel's service key; unless you own the tunnel or are its ADMIN, only for a login that is one of your allowed accounts) or a saved ssh login of the user's (`credential_id`); the login is kept for 10 minutes and reused. If the host refuses Telepy's key, the tool says so: ask the user to add the key there or save a login |
 
 ### Scan the LAN (`network:scan`)
 

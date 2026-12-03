@@ -34,3 +34,18 @@ export function lanAuthFrame(a: LanAuth): { lan_auth: string; lan_credential_id?
     if (a.kind === "credential") return { lan_auth: "credential", lan_credential_id: String(a.id) };
     return { lan_auth: a.kind };
 }
+
+/**
+ * 「Telepy 的金鑰」在這條隧道上能登入哪些帳號：owner / ADMIN = 任何帳號（null），其他人只有允許給他的裝置帳號
+ * （伺服器端同一條規則：`permissions::may_hop_with_tunnel_key`，不合就 4018）。
+ * Which logins "Telepy's key" may be used for on this tunnel: owner / ADMIN = any (null), anyone else only the device
+ * accounts allowed to them (the server's same rule closes with 4018 otherwise).
+ */
+export function telepyKeyLogins(tunnel: { permission: string; usernames: string[] }): string[] | null {
+    return tunnel.permission === "owner" || tunnel.permission === "admin" ? null : tunnel.usernames;
+}
+
+/** 選了 Telepy 的金鑰、登入名卻不在允許的帳號裡（空登入名 = 用主機記錄的，不先擋）。/ Telepy's key with a login it may not use. */
+export function telepyKeyRefused(auth: LanAuth, login: string, allowed: string[] | null): boolean {
+    return auth.kind === "telepy" && allowed !== null && login !== "" && !allowed.includes(login);
+}

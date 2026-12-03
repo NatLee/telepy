@@ -54,6 +54,8 @@ export function closeFailure(code: number, lan: boolean): TerminalFailure | null
             return { key: "terminal.savedLoginCard", at: "telepy" };
         case 4012:
             return { key: "access.featureOffCard", at: "telepy" };
+        case 4018:
+            return { key: "terminal.lanKeyNotAllowedCard", at: "target" };
         case 1006:
             return { key: "terminal.flow.err.network", at: "web" };
     }

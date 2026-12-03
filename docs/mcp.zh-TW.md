@@ -151,7 +151,7 @@ shell 的行為細節請看 [互動 shell](#互動-shell)。
 | `sftp_list(session_id, path?)` | 列出目錄（`~` = 家目錄） |
 | `sftp_read(session_id, path, offset?, max_bytes?)` | 讀檔：文字回 UTF-8，其他回 base64。可以分段讀 |
 | `sftp_write(session_id, path, content, encoding?, append?)` | 寫檔或附加（`encoding`：`utf-8` / `base64`） |
-| `lan_files(tunnel_id, host, action, path?, content?, encoding?, append?, offset?, max_bytes?, login?, username?, credential_id?)` | 同樣的事，對象換成裝置後面的區網主機，不用開 session：`action` = `list` / `read` / `write`。由裝置的 sshd 開出這一跳，Telepy 用自己的金鑰（這條通道的服務金鑰，再來是共用的）或使用者存的 ssh 登入（`credential_id`）登入那台主機；登入保留 10 分鐘，期間重複使用。那台主機不收 Telepy 的金鑰時，工具會說清楚：請使用者把金鑰加到那台，或存一組登入 |
+| `lan_files(tunnel_id, host, action, path?, content?, encoding?, append?, offset?, max_bytes?, login?, username?, credential_id?)` | 同樣的事，對象換成裝置後面的區網主機，不用開 session：`action` = `list` / `read` / `write`。由裝置的 sshd 開出這一跳，Telepy 用自己的金鑰（這條通道的服務金鑰；不是擁有者或 ADMIN 的話，只能登入允許給你的帳號）或使用者存的 ssh 登入（`credential_id`）登入那台主機；登入保留 10 分鐘，期間重複使用。那台主機不收 Telepy 的金鑰時，工具會說清楚：請使用者把金鑰加到那台，或存一組登入 |
 
 ### 掃描區網（`network:scan`）
 

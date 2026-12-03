@@ -124,6 +124,26 @@ pub async fn allowed_usernames(db: &Db, user_id: i64, tunnel: &Tunnel) -> sqlx::
     }
 }
 
+/// 用「Telepy 的金鑰」（這條隧道的服務金鑰）以 `login` 登入區網跳板的目標：owner / ADMIN 可以用任何名稱（隧道是他們管的）；
+/// 其他人只能用允許給他的帳號——那把金鑰在裝置帳號清單的每個帳號上都有效，經跳板連回裝置自己就等於登入那些帳號。純函式。
+/// Logging in to a LAN-hop target as `login` with "Telepy's key" (the tunnel's service key): owner / ADMIN may use any
+/// name (they run the tunnel); anyone else only an account allowed to them — that key works for every account on the
+/// device's list, so a hop back to the device itself would log in as any of them. Pure.
+pub fn may_hop_with_tunnel_key(eff: Option<Effective>, allowed: &[UsernameWithCreator], login: &str) -> bool {
+    match eff {
+        Some(e) if e.satisfies(Permission::Admin) => true,
+        Some(_) => allowed.iter().any(|u| u.username == login),
+        None => false,
+    }
+}
+
+/// [`may_hop_with_tunnel_key`]，從 DB 讀權限與允許帳號。/ [`may_hop_with_tunnel_key`] with the permission and accounts read from the database.
+pub async fn may_hop_with_tunnel_key_for(db: &Db, user_id: i64, tunnel: &Tunnel, login: &str) -> sqlx::Result<bool> {
+    let eff = effective_for(db, user_id, tunnel).await?;
+    let allowed = allowed_usernames(db, user_id, tunnel).await?;
+    Ok(may_hop_with_tunnel_key(eff, &allowed, login))
+}
+
 /// 筆電能不能經 gateway（使用者金鑰的 direct-tcpip）連到這台裝置的 sshd：owner、ADMIN sharee，或至少有一個
 /// 允許帳號的 sharee。gateway 放行時與失去權限的重新檢查（`crate::access_recheck`）共用這條規則。
 /// May a laptop reach this device's sshd through the gateway (user-key direct-tcpip): owner, ADMIN sharee, or a sharee

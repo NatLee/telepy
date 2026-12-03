@@ -639,8 +639,13 @@ async fn web_terminal_to_a_lan_host() {
     let alice = lab.user("alice").await;
     let bob = lab.user("bob").await;
     let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], true).await;
-    let nas = lab.machine("nas", &[("admin", &[&lab.service]), ("backup", &[&lab.service])], false).await;
+    let nas = lab.machine("nas", &[("admin", &[]), ("backup", &[])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
+    // nas 的兩個帳號信任這條隧道自己的服務金鑰（共用的舊金鑰不再出示給區網主機）。
+    // Both nas accounts trust the tunnel's own service key (the old shared key is never offered to a LAN host).
+    for account in ["admin", "backup"] {
+        lab.trust_tunnel_key_on(&dev, &nas, account).await;
+    }
     lab.username(&alice, &dev, "ubuntu").await;
     let id = dev.tunnel_id;
     let token = alice.token.as_str();
@@ -891,4 +896,62 @@ async fn identifying_one_hosts_os_on_request() {
     let (err, v) = call(app, &scanner, "lan_os", json!({"tunnel_id": id, "host": "pc", "smb_port": smb_port})).await;
     assert!(!err, "{v}");
     assert_eq!(v["os"]["family"], "windows", "{v}");
+}
+
+/// 區網跳板的兩個漏洞：(1) 只被允許 `guest` 的分享對象，經跳板連回裝置自己、指定 `root` 並用「Telepy 的金鑰」
+/// （這條隧道的服務金鑰，裝置的每個帳號都認）就能當 root——現在非 owner / ADMIN 只能用允許給他的帳號；
+/// (2) 「Telepy 的金鑰」以前也附上全站共用的舊金鑰，任何人都能拿它試別人的機器——現在不再附上。
+/// The LAN hop's two holes: (1) a sharee allowed only `guest`, hopping back to the device itself as `root` with
+/// "Telepy's key" (the tunnel's service key, trusted by every account on the device), became root — now anyone below
+/// owner / ADMIN may only use an account allowed to them; (2) "Telepy's key" also offered the old site-wide shared key,
+/// which anyone could try on someone else's machine — no longer.
+#[tokio::test]
+async fn telepy_keys_on_a_lan_hop_stay_within_the_allowed_accounts_and_never_include_the_shared_key() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let bob = lab.user("bob").await;
+    let boxm = lab.machine("box", &[("guest", &[&lab.service]), ("root", &[&lab.service])], true).await;
+    // 只信任全站共用金鑰的別台機器。/ Another machine that trusts only the site-wide shared key.
+    let legacy = lab.machine("legacy", &[("root", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let guest = lab.username(&alice, &dev, "guest").await;
+    lab.username(&alice, &dev, "root").await;
+    let id = dev.tunnel_id;
+    // 這條隧道的服務金鑰裝進裝置的兩個帳號（Telepy 本來就會這樣做）。/ The tunnel's key on both device accounts, as Telepy does.
+    let tunnel_key = lab.tunnel_service_key(&dev).await;
+    for account in ["guest", "root"] {
+        lab.trust_tunnel_key(&dev, account).await;
+    }
+    lab.share(&alice, &dev, &bob, "view", &[guest]).await;
+    // 「裝置自己」這一列（掃描會寫的那種）與那台舊機器。/ The device's own row (as a scan writes it) and the legacy machine.
+    let host = |address: &str, port: u16| json!({"address": address, "ssh_port": port});
+    let own = app.post(&format!("/api/reverse/server/{id}/lan/hosts"), Some(&alice.token), host("127.0.0.1", boxm.port)).await.json["id"].as_i64().unwrap();
+    let old = app.post(&format!("/api/reverse/server/{id}/lan/hosts"), Some(&alice.token), host("localhost", legacy.port)).await.json["id"].as_i64().unwrap();
+
+    // (1) bob 只被允許 guest：以 root 跳回裝置 = 拒絕（4018）；以 guest = 可以。/ bob as root is refused, as guest allowed.
+    assert_eq!(lab.terminal_with(&bob, &dev, "guest", json!({"lan_host_id": own, "lan_username": "root"})).await.err(), Some(4018));
+    assert!(!boxm.logged_in_bare("root", &telepy_server::ssh::tunnel_keys::bare(&tunnel_key)), "nobody logged in as root");
+    let mut t = lab.terminal_with(&bob, &dev, "guest", json!({"lan_host_id": own, "lan_username": "guest"})).await.expect("guest is allowed");
+    t.expect("login:guest@").await;
+    t.close().await;
+    // 用密碼或憑證庫照樣可以指定別的名稱（那是自己的帳密，不是 Telepy 的金鑰）。/ A password prompt may name any login.
+    let mut t = lab.terminal_with(&bob, &dev, "guest", json!({"lan_host_id": own, "lan_username": "root", "lan_auth": "prompt"})).await.expect("prompt is not Telepy's key");
+    t.expect("Permission denied").await;
+    t.close().await;
+    // owner 管這條隧道：任何名稱都行。/ The owner runs the tunnel: any login.
+    let mut t = lab.terminal_with(&alice, &dev, "guest", json!({"lan_host_id": own, "lan_username": "root"})).await.expect("the owner may");
+    t.expect("login:root@").await;
+    t.close().await;
+    // 區網檔案同一條規則。/ LAN files follow the same rule.
+    if common::lab::sftp_server_bin().is_some() {
+        let r = app.post(&format!("/api/reverse/server/{id}/lan/hosts/{own}/files"), Some(&bob.token), json!({"login": "root"})).await;
+        assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("lan_login_not_allowed")), "{}", r.text);
+    }
+
+    // (2) 只信任共用金鑰的機器：「Telepy 的金鑰」登不進去，共用金鑰根本沒被出示。/ The shared key is never offered.
+    let mut t = lab.terminal_with(&alice, &dev, "guest", json!({"lan_host_id": old, "lan_username": "root"})).await.expect("LAN terminal");
+    t.expect("Permission denied").await;
+    t.close().await;
+    assert!(!legacy.logged_in("root", &lab.service), "the shared service key was not offered");
 }

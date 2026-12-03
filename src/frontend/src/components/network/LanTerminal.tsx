@@ -43,6 +43,7 @@ const CLOSE_MESSAGES: Record<number, TranslationKey> = {
     4004: "terminal.lanHostMissingXterm",
     4006: "terminal.noUsersXterm",
     4010: "terminal.savedLoginXterm",
+    4018: "terminal.lanKeyNotAllowedXterm",
     1000: "terminal.disconnectedXterm",
 };
 
