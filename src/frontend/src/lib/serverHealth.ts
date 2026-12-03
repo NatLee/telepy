@@ -21,7 +21,6 @@ export const CHECK_IDS = [
     "accounts",
     "tunnel_keys",
     "service_key",
-    "shared_key",
     "gateway",
     "ssh_host",
     "push",
@@ -52,7 +51,6 @@ export const GROUP_OF: Record<HealthCheckId, HealthGroup> = {
     audit_log: "storage",
     tunnel_keys: "keys",
     service_key: "keys",
-    shared_key: "keys",
     gateway: "keys",
     ssh_host: "keys",
     // 推播的 VAPID 金鑰。/ The push VAPID key.
@@ -76,7 +74,6 @@ const ID_BY_NAME: Record<string, HealthCheckId> = {
     accounts: "accounts",
     "tunnel keys": "tunnel_keys",
     "service key": "service_key",
-    "shared key": "shared_key",
     "SSH gateway": "gateway",
     "SSH host": "ssh_host",
     "push notifications": "push",

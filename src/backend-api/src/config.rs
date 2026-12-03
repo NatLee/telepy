@@ -110,11 +110,6 @@ pub struct Config {
     /// Ask each device for its hostname / LAN / public IP once per connection (DEVICE_PROBE=false turns it off).
     /// None = 環境變數沒設（[`Config::device_probe_on`]）。/ None = unset; see `device_probe_on`.
     pub device_probe: Option<bool>,
-    /// 共用服務金鑰永遠留在裝置上（`KEEP_SHARED_SERVICE_KEY=true`）：另一台還在用它登入的 Telepy（例如並行運作的舊站）
-    /// 才不會在這裡的隧道換上自己的金鑰後被切斷。/ Never remove the shared service key from devices, so another Telepy
-    /// server that still logs in with it (an old one running in parallel) keeps working after tunnels move to their own keys.
-    /// None = 環境變數沒設（[`Config::keep_shared_key`]）。/ None = unset; see `keep_shared_key`.
-    pub keep_shared_service_key: Option<bool>,
     // --- client IP (sign-in history, presence) ---
     /// 後端前面的可信反向代理：`auto`（預設）= X-Forwarded-For 右邊的每一段內部位址都是代理，取第一個公網位址
     /// （Traefik、前面的 Nginx Proxy Manager 都在內網，不必數）；數字 = 從右邊跳過固定這麼多段（含 Traefik；
@@ -254,7 +249,6 @@ impl Config {
             gateway_probe_interval: Duration::from_secs(env("GATEWAY_PROBE_INTERVAL_SECS").and_then(|v| v.parse().ok()).unwrap_or(15)),
             gateway_proxy_protocol_from: env("GATEWAY_PROXY_PROTOCOL_FROM"),
             device_probe: env_opt_bool("DEVICE_PROBE"),
-            keep_shared_service_key: env_opt_bool("KEEP_SHARED_SERVICE_KEY"),
             trusted_proxy_hops: env("TRUSTED_PROXY_HOPS").map(|v| crate::client_ip::Hops::parse(Some(&v))),
             client_ip_header: env("CLIENT_IP_HEADER"),
             geoip_dir,

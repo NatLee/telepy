@@ -801,7 +801,6 @@ mod tests {
             client_ip_header: String::new(),
             client_ip_cloudflare: "auto".into(),
             server_device_probe: true,
-            server_keep_shared_service_key: false,
             server_gateway_proxy_protocol_from: String::new(),
             server_log_level: String::new(),
             server_openapi_enabled: true,

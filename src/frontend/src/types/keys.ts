@@ -134,7 +134,7 @@ export interface DeviceKeys {
     /** 我的金鑰群組與它們有沒有到這台。/ My key groups and whether each reaches this device. */
     my_key_groups?: MyKeyGroupHere[];
     /** 每個帳號一張卡：清單與裝置上實際內容合在一起。/ Per-account merged view. */
-    view: { accounts: ViewAccount[]; keep_shared?: boolean };
+    view: { accounts: ViewAccount[] };
 }
 
 /** 合併檢視一列的狀態。/ State of one row in the merged view. */

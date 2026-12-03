@@ -24,7 +24,6 @@ pub const ENV_KEYS: &[(&str, &str)] = &[
     ("client_ip_hops", "TRUSTED_PROXY_HOPS"),
     ("client_ip_header", "CLIENT_IP_HEADER"),
     ("server_device_probe", "DEVICE_PROBE"),
-    ("server_keep_shared_service_key", "KEEP_SHARED_SERVICE_KEY"),
     ("server_gateway_proxy_protocol_from", "GATEWAY_PROXY_PROTOCOL_FROM"),
     ("server_log_level", "LOG_LEVEL"),
     ("server_openapi_enabled", "OPENAPI_ENABLED"),
@@ -106,7 +105,6 @@ pub struct Saved {
     pub client_ip_header: String,
     pub client_ip_cloudflare: String,
     pub device_probe: bool,
-    pub keep_shared_service_key: bool,
     pub gateway_proxy_protocol_from: String,
     pub log_level: String,
     pub openapi_enabled: bool,
@@ -124,7 +122,6 @@ impl Default for Saved {
             client_ip_header: String::new(),
             client_ip_cloudflare: "auto".into(),
             device_probe: true,
-            keep_shared_service_key: false,
             gateway_proxy_protocol_from: String::new(),
             log_level: String::new(),
             openapi_enabled: true,
@@ -143,7 +140,6 @@ impl From<&SiteSettings> for Saved {
             client_ip_header: s.client_ip_header.clone(),
             client_ip_cloudflare: s.client_ip_cloudflare.clone(),
             device_probe: s.server_device_probe,
-            keep_shared_service_key: s.server_keep_shared_service_key,
             gateway_proxy_protocol_from: s.server_gateway_proxy_protocol_from.clone(),
             log_level: s.server_log_level.clone(),
             openapi_enabled: s.server_openapi_enabled,
@@ -163,7 +159,6 @@ impl Saved {
             "client_ip_header" => self.client_ip_header.clone(),
             "client_ip_cloudflare" => self.client_ip_cloudflare.clone(),
             "server_device_probe" => self.device_probe.to_string(),
-            "server_keep_shared_service_key" => self.keep_shared_service_key.to_string(),
             "server_gateway_proxy_protocol_from" => self.gateway_proxy_protocol_from.clone(),
             "server_log_level" => self.log_level.clone(),
             "server_openapi_enabled" => self.openapi_enabled.to_string(),
@@ -214,7 +209,6 @@ impl Config {
             "client_ip_hops" => self.trusted_proxy_hops.map(Hops::setting),
             "client_ip_header" => self.client_ip_header.clone(),
             "server_device_probe" => self.device_probe.map(|b| b.to_string()),
-            "server_keep_shared_service_key" => self.keep_shared_service_key.map(|b| b.to_string()),
             "server_gateway_proxy_protocol_from" => self.gateway_proxy_protocol_from.clone(),
             "server_log_level" => self.log_level.clone(),
             "server_openapi_enabled" => self.openapi_enabled.map(|b| b.to_string()),
@@ -258,11 +252,6 @@ impl Config {
     /// `DEVICE_PROBE` / `server_device_probe`，`device_info::run` 每一輪讀。/ Read every cycle.
     pub fn device_probe_on(&self) -> bool {
         self.effective("server_device_probe").0 == "true"
-    }
-
-    /// `KEEP_SHARED_SERVICE_KEY` / `server_keep_shared_service_key`。
-    pub fn keep_shared_key(&self) -> bool {
-        self.effective("server_keep_shared_service_key").0 == "true"
     }
 
     /// `GATEWAY_PROXY_PROTOCOL_FROM`：每一條連進 gateway 的連線解析一次；設錯 = 不啟用（並記 log）。

@@ -322,9 +322,6 @@ async fn key_checks(config: &Config, db: Option<&Db>) -> Vec<Check> {
             }
         }
     });
-    if config.keep_shared_key() {
-        out.push(check("shared_key", "shared key", Status::Info, format!("kept on devices after tunnels move to their own keys ({})", source_label(config, "server_keep_shared_service_key"))));
-    }
 
     // gateway host keys。/ Gateway host keys.
     out.push(match (&config.gateway_host_keys_dir, config.gateway_enabled) {

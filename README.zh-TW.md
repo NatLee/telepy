@@ -183,7 +183,6 @@ Telepy 用金鑰認出是哪一條通道，並把它記在記憶體裡，伺服�
 | `CLIENT_IP_HEADER`            | 不用；只有經過 Cloudflare 的請求會用它的標頭             |
 | `GATEWAY_PROXY_PROTOCOL_FROM` | 關閉                                                     |
 | `DEVICE_PROBE`                | 開啟：每天以唯讀方式登入裝置一次，讀位址與健康狀態       |
-| `KEEP_SHARED_SERVICE_KEY`     | 關閉                                                     |
 | `LOG_LEVEL`                   | `info`；`DEBUG=true` 時為 `debug`                        |
 | `OPENAPI_ENABLED`             | 開啟：API 參考文件，只有登入的人看得到                   |
 

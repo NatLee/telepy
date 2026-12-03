@@ -125,7 +125,6 @@ services:
       # [Server] 裝置連上時登入問一次它的 hostname / 內網 / 公網 IP（false 關閉）。/ Ask each device for its addresses once per connection.
       - DEVICE_PROBE=${DEVICE_PROBE:-}
       # [Server] 共用服務金鑰留在裝置上（另一台 Telepy 還用它登入時，例如並行的舊站）。/ Keep the shared service key on devices.
-      - KEEP_SHARED_SERVICE_KEY=${KEEP_SHARED_SERVICE_KEY:-}
       # 離線 IP 地理資料庫 / 網卡廠商表放在容器裡的哪裡（空 = /data/geoip、/data/oui；
       # `docker compose exec backend telepy-server geoip` / `oui` 會下載到那裡）。
       # Where the backend reads the IP geolocation databases / NIC vendor list (container paths; empty = /data/geoip,

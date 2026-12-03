@@ -339,7 +339,7 @@ function KeyRowView({
                             <UserX aria-hidden /> {t("keys.row.ownerDisabledManual")}
                         </Chip>
                     )}
-                    {row.state === "service" && row.legacy && <Chip tone="warning" title={t(d.view.keep_shared ? "keys.row.keptSharedTip" : "keys.row.legacySharedTip")}>{t("keys.row.legacyShared")}</Chip>}
+                    {row.state === "service" && row.legacy && <Chip tone="warning" title={t("keys.row.legacySharedTip")}>{t("keys.row.legacyShared")}</Chip>}
                     {row.line_count > 1 && (
                         <Chip tone="warning" title={t("keys.rows.linesTip", { count: row.line_count })}>
                             {t("keys.rows.lines", { count: row.line_count })}
