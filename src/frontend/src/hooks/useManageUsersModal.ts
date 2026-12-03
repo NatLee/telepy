@@ -5,6 +5,7 @@ import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
 import { useToast } from "@/components/ui/Toast";
 import type { TargetAccount } from "@/lib/targetUsers";
 import { useI18n } from "@/lib/i18n";
+import { accountNameProblem } from "@/lib/accountName";
 
 export function useManageUsersModal(tunnelId: number | null, isOpen: boolean) {
     const { t } = useI18n();
@@ -59,7 +60,8 @@ export function useManageUsersModal(tunnelId: number | null, isOpen: boolean) {
 
     const handleAddUser = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!newUsername.trim() || !tunnelId) return;
+        // 不合規則的名稱不送（欄位下面已經說了哪裡不行）。/ A refused name is not sent; the field already says why.
+        if (accountNameProblem(newUsername.trim()) !== null || !tunnelId) return;
 
         try {
             const res = await apiFetch(`/api/reverse/server/usernames`, {
@@ -75,6 +77,8 @@ export function useManageUsersModal(tunnelId: number | null, isOpen: boolean) {
                     const data = await res.json();
                     if (Array.isArray(data) && data.length > 0 && typeof data[0] === 'string') {
                         errorMsg = data[0];
+                    } else if (Array.isArray(data.username) && typeof data.username[0] === 'string') {
+                        errorMsg = data.username[0];
                     } else if (data.detail) {
                         errorMsg = data.detail;
                     } else if (data.error) {

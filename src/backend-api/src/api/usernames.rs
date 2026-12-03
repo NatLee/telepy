@@ -67,13 +67,13 @@ async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson
         None => {
             errors.insert("username".into(), json!(["This field is required."]));
         }
-        Some(u) if u.is_empty() => {
-            errors.insert("username".into(), json!(["This field may not be blank."]));
+        // 名稱會寫進別人的 ssh config 與裝置上的服務檔：照 OpenSSH 的使用者名稱規則（`crate::account_name`）。
+        // The name goes into other people's ssh config and the device's service file: OpenSSH's user name rule.
+        Some(u) => {
+            if let Some(p) = crate::account_name::problem(u) {
+                errors.insert("username".into(), json!([p.message()]));
+            }
         }
-        Some(u) if u.chars().count() > 128 => {
-            errors.insert("username".into(), json!(["Ensure this field has no more than 128 characters."]));
-        }
-        _ => {}
     }
     if !errors.is_empty() {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, Value::Object(errors)));
@@ -111,8 +111,9 @@ async fn update(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id
     }
     let username = json_str(&body, "username").map(|s| s.trim().to_string());
     if let Some(name) = &username {
-        if name.is_empty() {
-            return Err(ApiError::field("username", "This field may not be blank."));
+        // 同新增：改名也不能改成會被寫壞 ssh config 的名稱。/ As on create: a rename can't introduce such a name either.
+        if let Some(p) = crate::account_name::problem(name) {
+            return Err(ApiError::field("username", p.message()));
         }
         if db::tunnels::username_taken(&state.db, tunnel.id, name, Some(id)).await? {
             return Err(duplicate(name));

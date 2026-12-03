@@ -1646,7 +1646,7 @@ fn write_ssh_config(api: &Api, raw: &str, opts: &SshOpts) -> Result<Prepared> {
     let (uid, account_name) = account(api, &t, wanted.as_deref())?;
     let id = t["id"].as_i64().unwrap_or_default();
     let cfg = api.get(&format!("/tunnels/server/config/{id}?username_id={uid}"))?;
-    let stanzas = sshcfg::parse_stanzas(s(&cfg, "config"));
+    let stanzas = sshcfg::server_stanzas(&cfg);
     let alias = sshcfg::device_alias(&stanzas, sshcfg::server_alias(&cfg)).ok_or_else(|| anyhow!("the server sent no device stanza"))?.to_string();
     let dir = ssh_dir();
     std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
@@ -3582,7 +3582,7 @@ fn config(api: &Api, a: ConfigArgs) -> Result<()> {
         let cfg = api.get(&format!("/tunnels/server/config/{id}"))?;
         server = sshcfg::server_alias(&cfg).to_string();
         legacy = cfg["server"]["legacy_alias"].as_str().unwrap_or(sshcfg::LEGACY_SERVER_ALIAS).to_string();
-        for st in sshcfg::parse_stanzas(s(&cfg, "config")) {
+        for st in sshcfg::server_stanzas(&cfg) {
             if !stanzas.iter().any(|x| x.alias == st.alias) {
                 stanzas.push(st);
             }

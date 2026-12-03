@@ -5,7 +5,7 @@ import { useToast } from "@/components/ui/Toast";
 import { TargetUser } from "@/types/tunnel";
 import { useI18n } from "@/lib/i18n";
 import { useDeviceKeys } from "@/hooks/useDeviceKeys";
-import { parseStanzas } from "@/lib/sshConfig";
+import { parseServerStanzas } from "@/lib/sshConfig";
 import { firstAccount, toggleAccount } from "@/lib/bulkSshConfig";
 import { saveAliasPrefix } from "@/lib/aliasPrefix";
 import type { TunnelConfigData } from "@/hooks/useCheatsheetPage";
@@ -95,7 +95,7 @@ export function useConfigModal(isOpen: boolean, tunnelId: number | null) {
 
     // 伺服器區塊 = 別名等於後端給的 server.alias，其餘是裝置區塊（每個帳號一個）。
     // The server stanza is the one named server.alias; the rest are device stanzas (one per account).
-    const stanzas = useMemo(() => (data ? parseStanzas(data.config) : []), [data]);
+    const stanzas = useMemo(() => (data ? parseServerStanzas(data.config, [data.server.alias, ...(data.hosts ?? []).map((h) => h.alias)]) : []), [data]);
     const serverStanza = stanzas.find((s) => s.alias === data?.server.alias) ?? null;
     const deviceStanzas = stanzas.filter((s) => s !== serverStanza);
 

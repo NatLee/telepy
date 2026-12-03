@@ -2,6 +2,7 @@
 //! 模組對應見 docs/rust-migration-plan.md §5。
 
 pub mod access_recheck;
+pub mod account_name;
 pub mod ai;
 pub mod api;
 pub mod api_calls;
