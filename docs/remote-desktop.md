@@ -45,10 +45,13 @@ The **Ways to connect** button in the page header shows this comparison in the a
   - xrdp on Linux: 3389
   - macOS Screen Sharing: 5900 (set a password under "VNC viewers may control screen with password")
   - TigerVNC / x11vnc: 5900 plus the display number (`:1` = 5901)
+  - Raspberry Pi OS (wayvnc): 5900. Fill in **VNC user** and the password of an account on the Pi; wayvnc signs you in as that user
   - RustDesk: Direct IP Access on port 21118 (see [RustDesk](#rustdesk))
 - **A device account you may use.** It is only for the SSH hop into the device, not the desktop login. If you have none there, ask the tunnel's owner to allow one.
 
 RDP connects with `security=any` and `ignore-cert=true`. If the Windows machine requires Network Level Authentication (NLA), the login has to be exactly right, domain included.
+
+Some VNC servers only sign in with VeNCrypt over a certificate (X509Plain and its siblings); wayvnc on Raspberry Pi OS offers nothing else. guacd can't do that, so Telepy does it instead: the TLS and the login happen in Telepy, and guacd is handed a session that is already signed in. The certificate isn't checked, the same as RDP's `ignore-cert`: these certificates are self-signed when the server is installed, so there is nobody to check them against. A server that only offers RSA-AES (RealVNC's own scheme) can't be used.
 
 ## Connecting to RDP or VNC
 
@@ -341,6 +344,9 @@ When a session closes, the page tells you why. This is the code behind it:
 | 4400 | The browser sent something unreadable | Protocol error |
 | 4009 | Ended from Live sessions (the reason names who), or access lost (`Telepy (access changed)`) | Same |
 | 4010 | The browser sign-in that opened it was signed out (reason: user / admin / logout / reuse / disabled) | Same |
+| 4020 | VNC: the server signs in with a user and a password, and no user was given | — |
+| 4021 | VNC: the server only offers RSA-AES, which Telepy can't use | — |
+| 4022 | VNC: the server rejected the user or the password | — |
 
 Errors from guacd itself, such as 0x0203 / 0x0301 (RDP login refused), are translated on the page and pinned to the hop where things stopped.
 

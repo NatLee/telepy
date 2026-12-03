@@ -45,10 +45,13 @@
   - Linux 的 xrdp：3389
   - macOS 螢幕共享：5900（要在「VNC 檢視器可以使用密碼控制螢幕」設好密碼）
   - TigerVNC / x11vnc：5900 加上 display 編號（`:1` = 5901）
+  - Raspberry Pi OS（wayvnc）：5900。「VNC 使用者」和密碼填 Pi 上某個帳號的；wayvnc 會以那個使用者登入
   - RustDesk：IP 直接存取，埠 21118（見 [RustDesk](#rustdesk)）
 - **一個你能用的裝置帳號**：它只用在 SSH 進裝置的那一跳，不是桌面的登入。你在那台裝置上一個都沒有的話，請通道的擁有者幫你開一個。
 
 RDP 連線時用 `security=any` 和 `ignore-cert=true`。如果那台 Windows 要求網路層級驗證（NLA），帳密就得完全正確，網域也要對。
+
+有些 VNC 伺服器只接受憑證上的 VeNCrypt 登入（X509Plain 和它的兄弟）；Raspberry Pi OS 的 wayvnc 就只給這一種。guacd 做不到，所以改由 Telepy 來做：TLS 和登入都在 Telepy 完成，交給 guacd 的是一條已經登入好的連線。憑證不會驗證，和 RDP 的 `ignore-cert` 一樣：這些憑證是伺服器安裝時自己簽的，沒有對象可以比對。只提供 RSA-AES（RealVNC 自家的做法）的伺服器沒辦法用。
 
 ## 連到 RDP 或 VNC
 
@@ -341,6 +344,9 @@ Telepy 會在畫面出來之前先把通往桌面的路打通，所以大部分�
 | 4400 | 瀏覽器送了看不懂的東西 | 協定錯誤 |
 | 4009 | 從「即時連線」被結束（原因會寫是誰），或失去權限（`Telepy (access changed)`） | 同左 |
 | 4010 | 開它的那個瀏覽器登入被登出（原因：user / admin / logout / reuse / disabled） | 同左 |
+| 4020 | VNC：伺服器要用使用者和密碼登入，但沒有填使用者 | — |
+| 4021 | VNC：伺服器只提供 RSA-AES，Telepy 用不了 | — |
+| 4022 | VNC：伺服器拒絕了使用者或密碼 | — |
 
 guacd 自己的錯誤，例如 0x0203 / 0x0301（RDP 登入被拒），頁面會翻譯出來，並標出卡在哪一段。
 

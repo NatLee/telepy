@@ -2180,6 +2180,8 @@ export const zhTW: Record<TranslationKey, string> = {
     "desktop.err.protocol": "瀏覽器送出了伺服器看不懂的資料。請重新整理頁面後再連線。",
     "desktop.err.timeout": "桌面太久沒有回應。",
     "desktop.err.loginRejected": "桌面拒絕了登入，請確認使用者、密碼與網域。",
+    "desktop.err.vncNeedsUser": "這台 VNC 伺服器要用使用者和密碼登入，請填好「VNC 使用者」後重新連線。",
+    "desktop.err.vncSecurity": "這台 VNC 伺服器只提供 RSA-AES 登入，Telepy 用不了。請在那台伺服器上開啟 VeNCrypt（TLS）或 VNC 密碼驗證。",
     "desktop.err.noAnswer": "桌面在那個埠上沒有回應。",
     "desktop.err.rdpNoAnswer": "{address} 接了連線又直接關掉，沒有像遠端桌面伺服器那樣回應：那裡沒有在跑 RDP 伺服器。",
     "desktop.err.rdpSilent": "{address} 接了連線卻一直沒有回應：在那裡聽的不是遠端桌面伺服器，或是卡住了。",
