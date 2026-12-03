@@ -94,7 +94,7 @@ fn required_fields_error(body: &Value, fields: &[&str]) -> Option<ApiError> {
 }
 
 /// simplejwt TokenObtainPairView（MyTokenObtainPairSerializer 改名為 access_token/refresh_token）。
-#[utoipa::path(post, path = "/api/auth/token", tag = "Login", request_body = super::schemas::LoginRequest, responses((status = 200, body = super::schemas::LoginResponse), (status = 400, description = "Missing fields: {field: [message]}", body = Object), (status = 401, description = "Bad credentials or inactive account", body = super::schemas::ErrorBody)))]
+#[utoipa::path(post, path = "/api/auth/token", tag = "Login", request_body = super::schemas::LoginRequest, responses((status = 200, body = super::schemas::LoginResponse), (status = 400, description = "Missing fields: {field: [message]}", body = Object), (status = 401, description = "Bad credentials or inactive account", body = super::schemas::ErrorBody), (status = 429, description = "code = too_many_attempts: too many wrong passwords for this account name from this address (site settings signin_max_failures / signin_lockout_minutes); `retry_after` = seconds", body = Object)))]
 async fn obtain_token(State(state): State<AppState>, meta: ClientMeta, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let body = body_object(&body);
     if let Some(e) = required_fields_error(&body, &["username", "password"]) {
@@ -103,21 +103,71 @@ async fn obtain_token(State(state): State<AppState>, meta: ClientMeta, AppJson(b
     let username = json_str(&body, "username").unwrap_or_default();
     let password = json_str(&body, "password").unwrap_or_default();
     let denied = || ApiError::detail(StatusCode::UNAUTHORIZED, "No active account found with the given credentials");
-    let user = db::users::by_username(&state.db, &username).await?.ok_or_else(denied)?;
-    let encoded = user.password.clone();
-    let ok = tokio::task::spawn_blocking(move || check_password(&password, &encoded))
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))?;
-    if !ok || !user.is_active {
-        let reason = if ok { "inactive" } else { "bad_password" };
-        sign_ins::record(&state, user.id, &meta, Attempt::failed("password", None, reason)).await;
-        return Err(denied());
+    // 同一個帳號名稱從同一個 IP 打錯太多次：先擋，連密碼都不比對（`crate::signin_limit`）。
+    // Too many wrong passwords for this name from this address: refused before the password is even checked.
+    let settings = db::settings::get_solo(&state.db).await?;
+    let rule = Rule::from_settings(settings.signin_max_failures, settings.signin_lockout_minutes);
+    let ip = meta.ip.as_deref();
+    if rule.max_failures > 0 {
+        if let Some(left) = state.signin_limits.locked(&username, ip) {
+            return Err(too_many_attempts(left));
+        }
     }
+    let user = db::users::by_username(&state.db, &username).await?;
+    // 帳號不存在、或沒有密碼（只用 Google / 單一登入）：照樣花一次雜湊的時間，回應時間看不出差別。
+    // No such account, or one without a password: spend one hash anyway so the timing tells nothing.
+    let encoded = user.as_ref().map(|u| u.password.clone()).filter(|p| !p.starts_with('!'));
+    let ok = tokio::task::spawn_blocking(move || match encoded {
+        Some(encoded) => check_password(&password, &encoded),
+        None => {
+            crate::auth::password::burn(&password);
+            false
+        }
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?;
+    let user = match user {
+        Some(u) if ok && u.is_active => u,
+        other => {
+            if let Some(u) = &other {
+                let reason = if ok { "inactive" } else { "bad_password" };
+                sign_ins::record(&state, u.id, &meta, Attempt::failed("password", None, reason)).await;
+            }
+            if rule.max_failures > 0 {
+                if let Some(left) = state.signin_limits.fail(&username, ip, rule) {
+                    // 剛好鎖住：記在本人的登入紀錄上，並說清楚要等多久。/ Just locked: on the account's history, with how long.
+                    if let Some(u) = &other {
+                        sign_ins::record(&state, u.id, &meta, Attempt::failed("password", None, "locked")).await;
+                    }
+                    tracing::warn!(username, ip = ip.unwrap_or("unknown"), "[AUTH] password sign-in locked after too many failures");
+                    return Err(too_many_attempts(left));
+                }
+            }
+            return Err(denied());
+        }
+    };
+    state.signin_limits.clear(&username, ip);
     // 有第二因素 → 回登入挑戰（mfa_required），否則直接發 token。/ Second factor → challenge, else tokens.
     Ok(Json(super::mfa::complete_login(&state, &user, "password", &meta).await?))
 }
 
 use crate::auth::sessions::token_not_valid;
+use crate::signin_limit::Rule;
+
+/// 429 `too_many_attempts`：還要等幾秒（也放在 Retry-After 的意思裡，前端用 `retry_after`）。
+/// 429 `too_many_attempts` with the seconds left.
+fn too_many_attempts(left: std::time::Duration) -> ApiError {
+    let secs = left.as_secs().max(1);
+    let minutes = secs.div_ceil(60);
+    ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        json!({
+            "detail": format!("Too many failed sign-ins for this account from your address. Try again in {minutes} minute(s)."),
+            "code": "too_many_attempts",
+            "retry_after": secs,
+        }),
+    )
+}
 
 /// simplejwt TokenRefreshView，但 ROTATE_REFRESH_TOKENS：回新的 access **和** 新的 refresh（舊的只在寬限內還能用），
 /// 登入效期每次續期都往後推（網站設定 `signin_lifetime`）。/ Like simplejwt's refresh view with rotation: a new

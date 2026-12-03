@@ -760,6 +760,8 @@ mod tests {
             command_approval_timeout: 300,
             signin_lifetime: 2_592_000,
             signin_access_lifetime: 3600,
+            signin_max_failures: 5,
+            signin_lockout_minutes: 15,
             terminal_detach_max_secs: 1800,
             signin_page_style: "standard".into(),
             signin_oauth_style: "standard".into(),

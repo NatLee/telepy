@@ -67,6 +67,8 @@ pub struct Inner {
     pub sessions: crate::auth::sessions::SessionGuard,
     /// 兩步驟驗證的記憶體狀態。/ Two-factor in-memory state.
     pub mfa: MfaStores,
+    /// 密碼登入失敗次數（帳號名稱 + IP，只在記憶體）。/ Failed password sign-ins per (account name, IP), memory only.
+    pub signin_limits: Arc<crate::signin_limit::SignInLimits>,
     /// OIDC 單一登入：discovery / JWKS 快取，與進行中的登入、票券（只在記憶體）。
     /// OIDC sign-in: discovery / JWKS caches and pending sign-ins / tickets (memory only).
     pub oidc: crate::oidc::client::OidcClient,
@@ -172,6 +174,7 @@ impl AppState {
             proxy: Default::default(),
             sessions: Default::default(),
             mfa: MfaStores::new(&config.secret_key),
+            signin_limits: Default::default(),
             oidc: crate::oidc::client::OidcClient::new(oidc_http),
             oidc_flows: Default::default(),
             lan_scans: LanScans::default(),

@@ -51,6 +51,7 @@ pub mod remote_browser;
 pub mod scim;
 pub mod rustdesk;
 pub mod scripts;
+pub mod signin_limit;
 pub mod secret_key;
 pub mod server_settings;
 pub mod session_audit;

@@ -124,3 +124,36 @@ async fn malformed_json_is_a_400_with_detail() {
     let resp = tower::ServiceExt::oneshot(app.router.clone(), req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
+
+/// 密碼登入的失敗上限（預設 5 次、鎖 15 分鐘）：第 5 次錯就 429 `too_many_attempts`，鎖住期間連正確的密碼都不收；
+/// 別的帳號名稱不受影響；站台把上限設 0 就不擋。
+/// The password failure cap (5 by default, 15 minutes): the fifth wrong password answers 429 `too_many_attempts`, the
+/// right password is refused while locked, another account name is unaffected, and a cap of 0 turns it off.
+#[tokio::test]
+async fn too_many_wrong_passwords_lock_that_account_name_for_a_while() {
+    let app = common::spawn().await;
+    app.login("admin", "pw").await;
+    let try_login = |user: &'static str, pw: &'static str| {
+        let app = &app;
+        async move { app.post("/api/auth/token", None, json!({"username": user, "password": pw})).await }
+    };
+    for i in 1..=4 {
+        assert_eq!(try_login("admin", "nope").await.status, StatusCode::UNAUTHORIZED, "failure {i}");
+    }
+    let r = try_login("admin", "nope").await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some("too_many_attempts")), "{}", r.text);
+    let wait = r.json["retry_after"].as_u64().unwrap();
+    assert!((14 * 60..=15 * 60).contains(&wait), "{wait}");
+    assert_eq!(try_login("admin", "pw").await.status, StatusCode::TOO_MANY_REQUESTS, "the right password waits too");
+    // 不存在的帳號也照樣計數、照樣回 401（看不出存不存在）。/ Unknown names count and answer 401 like any wrong password.
+    assert_eq!(try_login("ghost", "x").await.status, StatusCode::UNAUTHORIZED);
+    // 上限設 0：不擋。/ A cap of 0 turns it off.
+    sqlx::query("UPDATE site_settings_sitesettings SET signin_max_failures = 0").execute(&app.state.db.write).await.unwrap();
+    assert_eq!(try_login("admin", "pw").await.status, StatusCode::OK);
+    // 站台設定的範圍。/ The settings' ranges.
+    let admin = app.login("admin", "pw").await;
+    for (field, bad) in [("signin_max_failures", 101), ("signin_lockout_minutes", 0)] {
+        let r = app.post("/api/site/settings", Some(&admin), json!({ field: bad })).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{field}: {}", r.text);
+    }
+}

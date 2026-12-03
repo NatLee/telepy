@@ -78,6 +78,8 @@ const META: &[FieldMeta] = &[
     FieldMeta { name: "terminal_detach_max_secs", kind: Kind::Int, label: "Keep detached terminals for at most (seconds)", description: "網頁終端機斷線(換網路、筆電睡著、重新整理)後,shell 最多留多久等同一個人接回來(秒)。每個人在偏好設定裡選自己要留多久(預設斷線就結束),實際用的是兩者較小的那個;通道也可以設成一律斷線就結束。設 0 = 關閉這個功能。0 到 86400。" },
     FieldMeta { name: "signin_lifetime", kind: Kind::Int, label: "Stay signed in for (seconds)", description: "網頁登入沒有任何造訪多久後要重新登入(秒)。只要有來,效期就從那時重新起算(分頁開著時瀏覽器會在背景自動續期),所以常用的人不會被登出;登出則立刻結束。300(5 分鐘)到 31536000(365 天)。" },
     FieldMeta { name: "signin_access_lifetime", kind: Kind::Int, label: "Access token lifetime (seconds)", description: "每顆短效 access token 的有效時間(秒);到期前瀏覽器會自動用登入 session 換一顆新的,使用者不會察覺。越短,外洩的 token 能用的時間越短。60(1 分鐘)到 86400(24 小時)。" },
+    FieldMeta { name: "signin_max_failures", kind: Kind::Int, label: "Wrong passwords before a lockout", description: "同一個帳號名稱從同一個 IP 連續打錯幾次密碼就暫時鎖住(只擋那個 IP,本人從別處照樣能登入)。鎖住期間不比對密碼。設 0 = 不限。0 到 100。" },
+    FieldMeta { name: "signin_lockout_minutes", kind: Kind::Int, label: "Lockout (minutes)", description: "打錯太多次後要等幾分鐘才能再試,時間到自己解開。1 到 1440(24 小時)。" },
     FieldMeta { name: "ai_max_sessions_per_user", kind: Kind::Int, label: "AI Sessions per User", description: "每位使用者同時可開的 AI SSH session 數上限(所有已授權的 app 合計)。設 0 = 不允許 AI 開 session。下次開 session 時生效。" },
     FieldMeta { name: "desktop_enabled", kind: Kind::Bool, label: "Allow remote desktop", description: "允許在網頁裡開裝置（或它區網裡主機）的 RDP / VNC 桌面。連線由裝置的 sshd 轉接到目標，經 guacd 轉成瀏覽器畫面；每個 session 都記錄在該通道的 Logs。關閉後不能再開新的 session，已開著的不受影響。" },
     FieldMeta { name: "desktop_max_sessions", kind: Kind::Int, label: "Remote Desktop Max Concurrent Sessions", description: "同時可開的遠端桌面 session 數上限（整站合計）。達到上限時新的連線會被拒絕並提示稍後再試。設 0 = 不限制。" },
@@ -147,6 +149,8 @@ fn values_json(s: &SiteSettings) -> Value {
     m.insert("command_approval_timeout".into(), json!(s.command_approval_timeout));
     m.insert("signin_lifetime".into(), json!(s.signin_lifetime));
     m.insert("signin_access_lifetime".into(), json!(s.signin_access_lifetime));
+    m.insert("signin_max_failures".into(), json!(s.signin_max_failures));
+    m.insert("signin_lockout_minutes".into(), json!(s.signin_lockout_minutes));
     m.insert("terminal_detach_max_secs".into(), json!(s.terminal_detach_max_secs));
     m.insert("signin_page_style".into(), json!(s.signin_page_style));
     m.insert("signin_oauth_style".into(), json!(s.signin_oauth_style));
@@ -498,6 +502,10 @@ fn validate(name: &str, value: &SettingValue) -> Result<(), ApiError> {
         }
         ("signin_access_lifetime", SettingValue::Int(n)) if !crate::auth::sessions::ACCESS_LIFETIME_RANGE.contains(n) => {
             Err(ApiError::field(name, "Must be between 60 seconds (1 minute) and 86400 seconds (24 hours)."))
+        }
+        ("signin_max_failures", SettingValue::Int(n)) if !(0..=crate::signin_limit::MAX_FAILURES_SETTING).contains(n) => Err(ApiError::field(name, "Must be between 0 and 100.")),
+        ("signin_lockout_minutes", SettingValue::Int(n)) if !(1..=crate::signin_limit::MAX_LOCKOUT_MINUTES).contains(n) => {
+            Err(ApiError::field(name, "Must be between 1 and 1440 minutes."))
         }
         _ => Ok(()),
     }
