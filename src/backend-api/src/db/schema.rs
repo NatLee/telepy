@@ -1536,6 +1536,11 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     ("telepy_api_token", "created_by", "integer NULL"),
     // 機器 token 可以不到期嗎（預設可以）。/ Whether a machine token may never expire (allowed by default).
     ("site_settings_sitesettings", "machine_token_allow_never", "bool NOT NULL DEFAULT 1"),
+    // API 呼叫紀錄留多少：每個憑證的明細列數、全站明細列數（最後防線）、每小時統計的天數。
+    // How much of the API call log is kept: detail rows per credential, detail rows site-wide (the backstop), days of hourly counts.
+    ("site_settings_sitesettings", "api_call_rows_per_credential", "integer NOT NULL DEFAULT 20000"),
+    ("site_settings_sitesettings", "api_call_rows_total", "integer NOT NULL DEFAULT 500000"),
+    ("site_settings_sitesettings", "api_call_hourly_days", "integer NOT NULL DEFAULT 400"),
     // 登入頁的樣子（standard = 產品介紹；discreet = 只寫 Telepy 的低調畫面）與低調畫面上的一句話（空白 = 內建的句子）。
     // How the sign-in pages look (standard = product highlights; discreet = a plain "Telepy" page) and the discreet page's line (blank = built-in).
     ("site_settings_sitesettings", "signin_page_style", "varchar(16) NOT NULL DEFAULT 'standard'"),

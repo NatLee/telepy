@@ -28,9 +28,12 @@ export interface ApiCallStats {
     hours: StatHour[];
     totals: { calls: number; errors: number };
     routes: StatRoute[];
-    limits: { rows_per_credential: number; detail_days: number; hourly_days: number };
-    /** 只在選了一個憑證時有。/ Only with one credential picked. */
-    detail: { rows: number; oldest_at: string | null } | null;
+    /** 現在生效的站台設定。/ The site settings in force. */
+    limits: { rows_per_credential: number; rows_total?: number; detail_days: number; hourly_days: number };
+    /** 只在選了一個憑證時有；`full` = 它已經到自己的上限。/ Only with one credential picked; `full` = it is at its own cap. */
+    detail: { rows: number; oldest_at: string | null; full?: boolean } | null;
+    /** 全站明細的狀況（管理員才有）；`full` = 到了全站上限。/ The site-wide detail (admins only); `full` = at the site cap. */
+    site?: { rows: number; full: boolean } | null;
 }
 
 export const STAT_RANGES = ["24h", "7d", "30d", "90d"] as const;

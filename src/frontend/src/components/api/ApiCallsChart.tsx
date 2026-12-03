@@ -3,7 +3,7 @@
 /**
  * 活動頁上方的「呼叫量」：這段時間的合計（呼叫 / 失敗）、每格一根的長條圖（24 小時 = 每小時，7 / 30 / 90 天 = 每天，
  * 看的人當地的時間）、最常呼叫的路由。數字來自後端的每小時統計，不是下面的明細——明細每個憑證有列數上限，這裡的
- * 數字不受影響；選了一個憑證時最下面說明它的明細現在留到哪裡。
+ * 數字不受影響；選了一個憑證時最下面說明它的明細現在留到哪裡、是否已到上限；全站明細到上限時提醒管理員（上限都是站台設定）。
  * 圖：成功是中性灰、失敗是紅色狀態色並永遠疊在上面（兩色之間 2px 空隙）；滑過 / 聚焦後用左右鍵，圖上方固定的一行顯示那一格的精確數字；
  * 給螢幕閱讀器一張等價的表格。只用直線與直角。分格與軸上限是 `lib/apiCallStats`（有測試）。
  * "Call volume" above the activity list: the period's totals (calls / failed), one column per bucket (24 h = hours,
@@ -15,6 +15,8 @@
  * screen readers. Straight lines only. Buckets and the axis top are `lib/apiCallStats` (tested).
  */
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import { Callout } from "@/components/ui/callout";
 import { Segmented } from "@/components/ui/segmented";
 import { Chip } from "@/components/ui/section";
 import { useApiCallStats } from "@/hooks/useApiCallStats";
@@ -209,10 +211,24 @@ export function ApiCallsChart({ all, credFilter, userFilter, refreshKey }: { all
                             )}
                         </div>
                     </div>
+                    {/* 全站到上限：各憑證自己的上限不再保證，管理員要知道。/ The site cap is reached: the per-credential caps no longer hold, which admins need to know. */}
+                    {stats?.site?.full && (
+                        <Callout tone="warning" className="mt-4" data-testid="api-calls-site-full">
+                            {t("apiPage.stats.siteFull", { rows: n(stats.site.rows) })}{" "}
+                            <Link href="/tunnels/settings?tab=general" className="underline underline-offset-2">
+                                {t("apiPage.stats.siteFullLink")}
+                            </Link>
+                        </Callout>
+                    )}
                     {stats && (
                         <p className="mt-4 border-t border-border pt-3 text-xs leading-relaxed text-muted-foreground">
                             {t("apiPage.stats.kept", { rows: n(stats.limits.rows_per_credential), days: stats.limits.detail_days, hourly: stats.limits.hourly_days })}
-                            {stats.detail && stats.detail.oldest_at && <> {t("apiPage.stats.keptNow", { rows: n(stats.detail.rows), date: when(stats.detail.oldest_at) })}</>}
+                            {stats.detail && stats.detail.oldest_at && (
+                                <span className={stats.detail.full ? "text-foreground" : undefined} data-testid="api-calls-kept-now">
+                                    {" "}
+                                    {t(stats.detail.full ? "apiPage.stats.keptFull" : "apiPage.stats.keptNow", { rows: n(stats.detail.rows), date: when(stats.detail.oldest_at) })}
+                                </span>
+                            )}
                         </p>
                     )}
                 </>

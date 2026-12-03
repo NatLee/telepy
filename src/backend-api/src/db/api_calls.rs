@@ -3,19 +3,21 @@
 //! 不接雜湊鏈：寫入量大（每個讀取一列，批次寫）、而且使用者刪除時要刪掉他的列，鏈只能從頭剪。寫入動作另外有
 //! `token_call` gateway 事件（在鏈上）。
 //! **每一個請求一列、各有自己的時間，從不合併**（稽核要逐筆）。量大的時候靠三件事：
-//! - 明細的上限**每個憑證各自算**（`ROWS_PER_CREDENTIAL`；`trim_credential`）：一把每秒輪詢的機器 token 只會擠掉自己的
+//! - 明細的上限**每個憑證各自算**（`Caps::per_credential`；`trim_credential`）：一把每秒輪詢的機器 token 只會擠掉自己的
 //!   舊列，擠不掉別人的。超過時先丟最舊的「成功的讀取」（GET、狀態 < 400），失敗與變更留到最後。
-//! - 全站總列數 `RETENTION_ROWS` 只是最後防線；另外保留 `db::retention` 的 90 天。
-//! - 每小時彙總 `telepy_api_call_hourly`（跟明細同一個 transaction 寫；留 `HOURLY_DAYS` 天）：每個憑證每小時每個路由的
+//! - 全站總列數 `Caps::total` 只是最後防線（照實際列數修剪，`trim`）；另外保留 `db::retention` 的 90 天。三個上限都是
+//!   站台設定（`Caps`）。
+//! - 每小時彙總 `telepy_api_call_hourly`（跟明細同一個 transaction 寫；留 `Caps::hourly_days` 天）：每個憑證每小時每個路由的
 //!   次數、錯誤數、總耗時與最長耗時。摘要（24 小時 / 7 天）與圖表讀它，所以明細被修剪後數字仍然是對的。
 //! The call log of delegated tokens: every REST request made with a personal API token, a machine token or an OAuth app
 //! token (reads included) and every MCP tool call made with an API token. Route templates only, never query strings.
 //! Not hash-chained: it is high-volume and a deleted user's rows must go; writes also get a chained `token_call`
 //! gateway event. **One row per request with its own time, never merged** (the audit needs each one). Volume is handled
-//! by: a row cap **per credential** (`ROWS_PER_CREDENTIAL`, `trim_credential`), so a machine token polling every second
+//! by: a row cap **per credential** (`Caps::per_credential`, `trim_credential`), so a machine token polling every second
 //! pushes out only its own old rows, oldest successful reads (GET, status < 400) first and failures and changes last;
-//! the site-wide `RETENTION_ROWS` as a backstop plus the 90 days of `db::retention`; and the hourly roll-up
-//! `telepy_api_call_hourly` (written in the detail rows' transaction, kept `HOURLY_DAYS` days) with calls, errors,
+//! the site-wide `Caps::total` as a backstop (trimmed by real row count, `trim`) plus the 90 days of `db::retention`,
+//! all three caps being site settings (`Caps`); and the hourly roll-up `telepy_api_call_hourly` (written in the detail
+//! rows' transaction, kept `Caps::hourly_days` days) with calls, errors,
 //! total and longest duration per credential, hour and route. Summaries and charts read the roll-up, so their numbers
 //! stay right after detail rows are trimmed.
 
@@ -26,12 +28,23 @@ use sqlx::{FromRow, QueryBuilder, Sqlite};
 use super::Db;
 use crate::util::db_time;
 
-/// 全站明細的最後防線。/ The site-wide backstop for detail rows.
-pub const RETENTION_ROWS: i64 = 500_000;
-/// 每個憑證（一把 token / 一個 OAuth 授權）最多留幾列明細。/ Detail rows kept per credential (one token / one OAuth grant).
-pub const ROWS_PER_CREDENTIAL: i64 = 20_000;
-/// 每小時彙總留幾天。/ How long the hourly roll-up is kept.
-pub const HOURLY_DAYS: i64 = 400;
+/// 留多少（站台設定 `api_call_rows_per_credential` / `api_call_rows_total` / `api_call_hourly_days`，
+/// `SiteSettings::api_call_caps`）。/ How much is kept (the three site settings, through `SiteSettings::api_call_caps`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Caps {
+    /// 每個憑證（一把 token / 一個 OAuth 授權）最多留幾列明細。/ Detail rows kept per credential (one token / one OAuth grant).
+    pub per_credential: i64,
+    /// 全站明細的最後防線。/ The site-wide backstop for detail rows.
+    pub total: i64,
+    /// 每小時彙總留幾天。/ Days the hourly roll-up is kept.
+    pub hourly_days: i64,
+}
+
+impl Default for Caps {
+    fn default() -> Self {
+        Caps { per_credential: 20_000, total: 500_000, hourly_days: 400 }
+    }
+}
 pub const MAX_ROUTE_CHARS: usize = 300;
 pub const MAX_ERROR_CHARS: usize = 300;
 
@@ -160,12 +173,31 @@ pub async fn insert_batch(db: &Db, calls: &[NewCall]) -> sqlx::Result<i64> {
     Ok(max)
 }
 
-/// 列數上限：留最新的 `RETENTION_ROWS` 列。/ Keep the newest `RETENTION_ROWS` rows.
-pub async fn trim(db: &Db, max_id: i64) -> sqlx::Result<u64> {
-    if max_id <= RETENTION_ROWS {
+/// 全站的最後防線：明細超過 `cap` 列就把最舊的清到剩 `cap`，不分是誰的。照**實際列數**算，不是照 id 的差——每個憑證
+/// 各自修剪之後 id 中間是空的，照 id 算會把安靜的憑證還在期限內的列也清掉。多 5% 才動手。回刪了幾列。
+/// The site-wide backstop: over `cap` detail rows, the oldest go until `cap` are left, whoever they belong to. It goes
+/// by the **real row count**, not by id distance: per-credential trimming leaves gaps in the ids, and going by id
+/// would delete a quiet credential's rows long before their time. It waits for 5 % over. Returns the rows deleted.
+pub async fn trim(db: &Db, cap: i64) -> sqlx::Result<u64> {
+    let count = total_rows(db).await?;
+    if count <= cap + cap / 20 {
         return Ok(0);
     }
-    Ok(sqlx::query(&format!("DELETE FROM {T} WHERE id <= ?")).bind(max_id - RETENTION_ROWS).execute(&db.write).await?.rows_affected())
+    Ok(sqlx::query(&format!("DELETE FROM {T} WHERE id IN (SELECT id FROM {T} ORDER BY id LIMIT ?)")).bind(count - cap).execute(&db.write).await?.rows_affected())
+}
+
+/// 全站現在有幾列明細。/ Detail rows on the whole site right now.
+pub async fn total_rows(db: &Db) -> sqlx::Result<i64> {
+    sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {T}")).fetch_one(&db.read).await
+}
+
+/// 明細超過 `cap` 的憑證（調低上限之後、或很久沒呼叫的那些，寫入時的修剪輪不到它們）。
+/// Credentials holding more than `cap` detail rows (after the cap was lowered, or ones that stopped calling, which the
+/// writer's trim never reaches).
+pub async fn over_cap(db: &Db, cap: i64) -> sqlx::Result<Vec<Cred>> {
+    let tokens: Vec<i64> = sqlx::query_scalar(&format!("SELECT token_id FROM {T} WHERE token_id IS NOT NULL GROUP BY token_id HAVING COUNT(*) > ?")).bind(cap).fetch_all(&db.read).await?;
+    let grants: Vec<i64> = sqlx::query_scalar(&format!("SELECT grant_id FROM {T} WHERE grant_id IS NOT NULL GROUP BY grant_id HAVING COUNT(*) > ?")).bind(cap).fetch_all(&db.read).await?;
+    Ok(tokens.into_iter().map(Cred::Token).chain(grants.into_iter().map(Cred::Grant)).collect())
 }
 
 /// 一個憑證的明細超過 `cap` 就修剪回 `cap`：先丟最舊的成功讀取（GET、狀態 < 400），不夠再丟最舊的任何一列——失敗與
@@ -174,9 +206,14 @@ pub async fn trim(db: &Db, max_id: i64) -> sqlx::Result<u64> {
 /// go first and only then the oldest of anything, so failures and changes stay longest. It waits for 5 % over the cap,
 /// so not every batch deletes. Returns the rows deleted.
 pub async fn trim_credential(db: &Db, cred: Cred, cap: i64) -> sqlx::Result<u64> {
+    trim_credential_from(db, cred, cap, cap + cap / 20).await
+}
+
+/// 同上，但超過 `over` 列才動手（`over = cap` = 一超過就修剪：每小時的整理用）。/ The same, acting only above `over` rows (`over = cap` trims at once: the hourly sweep).
+pub async fn trim_credential_from(db: &Db, cred: Cred, cap: i64, over: i64) -> sqlx::Result<u64> {
     let col = cred.column();
     let count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {T} WHERE {col} = ?")).bind(cred.id()).fetch_one(&db.read).await?;
-    if count <= cap + cap / 20 {
+    if count <= over {
         return Ok(0);
     }
     let excess = count - cap;
@@ -200,13 +237,21 @@ pub async fn detail_span(db: &Db, cred: Cred) -> sqlx::Result<(i64, Option<Strin
     sqlx::query_as(&format!("SELECT COUNT(*), MIN(at) FROM {T} WHERE {col} = ?", col = cred.column())).bind(cred.id()).fetch_one(&db.read).await
 }
 
-/// 90 天保留 + 使用者已刪除的列；每小時彙總留 `HOURLY_DAYS` 天。/ 90-day retention, plus rows of deleted users; the hourly roll-up keeps `HOURLY_DAYS` days.
-pub async fn purge(db: &Db, before: &str) -> sqlx::Result<u64> {
+/// 每小時的整理：90 天保留 + 使用者已刪除的列；每小時彙總留 `caps.hourly_days` 天；再把超過上限的憑證與全站修剪到
+/// 上限（設定調低之後靠這裡生效，寫入時的修剪只碰到正在呼叫的憑證）。回刪了幾列。
+/// The hourly sweep: 90-day retention plus deleted users' rows; the hourly roll-up keeps `caps.hourly_days` days; then
+/// every credential over its cap, and the site as a whole, are trimmed to the caps (how a lowered setting takes
+/// effect: the writer's trim only reaches credentials that are calling). Returns the rows deleted.
+pub async fn purge(db: &Db, before: &str, caps: Caps) -> sqlx::Result<u64> {
     let mut n = sqlx::query(&format!("DELETE FROM {T} WHERE at < ?")).bind(before).execute(&db.write).await?.rows_affected();
     n += sqlx::query(&format!("DELETE FROM {T} WHERE user_id NOT IN (SELECT id FROM auth_user)")).execute(&db.write).await?.rows_affected();
-    let oldest_hour = db_time(chrono::Utc::now() - chrono::Duration::days(HOURLY_DAYS));
+    let oldest_hour = db_time(chrono::Utc::now() - chrono::Duration::days(caps.hourly_days));
     n += sqlx::query(&format!("DELETE FROM {H} WHERE hour < ?")).bind(hour_of(&oldest_hour)).execute(&db.write).await?.rows_affected();
     n += sqlx::query(&format!("DELETE FROM {H} WHERE user_id NOT IN (SELECT id FROM auth_user)")).execute(&db.write).await?.rows_affected();
+    for cred in over_cap(db, caps.per_credential).await? {
+        n += trim_credential_from(db, cred, caps.per_credential, caps.per_credential).await?;
+    }
+    n += trim(db, caps.total).await?;
     Ok(n)
 }
 
@@ -482,9 +527,38 @@ mod tests {
         // 90 天 + 已刪除的使用者（user 2 不存在）。/ 90 days and deleted users.
         let cutoff = db_time(chrono::Utc::now() - chrono::Duration::days(90));
         // 明細兩列（100 天前的、user 2 的）+ user 2 的一列每小時彙總。/ Two detail rows (the 100-day-old one, user 2's) and user 2's hourly row.
-        assert_eq!(purge(&db, &cutoff).await.unwrap(), 3);
+        assert_eq!(purge(&db, &cutoff, Caps::default()).await.unwrap(), 3);
         assert_eq!(list(&db, &Filter { limit: 100, ..Default::default() }).await.unwrap().len(), 3);
         assert_eq!(trim(&db, 10).await.unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_site_wide_cap_counts_rows_not_ids_and_the_hourly_sweep_applies_lowered_caps() {
+        let (_d, db) = db().await;
+        sqlx::query("INSERT INTO auth_user (id, password, is_superuser, username, last_name, email, is_staff, is_active, date_joined, first_name) VALUES (1, '', 0, 'a', '', '', 0, 1, '2026-01-01 00:00:00', '')").execute(&db.write).await.unwrap();
+        let at = |mins: i64| db_time(chrono::Utc::now() - chrono::Duration::minutes(mins));
+        // 安靜的 token 9 先寫兩筆，之後吵的 token 5 寫了 200 筆並被修剪到 10 筆：id 已經到 202，但全站只有 12 列。
+        // The quiet token 9 writes two rows, then the noisy token 5 writes 200 and is trimmed to 10: ids reach 202, yet the site holds 12 rows.
+        insert_batch(&db, &[call(1, Some(9), 200, &at(900)), call(1, Some(9), 200, &at(899))]).await.unwrap();
+        let noisy: Vec<NewCall> = (0..200).map(|i| call(1, Some(5), 200, &at(800 - i))).collect();
+        insert_batch(&db, &noisy).await.unwrap();
+        assert_eq!(trim_credential(&db, Cred::Token(5), 10).await.unwrap(), 190);
+        assert_eq!(total_rows(&db).await.unwrap(), 12);
+        // 全站上限 50：12 列遠低於它，安靜的那兩筆不能因為 id 太舊被清掉。/ A site cap of 50: 12 rows are far below it, so the quiet token's old ids must survive.
+        assert_eq!(trim(&db, 50).await.unwrap(), 0);
+        assert_eq!(rows(&db, 9).await.len(), 2);
+        // 真的超過時：最舊的先走，不分是誰的。/ Really over: the oldest go first, whoever they belong to.
+        assert_eq!(trim(&db, 8).await.unwrap(), 4);
+        assert_eq!((rows(&db, 9).await.len(), rows(&db, 5).await.len()), (0, 8));
+
+        // 調低設定：沒在呼叫的憑證由每小時的整理修剪（寫入時的修剪碰不到它），全站上限同一輪套用。
+        // A lowered setting: the hourly sweep trims a credential that stopped calling (the writer never reaches it), and the site cap in the same pass.
+        assert_eq!(over_cap(&db, 5).await.unwrap(), vec![Cred::Token(5)]);
+        let cutoff = db_time(chrono::Utc::now() - chrono::Duration::days(90));
+        assert_eq!(purge(&db, &cutoff, Caps { per_credential: 5, total: 100, hourly_days: 400 }).await.unwrap(), 3);
+        assert_eq!(rows(&db, 5).await.len(), 5);
+        // 明細只剩 5 筆，統計仍然是 200 次。/ Five detail rows are left; the roll-up still says 200 calls.
+        assert_eq!(summaries(&db, &[5]).await.unwrap()[&5].calls_7d, 200);
     }
 
     async fn rows(db: &Db, token: i64) -> Vec<Call> {

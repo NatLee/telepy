@@ -33,6 +33,10 @@ const KEY_HOMES: Record<string, SiteTabId> = {
     api_token_max_days: "general",
     api_token_allow_never: "general",
     machine_token_allow_never: "general",
+    // API 呼叫紀錄留多少：跟 token 放在一起。/ How much of the API call log is kept: next to the tokens.
+    api_call_rows_per_credential: "general",
+    api_call_rows_total: "general",
+    api_call_hourly_days: "general",
     lan_scan_enabled: "devices",
     device_ip_lookup_url: "devices",
     // 區網掃描辨識網頁時帶的 User-Agent。/ The LAN scan's identify User-Agent.

@@ -71,6 +71,9 @@ const META: &[FieldMeta] = &[
     FieldMeta { name: "api_token_max_days", kind: Kind::Int, label: "API token lifetime (days)", description: "API token 最長可以用幾天。設了之後,新的 token 都必須在這個天數內到期,也不能選「不會到期」;已經建立的 token 不受影響。設 0 = 不限制(可以選不會到期)。" },
     FieldMeta { name: "api_token_allow_never", kind: Kind::Bool, label: "Personal API tokens may never expire", description: "允許大家建立不會到期的個人 API token。關掉之後,新的個人 token 一定要有到期日;已經建立的 token 不受影響。設了「API token lifetime (days)」時,不論這個開關都一定要到期。" },
     FieldMeta { name: "machine_token_allow_never", kind: Kind::Bool, label: "Machine tokens may never expire", description: "允許通道的機器 token 不會到期。關掉之後,新的機器 token 一定要有到期日;已經建立的不受影響。設了「API token lifetime (days)」時,不論這個開關都一定要到期。" },
+    FieldMeta { name: "api_call_rows_per_credential", kind: Kind::Int, label: "API call log: rows per token", description: "每把 API token、每把機器 token、每個 CLI 登入各自最多保留幾筆呼叫明細(每個呼叫一筆,各有自己的時間,不會合併)。某一個到達上限時,只清它自己的:先清最舊的成功讀取(GET、狀態 400 以下),失敗與變更留得最久;別人的紀錄不受影響。呼叫量與圖表讀的是每小時的統計,不會因此變少。調低後一小時內生效。1000 到 1000000,預設 20000。" },
+    FieldMeta { name: "api_call_rows_total", kind: Kind::Int, label: "API call log: rows on the whole site", description: "全站最多保留幾筆呼叫明細,用來限制資料庫大小(每 10 萬筆大約 27 MB)。到達這個上限時,不分是誰的,最舊的明細先清掉——所以它應該比「每把 token 的筆數 × 常用的 token 數」大;到達時管理區的「所有 API 活動」會提醒。實際使用的值不會低於每把 token 的筆數。10000 到 10000000,預設 500000。" },
+    FieldMeta { name: "api_call_hourly_days", kind: Kind::Int, label: "API call log: days of hourly counts", description: "每小時的呼叫統計(次數、失敗數、耗時)保留幾天。呼叫量的圖表與每把 token 的摘要讀的是它,所以明細被清掉之後數字仍然完整。超過的天數每小時清一次。30 到 3650,預設 400。" },
     FieldMeta { name: "mfa_require_totp", kind: Kind::Bool, label: "Require an authenticator app", description: "要求每個帳號都設定驗證器 App(TOTP)。還沒設定的使用者登入後只能先完成設定,才能使用其他功能。開啟前你自己的帳號必須已經設定好。變更後立即生效。" },
     FieldMeta { name: "mfa_require_passkey", kind: Kind::Bool, label: "Require a passkey", description: "要求每個帳號都至少註冊一把 passkey。還沒註冊的使用者登入後只能先完成註冊,才能使用其他功能。passkey 需要以網域名稱(不是 IP)開啟網站。開啟前你自己的帳號必須已經有 passkey。變更後立即生效。" },
     FieldMeta { name: "recording_retention_days", kind: Kind::Int, label: "Keep terminal recordings (days)", description: "開了「錄下網頁終端機」的通道，錄影檔要留幾天；超過就連檔案一起刪掉（每小時清一次）。設 0 = 一直留。" },
@@ -136,6 +139,9 @@ fn values_json(s: &SiteSettings) -> Value {
     m.insert("api_token_max_days".into(), json!(s.api_token_max_days));
     m.insert("api_token_allow_never".into(), json!(s.api_token_allow_never));
     m.insert("machine_token_allow_never".into(), json!(s.machine_token_allow_never));
+    m.insert("api_call_rows_per_credential".into(), json!(s.api_call_rows_per_credential));
+    m.insert("api_call_rows_total".into(), json!(s.api_call_rows_total));
+    m.insert("api_call_hourly_days".into(), json!(s.api_call_hourly_days));
     m.insert("desktop_enabled".into(), json!(s.desktop_enabled));
     m.insert("desktop_max_sessions".into(), json!(s.desktop_max_sessions));
     m.insert("desktop_session_idle_timeout".into(), json!(s.desktop_session_idle_timeout));
@@ -490,6 +496,9 @@ fn validate(name: &str, value: &SettingValue) -> Result<(), ApiError> {
         }
         ("proxy_max_connections", SettingValue::Int(n)) if !(1..=1024).contains(n) => Err(ApiError::field(name, "Must be between 1 and 1024.")),
         ("api_token_max_days", SettingValue::Int(n)) if !(0..=crate::auth::api_tokens::MAX_DAYS_SETTING).contains(n) => Err(ApiError::field(name, "Must be between 0 and 3650 days.")),
+        ("api_call_rows_per_credential", SettingValue::Int(n)) if !(1_000..=1_000_000).contains(n) => Err(ApiError::field(name, "Must be between 1000 and 1000000 rows.")),
+        ("api_call_rows_total", SettingValue::Int(n)) if !(10_000..=10_000_000).contains(n) => Err(ApiError::field(name, "Must be between 10000 and 10000000 rows.")),
+        ("api_call_hourly_days", SettingValue::Int(n)) if !(30..=3650).contains(n) => Err(ApiError::field(name, "Must be between 30 and 3650 days.")),
         ("notify_max_webhooks", SettingValue::Int(n)) if !(0..=100).contains(n) => Err(ApiError::field(name, "Must be between 0 and 100.")),
         ("notify_push_max_delay", SettingValue::Int(n)) if !(0..=86_400).contains(n) => Err(ApiError::field(name, "Must be between 0 and 86400 seconds.")),
         ("notify_push_per_hour", SettingValue::Int(n)) if !(1..=500).contains(n) => Err(ApiError::field(name, "Must be between 1 and 500.")),

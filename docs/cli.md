@@ -716,8 +716,9 @@ telepy api activity --all --user bob       # admins: everyone's, or one person's
 - Writes made with a token (sharing, labels, LAN hosts, ending sessions…) also leave a `token_call` entry in the tunnel's **Logs**.
 - Log rows are written in batches in the background. If the queue is full, calls are dropped and counted; requests never wait.
 - Every call keeps its own row and time; calls are never merged. Rows are kept for 90 days and go with a deleted user.
-- Each token or sign-in keeps its latest 20,000 rows, so a busy one (a machine token polling every second) only pushes out its own old rows, never anyone else's. Its oldest successful reads go first; failures and changes stay longest.
+- Each token or sign-in keeps its latest 20,000 rows (a site setting), so a busy one (a machine token polling every second) only pushes out its own old rows, never anyone else's. Its oldest successful reads go first; failures and changes stay longest.
 - Counts don't depend on those rows: **Call volume** above the activity list, and the per-token summaries, read hourly counts kept for 400 days. Pick a period (24 h to 90 days) to see calls and failures over time and the most-called routes.
+- An administrator sets the three limits under **Site settings → Registration & keys**: rows per token, rows on the whole site, and days of hourly counts. A token at its own limit loses only its own oldest rows, and the activity page says how far its detail goes back. If the whole site reaches its limit, the oldest rows go whoever they belong to, and **All API activity** warns administrators so they can raise it.
 - The call log is not hash-chained: it is high-volume, and deleting one person's rows would break a chain. The `token_call` events in **Logs** are chained.
 
 ## Environment variables

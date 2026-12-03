@@ -52,7 +52,8 @@ pub async fn purge(db: &Db) -> sqlx::Result<u64> {
     // 登入已經不在的推播訂閱（到期的登入不會經過撤銷）。/ Push subscriptions of sign-ins that are gone (expiry doesn't revoke).
     deleted += super::push::delete_orphans(db).await?;
     // 委派 token 的呼叫紀錄（帶 IP）：90 天，連同已刪除使用者的列。/ The token call log (with IPs): 90 days, plus deleted users' rows.
-    deleted += super::api_calls::purge(db, &cutoff).await?;
+    let caps = super::settings::get_solo(db).await?.api_call_caps();
+    deleted += super::api_calls::purge(db, &cutoff, caps).await?;
     sqlx::query("DELETE FROM telepy_audit_anchor WHERE at < ? AND id NOT IN (SELECT MAX(id) FROM telepy_audit_anchor WHERE kind = 'prune' GROUP BY table_name)")
         .bind(&cutoff)
         .execute(&db.write)
