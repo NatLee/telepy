@@ -714,6 +714,38 @@ async fn scim_provisions_accounts_and_groups_that_sso_then_signs_in_to() {
 }
 
 /// 等背景的群組分享比對讓這個人的分享列出現 / 消失（最多 5 秒）。/ Wait for the background reconcile to add / remove a row.
+/// SCIM 預建的帳號要用完整的名字對：同一個身分提供者裡另一個網域的同名帳號（`alice@other.example`）不是同一個人，
+/// 不能在她第一次登入前把帳號接走。/ A provisioned account is matched by the full name: the same local part at
+/// another domain of the same provider is someone else and must not take the account before its owner signs in.
+#[tokio::test]
+async fn a_provisioned_account_is_matched_by_the_full_name_not_the_part_before_the_at() {
+    let app = common::spawn().await;
+    let idp = start_idp(Some("s3cret")).await;
+    let issuer = idp.lock().unwrap().issuer.clone();
+    let admin = app.login("admin", "pw").await;
+    let r = app.post("/api/site/oidc", Some(&admin), json!({"name": "Corp", "issuer": issuer, "client_id": "telepy", "client_secret": "s3cret", "create_users": false, "username_from": "preferred_username"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let id = r.json["created_id"].as_i64().unwrap();
+    let token = app.post(&format!("/api/site/oidc/{id}/scim-token"), Some(&admin), json!({})).await.json["token"].as_str().unwrap().to_string();
+    for name in ["alice@corp.example", "bob@corp.example"] {
+        let r = scim(&app, Method::POST, "/Users", &token, Some(json!({"userName": name, "emails": [{"value": name}], "active": true}))).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    }
+
+    // 另一個網域的 alice（UPN，Entra 的樣子：沒有 email_verified）。/ alice at another domain, by UPN as Entra sends it.
+    let err = sign_in(&app, &idp, "corp", json!({"sub": "x-1", "preferred_username": "alice@other.example"})).await.unwrap_err();
+    assert_eq!(err, "sso_not_linked", "another domain's alice is not the provisioned alice");
+    // 驗證過的 email 也一樣：對的是整個地址，不是 @ 前面。/ A verified email matches as a whole address too.
+    let err = sign_in(&app, &idp, "corp", json!({"sub": "x-2", "email": "bob@other.example", "email_verified": true})).await.unwrap_err();
+    assert_eq!(err, "sso_not_linked");
+
+    // 真正的那兩位照常接上：UPN 完全相同（不分大小寫），或驗證過的 email 相同。/ The real ones still link.
+    let t = sign_in(&app, &idp, "corp", json!({"sub": "u-alice", "preferred_username": "Alice@Corp.example"})).await.unwrap();
+    assert_eq!(whoami(&app, &t).await, "alice");
+    let t = sign_in(&app, &idp, "corp", json!({"sub": "u-bob", "email": "bob@corp.example", "email_verified": true})).await.unwrap();
+    assert_eq!(whoami(&app, &t).await, "bob");
+}
+
 async fn holds(app: &TestApp, tunnel: i64, user: i64, want: bool) -> bool {
     for _ in 0..100 {
         if telepy_server::db::sharing::get(&app.state.db, tunnel, user).await.unwrap().is_some() == want {
