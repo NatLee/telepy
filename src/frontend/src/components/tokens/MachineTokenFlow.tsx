@@ -87,6 +87,7 @@ export function MachineTokenFlow({ token, tunnelName, maxDays = 0, unusedDays }:
                 <li>{t("machineTokens.point2")}</li>
                 <li>{t("machineTokens.point3")}</li>
                 <li>{t("machineTokens.point4")}</li>
+                <li>{t("machineTokens.point5")}</li>
             </ul>
         </div>
     );

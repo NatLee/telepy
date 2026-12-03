@@ -1,7 +1,7 @@
 //! `/tunnels/share|unshare|update-permission|shared-users|available-users`：分享 API
 //! （tunnels/views.py + services/tunnel_permissions.py）。錯誤字串逐字相同。
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use serde_json::{json, Value};
@@ -136,6 +136,10 @@ pub async fn run_expiry(state: AppState) {
         if let Err(e) = super::access_requests::revert_once(&state).await {
             tracing::warn!(error = ?e, "temporary access revert failed");
         }
+        // 上面任何一步讓建立者不再是 ADMIN：他建的機器 token 跟著結束。/ Creators who lost ADMIN above lose their machine tokens.
+        if let Err(e) = super::machine_tokens::sweep(&state, None).await {
+            tracing::warn!(error = ?e, "machine token sweep failed");
+        }
         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
     }
 }
@@ -267,9 +271,24 @@ async fn share(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): 
     Ok((StatusCode::CREATED, Json(json!({ "message": "Tunnel shared successfully" }))))
 }
 
+/// `?keep_machine_tokens=1,2`：這個人建的機器 token 裡要留下的（交給擁有者）。/ Their machine tokens to keep (the owner takes them).
+#[derive(Debug, Default, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct KeepTokens {
+    /// 逗號分開的機器 token id。/ Comma-separated machine token ids.
+    #[serde(default)]
+    keep_machine_tokens: Option<String>,
+}
+
+impl KeepTokens {
+    fn ids(&self) -> Vec<i64> {
+        self.keep_machine_tokens.as_deref().unwrap_or("").split(',').filter_map(|s| s.trim().parse().ok()).collect()
+    }
+}
+
 /// `UnshareTunnelView` + `unshare_tunnel`：被分享者可自行「離開」。
-#[utoipa::path(delete, path = "/tunnels/unshare/{id}/{uid}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("uid" = i64, Path, description = "User id; your own id leaves the share")), responses((status = 200, body = super::schemas::Message), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn unshare(State(state): State<AppState>, AuthUser(me): AuthUser, Path((id, uid)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
+#[utoipa::path(delete, path = "/tunnels/unshare/{id}/{uid}", tag = "Tunnel Sharing", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("uid" = i64, Path, description = "User id; your own id leaves the share"), KeepTokens), responses((status = 200, description = "Unshared; `machine_tokens_revoked` = machine tokens this person made that ended with the share (all but `keep_machine_tokens`, which the owner keeps)", body = super::schemas::Message), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
+async fn unshare(State(state): State<AppState>, AuthUser(me): AuthUser, Path((id, uid)): Path<(i64, i64)>, Query(q): Query<KeepTokens>) -> ApiResult<Json<Value>> {
     let t = db::tunnels::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Tunnel not found or access denied"))?;
     let is_self = me.id == uid;
     if !is_self && !permissions::check_share_access(&state.db, me.id, &t).await? {
@@ -277,14 +296,21 @@ async fn unshare(State(state): State<AppState>, AuthUser(me): AuthUser, Path((id
     }
     let sharing = db::sharing::get(&state.db, t.id, uid).await?.ok_or_else(|| ApiError::not_found("Sharing not found"))?;
     refuse_via_group(&state, &sharing, is_self).await?;
+    // 他建的機器 token：管理者勾了「留著」的交給擁有者，其他的跟著分享一起撤銷（自己離開時全部撤銷）。
+    // Machine tokens they made: the ones a manager ticked "keep" go to the owner, the rest end with the share
+    // (leaving yourself revokes them all).
+    if !is_self {
+        super::machine_tokens::adopt(&state, &t, uid, &q.ids(), &me.username).await?;
+    }
     let reason = if is_self { EndReason::Left } else { EndReason::Revoked { by: &me.username } };
     end_share(&state, &t, &sharing, Some(me.id), reason).await?;
+    let machine_tokens_revoked = super::machine_tokens::sweep(&state, Some(t.id)).await?;
     // 還在某個分享給這條通道的群組裡：群組會再給他一筆（說出來，免得以為已經拿掉了）。
     // Still in a group the tunnel is shared with: the group gives them a row again (say so, so it isn't mistaken for gone).
     // 他分享給個人群組的那幾筆也可能因此暫停：一律重新比對。/ Their personal groups' shares may pause too: always reconcile.
     let groups = db::group_shares::covering(&state.db, t.id, uid).await?;
     crate::group_shares::kick(&state);
-    Ok(Json(json!({ "message": "Tunnel unshared successfully", "still_via_groups": groups })))
+    Ok(Json(json!({ "message": "Tunnel unshared successfully", "still_via_groups": groups, "machine_tokens_revoked": machine_tokens_revoked })))
 }
 
 /// `UpdateSharingPermissionView` + `update_sharing_permission`
@@ -299,7 +325,17 @@ async fn update_permission(State(state): State<AppState>, AuthUser(me): AuthUser
     let sharing = db::sharing::get(&state.db, t.id, uid).await?.ok_or_else(|| ApiError::not_found("Sharing not found"))?;
     refuse_via_group(&state, &sharing, false).await?;
     let old = sharing.permission_type.clone();
+    // 降到 ADMIN 以下：他建的機器 token 除了 `keep_machine_tokens` 勾的（交給擁有者）都撤銷。
+    // Below ADMIN: the machine tokens they made end, except those in `keep_machine_tokens` (the owner keeps them).
+    if perm != Permission::Admin {
+        let keep: Vec<i64> = match body.get("keep_machine_tokens") {
+            Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_i64()).collect(),
+            _ => vec![],
+        };
+        super::machine_tokens::adopt(&state, &t, uid, &keep, &me.username).await?;
+    }
     db::sharing::set_permission(&state.db, sharing.id, perm.as_str()).await?;
+    let machine_tokens_revoked = super::machine_tokens::sweep(&state, Some(t.id)).await?;
     if perm == Permission::View && matches!(Permission::parse(&old), Some(Permission::Edit) | Some(Permission::Admin)) {
         db::tunnels::transfer_usernames_to_owner(&state.db, t.id, t.user_id, uid).await?;
     }
@@ -335,7 +371,7 @@ async fn update_permission(State(state): State<AppState>, AuthUser(me): AuthUser
         );
     }
     state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id }));
-    Ok(Json(json!({ "message": "Sharing permission updated successfully", "permission_type": perm.as_str() })))
+    Ok(Json(json!({ "message": "Sharing permission updated successfully", "permission_type": perm.as_str(), "machine_tokens_revoked": machine_tokens_revoked })))
 }
 
 /// `ListSharedUsersView`：有任何存取權的人都能看分享名單。
@@ -347,12 +383,16 @@ async fn shared_users(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     }
     let mut users = Vec::new();
     let via = db::group_shares::row_groups(&state.db, t.id).await?;
+    // 管理者才看得到每個人建的機器 token（取消分享 / 降級時要決定留哪些）。/ Managers see each person's machine tokens.
+    let manager = permissions::check_share_access(&state.db, me.id, &t).await?;
     for s in db::sharing::for_tunnel(&state.db, t.id).await? {
         let allowed = db::sharing::allowed_usernames(&state.db, s.id).await?;
         let ends = db::access_requests::username_ends(&state.db, s.id).await?;
         // 暫時提升（存取申請）：期滿還沒被收回的那幾秒就當作已經回去了。/ A raise past its end already counts as reverted.
         let raise = s.base_permission.as_deref().zip(s.permission_until.as_deref()).filter(|(_, until)| *until > crate::util::now_db().as_str());
+        let tokens = if manager { super::machine_tokens::made_by(&state, &t, s.shared_with_id).await? } else { vec![] };
         users.push(json!({
+            "machine_tokens": tokens.iter().map(|k| json!({ "id": k.id, "name": k.name, "prefix": k.prefix })).collect::<Vec<_>>(),
             "id": s.shared_with_id,
             "username": s.username,
             "email": s.email,

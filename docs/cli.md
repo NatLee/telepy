@@ -618,6 +618,7 @@ Create one on the tunnel's page: **Access → Machine tokens → New machine tok
 - **No managing.** It can't carry `tunnels:manage`: no key changes, sharing, deleting, or new tokens. `network:scan`, `browser:use` and `proxy:use` are available but reach past the device, so the dialog says so when you tick them.
 - **Nobody's account.** It keeps working when the person who made it leaves or is disabled. It's revoked when the tunnel is deleted, and whoever manages the tunnel can revoke it at any time.
 - **Step-up tunnels take none.** A machine has no second factor.
+- **Who made it matters once.** One the owner made doesn't care what happens to the owner's account. One an Admin sharee made stops working when that person loses Admin, leaves the share or is disabled. Whoever takes Admin away can tick the ones to keep, and the owner looks after those from then on.
 - **Expiry** works as for personal tokens, with its own site switch: **Machine tokens may never expire** (on by default).
 - **Admins** decide who may create them with the **Machine tokens** feature. Turned off for everyone, every machine token stops working.
 

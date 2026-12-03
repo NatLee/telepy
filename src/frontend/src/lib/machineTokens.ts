@@ -83,10 +83,12 @@ export interface MachineLane {
 
 /**
  * 兩條路在三種情況下的樣子——這張圖要說的事：
- * - 建立 token 的人離開（帳號停用）：個人 token 那條斷（它就是那個人），機器 token 照常。
+ * - 擁有者離開（帳號停用）：個人 token 那條斷（它就是那個人），他建的機器 token 照常（ADMIN 分享對象建的則跟著
+ *   那個人的 ADMIN 結束，除非擁有者留下：`api::machine_tokens::sweep`）。
  * - 通道刪除：機器 token 那條斷（它只為這條通道存在），個人 token 還能到那個人的其他通道。
- * The two lanes in three situations, which is the diagram's point: when the person who made the token leaves (account
- * disabled) the personal lane is cut (the token is that person) and the machine lane keeps working; when the tunnel is
+ * The two lanes in three situations, which is the diagram's point: when the owner leaves (account disabled) the
+ * personal lane is cut (the token is that person) and the machine lane keeps working (one an ADMIN sharee made ends
+ * with their ADMIN unless the owner keeps it); when the tunnel is
  * deleted the machine lane is cut (it exists for this tunnel only) and the personal lane still reaches the person's
  * other tunnels.
  */

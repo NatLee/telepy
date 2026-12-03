@@ -20,6 +20,8 @@ interface ConfirmDialogProps {
     confirmText?: string;
     cancelText?: string;
     isDestructive?: boolean;
+    /** 說明下面的額外內容（例如要留下哪些東西的勾選）。/ Extra content under the message (e.g. what to keep). */
+    children?: React.ReactNode;
 }
 
 export function ConfirmDialog({
@@ -31,6 +33,7 @@ export function ConfirmDialog({
     confirmText,
     cancelText,
     isDestructive = false,
+    children,
 }: ConfirmDialogProps) {
     const { t } = useI18n();
     return (
@@ -58,6 +61,8 @@ export function ConfirmDialog({
                     </Button>
                 </>
             }
-        />
+        >
+            {children}
+        </Modal>
     );
 }

@@ -76,7 +76,8 @@ export function useUserManagement(enabled: boolean) {
                     // 停用了帳號：回報切掉了什麼。/ The account was disabled: report what was cut.
                     const d = parseImpact(disabled);
                     if (d) {
-                        const keys = d.device_keys.devices > 0 ? ` ${t("settings.disable.doneKeys", { devices: d.device_keys.devices })}` : "";
+                        const keys = (d.device_keys.devices > 0 ? ` ${t("settings.disable.doneKeys", { devices: d.device_keys.devices })}` : "")
+                            + (d.machine_tokens > 0 ? ` ${t("settings.disable.doneMachineTokens", { count: d.machine_tokens })}` : "");
                         showSuccess(t("settings.disable.done", { user: updated.username, browsers: d.web_sessions, sessions: d.live_sessions + d.agent_sessions, tokens: d.api_tokens, apps: d.connected_apps }) + keys);
                         return true;
                     }

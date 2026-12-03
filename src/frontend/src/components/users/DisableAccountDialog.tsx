@@ -139,6 +139,9 @@ export function DisableAccountDialog({ isOpen, user, onClose, onConfirm }: { isO
                                 })}
                             </p>
                         )}
+                        {impact.machine_tokens > 0 && (
+                            <p className="text-sm text-foreground">{t("settings.disable.machineTokensLine", { count: impact.machine_tokens })}</p>
+                        )}
                         <DisableImpactMap username={user.username} impact={impact} done={false} />
                         <Callout tone="info">{t("settings.disable.comesBack")}</Callout>
                     </>

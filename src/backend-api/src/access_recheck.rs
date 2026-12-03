@@ -264,6 +264,8 @@ pub struct DisableImpact {
     pub connected_apps: usize,
     /// Telepy 替他裝在裝置上的金鑰（會被移除；離線的裝置等它回來）。/ Keys Telepy installed for them on devices.
     pub device_keys: DeviceKeyImpact,
+    /// 他在別人通道上建的機器 token（撤銷，重新啟用也不會回來）。/ Machine tokens they made on others' tunnels (revoked for good).
+    pub machine_tokens: usize,
 }
 
 /// 停用帳號時要從裝置拿掉的金鑰：幾台裝置（其中幾台離線、上線後才移除）、幾個帳號。手動加的不算（Telepy 不碰）。
@@ -321,6 +323,7 @@ impl DisableImpact {
                 "accounts": self.device_keys.accounts,
                 "offline_devices": self.device_keys.offline_devices,
             },
+            "machine_tokens": self.machine_tokens,
         })
     }
 }
@@ -330,6 +333,19 @@ async fn suspended_counts(state: &AppState, user_id: i64) -> sqlx::Result<(usize
     let tokens = db::api_tokens::active_count(&state.db, user_id).await?.max(0) as usize;
     let apps = db::oauth::active_grants_for_user(&state.db, user_id).await?.len();
     Ok((tokens, apps))
+}
+
+/// 他在別人通道上建的、還有效的機器 token。/ Live machine tokens they made on tunnels they don't own.
+async fn machine_tokens_made(state: &AppState, user_id: i64) -> sqlx::Result<usize> {
+    let mut n = 0;
+    for k in db::api_tokens::live_machine_with_creator(&state.db, None).await?.into_iter().filter(|k| k.created_by == Some(user_id)) {
+        if let Some(t) = k.machine_tunnel_id {
+            if db::tunnels::by_id(&state.db, t).await?.is_some_and(|t| t.user_id != user_id) {
+                n += 1;
+            }
+        }
+    }
+    Ok(n)
 }
 
 /// 停用之前：會切掉多少（不改任何東西）。/ Before disabling: how much would be cut (changes nothing).
@@ -346,6 +362,7 @@ pub async fn disable_preview(state: &AppState, user_id: i64) -> sqlx::Result<Dis
         api_tokens,
         connected_apps,
         device_keys: device_key_impact(state, user_id).await?,
+        machine_tokens: machine_tokens_made(state, user_id).await?,
     })
 }
 
@@ -363,7 +380,9 @@ pub async fn account_disabled(state: &AppState, user_id: i64) -> crate::error::A
     // 先數（同步會把紀錄清掉）再叫同步。/ Count first (the sync clears the rows), then kick it.
     let device_keys = device_key_impact(state, user_id).await?;
     kick_device_keys(state, user_id).await?;
-    Ok(DisableImpact { web_sessions, live_sessions: ended.sessions, agent_sessions: ended.agent_sessions, api_tokens, connected_apps, device_keys })
+    // 他在別人通道上建的機器 token：帳號停用了，sweep 會把它們撤銷。/ Their machine tokens on others' tunnels end.
+    let machine_tokens = crate::api::machine_tokens::sweep(state, None).await?;
+    Ok(DisableImpact { web_sessions, live_sessions: ended.sessions, agent_sessions: ended.agent_sessions, api_tokens, connected_apps, device_keys, machine_tokens })
 }
 
 /// 存取剛變過：在背景馬上重新檢查（範圍內沒有任何 session 就什麼都不做）。

@@ -6,6 +6,17 @@ import { useToast } from "@/components/ui/Toast";
 import { ReverseServerUsername } from "@/types/tunnel";
 import { useI18n } from "@/lib/i18n";
 import { shareExpiryValue, type ShareExpiryPreset } from "@/lib/shareExpiry";
+import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
+
+/** 取消分享 / 降級前要確認的人：他建的機器 token 與勾了要留的。/ Whom an unshare / downgrade asks about. */
+export interface TokenConfirm {
+    userId: number;
+    username: string;
+    tokens: MachineTokenRef[];
+    keep: number[];
+    /** 降級時的新權限（取消分享沒有）。/ The new permission for a downgrade (none for an unshare). */
+    permission?: string;
+}
 
 /** canAdd：能新增分享（「分享隧道」功能開著）；關著就不抓可分享的人（API 會 403）。/ canAdd: may add shares; skips the available-users fetch otherwise. */
 export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd = true) {
@@ -16,7 +27,9 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
     const [availableUsers, setAvailableUsers] = useState<any[]>([]);
     const [selectedUser, setSelectedUser] = useState<string>("");
     const [loading, setLoading] = useState(false);
-    const [unshareConfirm, setUnshareConfirm] = useState<{ isOpen: boolean, userId: number, username: string } | null>(null);
+    const [unshareConfirm, setUnshareConfirm] = useState<TokenConfirm | null>(null);
+    // 從 ADMIN 降級、而且他建過機器 token：先問要留哪些。/ A downgrade from ADMIN of someone with machine tokens asks first.
+    const [downgradeConfirm, setDowngradeConfirm] = useState<TokenConfirm | null>(null);
     const [tunnelUsernames, setTunnelUsernames] = useState<ReverseServerUsername[]>([]);
     const [selectedAllowedIds, setSelectedAllowedIds] = useState<number[]>([]);
     const [editTargetUsersModal, setEditTargetUsersModal] = useState<{ userId: number, username: string, allowedIds: number[] } | null>(null);
@@ -110,15 +123,28 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
         }
     };
 
-    const handleUpdatePermission = async (userId: number, newPermission: string) => {
+    /** 他建的機器 token 這次結束了幾把：說出來。/ Say how many of their machine tokens ended. */
+    const reportRevoked = (data: unknown, username: string) => {
+        const n = (data as { machine_tokens_revoked?: number } | null)?.machine_tokens_revoked ?? 0;
+        if (n > 0) showToast(t("share.machineTokens.revoked", { username, count: n }), "warning");
+    };
+
+    const handleUpdatePermission = async (userId: number, newPermission: string, keep?: number[]) => {
         if (!tunnelId) return;
+        const row = sharedUsers.find((u) => u.id === userId) as { username?: string; permission_type?: string; machine_tokens?: MachineTokenRef[] } | undefined;
+        const tokens = row?.machine_tokens ?? [];
+        if (keep === undefined && newPermission !== "admin" && row?.permission_type === "admin" && tokens.length > 0) {
+            setDowngradeConfirm({ userId, username: row.username ?? "", tokens, keep: [], permission: newPermission });
+            return;
+        }
         try {
             const res = await apiFetch(`/tunnels/update-permission/${tunnelId}/${userId}`, {
                 method: "PATCH",
-                body: JSON.stringify({ permission_type: newPermission }),
+                body: JSON.stringify({ permission_type: newPermission, ...(keep ? { keep_machine_tokens: keep } : {}) }),
             });
             if (res.ok) {
                 // Success toast is handled by WebSocket notification
+                reportRevoked(await readJson(res), row?.username ?? "");
                 fetchUsers();
             } else {
                 const data = await readJson(res);
@@ -133,7 +159,8 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
     const handleUnshare = async () => {
         if (!unshareConfirm || !tunnelId) return;
         try {
-            const res = await apiFetch(`/tunnels/unshare/${tunnelId}/${unshareConfirm.userId}`, {
+            const keep = unshareConfirm.keep.length > 0 ? `?keep_machine_tokens=${unshareConfirm.keep.join(",")}` : "";
+            const res = await apiFetch(`/tunnels/unshare/${tunnelId}/${unshareConfirm.userId}${keep}`, {
                 method: "DELETE",
             });
             if (res.ok) {
@@ -141,6 +168,7 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
                 setUnshareConfirm(null);
                 // 他還在某個分享給這條通道的群組裡：群組會再給他（說出來）。/ Still in a shared group: the group gives it back.
                 const data = (await readJson(res)) as { still_via_groups?: string[] } | null;
+                reportRevoked(data, unshareConfirm.username);
                 const groups = data?.still_via_groups ?? [];
                 if (groups.length > 0) showToast(t("share.group.stillVia", { username: unshareConfirm.username, groups: groups.join(", ") }), "warning");
                 fetchUsers();
@@ -230,6 +258,7 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
             selectedUser, setSelectedUser,
             loading, setLoading,
             unshareConfirm, setUnshareConfirm,
+            downgradeConfirm, setDowngradeConfirm,
             tunnelUsernames, setTunnelUsernames,
             selectedAllowedIds, setSelectedAllowedIds,
             editTargetUsersModal, setEditTargetUsersModal,
