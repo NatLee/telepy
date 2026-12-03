@@ -155,12 +155,12 @@ export function UsersList() {
                                             aria-label={t("members.selectPage")}
                                         />
                                     </th>
-                                    <th className="px-4 py-3 text-left text-xs text-muted-foreground">{t("settings.thUsername")}</th>
-                                    <th className="px-4 py-3 text-left text-xs text-muted-foreground hidden sm:table-cell">{t("settings.thEmail")}</th>
-                                    <th className="px-4 py-3 text-left text-xs text-muted-foreground hidden sm:table-cell">{t("settings.thAccountType")}</th>
-                                    <th className="px-4 py-3 text-left text-xs text-muted-foreground hidden sm:table-cell">{t("settings.thStatus")}</th>
-                                    <th className="px-4 py-3 text-left text-xs text-muted-foreground hidden md:table-cell">{t("settings.thLastLogin")}</th>
-                                    <th className="px-4 py-3 text-right text-xs text-muted-foreground">{t("settings.thActions")}</th>
+                                    <th className="whitespace-nowrap px-4 py-3 text-left text-xs text-muted-foreground">{t("settings.thUsername")}</th>
+                                    <th className="whitespace-nowrap px-4 py-3 text-left text-xs text-muted-foreground hidden sm:table-cell">{t("settings.thEmail")}</th>
+                                    <th className="whitespace-nowrap px-4 py-3 text-left text-xs text-muted-foreground hidden sm:table-cell">{t("settings.thAccountType")}</th>
+                                    <th className="whitespace-nowrap px-4 py-3 text-left text-xs text-muted-foreground hidden sm:table-cell">{t("settings.thStatus")}</th>
+                                    <th className="whitespace-nowrap px-4 py-3 text-left text-xs text-muted-foreground hidden md:table-cell">{t("settings.thLastLogin")}</th>
+                                    <th className="whitespace-nowrap px-4 py-3 text-right text-xs text-muted-foreground">{t("settings.thActions")}</th>
                                 </tr>
                             </thead>
                             <tbody className="divide-y divide-border/70" data-refresh-list>
@@ -180,7 +180,9 @@ export function UsersList() {
                                                 aria-label={t("members.selectUser", { name: u.username })}
                                             />
                                         </td>
-                                        <td className="px-4 py-3 text-foreground">
+                                        {/* 表格欄位不會被擠成一字一行：名字欄至少 12rem，其他欄不換行，太窄就整張表橫向捲動。
+                                            Cells aren't squeezed to a character a line: the name keeps 12rem, the others don't wrap, and a narrow screen scrolls the table. */}
+                                        <td className="min-w-[12rem] px-4 py-3 text-foreground">
                                             <span className="mr-2.5 inline-grid size-7 place-items-center rounded-full bg-foreground align-middle text-xs text-background uppercase" aria-hidden>
                                                 {u.username.slice(0, 1)}
                                             </span>
@@ -216,28 +218,28 @@ export function UsersList() {
                                                 </span>
                                             )}
                                         </td>
-                                        <td className="px-4 py-3 text-muted-foreground hidden sm:table-cell">{u.email || "—"}</td>
+                                        <td className="whitespace-nowrap px-4 py-3 text-muted-foreground hidden sm:table-cell">{u.email || "—"}</td>
                                         <td className="px-4 py-3 hidden sm:table-cell">
                                             {u.is_superuser ? (
-                                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-primary/10 text-primary">
+                                                <span className="inline-flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded-full text-xs font-medium bg-primary/10 text-primary">
                                                     <Shield size={12} />
                                                     {t("settings.roleAdmin")}
                                                 </span>
                                             ) : (
-                                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-muted text-muted-foreground">
+                                                <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-full text-xs font-medium bg-muted text-muted-foreground">
                                                     {t("settings.roleUser")}
                                                 </span>
                                             )}
                                         </td>
                                         <td className="px-4 py-3 hidden sm:table-cell">
-                                            <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${u.is_active
+                                            <span className={`inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-full text-xs font-medium ${u.is_active
                                                     ? "bg-success/10 text-success"
                                                     : "bg-destructive/10 text-destructive"
                                                 }`}>
                                                 {u.is_active ? t("settings.statusActive") : t("settings.statusInactive")}
                                             </span>
                                         </td>
-                                        <td className="px-4 py-3 text-muted-foreground hidden md:table-cell">{formatDate(u.last_login)}</td>
+                                        <td className="whitespace-nowrap px-4 py-3 text-muted-foreground hidden md:table-cell">{formatDate(u.last_login)}</td>
                                         <td className="px-4 py-3 text-right">
                                             <Button type="button" size="sm" variant="outline" onClick={() => setEditing(u)}>
                                                 {t("settings.manage")}

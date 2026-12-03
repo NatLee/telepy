@@ -35,15 +35,17 @@ export function SectionHeading({
     className?: string;
 }) {
     return (
-        <div className={cn("flex items-start justify-between gap-3", className)}>
-            <div className="min-w-0 flex-1">
+        // 動作放不下時換到下一行（標題至少留 12rem），標題不會被擠到截斷。/ An action that doesn't fit wraps below (the title keeps 12rem), so the title isn't cut.
+        <div className={cn("flex flex-wrap items-start justify-between gap-x-3 gap-y-2", className)}>
+            <div className="min-w-0 flex-[1_1_12rem]">
                 <Tag className="flex items-center gap-2 text-base leading-snug text-foreground [&>svg]:size-4 [&>svg]:shrink-0 [&>svg]:text-muted-foreground">
                     {icon}
-                    <span className={cn("min-w-0", wrapTitle ? "[overflow-wrap:anywhere]" : "truncate")}>{title}</span>
+                    {/* 標題放不下就換行，不截成「…」。/ A title that doesn't fit wraps instead of being cut to "…". */}
+                    <span className={cn("min-w-0", wrapTitle ? "[overflow-wrap:anywhere]" : "[overflow-wrap:break-word]")}>{title}</span>
                 </Tag>
                 {description && <p className="mt-0.5 text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{description}</p>}
             </div>
-            {action && <div className="shrink-0">{action}</div>}
+            {action && <div className="ml-auto max-w-full shrink-0">{action}</div>}
         </div>
     );
 }
@@ -126,10 +128,12 @@ export function Section({
         );
     }
     const { icon, description, action, as: Tag = "h2" } = heading;
-    // 卡片:標題列(圖示方塊 + 標題 + 動作,說明在下一列、跨到動作底下;手機上說明從最左邊開始)、一條細線、內容。
-    // scroll-mt 讓捲過來時不被黏著的頁首蓋住。
-    // A card: header strip (icon tile + title + action; the description on the next row, running under the action, and
-    // from the left edge on phones), a hairline, the content. scroll-mt keeps it clear of the sticky header.
+    // 卡片:標題列(圖示方塊 + 標題,動作在右邊;說明在下一列)、一條細線、內容。標題至少留 12rem:動作太寬放不下時
+    // 整組換到下一行,不會把標題擠成一個字一行(手機上「機器 token」曾經被擠成直排)。scroll-mt 讓捲過來時不被黏著的頁首蓋住。
+    // A card: header strip (icon tile + title, the action on the right; the description on the next row), a hairline,
+    // the content. The title keeps at least 12rem: an action too wide for the rest moves to the next line instead of
+    // squeezing the title to one character per line (as "機器 token" once was on phones). scroll-mt keeps it clear of
+    // the sticky header.
     return (
         <section
             ref={ref}
@@ -140,25 +144,23 @@ export function Section({
                 className,
             )}
         >
-            <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 border-b border-border px-4 py-3.5 sm:px-5">
-                {icon && (
-                    <span
-                        className={cn(
-                            "col-start-1 row-start-1 grid size-8 shrink-0 place-items-center rounded-md [&>svg]:size-4",
-                            tone === "danger" ? "bg-destructive/10 text-destructive" : "bg-muted text-foreground/75",
-                        )}
-                        aria-hidden
-                    >
-                        {icon}
-                    </span>
-                )}
-                <Tag className={cn("row-start-1 flex min-h-8 min-w-0 items-center text-base leading-snug text-foreground [overflow-wrap:anywhere]", icon ? "col-start-2" : "col-span-2 col-start-1")}>
-                    {title}
-                </Tag>
-                {action && <div className="col-start-3 row-start-1 flex min-h-8 items-center">{action}</div>}
-                {description && (
-                    <p className={cn("col-span-3 col-start-1 text-sm leading-relaxed text-muted-foreground", icon && "sm:col-span-2 sm:col-start-2")}>{description}</p>
-                )}
+            <div className="flex flex-wrap items-start gap-x-3 gap-y-2 border-b border-border px-4 py-3.5 sm:px-5">
+                <div className="flex min-w-0 flex-[1_1_12rem] items-start gap-3">
+                    {icon && (
+                        <span
+                            className={cn(
+                                "grid size-8 shrink-0 place-items-center rounded-md [&>svg]:size-4",
+                                tone === "danger" ? "bg-destructive/10 text-destructive" : "bg-muted text-foreground/75",
+                            )}
+                            aria-hidden
+                        >
+                            {icon}
+                        </span>
+                    )}
+                    <Tag className="flex min-h-8 min-w-0 flex-1 items-center text-base leading-snug text-foreground [overflow-wrap:break-word]">{title}</Tag>
+                </div>
+                {action && <div className="ml-auto flex min-h-8 max-w-full items-center">{action}</div>}
+                {description && <p className={cn("-mt-1 basis-full text-sm leading-relaxed text-muted-foreground", icon && "sm:pl-11")}>{description}</p>}
             </div>
             <LookContext.Provider value="plain">
                 <div className="space-y-3 px-4 py-4 sm:px-5">{children}</div>
