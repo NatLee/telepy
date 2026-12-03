@@ -14,7 +14,13 @@ COPY . .
 # Next.js bakes NEXT_PUBLIC_* at build time; pass via: docker compose build --build-arg NEXT_PUBLIC_GOOGLE_CLIENT_ID=your-client-id
 ARG NEXT_PUBLIC_GOOGLE_CLIENT_ID
 ENV NEXT_PUBLIC_GOOGLE_CLIENT_ID=${NEXT_PUBLIC_GOOGLE_CLIENT_ID}
+# 頁面的 script-src（CSP）：空白 / enforce = 擋（預設）、report = 只在瀏覽器 console 回報、off = 不送。見 src/lib/csp.ts。
+# The pages' script-src (CSP): empty / enforce = block (default), report = only report in the browser console, off = none. See src/lib/csp.ts.
+ARG NEXT_PUBLIC_CSP_SCRIPT_SRC
+ENV NEXT_PUBLIC_CSP_SCRIPT_SRC=${NEXT_PUBLIC_CSP_SCRIPT_SRC}
 # Next.js 的增量編譯快取（.next/cache）也跨 build 保留。/ Next's incremental build cache survives too.
+# `npm run build` = `next build` 再跑 scripts/csp.mjs（把每一頁的 script-src 寫進 routes-manifest）。
+# `npm run build` = `next build`, then scripts/csp.mjs (writes each page's script-src into the routes manifest).
 RUN --mount=type=cache,id=telepy-next-cache,target=/app/.next/cache \
     npm run build
 

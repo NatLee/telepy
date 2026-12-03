@@ -143,6 +143,7 @@ hardcode display text in components, hooks, or lib error builders.
 - Anything on an SSH path (gateway, device login, terminal, SFTP, laptop ProxyCommand/ProxyJump, sharing/username permissions) gets an end-to-end test on `tests/common/lab.rs`: `Lab::start()` runs the real gateway; `lab.machine(name, &[(os_user, &[keys])], allow_jump)` is a device/LAN sshd with per-OS-user `authorized_keys` and a login log (`logged_in(user, key)`); `lab.device(owner, name, &machine)` brings its tunnel up with a real `ssh -NR`; paths: `backend_exec` / `backend_sftp` (russh), `backend_ssh` (OpenSSH), `laptop_exec(user, &[Hop::Tunnel(..), Hop::Direct(..)], cmd)`, `generated_ssh_config`, `terminal` (WS). Users are created in the DB (no pbkdf2), so a scenario runs in seconds — see `tests/ssh_topology.rs`
 - DB access goes through `db/*` functions (sqlx, runtime-checked queries against the Django-named tables); never alter or drop an existing column in `schema.rs`
 - Frontend uses centralized `apiFetch()` with auto JWT injection and 401 handling
+- Pages run under a CSP `script-src` (hashes per static page, a nonce on `/tunnels/[id]`): no new inline scripts, no `eval`, and a new external script host or dynamic route needs the steps in **Script policy** (`.claude/rules/deploy.md`)
 - **All frontend UI strings go through i18n (`useI18n().t` / `tn`) — see the i18n section above**
 - Comments are mixed English and Traditional Chinese
 - Frontend components follow Shadcn/Radix patterns with `class-variance-authority`
@@ -179,7 +180,7 @@ This file is loaded in full by every session, so it holds only what every task n
 | `tunnels-ui.md` | Tunnels list data, dense rows, tunnel page + quick-access menu, list search |
 | `frontend.md` | How i18n works, user preferences, type scale, Site settings page layout, UI building blocks, design language, design tokens |
 | `brand.md` | Fonts, favicon, easter eggs + Tapi, disclaimer, sponsoring |
-| `deploy.md` | More environment variables + the override model, TLS / deployment, SSH host vs web host, env-backed site settings |
+| `deploy.md` | More environment variables + the override model, TLS / deployment, SSH host vs web host, env-backed site settings, response headers + script policy (CSP) |
 
 - Notes refer to each other by their bold title (`**Terminal appearance**`, "the CLI bullet"): `grep -rn '\*\*<title>' .claude/rules/` finds the file.
 - **New or changed notes go into the matching rules file, not here.** A new area gets a new file with its own `paths:` (keep the globs narrow: `src/backend-api/**` or `src/frontend/**` on a feature file would load it for almost every task) and a row in the table above. When a feature adds files, add them to that file's `paths:`.

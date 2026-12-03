@@ -21,7 +21,8 @@ paths:
 - **Outside React** (e.g. `lib/api.ts` error builders): use `translate()` from `@/lib/translate`
   (module-level; the provider keeps its locale in sync).
 - **Preference resolution:** `"auto" | "en" | "zh-TW" | "ja"` stored in the `telepy.language`
-  cookie, resolved **client-side**: a pre-paint inline script in `app/layout.tsx` sets
+  cookie, resolved **client-side**: a pre-paint inline script (`lib/bootstrapScript.ts`, rendered by `app/layout.tsx`;
+  a fixed string, the CSP lets it run by hash — **Script policy** in `deploy.md`) sets
   `<html lang>`, and `I18nProvider` applies the locale in a `useLayoutEffect` before the hydrated
   frame paints. **Never read `cookies()`/`headers()` in the root layout** — that makes every
   route dynamic, disables full Link prefetch, and made page navigation take seconds (real
