@@ -2198,6 +2198,7 @@ export const zhTW: Record<TranslationKey, string> = {
     "desktop.err.conflict": "有人接手了這個桌面。",
     "desktop.err.remoteIdle": "桌面因為閒置結束了連線。",
     "desktop.err.remoteClosed": "桌面結束了連線。",
+    "desktop.err.dropped": "桌面那一端關閉了連線。如果它才剛啟動桌面，或它的網路不穩，請再連一次。",
     "desktop.err.required": "桌面要求：{fields}。請填好後重新連線。",
     "desktop.err.signedOut": "這個瀏覽器已被登出，連線隨之結束。重新登入後再連。",
     "desktop.field.sound": "聲音",

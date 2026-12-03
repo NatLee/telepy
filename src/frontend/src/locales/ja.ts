@@ -2198,6 +2198,7 @@ export const ja: Record<TranslationKey, string> = {
     "desktop.err.conflict": "別の人がこのデスクトップを引き継ぎました。",
     "desktop.err.remoteIdle": "アイドル状態のためデスクトップがセッションを終了しました。",
     "desktop.err.remoteClosed": "デスクトップがセッションを終了しました。",
+    "desktop.err.dropped": "デスクトップ側が接続を閉じました。デスクトップを起動したばかりの場合や、ネットワークが不安定な場合は、もう一度接続してください。",
     "desktop.err.required": "デスクトップが次を求めています：{fields}。入力してもう一度接続してください。",
     "desktop.err.signedOut": "このブラウザーがサインアウトされたため、セッションは終了しました。再度サインインしてから接続してください。",
     "desktop.field.sound": "音声",
