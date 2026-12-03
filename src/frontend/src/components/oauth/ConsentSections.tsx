@@ -7,7 +7,7 @@
  */
 import React from "react";
 import Link from "next/link";
-import { CircleCheck, CircleX, CornerDownLeft, Search, TriangleAlert } from "lucide-react";
+import { ArrowRight, CircleCheck, CircleX, CornerDownLeft, Search, TriangleAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Input } from "@/components/ui/input";
@@ -105,7 +105,8 @@ export function ScopeChoices({
     hint,
     needOne,
     locked = [],
-    rowWarning,
+    rowNote,
+    copy,
 }: {
     scopes: ConsentScope[];
     selected: string[];
@@ -116,12 +117,15 @@ export function ScopeChoices({
     /** 換掉「app」的說法（API token 對話框用）。/ Replaces the app wording (the API token dialog). */
     hint?: string;
     needOne?: string;
-    /** 這一列要提醒的事（例如機器 token 勾了「會走出裝置」的 scope）：左邊的圖示變成警告色、滑過看說明，寬螢幕再在標題
-     *  同一行加一個短標籤。不加新行，所以勾選不會讓清單變高。
-     *  A warning for this row (a machine token's scopes that reach past the device): the row's icon turns amber with the
-     *  detail as its tooltip, and wide screens add a short label on the title line. No new line, so ticking never makes
-     *  the list taller. */
-    rowWarning?: (name: string, checked: boolean) => { label: string; detail: string } | null;
+    /** 這一列標題後面的一句附註（機器 token：這個 scope 會從裝置再連到哪裡）。勾不勾都在，所以勾選不會讓清單變高；
+     *  `warn` 時用警告色 + 警告圖示，左邊的圖示也變色；`detail` 是滑過看的說明。
+     *  A note after this row's title (a machine token: where the scope goes on to from the device). It is there ticked
+     *  or not, so ticking never changes the list's height; `warn` gives it and the row's icon the warning tone, and
+     *  `detail` is its tooltip. */
+    rowNote?: (name: string, checked: boolean) => { label: string; detail: string; warn: boolean } | null;
+    /** 換掉某些 scope 的名稱與說明（機器 token 不屬於人，不能寫「你的通道」）。
+     *  Other names and descriptions for some scopes (a machine token is nobody's, so "your tunnels" would be wrong). */
+    copy?: Readonly<Record<string, { label: TranslationKey; description: TranslationKey }>>;
 }) {
     const { t } = useI18n();
     const foldable = scopes.length > SCOPE_DETAILS_UP_TO;
@@ -153,8 +157,10 @@ export function ScopeChoices({
                                     const Icon = meta?.Icon;
                                     const fixed = locked.includes(s.name);
                                     const checked = fixed || selected.includes(s.name);
-                                    const description = meta ? t(meta.description) : s.description;
-                                    const warning = rowWarning?.(s.name, checked) ?? null;
+                                    const text = copy?.[s.name] ?? meta;
+                                    const description = text ? t(text.description) : s.description;
+                                    const note = rowNote?.(s.name, checked) ?? null;
+                                    const warn = note?.warn ?? false;
                                     return (
                                         <li key={s.name}>
                                             <label className={cn("flex gap-3 px-3 py-2", fixed ? "cursor-default" : "cursor-pointer hover:bg-muted/40", details && description ? "items-start" : "items-center")}>
@@ -168,21 +174,22 @@ export function ScopeChoices({
                                                     data-tapi-scope={meta?.changes ? "changes" : "read"}
                                                 />
                                                 {Icon && (
-                                                    <span className="shrink-0" title={warning?.detail}>
-                                                        <Icon size={16} className={cn(details && description && "mt-0.5", warning ? "text-warning" : checked ? "text-foreground" : "text-muted-foreground")} aria-hidden />
+                                                    <span className="shrink-0" title={note?.detail}>
+                                                        <Icon size={16} className={cn(details && description && "mt-0.5", warn ? "text-warning" : checked ? "text-foreground" : "text-muted-foreground")} aria-hidden />
                                                     </span>
                                                 )}
                                                 <span className="min-w-0 flex-1 text-sm">
-                                                    <span className={cn("block", checked ? "text-foreground" : "text-muted-foreground line-through decoration-muted-foreground/50")}>
-                                                        {meta ? t(meta.label) : s.name}
-                                                        {fixed && <span className="ml-2 text-xs text-muted-foreground">{t("oauth.scopeAlways")}</span>}
-                                                        {warning && (
-                                                            <span className="ml-2 hidden items-center gap-1 whitespace-nowrap text-xs text-warning sm:inline-flex" title={warning.detail} data-testid="scope-warning">
-                                                                <TriangleAlert size={12} aria-hidden />
-                                                                {warning.label}
+                                                    {/* 劃掉的只有名稱；附註不劃，放不下就換到下一行。/ Only the name is struck through, never the note, which wraps below when it doesn't fit. */}
+                                                    <span className="flex flex-wrap items-baseline gap-x-2">
+                                                        <span className={cn(checked ? "text-foreground" : "text-muted-foreground line-through decoration-muted-foreground/50")}>{text ? t(text.label) : s.name}</span>
+                                                        {fixed && <span className="text-xs text-muted-foreground">{t("oauth.scopeAlways")}</span>}
+                                                        {note && (
+                                                            <span className={cn("inline-flex items-start gap-1 text-xs", warn ? "text-warning" : "text-muted-foreground")} title={note.detail} data-testid="scope-note" data-warn={warn || undefined}>
+                                                                {warn ? <TriangleAlert size={12} className="mt-0.5 shrink-0" aria-hidden /> : <ArrowRight size={12} className="mt-0.5 shrink-0" aria-hidden />}
+                                                                {note.label}
                                                             </span>
                                                         )}
-                                                        {warning && <span className="sr-only">{warning.detail}</span>}
+                                                        {warn && note && <span className="sr-only">{note.detail}</span>}
                                                     </span>
                                                     {details && description && <span className="mt-0.5 block text-xs leading-relaxed text-muted-foreground">{description}</span>}
                                                 </span>
