@@ -245,6 +245,39 @@ async fn uploads_go_in_parts_and_land_only_when_complete() {
     let j: Value = resp.json().await.unwrap();
     assert!(j["path"].as_str().unwrap().ends_with("/up/m.txt"), "{j}");
     assert_eq!(std::fs::read_to_string(home.join("up/m.txt")).unwrap(), "multi");
+
+    // 上傳不受 2 MiB 的 body 上限限制：multipart 與分段都收得下比它大的內容。
+    // Uploads are exempt from the 2 MiB body limit: both the multipart form and a part take more than that.
+    let big = pattern(5 * 1024 * 1024);
+    let mut form = b"--tpb\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n".to_vec();
+    form.extend_from_slice(&big);
+    form.extend_from_slice(b"\r\n--tpb--\r\n");
+    let resp = client
+        .post(format!("{http}/api/sftp/upload/{id}/ubuntu?destination_path=~/up"))
+        .bearer_auth(&alice.token)
+        .header("content-type", "multipart/form-data; boundary=tpb")
+        .body(form)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200, "{}", resp.text().await.unwrap_or_default());
+    assert_eq!(std::fs::read(home.join("up/big.bin")).unwrap(), big);
+    let (s, j) = put(format!("path=~/up/part.bin&upload=bigpart1&offset=0&total={}", big.len()), big.clone()).await;
+    assert_eq!(s, 200, "{j}");
+    assert_eq!(std::fs::read(home.join("up/part.bin")).unwrap(), big);
+
+    // 其他路由的 JSON body 有上限（預設 2 MiB）：太大的直接 413，在讀進記憶體、開任何連線之前；一般大小的照常。
+    // 不管對這條隧道有沒有權限都一樣（不存在的隧道也是 413，不是 404）。
+    // The other routes' JSON bodies are capped (2 MiB by default): an oversized one is a 413 before it is buffered
+    // or any connection is opened, whatever the caller's access (an unknown tunnel answers 413 too, not 404).
+    let huge = json!({ "paths": ["a".repeat(3 * 1024 * 1024)], "destination": "~/up" }).to_string();
+    for (route, tunnel) in [("copy", id), ("delete", id), ("rename", id), ("mkdir", id), ("zip", id), ("download-link", id), ("copy", 999_999)] {
+        let resp = client.post(format!("{http}/api/sftp/{route}/{tunnel}/ubuntu")).bearer_auth(&alice.token).header("content-type", "application/json").body(huge.clone()).send().await.unwrap();
+        assert_eq!(resp.status().as_u16(), 413, "{route} on {tunnel}: {}", resp.text().await.unwrap_or_default());
+    }
+    let ok = json!({ "paths": (0..2000).map(|i| format!("~/up/none-{i}-{}", "x".repeat(200))).collect::<Vec<_>>() });
+    let resp = client.post(format!("{http}/api/sftp/delete/{id}/ubuntu")).bearer_auth(&alice.token).json(&ok).send().await.unwrap();
+    assert_ne!(resp.status().as_u16(), 413, "a 400 KB list of paths is an ordinary request");
 }
 
 fn sha_hex(data: &[u8]) -> String {

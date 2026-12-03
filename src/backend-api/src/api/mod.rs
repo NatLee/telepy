@@ -89,6 +89,8 @@ where
                 format!("JSON parse error - {}", e.body_text()),
             )),
             Err(JsonRejection::JsonDataError(e)) => Err(ApiError::detail(StatusCode::BAD_REQUEST, e.body_text())),
+            // body 超過上限（預設 2 MiB）：413，不是 400。/ A body over the limit (2 MiB by default): 413, not 400.
+            Err(e) if e.status() == StatusCode::PAYLOAD_TOO_LARGE => Err(ApiError::detail(StatusCode::PAYLOAD_TOO_LARGE, "The request body is too large.")),
             Err(e) => Err(ApiError::detail(StatusCode::BAD_REQUEST, e.body_text())),
         }
     }

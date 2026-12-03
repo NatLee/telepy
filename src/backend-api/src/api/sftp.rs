@@ -35,13 +35,22 @@ use crate::state::AppState;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn router() -> OpenApiRouter<AppState> {
+    // 只有 multipart 上傳要關掉 body 上限（檔案多大都可以，內容是邊收邊寫到裝置的）。其他路由維持 axum 預設的 2 MiB：
+    // 它們的 JSON body 會先整個讀進記憶體、而且是在權限檢查之前——上限關掉的話，任何登入的帳號送一個幾 GB 的 body 就能讓
+    // 後端記憶體耗盡，gateway 跟著倒、所有通道一起斷。`upload_part` 與 `save_text` 讀的是原始串流，各有自己的上限。
+    // Only the multipart upload lifts the body limit (any file size; the content is streamed to the device as it
+    // arrives). Every other route keeps axum's default 2 MiB: their JSON body is buffered whole, before the access
+    // check, so without a limit any signed-in account could exhaust the backend's memory with a multi-gigabyte body
+    // and take the gateway and every tunnel down with it. `upload_part` and `save_text` read the raw stream under
+    // their own caps.
+    let unlimited = OpenApiRouter::new().routes(routes!(upload)).layer(DefaultBodyLimit::disable());
     OpenApiRouter::new()
         .routes(routes!(shell))
         .routes(routes!(list))
         .routes(routes!(download))
         .routes(routes!(download_link))
         .routes(routes!(fetch))
-        .routes(routes!(upload))
+        .merge(unlimited)
         .routes(routes!(upload_start))
         .routes(routes!(upload_part, upload_part_cancel))
         .routes(routes!(unfinished_uploads))
@@ -54,7 +63,6 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(stat))
         .routes(routes!(zip))
         .routes(routes!(read_text, save_text))
-        .layer(DefaultBodyLimit::disable())
 }
 
 /// 權限：VIEW（否則 404）+ 敏感隧道的 step-up（否則 403）+ username 在允許清單（否則 400），與 Django 版訊息相同。
