@@ -689,7 +689,7 @@ impl Gateway {
         if t.user_id == user_id {
             return Ok(true);
         }
-        let Some(share) = db::sharing::get(&self.db, t.id, user_id).await? else { return Ok(false) };
+        let Some(share) = db::sharing::get_live(&self.db, t.id, user_id).await? else { return Ok(false) };
         let eff = crate::permissions::effective(user_id, t.user_id, Some(share.permission()));
         Ok(crate::permissions::can_reach_device(eff, !db::sharing::allowed_usernames(&self.db, share.id).await?.is_empty()))
     }

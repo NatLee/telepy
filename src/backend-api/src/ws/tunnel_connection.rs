@@ -34,7 +34,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, route_tunnel_id: Str
         }
     };
     let allowed = tunnel.user_id == user.id
-        || matches!(db::sharing::get(&state.db, tunnel.id, user.id).await, Ok(Some(_)));
+        || matches!(db::sharing::get_live(&state.db, tunnel.id, user.id).await, Ok(Some(_)));
     if !allowed {
         tracing::warn!(user = %user.username, tunnel_id, "[TunnelConnection] no access");
         close(&mut socket, 4004).await;

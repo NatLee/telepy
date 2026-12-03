@@ -85,7 +85,8 @@ pub async fn effective_for(db: &Db, user_id: i64, tunnel: &Tunnel) -> sqlx::Resu
     if user_id == tunnel.user_id {
         return Ok(Some(Effective::Owner));
     }
-    let sharing = db::sharing::get(db, tunnel.id, user_id).await?;
+    // 到期的分享一過期就不算（收掉它的那一輪最多晚 30 秒）。/ A share stops counting the moment it runs out (the reaper may be 30 s behind).
+    let sharing = db::sharing::get_live(db, tunnel.id, user_id).await?;
     Ok(effective(user_id, tunnel.user_id, sharing.as_ref().map(|s| s.permission())))
 }
 
@@ -115,7 +116,7 @@ pub async fn allowed_usernames(db: &Db, user_id: i64, tunnel: &Tunnel) -> sqlx::
     match eff {
         Some(e) if e.satisfies(Permission::Admin) => Ok(all),
         Some(_) => {
-            let sharing = db::sharing::get(db, tunnel.id, user_id).await?;
+            let sharing = db::sharing::get_live(db, tunnel.id, user_id).await?;
             let Some(sharing) = sharing else { return Ok(vec![]) };
             let allowed = db::sharing::allowed_username_ids(db, sharing.id).await?;
             Ok(filter_allowed(all, &allowed))

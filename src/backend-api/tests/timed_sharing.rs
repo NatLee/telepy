@@ -58,6 +58,20 @@ async fn shares_can_end_on_their_own() {
 
     // 到期（改 DB 模擬時間到了）：收掉。/ Expired: the share ends.
     sqlx::query("UPDATE tunnels_tunnelsharing SET expires_at = '2000-01-01 00:00:00.000000' WHERE tunnel_id = ?").bind(t.id).execute(&lab.app.state.db.write).await.unwrap();
+    // 到期的那一刻就不算了，不必等收掉它的那一輪（每 30 秒）：看不到通道、讀不到它的帳號、權限沒了、gateway 也不放行；
+    // 擁有者的分享名單在收掉之前還看得到這一列。
+    // It stops counting the moment it runs out, before the reaper's round (every 30 s): bob no longer sees the tunnel or
+    // its accounts, holds no permission, and the gateway turns him away; the owner's share list still shows the row.
+    let tunnel = db::tunnels::by_id(&lab.app.state.db, t.id).await.unwrap().unwrap();
+    assert!(db::sharing::get(&lab.app.state.db, t.id, bob.id).await.unwrap().is_some(), "not reaped yet");
+    assert!(sees(&lab, &bob.token, t.id).await.is_none(), "bob stops seeing the tunnel at once");
+    assert_eq!(lab.app.get(&format!("/api/reverse/server/keys/{}", t.id), Some(&bob.token)).await.status, StatusCode::NOT_FOUND);
+    assert!(telepy_server::permissions::effective_for(&lab.app.state.db, bob.id, &tunnel).await.unwrap().is_none());
+    assert!(telepy_server::permissions::allowed_usernames(&lab.app.state.db, bob.id, &tunnel).await.unwrap().is_empty());
+    assert!(db::tunnels::usernames_visible_to(&lab.app.state.db, bob.id).await.unwrap().is_empty());
+    assert!(!db::sharing::user_has_any_share(&lab.app.state.db, bob.id).await.unwrap());
+    let r = lab.app.get(&format!("/tunnels/shared-users/{}", t.id), Some(&alice.token)).await;
+    assert_eq!(r.json["users"].as_array().unwrap().len(), 1, "{}", r.text);
     assert_eq!(sharing::expire_once(&lab.app.state).await.unwrap(), 1);
     assert!(sees(&lab, &bob.token, t.id).await.is_none(), "bob no longer sees the tunnel");
     assert!(db::sharing::get(&lab.app.state.db, t.id, bob.id).await.unwrap().is_none());
