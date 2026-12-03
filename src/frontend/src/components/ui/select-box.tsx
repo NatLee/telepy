@@ -15,8 +15,8 @@
  * - 一個選項都沒有時，選單裡是 Tapi 加一句「還沒有可以選的項目」，不是空盒子。
  * - 選項可以帶辨識資訊：`<option data-online={bool} data-hint=":24301 · nat">` = 名稱前的狀態點、名稱後的灰色小字
  *   （通道一律用 components/tunnels/tunnelOption.tsx 的 `tunnelOption()` 產生）。
- * - 選項超過 `LONG_LIST`（8）個是長清單：選單頂端有搜尋框（找名稱與提示）、底部顯示共幾項、下面還有時有一條
- *   「下面還有」；手機上改成從底部滑出的面板。`searchable` 可以強制開或關。
+ * - 選項超過 `LONG_LIST`（8）個是長清單：選單頂端有搜尋框（找名稱與提示，提示字裡寫共幾項）、下面還有時清單底部淡出並寫
+ *   「往下還有 N 項」；手機上改成從底部滑出的面板。`searchable` 可以強制開或關。
  * - 選項裡要放圖示或兩行文字時，改用 components/ui/select.tsx 的零件自己組。
  *
  * The site's dropdown: a box that matches Input (same height, border, focus ring) and opens a menu
@@ -105,12 +105,14 @@ const DOT = "inline-block size-2 shrink-0 rounded-full";
 function OptionFace({ option, wrap }: { option: SelectOption; wrap: boolean }) {
     if (option.online === undefined && !option.hint) return <>{option.label}</>;
     return (
-        <span className={cn("inline-flex max-w-full items-baseline gap-x-2", wrap ? "flex-wrap" : "min-w-0")}>
+        <span className={cn("items-baseline gap-x-2", wrap ? "flex w-full flex-wrap" : "inline-flex max-w-full min-w-0")}>
             {option.online !== undefined && (
                 <span aria-hidden className={cn(DOT, "self-center", option.online ? "bg-success" : "bg-muted-foreground/40")} />
             )}
             <span className={wrap ? "min-w-0" : "truncate"}>{option.label}</span>
-            {option.hint && <span className={cn("text-[0.85em] text-muted-foreground", !wrap && "shrink-0")}>{option.hint}</span>}
+            {/* 選單裡提示靠右成一欄，連接埠才能一眼掃過；外框裡緊跟在名稱後面。
+                In a menu the hint sits in a right-hand column so ports can be scanned; in the box it follows the name. */}
+            {option.hint && <span className={cn("text-[0.85em] text-muted-foreground tabular-nums", wrap ? "ml-auto pl-2 text-right" : "shrink-0")}>{option.hint}</span>}
         </span>
     );
 }
@@ -327,12 +329,23 @@ function LongPanel({ listId, entries, total, selected, choose, phone, title }: {
     const flat = React.useMemo(() => flatOptions(shown), [shown]);
     const [active, setActive] = React.useState(() => flat.findIndex((o) => o.key === selected?.key));
     const scroller = React.useRef<HTMLDivElement>(null);
-    const [more, setMore] = React.useState(false);
+    // 還沒捲到的選項有幾個；0 = 到底了。/ How many options are still below the fold; 0 = at the end.
+    const [more, setMore] = React.useState(0);
     const optionId = (index: number) => `${listId}-${index}`;
 
     const measure = React.useCallback(() => {
         const el = scroller.current;
-        if (el) setMore(el.scrollHeight - el.scrollTop - el.clientHeight > 8);
+        if (!el) return;
+        if (el.scrollHeight - el.scrollTop - el.clientHeight <= 8) return setMore(0);
+        // 底部那段淡出（約 2rem 是實色）蓋住的也算沒看到。/ What the fade covers (about 2rem of it is solid) is not seen either.
+        const fold = el.getBoundingClientRect().bottom - 28;
+        let below = 0;
+        // 露出不到一半的那一列也算「還沒看到」。/ A row less than half visible counts as not seen yet.
+        for (const row of el.querySelectorAll<HTMLElement>('[role="option"]')) {
+            const r = row.getBoundingClientRect();
+            if (r.top + r.height / 2 > fold) below += 1;
+        }
+        setMore(Math.max(below, 1));
     }, []);
     // 打開時把選中的那一項捲到中間。/ On open the chosen option is scrolled to the middle.
     React.useLayoutEffect(() => {
@@ -408,16 +421,18 @@ function LongPanel({ listId, entries, total, selected, choose, phone, title }: {
                     </DialogPrimitive.Close>
                 </div>
             )}
-            <div className="relative shrink-0 border-b border-border p-2">
-                <SearchIcon aria-hidden className="pointer-events-none absolute top-1/2 left-4.5 size-4 -translate-y-1/2 text-muted-foreground" />
+            {/* 搜尋列：沒有框也沒有底色，只是選單最上面的一行；總數寫在提示字裡，搜尋時右邊是「符合 / 全部」。
+                The search row: no box and no fill, just the menu's first line; the total is in the placeholder, and while searching the right side says "matching / all". */}
+            <div className="relative flex h-10 shrink-0 items-center border-b border-border pointer-coarse:h-12">
+                <SearchIcon aria-hidden className="pointer-events-none absolute left-3.5 size-4 text-muted-foreground" />
                 <input
                     type="search"
                     role="combobox"
                     aria-expanded
                     aria-controls={listId}
                     aria-activedescendant={active >= 0 ? optionId(active) : undefined}
-                    aria-label={t("ui.select.search")}
-                    placeholder={t("ui.select.search")}
+                    aria-label={t("ui.select.search", { count: total })}
+                    placeholder={t("ui.select.search", { count: total })}
                     autoComplete="off"
                     autoCorrect="off"
                     spellCheck={false}
@@ -430,11 +445,14 @@ function LongPanel({ listId, entries, total, selected, choose, phone, title }: {
                     }}
                     onKeyDown={onKeyDown}
                     // 16px 以下的輸入框，iOS 聚焦時會把整頁放大。/ iOS zooms the page when an input below 16px is focused.
-                    className="h-9 w-full rounded-md bg-muted/60 pr-3 pl-8.5 text-sm text-foreground outline-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-primary/30 pointer-coarse:h-10 pointer-coarse:text-base [&::-webkit-search-cancel-button]:appearance-none"
+                    className="h-full w-full min-w-0 bg-transparent pr-3 pl-10 text-sm text-foreground outline-none placeholder:text-muted-foreground pointer-coarse:text-base [&::-webkit-search-cancel-button]:appearance-none"
                 />
+                <span data-slot="select-count" aria-live="polite" className="shrink-0 pr-3.5 text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+                    {query.trim() ? t("ui.select.matching", { shown: flat.length, count: total }) : ""}
+                </span>
             </div>
             <div className="relative flex min-h-0 flex-1 flex-col">
-                <div ref={scroller} id={listId} role="listbox" aria-label={title} onScroll={measure} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5">
+                <div ref={scroller} id={listId} role="listbox" aria-label={title} onScroll={measure} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5 [scrollbar-color:var(--color-border)_transparent] [scrollbar-width:thin]">
                     {entries.length === 0 ? (
                         <EmptyMenu />
                     ) : flat.length === 0 ? (
@@ -453,21 +471,22 @@ function LongPanel({ listId, entries, total, selected, choose, phone, title }: {
                         )
                     )}
                 </div>
-                {more && (
-                    <button
-                        type="button"
-                        tabIndex={-1}
-                        data-slot="select-more"
-                        onClick={() => scroller.current?.scrollBy({ top: scroller.current.clientHeight * 0.8, behavior: "smooth" })}
-                        className="absolute inset-x-0 bottom-0 flex h-7 items-center justify-center gap-1 border-t border-border bg-muted text-xs text-muted-foreground hover:text-foreground pointer-coarse:h-9"
-                    >
-                        <ChevronDownIcon aria-hidden className="size-3.5" />
-                        {t("ui.moreBelow")}
-                    </button>
+                {/* 下面還有：清單底部淡出，加一行「往下還有 N 項」；不是一條橫槓，也不切掉最後一列。
+                    More below: the list fades out at the bottom under one line saying how many are left; not a bar, and it does not chop the last row. */}
+                {more > 0 && (
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 flex h-14 items-end justify-center rounded-b-lg bg-gradient-to-t from-popover from-50% to-transparent pb-1.5">
+                        <button
+                            type="button"
+                            tabIndex={-1}
+                            data-slot="select-more"
+                            onClick={() => scroller.current?.scrollBy({ top: scroller.current.clientHeight * 0.8, behavior: "smooth" })}
+                            className="pointer-events-auto inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground pointer-coarse:py-1.5"
+                        >
+                            <ChevronDownIcon aria-hidden className="size-3.5" />
+                            {t("ui.select.more", { count: more })}
+                        </button>
+                    </div>
                 )}
-            </div>
-            <div data-slot="select-count" aria-live="polite" className="shrink-0 border-t border-border px-3 py-1.5 text-xs text-muted-foreground">
-                {query.trim() ? t("ui.select.matching", { shown: flat.length, count: total }) : t("ui.select.count", { count: total })}
             </div>
         </>
     );

@@ -136,7 +136,7 @@ function SelectItem({
     <SelectPrimitive.Item
       data-slot="select-item"
       className={cn(
-        "focus:bg-accent focus:text-accent-foreground data-[state=checked]:text-primary [&_svg:not([class*='text-'])]:text-muted-foreground relative flex w-full cursor-default items-center gap-2 rounded-sm py-1.5 pr-8 pl-2.5 text-sm [overflow-wrap:anywhere] outline-hidden select-none pointer-coarse:min-h-11 data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 *:[span]:last:flex *:[span]:last:items-center *:[span]:last:gap-2",
+        "focus:bg-accent focus:text-accent-foreground data-[state=checked]:text-primary [&_svg:not([class*='text-'])]:text-muted-foreground relative flex w-full cursor-default items-center gap-2 rounded-sm py-1.5 pr-8 pl-2.5 text-sm [overflow-wrap:anywhere] outline-hidden select-none pointer-coarse:min-h-11 data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 *:[span]:last:flex *:[span]:last:min-w-0 *:[span]:last:flex-1 *:[span]:last:items-center *:[span]:last:gap-2",
         className
       )}
       {...props}
@@ -173,7 +173,7 @@ function SelectSeparator({
  * small arrow; hovering it scrolls.
  */
 const scrollStrip =
-  "flex h-7 shrink-0 cursor-default items-center justify-center gap-1 bg-muted text-xs text-muted-foreground pointer-coarse:h-9"
+  "flex h-7 shrink-0 cursor-default items-center justify-center gap-1 bg-popover text-xs text-muted-foreground pointer-coarse:h-9"
 
 function SelectScrollUpButton({
   className,
