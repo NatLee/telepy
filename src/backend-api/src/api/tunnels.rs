@@ -255,11 +255,17 @@ fn validate_full(body: &Value) -> Result<(String, String, i64), ApiError> {
     Ok((name.unwrap(), key.unwrap(), port.unwrap()))
 }
 
-#[utoipa::path(post, path = "/api/reverse/server/keys", tag = "Reverse Server Keys", security(("bearer" = [])), request_body = super::schemas::TunnelWrite, responses((status = 201, body = super::schemas::Tunnel), (status = 400, description = "Validation error {field: [message]}", body = Object)))]
+#[utoipa::path(post, path = "/api/reverse/server/keys", tag = "Reverse Server Keys", security(("bearer" = [])), request_body = super::schemas::TunnelWrite, responses((status = 201, body = super::schemas::Tunnel), (status = 400, description = "Validation error {field: [message]}; `key` also when the device key is malformed, weak, another tunnel's key, another user's personal key or a service key", body = Object)))]
 async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let (name, key, port) = validate_full(&body)?;
     if let Some(msg) = new_name_problem(&state, &name, None).await? {
         return Err(ApiError::field("host_friendly_name", msg));
+    }
+    // 跟精靈、一行加入同一套裝置金鑰檢查：公鑰不是祕密，gateway 只認金鑰，別人裝置的金鑰登記在你名下就會被當成你的。
+    // The same device-key checks as the wizard and the join: public keys aren't secret and the gateway knows a device
+    // by its key alone, so another user's device key registered here would make their device yours.
+    if let Some(problem) = super::reverse_keys::device_key_problem(&state, &key, user.id).await? {
+        return Err(ApiError::field("key", problem.message()));
     }
     let seed = super::device_keys::key_list_choice(&body)?;
     let description = json_str(&body, "description");

@@ -370,7 +370,7 @@ async fn setup() -> Option<Setup> {
     app.router = telepy_server::app::build(app.state.clone());
     let web = app.login("admin", "pw").await;
     let admin_id = app.get("/api/auth/user/profile", Some(&web)).await.json["id"].as_i64().unwrap();
-    let r = app.post("/api/reverse/server/keys", Some(&web), json!({"host_friendly_name": "box-a", "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIboxa box-a", "reverse_port": device_port})).await;
+    let r = app.post("/api/reverse/server/keys", Some(&web), json!({"host_friendly_name": "box-a", "key": common::device_key("box-a"), "reverse_port": device_port})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     let tunnel_id = r.json["id"].as_i64().unwrap();
     let r = app.post("/api/reverse/server/usernames", Some(&web), json!({"reverse_server": tunnel_id, "username": "alice"})).await;
@@ -546,7 +546,7 @@ async fn scopes_limits_revocation_and_the_reaper() {
     let (err, v) = call(app, &exec_only, "sftp_list", json!({"session_id": sid})).await;
     assert!(err && v.as_str().unwrap().contains("ssh:files"), "{v}");
     // 隧道限制：限制在別的隧道 → 不能開這個。/ Tunnel restriction.
-    let r = app.post("/api/reverse/server/keys", Some(&s.web), json!({"host_friendly_name": "box-b", "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIboxb box-b", "reverse_port": 30999})).await;
+    let r = app.post("/api/reverse/server/keys", Some(&s.web), json!({"host_friendly_name": "box-b", "key": common::device_key("box-b"), "reverse_port": 30999})).await;
     let other_tunnel = r.json["id"].as_i64().unwrap();
     let (restricted, _) = oauth_token(app, &s.web, "", json!([other_tunnel])).await;
     let (err, v) = call(app, &restricted, "ssh_session_open", json!({"tunnel_id": s.tunnel_id})).await;

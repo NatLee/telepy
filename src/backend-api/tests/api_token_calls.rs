@@ -23,7 +23,7 @@ async fn token(app: &TestApp, web: &str, body: Value) -> (String, i64) {
 }
 
 async fn tunnel(app: &TestApp, web: &str, name: &str, port: i64) -> i64 {
-    let r = app.post("/api/reverse/server/keys", Some(web), json!({"host_friendly_name": name, "key": format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{name} {name}"), "reverse_port": port})).await;
+    let r = app.post("/api/reverse/server/keys", Some(web), json!({"host_friendly_name": name, "key": common::device_key(name), "reverse_port": port})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     r.json["id"].as_i64().unwrap()
 }
