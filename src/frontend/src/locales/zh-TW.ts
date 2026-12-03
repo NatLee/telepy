@@ -4622,6 +4622,7 @@ export const zhTW: Record<TranslationKey, string> = {
     "ui.wsOffline": "已中斷",
     "ui.wsOfflineHint": "即時更新已停止，不會再自動重試。點一下重新連線，或重新整理頁面。",
     "ui.wsReconnectNow": "立即重新連線",
+    "ui.selectEmpty": "這裡還沒有可以選的項目",
     "ui.viewToggle": "檢視切換",
     "ui.cardView": "卡片檢視",
     "ui.listView": "列表檢視",

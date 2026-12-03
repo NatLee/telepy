@@ -12,7 +12,7 @@
 import React, { useMemo, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { useWiderThan } from "@/hooks/useWiderThan";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { KIND_LABEL, KIND_TONE } from "@/components/network/TopologyTree";
 import { hostKind, hostName } from "@/lib/lanConnect";
 import { identityLine } from "@/lib/lanIdentity";
@@ -187,9 +187,9 @@ export function IpMap({ tunnels, matches, focusTunnel, selectedHostId, onOpenHos
         <div ref={boxRef} className="@container min-w-0 space-y-4 rounded-xl border border-border bg-card p-4 shadow-card sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
                 {withData.length > 1 ? (
-                    <NativeSelect value={String(tn.id)} onChange={(e) => setPick(Number(e.target.value))} aria-label={t("network.map.deviceAria")} className="h-8 w-auto min-w-0 max-w-full text-sm">
+                    <SelectBox value={String(tn.id)} onValueChange={(v) => setPick(Number(v))} aria-label={t("network.map.deviceAria")} className="h-8 w-auto min-w-0 max-w-full text-sm">
                         {withData.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
-                    </NativeSelect>
+                    </SelectBox>
                 ) : (
                     <p className="text-sm text-foreground">{tn.name}</p>
                 )}

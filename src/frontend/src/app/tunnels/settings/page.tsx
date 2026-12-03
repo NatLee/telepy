@@ -26,7 +26,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { NavTabs, type NavTab } from "@/components/ui/nav-tabs";
 import { PageHeader } from "@/components/layout/PageHeader";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Chip, SectionHeading } from "@/components/ui/section";
 import { useSettingsPage } from "@/hooks/useSettingsPage";
 import { useMcpServerUrl } from "@/hooks/useMcpPage";
@@ -125,13 +125,13 @@ function AdminSettings() {
             <div className="grid gap-4 lg:grid-cols-[14rem_minmax(0,1fr)] lg:items-start lg:gap-6">
                 {/* 窄的時候是一行有分組的下拉選單（十個分頁的橫列看不到大半）；從 lg 起是黏在左側、分組的一欄。
                     Below lg a one-line grouped select (a row of ten tabs hides most of them); from lg a sticky grouped rail. */}
-                <NativeSelect className="h-9 lg:hidden" aria-label={t("settings.tabsAria")} value={tab} onChange={(e) => setTab(e.target.value as SiteTabId)}>
+                <SelectBox className="h-9 lg:hidden" aria-label={t("settings.tabsAria")} value={tab} onValueChange={(v) => setTab(v as SiteTabId)}>
                     {SITE_TAB_GROUPS.map((g) => (
                         <optgroup key={g.id} label={t(g.key)}>
                             {g.tabs.map((id) => <option key={id} value={id}>{t(SITE_TABS[id].label)}</option>)}
                         </optgroup>
                     ))}
-                </NativeSelect>
+                </SelectBox>
                 <nav aria-label={t("settings.tabsAria")} className="hidden space-y-4 lg:sticky lg:top-20 lg:block">
                     {SITE_TAB_GROUPS.map((g) => (
                         <div key={g.id}>

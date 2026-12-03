@@ -6,7 +6,7 @@ import React, { useState } from "react";
 import { Search, Share2, Pencil, X, UserCog, Users, UserRoundCog } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Pagination } from "@/components/ui/pagination";
 import { Segmented } from "@/components/ui/segmented";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -107,11 +107,11 @@ export function ShareModalSharedList({
                     </div>
                     {grouped && (
                         <>
-                            <NativeSelect value={bucket} onChange={(e) => setBucket(e.target.value as SharedBucket)} aria-label={t("share.list.bucketAria")} className="h-8 w-auto max-w-full text-xs sm:hidden">
+                            <SelectBox value={bucket} onValueChange={(v) => setBucket(v as SharedBucket)} aria-label={t("share.list.bucketAria")} className="h-8 w-auto max-w-full text-xs sm:hidden">
                                 {buckets.map((b) => (
                                     <option key={b.value} value={b.value}>{b.label}</option>
                                 ))}
-                            </NativeSelect>
+                            </SelectBox>
                             <Segmented size="sm" fullWidth className="hidden w-full sm:grid" value={bucket} onChange={setBucket} aria-label={t("share.list.bucketAria")} options={buckets} />
                         </>
                     )}

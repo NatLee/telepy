@@ -12,7 +12,7 @@ import React from "react";
 import Link from "next/link";
 import { Monitor, Route, Waypoints } from "lucide-react";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Segmented } from "@/components/ui/segmented";
 import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
 import { BrowserNode, DeviceNode, NodeField, TelepyNode } from "@/components/flow/ConnectNodes";
@@ -75,7 +75,7 @@ export function DesktopPathPicker({ state, actions, onCompare }: { state: PageSt
                             ) : undefined}
                             className="sm:col-span-2 @3xl:col-span-1"
                         >
-                            <NativeSelect id="desk-target" value={host ? String(host.id) : ""} onChange={(e) => actions.setHost(e.target.value ? Number(e.target.value) : null)} disabled={!tunnel}>
+                            <SelectBox id="desk-target" value={host ? String(host.id) : ""} onValueChange={(v) => actions.setHost(v ? Number(v) : null)} disabled={!tunnel}>
                                 <option value="">{t("desktop.target.device")}</option>
                                 {tunnel?.hosts.map((h) => {
                                     const seen = desktopPorts(h.open_ports).map((d) => `${MODE_LABEL[d.protocol]} ${d.port}`).join(", ");
@@ -85,7 +85,7 @@ export function DesktopPathPicker({ state, actions, onCompare }: { state: PageSt
                                         </option>
                                     );
                                 })}
-                            </NativeSelect>
+                            </SelectBox>
                         </NodeField>
                         <NodeField
                             label={t("desktop.field.protocol")}

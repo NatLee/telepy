@@ -11,7 +11,7 @@
  */
 import React, { createContext } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Segmented } from "@/components/ui/segmented";
 import { adminAreaOf } from "@/lib/adminAreas";
 import { useI18n } from "@/lib/i18n";
@@ -30,9 +30,9 @@ export function AdminAreaNav() {
         <>
             {/* 手機上是一行的下拉選單（五個分頁的橫列看不到後面幾個）；從 sm 起是分頁。
                 A one-line select on phones (a row of five tabs hides the last ones); tabs from sm. */}
-            <NativeSelect className="h-9 sm:hidden" aria-label={label} value={found.page.href} onChange={(e) => router.push(e.target.value)}>
+            <SelectBox className="h-9 sm:hidden" aria-label={label} value={found.page.href} onValueChange={(v) => router.push(v)}>
                 {found.area.pages.map((p) => <option key={p.href} value={p.href}>{t(p.key)}</option>)}
-            </NativeSelect>
+            </SelectBox>
             <div className="-mx-1 overflow-x-auto px-1 pb-0.5 max-sm:hidden">
                 <Segmented
                     kind="tabs"

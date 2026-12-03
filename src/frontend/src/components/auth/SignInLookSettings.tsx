@@ -19,7 +19,7 @@ import { Button } from "@/components/ui/button";
 import { SignInLinesEditor, type LinesDraft } from "@/components/auth/SignInLinesEditor";
 import { Callout } from "@/components/ui/callout";
 import { Modal } from "@/components/ui/Modal";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { PreviewFrame, PreviewSizer } from "@/components/ui/preview-frame";
 import { Chip, SectionHeading } from "@/components/ui/section";
 import { Segmented } from "@/components/ui/segmented";
@@ -109,13 +109,13 @@ function PagePicker({ look, value, onChange, kind }: { look: SignInLook; value: 
     const phone = useMediaQuery("(max-width: 639.98px)") === true;
     if (phone) {
         return (
-            <NativeSelect value={value} onChange={(e) => onChange(e.target.value as SignInPageKind)} aria-label={t("signinLook.previewTitle")}>
+            <SelectBox value={value} onValueChange={(v) => onChange(v as SignInPageKind)} aria-label={t("signinLook.previewTitle")}>
                 {options.map((o) => (
                     <option key={o.value} value={o.value}>
                         {o.label}
                     </option>
                 ))}
-            </NativeSelect>
+            </SelectBox>
         );
     }
     return <Segmented kind={kind} size="sm" fullWidth={kind === "tabs"} options={options} value={value} onChange={onChange} aria-label={t("signinLook.previewTitle")} />;

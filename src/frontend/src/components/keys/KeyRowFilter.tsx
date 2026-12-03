@@ -9,7 +9,7 @@ import React, { useCallback, useDeferredValue, useMemo, useState } from "react";
 import { ChevronDown, Search } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Segmented } from "@/components/ui/segmented";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
@@ -98,14 +98,14 @@ export function RowFilterBar({ filter }: { filter: RowFilterState }) {
                 />
             </div>
             {filter.names.length > 1 && (
-                <NativeSelect value={filter.account} onChange={(e) => filter.setAccount(e.target.value)} aria-label={t("keys.rows.account")} className="w-auto h-8">
+                <SelectBox value={filter.account} onValueChange={(v) => filter.setAccount(v)} aria-label={t("keys.rows.account")} className="w-auto h-8">
                     <option value="">{t("keys.rows.allAccounts")}</option>
                     {filter.names.map((n) => (
                         <option key={n} value={n}>
                             {n}
                         </option>
                     ))}
-                </NativeSelect>
+                </SelectBox>
             )}
             {shown.length > 1 && (
                 <Segmented

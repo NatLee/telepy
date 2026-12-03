@@ -4,7 +4,7 @@
  */
 import React from "react";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { useI18n } from "@/lib/i18n";
 import { addDays, EXPIRY_PRESETS, type ExpiryPreset } from "@/lib/keyExpiry";
 import type { TranslationKey } from "@/locales/en";
@@ -37,13 +37,13 @@ export function ExpiryPicker({
     const { t } = useI18n();
     return (
         <div className="flex flex-wrap items-center gap-2">
-            <NativeSelect id={id} value={preset} onChange={(e) => onPreset(e.target.value as ExpiryPreset)} className="w-56">
+            <SelectBox id={id} value={preset} onValueChange={(v) => onPreset(v as ExpiryPreset)} className="w-56">
                 {EXPIRY_PRESETS.map((p) => (
                     <option key={p} value={p}>
                         {p === "never" && neverLabel ? neverLabel : t(LABEL[p])}
                     </option>
                 ))}
-            </NativeSelect>
+            </SelectBox>
             {preset === "custom" && (
                 <Input type="date" value={customDate} min={addDays(1)} onChange={(e) => onCustomDate(e.target.value)} className="h-9 w-44" aria-label={t("keys.expiry.custom")} />
             )}

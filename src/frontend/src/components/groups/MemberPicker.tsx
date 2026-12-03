@@ -11,7 +11,7 @@ import React, { useMemo, useState } from "react";
 import { CheckSquare, Search, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Segmented } from "@/components/ui/segmented";
 import { Chip } from "@/components/ui/section";
 import { Pagination } from "@/components/ui/pagination";
@@ -124,11 +124,11 @@ export function MemberPicker({
                         <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("groups.search")} aria-label={t("groups.search")} className="h-8 pl-8" />
                     </div>
                     {/* 手機放不下一排：下拉選單；寬一點時整排、字太長就換行。/ Phones: a select; wider: one row whose labels wrap. */}
-                    <NativeSelect value={bucket} onChange={(e) => setBucket(e.target.value as PickerBucket)} aria-label={t("groups.picker.bucketAria")} className="h-8 w-auto max-w-full sm:hidden">
+                    <SelectBox value={bucket} onValueChange={(v) => setBucket(v as PickerBucket)} aria-label={t("groups.picker.bucketAria")} className="h-8 w-auto max-w-full sm:hidden">
                         {buckets.map((b) => (
                             <option key={b.value} value={b.value}>{b.label}</option>
                         ))}
-                    </NativeSelect>
+                    </SelectBox>
                     <Segmented size="sm" fullWidth className="hidden w-full sm:grid" value={bucket} onChange={setBucket} aria-label={t("groups.picker.bucketAria")} options={buckets} />
                 </div>
             )}

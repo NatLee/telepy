@@ -4640,6 +4640,7 @@ export const en = {
     "ui.wsOffline": "Offline",
     "ui.wsOfflineHint": "Live updates stopped and won't retry by themselves. Click to reconnect, or reload the page.",
     "ui.wsReconnectNow": "reconnect now",
+    "ui.selectEmpty": "Nothing to choose from yet",
     "ui.viewToggle": "View toggle",
     "ui.cardView": "Card view",
     "ui.listView": "List view",

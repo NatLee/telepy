@@ -11,7 +11,7 @@ import React, { useState } from "react";
 import { Info } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Field } from "@/components/ui/field";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Section } from "@/components/ui/section";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
@@ -40,11 +40,11 @@ export function TidyInfoDialog({ isOpen, onClose, before, after, names, initial 
                 {name ? (
                     <>
                         <Field label={t("tidy.info.name")} className="max-w-sm">
-                            <NativeSelect value={name} onChange={(e) => setPicked(e.target.value)}>
+                            <SelectBox value={name} onValueChange={(v) => setPicked(v)}>
                                 {names.map((n) => (
                                     <option key={n} value={n}>{n}</option>
                                 ))}
-                            </NativeSelect>
+                            </SelectBox>
                         </Field>
                         <TidyNameFlow before={before} after={after} name={name} />
                     </>

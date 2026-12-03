@@ -16,7 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field } from "@/components/ui/field";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Callout } from "@/components/ui/callout";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { Chip, Property, PropertyList, Section } from "@/components/ui/section";
@@ -373,12 +373,12 @@ function KeyDetailsBody({
                             </Field>
                             {keyGroups.length > 0 && (
                                 <Field id="key-details-group" label={t("groups.key.field")} hint={t("groups.key.fieldHint")}>
-                                    <NativeSelect value={groupId ?? ""} onChange={(e) => setGroupId(e.target.value ? Number(e.target.value) : null)}>
+                                    <SelectBox value={groupId ?? ""} onValueChange={(v) => setGroupId(v ? Number(v) : null)}>
                                         <option value="">{t("groups.key.fieldNone")}</option>
                                         {keyGroups.map((g) => (
                                             <option key={g.id} value={g.id}>{g.name}</option>
                                         ))}
-                                    </NativeSelect>
+                                    </SelectBox>
                                 </Field>
                             )}
                         </div>

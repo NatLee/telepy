@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Field } from "@/components/ui/field";
 import { Modal } from "@/components/ui/Modal";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Segmented } from "@/components/ui/segmented";
 import { Chip, SectionHeading } from "@/components/ui/section";
 import { Textarea } from "@/components/ui/textarea";
@@ -200,13 +200,13 @@ export function RequestAccessDialog({ isOpen, onClose, tunnelId, tunnelName }: {
                                 </div>
                             )}
                             <Field label={t("share.request.duration")}>
-                                <NativeSelect value={duration} onChange={(e) => setDuration(Number(e.target.value))} className="w-48">
+                                <SelectBox value={duration} onValueChange={(v) => setDuration(Number(v))} className="w-48">
                                     {REQUEST_DURATIONS.map((d) => (
                                         <option key={d.secs} value={d.secs}>
                                             {t(d.label)}
                                         </option>
                                     ))}
-                                </NativeSelect>
+                                </SelectBox>
                             </Field>
                             <Field label={t("share.request.reason")} hint={`${reason.length} / ${REASON_MAX}`} error={reason.length > REASON_MAX ? t("share.request.err.reason") : undefined}>
                                 <Textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} placeholder={t("share.request.reasonPlaceholder")} />
@@ -256,13 +256,13 @@ function PendingRequest({ request, busy, onApprove, onDeny }: { request: AccessR
                 <label className="flex items-center gap-2 text-xs text-muted-foreground">
                     <Clock size={13} aria-hidden />
                     {t("share.request.grantFor")}
-                    <NativeSelect value={secs} onChange={(e) => setSecs(Number(e.target.value))} className="h-8 w-36 text-xs">
+                    <SelectBox value={secs} onValueChange={(v) => setSecs(Number(v))} className="h-8 w-36 text-xs">
                         {options.map((d) => (
                             <option key={d.secs} value={d.secs}>
                                 {d.label ? t(d.label) : durationText(d.secs)}
                             </option>
                         ))}
-                    </NativeSelect>
+                    </SelectBox>
                 </label>
                 <div className="ml-auto flex gap-2">
                     <Button variant="ghost" size="sm" disabled={busy} onClick={onDeny}>

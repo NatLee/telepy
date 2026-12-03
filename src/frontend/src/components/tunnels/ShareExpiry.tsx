@@ -6,7 +6,7 @@ import React, { useState } from "react";
 import { Clock, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
@@ -58,13 +58,13 @@ export function ShareExpiryChoice({
                 {t("share.expiry.label")}
             </label>
             <div className="flex flex-wrap items-center gap-2">
-                <NativeSelect id="share-expiry" value={preset} onChange={(e) => onPreset(e.target.value as ShareExpiryPreset)} className="w-48">
+                <SelectBox id="share-expiry" value={preset} onValueChange={(v) => onPreset(v as ShareExpiryPreset)} className="w-48">
                     {SHARE_EXPIRY_PRESETS.map((p) => (
                         <option key={p} value={p}>
                             {t(LABEL[p])}
                         </option>
                     ))}
-                </NativeSelect>
+                </SelectBox>
                 {preset === "date" && (
                     <Input type="date" value={date} min={minShareDate()} onChange={(e) => onDate(e.target.value)} className="h-9 w-44" aria-label={t("share.expiry.onDate")} />
                 )}

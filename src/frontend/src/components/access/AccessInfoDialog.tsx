@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Chip, SectionHeading } from "@/components/ui/section";
 import { Field } from "@/components/ui/field";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { FlowLink, FlowNode, FlowNow, FlowPath } from "@/components/flow/PathFlow";
 import { useI18n } from "@/lib/i18n";
 import { FEATURES, laneFor, resolveFeature, type AccessPolicy, type LaneCell } from "@/lib/features";
@@ -79,20 +79,20 @@ export function AccessInfoDialog({ isOpen, onClose, policy, userId, feature }: {
                     <SectionHeading icon={<Wrench />} title={t("access.info.laneA")} description={t("access.info.laneAHint")} />
                     <div className="grid gap-3 sm:grid-cols-2">
                         <Field label={t("access.info.person")}>
-                            <NativeSelect value={uid ?? ""} onChange={(e) => setPickedUser(Number(e.target.value))}>
+                            <SelectBox value={uid ?? ""} onValueChange={(v) => setPickedUser(Number(v))}>
                                 {people.map((u) => (
                                     <option key={u.id} value={u.id}>
                                         {u.username}{u.is_superuser ? ` (${t("access.adminChip")})` : ""}
                                     </option>
                                 ))}
-                            </NativeSelect>
+                            </SelectBox>
                         </Field>
                         <Field label={t("access.info.feature")}>
-                            <NativeSelect value={fid} onChange={(e) => setPickedFeature(e.target.value)}>
+                            <SelectBox value={fid} onValueChange={(v) => setPickedFeature(v)}>
                                 {FEATURES.map((f) => (
                                     <option key={f.id} value={f.id}>{t(`access.f.${f.key}` as TranslationKey)}</option>
                                 ))}
-                            </NativeSelect>
+                            </SelectBox>
                         </Field>
                     </div>
                     {person && lane && (

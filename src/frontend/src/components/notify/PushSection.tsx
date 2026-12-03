@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Chip, Section } from "@/components/ui/section";
 import { Field } from "@/components/ui/field";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/Toast";
@@ -142,13 +142,13 @@ function StatusWait({ status, onSaved }: { status: PushStatus; onSaved: () => vo
     return (
         <div className="space-y-1.5">
             <Field label={t("push.wait.label")} hint={t("push.wait.hint", { perHour: status.per_hour })}>
-                <NativeSelect value={String(status.delay)} disabled={busy} onChange={(e) => void save(Number(e.target.value))}>
+                <SelectBox value={String(status.delay)} disabled={busy} onValueChange={(v) => void save(Number(v))}>
                     {delayChoices(status).map((c) => (
                         <option key={c.secs} value={c.secs}>
                             {c.capped ? t("push.wait.capped", { wait: label(c.secs), max: label(status.max_delay) }) : label(c.secs)}
                         </option>
                     ))}
-                </NativeSelect>
+                </SelectBox>
             </Field>
         </div>
     );

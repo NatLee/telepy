@@ -2,6 +2,7 @@
  * 終端機頁面標題列：連線狀態、使用者切換、路徑、Terminal/Browser tabs、Files toggle、外觀、Service Keys。
  * Terminal page header: connection status, username switcher, path, Terminal/Browser tabs, Files toggle, appearance, service keys.
  */
+import { SelectBox } from "@/components/ui/select-box";
 import React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -179,17 +180,18 @@ export function TerminalHeader({
                         {availableUsernames.length > 1 && (
                             <div className="flex items-center gap-1.5" title={lan ? t("terminal.lanDeviceUserTitle") : undefined}>
                                 <UserIcon size={12} className="text-muted-foreground" />
-                                <select
+                                <SelectBox
                                     value={username || ''}
-                                    onChange={(e) => setUsername(e.target.value)}
-                                    className="h-7 text-xs bg-muted/50 border border-border rounded px-1.5 py-0.5 text-foreground focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+                                    onValueChange={setUsername}
+                                    aria-label={t("common.user")}
+                                    className="h-7 w-auto max-w-48 text-xs"
                                 >
                                     {availableUsernames.map((u: TerminalUsername) => (
                                         <option key={u.id} value={u.username}>
                                             {u.username} {u.created_by ? t("common.byUserHashTag", { user: u.created_by, id: u.created_by_id ?? "" }) : ''}
                                         </option>
                                     ))}
-                                </select>
+                                </SelectBox>
                             </div>
                         )}
                         {availableUsernames.length === 1 && username && (
@@ -347,17 +349,20 @@ export function TerminalHeader({
                                 <div className="flex justify-between items-center bg-muted/50 p-1.5 rounded border border-border/50">
                                     <span>{t("common.user")}</span>
                                     {availableUsernames.length > 1 ? (
-                                        <select
+                                        <SelectBox
                                             value={username}
-                                            onChange={(e) => setUsername(e.target.value)}
-                                            className="bg-background px-1.5 py-0.5 rounded border border-border/50 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+                                            onValueChange={setUsername}
+                                            aria-label={t("common.user")}
+                                            className="h-7 w-auto max-w-56 font-mono text-xs"
+                                            menuClassName="font-mono"
+                                            align="end"
                                         >
                                             {availableUsernames.map((u: TerminalUsername) => (
                                                 <option key={u.id} value={u.username}>
                                                     {u.username} {u.created_by ? t("common.byUserHashTag", { user: u.created_by, id: u.created_by_id ?? "" }) : ''}
                                                 </option>
                                             ))}
-                                        </select>
+                                        </SelectBox>
                                     ) : (
                                         <code className="bg-background px-1.5 py-0.5 rounded border border-border/50">{username}</code>
                                     )}

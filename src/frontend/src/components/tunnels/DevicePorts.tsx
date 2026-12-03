@@ -18,7 +18,7 @@ import { Cpu, Info, Lock, MonitorPlay, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Pagination } from "@/components/ui/pagination";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { useFeatures } from "@/hooks/useFeatures";
@@ -151,13 +151,13 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
                         {/* 種類：窄的時候是一行下拉選單（四個按鈕會各佔一行），寬的時候是左邊一欄。
                             Kinds: a one-line select when narrow (four buttons would take a line each), a left column when wide. */}
                         <div className="flex items-center gap-2 @lg:hidden">
-                        <NativeSelect value={group} onChange={(e) => setChosen(e.target.value as PortGroup)} aria-label={t("browser.ports.groups")} className="h-8 min-w-0 flex-1 text-sm">
+                        <SelectBox value={group} onValueChange={(v) => setChosen(v as PortGroup)} aria-label={t("browser.ports.groups")} className="h-8 min-w-0 flex-1 text-sm">
                             {groups.map((g) => (
                                 <option key={g} value={g}>
                                     {t(groupKey(g))} ({found[g].length})
                                 </option>
                             ))}
-                        </NativeSelect>
+                        </SelectBox>
                             {/* 窄的時候說明收在 ⓘ 後面，清單高度才不會跟著分類變。/ When narrow the hint sits behind ⓘ, so the list's height never depends on the kind. */}
                             {hint && (
                                 <Popover>

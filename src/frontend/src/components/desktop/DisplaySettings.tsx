@@ -12,7 +12,7 @@ import { useI18n } from "@/lib/i18n";
 import { Segmented } from "@/components/ui/segmented";
 import { Switch } from "@/components/ui/switch";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Field } from "@/components/ui/field";
 import { useDesktopDisplay } from "@/hooks/useDesktopDisplay";
 import { clampPercent, MAX_PERCENT, MIN_PERCENT, RESOLUTION_PRESETS, sizeLabel, validDimension, type ScaleMode } from "@/lib/desktopDisplay";
@@ -98,24 +98,24 @@ export function DisplaySettings() {
                 />
                 {display.resolution === "fixed" && (
                     <div className="mt-2 flex flex-wrap items-center gap-2">
-                        <NativeSelect
+                        <SelectBox
                             className="h-8 w-40"
                             value={customOpen ? CUSTOM : presetValue}
                             aria-label={t("desktop.display.resolution.fixed")}
-                            onChange={(e) => {
-                                if (e.target.value === CUSTOM) {
+                            onValueChange={(v) => {
+                                if (v === CUSTOM) {
                                     setCustomOpen(true);
                                     return;
                                 }
                                 setCustomOpen(false);
                                 setSizeText(null);
-                                const p = RESOLUTION_PRESETS.find((x) => sizeLabel(x) === e.target.value);
+                                const p = RESOLUTION_PRESETS.find((x) => sizeLabel(x) === v);
                                 if (p) setDisplay({ fixed: p });
                             }}
                         >
                             {RESOLUTION_PRESETS.map((p) => <option key={sizeLabel(p)} value={sizeLabel(p)}>{sizeLabel(p)}</option>)}
                             <option value={CUSTOM}>{t("desktop.display.resolution.custom")}</option>
-                        </NativeSelect>
+                        </SelectBox>
                         {showCustomSize && (
                             <span className="flex items-center gap-1.5">
                                 <Input

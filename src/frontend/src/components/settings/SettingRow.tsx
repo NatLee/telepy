@@ -12,7 +12,7 @@ import React, { useState } from "react";
 import { Lock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Chip } from "@/components/ui/section";
 import { Switch } from "@/components/ui/switch";
 import type { SettingMeta } from "@/hooks/useSettingsPage";
@@ -91,9 +91,9 @@ export function DurationField({ seconds, label, onSave, disabled = false }: { se
                 onChange={(e) => setAmount(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") commit(); }}
             />
-            <NativeSelect className="h-8 w-28" value={unit} disabled={disabled} onChange={(e) => changeUnit(e.target.value as DurationUnit)} aria-label={t("settings.unitLabel")}>
+            <SelectBox className="h-8 w-28" value={unit} disabled={disabled} onValueChange={(v) => changeUnit(v as DurationUnit)} aria-label={t("settings.unitLabel")}>
                 {DURATION_UNITS.map((u) => <option key={u.id} value={u.id}>{t(u.label)}</option>)}
-            </NativeSelect>
+            </SelectBox>
             {!disabled && (
                 <Button type="button" size="sm" variant="soft" onClick={commit}>
                     {t("common.save")}
@@ -215,14 +215,14 @@ export function SettingRow({ settingKey: key, value, meta: m, env, onToggle, onU
     ) : kind === "boolean" ? (
         <Switch checked={!!shown} disabled={locked} onCheckedChange={() => onToggle(key, value)} aria-label={label} />
     ) : SETTING_CHOICES[key] ? (
-        <NativeSelect className="h-8 w-56" value={String(shown ?? "")} disabled={locked} onChange={(e) => onUpdate(key, e.target.value)} aria-label={label}>
+        <SelectBox className="h-8 w-56" value={String(shown ?? "")} disabled={locked} onValueChange={(v) => onUpdate(key, v)} aria-label={label}>
             {SETTING_CHOICES[key].map((c) => <option key={c.value} value={c.value}>{t(c.label)}</option>)}
-        </NativeSelect>
+        </SelectBox>
     ) : kind === "choice" && Array.isArray(m?.choices) ? (
         // 後端給的選項（沒有翻譯時直接顯示值）。/ Choices from the backend meta, shown as-is.
-        <NativeSelect className="h-8 w-56" value={String(shown ?? "")} disabled={locked} onChange={(e) => onUpdate(key, e.target.value)} aria-label={label}>
+        <SelectBox className="h-8 w-56" value={String(shown ?? "")} disabled={locked} onValueChange={(v) => onUpdate(key, v)} aria-label={label}>
             {m.choices.map((c) => <option key={c} value={c}>{c}</option>)}
-        </NativeSelect>
+        </SelectBox>
     ) : kind === "integer" && SECONDS_KEY.test(key) ? (
         <DurationField key={`${String(shown)}-${locked}`} seconds={Number(shown) || 0} label={label} disabled={locked} onSave={(secs) => onUpdate(key, secs)} />
     ) : (

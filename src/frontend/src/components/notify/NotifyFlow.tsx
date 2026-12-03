@@ -14,7 +14,7 @@ import { Bell, BellRing, BellOff, Globe, Info, Lock, Network, User } from "lucid
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Segmented } from "@/components/ui/segmented";
 import { Chip } from "@/components/ui/section";
 import { Callout } from "@/components/ui/callout";
@@ -97,13 +97,13 @@ export function NotifyFlow({ events, mutes, admin, initialEvent }: { events: Not
         <div className="space-y-4">
             <div className="grid gap-3 sm:grid-cols-3">
                 <Field label={t("notifyPrefs.flow.event")}>
-                    <NativeSelect value={ev.event} onChange={(e) => setEvent(e.target.value)}>
+                    <SelectBox value={ev.event} onValueChange={(v) => setEvent(v)}>
                         {groupEvents(events, GROUP_ORDER).map((g) => (
                             <optgroup key={g.group} label={t(GROUP_KEY[g.group])}>
                                 {g.events.map((e) => <option key={e.event} value={e.event}>{label(e)}</option>)}
                             </optgroup>
                         ))}
-                    </NativeSelect>
+                    </SelectBox>
                 </Field>
                 <Field label={t("notifyPrefs.flow.channel")}>
                     <Segmented
@@ -116,7 +116,7 @@ export function NotifyFlow({ events, mutes, admin, initialEvent }: { events: Not
                     />
                 </Field>
                 <Field label={t("notifyPrefs.flow.tunnel")}>
-                    <NativeSelect value={tunnel} onChange={(e) => setTunnel(e.target.value)} disabled={!ev.tunnel}>
+                    <SelectBox value={tunnel} onValueChange={(v) => setTunnel(v)} disabled={!ev.tunnel}>
                         <option value="">{t("notifyPrefs.flow.anyTunnel")}</option>
                         {mutes.map((m) => (
                             <option key={m.tunnel_id} value={`m:${m.tunnel_id}`}>
@@ -125,7 +125,7 @@ export function NotifyFlow({ events, mutes, admin, initialEvent }: { events: Not
                         ))}
                         <option value="ex:status">{t("notifyPrefs.flow.exampleStatus")}</option>
                         <option value="ex:all">{t("notifyPrefs.flow.exampleAll")}</option>
-                    </NativeSelect>
+                    </SelectBox>
                 </Field>
             </div>
 

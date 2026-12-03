@@ -18,7 +18,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { NavTabs } from "@/components/ui/nav-tabs";
 import { Modal } from "@/components/ui/Modal";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Chip, SectionHeading } from "@/components/ui/section";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/Toast";
@@ -493,10 +493,10 @@ function ProviderDialog({
                         {draft.link_by_email ? <Callout tone="warning">{t("sso.admin.linkByEmailWarn")}</Callout> : <p className="pl-11 text-xs text-muted-foreground">{t("sso.admin.linkByEmailOff")}</p>}
                         <div className="grid gap-4 sm:grid-cols-2">
                             <Field label={t("sso.admin.usernameFrom")} hint={t("sso.admin.usernameFromHint")} error={errors.username_from}>
-                                <NativeSelect value={draft.username_from} onChange={(e) => set("username_from", e.target.value as ProviderDraft["username_from"])}>
+                                <SelectBox value={draft.username_from} onValueChange={(v) => set("username_from", v as ProviderDraft["username_from"])}>
                                     <option value="email">{t("sso.admin.fromEmail")}</option>
                                     <option value="preferred_username">{t("sso.admin.fromPreferred")}</option>
-                                </NativeSelect>
+                                </SelectBox>
                             </Field>
                             <Field label={t("sso.admin.domains")} hint={t("sso.admin.domainsHint")} error={errors.allowed_domains}>
                                 <Input
@@ -553,7 +553,7 @@ function ProviderDialog({
                                             autoCapitalize="none"
                                         />
                                         <ArrowRight size={14} className="hidden text-muted-foreground sm:block" aria-hidden />
-                                        <NativeSelect value={ruleValue(r)} onChange={(e) => setRule(i, fromRuleValue(e.target.value))} aria-label={t("sso.roles.telepyRole")}>
+                                        <SelectBox value={ruleValue(r)} onValueChange={(v) => setRule(i, fromRuleValue(v))} aria-label={t("sso.roles.telepyRole")}>
                                             <option value="" disabled>
                                                 {t("sso.roles.pick")}
                                             </option>
@@ -581,7 +581,7 @@ function ProviderDialog({
                                                     {t("sso.roles.goneGroup")}
                                                 </option>
                                             )}
-                                        </NativeSelect>
+                                        </SelectBox>
                                         <Button type="button" variant="ghost" size="sm" aria-label={t("common.delete")} title={t("common.delete")} onClick={() => set("group_rules", rules.filter((_, j) => j !== i))}>
                                             <Trash2 size={14} />
                                         </Button>

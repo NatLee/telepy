@@ -13,7 +13,7 @@ import React, { useState } from "react";
 import { ChevronRight, Keyboard, Search, Stethoscope } from "lucide-react";
 import { Tapi } from "@/components/brand/Tapi";
 import { Input } from "@/components/ui/input";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Segmented } from "@/components/ui/segmented";
 import { CliTerminal, CommandLine, CommandText, NeedChips } from "@/components/cli/CliBlocks";
 import { FlagText } from "@/components/ui/flag-text";
@@ -136,13 +136,13 @@ function CompletionCard({ os }: { os: CliOs }) {
                 <span>{t("cli.complete.what")}</span>
             </p>
             {/* 五個 shell 在手機上擠不下（PowerShell 撞到 elvish）：手機用下拉選單。/ Five shells don't fit a phone row: a select there. */}
-            <NativeSelect value={shell} onChange={(e) => setPicked(e.target.value as CompletionShell)} aria-label={t("cli.complete.shell")} className="w-full sm:hidden">
+            <SelectBox value={shell} onValueChange={(v) => setPicked(v as CompletionShell)} aria-label={t("cli.complete.shell")} className="w-full sm:hidden">
                 {COMPLETION_SETUP.map((s) => (
                     <option key={s.shell} value={s.shell}>
                         {SHELL_LABEL[s.shell]}
                     </option>
                 ))}
-            </NativeSelect>
+            </SelectBox>
             <Segmented size="sm" className="hidden sm:inline-flex" aria-label={t("cli.complete.shell")} value={shell} onChange={setPicked} options={COMPLETION_SETUP.map((s) => ({ value: s.shell, label: SHELL_LABEL[s.shell] }))} />
             <p className="text-sm leading-relaxed text-muted-foreground">{tn("cli.complete.addTo", { file: <code className="font-mono text-foreground [overflow-wrap:anywhere]">{setup.file}</code> })}</p>
             <CommandLine value={setup.line} />

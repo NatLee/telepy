@@ -8,7 +8,7 @@
 import React, { useState } from "react";
 import { Info, Unplug } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Section } from "@/components/ui/section";
 import { useTerminalDetach } from "@/hooks/useTerminalDetach";
 import { useI18n } from "@/lib/i18n";
@@ -30,11 +30,11 @@ export function TerminalDetachPref() {
                 </Button>
             }
         >
-            <NativeSelect
+            <SelectBox
                 className="h-9 w-full sm:w-64"
                 value={String(detach.choice)}
-                onChange={(e) => {
-                    const v = Number(e.target.value);
+                onValueChange={(picked) => {
+                    const v = Number(picked);
                     if (isDetachChoice(v)) void detach.setChoice(v);
                 }}
                 aria-label={t("detach.title")}
@@ -45,7 +45,7 @@ export function TerminalDetachPref() {
                         {graceLabel(t, secs)}
                     </option>
                 ))}
-            </NativeSelect>
+            </SelectBox>
             {detach.limit <= 0 ? (
                 <p className="text-xs text-muted-foreground">{t("detach.siteOff")}</p>
             ) : detach.choice > detach.limit ? (

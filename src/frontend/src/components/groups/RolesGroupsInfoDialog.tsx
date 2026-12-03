@@ -15,7 +15,7 @@ import { BadgeCheck, Building2, Server, Share2, SlidersHorizontal, User, Users, 
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Section } from "@/components/ui/section";
 import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
 import { useI18n } from "@/lib/i18n";
@@ -67,11 +67,11 @@ function Picker<T extends { id: number; name: string }>({ label, items, value, o
     if (items.length === 0) return null;
     return (
         <Field label={label}>
-            <NativeSelect value={value ?? ""} onChange={(e) => onChange(Number(e.target.value))}>
+            <SelectBox value={value ?? ""} onValueChange={(v) => onChange(Number(v))}>
                 {items.map((g) => (
                     <option key={g.id} value={g.id}>{g.name}</option>
                 ))}
-            </NativeSelect>
+            </SelectBox>
         </Field>
     );
 }

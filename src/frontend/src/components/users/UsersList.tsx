@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Callout } from "@/components/ui/callout";
 import { NavTabs } from "@/components/ui/nav-tabs";
-import { NativeSelect } from "@/components/ui/native-select";
+import { SelectBox } from "@/components/ui/select-box";
 import { Pagination } from "@/components/ui/pagination";
 import { Segmented } from "@/components/ui/segmented";
 import { Switch } from "@/components/ui/switch";
@@ -91,9 +91,9 @@ export function UsersList() {
                         <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("settings.usersSearch")} aria-label={t("settings.usersSearch")} className="h-8 pl-8" />
                     </div>
                     {/* 手機上是一行的下拉選單，桌面是切換按鈕。/ A one-line select on phones, buttons on desktop. */}
-                    <NativeSelect className="h-8 text-sm sm:hidden" aria-label={t("settings.usersFilterAria")} value={bucket} onChange={(e) => setBucket(e.target.value as UserBucket)}>
+                    <SelectBox className="h-8 text-sm sm:hidden" aria-label={t("settings.usersFilterAria")} value={bucket} onValueChange={(v) => setBucket(v as UserBucket)}>
                         {USER_BUCKETS.map((b) => <option key={b} value={b}>{bucketLabel(b)}</option>)}
-                    </NativeSelect>
+                    </SelectBox>
                     <div className="max-sm:hidden">
                         <Segmented size="sm" aria-label={t("settings.usersFilterAria")} value={bucket} onChange={setBucket} options={USER_BUCKETS.map((b) => ({ value: b, label: bucketLabel(b) }))} />
                     </div>
@@ -431,11 +431,11 @@ function UserEditModal({
                     {/* 介面語言 / Interface language */}
                     <div className="max-w-sm">
                         <p className="text-sm text-foreground mb-2">{t("settings.userLanguageLabel")}</p>
-                        <NativeSelect
+                        <SelectBox
                             value={user.language ?? ""}
                             disabled={saving}
-                            onChange={(e) => {
-                                const value = e.target.value as LanguagePreference | "";
+                            onValueChange={(v) => {
+                                const value = v as LanguagePreference | "";
                                 if (value) apply({ language: value });
                             }}
                         >
@@ -449,7 +449,7 @@ function UserEditModal({
                                     {option.label}
                                 </option>
                             ))}
-                        </NativeSelect>
+                        </SelectBox>
                     </div>
 
                     {/* 功能權限（存取分頁；跟隧道分享無關）。/ Feature permissions (the Access tab; not tunnel sharing). */}
