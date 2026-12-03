@@ -90,13 +90,21 @@ struct OpenBody {
 
 #[utoipa::path(post, path = "/api/ai/sessions", tag = "AI", security(("bearer" = [])), request_body = super::schemas::AiSessionOpen, responses(
     (status = 201, description = "Opened (the REST form of the MCP tool ssh_session_open; API tokens and connected apps only)", body = super::schemas::AiSession),
-    (status = 400, description = "The tunnel, account, limit or device problem, as text", body = super::schemas::ErrorBody),
+    (status = 400, description = "The tunnel, account, limit or device problem, as text; `code` = session_limit when the person already holds as many sessions as the site allows (open ones plus those still being opened)", body = super::schemas::ErrorBody),
     (status = 403, description = "token_required (a web sign-in), token_scope, feature_disabled", body = super::schemas::ErrorBody),
 ))]
 async fn open_session(State(state): State<AppState>, AuthUser(_me): AuthUser, d: Delegated, super::AppJson(body): super::AppJson<OpenBody>) -> ApiResult<(StatusCode, Json<Value>)> {
     let p = principal(&d)?;
     let args = crate::mcp::OpenArgs { tunnel_id: body.tunnel_id, username: body.username, idle_timeout_s: body.idle_timeout_s, max_lifetime_s: body.max_lifetime_s };
-    let s = crate::mcp::open_session(&state, &p, args).await.map_err(ApiError::bad_request)?;
+    // 名額滿了有自己的錯誤碼：CLI 對很多台下指令時靠它排隊等，而不是當成失敗。
+    // A full limit has its own code: the CLI queues on it when one command goes to many devices.
+    let s = crate::mcp::open_session(&state, &p, args).await.map_err(|e| {
+        if crate::ai::is_session_limit(&e) {
+            ApiError::new(StatusCode::BAD_REQUEST, json!({ "error": e, "code": "session_limit" }))
+        } else {
+            ApiError::bad_request(e)
+        }
+    })?;
     Ok((StatusCode::CREATED, Json(session_json(&s, state.config.tz_offset_minutes))))
 }
 

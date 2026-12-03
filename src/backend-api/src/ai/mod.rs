@@ -274,15 +274,32 @@ impl AiSessions {
     pub fn count_for_user(&self, user_id: i64) -> usize {
         self.map.iter().filter(|e| e.value().user_id == user_id).count() + self.browsers.count_for_user(user_id)
     }
-    pub(crate) fn reserve(&self, user_id: i64, max: usize) -> Option<Reservation<'_>> {
+    /// 佔一個名額（開好或失敗時歸還）。滿了就回「正在開、還沒開好」的數量：它們也佔名額，訊息要算進去。
+    /// Take a slot (given back once the session is open or failed). When full, returns how many are still being
+    /// opened: they hold slots too, so the message has to count them.
+    pub(crate) fn reserve(&self, user_id: i64, max: usize) -> Result<Reservation<'_>, usize> {
         let mut g = self.opening.lock().unwrap();
         let pending = g.get(&user_id).copied().unwrap_or(0);
         if self.count_for_user(user_id) + pending >= max {
-            return None;
+            return Err(pending);
         }
         *g.entry(user_id).or_insert(0) += 1;
-        Some(Reservation { reg: self, user_id })
+        Ok(Reservation { reg: self, user_id })
     }
+}
+
+/// 名額滿了的訊息都帶這段（REST 據此給 `session_limit` 錯誤碼）。/ Every "no free slot" message carries this; the REST
+/// routes turn it into the `session_limit` code.
+pub const LIMIT_MARK: &str = "; the limit is ";
+
+pub fn is_session_limit(message: &str) -> bool {
+    message.contains(LIMIT_MARK)
+}
+
+/// 「已經開了幾個、還有幾個正在開」。/ "N open, M being opened".
+pub fn limit_message(what: &str, open: usize, opening: usize, max: usize) -> String {
+    let being = if opening > 0 { format!(" and {opening} more being opened right now") } else { String::new() };
+    format!("You already have {open} open {what}{being}{LIMIT_MARK}{max}.")
 }
 
 // ---------------------------------------------------------------- open / close / reap
@@ -322,14 +339,18 @@ pub async fn open(state: &AppState, p: &McpPrincipal, req: OpenRequest) -> Resul
     if limits.max_sessions_per_user == 0 {
         return Err("AI sessions are disabled by the administrator.".into());
     }
-    let Some(_reservation) = state.ai.reserve(p.user.id, limits.max_sessions_per_user) else {
-        let open: Vec<String> = state.ai.list().iter().filter(|s| s.user_id == p.user.id).map(|s| format!("{} ({})", s.id, s.tunnel_name)).collect();
-        return Err(format!(
-            "You already have {} open AI session(s); the limit is {}. Close one with ssh_session_close first: {}",
-            open.len(),
-            limits.max_sessions_per_user,
-            open.join(", ")
-        ));
+    let _reservation = match state.ai.reserve(p.user.id, limits.max_sessions_per_user) {
+        Ok(r) => r,
+        Err(opening) => {
+            let open: Vec<String> = state.ai.list().iter().filter(|s| s.user_id == p.user.id).map(|s| format!("{} ({})", s.id, s.tunnel_name)).collect();
+            let browsers = state.ai.browsers.count_for_user(p.user.id);
+            let head = limit_message("AI session(s)", open.len() + browsers, opening, limits.max_sessions_per_user);
+            return Err(if open.is_empty() {
+                format!("{head} Wait for one to finish, or close a browser with browser_close.")
+            } else {
+                format!("{head} Close one with ssh_session_close first: {}", open.join(", "))
+            });
+        }
     };
     let conn = device::connect(&state, &username, tunnel.reverse_port)
         .await
@@ -699,6 +720,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_limit_message_counts_sessions_still_being_opened() {
+        assert_eq!(limit_message("AI session(s)", 3, 0, 3), "You already have 3 open AI session(s); the limit is 3.");
+        let m = limit_message("AI session(s)", 0, 3, 3);
+        assert_eq!(m, "You already have 0 open AI session(s) and 3 more being opened right now; the limit is 3.");
+        assert!(is_session_limit(&m) && !is_session_limit("The device 'x' is offline"));
+    }
+
+    #[test]
     fn expiry_rules() {
         let (idle, max) = (Duration::from_secs(600), Duration::from_secs(7200));
         assert_eq!(expiry(Duration::from_secs(10), Duration::from_secs(10), false, idle, max), None);
@@ -799,10 +828,10 @@ mod tests {
         let reg = AiSessions::default();
         let a = reg.reserve(1, 2).unwrap();
         let b = reg.reserve(1, 2).unwrap();
-        assert!(reg.reserve(1, 2).is_none());
-        assert!(reg.reserve(2, 2).is_some(), "per user");
+        assert_eq!(reg.reserve(1, 2).err(), Some(2), "full, and it says how many are still being opened");
+        assert!(reg.reserve(2, 2).is_ok(), "per user");
         drop(a);
-        assert!(reg.reserve(1, 2).is_some());
+        assert!(reg.reserve(1, 2).is_ok());
         drop(b);
         assert!(reg.opening.lock().unwrap().is_empty(), "every reservation is released on drop");
     }

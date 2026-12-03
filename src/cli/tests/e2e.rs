@@ -269,6 +269,56 @@ async fn cli_against_the_server() {
 /// 不在裝置的清單上 → `keys check --yes` 放上去、等 Telepy 裝好 → 連得進去。HOME 是暫存目錄，金鑰都是現做的。
 /// When the key is wrong, `telepy ssh` says which hop: no key on this computer → Telepy doesn't know it → `keys add`
 /// (confirmed on the web side) → not on the device's list → `keys check --yes` puts it there and waits → it gets in.
+/// 一次對很多台下指令：每人同時能開的 session 有上限（預設 3），超過的目標要排隊等前面的跑完，而不是直接失敗。
+/// One command on many devices: a person may hold only so many sessions at once (3 by default); the targets beyond
+/// that wait for a free slot instead of failing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn exec_on_more_devices_than_the_session_limit_runs_them_all() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let m = lab.machine_with("fleet", &[("pi", &[&lab.service, &alice.key])], MachineOpts { shell: true, ..Default::default() }).await;
+    let (mut names, mut ids) = (Vec::new(), Vec::new());
+    for i in 1..=7 {
+        let name = format!("node-{i}");
+        let dev = lab.device(&alice, &name, &m).await;
+        lab.username(&alice, &dev, "pi").await;
+        let r = lab.app.put(&format!("/api/reverse/server/{}/labels", dev.tunnel_id), Some(&alice.token), json!({"labels": ["fleet"]})).await;
+        assert!(r.status.is_success(), "{}", r.text);
+        names.push(name);
+        ids.push(dev.tunnel_id);
+    }
+    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "fleet", "scopes": ["tunnels:read", "ssh:exec"], "expires_at": expires})).await;
+    assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+    let secret = r.json["secret"].as_str().unwrap().to_string();
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    assert_eq!(telepy(h, &["login", &base, "--token", &secret]).await.code, 0);
+
+    let o = telepy(h, &["exec", "--label", "fleet", "--", "sleep 0.3; echo ran"]).await;
+    assert_eq!(o.code, 0, "stdout: {}\nstderr: {}", o.stdout, o.stderr);
+    for name in &names {
+        assert!(o.stdout.lines().any(|l| l.starts_with(name.as_str()) && l.ends_with("ran")), "{name} ran: {}\n{}", o.stdout, o.stderr);
+    }
+    assert!(o.stderr.contains("7 ok, 0 failed"), "{}", o.stderr);
+    assert!(lab.app.get("/api/ai/sessions", Some(&secret)).await.json.as_array().unwrap().is_empty(), "every session was closed");
+
+    // 名額被別的程式佔滿（不是這次指令自己的）：等不到，就照實說，而且說得出佔了幾個。
+    // Every slot is held by something else (not this command): nothing to wait for, so it says so, with the real count.
+    let mut held = Vec::new();
+    for id in &ids[..3] {
+        let r = lab.app.post("/api/ai/sessions", Some(&secret), json!({"tunnel_id": id})).await;
+        assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+        held.push(r.json["id"].as_str().unwrap().to_string());
+    }
+    let o = telepy(h, &["exec", "node-4", "node-5", "--", "echo", "ran"]).await;
+    assert_eq!(o.code, 1, "{} {}", o.stdout, o.stderr);
+    assert!(o.stderr.contains("You already have 3 open AI session(s); the limit is 3"), "{}", o.stderr);
+    let r = lab.app.post("/api/ai/sessions", Some(&secret), json!({"tunnel_id": ids[3]})).await;
+    assert_eq!((r.status.as_u16(), r.json["code"].as_str()), (400, Some("session_limit")), "{}", r.text);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ssh_explains_and_fixes_a_missing_key() {
     let Some(lab) = Lab::start().await else { return };

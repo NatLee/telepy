@@ -314,7 +314,7 @@ telepy exec box nas --json -- df -h /
 telepy exec box --wait-approval -- sudo reboot   # 指令規則把它攔下等核准時，繼續等下去
 ```
 
-`exec` 會透過 Telepy 替每條通道開一個短暫的連線、執行指令、再把它關掉（`POST /api/ai/sessions`，接著 `POST /api/ai/sessions/{id}/exec`）。這些連線和 MCP agent 的待遇一樣：同樣的清理機制、指令規則與稽核。沒有指定的話，逾時是 60 秒。
+`exec` 會透過 Telepy 替每條通道開一個短暫的連線、執行指令、再把它關掉（`POST /api/ai/sessions`，接著 `POST /api/ai/sessions/{id}/exec`）。這些連線和 MCP agent 的待遇一樣：同樣的清理機制、指令規則與稽核。沒有指定的話，逾時是 60 秒。每個人同時能開的這種連線有上限（網站設定的 **AI Sessions per User**，預設 3），所以目標比上限多時，多出來的會排隊等：指令還是每一台都會跑，只是一次幾台。你其他程式開著的連線（MCP agent、另一個 `exec`）也算在內；名額被它們佔滿時，這些目標會失敗，訊息裡會寫出上限。
 
 這些指令會出現在 **AI 活動**頁面，顯示的是 token 的名稱；如果是瀏覽器登入，則顯示 CLI 的 app 名稱。
 
