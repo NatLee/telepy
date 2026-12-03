@@ -21,6 +21,7 @@ use crate::client_ip::ClientMeta;
 use crate::db;
 use crate::desktop::guac::{self, Guacd, Parser, Size, Unit};
 use crate::desktop::stats::Stats;
+use crate::desktop::vnc::{Outcome, VncError};
 use crate::desktop::{self, bridge, fmt_duration};
 use crate::presence::{Entry, Kind};
 use crate::state::AppState;
@@ -31,6 +32,21 @@ pub const CLOSE_GUACD_UNAVAILABLE: u16 = 4011;
 pub const CLOSE_GUACD_CLOSED: u16 = 4013;
 pub const CLOSE_STOPPED: u16 = 4014;
 pub const CLOSE_BAD_FRAME: u16 = 4400;
+/// VNC 的安全握手（`desktop/vnc.rs`）失敗：伺服器要帳號而沒填 / 只給用不了的安全類型 / 帳密被拒。
+/// The VNC security handshake failed: a username is needed / only unusable security types / the login was rejected.
+pub const CLOSE_VNC_NEEDS_USERNAME: u16 = 4020;
+pub const CLOSE_VNC_SECURITY: u16 = 4021;
+pub const CLOSE_VNC_LOGIN: u16 = 4022;
+
+/// 握手失敗對應的關閉碼；其餘（斷線、TLS、逾時）留給 guacd 自己的錯誤。/ The close code for a failed handshake; None = leave it to guacd's own error.
+pub fn vnc_close_code(e: &VncError) -> Option<u16> {
+    match e {
+        VncError::NeedsUsername => Some(CLOSE_VNC_NEEDS_USERNAME),
+        VncError::Unsupported(_) => Some(CLOSE_VNC_SECURITY),
+        VncError::AuthFailed(_) => Some(CLOSE_VNC_LOGIN),
+        _ => None,
+    }
+}
 
 /// 瀏覽器可以送給 guacd 的指令：輸入、畫面大小、同步、剪貼簿串流、斷線，以及 `ack`（回覆 guacd 開的串流，
 /// 例如聲音）。其餘（`argv`、`put`、`pipe`、`audio` = 麥克風、`file`…）一律丟掉。反方向（guacd → 瀏覽器）全部透傳，
@@ -136,13 +152,22 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     };
     let desktop::Handoff { credentials, prepared } = handoff;
     let bridge_slot: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+    // VNC：橋先走安全握手（guacd 做不了的 VeNCrypt 由後端做），結果從這裡回來。
+    // VNC: the bridge runs the security handshake first (Telepy does the VeNCrypt guacd cannot) and reports here.
+    let (vnc_tx, mut vnc_rx) = tokio::sync::oneshot::channel::<Result<Outcome, VncError>>();
+    let vnc_login = (session.protocol == desktop::Protocol::Vnc).then(|| (credentials.login.clone(), credentials.password.clone()));
+    let mut vnc_pending = vnc_login.is_some();
+    let mut vnc_note: Option<String> = None;
     let accept = {
         let slot = bridge_slot.clone();
         let sid = session_id.clone();
         tokio::spawn(async move {
             match rendezvous.accept(&expected, desktop::RENDEZVOUS_TIMEOUT).await {
                 Ok(tcp) => {
-                    let handle = bridge::spawn_bridge(tcp, prepared.channel, prepared.lease);
+                    let handle = match vnc_login {
+                        Some((login, password)) => bridge::spawn_vnc_bridge(tcp, prepared.channel, prepared.lease, login, password, vnc_tx),
+                        None => bridge::spawn_bridge(tcp, prepared.channel, prepared.lease),
+                    };
                     *slot.lock().unwrap() = Some(handle);
                 }
                 Err(e) => tracing::warn!(session = %sid, error = %e, "desktop: guacd never connected back"),
@@ -319,6 +344,25 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                     break "user";
                 }
             }
+            // VNC 安全握手的結果：後端代做了哪一種，或為什麼不行（關閉碼帶原因，搶在 guacd 那句籠統的錯誤之前）。
+            // The VNC handshake's result: which security Telepy handled, or why it failed (our close code, ahead of guacd's generic error).
+            result = &mut vnc_rx, if vnc_pending => {
+                vnc_pending = false;
+                match result {
+                    Ok(Ok(Outcome::Bridged(security))) => {
+                        tracing::info!(session = %session_id, security = security.label(), "desktop: VNC security handled by Telepy");
+                        vnc_note = Some(format!("{} by Telepy", security.label()));
+                    }
+                    Ok(Ok(Outcome::Passthrough)) | Err(_) => {}
+                    Ok(Err(e)) => {
+                        vnc_note = Some(e.to_string());
+                        if let Some(code) = vnc_close_code(&e) {
+                            close_code = Some(code);
+                            break "vnc security";
+                        }
+                    }
+                }
+            }
             // 有人從即時 session 頁結束了它。/ Someone ended it from the live sessions page.
             by = presence.ended() => {
                 ended_note = Some(presence.ended_note(&by));
@@ -344,6 +388,9 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     // Sound was asked for but guacd never opened an audio stream: the RDP server does not redirect sound.
     if session.audio && !stats.audio_opened() {
         message.push_str(", no sound channel from the RDP server");
+    }
+    if let Some(note) = &vnc_note {
+        message.push_str(&format!("; VNC: {note}"));
     }
     if let Some(e) = &last_error {
         message.push_str(&format!("; guacd: {e}"));
@@ -380,6 +427,14 @@ mod tests {
         for bad in ["put", "argv", "pipe", "audio", "file", "connect", "select", ""] {
             assert!(!is_allowed(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn vnc_handshake_failures_have_their_own_close_codes() {
+        assert_eq!(vnc_close_code(&VncError::NeedsUsername), Some(4020));
+        assert_eq!(vnc_close_code(&VncError::Unsupported("RSA-AES".into())), Some(4021));
+        assert_eq!(vnc_close_code(&VncError::AuthFailed("no".into())), Some(4022));
+        assert_eq!(vnc_close_code(&VncError::Timeout), None, "guacd's own error says the rest");
     }
 
     #[test]

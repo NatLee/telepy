@@ -2190,6 +2190,8 @@ export const en = {
     "desktop.err.protocol": "The browser sent something the server did not understand. Reload the page and connect again.",
     "desktop.err.timeout": "The desktop took too long to answer.",
     "desktop.err.loginRejected": "The desktop rejected the login. Check the user, password and domain.",
+    "desktop.err.vncNeedsUser": "This VNC server signs in with a user and a password. Fill in VNC user and connect again.",
+    "desktop.err.vncSecurity": "This VNC server only offers RSA-AES sign-in, which Telepy cannot use. Turn on VeNCrypt (TLS) or VNC password authentication on that server.",
     "desktop.err.noAnswer": "The desktop did not answer on that port.",
     "desktop.err.rdpNoAnswer": "{address} took the connection and closed it without answering like a Remote Desktop server: no RDP server is running there.",
     "desktop.err.rdpSilent": "{address} took the connection but sent nothing back: what listens there is not a Remote Desktop server, or it is stuck.",

@@ -2180,6 +2180,8 @@ export const ja: Record<TranslationKey, string> = {
     "desktop.err.protocol": "ブラウザーがサーバーの理解できないデータを送りました。ページを再読み込みしてもう一度接続してください。",
     "desktop.err.timeout": "デスクトップの応答に時間がかかりすぎました。",
     "desktop.err.loginRejected": "デスクトップがログインを拒否しました。ユーザー、パスワード、ドメインを確認してください。",
+    "desktop.err.vncNeedsUser": "この VNC サーバーはユーザーとパスワードでサインインします。「VNC ユーザー」を入力してもう一度接続してください。",
+    "desktop.err.vncSecurity": "この VNC サーバーは RSA-AES のサインインしか提供しておらず、Telepy では使えません。サーバー側で VeNCrypt（TLS）か VNC パスワード認証を有効にしてください。",
     "desktop.err.noAnswer": "そのポートでデスクトップが応答しませんでした。",
     "desktop.err.rdpNoAnswer": "{address} は接続を受けたあと、リモートデスクトップのサーバーとしての応答をせずに閉じました。そこでは RDP サーバーが動いていません。",
     "desktop.err.rdpSilent": "{address} は接続を受けましたが何も返しません。そこで待ち受けているのはリモートデスクトップのサーバーではないか、止まっています。",

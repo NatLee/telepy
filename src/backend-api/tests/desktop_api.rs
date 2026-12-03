@@ -74,6 +74,7 @@ async fn fake_guacd() -> (String, Arc<Mutex<Seen>>) {
                 let mut c = Conn { s, p: Parser::new(Unit::CodePoints) };
                 let select = c.next().await.unwrap();
                 assert_eq!(select.opcode(), "select");
+                let vnc = select.args().next() == Some("vnc");
                 c.s.write_all(encode(&[&["args"][..], &ARG_NAMES[..]].concat(), Unit::CodePoints).as_bytes()).await.unwrap();
                 let mut opcodes = Vec::new();
                 let mut audio: Vec<String> = Vec::new();
@@ -101,10 +102,22 @@ async fn fake_guacd() -> (String, Arc<Mutex<Seen>>) {
                 let silent = pairs.iter().any(|(n, v)| n == "username" && v == "silent");
                 seen.lock().unwrap().connect = pairs;
                 let mut bridge = TcpStream::connect((host.as_str(), port)).await.expect("rendezvous");
+                // VNC：像真的 guacd —— 先回 `ready`，再和伺服器走 RFB 的開頭（版本、安全類型、結果）；走不完就報 512 後斷線。
+                // VNC: like the real guacd, `ready` first, then the RFB opening (version, security type, result); a
+                // handshake that does not finish ends with its 512 and a closed connection.
+                if vnc {
+                    c.s.write_all(encode(&["ready", "$fake-1"], Unit::CodePoints).as_bytes()).await.unwrap();
+                    if rfb_opening(&mut bridge).await.is_none() {
+                        let _ = c.s.write_all(encode(&["error", "Aborted. See logs.", "512"], Unit::CodePoints).as_bytes()).await;
+                        return;
+                    }
+                }
                 bridge.write_all(b"PING").await.unwrap();
                 let mut echo = [0u8; 4];
                 bridge.read_exact(&mut echo).await.expect("echo through the device");
-                c.s.write_all(encode(&["ready", "$fake-1"], Unit::CodePoints).as_bytes()).await.unwrap();
+                if !vnc {
+                    c.s.write_all(encode(&["ready", "$fake-1"], Unit::CodePoints).as_bytes()).await.unwrap();
+                }
                 c.s.write_all(encode(&["sync", std::str::from_utf8(&echo).unwrap()], Unit::CodePoints).as_bytes()).await.unwrap();
                 // 一個真的幀結尾（數字時間戳、合併了 2 個邏輯幀），另一個封包，給串流統計量。
                 // A real frame end (numeric timestamp, two logical frames merged) in its own packet, for the stats.
@@ -133,6 +146,93 @@ async fn fake_guacd() -> (String, Arc<Mutex<Seen>>) {
         }
     });
     (addr, seen)
+}
+
+/// VNC 用戶端的開頭（libvncclient 會的那些）：3.8、只挑 None 或 VNC 密碼；None 之後讀 SecurityResult。
+/// A VNC client's opening as libvncclient does it: 3.8, None or VNC authentication only; the result after None.
+async fn rfb_opening(s: &mut TcpStream) -> Option<()> {
+    let mut banner = [0u8; 12];
+    s.read_exact(&mut banner).await.ok()?;
+    s.write_all(b"RFB 003.008\n").await.ok()?;
+    let n = s.read_u8().await.ok()?;
+    let mut types = vec![0u8; n as usize];
+    s.read_exact(&mut types).await.ok()?;
+    let chosen = *types.iter().find(|t| **t == 1 || **t == 2)?;
+    s.write_u8(chosen).await.ok()?;
+    (s.read_u32().await.ok()? == 0).then_some(())
+}
+
+/// VNC「桌面」：RFB 3.8、不用驗證，之後回音。/ A VNC "desktop": RFB 3.8 without authentication, then an echo.
+async fn vnc_service() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut banner = [0u8; 12];
+                if s.write_all(b"RFB 003.008\n").await.is_err() || s.read_exact(&mut banner).await.is_err() {
+                    return;
+                }
+                if s.write_all(&[1, 1]).await.is_err() || s.read_u8().await.is_err() || s.write_all(&[0, 0, 0, 0]).await.is_err() {
+                    return;
+                }
+                let (mut r, mut w) = s.split();
+                let _ = tokio::io::copy(&mut r, &mut w).await;
+            });
+        }
+    });
+    port
+}
+
+/// Raspberry Pi OS 的 wayvnc 那樣的 VNC「桌面」：只給 VeNCrypt X509Plain 和 RSA-AES；帳密 pi / raspberry，之後在 TLS 裡回音。
+/// A VNC "desktop" like Raspberry Pi OS's wayvnc: VeNCrypt X509Plain and RSA-AES only; pi / raspberry, then an echo inside TLS.
+async fn wayvnc_service() -> u16 {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    let certs = vec![CertificateDer::from_pem_slice(include_bytes!("../src/desktop/testdata/vnc-cert.pem")).unwrap()];
+    let key = PrivateKeyDer::from_pem_slice(include_bytes!("../src/desktop/testdata/vnc-key.pem")).unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider())).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(certs, key).unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let serve = async {
+                    let mut two = [0u8; 2];
+                    let mut banner = [0u8; 12];
+                    s.write_all(b"RFB 003.008\n").await.ok()?;
+                    s.read_exact(&mut banner).await.ok()?;
+                    s.write_all(&[3, 19, 129, 5]).await.ok()?;
+                    (s.read_u8().await.ok()? == 19).then_some(())?;
+                    s.write_all(&[0, 2]).await.ok()?;
+                    s.read_exact(&mut two).await.ok()?;
+                    s.write_all(&[0, 1, 0, 0, 1, 6]).await.ok()?;
+                    (s.read_u32().await.ok()? == 262).then_some(())?;
+                    s.write_u8(1).await.ok()?;
+                    let mut tls = acceptor.accept(s).await.ok()?;
+                    let (ulen, plen) = (tls.read_u32().await.ok()? as usize, tls.read_u32().await.ok()? as usize);
+                    let mut both = vec![0u8; ulen + plen];
+                    tls.read_exact(&mut both).await.ok()?;
+                    if (&both[..ulen], &both[ulen..]) != (b"pi".as_slice(), b"raspberry".as_slice()) {
+                        let reason = b"Invalid username or password";
+                        tls.write_u32(1).await.ok()?;
+                        tls.write_u32(reason.len() as u32).await.ok()?;
+                        tls.write_all(reason).await.ok()?;
+                        let _ = tls.shutdown().await;
+                        return None;
+                    }
+                    tls.write_u32(0).await.ok()?;
+                    let (mut r, mut w) = tokio::io::split(tls);
+                    let _ = tokio::io::copy(&mut r, &mut w).await;
+                    Some(())
+                };
+                let _ = serve.await;
+            });
+        }
+    });
+    port
 }
 
 /// RDP 伺服器回的連線確認（協商回應：CredSSP + early user auth，Windows 的預設）。/ An RDP Connection Confirm (NLA, Windows' default).
@@ -274,13 +374,14 @@ async fn desktop_session_through_the_device() {
     let dev = lab.device(&alice, "pc", &pc).await;
     lab.username(&alice, &dev, "ubuntu").await;
     let desktop = echo_service().await;
+    let vnc_desktop = vnc_service().await;
     let id = dev.tunnel_id;
 
-    let r = app.post(&format!("/api/reverse/server/{id}/desktop/start"), Some(&alice.token), json!({"protocol": "vnc", "username": "ubuntu", "port": desktop, "password": "s3cret"})).await;
+    let r = app.post(&format!("/api/reverse/server/{id}/desktop/start"), Some(&alice.token), json!({"protocol": "vnc", "username": "ubuntu", "port": vnc_desktop, "password": "s3cret"})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let start = r.json.clone();
     assert_eq!(start["target"]["host"], "127.0.0.1");
-    assert_eq!(start["target"]["port"], desktop);
+    assert_eq!(start["target"]["port"], vnc_desktop);
     assert_eq!(start["clipboard"], "both");
     assert!(start.get("password").is_none(), "the password is never echoed");
     let sid = start["session_id"].as_str().unwrap().to_string();
@@ -364,7 +465,7 @@ async fn desktop_session_through_the_device() {
     let cred = r.json["id"].as_i64().unwrap();
     let r = app.post(&format!("/api/reverse/server/{id}/desktop/start"), Some(&alice.token), json!({"protocol": "rdp", "username": "ubuntu", "port": desktop, "credential_id": cred})).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "an RDP start cannot use a VNC login: {}", r.text);
-    let r = app.post(&format!("/api/reverse/server/{id}/desktop/start"), Some(&alice.token), json!({"protocol": "vnc", "username": "ubuntu", "port": desktop, "credential_id": cred})).await;
+    let r = app.post(&format!("/api/reverse/server/{id}/desktop/start"), Some(&alice.token), json!({"protocol": "vnc", "username": "ubuntu", "port": vnc_desktop, "credential_id": cred})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let mut ws2 = open_ws(&lab, &r.json).await.unwrap();
     assert!(recv(&mut ws2).await.is_ok());
@@ -419,7 +520,7 @@ async fn desktop_clipboard_is_the_users_choice_within_the_site_limit() {
     let pc = lab.machine("pc", &[("ubuntu", &[&lab.service])], true).await;
     let dev = lab.device(&alice, "pc", &pc).await;
     lab.username(&alice, &dev, "ubuntu").await;
-    let desktop = echo_service().await;
+    let vnc_desktop = vnc_service().await;
     let id = dev.tunnel_id;
     let start = |body: Value| {
         let token = alice.token.clone();
@@ -452,13 +553,13 @@ async fn desktop_clipboard_is_the_users_choice_within_the_site_limit() {
     assert_eq!((r.status, r.json["desktop_clipboard"].as_str()), (StatusCode::OK, Some("off")), "{}", r.text);
 
     // 沒帶 clipboard = 用個人設定（off）：兩個方向都關。/ No clipboard in the start = the saved choice (off).
-    let r = start(json!({"protocol": "vnc", "username": "ubuntu", "port": desktop})).await;
+    let r = start(json!({"protocol": "vnc", "username": "ubuntu", "port": vnc_desktop})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!((r.json["clipboard"].as_str(), r.json["clipboard_limit"].as_str()), (Some("off"), Some("both")));
     assert_eq!(guacd_clipboard(r.json.clone()).await, ("true".into(), "true".into()));
 
     // 這次帶的值優先於個人設定。/ The value sent with the start wins over the saved one.
-    let r = start(json!({"protocol": "vnc", "username": "ubuntu", "port": desktop, "clipboard": "both"})).await;
+    let r = start(json!({"protocol": "vnc", "username": "ubuntu", "port": vnc_desktop, "clipboard": "both"})).await;
     assert_eq!(r.json["clipboard"], "both", "{}", r.text);
     assert_eq!(guacd_clipboard(r.json.clone()).await, (String::new(), String::new()));
 
@@ -467,13 +568,13 @@ async fn desktop_clipboard_is_the_users_choice_within_the_site_limit() {
     let r = app.post("/api/site/settings", Some(&lab.admin_token), json!({"desktop_clipboard": "to_remote"})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!(app.get("/api/user/settings", Some(&alice.token)).await.json["desktop_clipboard_limit"], "to_remote");
-    let r = start(json!({"protocol": "vnc", "username": "ubuntu", "port": desktop, "clipboard": "both"})).await;
+    let r = start(json!({"protocol": "vnc", "username": "ubuntu", "port": vnc_desktop, "clipboard": "both"})).await;
     assert_eq!((r.json["clipboard"].as_str(), r.json["clipboard_limit"].as_str()), (Some("to_remote"), Some("to_remote")), "{}", r.text);
     assert_eq!(guacd_clipboard(r.json.clone()).await, ("true".into(), String::new()));
 
     // 壞的 clipboard → 欄位錯誤，不開通道。/ A bad clipboard value is a field error.
     for bad in [json!("sideways"), json!(true)] {
-        let r = start(json!({"protocol": "vnc", "username": "ubuntu", "port": desktop, "clipboard": bad})).await;
+        let r = start(json!({"protocol": "vnc", "username": "ubuntu", "port": vnc_desktop, "clipboard": bad})).await;
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad} → {}", r.text);
         assert!(r.json["clipboard"].is_array(), "{}", r.text);
     }
@@ -701,6 +802,7 @@ async fn desktop_rdp_sound_is_offered_and_relayed() {
     let dev = lab.device(&alice, "pc", &pc).await;
     lab.username(&alice, &dev, "ubuntu").await;
     let desktop = echo_service().await;
+    let vnc_desktop = vnc_service().await;
     let id = dev.tunnel_id;
     let token = alice.token.clone();
     let start = |body: Value| {
@@ -770,7 +872,7 @@ async fn desktop_rdp_sound_is_offered_and_relayed() {
     drop(ws);
 
     // VNC 沒有聲音：帶 true 也回 false；型別錯 → 400。/ VNC never has sound; a non-boolean is a field error.
-    let r = start(json!({"protocol": "vnc", "username": "ubuntu", "port": desktop, "audio": true})).await;
+    let r = start(json!({"protocol": "vnc", "username": "ubuntu", "port": vnc_desktop, "audio": true})).await;
     assert_eq!(r.json["audio"], false, "{}", r.text);
     let r = start(json!({"protocol": "rdp", "username": "ubuntu", "port": desktop, "audio": "loud"})).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
@@ -794,10 +896,10 @@ async fn desktop_ends_when_access_is_lost() {
     let dev = lab.device(&alice, "pc", &pc).await;
     let ubuntu = lab.username(&alice, &dev, "ubuntu").await;
     lab.share(&alice, &dev, &bob, "view", &[ubuntu]).await;
-    let desktop = echo_service().await;
+    let vnc_desktop = vnc_service().await;
     let id = dev.tunnel_id;
 
-    let r = app.post(&format!("/api/reverse/server/{id}/desktop/start"), Some(&bob.token), json!({"protocol": "vnc", "username": "ubuntu", "port": desktop, "password": "x"})).await;
+    let r = app.post(&format!("/api/reverse/server/{id}/desktop/start"), Some(&bob.token), json!({"protocol": "vnc", "username": "ubuntu", "port": vnc_desktop, "password": "x"})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let mut ws = open_ws(&lab, &r.json).await.unwrap();
     assert!(recv(&mut ws).await.is_ok(), "the tunnel UUID");
@@ -845,6 +947,7 @@ async fn desktop_resolution_follows_the_window_within_the_site_limit() {
     let dev = lab.device(&alice, "pc", &pc).await;
     lab.username(&alice, &dev, "ubuntu").await;
     let desktop = echo_service().await;
+    let vnc_desktop = vnc_service().await;
     let id = dev.tunnel_id;
     let r = app.post("/api/site/settings", Some(&lab.admin_token), json!({"desktop_max_resolution": 1600})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
@@ -895,7 +998,7 @@ async fn desktop_resolution_follows_the_window_within_the_site_limit() {
     seen.lock().unwrap().connect.clear();
 
     // VNC、要求跟著視窗：guacd 不帶 disable-display-resize，`size` 夾過後轉送。/ VNC asked to follow the window.
-    let r = start(json!({"protocol": "vnc", "username": "ubuntu", "port": desktop, "password": "b", "resize": true})).await;
+    let r = start(json!({"protocol": "vnc", "username": "ubuntu", "port": vnc_desktop, "password": "b", "resize": true})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!(r.json["resize"], true);
     let mut ws = open_ws_sized(&lab, &r.json, 1024, 768).await.unwrap();
@@ -909,4 +1012,65 @@ async fn desktop_resolution_follows_the_window_within_the_site_limit() {
     // 壞的值：400。/ A bad value is a field error.
     let r = start(json!({"protocol": "rdp", "username": "ubuntu", "port": desktop, "resize": "yes"})).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+}
+
+/// VNC 伺服器只給 VeNCrypt X509Plain（Raspberry Pi OS 的 wayvnc）：guacd 做不了，後端替它做 TLS 和帳密，guacd 看到的是
+/// 不用驗證的伺服器；密碼錯、沒填帳號各有自己的關閉碼，原因寫進 `desktop_close`。
+/// A VNC server that only offers VeNCrypt X509Plain (Raspberry Pi OS's wayvnc): Telepy does the TLS and the login guacd
+/// cannot, and guacd sees a server without authentication; a wrong password and a missing username have their own
+/// close codes, with the reason in `desktop_close`.
+#[tokio::test]
+async fn desktop_vnc_vencrypt_is_handled_for_guacd() {
+    let (guacd, _seen) = fake_guacd().await;
+    let Some(mut lab) = Lab::start().await else { return };
+    lab.reconfigure(|c| {
+        c.guacd_addr = guacd.clone();
+        c.desktop_callback_host = "127.0.0.1".into();
+    });
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let pi = lab.machine("pi", &[("ubuntu", &[&lab.service])], true).await;
+    let dev = lab.device(&alice, "pi", &pi).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let wayvnc = wayvnc_service().await;
+    let id = dev.tunnel_id;
+    let close_message = |needle: &'static str| {
+        let (lab, token) = (&lab, alice.token.clone());
+        async move {
+            for _ in 0..50 {
+                if let Some(e) = events(lab, &token, id).await.into_iter().find(|e| e["event"] == "desktop_close" && e["message"].as_str().unwrap_or_default().contains(needle)) {
+                    return e["message"].as_str().unwrap().to_string();
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("no desktop_close with {needle:?}");
+        }
+    };
+
+    let r = app.post(&format!("/api/reverse/server/{id}/desktop/start"), Some(&alice.token), json!({"protocol": "vnc", "username": "ubuntu", "port": wayvnc, "login": "pi", "password": "raspberry"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let sid = r.json["session_id"].as_str().unwrap().to_string();
+    let mut ws = open_ws(&lab, &r.json).await.unwrap();
+    assert_eq!(recv(&mut ws).await.unwrap(), encode(&["", &sid], Unit::Utf16));
+    assert_eq!(recv(&mut ws).await.unwrap(), "4.sync,4.PING;", "guacd's bytes went through Telepy's TLS to the desktop and back");
+    ws.send(Message::Text("10.disconnect;".into())).await.unwrap();
+    let msg = close_message("VeNCrypt").await;
+    assert!(msg.contains("; VNC: VeNCrypt X509Plain by Telepy"), "{msg}");
+
+    for (login, password, code, why) in [("pi", "wrong", 4022, "rejected the login: Invalid username or password"), ("", "raspberry", 4020, "no username was given")] {
+        let r = app.post(&format!("/api/reverse/server/{id}/desktop/start"), Some(&alice.token), json!({"protocol": "vnc", "username": "ubuntu", "port": wayvnc, "login": login, "password": password})).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        let mut ws = open_ws(&lab, &r.json).await.unwrap();
+        let closed = loop {
+            match tokio::time::timeout(Duration::from_secs(10), ws.next()).await.expect("the desktop socket stayed open") {
+                Some(Ok(Message::Close(Some(f)))) => break (u16::from(f.code), f.reason.to_string()),
+                Some(Ok(Message::Text(t))) => assert!(!t.contains("5.error"), "the reason arrives before guacd's generic error: {t}"),
+                Some(Ok(_)) => continue,
+                other => panic!("unexpected {other:?}"),
+            }
+        };
+        assert_eq!(closed, (code, code.to_string()), "{why}");
+        let msg = close_message(why).await;
+        assert!(msg.contains("(vnc security,"), "{msg}");
+    }
 }

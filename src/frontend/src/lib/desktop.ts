@@ -255,6 +255,14 @@ export function sessionFailure(code: number, message?: string, rdp?: RdpPrefligh
             return { key: "desktop.err.stopped", at: "telepy" };
         case 4010:
             return { key: "desktop.err.signedOut", at: "web" };
+        // VNC 的安全握手（後端替 guacd 做的那段）：要帳號而沒填 / 只有用不了的安全類型 / 帳密被拒。
+        // The VNC security handshake Telepy runs for guacd: no username given / only unusable security types / login rejected.
+        case 4020:
+            return { key: "desktop.err.vncNeedsUser", at: "target" };
+        case 4021:
+            return { key: "desktop.err.vncSecurity", at: "target" };
+        case 4022:
+            return { key: "desktop.err.loginRejected", at: "target" };
         // Guacamole.Status.Code
         case 0x0201: // SERVER_BUSY
             return { key: "desktop.err.busy", at: "telepy" };
