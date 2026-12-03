@@ -83,7 +83,7 @@ test("the theme colours match the backend's manifest", () => {
     const light = rust.match(/BACKGROUND_LIGHT: &str = "(#[0-9a-f]{6})"/)?.[1];
     const dark = rust.match(/BACKGROUND_DARK: &str = "(#[0-9a-f]{6})"/)?.[1];
     assert.ok(light && dark);
-    for (const file of ["./userPrefs.ts", "../app/layout.tsx"]) {
+    for (const file of ["./userPrefs.ts", "./bootstrapScript.ts"]) {
         const text = readFileSync(new URL(file, import.meta.url), "utf8");
         assert.ok(text.includes(light) && text.includes(dark), `${file} uses ${light} / ${dark}`);
     }

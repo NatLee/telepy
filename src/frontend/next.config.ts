@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { BASE_POLICY, OAUTH_POLICY } from "./src/lib/csp";
 
 const isDev = process.env.NODE_ENV !== 'production';
 const BACKEND_URL = process.env.NEXT_DEV_BACKEND_URL || 'http://localhost:8787';
@@ -22,13 +23,14 @@ const nextConfig: NextConfig = {
   //     舊瀏覽器看 X-Frame-Options，新的看 CSP 的 frame-ancestors。
   //   - object-src 'none'、base-uri 'self'：頁面不用 <object> / <embed>，也沒有 <base>，關掉這兩個注入後的出路。
   //   - Referrer-Policy：連到別的網站時只帶來源（Google 登入按鈕要看來源），不帶路徑與查詢字串。
-  // 這裡沒有 script-src：Next 的頁面帶內嵌 script，要限制就得每個請求產生 nonce，所有頁面都會變成動態渲染。
+  // script-src 不在這裡：每一頁的內嵌 script 雜湊要建置完才知道，由 scripts/csp.mjs 在 `next build` 之後補進這些規則
+  // （做法與原因在 src/lib/csp.ts）。
   // 同一個標頭後面的規則蓋掉前面的，所以更嚴的 /oauth 放在後面。
   // Baseline headers for every page and static file Next serves (Traefik and the backend set their own): no MIME
   // sniffing; only same-origin pages may frame Telepy (the sign-in look preview is a same-origin iframe), never
   // another site; no <object> / <embed> and no <base>; cross-site requests carry the origin only (the Google button
-  // needs it), not paths or queries. No script-src here: Next's pages carry inline scripts, so restricting them
-  // needs a per-request nonce and would make every page dynamic. A later rule overrides an earlier one for the same
+  // needs it), not paths or queries. script-src is not set here: each page's inline-script hashes are only known
+  // after the build, so scripts/csp.mjs adds it to these rules after `next build` (how and why: src/lib/csp.ts). A later rule overrides an earlier one for the same
   // header, hence the stricter /oauth rule comes last.
   async headers() {
     return [
@@ -37,7 +39,7 @@ const nextConfig: NextConfig = {
         headers: [
           { key: 'X-Content-Type-Options', value: 'nosniff' },
           { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
-          { key: 'Content-Security-Policy', value: "frame-ancestors 'self'; object-src 'none'; base-uri 'self'" },
+          { key: 'Content-Security-Policy', value: BASE_POLICY },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
         ],
       },
@@ -46,7 +48,7 @@ const nextConfig: NextConfig = {
         source: '/oauth/:path*',
         headers: [
           { key: 'X-Frame-Options', value: 'DENY' },
-          { key: 'Content-Security-Policy', value: "frame-ancestors 'none'; object-src 'none'; base-uri 'self'" },
+          { key: 'Content-Security-Policy', value: OAUTH_POLICY },
           { key: 'Referrer-Policy', value: 'no-referrer' },
         ],
       },
