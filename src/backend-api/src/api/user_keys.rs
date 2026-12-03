@@ -9,7 +9,7 @@ use super::serialize::user_key_json;
 use super::AppJson;
 use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
-use crate::db::{self, keys::UserKey, tunnels::like_prefix, Db};
+use crate::db::{self, keys::UserKey, tunnels::key_pattern, Db};
 use crate::device_keys::authorized_keys::{parse_public_key, weak_key_reason};
 use crate::error::{is_unique_violation, ApiError, ApiResult};
 use crate::state::AppState;
@@ -124,7 +124,7 @@ pub async fn checked_key(db: &Db, raw: &str, except_id: Option<i64>, owner: i64)
     if let Some(reason) = weak_key_reason(&parsed) {
         return Err(ApiError::field("key", reason));
     }
-    let like = like_prefix(&parsed.bare);
+    let like = key_pattern(&parsed.bare);
     if db::keys::user_key_bare_taken(db, &like, except_id).await? {
         return Err(ApiError::field("key", "user keys with this SSH Key (public) already exists."));
     }

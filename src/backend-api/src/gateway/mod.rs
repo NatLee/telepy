@@ -37,7 +37,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 
 use crate::config::Config;
-use crate::db::{self, tunnels::like_prefix, Db};
+use crate::db::{self, tunnels::key_pattern, Db};
 use crate::monitor::{Endpoint, StatusState};
 use crate::hub::Hub;
 use crate::presence::{self, Presence, PresenceGuard};
@@ -601,7 +601,7 @@ impl Gateway {
 
     /// 金鑰 → 身分（InternalKeysView 的規則，但不含服務金鑰）。
     async fn identify(&self, bare: &str) -> anyhow::Result<Option<Identity>> {
-        let like = like_prefix(bare);
+        let like = key_pattern(bare);
         if let Some(t) = db::tunnels::by_key_prefix(&self.db, &like).await? {
             // 也是擁有者自己（沒到期）的個人金鑰？是的話這條連線也能當人用。只認同一個人的：別人的個人金鑰
             // 本來就登記不成裝置金鑰，舊資料也不給。
@@ -919,7 +919,7 @@ impl Handler for GatewayHandler {
             }
             None => {
                 // 到期的個人金鑰：講清楚是到期，不是不認得。/ An expired personal key says so, not just "failed".
-                if let Ok(Some((name, at))) = db::keys::expired_user_key_by_prefix(&self.gw.db, &like_prefix(&bare)).await {
+                if let Ok(Some((name, at))) = db::keys::expired_user_key_by_prefix(&self.gw.db, &key_pattern(&bare)).await {
                     self.gw.event("expired_key", Some(self.peer), None, None, format!("Expired key \"{name}\" (expired {at} UTC) for {user} from {} port {} ssh2: {} {}", self.peer.ip(), self.peer.port(), alg_label(key), key.fingerprint(HashAlg::Sha256))).await;
                     return Ok(Auth::reject());
                 }
@@ -954,7 +954,7 @@ impl Handler for GatewayHandler {
         };
         // 使用者金鑰：記下最後使用時間與來源（金鑰頁顯示）。/ Record when and from where a user key was last used.
         if let (Some(_), Some(bare)) = (self.identity.as_ref().and_then(Identity::person), &self.offered) {
-            if let Err(e) = db::keys::touch_last_used(&self.gw.db, &like_prefix(bare), &self.peer.ip().to_string()).await {
+            if let Err(e) = db::keys::touch_last_used(&self.gw.db, &key_pattern(bare), &self.peer.ip().to_string()).await {
                 tracing::debug!(error = %e, "gateway: cannot record user key use");
             }
         }

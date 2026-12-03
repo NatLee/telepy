@@ -66,7 +66,7 @@ pub async fn user_key_strings(db: &Db, user_id: i64) -> sqlx::Result<Vec<String>
 
 /// 沒到期的使用者金鑰的擁有者（gateway 認證用）。/ Owner of a user key that has not expired (gateway auth).
 pub async fn user_key_owner_by_prefix(db: &Db, like: &str) -> sqlx::Result<Option<i64>> {
-    sqlx::query_scalar(&format!("SELECT user_id FROM {UK} WHERE key LIKE ? ESCAPE '\\' AND (expires_at IS NULL OR expires_at > ?) ORDER BY id LIMIT 1"))
+    sqlx::query_scalar(&format!("SELECT user_id FROM {UK} WHERE key GLOB ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY id LIMIT 1"))
         .bind(like)
         .bind(now_db())
         .fetch_optional(&db.read)
@@ -78,26 +78,26 @@ pub async fn user_key_owner_by_prefix(db: &Db, like: &str) -> sqlx::Result<Optio
 /// Who has a personal key with this public key (comment ignored, expired ones included). A key may also be its
 /// owner's own tunnel key, never someone else's: the gateway identifies by key alone.
 pub async fn user_key_owners_by_prefix(db: &Db, like: &str) -> sqlx::Result<Vec<i64>> {
-    sqlx::query_scalar(&format!("SELECT DISTINCT user_id FROM {UK} WHERE key LIKE ? ESCAPE '\\' ORDER BY user_id")).bind(like).fetch_all(&db.read).await
+    sqlx::query_scalar(&format!("SELECT DISTINCT user_id FROM {UK} WHERE key GLOB ? ORDER BY user_id")).bind(like).fetch_all(&db.read).await
 }
 
 /// 這個人用這把公鑰的個人金鑰（不看 comment）。/ This user's personal key with this public key (comment ignored).
 pub async fn user_key_by_prefix(db: &Db, user_id: i64, like: &str) -> sqlx::Result<Option<UserKey>> {
-    sqlx::query_as(&format!("SELECT {UK_COLS} FROM {UK} WHERE user_id = ? AND key LIKE ? ESCAPE '\\' ORDER BY id LIMIT 1")).bind(user_id).bind(like).fetch_optional(&db.read).await
+    sqlx::query_as(&format!("SELECT {UK_COLS} FROM {UK} WHERE user_id = ? AND key GLOB ? ORDER BY id LIMIT 1")).bind(user_id).bind(like).fetch_optional(&db.read).await
 }
 
 /// 已到期的那把（名稱與到期時間），gateway 拒絕時寫進事件。/ The expired key, for the gateway's refusal event.
 pub async fn expired_user_key_by_prefix(db: &Db, like: &str) -> sqlx::Result<Option<(String, String)>> {
-    sqlx::query_as(&format!("SELECT host_friendly_name, expires_at FROM {UK} WHERE key LIKE ? ESCAPE '\\' AND expires_at IS NOT NULL AND expires_at <= ? ORDER BY id LIMIT 1"))
+    sqlx::query_as(&format!("SELECT host_friendly_name, expires_at FROM {UK} WHERE key GLOB ? AND expires_at IS NOT NULL AND expires_at <= ? ORDER BY id LIMIT 1"))
         .bind(like)
         .bind(now_db())
         .fetch_optional(&db.read)
         .await
 }
 
-/// gateway 用這把金鑰登入成功。`like` 是 `"<type> <base64>"` 的 LIKE 前綴。
+/// gateway 用這把金鑰登入成功。`like` 是 `db::tunnels::key_pattern("<type> <base64>")`。
 pub async fn touch_last_used(db: &Db, like: &str, ip: &str) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {UK} SET last_used_at = ?, last_used_ip = ? WHERE key LIKE ? ESCAPE '\\'"))
+    sqlx::query(&format!("UPDATE {UK} SET last_used_at = ?, last_used_ip = ? WHERE key GLOB ?"))
         .bind(now_db())
         .bind(ip)
         .bind(like)
@@ -112,7 +112,7 @@ pub async fn user_key_by_any_id(db: &Db, id: i64) -> sqlx::Result<Option<UserKey
 
 /// 有沒有別的使用者金鑰（排除 `except_id`）用同一把公鑰（比對 `"<type> <base64>"`，不看 comment）。
 pub async fn user_key_bare_taken(db: &Db, like: &str, except_id: Option<i64>) -> sqlx::Result<bool> {
-    let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {UK} WHERE key LIKE ? ESCAPE '\\' AND id != ?"))
+    let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {UK} WHERE key GLOB ? AND id != ?"))
         .bind(like)
         .bind(except_id.unwrap_or(-1))
         .fetch_one(&db.read)

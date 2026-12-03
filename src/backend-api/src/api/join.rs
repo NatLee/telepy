@@ -358,7 +358,7 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     }
 
     // 同一把裝置金鑰再跑一次 = 重新加入同一條隧道（只限同一個使用者）。/ Same key again = rejoin the same tunnel.
-    let prefix = db::tunnels::like_prefix(&format!("{kind} {b64}"));
+    let prefix = db::tunnels::key_pattern(&format!("{kind} {b64}"));
     let existing = db::tunnels::by_key_prefix(&state.db, &prefix).await.map_err(internal)?;
     if existing.as_ref().is_some_and(|e| e.user_id != user.id) {
         return Err((StatusCode::CONFLICT, "This machine's tunnel key is already registered by another Telepy user.".into()));

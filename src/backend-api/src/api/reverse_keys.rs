@@ -93,7 +93,7 @@ pub async fn device_key_problem_except(state: &AppState, key: &str, owner: i64, 
     if let Some(reason) = weak_key_reason(&parsed) {
         return Ok(Some(KeyProblem::Invalid(reason)));
     }
-    let like = db::tunnels::like_prefix(&parsed.bare);
+    let like = db::tunnels::key_pattern(&parsed.bare);
     if db::tunnels::by_key_prefix(&state.db, &like).await?.is_some_and(|t| Some(t.id) != except) {
         return Ok(Some(KeyProblem::Taken));
     }
@@ -166,7 +166,7 @@ async fn check_duplicate(State(state): State<AppState>, _user: AuthUser, Path(to
     // 用得了、而且是自己的個人金鑰：精靈提醒「這台就是你平常用的電腦嗎？」。
     // Usable and one of your own personal keys: the wizard asks whether this device is the computer you work from.
     let personal = match (&problem, parse_public_key(&key)) {
-        (None, Some(p)) => db::keys::user_key_by_prefix(&state.db, user.id, &db::tunnels::like_prefix(&p.bare)).await?,
+        (None, Some(p)) => db::keys::user_key_by_prefix(&state.db, user.id, &db::tunnels::key_pattern(&p.bare)).await?,
         _ => None,
     };
     let base = json!({
