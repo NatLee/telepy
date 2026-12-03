@@ -91,6 +91,16 @@ pub struct Config {
     pub gateway_user: String,
     pub gateway_max_connections: usize,
     pub gateway_login_grace: Duration,
+    /// 連上來之後最多多久要送出 SSH 版本那一行（真的 ssh 一連上就送）；之後的金鑰交換與認證看 `gateway_login_grace`。
+    /// How long a connection may take to send its SSH version line (a real ssh sends it at once); the key exchange
+    /// and the authentication after it are bounded by `gateway_login_grace`.
+    pub gateway_banner_timeout: Duration,
+    /// 一個來源位址（IPv6 = /64）同時最多幾條還沒認證的連線。/ Unauthenticated connections at once from one
+    /// source address (an IPv6 /64).
+    pub gateway_preauth_per_source: usize,
+    /// 所有來源加起來同時最多幾條還沒認證的連線（過半開始隨機提早丟）。/ Unauthenticated connections at once over
+    /// all sources (random early drop starts at half).
+    pub gateway_preauth_max: usize,
     pub gateway_probe_interval: Duration,
     /// gateway 前面送 PROXY protocol header 的 L4 代理（IP / CIDR，逗號分隔）；空 = 不啟用。
     /// L4 proxies in front of the gateway that send a PROXY protocol header (IPs / CIDRs); empty = off.
@@ -236,6 +246,9 @@ impl Config {
             gateway_user: env("GATEWAY_USER").unwrap_or_else(|| "telepy".to_string()),
             gateway_max_connections: env("GATEWAY_MAX_CONNECTIONS").and_then(|v| v.parse().ok()).unwrap_or(4096),
             gateway_login_grace: Duration::from_secs(env("GATEWAY_LOGIN_GRACE_SECS").and_then(|v| v.parse().ok()).unwrap_or(60)),
+            gateway_banner_timeout: Duration::from_secs(env("GATEWAY_BANNER_SECS").and_then(|v| v.parse().ok()).filter(|s| *s > 0).unwrap_or(20)),
+            gateway_preauth_per_source: env("GATEWAY_PREAUTH_PER_SOURCE").and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(64),
+            gateway_preauth_max: env("GATEWAY_PREAUTH_MAX").and_then(|v| v.parse().ok()).filter(|n| *n > 0).unwrap_or(1024),
             gateway_probe_interval: Duration::from_secs(env("GATEWAY_PROBE_INTERVAL_SECS").and_then(|v| v.parse().ok()).unwrap_or(15)),
             gateway_proxy_protocol_from: env("GATEWAY_PROXY_PROTOCOL_FROM"),
             device_probe: env_opt_bool("DEVICE_PROBE"),

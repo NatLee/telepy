@@ -117,6 +117,7 @@ Both carriers go through an HTTP CONNECT proxy when the device has one (`HTTPS_P
 - The source IP comes from `X-Forwarded-For`. Which entries count as proxies is set by Site settings → Server → "Trusted proxies" (or `TRUSTED_PROXY_HOPS`); the default `auto` treats every internal address at the right end as a proxy.
 - The port is recorded as 0. The connection info, the `accepted` event and the tunnel list's `endpoint.transport` say `websocket`.
 - The connection cap (`GATEWAY_MAX_CONNECTIONS`) counts both entry points together.
+- Connections that haven't logged in yet have an allowance of their own, also shared by both entry points: 64 at once from one source address and 1,024 over all sources (an IPv6 /64 counts as one source). Past half of the overall number the gateway drops new ones at random, more the fuller it gets, the way sshd's `MaxStartups` does; a device that retries still gets in. A connection that sends nothing is closed after 20 seconds. Once a device has logged in it no longer counts here, so a crowd knocking on the port can't push connected devices out or keep them from reconnecting. The Logs page lists only the first few of such attempts per address each minute and sums the rest up in one line.
 
 #### Laptops on the web port
 
