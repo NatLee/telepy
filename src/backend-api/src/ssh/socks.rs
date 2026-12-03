@@ -1,10 +1,14 @@
 //! 行程內的 SOCKS5 代理（遠端瀏覽器用），取代 `ssh -D` 子程序：每個 CONNECT 是連線池那條裝置連線上的一條
 //! direct-tcpip channel（由裝置的 sshd 連出去，與 `ssh -D` 完全相同的機制）。只做 CONNECT、不做認證
-//! （Chromium 的 SOCKS 不支援帳密；代理埠只在 docker network 內可達，與以前一樣）。
+//! （Chromium 的 SOCKS 不支援帳密）。所以它只聽在通往瀏覽器容器的那個介面上（[`listen_for`]；後端同時接著別的
+//! 網路，例如 guacd 那個），而且只收瀏覽器容器的位址來的連線，其他來源一接上就關掉、不讀任何位元組。
 //! 目標是名稱時先經 `ssh::resolve`（macOS 的 sshd-session 對名稱的 direct-tcpip 會 crash、整條連線斷掉）。
-//! In-process SOCKS5 (CONNECT only, no auth) over direct-tcpip channels on the shared device connection.
+//! In-process SOCKS5 (CONNECT only, no auth) over direct-tcpip channels on the shared device connection. With no
+//! credentials to check (Chromium's SOCKS has none), it listens only on the interface that leads to the browser
+//! container ([`listen_for`]) and accepts connections only from that container's address; anything else is closed at
+//! once, unread.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use anyhow::{bail, Context};
@@ -29,18 +33,62 @@ impl Drop for SocksProxy {
     }
 }
 
+/// 代理聽在哪、收誰的連線。/ Where a proxy listens and whose connections it takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listen {
+    /// 聽在這個位址（通往瀏覽器容器的那個介面）。/ The address to listen on (the interface towards the browser container).
+    pub bind: IpAddr,
+    /// 只收這些來源。/ The only sources accepted.
+    pub allow: Vec<IpAddr>,
+}
+
+/// 瀏覽器容器（`KASM_BROWSER_HOST`）解析出來的位址 = 允許的來源；聽的位址 = 系統連向它時會用的本機位址（問路由表：
+/// 對它 `connect` 一個 UDP socket 再看 `local_addr`，不送任何封包），本機測試時兩者都是 127.0.0.1。解析不到就是錯誤：
+/// 不能退回「全部都收」。/ The browser container's addresses are the allowed sources, and the listening address is the
+/// local address the system would use to reach it (a route lookup: `connect` a UDP socket and read `local_addr`; no
+/// packet is sent) — both 127.0.0.1 on a developer machine. A name that does not resolve is an error, never "accept all".
+pub async fn listen_for(browser_host: &str) -> anyhow::Result<Listen> {
+    let mut allow: Vec<IpAddr> = tokio::net::lookup_host((browser_host, 0)).await.with_context(|| format!("cannot resolve the browser container ({browser_host})"))?.map(|a| canonical(a.ip())).collect();
+    allow.sort();
+    allow.dedup();
+    let Some(first) = allow.first().copied() else { bail!("the browser container ({browser_host}) has no address") };
+    let probe = tokio::net::UdpSocket::bind(if first.is_ipv4() { "0.0.0.0:0" } else { "[::]:0" }).await.context("route lookup socket")?;
+    probe.connect((first, 9)).await.with_context(|| format!("no route to the browser container ({first})"))?;
+    Ok(Listen { bind: probe.local_addr()?.ip(), allow })
+}
+
+/// `::ffff:a.b.c.d` 當成 IPv4 看。/ An IPv4-mapped address counts as its IPv4 form.
+fn canonical(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(ip),
+        v4 => v4,
+    }
+}
+
+/// 純函式：這個來源收不收。/ Pure: whether a source is accepted.
+pub fn source_allowed(allow: &[IpAddr], peer: IpAddr) -> bool {
+    allow.contains(&canonical(peer))
+}
+
 impl SocksProxy {
-    /// 在 `bind`（例如 `0.0.0.0:0`）開始聽。`lease` 是傳輸 lease（direct-tcpip 不占 session 額度）。
-    /// Start listening on `bind`; `lease` is a transport lease (direct-tcpip takes no session slot).
-    pub async fn start(state: AppState, lease: Lease, bind: &str) -> anyhow::Result<Self> {
-        let listener = TcpListener::bind(bind).await.with_context(|| format!("bind {bind}"))?;
+    /// 照 `listen` 開始聽（port 由系統挑）。`lease` 是傳輸 lease（direct-tcpip 不占 session 額度）。
+    /// Start listening as `listen` says (the system picks the port); `lease` is a transport lease (direct-tcpip takes no session slot).
+    pub async fn start(state: AppState, lease: Lease, listen: &Listen) -> anyhow::Result<Self> {
+        let listener = TcpListener::bind((listen.bind, 0)).await.with_context(|| format!("bind {}", listen.bind))?;
         let port = listener.local_addr()?.port();
+        let allow = listen.allow.clone();
         let lease = Arc::new(lease);
         let resolver = Arc::new(Resolver::default());
         let for_task = lease.clone();
         let accept = tokio::spawn(async move {
             loop {
                 let Ok((client, peer)) = listener.accept().await else { break };
+                // 不是瀏覽器容器來的：直接關掉，什麼都不讀（誰都能來敲，所以只記 debug）。
+                // Not from the browser container: closed unread (anyone can knock, so debug level only).
+                if !source_allowed(&allow, peer.ip()) {
+                    tracing::debug!(%peer, "socks: connection from a source that is not the browser container, closed");
+                    continue;
+                }
                 let (state, lease, resolver) = (state.clone(), for_task.clone(), resolver.clone());
                 tokio::spawn(async move {
                     if let Err(e) = serve(&state, lease, resolver, client, peer).await {
@@ -133,4 +181,30 @@ async fn serve(state: &AppState, lease: Arc<Lease>, resolver: Arc<Resolver>, mut
 /// 回覆：VER REP RSV ATYP(IPv4) BND.ADDR BND.PORT（綁定位址填 0）。/ Reply with a zero bind address.
 async fn reply(client: &mut TcpStream, code: u8) -> std::io::Result<()> {
     client.write_all(&[5, code, 0, 1, 0, 0, 0, 0, 0, 0]).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_listed_sources_are_accepted() {
+        let allow = vec!["172.20.0.5".parse().unwrap()];
+        assert!(source_allowed(&allow, "172.20.0.5".parse().unwrap()));
+        assert!(source_allowed(&allow, "::ffff:172.20.0.5".parse().unwrap()), "the IPv4-mapped form is the same host");
+        assert!(!source_allowed(&allow, "172.20.0.6".parse().unwrap()));
+        assert!(!source_allowed(&allow, "127.0.0.1".parse().unwrap()));
+        assert!(!source_allowed(&[], "172.20.0.5".parse().unwrap()), "an empty list accepts nobody");
+    }
+
+    #[tokio::test]
+    async fn a_local_browser_container_means_loopback_only() {
+        let l = listen_for("127.0.0.1").await.unwrap();
+        assert_eq!(l, Listen { bind: "127.0.0.1".parse().unwrap(), allow: vec!["127.0.0.1".parse().unwrap()] });
+    }
+
+    #[tokio::test]
+    async fn a_browser_container_that_does_not_resolve_is_an_error() {
+        assert!(listen_for("no-such-host.invalid").await.is_err(), "never falls back to accepting everyone");
+    }
 }

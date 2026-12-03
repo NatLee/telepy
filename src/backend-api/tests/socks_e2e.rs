@@ -145,12 +145,86 @@ async fn socks_proxy_reaches_a_lan_service_through_the_device() {
 }
 
 /// 裝置離線：start 回 device_offline（不是卡到逾時後的模糊錯誤）。
+/// 代理只收瀏覽器容器的位址：別的來源一接上就被關掉，SOCKS 握手得不到任何回應，裝置那頭也沒有任何連線出去；
+/// 清單上的來源照常。/ The proxy takes connections only from the browser container's address: any other source is
+/// closed at once, gets no SOCKS answer, and nothing leaves through the device; a listed source works as usual.
+#[tokio::test]
+async fn socks_proxy_only_serves_the_browser_container() {
+    use telepy_server::ssh::socks::{Listen, SocksProxy};
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    // 區網服務：數有幾條連線進來。/ A LAN service that counts the connections it gets.
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let web = l.local_addr().unwrap().port();
+    let counter = hits.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = s.write_all(b"hello").await;
+        }
+    });
+    let edge = lab.machine("edge", &[("ubuntu", &[&lab.service])], true).await;
+    let dev = lab.device(&alice, "edge", &edge).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let state = lab.app.state.clone();
+    let lo: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+
+    // 允許的來源是別的位址（瀏覽器容器在別處）：從本機連 = 不在清單上。/ The allowed source is elsewhere: this machine is not on the list.
+    let lease = state.pool.acquire(&state, dev.reverse_port as i64, "ubuntu").await.unwrap();
+    let closed = SocksProxy::start(state.clone(), lease, &Listen { bind: lo, allow: vec!["192.0.2.10".parse().unwrap()] }).await.unwrap();
+    assert!(socks_connect(closed.port, "127.0.0.1", web).await.is_err(), "no CONNECT for a source that is not the browser container");
+    let mut raw = TcpStream::connect(("127.0.0.1", closed.port)).await.unwrap();
+    let _ = raw.write_all(&[5, 1, 0]).await;
+    let mut answer = [0u8; 2];
+    let got = tokio::time::timeout(Duration::from_secs(5), raw.read(&mut answer)).await.expect("closed, not left hanging");
+    assert!(matches!(got, Ok(0) | Err(_)), "closed without a SOCKS answer: {got:?}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing went out through the device");
+    assert!(closed.alive(), "refusing a stranger does not stop the proxy");
+
+    // 清單上的來源照常。/ A listed source works as before.
+    let lease = state.pool.acquire(&state, dev.reverse_port as i64, "ubuntu").await.unwrap();
+    let open = SocksProxy::start(state.clone(), lease, &Listen { bind: lo, allow: vec![lo] }).await.unwrap();
+    let mut s = socks_connect(open.port, "127.0.0.1", web).await.expect("CONNECT from the listed source");
+    let mut hello = [0u8; 5];
+    s.read_exact(&mut hello).await.unwrap();
+    assert_eq!(&hello, b"hello");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// 找不到瀏覽器容器（名稱解析不到）：開不了 session，錯誤說的是伺服器這邊的問題，沒有任何代理被開出來
+/// （不會退回「誰都收」）。/ The browser container cannot be found: no session, the error names the server-side
+/// problem, and no proxy is opened (never a fallback to accepting everyone).
+#[tokio::test]
+async fn socks_is_not_opened_when_the_browser_container_cannot_be_found() {
+    let Some(mut lab) = Lab::start().await else { return };
+    let kasm = KasmLog::default();
+    let kasm_base = mock_kasm(kasm.clone()).await;
+    lab.reconfigure(|c| {
+        c.kasm_api = kasm_base;
+        c.kasm_host = "no-such-host.invalid".into();
+        c.remote_browser_gc = false;
+    });
+    let alice = lab.user("alice").await;
+    let edge = lab.machine("edge", &[("ubuntu", &[&lab.service])], true).await;
+    let dev = lab.device(&alice, "edge", &edge).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let (status, body) = start_session(&lab, &alice, &dev, "ubuntu").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(body.to_string().contains("remote browser service cannot be reached"), "{body}");
+    assert!(kasm.0.lock().unwrap().is_empty(), "no session was asked for");
+    assert_eq!(lab.app.state.remote_browser.count(), 0);
+    assert!(!edge.logged_in("ubuntu", &lab.service), "the device was not even dialed");
+}
+
 #[tokio::test]
 async fn socks_start_on_an_offline_device_reports_device_offline() {
     let Some(mut lab) = Lab::start().await else { return };
     let kasm_base = mock_kasm(KasmLog::default()).await;
     lab.reconfigure(|c| {
         c.kasm_api = kasm_base;
+        c.kasm_host = "127.0.0.1".into();
         c.hostname = "127.0.0.1".into();
         c.remote_browser_gc = false;
     });
