@@ -16,9 +16,8 @@ import { BookOpen, CircleCheck, CircleX, Settings2, ShieldAlert } from "lucide-r
 import { AuthShell } from "@/components/auth/AuthShell";
 import { DiscreetShell } from "@/components/auth/DiscreetShell";
 import { TapiShell } from "@/components/auth/TapiShell";
-import { ConnectAppAside, ConnectProgress, SCOPE_META } from "@/components/oauth/ConnectFlow";
+import { ConnectAppAside, ConnectProgress, ScopeChip } from "@/components/oauth/ConnectFlow";
 import { CopyButton } from "@/components/ui/CopyButton";
-import { Chip } from "@/components/ui/section";
 import { useI18n } from "@/lib/i18n";
 import { cliHost } from "@/lib/cliClient";
 import type { CliDoneOutcome } from "@/lib/oauthFlow";
@@ -100,18 +99,11 @@ function GrantSummary({ grant }: { grant: OAuthGrant }) {
         <section>
             <h2 className="text-sm text-foreground">{t("oauth.cliDone.canTitle")}</h2>
             <ul className="mt-2 flex flex-wrap gap-1.5">
-                {grant.scopes.map((s) => {
-                    const meta = SCOPE_META[s];
-                    const Icon = meta?.Icon;
-                    return (
-                        <li key={s}>
-                            <Chip tone={meta?.changes ? "warning" : "neutral"}>
-                                {Icon && <Icon aria-hidden />}
-                                {meta ? t(meta.label) : s}
-                            </Chip>
-                        </li>
-                    );
-                })}
+                {grant.scopes.map((s) => (
+                    <li key={s} className="min-w-0 max-w-full">
+                        <ScopeChip scope={s} />
+                    </li>
+                ))}
             </ul>
             <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
                 {grant.tunnels === null ? t("oauth.cliDone.allTunnels") : t("oauth.cliDone.someTunnels", { names: grant.tunnels.map((x) => x.name).join(", ") })}

@@ -118,6 +118,7 @@ pub fn advice(code: &str, server: &str) -> Option<String> {
         "feature_disabled" => Some("The device proxy is turned off for your account. Ask an administrator.".into()),
         "step_up_refused" => Some("This tunnel asks for a fresh verification before every session; the proxy can't give one. Use the web or ssh for it.".into()),
         "token_invalid" | "token_required" => Some(format!("Sign in again: telepy login {server}")),
+        "device_refused_destination" => Some("The device's sshd only forwards to what its PermitOpen lists (or AllowTcpForwarding is off for this account). Use one of those, or ask whoever runs the device.".into()),
         _ => None,
     }
 }
@@ -197,7 +198,8 @@ struct Ctx {
 impl Ctx {
     /// 同一種拒絕只在終端機說一次。/ Say a kind of refusal once in the terminal.
     fn note(&self, code: &str, message: &str) {
-        let key = if code.is_empty() { message.to_string() } else { code.to_string() };
+        // 被裝置拒絕的目的地每一個都說一次（訊息裡有 host:port）。/ Each destination the device refuses is said once (the message names host:port).
+        let key = if code.is_empty() || code == "device_refused_destination" { message.to_string() } else { code.to_string() };
         let Ok(mut said) = self.said.lock() else { return };
         // 目標連不上是日常（關著的 port），不洗版。/ An unreachable target is everyday (a closed port): no noise.
         if code == "connect_failed" || code == "resolve_failed" || said.contains(&key) {
@@ -482,6 +484,7 @@ mod tests {
         assert_eq!(refusal_parts(&Refused { status: 502, body: String::new() }).0, "HTTP 502");
         assert!(advice("token_scope", "https://t.example").unwrap().contains("telepy login https://t.example "));
         assert!(advice("connect_failed", "x").is_none());
+        assert!(advice("device_refused_destination", "x").unwrap().contains("PermitOpen"));
         let e = String::from_utf8(http_error(502, "the device could not connect")).unwrap();
         assert!(e.starts_with("HTTP/1.1 502 Bad Gateway\r\n") && e.ends_with("telepy proxy: the device could not connect\n"), "{e}");
         assert!(e.contains(&format!("Content-Length: {}", "telepy proxy: the device could not connect\n".len())));

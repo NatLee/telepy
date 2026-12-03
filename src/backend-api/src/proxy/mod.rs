@@ -224,6 +224,16 @@ impl ProxySession {
         };
         let channel = match self.lease.device().channel_open_direct_tcpip(target.as_str(), u32::from(port), "127.0.0.1", 0).await {
             Ok(c) => c,
+            // 裝置的 sshd 不准轉到這裡（`PermitOpen`、`AllowTcpForwarding no`、`Match User`）：是裝置的規則，不是連不上。
+            // The device's sshd does not allow this destination (`PermitOpen`, `AllowTcpForwarding no`, a `Match User`
+            // block): the device's own rule, not a failed connection.
+            Err(russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::AdministrativelyProhibited)) => {
+                return Err(ProxyError::new(
+                    StatusCode::FORBIDDEN,
+                    "device_refused_destination",
+                    format!("The device does not allow connections to {host}:{port} (its sshd's PermitOpen or AllowTcpForwarding)."),
+                ))
+            }
             Err(e) => return Err(ProxyError::new(StatusCode::BAD_GATEWAY, "connect_failed", format!("The device could not connect to {host}:{port}: {e}"))),
         };
         self.total.fetch_add(1, Ordering::Relaxed);

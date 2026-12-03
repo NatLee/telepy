@@ -25,7 +25,7 @@ import { Section } from "@/components/ui/section";
 import { ScopeChoices } from "@/components/oauth/ConsentSections";
 import type { MachineCreateResult, NewMachineTokenBody } from "@/hooks/useMachineTokens";
 import { useI18n } from "@/lib/i18n";
-import { MACHINE_DEFAULT_SCOPES, MACHINE_REQUIRED_SCOPES, SCOPE_REACH, firstAccount, machineExamples, toggleMachineScope, type MachineTokenRules } from "@/lib/machineTokens";
+import { MACHINE_DEFAULT_SCOPES, MACHINE_REQUIRED_SCOPES, firstAccount, machineExamples, toggleMachineScope, type MachineTokenRules } from "@/lib/machineTokens";
 import type { TranslationKey } from "@/locales/en";
 import { AccountPicker } from "./AccountPicker";
 import { MachineReach } from "./MachineReach";
@@ -150,10 +150,7 @@ export function MachineTokenCreateDialog({
                             copy={MACHINE_SCOPE_COPY}
                             // 會從裝置再往外連的 scope：那一列一直寫著連到哪裡（勾了變警告色），路徑圖跟著亮。
                             // A scope that goes on from the device says where on its own row, ticked or not (warning tone once ticked), and the path diagram lights up.
-                            rowNote={(s, checked) => {
-                                const to = SCOPE_REACH[s];
-                                return to ? { label: t(to === "lan" ? "machineTokens.reach.rowLan" : "machineTokens.reach.rowInternet"), detail: t("machineTokens.beyond"), warn: checked } : null;
-                            }}
+                            warnBeyond={t("machineTokens.beyond")}
                         />
                         {errors.scopes && <p className="text-xs text-destructive">{errors.scopes}</p>}
                         <MachineReach tunnelName={tunnelName} account={account} scopes={scopes} className="@3xl:hidden" />

@@ -26,7 +26,7 @@ import { Button } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/segmented";
 import { Chip } from "@/components/ui/section";
 import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
-import { SCOPE_META } from "@/components/oauth/ConnectFlow";
+import { SCOPE_META, ScopeCode } from "@/components/oauth/ConnectFlow";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { UNUSED_DAYS, lifeKindFor, scopeAbilities, tokenLanes, tokenLife, type ApiToken, type Lane, type LifeSpot, type TokenLifeKind } from "@/lib/apiTokens";
@@ -133,8 +133,9 @@ export function ApiTokenFlow({ token }: { token?: ApiToken | null }) {
                             <div className="flex flex-wrap items-center gap-1.5 pt-1">
                                 <span className="text-xs text-muted-foreground">{t("tokens.infoScopes")}</span>
                                 {abilities.map((sc) => (
-                                    <Chip key={sc} tone={lane.cut ? "neutral" : "primary"}>
-                                        {SCOPE_META[sc] ? t(SCOPE_META[sc].label) : sc}
+                                    <Chip key={sc} tone={lane.cut ? "neutral" : "primary"} className="flex-wrap whitespace-normal">
+                                        {SCOPE_META[sc] && <span>{t(SCOPE_META[sc].label)}</span>}
+                                        <ScopeCode scope={sc} className="text-[0.6875rem] text-current opacity-75" />
                                     </Chip>
                                 ))}
                             </div>

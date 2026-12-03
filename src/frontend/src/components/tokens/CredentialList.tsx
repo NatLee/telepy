@@ -19,7 +19,7 @@
 import React from "react";
 import { Activity, CalendarClock, Clock3, ListTree, Network, ShieldCheck, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { SCOPE_META } from "@/components/oauth/ConnectFlow";
+import { SCOPE_META, ScopeCode } from "@/components/oauth/ConnectFlow";
 import { useI18n } from "@/lib/i18n";
 import { formatRelativeTime } from "@/lib/relativeTime";
 import type { ViewMode } from "@/lib/viewModes";
@@ -94,7 +94,7 @@ function ScopeStrip({ item, className, stack = false }: { item: CredentialItem; 
                     return (
                         <span
                             key={s}
-                            title={`${label(s)}${on ? "" : ` (${t("tokens.list.scopeMissing")})`}`}
+                            title={`${label(s)} · ${s}${on ? "" : ` (${t("tokens.list.scopeMissing")})`}`}
                             className={cn(
                                 "grid size-[1.375rem] place-items-center rounded-sm [&>svg]:size-3.5",
                                 on ? (item.dim ? "bg-muted text-muted-foreground" : "bg-muted text-foreground/85") : "text-muted-foreground/30"
@@ -121,7 +121,9 @@ function ScopeLines({ item }: { item: CredentialItem }) {
                 return (
                     <li key={s} className="flex min-w-0 items-start gap-1.5 text-xs text-foreground/85">
                         {Icon && <Icon size={12} className="mt-[0.1875rem] shrink-0 text-muted-foreground" aria-hidden />}
-                        <span className="min-w-0 [overflow-wrap:anywhere]">{SCOPE_META[s] ? t(SCOPE_META[s].label) : s}</span>
+                        <span className="min-w-0 [overflow-wrap:anywhere]">
+                            {SCOPE_META[s] ? t(SCOPE_META[s].label) : s} {SCOPE_META[s] && <ScopeCode scope={s} className="text-[0.6875rem]" />}
+                        </span>
                     </li>
                 );
             })}

@@ -119,6 +119,24 @@ All connections of one token (or app) through one tunnel as one device account f
 - Telepy looks again every 10 seconds. A revoked token, a disabled account, a removed share, an account taken off the tunnel, the feature or the site switch turned off: any of these cuts the session.
 - Telepy never looks inside the connections. An HTTPS connection stays encrypted between your program and the site.
 
+## Keeping a device to one destination
+
+A token with `proxy:use` reaches whatever the device can reach: its network, its own localhost and the internet. When a device is only there so programs can get to one service, say a database, tell its sshd so. A leaked token then opens that database and nothing else, which is bad enough.
+
+In the device's `sshd_config`, for the account Telepy logs in as (here `deploy`):
+
+```
+Match User deploy
+    AllowTcpForwarding local
+    PermitOpen postgres:5432
+```
+
+`PermitOpen` takes several `host:port` entries separated by spaces, and `*` as the port. Check the file with `sshd -t`, then restart sshd. Telepy logs in to the device as the account picked for the tunnel or the tunnel token, so a `Match User` block for that account leaves everyone else's forwarding as it was.
+
+**Write the name the program sends.** On a Linux device the name reaches sshd as it was asked for, so `PermitOpen postgres:5432` matches a program asking for `postgres:5432`. On a Mac device Telepy looks the name up first (see Limits), so sshd sees an address: list the IP there, as in `PermitOpen 10.0.0.5:5432`.
+
+A destination the device refuses comes back as `device_refused_destination` with its `host:port`, not as a failed connection.
+
 ## Limits
 
 - TCP only. No UDP and no ping.
@@ -133,6 +151,7 @@ All connections of one token (or app) through one tunnel as one device account f
 | `proxy_disabled` | An administrator turned it off; it is switched back on in Site settings → Device proxy |
 | `token_scope` | Run `telepy login` again (an older sign-in lacks the permission), or make a token with `proxy:use` ticked |
 | `step_up_refused` | That tunnel asks for verification before every session. Use the web or ssh for it |
-| `connect_failed` on every destination | The device's sshd may forbid forwarding. Set `AllowTcpForwarding yes` in its `sshd_config` |
+| `device_refused_destination` | The device's sshd doesn't forward there (`PermitOpen`, or `AllowTcpForwarding` off for that account). Use a destination it lists, or add it in its `sshd_config` |
+| `connect_failed` | Nothing answers at that `host:port` as seen from the device, or a firewall drops it. Try it on the device: `nc -vz host port` |
 | A page loads its text but not its pictures | The page needs more connections than the limit allows. Raise it in Site settings → Device proxy |
 | `telepy proxy` says the port is taken | Pick another with `--port`, or `--port 0` for any free one |
