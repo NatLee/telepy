@@ -140,15 +140,22 @@ async fn the_shared_key_waits_for_every_tunnel_on_the_machine() {
     let Some(lab) = Lab::start().await else { return };
     let app = &lab.app;
     let alice = lab.user("alice").await;
-    let m = legacy_machine(&lab, "twice").await;
+    // ubuntu 是舊裝置的樣子（只有共用金鑰）；ops 已經收隧道自己的金鑰。/ ubuntu is the legacy account, ops accepts tunnel keys.
+    let m = lab.machine("twice", &[("ubuntu", &[]), ("ops", &[&lab.service])], false).await;
+    let dir = m.account_home("ubuntu").join(".ssh");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("authorized_keys"), format!("{}\n", lab.service.public)).unwrap();
     let a1 = lab.device(&alice, "twice-1", &m).await;
     let a2 = lab.device(&alice, "twice-2", &m).await;
     lab.trust_tunnel_key(&a1, "ubuntu").await;
     lab.username(&alice, &a1, "ubuntu").await;
     lab.username(&alice, &a2, "ubuntu").await;
-    // 兩條都釘選同一把 host key（= 同一台機器）；a2 的金鑰還沒授權，所以它登不進去、也還沒驗證。
-    // Both pin the same host key (= the same machine); a2's key is not authorized yet, so it cannot log in.
+    lab.username(&alice, &a2, "ops").await;
+    // 兩條都釘選同一把 host key（= 同一台機器；釘選要登入成功才算，a2 是從 ops 登入的）；a2 的金鑰在 ubuntu 還沒授權，
+    // 所以那個帳號它登不進去、也還沒驗證。/ Both pin the same host key (= the same machine; a pin takes a login, a2's
+    // was as ops); a2's key is not authorized for ubuntu yet, so it cannot log in there.
     assert_eq!(lab.backend_exec(&a1, "ubuntu", "whoami").await.unwrap(), "ubuntu");
+    assert_eq!(lab.backend_exec(&a2, "ops", "whoami").await.unwrap(), "ops");
     assert!(lab.backend_exec(&a2, "ubuntu", "whoami").await.is_err());
 
     // a1 裝好、驗證過、再同步：a2 還沒驗證 → 共用金鑰留著。/ a1 installed + verified + synced: a2 not yet → the shared key stays.

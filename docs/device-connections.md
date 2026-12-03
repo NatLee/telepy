@@ -260,7 +260,7 @@ A device can't tell Telepy users apart: it only sees a service key it trusts. So
 
 Every time the backend connects to a device, it checks the host key the device's sshd presents.
 
-- **First connection**: the key is recorded (trust on first use). Usually that is the backend's own check login right after the device joins.
+- **First login**: the key is recorded (trust on first use) once Telepy has actually logged in. Usually that is the backend's own check login right after the device joins. Reaching the SSH server is not enough: a tunnel pointed at a machine nobody can log in to records nothing, so it cannot take the machine away from its owner.
 - **A different key later**: the handshake is refused, the new key is kept as pending, and the owner and sharees are notified.
 - **What to do**: the owner or an ADMIN opens the tunnel's page, goes to "Keys & identity" → "Device identity", compares the fingerprint with the device and clicks "Trust this key". "Forget" clears the pin, so the next connection records the key afresh.
 

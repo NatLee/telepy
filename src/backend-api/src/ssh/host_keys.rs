@@ -2,7 +2,8 @@
 //!
 //! 後端到裝置的每條連線（終端機、檔案、遠端瀏覽器、遠端桌面、AI、區網掃描…）都經 `ssh::device::connect`，
 //! 握手時在 `check_server_key` 比對：
-//! - 這條隧道還沒有釘選 → 記下這把（`host_key_pinned` 事件），放行。第一次連線通常就是加入時後端自己的驗證登入。
+//! - 這條隧道還沒有釘選 → 握手放行，**登入成功後**才記下這把（`host_key_pinned` 事件）：只是連得到 sshd 不算。
+//!   第一次連線通常就是加入時後端自己的驗證登入。
 //! - 是釘選的那把（或其中一把） → 放行。
 //! - 不一樣 → 拒絕這次連線、記成 rejected（`host_key_mismatch` 事件；第一次見到時通知擁有者與分享者）。
 //!   擁有者 / ADMIN 在隧道詳細資訊確認後（`POST …/host-key/accept`）才改信任新的那把。
@@ -140,6 +141,9 @@ impl HostKeyPins {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {
     Trust,
+    /// 還沒有釘選，這把也不屬於別的帳號：握手放行，登入成功後才釘（[`confirm`]）。
+    /// Nothing pinned and nobody else owns the key: the handshake goes on, the pin waits for a login ([`confirm`]).
+    Unproven,
     /// 與釘選不符（記成 rejected，等擁有者確認）。/ Not the pinned key; recorded for review.
     Changed,
     /// 這把金鑰屬於別的帳號的機器。/ The key belongs to another account's machine.
@@ -151,44 +155,63 @@ pub fn foreign_claimant(others: &[Claimant], user_id: i64) -> Option<&Claimant> 
     others.iter().find(|c| c.user_id != user_id)
 }
 
-/// 握手時的檢查。/ The handshake check.
+/// 握手時的檢查。還沒有釘選時**不在這裡釘**：握手只證明「連得到這台 sshd」，不證明「登得進去」，而釘選等於認領這台
+/// 機器（之後別的帳號的隧道都會被拒）。所以這裡只擋掉已經屬於別的帳號的機器，回 [`Decision::Unproven`]；登入成功後由
+/// [`confirm`] 釘選。
+/// The handshake check. Nothing pinned yet → nothing is pinned here: a handshake proves the sshd can be reached, not
+/// that anyone can log in, and a pin claims the machine (other accounts' tunnels are refused from then on). This only
+/// refuses a machine another account already owns and returns [`Decision::Unproven`]; [`confirm`] pins after a login.
 pub async fn verify(state: &AppState, tunnel_id: i64, reverse_port: u16, key: &KeyInfo) -> anyhow::Result<Decision> {
     let pins = &state.host_keys;
     match judge(&pins.pinned(state, tunnel_id).await?, &key.line) {
         Verdict::Trusted => Ok(Decision::Trust),
         Verdict::FirstUse => {
-            let _w = pins.write.lock().await;
-            // 鎖住後再看一次：同時的第一次連線，前一個可能剛記好。/ Re-check under the lock.
-            pins.cache.remove(&tunnel_id);
-            match judge(&pins.pinned(state, tunnel_id).await?, &key.line) {
-                Verdict::Trusted => return Ok(Decision::Trust),
-                Verdict::Mismatch => return reject(state, tunnel_id, reverse_port, key).await.map(|_| Decision::Changed),
-                Verdict::FirstUse => {}
-            }
-            // 這台機器已經是誰的？/ Whose machine is this already?
             let Some(tunnel) = db::tunnels::by_id(&state.db, tunnel_id).await? else { anyhow::bail!("tunnel {tunnel_id} no longer exists") };
             let others = db::host_keys::claimants(&state.db, &key.line, tunnel_id).await?;
             if let Some(foreign) = foreign_claimant(&others, tunnel.user_id) {
                 refuse_claim(state, &tunnel, reverse_port, key, foreign).await?;
                 return Ok(Decision::Claimed);
             }
-            // 一行加入送來的金鑰要等這一次握手證實：對得上的才算數（來源記成 join），其他的清掉。
-            // Keys the join script sent count only once this handshake proves them: the matching one is pinned
-            // (source join), the rest are dropped.
-            let sent = db::host_keys::unverified_lines(&state.db, tunnel_id).await?;
-            let (source, how) = if sent.contains(&key.line) { ("join", "sent by the install script, confirmed by the first connection") } else { ("first_use", "first use") };
-            db::host_keys::pin(&state.db, tunnel_id, &key.key_type, &key.fingerprint, &key.line, source).await?;
-            db::host_keys::drop_unverified(&state.db, tunnel_id).await?;
-            pins.invalidate(tunnel_id);
-            let same = same_machine_note(&others);
-            state
-                .gateway
-                .event("host_key_pinned", None, Some(reverse_port), Some(tunnel_id), format!("Pinned the device host key {} {} of '{}' ({how}){same}", key.key_type, key.fingerprint, tunnel.host_friendly_name))
-                .await;
-            Ok(Decision::Trust)
+            Ok(Decision::Unproven)
         }
         Verdict::Mismatch => reject(state, tunnel_id, reverse_port, key).await.map(|_| Decision::Changed),
     }
+}
+
+/// 登入成功後：把握手時看到、還沒釘選的那把釘下來。握手到登入之間別的連線可能已經釘了（同一把 → 沿用；另一把 →
+/// 這條連線不能用），機器也可能剛被別的帳號認領，所以在鎖裡重新判斷一次。
+/// After a successful login: pin the key the handshake saw. Another connection may have pinned meanwhile (the same
+/// key → fine; a different one → this connection must not be used) or another account may have claimed the machine,
+/// so everything is judged again under the lock.
+pub async fn confirm(state: &AppState, tunnel_id: i64, reverse_port: u16, key: &KeyInfo) -> anyhow::Result<Decision> {
+    let pins = &state.host_keys;
+    let _w = pins.write.lock().await;
+    pins.cache.remove(&tunnel_id);
+    match judge(&pins.pinned(state, tunnel_id).await?, &key.line) {
+        Verdict::Trusted => return Ok(Decision::Trust),
+        Verdict::Mismatch => return reject(state, tunnel_id, reverse_port, key).await.map(|_| Decision::Changed),
+        Verdict::FirstUse => {}
+    }
+    // 這台機器已經是誰的？/ Whose machine is this already?
+    let Some(tunnel) = db::tunnels::by_id(&state.db, tunnel_id).await? else { anyhow::bail!("tunnel {tunnel_id} no longer exists") };
+    let others = db::host_keys::claimants(&state.db, &key.line, tunnel_id).await?;
+    if let Some(foreign) = foreign_claimant(&others, tunnel.user_id) {
+        refuse_claim(state, &tunnel, reverse_port, key, foreign).await?;
+        return Ok(Decision::Claimed);
+    }
+    // 一行加入送來的金鑰：對得上的來源記成 join，其他的清掉。/ Keys the join script sent: a match is recorded as
+    // source join, the rest are dropped.
+    let sent = db::host_keys::unverified_lines(&state.db, tunnel_id).await?;
+    let (source, how) = if sent.contains(&key.line) { ("join", "sent by the install script, confirmed by the first login") } else { ("first_use", "first login") };
+    db::host_keys::pin(&state.db, tunnel_id, &key.key_type, &key.fingerprint, &key.line, source).await?;
+    db::host_keys::drop_unverified(&state.db, tunnel_id).await?;
+    pins.invalidate(tunnel_id);
+    let same = same_machine_note(&others);
+    state
+        .gateway
+        .event("host_key_pinned", None, Some(reverse_port), Some(tunnel_id), format!("Pinned the device host key {} {} of '{}' ({how}){same}", key.key_type, key.fingerprint, tunnel.host_friendly_name))
+        .await;
+    Ok(Decision::Trust)
 }
 
 /// 「— the same machine as 'x', 'y'」（自己的其他隧道）。/ A note naming the user's other tunnels on this machine.
