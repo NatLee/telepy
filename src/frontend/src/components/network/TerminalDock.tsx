@@ -20,6 +20,7 @@
  * never asked to shrink to nothing).
  */
 import React, { useEffect, useState } from "react";
+import { rememberBrowserStart } from "@/lib/browserStartIntent";
 import Link from "next/link";
 import { ChevronDown, ChevronUp, Globe, Languages, Maximize2, Minimize2, Plus, RotateCw, SquareArrowOutUpRight, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -241,7 +242,8 @@ export function TerminalDock({ sessions, activeKey, size, onSelect, onDuplicate,
                     )}
                     {pageHref && (
                         <Button variant="ghost" size="icon" className="size-8" asChild title={browserActive ? t("network.dock.openBrowserPage") : t("network.dock.openPage")} aria-label={browserActive ? t("network.dock.openBrowserPage") : t("network.dock.openPage")}>
-                            <Link href={pageHref} prefetch={false}>
+                            {/* 瀏覽器分頁的「開成一頁」：留一次性的記號，新頁面才會不問就開始。/ The browser tab's "open as a page": leave the one-time mark so the page starts without asking. */}
+                            <Link href={pageHref} prefetch={false} onClick={() => browserActive && browser && rememberBrowserStart(browser.tunnelId, browser.url)} onAuxClick={() => browserActive && browser && rememberBrowserStart(browser.tunnelId, browser.url)}>
                                 <SquareArrowOutUpRight size={15} />
                             </Link>
                         </Button>

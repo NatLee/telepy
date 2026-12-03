@@ -64,14 +64,18 @@ export interface TerminalContentProps {
     onSideTab?: (tab: SideTab) => void;
     /** 工具箱面板（桌機側欄裡）。/ The toolbox panel (in the desktop side panel). */
     toolbox?: React.ReactNode;
-    /** 遠端瀏覽器一開就打開這個網頁（並自動開始）。/ The remote browser starts on this page, right away. */
+    /** 遠端瀏覽器要打開的網頁（網址帶來的）。/ The page the remote browser is asked to open (from the address). */
     browserStartUrl?: string | null;
+    /** 不問就開始：只有 Telepy 自己的按鈕要的那一次（`lib/browserStartIntent.ts`）；否則面板先問。
+     *  Start without asking: only when Telepy's own button asked for it; otherwise the panel asks first. */
+    browserAutoStart?: boolean;
 }
 
 export type SideTab = "files" | "toolbox";
 
 export function TerminalContent({
     browserStartUrl = null,
+    browserAutoStart = false,
     mainView,
     setMainView,
     connected,
@@ -294,7 +298,7 @@ export function TerminalContent({
                                     username={username}
                                     onActiveChange={setIsBrowserActive}
                                     startUrl={browserStartUrl}
-                                    autoStart={!!browserStartUrl}
+                                    autoStart={!!browserStartUrl && browserAutoStart}
                                     visible={mainView === "browser"}
                                 />
                             )}
