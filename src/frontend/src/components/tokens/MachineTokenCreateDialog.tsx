@@ -3,11 +3,11 @@
 /**
  * 建立通道 token：名稱、裝置上的帳號（只能用這一個；帳號多時 `AccountPicker` 可搜尋、可換頁）、scope（「查看通道」一定有、
  * 不能取消；沒有「管理通道」；文字是通道 token 自己的版本；會從裝置再往外連的 scope 在那一列寫明連到哪裡）、
- * 路徑圖 `MachineReach`（這把 token 到得了哪裡，跟著表單即時變；寬的時候在表單右邊一欄，窄的時候在權限下面）、
+ * 權限地圖 `TokenMap`（每個權限畫在它作用的那一站，跟著表單即時變；寬的時候在表單右邊一欄，窄的時候在權限下面；ⓘ 打開 `TokenGuide`）、
  * 到期（跟個人 token 同一個欄位，規則來自這條通道的 `limits`）。建立後換成「現在就複製」的畫面：祕密只顯示這一次，
  * 下面是外部系統的三種用法（telepy 的環境變數、curl、MCP 設定）。帳號有第二因素時送出前會先確認是你（hook 處理）。
  * Create a tunnel token: name, the account on the device (the only one it may use), scopes (never "Manage tunnels";
- * its own wording; one that goes on from the device says where on its row), the live path diagram `MachineReach`
+ * its own wording; one that goes on from the device says where on its row), the live permission map `TokenMap` (each permission drawn at the stop where it acts; its ⓘ opens `TokenGuide`)
  * (where this token can reach; beside the form when wide, under the permissions when narrow), expiry (the personal token's field, with this tunnel's `limits`).
  * Afterwards the one-time secret view with three ways for the external system to use it. The hook asks to confirm
  * it's you when the account has a factor.
@@ -30,7 +30,7 @@ import { useI18n } from "@/lib/i18n";
 import { MACHINE_DEFAULT_SCOPES, MACHINE_REQUIRED_SCOPES, firstAccount, machineExamples, toggleMachineScope, type MachineTokenRules } from "@/lib/machineTokens";
 import type { TranslationKey } from "@/locales/en";
 import { AccountPicker } from "./AccountPicker";
-import { MachineReach } from "./MachineReach";
+import { TokenMap } from "./TokenMap";
 import { TokenExpiryField } from "./TokenExpiryField";
 
 /** 通道 token 自己的 scope 文字：它不屬於人，所以不說「你的通道 / 你的裝置」。
@@ -136,16 +136,16 @@ export function MachineTokenCreateDialog({
                 </>
             }
         >
-            {/* 寬：表單 + 右邊一欄的路徑圖（黏在上面，勾的時候一直看得到）；窄：圖在權限清單下面。
-                Wide: the form plus the path diagram in a column on the right (it sticks, so it stays in view while ticking); narrow: the diagram sits under the permission list. */}
+            {/* 寬：表單 + 右邊一欄的權限地圖（黏在上面，勾的時候一直看得到）；窄：地圖在權限清單下面。表單只留必要的字，說明在地圖的 ⓘ。
+                Wide: the form plus the permission map in a column on the right (it sticks, so it stays in view while ticking); narrow: the map sits under the permissions. The form keeps only the words it needs; the explaining is behind the map's ⓘ. */}
             <div className="@container min-w-0">
                 <div className="grid items-start gap-6 @3xl:grid-cols-[minmax(0,1fr)_15rem]">
                     <div className="min-w-0 space-y-6">
                         {message && <Callout tone="danger">{message}</Callout>}
-                        <Field label={t("tokens.name")} hint={t("machineTokens.nameHint")} error={errors.name} required>
+                        <Field label={t("tokens.name")} error={errors.name} required>
                             <Input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} placeholder={t("machineTokens.namePlaceholder")} autoFocus />
                         </Field>
-                        <Field label={t("machineTokens.account")} hint={t("machineTokens.accountHint")} error={errors.account} required>
+                        <Field label={t("machineTokens.account")} error={errors.account} required>
                             <AccountPicker accounts={rules.accounts} value={account} onChange={setAccount} label={t("machineTokens.account")} />
                         </Field>
                         <ScopeChoices
@@ -153,19 +153,19 @@ export function MachineTokenCreateDialog({
                             selected={scopes}
                             onToggle={(s) => setScopes((prev) => toggleMachineScope(rules.scopes, prev, s))}
                             locked={MACHINE_REQUIRED_SCOPES}
-                            hint={t("machineTokens.scopesHint")}
+                            hint=""
                             needOne={t("tokens.needOneScope")}
                             copy={MACHINE_SCOPE_COPY}
-                            // 會從裝置再往外連的 scope：那一列一直寫著連到哪裡（勾了變警告色），路徑圖跟著亮。
-                            // A scope that goes on from the device says where on its own row, ticked or not (warning tone once ticked), and the path diagram lights up.
+                            // 在哪裡作用由右邊的地圖畫；過了裝置的權限勾了變警告色。/ The map shows where each acts; past-the-device ones turn warning-toned when ticked.
+                            showWhere={false}
                             warnBeyond={t("machineTokens.beyond")}
                         />
                         {errors.scopes && <p className="text-xs text-destructive">{errors.scopes}</p>}
                         {proxy && <ProxyDestinationsField mode={destMode} text={destText} onMode={setDestMode} onText={setDestText} scopes={scopes} error={errors.proxy_destinations} />}
-                        <MachineReach tunnelName={tunnelName} account={account} scopes={scopes} destinations={shownDestinations} className="@3xl:hidden" />
+                        <TokenMap from={t("machineTokens.lane.machineFrom")} deviceTitle={tunnelName} account={account} scopes={scopes} destinations={shownDestinations} guide="machine" className="@3xl:hidden" />
                         <TokenExpiryField limits={rules.limits} onChange={setExpiresAt} error={errors.expires_at} />
                     </div>
-                    <MachineReach tunnelName={tunnelName} account={account} scopes={scopes} destinations={shownDestinations} className="sticky top-0 hidden @3xl:block" />
+                    <TokenMap from={t("machineTokens.lane.machineFrom")} deviceTitle={tunnelName} account={account} scopes={scopes} destinations={shownDestinations} guide="machine" className="sticky top-0 hidden @3xl:block" />
                 </div>
             </div>
         </Modal>

@@ -107,6 +107,7 @@ export function ScopeChoices({
     needOne,
     locked = [],
     warnBeyond,
+    showWhere = true,
     copy,
 }: {
     scopes: ConsentScope[];
@@ -124,6 +125,8 @@ export function ScopeChoices({
      *  so does the row's icon; the value is its tooltip (tunnel tokens). Every row's title is followed by a note saying
      *  where it acts (`whereNote`), ticked or not, so ticking never changes the list's height. */
     warnBeyond?: string;
+    /** false = 不寫「在哪裡發生」的附註（token 對話框：旁邊的權限地圖已經畫出來）。/ false = no "where it acts" note (the token dialogs' map draws it). */
+    showWhere?: boolean;
     /** 換掉某些 scope 的名稱與說明（通道 token 不屬於人，不能寫「你的通道」）。
      *  Other names and descriptions for some scopes (a tunnel token is nobody's, so "your tunnels" would be wrong). */
     copy?: Readonly<Record<string, { label: TranslationKey; description: TranslationKey }>>;
@@ -160,7 +163,7 @@ export function ScopeChoices({
                                     const checked = fixed || selected.includes(s.name);
                                     const text = copy?.[s.name] ?? meta;
                                     const description = text ? t(text.description) : s.description;
-                                    const noteKey = whereNote(s.name);
+                                    const noteKey = showWhere ? whereNote(s.name) : null;
                                     const beyond = scopeBeyond(s.name) !== null;
                                     const warn = warnBeyond !== undefined && beyond && checked;
                                     const note = noteKey ? { label: t(noteKey), detail: beyond && warnBeyond ? warnBeyond : undefined } : null;

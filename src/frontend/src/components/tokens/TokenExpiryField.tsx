@@ -48,7 +48,7 @@ export function TokenExpiryField({ limits, onChange, error }: { limits: TokenLim
         onChange(ready);
     }, [ready, onChange]);
     return (
-        <Section as="h2" title={t("tokens.expiry")} description={maxDays > 0 ? `${t("tokens.expiryHint")} ${t("tokens.expiryLimit", { days: maxDays })}` : limits !== null && !allowNever ? `${t("tokens.expiryHint")} ${t("tokens.expiryNoNever")}` : t("tokens.expiryHint")}>
+        <Section as="h2" title={t("tokens.expiry")} description={maxDays > 0 ? t("tokens.expiryLimit", { days: maxDays }) : limits !== null && !allowNever ? t("tokens.expiryNoNever") : undefined}>
             {/* 窄的時候排成三欄（六個選項擠一列會把字折成三行）；用 container query，放大顯示時也對。
                 Three columns when narrow (six choices in one row fold their labels into three lines); a container query, so it also holds at larger display sizes. */}
             <div className="@container">

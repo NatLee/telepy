@@ -16,7 +16,6 @@ import { Segmented } from "@/components/ui/segmented";
 import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "@/lib/i18n";
 import { MAX_DESTINATIONS, parseDestinations } from "@/lib/proxyDestinations";
-import { cn } from "@/lib/utils";
 
 export function ProxyDestinationsField({
     mode,
@@ -42,7 +41,8 @@ export function ProxyDestinationsField({
         </code>
     );
     return (
-        <Section as="h3" title={t("tokens.dest.title")} description={t("tokens.dest.hint")}>
+        // 字少：標題 + 選擇 + 輸入框 + 一行格式；為什麼與怎麼比對在權限地圖的 ⓘ。/ Few words: title, choice, box, one format line; the why and how are behind the map's ⓘ.
+        <Section as="h3" title={t("tokens.dest.title")}>
             <Segmented
                 fullWidth
                 size="sm"
@@ -59,7 +59,7 @@ export function ProxyDestinationsField({
                     <Textarea
                         value={text}
                         onChange={(e) => onText(e.target.value)}
-                        rows={3}
+                        rows={2}
                         spellCheck={false}
                         autoCapitalize="off"
                         autoCorrect="off"
@@ -69,26 +69,20 @@ export function ProxyDestinationsField({
                         aria-invalid={parsed.invalid.length > 0 || parsed.tooMany || undefined}
                         data-testid="proxy-destinations"
                     />
-                    <p className="text-xs leading-relaxed text-muted-foreground">{t("tokens.dest.format")}</p>
+                    <p className="text-xs leading-relaxed text-muted-foreground">{t("tokens.dest.formatShort")}</p>
                     {parsed.invalid.length > 0 && <p className="text-xs text-destructive">{t("tokens.dest.invalid", { list: parsed.invalid.join(", ") })}</p>}
                     {parsed.tooMany && <p className="text-xs text-destructive">{t("tokens.dest.tooMany", { count: MAX_DESTINATIONS })}</p>}
-                    {!parsed.invalid.length && !parsed.tooMany && parsed.list.length > 0 && (
-                        <p className="text-xs text-muted-foreground">{t("tokens.dest.count", { count: parsed.list.length })}</p>
-                    )}
                 </div>
-            ) : (
-                <p className="text-xs leading-relaxed text-muted-foreground">{t("tokens.dest.anyHint")}</p>
-            )}
+            ) : null}
             {error && <p className="text-xs text-destructive">{error}</p>}
-            {/* 不受清單限制的：一直寫著；勾了的話用警告色。/ What the list does not limit: always said, warning-toned when ticked. */}
-            <p className={cn("flex items-start gap-1.5 text-xs leading-relaxed", unlimited.length ? "text-warning" : "text-muted-foreground")} data-testid="proxy-destinations-scope">
-                {unlimited.length > 0 && <TriangleAlert size={12} className="mt-0.5 shrink-0" aria-hidden />}
-                <span>
-                    {unlimited.length > 0
-                        ? tn("tokens.dest.notBrowserTicked", { list: <>{unlimited.map((s, i) => [i > 0 ? " · " : null, code(s)])}</> })
-                        : tn("tokens.dest.notBrowser", { browser: code("browser:use"), scan: code("network:scan") })}
-                </span>
-            </p>
+            {/* 只在清單模式又勾了瀏覽器 / 掃描時提醒：它們不受清單限制（平常的說明在 ⓘ）。
+                Only when a list is on and the browser / scan is ticked: they are not limited by it (the general note is behind the ⓘ). */}
+            {mode === "only" && unlimited.length > 0 && (
+                <p className="flex items-start gap-1.5 text-xs leading-relaxed text-warning" data-testid="proxy-destinations-scope">
+                    <TriangleAlert size={12} className="mt-0.5 shrink-0" aria-hidden />
+                    <span>{tn("tokens.dest.notBrowserTicked", { list: <>{unlimited.map((s, i) => [i > 0 ? " · " : null, code(s)])}</> })}</span>
+                </p>
+            )}
         </Section>
     );
 }
