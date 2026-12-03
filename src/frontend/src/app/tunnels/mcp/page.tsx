@@ -24,6 +24,8 @@ import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
 import { useMcpPage } from "@/hooks/useMcpPage";
 import { SCOPES } from "@/lib/aiAccess";
+import { ScopeCode } from "@/components/oauth/ConnectFlow";
+import { whereNote } from "@/lib/scopeWhere";
 
 type ClientId = "claudeCode" | "claudeApp" | "other";
 
@@ -134,9 +136,15 @@ export default function McpPage() {
                             {SCOPES.map((s) => (
                                 <li key={s.scope} className="px-4 py-3 text-sm sm:flex sm:items-start sm:gap-4">
                                     <div className="min-w-0 sm:w-1/2">
-                                        <p className="text-foreground">{t(s.label)}</p>
+                                        {/* 名稱 · 在哪裡發生 ……… 代號（跟權限清單其他地方一樣）。/ Name · where it acts ……… code, as everywhere else. */}
+                                        <p className="flex items-start gap-3">
+                                            <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+                                                <span className="text-foreground">{t(s.label)}</span>
+                                                {whereNote(s.scope) && <span className="text-xs text-muted-foreground">{t(whereNote(s.scope)!)}</span>}
+                                            </span>
+                                            <ScopeCode scope={s.scope} className="shrink-0" />
+                                        </p>
                                         <p className="text-xs text-muted-foreground">{t(s.description)}</p>
-                                        <p className="mt-1 font-mono text-xs text-muted-foreground/80">{s.scope}</p>
                                     </div>
                                     <div className="mt-2 flex flex-wrap gap-1.5 sm:mt-0 sm:flex-1">
                                         {s.tools.map((tool) => (
@@ -144,6 +152,12 @@ export default function McpPage() {
                                                 {tool}
                                             </code>
                                         ))}
+                                        {/* proxy:use 沒有 MCP 工具：說它走哪裡，不留白。/ proxy:use has no MCP tools: say where it goes instead of a blank. */}
+                                        {s.tools.length === 0 && (
+                                            <p className="text-xs text-muted-foreground">
+                                                {tn("mcp.noTools", { path: code("/ws/proxy/") })}
+                                            </p>
+                                        )}
                                     </div>
                                 </li>
                             ))}

@@ -1708,6 +1708,12 @@ pub const FAKE_CLI_CLIENTS: &str = "2026-12-03-fake-cli-clients";
 /// summaries don't start from zero.
 pub const API_CALL_HOURLY: &str = "2026-12-03-api-call-hourly";
 
+/// 通道 token 不再能拿 `network:scan`（掃描要 owner / ADMIN，通道 token 只有 VIEW，從來沒用得上）：從已經發出去的
+/// 通道 token 的 scope 裡拿掉，清單上就不會再列出一個永遠被拒的權限。
+/// Tunnel tokens no longer carry `network:scan` (scans need owner or ADMIN, a tunnel token only has VIEW, so it never
+/// worked): it is taken out of the tokens already issued, so their lists stop showing a permission that is always refused.
+pub const TUNNEL_TOKEN_NO_SCAN: &str = "2026-12-04-tunnel-token-no-scan";
+
 async fn applied(pool: &SqlitePool, name: &str) -> sqlx::Result<bool> {
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_data_migration WHERE name = ?").bind(name).fetch_one(pool).await?;
     Ok(n > 0)
@@ -1725,7 +1731,30 @@ pub async fn run_data_migrations(pool: &SqlitePool) -> anyhow::Result<()> {
     proxy_on_by_default(pool).await?;
     shareable_groups(pool).await?;
     roles_and_groups(pool).await?;
-    api_call_hourly(pool).await
+    api_call_hourly(pool).await?;
+    tunnel_token_no_scan(pool).await
+}
+
+async fn tunnel_token_no_scan(pool: &SqlitePool) -> anyhow::Result<()> {
+    if applied(pool, TUNNEL_TOKEN_NO_SCAN).await? {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, scope FROM telepy_api_token WHERE machine_tunnel_id IS NOT NULL").fetch_all(&mut *tx).await?;
+    let mut changed = 0u64;
+    for (id, scope) in rows {
+        let kept: Vec<&str> = scope.split_whitespace().filter(|s| *s != "network:scan").collect();
+        if kept.len() == scope.split_whitespace().count() {
+            continue;
+        }
+        changed += sqlx::query("UPDATE telepy_api_token SET scope = ? WHERE id = ?").bind(kept.join(" ")).bind(id).execute(&mut *tx).await?.rows_affected();
+    }
+    sqlx::query("INSERT INTO telepy_data_migration (name, applied_at) VALUES (?, ?)").bind(TUNNEL_TOKEN_NO_SCAN).bind(crate::util::now_db()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    if changed > 0 {
+        tracing::info!(changed, "data migration: network:scan taken out of tunnel tokens (they could never scan)");
+    }
+    Ok(())
 }
 
 async fn api_call_hourly(pool: &SqlitePool) -> anyhow::Result<()> {
@@ -2078,6 +2107,30 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[tokio::test]
+    async fn tunnel_tokens_lose_network_scan_once_and_personal_tokens_keep_it() {
+        let db = Db::open_memory().await.unwrap();
+        ensure_schema(&db.write).await.unwrap();
+        sqlx::query("DELETE FROM telepy_data_migration WHERE name = ?").bind(TUNNEL_TOKEN_NO_SCAN).execute(&db.write).await.unwrap();
+        let now = crate::util::now_db();
+        for (id, scope, machine) in [
+            (1, "tunnels:read network:scan ssh:exec", Some(5)),
+            (2, "tunnels:read ssh:files", Some(5)),
+            (3, "tunnels:read network:scan", None),
+        ] {
+            sqlx::query("INSERT INTO telepy_api_token (id, user_id, name, prefix, token_hash, scope, expires_at, created_at, machine_tunnel_id) VALUES (?, 1, 't', 'tpt_x', ?, ?, '2099-01-01 00:00:00.000000', ?, ?)")
+                .bind(id).bind(format!("hash{id}")).bind(scope).bind(&now).bind(machine).execute(&db.write).await.unwrap();
+        }
+        ensure_schema(&db.write).await.unwrap();
+        let scopes: Vec<String> = sqlx::query_scalar("SELECT scope FROM telepy_api_token ORDER BY id").fetch_all(&db.read).await.unwrap();
+        assert_eq!(scopes, ["tunnels:read ssh:exec", "tunnels:read ssh:files", "tunnels:read network:scan"]);
+        // 只跑一次：之後放回去的不會再被拿掉。/ Runs once: put back afterwards, it stays.
+        sqlx::query("UPDATE telepy_api_token SET scope = 'tunnels:read network:scan' WHERE id = 1").execute(&db.write).await.unwrap();
+        ensure_schema(&db.write).await.unwrap();
+        let first: String = sqlx::query_scalar("SELECT scope FROM telepy_api_token WHERE id = 1").fetch_one(&db.read).await.unwrap();
+        assert_eq!(first, "tunnels:read network:scan");
     }
 
     #[tokio::test]

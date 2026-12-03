@@ -21,7 +21,8 @@ import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
 
 const ALL_PERSONAL = ["tunnels:read", "tunnels:manage", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use"];
-const ALL_MACHINE = ["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use"];
+// 通道 token 沒有 network:scan（掃描要 owner / ADMIN）。/ No network:scan for a tunnel token (scans need owner or ADMIN).
+const ALL_MACHINE = ["tunnels:read", "ssh:exec", "ssh:files", "browser:use", "proxy:use"];
 
 const LEGEND: { icon: React.ReactNode; title: TranslationKey; body: TranslationKey }[] = [
     { icon: <Server size={14} />, title: "tokens.guide.telepy", body: "tokens.guide.telepyBody" },
@@ -101,7 +102,7 @@ export function TokenGuide({ kind, isOpen, onClose }: { kind: "personal" | "mach
                             <FlowNode icon={Globe} title="google.com:443" state="waiting" stateText={t("tokens.guide.untouched")} />
                         </FlowPath>
                     </div>
-                    <p className="mt-2.5 text-xs leading-relaxed text-muted-foreground">{tn("tokens.guide.destNot", { browser: code("browser:use"), scan: code("network:scan") })}</p>
+                    <p className="mt-2.5 text-xs leading-relaxed text-muted-foreground">{kind === "personal" ? tn("tokens.guide.destNot", { browser: code("browser:use"), scan: code("network:scan") }) : tn("tokens.guide.destNotMachine", { browser: code("browser:use") })}</p>
                 </section>
 
                 <p className="border-t border-border pt-4 text-sm leading-relaxed text-muted-foreground">{t(kind === "personal" ? "tokens.guide.personal" : "tokens.guide.machine")}</p>
