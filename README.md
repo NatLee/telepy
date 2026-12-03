@@ -143,6 +143,7 @@ Once the tunnel shows **Online**, the terminal, files, desktop and browser butto
 ### Going to production
 
 - Put an HTTPS proxy in front of Telepy and set the web address, either in `.env` or later under **Site settings → Server**.
+- Tell Telepy which proxy to believe: put the proxy's address in `TRUSTED_PROXY_IPS` in `.env`. Forwarded headers from anywhere else are ignored, so nobody gets to pick the address their sign-in is recorded under.
 - Make the SSH gateway port reachable from your devices.
 - If your web name sits behind a proxy that only carries web traffic (a CDN, an HTTP load balancer, Cloudflare's orange cloud), SSH can't get through it, however politely it asks. Give SSH a name of its own under **Site settings → Server → SSH host**, or let devices use the web port.
 - **Server health** tells you whether visitors' real addresses survive the trip through your proxies.
@@ -162,6 +163,7 @@ A few values have to live in `.env` because the stack needs them before it start
 | `WEB_SERVER_PORT`         | `8787`      | Port for the web interface, the API and WebSockets              |
 | `REVERSE_SERVER_SSH_PORT` | `24242`     | Port devices dial for their tunnel                              |
 | `PROJECT_NAME`            | `main`      | Suffix for container names, so several stacks fit on one host   |
+| `TRUSTED_PROXY_IPS`       | nobody      | Addresses of the proxies in front of Telepy whose forwarded headers are believed |
 | `DEBUG`                   | `false`     | Debug logging                                                   |
 | `GEOIP_DIR` / `OUI_DIR`   | in the data folder | Where the offline IP-location and network-vendor lists are kept |
 

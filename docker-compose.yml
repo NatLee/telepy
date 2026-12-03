@@ -9,16 +9,35 @@ services:
 
   traefik:
     <<: [ *common-networks, *common-restart ]
-    # v3.0.x 世代有多個 WebSocket 相關修正（rc 期間曾有 60s 斷線 bug）；升到目前穩定版，
-    # 並搭配 traefik.yml 的 readTimeout: 0（v3 預設 60s 會切長連線）。
-    # The v3.0.x era shipped several WebSocket fixes; pin current stable and pair with
-    # readTimeout: 0 in traefik.yml (the v3 default of 60s kills long-lived connections).
+    # v3.0.x 世代有多個 WebSocket 相關修正（rc 期間曾有 60s 斷線 bug）；升到目前穩定版。
+    # The v3.0.x era shipped several WebSocket fixes; pin current stable.
     image: traefik:v3.7.6
     container_name: telepy-traefik-${PROJECT_NAME:-main}
+    # Traefik 的靜態設定寫在這裡（命令列參數），不用設定檔：兩者只能擇一（Traefik 文件：file / CLI / env 互斥），
+    # 而信任哪些上游代理每個部署都不一樣，要能從 .env 帶進來。
+    # Traefik's static configuration lives here as arguments, not in a file: Traefik takes one or the other, never
+    # both, and which upstream proxies to trust differs per deployment, so it has to come from .env.
     command:
-      - "--configFile=/etc/traefik/traefik.yml"
+      - "--log.level=INFO"
+      - "--entryPoints.web.address=:80"
+      # 轉送標頭（X-Forwarded-For / -Proto / -Host、X-Real-IP）只信 TRUSTED_PROXY_IPS 列的上游代理；其他來源帶來的
+      # 一律改寫成 Traefik 實際看到的值，所以訪客不能自己指定登入紀錄與密碼次數上限看到的位址。空的 = 誰都不信
+      # （Traefik 直接面對訪客時就該這樣）。前面有終結 TLS 的代理時要列出它，否則後端看到的永遠是 http。
+      # Forwarded headers are believed only from the upstream proxies in TRUSTED_PROXY_IPS; from anyone else they are
+      # overwritten with what Traefik itself saw, so a visitor cannot pick the address the sign-in history and the
+      # password limit see. Empty = nobody (right when Traefik faces visitors directly). List the proxy that
+      # terminates TLS in front of this one, or the backend only ever sees http.
+      - "--entryPoints.web.forwardedHeaders.trustedIPs=${TRUSTED_PROXY_IPS:-}"
+      # WebSocket 長連線保護：Traefik v3 起 readTimeout 預設 60s（v2 為無限制），會把「單一 request 讀取超過 60 秒」
+      # 的連線切斷——長壽命的 WS（terminal / notifications）與大檔上傳都可能中招。設為 0 還原 v2 行為；idleTimeout
+      # 維持預設 180s 即可（前端各 WS 均有 ≤25s 的應用層心跳）。
+      # WebSocket keep-alive: Traefik v3 changed the default readTimeout from unlimited to 60s, which can kill
+      # long-lived connections (WS, large uploads) mid-flight. 0 restores the v2 behaviour; idleTimeout stays at its
+      # 180s default (all our sockets heartbeat every ≤25s).
+      - "--entryPoints.web.transport.respondingTimeouts.readTimeout=0s"
+      - "--entryPoints.web.transport.respondingTimeouts.writeTimeout=0s"
+      - "--providers.file.filename=/etc/traefik/dynamic.yml"
     volumes:
-      - ./src/configs/traefik/traefik.yml:/etc/traefik/traefik.yml:ro
       - ./src/configs/traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
     ports:
       - "${WEB_SERVER_PORT}:80"
