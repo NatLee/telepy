@@ -715,7 +715,9 @@ telepy api activity --all --user bob       # admins: everyone's, or one person's
 
 - Writes made with a token (sharing, labels, LAN hosts, ending sessions…) also leave a `token_call` entry in the tunnel's **Logs**.
 - Log rows are written in batches in the background. If the queue is full, calls are dropped and counted; requests never wait.
-- Rows are kept for 90 days, 200,000 rows at most, and go with a deleted user.
+- Every call keeps its own row and time; calls are never merged. Rows are kept for 90 days and go with a deleted user.
+- Each token or sign-in keeps its latest 20,000 rows, so a busy one (a machine token polling every second) only pushes out its own old rows, never anyone else's. Its oldest successful reads go first; failures and changes stay longest.
+- Counts don't depend on those rows: **Call volume** above the activity list, and the per-token summaries, read hourly counts kept for 400 days. Pick a period (24 h to 90 days) to see calls and failures over time and the most-called routes.
 - The call log is not hash-chained: it is high-volume, and deleting one person's rows would break a chain. The `token_call` events in **Logs** are chained.
 
 ## Environment variables

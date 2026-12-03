@@ -1,9 +1,11 @@
 //! 委派 token 呼叫紀錄的寫入端：請求路徑上只做一次 `try_send`（有界 channel），背景 task 每秒或每 500 筆批次寫入
-//! （`db::api_calls::insert_batch`）。channel 滿了就丟掉並計數，永遠不讓請求等 DB。
+//! （`db::api_calls::insert_batch`，同一個 transaction 也寫每小時彙總）。channel 滿了就丟掉並計數，永遠不讓請求等 DB。
+//! 修剪也在這裡：每個憑證各自的列數上限，見 `db::api_calls`。
 //! The writer of the delegated-token call log: the request path only does one `try_send` into a bounded channel; a
 //! background task writes batches every second or every 500 calls. A full channel drops the call and counts it —
 //! a request never waits on the database.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,6 +13,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 pub use crate::db::api_calls::NewCall;
+use crate::db::api_calls::{Cred, ROWS_PER_CREDENTIAL};
 use crate::db::Db;
 
 /// channel 容量。/ Channel capacity.
@@ -66,14 +69,22 @@ impl ApiCalls {
     }
 }
 
-async fn write(db: &Db, batch: &mut Vec<NewCall>) {
+/// 寫一批。每跨過 1000 列修剪一次：這段期間寫過的每個憑證各自修剪（`ROWS_PER_CREDENTIAL`），再做全站的最後防線。
+/// Write a batch. Every 1000 rows it trims: each credential written since the last trim on its own
+/// (`ROWS_PER_CREDENTIAL`), then the site-wide backstop.
+async fn write(db: &Db, batch: &mut Vec<NewCall>, touched: &mut HashSet<Cred>) {
     if batch.is_empty() {
         return;
     }
+    touched.extend(batch.iter().filter_map(|c| c.token_id.map(Cred::Token).or(c.grant_id.map(Cred::Grant))));
     match crate::db::api_calls::insert_batch(db, batch).await {
         Ok(max) => {
-            // 偶爾修剪（跨過 1000 的倍數時）。/ Trim now and then (when crossing a multiple of 1000).
             if max / 1000 != (max - batch.len() as i64) / 1000 {
+                for cred in touched.drain() {
+                    if let Err(e) = crate::db::api_calls::trim_credential(db, cred, ROWS_PER_CREDENTIAL).await {
+                        tracing::warn!(error = %e, "cannot trim a credential's API call log");
+                    }
+                }
                 if let Err(e) = crate::db::api_calls::trim(db, max).await {
                     tracing::warn!(error = %e, "cannot trim the API call log");
                 }
@@ -93,6 +104,7 @@ fn take(m: Msg, batch: &mut Vec<NewCall>, flushes: &mut Vec<oneshot::Sender<()>>
 
 async fn writer(db: Db, mut rx: mpsc::Receiver<Msg>) {
     let mut batch: Vec<NewCall> = Vec::with_capacity(BATCH);
+    let mut touched: HashSet<Cred> = HashSet::new();
     loop {
         // 等第一筆，再收一秒內（或滿 500 筆）的其他筆。/ Wait for the first message, then gather for up to a second.
         let Some(first) = rx.recv().await else { break };
@@ -105,10 +117,10 @@ async fn writer(db: Db, mut rx: mpsc::Receiver<Msg>) {
                 Ok(None) | Err(_) => break,
             }
         }
-        write(&db, &mut batch).await;
+        write(&db, &mut batch, &mut touched).await;
         for done in flushes {
             let _ = done.send(());
         }
     }
-    write(&db, &mut batch).await;
+    write(&db, &mut batch, &mut touched).await;
 }

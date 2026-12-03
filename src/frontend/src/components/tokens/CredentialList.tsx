@@ -199,18 +199,20 @@ function Expiry({ item }: { item: CredentialItem }) {
 
 /** 「24 小時 3 · 7 天 12」，有錯誤時多一行警告。/ "3 in 24 h · 12 in 7 days", plus a warning line on errors. */
 function Calls({ item, stacked = false }: { item: CredentialItem; stacked?: boolean }) {
-    const { t } = useI18n();
+    const { t, locale } = useI18n();
     const c = item.calls;
+    // 機器 token 的數字很大：加千分位。/ Machine tokens make big numbers: group the digits.
+    const n = (v: number) => v.toLocaleString(locale);
     if (!c || c.calls_7d === 0) return <span className="text-muted-foreground">{t("tokens.list.noCalls")}</span>;
     return (
         <span className="tabular-nums">
-            <span className={stacked ? "block" : undefined}>{t("tokens.list.calls24h", { count: c.calls_24h })}</span>
+            <span className={stacked ? "block" : undefined}>{t("tokens.list.calls24h", { count: n(c.calls_24h) })}</span>
             {!stacked && " · "}
-            <span className={stacked ? "block text-muted-foreground" : undefined}>{t("tokens.list.calls7d", { count: c.calls_7d })}</span>
+            <span className={stacked ? "block text-muted-foreground" : undefined}>{t("tokens.list.calls7d", { count: n(c.calls_7d) })}</span>
             {/* 表格欄窄、上一行已經說了 7 天，錯誤用短句。/ The table column is narrow and the line above says 7 days: a short phrase. */}
             {c.errors_7d > 0 && (
-                <span className="block text-warning" title={t("tokens.callErrors", { count: c.errors_7d })}>
-                    {stacked ? t("tokens.list.errors", { count: c.errors_7d }) : t("tokens.callErrors", { count: c.errors_7d })}
+                <span className="block text-warning" title={t("tokens.callErrors", { count: n(c.errors_7d) })}>
+                    {stacked ? t("tokens.list.errors", { count: n(c.errors_7d) }) : t("tokens.callErrors", { count: n(c.errors_7d) })}
                 </span>
             )}
         </span>
