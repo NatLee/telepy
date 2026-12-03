@@ -7,6 +7,7 @@
  * editor (the delta sent on Save), the name / description dialog, and the one-line "roles decide features, groups decide sharing" note at the
  * top of each page (linking to the other one).
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { Building2, Plus, Search, type LucideIcon } from "lucide-react";
@@ -199,7 +200,7 @@ export function AdminGroupList<T extends { id: number; name: string; members: nu
             )}
             {items.length >= 2 && <ListControls sort={sort} onSort={setSort} pager={pager} />}
             {items.length === 0 && <p className="px-2.5 py-1 text-xs text-muted-foreground">{emptyText}</p>}
-            {items.length > 0 && shown.length === 0 && <p className="px-2.5 py-1 text-xs text-muted-foreground">{t("access.noMatch")}</p>}
+            {items.length > 0 && shown.length === 0 && <NoMatch className="px-2.5 py-1 text-xs">{t("access.noMatch")}</NoMatch>}
             <div className="space-y-0.5">
                 {pinned && (
                     <div className="border-b border-border/70 pb-0.5">{row(pinned, true)}</div>

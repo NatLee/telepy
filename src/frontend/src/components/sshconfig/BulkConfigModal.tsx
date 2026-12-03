@@ -9,6 +9,7 @@
  * tunnels page shows / a group) → one command or by hand → my keys on each device (with one-click add) → connect.
  * The accounts mode and the transport sit in the fixed toolbar.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { Check, ChevronDown, FileCode2, FolderPlus, KeyRound, Loader2, Search, UserRound } from "lucide-react";
@@ -355,7 +356,7 @@ export function BulkConfigModal({ onClose, tunnels, health, groups, shownIds }: 
                                         );
                                     })}
                                 </ul>
-                                {filtered.length === 0 && <p className="py-2 text-center text-sm text-muted-foreground">{t("config.bulk.noMatch")}</p>}
+                                {filtered.length === 0 && <NoMatch className="py-2 text-center">{t("config.bulk.noMatch")}</NoMatch>}
                                 {collapsed && (
                                     <Button type="button" variant="ghost" size="sm" className="w-full text-primary hover:text-primary" onClick={() => setExpanded(true)}>
                                         <ChevronDown /> {t("config.bulk.showAll", { count: filtered.length })}

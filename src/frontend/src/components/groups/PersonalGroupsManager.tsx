@@ -7,6 +7,7 @@
  * tunnels using each, new / edit / delete; member changes and deletes of a shared group preview the impact first.
  * `detailed` = the page version: member names and tunnels spelled out.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useState } from "react";
 import Link from "next/link";
 import { CirclePause, Pencil, Plus, Trash2, User } from "lucide-react";
@@ -140,7 +141,7 @@ export function PersonalGroupsSection({
             {groups.length === 0 ? (
                 <p className="text-sm text-muted-foreground">{t("personalGroups.none")}</p>
             ) : shown.length === 0 ? (
-                <p className="text-sm text-muted-foreground">{t("access.noMatch")}</p>
+                <NoMatch>{t("access.noMatch")}</NoMatch>
             ) : (
                 <ul className="divide-y divide-border/70 rounded-xl ring-1 ring-inset ring-border/80" data-refresh-list>
                     {pageSlice(shown, pager.page, pager.size).map((g) => {

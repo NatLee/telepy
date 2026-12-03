@@ -4,6 +4,7 @@
  * 通道列表頁：統計兼篩選方塊、搜尋、卡片 / 清單檢視、WebSocket 即時狀態、動作選單與彈窗。
  * Tunnels list page: stat/filter tiles, search, card / list views, live WebSocket status, actions menu and modals.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -337,7 +338,7 @@ export default function TunnelsPage() {
                         {visible.length === 0 ? (
                             <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-input bg-card p-12 text-center">
                                 <SearchX size={32} className="text-muted-foreground/60" aria-hidden />
-                                <p className="text-sm text-muted-foreground">{t("tunnels.noMatch")}</p>
+                                <NoMatch>{t("tunnels.noMatch")}</NoMatch>
                                 <Button variant="outline" size="sm" onClick={clearFilters}>{t("tunnels.clearFilters")}</Button>
                             </div>
                         ) : grouped && viewMode === "card" ? (

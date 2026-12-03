@@ -10,6 +10,7 @@
  * Roles page (linked from here); groups for sharing never appear here. The info
  * button opens the two-lane explainer. Resolution lives in lib/features.ts (same rules as the backend, tested).
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useState } from "react";
 import Link from "next/link";
 import { ArrowLeftRight, BadgeCheck, Ban, BookOpen, Check, Clapperboard, FolderOpen, Globe, Info, KeyRound, KeySquare, MonitorPlay, Plug, Plus, ScreenShare, Search, Server, Share2, Shield, ShieldCheck, TerminalSquare, User, Users, Waypoints, Webhook, Wrench, X, type LucideIcon } from "lucide-react";
@@ -256,7 +257,7 @@ function RoleSubjects({ policy, current, onPick }: { policy: AccessPolicy; curre
             {policy.groups.length >= SEARCH_FROM && <SearchBox value={query} onChange={setQuery} label={t("roles.search")} />}
             {policy.groups.length >= 2 && <ListControls sort={sort} onSort={setSort} pager={pager} />}
             {policy.groups.length === 0 && <p className="px-2.5 py-1 text-xs text-muted-foreground">{t("access.noGroups")}</p>}
-            {policy.groups.length > 0 && roles.length === 0 && <p className="px-2.5 py-1 text-xs text-muted-foreground">{t("access.noMatch")}</p>}
+            {policy.groups.length > 0 && roles.length === 0 && <NoMatch className="px-2.5 py-1 text-xs">{t("access.noMatch")}</NoMatch>}
             <div className="space-y-0.5">
                 {pinned && <div className="border-b border-border/70 pb-0.5">{row(pinned, true)}</div>}
                 {slice.map((g) => row(g))}
@@ -300,7 +301,7 @@ function PeopleSubjects({ policy, current, onPick }: { policy: AccessPolicy; cur
             {policy.users.length >= SEARCH_FROM && <SearchBox value={query} onChange={setQuery} label={t("members.searchPeople")} />}
             {query.trim() && <p className="px-2.5 text-xs text-muted-foreground tabular-nums">{`${people.length}/${policy.users.length}`}</p>}
             <ListControls pager={pager} />
-            {people.length === 0 && <p className="px-2.5 py-1 text-xs text-muted-foreground">{t("access.noMatch")}</p>}
+            {people.length === 0 && <NoMatch className="px-2.5 py-1 text-xs">{t("access.noMatch")}</NoMatch>}
             <div className="space-y-0.5">
                 {pinned && <div className="border-b border-border/70 pb-0.5">{row(pinned, true)}</div>}
                 {slice.map((u) => row(u))}

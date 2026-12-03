@@ -8,6 +8,7 @@
  * forward, Docker or a proxy replaced the source) the row shows the public IP the device reported during that
  * connection and notes what the gateway saw; "Why an internal address?" opens the diagram.
  */
+import { LoadFailed } from "@/components/ui/tapi-note";
 import React, { useState } from "react";
 import Link from "next/link";
 import { Activity, Info, Monitor, Shuffle } from "lucide-react";
@@ -128,7 +129,7 @@ export function TunnelConnectionsSection({ data, failed }: { data: Data | null; 
     return (
         <Section icon={<Activity />} title={t("tunnelDetails.connections")} description={t("tunnelDetails.connectionsHint")}>
             {failed ? (
-                <p className="text-sm text-muted-foreground">{t("tunnelDetails.connectionsFailed")}</p>
+                <LoadFailed className="text-muted-foreground">{t("tunnelDetails.connectionsFailed")}</LoadFailed>
             ) : !data ? (
                 <div className="h-24 animate-pulse rounded-lg bg-surface" aria-hidden />
             ) : !data.tracked_since ? (

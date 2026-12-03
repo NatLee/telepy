@@ -4,6 +4,7 @@
  * 偏好設定裡的「登入安全性」：passkey、驗證器 App（TOTP）、復原碼。邏輯在 hooks/useSecuritySettings.ts。
  * Sign-in security section of the preferences modal: passkeys, authenticator app, recovery codes.
  */
+import { LoadFailed } from "@/components/ui/tapi-note";
 import React, { useState } from "react";
 import { Check, KeyRound, Pencil, ShieldCheck, ShieldOff, Smartphone, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -60,7 +61,7 @@ export function SecuritySettings() {
             <SectionHeading icon={<ShieldCheck />} title={t("security.title")} description={t("security.description")} />
 
             {loadFailed ? (
-                <p className="text-sm text-destructive">{t("security.loadFailed")}</p>
+                <LoadFailed>{t("security.loadFailed")}</LoadFailed>
             ) : !status ? (
                 <p className="text-sm text-muted-foreground">{t("common.loading")}</p>
             ) : (

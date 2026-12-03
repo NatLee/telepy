@@ -9,6 +9,7 @@
  * secret as `$TELEPY_TOKEN`) and the `telepy` equivalent. The `browser:use` group explains scripted browsers with an
  * example script.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useMemo, useState } from "react";
 import { ChevronDown, Globe, Search } from "lucide-react";
 import { Callout } from "@/components/ui/callout";
@@ -153,7 +154,7 @@ export function ApiCatalogue({ routes, baseUrl }: { routes: ApiRoute[] | null; b
             {routes === null ? (
                 <p className="text-sm text-muted-foreground">{t("common.loading")}</p>
             ) : groups.length === 0 ? (
-                <p className="rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">{t("apiPage.noRoutes")}</p>
+                <NoMatch className="rounded-xl border border-dashed border-border px-4 py-6 text-center">{t("apiPage.noRoutes")}</NoMatch>
             ) : (
                 groups.map((g) => {
                     // 搜尋時全部展開。/ Searching opens every group.

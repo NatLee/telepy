@@ -7,6 +7,7 @@
  * Recent sign-ins (successful and failed). Your own in the Security tab, any user's in the admin
  * "Manage user" modal.
  */
+import { LoadFailed } from "@/components/ui/tapi-note";
 import React, { useEffect, useState } from "react";
 import { CheckCircle2, History, Router, XCircle } from "lucide-react";
 import { apiFetch, readJson } from "@/lib/api";
@@ -94,7 +95,7 @@ export function SignInHistory({ endpoint, description }: { endpoint: string; des
         <section className="space-y-3">
             <SectionHeading icon={<History />} title={t("security.signIns")} description={description} />
             {failed ? (
-                <p className="text-xs text-destructive">{t("security.signInsLoadFailed")}</p>
+                <LoadFailed className="text-xs">{t("security.signInsLoadFailed")}</LoadFailed>
             ) : !events ? (
                 <p className="text-xs text-muted-foreground">{t("common.loading")}</p>
             ) : events.length === 0 ? (

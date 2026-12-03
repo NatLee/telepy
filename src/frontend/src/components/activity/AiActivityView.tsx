@@ -10,6 +10,7 @@
  * stuck under the header. Agents' commands are often long, so they start collapsed to a few lines and can be expanded
  * or copied without ever widening the layout.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useRef, useState } from "react";
 import Link from "next/link";
 import { Bot, Search, X, Activity, Loader2, ChevronDown, ListTree, BotMessageSquare, Plug, KeyRound, ArrowRight, SquareTerminal } from "lucide-react";
@@ -393,7 +394,7 @@ export function AiActivityView({ scope }: { scope: ViewScope }) {
                     ) : rows.length === 0 ? (
                         <p className="px-6 py-16 text-center text-muted-foreground">{t("activity.empty")}</p>
                     ) : filtered.length === 0 ? (
-                        <p className="px-6 py-10 text-center text-sm text-muted-foreground">{t("activity.noMatch")}</p>
+                        <NoMatch className="px-6 py-10 text-center">{t("activity.noMatch")}</NoMatch>
                     ) : (
                         <div className={loading ? "opacity-60 transition-opacity" : undefined} aria-busy={loading || loadingMore}>
                             {groups.map((group, i) => (

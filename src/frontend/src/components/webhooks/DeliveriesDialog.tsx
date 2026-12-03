@@ -5,6 +5,7 @@
  * A webhook's recent deliveries: ok / failed / skipped, HTTP status, attempts, time taken and the error; expand a
  * row to see (and copy) what was sent.
  */
+import { LoadFailed } from "@/components/ui/tapi-note";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronDown, History, RotateCw, Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -100,7 +101,7 @@ function Deliveries({ hook, onClose, load, onTest, onRedeliver }: Props & { hook
             }
         >
             {failed && !rows ? (
-                <p className="text-sm text-destructive">{t("webhooks.deliveries.loadFailed")}</p>
+                <LoadFailed>{t("webhooks.deliveries.loadFailed")}</LoadFailed>
             ) : rows === null ? (
                 <p className="text-sm text-muted-foreground">{t("common.loading")}</p>
             ) : rows.length === 0 ? (

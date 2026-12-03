@@ -9,6 +9,7 @@
  * activity page filtered to them. The dialog body is the scroll area, so day headings don't stick (the page's
  * TimelineDay sticks under the page header).
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Activity, ArrowRight, Loader2, Search } from "lucide-react";
@@ -105,7 +106,7 @@ export function UserActivity({ userId, onNavigate }: { userId: number; onNavigat
                     </div>
 
                     {groups.length === 0 ? (
-                        <p className="rounded-xl border border-dashed border-border px-4 py-4 text-center text-sm text-muted-foreground">{t("activity.noMatch")}</p>
+                        <NoMatch className="rounded-xl border border-dashed border-border px-4 py-4 text-center">{t("activity.noMatch")}</NoMatch>
                     ) : (
                         <div className="overflow-clip rounded-xl border border-border">
                             {groups.map((group, i) => (

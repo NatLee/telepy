@@ -9,6 +9,7 @@
  * wildcard (hover for the line). The last row is "any other name". Search filters everything, then pages; a table
  * when wide, two lines per host when narrow. A click opens the form.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useMemo, useState } from "react";
 import { Layers, Plus, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -179,7 +180,7 @@ export function HostsPanel({ rows, other, hasMatch, onOpen, onAdd }: Props) {
                     );
                 })}
             </ul>
-            {filtered.length === 0 && <p className="py-2 text-center text-sm text-muted-foreground">{q ? t("tidy.hosts.noMatch") : t("tidy.hosts.none")}</p>}
+            {filtered.length === 0 && (q ? <NoMatch className="py-2 text-center">{t("tidy.hosts.noMatch")}</NoMatch> : <p className="py-2 text-center text-sm text-muted-foreground">{t("tidy.hosts.none")}</p>)}
             <Pagination pager={pager} />
         </div>
     );

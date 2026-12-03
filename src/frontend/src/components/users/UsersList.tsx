@@ -7,6 +7,7 @@
  * over every account, then the result is paged (the table used to be one long scroll); the dialog holds the
  * account flags + personal settings and applies changes immediately.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { Activity, ArrowRight, BadgeCheck, History, KeySquare, Plug, Search, Shield, ShieldCheck, UserCog, Users } from "lucide-react";
@@ -136,7 +137,7 @@ export function UsersList() {
                 ) : users.length === 0 ? (
                     <div className="p-8 text-center text-muted-foreground">{t("settings.usersEmpty")}</div>
                 ) : found.length === 0 ? (
-                    <div className="p-8 text-center text-muted-foreground">{t("settings.usersNoMatch")}</div>
+                    <NoMatch as="div" className="p-8 text-center">{t("settings.usersNoMatch")}</NoMatch>
                 ) : (
                     <div className="overflow-x-auto">
                         <table className="min-w-full divide-y divide-border/70 text-sm">

@@ -5,6 +5,7 @@
  * Without a choice it is the four most recently used; a choice whose keys were all deleted falls back to that.
  * A search appears with many keys; at least one column stays.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useMemo, useState } from "react";
 import { Columns3, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -90,7 +91,7 @@ export function KeyColumnsPicker({ keys, columns, onChange }: { keys: UserKey[];
                                 </label>
                             </li>
                         ))}
-                        {shown.length === 0 && <li className="px-3 py-3 text-center text-xs text-muted-foreground">{t("keys.rows.noMatch")}</li>}
+                        {shown.length === 0 && <NoMatch as="li" className="px-3 py-3 text-center text-xs">{t("keys.rows.noMatch")}</NoMatch>}
                     </ul>
                     <MoreBelow className="bottom-0 -mt-12 h-12 from-popover via-popover/85" />
                 </div>

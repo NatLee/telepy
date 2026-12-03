@@ -9,6 +9,7 @@
  * unfolds them in place, copyable); every row says which of telepy / ssh can do it. All three languages are matched:
  * a row found through another language also shows that language's title, so it is clear why it is there.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, ChevronDown, Search, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -181,7 +182,7 @@ export function SheetResults({ query, topic, way, onWay, context, onTask, onTopi
             </header>
             {hits.length === 0 ? (
                 <div className="px-4 py-10 text-center">
-                    <p className="text-sm text-foreground">{t("sheet.search.none", { query: query.trim() })}</p>
+                    <NoMatch className="text-foreground">{t("sheet.search.none", { query: query.trim() })}</NoMatch>
                     <p className="mt-1 text-xs text-muted-foreground">{t("sheet.search.noneHint")}</p>
                 </div>
             ) : (

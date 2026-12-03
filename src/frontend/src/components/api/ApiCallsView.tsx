@@ -9,6 +9,7 @@
  * calls). Shared by the API page's Activity (`mine`, filter by token) and the admin section's All API activity
  * (`all`, filter by user). Grouped by day, the page scrolls as a whole with the filter bar stuck under the header.
  */
+import { LoadFailed, NoMatch } from "@/components/ui/tapi-note";
 import React, { useRef } from "react";
 import { Bot, ChevronDown, KeyRound, Loader2, Search, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -232,11 +233,11 @@ export function ApiCallsView({ scope, tokens, signIns }: { scope: ViewScope; tok
                         <Loader2 className="animate-spin text-muted-foreground" aria-label={t("common.loading")} />
                     </div>
                 ) : failed && rows.length === 0 ? (
-                    <p className="px-6 py-12 text-center text-sm text-destructive">{t("apiPage.calls.loadFailed")}</p>
+                    <LoadFailed className="px-6 py-12 text-center">{t("apiPage.calls.loadFailed")}</LoadFailed>
                 ) : rows.length === 0 ? (
                     <p className="px-6 py-14 text-center text-sm text-muted-foreground">{all ? t("apiPage.calls.emptyAll") : t("apiPage.calls.empty")}</p>
                 ) : filtered.length === 0 ? (
-                    <p className="px-6 py-10 text-center text-sm text-muted-foreground">{t("apiPage.calls.noMatch")}</p>
+                    <NoMatch className="px-6 py-10 text-center">{t("apiPage.calls.noMatch")}</NoMatch>
                 ) : (
                     <div className={loading ? "opacity-60 transition-opacity" : undefined} aria-busy={loading || loadingMore}>
                         {groups.map((group, i) => (

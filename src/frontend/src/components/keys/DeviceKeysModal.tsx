@@ -12,6 +12,7 @@
  * bulk removal for long files); "Recent removals" (owners / ADMIN) restores removals from the last 7 days.
  * Account cards name the key file (Windows admins = the shared administrators_authorized_keys).
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useEffect, useMemo, useState } from "react";
 import {
     CircleAlert,
@@ -447,7 +448,7 @@ function AccountCard({
                     <RowsMore shown={limit.shown} total={rows.length} onMore={limit.more} onAll={limit.all} />
                 </>
             ) : account.rows.length > 0 ? (
-                <p className="px-3.5 py-3 text-sm text-muted-foreground">{t("keys.rows.noMatch")}</p>
+                <NoMatch className="px-3.5 py-3">{t("keys.rows.noMatch")}</NoMatch>
             ) : (
                 <p className="px-3.5 py-3 text-sm text-muted-foreground">
                     {account.exists === false ? t("keys.device.noFile") : account.checked_at ? (d.can_manage ? t("keys.device.emptyFile") : t("keys.device.noneOfMine")) : t("keys.device.notReadYet")}

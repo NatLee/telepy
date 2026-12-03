@@ -4,6 +4,7 @@ import React, { createContext, useContext, useState, useCallback, useEffect, use
 import { cn, uniqueID } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { useReducedMotion } from "@/hooks/useReducedMotion";
+import { Tapi } from "@/components/brand/Tapi";
 import { CircleCheck, CircleX, Info, TriangleAlert, X } from "lucide-react";
 
 export type ToastType = "success" | "error" | "warning" | "info";
@@ -197,9 +198,14 @@ function ToastItem({
                 if (!e.currentTarget.contains(e.relatedTarget as Node | null)) onFocusChange((cur) => (cur === id ? null : cur));
             }}
         >
-            <span className={cn("mt-0.5 shrink-0", TOAST_TONE[toast.type])}>
-                <Icon size={17} aria-hidden />
-            </span>
+            {toast.type === "success" ? (
+                // 做成了：開心的 Tapi 代替打勾。/ It worked: a happy Tapi instead of the tick.
+                <Tapi pose="happy" size="1.625rem" className="-my-0.5 shrink-0" />
+            ) : (
+                <span className={cn("mt-0.5 shrink-0", TOAST_TONE[toast.type])}>
+                    <Icon size={17} aria-hidden />
+                </span>
+            )}
             <div className="min-w-0 flex-1 pt-0.5 text-sm leading-relaxed break-words">{toast.message}</div>
             <button
                 onClick={() => onDismiss(id)}

@@ -8,6 +8,7 @@
  * same time as the checks (`/api/site/health`), so whichever arrives first draws first; an older backend (404)
  * renders nothing.
  */
+import { LoadFailed } from "@/components/ui/tapi-note";
 import React, { useMemo } from "react";
 import Link from "next/link";
 import { Activity, ArrowRight, Gauge, HardDrive } from "lucide-react";
@@ -122,7 +123,7 @@ function Skeleton({ className, label }: { className: string; label: string }) {
 /** 每一塊共用：沒資料時是骨架或「載入失敗」，有舊資料又重抓失敗時上面多一行。/ Shared by every block: skeleton or failure, stale note. */
 function Block({ state, skeleton, children }: { state: ServerStatsState; skeleton: React.ReactNode; children: React.ReactNode }) {
     const { t } = useI18n();
-    if (!state.stats) return state.loading ? <>{skeleton}</> : <p className="text-sm text-muted-foreground">{t("health.stats.failed")}</p>;
+    if (!state.stats) return state.loading ? <>{skeleton}</> : <LoadFailed className="text-muted-foreground">{t("health.stats.failed")}</LoadFailed>;
     return (
         <>
             {state.failed && <p className="text-sm text-muted-foreground">{t("health.stats.staleFailed")}</p>}
@@ -297,7 +298,7 @@ export function StoragePanel({ state, onOpen }: { state: ServerStatsState; onOpe
                         </div>
                     }
                 >
-                    {state.stats?.storage ? <StorageBody storage={state.stats.storage} onOpen={onOpen} /> : <p className="text-sm text-muted-foreground">{t("health.stats.failed")}</p>}
+                    {state.stats?.storage ? <StorageBody storage={state.stats.storage} onOpen={onOpen} /> : <LoadFailed className="text-muted-foreground">{t("health.stats.failed")}</LoadFailed>}
                 </Block>
             </div>
         </Section>
@@ -350,7 +351,7 @@ function StorageBody({ storage, onOpen }: { storage: NonNullable<NonNullable<Ser
                     <span className="text-sm tabular-nums text-foreground">{t("health.stats.telepyTotal", { size: size(total, atLeast) })}</span>
                 </p>
                 {parts.length === 0 ? (
-                    <p className="mt-2 text-sm text-muted-foreground">{t("health.stats.failed")}</p>
+                    <LoadFailed className="mt-2 text-muted-foreground">{t("health.stats.failed")}</LoadFailed>
                 ) : (
                     <ul className="mt-3 space-y-2.5">
                         {parts.map((p) => {

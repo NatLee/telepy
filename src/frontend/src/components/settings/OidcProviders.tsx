@@ -7,6 +7,7 @@
  * sign-in, edit, delete), the add / edit dialog (discovery check, the callback URL to register, account rules) and
  * the "How it works" diagram.
  */
+import { LoadFailed } from "@/components/ui/tapi-note";
 import React, { useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Building2, CircleHelp, Copy, FlaskConical, Pencil, Plug, Plus, RefreshCcw, Search, ShieldCheck, Trash2, Users } from "lucide-react";
@@ -83,7 +84,7 @@ export function OidcProvidersPanel() {
 
             <div className="space-y-4 border-t border-border/70 p-4 sm:px-6 sm:py-5">
                 {list && !list.public_url_set && <Callout tone="warning">{t("sso.admin.noPublicUrl")}</Callout>}
-                {failed && <p className="text-sm text-destructive">{t("sso.admin.loadFailed")}</p>}
+                {failed && <LoadFailed>{t("sso.admin.loadFailed")}</LoadFailed>}
                 {!list && !failed && <p className="text-sm text-muted-foreground">{t("common.loading")}</p>}
                 {list && list.providers.length === 0 && (
                     <div className="rounded-lg bg-surface px-4 py-4 text-sm text-muted-foreground">

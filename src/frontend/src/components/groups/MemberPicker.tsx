@@ -7,6 +7,7 @@
  * search, "all / selected / in no group" buckets and "select / deselect these N" (every match, not just this page);
  * a one-column list in pages (page size kept in `telepy.groupPickerPageSize`).
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useMemo, useState } from "react";
 import { CheckSquare, Search, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -134,7 +135,7 @@ export function MemberPicker({
             )}
 
             {view.shown.length === 0 ? (
-                <p className="rounded-lg border border-dashed border-border py-4 text-center text-sm text-muted-foreground">{t("groups.noMatch")}</p>
+                <NoMatch className="rounded-lg border border-dashed border-border py-4 text-center">{t("groups.noMatch")}</NoMatch>
             ) : (
                 <div className="overflow-hidden rounded-lg ring-1 ring-border">
                     {controls && view.shown.length > 1 && (

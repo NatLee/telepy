@@ -11,6 +11,7 @@
  * wide screens, above otherwise); a terminal opens in this page's dock ("Open here") or, when chosen explicitly,
  * on the terminal page — the only action that leaves this page; commands are generated in place.
  */
+import { NoMatch } from "@/components/ui/tapi-note";
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Waypoints, Search, Router, Server, Terminal, ChevronsDownUp, ChevronsUpDown, Network, List, History, X, Info, Grid3x3 } from "lucide-react";
@@ -400,7 +401,7 @@ function NetworkInner() {
                             openShells={openShells}
                         />
                     ) : filtered.shown.length === 0 ? (
-                        <p className="py-8 text-center text-sm text-muted-foreground">{t("network.noMatch", { query })}</p>
+                        <NoMatch className="py-8 text-center">{t("network.noMatch", { query })}</NoMatch>
                     ) : (
                         <TopologyTree
                             tunnels={filtered.shown}
