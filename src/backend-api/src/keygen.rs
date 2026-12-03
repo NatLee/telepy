@@ -1,15 +1,13 @@
-//! 啟動時補齊缺少的 SSH 金鑰：gateway 的主機金鑰（ed25519 + rsa，`GATEWAY_HOST_KEYS_DIR`）與後端登入裝置的服務金鑰
-//! （`SSH_IDENTITY`，compose 設成 `/root/.ssh/id_rsa`）。已經存在的一律不動：裝置釘選了主機金鑰、也信任服務金鑰，換新的
-//! 會把每一台裝置擋在外面；只缺 `.pub` 時從私鑰重算。有 `ssh-keygen`（後端映像裝了 openssh-client）就用它，產出跟以前
-//! `telepy.sh keygen` 一模一樣的檔案；沒有就用 russh 自己產 ed25519。服務金鑰只在 `SSH_IDENTITY` 有設時才碰：本機開發的
-//! `~/.ssh/id_rsa` 是開發者自己的檔案，不能替他產。`telepy-server keygen` 跑同一件事並印出結果。
+//! 啟動時補齊缺少的 SSH 金鑰：gateway 的主機金鑰（ed25519 + rsa，`GATEWAY_HOST_KEYS_DIR`）。已經存在的一律不動：裝置
+//! 釘選了主機金鑰，換新的會把每一台裝置擋在外面；只缺 `.pub` 時從私鑰重算。有 `ssh-keygen`（後端映像裝了
+//! openssh-client）就用它；沒有就用 russh 自己產 ed25519。`telepy-server keygen` 跑同一件事並印出結果。
+//! 後端登入裝置用的是每條隧道自己的金鑰（存在資料庫，見 `ssh::tunnel_keys`），不在這裡。
 //!
-//! Missing SSH keys are created at start: the gateway's host keys (ed25519 + rsa in `GATEWAY_HOST_KEYS_DIR`) and the
-//! service key the backend logs in to devices with (`SSH_IDENTITY`, `/root/.ssh/id_rsa` in compose). Existing keys are
-//! never touched (devices pin the host keys and trust the service key); a missing `.pub` is recomputed from the private
-//! key. `ssh-keygen` is preferred (the image ships openssh-client) and writes the same files the old wrapper did; without
-//! it russh generates ed25519 keys. The service key is only created when `SSH_IDENTITY` is set explicitly: a developer's
-//! own `~/.ssh/id_rsa` is not Telepy's to create. `telepy-server keygen` runs the same step and prints what happened.
+//! Missing SSH keys are created at start: the gateway's host keys (ed25519 + rsa in `GATEWAY_HOST_KEYS_DIR`). Existing
+//! keys are never touched (devices pin them); a missing `.pub` is recomputed from the private key. `ssh-keygen` is
+//! preferred (the image ships openssh-client); without it russh generates ed25519 keys. `telepy-server keygen` runs
+//! the same step and prints what happened. The keys the backend logs in to devices with are per tunnel and live in
+//! the database (`ssh::tunnel_keys`), not here.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -58,16 +56,14 @@ impl Spec {
     }
 }
 
-/// 這個設定下該有哪些金鑰。`service_key_configured` = `SSH_IDENTITY` 有設（compose 都設）。
-/// The keys this configuration calls for. `service_key_configured` = `SSH_IDENTITY` is set (compose always sets it).
-pub fn specs(config: &Config, service_key_configured: bool) -> Vec<Spec> {
+/// 這個設定下該有哪些金鑰（gateway 的主機金鑰；登入裝置用的是每條隧道自己的金鑰，存在資料庫裡）。
+/// The keys this configuration calls for: the gateway's host keys. Devices are logged in to with each tunnel's own
+/// key, which lives in the database.
+pub fn specs(config: &Config) -> Vec<Spec> {
     let mut out = Vec::new();
     if let Some(dir) = &config.gateway_host_keys_dir {
         out.push(Spec { path: dir.join("ssh_host_ed25519_key"), kind: Kind::Ed25519, comment: "root@telepy-ssh", what: "gateway host key" });
         out.push(Spec { path: dir.join("ssh_host_rsa_key"), kind: Kind::Rsa, comment: "root@telepy-ssh", what: "gateway host key" });
-    }
-    if service_key_configured {
-        out.push(Spec { path: config.ssh_identity.clone(), kind: Kind::Rsa, comment: "root@telepy-web", what: "service key" });
     }
     out
 }
@@ -102,8 +98,8 @@ pub enum Outcome {
     Failed(Spec, String),
 }
 
-pub fn ensure(config: &Config, service_key_configured: bool) -> Vec<Outcome> {
-    ensure_specs(&specs(config, service_key_configured))
+pub fn ensure(config: &Config) -> Vec<Outcome> {
+    ensure_specs(&specs(config))
 }
 
 pub fn ensure_specs(specs: &[Spec]) -> Vec<Outcome> {
@@ -191,7 +187,7 @@ pub fn failed(outcomes: &[Outcome]) -> bool {
 pub fn render(outcomes: &[Outcome]) -> String {
     let mut s = String::new();
     if outcomes.is_empty() {
-        s.push_str("nothing to do: GATEWAY_HOST_KEYS_DIR and SSH_IDENTITY are not set\n");
+        s.push_str("nothing to do: GATEWAY_HOST_KEYS_DIR is not set\n");
     }
     for o in outcomes {
         s.push_str(&line(o));

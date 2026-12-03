@@ -3,21 +3,18 @@
 //! 對裝置 sshd 的 SSH 握手 —— 不經 loopback TCP、不占本機 port。共用連線見 `ssh::pool`。
 //! gateway 沒啟用（沒有 host key 的開發環境、自帶 sshd 的測試）時才退回 TCP `ssh_target_host:port`。
 //! 主機金鑰依隧道釘選（第一次使用時記下，之後不同就拒絕），見 `ssh::host_keys`。
-//! 登入先用這條隧道自己的服務金鑰（`ssh::tunnel_keys`），裝置還沒裝它才退回全站共用的那把（`SSH_IDENTITY`）；
-//! 用隧道金鑰成功就記下「這個帳號驗證過」，之後 `device_keys` 才會把共用金鑰從那個帳號移掉。
+//! 登入只用這條隧道自己的服務金鑰（`ssh::tunnel_keys`）；成功就記下「這個帳號驗證過」。
 //! The device's host key is pinned per tunnel (trust on first use, refused when it changes), see `ssh::host_keys`.
-//! Login tries the tunnel's own service key first and falls back to the shared one; a success with the tunnel key
-//! marks the account verified, which lets `device_keys` drop the shared key there.
+//! Login uses the tunnel's own service key only; a success marks the account verified.
 //! Native SSH connection to a device over an in-process gateway channel (no loopback TCP).
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{bail, Context};
 use russh::client::{self, Handle, Handler};
 use russh::{Channel, ChannelMsg};
-use russh::keys::{load_secret_key, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh_sftp::client::SftpSession;
 
 use crate::ssh::host_keys;
@@ -87,15 +84,6 @@ fn client_config() -> Arc<client::Config> {
     })
 }
 
-pub async fn load_identity(path: &Path) -> anyhow::Result<Arc<PrivateKey>> {
-    let path = path.to_path_buf();
-    let key = tokio::task::spawn_blocking(move || load_secret_key(&path, None))
-        .await
-        .context("join")?
-        .with_context(|| "cannot load the backend SSH private key")?;
-    Ok(Arc::new(key))
-}
-
 /// 一次公鑰登入；回傳是否成功（失敗不是錯誤：還可以換一把再試）。/ One publickey attempt; false = refused, try another key.
 async fn try_key(handle: &mut Handle<ClientHandler>, user: &str, key: &Arc<PrivateKey>) -> anyhow::Result<bool> {
     let hash = handle.best_supported_rsa_hash().await?.flatten();
@@ -108,9 +96,9 @@ pub const KEY_REFUSED: &str = "the device does not accept this tunnel's service 
 pub const KEY_REFUSED_HINT: &str =
     "its authorized_keys does not list the key, so authorize the device again: run the one-line join again, or add the key from step 3 of the tunnel's setup (the tunnel's Service Keys shows it)";
 
-/// 只用這條隧道自己的金鑰：全站共用的那把（`SSH_IDENTITY`）不再出示——它在每台舊裝置的 authorized_keys 裡，誰能把隧道
-/// 指到一台機器就能讓後端用它登入。/ The tunnel's own key only. The site-wide shared key is never offered: every older
-/// device trusts it, so whoever could point a tunnel at a machine could make the backend log in there with it.
+/// 只用這條隧道自己的金鑰（全站共用一把的做法已經拿掉：誰能把隧道指到一台機器，就能讓後端用那把登入）。
+/// The tunnel's own key only. (There used to be one site-wide key; whoever could point a tunnel at a machine could
+/// make the backend log in there with it.)
 async fn authenticate(state: &AppState, handle: &mut Handle<ClientHandler>, user: &str, tunnel_id: Option<i64>) -> anyhow::Result<()> {
     let Some(id) = tunnel_id else { bail!("no tunnel owns this port, so there is no key to log in with") };
     let Some(key) = crate::ssh::tunnel_keys::private(state, id).await else {

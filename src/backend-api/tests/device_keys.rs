@@ -163,16 +163,16 @@ async fn device_key_list_installs_and_revokes() {
 
     // --- 稽核：服務金鑰 / Telepy 管理的 / 清單外的；移除清單外的那把
     let ak = boxm.authorized_keys("ubuntu");
-    std::fs::write(&ak_path, format!("{ak}{}\nno-pty {}\n", lab.service.public, stranger.public)).unwrap();
+    std::fs::write(&ak_path, format!("{ak}no-pty {}\n", stranger.public)).unwrap();
     let r = lab.app.get(&path(dev.tunnel_id, "authorized-keys"), Some(&alice.token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let acct = r.json["accounts"].as_array().unwrap().iter().find(|a| a["username"] == "ubuntu").unwrap().clone();
     let kinds: Vec<&str> = acct["lines"].as_array().unwrap().iter().map(|l| l["kind"].as_str().unwrap()).collect();
-    // 兩把 service：這條隧道自己的金鑰（同步裝的）與手動寫進去的共用金鑰。/ Two service lines: the tunnel's own key and the shared one.
-    assert_eq!(kinds, vec!["managed", "service", "service", "unknown"], "{acct}");
+    // service = 這條隧道自己的金鑰（同步裝的）。/ The service line is the tunnel's own key, installed by the sync.
+    assert_eq!(kinds, vec!["managed", "service", "unknown"], "{acct}");
     assert_eq!(acct["lines"][0]["owner"], "alice");
     assert_eq!(acct["lines"][0]["in_list"], true);
-    assert_eq!(acct["lines"][3]["options"], "no-pty");
+    assert_eq!(acct["lines"][2]["options"], "no-pty");
     // 讀過檔，合併檢視也看得到服務金鑰與清單外的那把。/ After that read the merged view shows them too.
     let r = lab.app.get(&path(dev.tunnel_id, "device-keys"), Some(&alice.token)).await;
     assert_eq!(view_rows(&r.json, "ubuntu"), rows(&[("installed", "alice", true), ("unknown", "", true)]));
@@ -182,7 +182,7 @@ async fn device_key_list_installs_and_revokes() {
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::BAD_REQUEST, Some("service_key")), "{}", r.text);
     let r = lab.app.post(&remove, Some(&alice.token), json!({"username": "ubuntu", "fingerprint": fp(0)})).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("in_key_list")), "{}", r.text);
-    let r = lab.app.post(&remove, Some(&alice.token), json!({"username": "ubuntu", "fingerprint": fp(3)})).await;
+    let r = lab.app.post(&remove, Some(&alice.token), json!({"username": "ubuntu", "fingerprint": fp(2)})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!(r.json["removed"], 1);
     assert!(!boxm.authorized_keys("ubuntu").contains(&stranger.bare()));
@@ -191,9 +191,7 @@ async fn device_key_list_installs_and_revokes() {
     let r = lab.app.delete(&path(dev.tunnel_id, &format!("device-keys/{alice_key}")), Some(&alice.token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
-    // 剩下手寫的那行與這條隧道自己的服務金鑰（同步裝的）。手動寫進去的共用金鑰被同步收掉了：這台機器只有這條隧道，
-    // 而它早就用自己的金鑰登入過這個帳號。/ Left: the hand-written line and the tunnel's own key. The shared key written
-    // in by hand went with the sync: this is the machine's only tunnel and it has logged in to the account with its own key.
+    // 剩下手寫的那行與這條隧道自己的服務金鑰（同步裝的）。/ Left: the hand-written line and the tunnel's own key.
     let own = lab.tunnel_service_key(&dev).await;
     assert_eq!(boxm.authorized_keys("ubuntu"), format!("# written by hand\n{own}\n"));
     assert!(!boxm.authorized_keys("root").contains(&alice.key.bare()));
@@ -273,7 +271,7 @@ async fn audit_lists_many_keys_and_removes_a_batch() {
     std::fs::create_dir_all(home.join(".ssh")).unwrap();
     let fleet: Vec<String> = (0..300).map(|i| fake_ed25519(i, &format!("fleet-{i}"))).collect();
     // 第一把出現兩次（一次帶 options）。/ The first key appears twice, once with options.
-    let content = format!("# fleet\n{}\n{}\nno-pty {}\n", lab.service.public, fleet.join("\n"), fleet[0]);
+    let content = format!("# fleet\n{}\nno-pty {}\n", fleet.join("\n"), fleet[0]);
     std::fs::write(home.join(".ssh/authorized_keys"), content).unwrap();
     let dev = lab.device(&alice, "crowd", &boxm).await;
     lab.username(&alice, &dev, "ubuntu").await;
@@ -293,7 +291,7 @@ async fn audit_lists_many_keys_and_removes_a_batch() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let lines = r.json["accounts"][0]["lines"].as_array().unwrap().clone();
     let count = |kind: &str| lines.iter().filter(|l| l["kind"] == kind).count();
-    assert_eq!((count("unknown"), count("service"), count("managed")), (301, 2, 1), "the tunnel's own key is a service line too");
+    assert_eq!((count("unknown"), count("service"), count("managed")), (301, 1, 1), "the tunnel's own key is the service line");
     let fp_of = |kind: &str| lines.iter().find(|l| l["kind"] == kind).unwrap()["fingerprint"].as_str().unwrap().to_string();
     // fleet-0 … fleet-249；fleet-0 有兩行。/ fleet-0 … fleet-249; fleet-0 is on two lines.
     let fps: Vec<String> = lines.iter().filter(|l| l["kind"] == "unknown").filter_map(|l| l["fingerprint"].as_str().map(str::to_string)).take(250).collect();
@@ -302,11 +300,10 @@ async fn audit_lists_many_keys_and_removes_a_batch() {
     batch.extend([fp_of("service"), fp_of("managed"), "SHA256:not-there".to_string(), fps[0].clone()]);
     let r = lab.app.post(&remove, Some(&alice.token), json!({"username": "ubuntu", "fingerprints": batch})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    // 第一把 service 行是舊的共用金鑰：這條隧道已經用自己的金鑰登入過，所以它可以手動移掉（251 把、252 行）。
-    // The first service line is the old shared key: the tunnel has logged in with its own, so it may go by hand.
-    assert_eq!((r.json["keys"].as_i64(), r.json["removed"].as_i64()), (Some(251), Some(252)), "{}", r.text);
+    // 250 把、251 行（fleet-0 有兩行）；服務金鑰與清單裡的那把被跳過。/ 250 keys on 251 lines; the service key and the listed one are skipped.
+    assert_eq!((r.json["keys"].as_i64(), r.json["removed"].as_i64()), (Some(250), Some(251)), "{}", r.text);
     let skipped: Vec<&str> = r.json["skipped"].as_array().unwrap().iter().map(|s| s["code"].as_str().unwrap()).collect();
-    assert_eq!(skipped, vec!["in_key_list", "not_found"]);
+    assert_eq!(skipped, vec!["service_key", "in_key_list", "not_found"]);
     let ak = boxm.authorized_keys("ubuntu");
     assert!(ak.starts_with("# fleet\n") && !ak.contains(&lab.service.bare()), "{ak}");
     assert_eq!(ak.lines().filter(|l| l.contains("fleet-")).count(), 50, "{ak}");

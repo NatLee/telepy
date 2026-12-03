@@ -299,8 +299,8 @@ function KeyRowView({
     selection?: RowSelection;
 }) {
     const { t } = useI18n();
-    // 服務金鑰：標籤已寫「Telepy 服務」，標題說是這條通道的金鑰、還是舊的共用金鑰。/ Service rows: this tunnel's key or the legacy shared one.
-    const title = row.state === "service" ? (row.legacy ? t("keys.row.sharedName") : t("keys.row.serviceName")) : row.name ?? row.comment ?? shortFingerprint(row.fingerprint ?? null);
+    // 服務金鑰：標籤已寫「Telepy 服務」，標題說是這條通道的金鑰。/ Service rows: the title says it is this tunnel's key.
+    const title = row.state === "service" ? t("keys.row.serviceName") : row.name ?? row.comment ?? shortFingerprint(row.fingerprint ?? null);
     // 只經由金鑰群組來的列沒有可移除的清單項目（改群組或授予）。/ Rows that only come through key groups have no list entry to remove.
     const canRemoveFromList = row.on_list && row.direct !== false && row.user_key_id !== null && (row.mine || d.can_manage);
     const canAddToList = !row.on_list && row.mine && row.user_key_id !== null && row.state === "manual";
@@ -339,7 +339,6 @@ function KeyRowView({
                             <UserX aria-hidden /> {t("keys.row.ownerDisabledManual")}
                         </Chip>
                     )}
-                    {row.state === "service" && row.legacy && <Chip tone="warning" title={t("keys.row.legacySharedTip")}>{t("keys.row.legacyShared")}</Chip>}
                     {row.line_count > 1 && (
                         <Chip tone="warning" title={t("keys.rows.linesTip", { count: row.line_count })}>
                             {t("keys.rows.lines", { count: row.line_count })}

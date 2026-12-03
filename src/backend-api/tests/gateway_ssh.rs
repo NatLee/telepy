@@ -83,7 +83,7 @@ async fn reverse_tunnel_through_real_openssh_client() {
     let (device_key, device_pub) = keygen(dir.path(), "device_key");
     let (user_key, user_pub) = keygen(dir.path(), "user_key");
     let (_stranger_key, _) = keygen(dir.path(), "stranger_key");
-    let (service_key, service_pub) = keygen(dir.path(), "service_key");
+    let (service_key, _) = keygen(dir.path(), "service_key");
     let (guest_key, guest_pub) = keygen(dir.path(), "guest_key");
 
     // gateway-enabled app
@@ -108,8 +108,7 @@ async fn reverse_tunnel_through_real_openssh_client() {
     .await
     .unwrap();
     app.post("/api/reverse/user/keys", Some(&token), json!({"host_friendly_name": "laptop", "key": user_pub})).await;
-    // backend service key (in every device's authorized_keys) and a guest with a VIEW share + own user key
-    db::keys::service_key_upsert(&app.state.db, "web-service", &service_pub, "test").await.unwrap();
+    // a guest with a VIEW share + own user key
     let guest = db::users::create(&app.state.db, db::users::NewUser { username: "guest", password_hash: "!", email: "", first_name: "", last_name: "" }).await.unwrap();
     db::sharing::create(&app.state.db, tunnel.id, uid, guest.id, "view", None).await.unwrap();
     db::keys::user_key_create(&app.state.db, guest.id, "guest-laptop", &guest_pub, None, None).await.unwrap();

@@ -33,20 +33,8 @@ pub fn is_expired(expires_at: Option<&str>) -> bool {
     expires_at.is_some_and(|e| e <= now_db().as_str())
 }
 
-#[derive(Debug, Clone, FromRow)]
-pub struct ServiceKey {
-    pub id: i64,
-    pub service: String,
-    pub key: String,
-    pub description: Option<String>,
-    pub created_at: String,
-    pub updated_at: String,
-}
-
 const UK: &str = "authorized_keys_userauthorizedkeys";
 const UK_COLS: &str = "id, user_id, host_friendly_name, key, description, created_at, updated_at, last_used_at, last_used_ip, expires_at";
-const SK: &str = "authorized_keys_serviceauthorizedkeys";
-const SK_COLS: &str = "id, service, key, description, created_at, updated_at";
 
 pub async fn user_keys(db: &Db, user_id: i64) -> sqlx::Result<Vec<UserKey>> {
     sqlx::query_as(&format!("SELECT {UK_COLS} FROM {UK} WHERE user_id = ? ORDER BY id")).bind(user_id).fetch_all(&db.read).await
@@ -180,41 +168,3 @@ pub async fn user_key_delete(db: &Db, id: i64) -> sqlx::Result<()> {
     Ok(())
 }
 
-// ---------------------------------------------------------------- service keys
-
-pub async fn service_keys(db: &Db) -> sqlx::Result<Vec<ServiceKey>> {
-    sqlx::query_as(&format!("SELECT {SK_COLS} FROM {SK} ORDER BY id")).fetch_all(&db.read).await
-}
-
-pub async fn first_service_key(db: &Db) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar(&format!("SELECT key FROM {SK} ORDER BY id LIMIT 1")).fetch_optional(&db.read).await
-}
-
-/// `ServiceAuthorizedKeys.objects.update_or_create(service=..., defaults={key, description})`
-pub async fn service_key_upsert(db: &Db, service: &str, key: &str, description: &str) -> sqlx::Result<bool> {
-    let now = now_db();
-    let existing: Option<i64> = sqlx::query_scalar(&format!("SELECT id FROM {SK} WHERE service = ?")).bind(service).fetch_optional(&db.read).await?;
-    match existing {
-        Some(id) => {
-            sqlx::query(&format!("UPDATE {SK} SET key = ?, description = ?, updated_at = ? WHERE id = ?"))
-                .bind(key)
-                .bind(description)
-                .bind(&now)
-                .bind(id)
-                .execute(&db.write)
-                .await?;
-            Ok(false)
-        }
-        None => {
-            sqlx::query(&format!("INSERT INTO {SK} (service, key, description, created_at, updated_at) VALUES (?, ?, ?, ?, ?)"))
-                .bind(service)
-                .bind(key)
-                .bind(description)
-                .bind(&now)
-                .bind(&now)
-                .execute(&db.write)
-                .await?;
-            Ok(true)
-        }
-    }
-}

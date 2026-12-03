@@ -1,16 +1,17 @@
 //! 每條隧道自己的服務金鑰。
 //!
-//! 以前全站只有一把服務金鑰（`SSH_IDENTITY`），每台裝置都信它：裝置分不出是哪條隧道的後端在登入，誰能把隧道指到
-//! 一台機器的 sshd，誰就能用那把金鑰登入它（#182 用 host key 擋下了「別人的機器」，這裡把根拔掉）。現在每條隧道
+//! 以前全站只有一把服務金鑰，每台裝置都信它：裝置分不出是哪條隧道的後端在登入，誰能把隧道指到
+//! 一台機器的 sshd，誰就能用那把金鑰登入它（#182 用 host key 擋下了「別人的機器」，這裡把根拔掉；那把共用金鑰與
+//! 認得它、把它從裝置收掉的程式都已經移除，舊表 `authorized_keys_serviceauthorizedkeys` 留著不讀）。現在每條隧道
 //! 第一次需要時產生一把 ed25519 金鑰對（`ensure`）：公鑰給腳本 / 一鍵加入 / 精靈寫進 `authorized_keys`，私鑰以
-//! vault（`SECRET_KEY` 衍生）密封存在 `telepy_tunnel_service_key`。後端登入裝置只用它（`ssh::device`；共用金鑰不再
-//! 出示，裝置沒裝它就登不進去，要重新授權）；登入成功記為該帳號「已驗證」（`telepy_tunnel_key_account`），`device_keys` 的同步把隧道金鑰裝進
-//! 每個登入帳號，並在同一台機器上的每條隧道都驗證過後把共用金鑰從那個帳號移掉。
+//! vault（`SECRET_KEY` 衍生）密封存在 `telepy_tunnel_service_key`。後端登入裝置只用它（`ssh::device`；裝置沒裝它就
+//! 登不進去，要重新授權）；登入成功記為該帳號「已驗證」（`telepy_tunnel_key_account`），`device_keys` 的同步把隧道金鑰裝進
+//! 每個登入帳號。
 //! 換掉 `SECRET_KEY` 之後舊的私鑰解不開（和 TOTP、憑證庫一樣）：那些隧道後端登不進去，直到放回原本的
 //! `SECRET_KEY`；`doctor` 會指出。
 //! One ed25519 service key pair per tunnel, created on first use, private key sealed with the vault. Devices
-//! authorize only that key and the backend logs in with nothing else: the shared key is never offered, it only gets
-//! removed from devices that still list it.
+//! authorize only that key and the backend logs in with nothing else. (The one site-wide key of older versions is
+//! gone, along with the code that recognised it on devices.)
 
 use std::sync::Arc;
 
@@ -107,14 +108,12 @@ pub async fn private(state: &AppState, tunnel_id: i64) -> Option<Arc<PrivateKey>
     }
 }
 
-/// 用隧道金鑰登入 `username` 成功：記下來；第一次驗證這個帳號時叫金鑰同步去收共用金鑰。
-/// A login with the tunnel key succeeded: record it; the first time per account, schedule the shared-key cleanup.
+/// 用隧道金鑰登入 `username` 成功：記下來。/ A login with the tunnel key succeeded: record it.
 pub async fn verified(state: &AppState, tunnel_id: i64, username: &str) {
     match db::tunnel_keys::mark_verified(&state.db, tunnel_id, username).await {
         Ok(true) => {
             let _ = db::tunnel_keys::set_verified(&state.db, tunnel_id).await;
             tracing::info!(tunnel_id, account = %username, "the device accepts the tunnel's own service key");
-            state.device_keys.kick(tunnel_id);
         }
         Ok(false) => {}
         Err(e) => tracing::warn!(tunnel_id, error = %e, "cannot record the tunnel key login"),
@@ -127,24 +126,6 @@ pub async fn forget(state: &AppState, tunnel_id: i64) {
         tracing::warn!(tunnel_id, error = %e, "cannot delete the tunnel's service key");
     }
     state.tunnel_keys.forget(tunnel_id);
-}
-
-/// 共用金鑰可以從這台機器的 `account` 移掉了嗎：這條隧道與同一台機器上的每條隧道，只要列了這個帳號，都要用自己的
-/// 金鑰登入過它。/ May the shared key leave this account: every tunnel on the machine
-/// that lists it has verified its own key there.
-pub async fn shared_removable(state: &AppState, tunnel_id: i64, account: &str) -> anyhow::Result<bool> {
-    let mut mates = vec![tunnel_id];
-    mates.extend(db::host_keys::same_machine(&state.db, tunnel_id).await?.into_iter().map(|c| c.tunnel_id));
-    for mate in mates {
-        let lists_it = db::tunnels::usernames_for_tunnel(&state.db, mate).await?.iter().any(|u| u.username == account);
-        if !lists_it && mate != tunnel_id {
-            continue;
-        }
-        if db::tunnel_keys::account(&state.db, mate, account).await?.and_then(|a| a.verified_at).is_none() {
-            return Ok(false);
-        }
-    }
-    Ok(true)
 }
 
 #[cfg(test)]

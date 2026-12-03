@@ -96,7 +96,7 @@ async fn delete_check_and_cleanup_on_a_live_device() {
     for account in ["ubuntu", "root"] {
         let home = boxm.account_home(account);
         std::fs::create_dir_all(home.join(".ssh")).unwrap();
-        std::fs::write(home.join(".ssh/authorized_keys"), format!("# by hand\n{}\n", lab.service.public)).unwrap();
+        std::fs::write(home.join(".ssh/authorized_keys"), "# by hand\n").unwrap();
     }
     let dev = lab.device(&alice, "box", &boxm).await;
     let ubuntu = lab.username(&alice, &dev, "ubuntu").await;
@@ -160,7 +160,7 @@ async fn delete_check_and_cleanup_on_a_live_device() {
     let mut bob_rx = lab.app.state.hub.subscribe_user(bob.id);
     let r = lab
         .app
-        .delete(&format!("/api/reverse/server/keys/{}?remove_device_keys=true&remove_service_key=true&revoke_grants=true&revoke_grant_ids={g_all},{g_bob}", dev.tunnel_id), Some(&alice.token))
+        .delete(&format!("/api/reverse/server/keys/{}?remove_device_keys=true&revoke_grants=true&revoke_grant_ids={g_all},{g_bob}", dev.tunnel_id), Some(&alice.token))
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let rep = r.json;

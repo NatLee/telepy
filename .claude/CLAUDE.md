@@ -35,7 +35,7 @@ src/
     src/types/        # TypeScript type definitions
   configs/traefik/    # Traefik static + dynamic config
 docker/kasm-browser/  # KasmVNC + Chromium image and its session-manager
-ssh/                  # backend_ssh_key (service key + ssh config), ssh_host_keys (gateway host keys; generated, git-ignored)
+ssh/                  # backend_ssh_key (the backend's ssh client config; no key any more), ssh_host_keys (gateway host keys; generated, git-ignored)
 docs/                 # user docs in three languages: <name>.md (English) + <name>.zh-TW.md + <name>.ja.md, same headings in the same order — change all three
                       # together (README.md = the index, visual-guide.md, device-join, remote-desktop, remote-browser, proxy, cli, mcp, webhooks, sso, device-connections,
                       # latency-deep-dive, benchmarks); images/<lang>/ = the app's info-dialog diagrams + GIFs those docs embed (same file names per language);
@@ -58,7 +58,7 @@ docker compose up -d --build frontend
 ```bash
 docker compose exec backend telepy-server doctor            # Read-only health check: config, keys, DB, guacd, kasm, GeoIP, audit chain (exit 1 on ✗); the admin Server health page runs the same
 docker compose exec backend telepy-server create-superuser --username admin --password 1234   # (the first account is a superuser anyway)
-docker compose exec backend telepy-server keygen            # Create missing gateway host keys (GATEWAY_HOST_KEYS_DIR) + the service key (SSH_IDENTITY); `serve` does the same at every start; existing keys are kept
+docker compose exec backend telepy-server keygen            # Create missing gateway host keys (GATEWAY_HOST_KEYS_DIR); `serve` does the same at every start; existing keys are kept
 docker compose exec backend telepy-server geoip             # Download DB-IP Lite (country + ASN) into GEOIP_DIR (`datasets.rs`; same as Server health's "IP and vendor data" panel); the backend picks the files up within an hour and keeps them current after that
 docker compose exec backend telepy-server oui               # Download IEEE's OUI registry into OUI_DIR/oui.csv so LAN hosts show their NIC vendor; picked up and kept current the same way
 docker compose exec backend telepy-server migrate           # Reconcile the DB schema (runs automatically on start)
@@ -73,7 +73,7 @@ cargo test                    # unit + integration tests (needs ssh/ssh-keygen a
 cargo run -- serve            # DATA_DIR / LOG_ROOT default to ./data ./logs; gateway only when GATEWAY_HOST_KEYS_DIR points at host keys
 cargo run -- create-superuser --username admin --password 1234
 cargo run -- openapi > openapi.json   # dump the OpenAPI document (no DB / server / login needed)
-cargo run -- doctor           # read-only checks: config, DB, service key, gateway host keys, guacd, kasm, GeoIP, audit chain (`--json`; exit 1 on a failure)
+cargo run -- doctor           # read-only checks: config, DB, tunnel keys, gateway host keys, guacd, kasm, GeoIP, audit chain (`--json`; exit 1 on a failure)
 cargo run -- import-user-keys keys.json [--dry-run]   # add personal SSH public keys to existing accounts: [{"username", "name", "key", "expires_at"?, "description"?}]; same checks as POST /api/reverse/user/keys; exit 1 when any entry was skipped
 cargo run -- fetch-carriers   # prefetch every platform's telepy-carrier from TELEPY_RELEASES_URL into CARRIER_DIR (else each is fetched on a device's first request)
 ```

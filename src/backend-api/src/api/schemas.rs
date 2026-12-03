@@ -1220,14 +1220,6 @@ pub struct AccessRequestList {
 }
 
 #[derive(ToSchema)]
-pub struct ServiceKey {
-    pub id: i64,
-    pub service: String,
-    pub key: String,
-    pub description: Option<String>,
-}
-
-#[derive(ToSchema)]
 pub struct IssuedToken {
     pub token: String,
     pub issuer: UserRef,
@@ -3573,8 +3565,6 @@ pub struct DeviceKeyViewAccount {
 pub struct DeviceKeyViewRow {
     /// service / installed / pending / error / removing / manual (a Telepy user's key added by hand) / unknown / invalid
     pub state: String,
-    /// `service` rows: the legacy shared service key (removed once every tunnel on the machine uses its own key)
-    pub legacy: bool,
     /// Seen in the file at `checked_at`
     pub verified: bool,
     /// On the device's key list

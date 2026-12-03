@@ -34,8 +34,6 @@ pub enum RowState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Row {
     pub state: RowState,
-    /// `service` 列：全站共用的舊服務金鑰（隧道都改用自己的金鑰後會被移掉）。/ `service` rows: the legacy shared key.
-    pub legacy: bool,
     /// 最近一次讀檔時在檔案裡看到。/ Seen in the file at the last read.
     pub verified: bool,
     pub on_list: bool,
@@ -121,10 +119,8 @@ pub struct Inputs<'a> {
     pub snapshots: &'a HashMap<String, Snapshot>,
     /// 帳號 → 實際讀 / 寫的檔案路徑（知道的才有）。/ Account → the file actually read / written, when known.
     pub file_paths: &'a HashMap<String, String>,
-    /// Telepy 的服務金鑰（這條隧道自己的 + 全站共用的）。/ Telepy's service keys (the tunnel's own + the shared one).
+    /// Telepy 的服務金鑰（這條隧道自己的那把）。/ Telepy's service key (the tunnel's own).
     pub service: &'a BTreeSet<String>,
-    /// 其中全站共用的那把（舊；隧道都用自己的金鑰後會被移掉）。/ The shared one among them (legacy).
-    pub shared: &'a BTreeSet<String>,
     /// bare → 金鑰。/ bare → key.
     pub known: &'a HashMap<String, KnownKey>,
     /// user id → username（金鑰已刪除時找擁有者用）。/ For keys that were deleted since.
@@ -145,7 +141,6 @@ pub struct Inputs<'a> {
 fn base(state: RowState) -> Row {
     Row {
         state,
-        legacy: false,
         verified: false,
         on_list: false,
         mine: false,
@@ -300,7 +295,6 @@ fn account(i: &Inputs, acct: &str) -> AccountView {
             RowState::Unknown
         };
         let mut r = with_key(base(state), k);
-        r.legacy = state == RowState::Service && i.shared.contains(&k.bare);
         r.verified = true;
         r.options = l.options.clone();
         r.line_no = Some(l.line_no);
@@ -391,7 +385,6 @@ mod tests {
                 sync_errors: &self.errors,
                 snapshots: &self.snapshots,
                 service: &self.service,
-                shared: &self.service,
                 known: &self.known,
                 users: &self.users,
                 viewer,
@@ -521,7 +514,6 @@ mod tests {
             sync_errors: &f.errors,
             snapshots: &f.snapshots,
             service: &f.service,
-            shared: &f.service,
             known: &f.known,
             users: &f.users,
             viewer: 10,
@@ -540,7 +532,7 @@ mod tests {
         // exec 模式回報了實際路徑（OpenWrt 的 Dropbear：root 讀 /etc/dropbear/authorized_keys）。/ Exec mode reported the real path.
         let paths = HashMap::from([("ubuntu".to_string(), "/etc/dropbear/authorized_keys".to_string())]);
         let f = Fixture::new();
-        let i = Inputs { file_paths: &paths, accounts: &f.accounts, desired: &f.desired, installed: &f.installed, sync_errors: &f.errors, snapshots: &f.snapshots, service: &f.service, shared: &BTreeSet::new(), known: &f.known, users: &f.users, viewer: 10, manager: true, platform: None, restrictions: &f.restrictions, sources: &f.sources, disabled: &f.disabled };
+        let i = Inputs { file_paths: &paths, accounts: &f.accounts, desired: &f.desired, installed: &f.installed, sync_errors: &f.errors, snapshots: &f.snapshots, service: &f.service, known: &f.known, users: &f.users, viewer: 10, manager: true, platform: None, restrictions: &f.restrictions, sources: &f.sources, disabled: &f.disabled };
         assert_eq!(build(&i)[0].file, "/etc/dropbear/authorized_keys");
     }
 

@@ -101,7 +101,8 @@ export function DeleteImpactMap({
     const keyOutcome = (remove: boolean): { tone: Tone; label: string } =>
         !check.online ? { tone: "warning", label: t("deleteTunnel.outStaysByHand") } : remove ? { tone: "danger", label: t("deleteTunnel.outRemoved") } : { tone: "neutral", label: t("deleteTunnel.outStays") };
     const userKey = keyOutcome(options.removeDeviceKeys);
-    const serviceKey = keyOutcome(options.removeServiceKey);
+    // 這條通道自己的服務金鑰:裝置在線就一定移掉。/ The tunnel's own service key always goes while the device is online.
+    const serviceKey = keyOutcome(true);
 
     const nobody = check.sharees.length === 0 && check.in_use === 0;
     const noApps = check.grants.length === 0 && check.ai_sessions.length === 0;
