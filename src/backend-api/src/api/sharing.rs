@@ -296,11 +296,11 @@ async fn unshare(State(state): State<AppState>, AuthUser(me): AuthUser, Path((id
     }
     let sharing = db::sharing::get(&state.db, t.id, uid).await?.ok_or_else(|| ApiError::not_found("Sharing not found"))?;
     refuse_via_group(&state, &sharing, is_self).await?;
-    // 他建的機器 token：管理者勾了「留著」的交給擁有者，其他的跟著分享一起撤銷（自己離開時全部撤銷）。
-    // Machine tokens they made: the ones a manager ticked "keep" go to the owner, the rest end with the share
+    // 他建的機器 token：管理者勾了「留著」的交給那位管理者（擁有者留的就跟人脫鉤），其他的跟著分享一起撤銷（自己離開時全部撤銷）。
+    // Machine tokens they made: the ones a manager ticked "keep" go to that manager, the rest end with the share
     // (leaving yourself revokes them all).
     if !is_self {
-        super::machine_tokens::adopt(&state, &t, uid, &q.ids(), &me.username).await?;
+        super::machine_tokens::adopt(&state, &t, uid, &q.ids(), &me).await?;
     }
     let reason = if is_self { EndReason::Left } else { EndReason::Revoked { by: &me.username } };
     end_share(&state, &t, &sharing, Some(me.id), reason).await?;
@@ -325,14 +325,15 @@ async fn update_permission(State(state): State<AppState>, AuthUser(me): AuthUser
     let sharing = db::sharing::get(&state.db, t.id, uid).await?.ok_or_else(|| ApiError::not_found("Sharing not found"))?;
     refuse_via_group(&state, &sharing, false).await?;
     let old = sharing.permission_type.clone();
-    // 降到 ADMIN 以下：他建的機器 token 除了 `keep_machine_tokens` 勾的（交給擁有者）都撤銷。
-    // Below ADMIN: the machine tokens they made end, except those in `keep_machine_tokens` (the owner keeps them).
+    // 降到 ADMIN 以下：他建的機器 token 除了 `keep_machine_tokens` 勾的（交給留下它的人）都撤銷；改自己的等級時
+    // 留不了自己的。/ Below ADMIN: the machine tokens they made end, except those in `keep_machine_tokens` (whoever
+    // keeps them takes them over); changing your own level cannot keep your own.
     if perm != Permission::Admin {
         let keep: Vec<i64> = match body.get("keep_machine_tokens") {
             Some(Value::Array(a)) => a.iter().filter_map(|v| v.as_i64()).collect(),
             _ => vec![],
         };
-        super::machine_tokens::adopt(&state, &t, uid, &keep, &me.username).await?;
+        super::machine_tokens::adopt(&state, &t, uid, &keep, &me).await?;
     }
     db::sharing::set_permission(&state.db, sharing.id, perm.as_str()).await?;
     let machine_tokens_revoked = super::machine_tokens::sweep(&state, Some(t.id)).await?;

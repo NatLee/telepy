@@ -1426,8 +1426,8 @@ pub struct ShareRequest {
 pub struct PermissionUpdateRequest {
     #[schema(example = "edit")]
     pub permission_type: String,
-    /// 降到 ADMIN 以下時，他建的機器 token 裡要留下的 id（交給擁有者）；其他的撤銷。
-    /// Below ADMIN: ids of the machine tokens they made to keep (the owner takes them); the rest are revoked.
+    /// 降到 ADMIN 以下時，他建的機器 token 裡要留下的 id（交給留下它的人；留不了自己建的）；其他的撤銷。
+    /// Below ADMIN: ids of the machine tokens they made to keep (whoever keeps them takes them over; never your own); the rest are revoked.
     pub keep_machine_tokens: Option<Vec<i64>>,
 }
 

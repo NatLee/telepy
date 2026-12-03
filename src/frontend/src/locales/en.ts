@@ -2882,7 +2882,7 @@ export const en = {
     "share.unshareTitle": "Unshare Tunnel",
     "share.unshareMessage": "Are you sure you want to unshare this tunnel with {username}? They will lose all access.",
     "share.machineTokens.title": "{username} made {count} machine tokens on this tunnel.",
-    "share.machineTokens.hint": "They stop working when {username} no longer manages this tunnel. Tick the ones to keep: the owner looks after them from then on.",
+    "share.machineTokens.hint": "They stop working when {username} no longer manages this tunnel. Tick the ones to keep: you look after them from then on.",
     "share.machineTokens.keep": "Keep",
     "share.machineTokens.ends": "Stops working",
     "share.machineTokens.revoked": "{count} machine tokens {username} made stopped working.",

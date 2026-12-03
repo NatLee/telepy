@@ -2872,7 +2872,7 @@ export const ja: Record<TranslationKey, string> = {
     "share.unshareTitle": "共有を解除",
     "share.unshareMessage": "{username} とのこのトンネルの共有を解除してもよろしいですか？相手はすべてのアクセス権を失います。",
     "share.machineTokens.title": "{username} はこのトンネルでマシントークンを {count} 個作成しています。",
-    "share.machineTokens.hint": "{username} がこのトンネルを管理しなくなると、これらは使えなくなります。残すものにチェックを入れてください。以後は所有者が管理します。",
+    "share.machineTokens.hint": "{username} がこのトンネルを管理しなくなると、これらは使えなくなります。残すものにチェックを入れてください。以後はあなたが管理します。",
     "share.machineTokens.keep": "残す",
     "share.machineTokens.ends": "使えなくなる",
     "share.machineTokens.revoked": "{username} が作成したマシントークン {count} 個が使えなくなりました。",
