@@ -471,7 +471,7 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
                 className="absolute bottom-0 left-0 h-0 w-0 resize-none border-0 bg-transparent p-0 text-transparent opacity-0 outline-none"
             />
             {!focused && (
-                <div className="pointer-events-none absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-md bg-background/90 px-2.5 py-1 text-xs text-foreground shadow-pop">
+                <div className="pointer-events-none absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-md bg-foreground px-3 py-1.5 text-sm font-medium text-background shadow-pop">
                     <MousePointerClick size={14} aria-hidden /> {t("desktop.clickToType")}
                 </div>
             )}

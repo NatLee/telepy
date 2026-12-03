@@ -349,17 +349,20 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
                 client.sendKeyEvent(0, k);
             };
 
+            // 畫面出來過之後才斷的，和一開始就連不上的原因不同（見 sessionFailure）。/ A drop after the picture showed is not a failed sign-in.
+            let shown = false;
             client.onstatechange = (state) => {
                 if (state === 3) {
                     rescale();
                     callbacks.current.onDisplaySize({ width: display.getWidth(), height: display.getHeight() });
                     callbacks.current.onConnected();
+                    shown = true;
                     sink.focus();
                 } else if (state === 5) {
                     end(null);
                 }
             };
-            client.onerror = (status) => end(sessionFailure(status.code, status.message, start.rdp));
+            client.onerror = (status) => end(sessionFailure(status.code, status.message, start.rdp, shown));
             tunnel.onerror = (status) => end(sessionFailure(status.code, status.message));
             tunnel.onstatechange = (state) => callbacks.current.onTunnelUnstable(state === G.Tunnel.State.UNSTABLE);
             // VNC 伺服器要我們沒給的欄位（例如密碼）：不在串流裡補，直接請使用者重新連。
@@ -506,7 +509,7 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
             {zoom.touch && !selecting && <ZoomControl zoom={zoom} />}
             {selecting && <AreaSelector toFramebuffer={toFramebuffer} framebuffer={framebufferSize} onDone={(area) => callbacks.current.onAreaSelected(area)} />}
             {!focused && !selecting && (
-                <div className="pointer-events-none absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-md bg-background/90 px-2.5 py-1 text-xs text-foreground shadow-pop">
+                <div className="pointer-events-none absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-md bg-foreground px-3 py-1.5 text-sm font-medium text-background shadow-pop">
                     <MousePointerClick size={14} aria-hidden /> {t("desktop.clickToType")}
                 </div>
             )}

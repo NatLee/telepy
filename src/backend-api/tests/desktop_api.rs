@@ -985,6 +985,8 @@ async fn desktop_resolution_follows_the_window_within_the_site_limit() {
     assert_eq!(r.json["resize"], false);
     let mut ws = open_ws_sized(&lab, &r.json, 1280, 720).await.unwrap();
     recv(&mut ws).await.unwrap();
+    // 第一幀之後鍵盤才會轉給 guacd。/ Keys reach guacd only after its first frame.
+    assert_eq!(recv(&mut ws).await.unwrap(), "4.sync,4.PING;");
     wait_for("the fixed handshake", || get("width").is_some()).await;
     assert_eq!(get("resize-method").as_deref(), Some(""), "guacd sees no resize method");
     assert_eq!((get("width").as_deref(), get("height").as_deref()), (Some("1280"), Some("720")));

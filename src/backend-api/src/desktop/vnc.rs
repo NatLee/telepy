@@ -31,8 +31,10 @@ pub const SEC_VENCRYPT: u8 = 19;
 /// RSA-AES 家族（RealVNC 的 RA2 / RA2ne 與 256 位元版）：guacd 和這裡都不會。/ The RSA-AES family; nobody here speaks it.
 const RSA_AES: &[u8] = &[5, 6, 129, 130];
 
-/// 整段握手的時限（之後就是單純對接，沒有時限）。/ Time limit for the handshake; the pipe after it has none.
-pub const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+/// 整段握手的時限（之後就是單純對接，沒有時限）。忙碌的小裝置上 PAM 驗證可以超過 30 秒（實測：剛開完桌面的 Raspberry Pi）。
+/// Time limit for the handshake; the pipe after it has none. PAM on a busy small device can take over 30 s
+/// (seen on a Raspberry Pi that had just started its desktop).
+pub const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 /// 伺服器給的失敗原因最多讀這麼多。/ Cap on a failure reason read from the server.
 const MAX_REASON: usize = 1024;
 
