@@ -237,7 +237,7 @@ KasmVNC 已經偏離標準的 VNC（RFB）：它只開 websocket，沒有傳統�
 | 相容原版 noVNC？ | **不相容**。要用 kasmtech/noVNC fork（server 1.4.0 ↔ client 1.3.0） |
 | 傳輸 | 純 ws（`-sslOnly` 預設關閉）；端點 `/websockify`；subprotocol `binary` |
 | `Sec-WebSocket-Origin` | 必帶（Hixie 時代的標頭，值不檢查）。少了會回 404 "failed websocket checks"，不是 401 |
-| Basic Auth | 預設開啟；`-disableBasicAuth` 在 1.4.0 沒有作用。用 `kasmvncpasswd` 建使用者，連線時帶 `Authorization: Basic` |
+| Basic Auth | 預設開啟，而且必須開著：它是每個 session 的畫面與其他容器之間唯一的一道門。`-disableBasicAuth` 在 1.4.0 真的會把它關掉（之後不帶帳密的 WebSocket 也接得上），所以不能加。容器啟動時用 `kasmvncpasswd` 寫入使用者，後端連線時帶 `Authorization: Basic` |
 | 密碼檔 | 固定路徑 `-KasmPasswordFile /etc/kasmvnc/kasmpasswd`。別依賴 `$HOME`：build 與執行時的 HOME 不同，會一直 401 |
 | ws_port | `8443 + display`（可用 `WS_BASE` 調整） |
 
@@ -297,7 +297,7 @@ KasmVNC 已經偏離標準的 VNC（RFB）：它只開 websocket，沒有傳統�
 
 | 變數 | 預設 | 用途 |
 |---|---|---|
-| `KASM_WS_USER` / `KASM_WS_PASSWORD` | `telepy` / `telepyvnc` | KasmVNC 網頁層的 Basic Auth。容器 build 時建立、後端連線時送出，同一個 `.env` 控制兩邊 |
+| `KASM_WS_USER` / `KASM_WS_PASSWORD` | `telepy` / 自動導出 | KasmVNC 網頁層的 Basic Auth，也是每個 session 的畫面與 Docker 網路上其他容器之間唯一的一道門。密碼請留空：後端與瀏覽器容器都會從 `INTERNAL_API_TOKEN` 導出同一組，容器啟動時寫進自己的密碼檔。想自訂才需要設 |
 | `KASM_WS_SCHEME` / `KASM_WS_PATH` / `KASM_WS_SUBPROTOCOL` | `ws` / `/websockify` / `binary` | 中繼優先嘗試的值（不行會自己改試其他組合） |
 | `KASM_PASSWORD_FILE` | `/etc/kasmvnc/kasmpasswd` | 密碼檔的固定路徑 |
 | `REMOTE_BROWSER_HOMEPAGE` / `REMOTE_BROWSER_LANG` | Google / `zh-TW` | 網站設定留空時的首頁與語系（語系會影響 `navigator.languages`） |

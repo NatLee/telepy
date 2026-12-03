@@ -105,7 +105,8 @@ services:
       - KASM_BROWSER_HOST=kasm-browser
       # KasmVNC web 層 Basic Auth 帳密(consumer 帶去連上游 ws;與 kasm-browser 的 build args 同源)。
       - KASM_WS_USER=${KASM_WS_USER:-telepy}
-      - KASM_WS_PASSWORD=${KASM_WS_PASSWORD:-telepyvnc}
+      # 空 = 從 INTERNAL_API_TOKEN 導出（kasm-browser 那邊同一條式子）。/ Empty = derived from INTERNAL_API_TOKEN (the same on the kasm-browser side).
+      - KASM_WS_PASSWORD=${KASM_WS_PASSWORD:-}
       # 遠端桌面（RDP / VNC）引擎 guacd 的位址，以及 guacd 連回 backend 時用的名字（兩者都在 telepy-desktop 網路上）。
       # Remote desktop engine (guacd) and the name it dials back to (both on the telepy-desktop network).
       - GUACD_ADDR=guacd:4822
@@ -181,7 +182,9 @@ services:
       args:
         # Basic Auth 使用者(與 backend 的 KASM_WS_USER/PASSWORD 同源,單一 .env 控制)。
         KASMVNC_USER: ${KASM_WS_USER:-telepy}
-        KASMVNC_PASSWORD: ${KASM_WS_PASSWORD:-telepyvnc}
+        # build 時的密碼檔只是起點：容器啟動時會換成 KASM_WS_PASSWORD 或從 INTERNAL_API_TOKEN 導出的那一組。
+        # The build-time file is only a starting point: at start it is replaced by KASM_WS_PASSWORD or the one derived from INTERNAL_API_TOKEN.
+        KASMVNC_PASSWORD: telepyvnc
         # KasmVNC 版本可覆寫:KASMVNC_VERSION: "1.4.0"
     image: telepy-kasm-browser:latest
     container_name: telepy-kasm-browser-${PROJECT_NAME:-main}
@@ -190,6 +193,10 @@ services:
     environment:
       # session-manager 用此 token 驗證只有 backend 能起/停 session(與 backend 同一把)。
       - INTERNAL_API_TOKEN=${INTERNAL_API_TOKEN}
+      # KasmVNC 的 Basic Auth：啟動時寫進密碼檔。密碼留空 = 從 INTERNAL_API_TOKEN 導出（後端同一條式子）。
+      # KasmVNC's basic auth, written into the password file at start. An empty password = derived from INTERNAL_API_TOKEN (as the backend does).
+      - KASM_WS_USER=${KASM_WS_USER:-telepy}
+      - KASM_WS_PASSWORD=${KASM_WS_PASSWORD:-}
       - SESSION_MANAGER_PORT=7000
       # 遠端瀏覽器:首頁與語系(反爬蟲:語系會影響 navigator.languages / Accept-Language)。
       - REMOTE_BROWSER_HOMEPAGE=${REMOTE_BROWSER_HOMEPAGE:-https://www.google.com}

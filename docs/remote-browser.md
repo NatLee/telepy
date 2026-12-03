@@ -237,7 +237,7 @@ KasmVNC has drifted away from plain VNC (RFB). It only opens a websocket, no cla
 | Stock noVNC compatible? | **No.** Use the kasmtech/noVNC fork (server 1.4.0 ↔ client 1.3.0) |
 | Transport | Plain ws (`-sslOnly` is off by default); endpoint `/websockify`; subprotocol `binary` |
 | `Sec-WebSocket-Origin` | Required (a Hixie-era header; the value isn't checked). Without it: 404 "failed websocket checks", not 401 |
-| Basic Auth | On by default; `-disableBasicAuth` does nothing in 1.4.0. Create a user with `kasmvncpasswd` and send `Authorization: Basic` |
+| Basic Auth | On by default, and it has to stay on: it is the only thing between a session's screen and the other containers. `-disableBasicAuth` does switch it off in 1.4.0 (the display then accepts a WebSocket with no credentials), so it must not be passed. The container writes the user with `kasmvncpasswd` at start; the backend sends `Authorization: Basic` |
 | Password file | Fixed path `-KasmPasswordFile /etc/kasmvnc/kasmpasswd`. Don't rely on `$HOME`: it differs between build and run time, and you get 401 every time |
 | ws_port | `8443 + display` (adjustable with `WS_BASE`) |
 
@@ -297,7 +297,7 @@ In the browser container, or shared by both:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `KASM_WS_USER` / `KASM_WS_PASSWORD` | `telepy` / `telepyvnc` | Basic Auth for KasmVNC's web layer. Created when the container is built, sent by the backend; one `.env` sets both |
+| `KASM_WS_USER` / `KASM_WS_PASSWORD` | `telepy` / derived | Basic Auth for KasmVNC's web layer, the only thing between a session's screen and the other containers on the Docker network. Leave the password unset: the backend and the browser container both derive it from `INTERNAL_API_TOKEN`, and the container writes it into its password file at start. Set it only to pick your own |
 | `KASM_WS_SCHEME` / `KASM_WS_PATH` / `KASM_WS_SUBPROTOCOL` | `ws` / `/websockify` / `binary` | What the relay tries first (it falls back to other combinations by itself) |
 | `KASM_PASSWORD_FILE` | `/etc/kasmvnc/kasmpasswd` | Fixed path of the password file |
 | `REMOTE_BROWSER_HOMEPAGE` / `REMOTE_BROWSER_LANG` | Google / `zh-TW` | Start page and language when the site settings are empty (the language feeds `navigator.languages`) |

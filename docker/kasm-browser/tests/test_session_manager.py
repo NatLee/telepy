@@ -380,6 +380,34 @@ class HandlerAuthTest(unittest.TestCase):
         self.assertFalse(handler._auth_ok())
 
 
+class VncPasswordTest(unittest.TestCase):
+    def test_basic_auth_is_never_switched_off(self):
+        # 這個旗標在 KasmVNC 1.4.0 會讓每個 session 的畫面不必帳密就接得上(實測)。
+        # On KasmVNC 1.4.0 this flag lets anyone attach to a session's display without credentials (measured).
+        self.assertNotIn("disableBasicAuth", sm.DEFAULT_VNC_CMD)
+        self.assertIn("-KasmPasswordFile {kasm_password_file}", sm.DEFAULT_VNC_CMD)
+
+    def test_the_password_follows_the_token_unless_one_is_set(self):
+        # 跟後端的單元測試同一個向量。/ The same vector as the backend's unit test.
+        self.assertEqual(sm.derive_vnc_password("probe"), "952b9557886ffbf24e0bd52dcf84595b")
+        self.assertEqual(sm.vnc_password("mine", "probe"), "mine")
+        self.assertEqual(sm.vnc_password("", "probe"), sm.derive_vnc_password("probe"))
+        self.assertIsNone(sm.vnc_password("", ""), "no token and no password: the build-time file stays")
+        self.assertNotEqual(sm.derive_vnc_password("probe"), sm.DEFAULT_VNC_PASSWORD)
+
+    @mock.patch("session_manager.subprocess.run")
+    def test_the_password_goes_to_kasmvncpasswd_on_stdin_never_on_the_command_line(self, run):
+        run.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+        sm.write_vnc_password("telepy", "s3cret", "/etc/kasmvnc/kasmpasswd")
+        args, kwargs = run.call_args
+        self.assertEqual(args[0], ["kasmvncpasswd", "-u", "telepy", "-w", "/etc/kasmvnc/kasmpasswd"])
+        self.assertEqual(kwargs["input"], "s3cret\ns3cret\n")
+        self.assertNotIn("s3cret", " ".join(args[0]))
+        run.return_value = mock.Mock(returncode=1, stdout="", stderr="boom")
+        with self.assertRaises(RuntimeError):
+            sm.write_vnc_password("telepy", "s3cret", "/etc/kasmvnc/kasmpasswd")
+
+
 class IsolationPolicyTest(unittest.TestCase):
     """chromium-policy.json 的內容(這裡只看檔案;chromium 實際擋不擋由 tests/isolation_probe.py 在真容器裡量)。
     The policy file's content (whether chromium really refuses is measured by tests/isolation_probe.py in a container)."""

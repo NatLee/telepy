@@ -230,7 +230,9 @@ impl Config {
             kasm_api: env("KASM_BROWSER_API").unwrap_or_else(|| "http://kasm-browser:7000".to_string()),
             kasm_host: env("KASM_BROWSER_HOST").unwrap_or_else(|| "kasm-browser".to_string()),
             kasm_ws_user: std::env::var("KASM_WS_USER").unwrap_or_else(|_| "telepy".to_string()),
-            kasm_ws_password: std::env::var("KASM_WS_PASSWORD").unwrap_or_else(|_| "telepyvnc".to_string()),
+            // 沒設就從 INTERNAL_API_TOKEN 導出（kasm-browser 那邊同一條式子）；以前的預設是公開的字串。
+            // Unset: derived from INTERNAL_API_TOKEN (the same formula on the kasm-browser side); the old default was a public string.
+            kasm_ws_password: crate::remote_browser::kasm_password(env("KASM_WS_PASSWORD").as_deref(), &env("INTERNAL_API_TOKEN").unwrap_or_default()),
             kasm_ws_scheme: env("KASM_WS_SCHEME").unwrap_or_else(|| "ws".to_string()),
             kasm_ws_path: env("KASM_WS_PATH").unwrap_or_else(|| "/websockify".to_string()),
             kasm_ws_subprotocol: std::env::var("KASM_WS_SUBPROTOCOL").unwrap_or_else(|_| "binary".to_string()),

@@ -68,6 +68,34 @@ pub async fn proxy_alive(port: u16) -> bool {
     tokio::time::timeout(Duration::from_millis(500), tokio::net::TcpStream::connect(("127.0.0.1", port))).await.map(|r| r.is_ok()).unwrap_or(false)
 }
 
+/// 沒有明確設定時 KasmVNC 那組 Basic Auth 的預設密碼（映像檔 build 時寫進去的；公開的字串）。
+/// The default KasmVNC basic-auth password when nothing is set (written into the image at build time; a public string).
+pub const DEFAULT_KASM_PASSWORD: &str = "telepyvnc";
+
+/// 從 `INTERNAL_API_TOKEN` 導出 KasmVNC 的密碼：`sha256("telepy-kasmvnc:" + token)` 的前 32 個十六進位字。後端與
+/// kasm-browser 的 session manager 用同一條式子（`session_manager.py` `derive_vnc_password`），所以兩邊本來就共用的那個
+/// token 是隨機的，這組密碼也就是秘密，不必再設一個變數。
+/// The KasmVNC password derived from `INTERNAL_API_TOKEN`: the first 32 hex characters of
+/// `sha256("telepy-kasmvnc:" + token)`. The backend and the session manager use the same formula, so when the token
+/// they already share is random this password is a secret too, without another variable to set.
+pub fn derive_kasm_password(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("telepy-kasmvnc:{token}").as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect::<String>()[..32].to_string()
+}
+
+/// 後端連每個 session 的 KasmVNC 用哪個密碼：明確設了 `KASM_WS_PASSWORD` 就用它；否則有 `INTERNAL_API_TOKEN` 就導出；
+/// 兩個都沒有才是 build 時的預設值。純函式，跟 `session_manager.py` 的 `vnc_password` 同一個順序。
+/// Which password the backend sends to a session's KasmVNC: an explicit `KASM_WS_PASSWORD`, else the one derived from
+/// `INTERNAL_API_TOKEN`, else the build-time default. Pure; the same order as the session manager's `vnc_password`.
+pub fn kasm_password(explicit: Option<&str>, token: &str) -> String {
+    match explicit.filter(|p| !p.is_empty()) {
+        Some(p) => p.to_string(),
+        None if !token.is_empty() => derive_kasm_password(token),
+        None => DEFAULT_KASM_PASSWORD.to_string(),
+    }
+}
+
 /// 解析度 `寬x高`（各 3–5 位數、不以 0 開頭）。跟 kasm-browser 的 `session_manager.py` `GEOMETRY_RE` 同一個樣子：值會進
 /// Xkasmvnc 的命令列。/ `WIDTHxHEIGHT` (3–5 digits each, no leading zero), the same shape as the session manager's
 /// `GEOMETRY_RE`: the value reaches Xkasmvnc's command line.
@@ -328,6 +356,20 @@ mod tests {
         assert!(py.contains(&format!("EXAMPLE_TOKEN = \"{}\"", crate::doctor::EXAMPLE_INTERNAL_API_TOKEN)));
         // 值進 `sh -c` 之前包引號。/ Values are shell-quoted before they reach `sh -c`.
         assert!(py.contains("homepage=shlex.quote(homepage)") && py.contains("lang=shlex.quote(lang)") && py.contains("proxy=shlex.quote(proxy)"));
+    }
+
+    #[test]
+    fn the_kasmvnc_password_follows_the_internal_token_unless_one_is_set() {
+        // 跟 kasm-browser 的單元測試同一個向量。/ The same vector as the kasm-browser unit test.
+        assert_eq!(super::derive_kasm_password("probe"), "952b9557886ffbf24e0bd52dcf84595b");
+        assert_ne!(super::derive_kasm_password("probe"), super::derive_kasm_password("probe2"));
+        assert_eq!(super::kasm_password(Some("mine"), "probe"), "mine", "an explicit password wins");
+        assert_eq!(super::kasm_password(None, "probe"), super::derive_kasm_password("probe"));
+        assert_eq!(super::kasm_password(Some(""), "probe"), super::derive_kasm_password("probe"), "blank counts as unset");
+        assert_eq!(super::kasm_password(None, ""), super::DEFAULT_KASM_PASSWORD, "no token: the build-time default");
+        let py = include_str!("../../../../docker/kasm-browser/session_manager.py");
+        assert!(py.contains(r#"hashlib.sha256(("telepy-kasmvnc:" + token).encode()).hexdigest()[:32]"#), "the same formula on the other side");
+        assert!(py.contains(&format!("DEFAULT_VNC_PASSWORD = \"{}\"", super::DEFAULT_KASM_PASSWORD)));
     }
 
     #[test]

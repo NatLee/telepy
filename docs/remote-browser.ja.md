@@ -237,7 +237,7 @@ KasmVNC は素の VNC（RFB）から離れてしまいました。websocket し�
 | 標準の noVNC と互換？ | **互換なし**。kasmtech/noVNC フォークを使う（サーバー 1.4.0 ↔ クライアント 1.3.0） |
 | トランスポート | プレーンな ws（`-sslOnly` は既定でオフ）。エンドポイントは `/websockify`、サブプロトコルは `binary` |
 | `Sec-WebSocket-Origin` | 必須（Hixie 時代のヘッダーで、値は検証されない）。ないと 401 ではなく 404 "failed websocket checks" |
-| Basic Auth | 既定でオン。`-disableBasicAuth` は 1.4.0 では効かない。`kasmvncpasswd` でユーザーを作り、接続時に `Authorization: Basic` を付ける |
+| Basic Auth | 既定でオンで、オンのままにする必要があります。各セッションの画面とほかのコンテナとを隔てる唯一の扉だからです。`-disableBasicAuth` は 1.4.0 で実際に認証を無効にします（資格情報なしの WebSocket もつながります）。そのため指定してはいけません。コンテナが起動時に `kasmvncpasswd` でユーザーを書き込み、バックエンドは接続時に `Authorization: Basic` を付けます |
 | パスワードファイル | 固定パス `-KasmPasswordFile /etc/kasmvnc/kasmpasswd`。`$HOME` に頼らないこと。ビルド時と実行時で HOME が違い、毎回 401 になる |
 | ws_port | `8443 + display`（`WS_BASE` で調整可） |
 
@@ -297,7 +297,7 @@ KasmVNC へ移行した経緯は[エンジニアリングノート](engineering/
 
 | 変数 | 既定値 | 用途 |
 |---|---|---|
-| `KASM_WS_USER` / `KASM_WS_PASSWORD` | `telepy` / `telepyvnc` | KasmVNC の web 層の Basic Auth。コンテナのビルド時に作成し、バックエンドが接続時に送る。1 つの `.env` で両方を決める |
+| `KASM_WS_USER` / `KASM_WS_PASSWORD` | `telepy` / 自動導出 | KasmVNC の web 層の Basic Auth。各セッションの画面と Docker ネットワーク上のほかのコンテナとを隔てる唯一の扉です。パスワードは未設定のままにしてください。バックエンドとブラウザコンテナの両方が `INTERNAL_API_TOKEN` から同じ値を導出し、コンテナが起動時に自分のパスワードファイルへ書き込みます。独自の値にしたいときだけ設定します |
 | `KASM_WS_SCHEME` / `KASM_WS_PATH` / `KASM_WS_SUBPROTOCOL` | `ws` / `/websockify` / `binary` | 中継が最初に試す値（だめなら自動で他の組み合わせを試す） |
 | `KASM_PASSWORD_FILE` | `/etc/kasmvnc/kasmpasswd` | パスワードファイルの固定パス |
 | `REMOTE_BROWSER_HOMEPAGE` / `REMOTE_BROWSER_LANG` | Google / `zh-TW` | サイト設定が空のときのホームページと言語（言語は `navigator.languages` に効く） |

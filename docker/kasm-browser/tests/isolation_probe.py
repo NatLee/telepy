@@ -246,6 +246,34 @@ def main():
         st, r = api("POST", f"/sessions/{sid}/cdp", {"action": "navigate", "url": "file:///etc/passwd"})
         check(st == 422, f"agent navigate refuses file: ({st})")
 
+        # 每個 session 的畫面(KasmVNC 的 WebSocket)要帳密:用後端轉接的同一組握手標頭,對的密碼接得上(101),
+        # 不帶或帶錯都是 401。對的先試——KasmVNC 連續幾次密碼錯誤後會暫時擋掉那個來源。
+        # A session's display (KasmVNC's WebSocket) demands credentials: with the backend relay's own handshake
+        # headers the right password connects (101) and none or a wrong one gets 401. The right one goes first,
+        # since KasmVNC blocks a source for a while after a few wrong passwords.
+        import base64
+        import session_manager as sm
+        password = sm.vnc_password(os.environ.get("KASM_WS_PASSWORD", ""), TOKEN) or sm.DEFAULT_VNC_PASSWORD
+        user = os.environ.get("KASM_WS_USER", "") or sm.DEFAULT_VNC_USER
+
+        def display_handshake(cred):
+            sock = socket.create_connection(("127.0.0.1", 8443 + display), timeout=10)
+            lines = ["GET /websockify HTTP/1.1", f"Host: 127.0.0.1:{8443 + display}", "Upgrade: websocket", "Connection: Upgrade",
+                     "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Protocol: binary", "Sec-WebSocket-Origin: http://127.0.0.1"]
+            if cred:
+                lines.append("Authorization: Basic " + base64.b64encode(cred.encode()).decode())
+            sock.sendall(("\r\n".join(lines) + "\r\n\r\n").encode())
+            try:
+                return sock.recv(64).split(b"\r\n")[0].decode(errors="replace")
+            finally:
+                sock.close()
+
+        check(" 101 " in display_handshake(f"{user}:{password}") + " ", "the display accepts the backend's credentials")
+        check(" 401 " in display_handshake(None) + " ", "the display refuses a connection without credentials")
+        if password != sm.DEFAULT_VNC_PASSWORD:
+            check(" 401 " in display_handshake(f"{user}:{sm.DEFAULT_VNC_PASSWORD}") + " ", "the display refuses the build-time default password")
+        check(" 401 " in display_handshake(f"{user}:not-the-password") + " ", "the display refuses a wrong password")
+
         time.sleep(10)
         alive = subprocess.run(["pgrep", "-fc", "chromium.*--type=renderer"], capture_output=True, text=True).stdout.strip()
         check(alive.isdigit() and int(alive) > 0, f"chromium is still running ({alive} renderers)")
