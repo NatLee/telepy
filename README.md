@@ -183,7 +183,6 @@ Leave these empty to manage them in the web. A value in `.env` wins and locks th
 | `CLIENT_IP_HEADER`            | None, except Cloudflare's header for requests that came through Cloudflare |
 | `GATEWAY_PROXY_PROTOCOL_FROM` | Off                                                              |
 | `DEVICE_PROBE`                | On: a daily read-only login to each device for its addresses and health |
-| `KEEP_SHARED_SERVICE_KEY`     | Off                                                              |
 | `LOG_LEVEL`                   | `info`, or `debug` when `DEBUG=true`                             |
 | `OPENAPI_ENABLED`             | On: the API reference, for signed-in users only                  |
 

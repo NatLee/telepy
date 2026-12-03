@@ -53,7 +53,6 @@ export const BUILTIN_DEFAULTS: Record<string, string | boolean> = {
     client_ip_header: "",
     client_ip_cloudflare: "auto",
     server_device_probe: true,
-    server_keep_shared_service_key: false,
     server_gateway_proxy_protocol_from: "",
     server_log_level: "",
     server_openapi_enabled: true,
@@ -116,7 +115,7 @@ export const SERVER_GROUPS = [
     // 三個讓人連進來的位址放在一起（網頁 / SSH / 代理），才看得出差別。/ The three addresses people connect to, together, so the differences show.
     { id: "addresses", keys: ["server_public_url", "server_ssh_host", "server_proxy_url"] },
     { id: "visitor", keys: ["client_ip_hops", "client_ip_header", "client_ip_cloudflare"] },
-    { id: "devices", keys: ["server_device_probe", "server_keep_shared_service_key", "server_gateway_proxy_protocol_from"] },
+    { id: "devices", keys: ["server_device_probe", "server_gateway_proxy_protocol_from"] },
     { id: "logs", keys: ["server_log_level", "server_openapi_enabled"] },
     { id: "signin", keys: ["server_google_client_id"] },
 ] as const;

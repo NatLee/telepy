@@ -26,7 +26,6 @@ fn unset(c: &mut telepy_server::config::Config) {
     c.trusted_proxy_hops = None;
     c.client_ip_header = None;
     c.device_probe = None;
-    c.keep_shared_service_key = None;
     c.gateway_proxy_protocol_from = None;
     c.log_level = None;
     c.openapi_enabled = None;
@@ -200,13 +199,13 @@ async fn invalid_values_are_field_errors() {
         .post(
             "/api/site/settings",
             Some(&admin),
-            json!({"server_gateway_proxy_protocol_from": "10.0.0.5,  172.16.0.0/12", "server_log_level": "debug", "server_device_probe": false, "server_keep_shared_service_key": true}),
+            json!({"server_gateway_proxy_protocol_from": "10.0.0.5,  172.16.0.0/12", "server_log_level": "debug", "server_device_probe": false}),
         )
         .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!(r.json["values"]["server_gateway_proxy_protocol_from"], "10.0.0.5, 172.16.0.0/12");
     let c = &app.state.config;
-    assert!(!c.device_probe_on() && c.keep_shared_key());
+    assert!(!c.device_probe_on());
     assert!(c.proxy_protocol_from().contains("172.16.3.4".parse().unwrap()));
     assert_eq!(c.log_level_effective(), "debug");
 }

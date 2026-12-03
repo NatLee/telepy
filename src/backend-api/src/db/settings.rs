@@ -83,7 +83,6 @@ pub struct SiteSettings {
     /// `auto` / `always` / `off`：怎麼看 Cloudflare 的 `CF-Connecting-IP`。/ How `CF-Connecting-IP` is used.
     pub client_ip_cloudflare: String,
     pub server_device_probe: bool,
-    pub server_keep_shared_service_key: bool,
     pub server_gateway_proxy_protocol_from: String,
     pub server_log_level: String,
     pub server_openapi_enabled: bool,
@@ -158,7 +157,6 @@ pub const FIELDS: &[&str] = &[
     "client_ip_header",
     "client_ip_cloudflare",
     "server_device_probe",
-    "server_keep_shared_service_key",
     "server_gateway_proxy_protocol_from",
     "server_log_level",
     "server_openapi_enabled",
@@ -179,7 +177,7 @@ const COLS: &str = "id, allow_registration, valid_register_domains, remote_brows
     ai_session_max_lifetime, ai_max_sessions_per_user, lan_scan_enabled, device_ip_lookup_url, lan_scan_user_agent, carrier_auto_update, proxy_enabled, proxy_max_connections, datasets_auto_update, notify_user_webhooks, notify_private_targets, notify_max_webhooks, user_key_max_days, api_token_max_days, api_token_allow_never, machine_token_allow_never, \
     desktop_enabled, desktop_max_sessions, desktop_session_idle_timeout, desktop_clipboard, desktop_max_resolution, desktop_file_transfer, mfa_require_totp, mfa_require_passkey, recording_retention_days, command_approval_timeout, signin_lifetime, signin_access_lifetime, signin_max_failures, signin_lockout_minutes, terminal_detach_max_secs, \
     signin_page_style, signin_oauth_style, signin_page_message, signin_cli_style, signin_consent_style, \
-    client_ip_hops, client_ip_header, client_ip_cloudflare, server_device_probe, server_keep_shared_service_key, \
+    client_ip_hops, client_ip_header, client_ip_cloudflare, server_device_probe, \
     server_gateway_proxy_protocol_from, server_log_level, server_openapi_enabled, server_google_client_id, server_public_url, server_ssh_host, server_proxy_url, \
     app_name_mode, app_name, notify_push, notify_push_max_delay, notify_push_per_hour";
 

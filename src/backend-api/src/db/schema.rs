@@ -1530,6 +1530,7 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     ("site_settings_sitesettings", "client_ip_header", "varchar(64) NOT NULL DEFAULT ''"),
     ("site_settings_sitesettings", "client_ip_cloudflare", "varchar(16) NOT NULL DEFAULT 'auto'"),
     ("site_settings_sitesettings", "server_device_probe", "bool NOT NULL DEFAULT 1"),
+    // 設定已經拿掉（共用金鑰不再用來登入，沒有保留的理由）；欄位照規矩留著不刪。/ The setting is gone; the column stays, unread.
     ("site_settings_sitesettings", "server_keep_shared_service_key", "bool NOT NULL DEFAULT 0"),
     ("site_settings_sitesettings", "server_gateway_proxy_protocol_from", "varchar(512) NOT NULL DEFAULT ''"),
     ("site_settings_sitesettings", "server_log_level", "varchar(256) NOT NULL DEFAULT ''"),

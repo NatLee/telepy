@@ -636,7 +636,6 @@ function FixText({ id }: { id: HealthCheckId }) {
         accounts: { cmd: c("docker compose exec backend telepy-server create-superuser --username <name> --password <password>") },
         tunnel_keys: { setting: c("SECRET_KEY") },
         service_key: { cmd: c("docker compose exec backend telepy-server keygen"), restart: c("docker compose restart backend") },
-        shared_key: { setting: c("KEEP_SHARED_SERVICE_KEY"), env: c(".env") },
         gateway: { cmd: c("docker compose exec backend telepy-server keygen"), dir: c("ssh/ssh_host_keys") },
         push: { file: c("telepy-data/push/vapid.key") },
         ssh_host: { setting: c("SSH_SERVER_DOMAIN"), env: c(".env") },

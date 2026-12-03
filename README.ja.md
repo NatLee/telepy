@@ -183,7 +183,6 @@ Docker と Compose プラグインが必要です。
 | `CLIENT_IP_HEADER`            | なし。Cloudflare 経由のリクエストだけそのヘッダーを使用  |
 | `GATEWAY_PROXY_PROTOCOL_FROM` | オフ                                                     |
 | `DEVICE_PROBE`                | オン：1 日 1 回、読み取り専用でデバイスにログインし、アドレスと状態を取得 |
-| `KEEP_SHARED_SERVICE_KEY`     | オフ                                                     |
 | `LOG_LEVEL`                   | `info`。`DEBUG=true` なら `debug`                        |
 | `OPENAPI_ENABLED`             | オン：API リファレンス。サインインした人だけ見られます   |
 
