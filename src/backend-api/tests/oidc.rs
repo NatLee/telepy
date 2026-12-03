@@ -225,7 +225,7 @@ async fn sso_sign_in_creates_finds_and_refuses() {
     assert_eq!(whoami(&app, &t).await, "alice");
     let user = telepy_server::db::users::by_username(&app.state.db, "alice").await.unwrap().unwrap();
     assert_eq!((user.email.as_str(), user.first_name.as_str(), user.password.starts_with('!')), ("alice@corp.example", "Alice", true));
-    let t = sign_in(&app, &idp, "corp-idp", json!({"sub": "u-1", "email": "alice.renamed@corp.example"})).await.unwrap();
+    let t = sign_in(&app, &idp, "corp-idp", json!({"sub": "u-1", "email": "alice.renamed@corp.example", "email_verified": true})).await.unwrap();
     assert_eq!(whoami(&app, &t).await, "alice", "found by sub, not by email");
     let r = app.get("/api/auth/sign-ins", t["access_token"].as_str()).await;
     assert!(r.text.contains("\"sso\""), "recorded as an sso sign-in: {}", r.text);
@@ -233,23 +233,27 @@ async fn sso_sign_in_creates_finds_and_refuses() {
     // 拒絕：網域、同名、沒有 email。/ Refusals: domain, a taken username, no email.
     assert_eq!(sign_in(&app, &idp, "corp-idp", json!({"sub": "u-2", "email": "bob@other.example"})).await.unwrap_err(), "sso_domain_not_allowed");
     assert_eq!(sign_in(&app, &idp, "corp-idp", json!({"sub": "u-3"})).await.unwrap_err(), "sso_no_email");
-    assert_eq!(sign_in(&app, &idp, "corp-idp", json!({"sub": "u-4", "email": "admin@corp.example"})).await.unwrap_err(), "sso_username_taken");
+    assert_eq!(sign_in(&app, &idp, "corp-idp", json!({"sub": "u-4", "email": "admin@corp.example", "email_verified": true})).await.unwrap_err(), "sso_username_taken");
 
     // 不建帳號：沒連結過就拒絕；依已驗證的 email 連結（沒驗證的不算）。/ No creation; link by a verified email only.
     let r = app.patch(&format!("/api/site/oidc/{id}"), Some(&admin), json!({"create_users": false})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!(r.json["providers"][0]["has_secret"], true, "an omitted secret is kept");
-    assert_eq!(sign_in(&app, &idp, "corp-idp", json!({"sub": "u-5", "email": "carol@corp.example"})).await.unwrap_err(), "sso_not_linked");
+    assert_eq!(sign_in(&app, &idp, "corp-idp", json!({"sub": "u-5", "email": "carol@corp.example", "email_verified": true})).await.unwrap_err(), "sso_not_linked");
     app.post("/api/site/settings", Some(&admin), json!({"allow_registration": true})).await;
     let r = app.post("/api/auth/register", None, json!({"username": "dave", "password": "pw"})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     sqlx::query("UPDATE auth_user SET email = 'Dave@Corp.example' WHERE username = 'dave'").execute(&app.state.db.write).await.unwrap();
     let dave = json!({"sub": "u-6", "email": "dave@corp.example", "email_verified": false});
     app.patch(&format!("/api/site/oidc/{id}"), Some(&admin), json!({"link_by_email": true})).await;
+    assert_eq!(sign_in(&app, &idp, "corp-idp", dave.clone()).await.unwrap_err(), "sso_email_unverified", "the domain list refuses an unverified email first");
+    // 沒有網域清單時也一樣連不上：沒驗證的 email 不拿來認人。/ Without a domain list it still links nothing.
+    app.patch(&format!("/api/site/oidc/{id}"), Some(&admin), json!({"allowed_domains": []})).await;
     assert_eq!(sign_in(&app, &idp, "corp-idp", dave).await.unwrap_err(), "sso_not_linked", "an unverified email links nothing");
+    app.patch(&format!("/api/site/oidc/{id}"), Some(&admin), json!({"allowed_domains": ["corp.example"]})).await;
     let t = sign_in(&app, &idp, "corp-idp", json!({"sub": "u-6", "email": "dave@corp.example", "email_verified": "true"})).await.unwrap();
     assert_eq!(whoami(&app, &t).await, "dave");
-    let t = sign_in(&app, &idp, "corp-idp", json!({"sub": "u-6", "email": "dave@corp.example"})).await.unwrap();
+    let t = sign_in(&app, &idp, "corp-idp", json!({"sub": "u-6", "email": "dave.new@corp.example", "email_verified": true})).await.unwrap();
     assert_eq!(whoami(&app, &t).await, "dave", "linked for good");
 
     // `next`：只收站內路徑。/ `next`: same-site paths only.
@@ -304,6 +308,29 @@ async fn sso_sign_in_creates_finds_and_refuses() {
     let r = get_with(&app, "/api/auth/oidc/corp-idp/start", &[], None).await;
     assert_eq!(location(&r), "/login?sso_error=sso_unknown&sso_provider=corp-idp");
     assert_eq!(app.get("/api/auth/sign-in-page", None).await.json["sso"], json!([{"slug": "other", "name": "Other"}]));
+}
+
+/// 允許網域看的是 email，而 email 只有身分提供者說「驗證過」才算數：否則能在那邊自己改 email 的人，填一個允許網域的
+/// 地址就進得來。/ The domain list reads the email, and an email counts only when the provider says it is verified;
+/// otherwise anyone who can edit their own email there gets in by typing an address in an allowed domain.
+#[tokio::test]
+async fn the_domain_list_counts_only_a_verified_email() {
+    let app = common::spawn().await;
+    let idp = start_idp(Some("s3cret")).await;
+    let issuer = idp.lock().unwrap().issuer.clone();
+    let admin = app.login("admin", "pw").await;
+    let r = app.post("/api/site/oidc", Some(&admin), json!({"name": "Corp IdP", "issuer": issuer, "client_id": "telepy", "client_secret": "s3cret", "allowed_domains": ["corp.example"]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+
+    assert_eq!(sign_in(&app, &idp, "corp-idp", json!({"sub": "x-1", "email": "mallory@corp.example"})).await.unwrap_err(), "sso_email_unverified", "no email_verified claim");
+    assert_eq!(sign_in(&app, &idp, "corp-idp", json!({"sub": "x-1", "email": "mallory@corp.example", "email_verified": false})).await.unwrap_err(), "sso_email_unverified");
+    assert!(telepy_server::db::users::by_username(&app.state.db, "mallory").await.unwrap().is_none(), "no account was created");
+    // 驗證過的照常；之後每次登入也一樣要驗證過。/ A verified one signs in; later sign-ins need it just the same.
+    let t = sign_in(&app, &idp, "corp-idp", json!({"sub": "x-2", "email": "nina@corp.example", "email_verified": true})).await.unwrap();
+    assert_eq!(whoami(&app, &t).await, "nina");
+    assert_eq!(sign_in(&app, &idp, "corp-idp", json!({"sub": "x-2", "email": "nina@corp.example"})).await.unwrap_err(), "sso_email_unverified");
+    // 網域不對的訊息不變。/ A wrong domain is still reported as such.
+    assert_eq!(sign_in(&app, &idp, "corp-idp", json!({"sub": "x-3", "email": "o@other.example", "email_verified": true})).await.unwrap_err(), "sso_domain_not_allowed");
 }
 
 #[tokio::test]

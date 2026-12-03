@@ -125,15 +125,23 @@ fn admin_only(me: &User) -> ApiResult<()> {
     }
 }
 
-/// 這個身分提供者限定的網域：清單不空時一定要有 email 而且網域在清單裡。/ The provider's domain allow-list.
+/// 這個身分提供者限定的網域：清單不空時一定要有 email、網域在清單裡，而且身分提供者說這個 email 驗證過
+/// （`email_verified`）——沒驗證過的 email 是使用者自己填的，拿它比網域等於沒有限制。
+/// The provider's domain allow-list: with a list, a sign-in needs an email in one of the domains that the provider
+/// marks verified (`email_verified`). An unverified email is whatever the person typed, so matching its domain
+/// would restrict nothing.
 fn domain_problem(p: &Provider, claims: &Claims) -> Option<&'static str> {
-    let allowed = proto::parse_domains(&p.allowed_domains);
+    domain_verdict(&proto::parse_domains(&p.allowed_domains), claims.email.as_deref(), claims.email_verified)
+}
+
+fn domain_verdict(allowed: &[String], email: Option<&str>, verified: Option<bool>) -> Option<&'static str> {
     if allowed.is_empty() {
         return None;
     }
-    match claims.email.as_deref().and_then(proto::email_domain) {
+    match email.and_then(proto::email_domain) {
         None => Some("sso_no_email"),
         Some(d) if !allowed.contains(&d) => Some("sso_domain_not_allowed"),
+        Some(_) if verified != Some(true) => Some("sso_email_unverified"),
         Some(_) => None,
     }
 }

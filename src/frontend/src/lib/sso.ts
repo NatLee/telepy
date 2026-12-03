@@ -71,6 +71,7 @@ export const SSO_ERROR_KEYS: Record<string, TranslationKey> = {
     sso_provider_error: "sso.err.providerError",
     sso_no_email: "sso.err.noEmail",
     sso_domain_not_allowed: "sso.err.domain",
+    sso_email_unverified: "sso.err.emailUnverified",
     sso_not_linked: "sso.err.notLinked",
     sso_no_username: "sso.err.noUsername",
     sso_username_taken: "sso.err.usernameTaken",
