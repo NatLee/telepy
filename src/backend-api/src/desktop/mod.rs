@@ -25,6 +25,7 @@ pub mod guac;
 pub mod rdp_probe;
 pub mod screens;
 pub mod stats;
+pub mod vnc;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

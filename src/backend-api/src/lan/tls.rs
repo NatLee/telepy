@@ -1,8 +1,10 @@
 //! 掃描辨識網頁時用的 TLS 設定：接受任何憑證。區網裡幾乎都是自簽的，而我們只是**讀**它（主體、簽發者、到期），
-//! 不送任何秘密、不信任任何回答。只給 `scan.rs` 的辨識用，別拿去連真正要信任的東西。
+//! 不送任何秘密、不信任任何回答。另一個用途是遠端桌面連 VNC 伺服器的 VeNCrypt（`desktop/vnc.rs`，理由寫在那裡）。
+//! 別拿去連真正要信任的東西。
 //! The TLS config for fingerprinting web ports during a scan: it accepts any certificate. LAN certificates are nearly
 //! always self-signed, and we only *read* one (subject, issuer, expiry) — nothing secret is sent and nothing is trusted.
-//! For the scan's identify step only; never use it for a connection that has to be trusted.
+//! Also used for VeNCrypt towards a VNC server (`desktop/vnc.rs`, which says why). Never use it for a connection that
+//! has to be trusted.
 
 use std::sync::{Arc, OnceLock};
 
