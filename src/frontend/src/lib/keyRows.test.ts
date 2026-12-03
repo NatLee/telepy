@@ -6,7 +6,7 @@ import type { DeviceKeyEntry, ViewAccount, ViewRow } from "../types/keys.ts";
 function row(state: ViewRow["state"], extra: Partial<ViewRow> = {}): ViewRow {
     return {
         state,
-        legacy: false,
+
         verified: true,
         on_list: false,
         mine: false,

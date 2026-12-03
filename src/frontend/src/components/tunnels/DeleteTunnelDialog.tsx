@@ -204,15 +204,6 @@ function PlanView({
                             ) : (
                                 <p className="text-xs text-muted-foreground">{t("deleteTunnel.noKeys")}</p>
                             )}
-                            {check.accounts.length > 0 && (
-                                <OptionRow
-                                    checked={check.online && options.removeServiceKey}
-                                    disabled={!check.online}
-                                    onChange={(on) => setOption("removeServiceKey", on)}
-                                    label={t("deleteTunnel.removeServiceKey", { accounts: check.accounts.join(", ") })}
-                                    note={check.last_on_machine ? t("deleteTunnel.removeServiceKeyLast") : t("deleteTunnel.removeServiceKeyOthers", { names: check.same_machine.map((s) => s.name).join(", ") || t("deleteTunnel.anotherTunnel") })}
-                                />
-                            )}
                             {check.accounts.length > 0 && check.online && (
                                 <p className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
                                     <ShieldCheck size={13} aria-hidden />

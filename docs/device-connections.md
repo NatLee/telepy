@@ -276,7 +276,7 @@ The device block used to say `StrictHostKeyChecking no`, so a tunnel pointed at 
 
 ### One owner per machine
 
-While devices trust a shared service key (as all of them once did, and older ones still do), whoever can point a tunnel at a machine's sshd could log in with their own tunnel's account list, root included. Pointing is easy: `-R <port>:<that machine>:22` from any account on the machine, or from the same LAN or VPN. The pinned host key stops this, because it doubles as the machine's identity.
+When every device trusted one site-wide service key (as older versions of Telepy had it), whoever can point a tunnel at a machine's sshd could log in with their own tunnel's account list, root included. Pointing is easy: `-R <port>:<that machine>:22` from any account on the machine, or from the same LAN or VPN. The pinned host key stops this, because it doubles as the machine's identity.
 
 **Before pinning, Telepy checks who else trusts the same key.**
 
@@ -297,11 +297,11 @@ While devices trust a shared service key (as all of them once did, and older one
 - Device keys are unique across the site, whatever the comment or owner. A device key can't be another person's personal key (your own is fine: the computer you work from can be a device too) or a service key, because the gateway recognises only keys, and the tunnel registered first would be treated as that key's device.
 - Laptop SSH through the gateway needs at least one allowed account: a sharee with none can't open a channel to the device's sshd. The allow-list is the only boundary; ADMINs manage it, so they are the exception.
 
-When a tunnel is deleted, its pin goes too. The machine has no owner again, and the next tunnel pointed at it pins it. Delete always removes the tunnel's own service key from the device. If the old shared key is still there, tick "Also remove the shared Telepy key from …" in the delete dialog (already ticked for the last tunnel on a machine) so the machine really leaves Telepy.
+When a tunnel is deleted, its pin goes too. The machine has no owner again, and the next tunnel pointed at it pins it. Delete always removes the tunnel's own service key from the device, so the machine really leaves Telepy.
 
 ### One service key per tunnel
 
-Pinning keeps out someone else's machine; per-tunnel keys pull out the root of the problem. There used to be one service key for the whole site (`SSH_IDENTITY`), trusted by every device. Now:
+Pinning keeps out someone else's machine; per-tunnel keys pull out the root of the problem. Older versions had one service key for the whole site, trusted by every device. That key is gone: Telepy no longer creates it, logs in with it, or looks for it on devices. Now:
 
 - Each tunnel generates its own ed25519 key pair the first time it needs one.
 - The private key is sealed with a key derived from `SECRET_KEY` and stored in the database.
@@ -309,12 +309,11 @@ Pinning keeps out someone else's machine; per-tunnel keys pull out the root of t
 
 How it plays out:
 
-- **Login order**: the tunnel key, and nothing else. Telepy no longer offers the shared key to any device, so a device that doesn't hold the tunnel key can't be logged in to; the error says so and asks you to authorise the device again (wizard step 3, or the one-command join). A login with the tunnel key marks that account as verified.
-- **Older devices**: a device that already holds its tunnel key may still list the shared key next to it. The key sync installs the tunnel key into every other login account it can reach, and the shared key leaves an account only after **every tunnel on the same machine that lists that account** has logged in with its own key (event `service_key_migrated`).
-- **By hand**: the device key panel marks the shared key "Shared · legacy". Managers can remove it under the same rule.
-- **Deleting a tunnel** always removes its own key from the device. The delete dialog's service-key option now only concerns the shared key.
+- **Login**: the tunnel key, and nothing else. A device that doesn't hold it can't be logged in to; the error says so and asks you to authorise the device again (wizard step 3, or the one-command join). A login with the tunnel key marks that account as verified, and the key sync installs the tunnel key into every other login account it can reach.
+- **Deleting a tunnel** always removes its own key from the device.
 - **No collisions**: a tunnel's service public key can't be registered as a device key or a personal key.
-- **LAN hosts**: on a hop to a machine behind the device, "Telepy's key" is the tunnel key alone. The shared key is never offered there, because anyone could aim it at a machine that isn't theirs. A LAN host that only trusts the shared key needs the tunnel key added (the terminal's Service Keys button shows it), or use a password or a saved login. Unless you own the tunnel or are its ADMIN, "Telepy's key" logs in only as one of the accounts allowed to you, the device itself included.
+- **Coming from an older version**: a line of the old site-wide key (`… root@telepy-web`) that is still in a device's `authorized_keys` is an ordinary unknown key to Telepy now. It lets nobody in through Telepy; remove it in the device key panel, or by hand.
+- **LAN hosts**: on a hop to a machine behind the device, "Telepy's key" is the tunnel key alone. A LAN host that doesn't trust it needs the tunnel key added (the terminal's Service Keys button shows it), or use a password or a saved login. Unless you own the tunnel or are its ADMIN, "Telepy's key" logs in only as one of the accounts allowed to you, the device itself included.
 
 > [!WARNING]
 > Changing `SECRET_KEY` makes the sealed keys unreadable, and Telepy can't log in to those tunnels' devices until the previous value is back: there is no other key to fall back on. `doctor`'s `tunnel keys` check fails and reports how many. This doesn't apply to a server that ran without `SECRET_KEY` (the old public default): when it first starts this release, or when you set a key for it, everything sealed is re-sealed under the new key automatically.

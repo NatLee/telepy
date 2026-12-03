@@ -33,7 +33,6 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(delete_skip_device))
         .routes(routes!(usernames_for_server))
         .routes(routes!(set_default_username))
-        .routes(routes!(service_keys))
         .routes(routes!(pin, unpin))
         .routes(routes!(set_labels))
         .routes(routes!(connections))
@@ -505,13 +504,12 @@ async fn delete_check(State(state): State<AppState>, AuthUser(user): AuthUser, P
     })))
 }
 
-/// 刪除選項（query string）；沒帶 = 舊行為：移除 Telepy 裝過的金鑰、保留服務金鑰、不撤銷授權。
-/// Delete options; omitted = the old behaviour (remove installed keys, keep the service key, keep grants).
+/// 刪除選項（query string）；沒帶 = 移除 Telepy 裝過的金鑰、不撤銷授權。這條隧道自己的服務金鑰一律移掉。
+/// Delete options; omitted = remove installed keys, keep grants. The tunnel's own service key always goes.
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]
 struct DeleteOptions {
     remove_device_keys: Option<bool>,
-    remove_service_key: Option<bool>,
     revoke_grants: Option<bool>,
     /// 逗號分隔的 grant id：整個撤銷（不只拿掉這條隧道）。/ Comma-separated grant ids to revoke entirely.
     revoke_grant_ids: Option<String>,
@@ -522,7 +520,6 @@ struct DeleteOptions {
 #[utoipa::path(delete, path = "/api/reverse/server/keys/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(
     ("id" = i64, Path, description = "Tunnel id"),
     ("remove_device_keys" = Option<bool>, Query, description = "Remove the keys Telepy installed on the device (default true; needs the device online)"),
-    ("remove_service_key" = Option<bool>, Query, description = "Also remove Telepy's service key from every login account of the tunnel (default false; needs the device online)"),
     ("revoke_grants" = Option<bool>, Query, description = "Revoke the MCP authorizations restricted to this tunnel alone (default false; the tunnel is always dropped from restricted authorizations)"),
     ("revoke_grant_ids" = Option<String>, Query, description = "Comma-separated grant ids from the delete check to revoke entirely; only those with can_revoke (your own, admins, or limited to this tunnel) are honoured"),
     ("remove_service" = Option<bool>, Query, description = "Also remove what runs the tunnel on the device (one-command install, systemd, launchd, cron / background loop, Docker, ssh / autossh scripts, Windows tasks / services / loops) with its files and logs; every login account is tried, root first (default false; needs the device online)"),
@@ -560,7 +557,6 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
     // 裝置上的金鑰要趁隧道還連著時清（之後裝置就被踢掉了）。/ Clean the device while the tunnel is still up.
     let mut cleanup_opts = crate::device_keys::CleanupOptions {
         device_keys: opts.remove_device_keys.unwrap_or(true),
-        service_key: opts.remove_service_key.unwrap_or(false),
         device: true,
     };
     // 每個碰裝置的步驟都跟「跳過裝置」賽跑（`delete_runs::skip_device`）：被叫跳過就不再等裝置，Telepy 自己的部分照做。
@@ -845,16 +841,6 @@ async fn set_default_username(State(state): State<AppState>, AuthUser(user): Aut
             })))
         }
     }
-}
-
-#[utoipa::path(get, path = "/api/reverse/service/keys", tag = "Service Keys", security(("bearer" = [])), responses((status = 200, description = "Public keys devices must authorize (the backend's own key)", body = Vec<super::schemas::ServiceKey>)))]
-async fn service_keys(State(state): State<AppState>, _user: AuthUser) -> ApiResult<Json<Value>> {
-    let keys = db::keys::service_keys(&state.db).await?;
-    Ok(Json(Value::Array(
-        keys.iter()
-            .map(|k| json!({ "id": k.id, "service": k.service, "key": k.key, "description": k.description }))
-            .collect(),
-    )))
 }
 
 // ---------------------------------------------------------------- pins / labels

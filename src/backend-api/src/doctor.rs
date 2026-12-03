@@ -305,23 +305,6 @@ async fn key_checks(config: &Config, db: Option<&Db>) -> Vec<Check> {
             Err(e) => out.push(check("tunnel_keys", "tunnel keys", Status::Fail, format!("cannot read tunnel service keys: {e}"))),
         }
     }
-    // 服務金鑰：私鑰讀得到、公鑰存在、DB 裡登記的是同一把。/ Service key: private key loads, matches the DB.
-    out.push(match crate::ssh::device::load_identity(&config.ssh_identity).await {
-        Err(e) => check("service_key", "service key", Status::Fail, format!("{}: {e:#}. Restart the backend (a missing key is created at start) or run telepy-server keygen", config.ssh_identity.display())),
-        Ok(_) => {
-            let file = std::fs::read_to_string(&config.web_service_pubkey_path).map(|s| s.split_whitespace().take(2).collect::<Vec<_>>().join(" ")).unwrap_or_default();
-            let seeded = match db {
-                Some(db) => db::keys::first_service_key(db).await.ok().flatten().map(|k| k.split_whitespace().take(2).collect::<Vec<_>>().join(" ")),
-                None => None,
-            };
-            match (file.is_empty(), seeded) {
-                (true, _) => check("service_key", "service key", Status::Warn, format!("{} is missing; devices are given this public key to trust", config.web_service_pubkey_path.display())),
-                (false, Some(s)) if s != file => check("service_key", "service key", Status::Warn, "the database holds a different web-service key than the key file; restart the backend to reseed it"),
-                (false, None) if db.is_some() => check("service_key", "service key", Status::Warn, "not seeded in the database yet; restart the backend"),
-                _ => check("service_key", "service key", Status::Ok, format!("{}", config.ssh_identity.display())),
-            }
-        }
-    });
 
     // gateway host keys。/ Gateway host keys.
     out.push(match (&config.gateway_host_keys_dir, config.gateway_enabled) {

@@ -116,15 +116,11 @@ services:
       # In-process SSH gateway; reuses the existing host keys so devices see the same host identity. An empty folder is
       # filled with new keys on the first start.
       - GATEWAY_HOST_KEYS_DIR=/config/ssh_host_keys
-      # 後端登入裝置用的服務金鑰（私鑰）；不存在就在第一次啟動時產生，公鑰在旁邊的 .pub。
-      # The service key the backend logs in to devices with; created on the first start when missing.
-      - SSH_IDENTITY=/root/.ssh/id_rsa
       # gateway 前面有 L4 代理（nginx stream / HAProxy / NLB）時填它的 IP / CIDR，讓它送 PROXY protocol header 帶出裝置真正的 IP。
       # [Server] IPs / CIDRs of an L4 proxy in front of the gateway that sends a PROXY protocol header (the device's real IP).
       - GATEWAY_PROXY_PROTOCOL_FROM=${GATEWAY_PROXY_PROTOCOL_FROM:-}
       # [Server] 裝置連上時登入問一次它的 hostname / 內網 / 公網 IP（false 關閉）。/ Ask each device for its addresses once per connection.
       - DEVICE_PROBE=${DEVICE_PROBE:-}
-      # [Server] 共用服務金鑰留在裝置上（另一台 Telepy 還用它登入時，例如並行的舊站）。/ Keep the shared service key on devices.
       # 離線 IP 地理資料庫 / 網卡廠商表放在容器裡的哪裡（空 = /data/geoip、/data/oui；
       # `docker compose exec backend telepy-server geoip` / `oui` 會下載到那裡）。
       # Where the backend reads the IP geolocation databases / NIC vendor list (container paths; empty = /data/geoip,
@@ -136,7 +132,7 @@ services:
       - ./telepy-data:/data
       # Logging (telepy.log / error.log / ssh-gateway.log)
       - ./telepy-logs/backend:/logs
-      # SSH: backend client key (service key) + ssh config
+      # SSH client config for hops to LAN hosts (the keys Telepy logs in with live in the database)
       - ./ssh/backend_ssh_key:/root/.ssh
       # SSH gateway host keys (the backend creates missing ones at start, so the mount is writable)
       - ./ssh/ssh_host_keys:/config/ssh_host_keys

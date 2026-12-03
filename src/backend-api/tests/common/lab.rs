@@ -1041,7 +1041,6 @@ impl Lab {
         config.gateway_enabled = true;
         config.gateway_host_keys_dir = Some(dir.path().to_path_buf());
         config.gateway_login_grace = Duration::from_secs(30);
-        config.ssh_identity = service.path.clone();
         config.ssh_binary = wrapper.display().to_string();
         config.server_domain = Some("127.0.0.1".to_string());
         config.reverse_server_ssh_port = gw_port.to_string();
@@ -1050,7 +1049,6 @@ impl Lab {
         app.state = telepy_server::state::AppState::new(config, app.state.db.clone());
         app.router = telepy_server::app::build(app.state.clone());
         telepy_server::gateway::start(app.state.gateway.clone(), listener).unwrap();
-        db::keys::service_key_upsert(&app.state.db, "web-service", &service.public, "lab").await.unwrap();
 
         let lab = Lab { app, dir, gw_port, service, admin_token: String::new(), tunnels: Mutex::new(HashMap::new()), ws_base: tokio::sync::OnceCell::new() };
         // 第一位使用者是 superuser（站台管理員，不參與隧道）。

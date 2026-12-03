@@ -128,10 +128,8 @@ pub async fn checked_key(db: &Db, raw: &str, except_id: Option<i64>, owner: i64)
     if db::keys::user_key_bare_taken(db, &like, except_id).await? {
         return Err(ApiError::field("key", "user keys with this SSH Key (public) already exists."));
     }
-    let service = db::keys::service_keys(db).await?;
     if db::tunnels::by_key_prefix(db, &like).await?.is_some_and(|t| t.user_id != owner)
         || db::tunnel_keys::tunnel_by_key_prefix(db, &like).await?.is_some()
-        || service.iter().any(|s| parse_public_key(&s.key).is_some_and(|p| p.bare == parsed.bare))
     {
         return Err(ApiError::field("key", "This key is already used by a tunnel or by Telepy itself; use a different key."));
     }

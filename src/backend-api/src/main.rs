@@ -1,9 +1,8 @@
-//! `telepy-server`：serve（預設）/ migrate / create-superuser / seed-service-key / openapi / doctor / import-user-keys /
+//! `telepy-server`：serve（預設）/ migrate / create-superuser / openapi / doctor / import-user-keys /
 //! keygen / geoip / oui。維運指令都在容器裡跑（`docker compose exec backend telepy-server …`），主機不需要任何腳本。
 //! 啟動流程 = Django 版 docker-entrypoint 的 migrate + post_migrate signals + 聽埠，一個 binary 搞定，
 //! 不需要 supervisor / collectstatic。
 
-use std::path::Path;
 
 use clap::{Parser, Subcommand};
 use tracing_subscriber::{fmt, layer::SubscriberExt, reload, util::SubscriberInitExt, EnvFilter, Layer};
@@ -35,9 +34,7 @@ enum Command {
         #[arg(long, env = "DJANGO_SUPERUSER_PASSWORD")]
         password: String,
     },
-    /// Seed/refresh the `web-service` SSH public key from WEB_SERVICE_SSH_PUBKEY.
-    SeedServiceKey,
-    /// Create the gateway host keys (GATEWAY_HOST_KEYS_DIR) and the service key (SSH_IDENTITY) when they are missing.
+    /// Create the gateway host keys (GATEWAY_HOST_KEYS_DIR) when they are missing.
     /// Existing keys are kept — devices pin them. `serve` does the same at every start.
     Keygen,
     /// Download the offline IP geolocation databases (DB-IP Lite, CC BY 4.0) into GEOIP_DIR, then restart the backend.
@@ -101,23 +98,6 @@ fn init_logging(config: &Config) -> Vec<tracing_appender::non_blocking::WorkerGu
     guards
 }
 
-/// post_migrate `insert_initial_public_key` 的等價物。/ Seed the web-service key like the Django signal.
-async fn seed_service_key(db: &Db, path: &Path) -> anyhow::Result<()> {
-    match std::fs::read_to_string(path) {
-        Ok(key) => {
-            let key = key.trim();
-            if key.is_empty() {
-                tracing::warn!(?path, "service key file is empty; skipping seed");
-                return Ok(());
-            }
-            let created = db::keys::service_key_upsert(db, "web-service", key, "Public key for web service to connect with the SSH server").await?;
-            tracing::info!(created, "service key 'web-service' seeded");
-        }
-        Err(e) => tracing::warn!(?path, error = %e, "skip service-key seed: cannot read public key"),
-    }
-    Ok(())
-}
-
 async fn open_db(config: &Config) -> anyhow::Result<Db> {
     let db = Db::open(&config.db_path).await?;
     db::schema::ensure_schema(&db.write).await?;
@@ -150,8 +130,8 @@ async fn reseal(config: &Config, db: &db::Db) {
 async fn serve(mut config: Config) -> anyhow::Result<()> {
     ensure_secret_key(&mut config)?;
     tracing::info!(db = ?config.db_path, bind = %config.bind, debug = config.debug, "starting telepy-server");
-    // 缺的金鑰在這裡補（gateway 主機金鑰、服務金鑰）；已有的不動。/ Missing keys are created here; existing ones are kept.
-    for o in telepy_server::keygen::ensure(&config, std::env::var_os("SSH_IDENTITY").is_some()) {
+    // 缺的 gateway 主機金鑰在這裡補；已有的不動。/ Missing keys are created here; existing ones are kept.
+    for o in telepy_server::keygen::ensure(&config) {
         match &o {
             telepy_server::keygen::Outcome::Kept(_) => {}
             telepy_server::keygen::Outcome::Failed(..) => tracing::warn!("{}", telepy_server::keygen::line(&o)),
@@ -163,7 +143,6 @@ async fn serve(mut config: Config) -> anyhow::Result<()> {
     // 網站設定裡的伺服器設定（環境變數有設的照樣優先）；log 等級在這裡換成生效的那個。
     // The saved server settings (set variables still win); the log level switches to the one in effect here.
     config.reload_saved(&db).await?;
-    seed_service_key(&db, &config.web_service_pubkey_path).await?;
     let state = AppState::new(config.clone(), db);
     tokio::spawn(telepy_server::monitor::runner::run(state.clone(), std::time::Duration::from_secs(5)));
     state.remote_browser.cleanup_orphans(&state.db).await;
@@ -273,7 +252,7 @@ async fn main() -> anyhow::Result<()> {
         let config = Config::from_env();
         let ok = match cli.command {
             Some(Command::Keygen) => {
-                let out = telepy_server::keygen::ensure(&config, std::env::var_os("SSH_IDENTITY").is_some());
+                let out = telepy_server::keygen::ensure(&config);
                 print!("{}", telepy_server::keygen::render(&out));
                 if out.iter().any(|o| matches!(o, telepy_server::keygen::Outcome::Created(..))) {
                     println!("Restart the backend to use the new keys: docker compose restart backend");
@@ -380,10 +359,6 @@ async fn main() -> anyhow::Result<()> {
             db::users::set_flags(&db, user.id, Some(true), Some(true)).await?;
             println!("superuser '{}' created (id={})", user.username, user.id);
             Ok(())
-        }
-        Command::SeedServiceKey => {
-            let db = open_db(&config).await?;
-            seed_service_key(&db, &config.web_service_pubkey_path).await
         }
         Command::Openapi | Command::Doctor { .. } | Command::ImportUserKeys { .. } | Command::Keygen | Command::Geoip | Command::Oui | Command::FetchCarriers => unreachable!("handled above"),
     }
