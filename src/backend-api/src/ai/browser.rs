@@ -159,12 +159,12 @@ pub async fn open(state: &AppState, p: &McpPrincipal, req: OpenBrowserRequest) -
     if limits.max_sessions_per_user == 0 {
         return Err("AI sessions are disabled by the administrator.".into());
     }
-    let Some(_reservation) = state.ai.reserve(p.user.id, limits.max_sessions_per_user) else {
-        return Err(format!(
-            "You already have {} open AI session(s) or browser(s); the limit is {}. Close one (ssh_session_close / browser_close) first.",
-            state.ai.count_for_user(p.user.id),
-            limits.max_sessions_per_user
-        ));
+    let _reservation = match state.ai.reserve(p.user.id, limits.max_sessions_per_user) {
+        Ok(r) => r,
+        Err(opening) => {
+            let head = super::limit_message("AI session(s) or browser(s)", state.ai.count_for_user(p.user.id), opening, limits.max_sessions_per_user);
+            return Err(format!("{head} Close one (ssh_session_close / browser_close) first."));
+        }
     };
     let clipboard = crate::remote_browser::clipboard_for(&state.db, p.user.id).await.map_err(db_err)?;
     let started = state

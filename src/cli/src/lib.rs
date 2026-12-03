@@ -3654,8 +3654,63 @@ pub fn command_line(words: &[String]) -> String {
     words.join(" ")
 }
 
+/// 一次指令同時開著的 session 數。伺服器對每個人有上限（站台設定，預設 3），CLI 事先不知道是多少、也不知道別的程式
+/// 佔了幾個，所以先全部試：被「名額滿了」拒絕的目標記下「當時我們自己還有幾個在跑」當作上限，等其中一個結束再試。
+/// 自己一個都沒在跑還是被拒 = 名額是別人佔的，等也沒用，照實回報。
+/// How many sessions one command holds at once. The server caps sessions per person (a site setting, 3 by default);
+/// the CLI knows neither the number nor what other programs hold, so every target tries first: one refused for the
+/// limit records how many of ours were running then as the cap and tries again when one of them ends. Refused with
+/// none of ours running = the slots are held elsewhere, waiting would not help, so the refusal is reported.
+#[derive(Default)]
+pub struct Slots {
+    state: std::sync::Mutex<SlotState>,
+    freed: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct SlotState {
+    busy: usize,
+    cap: Option<usize>,
+}
+
+impl Slots {
+    /// 等到有名額再進去（還沒被拒過就不等）。/ Wait for a slot (no waiting until a refusal taught us a cap).
+    pub fn enter(&self) {
+        let mut g = self.state.lock().unwrap();
+        // 上限 0 也放一個進去試：不然沒有人能發現名額空出來了。/ A cap of 0 still lets one in to try.
+        while g.cap.is_some_and(|cap| g.busy >= cap.max(1)) {
+            g = self.freed.wait(g).unwrap();
+        }
+        g.busy += 1;
+    }
+
+    /// 跑完（或因為別的原因失敗）。/ Done, or failed for another reason.
+    pub fn leave(&self) {
+        self.state.lock().unwrap().busy -= 1;
+        self.freed.notify_all();
+    }
+
+    /// 被「名額滿了」拒絕：退出來並記下上限。回傳值 = 值得等嗎（我們自己還有在跑的）。
+    /// Refused for the limit: step out and remember the cap. Returns whether waiting can help (some of ours still run).
+    pub fn refused(&self) -> bool {
+        let mut g = self.state.lock().unwrap();
+        g.busy -= 1;
+        let cap = g.cap.map_or(g.busy, |c| c.min(g.busy));
+        g.cap = Some(cap);
+        drop(g);
+        self.freed.notify_all();
+        cap > 0
+    }
+}
+
+/// 伺服器說名額滿了（新的伺服器給錯誤碼，舊的只有文字）。/ The server says every slot is taken (a code on newer
+/// servers, only the text on older ones).
+fn is_session_limit(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<api::HttpError>().is_some_and(|h| h.body["code"] == "session_limit" || h.body["error"].as_str().is_some_and(|m| m.contains("open AI session(s); the limit is ")))
+}
+
 /// 在一條隧道上開 session、跑、關。/ Open a session on one tunnel, run, close.
-fn run_on(api: &Api, job: &Job, command: &str, timeout: u64, wait: bool) -> Outcome {
+fn run_on(api: &Api, job: &Job, command: &str, timeout: u64, wait: bool, slots: &Slots) -> Outcome {
     let name = name_of(&job.tunnel).to_string();
     let id = job.tunnel["id"].as_i64().unwrap_or_default();
     let fail = |account: String, e: anyhow::Error| Outcome { name: name.clone(), account, result: Err(format!("{e:#}")) };
@@ -3663,9 +3718,21 @@ fn run_on(api: &Api, job: &Job, command: &str, timeout: u64, wait: bool) -> Outc
         Ok((_, a)) => a,
         Err(e) => return fail(job.account.clone().unwrap_or_default(), e),
     };
-    let session = match api.json(Method::POST, "/api/ai/sessions", Some(&json!({ "tunnel_id": id, "username": account }))) {
-        Ok(v) => v,
-        Err(e) => return fail(account, e),
+    let session = loop {
+        slots.enter();
+        match api.json(Method::POST, "/api/ai/sessions", Some(&json!({ "tunnel_id": id, "username": account }))) {
+            Ok(v) => break v,
+            // 名額滿了而且是我們自己佔的：等一個跑完再試。/ Full, and by our own targets: try again when one ends.
+            Err(e) if is_session_limit(&e) => {
+                if !slots.refused() {
+                    return fail(account, e);
+                }
+            }
+            Err(e) => {
+                slots.leave();
+                return fail(account, e);
+            }
+        }
     };
     let sid = s(&session, "id").to_string();
     let body = json!({ "command": command, "timeout_s": timeout.min(600) });
@@ -3687,6 +3754,7 @@ fn run_on(api: &Api, job: &Job, command: &str, timeout: u64, wait: bool) -> Outc
         }
     };
     let _ = api.json(Method::DELETE, &format!("/api/ai/sessions/{sid}"), None);
+    slots.leave();
     Outcome { name, account, result }
 }
 
@@ -3722,19 +3790,20 @@ fn exec(api: &Api, a: &ExecArgs) -> Result<i32> {
     run_jobs(api, &jobs, &command, a.timeout, a.wait_approval, a.json)
 }
 
-/// 每個目標一個 thread；一個目標就照原樣印輸出，多個就每行加 `名稱 | ` 前綴。結束碼：一個目標 = 它的、多個 = 有任何失敗就 1。
+/// 每個目標一個 thread（超過伺服器每人 session 上限的目標排隊，見 [`Slots`]）；一個目標就照原樣印輸出，多個就每行加 `名稱 | ` 前綴。結束碼：一個目標 = 它的、多個 = 有任何失敗就 1。
 /// One thread per target; a single target prints its output as is, several get a `name | ` prefix per line.
 fn run_jobs(api: &Api, jobs: &[Job], command: &str, timeout: u64, wait: bool, as_json: bool) -> Result<i32> {
     let single = jobs.len() == 1;
     let stdout = std::sync::Mutex::new(());
+    let slots = Slots::default();
     let outcomes: Vec<Outcome> = std::thread::scope(|scope| {
         let handles: Vec<_> = jobs
             .iter()
             .enumerate()
             .map(|(i, job)| {
-                let stdout = &stdout;
+                let (stdout, slots) = (&stdout, &slots);
                 scope.spawn(move || {
-                    let o = run_on(api, job, command, timeout, wait);
+                    let o = run_on(api, job, command, timeout, wait, slots);
                     if !as_json {
                         let _g = stdout.lock().unwrap();
                         print_outcome(&o, single, color::PREFIXES[i % color::PREFIXES.len()]);
@@ -5480,6 +5549,35 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exec_slots_learn_the_cap_from_a_refusal_and_wait_for_a_free_one() {
+        use std::time::Duration;
+        let s = std::sync::Arc::new(Slots::default());
+        for _ in 0..4 {
+            s.enter(); // 還沒被拒過：全部先試。/ No refusal yet: everyone tries.
+        }
+        assert!(s.refused(), "three of ours still run, so waiting helps");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = {
+            let s = s.clone();
+            std::thread::spawn(move || {
+                s.enter();
+                tx.send(()).unwrap();
+            })
+        };
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err(), "the fourth waits while three run");
+        s.leave();
+        rx.recv_timeout(Duration::from_secs(5)).expect("a finished target frees a slot");
+        waiter.join().unwrap();
+        // 我們自己一個都沒在跑還被拒：名額是別人佔的，不等；之後的目標也不會卡住。
+        // Refused with none of ours running: the slots are held elsewhere, so no waiting, and later targets don't hang.
+        let s = Slots::default();
+        s.enter();
+        assert!(!s.refused());
+        s.enter();
+        assert!(!s.refused());
+    }
 
     #[test]
     fn tokens_from_files_and_the_exit_codes_of_refusals() {
