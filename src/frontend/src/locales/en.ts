@@ -2208,6 +2208,7 @@ export const en = {
     "desktop.err.conflict": "Someone else took over this desktop.",
     "desktop.err.remoteIdle": "The desktop ended the session after being idle.",
     "desktop.err.remoteClosed": "The desktop ended the session.",
+    "desktop.err.dropped": "The desktop closed the connection. If it has only just started its desktop or its network is unsteady, connect again.",
     "desktop.err.required": "The desktop asks for: {fields}. Fill it in and connect again.",
     "desktop.err.signedOut": "This browser was signed out, so the session ended. Sign in again to reconnect.",
     "desktop.field.sound": "Sound",

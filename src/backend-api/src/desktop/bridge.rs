@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use russh::client::Msg;
 use russh::ChannelStream;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use super::vnc;
@@ -81,7 +82,7 @@ pub fn spawn_bridge(tcp: TcpStream, channel: ChannelStream<Msg>, lease: Lease) -
 /// 失敗時 guacd 那條多留一下才關：讓中繼先把真正的原因送到瀏覽器，免得被 guacd 自己那句籠統的錯誤搶先。
 /// The VNC bridge: the security handshake first (Telepy does the VeNCrypt guacd cannot), its result on `report`, then
 /// the pipe. After a failure guacd's socket is held a moment so the relay's reason reaches the browser before guacd's.
-pub fn spawn_vnc_bridge(tcp: TcpStream, channel: ChannelStream<Msg>, lease: Lease, login: String, password: String, report: tokio::sync::oneshot::Sender<Result<vnc::Outcome, vnc::VncError>>) -> tokio::task::JoinHandle<()> {
+pub fn spawn_vnc_bridge(tcp: TcpStream, channel: ChannelStream<Msg>, lease: Lease, login: String, password: String, report: tokio::sync::oneshot::Sender<Result<vnc::Outcome, vnc::VncError>>, ending: EndingSlot) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let _lease = lease;
         let mut tcp = tcp;
@@ -90,10 +91,9 @@ pub fn spawn_vnc_bridge(tcp: TcpStream, channel: ChannelStream<Msg>, lease: Leas
         match negotiated {
             Ok((mut server, outcome)) => {
                 let _ = report.send(Ok(outcome));
-                match tokio::io::copy_bidirectional(&mut tcp, &mut server).await {
-                    Ok((to_device, to_guacd)) => tracing::debug!(to_device, to_guacd, "desktop: bridge closed"),
-                    Err(e) => tracing::debug!(error = %e, "desktop: bridge ended with an error"),
-                }
+                let end = pipe(&mut tcp, &mut server).await;
+                tracing::debug!(ending = %end, "desktop: bridge closed");
+                *ending.lock().unwrap() = Some(end.to_string());
             }
             Err(e) => {
                 tracing::debug!(error = %e, "desktop: VNC handshake failed");
@@ -102,6 +102,86 @@ pub fn spawn_vnc_bridge(tcp: TcpStream, channel: ChannelStream<Msg>, lease: Leas
             }
         }
     })
+}
+
+/// 橋是怎麼結束的（給 `desktop_close` 看）。/ How the bridge ended, for `desktop_close`.
+pub type EndingSlot = std::sync::Arc<std::sync::Mutex<Option<String>>>;
+
+/// 對接結束的原因：哪一端先關、各方向過了多少。guacd 只會說「處理 VNC 伺服器的訊息時出錯」，分不出是伺服器關了連線、
+/// 通道斷了，還是它自己看不懂 —— 這裡分得出前兩種。
+/// Why the pipe ended: which side closed first and how much went each way. guacd only says "Error handling message
+/// from VNC server", which cannot tell a server that closed from a broken channel from data it did not understand.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ending {
+    pub by: EndedBy,
+    pub error: Option<String>,
+    pub to_server: u64,
+    pub to_guacd: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndedBy {
+    Server,
+    Guacd,
+}
+
+impl std::fmt::Display for Ending {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let who = match (self.by, &self.error) {
+            (EndedBy::Server, None) => "the VNC server closed the connection".to_string(),
+            (EndedBy::Server, Some(e)) => format!("the connection to the VNC server broke ({e})"),
+            (EndedBy::Guacd, None) => "the desktop engine closed the connection".to_string(),
+            (EndedBy::Guacd, Some(e)) => format!("the connection to the desktop engine broke ({e})"),
+        };
+        write!(f, "{who} after {} from it and {} to it", super::stats::fmt_bytes(self.to_guacd), super::stats::fmt_bytes(self.to_server))
+    }
+}
+
+/// guacd ⇄ 伺服器雙向對接，到任一端關閉或出錯為止，並記下是哪一端。/ Pipes both ways until either side closes or fails, and says which.
+pub async fn pipe<G: vnc::Stream, S: vnc::Stream + ?Sized>(guacd: &mut G, server: &mut S) -> Ending {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let (mut guacd_rx, mut guacd_tx) = tokio::io::split(guacd);
+    let (mut server_rx, mut server_tx) = tokio::io::split(server);
+    let (to_server, to_guacd) = (AtomicU64::new(0), AtomicU64::new(0));
+    // 兩個方向各自跑（一邊卡在寫入時另一邊照樣讀），先結束的那個說明原因。
+    // Each direction runs on its own (a blocked write on one never stops the other's reads); the first to end gives the reason.
+    let up = async {
+        let mut buf = vec![0u8; 32 * 1024];
+        loop {
+            match guacd_rx.read(&mut buf).await {
+                Ok(0) => return (EndedBy::Guacd, None),
+                Err(e) => return (EndedBy::Guacd, Some(e.to_string())),
+                Ok(n) => {
+                    if let Err(e) = async { server_tx.write_all(&buf[..n]).await?; server_tx.flush().await }.await {
+                        return (EndedBy::Server, Some(e.to_string()));
+                    }
+                    to_server.fetch_add(n as u64, Ordering::Relaxed);
+                }
+            }
+        }
+    };
+    let down = async {
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            match server_rx.read(&mut buf).await {
+                Ok(0) => return (EndedBy::Server, None),
+                // TLS 那一端沒送 close_notify 就關了 TCP：就是「關了」。/ TCP closed without a TLS close_notify: simply closed.
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return (EndedBy::Server, None),
+                Err(e) => return (EndedBy::Server, Some(e.to_string())),
+                Ok(n) => {
+                    if let Err(e) = guacd_tx.write_all(&buf[..n]).await {
+                        return (EndedBy::Guacd, Some(e.to_string()));
+                    }
+                    to_guacd.fetch_add(n as u64, Ordering::Relaxed);
+                }
+            }
+        }
+    };
+    let (by, error) = tokio::select! {
+        r = up => r,
+        r = down => r,
+    };
+    Ending { by, error, to_server: to_server.load(Ordering::Relaxed), to_guacd: to_guacd.load(Ordering::Relaxed) }
 }
 
 /// 握手失敗後 guacd 那條連線再留多久。/ How long guacd's socket stays open after a failed handshake.
@@ -128,6 +208,37 @@ mod tests {
         let _intruder = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let err = r.accept(&[IpAddr::V4(Ipv4Addr::new(10, 0, 0, 9))], Duration::from_millis(300)).await.unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn the_pipe_says_which_side_closed() {
+        // 伺服器送 5 bytes 後關：算在伺服器頭上。/ The server sends five bytes and closes: the server ended it.
+        let (mut guacd, mut guacd_far) = tokio::io::duplex(64);
+        let (mut server, mut server_far) = tokio::io::duplex(64);
+        tokio::spawn(async move {
+            server_far.write_all(b"hello").await.unwrap();
+            let mut hi = [0u8; 2];
+            server_far.read_exact(&mut hi).await.unwrap();
+        });
+        let reader = tokio::spawn(async move {
+            guacd_far.write_all(b"hi").await.unwrap();
+            let mut got = Vec::new();
+            guacd_far.read_to_end(&mut got).await.unwrap();
+            got
+        });
+        let end = pipe(&mut guacd, &mut server).await;
+        assert_eq!(end.by, EndedBy::Server);
+        assert_eq!(end.to_guacd, 5);
+        assert!(end.to_string().starts_with("the VNC server closed the connection after 5 B from it"), "{end}");
+        drop(guacd);
+        assert_eq!(reader.await.unwrap(), b"hello", "guacd got everything, then the end");
+
+        // guacd 先關。/ guacd closes first.
+        let (mut guacd, guacd_far) = tokio::io::duplex(64);
+        let (mut server, _server_far) = tokio::io::duplex(64);
+        drop(guacd_far);
+        let end = pipe(&mut guacd, &mut server).await;
+        assert_eq!((end.by, end.to_guacd, end.to_server), (EndedBy::Guacd, 0, 0));
     }
 
     #[tokio::test]

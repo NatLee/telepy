@@ -25,6 +25,13 @@ test("a refused port explains Direct IP Access in RustDesk mode", () => {
     assert.equal(startFailure("device_auth", 502, vars, "rustdesk").key, "desktop.err.deviceAuth", "other codes are the same in every mode");
 });
 
+test("a drop after the picture showed is not called a rejected login", () => {
+    assert.equal(sessionFailure(0x0203)?.key, "desktop.err.loginRejected");
+    assert.deepEqual(sessionFailure(0x0203, "Aborted. See logs.", null, true), { key: "desktop.err.dropped", at: "target" });
+    assert.equal(sessionFailure(0x0207, undefined, null, true)?.key, "desktop.err.dropped");
+    assert.equal(sessionFailure(4014, undefined, null, true)?.key, "desktop.err.stopped", "our own close codes keep their reason");
+});
+
 test("a VNC sign-in Telepy could not finish says which part was missing", () => {
     assert.deepEqual(sessionFailure(4020), { key: "desktop.err.vncNeedsUser", at: "target" });
     assert.deepEqual(sessionFailure(4021), { key: "desktop.err.vncSecurity", at: "target" });

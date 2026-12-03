@@ -234,7 +234,12 @@ export function startFailure(code: string | undefined, status: number, vars: { a
  * 連線中斷：後端的關閉碼（4xxx，放在 Guacamole status code）或 guacd 的 Guacamole 狀態碼。null = 正常結束。
  * The session ended: our 4xxx close codes (carried as the Guacamole status) or guacd's status codes. null = normal.
  */
-export function sessionFailure(code: number, message?: string, rdp?: RdpPreflight | null): DesktopFailure | null {
+export function sessionFailure(code: number, message?: string, rdp?: RdpPreflight | null, shown = false): DesktopFailure | null {
+    // 畫面已經出來過（登入早就通過了），桌面那一端才斷：不是「登入被拒」。常見於桌面自己重啟了 VNC / RDP 服務，
+    // 例如 Raspberry Pi 第一次登入時從登入畫面換成使用者的桌面。
+    // The picture had shown (the sign-in passed long ago) and then the desktop's side dropped: not a rejected login.
+    // Typical when the desktop restarts its own server, as a Raspberry Pi does when the first sign-in starts the desktop.
+    if (shown && (code === 0x0203 || code === 0x0207 || code === 0x0208)) return { key: "desktop.err.dropped", at: "target" };
     switch (code) {
         case 0:
         case 1000:

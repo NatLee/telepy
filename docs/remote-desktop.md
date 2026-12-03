@@ -45,7 +45,7 @@ The **Ways to connect** button in the page header shows this comparison in the a
   - xrdp on Linux: 3389
   - macOS Screen Sharing: 5900 (set a password under "VNC viewers may control screen with password")
   - TigerVNC / x11vnc: 5900 plus the display number (`:1` = 5901)
-  - Raspberry Pi OS (wayvnc): 5900. Fill in **VNC user** and the password of an account on the Pi; wayvnc signs you in as that user
+  - Raspberry Pi OS (wayvnc): 5900. Fill in **VNC user** and the password of an account on the Pi; wayvnc signs you in as that user. If nobody is signed in at the Pi, the first sign-in starts the desktop and wayvnc restarts about half a minute later, which drops that first session: connect again
   - RustDesk: Direct IP Access on port 21118 (see [RustDesk](#rustdesk))
 - **A device account you may use.** It is only for the SSH hop into the device, not the desktop login. If you have none there, ask the tunnel's owner to allow one.
 

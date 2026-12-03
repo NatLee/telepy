@@ -45,7 +45,7 @@
   - Linux 的 xrdp：3389
   - macOS 螢幕共享：5900（要在「VNC 檢視器可以使用密碼控制螢幕」設好密碼）
   - TigerVNC / x11vnc：5900 加上 display 編號（`:1` = 5901）
-  - Raspberry Pi OS（wayvnc）：5900。「VNC 使用者」和密碼填 Pi 上某個帳號的；wayvnc 會以那個使用者登入
+  - Raspberry Pi OS（wayvnc）：5900。「VNC 使用者」和密碼填 Pi 上某個帳號的；wayvnc 會以那個使用者登入。Pi 上還沒有人登入時，第一次登入會啟動桌面，wayvnc 大約半分鐘後跟著重啟，第一條連線會因此中斷：再連一次就好
   - RustDesk：IP 直接存取，埠 21118（見 [RustDesk](#rustdesk)）
 - **一個你能用的裝置帳號**：它只用在 SSH 進裝置的那一跳，不是桌面的登入。你在那台裝置上一個都沒有的話，請通道的擁有者幫你開一個。
 

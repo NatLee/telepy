@@ -56,6 +56,8 @@ pub fn vnc_close_code(e: &VncError) -> Option<u16> {
 pub const ALLOWED_OPCODES: &[&str] = &["key", "mouse", "touch", "size", "sync", "nop", "disconnect", "clipboard", "blob", "end", "ack"];
 /// 算「使用者有在用」的指令（閒置計時）。/ Opcodes that count as user activity.
 const INPUT_OPCODES: &[&str] = &["key", "mouse", "touch", "clipboard"];
+/// guacd 畫出第一幀（第一個 `sync`）之前不轉給它的輸入。/ Input not forwarded before guacd's first frame (its first `sync`).
+const EARLY_DROPPED: &[&str] = &["key", "mouse", "touch"];
 
 pub fn is_allowed(opcode: &str) -> bool {
     ALLOWED_OPCODES.contains(&opcode)
@@ -158,14 +160,21 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     let vnc_login = (session.protocol == desktop::Protocol::Vnc).then(|| (credentials.login.clone(), credentials.password.clone()));
     let mut vnc_pending = vnc_login.is_some();
     let mut vnc_note: Option<String> = None;
+    let vnc_ending: bridge::EndingSlot = Default::default();
+    // guacd 還沒畫出第一幀前的鍵盤 / 滑鼠不轉：guacd 1.6 的 VNC 在連上伺服器之前收到滑鼠事件，整個連線行程會直接死掉
+    // （瀏覽器只看到 4013，guacd 沒有任何錯誤訊息）。反正畫面還沒出來，這些輸入沒有對象。
+    // Keyboard / mouse before guacd's first frame is not forwarded: guacd 1.6's VNC client dies outright on a mouse
+    // event that arrives before it has connected to the server (a bare 4013, nothing in guacd's log).
+    let mut frame_seen = false;
     let accept = {
         let slot = bridge_slot.clone();
         let sid = session_id.clone();
+        let ending = vnc_ending.clone();
         tokio::spawn(async move {
             match rendezvous.accept(&expected, desktop::RENDEZVOUS_TIMEOUT).await {
                 Ok(tcp) => {
                     let handle = match vnc_login {
-                        Some((login, password)) => bridge::spawn_vnc_bridge(tcp, prepared.channel, prepared.lease, login, password, vnc_tx),
+                        Some((login, password)) => bridge::spawn_vnc_bridge(tcp, prepared.channel, prepared.lease, login, password, vnc_tx, ending),
                         None => bridge::spawn_bridge(tcp, prepared.channel, prepared.lease),
                     };
                     *slot.lock().unwrap() = Some(handle);
@@ -228,6 +237,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     // guacd often sends `ready` and the first drawing instructions in one packet; forward what the handshake
     // already buffered, or it sits in the parser until guacd sends more.
     let (pending, pending_err) = from_guacd.drain();
+    frame_seen |= pending.iter().any(|i| i.opcode() == "sync");
     for i in pending.iter().filter(|i| i.opcode() == "error") {
         last_error = Some(format!("{} ({})", i.element(1).unwrap_or(""), i.element(2).unwrap_or("")));
     }
@@ -267,6 +277,9 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                         }
                         if INPUT_OPCODES.contains(&op) {
                             session.touch();
+                        }
+                        if !frame_seen && EARLY_DROPPED.contains(&op) {
+                            continue;
                         }
                         disconnect |= op == "disconnect";
                         if op == "size" {
@@ -313,6 +326,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                         match i.opcode() {
                             "error" => last_error = Some(format!("{} ({})", i.element(1).unwrap_or(""), i.element(2).unwrap_or(""))),
                             "disconnect" => disconnect = true,
+                            "sync" => frame_seen = true,
                             _ => {}
                         }
                         stats.sent(&i, now);
@@ -391,6 +405,11 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     }
     if let Some(note) = &vnc_note {
         message.push_str(&format!("; VNC: {note}"));
+    }
+    // 橋先結束的（伺服器關了連線、通道斷了）才寫：使用者自己關的時候橋是被我們收掉的。
+    // Only when the bridge ended by itself (the server closed, the channel broke), not when we tear it down.
+    if let Some(end) = vnc_ending.lock().unwrap().take() {
+        message.push_str(&format!("; {end}"));
     }
     if let Some(e) = &last_error {
         message.push_str(&format!("; guacd: {e}"));
