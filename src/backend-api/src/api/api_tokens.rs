@@ -29,6 +29,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_mine, create))
         .routes(routes!(calls))
+        .routes(routes!(call_stats))
         .routes(routes!(catalogue))
         .routes(routes!(revoke_mine))
         .routes(routes!(list_for_user))
@@ -267,6 +268,94 @@ pub(crate) fn call_json(c: &db::api_calls::Call, visible: Option<&std::collectio
     })
 }
 
+/// 呼叫紀錄與它的圖表看得到誰的：`mine` = 自己的，加上（網頁登入時）自己管理的隧道上的機器 token——它們不屬於任何人，
+/// 紀錄記在機器身分名下；token 讀到的仍然只有它自己的。`all` = 全站，只給管理員，可以再指定一個人。
+/// 回 (範圍, 限定的使用者, 另外也要的 token)。
+/// Whose calls the log and its chart show: `mine` = your own plus, from a web sign-in, those of machine tokens on
+/// tunnels you manage (they belong to nobody, so their rows sit under the machine identity); a token still reads just
+/// its own. `all` = the whole site, admins only, optionally one person. Returns (scope, the user to limit to, tokens
+/// to include as well).
+async fn call_scope(state: &AppState, me: &User, d: &Delegated, scope: Option<&str>, user_id: Option<i64>, username: Option<&str>) -> ApiResult<(super::ViewScope, Option<i64>, Vec<i64>)> {
+    let scope = super::ViewScope::parse(scope, me.is_superuser)?;
+    let by_name = match username.map(str::trim).filter(|n| !n.is_empty()) {
+        None => None,
+        Some(name) => Some(db::users::by_username(&state.db, name).await?.ok_or_else(|| ApiError::bad_request(format!("no user called {name}")))?.id),
+    };
+    let wanted = by_name.or(user_id);
+    Ok(match scope {
+        super::ViewScope::Mine => {
+            if wanted.is_some_and(|u| u != me.id) {
+                return Err(ApiError::bad_request("user_id needs scope=all"));
+            }
+            let also = if d.0.is_none() { super::machine_tokens::managed(state, me).await?.into_iter().flat_map(|(_, toks)| toks).map(|k| k.id).collect() } else { vec![] };
+            (scope, Some(me.id), also)
+        }
+        super::ViewScope::All => (scope, wanted, vec![]),
+    })
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+struct StatsQuery {
+    scope: Option<String>,
+    token_id: Option<i64>,
+    grant_id: Option<i64>,
+    user_id: Option<i64>,
+    username: Option<String>,
+    days: Option<i64>,
+}
+
+/// 圖表預設看幾天、最多幾天（= 彙總留多久）。/ Days a chart covers by default and at most (= how long the roll-up is kept).
+pub const STATS_DEFAULT_DAYS: i64 = 30;
+/// 「最常呼叫」列幾個路由。/ How many routes "most called" lists.
+pub const STATS_TOP_ROUTES: i64 = 8;
+
+/// 呼叫量的圖表：每小時的次數與錯誤數、最常呼叫的路由、合計。讀每小時彙總，所以明細被修剪後數字仍然完整；範圍跟
+/// 呼叫紀錄一樣。指定一個憑證時多回它的明細現在留到哪裡（`detail`）。
+/// The call volume chart: calls and errors per hour, the most-called routes and totals. It reads the hourly roll-up,
+/// so the numbers stay whole after detail rows are trimmed; the scope is the call log's. With one credential picked,
+/// `detail` also says how far its detail rows go back.
+#[utoipa::path(get, path = "/api/auth/tokens/calls/stats", tag = "API Tokens", security(("bearer" = [])), params(
+    ("scope" = Option<String>, Query, description = "`mine` (default) or `all` (admins only), as for the call log"),
+    ("token_id" = Option<i64>, Query, description = "Only one API token (a personal one, or from a web sign-in a machine token on a tunnel you manage)"),
+    ("grant_id" = Option<i64>, Query, description = "Only one connected app (OAuth grant)"),
+    ("user_id" = Option<i64>, Query, description = "Only one person (needs scope=all)"),
+    ("username" = Option<String>, Query, description = "Only one person, by username (needs scope=all)"),
+    ("days" = Option<i64>, Query, description = "How many days back (default 30, 1 to 400)"),
+), responses(
+    (status = 200, description = "{days, hours: [{hour, calls, errors}] (UTC hours that had calls, oldest first), totals {calls, errors}, routes: [{method, route, calls, errors, avg_ms, max_ms}] (busiest first), limits {rows_per_credential, detail_days, hourly_days}, detail: {rows, oldest_at} | null}", body = Object),
+    (status = 400, body = super::schemas::ErrorBody),
+    (status = 403, description = "admin_only (scope=all without being an admin)", body = super::schemas::ErrorBody),
+))]
+async fn call_stats(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegated, Query(q): Query<StatsQuery>) -> ApiResult<Json<Value>> {
+    use db::api_calls::{Cred, StatsFilter, HOURLY_DAYS, ROWS_PER_CREDENTIAL};
+    let (_, user_id, also_token_ids) = call_scope(&state, &me, &d, q.scope.as_deref(), q.user_id, q.username.as_deref()).await?;
+    let days = q.days.unwrap_or(STATS_DEFAULT_DAYS).clamp(1, HOURLY_DAYS);
+    let cred = q.token_id.map(Cred::Token).or(q.grant_id.map(Cred::Grant));
+    let since = db_time(chrono::Utc::now() - chrono::Duration::days(days));
+    let filter = StatsFilter { user_id, also_token_ids, cred, since_hour: db::api_calls::hour_of(&since).to_string() };
+    let hours = db::api_calls::hourly(&state.db, &filter).await?;
+    let routes = db::api_calls::top_routes(&state.db, &filter, STATS_TOP_ROUTES).await?;
+    // 明細留到哪裡：只在看得到這個憑證的呼叫時才回（彙總裡有它的列 = 在範圍內）。
+    // How far the detail goes back: only when this credential's calls are in scope (the roll-up returned rows for it).
+    let detail = match cred {
+        Some(c) if !hours.is_empty() => {
+            let (rows, oldest) = db::api_calls::detail_span(&state.db, c).await?;
+            json!({ "rows": rows, "oldest_at": opt_db_to_iso_utc_z(&oldest) })
+        }
+        _ => Value::Null,
+    };
+    let (calls, errors) = hours.iter().fold((0, 0), |a, h| (a.0 + h.1, a.1 + h.2));
+    Ok(Json(json!({
+        "days": days,
+        "hours": hours.iter().map(|(hour, calls, errors)| json!({ "hour": format!("{}:00:00Z", hour.replacen(' ', "T", 1)), "calls": calls, "errors": errors })).collect::<Vec<_>>(),
+        "totals": { "calls": calls, "errors": errors },
+        "routes": routes.iter().map(|r| json!({ "method": r.method, "route": r.route, "calls": r.calls, "errors": r.errors, "avg_ms": if r.calls > 0 { r.duration_ms / r.calls } else { 0 }, "max_ms": r.max_ms })).collect::<Vec<_>>(),
+        "limits": { "rows_per_credential": ROWS_PER_CREDENTIAL, "detail_days": crate::db::retention::IP_RETENTION_DAYS, "hourly_days": HOURLY_DAYS },
+        "detail": detail,
+    })))
+}
+
 #[utoipa::path(get, path = "/api/auth/tokens/calls", tag = "API Tokens", security(("bearer" = [])), params(
     ("scope" = Option<String>, Query, description = "`mine` (default): your own calls; `all`: everyone's (admins only, else 403 admin_only)"),
     ("token_id" = Option<i64>, Query, description = "Only the calls of one API token: a personal one, or (from a web sign-in) a machine token on a tunnel you manage"),
@@ -283,32 +372,10 @@ pub(crate) fn call_json(c: &db::api_calls::Call, visible: Option<&std::collectio
     (status = 403, description = "admin_only (scope=all without being an admin)", body = super::schemas::ErrorBody),
 ))]
 async fn calls(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegated, Query(q): Query<CallsQuery>) -> ApiResult<Json<Value>> {
-    // token 也能讀自己的（`telepy api activity`）；`scope=all` 照樣只給管理員。/ Tokens may read their own; `all` stays admin-only.
-    let scope = super::ViewScope::parse(q.scope.as_deref(), me.is_superuser)?;
-    let by_name = match q.username.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-        None => None,
-        Some(name) => Some(db::users::by_username(&state.db, name).await?.ok_or_else(|| ApiError::bad_request(format!("no user called {name}")))?.id),
-    };
-    let wanted = by_name.or(q.user_id);
-    let user_id = match scope {
-        super::ViewScope::Mine => {
-            if wanted.is_some_and(|u| u != me.id) {
-                return Err(ApiError::bad_request("user_id needs scope=all"));
-            }
-            Some(me.id)
-        }
-        super::ViewScope::All => wanted,
-    };
+    let (scope, user_id, also_token_ids) = call_scope(&state, &me, &d, q.scope.as_deref(), q.user_id, q.username.as_deref()).await?;
     let status = match q.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         None => None,
         Some(raw) => Some(db::api_calls::StatusFilter::parse(raw).ok_or_else(|| ApiError::bad_request("status must be ok, 4xx, 5xx or error"))?),
-    };
-    // 「我的」也包含我管理的隧道上的機器 token（它們不屬於任何人，紀錄記在機器身分名下）；只給網頁登入：
-    // token 讀到的仍然只有它自己的。/ "Mine" includes the machine tokens on tunnels I manage (they belong to nobody, so
-    // their rows sit under the machine identity). Web sign-ins only: a token still reads just its own.
-    let also_token_ids: Vec<i64> = match scope {
-        super::ViewScope::Mine if d.0.is_none() => super::machine_tokens::managed(&state, &me).await?.into_iter().flat_map(|(_, toks)| toks).map(|k| k.id).collect(),
-        _ => vec![],
     };
     let filter = db::api_calls::Filter {
         user_id,

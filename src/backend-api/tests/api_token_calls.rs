@@ -125,6 +125,26 @@ async fn token_calls_are_logged_and_scoped() {
     let rows = r.json["calls"].as_array().unwrap();
     assert!(!rows.is_empty() && rows.iter().all(|c| c["user"]["username"] == "bob"), "{rows:?}");
     assert_eq!(app.get("/api/auth/tokens/calls?scope=all&username=nobody", Some(&read)).await.status, StatusCode::BAD_REQUEST);
+    // 圖表（每小時彙總）：範圍跟紀錄一樣——bob 的合計就是他自己的列數；別人的 token 對他是空的；scope=all 只給管理員。
+    // The chart (hourly roll-up) has the log's scope: bob's total is his own row count, someone else's token is empty for him, scope=all is admin-only.
+    let listed = calls(&app, &bob, "").await.len() as i64;
+    let s = app.get("/api/auth/tokens/calls/stats", Some(&bob)).await;
+    assert_eq!(s.status, StatusCode::OK, "{}", s.text);
+    assert_eq!((s.json["totals"]["calls"].as_i64(), s.json["days"].as_i64(), s.json["limits"]["rows_per_credential"].as_i64()), (Some(listed), Some(30), Some(20_000)), "{}", s.text);
+    assert_eq!(s.json["hours"].as_array().unwrap().iter().map(|h| h["calls"].as_i64().unwrap()).sum::<i64>(), listed);
+    assert!(s.json["hours"][0]["hour"].as_str().unwrap().ends_with(":00:00Z"), "{}", s.text);
+    assert!(s.json["detail"].is_null(), "no credential picked: {}", s.text);
+    let s = app.get(&format!("/api/auth/tokens/calls/stats?token_id={read_id}"), Some(&bob)).await;
+    assert_eq!((s.json["totals"]["calls"].as_i64(), s.json["detail"].is_null()), (Some(0), true), "the admin's token is not bob's to chart: {}", s.text);
+    let r = app.get("/api/auth/tokens/calls/stats?scope=all", Some(&bob)).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("admin_only")));
+    let s = app.get(&format!("/api/auth/tokens/calls/stats?token_id={read_id}&days=9999"), Some(&admin)).await;
+    assert_eq!(s.json["days"], 400, "{}", s.text);
+    let of_read = calls(&app, &admin, &format!("?token_id={read_id}")).await.len() as i64;
+    assert_eq!((s.json["totals"]["calls"].as_i64(), s.json["detail"]["rows"].as_i64()), (Some(of_read), Some(of_read)), "{}", s.text);
+    let top = s.json["routes"].as_array().unwrap();
+    assert!(top.iter().any(|r| r["route"] == "/api/reverse/server/dashboard" && r["calls"].as_i64().unwrap() >= 1) && top[0]["avg_ms"].is_i64(), "{}", s.text);
+    assert!(s.json["totals"]["errors"].as_i64().unwrap() >= 1, "the refused DELETE counts as an error: {}", s.text);
     // 建立 / 撤銷仍然只限網頁登入。/ Create and revoke stay web-only.
     let r = app.post("/api/auth/tokens", Some(&bob_tok), json!({"name": "x", "scopes": ["tunnels:read"], "expires_at": in_days(1)})).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("token_route")));

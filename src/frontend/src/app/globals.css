@@ -56,6 +56,7 @@
   --color-info: var(--info);
   --color-info-foreground: var(--info-foreground);
   --color-brand-2: var(--brand-2);
+  --color-chart-volume: var(--chart-volume);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
   --color-muted-foreground: var(--muted-foreground);
@@ -416,6 +417,9 @@
   --info-foreground: oklch(0.99 0 0);
   --accent: oklch(0.955 0.004 75);
   --accent-foreground: oklch(0.24 0.01 60);
+  /* 圖表裡「數量」的中性色（成功的呼叫）：跟 --destructive 疊在一起時色覺區隔與對比都驗證過。
+     The neutral "volume" colour in charts (successful calls): checked against --destructive for colour-vision separation and contrast. */
+  --chart-volume: oklch(0.66 0.012 60);
   --destructive: oklch(0.53 0.19 24);
   --destructive-foreground: oklch(0.99 0 0);
   /* border = 髮絲線（卡片、分隔）；input = 表單控制項與需要更明顯外框的地方。/ border = hairline; input = form controls and anything that needs a firmer edge. */
@@ -487,6 +491,7 @@
   --info-foreground: oklch(0.18 0.03 250);
   --accent: oklch(0.26 0.007 60);
   --accent-foreground: oklch(0.95 0.004 75);
+  --chart-volume: oklch(0.505 0.01 70);
   --destructive: oklch(0.68 0.17 24);
   --destructive-foreground: oklch(0.99 0 0);
   --border: oklch(1 0 0 / 9%);

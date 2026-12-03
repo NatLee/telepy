@@ -1168,6 +1168,25 @@ const TABLES: &[(&str, &str)] = &[
             "error" varchar(300) NULL
         )"#,
     ),
+    // Rust 自有：呼叫紀錄的每小時彙總（明細有列數上限，長期的數量與圖表看這張）。沒有 token / grant = 0，才放得進唯一索引。
+    // The call log's hourly roll-up (the detail rows are capped; long-term counts and charts read this). 0 = no token /
+    // no grant, so the unique index can cover them.
+    (
+        "telepy_api_call_hourly",
+        r#"CREATE TABLE "telepy_api_call_hourly" (
+            "id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+            "hour" varchar(13) NOT NULL,
+            "user_id" integer NOT NULL,
+            "token_id" integer NOT NULL DEFAULT 0,
+            "grant_id" integer NOT NULL DEFAULT 0,
+            "method" varchar(10) NOT NULL,
+            "route" varchar(301) NOT NULL,
+            "calls" integer NOT NULL DEFAULT 0,
+            "errors" integer NOT NULL DEFAULT 0,
+            "duration_ms" integer NOT NULL DEFAULT 0,
+            "max_ms" integer NOT NULL DEFAULT 0
+        )"#,
+    ),
     // Rust 自有：已套用的一次性 data migration。/ One-off data migrations already applied.
     (
         "telepy_data_migration",
@@ -1223,6 +1242,10 @@ const INDEXES: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS "telepy_api_call_token" ON "telepy_api_call" ("token_id", "at")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_api_call_grant" ON "telepy_api_call" ("grant_id", "at")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_api_call_at" ON "telepy_api_call" ("at")"#,
+    r#"CREATE UNIQUE INDEX IF NOT EXISTS "telepy_api_call_hourly_key" ON "telepy_api_call_hourly" ("hour", "user_id", "token_id", "grant_id", "method", "route")"#,
+    r#"CREATE INDEX IF NOT EXISTS "telepy_api_call_hourly_token" ON "telepy_api_call_hourly" ("token_id", "hour")"#,
+    r#"CREATE INDEX IF NOT EXISTS "telepy_api_call_hourly_grant" ON "telepy_api_call_hourly" ("grant_id", "hour")"#,
+    r#"CREATE INDEX IF NOT EXISTS "telepy_api_call_hourly_user" ON "telepy_api_call_hourly" ("user_id", "hour")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_user_group_member_user" ON "telepy_user_group_member" ("user_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_user_group_owner" ON "telepy_user_group" ("owner_id")"#,
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "telepy_lan_host_tunnel_address" ON "telepy_lan_host" ("tunnel_id", "address")"#,
@@ -1672,6 +1695,11 @@ pub const PERSONAL_COMMAND_RULES: &str = "2026-10-28-personal-command-rules";
 /// (so it is listed with ordinary apps and the consent page drops the first-party wording) and its grants are revoked.
 pub const FAKE_CLI_CLIENTS: &str = "2026-12-03-fake-cli-clients";
 
+/// 呼叫紀錄多了每小時彙總（`telepy_api_call_hourly`）：把升級當下還在的明細算進去一次，圖表與摘要才不會從零開始。
+/// The call log got an hourly roll-up: the detail rows present at the upgrade are counted into it once, so charts and
+/// summaries don't start from zero.
+pub const API_CALL_HOURLY: &str = "2026-12-03-api-call-hourly";
+
 async fn applied(pool: &SqlitePool, name: &str) -> sqlx::Result<bool> {
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_data_migration WHERE name = ?").bind(name).fetch_one(pool).await?;
     Ok(n > 0)
@@ -1688,7 +1716,28 @@ pub async fn run_data_migrations(pool: &SqlitePool) -> anyhow::Result<()> {
     tunnel_way_in(pool).await?;
     proxy_on_by_default(pool).await?;
     shareable_groups(pool).await?;
-    roles_and_groups(pool).await
+    roles_and_groups(pool).await?;
+    api_call_hourly(pool).await
+}
+
+async fn api_call_hourly(pool: &SqlitePool) -> anyhow::Result<()> {
+    if applied(pool, API_CALL_HOURLY).await? {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    let hours = sqlx::query(
+        "INSERT INTO telepy_api_call_hourly (hour, user_id, token_id, grant_id, method, route, calls, errors, duration_ms, max_ms) \
+         SELECT substr(at, 1, 13), user_id, IFNULL(token_id, 0), IFNULL(grant_id, 0), method, route, COUNT(*), COALESCE(SUM(status >= 400), 0), COALESCE(SUM(duration_ms), 0), COALESCE(MAX(duration_ms), 0) \
+         FROM telepy_api_call GROUP BY 1, 2, 3, 4, 5, 6 \
+         ON CONFLICT (hour, user_id, token_id, grant_id, method, route) DO NOTHING",
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    sqlx::query("INSERT INTO telepy_data_migration (name, applied_at) VALUES (?, ?)").bind(API_CALL_HOURLY).bind(crate::util::now_db()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    tracing::debug!(hours, "data migration: the API call log's hourly roll-up is filled from the rows kept so far");
+    Ok(())
 }
 
 /// 管理員維護的群組裡沒人用的名稱：同名就加「 (shared)」，再撞就加數字。/ A name no admin-kept group uses yet.

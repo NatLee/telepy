@@ -168,6 +168,7 @@ pub const ROUTES: &[RouteRule] = {
         // Your own tokens and call log, read-only (`telepy api tokens` / `api activity`); create / revoke stay web-only.
         RouteRule { methods: "GET", pattern: "/api/auth/tokens", scope: Option::None, tunnel: None },
         RouteRule { methods: "GET", pattern: "/api/auth/tokens/calls", scope: Option::None, tunnel: None },
+        RouteRule { methods: "GET", pattern: "/api/auth/tokens/calls/stats", scope: Option::None, tunnel: None },
         // 自己的 SSH 公鑰（唯讀；`telepy keys`、在網頁加完金鑰後等它出現）。新增 / 改 / 刪仍只限網頁登入：一把金鑰是一個身分，
         // 被偷的 token 不能藉此留下一把永遠進得去的金鑰。
         // Your own SSH public keys, read-only (`telepy keys`, waiting for a key added in the web). Adding / changing /
@@ -449,6 +450,7 @@ mod tests {
             // 帳號、兩步驟、token 本身、管理員設定、網頁登入：token 不能碰。/ Never reachable with a token.
             ("GET", "/api/auth/tokens", Some(TokenRoute { scope: Option::None, tunnel: None })),
             ("GET", "/api/auth/tokens/calls", Some(TokenRoute { scope: Option::None, tunnel: None })),
+            ("GET", "/api/auth/tokens/calls/stats", Some(TokenRoute { scope: Option::None, tunnel: None })),
             ("POST", "/api/auth/tokens", Option::None),
             ("DELETE", "/api/auth/tokens/3", Option::None),
             ("GET", "/api/auth/tokens/routes", Option::None),

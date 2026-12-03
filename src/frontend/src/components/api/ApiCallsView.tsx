@@ -10,7 +10,7 @@
  * (`all`, filter by user). Grouped by day, the page scrolls as a whole with the filter bar stuck under the header.
  */
 import { LoadFailed, NoMatch } from "@/components/ui/tapi-note";
-import React, { useRef } from "react";
+import React, { useRef, useState } from "react";
 import { Bot, ChevronDown, KeyRound, Loader2, Search, Server, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { RefreshButton } from "@/components/ui/refresh-button";
@@ -30,6 +30,7 @@ import type { OAuthGrant } from "@/types/oauth";
 import type { ViewScope } from "@/components/layout/AdminViews";
 import { ALL, useApiCalls, type ApiCallEntry } from "@/hooks/useApiCalls";
 import { useStickyBar } from "@/hooks/useStickyBar";
+import { ApiCallsChart } from "./ApiCallsChart";
 import type { TranslationKey } from "@/locales/en";
 
 const STATUS_LABEL: Record<StatusFilter, TranslationKey> = { all: "apiPage.calls.statusAll", ok: "apiPage.calls.statusOk", "4xx": "apiPage.calls.status4xx", "5xx": "apiPage.calls.status5xx" };
@@ -101,6 +102,12 @@ export function ApiCallsView({ scope, tokens, signIns, machines }: { scope: View
     const { ref: barRef, style: barStyle } = useStickyBar();
     // 重新整理後畫面上的列依序淡入。/ After Refresh, the rows on screen fade back in.
     const pageRef = useRef<HTMLDivElement>(null);
+    // 重新整理也重抓上面的呼叫量。/ Refresh refetches the call volume above too.
+    const [refreshKey, setRefreshKey] = useState(0);
+    const refreshAll = () => {
+        setRefreshKey((k) => k + 1);
+        return refresh();
+    };
     const signInLabel = (g: OAuthGrant) => t("apiPage.calls.cliWho", { host: grantHost(g) || t("cliSignIns.unnamed") });
     // 篩選中的那一個不在清單上（被撤銷了、或是管理區看別人的）→ 從紀錄裡找名字。/ A filtered credential missing from the list: name from the rows.
     const [credKind, credId] = credFilter === ALL ? [null, null] : credFilter.split(":");
@@ -122,6 +129,7 @@ export function ApiCallsView({ scope, tokens, signIns, machines }: { scope: View
 
     return (
         <div ref={pageRef} className="flex flex-col" style={barStyle}>
+            <ApiCallsChart all={all} credFilter={credFilter} userFilter={userFilter} refreshKey={refreshKey} />
             <div ref={barRef} className="z-20 flex flex-col gap-2 bg-background py-3 sm:sticky sm:top-16">
                 <div className="flex flex-col gap-2 lg:flex-row">
                     <div className="flex gap-2">
@@ -180,7 +188,7 @@ export function ApiCallsView({ scope, tokens, signIns, machines }: { scope: View
                                 </SelectContent>
                             </Select>
                         )}
-                        <RefreshButton size="icon" className="size-10 shrink-0" onRefresh={refresh} busy={loading} ripple={pageRef} aria-label={t("common.refresh")} title={t("common.refresh")} />
+                        <RefreshButton size="icon" className="size-10 shrink-0" onRefresh={refreshAll} busy={loading} ripple={pageRef} aria-label={t("common.refresh")} title={t("common.refresh")} />
                     </div>
                     <div className="relative flex-1">
                         <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
@@ -198,22 +206,25 @@ export function ApiCallsView({ scope, tokens, signIns, machines }: { scope: View
                             </button>
                         </span>
                     )}
-                    <Segmented
-                        size="sm"
-                        aria-label={t("apiPage.calls.filterStatus")}
-                        value={status}
-                        onChange={setStatus}
-                        options={STATUS_FILTERS.map((s) => ({
-                            value: s,
-                            title: t(STATUS_LABEL[s]),
-                            label: (
-                                <>
-                                    {t(STATUS_LABEL[s])}
-                                    <span className={cn("ml-1.5 tabular-nums", s !== "all" && s !== "ok" && counts.status[s] > 0 ? STATUS_TONE[s] : "text-muted-foreground")}>{counts.status[s]}</span>
-                                </>
-                            ),
-                        }))}
-                    />
+                    {/* 窄畫面 + 放大字級時可以橫向捲，不把整頁撐寬。/ Scrolls sideways on narrow, enlarged screens instead of widening the page. */}
+                    <div className="max-w-full overflow-x-auto">
+                        <Segmented
+                            size="sm"
+                            aria-label={t("apiPage.calls.filterStatus")}
+                            value={status}
+                            onChange={setStatus}
+                            options={STATUS_FILTERS.map((s) => ({
+                                value: s,
+                                title: t(STATUS_LABEL[s]),
+                                label: (
+                                    <>
+                                        {t(STATUS_LABEL[s])}
+                                        <span className={cn("ml-1.5 tabular-nums", s !== "all" && s !== "ok" && counts.status[s] > 0 ? STATUS_TONE[s] : "text-muted-foreground")}>{counts.status[s]}</span>
+                                    </>
+                                ),
+                            }))}
+                        />
+                    </div>
                     <div className="max-w-full overflow-x-auto">
                         <Segmented
                             size="sm"
