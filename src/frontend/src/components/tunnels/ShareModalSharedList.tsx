@@ -17,6 +17,7 @@ import { ReverseServerUsername } from "@/types/tunnel";
 import { useI18n } from "@/lib/i18n";
 import { ShareExpiryControl } from "@/components/tunnels/ShareExpiry";
 import { TemporaryGrantText } from "@/components/tunnels/AccessRequests";
+import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
 
 export interface SharedUserRow {
     id: number;
@@ -32,6 +33,8 @@ export interface SharedUserRow {
     expires_at?: string | null;
     /** 經由哪個使用者群組（null = 直接分享給他）。/ The user group it comes through (null = shared directly). */
     via_group?: { group_share_id: number; group_id: number; name: string } | null;
+    /** 他在這條通道建的機器 token（只有管理者看得到）。/ Machine tokens they made here (managers only). */
+    machine_tokens?: MachineTokenRef[];
 }
 
 export interface ShareModalSharedListProps {
@@ -44,7 +47,7 @@ export interface ShareModalSharedListProps {
     onEditTargetUsers: (payload: { userId: number; username: string; allowedIds: number[] }) => void;
     onUpdatePermission: (userId: number, value: string) => void;
     onUpdateExpiry: (userId: number, expiresAt: string | null) => Promise<boolean>;
-    onUnshare: (payload: { userId: number; username: string }) => void;
+    onUnshare: (payload: { userId: number; username: string; tokens: MachineTokenRef[] }) => void;
     /** 把經由群組的分享改成他自己的（之後照這裡的設定）。/ Turn a share through a group into their own. */
     onOwnShare?: (row: SharedUserRow) => void;
     /** 到「群組」分頁。/ Go to the Groups tab. */
@@ -204,7 +207,7 @@ export function ShareModalSharedList({
                                     <Button
                                         variant="ghost"
                                         size="icon-sm"
-                                        onClick={() => onUnshare({ userId: sharedUser.id, username: sharedUser.username })}
+                                        onClick={() => onUnshare({ userId: sharedUser.id, username: sharedUser.username, tokens: sharedUser.machine_tokens ?? [] })}
                                         className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                                         title={t("share.unshareTitle")}
                                         aria-label={t("share.unshareTitle")}

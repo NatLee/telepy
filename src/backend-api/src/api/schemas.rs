@@ -1426,12 +1426,17 @@ pub struct ShareRequest {
 pub struct PermissionUpdateRequest {
     #[schema(example = "edit")]
     pub permission_type: String,
+    /// 降到 ADMIN 以下時，他建的機器 token 裡要留下的 id（交給擁有者）；其他的撤銷。
+    /// Below ADMIN: ids of the machine tokens they made to keep (the owner takes them); the rest are revoked.
+    pub keep_machine_tokens: Option<Vec<i64>>,
 }
 
 #[derive(ToSchema)]
 pub struct PermissionUpdated {
     pub message: String,
     pub permission_type: String,
+    /// 這次撤銷的、他建的機器 token 數。/ Machine tokens they made that were revoked by this change.
+    pub machine_tokens_revoked: i64,
 }
 
 #[derive(ToSchema)]
@@ -1457,6 +1462,17 @@ pub struct SharedUser {
     pub allowed_target_usernames: Vec<AllowedUsername>,
     /// 經由哪個群組（null = 直接分享給他）。/ The group it comes through (null = shared directly).
     pub via_group: Option<ViaGroup>,
+    /// 他在這條通道建的、還有效的機器 token（只給 owner / ADMIN 看；擁有者自己的不列）。
+    /// Live machine tokens this person made on the tunnel (owner / ADMIN only; the owner's own aren't listed).
+    pub machine_tokens: Vec<SharedUserMachineToken>,
+}
+
+#[derive(ToSchema)]
+pub struct SharedUserMachineToken {
+    pub id: i64,
+    pub name: String,
+    /// 秘密的前幾個字（辨認用）。/ The secret's first characters, to recognise it.
+    pub prefix: String,
 }
 
 #[derive(ToSchema)]
@@ -1799,6 +1815,8 @@ pub struct DisableImpact {
     pub connected_apps: u64,
     /// Telepy 替他裝在裝置上的金鑰（移除；離線的裝置上線後才移除；手動加的不動）。/ Keys Telepy installed for them.
     pub device_keys: DisableDeviceKeys,
+    /// 他在別人通道上建的機器 token（撤銷，重新啟用也不會回來）。/ Machine tokens they made on others' tunnels (revoked for good).
+    pub machine_tokens: u64,
 }
 
 /// 停用帳號時從裝置移除的金鑰。/ The keys disabling an account removes from devices.

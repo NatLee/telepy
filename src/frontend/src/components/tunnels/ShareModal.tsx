@@ -9,6 +9,7 @@ import React, { useState } from "react";
 import { Share2, Table2, UserPlus, Users, UsersRound } from "lucide-react";
 import { NavTabLabel, NavTabs } from "@/components/ui/nav-tabs";
 import { Modal } from "@/components/ui/Modal";
+import { KeepMachineTokens, toggleId } from "@/components/tunnels/KeepMachineTokens";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useShareModal } from "@/hooks/useShareModal";
 import { ShareModalPermissionMatrix } from "@/components/tunnels/ShareModalPermissionMatrix";
@@ -42,6 +43,8 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
         loading,
         unshareConfirm,
         setUnshareConfirm,
+        downgradeConfirm,
+        setDowngradeConfirm,
         tunnelUsernames,
         selectedAllowedIds,
         setSelectedAllowedIds,
@@ -115,7 +118,7 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
                         }
                         onUpdatePermission={handleUpdatePermission}
                         onUpdateExpiry={handleUpdateExpiry}
-                        onUnshare={(payload) => setUnshareConfirm({ isOpen: true, userId: payload.userId, username: payload.username })}
+                        onUnshare={(payload) => setUnshareConfirm({ ...payload, keep: [] })}
                         onOwnShare={handleOwnShare}
                         onGroups={() => setTab("groups")}
                     />
@@ -147,7 +150,38 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
                 message={t("share.unshareMessage", { username: unshareConfirm?.username ?? "" })}
                 confirmText={t("share.unshare")}
                 isDestructive={true}
-            />
+            >
+                {unshareConfirm && unshareConfirm.tokens.length > 0 ? (
+                    <KeepMachineTokens
+                        username={unshareConfirm.username}
+                        tokens={unshareConfirm.tokens}
+                        keep={unshareConfirm.keep}
+                        onToggle={(id) => setUnshareConfirm((c) => (c ? { ...c, keep: toggleId(c.keep, id) } : c))}
+                    />
+                ) : undefined}
+            </ConfirmDialog>
+
+            {/* 從 ADMIN 降級：他建的機器 token 會結束，先問要留哪些。/ Dropping below ADMIN ends their machine tokens: ask which to keep. */}
+            <ConfirmDialog
+                isOpen={downgradeConfirm !== null}
+                onClose={() => setDowngradeConfirm(null)}
+                onConfirm={() => {
+                    if (downgradeConfirm?.permission) void handleUpdatePermission(downgradeConfirm.userId, downgradeConfirm.permission, downgradeConfirm.keep);
+                }}
+                title={t("share.machineTokens.downgradeTitle", { username: downgradeConfirm?.username ?? "" })}
+                message={t("share.machineTokens.downgradeMessage")}
+                confirmText={t("share.machineTokens.downgradeConfirm")}
+                isDestructive={true}
+            >
+                {downgradeConfirm ? (
+                    <KeepMachineTokens
+                        username={downgradeConfirm.username}
+                        tokens={downgradeConfirm.tokens}
+                        keep={downgradeConfirm.keep}
+                        onToggle={(id) => setDowngradeConfirm((c) => (c ? { ...c, keep: toggleId(c.keep, id) } : c))}
+                    />
+                ) : undefined}
+            </ConfirmDialog>
 
             <ShareModalEditTargetUsersModal
                 isOpen={editTargetUsersModal !== null}

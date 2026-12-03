@@ -6,12 +6,14 @@
 //!
 //! 一把機器 token = 一個機器身分（`db::machines`：不能登入的帳號）+ 一條隧道 + 一個釘死的 OS 帳號 + scope
 //! （沒有 `tunnels:manage`）。權限由 `permissions::effective_for` 對機器身分的分支決定（自己那條隧道 VIEW），
-//! 所以建立者離職、停用都不影響它；隧道刪除時全部撤銷。要求確認身分（step-up）的隧道不能發。
+//! 所以擁有者建的跟人脫鉤；ADMIN 分享對象建的在他失去 ADMIN 或被停用時撤銷（`sweep`，管理者可以留下＝交給擁有者）；
+//! 隧道刪除時全部撤銷。要求確認身分（step-up）的隧道不能發。
 //! Machine tokens: API tokens that belong to one tunnel instead of a person, for unattended systems. Only the tunnel's
 //! owner / ADMIN may create and revoke them, from a web sign-in. One token = one machine identity (`db::machines`, an
 //! account nobody can sign in to) + one tunnel + one pinned OS account + scopes (never `tunnels:manage`). Its access is
-//! the machine branch of `permissions::effective_for` (VIEW on its own tunnel), so its creator leaving changes
-//! nothing; deleting the tunnel revokes them all. Step-up tunnels take none.
+//! the machine branch of `permissions::effective_for` (VIEW on its own tunnel). The owner's are decoupled from a
+//! person; an ADMIN sharee's end when they lose ADMIN or are disabled (`sweep`; a manager may keep them, handing them to
+//! the owner); deleting the tunnel revokes them all. Step-up tunnels take none.
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -75,6 +77,61 @@ pub async fn revoke_one(state: &AppState, t: &ApiToken, tunnel_id: i64, by: &str
     db::machines::retire(&state.db, t.user_id).await?;
     state.gateway.event("machine_token", None, None, Some(tunnel_id), format!("{by} revoked the machine token \"{}\" ({}…; {closed} session(s) closed){why}", t.name, t.prefix)).await;
     Ok(true)
+}
+
+/// 一個人在這條隧道建的、還有效的機器 token（擁有者自己建的不算：那些本來就跟人脫鉤）。
+/// The live machine tokens this person made on the tunnel (the owner's own never count: those are decoupled already).
+pub async fn made_by(state: &AppState, t: &Tunnel, creator: i64) -> ApiResult<Vec<ApiToken>> {
+    if creator == t.user_id {
+        return Ok(vec![]);
+    }
+    Ok(db::api_tokens::live_machine_with_creator(&state.db, Some(t.id)).await?.into_iter().filter(|k| k.created_by == Some(creator)).collect())
+}
+
+/// 擁有者把 `keep` 裡、這個人建的機器 token 留下：建立者改成擁有者（之後跟這個人無關），記一筆事件。
+/// The owner keeps these tokens this person made: the owner becomes their creator (no tie to the person any more).
+pub async fn adopt(state: &AppState, t: &Tunnel, creator: i64, keep: &[i64], by: &str) -> ApiResult<usize> {
+    let mut n = 0;
+    for k in made_by(state, t, creator).await?.into_iter().filter(|k| keep.contains(&k.id)) {
+        db::api_tokens::set_created_by(&state.db, k.id, t.user_id).await?;
+        let who = db::users::by_id(&state.db, creator).await?.map(|u| u.username).unwrap_or_default();
+        state.gateway.event("machine_token", None, None, Some(t.id), format!("{by} kept the machine token \"{}\" ({}…) made by {who}; the tunnel's owner looks after it now", k.name, k.prefix)).await;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// 機器 token 只在建立者還管得了這條隧道時有效：建立者不是擁有者、而且（帳號停用，或不再是 ADMIN——取消分享、
+/// 降級、分享到期、暫時提升結束、群組拿掉）就撤銷。還在某個分享這條隧道的群組裡的人這一輪先不動（群組會把分享
+/// 補回來，下一輪再看）。`tunnel` = 只看那一條。回撤銷了幾把。
+/// A machine token lives only while its creator may still manage the tunnel: revoked once the creator, not the owner,
+/// is disabled or no longer ADMIN (unshared, downgraded, share expired, a raise ended, a group removed). Someone still
+/// in a group the tunnel is shared with is left for the next round (the group gives the share back). Returns the count.
+pub async fn sweep(state: &AppState, tunnel: Option<i64>) -> ApiResult<usize> {
+    let mut n = 0;
+    for k in db::api_tokens::live_machine_with_creator(&state.db, tunnel).await? {
+        let (Some(tid), Some(creator)) = (k.machine_tunnel_id, k.created_by) else { continue };
+        let Some(t) = db::tunnels::by_id(&state.db, tid).await? else { continue };
+        if creator == t.user_id {
+            continue;
+        }
+        let user = db::users::by_id(&state.db, creator).await?;
+        let why = match &user {
+            None => " because the person who made it is gone",
+            Some(u) if !u.is_active => " because the account that made it was disabled",
+            Some(_) => {
+                let admin = permissions::effective_for(&state.db, creator, &t).await?.is_some_and(|e| e.satisfies(permissions::Permission::Admin));
+                if admin || !db::group_shares::covering(&state.db, t.id, creator).await?.is_empty() {
+                    continue;
+                }
+                " because the person who made it no longer manages the tunnel"
+            }
+        };
+        if revoke_one(state, &k, t.id, "Telepy", why).await? {
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 /// 隧道刪除：它的機器 token 全部撤銷（呼叫端之後會把隧道從 token 的清單拿掉）。回撤銷了幾把。

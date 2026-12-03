@@ -159,6 +159,25 @@ pub async fn touch(db: &Db, id: i64, ip: Option<&str>) -> sqlx::Result<()> {
     Ok(())
 }
 
+/// 有建立者的、還有效的機器 token（`tunnel` = 只看那一條）。/ Live machine tokens with a recorded creator.
+pub async fn live_machine_with_creator(db: &Db, tunnel: Option<i64>) -> sqlx::Result<Vec<ApiToken>> {
+    let now = now_db();
+    sqlx::query_as(&format!(
+        "SELECT {COLS} FROM {T} WHERE machine_tunnel_id IS NOT NULL AND created_by IS NOT NULL AND revoked_at IS NULL AND expires_at > ? AND (? IS NULL OR machine_tunnel_id = ?) ORDER BY id"
+    ))
+    .bind(&now)
+    .bind(tunnel)
+    .bind(tunnel)
+    .fetch_all(&db.read)
+    .await
+}
+
+/// 換建立者（擁有者把一個人建的機器 token 留下來＝接手）。/ Change the creator (the owner keeps someone's token).
+pub async fn set_created_by(db: &Db, id: i64, user_id: i64) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE {T} SET created_by = ? WHERE id = ?")).bind(user_id).bind(id).execute(&db.write).await?;
+    Ok(())
+}
+
 /// 撤銷；已撤銷的不動。回是否真的改了。/ Revoke; returns whether it changed anything.
 pub async fn revoke(db: &Db, id: i64) -> sqlx::Result<bool> {
     let n = sqlx::query(&format!("UPDATE {T} SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL")).bind(now_db()).bind(id).execute(&db.write).await?.rows_affected();

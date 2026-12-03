@@ -24,6 +24,8 @@ export interface DisableImpact {
     api_tokens: number;
     connected_apps: number;
     device_keys: DeviceKeyImpact;
+    /** 他在別人通道上建的機器 token（撤銷，重新啟用也不會回來）。/ Machine tokens they made on others' tunnels (revoked for good). */
+    machine_tokens: number;
 }
 
 const FIELDS = ["web_sessions", "live_sessions", "agent_sessions", "api_tokens", "connected_apps"] as const;
@@ -39,6 +41,7 @@ export function parseImpact(v: unknown): DisableImpact | null {
     const k = (o.device_keys && typeof o.device_keys === "object" ? o.device_keys : {}) as Record<string, unknown>;
     const out = Object.fromEntries(FIELDS.map((f) => [f, count(o, f)])) as unknown as DisableImpact;
     out.device_keys = { devices: count(k, "devices"), accounts: count(k, "accounts"), offline_devices: Math.min(count(k, "offline_devices"), count(k, "devices")) };
+    out.machine_tokens = count(o, "machine_tokens");
     return out;
 }
 
@@ -78,7 +81,7 @@ export function cutSpots(i: DisableImpact, done: boolean): CutSpot[] {
 
 /** 什麼都沒有可切（只是不能再登入）。/ Nothing to cut (they just can't sign in any more). */
 export function nothingToCut(i: DisableImpact): boolean {
-    return FIELDS.every((k) => i[k] === 0) && i.device_keys.devices === 0;
+    return FIELDS.every((k) => i[k] === 0) && i.device_keys.devices === 0 && i.machine_tokens === 0;
 }
 
 /** 裝置金鑰那一句要怎麼說：沒有 / 全部在線 / 有幾台離線。/ Which device-key sentence: none / all online / some offline. */

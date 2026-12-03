@@ -1,9 +1,9 @@
 //! 機器 token 端到端（真的 gateway 與裝置）：只有隧道的 owner / ADMIN 能發；它只到自己那條隧道、只能用釘住的帳號、
-//! 拿不到 `tunnels:manage`；建立者被停用它照樣能用；撤銷與刪隧道立即生效；它的身分不是「人」（清單、分享、群組、
+//! 拿不到 `tunnels:manage`；擁有者建的跟人脫鉤，ADMIN 分享對象建的在他失去 ADMIN 或被停用時結束；撤銷與刪隧道立即生效；它的身分不是「人」（清單、分享、群組、
 //! 管理使用者都碰不到它，硬塞的分享也不給它任何東西）；站台開關與功能權限；稽核落在隧道的日誌與呼叫紀錄。
 //! Machine tokens end to end (the real gateway and a device): only the tunnel's owner / ADMIN mint them; one reaches
-//! its own tunnel only, as its pinned account only, never with `tunnels:manage`; it keeps working when its creator is
-//! disabled; revoking and deleting the tunnel bite at once; its identity is not a person (no list, share, group or
+//! its own tunnel only, as its pinned account only, never with `tunnels:manage`; the owner's are decoupled from a
+//! person, an ADMIN sharee's end when they lose ADMIN or are disabled; revoking and deleting the tunnel bite at once; its identity is not a person (no list, share, group or
 //! user-management route reaches it, and a share forced into the table grants nothing); the site switches and the
 //! feature permission; the audit trail on the tunnel's log and in the call log.
 mod common;
@@ -126,7 +126,8 @@ async fn a_machine_token_works_on_its_own_tunnel_as_its_own_account_and_nothing_
     assert_eq!(app.get(&format!("{}/{tid}/calls", url(dev.tunnel_id)), Some(&bob.token)).await.status, StatusCode::FORBIDDEN);
     assert_eq!(app.get(&format!("{}/{tid}/calls", url(other.tunnel_id)), Some(&alice.token)).await.status, StatusCode::NOT_FOUND, "a token of another tunnel");
 
-    // 建立者被停用：機器 token 照樣能用（這就是它存在的理由）。/ Its creator is disabled: it keeps working.
+    // ADMIN 分享對象建的機器 token 跟著他：他被停用就結束（擁有者建的才跟人脫鉤）。
+    // One an ADMIN sharee made follows them: disabling them ends it (only the owner's are decoupled from a person).
     let r = app.patch(&format!("/tunnels/update-permission/{}/{}", dev.tunnel_id, bob.id), Some(&alice.token), json!({"permission_type": "admin"})).await;
     assert!(r.status.is_success(), "{}", r.text);
     let r = app.post(&url(dev.tunnel_id), Some(&bob.token), json!({"name": "from bob", "scopes": ["tunnels:read"], "account": "pi", "expires_at": "never"})).await;
@@ -136,7 +137,9 @@ async fn a_machine_token_works_on_its_own_tunnel_as_its_own_account_and_nothing_
     let r = app.post(&format!("/api/user/users/{}", bob.id), Some(&lab.admin_token), json!({"is_active": false})).await;
     assert!(r.status.is_success(), "{}", r.text);
     assert_eq!(app.get("/api/auth/user/profile", Some(&bob.token)).await.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(app.get("/api/auth/user/profile", Some(&bobs)).await.status, StatusCode::OK, "the machine token outlives its creator's account");
+    assert_eq!(r.json["disabled"]["machine_tokens"], 1, "{}", r.text);
+    assert_eq!(app.get("/api/auth/user/profile", Some(&bobs)).await.status, StatusCode::UNAUTHORIZED, "a sharee's machine token ends with their account");
+    assert_eq!(app.get("/api/auth/user/profile", Some(&tok)).await.status, StatusCode::OK, "the owner's own token is untouched");
 
     // 撤銷：立即 401，它開的 session 一起關，事件記在隧道上。/ Revoking bites at once.
     assert_eq!(app.request(Method::DELETE, &format!("{}/{tid}", url(other.tunnel_id)), Some(&alice.token), None).await.status, StatusCode::NOT_FOUND, "not through another tunnel");
@@ -297,4 +300,56 @@ async fn site_switches_the_feature_and_step_up() {
     assert_eq!((rules.json["step_up"].as_bool(), rules.json["can_create"].as_bool()), (Some(true), Some(false)), "{}", rules.text);
     let r = app.post("/api/ai/sessions", Some(&exec), json!({"tunnel_id": dev.tunnel_id})).await;
     assert_ne!(r.status, StatusCode::CREATED, "{}", r.text);
+}
+
+/// ADMIN 分享對象建的機器 token 跟著他的 ADMIN：取消分享、降級都撤銷；取消分享時管理者可以勾「留著」，留下的交給
+/// 擁有者（之後跟他無關）；擁有者自己建的不受影響；分享名單列出每個人建的。
+/// An ADMIN sharee's machine tokens follow their ADMIN: unsharing or downgrading revokes them; a manager may tick
+/// "keep" when unsharing and the kept ones go to the owner (no tie to that person after); the owner's own are untouched;
+/// the share list shows what each person made.
+#[tokio::test]
+async fn a_sharees_machine_tokens_end_when_they_stop_managing_the_tunnel_unless_kept() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let bob = lab.user("bob").await;
+    let carol = lab.user("carol").await;
+    let m = lab.machine("box", &[("pi", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &m).await;
+    lab.username(&alice, &dev, "pi").await;
+    lab.share(&alice, &dev, &bob, "admin", &[]).await;
+    lab.share(&alice, &dev, &carol, "admin", &[]).await;
+    let mint = |token: String, name: &'static str| async move {
+        let r = app.post(&url(dev.tunnel_id), Some(&token), json!({"name": name, "scopes": ["tunnels:read"], "account": "pi", "expires_at": in_days(30)})).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+        (r.json["token"]["id"].as_i64().unwrap(), r.json["secret"].as_str().unwrap().to_string())
+    };
+    let works = |secret: String| async move { app.get("/api/auth/user/profile", Some(&secret)).await.status == StatusCode::OK };
+    let (_, a1) = mint(alice.token.clone(), "alice ci").await;
+    let (_b1, b1) = mint(bob.token.clone(), "bob ci").await;
+    let (b2_id, b2) = mint(bob.token.clone(), "bob backup").await;
+    let (_, c1) = mint(carol.token.clone(), "carol ci").await;
+
+    // 分享名單：管理者看得到每個人建的。/ The share list shows each person's tokens to managers.
+    let users = app.get(&format!("/tunnels/shared-users/{}", dev.tunnel_id), Some(&alice.token)).await;
+    let bob_row = users.json["users"].as_array().unwrap().iter().find(|u| u["id"] == bob.id).unwrap().clone();
+    let names: Vec<&str> = bob_row["machine_tokens"].as_array().unwrap().iter().map(|k| k["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["bob ci", "bob backup"], "{}", users.text);
+
+    // 取消分享 bob、留下 b2：b1 撤銷，b2 照用且歸擁有者。/ Unshare bob keeping b2.
+    let r = app.request(Method::DELETE, &format!("/tunnels/unshare/{}/{}?keep_machine_tokens={b2_id}", dev.tunnel_id, bob.id), Some(&alice.token), None).await;
+    assert_eq!((r.status, r.json["machine_tokens_revoked"].as_i64()), (StatusCode::OK, Some(1)), "{}", r.text);
+    assert!(!works(b1).await, "bob's other token ended with his share");
+    assert!(works(b2.clone()).await, "the kept one still works");
+    let list = app.get(&url(dev.tunnel_id), Some(&alice.token)).await;
+    let kept = list.json["tokens"].as_array().unwrap().iter().find(|k| k["id"] == b2_id).unwrap().clone();
+    assert_eq!(kept["created_by"]["username"], "alice", "the owner looks after it now: {kept}");
+
+    // carol 降到 EDIT：她建的撤銷。/ carol down to EDIT: hers end.
+    let r = app.patch(&format!("/tunnels/update-permission/{}/{}", dev.tunnel_id, carol.id), Some(&alice.token), json!({"permission_type": "edit"})).await;
+    assert_eq!(r.json["machine_tokens_revoked"].as_i64(), Some(1), "{}", r.text);
+    assert!(!works(c1).await);
+
+    // 擁有者自己的、被留下的都還在。/ The owner's own and the kept one stay.
+    assert!(works(a1).await && works(b2).await);
 }
