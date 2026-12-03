@@ -103,13 +103,15 @@ async fn obtain_token(State(state): State<AppState>, meta: ClientMeta, AppJson(b
     let username = json_str(&body, "username").unwrap_or_default();
     let password = json_str(&body, "password").unwrap_or_default();
     let denied = || ApiError::detail(StatusCode::UNAUTHORIZED, "No active account found with the given credentials");
-    // 同一個帳號名稱從同一個 IP 打錯太多次：先擋，連密碼都不比對（`crate::signin_limit`）。
-    // Too many wrong passwords for this name from this address: refused before the password is even checked.
+    // 同一個帳號名稱從同一個 IP 打錯太多次：先擋，連密碼都不比對（`crate::signin_limit`）。這次嘗試在這裡就先記上
+    // （查鎖 + 記數是同一步），同時進來的請求才不會全部擠過去；成功再歸零。
+    // Too many wrong passwords for this name from this address: refused before the password is even checked. The
+    // attempt is charged here, in the same step as the lock check, so parallel requests cannot all slip through.
     let settings = db::settings::get_solo(&state.db).await?;
     let rule = Rule::from_settings(settings.signin_max_failures, settings.signin_lockout_minutes);
     let ip = meta.ip.as_deref();
     if rule.max_failures > 0 {
-        if let Some(left) = state.signin_limits.locked(&username, ip) {
+        if let Err(left) = state.signin_limits.begin(&username, ip, rule) {
             return Err(too_many_attempts(left));
         }
     }
@@ -134,7 +136,7 @@ async fn obtain_token(State(state): State<AppState>, meta: ClientMeta, AppJson(b
                 sign_ins::record(&state, u.id, &meta, Attempt::failed("password", None, reason)).await;
             }
             if rule.max_failures > 0 {
-                if let Some(left) = state.signin_limits.fail(&username, ip, rule) {
+                if let Some(left) = state.signin_limits.locked(&username, ip) {
                     // 剛好鎖住：記在本人的登入紀錄上，並說清楚要等多久。/ Just locked: on the account's history, with how long.
                     if let Some(u) = &other {
                         sign_ins::record(&state, u.id, &meta, Attempt::failed("password", None, "locked")).await;
