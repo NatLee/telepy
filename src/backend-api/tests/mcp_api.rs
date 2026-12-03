@@ -353,7 +353,6 @@ async fn setup() -> Option<Setup> {
         return None;
     }
     let keys = tempfile::tempdir().unwrap();
-    let identity = keygen(keys.path(), "backend_key");
     let host_key = keygen(keys.path(), "device_host_key");
     let home = tempfile::tempdir().unwrap();
     let device = Arc::new(Mutex::new(DeviceLog::default()));
@@ -363,7 +362,6 @@ async fn setup() -> Option<Setup> {
 
     let mut app = common::spawn().await;
     let mut config = app.state.config.clone();
-    config.ssh_identity = identity;
     config.ssh_target_host = "127.0.0.1".into();
     config.kasm_api = format!("http://127.0.0.1:{kasm_port}");
     config.kasm_host = "127.0.0.1".to_string();

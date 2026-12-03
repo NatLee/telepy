@@ -164,11 +164,6 @@ async fn tunnel_lifecycle_and_dashboard() {
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert!(r.json["error"].as_str().unwrap().starts_with("Invalid script_type. Allowed: ["));
 
-    // service keys list (seeded only inside the container; empty here)
-    let r = app.get("/api/reverse/service/keys", Some(&admin)).await;
-    assert_eq!(r.status, StatusCode::OK);
-    assert!(r.json.is_array());
-
     // delete tunnel cascades usernames
     let r = app.delete(&format!("/api/reverse/server/keys/{id}"), Some(&admin)).await;
     assert_eq!(r.status, StatusCode::OK);
@@ -744,11 +739,6 @@ async fn device_keys_are_unique_across_users_and_never_personal_or_service_keys(
     // 別人的個人金鑰被擋時不說是誰的那一把。/ Someone else's key never names it.
     let r = app.post(&format!("/api/reverse/create/key/duplicate/{t}"), Some(&bob), json!({"host_friendly_name": "mine", "key": USER_KEY})).await;
     assert!(r.json["key_personal"].is_null(), "{}", r.text);
-
-    // Telepy 的服務金鑰。/ Telepy's own service key.
-    telepy_server::db::keys::service_key_upsert(&app.state.db, "web-service", USER_KEY_2, "").await.unwrap();
-    let r = app.post(&format!("/api/reverse/create/key/duplicate/{t}"), Some(&bob), json!({"host_friendly_name": "mine", "key": USER_KEY_2})).await;
-    assert_eq!((r.status, r.json["key_reason"].as_str()), (StatusCode::BAD_REQUEST, Some("service")), "{}", r.text);
 
     // 太弱的金鑰在查重就說明；名稱撞到時兩件事一起講。/ Weak keys are explained by the check too; with a taken name, both.
     let r = app.post(&format!("/api/reverse/create/key/duplicate/{t}"), Some(&bob), json!({"host_friendly_name": "mine", "key": RSA_1024})).await;

@@ -51,7 +51,6 @@ pub struct Config {
     /// `LOG_LEVEL`（有設才有）；生效的等級看 [`Config::log_level_effective`]。/ The variable; see `log_level_effective`.
     pub log_level: Option<String>,
     pub ssh_logs_path: PathBuf,
-    pub web_service_pubkey_path: PathBuf,
     /// settings.VALID_REGISTER_DOMAINS fallback when the site setting is blank.
     pub default_register_domains: Vec<String>,
     /// Asia/Taipei (+08:00, no DST) — DRF serialised datetimes in TIME_ZONE.
@@ -77,8 +76,6 @@ pub struct Config {
     pub ssh_home: PathBuf,
     /// OpenSSH 客戶端執行檔（測試可換成假程式）。/ The ssh client binary (swappable in tests).
     pub ssh_binary: String,
-    /// russh 原生連線用的私鑰（預設 ~/.ssh/id_rsa，與 ssh 客戶端同一把）。
-    pub ssh_identity: PathBuf,
     /// gateway 沒啟用時（開發環境、自帶 sshd 的測試）russh 直連裝置用的主機；有 gateway 時不用（行程內開通道）。
     pub ssh_target_host: String,
     /// Swagger UI + /api/openapi.json，登入後可見（OPENAPI_ENABLED=false 可關）；None = 環境變數沒設，看網站設定。
@@ -211,9 +208,6 @@ impl Config {
             log_level: env("LOG_LEVEL"),
             log_root,
             ssh_logs_path,
-            web_service_pubkey_path: env("WEB_SERVICE_SSH_PUBKEY")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from(format!("{home}/.ssh/id_rsa.pub"))),
             default_register_domains: vec!["gmail.com".to_string()],
             tz_offset_minutes: env("TIME_ZONE_OFFSET_MINUTES")
                 .and_then(|v| v.parse().ok())
@@ -234,7 +228,6 @@ impl Config {
             remote_browser_gc: env("REMOTE_BROWSER_GC").map(|v| v != "0").unwrap_or(true),
             ssh_home: PathBuf::from(format!("{home}/.ssh")),
             ssh_binary: env("SSH_BINARY").unwrap_or_else(|| "ssh".to_string()),
-            ssh_identity: env("SSH_IDENTITY").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(format!("{home}/.ssh/id_rsa"))),
             ssh_target_host: "127.0.0.1".to_string(),
             openapi_enabled: env_opt_bool("OPENAPI_ENABLED"),
             gateway_enabled,

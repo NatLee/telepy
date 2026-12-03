@@ -100,7 +100,6 @@ export interface DeleteReport {
 
 export interface DeleteOptions {
     removeDeviceKeys: boolean;
-    removeServiceKey: boolean;
     /** 把裝置上跑這條隧道的服務也移除。/ Also remove what runs the tunnel on the device. */
     removeService: boolean;
 }
@@ -108,7 +107,7 @@ export interface DeleteOptions {
 export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDeleted: () => void) {
     const { t } = useI18n();
     const [check, setCheck] = useState<{ id: number; data: DeleteCheck | null; error: string | null } | null>(null);
-    const [options, setOptions] = useState<DeleteOptions>({ removeDeviceKeys: true, removeServiceKey: false, removeService: true });
+    const [options, setOptions] = useState<DeleteOptions>({ removeDeviceKeys: true, removeService: true });
     // 使用者改過的 app 選擇;沒改過的用預設。/ Per-app choices the user changed; the rest use the default.
     const [grantChoices, setGrantChoices] = useState<Record<number, GrantChoice>>({});
     const [deleting, setDeleting] = useState(false);
@@ -137,9 +136,6 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
             }
             if (cancelled) return;
             setCheck(next);
-            // 機器上最後一條通道：預設把服務金鑰一起移除，不然機器留在 Telepy 裡卻沒有主人。
-            // The last tunnel on the machine: remove the service key by default, or the machine stays reachable with it and has no owner.
-            if (next.data) setOptions((o) => ({ ...o, removeServiceKey: next.data?.last_on_machine ?? false }));
         })();
         return () => {
             cancelled = true;
@@ -176,7 +172,6 @@ export function useDeleteTunnel(tunnelId: number | null, isOpen: boolean, onDele
         // 裝置離線時金鑰動不了,不要送出做不到的選項。/ Offline: don't ask for what cannot be done.
         const qs = new URLSearchParams({
             remove_device_keys: String(data.online && options.removeDeviceKeys),
-            remove_service_key: String(data.online && options.removeServiceKey),
             remove_service: String(data.online && options.removeService),
             revoke_grants: "false",
             revoke_grant_ids: data.grants.filter((g) => choiceFor(g) === "revoke").map((g) => g.id).join(","),

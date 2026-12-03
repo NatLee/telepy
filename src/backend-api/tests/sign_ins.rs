@@ -243,7 +243,7 @@ async fn server_health_runs_the_doctor_checks_for_admins() {
     uniq.sort();
     uniq.dedup();
     assert_eq!(uniq.len(), ids.len(), "{}", r.text);
-    for id in ["secret_key", "public_url", "internal_api_token", "data_dir", "log_dir", "database", "service_key", "gateway", "guacd", "kasm", "geoip", "oui", "client_addresses", "audit_log"] {
+    for id in ["secret_key", "public_url", "internal_api_token", "data_dir", "log_dir", "database", "gateway", "guacd", "kasm", "geoip", "oui", "client_addresses", "audit_log"] {
         assert!(ids.contains(&id), "missing id {id}: {}", r.text);
     }
     assert_eq!(find("database")["id"], "database");

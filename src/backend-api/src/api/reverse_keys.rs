@@ -100,10 +100,6 @@ pub async fn device_key_problem_except(state: &AppState, key: &str, owner: i64, 
     if db::keys::user_key_owners_by_prefix(&state.db, &like).await?.iter().any(|&u| u != owner) {
         return Ok(Some(KeyProblem::Personal));
     }
-    let service = db::keys::service_keys(&state.db).await?;
-    if service.iter().any(|s| parse_public_key(&s.key).is_some_and(|p| p.bare == parsed.bare)) {
-        return Ok(Some(KeyProblem::Service));
-    }
     if db::tunnel_keys::tunnel_by_key_prefix(&state.db, &like).await?.is_some() {
         return Ok(Some(KeyProblem::Service));
     }
