@@ -1,5 +1,7 @@
 # syntax=docker/dockerfile:1
-FROM node:20-alpine AS builder
+# Node 24：有安全修補的 LTS（到 2028-04）；Node 20 在 2026-04 就停止支援了。升版時兩個階段一起改。
+# Node 24: an LTS that still gets security fixes (until April 2028); Node 20 went out of support in April 2026. Change both stages together.
+FROM node:24-alpine AS builder
 
 WORKDIR /app
 COPY package*.json ./
@@ -17,7 +19,7 @@ RUN --mount=type=cache,id=telepy-next-cache,target=/app/.next/cache \
     npm run build
 
 # Production image
-FROM node:20-alpine AS runner
+FROM node:24-alpine AS runner
 
 WORKDIR /app
 
