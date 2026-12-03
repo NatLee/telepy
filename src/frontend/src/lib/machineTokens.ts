@@ -1,9 +1,9 @@
 /**
- * 機器 token（屬於一條通道、不屬於任何人的 API token）的純函式：型別、能勾的 scope、每個 scope 到得了哪裡（裝置、它的區網、網際網路）、
- * 說明圖的兩條路（個人 token / 機器 token）在「建立的人離開」與「通道刪除」時各自怎麼樣、外部系統的用法範例。
+ * 通道 token（屬於一條通道、不屬於任何人的 API token）的純函式：型別、能勾的 scope、每個 scope 到得了哪裡（裝置、它的區網、網際網路）、
+ * 說明圖的兩條路（個人 token / 通道 token）在「建立的人離開」與「通道刪除」時各自怎麼樣、外部系統的用法範例。
  * `machineTokens.test.ts` 有測試。
- * Pure helpers for machine tokens (API tokens that belong to one tunnel, not to a person): the types, the scopes on
- * offer, how far each of them reaches (the device, its network, the internet), the explainer's two lanes (a personal token / a machine token) when
+ * Pure helpers for tunnel tokens (API tokens that belong to one tunnel, not to a person): the types, the scopes on
+ * offer, how far each of them reaches (the device, its network, the internet), the explainer's two lanes (a personal token / a tunnel token) when
  * the person who made it leaves and when the tunnel is deleted, and the examples for the external system.
  */
 import type { ApiToken, TokenLimits } from "./apiTokens.ts";
@@ -20,7 +20,7 @@ export interface MachineToken extends ApiToken {
     tunnel?: { id: number; name: string };
 }
 
-/** `GET /api/reverse/machine-tokens`：我管理的每一條通道上的機器 token。/ The machine tokens on every tunnel I manage. */
+/** `GET /api/reverse/machine-tokens`：我管理的每一條通道上的通道 token。/ The tunnel tokens on every tunnel I manage. */
 export interface ManagedMachineTokens {
     tokens: MachineToken[];
     scopes: string[];
@@ -33,17 +33,17 @@ export interface MachineTokenRules {
     accounts: string[];
     default_account: string | null;
     scopes: string[];
-    /** 要求確認身分的通道不發機器 token。/ A step-up tunnel takes no machine tokens. */
+    /** 要求確認身分的通道不發通道 token。/ A step-up tunnel takes no tunnel tokens. */
     step_up: boolean;
     can_create: boolean;
     limits: TokenLimits;
 }
 
-/** 新機器 token 預設勾的：看狀態 + 跑指令（外部系統最常要的）。/ Ticked by default: status and commands, what an external system mostly needs. */
+/** 新通道 token 預設勾的：看狀態 + 跑指令（外部系統最常要的）。/ Ticked by default: status and commands, what an external system mostly needs. */
 export const MACHINE_DEFAULT_SCOPES = ["tunnels:read", "ssh:exec"];
 
-/** 一定會有的 scope：看不到通道，機器 token 什麼都做不了（後端也會強制加上）。
- *  Always granted: without seeing its tunnel a machine token can do nothing (the backend adds it too). */
+/** 一定會有的 scope：看不到通道，通道 token 什麼都做不了（後端也會強制加上）。
+ *  Always granted: without seeing its tunnel a tunnel token can do nothing (the backend adds it too). */
 export const MACHINE_REQUIRED_SCOPES: readonly string[] = ["tunnels:read"];
 
 /** 帳號超過這個數目就改用可搜尋、可換頁的清單。/ Beyond this many accounts a searchable, paged list replaces the segmented control. */
@@ -105,9 +105,9 @@ export interface MachineLane {
 
 /**
  * 兩條路在三種情況下的樣子——這張圖要說的事：
- * - 擁有者離開（帳號停用）：個人 token 那條斷（它就是那個人），他建的機器 token 照常（ADMIN 分享對象建的則跟著
+ * - 擁有者離開（帳號停用）：個人 token 那條斷（它就是那個人），他建的通道 token 照常（ADMIN 分享對象建的則跟著
  *   那個人的 ADMIN 結束，除非擁有者留下：`api::machine_tokens::sweep`）。
- * - 通道刪除：機器 token 那條斷（它只為這條通道存在），個人 token 還能到那個人的其他通道。
+ * - 通道刪除：通道 token 那條斷（它只為這條通道存在），個人 token 還能到那個人的其他通道。
  * The two lanes in three situations, which is the diagram's point: when the owner leaves (account disabled) the
  * personal lane is cut (the token is that person) and the machine lane keeps working (one an ADMIN sharee made ends
  * with their ADMIN unless the owner keeps it); when the tunnel is
@@ -137,7 +137,7 @@ export function machineExamples(origin: string, secret: string, tunnel: string, 
     const t = shellWord(tunnel);
     const commands = [
         ...(scopes.includes("ssh:exec") ? [`telepy exec ${t} -- uptime`] : []),
-        // 機器 token 的 VPN 一律經裝置代理（不用 SSH 金鑰）。/ A machine token's VPN always goes through the device proxy (no SSH key).
+        // 通道 token 的 VPN 一律經裝置代理（不用 SSH 金鑰）。/ A tunnel token's VPN always goes through the device proxy (no SSH key).
         ...(scopes.includes("proxy:use") ? [`telepy vpn ${t}`] : []),
     ];
     return {

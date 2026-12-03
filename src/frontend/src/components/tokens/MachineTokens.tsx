@@ -1,10 +1,10 @@
 "use client";
 
 /**
- * 通道頁「存取」分頁裡的機器 token 區塊（只有通道的 owner / ADMIN 看得到）：清單（名稱、祕密開頭、用哪個帳號、誰建立的、
+ * 通道頁「存取」分頁裡的通道 token 區塊（只有通道的 owner / ADMIN 看得到）：清單（名稱、祕密開頭、用哪個帳號、誰建立的、
  * scope、最後使用、到期、呼叫摘要）、建立、撤銷、看一把的呼叫紀錄、說明圖。要求確認身分的通道、或功能被關掉時說明為什麼
  * 不能建立（既有的照樣列出、照樣能撤銷）。
- * The machine tokens block on a tunnel page's Access tab (owner / ADMIN only): the list (name, secret prefix, the
+ * The tunnel tokens block on a tunnel page's Access tab (owner / ADMIN only): the list (name, secret prefix, the
  * account it uses, who made it, scopes, last use, expiry, call summary), create, revoke, one token's calls, and the
  * explainer. A step-up tunnel or a turned-off feature says why nothing can be created (existing ones stay listed and
  * revocable).

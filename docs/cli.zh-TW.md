@@ -440,7 +440,7 @@ telepy vpn box --all --check --probe 192.168.1.20:22   # 先試試看，不需�
 
 **先試試看（`--check`）。** `telepy vpn box --check` 什麼都不啟動，也不需要管理員權限。它會列出要導哪些流量、略過哪些與原因、哪些走原本的路，然後真的開 SSH 連線，經裝置去連幾台主機：掃描看過有開埠的，加上你用 `--probe 主機:埠` 指定的。這一步通了，VPN 就會通；不通的話，會寫出哪一台失敗、怎麼失敗。
 
-**不用 SSH 金鑰（`--over proxy`）。** VPN 也可以改走 Telepy 的裝置代理，不用你自己的 SSH 連線：`telepy vpn box --over proxy`。每條連線經網頁的埠送到 Telepy，再由裝置的 sshd 照常開出去，所以裝置那邊什麼都沒變。它需要 `proxy:use`（而且裝置代理要開著），不需要 SSH 金鑰；機器 token 不用加這個參數，一律走這條路。`--dns-domain` 底下的名稱由 Telepy 用裝置自己的方式查，所以 Mac 裝置不加 `--dns-server` 也行。`--carrier` 需要 SSH 那條路。Telepy 會把它記成通道上的一段代理，並套用站台的同時連線上限（站台設定 → **裝置代理** →「**每個憑證經每條通道的連線數**」，預設 64）。`--check` 一樣適用。
+**不用 SSH 金鑰（`--over proxy`）。** VPN 也可以改走 Telepy 的裝置代理，不用你自己的 SSH 連線：`telepy vpn box --over proxy`。每條連線經網頁的埠送到 Telepy，再由裝置的 sshd 照常開出去，所以裝置那邊什麼都沒變。它需要 `proxy:use`（而且裝置代理要開著），不需要 SSH 金鑰；通道 token 不用加這個參數，一律走這條路。`--dns-domain` 底下的名稱由 Telepy 用裝置自己的方式查，所以 Mac 裝置不加 `--dns-server` 也行。`--carrier` 需要 SSH 那條路。Telepy 會把它記成通道上的一段代理，並套用站台的同時連線上限（站台設定 → **裝置代理** →「**每個憑證經每條通道的連線數**」，預設 64）。`--check` 一樣適用。
 
 TCP 會轉送，DNS 也會：問裝置後面任何一台 DNS 伺服器的查詢（UDP 53 埠）會改走 TCP 送過去，DNS 伺服器本來就都接受 TCP。沒加 `--carrier` 時，ping 和其他 UDP 不會過去，因為 SSH 只帶 TCP；它們會馬上收到「被過濾」，不會乾等到逾時，`telepy vpn` 第一次遇到也會說明。`--dns-domain` 以外的名稱留在本機。裝置是 Mac 時，`--dns-domain` 要搭配 `--dns-server` 或 `--carrier`：Apple 的 sshd 被要求連一個名稱時會把整條 SSH 連線斷掉，所以請用那個網路的 DNS 伺服器、位址（`telepy lan ls box` 會列出來），或這台電腦的 `/etc/hosts`。閒置的連線只要兩端還留著就不會被切（SSH 放著一小時也沒事）。存取規則跟 `telepy ssh` 一樣：要有 `tunnels:read`、你的個人 SSH 金鑰，以及你在這台裝置上可以用的帳號，裝置的 sshd 也要允許 TCP 轉送（不允許時 `telepy vpn` 會告訴你）。執行期間，Telepy 會在這條通道上把你顯示成一個 SSH 連線。
 
@@ -606,40 +606,40 @@ telepy browse close "$ID"
 
 `ssh`、`scp`、`sftp` 只需要 `tunnels:read`。Telepy 把 ssh 設定檔交給你，接下來由你系統上的 OpenSSH 用你的個人 SSH 金鑰經過閘道登入。
 
-### 機器 token
+### 通道 token
 
-個人 token 就是你本人。拿它給建置伺服器或夜間排程用並不合適：它看得到你能用的每一條通道，而且你的帳號停用那天它也跟著失效。**機器 token** 改成屬於一條通道。
+個人 token 就是你本人。拿它給建置伺服器或夜間排程用並不合適：它看得到你能用的每一條通道，而且你的帳號停用那天它也跟著失效。**通道 token** 改成屬於一條通道。（舊版叫它機器 token，API 的路徑也還是這樣寫：`…/machine-tokens`。）
 
-在通道的頁面建立：**存取 → 機器 token → 新增機器 token**。只有通道的擁有者，以及對它有 Admin 權限的人可以建立。
+在通道的頁面建立：**存取 → 通道 token → 新增通道 token**。只有通道的擁有者，以及對它有 Admin 權限的人可以建立。
 
 - **一條通道**：它只看得到、也只連得到那一條。分享、群組、角色都跟它無關。
 - **一個帳號**：建立時選定裝置上的帳號，之後不能用別的帳號登入。那個帳號如果後來從通道移除，這把 token 就完全登不進去。
-- **一定看得到自己的通道**：每把機器 token 都有 `tunnels:read`，沒有它其他事都做不了。
+- **一定看得到自己的通道**：每把通道 token 都有 `tunnels:read`，沒有它其他事都做不了。
 - **不能管理**：它拿不到 `tunnels:manage`，不能換金鑰、分享、刪除，也不能再發 token。`network:scan`、`browser:use`、`proxy:use` 可以勾，但它們會走出這台裝置，勾的時候對話框會提醒。
 - **不是誰的帳號**：建立它的人離職或被停用，它照樣能用。通道刪除時它會被撤銷；管得了通道的人隨時可以撤銷它。
-- **需要 step-up 的通道不發**：機器沒有第二因素。
+- **需要 step-up 的通道不發**：沒有人坐在前面的系統沒有第二因素。
 - **誰建的，只在一個時候有差**：擁有者建的，不受擁有者帳號影響。有 Admin 權限的分享對象建的，在那個人失去 Admin、離開分享或被停用時失效；拿掉 Admin 的人可以勾選要留下哪些，之後由擁有者負責。
-- **到期**的規則和個人 token 一樣，另有自己的站台開關：「機器 token 可以不到期」（預設開啟）。
-- **管理員**用「機器 token」這個功能權限決定誰能建立。對所有人關掉時，機器 token 全部停用。
+- **到期**的規則和個人 token 一樣，另有自己的站台開關：「通道 token 可以不到期」（預設開啟）。
+- **管理員**用「通道 token」這個功能權限決定誰能建立。對所有人關掉時，通道 token 全部停用。
 
 外部系統用的是同一個 `telepy`：
 
 ```bash
 export TELEPY_URL=https://telepy.example.com
 export TELEPY_TOKEN=tpt_…
-telepy whoami                      # machine of <通道>、logs in as <帳號>
+telepy whoami                      # tunnel token of <通道>、logs in as <帳號>
 telepy exec -- uptime              # 可以省略通道名稱：它只看得到自己那一條
 telepy cp ./release.tar.gz :/tmp/  # :路徑 = 它的通道
 telepy vpn 10.0.5.0/24             # 要有 proxy:use
 ```
 
-機器 token 只看得到自己的通道，所以 `exec`、`status`、`run`、`proxy`、`vpn` 都可以省略通道名稱，`cp` 用 `:路徑` 即可（只能用一條通道的人也一樣）。
+通道 token 只看得到自己的通道，所以 `exec`、`status`、`run`、`proxy`、`vpn` 都可以省略通道名稱，`cp` 用 `:路徑` 即可（只能用一條通道的人也一樣）。
 
-`telepy ssh`、`scp`、`sftp`、`rsync`、`forward` 走的是 SSH，需要個人的 SSH 金鑰，而機器 token 沒有。這些指令會直接說明，並指到 `exec`、`cp`、`proxy`、`vpn`。`telepy vpn` 可以用：它會自動改走 Telepy 的裝置代理（見 VPN 一節的**不用 SSH 金鑰**），所以要給 token `proxy:use`。
+`telepy ssh`、`scp`、`sftp`、`rsync`、`forward` 走的是 SSH，需要個人的 SSH 金鑰，而通道 token 沒有。這些指令會直接說明，並指到 `exec`、`cp`、`proxy`、`vpn`。`telepy vpn` 可以用：它會自動改走 Telepy 的裝置代理（見 VPN 一節的**不用 SSH 金鑰**），所以要給 token `proxy:use`。
 
-機器 token 做的每件事都有紀錄：建立與撤銷在通道的日誌，每個請求在它那一列的**呼叫**，指令與檔案在 **AI 活動**。
+通道 token 做的每件事都有紀錄：建立與撤銷在通道的日誌，每個請求在它那一列的**呼叫**，指令與檔案在 **AI 活動**。
 
-要一次看全部，請開 **API** 頁：「**機器 token**」分頁列出你擁有或擔任 Admin 的每一條通道上的機器 token，「**活動**」分頁則把它們的呼叫和你自己的列在一起（在「**Token 或登入**」選一把，就只看它的呼叫）。
+要一次看全部，請開 **API** 頁：「**通道 token**」分頁列出你擁有或擔任 Admin 的每一條通道上的通道 token，「**活動**」分頁則把它們的呼叫和你自己的列在一起（在「**Token 或登入**」選一把，就只看它的呼叫）。
 
 ## 腳本、CI 與其他用戶端
 
@@ -716,7 +716,7 @@ telepy api activity --all --user bob       # 管理員：所有人的，或某�
 - 用 token 做的寫入操作（分享、標籤、區網主機、結束連線……）也會在該通道的**日誌**留下一筆 `token_call`。
 - 紀錄是在背景批次寫入的。佇列滿了就丟棄並計數，請求絕不會因此卡住。
 - 每個呼叫各有自己的一列與時間，不會合併。紀錄保留 90 天，使用者被刪除時一併移除。
-- 每把 token 或每個登入保留最近 20,000 筆（站台設定），所以很忙的那一把（例如每秒輪詢的機器 token）只會擠掉自己的舊紀錄，擠不掉別人的。先清掉它最舊的成功讀取，失敗與變更留得最久。
+- 每把 token 或每個登入保留最近 20,000 筆（站台設定），所以很忙的那一把（例如每秒輪詢的通道 token）只會擠掉自己的舊紀錄，擠不掉別人的。先清掉它最舊的成功讀取，失敗與變更留得最久。
 - 數量不靠這些明細：活動清單上方的「**呼叫量**」與每把 token 的摘要讀的是每小時的統計（保留 400 天）。選一個期間（24 小時到 90 天），就能看呼叫與失敗隨時間的變化，以及最常呼叫的路由。
 - 管理員在**站台設定 → 註冊與金鑰**設定三個上限：每把 token 的筆數、全站筆數、每小時統計的天數。某把 token 到達自己的上限時，只會清掉它自己最舊的紀錄，活動頁會寫出它的明細回溯到什麼時候。如果是全站到達上限，最舊的紀錄不分是誰的都會被清掉，「**所有 API 活動**」會提醒管理員調高。
 - 呼叫紀錄沒有做雜湊鏈：量太大，而且只刪某個人的紀錄會把鏈弄斷。**日誌**裡的 `token_call` 事件則有雜湊鏈。
@@ -726,7 +726,7 @@ telepy api activity --all --user bob       # 管理員：所有人的，或某�
 | 變數 | 作用 |
 | --- | --- |
 | `TELEPY_URL` | Telepy 伺服器，等同 `--server` |
-| `TELEPY_TOKEN` | API token（個人或機器），等同 `--token`；CI 用 |
+| `TELEPY_TOKEN` | API token（個人或通道），等同 `--token`；CI 用 |
 | `TELEPY_TOKEN_FILE` | 放 API token 的檔案，等同 `--token-file` |
 | `TELEPY_CONFIG_DIR` | 設定目錄（預設 `$XDG_CONFIG_HOME/telepy` 或 `~/.config/telepy`；Windows 為 `%APPDATA%\telepy`） |
 | `TELEPY_NO_KEYRING=1` | 登入資料存在 `credentials.json`，不用系統的鑰匙圈 |

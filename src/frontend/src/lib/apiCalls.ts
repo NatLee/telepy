@@ -10,7 +10,7 @@ export interface ApiCall {
     id: number;
     at: string;
     user: { id: number; username: string | null };
-    /** `machine` = 機器 token（屬於通道，不屬於人）。/ `machine` = a machine token (a tunnel's, not a person's). */
+    /** `machine` = 通道 token（屬於通道，不屬於人）。/ `machine` = a tunnel token (a tunnel's, not a person's). */
     token: { id: number; name: string | null; prefix: string | null; machine?: boolean } | null;
     grant_id: number | null;
     client_name: string;

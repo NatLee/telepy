@@ -2,8 +2,8 @@
 
 /**
  * API 頁（可以建 API token 或用 `telepy login` 瀏覽器登入的人）：基底網址（頁首的動作列放資訊按鈕〔幾條進 Telepy 的路怎麼比〕、
- * CLI 頁與完整參考），以及幾個分頁——你的 token（建立 / 撤銷 / 每把的呼叫摘要）、機器 token（你管理的每一條通道上的，列在一起）、CLI 登入（每次 `telepy login` 一個，跟 MCP
- * app 一樣走 OAuth，但列在這裡而不是 MCP app 裡）、token 能打哪些端點（伺服器的白名單，CLI 登入也一樣）、活動（自己的呼叫紀錄，加上那些機器 token 的）。
+ * CLI 頁與完整參考），以及幾個分頁——你的 token（建立 / 撤銷 / 每把的呼叫摘要）、通道 token（你管理的每一條通道上的，列在一起）、CLI 登入（每次 `telepy login` 一個，跟 MCP
+ * app 一樣走 OAuth，但列在這裡而不是 MCP app 裡）、token 能打哪些端點（伺服器的白名單，CLI 登入也一樣）、活動（自己的呼叫紀錄，加上那些通道 token 的）。
  * 分頁在 `?tab=`，活動的篩選在 `?token=` / `?grant=`，所以每一列都能直接連到它的紀錄。全站的紀錄在管理區。
  * The API page (everyone who may create API tokens or sign the CLI in with the browser): the base URL (header actions:
  * the info button for the ways into Telepy, the CLI guide and the full reference) and the tabs — your tokens, machine
@@ -53,8 +53,8 @@ function ApiPageInner() {
     // "Your tokens" needs the API tokens feature; someone with only browser sign-in (MCP apps) starts on CLI sign-ins.
     const tokensOn = hasFeature(user, "api.tokens");
     // 「代理」要裝置代理這個功能。/ "Proxy" needs the device proxy feature.
-    // 「機器 token」：開了這個功能的人，或已經管著幾把的人（功能關掉後既有的照樣列得出、撤銷得了）。
-    // "Machine tokens": people with the feature, or who already manage some (existing ones stay listed and revocable).
+    // 「通道 token」：開了這個功能的人，或已經管著幾把的人（功能關掉後既有的照樣列得出、撤銷得了）。
+    // "Tunnel tokens": people with the feature, or who already manage some (existing ones stay listed and revocable).
     const machines = useManagedMachineTokens();
     const machinesOn = hasFeature(user, "tunnels.tokens") || (machines.tokens?.length ?? 0) > 0;
     const tabs = TABS.filter((x) => (x !== "tokens" || tokensOn) && (x !== "machines" || machinesOn) && (x !== "proxy" || hasFeature(user, "proxy")));

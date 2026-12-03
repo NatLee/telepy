@@ -210,10 +210,10 @@ const TABLES: &[(&str, &str)] = &[
     // 連結存在 social_account：provider = `oidc:<id>`（用 id 不用代號，改代號不會斷）、unique_id = sub。
     // OIDC sign-in providers (client secret sealed, AAD `telepy-oidc-provider:<id>`). Links live in social_account as
     // provider `oidc:<id>` (the id, so renaming the slug keeps them) and unique_id = sub.
-    // Rust 自有：機器 token 的身分。每把機器 token 有一個不能登入的 auth_user 列（稽核、session、指令規則全部
+    // Rust 自有：通道 token 的身分。每把通道 token 有一個不能登入的 auth_user 列（稽核、session、指令規則全部
     // 以 user id 為鍵，所以它得是一個「使用者」），這張表說它屬於哪條隧道、只能用哪個 OS 帳號、誰建立的。
     // 有列在這裡的 user id 一律不是「人」：使用者清單、選人、計數都要排除（`db::users` 的清單函式已排除）。
-    // The identity behind a machine token: one non-login auth_user row per token (audit, sessions and command rules all
+    // The identity behind a tunnel token: one non-login auth_user row per token (audit, sessions and command rules all
     // key on a user id), tied here to its one tunnel, its one OS account and its creator. A user id listed here is
     // never a person: lists, pickers and counts leave it out (the `db::users` list functions do).
     (
@@ -1531,10 +1531,10 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     ("telepy_api_token", "call_count", "integer NOT NULL DEFAULT 0"),
     // 不到期的 token 太久沒用的提醒，上次是什麼時候發的。/ When the "unused for a long time" notice of a never-expiring token last went out.
     ("telepy_api_token", "unused_notice_at", "datetime NULL"),
-    // 機器 token：屬於哪條隧道（NULL = 個人 token）、誰建立的。/ A machine token's tunnel (NULL = a personal token) and its creator.
+    // 通道 token：屬於哪條隧道（NULL = 個人 token）、誰建立的。/ A tunnel token's tunnel (NULL = a personal token) and its creator.
     ("telepy_api_token", "machine_tunnel_id", "integer NULL"),
     ("telepy_api_token", "created_by", "integer NULL"),
-    // 機器 token 可以不到期嗎（預設可以）。/ Whether a machine token may never expire (allowed by default).
+    // 通道 token 可以不到期嗎（預設可以）。/ Whether a tunnel token may never expire (allowed by default).
     ("site_settings_sitesettings", "machine_token_allow_never", "bool NOT NULL DEFAULT 1"),
     // API 呼叫紀錄留多少：每個憑證的明細列數、全站明細列數（最後防線）、每小時統計的天數。
     // How much of the API call log is kept: detail rows per credential, detail rows site-wide (the backstop), days of hourly counts.

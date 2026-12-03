@@ -1,9 +1,9 @@
 "use client";
 
 /**
- * 取消分享 / 降到 ADMIN 以下之前：列出這個人在這條通道建的機器 token，每一把可以勾「留著」。沒勾的跟著結束；
+ * 取消分享 / 降到 ADMIN 以下之前：列出這個人在這條通道建的通道 token，每一把可以勾「留著」。沒勾的跟著結束；
  * 留下的交給擁有者照顧（之後跟這個人無關）。
- * Before unsharing or dropping someone below ADMIN: the machine tokens they made on this tunnel, each with a "keep"
+ * Before unsharing or dropping someone below ADMIN: the tunnel tokens they made on this tunnel, each with a "keep"
  * tick. Unticked ones end with their access; kept ones are looked after by the owner from then on.
  */
 import React from "react";

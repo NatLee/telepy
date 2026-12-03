@@ -1,14 +1,14 @@
-//! 機器 token：屬於一條隧道、不屬於任何人的 API token，給無人值守的外部系統（CI、排程、agent）用 `telepy` 或 REST / MCP
+//! 通道 token：屬於一條隧道、不屬於任何人的 API token，給無人值守的外部系統（CI、排程、agent）用 `telepy` 或 REST / MCP
 //! 操作那一條隧道。只有那條隧道的 owner / ADMIN 能建立與撤銷（網頁登入；token 自己不能建 token）：
 //! - `GET /api/reverse/server/{id}/machine-tokens`：清單 + 建立對話框要的規則（可選的帳號、scope、到期規則）
 //! - `POST …/machine-tokens`：建立（帳號有第二因素時要 `reauth`）→ 祕密只回這一次
 //! - `DELETE …/machine-tokens/{tid}`：撤銷，立即生效，它開的 session 一起關
 //!
-//! 一把機器 token = 一個機器身分（`db::machines`：不能登入的帳號）+ 一條隧道 + 一個釘死的 OS 帳號 + scope
+//! 一把通道 token = 一個機器身分（`db::machines`：不能登入的帳號）+ 一條隧道 + 一個釘死的 OS 帳號 + scope
 //! （沒有 `tunnels:manage`）。權限由 `permissions::effective_for` 對機器身分的分支決定（自己那條隧道 VIEW），
 //! 所以擁有者建的跟人脫鉤；ADMIN 分享對象建的在他失去 ADMIN 或被停用時撤銷（`sweep`，管理者可以留下＝交給擁有者）；
 //! 隧道刪除時全部撤銷。要求確認身分（step-up）的隧道不能發。
-//! Machine tokens: API tokens that belong to one tunnel instead of a person, for unattended systems. Only the tunnel's
+//! Tunnel tokens: API tokens that belong to one tunnel instead of a person, for unattended systems. Only the tunnel's
 //! owner / ADMIN may create and revoke them, from a web sign-in. One token = one machine identity (`db::machines`, an
 //! account nobody can sign in to) + one tunnel + one pinned OS account + scopes (never `tunnels:manage`). Its access is
 //! the machine branch of `permissions::effective_for` (VIEW on its own tunnel). The owner's are decoupled from a
@@ -44,15 +44,15 @@ async fn managed_tunnel(state: &AppState, me: &User, id: i64) -> ApiResult<Tunne
     let t = db::tunnels::by_id(&state.db, id).await?.ok_or_else(not_found)?;
     match permissions::effective_for(&state.db, me.id, &t).await? {
         Some(e) if e.satisfies(permissions::Permission::Admin) => Ok(t),
-        Some(_) => Err(ApiError::forbidden("Only the tunnel's owner or an admin of it can manage its machine tokens.")),
+        Some(_) => Err(ApiError::forbidden("Only the tunnel's owner or an admin of it can manage its tunnel tokens.")),
         None => Err(not_found()),
     }
 }
 
-/// 這個人管得了（owner / ADMIN）的隧道上的機器 token，依隧道分組（有效的 + 最近 30 天內撤銷 / 到期的）。API 頁的
-/// 「機器 token」分頁與「活動」用它：機器 token 不屬於任何人，所以「我的」= 我管理的隧道上的。
-/// The machine tokens on tunnels this person manages (owner / ADMIN), by tunnel (live plus revoked / expired in the
-/// last 30 days). The API page's Machine tokens tab and its Activity use it: a machine token is nobody's, so "mine"
+/// 這個人管得了（owner / ADMIN）的隧道上的通道 token，依隧道分組（有效的 + 最近 30 天內撤銷 / 到期的）。API 頁的
+/// 「通道 token」分頁與「活動」用它：通道 token 不屬於任何人，所以「我的」= 我管理的隧道上的。
+/// The tunnel tokens on tunnels this person manages (owner / ADMIN), by tunnel (live plus revoked / expired in the
+/// last 30 days). The API page's Tunnel tokens tab and its Activity use it: a tunnel token is nobody's, so "mine"
 /// means "on the tunnels I manage".
 pub async fn managed(state: &AppState, me: &User) -> ApiResult<Vec<(Tunnel, Vec<ApiToken>)>> {
     let mut out: Vec<(Tunnel, Vec<ApiToken>)> = Vec::new();
@@ -79,8 +79,8 @@ pub async fn managed(state: &AppState, me: &User) -> ApiResult<Vec<(Tunnel, Vec<
     Ok(out)
 }
 
-/// 一把機器 token 的 JSON：個人 token 的欄位 + 釘住的帳號、建立者、帳號還在不在。
-/// A machine token's JSON: the personal token's fields plus its pinned account, its creator and whether the account still exists.
+/// 一把通道 token 的 JSON：個人 token 的欄位 + 釘住的帳號、建立者、帳號還在不在。
+/// A tunnel token's JSON: the personal token's fields plus its pinned account, its creator and whether the account still exists.
 async fn machine_json(state: &AppState, t: &ApiToken, accounts: &[String]) -> ApiResult<Value> {
     let mut v = token_json(state, t).await;
     let m = db::machines::by_user(&state.db, t.user_id).await?;
@@ -105,12 +105,12 @@ pub async fn revoke_one(state: &AppState, t: &ApiToken, tunnel_id: i64, by: &str
     state.api_tokens.invalidate();
     let closed = crate::ai::close_for(state, Credential::Token(t.id), crate::ai::CloseReason::Revoked).await;
     db::machines::retire(&state.db, t.user_id).await?;
-    state.gateway.event("machine_token", None, None, Some(tunnel_id), format!("{by} revoked the machine token \"{}\" ({}…; {closed} session(s) closed){why}", t.name, t.prefix)).await;
+    state.gateway.event("machine_token", None, None, Some(tunnel_id), format!("{by} revoked the tunnel token \"{}\" ({}…; {closed} session(s) closed){why}", t.name, t.prefix)).await;
     Ok(true)
 }
 
-/// 一個人在這條隧道建的、還有效的機器 token（擁有者自己建的不算：那些本來就跟人脫鉤）。
-/// The live machine tokens this person made on the tunnel (the owner's own never count: those are decoupled already).
+/// 一個人在這條隧道建的、還有效的通道 token（擁有者自己建的不算：那些本來就跟人脫鉤）。
+/// The live tunnel tokens this person made on the tunnel (the owner's own never count: those are decoupled already).
 pub async fn made_by(state: &AppState, t: &Tunnel, creator: i64) -> ApiResult<Vec<ApiToken>> {
     if creator == t.user_id {
         return Ok(vec![]);
@@ -118,7 +118,7 @@ pub async fn made_by(state: &AppState, t: &Tunnel, creator: i64) -> ApiResult<Ve
     Ok(db::api_tokens::live_machine_with_creator(&state.db, Some(t.id)).await?.into_iter().filter(|k| k.created_by == Some(creator)).collect())
 }
 
-/// 把 `keep` 裡、`creator` 建的機器 token 留下：**留下的人**（`keeper`）成為建立者、從此由他負責——擁有者留下的就跟
+/// 把 `keep` 裡、`creator` 建的通道 token 留下：**留下的人**（`keeper`）成為建立者、從此由他負責——擁有者留下的就跟
 /// 人脫鉤；ADMIN 分享對象留下的跟著那位 ADMIN（他不再管這條隧道時一樣結束）。留下自己建的什麼都不會變（`keeper ==
 /// creator`），所以沒有人能在自己被降級 / 取消分享時把 token 掛到擁有者名下。記一筆事件。
 /// Keep these tokens `creator` made: **whoever keeps them** becomes their creator and answers for them from then on.
@@ -134,17 +134,17 @@ pub async fn adopt(state: &AppState, t: &Tunnel, creator: i64, keep: &[i64], kee
         let who = db::users::by_id(&state.db, creator).await?.map(|u| u.username).unwrap_or_default();
         let by = &keeper.username;
         let now = if keeper.id == t.user_id { "the tunnel's owner looks after it now".to_string() } else { format!("{by} looks after it now, and it ends when {by} no longer manages the tunnel") };
-        state.gateway.event("machine_token", None, None, Some(t.id), format!("{by} kept the machine token \"{}\" ({}…) made by {who}; {now}", k.name, k.prefix)).await;
+        state.gateway.event("machine_token", None, None, Some(t.id), format!("{by} kept the tunnel token \"{}\" ({}…) made by {who}; {now}", k.name, k.prefix)).await;
         n += 1;
     }
     Ok(n)
 }
 
-/// 機器 token 只在建立者還管得了這條隧道時有效：建立者不是擁有者、而且（帳號停用，或不再是 ADMIN——取消分享、
+/// 通道 token 只在建立者還管得了這條隧道時有效：建立者不是擁有者、而且（帳號停用，或不再是 ADMIN——取消分享、
 /// 降級、分享到期、暫時提升結束、群組拿掉）就撤銷。還在某個分享這條隧道的群組裡的人：先把群組的分享列對齊
 /// （`group_shares::reconcile`），再看他實際拿到的等級——群組只給 VIEW / EDIT 的話一樣撤銷。`tunnel` = 只看那一條。
 /// 回撤銷了幾把。
-/// A machine token lives only while its creator may still manage the tunnel: revoked once the creator, not the owner,
+/// A tunnel token lives only while its creator may still manage the tunnel: revoked once the creator, not the owner,
 /// is disabled or no longer ADMIN (unshared, downgraded, share expired, a raise ended, a group removed). For someone
 /// still in a group the tunnel is shared with, the group rows are lined up first (`group_shares::reconcile`) and the
 /// level they actually hold decides: a group that gives VIEW / EDIT does not keep the token alive. Returns the count.
@@ -187,8 +187,8 @@ pub async fn sweep(state: &AppState, tunnel: Option<i64>) -> ApiResult<usize> {
     Ok(n)
 }
 
-/// 隧道刪除：它的機器 token 全部撤銷（呼叫端之後會把隧道從 token 的清單拿掉）。回撤銷了幾把。
-/// The tunnel is being deleted: every machine token of it is revoked. Returns how many.
+/// 隧道刪除：它的通道 token 全部撤銷（呼叫端之後會把隧道從 token 的清單拿掉）。回撤銷了幾把。
+/// The tunnel is being deleted: every tunnel token of it is revoked. Returns how many.
 pub async fn revoke_for_tunnel(state: &AppState, tunnel_id: i64, by: &str) -> ApiResult<usize> {
     let mut n = 0;
     for t in db::api_tokens::live_for_machine_tunnel(&state.db, tunnel_id).await? {
@@ -199,8 +199,8 @@ pub async fn revoke_for_tunnel(state: &AppState, tunnel_id: i64, by: &str) -> Ap
     Ok(n)
 }
 
-#[utoipa::path(get, path = "/api/reverse/server/{id}/machine-tokens", tag = "Machine Tokens", security(("bearer" = [])), params(("id" = i64, Path)), responses(
-    (status = 200, description = "The tunnel's machine tokens (live ones plus those revoked or expired in the last 30 days) and the rules for creating one", body = super::schemas::MachineTokenList),
+#[utoipa::path(get, path = "/api/reverse/server/{id}/machine-tokens", tag = "Tunnel Tokens", security(("bearer" = [])), params(("id" = i64, Path)), responses(
+    (status = 200, description = "This tunnel's tokens (live ones plus those revoked or expired in the last 30 days) and the rules for creating one", body = super::schemas::MachineTokenList),
     (status = 403, description = "Not the tunnel's owner / ADMIN, or called with a token", body = super::schemas::ErrorBody),
     (status = 404, body = super::schemas::ErrorBody),
 ))]
@@ -221,7 +221,7 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegate
         "default_account": default_account,
         "scopes": api_tokens::machine_scopes(),
         "required_scopes": [api_tokens::READ],
-        // 要求確認身分的隧道不發機器 token（機器沒有第二因素）。/ A step-up tunnel takes no machine tokens.
+        // 要求確認身分的隧道不發通道 token（機器沒有第二因素）。/ A step-up tunnel takes no tunnel tokens.
         "step_up": t.require_step_up,
         "can_create": on && !t.require_step_up,
         "limits": {
@@ -233,8 +233,8 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegate
     })))
 }
 
-#[utoipa::path(get, path = "/api/reverse/machine-tokens", tag = "Machine Tokens", security(("bearer" = [])), responses(
-    (status = 200, description = "{tokens, scopes}: the machine tokens on every tunnel you own or administer (live ones plus those revoked or expired in the last 30 days), each with its `tunnel` {id, name}", body = Object),
+#[utoipa::path(get, path = "/api/reverse/machine-tokens", tag = "Tunnel Tokens", security(("bearer" = [])), responses(
+    (status = 200, description = "{tokens, scopes}: the tunnel tokens on every tunnel you own or administer (live ones plus those revoked or expired in the last 30 days), each with its `tunnel` {id, name}", body = Object),
     (status = 403, description = "Called with a token", body = super::schemas::ErrorBody),
 ))]
 async fn mine(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegated) -> ApiResult<Json<Value>> {
@@ -251,10 +251,10 @@ async fn mine(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegate
     Ok(Json(json!({ "tokens": tokens, "scopes": api_tokens::machine_scopes(), "unused_days": api_tokens::UNUSED_DAYS })))
 }
 
-#[utoipa::path(post, path = "/api/reverse/server/{id}/machine-tokens", tag = "Machine Tokens", security(("bearer" = [])), params(("id" = i64, Path)), request_body = super::schemas::MachineTokenCreate, responses(
+#[utoipa::path(post, path = "/api/reverse/server/{id}/machine-tokens", tag = "Tunnel Tokens", security(("bearer" = [])), params(("id" = i64, Path)), request_body = super::schemas::MachineTokenCreate, responses(
     (status = 201, description = "Created; `secret` is shown only now", body = super::schemas::MachineTokenCreated),
     (status = 400, description = "Field errors ({field: [msg]}), or the tunnel asks for step-up", body = super::schemas::ErrorBody),
-    (status = 403, description = "reauth_required, not the owner / ADMIN, or the Machine tokens feature is off", body = super::schemas::ErrorBody),
+    (status = 403, description = "reauth_required, not the owner / ADMIN, or the Tunnel tokens feature is off", body = super::schemas::ErrorBody),
     (status = 404, body = super::schemas::ErrorBody),
 ))]
 async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me): AuthUser, d: Delegated, Path(id): Path<i64>, body: Body) -> ApiResult<(StatusCode, Json<Value>)> {
@@ -262,7 +262,7 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     let t = managed_tunnel(&state, &me, id).await?;
     let body = body.0;
     if t.require_step_up {
-        return Err(ApiError::new(StatusCode::BAD_REQUEST, json!({ "error": "This tunnel asks people to confirm it's them first, and a machine has no second factor: it takes no machine tokens.", "code": "step_up_refused" })));
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, json!({ "error": "This tunnel asks people to confirm it's them first, and a system nobody sits at has no second factor: it takes no tunnel tokens.", "code": "step_up_refused" })));
     }
     let name = api_tokens::validate_name(body.get("name").and_then(Value::as_str).unwrap_or_default()).map_err(|e| ApiError::field("name", e))?;
     let requested: Vec<String> = body.get("scopes").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
@@ -271,7 +271,7 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     let requested: Vec<String> = requested.into_iter().chain(std::iter::once(api_tokens::READ.to_string())).collect();
     let scopes = api_tokens::parse_scopes(&requested).map_err(|e| ApiError::field("scopes", e))?;
     if scopes.iter().any(|s| s == api_tokens::MANAGE) {
-        return Err(ApiError::field("scopes", "A machine token can't manage the tunnel (tunnels:manage)."));
+        return Err(ApiError::field("scopes", "A tunnel token can't manage the tunnel (tunnels:manage)."));
     }
     let accounts: Vec<String> = db::tunnels::usernames_for_tunnel(&state.db, t.id).await?.into_iter().map(|u| u.username).collect();
     let account = body.get("account").and_then(Value::as_str).map(str::trim).unwrap_or_default().to_string();
@@ -285,7 +285,7 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     let expires = check_expiry(body.get("expires_at").unwrap_or(&Value::Null), chrono::Utc::now(), site.api_token_max_days, site.machine_token_allow_never).map_err(|e| ApiError::field("expires_at", e))?;
     let expires_db = expires.map(db_time).unwrap_or_else(|| NEVER.to_string());
     if db::api_tokens::live_for_machine_tunnel(&state.db, t.id).await?.len() as i64 >= MAX_PER_TUNNEL {
-        return Err(ApiError::field("name", format!("This tunnel already has {MAX_PER_TUNNEL} machine tokens. Revoke one first.")));
+        return Err(ApiError::field("name", format!("This tunnel already has {MAX_PER_TUNNEL} tunnel tokens. Revoke one first.")));
     }
     crate::api::mfa::require_reauth(&state, &headers, &me, body.get("reauth")).await?;
     let secret = api_tokens::new_secret();
@@ -300,11 +300,11 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     .await?;
     state.api_tokens.invalidate();
     let life = row.expires_iso().map(|at| format!("expires {at}")).unwrap_or_else(|| "never expires".into());
-    state.gateway.event("machine_token", None, None, Some(t.id), format!("{} created the machine token \"{name}\" ({prefix}…; {scope}; account {account}; {life})", me.username)).await;
+    state.gateway.event("machine_token", None, None, Some(t.id), format!("{} created the tunnel token \"{name}\" ({prefix}…; {scope}; account {account}; {life})", me.username)).await;
     Ok((StatusCode::CREATED, Json(json!({ "token": machine_json(&state, &row, &accounts).await?, "secret": secret }))))
 }
 
-#[utoipa::path(delete, path = "/api/reverse/server/{id}/machine-tokens/{tid}", tag = "Machine Tokens", security(("bearer" = [])), params(("id" = i64, Path), ("tid" = i64, Path)), responses(
+#[utoipa::path(delete, path = "/api/reverse/server/{id}/machine-tokens/{tid}", tag = "Tunnel Tokens", security(("bearer" = [])), params(("id" = i64, Path), ("tid" = i64, Path)), responses(
     (status = 204, description = "Revoked; requests with it fail at once and its sessions are closed"),
     (status = 403, body = super::schemas::ErrorBody),
     (status = 404, body = super::schemas::ErrorBody),
@@ -324,12 +324,12 @@ struct CallsQuery {
     before: Option<i64>,
 }
 
-/// 一把機器 token 打過的每一個請求（讀取與被拒的也算），給這條隧道的 owner / ADMIN 看：個人的呼叫紀錄只列自己的，
-/// 而機器 token 不屬於任何人。指令、檔案、瀏覽器動作另外在 AI 活動裡；建立 / 撤銷與寫入在隧道的日誌裡。
-/// Every request one machine token made (reads and refusals included), for the tunnel's owner / ADMIN: the personal
-/// call log only lists one's own, and a machine token belongs to nobody. Commands, files and browser actions are also
+/// 一把通道 token 打過的每一個請求（讀取與被拒的也算），給這條隧道的 owner / ADMIN 看：個人的呼叫紀錄只列自己的，
+/// 而通道 token 不屬於任何人。指令、檔案、瀏覽器動作另外在 AI 活動裡；建立 / 撤銷與寫入在隧道的日誌裡。
+/// Every request one tunnel token made (reads and refusals included), for the tunnel's owner / ADMIN: the personal
+/// call log only lists one's own, and a tunnel token belongs to nobody. Commands, files and browser actions are also
 /// in the agent activity; creation, revocation and writes are on the tunnel's log.
-#[utoipa::path(get, path = "/api/reverse/server/{id}/machine-tokens/{tid}/calls", tag = "Machine Tokens", security(("bearer" = [])), params(
+#[utoipa::path(get, path = "/api/reverse/server/{id}/machine-tokens/{tid}/calls", tag = "Tunnel Tokens", security(("bearer" = [])), params(
     ("id" = i64, Path), ("tid" = i64, Path),
     ("limit" = Option<i64>, Query, description = "Rows, newest first (default 300, max 1000)"),
     ("before" = Option<i64>, Query, description = "Only rows with an id below this (page back)"),

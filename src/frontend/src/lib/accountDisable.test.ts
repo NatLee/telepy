@@ -28,7 +28,7 @@ test("what gets cut, before and after", () => {
     const empty = { web_sessions: 0, live_sessions: 0, agent_sessions: 0, api_tokens: 0, connected_apps: 0, device_keys: noKeys, machine_tokens: 0 };
     assert.equal(nothingToCut(empty), true);
     assert.equal(nothingToCut({ ...empty, device_keys: { devices: 1, accounts: 1, offline_devices: 1 } }), false, "keys on a device count");
-    assert.equal(nothingToCut({ ...empty, machine_tokens: 1 }), false, "machine tokens they made count");
+    assert.equal(nothingToCut({ ...empty, machine_tokens: 1 }), false, "tunnel tokens they made count");
     assert.equal(parseImpact({ machine_tokens: 2 })?.machine_tokens, 2);
 });
 

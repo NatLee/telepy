@@ -732,9 +732,9 @@ async fn proxy_reaches_the_devices_network_from_this_computer() {
     child.kill().await.unwrap();
 }
 
-/// `telepy vpn` 用機器 token：沒有 SSH 金鑰，自動經 Telepy 的裝置代理走；`--check`（不需要 root）真的經裝置連到它網路上的
+/// `telepy vpn` 用通道 token：沒有 SSH 金鑰，自動經 Telepy 的裝置代理走；`--check`（不需要 root）真的經裝置連到它網路上的
 /// 服務。缺 `proxy:use`、硬要 `--over ssh`、`--carrier` 都直接說明。人也能用 `--over proxy` 不帶 SSH 金鑰走同一條路。
-/// `telepy vpn` with a machine token: no SSH key, so it goes through Telepy's device proxy by itself; `--check` (no root
+/// `telepy vpn` with a tunnel token: no SSH key, so it goes through Telepy's device proxy by itself; `--check` (no root
 /// needed) really reaches a service on the device's network. A missing `proxy:use`, `--over ssh` and `--carrier` are
 /// each explained. A person can take the same path with `--over proxy`, no SSH key either.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -776,7 +776,7 @@ async fn vpn_check_goes_through_the_device_proxy_for_a_machine_token() {
     let no_proxy = machine(json!(["ssh:exec"])).await;
     assert_eq!(telepy(h, &["login", &base, "--token", &no_proxy]).await.code, 0);
     let o = telepy(h, &check).await;
-    assert!(o.code != 0 && o.stderr.contains("lacks proxy:use") && o.stderr.contains("Machine tokens"), "{}", o.stderr);
+    assert!(o.code != 0 && o.stderr.contains("lacks proxy:use") && o.stderr.contains("Tunnel tokens"), "{}", o.stderr);
 
     // 有 proxy:use：自動走裝置代理，真的連到。/ With proxy:use: the device proxy by itself, and it gets through.
     let home = tempfile::tempdir().unwrap();
@@ -792,7 +792,7 @@ async fn vpn_check_goes_through_the_device_proxy_for_a_machine_token() {
     let dead_probe = format!("127.0.0.1:{dead}");
     let o = telepy(h, &["vpn", "box", "127.0.0.1/32", "--check", "--probe", &dead_probe]).await;
     assert!(o.code != 0 && o.stdout.contains("failed"), "{}\n{}", o.stdout, o.stderr);
-    // SSH 那條路與 --carrier：機器 token 沒有 SSH，直接說明。/ The SSH path and --carrier: a machine token has no SSH.
+    // SSH 那條路與 --carrier：通道 token 沒有 SSH，直接說明。/ The SSH path and --carrier: a tunnel token has no SSH.
     let o = telepy(h, &["vpn", "box", "--over", "ssh", "--check"]).await;
     assert!(o.code != 0 && o.stderr.contains("has no SSH key") && o.stderr.contains("device proxy"), "{}", o.stderr);
     let o = telepy(h, &["vpn", "box", "--carrier", "--check"]).await;
@@ -801,9 +801,9 @@ async fn vpn_check_goes_through_the_device_proxy_for_a_machine_token() {
     let o = telepy(h, &["ssh", "box"]).await;
     assert!(o.code != 0 && o.stderr.contains("telepy vpn box"), "{}", o.stderr);
 
-    // 這段代理記在 Telepy：機器 token 的名稱。/ Telepy recorded the proxy session under the machine token's name.
+    // 這段代理記在 Telepy：通道 token 的名稱。/ Telepy recorded the proxy session under the tunnel token's name.
     let r = lab.app.get("/api/proxy/sessions?scope=all", Some(&lab.admin_token)).await;
-    assert!(r.json.as_array().unwrap().iter().any(|s| s["client_name"] == "Machine token \"vpn\""), "{}", r.text);
+    assert!(r.json.as_array().unwrap().iter().any(|s| s["client_name"] == "Tunnel token \"vpn\""), "{}", r.text);
 
     // 人也能不用 SSH 金鑰走同一條路（--over proxy）。/ A person can take the same path without an SSH key (--over proxy).
     let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(30 * 86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
@@ -816,10 +816,10 @@ async fn vpn_check_goes_through_the_device_proxy_for_a_machine_token() {
     assert!(o.code == 0 && o.stdout.contains(&format!("ok 127.0.0.1:{svc_port}: reached")), "{}\n{}", o.stdout, o.stderr);
 }
 
-/// 機器 token 的小地方：只看得到一條通道，所以通道名稱可以省略（exec、status、cp 的 `:路徑`、vpn 的網段）；token 可以從
+/// 通道 token 的小地方：只看得到一條通道，所以通道名稱可以省略（exec、status、cp 的 `:路徑`、vpn 的網段）；token 可以從
 /// 檔案（`--token-file` / `TELEPY_TOKEN_FILE`）或標準輸入（`login --with-token -`）來；快到期時 stderr 提醒一次；
 /// 被拒的結束碼：401 = 3（換 token）、403 = 4（改權限）。
-/// The small things for a machine token: one tunnel in sight, so the name may be left out (exec, status, cp's `:path`,
+/// The small things for a tunnel token: one tunnel in sight, so the name may be left out (exec, status, cp's `:path`,
 /// vpn's networks); the token may come from a file (`--token-file` / `TELEPY_TOKEN_FILE`) or standard input (`login
 /// --with-token -`); a notice on stderr when it ends soon; refusals exit 3 (401: replace the token) and 4 (403: change
 /// its permissions).
@@ -857,12 +857,12 @@ async fn a_machine_token_needs_no_tunnel_name_reads_from_files_and_says_when_it_
     std::fs::write(&file, format!("{tok}\n")).unwrap();
     let f = file.to_str().unwrap();
     let o = telepy(h, &["--server", &base, "--token-file", f, "whoami"]).await;
-    assert!(o.code == 0 && o.stdout.contains("machine of box"), "{}\n{}", o.stdout, o.stderr);
+    assert!(o.code == 0 && o.stdout.contains("tunnel token of box"), "{}\n{}", o.stdout, o.stderr);
     // 快到期：stderr 提醒一次（stdout 給腳本的照舊乾淨）。/ Ending soon: one notice on stderr (stdout stays clean for scripts).
     assert_eq!(o.stderr.matches("this API token expires in").count(), 1, "{}", o.stderr);
     assert!(!o.stdout.contains("expires in"), "{}", o.stdout);
     let o = telepy_env(h, &["--server", &base, "whoami"], &[("TELEPY_TOKEN_FILE", f)]).await;
-    assert!(o.code == 0 && o.stdout.contains("machine of box"), "{}\n{}", o.stdout, o.stderr);
+    assert!(o.code == 0 && o.stdout.contains("tunnel token of box"), "{}\n{}", o.stdout, o.stderr);
     std::fs::write(h.join("empty"), "\n").unwrap();
     let o = telepy(h, &["--server", &base, "--token-file", h.join("empty").to_str().unwrap(), "whoami"]).await;
     assert!(o.code != 0 && o.stderr.contains("empty"), "{}", o.stderr);
@@ -903,7 +903,7 @@ async fn a_machine_token_needs_no_tunnel_name_reads_from_files_and_says_when_it_
     let o = telepy(h, &["vpn", "127.0.0.1/32", "--check", "--probe", &probe]).await;
     assert!(o.code == 0 && o.stdout.contains(&format!("ok 127.0.0.1:{svc_port}: reached")) && o.stdout.contains("Start it: telepy vpn box 127.0.0.1"), "{}\n{}", o.stdout, o.stderr);
 
-    // 彩蛋：機器 token 的 `telepy dig` 最後 Tapi 抱著這條通道的鑰匙。/ The egg: with a machine token Tapi ends holding the key.
+    // 彩蛋：通道 token 的 `telepy dig` 最後 Tapi 抱著這條通道的鑰匙。/ The egg: with a tunnel token Tapi ends holding the key.
     let o = telepy(h, &["dig"]).await;
     assert!(o.code == 0 && o.stdout.contains("Tapi keeps box's key, day and night."), "{}\n{}", o.stdout, o.stderr);
     // 結束碼：沒有的權限 403 = 4；撤銷後 401 = 3。/ Exit codes: a missing permission (403) = 4; after a revoke (401) = 3.

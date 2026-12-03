@@ -12,7 +12,7 @@ test("boxes that overlap vertically are one line, a code chip included", () => {
 });
 
 test("one or two characters a line is squeezed, ordinary wrapping is not", () => {
-    assert.equal(squeezed("機器 token", 5), true);
+    assert.equal(squeezed("通道 token", 5), true);
     assert.equal(squeezed("給沒有人坐在前面的系統用", 2), false);
     assert.equal(squeezed("ab", 2), false, "too short to judge");
     assert.equal(squeezed("目的地看到的是裝置的位址", 3), false);

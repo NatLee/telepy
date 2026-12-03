@@ -1,8 +1,8 @@
 /**
- * 我管理的每一條通道（擁有者或 ADMIN）上的機器 token，一次列出（`GET /api/reverse/machine-tokens`）+ 撤銷其中一把
- * （走它那條通道的端點）。API 頁的「機器 token」分頁與「活動」的篩選用。
- * The machine tokens on every tunnel I manage (owner or ADMIN) in one list, plus revoking one (through its own
- * tunnel's endpoint). Used by the API page's Machine tokens tab and its Activity filter.
+ * 我管理的每一條通道（擁有者或 ADMIN）上的通道 token，一次列出（`GET /api/reverse/machine-tokens`）+ 撤銷其中一把
+ * （走它那條通道的端點）。API 頁的「通道 token」分頁與「活動」的篩選用。
+ * The tunnel tokens on every tunnel I manage (owner or ADMIN) in one list, plus revoking one (through its own
+ * tunnel's endpoint). Used by the API page's Tunnel tokens tab and its Activity filter.
  */
 import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";

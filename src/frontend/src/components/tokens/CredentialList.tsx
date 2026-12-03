@@ -201,7 +201,7 @@ function Expiry({ item }: { item: CredentialItem }) {
 function Calls({ item, stacked = false }: { item: CredentialItem; stacked?: boolean }) {
     const { t, locale } = useI18n();
     const c = item.calls;
-    // 機器 token 的數字很大：加千分位。/ Machine tokens make big numbers: group the digits.
+    // 通道 token 的數字很大：加千分位。/ Tunnel tokens make big numbers: group the digits.
     const n = (v: number) => v.toLocaleString(locale);
     if (!c || c.calls_7d === 0) return <span className="text-muted-foreground">{t("tokens.list.noCalls")}</span>;
     return (
@@ -403,7 +403,7 @@ function Card({ item, nameHeader, tunnelsHeader }: { item: CredentialItem; nameH
     );
 }
 
-/** `tunnelsHeader`：那一欄不是通道時的標題（機器 token：用哪個帳號）。/ `tunnelsHeader`: that column's title when it is not tunnels (machine tokens: the account). */
+/** `tunnelsHeader`：那一欄不是通道時的標題（通道 token：用哪個帳號）。/ `tunnelsHeader`: that column's title when it is not tunnels (tunnel tokens: the account). */
 export function CredentialList({ items, view, nameHeader, tunnelsHeader }: { items: CredentialItem[]; view: ViewMode; nameHeader: string; tunnelsHeader?: string }) {
     const { t } = useI18n();
     if (view === "card") {

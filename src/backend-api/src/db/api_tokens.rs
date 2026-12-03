@@ -26,10 +26,10 @@ pub struct ApiToken {
     pub revoked_at: Option<String>,
     /// 累計呼叫次數（呼叫紀錄只留 90 天）。/ Calls made with it so far (the call log itself keeps 90 days).
     pub call_count: i64,
-    /// 機器 token：屬於這條隧道（`user_id` 是它的機器身分，不是人）；個人 token = None。
-    /// A machine token belongs to this tunnel (`user_id` is its machine identity, not a person); None = a personal token.
+    /// 通道 token：屬於這條隧道（`user_id` 是它的機器身分，不是人）；個人 token = None。
+    /// A tunnel token belongs to this tunnel (`user_id` is its machine identity, not a person); None = a personal token.
     pub machine_tunnel_id: Option<i64>,
-    /// 誰建立的（機器 token 才記；個人 token 的建立者就是 `user_id`）。/ Who made it (machine tokens only).
+    /// 誰建立的（通道 token 才記；個人 token 的建立者就是 `user_id`）。/ Who made it (tunnel tokens only).
     pub created_by: Option<i64>,
 }
 
@@ -75,7 +75,7 @@ pub struct NewToken<'a> {
     pub scope: &'a str,
     pub tunnel_ids: Option<&'a [i64]>,
     pub expires_at: &'a str,
-    /// 機器 token 的隧道與建立者。/ A machine token's tunnel and creator.
+    /// 通道 token 的隧道與建立者。/ A tunnel token's tunnel and creator.
     pub machine: Option<(i64, i64)>,
 }
 
@@ -120,8 +120,8 @@ pub async fn for_user(db: &Db, user_id: i64) -> sqlx::Result<Vec<ApiToken>> {
     .await
 }
 
-/// 一條隧道的機器 token：還有效的 + 最近 30 天內撤銷 / 到期的，新的在前。
-/// A tunnel's machine tokens: live ones plus those revoked / expired in the last 30 days, newest first.
+/// 一條隧道的通道 token：還有效的 + 最近 30 天內撤銷 / 到期的，新的在前。
+/// A tunnel's tunnel tokens: live ones plus those revoked / expired in the last 30 days, newest first.
 pub async fn for_machine_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<ApiToken>> {
     let since = crate::util::db_time(chrono::Utc::now() - chrono::Duration::days(30));
     sqlx::query_as(&format!(
@@ -134,8 +134,8 @@ pub async fn for_machine_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<Api
     .await
 }
 
-/// 每一條隧道的機器 token（跟 `for_machine_tunnel` 同一個範圍：有效的 + 最近 30 天內撤銷 / 到期的），新的在前。
-/// Every tunnel's machine tokens (the range of `for_machine_tunnel`: live plus revoked / expired in the last 30 days), newest first.
+/// 每一條隧道的通道 token（跟 `for_machine_tunnel` 同一個範圍：有效的 + 最近 30 天內撤銷 / 到期的），新的在前。
+/// Every tunnel's tunnel tokens (the range of `for_machine_tunnel`: live plus revoked / expired in the last 30 days), newest first.
 pub async fn all_machine(db: &Db) -> sqlx::Result<Vec<ApiToken>> {
     let since = crate::util::db_time(chrono::Utc::now() - chrono::Duration::days(30));
     sqlx::query_as(&format!("SELECT {COLS} FROM {T} WHERE machine_tunnel_id IS NOT NULL AND (revoked_at IS NULL OR revoked_at > ?) AND expires_at > ? ORDER BY id DESC"))
@@ -145,7 +145,7 @@ pub async fn all_machine(db: &Db) -> sqlx::Result<Vec<ApiToken>> {
         .await
 }
 
-/// 一條隧道還有效的機器 token。/ A tunnel's live machine tokens.
+/// 一條隧道還有效的通道 token。/ A tunnel's live tunnel tokens.
 pub async fn live_for_machine_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<ApiToken>> {
     let now = now_db();
     Ok(for_machine_tunnel(db, tunnel_id).await?.into_iter().filter(|t| t.is_active(&now)).collect())
@@ -170,7 +170,7 @@ pub async fn touch(db: &Db, id: i64, ip: Option<&str>) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// 有建立者的、還有效的機器 token（`tunnel` = 只看那一條）。/ Live machine tokens with a recorded creator.
+/// 有建立者的、還有效的通道 token（`tunnel` = 只看那一條）。/ Live tunnel tokens with a recorded creator.
 pub async fn live_machine_with_creator(db: &Db, tunnel: Option<i64>) -> sqlx::Result<Vec<ApiToken>> {
     let now = now_db();
     sqlx::query_as(&format!(
@@ -183,7 +183,7 @@ pub async fn live_machine_with_creator(db: &Db, tunnel: Option<i64>) -> sqlx::Re
     .await
 }
 
-/// 換建立者（擁有者把一個人建的機器 token 留下來＝接手）。/ Change the creator (the owner keeps someone's token).
+/// 換建立者（擁有者把一個人建的通道 token 留下來＝接手）。/ Change the creator (the owner keeps someone's token).
 pub async fn set_created_by(db: &Db, id: i64, user_id: i64) -> sqlx::Result<()> {
     sqlx::query(&format!("UPDATE {T} SET created_by = ? WHERE id = ?")).bind(user_id).bind(id).execute(&db.write).await?;
     Ok(())

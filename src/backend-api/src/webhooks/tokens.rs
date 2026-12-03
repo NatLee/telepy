@@ -26,7 +26,7 @@ pub async fn run_once(state: &AppState, now: DateTime<Utc>) -> sqlx::Result<usiz
         if !t.unused_too_long(now) {
             continue;
         }
-        // 機器 token 沒有「擁有者」這個人：告訴建立它的人和隧道的 owner。/ A machine token has no person as owner: its creator and the tunnel's owner are told.
+        // 通道 token 沒有「擁有者」這個人：告訴建立它的人和隧道的 owner。/ A tunnel token has no person as owner: its creator and the tunnel's owner are told.
         let (to, link) = match t.machine_tunnel_id {
             Some(tunnel_id) => {
                 let owner = db::tunnels::by_id(&state.db, tunnel_id).await?.map(|x| x.user_id);

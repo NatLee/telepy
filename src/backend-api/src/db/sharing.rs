@@ -56,7 +56,7 @@ const S: &str = "tunnels_tunnelsharing";
 const S_COLS: &str = "id, tunnel_id, shared_by_id, shared_with_id, permission_type, shared_at, updated_at, expires_at, base_permission, permission_until, group_share_id";
 const A: &str = "tunnels_tunnelsharingallowedusername";
 
-/// 機器 token 的身分永遠不是分享的對象：以「我」為鍵的查詢都帶這個條件，所以就算資料表裡有一筆指著它的分享
+/// 通道 token 的身分永遠不是分享的對象：以「我」為鍵的查詢都帶這個條件，所以就算資料表裡有一筆指著它的分享
 /// （正常的 API 建不出來），它也讀不到——權限、允許帳號、列表上的標籤全都不會因此改變。
 /// A machine identity never holds a share: every query keyed on "me" carries this condition, so a row pointing at one
 /// (which the API cannot create) is never read — permission, allowed accounts and list labels stay as they were.

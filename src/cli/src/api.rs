@@ -201,7 +201,7 @@ pub fn expiry_notice(expires: &str, now: i64) -> Option<String> {
     let days = (left + 86_399) / 86_400;
     let when = if days <= 1 { "within a day".to_string() } else { format!("in {days} days") };
     Some(format!(
-        "telepy: note: this API token expires {when} ({}). Make a new one before then: personal tokens on the API page, machine tokens on the tunnel's page (Access).",
+        "telepy: note: this API token expires {when} ({}). Make a new one before then: personal tokens on the API page, tunnel tokens on the tunnel's page (Access).",
         expires.get(..10).unwrap_or(expires)
     ))
 }

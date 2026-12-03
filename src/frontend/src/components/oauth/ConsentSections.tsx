@@ -111,20 +111,20 @@ export function ScopeChoices({
     scopes: ConsentScope[];
     selected: string[];
     onToggle: (name: string) => void;
-    /** 一定會有、不能取消的 scope（機器 token 的「查看通道」：沒有它什麼都做不了）。勾著、不能點。
-     *  Scopes that are always granted and can't be unticked (a machine token's "see the tunnel": nothing works without it). */
+    /** 一定會有、不能取消的 scope（通道 token 的「查看通道」：沒有它什麼都做不了）。勾著、不能點。
+     *  Scopes that are always granted and can't be unticked (a tunnel token's "see the tunnel": nothing works without it). */
     locked?: readonly string[];
     /** 換掉「app」的說法（API token 對話框用）。/ Replaces the app wording (the API token dialog). */
     hint?: string;
     needOne?: string;
-    /** 這一列標題後面的一句附註（機器 token：這個 scope 會從裝置再連到哪裡）。勾不勾都在，所以勾選不會讓清單變高；
+    /** 這一列標題後面的一句附註（通道 token：這個 scope 會從裝置再連到哪裡）。勾不勾都在，所以勾選不會讓清單變高；
      *  `warn` 時用警告色 + 警告圖示，左邊的圖示也變色；`detail` 是滑過看的說明。
-     *  A note after this row's title (a machine token: where the scope goes on to from the device). It is there ticked
+     *  A note after this row's title (a tunnel token: where the scope goes on to from the device). It is there ticked
      *  or not, so ticking never changes the list's height; `warn` gives it and the row's icon the warning tone, and
      *  `detail` is its tooltip. */
     rowNote?: (name: string, checked: boolean) => { label: string; detail: string; warn: boolean } | null;
-    /** 換掉某些 scope 的名稱與說明（機器 token 不屬於人，不能寫「你的通道」）。
-     *  Other names and descriptions for some scopes (a machine token is nobody's, so "your tunnels" would be wrong). */
+    /** 換掉某些 scope 的名稱與說明（通道 token 不屬於人，不能寫「你的通道」）。
+     *  Other names and descriptions for some scopes (a tunnel token is nobody's, so "your tunnels" would be wrong). */
     copy?: Readonly<Record<string, { label: TranslationKey; description: TranslationKey }>>;
 }) {
     const { t } = useI18n();

@@ -34,7 +34,7 @@ export interface SharedUserRow {
     expires_at?: string | null;
     /** 經由哪個使用者群組（null = 直接分享給他）。/ The user group it comes through (null = shared directly). */
     via_group?: { group_share_id: number; group_id: number; name: string } | null;
-    /** 他在這條通道建的機器 token（只有管理者看得到）。/ Machine tokens they made here (managers only). */
+    /** 他在這條通道建的通道 token（只有管理者看得到）。/ Tunnel tokens they made here (managers only). */
     machine_tokens?: MachineTokenRef[];
 }
 

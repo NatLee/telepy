@@ -680,7 +680,7 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
     // webhook 的限定清單裡也拿掉。/ Out of every webhook's tunnel list too.
     db::webhooks::forget_tunnel(&state.db, id).await?;
     state.webhooks.invalidate();
-    // 這條隧道的機器 token 全部撤銷（它們只為這條隧道存在）。/ Its machine tokens are revoked (they exist for this tunnel only).
+    // 這條隧道的通道 token 全部撤銷（它們只為這條隧道存在）。/ Its tunnel tokens are revoked (they exist for this tunnel only).
     super::machine_tokens::revoke_for_tunnel(&state, id, "Telepy").await?;
     // 個人 API token 的隧道清單裡也拿掉。/ Out of every API token's tunnel list too.
     db::api_tokens::detach_tunnel(&state.db, id).await?;

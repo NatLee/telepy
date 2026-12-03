@@ -1,19 +1,19 @@
-//! 委派 token 的呼叫紀錄（`telepy_api_call`）：個人 API token / 機器 token / OAuth app 的 token 在 REST 上的每一個請求（讀取也算），
+//! 委派 token 的呼叫紀錄（`telepy_api_call`）：個人 API token / 通道 token / OAuth app 的 token 在 REST 上的每一個請求（讀取也算），
 //! 以及 API token 的每一個 MCP tool call（OAuth app 的 MCP 已經在 AI 稽核裡，不重複記）。存路由樣板，不存 query string。
 //! 不接雜湊鏈：寫入量大（每個讀取一列，批次寫）、而且使用者刪除時要刪掉他的列，鏈只能從頭剪。寫入動作另外有
 //! `token_call` gateway 事件（在鏈上）。
 //! **每一個請求一列、各有自己的時間，從不合併**（稽核要逐筆）。量大的時候靠三件事：
-//! - 明細的上限**每個憑證各自算**（`Caps::per_credential`；`trim_credential`）：一把每秒輪詢的機器 token 只會擠掉自己的
+//! - 明細的上限**每個憑證各自算**（`Caps::per_credential`；`trim_credential`）：一把每秒輪詢的通道 token 只會擠掉自己的
 //!   舊列，擠不掉別人的。超過時先丟最舊的「成功的讀取」（GET、狀態 < 400），失敗與變更留到最後。
 //! - 全站總列數 `Caps::total` 只是最後防線（照實際列數修剪，`trim`）；另外保留 `db::retention` 的 90 天。三個上限都是
 //!   站台設定（`Caps`）。
 //! - 每小時彙總 `telepy_api_call_hourly`（跟明細同一個 transaction 寫；留 `Caps::hourly_days` 天）：每個憑證每小時每個路由的
 //!   次數、錯誤數、總耗時與最長耗時。摘要（24 小時 / 7 天）與圖表讀它，所以明細被修剪後數字仍然是對的。
-//! The call log of delegated tokens: every REST request made with a personal API token, a machine token or an OAuth app
+//! The call log of delegated tokens: every REST request made with a personal API token, a tunnel token or an OAuth app
 //! token (reads included) and every MCP tool call made with an API token. Route templates only, never query strings.
 //! Not hash-chained: it is high-volume and a deleted user's rows must go; writes also get a chained `token_call`
 //! gateway event. **One row per request with its own time, never merged** (the audit needs each one). Volume is handled
-//! by: a row cap **per credential** (`Caps::per_credential`, `trim_credential`), so a machine token polling every second
+//! by: a row cap **per credential** (`Caps::per_credential`, `trim_credential`), so a tunnel token polling every second
 //! pushes out only its own old rows, oldest successful reads (GET, status < 400) first and failures and changes last;
 //! the site-wide `Caps::total` as a backstop (trimmed by real row count, `trim`) plus the 90 days of `db::retention`,
 //! all three caps being site settings (`Caps`); and the hourly roll-up `telepy_api_call_hourly` (written in the detail
@@ -265,7 +265,7 @@ pub struct Call {
     pub token_id: Option<i64>,
     pub token_name: Option<String>,
     pub token_prefix: Option<String>,
-    /// 機器 token：它的隧道（個人 token = None）。/ A machine token's tunnel (None for a personal token).
+    /// 通道 token：它的隧道（個人 token = None）。/ A tunnel token's tunnel (None for a personal token).
     pub token_machine_tunnel_id: Option<i64>,
     pub grant_id: Option<i64>,
     pub client_name: String,
@@ -317,8 +317,8 @@ impl StatusFilter {
 pub struct Filter {
     pub user_id: Option<i64>,
     pub token_id: Option<i64>,
-    /// 除了 `user_id` 的呼叫，也要這幾把 token 的（這個人管理的隧道上的機器 token：它們記在機器身分名下）。
-    /// Besides `user_id`'s calls, also those of these tokens (machine tokens on tunnels the person manages: their
+    /// 除了 `user_id` 的呼叫，也要這幾把 token 的（這個人管理的隧道上的通道 token：它們記在機器身分名下）。
+    /// Besides `user_id`'s calls, also those of these tokens (tunnel tokens on tunnels the person manages: their
     /// rows sit under the machine identity).
     pub also_token_ids: Vec<i64>,
     pub grant_id: Option<i64>,
@@ -425,8 +425,8 @@ async fn summaries_by(db: &Db, column: &'static str, ids: &[i64]) -> sqlx::Resul
     Ok(out)
 }
 
-/// 圖表要哪些呼叫：跟 `Filter` 同一套範圍（某個人 + 他管理的機器 token，或全站），再加一個憑證與起始小時。
-/// Which calls a chart covers: the scope of `Filter` (a person plus the machine tokens they manage, or the whole
+/// 圖表要哪些呼叫：跟 `Filter` 同一套範圍（某個人 + 他管理的通道 token，或全站），再加一個憑證與起始小時。
+/// Which calls a chart covers: the scope of `Filter` (a person plus the tunnel tokens they manage, or the whole
 /// site), narrowed to one credential and a first hour.
 #[derive(Debug, Clone, Default)]
 pub struct StatsFilter {
@@ -608,7 +608,7 @@ mod tests {
         let top = top_routes(&db, &f, 5).await.unwrap();
         assert_eq!((top[0].route.as_str(), top[0].calls, top[0].errors), ("/api/reverse/server/dashboard", 31, 1));
         assert_eq!((top[1].method.as_str(), top[1].calls, top[1].max_ms), ("POST", 1, 40));
-        // 範圍：別人（user 2）什麼都沒有，除非那把 token 是他管理的機器 token。/ Scope: user 2 gets nothing unless the token is a machine token they manage.
+        // 範圍：別人（user 2）什麼都沒有，除非那把 token 是他管理的通道 token。/ Scope: user 2 gets nothing unless the token is a tunnel token they manage.
         let other = StatsFilter { user_id: Some(2), since_hour: since.clone(), ..Default::default() };
         assert!(hourly(&db, &other).await.unwrap().is_empty());
         let managing = StatsFilter { also_token_ids: vec![9], ..other };

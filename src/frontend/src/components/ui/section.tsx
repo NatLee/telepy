@@ -129,10 +129,10 @@ export function Section({
     }
     const { icon, description, action, as: Tag = "h2" } = heading;
     // 卡片:標題列(圖示方塊 + 標題,動作在右邊;說明在下一列)、一條細線、內容。標題至少留 12rem:動作太寬放不下時
-    // 整組換到下一行,不會把標題擠成一個字一行(手機上「機器 token」曾經被擠成直排)。scroll-mt 讓捲過來時不被黏著的頁首蓋住。
+    // 整組換到下一行,不會把標題擠成一個字一行(手機上「通道 token」曾經被擠成直排)。scroll-mt 讓捲過來時不被黏著的頁首蓋住。
     // A card: header strip (icon tile + title, the action on the right; the description on the next row), a hairline,
     // the content. The title keeps at least 12rem: an action too wide for the rest moves to the next line instead of
-    // squeezing the title to one character per line (as "機器 token" once was on phones). scroll-mt keeps it clear of
+    // squeezing the title to one character per line (as "通道 token" once was on phones). scroll-mt keeps it clear of
     // the sticky header.
     return (
         <section
