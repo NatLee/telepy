@@ -98,13 +98,23 @@ fn optional_https_uri(v: Option<String>, field: &str) -> Result<Option<String>, 
 }
 
 #[utoipa::path(post, path = "/api/oauth/register", tag = "OAuth", request_body = super::schemas::ClientRegistrationRequest, responses((status = 201, body = super::schemas::ClientRegistrationResponse), (status = 400, description = "invalid_redirect_uri / invalid_client_metadata", body = super::schemas::OAuthErrorBody)))]
-async fn register(State(state): State<AppState>, AppJson(req): AppJson<RegistrationRequest>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn register(State(state): State<AppState>, meta: crate::client_ip::ClientMeta, AppJson(req): AppJson<RegistrationRequest>) -> ApiResult<(StatusCode, Json<Value>)> {
+    // 註冊不必登入，所以按來源位址限量（查不到位址的算同一個來源，不能因此不受限）。
+    // Registration needs no sign-in, so it is limited per source address (callers without a known address share one).
+    let source = meta.ip.clone().unwrap_or_else(|| "unknown".to_string());
+    if state.tokens.count_oauth_registration(&source) > oauth::REGISTRATIONS_PER_HOUR {
+        tracing::warn!(%source, "OAuth client registration refused: too many from this address in the last hour");
+        return Err(oauth_error(StatusCode::TOO_MANY_REQUESTS, "invalid_client_metadata", "too many client registrations from this address; try again in an hour"));
+    }
     let redirect_uris = req.redirect_uris.unwrap_or_default();
     if redirect_uris.is_empty() {
         return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_redirect_uri", "redirect_uris is required"));
     }
     if redirect_uris.len() > oauth::MAX_REDIRECT_URIS {
         return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_redirect_uri", format!("at most {} redirect URIs", oauth::MAX_REDIRECT_URIS)));
+    }
+    if redirect_uris.iter().map(String::len).sum::<usize>() > oauth::MAX_REDIRECT_BYTES {
+        return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_redirect_uri", format!("redirect URIs are limited to {} bytes in total", oauth::MAX_REDIRECT_BYTES)));
     }
     for uri in &redirect_uris {
         oauth::validate_redirect_uri(uri).map_err(|e| oauth_error(StatusCode::BAD_REQUEST, "invalid_redirect_uri", e))?;
@@ -129,8 +139,23 @@ async fn register(State(state): State<AppState>, AppJson(req): AppJson<Registrat
     let logo_uri = optional_https_uri(req.logo_uri, "logo_uri")?;
     let name: String = req.client_name.map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "MCP client".to_string());
     let name: String = name.chars().take(oauth::MAX_CLIENT_NAME_LEN).collect();
-    if db::oauth::client_count(&state.db).await? >= oauth::MAX_CLIENTS {
-        return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_client_metadata", "too many registered clients; try again later"));
+    // 同意頁會把 CLI 的名稱換成第一方的說法：這個名稱只給回呼到本機的 client。
+    // The consent page uses first-party wording for the CLI's name: it is only for clients that return to this computer.
+    if let Some(problem) = oauth::client_name_problem(&name, &redirect_uris) {
+        return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_client_metadata", problem));
+    }
+    // 滿了：先刪最舊的、從沒換到 token 的 client 騰位置，而不是誰都不能再註冊——不然塞滿一次，所有人的 `telepy login`
+    // 與新的 MCP 連線就要等到清理（一天）才恢復。全部都有 grant 才拒絕。
+    // Full: make room by dropping the oldest clients that never got a token instead of refusing everyone — otherwise
+    // one flood would stop every `telepy login` and new MCP connection until the daily cleanup. Refuse only when
+    // every client holds a grant.
+    let count = db::oauth::client_count(&state.db).await?;
+    if count >= oauth::MAX_CLIENTS {
+        let freed = db::oauth::evict_unused_clients(&state.db, count - oauth::MAX_CLIENTS + 1).await?;
+        tracing::warn!(count, freed, "OAuth client table is full; dropped the oldest never-used registrations");
+        if freed == 0 {
+            return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_client_metadata", "too many registered clients; try again later"));
+        }
     }
 
     let client_id = uuid_hex();
@@ -275,6 +300,18 @@ fn denied_redirect(v: &ValidAuthorize, issuer: &str) -> String {
     redirect_with(&v.redirect_uri, &[("error", "access_denied"), ("error_description", "The user denied the request")], v.state.as_deref(), issuer)
 }
 
+/// 比對「同一個 app」用的名稱：真的 CLI（[`Client::cli_host`]）= 它的名稱；名稱像 CLI 但回呼不在本機的（規則之前註冊的）
+/// = 空字串，永遠不會跟任何 CLI 登入算成同一個。/ The name used when matching "the same app": the real CLI keeps its
+/// name; a client named like the CLI whose callback is not local (registered before the rule) gets an empty one, so
+/// it never matches a CLI sign-in.
+fn client_label(client: &Client) -> String {
+    if oauth::cli_host(&client.client_name).is_some() && client.cli_host().is_none() {
+        String::new()
+    } else {
+        client.client_name.clone()
+    }
+}
+
 /// 這個使用者對「同一個 app」還有效的 grant（重新連接時可以取代）：同一個 client，或同一台電腦上的 `telepy` CLI
 /// （CLI 每次登入都重新註冊，client_id 不會一樣）。/ The user's active grants for the same app: this client, or the
 /// `telepy` CLI on the same computer (it registers anew on every sign-in, so its client_id always differs).
@@ -282,7 +319,7 @@ async fn earlier_grants(state: &AppState, user_id: i64, client: &Client) -> sqlx
     Ok(db::oauth::active_grants_for_user(&state.db, user_id)
         .await?
         .into_iter()
-        .filter(|g| oauth::same_app(&g.client_id, &g.client_name, &client.client_id, &client.client_name))
+        .filter(|g| oauth::same_app(&g.client_id, &g.client_name, &client.client_id, &client_label(client)))
         .collect())
 }
 
@@ -352,7 +389,7 @@ async fn authorize_info(State(state): State<AppState>, AuthUser(user): AuthUser,
 }
 
 async fn cli_consent_json(state: &AppState, user_id: i64, client: &Client) -> sqlx::Result<Value> {
-    let Some(host) = oauth::cli_host(&client.client_name) else { return Ok(Value::Null) };
+    let Some(host) = client.cli_host() else { return Ok(Value::Null) };
     let signed_in = db::oauth::active_grants_for_user(&state.db, user_id).await?.iter().filter(|g| oauth::cli_host(&g.client_name).is_some()).count();
     Ok(json!({ "host": host, "signed_in": signed_in, "limit": oauth::MAX_CLI_SIGNINS }))
 }
@@ -580,7 +617,7 @@ async fn token(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -
                     if let Err(e) = replace_grants(&state, &g, &client, &c.replaces).await {
                         tracing::warn!(grant_id = g.id, error = %e, "could not revoke the replaced OAuth grants");
                     }
-                    if oauth::cli_host(&client.client_name).is_some() {
+                    if client.cli_host().is_some() {
                         if let Err(e) = trim_cli_signins(&state, &g).await {
                             tracing::warn!(grant_id = g.id, error = %e, "could not sign out the oldest CLI sign-ins");
                         }
@@ -638,8 +675,8 @@ async fn replace_grants(state: &AppState, new: &db::oauth::Grant, client: &Clien
         if old.id == new.id || old.user_id != new.user_id || !old.is_active(&now) {
             continue;
         }
-        let old_name = db::oauth::client_by_id(&state.db, &old.client_id).await?.map(|c| c.client_name).unwrap_or_default();
-        if oauth::same_app(&old.client_id, &old_name, &client.client_id, &client.client_name) {
+        let old_name = db::oauth::client_by_id(&state.db, &old.client_id).await?.map(|c| client_label(&c)).unwrap_or_default();
+        if oauth::same_app(&old.client_id, &old_name, &client.client_id, &client_label(client)) {
             revoke_grant_by_id(state, old.id).await?;
             tracing::info!(grant_id = old.id, replaced_by = new.id, "OAuth grant replaced");
         }
@@ -842,7 +879,7 @@ async fn grant_details(State(state): State<AppState>, AuthUser(user): AuthUser, 
     });
     out["sessions"] = Value::Array(state.ai.list().iter().filter(|s| s.credential == crate::auth::mcp::Credential::Grant(grant.id)).map(|s| super::ai::session_json(s, tz)).collect());
     out["stats"] = json!({ "calls": calls, "failed": failed, "last_call_at": last_call.as_deref().map(|t| db_to_iso(t, tz)) });
-    if oauth::cli_host(&client.client_name).is_some() {
+    if client.cli_host().is_some() {
         let sums = db::api_calls::grant_summaries(&state.db, &[grant.id]).await?;
         out["calls"] = super::api_tokens::summary_json(sums.get(&grant.id));
     }

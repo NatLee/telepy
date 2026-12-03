@@ -24,6 +24,12 @@ impl Client {
     pub fn redirect_uri_list(&self) -> Vec<String> {
         serde_json::from_str(&self.redirect_uris).unwrap_or_default()
     }
+    /// `telepy` CLI 的電腦名稱；不是 CLI = None。名稱要像 CLI，而且每個 redirect URI 都是 loopback（[`crate::oauth::client_name_problem`]）。
+    /// The `telepy` CLI's computer, or None: the name must be the CLI's and every redirect URI loopback.
+    pub fn cli_host(&self) -> Option<String> {
+        let uris = self.redirect_uri_list();
+        crate::oauth::cli_host(&self.client_name).filter(|_| crate::oauth::client_name_problem(&self.client_name, &uris).is_none())
+    }
     pub fn is_public(&self) -> bool {
         self.token_endpoint_auth_method == "none"
     }
@@ -87,6 +93,19 @@ pub struct NewClient<'a> {
 
 pub async fn client_count(db: &Db) -> sqlx::Result<i64> {
     sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {C}")).fetch_one(&db.read).await
+}
+
+/// 滿了的時候騰位置：刪掉最舊的、從沒換到 token 的 client（最多 `n` 個），回刪了幾個。有 grant 的不動。
+/// Make room when the table is full: delete the oldest clients that never obtained a token (up to `n`); returns how
+/// many went. Clients with a grant are left alone.
+pub async fn evict_unused_clients(db: &Db, n: i64) -> sqlx::Result<u64> {
+    Ok(sqlx::query(&format!(
+        "DELETE FROM {C} WHERE client_id IN (SELECT client_id FROM {C} WHERE client_id NOT IN (SELECT client_id FROM {G}) ORDER BY created_at, client_id LIMIT ?)"
+    ))
+    .bind(n)
+    .execute(&db.write)
+    .await?
+    .rows_affected())
 }
 
 pub async fn client_create(db: &Db, new: NewClient<'_>) -> sqlx::Result<Client> {
