@@ -198,7 +198,8 @@ pub const ROUTES: &[RouteRule] = {
         rule("POST", "/api/reverse/server/{t}/device-keys", EXEC, Path),
         // 喚醒一台區網主機 = 在裝置上跑一段指令。/ Waking a LAN host = running a command on the device.
         rule("POST", "/api/reverse/server/{t}/lan/hosts/*/wake", EXEC, Path),
-        rule("GET", "/api/snippets", EXEC, None),
+        // `?tunnel_id=` 由 handler 對照 token 的隧道限制。/ The handler checks `?tunnel_id=` against the token's tunnel limit.
+        rule("GET", "/api/snippets", EXEC, Handler),
         rule("GET", "/api/recordings", EXEC, Handler),
         rule("GET", "/api/recordings/*/cast", EXEC, Handler),
         // 檔案：SFTP 的每個操作。/ Files: every SFTP operation.
