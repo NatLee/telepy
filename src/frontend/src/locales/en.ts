@@ -3666,6 +3666,7 @@ export const en = {
     "logs.event.browser_open": "Browser opened",
     "logs.event.browser_close": "Browser closed",
     "logs.event.host_key_pinned": "Host key pinned",
+    "logs.event.host_key_sent": "Host key sent",
     "logs.event.host_key_mismatch": "Host key changed",
     "logs.event.claim_refused": "Another account's device",
     "logs.event.claim_attempt": "Reached by another account",

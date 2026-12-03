@@ -386,24 +386,25 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
             (create_tunnel(state, user.id, &base, &key, &description).await?, true)
         }
     };
-    // 釘住腳本送來的 host key（第一次連線就不用「看到什麼信什麼」）。重新加入時只在還沒釘、或至少一把對得上時才加：
-    // 全都不同就留給連線時的比對去拒絕（金鑰外流 + 冒充的機器也會重跑腳本）。
-    // Pin the host keys the script sent. On a rejoin only when nothing is pinned yet or one of them matches: an impostor
-    // with a stolen tunnel key would run the script too, so a complete change is left to the mismatch path.
+    // 腳本送來的 host key 先記成「未證實」：誰都能把別台機器的公開 host key 填進來，直接釘住就等於替那台機器宣告
+    // 主人。第一次真的握手（後端自己的驗證登入，幾秒內）證實的那把才釘選。只在還沒有釘選時記（重新加入時已經
+    // 釘選的機器照舊，全都不同就留給連線時的比對去拒絕）。
+    // The host keys the script sent are recorded as unverified: anyone can paste another machine's public host key, so
+    // pinning them outright would claim that machine. The first real handshake (the backend's own test login, seconds
+    // later) pins the one it proves. Only while nothing is pinned (a rejoin keeps its pins; a complete change is left
+    // to the mismatch path).
     let pinned = db::host_keys::pinned_lines(&state.db, tunnel.id).await.map_err(internal)?;
-    if !host_keys.is_empty() && (pinned.is_empty() || host_keys.iter().any(|k| pinned.contains(&k.line))) {
+    if !host_keys.is_empty() && pinned.is_empty() {
         let mut added = Vec::new();
         for hk in &host_keys {
-            if db::host_keys::pin(&state.db, tunnel.id, &hk.key_type, &hk.fingerprint, &hk.line, "join").await.map_err(internal)? {
+            if db::host_keys::add_unverified(&state.db, tunnel.id, &hk.key_type, &hk.fingerprint, &hk.line).await.map_err(internal)? {
                 added.push(format!("{} {}", hk.key_type, hk.fingerprint));
             }
         }
-        state.host_keys.invalidate(tunnel.id);
         if !added.is_empty() {
-            let same = host_keys::same_machine_note(&db::host_keys::same_machine(&state.db, tunnel.id).await.map_err(internal)?);
             state
                 .gateway
-                .event("host_key_pinned", None, u16::try_from(tunnel.reverse_port).ok(), Some(tunnel.id), format!("Pinned the device host key {} of '{}' (sent by the install script){same}", added.join(", "), tunnel.host_friendly_name))
+                .event("host_key_sent", None, u16::try_from(tunnel.reverse_port).ok(), Some(tunnel.id), format!("The install script sent the device host key {} of '{}'; the first connection confirms it", added.join(", "), tunnel.host_friendly_name))
                 .await;
         }
     }

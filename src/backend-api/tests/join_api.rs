@@ -102,10 +102,11 @@ async fn one_command_join() {
     let tunnel_id: i64 = one(&m, "TUNNEL_ID").parse().unwrap();
     let reverse_port: u16 = one(&m, "REVERSE_PORT").parse().unwrap();
     assert!(one(&m, "WEB_URL").ends_with("/tunnels"));
-    // 腳本送來的 host key 立刻釘住（第一次連線不再是看到什麼信什麼）。/ The host key the script sent is pinned at once.
+    // 腳本送來的 host key 先記成未證實（誰都能貼別台的公開金鑰），第一次連線證實後才釘選。
+    // The host key the script sent is unverified (anyone can paste another machine's public key) until a connection proves it.
     let r = app.get(&format!("/api/reverse/server/{tunnel_id}/host-key"), Some(&alice.token)).await;
-    assert_eq!((r.json["pinned"].as_array().unwrap().len(), r.json["pinned"][0]["source"].as_str()), (1, Some("join")), "{}", r.text);
-    assert_eq!(r.json["pinned"][0]["public_key"], pi.host_key);
+    assert_eq!((r.json["pinned"].as_array().unwrap().len(), r.json["unverified"].as_array().unwrap().len()), (0, 1), "{}", r.text);
+    assert_eq!(r.json["unverified"][0]["public_key"], pi.host_key);
 
     // 單次使用。/ Single use.
     let again = device_post(app, &token, json!({"public_key": device_key.public, "username": "ubuntu"})).await;
@@ -127,6 +128,10 @@ async fn one_command_join() {
     let mut rx = app.state.hub.subscribe_user(alice.id);
     lab.connect_joined(tunnel_id, &device_key, reverse_port, &pi, &host_keys).await;
     wait_phase(app, &token, "verified").await;
+    // 證實了：同一把升成釘選，來源記成 join。/ Proven: the same key is now pinned, source join.
+    let r = app.get(&format!("/api/reverse/server/{tunnel_id}/host-key"), Some(&alice.token)).await;
+    assert_eq!((r.json["pinned"].as_array().unwrap().len(), r.json["pinned"][0]["source"].as_str(), r.json["unverified"].as_array().unwrap().len()), (1, Some("join"), 0), "{}", r.text);
+    assert_eq!(r.json["pinned"][0]["public_key"], pi.host_key);
     let r = app.get(&format!("/api/reverse/join/{id}"), Some(&alice.token)).await;
     assert_eq!((r.json["phase"].as_str(), r.json["tunnel_id"].as_i64(), r.json["hostname"].as_str(), r.json["ssh_port"].as_i64()), (Some("verified"), Some(tunnel_id), Some("raspberrypi"), Some(22)), "{}", r.text);
     let mut phases = Vec::new();
@@ -178,8 +183,9 @@ async fn one_command_join() {
     let r = app.get(&format!("/api/reverse/join/{id4}"), Some(&alice.token)).await;
     assert_eq!(r.json["same_machine_as"], json!({"id": tunnel_id, "name": "office-pi"}), "{}", r.text);
     let second: i64 = one(&m, "TUNNEL_ID").parse().unwrap();
+    // 第二條還沒連過：它送來的金鑰只是未證實，還不算同一台。/ The second one never connected: its keys are unverified only.
     let r = app.get(&format!("/api/reverse/server/{second}/host-key"), Some(&alice.token)).await;
-    assert_eq!(r.json["same_machine"], json!([{"id": tunnel_id, "name": "office-pi"}]), "{}", r.text);
+    assert_eq!((r.json["same_machine"].clone(), r.json["unverified"].as_array().unwrap().len()), (json!([]), 1), "{}", r.text);
 
     // 名稱沿用主機名稱、撞名加 -2；登入失敗會說明原因。/ Hostname naming with a suffix; a failed login is explained.
     let r = app.post("/api/reverse/join", Some(&bob.token), json!({"name": "office-pi"})).await;
@@ -340,4 +346,36 @@ async fn carrier_endpoints_serve_the_cache_and_say_when_there_is_none() {
     let r = app.get("/api/join/carrier/aarch64-unknown-linux-musl", None).await;
     assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(r.text.contains("not retried for 10 min"), "{}", r.text);
+}
+
+/// 一行加入送來的 host key 不能替別台機器宣告主人：bob 把 alice 那台（還沒連過）的公開 host key 貼進自己的加入，
+/// 以前會直接釘選在 bob 的通道上，alice 自己的通道之後連那台就被當成「別人的機器」擋掉。現在那只是未證實，
+/// alice 照常連上、釘選；bob 那條在第一次真的握手時看到的是他自己機器的金鑰。
+/// Host keys sent at join can't claim someone else's machine: bob pasted the public host key of alice's machine (not
+/// connected yet) into his own join, which pinned it on his tunnel, and alice's own tunnel was then refused as "another
+/// account's machine". Now it is only unverified: alice connects and pins as usual.
+#[tokio::test]
+async fn host_keys_sent_at_join_claim_nothing_until_a_connection_proves_them() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let bob = lab.user("bob").await;
+    let pi = lab.machine("pi", &[("ubuntu", &[&lab.service])], false).await;
+
+    // bob 的加入帶著 alice 那台的 host key。/ bob's join carries the host key of alice's machine.
+    let token = app.post("/api/reverse/join", Some(&bob.token), json!({"name": "bobs-box"})).await.json["token"].as_str().unwrap().to_string();
+    let reg = device_post(app, &token, json!({"public_key": lab.keygen("bobs-box").public, "hostname": "bobs-box", "username": "ubuntu", "host_keys": [pi.host_key]})).await;
+    assert_eq!(reg.status, StatusCode::CREATED, "{}", reg.text);
+    let bobs: i64 = one(&kv(&reg.text), "TUNNEL_ID").parse().unwrap();
+    let r = app.get(&format!("/api/reverse/server/{bobs}/host-key"), Some(&bob.token)).await;
+    assert_eq!(r.json["pinned"].as_array().unwrap().len(), 0, "nothing pinned on bob's word alone: {}", r.text);
+
+    // alice 自己的通道連那台：照常，釘選的是 alice 的。/ alice's own tunnel to it works and pins.
+    let dev = lab.device(&alice, "pi", &pi).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    // 後端登入裝置（握手 + 認領檢查）。/ The backend logs in to the device (handshake + claim check).
+    let conn = telepy_server::ssh::device::connect(&app.state, "ubuntu", dev.reverse_port as i64).await;
+    assert!(conn.is_ok(), "alice reaches her own machine: {:?}", conn.err());
+    let r = app.get(&format!("/api/reverse/server/{}/host-key", dev.tunnel_id), Some(&alice.token)).await;
+    assert_eq!((r.json["pinned"].as_array().unwrap().len(), r.json["refused_claim"].is_null()), (1, true), "{}", r.text);
 }

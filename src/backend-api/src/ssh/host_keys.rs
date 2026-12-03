@@ -172,12 +172,18 @@ pub async fn verify(state: &AppState, tunnel_id: i64, reverse_port: u16, key: &K
                 refuse_claim(state, &tunnel, reverse_port, key, foreign).await?;
                 return Ok(Decision::Claimed);
             }
-            db::host_keys::pin(&state.db, tunnel_id, &key.key_type, &key.fingerprint, &key.line, "first_use").await?;
+            // 一行加入送來的金鑰要等這一次握手證實：對得上的才算數（來源記成 join），其他的清掉。
+            // Keys the join script sent count only once this handshake proves them: the matching one is pinned
+            // (source join), the rest are dropped.
+            let sent = db::host_keys::unverified_lines(&state.db, tunnel_id).await?;
+            let (source, how) = if sent.contains(&key.line) { ("join", "sent by the install script, confirmed by the first connection") } else { ("first_use", "first use") };
+            db::host_keys::pin(&state.db, tunnel_id, &key.key_type, &key.fingerprint, &key.line, source).await?;
+            db::host_keys::drop_unverified(&state.db, tunnel_id).await?;
             pins.invalidate(tunnel_id);
             let same = same_machine_note(&others);
             state
                 .gateway
-                .event("host_key_pinned", None, Some(reverse_port), Some(tunnel_id), format!("Pinned the device host key {} {} of '{}' (first use){same}", key.key_type, key.fingerprint, tunnel.host_friendly_name))
+                .event("host_key_pinned", None, Some(reverse_port), Some(tunnel_id), format!("Pinned the device host key {} {} of '{}' ({how}){same}", key.key_type, key.fingerprint, tunnel.host_friendly_name))
                 .await;
             Ok(Decision::Trust)
         }

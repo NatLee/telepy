@@ -14,6 +14,10 @@ use crate::util::now_db;
 
 pub const PINNED: &str = "pinned";
 pub const REJECTED: &str = "rejected";
+/// 一行加入的腳本送來、還沒被真的握手證實的金鑰：不算釘選、不算這台機器的主人，第一次連線證實（或換掉）它。
+/// Sent by the join script, not yet proven by a real handshake: not a pin and not a claim on the machine; the first
+/// connection confirms it (or replaces it).
+pub const UNVERIFIED: &str = "unverified";
 
 const TUNNELS: &str = "authorized_keys_reverseserverauthorizedkeys";
 
@@ -59,7 +63,7 @@ pub struct HostKeyRow {
     pub fingerprint: String,
     /// `type base64`（沒有註解）。/ `type base64`, no comment.
     pub public_key: String,
-    /// `first_use` | `accepted`
+    /// `first_use` | `join` | `accepted`
     pub source: String,
     /// 被拒絕的次數（rejected 才有意義）。/ How many connections presented it (rejected keys).
     pub attempts: i64,
@@ -96,13 +100,14 @@ pub async fn pinned_lines_by_tunnel(db: &Db) -> sqlx::Result<std::collections::H
     Ok(out)
 }
 
-/// 記成釘選（已經有同一把就不動）。`source` = `first_use` | `join` | `accepted`。回傳是否真的新增。
-/// Pin it (no-op when the same key is already there). Returns whether a row was added.
+/// 記成釘選（已經釘選就不動；同一把是 unverified 就升成釘選）。`source` = `first_use` | `join` | `accepted`。回傳是否真的改了。
+/// Pin it (no-op when already pinned; an unverified row of the same key is promoted). Returns whether anything changed.
 pub async fn pin(db: &Db, tunnel_id: i64, key_type: &str, fingerprint: &str, line: &str, source: &str) -> sqlx::Result<bool> {
     let now = now_db();
     let done = sqlx::query(
         "INSERT INTO telepy_device_host_key (tunnel_id, status, key_type, fingerprint, public_key, source, attempts, first_seen, last_seen) \
-         VALUES (?, 'pinned', ?, ?, ?, ?, 0, ?, ?) ON CONFLICT (tunnel_id, public_key) DO NOTHING",
+         VALUES (?, 'pinned', ?, ?, ?, ?, 0, ?, ?) ON CONFLICT (tunnel_id, public_key) DO UPDATE SET status = 'pinned', source = excluded.source, \
+         last_seen = excluded.last_seen WHERE telepy_device_host_key.status = 'unverified'",
     )
     .bind(tunnel_id)
     .bind(key_type)
@@ -116,6 +121,38 @@ pub async fn pin(db: &Db, tunnel_id: i64, key_type: &str, fingerprint: &str, lin
     Ok(done.rows_affected() > 0)
 }
 
+/// 一行加入送來的金鑰先記成 unverified（已經有同一把就不動）。回傳是否新增。
+/// Record a key the join script sent as unverified (no-op when the key is already there). Returns whether it was added.
+pub async fn add_unverified(db: &Db, tunnel_id: i64, key_type: &str, fingerprint: &str, line: &str) -> sqlx::Result<bool> {
+    let now = now_db();
+    let done = sqlx::query(
+        "INSERT INTO telepy_device_host_key (tunnel_id, status, key_type, fingerprint, public_key, source, attempts, first_seen, last_seen) \
+         VALUES (?, 'unverified', ?, ?, ?, 'join', 0, ?, ?) ON CONFLICT (tunnel_id, public_key) DO NOTHING",
+    )
+    .bind(tunnel_id)
+    .bind(key_type)
+    .bind(fingerprint)
+    .bind(line)
+    .bind(&now)
+    .bind(&now)
+    .execute(&db.write)
+    .await?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// 還沒證實的金鑰行。/ The unverified key lines.
+pub async fn unverified_lines(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<String>> {
+    sqlx::query_scalar("SELECT public_key FROM telepy_device_host_key WHERE tunnel_id = ? AND status = 'unverified' ORDER BY id")
+        .bind(tunnel_id)
+        .fetch_all(&db.read)
+        .await
+}
+
+/// 第一次握手之後：沒被證實的都清掉。/ After the first handshake: drop whatever wasn't proven.
+pub async fn drop_unverified(db: &Db, tunnel_id: i64) -> sqlx::Result<u64> {
+    Ok(sqlx::query("DELETE FROM telepy_device_host_key WHERE tunnel_id = ? AND status = 'unverified'").bind(tunnel_id).execute(&db.write).await?.rows_affected())
+}
+
 /// 記下一把被拒絕的金鑰（同一把再出現就累加次數）。回傳累計次數（1 = 第一次見到）。
 /// Record a rejected key (repeat sightings bump the counter). Returns the count, 1 = first sighting.
 pub async fn reject(db: &Db, tunnel_id: i64, key_type: &str, fingerprint: &str, line: &str) -> sqlx::Result<i64> {
@@ -123,7 +160,8 @@ pub async fn reject(db: &Db, tunnel_id: i64, key_type: &str, fingerprint: &str, 
     sqlx::query_scalar(
         "INSERT INTO telepy_device_host_key (tunnel_id, status, key_type, fingerprint, public_key, source, attempts, first_seen, last_seen) \
          VALUES (?, 'rejected', ?, ?, ?, 'first_use', 1, ?, ?) \
-         ON CONFLICT (tunnel_id, public_key) DO UPDATE SET attempts = attempts + 1, last_seen = excluded.last_seen \
+         ON CONFLICT (tunnel_id, public_key) DO UPDATE SET attempts = attempts + 1, last_seen = excluded.last_seen, \
+         status = CASE WHEN telepy_device_host_key.status = 'unverified' THEN 'rejected' ELSE telepy_device_host_key.status END \
          RETURNING attempts",
     )
     .bind(tunnel_id)

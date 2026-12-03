@@ -3656,6 +3656,7 @@ export const zhTW: Record<TranslationKey, string> = {
     "logs.event.browser_open": "開啟遠端瀏覽器",
     "logs.event.browser_close": "關閉遠端瀏覽器",
     "logs.event.host_key_pinned": "記下主機金鑰",
+    "logs.event.host_key_sent": "收到主機金鑰",
     "logs.event.host_key_mismatch": "主機金鑰不符",
     "logs.event.claim_refused": "別的帳號的裝置",
     "logs.event.claim_attempt": "別的帳號指過來",
