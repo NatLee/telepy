@@ -38,7 +38,7 @@ async fn visible_username(state: &AppState, user_id: i64, id: i64) -> ApiResult<
     if u.user_id == user_id {
         return Ok(u);
     }
-    if db::sharing::get(&state.db, u.reverse_server_id, user_id).await?.is_some() {
+    if db::sharing::get_live(&state.db, u.reverse_server_id, user_id).await?.is_some() {
         return Ok(u);
     }
     Err(ApiError::drf_not_found())

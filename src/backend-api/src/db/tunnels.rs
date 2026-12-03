@@ -103,8 +103,9 @@ pub async fn owned_device_keys(db: &Db, user_id: i64) -> sqlx::Result<Vec<(i64, 
 pub async fn visible_to(db: &Db, user_id: i64) -> sqlx::Result<Vec<Tunnel>> {
     sqlx::query_as(&format!(
         "SELECT {T_COLS} FROM {T} WHERE (? NOT IN (SELECT user_id FROM telepy_machine_identity) \
-           AND (user_id = ? OR id IN (SELECT tunnel_id FROM tunnels_tunnelsharing WHERE shared_with_id = ?))) \
-           OR id IN (SELECT tunnel_id FROM telepy_machine_identity WHERE user_id = ?) ORDER BY id"
+           AND (user_id = ? OR id IN (SELECT tunnel_id FROM tunnels_tunnelsharing WHERE shared_with_id = ? AND {live}))) \
+           OR id IN (SELECT tunnel_id FROM telepy_machine_identity WHERE user_id = ?) ORDER BY id",
+        live = super::sharing::live("")
     ))
     .bind(user_id)
     .bind(user_id)
@@ -342,7 +343,8 @@ pub async fn usernames_exist_for_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result
 /// ViewSet queryset：自己建立的 ∪ 分享給我的隧道上的全部。
 pub async fn usernames_visible_to(db: &Db, user_id: i64) -> sqlx::Result<Vec<Username>> {
     sqlx::query_as(&format!(
-        "SELECT {U_COLS} FROM {U} WHERE user_id = ? OR reverse_server_id IN (SELECT tunnel_id FROM tunnels_tunnelsharing WHERE shared_with_id = ?) ORDER BY id"
+        "SELECT {U_COLS} FROM {U} WHERE user_id = ? OR reverse_server_id IN (SELECT tunnel_id FROM tunnels_tunnelsharing WHERE shared_with_id = ? AND {live}) ORDER BY id",
+        live = super::sharing::live("")
     ))
     .bind(user_id)
     .bind(user_id)

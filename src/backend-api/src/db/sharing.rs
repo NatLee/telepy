@@ -62,6 +62,27 @@ const A: &str = "tunnels_tunnelsharingallowedusername";
 /// (which the API cannot create) is never read — permission, allowed accounts and list labels stay as they were.
 const A_PERSON: &str = "shared_with_id NOT IN (SELECT user_id FROM telepy_machine_identity)";
 
+/// 「這筆分享還沒到期」的 SQL 條件（`alias` = 分享表的別名加點，或空字串）。到期的分享每 30 秒才被收掉
+/// （`api::sharing::run_expiry`），但權限在 `expires_at` 一過就不算：決定「能不能」的查詢都帶這個條件；管理用的
+/// （分享名單、改期限、收掉到期的）照樣看得到那一列。時間格式同 `util::db_time`（字串可直接比）。
+/// The SQL condition "this share has not run out". Expired shares are reaped every 30 s, but they stop counting the
+/// moment `expires_at` passes: every query that decides access carries this; the managing ones (the share list,
+/// changing the end, the reaper) still see the row.
+pub fn live(alias: &str) -> String {
+    format!("({alias}expires_at IS NULL OR {alias}expires_at > strftime('%Y-%m-%d %H:%M:%f', 'now'))")
+}
+
+/// 現在還算數的分享（到期的不算）：所有權限判斷用這個。/ The share while it counts (not run out): what access checks read.
+pub async fn get_live(db: &Db, tunnel_id: i64, user_id: i64) -> sqlx::Result<Option<Sharing>> {
+    sqlx::query_as(&format!("SELECT {S_COLS} FROM {S} WHERE tunnel_id = ? AND shared_with_id = ? AND {A_PERSON} AND {}", live("")))
+        .bind(tunnel_id)
+        .bind(user_id)
+        .fetch_optional(&db.read)
+        .await
+}
+
+/// 分享那一列，到期了但還沒被收掉的也算（管理用；權限判斷請用 [`get_live`]）。
+/// The share row, including one that has run out and is not reaped yet (for managing it; access checks use [`get_live`]).
 pub async fn get(db: &Db, tunnel_id: i64, user_id: i64) -> sqlx::Result<Option<Sharing>> {
     sqlx::query_as(&format!("SELECT {S_COLS} FROM {S} WHERE tunnel_id = ? AND shared_with_id = ? AND {A_PERSON}"))
         .bind(tunnel_id)
@@ -85,7 +106,7 @@ pub async fn sharee_ids(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<i64>> {
 }
 
 pub async fn user_has_any_share(db: &Db, user_id: i64) -> sqlx::Result<bool> {
-    let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {S} WHERE shared_with_id = ? AND {A_PERSON}")).bind(user_id).fetch_one(&db.read).await?;
+    let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {S} WHERE shared_with_id = ? AND {A_PERSON} AND {}", live(""))).bind(user_id).fetch_one(&db.read).await?;
     Ok(n > 0)
 }
 
@@ -93,7 +114,8 @@ pub async fn user_has_any_share(db: &Db, user_id: i64) -> sqlx::Result<bool> {
 pub async fn permission_context(db: &Db, user_id: i64) -> sqlx::Result<(HashMap<i64, String>, HashMap<i64, i64>)> {
     let mine: Vec<(i64, String)> = sqlx::query_as(&format!(
         "SELECT tunnel_id, CASE WHEN base_permission IS NOT NULL AND permission_until <= ? THEN base_permission ELSE permission_type END \
-         FROM {S} WHERE shared_with_id = ? AND {A_PERSON}"
+         FROM {S} WHERE shared_with_id = ? AND {A_PERSON} AND {}",
+        live("")
     ))
         .bind(now_db())
         .bind(user_id)
@@ -238,7 +260,8 @@ pub async fn tunnels_with_allowed_usernames(db: &Db, user_id: i64) -> sqlx::Resu
     let ids: Vec<i64> = sqlx::query_scalar(&format!(
         "SELECT DISTINCT s.tunnel_id FROM {S} s JOIN {A} a ON a.tunnel_sharing_id = s.id \
          JOIN authorized_keys_reverseserverusernames u ON u.id = a.reverse_server_username_id AND u.reverse_server_id = s.tunnel_id \
-         WHERE s.shared_with_id = ? AND s.{A_PERSON} AND (a.expires_at IS NULL OR a.expires_at > ?)"
+         WHERE s.shared_with_id = ? AND s.{A_PERSON} AND (a.expires_at IS NULL OR a.expires_at > ?) AND {}",
+        live("s.")
     ))
     .bind(user_id)
     .bind(now_db())
