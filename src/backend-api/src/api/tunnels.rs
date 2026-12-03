@@ -269,7 +269,11 @@ async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson
     }
     let seed = super::device_keys::key_list_choice(&body)?;
     let description = json_str(&body, "description");
-    let default_username_id = json_i64(&body, "default_username");
+    // 新隧道還沒有任何登入帳號，所以預設帳號只能是空的；收任意 id 的話就能指到別人隧道的帳號。
+    // A new tunnel has no login accounts yet, so there is nothing a default could name; any id would be someone else's.
+    if let Some(uid) = json_i64(&body, "default_username") {
+        return Err(not_this_tunnels_account(uid));
+    }
     let t = db::tunnels::create(
         &state.db,
         NewTunnel {
@@ -278,7 +282,7 @@ async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson
             key: &key,
             reverse_port: port,
             description: description.as_deref(),
-            default_username_id,
+            default_username_id: None,
         },
     )
     .await
@@ -355,6 +359,13 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
     }
     let description = body.get("description").map(|v| v.as_str().map(str::to_string));
     let default_username = body.get("default_username").map(|v| v.as_i64());
+    // 預設帳號必須是這條隧道自己的帳號（別條的、不存在的回同一個錯，看不出差別）。
+    // The default account has to be one of this tunnel's own (another tunnel's and a missing one answer alike).
+    if let Some(Some(uid)) = default_username {
+        if db::tunnels::username_by_id(&state.db, uid).await?.filter(|u| u.reverse_server_id == id).is_none() {
+            return Err(not_this_tunnels_account(uid));
+        }
+    }
     let updated = db::tunnels::update(
         &state.db,
         id,
@@ -796,6 +807,11 @@ async fn usernames_for_server(State(state): State<AppState>, AuthUser(user): Aut
         "admin_sharees": admins,
         "can_manage": manager,
     })))
+}
+
+/// `default_username` 指到不是這條隧道的帳號（DRF PrimaryKeyRelatedField 的寫法）。/ Not one of this tunnel's accounts.
+fn not_this_tunnels_account(id: i64) -> ApiError {
+    ApiError::field("default_username", format!("Invalid pk \"{id}\" - object does not exist."))
 }
 
 /// `SetDefaultUsernameView`

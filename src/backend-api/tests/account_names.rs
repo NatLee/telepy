@@ -5,7 +5,7 @@
 //! renamed (`account_name`); a bad name already in the database produces no text at all.
 mod common;
 
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
 
 const KEY_A: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq4u5n7tS1kO6o4m3yQ0tYQd6v7Jc5Zq8Hh3n5Vt7Wk device-a";
@@ -171,4 +171,52 @@ async fn a_bad_name_already_in_the_database_reaches_no_config_and_no_script() {
     assert_eq!(app.delete(&format!("/api/reverse/server/usernames/{}", bad_config.id), Some(&owner)).await.status, StatusCode::NO_CONTENT);
     let r = app.get(&format!("/tunnels/server/config/{id}"), Some(&owner)).await;
     assert_eq!(r.json["hosts"].as_array().unwrap().len(), 2, "{}", r.text);
+}
+
+/// 預設帳號只能是這條通道自己的登入帳號：REST 建立 / 更新收到別條通道的帳號 id（或不存在的 id）一律 400，回的錯
+/// 一模一樣，通道的預設帳號不變——否則可以把自己的通道指到別人的帳號，再從顯示預設帳號名稱的地方讀出它叫什麼。
+/// The default account has to be one of the tunnel's own login accounts: REST create / update answer 400 to another
+/// tunnel's account id and to a missing id alike, and the default does not change. Otherwise a tunnel could be pointed
+/// at someone else's account and its name read back wherever the default account is shown.
+#[tokio::test]
+async fn the_default_account_has_to_be_one_of_the_tunnels_own() {
+    const KEY_B: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHq4u5n7tS1kO6o4m3yQ0tYQd6v7Jc5Zq8Hh3n5Vt7Wm device-b";
+    const KEY_C: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJq4u5n7tS1kO6o4m3yQ0tYQd6v7Jc5Zq8Hh3n5Vt7Wn device-c";
+    let app = common::spawn().await;
+    let alice = app.login("alice", "pw").await;
+    app.post("/api/site/settings", Some(&alice), json!({"allow_registration": true})).await;
+    let bob = app.login("bob", "pw").await;
+    let hers = create_tunnel(&app, &alice, "box-a", KEY_A).await;
+    let his = create_tunnel(&app, &bob, "box-b", KEY_B).await;
+    let r = app.post("/api/reverse/server/usernames", Some(&alice), json!({"reverse_server": hers, "username": "secret-svc"})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let her_account = r.json["id"].as_i64().unwrap();
+    let r = app.post("/api/reverse/server/usernames", Some(&bob), json!({"reverse_server": his, "username": "pi"})).await;
+    let his_account = r.json["id"].as_i64().unwrap();
+
+    let default_of = |id: i64| {
+        let app = &app;
+        async move { telepy_server::db::tunnels::by_id(&app.state.db, id).await.unwrap().unwrap().default_username_id }
+    };
+    let wrong = |id: i64| json!({"default_username": [format!("Invalid pk \"{id}\" - object does not exist.")]});
+    // 更新：別人的帳號、不存在的帳號。/ Update: someone else's account, a missing one.
+    for id in [her_account, 999_999] {
+        for method in [Method::PATCH, Method::PUT] {
+            let body = json!({"host_friendly_name": "box-b", "key": KEY_B, "reverse_port": telepy_server::db::tunnels::by_id(&app.state.db, his).await.unwrap().unwrap().reverse_port, "default_username": id});
+            let r = app.request(method.clone(), &format!("/api/reverse/server/keys/{his}"), Some(&bob), Some(body)).await;
+            assert_eq!((r.status, &r.json), (StatusCode::BAD_REQUEST, &wrong(id)), "{method} {id}: {}", r.text);
+        }
+    }
+    assert_eq!(default_of(his).await, None);
+    // 建立：新通道還沒有帳號，給什麼 id 都不收。/ Create: a new tunnel has no accounts, so no id is taken.
+    let r = app.post("/api/reverse/server/keys", Some(&bob), json!({"host_friendly_name": "box-c", "key": KEY_C, "reverse_port": 45678, "default_username": her_account})).await;
+    assert_eq!((r.status, &r.json), (StatusCode::BAD_REQUEST, &wrong(her_account)), "{}", r.text);
+    assert!(telepy_server::db::tunnels::by_name(&app.state.db, "box-c").await.unwrap().is_none(), "nothing was created");
+    // 自己通道的帳號照常，清掉也照常。/ The tunnel's own account still works, and so does clearing it.
+    let r = app.patch(&format!("/api/reverse/server/keys/{his}"), Some(&bob), json!({"default_username": his_account})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(default_of(his).await, Some(his_account));
+    let r = app.patch(&format!("/api/reverse/server/keys/{his}"), Some(&bob), json!({"default_username": null})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(default_of(his).await, None);
 }
