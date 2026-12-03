@@ -97,6 +97,55 @@ class SessionManagerTest(unittest.TestCase):
         # 出 first-run 精靈,此旗標在本容器是零效益、純致命。
         self.assertNotIn("--no-first-run", browser_cmd)
 
+    @mock.patch.object(sm.SessionManager, "_wait_for_ws_port", return_value=True)
+    @mock.patch("session_manager.subprocess.Popen")
+    def test_values_that_reach_a_shell_are_quoted_or_replaced(self, popen, _wait):
+        """首頁 / 語系 / 解析度會進命令列(BROWSER_CMD 最後是 `sh -c`,解析度進 Xkasmvnc 的參數):
+        合法的網址整個包引號,不合格式的值換成預設,任何情況都不會多出一個 shell 字。
+        The homepage, language and geometry reach a command line: a valid URL is quoted whole, a malformed value is
+        replaced by the default, and nothing ever adds a shell word."""
+        import shlex
+        popen.side_effect = lambda *a, **k: _fake_popen()
+        # 合法但帶 shell 字元的網址:原樣到 chromium(一個參數),不是 shell 語法。
+        url = "https://example.com/search?q=a&b=$(id);x=`id`|y"
+        self.mgr.create("socks5://backend:1", geometry="1920x1080", lang="ja-JP", homepage=url)
+        browser_cmd, _env = self._browser_calls(popen)[-1]
+        words = shlex.split(browser_cmd)
+        self.assertEqual(words[-1], url)
+        self.assertEqual(words[0], "chromium")
+        self.assertIn("--lang=ja-JP", words)
+        self.assertIn("--proxy-server=socks5://backend:1", words)
+        self.assertTrue(all(w.startswith("--") for w in words[1:-1]), words)
+        vnc = [" ".join(c[0][0]) for c in popen.call_args_list if self.mgr.vnc_bin in " ".join(c[0][0])][-1]
+        self.assertIn("-geometry 1920x1080 ", vnc)
+        # 不合格式的值:換成預設,攻擊字串哪裡都不出現。/ Malformed values: the defaults, and the payload appears nowhere.
+        popen.reset_mock()
+        popen.side_effect = lambda *a, **k: _fake_popen()
+        self.mgr.create("socks5://backend:1", geometry="1280x720 -rfbport 5900", lang="en; id", homepage="x; id > /tmp/p")
+        browser_cmd, _env = self._browser_calls(popen)[-1]
+        every = " ".join(" ".join(c[0][0]) for c in popen.call_args_list) + browser_cmd
+        for needle in ("id", "rfbport", "/tmp/p"):
+            self.assertNotIn(needle, every.replace("--user-data-dir", "").replace("hsetroot -solid", ""))
+        words = shlex.split(browser_cmd)
+        self.assertEqual(words[-1], "https://www.google.com")
+        self.assertIn(f"--lang={sm.DEFAULT_LANG}", words)
+        vnc = [" ".join(c[0][0]) for c in popen.call_args_list if self.mgr.vnc_bin in " ".join(c[0][0])][-1]
+        self.assertIn(f"-geometry {sm.DEFAULT_GEOMETRY} ", vnc)
+
+    def test_safe_value_helpers(self):
+        for good in ("1280x720", "1920x1080", "800x600", "3840x2160"):
+            self.assertEqual(sm._safe_geometry(good), good)
+        for bad in ("", None, "1280", "1280x", "x720", "0x0", "1280x720x24", "1280x720 -ac", "1280X720", "999999x1"):
+            self.assertEqual(sm._safe_geometry(bad), sm.DEFAULT_GEOMETRY, bad)
+        for good in ("zh-TW", "en-US", "ja", "pt-BR", "zh-Hant-TW"):
+            self.assertEqual(sm._safe_lang(good, "en-US"), good)
+        for bad in ("", None, "en US", "en;id", "$(id)", "-x", "en_US", "a" * 40):
+            self.assertEqual(sm._safe_lang(bad, "en-US"), "en-US", bad)
+        for good in ("https://www.google.com", "http://intranet.local:8080/a?b=1&c=2", "about:blank"):
+            self.assertEqual(sm._safe_homepage(good, "about:blank"), good)
+        for bad in ("", None, "google.com", "file:///etc/passwd", "chrome://inspect", "javascript:alert(1)", "https://a b", "https://a\nb", "https://a\tb", "about:inspect", "https://" + "a" * 3000):
+            self.assertEqual(sm._safe_homepage(bad, "about:blank"), "about:blank", bad)
+
     def test_accept_lang_produces_clean_tags_without_q_values(self):
         self.assertEqual(sm._accept_lang("zh-TW"), "zh-TW,zh,en")
         self.assertEqual(sm._accept_lang("en-US"), "en-US,en")
@@ -320,6 +369,52 @@ class HandlerAuthTest(unittest.TestCase):
         handler.do_POST()
         self.assertEqual(sent["code"], 403)
         mgr.create.assert_not_called()
+
+    def test_token_comparison(self):
+        handler = sm._Handler.__new__(sm._Handler)
+        handler.token = "secret"
+        for sent, ok in (("secret", True), ("secre", False), ("secret ", False), ("", False), ("sécret", False)):
+            handler.headers = {"X-Internal-Token": sent}
+            self.assertEqual(handler._auth_ok(), ok, sent)
+        handler.headers = {}
+        self.assertFalse(handler._auth_ok())
+
+
+class IsolationPolicyTest(unittest.TestCase):
+    """chromium-policy.json 的內容(這裡只看檔案;chromium 實際擋不擋由 tests/isolation_probe.py 在真容器裡量)。
+    The policy file's content (whether chromium really refuses is measured by tests/isolation_probe.py in a container)."""
+
+    def setUp(self):
+        import json
+        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(here, "chromium-policy.json"), encoding="utf-8") as fh:
+            self.policy = json.load(fh)
+
+    def test_container_files_and_other_sessions_are_out_of_reach(self):
+        blocked = self.policy["URLBlocklist"]
+        for pattern in ("file://*", "chrome://*", "devtools://*", "view-source:*", "chrome-untrusted://*", "filesystem:*"):
+            self.assertIn(pattern, blocked)
+        # chrome:// 預設全擋;放行的只有新分頁、瀏覽器自己的介面元件(*.top-chrome:網址列的下拉建議、分頁搜尋)、
+        # 設定 / 歷史 / 書籤。絕不能出現能讀檔或接上別的 session 的網址。
+        # chrome:// is denied by default; only the new tab page, the browser's own UI surfaces and settings /
+        # history / bookmarks are let through, never an address that reads files or reaches another session.
+        self.assertEqual(sorted(self.policy["URLAllowlist"]), ["chrome://bookmarks", "chrome://history", "chrome://new-tab-page", "chrome://newtab", "chrome://settings", "chrome://top-chrome"])
+        for never in ("inspect", "extensions", "flags", "net-export", "version", "policy", "file:", "devtools", "*"):
+            self.assertFalse(any(never in a for a in self.policy["URLAllowlist"]), never)
+        self.assertIs(self.policy["AllowFileSelectionDialogs"], False)
+        self.assertEqual(self.policy["ExtensionInstallBlocklist"], ["*"])
+        self.assertEqual(self.policy["WebRtcIPHandling"], "disable_non_proxied_udp")
+        self.assertEqual(self.policy["DownloadRestrictions"], 3)
+        # 這條會讓 MCP agent 的 DevTools 連線被拒(實測 403)。/ This one refuses the MCP agents' DevTools port (measured).
+        self.assertNotIn("DeveloperToolsAvailability", self.policy)
+
+    def test_the_probe_covers_every_blocked_scheme(self):
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "isolation_probe.py"), encoding="utf-8") as fh:
+            probe = fh.read()
+        for pattern in self.policy["URLBlocklist"]:
+            scheme = pattern.split("*")[0].rstrip("/")
+            self.assertIn('"' + scheme, probe, f"isolation_probe.py has no address for {pattern}")
 
 
 if __name__ == "__main__":
