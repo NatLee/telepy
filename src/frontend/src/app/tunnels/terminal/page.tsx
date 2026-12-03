@@ -32,6 +32,7 @@ import { TerminalConnectPage } from "@/components/tunnels/TerminalConnectPanel";
 import type { TerminalFlowContext } from "@/components/tunnels/TerminalFlow";
 import { terminalPhase } from "@/lib/terminalFlow";
 import { lanAuthFromValue, lanAuthParam } from "@/lib/lanAuth";
+import { takeBrowserStart } from "@/lib/browserStartIntent";
 import { useSavedLogins } from "@/hooks/useSavedLogins";
 import { StatusCard } from "@/components/ui/StatusCard";
 import "xterm/css/xterm.css";
@@ -65,6 +66,10 @@ function TerminalSession({ serverId }: { serverId: string }) {
     const startAccount = searchParams.get("account");
     // 遠端瀏覽器一開就到這個網頁（網路頁的「瀏覽器頁 ↗」：區網主機的網頁）。/ The remote browser starts on this page.
     const browserUrl = searchParams.get("mainView") === "browser" ? searchParams.get("browserUrl") : null;
+    // 網址誰都能寫：只有 Telepy 自己的「瀏覽器頁 ↗」按下去的那一次才不問就開始（`lib/browserStartIntent.ts`）；
+    // 其他來源（別人寄的連結、書籤、重新整理）先問。/ Anyone can write an address: only a click on Telepy's own
+    // "browser page ↗" starts without asking; any other origin (a link from someone, a bookmark, a reload) asks first.
+    const [browserAutoStart] = useState(() => !!browserUrl && takeBrowserStart(serverId, browserUrl));
     // 區網那一跳怎麼登入（網址帶的；物件只建一次，免得 hook 以為目標變了）。/ How the hop logs in (from the URL; one stable object).
     const lanAuthRaw = searchParams.get("lanAuth");
     const lanAuth = useMemo(() => lanAuthFromValue(lanAuthRaw), [lanAuthRaw]);
@@ -270,6 +275,7 @@ function TerminalSession({ serverId }: { serverId: string }) {
                 <TerminalContent
                     tunnelName={tunnelName}
                     browserStartUrl={browserUrl}
+                    browserAutoStart={browserAutoStart}
                     mainView={mainView}
                     setMainView={setMainView}
                     connected={connected}

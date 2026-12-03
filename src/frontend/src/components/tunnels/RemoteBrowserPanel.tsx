@@ -37,7 +37,9 @@ export interface RemoteBrowserPanelProps {
     onActiveChange?: (isActive: boolean) => void;
     /** 一開始要打開的網頁（區網主機的網頁，http / https）；沒給 = 站台設定的首頁。/ The page to open first; none = the site's homepage. */
     startUrl?: string | null;
-    /** 掛上就開始（使用者已經按了「打開」）。/ Start as soon as it mounts (someone already asked to open a page). */
+    /** 掛上就開始（使用者已經按了「打開」）。有 `startUrl` 而這個是 false = 網址是外面帶來的：先顯示要開哪個網頁，
+     *  按了才開始。/ Start as soon as it mounts (someone already asked to open a page). A `startUrl` without this means
+     *  the address came from outside: the page to open is shown first and nothing starts until the button is pressed. */
     autoStart?: boolean;
     /** `n` 每變一次就在同一個瀏覽器開新分頁到 `url`（還在開就排隊，停了就用它重新開始）。
      *  Each new `n` opens `url` in a new tab of this browser (queued while starting; a stopped browser starts on it). */
@@ -150,6 +152,8 @@ export function RemoteBrowserPanel({
     const [notice, setNotice] = useState<string | null>(null);
     // 下次開始時要打開的網頁（一開始的那個，或停掉後又要求的）。/ The page the next start opens.
     const nextUrlRef = useRef<string | null>(startUrl);
+    // 外面帶來、還沒答應的網頁（按「開啟」或「先不要」之後就沒有了）。/ A page asked for from outside, not agreed to yet.
+    const [askedUrl, setAskedUrl] = useState<string | null>(startUrl && !autoStart ? startUrl : null);
     const phaseRef = useRef<RemoteBrowserPhase>("idle");
     // 開著時要求的分頁：連上以後才開。/ Tabs asked for while starting, opened once connected.
     const queuedTabsRef = useRef<string[]>([]);
@@ -568,8 +572,19 @@ export function RemoteBrowserPanel({
     // 「直接開始」永遠是新分頁；失敗後步驟下面的「再試一次」= 同一個網頁再來一次。
     // "Start right away" is always a new tab; "Try again" under the failed steps retries the same page.
     const startDirect = () => {
+        setAskedUrl(null);
         nextUrlRef.current = null;
         void startSession();
+    };
+    // 答應外面帶來的網頁；「先不要」= 當作沒有這個要求。/ Agree to the page asked for from outside; "Not now" drops it.
+    const openAsked = () => {
+        nextUrlRef.current = askedUrl;
+        setAskedUrl(null);
+        void startSession();
+    };
+    const dismissAsked = () => {
+        nextUrlRef.current = null;
+        setAskedUrl(null);
     };
 
     return (
@@ -706,6 +721,21 @@ export function RemoteBrowserPanel({
                                     <Button variant="outline" onClick={() => void startSession()}>{t("browser.tryAgain")}</Button>
                                 </div>
                             </>
+                        )}
+                        {/* 網址帶來的網頁（不是 Telepy 自己的按鈕要的）：先讓人看到要開什麼、從哪裡開，答應了才開始。
+                            A page asked for by the address (not by Telepy's own button): show what would open and from where; nothing starts until agreed. */}
+                        {askedUrl && !error && (
+                            <div className="rounded-lg border border-primary/40 bg-primary/5 px-3 py-3" role="group" aria-label={t("browser.link.title")}>
+                                <h4 className="text-sm font-medium text-foreground">{t("browser.link.title")}</h4>
+                                <p className="mt-1 break-all font-mono text-sm text-foreground">{askedUrl}</p>
+                                <p className="mt-1 text-xs text-muted-foreground">{t("browser.link.body", { username })}</p>
+                                <div className="mt-3 flex flex-wrap gap-2">
+                                    <Button onClick={openAsked} className="gap-1">
+                                        <MonitorPlay size={14} /> {t("browser.link.open")}
+                                    </Button>
+                                    <Button variant="ghost" onClick={dismissAsked}>{t("browser.link.dismiss")}</Button>
+                                </div>
+                            </div>
                         )}
                         {/* 兩種開始方式，二選一：直接開始（新分頁），或點裝置上的一個 port。dock 裡（bare）只有第一種。
                             Two ways to start, either one: right away (a new tab), or by clicking a port on the device. The dock (bare) has only the first. */}

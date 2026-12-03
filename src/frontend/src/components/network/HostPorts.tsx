@@ -29,6 +29,7 @@ import { isOwn } from "@/lib/lanChanges";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { cn } from "@/lib/utils";
 import type { TranslationKey } from "@/locales/en";
+import { rememberBrowserStart } from "@/lib/browserStartIntent";
 import type { LanHost, TopologyTunnel } from "@/types/lan";
 
 const INPUT_ERROR: Record<WebInputError, TranslationKey> = {
@@ -66,7 +67,7 @@ export function WebOpenPair({ url, tunnel, deviceUser, disabled, reason, onOpenH
                 </Button>
             ) : (
                 <Button size={size} variant="outline" asChild className="-ml-px rounded-l-none">
-                    <Link href={lanWebPageUrl(tunnel, url, deviceUser)} prefetch={false} target="_blank" rel="noopener" onClick={onNavigate} title={t("network.web.pageHint")} aria-label={t("network.web.page")}>
+                    <Link href={lanWebPageUrl(tunnel, url, deviceUser)} prefetch={false} target="_blank" rel="noopener" onClick={() => { rememberBrowserStart(tunnel.id, url); onNavigate?.(); }} onAuxClick={() => rememberBrowserStart(tunnel.id, url)} title={t("network.web.pageHint")} aria-label={t("network.web.page")}>
                         <ExternalLink size={14} />
                     </Link>
                 </Button>
