@@ -16,6 +16,7 @@
 
 pub mod greeting;
 pub mod peers;
+pub mod preauth;
 pub mod proxy_protocol;
 
 use std::collections::{HashMap, HashSet};
@@ -149,6 +150,10 @@ pub struct Gateway {
     /// 所有活著的連線（含握手中、未認證的）；連線上限看這個，不然沒認證的連線不受限。
     /// Every live connection, authenticated or not; the connection limit counts these.
     live: AtomicUsize,
+    /// 還沒認證的連線的額度（每個來源與全部）。/ The allowance for unauthenticated connections (per source and overall).
+    preauth: Arc<preauth::Preauth>,
+    /// 認證前事件的節流：每個來源每分鐘只記前幾筆。/ The throttle on pre-authentication events.
+    noise: preauth::NoiseGate,
     next_id: AtomicU64,
     log: Mutex<Option<tokio::fs::File>>,
     event_counter: AtomicU64,
@@ -229,6 +234,8 @@ impl Gateway {
         Self {
             server_config: server_config(keys),
             geoip: Arc::new(crate::geoip::GeoIp::load(&config.geoip_dir)),
+            preauth: preauth::Preauth::new(config.gateway_preauth_per_source, config.gateway_preauth_max),
+            noise: preauth::NoiseGate::default(),
             config,
             db,
             status,
@@ -254,6 +261,28 @@ impl Gateway {
     /// gateway 看到的來源位址（送過 PROXY header 的在前）與從何時開始記。/ The addresses seen (header senders first) and since when.
     pub fn peer_stats(&self) -> (Vec<(std::net::IpAddr, peers::PeerSeen)>, chrono::DateTime<chrono::Utc>) {
         (self.peers.snapshot(), self.started_at)
+    }
+
+    /// 認證前的事件（沒認證就關掉、用錯使用者名稱、額度滿了被拒）：誰都能不登入就製造，所以每個來源每分鐘只記前幾筆、
+    /// 全部來源加起來也有上限（[`preauth::NoiseGate`]）；略過的在下一分鐘用一筆摘要帶過。稽核表有保留量，不這樣的話
+    /// 灌一陣子就把別的事件擠掉，也一直占著資料庫唯一的寫入連線。
+    /// An event from before authentication (closed unauthenticated, a wrong user name, refused over the allowance).
+    /// Anyone can cause these without signing in, so only the first few per source per minute are recorded, with a
+    /// bound over all sources; the skipped ones are summed up in one line the next minute. The audit table has a
+    /// retention cap: otherwise a flood pushes other events out and keeps the single database writer busy.
+    pub async fn preauth_event(&self, kind: &str, peer: SocketAddr, message: String) {
+        let noted = self.noise.note(peer.ip(), Instant::now());
+        if let Some((skipped, sources)) = noted.summary {
+            self.event("preauth_close", None, None, None, preauth::summary_line(skipped, sources)).await;
+        }
+        if noted.record {
+            self.event(kind, Some(peer), None, None, message).await;
+        }
+    }
+
+    /// （還沒認證的連線數, 來源數）。/ (unauthenticated connections, sources).
+    pub fn preauth_counts(&self) -> (usize, usize) {
+        self.preauth.counts()
     }
 
     /// 結構化事件：寫進 `telepy_gateway_event`（Logs 頁 / API 的來源），同時以 sshd 風格附加到
@@ -846,6 +875,9 @@ pub struct GatewayHandler {
     authed: Arc<AtomicBool>,
     /// 開著的招呼 channel → 有沒有要過 pty。/ Open greeting channels → whether a pty was asked for.
     greetings: HashMap<ChannelId, bool>,
+    /// 「還沒認證」的位置：認證成功時還回去，否則連線結束（handler 被 drop）時還。
+    /// The unauthenticated slot: given back on authentication, else when the connection ends (the handler drops).
+    preauth_slot: Option<preauth::Slot>,
 }
 
 /// 一條連線最多同時開幾個招呼 channel。/ Greeting channels open at once per connection.
@@ -885,7 +917,7 @@ impl Handler for GatewayHandler {
 
     async fn auth_publickey_offered(&mut self, user: &str, key: &russh::keys::PublicKey) -> Result<Auth, Self::Error> {
         if user != self.gw.config.gateway_user {
-            self.gw.event("invalid_user", Some(self.peer), None, None, format!("Invalid user {user} from {} port {}", self.peer.ip(), self.peer.port())).await;
+            self.gw.preauth_event("invalid_user", self.peer, format!("Invalid user {user} from {} port {}", self.peer.ip(), self.peer.port())).await;
             return Ok(Auth::reject());
         }
         let bare = bare_key(key)?;
@@ -922,6 +954,8 @@ impl Handler for GatewayHandler {
 
     async fn auth_succeeded(&mut self, _session: &mut Session) -> Result<(), Self::Error> {
         self.authed.store(true, Ordering::SeqCst);
+        // 認證過了：把「還沒認證」的位置還回去。/ Authenticated: give the unauthenticated slot back.
+        self.preauth_slot.take();
         if let Some(id) = &self.identity {
             self.gw.conns.insert(self.conn_id, ConnInfo { peer: self.peer, identity: id.clone(), since: crate::util::now_db(), transport: self.transport });
         }
@@ -1189,7 +1223,7 @@ impl Drop for GatewayHandler {
                         gw.remember_endpoint(new_conn, p).await;
                     }
                 } else {
-                    gw.event("preauth_close", Some(peer), None, None, format!("Connection closed by authenticating user {user} {} port {} [preauth]", peer.ip(), peer.port())).await;
+                    gw.preauth_event("preauth_close", peer, format!("Connection closed by authenticating user {user} {} port {} [preauth]", peer.ip(), peer.port())).await;
                 }
             });
         }
@@ -1256,12 +1290,12 @@ async fn handle_connection(gw: Arc<Gateway>, mut stream: TcpStream, peer: Socket
             }
             Ok(Err(e)) => {
                 let message = format!("Refused connection from {} port {}: bad PROXY protocol header: {e}", peer.ip(), peer.port());
-                gw.event("refused_proxy", Some(peer), None, None, message).await;
+                gw.preauth_event("refused_proxy", peer, message).await;
                 return;
             }
             Err(_) => {
                 let message = format!("Refused connection from {} port {}: incomplete PROXY protocol header after {}s", peer.ip(), peer.port(), PROXY_HEADER_TIMEOUT.as_secs());
-                gw.event("refused_proxy", Some(peer), None, None, message).await;
+                gw.preauth_event("refused_proxy", peer, message).await;
                 return;
             }
         },
@@ -1276,15 +1310,28 @@ pub async fn serve<S>(gw: Arc<Gateway>, stream: S, peer: SocketAddr, transport: 
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
+    // 還沒認證的連線有自己的額度（每個來源、全部），滿了就在這裡丟掉——在握手之前，也不佔已認證連線的上限。
+    // Unauthenticated connections have an allowance of their own (per source and overall); over it the connection is
+    // dropped here, before any handshake, and never against the limit authenticated connections live under.
+    let preauth_slot = match gw.preauth.admit(peer.ip(), rand::random::<f64>()) {
+        Ok(slot) => slot,
+        Err(refusal) => {
+            gw.preauth_event("preauth_close", peer, format!("Refused connection from {} port {}: {} [preauth]", peer.ip(), peer.port(), refusal.reason())).await;
+            return;
+        }
+    };
     let conn_id = gw.next_id.fetch_add(1, Ordering::SeqCst);
     let authed = Arc::new(AtomicBool::new(false));
     // `live` 在 GatewayHandler::drop 歸還，握手失敗 / 逾時時 handler 也會被 drop。/ Released in GatewayHandler::drop.
     gw.live.fetch_add(1, Ordering::SeqCst);
-    let handler = GatewayHandler { gw: gw.clone(), conn_id, peer, transport, identity: None, offered: None, key_desc: String::new(), authed: authed.clone(), greetings: HashMap::new() };
+    let handler = GatewayHandler { gw: gw.clone(), conn_id, peer, transport, identity: None, offered: None, key_desc: String::new(), authed: authed.clone(), greetings: HashMap::new(), preauth_slot: Some(preauth_slot) };
     let grace = gw.config.gateway_login_grace;
-    // 握手（版本交換 + KEX）也受 LoginGraceTime 約束：連上來不講話的連線不能無限期占位。
-    // The handshake is bounded by the login grace time too, so an idle pre-KEX connection cannot hold a slot forever.
-    let session = match tokio::time::timeout(grace, server::run_stream(gw.server_config.clone(), stream, handler)).await {
+    // `run_stream` 等的是對方的 SSH 版本那一行：真的 ssh 一連上就送，所以這裡給的時間短（`GATEWAY_BANNER_SECS`），
+    // 連上來不講話的連線很快就讓出位置；之後的金鑰交換與認證由下面的 LoginGraceTime 管。
+    // `run_stream` waits for the peer's SSH version line, which a real ssh sends at once, so the wait is short
+    // (`GATEWAY_BANNER_SECS`) and a silent connection gives its place up quickly; the key exchange and the
+    // authentication after it are bounded by the login grace time below.
+    let session = match tokio::time::timeout(gw.config.gateway_banner_timeout.min(grace), server::run_stream(gw.server_config.clone(), stream, handler)).await {
         Ok(Ok(s)) => s,
         Ok(Err(e)) => {
             tracing::debug!(%peer, error = %e, "gateway: handshake failed");
