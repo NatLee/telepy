@@ -46,6 +46,13 @@ pub struct SiteSettings {
     pub api_token_allow_never: bool,
     /// 機器 token 可以選「不會到期」嗎（`api_token_max_days` > 0 時一律不行）。/ Whether a machine token may never expire.
     pub machine_token_allow_never: bool,
+    /// API 呼叫紀錄：每個憑證（一把 token / 一個登入）留幾列明細。/ The API call log: detail rows kept per credential (a token or a sign-in).
+    pub api_call_rows_per_credential: i64,
+    /// API 呼叫紀錄：全站最多幾列明細（最後防線；實際用的不會低於每個憑證的上限，見 `api_call_caps`）。
+    /// The API call log: detail rows site-wide at most (the backstop; never used below the per-credential cap, see `api_call_caps`).
+    pub api_call_rows_total: i64,
+    /// API 呼叫紀錄：每小時統計留幾天。/ The API call log: days the hourly counts are kept.
+    pub api_call_hourly_days: i64,
     pub desktop_enabled: bool,
     pub desktop_max_sessions: i64,
     pub desktop_session_idle_timeout: i64,
@@ -133,6 +140,9 @@ pub const FIELDS: &[&str] = &[
     "api_token_max_days",
     "api_token_allow_never",
     "machine_token_allow_never",
+    "api_call_rows_per_credential",
+    "api_call_rows_total",
+    "api_call_hourly_days",
     "desktop_enabled",
     "desktop_max_sessions",
     "desktop_session_idle_timeout",
@@ -174,7 +184,7 @@ pub const FIELDS: &[&str] = &[
 const COLS: &str = "id, allow_registration, valid_register_domains, remote_browser_session_idle_timeout, \
     remote_browser_max_sessions, remote_browser_geometry, remote_browser_ssh_timeout, remote_browser_ssh_attempts, \
     remote_browser_kasm_create_timeout, remote_browser_homepage, remote_browser_language, ai_session_idle_timeout, \
-    ai_session_max_lifetime, ai_max_sessions_per_user, lan_scan_enabled, device_ip_lookup_url, lan_scan_user_agent, carrier_auto_update, proxy_enabled, proxy_max_connections, datasets_auto_update, notify_user_webhooks, notify_private_targets, notify_max_webhooks, user_key_max_days, api_token_max_days, api_token_allow_never, machine_token_allow_never, \
+    ai_session_max_lifetime, ai_max_sessions_per_user, lan_scan_enabled, device_ip_lookup_url, lan_scan_user_agent, carrier_auto_update, proxy_enabled, proxy_max_connections, datasets_auto_update, notify_user_webhooks, notify_private_targets, notify_max_webhooks, user_key_max_days, api_token_max_days, api_token_allow_never, machine_token_allow_never, api_call_rows_per_credential, api_call_rows_total, api_call_hourly_days, \
     desktop_enabled, desktop_max_sessions, desktop_session_idle_timeout, desktop_clipboard, desktop_max_resolution, desktop_file_transfer, mfa_require_totp, mfa_require_passkey, recording_retention_days, command_approval_timeout, signin_lifetime, signin_access_lifetime, signin_max_failures, signin_lockout_minutes, terminal_detach_max_secs, \
     signin_page_style, signin_oauth_style, signin_page_message, signin_cli_style, signin_consent_style, \
     client_ip_hops, client_ip_header, client_ip_cloudflare, server_device_probe, \
@@ -218,6 +228,15 @@ pub async fn update_field(db: &Db, field: &str, value: SettingValue) -> sqlx::Re
 }
 
 impl SiteSettings {
+    /// 呼叫紀錄實際用的上限：(每個憑證的列數, 全站的列數, 每小時統計的天數)。全站的不會低於每個憑證的——不然一個憑證
+    /// 還沒到自己的上限就先被全站的砍掉。/ The call log's caps as used: (rows per credential, rows site-wide, days of hourly
+    /// counts). The site-wide one is never below the per-credential one, or a single credential would be cut before
+    /// reaching its own cap.
+    pub fn api_call_caps(&self) -> crate::db::api_calls::Caps {
+        let per_credential = self.api_call_rows_per_credential.max(1);
+        crate::db::api_calls::Caps { per_credential, total: self.api_call_rows_total.max(per_credential), hourly_days: self.api_call_hourly_days.max(1) }
+    }
+
     /// 註冊 email 網域白名單；空白時退回預設。/ Registration domain allowlist with fallback.
     pub fn register_domains(&self, fallback: &[String]) -> Vec<String> {
         let list: Vec<String> = self

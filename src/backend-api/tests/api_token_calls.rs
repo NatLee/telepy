@@ -145,6 +145,20 @@ async fn token_calls_are_logged_and_scoped() {
     let top = s.json["routes"].as_array().unwrap();
     assert!(top.iter().any(|r| r["route"] == "/api/reverse/server/dashboard" && r["calls"].as_i64().unwrap() >= 1) && top[0]["avg_ms"].is_i64(), "{}", s.text);
     assert!(s.json["totals"]["errors"].as_i64().unwrap() >= 1, "the refused DELETE counts as an error: {}", s.text);
+    // 上限是站台設定：預設 20000 / 500000 / 400，範圍外不收；改了之後統計回的就是新的，管理員另外看得到全站到上限了沒。
+    // The caps are site settings: 20000 / 500000 / 400 by default, out-of-range values are refused; a change shows in the stats, and admins also see whether the site-wide cap is reached.
+    let v = app.get("/api/site/settings", Some(&admin)).await.json["values"].clone();
+    assert_eq!((v["api_call_rows_per_credential"].as_i64(), v["api_call_rows_total"].as_i64(), v["api_call_hourly_days"].as_i64()), (Some(20_000), Some(500_000), Some(400)));
+    for bad in [json!({"api_call_rows_per_credential": 999}), json!({"api_call_rows_total": 9_999}), json!({"api_call_hourly_days": 29}), json!({"api_call_hourly_days": 3651})] {
+        assert_eq!(app.post("/api/site/settings", Some(&admin), bad.clone()).await.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let r = app.post("/api/site/settings", Some(&admin), json!({"api_call_rows_per_credential": 1000, "api_call_hourly_days": 60})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let s = app.get(&format!("/api/auth/tokens/calls/stats?token_id={read_id}&days=9999"), Some(&admin)).await;
+    assert_eq!((s.json["limits"]["rows_per_credential"].as_i64(), s.json["limits"]["rows_total"].as_i64(), s.json["limits"]["hourly_days"].as_i64(), s.json["days"].as_i64()), (Some(1000), Some(500_000), Some(60), Some(60)), "{}", s.text);
+    assert_eq!((s.json["detail"]["full"].as_bool(), s.json["site"]["full"].as_bool()), (Some(false), Some(false)), "{}", s.text);
+    assert!(s.json["site"]["rows"].as_i64().unwrap() >= of_read, "{}", s.text);
+    assert!(app.get("/api/auth/tokens/calls/stats", Some(&bob)).await.json["site"].is_null(), "the site-wide state is the admins' to see");
     // 建立 / 撤銷仍然只限網頁登入。/ Create and revoke stay web-only.
     let r = app.post("/api/auth/tokens", Some(&bob_tok), json!({"name": "x", "scopes": ["tunnels:read"], "expires_at": in_days(1)})).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("token_route")));

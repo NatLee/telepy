@@ -321,16 +321,17 @@ pub const STATS_TOP_ROUTES: i64 = 8;
     ("grant_id" = Option<i64>, Query, description = "Only one connected app (OAuth grant)"),
     ("user_id" = Option<i64>, Query, description = "Only one person (needs scope=all)"),
     ("username" = Option<String>, Query, description = "Only one person, by username (needs scope=all)"),
-    ("days" = Option<i64>, Query, description = "How many days back (default 30, 1 to 400)"),
+    ("days" = Option<i64>, Query, description = "How many days back (default 30; at most the days the hourly counts are kept, 400 by default)"),
 ), responses(
-    (status = 200, description = "{days, hours: [{hour, calls, errors}] (UTC hours that had calls, oldest first), totals {calls, errors}, routes: [{method, route, calls, errors, avg_ms, max_ms}] (busiest first), limits {rows_per_credential, detail_days, hourly_days}, detail: {rows, oldest_at} | null}", body = Object),
+    (status = 200, description = "{days, hours: [{hour, calls, errors}] (UTC hours that had calls, oldest first), totals {calls, errors}, routes: [{method, route, calls, errors, avg_ms, max_ms}] (busiest first), limits {rows_per_credential, rows_total, detail_days, hourly_days} (the site settings in force), detail: {rows, oldest_at, full} | null, site: {rows, full} | null (admins)}", body = Object),
     (status = 400, body = super::schemas::ErrorBody),
     (status = 403, description = "admin_only (scope=all without being an admin)", body = super::schemas::ErrorBody),
 ))]
 async fn call_stats(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegated, Query(q): Query<StatsQuery>) -> ApiResult<Json<Value>> {
-    use db::api_calls::{Cred, StatsFilter, HOURLY_DAYS, ROWS_PER_CREDENTIAL};
+    use db::api_calls::{Cred, StatsFilter};
+    let caps = db::settings::get_solo(&state.db).await?.api_call_caps();
     let (_, user_id, also_token_ids) = call_scope(&state, &me, &d, q.scope.as_deref(), q.user_id, q.username.as_deref()).await?;
-    let days = q.days.unwrap_or(STATS_DEFAULT_DAYS).clamp(1, HOURLY_DAYS);
+    let days = q.days.unwrap_or(STATS_DEFAULT_DAYS).clamp(1, caps.hourly_days);
     let cred = q.token_id.map(Cred::Token).or(q.grant_id.map(Cred::Grant));
     let since = db_time(chrono::Utc::now() - chrono::Duration::days(days));
     let filter = StatsFilter { user_id, also_token_ids, cred, since_hour: db::api_calls::hour_of(&since).to_string() };
@@ -341,7 +342,8 @@ async fn call_stats(State(state): State<AppState>, AuthUser(me): AuthUser, d: De
     let detail = match cred {
         Some(c) if !hours.is_empty() => {
             let (rows, oldest) = db::api_calls::detail_span(&state.db, c).await?;
-            json!({ "rows": rows, "oldest_at": opt_db_to_iso_utc_z(&oldest) })
+            // `full` = 已經到上限：更舊的成功讀取正在被清掉。/ `full` = at its cap: older successful reads are being dropped.
+            json!({ "rows": rows, "oldest_at": opt_db_to_iso_utc_z(&oldest), "full": rows >= caps.per_credential })
         }
         _ => Value::Null,
     };
@@ -351,8 +353,11 @@ async fn call_stats(State(state): State<AppState>, AuthUser(me): AuthUser, d: De
         "hours": hours.iter().map(|(hour, calls, errors)| json!({ "hour": format!("{}:00:00Z", hour.replacen(' ', "T", 1)), "calls": calls, "errors": errors })).collect::<Vec<_>>(),
         "totals": { "calls": calls, "errors": errors },
         "routes": routes.iter().map(|r| json!({ "method": r.method, "route": r.route, "calls": r.calls, "errors": r.errors, "avg_ms": if r.calls > 0 { r.duration_ms / r.calls } else { 0 }, "max_ms": r.max_ms })).collect::<Vec<_>>(),
-        "limits": { "rows_per_credential": ROWS_PER_CREDENTIAL, "detail_days": crate::db::retention::IP_RETENTION_DAYS, "hourly_days": HOURLY_DAYS },
+        "limits": { "rows_per_credential": caps.per_credential, "rows_total": caps.total, "detail_days": crate::db::retention::IP_RETENTION_DAYS, "hourly_days": caps.hourly_days },
         "detail": detail,
+        // 全站明細到上限了嗎（管理員才看得到）：到了的話最舊的明細不分是誰的都在被清，每個憑證自己的上限就不保證了。
+        // Whether the site-wide cap is reached (admins only): once it is, the oldest rows go whoever they belong to, and the per-credential caps no longer hold.
+        "site": if me.is_superuser { let rows = db::api_calls::total_rows(&state.db).await?; json!({ "rows": rows, "full": rows >= caps.total }) } else { Value::Null },
     })))
 }
 

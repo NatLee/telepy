@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 
 pub use crate::db::api_calls::NewCall;
-use crate::db::api_calls::{Cred, ROWS_PER_CREDENTIAL};
+use crate::db::api_calls::Cred;
 use crate::db::Db;
 
 /// channel 容量。/ Channel capacity.
@@ -69,9 +69,9 @@ impl ApiCalls {
     }
 }
 
-/// 寫一批。每跨過 1000 列修剪一次：這段期間寫過的每個憑證各自修剪（`ROWS_PER_CREDENTIAL`），再做全站的最後防線。
+/// 寫一批。每跨過 1000 列修剪一次：這段期間寫過的每個憑證各自修剪（站台設定的上限），再做全站的最後防線。
 /// Write a batch. Every 1000 rows it trims: each credential written since the last trim on its own
-/// (`ROWS_PER_CREDENTIAL`), then the site-wide backstop.
+/// (the site setting), then the site-wide backstop.
 async fn write(db: &Db, batch: &mut Vec<NewCall>, touched: &mut HashSet<Cred>) {
     if batch.is_empty() {
         return;
@@ -80,12 +80,14 @@ async fn write(db: &Db, batch: &mut Vec<NewCall>, touched: &mut HashSet<Cred>) {
     match crate::db::api_calls::insert_batch(db, batch).await {
         Ok(max) => {
             if max / 1000 != (max - batch.len() as i64) / 1000 {
+                // 上限是站台設定：每次修剪讀一次。/ The caps are site settings: read once per trim.
+                let caps = crate::db::settings::get_solo(db).await.map(|s| s.api_call_caps()).unwrap_or_default();
                 for cred in touched.drain() {
-                    if let Err(e) = crate::db::api_calls::trim_credential(db, cred, ROWS_PER_CREDENTIAL).await {
+                    if let Err(e) = crate::db::api_calls::trim_credential(db, cred, caps.per_credential).await {
                         tracing::warn!(error = %e, "cannot trim a credential's API call log");
                     }
                 }
-                if let Err(e) = crate::db::api_calls::trim(db, max).await {
+                if let Err(e) = crate::db::api_calls::trim(db, caps.total).await {
                     tracing::warn!(error = %e, "cannot trim the API call log");
                 }
             }
