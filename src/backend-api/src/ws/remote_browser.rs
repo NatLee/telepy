@@ -85,8 +85,10 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
         close_with(&mut socket, code, crate::features::Feature::RemoteBrowser.id()).await;
         return;
     }
-    let Some(session) = state.remote_browser.get(&session_id) else {
-        tracing::warn!(session_id, "remote-browser(vnc): unknown session");
+    // 只有開這個 session 的人接得上：session id 不是通行證，別人的跟不存在的一樣。
+    // Only whoever started the session may attach: its id is not a pass, and someone else's looks like a missing one.
+    let Some(session) = state.remote_browser.get_own(&session_id, user.id) else {
+        tracing::warn!(session_id, user = %user.username, "remote-browser(vnc): unknown session, or not this person's");
         close(&mut socket, 4404).await;
         return;
     };

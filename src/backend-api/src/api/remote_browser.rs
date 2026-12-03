@@ -68,7 +68,7 @@ async fn start(State(state): State<AppState>, AuthUser(user): AuthUser, headers:
     // 這個上限，雙向一律開著。/ The clipboard follows the remote desktop's rule: the site setting is the ceiling, the
     // person's setting the choice, the narrower wins. The remote browser used to ignore the ceiling: both ways, always.
     let clipboard = crate::remote_browser::clipboard_for(&state.db, user.id).await?;
-    match state.remote_browser.start_observed(&state, &username, tunnel.reverse_port, id, url, clipboard, on).await {
+    match state.remote_browser.start_observed(&state, user.id, &username, tunnel.reverse_port, id, url, clipboard, on).await {
         Ok(v) => Ok(Json(v)),
         Err(StartError::Coded { message, code }) => Err(ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": message, "code": code }))),
         Err(StartError::Other(message)) => Err(ApiError::internal(message)),
@@ -142,8 +142,10 @@ async fn ports(State(state): State<AppState>, AuthUser(user): AuthUser, headers:
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/remote-browser/{sid}/stop", tag = "Remote Browser", security(("bearer" = [])), params(("sid" = String, Path, description = "Session id")), responses((status = 200, body = super::schemas::Status), (status = 404, body = super::schemas::ErrorBody)))]
-async fn stop(State(state): State<AppState>, _user: AuthUser, Path(sid): Path<String>) -> ApiResult<Json<Value>> {
-    if state.remote_browser.stop(&state.db, &sid).await {
+async fn stop(State(state): State<AppState>, AuthUser(user): AuthUser, Path(sid): Path<String>) -> ApiResult<Json<Value>> {
+    // 只有開這個 session 的人；別人的回一樣的 404（管理員要關別人的走進行中的 session 清單）。
+    // Only whoever started it; someone else's answers the same 404 (admins end other people's from the live sessions list).
+    if state.remote_browser.get_own(&sid, user.id).is_some() && state.remote_browser.stop(&state.db, &sid).await {
         Ok(Json(json!({ "status": "success" })))
     } else {
         Err(ApiError::not_found("Session not found"))
@@ -156,7 +158,7 @@ async fn stop(State(state): State<AppState>, _user: AuthUser, Path(sid): Path<St
 /// someone who may still use the session: sees the tunnel and still has its device account (the WebSocket's rule).
 #[utoipa::path(post, path = "/api/reverse/server/remote-browser/{sid}/open", tag = "Remote Browser", security(("bearer" = [])), params(("sid" = String, Path, description = "Session id")), request_body = super::schemas::RemoteBrowserOpenRequest, responses((status = 200, description = "The new tab", body = super::schemas::RemoteBrowserTab), (status = 400, description = "code = bad_url", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 502, description = "code = browser_action_failed", body = super::schemas::ErrorBody)))]
 async fn open_tab(State(state): State<AppState>, AuthUser(user): AuthUser, Path(sid): Path<String>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    let session = state.remote_browser.get(&sid).ok_or_else(|| ApiError::not_found("Session not found"))?;
+    let session = state.remote_browser.get_own(&sid, user.id).ok_or_else(|| ApiError::not_found("Session not found"))?;
     let tunnel = db::tunnels::by_id(&state.db, session.server_id).await?.ok_or_else(|| ApiError::not_found("Session not found"))?;
     if !permissions::check_access(&state.db, user.id, &tunnel, Permission::View).await? {
         return Err(ApiError::not_found("Session not found"));
@@ -173,8 +175,8 @@ async fn open_tab(State(state): State<AppState>, AuthUser(user): AuthUser, Path(
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/remote-browser/{sid}/ping", tag = "Remote Browser", security(("bearer" = [])), params(("sid" = String, Path, description = "Session id")), responses((status = 200, description = "Session alive (TTL refreshed)", body = super::schemas::Status), (status = 404, description = "Unknown or dead session (reaped)", body = super::schemas::ErrorBody)))]
-async fn ping(State(state): State<AppState>, _user: AuthUser, Path(sid): Path<String>) -> ApiResult<Json<Value>> {
-    if state.remote_browser.ping(&state.db, &sid).await {
+async fn ping(State(state): State<AppState>, AuthUser(user): AuthUser, Path(sid): Path<String>) -> ApiResult<Json<Value>> {
+    if state.remote_browser.get_own(&sid, user.id).is_some() && state.remote_browser.ping(&state.db, &sid).await {
         Ok(Json(json!({ "status": "ok" })))
     } else {
         Err(ApiError::not_found("Session not found"))

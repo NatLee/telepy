@@ -169,7 +169,7 @@ pub async fn open(state: &AppState, p: &McpPrincipal, req: OpenBrowserRequest) -
     let clipboard = crate::remote_browser::clipboard_for(&state.db, p.user.id).await.map_err(db_err)?;
     let started = state
         .remote_browser
-        .start(state, &username, tunnel.reverse_port, tunnel.id, clipboard)
+        .start(state, p.user.id, &username, tunnel.reverse_port, tunnel.id, clipboard)
         .await
         .map_err(|e| format!("Cannot start a remote browser through '{}': {e}", tunnel.host_friendly_name))?;
     let rb_session_id = started.get("session_id").and_then(Value::as_str).unwrap_or_default().to_string();
