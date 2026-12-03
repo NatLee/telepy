@@ -1,9 +1,9 @@
 /**
- * 機器 token（屬於一條通道、不屬於任何人的 API token）的純函式：型別、能勾的 scope、哪些 scope 會走出這台裝置、
+ * 機器 token（屬於一條通道、不屬於任何人的 API token）的純函式：型別、能勾的 scope、每個 scope 到得了哪裡（裝置、它的區網、網際網路）、
  * 說明圖的兩條路（個人 token / 機器 token）在「建立的人離開」與「通道刪除」時各自怎麼樣、外部系統的用法範例。
  * `machineTokens.test.ts` 有測試。
  * Pure helpers for machine tokens (API tokens that belong to one tunnel, not to a person): the types, the scopes on
- * offer, which of them reach beyond the device, the explainer's two lanes (a personal token / a machine token) when
+ * offer, how far each of them reaches (the device, its network, the internet), the explainer's two lanes (a personal token / a machine token) when
  * the person who made it leaves and when the tunnel is deleted, and the examples for the external system.
  */
 import type { ApiToken, TokenLimits } from "./apiTokens.ts";
@@ -52,12 +52,25 @@ export function toggleMachineScope(all: readonly string[], selected: readonly st
     return all.filter(want);
 }
 
-/** 會從這台裝置再往外走的 scope（區網、網際網路）。/ Scopes that go on from the device (its network, the internet). */
-export const BEYOND_DEVICE_SCOPES: readonly string[] = ["network:scan", "browser:use", "proxy:use"];
+/** 這個 scope 會讓 token 從裝置再往外到哪裡：區網，或區網加網際網路。沒列的只到裝置為止。
+ *  How far past the device a scope lets the token go: its network, or its network and the internet. Unlisted = the device only. */
+export const SCOPE_REACH: Readonly<Record<string, "lan" | "internet">> = { "network:scan": "lan", "browser:use": "internet", "proxy:use": "internet" };
 
-/** 勾了哪些會走出裝置的 scope（建立對話框據此提醒）。/ The ticked scopes that reach beyond the device (the dialog warns on them). */
-export function beyondDevice(scopes: readonly string[]): string[] {
-    return BEYOND_DEVICE_SCOPES.filter((s) => scopes.includes(s));
+export interface MachineReach {
+    /** 裝置這一站：只看得到狀態，還是會用帳號登入。/ The device stop: status only, or a login as the account. */
+    device: "view" | "login";
+    lan: boolean;
+    internet: boolean;
+}
+
+/** 勾的 scope 合起來到得了哪裡（建立對話框的路徑圖）。/ Where the ticked scopes reach together (the create dialog's path diagram). */
+export function machineReach(scopes: readonly string[]): MachineReach {
+    const beyond = scopes.map((s) => SCOPE_REACH[s]).filter(Boolean);
+    return {
+        device: scopes.some((s) => !MACHINE_REQUIRED_SCOPES.includes(s)) ? "login" : "view",
+        lan: beyond.length > 0,
+        internet: beyond.includes("internet"),
+    };
 }
 
 /** 建立時先選哪個帳號：通道的預設帳號，否則唯一的那個，否則還沒選。/ The account picked first: the tunnel's default, else the only one, else none. */

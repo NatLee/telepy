@@ -1,10 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { beyondDevice, filterAccounts, firstAccount, machineExamples, machineLanes, shellWord, toggleMachineScope } from "./machineTokens.ts";
+import { filterAccounts, firstAccount, machineExamples, machineLanes, machineReach, shellWord, toggleMachineScope } from "./machineTokens.ts";
 
-test("scopes that reach beyond the device are named, in a stable order", () => {
-    assert.deepEqual(beyondDevice(["tunnels:read", "ssh:exec"]), []);
-    assert.deepEqual(beyondDevice(["proxy:use", "ssh:exec", "network:scan"]), ["network:scan", "proxy:use"]);
+test("the ticked scopes say how far the token reaches", () => {
+    assert.deepEqual(machineReach(["tunnels:read"]), { device: "view", lan: false, internet: false });
+    assert.deepEqual(machineReach(["tunnels:read", "ssh:exec"]), { device: "login", lan: false, internet: false });
+    assert.deepEqual(machineReach(["tunnels:read", "network:scan"]), { device: "login", lan: true, internet: false });
+    assert.deepEqual(machineReach(["tunnels:read", "ssh:files", "proxy:use"]), { device: "login", lan: true, internet: true });
+    assert.deepEqual(machineReach(["browser:use"]), { device: "login", lan: true, internet: true });
 });
 
 test("the first account is the tunnel's default, else the only one", () => {

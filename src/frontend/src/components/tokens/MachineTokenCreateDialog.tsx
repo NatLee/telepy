@@ -2,11 +2,13 @@
 
 /**
  * 建立機器 token：名稱、裝置上的帳號（只能用這一個；帳號多時 `AccountPicker` 可搜尋、可換頁）、scope（「查看通道」一定有、
- * 不能取消；沒有「管理通道」；勾了會走出裝置的 scope 會提醒）、
+ * 不能取消；沒有「管理通道」；文字是機器 token 自己的版本；會從裝置再往外連的 scope 在那一列寫明連到哪裡）、
+ * 路徑圖 `MachineReach`（這把 token 到得了哪裡，跟著表單即時變；寬的時候在表單右邊一欄，窄的時候在權限下面）、
  * 到期（跟個人 token 同一個欄位，規則來自這條通道的 `limits`）。建立後換成「現在就複製」的畫面：祕密只顯示這一次，
  * 下面是外部系統的三種用法（telepy 的環境變數、curl、MCP 設定）。帳號有第二因素時送出前會先確認是你（hook 處理）。
  * Create a machine token: name, the account on the device (the only one it may use), scopes (never "Manage tunnels";
- * ticking one that reaches past the device warns), expiry (the personal token's field, with this tunnel's `limits`).
+ * its own wording; one that goes on from the device says where on its row), the live path diagram `MachineReach`
+ * (where this token can reach; beside the form when wide, under the permissions when narrow), expiry (the personal token's field, with this tunnel's `limits`).
  * Afterwards the one-time secret view with three ways for the external system to use it. The hook asks to confirm
  * it's you when the account has a factor.
  */
@@ -23,9 +25,22 @@ import { Section } from "@/components/ui/section";
 import { ScopeChoices } from "@/components/oauth/ConsentSections";
 import type { MachineCreateResult, NewMachineTokenBody } from "@/hooks/useMachineTokens";
 import { useI18n } from "@/lib/i18n";
-import { BEYOND_DEVICE_SCOPES, MACHINE_DEFAULT_SCOPES, MACHINE_REQUIRED_SCOPES, firstAccount, machineExamples, toggleMachineScope, type MachineTokenRules } from "@/lib/machineTokens";
+import { MACHINE_DEFAULT_SCOPES, MACHINE_REQUIRED_SCOPES, SCOPE_REACH, firstAccount, machineExamples, toggleMachineScope, type MachineTokenRules } from "@/lib/machineTokens";
+import type { TranslationKey } from "@/locales/en";
 import { AccountPicker } from "./AccountPicker";
+import { MachineReach } from "./MachineReach";
 import { TokenExpiryField } from "./TokenExpiryField";
+
+/** 機器 token 自己的 scope 文字：它不屬於人，所以不說「你的通道 / 你的裝置」。
+ *  A machine token's own scope wording: it is nobody's, so never "your tunnels / your devices". */
+const MACHINE_SCOPE_COPY: Record<string, { label: TranslationKey; description: TranslationKey }> = {
+    "tunnels:read": { label: "machineTokens.scope.tunnelsRead", description: "machineTokens.scope.tunnelsReadDescription" },
+    "ssh:exec": { label: "machineTokens.scope.sshExec", description: "machineTokens.scope.sshExecDescription" },
+    "ssh:files": { label: "machineTokens.scope.sshFiles", description: "machineTokens.scope.sshFilesDescription" },
+    "network:scan": { label: "machineTokens.scope.networkScan", description: "machineTokens.scope.networkScanDescription" },
+    "browser:use": { label: "machineTokens.scope.browserUse", description: "machineTokens.scope.browserUseDescription" },
+    "proxy:use": { label: "machineTokens.scope.proxyUse", description: "machineTokens.scope.proxyUseDescription" },
+};
 
 export function MachineTokenCreateDialog({
     isOpen,
@@ -101,7 +116,7 @@ export function MachineTokenCreateDialog({
             title={t("machineTokens.createTitle")}
             description={t("machineTokens.createDescription", { tunnel: tunnelName })}
             icon={<Server />}
-            size="2xl"
+            size="4xl"
             footer={
                 <>
                     <Button variant="outline" onClick={onClose}>
@@ -113,27 +128,39 @@ export function MachineTokenCreateDialog({
                 </>
             }
         >
-            <div className="min-w-0 space-y-6">
-                {message && <Callout tone="danger">{message}</Callout>}
-                <Field label={t("tokens.name")} hint={t("machineTokens.nameHint")} error={errors.name} required>
-                    <Input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} placeholder={t("machineTokens.namePlaceholder")} autoFocus />
-                </Field>
-                <Field label={t("machineTokens.account")} hint={t("machineTokens.accountHint")} error={errors.account} required>
-                    <AccountPicker accounts={rules.accounts} value={account} onChange={setAccount} label={t("machineTokens.account")} />
-                </Field>
-                <ScopeChoices
-                    scopes={rules.scopes.map((s) => ({ name: s, description: "" }))}
-                    selected={scopes}
-                    onToggle={(s) => setScopes((prev) => toggleMachineScope(rules.scopes, prev, s))}
-                    locked={MACHINE_REQUIRED_SCOPES}
-                    hint={t("machineTokens.scopesHint")}
-                    needOne={t("tokens.needOneScope")}
-                    // 會走出裝置的 scope：勾了就在那一列標出來（說明在提示裡），對話框不會因此長高。
-                    // A scope that reaches past the device is marked on its own row when ticked; the dialog doesn't grow.
-                    rowWarning={(s, checked) => (checked && BEYOND_DEVICE_SCOPES.includes(s) ? { label: t("machineTokens.beyondShort"), detail: t("machineTokens.beyond") } : null)}
-                />
-                {errors.scopes && <p className="text-xs text-destructive">{errors.scopes}</p>}
-                <TokenExpiryField limits={rules.limits} onChange={setExpiresAt} error={errors.expires_at} />
+            {/* 寬：表單 + 右邊一欄的路徑圖（黏在上面，勾的時候一直看得到）；窄：圖在權限清單下面。
+                Wide: the form plus the path diagram in a column on the right (it sticks, so it stays in view while ticking); narrow: the diagram sits under the permission list. */}
+            <div className="@container min-w-0">
+                <div className="grid items-start gap-6 @3xl:grid-cols-[minmax(0,1fr)_15rem]">
+                    <div className="min-w-0 space-y-6">
+                        {message && <Callout tone="danger">{message}</Callout>}
+                        <Field label={t("tokens.name")} hint={t("machineTokens.nameHint")} error={errors.name} required>
+                            <Input value={name} maxLength={100} onChange={(e) => setName(e.target.value)} placeholder={t("machineTokens.namePlaceholder")} autoFocus />
+                        </Field>
+                        <Field label={t("machineTokens.account")} hint={t("machineTokens.accountHint")} error={errors.account} required>
+                            <AccountPicker accounts={rules.accounts} value={account} onChange={setAccount} label={t("machineTokens.account")} />
+                        </Field>
+                        <ScopeChoices
+                            scopes={rules.scopes.map((s) => ({ name: s, description: "" }))}
+                            selected={scopes}
+                            onToggle={(s) => setScopes((prev) => toggleMachineScope(rules.scopes, prev, s))}
+                            locked={MACHINE_REQUIRED_SCOPES}
+                            hint={t("machineTokens.scopesHint")}
+                            needOne={t("tokens.needOneScope")}
+                            copy={MACHINE_SCOPE_COPY}
+                            // 會從裝置再往外連的 scope：那一列一直寫著連到哪裡（勾了變警告色），路徑圖跟著亮。
+                            // A scope that goes on from the device says where on its own row, ticked or not (warning tone once ticked), and the path diagram lights up.
+                            rowNote={(s, checked) => {
+                                const to = SCOPE_REACH[s];
+                                return to ? { label: t(to === "lan" ? "machineTokens.reach.rowLan" : "machineTokens.reach.rowInternet"), detail: t("machineTokens.beyond"), warn: checked } : null;
+                            }}
+                        />
+                        {errors.scopes && <p className="text-xs text-destructive">{errors.scopes}</p>}
+                        <MachineReach tunnelName={tunnelName} account={account} scopes={scopes} className="@3xl:hidden" />
+                        <TokenExpiryField limits={rules.limits} onChange={setExpiresAt} error={errors.expires_at} />
+                    </div>
+                    <MachineReach tunnelName={tunnelName} account={account} scopes={scopes} className="sticky top-0 hidden @3xl:block" />
+                </div>
             </div>
         </Modal>
     );
