@@ -353,3 +353,98 @@ async fn a_sharees_machine_tokens_end_when_they_stop_managing_the_tunnel_unless_
     // 擁有者自己的、被留下的都還在。/ The owner's own and the kept one stay.
     assert!(works(a1).await && works(b2).await);
 }
+
+/// 「留下」不能被拿來讓 token 活得比建立者的 ADMIN 久：自己降級時留不了自己的；另一位 ADMIN 留下的歸那位 ADMIN，
+/// 他不再管這條通道時一樣結束（只有擁有者留下的才跟人脫鉤）。
+/// "Keep" cannot make a token outlive its maker's ADMIN: lowering yourself cannot keep your own, and what another
+/// ADMIN keeps becomes that ADMIN's and ends with their ADMIN (only what the owner keeps is decoupled from people).
+#[tokio::test]
+async fn keeping_a_token_never_parks_it_under_the_owners_name() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let bob = lab.user("bob").await;
+    let carol = lab.user("carol").await;
+    let m = lab.machine("box", &[("pi", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &m).await;
+    lab.username(&alice, &dev, "pi").await;
+    lab.share(&alice, &dev, &bob, "admin", &[]).await;
+    lab.share(&alice, &dev, &carol, "admin", &[]).await;
+    let mint = |token: String, name: &'static str| async move {
+        let r = app.post(&url(dev.tunnel_id), Some(&token), json!({"name": name, "scopes": ["tunnels:read"], "account": "pi", "expires_at": in_days(30)})).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+        (r.json["token"]["id"].as_i64().unwrap(), r.json["secret"].as_str().unwrap().to_string())
+    };
+    let works = |secret: String| async move { app.get("/api/auth/user/profile", Some(&secret)).await.status == StatusCode::OK };
+    let owner_token = &alice.token;
+    let creator = |id: i64| async move {
+        let list = app.get(&url(dev.tunnel_id), Some(owner_token)).await;
+        list.json["tokens"].as_array().unwrap().iter().find(|k| k["id"] == id).map(|k| k["created_by"]["username"].as_str().unwrap_or("").to_string())
+    };
+    let (b1_id, b1) = mint(bob.token.clone(), "bob ci").await;
+    let (_, b2) = mint(bob.token.clone(), "bob backup").await;
+
+    // bob 把自己降成 EDIT 並「留下」自己的 token：留不住，照樣結束。/ bob lowers himself and "keeps" his own: it ends anyway.
+    let r = app.patch(&format!("/tunnels/update-permission/{}/{}", dev.tunnel_id, bob.id), Some(&bob.token), json!({"permission_type": "edit", "keep_machine_tokens": [b1_id]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(!works(b1).await, "a token cannot be kept by the person who made it");
+    assert!(!works(b2.clone()).await);
+
+    // bob 再當 ADMIN、再建一把；carol（另一位 ADMIN）取消分享他並留下：歸 carol，不是擁有者。
+    // bob is ADMIN again with a new token; carol (another ADMIN) unshares him keeping it: it is carol's, not the owner's.
+    let r = app.patch(&format!("/tunnels/update-permission/{}/{}", dev.tunnel_id, bob.id), Some(&alice.token), json!({"permission_type": "admin"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let (b3_id, b3) = mint(bob.token.clone(), "bob again").await;
+    let r = app.request(Method::DELETE, &format!("/tunnels/unshare/{}/{}?keep_machine_tokens={b3_id}", dev.tunnel_id, bob.id), Some(&carol.token), None).await;
+    assert_eq!((r.status, r.json["machine_tokens_revoked"].as_i64()), (StatusCode::OK, Some(0)), "{}", r.text);
+    assert!(works(b3.clone()).await, "kept");
+    assert_eq!(creator(b3_id).await.as_deref(), Some("carol"));
+    // carol 不再管這條通道：她留下的那把跟著結束。/ carol stops managing the tunnel: what she kept ends with it.
+    let r = app.request(Method::DELETE, &format!("/tunnels/unshare/{}/{}", dev.tunnel_id, carol.id), Some(&alice.token), None).await;
+    assert_eq!((r.status, r.json["machine_tokens_revoked"].as_i64()), (StatusCode::OK, Some(1)), "{}", r.text);
+    assert!(!works(b3).await, "bob still holds the secret, so it must not outlive both of them");
+}
+
+/// 直接的 ADMIN 分享被取消、但人還在一個分享這條通道的群組裡：看群組實際給的等級——只給 VIEW 的話 token 照樣結束，
+/// 給 ADMIN 的話留著。/ The direct ADMIN share ends while the person is still in a group the tunnel is shared with: the
+/// level the group gives decides. VIEW does not keep the token alive; ADMIN does.
+#[tokio::test]
+async fn a_group_that_gives_less_than_admin_does_not_keep_a_machine_token_alive() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let bob = lab.user("bob").await;
+    let carol = lab.user("carol").await;
+    let m = lab.machine("box", &[("pi", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &m).await;
+    let pi = lab.username(&alice, &dev, "pi").await;
+    let (site_admin, owner_token) = (&lab.admin_token, &alice.token);
+    let group = |name: &'static str, member: i64, level: &'static str| async move {
+        let r = app.post("/api/access/share-groups", Some(site_admin), json!({"name": name, "members": [member]})).await;
+        assert!(r.status.is_success(), "{}", r.text);
+        let id = r.json["created_id"].as_i64().unwrap();
+        let r = app.post(&format!("/api/reverse/server/{}/group-shares", dev.tunnel_id), Some(owner_token), json!({"group_id": id, "permission_type": level, "allowed_target_username_ids": [pi]})).await;
+        assert!(r.status.is_success(), "{}", r.text);
+    };
+    group("viewers", bob.id, "view").await;
+    group("managers", carol.id, "admin").await;
+    for who in [&bob, &carol] {
+        let r = app.post(&format!("/tunnels/share/{}", dev.tunnel_id), Some(&alice.token), json!({"shared_with_user_id": who.id, "permission_type": "admin"})).await;
+        assert!(r.status.is_success(), "{}", r.text);
+    }
+    let mint = |token: String, name: &'static str| async move {
+        let r = app.post(&url(dev.tunnel_id), Some(&token), json!({"name": name, "scopes": ["tunnels:read"], "account": "pi", "expires_at": in_days(30)})).await;
+        assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+        r.json["secret"].as_str().unwrap().to_string()
+    };
+    let works = |secret: String| async move { app.get("/api/auth/user/profile", Some(&secret)).await.status == StatusCode::OK };
+    let b = mint(bob.token.clone(), "bob ci").await;
+    let c = mint(carol.token.clone(), "carol ci").await;
+
+    for who in [&bob, &carol] {
+        let r = app.request(Method::DELETE, &format!("/tunnels/unshare/{}/{}", dev.tunnel_id, who.id), Some(&alice.token), None).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    }
+    assert!(!works(b).await, "bob is left with VIEW through his group: his token ends");
+    assert!(works(c).await, "carol is still ADMIN through hers: her token stays");
+}

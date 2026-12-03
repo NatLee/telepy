@@ -2872,7 +2872,7 @@ export const zhTW: Record<TranslationKey, string> = {
     "share.unshareTitle": "取消分享通道",
     "share.unshareMessage": "確定要取消與 {username} 分享這條通道嗎？對方將失去所有存取權。",
     "share.machineTokens.title": "{username} 在這條通道建了 {count} 把機器 token。",
-    "share.machineTokens.hint": "{username} 不再管理這條通道時，這些 token 就會失效。勾選要留下的：之後由擁有者負責。",
+    "share.machineTokens.hint": "{username} 不再管理這條通道時，這些 token 就會失效。勾選要留下的：之後由你負責。",
     "share.machineTokens.keep": "留下",
     "share.machineTokens.ends": "會失效",
     "share.machineTokens.revoked": "{username} 建的 {count} 把機器 token 已失效。",
