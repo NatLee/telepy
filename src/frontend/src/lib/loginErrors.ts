@@ -15,6 +15,8 @@ const CODE_KEYS: Record<string, TranslationKey> = {
     google_domain_not_allowed: "login.googleDomainNotAllowed",
     registration_closed: "login.registrationClosed",
     google_account_conflict: "login.googleAccountConflict",
+    google_account_taken: "login.googleAccountTaken",
+    google_email_unverified: "login.googleEmailUnverified",
     account_disabled: "login.accountDisabled",
 };
 

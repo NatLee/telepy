@@ -397,6 +397,15 @@ pub async fn social_for(db: &Db, user_id: i64, provider: &str) -> sqlx::Result<O
         .await
 }
 
+/// 這個外部帳號（provider + 它的不變 id，例如 Google 的 `sub`）連到哪個使用者。/ Whom this external account is linked to.
+pub async fn social_by_uid(db: &Db, provider: &str, unique_id: &str) -> sqlx::Result<Option<SocialAccount>> {
+    sqlx::query_as("SELECT id, provider, unique_id, user_id FROM social_account WHERE provider = ? AND unique_id = ? ORDER BY id LIMIT 1")
+        .bind(provider)
+        .bind(unique_id)
+        .fetch_optional(&db.read)
+        .await
+}
+
 pub async fn social_create(db: &Db, user_id: i64, provider: &str, unique_id: &str) -> sqlx::Result<()> {
     sqlx::query("INSERT INTO social_account (provider, unique_id, user_id) VALUES (?, ?, ?)")
         .bind(provider)

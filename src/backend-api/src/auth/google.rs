@@ -19,7 +19,7 @@ pub struct GoogleClaims {
     pub email: Option<String>,
     pub given_name: Option<String>,
     pub family_name: Option<String>,
-    #[allow(dead_code)]
+    /// 必須是 true 才收（`google_sign_in`）。/ Must be true to sign in.
     pub email_verified: Option<bool>,
 }
 
