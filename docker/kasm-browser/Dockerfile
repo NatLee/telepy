@@ -56,12 +56,13 @@ RUN --mount=type=cache,id=telepy-kasm-apt-cache,target=/var/cache/apt,sharing=lo
     command -v Xkasmvnc >/dev/null 2>&1 || { echo "FATAL: Xkasmvnc not installed by the KasmVNC deb"; exit 1; }; \
     echo "KasmVNC resolved to: $(command -v Xkasmvnc)"
 
-# 全域 KasmVNC 設定:內網關掉 TLS(走純 ws)。basic auth 由啟動旗標 -disableBasicAuth 關(見
-# session_manager 的 DEFAULT_VNC_CMD)。Xkasmvnc 會讀 /etc/kasmvnc/kasmvnc.yaml。
+# 全域 KasmVNC 設定:內網關掉 TLS(走純 ws)。basic auth 開著(見 session_manager 的 DEFAULT_VNC_CMD:
+# 不能加 -disableBasicAuth)。Xkasmvnc 會讀 /etc/kasmvnc/kasmvnc.yaml。
 COPY kasmvnc.yaml /etc/kasmvnc/kasmvnc.yaml
 
-# KasmVNC web 層預設要 HTTP Basic Auth(實測此 build 的 -disableBasicAuth 不生效)。建一個「讀寫」
-# 使用者;backend 的 RemoteBrowserConsumer 會帶這組帳密連上游 ws(見 KASM_WS_USER/KASM_WS_PASSWORD)。
+# KasmVNC web 層要 HTTP Basic Auth:這是別的容器與每個 session 的畫面之間唯一的一道門。建一個「讀寫」
+# 使用者;backend 會帶這組帳密連上游 ws(見 KASM_WS_USER/KASM_WS_PASSWORD)。這裡寫的密碼只是起點:
+# 容器啟動時 session_manager 會換成 KASM_WS_PASSWORD 或從 INTERNAL_API_TOKEN 導出的那一組。
 # 密碼需 >=6 字元。帳密僅內網用(kasm-browser 不對外 publish);要改就同時改 backend 的 env。
 # **關鍵**:寫到「固定路徑」/etc/kasmvnc/kasmpasswd,並由 session_manager 用 -KasmPasswordFile 指定同一
 # 路徑。不能靠預設的 ${HOME}/.kasmpasswd —— build 時 HOME=/root,但 runtime PID1 的 HOME 未必是 /root,

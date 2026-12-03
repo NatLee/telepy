@@ -4,7 +4,7 @@
 # 對應關係:
 #   - network.ssl.require_ssl:false  ←→ consumer 的 KASM_WS_SCHEME=ws(純 ws,不驗證憑證)
 #   - network.websocket_port:auto    ←→ session_manager 的 ws_port = WS_BASE(8443) + display
-#   - basic auth 由 Xkasmvnc 的 -disableBasicAuth 旗標關(見 session_manager DEFAULT_VNC_CMD)
+#   - basic auth 開著:帳密在 /etc/kasmvnc/kasmpasswd(session_manager 啟動時寫入),backend 連線時帶上
 
 network:
   protocol: http          # 內建 web server(browser-native client);不是 vnc(那是 legacy raw-RFB)。

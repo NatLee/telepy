@@ -4,7 +4,7 @@ kasm-browser session-manager —— 跑在共用 kasm-browser 容器內的小型
 
 每個 remote-browser session,backend(services/kasm_client.py)POST /sessions 進來,這裡就:
   1. 配一個 X display 號 N 與 websocket 埠(ws_base + N,對齊 KasmVNC 的 auto = 8443 + display),
-  2. 起 KasmVNC 的 Xkasmvnc :N(SecurityTypes None、disableBasicAuth、websocketPort N;TLS 由
+  2. 起 KasmVNC 的 Xkasmvnc :N(SecurityTypes None、web 層 Basic Auth 開著、websocketPort N;TLS 由
      /etc/kasmvnc/kasmvnc.yaml 的 network.ssl.require_ssl:false 關掉,對內網開純 ws),
   3. 起視窗管理員(openbox)與 chromium(DISPLAY=:N,--proxy-server=該 session 的 SOCKS,
      首頁 Google、反自動化偵測旗標、**每 session 專屬的臨時設定檔**——session 結束即刪,
@@ -37,6 +37,7 @@ import shlex
 import shutil
 import signal
 import socket
+import hashlib
 import hmac
 import logging
 import re
@@ -54,7 +55,12 @@ logger = logging.getLogger("session_manager")
 # _resolve_vnc_bin() 於啟動時偵測(可用 VNC_SERVER_BIN 覆寫)。
 # 旗標說明:
 #   -SecurityTypes None       RFB 層免驗證(驗證改由 Django 的 JWT+權限)。
-#   -disableBasicAuth         嘗試關 web 層 Basic Auth(實測某些 build 無效 → 故仍設密碼檔+帶帳密)。
+#   (不加 -disableBasicAuth)  web 層的 Basic Auth 要開著:Xkasmvnc 聽在容器的所有介面上,這組帳密是別的容器與每個
+#                             session 的畫面之間唯一的一道門。這個旗標在 KasmVNC 1.4.0 是有效的(實測:加了之後不帶
+#                             帳密、帶錯的帳密都回 200),以前一直加著,等於沒有驗證。backend 連線時本來就帶帳密。
+#                             Basic auth stays on: this pair is the only thing between other containers and a session's
+#                             display. The flag does work on KasmVNC 1.4.0 (measured: with it, no or wrong credentials
+#                             got 200), and it used to be passed, which meant no authentication at all.
 #   -KasmPasswordFile <path>  **固定路徑**的 Basic Auth 密碼檔;不設會用 ${HOME}/.kasmpasswd,而 PID1
 #                             的 HOME 在容器內未必是 build 時的 /root → 會找不到使用者、一律 401。
 #   -websocketPort {ws_port}  每個 session 專屬的 websocket 埠。
@@ -63,7 +69,7 @@ logger = logging.getLogger("session_manager")
 #   TLS:Xkasmvnc 的 -sslOnly 預設關 → 內網是純 ws(不需 wss)。
 DEFAULT_VNC_CMD = (
     "{vnc_bin} :{display} -geometry {geometry} -depth 24 -SecurityTypes None "
-    "-disableBasicAuth -KasmPasswordFile {kasm_password_file} "
+    "-KasmPasswordFile {kasm_password_file} "
     "-websocketPort {ws_port} -httpd {httpd_dir} -interface 0.0.0.0 -desktop telepy"
 )
 # openbox 讀自訂設定(Dockerfile 於 build 時由預設 rc.xml 併入 applications 規則):對所有視窗
@@ -168,6 +174,36 @@ LANG_RE = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$")
 DEFAULT_GEOMETRY = "1280x720"
 # 範例檔裡的值:照抄的部署等於用公開的 token。/ The example file's value: a deployment that copied it uses a public token.
 EXAMPLE_TOKEN = "your-random-secret-string"
+
+
+DEFAULT_VNC_USER = "telepy"
+# 映像檔 build 時寫進密碼檔的預設值(公開的字串):沒有 token、也沒明確設密碼時才會留著用。
+# The default written into the password file at build time (a public string); kept only without a token and without an explicit password.
+DEFAULT_VNC_PASSWORD = "telepyvnc"
+
+
+def derive_vnc_password(token):
+    """從 INTERNAL_API_TOKEN 導出 KasmVNC 的密碼;後端用同一條式子(`remote_browser::derive_kasm_password`)。
+    The KasmVNC password derived from INTERNAL_API_TOKEN; the backend uses the same formula."""
+    return hashlib.sha256(("telepy-kasmvnc:" + token).encode()).hexdigest()[:32]
+
+
+def vnc_password(explicit, token):
+    """要寫進密碼檔的密碼:明確設了 KASM_WS_PASSWORD 就用它;否則有 token 就導出;兩個都沒有 = None(留著 build 時的檔)。
+    The password to write: an explicit KASM_WS_PASSWORD, else the one derived from the token, else None (keep the build-time file)."""
+    if explicit:
+        return explicit
+    if token:
+        return derive_vnc_password(token)
+    return None
+
+
+def write_vnc_password(user, password, path):
+    """用 kasmvncpasswd 把這組帳密寫進密碼檔(跟 Dockerfile 同一個指令);之後開的每個 session 都讀這個檔。
+    Write the pair into the password file with kasmvncpasswd (the Dockerfile's command); every session started later reads it."""
+    out = subprocess.run(["kasmvncpasswd", "-u", user, "-w", path], input=f"{password}\n{password}\n", text=True, capture_output=True, timeout=20)
+    if out.returncode != 0:
+        raise RuntimeError(f"kasmvncpasswd failed: {out.stderr.strip() or out.stdout.strip()}")
 
 
 def _safe_geometry(geometry):
@@ -653,6 +689,17 @@ def main():
     elif _Handler.token == EXAMPLE_TOKEN:
         logger.warning("INTERNAL_API_TOKEN is still the example value from .env.example, which is public. "
                        "Set a long random value in .env and recreate the backend and kasm-browser containers.")
+    # 每個 session 的 KasmVNC 聽在容器的所有介面上,擋住別的容器的只有這組 Basic Auth:沒明確設密碼時從 token 導出,
+    # 不留 build 時那個公開的預設值。寫不進去就不啟動——後端送的是新的密碼,留著舊檔只會每個 session 都 401。
+    # Each session's KasmVNC listens on every interface of the container; this basic-auth pair is all that keeps other
+    # containers out. Without an explicit password it is derived from the token instead of staying the public build-time
+    # default. Failing to write it stops the start: the backend sends the new one, so the old file would 401 every session.
+    password = vnc_password(os.getenv("KASM_WS_PASSWORD", ""), _Handler.token)
+    if password is not None:
+        write_vnc_password(os.getenv("KASM_WS_USER", "") or DEFAULT_VNC_USER, password, KASM_PASSWORD_FILE)
+        logger.info("KasmVNC password set (%s)", "from KASM_WS_PASSWORD" if os.getenv("KASM_WS_PASSWORD", "") else "derived from INTERNAL_API_TOKEN")
+    else:
+        logger.warning("KasmVNC keeps its build-time default password: set INTERNAL_API_TOKEN (or KASM_WS_PASSWORD).")
     port = int(os.getenv("SESSION_MANAGER_PORT", "7000"))
 
     def _graceful(*_a):
