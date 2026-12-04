@@ -14,7 +14,7 @@ Telepy 是自架的網頁主控台，專門對付那些你連不進去的機器�
 
 ### 連接裝置
 
-- **一行指令加入裝置**：Linux、macOS、OpenWrt 只要貼一行指令。腳本會先看裝置有什麼，自己設定好，一直等到 Telepy 真的登入成功才收工。
+- **一行指令加入裝置**：Linux、macOS、OpenWrt 只要貼一行指令。腳本會先看裝置有什麼，自己設定好，一直等到 Telepy 真的登入成功才收工。裝置上沒有能用的 `ssh`，就換上內建的小型客戶端。
 - **其他系統有精靈帶**：Windows、Docker 與各種設備，照著逐步精靈跑現成的腳本就好。
 - **哪裡出得去就走哪裡**：裝置平常走 SSH 埠；只有 HTTPS 出得去的網路，就把 SSH 包在網頁埠的 WebSocket 裡。
 - **狀態一眼看完**：上線、降級或離線，每一段的延遲、上線率、公網與內網位址，每天也會看一下磁碟、記憶體和負載。
@@ -26,22 +26,24 @@ Telepy 是自架的網頁主控台，專門對付那些你連不進去的機器�
 - **檔案管理**：拖放上傳、移動、複製、重新命名、改權限、打包下載，內建的編輯器絕不會只存一半。
 - **遠端桌面**：經通道使用 RDP 與 VNC，或直接在分頁裡跑 RustDesk，支援聲音、剪貼簿控制與多螢幕。
 - **遠端瀏覽器**：真正的 Chromium，流量從裝置那頭出去，適合那些只有在那個網路裡才打得開、設計還停在 2009 年的管理頁面。
-- **裝置背後的區網**：不用裝任何東西就能掃描裝置所在的網路，再對裡面任何一台主機開終端機或遠端桌面。
+- **裝置背後的區網**：不用裝任何東西就能掃描裝置所在的網路。Telepy 會認出每台主機是什麼、叫醒睡著的機器，也能對其中任何一台開終端機、檔案、遠端桌面或網頁。
+- **整個網段搬到你的電腦上**：`telepy vpn` 讓你的電腦像是接在裝置那個網路裡，每台主機、每個埠都用它自己的位址連。`telepy proxy` 則把通道變成一般的 HTTP／SOCKS 代理，給 app 和腳本用。
 - **從自己的電腦連**：一行指令把所有裝置加進你的 SSH 設定；指令速查頁直接給你現成的 `ssh -L`、`scp`、`rsync`，附上 `telepy` 指令跑出來的範例輸出，還畫出功能重疊的幾個指令（`forward`、`proxy`、`vpn`…）差在哪。
 
 ### 團隊與管控
 
-- **分享**：檢視、編輯或管理權限，指定可用的登入帳號，分享還能設到期日。把人移掉，他開著的連線就會立刻結束。
-- **功能權限**：決定誰可以用終端機、檔案、遠端桌面、API token 等功能，可以對所有人、某個群組或某個人設定。
+- **分享**：分給一個人或整個群組，檢視、編輯或管理權限，指定可用的登入帳號，分享還能設到期日。把人移掉，他開著的連線就會立刻結束。
+- **功能權限**：決定誰可以用終端機、檔案、遠端桌面、API token 等功能，可以對所有人、某個角色或某個人設定。
 - **指令規則**：擋下指令、要求核准，或只是提醒一下。網頁終端機與 MCP agent 一體適用，讓 `rm -rf /` 從一次手滑，變成一場會議。
 - **即時連線**：看誰連在哪台裝置，即時觀看終端機、交出鍵盤，或直接結束連線。
+- **單一登入**：Okta、Microsoft Entra ID、Keycloak 或任何 OpenID Connect 服務，還能由它的群組決定誰進得來、拿什麼角色。帳號的建立與停用可以交給 SCIM。
 - **登入安全**：通行金鑰、驗證器 app、連敏感裝置前再確認一次身分，密碼錯太多次會暫停一陣子，帳號在新地方登入時也會通知你。
-- **通知**：每種事件都能分開設定，在網頁裡、桌面上，或送到 Slack、Discord、Teams、Telegram、ntfy 與你自己的 webhook。
+- **通知**：每種事件都能分開設定，在網頁裡、Telepy 關著也收得到推播，或送到 Slack、Discord、Teams、Telegram、ntfy 與你自己的 webhook。
 - **稽核**：防竄改的日誌、終端機錄影與登入紀錄。「我什麼都沒動」這句話，終於可以查證了。
 
 ### 自動化
 
-- **`telepy` 命令列**：列出裝置、SSH 進去、一次對二十台下指令、複製檔案。
+- **`telepy` 命令列**：列出裝置、SSH 進去、一次對二十台下指令、複製檔案、轉發連接埠，或連上裝置背後的整個網段。
 - **REST API**：個人 token，可以限制範圍與裝置、設到期日，每次呼叫都有紀錄；另有屬於單一通道的通道 token，給 CI 等無人值守的系統用。
 - **MCP**：讓 Claude Code、Cursor 這類 AI agent 操作你的裝置。每個 app 分開核准，每次呼叫都有紀錄，指令規則照樣管用。
 
@@ -62,7 +64,7 @@ Telepy 是自架的網頁主控台，專門對付那些你連不進去的機器�
   </tr>
   <tr>
     <td><img src="./docs/screenshots/zh-TW/sessions.png" alt="即時連線"><br><sub><b>即時連線</b>：誰連進來、從哪裡連進來。</sub></td>
-    <td><img src="./docs/screenshots/zh-TW/access.png" alt="功能權限"><br><sub><b>功能權限</b>：對個人、群組或所有人設定。</sub></td>
+    <td><img src="./docs/screenshots/zh-TW/access.png" alt="功能權限"><br><sub><b>功能權限</b>：對個人、角色或所有人設定。</sub></td>
   </tr>
   <tr>
     <td><img src="./docs/screenshots/zh-TW/sshconfig.png" alt="SSH config 編輯器"><br><sub><b>SSH config 編輯器</b>：看每台主機實際用到什麼，再把設定簡化。</sub></td>
@@ -71,6 +73,10 @@ Telepy 是自架的網頁主控台，專門對付那些你連不進去的機器�
   <tr>
     <td><img src="./docs/screenshots/zh-TW/api.png" alt="API token"><br><sub><b>API</b>：個人 token，以及每把 token 最近呼叫了什麼。</sub></td>
     <td><img src="./docs/screenshots/zh-TW/activity.png" alt="Agent 活動"><br><sub><b>Agent 活動</b>：每一次 MCP 呼叫，包含還在等核准的。</sub></td>
+  </tr>
+  <tr>
+    <td><img src="./docs/screenshots/zh-TW/sheet.png" alt="指令速查"><br><sub><b>指令速查</b>：telepy 命令列一次操作多台裝置，範例填好你自己的裝置。</sub></td>
+    <td><img src="./docs/screenshots/zh-TW/tunnel.png" alt="通道頁"><br><sub><b>通道頁</b>：一台裝置的狀態、連進去的方式，其他東西也都在這一頁。</sub></td>
   </tr>
 </table>
 
@@ -194,7 +200,7 @@ Telepy 用金鑰認出是哪一條通道，並把它記在記憶體裡，伺服�
 
 ### `telepy` 命令列
 
-每個 Telepy 發行版都附上 macOS、Linux、Windows 的命令列工具。網頁側欄**開發者**底下的 **CLI** 頁，會給你這台電腦的安裝指令，範例也直接填好你自己的裝置。
+每個 Telepy 發行版都附上 macOS、Linux、Windows 的命令列工具。網頁側欄「指令」底下的 **CLI** 頁會給你這台電腦的安裝指令，旁邊的**指令速查**則把每個範例都填好你自己的裝置。
 
 ```sh
 telepy login https://telepy.example.com        # 用瀏覽器登入
@@ -202,6 +208,7 @@ telepy ls                                      # 你的裝置、健康狀態與�
 telepy ssh web-01                              # 用你自己的 ssh，經通道連過去
 telepy exec --label env=prod -- uptime         # 一次跑很多台
 telepy cp ./app.conf web-01:/etc/app/
+telepy vpn office-gw 192.168.1.0/24            # 裝置背後的整個區網
 telepy update                                  # 更新到最新版
 ```
 
@@ -249,6 +256,8 @@ docker compose exec backend telepy-server <指令>
 - [命令列與 API token](./docs/cli.zh-TW.md)
 - [MCP：讓 AI agent 操作你的裝置](./docs/mcp.zh-TW.md)
 - [Webhook](./docs/webhooks.zh-TW.md)
+- [裝置代理](./docs/proxy.zh-TW.md)：把通道當成網路代理，給 app 和腳本用
+- [單一登入（OIDC）](./docs/sso.zh-TW.md)
 - [一行指令加入裝置](./docs/device-join.zh-TW.md)
 - [遠端桌面](./docs/remote-desktop.zh-TW.md)與[遠端瀏覽器](./docs/remote-browser.zh-TW.md)
 - [後端怎麼連到裝置](./docs/device-connections.zh-TW.md)
