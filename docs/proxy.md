@@ -142,7 +142,7 @@ A destination the device refuses comes back as `device_refused_destination` with
 ## Limits
 
 - TCP only. No UDP and no ping.
-- **64 connections at once** per token and tunnel by default (Site settings → Device proxy), and 8 tunnels at once per token.
+- **128 connections at once** per token and tunnel by default (Site settings → Device proxy), and 8 tunnels at once per token.
 - A session with no connections closes after 60 seconds; the next connection opens a new one.
 - Names are looked up by the device. On a Mac device Telepy resolves the name on the device first, because Apple's sshd ends the whole connection when it is handed a name.
 

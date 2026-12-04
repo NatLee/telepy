@@ -473,7 +473,7 @@ async fn user_keys_settings_and_admin_users() {
     assert_eq!(r.json["values"]["notify_push"], true, "people may turn on push notifications by default");
     assert_eq!(r.json["values"]["app_name_mode"], "telepy", "an installed app is called Telepy by default");
     assert_eq!(r.json["values"]["carrier_auto_update"], true, "device carriers follow new releases by default");
-    assert_eq!((r.json["values"]["proxy_enabled"].as_bool(), r.json["values"]["proxy_max_connections"].as_i64()), (Some(true), Some(64)), "the device proxy is on by default");
+    assert_eq!((r.json["values"]["proxy_enabled"].as_bool(), r.json["values"]["proxy_max_connections"].as_i64()), (Some(true), Some(128)), "the device proxy is on by default");
     // v2.20.0 建的資料庫這一欄是關的：升級時開一次；之後管理員關掉就維持關。
     // A database from v2.20.0 has it off: the upgrade switches it on once, and an administrator's later "off" stays off.
     let db = &app.state.db;

@@ -768,7 +768,7 @@ mod tests {
             lan_scan_user_agent: String::new(),
             carrier_auto_update: true,
             proxy_enabled: true,
-            proxy_max_connections: 64,
+            proxy_max_connections: 128,
             datasets_auto_update: true,
             notify_user_webhooks: true,
             notify_private_targets: false,
