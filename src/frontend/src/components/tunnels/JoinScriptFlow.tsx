@@ -19,7 +19,8 @@ const ICONS: LucideIcon[] = [Cpu, Fingerprint, Network, PlugZap, KeyRound, Shiel
 export function JoinScriptFlow({ phase, hasTunnel, expired = false, account, deviceName, className }: { phase: JoinPhase; hasTunnel: boolean; expired?: boolean; account?: string | null; deviceName?: string | null; className?: string }) {
     const { t } = useI18n();
     const p = scriptProgress(phase, hasTunnel, expired);
-    const vars = { account: account || "…", device: deviceName || t("join.thisDevice") };
+    // 句子中間用小寫的「this device」（英文）。/ Mid-sentence, so the lower-case "this device" (English).
+    const vars = { account: account || "…", device: deviceName || t("join.thisDeviceInline") };
     const steps = SCRIPT_STEPS.map((key, i) => {
         const Icon = ICONS[i];
         return (

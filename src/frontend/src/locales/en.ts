@@ -5302,6 +5302,7 @@ export const en = {
     "join.create": "Create the command",
     "join.tooMany": "You have too many open join commands. Use or cancel one first.",
     "join.thisDevice": "This device",
+    "join.thisDeviceInline": "this device",
     "join.pasteTitle": "Run this on the device",
     "join.pasteSubtitle": "Open a terminal on the device (or ssh into it) and paste the command. This page follows along.",
     "join.sudoLabel": "How to install",
