@@ -207,6 +207,59 @@ async fn cli_against_the_server() {
     assert!(o.stdout.contains(": always"), "{}", o.stdout);
     assert_eq!(telepy(h, &["config", "fallback", "ask"]).await.code, 0);
 
+    // config install --via web：寫進 ~/.ssh/config 的區塊（這裡用 --file），系統的 ssh 直接讀——VS Code / VSCodium 的
+    // Remote-SSH 就是這樣連的。伺服器那一跳是 `telepy _carrier`，沒寫死 --fallback：連線時才讀存的設定。
+    // config install --via web: blocks written for ~/.ssh/config (here --file) read by plain ssh, as VS Code's or
+    // VSCodium's Remote-SSH does. The server hop is `telepy _carrier` without a baked --fallback: the saved choice applies.
+    let vs = h.join("vscode");
+    let vs_cfg = vs.join("config");
+    let install = |envs: &'static [(&'static str, &'static str)]| {
+        let (vs, vs_cfg, key) = (vs.clone(), vs_cfg.clone(), alice.key.path.clone());
+        async move {
+            let o = telepy_env(h, &["config", "install", "box", "--via", "web", "--file", vs_cfg.to_str().unwrap()], envs).await;
+            assert_eq!(o.code, 0, "config install --via web: {}", o.stderr);
+            assert!(o.stderr.contains("through its web port"), "{}", o.stderr);
+            let text = std::fs::read_to_string(&vs_cfg).unwrap();
+            assert!(text.contains(" _carrier --url ws://") && text.contains("ServerAliveInterval 30") && !text.contains("--fallback"), "{text}");
+            assert!(text.contains("# >>> telepy box >>>") && text.contains("ProxyCommand ssh -W %h:%p "), "{text}");
+            // OpenSSH 的 `~` 是帳號的家目錄、不看 $HOME：測試裡把路徑換成這個暫存目錄，再給兩跳都用 alice 的金鑰。
+            // OpenSSH's `~` is the account's home, not $HOME: point the paths at this temp dir, alice's key for both hops.
+            let cfg = vs_cfg.to_str().unwrap();
+            let patched = text.replace("ProxyCommand ssh -W", &format!("ProxyCommand ssh -F {cfg} -W")).replace("~/.ssh/telepy_known_hosts", vs.join("telepy_known_hosts").to_str().unwrap())
+                + &format!("Host *\n    IdentityFile {}\n    IdentitiesOnly yes\n    BatchMode yes\n", key.display());
+            std::fs::write(&vs_cfg, patched).unwrap();
+        }
+    };
+    let plain_ssh = |cmd: &'static str| {
+        let vs_cfg = vs_cfg.clone();
+        async move {
+            let out = tokio::process::Command::new("ssh")
+                .arg("-F")
+                .arg(&vs_cfg)
+                .args(["box", cmd])
+                .env("HOME", h)
+                .env("TELEPY_CONFIG_DIR", h.join("config"))
+                .env_remove("SSH_AUTH_SOCK")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .await
+                .expect("run ssh");
+            Out { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into(), stderr: String::from_utf8_lossy(&out.stderr).into() }
+        }
+    };
+    install(&[]).await;
+    let o = plain_ssh("echo via-config").await;
+    assert!(o.code == 0 && o.stdout.contains("via-config"), "plain ssh with the installed blocks: {}", o.stderr);
+    assert!(last_accept().await.contains("over websocket"), "{}", last_accept().await);
+    // 網頁 port 連不到：照 `telepy config fallback` 現在的值，不必重裝。/ Web port down: whatever `telepy config fallback` says now, no reinstall.
+    install(&[("TELEPY_WS_URL", "ws://127.0.0.1:1/ws/gateway/")]).await;
+    let o = plain_ssh("echo never-here").await;
+    assert!(o.code != 0 && o.stderr.contains("no terminal to ask"), "ask, and no terminal (as in an editor): {}", o.stderr);
+    assert_eq!(telepy(h, &["config", "fallback", "always"]).await.code, 0);
+    let o = plain_ssh("echo fell-back").await;
+    assert!(o.code == 0 && o.stdout.contains("fell-back") && o.stderr.contains("connecting on the SSH port"), "{}", o.stderr);
+    assert_eq!(telepy(h, &["config", "fallback", "ask"]).await.code, 0);
+
     // lan：手動加一台、列出、用標籤刪掉。/ lan: add one by hand, list, remove it by label.
     let o = telepy(h, &["lan", "add", "box", "192.168.50.9", "--label", "nas", "--user", "pi"]).await;
     assert_eq!(o.code, 0, "lan add: {}", o.stderr);

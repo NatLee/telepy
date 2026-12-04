@@ -304,6 +304,19 @@ telepy config tidy --check                 # 報告のみ。もっと簡略に�
 
 `--wildcards` は、ファイル内の他のどの名前にも一致しない場合に `Host web-*` を許可します。`--yes` は確認なしで書き込みます（バックアップは作られます）。`--file <path>` は別のファイルを簡略化します。
 
+### VS Code と VSCodium
+
+エディターでのリモート開発も、中身は普通の ssh です。VS Code の **Remote - SSH** も VSCodium の **Open Remote - SSH**（Open VSX にあります）も `~/.ssh/config` を読んで、そこにある `Host` を一覧にします。`config install` を済ませておけば、デバイスはもう一覧に並んでいます。選べば、エディターはほかのマシンと同じようにデバイス上へ自分のサーバーを入れます。間に Telepy がいることを、エディターが知る必要はありません。
+
+```sh
+telepy config install --all                # Telepy の SSH ポート経由（既定。これまでどおり）
+telepy config install --all --via web      # Web ポート経由。telepy 自身が運び役になる（python3 は不要）
+```
+
+`--via web` は HTTPS しか外に出られないネットワーク向けです。Telepy へつなぐブロックは `telepy _carrier` を実行するようになり、`telepy ssh` と同じ運び役を使います。PATH 上の telepy が実行中のものと同じなら名前の `telepy` だけを書くので、ひとつの設定を複数のコンピューターで使い回せます。エディターには質問できる端末がないため、Web ポートに届かないときはその時点の `telepy config fallback` の設定に従います。`always` なら SSH ポートを使い、`ask` と `never` は接続を断ります。選択を固定したいときは `--fallback` を付けます。`--via web` なしでもう一度 `config install` を実行すれば、SSH ポートに戻ります。
+
+デバイス側はエディターのサーバーを動かせる必要があります。glibc の Linux（x64、arm64、armhf）、macOS、Windows です。OpenWrt など musl 系のルーターはたいてい無理ですが、`telepy ssh` と Web ターミナルはそこでも使えます。インターネットに出られないデバイスには、コンピューター側でサーバーを取ってきて渡せます（VS Code の `remote.SSH.localServerDownload`）。
+
 ### コマンドを実行する
 
 ```sh
@@ -513,7 +526,7 @@ telepy browse close "$ID"
 | `telepy vpn-service [status\|install\|remove]` | 任意のサービス。入れておくと `telepy vpn` の開始時に毎回管理者権限を取る必要がありません。`status`（既定）は何が入っていて何を使っているかを表示します | なし |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | このコンピューターで `telepy vpn` が管理者権限をどう取るかを表示・選択します（`ask` = 次回もう一度聞く。`touchid` は macOS のみ） | なし |
 | `telepy vpn <target> [<network>…]` | Ctrl+C までデバイスの向こうのネットワーク全体に届くようにします（TCP と DNS、`--dns-domain` の名前、`--dns-server` で DNS を指定可。`--carrier` で ping と UDP も）。`--carrier` なしならデバイスでは何も実行しません。切れたら自動でつなぎ直します。管理者権限が必要で、選んだ方法で取得します | `tunnels:read` + あなたの SSH 鍵 |
-| `telepy config install` | Telepy のブロックを `~/.ssh/config` に入れる。トンネル名か `--all`、`--print`、`--file` | `tunnels:read` |
+| `telepy config install` | Telepy のブロックを `~/.ssh/config` に入れる。トンネル名か `--all`、`--print`、`--file`、`--via web`（Web ポート経由）、`--fallback` | `tunnels:read` |
 | `telepy config fallback` | Web ポートに届かないときの動作を表示・設定：`ask`、`always`、`never` | — |
 | `telepy config tidy` | ssh の設定を簡略化。`--check`、`--wildcards`、`--yes`、`--file`。サインイン不要 | — |
 | `telepy exec <targets> -- <command>` | 1 台以上のデバイスでコマンドを実行。`--label`、`--group`、`-u`、`--timeout`（デフォルト 60、最大 600）、`--wait-approval`、`--json` | `ssh:exec` |

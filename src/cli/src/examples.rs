@@ -175,6 +175,15 @@ pub const EXAMPLES: &[Example] = &[
         output: &["\u{1b}[32m✓\u{1b}[0m Wrote 2 host(s) to ~/.ssh/config: office-pi, nas-box. Connect with: ssh office-pi"],
     },
     Example {
+        id: "configInstallWeb",
+        topic: "everyday",
+        title: "Open a device in VS Code or VSCodium",
+        note: "Remote-SSH (VS Code) or Open Remote - SSH (VSCodium) then lists every device. --via web reaches Telepy through its web port with telepy itself as the carrier, so it works where only HTTPS gets out and needs no python3.",
+        lines: &["telepy config install --all --via web"],
+        needs: &["tunnels:read", "ssh-key"],
+        output: &["\u{1b}[32m✓\u{1b}[0m Wrote 2 host(s) to ~/.ssh/config: office-pi, nas-box. Connect with: ssh office-pi", "\u{1b}[32m✓\u{1b}[0m They reach Telepy through its web port, carried by telepy itself; when that can't be reached, ssh does what `telepy config fallback` says (ask now)."],
+    },
+    Example {
         id: "configTidy",
         topic: "everyday",
         title: "Simplify your ~/.ssh/config",

@@ -322,20 +322,58 @@ pub fn config_path(p: &std::path::Path) -> String {
     }
 }
 
+/// 經網頁 port 那一跳的 ProxyCommand：`<exe> _carrier --url <ws> [--tcp <SSH 主機:port>] [--fallback …] --server <伺服器>`。
+/// `fallback` 是 None 時不寫，`_carrier` 連線當下才讀這台伺服器存的設定（`telepy config fallback`）——寫進
+/// `~/.ssh/config` 的那份就這樣，之後改設定不必重裝。ssh_config 會展開 ProxyCommand 裡的 `%`，所以網址的 `%` 寫成 `%%`。
+/// The ProxyCommand of the hop through the web port. Without `fallback` none is written and `_carrier` reads the
+/// server's saved choice when it connects (`telepy config fallback`): the `~/.ssh/config` form, so changing the choice
+/// needs no reinstall. ssh_config expands `%` in ProxyCommand, so a `%` in the URL is written `%%`.
+pub fn carrier_command(exe: &str, url: &str, tcp: Option<&str>, fallback: Option<&str>, server: &str) -> String {
+    let pct = |s: &str| s.replace('%', "%%");
+    let mut cmd = format!("{exe} _carrier --url {}", pct(url));
+    if let Some(t) = tcp.filter(|t| !t.is_empty()) {
+        cmd.push_str(&format!(" --tcp {t}"));
+    }
+    if let Some(f) = fallback {
+        cmd.push_str(&format!(" --fallback {f}"));
+    }
+    cmd.push_str(&format!(" --server {}", pct(server)));
+    cmd
+}
+
+/// 伺服器區塊（別名 `alias`）改成經 `cmd` 連：原本的 ProxyCommand / ServerAliveInterval 換掉，再加每 30 秒一次的
+/// keepalive——代理（例如 Cloudflare）會關掉閒置的 WebSocket。其他區塊原樣。`telepy ssh` 的獨立檔與
+/// `telepy config install --via web` 都用這個。
+/// The server stanza (`alias`) goes through `cmd`: its ProxyCommand / ServerAliveInterval are replaced and a 30 s
+/// keepalive added, as proxies (Cloudflare, say) close idle WebSockets. Other stanzas are unchanged. Used by both
+/// `telepy ssh`'s standalone file and `telepy config install --via web`.
+pub fn with_server_proxy(stanzas: &[Stanza], alias: &str, cmd: &str) -> Vec<Stanza> {
+    stanzas
+        .iter()
+        .map(|s| {
+            let mut s = s.clone();
+            if s.alias == alias {
+                s.options.retain(|(k, _)| !k.eq_ignore_ascii_case("ProxyCommand") && !k.eq_ignore_ascii_case("ServerAliveInterval"));
+                s.options.push(("ProxyCommand".into(), cmd.to_string()));
+                s.options.push(("ServerAliveInterval".into(), "30".into()));
+            }
+            s
+        })
+        .collect()
+}
+
 /// `ssh -F` 用的獨立檔：ProxyCommand 改成讀同一個檔，known_hosts 指到 `known_hosts`；`identity` 給兩跳都用。
 /// The standalone file for `ssh -F`: ProxyCommand reads the same file, known_hosts points at ours; `identity` is used by both hops.
 /// `server_proxy` = (伺服器區塊的別名, 它的 ProxyCommand)：經網頁 port 連 Telepy 時，那一跳交給 `telepy _carrier`。
 /// `server_proxy` = (the server stanza's alias, its ProxyCommand): through the web port the hop goes to `telepy _carrier`.
 pub fn standalone(stanzas: &[Stanza], self_path: &str, known_hosts: &str, identity: Option<&str>, server_proxy: Option<(&str, &str)>) -> String {
     let mut out = String::from("# Written by the telepy CLI; rewritten on every `telepy ssh`.\n");
-    for s in stanzas {
+    let stanzas = match server_proxy {
+        Some((alias, cmd)) => with_server_proxy(stanzas, alias, cmd),
+        None => stanzas.to_vec(),
+    };
+    for s in &stanzas {
         let mut s = s.clone();
-        if let Some((_, cmd)) = server_proxy.filter(|(a, _)| *a == s.alias) {
-            s.options.retain(|(k, _)| !k.eq_ignore_ascii_case("ProxyCommand") && !k.eq_ignore_ascii_case("ServerAliveInterval"));
-            s.options.push(("ProxyCommand".into(), cmd.to_string()));
-            // 代理（例如 Cloudflare）會關掉閒置的 WebSocket：讓 ssh 定時送點東西。/ Proxies close idle WebSockets: keep it busy.
-            s.options.push(("ServerAliveInterval".into(), "30".into()));
-        }
         for (k, v) in s.options.iter_mut() {
             if k.eq_ignore_ascii_case("ProxyCommand") && v.starts_with("ssh ") && !v.contains(" -F ") {
                 *v = format!("ssh -F {self_path} {}", &v[4..]);
@@ -565,6 +603,35 @@ mod tests {
         assert!(server.contains(&format!("    ProxyCommand {cmd}\n")) && server.contains("    ServerAliveInterval 30\n"), "{out}");
         assert!(out.contains("ProxyCommand ssh -F /home/a/.ssh/telepy/box.conf -W %h:%p telepy-ssh-server"), "the device hop is unchanged: {out}");
         assert_eq!(out.matches("_carrier").count(), 1, "{out}");
+    }
+
+    /// `telepy ssh` 寫死退回的選擇；`config install --via web` 不寫，`_carrier` 連線時才讀存的設定。`%` 要寫成 `%%`。
+    /// `telepy ssh` bakes the fallback in; `config install --via web` leaves it out so `_carrier` reads the saved choice. `%` doubles.
+    #[test]
+    fn carrier_commands_with_and_without_a_fallback() {
+        let baked = carrier_command("/usr/local/bin/telepy", "wss://t.example/ws/gateway/", Some("t.example:24242"), Some("ask"), "https://t.example");
+        assert_eq!(baked, "/usr/local/bin/telepy _carrier --url wss://t.example/ws/gateway/ --tcp t.example:24242 --fallback ask --server https://t.example");
+        let live = carrier_command("telepy", "wss://t.example/a%20b/ws/gateway/", None, None, "https://t.example/a%20b");
+        assert_eq!(live, "telepy _carrier --url wss://t.example/a%%20b/ws/gateway/ --server https://t.example/a%%20b");
+    }
+
+    /// `config install --via web`：伺服器區塊換成 carrier，裝置區塊照舊經它跳；重跑一次結果一樣（不會疊兩個 ProxyCommand），
+    /// 之後不帶 --via web 再裝就回到 SSH 的 port。/ `config install --via web`: the server stanza gets the carrier, devices
+    /// still jump through it; re-running is stable, and installing again without it goes back to the SSH port.
+    #[test]
+    fn install_through_the_web_port() {
+        let s = parse_stanzas(GENERATED);
+        let cmd = carrier_command("telepy", "wss://t.example/ws/gateway/", Some("t.example:24242"), None, "https://t.example");
+        let web = with_server_proxy(&s, "telepy-ssh-server", &cmd);
+        let once = install("", &web);
+        let server = once.split("# >>> telepy box >>>").next().unwrap();
+        assert!(server.contains(&format!("    ProxyCommand {cmd}\n")) && server.contains("    ServerAliveInterval 30\n"), "{once}");
+        assert!(once.contains("ProxyCommand ssh -W %h:%p telepy-ssh-server"), "the device hop is unchanged: {once}");
+        let again = install(&once, &with_server_proxy(&web, "telepy-ssh-server", &cmd));
+        assert_eq!(once, again);
+        assert_eq!(again.matches("_carrier").count(), 1);
+        let back = install(&again, &s);
+        assert!(!back.contains("_carrier") && !back.contains("ServerAliveInterval"), "{back}");
     }
 
     #[test]
