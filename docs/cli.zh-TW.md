@@ -304,6 +304,19 @@ telepy config tidy --check                 # 只回報；還能更精簡或有�
 
 `--wildcards` 允許在檔案裡沒有其他名稱會對到時改寫成 `Host web-*`。`--yes` 不問直接寫入（一樣會先備份）。`--file <path>` 用來簡化別的檔案。
 
+### VS Code 與 VSCodium
+
+在編輯器裡做遠端開發，底下就是一般的 ssh。VS Code 的 **Remote - SSH** 和 VSCodium 的 **Open Remote - SSH**（在 Open VSX 上）都會讀 `~/.ssh/config`、列出裡面每個 `Host`，所以跑過 `config install` 之後，裝置就已經在清單裡了。選一台，編輯器會像對待任何一台機器一樣，在裝置上裝好它的 server；中間隔著 Telepy 這件事，它完全不必知道。
+
+```sh
+telepy config install --all                # 經 Telepy 的 SSH port（預設，跟以前一樣）
+telepy config install --all --via web      # 經它的網頁 port，由 telepy 自己當載體（不需要 python3）
+```
+
+`--via web` 是給只放行 HTTPS 的網路用的。這時連 Telepy 的那個區塊會執行 `telepy _carrier`，跟 `telepy ssh` 用的是同一個載體。PATH 上找得到的就是這個 telepy 時，只寫 `telepy` 這個名字，同一份設定檔就能在好幾台電腦上共用。編輯器沒有終端機可以問你，所以網頁 port 連不到時，以當下 `telepy config fallback` 的設定為準：`always` 改走 SSH port，`ask` 和 `never` 都會拒絕連線。想寫死一個選擇就加 `--fallback`。之後不帶 `--via web` 再跑一次 `config install`，就回到 SSH port。
+
+裝置那邊要跑得動編輯器的 server：glibc 的 Linux（x64、arm64、armhf）、macOS 或 Windows。OpenWrt 這類 musl 系統的路由器通常不行，不過 `telepy ssh` 和網頁終端機在那裡照樣能用。裝置連不到外網時，可以讓電腦先下載 server 再傳過去（VS Code 的 `remote.SSH.localServerDownload`）。
+
 ### 執行指令
 
 ```sh
@@ -513,7 +526,7 @@ telepy browse close "$ID"
 | `telepy vpn-service [status\|install\|remove]` | 選用的服務，裝了之後 `telepy vpn` 啟動時不必每次取得管理員權限；`status`（預設）顯示目前裝了什麼、用哪一種 | 不需要 |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | 顯示或選擇這台電腦上 `telepy vpn` 怎麼取得管理員權限（`ask` = 下次執行時再問；`touchid` 只有 macOS） | 不需要 |
 | `telepy vpn <target> [<network>…]` | 直到按 Ctrl+C 前，連得到裝置後面的整個網段（TCP 與 DNS，`--dns-domain` 底下的名稱，可用 `--dns-server` 指定 DNS；加 `--carrier` 連 ping 和 UDP 也通）；沒加 `--carrier` 時裝置上不跑任何東西；斷了會自己重連；需要管理員權限，照你選的方式取得 | `tunnels:read` + 你的 SSH 金鑰 |
-| `telepy config install` | 把 Telepy 的區塊放進 `~/.ssh/config`；指定通道或 `--all`、`--print`、`--file` | `tunnels:read` |
+| `telepy config install` | 把 Telepy 的區塊放進 `~/.ssh/config`；指定通道或 `--all`、`--print`、`--file`、`--via web`（經網頁 port）、`--fallback` | `tunnels:read` |
 | `telepy config fallback` | 顯示或設定網頁連接埠連不上時怎麼辦：`ask`、`always`、`never` | — |
 | `telepy config tidy` | 簡化 ssh 設定檔；`--check`、`--wildcards`、`--yes`、`--file`；不需要登入 | — |
 | `telepy exec <targets> -- <command>` | 在一台或多台裝置上執行指令；`--label`、`--group`、`-u`、`--timeout`（預設 60，最多 600）、`--wait-approval`、`--json` | `ssh:exec` |

@@ -7745,6 +7745,8 @@ export const zhTW: Record<TranslationKey, string> = {
     "cli.ex.forwardNote": "裝置的 80 埠會出現在你電腦的 http://localhost:8080。",
     "cli.ex.configInstall": "把每台裝置寫進 ~/.ssh/config",
     "cli.ex.configInstallNote": "之後一般的 ssh、rsync、VS Code Remote 也能連。再跑一次會取代原本的區塊，不會越加越多。",
+    "cli.ex.configInstallWeb": "用 VS Code 或 VSCodium 開裝置",
+    "cli.ex.configInstallWebNote": "之後 VS Code 的 Remote-SSH、VSCodium 的 Open Remote - SSH 會列出每台裝置。--via web 由 telepy 自己經網頁 port 連 Telepy，只放行 HTTPS 的網路也能用，不需要 python3。",
     "cli.ex.exec": "跑一個指令",
     "cli.ex.execNote": "經過 Telepy，所以指令規則有效，也會留下稽核紀錄。",
     "cli.ex.execTwo": "同一個指令跑兩台",

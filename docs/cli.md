@@ -304,6 +304,19 @@ Every name in the file is then resolved again and must read exactly as before. N
 
 `--wildcards` allows `Host web-*` where no other name in the file would match. `--yes` writes without asking (a backup is still made). `--file <path>` simplifies another file.
 
+### VS Code and VSCodium
+
+Remote development in an editor is plain ssh underneath. VS Code's **Remote - SSH** and VSCodium's **Open Remote - SSH** (from Open VSX) read `~/.ssh/config` and list every `Host` in it, so after `config install` your devices are simply there. Pick one and the editor sets up its server on the device like on any other machine; it never needs to know Telepy is in between.
+
+```sh
+telepy config install --all                # through Telepy's SSH port (the default, as before)
+telepy config install --all --via web      # through its web port, carried by telepy itself (no python3)
+```
+
+`--via web` is for networks that only let HTTPS out. The block for Telepy then runs `telepy _carrier`, the same carrier `telepy ssh` uses. It names plain `telepy` when that is the one on your PATH, so one config can serve several computers. An editor has no terminal to ask in, so when the web port can't be reached, whatever `telepy config fallback` says at that moment applies: `always` uses the SSH port, `ask` and `never` refuse. `--fallback` writes a fixed choice instead. Running `config install` again without `--via web` goes back to the SSH port.
+
+The device has to run the editor's server: Linux with glibc (x64, arm64, armhf), macOS or Windows. Routers on OpenWrt and other musl systems usually can't, though `telepy ssh` and the web terminal still work there. A device without internet access can take the server from your computer (VS Code's `remote.SSH.localServerDownload`).
+
 ### Run commands
 
 ```sh
@@ -513,7 +526,7 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy vpn-service [status\|install\|remove]` | The optional service that lets `telepy vpn` start without asking for admin rights; `status` (the default) says what is installed and in use | none |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | Show or choose how `telepy vpn` gets admin rights on this computer (`ask` = ask again at the next run; `touchid` on macOS only) | none |
 | `telepy vpn <target> [<network>…]` | Reach whole networks behind the device until Ctrl+C (TCP and DNS, names under `--dns-domain`, optionally from `--dns-server`; ping and UDP with `--carrier`); nothing runs on the device unless `--carrier`; reconnects by itself; needs admin rights, asked the way you chose | `tunnels:read` + your SSH key |
-| `telepy config install` | Put Telepy's blocks into `~/.ssh/config`; tunnels or `--all`, `--print`, `--file` | `tunnels:read` |
+| `telepy config install` | Put Telepy's blocks into `~/.ssh/config`; tunnels or `--all`, `--print`, `--file`, `--via web` (through the web port), `--fallback` | `tunnels:read` |
 | `telepy config fallback` | Show or set what to do when the web port can't be reached: `ask`, `always`, `never` | — |
 | `telepy config tidy` | Simplify an ssh config; `--check`, `--wildcards`, `--yes`, `--file`; no sign-in needed | — |
 | `telepy exec <targets> -- <command>` | Run a command on one or more devices; `--label`, `--group`, `-u`, `--timeout` (default 60, at most 600), `--wait-approval`, `--json` | `ssh:exec` |

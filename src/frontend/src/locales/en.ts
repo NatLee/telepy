@@ -7763,6 +7763,8 @@ export const en = {
     "cli.ex.forwardNote": "The device's port 80 shows up as http://localhost:8080 on your computer.",
     "cli.ex.configInstall": "Put every device in ~/.ssh/config",
     "cli.ex.configInstallNote": "Afterwards plain ssh, rsync and VS Code Remote reach them too. Re-running replaces the blocks instead of adding more.",
+    "cli.ex.configInstallWeb": "Open a device in VS Code or VSCodium",
+    "cli.ex.configInstallWebNote": "Remote-SSH (VS Code) or Open Remote - SSH (VSCodium) then lists every device. --via web reaches Telepy through its web port with telepy itself as the carrier, so it works where only HTTPS gets out and needs no python3.",
     "cli.ex.exec": "Run a command",
     "cli.ex.execNote": "Through Telepy, so command rules apply and it is audited.",
     "cli.ex.execTwo": "The same command on two devices",
