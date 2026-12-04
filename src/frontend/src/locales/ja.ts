@@ -5284,6 +5284,7 @@ export const ja: Record<TranslationKey, string> = {
     "join.create": "コマンドを作成",
     "join.tooMany": "未使用の追加コマンドが多すぎます。先にどれかを使うか取り消してください。",
     "join.thisDevice": "このデバイス",
+    "join.thisDeviceInline": "このデバイス",
     "join.pasteTitle": "デバイスでこのコマンドを実行",
     "join.pasteSubtitle": "デバイスでターミナルを開き（または ssh して）コマンドを貼り付けてください。このページで進捗を確認できます。",
     "join.sudoLabel": "インストール方法",

@@ -5284,6 +5284,7 @@ export const zhTW: Record<TranslationKey, string> = {
     "join.create": "產生指令",
     "join.tooMany": "你有太多還沒用的加入指令，請先使用或取消其中一個。",
     "join.thisDevice": "這台裝置",
+    "join.thisDeviceInline": "這台裝置",
     "join.pasteTitle": "在裝置上執行這行指令",
     "join.pasteSubtitle": "在裝置上開終端機（或 ssh 進去）貼上指令，這個頁面會同步顯示進度。",
     "join.sudoLabel": "安裝方式",
