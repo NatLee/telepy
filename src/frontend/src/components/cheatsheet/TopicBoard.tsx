@@ -53,7 +53,7 @@ import {
 import { CommandLine, ExampleOutput, NeedChips } from "@/components/cli/CliBlocks";
 import { WayMarks } from "@/components/cheatsheet/WayMarks";
 import { ForwardKinds } from "@/components/flow/ForwardKinds";
-import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
+import { FlowLink, FlowPath, FlowStop } from "@/components/flow/PathFlow";
 import { Button } from "@/components/ui/button";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 import { FlagText } from "@/components/ui/flag-text";
@@ -120,20 +120,24 @@ const COMMAND_ICON: Record<string, LucideIcon> = {
 /** 範例第一個呼叫的 telepy 子指令（沒有就空字串）。/ The first telepy subcommand an example calls ("" when none). */
 const firstCommand = (lines: readonly string[]): string => lines.flatMap((l) => invokedCommands(l))[0] ?? "";
 
-/** 主題的路徑圖。/ The topic's path diagram. */
+/**
+ * 主題的路徑圖：只是說明這類指令走哪條路，所以畫成路線圖（沒有框的站 + 線），不該比下面的範例還搶眼。
+ * The topic's path diagram. It only says which way such commands go, so it is a route map (unboxed stops on a line)
+ * that must not outweigh the examples below it.
+ */
 function TopicPath({ topic }: { topic: CliTopicId }) {
     const { t } = useI18n();
     if (topic === "forward") return <ForwardKinds titled={false} />;
     const scene = TOPIC_SCENES[topic];
     return (
-        <FlowPath>
+        <FlowPath top>
             {scene.nodes.map((n, i) => (
                 <React.Fragment key={i}>
-                    {i > 0 && <FlowLink label={t(scene.links[i - 1])} state="ok" />}
+                    {i > 0 && <FlowLink label={t(scene.links[i - 1])} state="ok" rail />}
                     {n.spot === "telepy" ? (
-                        <FlowNode brand title="Telepy" sub={t(n.sub)} plain />
+                        <FlowStop brand title="Telepy" sub={t(n.sub)} />
                     ) : (
-                        <FlowNode icon={SPOT_ICON[n.spot]} title={t(SPOT_TITLE[n.spot])} sub={t(n.sub)} plain />
+                        <FlowStop icon={SPOT_ICON[n.spot]} title={t(SPOT_TITLE[n.spot])} sub={t(n.sub)} />
                     )}
                 </React.Fragment>
             ))}
@@ -247,20 +251,20 @@ export function TopicBoard({ topic, entries, topics, way, onWay, context, onTopi
                 <Button variant="ghost" size="sm" onClick={onBack} className="-ml-2">
                     <ArrowLeft size={15} /> {t("sheet.topic.back")}
                 </Button>
-                <SelectBox className="h-9 min-w-0 flex-1 basis-40" aria-label={t("cli.ex.topic")} value={topic} onValueChange={(v) => onTopic(v as CliTopicId)}>
+                <SelectBox className="h-9 min-w-0 flex-1 basis-56" aria-label={t("cli.ex.topic")} value={topic} onValueChange={(v) => onTopic(v as CliTopicId)}>
                     {topics.map((id) => (
                         <option key={id} value={id}>{t(topicLabel(id))}</option>
                     ))}
                 </SelectBox>
             </div>
 
-            <section className={cn(CARD, "min-w-0 space-y-4 p-4 sm:p-5")} aria-labelledby={headId}>
+            <section className={cn(CARD, "min-w-0 space-y-3 p-4")} aria-labelledby={headId}>
                 <header className="flex items-start gap-3">
-                    <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-muted text-foreground" aria-hidden>
-                        <Icon size={20} />
+                    <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted text-foreground" aria-hidden>
+                        <Icon size={18} />
                     </span>
-                    <div className="min-w-0 flex-1 space-y-1">
-                        <h2 id={headId} className="text-lg font-semibold tracking-tight text-foreground">{t(topicLabel(topic))}</h2>
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                        <h2 id={headId} className="text-base font-semibold tracking-tight text-foreground">{t(topicLabel(topic))}</h2>
                         <p className="text-sm leading-relaxed text-muted-foreground"><FlagText text={t(topicWhat(topic))} /></p>
                     </div>
                     {onCompare && (
