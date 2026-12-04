@@ -210,27 +210,49 @@ export function FlowNode({ icon, brand, title, sub, state = "waiting", stateText
     );
 }
 
+/** 虛線的樣子與動畫（跟著狀態）。/ The dashes and their motion, by state. */
+function dashOf(state: SpotState) {
+    return { dash: state === "waiting" ? "4 5" : state === "failed" ? "2 6" : "7 5", animate: state === "active" || state === "ok" };
+}
+
+/** 一段橫的虛線，寬度跟著容器。/ A horizontal dashed segment as wide as its box. */
+function HLine({ state, className }: { state: SpotState; className?: string }) {
+    const motion = !useReducedMotion();
+    const { dash, animate } = dashOf(state);
+    return (
+        <svg className={cn("h-3", STATE_TONE[state], className)} viewBox="0 0 100 6" preserveAspectRatio="none" aria-hidden>
+            <line x1={0} y1={3} x2={100} y2={3} stroke="currentColor" strokeWidth={2} strokeDasharray={dash} vectorEffect="non-scaling-stroke">
+                {motion && animate && <animate attributeName="stroke-dashoffset" values={state === "active" ? "24;0" : "48;0"} dur={state === "active" ? "0.8s" : "2s"} repeatCount="indefinite" />}
+            </line>
+        </svg>
+    );
+}
+
 /**
- * 說明用的路徑圖的一站（沒有現在的狀態）：橫排時不畫框，圖示 + 名稱一行、底下一行小字，掛在連線上，像路線圖；
- * 直排時是矮的一列框。配 `FlowPath top` 與 `FlowLink rail`。
- * A stop on an explanatory path (no live state): in a row it has no box, just the icon and name on one line and a
- * small note under them, hung on the line like a route map; in a column it is a short boxed row. Goes with
- * `FlowPath top` and `FlowLink rail`.
+ * 說明用的路徑圖的一站（沒有現在的狀態），像路線圖：橫排時圖示掛在線上、名稱與小字置中在它下面，線從上一站的圖示
+ * 一路接到下一站的圖示（站裡面也畫左右兩半，第一站沒有左半、最後一站沒有右半）；直排時一站一行。配 `FlowPath top`
+ * 與 `FlowLink rail`，`state` 要跟連線的一樣。
+ * A stop on an explanatory path (no live state), drawn like a route map: in a row the icon sits on the line with the
+ * name and note centred under it, and the line runs from one stop's icon to the next (each stop draws its own left and
+ * right halves, none left of the first or right of the last); in a column one stop per line. Goes with `FlowPath top`
+ * and `FlowLink rail`; `state` should match the links'.
  */
-export function FlowStop({ icon, brand, title, sub }: { icon?: LucideIcon; brand?: boolean; title: React.ReactNode; sub?: React.ReactNode }) {
+export function FlowStop({ icon, brand, title, sub, state = "ok" }: { icon?: LucideIcon; brand?: boolean; title: React.ReactNode; sub?: React.ReactNode; state?: SpotState }) {
     const Icon = icon;
     return (
-        <li className="flex min-w-0 items-start gap-2.5 @3xl:min-w-min @3xl:flex-[1_1_0%]" data-flow-stop>
-            <span className={cn("grid size-7 shrink-0 place-items-center rounded-lg", brand ? "bg-brand-gradient text-white" : "bg-muted text-foreground")} aria-hidden>
+        <li className="group relative flex min-w-0 items-start gap-2.5 @3xl:min-w-min @3xl:flex-[1_1_0%] @3xl:flex-col @3xl:items-center @3xl:gap-1 @3xl:text-center" data-flow-stop>
+            <HLine state={state} className="absolute left-0 top-2 hidden w-1/2 group-first:!hidden @3xl:block" />
+            <HLine state={state} className="absolute right-0 top-2 hidden w-1/2 group-last:!hidden @3xl:block" />
+            <span className={cn("relative grid size-7 shrink-0 place-items-center rounded-lg", brand ? "bg-brand-gradient text-white" : "bg-muted text-foreground")} aria-hidden>
                 {brand ? <TelepyGlyph size={16} /> : Icon ? <Icon size={15} /> : null}
             </span>
-            {/* 直排：名稱與小字同一行（放不下就折到下一行）；橫排：小字在名稱下面。/ In a column the note follows the name on its line (wrapping below when it must); in a row it sits under the name. */}
-            <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 @3xl:block">
-                <span className="text-sm leading-7 text-foreground [overflow-wrap:break-word] @3xl:block @3xl:whitespace-nowrap" data-flow-text>
+            {/* 直排：名稱與小字同一行（放不下就折到下一行）；橫排：都在圖示下面。/ In a column the note follows the name on its line (wrapping below when it must); in a row both sit under the icon. */}
+            <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 @3xl:block @3xl:px-2">
+                <span className="text-sm leading-7 text-foreground [overflow-wrap:break-word] @3xl:block @3xl:whitespace-nowrap @3xl:leading-snug" data-flow-text>
                     {title}
                 </span>
                 {sub && (
-                    <span className="text-xs leading-snug text-muted-foreground [text-wrap:balance] @3xl:block" data-flow-text data-flow-sub>
+                    <span className="text-xs leading-snug text-muted-foreground [text-wrap:balance] @3xl:mt-0.5 @3xl:block" data-flow-text data-flow-sub>
                         {sub}
                     </span>
                 )}
@@ -256,16 +278,11 @@ interface FlowLinkProps {
 /** 兩節點之間的直線：待命 = 短虛線、進行中 / 通了 = 流動的虛線、失敗 = 點線。/ The straight link between two nodes. */
 export function FlowLink({ label, state = "waiting", note, slow, compact = false, rail = false, className }: FlowLinkProps) {
     const motion = !useReducedMotion();
-    const animate = motion && (state === "active" || state === "ok");
-    const dash = state === "waiting" ? "4 5" : state === "failed" ? "2 6" : "7 5";
-    const line = (vertical: boolean) => (
-        <svg
-            className={cn(vertical ? cn(rail ? "h-5" : compact ? "h-6" : "h-10", "w-3 @3xl:hidden") : "hidden h-3 w-0 min-w-full @3xl:block", STATE_TONE[state])}
-            viewBox={vertical ? "0 0 6 100" : "0 0 100 6"}
-            preserveAspectRatio="none"
-            aria-hidden
-        >
-            <line x1={vertical ? 3 : 0} y1={vertical ? 0 : 3} x2={vertical ? 3 : 100} y2={vertical ? 100 : 3} stroke="currentColor" strokeWidth={2} strokeDasharray={dash} vectorEffect="non-scaling-stroke">
+    const { dash, animate: moving } = dashOf(state);
+    const animate = motion && moving;
+    const vline = (
+        <svg className={cn(rail ? "h-5" : compact ? "h-6" : "h-10", "w-3 @3xl:hidden", STATE_TONE[state])} viewBox="0 0 6 100" preserveAspectRatio="none" aria-hidden>
+            <line x1={3} y1={0} x2={3} y2={100} stroke="currentColor" strokeWidth={2} strokeDasharray={dash} vectorEffect="non-scaling-stroke">
                 {animate && <animate attributeName="stroke-dashoffset" values={state === "active" ? "24;0" : "48;0"} dur={state === "active" ? "0.8s" : "2s"} repeatCount="indefinite" />}
             </line>
         </svg>
@@ -274,9 +291,9 @@ export function FlowLink({ label, state = "waiting", note, slow, compact = false
         // 橫排時線的寬度跟著標籤（6–12rem），短標籤不必換行（「帶 proxy:use 的 token」曾經被折成兩行）。橫線本身寬度 0、
         // 最小 100%：不算進寬度，只跟著撐滿。/ In a row the link is as wide as its label (6–12rem), so a short label doesn't
         // wrap. The line itself is 0 wide with a 100 % minimum: it doesn't count towards the width, it only fills it.
-        <li className={cn("flex min-w-0 flex-row items-center gap-3 px-6 @3xl:w-max @3xl:min-w-24 @3xl:max-w-48 @3xl:shrink-0 @3xl:flex-col @3xl:gap-1 @3xl:px-1.5 @3xl:self-center", rail && "gap-2.5 px-2 @3xl:min-w-16 @3xl:max-w-none @3xl:self-start @3xl:px-3 @3xl:pt-2", className)}>
-            {line(true)}
-            {line(false)}
+        <li className={cn("flex min-w-0 flex-row items-center gap-3 px-6 @3xl:w-max @3xl:min-w-24 @3xl:max-w-48 @3xl:shrink-0 @3xl:flex-col @3xl:gap-1 @3xl:px-1.5 @3xl:self-center", rail && "gap-2.5 px-2 @3xl:min-w-16 @3xl:max-w-none @3xl:self-start @3xl:px-0 @3xl:pt-2", className)}>
+            {vline}
+            <HLine state={state} className="hidden w-0 min-w-full @3xl:block" />
             <span data-flow-label className={cn("text-xs leading-tight @3xl:text-center", state === "failed" ? "text-destructive" : "text-muted-foreground")}>
                 {state === "failed" && <XCircle size={12} className="mr-1 inline-block align-[-2px]" aria-hidden />}
                 {label}
