@@ -60,6 +60,14 @@ export function StateLine({ state, text, className }: { state: SpotState; text?:
  * two characters a line means it doesn't.
  */
 function rowCrowded(ol: HTMLElement): boolean {
+    // 站名不折行的圖（`FlowStop`）放不下時是整列溢出。/ A diagram whose names never wrap (`FlowStop`) overflows instead.
+    if (ol.querySelector("[data-flow-stop]") && ol.scrollWidth > ol.clientWidth + 1) return true;
+    // 站底下的小字被擠到不到七個字寬又折行，也算放不下。/ A stop's note squeezed under seven characters wide and wrapping doesn't fit either.
+    for (const el of ol.querySelectorAll<HTMLElement>("[data-flow-sub]")) {
+        const r = document.createRange();
+        r.selectNodeContents(el);
+        if (lineCount([...r.getClientRects()]) > 1 && el.getBoundingClientRect().width < 7 * parseFloat(getComputedStyle(el).fontSize)) return true;
+    }
     const boxes = (r: Range) => [...r.getClientRects()];
     for (const el of ol.querySelectorAll<HTMLElement>("[data-flow-label]")) {
         const r = document.createRange();
@@ -92,7 +100,7 @@ function rowCrowded(ol: HTMLElement): boolean {
  * it gets wider, when the row is tried again. It measures the text as laid out, so it holds for every diagram,
  * language and display size.
  */
-export function FlowPath({ children, className, stretch = false }: { children: React.ReactNode; className?: string; stretch?: boolean }) {
+export function FlowPath({ children, className, stretch = false, top = false }: { children: React.ReactNode; className?: string; stretch?: boolean; top?: boolean }) {
     const outer = React.useRef<HTMLDivElement>(null);
     // 比這個寬度窄就直排（橫排量過放不下的寬度 + 1）。/ Vertical below this width (the width the row was measured not to fit at, + 1).
     const [columnBelow, setColumnBelow] = React.useState(0);
@@ -105,7 +113,13 @@ export function FlowPath({ children, className, stretch = false }: { children: R
         const ro = new ResizeObserver(() => setWidth(el.clientWidth));
         ro.observe(el);
         let alive = true;
-        void document.fonts?.ready.then(() => alive && setFontsReady(true));
+        // 字型到了就從橫排重新量一次：用備用字型量到的「放不下」不算數。/ Once the fonts are in, the row is measured again:
+        // a "doesn't fit" measured in the fallback font doesn't count.
+        void document.fonts?.ready.then(() => {
+            if (!alive) return;
+            setColumnBelow(0);
+            setFontsReady(true);
+        });
         return () => {
             alive = false;
             ro.disconnect();
@@ -124,7 +138,7 @@ export function FlowPath({ children, className, stretch = false }: { children: R
     return (
         <div ref={outer} className={className} data-fonts={fontsReady || undefined}>
             <div className="@container" style={column ? { maxWidth: "calc(48rem - 1px)" } : undefined} data-flow-column={column || undefined}>
-                <ol className={cn("flex flex-col items-stretch @3xl:flex-row", stretch ? "@3xl:items-stretch" : "@3xl:items-center")}>{children}</ol>
+                <ol className={cn("flex flex-col items-stretch @3xl:flex-row", stretch ? "@3xl:items-stretch" : top ? "@3xl:items-start" : "@3xl:items-center")}>{children}</ol>
             </div>
         </div>
     );
@@ -196,6 +210,35 @@ export function FlowNode({ icon, brand, title, sub, state = "waiting", stateText
     );
 }
 
+/**
+ * 說明用的路徑圖的一站（沒有現在的狀態）：橫排時不畫框，圖示 + 名稱一行、底下一行小字，掛在連線上，像路線圖；
+ * 直排時是矮的一列框。配 `FlowPath top` 與 `FlowLink rail`。
+ * A stop on an explanatory path (no live state): in a row it has no box, just the icon and name on one line and a
+ * small note under them, hung on the line like a route map; in a column it is a short boxed row. Goes with
+ * `FlowPath top` and `FlowLink rail`.
+ */
+export function FlowStop({ icon, brand, title, sub }: { icon?: LucideIcon; brand?: boolean; title: React.ReactNode; sub?: React.ReactNode }) {
+    const Icon = icon;
+    return (
+        <li className="flex min-w-0 items-start gap-2.5 @3xl:min-w-min @3xl:flex-[1_1_0%]" data-flow-stop>
+            <span className={cn("grid size-7 shrink-0 place-items-center rounded-lg", brand ? "bg-brand-gradient text-white" : "bg-muted text-foreground")} aria-hidden>
+                {brand ? <TelepyGlyph size={16} /> : Icon ? <Icon size={15} /> : null}
+            </span>
+            {/* 直排：名稱與小字同一行（放不下就折到下一行）；橫排：小字在名稱下面。/ In a column the note follows the name on its line (wrapping below when it must); in a row it sits under the name. */}
+            <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 @3xl:block">
+                <span className="text-sm leading-7 text-foreground [overflow-wrap:break-word] @3xl:block @3xl:whitespace-nowrap" data-flow-text>
+                    {title}
+                </span>
+                {sub && (
+                    <span className="text-xs leading-snug text-muted-foreground [text-wrap:balance] @3xl:block" data-flow-text data-flow-sub>
+                        {sub}
+                    </span>
+                )}
+            </span>
+        </li>
+    );
+}
+
 interface FlowLinkProps {
     label: React.ReactNode;
     state?: SpotState;
@@ -205,17 +248,19 @@ interface FlowLinkProps {
     slow?: boolean;
     /** 直排時線短一點（配 compact 節點）。/ A shorter vertical line, to go with compact nodes. */
     compact?: boolean;
+    /** 配 `FlowStop`：橫排時撐滿站與站之間，線對齊圖示的中線。/ With `FlowStop`: fills the gap between stops, the line level with the icons. */
+    rail?: boolean;
     className?: string;
 }
 
 /** 兩節點之間的直線：待命 = 短虛線、進行中 / 通了 = 流動的虛線、失敗 = 點線。/ The straight link between two nodes. */
-export function FlowLink({ label, state = "waiting", note, slow, compact = false, className }: FlowLinkProps) {
+export function FlowLink({ label, state = "waiting", note, slow, compact = false, rail = false, className }: FlowLinkProps) {
     const motion = !useReducedMotion();
     const animate = motion && (state === "active" || state === "ok");
     const dash = state === "waiting" ? "4 5" : state === "failed" ? "2 6" : "7 5";
     const line = (vertical: boolean) => (
         <svg
-            className={cn(vertical ? cn(compact ? "h-6" : "h-10", "w-3 @3xl:hidden") : "hidden h-3 w-0 min-w-full @3xl:block", STATE_TONE[state])}
+            className={cn(vertical ? cn(rail ? "h-5" : compact ? "h-6" : "h-10", "w-3 @3xl:hidden") : "hidden h-3 w-0 min-w-full @3xl:block", STATE_TONE[state])}
             viewBox={vertical ? "0 0 6 100" : "0 0 100 6"}
             preserveAspectRatio="none"
             aria-hidden
@@ -229,7 +274,7 @@ export function FlowLink({ label, state = "waiting", note, slow, compact = false
         // 橫排時線的寬度跟著標籤（6–12rem），短標籤不必換行（「帶 proxy:use 的 token」曾經被折成兩行）。橫線本身寬度 0、
         // 最小 100%：不算進寬度，只跟著撐滿。/ In a row the link is as wide as its label (6–12rem), so a short label doesn't
         // wrap. The line itself is 0 wide with a 100 % minimum: it doesn't count towards the width, it only fills it.
-        <li className={cn("flex min-w-0 flex-row items-center gap-3 px-6 @3xl:w-max @3xl:min-w-24 @3xl:max-w-48 @3xl:shrink-0 @3xl:flex-col @3xl:gap-1 @3xl:px-1.5 @3xl:self-center", className)}>
+        <li className={cn("flex min-w-0 flex-row items-center gap-3 px-6 @3xl:w-max @3xl:min-w-24 @3xl:max-w-48 @3xl:shrink-0 @3xl:flex-col @3xl:gap-1 @3xl:px-1.5 @3xl:self-center", rail && "gap-2.5 px-2 @3xl:min-w-16 @3xl:max-w-none @3xl:self-start @3xl:px-3 @3xl:pt-2", className)}>
             {line(true)}
             {line(false)}
             <span data-flow-label className={cn("text-xs leading-tight @3xl:text-center", state === "failed" ? "text-destructive" : "text-muted-foreground")}>
