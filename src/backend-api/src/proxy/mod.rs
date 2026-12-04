@@ -51,8 +51,6 @@ pub const IDLE: Duration = Duration::from_secs(60);
 pub const REAP_EVERY: Duration = Duration::from_secs(10);
 /// 關閉事件裡最多列幾個去過的目標。/ How many destinations a close event lists.
 pub const MAX_TARGETS: usize = 20;
-/// 一個憑證同時最多經幾條通道代理。/ How many tunnels one credential may proxy through at once.
-pub const MAX_SESSIONS_PER_CREDENTIAL: usize = 8;
 
 /// 入口回給客戶端的錯誤：HTTP 狀態、機器看的代碼、人看的訊息。/ An error for the client: status, machine code, message.
 #[derive(Debug, Clone)]
@@ -250,7 +248,7 @@ impl ProxySession {
         // 先占位再連：一次湧進來的連線不會超過上限。/ Take the slot before connecting, so a burst can't exceed the limit.
         if self.open.fetch_add(1, Ordering::SeqCst) >= max {
             self.open.fetch_sub(1, Ordering::SeqCst);
-            return Err(ProxyError::new(StatusCode::TOO_MANY_REQUESTS, "proxy_busy", format!("This credential already has {max} connections open through this tunnel. Close some or try again.")));
+            return Err(ProxyError::new(StatusCode::TOO_MANY_REQUESTS, "proxy_busy", format!("This credential already has {max} connections open through this tunnel, the most at once (Site settings → Device proxy). Close some or try again.")));
         }
         let guard = ConnGuard { session: self.clone() };
         self.touch();
@@ -410,8 +408,10 @@ pub async fn authorize(state: &AppState, p: &McpPrincipal, tunnel: &str, account
     if let Some(s) = state.proxy.find(&key) {
         return Ok((s, max));
     }
-    if state.proxy.count_for(p.credential) >= MAX_SESSIONS_PER_CREDENTIAL {
-        return Err(ProxyError::new(StatusCode::TOO_MANY_REQUESTS, "proxy_busy", format!("This credential already proxies through {MAX_SESSIONS_PER_CREDENTIAL} tunnels. Wait for one to go idle.")));
+    // 同時經幾條通道是網站設定（`proxy_max_sessions`）。/ How many tunnels at once is a site setting.
+    let max_sessions = usize::try_from(settings.proxy_max_sessions).unwrap_or(8).max(1);
+    if state.proxy.count_for(p.credential) >= max_sessions {
+        return Err(ProxyError::new(StatusCode::TOO_MANY_REQUESTS, "proxy_busy", format!("This credential already proxies through {max_sessions} tunnel(s), the most at once (Site settings → Device proxy). Wait for one to go idle.")));
     }
     let lease = state
         .pool

@@ -37,11 +37,14 @@ import { REGISTER_DOMAIN_KEYS, RegisterDomainsPanel } from "@/components/setting
 import { APP_NAME_KEYS, AppNamePanel } from "@/components/settings/AppNamePanel";
 import { SettingRow } from "@/components/settings/SettingRow";
 import { ServerSettingsTab } from "@/components/settings/ServerSettings";
+import { ProxyLimitsPanel } from "@/components/settings/ProxyLimits";
 import { movedSettingsTab } from "@/lib/adminAreas";
 import { SITE_TAB_GROUPS, parseSiteTab, siteTabOf, type SiteTabId } from "@/lib/siteSettingsTabs";
 
-/** 分頁裡排最前面的設定（開關整個功能的）。/ Settings listed first in their tab (the ones that turn a feature on). */
-const LEAD_KEYS = ["notify_user_webhooks", "lan_scan_enabled", "proxy_enabled"];
+/** 分頁裡排最前面的設定，照這個順序：開關整個功能的，再來是裝置代理的「同時經幾條通道」（排在「每條通道的連線數」前面，跟圖的層次一樣）。
+ *  Settings listed first in their tab, in this order: the ones that turn a feature on, then the device proxy's
+ *  tunnels-at-once (before connections per tunnel, the way the diagram nests them). */
+const LEAD_KEYS = ["notify_user_webhooks", "lan_scan_enabled", "proxy_enabled", "proxy_max_sessions"];
 
 /** 每一頁的名字、圖示與上面那段說明。/ Each tab's name, icon and the note on top. */
 const SITE_TABS: Record<SiteTabId, { label: TranslationKey; icon: React.ReactNode; banner: TranslationKey }> = {
@@ -151,6 +154,8 @@ function AdminSettings() {
 
 /* ── 站台設定 / Site settings (admin) ───────────────────────────── */
 
+const leadRank = (k: string) => (LEAD_KEYS.includes(k) ? LEAD_KEYS.indexOf(k) : LEAD_KEYS.length);
+
 function SiteSettingsTab({ tab, settings }: { tab: SiteTabId; settings: ReturnType<typeof useSettingsPage> }) {
     const { t } = useI18n();
     const { state, actions } = settings;
@@ -160,7 +165,7 @@ function SiteSettingsTab({ tab, settings }: { tab: SiteTabId; settings: ReturnTy
     // 登入頁的樣子與允許的註冊網域各有自己的面板，不在一般清單裡。/ The sign-in look and the allowed registration domains have their own panels.
     const entries = Object.entries(settingsObj)
         .filter(([k]) => siteTabOf(k) === tab && !SIGNIN_LOOK_KEYS.includes(k) && !REGISTER_DOMAIN_KEYS.includes(k) && !APP_NAME_KEYS.includes(k))
-        .sort(([a], [b]) => Number(!LEAD_KEYS.includes(a)) - Number(!LEAD_KEYS.includes(b)));
+        .sort(([a], [b]) => leadRank(a) - leadRank(b));
 
     return (
         <div className="space-y-6">
@@ -191,6 +196,8 @@ function SiteSettingsTab({ tab, settings }: { tab: SiteTabId; settings: ReturnTy
                 </div>
             )}
 
+            {/* 裝置代理：兩個上限的關係圖，數字跟著上面的設定走。/ Device proxy: how the two limits fit together, with the values above. */}
+            {tab === "proxy" && !loading && <ProxyLimitsPanel values={settingsObj} />}
             {tab === "general" && !loading && <RegisterDomainsPanel values={settingsObj} onSave={handleUpdate} />}
             {tab === "app" && !loading && <AppNamePanel values={settingsObj} env={state.env} onSaved={applyValues} />}
             {tab === "signin" && !loading && <OidcProvidersPanel />}

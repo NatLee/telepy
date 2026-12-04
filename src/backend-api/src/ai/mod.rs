@@ -769,6 +769,7 @@ mod tests {
             carrier_auto_update: true,
             proxy_enabled: true,
             proxy_max_connections: 128,
+            proxy_max_sessions: 8,
             datasets_auto_update: true,
             notify_user_webhooks: true,
             notify_private_targets: false,

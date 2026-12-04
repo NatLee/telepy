@@ -126,7 +126,7 @@ export function ProxyPanel({ baseUrl }: { baseUrl: string }) {
                     <FlowLink compact label={t("proxy.path.out")} state={spots.device} />
                     <FlowNode compact icon={Globe} title={t("proxy.path.target")} sub={t("proxy.path.targetSub")} state={spots.device} />
                 </FlowPath>
-                <p className="text-xs leading-relaxed text-muted-foreground">{t("proxy.path.note", { max: info.max_connections, idle: info.idle_seconds })}</p>
+                <p className="text-xs leading-relaxed text-muted-foreground">{t("proxy.path.note", { sessions: info.max_sessions ?? 8, max: info.max_connections, idle: info.idle_seconds })}</p>
             </section>
 
             {/* 進來的兩條路。/ The two ways in. */}

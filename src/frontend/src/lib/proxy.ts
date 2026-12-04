@@ -21,6 +21,8 @@ export interface ProxyInfo {
     allowed: boolean;
     scope: string;
     max_connections: number;
+    /** 一個憑證同時最多經幾條通道（`proxy_max_sessions`）。/ Tunnels one credential may proxy through at once. */
+    max_sessions: number;
     idle_seconds: number;
     endpoints: { websocket: string; http_proxy: string | null; http_listening?: boolean };
     tunnels: ProxyTunnel[];

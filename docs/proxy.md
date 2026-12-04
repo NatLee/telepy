@@ -83,7 +83,7 @@ Telepy checks everything and has the device connect **before** it upgrades. So a
 | 403 | `proxy_disabled`, `token_scope`, `feature_disabled`, `step_up_refused`, `no_account` | one of the checks above said no |
 | 404 | `tunnel_not_found` | no such tunnel for this token |
 | 400 | `bad_request`, `bad_target`, `username` | a missing parameter, a host that isn't a plain name or address, or an account you may not use |
-| 429 | `proxy_busy` | too many connections at once |
+| 429 | `proxy_busy` | too many connections through this tunnel, or too many tunnels for this token, at once |
 | 502 | `device_offline`, `device_login_failed`, `resolve_failed`, `connect_failed` | the device is away, or it could not reach the destination |
 
 The API page's **Proxy** tab shows these endpoints for your server with examples filled in.
@@ -142,7 +142,7 @@ A destination the device refuses comes back as `device_refused_destination` with
 ## Limits
 
 - TCP only. No UDP and no ping.
-- **128 connections at once** per token and tunnel by default (Site settings → Device proxy), and 8 tunnels at once per token.
+- Two limits, both in Site settings → Device proxy. **Tunnels at once per token** (default 8): each tunnel (and device account) a token proxies through is one session, and a token may hold this many. **Connections per token and tunnel** (default 128): how many connections one session may have open at once. So one token reaches at most 8 × 128 connections by default.
 - A session with no connections closes after 60 seconds; the next connection opens a new one.
 - Names are looked up by the device. On a Mac device Telepy resolves the name on the device first, because Apple's sshd ends the whole connection when it is handed a name.
 
