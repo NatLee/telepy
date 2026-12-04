@@ -2,7 +2,7 @@
 
 <p align="center"><b>English</b> | <a href="./README.zh-TW.md">繁體中文</a> | <a href="./README.ja.md">日本語</a></p>
 
-Each README shows the same thirteen screens, taken with the interface in that README's language. There is one folder per language here, and the file names are the same in all three.
+Each README shows the same fifteen screens, taken with the interface in that README's language. There is one folder per language here, and the file names are the same in all three.
 
 | File            | Screen                                                                 |
 | --------------- | ---------------------------------------------------------------------- |
@@ -14,11 +14,13 @@ Each README shows the same thirteen screens, taken with the interface in that RE
 | `create.png`    | Create Tunnel → One command, with a fresh command                      |
 | `commands.png`  | Command rules in force on `db-primary`, with the tester                |
 | `sessions.png`  | Live sessions                                                          |
-| `access.png`    | Feature permissions for someone in the Contractors group               |
+| `access.png`    | Feature permissions for someone with the Contractors role              |
 | `sshconfig.png` | SSH config editor with its example config, Simplify tab                |
 | `health.png`    | Server health, overview                                                |
 | `api.png`       | API page, Your tokens                                                  |
 | `activity.png`  | Agent activity (MCP tool calls)                                        |
+| `sheet.png`     | Command Sheet: the Many devices topic, telepy way, filled in for `web-01` |
+| `tunnel.png`    | The tunnel page of `office-gw`, Overview                               |
 
 ## How they are made
 

@@ -2,7 +2,7 @@
 
 <p align="center"><a href="./README.md">English</a> | <b>繁體中文</b> | <a href="./README.ja.md">日本語</a></p>
 
-每個語言的 README 都顯示同樣的十三個畫面，各用該語言的介面拍攝。這裡每種語言一個資料夾，三個資料夾裡的檔名都一樣。
+每個語言的 README 都顯示同樣的十五個畫面，各用該語言的介面拍攝。這裡每種語言一個資料夾，三個資料夾裡的檔名都一樣。
 
 | 檔案            | 畫面                                                 |
 | --------------- | ---------------------------------------------------- |
@@ -14,11 +14,13 @@
 | `create.png`    | 建立通道 → 一行指令，剛產生的指令                    |
 | `commands.png`  | `db-primary` 上生效的指令規則與測試器                |
 | `sessions.png`  | 即時連線                                             |
-| `access.png`    | Contractors 群組裡某位成員的功能權限                 |
+| `access.png`    | 有 Contractors 角色的某位成員的功能權限              |
 | `sshconfig.png` | SSH config 編輯器與範例設定，簡化分頁                |
 | `health.png`    | 伺服器狀態，總覽                                     |
 | `api.png`       | API 頁，你的 token                                   |
 | `activity.png`  | Agent 活動（MCP 工具呼叫）                           |
+| `sheet.png`     | 指令速查：多台裝置主題，telepy 的跑法，填好 `web-01` |
+| `tunnel.png`    | `office-gw` 的通道頁，總覽                           |
 
 ## 怎麼做出來的
 

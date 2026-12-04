@@ -14,7 +14,7 @@ No port forwarding, no VPN, no public IP. The device only needs to reach the int
 
 ### Connect devices
 
-- **One command to add a device.** On Linux, macOS and OpenWrt you paste a single line. The script checks what the device has, sets everything up, and waits until Telepy can actually log in.
+- **One command to add a device.** On Linux, macOS and OpenWrt you paste a single line. The script checks what the device has, sets everything up, and waits until Telepy can actually log in. A device without a usable `ssh` gets a small built-in client.
 - **A wizard for everything else.** Windows, Docker and appliances get a step-by-step guide with ready-made scripts.
 - **Gets out wherever it can.** Devices use the SSH port. When only HTTPS gets out, they carry SSH inside a WebSocket on the web port instead.
 - **Health at a glance.** Online, degraded or offline, latency per hop, uptime, public and LAN addresses, plus a daily look at disk, memory and load.
@@ -26,22 +26,24 @@ No port forwarding, no VPN, no public IP. The device only needs to reach the int
 - **Files.** Drag-and-drop uploads, move, copy, rename, permissions, zip downloads, and an editor that never saves half a file.
 - **Remote desktop.** RDP and VNC through the tunnel, or RustDesk right in the tab, with sound, clipboard control and multiple monitors.
 - **Remote browser.** A real Chromium whose traffic leaves from the device, for admin pages that only open on that network and still look like 2009.
-- **The network behind it.** Scan the device's LAN without installing anything, then open a terminal or desktop on any host there.
+- **The network behind it.** Scan the device's LAN without installing anything. Telepy works out what each host is, wakes the ones that sleep, and opens a terminal, its files, a desktop or a web page on any of them.
+- **The whole network, from your laptop.** `telepy vpn` puts your computer on the device's network, every host and port at its own address. `telepy proxy` turns a tunnel into an ordinary HTTP / SOCKS proxy for apps and scripts.
 - **From your own laptop.** One command adds every device to your SSH config, and the command sheet hands you ready-made `ssh -L`, `scp` and `rsync` lines, shows what the `telepy` commands print, and draws how the overlapping ones (`forward`, `proxy`, `vpn`…) differ.
 
 ### Teams and control
 
-- **Sharing.** View, edit or admin access, per-account allow-lists, and shares that expire. Remove someone and their open sessions end right away.
-- **Feature permissions.** Decide who may use the terminal, files, desktop, API tokens and more, for everyone, a group or one person.
+- **Sharing.** With a person or a whole group: view, edit or admin access, per-account allow-lists, and shares that expire. Remove someone and their open sessions end right away.
+- **Feature permissions.** Decide who may use the terminal, files, desktop, API tokens and more, for everyone, a role or one person.
 - **Command rules.** Block a command, hold it for approval, or just show a reminder. Works in the web terminal and for MCP agents alike, and turns `rm -rf /` from a typo into a meeting.
 - **Live sessions.** See who is connected where, watch a terminal live, hand over the keyboard, or end a session.
+- **Single sign-on.** Okta, Microsoft Entra ID, Keycloak or any other OpenID Connect provider, whose groups can decide who gets in and with which roles. SCIM creates and switches off accounts for you.
 - **Sign-in security.** Passkeys, authenticator apps, an extra check before sensitive devices, a pause after too many wrong passwords, and an alert when your account signs in somewhere new.
-- **Notifications.** Per event, in the app or on your desktop, and out to Slack, Discord, Teams, Telegram, ntfy or your own webhook.
+- **Notifications.** Per event, in the app, as push notifications even while Telepy is closed, and out to Slack, Discord, Teams, Telegram, ntfy or your own webhook.
 - **Audit.** Tamper-evident logs, terminal recordings and sign-in history. "I didn't touch anything" is now something you can actually check.
 
 ### Automate
 
-- **The `telepy` command line.** List devices, SSH into one, run a command on twenty at once, copy files.
+- **The `telepy` command line.** List devices, SSH into one, run a command on twenty at once, copy files, forward a port, or join a device's whole network.
 - **REST API.** Personal tokens with scopes, device limits, an expiry date and a log of every call; tunnel tokens that belong to one tunnel, for CI and other unattended systems.
 - **MCP.** Let AI agents such as Claude Code or Cursor work on your devices. Each app is approved separately, every call is logged, and your command rules still apply.
 
@@ -62,7 +64,7 @@ No port forwarding, no VPN, no public IP. The device only needs to reach the int
   </tr>
   <tr>
     <td><img src="./docs/screenshots/en/sessions.png" alt="Live sessions"><br><sub><b>Live sessions</b>: who is connected, and from where.</sub></td>
-    <td><img src="./docs/screenshots/en/access.png" alt="Feature permissions"><br><sub><b>Feature permissions</b>: per person, per group or for everyone.</sub></td>
+    <td><img src="./docs/screenshots/en/access.png" alt="Feature permissions"><br><sub><b>Feature permissions</b>: per person, per role or for everyone.</sub></td>
   </tr>
   <tr>
     <td><img src="./docs/screenshots/en/sshconfig.png" alt="SSH config editor"><br><sub><b>SSH config editor</b>: see what each host really uses, then simplify.</sub></td>
@@ -71,6 +73,10 @@ No port forwarding, no VPN, no public IP. The device only needs to reach the int
   <tr>
     <td><img src="./docs/screenshots/en/api.png" alt="API tokens"><br><sub><b>API</b>: personal tokens and what each one has been calling.</sub></td>
     <td><img src="./docs/screenshots/en/activity.png" alt="Agent activity"><br><sub><b>Agent activity</b>: every MCP call, including ones waiting for approval.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="./docs/screenshots/en/sheet.png" alt="Command Sheet"><br><sub><b>Command Sheet</b>: what the telepy CLI does across many devices, filled in with yours.</sub></td>
+    <td><img src="./docs/screenshots/en/tunnel.png" alt="Tunnel page"><br><sub><b>Tunnel page</b>: everything about one device, from its state to the ways in.</sub></td>
   </tr>
 </table>
 
@@ -194,7 +200,7 @@ Registration, sign-in rules, limits, webhooks and the rest are site settings too
 
 ### The `telepy` command line
 
-Every Telepy release includes CLI builds for macOS, Linux and Windows. The **CLI** page in the web (under **Developers**) gives you the install command for your computer and examples filled in with your own devices.
+Every Telepy release includes CLI builds for macOS, Linux and Windows. The **CLI** page in the web (under **Commands**) gives you the install command for your computer, and the **Command Sheet** next to it has every example filled in with your own devices.
 
 ```sh
 telepy login https://telepy.example.com        # sign in through the browser
@@ -202,6 +208,7 @@ telepy ls                                      # your devices, their health and 
 telepy ssh web-01                              # your own ssh, through the tunnel
 telepy exec --label env=prod -- uptime         # many devices at once
 telepy cp ./app.conf web-01:/etc/app/
+telepy vpn office-gw 192.168.1.0/24            # the whole LAN behind a device
 telepy update                                  # get the latest release
 ```
 
@@ -249,6 +256,8 @@ To upgrade, run `git pull && docker compose up -d --build`. The database catches
 - [The command line and API tokens](./docs/cli.md)
 - [MCP: AI agents on your devices](./docs/mcp.md)
 - [Webhooks](./docs/webhooks.md)
+- [Device proxy](./docs/proxy.md): a tunnel as a network proxy for apps and scripts
+- [Single sign-on (OIDC)](./docs/sso.md)
 - [Adding a device with one command](./docs/device-join.md)
 - [Remote desktop](./docs/remote-desktop.md) and [remote browser](./docs/remote-browser.md)
 - [How the backend reaches devices](./docs/device-connections.md)
