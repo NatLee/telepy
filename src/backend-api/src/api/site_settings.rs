@@ -59,7 +59,8 @@ const META: &[FieldMeta] = &[
     FieldMeta { name: "lan_scan_user_agent", kind: Kind::Opt(crate::lan::fingerprint::USER_AGENT_MAX), label: "LAN scan User-Agent", description: "區網掃描辨識網頁時(每個開著的網頁 port 送一個 GET /)帶的 User-Agent,被掃的機器會在紀錄裡看到它。留空 = 一般的桌面 Chrome,看起來就是一次普通的瀏覽;要讓對方認得出是掃描,就填自己的字串(一行、只能用 ASCII)。下次掃描時生效。" },
     FieldMeta { name: "carrier_auto_update", kind: Kind::Bool, label: "Keep device carriers up to date", description: "裝置走網頁 port 時用的小幫手（telepy-carrier）：每天最多問一次 release 頁有沒有新版，有就在背景把伺服器快取裡比較舊的換掉，結果通知每個管理員。只有快取裡已經有從 release 抓來的載體時才會連外；手動放進去的不動。關閉後只在伺服器健康頁按「全部更新」或執行 telepy-server fetch-carriers 時才更新。" },
     FieldMeta { name: "proxy_enabled", kind: Kind::Bool, label: "Allow the device proxy", description: "讓已授權的 app 與 API token（scope proxy:use）把通道當成網路代理：連線由裝置的 sshd 連出去，所以對方看到的是裝置的位址，也連得到裝置的區網與 localhost。預設開啟；關閉後對所有人關閉。開著時仍受通道權限、帳號、功能權限與通道的二次驗證設定限制；每段代理連線都記在通道的紀錄裡，可在即時連線頁結束。" },
-    FieldMeta { name: "proxy_max_connections", kind: Kind::Int, label: "Proxy connections per credential and tunnel", description: "一個憑證（一個 app 授權或一把 API token）經同一條通道同時最多幾條代理連線。瀏覽器開一個網頁常常同時用掉十幾條。達到上限時新的連線會被拒絕（429）。下一條連線起生效。" },
+    FieldMeta { name: "proxy_max_connections", kind: Kind::Int, label: "Proxy connections per credential and tunnel", description: "一個憑證（一個 app 授權或一把 API token）經同一條通道同時最多幾條 TCP 連線（每個 CONNECT 或 SOCKS 連線算一條）。瀏覽器開一個網頁常常同時用掉十幾條，經裝置的 VPN 更多。達到上限時新的連線會被拒絕（429 proxy_busy）。1 到 1024，下一條連線起生效。" },
+    FieldMeta { name: "proxy_max_sessions", kind: Kind::Int, label: "Tunnels at once per credential", description: "一個憑證同時最多經幾條通道代理。每個「憑證、通道、裝置帳號」是一個代理 session：第一條連線進來時開，60 秒沒有連線就關；同一條通道換一個裝置帳號也算一個。超過時經新通道的連線被拒絕（429 proxy_busy），已經開著的不受影響。1 到 64，下一個 session 起生效。" },
     FieldMeta { name: "datasets_auto_update", kind: Kind::Bool, label: "Keep IP and vendor data up to date", description: "IP 的國家 / 網路業者（DB-IP Lite）與網卡廠商表（IEEE OUI）：每天最多看一次，已經裝好的資料舊了就在背景下載新的（DB-IP 每月一版，廠商表 30 天一次），換上後立刻生效、不用重啟，結果記在稽核紀錄。還沒裝過的不會自己下載，先在伺服器狀態頁按一次「下載」。查詢一律在本機，不把任何 IP 送出去。" },
     FieldMeta { name: "notify_user_webhooks", kind: Kind::Bool, label: "Personal webhooks", description: "讓每個人在 Webhooks 頁設定自己的 webhook,收他在網頁上本來就會收到的通知(自己通道的狀態、分享、核准、登入…)。關閉後個人 webhook 全部暫停不送,管理員的全站 webhook 不受影響。" },
     FieldMeta { name: "notify_private_targets", kind: Kind::Bool, label: "Allow private network targets", description: "允許個人 webhook 連到內網、本機或雲端 metadata 這類位址(例如公司內部的 Mattermost)。伺服器會照使用者填的網址連線,開啟前請確認內網沒有不該被觸碰的服務。全站 webhook 一律允許。" },
@@ -131,6 +132,7 @@ fn values_json(s: &SiteSettings) -> Value {
     m.insert("carrier_auto_update".into(), json!(s.carrier_auto_update));
     m.insert("proxy_enabled".into(), json!(s.proxy_enabled));
     m.insert("proxy_max_connections".into(), json!(s.proxy_max_connections));
+    m.insert("proxy_max_sessions".into(), json!(s.proxy_max_sessions));
     m.insert("datasets_auto_update".into(), json!(s.datasets_auto_update));
     m.insert("notify_user_webhooks".into(), json!(s.notify_user_webhooks));
     m.insert("notify_private_targets".into(), json!(s.notify_private_targets));
@@ -495,6 +497,7 @@ fn validate(name: &str, value: &SettingValue) -> Result<(), ApiError> {
             Err(ApiError::field(name, "Use an http:// or https:// address without spaces."))
         }
         ("proxy_max_connections", SettingValue::Int(n)) if !(1..=1024).contains(n) => Err(ApiError::field(name, "Must be between 1 and 1024.")),
+        ("proxy_max_sessions", SettingValue::Int(n)) if !(1..=64).contains(n) => Err(ApiError::field(name, "Must be between 1 and 64.")),
         ("api_token_max_days", SettingValue::Int(n)) if !(0..=crate::auth::api_tokens::MAX_DAYS_SETTING).contains(n) => Err(ApiError::field(name, "Must be between 0 and 3650 days.")),
         ("api_call_rows_per_credential", SettingValue::Int(n)) if !(1_000..=1_000_000).contains(n) => Err(ApiError::field(name, "Must be between 1000 and 1000000 rows.")),
         ("api_call_rows_total", SettingValue::Int(n)) if !(10_000..=10_000_000).contains(n) => Err(ApiError::field(name, "Must be between 10000 and 10000000 rows.")),

@@ -192,6 +192,15 @@ async fn a_token_proxies_through_a_device_only_while_everything_allows_it() {
     }
     let mut third = third.expect("a slot frees up once a connection closes");
     assert_eq!(say(&mut third, "third").await, "THIRD");
+    // 同時經幾條通道：設成 1 時，同一把 token 經第二條通道被拒；開著的那條照常。/ Tunnels at once: at 1 the same token is refused on a second tunnel; the open one carries on.
+    let r = app.post("/api/site/settings", Some(&lab.admin_token), json!({"proxy_max_sessions": 1})).await;
+    assert_eq!(r.json["values"]["proxy_max_sessions"], 1, "{}", r.text);
+    assert_eq!(app.post("/api/site/settings", Some(&lab.admin_token), json!({"proxy_max_sessions": 0})).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(app.get("/api/proxy/tunnels", Some(&tok)).await.json["max_sessions"], 1);
+    assert_eq!(refused(&base, Some(&tok), &format!("tunnel=spare&host=127.0.0.1&port={shout}")).await, (StatusCode::TOO_MANY_REQUESTS, "proxy_busy".into()));
+    assert_eq!(say(&mut third, "still").await, "STILL");
+    let r = app.post("/api/site/settings", Some(&lab.admin_token), json!({"proxy_max_sessions": 8})).await;
+    assert_eq!(r.json["values"]["proxy_max_sessions"], 8, "{}", r.text);
 
     // 6) 別人不能結束它；擁有者從網頁結束 → 連線全部被切，事件寫下去了哪裡。/ A stranger can't end it; the owner can → every connection is cut and the event says where it went.
     assert_eq!(app.delete(&format!("/api/proxy/sessions/{sid}"), Some(&mallory.token)).await.status, StatusCode::NOT_FOUND);

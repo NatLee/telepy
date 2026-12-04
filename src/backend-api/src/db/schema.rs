@@ -1426,6 +1426,10 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     // `PROXY_CONNECTIONS_128` 調成 128。/ Proxy connections per credential and tunnel: 128 by default (64 before, which a
     // browser or a VPN filled quickly); databases still at 64 are raised once by `PROXY_CONNECTIONS_128`.
     ("site_settings_sitesettings", "proxy_max_connections", "integer NOT NULL DEFAULT 128"),
+    // 一個憑證同時最多經幾條通道代理（每個「憑證、通道、裝置帳號」是一個代理 session）；以前是寫死的 8。
+    // How many tunnels one credential may proxy through at once (one proxy session per credential, tunnel and device
+    // account); it used to be a fixed 8.
+    ("site_settings_sitesettings", "proxy_max_sessions", "integer NOT NULL DEFAULT 8"),
     ("site_settings_sitesettings", "datasets_auto_update", "bool NOT NULL DEFAULT 1"),
     // 連線紀錄裡裝置自己回報的公網 IP（gateway 看到的是代理 / Docker 的內部位址時）。/ The public IP the device reported for that connection.
     ("telepy_tunnel_session", "public_ip", "varchar(64) NULL"),

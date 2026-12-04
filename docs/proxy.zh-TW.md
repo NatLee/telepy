@@ -83,7 +83,7 @@ Telepy 會在升級**之前**做完所有檢查，並讓裝置先連上目的地
 | 403 | `proxy_disabled`、`token_scope`、`feature_disabled`、`step_up_refused`、`no_account` | 上面某一項檢查沒過 |
 | 404 | `tunnel_not_found` | 這把 token 沒有這條通道 |
 | 400 | `bad_request`、`bad_target`、`username` | 少了參數、主機不是單純的名稱或位址，或帳號不是你能用的 |
-| 429 | `proxy_busy` | 同時的連線太多 |
+| 429 | `proxy_busy` | 經這條通道同時的連線太多，或這把 token 同時經的通道太多 |
 | 502 | `device_offline`、`device_login_failed`、`resolve_failed`、`connect_failed` | 裝置不在線上，或它連不到目的地 |
 
 API 頁的「代理」分頁會列出你這台伺服器的入口網址，範例也都填好了。
@@ -142,7 +142,7 @@ Match User deploy
 ## 限制
 
 - 只有 TCP。沒有 UDP，也沒有 ping。
-- 預設每把 token 經每條通道**同時最多 128 條連線**（網站設定 → 裝置代理），每把 token 同時最多經 8 條通道。
+- 兩個上限，都在網站設定 → 裝置代理。**每個憑證同時經幾條通道**（預設 8）：token 經的每條通道（加上裝置帳號）是一個 session，一把 token 最多同時開這麼多個。**每個憑證經每條通道的連線數**（預設 128）：一個 session 同時最多幾條連線。所以預設一把 token 最多同時 8 × 128 條連線。
 - 沒有連線的 session 過 60 秒就關閉，下一條連線會再開一個新的。
 - 名稱由裝置去查。裝置是 Mac 的時候，Telepy 會先在裝置上把名稱查好，因為 Apple 的 sshd 一收到名稱就會把整條連線斷掉。
 
