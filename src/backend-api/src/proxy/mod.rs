@@ -390,7 +390,7 @@ pub async fn check_allowed(state: &AppState, p: &McpPrincipal) -> Result<db::set
 /// concurrent connection limit.
 pub async fn authorize(state: &AppState, p: &McpPrincipal, tunnel: &str, account: Option<&str>) -> Result<(Arc<ProxySession>, usize), ProxyError> {
     let settings = check_allowed(state, p).await?;
-    let max = usize::try_from(settings.proxy_max_connections).unwrap_or(64).max(1);
+    let max = usize::try_from(settings.proxy_max_connections).unwrap_or(128).max(1);
     let t = find_tunnel(state, p, tunnel).await?;
     if t.require_step_up {
         return Err(ProxyError::new(StatusCode::FORBIDDEN, "step_up_refused", "This tunnel asks for a fresh verification before every session, which an app or token cannot give."));

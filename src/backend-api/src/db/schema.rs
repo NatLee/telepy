@@ -1422,7 +1422,10 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     // scope, the feature and the tunnel checks still decide. v2.20.0 created this column with 0, so databases that
     // already have it are switched on once by `PROXY_ON_BY_DEFAULT`.
     ("site_settings_sitesettings", "proxy_enabled", "bool NOT NULL DEFAULT 1"),
-    ("site_settings_sitesettings", "proxy_max_connections", "integer NOT NULL DEFAULT 64"),
+    // 每個憑證經每條通道同時的代理連線數：預設 128（v2.20.0 起原本是 64，一個瀏覽器或 VPN 很快就用滿）；還停在 64 的資料庫由一次性的
+    // `PROXY_CONNECTIONS_128` 調成 128。/ Proxy connections per credential and tunnel: 128 by default (64 before, which a
+    // browser or a VPN filled quickly); databases still at 64 are raised once by `PROXY_CONNECTIONS_128`.
+    ("site_settings_sitesettings", "proxy_max_connections", "integer NOT NULL DEFAULT 128"),
     ("site_settings_sitesettings", "datasets_auto_update", "bool NOT NULL DEFAULT 1"),
     // 連線紀錄裡裝置自己回報的公網 IP（gateway 看到的是代理 / Docker 的內部位址時）。/ The public IP the device reported for that connection.
     ("telepy_tunnel_session", "public_ip", "varchar(64) NULL"),
@@ -1714,6 +1717,12 @@ pub const API_CALL_HOURLY: &str = "2026-12-03-api-call-hourly";
 /// worked): it is taken out of the tokens already issued, so their lists stop showing a permission that is always refused.
 pub const TUNNEL_TOKEN_NO_SCAN: &str = "2026-12-04-tunnel-token-no-scan";
 
+/// 裝置代理每個憑證經每條通道的連線上限預設從 64 改成 128：還是舊預設 64 的資料庫調一次；管理員設成別的值就不動，之後
+/// 改回 64 也維持 64。
+/// The device proxy's connections per credential and tunnel went from 64 to 128 by default: databases still at the old
+/// default are raised once; any other value an administrator chose is kept, and setting 64 again afterwards stays 64.
+pub const PROXY_CONNECTIONS_128: &str = "2026-12-04-proxy-connections-128";
+
 async fn applied(pool: &SqlitePool, name: &str) -> sqlx::Result<bool> {
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_data_migration WHERE name = ?").bind(name).fetch_one(pool).await?;
     Ok(n > 0)
@@ -1732,7 +1741,20 @@ pub async fn run_data_migrations(pool: &SqlitePool) -> anyhow::Result<()> {
     shareable_groups(pool).await?;
     roles_and_groups(pool).await?;
     api_call_hourly(pool).await?;
-    tunnel_token_no_scan(pool).await
+    tunnel_token_no_scan(pool).await?;
+    proxy_connections_128(pool).await
+}
+
+async fn proxy_connections_128(pool: &SqlitePool) -> anyhow::Result<()> {
+    if applied(pool, PROXY_CONNECTIONS_128).await? {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    let raised = sqlx::query("UPDATE site_settings_sitesettings SET proxy_max_connections = 128 WHERE proxy_max_connections = 64").execute(&mut *tx).await?.rows_affected();
+    sqlx::query("INSERT INTO telepy_data_migration (name, applied_at) VALUES (?, ?)").bind(PROXY_CONNECTIONS_128).bind(crate::util::now_db()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    tracing::debug!(raised, "data migration: device proxy connections per credential and tunnel default to 128");
+    Ok(())
 }
 
 async fn tunnel_token_no_scan(pool: &SqlitePool) -> anyhow::Result<()> {
@@ -2162,6 +2184,28 @@ mod tests {
             assert!(name.starts_with("Unverified app (") && !crate::oauth::reserved_cli_name(&name) && crate::oauth::cli_host(&name).is_none(), "{name}");
             assert!(revoked.is_some(), "{id}: its grant is revoked");
         }
+    }
+
+    #[tokio::test]
+    async fn proxy_connections_at_the_old_default_become_128_once() {
+        let db = Db::open_memory().await.unwrap();
+        ensure_schema(&db.write).await.unwrap();
+        let fresh: i64 = sqlx::query_scalar("SELECT proxy_max_connections FROM site_settings_sitesettings WHERE id = 1").fetch_one(&db.read).await.unwrap();
+        assert_eq!(fresh, 128, "a new install starts at 128");
+        let read = || async { sqlx::query_scalar::<_, i64>("SELECT proxy_max_connections FROM site_settings_sitesettings WHERE id = 1").fetch_one(&db.read).await.unwrap() };
+        // 舊預設 64 → 128，只跑一次。/ The old default 64 becomes 128, once.
+        sqlx::query("DELETE FROM telepy_data_migration WHERE name = ?").bind(PROXY_CONNECTIONS_128).execute(&db.write).await.unwrap();
+        sqlx::query("UPDATE site_settings_sitesettings SET proxy_max_connections = 64 WHERE id = 1").execute(&db.write).await.unwrap();
+        ensure_schema(&db.write).await.unwrap();
+        assert_eq!(read().await, 128);
+        sqlx::query("UPDATE site_settings_sitesettings SET proxy_max_connections = 64 WHERE id = 1").execute(&db.write).await.unwrap();
+        ensure_schema(&db.write).await.unwrap();
+        assert_eq!(read().await, 64, "an admin setting 64 afterwards keeps it");
+        // 管理員選的其他值不動。/ Any other value an admin chose is kept.
+        sqlx::query("DELETE FROM telepy_data_migration WHERE name = ?").bind(PROXY_CONNECTIONS_128).execute(&db.write).await.unwrap();
+        sqlx::query("UPDATE site_settings_sitesettings SET proxy_max_connections = 32 WHERE id = 1").execute(&db.write).await.unwrap();
+        ensure_schema(&db.write).await.unwrap();
+        assert_eq!(read().await, 32);
     }
 
     #[tokio::test]
