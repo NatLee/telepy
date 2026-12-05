@@ -447,7 +447,7 @@ telepy vpn box --all --check --probe 192.168.1.20:22   # try it first, without a
 | | What happens |
 | --- | --- |
 | On this computer | a network device (`utun` / `tun`; on Windows a Wintun adapter named `telepy`) and a route per network; with `--dns-domain` also `/etc/resolver/<domain>` (macOS), that device's systemd-resolved settings (Linux) or a name resolution policy rule (Windows). Ctrl+C removes them all. If `telepy vpn` is killed instead (or the computer loses power), the network device and its routes go by themselves, and the next `telepy vpn` removes whatever else was left. |
-| In between | one SSH connection through Telepy (`ssh -D` on 127.0.0.1). If it drops, `telepy vpn` reconnects after 1, 2, 4… up to 30 seconds, and the network device stays up meanwhile. Ended on Telepy's **Live sessions** page (by you or by someone who manages the tunnel), it stops instead: it says who ended it, takes the VPN down and exits 1. Nothing is revoked; the same command starts it again. |
+| In between | one SSH connection through Telepy (`ssh -D` on 127.0.0.1). If it drops, `telepy vpn` reconnects after 1, 2, 4… up to 30 seconds, and the network device stays up meanwhile. Ended on Telepy's **Live sessions** page (by you or by someone who manages the tunnel), it stops instead: it says who ended it, takes the VPN down and exits 5. Nothing is revoked; the same command starts it again. When the connection was closed because your access was taken away, it stops with 4 and starting again is refused. |
 | On the device | its sshd opens each connection, as the account you logged in with; with `--carrier` also the carrier's `vpn-agent`, only while the VPN runs |
 | Names (`--dns-domain`) | this computer answers a name under the domain with a stand-in address from 198.18.128.0/17; a connection to that address goes to the device by name, and the device's sshd looks the name up the device's own way (`/etc/hosts`, its DNS server…) |
 | Names (`--dns-server`) | names under the domain are asked of that DNS server instead, over TCP through the device: real answers (every record type), and it works for a Mac device too |
@@ -592,7 +592,7 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 - `ssh`, `scp` and `sftp` exit with OpenSSH's code, or 1 when the key check stopped them before OpenSSH started (the reason is printed).
 - Telepy refusing the sign-in (HTTP 401: the token expired, was revoked or is wrong) exits 3, so CI can tell "replace the token" apart.
 - Telepy accepting it but not allowing the request (HTTP 403: a scope, a feature or a permission is missing) exits 4.
-- `vpn` exits 0 after Ctrl+C and 1 when its session was ended from Telepy (the Live sessions page, or access taken away).
+- `vpn` exits 0 after Ctrl+C, **5** when someone pressed End on the Live sessions page (you included), and 4 when the connection was closed because access was taken away or the feature turned off. 5 is used for nothing else, so whatever keeps a VPN running can tell "asked to stop" from a failure: a systemd unit with `Restart=on-failure` takes `RestartPreventExitStatus=4 5`, a shell loop stops on them. It only stops for an end that happened at the moment its own connection dropped; anything else is a dropped network, and it reconnects.
 - Any other error from Telepy exits 1 and prints the server's message.
 
 ## Tokens and scopes
