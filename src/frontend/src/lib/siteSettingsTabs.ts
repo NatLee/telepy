@@ -42,6 +42,7 @@ const KEY_HOMES: Record<string, SiteTabId> = {
     // 區網掃描辨識網頁時帶的 User-Agent。/ The LAN scan's identify User-Agent.
     lan_scan_user_agent: "devices",
     carrier_auto_update: "devices",
+    carrier_device_update: "devices",
     // 裝置載體走網頁 port 時帶的 User-Agent。/ The User-Agent device carriers send on the web port.
     carrier_user_agent: "devices",
     // GeoIP 與網卡廠商表的每月更新（面板在伺服器健康頁）。/ Monthly GeoIP and vendor data updates (the panel is on Server health).

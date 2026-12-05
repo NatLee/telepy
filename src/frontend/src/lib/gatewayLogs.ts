@@ -29,6 +29,8 @@ export const EVENT_KINDS: Record<string, EventKind> = {
     handover: { key: "logs.event.handover", tone: "default", category: "connection" },
     service_renamed: { key: "logs.event.service_renamed", tone: "outline", category: "change" },
     service_switched: { key: "logs.event.service_switched", tone: "outline", category: "change" },
+    carrier_updated: { key: "logs.event.carrier_updated", tone: "outline", category: "change" },
+    carrier_update_failed: { key: "logs.event.carrier_update_failed", tone: "warning", category: "problem" },
     service_extra_removed: { key: "logs.event.service_extra_removed", tone: "outline", category: "change" },
     disconnect: { key: "logs.event.disconnect", tone: "secondary", category: "connection" },
     preauth_close: { key: "logs.event.preauth_close", tone: "outline", category: "connection" },

@@ -1209,7 +1209,9 @@ const TABLES: &[(&str, &str)] = &[
             "renamed_at" datetime NULL,
             "renamed_from" text NULL,
             "join_facts" text NULL,
-            "join_facts_at" datetime NULL
+            "join_facts_at" datetime NULL,
+            "carrier" text NULL,
+            "carrier_checked_at" datetime NULL
         )"#,
     ),
     // Rust 自有：發過、隧道已經刪掉的安裝代號（帳本）。裝置上留下的 `telepy-<代號>` 對得上這裡，就知道是哪條刪掉的
@@ -1350,6 +1352,10 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     // 一鍵加入腳本偵測到的環境（JSON：shell、SSH client / server、init、keepalive 模式）。/ What the join script found (JSON).
     ("telepy_device_install", "join_facts", "text NULL"),
     ("telepy_device_install", "join_facts_at", "datetime NULL"),
+    // 裝置上的載體：最近一次檢查 / 更新的結果（JSON：哪個檔、什麼版本、換了沒、為什麼沒換）。/ The device's carrier: the
+    // latest check / update (JSON: which file, which version, whether it was replaced, why not).
+    ("telepy_device_install", "carrier", "text NULL"),
+    ("telepy_device_install", "carrier_checked_at", "datetime NULL"),
     ("telepy_tunnel_endpoint", "previous_ip", "varchar(64) NULL"),
     ("telepy_tunnel_endpoint", "changed_at", "datetime NULL"),
     ("telepy_tunnel_endpoint", "public_ip", "varchar(64) NULL"),
@@ -1416,6 +1422,7 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     // 區網掃描辨識網頁時帶的 User-Agent（空白 = 一般瀏覽器的）。/ The LAN scan's identify User-Agent (blank = an ordinary browser's).
     ("site_settings_sitesettings", "lan_scan_user_agent", "varchar(256) NOT NULL DEFAULT ''"),
     ("site_settings_sitesettings", "carrier_auto_update", "bool NOT NULL DEFAULT 1"),
+    ("site_settings_sitesettings", "carrier_device_update", "bool NOT NULL DEFAULT 1"),
     // 裝置載體走網頁 port 時帶的 User-Agent（空白 = 載體自己的預設，一般的桌面 Chrome）。/ The device carriers' User-Agent (blank = theirs).
     ("site_settings_sitesettings", "carrier_user_agent", "varchar(256) NOT NULL DEFAULT ''"),
     // 裝置代理（OAuth app / API token 經裝置連出去）：預設開（使用者的決定）；scope、功能權限與通道檢查照樣把關。

@@ -139,12 +139,37 @@ export function useDeviceInstall(tunnelId: number | null, isOpen: boolean, enabl
         [change]
     );
 
+    // 載體：現在檢查，比伺服器的舊就換上新的（送幾 MB 過隧道，走 longFetch）。/ The carrier: check now and update
+    // when the server's is newer (MBs through the tunnel, so longFetch).
+    const [carrierBusy, setCarrierBusy] = useState(false);
+    const updateCarrier = useCallback(async () => {
+        if (!tunnelId || carrierBusy) return;
+        setCarrierBusy(true);
+        try {
+            const r = await longFetch<DeviceInstallView & { code?: string; error?: string }>(`/api/reverse/server/${tunnelId}/device-install/carrier`, { method: "POST" }, { onCut });
+            const body = r.body;
+            if (r.ok && body) {
+                setView({ id: tunnelId, view: body });
+                const st = body.carrier?.state;
+                if (st === "updated") showSuccess(t("deviceInstall.carrier.toastUpdated"));
+                else if (st === "current") showSuccess(t("deviceInstall.carrier.toastCurrent"));
+                else if (st === "failed") showError(t("deviceInstall.carrier.failed", { error: body.carrier?.error ?? "" }));
+            } else {
+                showError(body?.code === "device_offline" ? t("deviceInstall.offline") : body?.code === "busy" ? t("deviceInstall.busy") : formatApiError(body, `HTTP ${r.status}`));
+            }
+        } catch (e) {
+            showError(e instanceof LongRequestLost ? t("api.cutNoResult") : e instanceof Error ? e.message : t("deviceInstall.carrier.failed", { error: "" }));
+        } finally {
+            setCarrierBusy(false);
+        }
+    }, [tunnelId, carrierBusy, onCut, showSuccess, showError, t]);
+
     const resetRename = useCallback(() => {
         setReport(null);
         setSteps([]);
     }, []);
 
-    return { view: current, error, surveying, survey, renaming, steps, report, rename, tidy, switchTransport, resetRename, reload: load };
+    return { view: current, error, surveying, survey, renaming, steps, report, rename, tidy, switchTransport, resetRename, reload: load, carrierBusy, updateCarrier };
 }
 
 export type DeviceInstallState = ReturnType<typeof useDeviceInstall>;

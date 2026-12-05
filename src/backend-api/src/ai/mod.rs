@@ -767,6 +767,7 @@ mod tests {
             device_ip_lookup_url: String::new(),
             lan_scan_user_agent: String::new(),
             carrier_auto_update: true,
+            carrier_device_update: true,
             carrier_user_agent: String::new(),
             proxy_enabled: true,
             proxy_max_connections: 128,
