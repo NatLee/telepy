@@ -7746,7 +7746,7 @@ export const ja: Record<TranslationKey, string> = {
     "cli.ex.configInstall": "すべてのデバイスを ~/.ssh/config に書く",
     "cli.ex.configInstallNote": "その後は普通の ssh・rsync・VS Code Remote でも届きます。もう一度実行するとブロックを置き換え、増えません。",
     "cli.ex.configInstallWeb": "VS Code や VSCodium でデバイスを開く",
-    "cli.ex.configInstallWebNote": "その後は VS Code の Remote-SSH や VSCodium の Open Remote - SSH にすべてのデバイスが並びます。--via web なら telepy 自身が Web ポート経由で Telepy につなぐので、HTTPS しか通らないネットワークでも使え、python3 も要りません。",
+    "cli.ex.configInstallWebNote": "その後は VS Code の Remote-SSH や VSCodium の Open Remote - SSH にすべてのデバイスが並びます。--via auto はまず Telepy の SSH ポートを試し、応答がなければ Web ポートを使います。運び役は telepy 自身なので python3 は要らず、HTTPS しか通らないネットワークでも使えます。",
     "cli.ex.exec": "コマンドを実行する",
     "cli.ex.execNote": "Telepy を通るので、コマンドルールが適用され、監査記録に残ります。",
     "cli.ex.execTwo": "同じコマンドを 2 台で",

@@ -276,7 +276,7 @@ telepy config fallback always              # 這台伺服器：網頁連接埠�
 | `always` | 改走 SSH 連接埠，並在 stderr 說一聲。 |
 | `never` | 直接失敗並說明原因。 |
 
-這個選擇依伺服器存在 `<config dir>/prefs.json`，`telepy config fallback` 不帶值就會顯示目前的設定。`--fallback` 或 `TELEPY_SSH_FALLBACK` 只覆寫這一次執行。`--via ssh` 或 `TELEPY_SSH_VIA=ssh` 則完全不走網頁連接埠。`telepy doctor` 兩者都會顯示。
+這個選擇依伺服器存在 `<config dir>/prefs.json`，`telepy config fallback` 不帶值就會顯示目前的設定。`--fallback` 或 `TELEPY_SSH_FALLBACK` 只覆寫這一次執行。`--via ssh` 或 `TELEPY_SSH_VIA=ssh` 則完全不走網頁連接埠。`--via auto` 把順序反過來：先走 SSH 連接埠，連不上就不問、直接改走網頁連接埠。`telepy doctor` 兩者都會顯示。
 
 ### 你的 `~/.ssh/config`
 
@@ -312,8 +312,11 @@ telepy config tidy --check                 # 只回報；還能更精簡或有�
 
 ```sh
 telepy config install --all                # 經 Telepy 的 SSH port（預設，跟以前一樣）
-telepy config install --all --via web      # 經它的網頁 port，由 telepy 自己當載體（不需要 python3）
+telepy config install --all --via auto     # 先走 SSH port，連不上才走網頁 port（不需要 python3）
+telepy config install --all --via web      # 網頁 port 優先
 ```
+
+`--via auto` 適合在不同網路之間跑來跑去的筆電：在家就跟一般 ssh 一樣走 SSH port，到了只放行 HTTPS 的網路就不問、直接改走網頁 port，並在編輯器的 log 留一行說明原因。退回過一次之後，接下來 30 分鐘會先試網頁 port，不必每次都等 SSH port 逾時（大約 6 秒）。
 
 `--via web` 是給只放行 HTTPS 的網路用的。這時連 Telepy 的那個區塊會執行 `telepy _carrier`，跟 `telepy ssh` 用的是同一個載體。PATH 上找得到的就是這個 telepy 時，只寫 `telepy` 這個名字，同一份設定檔就能在好幾台電腦上共用。編輯器沒有終端機可以問你，所以網頁 port 連不到時，以當下 `telepy config fallback` 的設定為準：`always` 改走 SSH port，`ask` 和 `never` 都會拒絕連線。想寫死一個選擇就加 `--fallback`。之後不帶 `--via web` 再跑一次 `config install`，就回到 SSH port。
 
@@ -528,7 +531,7 @@ telepy browse close "$ID"
 | `telepy vpn-service [status\|install\|remove]` | 選用的服務，裝了之後 `telepy vpn` 啟動時不必每次取得管理員權限；`status`（預設）顯示目前裝了什麼、用哪一種 | 不需要 |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | 顯示或選擇這台電腦上 `telepy vpn` 怎麼取得管理員權限（`ask` = 下次執行時再問；`touchid` 只有 macOS） | 不需要 |
 | `telepy vpn <target> [<network>…]` | 直到按 Ctrl+C 前，連得到裝置後面的整個網段（TCP 與 DNS，`--dns-domain` 底下的名稱，可用 `--dns-server` 指定 DNS；加 `--carrier` 連 ping 和 UDP 也通）；沒加 `--carrier` 時裝置上不跑任何東西；斷了會自己重連；需要管理員權限，照你選的方式取得 | `tunnels:read` + 你的 SSH 金鑰 |
-| `telepy config install` | 把 Telepy 的區塊放進 `~/.ssh/config`；指定通道或 `--all`、`--print`、`--file`、`--via web`（經網頁 port）、`--fallback` | `tunnels:read` |
+| `telepy config install` | 把 Telepy 的區塊放進 `~/.ssh/config`；指定通道或 `--all`、`--print`、`--file`、`--via auto`（SSH port 優先，不通才走網頁 port）或 `--via web`、`--fallback` | `tunnels:read` |
 | `telepy config fallback` | 顯示或設定網頁連接埠連不上時怎麼辦：`ask`、`always`、`never` | — |
 | `telepy config tidy` | 簡化 ssh 設定檔；`--check`、`--wildcards`、`--yes`、`--file`；不需要登入 | — |
 | `telepy exec <targets> -- <command>` | 在一台或多台裝置上執行指令；`--label`、`--group`、`-u`、`--timeout`（預設 60，最多 600）、`--wait-approval`、`--json` | `ssh:exec` |
@@ -751,7 +754,7 @@ telepy api activity --all --user bob       # 管理員：所有人的，或某�
 | `TELEPY_CONFIG_DIR` | 設定目錄（預設 `$XDG_CONFIG_HOME/telepy` 或 `~/.config/telepy`；Windows 為 `%APPDATA%\telepy`） |
 | `TELEPY_NO_KEYRING=1` | 登入資料存在 `credentials.json`，不用系統的鑰匙圈 |
 | `TELEPY_SSH_DIR` | `ssh` / `scp` / `sftp` 寫設定檔與 known_hosts 的地方（預設 `~/.ssh/telepy`） |
-| `TELEPY_SSH_VIA=ssh` | 直接連 Telepy 的 SSH 連接埠，等同 `--via ssh` |
+| `TELEPY_SSH_VIA=ssh` | 直接連 Telepy 的 SSH 連接埠，等同 `--via ssh`（`auto`：先走 SSH 連接埠，不通才走網頁連接埠） |
 | `TELEPY_SSH_FALLBACK` | 這次執行用 `ask`、`always` 或 `never`，等同 `--fallback` |
 | `TELEPY_NO_UPDATE_CHECK=1` | 不做每天一次的新版檢查 |
 | `TELEPY_NO_KEY_CHECK=1` | `ssh` / `scp` / `sftp` / `forward` 之前不檢查金鑰，等同 `--no-check` |

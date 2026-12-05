@@ -276,7 +276,7 @@ When the web port can't be reached, `telepy` uses the SSH port only with your co
 | `always` | Uses the SSH port and says so on stderr. |
 | `never` | Fails with the reason. |
 
-The choice is saved per server in `<config dir>/prefs.json`, and `telepy config fallback` without a value shows it. `--fallback` or `TELEPY_SSH_FALLBACK` overrides it for one run. `--via ssh` or `TELEPY_SSH_VIA=ssh` skips the web port altogether. `telepy doctor` shows both.
+The choice is saved per server in `<config dir>/prefs.json`, and `telepy config fallback` without a value shows it. `--fallback` or `TELEPY_SSH_FALLBACK` overrides it for one run. `--via ssh` or `TELEPY_SSH_VIA=ssh` skips the web port altogether. `--via auto` turns the order round: the SSH port first, and the web port without asking when it doesn't answer. `telepy doctor` shows both.
 
 ### Your `~/.ssh/config`
 
@@ -312,8 +312,11 @@ Remote development in an editor is plain ssh underneath. VS Code's **Remote - SS
 
 ```sh
 telepy config install --all                # through Telepy's SSH port (the default, as before)
-telepy config install --all --via web      # through its web port, carried by telepy itself (no python3)
+telepy config install --all --via auto     # the SSH port, and the web port when it doesn't answer (no python3)
+telepy config install --all --via web      # the web port first
 ```
+
+`--via auto` suits a laptop that moves between networks: at home it uses the SSH port as plain ssh would, and on a network that only lets HTTPS out it takes the web port without asking, with one line in the editor's log saying why. After a fallback the web port is tried first for 30 minutes, so the SSH port's timeout (about 6 seconds) isn't paid on every connection.
 
 `--via web` is for networks that only let HTTPS out. The block for Telepy then runs `telepy _carrier`, the same carrier `telepy ssh` uses. It names plain `telepy` when that is the one on your PATH, so one config can serve several computers. An editor has no terminal to ask in, so when the web port can't be reached, whatever `telepy config fallback` says at that moment applies: `always` uses the SSH port, `ask` and `never` refuse. `--fallback` writes a fixed choice instead. Running `config install` again without `--via web` goes back to the SSH port.
 
@@ -528,7 +531,7 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy vpn-service [status\|install\|remove]` | The optional service that lets `telepy vpn` start without asking for admin rights; `status` (the default) says what is installed and in use | none |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | Show or choose how `telepy vpn` gets admin rights on this computer (`ask` = ask again at the next run; `touchid` on macOS only) | none |
 | `telepy vpn <target> [<network>…]` | Reach whole networks behind the device until Ctrl+C (TCP and DNS, names under `--dns-domain`, optionally from `--dns-server`; ping and UDP with `--carrier`); nothing runs on the device unless `--carrier`; reconnects by itself; needs admin rights, asked the way you chose | `tunnels:read` + your SSH key |
-| `telepy config install` | Put Telepy's blocks into `~/.ssh/config`; tunnels or `--all`, `--print`, `--file`, `--via web` (through the web port), `--fallback` | `tunnels:read` |
+| `telepy config install` | Put Telepy's blocks into `~/.ssh/config`; tunnels or `--all`, `--print`, `--file`, `--via auto` (SSH port, else the web port) or `--via web`, `--fallback` | `tunnels:read` |
 | `telepy config fallback` | Show or set what to do when the web port can't be reached: `ask`, `always`, `never` | — |
 | `telepy config tidy` | Simplify an ssh config; `--check`, `--wildcards`, `--yes`, `--file`; no sign-in needed | — |
 | `telepy exec <targets> -- <command>` | Run a command on one or more devices; `--label`, `--group`, `-u`, `--timeout` (default 60, at most 600), `--wait-approval`, `--json` | `ssh:exec` |
@@ -751,7 +754,7 @@ telepy api activity --all --user bob       # admins: everyone's, or one person's
 | `TELEPY_CONFIG_DIR` | The config directory (default `$XDG_CONFIG_HOME/telepy` or `~/.config/telepy`; Windows `%APPDATA%\telepy`) |
 | `TELEPY_NO_KEYRING=1` | Keep the sign-in in `credentials.json` instead of the system keyring |
 | `TELEPY_SSH_DIR` | Where `ssh` / `scp` / `sftp` write their config and known_hosts (default `~/.ssh/telepy`) |
-| `TELEPY_SSH_VIA=ssh` | Go straight to Telepy's SSH port, like `--via ssh` |
+| `TELEPY_SSH_VIA=ssh` | Go straight to Telepy's SSH port, like `--via ssh` (`auto`: the SSH port, else the web port) |
 | `TELEPY_SSH_FALLBACK` | `ask`, `always` or `never` for this run, like `--fallback` |
 | `TELEPY_NO_UPDATE_CHECK=1` | No daily look for a newer release |
 | `TELEPY_NO_KEY_CHECK=1` | Skip the key check before `ssh` / `scp` / `sftp` / `forward`, like `--no-check` |

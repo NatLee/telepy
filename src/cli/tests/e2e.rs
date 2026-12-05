@@ -239,6 +239,8 @@ async fn cli_against_the_server() {
                 .args(["box", cmd])
                 .env("HOME", h)
                 .env("TELEPY_CONFIG_DIR", h.join("config"))
+                // `--via auto` 記得網頁 port 走通過的小檔放這裡，不放系統的暫存目錄。/ `--via auto`'s memory file lands here, not in the system temp dir.
+                .env("TMPDIR", h)
                 .env_remove("SSH_AUTH_SOCK")
                 .stdin(std::process::Stdio::null())
                 .output()
@@ -259,6 +261,27 @@ async fn cli_against_the_server() {
     let o = plain_ssh("echo fell-back").await;
     assert!(o.code == 0 && o.stdout.contains("fell-back") && o.stderr.contains("connecting on the SSH port"), "{}", o.stderr);
     assert_eq!(telepy(h, &["config", "fallback", "ask"]).await.code, 0);
+
+    // config install --via auto：SSH 的 port 優先（照舊直接連，不是 websocket）；SSH 的 port 不通就不問、改走網頁 port，說一聲為什麼。
+    // config install --via auto: the SSH port first (direct, not a websocket); when it doesn't answer, the web port without asking, with a line saying why.
+    let o = telepy(h, &["config", "install", "box", "--via", "auto", "--file", vs_cfg.to_str().unwrap()]).await;
+    assert!(o.code == 0 && o.stderr.contains("SSH port first"), "config install --via auto: {}", o.stderr);
+    let text = std::fs::read_to_string(&vs_cfg).unwrap();
+    assert!(text.contains(" _carrier --url ws://") && text.contains(" --prefer ssh ") && !text.contains("--fallback"), "{text}");
+    let cfg = vs_cfg.to_str().unwrap();
+    let patched = text.replace("ProxyCommand ssh -W", &format!("ProxyCommand ssh -F {cfg} -W")).replace("~/.ssh/telepy_known_hosts", vs.join("telepy_known_hosts").to_str().unwrap());
+    std::fs::write(&vs_cfg, &patched).unwrap();
+    let o = plain_ssh("echo ssh-port-first").await;
+    assert!(o.code == 0 && o.stdout.contains("ssh-port-first") && !o.stderr.contains("web port"), "{}", o.stderr);
+    assert!(!last_accept().await.contains("over websocket"), "{}", last_accept().await);
+    let o = telepy(h, &["config", "install", "box", "--via", "auto", "--fallback", "never", "--file", vs_cfg.to_str().unwrap()]).await;
+    assert!(o.code != 0 && o.stderr.contains("never asks"), "{}", o.stderr);
+    let dead_tcp = regex_like_swap(&patched, " --tcp ", " --prefer", "127.0.0.1:1");
+    std::fs::write(&vs_cfg, &dead_tcp).unwrap();
+    let o = plain_ssh("echo web-port-next").await;
+    assert!(o.code == 0 && o.stdout.contains("web-port-next"), "{}", o.stderr);
+    assert!(o.stderr.contains("connected through the web port") && o.stderr.contains("127.0.0.1:1"), "says why: {}", o.stderr);
+    assert!(last_accept().await.contains("over websocket"), "{}", last_accept().await);
 
     // lan：手動加一台、列出、用標籤刪掉。/ lan: add one by hand, list, remove it by label.
     let o = telepy(h, &["lan", "add", "box", "192.168.50.9", "--label", "nas", "--user", "pi"]).await;
@@ -1217,4 +1240,11 @@ async fn lan_os_names_the_system_from_its_clues() {
     let o = telepy(h, &["lan", "os", "box", "web1", "--json"]).await;
     let v: Value = serde_json::from_str(&o.stdout).unwrap_or_else(|_| panic!("{}", o.stdout));
     assert_eq!(v["family"], "linux");
+}
+
+/// `text` 裡 `start` 與 `end` 之間的那段換成 `with`（只換第一處）。/ Replace what sits between `start` and `end` (first match only).
+fn regex_like_swap(text: &str, start: &str, end: &str, with: &str) -> String {
+    let i = text.find(start).expect("start") + start.len();
+    let j = i + text[i..].find(end).expect("end");
+    format!("{}{with}{}", &text[..i], &text[j..])
 }

@@ -276,7 +276,7 @@ Web ポートに届かないとき、`telepy` があなたの同意なしに SSH
 | `always` | SSH ポートを使い、stderr にその旨を表示します。 |
 | `never` | 理由を表示して失敗します。 |
 
-この選択はサーバーごとに `<config dir>/prefs.json` に保存され、値なしの `telepy config fallback` で確認できます。`--fallback` または `TELEPY_SSH_FALLBACK` は、その 1 回の実行だけ上書きします。`--via ssh` または `TELEPY_SSH_VIA=ssh` は Web ポートをまったく使いません。`telepy doctor` は両方を表示します。
+この選択はサーバーごとに `<config dir>/prefs.json` に保存され、値なしの `telepy config fallback` で確認できます。`--fallback` または `TELEPY_SSH_FALLBACK` は、その 1 回の実行だけ上書きします。`--via ssh` または `TELEPY_SSH_VIA=ssh` は Web ポートをまったく使いません。`--via auto` は順番を逆にし、まず SSH ポート、応答がなければ確認なしに Web ポートを使います。`telepy doctor` は両方を表示します。
 
 ### 自分の `~/.ssh/config`
 
@@ -312,8 +312,11 @@ telepy config tidy --check                 # 報告のみ。もっと簡略に�
 
 ```sh
 telepy config install --all                # Telepy の SSH ポート経由（既定。これまでどおり）
-telepy config install --all --via web      # Web ポート経由。telepy 自身が運び役になる（python3 は不要）
+telepy config install --all --via auto     # まず SSH ポート、応答がなければ Web ポート（python3 は不要）
+telepy config install --all --via web      # Web ポートを優先
 ```
+
+`--via auto` はネットワークを渡り歩くノートパソコン向けです。自宅では普通の ssh と同じく SSH ポートを使い、HTTPS しか通らないネットワークでは確認なしに Web ポートへ切り替え、理由を 1 行エディターのログに残します。一度切り替えたあとの 30 分間は Web ポートを先に試すので、毎回 SSH ポートのタイムアウト（約 6 秒）を待つことはありません。
 
 `--via web` は HTTPS しか外に出られないネットワーク向けです。Telepy へつなぐブロックは `telepy _carrier` を実行するようになり、`telepy ssh` と同じ運び役を使います。PATH 上の telepy が実行中のものと同じなら名前の `telepy` だけを書くので、ひとつの設定を複数のコンピューターで使い回せます。エディターには質問できる端末がないため、Web ポートに届かないときはその時点の `telepy config fallback` の設定に従います。`always` なら SSH ポートを使い、`ask` と `never` は接続を断ります。選択を固定したいときは `--fallback` を付けます。`--via web` なしでもう一度 `config install` を実行すれば、SSH ポートに戻ります。
 
@@ -528,7 +531,7 @@ telepy browse close "$ID"
 | `telepy vpn-service [status\|install\|remove]` | 任意のサービス。入れておくと `telepy vpn` の開始時に毎回管理者権限を取る必要がありません。`status`（既定）は何が入っていて何を使っているかを表示します | なし |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | このコンピューターで `telepy vpn` が管理者権限をどう取るかを表示・選択します（`ask` = 次回もう一度聞く。`touchid` は macOS のみ） | なし |
 | `telepy vpn <target> [<network>…]` | Ctrl+C までデバイスの向こうのネットワーク全体に届くようにします（TCP と DNS、`--dns-domain` の名前、`--dns-server` で DNS を指定可。`--carrier` で ping と UDP も）。`--carrier` なしならデバイスでは何も実行しません。切れたら自動でつなぎ直します。管理者権限が必要で、選んだ方法で取得します | `tunnels:read` + あなたの SSH 鍵 |
-| `telepy config install` | Telepy のブロックを `~/.ssh/config` に入れる。トンネル名か `--all`、`--print`、`--file`、`--via web`（Web ポート経由）、`--fallback` | `tunnels:read` |
+| `telepy config install` | Telepy のブロックを `~/.ssh/config` に入れる。トンネル名か `--all`、`--print`、`--file`、`--via auto`（SSH ポート優先、だめなら Web ポート）か `--via web`、`--fallback` | `tunnels:read` |
 | `telepy config fallback` | Web ポートに届かないときの動作を表示・設定：`ask`、`always`、`never` | — |
 | `telepy config tidy` | ssh の設定を簡略化。`--check`、`--wildcards`、`--yes`、`--file`。サインイン不要 | — |
 | `telepy exec <targets> -- <command>` | 1 台以上のデバイスでコマンドを実行。`--label`、`--group`、`-u`、`--timeout`（デフォルト 60、最大 600）、`--wait-approval`、`--json` | `ssh:exec` |
@@ -751,7 +754,7 @@ telepy api activity --all --user bob       # 管理者：全員分、または�
 | `TELEPY_CONFIG_DIR` | 設定ディレクトリー（デフォルトは `$XDG_CONFIG_HOME/telepy` か `~/.config/telepy`、Windows では `%APPDATA%\telepy`） |
 | `TELEPY_NO_KEYRING=1` | サインイン情報をシステムのキーリングではなく `credentials.json` に保存 |
 | `TELEPY_SSH_DIR` | `ssh` / `scp` / `sftp` が設定と known_hosts を書き込む場所（デフォルト `~/.ssh/telepy`） |
-| `TELEPY_SSH_VIA=ssh` | Telepy の SSH ポートに直接つなぐ。`--via ssh` と同じ |
+| `TELEPY_SSH_VIA=ssh` | Telepy の SSH ポートに直接つなぐ。`--via ssh` と同じ（`auto`：まず SSH ポート、だめなら Web ポート） |
 | `TELEPY_SSH_FALLBACK` | その実行での `ask`・`always`・`never`。`--fallback` と同じ |
 | `TELEPY_NO_UPDATE_CHECK=1` | 1 日 1 回の新しいリリースの確認をしない |
 | `TELEPY_NO_KEY_CHECK=1` | `ssh` / `scp` / `sftp` / `forward` の前に鍵を確認しない。`--no-check` と同じ |

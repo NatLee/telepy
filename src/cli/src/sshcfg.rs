@@ -328,13 +328,17 @@ pub fn config_path(p: &std::path::Path) -> String {
 /// The ProxyCommand of the hop through the web port. Without `fallback` none is written and `_carrier` reads the
 /// server's saved choice when it connects (`telepy config fallback`): the `~/.ssh/config` form, so changing the choice
 /// needs no reinstall. ssh_config expands `%` in ProxyCommand, so a `%` in the URL is written `%%`.
-pub fn carrier_command(exe: &str, url: &str, tcp: Option<&str>, fallback: Option<&str>, server: &str) -> String {
+/// `ssh_first` = SSH 的 port 優先、不通才走網頁 port（`--via auto`）：這時不問、也就沒有 `--fallback`。
+/// `ssh_first` = the SSH port first, the web port when it doesn't answer (`--via auto`): nothing is asked, so no `--fallback`.
+pub fn carrier_command(exe: &str, url: &str, tcp: Option<&str>, fallback: Option<&str>, ssh_first: bool, server: &str) -> String {
     let pct = |s: &str| s.replace('%', "%%");
     let mut cmd = format!("{exe} _carrier --url {}", pct(url));
     if let Some(t) = tcp.filter(|t| !t.is_empty()) {
         cmd.push_str(&format!(" --tcp {t}"));
     }
-    if let Some(f) = fallback {
+    if ssh_first && tcp.is_some_and(|t| !t.is_empty()) {
+        cmd.push_str(" --prefer ssh");
+    } else if let Some(f) = fallback {
         cmd.push_str(&format!(" --fallback {f}"));
     }
     cmd.push_str(&format!(" --server {}", pct(server)));
@@ -609,10 +613,15 @@ mod tests {
     /// `telepy ssh` bakes the fallback in; `config install --via web` leaves it out so `_carrier` reads the saved choice. `%` doubles.
     #[test]
     fn carrier_commands_with_and_without_a_fallback() {
-        let baked = carrier_command("/usr/local/bin/telepy", "wss://t.example/ws/gateway/", Some("t.example:24242"), Some("ask"), "https://t.example");
+        let baked = carrier_command("/usr/local/bin/telepy", "wss://t.example/ws/gateway/", Some("t.example:24242"), Some("ask"), false, "https://t.example");
         assert_eq!(baked, "/usr/local/bin/telepy _carrier --url wss://t.example/ws/gateway/ --tcp t.example:24242 --fallback ask --server https://t.example");
-        let live = carrier_command("telepy", "wss://t.example/a%20b/ws/gateway/", None, None, "https://t.example/a%20b");
+        let live = carrier_command("telepy", "wss://t.example/a%20b/ws/gateway/", None, None, false, "https://t.example/a%20b");
         assert_eq!(live, "telepy _carrier --url wss://t.example/a%%20b/ws/gateway/ --server https://t.example/a%%20b");
+        // --via auto：SSH 的 port 優先，不問所以沒有 --fallback；沒有 SSH 的 port 可試就只是網頁 port。
+        // --via auto: the SSH port first, nothing asked so no --fallback; with no SSH port to try it is the web port only.
+        let auto = carrier_command("telepy", "wss://t.example/ws/gateway/", Some("t.example:24242"), Some("never"), true, "https://t.example");
+        assert_eq!(auto, "telepy _carrier --url wss://t.example/ws/gateway/ --tcp t.example:24242 --prefer ssh --server https://t.example");
+        assert!(!carrier_command("telepy", "wss://t/ws/gateway/", None, None, true, "https://t").contains("--prefer"));
     }
 
     /// `config install --via web`：伺服器區塊換成 carrier，裝置區塊照舊經它跳；重跑一次結果一樣（不會疊兩個 ProxyCommand），
@@ -621,7 +630,7 @@ mod tests {
     #[test]
     fn install_through_the_web_port() {
         let s = parse_stanzas(GENERATED);
-        let cmd = carrier_command("telepy", "wss://t.example/ws/gateway/", Some("t.example:24242"), None, "https://t.example");
+        let cmd = carrier_command("telepy", "wss://t.example/ws/gateway/", Some("t.example:24242"), None, false, "https://t.example");
         let web = with_server_proxy(&s, "telepy-ssh-server", &cmd);
         let once = install("", &web);
         let server = once.split("# >>> telepy box >>>").next().unwrap();
