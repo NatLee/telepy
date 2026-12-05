@@ -688,7 +688,13 @@ pub enum Tone {
 }
 
 /// 「VPN up」底下每一行開頭的標籤（對齊成一欄）。/ The labels that start the lines under "VPN up" (aligned as one column).
-pub const UP_LABELS: [&str; 4] = ["carried", "names", "kept", "IPv6"];
+pub const UP_LABELS: [&str; 5] = ["carried", "rest", "names", "kept", "IPv6"];
+
+/// 沒有 `--all` 時「VPN up」底下說的那句：其他流量照舊從這台電腦出去，所以網站看到的位址沒變。有人開了 VPN 去查
+/// 自己的 IP、發現沒變，才想起來要加 `--all`。
+/// What "VPN up" says without `--all`: everything else still leaves from this computer, so sites see the same address.
+/// Someone brought the VPN up, looked up their IP, found it unchanged, and only then remembered `--all`.
+pub const REST_NOTE: &str = "everything else, the internet included, still leaves from this computer (same public IP); add --all to send it through the device too";
 
 /// 標籤欄寬。/ The label column's width.
 pub fn up_line(label: &str, text: &str) -> String {
@@ -1280,9 +1286,60 @@ pub fn reconnect_delay(attempt: u32) -> u64 {
     (1u64 << attempt.min(5)).min(30)
 }
 
+/// 斷線前多久以內被結束的才算（毫秒）：ssh 發現斷線、等 1 秒、問 Telepy 都在這裡面。
+/// How recently an end must have happened to explain a drop (ms): ssh noticing, the 1 s pause and asking Telepy fit in.
+pub const ENDED_WINDOW_MS: u64 = 20_000;
+
+/// `ssh -D` 斷了：是不是有人在 Telepy 把這個 session 結束了（`GET /api/sessions/ended` 的回應）？是的話回傳要說的那
+/// 句，VPN 就停下來、不重連；None = 一般斷線，照舊重連。認這條通道上、筆電 ssh 類的、`ENDED_WINDOW_MS` 以內、而且在
+/// 這條 ssh 連上之後（`up_ms`）才發生的那一筆——上一次被結束的紀錄不能把剛重開的 VPN 再停一次。
+/// `ssh -D` dropped: did someone end this session in Telepy (the answer of `GET /api/sessions/ended`)? Then this is
+/// the sentence to say and the VPN stops instead of reconnecting; None = an ordinary drop, reconnect as before. It
+/// takes an end of a laptop ssh on this tunnel within `ENDED_WINDOW_MS` that happened after this ssh came up
+/// (`up_ms`) — the record of an earlier end must not stop a VPN that was just started again.
+pub fn ended_note(answer: &Value, tunnel_id: i64, up_ms: u64) -> Option<String> {
+    let e = answer["ended"].as_array()?.iter().find(|e| {
+        e["kind"] == "ssh" && e["tunnel"]["id"].as_i64() == Some(tunnel_id) && e["ms_ago"].as_u64().is_some_and(|ms| ms <= ENDED_WINDOW_MS && ms < up_ms)
+    })?;
+    let who = match (e["by_me"].as_bool(), e["by"].as_str()) {
+        (Some(true), _) => "You".to_string(),
+        (_, Some(by)) if !by.is_empty() => by.to_string(),
+        _ => "Someone".to_string(),
+    };
+    Some(match e["reason"].as_str() {
+        Some(why) => format!("{who} ended this VPN's connection in Telepy: {why}."),
+        None => format!("{who} ended this VPN's connection from Telepy's Live sessions page."),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drop_is_an_end_only_when_telepy_says_so() {
+        use serde_json::json;
+        let one = |kind: &str, tunnel: i64, ms: u64, by: &str, by_me: bool, reason: Option<&str>| json!({ "kind": kind, "tunnel": { "id": tunnel, "name": "box" }, "ms_ago": ms, "by": by, "by_me": by_me, "reason": reason });
+        let list = |v: Vec<Value>| json!({ "ended": v });
+        // 別人結束的、自己結束的、有原因的。/ Ended by someone else, by oneself, with a reason.
+        assert_eq!(ended_note(&list(vec![one("ssh", 7, 1500, "alice", false, None)]), 7, 60_000).as_deref(), Some("alice ended this VPN's connection from Telepy's Live sessions page."));
+        assert_eq!(ended_note(&list(vec![one("ssh", 7, 1500, "bob", true, None)]), 7, 60_000).as_deref(), Some("You ended this VPN's connection from Telepy's Live sessions page."));
+        assert_eq!(
+            ended_note(&list(vec![one("ssh", 7, 1500, "admin", false, Some("access to the tunnel was removed"))]), 7, 60_000).as_deref(),
+            Some("admin ended this VPN's connection in Telepy: access to the tunnel was removed.")
+        );
+        // 不是這條通道、不是 ssh、太久以前、或在這條 ssh 連上之前：一般斷線，照舊重連。
+        // Another tunnel, not an ssh, too long ago, or before this ssh came up: an ordinary drop, reconnect as before.
+        assert_eq!(ended_note(&list(vec![one("ssh", 8, 1500, "alice", false, None)]), 7, 60_000), None);
+        assert_eq!(ended_note(&list(vec![one("terminal", 7, 1500, "alice", false, None)]), 7, 60_000), None);
+        assert_eq!(ended_note(&list(vec![one("ssh", 7, ENDED_WINDOW_MS + 1, "alice", false, None)]), 7, 600_000), None);
+        assert_eq!(ended_note(&list(vec![one("ssh", 7, 9000, "alice", false, None)]), 7, 4000), None, "the end that stopped the last run must not stop this one");
+        // 清單裡有別的，還是找得到那一筆；舊伺服器（沒有這個端點）= 沒有清單。
+        // Found among others; an older server (no such endpoint) = no list.
+        assert!(ended_note(&list(vec![one("terminal", 7, 100, "x", false, None), one("ssh", 7, 900, "alice", false, None)]), 7, 60_000).is_some());
+        assert_eq!(ended_note(&json!({ "detail": "Not found" }), 7, 60_000), None);
+        assert_eq!(ended_note(&list(vec![]), 7, 60_000), None);
+    }
 
     #[test]
     fn the_tunnel_may_be_left_out() {
@@ -1426,6 +1483,8 @@ mod tests {
         assert_eq!(kept, "  kept     the Telepy server (203.0.113.9) stays on your own network");
         assert_eq!(tones(&kept), [(Tone::Dim, "  kept     "), (Tone::Plain, "the Telepy server (203.0.113.9) stays on your own network")]);
         assert_eq!(tones(&up_line("IPv6", "refused while it runs"))[0], (Tone::Dim, "  IPv6     "));
+        assert_eq!(tones(&up_line("rest", REST_NOTE)), vec![(Tone::Dim, "  rest     "), (Tone::Plain, REST_NOTE)]);
+        assert!(REST_NOTE.contains("--all"));
         assert_eq!(tones("  Press Ctrl-C to stop."), [(Tone::Dim, "  Press Ctrl-C to stop.")]);
         assert_eq!(tones("VPN down."), [(Tone::Dim, "VPN down.")]);
         assert_eq!(tones("  The SSH connection to the device is down; telepy is reconnecting.")[0].0, Tone::Warn);

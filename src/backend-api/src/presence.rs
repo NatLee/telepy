@@ -7,9 +7,10 @@
 //! [`PresenceGuard::ended`] 就收掉自己。/ Every entry can be ended (the live sessions page): [`Presence::end`]
 //! signals the connection holding the guard, whose loop waits on [`PresenceGuard::ended`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 use tokio::sync::watch;
@@ -97,6 +98,24 @@ pub struct Presence {
     next: AtomicU64,
     map: DashMap<u64, (Entry, watch::Sender<Option<Ended>>)>,
     dirty: Mutex<HashSet<i64>>,
+    /// 最近被結束的（新的在後）。/ The recently ended ones, newest last.
+    ended: Mutex<VecDeque<EndedSession>>,
+}
+
+/// 被結束的 session 記多久、最多幾筆。/ How long an ended session is remembered, and how many at most.
+pub const ENDED_KEEP: Duration = Duration::from_secs(600);
+const ENDED_MAX: usize = 512;
+
+/// 一個被結束的 session（[`Presence::end`] / [`Presence::end_because`]）。會自己重連的用戶端（`telepy vpn`）斷線時
+/// 來問：是被人結束的就停下來，不是才重連。
+/// A session that was ended ([`Presence::end`] / [`Presence::end_because`]). A client that reconnects by itself
+/// (`telepy vpn`) asks when its connection drops: ended by someone = stop, anything else = reconnect.
+#[derive(Debug, Clone)]
+pub struct EndedSession {
+    pub entry: Entry,
+    pub by: String,
+    pub why: Option<String>,
+    pub at: Instant,
 }
 
 /// 誰結束的，以及（有的話）為什麼（例如「終端機功能被關掉了」），寫進結束事件。
@@ -188,8 +207,22 @@ impl Presence {
 
     fn signal(&self, id: u64, by: &str, why: Option<String>) -> Option<Entry> {
         let slot = self.map.get(&id)?;
-        slot.1.send_replace(Some(Ended { by: by.to_string(), why }));
-        Some(slot.0.clone())
+        slot.1.send_replace(Some(Ended { by: by.to_string(), why: why.clone() }));
+        let entry = slot.0.clone();
+        drop(slot);
+        let mut ended = self.ended.lock().unwrap();
+        let now = Instant::now();
+        while ended.front().is_some_and(|e| now.duration_since(e.at) > ENDED_KEEP) || ended.len() >= ENDED_MAX {
+            ended.pop_front();
+        }
+        ended.push_back(EndedSession { entry: entry.clone(), by: by.to_string(), why, at: now });
+        Some(entry)
+    }
+
+    /// 這個人最近（[`ENDED_KEEP`] 內）被結束的 session，新的在前。/ This person's sessions ended within [`ENDED_KEEP`], newest first.
+    pub fn recently_ended(&self, user_id: i64) -> Vec<EndedSession> {
+        let now = Instant::now();
+        self.ended.lock().unwrap().iter().rev().filter(|e| e.entry.user_id == user_id && now.duration_since(e.at) <= ENDED_KEEP).cloned().collect()
     }
 
     pub fn get(&self, id: u64) -> Option<Entry> {
@@ -282,6 +315,12 @@ mod tests {
         assert_eq!(c.ended().await, "admin");
         assert_eq!(c.why().as_deref(), Some("Terminal was turned off for this account"));
         drop(c);
+        // 被結束的記得住（只給本人看）；自己離開的不算。/ Ended ones are remembered (for that person only); leaving by itself is not one.
+        let mine = p.recently_ended(12);
+        assert_eq!(mine.len(), 1);
+        assert_eq!((mine[0].by.as_str(), mine[0].why.as_deref(), mine[0].entry.kind), ("admin", Some("Terminal was turned off for this account"), Kind::Terminal));
+        assert_eq!(p.recently_ended(10)[0].by, "carol");
+        assert!(p.recently_ended(11).is_empty());
         // 沒被結束的一直等。/ An entry nobody ended keeps waiting.
         let mut b = b;
         assert!(tokio::time::timeout(std::time::Duration::from_millis(20), b.ended()).await.is_err());

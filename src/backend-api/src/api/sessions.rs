@@ -24,7 +24,7 @@ use crate::state::AppState;
 use crate::util::db_to_iso_utc_z;
 
 pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(list)).routes(routes!(end))
+    OpenApiRouter::new().routes(routes!(list)).routes(routes!(ended)).routes(routes!(end))
 }
 
 /// 這個人能管的隧道：{tunnel_id: 隧道}（管理員 = 全部）。權限檢查用這個。/ Tunnels this user manages (all for admins); for permission checks.
@@ -116,6 +116,38 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegate
         out.push(session_json(&state, &e, names.get(&e.tunnel_id).map(String::as_str), me.id, manages, &watchers));
     }
     Ok(Json(json!({ "sessions": out })))
+}
+
+/// 自己最近（十分鐘內）被結束的 session，新的在前：誰結束的、為什麼（失去權限、功能被關掉；人按的沒有）、多久以前。
+/// 會自己重連的用戶端（`telepy vpn`）斷線時問這個：是被結束的就停，不是才重連。只有連線型的 session
+/// （終端機、檔案、遠端瀏覽器 / 桌面、筆電的 ssh、看別人的終端機）；MCP agent 的 session 有自己的結束紀錄。
+/// Your own sessions ended in the last ten minutes, newest first: who ended each, why (access lost, a feature turned
+/// off; none when a person pressed End) and how long ago. A client that reconnects by itself (`telepy vpn`) asks this
+/// when its connection drops: ended = stop, otherwise reconnect. Only connection sessions (terminal, files, remote
+/// browser / desktop, a laptop's ssh, watching); an MCP agent's session has its own close record.
+#[utoipa::path(get, path = "/api/sessions/ended", tag = "Sessions", security(("bearer" = [])), responses((status = 200, body = super::schemas::EndedSessions)))]
+async fn ended(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegated) -> ApiResult<Json<Value>> {
+    let mut names: HashMap<i64, Option<String>> = HashMap::new();
+    let mut out = Vec::new();
+    for e in state.presence.recently_ended(me.id) {
+        let tunnel_id = e.entry.tunnel_id;
+        if !d.allows(tunnel_id) {
+            continue;
+        }
+        if !names.contains_key(&tunnel_id) {
+            names.insert(tunnel_id, db::tunnels::by_id(&state.db, tunnel_id).await?.map(|t| t.host_friendly_name));
+        }
+        out.push(json!({
+            "id": e.entry.id,
+            "tunnel": { "id": tunnel_id, "name": names[&tunnel_id] },
+            "kind": e.entry.kind.as_str(),
+            "by": e.by,
+            "by_me": e.by == me.username,
+            "reason": e.why,
+            "ms_ago": u64::try_from(e.at.elapsed().as_millis()).unwrap_or(u64::MAX),
+        }));
+    }
+    Ok(Json(json!({ "ended": out })))
 }
 
 /// 結束一個 session：連線收掉（WebSocket 4009，原因 = 誰），MCP agent 的照「從網頁關閉」收；通知本人、記一筆事件。

@@ -86,12 +86,26 @@ async fn live_sessions_can_be_seen_and_ended() {
     assert!(!run.ok, "the laptop ssh must be cut: {run:?}");
     assert!(started.elapsed() < Duration::from_secs(15), "cut early, not after the command finished");
 
+    // 被結束的人問得到「剛剛是誰結束的」（`telepy vpn` 靠它決定不重連）；別人問不到。
+    // The person whose session was ended can ask who ended it (`telepy vpn` stops instead of reconnecting); others can't.
+    let r = lab.app.get("/api/sessions/ended", Some(&bob.token)).await;
+    let list = r.json["ended"].as_array().expect("ended list");
+    assert_eq!(list.len(), 2, "{}", r.text);
+    let ssh = &list[0];
+    assert_eq!((ssh["kind"].as_str(), ssh["by"].as_str(), ssh["by_me"].as_bool(), ssh["tunnel"]["name"].as_str()), (Some("ssh"), Some("alice"), Some(false), Some("box")), "{}", r.text);
+    assert_eq!(ssh["tunnel"]["id"], dev.tunnel_id);
+    assert!(ssh["reason"].is_null() && ssh["ms_ago"].as_u64().is_some_and(|ms| ms < 15_000), "{}", r.text);
+    assert_eq!((list[1]["kind"].as_str(), list[1]["by"].as_str()), (Some("terminal"), Some("carol")));
+    assert_eq!(lab.app.get("/api/sessions/ended", Some(&alice.token)).await.json["ended"], serde_json::json!([]));
+
     // bob 可以結束自己的。/ bob may end his own.
     let mut term = lab.terminal(&bob, &dev, "ubuntu").await.expect("terminal");
     term.expect("login:ubuntu@box").await;
     let id = wait_for(&lab, &bob, "terminal").await;
     assert_eq!(lab.app.delete(&format!("/api/sessions/{id}"), Some(&bob.token)).await.status, StatusCode::NO_CONTENT);
     assert_eq!(term.wait_closed().await, Some(4009));
+    let r = lab.app.get("/api/sessions/ended", Some(&bob.token)).await;
+    assert_eq!((r.json["ended"][0]["by"].as_str(), r.json["ended"][0]["by_me"].as_bool()), (Some("bob"), Some(true)), "{}", r.text);
 
     // 每次結束都記一筆。/ Every end is logged.
     let events = lab.app.get(&format!("/api/log/ssh/events?tunnel_id={}", dev.tunnel_id), Some(&alice.token)).await;

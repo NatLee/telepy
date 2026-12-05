@@ -373,10 +373,14 @@ fn run_on(rt: &tokio::runtime::Runtime, o: Options) -> Result<()> {
             }
         };
         let nets = o.nets.iter().map(Net::to_string).collect::<Vec<_>>().join(", ");
-        let nets = if o.nets.iter().any(|n| n.prefix == 0) { "everything".to_string() } else { nets };
+        let everything = o.nets.iter().any(|n| n.prefix == 0);
+        let nets = if everything { "everything".to_string() } else { nets };
         // 一件事一行、標籤對齊，不擠成一長串。/ One thing a line with aligned labels, not one long run of text.
         say!("VPN up on {shown}: {nets}");
         say!("{}", vpn::up_line("carried", if o.agent.is_some() { "TCP and DNS; asking the device's carrier for ping and UDP" } else { "TCP and DNS; not ping or other UDP" }));
+        if !everything {
+            say!("{}", vpn::up_line("rest", vpn::REST_NOTE));
+        }
         match (dns.domains.is_empty(), o.dns_server) {
             (true, _) => {}
             (false, Some(server)) => say!("{}", vpn::up_line("names", &format!("under {} are asked of {server}", dns.domains.join(", ")))),
@@ -617,7 +621,9 @@ fn run_on(rt: &tokio::runtime::Runtime, o: Options) -> Result<()> {
                 // `sig_tx` 還在這個範圍裡，所以 None 不會出現。/ `sig_tx` is still in scope, so this never yields None.
                 Some(()) = sig_rx.recv() => break Ok(()),
                 _ = watch.tick() => {
-                    if o.owner.is_some_and(|pid| !alive(pid)) || o.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) {
+                    // `vpn_ended`：同一個程序裡顧 SSH 的那一邊說「這條連線在 Telepy 被結束了」（另一個程序時由 `stop` 或關掉的管子傳過來）。
+                    // `vpn_ended`: the side keeping SSH up, in this same process, says the connection was ended in Telepy (from another process it arrives as `stop` or the closed pipe).
+                    if o.owner.is_some_and(|pid| !alive(pid)) || o.stop.as_ref().is_some_and(|s| s.load(Ordering::SeqCst)) || crate::vpn_ended() {
                         break Ok(());
                     }
                 }

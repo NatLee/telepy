@@ -2149,13 +2149,14 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
 /// VPN 的本機 SOCKS 從哪裡來：自己的 `ssh -D`，或 Telepy 的裝置代理（`/ws/proxy/`，用 token、不需 SSH 金鑰）。
 /// Where the VPN's local SOCKS comes from: one's own `ssh -D`, or Telepy's device proxy (`/ws/proxy/`, a token, no SSH key).
 enum VpnPath {
-    Ssh { file: PathBuf, alias: String, extra: Vec<String> },
+    /// `api` + `tunnel`：斷線時問 Telepy 是不是被結束的。/ `api` + `tunnel`: on a drop, ask Telepy whether it was ended.
+    Ssh { file: PathBuf, alias: String, extra: Vec<String>, api: Api, tunnel: i64 },
     Proxy { api: Api, tunnel: String, account: Option<String> },
 }
 
 fn vpn_path(api: Api, ssh: Option<(PathBuf, String)>, t: &Value, proxy_account: Option<Option<String>>, opts: &SshOpts) -> VpnPath {
     match ssh {
-        Some((file, alias)) => VpnPath::Ssh { file, alias, extra: extra_opts(opts) },
+        Some((file, alias)) => VpnPath::Ssh { file, alias, extra: extra_opts(opts), tunnel: t["id"].as_i64().unwrap_or(0), api },
         None => VpnPath::Proxy { api, tunnel: t["id"].to_string(), account: proxy_account.flatten() },
     }
 }
@@ -2363,6 +2364,17 @@ fn vpn_stopping() -> bool {
     VPN_STOP.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// 這條 VPN 的連線在 Telepy 被結束了（即時 session 頁的「結束」、失去權限）：停下來，不重連。只有 `telepy vpn` 自己
+/// 的程序會設；特權那一半在另一個程序時，它經 `VPN_STOP` 的那幾條路（關掉的管子、`vpn_link`）知道。
+/// This VPN's connection was ended in Telepy (End on the Live sessions page, access lost): stop, don't reconnect. Only
+/// set in `telepy vpn`'s own process; a privileged half in another process learns it the way it learns `VPN_STOP` (the
+/// closed pipe, `vpn_link`).
+static VPN_ENDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn vpn_ended() -> bool {
+    VPN_ENDED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// 引擎要收工了：顧 SSH 的那一邊不要再重連。/ The engine is stopping: the side keeping SSH up must not reconnect.
 pub(crate) fn vpn_stop_now() {
     VPN_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -2507,7 +2519,12 @@ fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<std::process:
 }
 
 /// 顧著 `ssh -D`：斷了就隔 1、2、4…最多 30 秒重連，直到收工。/ Keep `ssh -D` up: reconnect after 1, 2, 4… ≤ 30 s until stopping.
-fn keep_socks(mut ssh: std::process::Child, make: impl Fn() -> Command, port: u16, tunnel: &str) {
+/// 斷線若是有人在 Telepy 結束了這條連線（`ended` 回傳要說的那句），就不重連：說是誰、讓整個 VPN 收工——不然「結束」
+/// 按下去一秒後它又連回來，等於沒按。
+/// When the drop is someone ending this connection in Telepy (`ended` returns the sentence to say) there is no
+/// reconnect: say who and stop the whole VPN — otherwise it was back a second after End was pressed, as if nobody had.
+fn keep_socks(mut ssh: std::process::Child, make: impl Fn() -> Command, port: u16, tunnel: &str, ended: impl Fn(std::time::Duration) -> Option<String>) {
+    let mut up_since = std::time::Instant::now();
     let pause = |secs: u64| {
         for _ in 0..secs * 10 {
             if vpn_stopping() {
@@ -2532,7 +2549,15 @@ fn keep_socks(mut ssh: std::process::Child, make: impl Fn() -> Command, port: u1
             }
         };
         // Ctrl-C 也會讓 ssh 結束：先看是不是在收工。/ Ctrl-C ends ssh too: check for stopping first.
+        let up = up_since.elapsed();
         if !pause(1) {
+            return;
+        }
+        if let Some(note) = ended(up) {
+            eprintln!("{}", color::err(color::WARN, &note));
+            eprintln!("{}", color::err(color::DIM, "  So the VPN stops here instead of reconnecting. Nothing was revoked: the same command starts it again."));
+            VPN_ENDED.store(true, std::sync::atomic::Ordering::SeqCst);
+            vpn_stop_now();
             return;
         }
         eprintln!("The SSH connection to {tunnel} ended{status}; reconnecting…");
@@ -2541,6 +2566,7 @@ fn keep_socks(mut ssh: std::process::Child, make: impl Fn() -> Command, port: u1
             match start_socks(make(), port) {
                 Ok(s) => {
                     eprintln!("Reconnected to {tunnel}.");
+                    up_since = std::time::Instant::now();
                     break s;
                 }
                 Err(e) => {
@@ -2640,7 +2666,7 @@ fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &str, hosts: &
         return Ok(0);
     }
     let (port, source) = match path {
-        VpnPath::Ssh { file, alias, extra } => {
+        VpnPath::Ssh { file, alias, extra, .. } => {
             println!("Trying the device's network through its sshd (the same path the VPN uses)…");
             let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
             let mut c = Command::new("ssh");
@@ -2720,12 +2746,14 @@ fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32> {
     // SOCKS 的來源：`ssh -D`（斷了由 keeper 重連），或背景的裝置代理（每條連線各自一條 WebSocket，不用重連）。
     // The SOCKS source: `ssh -D` (the keeper reconnects it), or the background device proxy (one WebSocket per
     // connection, nothing to reconnect).
+    let mut asker: Option<(Api, i64)> = None;
     let (port, ssh_parts, mut proxy_source) = match path {
-        VpnPath::Ssh { file, alias, extra } => {
+        VpnPath::Ssh { file, alias, extra, api, tunnel } => {
             if !plan.carrier {
                 eprintln!("{}", color::err(color::DIM, "Ping and other UDP need the device's carrier: add --carrier."));
             }
             let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
+            asker = Some((api, tunnel));
             (port, Some((file, alias, extra)), None)
         }
         VpnPath::Proxy { api, tunnel: id, account } => {
@@ -2757,7 +2785,15 @@ fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32> {
     let keeper = match (ssh, make) {
         (Some(ssh), Some(make)) => {
             let tunnel = tunnel.to_string();
-            Some(std::thread::spawn(move || keep_socks(ssh, make, port, &tunnel)))
+            // 斷線時先問 Telepy：這條連線是不是被結束的。5 秒內問不到（網路斷了、舊伺服器）就當一般斷線。
+            // On a drop ask Telepy first whether this connection was ended. No answer in 5 s (the network is down, an
+            // older server) = an ordinary drop.
+            let ended = move |up: std::time::Duration| {
+                let (api, id) = asker.as_ref()?;
+                let answer = api.json_timeout(Method::GET, "/api/sessions/ended", None, Some(std::time::Duration::from_secs(5))).ok()?;
+                vpn::ended_note(&answer, *id, u64::try_from(up.as_millis()).unwrap_or(u64::MAX))
+            };
+            Some(std::thread::spawn(move || keep_socks(ssh, make, port, &tunnel, ended)))
         }
         _ => None,
     };
@@ -2816,6 +2852,8 @@ fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32> {
     if let Some(keeper) = keeper {
         let _ = keeper.join();
     }
+    // 被別人（或自己在網頁上）結束的不是正常收工：腳本看得出來。/ Ended from Telepy is not an ordinary stop: a script can tell.
+    let code = if vpn_ended() { code.map(|c| c.max(1)) } else { code };
     if let Some(b) = proxy_source.as_mut() {
         b.stop();
     }
