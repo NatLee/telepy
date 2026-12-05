@@ -9,7 +9,7 @@
 //! are placed, never what is printed.
 
 use std::io::{IsTerminal, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -320,9 +320,296 @@ pub fn wait<T>(label: &str, work: impl FnOnce() -> T) -> T {
     out
 }
 
+/// 大小給人看：`812 B`、`64 KB`、`6.0 MB`、`1.2 GB`（1024 進位）。/ A size for people (1024-based).
+pub fn size(n: u64) -> String {
+    const K: f64 = 1024.0;
+    let f = n as f64;
+    if f < K {
+        format!("{n} B")
+    } else if f < K * K {
+        format!("{:.0} KB", f / K)
+    } else if f < K * K * K {
+        format!("{:.1} MB", f / K / K)
+    } else {
+        format!("{:.1} GB", f / K / K / K)
+    }
+}
+
+/// 一段時間給人看：`0.4 s`、`12 s`、`3 min 5 s`。/ A duration for people.
+pub fn secs(d: Duration) -> String {
+    let s = d.as_secs_f64();
+    if s < 10.0 {
+        format!("{s:.1} s")
+    } else if s < 60.0 {
+        format!("{} s", s.round() as u64)
+    } else {
+        let s = s.round() as u64;
+        format!("{} min {} s", s / 60, s % 60)
+    }
+}
+
+/// 進度條本身：`━` 是做完的，最後半格是 `╸`，其餘 `─`（淡色）。`width` 格。
+/// The bar itself: `━` done, `╸` for a last half cell, `─` (dim) for the rest; `width` cells.
+pub fn bar(done: u64, total: u64, width: usize, colour: bool) -> String {
+    let halves = if total == 0 { 0 } else { ((done.min(total) as u128 * width as u128 * 2) / total as u128) as usize };
+    let (full, half) = (halves / 2, halves % 2 == 1);
+    let rest = width - full - usize::from(half);
+    let mut on = "━".repeat(full);
+    if half {
+        on.push('╸');
+    }
+    format!("{}{}", color::paint(colour, color::CODE, &on), color::paint(colour, color::DIM, &"─".repeat(rest)))
+}
+
+/// 這麼久沒收到資料，就不再估速度、改說「幾秒沒有資料」。/ After this long without data the rate gives way to "no data for N s".
+pub const STALLED: Duration = Duration::from_secs(3);
+
+/// 下載中那一行（不含開頭的轉圈）：`說明  ━━━━╸────  58%  3.5 / 6.0 MB · 2.1 MB/s · 2.0 s left`。不知道總共多大時只有
+/// 已讀與速度。`idle` = 多久沒收到資料，超過 [`STALLED`] 就說「no data for N s」。進度條的寬度只看終端機寬度與總共多大，
+/// 先替最長的尾巴（大小、速度、剩餘時間）留好位置，下載中不會一下寬一下窄；放不下就依序不留剩餘時間、速度，條縮到最少
+/// 10 格，再不行只剩說明和百分比，整行絕不超過 `cols`。剛開始（不到半秒）不估速度。
+/// The download line (without the leading spinner). Without a total only the bytes read and the rate. `idle` = how long
+/// no data came; past [`STALLED`] it says "no data for N s". The bar's width depends only on the terminal width and the
+/// total: room for the longest tail (sizes, rate, time left) is reserved first, so the bar never jumps while it runs.
+/// When `cols` is too narrow the time left goes, then the rate, the bar shrinks to 10 cells, then only the label and
+/// the percent are left; the line is never wider than `cols`. No rate is guessed in the first half second.
+pub fn progress_line(label: &str, done: u64, total: Option<u64>, elapsed: Duration, idle: Duration, cols: usize, colour: bool) -> String {
+    let rate = (elapsed >= Duration::from_millis(500)).then(|| done as f64 / elapsed.as_secs_f64()).filter(|r| *r > 0.0);
+    let stalled = (idle >= STALLED).then(|| format!("no data for {} s", idle.as_secs()));
+    let dim = |t: &str| color::paint(colour, color::DIM, t);
+    let fit = |t: String| clip(&t, cols.saturating_sub(2));
+    let Some(total) = total else {
+        let mut parts = vec![size(done)];
+        parts.extend(stalled.or_else(|| rate.map(|r| format!("{}/s", size(r as u64)))));
+        let plain = format!("{label}  {}", parts.join(" · "));
+        return if table::width(&plain) + 2 <= cols { format!("{label}  {}", dim(&parts.join(" · "))) } else { fit(plain) };
+    };
+    let pct = format!("{:>3}%", (done.min(total) as u128 * 100 / total.max(1) as u128));
+    // 最長會有多長：已讀最長是「1023 KB」那種 7 格；速度最長「1023.9 MB/s」；剩餘時間最長「99 min 59 s left」。
+    // The longest each part gets: bytes read up to 7 cells ("1023 KB"), the rate "1023.9 MB/s", time left "99 min 59 s left".
+    let size_w = table::width(&size(total)).max(7) * 2 + 3;
+    // (留給尾巴的寬度, 尾巴有什麼：3 = 大小 + 速度 + 剩餘時間、2 = 大小 + 速度、1 = 大小、0 = 沒有尾巴)
+    // (room for the tail, what it holds: 3 = sizes + rate + time left, 2 = sizes + rate, 1 = sizes, 0 = no tail)
+    let tiers = [(size_w + 3 + 11 + 3 + 16, 3), (size_w + 3 + 11, 2), (size_w, 1), (0, 0)];
+    for (reserve, extras) in tiers {
+        let fixed = 2 + table::width(label) + 2 + 2 + pct.len() + if extras > 0 { 2 + reserve } else { 0 };
+        if fixed + 10 > cols {
+            continue;
+        }
+        let width = (cols - fixed).min(40);
+        if extras == 0 {
+            return format!("{label}  {}  {}", bar(done, total, width, colour), pct);
+        }
+        let mut tail = vec![format!("{} / {}", size(done), size(total))];
+        if extras >= 2 {
+            if let Some(s) = &stalled {
+                tail.push(s.clone());
+            } else if let Some(r) = rate {
+                tail.push(format!("{}/s", size(r as u64)));
+                if extras == 3 && done < total {
+                    tail.push(format!("{} left", secs(Duration::from_secs_f64(((total - done) as f64 / r).min(5999.0)))));
+                }
+            }
+        }
+        return format!("{label}  {}  {}  {}", bar(done, total, width, colour), pct, dim(&tail.join(" · ")));
+    }
+    fit(format!("{label}  {pct}"))
+}
+
+/// 重畫前怎麼回到這一行的開頭。終端機變窄時，會把上次畫的那一行重新折成好幾列（macOS 終端機、iTerm2、Windows
+/// Terminal 都這樣），游標停在最後一列：要往上移、再清到畫面底，不然折下去的那幾列會留在畫面上。
+/// How to get back to the start of the line before a redraw. A terminal that got narrower reflows the line drawn last
+/// into several rows (macOS Terminal, iTerm2, Windows Terminal do), with the cursor on the last one: move up and clear
+/// to the end of the screen, or the wrapped rows stay behind.
+pub fn back_over(last_width: usize, cols: usize) -> String {
+    let rows = if cols == 0 { 1 } else { last_width.max(1).div_ceil(cols) };
+    if rows > 1 {
+        format!("\r\x1b[{}A\x1b[J", rows - 1)
+    } else {
+        "\r\x1b[J".to_string()
+    }
+}
+
+/// 畫面上那一行進度的寬度（0 = 沒有）；Ctrl+C 的處理靠它擦掉。/ The width of the progress line on screen (0 = none); Ctrl+C wipes it.
+static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// 收工了：之後不再畫（Ctrl+C 擦掉之後，畫的執行緒不能又畫回去）。/ Stopped: nothing is drawn after this.
+static HALT: AtomicBool = AtomicBool::new(false);
+
+/// 擦掉畫面上的進度那一行（Ctrl+C 時；之後不再畫）。拿著 stderr 的鎖做，畫的執行緒不會插進來。
+/// Wipe the progress line on screen (on Ctrl+C; nothing is drawn after it). Done holding stderr's lock, so the drawer can't cut in.
+pub fn abandon_progress() {
+    let mut err = std::io::stderr().lock();
+    HALT.store(true, Ordering::SeqCst);
+    let last = LIVE.swap(0, Ordering::SeqCst);
+    if last > 0 {
+        let cols = crate::tapi::columns(crate::tapi::Out::Stderr).unwrap_or(80);
+        let _ = write!(err, "{}", back_over(last, cols));
+        let _ = err.flush();
+    }
+}
+
+/// 跑 `work`，給它一個回報 (已讀, 總共) 的函式；終端機上畫一行進度條（每 80 ms 重畫：轉圈在動、速度與剩餘時間跟著算，
+/// 終端機變寬變窄也跟著排），做完擦掉。還沒回報前跟 [`wait`] 一樣只轉圈。回 (結果, 從第一次回報到做完的時間)。
+/// 不是終端機時什麼都不畫。/ Run `work` with a function that reports (read, total). On a terminal a progress line is
+/// redrawn every 80 ms (the spinner turns, rate and time left are worked out, a resized terminal is followed) and wiped
+/// at the end; before the first report it is a spinner as in [`wait`]. Returns (the result, the time from the first
+/// report to the end). Nothing is drawn when stderr is no terminal.
+pub fn with_progress<T>(label: &str, work: impl FnOnce(&dyn Fn(u64, Option<u64>)) -> T) -> (T, Duration) {
+    // 已讀、總共（0 = 不知道）、第一次回報與最後一次有新資料的時間（從 `origin` 算的毫秒 + 1；0 = 還沒）。
+    // Read, total (0 = unknown), the first report and the last new data (ms since `origin` + 1; 0 = none yet).
+    struct State {
+        done: AtomicU64,
+        total: AtomicU64,
+        first: AtomicU64,
+        fresh: AtomicU64,
+    }
+    let origin = std::time::Instant::now();
+    let stamp = move || origin.elapsed().as_millis() as u64 + 1;
+    let state = Arc::new(State { done: AtomicU64::new(0), total: AtomicU64::new(0), first: AtomicU64::new(0), fresh: AtomicU64::new(0) });
+    let report = {
+        let state = state.clone();
+        move |done: u64, total: Option<u64>| {
+            let now = stamp();
+            let _ = state.first.compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
+            state.total.store(total.unwrap_or(0), Ordering::Relaxed);
+            if state.done.swap(done, Ordering::Relaxed) != done || state.fresh.load(Ordering::Relaxed) == 0 {
+                state.fresh.store(now, Ordering::Relaxed);
+            }
+        }
+    };
+    let since = move |at: u64| if at == 0 { Duration::ZERO } else { origin.elapsed().saturating_sub(Duration::from_millis(at - 1)) };
+    if !can_spin() {
+        let out = work(&report);
+        return (out, since(state.first.load(Ordering::Relaxed)));
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let drawer = {
+        let (stop, state, label, colour) = (stop.clone(), state.clone(), label.to_string(), color::enabled(Stream::Err));
+        std::thread::spawn(move || {
+            let mut frame = 0;
+            while !stop.load(Ordering::Relaxed) {
+                if origin.elapsed() >= SPIN_AFTER {
+                    let cols = crate::tapi::columns(crate::tapi::Out::Stderr).unwrap_or(80);
+                    // 留最後一欄不寫：寫滿一整列時有的終端機會先換行。/ Keep the last column free: a full row makes some terminals wrap.
+                    let room = cols.saturating_sub(1).max(1);
+                    let spin = color::paint(colour, color::CODE, FRAMES[frame % FRAMES.len()]);
+                    let first = state.first.load(Ordering::Relaxed);
+                    let line = if first == 0 {
+                        color::paint(colour, color::DIM, &clip(&format!("{label}…"), room.saturating_sub(2)))
+                    } else {
+                        let total = Some(state.total.load(Ordering::Relaxed)).filter(|&t| t > 0);
+                        progress_line(&label, state.done.load(Ordering::Relaxed), total, since(first), since(state.fresh.load(Ordering::Relaxed)), room, colour)
+                    };
+                    let mut err = std::io::stderr().lock();
+                    if HALT.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let _ = write!(err, "{}{spin} {line}", back_over(LIVE.load(Ordering::SeqCst), cols));
+                    let _ = err.flush();
+                    LIVE.store(2 + visible_width(&line), Ordering::SeqCst);
+                    frame += 1;
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            let mut err = std::io::stderr().lock();
+            let last = LIVE.swap(0, Ordering::SeqCst);
+            if last > 0 {
+                let cols = crate::tapi::columns(crate::tapi::Out::Stderr).unwrap_or(80);
+                let _ = write!(err, "{}", back_over(last, cols));
+                let _ = err.flush();
+            }
+        })
+    };
+    let out = work(&report);
+    stop.store(true, Ordering::Relaxed);
+    let _ = drawer.join();
+    (out, since(state.first.load(Ordering::Relaxed)))
+}
+
+/// 去掉顏色碼之後的寬度。/ The width without colour codes.
+fn visible_width(text: &str) -> usize {
+    table::width(&crate::tapi::strip_ansi(text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_and_durations_read_like_people_write_them() {
+        assert_eq!([size(812), size(64 * 1024), size(6_291_456), size(3 << 30)], ["812 B", "64 KB", "6.0 MB", "3.0 GB"]);
+        assert_eq!([secs(Duration::from_millis(400)), secs(Duration::from_secs(12)), secs(Duration::from_secs(185))], ["0.4 s", "12 s", "3 min 5 s"]);
+    }
+
+    /// 整格、半格、空的：寬度永遠剛好；超過總數也不會畫出界。/ Full, half and empty cells: always exactly `width`; never past the end.
+    #[test]
+    fn the_bar_fills_by_half_cells() {
+        assert_eq!(bar(0, 100, 10, false), "──────────");
+        assert_eq!(bar(50, 100, 10, false), "━━━━━─────");
+        assert_eq!(bar(55, 100, 10, false), "━━━━━╸────");
+        assert_eq!(bar(100, 100, 10, false), "━━━━━━━━━━");
+        assert_eq!(bar(500, 100, 10, false), "━━━━━━━━━━");
+        assert_eq!(bar(3, 0, 4, false), "────");
+        for done in 0..=100 {
+            assert_eq!(table::width(&bar(done, 100, 17, false)), 17);
+        }
+    }
+
+    /// 寬的時候什麼都有；變窄依序拿掉剩餘時間、速度，最後只剩說明和百分比；整行絕不超過給的寬度。
+    /// Wide: everything; narrower drops the time left, then the rate, then the bar; never wider than the room given.
+    #[test]
+    fn the_progress_line_fits_the_terminal() {
+        let mb = 1024 * 1024;
+        let zero = Duration::ZERO;
+        let at = |cols| progress_line("Downloading", 3 * mb, Some(6 * mb), Duration::from_secs(2), zero, cols, false);
+        assert_eq!(at(120), format!("Downloading  {}{}   50%  3.0 MB / 6.0 MB · 1.5 MB/s · 2.0 s left", "━".repeat(20), "─".repeat(20)));
+        let tiers: Vec<(usize, &str)> = (8..140)
+            .map(|c| (c, if at(c).contains("left") { "left" } else if at(c).contains("/s") { "rate" } else if at(c).contains(" / ") { "sizes" } else if at(c).contains('━') { "bar" } else { "pct" }))
+            .collect();
+        let order = ["pct", "bar", "sizes", "rate", "left"];
+        assert!(at(40).contains('━') && at(40).ends_with("50%") && at(50).contains(" / "), "narrow terminals still get a bar: {:?} {:?}", at(40), at(50));
+        assert!(tiers.windows(2).all(|w| order.iter().position(|o| *o == w[0].1) <= order.iter().position(|o| *o == w[1].1)), "{tiers:?}");
+        for cols in 2..140 {
+            assert!(2 + table::width(&at(cols)) <= cols.max(3), "{cols}: {:?}", at(cols));
+        }
+        // 剛開始不猜速度；不知道總共多大時只有已讀與速度。/ No rate guessed at first; without a total, bytes and rate only.
+        assert!(!progress_line("Downloading", 10, Some(100), Duration::from_millis(100), zero, 120, false).contains("/s"));
+        assert_eq!(progress_line("Downloading", 3 * mb, None, Duration::from_secs(3), zero, 120, false), "Downloading  3.0 MB · 1.0 MB/s");
+    }
+
+    /// 進度條的寬度只看終端機寬度與總共多大：從 0% 到 100%、速度出現與否、卡住與否，都不會一下寬一下窄。
+    /// The bar's width depends only on the terminal and the total: 0 → 100 %, with or without a rate, stalled or not.
+    #[test]
+    fn the_bar_never_jumps_while_it_runs() {
+        let total = 3_774_873u64;
+        for cols in [60usize, 80, 100, 200] {
+            let widths: std::collections::BTreeSet<usize> = (0..=40)
+                .flat_map(|step| {
+                    let done = total * step / 40;
+                    [(Duration::from_millis(100), Duration::ZERO), (Duration::from_secs(step + 1), Duration::ZERO), (Duration::from_secs(9), Duration::from_secs(7))]
+                        .map(|(elapsed, idle)| progress_line("Downloading", done, Some(total), elapsed, idle, cols, false).chars().filter(|c| matches!(c, '━' | '╸' | '─')).count())
+                })
+                .collect();
+            assert_eq!(widths.len(), 1, "cols {cols}: {widths:?}");
+        }
+    }
+
+    #[test]
+    fn a_stalled_download_says_so_instead_of_a_rate() {
+        let line = progress_line("Downloading", 1000, Some(4000), Duration::from_secs(10), Duration::from_secs(5), 120, false);
+        assert!(line.ends_with("· no data for 5 s") && !line.contains("/s"), "{line}");
+        let line = progress_line("Downloading", 1000, None, Duration::from_secs(10), Duration::from_secs(4), 120, false);
+        assert!(line.ends_with("· no data for 4 s"), "{line}");
+    }
+
+    /// 終端機變窄：上次那一行被折成幾列，就往上移幾列再清。/ A narrower terminal: move up over the rows the last line was folded into.
+    #[test]
+    fn redraws_climb_over_a_line_the_terminal_folded() {
+        assert_eq!(back_over(0, 80), "\r\x1b[J");
+        assert_eq!(back_over(79, 80), "\r\x1b[J");
+        assert_eq!(back_over(79, 40), "\r\x1b[1A\x1b[J");
+        assert_eq!(back_over(100, 30), "\r\x1b[3A\x1b[J");
+    }
 
     #[test]
     fn the_layout_for_people_is_only_for_a_terminal() {

@@ -91,8 +91,10 @@ What `telepy update` does:
 
 1. Downloads this platform's archive from the release.
 2. Refuses it when `SHA256SUMS` isn't signed with a Telepy release key, or the archive's SHA-256 doesn't match it.
-3. Writes the new binary next to the old one, moves the old one aside and runs the new one's `--version`.
+3. Writes the new binary next to the old one and puts it in place, then runs its `--version`. On macOS and Linux the old one is kept as a link and the new one replaces it in a single rename, so the path never stands empty.
 4. If that fails, puts the old one back.
+
+In a terminal a progress bar shows how far the download is, how fast, and how long is left; it follows the window when you resize it, and says so when no data has come for a few seconds. Ctrl+C before the swap stops with nothing changed. Ctrl+C during the swap waits until the swap is done, so you are never left without telepy. Pipes and scripts get the same plain lines as before.
 
 It needs write access to the folder telepy is in (`sudo telepy update` for `/usr/local/bin`). A telepy installed with `cargo install` or Homebrew is left to those tools. On Windows the old `.exe` is renamed, because a running file can't be deleted, and cleaned up on the next run.
 
