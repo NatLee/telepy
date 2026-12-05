@@ -154,14 +154,34 @@ pub async fn run_script(handle: &Handle<ClientHandler>, script: &str, timeout: D
     unreachable!("script_commands always ends with the run step")
 }
 
+/// 跑指令，`input` 當它的 stdin（送完才送 EOF）：把檔案經目前的連線送到裝置上，不需要 SFTP（OpenWrt 的 dropbear
+/// 常沒有 sftp-server），也不必把內容塞進指令（dropbear 只收 9000 bytes 以內的指令）。
+/// Run a command with `input` as its stdin (EOF after it): hands a file to the device over the current connection
+/// without SFTP (OpenWrt's dropbear often has no sftp-server) and without putting it in the command (dropbear takes
+/// commands up to 9000 bytes).
+pub async fn run_with_input(handle: &Handle<ClientHandler>, command: &str, input: &[u8], timeout: Duration, max_output: usize) -> anyhow::Result<ExecResult> {
+    let ch = handle.channel_open_session().await.context("open a channel (is the device still connected?)")?;
+    run_on_with(ch, command, Some(input), timeout, max_output).await
+}
+
 /// 在已經開好的 session channel 上跑指令（連線池的 `session_channel`）。/ Run on an already opened session channel.
-pub async fn run_on(mut ch: Channel<Msg>, command: &str, timeout: Duration, max_output: usize) -> anyhow::Result<ExecResult> {
+pub async fn run_on(ch: Channel<Msg>, command: &str, timeout: Duration, max_output: usize) -> anyhow::Result<ExecResult> {
+    run_on_with(ch, command, None, timeout, max_output).await
+}
+
+async fn run_on_with(mut ch: Channel<Msg>, command: &str, input: Option<&[u8]>, timeout: Duration, max_output: usize) -> anyhow::Result<ExecResult> {
     let started = Instant::now();
     if let Err(e) = ch.exec(true, command.as_bytes()).await {
         let _ = ch.close().await;
         return Err(e).context("send the command");
     }
-    // Telepy 從不寫 stdin：馬上送 EOF。不送的話，裝置上任何讀 stdin 的程式（某個 CLI 問問題、`cat -`、PowerShell
+    if let Some(data) = input {
+        if let Err(e) = tokio::time::timeout(timeout, ch.data(data)).await.map_err(|_| anyhow::anyhow!("timed out sending the input")).and_then(|r| r.map_err(anyhow::Error::from)) {
+            let _ = ch.close().await;
+            return Err(e).context("send the input");
+        }
+    }
+    // 其餘的情況 Telepy 不寫 stdin：馬上送 EOF。不送的話，裝置上任何讀 stdin 的程式（某個 CLI 問問題、`cat -`、PowerShell
     // 結束前等輸入）會一直等到逾時。/ Telepy never writes to stdin: send EOF at once. Without it, anything on the device
     // that reads stdin (a CLI asking a question, `cat -`, PowerShell waiting for input before it exits) waited until the timeout.
     let _ = ch.eof().await;

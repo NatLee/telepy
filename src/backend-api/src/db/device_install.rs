@@ -23,9 +23,12 @@ pub struct Row {
     /// 一鍵加入腳本偵測到的環境（`join::parse_facts` 的 JSON）。/ What the join script found (JSON from `join::parse_facts`).
     pub join_facts: Option<String>,
     pub join_facts_at: Option<String>,
+    /// 裝置上載體最近一次檢查 / 更新的結果（`device_install::carrier_view` 的 JSON）。/ The carrier's latest check (JSON).
+    pub carrier: Option<String>,
+    pub carrier_checked_at: Option<String>,
 }
 
-const COLS: &str = "tunnel_id, install_id, created_at, survey, surveyed_at, survey_error, renamed_at, renamed_from, join_facts, join_facts_at";
+const COLS: &str = "tunnel_id, install_id, created_at, survey, surveyed_at, survey_error, renamed_at, renamed_from, join_facts, join_facts_at, carrier, carrier_checked_at";
 
 pub async fn get(db: &Db, tunnel_id: i64) -> sqlx::Result<Option<Row>> {
     sqlx::query_as(&format!("SELECT {COLS} FROM telepy_device_install WHERE tunnel_id = ?")).bind(tunnel_id).fetch_optional(&db.read).await
@@ -55,6 +58,22 @@ pub async fn ensure(db: &Db, tunnel_id: i64) -> sqlx::Result<String> {
         }
     }
     get(db, tunnel_id).await?.map(|r| r.install_id).ok_or(sqlx::Error::RowNotFound)
+}
+
+/// 記下載體檢查 / 更新的結果。/ Record a carrier check / update.
+pub async fn record_carrier(db: &Db, tunnel_id: i64, json: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE telepy_device_install SET carrier = ?, carrier_checked_at = ? WHERE tunnel_id = ?").bind(json).bind(now_db()).bind(tunnel_id).execute(&db.write).await?;
+    Ok(())
+}
+
+/// 該檢查載體了嗎：沒檢查過，或上次在 `since` 之前（伺服器的快取換新之後也算）。/ Whether the carrier check is due:
+/// never done, or done before `since` (also right after the server's cache changed).
+pub async fn carrier_due(db: &Db, tunnel_id: i64, since: &str) -> sqlx::Result<bool> {
+    let at: Option<Option<String>> = sqlx::query_scalar("SELECT carrier_checked_at FROM telepy_device_install WHERE tunnel_id = ?").bind(tunnel_id).fetch_optional(&db.read).await?;
+    Ok(match at.flatten() {
+        None => true,
+        Some(t) => t.as_str() < since,
+    })
 }
 
 /// 每條有代號的隧道 → 那一列（列表用）。/ tunnel → its row, for list items.

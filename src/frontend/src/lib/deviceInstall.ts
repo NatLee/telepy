@@ -71,7 +71,53 @@ export interface DeviceInstallView {
     renamed_from: string[];
     /** 一鍵加入腳本回報的環境（沒有一鍵加入過 = null）。/ What the join script found (null when never joined that way). */
     join?: { facts: JoinFacts; summary: string; at: string | null } | null;
+    /** 裝置上載體最近一次檢查 / 更新（沒檢查過 = null；舊後端沒有）。/ The carrier's latest check (null = never). */
+    carrier?: CarrierCheck | null;
+    carrier_checked_at?: string | null;
 }
+
+/** 裝置上的載體：最近一次檢查的結果（後端 `device_install::CarrierResult`）。/ The device's carrier, latest check. */
+export interface CarrierCheck {
+    state: "current" | "updated" | "failed" | "skipped";
+    kind?: "binary" | "python";
+    file?: string;
+    version?: string;
+    previous?: string;
+    skip?: "not_surveyed" | "no_carrier" | "windows" | "needs_root" | "unknown" | "no_build" | "not_cached";
+    error?: string;
+    by?: string;
+}
+
+/**
+ * 載體那一列要說什麼：哪一種（`telepy-carrier 2.30.0` / python3 版）、結果的那句話、語氣。純函式。
+ * What the carrier row says: which carrier, the result sentence and its tone. Pure.
+ */
+export function carrierLine(c: CarrierCheck | null | undefined): { what: { key: TranslationKey; vars: Record<string, string> } | null; result: { key: TranslationKey; vars: Record<string, string> }; tone: "ok" | "warn" | "muted" } {
+    if (!c) return { what: null, result: { key: "deviceInstall.carrier.never", vars: {} }, tone: "muted" };
+    const none: Record<string, string> = {};
+    const what: { key: TranslationKey; vars: Record<string, string> } | null =
+        c.kind === "binary" ? { key: c.version ? "deviceInstall.carrier.binary" : "deviceInstall.carrier.binaryNoVersion", vars: { version: c.version ?? "" } } : c.kind === "python" ? { key: "deviceInstall.carrier.python", vars: none } : null;
+    switch (c.state) {
+        case "current":
+            return { what, result: { key: "deviceInstall.carrier.current", vars: {} }, tone: "ok" };
+        case "updated":
+            return { what, result: { key: c.previous ? "deviceInstall.carrier.updatedFrom" : "deviceInstall.carrier.updated", vars: { previous: c.previous ?? "" } }, tone: "ok" };
+        case "failed":
+            return { what, result: { key: "deviceInstall.carrier.failed", vars: { error: c.error ?? "" } }, tone: "warn" };
+        default:
+            return { what, result: { key: CARRIER_SKIP_KEY[c.skip ?? "unknown"], vars: {} }, tone: "muted" };
+    }
+}
+
+export const CARRIER_SKIP_KEY: Record<NonNullable<CarrierCheck["skip"]>, TranslationKey> = {
+    not_surveyed: "deviceInstall.carrier.skip.notSurveyed",
+    no_carrier: "deviceInstall.carrier.skip.noCarrier",
+    windows: "deviceInstall.carrier.skip.windows",
+    needs_root: "deviceInstall.carrier.skip.needsRoot",
+    unknown: "deviceInstall.carrier.skip.unknown",
+    no_build: "deviceInstall.carrier.skip.noBuild",
+    not_cached: "deviceInstall.carrier.skip.notCached",
+};
 
 export interface OtherServerPart {
     name: string;

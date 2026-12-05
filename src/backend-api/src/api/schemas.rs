@@ -5638,6 +5638,11 @@ pub struct DeviceInstall {
     pub switch: DeviceInstallSwitchPlan,
     pub renamed_at: Option<String>,
     pub renamed_from: Vec<String>,
+    /// 裝置上載體最近一次檢查 / 更新：`{state: current|updated|failed|skipped, kind?: binary|python, file?, version?, previous?, skip?, error?, by?}`；沒檢查過 = null。
+    /// The device carrier's latest check / update; null = never checked.
+    #[schema(value_type = Option<Object>)]
+    pub carrier: Option<serde_json::Value>,
+    pub carrier_checked_at: Option<String>,
 }
 
 #[derive(ToSchema)]

@@ -14,6 +14,7 @@ import { Info, Loader2, RefreshCw, Route } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Section } from "@/components/ui/section";
+import { CarrierRow } from "@/components/tunnels/CarrierRow";
 import { DeviceInstallSection, SwitchDialog } from "@/components/tunnels/DeviceInstall";
 import { WayChoiceCards, WayInInfoDialog, WayInLanes } from "@/components/tunnels/WayIn";
 import { useHttps } from "@/components/tunnels/TransportVisibility";
@@ -128,6 +129,7 @@ export function ConnectionTab({ tunnel, active, manager, onChanged }: Props) {
                                 )}
                             </Callout>
                         )}
+                        {v && (v.carrier || current === "auto" || current === "websocket") && <CarrierRow d={d} />}
                     </div>
                 ) : (
                     <p className="text-xs text-muted-foreground">{t("wayIn.tab.managersOnly")}</p>

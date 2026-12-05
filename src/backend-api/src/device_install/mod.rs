@@ -13,6 +13,7 @@
 //! names make-before-break — the new service connects as a standby, is checked, takes over the forward, and only then
 //! is the old one removed, over the new connection. Any failure before the switch undoes the new service only.
 
+pub mod carrier;
 pub mod names;
 pub mod plan;
 
@@ -227,6 +228,9 @@ pub async fn view(state: &AppState, tunnel: &Tunnel) -> sqlx::Result<Value> {
         "switch": switch,
         "renamed_at": row.as_ref().and_then(|r| r.renamed_at.as_deref()).map(db_to_iso_utc_z),
         "renamed_from": renamed_from,
+        // 裝置上的載體：最近一次檢查的結果（`carrier_check`）。/ The device's carrier: the latest check.
+        "carrier": row.as_ref().and_then(|r| r.carrier.as_deref()).and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(Value::Null),
+        "carrier_checked_at": row.as_ref().and_then(|r| r.carrier_checked_at.as_deref()).map(db_to_iso_utc_z),
     }))
 }
 
@@ -689,4 +693,158 @@ async fn service_log(conn: &device::DeviceConn, p: &plan::Plan, names: &Names) -
     let r = exec::run(&conn.device, &cmd, Duration::from_secs(15), 16 * 1024).await.ok()?;
     let text = r.stdout.text.trim().to_string();
     (!text.is_empty()).then_some(text)
+}
+
+// ---------------------------------------------------------------- 裝置上的載體 / the device's carrier
+
+/// 探查與換檔各自最多等多久（換檔要送幾 MB 過隧道）。/ How long the probe and the swap may take (the swap sends MBs).
+const CARRIER_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+const CARRIER_SWAP_TIMEOUT: Duration = Duration::from_secs(180);
+/// 自動檢查的間隔。/ How often the automatic check runs per device.
+pub const CARRIER_EVERY_HOURS: i64 = 24;
+
+/// 載體檢查 / 更新的結果（存進 DB、放進 view）。`state`：current = 已經是最新、updated = 剛換上、failed = 換的時候出錯
+/// （原本那份沒動）、skipped = 不能 / 不該動（`skip` 說為什麼）。
+/// A carrier check / update (stored, and part of the view). `state`: current, updated, failed (the old file stays),
+/// skipped (`skip` says why).
+#[derive(Debug, Clone, Serialize)]
+pub struct CarrierResult {
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<carrier::Kind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// 裝置上現在的版本（換上之後就是新的）。/ The version on the device now (the new one after an update).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// 換之前的版本。/ The version before an update.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip: Option<carrier::Skip>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+impl CarrierResult {
+    fn new(state: &'static str) -> Self {
+        CarrierResult { state, kind: None, file: None, version: None, previous: None, skip: None, error: None, by: None }
+    }
+}
+
+/// 為什麼現在不能檢查（給 API 回 409）。/ Why a check can't run now (409 from the API).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CarrierError {
+    Offline,
+    Busy,
+}
+
+/// 檢查裝置上的載體，比伺服器的舊就換上新的（手動的「立刻更新」與每天的自動檢查都走這裡）。結果記進 DB、通知管理的人；
+/// 換了或換失敗都留一筆事件。`by` = 誰按的（自動 = None）。
+/// Check the device's carrier and replace it when the server's is newer (the manual "update now" and the daily check
+/// both come here). The result is stored and the managers told; an update or a failed one leaves an event. `by` = who
+/// asked (None = automatic).
+pub async fn carrier_check(state: &AppState, tunnel: &Tunnel, by: Option<&str>) -> Result<CarrierResult, CarrierError> {
+    if crate::delete_runs::running(tunnel) {
+        return Err(CarrierError::Busy);
+    }
+    {
+        let mut b = BUSY.lock().unwrap();
+        if !b.insert(busy_key(tunnel)) {
+            return Err(CarrierError::Busy);
+        }
+    }
+    let _guard = BusyGuard(busy_key(tunnel));
+    if !online(state, tunnel) {
+        return Err(CarrierError::Offline);
+    }
+    let mut result = carrier_run(state, tunnel).await;
+    result.by = by.map(str::to_string);
+    if matches!(result.state, "updated" | "failed") {
+        let (kind, msg) = if result.state == "updated" {
+            ("carrier_updated", format!("Carrier of '{}' updated from {} to {} ({}){}", tunnel.host_friendly_name, result.previous.as_deref().unwrap_or("?"), result.version.as_deref().unwrap_or("the server's copy"), result.file.as_deref().unwrap_or("?"), by.map(|b| format!(" by {b}")).unwrap_or_default()))
+        } else {
+            ("carrier_update_failed", format!("Carrier of '{}' not updated: {} (the old one stays)", tunnel.host_friendly_name, result.error.as_deref().unwrap_or("?")))
+        };
+        state.gateway.event(kind, None, Some(tunnel.reverse_port as u16), Some(tunnel.id), msg).await;
+    }
+    let _ = db::device_install::record_carrier(&state.db, tunnel.id, &serde_json::to_string(&result).unwrap_or_default()).await;
+    notify(state, tunnel, json!({ "carrier": result.state })).await;
+    Ok(result)
+}
+
+async fn carrier_run(state: &AppState, tunnel: &Tunnel) -> CarrierResult {
+    let skipped = |s: carrier::Skip| CarrierResult { skip: Some(s), ..CarrierResult::new("skipped") };
+    let failed = |e: String| CarrierResult { error: Some(e), ..CarrierResult::new("failed") };
+    // 看盤點：沒有就先盤點一次。/ From the survey; survey first when there is none.
+    let row = db::device_install::get(&state.db, tunnel.id).await.ok().flatten();
+    let mut survey = row.as_ref().map(stored).unwrap_or_default();
+    if survey.is_empty() {
+        match survey_and_record(state, tunnel).await {
+            Ok(s) => survey = s,
+            Err(_) => return skipped(carrier::Skip::NotSurveyed),
+        }
+    }
+    let loc = match carrier::locate(&survey) {
+        Ok(l) => l,
+        Err(s) => return skipped(s),
+    };
+    let conn = match device::connect(state, &loc.account, tunnel.reverse_port).await {
+        Ok(c) => c,
+        Err(e) => return failed(format!("login as {}: {e:#}", loc.account)),
+    };
+    let probe = match exec::run(&conn.device, &carrier::command(&carrier::probe_script(&loc), loc.sudo), CARRIER_PROBE_TIMEOUT, MAX_OUTPUT).await {
+        Ok(r) => carrier::parse_probe(&tunnel_service::parse_items(&r.stdout.text)),
+        Err(e) => return failed(format!("looking at the carrier: {e:#}")),
+    };
+    let base = |state: &'static str| CarrierResult { kind: probe.kind, file: Some(probe.file.clone()).filter(|f| !f.is_empty()), version: probe.version.clone(), ..CarrierResult::new(state) };
+    let target = crate::carriers::target_for(&probe.os, &probe.machine);
+    let cached = match (probe.kind, target) {
+        (Some(carrier::Kind::Binary), Some(t)) => state.carriers.get(t).await.ok(),
+        _ => None,
+    };
+    let python_sha = crate::carriers::sha256_hex(crate::api::join::WS_CLIENT.as_bytes());
+    let decision = carrier::decide(&probe, cached.as_ref().map(|c| (c.sha256.as_str(), c.version.as_deref())), &python_sha);
+    let version = match decision {
+        carrier::Decision::Current => return base("current"),
+        carrier::Decision::Skip(s) => return CarrierResult { skip: Some(s), ..base("skipped") },
+        carrier::Decision::Update { version } => version,
+    };
+    let Some(kind) = probe.kind else { return skipped(carrier::Skip::NoCarrier) };
+    let (bytes, sha) = match (kind, &cached) {
+        (carrier::Kind::Binary, Some(c)) => match tokio::fs::read(&c.path).await {
+            Ok(b) => (b, c.sha256.clone()),
+            Err(e) => return CarrierResult { error: Some(format!("reading the server's copy: {e}")), ..base("failed") },
+        },
+        (carrier::Kind::Binary, None) => return CarrierResult { skip: Some(carrier::Skip::NotCached), ..base("skipped") },
+        (carrier::Kind::Python, _) => (crate::api::join::WS_CLIENT.as_bytes().to_vec(), python_sha),
+    };
+    let script = carrier::swap_script(&probe.file, kind, &sha, version.as_deref());
+    let out = match exec::run_with_input(&conn.device, &carrier::command(&script, loc.sudo), &bytes, CARRIER_SWAP_TIMEOUT, MAX_OUTPUT).await {
+        Ok(r) => tunnel_service::parse_items(&r.stdout.text),
+        Err(e) => return CarrierResult { error: Some(format!("sending the new carrier: {e:#}")), ..base("failed") },
+    };
+    if out.iter().any(|i| i.kind == "updated") {
+        CarrierResult { previous: probe.version.clone(), version: version.or(probe.version.clone()), ..base("updated") }
+    } else {
+        let why = out.iter().find(|i| i.kind == "failed").map(|i| format!("{} {}", i.what, i.detail).trim().to_string()).unwrap_or_else(|| "no answer from the device".into());
+        CarrierResult { error: Some(why), ..base("failed") }
+    }
+}
+
+/// 每天那一趟：網站設定開著、裝置在線、上次檢查超過一天才跑。/ The daily pass: when the site setting is on, the device
+/// is online and the last check is more than a day old.
+pub async fn carrier_if_due(state: &AppState, tunnel: &Tunnel) {
+    let on = db::settings::get_solo(&state.db).await.map(|s| s.carrier_device_update).unwrap_or(true);
+    if !on || busy(tunnel) || !online(state, tunnel) {
+        return;
+    }
+    let since = crate::util::db_time(chrono::Utc::now() - chrono::Duration::hours(CARRIER_EVERY_HOURS));
+    if db::device_install::carrier_due(&state.db, tunnel.id, &since).await.unwrap_or(false) {
+        if let Err(e) = carrier_check(state, tunnel, None).await {
+            tracing::debug!(tunnel = tunnel.id, error = ?e, "carrier check skipped");
+        }
+    }
 }

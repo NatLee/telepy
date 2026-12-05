@@ -3,6 +3,7 @@
 //! - `POST /api/reverse/server/{id}/device-install/survey`：現在重新盤點（裝置要在線）
 //! - `POST /api/reverse/server/{id}/device-install/rename`：把舊名稱的服務換成用代號取名的新服務（先接上再拆舊的）
 //! - `POST /api/reverse/server/{id}/device-install/tidy`：已經由用代號取名的服務在跑時，拿掉多出來的那份（連線不斷）
+//! - `POST /api/reverse/server/{id}/device-install/carrier`：現在檢查裝置上的載體，比伺服器的舊就換上新的
 //!
 //! 都只給擁有者 / ADMIN 被分享者；看不到隧道 → 404。
 //!
@@ -22,7 +23,7 @@ use crate::state::AppState;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub fn router() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(show)).routes(routes!(survey)).routes(routes!(rename)).routes(routes!(tidy)).routes(routes!(switch))
+    OpenApiRouter::new().routes(routes!(show)).routes(routes!(survey)).routes(routes!(rename)).routes(routes!(tidy)).routes(routes!(switch)).routes(routes!(carrier))
 }
 
 fn coded(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiError {
@@ -66,6 +67,22 @@ async fn survey_now(state: &AppState, tunnel: db::tunnels::Tunnel) -> ApiResult<
         return Err(coded(StatusCode::BAD_GATEWAY, "survey_failed", e));
     }
     Ok(Json(device_install::view(&state, &tunnel).await?))
+}
+
+#[utoipa::path(post, path = "/api/reverse/server/{id}/device-install/carrier", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The check ran (`carrier.state` = current | updated | failed | skipped); the view after it", body = super::schemas::DeviceInstall), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline | busy", body = super::schemas::ErrorBody)))]
+async fn carrier(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
+    let tunnel = load(&state, user.id, id).await?;
+    let st = state.clone();
+    // 送幾 MB 過隧道可能要一陣子：在自己的 task 裡做完（見 `super::detached`）。/ Sending MBs may take a while: finished in its own task.
+    super::detached::run(&state, user.id, &headers, "device_install.carrier", Some(id), async move { carrier_now(&st, tunnel, user.username).await }).await
+}
+
+async fn carrier_now(state: &AppState, tunnel: db::tunnels::Tunnel, by: String) -> ApiResult<Json<Value>> {
+    match device_install::carrier_check(state, &tunnel, Some(&by)).await {
+        Ok(_) => Ok(Json(device_install::view(state, &tunnel).await?)),
+        Err(device_install::CarrierError::Busy) => Err(coded(StatusCode::CONFLICT, "busy", "Something else is changing the device's service right now.")),
+        Err(device_install::CarrierError::Offline) => Err(coded(StatusCode::CONFLICT, "device_offline", format!("The device '{}' is offline.", tunnel.host_friendly_name))),
+    }
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-install/rename", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, description = "The rename ran (see ok / steps / code); the view after it", body = super::schemas::DeviceInstallRename), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline | busy | no_accounts", body = super::schemas::ErrorBody)))]

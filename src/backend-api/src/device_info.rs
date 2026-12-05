@@ -347,6 +347,9 @@ pub async fn probe_and_store(state: &AppState, tunnel_id: i64, port: u16, peer_p
     // 同一趟順便記下裝置上跑這條隧道的是什麼（沒記過或超過一週）。/ While here, record what runs the tunnel (when due).
     if reached {
         crate::device_install::survey_if_due(state, &tunnel).await;
+        // 載體比伺服器的舊就換上新的（每天最多一次、網站設定開著時）。/ A carrier older than the server's is replaced
+        // (at most daily, when the site setting is on).
+        crate::device_install::carrier_if_due(state, &tunnel).await;
     }
 }
 

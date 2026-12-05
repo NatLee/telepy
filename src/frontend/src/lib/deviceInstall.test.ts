@@ -96,3 +96,18 @@ test("switching is offered whenever the survey understood the service, whatever 
     assert.equal(canSwitch({ online: true }), false, "an older backend");
     assert.equal(failureKey("no_carrier"), "deviceInstall.fail.no_carrier");
 });
+
+test("the carrier row says which carrier, what happened and how it reads", async () => {
+    const { carrierLine, CARRIER_SKIP_KEY } = await import("./deviceInstall.ts");
+    assert.deepEqual(carrierLine(null), { what: null, result: { key: "deviceInstall.carrier.never", vars: {} }, tone: "muted" });
+    const up = carrierLine({ state: "updated", kind: "binary", version: "2.30.0", previous: "2.29.0" });
+    assert.deepEqual([up.what?.key, up.what?.vars.version, up.result.key, up.result.vars.previous, up.tone], ["deviceInstall.carrier.binary", "2.30.0", "deviceInstall.carrier.updatedFrom", "2.29.0", "ok"]);
+    assert.equal(carrierLine({ state: "updated", kind: "python" }).result.key, "deviceInstall.carrier.updated");
+    assert.equal(carrierLine({ state: "current", kind: "python" }).what?.key, "deviceInstall.carrier.python");
+    const bad = carrierLine({ state: "failed", kind: "binary", error: "run telepy-carrier 9.9.8" });
+    assert.deepEqual([bad.result.key, bad.result.vars.error, bad.tone], ["deviceInstall.carrier.failed", "run telepy-carrier 9.9.8", "warn"]);
+    for (const skip of Object.keys(CARRIER_SKIP_KEY) as (keyof typeof CARRIER_SKIP_KEY)[]) {
+        assert.equal(carrierLine({ state: "skipped", skip }).result.key, CARRIER_SKIP_KEY[skip]);
+    }
+    assert.equal(carrierLine({ state: "skipped" }).result.key, CARRIER_SKIP_KEY.unknown);
+});

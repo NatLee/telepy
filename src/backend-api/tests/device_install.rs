@@ -726,3 +726,99 @@ async fn a_built_in_client_service_is_surveyed_renamed_switched_and_deleted() {
     let cron = std::fs::read_to_string(home.join("crontab.txt")).unwrap();
     assert!(cron.contains("keep-me") && !cron.contains("telepy-"), "{cron}");
 }
+
+/// 裝置上的載體保持最新：python3 版照內容換回伺服器的；binary 只往新版換（核對 sha256、跑一次 --version 才換上），
+/// 新的跑不起來就不動舊的；伺服器的比較舊時不降版。都經目前這條連線的 stdin 送過去。
+/// Device carriers stay current: the python3 one is put back to the server's content; a binary only moves up (sha256
+/// checked and `--version` run before the swap), a new one that doesn't run leaves the old one alone, and an older
+/// server copy is never a downgrade. Everything rides the current connection's stdin.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn carriers_on_devices_are_kept_current() {
+    let Some(lab) = Lab::start().await else { return };
+    if !common::lab::have("python3") {
+        eprintln!("skipping: no python3");
+        return;
+    }
+    let uname = |a: &str| String::from_utf8_lossy(&std::process::Command::new("uname").arg(a).output().unwrap().stdout).trim().to_string();
+    let Some(target) = telepy_server::carriers::target_for(&uname("-s"), &uname("-m")) else {
+        eprintln!("skipping: no carrier target for this machine");
+        return;
+    };
+    let alice = lab.user("alice").await;
+    // stream_exec：像真的 sshd 一樣把 stdin 交給指令（新的載體從那裡進去）。/ Like a real sshd, stdin reaches the command.
+    let opts = MachineOpts { shell: true, stream_exec: true, ..Default::default() };
+    let boxm = lab.machine_with("carrier-box", &[("pi", &[&lab.service])], opts).await;
+    let home = boxm.account_home("pi");
+    let _cleanup = Cleanup(home.clone());
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    let dev = lab.device_requesting(&alice, "carrier-box", &boxm, 0).await;
+    lab.username(&alice, &dev, "pi").await;
+    let id = dev.tunnel_id;
+    lab.disconnect_device(&dev).await;
+    let (old_runner, _old) = start_old_loop(&lab, &dev, &home).await;
+    stub_crontab(&home, &format!("@reboot sh {} >/dev/null 2>&1\n", old_runner.display()));
+    let public = lab.ws_base().await.replacen("ws://", "http://", 1);
+    telepy_server::db::users::set_flags(&lab.app.state.db, alice.id, Some(true), Some(true)).await.unwrap();
+    assert_eq!(lab.app.post("/api/site/settings", Some(&alice.token), serde_json::json!({"server_public_url": public})).await.status, StatusCode::OK);
+    // 自動（python3 版的小程式：伺服器的快取裡沒有這台的 binary）。/ Automatic, with the python3 carrier.
+    let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/switch"), Some(&alice.token), serde_json::json!({"transport": "auto"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.json["report"]["ok"], true, "{:#}", r.json["report"]);
+    let install = r.json["view"]["install_id"].as_str().unwrap().to_string();
+    wait_online(&lab, &dev, true).await;
+    let py = home.join(format!(".ssh/telepy-{install}-ws.py"));
+
+    // python3：內容不同就換回伺服器的那份；再來一次 = 已經是最新。/ python3: back to the server's content; again = current.
+    let ours = telepy_server::api::join::WS_CLIENT;
+    assert_eq!(std::fs::read_to_string(&py).unwrap(), ours);
+    std::fs::write(&py, format!("{ours}\n# an older copy\n")).unwrap();
+    let c = carrier_now(&lab, id, &alice.token).await;
+    assert_eq!((c["state"].as_str(), c["kind"].as_str(), c["by"].as_str()), (Some("updated"), Some("python"), Some("alice")), "{c:#}");
+    assert_eq!(std::fs::read_to_string(&py).unwrap(), ours);
+    assert_eq!(carrier_now(&lab, id, &alice.token).await["state"], "current");
+    assert!(events(&lab).iter().any(|e| e == "carrier_updated"));
+
+    // binary：包裝腳本旁有 `.bin` 就是它。伺服器的快取放一份「9.9.9」。/ A binary next to the wrapper; the cache holds 9.9.9.
+    let bin = home.join(format!(".ssh/telepy-{install}-ws.bin"));
+    let fake = |v: &str| format!("#!/bin/sh\necho 'telepy-carrier {v}'\n");
+    std::fs::write(&bin, fake("0.1.0")).unwrap();
+    std::process::Command::new("chmod").arg("755").arg(&bin).status().unwrap();
+    let cache = lab.app.state.config.carrier_dir.join(target);
+    std::fs::create_dir_all(&cache).unwrap();
+    let put = |body: &str, tag: &str| {
+        std::fs::write(cache.join("telepy-carrier"), body).unwrap();
+        std::fs::write(cache.join("sha256"), format!("{} {tag}\n", telepy_server::carriers::sha256_hex(body.as_bytes()))).unwrap();
+    };
+    put(&fake("9.9.9"), "v9.9.9");
+    let c = carrier_now(&lab, id, &alice.token).await;
+    assert_eq!((c["state"].as_str(), c["kind"].as_str(), c["previous"].as_str(), c["version"].as_str()), (Some("updated"), Some("binary"), Some("0.1.0"), Some("9.9.9")), "{c:#}");
+    assert_eq!(std::fs::read_to_string(&bin).unwrap(), fake("9.9.9"));
+    assert_eq!(carrier_now(&lab, id, &alice.token).await["state"], "current", "the same bytes");
+
+    // 新的跑不起來（印出的版本不對）：舊的不動，暫存檔不留。/ A new one that doesn't run: the old one stays, no temp file.
+    put(&fake("9.9.8"), "v9.9.10");
+    let c = carrier_now(&lab, id, &alice.token).await;
+    assert_eq!(c["state"], "failed", "{c:#}");
+    assert!(c["error"].as_str().unwrap().starts_with("run"), "{c:#}");
+    assert_eq!(std::fs::read_to_string(&bin).unwrap(), fake("9.9.9"));
+    assert!(!home.join(format!(".ssh/telepy-{install}-ws.bin.telepy-new")).exists());
+    assert!(events(&lab).iter().any(|e| e == "carrier_update_failed"));
+
+    // 伺服器的比較舊：不降版。/ The server's copy is older: never a downgrade.
+    put(&fake("1.0.0"), "v1.0.0");
+    assert_eq!(carrier_now(&lab, id, &alice.token).await["state"], "current");
+    assert_eq!(std::fs::read_to_string(&bin).unwrap(), fake("9.9.9"));
+
+    // view 帶著最近一次的結果。/ The view carries the latest result.
+    let v = lab.app.get(&format!("/api/reverse/server/{id}/device-install"), Some(&alice.token)).await;
+    assert_eq!(v.json["carrier"]["state"], "current", "{}", v.text);
+    assert!(v.json["carrier_checked_at"].is_string());
+    wait_online(&lab, &dev, true).await;
+}
+
+/// 「立刻更新載體」，回 view 裡的結果。/ "Update the carrier now"; returns the view's result.
+async fn carrier_now(lab: &Lab, id: i64, token: &str) -> Value {
+    let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/carrier"), Some(token), serde_json::json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    r.json["carrier"].clone()
+}
