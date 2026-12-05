@@ -4091,6 +4091,30 @@ pub struct LiveSessions {
     pub sessions: Vec<LiveSession>,
 }
 
+/// 一個被結束的 session。/ One ended session.
+#[derive(ToSchema)]
+pub struct EndedSession {
+    /// 它還在時 `GET /api/sessions` 裡的 id。/ Its id in `GET /api/sessions` while it was live.
+    pub id: u64,
+    pub tunnel: LiveSessionTunnel,
+    #[schema(example = "ssh")]
+    pub kind: String,
+    /// 誰結束的（使用者名稱）。/ Who ended it (a username).
+    pub by: String,
+    /// 自己結束的。/ Ended by yourself.
+    pub by_me: bool,
+    /// 不是人按的時候的原因（失去權限、功能被關掉…）。/ Why, when no person pressed End (access lost, a feature turned off…).
+    pub reason: Option<String>,
+    /// 多久以前（毫秒；用伺服器自己的時鐘算，不受用戶端時鐘影響）。/ How long ago in milliseconds (by the server's own clock, so the client's clock does not matter).
+    pub ms_ago: u64,
+}
+
+/// 自己最近十分鐘內被結束的 session，新的在前。/ Your own sessions ended in the last ten minutes, newest first.
+#[derive(ToSchema)]
+pub struct EndedSessions {
+    pub ended: Vec<EndedSession>,
+}
+
 // ---------------------------------------------------------------- terminal recordings
 
 #[derive(ToSchema)]

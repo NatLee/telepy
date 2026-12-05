@@ -200,6 +200,8 @@ pub const ROUTES: &[RouteRule] = {
         rule("GET", "/tunnels/server/config/{t}", READ, Path),
         rule("GET", "/api/reverse/tunnel-groups", READ, None),
         rule("GET", "/api/sessions", READ, None),
+        // 自己最近被結束的 session（`telepy vpn` 斷線時問：被結束的就不重連）。/ One's own recently ended sessions (`telepy vpn` asks when its connection drops).
+        rule("GET", "/api/sessions/ended", READ, None),
         // 在裝置上跑指令：REST 版的 MCP session；錄影 = 終端機輸出，所以也算這個。/ Exec sessions; recordings are terminal output.
         rule("GET|POST", "/api/ai/sessions", EXEC, Handler),
         rule("DELETE", "/api/ai/sessions/*", EXEC, Handler),
