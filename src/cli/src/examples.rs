@@ -169,10 +169,10 @@ pub const EXAMPLES: &[Example] = &[
         id: "configInstall",
         topic: "everyday",
         title: "Put every device in ~/.ssh/config",
-        note: "Afterwards plain ssh, rsync and VS Code Remote reach them too. Re-running replaces the blocks instead of adding more.",
+        note: "The blocks live in ~/.ssh/telepy.conf, included at the top of ~/.ssh/config, so your own Host * defaults can't override them. Plain ssh, rsync and VS Code Remote reach the devices too; re-running replaces the blocks instead of adding more.",
         lines: &["telepy config install --all"],
         needs: &["tunnels:read", "ssh-key"],
-        output: &["\u{1b}[32m✓\u{1b}[0m Wrote 2 host(s) to ~/.ssh/config: office-pi, nas-box. Connect with: ssh office-pi"],
+        output: &["\u{1b}[32m✓\u{1b}[0m Added `Include telepy.conf` at the top of ~/.ssh/config, so ssh reads Telepy's blocks before your own `Host *` defaults.", "\u{1b}[32m✓\u{1b}[0m Wrote 2 host(s) to ~/.ssh/telepy.conf: office-pi, nas-box. Connect with: ssh office-pi"],
     },
     Example {
         id: "configInstallWeb",
@@ -181,7 +181,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Remote-SSH (VS Code) or Open Remote - SSH (VSCodium) then lists every device. --via auto tries Telepy's SSH port first and uses its web port when that doesn't answer, with telepy itself as the carrier: no python3 needed, and it still works where only HTTPS gets out.",
         lines: &["telepy config install --all --via auto"],
         needs: &["tunnels:read", "ssh-key"],
-        output: &["\u{1b}[32m✓\u{1b}[0m Wrote 2 host(s) to ~/.ssh/config: office-pi, nas-box. Connect with: ssh office-pi", "\u{1b}[32m✓\u{1b}[0m They try Telepy's SSH port first and use its web port when that doesn't answer, carried by telepy itself."],
+        output: &["\u{1b}[32m✓\u{1b}[0m Wrote 2 host(s) to ~/.ssh/telepy.conf: office-pi, nas-box. Connect with: ssh office-pi", "\u{1b}[32m✓\u{1b}[0m They try Telepy's SSH port first and use its web port when that doesn't answer, carried by telepy itself."],
     },
     Example {
         id: "configTidy",

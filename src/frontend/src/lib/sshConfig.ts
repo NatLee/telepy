@@ -154,6 +154,54 @@ const HEREDOC = "TELEPY";
 
 /** 筆電上存 Telepy 主機金鑰的檔（伺服器區塊的 UserKnownHostsFile）。/ Where the laptop keeps Telepy's host key. */
 export const KNOWN_HOSTS_PATH = "~/.ssh/telepy_known_hosts";
+
+/**
+ * 區塊寫進的檔（`~/.ssh/` 底下），`~/.ssh/config` 最上面用 `Include` 引它——這樣使用者自己的 `Host *` 預設值放在檔尾也不會
+ * 蓋過 Telepy 的值（ssh 用第一個讀到的值）。CLI 的 `sshcfg::INCLUDED_FILE` / `INCLUDE_BLOCK` 是同一份字（測試逐字比對）。
+ * Where the blocks go (under `~/.ssh/`); `~/.ssh/config` includes it at the very top, so the user's own `Host *`
+ * defaults at the end can't override Telepy's values (ssh keeps the first value). The CLI's `sshcfg::INCLUDED_FILE` /
+ * `INCLUDE_BLOCK` hold the same text (a test compares them).
+ */
+export const INCLUDED_FILE = "telepy.conf";
+export const INCLUDED_PATH = "~/.ssh/telepy.conf";
+/** 兩個字的標記：舊版只認一個字的指令碰不到它。/ A two-word marker: older one-word commands never touch it. */
+export const INCLUDE_BLOCK = "# >>> telepy include telepy.conf >>>\nInclude telepy.conf\n# <<< telepy include telepy.conf <<<\n";
+
+/**
+ * `~/.ssh/config` 已經引 telepy.conf 了嗎：第一個 `Host` / `Match` 之前有 `Include telepy.conf`（或 `~/.ssh/telepy.conf`、
+ * 任何 `…/.ssh/telepy.conf`；手寫的也算）。awk / PowerShell / CLI 的 `has_include` 照同一條規則。
+ * Whether `~/.ssh/config` already includes telepy.conf: an `Include` naming it before the first `Host` / `Match`
+ * (hand-written counts). The awk, PowerShell and the CLI's `has_include` follow the same rule.
+ */
+export function hasInclude(config: string): boolean {
+    for (const raw of config.split("\n")) {
+        const words = raw.trim().split(/[\s=]+/).filter(Boolean);
+        const first = words[0];
+        if (!first || first.startsWith("#")) continue;
+        const k = first.toLowerCase();
+        if (k === "host" || k === "match") return false;
+        if (k === "include" && words.slice(1).some((w) => namesIncludedFile(w.replace(/"/g, "")))) return true;
+    }
+    return false;
+}
+
+function namesIncludedFile(path: string): boolean {
+    const p = path.replace(/\\/g, "/");
+    return p === INCLUDED_FILE || p.endsWith("/.ssh/telepy.conf");
+}
+
+/**
+ * awk：沒引 telepy.conf 的話，在最上面印 [`INCLUDE_BLOCK`]（原本有內容就再空一行），其餘照抄。
+ * awk: print [`INCLUDE_BLOCK`] at the top (plus a blank line before existing content) unless already included.
+ */
+// String.raw：awk 的正規式裡的 \ 原樣留著。/ String.raw keeps the backslashes of the awk regexes as written.
+const INCLUDE_AWK = String.raw`-v B='${INCLUDE_BLOCK.replace(/\n/g, "\\n")}' '{L[++n]=$0} !d{t=$0;sub(/^[ \t]+/,"",t);m=split(t,W,/[ \t=]+/);k=tolower(W[1]);if(k=="#"||substr(k,1,1)=="#")next;if(k=="host"||k=="match")d=1;else if(k=="include")for(i=2;i<=m;i++){p=W[i];gsub(/"/,"",p);gsub(/\\/,"/",p);if(p=="telepy.conf"||p~/\/\.ssh\/telepy\.conf$/)f=1}} END{if(!f){printf "%s",B;if(n)print ""}for(i=1;i<=n;i++)print L[i]}'`;
+
+/** 同一件事的 PowerShell 版（對 `$text`）。/ The same in PowerShell, on `$text`. */
+const INCLUDE_POWERSHELL = [
+    `$has = $false; foreach ($l in ($text -split "\`n")) { $w = @($l.Trim() -split '[\\s=]+' | Where-Object { $_ }); if (-not $w.Count -or $w[0].StartsWith('#')) { continue }; if ($w[0] -in @('host', 'match')) { break }; if ($w[0] -eq 'include' -and @($w | Select-Object -Skip 1 | Where-Object { $p = ($_ -replace '"', '') -replace '\\\\', '/'; $p -eq 'telepy.conf' -or $p.EndsWith('/.ssh/telepy.conf') }).Count) { $has = $true; break } }`,
+    `if (-not $has) { $text = "${INCLUDE_BLOCK.replace(/\n/g, "`n")}" + $(if ($text) { "\`n" + $text } else { '' }) }`,
+];
 const KNOWN_HOSTS_HEREDOC = "TELEPY_HOST_KEYS";
 
 /** SSH over WebSocket 的小程式：從哪裡下載、存到哪裡。/ The WebSocket carrier: where to fetch it and where it lives. */
@@ -194,7 +242,7 @@ function knownHostAliases(lines: string): string[] {
  * the first finds the shared block's HostKeyAlias. The CLI's `sshcfg::foreign_aliases` / `shadowed_aliases` match.
  */
 function detectAwk(aliases: string[], me: string, legacy: string): string {
-    return `-v t='${aliases.join(" ")}' -v M='${me}' -v L='${legacy}' 'BEGIN{n=split(t,A," ");for(i=1;i<=n;i++)K[A[i]]=1;LO="# >>> telepy " L " >>>";LC="# <<< telepy " L " <<<"} NR==FNR{if($0==LO){l=1;c="";next} if(l&&$0==LC){l=0;if(lh=="")lh=c;next} if(l&&c==""&&tolower($1)=="hostkeyalias")c=$2;next} /^# >>> telepy shared [^ ]+ >>>$/{sh=1;next} sh{if($0~/^# <<< telepy shared /)sh=0;next} /^# >>> telepy [^ ]+ >>>$/{a=$4;ins=1;b=(a in K)&&a!=M&&a!=L;j="";next} ins&&$0=="# <<< telepy " a " <<<"{ins=0;if(b&&j!=""&&j!=M&&!(j==L&&(lh==""||lh==M))&&!(a in S)){S[a]=1;o=o a " "};b=0;next} ins{if(b&&j==""&&tolower($1)=="proxycommand")j=$NF;if(b&&j==""&&tolower($1)=="proxyjump")j=$2;next} tolower($1)=="host"{for(i=2;i<=NF;i++)if($i in K)H[$i]=1} END{for(h in H)if(!(h in S))printf "Telepy: ~/.ssh/config also has its own Host %s outside the Telepy blocks; ssh uses whichever comes first.\\n",h > "/dev/stderr";printf "%s",o}'`;
+    return `-v t='${aliases.join(" ")}' -v M='${me}' -v L='${legacy}' 'BEGIN{n=split(t,A," ");for(i=1;i<=n;i++)K[A[i]]=1;LO="# >>> telepy " L " >>>";LC="# <<< telepy " L " <<<"} NR==FNR{if($0==LO){l=1;c="";next} if(l&&$0==LC){l=0;if(lh=="")lh=c;next} if(l&&c==""&&tolower($1)=="hostkeyalias")c=$2;next} /^# >>> telepy shared [^ ]+ >>>$/{sh=1;next} sh{if($0~/^# <<< telepy shared /)sh=0;next} /^# >>> telepy [^ ]+ >>>$/{a=$4;ins=1;b=(a in K)&&a!=M&&a!=L;j="";next} ins&&$0=="# <<< telepy " a " <<<"{ins=0;if(b&&j!=""&&j!=M&&!(j==L&&(lh==""||lh==M))&&!(a in S)){S[a]=1;o=o a " "};b=0;next} ins{if(b&&j==""&&tolower($1)=="proxycommand")j=$NF;if(b&&j==""&&tolower($1)=="proxyjump")j=$2;next} tolower($1)=="host"{for(i=2;i<=NF;i++)if($i in K)H[$i]=1} END{for(h in H)if(!(h in S))printf "Telepy: ~/.ssh/config also has its own Host %s outside the Telepy blocks; ssh reads the Telepy blocks first (telepy.conf is included at the top).\\n",h > "/dev/stderr";printf "%s",o}'`;
 }
 
 /**
@@ -208,12 +256,12 @@ const FILTER_AWK = `'BEGIN{n=split(x,A," ");for(i=1;i<=n;i++)X[A[i]]=1} /^# >>> 
 function detectPowershell(aliases: string[], me: string, legacy: string): string[] {
     return [
         `$names = @(${aliases.map((a) => `'${a}'`).join(", ")}); $me = '${me}'; $L = '${legacy}'`,
-        `$blocks = [regex]::Matches($text, '(?ms)^# >>> telepy (\\S+) >>>[^\\S\\n]*\\n((?:(?!^# >>> telepy ).)*?)^# <<< telepy \\1 <<<')`,
+        `$blocks = [regex]::Matches($text + "\`n" + $conf, '(?ms)^# >>> telepy (\\S+) >>>[^\\S\\n]*\\n((?:(?!^# >>> telepy ).)*?)^# <<< telepy \\1 <<<')`,
         `$lh = ''; foreach ($b in $blocks) { if ($b.Groups[1].Value -eq $L -and $b.Groups[2].Value -match '(?m)^\\s*HostKeyAlias\\s+(\\S+)') { $lh = $Matches[1]; break } }`,
         `$skip = @(); foreach ($b in $blocks) { $a = $b.Groups[1].Value; if ($names -notcontains $a -or $a -eq $me -or $a -eq $L -or $skip -contains $a) { continue }; if ($b.Groups[2].Value -match '(?m)^\\s*(?:ProxyCommand\\s.*\\s(\\S+)|ProxyJump\\s+(\\S+))\\s*$') { $j = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }; if ($j -ne $me -and -not ($j -eq $L -and ($lh -eq '' -or $lh -eq $me))) { $skip += $a } } }`,
         `$keep = @($names | Where-Object { $skip -notcontains $_ })`,
         `$outside = [regex]::Replace($text, '(?ms)^# >>> telepy (\\S+(?: \\S+)?) >>>.*?^# <<< telepy \\1 <<<', '')`,
-        `foreach ($m in [regex]::Matches($outside, '(?m)^\\s*Host\\s+(.+?)\\s*$')) { foreach ($h in ($m.Groups[1].Value -split '\\s+')) { if ($keep -contains $h) { Write-Warning "Telepy: ~/.ssh/config also has its own Host $h outside the Telepy blocks; ssh uses whichever comes first." } } }`,
+        `foreach ($m in [regex]::Matches($outside, '(?m)^\\s*Host\\s+(.+?)\\s*$')) { foreach ($h in ($m.Groups[1].Value -split '\\s+')) { if ($keep -contains $h) { Write-Warning "Telepy: ~/.ssh/config also has its own Host $h outside the Telepy blocks; ssh reads the Telepy blocks first (telepy.conf is included at the top)." } } }`,
     ];
 }
 
@@ -269,8 +317,14 @@ export function installCommand(shell: ConfigShell, stanzas: ConfigStanza[], know
     const prune = legacy && legacy.alias && legacy.alias !== legacy.me && aliases.includes(legacy.me) ? legacy : null;
     // 知道這台的伺服器別名時才偵測同名（別台 Telepy 的同名裝置不覆蓋）。/ Same-name detection needs this server's alias.
     const detect = legacy && aliases.includes(legacy.me) ? legacy : null;
+    // 區塊寫進 ~/.ssh/telepy.conf；~/.ssh/config 裡同名的舊區塊拿掉（搬過去）、最上面補 Include。兩個檔都先備份。
+    // 同名偵測看兩個檔。CLI 的 `sshcfg::install_split` 是同一套。
+    // Blocks go to ~/.ssh/telepy.conf; old blocks of these names leave ~/.ssh/config (they move) and the Include is
+    // added at its top. Both files are backed up first; same-name detection reads both. The CLI's
+    // `sshcfg::install_split` does the same.
     if (shell === "posix") {
         const kh = KNOWN_HOSTS_PATH;
+        const conf = INCLUDED_PATH;
         return [
             ...(wsClient ? [`mkdir -p ~/.ssh && curl -fsSL '${wsClient.url}' -o ${wsClient.path} && chmod 700 ${wsClient.path}`] : []),
             ...(hostKeys
@@ -280,11 +334,12 @@ export function installCommand(shell: ConfigShell, stanzas: ConfigStanza[], know
                     hostKeys + KNOWN_HOSTS_HEREDOC,
                 ]
                 : []),
-            "mkdir -p ~/.ssh && touch ~/.ssh/config && chmod 600 ~/.ssh/config \\",
-            "  && cp ~/.ssh/config ~/.ssh/config.bak \\",
-            ...(detect ? [`  && telepy_skip=$(awk ${detectAwk(aliases, detect.me, detect.alias)} ~/.ssh/config.bak ~/.ssh/config.bak) \\`] : []),
-            `  && awk ${stripAwk(aliases, !!detect, server)} ~/.ssh/config.bak > ~/.ssh/config \\`,
-            detect ? `  && awk -v x="$telepy_skip" ${FILTER_AWK} >> ~/.ssh/config <<'${HEREDOC}'` : `  && cat >> ~/.ssh/config <<'${HEREDOC}'`,
+            `mkdir -p ~/.ssh && touch ~/.ssh/config ${conf} && chmod 600 ~/.ssh/config ${conf} \\`,
+            `  && cp ~/.ssh/config ~/.ssh/config.bak && cp ${conf} ${conf}.bak \\`,
+            ...(detect ? [`  && telepy_skip=$(cat ~/.ssh/config.bak ${conf}.bak > ${conf}.both && awk ${detectAwk(aliases, detect.me, detect.alias)} ${conf}.both ${conf}.both; rm -f ${conf}.both) \\`] : []),
+            `  && awk ${stripAwk(aliases, !!detect, server)} ~/.ssh/config.bak | awk ${INCLUDE_AWK} > ~/.ssh/config \\`,
+            `  && awk ${stripAwk(aliases, !!detect, server)} ${conf}.bak > ${conf} \\`,
+            detect ? `  && awk -v x="$telepy_skip" ${FILTER_AWK} >> ${conf} <<'${HEREDOC}'` : `  && cat >> ${conf} <<'${HEREDOC}'`,
             blocks + HEREDOC,
             ...(detect ? [`[ -z "$telepy_skip" ] || echo "Telepy: did not overwrite $telepy_skip- ${KEPT_NOTE}" >&2`] : []),
             ...(prune ? [`awk ${pruneLegacyAwk(prune.alias, prune.me)} ~/.ssh/config ~/.ssh/config > ~/.ssh/config.new && cat ~/.ssh/config.new > ~/.ssh/config && rm -f ~/.ssh/config.new`] : []),
@@ -293,8 +348,13 @@ export function installCommand(shell: ConfigShell, stanzas: ConfigStanza[], know
     // [IO.File] 讀寫：ReadAllText 會吃掉 BOM、WriteAllText 寫出不帶 BOM 的 UTF-8（Windows OpenSSH 讀到 BOM 會報錯）。
     // [IO.File]: ReadAllText drops a BOM and WriteAllText writes UTF-8 without one (Windows OpenSSH chokes on a BOM).
     const keyList = keyAliases.map((a) => `'${a}'`).join(", ");
+    const names = `@(${aliases.map((a) => `'${a}'`).join(", ")})`;
+    const strip = (v: string) =>
+        detect
+            ? `if ($keep.Count) { $g = '(' + (($keep | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')'; ${v} = [regex]::Replace(${v}, "(?ms)^# >>> telepy $g >>>[^\\S\\n]*\\n(?:(?!^# >>> telepy ).)*?^# <<< telepy \\1 <<<[^\\S\\n]*(\\n|\\z)", '') }`
+            : `${v} = [regex]::Replace(${v}, '${stripRegex(aliases)}', '')`;
     return [
-        `$cfg = "$HOME\\.ssh\\config"; New-Item -ItemType Directory -Force "$HOME\\.ssh" | Out-Null`,
+        `$cfg = "$HOME\\.ssh\\config"; $inc = "$HOME\\.ssh\\${INCLUDED_FILE}"; New-Item -ItemType Directory -Force "$HOME\\.ssh" | Out-Null`,
         ...(wsClient ? [`Invoke-WebRequest -UseBasicParsing '${wsClient.url}' -OutFile "$HOME\\.ssh\\telepy-ws.py"`] : []),
         ...(hostKeys
             ? [
@@ -304,40 +364,43 @@ export function installCommand(shell: ConfigShell, stanzas: ConfigStanza[], know
             ]
             : []),
         `$text = ''; if (Test-Path $cfg) { Copy-Item $cfg "$cfg.bak" -Force; $text = [IO.File]::ReadAllText($cfg) }`,
-        ...(detect
-            ? [
-                ...detectPowershell(aliases, detect.me, detect.alias),
-                `if ($keep.Count) { $g = '(' + (($keep | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')'; $text = [regex]::Replace($text, "(?ms)^# >>> telepy $g >>>[^\\S\\n]*\\n(?:(?!^# >>> telepy ).)*?^# <<< telepy \\1 <<<[^\\S\\n]*(\\n|\\z)", '') }`,
-            ]
-            : [`$text = [regex]::Replace($text, '${stripRegex(aliases)}', '')`]),
-        ...(server ? releaseSharedPowershell("$text", server, detect ? "$keep" : `@(${aliases.map((a) => `'${a}'`).join(", ")})`) : []),
-        "if ($text -and -not $text.EndsWith(\"`n\")) { $text += \"`n\" }",
+        `$conf = ''; if (Test-Path $inc) { Copy-Item $inc "$inc.bak" -Force; $conf = [IO.File]::ReadAllText($inc) }`,
+        ...(detect ? detectPowershell(aliases, detect.me, detect.alias) : []),
+        strip("$text"),
+        strip("$conf"),
+        ...(server ? [...releaseSharedPowershell("$text", server, detect ? "$keep" : names), ...releaseSharedPowershell("$conf", server, detect ? "$keep" : names)] : []),
+        "if ($conf -and -not $conf.EndsWith(\"`n\")) { $conf += \"`n\" }",
         "$new = @'",
         blocks + "'@ + \"`n\"",
         ...(detect ? [`foreach ($a in $skip) { $e = [regex]::Escape($a); $new = [regex]::Replace($new, "(?ms)^# >>> telepy $e >>>\\r?\\n.*?^# <<< telepy $e <<<\\r?\\n?", '') }`] : []),
         ...(detect && server && opts.compact ? releaseSharedPowershell("$new", server, "$skip") : []),
-        "$text += $new",
+        "$conf += $new",
         ...(prune ? pruneLegacyPowershell(prune.alias, prune.me) : []),
+        ...INCLUDE_POWERSHELL,
         "[IO.File]::WriteAllText($cfg, $text)",
+        "[IO.File]::WriteAllText($inc, $conf)",
         ...(detect ? [`if ($skip.Count) { Write-Warning "Telepy: did not overwrite $($skip -join ', ') - ${KEPT_NOTE}" }`] : []),
     ].join("\n") + "\n";
 }
 
 /**
- * 只拿掉這些別名的區塊（伺服器區塊留著，其他裝置還要用）；`server` 有給時，這台共用區塊的 Host 行也拿掉這些名字。
- * Remove just these aliases' blocks (the server block stays); with `server`, their names also leave this server's
- * shared blocks.
+ * 只拿掉這些別名的區塊（伺服器區塊留著，其他裝置還要用），~/.ssh/config 與 telepy.conf 兩個檔都看（舊版寫在 config 裡）；
+ * `server` 有給時，這台共用區塊的 Host 行也拿掉這些名字。
+ * Remove just these aliases' blocks (the server block stays), from both ~/.ssh/config (older installs wrote there) and
+ * telepy.conf; with `server`, their names also leave this server's shared blocks.
  */
 export function removeCommand(shell: ConfigShell, aliases: string[], server?: string | null): string {
     if (shell === "posix") {
-        return `cp ~/.ssh/config ~/.ssh/config.bak && awk ${stripAwk(aliases, false, server)} ~/.ssh/config.bak > ~/.ssh/config\n`;
+        const strip = (f: string) => `{ [ ! -f ${f} ] || { cp ${f} ${f}.bak && awk ${stripAwk(aliases, false, server)} ${f}.bak > ${f}; }; }`;
+        return `${strip("~/.ssh/config")} && ${strip(INCLUDED_PATH)}\n`;
     }
-    return [
-        `$cfg = "$HOME\\.ssh\\config"; Copy-Item $cfg "$cfg.bak" -Force`,
-        `$text = [regex]::Replace([IO.File]::ReadAllText($cfg), '${stripRegex(aliases)}', '')`,
+    const one = (path: string) => [
+        `$f = ${path}; if (Test-Path $f) { Copy-Item $f "$f.bak" -Force`,
+        `$text = [regex]::Replace([IO.File]::ReadAllText($f), '${stripRegex(aliases)}', '')`,
         ...(server ? releaseSharedPowershell("$text", server, `@(${aliases.map((a) => `'${a}'`).join(", ")})`) : []),
-        "[IO.File]::WriteAllText($cfg, $text)",
-    ].join("\n") + "\n";
+        "[IO.File]::WriteAllText($f, $text) }",
+    ];
+    return [...one(`"$HOME\\.ssh\\config"`), ...one(`"$HOME\\.ssh\\${INCLUDED_FILE}"`)].join("\n") + "\n";
 }
 
 /**
@@ -380,8 +443,8 @@ export function compactMarked(plain: string): string {
 /** 手動貼上時開檔的指令。/ The command that opens the file for pasting by hand. */
 export function openEditorCommand(shell: ConfigShell): string {
     return shell === "posix"
-        ? "mkdir -p ~/.ssh && nano ~/.ssh/config"
-        : `New-Item -ItemType Directory -Force "$HOME\\.ssh" | Out-Null; notepad "$HOME\\.ssh\\config"`;
+        ? `mkdir -p ~/.ssh && nano ${INCLUDED_PATH}`
+        : `New-Item -ItemType Directory -Force "$HOME\\.ssh" | Out-Null; notepad "$HOME\\.ssh\\${INCLUDED_FILE}"`;
 }
 
 /** 依瀏覽器猜作業系統（只當預設值）。/ Guess the shell from the browser (a default only). */

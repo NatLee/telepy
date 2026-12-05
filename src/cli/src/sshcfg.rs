@@ -246,6 +246,98 @@ pub fn install_checked(existing: &str, stanzas: &[Stanza], me: &str, legacy: &st
     Installed { text: prune_legacy(&install(&released, &write), legacy, me), kept, shadowed }
 }
 
+/// 預設把區塊寫進的檔（`~/.ssh/` 底下），`~/.ssh/config` 用 `Include` 引進來。/ Where the blocks go by default
+/// (under `~/.ssh/`), included from `~/.ssh/config`.
+pub const INCLUDED_FILE: &str = "telepy.conf";
+
+/// 加在 `~/.ssh/config` 最上面的那段（兩個字的標記，舊版只認一個字的指令碰不到它，也不會跟叫 `include` 的裝置撞名）。
+/// 網頁的 sh / PowerShell 指令寫一樣的字（`lib/sshConfig.ts` 的 `INCLUDE_BLOCK`）。
+/// The lines put at the top of `~/.ssh/config` (a two-word marker: older one-word commands never touch it, and a
+/// device called `include` can't clash). The web's sh / PowerShell commands write the same text (`INCLUDE_BLOCK`).
+pub const INCLUDE_BLOCK: &str = "# >>> telepy include telepy.conf >>>\nInclude telepy.conf\n# <<< telepy include telepy.conf <<<\n";
+
+/// `~/.ssh/config` 已經會讀 telepy.conf 了嗎：第一個 `Host` / `Match` 之前有一行 `Include`，引的是 `telepy.conf`、
+/// `~/.ssh/telepy.conf` 或任何 `…/.ssh/telepy.conf`（自己手寫的也算）。在某個 Host 底下的 Include 只對那個 Host 有效，
+/// 不算。網頁的指令照同一條規則（`lib/sshConfig.ts` 的 `hasInclude` 與 awk / PowerShell）。
+/// Whether `~/.ssh/config` already reads telepy.conf: an `Include` before the first `Host` / `Match` naming
+/// `telepy.conf`, `~/.ssh/telepy.conf` or any `…/.ssh/telepy.conf` (a hand-written one counts). An Include under a
+/// Host applies to that Host only, so it doesn't. The web's commands follow the same rule.
+pub fn has_include(config: &str) -> bool {
+    for raw in config.lines() {
+        let words: Vec<&str> = raw.trim().split(|c: char| c.is_whitespace() || c == '=').filter(|w| !w.is_empty()).collect();
+        let Some(first) = words.first() else { continue };
+        if first.starts_with('#') {
+            continue;
+        }
+        if first.eq_ignore_ascii_case("host") || first.eq_ignore_ascii_case("match") {
+            return false;
+        }
+        if first.eq_ignore_ascii_case("include") && words[1..].iter().any(|w| names_included_file(&w.replace('"', ""))) {
+            return true;
+        }
+    }
+    false
+}
+
+fn names_included_file(path: &str) -> bool {
+    let p = path.replace('\\', "/");
+    p == INCLUDED_FILE || p.ends_with("/.ssh/telepy.conf")
+}
+
+/// 還沒引進來就把 [`INCLUDE_BLOCK`] 加在最上面（後面空一行）；已經有了原樣回傳。/ Put [`INCLUDE_BLOCK`] at the very
+/// top (then a blank line) unless the file already includes telepy.conf.
+pub fn add_include(config: &str) -> String {
+    if has_include(config) {
+        return config.to_string();
+    }
+    if config.is_empty() {
+        INCLUDE_BLOCK.to_string()
+    } else {
+        format!("{INCLUDE_BLOCK}\n{config}")
+    }
+}
+
+/// 兩個檔一起裝的結果。/ The result of installing across the two files.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Split {
+    /// 新的 `~/.ssh/config`。/ The new `~/.ssh/config`.
+    pub config: String,
+    /// 新的 `~/.ssh/telepy.conf`。/ The new `~/.ssh/telepy.conf`.
+    pub conf: String,
+    /// 別台 Telepy 的同名裝置，沒寫。/ Another Telepy server's devices of the same name, not written.
+    pub kept: Vec<String>,
+    /// `~/.ssh/config` 裡手寫的同名 Host（telepy.conf 在最上面，先讀到的是 Telepy 的）。/ Hand-written Hosts of these
+    /// names in `~/.ssh/config` (telepy.conf is read first, at the top).
+    pub shadowed: Vec<String>,
+    /// 從 `~/.ssh/config` 搬到 telepy.conf 的區塊。/ Blocks moved out of `~/.ssh/config` into telepy.conf.
+    pub moved: Vec<String>,
+    /// 這次在 `~/.ssh/config` 最上面加了 Include。/ Whether the Include was added at the top this time.
+    pub include_added: bool,
+}
+
+/// 預設的安裝（`telepy config install` 沒給 `--file`）：區塊寫進 telepy.conf，`~/.ssh/config` 最上面引它。
+/// 同名偵測看兩個檔（別台 Telepy 的同名裝置在哪個檔都不覆蓋）；要寫的別名在 `~/.ssh/config` 裡的完整標記區塊拿掉
+/// （搬過來）、共用區塊的 Host 行也拿掉這些名字，舊版共用伺服器區塊照 [`prune_legacy`] 清；最後補上 Include。
+/// 網頁的 sh / PowerShell 指令照同一套。/ The default install (no `--file`): blocks go to telepy.conf, included at the
+/// top of `~/.ssh/config`. Same-name detection reads both files (another server's devices are never overwritten,
+/// wherever they live); the written aliases' complete marked blocks leave `~/.ssh/config` (they move over), their
+/// names leave shared blocks there too, the old shared server block goes by [`prune_legacy`], and the Include is added
+/// last. The web's sh / PowerShell commands do the same.
+pub fn install_split(config: &str, conf: &str, stanzas: &[Stanza], me: &str, legacy: &str) -> Split {
+    let aliases: Vec<String> = stanzas.iter().map(|s| s.alias.clone()).collect();
+    let both = format!("{config}\n{conf}");
+    let kept = foreign_aliases(&both, &aliases, me, legacy);
+    let write: Vec<Stanza> = stanzas.iter().filter(|s| !kept.contains(&s.alias)).cloned().collect();
+    let written: Vec<String> = write.iter().map(|s| s.alias.clone()).collect();
+    let moved: Vec<String> = marked(config).into_iter().map(|(a, _)| a).filter(|a| written.contains(a)).collect();
+    let stripped = prune_legacy(&release_shared(&strip_blocks(config, &written), &written, me), legacy, me);
+    let shadowed = shadowed_aliases(&stripped, &written);
+    let new_config = add_include(&stripped);
+    let include_added = new_config != stripped;
+    let new_conf = install(&release_shared(conf, &written, me), &write);
+    Split { config: new_config, conf: new_conf, kept, shadowed, moved, include_added }
+}
+
 /// 網頁簡化版的共用區塊（`# >>> telepy shared <伺服器別名> >>>`，同一台的裝置共用的行）：這些別名從它的 Host 行拿掉，
 /// 沒有名字了整段拿掉；沒有結尾標記的原樣保留。網頁的指令（sh / PowerShell）照同一條規則，重寫一台時共用區塊就不會
 /// 蓋過它新寫的值。
@@ -641,6 +733,61 @@ mod tests {
         assert_eq!(again.matches("_carrier").count(), 1);
         let back = install(&again, &s);
         assert!(!back.contains("_carrier") && !back.contains("ServerAliveInterval"), "{back}");
+    }
+
+    /// 已經引進來了嗎：第一個 Host / Match 之前、引的是 telepy.conf（各種寫法）；Host 底下的不算，別的檔不算。
+    /// Already included: before the first Host / Match, naming telepy.conf in any spelling; under a Host or another file doesn't count.
+    #[test]
+    fn an_include_counts_only_before_the_first_host() {
+        for yes in [
+            "Include telepy.conf\nHost a\n",
+            "# notes\n\ninclude ~/.ssh/telepy.conf\n",
+            "Include=\"/Users/a b/.ssh/telepy.conf\"\n",
+            "Include ~/.orbstack/ssh/config telepy.conf\nHost *\n",
+            "  Include C:\\Users\\a\\.ssh\\telepy.conf\n",
+            INCLUDE_BLOCK,
+        ] {
+            assert!(has_include(yes), "{yes:?}");
+        }
+        for no in ["", "Include ~/.orbstack/ssh/config\n", "Host a\n    Include telepy.conf\n", "Match all\nInclude telepy.conf\n", "# Include telepy.conf\n", "Include telepy.conf.bak\n", "Include my-telepy.conf\n"] {
+            assert!(!has_include(no), "{no:?}");
+        }
+        // 加在最上面、空一行；再加一次不變。/ At the top with a blank line; adding again changes nothing.
+        let user = "# my notes\nHost a\n    User me\n";
+        let once = add_include(user);
+        assert_eq!(once, format!("{INCLUDE_BLOCK}\n{user}"));
+        assert_eq!(add_include(&once), once);
+        assert_eq!(add_include(""), INCLUDE_BLOCK);
+    }
+
+    /// 預設的安裝：區塊從 ~/.ssh/config 搬到 telepy.conf、config 最上面引它、`Host *` 不再蓋過 Telepy 的值；重跑不變；
+    /// 別台 Telepy 的同名裝置不管在哪個檔都不覆蓋；手寫的同名 Host 照樣提醒。
+    /// The default install: blocks move from ~/.ssh/config to telepy.conf, the config includes it at the top, `Host *`
+    /// no longer overrides Telepy's values; re-running is stable; another server's same-name device is kept in either
+    /// file; a hand-written Host of that name is still named.
+    #[test]
+    fn the_default_install_moves_blocks_into_the_included_file() {
+        let s = parse_stanzas(GENERATED);
+        let old = install("Host work\n    User me\n", &s) + "Host *\n    StrictHostKeyChecking accept-new\n";
+        let r = install_split(&old, "", &s, "telepy-ssh-server", "telepy-ssh-server");
+        assert!(r.include_added && r.config.starts_with(INCLUDE_BLOCK), "{}", r.config);
+        assert!(!r.config.contains("# >>> telepy box >>>") && r.config.contains("Host work") && r.config.trim_end().ends_with("StrictHostKeyChecking accept-new"), "{}", r.config);
+        assert_eq!(r.moved, ["telepy-ssh-server", "box"]);
+        assert_eq!(r.conf, install("", &s));
+        let again = install_split(&r.config, &r.conf, &s, "telepy-ssh-server", "telepy-ssh-server");
+        assert_eq!((again.config.as_str(), again.conf.as_str(), again.include_added, again.moved.len()), (r.config.as_str(), r.conf.as_str(), false, 0));
+        // 自己手寫的 Include 在最上面：不再加一份。/ A hand-written Include at the top: no second one.
+        let own = "Include telepy.conf\n\nHost work\n";
+        assert_eq!(install_split(own, "", &s, "telepy-ssh-server", "telepy-ssh-server").config, own);
+        // 別台 Telepy 的 box（跳到別的伺服器別名）在 config 或 telepy.conf 裡：都不寫。/ Another server's box, in either file: kept.
+        let foreign = "# >>> telepy box >>>\nHost box\n    ProxyCommand ssh -W %h:%p telepy-other-24242\n# <<< telepy box <<<\n";
+        for (cfg, conf) in [(foreign, ""), ("", foreign)] {
+            let r = install_split(cfg, conf, &s, "telepy-ssh-server", "telepy-ssh-server");
+            assert_eq!(r.kept, ["box"]);
+            assert_eq!(format!("{}{}", r.config, r.conf).matches("# >>> telepy box >>>").count(), 1, "the other server's block stays, ours isn't added");
+        }
+        let hand = "Host box\n    User mine\n";
+        assert_eq!(install_split(hand, "", &s, "telepy-ssh-server", "telepy-ssh-server").shadowed, ["box"]);
     }
 
     #[test]

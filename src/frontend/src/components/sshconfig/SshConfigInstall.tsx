@@ -18,7 +18,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { MiniCommand } from "@/components/cheatsheet/CommandView";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
-import { adaptForShell, compactMarked, guessShell, installCommand, markedBlocks, openEditorCommand, parseStanzas, removeCommand, KNOWN_HOSTS_PATH, type ConfigShell, type ConfigStanza, type WsClient } from "@/lib/sshConfig";
+import { adaptForShell, compactMarked, guessShell, installCommand, markedBlocks, openEditorCommand, parseStanzas, removeCommand, INCLUDED_FILE, INCLUDED_PATH, KNOWN_HOSTS_PATH, type ConfigShell, type ConfigStanza, type WsClient } from "@/lib/sshConfig";
 import { useStoredChoice } from "@/hooks/useStoredChoice";
 import { TidyInfoDialog } from "./TidyInfoDialog";
 import { ConfigStanzaCard } from "./ConfigStanzaCard";
@@ -256,7 +256,8 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, wsCl
                         {[
                             ...(wsClient ? [tn("config.cmd.wsClient", { path: code(shell === "posix" ? wsClient.path : "%USERPROFILE%\\.ssh\\telepy-ws.py") })] : []),
                             ...(knownHosts?.trim() ? [tn("config.cmd.knownHosts", { path: code(KNOWN_HOSTS_PATH) })] : []),
-                            tn("config.cmd.backup", { path: code(shell === "posix" ? "~/.ssh/config.bak" : "config.bak") }),
+                            tn("config.cmd.include", { conf: code(shell === "posix" ? INCLUDED_PATH : INCLUDED_FILE), line: code(`Include ${INCLUDED_FILE}`), config: code(shell === "posix" ? "~/.ssh/config" : "config") }),
+                            tn("config.cmd.backup", { path: code(shell === "posix" ? "~/.ssh/config.bak" : "config.bak"), conf: code(shell === "posix" ? `${INCLUDED_PATH}.bak` : `${INCLUDED_FILE}.bak`) }),
                             t("config.cmd.rerun"),
                             ...(legacy ? [tn("config.cmd.legacy", { alias: code(legacy.alias) }), t("config.cmd.sameName")] : []),
                             t("config.cmd.untouched"),
@@ -289,20 +290,24 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, wsCl
                         <li className="space-y-1.5">
                             <p><span className="text-foreground">1.</span> {t("config.manual.open")}</p>
                             <MiniCommand command={openEditorCommand(shell)} />
-                            {shell === "powershell" && <p className="text-xs">{tn("config.manual.notepad", { name: code("config") })}</p>}
+                            {shell === "powershell" && <p className="text-xs">{tn("config.manual.notepad", { name: code(INCLUDED_FILE) })}</p>}
                         </li>
                         <li><span className="text-foreground">2.</span> {t(bulk ? "config.bulk.manualPaste" : "config.manual.paste")}</li>
                     </ol>
                     {bulk ? <CodeBlock language="text" value={compact ? compactText : plainText} /> : cards}
+                    <div className="space-y-1.5 text-muted-foreground">
+                        <p><span className="text-foreground">3.</span> {tn("config.manual.include", { config: code(shell === "posix" ? "~/.ssh/config" : "%USERPROFILE%\\.ssh\\config") })}</p>
+                        <MiniCommand command={`Include ${INCLUDED_FILE}`} />
+                    </div>
                     {knownHosts?.trim() && (
                         <div className="space-y-1.5 text-muted-foreground">
-                            <p><span className="text-foreground">3.</span> {tn("config.manual.knownHosts", { path: code(KNOWN_HOSTS_PATH) })}</p>
+                            <p><span className="text-foreground">4.</span> {tn("config.manual.knownHosts", { path: code(KNOWN_HOSTS_PATH) })}</p>
                             <CodeBlock language="text" value={knownHosts.trim() + "\n"} />
                         </div>
                     )}
                     {wsClient && (
                         <div className="space-y-1.5 text-muted-foreground">
-                            <p><span className="text-foreground">{knownHosts?.trim() ? "4." : "3."}</span> {tn("config.manual.wsClient", { path: code(wsClient.path) })}</p>
+                            <p><span className="text-foreground">{knownHosts?.trim() ? "5." : "4."}</span> {tn("config.manual.wsClient", { path: code(wsClient.path) })}</p>
                             <MiniCommand command={shell === "posix" ? `curl -fsSL '${wsClient.url}' -o ${wsClient.path} && chmod 700 ${wsClient.path}` : `Invoke-WebRequest -UseBasicParsing '${wsClient.url}' -OutFile "$HOME\\.ssh\\telepy-ws.py"`} />
                         </div>
                     )}
