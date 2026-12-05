@@ -108,6 +108,19 @@ telepy があるフォルダーへの書き込み権限が必要です（`/usr/l
 
 `telepy doctor` はバージョンと、新しいものが出ているかどうかを表示します（警告であり、失敗にはなりません）。自分でビルドした telepy は、自分からは確認しません。
 
+### telepy を削除する
+
+```sh
+telepy uninstall --dry-run   # 一覧だけ：何が消えて何が残るか
+telepy uninstall             # 一覧を出し、ssh 設定の扱いを聞いてから「Remove …? [y/N]」
+```
+
+`telepy uninstall` は何かに触れる前に、telepy がこのコンピューターに置いたものをすべて一覧にします。ssh ホストは 1 台ずつ 1 行で、ほかにサインイン、設定フォルダー、`~/.ssh/telepy` の作業ファイル、Telepy VPN サービス、シェルの起動ファイルにある補完の行、telepy 本体が並びます。
+
+ssh 設定は 2 通りから選べます。既定の**残す**では、ホストはそのまま残り、サーバーのブロックから `telepy _carrier` の段を外して Telepy の SSH ポートに直接つなぎます。telepy がなくなっても `ssh <デバイス>` や VS Code はそのまま使えます。**削除**（`r`、または `--purge`）は `~/.ssh/telepy.conf`、`~/.ssh/config` の Include と Telepy のブロック、`~/.ssh/telepy_known_hosts` を消します。自分で書いた行は残ります。変更したファイルには `.bak` が残ります。
+
+Web からの CLI サインインは最後にサーバー側で取り消します。API トークンは API ページで取り消すまで有効です。VPN サービスと `/usr/local/bin` の telepy には管理者権限が要るので、sudo（または Windows の確認）が聞いてくることがあります。VPN サービスを外せなかったときは telepy も残すので、もう一度実行できます。Homebrew や `cargo install` で入れた telepy は、それらのツールに任せます。`--yes` なら確認しません。
+
 ### Tab 補完
 
 `telepy completions` を実行すると、シェルの設定ファイルに追加する 1 行が表示されます。zsh なら次のとおりです。
@@ -566,6 +579,7 @@ telepy browse close "$ID"
 | `telepy keys check <target>` | `telepy ssh` が入れるかを段階ごとに確認。`--yes` でそのアカウント向けにデバイスのリストへ鍵を載せる。`--json` | `tunnels:read`（`--yes` は `ssh:exec`） |
 | `telepy doctor` | サーバー、サインイン、スコープ、有効期限、手元の ssh ツール、バージョンを確認 | — |
 | `telepy update` | telepy を更新。`--check`、`--to <version>` | — |
+| `telepy uninstall` | 置いたものを一覧にしてから telepy を削除。`--dry-run`、`--yes`、`--purge`（ssh ホストも） | — |
 | `telepy completions [shell]` | bash、zsh、fish、powershell、elvish の Tab 補完スクリプトを出力。シェルを省くと、どのファイルにどの行を追加するかを表示 | — |
 | `telepy examples [topic\|command]` | トピック別（`forward`、`network`…）またはコマンド別（`lan wake`）の例。省くとトピックの一覧。`--output` を付けると各例の出力例も表示します。サインイン不要 | — |
 

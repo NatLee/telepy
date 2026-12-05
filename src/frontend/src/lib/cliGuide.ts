@@ -305,6 +305,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     { usage: "keys [ls] | add [<file>] [--device <tunnel>] | check <tunnel>[@account] [--yes]", key: "keys", needs: [] },
     { usage: "doctor", key: "doctor", needs: [] },
     { usage: "update [--check] [--to <version>]", key: "update", needs: [] },
+    { usage: "uninstall [--dry-run] [--yes] [--purge]", key: "uninstall", needs: [] },
     { usage: "completions [bash|zsh|fish|powershell|elvish]", key: "completions", needs: [] },
     { usage: "examples [<topic>|<command>]", key: "examples", needs: [] },
 ];

@@ -108,6 +108,19 @@ telepy update --to v2.9.0    # 指定某個發行版（也能用來退回舊版�
 
 `telepy doctor` 會顯示版本，以及有沒有新版（只是警告，不算失敗）。自己建置的 telepy 不會主動檢查。
 
+### 移除 telepy
+
+```sh
+telepy uninstall --dry-run   # 只看列表：哪些會拿掉、哪些留著
+telepy uninstall             # 先列出來，問 ssh 設定要怎麼處理，再問「Remove …? [y/N]」
+```
+
+`telepy uninstall` 動手之前，會先列出 telepy 放在這台電腦上的每樣東西。ssh 主機一台一列，另外還有登入、設定資料夾、`~/.ssh/telepy` 裡的工作檔、Telepy VPN 服務、shell 設定檔裡的補全那一行，以及 telepy 自己。
+
+ssh 設定有兩種處理方式可以選。**保留**是預設：主機都留著，伺服器區塊拿掉 `telepy _carrier` 那一跳、改成直接連 Telepy 的 SSH port，所以沒有 telepy 之後，`ssh <裝置>` 和 VS Code 照樣能用。**移除**（按 `r`，或加 `--purge`）會拿掉 `~/.ssh/telepy.conf`、`~/.ssh/config` 裡的 Include 和 Telepy 區塊，以及 `~/.ssh/telepy_known_hosts`；你自己寫的設定都會留著。改到的檔案都會留 `.bak`。
+
+用網頁登入的 CLI 授權，離開時會在伺服器上撤銷；用 API token 登入的話，token 要到 API 頁面自己撤銷，否則會一直有效。移除 VPN 服務、或刪掉放在 `/usr/local/bin` 的 telepy 都需要管理員權限，所以 sudo（或 Windows 的提示）可能會問你。VPN 服務拿不掉的話，telepy 也會留著，方便你再跑一次。用 Homebrew 或 `cargo install` 裝的 telepy，交給那些工具處理。加 `--yes` 就不問。
+
 ### Tab 補完
 
 `telepy completions` 會告訴你該在 shell 的設定檔加哪一行。以 zsh 為例：
@@ -566,6 +579,7 @@ telepy browse close "$ID"
 | `telepy keys check <target>` | 一關一關檢查 `telepy ssh` 進不進得去；`--yes` 把你的金鑰放上裝置那個帳號的清單，`--json` | `tunnels:read`（`--yes`：`ssh:exec`） |
 | `telepy doctor` | 檢查伺服器、登入、scope、到期日、本機的 ssh 工具與版本 | — |
 | `telepy update` | 更新 telepy；`--check`、`--to <version>` | — |
+| `telepy uninstall` | 列出 telepy 放在這台電腦上的東西之後移除；`--dry-run`、`--yes`、`--purge`（連 ssh 主機一起） | — |
 | `telepy completions [shell]` | 印出 bash、zsh、fish、powershell 或 elvish 的 Tab 補完腳本；不給 shell 就告訴你該加哪一行、加在哪 | — |
 | `telepy examples [topic\|command]` | 依主題（`forward`、`network`…）或依指令（`lan wake`）列出範例；不給就列出主題。加 `--output` 連每個範例印出來的樣子一起列。不用登入 | — |
 
