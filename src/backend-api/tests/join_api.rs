@@ -227,6 +227,14 @@ async fn soft_answers_gateway_info_config_recovery_and_facts() {
     assert!(m.get("HOST_KEY").is_some_and(|k| !k.is_empty()) && one(&m, "WS_URL").starts_with("ws://"), "{}", r.text);
     let r = app.get("/api/join/gateway?soft=1", None).await;
     assert!(r.text.starts_with("STATUS=200\nGATEWAY_HOST="), "{}", r.text);
+    // 網站設定了載體的 User-Agent 才送 CARRIER_UA，編成放哪都不必加引號的樣子。
+    // CARRIER_UA only when the site sets a carrier User-Agent, encoded so it needs no quoting anywhere.
+    assert!(m.get("CARRIER_UA").is_none(), "{}", r.text);
+    let set = app.post("/api/site/settings", Some(&lab.admin_token), json!({"carrier_user_agent": "Corp-Allowed/3.1 (lab; x)"})).await;
+    assert_eq!(set.status, StatusCode::OK, "{}", set.text);
+    let r = app.get("/api/join/gateway", None).await;
+    assert_eq!(one(&kv(&r.text), "CARRIER_UA"), "Corp-Allowed/3.1%20%28lab%3B%20x%29", "{}", r.text);
+    app.post("/api/site/settings", Some(&lab.admin_token), json!({"carrier_user_agent": ""})).await;
 
     // soft 的錯誤：200 + STATUS=404 + ERROR。/ A soft error: 200 with STATUS=404.
     let r = app.get("/api/join/tpj_nope/status?soft=1", None).await;

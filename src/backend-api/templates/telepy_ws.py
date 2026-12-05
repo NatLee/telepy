@@ -9,6 +9,10 @@
 # NO_PROXY honoured) sends CONNECT to the proxy first, for the SSH port and the web port alike; --no-proxy ignores the
 # variables. This is the python3 twin of the prebuilt telepy-carrier binary: devices without one for their CPU use this.
 #
+# The User-Agent (of the WebSocket and the proxy's CONNECT) is an ordinary desktop Chrome's, so proxies that only read
+# it see an ordinary visit; --user-agent or the TELEPY_USER_AGENT variable replaces it (%XX escapes are decoded, so
+# %20 is a space).
+#
 # With --tcp it picks the way by itself: the SSH port first (the server must answer with its "SSH-" banner), the
 # WebSocket when that port cannot be reached (a firewall, or a web name behind a proxy such as Cloudflare's that
 # only carries web ports). The way that worked is remembered for a while, so a blocked port does not slow every
@@ -30,6 +34,36 @@ import struct
 import sys
 import threading
 import urllib.parse
+
+# The same string as the prebuilt carrier and the server's LAN scan (a server test compares them).
+DEFAULT_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36"
+USER_AGENT_MAX = 256
+USER_AGENT = DEFAULT_USER_AGENT
+
+
+def parse_user_agent(raw):
+    """Decode %XX escapes, then trim; None when empty. One line of visible ASCII, at most USER_AGENT_MAX characters."""
+    b = raw.encode("utf-8")
+    out = bytearray()
+    i = 0
+    while i < len(b):
+        if b[i] == 0x25:  # %
+            pair = b[i + 1:i + 3]
+            if len(pair) != 2 or any(c not in b"0123456789abcdefABCDEF" for c in pair):
+                raise ValueError("a %% must start an escape like %%20 (a literal %% is %%25): %r" % raw)
+            out.append(int(pair, 16))
+            i += 3
+            continue
+        out.append(b[i])
+        i += 1
+    s = out.decode("latin-1").strip()
+    if not s:
+        return None
+    if any(not (0x20 <= ord(c) <= 0x7E) for c in s):
+        raise ValueError("a User-Agent is one line of visible ASCII: %r" % raw)
+    if len(s) > USER_AGENT_MAX:
+        raise ValueError("a User-Agent has at most %d characters" % USER_AGENT_MAX)
+    return s
 
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -89,7 +123,7 @@ def open_tcp(host, port, timeout):
     sock = socket.create_connection((phost, pport), timeout=timeout)
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     target = "[%s]:%d" % (host, port) if ":" in host else "%s:%d" % (host, port)
-    req = "CONNECT %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: telepy-ws/1\r\nProxy-Connection: Keep-Alive\r\n" % (target, target)
+    req = "CONNECT %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: %s\r\nProxy-Connection: Keep-Alive\r\n" % (target, target, USER_AGENT)
     if auth:
         req += "Proxy-Authorization: Basic %s\r\n" % base64.b64encode(("%s:%s" % auth).encode()).decode()
     req += "\r\n"
@@ -171,7 +205,7 @@ def connect(url):
     host = u.hostname if port in (80, 443) else "%s:%d" % (u.hostname, port)
     request = (
         "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-        "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nUser-Agent: telepy-ws/1\r\n\r\n" % (path, host, key)
+        "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nUser-Agent: %s\r\n\r\n" % (path, host, key, USER_AGENT)
     )
     sock.sendall(request.encode())
     buf = b""
@@ -432,13 +466,14 @@ def auto(tcp, url):
     die("cannot connect: the SSH port %s:%d and the web port both failed (%s)" % (host, port, "; ".join(errors)))
 
 
-USAGE = "usage: telepy-ws.py [--tcp host:port] [--proxy http://host:port | --no-proxy] wss://host/ws/gateway/"
+USAGE = "usage: telepy-ws.py [--tcp host:port] [--proxy http://host:port | --no-proxy] [--user-agent UA] wss://host/ws/gateway/"
 
 
 def main():
-    global PROXY
+    global PROXY, USER_AGENT
     args = sys.argv[1:]
     tcp = None
+    user_agent = None
     proxy = None
     no_proxy = False
     url = None
@@ -450,6 +485,8 @@ def main():
             proxy = args.pop(0)
         elif a == "--no-proxy":
             no_proxy = True
+        elif a == "--user-agent" and args:
+            user_agent = args.pop(0)
         elif a in ("--version", "-V"):
             sys.stdout.write("telepy-ws.py 1\n")
             return
@@ -459,6 +496,16 @@ def main():
             url = a
     if url is None:
         die(USAGE)
+    if user_agent is not None:
+        try:
+            USER_AGENT = parse_user_agent(user_agent) or DEFAULT_USER_AGENT
+        except ValueError as e:
+            die("--user-agent: %s" % e)
+    elif os.environ.get("TELEPY_USER_AGENT"):
+        try:
+            USER_AGENT = parse_user_agent(os.environ["TELEPY_USER_AGENT"]) or DEFAULT_USER_AGENT
+        except ValueError as e:
+            note("TELEPY_USER_AGENT ignored (%s); using the default User-Agent" % e)
     if proxy:
         PROXY = parse_proxy(proxy)
         if PROXY is None:

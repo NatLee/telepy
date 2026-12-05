@@ -1416,6 +1416,8 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     // 區網掃描辨識網頁時帶的 User-Agent（空白 = 一般瀏覽器的）。/ The LAN scan's identify User-Agent (blank = an ordinary browser's).
     ("site_settings_sitesettings", "lan_scan_user_agent", "varchar(256) NOT NULL DEFAULT ''"),
     ("site_settings_sitesettings", "carrier_auto_update", "bool NOT NULL DEFAULT 1"),
+    // 裝置載體走網頁 port 時帶的 User-Agent（空白 = 載體自己的預設，一般的桌面 Chrome）。/ The device carriers' User-Agent (blank = theirs).
+    ("site_settings_sitesettings", "carrier_user_agent", "varchar(256) NOT NULL DEFAULT ''"),
     // 裝置代理（OAuth app / API token 經裝置連出去）：預設開（使用者的決定）；scope、功能權限與通道檢查照樣把關。
     // v2.20.0 這一欄預設是 0，已經有這一欄的資料庫由一次性的 `PROXY_ON_BY_DEFAULT` 改成開。
     // The device proxy (apps and tokens connecting out through a device): on by default (the owner's decision); the

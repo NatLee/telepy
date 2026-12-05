@@ -58,6 +58,7 @@ const META: &[FieldMeta] = &[
     FieldMeta { name: "device_ip_lookup_url", kind: Kind::Url(512), label: "Device public IP lookup", description: "裝置的公網 IP 先問 Telepy 自己(/api/whoami);Telepy 看到的不是公網位址時(前面的代理或 Docker 把來源換掉了,或裝置跟 Telepy 在同一個 NAT 後面),裝置改問這個網址,它要用純文字回傳呼叫者的 IP(例如 https://api.ipify.org、https://ifconfig.me/ip)。每台裝置每次連上最多問一次、連著時每天一次。留空 = 不問第三方,看不到時只顯示內網 IP。" },
     FieldMeta { name: "lan_scan_user_agent", kind: Kind::Opt(crate::lan::fingerprint::USER_AGENT_MAX), label: "LAN scan User-Agent", description: "區網掃描辨識網頁時(每個開著的網頁 port 送一個 GET /)帶的 User-Agent,被掃的機器會在紀錄裡看到它。留空 = 一般的桌面 Chrome,看起來就是一次普通的瀏覽;要讓對方認得出是掃描,就填自己的字串(一行、只能用 ASCII)。下次掃描時生效。" },
     FieldMeta { name: "carrier_auto_update", kind: Kind::Bool, label: "Keep device carriers up to date", description: "裝置走網頁 port 時用的小幫手（telepy-carrier）：每天最多問一次 release 頁有沒有新版，有就在背景把伺服器快取裡比較舊的換掉，結果通知每個管理員。只有快取裡已經有從 release 抓來的載體時才會連外；手動放進去的不動。關閉後只在伺服器健康頁按「全部更新」或執行 telepy-server fetch-carriers 時才更新。" },
+    FieldMeta { name: "carrier_user_agent", kind: Kind::Opt(crate::lan::fingerprint::USER_AGENT_MAX), label: "Device carrier User-Agent", description: "裝置走網頁 port 時，載體（telepy-carrier 與 python3 版）的 WebSocket 與代理 CONNECT 帶的 User-Agent。留空 = 一般的桌面 Chrome，只看 UA 的公司代理與防火牆會當成一般的瀏覽；代理只放行特定字串時填那一串（一行、只能用 ASCII）。TLS 指紋不會變，看指紋的服務（例如 Cloudflare 的 bot 偵測）仍認得出不是瀏覽器。之後新加入或切換連線方式的裝置才會用到。" },
     FieldMeta { name: "proxy_enabled", kind: Kind::Bool, label: "Allow the device proxy", description: "讓已授權的 app 與 API token（scope proxy:use）把通道當成網路代理：連線由裝置的 sshd 連出去，所以對方看到的是裝置的位址，也連得到裝置的區網與 localhost。預設開啟；關閉後對所有人關閉。開著時仍受通道權限、帳號、功能權限與通道的二次驗證設定限制；每段代理連線都記在通道的紀錄裡，可在即時連線頁結束。" },
     FieldMeta { name: "proxy_max_connections", kind: Kind::Int, label: "Proxy connections per credential and tunnel", description: "一個憑證（一個 app 授權或一把 API token）經同一條通道同時最多幾條 TCP 連線（每個 CONNECT 或 SOCKS 連線算一條）。瀏覽器開一個網頁常常同時用掉十幾條，經裝置的 VPN 更多。達到上限時新的連線會被拒絕（429 proxy_busy）。1 到 1024，下一條連線起生效。" },
     FieldMeta { name: "proxy_max_sessions", kind: Kind::Int, label: "Tunnels at once per credential", description: "一個憑證同時最多經幾條通道代理。每個「憑證、通道、裝置帳號」是一個代理 session：第一條連線進來時開，60 秒沒有連線就關；同一條通道換一個裝置帳號也算一個。超過時經新通道的連線被拒絕（429 proxy_busy），已經開著的不受影響。1 到 64，下一個 session 起生效。" },
@@ -130,6 +131,7 @@ fn values_json(s: &SiteSettings) -> Value {
     m.insert("device_ip_lookup_url".into(), json!(s.device_ip_lookup_url));
     m.insert("lan_scan_user_agent".into(), json!(s.lan_scan_user_agent));
     m.insert("carrier_auto_update".into(), json!(s.carrier_auto_update));
+    m.insert("carrier_user_agent".into(), json!(s.carrier_user_agent));
     m.insert("proxy_enabled".into(), json!(s.proxy_enabled));
     m.insert("proxy_max_connections".into(), json!(s.proxy_max_connections));
     m.insert("proxy_max_sessions".into(), json!(s.proxy_max_sessions));
@@ -212,7 +214,7 @@ fn meta_json() -> Value {
 /// 可以留空的字串設定裡，留空代表某個內建值的那些。/ Blank-able string settings whose blank stands for a built-in value.
 fn blank_default(name: &str) -> Option<&'static str> {
     match name {
-        "lan_scan_user_agent" => Some(crate::lan::fingerprint::DEFAULT_USER_AGENT),
+        "lan_scan_user_agent" | "carrier_user_agent" => Some(crate::lan::fingerprint::DEFAULT_USER_AGENT),
         _ => None,
     }
 }
@@ -463,7 +465,7 @@ fn normalize(name: &str, value: SettingValue) -> Result<SettingValue, ApiError> 
         "server_proxy_url" => ss::check_proxy_url(s),
         "app_name" => crate::app_manifest::check_name(s),
         // 原封不動放進 HTTP 請求：一行、看得見的 ASCII。/ Goes into an HTTP request as is: one line of visible ASCII.
-        "lan_scan_user_agent" => crate::lan::fingerprint::check_user_agent(s),
+        "lan_scan_user_agent" | "carrier_user_agent" => crate::lan::fingerprint::check_user_agent(s),
         _ => return Ok(value),
     };
     checked.map(SettingValue::Str).map_err(|msg| ApiError::field(name, msg))

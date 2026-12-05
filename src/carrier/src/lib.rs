@@ -69,6 +69,94 @@ pub const RETRY_SSH_PORT: [u64; 6] = [10, 20, 40, 80, 160, 320];
 /// seconds, `off` = never (for tests).
 pub const RETRY_SSH_PORT_ENV: &str = "TELEPY_SSH_PORT_RETRY";
 
+// ------------------------------------------------------------------ User-Agent
+
+/// 預設的 User-Agent：一般的桌面 Chrome（Windows），跟 Telepy 區網掃描的預設同一串
+/// （`telepy_server::lan::fingerprint::DEFAULT_USER_AGENT`，測試會比對）。只看 UA 的代理與防火牆把它當成一般的瀏覽；
+/// TLS 指紋仍是 rustls 的，看指紋的服務（例如 Cloudflare 的 bot 偵測）認得出不是瀏覽器。
+/// The default User-Agent: an ordinary desktop Chrome on Windows, the same string as Telepy's LAN scan default (a test
+/// compares them). Proxies and firewalls that only read the User-Agent see an ordinary visit; the TLS fingerprint is still
+/// rustls's, so services that read it (Cloudflare's bot detection, say) can tell it is not a browser.
+pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36";
+
+/// 換掉預設 User-Agent 的環境變數（`--user-agent` 優先）。/ The variable that replaces the default (`--user-agent` wins).
+pub const USER_AGENT_ENV: &str = "TELEPY_USER_AGENT";
+
+/// User-Agent 最長幾個字元（跟 Telepy 的網站設定一樣）。/ The longest User-Agent (the same as Telepy's site setting).
+pub const USER_AGENT_MAX: usize = 256;
+
+static USER_AGENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// 整理一個 User-Agent：先解開 `%XX`（裝置的服務檔用空白切參數，Telepy 送來的值把空白、括號與分號編成 `%20` 這種樣子），
+/// 再去頭尾空白；空的 = 沒給。只收看得見的 ASCII 與空白、最多 [`USER_AGENT_MAX`] 字——它原封不動放進 HTTP 標頭，換行就能多
+/// 塞一個標頭。要一個真的 `%` 就寫 `%25`。
+/// Tidy a User-Agent: `%XX` escapes are decoded first (device service files split arguments at spaces, so Telepy sends
+/// spaces, parentheses and semicolons as `%20` and the like), then it is trimmed; empty = not given. Visible ASCII and
+/// spaces only, at most [`USER_AGENT_MAX`] characters: it goes into an HTTP header as is, and a line break would add a
+/// header of its own. A literal `%` is `%25`.
+pub fn parse_user_agent(raw: &str) -> Result<Option<String>, String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+            match hex {
+                Some(b) => {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+                None => return Err(format!("{raw:?}: a % must start an escape like %20 (a literal % is %25)")),
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let s = String::from_utf8_lossy(&out).trim().to_string();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    if !s.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        return Err(format!("{s:?}: a User-Agent is one line of visible ASCII"));
+    }
+    if s.chars().count() > USER_AGENT_MAX {
+        return Err(format!("a User-Agent has at most {USER_AGENT_MAX} characters"));
+    }
+    Ok(Some(s))
+}
+
+/// 決定這個行程送的 User-Agent：`--user-agent` → `TELEPY_USER_AGENT` → [`DEFAULT_USER_AGENT`]。參數不合規是錯；環境變數
+/// 不合規就用預設並說一聲（`note`）。程式一開始呼叫一次；沒呼叫時 [`user_agent`] 自己照環境變數與預設決定。
+/// Settle the User-Agent this process sends: `--user-agent`, else `TELEPY_USER_AGENT`, else [`DEFAULT_USER_AGENT`]. A bad
+/// flag is an error; a bad variable falls back to the default with a note. Called once at start; without the call
+/// [`user_agent`] settles it from the variable and the default by itself.
+pub fn init_user_agent(flag: Option<&str>, note: &dyn Fn(&str)) -> Result<(), String> {
+    let chosen = match flag {
+        Some(f) => parse_user_agent(f).map_err(|e| format!("--user-agent: {e}"))?,
+        None => from_env_user_agent(note),
+    };
+    let _ = USER_AGENT.set(chosen.unwrap_or_else(|| DEFAULT_USER_AGENT.to_string()));
+    Ok(())
+}
+
+fn from_env_user_agent(note: &dyn Fn(&str)) -> Option<String> {
+    let v = std::env::var(USER_AGENT_ENV).ok()?;
+    match parse_user_agent(&v) {
+        Ok(ua) => ua,
+        Err(e) => {
+            note(&format!("{USER_AGENT_ENV} ignored ({e}); using the default User-Agent"));
+            None
+        }
+    }
+}
+
+/// 送出的 User-Agent（WebSocket 的升級請求與代理的 CONNECT 都用它）。/ The User-Agent sent (the WebSocket upgrade and the
+/// proxy's CONNECT alike).
+pub fn user_agent() -> &'static str {
+    USER_AGENT.get_or_init(|| from_env_user_agent(&|m| eprintln!("telepy-carrier: {m}")).unwrap_or_else(|| DEFAULT_USER_AGENT.to_string()))
+}
+
 // ------------------------------------------------------------------ HTTP CONNECT proxy
 
 /// 一個 HTTP 代理（`http://[user:pass@]host:port`）。/ An HTTP proxy.
@@ -130,7 +218,8 @@ pub fn no_proxy_matches(list: &str, host: &str) -> bool {
 /// Through the proxy: `CONNECT host:port`, success on 2xx. Returns the stream and any bytes read past the headers.
 pub async fn http_connect(mut stream: TcpStream, proxy: &Proxy, host: &str, port: u16) -> Result<(TcpStream, Vec<u8>)> {
     let target = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
-    let mut req = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nUser-Agent: telepy-carrier/{VERSION}\r\nProxy-Connection: Keep-Alive\r\n");
+    let ua = user_agent();
+    let mut req = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\nUser-Agent: {ua}\r\nProxy-Connection: Keep-Alive\r\n");
     if let Some((u, p)) = &proxy.auth {
         req.push_str(&format!("Proxy-Authorization: Basic {}\r\n", base64::engine::general_purpose::STANDARD.encode(format!("{u}:{p}"))));
     }
@@ -280,7 +369,7 @@ pub async fn connect_ws_bearer(url: &str, bearer: &str, proxy: Option<&Proxy>, t
         let (tcp, pending) = tcp_connect(&host, port, proxy, timeout).await?;
         let stream = Prefixed::new(tcp, pending);
         let mut req = url.into_client_request().context("websocket request")?;
-        req.headers_mut().insert("User-Agent", format!("telepy-carrier/{VERSION}").parse().unwrap());
+        req.headers_mut().insert("User-Agent", user_agent().parse().context("User-Agent")?);
         req.headers_mut().insert("Authorization", format!("Bearer {bearer}").parse().context("the token has characters a header can't carry")?);
         let connector = if tls { Some(Connector::Rustls(tls_config()?)) } else { None };
         match tokio_tungstenite::client_async_tls_with_config(req, stream, None, connector).await {
@@ -299,7 +388,7 @@ pub async fn connect_ws(url: &str, proxy: Option<&Proxy>, timeout: Duration) -> 
         let (tcp, pending) = tcp_connect(&host, port, proxy, timeout).await?;
         let stream = Prefixed::new(tcp, pending);
         let mut req = url.into_client_request().context("websocket request")?;
-        req.headers_mut().insert("User-Agent", format!("telepy-carrier/{VERSION}").parse().unwrap());
+        req.headers_mut().insert("User-Agent", user_agent().parse().context("User-Agent")?);
         let connector = if tls { Some(Connector::Rustls(tls_config()?)) } else { None };
         let (ws, _) = tokio_tungstenite::client_async_tls_with_config(req, stream, None, connector).await.context("the server did not accept the WebSocket")?;
         Ok::<Ws, anyhow::Error>(ws)
@@ -645,6 +734,8 @@ pub struct Cli {
     pub tcp: Option<String>,
     pub proxy: Option<String>,
     pub no_proxy: bool,
+    /// `--user-agent`（還沒解開 `%XX`）。/ `--user-agent`, `%XX` escapes not decoded yet.
+    pub user_agent: Option<String>,
     pub version: bool,
     pub help: bool,
 }
@@ -657,6 +748,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String
             "--tcp" => cli.tcp = Some(it.next().ok_or("--tcp wants host:port")?),
             "--proxy" => cli.proxy = Some(it.next().ok_or("--proxy wants a URL")?),
             "--no-proxy" => cli.no_proxy = true,
+            "--user-agent" => cli.user_agent = Some(it.next().ok_or("--user-agent wants a string")?),
             "--version" | "-V" => cli.version = true,
             "--help" | "-h" => cli.help = true,
             s if s.starts_with('-') => return Err(format!("unknown option {s}")),
@@ -669,19 +761,23 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String
         }
     }
     if !cli.version && !cli.help && cli.url.is_none() {
-        return Err("usage: telepy-carrier [--tcp host:port] [--proxy http://host:port | --no-proxy] wss://host/ws/gateway/".into());
+        return Err("usage: telepy-carrier [--tcp host:port] [--proxy http://host:port | --no-proxy] [--user-agent UA] wss://host/ws/gateway/".into());
     }
     Ok(cli)
 }
 
 pub const USAGE: &str = "telepy-carrier: carries a device's SSH connection to Telepy (ssh ProxyCommand)\n\n\
-usage: telepy-carrier [--tcp host:port] [--proxy http://[user:pass@]host:port | --no-proxy] wss://host/ws/gateway/\n\n\
+usage: telepy-carrier [--tcp host:port] [--proxy http://[user:pass@]host:port | --no-proxy] [--user-agent UA]\n\
+                      wss://host/ws/gateway/\n\n\
   --tcp host:port   try Telepy's SSH port first (success = its SSH banner), the web port only when that fails;\n\
                     a working web port is remembered for 30 minutes, then the SSH port is tried first again;\n\
                     on the web port the SSH port is tried again for about 10 minutes, and once it answers\n\
                     the connection ends so ssh reconnects there\n\
   --proxy URL       go through this HTTP proxy (CONNECT); without it HTTPS_PROXY / ALL_PROXY and NO_PROXY apply\n\
   --no-proxy        ignore the proxy variables\n\
+  --user-agent UA   the User-Agent of the WebSocket and the proxy's CONNECT (%XX escapes are decoded, so %20 is a\n\
+                    space; inside an ssh ProxyCommand write %%20, ssh expands % first); without it\n\
+                    TELEPY_USER_AGENT, else an ordinary desktop Chrome's\n\
   --version         print the version\n\n\
 Everything ssh writes to stdin goes to Telepy; everything that comes back goes to stdout. The SSH inside is unchanged:\n\
 the same keys, the same host-key check. Which way it took is written to stderr.\n\n\
@@ -795,6 +891,24 @@ mod tests {
         // 一直不通：不回來。/ Never answering: never returns.
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         assert!(tokio::time::timeout(Duration::from_millis(300), ssh_port_back("127.0.0.1", closed, None, &ms(&[10, 10]))).await.is_err());
+    }
+
+    #[test]
+    fn user_agents_are_decoded_trimmed_and_kept_to_one_line() {
+        assert_eq!(parse_user_agent("Mozilla/5.0%20(X11%3B%20Linux)").unwrap().as_deref(), Some("Mozilla/5.0 (X11; Linux)"));
+        assert_eq!(parse_user_agent("  Acme/1 ").unwrap().as_deref(), Some("Acme/1"));
+        assert_eq!(parse_user_agent("100%25%20sure").unwrap().as_deref(), Some("100% sure"));
+        assert_eq!(parse_user_agent("").unwrap(), None);
+        assert_eq!(parse_user_agent("%20%20").unwrap(), None);
+        assert!(parse_user_agent("a%0D%0AX-Extra:%201").is_err(), "no header smuggling");
+        assert!(parse_user_agent("caf\u{e9}").is_err());
+        assert!(parse_user_agent("50%").is_err() && parse_user_agent("%zz").is_err());
+        assert!(parse_user_agent(&"a".repeat(USER_AGENT_MAX + 1)).is_err());
+        assert!(parse_user_agent(&"a".repeat(USER_AGENT_MAX)).is_ok());
+        assert!(DEFAULT_USER_AGENT.starts_with("Mozilla/5.0 ") && parse_user_agent(DEFAULT_USER_AGENT).unwrap().as_deref() == Some(DEFAULT_USER_AGENT));
+        let c = parse_args(["--user-agent", "Acme%2F1", "wss://x/"].map(String::from)).unwrap();
+        assert_eq!(c.user_agent.as_deref(), Some("Acme%2F1"));
+        assert!(parse_args(["wss://x/", "--user-agent"].map(String::from)).is_err());
     }
 
     #[test]

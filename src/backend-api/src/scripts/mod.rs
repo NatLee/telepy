@@ -76,6 +76,10 @@ pub struct WsCarrier<'a> {
     /// 自動：先連這個 SSH 的 `host:port`，連不上才走 WebSocket（`telepy-ws.py --tcp`）。None = 只走 WebSocket。
     /// Automatic: the SSH `host:port` first, the WebSocket only when that fails. None = the WebSocket only.
     pub tcp: Option<&'a str>,
+    /// 網站設定的 User-Agent（`carriers::device_user_agent` 編過，不必加引號）：包裝腳本 export 成 `TELEPY_USER_AGENT`。
+    /// The site's User-Agent (encoded by `carriers::device_user_agent`, safe unquoted): the wrapper exports it as
+    /// `TELEPY_USER_AGENT`.
+    pub user_agent: Option<&'a str>,
 }
 
 impl WsCarrier<'_> {
@@ -126,7 +130,7 @@ fn carrier_setup(ws: &WsCarrier, dir: &str, names: &crate::device_install::names
          fi\n\
          rm -rf \"$WS_TMP\"\n\
          if [ -n \"$WS_CMD\" ]; then\n\
-         \x20   printf '#!/bin/sh\\n# {desc}: the way to Telepy.\\nexec %s %s%s\\n' \"$WS_CMD\" \"$WS_PROXY\" '{args}' | {sudo}tee \"{dir}/{sh}\" >/dev/null && {sudo}chmod 755 \"{dir}/{sh}\" && WS_SH=\"{dir}/{sh}\"\n\
+         \x20   printf '#!/bin/sh\\n# {desc}: the way to Telepy.\\n%sexec %s %s%s\\n' '{env}' \"$WS_CMD\" \"$WS_PROXY\" '{args}' | {sudo}tee \"{dir}/{sh}\" >/dev/null && {sudo}chmod 755 \"{dir}/{sh}\" && WS_SH=\"{dir}/{sh}\"\n\
          fi\n",
         case = carrier_case_sh(),
         carrier_url = ws.carrier_url,
@@ -135,6 +139,7 @@ fn carrier_setup(ws: &WsCarrier, dir: &str, names: &crate::device_install::names
         py = names.ws_py(),
         sh = names.ws_sh(),
         desc = names.description(),
+        env = crate::device_install::plan::ua_export(ws.user_agent),
         args = ws.args(),
     )
 }
@@ -928,7 +933,7 @@ mod tests {
     /// Automatic: the carrier gets `--tcp <ssh host>:<port>`; no python3 = the SSH port only; PowerShell / Docker use the SSH port.
     #[test]
     fn automatic_scripts_try_the_ssh_port_first() {
-        let ws = WsCarrier { url: "wss://t.test/ws/gateway/", client_url: "https://t.test/api/join/telepy-ws.py", carrier_url: "https://t.test/api/join/carrier", tcp: Some("ssh.t.test:24242") };
+        let ws = WsCarrier { url: "wss://t.test/ws/gateway/", client_url: "https://t.test/api/join/telepy-ws.py", carrier_url: "https://t.test/api/join/carrier", tcp: Some("ssh.t.test:24242"), user_agent: None };
         let ctx = ScriptContext {
             host_friendly_name: "box",
             server_domain: "t.test",

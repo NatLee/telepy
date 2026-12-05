@@ -38,6 +38,10 @@ fn main() {
         print!("{}", telepy_carrier::USAGE);
         return;
     }
+    if let Err(e) = telepy_carrier::init_user_agent(cli.user_agent.as_deref(), &|m| eprintln!("telepy-carrier: {m}")) {
+        eprintln!("telepy-carrier: {e}");
+        std::process::exit(2);
+    }
     let url = cli.url.clone().unwrap_or_default();
     let host = match telepy_carrier::ws_endpoint(&url) {
         Ok((h, _, _)) => h,
@@ -72,6 +76,10 @@ fn tunnel(args: Vec<String>) -> i32 {
     if t.help {
         print!("{}", tunnel::TUNNEL_USAGE);
         return 0;
+    }
+    if let Err(e) = telepy_carrier::init_user_agent(t.user_agent.as_deref(), &|m| eprintln!("telepy-carrier: {m}")) {
+        eprintln!("telepy-carrier: {e}");
+        return tunnel::EXIT_USAGE;
     }
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
     let note = |m: &str| eprintln!("telepy-carrier: {m}");

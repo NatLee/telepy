@@ -263,6 +263,8 @@ telepy keys check box@pi --yes             # …そして鍵を box の pi 向�
 
 SSH のホップは 30 秒ごとにキープアライブを送るので、Web ポートの手前にあるプロキシ（CDN、ロードバランサー）がアイドル中のセッションを閉じることはありません。
 
+Web ポートでは（HTTP プロキシへの CONNECT でも）、`telepy` は一般的なデスクトップ版 Chrome の User-Agent を送ります。このヘッダーだけを見るプロキシは、ブラウザーと同じように通します。別の文字列を送るには `TELEPY_USER_AGENT` を設定してください。`%20` などは先にデコードされます。TLS のハンドシェイクは `telepy` 自身のままなので、フィンガープリントを見るサービスには分かります。
+
 ```sh
 telepy ssh box --via ssh                   # Web ポートを使わず、Telepy の SSH ポートに直接つなぐ
 telepy config fallback always              # このサーバー：Web ポートに届かないときは、確認せずに SSH ポートを使う

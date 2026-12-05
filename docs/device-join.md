@@ -271,6 +271,8 @@ Either way the device needs a small helper:
 
 If the device needs an HTTP proxy to get out, set `HTTPS_PROXY` (or `https_proxy`) when you run the command. Services have no environment of their own, so the script writes the proxy into the service's command.
 
+On the web port the helper introduces itself with an ordinary desktop Chrome User-Agent, so a proxy or firewall that only reads that header waves it through like any other visit. If yours only lets one particular string out, an admin enters it in **Site settings → Devices & network** (Device carrier user agent); devices that join or switch how they connect afterwards carry it. Only the User-Agent changes, though: the TLS handshake is still the helper's own, and services that fingerprint it, such as Cloudflare's bot detection, can tell it is not Chrome. There, a rule that lets `/ws/gateway/` through is the fix, not a better costume.
+
 The gateway check before registration tells you when this is needed: if both test handshakes time out or can't connect, outbound TCP to the gateway's port is blocked. Allow it, or use `--auto` or `--via-web`. How the web port works on Telepy's side is described in [Device connections](device-connections.md).
 
 ## 6. Compat mode

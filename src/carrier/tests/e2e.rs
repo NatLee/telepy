@@ -8,7 +8,7 @@
 mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::lab::Lab;
@@ -27,14 +27,28 @@ async fn wait_forward(lab: &Lab, port: u16) -> bool {
     false
 }
 
-/// 一個最小的 HTTP CONNECT 代理：數每一次 CONNECT，再把兩邊接起來。/ A minimal CONNECT proxy that counts requests.
-async fn connect_proxy(count: Arc<AtomicUsize>) -> u16 {
+/// 代理看到的 User-Agent：CONNECT 的、以及隧道裡第一個 HTTP 請求（WebSocket 升級）的。
+/// The User-Agents the proxy saw: on CONNECT, and on the first HTTP request inside the tunnel (the WebSocket upgrade).
+#[derive(Default)]
+struct Seen {
+    connect: Vec<String>,
+    upgrade: Vec<String>,
+}
+
+fn user_agent_of(head: &str) -> String {
+    head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("user-agent")).map(|(_, v)| v.trim().to_string())).unwrap_or_default()
+}
+
+/// 一個最小的 HTTP CONNECT 代理：數每一次 CONNECT、記下 User-Agent，再把兩邊接起來。
+/// A minimal CONNECT proxy that counts requests and notes User-Agents.
+async fn connect_proxy(count: Arc<AtomicUsize>, seen: Arc<Mutex<Seen>>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
         loop {
             let Ok((mut client, _)) = listener.accept().await else { break };
             let count = count.clone();
+            let seen = seen.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 1024];
@@ -52,10 +66,34 @@ async fn connect_proxy(count: Arc<AtomicUsize>) -> u16 {
                 let first = head.lines().next().unwrap_or("").to_string();
                 let target = first.strip_prefix("CONNECT ").and_then(|r| r.split_whitespace().next()).unwrap_or("").to_string();
                 count.fetch_add(1, Ordering::SeqCst);
+                seen.lock().unwrap().connect.push(user_agent_of(&head));
                 match TcpStream::connect(&target).await {
-                    Ok(mut upstream) => {
+                    Ok(upstream) => {
                         client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await.unwrap();
-                        let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                        // 隧道裡 client 先說的話若是 HTTP 請求（WebSocket 升級），記下它的 User-Agent；SSH 的 port 是伺服器先說。
+                        // When the client speaks first inside the tunnel with an HTTP request (the upgrade), note its User-Agent.
+                        let (mut cr, mut cw) = client.into_split();
+                        let (mut ur, mut uw) = upstream.into_split();
+                        let up = tokio::spawn(async move {
+                            let mut first = true;
+                            let mut chunk = [0u8; 8192];
+                            loop {
+                                let n = cr.read(&mut chunk).await.unwrap_or(0);
+                                if n == 0 {
+                                    break;
+                                }
+                                if std::mem::take(&mut first) && chunk.starts_with(b"GET ") {
+                                    seen.lock().unwrap().upgrade.push(user_agent_of(&String::from_utf8_lossy(&chunk[..n])));
+                                }
+                                if uw.write_all(&chunk[..n]).await.is_err() {
+                                    break;
+                                }
+                            }
+                            let _ = uw.shutdown().await;
+                        });
+                        let _ = tokio::io::copy(&mut ur, &mut cw).await;
+                        let _ = cw.shutdown().await;
+                        up.abort();
                     }
                     Err(_) => {
                         let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
@@ -119,7 +157,8 @@ async fn the_carrier_connects_devices_directly_through_the_web_port_and_through_
 
     // 經 HTTP CONNECT 代理：--proxy 旗標。/ Through a CONNECT proxy with --proxy.
     let count = Arc::new(AtomicUsize::new(0));
-    let pport = connect_proxy(count.clone()).await;
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    let pport = connect_proxy(count.clone(), seen.clone()).await;
     let d = lab.machine("car-d", &[("ubuntu", &[&lab.service])], false).await;
     let proxy = ["-o".to_string(), format!("ProxyCommand={env_prefix} {BIN} --proxy http://127.0.0.1:{pport} {url}")];
     let dev = lab.device_via_port(&alice, "car-d", &d, 1, &proxy).await;
@@ -127,6 +166,37 @@ async fn the_carrier_connects_devices_directly_through_the_web_port_and_through_
     lab.username(&alice, &dev, "ubuntu").await;
     assert_eq!(lab.backend_exec(&dev, "ubuntu", "whoami").await.unwrap(), "ubuntu");
     assert!(count.load(Ordering::SeqCst) >= 1, "the connection went through the proxy");
+    // 預設像一般的瀏覽器：CONNECT 與 WebSocket 升級都帶桌面 Chrome 的 User-Agent，跟伺服器區網掃描的預設同一串。
+    // By default it looks like an ordinary browser: CONNECT and the upgrade carry the desktop Chrome User-Agent, the same
+    // string as the server's LAN scan default.
+    assert_eq!(telepy_carrier::DEFAULT_USER_AGENT, telepy_server::lan::fingerprint::DEFAULT_USER_AGENT, "one default User-Agent");
+    {
+        let s = seen.lock().unwrap();
+        assert!(!s.connect.is_empty() && s.connect.iter().all(|ua| ua == telepy_carrier::DEFAULT_USER_AGENT), "{:?}", s.connect);
+        assert!(!s.upgrade.is_empty() && s.upgrade.iter().all(|ua| ua == telepy_carrier::DEFAULT_USER_AGENT), "{:?}", s.upgrade);
+    }
+
+    // --user-agent（%XX 解開）蓋過 TELEPY_USER_AGENT；只有 TELEPY_USER_AGENT 時用它。ssh 會先展開 ProxyCommand 裡的 %，
+    // 所以寫在那裡的 % 要成對（%%20）；Telepy 裝的包裝腳本把值放在檔案裡，不經過 ssh。
+    // --user-agent (escapes decoded) beats TELEPY_USER_AGENT; the variable alone is used when there is no flag. ssh
+    // expands % in a ProxyCommand first, so a % written there is doubled (%%20); Telepy's wrappers keep the value in
+    // the file, out of ssh's way.
+    for (name, flag, env, want) in [
+        ("car-ua1", "--user-agent Acme-Inventory/2.0%%20%%28build%%3B%%2042%%29 ", "TELEPY_USER_AGENT=Other/1", "Acme-Inventory/2.0 (build; 42)"),
+        ("car-ua2", "", "TELEPY_USER_AGENT=Corp-Allowed/3.1", "Corp-Allowed/3.1"),
+    ] {
+        seen.lock().unwrap().connect.clear();
+        seen.lock().unwrap().upgrade.clear();
+        let m = lab.machine(name, &[("ubuntu", &[&lab.service])], false).await;
+        let proxy = ["-o".to_string(), format!("ProxyCommand={env_prefix} {env} {BIN} --proxy http://127.0.0.1:{pport} {flag}{url}")];
+        let dev = lab.device_via_port(&alice, name, &m, 1, &proxy).await;
+        assert!(wait_forward(&lab, dev.reverse_port).await, "{name}");
+        let s = seen.lock().unwrap();
+        assert!(!s.connect.is_empty() && s.connect.iter().all(|ua| ua == want), "{name}: {:?}", s.connect);
+        assert!(!s.upgrade.is_empty() && s.upgrade.iter().all(|ua| ua == want), "{name}: {:?}", s.upgrade);
+    }
+    let bad = std::process::Command::new(BIN).args(["--user-agent", "a%0Ab", "ws://127.0.0.1:1/"]).output().unwrap();
+    assert_eq!(bad.status.code(), Some(2), "a line break in --user-agent is a usage error: {bad:?}");
 
     // HTTPS_PROXY 環境變數，SSH 的 port 也經代理（CONNECT 到關掉的 port 失敗 → 網頁 port）。/ HTTPS_PROXY from the environment.
     let before = count.load(Ordering::SeqCst);

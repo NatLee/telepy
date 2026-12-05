@@ -8898,6 +8898,8 @@ export const zhTW: Record<TranslationKey, string> = {
     "carriers.info.p4": "裝置需要之前什麼都不會下載。每次更新、以及失敗的自動更新，都會記在稽核紀錄，並通知每個管理員與全站 webhook。",
     "siteSettings.carrier_auto_update.label": "自動更新裝置載體",
     "siteSettings.carrier_auto_update.description": "每天問一次 release 頁有沒有新的 telepy-carrier（裝置走網頁 port 用的小幫手），有就在背景把這台伺服器上比較舊的換掉，並通知每個管理員換了什麼。還沒有裝置用過載體時不會抓任何東西，手動放進去的也不動。關閉後只會在「伺服器健康 → 裝置載體」或執行 telepy-server fetch-carriers 時更新。",
+    "siteSettings.carrier_user_agent.label": "裝置載體的 User-Agent",
+    "siteSettings.carrier_user_agent.description": "裝置經網頁 port 連到 Telepy 時，載體（telepy-carrier 或 python3 版）在 WebSocket 與 HTTP 代理的 CONNECT 上帶的 User-Agent。留空 = 一般的桌面 Chrome，只看 User-Agent 的代理與防火牆會把它當成平常的瀏覽。公司代理只放行某個字串時，就填那一串（一行、只能用 ASCII）。TLS 指紋還是載體自己的，看指紋的服務（例如 Cloudflare 的 bot 偵測）仍認得出不是瀏覽器。改了之後新加入、或切換連線方式的裝置才會用到。",
     "logs.event.carriers_updated": "裝置載體已更新",
     "logs.event.carriers_update_failed": "裝置載體更新失敗",
     "logs.event.datasets_updated": "IP 與廠商資料已更新",

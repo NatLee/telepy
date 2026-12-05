@@ -233,7 +233,7 @@ async fn install_script(State(state): State<AppState>, headers: HeaderMap) -> Re
 /// 預檢用的 gateway 資料（公開：位址、port、帳號、host key、WebSocket 位址都不是祕密）。腳本在**消耗 token 之前**
 /// 就能測連得到 gateway、釘住它的 host key，並比對開 / 不開 ServerAlive 的握手（OpenWrt 32 位元 musl 的 ppoll 問題）。
 /// Public gateway facts for the preflight: reachability, host-key pinning and the keepalive probe happen before any token is used.
-#[utoipa::path(get, path = "/api/join/gateway", tag = "Device join", params(("soft" = Option<String>, Query, description = "1 = always 200 with STATUS=<code> first")), responses((status = 200, description = "KEY=value lines: GATEWAY_HOST, GATEWAY_ALIAS, GATEWAY_PORT, GATEWAY_USER, HOST_KEY (one per gateway host key), WS_URL, SERVER_URL", content_type = "text/plain", body = String), (status = 503, description = "ERROR=… (SERVER_DOMAIN unknown)", content_type = "text/plain", body = String)))]
+#[utoipa::path(get, path = "/api/join/gateway", tag = "Device join", params(("soft" = Option<String>, Query, description = "1 = always 200 with STATUS=<code> first")), responses((status = 200, description = "KEY=value lines: GATEWAY_HOST, GATEWAY_ALIAS, GATEWAY_PORT, GATEWAY_USER, HOST_KEY (one per gateway host key), WS_URL, SERVER_URL, CARRIER_UA (only when the site sets one; %XX-encoded)", content_type = "text/plain", body = String), (status = 503, description = "ERROR=… (SERVER_DOMAIN unknown)", content_type = "text/plain", body = String)))]
 async fn gateway_info(State(state): State<AppState>, headers: HeaderMap, Query(q): SoftQuery) -> Response {
     let soft = join::wants_soft(&q);
     let gateway_host = crate::api::scripts::ssh_host(&headers, &state);
@@ -248,6 +248,11 @@ async fn gateway_info(State(state): State<AppState>, headers: HeaderMap, Query(q
     let base = base_url(&state, &headers);
     lines.push(("WS_URL", ws_url(&base)));
     lines.push(("SERVER_URL", base));
+    // 網站設定的載體 User-Agent（編過，放哪都不必加引號）；沒設 = 不送，載體用自己的預設。
+    // The site's carrier User-Agent (encoded, safe unquoted); unset = not sent, the carrier keeps its own default.
+    if let Some(ua) = crate::db::settings::get_solo(&state.db).await.ok().and_then(|s| crate::carriers::device_user_agent(&s.carrier_user_agent)) {
+        lines.push(("CARRIER_UA", ua));
+    }
     answer(StatusCode::OK, join::kv_lines(&lines), soft)
 }
 

@@ -301,6 +301,10 @@ pub struct Builtin {
     pub proxy: Option<String>,
     pub known_hosts: Option<String>,
     pub keepalive: Option<String>,
+    /// `--user-agent`（編過的）：改名 / 換連線方式時照舊帶著——跑著的那個 binary 認得它。新加的不會塞給舊 binary。
+    /// `--user-agent` (encoded): kept on a rename / switch, since the running binary understood it. A new one is never
+    /// given to a binary that may not know the option.
+    pub user_agent: Option<String>,
 }
 
 /// 帶值的短選項（`man ssh`）。/ Short options that take a value.
@@ -380,6 +384,7 @@ fn parse_builtin(program: &str, args: &[&str]) -> Option<SshSpec> {
             "--proxy" => b.proxy = Some(value()?),
             "--known-hosts" => b.known_hosts = Some(value()?),
             "--keepalive" => b.keepalive = Some(value()?),
+            "--user-agent" => b.user_agent = Some(value()?),
             "--user" => user = value()?,
             "--forward" => {
                 let v = value()?;
@@ -585,6 +590,10 @@ pub struct RouteCarrier {
     pub args: String,
     pub carrier_url: String,
     pub program: String,
+    /// 網站設定的 User-Agent（`carriers::device_user_agent` 編過的）；包裝腳本 export 成 `TELEPY_USER_AGENT`（舊的載體
+    /// 不認得就忽略，不會壞）。/ The site's User-Agent (encoded by `carriers::device_user_agent`); the wrapper exports it
+    /// as `TELEPY_USER_AGENT` (an older carrier ignores it rather than failing).
+    pub user_agent: Option<String>,
 }
 
 impl Plan {
@@ -804,6 +813,9 @@ fn builtin_args(plan: &Plan, b: &Builtin, names: &Names, pinned: bool) -> Vec<St
         Some(p) => a.extend(["--proxy".into(), p.clone()]),
         None => a.push("--no-proxy".into()),
     }
+    if let Some(ua) = &b.user_agent {
+        a.extend(["--user-agent".into(), ua.clone()]);
+    }
     a.extend(["--forward".into(), format!("0:{}", plan.spec.target), "--keepalive".into(), b.keepalive.clone().unwrap_or_else(|| "30".into())]);
     a
 }
@@ -836,6 +848,11 @@ fn proxy_for(plan: &Plan, names: &Names) -> Option<String> {
         Some(_) => Some(format!("{}/.ssh/{}", plan.home, names.ws_sh())),
         None => plan.spec.proxy_command.clone(),
     }
+}
+
+/// 包裝腳本裡設定 User-Agent 的那一行（含換行）；沒設 = 空字串。/ The wrapper's User-Agent line (with its newline), or "".
+pub fn ua_export(user_agent: Option<&str>) -> String {
+    user_agent.map(|ua| format!("export TELEPY_USER_AGENT={ua}\n")).unwrap_or_default()
 }
 
 fn systemd_quote(arg: &str) -> String {
@@ -968,9 +985,10 @@ pub fn install_script(plan: &Plan, names: &Names, args: &[String], known_hosts: 
             program = sh_quote(&c.program),
         ));
         let wrapper = format!(
-            "put {ts} \"$(printf '#!/bin/sh\\n# %s: the way to Telepy (the SSH port first when --tcp is given).\\nexec %s %s\\n' {desc} \"$WS_CMD\" {args})\" 700\n",
+            "put {ts} \"$(printf '#!/bin/sh\\n# %s: the way to Telepy (the SSH port first when --tcp is given).\\n%sexec %s %s\\n' {desc} {env} \"$WS_CMD\" {args})\" 700\n",
             ts = sh_quote(&to_sh),
             desc = sh_quote(&names.description()),
+            env = sh_quote(&ua_export(c.user_agent.as_deref())),
             args = sh_quote(&c.args),
         );
         match plain {
@@ -1458,7 +1476,7 @@ mod procd_tests {
         let mut p = plan(&router(), &names).unwrap();
         assert_eq!((p.method, p.account.as_str(), p.sudo, p.run_user.as_str()), (Method::Procd, "root", false, "root"));
         assert_eq!(p.old, vec!["telepy-47xzwr2e".to_string()]);
-        p.route = Some(Route { dest: "telepy@telepy-ssh.natlee.info".into(), port: 56767, carrier: Some(RouteCarrier { args: "--tcp telepy-ssh.natlee.info:56767 wss://telepy.natlee.info/ws/gateway/".into(), carrier_url: "https://telepy.natlee.info/api/join/carrier".into(), program: "#!/usr/bin/env python3\n".into() }) });
+        p.route = Some(Route { dest: "telepy@telepy-ssh.natlee.info".into(), port: 56767, carrier: Some(RouteCarrier { args: "--tcp telepy-ssh.natlee.info:56767 wss://telepy.natlee.info/ws/gateway/".into(), carrier_url: "https://telepy.natlee.info/api/join/carrier".into(), program: "#!/usr/bin/env python3\n".into(), user_agent: Some("Acme%2F1%20%28x%29".into()) }) });
         let args = ssh_args(&p, &names, "telepy-telepy.natlee.info-56767", true);
         assert!(args.contains(&"telepy@telepy-ssh.natlee.info".to_string()) && args.contains(&"ProxyCommand=/root/.ssh/telepy-q7h3m2ka-ws.sh".to_string()), "{args:?}");
         // 這台在相容模式（ppoll 壞掉，30 秒會讓 ssh 在交換金鑰時逾時）：新服務照舊，不能換回 30。
@@ -1486,6 +1504,9 @@ mod procd_tests {
         assert!(script.contains("$S mv -f \"$WS_TMP/bin\" '/root/.ssh/telepy-q7h3m2ka-ws.bin'") && script.contains("elif PY=$(command -v python3 2>/dev/null); then") && script.contains("put '/root/.ssh/telepy-q7h3m2ka-ws.py'"), "{script}");
         assert!(script.contains("if [ -n \"$WS_CMD\" ]; then") && script.contains("out note no_carrier") && script.contains("put '/etc/init.d/telepy-q7h3m2ka'"), "{script}");
         assert!(!script.contains("out failed carrier"), "with a plain version there is nothing to fail: {script}");
+        // 網站設定的 User-Agent 進包裝腳本（環境變數：舊的載體忽略它，不會壞）。/ The site's User-Agent goes into the
+        // wrapper as a variable (an older carrier ignores it rather than failing).
+        assert!(script.contains("%sexec %s %s\\n' 'Telepy reverse tunnel q7h3m2ka' 'export TELEPY_USER_AGENT=Acme%2F1%20%28x%29\n' \"$WS_CMD\""), "{script}");
         assert!(script.contains("'/etc/init.d/telepy-q7h3m2ka' enable") && script.contains("running >/dev/null 2>&1; then $S '/etc/init.d/telepy-q7h3m2ka' restart; else $S '/etc/init.d/telepy-q7h3m2ka' start; fi"), "{script}");
         assert!(script.contains("put '/root/.ssh/telepy-q7h3m2ka.known_hosts'"), "{script}");
         let undo = undo_script(&p, &names);
@@ -1526,6 +1547,8 @@ mod procd_tests {
         let w = parse_ssh("7 /x/telepy-carrier tunnel --host-key ssh-ed25519 AAAA --identity /k --ws wss://w.example:8443/ws/gateway/ --user tp").unwrap();
         assert_eq!((w.dest.as_str(), w.port, w.target.as_str(), w.key.as_deref()), ("tp@w.example", None, "127.0.0.1:22", Some("/k")));
         assert_eq!(parse_ssh("7 /x/telepy-carrier tunnel --probe --server h:1"), None);
+        let u = parse_ssh("7 /x/telepy-carrier tunnel --identity /k --server h:1 --user-agent Acme%2F1 --forward 0:127.0.0.1:22").unwrap();
+        assert_eq!(u.builtin.unwrap().user_agent.as_deref(), Some("Acme%2F1"));
         assert_eq!(parse_ssh("7 /x/telepy-carrier tunnel --server h:1 --forward 0:127.0.0.1:22"), None, "no key");
         assert_eq!(parse_ssh("7 /x/telepy-carrier --tcp h:1 wss://h/ws/gateway/"), None, "the ProxyCommand mode is no tunnel");
     }
@@ -1551,7 +1574,7 @@ mod procd_tests {
         assert!(!script.contains("WS_URL=") && !script.contains("out failed carrier 'no prebuilt"), "nothing to download: {script}");
         assert!(undo_script(&p, &names).contains("telepy-q7h3m2ka-ws.bin"), "the undo removes the copy");
         // 換成自動 / 只走網頁 port / 只走 SSH 的 port。/ Switching to automatic, the web port only, the SSH port only.
-        let carrier = |args: &str| Some(RouteCarrier { args: args.into(), carrier_url: "https://t/api/join/carrier".into(), program: String::new() });
+        let carrier = |args: &str| Some(RouteCarrier { args: args.into(), carrier_url: "https://t/api/join/carrier".into(), program: String::new(), user_agent: None });
         let mut q = p.clone();
         q.route = Some(Route { dest: "telepy@ssh.example".into(), port: 2222, carrier: carrier("--tcp ssh.example:2222 wss://t.example/ws/gateway/") });
         let a = ssh_args(&q, &names, "x", true).join(" ");
@@ -1562,6 +1585,11 @@ mod procd_tests {
         q.route.as_mut().unwrap().carrier = None;
         let a = ssh_args(&q, &names, "x", true).join(" ");
         assert!(a.contains("--server ssh.example:2222") && !a.contains("--ws"), "{a}");
+        // 舊指令帶的 --user-agent 照舊（跑著的 binary 認得它）。/ A --user-agent on the old line is kept.
+        q.spec.builtin.as_mut().unwrap().user_agent = Some("Acme%2F1".into());
+        let a = ssh_args(&q, &names, "x", true).join(" ");
+        assert!(a.contains("--no-proxy --user-agent Acme%2F1 --forward"), "{a}");
+        q.spec.builtin.as_mut().unwrap().user_agent = None;
         let auto_script = install_script(&q, &names, &args, "", Some(&args));
         assert!(!auto_script.contains("no_carrier"), "the built-in client always has its carrier: {auto_script}");
         // 盤點：它是這條隧道正在跑的程序，init 腳本是服務。/ In the view: the running process and the init script.
