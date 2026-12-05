@@ -257,13 +257,32 @@ pub fn latest_tag(timeout: Duration) -> Result<String> {
 }
 
 fn download(url: &str) -> Result<Vec<u8>> {
+    download_with(url, &|_, _| {})
+}
+
+/// 下載，邊讀邊回報 (已讀, 總共)：總共 = `Content-Length`，伺服器沒給就是 None。
+/// Download, reporting (read so far, total) as it goes: total = `Content-Length`, None when the server sends none.
+fn download_with(url: &str, progress: &dyn Fn(u64, Option<u64>)) -> Result<Vec<u8>> {
+    use std::io::Read;
     // 下載要跟著轉址（GitHub 的檔案在別的主機）。/ Downloads follow redirects (GitHub serves files from another host).
     let http = reqwest::blocking::Client::builder().user_agent(crate::api::user_agent()).timeout(Duration::from_secs(300)).build()?;
-    let res = http.get(url).send().with_context(|| format!("download {url}"))?;
+    let mut res = http.get(url).send().with_context(|| format!("download {url}"))?;
     if !res.status().is_success() {
         bail!("download {url}: HTTP {}", res.status().as_u16());
     }
-    Ok(res.bytes()?.to_vec())
+    let total = res.content_length().filter(|&n| n > 0);
+    let mut out = Vec::with_capacity(total.unwrap_or(0).min(256 << 20) as usize);
+    let mut chunk = [0u8; 64 * 1024];
+    progress(0, total);
+    loop {
+        let n = res.read(&mut chunk).with_context(|| format!("download {url}"))?;
+        if n == 0 {
+            break;
+        }
+        out.extend_from_slice(&chunk[..n]);
+        progress(out.len() as u64, total);
+    }
+    Ok(out)
 }
 
 /// 下載並檢查一個發行版的 binary：`SHA256SUMS` 要是 Telepy 發行金鑰簽的（`SHA256SUMS.sig`），檔案的雜湊要對得上。
@@ -297,13 +316,19 @@ pub fn check_release(keys: &[crate::ssh_key::PublicKey], r: &Release) -> Result<
 
 /// 下載並檢查一個發行版這個平台的那一份。/ Download and check a release's part for this platform.
 pub fn fetch_release(tag: &str, target: &str) -> Result<Release> {
+    fetch_release_with(tag, target, &|_, _| {})
+}
+
+/// 同 [`fetch_release`]，大的那個檔邊下載邊回報 (已讀, 總共)（`telepy update` 的進度條）。
+/// As [`fetch_release`], reporting (read, total) while the big file downloads (`telepy update`'s progress bar).
+pub fn fetch_release_with(tag: &str, target: &str, progress: &dyn Fn(u64, Option<u64>)) -> Result<Release> {
     let base = format!("{}/download/{tag}", releases_url());
     let name = archive_name(target);
     let sums = download(&format!("{base}/SHA256SUMS")).context("the release has no SHA256SUMS, so it can't be checked")?;
     let sig = download(&format!("{base}/SHA256SUMS.sig")).context("the release has no SHA256SUMS.sig: telepy update only installs releases signed with a Telepy release key")?;
     // 先驗簽章再下載大的那個檔。/ The signature is checked before the big file is downloaded.
     crate::release_key::verify(&sums, &String::from_utf8_lossy(&sig)).map_err(|e| anyhow!("the release's SHA256SUMS is not signed with a Telepy release key ({e}); nothing was changed"))?;
-    let archive = download(&format!("{base}/{name}"))?;
+    let archive = download_with(&format!("{base}/{name}"), progress)?;
     let release = Release { name, sums, sig, archive };
     check_release(&crate::release_key::keys(), &release)?;
     Ok(release)
@@ -344,23 +369,56 @@ fn sibling(exe: &Path, what: &str) -> PathBuf {
 pub fn replace(exe: &Path, bytes: &[u8]) -> Result<String> {
     let new = sibling(exe, "new");
     std::fs::write(&new, bytes).map_err(|e| writable_hint(exe, e))?;
+    let old = sibling(exe, "old");
+    // Unix：舊的先用硬連結（不行就複製）留一份，新的再一次改名蓋上去——`exe` 這個路徑從頭到尾都有一個能跑的 telepy，
+    // 中途被中斷（Ctrl+C、關掉終端機、斷電）也不會不見。Windows 不能蓋掉正在跑的 exe，只能先移開再放上去。
+    // Unix: keep the old one as a hard link (else a copy), then rename the new one over it in one step, so `exe` always
+    // holds a working telepy even if this is cut short (Ctrl+C, a closed terminal, power). Windows can't replace a
+    // running exe, so there the old one is moved aside first.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(exe).map(|m| m.permissions().mode() | 0o111).unwrap_or(0o755);
         std::fs::set_permissions(&new, std::fs::Permissions::from_mode(mode))?;
+        if let Err(e) = std::fs::hard_link(exe, &old).or_else(|_| std::fs::copy(exe, &old).map(|_| ())) {
+            let _ = std::fs::remove_file(&new);
+            return Err(writable_hint(exe, e));
+        }
+        if let Err(e) = std::fs::rename(&new, exe) {
+            let _ = std::fs::remove_file(&new);
+            let _ = std::fs::remove_file(&old);
+            return Err(writable_hint(exe, e));
+        }
     }
-    let old = sibling(exe, "old");
-    if let Err(e) = std::fs::rename(exe, &old) {
-        let _ = std::fs::remove_file(&new);
-        return Err(writable_hint(exe, e));
+    #[cfg(not(unix))]
+    {
+        if let Err(e) = std::fs::rename(exe, &old) {
+            let _ = std::fs::remove_file(&new);
+            return Err(writable_hint(exe, e));
+        }
+        if let Err(e) = std::fs::rename(&new, exe) {
+            let _ = std::fs::rename(&old, exe);
+            let _ = std::fs::remove_file(&new);
+            return Err(writable_hint(exe, e));
+        }
     }
-    if let Err(e) = std::fs::rename(&new, exe) {
-        let _ = std::fs::rename(&old, exe);
-        let _ = std::fs::remove_file(&new);
-        return Err(writable_hint(exe, e));
+    // 檢查用的那一次自成一個 process group：終端機的 Ctrl+C 會送給整個前景 group，這一步被打斷的話會被誤判成新版
+    // 跑不起來、白白換回舊版。/ The check runs in its own process group: the terminal sends Ctrl+C to the whole
+    // foreground group, and an interrupted check would read as a broken new binary and roll back for nothing.
+    let mut check = std::process::Command::new(exe);
+    check.arg("--version");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        check.process_group(0);
     }
-    let check = std::process::Command::new(exe).arg("--version").output();
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        check.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
+    let check = check.output();
     match check {
         Ok(out) if out.status.success() && String::from_utf8_lossy(&out.stdout).starts_with("telepy ") => {
             if !cfg!(windows) {
@@ -369,13 +427,125 @@ pub fn replace(exe: &Path, bytes: &[u8]) -> Result<String> {
             Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
         }
         other => {
-            let _ = std::fs::remove_file(exe);
+            // Unix 一次改名就換回來；Windows 先移掉新的。/ Unix puts the old one back in one rename; Windows removes the new one first.
+            if cfg!(windows) {
+                let _ = std::fs::remove_file(exe);
+            }
             let _ = std::fs::rename(&old, exe);
             let why = match other {
                 Ok(out) => format!("it exited with {} ({})", out.status, String::from_utf8_lossy(&out.stderr).trim()),
                 Err(e) => e.to_string(),
             };
             bail!("the new binary didn't start ({why}); kept the one you had")
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Ctrl+C
+
+/// `telepy update` 被打斷時怎麼辦。/ What an interrupted `telepy update` does.
+pub mod interrupt {
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+    /// 下載中：直接停，什麼都沒動。/ Downloading: stop at once, nothing was changed.
+    pub const DOWNLOAD: u8 = 0;
+    /// 換檔中：先換完再停（Windows 上兩次改名之間沒有 telepy）。/ Swapping: finish first (on Windows there is no telepy between the two renames).
+    pub const SWAP: u8 = 1;
+    /// 換好之後（同步 VPN 服務）：直接停，telepy 已經是新版。/ After the swap (syncing the VPN service): stop at once; telepy is already new.
+    pub const AFTER: u8 = 2;
+
+    static PHASE: AtomicU8 = AtomicU8::new(DOWNLOAD);
+    static PENDING: AtomicBool = AtomicBool::new(false);
+
+    pub fn phase(p: u8) {
+        PHASE.store(p, Ordering::SeqCst);
+    }
+
+    /// 換檔時有人按了 Ctrl+C（換完要停）。/ Whether Ctrl+C came in during the swap (stop once it is done).
+    pub fn pending() -> bool {
+        PENDING.load(Ordering::SeqCst)
+    }
+
+    /// 收到 Ctrl+C（或終端機關掉、被要求結束）時，照現在在哪一步說一句話。純函式，測試用：None = 先不停。
+    /// What to say on Ctrl+C (or a closed terminal, or a request to end) in this phase. Pure; None = don't stop yet.
+    pub fn message(phase: u8) -> Option<&'static str> {
+        match phase {
+            DOWNLOAD => Some("Stopped. Nothing was changed: you still have the telepy you had."),
+            SWAP => None,
+            _ => Some("Stopped. telepy is already updated; the Telepy VPN service catches up on the next telepy vpn."),
+        }
+    }
+
+    /// 開一條執行緒等 Ctrl+C（Unix 也等 SIGTERM、SIGHUP；Windows 也等關掉主控台）。從這時起由它決定怎麼結束，
+    /// 不再是預設的立刻死掉：畫到一半的進度那一行先擦掉、說一聲，結束碼 130；換檔中就記下來，等換完。
+    /// Start a thread waiting for Ctrl+C (also SIGTERM and SIGHUP on Unix, a closed console on Windows). From then on it
+    /// decides how telepy ends instead of the default sudden death: the half-drawn progress line is wiped, a sentence
+    /// says where things stand, exit code 130; during the swap it is noted and handled once the swap is done.
+    pub fn watch() {
+        // 訊號在這裡（呼叫的執行緒）就註冊好才回去：交給執行緒之後才註冊的話，剛開始那一下按 Ctrl+C 還是預設的立刻死掉。
+        // The signals are registered here, before returning: registered inside the thread, an early Ctrl+C would still
+        // get the default sudden death.
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+        let waiting = {
+            let _inside = rt.enter();
+            listen()
+        };
+        let Some(mut waiting) = waiting else { return };
+        std::thread::spawn(move || {
+            rt.block_on(async move {
+                loop {
+                    waiting.next().await;
+                    on_signal();
+                }
+            })
+        });
+    }
+
+    /// 等哪些訊號。/ The signals waited for.
+    #[cfg(unix)]
+    struct Signals(tokio::signal::unix::Signal, tokio::signal::unix::Signal, tokio::signal::unix::Signal);
+    #[cfg(windows)]
+    struct Signals(tokio::signal::windows::CtrlC, tokio::signal::windows::CtrlClose);
+
+    #[cfg(unix)]
+    fn listen() -> Option<Signals> {
+        use tokio::signal::unix::{signal, SignalKind};
+        Some(Signals(signal(SignalKind::interrupt()).ok()?, signal(SignalKind::terminate()).ok()?, signal(SignalKind::hangup()).ok()?))
+    }
+    #[cfg(windows)]
+    fn listen() -> Option<Signals> {
+        Some(Signals(tokio::signal::windows::ctrl_c().ok()?, tokio::signal::windows::ctrl_close().ok()?))
+    }
+
+    impl Signals {
+        async fn next(&mut self) {
+            #[cfg(unix)]
+            tokio::select! {
+                _ = self.0.recv() => {}
+                _ = self.1.recv() => {}
+                _ = self.2.recv() => {}
+            }
+            #[cfg(windows)]
+            tokio::select! {
+                _ = self.0.recv() => {}
+                _ = self.1.recv() => {}
+            }
+        }
+    }
+
+    fn on_signal() {
+        match message(PHASE.load(Ordering::SeqCst)) {
+            Some(text) => {
+                crate::ui::abandon_progress();
+                crate::ui::say(crate::ui::Mark::Off, text);
+                std::process::exit(130);
+            }
+            None => {
+                if !PENDING.swap(true, Ordering::SeqCst) {
+                    crate::ui::abandon_progress();
+                    crate::ui::say(crate::ui::Mark::Warn, "Finishing the swap first, so you are never left without telepy; then it stops.");
+                }
+            }
         }
     }
 }
@@ -405,6 +575,15 @@ pub fn clean_leftovers(exe: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 下載中與換好之後 Ctrl+C 直接停、說清楚現在是哪個版本；換檔中先不停。
+    /// Ctrl+C stops at once while downloading and after the swap, saying which telepy you have; during the swap it waits.
+    #[test]
+    fn ctrl_c_says_where_things_stand() {
+        assert!(interrupt::message(interrupt::DOWNLOAD).unwrap().contains("Nothing was changed"));
+        assert_eq!(interrupt::message(interrupt::SWAP), None);
+        assert!(interrupt::message(interrupt::AFTER).unwrap().contains("already updated"));
+    }
 
     #[test]
     fn versions_and_tags() {
