@@ -131,6 +131,10 @@ async fn losing_access_ends_files_laptop_ssh_and_watchers() {
         assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     });
     assert!(!run.ok, "the laptop ssh must be cut: {run:?}");
+    // bob 問得到為什麼（`telepy vpn` 靠它以 4 停下、不重連）。/ bob can ask why (`telepy vpn` stops with 4 instead of reconnecting).
+    let r = lab.app.get("/api/sessions/ended", Some(&bob.token)).await;
+    let ssh = r.json["ended"].as_array().and_then(|l| l.iter().find(|e| e["kind"] == "ssh")).cloned().unwrap_or_default();
+    assert_eq!((ssh["by_me"].as_bool(), ssh["reason"].as_str()), (Some(false), Some("access to the tunnel was removed")), "{}", r.text);
     assert!(started.elapsed() < Duration::from_secs(15), "cut at once, not after the command finished");
     let note = session_ended(&mut hub, "ssh").await;
     assert_eq!(note["reason"], "access_removed", "{note}");

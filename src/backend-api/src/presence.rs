@@ -104,7 +104,11 @@ pub struct Presence {
 
 /// 被結束的 session 記多久、最多幾筆。/ How long an ended session is remembered, and how many at most.
 pub const ENDED_KEEP: Duration = Duration::from_secs(600);
-const ENDED_MAX: usize = 512;
+const ENDED_MAX: usize = 4096;
+/// 每個人最多記幾筆：一個帳號一直開、一直結束自己的 session，只會擠掉自己的，擠不掉別人的那一筆（別人的 VPN 靠它
+/// 知道自己是被結束的）。/ At most this many per person: an account opening and ending its own sessions over and over
+/// only pushes out its own records, never someone else's (which that person's VPN needs to learn it was ended).
+const ENDED_PER_USER: usize = 32;
 
 /// 一個被結束的 session（[`Presence::end`] / [`Presence::end_because`]）。會自己重連的用戶端（`telepy vpn`）斷線時
 /// 來問：是被人結束的就停下來，不是才重連。
@@ -215,6 +219,11 @@ impl Presence {
         while ended.front().is_some_and(|e| now.duration_since(e.at) > ENDED_KEEP) || ended.len() >= ENDED_MAX {
             ended.pop_front();
         }
+        if ended.iter().filter(|e| e.entry.user_id == entry.user_id).count() >= ENDED_PER_USER {
+            if let Some(oldest) = ended.iter().position(|e| e.entry.user_id == entry.user_id) {
+                ended.remove(oldest);
+            }
+        }
         ended.push_back(EndedSession { entry: entry.clone(), by: by.to_string(), why, at: now });
         Some(entry)
     }
@@ -321,6 +330,13 @@ mod tests {
         assert_eq!((mine[0].by.as_str(), mine[0].why.as_deref(), mine[0].entry.kind), ("admin", Some("Terminal was turned off for this account"), Kind::Terminal));
         assert_eq!(p.recently_ended(10)[0].by, "carol");
         assert!(p.recently_ended(11).is_empty());
+        // 一個人灌再多筆也只擠掉自己的。/ One person's flood only pushes out their own.
+        for _ in 0..ENDED_PER_USER * 3 {
+            let g = p.join(Entry::new(1, 12, "dave", Kind::Files, None));
+            p.end(g.id(), "dave").unwrap();
+        }
+        assert_eq!(p.recently_ended(12).len(), ENDED_PER_USER);
+        assert_eq!(p.recently_ended(10)[0].by, "carol", "someone else's record stays");
         // 沒被結束的一直等。/ An entry nobody ended keeps waiting.
         let mut b = b;
         assert!(tokio::time::timeout(std::time::Duration::from_millis(20), b.ended()).await.is_err());
