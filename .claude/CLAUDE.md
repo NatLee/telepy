@@ -160,6 +160,7 @@ This file is loaded in full by every session, so it holds only what every task n
 | `device-install.md` | Device key lists, deleting a tunnel, long requests, switching the way in, install names |
 | `lan.md` | LAN discovery, jump hosts, the Network page |
 | `cli.md` | Personal API tokens + the telepy CLI, CLI page |
+| `cli-update.md` | `telepy update` (progress bar, Ctrl+C, the swap) and the daily release check |
 | `tokens.md` | API token expiry (never-expiring tokens, the site lifetime settings, the unused notice), tunnel tokens (formerly machine tokens; the name vs the code's `machine_*`, the hidden machine identity) |
 | `cli-vpn.md` | `telepy vpn --all`, same network on both sides, `--check`, a computer that also serves, Windows (Wintun), admin rights (sudo / Touch ID / prompt / the VPN service) |
 | `ssh-config.md` | Create wizard, SSH config dialog, SSH config editor + simplifier, command sheet |

@@ -310,6 +310,9 @@ pub struct CarrierArgs {
     /// The Telepy server (where an "always" answer is saved)
     #[arg(long)]
     pub server: String,
+    /// ssh = try the SSH port (--tcp) first and use the web port when it doesn't answer, without asking (`--via auto`)
+    #[arg(long, value_parser = ["web", "ssh"], default_value = "web")]
+    pub prefer: String,
 }
 
 #[derive(Args, Debug)]
@@ -393,8 +396,8 @@ pub struct SshOpts {
     /// Extra option for ssh, e.g. --ssh-opt "-L 8080:localhost:80" (repeatable)
     #[arg(long = "ssh-opt", allow_hyphen_values = true)]
     pub ssh_opt: Vec<String>,
-    /// How to reach Telepy: web = its web port, so Telepy sees your real address (default); ssh = its SSH port
-    #[arg(long, value_parser = ["web", "ssh"], default_value = "web", env = "TELEPY_SSH_VIA")]
+    /// How to reach Telepy: web = its web port, so Telepy sees your real address (default); ssh = its SSH port; auto = the SSH port, else the web port without asking
+    #[arg(long, value_parser = ["web", "ssh", "auto"], default_value = "web", env = "TELEPY_SSH_VIA")]
     pub via: String,
     /// When the web port can't be reached: ask, always or never fall back to the SSH port (overrides `telepy config fallback`)
     #[arg(long, value_parser = ["ask", "always", "never"], env = "TELEPY_SSH_FALLBACK")]
@@ -448,8 +451,8 @@ pub struct RsyncArgs {
     /// Extra option for ssh, e.g. --ssh-opt "-o ServerAliveInterval=30" (repeatable)
     #[arg(long = "ssh-opt", allow_hyphen_values = true)]
     pub ssh_opt: Vec<String>,
-    /// How to reach Telepy: web = its web port, so Telepy sees your real address (default); ssh = its SSH port
-    #[arg(long, value_parser = ["web", "ssh"], default_value = "web", env = "TELEPY_SSH_VIA")]
+    /// How to reach Telepy: web = its web port, so Telepy sees your real address (default); ssh = its SSH port; auto = the SSH port, else the web port without asking
+    #[arg(long, value_parser = ["web", "ssh", "auto"], default_value = "web", env = "TELEPY_SSH_VIA")]
     pub via: String,
     /// When the web port can't be reached: ask, always or never fall back to the SSH port
     #[arg(long, value_parser = ["ask", "always", "never"], env = "TELEPY_SSH_FALLBACK")]
@@ -512,8 +515,8 @@ pub enum ConfigAction {
         /// Write to this file instead of ~/.ssh/config
         #[arg(long, value_hint = clap::ValueHint::FilePath)]
         file: Option<PathBuf>,
-        /// How these blocks reach Telepy: ssh = its SSH port (default, as the web dialog writes them); web = its web port, carried by telepy itself (no python3), for networks that only let HTTPS out
-        #[arg(long, value_parser = ["ssh", "web"], default_value = "ssh")]
+        /// How these blocks reach Telepy: ssh = its SSH port (default, as the web dialog writes them); auto = the SSH port, and the web port when it doesn't answer; web = the web port first. auto and web are carried by telepy itself (no python3)
+        #[arg(long, value_parser = ["ssh", "auto", "web"], default_value = "ssh")]
         via: String,
         /// With --via web: when the web port can't be reached, ask, always or never use the SSH port; left out, the choice saved by `telepy config fallback` applies when ssh connects
         #[arg(long, value_parser = ["ask", "always", "never"], requires = "via")]
@@ -1046,7 +1049,10 @@ fn run_command(cli: Cli) -> Result<i32> {
         // 範例在 binary 裡，不用登入。/ The examples are built in: no sign-in needed.
         Cmd::Examples(a) => examples::run(&a.query, a.output, &command()),
         // ssh 執行的 ProxyCommand：不用登入（網址與退回的設定都在參數裡）。/ Run by ssh; everything it needs is in its arguments.
-        Cmd::Carrier(a) => carrier::run(&a.url, a.tcp.as_deref(), a.fallback.as_deref().and_then(prefs::Fallback::parse).unwrap_or_else(|| prefs::fallback(&a.server)), &a.server),
+        Cmd::Carrier(a) => match (a.prefer.as_str(), a.tcp.as_deref()) {
+            ("ssh", Some(tcp)) => carrier::run_ssh_first(&a.url, tcp),
+            _ => carrier::run(&a.url, a.tcp.as_deref(), a.fallback.as_deref().and_then(prefs::Fallback::parse).unwrap_or_else(|| prefs::fallback(&a.server)), &a.server),
+        },
         // sudo 跑的特權部分：不用登入（root 沒有你的登入資料，需要的都在參數裡）。/ Run under sudo: everything it needs is in its arguments.
         Cmd::VpnHelper(a) => vpn_helper(&a),
         Cmd::VpnService(a) => vpn_service_cmd(&a.action),
@@ -1673,7 +1679,7 @@ fn write_ssh_config(api: &Api, raw: &str, opts: &SshOpts) -> Result<Prepared> {
     std::fs::write(&kh, s(&cfg, "known_hosts"))?;
     let file = dir.join(format!("{}.conf", alias));
     let identity = opts.identity.as_ref().map(|p| sshcfg::config_path(p));
-    let proxy = if opts.via == "web" { carrier_command(api, &cfg, opts)? } else { None };
+    let proxy = if opts.via == "ssh" { None } else { carrier_command(api, &cfg, opts)? };
     let server_alias = sshcfg::server_alias(&cfg).to_string();
     let text = sshcfg::standalone(&stanzas, &sshcfg::config_path(&file), &sshcfg::config_path(&kh), identity.as_deref(), proxy.as_deref().map(|c| (server_alias.as_str(), c)));
     std::fs::write(&file, text)?;
@@ -1694,7 +1700,7 @@ fn carrier_command(api: &Api, cfg: &Value, opts: &SshOpts) -> Result<Option<Stri
     let Some((url, tcp)) = carrier_target(cfg) else { return Ok(None) };
     let fallback = opts.fallback.as_deref().and_then(prefs::Fallback::parse).unwrap_or_else(|| prefs::fallback(&api.server));
     let exe = std::env::current_exe().context("where is telepy?")?;
-    Ok(Some(sshcfg::carrier_command(&sshcfg::config_path(&exe), &url, tcp.as_deref(), Some(fallback.as_str()), &api.server)))
+    Ok(Some(sshcfg::carrier_command(&sshcfg::config_path(&exe), &url, tcp.as_deref(), Some(fallback.as_str()), opts.via == "auto", &api.server)))
 }
 
 /// carrier 要連的地方：(網頁 port 的 WebSocket 網址, SSH 的 port `主機:port`)。伺服器太舊、沒給 `ws_url` 就是 None。
@@ -3635,10 +3641,13 @@ fn config(api: &Api, a: ConfigArgs) -> Result<()> {
     }
     // --via web：伺服器那一跳交給 `telepy _carrier`（跟 `telepy ssh` 同一個），沒寫 --fallback 就連線時讀存的設定。
     // --via web: the server hop goes to `telepy _carrier` (as for `telepy ssh`); without --fallback the saved choice applies.
-    let web = via == "web";
+    let web = via != "ssh";
+    if via == "auto" && fallback.is_some() {
+        bail!("--via auto never asks: it uses the web port whenever the SSH port doesn't answer. Leave out --fallback.");
+    }
     if web {
         let (url, tcp) = carrier.ok_or_else(|| anyhow!("This Telepy server is too old to be reached through its web port; leave out --via web."))?;
-        let cmd = sshcfg::carrier_command(&exe_for_config()?, &url, tcp.as_deref(), fallback.as_deref(), &api.server);
+        let cmd = sshcfg::carrier_command(&exe_for_config()?, &url, tcp.as_deref(), fallback.as_deref(), via == "auto", &api.server);
         stanzas = sshcfg::with_server_proxy(&stanzas, &server, &cmd);
     }
     if print {
@@ -3676,7 +3685,9 @@ fn config(api: &Api, a: ConfigArgs) -> Result<()> {
     }
     let aliases: Vec<&str> = stanzas.iter().map(|s| s.alias.as_str()).filter(|a| *a != server && !done.kept.iter().any(|k| k == a)).collect();
     ui::say(ui::Mark::Ok, &format!("Wrote {} host(s) to {}: {}. Connect with: ssh {}", aliases.len(), target.display(), aliases.join(", "), aliases.first().unwrap_or(&"")));
-    if web {
+    if via == "auto" {
+        ui::say(ui::Mark::Ok, "They try Telepy's SSH port first and use its web port when that doesn't answer, carried by telepy itself.");
+    } else if web {
         let when = match fallback.as_deref() {
             Some("always") => "uses the SSH port".to_string(),
             Some("never") => "fails".to_string(),
@@ -4519,7 +4530,11 @@ fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
     add(HERE, passed(writable), "ssh config dir", dir.display().to_string());
     if let Some(url) = &server_url {
         // `telepy ssh` 經網頁 port 連 Telepy；連不到時怎麼辦。/ `telepy ssh` rides the web port; what happens when it can't.
-        let via = std::env::var("TELEPY_SSH_VIA").ok().filter(|v| v == "ssh").map(|_| "the SSH port (TELEPY_SSH_VIA)").unwrap_or("the web port");
+        let via = match std::env::var("TELEPY_SSH_VIA").ok().as_deref() {
+            Some("ssh") => "the SSH port (TELEPY_SSH_VIA)",
+            Some("auto") => "the SSH port, else the web port (TELEPY_SSH_VIA)",
+            _ => "the web port",
+        };
         add(HERE, Good, "ssh way in", format!("{via}; if the web port can't be reached: {} (telepy config fallback)", prefs::fallback(url).as_str()));
     }
     // `telepy vpn` 怎麼拿管理員權限，以及（有裝的話）VPN 服務的狀況。只在選過或裝過時列出。
@@ -5766,9 +5781,12 @@ mod tests {
         assert_eq!(via(&["telepy", "config", "install", "--all"]), ("ssh".to_string(), None));
         assert_eq!(via(&["telepy", "config", "install", "box", "--via", "web"]), ("web".to_string(), None));
         assert_eq!(via(&["telepy", "config", "install", "--all", "--via", "web", "--fallback", "always"]), ("web".to_string(), Some("always".to_string())));
+        assert_eq!(via(&["telepy", "config", "install", "--all", "--via", "auto"]), ("auto".to_string(), None));
         assert!(Cli::try_parse_from(["telepy", "config", "install", "--all", "--via", "carrier-pigeon"]).is_err());
         let Cmd::Carrier(a) = Cli::try_parse_from(["telepy", "_carrier", "--url", "wss://t/ws/gateway/", "--server", "https://t"]).unwrap().command else { panic!("not _carrier") };
-        assert_eq!(a.fallback, None);
+        assert_eq!((a.fallback, a.prefer.as_str()), (None, "web"));
+        let Cmd::Carrier(a) = Cli::try_parse_from(["telepy", "_carrier", "--url", "wss://t/ws/gateway/", "--tcp", "t:22", "--prefer", "ssh", "--server", "https://t"]).unwrap().command else { panic!("not _carrier") };
+        assert_eq!(a.prefer, "ssh");
     }
 
     #[test]

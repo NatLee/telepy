@@ -178,10 +178,10 @@ pub const EXAMPLES: &[Example] = &[
         id: "configInstallWeb",
         topic: "everyday",
         title: "Open a device in VS Code or VSCodium",
-        note: "Remote-SSH (VS Code) or Open Remote - SSH (VSCodium) then lists every device. --via web reaches Telepy through its web port with telepy itself as the carrier, so it works where only HTTPS gets out and needs no python3.",
-        lines: &["telepy config install --all --via web"],
+        note: "Remote-SSH (VS Code) or Open Remote - SSH (VSCodium) then lists every device. --via auto tries Telepy's SSH port first and uses its web port when that doesn't answer, with telepy itself as the carrier: no python3 needed, and it still works where only HTTPS gets out.",
+        lines: &["telepy config install --all --via auto"],
         needs: &["tunnels:read", "ssh-key"],
-        output: &["\u{1b}[32m✓\u{1b}[0m Wrote 2 host(s) to ~/.ssh/config: office-pi, nas-box. Connect with: ssh office-pi", "\u{1b}[32m✓\u{1b}[0m They reach Telepy through its web port, carried by telepy itself; when that can't be reached, ssh does what `telepy config fallback` says (ask now)."],
+        output: &["\u{1b}[32m✓\u{1b}[0m Wrote 2 host(s) to ~/.ssh/config: office-pi, nas-box. Connect with: ssh office-pi", "\u{1b}[32m✓\u{1b}[0m They try Telepy's SSH port first and use its web port when that doesn't answer, carried by telepy itself."],
     },
     Example {
         id: "configTidy",

@@ -14,7 +14,7 @@
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
-use telepy_carrier::{connect_ws, relay_tcp, relay_ws, split_host_port, tcp_connect, ws_endpoint, Proxy};
+use telepy_carrier::{connect_link, connect_ws, relay_tcp, relay_ws, split_host_port, tcp_connect, ws_endpoint, Link, Proxy};
 
 use crate::prefs::{self, Fallback};
 
@@ -137,6 +137,44 @@ pub fn run(url: &str, tcp: Option<&str>, fallback: Fallback, server: &str) -> Re
             std::process::exit(0);
         }
         Ok(255)
+    })
+}
+
+/// SSH 的 port 優先（`telepy config install --via auto`、`telepy ssh --via auto`）：先連 SSH 的 port，看到 gateway 的
+/// banner 才算；不通就走網頁 port，不必問——網頁 port 那邊 Telepy 看得到你真正的位址，沒有少什麼。用的是裝置端
+/// `telepy-carrier` 同一套（`connect_link`）：網頁 port 走通過，接下來 30 分鐘先試它，不用每次等 SSH 的 port 逾時。
+/// 走 SSH 的 port 時什麼都不說；改走網頁 port 時在 stderr 說一聲為什麼（終端機看得到，編輯器記在它的 log）。
+/// 跟裝置端不同：連上網頁 port 之後不會因為 SSH 的 port 回來就切斷——那會斷掉編輯器正在用的連線。
+/// The SSH port first (`telepy config install --via auto`, `telepy ssh --via auto`): the SSH port counts once the
+/// gateway's banner arrives; otherwise the web port, without asking, since nothing is lost there (Telepy sees your real
+/// address on the web port). The same policy as the device's `telepy-carrier` (`connect_link`): once the web port
+/// worked it is tried first for 30 minutes, so the SSH port's timeout isn't paid on every connection. Silent on the SSH
+/// port; on the web port one stderr line says why (a terminal shows it, an editor keeps it in its log). Unlike the
+/// device, a web-port connection is never cut when the SSH port comes back: that would drop an editor's session.
+pub fn run_ssh_first(url: &str, tcp: &str) -> Result<i32> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    rt.block_on(async move {
+        let ws_host = ws_endpoint(url).map(|(h, _, _)| h).unwrap_or_default();
+        let proxy = Proxy::from_env(&ws_host);
+        let note = |m: &str| {
+            if m.contains("web port") {
+                eprintln!("telepy: {m}");
+            }
+        };
+        match connect_link(Some(tcp), Some(url), proxy.as_ref(), &note).await {
+            Ok(Link::Ssh(stream, seen)) => {
+                relay_tcp(stream, &seen).await;
+                std::process::exit(0);
+            }
+            Ok(Link::Web(ws)) => {
+                relay_ws(*ws).await;
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("telepy: can't reach Telepy: {e:#}");
+                Ok(255)
+            }
+        }
     })
 }
 
