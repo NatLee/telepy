@@ -8916,6 +8916,8 @@ export const en = {
     "carriers.info.p4": "Nothing is downloaded before a device needs it. Every update, and an automatic update that fails, goes into the audit log, to every admin and to site-wide webhooks.",
     "siteSettings.carrier_auto_update.label": "Keep device carriers up to date",
     "siteSettings.carrier_auto_update.description": "Once a day, ask the release page for a newer telepy-carrier (the helper devices use for the web port) and replace older copies on this server in the background. Every admin is told what changed. Nothing is fetched until a device has needed a carrier, and hand-placed copies are left alone. Off: carriers change only from Server health → Device carriers or telepy-server fetch-carriers.",
+    "siteSettings.carrier_user_agent.label": "Device carrier user agent",
+    "siteSettings.carrier_user_agent.description": "The User-Agent a device's carrier (telepy-carrier or its python3 twin) sends when it reaches Telepy through the web port, on the WebSocket and on an HTTP proxy's CONNECT. Blank = an ordinary desktop Chrome, which proxies and firewalls that only read the User-Agent treat as normal browsing. If a company proxy only lets one string through, enter it here (one line, ASCII only). The TLS fingerprint stays the carrier's own, so services that check it (Cloudflare's bot detection, for one) can still tell it is not a browser. Reaches devices that join or switch how they connect after the change.",
     "logs.event.carriers_updated": "Device carriers updated",
     "logs.event.carriers_update_failed": "Device carrier update failed",
     "logs.event.datasets_updated": "IP and vendor data updated",

@@ -27,6 +27,10 @@ pub struct SiteSettings {
     pub lan_scan_user_agent: String,
     /// 裝置載體（telepy-carrier）每天檢查新版、自動換掉舊的。/ Keep the cached device carriers current every day.
     pub carrier_auto_update: bool,
+    /// 裝置載體走網頁 port 時帶的 User-Agent；空白 = 載體自己的預設（一般的桌面 Chrome）。新裝或切換的裝置才會用到。
+    /// The User-Agent device carriers send on the web port; blank = the carrier's own default (an ordinary desktop
+    /// Chrome). Reaches devices set up or switched after the change.
+    pub carrier_user_agent: String,
     /// 裝置代理的總開關（預設關）。/ The device proxy's switch (off by default).
     pub proxy_enabled: bool,
     /// 一個憑證經一條通道同時最多幾條代理連線。/ Proxy connections one credential may hold at once through one tunnel.
@@ -132,6 +136,7 @@ pub const FIELDS: &[&str] = &[
     "device_ip_lookup_url",
     "lan_scan_user_agent",
     "carrier_auto_update",
+    "carrier_user_agent",
     "proxy_enabled",
     "proxy_max_connections",
     "proxy_max_sessions",
@@ -187,7 +192,7 @@ pub const FIELDS: &[&str] = &[
 const COLS: &str = "id, allow_registration, valid_register_domains, remote_browser_session_idle_timeout, \
     remote_browser_max_sessions, remote_browser_geometry, remote_browser_ssh_timeout, remote_browser_ssh_attempts, \
     remote_browser_kasm_create_timeout, remote_browser_homepage, remote_browser_language, ai_session_idle_timeout, \
-    ai_session_max_lifetime, ai_max_sessions_per_user, lan_scan_enabled, device_ip_lookup_url, lan_scan_user_agent, carrier_auto_update, proxy_enabled, proxy_max_connections, proxy_max_sessions, datasets_auto_update, notify_user_webhooks, notify_private_targets, notify_max_webhooks, user_key_max_days, api_token_max_days, api_token_allow_never, machine_token_allow_never, api_call_rows_per_credential, api_call_rows_total, api_call_hourly_days, \
+    ai_session_max_lifetime, ai_max_sessions_per_user, lan_scan_enabled, device_ip_lookup_url, lan_scan_user_agent, carrier_auto_update, carrier_user_agent, proxy_enabled, proxy_max_connections, proxy_max_sessions, datasets_auto_update, notify_user_webhooks, notify_private_targets, notify_max_webhooks, user_key_max_days, api_token_max_days, api_token_allow_never, machine_token_allow_never, api_call_rows_per_credential, api_call_rows_total, api_call_hourly_days, \
     desktop_enabled, desktop_max_sessions, desktop_session_idle_timeout, desktop_clipboard, desktop_max_resolution, desktop_file_transfer, mfa_require_totp, mfa_require_passkey, recording_retention_days, command_approval_timeout, signin_lifetime, signin_access_lifetime, signin_max_failures, signin_lockout_minutes, terminal_detach_max_secs, \
     signin_page_style, signin_oauth_style, signin_page_message, signin_cli_style, signin_consent_style, \
     client_ip_hops, client_ip_header, client_ip_cloudflare, server_device_probe, \

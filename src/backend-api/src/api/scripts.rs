@@ -348,6 +348,11 @@ async fn render_for(
     let service_key = Some(crate::ssh::tunnel_keys::ensure(state, t.id).await?);
     let gateway_keys = state.gateway.host_public_keys();
     let install_id = db::device_install::ensure(&state.db, t.id).await?;
+    // 網站設定的載體 User-Agent，只有走網頁 port 的腳本用得到。/ The site's carrier User-Agent, for web-port scripts only.
+    let user_agent = match &ws {
+        Some(_) => crate::carriers::device_user_agent(&db::settings::get_solo(&state.db).await?.carrier_user_agent),
+        None => None,
+    };
     let ctx = ScriptContext {
         host_friendly_name: &t.host_friendly_name,
         server_domain: domain,
@@ -359,7 +364,7 @@ async fn render_for(
         key_path,
         telepy_public_key: service_key.as_deref(),
         gateway_host_keys: &gateway_keys,
-        ws: ws.as_ref().map(|(url, client_url, carrier_url, tcp)| scripts::WsCarrier { url, client_url, carrier_url, tcp: tcp.as_deref() }),
+        ws: ws.as_ref().map(|(url, client_url, carrier_url, tcp)| scripts::WsCarrier { url, client_url, carrier_url, tcp: tcp.as_deref(), user_agent: user_agent.as_deref() }),
         install_id: &install_id,
     };
     scripts::render_script(kind, &ctx).map_err(ApiError::bad_request)

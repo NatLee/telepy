@@ -521,6 +521,17 @@ async fn user_keys_settings_and_admin_users() {
     assert_eq!(r2.json["values"]["lan_scan_user_agent"], "curl/8.7.1");
     let r2 = app.post("/api/site/settings", Some(&admin), json!({"lan_scan_user_agent": ""})).await;
     assert_eq!(r2.json["values"]["lan_scan_user_agent"], "");
+    // 裝置載體的 User-Agent：同一套規則；留空 = 載體自己的預設（同一串桌面 Chrome）。
+    // The device carriers' User-Agent: the same rules; blank = the carriers' own default (the same desktop Chrome).
+    assert_eq!(r.json["values"]["carrier_user_agent"], "");
+    assert_eq!(r.json["meta"]["carrier_user_agent"]["default"], r.json["meta"]["lan_scan_user_agent"]["default"]);
+    let r2 = app.post("/api/site/settings", Some(&admin), json!({"carrier_user_agent": "Acme\r\nX-Extra: 1"})).await;
+    assert_eq!(r2.status, StatusCode::BAD_REQUEST, "{}", r2.text);
+    assert!(r2.json["carrier_user_agent"].is_array(), "{}", r2.text);
+    let r2 = app.post("/api/site/settings", Some(&admin), json!({"carrier_user_agent": " Corp-Allowed/3.1 (x) "})).await;
+    assert_eq!(r2.json["values"]["carrier_user_agent"], "Corp-Allowed/3.1 (x)");
+    let r2 = app.post("/api/site/settings", Some(&admin), json!({"carrier_user_agent": ""})).await;
+    assert_eq!(r2.json["values"]["carrier_user_agent"], "");
     assert_eq!(r.json["meta"]["ai_max_sessions_per_user"]["type"], "integer");
 
     // logs: no gateway events yet → 200 with an empty string

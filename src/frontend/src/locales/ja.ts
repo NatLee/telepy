@@ -8898,6 +8898,8 @@ export const ja: Record<TranslationKey, string> = {
     "carriers.info.p4": "デバイスが必要とするまで何もダウンロードしません。更新のたび、および失敗した自動更新は、監査ログに残り、すべての管理者とサイト全体の webhook に通知されます。",
     "siteSettings.carrier_auto_update.label": "デバイスのキャリアを最新に保つ",
     "siteSettings.carrier_auto_update.description": "1 日 1 回、新しい telepy-carrier（デバイスが Web ポートで使うヘルパー）がないかリリースページを確認し、このサーバーにある古いものをバックグラウンドで置き換えて、変更内容をすべての管理者に通知します。まだどのデバイスもキャリアを使っていなければ何も取得せず、手で置いたものもそのままです。オフにすると「サーバーの状態 → デバイスのキャリア」か telepy-server fetch-carriers のときだけ更新します。",
+    "siteSettings.carrier_user_agent.label": "デバイスのキャリアの User-Agent",
+    "siteSettings.carrier_user_agent.description": "デバイスが Web ポート経由で Telepy に接続するとき、キャリア（telepy-carrier または python3 版）が WebSocket と HTTP プロキシの CONNECT に付ける User-Agent です。空欄 = 一般的なデスクトップ版 Chrome で、User-Agent だけを見るプロキシやファイアウォールからは普通の閲覧に見えます。社内プロキシが特定の文字列しか通さない場合は、その文字列を入れてください（1 行、ASCII のみ）。TLS のフィンガープリントはキャリア自身のままなので、それを見るサービス（Cloudflare のボット検出など）にはブラウザーでないことが分かります。変更後に参加した、または接続方法を切り替えたデバイスから使われます。",
     "logs.event.carriers_updated": "デバイスのキャリアを更新",
     "logs.event.carriers_update_failed": "デバイスのキャリアの更新に失敗",
     "logs.event.datasets_updated": "IP とベンダーのデータを更新",

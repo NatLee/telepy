@@ -1167,6 +1167,10 @@ main() {
     GATEWAY_PORT=$(value GATEWAY_PORT)
     GATEWAY_USER=$(value GATEWAY_USER)
     WS_URL=$(value WS_URL)
+    # The site's User-Agent for the web port (older servers send none = the carrier's own, an ordinary browser's).
+    # It arrives %XX-encoded, so it needs no quoting in a wrapper, a unit or a loop; anything else is ignored.
+    CARRIER_UA=$(value CARRIER_UA || true)
+    case "$CARRIER_UA" in *[!A-Za-z0-9%._~/:+,=-]*) warn "ignoring an unexpected User-Agent from Telepy"; CARRIER_UA="" ;; esac
     GW_HOST_KEYS=$(values HOST_KEY)
     case "$GATEWAY_PORT" in ""|*[!0-9]*) die "unexpected answer from Telepy (gateway port)" ;; esac
     case "$GATEWAY_HOST$GATEWAY_USER" in ""|*[!A-Za-z0-9._-]*) die "unexpected answer from Telepy (gateway host)" ;; esac
@@ -1201,6 +1205,10 @@ main() {
     [ "$VIA_WEB" -eq 2 ] && WS_ARGS="--tcp $GATEWAY_HOST:$GATEWAY_PORT $WS_URL"
     WS_PROXY=""
     [ -z "${HTTPS_PROXY:-${https_proxy:-}}" ] || WS_PROXY="--proxy ${HTTPS_PROXY:-$https_proxy} "
+    # The wrapper exports the site's User-Agent: a carrier older than the setting ignores the variable, never fails on it.
+    WS_ENV=""
+    [ -z "$CARRIER_UA" ] || WS_ENV="export TELEPY_USER_AGENT=$CARRIER_UA
+"
     if [ "$VIA_WEB" -ne 0 ]; then
         case "$WS_URL" in
             # The built-in client is its own carrier (downloaded and checked already).
@@ -1221,6 +1229,15 @@ main() {
         [ "$VIA_WEB" -eq 1 ] && BI_NET="--ws $WS_URL"
         [ "$VIA_WEB" -eq 2 ] && BI_NET="--server $GATEWAY_HOST:$GATEWAY_PORT --ws $WS_URL"
         [ -z "${HTTPS_PROXY:-${https_proxy:-}}" ] || BI_PROXY="--proxy ${HTTPS_PROXY:-$https_proxy}"
+        # The site's User-Agent rides with the proxy choice (the probe and the service get both), only when this
+        # binary knows the option: an unknown one would stop the tunnel.
+        if [ -n "$CARRIER_UA" ]; then
+            if "$SSH_BIN" tunnel --help 2>&1 | grep -q -- '--user-agent'; then
+                BI_PROXY="$BI_PROXY --user-agent $CARRIER_UA"
+            else
+                note "this built-in client predates the site's User-Agent setting: it sends its own"
+            fi
+        fi
         if [ "$VIA_WEB" -eq 2 ]; then
             note "transport: automatic, the SSH port $GATEWAY_HOST:$GATEWAY_PORT first, else the web port ($WS_URL), chosen by the built-in client${WS_PROXY:+; via the proxy ${HTTPS_PROXY:-$https_proxy}}"
         else
@@ -1228,7 +1245,7 @@ main() {
         fi
     elif [ "$VIA_WEB" -ne 0 ]; then
         WS_SH="$TMP/telepy-ws.sh"
-        printf '#!/bin/sh\nexec %s %s%s\n' "$WS_CMD" "$WS_PROXY" "$WS_ARGS" > "$WS_SH"
+        printf '#!/bin/sh\n%sexec %s %s%s\n' "$WS_ENV" "$WS_CMD" "$WS_PROXY" "$WS_ARGS" > "$WS_SH"
         chmod 700 "$WS_SH"
         PROXY_OPT="-o ProxyCommand=$WS_SH "
         PROXY_J="-J $WS_SH"
@@ -1527,7 +1544,7 @@ main() {
                 WS_CMD="$PYTHON $WS_PY_FINAL"; WS_FILES=$WS_PY_FINAL ;;
         esac
         if [ "$VIA_WEB" -eq 2 ]; then WS_COMMENT="the SSH port first, a WebSocket on the web port when that is blocked"; else WS_COMMENT="carry ssh inside a WebSocket to the web port"; fi
-        printf '#!/bin/sh\n# Telepy tunnel %s: %s (%s).\nexec %s %s%s\n' "$INSTALL_ID" "$WS_COMMENT" "$CARRIER_DESC" "$WS_CMD" "$WS_PROXY" "$WS_ARGS" > "$WS_SH_FINAL"
+        printf '#!/bin/sh\n# Telepy tunnel %s: %s (%s).\n%sexec %s %s%s\n' "$INSTALL_ID" "$WS_COMMENT" "$CARRIER_DESC" "$WS_ENV" "$WS_CMD" "$WS_PROXY" "$WS_ARGS" > "$WS_SH_FINAL"
         chmod 700 "$WS_SH_FINAL"
         [ "$IS_ROOT" -eq 1 ] && chown "$TARGET_USER:$TARGET_GROUP" "$WS_FILES" "$WS_SH_FINAL"
         WS_SH=$WS_SH_FINAL

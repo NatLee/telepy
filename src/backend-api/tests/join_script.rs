@@ -200,7 +200,10 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
         let auto_dir = dir.join("ssh-auto");
         let pi_port = pi.port.to_string();
         let auto_args = ["--ssh-port", &pi_port, "--authorized-keys", auth_keys.to_str().unwrap(), "--service", "loop", "--ssh-dir", auto_dir.to_str().unwrap(), "--auto"];
+        // 網站設定的載體 User-Agent 進包裝腳本（export，舊載體忽略）。/ The site's carrier User-Agent goes into the wrapper.
+        app.post("/api/site/settings", Some(&lab.admin_token), json!({"carrier_user_agent": "Corp-Allowed/3.1 (lab; x)"})).await;
         let r = run_script(&script, &bin, &[&["--token", &token2][..], &auto_args[..]].concat());
+        app.post("/api/site/settings", Some(&lab.admin_token), json!({"carrier_user_agent": ""})).await;
         assert_eq!(r.status, 0, "{}", r.out);
         assert!(r.out.contains("login verified         yes") && r.out.contains("the tunnel will connect through ws://"), "{}", r.out);
         let names: Vec<String> = std::fs::read_dir(&auto_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -221,6 +224,7 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
         }
         let wrapper = std::fs::read_to_string(auto_dir.join(names.iter().find(|n| n.ends_with("-ws.sh")).unwrap())).unwrap();
         assert!(wrapper.contains(&format!("--tcp 127.0.0.1:{} ws://", lab.gw_port)), "{wrapper}");
+        assert!(wrapper.contains("\nexport TELEPY_USER_AGENT=Corp-Allowed/3.1%20%28lab%3B%20x%29\nexec "), "{wrapper}");
         let uninstall2 = auto_dir.join(names.iter().find(|n| n.ends_with("-uninstall.sh")).unwrap());
         assert_eq!(run_script(&uninstall2, &bin, &[]).status, 0);
     }
@@ -314,6 +318,13 @@ async fn without_any_ssh_client_the_join_uses_the_built_in_one() {
         assert!(!r.out.contains("compat mode"), "{}", r.out);
     }
     assert!(!ssh_dir.exists(), "--check writes nothing");
+    // 網站設定的 User-Agent：這個內建 client 認得 --user-agent，經載體的探測照樣通。
+    // The site's User-Agent: this built-in client knows --user-agent, and the probe through it still works.
+    app.post("/api/site/settings", Some(&lab.admin_token), json!({"carrier_user_agent": "Corp-Allowed/3.1 (lab; x)"})).await;
+    let r = run_with_path(&script, &path, &[&["--check", "--auto"][..], &common_args[..]].concat());
+    app.post("/api/site/settings", Some(&lab.admin_token), json!({"carrier_user_agent": ""})).await;
+    assert_eq!(r.status, 0, "{}", r.out);
+    assert!(r.out.contains("handshake completed") && !r.out.contains("predates the site's User-Agent"), "{}", r.out);
     // 指定 OpenSSH 卻沒有：說清楚。/ Asking for OpenSSH without one says so.
     let r = run_with_path(&script, &path, &[&["--check", "--client", "openssh"][..], &common_args[..]].concat());
     assert!(r.status != 0 && r.out.contains("no OpenSSH client found"), "{}", r.out);

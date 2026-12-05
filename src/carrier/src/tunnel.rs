@@ -91,6 +91,8 @@ pub struct TunnelArgs {
     pub ws: Option<String>,
     pub proxy: Option<String>,
     pub no_proxy: bool,
+    /// `--user-agent`（還沒解開 `%XX`）。/ `--user-agent`, `%XX` escapes not decoded yet.
+    pub user_agent: Option<String>,
     pub host_keys: Vec<String>,
     pub known_hosts: Vec<PathBuf>,
     pub forward: Forward,
@@ -109,6 +111,7 @@ impl Default for TunnelArgs {
             ws: None,
             proxy: None,
             no_proxy: false,
+            user_agent: None,
             host_keys: Vec::new(),
             known_hosts: Vec::new(),
             forward: Forward::default(),
@@ -124,6 +127,7 @@ pub const TUNNEL_USAGE: &str = "telepy-carrier tunnel: run a device's reverse tu
 usage: telepy-carrier tunnel --identity KEY (--host-key 'TYPE BASE64' | --known-hosts FILE)\n\
                              [--server HOST:PORT] [--ws wss://HOST/ws/gateway/] [--forward [0:]HOST:PORT]\n\
                              [--proxy http://[user:pass@]host:port | --no-proxy] [--keepalive SECS] [--user telepy]\n\
+                             [--user-agent UA]\n\
        telepy-carrier tunnel --probe [--host-key … | --known-hosts …] [--server …] [--ws …]\n\
        telepy-carrier keygen [-C COMMENT] FILE\n\n\
   --identity KEY      the tunnel's private key (OpenSSH format, no passphrase; `telepy-carrier keygen` makes one)\n\
@@ -138,6 +142,8 @@ usage: telepy-carrier tunnel --identity KEY (--host-key 'TYPE BASE64' | --known-
                       this tunnel's own port from the key)\n\
   --proxy URL         go through this HTTP proxy (CONNECT); without it HTTPS_PROXY / ALL_PROXY and NO_PROXY apply\n\
   --no-proxy          ignore the proxy variables\n\
+  --user-agent UA     the User-Agent on the web port and the proxy's CONNECT (%XX escapes are decoded, so %20 is a\n\
+                      space); without it TELEPY_USER_AGENT, else an ordinary desktop Chrome's\n\
   --keepalive SECS    an SSH keepalive after SECS without traffic, the connection ends after 3 unanswered (default 30;\n\
                       0 = off)\n\
   --user NAME         the gateway login (default telepy)\n\
@@ -170,6 +176,7 @@ pub fn parse_tunnel_args<I: IntoIterator<Item = String>>(args: I) -> Result<Tunn
             "--server" | "--tcp" => t.server = Some(value("host:port")?),
             "--ws" => t.ws = Some(value("a ws:// or wss:// URL")?),
             "--proxy" => t.proxy = Some(value("a URL")?),
+            "--user-agent" => t.user_agent = Some(value("a string")?),
             "--host-key" => t.host_keys.push(value("a key line")?),
             "--known-hosts" => t.known_hosts.push(PathBuf::from(value("a file")?)),
             "--forward" => {
@@ -690,6 +697,9 @@ mod tests {
         let p = args(&["--probe", "--server", "h:1"]).unwrap();
         assert!(p.probe && p.identity.is_none());
         assert!(args(&["--help"]).unwrap().help);
+        let u = args(&["--probe", "--server", "h:1", "--user-agent", "Acme%2F1"]).unwrap();
+        assert_eq!(u.user_agent.as_deref(), Some("Acme%2F1"));
+        assert!(TUNNEL_USAGE.contains("--user-agent"), "the join script looks for it in --help");
         let w = args(&["--identity", "/k", "--host-key", ED, "--ws=wss://h/ws/gateway/", "--no-proxy", "--keepalive=0"]).unwrap();
         assert!(w.no_proxy && w.server.is_none() && w.keepalive == 0);
     }

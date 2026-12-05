@@ -263,6 +263,8 @@ The SSH inside is the same: your key, the pinned host key, the device's own sshd
 
 The SSH hop sends a keepalive every 30 s, so a proxy in front of the web port (a CDN, a load balancer) doesn't close an idle session.
 
+On the web port (and to an HTTP proxy's CONNECT) `telepy` sends an ordinary desktop Chrome User-Agent, so a proxy that only reads that header lets it through like a browser. Set `TELEPY_USER_AGENT` to send another string; `%20` and the like are decoded. The TLS handshake stays `telepy`'s own, so a service that fingerprints it still knows.
+
 ```sh
 telepy ssh box --via ssh                   # straight to Telepy's SSH port instead of the web port
 telepy config fallback always              # this server: use the SSH port without asking when the web port can't be reached

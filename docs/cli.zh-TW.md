@@ -263,6 +263,8 @@ telepy keys check box@pi --yes             # ……並把你的金鑰放上 box 
 
 SSH 那一段每 30 秒送一次 keepalive，所以網頁連接埠前面的代理（CDN、負載平衡器）不會把閒置的連線切掉。
 
+走網頁連接埠時（還有對 HTTP 代理送 CONNECT 時），`telepy` 帶的是一般桌面 Chrome 的 User-Agent，只看這個標頭的代理會把它當瀏覽器放行。要換成別的字串，就設 `TELEPY_USER_AGENT`；`%20` 這類寫法會先解開。TLS 握手仍是 `telepy` 自己的，會比對指紋的服務還是看得出來。
+
 ```sh
 telepy ssh box --via ssh                   # 不走網頁連接埠，直接連 Telepy 的 SSH 連接埠
 telepy config fallback always              # 這台伺服器：網頁連接埠連不上時，不必問就改走 SSH 連接埠

@@ -415,9 +415,11 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     let alias = match &switch {
         Some(sw) => {
             let (dest, port, alias) = gateway_route(state, &p.spec.dest, p.spec.port);
+            // 網站設定的載體 User-Agent，寫進新的包裝腳本。/ The site's carrier User-Agent, for the new wrapper.
+            let user_agent = crate::db::settings::get_solo(&state.db).await.ok().and_then(|s| crate::carriers::device_user_agent(&s.carrier_user_agent));
             let carrier = match sw.transport {
-                "auto" => Some(plan::RouteCarrier { args: format!("--tcp {}:{port} {}", dest.rsplit('@').next().unwrap_or(""), sw.ws_url), carrier_url: sw.carrier_url.clone(), program: crate::api::join::WS_CLIENT.to_string() }),
-                "websocket" => Some(plan::RouteCarrier { args: sw.ws_url.clone(), carrier_url: sw.carrier_url.clone(), program: crate::api::join::WS_CLIENT.to_string() }),
+                "auto" => Some(plan::RouteCarrier { args: format!("--tcp {}:{port} {}", dest.rsplit('@').next().unwrap_or(""), sw.ws_url), carrier_url: sw.carrier_url.clone(), program: crate::api::join::WS_CLIENT.to_string(), user_agent }),
+                "websocket" => Some(plan::RouteCarrier { args: sw.ws_url.clone(), carrier_url: sw.carrier_url.clone(), program: crate::api::join::WS_CLIENT.to_string(), user_agent }),
                 _ => None,
             };
             p.route = Some(plan::Route { dest, port, carrier });

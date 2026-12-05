@@ -51,6 +51,26 @@ const LOOP_EVERY: Duration = Duration::from_secs(3600);
 /// 啟動後等多久才第一次看（不拖慢啟動）。/ The first look waits this long after start.
 const FIRST_LOOK_AFTER: Duration = Duration::from_secs(120);
 
+/// 網站設定 `carrier_user_agent` 送到裝置的樣子：留空或不合規 = `None`（載體用自己的預設，一般的桌面 Chrome）；其餘
+/// 除了英數與 `-._~/:+,=` 之外都編成 `%XX`（空白、括號、分號、引號都是）。裝置的服務檔用空白切參數、迴圈與包裝腳本是
+/// sh，編過的值放在哪裡都不必加引號；載體與 python3 版收到時再解開。
+/// The `carrier_user_agent` site setting as it travels to devices: blank or invalid = `None` (the carrier's own default,
+/// an ordinary desktop Chrome); otherwise everything but letters, digits and `-._~/:+,=` becomes `%XX` (spaces,
+/// parentheses, semicolons, quotes). Device service files split arguments at spaces and loops / wrappers are sh, so the
+/// encoded value needs no quoting anywhere; the carrier and its python3 twin decode it.
+pub fn device_user_agent(setting: &str) -> Option<String> {
+    let ua = crate::lan::fingerprint::check_user_agent(setting).ok().filter(|s| !s.is_empty())?;
+    let mut out = String::with_capacity(ua.len() * 2);
+    for b in ua.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/:+,=".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    Some(out)
+}
+
 /// `v2.12.0` → (2, 12, 0)；`-rc.1` 之類的尾巴不看；看不懂 = None。/ A release tag as numbers; unparsable = None.
 pub fn parse_version(tag: &str) -> Option<(u64, u64, u64)> {
     let core = tag.trim().trim_start_matches('v').split(['-', '+']).next()?;
@@ -690,6 +710,21 @@ pub async fn announce(state: &AppState, run: &Run) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn device_user_agents_need_no_quoting() {
+        assert_eq!(device_user_agent(""), None);
+        assert_eq!(device_user_agent("   "), None);
+        assert_eq!(device_user_agent("a\nb"), None, "an invalid value never reaches a device");
+        assert_eq!(device_user_agent("Acme-Inventory/2.0").as_deref(), Some("Acme-Inventory/2.0"));
+        assert_eq!(device_user_agent(" Mozilla/5.0 (X11; Linux) 100% 'x' \"y\" $z `w` ").as_deref(), Some("Mozilla/5.0%20%28X11%3B%20Linux%29%20100%25%20%27x%27%20%22y%22%20%24z%20%60w%60"));
+        // python3 版的預設跟這裡、跟預編載體（它的 e2e 比對）是同一串。/ The python3 twin's default is the same string
+        // (the prebuilt carrier's e2e test compares its own).
+        assert!(crate::api::join::WS_CLIENT.contains(&format!("DEFAULT_USER_AGENT = \"{}\"\n", crate::lan::fingerprint::DEFAULT_USER_AGENT)));
+        let d = device_user_agent(crate::lan::fingerprint::DEFAULT_USER_AGENT).unwrap();
+        assert!(d.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~/:+,=%".contains(&b)), "{d}");
+    }
+
     use super::*;
 
     #[test]
