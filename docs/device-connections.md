@@ -252,6 +252,10 @@ Names from before the rule keep working. The generated config writes them as `Ho
 - When two servers both have a device with the same name, the install command checks which server the existing block's ProxyCommand goes through. If it is another server's, the block is kept, not overwritten, and the command lists the names it kept.
 - Give one of the servers a "Name prefix" (the personal setting `ssh_alias_prefix`, for example `work-` → `ssh work-pi`), and both can live side by side.
 
+### Where the blocks go
+
+The install command (and `telepy config install`) writes Telepy's blocks into `~/.ssh/telepy.conf` and puts one `Include telepy.conf` at the very top of `~/.ssh/config`. ssh keeps the first value it reads for each option, so a `Host *` with your own defaults at the end of the file can't override Telepy's host-key pinning or keepalive. The Include is added once, and one you wrote yourself before the first `Host` counts. Blocks an older version wrote into `~/.ssh/config` move to `telepy.conf` the next time you run it, and both files keep a `.bak`. VS Code's Remote - SSH lists the hosts from the included file too.
+
 ## Trusting the right machine
 
 A device can't tell Telepy users apart: it only sees a service key it trusts. So Telepy has to make sure of three things itself: the machine on the other end is the one it met before, it belongs to one account, and it trusts only its own tunnel's key.

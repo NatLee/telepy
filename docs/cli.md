@@ -285,11 +285,12 @@ The choice is saved per server in `<config dir>/prefs.json`, and `telepy config 
 To put Telepy's blocks into your own config, the way the web's SSH config dialog does:
 
 ```sh
-telepy config install box nas              # the web dialog's install command, done for you (~/.ssh/config, marked blocks, backup)
-telepy config install --all --print        # every tunnel you can use; print the blocks instead of writing (--file <path> writes elsewhere)
+telepy config install box nas              # the web dialog's install command, done for you (~/.ssh/telepy.conf, marked blocks, backups)
+telepy config install --all --print        # every tunnel you can use; print the blocks instead of writing
+telepy config install --all --file ~/.ssh/config   # into one file only, the way it worked before (nothing else touched)
 ```
 
-It keeps a `config.bak` and saves the host keys to `~/.ssh/telepy_known_hosts`. Like the web dialog, it leaves alone same-named devices that belong to another Telepy server. To have both, set a name prefix in the SSH config dialog ("Several Telepy servers on this computer?").
+The blocks go into `~/.ssh/telepy.conf`, and `~/.ssh/config` gets one `Include telepy.conf` at the very top, added once and left alone if you already have one there. ssh keeps the first value it reads, so your own `Host *` defaults further down can't override Telepy's host-key pinning or keepalive any more. Blocks an earlier version wrote into `~/.ssh/config` move over. It keeps `config.bak` and `telepy.conf.bak`, and saves the host keys to `~/.ssh/telepy_known_hosts`. Like the web dialog, it leaves alone same-named devices that belong to another Telepy server. To have both, set a name prefix in the SSH config dialog ("Several Telepy servers on this computer?").
 
 `config tidy` simplifies the config you already have:
 
@@ -533,7 +534,7 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy vpn-service [status\|install\|remove]` | The optional service that lets `telepy vpn` start without asking for admin rights; `status` (the default) says what is installed and in use | none |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | Show or choose how `telepy vpn` gets admin rights on this computer (`ask` = ask again at the next run; `touchid` on macOS only) | none |
 | `telepy vpn <target> [<network>…]` | Reach whole networks behind the device until Ctrl+C (TCP and DNS, names under `--dns-domain`, optionally from `--dns-server`; ping and UDP with `--carrier`); nothing runs on the device unless `--carrier`; reconnects by itself; needs admin rights, asked the way you chose | `tunnels:read` + your SSH key |
-| `telepy config install` | Put Telepy's blocks into `~/.ssh/config`; tunnels or `--all`, `--print`, `--file`, `--via auto` (SSH port, else the web port) or `--via web`, `--fallback` | `tunnels:read` |
+| `telepy config install` | Put Telepy's blocks into `~/.ssh/telepy.conf`, included at the top of `~/.ssh/config`; tunnels or `--all`, `--print`, `--file`, `--via auto` (SSH port, else the web port) or `--via web`, `--fallback` | `tunnels:read` |
 | `telepy config fallback` | Show or set what to do when the web port can't be reached: `ask`, `always`, `never` | — |
 | `telepy config tidy` | Simplify an ssh config; `--check`, `--wildcards`, `--yes`, `--file`; no sign-in needed | — |
 | `telepy exec <targets> -- <command>` | Run a command on one or more devices; `--label`, `--group`, `-u`, `--timeout` (default 60, at most 600), `--wait-approval`, `--json` | `ssh:exec` |

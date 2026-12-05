@@ -138,7 +138,7 @@ pub enum Cmd {
     Vpn(VpnArgs),
     /// A proxy on this computer whose connections leave from a device (HTTP proxy and SOCKS5 on 127.0.0.1): your own browser, curl or any tool then reaches the device's network and sites see its address; no SSH key, no admin rights; without a tunnel it lists the ones you may use
     Proxy(ProxyArgs),
-    /// Install Telepy's ssh config blocks into ~/.ssh/config (like the web's SSH config dialog)
+    /// Install Telepy's ssh config blocks (~/.ssh/telepy.conf, included from ~/.ssh/config, like the web's SSH config dialog)
     Config(ConfigArgs),
     /// Run a command on one or many devices through Telepy (command rules apply)
     Exec(ExecArgs),
@@ -501,7 +501,7 @@ pub struct ConfigArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ConfigAction {
-    /// Add (or refresh) the blocks for these tunnels in ~/.ssh/config
+    /// Add (or refresh) the blocks for these tunnels: in ~/.ssh/telepy.conf, included at the top of ~/.ssh/config
     Install {
         /// Tunnels (names or ids); omit with --all
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
@@ -512,7 +512,7 @@ pub enum ConfigAction {
         /// Print the blocks instead of writing them
         #[arg(long)]
         print: bool,
-        /// Write to this file instead of ~/.ssh/config
+        /// Write the blocks into this file only (for example ~/.ssh/config itself, as before); ~/.ssh/config is then left alone
         #[arg(long, value_hint = clap::ValueHint::FilePath)]
         file: Option<PathBuf>,
         /// How these blocks reach Telepy: ssh = its SSH port (default, as the web dialog writes them); auto = the SSH port, and the web port when it doesn't answer; web = the web port first. auto and web are carried by telepy itself (no python3)
@@ -3655,7 +3655,11 @@ fn config(api: &Api, a: ConfigArgs) -> Result<()> {
         return Ok(());
     }
     let ssh_home = creds::home_dir().join(".ssh");
-    let target = file.unwrap_or_else(|| ssh_home.join("config"));
+    // 沒給 --file：區塊寫進 ~/.ssh/telepy.conf，~/.ssh/config 最上面引它（網頁的安裝指令一樣）。給了：只寫那個檔，照舊。
+    // No --file: the blocks go to ~/.ssh/telepy.conf, included at the top of ~/.ssh/config (as the web's install
+    // command does). With --file: only that file, as before.
+    let split = file.is_none();
+    let target = file.unwrap_or_else(|| ssh_home.join(sshcfg::INCLUDED_FILE));
     if let Some(dir) = target.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -3666,25 +3670,46 @@ fn config(api: &Api, a: ConfigArgs) -> Result<()> {
         std::fs::write(&kh, sshcfg::merge_known_hosts(&std::fs::read_to_string(&kh).unwrap_or_default(), &known))?;
     }
     let existing = std::fs::read_to_string(&target).unwrap_or_default();
-    if !existing.is_empty() {
-        std::fs::write(target.with_extension("bak"), &existing)?;
-    }
-    let done = sshcfg::install_checked(&existing, &stanzas, &server, &legacy);
-    std::fs::write(&target, &done.text)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))?;
-    }
+    let (kept, shadowed, shadow_note) = if split {
+        let cfg_path = ssh_home.join("config");
+        let cfg = std::fs::read_to_string(&cfg_path).unwrap_or_default();
+        let r = sshcfg::install_split(&cfg, &existing, &stanzas, &server, &legacy);
+        // 有變才動 ~/.ssh/config（先留 config.bak）；telepy.conf 每次都寫（舊的留 telepy.conf.bak）。
+        // ~/.ssh/config is touched only when it changes (config.bak first); telepy.conf is written every time (the old one kept as telepy.conf.bak).
+        if r.config != cfg {
+            if !cfg.is_empty() {
+                std::fs::write(ssh_home.join("config.bak"), &cfg)?;
+            }
+            write_owner_only(&cfg_path, &r.config)?;
+        }
+        if !existing.is_empty() {
+            std::fs::write(ssh_home.join(format!("{}.bak", sshcfg::INCLUDED_FILE)), &existing)?;
+        }
+        write_owner_only(&target, &r.conf)?;
+        if r.include_added {
+            ui::say(ui::Mark::Ok, &format!("Added `Include {}` at the top of {}, so ssh reads Telepy's blocks before your own `Host *` defaults.", sshcfg::INCLUDED_FILE, tilde(&cfg_path)));
+        }
+        if !r.moved.is_empty() {
+            ui::say(ui::Mark::Ok, &format!("Moved {} Telepy block(s) out of {} into {} (the old file is kept as config.bak).", r.moved.len(), tilde(&cfg_path), tilde(&target)));
+        }
+        (r.kept, r.shadowed, format!("{} also has its own `Host {{}}` outside Telepy's blocks; ssh reads Telepy's first now ({} is included at the top).", tilde(&cfg_path), sshcfg::INCLUDED_FILE))
+    } else {
+        if !existing.is_empty() {
+            std::fs::write(target.with_extension("bak"), &existing)?;
+        }
+        let done = sshcfg::install_checked(&existing, &stanzas, &server, &legacy);
+        write_owner_only(&target, &done.text)?;
+        (done.kept, done.shadowed, format!("{} also has its own `Host {{}}` outside Telepy's blocks; ssh uses whichever comes first.", target.display()))
+    };
     // 別台 Telepy 已經用了同名的裝置：留著它、這裡不寫，請使用者設前綴。/ Another Telepy server's device of the same name.
-    if !done.kept.is_empty() {
-        ui::say(ui::Mark::Warn, &format!("Kept {}: another Telepy server already uses these names in {}. Set a name prefix for this server (web: SSH config dialog, or ssh_alias_prefix in your settings) and run this again.", done.kept.join(", "), target.display()));
+    if !kept.is_empty() {
+        ui::say(ui::Mark::Warn, &format!("Kept {}: another Telepy server already uses these names on this computer. Set a name prefix for this server (web: SSH config dialog, or ssh_alias_prefix in your settings) and run this again.", kept.join(", ")));
     }
-    if !done.shadowed.is_empty() {
-        ui::say(ui::Mark::Warn, &format!("Note: {} also has its own `Host {}` outside Telepy's blocks; ssh uses whichever comes first.", target.display(), done.shadowed.join(" ")));
+    if !shadowed.is_empty() {
+        ui::say(ui::Mark::Warn, &format!("Note: {}", shadow_note.replace("{}", &shadowed.join(" "))));
     }
-    let aliases: Vec<&str> = stanzas.iter().map(|s| s.alias.as_str()).filter(|a| *a != server && !done.kept.iter().any(|k| k == a)).collect();
-    ui::say(ui::Mark::Ok, &format!("Wrote {} host(s) to {}: {}. Connect with: ssh {}", aliases.len(), target.display(), aliases.join(", "), aliases.first().unwrap_or(&"")));
+    let aliases: Vec<&str> = stanzas.iter().map(|s| s.alias.as_str()).filter(|a| *a != server && !kept.iter().any(|k| k == a)).collect();
+    ui::say(ui::Mark::Ok, &format!("Wrote {} host(s) to {}: {}. Connect with: ssh {}", aliases.len(), tilde(&target), aliases.join(", "), aliases.first().unwrap_or(&"")));
     if via == "auto" {
         ui::say(ui::Mark::Ok, "They try Telepy's SSH port first and use its web port when that doesn't answer, carried by telepy itself.");
     } else if web {
@@ -3697,6 +3722,26 @@ fn config(api: &Api, a: ConfigArgs) -> Result<()> {
         ui::say(ui::Mark::Ok, &format!("They reach Telepy through its web port, carried by telepy itself; when that can't be reached, ssh {when}."));
     }
     Ok(())
+}
+
+/// 寫檔並設成只有自己能讀寫（ssh 不讀群組可寫的設定檔）。/ Write a file readable by its owner only (ssh refuses a group-writable config).
+fn write_owner_only(path: &std::path::Path, text: &str) -> Result<()> {
+    std::fs::write(path, text)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+/// 家目錄底下的路徑寫成 `~/…`（給人看的訊息）。/ A path under the home directory as `~/…`, for messages.
+fn tilde(path: &std::path::Path) -> String {
+    let home = creds::home_dir();
+    match path.strip_prefix(&home) {
+        Ok(rest) => format!("~/{}", rest.display().to_string().replace('\\', "/")),
+        Err(_) => path.display().to_string(),
+    }
 }
 
 // ---------------------------------------------------------------- exec

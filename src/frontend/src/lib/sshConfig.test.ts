@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLIENT_CONFIG_KEYWORDS, installCommand, markedBlocks, parseServerStanzas, parseStanzas, removeCommand, stanzaText, trustedStanza, type ConfigShell, type ConfigStanza } from "./sshConfig.ts";
+import { CLIENT_CONFIG_KEYWORDS, hasInclude, INCLUDE_BLOCK, installCommand, markedBlocks, parseServerStanzas, parseStanzas, removeCommand, stanzaText, trustedStanza, type ConfigShell, type ConfigStanza } from "./sshConfig.ts";
 
 // 伺服器區塊叫 telepy-<網域>-<port>（= 它的 HostKeyAlias）。/ The server stanza is telepy-<domain>-<port> (= its HostKeyAlias).
 const ME = "telepy-telepy.example-24242";
@@ -20,13 +20,24 @@ function fakeHome(config: string | null) {
     const home = mkdtempSync(join(tmpdir(), "telepy-sshconfig-"));
     mkdirSync(join(home, ".ssh"));
     if (config !== null) writeFileSync(join(home, ".ssh", "config"), config);
+    const read = (name: string) => {
+        try {
+            return readFileSync(join(home, ".ssh", name), "utf8");
+        } catch {
+            return "";
+        }
+    };
     return {
         run: (command: string) => execFileSync("/bin/sh", ["-c", command], { env: { ...process.env, HOME: home } }),
         home,
-        config: () => readFileSync(join(home, ".ssh", "config"), "utf8"),
-        knownHosts: () => readFileSync(join(home, ".ssh", "telepy_known_hosts"), "utf8"),
+        config: () => read("config"),
+        conf: () => read("telepy.conf"),
+        /** ssh 實際讀到的順序：Include 那段換成 telepy.conf 的內容。/ What ssh reads: the Include replaced by telepy.conf. */
+        flat: () => read("config").replace(INCLUDE_BLOCK, read("telepy.conf")),
+        knownHosts: () => read("telepy_known_hosts"),
         writeKnownHosts: (text: string) => writeFileSync(join(home, ".ssh", "telepy_known_hosts"), text),
-        backup: () => readFileSync(join(home, ".ssh", "config.bak"), "utf8"),
+        backup: () => read("config.bak"),
+        confBackup: () => read("telepy.conf.bak"),
     };
 }
 
@@ -44,19 +55,22 @@ test("installing device after device keeps one server block and every device", (
     const h = fakeHome("Host github.com\n    User git\n");
     h.run(installCommand("posix", [server("telepy.example"), device("pi")]));
     h.run(installCommand("posix", [server("telepy.example"), device("nas")]));
-    assert.deepEqual(hosts(h.config()), ["github.com", "pi", ME, "nas"]);
+    // telepy.conf 在最上面引進來，所以 Telepy 的區塊先讀到。/ telepy.conf is included at the top, so its blocks come first.
+    assert.deepEqual(hosts(h.flat()), ["pi", ME, "nas", "github.com"]);
     // 同一台再跑一次：換掉，不重複 / The same device again replaces, never duplicates
     h.run(installCommand("posix", [server("telepy.example"), device("pi")]));
-    assert.deepEqual(hosts(h.config()), ["github.com", "nas", ME, "pi"]);
-    assert.ok(h.config().startsWith("Host github.com\n    User git\n"), h.config());
-    assert.deepEqual(hosts(h.backup()), ["github.com", "pi", ME, "nas"]);
+    assert.deepEqual(hosts(h.flat()), ["nas", ME, "pi", "github.com"]);
+    assert.equal(h.config(), INCLUDE_BLOCK + "\nHost github.com\n    User git\n");
+    assert.deepEqual(hosts(h.backup()), ["github.com"]);
+    assert.deepEqual(hosts(h.confBackup()), ["pi", ME, "nas"]);
 });
 
 test("a bulk install replaces what single installs wrote", () => {
     const h = fakeHome(null);
     h.run(installCommand("posix", [server("telepy.example"), device("pi")]));
     h.run(installCommand("posix", [server("telepy.example"), device("pi"), device("nas"), device("cam")]));
-    assert.deepEqual(hosts(h.config()), [ME, "pi", "nas", "cam"]);
+    assert.deepEqual(hosts(h.flat()), [ME, "pi", "nas", "cam"]);
+    assert.equal(h.config(), INCLUDE_BLOCK);
 });
 
 test("an unterminated block and other people's markers are left alone", () => {
@@ -64,15 +78,14 @@ test("an unterminated block and other people's markers are left alone", () => {
     const foreign = "# >>> telepy other >>>\nHost other\n# <<< telepy other <<<\n";
     const h = fakeHome(broken + "Host keep\n    User me\n" + foreign);
     h.run(installCommand("posix", [server("telepy.example"), device("pi")]));
-    const text = h.config();
-    assert.ok(text.startsWith(broken + "Host keep\n    User me\n" + foreign), text);
-    assert.deepEqual(hosts(text), ["pi", "keep", "other", ME, "pi"]);
+    assert.equal(h.config(), INCLUDE_BLOCK + "\n" + broken + "Host keep\n    User me\n" + foreign);
+    assert.deepEqual(hosts(h.flat()), [ME, "pi", "pi", "keep", "other"]);
 });
 
 test("a close marker must name the block it closes", () => {
     const h = fakeHome("# >>> telepy pi >>>\nHost pi\n# <<< telepy nas <<<\nHost keep\n");
     h.run(installCommand("posix", [server("x"), device("pi"), device("nas")]));
-    assert.ok(h.config().startsWith("# >>> telepy pi >>>\nHost pi\n# <<< telepy nas <<<\nHost keep\n"), h.config());
+    assert.ok(h.config().startsWith(INCLUDE_BLOCK + "\n# >>> telepy pi >>>\nHost pi\n# <<< telepy nas <<<\nHost keep\n"), h.config());
 });
 
 test("hundreds of devices in one command", () => {
@@ -80,7 +93,7 @@ test("hundreds of devices in one command", () => {
     const h = fakeHome("Host github.com\n");
     h.run(installCommand("posix", [server("telepy.example"), ...many]));
     h.run(installCommand("posix", [server("telepy.example"), ...many]));
-    const got = hosts(h.config());
+    const got = hosts(h.flat());
     assert.equal(got.length, 402);
     assert.equal(new Set(got).size, 402);
 });
@@ -89,7 +102,11 @@ test("removeCommand removes only the given aliases", () => {
     const h = fakeHome(null);
     h.run(installCommand("posix", [server("telepy.example"), device("pi"), device("nas")]));
     h.run(removeCommand("posix", ["pi"]));
-    assert.deepEqual(hosts(h.config()), [ME, "nas"]);
+    assert.deepEqual(hosts(h.flat()), [ME, "nas"]);
+    // 舊版寫在 config 裡的區塊也拿得掉。/ Blocks older versions wrote into the config go too.
+    const old = fakeHome(markedBlocks([server("telepy.example"), device("pi"), device("nas")]));
+    old.run(removeCommand("posix", ["pi"]));
+    assert.deepEqual(hosts(old.config()), [ME, "nas"]);
 });
 
 test("markedBlocks wraps every stanza", () => {
@@ -106,7 +123,7 @@ test("two Telepy servers keep their own server blocks and known_hosts lines", ()
     h.writeKnownHosts(`${other} ssh-ed25519 AAAAother\n${ME} ssh-ed25519 AAAAold\n`);
     h.run(installCommand("posix", [server("other.example", other), device("cam", other)], `${other} ssh-ed25519 AAAAother\n`));
     h.run(installCommand("posix", [server("telepy.example"), device("pi")], KEYS));
-    assert.deepEqual(hosts(h.config()), [other, "cam", ME, "pi"]);
+    assert.deepEqual(hosts(h.flat()), [other, "cam", ME, "pi"]);
     // 只換掉這台的那行（舊金鑰不留），別台的留著 / Only this server's line is replaced; the other server's stays
     assert.equal(h.knownHosts(), `${other} ssh-ed25519 AAAAother\n${ME} ssh-ed25519 AAAAnew\n`);
     h.run(installCommand("posix", [server("telepy.example"), device("pi")], KEYS));
@@ -127,23 +144,24 @@ test("the old shared server block goes once nothing uses it, and only if it is t
     // pi 換成新的區塊，沒有人再跳 telepy-ssh-server → 舊區塊拿掉 / pi re-added, nothing jumps through it → removed
     let h = fakeHome("Host github.com\n" + legacyServer() + legacyDevice("pi"));
     h.run(installCommand("posix", [server("telepy.example"), device("pi")], KEYS, null, LEGACY));
-    assert.deepEqual(hosts(h.config()), ["github.com", ME, "pi"]);
+    assert.deepEqual(hosts(h.flat()), [ME, "pi", "github.com"]);
+    assert.equal(h.config(), INCLUDE_BLOCK + "\nHost github.com\n");
     // cam 還沒重裝、還指著它 → 留著；之後 cam 也重裝 → 拿掉 / cam still uses it → kept, until cam is re-added too
     h = fakeHome(legacyServer() + legacyDevice("pi") + legacyDevice("cam"));
     h.run(installCommand("posix", [server("telepy.example"), device("pi")], KEYS, null, LEGACY));
-    assert.deepEqual(hosts(h.config()), ["telepy-ssh-server", "cam", ME, "pi"]);
+    assert.deepEqual(hosts(h.flat()), [ME, "pi", "telepy-ssh-server", "cam"]);
     h.run(installCommand("posix", [server("telepy.example"), device("cam")], KEYS, null, LEGACY));
-    assert.deepEqual(hosts(h.config()), ["pi", ME, "cam"]);
+    assert.deepEqual(hosts(h.flat()), ["pi", ME, "cam"]);
     // 別台 Telepy 的舊區塊（HostKeyAlias 不同）→ 不碰；它的 cam 也是別台的，同名偵測讓它留著
     // Another server's old block → untouched; its cam is that server's too, so same-name detection keeps it
     h = fakeHome(legacyServer("telepy-other.example-2222") + legacyDevice("cam"));
     h.run(installCommand("posix", [server("telepy.example"), device("cam")], KEYS, null, LEGACY));
-    assert.deepEqual(hosts(h.config()), ["telepy-ssh-server", "cam", ME]);
+    assert.deepEqual(hosts(h.flat()), [ME, "telepy-ssh-server", "cam"]);
     // 沒有結尾標記 → 不碰 / Unterminated → untouched
     const open = "# >>> telepy telepy-ssh-server >>>\nHost telepy-ssh-server\n    HostKeyAlias " + ME + "\n";
     h = fakeHome(open);
     h.run(installCommand("posix", [server("telepy.example"), device("pi")], KEYS, null, LEGACY));
-    assert.ok(h.config().startsWith(open), h.config());
+    assert.ok(h.config().startsWith(INCLUDE_BLOCK + "\n" + open), h.config());
 });
 
 // PowerShell：有 PWSH（pwsh 的路徑）時才跑；路徑的 \ 換成 /（.NET 在非 Windows 不認 \）。
@@ -163,13 +181,13 @@ for (const shell of ["posix", "powershell"] as ConfigShell[]) {
         const h = fakeHome("Host github.com\n    User git\n" + legacyServer() + legacyDevice("pi") + legacyDevice("cam"));
         h.writeKnownHosts(`${other} ssh-ed25519 AAAAother\n${ME} ssh-ed25519 AAAAold\n`);
         runShell(shell, h, installCommand(shell, [server("telepy.example"), device("pi")], KEYS, null, LEGACY));
-        assert.deepEqual(hosts(h.config()), ["github.com", "telepy-ssh-server", "cam", ME, "pi"], "cam still uses the old block");
+        assert.deepEqual(hosts(h.flat()), [ME, "pi", "github.com", "telepy-ssh-server", "cam"], "cam still uses the old block");
         assert.deepEqual(h.knownHosts().trim().split("\n"), [`${other} ssh-ed25519 AAAAother`, `${ME} ssh-ed25519 AAAAnew`]);
         runShell(shell, h, installCommand(shell, [server("telepy.example"), device("pi"), device("cam")], KEYS, null, LEGACY));
-        assert.deepEqual(hosts(h.config()), ["github.com", ME, "pi", "cam"], "no one uses the old block any more");
-        assert.ok(h.config().startsWith("Host github.com\n    User git\n"), h.config());
+        assert.deepEqual(hosts(h.flat()), [ME, "pi", "cam", "github.com"], "no one uses the old block any more");
+        assert.equal(h.config(), INCLUDE_BLOCK + "\nHost github.com\n    User git\n");
         runShell(shell, h, removeCommand(shell, ["cam"]));
-        assert.deepEqual(hosts(h.config()), ["github.com", ME, "pi"]);
+        assert.deepEqual(hosts(h.flat()), [ME, "pi", "github.com"]);
     });
 }
 
@@ -196,16 +214,16 @@ for (const shell of ["posix", "powershell"] as ConfigShell[]) {
         const start = markedBlocks([server("other.example", other), device("pi", other), device("cam")]) + "Host nas\n    User me\n";
         const h = fakeHome(start);
         const out = runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), device("pi"), device("cam"), device("nas")], KEYS, null, LEGACY));
-        const text = h.config();
-        // pi 還是別台的；cam 換成新的（沒有重複）；nas 加上了，但手寫的 Host nas 在前面 / pi stays the other server's
-        assert.deepEqual(hosts(text), [other, "pi", "nas", ME, "cam", "nas"]);
+        const text = h.flat();
+        // pi 還是別台的；cam 換成新的（從 config 搬到 telepy.conf）；nas 加上了，而且 Telepy 的先讀到 / pi stays the other server's
+        assert.deepEqual(hosts(text), [ME, "cam", "nas", other, "pi", "nas"]);
         assert.ok(text.includes(`ProxyCommand ssh -W %h:%p ${other}`), text);
         assert.equal(text.match(/^Host pi$/gm)?.length, 1);
         assert.match(out, /did not overwrite pi/);
         assert.match(out, /own Host nas outside the Telepy blocks/);
         // 再跑一次：一樣保留，不會越加越多 / Running again keeps it the same
         runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), device("pi"), device("cam"), device("nas")], KEYS, null, LEGACY));
-        assert.deepEqual(hosts(h.config()), [other, "pi", "nas", ME, "cam", "nas"]);
+        assert.deepEqual(hosts(h.flat()), [ME, "cam", "nas", other, "pi", "nas"]);
     });
 
     test(`${shell}: old shared-alias blocks count as ours unless the shared block is another server's`, { skip: shell === "powershell" && !PWSH ? "set PWSH to run" : false }, () => {
@@ -213,12 +231,12 @@ for (const shell of ["posix", "powershell"] as ConfigShell[]) {
         let h = fakeHome(legacyServer("telepy-other.example-2222") + legacyDevice("pi"));
         let out = runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), device("pi")], KEYS, null, LEGACY));
         assert.match(out, /did not overwrite pi/);
-        assert.deepEqual(hosts(h.config()), ["telepy-ssh-server", "pi", ME]);
+        assert.deepEqual(hosts(h.flat()), [ME, "telepy-ssh-server", "pi"]);
         // 是這台的 → 換掉，舊區塊沒人用了也清掉 / Ours → replaced, and the unused old block goes
         h = fakeHome(legacyServer() + legacyDevice("pi"));
         out = runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), device("pi")], KEYS, null, LEGACY));
         assert.doesNotMatch(out, /did not overwrite/);
-        assert.deepEqual(hosts(h.config()), [ME, "pi"]);
+        assert.deepEqual(hosts(h.flat()), [ME, "pi"]);
     });
 }
 
@@ -243,7 +261,11 @@ const SHARED_OPEN = `# >>> telepy shared ${ME} >>>`;
 const HAVE_SSH = spawnSync("ssh", ["-V"]).status === 0;
 /** `ssh -G` 讀這份 config 時每個名稱拿到的設定。/ What `ssh -G` makes of each name with this config. */
 function sshG(h: ReturnType<typeof fakeHome>, names: string[]): string[] {
-    return names.map((n) => execFileSync("ssh", ["-G", "-F", join(h.home, ".ssh", "config"), n], { encoding: "utf8" }));
+    // ssh 的 Include 相對路徑從真正的家目錄找：換成這個暫存 HOME 裡的 telepy.conf。/ ssh resolves a relative Include
+    // from the real home: point it at this scratch HOME's telepy.conf.
+    const probe = join(h.home, ".ssh", "config.probe");
+    writeFileSync(probe, h.config().replace("Include telepy.conf", `Include ${join(h.home, ".ssh", "telepy.conf")}`));
+    return names.map((n) => execFileSync("ssh", ["-G", "-F", probe, n], { encoding: "utf8" }));
 }
 const sharedHostLine = (text: string) => text.split("\n").find((_, i, all) => i > 0 && all[i - 1] === SHARED_OPEN) ?? null;
 
@@ -256,18 +278,19 @@ for (const shell of ["posix", "powershell"] as ConfigShell[]) {
         const h = fakeHome("Host github.com\n    User git\n");
         const compact = installCommand(shell, all, KEYS, null, LEGACY, { compact: true });
         runShell(shell, h, compact);
-        const once = h.config();
+        const once = h.conf();
         assert.equal(sharedHostLine(once), "Host pi cam nas router", once);
-        assert.ok(once.split("\n").length < plain.config().split("\n").length, "shorter");
+        assert.ok(once.split("\n").length < plain.conf().split("\n").length, "shorter");
         if (HAVE_SSH) assert.deepEqual(sshG(h, [...names, ME, "github.com"]), sshG(plain, [...names, ME, "github.com"]));
         // 再跑一次：一模一樣（舊的共用區塊整段換掉）。/ Again: identical (the old shared block is replaced as a whole).
         runShell(shell, h, compact);
-        assert.equal(h.config(), once);
+        assert.equal(h.conf(), once);
+        assert.equal(h.config(), INCLUDE_BLOCK + "\nHost github.com\n    User git\n");
 
         // 單台（一般寫法）重裝 cam：共用區塊不再列 cam，cam 的完整區塊接在後面。/ A single plain install of cam.
         runShell(shell, h, installCommand(shell, [server("telepy.example"), fullDevice("cam", "root", 2)], KEYS, null, LEGACY));
-        assert.equal(sharedHostLine(h.config()), "Host pi nas router", h.config());
-        assert.ok(h.config().includes("# >>> telepy cam >>>\nHost cam\n    HostName cam\n    Port 22\n"), h.config());
+        assert.equal(sharedHostLine(h.conf()), "Host pi nas router", h.conf());
+        assert.ok(h.conf().includes("# >>> telepy cam >>>\nHost cam\n    HostName cam\n    Port 22\n"), h.conf());
         if (HAVE_SSH) {
             const single = fakeHome(null);
             runShell(shell, single, installCommand(shell, [server("telepy.example"), fullDevice("cam", "root", 2)], KEYS, null, LEGACY));
@@ -276,12 +299,12 @@ for (const shell of ["posix", "powershell"] as ConfigShell[]) {
         }
         // 移除：名字離開共用區塊；最後一個走了整段不見。/ Removing: names leave the shared block; the last one takes it along.
         runShell(shell, h, removeCommand(shell, ["pi", "nas"], ME));
-        assert.equal(sharedHostLine(h.config()), "Host router", h.config());
+        assert.equal(sharedHostLine(h.conf()), "Host router", h.conf());
         // 單台重裝時伺服器區塊也重寫了（換到 cam 前面）。/ The single install rewrote the server block too (now before cam).
-        assert.deepEqual(hosts(h.config()), ["github.com", "router", "router", ME, "cam"]);
+        assert.deepEqual(hosts(h.flat()), ["router", "router", ME, "cam", "github.com"]);
         runShell(shell, h, removeCommand(shell, ["router"], ME));
-        assert.ok(!h.config().includes("telepy shared"), h.config());
-        assert.deepEqual(hosts(h.config()), ["github.com", ME, "cam"]);
+        assert.ok(!h.conf().includes("telepy shared"), h.conf());
+        assert.deepEqual(hosts(h.flat()), [ME, "cam", "github.com"]);
         if (HAVE_SSH) assert.equal(sshG(h, ["router"])[0], sshG(fakeHome(""), ["router"])[0], "router is gone completely");
     });
 
@@ -290,12 +313,12 @@ for (const shell of ["posix", "powershell"] as ConfigShell[]) {
         const h = fakeHome(markedBlocks([server("other.example", other), fullDevice("pi", "root", 9, other)]));
         const out = runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), ...FLEET], KEYS, null, LEGACY, { compact: true }));
         assert.match(out, /did not overwrite pi/);
-        assert.equal(sharedHostLine(h.config()), "Host cam nas router", h.config());
-        assert.equal(h.config().match(/^Host pi$/gm)?.length, 1);
+        assert.equal(sharedHostLine(h.conf()), "Host cam nas router", h.conf());
+        assert.equal(h.flat().match(/^Host pi$/gm)?.length, 1);
         // 共用區塊的 Host 行不算「手寫的同名 Host」。/ A shared block's Host line is not a hand-written Host.
         const again = runWithStderr(shell, h, installCommand(shell, [server("telepy.example"), ...FLEET], KEYS, null, LEGACY, { compact: true }));
         assert.doesNotMatch(again, /outside the Telepy blocks/);
-        assert.equal(sharedHostLine(h.config()), "Host cam nas router");
+        assert.equal(sharedHostLine(h.conf()), "Host cam nas router");
     });
 }
 
@@ -303,8 +326,57 @@ test("an unterminated shared block is left as it was", () => {
     const broken = `${SHARED_OPEN}\nHost pi cam\n    Port 22\n`;
     const h = fakeHome(broken);
     h.run(installCommand("posix", [server("telepy.example"), fullDevice("pi")], KEYS, null, LEGACY));
-    assert.ok(h.config().startsWith(broken), h.config());
+    assert.ok(h.config().startsWith(INCLUDE_BLOCK + "\n" + broken), h.config());
 });
+
+// ---------------------------------------------------------------- telepy.conf + Include
+
+test("hasInclude counts an Include of telepy.conf before the first Host, in every spelling, and matches the CLI's text", () => {
+    for (const yes of ["Include telepy.conf\nHost a\n", "# notes\n\ninclude ~/.ssh/telepy.conf\n", 'Include="/Users/a b/.ssh/telepy.conf"\n', "Include ~/.orbstack/ssh/config telepy.conf\nHost *\n", "  Include C:\\Users\\a\\.ssh\\telepy.conf\n", INCLUDE_BLOCK]) {
+        assert.ok(hasInclude(yes), JSON.stringify(yes));
+    }
+    for (const no of ["", "Include ~/.orbstack/ssh/config\n", "Host a\n    Include telepy.conf\n", "Match all\nInclude telepy.conf\n", "# Include telepy.conf\n", "Include telepy.conf.bak\n", "Include my-telepy.conf\n"]) {
+        assert.ok(!hasInclude(no), JSON.stringify(no));
+    }
+    // CLI 寫的是同一段字。/ The CLI writes the very same lines.
+    const rust = readFileSync(new URL("../../../cli/src/sshcfg.rs", import.meta.url), "utf8");
+    assert.ok(rust.includes(`pub const INCLUDE_BLOCK: &str = ${JSON.stringify(INCLUDE_BLOCK)};`), "sshcfg::INCLUDE_BLOCK");
+});
+
+for (const shell of ["posix", "powershell"] as ConfigShell[]) {
+    test(`${shell}: the Include goes on top once, a hand-written one counts, and one under a Host doesn't`, { skip: shell === "powershell" && !PWSH ? "set PWSH to run" : false }, () => {
+        const mine = "# mine\nHost *\n    StrictHostKeyChecking accept-new\n";
+        let h = fakeHome(mine);
+        runShell(shell, h, installCommand(shell, [server("telepy.example"), device("pi")], KEYS, null, LEGACY));
+        assert.equal(h.config(), INCLUDE_BLOCK + "\n" + mine);
+        runShell(shell, h, installCommand(shell, [server("telepy.example"), device("pi")], KEYS, null, LEGACY));
+        assert.equal(h.config(), INCLUDE_BLOCK + "\n" + mine, "not twice");
+        for (const own of ["Include ~/.ssh/telepy.conf\n\nHost *\n    User me\n", "# notes\ninclude telepy.conf\n"]) {
+            h = fakeHome(own);
+            runShell(shell, h, installCommand(shell, [server("telepy.example"), device("pi")], KEYS, null, LEGACY));
+            assert.equal(h.config(), own, "a hand-written Include is enough");
+        }
+        h = fakeHome("Host x\n    Include telepy.conf\n");
+        runShell(shell, h, installCommand(shell, [server("telepy.example"), device("pi")], KEYS, null, LEGACY));
+        assert.ok(h.config().startsWith(INCLUDE_BLOCK), h.config());
+        h = fakeHome(null);
+        runShell(shell, h, installCommand(shell, [server("telepy.example"), device("pi")], KEYS, null, LEGACY));
+        assert.equal(h.config(), INCLUDE_BLOCK, "a new config holds just the Include");
+    });
+
+    test(`${shell}: blocks written into the config before move to telepy.conf, and Host * no longer overrides them`, { skip: shell === "powershell" && !PWSH ? "set PWSH to run" : false }, () => {
+        // 舊版接在檔尾、使用者的 Host * 在它們前面：accept-new 蓋過 Telepy 的 yes。/ Older blocks after the user's Host *: accept-new won.
+        const start = "Host *\n    StrictHostKeyChecking accept-new\n" + markedBlocks([server("telepy.example"), fullDevice("pi")]);
+        const h = fakeHome(start);
+        const strict = () => sshG(h, ["pi"])[0].split("\n").find((l) => l.startsWith("stricthostkeychecking "));
+        if (HAVE_SSH) assert.equal(strict(), "stricthostkeychecking accept-new", "the old layout");
+        runShell(shell, h, installCommand(shell, [server("telepy.example"), fullDevice("pi")], KEYS, null, LEGACY));
+        assert.equal(h.config(), INCLUDE_BLOCK + "\nHost *\n    StrictHostKeyChecking accept-new\n");
+        assert.deepEqual(hosts(h.conf()), [ME, "pi"]);
+        assert.equal(h.backup(), start);
+        if (HAVE_SSH) assert.equal(strict(), "stricthostkeychecking true", "Telepy's pinning wins now");
+    });
+}
 
 test("only stanzas the backend could have generated are installed", () => {
     // 三邊同一張表：後端的常數與 CLI 的常數逐字比對。/ One list on three sides: the backend's and the CLI's constants, verbatim.

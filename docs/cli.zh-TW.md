@@ -285,11 +285,12 @@ telepy config fallback always              # 這台伺服器：網頁連接埠�
 想把 Telepy 的區塊放進你自己的設定檔，就像網頁的 SSH 設定對話框那樣：
 
 ```sh
-telepy config install box nas              # 替你執行網頁對話框的安裝指令（~/.ssh/config、加了標記的區塊、備份）
-telepy config install --all --print        # 你能用的每一條通道；只印出區塊、不寫入（--file <path> 改寫到別的檔案）
+telepy config install box nas              # 替你執行網頁對話框的安裝指令（~/.ssh/telepy.conf、加了標記的區塊、備份）
+telepy config install --all --print        # 你能用的每一條通道；只印出區塊、不寫入
+telepy config install --all --file ~/.ssh/config   # 只寫進一個檔，跟以前一樣（其他都不動）
 ```
 
-它會留一份 `config.bak`，並把主機金鑰存到 `~/.ssh/telepy_known_hosts`。和網頁對話框一樣，它不會去動屬於另一台 Telepy 伺服器的同名裝置。想讓兩邊並存，就在 SSH 設定對話框的「這台電腦上有好幾台 Telepy？」設一個名稱前綴。
+區塊寫進 `~/.ssh/telepy.conf`，`~/.ssh/config` 最上面則加一行 `Include telepy.conf`：只加一次，那裡已經有的話就不動。ssh 採用第一個讀到的值，所以你寫在後面的 `Host *` 預設值，再也蓋不過 Telepy 的主機金鑰釘選和 keepalive。舊版寫進 `~/.ssh/config` 的區塊會搬過去。它會留下 `config.bak` 和 `telepy.conf.bak`，並把主機金鑰存到 `~/.ssh/telepy_known_hosts`。和網頁對話框一樣，它不會去動屬於另一台 Telepy 伺服器的同名裝置。想讓兩邊並存，就在 SSH 設定對話框的「這台電腦上有好幾台 Telepy？」設一個名稱前綴。
 
 `config tidy` 則是幫你簡化現有的設定檔：
 
@@ -533,7 +534,7 @@ telepy browse close "$ID"
 | `telepy vpn-service [status\|install\|remove]` | 選用的服務，裝了之後 `telepy vpn` 啟動時不必每次取得管理員權限；`status`（預設）顯示目前裝了什麼、用哪一種 | 不需要 |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | 顯示或選擇這台電腦上 `telepy vpn` 怎麼取得管理員權限（`ask` = 下次執行時再問；`touchid` 只有 macOS） | 不需要 |
 | `telepy vpn <target> [<network>…]` | 直到按 Ctrl+C 前，連得到裝置後面的整個網段（TCP 與 DNS，`--dns-domain` 底下的名稱，可用 `--dns-server` 指定 DNS；加 `--carrier` 連 ping 和 UDP 也通）；沒加 `--carrier` 時裝置上不跑任何東西；斷了會自己重連；需要管理員權限，照你選的方式取得 | `tunnels:read` + 你的 SSH 金鑰 |
-| `telepy config install` | 把 Telepy 的區塊放進 `~/.ssh/config`；指定通道或 `--all`、`--print`、`--file`、`--via auto`（SSH port 優先，不通才走網頁 port）或 `--via web`、`--fallback` | `tunnels:read` |
+| `telepy config install` | 把 Telepy 的區塊放進 `~/.ssh/telepy.conf`，由 `~/.ssh/config` 最上面引進來；指定通道或 `--all`、`--print`、`--file`、`--via auto`（SSH port 優先，不通才走網頁 port）或 `--via web`、`--fallback` | `tunnels:read` |
 | `telepy config fallback` | 顯示或設定網頁連接埠連不上時怎麼辦：`ask`、`always`、`never` | — |
 | `telepy config tidy` | 簡化 ssh 設定檔；`--check`、`--wildcards`、`--yes`、`--file`；不需要登入 | — |
 | `telepy exec <targets> -- <command>` | 在一台或多台裝置上執行指令；`--label`、`--group`、`-u`、`--timeout`（預設 60，最多 600）、`--wait-approval`、`--json` | `ssh:exec` |

@@ -283,6 +283,38 @@ async fn cli_against_the_server() {
     assert!(o.stderr.contains("connected through the web port") && o.stderr.contains("127.0.0.1:1"), "says why: {}", o.stderr);
     assert!(last_accept().await.contains("over websocket"), "{}", last_accept().await);
 
+    // 預設（不給 --file）：區塊寫進 ~/.ssh/telepy.conf，~/.ssh/config 最上面引它；原本寫在 config 裡的區塊搬過去，
+    // `Host *` 不再蓋過 Telepy 的值。這裡的 HOME 是暫存目錄。
+    // The default (no --file): blocks go to ~/.ssh/telepy.conf, included at the top of ~/.ssh/config; blocks written
+    // into the config before move over, and `Host *` no longer overrides Telepy's values. HOME is a temp dir here.
+    let dot = h.join(".ssh");
+    std::fs::create_dir_all(&dot).unwrap();
+    let o = telepy(h, &["config", "install", "box", "--file", dot.join("config").to_str().unwrap()]).await;
+    assert_eq!(o.code, 0, "the old layout, into the config itself: {}", o.stderr);
+    let mut old = std::fs::read_to_string(dot.join("config")).unwrap();
+    old = format!("# mine\nHost work\n    User me\n{old}Host *\n    StrictHostKeyChecking accept-new\n");
+    std::fs::write(dot.join("config"), &old).unwrap();
+    let o = telepy(h, &["config", "install", "box"]).await;
+    assert_eq!(o.code, 0, "config install (default): {}", o.stderr);
+    assert!(o.stderr.contains("Added `Include telepy.conf`") && o.stderr.contains("Moved 2 Telepy block(s)") && o.stderr.contains("~/.ssh/telepy.conf"), "{}", o.stderr);
+    let cfg = std::fs::read_to_string(dot.join("config")).unwrap();
+    let conf = std::fs::read_to_string(dot.join("telepy.conf")).unwrap();
+    assert!(cfg.starts_with(telepy_cli::sshcfg::INCLUDE_BLOCK) && !cfg.contains("# >>> telepy box >>>") && cfg.contains("Host work") && cfg.contains("Host *"), "{cfg}");
+    assert!(conf.contains("# >>> telepy box >>>") && conf.matches("# >>> telepy ").count() == 2, "{conf}");
+    assert_eq!(std::fs::read_to_string(dot.join("config.bak")).unwrap(), old);
+    // ssh 的 Include 相對路徑從真正的家目錄找：測試裡換成這個 telepy.conf 的完整路徑再問 ssh -G。
+    // ssh resolves a relative Include from the real home: point it at this telepy.conf before asking ssh -G.
+    let probe = dot.join("config.probe");
+    std::fs::write(&probe, cfg.replace("Include telepy.conf", &format!("Include {}", dot.join("telepy.conf").display()))).unwrap();
+    let g = tokio::process::Command::new("ssh").arg("-G").arg("-F").arg(&probe).arg("box").output().await.unwrap();
+    let g = String::from_utf8_lossy(&g.stdout).to_lowercase();
+    assert!(g.lines().any(|l| l == "stricthostkeychecking true"), "Telepy's pinning wins over Host *: {g}");
+    // 再跑一次：config 不變，telepy.conf 一樣。/ Again: the config is unchanged and telepy.conf the same.
+    let o = telepy(h, &["config", "install", "box"]).await;
+    assert!(o.code == 0 && !o.stderr.contains("Added `Include") && !o.stderr.contains("Moved"), "{}", o.stderr);
+    assert_eq!(std::fs::read_to_string(dot.join("config")).unwrap(), cfg);
+    assert_eq!(std::fs::read_to_string(dot.join("telepy.conf")).unwrap(), conf);
+
     // lan：手動加一台、列出、用標籤刪掉。/ lan: add one by hand, list, remove it by label.
     let o = telepy(h, &["lan", "add", "box", "192.168.50.9", "--label", "nas", "--user", "pi"]).await;
     assert_eq!(o.code, 0, "lan add: {}", o.stderr);

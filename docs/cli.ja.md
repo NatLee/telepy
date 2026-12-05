@@ -285,11 +285,12 @@ Web ポートに届かないとき、`telepy` があなたの同意なしに SSH
 Web の SSH 設定ダイアログと同じように、Telepy のブロックを自分の設定に入れるには次のようにします。
 
 ```sh
-telepy config install box nas              # Web のダイアログのインストールコマンドを代わりに実行（~/.ssh/config、マーカー付きブロック、バックアップ）
-telepy config install --all --print        # 使えるすべてのトンネル。書き込まずにブロックを表示（--file <path> で別のファイルに書き込み）
+telepy config install box nas              # Web のダイアログのインストールコマンドを代わりに実行（~/.ssh/telepy.conf、マーカー付きブロック、バックアップ）
+telepy config install --all --print        # 使えるすべてのトンネル。書き込まずにブロックを表示
+telepy config install --all --file ~/.ssh/config   # 1 つのファイルだけに書く、以前と同じやり方（ほかには触れない）
 ```
 
-`config.bak` を残し、ホスト鍵を `~/.ssh/telepy_known_hosts` に保存します。Web のダイアログと同様に、別の Telepy サーバーに属する同名のデバイスには手を付けません。両方を共存させるには、SSH 設定ダイアログの「このコンピューターで複数の Telepy を使っていますか？」で名前のプレフィックスを設定します。
+ブロックは `~/.ssh/telepy.conf` に入り、`~/.ssh/config` の先頭には `Include telepy.conf` が 1 行入ります。入れるのは一度だけで、すでにあれば触れません。ssh は最初に読んだ値を使うので、後ろにあるあなたの `Host *` の既定値が、Telepy のホスト鍵の固定や keepalive を上書きすることはもうありません。以前のバージョンが `~/.ssh/config` に書いたブロックは移されます。`config.bak` と `telepy.conf.bak` を残し、ホスト鍵を `~/.ssh/telepy_known_hosts` に保存します。Web のダイアログと同様に、別の Telepy サーバーに属する同名のデバイスには手を付けません。両方を共存させるには、SSH 設定ダイアログの「このコンピューターで複数の Telepy を使っていますか？」で名前のプレフィックスを設定します。
 
 `config tidy` は、すでにある設定を簡略化します。
 
@@ -533,7 +534,7 @@ telepy browse close "$ID"
 | `telepy vpn-service [status\|install\|remove]` | 任意のサービス。入れておくと `telepy vpn` の開始時に毎回管理者権限を取る必要がありません。`status`（既定）は何が入っていて何を使っているかを表示します | なし |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | このコンピューターで `telepy vpn` が管理者権限をどう取るかを表示・選択します（`ask` = 次回もう一度聞く。`touchid` は macOS のみ） | なし |
 | `telepy vpn <target> [<network>…]` | Ctrl+C までデバイスの向こうのネットワーク全体に届くようにします（TCP と DNS、`--dns-domain` の名前、`--dns-server` で DNS を指定可。`--carrier` で ping と UDP も）。`--carrier` なしならデバイスでは何も実行しません。切れたら自動でつなぎ直します。管理者権限が必要で、選んだ方法で取得します | `tunnels:read` + あなたの SSH 鍵 |
-| `telepy config install` | Telepy のブロックを `~/.ssh/config` に入れる。トンネル名か `--all`、`--print`、`--file`、`--via auto`（SSH ポート優先、だめなら Web ポート）か `--via web`、`--fallback` | `tunnels:read` |
+| `telepy config install` | Telepy のブロックを `~/.ssh/telepy.conf` に入れ、`~/.ssh/config` の先頭から読み込む。トンネル名か `--all`、`--print`、`--file`、`--via auto`（SSH ポート優先、だめなら Web ポート）か `--via web`、`--fallback` | `tunnels:read` |
 | `telepy config fallback` | Web ポートに届かないときの動作を表示・設定：`ask`、`always`、`never` | — |
 | `telepy config tidy` | ssh の設定を簡略化。`--check`、`--wildcards`、`--yes`、`--file`。サインイン不要 | — |
 | `telepy exec <targets> -- <command>` | 1 台以上のデバイスでコマンドを実行。`--label`、`--group`、`-u`、`--timeout`（デフォルト 60、最大 600）、`--wait-approval`、`--json` | `ssh:exec` |

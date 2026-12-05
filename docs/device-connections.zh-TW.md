@@ -252,6 +252,10 @@ Telepy 的載體只是小幫手，不是必要條件。任何能把 ssh 的 stdi
 - 兩台伺服器都有同名的裝置時，安裝指令會看既有區塊的 ProxyCommand 經過哪台伺服器。是別台的就保留、不覆蓋，並列出保留了哪些名稱。
 - 替其中一台設「名稱前綴」（個人設定 `ssh_alias_prefix`，例如 `work-` → `ssh work-pi`），兩邊就能並存。
 
+### 區塊放在哪裡
+
+安裝指令（以及 `telepy config install`）會把 Telepy 的區塊寫進 `~/.ssh/telepy.conf`，並在 `~/.ssh/config` 最上面加一行 `Include telepy.conf`。ssh 每個選項只採用第一個讀到的值，所以你放在檔案最後、寫著自己預設值的 `Host *`，蓋不過 Telepy 的主機金鑰釘選和 keepalive。這行 Include 只會加一次；第一個 `Host` 之前若已經有你自己寫的，也算數。舊版寫進 `~/.ssh/config` 的區塊，下次執行時會搬到 `telepy.conf`，兩個檔案都會留 `.bak`。VS Code 的 Remote - SSH 也會列出 Include 進來的主機。
+
 ## 確認連到的是對的機器
 
 裝置分不出 Telepy 的使用者，它只看得到一把自己信任的服務金鑰。所以有三件事得由 Telepy 自己確認：另一端的機器跟上次是同一台、這台機器只屬於一個帳號，而且它只信任自己這條通道的金鑰。
