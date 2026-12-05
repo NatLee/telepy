@@ -661,6 +661,15 @@ pub const EXAMPLES: &[Example] = &[
         output: &[],
     },
     Example {
+        id: "uninstall",
+        topic: "setup",
+        title: "Remove telepy from this computer",
+        note: "Shows everything telepy put on this computer first, each ssh host on its own row, and asks. The hosts stay usable without telepy (the server block drops the telepy hop); --purge removes them instead; --yes doesn't ask.",
+        lines: &["telepy uninstall --dry-run", "telepy uninstall"],
+        needs: &[],
+        output: &["\u{1b}[1mSSH config\u{1b}[0m", "  \u{1b}[33m!\u{1b}[0m \u{1b}[2mtelepy-telepy.example.com-24242\u{1b}[0m  kept; reaches Telepy on its SSH port directly (the `telepy _carrier` hop goes)", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2moffice-pi\u{1b}[0m                        kept, works without telepy", "  \u{1b}[32m✓\u{1b}[0m \u{1b}[2mnas-box\u{1b}[0m                          kept, works without telepy", "", "\u{1b}[1mThis computer\u{1b}[0m", "  \u{1b}[2m-\u{1b}[0m \u{1b}[2msettings\u{1b}[0m                         ~/.config/telepy", "  \u{1b}[2m-\u{1b}[0m \u{1b}[2mworking files\u{1b}[0m                    ~/.ssh/telepy", "  \u{1b}[2m-\u{1b}[0m \u{1b}[2mshell\u{1b}[0m                            ~/.zshrc line 1: eval \"$(telepy completions zsh)\" (backed up first)", "  \u{1b}[2m-\u{1b}[0m \u{1b}[2mtelepy\u{1b}[0m                           ~/.local/bin/telepy", "", "Nothing was changed (--dry-run). With --purge Telepy's hosts would leave your ssh config instead."],
+    },
+    Example {
         id: "apiTokens",
         topic: "setup",
         title: "Your API tokens",

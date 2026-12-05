@@ -41,6 +41,7 @@ pub mod table;
 pub mod target;
 pub mod tidy;
 pub mod ui;
+pub mod uninstall;
 pub mod update;
 pub mod vpn;
 pub mod vpn_engine;
@@ -164,6 +165,8 @@ pub enum Cmd {
     Doctor,
     /// Update telepy to the latest release (checked against the release's SHA256SUMS); --check only reports
     Update(UpdateArgs),
+    /// Remove telepy from this computer: lists everything it put here (ssh config, sign-in, settings, the VPN service, the completion line, telepy itself) and asks first
+    Uninstall(UninstallArgs),
     /// Tab completion for your shell, tunnel names included: `eval "$(telepy completions zsh)"`; without a shell it says what to add where
     Completions(CompletionsArgs),
     /// Examples by topic or by command: `telepy examples forward`, `telepy examples lan wake`; without one, the topics
@@ -336,6 +339,19 @@ pub struct JsonFlag {
     /// Machine-readable output
     #[arg(long)]
     pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct UninstallArgs {
+    /// Only show the list; change nothing
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Don't ask (the ssh config is kept working without telepy unless --purge)
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    /// Remove Telepy's hosts from your ssh config too (~/.ssh/telepy.conf, the Include, blocks in ~/.ssh/config, telepy_known_hosts) instead of keeping them working without telepy
+    #[arg(long)]
+    pub purge: bool,
 }
 
 #[derive(Args, Debug)]
@@ -1039,6 +1055,8 @@ fn run_command(cli: Cli) -> Result<i32> {
         Cmd::Logout => logout().map(|_| 0),
         Cmd::Doctor => doctor(server, token),
         Cmd::Update(a) => update_cmd(a),
+        // 只動這台電腦；登入著的話順便撤銷。/ This computer only; signs out on the way when signed in.
+        Cmd::Uninstall(a) => uninstall_cmd(a),
         // 用通道 token 跑：Tapi 最後抱著這條通道的鑰匙。只在用 token 時多問一次自己是誰；問不到就照舊。
         // With a tunnel token Tapi ends holding this tunnel's key. Only a token run asks who it is; no answer = as before.
         Cmd::Dig => {
@@ -1085,7 +1103,7 @@ fn run_command(cli: Cli) -> Result<i32> {
                 Cmd::Lan(a) => lan(&api, a).map(|_| 0),
                 Cmd::Api(a) => api_cmd(&api, a).map(|_| 0),
                 Cmd::Keys(a) => keys_cmd(&api, a),
-                Cmd::Login(_) | Cmd::Logout | Cmd::Doctor | Cmd::Update(_) | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnService(_) | Cmd::VpnServiceHelper(_) | Cmd::Completions(_) | Cmd::Examples(_) => unreachable!(),
+                Cmd::Login(_) | Cmd::Logout | Cmd::Doctor | Cmd::Update(_) | Cmd::Uninstall(_) | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnService(_) | Cmd::VpnServiceHelper(_) | Cmd::Completions(_) | Cmd::Examples(_) => unreachable!(),
             }
         }
     }
@@ -3738,9 +3756,11 @@ fn write_owner_only(path: &std::path::Path, text: &str) -> Result<()> {
 /// 家目錄底下的路徑寫成 `~/…`（給人看的訊息）。/ A path under the home directory as `~/…`, for messages.
 fn tilde(path: &std::path::Path) -> String {
     let home = creds::home_dir();
-    match path.strip_prefix(&home) {
-        Ok(rest) => format!("~/{}", rest.display().to_string().replace('\\', "/")),
-        Err(_) => path.display().to_string(),
+    // 家目錄可能經過連結（macOS 的 /var → /private/var）：兩種寫法都試。/ The home may sit behind a link: try both forms.
+    let real = std::fs::canonicalize(&home).ok();
+    match path.strip_prefix(&home).ok().or_else(|| real.as_deref().and_then(|r| path.strip_prefix(r).ok())) {
+        Some(rest) => format!("~/{}", rest.display().to_string().replace('\\', "/")),
+        None => path.display().to_string(),
     }
 }
 
@@ -4720,6 +4740,316 @@ fn update_cmd(a: UpdateArgs) -> Result<i32> {
         }
     }
     Ok(0)
+}
+
+// ---------------------------------------------------------------- uninstall
+
+/// ssh 設定的兩種收法。/ The two ways the ssh config can go.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SshWay {
+    /// 留著，但不再需要 telepy。/ Kept, no longer needing telepy.
+    Keep,
+    /// Telepy 的主機整個拿掉。/ Telepy's hosts removed.
+    Remove,
+}
+
+/// 這台電腦上 telepy 的東西（`telepy uninstall` 要列出來的）。/ What telepy has on this computer.
+struct Footprint {
+    ssh_home: PathBuf,
+    config: String,
+    conf: String,
+    conf_exists: bool,
+    known_hosts: bool,
+    carrier: Vec<String>,
+    devices: Vec<String>,
+    signed_in: Option<(String, bool)>,
+    config_dir: Option<PathBuf>,
+    ssh_dir: Option<PathBuf>,
+    service: bool,
+    rc: Vec<(PathBuf, Vec<(usize, String)>)>,
+    exe: PathBuf,
+    managed: Option<&'static str>,
+}
+
+fn completion_known() -> Vec<&'static str> {
+    complete::SETUP.iter().map(|s| s.line).collect()
+}
+
+/// shell 的設定檔（有補全那一行的才算）。/ Shell startup files holding the completion line.
+fn rc_files(home: &std::path::Path) -> Vec<(PathBuf, Vec<(usize, String)>)> {
+    let mut files: Vec<PathBuf> = [".zshrc", ".bashrc", ".bash_profile", ".profile", ".config/fish/config.fish", ".config/elvish/rc.elv", ".config/powershell/Microsoft.PowerShell_profile.ps1"].iter().map(|f| home.join(f)).collect();
+    if cfg!(windows) {
+        for d in ["Documents/PowerShell", "Documents/WindowsPowerShell"] {
+            files.push(home.join(d).join("Microsoft.PowerShell_profile.ps1"));
+        }
+    }
+    let known = completion_known();
+    files
+        .into_iter()
+        .filter_map(|f| {
+            let lines = uninstall::completion_lines(&std::fs::read_to_string(&f).ok()?, &known);
+            (!lines.is_empty()).then_some((f, lines))
+        })
+        .collect()
+}
+
+fn footprint() -> Result<Footprint> {
+    let home = creds::home_dir();
+    let ssh_home = home.join(".ssh");
+    let config = std::fs::read_to_string(ssh_home.join("config")).unwrap_or_default();
+    let conf_path = ssh_home.join(sshcfg::INCLUDED_FILE);
+    let conf = std::fs::read_to_string(&conf_path).unwrap_or_default();
+    let (mut carrier, mut devices) = uninstall::hosts(&conf);
+    let (c2, d2) = uninstall::hosts(&config);
+    carrier.extend(c2);
+    devices.extend(d2);
+    let signed_in = creds::load_profile().map(|p| (p.server.clone(), p.kind == Kind::Oauth));
+    let config_dir = Some(creds::config_dir()).filter(|d| d.exists());
+    let ssh_dir = Some(ssh_dir()).filter(|d| d.exists());
+    // 測試時不碰真的系統服務。/ Tests never touch the real system service.
+    let service = std::env::var_os("TELEPY_UNINSTALL_SKIP_SERVICE").is_none() && (vpn_service::registered() || vpn_service::user_key_path().exists());
+    let exe = std::env::current_exe().and_then(|p| p.canonicalize()).context("find this telepy")?;
+    Ok(Footprint {
+        known_hosts: ssh_home.join("telepy_known_hosts").exists(),
+        conf_exists: conf_path.exists(),
+        ssh_home,
+        config,
+        conf,
+        carrier,
+        devices,
+        signed_in,
+        config_dir,
+        ssh_dir,
+        service,
+        rc: rc_files(&home),
+        managed: update::managed_by(&exe),
+        exe,
+    })
+}
+
+/// 主機一台一列，最多這麼多列。/ Hosts get a row each, up to this many.
+const HOST_ROWS: usize = 40;
+
+/// 動手之前給人看的列表。/ The list shown before anything is done.
+fn uninstall_plan(f: &Footprint, way: SshWay) -> Vec<ui::Group> {
+    use ui::Mark::{Off, Ok as Stay, Warn};
+    let mut ssh = ui::Group::new("SSH config");
+    let has_ssh = f.conf_exists || !f.carrier.is_empty() || !f.devices.is_empty() || sshcfg::has_include(&f.config);
+    if has_ssh {
+        match way {
+            // 一台一列（太多才收成一列）：每台主機會怎樣都看得到。/ One row per host (folded only when there are many), so
+            // what happens to each is visible.
+            SshWay::Keep => {
+                for a in &f.carrier {
+                    ssh.marked(Warn, a, "kept; reaches Telepy on its SSH port directly (the `telepy _carrier` hop goes)");
+                }
+                if f.devices.len() <= HOST_ROWS {
+                    for d in &f.devices {
+                        ssh.marked(Stay, d, "kept, works without telepy");
+                    }
+                } else {
+                    ssh.marked(Stay, &format!("{} hosts", f.devices.len()), format!("kept, work without telepy: {}", uninstall::name_list(&f.devices, HOST_ROWS)));
+                }
+            }
+            SshWay::Remove => {
+                let all: Vec<String> = f.carrier.iter().chain(&f.devices).cloned().collect();
+                if all.len() <= HOST_ROWS {
+                    for h in &all {
+                        ssh.marked(Off, h, "removed");
+                    }
+                } else {
+                    ssh.marked(Off, &format!("{} hosts", all.len()), format!("removed: {}", uninstall::name_list(&all, HOST_ROWS)));
+                }
+                if f.conf_exists {
+                    ssh.marked(Off, "telepy.conf", tilde(&f.ssh_home.join(sshcfg::INCLUDED_FILE)));
+                }
+                if sshcfg::has_include(&f.config) || f.config.contains("# >>> telepy ") {
+                    ssh.marked(Off, "config", format!("Telepy's Include and blocks leave {} (the rest stays; config.bak first)", tilde(&f.ssh_home.join("config"))));
+                }
+                if f.known_hosts {
+                    ssh.marked(Off, "host keys", tilde(&f.ssh_home.join("telepy_known_hosts")));
+                }
+            }
+        }
+    }
+    let mut here = ui::Group::new("This computer");
+    if let Some((server, oauth)) = &f.signed_in {
+        here.marked(Off, "sign-in", format!("{server} ({})", if *oauth { "the CLI's grant is revoked on the server" } else { "the API token keeps working until you revoke it on the API page" }));
+    }
+    if let Some(d) = &f.config_dir {
+        here.marked(Off, "settings", tilde(d));
+    }
+    if let Some(d) = &f.ssh_dir {
+        here.marked(Off, "working files", tilde(d));
+    }
+    if f.service {
+        here.marked(Off, "VPN service", "the Telepy VPN service (needs admin rights)");
+    }
+    for (file, lines) in &f.rc {
+        for (n, l) in lines {
+            here.marked(Off, "shell", format!("{} line {n}: {} (backed up first)", tilde(file), l.trim()));
+        }
+    }
+    match f.managed {
+        Some(how) => here.marked(Warn, "telepy", format!("{} stays: it was installed with {how}", tilde(&f.exe))),
+        None => {
+            let admin = f.exe.parent().is_some_and(|d| !dir_writable(d));
+            here.marked(Off, "telepy", format!("{}{}", tilde(&f.exe), if admin { " (needs admin rights)" } else { "" }))
+        }
+    };
+    vec![ssh, here]
+}
+
+fn dir_writable(dir: &std::path::Path) -> bool {
+    let probe = dir.join(format!(".telepy-write-{}", std::process::id()));
+    let ok = std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    ok
+}
+
+/// 在終端機上問一個問題，回答案（去掉空白、小寫）。沒有終端機 = None。/ Ask on the terminal; None without one.
+fn ask(question: &str) -> Option<String> {
+    use std::io::{BufRead, Write};
+    if !std::io::stdin().is_terminal() {
+        return None;
+    }
+    eprint!("{question}");
+    let _ = std::io::stderr().flush();
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line).ok()?;
+    Some(line.trim().to_ascii_lowercase())
+}
+
+fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
+    let f = footprint()?;
+    let has_ssh = f.conf_exists || !f.carrier.is_empty() || !f.devices.is_empty() || sshcfg::has_include(&f.config);
+    let colour = color::enabled(color::Stream::Err);
+    let mut way = if a.purge { SshWay::Remove } else { SshWay::Keep };
+    eprint!("{}", ui::render(&uninstall_plan(&f, way), colour));
+    if a.dry_run {
+        eprintln!("\nNothing was changed (--dry-run).{}", if has_ssh && !a.purge { " With --purge Telepy's hosts would leave your ssh config instead." } else { "" });
+        return Ok(0);
+    }
+    if !a.yes {
+        if has_ssh && !a.purge {
+            match ask("\nSSH config: [k] keep it working without telepy  [r] remove Telepy's hosts  (k): ").as_deref() {
+                None => bail!("No terminal to ask in: run `telepy uninstall --yes` (keeps the ssh config working without telepy) or add --purge."),
+                Some("r") => {
+                    way = SshWay::Remove;
+                    eprint!("\n{}", ui::render(&uninstall_plan(&f, way), colour));
+                }
+                _ => {}
+            }
+        }
+        match ask("\nRemove telepy and everything listed above? [y/N] ").as_deref() {
+            None => bail!("No terminal to ask in: run `telepy uninstall --yes` to go ahead."),
+            Some("y") | Some("yes") => {}
+            _ => {
+                eprintln!("Nothing was changed.");
+                return Ok(1);
+            }
+        }
+    }
+    // 1. ssh 設定（先備份）。/ The ssh config (backed up first).
+    if has_ssh {
+        let cfg_path = f.ssh_home.join("config");
+        let conf_path = f.ssh_home.join(sshcfg::INCLUDED_FILE);
+        match way {
+            SshWay::Keep => {
+                if f.conf_exists {
+                    let kept = uninstall::keep_without_telepy(&f.conf);
+                    if kept != f.conf {
+                        std::fs::write(f.ssh_home.join(format!("{}.bak", sshcfg::INCLUDED_FILE)), &f.conf)?;
+                        write_owner_only(&conf_path, &kept)?;
+                    }
+                }
+                let kept = uninstall::keep_without_telepy(&f.config);
+                if kept != f.config {
+                    std::fs::write(f.ssh_home.join("config.bak"), &f.config)?;
+                    write_owner_only(&cfg_path, &kept)?;
+                }
+                ui::say(ui::Mark::Ok, &format!("Your ssh config keeps {} host(s); they reach Telepy on its SSH port now.", f.devices.len()));
+            }
+            SshWay::Remove => {
+                let rest = uninstall::remove_telepy_blocks(&f.config);
+                if rest != f.config {
+                    std::fs::write(f.ssh_home.join("config.bak"), &f.config)?;
+                    write_owner_only(&cfg_path, &rest)?;
+                }
+                for p in [conf_path, f.ssh_home.join("telepy_known_hosts")] {
+                    let _ = std::fs::remove_file(p);
+                }
+                ui::say(ui::Mark::Ok, "Telepy's hosts left your ssh config (the old file is kept as config.bak).");
+            }
+        }
+    }
+    // 2. 登出（伺服器連不上也照樣忘掉本機的）。/ Sign out (local state is forgotten even when the server can't be reached).
+    if f.signed_in.is_some() {
+        if let Err(e) = logout() {
+            ui::say(ui::Mark::Warn, &format!("Signing out: {e:#}"));
+        }
+    }
+    // 3. VPN 服務（要管理員權限；不成就停在這裡，telepy 還在，之後可以再跑一次）。
+    // The VPN service (admin rights; on failure stop here with telepy still in place, so this can run again).
+    if f.service {
+        admin::remove().context("the Telepy VPN service is still installed, so telepy stays too; run telepy uninstall again")?;
+    }
+    // 4. shell 的補全那一行（先備份）。/ The completion line (backed up first).
+    let known = completion_known();
+    for (file, _) in &f.rc {
+        let text = std::fs::read_to_string(file)?;
+        std::fs::write(PathBuf::from(format!("{}.telepy.bak", file.display())), &text)?;
+        std::fs::write(file, uninstall::without_completion_lines(&text, &known))?;
+        ui::say(ui::Mark::Ok, &format!("Removed the completion line from {} (the old file is {}.telepy.bak).", tilde(file), tilde(file)));
+    }
+    // 5. 設定與工作檔。/ Settings and working files.
+    for d in [&f.ssh_dir, &f.config_dir].into_iter().flatten() {
+        std::fs::remove_dir_all(d).with_context(|| format!("remove {}", d.display()))?;
+    }
+    // 6. telepy 自己，最後。/ telepy itself, last.
+    if let Some(how) = f.managed {
+        ui::say(ui::Mark::Warn, &format!("telepy itself stays: it was installed with {how}."));
+        return Ok(0);
+    }
+    update::clean_leftovers(&f.exe);
+    remove_self(&f.exe)?;
+    ui::say_out(ui::Mark::Ok, &format!("Removed telepy from {}.", tilde(&f.exe)));
+    Ok(0)
+}
+
+/// 拿掉正在跑的這個 telepy。Unix 直接刪（資料夾寫不進去就用 sudo）；Windows 不能刪正在跑的檔：結束後由 cmd 刪，
+/// 一起刪 wintun.dll，資料夾是安裝指令放的（`%LOCALAPPDATA%\telepy`）就連資料夾和使用者 PATH 那一項一起拿掉。
+/// Remove the running telepy. Unix deletes it at once (with sudo when the folder isn't writable); Windows can't delete
+/// a running file, so cmd deletes it after exit, with wintun.dll, and when the folder is the install command's
+/// (`%LOCALAPPDATA%\telepy`) the folder and its user PATH entry go too.
+fn remove_self(exe: &std::path::Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        if std::fs::remove_file(exe).is_ok() {
+            return Ok(());
+        }
+        eprintln!("{} is in a folder only an admin can change: sudo may ask for your password.", exe.display());
+        let ok = Command::new("sudo").arg("rm").arg("-f").arg(exe).status().map(|s| s.success()).unwrap_or(false);
+        if !ok || exe.exists() {
+            bail!("telepy is still at {}; remove it with: sudo rm {}", exe.display(), exe.display());
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        let dir = exe.parent().unwrap_or(std::path::Path::new("."));
+        let ours = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("telepy")).is_some_and(|d| d.eq(dir));
+        let mut script = format!("ping -n 3 127.0.0.1 >nul & del /f /q \"{}\" & del /f /q \"{}\"", exe.display(), dir.join(wintun::DLL).display());
+        if ours {
+            script.push_str(&format!(" & rmdir \"{}\"", dir.display()));
+            let ps = format!("$d = '{}'; $p = [Environment]::GetEnvironmentVariable('Path', 'User'); [Environment]::SetEnvironmentVariable('Path', (($p -split ';') | Where-Object {{ $_ -and $_ -ne $d }}) -join ';', 'User')", dir.display());
+            let _ = Command::new("powershell").args(["-NoProfile", "-Command", &ps]).status();
+        }
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        Command::new("cmd").args(["/c", &script]).creation_flags(DETACHED_PROCESS).spawn().context("schedule the removal of telepy.exe")?;
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------- browse

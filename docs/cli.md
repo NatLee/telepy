@@ -108,6 +108,19 @@ Release builds also look for a newer release on their own:
 
 `telepy doctor` shows the version and whether a newer one is out (a warning, never a failure). A telepy you built yourself never checks on its own.
 
+### Remove telepy
+
+```sh
+telepy uninstall --dry-run   # only the list: what would go and what would stay
+telepy uninstall             # the list, a question about your ssh config, then "Remove …? [y/N]"
+```
+
+`telepy uninstall` lists everything telepy put on this computer before it touches anything. Every ssh host gets its own row, and so do the sign-in, the settings folder, the working files in `~/.ssh/telepy`, the Telepy VPN service, the completion line in your shell's startup file, and telepy itself.
+
+For the ssh config you choose between two ways. **Keep** is the default: the hosts stay, and the server block drops the `telepy _carrier` hop and reaches Telepy's SSH port directly, so `ssh <device>` and VS Code keep working without telepy. **Remove** (`r`, or `--purge`) takes `~/.ssh/telepy.conf`, the Include and Telepy's blocks in `~/.ssh/config`, and `~/.ssh/telepy_known_hosts` away; your own lines stay. Files it changes keep a `.bak`.
+
+A CLI sign-in is revoked on the server on the way out; an API token keeps working until you revoke it on the API page. The VPN service and a telepy in `/usr/local/bin` need admin rights, so sudo (or Windows' prompt) may ask. If the VPN service can't be removed, telepy stays too, so you can run it again. A telepy from Homebrew or `cargo install` is left to those tools. `--yes` doesn't ask.
+
 ### Tab completion
 
 `telepy completions` tells you which line to add to your shell's startup file. For zsh:
@@ -566,6 +579,7 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy keys check <target>` | Hop by hop, whether `telepy ssh` gets in; `--yes` puts your key on the device's list for that account, `--json` | `tunnels:read` (`--yes`: `ssh:exec`) |
 | `telepy doctor` | Check the server, the sign-in, scopes, expiry, the local ssh tools and the version | — |
 | `telepy update` | Update telepy; `--check`, `--to <version>` | — |
+| `telepy uninstall` | Remove telepy from this computer after listing everything it put here; `--dry-run`, `--yes`, `--purge` (ssh hosts too) | — |
 | `telepy completions [shell]` | Print the Tab completion script for bash, zsh, fish, powershell or elvish; without a shell, which line to add where | — |
 | `telepy examples [topic\|command]` | Examples by topic (`forward`, `network`…) or by command (`lan wake`); without one, the topics. `--output` adds what each example prints. No sign-in needed | — |
 
