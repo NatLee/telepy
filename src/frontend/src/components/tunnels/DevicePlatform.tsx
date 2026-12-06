@@ -161,7 +161,7 @@ export function TransportBadge({ tunnel, variant = "chip", className, onOpen, ca
                             }}
                             className="inline-flex items-center gap-1 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                         >
-                            <Route size={13} aria-hidden /> {t(canManage ? "deviceInstall.switch.button" : "wayIn.openTab")}
+                            <Route size={13} aria-hidden /> {t(canManage ? "deviceInstall.switch.button" : "tunnelPage.tab.connection")}
                         </button>
                     )}
                     <button
