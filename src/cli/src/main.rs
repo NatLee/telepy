@@ -1,4 +1,4 @@
-//! `telepy` 的進入點：解析參數、跑、把錯誤印成一行。/ Entry point: parse, run, print errors on one line.
+//! `telepy` 的進入點：解析參數、跑、把錯誤印出來。/ Entry point: parse, run, print errors.
 use clap::FromArgMatches;
 use telepy_cli::{color, complete};
 
@@ -25,15 +25,12 @@ fn main() {
     match telepy_cli::run(cli) {
         Ok(code) => std::process::exit(code),
         Err(e) => {
-            // 給人看時多一個 ✗，並把建議（訊息裡換行後縮排的那幾行）淡一點；給腳本的格式不變。
-            // For people a ✗ in front, and the advice (the indented lines after a newline) dimmer; the script format is unchanged.
+            // 給人看時多一個 ✗、照終端機的寬度折行，建議（訊息裡換行後的那幾行）淡一點；給腳本的格式不變。
+            // For people a ✗ in front, wrapped to the terminal's width, and the advice (the lines after a line break)
+            // dimmer; the script format is unchanged.
             let text = format!("{e:#}");
             if telepy_cli::ui::human_err() {
-                let mut lines = text.lines();
-                eprintln!("{} {} {}", color::err(color::BAD, "✗"), color::err(color::ERROR, "telepy:"), lines.next().unwrap_or_default());
-                for l in lines {
-                    eprintln!("{}", color::err(color::DIM, l));
-                }
+                eprint!("{}", telepy_cli::ui::failed(&text, telepy_cli::ui::prose_width(color::Stream::Err), color::enabled(color::Stream::Err)));
             } else {
                 eprintln!("{} {text}", color::err(color::ERROR, "telepy:"));
             }

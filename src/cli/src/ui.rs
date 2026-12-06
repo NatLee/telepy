@@ -37,6 +37,15 @@ pub fn decide(plain_flag: bool, tty: bool, env: impl Fn(&str) -> Option<String>)
     !plain_flag && !on("TELEPY_PLAIN") && tty
 }
 
+/// 使用者明說要給腳本的格式嗎（`--plain`、`TELEPY_PLAIN`、`TELEPY_UI=plain`）——不是因為輸出接到管線。要傳給另外啟動的
+/// 那一半（`sudo telepy _vpn …`：sudo 不帶環境變數過去）時用。
+/// Whether the script format was asked for outright (`--plain`, `TELEPY_PLAIN`, `TELEPY_UI=plain`) — not merely because
+/// the output is a pipe. For handing the choice to a half started separately (`sudo telepy _vpn …`: sudo passes no
+/// environment on).
+pub fn forced_plain() -> bool {
+    !decide(PLAIN.load(Ordering::Relaxed), true, |k| std::env::var(k).ok())
+}
+
 /// 標準輸出用給人看的排版嗎。/ Whether stdout gets the layout for people.
 pub fn human() -> bool {
     decide(PLAIN.load(Ordering::Relaxed), std::io::stdout().is_terminal(), |k| std::env::var(k).ok())
@@ -83,7 +92,7 @@ impl Mark {
     }
 }
 
-/// 一列：記號（可無）、標籤、值，底下可以有提示。/ One row: an optional mark, a label, a value, and hints under it.
+/// 一列：記號（可無）、標籤、值，底下可以有要照抄的指令與提示。/ One row: an optional mark, a label, a value, and under it commands to copy and hints.
 #[derive(Debug, Clone)]
 pub struct Row {
     pub mark: Option<Mark>,
@@ -91,6 +100,11 @@ pub struct Row {
     pub value: String,
     /// 值要用的樣式（健康狀態之類）；沒有 = 原樣。/ A style for the value (a health word, say); none = as it is.
     pub style: Option<anstyle::Style>,
+    /// 要照抄的指令，一行一條：指令的顏色、**不折行**（折了複製下來就斷了；太長交給終端機自己折）。值是空的時候，
+    /// 第一條接在標籤後面。
+    /// Commands to copy, one a line: in the command colour and **never wrapped** (a wrapped command copies broken; the
+    /// terminal folds one that is too long). With an empty value the first one follows the label.
+    pub code: Vec<String>,
     pub hints: Vec<String>,
 }
 
@@ -107,7 +121,7 @@ impl Group {
     }
 
     pub fn row(&mut self, label: &str, value: impl Into<String>) -> &mut Row {
-        self.rows.push(Row { mark: None, label: label.to_string(), value: value.into(), style: None, hints: Vec::new() });
+        self.rows.push(Row { mark: None, label: label.to_string(), value: value.into(), style: None, code: Vec::new(), hints: Vec::new() });
         self.rows.last_mut().expect("just pushed")
     }
 
@@ -128,16 +142,41 @@ impl Row {
         self.hints.push(text.into());
         self
     }
+
+    pub fn code(&mut self, line: impl Into<String>) -> &mut Row {
+        self.code.push(line.into());
+        self
+    }
 }
 
 /// 把幾組排出來：標籤在所有組裡對齊成同一欄；同一組裡連續重複的標籤只印第一次（好幾張網卡的 `lan`）；空的組不印。
-/// 有任何一列帶記號時，沒記號的列留同樣的位置。
+/// 有任何一列帶記號時，沒記號的列留同樣的位置。不折行（寬度不限）；終端機上用 [`render_to`]。
 /// Lay the groups out: labels share one column across all groups; a label repeated in a row within a group is printed
 /// once (several `lan` interfaces); empty groups are skipped. When any row carries a mark, rows without one keep its place.
+/// Nothing is wrapped (no width limit); a terminal gets [`render_to`].
 pub fn render(groups: &[Group], colour: bool) -> String {
+    render_to(groups, colour, usize::MAX)
+}
+
+/// 值那一欄至少要有這麼寬，不然值改排在標籤底下（很窄的終端機、很長的標籤）。
+/// The value column needs at least this much room; otherwise values go under their labels (a very narrow terminal, very long labels).
+const VALUE_MIN: usize = 16;
+
+/// 同 [`render`]，但整份不超過 `width` 格：值與提示在自己的那一欄裡折行（接下去的行對齊那一欄），值那一欄剩不到
+/// [`VALUE_MIN`] 格時改排在標籤底下。
+/// Like [`render`], but never wider than `width`: values and hints wrap inside their own column (the following lines
+/// start in that column), and when fewer than [`VALUE_MIN`] cells are left for it, values go under their labels.
+pub fn render_to(groups: &[Group], colour: bool, width: usize) -> String {
     let groups: Vec<&Group> = groups.iter().filter(|g| !g.rows.is_empty()).collect();
     let label_width = groups.iter().flat_map(|g| g.rows.iter()).map(|r| table::width(&r.label)).max().unwrap_or(0);
     let marks = groups.iter().flat_map(|g| g.rows.iter()).any(|r| r.mark.is_some());
+    let label_col = 2 + if marks { 2 } else { 0 };
+    // 沒有任何標籤（一串帶記號的句子）：值直接接在記號後面。/ No labels at all (a list of marked sentences): the value follows the mark.
+    let gap = if label_width == 0 { 0 } else { 2 };
+    let stacked = label_width > 0 && width < label_col + label_width + gap + VALUE_MIN;
+    let value_col = if stacked { label_col + 2 } else { label_col + label_width + gap };
+    let room = width.saturating_sub(value_col).max(1);
+    let indent = " ".repeat(value_col);
     let mut out = String::new();
     for (i, g) in groups.iter().enumerate() {
         if i > 0 {
@@ -156,29 +195,318 @@ pub fn render(groups: &[Group], colour: bool) -> String {
             };
             let label = if r.label == last { "" } else { r.label.as_str() };
             last = &r.label;
-            let pad = " ".repeat(label_width - table::width(label));
-            let value = color::paint(colour, r.style.unwrap_or(color::PLAIN), &r.value);
-            out.push_str(format!("  {mark}{}{pad}  {value}", color::paint(colour, color::DIM, label)).trim_end());
-            out.push('\n');
-            let indent = " ".repeat(2 + if marks { 2 } else { 0 } + label_width + 2);
-            for h in &r.hints {
-                out.push_str(&format!("{indent}{}\n", color::paint(colour, color::DIM, h)));
+            // 這一列在值那一欄的每一行：值（折行）、指令（不折）、提示（折行、淡色）。
+            // Every line of this row in the value column: the value (wrapped), commands (never wrapped), hints (wrapped, dim).
+            let mut body: Vec<String> = Vec::new();
+            if !r.value.is_empty() || r.code.is_empty() {
+                body.extend(wrap(&r.value, room).iter().map(|l| color::paint(colour, r.style.unwrap_or(color::PLAIN), l)));
+            }
+            body.extend(r.code.iter().map(|c| color::paint(colour, color::CODE, c)));
+            body.extend(r.hints.iter().flat_map(|h| wrap(h, room)).map(|l| color::paint(colour, color::DIM, &l)));
+            let mut body = body.into_iter();
+            if stacked {
+                // 重複的標籤（第二張網卡）不再印一次標籤那一行。/ A repeated label (a second interface) gets no label line of its own.
+                if !label.is_empty() {
+                    out.push_str(format!("  {mark}{}", color::paint(colour, color::DIM, label)).trim_end());
+                    out.push('\n');
+                }
+            } else {
+                let pad = " ".repeat(label_width - table::width(label) + gap);
+                out.push_str(format!("  {mark}{}{pad}{}", color::paint(colour, color::DIM, label), body.next().unwrap_or_default()).trim_end());
+                out.push('\n');
+            }
+            for l in body {
+                out.push_str(format!("{indent}{l}").trim_end());
+                out.push('\n');
             }
         }
     }
     out
 }
 
-/// 印到標準輸出。/ Print to stdout.
+/// 印到標準輸出：給人看時照終端機的寬度折行；接到管線、`--plain` 時不折（跟以前一樣，一列一行）。
+/// Print to stdout: wrapped to the terminal's width for people; into a pipe or with `--plain` nothing wraps (a row
+/// is a line, as it always was).
 pub fn print(groups: &[Group]) {
-    print!("{}", render(groups, color::enabled(Stream::Out)));
+    let width = if human() { prose_width(Stream::Out) } else { usize::MAX };
+    print!("{}", render_to(groups, color::enabled(Stream::Out), width));
 }
 
-/// 一句結果（stderr）：給人看時前面有記號；給腳本時就是那句話，跟以前一樣。
-/// One line of outcome (stderr): with a mark for people; for scripts just the sentence, as it always was.
+/// 同 [`print`]，印到標準錯誤。/ Like [`print`], on stderr.
+pub fn eprint(groups: &[Group]) {
+    let width = if human_err() { prose_width(Stream::Err) } else { usize::MAX };
+    eprint!("{}", render_to(groups, color::enabled(Stream::Err), width));
+}
+
+/// 散文最寬幾格：一行再長就不好讀，寬螢幕上也不拉到底。/ Prose is never wider than this: longer lines are hard to read, however wide the window.
+pub const PROSE_MAX: usize = 100;
+/// 再窄也只折到這裡（更窄的終端機自己會再折）。/ Never wrapped narrower than this (a narrower terminal folds the rest itself).
+pub const PROSE_MIN: usize = 24;
+
+/// 這條輸出有幾格寬（純函式）：終端機的寬度；不是終端機時（給人看的排版是強制的：測試、截圖、範例取樣）看 `COLUMNS`，
+/// 再沒有就 [`PROSE_MAX`]。
+/// How wide a stream is (pure): the terminal's width; when it is no terminal (the layout for people is forced: tests,
+/// screenshots, sampling the examples) `COLUMNS`, else [`PROSE_MAX`].
+pub fn columns_from(tty: Option<usize>, env: impl Fn(&str) -> Option<String>) -> usize {
+    tty.or_else(|| env("COLUMNS").and_then(|v| v.trim().parse::<usize>().ok()).filter(|w| *w > 0)).unwrap_or(PROSE_MAX)
+}
+
+/// 這條輸出有幾格寬。/ How wide this stream is.
+pub fn columns(stream: Stream) -> usize {
+    let tty = crate::tapi::columns(match stream {
+        Stream::Out => crate::tapi::Out::Stdout,
+        Stream::Err => crate::tapi::Out::Stderr,
+    });
+    columns_from(tty, |k| std::env::var(k).ok())
+}
+
+/// `cols` 格寬的終端機上，散文折到幾格：留最後一格不寫（寫滿一整列時有的終端機會先換行、多出一行空白），
+/// 最多 [`PROSE_MAX`]、最少 [`PROSE_MIN`]。
+/// How wide prose is wrapped on a terminal of `cols` cells: the last column stays free (a full row makes some terminals
+/// wrap first, leaving a blank line), at most [`PROSE_MAX`], at least [`PROSE_MIN`].
+pub fn fit_prose(cols: usize) -> usize {
+    cols.saturating_sub(1).clamp(PROSE_MIN, PROSE_MAX)
+}
+
+/// 這條輸出上散文折到幾格。/ How wide prose is wrapped on this stream.
+pub fn prose_width(stream: Stream) -> usize {
+    fit_prose(columns(stream))
+}
+
+/// 一行拆成字，每個字帶著它前面有幾個空白（同一行裡照原樣留著：`a  b` 的兩格不會變一格）。反引號裡的東西
+/// （`telepy login <url>`）與雙引號裡的東西（`"my laptop"`、`"$(telepy completions zsh)"`）是一個字，不從中間折開。
+/// A line as words, each with the number of blanks before it (kept as they were on the same line: the two blanks of
+/// `a  b` stay two). What is inside backticks (`telepy login <url>`) or double quotes (`"my laptop"`,
+/// `"$(telepy completions zsh)"`) is one word, never broken across lines.
+fn atoms(line: &str) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    let (mut gap, mut word, mut code, mut quoted) = (0usize, String::new(), false, false);
+    for c in line.chars() {
+        if c == '`' {
+            code = !code;
+        }
+        if c == '"' && !code {
+            quoted = !quoted;
+        }
+        if (c == ' ' || c == '\t') && !code && !quoted {
+            if !word.is_empty() {
+                out.push((gap, std::mem::take(&mut word)));
+                gap = 0;
+            }
+            gap += 1;
+        } else {
+            word.push(c);
+        }
+    }
+    if !word.is_empty() {
+        out.push((gap, word));
+    }
+    // 兩種要黏在一起的：
+    // 1. 冒號後面的指令（`Fix: telepy keys check box@pi --yes`、`Connect with: ssh box`）：整條一起留在這一行或一起到
+    //    下一行。指令到這一行結尾、兩格以上的空白或左括號（後面是說明）為止。
+    // 2. 旗標與它的值（`--probe 192.168.1.20:22`）：折在中間，下一行開頭就是一個沒頭沒尾的值。值要「看起來像值」
+    //    （有數字或標點）：`--plain or …` 的 or 是句子的一部分，不黏。
+    // Two things are glued:
+    // 1. A command after a colon (`Fix: telepy keys check box@pi --yes`, `Connect with: ssh box`): it stays on this
+    //    line whole or moves to the next whole. It ends at the end of the line, at two or more blanks, or at an
+    //    opening bracket (what follows explains it).
+    // 2. A flag and its value (`--probe 192.168.1.20:22`): broken between them, the next line would start with a
+    //    value out of nowhere. The value has to look like one (a digit or a punctuation mark in it): the "or" of
+    //    `--plain or …` belongs to the sentence and is left alone.
+    let is_flag = |w: &str| w.len() > 2 && w.starts_with("--") && w[2..].chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let is_value = |w: &str| !w.starts_with(['(', '-']) && w.trim_end_matches(['.', ',', ';', ':', ')']).chars().any(|c| !c.is_ascii_alphabetic());
+    let mut merged: Vec<(usize, String)> = Vec::with_capacity(out.len());
+    let mut command = false;
+    for (gap, word) in out {
+        if let Some(last) = merged.last_mut() {
+            if gap == 1 && ((command && !word.starts_with('(')) || (is_flag(&last.1) && is_value(&word))) {
+                last.1.push(' ');
+                last.1.push_str(&word);
+                continue;
+            }
+        }
+        command = COMMANDS.contains(&word.as_str()) && merged.last().is_some_and(|(_, prev)| prev.ends_with(':'));
+        merged.push((gap, word));
+    }
+    merged
+}
+
+/// 句子裡冒號後面接這些字，就是一條要照抄的指令。/ After a colon in a sentence, these words start a command to copy.
+const COMMANDS: [&str; 7] = ["telepy", "ssh", "scp", "sftp", "rsync", "curl", "eval"];
+
+/// 不換行空白：呼叫的人用它把「47 KB」這種不該拆開的東西黏在一起；折完行印出來的是一般的空白。
+/// A no-break space: callers glue what must not be split ("47 KB") with it; what is printed after wrapping is an
+/// ordinary blank.
+pub const GLUE: char = '\u{a0}';
+
+/// 從一個太長的字前面切下最多 `max` 格（至少一個字元；顏色碼不算寬度、也不從中間切）。回 (切下的, 剩下的)。
+/// Cut at most `max` cells off the front of a word that is too long (at least one character; colour codes have no
+/// width and are never cut through). Returns (the cut, the rest).
+fn cut(word: &str, max: usize) -> (String, String) {
+    let mut head = String::new();
+    let mut used = 0;
+    let mut chars = word.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '\x1b' && matches!(chars.peek(), Some((_, '['))) {
+            head.push(c);
+            for (_, d) in chars.by_ref() {
+                head.push(d);
+                if d.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        let w = table::width(c.encode_utf8(&mut [0; 4]));
+        if used > 0 && used + w > max {
+            // 路徑、網址：後半段有分隔字元就切在它後面（`…/Library/` 而不是 `…/Library/Applica`）。
+            // Paths and URLs: with a separator in the second half, cut after it (`…/Library/`, not `…/Library/Applica`).
+            if !head.contains('\x1b') {
+                if let Some(at) = head.char_indices().filter(|(_, c)| matches!(c, '/' | '\\' | ',' | ':' | ';' | '=' | '&' | '?')).map(|(i, c)| i + c.len_utf8()).rfind(|&at| at < head.len() && table::width(&head[..at]) * 2 >= max) {
+                    return (head[..at].to_string(), format!("{}{}", &head[at..], &word[i..]));
+                }
+            }
+            return (head, word[i..].to_string());
+        }
+        head.push(c);
+        used += w;
+    }
+    (head, String::new())
+}
+
+/// 把一段話折成幾行：第一行最多 `first` 格、之後每行最多 `rest` 格，只在空白處折（反引號裡的指令整個留在同一行；
+/// 一個字比一整行還寬——很長的路徑、網址——才從字中間切）。`text` 裡的換行照舊；每一行開頭的縮排會留著，折下去的行也
+/// 縮同樣多。寬度照終端機的格數算（中日文兩格），顏色碼不算。
+/// Wrap a passage: the first line holds at most `first` cells and every later one `rest`, breaking only at blanks (a
+/// command in backticks stays on one line; only a word wider than a whole line — a long path, a URL — is cut inside).
+/// Line breaks in `text` are kept; a line's leading indent stays, and the lines it wraps into are indented the same.
+/// Widths are terminal cells (CJK = two); colour codes count as none.
+pub fn wrap_hanging(text: &str, first: usize, rest: usize) -> Vec<String> {
+    let width = |s: &str| table::width(&crate::tapi::strip_ansi(s));
+    let mut out = Vec::new();
+    let mut limit = first.max(1);
+    for line in text.split('\n') {
+        let mut queue: std::collections::VecDeque<(usize, String)> = atoms(line).into();
+        // 縮排最多佔一半，不然每行剩不了幾個字。/ The indent takes at most half the line, or hardly a word would fit.
+        let indent = queue.front().map(|a| a.0).unwrap_or(0).min(limit.min(rest.max(1)) / 2);
+        if let Some(a) = queue.front_mut() {
+            a.0 = 0;
+        }
+        let pad = " ".repeat(indent);
+        let (mut cur, mut used, mut any) = (String::new(), 0usize, false);
+        while let Some((gap, word)) = queue.pop_front() {
+            let w = width(&word);
+            if w > rest.max(1).saturating_sub(indent).max(1) && word.contains([' ', GLUE]) {
+                // 比一整行還寬的反引號段落或指令：還給它的字，照一般的折。/ A code span or a command wider than a whole line: back to its words, wrapped as usual.
+                let parts: Vec<&str> = word.split([' ', GLUE]).filter(|p| !p.is_empty()).collect();
+                for (i, part) in parts.iter().enumerate().rev() {
+                    queue.push_front((if i == 0 { gap } else { 1 }, part.to_string()));
+                }
+                continue;
+            }
+            if used > 0 && used + gap + w <= limit.saturating_sub(indent).max(1) {
+                cur.push_str(&" ".repeat(gap));
+                cur.push_str(&word);
+                used += gap + w;
+                continue;
+            }
+            if used > 0 {
+                out.push(format!("{pad}{}", std::mem::take(&mut cur)).replace(GLUE, " "));
+                (used, any, limit) = (0, true, rest.max(1));
+            }
+            let room = limit.saturating_sub(indent).max(1);
+            if w <= room {
+                (cur, used) = (word, w);
+            } else {
+                let (head, tail) = cut(&word, room);
+                out.push(format!("{pad}{head}"));
+                (any, limit) = (true, rest.max(1));
+                if !tail.is_empty() {
+                    queue.push_front((0, tail));
+                }
+            }
+        }
+        if used > 0 || !any {
+            out.push(format!("{pad}{cur}").trim_end().replace(GLUE, " "));
+        }
+        limit = rest.max(1);
+    }
+    out
+}
+
+/// 一排項目（圖例、一排選項）折成幾行：項目之間用 `sep` 隔開，只在項目之間折，項目本身不拆。
+/// A row of items (a legend, a row of choices) as lines: items are joined by `sep` and lines break only between
+/// items, never inside one.
+pub fn wrap_items(items: &[&str], sep: &str, width: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for item in items.iter().filter(|i| !i.is_empty()) {
+        if !cur.is_empty() && table::width(&cur) + table::width(sep) + table::width(item) > width {
+            out.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push_str(sep);
+        }
+        cur.push_str(item);
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// 每行最多 `width` 格的 [`wrap_hanging`]。/ [`wrap_hanging`] with every line at most `width` cells.
+pub fn wrap(text: &str, width: usize) -> Vec<String> {
+    wrap_hanging(text, width, width)
+}
+
+/// 一句結果排成幾行（純函式）：記號在最前面，折下去的行縮兩格、對齊那句話的開頭。
+/// An outcome laid out (pure): the mark first, the lines it wraps into indented two cells, under the sentence's start.
+pub fn said(mark: Mark, text: &str, width: usize, colour: bool) -> String {
+    let mut out = String::new();
+    for (i, line) in wrap(text, width.saturating_sub(2)).iter().enumerate() {
+        if i == 0 {
+            out.push_str(format!("{} {line}", mark.paint(colour)).trim_end());
+        } else {
+            out.push_str(format!("  {line}").trim_end());
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// 提示排成幾行（純函式）：縮兩格、淡色。/ A hint laid out (pure): indented two cells, dim.
+pub fn hinted(text: &str, width: usize, colour: bool) -> String {
+    wrap(text, width.saturating_sub(2)).iter().map(|l| format!("  {}\n", color::paint(colour, color::DIM, l))).collect()
+}
+
+/// 錯誤排成幾行（純函式）：`✗ telepy: 那句話`，折下去的行縮兩格；訊息裡換行之後的那幾行（建議）淡色，各自照自己的縮排折。
+/// A failure laid out (pure): `✗ telepy: the sentence`, the lines it wraps into indented two cells; the lines after a
+/// line break in the message (the advice) dim, each wrapped at its own indent.
+pub fn failed(text: &str, width: usize, colour: bool) -> String {
+    let (head, advice) = text.split_once('\n').unwrap_or((text, ""));
+    let mut out = String::new();
+    for (i, line) in wrap_hanging(head, width.saturating_sub(10), width.saturating_sub(2)).iter().enumerate() {
+        if i == 0 {
+            out.push_str(&format!("{} {} {line}\n", color::paint(colour, color::BAD, Mark::Bad.glyph()), color::paint(colour, color::ERROR, "telepy:")));
+        } else {
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
+    if !advice.is_empty() {
+        for line in wrap(advice, width) {
+            out.push_str(&format!("{}\n", color::paint(colour, color::DIM, &line)));
+        }
+    }
+    out
+}
+
+/// 一句結果（stderr）：給人看時前面有記號、照終端機的寬度折行；給腳本時就是那句話，跟以前一樣。
+/// One line of outcome (stderr): for people a mark in front, wrapped to the terminal's width; for scripts just the
+/// sentence, as it always was.
 pub fn say(mark: Mark, text: &str) {
     if human_err() {
-        eprintln!("{} {text}", mark.paint(color::enabled(Stream::Err)));
+        eprint!("{}", said(mark, text, prose_width(Stream::Err), color::enabled(Stream::Err)));
     } else {
         eprintln!("{text}");
     }
@@ -187,19 +515,67 @@ pub fn say(mark: Mark, text: &str) {
 /// 同 [`say`]，但印在標準輸出（那句話本身就是這個指令的結果時）。/ Like [`say`], on stdout (when the sentence itself is the command's result).
 pub fn say_out(mark: Mark, text: &str) {
     if human() {
-        println!("{} {text}", mark.paint(color::enabled(Stream::Out)));
+        print!("{}", said(mark, text, prose_width(Stream::Out), color::enabled(Stream::Out)));
     } else {
         println!("{text}");
     }
 }
 
-/// 接在一句結果後面的提示（stderr）：給人看時縮排、淡色；給腳本時是原本那一行。
-/// A hint after an outcome (stderr): indented and dim for people; the plain line for scripts.
+/// 接在一句結果後面的提示（stderr）：給人看時縮排、淡色、照寬度折行；給腳本時是原本那一行。
+/// A hint after an outcome (stderr): indented, dim and wrapped for people; the plain line for scripts.
 pub fn hint(text: &str) {
     if human_err() {
-        eprintln!("  {}", color::err(color::DIM, text));
+        eprint!("{}", hinted(text, prose_width(Stream::Err), color::enabled(Stream::Err)));
     } else {
         eprintln!("{text}");
+    }
+}
+
+/// 同 [`hint`]，印在標準輸出。/ Like [`hint`], on stdout.
+pub fn hint_out(text: &str) {
+    if human() {
+        print!("{}", hinted(text, prose_width(Stream::Out), color::enabled(Stream::Out)));
+    } else {
+        println!("{text}");
+    }
+}
+
+/// 帶記號的一句（stderr），記號在給腳本的格式裡也有（這幾句一直都帶著 ✓ / !，不能因為排版拿掉）：給人看時照
+/// 終端機的寬度折行，折下去的行對齊那句話的開頭。
+/// A marked sentence (stderr) whose mark is part of the script format too (these lines always carried their ✓ / !, so
+/// the layout must not drop it): for people wrapped to the terminal's width, the lines it wraps into under its start.
+pub fn flag(mark: Mark, text: &str) {
+    if human_err() {
+        eprint!("{}", said(mark, text, prose_width(Stream::Err), color::enabled(Stream::Err)));
+    } else {
+        eprintln!("{} {text}", mark.paint(color::enabled(Stream::Err)));
+    }
+}
+
+/// 一段說明排成幾行（純函式）：照寬度折行，每一行自己的縮排留著（折下去的行也縮同樣多），整段用 `style`。
+/// A passage laid out (pure): wrapped to the width, each line keeping its own indent (and so do the lines it wraps
+/// into), all of it in `style`.
+pub fn told(text: &str, style: anstyle::Style, width: usize, colour: bool) -> String {
+    wrap(text, width).iter().map(|l| format!("{}\n", color::paint(colour, style, l))).collect()
+}
+
+/// 一段說明（stderr）：給人看時照終端機的寬度折行、用 `style`；給腳本時是原本那幾行（`style` 照舊）。
+/// A passage (stderr): for people wrapped to the terminal's width, in `style`; for scripts the lines as they were
+/// (in `style` as before).
+pub fn tell(style: anstyle::Style, text: &str) {
+    if human_err() {
+        eprint!("{}", told(text, style, prose_width(Stream::Err), color::enabled(Stream::Err)));
+    } else {
+        eprintln!("{}", color::err(style, text));
+    }
+}
+
+/// 同 [`tell`]，印在標準輸出。/ Like [`tell`], on stdout.
+pub fn tell_out(style: anstyle::Style, text: &str) {
+    if human() {
+        print!("{}", told(text, style, prose_width(Stream::Out), color::enabled(Stream::Out)));
+    } else {
+        println!("{}", color::out(style, text));
     }
 }
 
@@ -243,14 +619,18 @@ pub fn moment(iso: &str, now: i64) -> String {
 /// Fit a too-wide table into the terminal: the widest column shrinks first, down to `min` cells, with "…" where text
 /// was cut. Returns each column's width limit.
 pub fn fit_columns(widths: &[usize], gap: usize, max: usize, min: usize) -> Vec<usize> {
+    fit_columns_min(widths, gap, max, &vec![min; widths.len()])
+}
+
+/// 同 [`fit_columns`]，但每一欄有自己的下限（`mins[i]`；不能切的欄位給它原本的寬度）。
+/// Like [`fit_columns`], with a floor per column (`mins[i]`; a column that must not be cut gets its own width).
+pub fn fit_columns_min(widths: &[usize], gap: usize, max: usize, mins: &[usize]) -> Vec<usize> {
     let mut w = widths.to_vec();
     let total = |w: &[usize]| w.iter().sum::<usize>() + gap * w.len().saturating_sub(1);
+    let floor = |i: usize| mins.get(i).copied().unwrap_or(0);
     while total(&w) > max {
-        let Some((i, widest)) = w.iter().copied().enumerate().max_by_key(|(_, x)| *x) else { break };
-        if widest <= min {
-            break;
-        }
-        w[i] = widest.saturating_sub(total(&w) - max).max(min);
+        let Some((i, widest)) = w.iter().copied().enumerate().filter(|(i, x)| *x > floor(*i)).max_by_key(|(_, x)| *x) else { break };
+        w[i] = widest.saturating_sub(total(&w) - max).max(floor(i));
     }
     w
 }
@@ -285,6 +665,23 @@ fn can_spin() -> bool {
     human_err() && color::escapes(Stream::Err)
 }
 
+/// 轉圈那一行現在畫在畫面上嗎（[`wait`]）。/ Whether the spinner's line is on screen right now ([`wait`]).
+static SPINNING: AtomicBool = AtomicBool::new(false);
+
+/// 在轉圈的時候往 stderr 印東西：先把轉圈那一行擦掉再印（不然字會接在「⠋ 說明…」後面），之後轉圈自己會在新的一行
+/// 畫回來。拿著 stderr 的鎖做，畫的執行緒不會插進來。沒有在轉圈時就是直接印。
+/// Print to stderr while a spinner turns: its line is wiped first (or the text would follow "⠋ label…" on the same
+/// line), and the spinner draws itself again on the new line. Done holding stderr's lock, so the drawer can't cut in.
+/// With no spinner on screen this just prints.
+pub fn over_spinner(print: impl FnOnce()) {
+    let mut err = std::io::stderr().lock();
+    if SPINNING.swap(false, Ordering::SeqCst) {
+        let _ = write!(err, "\r\x1b[2K");
+        let _ = err.flush();
+    }
+    print();
+}
+
 /// 等 `work` 做完；超過一下子還沒好就在 stderr 畫「⠋ 說明…」，做完把那一行擦掉。不是終端機時什麼都不畫。
 /// Wait for `work`; when it takes more than a moment, "⠋ label…" is drawn on stderr and wiped once it is done. Nothing
 /// is drawn when stderr is no terminal.
@@ -296,20 +693,22 @@ pub fn wait<T>(label: &str, work: impl FnOnce() -> T) -> T {
     let (flag, label, colour) = (done.clone(), label.to_string(), color::enabled(Stream::Err));
     let spinner = std::thread::spawn(move || {
         let started = std::time::Instant::now();
-        let mut drawn = false;
         let mut frame = 0;
         while !flag.load(Ordering::Relaxed) {
             if started.elapsed() >= SPIN_AFTER {
                 let mut err = std::io::stderr().lock();
-                let _ = write!(err, "\r\x1b[2K{} {}", color::paint(colour, color::CODE, FRAMES[frame % FRAMES.len()]), color::paint(colour, color::DIM, &format!("{label}…")));
+                // 留最後一格、太長就切：這一行不能被終端機折成兩列（擦的時候只擦得到一列）。
+                // The last column stays free and a long label is cut: the terminal must not fold this line (only one row gets wiped).
+                let room = columns(Stream::Err).saturating_sub(3).max(1);
+                let _ = write!(err, "\r\x1b[2K{} {}", color::paint(colour, color::CODE, FRAMES[frame % FRAMES.len()]), color::paint(colour, color::DIM, &clip(&format!("{label}…"), room)));
                 let _ = err.flush();
-                drawn = true;
+                SPINNING.store(true, Ordering::SeqCst);
                 frame += 1;
             }
             std::thread::sleep(Duration::from_millis(80));
         }
-        if drawn {
-            let mut err = std::io::stderr().lock();
+        let mut err = std::io::stderr().lock();
+        if SPINNING.swap(false, Ordering::SeqCst) {
             let _ = write!(err, "\r\x1b[2K");
             let _ = err.flush();
         }
@@ -639,6 +1038,136 @@ mod tests {
         );
     }
 
+    /// 只在空白處折；反引號裡的指令整個留在同一行；同一行裡原本的兩格空白照舊；比一整行還寬的字才從中間切。
+    /// Breaks only at blanks; a command in backticks stays on one line; two blanks on a line stay two; only a word
+    /// wider than a whole line is cut inside.
+    #[test]
+    fn prose_wraps_at_blanks_and_keeps_commands_whole() {
+        assert_eq!(wrap("Not signed in. Run `telepy login <url>` first.", 30), ["Not signed in. Run", "`telepy login <url>` first."]);
+        assert_eq!(wrap("tunnels:read  ssh:exec  ssh:files  network:scan", 30), ["tunnels:read  ssh:exec", "ssh:files  network:scan"]);
+        assert_eq!(wrap("short", 30), ["short"]);
+        // 一排項目只在項目之間折。/ A row of items breaks only between items.
+        let legend = ["# host", "G gateway", "D this device", "x not seen this time", "- network / broadcast", ". free"];
+        assert_eq!(wrap_items(&legend, "  ", 60), ["# host  G gateway  D this device  x not seen this time", "- network / broadcast  . free"]);
+        assert_eq!(wrap_items(&legend, "  ", 200), [legend.join("  ")]);
+        // 冒號後面的指令整條留在同一行；它的說明（三格空白後）照常折；比一整行還寬的指令才照字折。
+        // A command after a colon stays on one line; its explanation (after three blanks) wraps as usual; only a
+        // command wider than a whole line wraps at its words.
+        assert_eq!(wrap("Wrote 2 hosts to ~/.ssh/config: office-pi, nas-box. Connect with: ssh office-pi", 74), ["Wrote 2 hosts to ~/.ssh/config: office-pi, nas-box. Connect with:", "ssh office-pi"]);
+        assert_eq!(wrap("  Unless it was added another way, box will refuse it. Fix: telepy keys check box@pi --yes", 70), ["  Unless it was added another way, box will refuse it. Fix:", "  telepy keys check box@pi --yes"]);
+        assert_eq!(wrap("Fix: telepy keys add   (creates ~/.ssh/id_ed25519 with ssh-keygen)", 40), ["Fix: telepy keys add   (creates", "~/.ssh/id_ed25519 with ssh-keygen)"]);
+        assert_eq!(wrap("Start it: telepy vpn office-pi@pi 192.168.1.0/24 --dns-domain corp.lan", 30), ["Start it: telepy vpn", "office-pi@pi 192.168.1.0/24", "--dns-domain corp.lan"]);
+        assert_eq!(wrap("The service: sudo asks once", 20), ["The service: sudo", "asks once"], "not every word after a colon is a command");
+        assert_eq!(wrap(&format!("office-pi:/var/log/syslog → ./syslog (47{GLUE}KB)"), 40), ["office-pi:/var/log/syslog → ./syslog", "(47 KB)"]);
+        // 雙引號裡的東西不拆開。/ What is inside double quotes stays whole.
+        assert_eq!(wrap("~/.zshrc line 1: eval \"$(telepy completions zsh)\" (backed up first)", 40), ["~/.zshrc line 1:", "eval \"$(telepy completions zsh)\" (backed", "up first)"]);
+        assert_eq!(wrap("Telepy hasn't put your key \"my laptop key\" on box", 30), ["Telepy hasn't put your key", "\"my laptop key\" on box"]);
+        // 旗標與它的值不拆開。/ A flag and its value stay together.
+        assert_eq!(wrap("Scan first or name one: --probe 192.168.1.20:22", 40), ["Scan first or name one:", "--probe 192.168.1.20:22"]);
+        assert_eq!(wrap("add --carrier. Then ping works", 14), ["add --carrier.", "Then ping", "works"]);
+        assert_eq!(wrap("use --all   (everything) or --yes ", 40), ["use --all   (everything) or --yes"]);
+        // 旗標後面接的是句子裡的字，就不黏。/ A flag followed by a word of the sentence is not glued to it.
+        assert_eq!(wrap("a wider window or --plain shows them all", 26), ["a wider window or --plain", "shows them all"]);
+        assert_eq!(wrap("repeat with --every 6h or --every off", 22), ["repeat with --every 6h", "or --every off"]);
+        assert_eq!(wrap("", 30), [""]);
+        assert_eq!(wrap("see /a/very/long/path/that/never/ends/anywhere/at/all for it", 20), ["see", "/a/very/long/path/", "that/never/ends/", "anywhere/at/all for", "it"]);
+        // 一個反引號段落比一整行還寬：照一般的字折。/ A code span wider than a whole line wraps as ordinary words.
+        assert_eq!(wrap("run `telepy config install --all --via auto` now", 24), ["run `telepy config", "install --all --via", "auto` now"]);
+        // 沒有一行超過寬度（中日文兩格）。/ No line is wider than asked (CJK = two cells).
+        let text = "通道 office-pi 已經上線，可以用 `telepy ssh office-pi` 連進去；需要整個網段時用 telepy vpn office-pi --all。";
+        for width in 8..80 {
+            for line in wrap(text, width) {
+                assert!(table::width(&line) <= width.max(2), "{width}: {line:?}");
+            }
+            assert_eq!(wrap(text, width).concat().replace(' ', ""), text.replace(' ', ""), "nothing is lost at {width}");
+        }
+    }
+
+    /// 訊息裡的換行照舊；每一行自己的縮排留著，折下去的行也縮同樣多；第一行可以比較窄（前面有 `✗ telepy:`）。
+    /// Line breaks stay; a line's own indent stays and so do the lines it wraps into; the first line may be narrower.
+    #[test]
+    fn wrapped_lines_keep_their_indent() {
+        assert_eq!(wrap("first line\n  an indented piece of advice that is long", 24), ["first line", "  an indented piece of", "  advice that is long"]);
+        assert_eq!(wrap_hanging("one two three four five six", 9, 14), ["one two", "three four", "five six"]);
+        // 顏色碼不算寬度。/ Colour codes have no width.
+        let painted = format!("{} and more words here", color::paint(true, color::GOOD, "online"));
+        assert_eq!(wrap(&painted, 12), [format!("{} and", color::paint(true, color::GOOD, "online")), "more words".to_string(), "here".to_string()]);
+    }
+
+    #[test]
+    fn outcomes_hints_and_failures_hang_under_their_text() {
+        assert_eq!(said(Mark::Ok, "Wrote 2 hosts to ~/.ssh/telepy.conf: office-pi, nas-box.", 34, false), "✓ Wrote 2 hosts to\n  ~/.ssh/telepy.conf: office-pi,\n  nas-box.\n");
+        assert_eq!(said(Mark::Ok, "Done.", 80, false), "✓ Done.\n");
+        assert_eq!(hinted("Press Ctrl+C to stop; the forward ends with it.", 30, false), "  Press Ctrl+C to stop; the\n  forward ends with it.\n");
+        assert_eq!(
+            failed("Not signed in to this server. Run `telepy login <url>` first.\n  Or set TELEPY_URL and TELEPY_TOKEN.", 40, false),
+            "✗ telepy: Not signed in to this server.\n  Run `telepy login <url>` first.\n  Or set TELEPY_URL and TELEPY_TOKEN.\n"
+        );
+        for width in 24..120 {
+            for text in [said(Mark::Warn, "Kept office-pi: another Telepy server already uses these names on this computer.", width, false), failed("'nope' is neither a topic (everyday, forward, vpn, many, files) nor a command.", width, false)] {
+                assert!(text.lines().all(|l| table::width(l) <= width), "{width}: {text}");
+            }
+        }
+    }
+
+    /// 寬度：終端機的；不是終端機時看 COLUMNS，再沒有就 100。散文留最後一格、最多 100 格。
+    /// The width: the terminal's; no terminal = COLUMNS, else 100. Prose keeps the last column free and stops at 100.
+    #[test]
+    fn the_width_comes_from_the_terminal_then_columns() {
+        let none = |_: &str| None;
+        assert_eq!(columns_from(Some(72), none), 72);
+        assert_eq!(columns_from(None, none), 100);
+        assert_eq!(columns_from(None, |k| (k == "COLUMNS").then(|| "120".to_string())), 120);
+        assert_eq!(columns_from(Some(72), |k| (k == "COLUMNS").then(|| "120".to_string())), 72, "a real terminal wins");
+        assert_eq!(columns_from(None, |k| (k == "COLUMNS").then(|| "wide".to_string())), 100);
+        assert_eq!([fit_prose(80), fit_prose(100), fit_prose(101), fit_prose(240), fit_prose(10)], [79, 99, 100, 100, 24]);
+    }
+
+    /// 值與提示在自己的那一欄裡折行；很窄時值改排在標籤底下；不限寬度時跟以前一模一樣。
+    /// Values and hints wrap inside their own column; when it is very narrow values go under the labels; without a
+    /// limit it is what it always was.
+    #[test]
+    fn group_values_wrap_inside_their_column() {
+        let mut g = Group::new("This computer");
+        g.marked(Mark::Ok, "ssh config dir", "/Users/someone/Library/Application Support/telepy/ssh");
+        g.marked(Mark::Warn, "ssh key", "this computer has none").hint("`telepy keys add` makes and adds one (ssh / scp / sftp need it)");
+        let wide = render(std::slice::from_ref(&g), false);
+        assert_eq!(render_to(std::slice::from_ref(&g), false, 200), wide);
+        assert_eq!(
+            render_to(std::slice::from_ref(&g), false, 50),
+            "This computer\n  ✓ ssh config dir  /Users/someone/Library/\n                    Application Support/telepy/ssh\n  ! ssh key         this computer has none\n                    `telepy keys add` makes and\n                    adds one (ssh / scp / sftp\n                    need it)\n"
+        );
+        assert_eq!(
+            render_to(std::slice::from_ref(&g), false, 30),
+            "This computer\n  ✓ ssh config dir\n      /Users/someone/Library/\n      Application\n      Support/telepy/ssh\n  ! ssh key\n      this computer has none\n      `telepy keys add` makes\n      and adds one (ssh / scp\n      / sftp need it)\n"
+        );
+        for width in 24..120 {
+            assert!(render_to(std::slice::from_ref(&g), false, width).lines().all(|l| table::width(l) <= width), "{width}");
+        }
+    }
+
+    /// 指令那幾行不折（要能整行複製）；值是空的時候第一條接在標籤後面。沒有標籤的一串：值直接接在記號後面。
+    /// Command lines are never wrapped (they must copy whole); with an empty value the first follows the label. A list
+    /// without labels: the value follows the mark.
+    #[test]
+    fn commands_to_copy_and_lists_without_labels() {
+        let mut g = Group::new("Use it");
+        g.row("curl", "").code("curl -x http://127.0.0.1:8118 https://ifconfig.me").hint("shows the device's address");
+        g.row("programs", "set these two").code("export HTTPS_PROXY=http://127.0.0.1:8118").code("export HTTP_PROXY=http://127.0.0.1:8118");
+        assert_eq!(
+            render_to(std::slice::from_ref(&g), false, 40),
+            "Use it\n  curl      curl -x http://127.0.0.1:8118 https://ifconfig.me\n            shows the device's address\n  programs  set these two\n            export HTTPS_PROXY=http://127.0.0.1:8118\n            export HTTP_PROXY=http://127.0.0.1:8118\n"
+        );
+        let mut list = Group::new("What changed");
+        list.marked(Mark::Off, "", "HostName, Port written once for office-pi nas-box (4 lines moved into one block)");
+        list.marked(Mark::Warn, "", "line 9: Foo is not an OpenSSH option");
+        assert_eq!(
+            render_to(std::slice::from_ref(&list), false, 44),
+            "What changed\n  - HostName, Port written once for\n    office-pi nas-box (4 lines moved into\n    one block)\n  ! line 9: Foo is not an OpenSSH option\n"
+        );
+        assert_eq!(told("Networks behind office-pi: 192.168.1.0/24, 10.0.0.0/8\n  The ones its own interfaces are on.", color::PLAIN, 30, false), "Networks behind office-pi:\n192.168.1.0/24, 10.0.0.0/8\n  The ones its own interfaces\n  are on.\n");
+    }
+
     #[test]
     fn rows_without_marks_and_repeated_labels() {
         let mut g = Group::new("Addresses");
@@ -679,6 +1208,9 @@ mod tests {
         assert_eq!(fit_columns(&[6, 11, 20], 2, 80, 12), [6, 11, 20]);
         // 縮到下限就不再縮（寧可讓終端機折行，也不把每一欄都切成看不懂）。/ Nothing shrinks below the minimum.
         assert_eq!(fit_columns(&[40, 40], 2, 20, 12), [12, 12]);
+        // 每一欄自己的下限：不能切的欄位（時間）原樣，其他的讓位。/ A floor per column: one that must not be cut (a time) stays, the others give way.
+        assert_eq!(fit_columns_min(&[19, 34, 9], 2, 50, &[19, 12, 9]), [19, 18, 9]);
+        assert_eq!(fit_columns_min(&[19, 34, 9], 2, 30, &[19, 12, 9]), [19, 12, 9], "it stops at the floors");
         assert_eq!(clip("tunnels:read ssh:exec ssh:files", 14), "tunnels:read …");
         assert_eq!(clip("short", 14), "short");
         assert_eq!(table::width(&clip("通道通道通道通道", 9)), 9);

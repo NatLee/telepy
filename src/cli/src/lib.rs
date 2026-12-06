@@ -17,6 +17,7 @@ pub mod complete;
 pub mod creds;
 pub mod examples;
 pub mod forward;
+pub mod help;
 pub mod keycheck;
 pub mod keys;
 /// 區網主機的網頁 port 表：與伺服器共用同一個檔。/ LAN web ports, shared with the server.
@@ -89,19 +90,19 @@ pub const VERSION: &str = match option_env!("TELEPY_VERSION") {
 #[command(name = "telepy", version = VERSION, about = "Telepy from the command line: tunnels, SSH, commands, files, sessions and recordings.", styles = color::styles())]
 pub struct Cli {
     /// Telepy server URL (default: the one you signed in to)
-    #[arg(long, global = true, env = "TELEPY_URL")]
+    #[arg(long, global = true, env = "TELEPY_URL", help_heading = help::GLOBAL)]
     pub server: Option<String>,
     /// Personal API token (tpt_…) instead of the stored sign-in; handy in CI
-    #[arg(long, global = true, env = "TELEPY_TOKEN", hide_env_values = true)]
+    #[arg(long, global = true, env = "TELEPY_TOKEN", hide_env_values = true, help_heading = help::GLOBAL)]
     pub token: Option<String>,
     /// Read the API token from this file instead (a Docker or Kubernetes secret, say); --token wins when both are given
-    #[arg(long, global = true, env = "TELEPY_TOKEN_FILE", value_name = "PATH", value_hint = clap::ValueHint::FilePath)]
+    #[arg(long, global = true, env = "TELEPY_TOKEN_FILE", value_name = "PATH", value_hint = clap::ValueHint::FilePath, help_heading = help::GLOBAL)]
     pub token_file: Option<PathBuf>,
     /// Colour the output: auto (a terminal that shows colour; NO_COLOR turns it off), always or never
-    #[arg(long, global = true, value_enum, value_name = "WHEN", default_value_t = color::When::Auto)]
+    #[arg(long, global = true, value_enum, value_name = "WHEN", default_value_t = color::When::Auto, help_heading = help::GLOBAL)]
     pub color: color::When,
-    /// Print the stable format scripts read, even in a terminal: no grouping, no cut columns, no spinner (a pipe or a file gets it anyway)
-    #[arg(long, global = true, env = "TELEPY_PLAIN", value_parser = clap::builder::FalseyValueParser::new())]
+    /// Print the stable format scripts read, even in a terminal: no grouping, no wrapping, no cut columns, no spinner (a pipe or a file gets it anyway)
+    #[arg(long, global = true, env = "TELEPY_PLAIN", value_parser = clap::builder::FalseyValueParser::new(), help_heading = help::GLOBAL)]
     pub plain: bool,
     #[command(subcommand)]
     pub command: Cmd,
@@ -110,40 +111,63 @@ pub struct Cli {
 /// `telepy` 的 clap 指令（Tab 補完與 `main` 用），每個子指令的說明結尾帶著它的範例（`examples.rs`）。
 /// telepy's clap command (for Tab completion and `main`), each subcommand's help ending with its examples.
 pub fn command() -> clap::Command {
-    examples::attach(Cli::command())
+    let width = help::width();
+    examples::attach(help::arrange(Cli::command(), width), width)
 }
 
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
     /// Sign in: the browser (OAuth) or a personal API token
     Login(LoginArgs),
-    /// Forget the stored sign-in (and revoke it on the server when it was a browser sign-in)
+    /// Forget the sign-in stored on this computer
+    ///
+    /// A browser sign-in is also revoked on the server; an API token keeps working until you revoke it in Telepy.
     Logout,
     /// Who you are signed in as, and with what
     Whoami(JsonFlag),
     /// List tunnels with health, latency, accounts and labels
     Ls(LsArgs),
-    /// One tunnel in detail: health, addresses, uptime, device facts and warnings
+    /// One tunnel in detail: health, addresses, uptime, warnings
+    ///
+    /// Health, latency, accounts and labels; the device's public and LAN addresses; device facts such as its hostname; uptime; and warnings.
     Status(StatusArgs),
-    /// SSH into a device through its tunnel (system ssh with Telepy's generated config)
+    /// A shell or one command on a device, with your system's ssh
+    ///
+    /// SSH into a device through its tunnel: the system's ssh with a config Telepy generates, so nothing has to be set up in ~/.ssh first.
     Ssh(SshArgs),
-    /// Copy files with scp; write a remote side as <tunnel>[@account]:<path>
+    /// Copy files with your system's scp
+    ///
+    /// Write a remote side as <tunnel>[@account]:<path>.
     Scp(ScpArgs),
     /// Open sftp to a device
     Sftp(SftpArgs),
-    /// Sync files with rsync through Telepy (rsync on both ends): rsync's options as usual, the remote side as <tunnel>[@account]:<path>; Telepy's own options (--identity, --ssh-opt, --via) go first
+    /// Sync files with your system's rsync
+    ///
+    /// Through Telepy, with rsync on both ends: rsync's options as usual, the remote side as <tunnel>[@account]:<path>. Telepy's own options (--identity, --ssh-opt, --via) go first.
     Rsync(RsyncArgs),
-    /// Bring a port behind a device to your computer (ssh -L through Telepy): `forward <tunnel> <host>[:port] --open` opens a LAN web page in your own browser
+    /// Bring a port behind a device to your computer
+    ///
+    /// An ssh -L through Telepy: `telepy forward <tunnel> <host>[:port] --open` opens a LAN web page in your own browser.
     Forward(ForwardArgs),
-    /// Reach whole networks behind a device as if you were there (TCP, plus names under chosen domains); nothing runs on the device, only its sshd forwards; needs admin rights here, asked the way you chose: sudo, Touch ID, Windows' prompt or the Telepy VPN service
+    /// Reach whole networks behind a device as if you were there
+    ///
+    /// TCP, plus names under chosen domains. Nothing runs on the device: only its sshd forwards. It needs admin rights on this computer, asked the way you chose: sudo, Touch ID, Windows' prompt or the Telepy VPN service.
     Vpn(VpnArgs),
-    /// A proxy on this computer whose connections leave from a device (HTTP proxy and SOCKS5 on 127.0.0.1): your own browser, curl or any tool then reaches the device's network and sites see its address; no SSH key, no admin rights; without a tunnel it lists the ones you may use
+    /// A proxy on this computer whose connections leave from a device
+    ///
+    /// An HTTP proxy and SOCKS5 on 127.0.0.1: your own browser, curl or any tool then reaches the device's network, and sites see its address. No SSH key and no admin rights. Without a tunnel it lists the ones you may use.
     Proxy(ProxyArgs),
-    /// Install Telepy's ssh config blocks (~/.ssh/telepy.conf, included from ~/.ssh/config, like the web's SSH config dialog)
+    /// Your devices in ~/.ssh/config, and telepy's settings here
+    ///
+    /// install writes Telepy's ssh config blocks (~/.ssh/telepy.conf, included from ~/.ssh/config, like the web's SSH config dialog) and tidy simplifies your ~/.ssh/config; fallback and vpn-admin are settings kept on this computer.
     Config(ConfigArgs),
-    /// Run a command on one or many devices through Telepy (command rules apply)
+    /// Run a command on one or many devices through Telepy
+    ///
+    /// It goes through Telepy, so command rules apply and it is audited.
     Exec(ExecArgs),
-    /// Copy a file to or from a device over SFTP; write the remote side as <tunnel>[@account]:<path>, or a LAN host behind it as <tunnel>/[login@]<host>:<path>
+    /// Copy a file to or from a device over SFTP
+    ///
+    /// Write the remote side as <tunnel>[@account]:<path>, or a LAN host behind it as <tunnel>/[login@]<host>:<path>.
     Cp(CpArgs),
     /// Live sessions on your tunnels; `sessions end <id>` ends one
     Sessions(SessionsArgs),
@@ -153,23 +177,39 @@ pub enum Cmd {
     Snippets(SnippetsArgs),
     /// Run a toolbox snippet on a device
     Run(RunArgs),
-    /// A scripted browser that browses through a device: `browse <tunnel> [url]` opens one, then text / shot / click / type / go / close
+    /// A scripted browser that browses through a device
+    ///
+    /// `telepy browse <tunnel> [url]` opens one and prints its id; text / shot / click / type / go / close then work on that id.
     Browse(BrowseArgs),
-    /// The LAN hosts behind a device: ls / add / rm
+    /// The LAN hosts behind a device: list, scan, watch, wake
     Lan(LanArgs),
-    /// Your API tokens and the calls made with them: `api tokens`, `api activity [--follow]`
+    /// Your API tokens and the calls made with them
+    ///
+    /// `telepy api tokens` lists the tokens; `telepy api activity [--follow]` lists the calls.
     Api(ApiArgs),
-    /// Your SSH keys in Telepy: ls / add (in your browser) / check whether ssh gets into a device and fix it
+    /// Your SSH keys in Telepy, and why ssh won't get in
+    ///
+    /// ls lists them, add opens your browser to add this computer's key, and check finds out whether ssh gets into a device and fixes what Telepy can.
     Keys(KeysArgs),
-    /// Check the server, the sign-in, its scopes, the local ssh and whether a newer telepy is out
+    /// Check the server, the sign-in and the local ssh
+    ///
+    /// Checks the server, the sign-in, its scopes and the local ssh, and says whether a newer telepy is out.
     Doctor,
-    /// Update telepy to the latest release (checked against the release's SHA256SUMS); --check only reports
+    /// Update telepy to the latest release
+    ///
+    /// The download is checked against the release's SHA256SUMS. --check only reports.
     Update(UpdateArgs),
-    /// Remove telepy from this computer: lists everything it put here (ssh config, sign-in, settings, the VPN service, the completion line, telepy itself) and asks first
+    /// Remove telepy from this computer
+    ///
+    /// It lists everything it put here first (ssh config, sign-in, settings, the VPN service, the completion line, telepy itself) and asks.
     Uninstall(UninstallArgs),
-    /// Tab completion for your shell, tunnel names included: `eval "$(telepy completions zsh)"`; without a shell it says what to add where
+    /// Tab completion for your shell, tunnel names included
+    ///
+    /// `eval "$(telepy completions zsh)"` in your shell's startup file turns it on; without a shell it says what to add where.
     Completions(CompletionsArgs),
-    /// Examples by topic or by command: `telepy examples forward`, `telepy examples lan wake`; without one, the topics
+    /// Examples by topic or by command
+    ///
+    /// `telepy examples forward`, `telepy examples lan wake`; without one it lists the topics.
     Examples(ExamplesArgs),
     #[command(hide = true)]
     Dig,
@@ -181,7 +221,9 @@ pub enum Cmd {
     #[command(name = "_vpn")]
     #[command(hide = true)]
     VpnHelper(VpnHelperArgs),
-    /// The optional service that lets telepy vpn start without asking for admin rights each time (status, install, remove)
+    /// Let telepy vpn start without asking for admin rights
+    ///
+    /// The optional service that gives telepy vpn its admin rights, so it doesn't ask each time: status, install or remove.
     #[command(name = "vpn-service")]
     VpnService(VpnServiceArgs),
     /// The Telepy VPN service itself and its elevated install / removal (Windows)
@@ -517,7 +559,9 @@ pub struct ConfigArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ConfigAction {
-    /// Add (or refresh) the blocks for these tunnels: in ~/.ssh/telepy.conf, included at the top of ~/.ssh/config
+    /// Add or refresh the ssh config blocks for these tunnels
+    ///
+    /// They live in ~/.ssh/telepy.conf, included at the top of ~/.ssh/config.
     Install {
         /// Tunnels (names or ids); omit with --all
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
@@ -538,20 +582,26 @@ pub enum ConfigAction {
         #[arg(long, value_parser = ["ask", "always", "never"], requires = "via")]
         fallback: Option<String>,
     },
-    /// When `telepy ssh / scp / sftp` can't reach Telepy's web port: ask (default), always or never use the SSH port instead
+    /// What ssh does when Telepy's web port can't be reached
+    ///
+    /// When `telepy ssh / scp / sftp` can't reach Telepy's web port: ask (the default), always or never use the SSH port instead.
     Fallback {
         /// ask | always | never; omit to show the current setting
         #[arg(value_parser = ["ask", "always", "never"])]
         value: Option<String>,
     },
-    /// How telepy vpn gets admin rights on this computer: ask (ask again next time), touchid (macOS), password or service
+    /// How telepy vpn gets admin rights on this computer
+    ///
+    /// ask (ask again next time), touchid (macOS), password or service.
     #[command(name = "vpn-admin")]
     VpnAdmin {
         /// ask | touchid | password | service; omit to show the current way
         #[arg(value_parser = ["ask", "touchid", "password", "prompt", "service"])]
         value: Option<String>,
     },
-    /// Simplify ~/.ssh/config: shared lines once, repeats ssh never reads dropped; every name checked to read the same
+    /// Simplify ~/.ssh/config without changing what ssh reads
+    ///
+    /// Lines several hosts share are written once and repeats ssh never reads are dropped; every name is checked to read the same.
     Tidy {
         /// Simplify this file instead of ~/.ssh/config
         #[arg(long, value_hint = clap::ValueHint::FilePath)]
@@ -615,12 +665,16 @@ pub struct KeysArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum KeysAction {
-    /// Your keys in Telepy, and which of them this computer has (the default)
+    /// Your keys in Telepy, and which of them this computer has
+    ///
+    /// What `telepy keys` does when no subcommand is given.
     Ls {
         #[arg(long)]
         json: bool,
     },
-    /// Add this computer's key to Telepy: the web app's add dialog opens prefilled and you confirm it there (no key yet = ssh-keygen makes one)
+    /// Add this computer's key to Telepy; you confirm in the browser
+    ///
+    /// The web app's add dialog opens prefilled and you confirm it there. No key yet? ssh-keygen makes one first.
     Add {
         /// The public key file (or a private key with a readable public half); default: the key ssh offers
         #[arg(value_hint = clap::ValueHint::FilePath)]
@@ -632,7 +686,9 @@ pub enum KeysAction {
         #[arg(long, add = ArgValueCompleter::new(complete::target))]
         device: Option<String>,
     },
-    /// Check, hop by hop, whether `telepy ssh <target>` gets in, and fix what Telepy can
+    /// Check hop by hop whether ssh gets into a device, and fix it
+    ///
+    /// Checks whether `telepy ssh <target>` gets in, and fixes what Telepy can.
     Check {
         /// <tunnel>[@account] (account@tunnel works too)
         #[arg(add = ArgValueCompleter::new(complete::target))]
@@ -656,7 +712,9 @@ pub struct SessionsArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum SessionsAction {
-    /// End one live session (they can reconnect; this is not a revoke)
+    /// End one live session
+    ///
+    /// They can reconnect: this is not a revoke.
     End { id: u64 },
 }
 
@@ -696,7 +754,7 @@ pub struct SnippetsArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum SnippetsAction {
-    /// List snippets (yours, the site's, and a tunnel's with --tunnel)
+    /// List snippets: yours, the site's, a tunnel's with --tunnel
     Ls {
         #[arg(long, add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: Option<String>,
@@ -749,7 +807,9 @@ pub enum BrowseAction {
     },
     /// The browsers this sign-in has open
     Ls,
-    /// What the device itself serves: its listening ports, web pages first, with the URL to open
+    /// The ports the device itself serves, web pages first
+    ///
+    /// Its listening ports, each with the URL to open.
     Ports {
         /// <tunnel>[@account]
         #[arg(add = ArgValueCompleter::new(complete::target))]
@@ -770,7 +830,7 @@ pub enum BrowseAction {
         #[arg(long, short = 'o')]
         output: Option<PathBuf>,
     },
-    /// Click an element by CSS selector, or by its visible text with --text
+    /// Click an element by CSS selector, or by its text with --text
     Click {
         id: String,
         selector: Option<String>,
@@ -809,7 +869,9 @@ pub enum LanAction {
         #[arg(long)]
         json: bool,
     },
-    /// Scan the device's network (needs network:scan): waits, shows progress, then lists what it found
+    /// Scan the device's network and list what it found
+    ///
+    /// Needs network:scan. It waits, shows progress, then lists the hosts.
     Scan {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
@@ -828,7 +890,9 @@ pub enum LanAction {
         #[arg(long)]
         json: bool,
     },
-    /// Check one host again now (needs network:scan): every port it had open plus the defaults, that address only
+    /// Check one host again now
+    ///
+    /// Needs network:scan. Every port it had open plus the defaults, on that address only.
     Check {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
@@ -840,7 +904,9 @@ pub enum LanAction {
         #[arg(long)]
         json: bool,
     },
-    /// Show or set the scheduled rescan (setting needs network:scan): --every 1h|6h|12h|1d|1w, or --every off
+    /// Show or set the scheduled rescan
+    ///
+    /// Setting it needs network:scan: --every 1h|6h|12h|1d|1w, or --every off.
     Schedule {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
@@ -862,7 +928,9 @@ pub enum LanAction {
         #[arg(long)]
         json: bool,
     },
-    /// Watch a host: be told when a scan finds it gone, back or with other ports (--off stops)
+    /// Be told when a scan finds a host gone, back or changed
+    ///
+    /// Watch a host: you are told when a scan finds it gone, back or with other ports. --off stops.
     Watch {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
@@ -871,7 +939,9 @@ pub enum LanAction {
         #[arg(long)]
         off: bool,
     },
-    /// Send a Wake-on-LAN packet from the device to a host (needs ssh:exec and a MAC from an earlier scan)
+    /// Send a Wake-on-LAN packet from the device to a host
+    ///
+    /// Needs ssh:exec and the host's MAC address from an earlier scan.
     Wake {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
@@ -881,7 +951,9 @@ pub enum LanAction {
         #[arg(long)]
         account: Option<String>,
     },
-    /// Find out which OS one host runs (needs network:scan): a ping from the device, its SSH greeting, its SMB's NTLM info, nmap -O when the device has nmap and root
+    /// Find out which OS one host runs
+    ///
+    /// Needs network:scan. A ping from the device, the host's SSH greeting, its SMB's NTLM info, and nmap -O when the device has nmap and root.
     Os {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
@@ -896,7 +968,9 @@ pub enum LanAction {
         #[arg(long)]
         json: bool,
     },
-    /// Change a host's name, login, SSH port, labels or note (needs tunnels:manage)
+    /// Change a host's name, login, SSH port, labels or note
+    ///
+    /// Needs tunnels:manage.
     Edit {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
@@ -917,12 +991,16 @@ pub enum LanAction {
         #[arg(long)]
         note: Option<String>,
     },
-    /// Draw the device's networks as a map of addresses: hosts, the gateway, the device itself, free ones
+    /// Draw the device's networks as a map of addresses
+    ///
+    /// Hosts, the gateway, the device itself and the free addresses.
     Map {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
     },
-    /// What Telepy saw on one host: what it is, and each port's page title, server, certificate or banner
+    /// What Telepy saw on one host
+    ///
+    /// What it is, and each port's page title, server, certificate or banner.
     Show {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
@@ -946,7 +1024,9 @@ pub enum LanAction {
         #[arg(long)]
         port: Option<u16>,
     },
-    /// Remove a host (by id, address or label); a later scan finds it again if it is still there
+    /// Remove a host by id, address or label
+    ///
+    /// A later scan finds it again if it is still there.
     Rm {
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
         tunnel: String,
@@ -962,12 +1042,16 @@ pub struct ApiArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ApiAction {
-    /// Your API tokens: scopes, expiry, last use and calls in the last 24 hours / 7 days
+    /// Your API tokens: scopes, expiry, last use and call counts
+    ///
+    /// Calls are counted over the last 24 hours and the last 7 days.
     Tokens {
         #[arg(long)]
         json: bool,
     },
-    /// Calls made with your API tokens and CLI sign-ins, newest first (the web API page's Activity tab)
+    /// Calls made with your API tokens and CLI sign-ins
+    ///
+    /// Newest first: the web API page's Activity tab, in the terminal.
     Activity(ActivityArgs),
 }
 
@@ -1114,9 +1198,18 @@ fn run_command(cli: Cli) -> Result<i32> {
 /// For people (a terminal) the headers are dim and too-wide columns shrink to fit; scripts (a pipe, `--plain`) get the
 /// full format as it always was.
 fn print_table(headers: &[&str], rows: &[Vec<String>], style: impl Fn(usize, &str) -> anstyle::Style) {
+    print_table_sparing(headers, rows, &[], style)
+}
+
+/// 同 [`print_table`]；`spare` = 視窗太窄時可以先不印的欄位（最不重要的在前，見 `table::render_human_sparing`）。
+/// 給腳本的格式永遠是全部的欄位。
+/// Like [`print_table`]; `spare` = the columns a narrow window may go without (the least important first, see
+/// `table::render_human_sparing`). The script format always has every column.
+fn print_table_sparing(headers: &[&str], rows: &[Vec<String>], spare: &[&str], style: impl Fn(usize, &str) -> anstyle::Style) {
     let colour = color::enabled(color::Stream::Out);
     if ui::human() {
-        print!("{}", table::render_human(headers, rows, colour, style, tapi::columns(tapi::Out::Stdout).unwrap_or(120)));
+        // 留最後一格不寫：寫滿一整列時有的終端機會先換行。/ The last column stays free: a full row makes some terminals wrap first.
+        print!("{}", table::render_human_sparing(headers, rows, colour, style, ui::columns(color::Stream::Out).saturating_sub(1), spare));
     } else {
         print!("{}", table::render_styled(headers, rows, colour, style));
     }
@@ -1510,7 +1603,7 @@ fn ls(api: &Api, a: &LsArgs) -> Result<()> {
             ]
         })
         .collect();
-    print_table(&["NAME", "HEALTH", "LATENCY", "ACCOUNTS", "LABELS", "GROUP", "SEEN"], &rows, |col, text| match col {
+    print_table_sparing(&["NAME", "HEALTH", "LATENCY", "ACCOUNTS", "LABELS", "GROUP", "SEEN"], &rows, &["GROUP"], |col, text| match col {
         1 => color::health(text),
         _ if text == "-" => color::DIM,
         _ => color::PLAIN,
@@ -1615,7 +1708,7 @@ fn status(api: &Api, a: &StatusArgs) -> Result<()> {
         return print_json(&json!({ "tunnel": t, "latency_ms": latency_of(&d, &t), "accounts": acc, "connections": conn, "facts": facts }));
     }
     if ui::human() {
-        print!("{}", ui::render(&status_groups(&t, latency_of(&d, &t), &acc, &conn, &facts), color::enabled(color::Stream::Out)));
+        ui::print(&status_groups(&t, latency_of(&d, &t), &acc, &conn, &facts));
         return Ok(());
     }
     let line = |k: &str, v: String| println!("{k:<12} {v}");
@@ -2036,8 +2129,8 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
         if nets.is_empty() {
             bail!("Telepy doesn't know {name}'s networks yet. Name them: telepy vpn {} 192.168.1.0/24 (or send everything through it: --all)", target);
         }
-        eprintln!("Networks behind {name}: {}", nets.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "));
-        eprintln!("{}", color::err(color::DIM, "  The ones its own interfaces are on. Other networks it can reach (another subnet, the internet) aren't included: name them, or use --all."));
+        ui::tell(color::PLAIN, &format!("Networks behind {name}: {}", nets.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")));
+        ui::tell(color::DIM, "  The ones its own interfaces are on. Other networks it can reach (another subnet, the internet) aren't included: name them, or use --all.");
     }
     // 這台電腦自己的網段。自己指定的只提醒；預設的（與 --all 時裝置的內網）整段導過去會切斷自己的網路，改成把 Telepy
     // 知道的那幾台主機一台一台導過去。
@@ -2054,7 +2147,7 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     if named {
         if !mine.is_empty() {
             let list = mine.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
-            eprintln!("Note: this computer is on {list} too; while the VPN runs, those addresses go to the device instead.");
+            ui::tell(color::PLAIN, &format!("Note: this computer is on {list} too; while the VPN runs, those addresses go to the device instead."));
         }
     } else if !mine.is_empty() || a.all {
         // 被這台電腦自己的網段蓋住的位址：預設模式是裝置那幾段裡重疊的；--all 是任何落在自己網段裡的已知主機。
@@ -2071,18 +2164,18 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
         let (routes, skipped) = vpn::host_routes(&known, &shadow, &avoid);
         if !mine.is_empty() {
             let list = mine.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
-            eprintln!("Left out {list}: this computer is on it too, so routing all of it away would cut your own network.");
+            ui::tell(color::PLAIN, &format!("Left out {list}: this computer is on it too, so routing all of it away would cut your own network."));
         } else if !routes.is_empty() || !skipped.is_empty() {
-            eprintln!("Some hosts behind {name} have addresses on a network this computer is on too; that network stays local.");
+            ui::tell(color::PLAIN, &format!("Some hosts behind {name} have addresses on a network this computer is on too; that network stays local."));
         }
         if !routes.is_empty() {
-            eprintln!("  Routing the {} host(s) Telepy knows there one by one instead: {}", routes.len(), routes.iter().map(|n| n.addr.to_string()).collect::<Vec<_>>().join(", "));
+            ui::tell(color::PLAIN, &format!("  Routing the {} host(s) Telepy knows there one by one instead: {}", routes.len(), routes.iter().map(|n| n.addr.to_string()).collect::<Vec<_>>().join(", ")));
         }
         if !skipped.is_empty() {
-            eprintln!("  Not routed: {} (here that is this computer, its gateway or its DNS server).", skipped.iter().map(|ip| ip.to_string()).collect::<Vec<_>>().join(", "));
+            ui::tell(color::PLAIN, &format!("  Not routed: {} (here that is this computer, its gateway or its DNS server).", skipped.iter().map(|ip| ip.to_string()).collect::<Vec<_>>().join(", ")));
         }
         if !mine.is_empty() {
-            eprintln!("  A host that isn't listed? Name it: telepy vpn {} 192.168.1.50   (telepy lan scan {} finds them)", target, target);
+            ui::tell(color::PLAIN, &format!("  A host that isn't listed? Name it: telepy vpn {} 192.168.1.50   (telepy lan scan {} finds them)", target, target));
         }
         if !a.all {
             nets = keep;
@@ -2136,7 +2229,7 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     if a.check {
         let addrs: Vec<String> = t["endpoint"]["lan"].as_array().into_iter().flatten().filter_map(|n| n["ip"].as_str().map(str::to_string)).collect();
         if !addrs.is_empty() {
-            println!("{name} itself is {} on its network.", addrs.join(", "));
+            ui::tell_out(color::PLAIN, &format!("{name} itself is {} on its network.", addrs.join(", ")));
         }
         let hosts = hosts_of(&api);
         let path = vpn_path(api, ssh, &t, proxy_account, &a.opts);
@@ -2221,7 +2314,7 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     // instead of leaving the person to work out what to ask for.
     let scope_missing = |e: &anyhow::Error| e.downcast_ref::<api::HttpError>().is_some_and(|h| h.body["code"] == "token_scope");
     if first.as_ref().is_err_and(scope_missing) && api.is_stored() && !api.is_token() && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
-        eprintln!("This sign-in doesn't include the proxy permission yet (it was made before it existed). Signing in again to add it…");
+        ui::tell(color::PLAIN, "This sign-in doesn't include the proxy permission yet (it was made before it existed). Signing in again to add it…");
         let server = api.server.clone();
         login(LoginArgs { url: server.clone(), with_token: None, scope: DEFAULT_SCOPE.to_string(), no_browser: false }, None)?;
         api = Api::open(Some(&server), None)?;
@@ -2288,8 +2381,15 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     let (shown_name, shown_account) = (name.clone(), account.clone());
     let only: Vec<String> = info["destinations"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     proxy::run(api, t["id"].to_string(), account, a.port, move |port| {
-        for line in proxy::banner(&shown_name, shown_account.as_deref(), port, &only) {
-            eprintln!("{line}");
+        if ui::human_err() {
+            eprint!("{}", proxy::banner_human(&shown_name, shown_account.as_deref(), port, &only, ui::prose_width(color::Stream::Err), color::enabled(color::Stream::Err)));
+            if browser.is_some() {
+                eprintln!();
+            }
+        } else {
+            for line in proxy::banner(&shown_name, shown_account.as_deref(), port, &only) {
+                eprintln!("{line}");
+            }
         }
         if let Some(url) = browser {
             let profile = creds::config_dir().join(format!("proxy-browser-{port}"));
@@ -2495,7 +2595,7 @@ fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<std::process:
                     vpn::SshLine::Drop => {}
                     vpn::SshLine::NoForwarding => {
                         if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                            eprintln!("The device's sshd doesn't allow TCP forwarding (AllowTcpForwarding), so nothing can go through it. Turn it on in its sshd_config.");
+                            ui::tell(color::PLAIN, "The device's sshd doesn't allow TCP forwarding (AllowTcpForwarding), so nothing can go through it. Turn it on in its sshd_config.");
                         }
                     }
                 }
@@ -2556,18 +2656,18 @@ fn keep_socks(mut ssh: std::process::Child, make: impl Fn() -> Command, port: u1
             return;
         }
         if let Some(by) = ended(up, dropped) {
-            eprintln!("{}", color::err(color::WARN, &by.note));
-            eprintln!("{}", color::err(color::DIM, &vpn::ended_hint(by.code)));
+            ui::tell(color::WARN, &by.note);
+            ui::tell(color::DIM, &vpn::ended_hint(by.code));
             VPN_ENDED.store(by.code, std::sync::atomic::Ordering::SeqCst);
             vpn_stop_now();
             return;
         }
-        eprintln!("The SSH connection to {tunnel} ended{status}; reconnecting…");
+        ui::tell(color::PLAIN, &format!("The SSH connection to {tunnel} ended{status}; reconnecting…"));
         let mut attempt = 0;
         ssh = loop {
             match start_socks(make(), port) {
                 Ok(s) => {
-                    eprintln!("Reconnected to {tunnel}.");
+                    ui::tell(color::PLAIN, &format!("Reconnected to {tunnel}."));
                     up_since = std::time::Instant::now();
                     break s;
                 }
@@ -2577,7 +2677,7 @@ fn keep_socks(mut ssh: std::process::Child, make: impl Fn() -> Command, port: u1
                     if vpn_stopping() {
                         return;
                     }
-                    eprintln!("  not yet ({e}); trying again in {wait} s");
+                    ui::tell(color::PLAIN, &format!("  not yet ({e}); trying again in {wait} s"));
                     if !pause(wait) {
                         return;
                     }
@@ -2626,23 +2726,24 @@ fn wait_engine(helper: &mut std::process::Child) -> Result<i32> {
 fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &str, hosts: &[Value], probes: &[String]) -> Result<i32> {
     let everything = plan.nets.iter().any(|n| n.prefix == 0);
     let list = |nets: &[vpn::Net]| nets.iter().map(|n| if n.prefix == 32 { n.addr.to_string() } else { n.to_string() }).collect::<Vec<_>>().join(", ");
-    println!("Would route through {tunnel}: {}", if everything { "everything (sites see the device's address)".to_string() } else { list(&plan.nets) });
+    ui::tell_out(color::PLAIN, &format!("Would route through {tunnel}: {}", if everything { "everything (sites see the device's address)".to_string() } else { list(&plan.nets) }));
     if everything {
         let extra_hosts: Vec<vpn::Net> = plan.nets.iter().copied().filter(|n| n.prefix != 0).collect();
         if !extra_hosts.is_empty() {
-            println!("  and, host by host on a network this computer shares: {}", list(&extra_hosts));
+            ui::tell_out(color::PLAIN, &format!("  and, host by host on a network this computer shares: {}", list(&extra_hosts)));
         }
-        println!("  This computer's own networks stay local. IPv6 is refused while it runs.");
+        ui::tell_out(color::PLAIN, "  This computer's own networks stay local. IPv6 is refused while it runs.");
     }
     if !plan.bypass.is_empty() {
-        println!("  Kept on your own network: {} (the Telepy server; the VPN's own connection)", plan.bypass.join(", "));
+        ui::tell_out(color::PLAIN, &format!("  Kept on your own network: {} (the Telepy server; the VPN's own connection)", plan.bypass.join(", ")));
     }
-    println!("  Carried: TCP, and DNS as TCP.{}", if plan.carrier { " With --carrier also ping and UDP, when the device has a carrier." } else { " Not ping or other UDP: a ping that gets no answer is expected (add --carrier)." });
+    ui::tell_out(color::PLAIN, &format!("  Carried: TCP, and DNS as TCP.{}", if plan.carrier { " With --carrier also ping and UDP, when the device has a carrier." } else { " Not ping or other UDP: a ping that gets no answer is expected (add --carrier)." }));
     if !plan.domains.is_empty() {
-        println!("  Names under {}: {}", plan.domains.join(", "), match plan.dns_server {
+        let how = match plan.dns_server {
             Some(s) => format!("asked of {s} through the device"),
             None => "found by the device".to_string(),
-        });
+        };
+        ui::tell_out(color::PLAIN, &format!("  Names under {}: {how}", plan.domains.join(", ")));
     }
     // 要試的目標：--probe 的，再來是掃描看過、在路由範圍裡、有開 port 的主機（最多 5 個）。
     // What to try: the --probe ones, then scanned hosts inside the routed networks with an open port (5 at most).
@@ -2664,12 +2765,12 @@ fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &str, hosts: &
         }
     }
     if tries.is_empty() {
-        println!("Nothing to try: Telepy knows no host with an open port in these networks. Scan first (telepy lan scan {target}) or name one: --probe 192.168.1.20:22");
+        ui::tell_out(color::PLAIN, &format!("Nothing to try: Telepy knows no host with an open port in these networks. Scan first (telepy lan scan {target}) or name one: --probe 192.168.1.20:22"));
         return Ok(0);
     }
     let (port, source) = match path {
         VpnPath::Ssh { file, alias, extra, .. } => {
-            println!("Trying the device's network through its sshd (the same path the VPN uses)…");
+            ui::tell_out(color::PLAIN, "Trying the device's network through its sshd (the same path the VPN uses)…");
             let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
             let mut c = Command::new("ssh");
             c.arg("-F").arg(&file).args(["-N", "-o", "ExitOnForwardFailure=yes", "-D"]).arg(format!("127.0.0.1:{port}")).args(&extra).arg(&alias);
@@ -2677,7 +2778,7 @@ fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &str, hosts: &
             (port, SocksSource::Ssh(start_socks(c, port).map_err(|e| anyhow!("The SSH connection to {tunnel} didn't come up: {e}. Run with --ssh-opt -v to see why."))?))
         }
         VpnPath::Proxy { api, tunnel: id, account } => {
-            println!("Trying the device's network through Telepy's device proxy (the same path the VPN uses)…");
+            ui::tell_out(color::PLAIN, "Trying the device's network through Telepy's device proxy (the same path the VPN uses)…");
             let b = proxy::spawn(api, id, account, "telepy vpn")?;
             (b.port, SocksSource::Proxy(b))
         }
@@ -2687,10 +2788,10 @@ fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &str, hosts: &
         let started = std::time::Instant::now();
         let what = if label.is_empty() { format!("{ip}:{p}") } else { format!("{ip}:{p} ({label})") };
         match socks_probe(port, *ip, *p) {
-            Ok(()) => println!("  {} {what}: reached in {} ms", color::out(color::GOOD, "ok"), started.elapsed().as_millis()),
+            Ok(()) => ui::tell_out(color::PLAIN, &format!("  {} {what}: reached in {} ms", color::out(color::GOOD, "ok"), started.elapsed().as_millis())),
             Err(e) => {
                 failed += 1;
-                println!("  {} {what}: {e}", color::out(color::BAD, "failed"));
+                ui::tell_out(color::PLAIN, &format!("  {} {what}: {e}", color::out(color::BAD, "failed")));
             }
         }
     }
@@ -2698,9 +2799,9 @@ fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &str, hosts: &
     if failed == 0 {
         // 開始的指令跟這次檢查的範圍一樣（自己指定的網段要寫回去）。/ The start command covers what was just checked (named networks included).
         let scope = if everything { " --all".to_string() } else { plan.nets.iter().map(|n| format!(" {}", if n.prefix == 32 { n.addr.to_string() } else { n.to_string() })).collect::<String>() };
-        println!("The path works. Start it: telepy vpn {target}{scope}");
+        ui::tell_out(color::PLAIN, &format!("The path works. Start it: telepy vpn {target}{scope}"));
     } else if failed == tries.len() {
-        println!("Nothing was reached. If the device's sshd forbids forwarding (AllowTcpForwarding) nothing can go through it; otherwise those hosts may be off or on another network.");
+        ui::tell_out(color::PLAIN, "Nothing was reached. If the device's sshd forbids forwarding (AllowTcpForwarding) nothing can go through it; otherwise those hosts may be off or on another network.");
     }
     Ok(i32::from(failed > 0))
 }
@@ -2752,7 +2853,7 @@ fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32> {
     let (port, ssh_parts, mut proxy_source) = match path {
         VpnPath::Ssh { file, alias, extra, api, tunnel } => {
             if !plan.carrier {
-                eprintln!("{}", color::err(color::DIM, "Ping and other UDP need the device's carrier: add --carrier."));
+                ui::tell(color::DIM, "Ping and other UDP need the device's carrier: add --carrier.");
             }
             let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
             asker = Some((api, tunnel));
@@ -2760,7 +2861,7 @@ fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32> {
         }
         VpnPath::Proxy { api, tunnel: id, account } => {
             let b = proxy::spawn(api, id, account, "telepy vpn")?;
-            eprintln!("Going through Telepy's device proxy (the web port; no SSH key).");
+            ui::tell(color::PLAIN, "Going through Telepy's device proxy (the web port; no SSH key).");
             (b.port, None, Some(b))
         }
     };
@@ -2876,23 +2977,44 @@ fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32> {
     code
 }
 
-/// VPN 的一行輸出上色（stderr；終端機不吃顏色、`NO_COLOR`、`--color never` 時就是原字）。
+/// VPN 的一行輸出上色（stderr；終端機不吃顏色、`NO_COLOR`、`--color never` 時就是原字）。給人看時照終端機的寬度折行
+/// （回傳的字串裡可能有換行）。
 /// One line of VPN output, coloured for stderr (the text as it is when the terminal takes no colour, with `NO_COLOR`,
-/// or `--color never`).
+/// or `--color never`). For people it is wrapped to the terminal's width (the string returned may hold line breaks).
 pub(crate) fn vpn_line(line: &str) -> String {
     let on = color::enabled(color::Stream::Err);
-    vpn::tones(line)
-        .into_iter()
-        .map(|(tone, text)| {
-            let style = match tone {
-                vpn::Tone::Plain => color::PLAIN,
-                vpn::Tone::Good => color::GOOD.bold(),
-                vpn::Tone::Dim => color::DIM,
-                vpn::Tone::Warn => color::WARN,
-            };
-            color::paint(on, style, text)
-        })
-        .collect()
+    vpn_line_at(line, ui::human_err().then(|| ui::prose_width(color::Stream::Err)), on)
+}
+
+/// [`vpn_line`] 的純函式：`width` = 折到幾格（None = 不折，給腳本的格式）。「標籤 內容」的那幾行（`kept`、`rest`…）
+/// 內容在自己的那一欄折行；其他的行折下去時留著自己的縮排，`VPN up …` 折下去的行縮兩格。
+/// The pure part of [`vpn_line`]: `width` = where to wrap (None = never, the script format). In the "label text" lines
+/// (`kept`, `rest`…) the text wraps inside its own column; other lines keep their own indent when they wrap, and the
+/// lines `VPN up …` wraps into are indented two cells.
+pub(crate) fn vpn_line_at(line: &str, width: Option<usize>, on: bool) -> String {
+    let style = |tone: vpn::Tone| match tone {
+        vpn::Tone::Plain => color::PLAIN,
+        vpn::Tone::Good => color::GOOD.bold(),
+        vpn::Tone::Dim => color::DIM,
+        vpn::Tone::Warn => color::WARN,
+    };
+    let tones = vpn::tones(line);
+    let Some(width) = width else {
+        return tones.into_iter().map(|(tone, text)| color::paint(on, style(tone), text)).collect();
+    };
+    match tones.as_slice() {
+        [(vpn::Tone::Dim, label), (tone, text)] if label.starts_with("  ") => {
+            let column = table::width(label);
+            let lines = ui::wrap(text, width.saturating_sub(column));
+            lines.iter().enumerate().map(|(i, l)| format!("{}{}", if i == 0 { color::paint(on, color::DIM, label) } else { " ".repeat(column) }, color::paint(on, style(*tone), l))).collect::<Vec<_>>().join("\n")
+        }
+        [(vpn::Tone::Good, head), (vpn::Tone::Plain, _)] => {
+            let lines = ui::wrap_hanging(line, width, width.saturating_sub(2));
+            lines.iter().enumerate().map(|(i, l)| if i == 0 { format!("{}{}", color::paint(on, style(vpn::Tone::Good), head), l.strip_prefix(head).unwrap_or(l)) } else { format!("  {l}") }).collect::<Vec<_>>().join("\n")
+        }
+        [(tone, _)] => ui::wrap(line, width).iter().map(|l| color::paint(on, style(*tone), l)).collect::<Vec<_>>().join("\n"),
+        _ => tones.into_iter().map(|(tone, text)| color::paint(on, style(tone), text)).collect(),
+    }
 }
 
 /// 特權那一半在另一個程序時，怎麼把它叫起來。/ How the privileged half is started when it is another process.
@@ -2911,10 +3033,17 @@ fn far_engine(exe: &std::path::Path, helper: &vpn::Helper, how: Far) -> Result<i
     match how {
         #[cfg(unix)]
         Far::Sudo => {
-            eprintln!("Bringing up the network device needs admin rights here: sudo may ask for your password.");
+            ui::tell(color::PLAIN, "Bringing up the network device needs admin rights here: sudo may ask for your password.");
             // 標準輸入是一條管子：關掉它就是請引擎收工（sudo 問密碼用的是終端機本身，不是標準輸入）。
             // Standard input is a pipe: closing it asks the engine to stop (sudo asks for the password on the terminal itself, not on standard input).
-            let mut helper = Command::new("sudo").arg("--").arg(exe).args(vpn::helper_argv(helper)).arg("--stop-stdin").stdin(std::process::Stdio::piped()).spawn().context("cannot run sudo")?;
+            // sudo 不把環境變數帶過去（`NO_COLOR`、`TELEPY_PLAIN`），所以顏色與排版的決定用參數交給特權那一半：它印在同一個終端機上。
+            // sudo passes no environment on (`NO_COLOR`, `TELEPY_PLAIN`), so the colour and layout decisions go to the
+            // privileged half as arguments: it prints on the same terminal.
+            let mut look = vec!["--color", if color::enabled(color::Stream::Err) { "always" } else { "never" }];
+            if ui::forced_plain() {
+                look.push("--plain");
+            }
+            let mut helper = Command::new("sudo").arg("--").arg(exe).args(vpn::helper_argv(helper)).arg("--stop-stdin").args(look).stdin(std::process::Stdio::piped()).spawn().context("cannot run sudo")?;
             wait_engine(&mut helper)
         }
         #[cfg(windows)]
@@ -2968,8 +3097,8 @@ mod admin {
             match service_ready() {
                 Ok(stream) => return Ok(Far::Service(stream)),
                 Err(e) => {
-                    eprintln!("{} The Telepy VPN service can't be used right now ({e:#}), so this run asks for rights the usual way.", color::err(color::WARN, "!"));
-                    eprintln!("{}", color::err(color::DIM, "  Put the service back with: telepy vpn-service install"));
+                    ui::flag(ui::Mark::Warn, &format!("The Telepy VPN service can't be used right now ({e:#}), so this run asks for rights the usual way."));
+                    ui::tell(color::DIM, "  Put the service back with: telepy vpn-service install");
                 }
             }
         }
@@ -2992,10 +3121,10 @@ mod admin {
             return Ok(stream);
         }
         drop(stream);
-        eprintln!("The Telepy VPN service is telepy {version} and this is {VERSION}: bringing it to the same version…");
+        ui::tell(color::PLAIN, &format!("The Telepy VPN service is telepy {version} and this is {VERSION}: bringing it to the same version…"));
         match sync_service(None) {
-            Ok(()) => eprintln!("{} The Telepy VPN service is telepy {VERSION} now.", color::err(color::GOOD, "✓")),
-            Err(e) => eprintln!("{} It stays at {version} for now ({e:#}). To replace it by hand: telepy vpn-service install", color::err(color::WARN, "!")),
+            Ok(()) => ui::flag(ui::Mark::Ok, &format!("The Telepy VPN service is telepy {VERSION} now.")),
+            Err(e) => ui::flag(ui::Mark::Warn, &format!("It stays at {version} for now ({e:#}). To replace it by hand: telepy vpn-service install")),
         }
         Ok(vpn_service::connect()?.0)
     }
@@ -3058,9 +3187,9 @@ mod admin {
             return Ok(());
         }
         if !fingerprint_enrolled() {
-            eprintln!("{} No fingerprint is enrolled on this Mac, so sudo will still ask for your password until one is (System Settings → Touch ID & Password).", color::err(color::WARN, "!"));
+            ui::flag(ui::Mark::Warn, "No fingerprint is enrolled on this Mac, so sudo will still ask for your password until one is (System Settings → Touch ID & Password).");
         }
-        eprintln!("Turning on Touch ID for sudo on this Mac (one line in {}): sudo asks for your password this once.", vpn::PAM_SUDO_LOCAL);
+        ui::tell(color::PLAIN, &format!("Turning on Touch ID for sudo on this Mac (one line in {}): sudo asks for your password this once.", vpn::PAM_SUDO_LOCAL));
         let script = format!("printf '%s\\n' '{}' >> {}", vpn::pam_tid_line(), vpn::PAM_SUDO_LOCAL);
         let ok = Command::new("sudo").args(["--", "/bin/sh", "-c", &script]).status().context("cannot run sudo")?.success();
         if !ok || !touch_id_on() {
@@ -3075,7 +3204,7 @@ mod admin {
         if !std::fs::read_to_string(vpn::PAM_SUDO_LOCAL).is_ok_and(|t| t.contains(vpn::PAM_MARK)) {
             return Ok(());
         }
-        eprintln!("Taking telepy's Touch ID line out of {}: sudo may ask for your password.", vpn::PAM_SUDO_LOCAL);
+        ui::tell(color::PLAIN, &format!("Taking telepy's Touch ID line out of {}: sudo may ask for your password.", vpn::PAM_SUDO_LOCAL));
         let ok = Command::new("sudo").args(["--", "/usr/bin/sed", "-i", "", &format!("/{}/d", vpn::PAM_MARK), vpn::PAM_SUDO_LOCAL]).status().context("cannot run sudo")?.success();
         if !ok {
             bail!("the line is still in {}", vpn::PAM_SUDO_LOCAL);
@@ -3175,14 +3304,14 @@ mod admin {
             n => n.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|i| choices.get(i)),
         };
         let Some(how) = picked.map(|c| c.how) else {
-            eprintln!("That is not one of the choices, so this run asks for rights the usual way; the question comes again next time.");
+            ui::tell(color::PLAIN, "That is not one of the choices, so this run asks for rights the usual way; the question comes again next time.");
             return Ok(VpnAdmin::Prompt);
         };
         match set_way(how) {
             Ok(()) => Ok(how),
             Err(e) => {
                 // 選的那種沒設成：說清楚，這次照舊問，下次再問一次。/ The chosen way could not be set up: say so, ask the usual way now, and ask again next time.
-                eprintln!("{} {e:#}\n  This run asks for rights the usual way.", color::err(color::WARN, "!"));
+                ui::flag(ui::Mark::Warn, &format!("{e:#}\n  This run asks for rights the usual way."));
                 Ok(VpnAdmin::Prompt)
             }
         }
@@ -3197,7 +3326,7 @@ mod admin {
                 // Touch ID for sudo that we turned on is no longer needed: take it back (a failure is only a note; the service is in).
                 #[cfg(target_os = "macos")]
                 if let Err(e) = touch_id_disable() {
-                    eprintln!("{} {e:#}", color::err(color::WARN, "!"));
+                    ui::flag(ui::Mark::Warn, &format!("{e:#}"));
                 }
                 return Ok(());
             }
@@ -3223,14 +3352,14 @@ mod admin {
             None => return status(),
             Some("ask") => {
                 prefs::set_vpn_admin(None)?;
-                println!("Forgotten: the next telepy vpn asks how it should get admin rights.");
+                ui::tell_out(color::PLAIN, "Forgotten: the next telepy vpn asks how it should get admin rights.");
             }
             Some(v) => {
                 let how = VpnAdmin::parse(v).ok_or_else(|| anyhow!("'{v}' is not one of ask, touchid, password, service"))?;
                 set_way(how)?;
-                println!("telepy vpn gets admin rights through: {}.", describe(Some(how)));
+                ui::tell_out(color::PLAIN, &format!("telepy vpn gets admin rights through: {}.", describe(Some(how))));
                 if how != VpnAdmin::Service && vpn_service::registered() {
-                    println!("The Telepy VPN service is still installed (just not used). Take it off with: telepy vpn-service remove");
+                    ui::tell_out(color::PLAIN, "The Telepy VPN service is still installed (just not used). Take it off with: telepy vpn-service remove");
                 }
             }
         }
@@ -3259,7 +3388,7 @@ mod admin {
         let (fresh, report) = (dir.join("vpn-service.new.json"), dir.join("vpn-service-report.txt"));
         write_private(&fresh, &serde_json::to_vec(&vpn_service::Key::new())?)?;
         let _ = std::fs::remove_file(&report);
-        eprintln!("Installing the Telepy VPN service: {}", if cfg!(windows) { "Windows will ask once whether telepy may make changes." } else { "sudo asks for your password this once." });
+        ui::tell(color::PLAIN, &format!("Installing the Telepy VPN service: {}", if cfg!(windows) { "Windows will ask once whether telepy may make changes." } else { "sudo asks for your password this once." }));
         let code = elevated(&["_vpn-service".into(), "install".into(), "--key-file".into(), fresh.display().to_string(), "--report".into(), report.display().to_string()], true);
         let failed = match code {
             Ok(0) => None,
@@ -3283,8 +3412,8 @@ mod admin {
         }
         last.map_err(|e| anyhow!("The Telepy VPN service was installed but is not answering ({e:#}). Look at it with: telepy vpn-service status"))?;
         prefs::set_vpn_admin(Some(VpnAdmin::Service))?;
-        eprintln!("{} The Telepy VPN service is installed; telepy vpn uses it from now on.", color::err(color::GOOD, "✓"));
-        eprintln!("{}", color::err(color::DIM, "  Take it off again with: telepy vpn-service remove"));
+        ui::flag(ui::Mark::Ok, "The Telepy VPN service is installed; telepy vpn uses it from now on.");
+        ui::tell(color::DIM, "  Take it off again with: telepy vpn-service remove");
         Ok(())
     }
 
@@ -3306,12 +3435,12 @@ mod admin {
     /// `telepy vpn-service remove`: rights asked once, the service and its files are gone; `telepy vpn` then asks each time.
     pub fn remove() -> Result<()> {
         if !vpn_service::registered() && !vpn_service::user_key_path().exists() {
-            eprintln!("The Telepy VPN service is not installed.");
+            ui::tell(color::PLAIN, "The Telepy VPN service is not installed.");
             return Ok(());
         }
         let report = creds::config_dir().join("vpn-service-report.txt");
         let _ = std::fs::remove_file(&report);
-        eprintln!("Removing the Telepy VPN service: {}", if cfg!(windows) { "Windows will ask once whether telepy may make changes." } else { "sudo may ask for your password." });
+        ui::tell(color::PLAIN, &format!("Removing the Telepy VPN service: {}", if cfg!(windows) { "Windows will ask once whether telepy may make changes." } else { "sudo may ask for your password." }));
         let code = elevated(&["_vpn-service".into(), "remove".into(), "--report".into(), report.display().to_string()], true)?;
         let why = std::fs::read_to_string(&report).map(|t| t.trim().to_string()).unwrap_or_default();
         let _ = std::fs::remove_file(&report);
@@ -3324,8 +3453,8 @@ mod admin {
         if prefs::vpn_admin() == Some(VpnAdmin::Service) {
             prefs::set_vpn_admin(Some(VpnAdmin::Prompt))?;
         }
-        eprintln!("{} The Telepy VPN service is removed: the service, its folder and this account's key.", color::err(color::GOOD, "✓"));
-        eprintln!("{}", color::err(color::DIM, &format!("  From now on telepy vpn asks for rights each time: {ASKED}.")));
+        ui::flag(ui::Mark::Ok, "The Telepy VPN service is removed: the service, its folder and this account's key.");
+        ui::tell(color::DIM, &format!("  From now on telepy vpn asks for rights each time: {ASKED}."));
         Ok(())
     }
 
@@ -3348,6 +3477,24 @@ mod admin {
     }
 
     pub fn status() -> Result<i32> {
+        if ui::human() {
+            let mut g = ui::Group::new("telepy vpn");
+            g.marked(if prefs::vpn_admin().is_some() { ui::Mark::Ok } else { ui::Mark::Off }, "admin rights", way());
+            match service_state() {
+                Some((true, state)) => g.marked(ui::Mark::Ok, "VPN service", state),
+                Some((false, state)) => g.marked(ui::Mark::Warn, "VPN service", state),
+                None => g.marked(ui::Mark::Off, "VPN service", "not installed").hint("telepy vpn-service install adds it"),
+            };
+            #[cfg(target_os = "macos")]
+            match (touch_id_on(), touch_id_available(), fingerprint_enrolled()) {
+                (true, _, _) => g.marked(ui::Mark::Ok, "Touch ID for sudo", "on"),
+                (false, true, true) => g.marked(ui::Mark::Off, "Touch ID for sudo", "off").hint("telepy config vpn-admin touchid turns it on"),
+                (false, true, false) => g.marked(ui::Mark::Off, "Touch ID for sudo", "off, and no fingerprint is enrolled on this Mac"),
+                (false, false, _) => g.marked(ui::Mark::Off, "Touch ID for sudo", "not available on this macOS"),
+            };
+            ui::print(&[g]);
+            return Ok(0);
+        }
         let (good, warn, dim) = (ui::Mark::Ok.paint(color::enabled(color::Stream::Out)), ui::Mark::Warn.paint(color::enabled(color::Stream::Out)), ui::Mark::Off.paint(color::enabled(color::Stream::Out)));
         let row = |label: &str, mark: &str, text: &str| println!("{}  {mark} {text}", color::out(color::BOLD, &format!("{label:<17}")));
         row("VPN admin rights", if prefs::vpn_admin().is_some() { &good } else { &dim }, way());
@@ -3394,7 +3541,7 @@ mod admin {
         let mut argv = vpn::helper_argv(helper);
         argv.extend(["--control".to_string(), addr.to_string(), "--control-token".to_string(), path.display().to_string()]);
         stop_on_ctrl_c();
-        eprintln!("Windows will ask whether telepy may make changes: that is the network adapter and routes for this VPN. (No prompt each time: telepy vpn-service install)");
+        ui::tell(color::PLAIN, "Windows will ask whether telepy may make changes: that is the network adapter and routes for this VPN. (No prompt each time: telepy vpn-service install)");
         let started = elevated(&argv, false);
         let stream = match started {
             Ok(vpn_link::DECLINED) => Err(anyhow!("{DECLINED}")),
@@ -3550,15 +3697,26 @@ fn config_fallback(api: &Api, value: Option<&str>) -> Result<()> {
         prefs::Fallback::Always => "use the SSH port without asking (Telepy then can't see your real address)",
         prefs::Fallback::Never => "never use the SSH port; fail instead",
     };
-    match value.and_then(prefs::Fallback::parse) {
-        Some(f) => {
-            prefs::set_fallback(&api.server, f)?;
-            println!("{}: when the web port can't be reached, {}", api.server, explain(f));
+    let set = value.and_then(prefs::Fallback::parse);
+    if let Some(f) = set {
+        prefs::set_fallback(&api.server, f)?;
+    }
+    let f = set.unwrap_or_else(|| prefs::fallback(&api.server));
+    if ui::human() {
+        // 給人看：設定完說一句；只是看的話排成一組（伺服器、現在的選擇、怎麼改）。
+        // For people: a sentence after setting it; when only looking, a group (the server, the choice in force, how to change it).
+        if set.is_some() {
+            ui::say_out(ui::Mark::Ok, &format!("{}: when the web port can't be reached, {}", api.server, explain(f)));
+        } else {
+            let mut g = ui::Group::new("");
+            g.row("server", api.server.clone());
+            g.row("fallback", f.as_str()).hint(format!("when the web port can't be reached, {}", explain(f))).hint("change it: telepy config fallback ask|always|never");
+            ui::print(&[g]);
         }
-        None => {
-            let f = prefs::fallback(&api.server);
-            println!("{}: {} — when the web port can't be reached, {}", api.server, f.as_str(), explain(f));
-        }
+    } else if set.is_some() {
+        println!("{}: when the web port can't be reached, {}", api.server, explain(f));
+    } else {
+        println!("{}: {} — when the web port can't be reached, {}", api.server, f.as_str(), explain(f));
     }
     Ok(())
 }
@@ -3579,51 +3737,79 @@ fn config_tidy(file: Option<PathBuf>, wildcards: bool, check: bool, yes: bool) -
     }
     let worth: Vec<&tidy::Note> = r.notes.iter().filter(|n| !matches!(n, tidy::Note::Wall { .. })).collect();
     let changed = r.text != text;
-    if changed {
-        println!(
-            "{}: {} -> {} lines ({} -> {} settings). Checked {} names: ssh reads each one exactly as before.",
-            target.display(),
-            r.before.lines,
-            r.after.lines,
-            r.before.settings,
-            r.after.settings,
-            r.checked.len()
-        );
-        println!("\nWhat changed:");
-        for c in &r.changes {
-            let line = match c {
-                tidy::Change::Duplicate { n, key, host } => format!("line {n}: {key} is set again in the same block (Host {host}); removed, ssh only reads the first"),
-                tidy::Change::Repeat { n, key, host, by } => format!("line {n}: {key} repeats what line {by} already gives Host {host}; removed"),
-                tidy::Change::Shared { hosts, keys, removed, telepy } => format!(
-                    "{} written once for {} ({removed} lines moved into one {}block)",
-                    keys.join(", "),
-                    hosts.join(" "),
-                    if *telepy { "telepy shared " } else { "" }
-                ),
-                tidy::Change::Wildcard { pattern, hosts } => format!("Host {pattern} instead of {} (also applies to other names matching {pattern})", hosts.join(" ")),
-            };
-            println!("  - {line}");
+    let changes: Vec<String> = r
+        .changes
+        .iter()
+        .map(|c| match c {
+            tidy::Change::Duplicate { n, key, host } => format!("line {n}: {key} is set again in the same block (Host {host}); removed, ssh only reads the first"),
+            tidy::Change::Repeat { n, key, host, by } => format!("line {n}: {key} repeats what line {by} already gives Host {host}; removed"),
+            tidy::Change::Shared { hosts, keys, removed, telepy } => format!("{} written once for {} ({removed} lines moved into one {}block)", keys.join(", "), hosts.join(" "), if *telepy { "telepy shared " } else { "" }),
+            tidy::Change::Wildcard { pattern, hosts } => format!("Host {pattern} instead of {} (also applies to other names matching {pattern})", hosts.join(" ")),
+        })
+        .collect();
+    let looks: Vec<String> = worth
+        .iter()
+        .map(|n| match n {
+            tidy::Note::Shadowed { n, key, host, by, value, winner } => format!("line {n}: {key} {value} (Host {host}) never takes effect: line {by} already sets {winner}"),
+            tidy::Note::Unknown { n, key } => format!("line {n}: {key} is not an OpenSSH option; ssh refuses the whole file unless IgnoreUnknown lists it"),
+            tidy::Note::Ignored { n, key } => format!("line {n}: ssh ignores {key}, an option it no longer supports"),
+            tidy::Note::Invalid { n } => format!("line {n} can't be read (an unclosed quote?); its block is left alone"),
+            tidy::Note::Wall { .. } => unreachable!(),
+        })
+        .collect();
+    const EDITOR: &str = "The SSH config editor in Telepy (SSH config editor in the sidebar) offers one-click fixes for these.";
+    let checked = format!("Checked {} names: ssh reads each one exactly as before.", r.checked.len());
+    if ui::human() {
+        // 給人看：一句結果、「改了什麼」與「值得看一下」各一組，每一項一個記號，太長的句子在記號後面折行。
+        // For people: the outcome, then "What changed" and "Worth a look" as groups, a mark per item, long sentences
+        // wrapping under their own start.
+        let mut groups = Vec::new();
+        if changed {
+            ui::say_out(ui::Mark::Ok, &format!("{}: {} -> {} lines ({} -> {} settings)", tilde(&target), r.before.lines, r.after.lines, r.before.settings, r.after.settings));
+            ui::hint_out(&checked);
+            let mut what = ui::Group::new("What changed");
+            for line in &changes {
+                what.marked(ui::Mark::Off, "", line.clone());
+            }
+            groups.push(what);
+        } else {
+            ui::say_out(ui::Mark::Ok, &format!("{}: nothing to simplify.", tilde(&target)));
+        }
+        if !looks.is_empty() {
+            let mut look = ui::Group::new("Worth a look");
+            for line in &looks {
+                look.marked(ui::Mark::Warn, "", line.clone());
+            }
+            groups.push(look);
+        }
+        if !groups.is_empty() {
+            println!();
+        }
+        ui::print(&groups);
+        if !looks.is_empty() {
+            ui::hint_out(EDITOR);
         }
     } else {
-        ui::say_out(ui::Mark::Ok, &format!("{}: nothing to simplify.", target.display()));
-    }
-    if !worth.is_empty() {
-        println!("\nWorth a look:");
-        for n in &worth {
-            let line = match n {
-                tidy::Note::Shadowed { n, key, host, by, value, winner } => format!("line {n}: {key} {value} (Host {host}) never takes effect: line {by} already sets {winner}"),
-                tidy::Note::Unknown { n, key } => format!("line {n}: {key} is not an OpenSSH option; ssh refuses the whole file unless IgnoreUnknown lists it"),
-                tidy::Note::Ignored { n, key } => format!("line {n}: ssh ignores {key}, an option it no longer supports"),
-                tidy::Note::Invalid { n } => format!("line {n} can't be read (an unclosed quote?); its block is left alone"),
-                tidy::Note::Wall { .. } => unreachable!(),
-            };
-            println!("  {} {line}", paint(color::WARN, "!"));
+        if changed {
+            println!("{}: {} -> {} lines ({} -> {} settings). {checked}", target.display(), r.before.lines, r.after.lines, r.before.settings, r.after.settings);
+            println!("\nWhat changed:");
+            for line in &changes {
+                println!("  - {line}");
+            }
+        } else {
+            ui::say_out(ui::Mark::Ok, &format!("{}: nothing to simplify.", target.display()));
         }
-        println!("  The SSH config editor in Telepy (SSH config editor in the sidebar) offers one-click fixes for these.");
+        if !looks.is_empty() {
+            println!("\nWorth a look:");
+            for line in &looks {
+                println!("  {} {line}", paint(color::WARN, "!"));
+            }
+            println!("  {EDITOR}");
+        }
     }
     if changed {
         println!();
-        println!("{}", paint(color::BOLD, &format!("--- {}", target.display())));
+        println!("{}", paint(color::BOLD, &format!("--- {}", if ui::human() { tilde(&target) } else { target.display().to_string() })));
         println!("{}", paint(color::BOLD, "+++ simplified"));
         for h in tidy::hunks(&tidy::diff(&text, &r), 2) {
             match h {
@@ -3643,7 +3829,13 @@ fn config_tidy(file: Option<PathBuf>, wildcards: bool, check: bool, yes: bool) -
     let backup = PathBuf::from(format!("{}.bak", target.display()));
     if !yes {
         if !std::io::stdin().is_terminal() {
-            eprintln!("\nNot written. Run again with --yes to write it (the current file is kept as {}).", backup.display());
+            if ui::human_err() {
+                eprintln!();
+                ui::say(ui::Mark::Off, "Not written.");
+                ui::hint(&format!("Run again with --yes to write it (the current file is kept as {}).", tilde(&backup)));
+            } else {
+                eprintln!("\nNot written. Run again with --yes to write it (the current file is kept as {}).", backup.display());
+            }
             return Ok(0);
         }
         print!("\nWrite it to {}? The current file is kept as {}. [y/N] ", target.display(), backup.display());
@@ -4156,7 +4348,12 @@ fn cp(api: &Api, a: &CpArgs) -> Result<()> {
                     return Err(anyhow!(e).context(format!("download {}", a.from)));
                 }
             };
-            eprintln!("{} → {} ({} bytes{})", a.from, dest.display(), written, if zip { ", zipped directory" } else { "" });
+            if ui::human_err() {
+                // 大小的數字與單位之間用不換行空白：折行不會把「6 B」拆成兩行。/ A no-break space between the number and its unit, so wrapping never splits "6 B".
+                ui::say(ui::Mark::Ok, &format!("{} → {} ({}{})", a.from, dest.display(), ui::size(written).replace(' ', &ui::GLUE.to_string()), if zip { ", zipped directory" } else { "" }));
+            } else {
+                eprintln!("{} → {} ({} bytes{})", a.from, dest.display(), written, if zip { ", zipped directory" } else { "" });
+            }
         }
         (None, Some((tgt, path))) => {
             let (device, lan) = target::split_lan(&tgt);
@@ -4176,8 +4373,16 @@ fn cp(api: &Api, a: &CpArgs) -> Result<()> {
                 bail!("{} is a directory; telepy cp copies files (use `telepy scp -r` for directories).", src.display());
             }
             let name = src.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "upload".into());
+            // 給人看：裝置那一邊寫成指令裡的樣子（`通道:路徑`）。/ For people the device side reads as it is written in the command (`tunnel:path`).
+            let uploaded = |landed: &str| {
+                if ui::human_err() {
+                    ui::say(ui::Mark::Ok, &format!("{} → {}:{}", a.from, tgt, landed));
+                } else {
+                    eprintln!("{} → {} {}", a.from, tgt, landed);
+                }
+            };
             if let Some(landed) = upload_in_parts(api, id, &user, src, &path, &name)? {
-                eprintln!("{} → {} {}", a.from, tgt, landed);
+                uploaded(&landed);
                 return Ok(());
             }
             // 舊的伺服器沒有分段上傳：整個檔案一個請求。/ An older server without parts: one request.
@@ -4186,7 +4391,7 @@ fn cp(api: &Api, a: &CpArgs) -> Result<()> {
             let url = format!("/api/sftp/upload/{id}/{}?destination_path={}", urlencoding::encode(&user), urlencoding::encode(if path.is_empty() { "." } else { &path }));
             let res = api.request(Method::POST, &url)?.timeout(Duration::from_secs(3600)).multipart(form).send()?;
             let v = api::read(res)?;
-            eprintln!("{} → {} {}", a.from, tgt, v.get("path").and_then(Value::as_str).unwrap_or(&path));
+            uploaded(v.get("path").and_then(Value::as_str).unwrap_or(&path));
         }
         (Some(_), Some(_)) => bail!("Copy between a device and this computer; device-to-device isn't supported."),
         (None, None) => bail!("Write the device side as <tunnel>[@account]:<path>, or a LAN host behind it as <tunnel>[@account]/[login@]<host>:<path>."),
@@ -4671,7 +4876,7 @@ fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
     let bad = checks.iter().filter(|c| c.mark == Bad).count();
     let colour = color::enabled(color::Stream::Out);
     if ui::human() {
-        print!("{}", ui::render(&doctor_groups(&checks), colour));
+        ui::print(&doctor_groups(&checks));
     } else {
         print!("{}", doctor_plain(&checks, colour));
     }
@@ -4974,11 +5179,11 @@ fn ask(question: &str) -> Option<String> {
 fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
     let f = footprint()?;
     let has_ssh = f.conf_exists || !f.carrier.is_empty() || !f.devices.is_empty() || sshcfg::has_include(&f.config);
-    let colour = color::enabled(color::Stream::Err);
     let mut way = if a.purge { SshWay::Remove } else { SshWay::Keep };
-    eprint!("{}", ui::render(&uninstall_plan(&f, way), colour));
+    ui::eprint(&uninstall_plan(&f, way));
     if a.dry_run {
-        eprintln!("\nNothing was changed (--dry-run).{}", if has_ssh && !a.purge { " With --purge Telepy's hosts would leave your ssh config instead." } else { "" });
+        eprintln!();
+        ui::tell(color::PLAIN, &format!("Nothing was changed (--dry-run).{}", if has_ssh && !a.purge { " With --purge Telepy's hosts would leave your ssh config instead." } else { "" }));
         return Ok(0);
     }
     if !a.yes {
@@ -4987,7 +5192,8 @@ fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
                 None => bail!("No terminal to ask in: run `telepy uninstall --yes` (keeps the ssh config working without telepy) or add --purge."),
                 Some("r") => {
                     way = SshWay::Remove;
-                    eprint!("\n{}", ui::render(&uninstall_plan(&f, way), colour));
+                    eprintln!();
+                    ui::eprint(&uninstall_plan(&f, way));
                 }
                 _ => {}
             }
@@ -5153,11 +5359,19 @@ fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
             let body = json!({ "tunnel_id": t["id"], "username": acct, "url": url });
             let v = api.json_timeout(Method::POST, "/api/browser/sessions", Some(&body), Some(Duration::from_secs(90)))?;
             if !as_json {
-                println!("{}", s(&v, "id"));
-                if let Some(page) = v.get("page").filter(|p| p.is_object()) {
-                    ui::say(ui::Mark::Ok, &format!("Opened through {}: {}", name_of(&t), page_line(page)));
+                // 終端機上把 id 寫進那句話；接到管線時（`ID=$(telepy browse …)`）照舊單獨印 id。
+                // On a terminal the id is part of the sentence; into a pipe (`ID=$(telepy browse …)`) it is printed alone, as before.
+                let id = s(&v, "id");
+                let opened = if ui::human() {
+                    format!("Opened browser {id} through {}", name_of(&t))
                 } else {
-                    ui::say(ui::Mark::Ok, &format!("Opened through {}. Next: telepy browse go {} <url>", name_of(&t), s(&v, "id")));
+                    println!("{id}");
+                    format!("Opened through {}", name_of(&t))
+                };
+                if let Some(page) = v.get("page").filter(|p| p.is_object()) {
+                    ui::say(ui::Mark::Ok, &format!("{opened}: {}", page_line(page)));
+                } else {
+                    ui::say(ui::Mark::Ok, &format!("{opened}. Next: telepy browse go {id} <url>"));
                 }
                 if let Some(e) = v.get("navigate_error").and_then(Value::as_str) {
                     ui::say(ui::Mark::Warn, &format!("The first page did not load: {e}"));
@@ -5296,7 +5510,7 @@ fn print_hosts(hosts: &[Value]) {
             vec![h["id"].to_string(), s(h, "address").to_string(), name, lan_what(h), s(h, "username").to_string(), ports, s(h, "source").to_string(), lan_note(h)]
         })
         .collect();
-    print_table(&["ID", "ADDRESS", "NAME", "WHAT", "LOGIN", "OPEN PORTS", "SOURCE", "NOTE"], &rows, |col, text| match col {
+    print_table_sparing(&["ID", "ADDRESS", "NAME", "WHAT", "LOGIN", "OPEN PORTS", "SOURCE", "NOTE"], &rows, &["SOURCE", "LOGIN"], |col, text| match col {
         3 => color::DIM,
         7 if text.contains("not seen") => color::WARN,
         7 if text.contains("new") || text.contains('+') => color::GOOD,
@@ -5476,6 +5690,54 @@ fn lan_scan_line(st: &Value) -> String {
 
 /// `lan show` 的內容。/ The lines of `lan show`.
 /// `lan os` 的結果：猜的系統與信心、每條線索（重的在前）、矛盾、nmap 的狀況。/ The OS check, clue by clue.
+/// `lan os` 給人看的排版：結論一句（記號照把握程度），線索一項一行、照份量排（沒算進去的淡色），最後是淡色的補充。
+/// 記號只用 ✓ ! - ：給腳本那邊的「•」「·」在有些終端機是兩格寬。
+/// `lan os` laid out for people: the verdict as one sentence (its mark follows the confidence), a line per clue by
+/// weight (the ones that did not count dim), then the notes, dim. Only ✓ ! - as marks: the script format's "•" and "·"
+/// are two cells wide in some terminals.
+fn os_human(os: &Value, width: usize, colour: bool) -> String {
+    let conf = s(os, "confidence");
+    let head = match (s(os, "name"), s(os, "family")) {
+        ("", "") => "Nothing conclusive.".to_string(),
+        ("", f) => format!("Probably a {f} system ({conf} confidence)."),
+        (n, _) => format!("{n} ({conf} confidence)"),
+    };
+    let mark = match conf {
+        "high" => ui::Mark::Ok,
+        "medium" => ui::Mark::Warn,
+        _ => ui::Mark::Off,
+    };
+    let mut out = ui::said(mark, &head, width, colour);
+    let mut ev: Vec<&Value> = os["evidence"].as_array().into_iter().flatten().collect();
+    ev.sort_by_key(|e| std::cmp::Reverse(e["weight"].as_u64().unwrap_or(0)));
+    let mut clues = ui::Group::new("Clues");
+    for e in ev {
+        let row = clues.marked(ui::Mark::Off, "", s(e, "text"));
+        if e["weight"].as_u64().unwrap_or(0) == 0 {
+            row.styled(color::DIM);
+        }
+    }
+    if !clues.rows.is_empty() {
+        out.push('\n');
+        out.push_str(&ui::render_to(&[clues], colour, width));
+    }
+    let conflict: Vec<&str> = os["conflict"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !conflict.is_empty() {
+        out.push_str(&ui::hinted(&format!("Some clues point to {} instead.", conflict.join(", ")), width, colour));
+    }
+    out.push_str(&ui::hinted(
+        match s(os, "nmap") {
+            "ran" => "nmap -O ran on the device.",
+            "unprivileged" => "nmap is on the device but needs root (or passwordless sudo) for -O.",
+            "windows" => "A Windows device: only its ping was used.",
+            _ => "No nmap on the device (install it there for a stronger guess).",
+        },
+        width,
+        colour,
+    ));
+    out
+}
+
 fn os_lines(os: &Value) -> Vec<String> {
     let mut out = Vec::new();
     let conf = s(os, "confidence");
@@ -5507,6 +5769,94 @@ fn os_lines(os: &Value) -> Vec<String> {
         _ => "  no nmap on the device (install it there for a stronger guess).".to_string(),
     });
     out
+}
+
+/// `lan show` / `lan edit` 給人看的排版：位址與名稱當標題，底下是對齊的「它是什麼 / 標籤 / 備註 / 掃描看到的變化」，
+/// 每個 port 一列放在自己的一組。內容跟 [`lan_show_lines`]（給腳本的格式）一樣，只是擺法不同。
+/// `lan show` / `lan edit` laid out for people: the address and name as the heading, then aligned rows for what it is,
+/// its labels, the note and what the scans saw, and a group of its own with a row per port. The same facts as
+/// [`lan_show_lines`] (the script format), placed differently.
+fn lan_show_groups(h: &Value) -> Vec<ui::Group> {
+    let name = [s(h, "label"), s(h, "hostname")].into_iter().find(|x| !x.is_empty()).unwrap_or("");
+    let mut g = ui::Group::new(format!("{}  {name}", s(h, "address")).trim_end());
+    let what = lan_what(h);
+    if !what.is_empty() {
+        let by = &h["identity"]["by"];
+        let from = format!("{} {}", s(by, "source"), s(by, "text"));
+        let row = g.row("is", what);
+        if !from.trim().is_empty() {
+            row.hint(format!("from {}", from.trim()));
+        }
+    }
+    if h["os_check"].is_object() {
+        let os = &h["os_check"];
+        let system = [s(os, "name"), s(os, "family")].into_iter().find(|x| !x.is_empty()).unwrap_or("unknown");
+        g.row("os", system).hint(format!("{} confidence, checked {} by {}", s(os, "confidence"), s(os, "at"), s(os, "by")));
+    }
+    if !s(h, "vendor").is_empty() {
+        g.row("vendor", s(h, "vendor"));
+    }
+    let labels: Vec<&str> = h["labels"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !labels.is_empty() {
+        g.row("labels", labels.join(", "));
+    }
+    for line in s(h, "notes").lines() {
+        g.row("note", line);
+    }
+    if h["own"] == true {
+        g.row("role", "this device: what the device itself listens on (reached at localhost on it)");
+    }
+    if h["gateway"] == true {
+        g.row("role", "the device's default gateway");
+    }
+    if h["since_last"]["new"] == true {
+        g.row("last scan", "new");
+    }
+    let ports = port_changes(&h["since_last"]);
+    if !ports.is_empty() {
+        g.row("last scan", format!("ports since the previous scan: {ports}"));
+    }
+    if h["missing"] == true {
+        g.row("last scan", format!("not seen (last seen {})", s(h, "last_seen"))).styled(color::WARN);
+    }
+    if h["watched"] == true {
+        g.row("watch", "you are told when a scan finds it gone, back or with other ports");
+    }
+    let via: Vec<&str> = h["also_via"].as_array().into_iter().flatten().map(|v| s(v, "tunnel_name")).filter(|n| !n.is_empty()).collect();
+    if !via.is_empty() {
+        g.row("also via", via.join(", "));
+    }
+    for w in h["web"].as_array().into_iter().flatten() {
+        g.row("web", s(w, "url"));
+    }
+    let mut ports = ui::Group::new("Ports");
+    for svc in h["services"].as_array().into_iter().flatten() {
+        let mut parts = Vec::new();
+        if let Some(st) = svc["status"].as_u64() {
+            parts.push(st.to_string());
+        }
+        for k in ["title", "server", "realm", "banner"] {
+            if !s(svc, k).is_empty() {
+                parts.push(format!("{k}: {}", s(svc, k)));
+            }
+        }
+        if let Some(c) = svc.get("cert").filter(|c| c.is_object()) {
+            parts.push(format!("cert: {}{}", s(c, "subject"), if c["self_signed"].as_bool() == Some(true) { " (self-signed)" } else { "" }));
+        }
+        ports.row(&format!("{}/{}", svc["port"], s(svc, "proto")), parts.join("  "));
+    }
+    vec![g, ports]
+}
+
+/// 印一台區網主機：給人看是分組的排版，給腳本是原本的那幾行。/ Print one LAN host: the grouped layout for people, the lines as they were for scripts.
+fn print_lan_host(h: &Value) {
+    if ui::human() {
+        ui::print(&lan_show_groups(h));
+    } else {
+        for line in lan_show_lines(h) {
+            println!("{line}");
+        }
+    }
 }
 
 fn lan_show_lines(h: &Value) -> Vec<String> {
@@ -5703,11 +6053,13 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
                 ui::say(ui::Mark::Off, &format!("No LAN hosts on {} yet. Scan in the web app (Network page) or add one: telepy lan add {} <address>", name_of(&t), name_of(&t)));
                 return Ok(());
             }
+            // 表格上面的兩行背景資訊：給人看時淡色、照寬度折行。/ The two lines of background above the table: dim and wrapped for people.
+            let quiet = if ui::human_err() { color::DIM } else { color::PLAIN };
             if let Some(line) = lan_meta_line(&v["lan"], local_offset()) {
-                eprintln!("{line}");
+                ui::tell(quiet, &line);
             }
             if let Some(line) = lan_schedule_line(&v["schedule"], local_offset()) {
-                eprintln!("{line}");
+                ui::tell(quiet, &line);
             }
             print_hosts(&hosts);
         }
@@ -5736,7 +6088,7 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
             }
             print_hosts(&hosts);
             if let Some(line) = lan_changes_line(&st["changes"]) {
-                eprintln!("{line}");
+                ui::tell(color::PLAIN, &line);
             }
         }
         LanAction::Check { tunnel, host, ports, json: as_json } => {
@@ -5768,7 +6120,7 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
                 ui::say_out(ui::Mark::Off, &format!("{} didn't answer on any of the ports tried.", s(h, "address")));
             }
             if let Some(line) = lan_changes_line(&st["changes"]).filter(|_| answered) {
-                eprintln!("{line}");
+                ui::tell(color::PLAIN, &line);
             }
         }
         LanAction::Schedule { tunnel, every, subnets, ports, no_identify, account, json: as_json } => {
@@ -5800,7 +6152,7 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
                 return print_json(&shown);
             }
             match lan_schedule_line(&shown, local_offset()) {
-                Some(line) => println!("{line}"),
+                Some(line) => ui::say_out(ui::Mark::Ok, &line),
                 None if every.is_none() => ui::say_out(ui::Mark::Off, &format!("No scheduled rescan for {}. Set one with: telepy lan schedule {} --every 6h", name_of(&t), name_of(&t))),
                 None => {}
             }
@@ -5821,8 +6173,16 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
                 };
                 color::out(style, &c.to_string())
             };
-            for line in lan_map_lines(&networks, &hosts, &device, &paint) {
-                println!("{line}");
+            let lines = lan_map_lines(&networks, &hosts, &device, &paint);
+            for (i, line) in lines.iter().enumerate() {
+                // 最後一行是圖例：給人看時淡色，放不下就在兩個項目之間折。/ The last line is the legend: dim for people, and broken between two items when it does not fit.
+                if ui::human() && i + 1 == lines.len() {
+                    for l in ui::wrap_items(&line.split("  ").collect::<Vec<_>>(), "  ", ui::prose_width(color::Stream::Out)) {
+                        println!("{}", color::out(color::DIM, &l));
+                    }
+                } else {
+                    println!("{line}");
+                }
             }
         }
         LanAction::Wake { tunnel, host, account } => {
@@ -5856,8 +6216,12 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
             if as_json {
                 return print_json(&r["os_check"]);
             }
-            for line in os_lines(&r["os_check"]) {
-                println!("{line}");
+            if ui::human() {
+                print!("{}", os_human(&r["os_check"], ui::prose_width(color::Stream::Out), color::enabled(color::Stream::Out)));
+            } else {
+                for line in os_lines(&r["os_check"]) {
+                    println!("{line}");
+                }
             }
         }
         LanAction::Edit { tunnel, host, label, user, port, labels, note } => {
@@ -5885,9 +6249,7 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
                 bail!("Nothing to change: give --label, --user, --port, --labels or --note.");
             }
             let r = api.json(Method::PATCH, &format!("/api/reverse/server/{}/lan/hosts/{}", t["id"], h["id"]), Some(&body))?;
-            for line in lan_show_lines(&r) {
-                println!("{line}");
-            }
+            print_lan_host(&r);
         }
         LanAction::Watch { tunnel, host, off } => {
             let t = tunnel_of(&tunnel)?;
@@ -5910,16 +6272,20 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
             if as_json {
                 return print_json(h);
             }
-            for line in lan_show_lines(h) {
-                println!("{line}");
-            }
+            print_lan_host(h);
         }
         LanAction::Add { tunnel, address, label, user, port } => {
             let t = tunnel_of(&tunnel)?;
             let body = json!({ "address": address, "label": label, "username": user, "ssh_port": port });
             let h = api.json(Method::POST, &format!("/api/reverse/server/{}/lan/hosts", t["id"]), Some(&body))?;
-            println!("{}", h["id"]);
-            ui::say(ui::Mark::Ok, &format!("Added {} behind {}.", s(&h, "address"), name_of(&t)));
+            // 終端機上把 id 寫進那句話；接到管線時（`ID=$(telepy lan add …)`）照舊單獨印 id。
+            // On a terminal the id is part of the sentence; into a pipe (`ID=$(telepy lan add …)`) it is printed alone, as before.
+            if ui::human() {
+                ui::say(ui::Mark::Ok, &format!("Added {} behind {} (host {}).", s(&h, "address"), name_of(&t), h["id"]));
+            } else {
+                println!("{}", h["id"]);
+                ui::say(ui::Mark::Ok, &format!("Added {} behind {}.", s(&h, "address"), name_of(&t)));
+            }
         }
         LanAction::Rm { tunnel, host } => {
             let t = tunnel_of(&tunnel)?;
@@ -6024,7 +6390,8 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
         }
         let cells: Vec<Vec<String>> = rows.iter().map(|c| activity::row(c, off, show_user)).collect();
         let headers = activity::headers(show_user);
-        print_table(&headers, &cells, |col, text| if headers[col] == "STATUS" { color::status_code(text) } else { color::PLAIN });
+        // 很多列的清單：視窗窄時先不印位址、花了多久、哪個 token，路由才看得完整。/ A list with many rows: a narrow window goes without the address, the duration and the token first, so the route stays readable.
+        print_table_sparing(&headers, &cells, &["IP", "DURATION", "TOKEN"], |col, text| if headers[col] == "STATUS" { color::status_code(text) } else { color::PLAIN });
         return Ok(());
     }
     // --follow：先印最近的（舊的在上，像 tail），再每 2 秒印新的；自己的輪詢不印。
@@ -6072,6 +6439,33 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// VPN 的說明行：給腳本的格式照舊；給人看時「標籤 內容」的內容在自己那一欄折行，其他的行留著自己的縮排。
+    /// VPN lines: the script format is untouched; for people the text of a "label text" line wraps inside its own
+    /// column and other lines keep their indent.
+    #[test]
+    fn vpn_lines_wrap_inside_their_column() {
+        let rest = vpn::up_line("rest", vpn::REST_NOTE);
+        assert_eq!(vpn_line_at(&rest, None, false), rest, "scripts get the line as it is");
+        assert_eq!(
+            vpn_line_at(&rest, Some(60), false),
+            "  rest     everything else, the internet included, still\n           leaves from this computer (same public IP); add\n           --all to send it through the device too"
+        );
+        assert_eq!(vpn_line_at(&rest, Some(200), false), rest, "wide enough: one line");
+        let up = "VPN up on utun8: 192.168.1.0/24, 10.0.0.0/8, 172.16.0.0/12, 192.168.50.0/24";
+        assert_eq!(vpn_line_at(up, Some(40), false), "VPN up on utun8: 192.168.1.0/24,\n  10.0.0.0/8, 172.16.0.0/12,\n  192.168.50.0/24");
+        let down = "  The SSH connection to the device is down; telepy is reconnecting.";
+        assert_eq!(vpn_line_at(down, Some(40), false), "  The SSH connection to the device is\n  down; telepy is reconnecting.");
+        for line in [rest.as_str(), up, down, "  Press Ctrl-C to stop.", "VPN down."] {
+            for width in 24..140 {
+                let shown = vpn_line_at(line, Some(width), false);
+                assert!(shown.lines().all(|l| table::width(l) <= width), "{width}: {shown}");
+                assert_eq!(shown.split_whitespace().collect::<Vec<_>>(), line.split_whitespace().collect::<Vec<_>>(), "no word is lost at {width}");
+            }
+        }
+        // 顏色只包在字外面。/ Colour only wraps the text.
+        assert_eq!(tapi::strip_ansi(&vpn_line_at(&rest, Some(60), true)), vpn_line_at(&rest, Some(60), false));
+    }
 
     #[test]
     fn exec_slots_learn_the_cap_from_a_refusal_and_wait_for_a_free_one() {

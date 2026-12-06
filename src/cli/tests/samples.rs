@@ -21,13 +21,33 @@ use std::time::Duration;
 use common::lab::{Lab, MachineOpts};
 use serde_json::{json, Value};
 
+/// 取樣時「終端機」有幾格寬：78。範例輸出在 `telepy examples --output` 與網頁上都縮兩格印在範例底下，78 + 2 剛好是
+/// 80 格的終端機——句子在這個寬度折行，放不下的表格改成一筆一段。`TELEPY_SAMPLES_COLUMNS` 可以換一個寬度來看。
+/// How wide the "terminal" is while sampling: 78. `telepy examples --output` and the web print the samples indented two
+/// cells under their example, and 78 + 2 is an 80-column terminal — sentences wrap at this width and a table that does
+/// not fit becomes one block per row. `TELEPY_SAMPLES_COLUMNS` takes a look at another width.
+fn columns() -> String {
+    std::env::var("TELEPY_SAMPLES_COLUMNS").unwrap_or_else(|_| telepy_cli::examples::SAMPLE_COLUMNS.to_string())
+}
+
+/// 跑哪一個 telepy、用哪一種排版。平常是剛編好的這一個、給人看的排版。排版改了之後要確認「給腳本的格式一個字都沒變」：
+/// 用 `TELEPY_SAMPLES_UI=plain` 各跑一次——一次這個，一次 `TELEPY_SAMPLES_BIN=<改之前編的 telepy>`——再比兩份 JSON
+/// （port、暫存路徑、時間這些每次不同的先換掉）。
+/// Which telepy runs, in which layout. Normally the one just built, in the layout for people. To check after a layout
+/// change that the script format did not change by a letter: run with `TELEPY_SAMPLES_UI=plain` twice — once as is,
+/// once with `TELEPY_SAMPLES_BIN=<a telepy built before the change>` — and compare the two JSON files (after replacing
+/// what differs every run: ports, temporary paths, times).
+fn telepy_bin() -> String {
+    std::env::var("TELEPY_SAMPLES_BIN").unwrap_or_else(|_| env!("CARGO_BIN_EXE_telepy").to_string())
+}
+
 fn command(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> tokio::process::Command {
     // `2>&1`：終端機上 stdout 與 stderr 交錯的順序。/ `2>&1`: the order a terminal shows stdout and stderr in.
     let mut c = tokio::process::Command::new("sh");
-    c.arg("-c").arg("exec \"$0\" --color always \"$@\" 2>&1").arg(env!("CARGO_BIN_EXE_telepy")).args(args);
+    c.arg("-c").arg("exec \"$0\" --color always \"$@\" 2>&1").arg(telepy_bin()).args(args);
     c.envs(envs.iter().copied())
-        .env("TELEPY_UI", "human")
-        .env("COLUMNS", "120")
+        .env("TELEPY_UI", std::env::var("TELEPY_SAMPLES_UI").unwrap_or_else(|_| "human".to_string()))
+        .env("COLUMNS", columns())
         .env_remove("NO_COLOR")
         .env_remove("TELEPY_SSH_VIA")
         .env_remove("TELEPY_SSH_FALLBACK")
@@ -128,8 +148,16 @@ async fn sample_outputs() {
     run(&mut out, "whoami", h, &["whoami"], &[]).await;
     run(&mut out, "ls", h, &["ls"], &[]).await;
     run(&mut out, "status", h, &["status", "office-pi"], &[]).await;
-    run(&mut out, "configInstall", h, &["config", "install", "--all"], &[]).await;
+    // `config tidy` 要有東西可以簡化：先把區塊直接寫進 ~/.ssh/config（`--file`，以前的做法），簡化完再拿掉那個檔，
+    // 接著才是現在的 `config install`。
+    // `config tidy` needs something to simplify: the blocks first go straight into ~/.ssh/config (`--file`, the
+    // former way), and that file is removed again before today's `config install`.
+    let ssh_config = h.join(".ssh").join("config");
+    run(&mut out, "zConfigInstallFile", h, &["config", "install", "--all", "--file", ssh_config.to_str().unwrap()], &[]).await;
     run(&mut out, "configTidy", h, &["config", "tidy"], &[]).await;
+    let _ = std::fs::remove_file(&ssh_config);
+    run(&mut out, "configInstall", h, &["config", "install", "--all"], &[]).await;
+    run(&mut out, "configInstallWeb", h, &["config", "install", "--all", "--via", "auto"], &[]).await;
     run(&mut out, "exec", h, &["exec", "office-pi", "--", "uptime"], &[]).await;
     run(&mut out, "execTwo", h, &["exec", "office-pi", "nas-box", "--", "echo", "hello"], &[]).await;
     std::fs::write(h.join("backup.tar.gz"), b"backup").unwrap();
@@ -140,6 +168,14 @@ async fn sample_outputs() {
     run(&mut out, "lanAdd", h, &["lan", "add", "office-pi", "127.0.0.1", "--label", "nas", "--user", "admin"], &[]).await;
     run(&mut out, "lanEdit", h, &["lan", "edit", "office-pi", "nas", "--labels", "rack-2,prod", "--note", "top shelf, UPS on the left"], &[]).await;
     run(&mut out, "lanLs", h, &["lan", "ls", "office-pi"], &[]).await;
+    // 範例裡沒有、但排版改了之後值得看一眼的幾個。/ Not in the examples, but worth a look after a layout change.
+    run(&mut out, "zLanShow", h, &["lan", "show", "office-pi", "nas"], &[]).await;
+    run(&mut out, "zKeysCheck", h, &["keys", "check", "office-pi@pi"], &[]).await;
+    run(&mut out, "zKeysLs", h, &["keys", "ls"], &[]).await;
+    run(&mut out, "zConfigFallback", h, &["config", "fallback"], &[]).await;
+    run(&mut out, "zVpnCheck", h, &["vpn", "office-pi@pi", "10.99.0.0/24", "--check", "-i", &key], &[]).await;
+    run(&mut out, "zSessions", h, &["sessions"], &[]).await;
+    run(&mut out, "zStatusMissing", h, &["status", "nope"], &[]).await;
     run(&mut out, "lanMap", h, &["lan", "map", "office-pi"], &[]).await;
     run(&mut out, "lanSchedule", h, &["lan", "schedule", "office-pi", "--every", "6h", "--subnet", "127.0.0.1/32"], &[]).await;
     run(&mut out, "lanWatch", h, &["lan", "watch", "office-pi", "127.0.0.1"], &[]).await;

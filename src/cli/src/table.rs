@@ -63,47 +63,131 @@ pub fn render_styled(headers: &[&str], rows: &[Vec<String>], color: bool, style:
     out
 }
 
-/// 給人看的表格（終端機上）：表頭淡色，太寬就把最寬的欄位縮到 `max_width` 放得下（切掉的地方是「…」）。
-/// 給腳本的格式是 [`render`]，永遠不切字。
+/// 給人看的表格（終端機上）：表頭淡色，太寬就把最寬的欄位縮到 `max_width` 放得下（切掉的地方是「…」），每欄最少留
+/// 12 格（再短的時間、路徑就看不懂了）；這樣還放不下（欄位很多的表格遇上窄的終端機）就改成一筆一段
+/// （[`render_records`]），絕不讓終端機把一列折成兩列。給腳本的格式是 [`render`]，永遠不切字。
 /// The table for people (on a terminal): dim headers, and when it is too wide the widest columns shrink until it fits
-/// `max_width` ("…" where text was cut). Scripts get [`render`], which never cuts anything.
+/// `max_width` ("…" where text was cut), never below 12 cells a column (a time or a path cut shorter says nothing);
+/// when that does not fit (a table with many columns in a narrow terminal) each row becomes a block of its own
+/// ([`render_records`]) — the terminal never gets to fold a row in two. Scripts get [`render`], which never cuts anything.
 pub fn render_human(headers: &[&str], rows: &[Vec<String>], color: bool, style: impl Fn(usize, &str) -> Style, max_width: usize) -> String {
-    let cols = headers.len();
+    render_human_sparing(headers, rows, color, style, max_width, &[])
+}
+
+/// 還有可以先不印的欄位時，其他欄位至少要有這麼寬才算「放得下」。/ While a column can still be left out, the others must keep at least this much to count as fitting.
+const COMFORTABLE: usize = 24;
+
+/// 同 [`render_human`]，但 `spare` 是視窗太窄時可以先不印的欄位（表頭的名字，最不重要的在前）：很多列的清單（呼叫
+/// 紀錄）寧可少幾欄、一筆一行，也不要把剩下的欄位切到看不懂或改成一筆一段。照順序拿掉，直到其餘的欄位都有
+/// [`COMFORTABLE`] 格（或本來就不到那麼寬）；拿掉了什麼，表格底下用一行淡色的字說。全部拿掉還是放不下，就照
+/// [`render_human`] 的規矩（縮到 12 格，再不行一筆一段——那時所有欄位都在）。只有數字與日期的欄位（時間、狀態碼、位址）
+/// 從不切。
+/// Like [`render_human`], but `spare` names the columns a narrow window may go without (header names, the least
+/// important first): a list with many rows (the call log) is better off with fewer columns and a line per row than
+/// with the rest cut beyond reading or turned into blocks. They go in order until the other columns have
+/// [`COMFORTABLE`] cells each (or their full width, when that is less); a dim line under the table says what was left
+/// out. When that is still not enough, [`render_human`]'s rules apply (12 cells a column, then one block per row —
+/// with every column back). A column of nothing but numbers and dates (a time, a status code, an address) is never cut.
+pub fn render_human_sparing(headers: &[&str], rows: &[Vec<String>], color: bool, style: impl Fn(usize, &str) -> Style, max_width: usize, spare: &[&str]) -> String {
+    let max_width = max_width.max(40);
     let mut natural: Vec<usize> = headers.iter().map(|h| width(h)).collect();
     for r in rows {
-        for (i, c) in r.iter().enumerate().take(cols) {
+        for (i, c) in r.iter().enumerate().take(headers.len()) {
             natural[i] = natural[i].max(width(c));
         }
     }
-    let limit = crate::ui::fit_columns(&natural, 2, max_width.max(40), 12);
-    let line = |cells: Vec<String>, pick: &dyn Fn(usize, &str) -> Style| {
-        let mut out = String::new();
-        for (i, c) in cells.iter().enumerate() {
-            out.push_str(&color::paint(color, pick(i, c), c));
-            if i + 1 < cells.len() {
-                out.push_str(&" ".repeat(limit[i] - width(c) + 2));
-            }
-        }
-        out.trim_end().to_string()
+    // 只有數字與日期的欄位（時間、狀態碼、位址）從不切：`2026-12-06 22:1…` 什麼都沒說。
+    // A column of nothing but numbers and dates (a time, a status code, an address) is never cut: `2026-12-06 22:1…` says nothing.
+    let numeric = |i: usize| {
+        let mut cells = rows.iter().filter_map(|r| r.get(i)).filter(|c| !c.is_empty() && c.as_str() != "-").peekable();
+        cells.peek().is_some() && cells.all(|c| c.chars().any(|ch| ch.is_ascii_digit()) && c.chars().all(|ch| ch.is_ascii_digit() || " .:/-%".contains(ch)))
     };
-    let mut out = line(headers.iter().enumerate().map(|(i, h)| crate::ui::clip(h, limit[i])).collect(), &|_, _| color::DIM);
-    out.push('\n');
-    for r in rows {
-        // 上色照原本的字決定（被切短的 `onli…` 也還是 online 的顏色）。/ The style follows the full text (a cut `onli…` keeps online's colour).
-        let full: Vec<&str> = (0..cols).map(|i| r.get(i).map(String::as_str).unwrap_or("")).collect();
-        let cells: Vec<String> = full.iter().enumerate().map(|(i, c)| crate::ui::clip(c, limit[i])).collect();
-        let styles: Vec<Style> = full.iter().enumerate().map(|(i, c)| style(i, c)).collect();
+    let whole: Vec<bool> = (0..headers.len()).map(numeric).collect();
+    let limits = |kept: &[usize], min: usize| {
+        let widths: Vec<usize> = kept.iter().map(|&i| natural[i]).collect();
+        let mins: Vec<usize> = kept.iter().map(|&i| if whole[i] { natural[i] } else { min }).collect();
+        crate::ui::fit_columns_min(&widths, 2, max_width, &mins)
+    };
+    let fits = |kept: &[usize], min: usize| limits(kept, min).iter().sum::<usize>() + 2 * kept.len().saturating_sub(1) <= max_width;
+    let mut kept: Vec<usize> = (0..headers.len()).collect();
+    let mut left_out: Vec<String> = Vec::new();
+    for name in spare {
+        if fits(&kept, COMFORTABLE) || rows.is_empty() {
+            break;
+        }
+        if let Some(at) = kept.iter().position(|&i| headers[i] == *name) {
+            left_out.push(headers[kept.remove(at)].to_lowercase());
+        }
+    }
+    if !fits(&kept, 12) && headers.len() > 2 && !rows.is_empty() {
+        return render_records(headers, rows, color, style, max_width);
+    }
+    let cols = kept.len();
+    let limit = limits(&kept, 12);
+    let mut out = String::new();
+    let mut push = |cells: Vec<(String, Style)>| {
         let mut text = String::new();
-        for (i, c) in cells.iter().enumerate() {
-            text.push_str(&color::paint(color, styles[i], c));
-            if i + 1 < cells.len() {
+        for (i, (c, st)) in cells.iter().enumerate() {
+            text.push_str(&color::paint(color, *st, c));
+            if i + 1 < cols {
                 text.push_str(&" ".repeat(limit[i] - width(c) + 2));
             }
         }
         out.push_str(text.trim_end());
         out.push('\n');
+    };
+    push(kept.iter().enumerate().map(|(n, &i)| (crate::ui::clip(headers[i], limit[n]), color::DIM)).collect());
+    for r in rows {
+        // 上色照原本的字決定（被切短的 `onli…` 也還是 online 的顏色）。/ The style follows the full text (a cut `onli…` keeps online's colour).
+        push(
+            kept.iter()
+                .enumerate()
+                .map(|(n, &i)| {
+                    let full = r.get(i).map(String::as_str).unwrap_or("");
+                    (crate::ui::clip(full, limit[n]), style(i, full))
+                })
+                .collect(),
+        );
+    }
+    if !left_out.is_empty() {
+        for line in crate::ui::wrap(&format!("Left out to fit: {} (a wider window or --plain shows them).", left_out.join(", ")), max_width) {
+            out.push_str(&color::paint(color, color::DIM, &line));
+            out.push('\n');
+        }
     }
     out
+}
+
+/// 放不下的表格改成一筆一段：第一欄當小標題，其餘每欄一列（標籤是小寫的表頭，空的與「-」不印），所有段落的標籤對齊成同一欄，
+/// 值太長就在自己那一欄折行，什麼都不切掉。
+/// A table that does not fit, as one block per row: the first column is the little heading, every other column a row
+/// (its label the header in lower case; empty ones and "-" are left out), labels sharing one column across all blocks, long
+/// values wrapping inside their column — nothing is cut.
+pub fn render_records(headers: &[&str], rows: &[Vec<String>], color: bool, style: impl Fn(usize, &str) -> Style, max_width: usize) -> String {
+    let groups: Vec<crate::ui::Group> = rows
+        .iter()
+        .map(|r| {
+            let mut g = crate::ui::Group::new(r.first().map(String::as_str).unwrap_or(""));
+            for (i, h) in headers.iter().enumerate().skip(1) {
+                // 空的與「-」（沒有）不佔一列。/ Empty cells and "-" (nothing) take no row.
+                let value = r.get(i).map(String::as_str).unwrap_or("");
+                if value.is_empty() || value == "-" {
+                    continue;
+                }
+                let st = style(i, value);
+                let row = g.row(&h.to_lowercase(), value);
+                if st != color::PLAIN {
+                    row.styled(st);
+                }
+            }
+            // 其餘都是空的：還是要看得到這一筆。/ Everything else is empty: the row must still show.
+            if g.rows.is_empty() {
+                g.row(&headers.get(1).map(|h| h.to_lowercase()).unwrap_or_default(), "-");
+            }
+            g
+        })
+        .collect();
+    crate::ui::render_to(&groups, color, max_width)
 }
 
 /// 毫秒的往返時間 → `12 ms` / `1.2 s`；沒有 → `-`。/ A round trip for display.
@@ -176,6 +260,77 @@ mod tests {
         let small = vec![vec!["a".to_string(), "b".to_string()]];
         assert_eq!(render_human(&["X", "Y"], &small, false, |_, _| color::PLAIN, 80), render(&["X", "Y"], &small));
         assert!(!render(&["NAME", "SCOPES", "STATE"], &rows).contains('…'));
+    }
+
+    /// 每欄縮到 12 格還放不下的表格（欄位很多、終端機很窄）：一筆一段，沒有一行超過寬度，什麼都不切。
+    /// A table that does not fit even at 12 cells a column (many columns, a narrow terminal): one block per row, no
+    /// line wider than the terminal, nothing cut.
+    #[test]
+    fn a_table_too_wide_for_the_terminal_becomes_one_block_per_row() {
+        let headers = ["NAME", "PREFIX", "SCOPES", "TUNNELS", "EXPIRES", "LAST USED", "24H", "7D", "ERRORS 7D", "STATE"];
+        let rows = vec![
+            vec!["laptop", "tpt_fXjjtN…", "tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:manage", "all", "2026-11-27", "0s ago", "0", "0", "0", "active"].into_iter().map(String::from).collect::<Vec<_>>(),
+            vec!["ci", "tpt_Qm81xa…", "ssh:exec", "office-pi", "", "-", "12", "80", "1", "active"].into_iter().map(String::from).collect::<Vec<_>>(),
+        ];
+        let wide = render_human(&headers, &rows, false, |_, _| color::PLAIN, 140);
+        assert!(wide.starts_with("NAME    PREFIX"), "wide enough: a table\n{wide}");
+        let narrow = render_human(&headers, &rows, false, |_, _| color::PLAIN, 78);
+        assert_eq!(
+            narrow,
+            "laptop\n  prefix     tpt_fXjjtN…\n  scopes     tunnels:read ssh:exec ssh:files network:scan browser:use\n             proxy:use tunnels:manage\n  tunnels    all\n  expires    2026-11-27\n  last used  0s ago\n  24h        0\n  7d         0\n  errors 7d  0\n  state      active\n\nci\n  prefix     tpt_Qm81xa…\n  scopes     ssh:exec\n  tunnels    office-pi\n  24h        12\n  7d         80\n  errors 7d  1\n  state      active\n"
+        );
+        for max in [40usize, 50, 60, 78] {
+            assert!(render_human(&headers, &rows, false, |_, _| color::PLAIN, max).lines().all(|l| width(l) <= max), "{max}");
+        }
+        // 縮得進去的就還是表格：`telepy ls` 名稱、帳號、標籤都很長，80 格的終端機（留一格 = 79）剛好放得下。
+        // What fits after shrinking stays a table: `telepy ls` with long names, accounts and labels just fits an
+        // 80-column terminal (one column kept free = 79).
+        let seven = ["NAME", "HEALTH", "LATENCY", "ACCOUNTS", "LABELS", "GROUP", "SEEN"];
+        let long = vec![vec!["a-long-tunnel-name", "online", "120 ms", "administrator,deploy", "env=production,rack=12", "north-site", "2m ago"].into_iter().map(String::from).collect::<Vec<_>>()];
+        let table = render_human(&seven, &long, false, |_, _| color::PLAIN, 79);
+        assert!(table.starts_with("NAME") && table.contains('…') && table.lines().all(|l| width(l) <= 79), "{table}");
+        // 上色照樣跟著值。/ The style still follows the value.
+        let painted = render_human(&headers, &rows, true, |col, text| if col == 9 { color::health(text) } else { color::PLAIN }, 78);
+        assert_eq!(crate::tapi::strip_ansi(&painted), narrow);
+    }
+
+    /// 呼叫紀錄那種很多列的清單：視窗窄時先不印指定的欄位（照順序），其餘的保持一筆一行，底下說少了什麼；夠寬就全印。
+    /// A list with many rows, like the call log: a narrow window goes without the named columns (in order), the rest
+    /// stays a line per row, and a line underneath says what is missing; wide enough, everything is printed.
+    #[test]
+    fn a_narrow_window_goes_without_the_spare_columns_first() {
+        let headers = ["TIME", "TOKEN", "METHOD", "ROUTE", "TUNNEL", "STATUS", "DURATION", "IP"];
+        let rows: Vec<Vec<String>> = vec![
+            vec!["2026-11-25 13:17:01", "laptop", "GET", "/api/reverse/server/{id}/lan/scan", "office-pi", "200", "1 ms", "198.51.100.23"],
+            vec!["2026-11-25 13:17:01", "laptop", "POST", "/api/reverse/server/{id}/ssh-check", "office-pi", "200", "6 ms", "198.51.100.23"],
+        ]
+        .into_iter()
+        .map(|r| r.into_iter().map(String::from).collect())
+        .collect();
+        let spare = ["IP", "DURATION", "TOKEN"];
+        let plain = |_: usize, _: &str| color::PLAIN;
+        let wide = render_human_sparing(&headers, &rows, false, plain, 120, &spare);
+        assert_eq!(wide, render_human(&headers, &rows, false, plain, 120), "wide enough: every column, no note");
+        assert!(wide.starts_with("TIME                 TOKEN   METHOD  ROUTE") && !wide.contains("Left out"));
+        let narrow = render_human_sparing(&headers, &rows, false, plain, 77, &spare);
+        assert_eq!(
+            narrow,
+            "TIME                 METHOD  ROUTE                          TUNNEL     STATUS\n2026-11-25 13:17:01  GET     /api/reverse/server/{id}/lan…  office-pi  200\n2026-11-25 13:17:01  POST    /api/reverse/server/{id}/ssh…  office-pi  200\nLeft out to fit: ip, duration, token (a wider window or --plain shows them).\n"
+        );
+        // 只少一點點寬度：只拿掉最不重要的那一欄。/ Just a little too narrow: only the least important column goes.
+        let some = render_human_sparing(&headers, &rows, false, plain, 104, &spare);
+        assert!(some.contains("DURATION") && !some.contains("198.51.100.23") && some.contains("Left out to fit: ip "), "{some}");
+        for max in 40..130 {
+            let text = render_human_sparing(&headers, &rows, false, plain, max, &spare);
+            assert!(text.lines().all(|l| width(l) <= max), "{max}:\n{text}");
+            // 時間從不被切：放不下就改成一筆一段。/ A time is never cut: when it does not fit, the rows become blocks.
+            assert!(text.contains("2026-11-25 13:17:01") && !text.contains("2026-11-25 13:17:…") && !text.contains("2026-11-25 1…"), "{max}:\n{text}");
+        }
+        assert!(render_human_sparing(&headers, &rows, false, plain, 58, &spare).starts_with("2026-11-25 13:17:01\n  token"), "too narrow for the table: blocks");
+        // 樣式照原本的欄位編號（拿掉幾欄也一樣）。/ Styles keep the original column numbers, whatever was left out.
+        let painted = render_human_sparing(&headers, &rows, true, |col, text| if col == 5 { color::status_code(text) } else { color::PLAIN }, 77, &spare);
+        assert!(painted.contains("\x1b[32m200\x1b[0m"), "{painted:?}");
+        assert_eq!(crate::tapi::strip_ansi(&painted), narrow);
     }
 
     #[test]
