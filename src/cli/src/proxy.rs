@@ -104,9 +104,12 @@ pub fn ws_url(server: &str, tunnel: &str, account: Option<&str>, host: &str, por
 
 /// 拒絕的內容：`{error, code}` 的那兩個字串（不是 JSON 就整段當訊息）。/ A refusal's `{error, code}` (the raw text when it isn't JSON).
 pub fn refusal_parts(r: &Refused) -> (String, String) {
+    // 這段回應沒經過 `api::read`，而這句話會印在終端機上：一行、沒有控制字元。
+    // This answer bypasses `api::read` and its sentence is printed on the terminal: one line, no control characters.
+    let line = |t: &str| crate::clean::line(t.trim()).into_owned();
     match serde_json::from_str::<serde_json::Value>(&r.body) {
-        Ok(v) => (v["error"].as_str().unwrap_or("refused").to_string(), v["code"].as_str().unwrap_or("").to_string()),
-        Err(_) => (if r.body.trim().is_empty() { format!("HTTP {}", r.status) } else { r.body.trim().to_string() }, String::new()),
+        Ok(v) => (line(v["error"].as_str().unwrap_or("refused")), line(v["code"].as_str().unwrap_or(""))),
+        Err(_) => (if r.body.trim().is_empty() { format!("HTTP {}", r.status) } else { line(&r.body) }, String::new()),
     }
 }
 

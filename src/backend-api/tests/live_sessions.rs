@@ -95,6 +95,8 @@ async fn live_sessions_can_be_seen_and_ended() {
     assert_eq!((ssh["kind"].as_str(), ssh["by"].as_str(), ssh["by_me"].as_bool(), ssh["tunnel"]["name"].as_str()), (Some("ssh"), Some("alice"), Some(false), Some("box")), "{}", r.text);
     assert_eq!(ssh["tunnel"]["id"], dev.tunnel_id);
     assert!(ssh["reason"].is_null() && ssh["ms_ago"].as_u64().is_some_and(|ms| ms < 15_000), "{}", r.text);
+    // 活了多久：從 ssh 連上到被結束，不會比這段測試久。/ How long it lived: from the ssh connecting to its end, never longer than this part of the test.
+    assert!(ssh["lived_ms"].as_u64().is_some_and(|ms| ms > 0 && u128::from(ms) <= started.elapsed().as_millis()), "{}", r.text);
     assert_eq!((list[1]["kind"].as_str(), list[1]["by"].as_str()), (Some("terminal"), Some("carol")));
     assert_eq!(lab.app.get("/api/sessions/ended", Some(&alice.token)).await.json["ended"], serde_json::json!([]));
 

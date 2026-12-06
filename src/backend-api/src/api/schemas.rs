@@ -4107,6 +4107,8 @@ pub struct EndedSession {
     pub reason: Option<String>,
     /// 多久以前（毫秒；用伺服器自己的時鐘算，不受用戶端時鐘影響）。/ How long ago in milliseconds (by the server's own clock, so the client's clock does not matter).
     pub ms_ago: u64,
+    /// 從開始到被結束活了多久（毫秒）：同類的 session 有好幾個時，用它認是哪一個。/ How long it lived from its start to its end (ms): tells which one it was when there are several of a kind.
+    pub lived_ms: u64,
 }
 
 /// 自己最近十分鐘內被結束的 session，新的在前。/ Your own sessions ended in the last ten minutes, newest first.
