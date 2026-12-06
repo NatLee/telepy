@@ -24,6 +24,8 @@ import { addCandidates, memberRows, parsePaste, personMatches, resolvePaste, typ
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
+const NO_PEOPLE: MemberPerson[] = [];
+
 /* ── 打字找、Enter 加入 / Type to find, Enter to add ─────────────── */
 
 export interface TypeAheadItem {
@@ -157,12 +159,18 @@ export function PeopleMembers({
     marks,
     storageKey,
     hint,
+    known = NO_PEOPLE,
     canAdd = true,
     addHint,
     disabled = false,
 }: {
     /** 可以加進來的人，也拿來查名字。/ Who can be added; also used to look names up. */
     people: MemberPerson[];
+    /**
+     * 只拿來查名字的人（不能加）：例如已停用、不在 `people` 裡的成員。/ People used only to look names up (never
+     * offered for adding): e.g. disabled members that `people` leaves out.
+     */
+    known?: MemberPerson[];
     /** 伺服器上的成員（拿來標出新加 / 拿掉的）。/ The server's members (to mark additions / removals). */
     base: number[];
     /** 草稿。/ The draft. */
@@ -180,7 +188,7 @@ export function PeopleMembers({
     const { t } = useI18n();
     const [query, setQuery] = useState("");
     const [pasting, setPasting] = useState(false);
-    const byId = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
+    const byId = useMemo(() => new Map([...known, ...people].map((p) => [p.id, p])), [known, people]);
     const draft = useMemo(() => new Set(value), [value]);
     const rows = memberRows(base, value, byId);
     const shownRows = rows.filter((r) => (r.person ? personMatches(r.person, query) : query.trim() === "" || `#${r.id}`.includes(query.trim())));

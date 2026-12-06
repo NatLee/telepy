@@ -4716,6 +4716,15 @@ pub struct PersonalGroupShare {
 }
 
 #[derive(ToSchema)]
+pub struct PersonalGroupMember {
+    pub id: i64,
+    pub username: String,
+    pub email: String,
+    /// false = 帳號已停用（還留在群組裡）。/ false = the account is disabled (still in the group).
+    pub is_active: bool,
+}
+
+#[derive(ToSchema)]
 pub struct PersonalGroup {
     pub id: i64,
     pub name: String,
@@ -4723,6 +4732,8 @@ pub struct PersonalGroup {
     /// User ids
     pub members: Vec<i64>,
     pub member_names: Vec<String>,
+    /// 成員本人，含停用的（`users` 只列還能加的人）。/ The members themselves, disabled ones too (`users` lists only who can be added).
+    pub member_people: Vec<PersonalGroupMember>,
     pub shares: Vec<PersonalGroupShare>,
     pub created_at: String,
 }
