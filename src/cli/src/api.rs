@@ -190,9 +190,10 @@ impl Api {
     }
 }
 
-/// token 快到期（≤ 7 天）時在 stderr 說一次的那句話；還早、已過、看不懂 = None。純函式。
-/// The line said once on stderr when the token expires within 7 days; None when it is far off, past or unreadable. Pure.
-pub fn expiry_notice(expires: &str, now: i64) -> Option<String> {
+/// token 快到期（≤ 7 天）時要說的兩句：(什麼時候到期, 怎麼辦)；還早、已過、看不懂 = None。純函式。
+/// The two sentences for a token that expires within 7 days: (when it ends, what to do); None when it is far off,
+/// past or unreadable. Pure.
+pub fn expiry_parts(expires: &str, now: i64) -> Option<(String, &'static str)> {
     let at = crate::table::parse_iso(expires)?;
     let left = at - now;
     if left <= 0 || left > 7 * 86_400 {
@@ -200,23 +201,39 @@ pub fn expiry_notice(expires: &str, now: i64) -> Option<String> {
     }
     let days = (left + 86_399) / 86_400;
     let when = if days <= 1 { "within a day".to_string() } else { format!("in {days} days") };
-    Some(format!(
-        "telepy: note: this API token expires {when} ({}). Make a new one before then: personal tokens on the API page, tunnel tokens on the tunnel's page (Access).",
-        expires.get(..10).unwrap_or(expires)
-    ))
+    Some((format!("this API token expires {when} ({})", expires.get(..10).unwrap_or(expires)), "Make a new one before then: personal tokens on the API page, tunnel tokens on the tunnel's page (Access)."))
+}
+
+/// 給腳本、CI 紀錄的那一行（跟以前一字不差）。/ The one line scripts and CI logs get (to the letter what it always was).
+pub fn expiry_notice(expires: &str, now: i64) -> Option<String> {
+    expiry_parts(expires, now).map(|(what, todo)| format!("telepy: note: {what}. {todo}"))
 }
 
 static EXPIRY_SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Telepy 在 token 的回應帶 `Telepy-Token-Expires`：快到期就提醒一次（CI 的紀錄裡看得到）。
-/// Telepy sends `Telepy-Token-Expires` with a token's answers: close to it, say so once (it shows in CI logs).
+/// Telepy 在 token 的回應帶 `Telepy-Token-Expires`：快到期就提醒一次（CI 的紀錄裡看得到）。給人看時是一句 `!` 開頭的話，
+/// 怎麼辦另起一行、淡色，照終端機的寬度折行；正在轉圈的話先把那一行擦掉。
+/// Telepy sends `Telepy-Token-Expires` with a token's answers: close to it, say so once (it shows in CI logs). For
+/// people it is a sentence after a `!`, with what to do dim on its own line, wrapped to the terminal's width; a
+/// spinner that is turning has its line wiped first.
 fn note_expiry(res: &Response) {
     let Some(at) = res.headers().get("telepy-token-expires").and_then(|v| v.to_str().ok()) else { return };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-    if let Some(line) = expiry_notice(at, now) {
-        if !EXPIRY_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            eprintln!("{}", crate::color::err(crate::color::WARN, &line));
-        }
+    let Some((what, todo)) = expiry_parts(at, now) else { return };
+    if EXPIRY_SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    if crate::ui::human_err() {
+        crate::ui::over_spinner(|| {
+            let mut sentence = what.clone();
+            if let Some(first) = sentence.get(..1).map(str::to_uppercase) {
+                sentence.replace_range(..1, &first);
+            }
+            crate::ui::say(crate::ui::Mark::Warn, &format!("{sentence}."));
+            crate::ui::hint(todo);
+        });
+    } else {
+        eprintln!("{}", crate::color::err(crate::color::WARN, &format!("telepy: note: {what}. {todo}")));
     }
 }
 

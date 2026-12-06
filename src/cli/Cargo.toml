@@ -22,7 +22,9 @@ anyhow = "1"
 base64 = "0.22"
 # 本機時區的時間（`api activity`）。/ Local times for `api activity`.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-clap = { version = "4", features = ["derive", "env"] }
+# `wrap_help`：`--help` 照終端機的寬度折行（不開的話 clap 完全不折，長說明被終端機從字中間切斷）；它用的 terminal_size 這裡本來就有。
+# `wrap_help`: `--help` wraps to the terminal's width (without it clap never wraps, and the terminal cuts long lines in the middle of words); the terminal_size it uses is already a dependency here.
+clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 # Tab 補完：shell 每按一次 Tab 就問 telepy（`TELEPY_COMPLETE=<shell> telepy -- …`），所以隧道名稱、帳號、標籤也補得出來。
 # Tab completion: the shell asks telepy on every Tab (`TELEPY_COMPLETE=<shell> telepy -- …`), so tunnel names, accounts and labels complete too.
 clap_complete = { version = "4.6", features = ["unstable-dynamic"] }

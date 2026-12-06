@@ -112,8 +112,14 @@ async fn cli_against_the_server() {
     for k in shown.difference(&real) {
         assert!(["seen from", "lan", "hostname"].contains(&k.as_str()), "the sample shows `{k}`, status didn't print it: {status}");
     }
+    // 範例是在 78 格寬的終端機取樣的：`api tokens` 在那裡放不下，一筆一段，每一列的標籤就是小寫的表頭（第一欄是那一段
+    // 的標題）。所以拿給腳本的表頭跟範例的標籤比。
+    // The samples are taken in a 78-column terminal, where `api tokens` does not fit and each token is a block whose row
+    // labels are the headers in lower case (the first column is the block's heading). So the script format's header is
+    // compared with the sample's labels.
     let tokens = telepy(h, &["api", "tokens"]).await.stdout;
-    assert_eq!(tokens.lines().next().unwrap().split_whitespace().collect::<Vec<_>>(), sample("apiTokens")[0].split_whitespace().collect::<Vec<_>>(), "api tokens header");
+    let header: std::collections::BTreeSet<String> = tokens.lines().next().unwrap().split("  ").map(str::trim).filter(|c| !c.is_empty()).skip(1).map(str::to_lowercase).collect();
+    assert_eq!(header, keys(&sample("apiTokens")), "api tokens columns");
     assert!(!table.contains('\x1b'), "a pipe never gets colour: {table:?}");
     let coloured = telepy(h, &["--color", "always", "ls"]).await.stdout;
     assert!(coloured.starts_with("\x1b[1mNAME\x1b[0m") && coloured.contains("box"), "{coloured:?}");

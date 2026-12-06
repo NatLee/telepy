@@ -160,6 +160,30 @@ pub fn banner(tunnel: &str, account: Option<&str>, port: u16, only: &[String]) -
     ]
 }
 
+/// 啟動時那幾行給人看的排版（終端機上）：一句結果、底下淡色的說明，再一組「怎麼用」——每條指令自己一行、不折
+/// （原本兩個環境變數擠在同一行，80 格放不下），說明在指令底下。
+/// The start lines laid out for people (on a terminal): the outcome, dim notes under it, then a "Use it" group — each
+/// command on a line of its own, never wrapped (the two environment variables used to share one line, too long for
+/// 80 columns), with what it is for underneath.
+pub fn banner_human(tunnel: &str, account: Option<&str>, port: u16, only: &[String], width: usize, colour: bool) -> String {
+    use crate::ui;
+    let who = account.map(|a| format!(" as {a}")).unwrap_or_default();
+    let url = format!("http://127.0.0.1:{port}");
+    let mut out = ui::said(ui::Mark::Ok, &format!("Proxy through {tunnel}{who} is on {url}"), width, colour);
+    out.push_str(&ui::hinted("HTTP proxy and SOCKS5 on the same port. Press Ctrl+C to stop.", width, colour));
+    let mut usage = ui::Group::new("Use it");
+    if only.is_empty() {
+        out.push_str(&ui::hinted("Connections leave from the device: its localhost and its network are reachable, and nothing runs on it.", width, colour));
+        usage.row("curl", "").code(format!("curl -x {url} https://ifconfig.me")).hint("shows the device's address");
+    } else {
+        out.push_str(&ui::hinted(&format!("This token only reaches {}; anything else is refused before it gets to the device.", only.join(", ")), width, colour));
+    }
+    usage.row("programs", "").code(format!("export HTTPS_PROXY={url}")).code(format!("export HTTP_PROXY={url}")).hint("for programs that read the environment");
+    out.push('\n');
+    out.push_str(&ui::render_to(&[usage], colour, width));
+    out
+}
+
 /// 找一個能帶 `--proxy-server` 開的瀏覽器（Chromium 系）。/ A browser that takes `--proxy-server` (the Chromium family).
 pub fn browser_candidates() -> Vec<std::path::PathBuf> {
     let mut out: Vec<std::path::PathBuf> = Vec::new();

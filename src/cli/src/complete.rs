@@ -89,7 +89,12 @@ pub fn detect_shell(windows: bool, env: impl Fn(&str) -> Option<String>) -> Opti
     from_shell.or(if windows { Some("powershell") } else { None })
 }
 
-/// `telepy completions`（沒給 shell）印的說明。/ What `telepy completions` without a shell prints.
+/// 說明結尾的兩句（兩種排版共用）。/ The two closing sentences (shared by both layouts).
+const THEN_TAB: &str = "Tab then completes commands and flags, and also your tunnel names, accounts (box@<Tab>), labels, groups and snippets.";
+const NO_SH: &str = "Plain sh, dash and BusyBox ash have no programmable completion, so there is nothing to add there.";
+
+/// `telepy completions`（沒給 shell）印的說明：給腳本、管線的格式（穩定，一字不改）。
+/// What `telepy completions` without a shell prints: the format for scripts and pipes (stable, to the letter).
 pub fn setup_text(shell: Option<&str>, code: impl Fn(&str) -> String) -> String {
     let mut out = String::new();
     let mine = shell.and_then(|s| SETUP.iter().find(|x| x.shell == s));
@@ -103,8 +108,38 @@ pub fn setup_text(shell: Option<&str>, code: impl Fn(&str) -> String) -> String 
     for s in SETUP.iter().filter(|s| Some(s.shell) != shell) {
         out.push_str(&format!("  {:<11} {:<w$}  {}\n", s.shell, s.file, code(s.line)));
     }
-    out.push_str("\nTab then completes commands and flags, and also your tunnel names, accounts (box@<Tab>), labels, groups and snippets.\n");
-    out.push_str("Plain sh, dash and BusyBox ash have no programmable completion, so there is nothing to add there.\n");
+    out.push_str(&format!("\n{THEN_TAB}\n{NO_SH}\n"));
+    out
+}
+
+/// 同一份說明給人看的排版（終端機上）：你的 shell 那一行單獨放、好複製；其他 shell 一個一列，設定檔在上、要加的那一行
+/// 在下（三欄並排在 80 格的終端機上放不下）；句子照寬度折行，要加的那一行從不折。
+/// The same text laid out for people (on a terminal): your shell's line stands alone, easy to copy; the other shells
+/// take a row each, the startup file above the line to add (three columns side by side don't fit an 80-column
+/// terminal); sentences wrap to the width, the lines to add never do.
+pub fn setup_human(shell: Option<&str>, width: usize, colour: bool) -> String {
+    use crate::ui;
+    let mine = shell.and_then(|s| SETUP.iter().find(|x| x.shell == s));
+    let mut out = String::new();
+    let mut others = ui::Group::new("Other shells");
+    match mine {
+        Some(s) => {
+            out.push_str(&ui::told(&format!("Tab completion for {}: add this line to {} and open a new terminal.", s.shell, s.file), color::PLAIN, width, colour));
+            out.push_str(&format!("\n  {}\n\n", color::paint(colour, color::CODE, s.line)));
+        }
+        None => {
+            out.push_str(&ui::told("Tab completion: add the line for your shell to its startup file and open a new terminal.", color::PLAIN, width, colour));
+            out.push('\n');
+            others.title = "Shells".to_string();
+        }
+    }
+    for s in SETUP.iter().filter(|s| Some(s.shell) != shell) {
+        others.row(s.shell, s.file).code(s.line);
+    }
+    out.push_str(&ui::render_to(&[others], colour, width));
+    out.push('\n');
+    out.push_str(&ui::told(THEN_TAB, color::DIM, width, colour));
+    out.push_str(&ui::told(NO_SH, color::DIM, width, colour));
     out
 }
 
@@ -112,7 +147,11 @@ pub fn setup_text(shell: Option<&str>, code: impl Fn(&str) -> String) -> String 
 pub fn run(shell: Option<&str>) -> Result<i32> {
     let Some(shell) = shell else {
         let found = detect_shell(cfg!(windows), |k| std::env::var(k).ok());
-        print!("{}", setup_text(found, |l| color::out(color::CODE, l)));
+        if crate::ui::human() {
+            print!("{}", setup_human(found, crate::ui::prose_width(color::Stream::Out), color::enabled(color::Stream::Out)));
+        } else {
+            print!("{}", setup_text(found, |l| color::out(color::CODE, l)));
+        }
         return Ok(0);
     };
     let shells = clap_complete::env::Shells::builtins();
@@ -526,6 +565,23 @@ mod tests {
         assert_eq!(detect_shell(false, env("/bin/sh")), None);
         assert_eq!(detect_shell(true, |_| None), Some("powershell"));
         assert_eq!(detect_shell(false, |_| None), None);
+    }
+
+    #[test]
+    fn the_setup_for_people_fits_the_terminal_and_never_breaks_a_line_to_add() {
+        for shell in [Some("zsh"), Some("fish"), None] {
+            for width in [40usize, 60, 79, 100] {
+                let text = setup_human(shell, width, false);
+                for s in SETUP {
+                    assert!(text.lines().any(|l| l.trim_start() == s.line), "{} at {width}: the line to add is whole\n{text}", s.shell);
+                }
+                let prose: Vec<&str> = text.lines().filter(|l| !SETUP.iter().any(|s| l.trim_start() == s.line)).collect();
+                assert!(prose.iter().all(|l| crate::table::width(l) <= width), "{width}:\n{text}");
+            }
+        }
+        let text = setup_human(Some("zsh"), 79, false);
+        assert!(text.starts_with("Tab completion for zsh: add this line to ~/.zshrc and open a new terminal.\n\n  eval \"$(telepy completions zsh)\"\n\nOther shells\n  bash        ~/.bashrc (macOS: ~/.bash_profile)\n              eval \"$(telepy completions bash)\"\n"), "{text}");
+        assert!(setup_human(None, 79, false).contains("\nShells\n  bash "));
     }
 
     #[test]

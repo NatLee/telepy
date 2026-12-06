@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 
 use crate::api::{Api, HttpError};
 use crate::keys::{self, Ctx, Explained, Offered, Tone};
-use crate::{color, creds, prefs};
+use crate::{color, creds, prefs, ui};
 
 /// 被擋下、說明已經印過：不再印 `telepy: …`，結束碼 1。/ Stopped with the explanation already printed: exit 1, no extra line.
 #[derive(Debug)]
@@ -65,22 +65,25 @@ pub fn ask(question: &str) -> Option<bool> {
     Some(matches!(line.trim().to_ascii_lowercase().as_str(), "" | "y" | "yes"))
 }
 
+/// 一個問題的說明：第一行帶記號，其餘是建議；給人看時照終端機的寬度折行（記號在給腳本的格式裡也有）。
+/// A problem explained: the first line carries the mark, the rest is advice; for people it wraps to the terminal's
+/// width (the mark is part of the script format too).
 fn say(x: &Explained) {
     let mark = match x.tone {
-        Tone::Bad => color::err(color::BAD, "✗"),
-        Tone::Warn => color::err(color::WARN, "!"),
+        Tone::Bad => ui::Mark::Bad,
+        Tone::Warn => ui::Mark::Warn,
     };
     for (i, line) in x.lines.iter().enumerate() {
         if i == 0 {
-            eprintln!("{mark} {line}");
+            ui::flag(mark, line);
         } else {
-            eprintln!("{line}");
+            ui::tell(color::PLAIN, line);
         }
     }
 }
 
 fn good(line: &str) {
-    eprintln!("{} {line}", color::err(color::GOOD, "✓"));
+    ui::flag(ui::Mark::Ok, line);
 }
 
 fn waiting(line: &str) {
@@ -110,7 +113,7 @@ fn wait_check(api: &Api, t: &Target, offered: &Offered, limit: Duration, done: i
 
 fn open(url: &str) {
     if std::env::var_os("TELEPY_NO_BROWSER").is_some() || !crate::oauth::open_browser(url) {
-        eprintln!("  Open this in your browser: {url}");
+        ui::tell(color::PLAIN, &format!("  Open this in your browser: {url}"));
     }
 }
 
@@ -162,7 +165,7 @@ pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[St
                         continue;
                     }
                     None => {
-                        eprintln!("{} Still not installed; trying anyway.", color::err(color::WARN, "!"));
+                        ui::flag(ui::Mark::Warn, "Still not installed; trying anyway.");
                         return Ok(());
                     }
                 }
@@ -257,8 +260,8 @@ fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool) -
         Ok(_) => {}
         // 這次的登入不能改金鑰清單（沒有 ssh:exec）：到網頁放。/ This sign-in can't change key lists: do it in the web.
         Err(e) if e.downcast_ref::<HttpError>().is_some_and(|h| h.status == 403) => {
-            eprintln!("  Your sign-in can't change key lists here ({}).", e.downcast_ref::<HttpError>().and_then(|h| h.body["code"].as_str()).unwrap_or("forbidden"));
-            eprintln!("  Tick \"{name}\" for {} on {}'s key panel in the browser instead.", t.account, t.tunnel);
+            ui::tell(color::PLAIN, &format!("  Your sign-in can't change key lists here ({}).", e.downcast_ref::<HttpError>().and_then(|h| h.body["code"].as_str()).unwrap_or("forbidden")));
+            ui::tell(color::PLAIN, &format!("  Tick \"{name}\" for {} on {}'s key panel in the browser instead.", t.account, t.tunnel));
             open(&keys::device_url(&api.server, t.tunnel_id));
             waiting("Waiting for the key to reach the device (Ctrl+C to stop)…");
             return Ok(match wait_check(api, t, offered, Duration::from_secs(600), installed)? {
@@ -272,7 +275,7 @@ fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool) -
         Err(e) => return Err(e),
     }
     if v["tunnel"]["online"] == false {
-        eprintln!("  On the list; {} is offline, so Telepy installs it once the device is back.", t.tunnel);
+        ui::tell(color::PLAIN, &format!("  On the list; {} is offline, so Telepy installs it once the device is back.", t.tunnel));
         return Ok(Placed::No);
     }
     waiting(&format!("On the list; waiting for Telepy to install it on {} for {}…", t.tunnel, t.account));
@@ -290,7 +293,7 @@ fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool) -
             Ok(Placed::No)
         }
         None => {
-            eprintln!("{} Not installed yet; Telepy keeps trying in the background.", color::err(color::WARN, "!"));
+            ui::flag(ui::Mark::Warn, "Not installed yet; Telepy keeps trying in the background.");
             Ok(Placed::No)
         }
     }
@@ -405,50 +408,87 @@ pub fn report(api: &Api, t: &Target, config: &Path, alias: &str, yes: bool, as_j
     Ok(if v["ready"] == true { 0 } else { 1 })
 }
 
-/// 照路徑一關一行：這台電腦 → Telepy → 裝置 → 帳號。/ One line per hop along the path.
-fn print_hops(v: &Value, offered: &Offered, t: &Target, home: &Path) {
+/// 一關的結果。/ How one hop came out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Hop {
+    Ok,
+    Bad,
+    Warn,
+    /// 還看不出來。/ Can't tell yet.
+    Unknown,
+}
+
+/// 照路徑一關一列：這台電腦 → Telepy → 裝置 → 帳號。回 (結果, 哪一關, 說明)。純函式。
+/// One row per hop along the path: this computer → Telepy → the device → the account. Returns (outcome, hop, text). Pure.
+fn hops(v: &Value, offered: &Offered, t: &Target, home: &Path) -> Vec<(Hop, String, String)> {
     let probs = problems(v);
     let has = |p: &str| probs.iter().any(|x| x == p);
-    let row = |mark: Option<bool>, label: &str, text: String| {
-        let m = match mark {
-            Some(true) => color::out(color::GOOD, "✓"),
-            Some(false) => color::out(color::BAD, "✗"),
-            None => color::out(color::WARN, "!"),
-        };
-        println!("{m} {label:<16} {text}");
-    };
+    let yes = |ok: bool| if ok { Hop::Ok } else { Hop::Bad };
+    let mut rows: Vec<(Hop, String, String)> = Vec::new();
     let offered_text = match offered.keys.len() {
         0 => "no SSH key found".to_string(),
         n => format!("offers {n} key(s): {}", offered.keys.iter().map(|k| k.path.as_ref().map(|p| keys::display_path(p, home)).unwrap_or_else(|| "ssh agent".into())).collect::<Vec<_>>().join(", ")),
     };
-    row(Some(!offered.keys.is_empty()), "this computer", offered_text);
+    rows.push((yes(!offered.keys.is_empty()), "this computer".into(), offered_text));
     match v["gateway"].as_str() {
         Some("ok") => {
             let k = v["matched"].as_array().and_then(|m| m.iter().find(|k| k["expired"] != true)).cloned().unwrap_or(Value::Null);
-            row(Some(true), "Telepy", format!("knows your key \"{}\"", k["name"].as_str().unwrap_or("?")));
+            rows.push((Hop::Ok, "Telepy".into(), format!("knows your key \"{}\"", k["name"].as_str().unwrap_or("?"))));
         }
-        Some("expired") => row(Some(false), "Telepy", "your key has expired".into()),
-        Some("keys_off") => row(Some(false), "Telepy", "personal SSH keys are turned off for you".into()),
-        _ => row(Some(false), "Telepy", "doesn't know any key this computer offers".into()),
+        Some("expired") => rows.push((Hop::Bad, "Telepy".into(), "your key has expired".into())),
+        Some("keys_off") => rows.push((Hop::Bad, "Telepy".into(), "personal SSH keys are turned off for you".into())),
+        _ => rows.push((Hop::Bad, "Telepy".into(), "doesn't know any key this computer offers".into())),
     }
     if has("step_up") {
-        row(Some(false), "Telepy", "wants you to confirm it's you in the web first (step-up)".into());
+        rows.push((Hop::Bad, "Telepy".into(), "wants you to confirm it's you in the web first (step-up)".into()));
     }
-    row(Some(!has("offline")), t.tunnel, (if has("offline") { "offline" } else { "online" }).into());
+    rows.push((yes(!has("offline")), t.tunnel.to_string(), (if has("offline") { "offline" } else { "online" }).into()));
     let label = format!("{}@{}", t.account, t.tunnel);
-    if has("no_access") {
-        return row(Some(false), &label, "you may use no account on this device".into());
+    let last = if has("no_access") {
+        (Hop::Bad, "you may use no account on this device".to_string())
+    } else if has("account_not_allowed") {
+        (Hop::Bad, "not an account you may use".to_string())
+    } else {
+        match v["device"]["state"].as_str() {
+            Some("installed") => (Hop::Ok, "your key is installed".to_string()),
+            Some("added_by_hand") => (Hop::Ok, "your key is in authorized_keys (added another way)".to_string()),
+            Some("pending") => (Hop::Warn, "on the key list, not installed yet".to_string()),
+            Some("error") => (Hop::Bad, format!("installing it failed: {}", v["device"]["error"].as_str().unwrap_or("?"))),
+            Some("not_on_device") => (Hop::Bad, "your key isn't in authorized_keys".to_string()),
+            Some("not_listed") => (Hop::Warn, "not on the key list (refused unless added another way)".to_string()),
+            _ => (Hop::Unknown, "can't tell until Telepy knows your key".to_string()),
+        }
+    };
+    rows.push((last.0, label, last.1));
+    rows
+}
+
+/// 印出那幾關。給人看：一組對齊的列（標籤再長也對得齊，說明太長就在自己那一欄折行）；給腳本：原本的格式。
+/// Print the hops. For people: one group of aligned rows (they line up however long a label is, and long text wraps
+/// inside its column); for scripts: the format as it was.
+fn print_hops(v: &Value, offered: &Offered, t: &Target, home: &Path) {
+    let rows = hops(v, offered, t, home);
+    if ui::human() {
+        let mut g = ui::Group::new("");
+        for (hop, label, text) in &rows {
+            let mark = match hop {
+                Hop::Ok => ui::Mark::Ok,
+                Hop::Bad => ui::Mark::Bad,
+                Hop::Warn => ui::Mark::Warn,
+                Hop::Unknown => ui::Mark::Off,
+            };
+            g.marked(mark, label, text.clone());
+        }
+        ui::print(&[g]);
+        return;
     }
-    if has("account_not_allowed") {
-        return row(Some(false), &label, "not an account you may use".into());
-    }
-    match v["device"]["state"].as_str() {
-        Some("installed") => row(Some(true), &label, "your key is installed".into()),
-        Some("added_by_hand") => row(Some(true), &label, "your key is in authorized_keys (added another way)".into()),
-        Some("pending") => row(None, &label, "on the key list, not installed yet".into()),
-        Some("error") => row(Some(false), &label, format!("installing it failed: {}", v["device"]["error"].as_str().unwrap_or("?"))),
-        Some("not_on_device") => row(Some(false), &label, "your key isn't in authorized_keys".into()),
-        Some("not_listed") => row(None, &label, "not on the key list (refused unless added another way)".into()),
-        _ => println!("{} {label:<16} can't tell until Telepy knows your key", color::out(color::DIM, "·")),
+    for (hop, label, text) in &rows {
+        let m = match hop {
+            Hop::Ok => color::out(color::GOOD, "✓"),
+            Hop::Bad => color::out(color::BAD, "✗"),
+            Hop::Warn => color::out(color::WARN, "!"),
+            Hop::Unknown => color::out(color::DIM, "·"),
+        };
+        println!("{m} {label:<16} {text}");
     }
 }
