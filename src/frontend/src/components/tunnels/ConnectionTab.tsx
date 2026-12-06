@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * 通道詳細資訊的「連線方式」分頁：上半是這台裝置怎麼連 Telepy——現在的狀況一句話、兩條路的圖（照實際連線點亮：自動卻
+ * 通道頁面的「裝置連到 Telepy」分頁（你怎麼連到裝置是另一頁「連到裝置」）：上半是這台裝置怎麼連 Telepy——現在的狀況一句話、兩條路的圖（照實際連線點亮：自動卻
  * 走網頁 port = SSH port 那條畫成被擋）、擁有者 / Admin 可以直接在這裡選三種方式之一再按「改成…」（開切換對話框跑
  * 先接上再拆舊的）；下半是「裝置上的安裝」。以前這些藏在「裝置」分頁的最下面，一般人找不到。
  * The tunnel details' "How it connects" tab: how the device reaches Telepy — one status line, the two-lane diagram lit
@@ -36,10 +36,12 @@ interface Props {
     /** 擁有者或 Admin：能換、看得到裝置上的安裝。/ Owner or Admin: may switch and sees the install section. */
     manager: boolean;
     onChanged?: () => void;
+    /** 到「連到裝置」那一頁（這一頁是裝置連 Telepy，不是你連裝置）。/ To the "Connect to it" tab (this one is the device reaching Telepy, not you reaching the device). */
+    onConnect?: () => void;
 }
 
-export function ConnectionTab({ tunnel, active, manager, onChanged }: Props) {
-    const { t } = useI18n();
+export function ConnectionTab({ tunnel, active, manager, onChanged, onConnect }: Props) {
+    const { t, tn } = useI18n();
     const https = useHttps();
     // 上半的換方式與下半的「裝置上的安裝」共用一份資料，裝置只盤點一次。/ One view for both halves; one survey.
     const d = useDeviceInstall(manager ? tunnel.id : null, active, manager, onChanged);
@@ -66,7 +68,24 @@ export function ConnectionTab({ tunnel, active, manager, onChanged }: Props) {
                 icon={<Route />}
                 title={t("wayIn.tab.title")}
                 wrapTitle
-                description={t("wayIn.tab.description")}
+                description={
+                    <>
+                        {t("wayIn.tab.description")}
+                        {onConnect && (
+                            // 自己一行、連結收尾：連結後面不留標點（按鈕後面會斷行，標點會自己掉到下一行）。
+                            // Its own line, ending on the link: no punctuation after it (a line may break after the button and strand it).
+                            <span className="mt-1 block">
+                                {tn("wayIn.tab.youInstead", {
+                                    tab: (
+                                        <button type="button" onClick={onConnect} className="whitespace-nowrap text-primary underline-offset-4 hover:underline">
+                                            {t("tunnelPage.tab.connect")}
+                                        </button>
+                                    ),
+                                })}
+                            </span>
+                        )}
+                    </>
+                }
                 action={
                     // 手機上只留圖示，標題和說明才不會被擠成一條窄欄。/ Icon only on phones, so the title keeps its width.
                     <Button type="button" size="sm" variant="ghost" onClick={() => setCompareOpen(true)} title={t("wayIn.compareButton")} aria-label={t("wayIn.compareButton")}>

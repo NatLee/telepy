@@ -93,7 +93,7 @@ The device's ssh gets `ProxyCommand ~/.ssh/telepy-<install id>-ws.sh`. That smal
 
 Inside is the very same SSH session: the same host key, the same key login and forward rules. Nothing extra is trusted, and there is no separate auth message, because authentication happens in the SSH inside.
 
-Choose it in the wizard's connection step or in the one-command join (`transport: websocket`). What got installed shows up on the tunnel page's How it connects tab as the `carrier` fact: `binary <target>`, `python3` or `none`.
+Choose it in the wizard's connection step or in the one-command join (`transport: websocket`). What got installed shows up on the tunnel page's Device to Telepy tab as the `carrier` fact: `binary <target>`, `python3` or `none`.
 
 #### Which carrier a device gets
 
@@ -109,7 +109,7 @@ How the binary gets to the device:
 - The server fetches a platform from the release page the first time a device asks for it, and caches it in `CARRIER_DIR` (`<DATA_DIR>/carriers`). `telepy-server fetch-carriers` fills the cache in advance.
 - With the site setting "Keep device carriers up to date" (on by default), the server checks the release page once a day, replaces older copies in the background, and tells every admin and the site-wide webhooks (`carriers.updated` / `carriers.update_failed`).
 - Server health → Companion services → Device carriers shows each platform's version and lets you update by hand.
-- With "Update carriers on devices" (also on by default), devices that already have a carrier get the newer one too: once a day, while the device is online, the server sends it over the device's current connection (no SFTP, and the device needn't reach the web port), checks its sha256, runs it once and only then renames it into place. The running copy carries on and the next reconnect uses the new one. Only the file Telepy installed is touched, it is never replaced by an older version, and a file whose version can't be read is left alone. The python3 carrier is put back to the server's copy when it differs. The tunnel page's **How it connects** tab shows the device's carrier, the last result and a **Check for an update** button.
+- With "Update carriers on devices" (also on by default), devices that already have a carrier get the newer one too: once a day, while the device is online, the server sends it over the device's current connection (no SFTP, and the device needn't reach the web port), checks its sha256, runs it once and only then renames it into place. The running copy carries on and the next reconnect uses the new one. Only the file Telepy installed is touched, it is never replaced by an older version, and a file whose version can't be read is left alone. The python3 carrier is put back to the server's copy when it differs. The tunnel page's **Device to Telepy** tab shows the device's carrier, the last result and a **Check for an update** button.
 
 Both carriers go through an HTTP CONNECT proxy when the device has one (`HTTPS_PROXY` or `--proxy`; `NO_PROXY` is honoured). The join script bakes the proxy from its own environment into the wrapper, because services don't get an environment of their own.
 
@@ -141,7 +141,7 @@ The one-command join uses `--auto` and reports what it actually installed at reg
 
 ### Switching a device that is already installed
 
-A device keeps the way in it was set up with until someone changes it. The tunnel's owner and Admins do that on the **How it connects** tab of the tunnel's page (click the tunnel's name in the list). Other ways there: **How it connects** in the tunnel's ⋯ menu, and **Change how it connects** in the popover of the SSH / SSH over WSS badge on the tunnel list. The device has to be online.
+A device keeps the way in it was set up with until someone changes it. The tunnel's owner and Admins do that on the **Device to Telepy** tab of the tunnel's page (click the tunnel's name in the list). Other ways there: **Way in** in the tunnel's ⋯ menu, and **Change how it connects** in the popover of the SSH / SSH over WSS badge on the tunnel list. The device has to be online.
 
 The tab shows the way it was set up with, how it is connected right now and the two-lane diagram lit by that: an automatic device that is on the web port at the moment gets its SSH lane drawn blocked. Everyone who can see the tunnel sees this part; only owners and Admins get the switch and the "On the device" section below it.
 
@@ -183,7 +183,7 @@ What you give up:
 
 - The gateway sees the wstunnel container as the peer, so the device's public address only shows up later, from the daily probe.
 - The way-in badge reads SSH instead of SSH over WSS.
-- The How it connects tab knows nothing about a service you installed by hand.
+- The Device to Telepy tab knows nothing about a service you installed by hand.
 
 What you must get right:
 
@@ -435,7 +435,7 @@ The result is stored and refreshed:
 
 - after a verified one-command join;
 - in the daily device check, when the device was never surveyed or the last survey is older than 7 days;
-- when you click "Check again" under "On the device" on the tunnel page's How it connects tab.
+- when you click "Check again" under "On the device" on the tunnel page's Device to Telepy tab.
 
 On Windows the script only removes things; the survey isn't done yet and returns just the platform.
 
@@ -479,7 +479,7 @@ Two kinds of names don't need this:
 - Different Telepy accounts can't point tunnels at the same machine (see [One owner per machine](#one-owner-per-machine)).
 - Different OS accounts, or connections to different servers, used to collide on shared names: `telepy-tunnel.service`, the container `telepy-tunnel`, `/etc/ssh/telepy_known_hosts`, `~/.ssh/telepy_known_hosts`, and `telepy-tunnel-<n>` named by tunnel number (which two servers with a copied database share). All of them are named by the install id now.
 - One OS account connecting to two servers **with the same key**: on delete, `~/.ssh/telepy_tunnel_*` stays as long as something that dials the other server (a unit, a script, a running ssh) uses it (`kept key … another server`). The one-command join's loop stops only its own ssh, matched by its known_hosts file rather than by the key.
-- The survey reports things that dial another server as `kept other-server "<file or ssh> (port N)"`, and a shared key as `note key-shared <path>`. The How it connects tab's "Who this device connects to" diagram draws one row per server from them.
+- The survey reports things that dial another server as `kept other-server "<file or ssh> (port N)"`, and a shared key as `note key-shared <path>`. The Device to Telepy tab's "Who this device connects to" diagram draws one row per server from them.
 
 > [!NOTE]
 > If you copy the whole database to run a second server, the install ids are copied too, so what the two servers install on the same device gets the same names.
@@ -500,7 +500,7 @@ So Telepy asks three questions, and only the last one is about the name:
 2. **Which one is running?** When every ssh the survey saw is the one named after the install id (its command line carries `telepy-<id>.known_hosts`), every other service or container of the tunnel is an **extra copy**, whatever it is called. It isn't a name to change, and a rename answers `extra`.
 3. **Does the name give a person away?** Only names made from the install id are private. When a tunnel is deleted, its id, name and owner go into a ledger, and new ids never reuse them. A `telepy-<x>` or `com.telepy.tunnel.<x>` in a name is marked as left over from that deleted tunnel only when it matches the ledger, and the tunnel's name is shown only to the same owner. Telepy's earlier standard names are a fixed list.
 
-"Remove the extra copy" on the How it connects tab (or `POST …/device-install/tidy`) needs no handover, because the extra copy isn't the one connected:
+"Remove the extra copy" on the Device to Telepy tab (or `POST …/device-install/tidy`) needs no handover, because the extra copy isn't the one connected:
 
 1. Survey again. There has to be an extra copy, the device can't be Windows, and a system-level copy needs a root login.
 2. Over the **current** connection, run the same cleanup as a rename: everything named after the id is skipped and the key stays. An init script is disabled, then stopped and removed by the stop script, and of the known_hosts files only the one that copy used goes with it.

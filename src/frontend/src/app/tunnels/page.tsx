@@ -10,7 +10,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { TunnelModals } from "@/components/tunnels/TunnelModals";
 import { PageHeader } from "@/components/layout/PageHeader";
-import { Plus, Network, Info, SearchX, FolderTree, FolderPlus, FileCode2 } from "lucide-react";
+import { Plus, Network, Info, SearchX, FolderTree, FolderPlus, Laptop } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import {
@@ -28,6 +28,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { EmptyGroup, GroupHeader, GroupHeaderRow, type GroupHeaderProps } from "@/components/tunnels/TunnelGroupSection";
 import { TunnelGroupDialogs } from "@/components/tunnels/TunnelGroupDialogs";
 import { BulkConfigModal } from "@/components/sshconfig/BulkConfigModal";
+import { ConnectWaysDialog } from "@/components/connect/ConnectWaysDialog";
 import { sectionKey, useTunnelGroupsUi } from "@/hooks/useTunnelGroupsUi";
 import { groupOf, groupSections, TUNNEL_GROUPING_KEY, TUNNEL_GROUPINGS, type Section } from "@/lib/groups";
 
@@ -75,6 +76,8 @@ export default function TunnelsPage() {
     const [query, setQuery] = useState("");
     // 多台的 SSH config（標題列按鈕）。/ The bulk SSH config (header button).
     const [bulkConfigOpen, setBulkConfigOpen] = useState(false);
+    // 「連到裝置」：有哪幾條路（telepy CLI、SSH config、瀏覽器），SSH config 從這裡開。/ "Connect to devices": the ways; SSH config opens from it.
+    const [waysOpen, setWaysOpen] = useState(false);
 
     const isOnline = (tunnel: Tunnel) => portsMap[String(tunnel.reverse_port)] === true;
     // 我的通道群組（每個人自己的資料夾）。/ My tunnel groups (personal folders).
@@ -240,9 +243,9 @@ export default function TunnelsPage() {
                     <>
                         <RefreshButton onRefresh={fetchData} busy={loading} ripple={listArea} label={t("common.refresh")} aria-label={t("tunnels.refreshAria")} />
                         {tunnels.length > 0 && (
-                            <Button variant="outline" onClick={() => setBulkConfigOpen(true)} title={t("config.bulk.openHint")}>
-                                <FileCode2 size={16} />
-                                {t("config.bulk.open")}
+                            <Button variant="outline" onClick={() => setWaysOpen(true)} title={t("reach.ways.openHint")}>
+                                <Laptop size={16} />
+                                {t("reach.ways.open")}
                             </Button>
                         )}
                         {canCreate && (
@@ -428,6 +431,19 @@ export default function TunnelsPage() {
                 onBulkConfig={() => setBulkConfigOpen(true)}
             />
             <TunnelGroupDialogs ui={groupsUi} tunnels={tunnels} health={(tn) => liveHealth(tn, isOnline(tn))} />
+            {waysOpen && (
+                <ConnectWaysDialog
+                    onClose={() => setWaysOpen(false)}
+                    example={(() => {
+                        const tn = visible.find(isOnline) ?? tunnels.find(isOnline) ?? visible[0] ?? tunnels[0];
+                        return tn ? { id: tn.id, name: tn.host_friendly_name } : null;
+                    })()}
+                    onSshConfig={() => {
+                        setWaysOpen(false);
+                        setBulkConfigOpen(true);
+                    }}
+                />
+            )}
             {bulkConfigOpen && (
                 <BulkConfigModal
                     onClose={() => setBulkConfigOpen(false)}
