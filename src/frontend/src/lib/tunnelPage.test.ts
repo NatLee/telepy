@@ -7,6 +7,10 @@ test("tabs and URLs", () => {
     assert.equal(TUNNEL_TABS[0], "overview");
     assert.equal(parseTunnelTab(null), "overview");
     assert.equal(parseTunnelTab("connection"), "connection");
+    // 你連到裝置（connect）排在裝置連 Telepy（connection）前面，兩個是不同的分頁。/ You → device comes before device → Telepy; two tabs.
+    assert.equal(parseTunnelTab("connect"), "connect");
+    assert.ok(TUNNEL_TABS.indexOf("connect") < TUNNEL_TABS.indexOf("connection"));
+    assert.equal(tunnelPageUrl(12, "connect"), "/tunnels/12?tab=connect");
     assert.equal(parseTunnelTab("pigeon"), "overview");
     // 舊的詳細資訊分頁名稱。/ The old details dialog's tab names.
     assert.equal(parseTunnelTab("general"), "settings");

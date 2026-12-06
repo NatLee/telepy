@@ -27,6 +27,7 @@ import {
     LockKeyholeOpen,
     LogOut,
     MoreHorizontal,
+    Laptop,
     Route,
     ScrollText,
     Settings,
@@ -139,6 +140,8 @@ export function TunnelActions({
                 {/* 快速前往：一鍵到功能。/ Quick access: straight into a feature. */}
                 <GroupLabel>{t("tunnelActions.groupQuick")}</GroupLabel>
                 <DropdownMenuGroup>
+                    {/* 從自己的電腦連上來（telepy CLI / ~/.ssh/config 的步驟在那一頁）。/ From your own computer: the steps for both ways are on that tab. */}
+                    <ActionItem icon={Laptop} label={t("tunnelPage.quick.connect")} hint={t("tunnelPage.quick.connectHint")} onSelect={page("connect")} />
                     <ActionItem icon={ArrowLeftRight} label={t("tunnelActions.portForwarding")} hint={t("tunnelActions.portForwardingHint")} onSelect={() => onCommands(tunnel.id)} />
                     <ActionItem icon={FileCode2} label={t("tunnelActions.sshConfig")} hint={t("tunnelActions.sshConfigHint")} onSelect={() => onConfig(tunnel.id)} />
                     {onToolbox && has("toolbox") && has("terminal") && <ActionItem icon={Wrench} label={t("toolbox.menu")} hint={t("toolbox.menuHint")} onSelect={() => onToolbox(tunnel.id)} />}

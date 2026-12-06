@@ -2,7 +2,7 @@
 
 /**
  * 每條通道自己的頁面（`/tunnels/<id>?tab=…`），取代以前的「詳細資訊」對話框：左側分頁（頁面夠寬時黏在左邊，不夠寬是
- * 上面一排）——總覽 / 連線方式 / 裝置 / 金鑰與身分 / 存取 / 工作階段 / 紀錄 / 設定。標題列的「更多」是跟列表同一份快速
+ * 上面一排）——總覽 / 連到裝置 / 裝置連到 Telepy / 裝置 / 金鑰與身分 / 存取 / 工作階段 / 紀錄 / 設定。標題列的「更多」是跟列表同一份快速
  * 入口選單（在這裡，通道頁面的項目直接換分頁）。分享、登入帳號、腳本、SSH 設定、刪除仍是原本的對話框。
  * Each tunnel's own page (`/tunnels/<id>?tab=…`), replacing the old details dialog: tabs on the left when the page is
  * wide enough, a row on top otherwise. The header's "More" is the list's quick-access menu (its page items switch tabs
@@ -11,7 +11,7 @@
 import React, { useRef } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { Activity, ArrowLeft, Cpu, History, KeyRound, LayoutDashboard, Loader2, Rocket, Route, Server, Settings, Users, UserCheck } from "lucide-react";
+import { Activity, ArrowLeft, Cpu, History, KeyRound, Laptop, LayoutDashboard, Loader2, Rocket, Route, Server, Settings, Users, UserCheck } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -27,6 +27,7 @@ import { RecordingSetting } from "@/components/tunnels/RecordingSetting";
 import { TerminalDetachSetting } from "@/components/tunnels/TerminalDetachSetting";
 import { ShellHistorySetting } from "@/components/tunnels/ShellHistorySetting";
 import { TunnelConnectionsSection } from "@/components/tunnels/TunnelConnections";
+import { ConnectPanel } from "@/components/tunnels/page/ConnectPanel";
 import { OverviewPanel } from "@/components/tunnels/page/OverviewPanel";
 import { AccessPanel } from "@/components/tunnels/page/AccessPanel";
 import { SettingsPanel } from "@/components/tunnels/page/SettingsPanel";
@@ -51,6 +52,7 @@ const RAIL_MIN_REM = 56;
 
 const TAB_ICON: Record<TunnelTab, React.ReactNode> = {
     overview: <LayoutDashboard />,
+    connect: <Laptop />,
     connection: <Route />,
     device: <Cpu />,
     identity: <KeyRound />,
@@ -195,13 +197,13 @@ export function TunnelPageView() {
                             online={page.online}
                             latency={page.latency}
                             onTab={setTab}
-                            onConfig={actions.onConfig.bind(null, tunnel.id)}
                             onShare={actions.onShare.bind(null, tunnel.id)}
                         />
                     )}
+                    {active === "connect" && <ConnectPanel tunnel={tunnel} online={page.online} health={health} onConfig={() => actions.onConfig(tunnel.id)} />}
                     {active === "connection" && (
                         <div className="space-y-6">
-                            <ConnectionTab tunnel={tunnel} active manager={manager} onChanged={reload} />
+                            <ConnectionTab tunnel={tunnel} active manager={manager} onChanged={reload} onConnect={() => setTab("connect")} />
                             {/* 重新安裝：在裝置上跑的腳本（擁有者 / Admin）。/ Reinstalling: the device-side scripts (owner / Admin). */}
                             {manager && (
                                 <Section icon={<Rocket />} title={t("tunnelActions.installScript")} description={t("tunnelPage.scriptHint")}>

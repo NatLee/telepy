@@ -7,12 +7,12 @@
  * and "Quick access" — the frequent features as tiles.
  */
 import React from "react";
-import Link from "next/link";
-import { Activity, ArrowLeftRight, ArrowRight, Clapperboard, FileCode2, KeyRound, ScrollText, ShieldCheck, TriangleAlert, Users, Waypoints, Wrench, Zap, type LucideIcon } from "lucide-react";
+import { Activity, ArrowLeftRight, ArrowRight, Clapperboard, KeyRound, Laptop, ScrollText, ShieldCheck, TriangleAlert, Users, Waypoints, Wrench, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Section } from "@/components/ui/section";
 import { LatencyIndicator } from "@/components/ui/LatencyIndicator";
+import { QuickTiles, type QuickLink } from "@/components/tunnels/page/QuickTiles";
 import { TunnelOpenButtons } from "@/components/tunnels/TunnelOpenButtons";
 import { TunnelAccessBadges, TunnelLastSeen, TunnelStatusPill } from "@/components/tunnels/TunnelStatus";
 import { TunnelEndpointChip, TunnelLanChip } from "@/components/tunnels/TunnelEndpoint";
@@ -25,7 +25,6 @@ import { needsAttention } from "@/lib/deviceInstall";
 import { sshSafeName } from "@/lib/tunnelName";
 import { getTerminalPageUrl } from "@/lib/tunnelUrls";
 import { useI18n } from "@/lib/i18n";
-import { cn } from "@/lib/utils";
 import type { TranslationKey } from "@/locales/en";
 import type { Tunnel, TunnelHealth } from "@/types/tunnel";
 
@@ -35,20 +34,10 @@ interface Props {
     online: boolean;
     latency: number | null;
     onTab: (tab: TunnelTab) => void;
-    onConfig: () => void;
     onShare: () => void;
 }
 
-interface QuickLink {
-    id: string;
-    icon: LucideIcon;
-    label: TranslationKey;
-    hint: TranslationKey;
-    href?: string;
-    onClick?: () => void;
-}
-
-export function OverviewPanel({ tunnel, health, online, latency, onTab, onConfig, onShare }: Props) {
+export function OverviewPanel({ tunnel, health, online, latency, onTab, onShare }: Props) {
     const { t } = useI18n();
     const { has } = useFeatures();
     const install = needsAttention(tunnel.device_install);
@@ -64,8 +53,9 @@ export function OverviewPanel({ tunnel, health, online, latency, onTab, onConfig
     });
 
     const quick: QuickLink[] = [
+        // 從自己的電腦連上來：telepy CLI 或 ~/.ssh/config 的步驟都在那一頁。/ From your own computer: both ways' steps live on that tab.
+        { id: "connect", icon: Laptop, label: "tunnelPage.quick.connect", hint: "tunnelPage.quick.connectHint", onClick: () => onTab("connect") },
         { id: "forward", icon: ArrowLeftRight, label: "tunnelActions.portForwarding", hint: "tunnelActions.portForwardingHint", href: `/tunnels/cheatsheet?tunnel=${tunnel.id}` },
-        { id: "config", icon: FileCode2, label: "tunnelActions.sshConfig", hint: "tunnelActions.sshConfigHint", onClick: onConfig },
         ...(has("toolbox") && has("terminal") ? [{ id: "toolbox", icon: Wrench, label: "toolbox.menu", hint: "toolbox.menuHint", href: `${getTerminalPageUrl(tunnel)}&toolbox=1` } satisfies QuickLink] : []),
         { id: "keys", icon: KeyRound, label: "tunnelActions.deviceKeys", hint: "tunnelActions.deviceKeysHint", href: `/tunnels/keys/devices?device=${tunnel.id}` },
         ...(has("network") ? [{ id: "lan", icon: Waypoints, label: "tunnelActions.network", hint: "tunnelActions.networkHint", href: `/tunnels/network?tunnel=${tunnel.id}` } satisfies QuickLink] : []),
@@ -119,38 +109,7 @@ export function OverviewPanel({ tunnel, health, online, latency, onTab, onConfig
 
             {/* 快速前往：常用功能一格一個，連結可以 Ctrl / ⌘ 點開新分頁。/ Quick access: links open in a new tab with Ctrl / ⌘. */}
             <Section icon={<Zap />} title={t("tunnelPage.quick.title")} description={t("tunnelPage.quick.description")}>
-                <div className="@container">
-                    <ul className="grid grid-cols-1 gap-2 @sm:grid-cols-2 @3xl:grid-cols-3">
-                        {quick.map((q) => {
-                            const Icon = q.icon;
-                            const body = (
-                                <>
-                                    <span className="grid size-8 shrink-0 place-items-center rounded-md bg-muted text-foreground" aria-hidden>
-                                        <Icon size={16} />
-                                    </span>
-                                    <span className="min-w-0">
-                                        <span className="block text-sm text-foreground">{t(q.label)}</span>
-                                        <span className="block text-xs leading-snug text-muted-foreground">{t(q.hint)}</span>
-                                    </span>
-                                </>
-                            );
-                            const cls = cn("flex h-full min-w-0 items-start gap-2.5 rounded-lg border border-border bg-card p-2.5 text-left transition-colors hover:border-foreground/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60");
-                            return (
-                                <li key={q.id}>
-                                    {q.href ? (
-                                        <Link href={q.href} prefetch={false} className={cls}>
-                                            {body}
-                                        </Link>
-                                    ) : (
-                                        <button type="button" onClick={q.onClick} className={cn(cls, "w-full")}>
-                                            {body}
-                                        </button>
-                                    )}
-                                </li>
-                            );
-                        })}
-                    </ul>
-                </div>
+                <QuickTiles items={quick} />
             </Section>
         </div>
     );

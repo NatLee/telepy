@@ -160,6 +160,14 @@ Give a group of keys once, to a device or to a tunnel group. It stays in step as
 
 ![A key group granted to a tunnel group and the devices it reaches](images/en/key-groups.png)
 
+### Connecting from your computer
+
+Find it: Tunnels → **Connect to devices**, or a tunnel's page → **Connect to it**.
+
+There are three ways from your computer to a device: the `telepy` command line, plain `ssh` with a `Host` block in `~/.ssh/config`, and the browser. The dialog lists what each one needs. A tunnel's **Connect to it** tab then gives the one command for that device, plus a checklist of what is still missing: your key, the device being online, your key on the device, and either `telepy` or the config block. That tab is about you reaching the device. How the device itself dials in to Telepy is the next tab, **Device to Telepy**.
+
+![The three ways from your computer to a device: telepy CLI, ssh with ~/.ssh/config, the browser](images/en/connect-ways.png)
+
 ### SSH config for your computer
 
 Find it: a tunnel's menu → **SSH config**.

@@ -6,8 +6,12 @@
  */
 import type { TranslationKey } from "../locales/en.ts";
 
-/** 分頁，左側欄的順序。/ The tabs, in rail order. */
-export const TUNNEL_TABS = ["overview", "connection", "device", "identity", "access", "sessions", "history", "settings"] as const;
+/**
+ * 分頁，左側欄的順序。`connect` = 你從自己的電腦連到這台裝置；`connection` = 裝置連到 Telepy（相反方向的另一段路）。
+ * The tabs, in rail order. `connect` = you, from your computer, to this device; `connection` = the device to Telepy
+ * (the other leg, in the other direction).
+ */
+export const TUNNEL_TABS = ["overview", "connect", "connection", "device", "identity", "access", "sessions", "history", "settings"] as const;
 export type TunnelTab = (typeof TUNNEL_TABS)[number];
 
 /** 舊的詳細資訊對話框分頁名稱（書籤、舊連結）。/ The old details dialog's tab names (bookmarks, old links). */

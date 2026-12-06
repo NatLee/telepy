@@ -484,7 +484,7 @@ TCP goes through, and so does DNS: a lookup sent to any DNS server behind the de
 - **every kind of UDP** (NTP, SNMP, syslog, a LAN DNS server over UDP…), from the device's address;
 - **names looked up by the device** for `--dns-domain`, also on a Mac device.
 
-Nothing is installed for it: when the device has no carrier, or one from an earlier release, `telepy vpn` says so and carries TCP and DNS as before. A device gets a current carrier when its service is set up again (the tunnel page's How it connects tab). On this computer the engine reaches that session through a local port on 127.0.0.1 that only answers a one-time token kept in a file only you can read.
+Nothing is installed for it: when the device has no carrier, or one from an earlier release, `telepy vpn` says so and carries TCP and DNS as before. A device gets a current carrier when its service is set up again (the tunnel page's Device to Telepy tab). On this computer the engine reaches that session through a local port on 127.0.0.1 that only answers a one-time token kept in a file only you can read.
 
 ### A browser on the device's network
 

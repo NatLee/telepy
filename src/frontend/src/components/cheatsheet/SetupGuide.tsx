@@ -109,7 +109,8 @@ function StepCard({ n, state, current, open, onToggle, title, summary, scrollKey
                 <StepBadge n={n} state={state} current={current} />
                 <span className="min-w-0 flex-1">
                     <span className={cn("block text-sm", state === "done" && !current ? "text-foreground/80" : "text-foreground")}>{title}</span>
-                    {!open && <span className="mt-0.5 block truncate text-xs text-muted-foreground">{summary}</span>}
+                    {/* 放不下就換行，不截成「…」（手機上長的裝置名稱）。/ Wraps instead of being cut to "…" (long device names on phones). */}
+                    {!open && <span className="mt-0.5 block text-xs text-muted-foreground [overflow-wrap:anywhere]">{summary}</span>}
                 </span>
                 <StateChip state={state} current={current} />
                 <ChevronDown size={16} className={cn("shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} aria-hidden />
@@ -205,7 +206,7 @@ export function SetupGuide({ openRequest, tunnelId, alias, username, online, mod
                         <p>{t("sheet.setup.keyWhy")}</p>
                         <MiniCommand command="cat ~/.ssh/id_ed25519.pub" />
                         <p className="text-xs">{tn("sheet.setup.keyGen", { cmd: code("ssh-keygen -t ed25519") })}</p>
-                        <Button asChild size="sm">
+                        <Button asChild size="sm" className="h-auto min-h-8 max-w-full py-1 whitespace-normal">
                             <Link href="/tunnels/keys" prefetch={false}><KeyRound size={15} />{t("sheet.setup.keyAction")}</Link>
                         </Button>
                     </>
@@ -282,7 +283,7 @@ export function SetupGuide({ openRequest, tunnelId, alias, username, online, mod
                     {state === "error" && <p className="text-xs text-destructive">{t("sheet.setup.deviceKeyError")}</p>}
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
                         {checklist.keysToPlace > 0 && (
-                            <Button size="sm" variant={state === "done" ? "outline" : "default"} onClick={() => checklist.addKeys()} disabled={checklist.busy !== null}>
+                            <Button size="sm" variant={state === "done" ? "outline" : "default"} className="h-auto min-h-8 max-w-full py-1 whitespace-normal" onClick={() => checklist.addKeys()} disabled={checklist.busy !== null}>
                                 {checklist.busy === "all" ? <Loader2 size={15} className="animate-spin" /> : <KeyRound size={15} />}
                                 {t("sheet.setup.deviceKeyAdd", { alias, count: checklist.keysToPlace })}
                             </Button>
@@ -308,7 +309,7 @@ export function SetupGuide({ openRequest, tunnelId, alias, username, online, mod
                         <p>{t("sheet.setup.cliSeen", { hosts: hosts || "telepy" })}</p>
                     ) : (
                         <>
-                            <Button asChild size="sm" variant={isDone ? "outline" : "default"}>
+                            <Button asChild size="sm" variant={isDone ? "outline" : "default"} className="h-auto min-h-8 max-w-full py-1 whitespace-normal">
                                 <Link href="/tunnels/cli" prefetch={false}><SquareTerminal size={15} />{t("sheet.setup.cliInstall")}</Link>
                             </Button>
                             <p className="text-xs">{t("sheet.setup.cliLogin")}</p>
