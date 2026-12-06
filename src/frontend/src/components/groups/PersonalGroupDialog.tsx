@@ -79,6 +79,7 @@ export function PersonalGroupDialog({
                 </Field>
                 <PeopleMembers
                     people={users}
+                    known={group?.member_people}
                     base={group?.members ?? []}
                     value={members}
                     onChange={setMembers}

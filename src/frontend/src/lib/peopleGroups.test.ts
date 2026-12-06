@@ -62,7 +62,7 @@ test("SCIM groups and feature rules", () => {
 test("personal groups parse defensively", () => {
     const l = parsePersonalGroups({
         groups: [
-            { id: 12, name: "Ops team", members: [5, "x", 9], member_names: ["bob", 3, "carol"], shares: [{ id: 8, tunnel_id: 3, tunnel_name: "web-1", permission_type: "edit", active: false }, { tunnel_id: 4 }] },
+            { id: 12, name: "Ops team", members: [5, "x", 9], member_names: ["bob", 3, "carol"], member_people: [{ id: 5, username: "bob", email: "b@x", is_active: true }, { id: 9, username: "carol", is_active: false }, { username: "no id" }], shares: [{ id: 8, tunnel_id: 3, tunnel_name: "web-1", permission_type: "edit", active: false }, { tunnel_id: 4 }] },
             { name: "no id" },
         ],
         users: [{ id: 5, username: "bob" }, { username: "nobody" }],
@@ -71,6 +71,12 @@ test("personal groups parse defensively", () => {
     assert.equal(l.groups.length, 1);
     assert.deepEqual(l.groups[0].members, [5, 9]);
     assert.deepEqual(l.groups[0].member_names, ["bob", "carol"]);
+    // 停用的成員也有名字（編輯時不會變成 #9）。/ Disabled members keep their names (the editor never shows #9).
+    assert.deepEqual(l.groups[0].member_people, [
+        { id: 5, username: "bob", email: "b@x", is_active: true },
+        { id: 9, username: "carol", email: "", is_active: false },
+    ]);
+    assert.deepEqual(parsePersonalGroups({ groups: [{ id: 1 }] }).groups[0].member_people, [], "an older backend without the field = none");
     assert.equal(l.groups[0].shares.length, 1);
     assert.equal(l.groups[0].shares[0].active, false);
     assert.deepEqual(l.users, [{ id: 5, username: "bob", email: "" }]);

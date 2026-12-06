@@ -763,6 +763,22 @@ async fn member_deltas_apply_by_kind_and_never_overwrite_each_other() {
     let r = lab.app.post(&pm, Some(&alice.token), json!({"add": [bob.id]})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!(r.json["groups"].as_array().unwrap().iter().find(|g| g["id"] == pals).unwrap()["members"], json!([bob.id]));
+    // 成員被停用：清單仍有他的名字（編輯時不會變成 #id），整份名單留著他也送得出去，但不能新加停用的人。
+    // A member disabled: the list still names them (the editor never shows #id), a full list keeping them is
+    // accepted, and a disabled account still can't be added.
+    sqlx::query("UPDATE auth_user SET is_active = 0 WHERE id = ?").bind(bob.id).execute(&lab.app.state.db.write).await.unwrap();
+    let r = lab.app.get("/api/user/groups", Some(&alice.token)).await;
+    let g = r.json["groups"].as_array().unwrap().iter().find(|g| g["id"] == pals).unwrap().clone();
+    assert_eq!(g["member_people"], json!([{ "id": bob.id, "username": "bob", "email": email_of(&lab, bob.id).await, "is_active": false }]));
+    assert!(!r.json["users"].as_array().unwrap().iter().any(|u| u["id"] == bob.id), "not offered for adding");
+    let r = lab.app.post(&format!("/api/user/groups/{pals}/preview"), Some(&alice.token), json!({"members": [bob.id]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = lab.app.patch(&format!("/api/user/groups/{pals}"), Some(&alice.token), json!({"members": [bob.id]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    sqlx::query("UPDATE auth_user SET is_active = 0 WHERE id = ?").bind(carol.id).execute(&lab.app.state.db.write).await.unwrap();
+    let r = lab.app.patch(&format!("/api/user/groups/{pals}"), Some(&alice.token), json!({"members": [bob.id, carol.id]})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    sqlx::query("UPDATE auth_user SET is_active = 1 WHERE id IN (?, ?)").bind(bob.id).bind(carol.id).execute(&lab.app.state.db.write).await.unwrap();
     // 沒有通道可管的人不能加人，但能拿掉。/ Without a tunnel to manage: no adding.
     let dave = lab.user("dave").await;
     let own = lab.app.post("/api/user/groups", Some(&dave.token), json!({"name": "mine"})).await.json["created_id"].as_i64().unwrap();
@@ -770,4 +786,8 @@ async fn member_deltas_apply_by_kind_and_never_overwrite_each_other() {
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("no_tunnels")), "{}", r.text);
     let r = lab.app.post(&format!("/api/user/groups/{own}/members"), Some(&dave.token), json!({"remove": [bob.id]})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+}
+
+async fn email_of(lab: &Lab, id: i64) -> String {
+    db::users::by_id(&lab.app.state.db, id).await.unwrap().unwrap().email
 }

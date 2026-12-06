@@ -178,6 +178,8 @@ export interface PersonalGroup {
     description: string;
     members: number[];
     member_names: string[];
+    /** 成員本人，含停用的（`users` 只列還能加的人）。/ The members themselves, disabled ones too (`users` lists only who can be added). */
+    member_people: (PickableUser & { is_active: boolean })[];
     shares: PersonalGroupShare[];
     created_at: string;
 }
@@ -216,6 +218,10 @@ export function parsePersonalGroups(v: unknown): PersonalGroupList & { created_i
                 description: str(g.description),
                 members: ids(g.members),
                 member_names: Array.isArray(g.member_names) ? g.member_names.filter((n): n is string => typeof n === "string") : [],
+                member_people: (Array.isArray(g.member_people) ? g.member_people : [])
+                    .map(obj)
+                    .filter((u) => typeof u.id === "number")
+                    .map((u) => ({ id: num(u.id), username: str(u.username) || `#${num(u.id)}`, email: str(u.email), is_active: u.is_active !== false })),
                 shares: (Array.isArray(g.shares) ? g.shares : [])
                     .map(obj)
                     .filter((s) => typeof s.id === "number")

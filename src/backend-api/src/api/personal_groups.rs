@@ -76,18 +76,27 @@ async fn list_json(state: &AppState, me: &User) -> ApiResult<Value> {
         }));
     }
     let users = db::users::all_ordered(&state.db).await?;
-    let names: HashMap<i64, &str> = users.iter().map(|u| (u.id, u.username.as_str())).collect();
+    let by_id: HashMap<i64, &User> = users.iter().map(|u| (u.id, u)).collect();
     let mut out = Vec::new();
     for g in &groups {
         let members = db::features::members_of(&state.db, g.id).await?;
-        let mut member_names: Vec<&str> = members.iter().filter_map(|u| names.get(u).copied()).collect();
+        let mut member_names: Vec<&str> = members.iter().filter_map(|u| by_id.get(u).map(|u| u.username.as_str())).collect();
         member_names.sort_by_key(|n| n.to_lowercase());
+        // 成員本人（含停用的）：`users` 只列還能加的人，編輯時停用的成員要靠這裡才有名字。
+        // The members themselves (disabled ones too): `users` lists only who can be added, so the editor names
+        // disabled members from this.
+        let member_people: Vec<Value> = members
+            .iter()
+            .filter_map(|u| by_id.get(u))
+            .map(|u| json!({ "id": u.id, "username": u.username, "email": u.email, "is_active": u.is_active }))
+            .collect();
         out.push(json!({
             "id": g.id,
             "name": g.label(),
             "description": g.description,
             "members": members,
             "member_names": member_names,
+            "member_people": member_people,
             "shares": shares.remove(&g.id).unwrap_or_default(),
             "created_at": crate::util::db_to_iso_utc_z(&g.created_at),
         }));
@@ -146,9 +155,11 @@ async fn member_of_json(state: &AppState, me: &User) -> ApiResult<Vec<Value>> {
     Ok(out)
 }
 
-/// `members`：其他還在用的帳號（不能放自己：自己分享出去的不會回到自己身上）。
-/// `members`: other active accounts (not yourself: what you share never comes back to you).
-async fn parse_members(state: &AppState, me: &User, body: &Value) -> ApiResult<Option<Vec<i64>>> {
+/// `members`：其他還在用的帳號（不能放自己：自己分享出去的不會回到自己身上）。`current` = 群組現在的成員：
+/// 已經在裡面的停用帳號可以留著（不然群組裡有人被停用，整份名單就送不出去）。
+/// `members`: other active accounts (not yourself: what you share never comes back to you). `current` = the group's
+/// members now: a disabled account already in it may stay (else one disabled member blocks every full list).
+async fn parse_members(state: &AppState, me: &User, body: &Value, current: &[i64]) -> ApiResult<Option<Vec<i64>>> {
     let Some(v) = body.get("members") else { return Ok(None) };
     let Some(arr) = v.as_array() else { return Err(ApiError::field("members", "Must be a list of user ids.")) };
     let mut ids: Vec<i64> = Vec::new();
@@ -172,7 +183,7 @@ async fn parse_members(state: &AppState, me: &User, body: &Value) -> ApiResult<O
         ));
     }
     let active: std::collections::HashSet<i64> = db::users::all_ordered(&state.db).await?.iter().filter(|u| u.is_active).map(|u| u.id).collect();
-    if let Some(bad) = ids.iter().find(|id| !active.contains(id)) {
+    if let Some(bad) = ids.iter().find(|id| !active.contains(id) && !current.contains(id)) {
         return Err(ApiError::field("members", format!("User {bad} does not exist or is disabled.")));
     }
     ids.sort_unstable();
@@ -192,7 +203,7 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser) -> ApiResul
 async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let name = super::access::parse_name(&body)?.ok_or_else(|| ApiError::field("name", "This field is required."))?;
     let description = super::access::parse_description(&body)?.unwrap_or_default();
-    let members = parse_members(&state, &me, &body).await?;
+    let members = parse_members(&state, &me, &body, &[]).await?;
     if db::features::personal_groups(&state.db, me.id).await?.len() >= MAX_GROUPS {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, json!({ "error": format!("At most {MAX_GROUPS} personal groups."), "code": "limit" })));
     }
@@ -213,7 +224,8 @@ async fn update(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
     mine(&state, &me, id).await?;
     let name = super::access::parse_name(&body)?;
     let description = super::access::parse_description(&body)?;
-    let members = parse_members(&state, &me, &body).await?;
+    let current = db::features::members_of(&state.db, id).await?;
+    let members = parse_members(&state, &me, &body, &current).await?;
     if let Some(n) = &name {
         if db::features::personal_name_taken(&state.db, me.id, n, Some(id)).await? {
             return Err(ApiError::field("name", "A group with this name already exists."));
@@ -248,7 +260,8 @@ async fn remove(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
 #[utoipa::path(post, path = "/api/user/groups/{id}/preview", tag = "Personal Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Group id")), request_body = super::schemas::GroupPreviewRequest, responses((status = 200, body = super::schemas::GroupPreview), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn preview(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     mine(&state, &me, id).await?;
-    let change = match parse_members(&state, &me, &body).await? {
+    let current = db::features::members_of(&state.db, id).await?;
+    let change = match parse_members(&state, &me, &body, &current).await? {
         Some(m) => crate::group_shares::Change::Members(m),
         None if body.get("delete") == Some(&Value::Bool(true)) => crate::group_shares::Change::Unshared,
         None => return Err(ApiError::bad_request("Send one of: members, delete: true.")),
