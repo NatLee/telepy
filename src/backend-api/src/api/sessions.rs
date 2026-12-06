@@ -121,6 +121,10 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegate
 /// 自己最近（十分鐘內）被結束的 session，新的在前：誰結束的、為什麼（失去權限、功能被關掉；人按的沒有）、多久以前。
 /// 會自己重連的用戶端（`telepy vpn`）斷線時問這個：是被結束的就停，不是才重連。只有連線型的 session
 /// （終端機、檔案、遠端瀏覽器 / 桌面、筆電的 ssh、看別人的終端機）；MCP agent 的 session 有自己的結束紀錄。
+/// `lived_ms` = 它從開始到被結束活了多久：用戶端拿來認「是不是我這一條」（同一個人在同一條通道上可以有好幾條
+/// 同類的 session，只看結束的時間認不出來）。
+/// `lived_ms` = how long it lived from its start to its end: a client uses it to tell "was that mine" (one person may
+/// hold several sessions of a kind on one tunnel, and the time of the end alone cannot tell them apart).
 /// Your own sessions ended in the last ten minutes, newest first: who ended each, why (access lost, a feature turned
 /// off; none when a person pressed End) and how long ago. A client that reconnects by itself (`telepy vpn`) asks this
 /// when its connection drops: ended = stop, otherwise reconnect. Only connection sessions (terminal, files, remote
@@ -145,6 +149,7 @@ async fn ended(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegat
             "by_me": e.by == me.username,
             "reason": e.why,
             "ms_ago": u64::try_from(e.at.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "lived_ms": u64::try_from(e.at.duration_since(e.entry.started).as_millis()).unwrap_or(u64::MAX),
         }));
     }
     Ok(Json(json!({ "ended": out })))

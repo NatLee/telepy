@@ -1304,14 +1304,11 @@ pub const ENDED_LAG_MS: u64 = 5_000;
 /// 兩邊各自計時的誤差（毫秒）。/ Slack for the two sides timing separately (ms).
 const ENDED_SLACK_MS: u64 = 500;
 
-/// 伺服器給的字（使用者名稱、原因）印到終端機之前：拿掉控制字元（跳脫序列能改寫畫面上已經印出的字、設視窗標題）與
-/// 雙向文字的控制碼，並限制長度。名字是別人取的，原因是伺服器寫的，都不是這台電腦自己的字。
-/// Text from the server (a username, a reason) before it reaches the terminal: control characters go (an escape
-/// sequence can rewrite what is already on screen or set the window title), so do the bidirectional controls, and
-/// the length is capped. A name is chosen by someone else and a reason is written by the server: neither is this
-/// computer's own text.
+/// 伺服器給的字（使用者名稱、原因）放進一句話之前：一行、沒有控制字元與看不見的字元（`crate::clean`），並限制長度。
+/// Text from the server (a username, a reason) before it goes into a sentence: one line, no control or invisible
+/// characters (`crate::clean`), and a capped length.
 pub fn printable(text: &str, max: usize) -> String {
-    let kept: String = text.chars().filter(|c| !c.is_control() && !matches!(*c as u32, 0x200E | 0x200F | 0x202A..=0x202E | 0x2066..=0x2069)).collect();
+    let kept = crate::clean::line(text);
     let kept = kept.trim();
     if kept.chars().count() <= max {
         return kept.to_string();
@@ -1329,22 +1326,57 @@ pub struct EndedBy {
     pub code: i32,
 }
 
+/// 斷掉的那條 `ssh -D`，從這台電腦看到的時間（都是毫秒，都以「發現它斷了」為終點，除了最後兩個）。
+/// The `ssh -D` that dropped, as timed on this computer (all in ms, all ending when the drop was noticed, except the last two).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Dropped {
+    /// 從啟動 ssh 起。/ Since ssh was started.
+    pub since_spawn_ms: u64,
+    /// 從 ssh 連上（SOCKS 開始聽）起。/ Since ssh was connected (its SOCKS port listening).
+    pub since_ready_ms: u64,
+    /// 斷線到「開始問 Telepy」。/ From the drop to asking Telepy.
+    pub asked_after_ms: u64,
+    /// 斷線到「答案回來」。/ From the drop to the answer being back.
+    pub answered_after_ms: u64,
+}
+
 /// `ssh -D` 斷了：是不是有人在 Telepy 把這個 session 結束了（`GET /api/sessions/ended` 的回應）？是的話 VPN 停下來、
 /// 不重連；None = 一般斷線，照舊重連。
-/// **只認「跟這次斷線同時」的那一筆**：這條通道上、筆電 ssh 類的、在這條 ssh 連上之後（`up_ms`）才發生、而且發生
-/// 的時間對得上斷線的時間——`ms_ago` 落在「斷線到現在」（問之前量一次 `dropped_before_ms`、答案回來再量一次
-/// `dropped_after_ms`）往前最多 `ENDED_LAG_MS`。只看「最近幾秒內有沒有被結束過」不夠：同一個人在這條通道上另一條
-/// ssh 被結束，或上一次 VPN 被結束的紀錄，會把一條只是網路斷線的 VPN 也停掉。
+/// 同一個人在同一條通道上可以有好幾條筆電 ssh（另一個 `telepy ssh`、VS Code、`--carrier` 的第二條），清單裡它們長得
+/// 一樣，所以**兩件事都要對得上這一條**才算：
+/// 1. **什麼時候被結束**：`ms_ago` 落在「斷線到現在」（問之前、答案回來各量一次）往前最多 `ENDED_LAG_MS`——結束一
+///    定在斷線之前一點點，不會在之後，也不會早很多。
+/// 2. **活了多久**（伺服器有給 `lived_ms` 時）：伺服器在 ssh 啟動之後、連上之前記下這個 session，所以它活的時間不會
+///    比「啟動到斷線」長，也不會比「連上到斷線」短超過 `ENDED_LAG_MS`。
+///
+/// 只看 1 不夠（審查時指出的）：有人把問 Telepy 的請求拖慢幾秒、或裝置看準另一條 ssh 被結束的那一刻把 VPN 這條也
+/// 斷掉，另一條的紀錄就會被當成這一條的，VPN 誤停，還把責任算到按結束的人頭上。另一條要同時也「活得一樣久」才騙
+/// 得過 2，那得在同一秒啟動。
+///
 /// `ssh -D` dropped: did someone end this session in Telepy (the answer of `GET /api/sessions/ended`)? Then the VPN
 /// stops instead of reconnecting; None = an ordinary drop, reconnect as before.
-/// **Only an end that coincides with this drop counts**: a laptop ssh on this tunnel, ended after this ssh came up
-/// (`up_ms`), at a time that fits the drop — `ms_ago` lies between "since the drop" (measured before asking,
-/// `dropped_before_ms`, and again when the answer is back, `dropped_after_ms`) and at most `ENDED_LAG_MS` earlier.
-/// "Ended at some point in the last seconds" is not enough: another ssh of the same person on this tunnel being
-/// ended, or the record of the end that stopped the last VPN, would stop a VPN whose network merely dropped.
-pub fn ended_by(answer: &Value, tunnel_id: i64, up_ms: u64, dropped_before_ms: u64, dropped_after_ms: u64) -> Option<EndedBy> {
-    let fits = |ms: u64| ms < up_ms && ms + ENDED_SLACK_MS >= dropped_before_ms && ms <= dropped_after_ms.saturating_add(ENDED_LAG_MS);
-    let e = answer["ended"].as_array()?.iter().find(|e| e["kind"] == "ssh" && e["tunnel"]["id"].as_i64() == Some(tunnel_id) && e["ms_ago"].as_u64().is_some_and(fits))?;
+/// One person may hold several laptop ssh sessions on one tunnel (another `telepy ssh`, VS Code, `--carrier`'s second
+/// one) and they look alike in the list, so **two things must both fit this one**:
+/// 1. **When it was ended**: `ms_ago` lies between "since the drop" (measured before asking and again when the answer
+///    is back) and at most `ENDED_LAG_MS` earlier — an end comes just before its drop, never after and never long before.
+/// 2. **How long it lived** (when the server sends `lived_ms`): the server records the session after ssh was started
+///    and before it was connected, so its life is no longer than "start to drop" and no more than `ENDED_LAG_MS`
+///    shorter than "connected to drop".
+///
+/// 1 alone is not enough (found in review): someone holding the request to Telepy back for a few seconds, or a device
+/// dropping the VPN's connection at the moment another ssh is ended, makes that other record pass for this one — a
+/// false stop, blamed on whoever pressed End. To get past 2 as well the other session must have lived equally long,
+/// that is, been started in the same second.
+pub fn ended_by(answer: &Value, tunnel_id: i64, d: Dropped) -> Option<EndedBy> {
+    let when_fits = |ms: u64| ms < d.since_spawn_ms && ms + ENDED_SLACK_MS >= d.asked_after_ms && ms <= d.answered_after_ms.saturating_add(ENDED_LAG_MS);
+    let life_fits = |lived: u64| lived <= d.since_spawn_ms.saturating_add(ENDED_SLACK_MS) && lived.saturating_add(ENDED_LAG_MS + ENDED_SLACK_MS) >= d.since_ready_ms;
+    let e = answer["ended"].as_array()?.iter().find(|e| {
+        e["kind"] == "ssh"
+            && e["tunnel"]["id"].as_i64() == Some(tunnel_id)
+            && e["ms_ago"].as_u64().is_some_and(when_fits)
+            // 舊伺服器沒有這個欄位：只看 1。/ An older server has no such field: 1 alone.
+            && (e["lived_ms"].is_null() || e["lived_ms"].as_u64().is_some_and(life_fits))
+    })?;
     let who = match (e["by_me"].as_bool(), e["by"].as_str().map(|by| printable(by, 64))) {
         (Some(true), _) => "You".to_string(),
         (_, Some(by)) if !by.is_empty() => by,
@@ -1374,10 +1406,13 @@ mod tests {
     #[test]
     fn a_drop_is_an_end_only_when_telepy_says_so() {
         use serde_json::json;
-        let one = |kind: &str, tunnel: i64, ms: u64, by: &str, by_me: bool, reason: Option<&str>| json!({ "kind": kind, "tunnel": { "id": tunnel, "name": "box" }, "ms_ago": ms, "by": by, "by_me": by_me, "reason": reason });
+        let rec = |kind: &str, tunnel: i64, ms: u64, lived: Option<u64>, by: &str, by_me: bool, reason: Option<&str>| json!({ "kind": kind, "tunnel": { "id": tunnel, "name": "box" }, "ms_ago": ms, "lived_ms": lived, "by": by, "by_me": by_me, "reason": reason });
         let list = |v: Vec<Value>| json!({ "ended": v });
-        // 斷線 1.3 秒後問、1.4 秒時答案回來；這條 ssh 連了一分鐘。/ Asked 1.3 s after the drop, answered at 1.4 s; this ssh had been up a minute.
-        let at = |answer: &Value| ended_by(answer, 7, 60_000, 1300, 1400);
+        // 這條 ssh 啟動後 62 秒、連上後 60 秒斷的；斷線 1.3 秒後問、1.4 秒時答案回來。伺服器記的那筆活了 61 秒。
+        // This ssh dropped 62 s after its start and 60 s after connecting; asked 1.3 s after the drop, answered at 1.4 s. The server's record lived 61 s.
+        let d = Dropped { since_spawn_ms: 62_000, since_ready_ms: 60_000, asked_after_ms: 1300, answered_after_ms: 1400 };
+        let at = |answer: &Value| ended_by(answer, 7, d);
+        let one = |kind: &str, tunnel: i64, ms: u64, by: &str, by_me: bool, reason: Option<&str>| rec(kind, tunnel, ms, Some(61_000), by, by_me, reason);
         // 別人按的、自己按的 = 5；有原因（失去權限）= 4。/ Pressed by someone else or by oneself = 5; with a reason (access lost) = 4.
         let by_alice = at(&list(vec![one("ssh", 7, 1500, "alice", false, None)])).unwrap();
         assert_eq!((by_alice.note.as_str(), by_alice.code), ("alice ended this VPN's connection from Telepy's Live sessions page.", EXIT_ENDED));
@@ -1389,19 +1424,33 @@ mod tests {
         // 不是這條通道、不是 ssh：一般斷線。/ Another tunnel, not an ssh: an ordinary drop.
         assert_eq!(at(&list(vec![one("ssh", 8, 1500, "alice", false, None)])), None);
         assert_eq!(at(&list(vec![one("terminal", 7, 1500, "alice", false, None)])), None);
-        // 時間對不上這次斷線：太早以前（同一個人的另一條 ssh、上一次 VPN 被結束），或在斷線之後才被結束的別條。
-        // The time does not fit this drop: long before it (the same person's other ssh, the end that stopped the last
-        // VPN), or another one ended only after the drop.
+        // 1. 時間對不上這次斷線：太早以前，或在斷線之後才被結束的別條。
+        // 1. The time does not fit this drop: long before it, or another one ended only after the drop.
         assert_eq!(at(&list(vec![one("ssh", 7, 1400 + ENDED_LAG_MS + 1, "alice", false, None)])), None);
         assert_eq!(at(&list(vec![one("ssh", 7, 12_000, "alice", false, None)])), None);
         assert_eq!(at(&list(vec![one("ssh", 7, 700, "alice", false, None)])), None, "ended after this ssh had already dropped");
         assert!(at(&list(vec![one("ssh", 7, 1300 - ENDED_SLACK_MS, "alice", false, None)])).is_some());
         assert!(at(&list(vec![one("ssh", 7, 1400 + ENDED_LAG_MS, "alice", false, None)])).is_some());
-        // 剛重開的 VPN：上一筆是在這條 ssh 連上之前。/ A VPN just started again: the earlier end predates this ssh.
-        assert_eq!(ended_by(&list(vec![one("ssh", 7, 3000, "alice", false, None)]), 7, 2500, 1300, 1400), None);
-        // 清單裡有別的，還是找得到那一筆；舊伺服器（沒有這個端點）= 沒有清單。
-        // Found among others; an older server (no such endpoint) = no list.
-        assert!(at(&list(vec![one("terminal", 7, 1500, "x", false, None), one("ssh", 7, 30_000, "x", false, None), one("ssh", 7, 1600, "alice", false, None)])).is_some());
+        // 2. 時間對得上，但活的長度不是這一條：同一個人的另一條 ssh（開了 5 分鐘的 VS Code、10 秒前才開的 scp）剛好在
+        //    這一刻被結束——裝置或網路上的人能安排這個巧合，不能讓那一條跟 VPN 活得一樣久。
+        // 2. The time fits but the life is not this one's: another ssh of the same person (a VS Code open for 5 minutes,
+        //    an scp started 10 s ago) ended at this very moment — a device or someone on the path can arrange that
+        //    coincidence, but not make that session live as long as the VPN's.
+        assert_eq!(at(&list(vec![rec("ssh", 7, 1500, Some(300_000), "alice", false, None)])), None);
+        assert_eq!(at(&list(vec![rec("ssh", 7, 1500, Some(10_000), "alice", false, None)])), None);
+        assert!(at(&list(vec![rec("ssh", 7, 1500, Some(62_000 + ENDED_SLACK_MS), "alice", false, None)])).is_some());
+        assert_eq!(at(&list(vec![rec("ssh", 7, 1500, Some(62_000 + ENDED_SLACK_MS + 1), "alice", false, None)])), None);
+        assert!(at(&list(vec![rec("ssh", 7, 1500, Some(60_000 - ENDED_LAG_MS - ENDED_SLACK_MS), "alice", false, None)])).is_some());
+        assert_eq!(at(&list(vec![rec("ssh", 7, 1500, Some(60_000 - ENDED_LAG_MS - ENDED_SLACK_MS - 1), "alice", false, None)])), None);
+        // 兩筆同時被結束：認活的長度對的那一筆（誰結束的不能報錯人）。/ Two ended at once: the one whose life fits (never name the wrong person).
+        let both = list(vec![rec("ssh", 7, 1500, Some(300_000), "mallory", false, None), rec("ssh", 7, 1500, Some(61_000), "alice", false, None)]);
+        assert!(at(&both).unwrap().note.starts_with("alice ended"));
+        // 沒有 `lived_ms` 的伺服器（v2.31.1）：只看時間。/ A server without `lived_ms` (v2.31.1): the time alone.
+        assert!(at(&list(vec![rec("ssh", 7, 1500, None, "alice", false, None)])).is_some());
+        // 剛重開的 VPN：上一筆是在這條 ssh 啟動之前。/ A VPN just started again: the earlier end predates this ssh.
+        let fresh = Dropped { since_spawn_ms: 2500, since_ready_ms: 1500, asked_after_ms: 1300, answered_after_ms: 1400 };
+        assert_eq!(ended_by(&list(vec![rec("ssh", 7, 3000, None, "alice", false, None)]), 7, fresh), None);
+        // 舊伺服器（沒有這個端點）= 沒有清單。/ An older server (no such endpoint) = no list.
         assert_eq!(at(&json!({ "detail": "Not found" })), None);
         assert_eq!(at(&list(vec![])), None);
     }
@@ -1412,19 +1461,20 @@ mod tests {
         // 名字裡的跳脫序列、換行、雙向控制碼都拿掉；太長的截短。/ Escape sequences, newlines and bidi controls in a name go; a long one is cut.
         assert_eq!(printable("al\u{1b}[2J\u{1b}]0;pwned\u{7}ice\r\n", 64), "al[2J]0;pwnedice");
         assert_eq!(printable("a\u{202e}b\u{2066}c", 64), "abc");
+        assert_eq!(printable("ad\u{200b}min\u{2028}", 64), "admin");
         assert_eq!(printable(&"x".repeat(300), 64).chars().count(), 65);
         assert_eq!(printable("  \u{1b}  ", 64), "");
         let answer = json!({ "ended": [{ "kind": "ssh", "tunnel": { "id": 7 }, "ms_ago": 1500, "by": "\u{1b}[31mroot\u{1b}[0m\nVPN down.", "by_me": false, "reason": "\u{1b}[1A\u{9b}K" }] });
-        let e = ended_by(&answer, 7, 60_000, 1300, 1400).unwrap();
+        let e = ended_by(&answer, 7, Dropped { since_spawn_ms: 62_000, since_ready_ms: 60_000, asked_after_ms: 1300, answered_after_ms: 1400 }).unwrap();
         assert!(!e.note.chars().any(char::is_control), "{:?}", e.note);
         assert_eq!(e.note, "Telepy closed this VPN's connection: [1AK.");
         let answer = json!({ "ended": [{ "kind": "ssh", "tunnel": { "id": 7 }, "ms_ago": 1500, "by": "\u{1b}[31mroot\u{1b}[0m\nVPN down.", "by_me": false, "reason": null }] });
-        let e = ended_by(&answer, 7, 60_000, 1300, 1400).unwrap();
+        let e = ended_by(&answer, 7, Dropped { since_spawn_ms: 62_000, since_ready_ms: 60_000, asked_after_ms: 1300, answered_after_ms: 1400 }).unwrap();
         assert!(!e.note.chars().any(char::is_control), "{:?}", e.note);
-        assert!(e.note.starts_with("[31mroot[0mVPN down. ended this VPN's connection"), "{:?}", e.note);
+        assert!(e.note.starts_with("[31mroot[0m VPN down. ended this VPN's connection"), "{:?}", e.note);
         // 只剩控制字元的名字 / 原因 = 沒有。/ A name or reason of control characters only = none.
         let answer = json!({ "ended": [{ "kind": "ssh", "tunnel": { "id": 7 }, "ms_ago": 1500, "by": "\u{1b}", "by_me": false, "reason": "\u{7}" }] });
-        let e = ended_by(&answer, 7, 60_000, 1300, 1400).unwrap();
+        let e = ended_by(&answer, 7, Dropped { since_spawn_ms: 62_000, since_ready_ms: 60_000, asked_after_ms: 1300, answered_after_ms: 1400 }).unwrap();
         assert_eq!((e.note.as_str(), e.code), ("Someone ended this VPN's connection from Telepy's Live sessions page.", EXIT_ENDED));
     }
 

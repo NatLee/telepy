@@ -29,6 +29,7 @@ fn main() {
             // For people a ✗ in front, wrapped to the terminal's width, and the advice (the lines after a line break)
             // dimmer; the script format is unchanged.
             let text = format!("{e:#}");
+            let text = telepy_cli::clean::text(&text).into_owned();
             if telepy_cli::ui::human_err() {
                 eprint!("{}", telepy_cli::ui::failed(&text, telepy_cli::ui::prose_width(color::Stream::Err), color::enabled(color::Stream::Err)));
             } else {

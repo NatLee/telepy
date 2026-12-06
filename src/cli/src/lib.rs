@@ -11,6 +11,7 @@
 pub mod activity;
 pub mod api;
 pub mod carrier;
+pub mod clean;
 pub mod cast;
 pub mod color;
 pub mod complete;
@@ -2624,9 +2625,16 @@ fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<std::process:
 /// 按下去一秒後它又連回來，等於沒按。
 /// When the drop is someone ending this connection in Telepy (`ended` returns the sentence to say) there is no
 /// reconnect: say who and stop the whole VPN — otherwise it was back a second after End was pressed, as if nobody had.
-/// `ended(這條 ssh 連了多久, 什麼時候發現它斷的)`。/ `ended(how long this ssh was up, when its end was noticed)`.
-fn keep_socks(mut ssh: std::process::Child, make: impl Fn() -> Command, port: u16, tunnel: &str, ended: impl Fn(std::time::Duration, std::time::Instant) -> Option<vpn::EndedBy>) {
-    let mut up_since = std::time::Instant::now();
+/// `life` = 這條 ssh 什麼時候啟動、什麼時候連上；`ended(啟動, 連上, 發現它斷的時刻)` 去問 Telepy。問是在另一條執行緒
+/// 上問的：網路卡住時 Ctrl-C 不必等它，超過 `ASK_LIMIT` 沒答案就當一般斷線。
+/// `life` = when this ssh was started and when it was connected; `ended(started, connected, when its end was noticed)`
+/// asks Telepy. It asks on another thread: with a stuck network Ctrl-C does not wait for it, and no answer within
+/// `ASK_LIMIT` is an ordinary drop.
+type AskEnded = std::sync::Arc<dyn Fn(std::time::Instant, std::time::Instant, std::time::Instant) -> Option<vpn::EndedBy> + Send + Sync>;
+
+fn keep_socks(mut ssh: std::process::Child, life: (std::time::Instant, std::time::Instant), make: impl Fn() -> Command, port: u16, tunnel: &str, ended: AskEnded) {
+    const ASK_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
+    let (mut spawned, mut ready) = life;
     let pause = |secs: u64| {
         for _ in 0..secs * 10 {
             if vpn_stopping() {
@@ -2651,11 +2659,31 @@ fn keep_socks(mut ssh: std::process::Child, make: impl Fn() -> Command, port: u1
             }
         };
         // Ctrl-C 也會讓 ssh 結束：先看是不是在收工。/ Ctrl-C ends ssh too: check for stopping first.
-        let (up, dropped) = (up_since.elapsed(), std::time::Instant::now());
+        let dropped = std::time::Instant::now();
         if !pause(1) {
             return;
         }
-        if let Some(by) = ended(up, dropped) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let ended = ended.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(ended(spawned, ready, dropped));
+            });
+        }
+        let asked = std::time::Instant::now();
+        let answer = loop {
+            match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(v) => break v,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if vpn_stopping() => return,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if asked.elapsed() > ASK_LIMIT => break None,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        };
+        if vpn_stopping() {
+            return;
+        }
+        if let Some(by) = answer {
             ui::tell(color::WARN, &by.note);
             ui::tell(color::DIM, &vpn::ended_hint(by.code));
             VPN_ENDED.store(by.code, std::sync::atomic::Ordering::SeqCst);
@@ -2665,10 +2693,11 @@ fn keep_socks(mut ssh: std::process::Child, make: impl Fn() -> Command, port: u1
         ui::tell(color::PLAIN, &format!("The SSH connection to {tunnel} ended{status}; reconnecting…"));
         let mut attempt = 0;
         ssh = loop {
+            spawned = std::time::Instant::now();
             match start_socks(make(), port) {
                 Ok(s) => {
                     ui::tell(color::PLAIN, &format!("Reconnected to {tunnel}."));
-                    up_since = std::time::Instant::now();
+                    ready = std::time::Instant::now();
                     break s;
                 }
                 Err(e) => {
@@ -2874,10 +2903,12 @@ fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32> {
             c
         }
     });
+    let spawned = std::time::Instant::now();
     let ssh = match &make {
         Some(make) => Some(start_socks(make(), port).map_err(|e| anyhow!("The SSH connection to {tunnel} didn't come up: {e}. Run with --ssh-opt -v to see why."))?),
         None => None,
     };
+    let life = (spawned, std::time::Instant::now());
     // 從這裡起 Ctrl-C 只是「收工」：等引擎收好再走。/ From here Ctrl-C means "stop": wait for the engine to clean up.
     // （Windows：引擎自己接 Ctrl-C，收工時設 VPN_STOP。/ Windows: the engine takes Ctrl-C itself and sets VPN_STOP when it stops.)
     #[cfg(unix)]
@@ -2891,17 +2922,20 @@ fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32> {
             // 斷線時先問 Telepy：這條連線是不是被結束的。5 秒內問不到（網路斷了、舊伺服器）就當一般斷線。
             // On a drop ask Telepy first whether this connection was ended. No answer in 5 s (the network is down, an
             // older server) = an ordinary drop.
-            // 「斷線到現在」問之前、答案回來各量一次：伺服器說的「多久以前被結束」要落在這中間才是同一件事。
+            // 「斷線到現在」問之前、答案回來各量一次：伺服器說的「多久以前被結束」要落在這中間才是同一件事；這條 ssh
+            // 從啟動、從連上到斷線各多久，拿去對伺服器說的「它活了多久」（`vpn::ended_by`）。
             // "Since the drop" is measured before asking and when the answer is back: the server's "ended how long
-            // ago" must fall in between to be the same event.
-            let ended = move |up: std::time::Duration, dropped: std::time::Instant| {
+            // ago" must fall in between to be the same event; how long this ssh ran, from its start and from its
+            // connection to the drop, is held against the server's "how long it lived" (`vpn::ended_by`).
+            let ended: AskEnded = std::sync::Arc::new(move |spawned, ready, dropped: std::time::Instant| {
                 let ms = |d: std::time::Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
                 let (api, id) = asker.as_ref()?;
-                let before = ms(dropped.elapsed());
+                let asked_after_ms = ms(dropped.elapsed());
                 let answer = api.json_timeout(Method::GET, "/api/sessions/ended", None, Some(std::time::Duration::from_secs(5))).ok()?;
-                vpn::ended_by(&answer, *id, ms(up), before, ms(dropped.elapsed()))
-            };
-            Some(std::thread::spawn(move || keep_socks(ssh, make, port, &tunnel, ended)))
+                let d = vpn::Dropped { since_spawn_ms: ms(dropped.duration_since(spawned)), since_ready_ms: ms(dropped.duration_since(ready)), asked_after_ms, answered_after_ms: ms(dropped.elapsed()) };
+                vpn::ended_by(&answer, *id, d)
+            });
+            Some(std::thread::spawn(move || keep_socks(ssh, life, make, port, &tunnel, ended)))
         }
         _ => None,
     };
@@ -4419,7 +4453,7 @@ fn upload_in_parts(api: &Api, id: i64, user: &str, src: &Path, path: &str, name:
     let stat = api.send(Method::GET, &format!("/api/sftp/stat/{id}/{}?path={}", urlencoding::encode(user), urlencoding::encode(remote)), None, None)?;
     let target = match stat.status().as_u16() {
         200 => {
-            let v = api::read(stat)?;
+            let v = api::read_as(stat, true)?;
             // 指向資料夾的連結也是資料夾（macOS 的 /tmp、/var、/etc 都是連結）：以前把它當成檔名去蓋，伺服器回「is a folder」。
             // A link to a folder is a folder too (macOS's /tmp, /var and /etc are links); it used to be taken for the
             // file's name, and the server answered "is a folder".
@@ -4465,7 +4499,12 @@ fn upload_in_parts(api: &Api, id: i64, user: &str, src: &Path, path: &str, name:
         if offset == 0 && attempt == 0 && matches!(status, 404 | 405) {
             return Ok(None);
         }
-        let body: Value = res.json().unwrap_or(Value::Null);
+        let mut body: Value = res.json().unwrap_or(Value::Null);
+        // 這裡沒經過 `api::read`：錯誤的那種照樣把字洗過（成功的 `path` 是裝置上的路徑，原樣）。
+        // This one bypasses `api::read`: an error body is cleaned all the same (a successful `path` is a device path, kept as it is).
+        if status >= 400 {
+            clean::value(&mut body);
+        }
         match (status, body["code"].as_str()) {
             (200, _) if body["done"] == true => return Ok(Some(body["path"].as_str().unwrap_or(&target).to_string())),
             (200, _) | (409, Some("upload_offset")) if body["received"].is_u64() => {

@@ -59,6 +59,8 @@ pub struct Entry {
     pub ip: Option<String>,
     /// DB 格式。/ DB format.
     pub since: String,
+    /// 同一個時刻，用不會被調整的時鐘記（算「這個 session 活了多久」用）。/ The same moment by a clock nobody can adjust (for "how long did this session live").
+    pub started: Instant,
     /// AI session 的 app 名稱。/ The app behind an AI session.
     pub client: Option<String>,
     /// 網頁終端機斷線保留中：(從何時起, 何時結束)，DB 格式（見 `crate::terminal_detach`）。
@@ -83,7 +85,7 @@ pub struct WatchOf {
 
 impl Entry {
     pub fn new(tunnel_id: i64, user_id: i64, username: &str, kind: Kind, ip: Option<String>) -> Self {
-        Self { id: 0, tunnel_id, user_id, username: username.to_string(), kind, ip, since: now_db(), client: None, detached: None, watching: None, account: None }
+        Self { id: 0, tunnel_id, user_id, username: username.to_string(), kind, ip, since: now_db(), started: Instant::now(), client: None, detached: None, watching: None, account: None }
     }
 
     /// 同 [`new`](Self::new)，帶上登入的裝置帳號。/ Like [`new`](Self::new), with the device account.

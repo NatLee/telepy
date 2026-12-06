@@ -199,10 +199,12 @@ pub fn render_to(groups: &[Group], colour: bool, width: usize) -> String {
             // Every line of this row in the value column: the value (wrapped), commands (never wrapped), hints (wrapped, dim).
             let mut body: Vec<String> = Vec::new();
             if !r.value.is_empty() || r.code.is_empty() {
-                body.extend(wrap(&r.value, room).iter().map(|l| color::paint(colour, r.style.unwrap_or(color::PLAIN), l)));
+                // 值與提示可能是別人的字：控制字元不進來（見 `crate::clean`；換行留著，折行會照它斷）。
+                // A value or a hint may be someone else's text: no control characters (see `crate::clean`; newlines stay, the wrapping breaks on them).
+                body.extend(wrap(&crate::clean::text(&r.value), room).iter().map(|l| color::paint(colour, r.style.unwrap_or(color::PLAIN), l)));
             }
             body.extend(r.code.iter().map(|c| color::paint(colour, color::CODE, c)));
-            body.extend(r.hints.iter().flat_map(|h| wrap(h, room)).map(|l| color::paint(colour, color::DIM, &l)));
+            body.extend(r.hints.iter().flat_map(|h| wrap(&crate::clean::text(h), room)).map(|l| color::paint(colour, color::DIM, &l)));
             let mut body = body.into_iter();
             if stacked {
                 // 重複的標籤（第二張網卡）不再印一次標籤那一行。/ A repeated label (a second interface) gets no label line of its own.

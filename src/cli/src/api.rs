@@ -168,7 +168,7 @@ impl Api {
 
     pub fn json_timeout(&self, method: Method, path: &str, body: Option<&Value>, timeout: Option<Duration>) -> Result<Value> {
         let res = self.send(method, path, body, timeout)?;
-        read(res)
+        read_as(res, crate::clean::raw_path(path))
     }
 
     pub fn get(&self, path: &str) -> Result<Value> {
@@ -238,10 +238,22 @@ fn note_expiry(res: &Response) {
 }
 
 pub fn read(res: Response) -> Result<Value> {
+    read_as(res, false)
+}
+
+/// 讀一個回應。回應裡的字是別人的字：除非 `raw`（見 `clean::raw_path`），每個字串都先拿掉會讓終端機做事的控制
+/// 字元（`clean::value`）；錯誤的回應不管 `raw` 一律拿掉，因為錯誤訊息一定會印出來。
+/// Reads an answer. Its text is other people's text: unless `raw` (see `clean::raw_path`) every string first loses
+/// the control characters a terminal would act on (`clean::value`); an error answer loses them whatever `raw` says,
+/// because an error message is always printed.
+pub fn read_as(res: Response, raw: bool) -> Result<Value> {
     note_expiry(&res);
     let status = res.status().as_u16();
     let text = res.text().unwrap_or_default();
-    let body: Value = if text.is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text)) };
+    let mut body: Value = if text.is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text)) };
+    if status >= 400 || !raw {
+        crate::clean::value(&mut body);
+    }
     if status >= 400 {
         return Err(HttpError { status, body }.into());
     }

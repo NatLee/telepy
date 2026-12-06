@@ -37,6 +37,10 @@ pub fn render(headers: &[&str], rows: &[Vec<String>]) -> String {
 /// 同 [`render`]，`color` 為真時標題粗體、每格照 `style(欄, 字)` 上色。/ Like [`render`]; with `color`, bold headers and each cell styled by `style(column, text)`.
 pub fn render_styled(headers: &[&str], rows: &[Vec<String>], color: bool, style: impl Fn(usize, &str) -> Style) -> String {
     let cols = headers.len();
+    // 一格一行，控制字元不進表格（別人取的名字不能在這裡畫東西或做出假的一列）。
+    // A cell is one line and no control character gets into a table (a name someone else chose cannot draw here or fake a row).
+    let rows: Vec<Vec<String>> = rows.iter().map(|r| r.iter().map(|c| crate::clean::line(c).into_owned()).collect()).collect();
+    let rows = &rows;
     let mut w: Vec<usize> = headers.iter().map(|h| width(h)).collect();
     for r in rows {
         for (i, c) in r.iter().enumerate().take(cols) {
@@ -89,6 +93,10 @@ const COMFORTABLE: usize = 24;
 /// out. When that is still not enough, [`render_human`]'s rules apply (12 cells a column, then one block per row —
 /// with every column back). A column of nothing but numbers and dates (a time, a status code, an address) is never cut.
 pub fn render_human_sparing(headers: &[&str], rows: &[Vec<String>], color: bool, style: impl Fn(usize, &str) -> Style, max_width: usize, spare: &[&str]) -> String {
+    // 一格一行，控制字元不進表格（別人取的名字不能在這裡畫東西或做出假的一列）。
+    // A cell is one line and no control character gets into a table (a name someone else chose cannot draw here or fake a row).
+    let rows: Vec<Vec<String>> = rows.iter().map(|r| r.iter().map(|c| crate::clean::line(c).into_owned()).collect()).collect();
+    let rows = &rows;
     let max_width = max_width.max(40);
     let mut natural: Vec<usize> = headers.iter().map(|h| width(h)).collect();
     for r in rows {
@@ -164,6 +172,10 @@ pub fn render_human_sparing(headers: &[&str], rows: &[Vec<String>], color: bool,
 /// (its label the header in lower case; empty ones and "-" are left out), labels sharing one column across all blocks, long
 /// values wrapping inside their column — nothing is cut.
 pub fn render_records(headers: &[&str], rows: &[Vec<String>], color: bool, style: impl Fn(usize, &str) -> Style, max_width: usize) -> String {
+    // 一格一行，控制字元不進表格（別人取的名字不能在這裡畫東西或做出假的一列）。
+    // A cell is one line and no control character gets into a table (a name someone else chose cannot draw here or fake a row).
+    let rows: Vec<Vec<String>> = rows.iter().map(|r| r.iter().map(|c| crate::clean::line(c).into_owned()).collect()).collect();
+    let rows = &rows;
     let groups: Vec<crate::ui::Group> = rows
         .iter()
         .map(|r| {
@@ -245,6 +257,16 @@ pub fn parse_iso(s: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cell_cannot_draw_or_start_a_new_row() {
+        let rows = vec![vec!["box\u{1b}[2J\nroot-box  online".to_string(), "online\r".to_string()]];
+        for out in [render(&["NAME", "HEALTH"], &rows), render_human(&["NAME", "HEALTH"], &rows, false, |_, _| color::PLAIN, 120)] {
+            assert_eq!(out.lines().count(), 2, "{out:?}");
+            assert!(!out.contains('\u{1b}') && !out.contains('\r'), "{out:?}");
+            assert!(out.lines().nth(1).unwrap().starts_with("box[2J root-box  online  online"), "{out:?}");
+        }
+    }
 
     #[test]
     fn the_table_for_people_fits_the_terminal_and_scripts_get_everything() {
