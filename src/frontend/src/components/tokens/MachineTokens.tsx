@@ -138,10 +138,12 @@ export function MachineTokens({ tunnelId, tunnelName }: { tunnelId: number; tunn
                             {(shown?.calls ?? []).map((c) => (
                                 <li key={c.id} className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5 px-3 py-2 text-sm">
                                     <span className={c.status >= 400 ? "text-destructive" : "text-success"}>{c.status}</span>
-                                    <code className="min-w-0 flex-1 break-all font-mono text-[0.8125rem] text-foreground">
+                                    {/* 路徑至少留 14rem，放不下時時間折到下一行（手機上 flex-1 會被不換行的時間擠成一字一行）。
+                                        The route keeps at least 14rem and the time wraps below it (with a bare flex-1 the unbreakable time squeezed it to one character a line on phones). */}
+                                    <code className="min-w-0 flex-[1_1_14rem] font-mono text-[0.8125rem] text-foreground [overflow-wrap:anywhere]">
                                         {c.method} {c.route}
                                     </code>
-                                    <span className="text-xs text-muted-foreground">
+                                    <span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">
                                         {when(c.at)}
                                         {c.ip ? ` · ${c.ip}` : ""}
                                     </span>
