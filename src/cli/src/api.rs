@@ -39,6 +39,39 @@ pub struct Api {
     persist: bool,
 }
 
+/// 已經換成一句人話的 HTTP 錯誤（`telepy admin users` 的拒絕）：訊息是 CLI 自己寫的，狀態碼留著，結束碼才跟文件說的
+/// 一樣（401 → 3、403 → 4）。以前換成一般錯誤之後狀態碼就不見了，403 變成結束碼 1。
+/// An HTTP error already put in plain words (the refusals of `telepy admin users`): the message is the CLI's own and
+/// the status is kept, so the exit code stays what the docs say (401 → 3, 403 → 4). Turned into a plain error, the
+/// status was lost and a 403 exited 1.
+#[derive(Debug)]
+pub struct Explained {
+    pub status: u16,
+    pub message: String,
+}
+
+impl std::fmt::Display for Explained {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Explained {}
+
+/// 續期被伺服器拒絕：這個登入沒了（被撤銷或過期），再問幾次都一樣。跟一時連不上不同，等待中的指令靠它知道該停。
+/// The server refused to renew the sign-in: it is gone (revoked or expired) and asking again won't help. Unlike a
+/// network blip, a command that is waiting uses this to know it should stop.
+#[derive(Debug)]
+pub struct SignInGone(pub String);
+
+impl std::fmt::Display for SignInGone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SignInGone {}
+
 /// HTTP 錯誤（狀態碼 + 後端的 body）。/ An HTTP error with the backend's body.
 #[derive(Debug)]
 pub struct HttpError {
@@ -267,7 +300,14 @@ pub fn refresh(http: &Client, server: &str, client_id: &str, refresh_token: &str
         .form(&[("grant_type", "refresh_token"), ("refresh_token", refresh_token), ("client_id", client_id)])
         .send()
         .context("renew the sign-in")?;
-    let v = read(res).map_err(|e| anyhow!("Your sign-in expired ({e}). Run `telepy login {server}` again."))?;
+    let v = read(res).map_err(|e| {
+        let msg = format!("Your sign-in expired ({e}). Run `telepy login {server}` again.");
+        // 4xx = 伺服器說這個登入不行了；其他（5xx、讀不懂的回應）可能只是一時的。/ A 4xx is the server's no; the rest may pass.
+        match e.downcast_ref::<HttpError>() {
+            Some(h) if (400..500).contains(&h.status) => anyhow::Error::new(SignInGone(msg)),
+            _ => anyhow!(msg),
+        }
+    })?;
     secret_from_token_response(&v)
 }
 

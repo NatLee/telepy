@@ -323,10 +323,25 @@ pub fn refusal(status: u16, body: &Value, name: &str) -> Option<String> {
 }
 
 fn explain(e: anyhow::Error, name: &str) -> anyhow::Error {
-    match http(&e).and_then(|h| refusal(h.status, &h.body, name)) {
-        Some(msg) => anyhow!(msg),
+    match http(&e).and_then(|h| refusal(h.status, &h.body, name).map(|message| crate::api::Explained { status: h.status, message })) {
+        Some(explained) => anyhow::Error::new(explained),
         None => e,
     }
+}
+
+/// 這個帳號現在還登入不了的原因（純函式）：停用、等核准、被拒絕。重設連結與臨時密碼照樣發得出去，但要等帳號啟用才有用，
+/// 所以發完說一聲。可以登入 = None。
+/// Why this account can't sign in yet (pure): disabled, waiting for approval, declined. A reset link or a temporary
+/// password is still issued, but is no use until the account is enabled, so say so afterwards. None when it can.
+pub fn not_usable_yet(u: &Value, name: &str) -> Option<String> {
+    if u.get("is_active").and_then(Value::as_bool).unwrap_or(true) {
+        return None;
+    }
+    Some(match u.get("registration").and_then(Value::as_str) {
+        Some("pending") => format!("{name}'s sign-up is still waiting for approval, so this is no use to them yet: telepy admin users approve {name}"),
+        Some("declined") => format!("{name}'s sign-up was declined and the account goes in a few days, so this is no use to them."),
+        _ => format!("{name}'s account is disabled, so this is no use to them until an administrator enables it in the web app."),
+    })
 }
 
 // ---------------------------------------------------------------- the commands
@@ -532,6 +547,9 @@ fn reset_password(api: &Api, a: &ResetArgs) -> Result<i32> {
         }
         let facts = if facts.is_empty() { String::new() } else { format!(" ({})", facts.join("; ")) };
         ui::hint(&format!("Give it to {} privately{facts}.", a.name));
+        if let Some(note) = not_usable_yet(&target, &a.name) {
+            ui::say(Mark::Warn, &note);
+        }
         return Ok(0);
     }
     if a.keep_sign_ins {
@@ -548,6 +566,9 @@ fn reset_password(api: &Api, a: &ResetArgs) -> Result<i32> {
     };
     ui::say(Mark::Ok, &format!("Made a reset link for {}.{out}", a.name));
     show_link(api, &res, &a.name, "reset", expiry_secs(a.expires.as_deref()), a.no_qr);
+    if let Some(note) = not_usable_yet(&target, &a.name) {
+        ui::say(Mark::Warn, &note);
+    }
     Ok(0)
 }
 
@@ -596,6 +617,26 @@ fn decline(api: &Api, a: &DeclineArgs) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_in_plain_words_keeps_its_exit_code() {
+        let e = anyhow::Error::new(crate::api::HttpError { status: 403, body: json!({"error": "x", "code": "cli_sign_in_required"}) });
+        let explained = explain(e, "alice");
+        assert_eq!(crate::exit_code(&explained), 4, "a 403 still exits 4 once it is explained");
+        assert!(!explained.to_string().contains("HTTP 403"), "the CLI's own sentence: {explained}");
+        // 沒有對應說法的錯誤照原樣。/ An error without a sentence of its own is passed through.
+        let other = explain(anyhow::Error::new(crate::api::HttpError { status: 500, body: json!({"error": "boom"}) }), "alice");
+        assert_eq!(crate::exit_code(&other), 1);
+    }
+
+    #[test]
+    fn a_link_for_an_account_that_cannot_sign_in_says_so() {
+        assert_eq!(not_usable_yet(&json!({"is_active": true}), "bob"), None);
+        assert_eq!(not_usable_yet(&json!({}), "bob"), None, "an older server without the field");
+        assert!(not_usable_yet(&json!({"is_active": false}), "bob").unwrap().contains("disabled"));
+        assert!(not_usable_yet(&json!({"is_active": false, "registration": "pending"}), "bob").unwrap().contains("telepy admin users approve bob"));
+        assert!(not_usable_yet(&json!({"is_active": false, "registration": "declined"}), "bob").unwrap().contains("declined"));
+    }
 
     #[test]
     fn temporary_passwords_look_like_the_webs_and_pass_the_rules() {
