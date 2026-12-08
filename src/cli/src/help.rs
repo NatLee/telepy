@@ -20,7 +20,7 @@ use crate::{color, table, ui};
 /// 最上層指令的分組，順序就是說明裡的順序。每個看得到的指令都要在其中一組（測試會檢查）。
 /// The top-level commands by group, in the order the help shows them. Every visible command is in exactly one (tested).
 pub const GROUPS: &[(&str, &[&str])] = &[
-    ("Sign-in", &["login", "logout", "whoami", "password", "mfa", "api"]),
+    ("Sign-in", &["login", "logout", "whoami", "password", "mfa", "admin", "api"]),
     ("Devices", &["ls", "status", "ssh", "exec", "run", "snippets", "keys"]),
     ("Files", &["cp", "scp", "sftp", "rsync"]),
     ("Network", &["forward", "vpn", "vpn-service", "proxy", "lan", "browse"]),

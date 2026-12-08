@@ -12,7 +12,8 @@ use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{body_object, AppJson};
-use crate::auth::extractor::CurrentSession;
+use super::admin_cli::{self, Caller};
+use crate::auth::extractor::{CurrentSession, Delegated};
 use crate::auth::password::{check_password, make_password};
 use crate::auth::AuthUser;
 use crate::client_ip::ClientMeta;
@@ -317,7 +318,7 @@ async fn admin_only(me: &User) -> ApiResult<()> {
 /// 管理員要改別人的密碼之前：對象存在、不是自己、密碼歸 Telepy 管，管理員本人再驗一次。
 /// Before an admin changes someone's password: the account exists, isn't yours, its password is Telepy's to set,
 /// and the admin confirms it's them.
-async fn admin_target(state: &AppState, me: &User, id: i64, headers: &HeaderMap, body: &Value) -> ApiResult<User> {
+async fn admin_target(state: &AppState, me: &User, caller: Caller, id: i64, headers: &HeaderMap, body: &Value) -> ApiResult<User> {
     admin_only(me).await?;
     let target = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
     if target.id == me.id {
@@ -326,17 +327,18 @@ async fn admin_target(state: &AppState, me: &User, id: i64, headers: &HeaderMap,
     if let Some((kind, provider)) = managed_by(state, &target).await? {
         return Err(managed_error(kind, &provider));
     }
-    super::mfa::require_reauth(state, headers, me, body.get("reauth")).await?;
+    caller.confirm(state, headers, me, body, true).await?;
     Ok(target)
 }
 
 /// 管理員的「管理使用者」視窗：這個帳號的密碼狀態。/ The Manage-user modal's view of an account's password.
 #[utoipa::path(get, path = "/api/user/users/{id}/password", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), responses(
     (status = 200, body = super::schemas::UserPasswordState),
-    (status = 403, body = super::schemas::ErrorBody),
+    (status = 403, description = "Not an administrator; code = cli_sign_in_required for a token other than a `telepy login` sign-in", body = super::schemas::ErrorBody),
     (status = 404, body = super::schemas::ErrorBody),
 ))]
-async fn admin_status(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+async fn admin_status(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+    admin_cli::guard(&state, &delegated).await?;
     admin_only(&me).await?;
     let target = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
     let link = match db::passwords::live_link(&state.db, target.id).await? {
@@ -370,16 +372,18 @@ async fn admin_status(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
 #[utoipa::path(post, path = "/api/user/users/{id}/password-link", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), request_body = super::schemas::PasswordLinkRequest, responses(
     (status = 201, body = super::schemas::PasswordLinkCreated),
     (status = 400, description = "code = self | password_managed_elsewhere | bad_expiry", body = super::schemas::PasswordError),
-    (status = 403, description = "Not an administrator, or code = reauth_required", body = super::schemas::MfaError),
+    (status = 403, description = "Not an administrator, or code = reauth_required; from the CLI also cli_sign_in_required (not a `telepy login` sign-in) or second_factor_required", body = super::schemas::MfaError),
     (status = 404, body = super::schemas::ErrorBody),
 ))]
 async fn admin_link_create(
     State(state): State<AppState>,
     AuthUser(me): AuthUser,
+    delegated: Delegated,
     Path(id): Path<i64>,
     headers: HeaderMap,
     AppJson(body): AppJson<Value>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
+    let caller = admin_cli::guard(&state, &delegated).await?;
     let body = body_object(&body);
     let secs = match body.get("expires_in") {
         None | Some(Value::Null) => LINK_DEFAULT_SECS,
@@ -389,7 +393,7 @@ async fn admin_link_create(
         },
     };
     let sign_out = optional_bool(&body, "sign_out", true)?;
-    let target = admin_target(&state, &me, id, &headers, &body).await?;
+    let target = admin_target(&state, &me, caller, id, &headers, &body).await?;
     let issued = issue_link(&state, &target, Some(&me), secs, sign_out).await?;
     let base = crate::oauth::issuer(state.config.public_base().as_deref(), &headers);
     Ok((StatusCode::CREATED, Json(issued.json(Some(&base)))))
@@ -430,12 +434,22 @@ pub async fn issue_link(state: &AppState, target: &User, by: Option<&User>, secs
 /// 收回還沒用掉的重設連結。/ Cancel a reset link that hasn't been used.
 #[utoipa::path(delete, path = "/api/user/users/{id}/password-link", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), responses(
     (status = 204, description = "No live link any more (also when there was none)"),
-    (status = 403, body = super::schemas::ErrorBody),
+    (status = 403, description = "Not an administrator; from the CLI also cli_sign_in_required, second_factor_required or reauth_required (`reauth` in the body)", body = super::schemas::MfaError),
     (status = 404, body = super::schemas::ErrorBody),
 ))]
-async fn admin_link_revoke(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+async fn admin_link_revoke(
+    State(state): State<AppState>,
+    AuthUser(me): AuthUser,
+    delegated: Delegated,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    AppJson(body): AppJson<Value>,
+) -> ApiResult<StatusCode> {
+    let caller = admin_cli::guard(&state, &delegated).await?;
     admin_only(&me).await?;
     let target = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
+    // 網頁照舊不問；CLI 每個寫入都要一個碼。/ The web asks nothing, as before; the CLI needs a code for every write.
+    caller.confirm(&state, &headers, &me, &body_object(&body), false).await?;
     if db::passwords::live_link(&state.db, target.id).await?.is_some() {
         db::passwords::revoke_links(&state.db, target.id).await?;
         state.gateway.event("password_link", None, None, None, format!("{} cancelled {}'s password reset link", me.username, target.username)).await;
@@ -453,19 +467,21 @@ async fn admin_link_revoke(State(state): State<AppState>, AuthUser(me): AuthUser
 #[utoipa::path(post, path = "/api/user/users/{id}/temporary-password", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), request_body = super::schemas::TemporaryPasswordRequest, responses(
     (status = 200, body = super::schemas::TemporaryPasswordSet),
     (status = 400, description = "code = self | password_managed_elsewhere | password_rule (+ rule, min, max)", body = super::schemas::PasswordError),
-    (status = 403, description = "Not an administrator, or code = reauth_required", body = super::schemas::MfaError),
+    (status = 403, description = "Not an administrator, or code = reauth_required; from the CLI also cli_sign_in_required (not a `telepy login` sign-in) or second_factor_required", body = super::schemas::MfaError),
     (status = 404, body = super::schemas::ErrorBody),
 ))]
 async fn admin_temporary(
     State(state): State<AppState>,
     AuthUser(me): AuthUser,
+    delegated: Delegated,
     Path(id): Path<i64>,
     headers: HeaderMap,
     AppJson(body): AppJson<Value>,
 ) -> ApiResult<Json<Value>> {
+    let caller = admin_cli::guard(&state, &delegated).await?;
     let body = body_object(&body);
     let password = required_str(&body, "password")?;
-    let target = admin_target(&state, &me, id, &headers, &body).await?;
+    let target = admin_target(&state, &me, caller, id, &headers, &body).await?;
     if let Some(p) = password_rules::problem(&password, &target.username, None) {
         return Err(rule_error(p));
     }

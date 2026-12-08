@@ -215,6 +215,29 @@ telepy mfa passkey add                             # 新增 passkey，在瀏覽�
 - **復原碼**只顯示一次：設定第一個第二因素時，以及你要一組新的時候。加 `--save-codes <檔案>` 會另外寫進一個只有你讀得到的新檔案（權限 0600）；已經存在的檔案，telepy 絕不覆寫。
 - **passkey 要經過瀏覽器**：passkey 是你的瀏覽器或手機跟 Telepy 自己的頁面一起做出來的（WebAuthn），終端機插不上手。`telepy mfa passkey add` 會在瀏覽器打開**偏好設定 → 安全性**，印出連結並畫成 QR code，讓手機也能新增自己的 passkey，接著最多等 10 分鐘，新的 passkey 一出現就告訴你它叫什麼。重新命名和移除 passkey 也在那裡。
 
+### 管理員：在終端機裡管理帳號
+
+```sh
+telepy admin users                                     # 所有帳號：是不是管理員、兩步驟登入、上次登入、在等什麼
+telepy admin users ls --pending                        # 等待核准的註冊申請
+telepy admin users create alice --email alice@example.com --role ops --group sre
+telepy admin users create bob --email bob@example.com --google
+telepy admin users create carol --temporary-password
+telepy admin users reset-password dave                 # 一次性的重設連結
+telepy admin users reset-password dave --temporary     # 改成臨時密碼
+telepy admin users approve erin --role ops
+telepy admin users decline frank --reason "Not on the team"
+```
+
+這就是網頁**使用者**頁上給管理員的帳號操作，搬到終端機裡。它們要你自己電腦上 `telepy login` 的瀏覽器登入：API token（`TELEPY_TOKEN`、`--token`）、通道 token 或 MCP app 一律被拒絕，連列清單也一樣。而且每個變更都要一組驗證器 App 的代碼或一組復原碼，每一次都要，就算一分鐘前才輸入過。道理很簡單：從你筆電上被複製走的登入只是一個登入，不是你的手機。有這兩條規則，它就沒辦法自己建立帳號，也發不出重設連結。所以還沒有兩步驟登入的管理員要先打開它（`telepy mfa totp add`）。驗證器的代碼只能用一次，同一個半分鐘裡做兩個變更就要兩組代碼：等下一組。代碼是在提示後輸入的，從不放在指令列上，所以這些指令需要終端機。
+
+- **角色和群組直接打名稱**：`--role` 和 `--group` 收的是**使用者與權限**裡看到的名稱（整個名稱、不分大小寫；要多個就重複這個旗標）。對不到任何一個、或同時對到好幾個的名稱，會在建立任何東西之前就被拒絕，你輸入的代碼也不會被用掉。
+- **連結還是臨時密碼**：新帳號預設拿到一條一次性的設定連結（`--expires 1h|24h|3d|7d`，沒指定就是 3 天）。`reset-password` 發的是同一種連結：密碼由對方自己選，兩步驟登入保留，對方所有瀏覽器的登入都會登出（加 `--keep-sign-ins` 就保留）。連結會印出來，也畫成 QR code。Telepy 不寄信，郵差就是你：請私下傳給對方，因為打開連結的人就能決定密碼。
+- **臨時密碼**（`create --temporary-password`、`reset-password --temporary`）是在你電腦上產生的 16 個字元，沒有 0 和 O 這類容易看錯的字，只顯示一次。對方下次登入時要換掉它。臨時密碼的重設還會移除對方的兩步驟登入、登出所有地方，因為它是給什麼都弄丟的人用的；之後對方要重新設定兩步驟登入。
+- **Google**：`create --google --email <地址>` 建立的帳號，會在對方第一次用 email 完全相同、而且驗證過的 Google 帳號登入時連起來。伺服器要先設定好 Google 登入。
+- **註冊申請**：`ls --pending` 列出誰申請、用什麼方式、留言和來源。`approve` 讓對方進來（`--role`、`--group`、`--admin` 跟 `create` 一樣）。`decline --reason` 讓帳號維持停用，7 天後刪除；對方用正確密碼登入時會看到理由。
+- **這裡沒有的**：停用帳號、把現有帳號設成管理員、重設別人的兩步驟登入、角色與權限。這些仍在網頁上做。
+
 ### 認識 Tapi
 
 在終端機裡，`telepy login` 和一次全部通過的 `telepy doctor` 會在結果旁邊顯示 Tapi，也就是 Telepy 的小幽靈。旁邊的文字會依終端機寬度換行；終端機窄一點時，文字會移到 Tapi 下方，非常窄時就乾脆不畫 Tapi。
@@ -561,6 +584,7 @@ telepy browse close "$ID"
 | `telepy whoami` | 你是誰、用哪個 token 或 app、scope、通道與到期日 | — |
 | `telepy password` | 改你的 Telepy 密碼；除非加 `--keep-sign-ins`，帳號在每個瀏覽器上的登入都會登出 | — |
 | `telepy mfa` | 兩步驟登入：看設定了什麼（`--json`）；`totp add`（`--no-qr`、`--save-codes`）、`totp remove`、`recovery-codes`（`--save-codes`）、`passkey add`（在瀏覽器裡） | — |
+| `telepy admin users` | 管理員用：所有帳號（`--pending`：等待核准的申請，`--json`）；`create <名稱>`（`--email`、`--admin`、`--role`、`--group`、`--google`、`--temporary-password`、`--expires`）、`reset-password <名稱>`（`--temporary`、`--keep-sign-ins`）、`approve <名稱>`、`decline <名稱>`（`--reason`）。只限 `telepy login`，每個變更都要代碼 | — |
 | `telepy ls` | 列出通道與健康狀態、延遲、帳號、標籤和群組；`--label`、`--group`、`--online`、`--json` | `tunnels:read` |
 | `telepy status <tunnel>` | 單一通道：健康狀態、對外 IP 與內網位址、上線時間、裝置資訊與警告 | `tunnels:read` |
 | `telepy ssh <target>` | SSH 進裝置；`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`、`--fallback`，`--` 後面接指令 | `tunnels:read` + 你的 SSH 金鑰 |
@@ -645,6 +669,7 @@ telepy browse close "$ID"
 
 - **token 就是你本人**：你的通道、你在通道上能用的帳號、管理員替你設的功能開關、指令規則，全都照樣適用。它永遠不會拿到比你更多的權限。
 - **它不能背著你管理帳號**：它不能登入網頁、不能再建立 token，也不能新增 passkey。它可以改你的密碼和兩步驟登入（`telepy password`、`telepy mfa`），但每一次都要在同一個請求裡附上網頁也會要的證明：目前的密碼、一組代碼，或設定第一個第二因素時的帳號密碼。它只能呼叫白名單上的 REST 路由，每條各需要一個 scope。**token 能呼叫什麼**分頁就是用同一份清單產生的（`GET /api/auth/tokens/routes`），所以不可能和伺服器說的不一樣。
+- **它不能管理別人的帳號**：管理員的帳號指令（`telepy admin users`）拒絕所有 token，管理員自己的也一樣：只收 `telepy login` 的瀏覽器登入，而且每個變更都要代碼（[管理員：在終端機裡管理帳號](#管理員在終端機裡管理帳號)）。
 - **它不能新增 SSH 金鑰**：它可以讀你的金鑰清單，也能把你已經加過的金鑰放上裝置（要 `ssh:exec`），但新增金鑰要在網頁上做：`telepy keys add` 會幫你打開。
 - **需要 step-up 的通道會拒絕它**：要求你先確認身分的通道一律拒絕 token，和 MCP agent 一樣。
 - **什麼時候到期由你選**：可以選天數、日期，或**不會到期**。不會到期的 token 會一直有效到有人撤銷為止，所以建立時要先確認這件事，清單上會一直標著，連續 90 天沒用過時 Telepy 會提醒你一次（不會替你撤銷）。管理員在站台設定裡有兩個相關設定：「個人 API token 可以不到期」（預設開啟；關掉後新的個人 token 一定要有到期日），以及「API token 效期（天）」（設了之後新的 token 都必須在這個天數內到期，不論前一個開關，都不能再選**不會到期**）。已經建立的 token 不受影響。撤銷則是立即生效。

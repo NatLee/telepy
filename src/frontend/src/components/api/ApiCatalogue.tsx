@@ -80,6 +80,11 @@ function RouteRow({ r, baseUrl, query }: { r: ApiRoute; baseUrl: string; query: 
                             )}
                             {r.tunnel && <p className="text-xs leading-relaxed text-muted-foreground">{t(TUNNEL_RULE[r.tunnel].hint)}</p>}
                         </>
+                    ) : r.cli ? (
+                        <>
+                            <p className="text-xs leading-relaxed text-muted-foreground">{t("apiPage.cliOnlyRow")}</p>
+                            {cli && <CodeBlock language="bash" value={cli} />}
+                        </>
                     ) : (
                         <p className="text-xs leading-relaxed text-muted-foreground">{t("apiPage.webOnlyRow")}</p>
                     )}

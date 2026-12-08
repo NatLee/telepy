@@ -122,7 +122,7 @@ pub fn security_url(server: &str) -> String {
 }
 
 /// 要問密碼或驗證碼的指令都需要終端機：祕密不從參數或管線來。/ Commands that ask for a password or a code need a terminal.
-fn need_terminal(command: &str) -> Result<()> {
+pub(crate) fn need_terminal(command: &str) -> Result<()> {
     if std::io::stdin().is_terminal() && std::io::stderr().is_terminal() {
         return Ok(());
     }
@@ -142,15 +142,15 @@ fn mfa_status(api: &Api) -> Result<Value> {
     ui::wait("Reading your two-step sign-in", || api.get("/api/auth/mfa"))
 }
 
-fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
+pub(crate) fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
 }
 
-fn http(e: &anyhow::Error) -> Option<&HttpError> {
+pub(crate) fn http(e: &anyhow::Error) -> Option<&HttpError> {
     e.downcast_ref::<HttpError>()
 }
 
-fn code_of(e: &anyhow::Error) -> &str {
+pub(crate) fn code_of(e: &anyhow::Error) -> &str {
     http(e).and_then(|h| h.body.get("code")).and_then(Value::as_str).unwrap_or("")
 }
 
@@ -217,7 +217,7 @@ pub fn proof(typed: &str, methods: &[String]) -> Value {
 }
 
 /// 問一個確認用的碼（伺服器的 `reauth_required` 帶著能用的方法）。/ Ask for a code to confirm it's you.
-fn ask_code(methods: &[String]) -> Result<Value> {
+pub(crate) fn ask_code(methods: &[String]) -> Result<Value> {
     let prompt = if methods.is_empty() || methods.iter().any(|m| m == "totp") {
         "Code from your authenticator app, or a recovery code"
     } else {
@@ -737,7 +737,7 @@ pub fn qr_lines(data: &str, colour: bool) -> Option<Vec<String>> {
 
 /// 在 stderr 畫一個 QR code（縮兩格）；終端機太窄、編不出來就不畫。回有沒有畫。
 /// Draw a QR code on stderr (indented two cells); not when the terminal is too narrow or it can't be encoded. Returns whether it was drawn.
-fn draw_qr(data: &str) -> bool {
+pub(crate) fn draw_qr(data: &str) -> bool {
     let colour = color::enabled(Stream::Err);
     let Some(lines) = qr_lines(data, colour) else { return false };
     let width = lines.first().map(|l| crate::table::width(&crate::tapi::strip_ansi(l))).unwrap_or(0);

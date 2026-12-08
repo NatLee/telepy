@@ -489,12 +489,15 @@ pub fn operations() -> Vec<(String, String)> {
 pub fn catalogue_entry(method: &str, path: &str, tag: &str, summary: &str) -> Value {
     let sample = api_tokens::sample_path(path);
     let route = api_tokens::matching_rule(method, &sample).map(|(r, _)| r);
+    // 只給 `telepy login` 的（管理員的帳號路由）：API token 打不到，另外標出來。/ `telepy login` only: no API token, marked.
+    let cli = api_tokens::cli_only(method, &sample);
     json!({
         "method": method,
         "path": path,
         "tag": tag,
         "summary": summary,
-        "token": route.is_some(),
+        "token": route.is_some() && !cli,
+        "cli": cli,
         "scope": route.and_then(|r| r.scope),
         "tunnel": route.map(|r| r.tunnel.as_str()),
         "feature": crate::features::for_route(method, &sample).map(|f| f.id()),
@@ -588,6 +591,10 @@ mod tests {
         assert_eq!((e["token"].as_bool(), e["scope"].is_null(), e["feature"].as_str()), (Some(false), true, Some("api.tokens")));
         let e = catalogue_entry("GET", "/api/auth/user/profile", "", "");
         assert_eq!((e["token"].as_bool(), e["scope"].is_null(), e["tunnel"].as_str()), (Some(true), true, Some("none")));
+        // 管理員的帳號路由：API token 不行、`telepy login` 可以。/ An administrator's account routes: not tokens, `telepy login` yes.
+        let e = catalogue_entry("POST", "/api/user/users/{id}/password-link", "", "");
+        assert_eq!((e["token"].as_bool(), e["cli"].as_bool()), (Some(false), Some(true)));
+        assert_eq!(catalogue_entry("GET", "/api/auth/user/profile", "", "")["cli"], false);
         // 目錄涵蓋每一個 OpenAPI 操作，而且至少一些是 token 能打的。/ It covers every operation, some reachable.
         let ops = openapi_ops();
         assert!(ops.len() > 100);

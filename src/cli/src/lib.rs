@@ -10,6 +10,7 @@
 
 pub mod account;
 pub mod activity;
+pub mod admin_users;
 pub mod api;
 pub mod carrier;
 pub mod clean;
@@ -138,6 +139,10 @@ pub enum Cmd {
     ///
     /// Without a subcommand it shows what is set up. Codes are typed as they are shown; passwords are never echoed, and nothing secret goes on the command line. Passkeys are added in your browser.
     Mfa(account::MfaArgs),
+    /// Administrators: accounts, password resets, sign-ups
+    ///
+    /// telepy admin users lists accounts, creates them, resets passwords and approves sign-ups. It needs the browser sign-in of telepy login (not an API token), and every change asks for a code from your authenticator app or a recovery code.
+    Admin(admin_users::AdminArgs),
     /// List tunnels with health, latency, accounts and labels
     Ls(LsArgs),
     /// One tunnel in detail: health, addresses, uptime, warnings
@@ -1202,6 +1207,7 @@ fn run_command(cli: Cli) -> Result<i32> {
                 Cmd::Keys(a) => keys_cmd(&api, a),
                 Cmd::Password(a) => account::password(&api, &a),
                 Cmd::Mfa(a) => account::mfa(&api, a),
+                Cmd::Admin(a) => admin_users::run(&api, a),
                 Cmd::Login(_) | Cmd::Logout | Cmd::Doctor | Cmd::Update(_) | Cmd::Uninstall(_) | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnService(_) | Cmd::VpnServiceHelper(_) | Cmd::Completions(_) | Cmd::Examples(_) => unreachable!(),
             }
         }

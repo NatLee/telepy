@@ -8,7 +8,8 @@ use axum::Json;
 use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::{body_object, AppJson};
+use super::{admin_cli, body_object, AppJson};
+use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, users::User};
 use crate::error::{ApiError, ApiResult};
@@ -37,9 +38,10 @@ fn not_waiting() -> ApiError {
 /// 管理員看的申請清單（新的在前）與等待中的數量。/ The requests for administrators (newest first) and how many wait.
 #[utoipa::path(get, path = "/api/user/registrations", tag = "User Management", security(("bearer" = [])), responses(
     (status = 200, description = "`registrations [{user_id, username, email, method, note, ip, requested_at, status, decided_by, decided_at, reason}]` and `pending`", body = Object),
-    (status = 403, body = super::schemas::ErrorBody),
+    (status = 403, description = "Not an administrator; code = cli_sign_in_required for a token other than a `telepy login` sign-in", body = super::schemas::ErrorBody),
 ))]
-async fn list(State(state): State<AppState>, AuthUser(me): AuthUser) -> ApiResult<Json<Value>> {
+async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated) -> ApiResult<Json<Value>> {
+    admin_cli::guard(&state, &delegated).await?;
     admin_only(&me)?;
     let rows = db::registrations::all(&state.db).await?;
     let mut out = Vec::with_capacity(rows.len());
@@ -74,12 +76,13 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser) -> ApiResul
  */
 #[utoipa::path(post, path = "/api/user/registrations/{id}/approve", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), request_body = Object, responses(
     (status = 200, description = "The account as the user list shows it", body = super::schemas::ManagedUser),
-    (status = 400, description = "Field errors on roles / groups", body = Object),
-    (status = 403, description = "Not an administrator, or code = reauth_required", body = super::schemas::MfaError),
+    (status = 400, description = "Field errors on roles / groups (ids, or names matched whole and in any case)", body = Object),
+    (status = 403, description = "Not an administrator, or code = reauth_required; from the CLI also cli_sign_in_required (not a `telepy login` sign-in) or second_factor_required", body = super::schemas::MfaError),
     (status = 404, body = super::schemas::ErrorBody),
     (status = 409, description = "code = not_pending: already approved or declined", body = Object),
 ))]
-async fn approve(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn approve(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    let caller = admin_cli::guard(&state, &delegated).await?;
     admin_only(&me)?;
     let body = body_object(&body);
     // 已經核准過（申請列沒了，帳號還在）也是「不在等了」。/ Already approved (the row is gone, the account isn't): not waiting.
@@ -99,7 +102,7 @@ async fn approve(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id)
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(ApiError::field("is_superuser", "Must be true or false.")),
     };
-    super::mfa::require_reauth(&state, &headers, &me, body.get("reauth")).await?;
+    caller.confirm(&state, &headers, &me, &body, true).await?;
     // compare-and-set：兩位管理員同時按，只有一個算。/ Compare-and-set: of two admins at once only one counts.
     if !db::registrations::approve(&state.db, id).await? {
         return Err(not_waiting());
@@ -121,15 +124,22 @@ async fn approve(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id)
 /// for again, and the person sees "declined" after the right password.
 #[utoipa::path(post, path = "/api/user/registrations/{id}/decline", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), request_body = Object, responses(
     (status = 204, description = "Declined"),
-    (status = 403, body = super::schemas::ErrorBody),
+    (status = 403, description = "Not an administrator; from the CLI also cli_sign_in_required, second_factor_required or reauth_required (`reauth` in the body)", body = super::schemas::MfaError),
     (status = 404, body = super::schemas::ErrorBody),
     (status = 409, description = "code = not_pending", body = Object),
 ))]
-async fn decline(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<StatusCode> {
+async fn decline(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<StatusCode> {
+    let caller = admin_cli::guard(&state, &delegated).await?;
     admin_only(&me)?;
     let body = body_object(&body);
     let reason: String = json_str(&body, "reason").unwrap_or_default().trim().chars().take(REASON_MAX_CHARS).collect();
     let user = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("No such sign-up."))?;
+    // 還在等才問碼（已經決定過的不必白用一個）；網頁照舊不問。/ A code only while it still waits; the web asks nothing, as before.
+    match db::registrations::get(&state.db, id).await? {
+        Some(r) if r.pending() => caller.confirm(&state, &headers, &me, &body, false).await?,
+        Some(_) => return Err(not_waiting()),
+        None => {}
+    }
     if !db::registrations::decline(&state.db, id, me.id, &reason).await? {
         return match db::registrations::get(&state.db, id).await? {
             Some(_) => Err(not_waiting()),

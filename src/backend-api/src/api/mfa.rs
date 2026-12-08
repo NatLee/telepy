@@ -248,6 +248,19 @@ pub async fn require_reauth(state: &AppState, headers: &HeaderMap, user: &User, 
     verify_proof(state, headers, user.id, parse_proof(r)?, Purpose::Reauth).await.map(|_| ())
 }
 
+/// 只收碼的證明：驗證器的碼或復原碼（`api::admin_cli`：CLI 的管理員寫入；終端機做不了 passkey，也拿不到它的挑戰）。
+/// 錯的碼 = 400 `mfa_invalid`，跟其他證明一樣算進鎖定。
+/// A proof that is a code: an authenticator code or a recovery code (`api::admin_cli`, the CLI's administrator
+/// writes; a terminal can't do a passkey or fetch its challenge). A wrong code is a 400 `mfa_invalid`, counted towards
+/// the lockout like every proof.
+pub(crate) async fn verify_code(state: &AppState, headers: &HeaderMap, user_id: i64, reauth: &Value) -> ApiResult<()> {
+    let proof = parse_proof(reauth)?;
+    if matches!(proof, Proof::Passkey { .. }) {
+        return Err(ApiError::field("method", "Must be one of: totp, recovery_code."));
+    }
+    verify_proof(state, headers, user_id, proof, Purpose::Reauth).await.map(|_| ())
+}
+
 fn new_recovery_codes() -> (Vec<String>, Vec<String>) {
     let codes: Vec<String> = (0..mfa::RECOVERY_CODES).map(|_| mfa::new_recovery_code()).collect();
     let hashes = codes.iter().map(|c| mfa::hash_recovery_code(c)).collect();

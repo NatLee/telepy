@@ -215,6 +215,29 @@ These ask as they go, so they need a terminal. Passwords never show as you type 
 - **Recovery codes** are shown once: when the first second factor is set up, and when you ask for a new set. `--save-codes <file>` also writes them to a new file only you can read (mode 0600). telepy never overwrites a file that is already there.
 - **Passkeys go through the browser.** A passkey is made by your browser or phone together with Telepy's own page (WebAuthn), and a terminal can't take part in that. `telepy mfa passkey add` opens **Preferences → Security** in your browser, prints the link and draws it as a QR code so a phone can add a passkey of its own, then waits up to 10 minutes and names the new passkey once it shows up. Renaming and removing passkeys happen there too.
 
+### Administrators: accounts from the terminal
+
+```sh
+telepy admin users                                     # every account: admin or not, two-step sign-in, last sign-in, what it waits for
+telepy admin users ls --pending                        # sign-ups waiting for approval
+telepy admin users create alice --email alice@example.com --role ops --group sre
+telepy admin users create bob --email bob@example.com --google
+telepy admin users create carol --temporary-password
+telepy admin users reset-password dave                 # a one-time reset link
+telepy admin users reset-password dave --temporary     # a temporary password instead
+telepy admin users approve erin --role ops
+telepy admin users decline frank --reason "Not on the team"
+```
+
+These are the account actions of the web app's **Users** page, for administrators, in the terminal. They need the browser sign-in of `telepy login` on your own computer: an API token (`TELEPY_TOKEN`, `--token`), a tunnel token or an MCP app is refused, even for the list. And every change asks for a code from your authenticator app or one of your recovery codes, every time, even if you typed one a minute ago. The reason is simple: a sign-in copied off your laptop is a sign-in, not your phone. With both rules it can't create an account or mint a reset link on its own. So an administrator without two-step sign-in turns it on first (`telepy mfa totp add`). An authenticator code works once, so two changes inside the same half minute need two codes: wait for the next one. Codes are typed at a prompt, never on the command line, so these commands need a terminal.
+
+- **Roles and groups by name.** `--role` and `--group` take the names shown under **Users & access** (the whole name, in any case; repeat the flag for more). A name that matches nothing, or more than one, is refused before anything is created, and the code you typed isn't used up.
+- **A link or a temporary password.** A new account gets a one-time setup link by default (`--expires 1h|24h|3d|7d`, 3 days unless you say otherwise). `reset-password` sends the same kind of link: they choose the password themselves, their two-step sign-in stays, and every browser signed in as them is signed out (`--keep-sign-ins` leaves them). The link is printed and drawn as a QR code. Telepy sends no email, so you are the postman: send it privately, since whoever opens it picks the password.
+- **Temporary passwords** (`create --temporary-password`, `reset-password --temporary`) are 16 characters made on your computer, without look-alikes such as 0 and O, and shown once. They replace it at their next sign-in. A temporary reset also removes their two-step sign-in and signs them out everywhere, because it is for someone who lost everything; they set two-step sign-in up again after.
+- **Google.** `create --google --email <address>` makes an account that is linked to the Google account with exactly that verified address at its first Google sign-in. The server needs Google sign-in set up.
+- **Sign-ups.** `ls --pending` shows who asked, how, their note and from where. `approve` lets them in (`--role`, `--group` and `--admin` as with `create`). `decline --reason` keeps the account disabled and deletes it after 7 days; they see the reason when they sign in with the right password.
+- **Not here:** disabling accounts, making an existing account an administrator, resetting someone's two-step sign-in, roles and access. Those stay in the web app.
+
 ### Meet Tapi
 
 In a terminal, `telepy login` and a clean `telepy doctor` show Tapi, Telepy's little ghost, next to the result. The text beside it wraps to the terminal's width. In a narrow terminal it moves below Tapi, and in a very narrow one Tapi is left out.
@@ -561,6 +584,7 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy whoami` | Who you are, with which token or app, scopes, tunnels and expiry | — |
 | `telepy password` | Change your Telepy password; every browser signed in to your account is signed out unless `--keep-sign-ins` | — |
 | `telepy mfa` | Two-step sign-in: what is set up (`--json`); `totp add` (`--no-qr`, `--save-codes`), `totp remove`, `recovery-codes` (`--save-codes`), `passkey add` (in your browser) | — |
+| `telepy admin users` | Administrators: the accounts (`--pending`: sign-ups waiting, `--json`); `create <name>` (`--email`, `--admin`, `--role`, `--group`, `--google`, `--temporary-password`, `--expires`), `reset-password <name>` (`--temporary`, `--keep-sign-ins`), `approve <name>`, `decline <name>` (`--reason`). `telepy login` only, a code for every change | — |
 | `telepy ls` | Tunnels with health, latency, accounts, labels and group; `--label`, `--group`, `--online`, `--json` | `tunnels:read` |
 | `telepy status <tunnel>` | One tunnel: health, public and LAN addresses, uptime, device facts and warnings | `tunnels:read` |
 | `telepy ssh <target>` | SSH into the device; `-N`, `-L`, `-R`, `-D`, `-i`, `--ssh-opt`, `--via`, `--fallback`, a command after `--` | `tunnels:read` + your SSH key |
@@ -645,6 +669,7 @@ The live version of this picture is behind the **Four ways in** button on the AP
 
 - **A token is you.** Your tunnels, the accounts you may use on them, the feature switches an admin set for you and command rules all apply. It never gets more than you have.
 - **It can't manage your account behind your back.** It can't sign in to the web, create more tokens or add passkeys. It can change your password and two-step sign-in (`telepy password`, `telepy mfa`), but every such change carries, in the same request, the proof the web app would ask for: the current password, a code, or for the first second factor the account password. Only the REST routes on an allow-list are open to it, each needing one scope. The **What a token can call** tab is built from that same list (`GET /api/auth/tokens/routes`), so it can't disagree with the server.
+- **It can't manage other people's accounts.** The administrators' account commands (`telepy admin users`) refuse every token, an administrator's included: they take the browser sign-in of `telepy login` only, with a code for every change ([Administrators: accounts from the terminal](#administrators-accounts-from-the-terminal)).
 - **It can't add SSH keys.** It can read your key list and put a key you already added on a device's list (with `ssh:exec`), but adding a key happens in the web: `telepy keys add` opens it for you.
 - **Step-up tunnels refuse it.** Tunnels that ask you to confirm it's you refuse tokens, exactly like MCP agents.
 - **You choose when it expires.** Pick a number of days, a date, or **Never**. A token that never expires works until someone revokes it, so the dialog asks you to confirm that, the list keeps it marked, and Telepy tells you once when it has gone unused for 90 days (it does not revoke it for you). Admins have two site settings for this: **Personal API tokens may never expire** (on by default; off = every new personal token needs a date) and **API token lifetime (days)** (new tokens must then expire within that many days, and **Never** is gone whatever the switch says). Tokens that already exist are not changed. Revoking takes effect at once.
