@@ -4,9 +4,65 @@
 
 Administrators look after accounts under **Users & access → Users**. Everyone looks after their own sign-in under **Preferences → Security**.
 
-Telepy doesn't send email. When someone needs a link to get back in, Telepy shows it to the administrator, who passes it on through whatever already works: a chat message, a phone call, or a walk over to their desk.
+Telepy doesn't send email. When someone needs a link to set up their account or to get back in, Telepy shows it to the administrator, who passes it on through whatever already works: a chat message, a phone call, or a walk over to their desk.
 
-This page covers passwords: changing your own, setting a first one on an account that has none, and getting someone back in when they can't sign in.
+This page covers accounts and their passwords: adding someone new, changing your own password, setting a first one on an account that has none, and getting someone back in when they can't sign in.
+
+## Creating accounts
+
+Administrators add people under **Users & access → Users** with **New user**. It works whether registration is open or closed, so a server that doesn't let strangers sign up can still take on a new colleague.
+
+The dialog asks for:
+
+- **Account name**: what they sign in with. Letters (in any script), digits and `. @ + - _`, at most 150 characters, with no `-` at either end. The dialog explains the rule only once you type something it can't take.
+- **Email**: optional, unless they'll sign in with Google.
+- **First sign-in**: how they get in the first time, described below.
+- **Administrator**: for someone who should manage site settings, users and every tunnel.
+- **Roles and groups**: where they start. **Roles** are feature permissions: which tools they may use. **Groups** are tunnel sharing: every tunnel shared with a group is theirs from the first sign-in. Both are optional, and both can be changed later on the **Roles & groups** tab under **Manage**.
+
+If you have two-step sign-in, Telepy asks for your passkey or code before it creates the account.
+
+### How they sign in the first time
+
+Every new account starts with exactly one way in:
+
+| First sign-in | What happens | Good for |
+| --- | --- | --- |
+| **Setup link** (the default) | Telepy shows a one-time link that works for 1 hour, 24 hours, 3 days or 7 days. They open it, choose a password and sign in. | Most people. You never learn their password. |
+| **Google** | The account waits for their first Google sign-in with the address you entered, and is linked to it then. | Teams that already sign in with Google, on a domain this server accepts. |
+| **Temporary password** | You choose one, or press **Generate**, and hand it over. At the first sign-in they must replace it with their own. | A link that's awkward to pass on, for example over the phone, where nobody enjoys spelling out 43 random characters. |
+
+After **Create user**, the dialog shows the link (this once only), the Google address the account is waiting for, or the temporary password to hand over. Telepy emails none of them. Lost a link before it was used? Open **Manage → Security** and create a new one; the old one stops working.
+
+When they open a setup link, the page says **Set up your account** instead of talking about a reset, and the password follows the usual three rules (see [Changing your password](#changing-your-password)).
+
+Until the first sign-in, the user list shows **Waiting for Google sign-in** or **Setup link sent** under the account's status.
+
+### Google invites
+
+An account made with **Google** waits for one particular Google account:
+
+- **The exact verified address.** Only a Google sign-in whose verified email is exactly the one you typed (capital letters aside) links the account. Someone else on the same domain doesn't, and neither does an address that only shares the part before the `@`.
+- **The domain must be on the allow-list.** Google sign-ins are accepted only from the domains under **Site settings → Registration & keys**, and the dialog refuses an address outside them. Add the domain there first.
+- **Google sign-in must be set up.** Without a **Google client ID** under **Site settings → Server**, the dialog says so and leaves you the other two ways.
+- **One waiting account per address.** While an account waits for an address, a second one for the same address is refused.
+- **Linked on that first sign-in.** From then on it's an ordinary Google account, and the Audit log has a **Google linked** entry.
+
+Until then nobody can sign in to the account at all, because it has no password. They can add one later on their Security tab, as in [Setting a first password](#setting-a-first-password).
+
+### From the server
+
+On a fresh server, or when nobody can sign in to the web app, the server can create the account:
+
+```bash
+docker compose exec backend telepy-server create-user alice --email alice@example.com [--admin] [--google] [--expires 24h]
+```
+
+- Without `--google`, it prints a setup link that works for 3 days, or for as long as `--expires` says (`1h` to `7d`).
+- `--google` waits for alice's first Google sign-in with the `--email` address instead, under the same rules as the dialog.
+- `--admin` makes the account an administrator.
+
+Roles and groups are set in the web app afterwards. Without `PUBLIC_URL`, the link is printed without Telepy's address in front, as with `reset-password` below.
 
 ## Changing your password
 
@@ -145,5 +201,7 @@ Every step appears in the admin **Audit log**:
 | **Password changed** | Someone changed their password or set a first one, with how many other browsers were signed out |
 | **Password reset link** | A link was created (by whom, for how long), cancelled, or used |
 | **Temporary password** | An administrator set one, and whether two-step sign-in was removed |
+| **Account created** | An administrator or `telepy-server create-user` made an account, with how it signs in first and its roles and groups |
+| **Google linked** | An account made for Google signed in with Google for the first time |
 
 When the server command did it, the entry names `telepy-server` instead of an administrator. A temporary password also leaves a warning in the backend's log.

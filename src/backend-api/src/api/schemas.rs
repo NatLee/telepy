@@ -6312,3 +6312,41 @@ pub struct TemporaryPasswordSet {
     /// The account had two-step sign-in, which is now removed
     pub factors_removed: bool,
 }
+
+#[derive(ToSchema)]
+pub struct CreateUserRequest {
+    #[schema(example = "alice")]
+    pub username: String,
+    /// Required with `sign_in: "google"` (their Google address)
+    pub email: Option<String>,
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+    /// Make it an administrator (default false)
+    pub is_superuser: Option<bool>,
+    /// Role ids (feature permissions)
+    pub roles: Option<Vec<i64>>,
+    /// Admin-kept group ids (tunnel sharing)
+    pub groups: Option<Vec<i64>>,
+    /// link (default): a one-time setup link; google: linked on the first Google sign-in with `email`; temporary:
+    /// `password`, replaced at the first sign-in
+    #[schema(example = "link")]
+    pub sign_in: Option<String>,
+    /// With `sign_in: "temporary"`
+    pub password: Option<String>,
+    /// With `sign_in: "link"`: seconds, 3600–604800 (default 259200)
+    pub expires_in: Option<i64>,
+    pub reauth: Option<MfaProof>,
+}
+
+#[derive(ToSchema)]
+pub struct CreatedUser {
+    #[schema(value_type = Object)]
+    pub user: ManagedUser,
+    /// With `sign_in: "link"` (shown once)
+    pub link: Option<PasswordLinkCreated>,
+    /// With `sign_in: "google"`: `{email}`
+    #[schema(value_type = Option<Object>)]
+    pub google: Option<serde_json::Value>,
+    /// With `sign_in: "temporary"`
+    pub temporary: Option<bool>,
+}

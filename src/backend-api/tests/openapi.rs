@@ -97,6 +97,7 @@ async fn spec_is_served_and_covers_the_rest_api() {
         ("/api/auth/passkeys/{id}", vec!["patch", "delete"]),
         ("/api/user/users/{id}/mfa", vec!["delete"]),
         ("/api/auth/password", vec!["post"]),
+        ("/api/user/users", vec!["get", "post"]),
         ("/api/user/users/{id}/password", vec!["get"]),
         ("/api/user/users/{id}/password-link", vec!["post", "delete"]),
         ("/api/user/users/{id}/temporary-password", vec!["post"]),

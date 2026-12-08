@@ -16,7 +16,7 @@ use crate::util::{db_to_iso, opt_db_to_iso};
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(get_settings, update_settings))
-        .routes(routes!(list_users))
+        .routes(routes!(list_users, create_user))
         .routes(routes!(update_user))
         .routes(routes!(disable_preview))
 }
@@ -298,15 +298,227 @@ async fn list_users(State(state): State<AppState>, AuthUser(me): AuthUser) -> Ap
     let langs = db::users::settings_language_map(&state.db).await?;
     let mfa = db::mfa::users_with_mfa(&state.db).await?;
     let scim = db::scim::managers(&state.db).await?;
+    let invites = db::passwords::google_invites(&state.db).await?;
+    let links = db::passwords::live_link_users(&state.db).await?;
     let tz = state.config.tz_offset_minutes;
     Ok(Json(json!({
         // 由哪個身分提供者用 SCIM 管理（停用 / 啟用可能被它改回去）。/ Which provider manages it over SCIM.
         "users": users.iter().map(|u| {
             let mut v = managed_user_json(u, langs.get(&u.id).and_then(|l| l.as_deref()), mfa.contains(&u.id), tz);
             v["provisioned_by"] = json!(scim.get(&u.id));
+            v["sign_in_pending"] = sign_in_pending(u, invites.get(&u.id), links.contains(&u.id));
             v
         }).collect::<Vec<_>>()
     })))
+}
+
+/// 還沒登入過、等著用哪個方式第一次登入：`{kind: "google", email}` / `{kind: "link"}`；登入過或沒有就是 null。
+/// An account that hasn't signed in yet and is waiting for its first one: `{kind: "google", email}` / `{kind: "link"}`.
+fn sign_in_pending(u: &User, invite: Option<&String>, live_link: bool) -> Value {
+    if let Some(email) = invite {
+        return json!({ "kind": "google", "email": email });
+    }
+    if u.last_login.is_none() && live_link {
+        return json!({ "kind": "link" });
+    }
+    Value::Null
+}
+
+/// 新帳號怎麼第一次登入。/ How a new account signs in the first time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstSignIn {
+    /// 一次性設定連結（本人設密碼）。/ A one-time setup link (they choose a password).
+    Link,
+    /// 用這個 email 的 Google 帳號第一次登入時連上。/ Linked on the first Google sign-in with this email.
+    Google,
+    /// 管理員給的臨時密碼，第一次登入後要換掉。/ A temporary password they replace at the first sign-in.
+    Temporary,
+}
+
+fn parse_ids(body: &Value, key: &str) -> ApiResult<Vec<i64>> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(a)) if a.len() <= 100 => a.iter().map(|v| v.as_i64().ok_or_else(|| ApiError::field(key, "Must be a list of ids."))).collect(),
+        Some(_) => Err(ApiError::field(key, "Must be a list of at most 100 ids.")),
+    }
+}
+
+/// 收得下的 email：去掉前後空白、一個 `@`、兩邊都有東西、沒有空白，最長 254。/ A plausible email, trimmed.
+pub fn clean_email(raw: &str) -> Option<String> {
+    let e = raw.trim();
+    let (local, domain) = e.split_once('@')?;
+    let ok = e.len() <= 254 && !local.is_empty() && domain.contains('.') && !domain.contains('@') && !e.chars().any(char::is_whitespace) && !domain.starts_with('.') && !domain.ends_with('.');
+    ok.then(|| e.to_string())
+}
+
+/**
+ * 管理員建立帳號：名稱、email、是否為管理員、角色與群組，以及第一次怎麼登入（設定連結 / Google / 臨時密碼）。
+ * 不管註冊有沒有開放都可以。每個新帳號一定有一個登入方式。
+ * An administrator creates an account: name, email, administrator or not, roles and groups, and how it signs in the
+ * first time (a setup link, Google, or a temporary password). Works whether registration is open or not; every new
+ * account starts with a way in.
+ */
+#[utoipa::path(post, path = "/api/user/users", tag = "User Management", security(("bearer" = [])), request_body = super::schemas::CreateUserRequest, responses(
+    (status = 201, body = super::schemas::CreatedUser),
+    (status = 400, description = "Field errors ({username|email|roles|groups|sign_in: [message]}); code = password_rule (temporary password), bad_expiry, google_not_configured", body = Object),
+    (status = 403, description = "Not an administrator, or code = reauth_required", body = super::schemas::MfaError),
+))]
+async fn create_user(State(state): State<AppState>, AuthUser(me): AuthUser, headers: axum::http::HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+    if !me.is_superuser {
+        return Err(ApiError::forbidden("Permission denied. Only administrators can create users."));
+    }
+    let body = super::body_object(&body);
+    let raw = crate::util::json_str(&body, "username").unwrap_or_default();
+    let username = raw.trim().to_string();
+    if username.is_empty() {
+        return Err(ApiError::field("username", "This field is required."));
+    }
+    if crate::oidc::clean_username(&username).as_deref() != Some(username.as_str()) {
+        return Err(ApiError::field("username", "Use letters, digits and . @ + - _ only, at most 150."));
+    }
+    if db::users::by_username(&state.db, &username).await?.is_some() {
+        return Err(ApiError::field("username", "An account with this name already exists."));
+    }
+    let email = match crate::util::json_str(&body, "email").map(|e| e.trim().to_string()).filter(|e| !e.is_empty()) {
+        None => None,
+        Some(e) => Some(clean_email(&e).ok_or_else(|| ApiError::field("email", "Enter a valid email address."))?),
+    };
+    let first = match body.get("sign_in").and_then(Value::as_str).unwrap_or("link") {
+        "link" => FirstSignIn::Link,
+        "google" => FirstSignIn::Google,
+        "temporary" => FirstSignIn::Temporary,
+        _ => return Err(ApiError::field("sign_in", "Must be link, google or temporary.")),
+    };
+    let is_superuser = match body.get("is_superuser") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(ApiError::field("is_superuser", "Must be true or false.")),
+    };
+    let roles = parse_ids(&body, "roles")?;
+    let groups = parse_ids(&body, "groups")?;
+    let known_roles: std::collections::HashMap<i64, String> = db::features::groups(&state.db).await?.into_iter().map(|g| (g.id, g.name.clone())).collect();
+    let known_groups: std::collections::HashMap<i64, String> = db::features::share_groups(&state.db).await?.into_iter().map(|g| (g.id, g.label().to_string())).collect();
+    if roles.iter().any(|id| !known_roles.contains_key(id)) {
+        return Err(ApiError::field("roles", "One of these roles doesn't exist."));
+    }
+    if groups.iter().any(|id| !known_groups.contains_key(id)) {
+        return Err(ApiError::field("groups", "One of these groups doesn't exist."));
+    }
+    // 第一次登入的方式要真的能用：這就是「每個帳號都有登入方式」。/ The first way in must work: every account has one.
+    let link_secs = match first {
+        FirstSignIn::Link => match body.get("expires_in") {
+            None | Some(Value::Null) => super::passwords::LINK_DEFAULT_SECS,
+            Some(v) => match v.as_i64() {
+                Some(n) if super::passwords::LINK_SECS_RANGE.contains(&n) => n,
+                _ => return Err(ApiError::new(StatusCode::BAD_REQUEST, json!({ "error": "expires_in must be between 3600 (1 hour) and 604800 (7 days) seconds.", "code": "bad_expiry" }))),
+            },
+        },
+        _ => 0,
+    };
+    let temporary = match first {
+        FirstSignIn::Temporary => {
+            let pw = crate::util::json_str(&body, "password").unwrap_or_default();
+            if let Some(p) = crate::password_rules::problem(&pw, &username, None) {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    json!({ "error": p.message(), "code": "password_rule", "rule": p.code(), "min": crate::password_rules::MIN_CHARS, "max": crate::password_rules::MAX_CHARS }),
+                ));
+            }
+            Some(pw)
+        }
+        _ => None,
+    };
+    if first == FirstSignIn::Google {
+        let Some(email) = &email else {
+            return Err(ApiError::field("email", "Google sign-in needs the person's Google email address."));
+        };
+        if state.config.google_client().is_none() {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, json!({ "error": "Google sign-in is not set up on this server.", "code": "google_not_configured" })));
+        }
+        let domain = email.split_once('@').map(|(_, d)| d.to_ascii_lowercase()).unwrap_or_default();
+        let allowed = db::settings::get_solo(&state.db).await?.register_domains(&state.config.default_register_domains);
+        if !allowed.contains(&domain) {
+            return Err(ApiError::field("email", format!("Google accounts from {domain} can't sign in here. Add the domain under Site settings → Registration & keys first.")));
+        }
+        if db::passwords::google_invite_by_email(&state.db, email).await?.is_some() {
+            return Err(ApiError::field("email", "Another account is already waiting for this Google address."));
+        }
+    }
+    super::mfa::require_reauth(&state, &headers, &me, body.get("reauth")).await?;
+
+    let hash = match temporary.clone() {
+        Some(pw) => tokio::task::spawn_blocking(move || crate::auth::password::make_password(&pw)).await.map_err(|e| ApiError::internal(e.to_string()))?,
+        None => crate::auth::password::unusable_password(),
+    };
+    let first_name = crate::util::json_str(&body, "first_name").map(|s| s.trim().chars().take(150).collect::<String>()).unwrap_or_default();
+    let last_name = crate::util::json_str(&body, "last_name").map(|s| s.trim().chars().take(150).collect::<String>()).unwrap_or_default();
+    let user = db::users::create(
+        &state.db,
+        db::users::NewUser { username: &username, password_hash: &hash, email: email.as_deref().unwrap_or(""), first_name: &first_name, last_name: &last_name },
+    )
+    .await
+    .map_err(|e| if crate::error::is_unique_violation(&e) { ApiError::field("username", "An account with this name already exists.") } else { ApiError::from(e) })?;
+    if is_superuser {
+        db::users::set_flags(&state.db, user.id, None, Some(true)).await?;
+    }
+    let mut out = json!({});
+    let how = match first {
+        FirstSignIn::Link => {
+            let issued = super::passwords::issue_link(&state, &user, Some(&me), link_secs, false).await?;
+            let base = crate::oauth::issuer(state.config.public_base().as_deref(), &headers);
+            out["link"] = issued.json(Some(&base));
+            "a setup link"
+        }
+        FirstSignIn::Google => {
+            let email = email.clone().unwrap_or_default();
+            db::passwords::create_google_invite(&state.db, user.id, &email, Some(me.id)).await?;
+            out["google"] = json!({ "email": email });
+            "Google"
+        }
+        FirstSignIn::Temporary => {
+            db::passwords::set_pending(&state.db, user.id, db::passwords::Pending { must_change_password: true, reenroll_factor: false }, Some(me.id)).await?;
+            state.mfa.pending.invalidate_all();
+            out["temporary"] = json!(true);
+            "a temporary password"
+        }
+    };
+    // 角色（功能權限）與群組（通道分享）。/ Roles (feature permissions) and groups (tunnel sharing).
+    for id in &roles {
+        db::features::apply_delta(&state.db, *id, &[user.id], &[]).await?;
+    }
+    for id in &groups {
+        db::features::apply_delta(&state.db, *id, &[user.id], &[]).await?;
+    }
+    let names = |ids: &[i64], m: &std::collections::HashMap<i64, String>| ids.iter().filter_map(|id| m.get(id).map(|n| format!("\"{n}\""))).collect::<Vec<_>>().join(", ");
+    let mut msg = format!("{} created {}{} (signs in with {how}", me.username, if is_superuser { "the administrator " } else { "" }, user.username);
+    if !roles.is_empty() {
+        msg += &format!("; roles {}", names(&roles, &known_roles));
+    }
+    if !groups.is_empty() {
+        msg += &format!("; groups {}", names(&groups, &known_groups));
+    }
+    msg += ")";
+    if !roles.is_empty() {
+        super::access::after_write(&state, &me, "user_created", msg.clone()).await;
+    } else {
+        state.gateway.event("user_created", None, None, None, msg.clone()).await;
+    }
+    if !groups.is_empty() {
+        crate::group_shares::reconcile(&state, &std::collections::HashMap::new()).await?;
+    }
+    state.webhooks.emit(
+        crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": user.username, "via": "admin", "by": me.username })).link("/tunnels/admin/users"),
+    );
+    let user = db::users::by_id(&state.db, user.id).await?.ok_or_else(|| ApiError::internal("user vanished"))?;
+    let tz = state.config.tz_offset_minutes;
+    let mut u = managed_user_json(&user, None, false, tz);
+    u["sign_in_pending"] = match first {
+        FirstSignIn::Google => json!({ "kind": "google", "email": email }),
+        FirstSignIn::Link => json!({ "kind": "link" }),
+        FirstSignIn::Temporary => Value::Null,
+    };
+    out["user"] = u;
+    Ok((StatusCode::CREATED, Json(out)))
 }
 
 #[utoipa::path(post, path = "/api/user/users/{id}", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), request_body = super::schemas::ManagedUserUpdate, responses((status = 200, body = super::schemas::ManagedUser), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]

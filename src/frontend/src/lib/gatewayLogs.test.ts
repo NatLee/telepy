@@ -25,6 +25,8 @@ test("categories", () => {
     assert.equal(categoryOf("password_changed"), "change");
     assert.equal(categoryOf("password_link"), "change");
     assert.equal(categoryOf("password_temporary"), "change");
+    assert.equal(categoryOf("user_created"), "change");
+    assert.equal(categoryOf("google_link"), "change");
     assert.equal(categoryOf("something_new"), null);
 });
 

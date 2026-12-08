@@ -60,7 +60,7 @@ export function useChoices(access: Access): { roles: ChoiceItem[]; groups: Choic
 const KIND_ICON = { role: BadgeCheck, group: Users } as const;
 
 /** 名稱、說明（群組也找分享給它的通道），每個字都要有。/ Name and description (groups also shared tunnels); every word. */
-function searchChoices<T extends ChoiceItem>(items: T[], query: string): T[] {
+export function searchChoices<T extends ChoiceItem>(items: T[], query: string): T[] {
     const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     if (words.length === 0) return items;
     return items.filter((g) => {

@@ -265,7 +265,10 @@ fn token_field(body: &Value) -> ApiResult<String> {
 async fn link_check(State(state): State<AppState>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let body = body_object(&body);
     let (link, user) = usable_link(&state, &token_field(&body)?).await?;
-    Ok(Json(json!({ "username": user.username, "expires_at": db_to_iso_utc_z(&link.expires_at), "purpose": "reset" })))
+    // 還沒有密碼的帳號（管理員剛建好的）是「設定帳號」，否則是「重設密碼」：只差在頁面的文字。
+    // An account without a password yet (one an admin just created) is "set up", else "reset": only the page's wording.
+    let purpose = if has_password(&user) { "reset" } else { "setup" };
+    Ok(Json(json!({ "username": user.username, "expires_at": db_to_iso_utc_z(&link.expires_at), "purpose": purpose })))
 }
 
 /// 用連結設定新密碼：連結作廢、這個帳號的網頁登入全部登出、臨時密碼的「先換密碼」完成。第二因素不動。
@@ -576,4 +579,82 @@ mod tests {
             assert_eq!(parse_link_lifetime(bad), None, "{bad}");
         }
     }
+}
+
+/// `telepy-server create-user`：建帳號，印出設定連結（或 `--google` 等第一次 Google 登入）。回傳結束碼。
+/// `telepy-server create-user`: create an account and print its setup link (or, with `--google`, wait for its
+/// first Google sign-in). Returns the exit code.
+pub async fn create_command(state: &AppState, username: &str, email: Option<&str>, admin: bool, google: bool, expires: &str) -> anyhow::Result<i32> {
+    let username = username.trim();
+    if crate::oidc::clean_username(username).as_deref() != Some(username) {
+        eprintln!("Use letters, digits and . @ + - _ only, at most 150.");
+        return Ok(1);
+    }
+    if db::users::by_username(&state.db, username).await?.is_some() {
+        eprintln!("An account named {username:?} already exists. To give it a way back in: telepy-server reset-password {username}");
+        return Ok(1);
+    }
+    let email = match email.map(str::trim).filter(|e| !e.is_empty()) {
+        None => None,
+        Some(e) => match super::users::clean_email(e) {
+            Some(e) => Some(e),
+            None => {
+                eprintln!("{e:?} is not an email address.");
+                return Ok(1);
+            }
+        },
+    };
+    let secs = if google { 0 } else {
+        match parse_link_lifetime(expires) {
+            Some(s) => s,
+            None => {
+                eprintln!("--expires takes 1h to 7d, for example 24h or 3d.");
+                return Ok(1);
+            }
+        }
+    };
+    if google {
+        let Some(e) = &email else {
+            eprintln!("--google needs --email: the person's Google address.");
+            return Ok(1);
+        };
+        if state.config.google_client().is_none() {
+            eprintln!("Google sign-in is not set up on this server (SOCIAL_GOOGLE_CLIENT_ID).");
+            return Ok(1);
+        }
+        let domain = e.split_once('@').map(|(_, d)| d.to_ascii_lowercase()).unwrap_or_default();
+        if !db::settings::get_solo(&state.db).await?.register_domains(&state.config.default_register_domains).contains(&domain) {
+            eprintln!("Google accounts from {domain} can't sign in here. Add the domain under Site settings → Registration & keys first.");
+            return Ok(1);
+        }
+        if db::passwords::google_invite_by_email(&state.db, e).await?.is_some() {
+            eprintln!("Another account is already waiting for {e}.");
+            return Ok(1);
+        }
+    }
+    let hash = crate::auth::password::unusable_password();
+    let user = db::users::create(&state.db, db::users::NewUser { username, password_hash: &hash, email: email.as_deref().unwrap_or(""), first_name: "", last_name: "" }).await?;
+    if admin {
+        db::users::set_flags(&state.db, user.id, None, Some(true)).await?;
+    }
+    let what = if admin { "the administrator " } else { "" };
+    if google {
+        let e = email.unwrap_or_default();
+        db::passwords::create_google_invite(&state.db, user.id, &e, None).await?;
+        state.gateway.event("user_created", None, None, None, format!("telepy-server created {what}{username} (signs in with Google)")).await;
+        println!("Created {username}. It is linked on the first Google sign-in as {e}.");
+        return Ok(0);
+    }
+    state.gateway.event("user_created", None, None, None, format!("telepy-server created {what}{username} (signs in with a setup link)")).await;
+    let issued = issue_link(state, &user, None, secs, false).await.map_err(|e| anyhow::anyhow!("{}", e.body))?;
+    let until = parse_db_datetime(&issued.expires_at).map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_default();
+    println!("Created {username}. Setup link (works once, until {until}):");
+    match state.config.public_base() {
+        Some(base) => println!("{}", issued.json(Some(&base))["url"].as_str().unwrap_or_default()),
+        None => {
+            println!("{}", issued.path());
+            println!("PUBLIC_URL is not set: put Telepy's web address in front of it.");
+        }
+    }
+    Ok(0)
 }

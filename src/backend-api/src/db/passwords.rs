@@ -158,3 +158,52 @@ pub async fn sso_provider_of(db: &Db, user_id: i64) -> sqlx::Result<Option<Strin
     .fetch_optional(&db.read)
     .await
 }
+
+// ---------------------------------------------------------------- Google invites
+
+/// 管理員建立、等第一次 Google 登入的帳號。/ An account an admin created for its first Google sign-in.
+#[derive(Debug, Clone, FromRow)]
+pub struct GoogleInvite {
+    pub user_id: i64,
+    pub email: String,
+    pub created_by: Option<i64>,
+    pub created_at: String,
+}
+
+pub async fn create_google_invite(db: &Db, user_id: i64, email: &str, created_by: Option<i64>) -> sqlx::Result<()> {
+    sqlx::query("INSERT INTO telepy_google_invite (user_id, email, created_by, created_at) VALUES (?, ?, ?, ?)")
+        .bind(user_id)
+        .bind(email)
+        .bind(created_by)
+        .bind(now_db())
+        .execute(&db.write)
+        .await?;
+    Ok(())
+}
+
+/// 用 email 找邀請（不分大小寫，完整比對）。/ The invite for this email (whole value, case-insensitive).
+pub async fn google_invite_by_email(db: &Db, email: &str) -> sqlx::Result<Option<GoogleInvite>> {
+    sqlx::query_as("SELECT * FROM telepy_google_invite WHERE lower(email) = lower(?)").bind(email).fetch_optional(&db.read).await
+}
+
+pub async fn google_invite_for(db: &Db, user_id: i64) -> sqlx::Result<Option<GoogleInvite>> {
+    sqlx::query_as("SELECT * FROM telepy_google_invite WHERE user_id = ?").bind(user_id).fetch_optional(&db.read).await
+}
+
+pub async fn google_invites(db: &Db) -> sqlx::Result<HashMap<i64, String>> {
+    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT user_id, email FROM telepy_google_invite").fetch_all(&db.read).await?;
+    Ok(rows.into_iter().collect())
+}
+
+pub async fn delete_google_invite(db: &Db, user_id: i64) -> sqlx::Result<bool> {
+    Ok(sqlx::query("DELETE FROM telepy_google_invite WHERE user_id = ?").bind(user_id).execute(&db.write).await?.rows_affected() > 0)
+}
+
+/// 每個帳號是否有還能用的設定連結（使用者清單用）。/ Which accounts have a live link (for the user list).
+pub async fn live_link_users(db: &Db) -> sqlx::Result<std::collections::HashSet<i64>> {
+    let ids: Vec<i64> = sqlx::query_scalar(&format!("SELECT DISTINCT user_id FROM {LINK} WHERE used_at IS NULL AND revoked_at IS NULL AND expires_at > ?"))
+        .bind(now_db())
+        .fetch_all(&db.read)
+        .await?;
+    Ok(ids.into_iter().collect())
+}

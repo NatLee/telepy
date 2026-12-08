@@ -1,4 +1,4 @@
-//! `telepy-server`：serve（預設）/ migrate / create-superuser / reset-password / openapi / doctor / import-user-keys /
+//! `telepy-server`：serve（預設）/ migrate / create-superuser / create-user / reset-password / openapi / doctor / import-user-keys /
 //! keygen / geoip / oui。維運指令都在容器裡跑（`docker compose exec backend telepy-server …`），主機不需要任何腳本。
 //! 啟動流程 = Django 版 docker-entrypoint 的 migrate + post_migrate signals + 聽埠，一個 binary 搞定，
 //! 不需要 supervisor / collectstatic。
@@ -52,6 +52,25 @@ enum Command {
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
+    },
+    /// Create an account and print its one-time setup link, where the person chooses a password; or, with
+    /// --google, an account that is linked on its first Google sign-in with --email. Roles and groups are set in the
+    /// web app.
+    CreateUser {
+        /// The account name.
+        username: String,
+        /// The person's email; with --google, their Google address.
+        #[arg(long)]
+        email: Option<String>,
+        /// Make it an administrator.
+        #[arg(long)]
+        admin: bool,
+        /// Wait for the first Google sign-in with --email instead of printing a link.
+        #[arg(long)]
+        google: bool,
+        /// How long the link works: 1h to 7d (for example 24h or 3d).
+        #[arg(long, default_value = "3d")]
+        expires: String,
     },
     /// Give someone a way back in: print a one-time link where they set a new password (their two-step sign-in
     /// stays), or with --temporary set a temporary password (two-step sign-in is removed; at the next sign-in they
@@ -338,6 +357,13 @@ async fn main() -> anyhow::Result<()> {
         }
         return Ok(());
     }
+    if let Some(Command::CreateUser { username, email, admin, google, expires }) = &cli.command {
+        let config = Config::from_env();
+        let db = open_db(&config).await?;
+        let state = AppState::new(config, db);
+        let code = telepy_server::api::passwords::create_command(&state, username, email.as_deref(), *admin, *google, expires).await?;
+        std::process::exit(code);
+    }
     if let Some(Command::ResetPassword { username, expires, keep_sign_ins, temporary }) = &cli.command {
         let config = Config::from_env();
         let db = open_db(&config).await?;
@@ -384,6 +410,6 @@ async fn main() -> anyhow::Result<()> {
             println!("superuser '{}' created (id={})", user.username, user.id);
             Ok(())
         }
-        Command::Openapi | Command::Doctor { .. } | Command::ImportUserKeys { .. } | Command::ResetPassword { .. } | Command::Keygen | Command::Geoip | Command::Oui | Command::FetchCarriers => unreachable!("handled above"),
+        Command::Openapi | Command::Doctor { .. } | Command::ImportUserKeys { .. } | Command::ResetPassword { .. } | Command::CreateUser { .. } | Command::Keygen | Command::Geoip | Command::Oui | Command::FetchCarriers => unreachable!("handled above"),
     }
 }

@@ -36,7 +36,7 @@ function foldAscii(s: string): string {
 }
 
 /** 去掉前後的空白（Unicode White_Space，同 Rust 的 `str::trim`）。/ Trims Unicode White_Space, like Rust's `str::trim`. */
-function trimLikeRust(s: string): string {
+export function trimLikeRust(s: string): string {
     return s.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
 }
 

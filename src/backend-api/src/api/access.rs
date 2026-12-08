@@ -143,7 +143,7 @@ async fn policy_json(state: &AppState) -> ApiResult<Value> {
 
 /// 角色 / 功能的寫入之後：快取作廢、結束失去功能的 session、寫稽核事件。角色不碰通道，所以不比對群組分享。
 /// After a role / grant write: invalidate, end lost sessions, audit. Roles never touch tunnels, so no share reconcile.
-async fn after_write(state: &AppState, me: &User, kind: &str, message: String) {
+pub(crate) async fn after_write(state: &AppState, me: &User, kind: &str, message: String) {
     state.features.invalidate();
     state.gateway.event(kind, None, None, None, message).await;
     let (state, by) = (state.clone(), me.username.clone());
@@ -345,7 +345,7 @@ async fn share_group_or_404(state: &AppState, id: i64) -> ApiResult<db::features
 
 /// 管理員維護的群組寫入之後：稽核（不分通道）+ 比對群組分享（同步，讓存取立刻跟著走）。
 /// After an admin-kept group write: audit (tunnel-less) + reconcile group shares (inline, so access follows at once).
-async fn after_share_write(state: &AppState, message: String, gone: &HashMap<i64, String>) -> ApiResult<()> {
+pub(crate) async fn after_share_write(state: &AppState, message: String, gone: &HashMap<i64, String>) -> ApiResult<()> {
     state.gateway.event("share_group", None, None, None, message).await;
     crate::group_shares::reconcile(state, gone).await
 }

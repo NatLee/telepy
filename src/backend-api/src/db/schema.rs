@@ -1255,6 +1255,18 @@ const TABLES: &[(&str, &str)] = &[
             "set_at" datetime NOT NULL
         )"#,
     ),
+    // Rust 自有：管理員建立、等第一次 Google 登入的帳號（驗證過的 email 完全相同才連）；連上或刪帳號時刪列。
+    // Accounts an admin created for Google sign-in: linked on the first Google sign-in with exactly this verified
+    // email; the row goes once linked.
+    (
+        "telepy_google_invite",
+        r#"CREATE TABLE "telepy_google_invite" (
+            "user_id" integer NOT NULL PRIMARY KEY,
+            "email" varchar(254) NOT NULL,
+            "created_by" integer NULL,
+            "created_at" datetime NOT NULL
+        )"#,
+    ),
 ];
 
 const INDEXES: &[&str] = &[
@@ -1283,6 +1295,7 @@ const INDEXES: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS "telepy_terminal_scheme_user" ON "telepy_terminal_scheme" ("user_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_web_session_user" ON "telepy_web_session" ("user_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_password_link_user" ON "telepy_password_link" ("user_id")"#,
+    r#"CREATE UNIQUE INDEX IF NOT EXISTS "telepy_google_invite_email" ON "telepy_google_invite" (lower("email"))"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_push_subscription_user" ON "telepy_push_subscription" ("user_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_push_subscription_session" ON "telepy_push_subscription" ("session_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_passkey_user_id" ON "telepy_passkey" ("user_id")"#,
