@@ -1136,7 +1136,8 @@ pub fn run(cli: Cli) -> Result<i32> {
 /// was accepted but not allowed (403: scope, feature, permission) = 4; anything else = 1. Lets CI tell "replace the
 /// token" from "change its permissions".
 pub fn exit_code(e: &anyhow::Error) -> i32 {
-    match e.downcast_ref::<api::HttpError>().map(|h| h.status) {
+    let status = e.downcast_ref::<api::HttpError>().map(|h| h.status).or_else(|| e.downcast_ref::<api::Explained>().map(|x| x.status));
+    match status {
         Some(401) => 3,
         Some(403) => 4,
         _ => 1,
