@@ -59,7 +59,7 @@ When someone signs in with a provider, Telepy decides the account in this order:
 
 **Allowed email domains** (empty by default) applies to every sign-in through that provider, existing accounts included. Leave it empty when the provider only lets your own people in; fill it in when it lets in the whole world (Google). The email only counts when the provider marks it verified (`email_verified`): an unverified address is whatever the person typed, so its domain proves nothing. A provider that never sends the mark (Microsoft Entra ID) can't use this list; with a multi-tenant Entra app, use the tenant's own issuer or **Only these groups may sign in** instead.
 
-A provider's "create an account" switch does not depend on the Registration switch above it. Registration covers password sign-ups and Google sign-in.
+A provider's "create an account" switch does not depend on the **Registration** setting under **Site settings → Registration & keys** (closed, requires approval or open), which covers password sign-ups and Google sign-in. Accounts a provider creates don't wait for approval.
 
 After the account is decided, the usual rules apply: a disabled account stays out, and an account with two-step sign-in is still asked for its passkey or code. Your provider's own MFA happens before that, at the provider. Yes, that can mean two MFA prompts; Telepy would rather ask twice than not at all.
 

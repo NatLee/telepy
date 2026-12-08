@@ -63,6 +63,8 @@ async fn sign_in_page(State(state): State<AppState>) -> ApiResult<Json<Value>> {
         "public_url": state.config.public_base(),
         // 單一登入按鈕（只有代號與名字）。/ Single sign-on buttons (slug and name only).
         "sso": super::oidc::buttons(&state).await,
+        // 註冊開不開、要不要核准：登入頁決定要不要放「建立帳號」。/ Registration: whether the sign-in page offers "Create an account".
+        "registration": registration_mode(&state).await?.as_str(),
     })))
 }
 
@@ -128,6 +130,15 @@ async fn obtain_token(State(state): State<AppState>, meta: ClientMeta, AppJson(b
     })
     .await
     .map_err(|e| ApiError::internal(e.to_string()))?;
+    // 密碼對了、帳號還在等核准或被拒絕：說清楚（只有知道密碼的人聽得到）。
+    // The right password on a waiting or declined sign-up: say so (only someone with the password hears it).
+    if let Some(u) = user.as_ref().filter(|u| ok && !u.is_active) {
+        if let Some(r) = db::registrations::get(&state.db, u.id).await? {
+            state.signin_limits.clear(&username, ip);
+            sign_ins::record(&state, u.id, &meta, Attempt::failed("password", None, if r.pending() { "registration_pending" } else { "registration_declined" })).await;
+            return Err(registration_refusal(&r));
+        }
+    }
     let user = match user {
         Some(u) if ok && u.is_active => u,
         other => {
@@ -289,44 +300,137 @@ async fn profile(State(state): State<AppState>, AuthUser(user): AuthUser, d: cra
     })))
 }
 
-/// 註冊是否開放：第一位使用者永遠可以；之後看 SiteSettings.allow_registration（pre_save signal 的語意）。
-async fn registration_allowed(state: &AppState) -> ApiResult<bool> {
-    if db::users::count(&state.db).await? == 0 {
-        return Ok(true);
-    }
-    Ok(db::settings::get_solo(&state.db).await?.allow_registration)
+/// 註冊的三種狀態（網站設定 `allow_registration` + `registration_approval`）。第一位使用者永遠直接開通。
+/// The three registration modes (site settings `allow_registration` + `registration_approval`). The first user always
+/// gets in directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Registration {
+    Closed,
+    Approval,
+    Open,
 }
 
-/// login.views.Register：帳密註冊。第一位使用者成為 superuser。
-#[utoipa::path(post, path = "/api/auth/register", tag = "Login", request_body = super::schemas::RegisterRequest, responses((status = 201, body = super::schemas::RegisterResponse), (status = 400, description = "Username taken, registration disabled, …", body = super::schemas::ErrorBody)))]
-async fn register(State(state): State<AppState>, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+impl Registration {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Registration::Closed => "closed",
+            Registration::Approval => "approval",
+            Registration::Open => "open",
+        }
+    }
+}
+
+pub async fn registration_mode(state: &AppState) -> ApiResult<Registration> {
+    if db::users::count(&state.db).await? == 0 {
+        return Ok(Registration::Open);
+    }
+    let s = db::settings::get_solo(&state.db).await?;
+    Ok(if !s.allow_registration {
+        Registration::Closed
+    } else if s.registration_approval {
+        Registration::Approval
+    } else {
+        Registration::Open
+    })
+}
+
+/// 自己註冊的頻率：同一個來源一小時最多 5 次（借用登入的計數器，鍵是一個不可能的帳號名稱）。
+/// Sign-ups per source: at most 5 an hour (the sign-in counter, keyed by a name no account can have).
+const SIGNUP_KEY: &str = "\u{0}sign-up";
+const SIGNUP_RULE: Rule = Rule { max_failures: 5, lockout: std::time::Duration::from_secs(3600) };
+/// 申請附的說明最長幾個字。/ The longest note a sign-up may carry.
+pub const NOTE_MAX_CHARS: usize = 300;
+
+fn code_error(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiError {
+    ApiError::new(status, json!({ "error": msg.into(), "code": code }))
+}
+
+/// 等待核准或被拒絕的帳號登入時的回應（密碼對了或 Google 驗過之後才說）。/ What a waiting or declined account
+/// hears at sign-in (only after the password or Google check passed).
+pub(crate) fn registration_refusal(r: &db::registrations::Registration) -> ApiError {
+    if r.pending() {
+        ApiError::new(StatusCode::FORBIDDEN, json!({ "detail": "Your account is waiting for an administrator to approve it.", "error": "Your account is waiting for an administrator to approve it.", "code": "registration_pending" }))
+    } else {
+        ApiError::new(StatusCode::FORBIDDEN, json!({ "detail": "An administrator declined this sign-up.", "error": "An administrator declined this sign-up.", "code": "registration_declined", "reason": r.reason }))
+    }
+}
+
+/// 有人申請帳號：稽核事件 + 通知每位管理員（站內與推播走同一條通知）。/ A sign-up request: an audit event and a
+/// notification to every administrator.
+pub(crate) async fn announce_request(state: &AppState, user: &db::users::User, method: &str) {
+    let how = if method == "google" { "with Google" } else { "with a password" };
+    state.gateway.event("registration", None, None, None, format!("{} asked for an account ({how})", user.username)).await;
+    state.webhooks.emit(
+        crate::webhooks::Event::new(crate::webhooks::Kind::UserRegistrationRequested).data(json!({ "user": user.username, "via": method })).link("/tunnels/admin/users"),
+    );
+    if let Ok(admins) = db::users::superuser_ids(&state.db).await {
+        state.hub.notify_users(admins, &json!({ "action": "REGISTRATION-REQUESTED", "username": user.username, "method": method, "details": format!("{} asked for an account", user.username) }));
+    }
+}
+
+/// login.views.Register：自己註冊（帳密）。第一位使用者成為 superuser、直接開通；之後看註冊模式：關閉 = 拒絕，
+/// 要核准 = 停用的帳號 + 申請（202），開放 = 直接開通。名稱、密碼照規則，同一個來源一小時最多 5 次。
+/// Self-registration with a password. The first user becomes the superuser and gets in directly; after that the mode
+/// decides: closed = refused, approval = a disabled account plus a request (202), open = active at once. The name and
+/// password follow the rules; at most 5 sign-ups an hour from one source.
+#[utoipa::path(post, path = "/api/auth/register", tag = "Login", request_body = super::schemas::RegisterRequest, responses(
+    (status = 201, description = "Created and active (the first account, or registration is open)", body = super::schemas::RegisterResponse),
+    (status = 202, description = "`status: pending`: waiting for an administrator", body = Object),
+    (status = 400, description = "Registration closed, a taken name ({username: [...]}), code = password_rule (+ rule, min, max)", body = super::schemas::ErrorBody),
+    (status = 429, description = "code = too_many_signups (5 an hour from one address) or too_many_pending (100 requests already waiting)", body = Object),
+))]
+async fn register(State(state): State<AppState>, meta: ClientMeta, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let body = body_object(&body);
-    let username = json_str(&body, "username").unwrap_or_default();
-    let password = json_str(&body, "password");
-    if username.trim().is_empty() {
+    let username = json_str(&body, "username").unwrap_or_default().trim().to_string();
+    if username.is_empty() {
         return Err(ApiError::bad_request("The given username must be set"));
     }
-    if !registration_allowed(&state).await? {
+    let first = db::users::count(&state.db).await? == 0;
+    let mode = registration_mode(&state).await?;
+    if mode == Registration::Closed {
         return Err(ApiError::bad_request("Registration is currently disabled."));
     }
-    let hash = match password {
-        Some(p) if !p.is_empty() => tokio::task::spawn_blocking(move || make_password(&p))
-            .await
-            .map_err(|e| ApiError::internal(e.to_string()))?,
-        _ => unusable_password(),
+    if crate::oidc::clean_username(&username).as_deref() != Some(username.as_str()) {
+        return Err(ApiError::field("username", "Use letters, digits and . @ + - _ only, at most 150."));
+    }
+    let password = json_str(&body, "password").unwrap_or_default();
+    if let Some(p) = crate::password_rules::problem(&password, &username, None) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            json!({ "error": p.message(), "detail": p.message(), "code": "password_rule", "rule": p.code(), "min": crate::password_rules::MIN_CHARS, "max": crate::password_rules::MAX_CHARS }),
+        ));
+    }
+    let email = match json_str(&body, "email").map(|e| e.trim().to_string()).filter(|e| !e.is_empty()) {
+        None => String::new(),
+        Some(e) => super::users::clean_email(&e).ok_or_else(|| ApiError::field("email", "Enter a valid email address."))?,
     };
-    let user = db::users::create(
-        &state.db,
-        NewUser { username: username.trim(), password_hash: &hash, email: "", first_name: "", last_name: "" },
-    )
-    .await
-    .map_err(|e| {
-        if is_unique_violation(&e) {
-            ApiError::bad_request("UNIQUE constraint failed: auth_user.username")
-        } else {
-            ApiError::from(e)
+    let note: String = json_str(&body, "note").unwrap_or_default().trim().chars().take(NOTE_MAX_CHARS).collect();
+    if db::users::by_username(&state.db, &username).await?.is_some() {
+        return Err(ApiError::field("username", "This name is taken."));
+    }
+    if !first {
+        if let Err(left) = state.signin_limits.begin(SIGNUP_KEY, meta.ip.as_deref(), SIGNUP_RULE) {
+            let mut e = code_error(StatusCode::TOO_MANY_REQUESTS, "too_many_signups", "Too many sign-ups from your address. Try again later.");
+            e.body["retry_after"] = json!(left.as_secs().max(1));
+            return Err(e);
         }
-    })?;
+        if mode == Registration::Approval && db::registrations::pending_count(&state.db).await? >= db::registrations::MAX_PENDING {
+            return Err(code_error(StatusCode::TOO_MANY_REQUESTS, "too_many_pending", "Too many sign-ups are waiting for an administrator. Try again later."));
+        }
+    }
+    let hash = tokio::task::spawn_blocking(move || make_password(&password)).await.map_err(|e| ApiError::internal(e.to_string()))?;
+    let user = db::users::create(&state.db, NewUser { username: &username, password_hash: &hash, email: &email, first_name: "", last_name: "" })
+        .await
+        .map_err(|e| if is_unique_violation(&e) { ApiError::field("username", "This name is taken.") } else { ApiError::from(e) })?;
+    if mode == Registration::Approval {
+        db::users::set_flags(&state.db, user.id, Some(false), None).await?;
+        db::registrations::create(&state.db, user.id, "password", &email, &note, meta.ip.as_deref()).await?;
+        announce_request(&state, &user, "password").await;
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(json!({ "status": "pending", "data": { "user": { "id": user.id, "username": user.username } }, "details": "Your account is waiting for an administrator to approve it." })),
+        ));
+    }
     state.webhooks.emit(
         crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": user.username, "via": "registration" })).link("/tunnels/admin/users"),
     );
@@ -468,7 +572,8 @@ pub async fn google_sign_in(state: &AppState, claims: GoogleClaims, meta: &Clien
             u
         }
         (None, None) => {
-            if !registration_allowed(state).await? {
+            let mode = registration_mode(state).await?;
+            if mode == Registration::Closed {
                 tracing::warn!(email, "[AUTH][GOOGLE] registration disabled");
                 return Err(google_error(
                     StatusCode::FORBIDDEN,
@@ -484,6 +589,16 @@ pub async fn google_sign_in(state: &AppState, claims: GoogleClaims, meta: &Clien
             )
             .await?;
             db::users::social_create(&state.db, u.id, "google", &claims.sub).await?;
+            // 要核准：帳號先停用、留一筆申請；之後用同一個 Google 帳號登入都說「等待核准」。
+            // Approval: the account starts disabled with a request; later Google sign-ins hear "waiting".
+            if mode == Registration::Approval {
+                db::users::set_flags(&state.db, u.id, Some(false), None).await?;
+                db::registrations::create(&state.db, u.id, "google", &email, "", meta.ip.as_deref()).await?;
+                announce_request(state, &u, "google").await;
+                tracing::info!(username = account, email, "[AUTH][GOOGLE] sign-up waiting for approval");
+                let r = db::registrations::get(&state.db, u.id).await?.ok_or_else(|| ApiError::internal("request vanished"))?;
+                return Err(registration_refusal(&r));
+            }
             tracing::info!(username = account, email, "[AUTH][GOOGLE] Created user");
             state.webhooks.emit(
                 crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": u.username, "via": "google" })).link("/tunnels/admin/users"),
@@ -505,6 +620,9 @@ pub async fn google_sign_in(state: &AppState, claims: GoogleClaims, meta: &Clien
     }
     if !user.is_active {
         sign_ins::record(state, user.id, meta, Attempt::failed("google", None, "inactive")).await;
+        if let Some(r) = db::registrations::get(&state.db, user.id).await? {
+            return Err(registration_refusal(&r));
+        }
         return Err(google_error(StatusCode::FORBIDDEN, "account_disabled", "This account is disabled. Contact an administrator.", json!({})));
     }
     // last_login 由 complete_login（無第二步）或 mfa_verify（有第二步）更新。/ last_login is touched by complete_login / mfa_verify.

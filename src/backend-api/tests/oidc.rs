@@ -240,8 +240,8 @@ async fn sso_sign_in_creates_finds_and_refuses() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!(r.json["providers"][0]["has_secret"], true, "an omitted secret is kept");
     assert_eq!(sign_in(&app, &idp, "corp-idp", json!({"sub": "u-5", "email": "carol@corp.example", "email_verified": true})).await.unwrap_err(), "sso_not_linked");
-    app.post("/api/site/settings", Some(&admin), json!({"allow_registration": true})).await;
-    let r = app.post("/api/auth/register", None, json!({"username": "dave", "password": "pw"})).await;
+    app.post("/api/site/settings", Some(&admin), json!({"allow_registration": true, "registration_approval": false})).await;
+    let r = app.post("/api/auth/register", None, json!({"username": "dave", "password": "dave-password"})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     sqlx::query("UPDATE auth_user SET email = 'Dave@Corp.example' WHERE username = 'dave'").execute(&app.state.db.write).await.unwrap();
     let dave = json!({"sub": "u-6", "email": "dave@corp.example", "email_verified": false});

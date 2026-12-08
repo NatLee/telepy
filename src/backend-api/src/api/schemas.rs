@@ -152,8 +152,14 @@ pub struct VerifyRequest {
 
 #[derive(ToSchema)]
 pub struct RegisterRequest {
+    /// Letters, digits and . @ + - _ (at most 150)
     pub username: String,
+    /// The password rules: at least 8 characters, not the name
     pub password: String,
+    /// Optional; shown to the administrator who approves it
+    pub email: Option<String>,
+    /// Optional, up to 300 characters: why you need an account
+    pub note: Option<String>,
 }
 
 #[derive(ToSchema)]

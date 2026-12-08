@@ -14,6 +14,7 @@ import { LanAlertNotice } from "@/components/network/LanAlertNotice";
 import { WebhookPausedNotice } from "@/components/webhooks/WebhookPausedNotice";
 import { TapiVisits } from "@/components/brand/TapiVisits";
 import { CarrierNotice } from "@/components/health/CarrierNotice";
+import { RegistrationNotice } from "@/components/users/RegistrationNotice";
 import { StepUpProvider } from "@/components/auth/StepUpProvider";
 import { CommandApprovalCenter, CommandApprovalsProvider } from "@/components/commands/CommandApprovals";
 import { FeatureOffNotice } from "@/components/access/FeatureOffNotice";
@@ -107,6 +108,8 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                 <WebhookPausedNotice />
                 {/* 裝置載體更新了或更新失敗（只有管理員收得到）。/ Device carriers updated or failed (admins only). */}
                 <CarrierNotice />
+                {/* 有人註冊、等核准（只有管理員收得到）。/ A sign-up waits for approval (admins only). */}
+                <RegistrationNotice />
                 {/* 等你核准的指令（任何頁面右下角）。/ Commands waiting for your approval, bottom right on any page. */}
                 <CommandApprovalCenter />
                 {/* Tapi 偶爾來串門子（彩蛋）。/ Tapi drops by now and then (easter eggs). */}

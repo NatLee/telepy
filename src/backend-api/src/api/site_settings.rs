@@ -42,7 +42,8 @@ struct FieldMeta {
 }
 
 const META: &[FieldMeta] = &[
-    FieldMeta { name: "allow_registration", kind: Kind::Bool, label: "Allow registration", description: "是否開放新帳號自行註冊。關閉時只有管理員能建立帳號。變更後立即生效。" },
+    FieldMeta { name: "allow_registration", kind: Kind::Bool, label: "Allow registration", description: "是否開放自行註冊（帳密或 Google）。關閉時只有管理員能建立帳號（使用者 → 新增使用者）。變更後立即生效。" },
+    FieldMeta { name: "registration_approval", kind: Kind::Bool, label: "Approve sign-ups first", description: "開放註冊時，新帳號要等管理員在使用者頁核准才能用；關掉 = 註冊完直接開通。" },
     FieldMeta { name: "valid_register_domains", kind: Kind::Domains(512), label: "Allowed Registration Email Domains", description: "允許用 Google 登入的 email 網域白名單,用逗號分隔(例如 gmail.com,mycorp.com);網域須完全相符,子網域要另外列出。只有這些網域的 Google 帳號能登入或註冊。留空則使用系統預設 gmail.com。變更後立即生效。" },
     FieldMeta { name: "remote_browser_session_idle_timeout", kind: Kind::Int, label: "Remote Browser Session Idle Timeout (seconds)", description: "閒置多久沒有心跳就自動關閉並回收該瀏覽器 session(秒),避免沒人用的 session 一直占用資源與目標機連線。你開著瀏覽器分頁時,伺服器每 20 秒會自動續命,所以正常使用不會被關;只有分頁關掉/斷線後才開始倒數。變更後即時生效。" },
     FieldMeta { name: "remote_browser_max_sessions", kind: Kind::Int, label: "Remote Browser Max Concurrent Sessions", description: "同時可存在的代理瀏覽器 session 數上限,用來控管資源。達到上限時,新的「開啟瀏覽器」會被拒絕並提示稍後再試。設 0 = 不限制。下次開啟瀏覽器時生效。" },
@@ -116,6 +117,7 @@ const META: &[FieldMeta] = &[
 fn values_json(s: &SiteSettings) -> Value {
     let mut m = Map::new();
     m.insert("allow_registration".into(), json!(s.allow_registration));
+    m.insert("registration_approval".into(), json!(s.registration_approval));
     m.insert("valid_register_domains".into(), json!(s.valid_register_domains));
     m.insert("remote_browser_session_idle_timeout".into(), json!(s.remote_browser_session_idle_timeout));
     m.insert("remote_browser_max_sessions".into(), json!(s.remote_browser_max_sessions));

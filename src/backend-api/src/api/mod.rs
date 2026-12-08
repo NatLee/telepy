@@ -38,6 +38,7 @@ pub mod oidc;
 pub mod passwords;
 pub mod personal_groups;
 pub mod recordings;
+pub mod registrations;
 pub mod terminal_detach;
 pub mod remote_browser;
 pub mod reverse_keys;

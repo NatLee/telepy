@@ -134,10 +134,24 @@ impl TestApp {
         self.state.config.log_root.join(telepy_server::db::audit_chain::ANCHORS_FILE)
     }
 
-    /// 註冊 + 登入，回 access token。/ Register and log in; returns the access token.
+    /// 建帳號（還沒有的話），不登入。第一個帳號是管理員。/ Create the account if missing, without signing in.
+    pub async fn create_user(&self, username: &str, password: &str) {
+        if telepy_server::db::users::by_username(&self.state.db, username).await.unwrap().is_none() {
+            let pw = password.to_string();
+            let hash = tokio::task::spawn_blocking(move || telepy_server::auth::password::make_password(&pw)).await.unwrap();
+            telepy_server::db::users::create(&self.state.db, telepy_server::db::users::NewUser { username, password_hash: &hash, email: "", first_name: "", last_name: "" })
+                .await
+                .unwrap();
+        }
+    }
+
+    /// 建帳號（還沒有的話）+ 登入，回 access token。帳號直接建在資料庫：註冊有模式、密碼規則與頻率上限，跟用這個
+    /// helper 的測試無關（註冊本身在 `tests/auth_api.rs` 測）。第一個帳號是管理員。
+    /// Create the account (if missing) and log in; returns the access token. The account goes straight into the
+    /// database: registration has modes, password rules and a rate limit that the tests using this helper don't care
+    /// about (registration itself is tested in `tests/auth_api.rs`). The first account is the administrator.
     pub async fn login(&self, username: &str, password: &str) -> String {
-        let r = self.post("/api/auth/register", None, serde_json::json!({"username": username, "password": password})).await;
-        assert!(r.status == StatusCode::CREATED || r.status == StatusCode::BAD_REQUEST, "register: {}", r.text);
+        self.create_user(username, password).await;
         let r = self.post("/api/auth/token", None, serde_json::json!({"username": username, "password": password})).await;
         assert_eq!(r.status, StatusCode::OK, "login: {}", r.text);
         r.json["access_token"].as_str().unwrap().to_string()

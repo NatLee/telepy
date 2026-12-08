@@ -9,6 +9,7 @@
  */
 import { parseSsoButtons, type SsoButton } from "./sso.ts";
 import { cliHost } from "./cliClient.ts";
+import { parseRegistrationMode, type RegistrationMode } from "./registration.ts";
 
 /** 一般 / 低調 / Tapi 版（Tapi 版每一頁有自己的場景，lib/tapiStage `sceneFor`）。/ Standard / discreet / Tapi (each page has its own Tapi scene, lib/tapiStage `sceneFor`). */
 export type SignInStyle = "standard" | "discreet" | "tapi";
@@ -41,10 +42,16 @@ export interface SignInLook {
     publicUrl: string | null;
     /** 單一登入按鈕（啟用的 OIDC 身分提供者）；null = 後端沒說（舊後端、網站設定頁組出來的）。/ SSO buttons; null = unknown. */
     sso: SsoButton[] | null;
+    /**
+     * 註冊：關閉 / 要核准 / 開放（登入頁要不要放「建立帳號」，註冊頁要不要給表單）；null = 後端沒說。
+     * Registration: closed / approval / open (whether the sign-in page offers "Create an account" and the sign-up page
+     * its form); null = the backend didn't say.
+     */
+    registration: RegistrationMode | null;
 }
 
 export const SIGNIN_STYLES: readonly SignInStyle[] = ["standard", "discreet", "tapi"];
-export const DEFAULT_LOOK: SignInLook = { style: "standard", oauthStyle: "standard", cliStyle: "standard", consentStyle: "standard", message: "", googleClientId: null, webHost: null, sshHost: null, publicUrl: null, sso: null };
+export const DEFAULT_LOOK: SignInLook = { style: "standard", oauthStyle: "standard", cliStyle: "standard", consentStyle: "standard", message: "", googleClientId: null, webHost: null, sshHost: null, publicUrl: null, sso: null, registration: null };
 /** 低調頁的句子：最多幾句、每句幾個字（跟後端一樣）。/ How many lines and characters per line (as the backend). */
 export const MESSAGE_LINES = 6;
 export const LINE_MAX = 80;
@@ -79,6 +86,7 @@ export function parseSignInLook(raw: unknown): SignInLook | null {
         sshHost: str(o.ssh_host ?? o.sshHost),
         publicUrl: str(o.public_url ?? o.publicUrl),
         sso: parseSsoButtons(o.sso),
+        registration: parseRegistrationMode(o.registration),
     };
 }
 

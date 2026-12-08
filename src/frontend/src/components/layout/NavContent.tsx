@@ -8,6 +8,7 @@ import { useAuth } from "@/lib/auth";
 import { hasFeature, type FeatureId } from "@/lib/features";
 import { ADMIN_AREAS, type AdminAreaId } from "@/lib/adminAreas";
 import { useCommandApprovals } from "@/components/commands/CommandApprovals";
+import { useRegisterQueue } from "@/hooks/useRegisterQueue";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { TranslationKey } from "@/locales/en";
@@ -29,6 +30,9 @@ interface NavLink {
     /** 子頁：在這區裡時展開在下面（側欄收合時不顯示，頁面上有分頁）。/ Sub-pages, shown below while inside the area (not when collapsed; the page has tabs). */
     children?: { key: TranslationKey; href: string }[];
 }
+
+/** 使用者頁（「使用者與權限」的第一頁）：等核准的註冊數掛在這裡。/ The Users page, where the waiting sign-ups count shows. */
+const USERS_HREF = "/tunnels/admin/users";
 
 /** 管理區每一區的圖示。/ The icon of each admin area. */
 const ADMIN_AREA_ICONS: Record<AdminAreaId, React.ReactNode> = {
@@ -182,6 +186,8 @@ export function NavContent({ onNavigate, className = "", collapsed = false }: Na
     const { user, logout } = useAuth();
     const { t } = useI18n();
     const approvals = useCommandApprovals();
+    // 等管理員核准的註冊數（只有管理員讀）。/ Sign-ups waiting for an administrator (read by admins only).
+    const signUps = useRegisterQueue(!!user?.is_superuser)?.pending ?? 0;
     const [prefsOpen, setPrefsOpen] = useState(false);
     const [prefsTab, setPrefsTab] = useState<PrefsTab | undefined>(undefined);
     // 別的頁要求打開某個分頁（`openPreferences`）。/ Another page asked for a tab (`openPreferences`).
@@ -213,7 +219,14 @@ export function NavContent({ onNavigate, className = "", collapsed = false }: Na
                         {section.links.map((link) => {
                             const active = isLinkActive(link, pathname);
                             // 等我核准的指令數。/ Commands waiting for my approval.
-                            const badge = link.href === "/tunnels/commands" && approvals.pending.length > 0 ? approvals.pending.length : null;
+                            // 使用者與權限：等核准的註冊數（展開時改掛在「使用者」子項上）。/ Users & access: waiting sign-ups (on the Users sub-item while expanded).
+                            const badge =
+                                link.href === "/tunnels/commands" && approvals.pending.length > 0
+                                    ? approvals.pending.length
+                                    : link.href === USERS_HREF && signUps > 0 && !(active && !collapsed && link.children)
+                                      ? signUps
+                                      : null;
+                            const badgeTitle = link.href === USERS_HREF ? t("registrations.navPill", { count: badge ?? 0 }) : t("commands.waitingPill", { count: badge ?? 0 });
                             const linkEl = (
                                 <Link
                                     key={link.key}
@@ -236,7 +249,7 @@ export function NavContent({ onNavigate, className = "", collapsed = false }: Na
                                     </span>
                                     {!collapsed && t(link.key)}
                                     {badge !== null && !collapsed && (
-                                        <span className="ml-auto rounded-sm bg-warning/15 px-1.5 text-xs leading-5 text-warning tabular-nums" title={t("commands.waitingPill", { count: badge })}>
+                                        <span className="ml-auto rounded-sm bg-warning/15 px-1.5 text-xs leading-5 text-warning tabular-nums" title={badgeTitle}>
                                             {badge}
                                         </span>
                                     )}
@@ -263,6 +276,11 @@ export function NavContent({ onNavigate, className = "", collapsed = false }: Na
                                                     )}
                                                 >
                                                     {t(c.key)}
+                                                    {c.href === USERS_HREF && signUps > 0 && (
+                                                        <span className="ml-auto rounded-sm bg-warning/15 px-1.5 text-xs leading-5 text-warning tabular-nums" title={t("registrations.navPill", { count: signUps })}>
+                                                            {signUps}
+                                                        </span>
+                                                    )}
                                                 </Link>
                                             );
                                         })}

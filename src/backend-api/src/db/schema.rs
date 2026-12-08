@@ -1267,6 +1267,24 @@ const TABLES: &[(&str, &str)] = &[
             "created_at" datetime NOT NULL
         )"#,
     ),
+    // Rust 自有：自己註冊、等管理員核准（或被拒絕）的帳號；核准就刪列，被拒絕的帳號留 7 天後跟帳號一起刪。
+    // Self-registered accounts waiting for an administrator (or declined): the row goes on approval; a declined
+    // account is kept 7 days, then deleted together with it.
+    (
+        "telepy_registration",
+        r#"CREATE TABLE "telepy_registration" (
+            "user_id" integer NOT NULL PRIMARY KEY,
+            "method" varchar(16) NOT NULL,
+            "email" varchar(254) NOT NULL DEFAULT '',
+            "note" varchar(300) NOT NULL DEFAULT '',
+            "ip" varchar(45) NULL,
+            "requested_at" datetime NOT NULL,
+            "status" varchar(16) NOT NULL DEFAULT 'pending',
+            "decided_by" integer NULL,
+            "decided_at" datetime NULL,
+            "reason" varchar(300) NOT NULL DEFAULT ''
+        )"#,
+    ),
 ];
 
 const INDEXES: &[&str] = &[
@@ -1612,6 +1630,8 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     // 登入後的授權（同意）頁 /oauth/authorize 的樣子（`telepy login` 的完成頁也跟著它）；以前一律是一般樣子。
     // The approval (consent) page's look, /oauth/authorize (telepy login's done page follows it); always standard before.
     ("site_settings_sitesettings", "signin_consent_style", "varchar(16) NOT NULL DEFAULT 'standard'"),
+    // 自己註冊的帳號要不要先經管理員核准（開放註冊時才有意義；新裝的預設要）。/ Whether self-registered accounts wait for approval.
+    ("site_settings_sitesettings", "registration_approval", "bool NOT NULL DEFAULT 1"),
     // 以前只能放在 .env 的伺服器設定；環境變數有設時仍然以它為準（`server_settings`）。
     // Server settings that used to live only in .env; a set environment variable still wins (`server_settings`).
     ("site_settings_sitesettings", "client_ip_hops", "varchar(8) NOT NULL DEFAULT 'auto'"),
@@ -1777,6 +1797,11 @@ pub const TUNNEL_TOKEN_NO_SCAN: &str = "2026-12-04-tunnel-token-no-scan";
 /// default are raised once; any other value an administrator chose is kept, and setting 64 again afterwards stays 64.
 pub const PROXY_CONNECTIONS_128: &str = "2026-12-04-proxy-connections-128";
 
+/// 註冊多了「要核准」（新欄位預設要）：已經開放註冊的站維持直接開通，升級不會突然改成要核准。
+/// Registration gained "needs approval" (the new column defaults to on): a site that already had registration open
+/// keeps activating sign-ups directly, so an upgrade doesn't quietly change it.
+pub const REGISTRATION_KEEPS_OPEN: &str = "2026-12-08-registration-keeps-open";
+
 async fn applied(pool: &SqlitePool, name: &str) -> sqlx::Result<bool> {
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_data_migration WHERE name = ?").bind(name).fetch_one(pool).await?;
     Ok(n > 0)
@@ -1796,7 +1821,20 @@ pub async fn run_data_migrations(pool: &SqlitePool) -> anyhow::Result<()> {
     roles_and_groups(pool).await?;
     api_call_hourly(pool).await?;
     tunnel_token_no_scan(pool).await?;
-    proxy_connections_128(pool).await
+    proxy_connections_128(pool).await?;
+    registration_keeps_open(pool).await
+}
+
+async fn registration_keeps_open(pool: &SqlitePool) -> anyhow::Result<()> {
+    if applied(pool, REGISTRATION_KEEPS_OPEN).await? {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    let kept = sqlx::query("UPDATE site_settings_sitesettings SET registration_approval = 0 WHERE allow_registration = 1").execute(&mut *tx).await?.rows_affected();
+    sqlx::query("INSERT INTO telepy_data_migration (name, applied_at) VALUES (?, ?)").bind(REGISTRATION_KEEPS_OPEN).bind(crate::util::now_db()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    tracing::debug!(kept, "data migration: open registration stays open (no approval) after the upgrade");
+    Ok(())
 }
 
 async fn proxy_connections_128(pool: &SqlitePool) -> anyhow::Result<()> {

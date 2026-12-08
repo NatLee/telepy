@@ -6,7 +6,7 @@ Administrators look after accounts under **Users & access → Users**. Everyone 
 
 Telepy doesn't send email. When someone needs a link to set up their account or to get back in, Telepy shows it to the administrator, who passes it on through whatever already works: a chat message, a phone call, or a walk over to their desk.
 
-This page covers accounts and their passwords: adding someone new, changing your own password, setting a first one on an account that has none, and getting someone back in when they can't sign in.
+This page covers accounts and their passwords: adding someone new, letting people sign up themselves, changing your own password, setting a first one on an account that has none, and getting someone back in when they can't sign in.
 
 ## Creating accounts
 
@@ -63,6 +63,46 @@ docker compose exec backend telepy-server create-user alice --email alice@exampl
 - `--admin` makes the account an administrator.
 
 Roles and groups are set in the web app afterwards. Without `PUBLIC_URL`, the link is printed without Telepy's address in front, as with `reset-password` below.
+
+## Signing up
+
+People can also ask for an account themselves. Whether they may is one choice under **Site settings → Registration & keys → Registration**:
+
+| Registration | What happens |
+| --- | --- |
+| **Closed** | Nobody signs up. The sign-in page has no **Create an account** link, and a first Google sign-in doesn't create an account. Administrators still create accounts as above. |
+| **Requires approval** | People sign up, but the account can't be used until an administrator approves it. |
+| **Open** | The account works as soon as it's made. It starts without roles or groups. |
+
+A new server starts with **Requires approval**. A server whose registration was already open before the upgrade stays **Open**, so upgrading changes nothing for it. The very first account on a fresh server is always made directly, since somebody has to be the administrator.
+
+Google sign-in follows the same choice. A first Google sign-in from an allowed domain is turned away while registration is closed, creates an account straight away while it's open, and with approval files a request like the sign-up page does; the person is told their account is waiting. Single sign-on providers aren't affected: each has its own **Create an account on first sign-in** switch (see [**Single sign-on**](./sso.md)).
+
+### The sign-up page
+
+While registration is open or requires approval, the sign-in page shows **Create an account** under the form, in every sign-in look. The sign-up page asks for:
+
+- **Username**: the same rules as an account an administrator makes (letters, digits and `. @ + - _`, at most 150 characters). The page explains them only once you type something it can't take.
+- **Password**, twice, following the usual three rules (see [Changing your password](#changing-your-password)).
+- **Email**: optional. Administrators see it; Telepy doesn't send mail to it.
+- **Why do you need an account?**: optional, at most 300 characters, and only asked when an administrator approves sign-ups.
+
+With approval the button is **Send request**, and the page then says an administrator will review it. When registration is open it's **Create account**, followed by **Sign in** with the name already filled in.
+
+One address can sign up at most 5 times an hour, and at most 100 requests can wait at once. Past either limit the page asks them to try again later; a hundred strangers in the queue is a different conversation anyway.
+
+Telepy doesn't email anyone when a request is decided. Until then, signing in with the right password says the account is waiting for approval; after a decline, it says the sign-up was declined, with the administrator's reason if there is one. A wrong password gets the usual answer, so the sign-in page doesn't tell a stranger which names have a request.
+
+### Approving and declining
+
+Requests wait at the top of **Users & access → Users** under **Waiting for approval**, newest first: the name, password or Google, the email, the note, when they asked and from which address. The sidebar counts them, and every administrator gets a notice when a new one arrives. For a chat channel, subscribe a site webhook to **Sign-up waiting for approval** (see [**Webhooks**](./webhooks.md)).
+
+- **Approve** offers the same choices as **New user**: **Administrator**, **Roles** and **Groups**. The account can sign in right away. A self-made account never gets roles or groups on its own, only the ones you pick here or later under **Manage**. With two-step sign-in, Telepy asks for your passkey or code first.
+- **Decline** takes an optional reason of up to 300 characters, which the person sees when they sign in with the right password.
+
+Declined requests fold into one line under the queue that opens to who declined them and when. The account and its request are deleted 7 days after the decision. Until then the account stays disabled and its name stays taken. In the user list, these accounts show **Waiting for approval** or **Declined** instead of a status.
+
+When two administrators decide on the same request, the first one counts. The second is told someone else already did and the list refreshes.
 
 ## Changing your password
 
@@ -203,5 +243,6 @@ Every step appears in the admin **Audit log**:
 | **Temporary password** | An administrator set one, and whether two-step sign-in was removed |
 | **Account created** | An administrator or `telepy-server create-user` made an account, with how it signs in first and its roles and groups |
 | **Google linked** | An account made for Google signed in with Google for the first time |
+| **Sign-up** | Someone asked for an account (with a password or Google) while sign-ups need approval, and an administrator approved it (with its roles and groups) or declined it (with the reason) |
 
 When the server command did it, the entry names `telepy-server` instead of an administrator. A temporary password also leaves a warning in the backend's log.

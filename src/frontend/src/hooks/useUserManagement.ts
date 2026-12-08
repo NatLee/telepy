@@ -25,6 +25,8 @@ export interface ManagedUser {
     provisioned_by?: string | null;
     /** 管理員建的帳號還在等第一次登入：Google 邀請或設定連結（舊後端沒有）。/ An admin-made account still waiting for its first sign-in. */
     sign_in_pending?: SignInPending;
+    /** 自己註冊的帳號：等管理員核准 / 被拒絕（7 天後刪掉）；其他 = null（舊後端沒有）。/ A sign-up waiting or declined. */
+    registration?: "pending" | "declined" | null;
 }
 
 export interface ManagedUserPatch {

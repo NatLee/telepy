@@ -18,8 +18,8 @@ fn claims(token: &str) -> Claims {
 }
 
 async fn login(app: &common::TestApp, username: &str) -> (String, String) {
-    let r = app.post("/api/auth/register", None, json!({"username": username, "password": "pw"})).await;
-    assert!(r.status == StatusCode::CREATED || r.status == StatusCode::BAD_REQUEST, "{}", r.text);
+    // 帳號直接建（`common::login` 的做法）；註冊本身在 tests/registration.rs 測。/ Create directly, as `common::login` does.
+    app.create_user(username, "pw").await;
     let r = app.post("/api/auth/token", None, json!({"username": username, "password": "pw"})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     (r.json["access_token"].as_str().unwrap().to_string(), r.json["refresh_token"].as_str().unwrap().to_string())

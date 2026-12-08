@@ -7,6 +7,7 @@
  * Shared by the normal sign-in page and the OAuth sign-in page; the page supplies the frame, title and intro.
  */
 import React from "react";
+import Link from "next/link";
 import { ArrowLeft, ArrowRight, Building2, KeyRound, ShieldCheck } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -16,7 +17,8 @@ import { AuthDivider, AuthHeading, AuthSpinner } from "@/components/auth/AuthShe
 import { GoogleSignIn } from "@/components/auth/GoogleSignIn";
 import { PasswordInput } from "@/components/auth/PasswordInput";
 import { safeNextPath, useLoginPage } from "@/hooks/useLoginPage";
-import { useGoogleClientId, useSsoButtons } from "@/hooks/useSignInLook";
+import { useGoogleClientId, useRegistrationMode, useSsoButtons } from "@/hooks/useSignInLook";
+import { offersSignUp } from "@/lib/registration";
 import { ssoStartUrl, type SsoButton } from "@/lib/sso";
 import { useI18n } from "@/lib/i18n";
 import { passkeySupported } from "@/lib/webauthn";
@@ -28,6 +30,11 @@ export interface LoginFormProps {
     /** 標題上方（兩個步驟都顯示），例如要求連接的應用程式。/ Shown above the heading in both steps. */
     intro?: React.ReactNode;
     googleText?: "signin_with" | "continue_with";
+    /**
+     * 註冊要核准或開放時，下面放一行「建立帳號」（只有一般登入頁；應用程式的 OAuth 登入頁不放）。
+     * A quiet "Create an account" line below while registration takes sign-ups (the sign-in page only, not the OAuth one).
+     */
+    signUp?: boolean;
 }
 
 type LoginPage = ReturnType<typeof useLoginPage>;
@@ -128,6 +135,7 @@ export function LoginFormView({
     description,
     intro,
     googleText,
+    signUp = false,
     state,
     actions,
     preview = false,
@@ -135,6 +143,7 @@ export function LoginFormView({
     const { username, setUsername, password, setPassword, isSubmitting, googleClientId, sso, ssoLeaving, setSsoLeaving, passkeyAvailable, mfa, mfaMethod, setMfaMethod, mfaCode, setMfaCode, notice } = state;
     const { handleSubmit, signInWithPasskey, submitMfaCode, verifyWithPasskey, cancelMfa } = actions;
     const { t } = useI18n();
+    const registration = useRegistrationMode();
 
     return (
         <>
@@ -295,6 +304,20 @@ export function LoginFormView({
                         </div>
                     )}
                 </div>
+            )}
+
+            {/* 開放註冊（或要核准）時的一行小字；第二步時藏起來。/ One quiet line while sign-ups are taken; hidden during the second step. */}
+            {signUp && offersSignUp(registration) && (
+                <p className={cn("mt-6 text-center text-sm text-muted-foreground", mfa && "hidden")}>
+                    {t("signUp.prompt")}{" "}
+                    {preview ? (
+                        <span className="text-foreground underline underline-offset-2">{t("signUp.link")}</span>
+                    ) : (
+                        <Link href="/register" prefetch={false} className="text-foreground underline underline-offset-2 hover:text-primary">
+                            {t("signUp.link")}
+                        </Link>
+                    )}
+                </p>
             )}
         </>
     );

@@ -275,7 +275,7 @@ async fn update_settings(State(state): State<AppState>, AuthUser(user): AuthUser
     Ok(Json(settings_json(&state, &s).await?))
 }
 
-fn managed_user_json(u: &User, language: Option<&str>, mfa_enabled: bool, tz: i32) -> Value {
+pub(crate) fn managed_user_json(u: &User, language: Option<&str>, mfa_enabled: bool, tz: i32) -> Value {
     json!({
         "id": u.id,
         "username": u.username,
@@ -299,6 +299,7 @@ async fn list_users(State(state): State<AppState>, AuthUser(me): AuthUser) -> Ap
     let mfa = db::mfa::users_with_mfa(&state.db).await?;
     let scim = db::scim::managers(&state.db).await?;
     let invites = db::passwords::google_invites(&state.db).await?;
+    let requests = db::registrations::statuses(&state.db).await?;
     let links = db::passwords::live_link_users(&state.db).await?;
     let tz = state.config.tz_offset_minutes;
     Ok(Json(json!({
@@ -307,6 +308,8 @@ async fn list_users(State(state): State<AppState>, AuthUser(me): AuthUser) -> Ap
             let mut v = managed_user_json(u, langs.get(&u.id).and_then(|l| l.as_deref()), mfa.contains(&u.id), tz);
             v["provisioned_by"] = json!(scim.get(&u.id));
             v["sign_in_pending"] = sign_in_pending(u, invites.get(&u.id), links.contains(&u.id));
+            // 自己註冊的申請：pending（等核准）/ declined（7 天後刪）。/ A sign-up request: pending or declined.
+            v["registration"] = json!(requests.get(&u.id));
             v
         }).collect::<Vec<_>>()
     })))
@@ -340,6 +343,61 @@ fn parse_ids(body: &Value, key: &str) -> ApiResult<Vec<i64>> {
         None | Some(Value::Null) => Ok(Vec::new()),
         Some(Value::Array(a)) if a.len() <= 100 => a.iter().map(|v| v.as_i64().ok_or_else(|| ApiError::field(key, "Must be a list of ids."))).collect(),
         Some(_) => Err(ApiError::field(key, "Must be a list of at most 100 ids.")),
+    }
+}
+
+/// 新帳號一開始就加入的角色（功能權限）與管理員維護的群組（通道分享）：建立帳號與核准註冊共用。
+/// The roles (feature permissions) and admin-kept groups (tunnel sharing) a new account starts in: shared by creating
+/// an account and approving a sign-up.
+pub(crate) struct Memberships {
+    roles: Vec<i64>,
+    groups: Vec<i64>,
+    role_names: std::collections::HashMap<i64, String>,
+    group_names: std::collections::HashMap<i64, String>,
+}
+
+impl Memberships {
+    pub(crate) async fn parse(state: &AppState, body: &Value) -> ApiResult<Self> {
+        let roles = parse_ids(body, "roles")?;
+        let groups = parse_ids(body, "groups")?;
+        let role_names: std::collections::HashMap<i64, String> = db::features::groups(&state.db).await?.into_iter().map(|g| (g.id, g.name.clone())).collect();
+        let group_names: std::collections::HashMap<i64, String> = db::features::share_groups(&state.db).await?.into_iter().map(|g| (g.id, g.label().to_string())).collect();
+        if roles.iter().any(|id| !role_names.contains_key(id)) {
+            return Err(ApiError::field("roles", "One of these roles doesn't exist."));
+        }
+        if groups.iter().any(|id| !group_names.contains_key(id)) {
+            return Err(ApiError::field("groups", "One of these groups doesn't exist."));
+        }
+        Ok(Self { roles, groups, role_names, group_names })
+    }
+
+    /// 事件文字的尾巴：`; roles "ops"; groups "sre"`。/ The event text's tail.
+    pub(crate) fn describe(&self) -> String {
+        let names = |ids: &[i64], m: &std::collections::HashMap<i64, String>| ids.iter().filter_map(|id| m.get(id).map(|n| format!("\"{n}\""))).collect::<Vec<_>>().join(", ");
+        let mut out = String::new();
+        if !self.roles.is_empty() {
+            out += &format!("; roles {}", names(&self.roles, &self.role_names));
+        }
+        if !self.groups.is_empty() {
+            out += &format!("; groups {}", names(&self.groups, &self.group_names));
+        }
+        out
+    }
+
+    /// 加入，寫一筆 `kind` 事件；角色變了要重算功能權限，群組變了要對一次分享。/ Join, write the event, follow up.
+    pub(crate) async fn apply(&self, state: &AppState, me: &User, user_id: i64, kind: &str, message: String) -> ApiResult<()> {
+        for id in self.roles.iter().chain(&self.groups) {
+            db::features::apply_delta(&state.db, *id, &[user_id], &[]).await?;
+        }
+        if self.roles.is_empty() {
+            state.gateway.event(kind, None, None, None, message).await;
+        } else {
+            super::access::after_write(state, me, kind, message).await;
+        }
+        if !self.groups.is_empty() {
+            crate::group_shares::reconcile(state, &std::collections::HashMap::new()).await?;
+        }
+        Ok(())
     }
 }
 
@@ -394,16 +452,7 @@ async fn create_user(State(state): State<AppState>, AuthUser(me): AuthUser, head
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err(ApiError::field("is_superuser", "Must be true or false.")),
     };
-    let roles = parse_ids(&body, "roles")?;
-    let groups = parse_ids(&body, "groups")?;
-    let known_roles: std::collections::HashMap<i64, String> = db::features::groups(&state.db).await?.into_iter().map(|g| (g.id, g.name.clone())).collect();
-    let known_groups: std::collections::HashMap<i64, String> = db::features::share_groups(&state.db).await?.into_iter().map(|g| (g.id, g.label().to_string())).collect();
-    if roles.iter().any(|id| !known_roles.contains_key(id)) {
-        return Err(ApiError::field("roles", "One of these roles doesn't exist."));
-    }
-    if groups.iter().any(|id| !known_groups.contains_key(id)) {
-        return Err(ApiError::field("groups", "One of these groups doesn't exist."));
-    }
+    let joins = Memberships::parse(&state, &body).await?;
     // 第一次登入的方式要真的能用：這就是「每個帳號都有登入方式」。/ The first way in must work: every account has one.
     let link_secs = match first {
         FirstSignIn::Link => match body.get("expires_in") {
@@ -483,29 +532,8 @@ async fn create_user(State(state): State<AppState>, AuthUser(me): AuthUser, head
         }
     };
     // 角色（功能權限）與群組（通道分享）。/ Roles (feature permissions) and groups (tunnel sharing).
-    for id in &roles {
-        db::features::apply_delta(&state.db, *id, &[user.id], &[]).await?;
-    }
-    for id in &groups {
-        db::features::apply_delta(&state.db, *id, &[user.id], &[]).await?;
-    }
-    let names = |ids: &[i64], m: &std::collections::HashMap<i64, String>| ids.iter().filter_map(|id| m.get(id).map(|n| format!("\"{n}\""))).collect::<Vec<_>>().join(", ");
-    let mut msg = format!("{} created {}{} (signs in with {how}", me.username, if is_superuser { "the administrator " } else { "" }, user.username);
-    if !roles.is_empty() {
-        msg += &format!("; roles {}", names(&roles, &known_roles));
-    }
-    if !groups.is_empty() {
-        msg += &format!("; groups {}", names(&groups, &known_groups));
-    }
-    msg += ")";
-    if !roles.is_empty() {
-        super::access::after_write(&state, &me, "user_created", msg.clone()).await;
-    } else {
-        state.gateway.event("user_created", None, None, None, msg.clone()).await;
-    }
-    if !groups.is_empty() {
-        crate::group_shares::reconcile(&state, &std::collections::HashMap::new()).await?;
-    }
+    let msg = format!("{} created {}{} (signs in with {how}{})", me.username, if is_superuser { "the administrator " } else { "" }, user.username, joins.describe());
+    joins.apply(&state, &me, user.id, "user_created", msg).await?;
     state.webhooks.emit(
         crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": user.username, "via": "admin", "by": me.username })).link("/tunnels/admin/users"),
     );
