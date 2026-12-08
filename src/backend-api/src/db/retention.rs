@@ -55,6 +55,8 @@ pub async fn purge(db: &Db) -> sqlx::Result<u64> {
     deleted += super::passwords::purge_links(db, &db_time(chrono::Utc::now() - chrono::Duration::days(30))).await?;
     // 被拒絕超過 7 天的註冊申請：帳號一起刪。/ Sign-ups declined more than 7 days ago go with their accounts.
     deleted += super::registrations::purge_declined(db, &db_time(chrono::Utc::now() - chrono::Duration::days(super::registrations::DECLINED_KEEP_DAYS))).await?;
+    // 還在等的註冊申請：申請留著，來源位址過了保留期就清掉。/ Sign-ups still waiting keep their place, not their address.
+    deleted += super::registrations::forget_addresses(db, &cutoff).await?;
     // 委派 token 的呼叫紀錄（帶 IP）：90 天，連同已刪除使用者的列。/ The token call log (with IPs): 90 days, plus deleted users' rows.
     let caps = super::settings::get_solo(db).await?.api_call_caps();
     deleted += super::api_calls::purge(db, &cutoff, caps).await?;
@@ -102,6 +104,31 @@ mod tests {
             let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {t}")).fetch_one(&db.read).await.unwrap();
             assert_eq!(n, 1, "{t}");
         }
+        assert_eq!(purge(&db).await.unwrap(), 0);
+    }
+
+    /// 等太久的註冊申請：申請還在，來源位址沒了；新的申請不動。
+    /// A sign-up that waited past the retention period is still there, without its address; a recent one is untouched.
+    #[tokio::test]
+    async fn a_sign_up_left_waiting_loses_its_address_not_its_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("db.sqlite3")).await.unwrap();
+        super::super::schema::ensure_schema(&db.write).await.unwrap();
+        let new = |name| super::super::users::NewUser { username: name, password_hash: "!none", email: "", first_name: "", last_name: "" };
+        super::super::users::create(&db, new("root")).await.unwrap();
+        let old = super::super::registrations::create_account(&db, new("old"), "password", None, "still here", Some("198.51.100.7")).await.unwrap();
+        let recent = super::super::registrations::create_account(&db, new("recent"), "password", None, "", Some("198.51.100.8")).await.unwrap();
+        sqlx::query("UPDATE telepy_registration SET requested_at = ? WHERE user_id = ?")
+            .bind(db_time(chrono::Utc::now() - chrono::Duration::days(IP_RETENTION_DAYS + 1)))
+            .bind(old.id)
+            .execute(&db.write)
+            .await
+            .unwrap();
+        assert_eq!(purge(&db).await.unwrap(), 1);
+        let get = |id| super::super::registrations::get(&db, id);
+        let r = get(old.id).await.unwrap().unwrap();
+        assert_eq!((r.ip.as_deref(), r.pending(), r.note.as_str()), (None, true, "still here"));
+        assert_eq!(get(recent.id).await.unwrap().unwrap().ip.as_deref(), Some("198.51.100.8"));
         assert_eq!(purge(&db).await.unwrap(), 0);
     }
 }

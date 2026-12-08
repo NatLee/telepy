@@ -538,12 +538,12 @@ async fn create_user(State(state): State<AppState>, AuthUser(me): AuthUser, dele
     };
     let first_name = crate::util::json_str(&body, "first_name").map(|s| s.trim().chars().take(150).collect::<String>()).unwrap_or_default();
     let last_name = crate::util::json_str(&body, "last_name").map(|s| s.trim().chars().take(150).collect::<String>()).unwrap_or_default();
-    let user = db::users::create(
-        &state.db,
-        db::users::NewUser { username: &username, password_hash: &hash, email: email.as_deref().unwrap_or(""), first_name: &first_name, last_name: &last_name },
-    )
-    .await
-    .map_err(|e| if crate::error::is_unique_violation(&e) { ApiError::field("username", "An account with this name already exists.") } else { ApiError::from(e) })?;
+    let new = db::users::NewUser { username: &username, password_hash: &hash, email: email.as_deref().unwrap_or(""), first_name: &first_name, last_name: &last_name };
+    // 臨時密碼的帳號連同「先換密碼」的待辦一起建立（待辦也是 7 天期限的起點）。
+    // An account with a temporary password is created together with its "replace it first" to-do, which is also
+    // where the 7 days count from.
+    let created = if matches!(first, FirstSignIn::Temporary) { db::passwords::create_account_with_temporary(&state.db, new, Some(me.id)).await } else { db::users::create(&state.db, new).await };
+    let user = created.map_err(|e| if crate::error::is_unique_violation(&e) { ApiError::field("username", "An account with this name already exists.") } else { ApiError::from(e) })?;
     if is_superuser {
         db::users::set_flags(&state.db, user.id, None, Some(true)).await?;
     }
@@ -562,7 +562,6 @@ async fn create_user(State(state): State<AppState>, AuthUser(me): AuthUser, dele
             "Google"
         }
         FirstSignIn::Temporary => {
-            db::passwords::set_pending(&state.db, user.id, db::passwords::Pending { must_change_password: true, reenroll_factor: false }, Some(me.id)).await?;
             state.mfa.pending.invalidate_all();
             out["temporary"] = json!(true);
             // 臨時密碼的期限（跟重設時一樣，`api::passwords::TEMPORARY_PASSWORD_DAYS`）。/ When the temporary password ends.

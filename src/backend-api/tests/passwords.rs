@@ -300,6 +300,54 @@ async fn a_temporary_password_removes_two_step_sign_in_and_the_person_must_repla
 /// A temporary password not replaced within 7 days stops signing in: "expired" is said only after the right password
 /// (a wrong one is the usual 401), the administrator's window shows the end and that it ran out, and an expired one is
 /// not a way in; another temporary password, or a reset link, lets them back in.
+/// 換密碼是一個交易：寫到一半失敗，什麼都不變——連結還能用、原本的密碼與第二因素還在、沒有半個帳號。
+/// A password change is one transaction: when it fails halfway nothing has changed. The link still works, the old
+/// password and the second factor are still there, and no half-made account is left.
+#[tokio::test]
+async fn a_password_write_that_fails_halfway_changes_nothing() {
+    let app = common::spawn().await;
+    let (admin, bob_web) = app.admin_and_user("root", "bob").await;
+    let bob = uid(&app, "bob").await;
+    enable_totp(&app, &bob_web).await;
+    let w = &app.state.db.write;
+
+    // 連結：密碼寫不進去，連結沒有被用掉。/ A link: the password can't be written, so the link was not used up.
+    let r = app.post(&format!("/api/user/users/{bob}/password-link"), Some(&admin), json!({"sign_out": false})).await;
+    let link = link_token(&r.json);
+    sqlx::query("CREATE TRIGGER no_passwords BEFORE UPDATE OF password ON auth_user BEGIN SELECT RAISE(ABORT, 'no passwords today'); END").execute(w).await.unwrap();
+    let r = app.post("/api/auth/password-link/redeem", None, json!({"token": link, "password": "bob's new password"})).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", r.text);
+    let r = app.post("/api/auth/password-link/check", None, json!({"token": link})).await;
+    assert_eq!((r.status, r.json["username"].as_str()), (StatusCode::OK, Some("bob")), "the link is still good: {}", r.text);
+    // 本人換密碼也一樣：舊連結沒有被作廢。/ The same for the person's own change: the older link was not revoked.
+    let r = app.post("/api/auth/password", Some(&bob_web), json!({"current_password": "pw", "new_password": "another new password"})).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", r.text);
+    assert_eq!(app.post("/api/auth/password-link/check", None, json!({"token": link})).await.status, StatusCode::OK);
+    sqlx::query("DROP TRIGGER no_passwords").execute(w).await.unwrap();
+    let r = app.post("/api/auth/password-link/redeem", None, json!({"token": link, "password": "bob's new password"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+
+    // 臨時密碼：待辦寫不進去 → 密碼沒換、第二因素還在。
+    // A temporary password: its to-do can't be written, so the password is unchanged and two-step sign-in is still on.
+    sqlx::query("CREATE TRIGGER no_todo BEFORE INSERT ON telepy_account_pending BEGIN SELECT RAISE(ABORT, 'no to-dos today'); END").execute(w).await.unwrap();
+    let r = app.post(&format!("/api/user/users/{bob}/temporary-password"), Some(&admin), json!({"password": "Temp-4821-pass"})).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", r.text);
+    assert_eq!(sign_in(&app, "bob", "Temp-4821-pass").await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(sign_in(&app, "bob", "bob's new password").await.json["mfa_required"], true, "the factor was not removed");
+    let st = app.get(&format!("/api/user/users/{bob}/password"), Some(&admin)).await.json;
+    assert_eq!((st["second_factor"].as_bool(), st["pending"]["password"].as_bool()), (Some(true), Some(false)), "{st}");
+
+    // 新帳號配臨時密碼：待辦寫不進去 → 沒有帳號。/ A new account with a temporary password: no to-do, no account.
+    let r = app.post("/api/user/users", Some(&admin), json!({"username": "carl", "sign_in": "temporary", "password": "Temp-4821-pass"})).await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", r.text);
+    assert!(db::users::by_username(&app.state.db, "carl").await.unwrap().is_none(), "no account without its to-do");
+    sqlx::query("DROP TRIGGER no_todo").execute(w).await.unwrap();
+    let r = app.post("/api/user/users", Some(&admin), json!({"username": "carl", "sign_in": "temporary", "password": "Temp-4821-pass"})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let web = token_for(&app, "carl", "Temp-4821-pass").await;
+    assert_eq!(app.get("/api/auth/user/profile", Some(&web)).await.json["mfa_missing"], json!(["password"]));
+}
+
 #[tokio::test]
 async fn a_temporary_password_stops_working_after_seven_days() {
     let app = common::spawn().await;

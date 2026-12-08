@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use sqlx::FromRow;
+use sqlx::{FromRow, SqliteConnection};
 
 use super::Db;
 use crate::util::now_db;
@@ -79,25 +79,88 @@ pub async fn live_link(db: &Db, user_id: i64) -> sqlx::Result<Option<LinkRow>> {
 
 /// 撤銷這個帳號所有還沒用掉的連結，回傳撤了幾條（過期的也算進去，無妨）。/ Revoke the account's unused links.
 pub async fn revoke_links(db: &Db, user_id: i64) -> sqlx::Result<u64> {
+    let mut conn = db.write.acquire().await?;
+    revoke_links_on(&mut conn, user_id).await
+}
+
+async fn revoke_links_on(conn: &mut SqliteConnection, user_id: i64) -> sqlx::Result<u64> {
     Ok(sqlx::query(&format!("UPDATE {LINK} SET revoked_at = ? WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL"))
         .bind(now_db())
         .bind(user_id)
-        .execute(&db.write)
+        .execute(&mut *conn)
         .await?
         .rows_affected())
 }
 
-/// 用掉一條連結（compare-and-set：同時兩個請求只有一個成功）。/ Use a link up; only one of two racing requests wins.
-pub async fn use_link(db: &Db, id: i64) -> sqlx::Result<bool> {
+// ---------------------------------------------------------------- 換密碼：一次寫完 / password writes, all or nothing
+//
+// 換密碼從來不只是一個 UPDATE：連結要作廢、「先換密碼」的待辦要結束、臨時密碼還要清掉第二因素並記下待辦。這些分開寫的話，
+// 中間斷掉（磁碟滿、程序被殺）會留下半套：連結用掉了密碼卻沒換；或是臨時密碼已經生效，卻沒有「一定要換」也沒有期限。
+// 所以每一種換法都是一個交易。
+// Changing a password is never one UPDATE: a link is used up, the "replace it first" to-do ends, a temporary password
+// also clears the second factors and files that to-do. Written separately, a stop in between (a full disk, a killed
+// process) left half of it: a spent link and the old password, or a temporary password in force with neither "must be
+// replaced" nor an end date. So each way of changing it is one transaction.
+
+/// 用連結換密碼：用掉連結（compare-and-set：同時兩個請求只有一個成功）、寫新密碼、結束「先換密碼」。連結已經不能用
+/// （用過、撤銷、過期）= None，什麼都沒寫；否則回傳有沒有結束一項待辦。
+/// Redeem a link: use it up (compare-and-set, so one of two racing requests wins), write the password, end "replace it
+/// first". None when the link is no longer usable (nothing written); otherwise whether a to-do ended.
+pub async fn redeem_link(db: &Db, link_id: i64, user_id: i64, password_hash: &str) -> sqlx::Result<Option<bool>> {
     let now = now_db();
-    Ok(sqlx::query(&format!("UPDATE {LINK} SET used_at = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?"))
+    let mut tx = db.write.begin().await?;
+    let used = sqlx::query(&format!("UPDATE {LINK} SET used_at = ? WHERE id = ? AND user_id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?"))
         .bind(&now)
-        .bind(id)
+        .bind(link_id)
+        .bind(user_id)
         .bind(&now)
-        .execute(&db.write)
+        .execute(&mut *tx)
         .await?
-        .rows_affected()
-        == 1)
+        .rows_affected();
+    if used != 1 {
+        return Ok(None);
+    }
+    super::users::set_password_on(&mut tx, user_id, password_hash).await?;
+    let cleared = clear_pending_on(&mut tx, user_id, true, false).await?;
+    tx.commit().await?;
+    Ok(Some(cleared))
+}
+
+/// 本人換密碼：寫新密碼、舊的重設連結作廢、結束「先換密碼」。回傳有沒有結束一項待辦。
+/// The person changes their own password: write it, revoke older reset links, end "replace it first". Returns whether
+/// a to-do ended.
+pub async fn change_password(db: &Db, user_id: i64, password_hash: &str) -> sqlx::Result<bool> {
+    let mut tx = db.write.begin().await?;
+    super::users::set_password_on(&mut tx, user_id, password_hash).await?;
+    revoke_links_on(&mut tx, user_id).await?;
+    let cleared = clear_pending_on(&mut tx, user_id, true, false).await?;
+    tx.commit().await?;
+    Ok(cleared)
+}
+
+/// 臨時密碼：寫密碼、清掉所有第二因素、連結作廢、記下待辦（先換密碼；`reenroll_factor` = 原本有第二因素，換完要重設）。
+/// 待辦列的 `set_at` 也是 7 天期限的起點，所以它跟密碼一定同時出現。
+/// A temporary password: write it, clear every second factor, revoke links, file the to-do (replace it first;
+/// `reenroll_factor` = the account had a second factor and sets one up again afterwards). The to-do's `set_at` is also
+/// where the 7 days count from, so it never exists without the password or the other way round.
+pub async fn set_temporary_password(db: &Db, user_id: i64, password_hash: &str, reenroll_factor: bool, set_by: Option<i64>) -> sqlx::Result<()> {
+    let mut tx = db.write.begin().await?;
+    super::users::set_password_on(&mut tx, user_id, password_hash).await?;
+    super::mfa::reset_on(&mut tx, user_id).await?;
+    revoke_links_on(&mut tx, user_id).await?;
+    set_pending_on(&mut tx, user_id, Pending { must_change_password: true, reenroll_factor }, set_by).await?;
+    tx.commit().await
+}
+
+/// 管理員建立一個用臨時密碼登入的帳號：帳號與「先換密碼」的待辦一起出現。
+/// An administrator creates an account that signs in with a temporary password: the account and its "replace it
+/// first" to-do appear together.
+pub async fn create_account_with_temporary(db: &Db, new: super::users::NewUser<'_>, set_by: Option<i64>) -> sqlx::Result<super::users::User> {
+    let mut tx = db.write.begin().await?;
+    let (id, _) = super::users::insert(&mut tx, &new, true).await?;
+    set_pending_on(&mut tx, id, Pending { must_change_password: true, reenroll_factor: false }, set_by).await?;
+    tx.commit().await?;
+    Ok(super::users::by_id(db, id).await?.expect("user just inserted"))
 }
 
 /// 結束超過 30 天的連結（用掉、撤銷或過期）。/ Links that ended more than 30 days ago.
@@ -123,9 +186,9 @@ pub async fn pending_all(db: &Db) -> sqlx::Result<HashMap<i64, Pending>> {
     Ok(rows.into_iter().map(|(id, p, f)| (id, Pending { must_change_password: p, reenroll_factor: f })).collect())
 }
 
-pub async fn set_pending(db: &Db, user_id: i64, pending: Pending, set_by: Option<i64>) -> sqlx::Result<()> {
+async fn set_pending_on(conn: &mut SqliteConnection, user_id: i64, pending: Pending, set_by: Option<i64>) -> sqlx::Result<()> {
     if !pending.must_change_password && !pending.reenroll_factor {
-        sqlx::query(&format!("DELETE FROM {PENDING} WHERE user_id = ?")).bind(user_id).execute(&db.write).await?;
+        sqlx::query(&format!("DELETE FROM {PENDING} WHERE user_id = ?")).bind(user_id).execute(&mut *conn).await?;
         return Ok(());
     }
     sqlx::query(&format!(
@@ -138,21 +201,28 @@ pub async fn set_pending(db: &Db, user_id: i64, pending: Pending, set_by: Option
     .bind(pending.reenroll_factor)
     .bind(set_by)
     .bind(now_db())
-    .execute(&db.write)
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
 
 /// 清掉一項待辦（另一項留著；兩項都沒了就刪列）。回傳是否真的改了。/ Clear one item; the row goes when both are clear.
 pub async fn clear_pending(db: &Db, user_id: i64, password: bool, factor: bool) -> sqlx::Result<bool> {
+    let mut tx = db.write.begin().await?;
+    let changed = clear_pending_on(&mut tx, user_id, password, factor).await?;
+    tx.commit().await?;
+    Ok(changed)
+}
+
+async fn clear_pending_on(conn: &mut SqliteConnection, user_id: i64, password: bool, factor: bool) -> sqlx::Result<bool> {
     let mut changed = 0;
     if password {
-        changed += sqlx::query(&format!("UPDATE {PENDING} SET must_change_password = 0 WHERE user_id = ? AND must_change_password = 1")).bind(user_id).execute(&db.write).await?.rows_affected();
+        changed += sqlx::query(&format!("UPDATE {PENDING} SET must_change_password = 0 WHERE user_id = ? AND must_change_password = 1")).bind(user_id).execute(&mut *conn).await?.rows_affected();
     }
     if factor {
-        changed += sqlx::query(&format!("UPDATE {PENDING} SET reenroll_factor = 0 WHERE user_id = ? AND reenroll_factor = 1")).bind(user_id).execute(&db.write).await?.rows_affected();
+        changed += sqlx::query(&format!("UPDATE {PENDING} SET reenroll_factor = 0 WHERE user_id = ? AND reenroll_factor = 1")).bind(user_id).execute(&mut *conn).await?.rows_affected();
     }
-    sqlx::query(&format!("DELETE FROM {PENDING} WHERE user_id = ? AND must_change_password = 0 AND reenroll_factor = 0")).bind(user_id).execute(&db.write).await?;
+    sqlx::query(&format!("DELETE FROM {PENDING} WHERE user_id = ? AND must_change_password = 0 AND reenroll_factor = 0")).bind(user_id).execute(&mut *conn).await?;
     Ok(changed > 0)
 }
 
