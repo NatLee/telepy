@@ -6270,6 +6270,10 @@ pub struct PasswordPendingState {
     pub password: bool,
     /// Two-step sign-in has to be set up again
     pub factor: bool,
+    /// Until when the temporary password signs in (7 days after it was set); null without one
+    pub expires_at: Option<String>,
+    /// The temporary password ran out: set another one or send a reset link
+    pub expired: bool,
 }
 
 #[derive(ToSchema)]
@@ -6320,6 +6324,8 @@ pub struct TemporaryPasswordSet {
     pub signed_out: i64,
     /// The account had two-step sign-in, which is now removed
     pub factors_removed: bool,
+    /// Until when the temporary password signs in (7 days from now)
+    pub expires_at: Option<String>,
 }
 
 #[derive(ToSchema)]
@@ -6359,4 +6365,6 @@ pub struct CreatedUser {
     pub google: Option<serde_json::Value>,
     /// With `sign_in: "temporary"`
     pub temporary: Option<bool>,
+    /// With `sign_in: "temporary"`: until when that password signs in (7 days)
+    pub temporary_expires_at: Option<String>,
 }

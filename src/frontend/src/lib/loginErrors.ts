@@ -22,6 +22,8 @@ const CODE_KEYS: Record<string, TranslationKey> = {
     // 自己註冊的帳號：還在等管理員 / 被拒絕了（密碼或 Google 對了才會聽到）。/ A sign-up waiting or declined (heard only after the right password or Google).
     registration_pending: "login.registrationPending",
     registration_declined: "login.registrationDeclined",
+    // 臨時密碼設好太久沒換（密碼對了才會聽到）。/ A temporary password not replaced in time (heard only after the right password).
+    temporary_password_expired: "login.temporaryExpired",
 };
 
 export function loginErrorMessage(t: Translate, body: unknown): string | null {

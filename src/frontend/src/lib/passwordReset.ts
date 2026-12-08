@@ -15,7 +15,8 @@ export interface UserPasswordState {
     second_factor: boolean;
     managed_by: null | { kind: "scim" | "sso" | string; provider: string };
     link: null | { created_at: string; expires_at: string; created_by: string | null };
-    pending: { password: boolean; factor: boolean };
+    /** `expires_at` / `expired`：臨時密碼的期限（舊後端沒有）。/ The temporary password's end (absent on an older backend). */
+    pending: { password: boolean; factor: boolean; expires_at?: string | null; expired?: boolean };
     /** 現在能用哪些方式登入（舊後端沒有）。/ The ways in (absent on an older backend). */
     ways_in?: WaysIn;
 }
@@ -37,6 +38,19 @@ export const LINK_PRESETS: { seconds: number; key: TranslationKey }[] = [
     { seconds: 604800, key: "password.link.preset7d" },
 ];
 export const DEFAULT_LINK_SECONDS = 259200;
+
+/** 臨時密碼能用幾天（後端 `api::passwords::TEMPORARY_PASSWORD_DAYS`；測試會去對）。/ Days a temporary password works (the backend's constant; a test compares them). */
+export const TEMPORARY_PASSWORD_DAYS = 7;
+
+/**
+ * 臨時密碼現在的情形（純函式）：沒有 / 還能用 / 過期了。過期的要管理員再設一組或發連結，視窗與說明圖用不同的字。
+ * Where a temporary password stands (pure): none, still good, or run out. An expired one needs another from an
+ * administrator, or a link; the window and the explainer word it differently.
+ */
+export function temporaryState(pending: UserPasswordState["pending"]): "none" | "live" | "expired" {
+    if (!pending.password) return "none";
+    return pending.expired ? "expired" : "live";
+}
 
 /** 給人的完整網址：後端知道 PUBLIC_URL 就用它，否則用這個瀏覽器的網址。/ The full URL: PUBLIC_URL when known, else this origin. */
 export function linkUrl(link: Pick<IssuedLink, "url" | "path">, origin: string): string {

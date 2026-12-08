@@ -51,6 +51,9 @@ const REASON_KEYS: Record<string, TranslationKey> = {
     google_account_conflict: "security.signInReason.google_account_conflict",
     google_account_taken: "security.signInReason.google_account_taken",
     locked: "security.signInReason.locked",
+    temporary_password_expired: "security.signInReason.temporary_password_expired",
+    registration_pending: "security.signInReason.registration_pending",
+    registration_declined: "security.signInReason.registration_declined",
 };
 
 const COLLAPSED = 6;

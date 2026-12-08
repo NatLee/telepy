@@ -171,7 +171,11 @@ Press **Set temporary password**, type one or press **Generate**, and confirm. T
 - signs out every browser signed in to the account;
 - cancels a reset link that hasn't been used.
 
-The window then shows the password once more, with a copy button, so a generated one isn't lost with the form. Hand it over. At the next sign-in the person has to choose their own password and, if they had two-step sign-in, set it up again before anything else in Telepy works.
+The window then shows the password once more, with a copy button, so a generated one isn't lost with the form. Hand it over.
+
+A temporary password works for **7 days**. The window says until when, and so does the account's **Password** line under **Manage → Security**. Left unused past that, it no longer signs in: the person is told it has expired (only after typing it correctly), and you set another one or send a reset link. A password that you know and that probably travelled through a chat shouldn't stay good forever, least of all on an account whose two-step sign-in was just removed.
+
+At the next sign-in the person has to choose their own password and, if they had two-step sign-in, set it up again before anything else in Telepy works.
 
 API tokens and CLI sign-ins are not deleted. They are refused until the person has finished those steps, and then work as before. If you're doing this because the account may be in someone else's hands, revoke them as well on the **API & CLI** tab of the same window.
 

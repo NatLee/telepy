@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_LINK_SECONDS, LINK_PRESETS, linkUrl, passwordErrorMessage, resetLanes, tokenFromHash } from "./passwordReset.ts";
+import { readFileSync } from "node:fs";
+import { DEFAULT_LINK_SECONDS, LINK_PRESETS, TEMPORARY_PASSWORD_DAYS, linkUrl, passwordErrorMessage, resetLanes, temporaryState, tokenFromHash } from "./passwordReset.ts";
 import { en } from "../locales/en.ts";
 import type { TranslationKey } from "../locales/en.ts";
 
@@ -52,4 +53,18 @@ test("error codes map to the dictionary", () => {
     for (const code of ["link_invalid", "link_expired", "link_used", "self", "bad_expiry", "recent_sign_in_required"]) {
         assert.notEqual(passwordErrorMessage(t, 400, { code, error: "server" }, "f"), "server", code);
     }
+});
+
+test("a temporary password: none, still good, or run out; the days are the backend's", () => {
+    assert.equal(temporaryState({ password: false, factor: false }), "none");
+    assert.equal(temporaryState({ password: false, factor: true, expired: false }), "none", "only two-step is left to do");
+    assert.equal(temporaryState({ password: true, factor: false }), "live", "an older backend sends no end");
+    assert.equal(temporaryState({ password: true, factor: true, expires_at: "2026-12-15T10:00:00Z", expired: false }), "live");
+    assert.equal(temporaryState({ password: true, factor: false, expires_at: "2026-12-01T10:00:00Z", expired: true }), "expired");
+    const rust = readFileSync(new URL("../../../backend-api/src/api/passwords.rs", import.meta.url), "utf8");
+    assert.ok(rust.includes(`pub const TEMPORARY_PASSWORD_DAYS: i64 = ${TEMPORARY_PASSWORD_DAYS};`), "the backend's constant");
+    // 登入頁對得到後端的代碼。/ The sign-in page knows the backend's code.
+    const auth = readFileSync(new URL("../../../backend-api/src/api/auth.rs", import.meta.url), "utf8");
+    assert.ok(auth.includes('"temporary_password_expired"'));
+    assert.ok(en["login.temporaryExpired"]);
 });

@@ -249,7 +249,8 @@ async fn a_temporary_password_removes_two_step_sign_in_and_the_person_must_repla
     assert_eq!((r.json["signed_out"].as_i64(), r.json["factors_removed"].as_bool()), (Some(1), Some(true)));
     assert_eq!(app.get("/api/auth/user/profile", Some(&bob_web)).await.status, StatusCode::UNAUTHORIZED);
     let st = app.get(&format!("/api/user/users/{bob}/password"), Some(&admin)).await.json;
-    assert_eq!(st["pending"], json!({"password": true, "factor": true}));
+    assert_eq!((st["pending"]["password"].as_bool(), st["pending"]["factor"].as_bool(), st["pending"]["expired"].as_bool()), (Some(true), Some(true), Some(false)), "{st}");
+    assert!(st["pending"]["expires_at"].is_string(), "the temporary password has an end: {st}");
     assert_eq!(st["second_factor"], false);
 
     // 用臨時密碼登入：沒有第二步，但只能先換密碼。/ Signing in with it: no second step, but only the password change is open.
@@ -292,6 +293,65 @@ async fn a_temporary_password_removes_two_step_sign_in_and_the_person_must_repla
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let web = token_for(&app, "carol", "carol's own one").await;
     assert_eq!(app.get("/api/auth/user/profile", Some(&web)).await.json["mfa_missing"], json!([]));
+}
+
+/// 臨時密碼設好 7 天還沒換掉就不能登入：密碼對了才說過期（錯的照舊 401），管理員的視窗看得到期限與「已過期」，
+/// 過期的密碼不算登入方式；再設一組、或用重設連結，就又進得來。
+/// A temporary password not replaced within 7 days stops signing in: "expired" is said only after the right password
+/// (a wrong one is the usual 401), the administrator's window shows the end and that it ran out, and an expired one is
+/// not a way in; another temporary password, or a reset link, lets them back in.
+#[tokio::test]
+async fn a_temporary_password_stops_working_after_seven_days() {
+    let app = common::spawn().await;
+    let admin = app.login("root", "pw").await;
+    app.create_user("bob", "bobs-own-pass").await;
+    let bob = uid(&app, "bob").await;
+    let temp = format!("/api/user/users/{bob}/temporary-password");
+    let state = format!("/api/user/users/{bob}/password");
+    let age = |days: i64| {
+        let at = telepy_server::util::db_time(chrono::Utc::now() - chrono::Duration::days(days));
+        let db = app.state.db.clone();
+        async move {
+            sqlx::query("UPDATE telepy_account_pending SET set_at = ? WHERE user_id = ?").bind(at).bind(bob).execute(&db.write).await.unwrap();
+        }
+    };
+
+    let r = app.post(&temp, Some(&admin), json!({"password": "Temp-4821-pass"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let until = chrono::DateTime::parse_from_rfc3339(r.json["expires_at"].as_str().unwrap()).unwrap();
+    let days = (until.with_timezone(&chrono::Utc) - chrono::Utc::now()).num_hours();
+    assert!((7 * 24 - 1..=7 * 24).contains(&days), "seven days from now: {days} h");
+    let s = app.get(&state, Some(&admin)).await.json;
+    assert_eq!((s["pending"]["password"].as_bool(), s["pending"]["expired"].as_bool(), s["ways_in"]["password"].as_bool()), (Some(true), Some(false), Some(true)), "{s}");
+    assert_eq!(s["pending"]["expires_at"], r.json["expires_at"]);
+
+    // 六天：還能用。/ Six days in: still good.
+    age(6).await;
+    assert_eq!(sign_in(&app, "bob", "Temp-4821-pass").await.status, StatusCode::OK);
+
+    // 八天：密碼對了才聽得到「過期」；錯的照舊。/ Eight days: "expired" only after the right password.
+    age(8).await;
+    assert_eq!(sign_in(&app, "bob", "nope-nope-nope").await.status, StatusCode::UNAUTHORIZED);
+    let r = sign_in(&app, "bob", "Temp-4821-pass").await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("temporary_password_expired")), "{}", r.text);
+    assert!(r.json["access_token"].is_null());
+    let reason: String = sqlx::query_scalar("SELECT reason FROM telepy_sign_in_event WHERE user_id = ? ORDER BY id DESC LIMIT 1").bind(bob).fetch_one(&app.state.db.read).await.unwrap();
+    assert_eq!(reason, "temporary_password_expired");
+    let s = app.get(&state, Some(&admin)).await.json;
+    assert_eq!((s["pending"]["expired"].as_bool(), s["ways_in"]["password"].as_bool()), (Some(true), Some(false)), "an expired one is no way in: {s}");
+
+    // 再設一組：期限重新算。/ Another one: the seven days start again.
+    assert_eq!(app.post(&temp, Some(&admin), json!({"password": "Temp-7777-pass"})).await.status, StatusCode::OK);
+    assert_eq!(sign_in(&app, "bob", "Temp-7777-pass").await.status, StatusCode::OK);
+
+    // 過期之後用重設連結：選了自己的密碼，就不再是臨時的。/ A reset link after it ran out: their own password is no temporary one.
+    age(8).await;
+    let created = app.post(&format!("/api/user/users/{bob}/password-link"), Some(&admin), json!({})).await;
+    let r = app.post("/api/auth/password-link/redeem", None, json!({"token": link_token(&created.json), "password": "bobs-new-own-pass"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(sign_in(&app, "bob", "bobs-new-own-pass").await.status, StatusCode::OK);
+    let s = app.get(&state, Some(&admin)).await.json;
+    assert_eq!((s["pending"]["password"].as_bool(), s["pending"]["expired"].as_bool(), s["pending"]["expires_at"].is_null()), (Some(false), Some(false), true), "{s}");
 }
 
 #[tokio::test]

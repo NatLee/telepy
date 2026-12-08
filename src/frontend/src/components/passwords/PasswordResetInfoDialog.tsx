@@ -92,8 +92,12 @@ export function PasswordResetInfoDialog({ isOpen, onClose, username, state }: { 
     const now =
         lanes.now === "link" && state?.link
             ? t("password.info.nowLink", { user: username, time: when(state.link.expires_at) })
-            : lanes.now === "password"
-              ? t("password.info.nowPassword", { user: username })
+            : lanes.now === "password" && state?.pending.expired
+              ? t("password.info.nowExpired", { user: username, time: when(state.pending.expires_at ?? "") })
+              : lanes.now === "password" && state?.pending.expires_at
+                ? t("password.info.nowPasswordUntil", { user: username, time: when(state.pending.expires_at) })
+                : lanes.now === "password"
+                  ? t("password.info.nowPassword", { user: username })
               : lanes.now === "factor"
                 ? t("password.info.nowFactor", { user: username })
                 : t("password.info.nowIdle", { user: username });

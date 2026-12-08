@@ -29,7 +29,7 @@ import { StartingAccess, type MembershipChoices } from "@/components/users/Membe
 import { useCreateUser, useGoogleReadiness, type CreatedUser } from "@/hooks/useCreateUser";
 import type { ManagedUser } from "@/hooks/useUserManagement";
 import { useI18n } from "@/lib/i18n";
-import { DEFAULT_LINK_SECONDS, LINK_PRESETS } from "@/lib/passwordReset";
+import { DEFAULT_LINK_SECONDS, LINK_PRESETS, TEMPORARY_PASSWORD_DAYS } from "@/lib/passwordReset";
 import { generatePassword, trimLikeRust } from "@/lib/passwordRules";
 import {
     FIRST_SIGN_INS,
@@ -372,7 +372,7 @@ function CreatedBody({ created, choices }: { created: CreatedUser; choices: Memb
                             </div>
                         </Field>
                     )}
-                    <Callout tone="warning">{t("createUser.done.temporary")}</Callout>
+                    <Callout tone="warning">{t("createUser.done.temporary", { days: TEMPORARY_PASSWORD_DAYS })}</Callout>
                 </>
             )}
             {!view && <p className="text-sm text-muted-foreground">{t("createUser.done.plain", { user: user.username })}</p>}

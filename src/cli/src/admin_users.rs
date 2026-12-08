@@ -329,6 +329,16 @@ fn explain(e: anyhow::Error, name: &str) -> anyhow::Error {
     }
 }
 
+/// 臨時密碼的期限那半句（純函式）：伺服器回了期限就說到哪一天（UTC），舊伺服器沒回就不說。
+/// The half sentence about a temporary password's end (pure): the day (UTC) when the server sent one, nothing for an
+/// older server that doesn't.
+pub fn works_until(res: &Value, key: &str) -> String {
+    match res.get(key).and_then(Value::as_str).and_then(|at| at.get(..10)).filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-') {
+        Some(day) => format!(" It works until {day} (UTC); after that they need another one, or a reset link."),
+        None => String::new(),
+    }
+}
+
 /// 這個帳號現在還登入不了的原因（純函式）：停用、等核准、被拒絕。重設連結與臨時密碼照樣發得出去，但要等帳號啟用才有用，
 /// 所以發完說一聲。可以登入 = None。
 /// Why this account can't sign in yet (pure): disabled, waiting for approval, declined. A reset link or a temporary
@@ -508,7 +518,7 @@ fn create(api: &Api, a: &CreateArgs) -> Result<i32> {
     } else if let Some(pw) = temporary {
         ui::say(Mark::Ok, &format!("Created the account {}{tail} with a temporary password, shown once below.", a.name));
         println!("{pw}");
-        ui::hint(&format!("Give it to {} privately. They choose their own password at their first sign-in.", a.name));
+        ui::hint(&format!("Give it to {} privately. They choose their own password at their first sign-in.{}", a.name, works_until(&res, "temporary_expires_at")));
     } else {
         ui::say(Mark::Ok, &format!("Created the account {}{tail}.", a.name));
         show_link(api, res.get("link").unwrap_or(&Value::Null), &a.name, "setup", expiry_secs(a.expires.as_deref()), a.no_qr);
@@ -546,7 +556,7 @@ fn reset_password(api: &Api, a: &ResetArgs) -> Result<i32> {
             n => facts.push(format!("{n} browsers were signed out")),
         }
         let facts = if facts.is_empty() { String::new() } else { format!(" ({})", facts.join("; ")) };
-        ui::hint(&format!("Give it to {} privately{facts}.", a.name));
+        ui::hint(&format!("Give it to {} privately{facts}.{}", a.name, works_until(&res, "expires_at")));
         if let Some(note) = not_usable_yet(&target, &a.name) {
             ui::say(Mark::Warn, &note);
         }
@@ -617,6 +627,17 @@ fn decline(api: &Api, a: &DeclineArgs) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_temporary_password_says_until_when_it_works() {
+        let until = works_until(&json!({"expires_at": "2026-12-15T10:00:00Z"}), "expires_at");
+        assert_eq!(until, " It works until 2026-12-15 (UTC); after that they need another one, or a reset link.");
+        assert_eq!(works_until(&json!({"temporary_expires_at": "2026-12-15T10:00:00.123456Z"}), "temporary_expires_at"), until);
+        // 舊伺服器沒有這個欄位、或回了看不懂的東西：不說。/ An older server, or an odd value: say nothing.
+        assert_eq!(works_until(&json!({}), "expires_at"), "");
+        assert_eq!(works_until(&json!({"expires_at": null}), "expires_at"), "");
+        assert_eq!(works_until(&json!({"expires_at": "soon"}), "expires_at"), "");
+    }
 
     #[test]
     fn a_refusal_in_plain_words_keeps_its_exit_code() {
