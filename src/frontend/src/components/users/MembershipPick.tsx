@@ -6,13 +6,16 @@
  * The roles (feature permissions) and groups (tunnel sharing) a new account starts in: picked rows (removable) and a
  * type-ahead below. Shared by "New user" and approving a sign-up (both send `roles` / `groups` ids).
  */
-import React from "react";
+import React, { useEffect } from "react";
 import { BadgeCheck, Server, Users, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { SelectionGone } from "@/components/ui/selection-gone";
 import { Switch } from "@/components/ui/switch";
 import { TypeAhead } from "@/components/groups/PeopleMembers";
 import { searchChoices, type ChoiceItem, type MembershipKind } from "@/components/users/UserMemberships";
+import { useShownSelection } from "@/hooks/useShownSelection";
 import { useI18n } from "@/lib/i18n";
+import type { Gone } from "@/lib/shownSelection";
 
 const KIND_ICON = { role: BadgeCheck, group: Users } as const;
 
@@ -22,6 +25,8 @@ export interface MembershipChoices {
     groups: ChoiceItem[];
     /** 還在載入 / 載入失敗 / 好了。/ Loading, failed or ready. */
     state: "loading" | "failed" | "ready";
+    /** 重讀角色與群組（視窗打開時、伺服器說其中一個不存在時）。/ Re-read them (when the dialog opens, and when the server says one doesn't exist). */
+    refresh?: () => void;
 }
 
 /** 一開始就在的角色或群組：已選的一列一個（可移除），下面打字加入。/ Roles or groups to start in: picked rows (removable) and a type-ahead. */
@@ -32,6 +37,7 @@ export function MembershipPick({
     onChange,
     hint,
     error,
+    gone = [],
 }: {
     kind: MembershipKind;
     items: ChoiceItem[];
@@ -39,6 +45,8 @@ export function MembershipPick({
     onChange: (next: number[]) => void;
     hint: string;
     error?: string;
+    /** 已經不存在、從選取裡拿掉的（`useShownSelection`）。/ Ones that no longer exist and were taken off the selection. */
+    gone?: readonly Gone[];
 }) {
     const { t } = useI18n();
     const Icon = KIND_ICON[kind];
@@ -101,6 +109,7 @@ export function MembershipPick({
                     {error}
                 </p>
             )}
+            <SelectionGone gone={gone} />
         </div>
     );
 }
@@ -130,6 +139,22 @@ export function StartingAccess({
     errors?: { roles?: string; groups?: string };
 }) {
     const { t } = useI18n();
+    // 頁面一打開就讀的角色 / 群組可能已經舊了：視窗打開時重讀一次；伺服器說其中一個不存在時再讀一次。重讀之後已經
+    // 不在的會從選取裡拿掉並說是哪一個（不然它還在選取裡、畫面上卻沒有，拿不掉也送不出去）。
+    // The roles / groups were read when the page opened and may be old by now: re-read when the dialog opens, and again
+    // when the server says one of them doesn't exist. What is gone after that leaves the selection and is named —
+    // otherwise it stays picked without being on the screen, impossible to remove or to submit.
+    const refresh = choices.refresh;
+    const refused = !!(errors?.roles || errors?.groups);
+    useEffect(() => {
+        refresh?.();
+    }, [refresh]);
+    useEffect(() => {
+        if (refused) refresh?.();
+    }, [refused, refresh]);
+    const ready = choices.state === "ready";
+    const rolesGone = useShownSelection(roles, onRoles, ready ? choices.roles : null);
+    const groupsGone = useShownSelection(groups, onGroups, ready ? choices.groups : null);
     return (
         <>
             <div>
@@ -157,8 +182,9 @@ export function StartingAccess({
                             onChange={onRoles}
                             hint={isSuperuser ? t("members.rolesAdminNote") : t("createUser.roles.hint")}
                             error={errors?.roles}
+                            gone={rolesGone.gone}
                         />
-                        <MembershipPick kind="group" items={choices.groups} picked={groups} onChange={onGroups} hint={t("createUser.groups.hint")} error={errors?.groups} />
+                        <MembershipPick kind="group" items={choices.groups} picked={groups} onChange={onGroups} hint={t("createUser.groups.hint")} error={errors?.groups} gone={groupsGone.gone} />
                     </>
                 )}
             </div>

@@ -8,7 +8,7 @@
  * made are made, edited and deleted here too (members / delete preview the impact first). The info button opens the
  * group sharing diagram.
  */
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Building2, CircleHelp, CirclePause, Pencil, Plus, Share2, User, UserCog, Users, UsersRound, X } from "lucide-react";
 import { GroupSearchBox, GroupSearchFooter, useGroupSearch } from "@/components/groups/GroupSearch";
 import { GroupKeeper } from "@/components/groups/GroupKeeper";
@@ -18,6 +18,7 @@ import { Callout } from "@/components/ui/callout";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Field } from "@/components/ui/field";
 import { SelectBox } from "@/components/ui/select-box";
+import { SelectionGone } from "@/components/ui/selection-gone";
 import { Segmented } from "@/components/ui/segmented";
 import { Section } from "@/components/ui/section";
 import { Modal } from "@/components/ui/Modal";
@@ -32,6 +33,7 @@ import { usePersonalGroups } from "@/hooks/usePersonalGroups";
 import { PersonalGroupsSection, usePersonalGroupEditor } from "@/components/groups/PersonalGroupsManager";
 import { hasFeature } from "@/lib/features";
 import { useAuth } from "@/lib/auth";
+import { useShownSelection } from "@/hooks/useShownSelection";
 import { useI18n } from "@/lib/i18n";
 import { groupShareSpots, memberParts, sortedChoices, type GroupShare, type SharePermission } from "@/lib/groupShares";
 import { shareExpiryValue, type ShareExpiryPreset } from "@/lib/shareExpiry";
@@ -76,6 +78,14 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
     // 一張清單：自己做的在前；7 個起有搜尋，分頁，選中的那個一定看得到。/ One list, yours first; search from 7, pages, the pick stays visible.
     const choices = list ? sortedChoices(list) : [];
     const search = useGroupSearch(choices, pick);
+    // 挑好的群組被刪了（就在下面的個人群組區，或另一位管理員）：選項不見了，「分享」卻還能按、送出去是 404。拿掉並說是
+    // 哪一個。自己的請求進行中清單會重讀（剛分享出去的群組也會離開選項），那段時間不算。
+    // The picked group gets deleted (in the personal groups section just below, or by another administrator): its
+    // option goes while Share stayed enabled and answered 404. Take it off and name it. While my own request runs the
+    // list is re-read (and a group just shared leaves the options too), so that stretch doesn't count.
+    const picks = useMemo(() => (pick === null ? [] : [pick]), [pick]);
+    const options = useMemo(() => (list && !busy ? sortedChoices(list).map((g) => ({ id: g.id, name: g.name })) : null), [list, busy]);
+    const { gone, forget } = useShownSelection(picks, (shown) => setPick(shown[0] ?? null), options);
 
     if (!list) return null;
     const manage = list.can_manage && !readOnly;
@@ -89,10 +99,14 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
         if (pick === null || expires === undefined) return;
         if (await share(pick, perm, accounts, expires)) {
             setPick(null);
+            forget();
             setPerm("view");
             setAccounts([]);
             setPreset("never");
             setDate("");
+        } else {
+            // 被拒絕：群組可能已經不在了（別處刪的沒有推播），重讀清單。/ Refused: the group may be gone (a delete elsewhere isn't pushed), re-read the list.
+            void reload();
         }
     };
 
@@ -239,6 +253,7 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                                         <GroupSearchFooter s={search} />
                                     </>
                                 )}
+                                <SelectionGone gone={gone} />
                             </fieldset>
                             <Field label={t("share.thPermission")}>
                                 <SelectBox value={perm} onValueChange={(v) => setPerm(v as SharePermission)}>

@@ -5,13 +5,16 @@
  * Turn an overridable site rule off on tunnels I own or administer: all of them (later ones too) or picked ones; one
  * already turned off can be turned back on.
  */
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { PowerOff } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Segmented } from "@/components/ui/segmented";
+import { SelectionGone } from "@/components/ui/selection-gone";
+import { useShownSelection } from "@/hooks/useShownSelection";
 import { useI18n } from "@/lib/i18n";
+import { shownOnly } from "@/lib/shownSelection";
 import type { CommandRule, TunnelChoice } from "@/types/commandRules";
 import { ActionChip } from "./RuleList";
 
@@ -31,7 +34,21 @@ function OffForm({ rule, onClose, tunnels, onSave }: Props & { rule: CommandRule
     const { t } = useI18n();
     const current = rule.my_override?.off ?? null;
     const [all, setAll] = useState(current ? current.all_tunnels : true);
-    const [ids, setIds] = useState<number[]>(current && !current.all_tunnels ? current.tunnels.map((x) => x.id) : []);
+    // 只握畫面上勾得到的：以前關過、但現在不歸我管的通道沒有勾選框，那一筆伺服器照原樣留著（`set_off`），這裡不送。
+    // 視窗開著時不再歸我管的，從選取裡拿掉並說是哪一條。
+    // Hold only what can be ticked here: a tunnel turned off earlier that I no longer manage has no checkbox, and the
+    // server keeps it as it is (`set_off`), so it is not sent. One that stops being mine while the dialog is open
+    // leaves the selection and is named.
+    const [ids, setIds] = useState<number[]>(() =>
+        current && !current.all_tunnels
+            ? shownOnly(
+                  current.tunnels.map((x) => x.id),
+                  tunnels.map((x) => x.id),
+              )
+            : [],
+    );
+    const options = useMemo(() => tunnels.map((x) => ({ id: x.id, name: x.name })), [tunnels]);
+    const { gone } = useShownSelection(ids, setIds, options);
     const [busy, setBusy] = useState(false);
     const toggle = (id: number) => setIds((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
     const save = async (target: { all_tunnels: boolean; tunnel_ids: number[] } | null) => {
@@ -94,6 +111,7 @@ function OffForm({ rule, onClose, tunnels, onSave }: Props & { rule: CommandRule
                         ))}
                     </ul>
                 )}
+                {!all && <SelectionGone gone={gone} />}
             </div>
         </Modal>
     );

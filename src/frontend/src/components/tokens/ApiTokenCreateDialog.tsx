@@ -20,9 +20,11 @@ import { CopyButton } from "@/components/ui/CopyButton";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Section } from "@/components/ui/section";
+import { SelectionGone } from "@/components/ui/selection-gone";
 import { ScopeChoices, TunnelChoice } from "@/components/oauth/ConsentSections";
 import type { ConsentTunnel } from "@/hooks/useOAuthConsent";
 import type { CreateResult, NewTokenBody } from "@/hooks/useApiTokens";
+import { useShownSelection } from "@/hooks/useShownSelection";
 import { apiFetch } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { matchesTunnel } from "@/lib/oauthFlow";
@@ -32,6 +34,18 @@ import { TokenMap } from "@/components/tokens/TokenMap";
 import { ProxyDestinationsField } from "@/components/tokens/ProxyDestinationsField";
 import { destinationsValue, parseDestinations } from "@/lib/proxyDestinations";
 
+
+/** 我看得到的通道；讀不到 = null。/ The tunnels I can see; null when they can't be read. */
+async function readTunnels(): Promise<ConsentTunnel[] | null> {
+    try {
+        const res = await apiFetch("/api/reverse/server/keys");
+        if (!res.ok) return null;
+        const data = (await res.json()) as { id: number; host_friendly_name: string }[];
+        return data.map((x) => ({ id: x.id, name: x.host_friendly_name, permission: null }));
+    } catch {
+        return null;
+    }
+}
 
 export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: boolean; onClose: () => void; onCreate: (body: NewTokenBody) => Promise<CreateResult> }) {
     const { t } = useI18n();
@@ -46,6 +60,8 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
     // The site's token rules; until they load "never" is not offered (better late than offered and taken back).
     const [limits, setLimits] = useState<TokenLimits | null>(null);
     const [tunnels, setTunnels] = useState<ConsentTunnel[]>([]);
+    // 清單真的讀到了（讀不到時是空的，不能拿來對照選取）。/ The list was really read (an empty one after a failure says nothing about the selection).
+    const [tunnelsRead, setTunnelsRead] = useState(false);
     const [errors, setErrors] = useState<Record<string, string>>({});
     const [message, setMessage] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
@@ -55,15 +71,11 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
     useEffect(() => {
         if (!isOpen) return;
         let cancelled = false;
-        (async () => {
-            try {
-                const res = await apiFetch("/api/reverse/server/keys");
-                const data = res.ok ? ((await res.json()) as { id: number; host_friendly_name: string }[]) : [];
-                if (!cancelled) setTunnels(data.map((x) => ({ id: x.id, name: x.host_friendly_name, permission: null })));
-            } catch {
-                if (!cancelled) setTunnels([]);
-            }
-        })();
+        void readTunnels().then((list) => {
+            if (cancelled) return;
+            setTunnels(list ?? []);
+            setTunnelsRead(list !== null);
+        });
         (async () => {
             try {
                 const res = await apiFetch("/api/auth/tokens/routes");
@@ -78,6 +90,33 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
         };
     }, [isOpen]);
 
+    // 清單只在打開時讀一次：伺服器說勾的通道不存在（視窗開著時被刪了或收回分享）就重讀，已經不在的從選取裡拿掉並說是
+    // 哪一條——伺服器的訊息只有 id，畫面上沒有 id。
+    // The list is read once on open: when the server says a ticked tunnel doesn't exist (deleted or unshared while this
+    // was open) it is re-read, and what is gone leaves the selection and is named — the server's message only has an
+    // id, which the screen never shows.
+    const refused = !!errors.tunnel_ids;
+    useEffect(() => {
+        if (!refused) return;
+        let cancelled = false;
+        void readTunnels().then((list) => {
+            if (cancelled || !list) return;
+            setTunnels(list);
+            setTunnelsRead(true);
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [refused]);
+    const options = useMemo(() => (tunnelsRead ? tunnels.map((x) => ({ id: x.id, name: x.name })) : null), [tunnels, tunnelsRead]);
+    const { gone } = useShownSelection(
+        picked,
+        (still) => {
+            setPicked(still);
+            setErrors((e) => Object.fromEntries(Object.entries(e).filter(([field]) => field !== "tunnel_ids")));
+        },
+        options,
+    );
     const shown = useMemo(() => tunnels.filter((x) => matchesTunnel(x.name, query)), [tunnels, query]);
     // 裝置代理的目的地：勾了 proxy:use 才有。/ The device proxy's destinations: only with proxy:use.
     const [destMode, setDestMode] = useState<"any" | "only">("any");
@@ -181,6 +220,7 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
                     emptyText={t("tokens.noTunnels")}
                 />
                 {errors.tunnel_ids && <p className="text-xs text-destructive">{errors.tunnel_ids}</p>}
+                <SelectionGone gone={gone} />
                 <ScopeChoices
                     scopes={TOKEN_SCOPES.map((s) => ({ name: s, description: "" }))}
                     selected={scopes}

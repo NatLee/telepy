@@ -6,17 +6,19 @@
  * Access request UI: the sharee's request dialog, the owner / ADMIN panel at the top of the share dialog, and the
  * "temporary" line on shared rows.
  */
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Check, Clock, Hourglass, KeyRound, ShieldPlus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Field } from "@/components/ui/field";
 import { Modal } from "@/components/ui/Modal";
 import { SelectBox } from "@/components/ui/select-box";
+import { SelectionGone } from "@/components/ui/selection-gone";
 import { Segmented } from "@/components/ui/segmented";
 import { Chip, SectionHeading } from "@/components/ui/section";
 import { Textarea } from "@/components/ui/textarea";
 import { useAccessRequests } from "@/hooks/useAccessRequests";
+import { useShownSelection } from "@/hooks/useShownSelection";
 import { durationLabel, higherPermissions, REQUEST_DURATIONS } from "@/lib/accessRequests";
 import { useI18n } from "@/lib/i18n";
 import { formatRelativeTime } from "@/lib/relativeTime";
@@ -90,6 +92,11 @@ export function RequestAccessDialog({ isOpen, onClose, tunnelId, tunnelName }: {
     const pending = data?.requests.find((r) => r.status === "pending");
     const history = (data?.requests ?? []).filter((r) => r.status !== "pending").slice(0, 3);
     const accounts = data?.accounts ?? [];
+    // 視窗開著時 owner 把一個帳號從通道上刪了：勾選框不見了，但它還在選取裡、送出去會被拒絕。拿掉並說是哪一個。
+    // The owner deletes an account from the tunnel while this is open: its checkbox goes, yet it stayed picked and
+    // the request was refused. Take it off and name it.
+    const options = useMemo(() => (data ? (data.accounts ?? []).map((a) => ({ id: a.id, name: a.username })) : null), [data]);
+    const { gone, forget } = useShownSelection(picked, setPicked, options);
     const higher = higherPermissions(data?.permission ?? "admin");
     const nothingToAsk = !!data && accounts.every((a) => a.allowed) && higher.length === 0;
     const canSend = !pending && !busy && (picked.length > 0 || permission !== "keep") && reason.length <= REASON_MAX;
@@ -98,6 +105,7 @@ export function RequestAccessDialog({ isOpen, onClose, tunnelId, tunnelName }: {
         setPicked([]);
         setPermission("keep");
         setReason("");
+        forget();
         onClose();
     };
     const submit = async () => {
@@ -184,6 +192,7 @@ export function RequestAccessDialog({ isOpen, onClose, tunnelId, tunnelName }: {
                                     </div>
                                 </div>
                             )}
+                            <SelectionGone gone={gone} />
                             {higher.length > 0 && (
                                 <div className="space-y-2">
                                     <p className="text-sm text-foreground">{t("share.request.permission")}</p>

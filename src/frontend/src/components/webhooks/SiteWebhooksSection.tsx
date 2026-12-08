@@ -120,7 +120,9 @@ export function SiteWebhooksSection({ hooks, canManage, onOptOut }: { hooks: Sit
                     })}
                 </ul>
             )}
-            <OptOutDialog hook={optingOut} onClose={() => setOptingOut(null)} onSave={onOptOut} />
+            {/* 視窗跟著清單走（清單重讀後我管的通道可能變了）；那個 webhook 被刪了就照打開時的。*/}
+            {/* The dialog follows the list (the tunnels I manage may differ after a re-read); a deleted webhook keeps what it opened with. */}
+            <OptOutDialog hook={optingOut ? (hooks.find((h) => h.id === optingOut.id) ?? optingOut) : null} onClose={() => setOptingOut(null)} onSave={onOptOut} />
             {info && <OptOutInfoDialog isOpen onClose={() => setInfo(false)} hooks={sortSiteSummary(hooks)} />}
         </Section>
     );
