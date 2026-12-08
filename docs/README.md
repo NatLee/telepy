@@ -19,7 +19,7 @@ New here? The [project README](../README.md) covers what Telepy is and how to in
 | [The command line and API tokens](./cli.md) | Installing, signing in, every command, and what a token may do |
 | [MCP](./mcp.md) | Connecting MCP clients, approving them, and what agents can and can't do |
 | [Webhooks](./webhooks.md) | Personal and site-wide webhooks: events, formats, signatures and retries |
-| [Accounts and passwords](./accounts.md) | Creating accounts (a setup link, a Google invite or a temporary password), changing your password, setting a first one, reset links and temporary passwords for someone who can't sign in, and the server command for when no administrator can |
+| [Accounts and passwords](./accounts.md) | Creating accounts (a setup link, a Google invite or a temporary password), sign-ups that are closed, open or wait for approval, changing your password, setting a first one, reset links and temporary passwords for someone who can't sign in, and the server command for when no administrator can |
 | [Single sign-on (OIDC)](./sso.md) | Signing in with Okta, Entra ID, Google Workspace, Keycloak and others: setup, who gets in, groups and roles, tunnels shared with groups, accounts made by the provider (SCIM), linking accounts |
 
 ## How it works inside

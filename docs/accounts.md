@@ -12,6 +12,8 @@ This page covers accounts and their passwords: adding someone new, letting peopl
 
 Administrators add people under **Users & access → Users** with **New user**. It works whether registration is open or closed, so a server that doesn't let strangers sign up can still take on a new colleague.
 
+![The New user dialog: account name, email, how they sign in the first time, roles and groups](images/en/accounts-new-user.png)
+
 The dialog asks for:
 
 - **Account name**: what they sign in with. Letters (in any script), digits and `. @ + - _`, at most 150 characters, with no `-` at either end. The dialog explains the rule only once you type something it can't take.
@@ -82,6 +84,8 @@ Google sign-in follows the same choice. A first Google sign-in from an allowed d
 
 While registration is open or requires approval, the sign-in page shows **Create an account** under the form, in every sign-in look. The sign-up page asks for:
 
+![The sign-up page while registration requires approval](images/en/accounts-signup.png)
+
 - **Username**: the same rules as an account an administrator makes (letters, digits and `. @ + - _`, at most 150 characters). The page explains them only once you type something it can't take.
 - **Password**, twice, following the usual three rules (see [Changing your password](#changing-your-password)).
 - **Email**: optional. Administrators see it; Telepy doesn't send mail to it.
@@ -97,8 +101,12 @@ Telepy doesn't email anyone when a request is decided. Until then, signing in wi
 
 Requests wait at the top of **Users & access → Users** under **Waiting for approval**, newest first: the name, password or Google, the email, the note, when they asked and from which address. The sidebar counts them, and every administrator gets a notice when a new one arrives. For a chat channel, subscribe a site webhook to **Sign-up waiting for approval** (see [**Webhooks**](./webhooks.md)).
 
+![Waiting for approval: two requests with their notes, and a declined one folded below](images/en/accounts-queue.png)
+
 - **Approve** offers the same choices as **New user**: **Administrator**, **Roles** and **Groups**. The account can sign in right away. A self-made account never gets roles or groups on its own, only the ones you pick here or later under **Manage**. With two-step sign-in, Telepy asks for your passkey or code first.
 - **Decline** takes an optional reason of up to 300 characters, which the person sees when they sign in with the right password.
+
+![Approving a sign-up: Administrator, roles and groups](images/en/accounts-approve.png)
 
 Declined requests fold into one line under the queue that opens to who declined them and when. The account and its request are deleted 7 days after the decision. Until then the account stays disabled and its name stays taken. In the user list, these accounts show **Waiting for approval** or **Declined** instead of a status.
 
@@ -143,6 +151,12 @@ Two rules apply to both:
 
 - **Not for your own account.** Change yours on the Security tab like everyone else.
 - **Confirm it's you first.** If you have two-step sign-in, Telepy asks for your passkey or code before it changes someone's password.
+
+![Manage → Security: the Password section, with a temporary password that works until a date](images/en/accounts-security.png)
+
+The **i** next to **Password** opens **How resets work**, which draws both ways for this person and marks where they are right now:
+
+![How resets work: the reset link and the temporary password side by side, and which one to use](images/en/accounts-reset-info.png)
 
 ### A reset link
 

@@ -19,7 +19,7 @@
 | [命令列與 API token](./cli.zh-TW.md) | 安裝、登入、所有指令，以及 token 能做什麼 |
 | [MCP](./mcp.zh-TW.md) | 連接 MCP 用戶端、核准流程，以及 agent 能做與不能做的事 |
 | [Webhook](./webhooks.zh-TW.md) | 個人與全站 webhook：事件、格式、簽章與重試 |
-| [帳號與密碼](./accounts.zh-TW.md) | 建立帳號（設定連結、Google 邀請或臨時密碼）、更改密碼、設定第一個密碼、替登入不了的人發重設連結或臨時密碼，以及沒有管理員登入得了時用的伺服器指令 |
+| [帳號與密碼](./accounts.zh-TW.md) | 建立帳號（設定連結、Google 邀請或臨時密碼）、關閉 / 開放 / 要核准的註冊、更改密碼、設定第一個密碼、替登入不了的人發重設連結或臨時密碼，以及沒有管理員登入得了時用的伺服器指令 |
 | [單一登入（OIDC）](./sso.zh-TW.md) | 用 Okta、Entra ID、Google Workspace、Keycloak 等登入：設定、誰進得來、群組與角色、把通道分享給群組、身分提供者自動建立帳號（SCIM）、連結帳號 |
 
 ## 內部運作

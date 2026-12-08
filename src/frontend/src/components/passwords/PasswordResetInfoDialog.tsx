@@ -18,7 +18,7 @@ import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/Modal";
 import { Section } from "@/components/ui/section";
 import { useI18n } from "@/lib/i18n";
-import { resetLanes, type UserPasswordState } from "@/lib/passwordReset";
+import { TEMPORARY_PASSWORD_DAYS, resetLanes, type UserPasswordState } from "@/lib/passwordReset";
 import type { SpotState } from "@/lib/flow";
 import type { TranslationKey } from "@/locales/en";
 import { cn } from "@/lib/utils";
@@ -170,7 +170,7 @@ export function PasswordResetInfoDialog({ isOpen, onClose, username, state }: { 
                                     <tr key={c.row}>
                                         <th className="px-3 py-2 align-top text-xs font-normal text-muted-foreground">{t(c.row)}</th>
                                         <td className="px-3 py-2 align-top text-foreground">{t(c.link)}</td>
-                                        <td className="px-3 py-2 align-top text-foreground">{t(c.temp)}</td>
+                                        <td className="px-3 py-2 align-top text-foreground">{t(c.temp, { days: TEMPORARY_PASSWORD_DAYS })}</td>
                                     </tr>
                                 ))}
                             </tbody>

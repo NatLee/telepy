@@ -262,6 +262,16 @@ Tapi reacts as you go. It watches you type your username, turns around while you
 
 ![The Tapi look on the four pages: bubble tea, paper planes, a terminal and the approval counter](images/en/tapi-pages.png)
 
+### Helping someone back in
+
+Find it: **Admin → Users & access → Users → Manage → Security → Password → How resets work**.
+
+Two lanes with the same four stops, so they line up: a reset link (the person chooses the password and keeps two-step sign-in) and a temporary password (you choose it, two-step sign-in is removed and set up again, and it works for 7 days). The lane this person is on lights up to the stop they have reached. The table below says which one fits.
+
+![How resets work: the reset link and the temporary password side by side, and which one to use](images/en/accounts-reset-info.png)
+
+The whole story, from creating accounts to sign-ups that wait for approval, is in [**Accounts and passwords**](./accounts.md).
+
 ## Running the server
 
 ### Server health
