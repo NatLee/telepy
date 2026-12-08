@@ -565,6 +565,8 @@ async fn create_user(State(state): State<AppState>, AuthUser(me): AuthUser, dele
             db::passwords::set_pending(&state.db, user.id, db::passwords::Pending { must_change_password: true, reenroll_factor: false }, Some(me.id)).await?;
             state.mfa.pending.invalidate_all();
             out["temporary"] = json!(true);
+            // 臨時密碼的期限（跟重設時一樣，`api::passwords::TEMPORARY_PASSWORD_DAYS`）。/ When the temporary password ends.
+            out["temporary_expires_at"] = json!(super::passwords::temporary_until(&state, user.id).await?.as_deref().map(crate::util::db_to_iso_utc_z));
             "a temporary password"
         }
     };

@@ -38,6 +38,13 @@ pub const LINK_DEFAULT_SECS: i64 = 3 * 24 * 3600;
 pub const LINK_SECS_RANGE: std::ops::RangeInclusive<i64> = 3600..=7 * 24 * 3600;
 /// 沒有密碼、也沒有第二因素的帳號要設第一個密碼時，這次登入得是多久以內的。/ How fresh the sign-in must be to set a first password without a second factor.
 pub const FRESH_SIGN_IN_SECS: i64 = 15 * 60;
+/// 臨時密碼能用幾天：設好之後這麼久還沒被換掉，就不能再拿來登入（管理員再設一組，或發重設連結）。重設連結最長也是 7 天。
+/// 沒有期限的話，一組管理員知道、多半經聊天軟體傳過的密碼會永遠有效，而設定它的時候對方的兩步驟驗證已經被移除了。
+/// How many days a temporary password works: not replaced within this long after it was set, it no longer signs in
+/// (an administrator sets another, or sends a reset link). A reset link lives 7 days at most as well. Without an end, a
+/// password the administrator knows — and probably sent over chat — worked for ever, on an account whose two-step
+/// sign-in was removed when it was set.
+pub const TEMPORARY_PASSWORD_DAYS: i64 = 7;
 /// 連結頁的路徑（祕密放在 `#` 後面，不會進伺服器 log、代理或 Referer）。/ The link page; the secret goes after `#`.
 pub const LINK_PAGE: &str = "/account-setup";
 
@@ -57,6 +64,28 @@ pub async fn pending_for(state: &AppState, user_id: i64) -> sqlx::Result<Pending
     let p = map.get(&user_id).copied().unwrap_or_default();
     state.mfa.pending.insert((), map);
     Ok(p)
+}
+
+/// 臨時密碼的期限（純函式）：設定的時間 + [`TEMPORARY_PASSWORD_DAYS`]。/ When a temporary password ends (pure).
+pub fn temporary_ends(set_at: chrono::NaiveDateTime) -> chrono::NaiveDateTime {
+    set_at + chrono::Duration::days(TEMPORARY_PASSWORD_DAYS)
+}
+
+/// 這個帳號還沒換掉的臨時密碼到什麼時候為止（DB 時間格式）；沒有臨時密碼 = None。平常只讀快取的待辦表，有臨時密碼
+/// 才多讀一次設定時間。
+/// Until when this account's temporary password works (DB time format); None without one. Normally only the cached
+/// pending map is read; the set time is read only while a temporary password waits.
+pub async fn temporary_until(state: &AppState, user_id: i64) -> sqlx::Result<Option<String>> {
+    if !pending_for(state, user_id).await?.must_change_password {
+        return Ok(None);
+    }
+    let set_at = db::passwords::temporary_set_at(&state.db, user_id).await?;
+    Ok(set_at.as_deref().and_then(parse_db_datetime).map(|t| db_time(temporary_ends(t).and_utc())))
+}
+
+/// 臨時密碼過期了（有臨時密碼而且期限已過）。/ The temporary password has run out.
+pub async fn temporary_expired(state: &AppState, user_id: i64) -> sqlx::Result<bool> {
+    Ok(temporary_until(state, user_id).await?.is_some_and(|until| until.as_str() <= now_db().as_str()))
 }
 
 fn invalidate(state: &AppState) {
@@ -353,13 +382,16 @@ async fn admin_status(State(state): State<AppState>, AuthUser(me): AuthUser, del
         None => Value::Null,
     };
     let pending = pending_for(&state, target.id).await?;
+    let until = temporary_until(&state, target.id).await?;
+    let expired = until.as_deref().is_some_and(|u| u <= now_db().as_str());
     let managed = managed_by(&state, &target).await?.map(|(kind, provider)| json!({ "kind": kind, "provider": provider }));
     Ok(Json(json!({
         "has_password": has_password(&target),
         "second_factor": super::mfa::factors(&state, target.id).await?.any(),
         "managed_by": managed,
         "link": link,
-        "pending": { "password": pending.must_change_password, "factor": pending.reenroll_factor },
+        // `expires_at` / `expired`：臨時密碼的期限（沒有臨時密碼 = null / false）。/ The temporary password's end.
+        "pending": { "password": pending.must_change_password, "factor": pending.reenroll_factor, "expires_at": until.as_deref().map(db_to_iso_utc_z), "expired": expired },
         // 「重設兩步驟驗證」在 passkey 是唯一方式時不能用（`ways_in`）。/ The two-step reset is refused when passkeys are the only way in.
         "ways_in": crate::ways_in::of(&state, &target).await?.json(),
     })))
@@ -489,7 +521,8 @@ async fn admin_temporary(
     }
     caller.confirm(&state, &headers, &me, &body, true).await?;
     let r = set_temporary(&state, &target, Some(&me), password).await?;
-    Ok(Json(json!({ "signed_out": r.0, "factors_removed": r.1 })))
+    let until = temporary_until(&state, target.id).await?;
+    Ok(Json(json!({ "signed_out": r.0, "factors_removed": r.1, "expires_at": until.as_deref().map(db_to_iso_utc_z) })))
 }
 
 /// 臨時密碼（網頁與伺服器指令共用），回傳 (登出幾個, 有沒有移除第二因素)。/ Shared with the server command.
@@ -557,7 +590,7 @@ pub async fn reset_command(state: &AppState, username: &str, expires: &str, sign
             return Ok(1);
         }
         let (signed_out, removed) = set_temporary(state, &user, None, password).await.map_err(|e| anyhow::anyhow!("{}", e.body))?;
-        println!("{} now has a temporary password. At the next sign-in they choose their own.", user.username);
+        println!("{} now has a temporary password. At the next sign-in they choose their own; it works for {TEMPORARY_PASSWORD_DAYS} days.", user.username);
         if removed {
             println!("Their two-step sign-in was removed; they set it up again after the password.");
         }
@@ -593,6 +626,12 @@ pub async fn reset_command(state: &AppState, username: &str, expires: &str, sign
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_temporary_password_ends_seven_days_after_it_was_set() {
+        let set = parse_db_datetime("2026-12-08 10:00:00.000000").unwrap();
+        assert_eq!(db_time(temporary_ends(set).and_utc()), "2026-12-15 10:00:00.000000");
+    }
 
     #[test]
     fn link_lifetimes() {

@@ -87,6 +87,7 @@ async fn an_admin_creates_an_account_with_a_setup_link_roles_and_groups() {
     assert_eq!(r.json["rule"], "too_short", "{}", r.text);
     let r = app.post("/api/user/users", Some(&admin), json!({"username": "carl", "is_superuser": true, "sign_in": "temporary", "password": "Temp-4821-pass"})).await;
     assert_eq!((r.status, r.json["temporary"].as_bool(), r.json["user"]["is_superuser"].as_bool()), (StatusCode::CREATED, Some(true), Some(true)), "{}", r.text);
+    assert!(r.json["temporary_expires_at"].is_string(), "a new account's temporary password has an end too: {}", r.text);
     assert!(r.json["link"].is_null());
     let r = app.post("/api/auth/token", None, json!({"username": "carl", "password": "Temp-4821-pass"})).await;
     let web = r.json["access_token"].as_str().unwrap();

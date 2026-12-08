@@ -30,7 +30,7 @@ import { NewPasswordFields } from "@/components/passwords/NewPasswordFields";
 import { PasswordResetInfoDialog } from "@/components/passwords/PasswordResetInfoDialog";
 import { usePasswordAdmin } from "@/hooks/usePasswordAdmin";
 import { useI18n } from "@/lib/i18n";
-import { DEFAULT_LINK_SECONDS, LINK_PRESETS, managedNote, type IssuedLink, type UserPasswordState } from "@/lib/passwordReset";
+import { DEFAULT_LINK_SECONDS, LINK_PRESETS, TEMPORARY_PASSWORD_DAYS, managedNote, temporaryState, type IssuedLink, type UserPasswordState } from "@/lib/passwordReset";
 import { generatePassword, passwordProblem } from "@/lib/passwordRules";
 import { cn } from "@/lib/utils";
 
@@ -123,13 +123,14 @@ function CreateLinkDialog({ username, state, admin, onClose }: { username: strin
 /** 設臨時密碼：產生一組、看規則、列出會發生什麼。/ Set a temporary password: generate one, check the rules, list what happens. */
 function TemporaryPasswordDialog({ username, state, admin, onClose, onDone }: { username: string; state: UserPasswordState; admin: Admin; onClose: () => void; onDone: () => void }) {
     const { t } = useI18n();
+    const when = useWhen();
     const [password, setPassword] = useState("");
     const [visible, setVisible] = useState(false);
     // 設好之後留在這個視窗把密碼再顯示一次：按了「產生」沒先複製就送出的話，不然就沒人知道這組密碼了
     // （而對方的兩步驟已經移除、瀏覽器全部登出）。
     // Once set, the dialog stays and shows the password one more time: after Generate without copying first,
     // nobody would know it otherwise (with the person's two-step sign-in already removed and every browser signed out).
-    const [done, setDone] = useState<{ signedOut: number } | null>(null);
+    const [done, setDone] = useState<{ signedOut: number; expiresAt: string | null } | null>(null);
     const ok = passwordProblem(password, username) === null;
 
     const generate = () => {
@@ -142,7 +143,7 @@ function TemporaryPasswordDialog({ username, state, admin, onClose, onDone }: { 
         if (!ok || admin.busy) return;
         const r = await admin.setTemporary(password);
         if (!r) return;
-        setDone({ signedOut: r.signed_out });
+        setDone({ signedOut: r.signed_out, expiresAt: r.expires_at });
         onDone();
     };
 
@@ -151,6 +152,7 @@ function TemporaryPasswordDialog({ username, state, admin, onClose, onDone }: { 
         t("password.temp.whatSignedOut"),
         state.link ? t("password.temp.whatLink") : null,
         state.second_factor ? t("password.temp.whatNextBoth") : t("password.temp.whatNext"),
+        t("password.temp.whatExpires", { days: TEMPORARY_PASSWORD_DAYS }),
         state.second_factor ? t("password.temp.whatTokensBoth") : t("password.temp.whatTokens"),
     ].filter((x): x is string => !!x);
 
@@ -173,7 +175,7 @@ function TemporaryPasswordDialog({ username, state, admin, onClose, onDone }: { 
                         {t("password.temp.done", { user: username })}
                         {done.signedOut > 0 && <span className="text-muted-foreground"> {t("password.admin.signedOut", { count: done.signedOut, user: username })}</span>}
                     </p>
-                    <Field label={t("password.temp.field")}>
+                    <Field label={t("password.temp.field")} hint={done.expiresAt ? t("password.temp.until", { time: when(done.expiresAt) }) : undefined}>
                         <div className="flex items-center gap-1 rounded-md bg-surface py-1.5 pl-3 pr-1">
                             <code className="min-w-0 flex-1 break-all font-mono text-sm">{password}</code>
                             <CopyButton value={password} />
@@ -289,8 +291,12 @@ export function UserPasswordSection({
             <>
                 <PropertyList>
                     <Property label={t("password.admin.password")}>
-                        {state.pending.password ? (
-                            <Status tone="warning">{t("password.admin.passwordTemporary")}</Status>
+                        {temporaryState(state.pending) === "expired" ? (
+                            <Status tone="warning">{t("password.admin.passwordTemporaryExpired", { time: when(state.pending.expires_at ?? "") })}</Status>
+                        ) : state.pending.password ? (
+                            <Status tone="warning">
+                                {state.pending.expires_at ? t("password.admin.passwordTemporaryUntil", { time: when(state.pending.expires_at) }) : t("password.admin.passwordTemporary")}
+                            </Status>
                         ) : state.has_password ? (
                             <Status tone="success">{t("password.admin.passwordSet")}</Status>
                         ) : firstSignIn?.kind === "google" ? (

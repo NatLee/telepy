@@ -96,7 +96,7 @@ fn required_fields_error(body: &Value, fields: &[&str]) -> Option<ApiError> {
 }
 
 /// simplejwt TokenObtainPairView（MyTokenObtainPairSerializer 改名為 access_token/refresh_token）。
-#[utoipa::path(post, path = "/api/auth/token", tag = "Login", request_body = super::schemas::LoginRequest, responses((status = 200, body = super::schemas::LoginResponse), (status = 400, description = "Missing fields: {field: [message]}", body = Object), (status = 401, description = "Bad credentials or inactive account", body = super::schemas::ErrorBody), (status = 429, description = "code = too_many_attempts: too many wrong passwords for this account name from this address (site settings signin_max_failures / signin_lockout_minutes); `retry_after` = seconds", body = Object)))]
+#[utoipa::path(post, path = "/api/auth/token", tag = "Login", request_body = super::schemas::LoginRequest, responses((status = 200, body = super::schemas::LoginResponse), (status = 400, description = "Missing fields: {field: [message]}", body = Object), (status = 401, description = "Bad credentials or inactive account", body = super::schemas::ErrorBody), (status = 403, description = "The password was right, but: code = registration_pending | registration_declined (+ reason) | temporary_password_expired (a temporary password not replaced within 7 days)", body = Object), (status = 429, description = "code = too_many_attempts: too many wrong passwords for this account name from this address (site settings signin_max_failures / signin_lockout_minutes); `retry_after` = seconds", body = Object)))]
 async fn obtain_token(State(state): State<AppState>, meta: ClientMeta, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let body = body_object(&body);
     if let Some(e) = required_fields_error(&body, &["username", "password"]) {
@@ -159,6 +159,15 @@ async fn obtain_token(State(state): State<AppState>, meta: ClientMeta, AppJson(b
             return Err(denied());
         }
     };
+    // 臨時密碼過期了：密碼對也不讓登入，說清楚要找管理員（只有知道這組密碼的人聽得到）。
+    // An expired temporary password: the right password doesn't sign in any more, and says to ask an administrator
+    // (only someone who knows it hears this).
+    if super::passwords::temporary_expired(&state, user.id).await? {
+        state.signin_limits.clear(&username, ip);
+        sign_ins::record(&state, user.id, &meta, Attempt::failed("password", None, "temporary_password_expired")).await;
+        let msg = "This temporary password has expired. Ask an administrator for a new one or a reset link.";
+        return Err(ApiError::new(StatusCode::FORBIDDEN, json!({ "detail": msg, "error": msg, "code": "temporary_password_expired" })));
+    }
     state.signin_limits.clear(&username, ip);
     // 有第二因素 → 回登入挑戰（mfa_required），否則直接發 token。/ Second factor → challenge, else tokens.
     Ok(Json(super::mfa::complete_login(&state, &user, "password", &meta).await?))

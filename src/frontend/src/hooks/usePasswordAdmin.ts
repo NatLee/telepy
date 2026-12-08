@@ -110,15 +110,15 @@ export function usePasswordAdmin(userId: number, enabled: boolean) {
     }, [base, fail, reload, showError, t]);
 
     const setTemporary = useCallback(
-        async (password: string): Promise<{ signed_out: number; factors_removed: boolean } | null> => {
+        async (password: string): Promise<{ signed_out: number; factors_removed: boolean; expires_at: string | null } | null> => {
             setBusy(true);
             try {
                 const out = await send(`${base}/temporary-password`, "POST", { password });
                 if (!out) return null;
                 if (out.res.ok) {
                     await reload();
-                    const d = (out.data ?? {}) as { signed_out?: number; factors_removed?: boolean };
-                    return { signed_out: d.signed_out ?? 0, factors_removed: !!d.factors_removed };
+                    const d = (out.data ?? {}) as { signed_out?: number; factors_removed?: boolean; expires_at?: string | null };
+                    return { signed_out: d.signed_out ?? 0, factors_removed: !!d.factors_removed, expires_at: typeof d.expires_at === "string" ? d.expires_at : null };
                 }
                 fail(out.res, out.data);
                 return null;

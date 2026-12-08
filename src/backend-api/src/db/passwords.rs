@@ -110,6 +110,13 @@ pub async fn purge_links(db: &Db, cutoff: &str) -> sqlx::Result<u64> {
         .rows_affected())
 }
 
+/// 還沒換掉的臨時密碼是什麼時候設的（沒有臨時密碼 = None）。期限從這裡算（`api::passwords::temporary_until`）。
+/// When the temporary password still waiting to be replaced was set (None without one). Its lifetime counts from
+/// here (`api::passwords::temporary_until`).
+pub async fn temporary_set_at(db: &Db, user_id: i64) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(&format!("SELECT set_at FROM {PENDING} WHERE user_id = ? AND must_change_password = 1")).bind(user_id).fetch_optional(&db.read).await
+}
+
 /// 所有待辦（整張表，很小；`api::passwords::pending_map` 快取它）。/ Every pending row (a small table, cached by the caller).
 pub async fn pending_all(db: &Db) -> sqlx::Result<HashMap<i64, Pending>> {
     let rows: Vec<(i64, bool, bool)> = sqlx::query_as(&format!("SELECT user_id, must_change_password, reenroll_factor FROM {PENDING}")).fetch_all(&db.read).await?;

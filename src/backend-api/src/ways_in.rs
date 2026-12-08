@@ -81,7 +81,8 @@ pub async fn of(state: &AppState, user: &User) -> sqlx::Result<WaysIn> {
     .fetch_all(&state.db.read)
     .await?;
     Ok(WaysIn {
-        password: crate::api::passwords::has_password(user),
+        // 過期的臨時密碼登入不了，不算一條路。/ An expired temporary password signs nobody in: not a way in.
+        password: crate::api::passwords::has_password(user) && !crate::api::passwords::temporary_expired(state, user.id).await?,
         passkeys,
         google: google_linked && state.config.google_client().is_some(),
         sso: sso.into_iter().map(|(provider_id, name, enabled)| SsoWay { provider_id, name, enabled }).collect(),
