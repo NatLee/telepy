@@ -276,6 +276,27 @@ pub const ROUTES: &[RouteRule] = {
     ]
 };
 
+/// 只給 `telepy login` 瀏覽器登入的列（`telepy admin users`：列出 / 建立帳號、重設密碼、核准註冊）。白名單只讓請求走到
+/// handler；真正的門是 handler 的 `api::admin_cli::guard`：個人 / 通道 token、其他 app 一律 `cli_sign_in_required`，每個
+/// 寫入都要一個新的驗證碼或復原碼。分一張表，目錄才能說「API token 不行、`telepy login` 可以」。啟用 / 停用、管理員旗標、
+/// 重設兩步驟、角色與權限都不在這裡。
+/// Rows for `telepy login` browser sign-ins only (`telepy admin users`: list / create accounts, reset passwords,
+/// approve sign-ups). The allow-list only lets the request reach its handler; the real door is
+/// `api::admin_cli::guard` there: personal / tunnel tokens and other apps get `cli_sign_in_required`, and every write
+/// carries a fresh authenticator or recovery code. A table of its own so the catalogue can say "not API tokens,
+/// `telepy login` yes". Enabling / disabling, the admin flag, the two-step reset, roles and access are not here.
+pub const CLI_ROUTES: &[RouteRule] = {
+    use TunnelFrom::*;
+    &[
+        RouteRule { methods: "GET|POST", pattern: "/api/user/users", scope: Option::None, tunnel: None },
+        RouteRule { methods: "GET", pattern: "/api/user/users/*/password", scope: Option::None, tunnel: None },
+        RouteRule { methods: "POST|DELETE", pattern: "/api/user/users/*/password-link", scope: Option::None, tunnel: None },
+        RouteRule { methods: "POST", pattern: "/api/user/users/*/temporary-password", scope: Option::None, tunnel: None },
+        RouteRule { methods: "GET", pattern: "/api/user/registrations", scope: Option::None, tunnel: None },
+        RouteRule { methods: "POST", pattern: "/api/user/registrations/*/approve|decline", scope: Option::None, tunnel: None },
+    ]
+};
+
 impl RouteRule {
     fn allows_method(&self, method: &str) -> bool {
         self.methods == "*" || self.methods.split('|').any(|m| m == method)
@@ -304,9 +325,14 @@ impl RouteRule {
     }
 }
 
-/// 這個請求符合哪一列（第一個）。/ The first allow-list row matching a request.
+/// 這個請求符合哪一列（第一個；[`ROUTES`] 再 [`CLI_ROUTES`]）。/ The first allow-list row matching a request ([`ROUTES`], then [`CLI_ROUTES`]).
 pub fn matching_rule(method: &str, path: &str) -> Option<(&'static RouteRule, Option<i64>)> {
-    ROUTES.iter().find_map(|r| if r.allows_method(method) { r.match_path(path).map(|t| (r, t)) } else { Option::None })
+    ROUTES.iter().chain(CLI_ROUTES).find_map(|r| if r.allows_method(method) { r.match_path(path).map(|t| (r, t)) } else { Option::None })
+}
+
+/// 這條路由只給 `telepy login` 的瀏覽器登入（[`CLI_ROUTES`]）。/ Whether a route is for `telepy login` sign-ins only.
+pub fn cli_only(method: &str, path: &str) -> bool {
+    matching_rule(method, path).is_some_and(|(r, _)| CLI_ROUTES.iter().any(|c| std::ptr::eq(c, r)))
 }
 
 /// token 能打的 REST 路由（白名單）。沒列到 = 不開放給 token。/ The REST routes a token may call (an allow-list).
@@ -489,7 +515,24 @@ mod tests {
             ("POST", "/api/auth/passkeys/register/options", Option::None),
             ("DELETE", "/api/auth/passkeys/3", Option::None),
             ("DELETE", "/api/user/users/3/mfa", Option::None),
-            ("POST", "/api/user/users/3/temporary-password", Option::None),
+            // 管理員的帳號路由：只到 handler，`api::admin_cli::guard` 只放 `telepy login` 的登入；其餘的管理員路由仍然關著。
+            // An administrator's account routes reach the handler, whose guard admits only `telepy login`; the rest stay closed.
+            ("GET", "/api/user/users", Some(TokenRoute { scope: Option::None, tunnel: None })),
+            ("POST", "/api/user/users", Some(TokenRoute { scope: Option::None, tunnel: None })),
+            ("GET", "/api/user/users/3/password", Some(TokenRoute { scope: Option::None, tunnel: None })),
+            ("POST", "/api/user/users/3/password-link", Some(TokenRoute { scope: Option::None, tunnel: None })),
+            ("DELETE", "/api/user/users/3/password-link", Some(TokenRoute { scope: Option::None, tunnel: None })),
+            ("POST", "/api/user/users/3/temporary-password", Some(TokenRoute { scope: Option::None, tunnel: None })),
+            ("GET", "/api/user/registrations", Some(TokenRoute { scope: Option::None, tunnel: None })),
+            ("POST", "/api/user/registrations/3/approve", Some(TokenRoute { scope: Option::None, tunnel: None })),
+            ("POST", "/api/user/registrations/3/decline", Some(TokenRoute { scope: Option::None, tunnel: None })),
+            ("POST", "/api/user/users/3", Option::None),
+            ("DELETE", "/api/user/users", Option::None),
+            ("PUT", "/api/user/users/3/password", Option::None),
+            ("GET", "/api/user/users/3/disable-preview", Option::None),
+            ("GET", "/api/user/users/3/tokens", Option::None),
+            ("GET", "/api/user/users/3/grants", Option::None),
+            ("GET", "/api/user/registrations/3/approve", Option::None),
             ("POST", "/api/user/settings", Option::None),
             ("GET", "/api/site/settings", Option::None),
             ("DELETE", "/api/auth/sessions", Option::None),
@@ -508,6 +551,7 @@ mod tests {
         ];
         for (m, p, want) in cases {
             assert_eq!(rest_route(m, p), *want, "{m} {p}");
+            assert_eq!(cli_only(m, p), p.starts_with("/api/user/") && want.is_some(), "{m} {p}");
         }
     }
 
@@ -518,7 +562,7 @@ mod tests {
     fn every_allow_list_row_matches_an_openapi_operation() {
         let ops = crate::api::api_tokens::operations();
         let mut missing = Vec::new();
-        for r in ROUTES {
+        for r in ROUTES.iter().chain(CLI_ROUTES) {
             // 把 `a|b` 展開成每一種組合。/ Expand `a|b` into every combination.
             let mut paths = vec![String::new()];
             for seg in r.pattern.trim_matches('/').split('/') {

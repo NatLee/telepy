@@ -17,6 +17,8 @@ export interface ApiRoute {
     summary: string;
     /** token 能打。/ A token may call it. */
     token: boolean;
+    /** 只給 `telepy login` 的瀏覽器登入（管理員的帳號路由；API token 不行）。舊伺服器沒有這欄。/ Only a `telepy login` sign-in (an administrator's account routes; no API token). Older servers leave it out. */
+    cli?: boolean;
     scope: string | null;
     tunnel: TunnelRule | null;
     feature: string | null;
@@ -155,6 +157,14 @@ const CLI: Record<string, string> = {
     "POST /api/browser/sessions/{id}/click": "telepy browse click <id> <selector>  # or --text <label>",
     "POST /api/browser/sessions/{id}/type": "telepy browse type <id> <selector> <text> [--enter]",
     "DELETE /api/browser/sessions/{id}": "telepy browse close <id>",
+    // 管理員的帳號路由（只給 `telepy login`）。/ An administrator's account routes (`telepy login` only).
+    "GET /api/user/users": "telepy admin users ls",
+    "POST /api/user/users": "telepy admin users create <name>",
+    "POST /api/user/users/{id}/password-link": "telepy admin users reset-password <name>",
+    "POST /api/user/users/{id}/temporary-password": "telepy admin users reset-password <name> --temporary",
+    "GET /api/user/registrations": "telepy admin users ls --pending",
+    "POST /api/user/registrations/{id}/approve": "telepy admin users approve <name>",
+    "POST /api/user/registrations/{id}/decline": "telepy admin users decline <name>",
 };
 
 export function cliFor(method: string, path: string): string | null {

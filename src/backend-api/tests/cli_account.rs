@@ -56,11 +56,14 @@ async fn a_token_changes_the_password_and_sets_up_an_authenticator_with_proofs()
     let r = app.request(Method::DELETE, "/api/auth/mfa/totp", Some(&tok), Some(json!({"reauth": {"method": "recovery_code", "code": codes[0]}}))).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text);
 
-    // passkey 與管理員的動作仍然只限網頁。/ Passkeys and admin actions stay web-only.
-    for (m, path) in [(Method::POST, "/api/auth/passkeys/register/options"), (Method::DELETE, "/api/user/users/1/mfa"), (Method::POST, "/api/user/users/1/password-link")] {
+    // passkey 與管理員的動作仍然只限網頁（管理員的帳號路由只給 `telepy login`：`tests/cli_admin.rs`）。
+    // Passkeys and admin actions stay web-only (an administrator's account routes take `telepy login` only: `tests/cli_admin.rs`).
+    for (m, path) in [(Method::POST, "/api/auth/passkeys/register/options"), (Method::DELETE, "/api/user/users/1/mfa")] {
         let r = app.request(m, path, Some(&tok), Some(json!({}))).await;
         assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("token_route")), "{path}: {}", r.text);
     }
+    let r = app.post("/api/user/users/1/password-link", Some(&tok), json!({})).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("cli_sign_in_required")), "{}", r.text);
 }
 
 #[tokio::test]

@@ -6,6 +6,7 @@ use axum::Json;
 use serde_json::{json, Value};
 
 use super::AppJson;
+use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, users::{SettingsPatch, User, UserSettings}};
 use crate::error::{ApiError, ApiResult};
@@ -289,8 +290,9 @@ pub(crate) fn managed_user_json(u: &User, language: Option<&str>, mfa_enabled: b
     })
 }
 
-#[utoipa::path(get, path = "/api/user/users", tag = "User Management", security(("bearer" = [])), responses((status = 200, description = "All users (admins only)", body = super::schemas::ManagedUsers), (status = 403, body = super::schemas::ErrorBody)))]
-async fn list_users(State(state): State<AppState>, AuthUser(me): AuthUser) -> ApiResult<Json<Value>> {
+#[utoipa::path(get, path = "/api/user/users", tag = "User Management", security(("bearer" = [])), responses((status = 200, description = "All users (admins only)", body = super::schemas::ManagedUsers), (status = 403, description = "Not an administrator; code = cli_sign_in_required for a token other than a `telepy login` sign-in", body = super::schemas::ErrorBody)))]
+async fn list_users(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated) -> ApiResult<Json<Value>> {
+    super::admin_cli::guard(&state, &delegated).await?;
     if !me.is_superuser {
         return Err(ApiError::forbidden("Permission denied. Only administrators can list users."));
     }
@@ -338,12 +340,47 @@ enum FirstSignIn {
     Temporary,
 }
 
-fn parse_ids(body: &Value, key: &str) -> ApiResult<Vec<i64>> {
-    match body.get(key) {
-        None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(a)) if a.len() <= 100 => a.iter().map(|v| v.as_i64().ok_or_else(|| ApiError::field(key, "Must be a list of ids."))).collect(),
-        Some(_) => Err(ApiError::field(key, "Must be a list of at most 100 ids.")),
+/// 角色或群組的清單 → id（純函式）：每一項是 id（數字，網頁送的）或名稱（字串，`telepy admin users` 送的：整個名稱、
+/// 不分大小寫、前後空白不算）。找不到、或同名的不只一個 = 欄位錯誤的那句話。重複的只留第一個。最多 100 項。
+/// `known` = (id, 名稱)，`noun` = (單數, 複數)。
+/// A list of roles or groups → ids (pure): each item is an id (a number, as the web sends) or a name (a string, as
+/// `telepy admin users` sends: the whole name, any case, blanks around it ignored). A name that matches nothing or more
+/// than one, or an unknown id, is the field error's sentence. Repeats are kept once. At most 100 items. `known` =
+/// (id, name), `noun` = (singular, plural).
+pub fn resolve_members(list: Option<&Value>, known: &[(i64, &str)], noun: (&str, &str)) -> Result<Vec<i64>, String> {
+    let items = match list {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(a)) if a.len() <= 100 => a,
+        Some(_) => return Err("Must be a list of at most 100 ids or names.".into()),
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for v in items {
+        let id = match v {
+            Value::Number(_) => {
+                let id = v.as_i64().ok_or("Must be a list of ids or names.")?;
+                if !known.iter().any(|(k, _)| *k == id) {
+                    // 整句寫出來：網頁照這兩句對應到字典（`lib/createUser.ts`，它的測試會來這裡找）。
+                    // Whole sentences: the web maps these two to its dictionary (`lib/createUser.ts`, whose test looks here).
+                    return Err(if noun.1 == "roles" { "One of these roles doesn't exist.".into() } else { "One of these groups doesn't exist.".into() });
+                }
+                id
+            }
+            Value::String(s) => {
+                let want = s.trim().to_lowercase();
+                let hits: Vec<i64> = known.iter().filter(|(_, n)| n.trim().to_lowercase() == want).map(|(k, _)| *k).collect();
+                match hits.as_slice() {
+                    [id] => *id,
+                    [] => return Err(format!("No {} is called \"{}\".", noun.0, s.trim())),
+                    _ => return Err(format!("More than one {} is called \"{}\"; rename one in the web app, or choose it there.", noun.0, s.trim())),
+                }
+            }
+            _ => return Err("Must be a list of ids or names.".into()),
+        };
+        if !out.contains(&id) {
+            out.push(id);
+        }
     }
+    Ok(out)
 }
 
 /// 新帳號一開始就加入的角色（功能權限）與管理員維護的群組（通道分享）：建立帳號與核准註冊共用。
@@ -357,17 +394,16 @@ pub(crate) struct Memberships {
 }
 
 impl Memberships {
+    /// `roles` / `groups`：id（網頁）或名稱（CLI），見 [`resolve_members`]。/ Ids (the web) or names (the CLI).
     pub(crate) async fn parse(state: &AppState, body: &Value) -> ApiResult<Self> {
-        let roles = parse_ids(body, "roles")?;
-        let groups = parse_ids(body, "groups")?;
         let role_names: std::collections::HashMap<i64, String> = db::features::groups(&state.db).await?.into_iter().map(|g| (g.id, g.name.clone())).collect();
         let group_names: std::collections::HashMap<i64, String> = db::features::share_groups(&state.db).await?.into_iter().map(|g| (g.id, g.label().to_string())).collect();
-        if roles.iter().any(|id| !role_names.contains_key(id)) {
-            return Err(ApiError::field("roles", "One of these roles doesn't exist."));
-        }
-        if groups.iter().any(|id| !group_names.contains_key(id)) {
-            return Err(ApiError::field("groups", "One of these groups doesn't exist."));
-        }
+        let pick = |key: &str, names: &std::collections::HashMap<i64, String>, noun| {
+            let known: Vec<(i64, &str)> = names.iter().map(|(id, n)| (*id, n.as_str())).collect();
+            resolve_members(body.get(key), &known, noun).map_err(|m| ApiError::field(key, m))
+        };
+        let roles = pick("roles", &role_names, ("role", "roles"))?;
+        let groups = pick("groups", &group_names, ("group", "groups"))?;
         Ok(Self { roles, groups, role_names, group_names })
     }
 
@@ -418,10 +454,11 @@ pub fn clean_email(raw: &str) -> Option<String> {
  */
 #[utoipa::path(post, path = "/api/user/users", tag = "User Management", security(("bearer" = [])), request_body = super::schemas::CreateUserRequest, responses(
     (status = 201, body = super::schemas::CreatedUser),
-    (status = 400, description = "Field errors ({username|email|roles|groups|sign_in: [message]}); code = password_rule (temporary password), bad_expiry, google_not_configured", body = Object),
-    (status = 403, description = "Not an administrator, or code = reauth_required", body = super::schemas::MfaError),
+    (status = 400, description = "Field errors ({username|email|roles|groups|sign_in: [message]}; roles and groups are ids, or names matched whole and in any case); code = password_rule (temporary password), bad_expiry, google_not_configured", body = Object),
+    (status = 403, description = "Not an administrator, or code = reauth_required; from the CLI also cli_sign_in_required (not a `telepy login` sign-in) or second_factor_required", body = super::schemas::MfaError),
 ))]
-async fn create_user(State(state): State<AppState>, AuthUser(me): AuthUser, headers: axum::http::HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+async fn create_user(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, headers: axum::http::HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
+    let caller = super::admin_cli::guard(&state, &delegated).await?;
     if !me.is_superuser {
         return Err(ApiError::forbidden("Permission denied. Only administrators can create users."));
     }
@@ -493,7 +530,7 @@ async fn create_user(State(state): State<AppState>, AuthUser(me): AuthUser, head
             return Err(ApiError::field("email", "Another account is already waiting for this Google address."));
         }
     }
-    super::mfa::require_reauth(&state, &headers, &me, body.get("reauth")).await?;
+    caller.confirm(&state, &headers, &me, &body, true).await?;
 
     let hash = match temporary.clone() {
         Some(pw) => tokio::task::spawn_blocking(move || crate::auth::password::make_password(&pw)).await.map_err(|e| ApiError::internal(e.to_string()))?,
@@ -634,6 +671,23 @@ mod tests {
         assert!(parse_view_modes(&json!(["tunnels"])).is_err());
         let many: serde_json::Map<String, Value> = (0..21).map(|i| (format!("p{i}"), json!("card"))).collect();
         assert!(parse_view_modes(&Value::Object(many)).is_err());
+    }
+
+    #[test]
+    fn roles_and_groups_are_named_or_numbered() {
+        let known = [(3, "ops"), (5, "Ops Team"), (7, "Équipe"), (8, "dup"), (9, "DUP")];
+        let r = |v: Value| resolve_members(Some(&v), &known, ("role", "roles"));
+        // 網頁送 id；CLI 送名稱（整個名稱、不分大小寫、前後空白不算），重複的只留一個。/ Ids from the web, names from the CLI.
+        assert_eq!(r(json!([5, 3])).unwrap(), vec![5, 3]);
+        assert_eq!(r(json!(["OPS", " ops team ", "équipe", 3])).unwrap(), vec![3, 5, 7]);
+        assert_eq!(resolve_members(None, &known, ("role", "roles")).unwrap(), Vec::<i64>::new());
+        assert_eq!(resolve_members(Some(&Value::Null), &known, ("role", "roles")).unwrap(), Vec::<i64>::new());
+        assert_eq!(r(json!([99])).unwrap_err(), "One of these roles doesn't exist.");
+        assert_eq!(r(json!(["op"])).unwrap_err(), "No role is called \"op\".", "the whole name, not a prefix");
+        assert!(r(json!(["dup"])).unwrap_err().starts_with("More than one role is called \"dup\""));
+        assert!(r(json!([true])).is_err());
+        assert!(r(json!("ops")).is_err(), "a list");
+        assert!(r(Value::Array(vec![json!(3); 101])).is_err(), "at most 100");
     }
 
     #[test]

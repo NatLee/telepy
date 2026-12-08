@@ -284,6 +284,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     { usage: "whoami", key: "whoami", needs: [] },
     { usage: "password [--keep-sign-ins]", key: "password", needs: [] },
     { usage: "mfa [status] | totp add|remove | recovery-codes | passkey add", key: "mfa", needs: [] },
+    { usage: "admin users [ls [--pending]|create|reset-password|approve|decline] <name> …", key: "admin", needs: [] },
     { usage: "ls [--label k=v] [--group <g>] [--online]", key: "ls", needs: ["tunnels:read"] },
     { usage: "status <tunnel>", key: "status", needs: ["tunnels:read"] },
     { usage: "ssh <tunnel>[@account] [-N] [-L …] [-R …] [-D …] [--via web|ssh] [-- cmd]", key: "ssh", needs: ["tunnels:read", "ssh-key"] },

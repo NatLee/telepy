@@ -3,6 +3,7 @@
 
 pub mod access;
 pub mod access_requests;
+pub mod admin_cli;
 pub mod ai;
 pub mod api_tokens;
 pub mod machine_tokens;

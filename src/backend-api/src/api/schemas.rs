@@ -5427,6 +5427,9 @@ pub struct ApiRoute {
     pub summary: String,
     /// An API token may call it
     pub token: bool,
+    /// Only a `telepy login` browser sign-in may call it (an administrator's account routes, `telepy admin users`);
+    /// API tokens and other apps get 403 `cli_sign_in_required`, and every write needs a fresh code
+    pub cli: bool,
     /// The scope it needs; null = any token (or not reachable)
     pub scope: Option<String>,
     /// path (the id in the path is checked against the token's tunnels), handler (the handler checks), unrestricted (only tokens without a tunnel limit), none; null when not reachable
@@ -6329,9 +6332,10 @@ pub struct CreateUserRequest {
     pub last_name: Option<String>,
     /// Make it an administrator (default false)
     pub is_superuser: Option<bool>,
-    /// Role ids (feature permissions)
+    /// Role ids (feature permissions); a role's name works too (a string, matched whole and in any case — what
+    /// `telepy admin users` sends)
     pub roles: Option<Vec<i64>>,
-    /// Admin-kept group ids (tunnel sharing)
+    /// Admin-kept group ids (tunnel sharing); a group's name works too, as with `roles`
     pub groups: Option<Vec<i64>>,
     /// link (default): a one-time setup link; google: linked on the first Google sign-in with `email`; temporary:
     /// `password`, replaced at the first sign-in

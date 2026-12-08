@@ -53,6 +53,7 @@ test("CLI equivalents and the browser script", () => {
     assert.equal(cliFor("GET", "/api/reverse/server/{id}/lan/hosts"), "telepy lan ls <tunnel>");
     assert.equal(cliFor("DELETE", "/api/browser/sessions/{id}"), "telepy browse close <id>");
     assert.equal(cliFor("POST", "/api/auth/tokens"), null);
+    assert.equal(cliFor("POST", "/api/user/registrations/{id}/approve"), "telepy admin users approve <name>");
     const s = browserScript("https://t.example/", 7);
     assert.ok(s.curl.includes('\\"tunnel_id\\": 7') && s.curl.includes("https://t.example/api/browser/sessions"), s.curl);
     assert.ok(s.curl.includes("$TELEPY_TOKEN") && !s.curl.includes("tpt_"));
