@@ -35,6 +35,7 @@ import { ExpiryPicker } from "@/components/keys/ExpiryPicker";
 import { KeyExpiryText } from "@/components/keys/KeyList";
 import { expiryState } from "@/lib/keyExpiry";
 import { expiryValue, localDate, type ExpiryPreset } from "@/lib/keyExpiry";
+import { useDraft } from "@/hooks/useDraft";
 
 const PROBLEM: Record<KeyProblem, TranslationKey> = {
     invalid: "keys.problem.invalid",
@@ -188,7 +189,10 @@ function KeyDetailsBody({
     const { t, locale } = useI18n();
     const currentGroup = keyGroups.find((g) => g.key_ids.includes(keyItem.id))?.id ?? null;
     const [form, setForm] = useState({ host_friendly_name: keyItem.host_friendly_name, key: keyItem.key, description: keyItem.description ?? "" });
-    const [groupId, setGroupId] = useState<number | null>(currentGroup);
+    // 沒改過就跟著金鑰現在所在的群組（群組清單晚到也一樣），不會把「還沒載入」當成「移出群組」送出去。
+    // Follows the key's current group until changed here (also when the groups arrive late), so "not loaded yet" is
+    // never sent as "no group".
+    const { value: groupId, set: setGroupId } = useDraft<number | null>(currentGroup);
     // 效期：null = 沒動。/ Expiry: null = untouched.
     const [expiryPreset, setExpiryPreset] = useState<ExpiryPreset | null>(null);
     const [expiryDate, setExpiryDate] = useState("");

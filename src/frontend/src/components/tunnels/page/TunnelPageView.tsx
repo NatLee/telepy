@@ -75,7 +75,7 @@ export function TunnelPageView() {
     const tab = parseTunnelTab(searchParams.get("tab"));
     const page = useTunnelPage(id);
     const reload = () => void page.reload();
-    const form = useTunnelDetails(page.state === "ok" ? id : null, reload);
+    const form = useTunnelDetails(page.state === "ok" ? id : null, reload, page.tunnel);
     const modals = useTunnelModals();
     const leave = useLeaveTunnel(() => router.push("/tunnels"));
     const connections = useTunnelConnections(id, tab === "history");
@@ -117,7 +117,7 @@ export function TunnelPageView() {
 
     const health = liveHealth(tunnel, page.online);
     const manager = tunnel.is_owner || tunnel.can_share;
-    // 先看即時的列表資料（權限被改、退出群組都會跟著變），詳細資料只讀一次。/ Prefer the live list item; details are read once.
+    // 先看即時的列表資料（權限被改、退出群組都會跟著變）。/ Prefer the live list item (it follows a changed permission or a left group).
     const role = tunnel.user_permission ?? form.state.details?.user_permission ?? (tunnel.is_owner ? "owner" : tunnel.can_share ? "admin" : tunnel.can_edit ? "edit" : "view");
     const showDevice = !!tunnel.endpoint;
     const active: TunnelTab = tab === "device" && !showDevice ? "overview" : tab;
@@ -231,9 +231,10 @@ export function TunnelPageView() {
                     )}
                     {active === "sessions" && (
                         <div className="space-y-6">
-                            <StepUpSetting tunnelId={tunnel.id} required={!!tunnel.require_step_up} canManage={manager} onChanged={reload} />
-                            {has("recordings.manage") && <RecordingSetting tunnelId={tunnel.id} enabled={!!tunnel.record_sessions} canManage={manager} onChanged={reload} />}
-                            <TerminalDetachSetting tunnelId={tunnel.id} policy={tunnel.terminal_detach_policy} canManage={manager} onChanged={reload} />
+                            {/* 這三個等頁面重讀完才放掉自己先顯示的值，所以給會回 Promise 的那個。/ These three hold their own value until the page has re-read, so they get the awaitable reload. */}
+                            <StepUpSetting tunnelId={tunnel.id} required={!!tunnel.require_step_up} canManage={manager} onChanged={page.reload} />
+                            {has("recordings.manage") && <RecordingSetting tunnelId={tunnel.id} enabled={!!tunnel.record_sessions} canManage={manager} onChanged={page.reload} />}
+                            <TerminalDetachSetting tunnelId={tunnel.id} policy={tunnel.terminal_detach_policy} canManage={manager} onChanged={page.reload} />
                             {/* 只影響自己：這條通道上打的指令寫不寫進裝置的歷史檔。/ Just for you: this tunnel's shell history choice. */}
                             {has("terminal") && <ShellHistorySetting tunnelId={tunnel.id} />}
                         </div>
