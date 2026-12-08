@@ -113,8 +113,15 @@ export function EnrollmentGate({ missing, onDone }: { missing: RequiredFactor[];
     const { t } = useI18n();
     const { logout } = useAuth();
     const done = missing.length === 0;
-    // 第一次看到的要求（設好一項後仍要知道當初要求了什麼）。/ What was required when the gate first appeared.
-    const [required] = useState<RequiredFactor[]>(missing);
+    // 看過的要求（設好一項後仍要知道當初要求了什麼）：只增不減，之後才多出來的要求也算進來，密碼排最前面。
+    // What has been required so far (still known after one item is done): it only grows, so a requirement that shows up
+    // later is counted too; the password stays first.
+    const [required, setRequired] = useState<RequiredFactor[]>(missing);
+    const unseen = missing.filter((m) => !required.includes(m));
+    if (unseen.length > 0) {
+        const all = [...required, ...unseen];
+        setRequired([...all.filter((m) => m === "password"), ...all.filter((m) => m !== "password")]);
+    }
     const stages = stagesOf(required);
     const onPassword = missing.includes("password");
     const current = done ? stages.length : onPassword ? 0 : stages.indexOf("factor");

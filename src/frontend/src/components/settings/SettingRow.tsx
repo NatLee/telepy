@@ -15,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { SelectBox } from "@/components/ui/select-box";
 import { Chip } from "@/components/ui/section";
 import { Switch } from "@/components/ui/switch";
+import { useDraft } from "@/hooks/useDraft";
 import type { SettingMeta } from "@/hooks/useSettingsPage";
 import { useI18n } from "@/lib/i18n";
 import { BUILTIN_DEFAULTS, settingSource, type EnvEntry } from "@/lib/settingSource";
@@ -175,7 +176,9 @@ export interface SettingRowProps {
 export function SettingRow({ settingKey: key, value, meta: m, env, onToggle, onUpdate, onExplain, control, wide = false }: SettingRowProps) {
     const { t } = useI18n();
     const { labelOf, descriptionOf } = useSettingText();
-    const [edit, setEdit] = useState<string | null>(null);
+    // 打到一半的文字；跟已存的值一樣了（存好了）就不再蓋住它，之後別人改的也看得到。
+    // The text being typed; once it equals the saved value (the save landed) it stops covering it, so later changes show.
+    const text = useDraft(String(value ?? ""));
     const kind = kindOf(key, value, m);
     const label = labelOf(key, m);
     const description = descriptionOf(key, m);
@@ -183,7 +186,7 @@ export function SettingRow({ settingKey: key, value, meta: m, env, onToggle, onU
     const locked = src.locked;
     // 鎖住時顯示 .env 的值（真正生效的那個）。/ Locked rows show the .env value (the one in effect).
     const shown = locked ? src.value : value;
-    const current = locked ? String(shown ?? "") : edit ?? String(value ?? "");
+    const current = locked ? String(shown ?? "") : text.value;
     // 留空代表某個內建值的字串設定（後端 meta 的 `default`，例如區網掃描的 User-Agent）：可以清空、提示文字就是那個值，
     // 值長的話編輯器放到說明下面整列寬。
     // String settings whose blank stands for a built-in value (meta `default`, e.g. the LAN scan's User-Agent): they
@@ -197,15 +200,19 @@ export function SettingRow({ settingKey: key, value, meta: m, env, onToggle, onU
 
     const commit = () => {
         if (locked) return;
-        const raw = edit ?? String(value ?? "");
+        const raw = text.value;
+        // 送出去的寫法也放回輸入框（" 7 " → "7"）：存好之後才會跟已存的值一樣。
+        // The form that is sent goes back into the input too (" 7 " → "7"), so it equals the saved value once stored.
         if (kind === "integer") {
             const num = parseInt(raw, 10);
             if (isNaN(num) || num < 0) return; // 允許 0(例如 max_sessions=0 代表不限制)
+            text.set(String(num));
             onUpdate(key, num);
         } else {
             const s = raw.trim();
             // 網址欄位、可用 .env 設定的欄位可以清空（= 關閉 / 用預設）。/ URL and env-backed fields may be cleared.
             if (!s && kind !== "url" && !env && !blankDefault) return;
+            text.set(s);
             onUpdate(key, s);
         }
     };
@@ -234,7 +241,7 @@ export function SettingRow({ settingKey: key, value, meta: m, env, onToggle, onU
                 placeholder={blankDefault ?? undefined}
                 disabled={locked}
                 aria-label={label}
-                onChange={(e) => setEdit(e.target.value)}
+                onChange={(e) => text.set(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") commit(); }}
                 min={kind === "integer" ? 0 : undefined}
             />
@@ -244,7 +251,7 @@ export function SettingRow({ settingKey: key, value, meta: m, env, onToggle, onU
                 </Button>
             )}
             {!locked && blankDefault && String(value ?? "") !== "" && (
-                <Button type="button" size="sm" variant="ghost" onClick={() => { setEdit(null); onUpdate(key, ""); }}>
+                <Button type="button" size="sm" variant="ghost" onClick={() => { text.reset(); onUpdate(key, ""); }}>
                     {t("settings.useDefault")}
                 </Button>
             )}

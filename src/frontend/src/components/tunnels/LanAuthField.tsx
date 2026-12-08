@@ -98,22 +98,27 @@ interface DialogProps {
     onSaved: (c: SavedLogin) => void;
 }
 
-/** 存一組給這台主機的 ssh 登入：名稱、登入名、密碼和 / 或私鑰。/ Save an ssh login for this host. */
-export function LanLoginDialog({ isOpen, onClose, tunnelId, hostId, hostName, login, create, onSaved }: DialogProps) {
+/**
+ * 存一組給這台主機的 ssh 登入：名稱、登入名、密碼和 / 或私鑰。表單只在開著的時候存在，而且每台主機一份（key）：
+ * 取消、關掉、換一台主機，打過的密碼與私鑰都不會留下來，更不會存到別台主機上。
+ * Save an ssh login for this host. The form exists only while the dialog is open and is keyed by the host: after a
+ * cancel, a close or a change of host nothing typed is left, so a password or private key can never be saved against
+ * another host.
+ */
+export function LanLoginDialog({ isOpen, ...rest }: DialogProps) {
+    return isOpen ? <LanLoginForm key={`${rest.tunnelId}:${rest.hostId}`} {...rest} /> : null;
+}
+
+function LanLoginForm({ onClose, tunnelId, hostId, hostName, login, create, onSaved }: Omit<DialogProps, "isOpen">) {
     const { t } = useI18n();
     const { showSuccess } = useToast();
     const [label, setLabel] = useState("");
+    // 開啟時帶入目前的登入名。/ Starts from the current login name.
     const [user, setUser] = useState(login);
     const [password, setPassword] = useState("");
     const [key, setKey] = useState("");
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
-    // 開啟時帶入目前的登入名。/ Seed the login name when the dialog opens.
-    const [seededFor, setSeededFor] = useState<string | null>(null);
-    if (isOpen && seededFor !== login) {
-        setSeededFor(login);
-        setUser(login);
-    }
     const needOne = !password && !key.trim();
     const placeholder = `${user || "user"}@${hostName}`;
 
@@ -141,16 +146,13 @@ export function LanLoginDialog({ isOpen, onClose, tunnelId, hostId, hostName, lo
             return;
         }
         showSuccess(t("lanLogin.saved", { label: res.label }));
-        setLabel("");
-        setPassword("");
-        setKey("");
         onSaved(res);
         onClose();
     };
 
     return (
         <Modal
-            isOpen={isOpen}
+            isOpen
             onClose={onClose}
             title={t("lanLogin.title", { host: hostName })}
             description={t("lanLogin.description")}

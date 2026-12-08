@@ -15,11 +15,15 @@ import { apiFetch, readJson } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { mfaErrorMessage, needsReauth } from "@/lib/mfa";
 
-export function RecordingSetting({ tunnelId, enabled, canManage, onChanged }: { tunnelId: number; enabled: boolean; canManage: boolean; onChanged?: () => void }) {
+export function RecordingSetting({ tunnelId, enabled, canManage, onChanged }: { tunnelId: number; enabled: boolean; canManage: boolean; onChanged?: () => unknown }) {
     const { t } = useI18n();
     const { showSuccess, showError } = useToast();
     const { request, dialog } = useReauth();
-    const [value, setValue] = useState(enabled);
+    // 通道頁的資料才是準的（別的管理者改了也跟著變）；本地只在自己這次寫入到頁面重讀完之間先顯示新的值。
+    // The page's tunnel is the truth (it follows another manager's change); the local value only shows the new state
+    // between this person's own write and the page's re-read.
+    const [written, setWritten] = useState<boolean | null>(null);
+    const value = written ?? enabled;
     const [busy, setBusy] = useState(false);
 
     const change = async (next: boolean) => {
@@ -37,13 +41,14 @@ export function RecordingSetting({ tunnelId, enabled, canManage, onChanged }: { 
                 data = await readJson(res);
             }
             if (res.ok) {
-                setValue(next);
+                setWritten(next);
                 showSuccess(next ? t("recordings.turnedOn") : t("recordings.turnedOff"));
-                onChanged?.();
+                await onChanged?.();
             } else {
                 showError(mfaErrorMessage(t, data, t("recordings.changeFailed")));
             }
         } finally {
+            setWritten(null);
             setBusy(false);
         }
     };

@@ -70,6 +70,8 @@ export function useShareModal(tunnelId: number | null, isOpen: boolean, canAdd =
         if (isOpen) {
             fetchUsers();
             setSelectedUser("");
+            // 上次取消時勾的帳號不帶到這次。/ Accounts ticked in a cancelled attempt don't go out with this one.
+            setSelectedAllowedIds([]);
             setExpiryPreset("never");
             setExpiryDate("");
         }

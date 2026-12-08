@@ -15,11 +15,15 @@ import { useI18n } from "@/lib/i18n";
 import { mfaErrorMessage, needsReauth } from "@/lib/mfa";
 import { isDetachPolicy, type DetachPolicy } from "@/lib/terminalDetach";
 
-export function TerminalDetachSetting({ tunnelId, policy, canManage, onChanged }: { tunnelId: number; policy: string | undefined; canManage: boolean; onChanged?: () => void }) {
+export function TerminalDetachSetting({ tunnelId, policy, canManage, onChanged }: { tunnelId: number; policy: string | undefined; canManage: boolean; onChanged?: () => unknown }) {
     const { t } = useI18n();
     const { showSuccess, showError } = useToast();
     const { request, dialog } = useReauth();
-    const [value, setValue] = useState<DetachPolicy>(isDetachPolicy(policy) ? policy : "user");
+    // 通道頁的資料才是準的（別的管理者改了也跟著變）；本地只在自己這次寫入到頁面重讀完之間先顯示新的值。
+    // The page's tunnel is the truth (it follows another manager's change); the local value only shows the new state
+    // between this person's own write and the page's re-read.
+    const [written, setWritten] = useState<DetachPolicy | null>(null);
+    const value: DetachPolicy = written ?? (isDetachPolicy(policy) ? policy : "user");
     const [busy, setBusy] = useState(false);
 
     const change = async (next: DetachPolicy) => {
@@ -37,13 +41,14 @@ export function TerminalDetachSetting({ tunnelId, policy, canManage, onChanged }
                 data = await readJson(res);
             }
             if (res.ok) {
-                setValue(next);
+                setWritten(next);
                 showSuccess(next === "never" ? t("detach.tunnel.turnedNever") : t("detach.tunnel.turnedUser"));
-                onChanged?.();
+                await onChanged?.();
             } else {
                 showError(mfaErrorMessage(t, data, t("detach.tunnel.changeFailed")));
             }
         } finally {
+            setWritten(null);
             setBusy(false);
         }
     };

@@ -59,7 +59,18 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
     // 左側分頁：分享給誰（清單）/ 新增分享 / 權限對照。看權限的人（唯讀）先看對照表。
     // Side tabs: who it's shared with / share with someone / the permission table. Read-only viewers start on the table.
     const canAdd = !readOnly;
-    const [tab, setTab] = useState<ShareTab>(readOnly ? "matrix" : "people");
+    const start: ShareTab = readOnly ? "matrix" : "people";
+    const [picked, setTab] = useState<ShareTab>(start);
+    // 這個彈窗一直掛著：每次打開（或換一條通道）都從那條通道的起始分頁開始，不沿用上一條停在哪一頁。
+    // The modal stays mounted: every open (or another tunnel) starts on that tunnel's first tab, not where the last one was left.
+    const opened = isOpen ? tunnelId : null;
+    const [seenOpen, setSeenOpen] = useState(opened);
+    if (seenOpen !== opened) {
+        setSeenOpen(opened);
+        if (opened !== null) setTab(start);
+    }
+    // 沒有「新增分享」那一頁的人不會停在它上面（空白）。/ Without the "share" tab it is never the current one (an empty panel).
+    const tab: ShareTab = picked === "add" && !canAdd ? start : picked;
     const tabs = [
         { value: "people" as const, icon: <Users />, label: <NavTabLabel label={t("share.tab.people", { count: sharedUsers.length })} mark={null} />, hint: t("share.tab.peopleHint") },
         ...(canAdd ? [{ value: "add" as const, icon: <UserPlus />, label: t("share.tab.add"), hint: t("share.tab.addHint") }] : []),
@@ -132,7 +143,17 @@ export function ShareModal({ isOpen, onClose, tunnelId, readOnly = false }: Shar
 
                     {/* 分享給使用者群組：成員跟著群組。/ Shared with user groups: members follow the group. */}
                     <div role="tabpanel" hidden={tab !== "groups"}>
-                        <ShareModalGroups tunnelId={tunnelId} isOpen={isOpen && tab === "groups"} tunnelUsernames={tunnelUsernames} readOnly={readOnly} locked={!canShare} onChanged={refresh} />
+                        {/* 每次打開、每條通道一份：上一條通道挑的群組、勾的帳號不會跟著送到這一條。*/}
+                        {/* One per open and per tunnel: a group picked or accounts ticked for the last tunnel never go out with this one. */}
+                        <ShareModalGroups
+                            key={isOpen ? `open:${tunnelId}` : "closed"}
+                            tunnelId={tunnelId}
+                            isOpen={isOpen && tab === "groups"}
+                            tunnelUsernames={tunnelUsernames}
+                            readOnly={readOnly}
+                            locked={!canShare}
+                            onChanged={refresh}
+                        />
                     </div>
 
                     {/* 權限對照表：自己一頁，直接展開。/ The permission table: its own tab, open. */}

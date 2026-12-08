@@ -4,9 +4,10 @@
  * Tunnel details dialog logic: load the tunnel, edit alias / public key / description (only changed
  * fields are sent), and surface the backend's field errors (duplicate alias or key) next to the field.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
+import { useDraft, useDraftFields } from "@/hooks/useDraft";
 import { useReauth } from "@/hooks/useReauth";
 import { useI18n } from "@/lib/i18n";
 import { needsReauth } from "@/lib/mfa";
@@ -14,7 +15,7 @@ import { useTunnelNameError } from "@/components/tunnels/TunnelNameHelp";
 import { keyProblem } from "@/lib/sshKeys";
 import { parseLabels, sameLabels } from "@/lib/tunnelLabels";
 import type { TranslationKey } from "@/locales/en";
-import type { TunnelEndpoint, TunnelWayIn } from "@/types/tunnel";
+import type { Tunnel, TunnelEndpoint, TunnelWayIn } from "@/types/tunnel";
 
 export interface TunnelDetails {
     id: number;
@@ -53,18 +54,24 @@ const PROBLEM: Record<NonNullable<ReturnType<typeof keyProblem>>, TranslationKey
 
 /**
  * 通道頁面的基本資料 / 裝置金鑰表單：讀 `GET …/keys/{id}`，只送改過的欄位，存好之後重讀（頁面不會關掉）。
+ * `live` = 頁面上即時的那一筆（`useTunnelPage`）：它的權限 / 名稱 / 描述 / 標籤 / 金鑰一變就安靜重讀，表單只留改過的
+ * 欄位，其他的跟著新的值；能不能編輯也先看它的權限。
  * The tunnel page's basics / device-key form: reads `GET …/keys/{id}`, sends only changed fields, and reloads after a
- * save (the page stays open).
+ * save (the page stays open). `live` is the page's live item (`useTunnelPage`): when its permission, name,
+ * description, labels or key change the details are re-read quietly, the form keeps only the changed fields and the
+ * rest follow the new values; the edit gating looks at its permission first.
  */
-export function useTunnelDetails(tunnelId: number | null, onUpdate: () => void) {
+export function useTunnelDetails(tunnelId: number | null, onUpdate: () => void, live?: Pick<Tunnel, "user_permission" | "host_friendly_name" | "description" | "labels" | "key"> | null) {
     const { t } = useI18n();
     const nameError = useTunnelNameError();
     const [details, setDetails] = useState<TunnelDetails | null>(null);
     const [loading, setLoading] = useState(false);
-    const [form, setForm] = useState<TunnelForm>({ host_friendly_name: "", key: "", description: "" });
+    // 表單 = 讀到的值加上改過的欄位。/ The form is what was read with the changed fields on top.
+    const savedForm = useMemo<TunnelForm>(() => ({ host_friendly_name: details?.host_friendly_name ?? "", key: details?.key ?? "", description: details?.description ?? "" }), [details]);
+    const { value: form, set: setFormField, reset: resetForm } = useDraftFields(savedForm);
     const [errors, setErrors] = useState<TunnelFormErrors>({});
     // 標籤另外存（另一支 API：PUT …/labels）。/ Labels are kept apart (their own endpoint).
-    const [labelsText, setLabelsTextState] = useState("");
+    const { value: labelsText, set: setLabelsTextState, reset: resetLabels } = useDraft((details?.labels ?? []).join(", "));
     const [isSaving, setIsSaving] = useState(false);
     const { showSuccess, showError } = useToast();
     const { request: requestReauth, dialog: reauthDialog } = useReauth();
@@ -72,25 +79,39 @@ export function useTunnelDetails(tunnelId: number | null, onUpdate: () => void) 
     const [version, setVersion] = useState(0);
     const saved = () => setVersion((v) => v + 1);
 
+    // 即時那一筆裡跟這張表單有關的值：一變就重讀。/ The live item's values this form cares about: a change re-reads.
+    const liveStamp = live ? JSON.stringify([live.user_permission ?? null, live.host_friendly_name, live.description ?? null, live.labels ?? [], live.key ?? null]) : null;
+    // 這條通道、這次存檔之後已經讀過了：再讀就是安靜的（留著改過的欄位與錯誤、失敗不吵）。
+    // Already read for this tunnel since the last save: a further read is quiet (changed fields and errors stay, a failure says nothing).
+    const readFor = useRef<string | null>(null);
+
     useEffect(() => {
         if (!tunnelId) return;
         let cancelled = false;
+        const stamp = `${tunnelId}:${version}`;
+        const first = readFor.current !== stamp;
         (async () => {
-            setLoading(true);
-            setErrors({});
+            if (first) {
+                setLoading(true);
+                setErrors({});
+            }
             try {
                 const res = await apiFetch(`/api/reverse/server/keys/${tunnelId}`);
                 const data = await readJson<TunnelDetails>(res);
                 if (cancelled) return;
                 if (res.ok && data) {
                     setDetails(data);
-                    setForm({ host_friendly_name: data.host_friendly_name ?? "", key: data.key ?? "", description: data.description ?? "" });
-                    setLabelsTextState((data.labels ?? []).join(", "));
-                } else {
+                    if (first) {
+                        // 換了通道或剛存好：整張表單從讀到的值重來。/ Another tunnel or just saved: the whole form starts from what was read.
+                        readFor.current = stamp;
+                        resetForm();
+                        resetLabels();
+                    }
+                } else if (first) {
                     showError(responseError(res, data, t("tunnelDetails.fetchFailed")));
                 }
             } catch (e) {
-                if (!cancelled) showError(e instanceof Error ? e.message : t("tunnelDetails.fetchFailed"));
+                if (!cancelled && first) showError(e instanceof Error ? e.message : t("tunnelDetails.fetchFailed"));
             } finally {
                 if (!cancelled) setLoading(false);
             }
@@ -99,13 +120,15 @@ export function useTunnelDetails(tunnelId: number | null, onUpdate: () => void) 
             cancelled = true;
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [tunnelId, version]);
+    }, [tunnelId, version, liveStamp]);
 
-    const canEdit = !!details && details.user_permission !== "view";
+    // 權限先看即時的那一筆（被改了馬上跟著變），沒有才看讀到的。/ The live item's permission first (it follows a change at once), else what was read.
+    const permission = live?.user_permission ?? details?.user_permission;
+    const canEdit = !!details && permission !== "view";
     // 裝置金鑰只給 owner / ADMIN 看、也只有他們能換。/ Only owner / ADMIN see and change the device key.
-    const canChangeKey = !!details && details.key !== null && (details.user_permission === "owner" || details.user_permission === "admin");
+    const canChangeKey = !!details && details.key !== null && (permission === "owner" || permission === "admin");
     const setField = (name: keyof TunnelForm, value: string) => {
-        setForm((f) => ({ ...f, [name]: value }));
+        setFormField(name, value);
         // 刪掉而不是設成 undefined:合併 {...live, ...server} 時 undefined 會蓋掉即時檢查的錯誤。
         // Delete rather than set undefined, which would shadow the live error when merging.
         setErrors((e) => {

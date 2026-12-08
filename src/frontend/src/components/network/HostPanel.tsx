@@ -40,6 +40,7 @@ import { WakeRow } from "@/components/network/HostWake";
 import { OsSection, type OsResult } from "@/components/network/HostOs";
 import { LanFilesDialog } from "@/components/network/LanFilesDialog";
 import { useFeatures } from "@/hooks/useFeatures";
+import { useDraft, useDraftFields } from "@/hooks/useDraft";
 import { Textarea } from "@/components/ui/textarea";
 import { parseLabels } from "@/lib/tunnelLabels";
 import type { WakeResult } from "@/hooks/useNetworkPage";
@@ -110,12 +111,19 @@ export function HostPanel({ host, tunnel, online, sessions, initialTab = "termin
         setSeenRequest(tabRequest);
         setTab(initialTab);
     }
-    const [login, setLogin] = useState(host.username ?? "");
+    // 沒改過就跟著主機存的登入名。/ The login follows the host's saved one until it is changed here.
+    const { value: login, set: setLogin, reset: resetLogin } = useDraft(host.username ?? "");
     const [auth, setAuth] = useState<LanAuth>(TELEPY_AUTH);
-    const [deviceUser, setDeviceUser] = useState<string | null>(defaultDeviceUser(tunnel));
+    // 選過的裝置帳號只在通道上還有它時算數，否則回到預設（預設也跟著通道）。
+    // A picked device account counts only while the tunnel still has it; otherwise the default, which follows the tunnel.
+    const [pickedUser, setDeviceUser] = useState<string | null>(null);
+    const deviceUser = pickedUser !== null && tunnel.usernames.includes(pickedUser) ? pickedUser : defaultDeviceUser(tunnel);
     // 載入結果帶著它是哪個帳號的，換帳號時舊的就不顯示。/ The loaded target remembers its account.
     const [loaded, setLoaded] = useState<{ user: string | null; target: ConnectTarget } | null>(null);
-    const [form, setForm] = useState({ label: host.label ?? "", username: host.username ?? "", ssh_port: String(host.ssh_port), notes: host.notes ?? "", labels: (host.labels ?? []).join(", ") });
+    // 表單只記改過的欄位，其他的跟著主機現在存的值（別人改了、重新掃描了都跟上）；存檔送的是現在的值加上改過的。
+    // The form keeps only the changed fields; the rest follow what the host has saved now (someone else's edit, a
+    // rescan). A save sends today's values with the changes on top.
+    const { value: form, set: setField, reset: resetForm } = useDraftFields({ label: host.label ?? "", username: host.username ?? "", ssh_port: String(host.ssh_port), notes: host.notes ?? "", labels: (host.labels ?? []).join(", ") });
     const [errors, setErrors] = useState<FormErrors>({});
     const [saving, setSaving] = useState(false);
     const [confirmDelete, setConfirmDelete] = useState(false);
@@ -169,7 +177,9 @@ export function HostPanel({ host, tunnel, online, sessions, initialTab = "termin
         if (res) setErrors(res);
         else {
             setErrors({});
-            setLogin(username);
+            // 存好了：表單與登入名回到跟著主機。/ Saved: the form and the login go back to following the host.
+            resetForm();
+            resetLogin();
         }
     };
 
@@ -376,29 +386,29 @@ export function HostPanel({ host, tunnel, online, sessions, initialTab = "termin
                     <div className="space-y-4">
                         <div className="space-y-1.5">
                             <Label htmlFor="lan-label">{t("network.field.label")}</Label>
-                            <Input id="lan-label" value={form.label} maxLength={100} onChange={(e) => setForm({ ...form, label: e.target.value })} placeholder={host.hostname ?? host.address} />
+                            <Input id="lan-label" value={form.label} maxLength={100} onChange={(e) => setField("label", e.target.value)} placeholder={host.hostname ?? host.address} />
                             {errors.label && <p className="text-xs text-destructive">{errors.label}</p>}
                         </div>
                         <div className="grid grid-cols-[minmax(0,1fr)] gap-4 @md:grid-cols-[minmax(0,1fr)_8rem]">
                             <div className="space-y-1.5">
                                 <Label htmlFor="lan-user">{t("network.field.username")}</Label>
-                                <Input id="lan-user" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} placeholder="admin" autoComplete="off" spellCheck={false} className="font-mono" />
+                                <Input id="lan-user" value={form.username} onChange={(e) => setField("username", e.target.value)} placeholder="admin" autoComplete="off" spellCheck={false} className="font-mono" />
                                 {errors.username && <p className="text-xs text-destructive">{errors.username}</p>}
                             </div>
                             <div className="space-y-1.5">
                                 <Label htmlFor="lan-port">{t("network.field.sshPort")}</Label>
-                                <Input id="lan-port" inputMode="numeric" value={form.ssh_port} onChange={(e) => setForm({ ...form, ssh_port: e.target.value })} placeholder="22" className="font-mono" />
+                                <Input id="lan-port" inputMode="numeric" value={form.ssh_port} onChange={(e) => setField("ssh_port", e.target.value)} placeholder="22" className="font-mono" />
                                 {errors.ssh_port && <p className="text-xs text-destructive">{errors.ssh_port}</p>}
                             </div>
                         </div>
                         <div className="space-y-1.5">
                             <Label htmlFor="lan-labels">{t("network.field.labels")}</Label>
-                            <Input id="lan-labels" value={form.labels} onChange={(e) => setForm({ ...form, labels: e.target.value })} placeholder="rack-2, prod" autoComplete="off" spellCheck={false} className="font-mono" />
+                            <Input id="lan-labels" value={form.labels} onChange={(e) => setField("labels", e.target.value)} placeholder="rack-2, prod" autoComplete="off" spellCheck={false} className="font-mono" />
                             <p className={cn("text-xs", errors.labels ? "text-destructive" : "text-muted-foreground")}>{errors.labels ?? t("network.form.labelsHint")}</p>
                         </div>
                         <div className="space-y-1.5">
                             <Label htmlFor="lan-notes">{t("network.field.notes")}</Label>
-                            <Textarea id="lan-notes" value={form.notes} maxLength={2000} rows={3} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder={t("network.form.notesPlaceholder")} />
+                            <Textarea id="lan-notes" value={form.notes} maxLength={2000} rows={3} onChange={(e) => setField("notes", e.target.value)} placeholder={t("network.form.notesPlaceholder")} />
                             {errors.notes && <p className="text-xs text-destructive">{errors.notes}</p>}
                         </div>
                         {errors._ && <p className="text-sm text-destructive">{errors._}</p>}
