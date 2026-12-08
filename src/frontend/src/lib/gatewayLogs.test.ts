@@ -22,6 +22,9 @@ test("categories", () => {
     assert.equal(categoryOf("lan_scan"), "change");
     assert.equal(categoryOf("health_ack"), "change");
     assert.equal(categoryOf("audit_reseal"), "change");
+    assert.equal(categoryOf("password_changed"), "change");
+    assert.equal(categoryOf("password_link"), "change");
+    assert.equal(categoryOf("password_temporary"), "change");
     assert.equal(categoryOf("something_new"), null);
 });
 

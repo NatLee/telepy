@@ -158,7 +158,7 @@ use crate::signin_limit::Rule;
 
 /// 429 `too_many_attempts`：還要等幾秒（也放在 Retry-After 的意思裡，前端用 `retry_after`）。
 /// 429 `too_many_attempts` with the seconds left.
-fn too_many_attempts(left: std::time::Duration) -> ApiError {
+pub(crate) fn too_many_attempts(left: std::time::Duration) -> ApiError {
     let secs = left.as_secs().max(1);
     let minutes = secs.div_ceil(60);
     ApiError::new(
@@ -279,6 +279,9 @@ async fn profile(State(state): State<AppState>, AuthUser(user): AuthUser, d: cra
         "tapi_visits": settings.as_ref().is_none_or(|s| s.tapi_visits),
         "mfa_enabled": super::mfa::factors(&state, user.id).await?.any(),
         "mfa_missing": super::mfa::enrollment_missing(&state, user.id).await?,
+        // 有沒有可用的密碼（Google / 單一登入 / 只靠 passkey 的帳號沒有）：Security 分頁決定要不要給「改密碼」。
+        // Whether the account has a usable password (Google / SSO / passkey-only ones don't): the Security tab's form.
+        "has_password": crate::api::passwords::has_password(&user),
         "features": features,
         "credential": credential,
     })))

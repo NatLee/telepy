@@ -34,6 +34,8 @@ export const NO_REFRESH_PATHS = [
     "/api/auth/mfa/verify",
     "/api/auth/passkey/options",
     "/api/auth/passkey/login",
+    "/api/auth/password-link/check",
+    "/api/auth/password-link/redeem",
 ];
 
 export interface TokenTimes {

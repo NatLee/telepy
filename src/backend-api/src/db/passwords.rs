@@ -1,0 +1,160 @@
+//! 密碼重設連結與臨時密碼的狀態。連結只存祕密的 SHA-256；一個帳號同時最多一條有效連結。
+//! Password reset links and the temporary-password state. Links store only the secret's SHA-256; an account has at
+//! most one live link at a time.
+
+use std::collections::HashMap;
+
+use sqlx::FromRow;
+
+use super::Db;
+use crate::util::now_db;
+
+const LINK: &str = "telepy_password_link";
+const PENDING: &str = "telepy_account_pending";
+
+#[derive(Debug, Clone, FromRow)]
+pub struct LinkRow {
+    pub id: i64,
+    pub user_id: i64,
+    pub token_hash: String,
+    /// 誰發的；NULL = 伺服器指令。/ Who issued it; NULL = the server command.
+    pub created_by: Option<i64>,
+    pub created_at: String,
+    pub expires_at: String,
+    pub used_at: Option<String>,
+    pub revoked_at: Option<String>,
+}
+
+impl LinkRow {
+    /// 還能用：沒用過、沒撤銷、沒過期。/ Still usable: unused, not revoked, not expired.
+    pub fn live(&self, now: &str) -> bool {
+        self.used_at.is_none() && self.revoked_at.is_none() && self.expires_at.as_str() > now
+    }
+}
+
+/// 臨時密碼留下的待辦：先換密碼、再重新設定第二因素。/ What a temporary password leaves to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, FromRow)]
+pub struct Pending {
+    pub must_change_password: bool,
+    pub reenroll_factor: bool,
+}
+
+/// 發一條新連結（同一個帳號之前的有效連結一併撤銷），回傳新列的 id。
+/// Issue a new link (the account's earlier live links are revoked in the same transaction); returns its id.
+pub async fn create_link(db: &Db, user_id: i64, token_hash: &str, created_by: Option<i64>, expires_at: &str) -> sqlx::Result<i64> {
+    let now = now_db();
+    let mut tx = db.write.begin().await?;
+    sqlx::query(&format!("UPDATE {LINK} SET revoked_at = ? WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL"))
+        .bind(&now)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    let id = sqlx::query(&format!("INSERT INTO {LINK} (user_id, token_hash, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)"))
+        .bind(user_id)
+        .bind(token_hash)
+        .bind(created_by)
+        .bind(&now)
+        .bind(expires_at)
+        .execute(&mut *tx)
+        .await?
+        .last_insert_rowid();
+    tx.commit().await?;
+    Ok(id)
+}
+
+pub async fn link_by_hash(db: &Db, token_hash: &str) -> sqlx::Result<Option<LinkRow>> {
+    sqlx::query_as(&format!("SELECT * FROM {LINK} WHERE token_hash = ?")).bind(token_hash).fetch_optional(&db.read).await
+}
+
+/// 這個帳號目前的有效連結（最新的一條）。/ The account's live link, if any.
+pub async fn live_link(db: &Db, user_id: i64) -> sqlx::Result<Option<LinkRow>> {
+    sqlx::query_as(&format!(
+        "SELECT * FROM {LINK} WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ? ORDER BY id DESC LIMIT 1"
+    ))
+    .bind(user_id)
+    .bind(now_db())
+    .fetch_optional(&db.read)
+    .await
+}
+
+/// 撤銷這個帳號所有還沒用掉的連結，回傳撤了幾條（過期的也算進去，無妨）。/ Revoke the account's unused links.
+pub async fn revoke_links(db: &Db, user_id: i64) -> sqlx::Result<u64> {
+    Ok(sqlx::query(&format!("UPDATE {LINK} SET revoked_at = ? WHERE user_id = ? AND used_at IS NULL AND revoked_at IS NULL"))
+        .bind(now_db())
+        .bind(user_id)
+        .execute(&db.write)
+        .await?
+        .rows_affected())
+}
+
+/// 用掉一條連結（compare-and-set：同時兩個請求只有一個成功）。/ Use a link up; only one of two racing requests wins.
+pub async fn use_link(db: &Db, id: i64) -> sqlx::Result<bool> {
+    let now = now_db();
+    Ok(sqlx::query(&format!("UPDATE {LINK} SET used_at = ? WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?"))
+        .bind(&now)
+        .bind(id)
+        .bind(&now)
+        .execute(&db.write)
+        .await?
+        .rows_affected()
+        == 1)
+}
+
+/// 結束超過 30 天的連結（用掉、撤銷或過期）。/ Links that ended more than 30 days ago.
+pub async fn purge_links(db: &Db, cutoff: &str) -> sqlx::Result<u64> {
+    Ok(sqlx::query(&format!("DELETE FROM {LINK} WHERE COALESCE(used_at, revoked_at, expires_at) < ? AND (used_at IS NOT NULL OR revoked_at IS NOT NULL OR expires_at < ?)"))
+        .bind(cutoff)
+        .bind(cutoff)
+        .execute(&db.write)
+        .await?
+        .rows_affected())
+}
+
+/// 所有待辦（整張表，很小；`api::passwords::pending_map` 快取它）。/ Every pending row (a small table, cached by the caller).
+pub async fn pending_all(db: &Db) -> sqlx::Result<HashMap<i64, Pending>> {
+    let rows: Vec<(i64, bool, bool)> = sqlx::query_as(&format!("SELECT user_id, must_change_password, reenroll_factor FROM {PENDING}")).fetch_all(&db.read).await?;
+    Ok(rows.into_iter().map(|(id, p, f)| (id, Pending { must_change_password: p, reenroll_factor: f })).collect())
+}
+
+pub async fn set_pending(db: &Db, user_id: i64, pending: Pending, set_by: Option<i64>) -> sqlx::Result<()> {
+    if !pending.must_change_password && !pending.reenroll_factor {
+        sqlx::query(&format!("DELETE FROM {PENDING} WHERE user_id = ?")).bind(user_id).execute(&db.write).await?;
+        return Ok(());
+    }
+    sqlx::query(&format!(
+        "INSERT INTO {PENDING} (user_id, must_change_password, reenroll_factor, set_by, set_at) VALUES (?, ?, ?, ?, ?) \
+         ON CONFLICT(user_id) DO UPDATE SET must_change_password = excluded.must_change_password, reenroll_factor = excluded.reenroll_factor, \
+         set_by = excluded.set_by, set_at = excluded.set_at"
+    ))
+    .bind(user_id)
+    .bind(pending.must_change_password)
+    .bind(pending.reenroll_factor)
+    .bind(set_by)
+    .bind(now_db())
+    .execute(&db.write)
+    .await?;
+    Ok(())
+}
+
+/// 清掉一項待辦（另一項留著；兩項都沒了就刪列）。回傳是否真的改了。/ Clear one item; the row goes when both are clear.
+pub async fn clear_pending(db: &Db, user_id: i64, password: bool, factor: bool) -> sqlx::Result<bool> {
+    let mut changed = 0;
+    if password {
+        changed += sqlx::query(&format!("UPDATE {PENDING} SET must_change_password = 0 WHERE user_id = ? AND must_change_password = 1")).bind(user_id).execute(&db.write).await?.rows_affected();
+    }
+    if factor {
+        changed += sqlx::query(&format!("UPDATE {PENDING} SET reenroll_factor = 0 WHERE user_id = ? AND reenroll_factor = 1")).bind(user_id).execute(&db.write).await?.rows_affected();
+    }
+    sqlx::query(&format!("DELETE FROM {PENDING} WHERE user_id = ? AND must_change_password = 0 AND reenroll_factor = 0")).bind(user_id).execute(&db.write).await?;
+    Ok(changed > 0)
+}
+
+/// 帳號連到哪個單一登入提供者（第一個；沒有 = None）。/ The SSO provider the account is linked to, if any.
+pub async fn sso_provider_of(db: &Db, user_id: i64) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
+        "SELECT p.name FROM social_account s JOIN telepy_oidc_provider p ON s.provider = 'oidc:' || p.id WHERE s.user_id = ? ORDER BY s.id LIMIT 1",
+    )
+    .bind(user_id)
+    .fetch_optional(&db.read)
+    .await
+}

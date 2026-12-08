@@ -96,6 +96,10 @@ async fn spec_is_served_and_covers_the_rest_api() {
         ("/api/user/terminal-schemes/{id}", vec!["patch", "delete"]),
         ("/api/auth/passkeys/{id}", vec!["patch", "delete"]),
         ("/api/user/users/{id}/mfa", vec!["delete"]),
+        ("/api/auth/password", vec!["post"]),
+        ("/api/user/users/{id}/password", vec!["get"]),
+        ("/api/user/users/{id}/password-link", vec!["post", "delete"]),
+        ("/api/user/users/{id}/temporary-password", vec!["post"]),
         ("/api/site/oidc", vec!["get", "post"]),
         ("/api/site/oidc/{id}", vec!["patch", "delete"]),
         ("/api/auth/oidc/links/{id}", vec!["post", "delete"]),
@@ -114,6 +118,8 @@ async fn spec_is_served_and_covers_the_rest_api() {
         "/api/auth/mfa/verify", "/api/auth/mfa/passkey/options", "/api/auth/passkey/options", "/api/auth/passkey/login",
         // OIDC 單一登入：整頁導向與用綁定 cookie 兌換的票券。/ OIDC sign-in: navigations and the cookie-bound ticket.
         "/api/auth/oidc/{slug}/start", "/api/auth/oidc/{slug}/callback", "/api/auth/oidc/redeem",
+        // 密碼重設連結頁：祕密就是授權（打開連結的人還沒登入）。/ The reset link page: the secret is the authorisation.
+        "/api/auth/password-link/check", "/api/auth/password-link/redeem",
         "/api/join/install.sh", "/api/join/telepy-ws.py", "/api/join/carrier/{target}", "/api/join/carrier/{target}/sha256", "/api/join/gateway", "/api/join/{token}", "/api/join/{token}/status", "/api/join/{token}/config", "/api/whoami",
         // 一次性下載連結：權杖本身就是授權（瀏覽器自己下載，帶不了 Authorization）。/ The one-time token is the authorisation.
         "/api/sftp/fetch/{token}",

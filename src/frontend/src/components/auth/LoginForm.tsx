@@ -9,6 +9,7 @@
 import React from "react";
 import { ArrowLeft, ArrowRight, Building2, KeyRound, ShieldCheck } from "lucide-react";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { Callout } from "@/components/ui/callout";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AuthDivider, AuthHeading, AuthSpinner } from "@/components/auth/AuthShell";
@@ -63,6 +64,7 @@ export function LoginFormPreview(props: LoginFormProps) {
         setMfaMethod: noop,
         mfaCode: "",
         setMfaCode: noop,
+        notice: null,
     };
     const actions: LoginPage["actions"] = {
         handleSubmit: async (e: React.FormEvent) => e.preventDefault(),
@@ -130,7 +132,7 @@ export function LoginFormView({
     actions,
     preview = false,
 }: LoginFormProps & { state: LoginPage["state"]; actions: LoginPage["actions"]; preview?: boolean }) {
-    const { username, setUsername, password, setPassword, isSubmitting, googleClientId, sso, ssoLeaving, setSsoLeaving, passkeyAvailable, mfa, mfaMethod, setMfaMethod, mfaCode, setMfaCode } = state;
+    const { username, setUsername, password, setPassword, isSubmitting, googleClientId, sso, ssoLeaving, setSsoLeaving, passkeyAvailable, mfa, mfaMethod, setMfaMethod, mfaCode, setMfaCode, notice } = state;
     const { handleSubmit, signInWithPasskey, submitMfaCode, verifyWithPasskey, cancelMfa } = actions;
     const { t } = useI18n();
 
@@ -217,6 +219,11 @@ export function LoginFormView({
                 <div>
                     {intro}
                     <AuthHeading title={title} description={description} />
+                    {notice === "password_set" && (
+                        <Callout tone="success" className="mb-5" role="status">
+                            {t("password.setup.signInNow")}
+                        </Callout>
+                    )}
                     <form onSubmit={handleSubmit} className="space-y-5">
                         <div className="space-y-2">
                             <Label htmlFor="login-username">{t("login.username")}</Label>

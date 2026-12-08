@@ -38,12 +38,18 @@ export interface UserProfile {
     /** 管理員要求、但這個帳號還沒設定的因素；非空時只能先完成設定（components/auth/EnrollmentGate）。
      *  Second factors the admin requires that this account still lacks; while non-empty the app shows the enrollment gate. */
     mfa_missing?: RequiredFactor[];
+    /** 帳號有密碼（Google / passkey / 單一登入的帳號可能沒有）；沒有時「安全性」分頁改成「設定密碼」。
+     *  The account has a password (Google / passkey / SSO accounts may not); without one the Security tab offers "Set a password". */
+    has_password?: boolean;
     /** 這個人能用的功能 id（管理員 = 全部；lib/features.ts）。沒有 = 舊後端，當作全部可以。
      *  Feature ids this person may use (all for admins; lib/features.ts). Missing = older backend, treat as all. */
     features?: string[];
 }
 
-export type RequiredFactor = "totp" | "passkey";
+/** 登入後還要先完成的事：管理員要求的 `totp` / `passkey`；臨時密碼要換成自己的 `password`；臨時密碼移除了兩步驟、
+ *  要重新設一個（哪一種都可以）`factor`。/ What must be done first: required `totp` / `passkey`; replace a temporary
+ *  `password`; set two-step sign-in up again after a temporary password removed it (`factor`, either kind). */
+export type RequiredFactor = "totp" | "passkey" | "password" | "factor";
 
 export interface AuthContextType {
     accessToken: string | null;

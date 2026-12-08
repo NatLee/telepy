@@ -51,6 +51,9 @@ export function useTunnelsPage() {
                 if (data?.latency && typeof data.latency === "object") setLatencyMap(data.latency);
                 return true;
             }
+            // 帳號還在「先設定好」的閘門後面（臨時密碼、管理員要求的兩步驟）：閘門會蓋住這一頁，不另外報錯。
+            // The account is behind the set-up gate (a temporary password, required two-step): the gate covers this page.
+            if (res.status === 403 && (await readJson<{ code?: string }>(res.clone()))?.code === "mfa_enrollment_required") return false;
             if (!silent) showError(t("tunnels.fetchFailed"));
             return false;
         } catch (e) {

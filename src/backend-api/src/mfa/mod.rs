@@ -72,6 +72,9 @@ pub struct MfaStores {
     /// 站台「必須設定 TOTP / passkey」兩個開關的快取（最多 5 秒）；開關都關時每個請求不必多讀一次 DB。
     /// Cached site requirement flags (≤ 5 s) so the common "both off" case costs no DB read per request.
     pub requirement: moka::sync::Cache<(), Requirement>,
+    /// 臨時密碼留下的待辦（整張表，最多 5 秒）；同上，大部分請求不必多讀一次 DB。`api::passwords::pending_for`。
+    /// What temporary passwords left to do (the whole table, ≤ 5 s), for the same reason; see `api::passwords::pending_for`.
+    pub pending: moka::sync::Cache<(), Arc<std::collections::HashMap<i64, crate::db::passwords::Pending>>>,
 }
 
 impl MfaStores {
@@ -82,6 +85,7 @@ impl MfaStores {
             ceremonies: passkey::Ceremonies::default(),
             secrets: SecretBox::new(secret_key),
             requirement: moka::sync::Cache::builder().time_to_live(REQUIREMENT_TTL).max_capacity(1).build(),
+            pending: moka::sync::Cache::builder().time_to_live(REQUIREMENT_TTL).max_capacity(1).build(),
         }
     }
     pub fn locked(&self, user_id: i64) -> bool {
@@ -271,6 +275,16 @@ pub const REQUIREMENT_TTL: Duration = Duration::from_secs(5);
 /// 缺少必要因素時 403 的 `code`。/ The `code` of the 403 for a user who still has to enroll.
 pub const ENROLLMENT_REQUIRED: &str = "mfa_enrollment_required";
 pub const ENROLLMENT_REQUIRED_MSG: &str = "Your administrator requires two-step sign-in. Set it up to continue.";
+pub const PASSWORD_REQUIRED_MSG: &str = "An administrator set a temporary password for this account. Choose your own to continue.";
+
+/// 403 的說明：還要換掉臨時密碼時講密碼，否則講兩步驟驗證。/ The 403's text: the password first, else two-step sign-in.
+pub fn enrollment_message(missing: &[&str]) -> &'static str {
+    if missing.contains(&"password") {
+        PASSWORD_REQUIRED_MSG
+    } else {
+        ENROLLMENT_REQUIRED_MSG
+    }
+}
 
 /// 站台設定 `mfa_require_totp` / `mfa_require_passkey`。/ The site's `mfa_require_*` switches.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -300,7 +314,7 @@ pub fn missing_factors(require_totp: bool, require_passkey: bool, has_totp: bool
 /// 還沒設好必要因素的帳號仍可呼叫的 REST 路徑（個人資料、偏好、設定因素本身、登入紀錄）。
 /// REST paths still open to an account that has to enroll first.
 pub fn allowed_while_enrolling(path: &str) -> bool {
-    const EXACT: &[&str] = &["/api/auth/user/profile", "/api/user/settings", "/api/auth/sign-ins"];
+    const EXACT: &[&str] = &["/api/auth/user/profile", "/api/user/settings", "/api/auth/sign-ins", "/api/auth/password"];
     const PREFIXES: &[&str] = &["/api/auth/mfa", "/api/auth/passkeys"];
     let path = path.trim_end_matches('/');
     EXACT.contains(&path) || PREFIXES.iter().any(|p| path == *p || path.strip_prefix(p).is_some_and(|rest| rest.starts_with('/')))
@@ -323,7 +337,7 @@ mod tests {
 
     #[test]
     fn enrollment_allowlist() {
-        for ok in ["/api/auth/user/profile", "/api/user/settings", "/api/auth/sign-ins", "/api/auth/mfa", "/api/auth/mfa/totp/setup", "/api/auth/passkeys/register", "/api/auth/passkeys/3"] {
+        for ok in ["/api/auth/user/profile", "/api/user/settings", "/api/auth/sign-ins", "/api/auth/password", "/api/auth/mfa", "/api/auth/mfa/totp/setup", "/api/auth/passkeys/register", "/api/auth/passkeys/3"] {
             assert!(allowed_while_enrolling(ok), "{ok}");
         }
         for no in ["/api/reverse/server/dashboard", "/api/auth/mfaX", "/api/auth/passkeysfoo", "/api/user/users", "/api/site/settings", "/api/user/users/1/mfa"] {

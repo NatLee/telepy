@@ -35,6 +35,7 @@ pub mod notify_prefs;
 pub mod push;
 pub mod oauth;
 pub mod oidc;
+pub mod passwords;
 pub mod personal_groups;
 pub mod recordings;
 pub mod terminal_detach;

@@ -1,4 +1,4 @@
-//! `telepy-server`：serve（預設）/ migrate / create-superuser / openapi / doctor / import-user-keys /
+//! `telepy-server`：serve（預設）/ migrate / create-superuser / reset-password / openapi / doctor / import-user-keys /
 //! keygen / geoip / oui。維運指令都在容器裡跑（`docker compose exec backend telepy-server …`），主機不需要任何腳本。
 //! 啟動流程 = Django 版 docker-entrypoint 的 migrate + post_migrate signals + 聽埠，一個 binary 搞定，
 //! 不需要 supervisor / collectstatic。
@@ -52,6 +52,23 @@ enum Command {
         /// Print JSON instead of text.
         #[arg(long)]
         json: bool,
+    },
+    /// Give someone a way back in: print a one-time link where they set a new password (their two-step sign-in
+    /// stays), or with --temporary set a temporary password (two-step sign-in is removed; at the next sign-in they
+    /// choose their own password and set it up again). For when no administrator can sign in to the web app.
+    ResetPassword {
+        /// The account name.
+        username: String,
+        /// How long the link works: 1h to 7d (for example 24h or 3d).
+        #[arg(long, default_value = "3d")]
+        expires: String,
+        /// Keep the account's web sign-ins (by default they are signed out).
+        #[arg(long)]
+        keep_sign_ins: bool,
+        /// Set a temporary password instead of printing a link. Read from TELEPY_TEMPORARY_PASSWORD, else from the
+        /// first line of stdin.
+        #[arg(long)]
+        temporary: bool,
     },
     /// Add personal SSH public keys to existing accounts from a JSON file
     /// (`[{"username", "name", "key", "expires_at"?, "description"?}]`), with the same checks as the API.
@@ -321,6 +338,13 @@ async fn main() -> anyhow::Result<()> {
         }
         return Ok(());
     }
+    if let Some(Command::ResetPassword { username, expires, keep_sign_ins, temporary }) = &cli.command {
+        let config = Config::from_env();
+        let db = open_db(&config).await?;
+        let state = AppState::new(config, db);
+        let code = telepy_server::api::passwords::reset_command(&state, username, expires, !*keep_sign_ins, *temporary).await?;
+        std::process::exit(code);
+    }
     if let Some(Command::ImportUserKeys { file, dry_run }) = &cli.command {
         let dry_run = *dry_run;
         // 不開 log：stdout 只放報告（gateway 事件照樣寫進 DB 與 ssh-gateway.log）。
@@ -360,6 +384,6 @@ async fn main() -> anyhow::Result<()> {
             println!("superuser '{}' created (id={})", user.username, user.id);
             Ok(())
         }
-        Command::Openapi | Command::Doctor { .. } | Command::ImportUserKeys { .. } | Command::Keygen | Command::Geoip | Command::Oui | Command::FetchCarriers => unreachable!("handled above"),
+        Command::Openapi | Command::Doctor { .. } | Command::ImportUserKeys { .. } | Command::ResetPassword { .. } | Command::Keygen | Command::Geoip | Command::Oui | Command::FetchCarriers => unreachable!("handled above"),
     }
 }

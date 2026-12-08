@@ -51,6 +51,8 @@ pub async fn purge(db: &Db) -> sqlx::Result<u64> {
     deleted += super::oidc::purge_sessions(db).await?;
     // 登入已經不在的推播訂閱（到期的登入不會經過撤銷）。/ Push subscriptions of sign-ins that are gone (expiry doesn't revoke).
     deleted += super::push::delete_orphans(db).await?;
+    // 密碼重設連結：結束（用掉、撤銷、過期）30 天後刪。/ Password reset links: 30 days after they ended.
+    deleted += super::passwords::purge_links(db, &db_time(chrono::Utc::now() - chrono::Duration::days(30))).await?;
     // 委派 token 的呼叫紀錄（帶 IP）：90 天，連同已刪除使用者的列。/ The token call log (with IPs): 90 days, plus deleted users' rows.
     let caps = super::settings::get_solo(db).await?.api_call_caps();
     deleted += super::api_calls::purge(db, &cutoff, caps).await?;

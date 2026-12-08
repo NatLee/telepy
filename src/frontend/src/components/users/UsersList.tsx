@@ -32,6 +32,7 @@ import { ConnectedApps } from "@/components/layout/ConnectedApps";
 import { CliSignIns } from "@/components/tokens/CliSignIns";
 import { UserActivity } from "@/components/activity/UserActivity";
 import { DisableAccountDialog } from "@/components/users/DisableAccountDialog";
+import { UserPasswordSection } from "@/components/passwords/UserPasswordSection";
 import { USER_BUCKETS, bucketCounts, filterUsers, type UserBucket } from "@/lib/managedUsers";
 import { inMembership, keepVisible, liveFilter, membershipIndex, togglePage, type MemberFilter } from "@/lib/peopleMembers";
 import { useAccessPage } from "@/hooks/useAccessPage";
@@ -44,7 +45,7 @@ const CONTROLS_FROM = 7;
 export function UsersList() {
     const { user: currentUser } = useAuth();
     const { t, locale } = useI18n();
-    const { users, loading, updateUser, resetMfa } = useUserManagement(true);
+    const { users, loading, fetchUsers, updateUser, resetMfa } = useUserManagement(true);
     const access = useAccessPage();
     const choices = useChoices(access);
     const write = useMembershipWrite(access);
@@ -301,6 +302,7 @@ export function UsersList() {
                     onClose={() => setEditing(null)}
                     updateUser={updateUser}
                     resetMfa={resetMfa}
+                    onPasswordChanged={() => void fetchUsers()}
                     access={access}
                     t={t}
                 />
@@ -323,10 +325,13 @@ function UserEditModal({
     onClose,
     updateUser,
     resetMfa,
+    onPasswordChanged,
     access,
     t,
 }: {
     user: ManagedUser;
+    /** 臨時密碼移除了兩步驟：重新整理清單。/ A temporary password removed two-step sign-in: refresh the list. */
+    onPasswordChanged: () => void;
     access: ReturnType<typeof useAccessPage>;
     isSelf: boolean;
     onClose: () => void;
@@ -472,6 +477,9 @@ function UserEditModal({
 
             {tab === "security" && (
                 <div className="space-y-6">
+                    {/* 密碼：重設連結 / 臨時密碼；兩步驟被重設後重新讀一次狀態。/ Password: reset link or temporary password; re-read after a two-step reset. */}
+                    <UserPasswordSection key={String(!!user.mfa_enabled)} userId={user.id} username={user.username} isSelf={isSelf} onChanged={onPasswordChanged} />
+
                     {/* 兩步驟驗證（使用者遺失 passkey / 手機時由管理員重設）/ Two-step verification reset */}
                     <div className="flex items-start justify-between gap-4">
                         <div>

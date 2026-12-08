@@ -5,22 +5,11 @@ import { useAuth } from "@/lib/auth";
 import { useToast } from "@/components/ui/Toast";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
+import { passwordProblem } from "@/lib/passwordRules";
 
-/** 管理員密碼的最短長度（後端不限制，首次設定這裡把關）。/ Minimum admin password length, enforced here only. */
-export const MIN_PASSWORD_LENGTH = 8;
-
-/**
- * 密碼強度 0–3（0 = 空）：長度為主，字元種類（小寫 / 大寫 / 數字 / 符號）為輔；夠長的通關密語也算強。
- * Password strength 0–3 (0 = empty): length first, character classes second; a long passphrase counts as strong.
- */
-export function passwordStrength(password: string): 0 | 1 | 2 | 3 {
-    if (!password) return 0;
-    if (password.length < MIN_PASSWORD_LENGTH) return 1;
-    const classes = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((re) => re.test(password)).length;
-    if (password.length >= 20 || (password.length >= 12 && classes >= 3)) return 3;
-    if (password.length >= 16 || classes >= 2) return 2;
-    return 1;
-}
+// 規則與強度搬到 lib/passwordRules（重設連結頁、改密碼也用）；這裡照舊匯出，舊的 import 不用改。
+// The rules and strength moved to lib/passwordRules (the reset-link page and password changes use them too); re-exported here.
+export { MIN_PASSWORD_LENGTH, passwordStrength } from "@/lib/passwordRules";
 
 export function useFirstLogin() {
     const [username, setUsername] = useState("");
@@ -77,17 +66,13 @@ export function useFirstLogin() {
         };
     }, [login, router, showError, showSuccess, t]);
 
-    const strength = passwordStrength(password);
-    const rules = {
-        length: password.length >= MIN_PASSWORD_LENGTH,
-        notUsername: password.length > 0 && password !== username.trim(),
-    };
+    const problem = passwordProblem(password, username);
     const passwordsMatch = confirmPassword.length > 0 && password === confirmPassword;
-    const canSubmit = !isSubmitting && username.trim().length > 0 && rules.length && rules.notUsername && passwordsMatch;
+    const canSubmit = !isSubmitting && username.trim().length > 0 && problem === null && passwordsMatch;
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (password === username.trim()) {
+        if (problem === "same_as_username") {
             showError(t("firstLogin.usernamePasswordSame"));
             return;
         }
@@ -95,7 +80,7 @@ export function useFirstLogin() {
             showError(t("firstLogin.passwordsMismatchToast"));
             return;
         }
-        if (!rules.length) return;
+        if (problem) return;
 
         setIsSubmitting(true);
         try {
@@ -142,9 +127,6 @@ export function useFirstLogin() {
             password, setPassword,
             confirmPassword, setConfirmPassword,
             isSubmitting,
-            strength,
-            rules,
-            passwordsMatch,
             canSubmit,
             googleClientId
         },

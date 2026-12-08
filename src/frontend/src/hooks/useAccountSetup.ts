@@ -1,0 +1,133 @@
+/**
+ * 重設連結頁（`/account-setup#<token>`）的邏輯：秘密在 `#` 後面（不會進伺服器紀錄、代理或 Referer）；讀到就從網址列拿掉
+ * （`history.replaceState`），存在這個分頁的 sessionStorage，重新整理也還能用、關掉分頁就沒了。先 `check`（帳號名稱與
+ * 期限，或 link_invalid / link_expired / link_used），設好密碼 `redeem`，再到登入頁（帶著帳號名稱與「密碼已設定」）。
+ * 已登入的人也能用（可能是另一個帳號）。
+ * The reset-link page (`/account-setup#<token>`): the secret sits after `#` (never in a server log, proxy or Referer);
+ * once read it leaves the address bar (`history.replaceState`) and stays in this tab's sessionStorage, so a reload
+ * still works and closing the tab forgets it. `check` first (the account name and expiry, or link_invalid /
+ * link_expired / link_used), `redeem` with the new password, then the sign-in page (with the name and "password
+ * set"). Signed-in visitors may use it too (it may be another account).
+ */
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { apiFetch, readJson } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
+import { useI18n } from "@/lib/i18n";
+import { useToast } from "@/components/ui/Toast";
+import { passwordErrorMessage, tokenFromHash, type PasswordErrorBody } from "@/lib/passwordReset";
+import { passwordProblem } from "@/lib/passwordRules";
+
+const STORE_KEY = "telepy.accountSetupToken";
+
+export type SetupPhase = "checking" | "ready" | "invalid" | "expired" | "used" | "error";
+
+const LINK_PHASE: Record<string, SetupPhase> = { link_invalid: "invalid", link_expired: "expired", link_used: "used" };
+
+function readToken(): string {
+    const fromHash = tokenFromHash(window.location.hash);
+    if (fromHash) {
+        try {
+            sessionStorage.setItem(STORE_KEY, fromHash);
+        } catch {
+            /* storage blocked: the token lives in memory only */
+        }
+        window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
+        return fromHash;
+    }
+    try {
+        return sessionStorage.getItem(STORE_KEY) ?? "";
+    } catch {
+        return "";
+    }
+}
+
+function forgetToken() {
+    try {
+        sessionStorage.removeItem(STORE_KEY);
+    } catch {
+        /* ignore */
+    }
+}
+
+export function useAccountSetup() {
+    const { t } = useI18n();
+    const router = useRouter();
+    const { isAuthenticated } = useAuth();
+    const { showSuccess } = useToast();
+    const token = useRef("");
+    const [phase, setPhase] = useState<SetupPhase>("checking");
+    const [username, setUsername] = useState("");
+    const [expiresAt, setExpiresAt] = useState<string | null>(null);
+    const [password, setPassword] = useState("");
+    const [confirm, setConfirm] = useState("");
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    const check = useCallback(async () => {
+        if (!token.current) {
+            setPhase("invalid");
+            return;
+        }
+        setPhase("checking");
+        try {
+            const res = await apiFetch("/api/auth/password-link/check", { method: "POST", body: JSON.stringify({ token: token.current }) });
+            const data = await readJson<PasswordErrorBody & { username?: string; expires_at?: string }>(res);
+            if (res.ok && data?.username) {
+                setUsername(data.username);
+                setExpiresAt(data.expires_at ?? null);
+                setPhase("ready");
+                return;
+            }
+            const linkPhase = data?.code ? LINK_PHASE[data.code] : undefined;
+            if (linkPhase) {
+                forgetToken();
+                setPhase(linkPhase);
+            } else setPhase("error");
+        } catch {
+            setPhase("error");
+        }
+    }, []);
+
+    useEffect(() => {
+        // 開發模式 effect 跑兩次：第二次網址已經沒有 #，從 sessionStorage 拿。/ Dev runs effects twice; the second reads storage.
+        token.current = token.current || readToken();
+        void check();
+    }, [check]);
+
+    const problem = passwordProblem(password, username);
+    const canSubmit = phase === "ready" && !busy && problem === null && password === confirm;
+
+    const submit = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!canSubmit) return;
+        setBusy(true);
+        setError(null);
+        try {
+            const res = await apiFetch("/api/auth/password-link/redeem", { method: "POST", body: JSON.stringify({ token: token.current, password }) });
+            const data = await readJson<PasswordErrorBody & { username?: string }>(res);
+            if (res.ok) {
+                forgetToken();
+                const name = data?.username ?? username;
+                // 已登入（可能是別的帳號）時登入頁會直接帶走，所以在這裡先說。/ Signed in, the sign-in page moves on at once: say it here.
+                if (isAuthenticated) showSuccess(t("password.setup.doneToast", { user: name }));
+                router.replace(`/login?username=${encodeURIComponent(name)}&password_set=1`);
+                return;
+            }
+            const linkPhase = data?.code ? LINK_PHASE[data.code] : undefined;
+            if (linkPhase) {
+                forgetToken();
+                setPhase(linkPhase);
+            } else setError(passwordErrorMessage(t, res.status, data, t("password.err.failed")));
+        } catch {
+            setError(t("password.err.failed"));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    return {
+        state: { phase, username, expiresAt, password, setPassword, confirm, setConfirm, busy, error, canSubmit },
+        actions: { submit, retry: check },
+    };
+}

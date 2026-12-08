@@ -113,13 +113,29 @@ pub async fn requirement(state: &AppState) -> sqlx::Result<mfa::Requirement> {
 
 /// 管理員要求、但這位使用者還沒設定的因素；兩個開關都關時不查使用者的因素。
 /// Required factors the user still lacks; the user's factors are only read when a switch is on.
+///
+/// 臨時密碼留下的待辦也在這裡（`api::passwords`）：`"password"` 排第一（先換掉臨時密碼），`"factor"` = 原本有第二因素、被臨時
+/// 密碼清掉了，要重新設定一個（任一種；站台已經要求某一種時就由那一項代表）。所以閘門、WebSocket、token 全部照舊。
+/// What a temporary password left to do is reported here too (`api::passwords`): `"password"` first, then `"factor"`
+/// (the account had a second factor that the temporary password removed; any kind will do, and a site requirement
+/// already listed stands for it). So the gate, the sockets and the tokens need nothing new.
 pub async fn enrollment_missing(state: &AppState, user_id: i64) -> sqlx::Result<Vec<&'static str>> {
     let req = requirement(state).await?;
-    if !req.any() {
+    let pending = super::passwords::pending_for(state, user_id).await?;
+    if !req.any() && !pending.must_change_password && !pending.reenroll_factor {
         return Ok(Vec::new());
     }
     let f = factors(state, user_id).await?;
-    Ok(mfa::missing_factors(req.totp, req.passkey, f.totp, f.passkeys))
+    let site = mfa::missing_factors(req.totp, req.passkey, f.totp, f.passkeys);
+    let mut out = Vec::new();
+    if pending.must_change_password {
+        out.push("password");
+    }
+    if pending.reenroll_factor && !f.any() && site.is_empty() {
+        out.push("factor");
+    }
+    out.extend(site);
+    Ok(out)
 }
 
 /// 帳密 / Google 第一關通過後：沒有 2FA → token pair；有 → 登入挑戰。`first_factor` = password / google。
@@ -241,6 +257,10 @@ fn new_recovery_codes() -> (Vec<String>, Vec<String>) {
 /// 第一個因素建立時一併產生復原碼；最後一個因素移除時清掉。/ Recovery codes follow the first / last factor.
 async fn recovery_after_change(state: &AppState, user_id: i64, had_any: bool) -> ApiResult<Option<Vec<String>>> {
     let now_any = factors(state, user_id).await?.any();
+    if now_any {
+        // 臨時密碼要求的「重新設定第二因素」完成了。/ The temporary password's "set a factor up again" is done.
+        super::passwords::factor_enrolled(state, user_id).await?;
+    }
     if now_any && !had_any {
         let (codes, hashes) = new_recovery_codes();
         db::mfa::recovery_replace(&state.db, user_id, &hashes).await?;

@@ -59,6 +59,7 @@ fn api_router() -> OpenApiRouter<AppState> {
         .merge(api::oidc::router())
         .merge(api::ai::router())
         .merge(api::mfa::router())
+        .merge(api::passwords::router())
         .merge(api::sign_ins::router())
         .merge(api::web_sessions::router())
         .merge(api::whoami::router())

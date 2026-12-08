@@ -95,6 +95,10 @@ export const EVENT_KINDS: Record<string, EventKind> = {
     feature_grant: { key: "logs.event.feature_grant", tone: "outline", category: "change" },
     notify_default: { key: "logs.event.notify_default", tone: "outline", category: "change" },
     health_ack: { key: "logs.event.health_ack", tone: "outline", category: "change" },
+    password_changed: { key: "logs.event.password_changed", tone: "outline", category: "change" },
+    password_link: { key: "logs.event.password_link", tone: "outline", category: "change" },
+    // 管理員設了臨時密碼：兩步驟一起被移除，值得多看一眼。/ An admin set a temporary password: two-step went with it.
+    password_temporary: { key: "logs.event.password_temporary", tone: "warning", category: "change" },
     sso_provider: { key: "logs.event.sso_provider", tone: "outline", category: "change" },
     sso_link: { key: "logs.event.sso_link", tone: "outline", category: "change" },
     sso_role: { key: "logs.event.sso_role", tone: "outline", category: "change" },

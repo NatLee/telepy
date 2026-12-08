@@ -1,0 +1,137 @@
+# Accounts and passwords
+
+<p align="center"><b>English</b> | <a href="./accounts.zh-TW.md">繁體中文</a> | <a href="./accounts.ja.md">日本語</a></p>
+
+Administrators look after accounts under **Users & access → Users**. Everyone looks after their own sign-in under **Preferences → Security**.
+
+Telepy doesn't send email. When someone needs a link to get back in, Telepy shows it to the administrator, who passes it on through whatever already works: a chat message, a phone call, or a walk over to their desk.
+
+This page covers passwords: changing your own, setting a first one on an account that has none, and getting someone back in when they can't sign in.
+
+## Changing your password
+
+Open **Preferences → Security** and press **Change password**. Type your current password, then the new one twice.
+
+A new password has three rules:
+
+- At least 8 characters (and at most 1024).
+- Not your account name. Capital letters don't make it a different word.
+- Not the same as the current one.
+
+The strength bar under the field is advice. Only these three rules are enforced.
+
+When you save, every other browser signed in to your account is signed out; the one you're using stays. Turn off **Sign out my other browsers** first if you'd rather keep them. API tokens and `telepy login` sign-ins are not affected.
+
+A wrong current password counts like a wrong password on the sign-in page. Too many in a row from the same address and the form pauses for a while, under the same site settings (**Wrong passwords before a pause**, **Pause after too many wrong passwords**).
+
+## Setting a first password
+
+An account made through Google sign-in, or one that signs in with passkeys only, has no password. Its Security tab shows **Set a password** instead, without a field for the current one.
+
+With no old password to check, Telepy makes sure it's you another way:
+
+- **With two-step sign-in**: you confirm with a passkey or a code, as for other sensitive changes.
+- **Without it**: your sign-in must be less than 15 minutes old. If it's older, sign out, sign in again, and set the password straight away.
+
+That way a browser someone forgot to sign out of isn't enough to add a password and keep a way in.
+
+An account that signs in through single sign-on, or one a provider manages over SCIM, can't get a password this way, and the page names the provider. When someone leaves, the identity provider switches their account off. A Telepy password would be a way in that it can't close.
+
+## When someone can't sign in
+
+Administrators help from **Users & access → Users**: find the person, press **Manage** and open the **Security** tab. Its **Password** section offers two ways back in. A reset link is the usual one; a temporary password is for when the link alone won't do. **How resets work** next to them draws both paths side by side.
+
+Two rules apply to both:
+
+- **Not for your own account.** Change yours on the Security tab like everyone else.
+- **Confirm it's you first.** If you have two-step sign-in, Telepy asks for your passkey or code before it changes someone's password.
+
+### A reset link
+
+1. Press **Create reset link** and choose how long it works: 1 hour, 24 hours, 3 days (the default) or 7 days.
+2. Leave **Sign them out everywhere now** on, or turn it off. When it's on, every browser signed in to the account is signed out at once, which is what you want if someone else may know the password.
+3. Press **Create link**, copy the link and hand it over. Telepy shows it this once only.
+
+The person opens the link, sees which account it's for, and chooses a new password under the same three rules. They then land on the sign-in page with their account name filled in. Setting the password also signs out any browser still signed in to the account.
+
+Worth knowing:
+
+- **It works once.** A link that was used, has expired or was cancelled says so, and asks the person to get a new one.
+- **Two-step sign-in stays.** The link replaces only the password, so whoever opens it still needs the passkey or code to sign in. On such an account, a link posted in the wrong chat isn't enough on its own.
+- **One link at a time.** A new link cancels the previous one, and **Cancel link** cancels it without a replacement. Changing the password any other way cancels it too.
+- **The secret stays out of logs.** It sits after the `#` in the address, a part browsers never send to a server, so it doesn't end up in server or proxy logs. The page also removes it from the address bar as soon as it opens.
+- **Disabled accounts.** A link for a disabled account starts working once the account is enabled again.
+
+### A temporary password
+
+This is for when a link won't get them in: they lost the phone with their authenticator app, and the recovery codes were saved on the same phone.
+
+Press **Set temporary password**, type one or press **Generate**, and confirm. Telepy then:
+
+- sets that password (the same three rules apply);
+- removes the account's two-step sign-in: authenticator app, passkeys and recovery codes;
+- signs out every browser signed in to the account;
+- cancels a reset link that hasn't been used.
+
+Hand the password over. At the next sign-in the person has to choose their own password and, if they had two-step sign-in, set it up again before anything else in Telepy works.
+
+API tokens and CLI sign-ins are not deleted. They are refused until the person has finished those steps, and then work as before. If you're doing this because the account may be in someone else's hands, revoke them as well on the **API & CLI** tab of the same window.
+
+### Which one to use
+
+| Situation | Use |
+| --- | --- |
+| Forgot the password, still has their passkey or authenticator app | A reset link |
+| Someone else may know the password | A reset link, with **Sign them out everywhere now** on |
+| Lost the phone, passkeys or recovery codes, so two-step sign-in won't let them in | A temporary password |
+| Someone else may have added their own passkey or authenticator to the account | A temporary password, then revoke tokens on the **API & CLI** tab |
+
+## Accounts a provider manages
+
+Some passwords aren't Telepy's to hand out:
+
+- An account a provider manages over **SCIM**. The provider decides who gets in.
+- An account that signs in through **single sign-on** and has no Telepy password.
+
+For these, the Manage window names the provider and offers neither a reset link nor a temporary password, and the server command below refuses too. Help the person at the identity provider instead. [**Single sign-on**](./sso.md#accounts-made-by-the-provider-scim) explains how SCIM accounts work.
+
+An account linked to single sign-on that also has its own Telepy password isn't affected: its password can be reset like any other. People link and unlink providers themselves, as described in [**Linking your existing account**](./sso.md#linking-your-existing-account).
+
+## When no administrator can sign in
+
+If the administrators themselves are locked out, the server can print a reset link:
+
+```bash
+docker compose exec backend telepy-server reset-password <username>
+```
+
+The link works for 3 days, and every browser signed in to the account is signed out. The options:
+
+- `--expires 24h`: how long the link works, from `1h` to `7d`.
+- `--keep-sign-ins`: leave the account's browsers signed in.
+- `--temporary`: set a temporary password instead of printing a link. It does what the button does: two-step sign-in removed, every browser signed out. The password is read from `TELEPY_TEMPORARY_PASSWORD`, or else from the first line of standard input.
+
+For example:
+
+```bash
+# A link that works for 24 hours
+docker compose exec backend telepy-server reset-password alice --expires 24h
+
+# A temporary password, typed without showing it on screen
+read -rs PW
+printf '%s\n' "$PW" | docker compose exec -T backend telepy-server reset-password alice --temporary
+```
+
+Without `PUBLIC_URL`, the command prints only the end of the link (`/account-setup#…`); put Telepy's web address in front of it. The command needs no sign-in, only access to the server, so anyone who can run commands there can let themselves into any account. Keep that list short.
+
+## What is recorded
+
+Every step appears in the admin **Audit log**:
+
+| Event | When |
+| --- | --- |
+| **Password changed** | Someone changed their password or set a first one, with how many other browsers were signed out |
+| **Password reset link** | A link was created (by whom, for how long), cancelled, or used |
+| **Temporary password** | An administrator set one, and whether two-step sign-in was removed |
+
+When the server command did it, the entry names `telepy-server` instead of an administrator. A temporary password also leaves a warning in the backend's log.
