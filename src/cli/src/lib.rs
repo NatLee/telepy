@@ -8,6 +8,7 @@
 //! recordings, run toolbox snippets, and `doctor`. Sign in with the browser (OAuth + PKCE, loopback) or a personal
 //! API token (`--token tpt_…`, `TELEPY_TOKEN` for CI).
 
+pub mod account;
 pub mod activity;
 pub mod api;
 pub mod carrier;
@@ -29,6 +30,9 @@ pub mod tapi;
 #[path = "../../backend-api/src/mascot.rs"]
 pub mod mascot;
 pub mod oauth;
+/// 密碼規則：與伺服器、網頁同一份（`telepy password` 送出前先在這裡檢查）。/ Password rules, shared with the server and the web.
+#[path = "../../backend-api/src/password_rules.rs"]
+pub mod password_rules;
 pub mod prefs;
 pub mod proxy;
 /// HTTP 代理請求的讀法：跟後端的代理入口同一個檔。/ Reading HTTP proxy requests: the same file as the backend's proxy endpoint.
@@ -126,6 +130,14 @@ pub enum Cmd {
     Logout,
     /// Who you are signed in as, and with what
     Whoami(JsonFlag),
+    /// Change your Telepy password
+    ///
+    /// Asks for the current password and the new one twice, never showing them. Every browser signed in to your account is signed out, unless --keep-sign-ins; this telepy stays signed in.
+    Password(account::PasswordArgs),
+    /// Two-step sign-in: authenticator app, passkeys, recovery codes
+    ///
+    /// Without a subcommand it shows what is set up. Codes are typed as they are shown; passwords are never echoed, and nothing secret goes on the command line. Passkeys are added in your browser.
+    Mfa(account::MfaArgs),
     /// List tunnels with health, latency, accounts and labels
     Ls(LsArgs),
     /// One tunnel in detail: health, addresses, uptime, warnings
@@ -1188,6 +1200,8 @@ fn run_command(cli: Cli) -> Result<i32> {
                 Cmd::Lan(a) => lan(&api, a).map(|_| 0),
                 Cmd::Api(a) => api_cmd(&api, a).map(|_| 0),
                 Cmd::Keys(a) => keys_cmd(&api, a),
+                Cmd::Password(a) => account::password(&api, &a),
+                Cmd::Mfa(a) => account::mfa(&api, a),
                 Cmd::Login(_) | Cmd::Logout | Cmd::Doctor | Cmd::Update(_) | Cmd::Uninstall(_) | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnService(_) | Cmd::VpnServiceHelper(_) | Cmd::Completions(_) | Cmd::Examples(_) => unreachable!(),
             }
         }

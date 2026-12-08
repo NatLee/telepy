@@ -199,7 +199,7 @@ async fn change_password(
 }
 
 /// 比對目前的密碼；打錯照登入的上限算（同一個帳號名稱 + 來源）。/ Check the current password, counted like sign-ins.
-async fn check_current(state: &AppState, user: &User, meta: &ClientMeta, current: String) -> ApiResult<()> {
+pub(crate) async fn check_current(state: &AppState, user: &User, meta: &ClientMeta, current: String) -> ApiResult<()> {
     let settings = db::settings::get_solo(&state.db).await?;
     let rule = crate::signin_limit::Rule::from_settings(settings.signin_max_failures, settings.signin_lockout_minutes);
     let ip = meta.ip.as_deref();

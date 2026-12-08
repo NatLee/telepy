@@ -1,5 +1,7 @@
 ---
 paths:
+  - "src/cli/src/account.rs"
+  - "src/frontend/src/lib/prefsLink*.ts"
   - "src/cli/**"
   - "docs/cli*.md"
   - "src/backend-api/src/auth/api_tokens.rs"

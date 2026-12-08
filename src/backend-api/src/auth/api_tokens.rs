@@ -186,6 +186,16 @@ pub const ROUTES: &[RouteRule] = {
         // Your own SSH public keys, read-only (`telepy keys`, waiting for a key added in the web). Adding / changing /
         // deleting stays web-only: a key is an identity, and a stolen token must not leave a key behind that keeps working.
         RouteRule { methods: "GET", pattern: "/api/reverse/user/keys", scope: Option::None, tunnel: None },
+        // 自己的密碼與兩步驟（`telepy password`、`telepy mfa`）。每個寫入在請求本身就要證明是本人：目前的密碼、驗證碼或復原碼；
+        // 從 token 設第一個因素要帳號密碼（`api::mfa::totp_setup`）。passkey 只能在網頁（終端機做不了 WebAuthn）。
+        // Your own password and two-step sign-in (`telepy password`, `telepy mfa`). Every write proves it's you in the
+        // request itself: the current password, a code or a recovery code; the first factor from a token needs the
+        // account password (`api::mfa::totp_setup`). Passkeys stay in the web app (a terminal can't do WebAuthn).
+        RouteRule { methods: "POST", pattern: "/api/auth/password", scope: Option::None, tunnel: None },
+        RouteRule { methods: "GET", pattern: "/api/auth/mfa", scope: Option::None, tunnel: None },
+        RouteRule { methods: "POST", pattern: "/api/auth/mfa/totp/setup|enable", scope: Option::None, tunnel: None },
+        RouteRule { methods: "DELETE", pattern: "/api/auth/mfa/totp", scope: Option::None, tunnel: None },
+        RouteRule { methods: "POST", pattern: "/api/auth/mfa/recovery-codes", scope: Option::None, tunnel: None },
         // 讀：隧道、狀態、連線紀錄、帳號、ssh config、群組、區網主機、裝置身分。/ Reads.
         rule("GET", "/api/reverse/server/dashboard", READ, None),
         rule("GET", "/api/reverse/server/keys", READ, None),
@@ -468,7 +478,18 @@ mod tests {
             ("POST", "/api/auth/tokens", Option::None),
             ("DELETE", "/api/auth/tokens/3", Option::None),
             ("GET", "/api/auth/tokens/routes", Option::None),
-            ("POST", "/api/auth/mfa/totp/setup", Option::None),
+            // 自己的密碼與驗證器（請求本身要帶證明）；passkey、管理員重設仍然不行。/ Own password and authenticator (proofs in
+            // the request); passkeys and the admin reset stay closed.
+            ("POST", "/api/auth/mfa/totp/setup", Some(TokenRoute { scope: Option::None, tunnel: None })),
+            ("POST", "/api/auth/mfa/totp/enable", Some(TokenRoute { scope: Option::None, tunnel: None })),
+            ("DELETE", "/api/auth/mfa/totp", Some(TokenRoute { scope: Option::None, tunnel: None })),
+            ("POST", "/api/auth/mfa/recovery-codes", Some(TokenRoute { scope: Option::None, tunnel: None })),
+            ("POST", "/api/auth/password", Some(TokenRoute { scope: Option::None, tunnel: None })),
+            ("GET", "/api/auth/mfa", Some(TokenRoute { scope: Option::None, tunnel: None })),
+            ("POST", "/api/auth/passkeys/register/options", Option::None),
+            ("DELETE", "/api/auth/passkeys/3", Option::None),
+            ("DELETE", "/api/user/users/3/mfa", Option::None),
+            ("POST", "/api/user/users/3/temporary-password", Option::None),
             ("POST", "/api/user/settings", Option::None),
             ("GET", "/api/site/settings", Option::None),
             ("DELETE", "/api/auth/sessions", Option::None),

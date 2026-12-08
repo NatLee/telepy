@@ -185,6 +185,9 @@ test("the subcommand tree comes from the usages", () => {
     assert.deepEqual(CLI_SUBCOMMANDS.sessions, ["end"]);
     assert.deepEqual(CLI_SUBCOMMANDS.forward, []);
     assert.deepEqual(CLI_SUBCOMMANDS.examples, []);
+    // 有連字號的子指令也算。/ Hyphenated subcommands count too.
+    assert.deepEqual(CLI_SUBCOMMANDS.mfa, ["status", "totp", "recovery-codes", "passkey"]);
+    assert.ok(CLI_SUBCOMMANDS.config.includes("vpn-admin"));
 });
 
 test("the GitHub Actions example keeps the expression for the secret", () => {
