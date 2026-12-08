@@ -62,7 +62,9 @@ export interface ResetLanes {
     now: ResetNow;
     /** 重設連結：你 ─ 連結 ─ 對方設密碼 ─ 對方登入。/ Link: you ─ link ─ they set a password ─ they sign in. */
     link: SpotState[];
-    /** 臨時密碼：你 ─ 臨時密碼 ─ 兩步驟移除 ─ 對方登入 ─ 自己的密碼 ─ 重設兩步驟。/ Temporary: six stops. */
+    /** 臨時密碼：你 ─ 臨時密碼（兩步驟移除、登出）─ 對方登入 ─ 換成自己的（密碼，再設兩步驟）。跟連結那條一樣四站，兩條並排對得齊。
+     *  Temporary: you ─ temporary password (two-step removed, signed out) ─ they sign in ─ their own (password, then
+     *  two-step). Four stops like the link lane, so the two line up side by side. */
     temporary: SpotState[];
 }
 
@@ -72,17 +74,18 @@ function progress(length: number, done: number): SpotState[] {
 }
 
 /**
- * 說明圖兩條路的狀態，跟著這個人現在的情形走：有一條還有效的連結 → 連結那條停在「對方設密碼」；臨時密碼還沒換 →
- * 停在「自己的密碼」；密碼換了、兩步驟還沒設 → 停在最後一站。什麼都沒有（或不知道）= 兩條都只是說明（全通）。
+ * 說明圖兩條路的狀態，跟著這個人現在的情形走：有一條還有效的連結 → 連結那條停在「對方設密碼」；臨時密碼還沒換、或
+ * 換了但兩步驟還沒設 → 停在最後一站「換成自己的」。什麼都沒有（或不知道）= 兩條都只是說明（全通）。
  * The explainer's lane states for this person right now: a live link stops the link lane at "they set a password";
- * a temporary password not yet replaced stops the temporary lane at "their own password"; replaced but no two-step
- * yet stops at the last stop. Nothing pending (or unknown) = both lanes just explain (all ok).
+ * a temporary password not yet replaced, or replaced without two-step yet, stops the temporary lane at its last
+ * stop, "their own". Nothing pending (or unknown) = both lanes just explain (all ok).
  */
 export function resetLanes(state: Pick<UserPasswordState, "link" | "pending"> | null): ResetLanes {
-    const explain = { link: progress(4, 4), temporary: progress(6, 6) };
+    const explain = { link: progress(4, 4), temporary: progress(4, 4) };
     if (!state) return { now: "idle", ...explain };
-    if (state.pending.password) return { now: "password", link: explain.link, temporary: progress(6, 4) };
-    if (state.pending.factor) return { now: "factor", link: explain.link, temporary: progress(6, 5) };
+    // 換密碼與重設兩步驟是同一站（「換成自己的」）；上面那行字說現在是哪一半。/ Both halves are the last stop; the line on top says which.
+    if (state.pending.password) return { now: "password", link: explain.link, temporary: progress(4, 3) };
+    if (state.pending.factor) return { now: "factor", link: explain.link, temporary: progress(4, 3) };
     if (state.link) return { now: "link", link: progress(4, 2), temporary: explain.temporary };
     return { now: "idle", ...explain };
 }

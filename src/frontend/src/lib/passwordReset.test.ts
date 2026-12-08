@@ -26,15 +26,15 @@ test("the full link URL falls back to this origin", () => {
 test("lanes follow what is pending", () => {
     const base = { link: null, pending: { password: false, factor: false } };
     assert.deepEqual(resetLanes(null).now, "idle");
-    assert.deepEqual(resetLanes(base), { now: "idle", link: ["ok", "ok", "ok", "ok"], temporary: ["ok", "ok", "ok", "ok", "ok", "ok"] });
+    assert.deepEqual(resetLanes(base), { now: "idle", link: ["ok", "ok", "ok", "ok"], temporary: ["ok", "ok", "ok", "ok"] });
     const link = { created_at: "2026-12-08T00:00:00Z", expires_at: "2026-12-11T00:00:00Z", created_by: "admin" };
     assert.deepEqual(resetLanes({ ...base, link }).link, ["ok", "ok", "active", "waiting"]);
     assert.deepEqual(resetLanes({ ...base, pending: { password: true, factor: true } }), {
         now: "password",
         link: ["ok", "ok", "ok", "ok"],
-        temporary: ["ok", "ok", "ok", "ok", "active", "waiting"],
+        temporary: ["ok", "ok", "ok", "active"],
     });
-    assert.deepEqual(resetLanes({ ...base, pending: { password: false, factor: true } }).temporary, ["ok", "ok", "ok", "ok", "ok", "active"]);
+    assert.deepEqual(resetLanes({ ...base, pending: { password: false, factor: true } }).temporary, ["ok", "ok", "ok", "active"]);
     // 臨時密碼蓋過連結（設臨時密碼會撤掉連結）。/ A temporary password wins (setting one revokes the link).
     assert.equal(resetLanes({ link, pending: { password: true, factor: false } }).now, "password");
 });
