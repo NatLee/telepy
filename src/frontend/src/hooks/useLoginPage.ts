@@ -81,6 +81,8 @@ export function useLoginPage() {
     const sso = useSsoButtons();
     /** 按了哪個單一登入按鈕、正要離開這頁。/ The SSO button pressed; the page is about to leave. */
     const [ssoLeaving, setSsoLeaving] = useState<string | null>(null);
+    /** 從重設連結頁過來：密碼剛設好。/ Back from the reset-link page: the password was just set. */
+    const [notice, setNotice] = useState<"password_set" | null>(null);
 
     const stopAutofill = useCallback(() => {
         conditional.current?.abort();
@@ -209,6 +211,26 @@ export function useLoginPage() {
         };
     }, [handleFirstFactor, showError, t]);
 
+    // 重設連結頁設好密碼後帶來 `?username=` 與 `password_set=1`：填好帳號名稱、說一聲、游標到密碼欄，再把兩個參數從
+    // 網址拿掉（重新整理不再說一次）；`?next=` / `?sso=` 留著。
+    // The reset-link page sends `?username=` and `password_set=1`: prefill the name, say so, focus the password, then
+    // drop both from the address (a reload doesn't repeat it); `?next=` / `?sso=` stay.
+    useEffect(() => {
+        const params = new URLSearchParams(window.location.search);
+        const name = params.get("username");
+        const set = params.get("password_set") === "1";
+        if (!name && !set) return;
+        if (name) {
+            setUsername(name);
+            requestAnimationFrame(() => document.getElementById("login-password")?.focus());
+        }
+        if (set) setNotice("password_set");
+        params.delete("username");
+        params.delete("password_set");
+        const rest = params.toString();
+        window.history.replaceState(window.history.state, "", window.location.pathname + (rest ? `?${rest}` : "") + window.location.hash);
+    }, []);
+
     // 按了單一登入又按「上一頁」回來（bfcache）：按鈕別一直轉。/ Back from the provider via bfcache: stop the spinner.
     useEffect(() => {
         const reset = (e: PageTransitionEvent) => {
@@ -330,7 +352,7 @@ export function useLoginPage() {
     };
 
     return {
-        state: { username, setUsername, password, setPassword, isSubmitting, googleClientId, sso, ssoLeaving, setSsoLeaving, passkeyAvailable, mfa, mfaMethod, setMfaMethod, mfaCode, setMfaCode },
+        state: { username, setUsername, password, setPassword, isSubmitting, googleClientId, sso, ssoLeaving, setSsoLeaving, passkeyAvailable, mfa, mfaMethod, setMfaMethod, mfaCode, setMfaCode, notice },
         actions: { handleSubmit, signInWithPasskey, submitMfaCode, verifyWithPasskey, cancelMfa: () => setMfa(null) },
     };
 }

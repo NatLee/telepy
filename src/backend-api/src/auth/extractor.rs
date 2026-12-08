@@ -217,7 +217,7 @@ impl FromRequestParts<AppState> for AuthUser {
             if !missing.is_empty() {
                 return Err(ApiError::new(
                     StatusCode::FORBIDDEN,
-                    json!({"error": mfa::ENROLLMENT_REQUIRED_MSG, "code": mfa::ENROLLMENT_REQUIRED, "missing": missing}),
+                    json!({"error": mfa::enrollment_message(&missing), "code": mfa::ENROLLMENT_REQUIRED, "missing": missing}),
                 ));
             }
         }

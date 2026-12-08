@@ -1,0 +1,577 @@
+//! 密碼：自己改（或第一次設定）、管理員發重設連結、管理員設臨時密碼、連結頁（公開）。規則在 `password_rules`，
+//! 設計與約定在 `.claude/rules/accounts.md`。
+//! Passwords: change your own (or set a first one), an admin's reset link, an admin's temporary password, and the
+//! public link page's two calls. The rules are in `password_rules`; the design notes in `.claude/rules/accounts.md`.
+
+use std::sync::Arc;
+
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::Json;
+use serde_json::{json, Value};
+use utoipa_axum::{router::OpenApiRouter, routes};
+
+use super::{body_object, AppJson};
+use crate::auth::extractor::CurrentSession;
+use crate::auth::password::{check_password, make_password};
+use crate::auth::AuthUser;
+use crate::client_ip::ClientMeta;
+use crate::db::{self, passwords::Pending, users::User};
+use crate::error::{ApiError, ApiResult};
+use crate::password_rules;
+use crate::state::AppState;
+use crate::util::{db_time, db_to_iso_utc_z, json_str, now_db, parse_db_datetime};
+
+pub fn router() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new()
+        .routes(routes!(change_password))
+        .routes(routes!(link_check))
+        .routes(routes!(link_redeem))
+        .routes(routes!(admin_status))
+        .routes(routes!(admin_link_create, admin_link_revoke))
+        .routes(routes!(admin_temporary))
+}
+
+/// 重設連結的有效時間（秒）：預設 3 天，1 小時到 7 天。/ A reset link's lifetime: default 3 days, 1 hour to 7 days.
+pub const LINK_DEFAULT_SECS: i64 = 3 * 24 * 3600;
+pub const LINK_SECS_RANGE: std::ops::RangeInclusive<i64> = 3600..=7 * 24 * 3600;
+/// 沒有密碼、也沒有第二因素的帳號要設第一個密碼時，這次登入得是多久以內的。/ How fresh the sign-in must be to set a first password without a second factor.
+pub const FRESH_SIGN_IN_SECS: i64 = 15 * 60;
+/// 連結頁的路徑（祕密放在 `#` 後面，不會進伺服器 log、代理或 Referer）。/ The link page; the secret goes after `#`.
+pub const LINK_PAGE: &str = "/account-setup";
+
+// ---------------------------------------------------------------- shared helpers
+
+/// 有可用的密碼（`!` 開頭 = Django 的 unusable password）。/ Has a usable password (`!…` is Django's unusable one).
+pub fn has_password(user: &User) -> bool {
+    !user.password.is_empty() && !user.password.starts_with('!')
+}
+
+/// 這個帳號的臨時密碼待辦（快取整張表 ≤ 5 秒）。/ This account's temporary-password state (whole table cached ≤ 5 s).
+pub async fn pending_for(state: &AppState, user_id: i64) -> sqlx::Result<Pending> {
+    if let Some(map) = state.mfa.pending.get(&()) {
+        return Ok(map.get(&user_id).copied().unwrap_or_default());
+    }
+    let map = Arc::new(db::passwords::pending_all(&state.db).await?);
+    let p = map.get(&user_id).copied().unwrap_or_default();
+    state.mfa.pending.insert((), map);
+    Ok(p)
+}
+
+fn invalidate(state: &AppState) {
+    state.mfa.pending.invalidate_all();
+}
+
+/// 設好任一個第二因素之後：清掉「重新設定第二因素」的待辦。/ After any factor exists: the re-enrolment is done.
+pub async fn factor_enrolled(state: &AppState, user_id: i64) -> sqlx::Result<()> {
+    if pending_for(state, user_id).await?.reenroll_factor && db::passwords::clear_pending(&state.db, user_id, false, true).await? {
+        invalidate(state);
+    }
+    Ok(())
+}
+
+/// 密碼不歸 Telepy 管的帳號：SCIM 提供者管理的，或連到單一登入、本來就沒有密碼的。給它一個密碼 = 多一個身分提供者
+/// 停用不了的入口。回傳 (kind, 提供者名稱)。
+/// Accounts whose password Telepy must not hand out: managed by a SCIM provider, or linked to single sign-on without
+/// a password of their own. A password there is a way in that offboarding at the provider does not close.
+pub async fn managed_by(state: &AppState, user: &User) -> sqlx::Result<Option<(&'static str, String)>> {
+    if let Some(p) = db::scim::managers(&state.db).await?.remove(&user.id) {
+        return Ok(Some(("scim", p)));
+    }
+    if !has_password(user) {
+        if let Some(p) = db::passwords::sso_provider_of(&state.db, user.id).await? {
+            return Ok(Some(("sso", p)));
+        }
+    }
+    Ok(None)
+}
+
+fn code_error(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiError {
+    ApiError::new(status, json!({ "error": msg.into(), "code": code }))
+}
+
+fn managed_error(kind: &str, provider: &str) -> ApiError {
+    let msg = match kind {
+        "scim" => format!("{provider} manages this account over SCIM, so its password can't be set in Telepy."),
+        _ => format!("This account signs in through {provider}. A Telepy password would be a way in that {provider} can't close."),
+    };
+    ApiError::new(StatusCode::BAD_REQUEST, json!({ "error": msg, "code": "password_managed_elsewhere", "kind": kind, "provider": provider }))
+}
+
+fn rule_error(p: password_rules::Problem) -> ApiError {
+    ApiError::new(
+        StatusCode::BAD_REQUEST,
+        json!({ "error": p.message(), "code": "password_rule", "rule": p.code(), "min": password_rules::MIN_CHARS, "max": password_rules::MAX_CHARS }),
+    )
+}
+
+/// 必填的字串欄位（空字串也算沒填）。/ A required string field (empty counts as missing).
+fn required_str(body: &Value, key: &str) -> ApiResult<String> {
+    match body.get(key) {
+        Some(Value::String(s)) if !s.is_empty() => Ok(s.clone()),
+        Some(Value::String(_)) | Some(Value::Null) | None => Err(ApiError::field(key, "This field is required.")),
+        Some(_) => Err(ApiError::field(key, "Must be a string.")),
+    }
+}
+
+fn optional_bool(body: &Value, key: &str, default: bool) -> ApiResult<bool> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(ApiError::field(key, "Must be true or false.")),
+    }
+}
+
+async fn hash(password: String) -> ApiResult<String> {
+    tokio::task::spawn_blocking(move || make_password(&password)).await.map_err(|e| ApiError::internal(e.to_string()))
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
+}
+
+// ---------------------------------------------------------------- your own password
+
+/**
+ * 改自己的密碼；沒有密碼的帳號（Google / passkey）可以設第一個。改完預設登出其他瀏覽器。
+ * Change your password, or set a first one on an account without (Google / passkey). Other browsers are signed out
+ * unless `sign_out_others` is false.
+ */
+#[utoipa::path(post, path = "/api/auth/password", tag = "Two-Factor", security(("bearer" = [])), request_body = super::schemas::PasswordChangeRequest, responses(
+    (status = 200, body = super::schemas::PasswordChanged),
+    (status = 400, description = "code = wrong_password | password_rule (+ rule, min, max) | password_managed_elsewhere (+ kind, provider)", body = super::schemas::PasswordError),
+    (status = 403, description = "code = reauth_required (setting a first password on an account with a second factor) | recent_sign_in_required (without one: sign in again first)", body = super::schemas::MfaError),
+    (status = 429, description = "code = too_many_attempts: too many wrong current passwords; `retry_after` = seconds", body = Object),
+))]
+async fn change_password(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    CurrentSession(sid): CurrentSession,
+    meta: ClientMeta,
+    headers: HeaderMap,
+    AppJson(body): AppJson<Value>,
+) -> ApiResult<Json<Value>> {
+    let body = body_object(&body);
+    let new = required_str(&body, "new_password")?;
+    let sign_out_others = optional_bool(&body, "sign_out_others", true)?;
+    if has_password(&user) {
+        let current = required_str(&body, "current_password")?;
+        if let Some(p) = password_rules::problem(&new, &user.username, Some(&current)) {
+            return Err(rule_error(p));
+        }
+        check_current(&state, &user, &meta, current).await?;
+    } else {
+        if let Some(p) = password_rules::problem(&new, &user.username, None) {
+            return Err(rule_error(p));
+        }
+        if let Some((kind, provider)) = managed_by(&state, &user).await? {
+            return Err(managed_error(kind, &provider));
+        }
+        // 沒有舊密碼可以證明是本人：有第二因素就再驗一次，沒有就要求剛登入（偷到一個舊的登入不能拿來加密碼）。
+        // No old password to prove it: a second factor when there is one, else a fresh sign-in (a stolen old
+        // session must not be able to plant a password).
+        if super::mfa::factors(&state, user.id).await?.any() {
+            super::mfa::require_reauth(&state, &headers, &user, body.get("reauth")).await?;
+        } else if !fresh_sign_in(&state, sid).await? {
+            return Err(code_error(
+                StatusCode::FORBIDDEN,
+                "recent_sign_in_required",
+                format!("Sign out, sign in again and set the password within {} minutes.", FRESH_SIGN_IN_SECS / 60),
+            ));
+        }
+    }
+    let first = !has_password(&user);
+    db::users::set_password(&state.db, user.id, &hash(new).await?).await?;
+    // 舊的重設連結不再需要；臨時密碼的「先換密碼」完成。/ Older reset links are moot; the temporary password is replaced.
+    db::passwords::revoke_links(&state.db, user.id).await?;
+    if db::passwords::clear_pending(&state.db, user.id, true, false).await? {
+        invalidate(&state);
+    }
+    let signed_out = if sign_out_others { crate::auth::sessions::revoke_all(&state, user.id, sid, "user").await? } else { 0 };
+    let what = if first { "set a password" } else { "changed their password" };
+    let tail = if signed_out > 0 { format!(", signing out {}", plural(signed_out, "other browser", "other browsers")) } else { String::new() };
+    state.gateway.event("password_changed", None, None, None, format!("{} {what}{tail}", user.username)).await;
+    Ok(Json(json!({ "changed": true, "signed_out": signed_out })))
+}
+
+/// 比對目前的密碼；打錯照登入的上限算（同一個帳號名稱 + 來源）。/ Check the current password, counted like sign-ins.
+async fn check_current(state: &AppState, user: &User, meta: &ClientMeta, current: String) -> ApiResult<()> {
+    let settings = db::settings::get_solo(&state.db).await?;
+    let rule = crate::signin_limit::Rule::from_settings(settings.signin_max_failures, settings.signin_lockout_minutes);
+    let ip = meta.ip.as_deref();
+    if rule.max_failures > 0 {
+        if let Err(left) = state.signin_limits.begin(&user.username, ip, rule) {
+            return Err(super::auth::too_many_attempts(left));
+        }
+    }
+    let encoded = user.password.clone();
+    let ok = tokio::task::spawn_blocking(move || check_password(&current, &encoded)).await.map_err(|e| ApiError::internal(e.to_string()))?;
+    if ok {
+        state.signin_limits.clear(&user.username, ip);
+        return Ok(());
+    }
+    if rule.max_failures > 0 {
+        if let Some(left) = state.signin_limits.locked(&user.username, ip) {
+            return Err(super::auth::too_many_attempts(left));
+        }
+    }
+    Err(code_error(StatusCode::BAD_REQUEST, "wrong_password", "The current password is not right."))
+}
+
+async fn fresh_sign_in(state: &AppState, sid: Option<i64>) -> ApiResult<bool> {
+    let Some(sid) = sid else { return Ok(false) };
+    let Some(s) = db::web_sessions::by_id(&state.db, sid).await? else { return Ok(false) };
+    let Some(at) = parse_db_datetime(&s.created_at) else { return Ok(false) };
+    Ok((chrono::Utc::now().naive_utc() - at).num_seconds() <= FRESH_SIGN_IN_SECS)
+}
+
+// ---------------------------------------------------------------- the link page (public)
+
+/// 連結的狀態：能用就回 (連結, 帳號)，否則是給連結頁的錯誤。/ A link's state: usable → (link, account), else the page's error.
+async fn usable_link(state: &AppState, token: &str) -> ApiResult<(db::passwords::LinkRow, User)> {
+    let invalid = || code_error(StatusCode::BAD_REQUEST, "link_invalid", "This link doesn't work. Ask your administrator for a new one.");
+    let link = db::passwords::link_by_hash(&state.db, &crate::oauth::hash_token(token)).await?.ok_or_else(invalid)?;
+    if link.used_at.is_some() {
+        return Err(code_error(StatusCode::BAD_REQUEST, "link_used", "This link has been used already. Ask your administrator for a new one."));
+    }
+    if link.revoked_at.is_some() {
+        return Err(invalid());
+    }
+    if !link.live(&now_db()) {
+        return Err(code_error(StatusCode::BAD_REQUEST, "link_expired", "This link has expired. Ask your administrator for a new one."));
+    }
+    let user = db::users::person_by_id(&state.db, link.user_id).await?.filter(|u| u.is_active).ok_or_else(invalid)?;
+    Ok((link, user))
+}
+
+fn token_field(body: &Value) -> ApiResult<String> {
+    let t = json_str(body, "token").unwrap_or_default();
+    // 32 bytes 的 base64url = 43 個字元；離譜的長度直接當無效。/ 32 bytes base64url = 43 chars; anything odd is invalid.
+    if t.is_empty() || t.len() > 128 {
+        return Err(code_error(StatusCode::BAD_REQUEST, "link_invalid", "This link doesn't work. Ask your administrator for a new one."));
+    }
+    Ok(t)
+}
+
+/// 連結頁打開時：這條連結是給誰的、到什麼時候。/ When the link page opens: whose link it is and until when.
+#[utoipa::path(post, path = "/api/auth/password-link/check", tag = "Login", request_body = super::schemas::PasswordLinkToken, responses(
+    (status = 200, body = super::schemas::PasswordLinkInfo),
+    (status = 400, description = "code = link_invalid | link_expired | link_used", body = super::schemas::PasswordError),
+))]
+async fn link_check(State(state): State<AppState>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    let body = body_object(&body);
+    let (link, user) = usable_link(&state, &token_field(&body)?).await?;
+    Ok(Json(json!({ "username": user.username, "expires_at": db_to_iso_utc_z(&link.expires_at), "purpose": "reset" })))
+}
+
+/// 用連結設定新密碼：連結作廢、這個帳號的網頁登入全部登出、臨時密碼的「先換密碼」完成。第二因素不動。
+/// Set the new password with the link: the link is used up, the account's web sign-ins end, a pending temporary
+/// password is replaced. Second factors stay.
+#[utoipa::path(post, path = "/api/auth/password-link/redeem", tag = "Login", request_body = super::schemas::PasswordLinkRedeem, responses(
+    (status = 200, body = super::schemas::PasswordLinkDone),
+    (status = 400, description = "code = link_invalid | link_expired | link_used | password_rule (+ rule, min, max) | password_managed_elsewhere", body = super::schemas::PasswordError),
+))]
+async fn link_redeem(State(state): State<AppState>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+    let body = body_object(&body);
+    let token = token_field(&body)?;
+    let password = required_str(&body, "password")?;
+    let (link, user) = usable_link(&state, &token).await?;
+    if let Some(p) = password_rules::problem(&password, &user.username, None) {
+        return Err(rule_error(p));
+    }
+    // 發連結之後才被 SCIM 接手之類的情況。/ E.g. a SCIM provider took the account over after the link was sent.
+    if let Some((kind, provider)) = managed_by(&state, &user).await? {
+        return Err(managed_error(kind, &provider));
+    }
+    let hashed = hash(password).await?;
+    if !db::passwords::use_link(&state.db, link.id).await? {
+        return Err(code_error(StatusCode::BAD_REQUEST, "link_used", "This link has been used already. Ask your administrator for a new one."));
+    }
+    db::users::set_password(&state.db, user.id, &hashed).await?;
+    if db::passwords::clear_pending(&state.db, user.id, true, false).await? {
+        invalidate(&state);
+    }
+    let signed_out = crate::auth::sessions::revoke_all(&state, user.id, None, "user").await?;
+    let tail = if signed_out > 0 { format!(", signing out {}", plural(signed_out, "browser", "browsers")) } else { String::new() };
+    state.gateway.event("password_link", None, None, None, format!("{} set a new password with a reset link{tail}", user.username)).await;
+    Ok(Json(json!({ "username": user.username })))
+}
+
+// ---------------------------------------------------------------- administrators
+
+async fn admin_only(me: &User) -> ApiResult<()> {
+    if me.is_superuser {
+        Ok(())
+    } else {
+        Err(ApiError::forbidden("Permission denied. Only administrators can manage users."))
+    }
+}
+
+/// 管理員要改別人的密碼之前：對象存在、不是自己、密碼歸 Telepy 管，管理員本人再驗一次。
+/// Before an admin changes someone's password: the account exists, isn't yours, its password is Telepy's to set,
+/// and the admin confirms it's them.
+async fn admin_target(state: &AppState, me: &User, id: i64, headers: &HeaderMap, body: &Value) -> ApiResult<User> {
+    admin_only(me).await?;
+    let target = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
+    if target.id == me.id {
+        return Err(code_error(StatusCode::BAD_REQUEST, "self", "Change your own password on the Security tab."));
+    }
+    if let Some((kind, provider)) = managed_by(state, &target).await? {
+        return Err(managed_error(kind, &provider));
+    }
+    super::mfa::require_reauth(state, headers, me, body.get("reauth")).await?;
+    Ok(target)
+}
+
+/// 管理員的「管理使用者」視窗：這個帳號的密碼狀態。/ The Manage-user modal's view of an account's password.
+#[utoipa::path(get, path = "/api/user/users/{id}/password", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), responses(
+    (status = 200, body = super::schemas::UserPasswordState),
+    (status = 403, body = super::schemas::ErrorBody),
+    (status = 404, body = super::schemas::ErrorBody),
+))]
+async fn admin_status(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+    admin_only(&me).await?;
+    let target = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
+    let link = match db::passwords::live_link(&state.db, target.id).await? {
+        Some(l) => {
+            let by = match l.created_by {
+                Some(uid) => db::users::by_id(&state.db, uid).await?.map(|u| u.username),
+                None => None,
+            };
+            json!({ "created_at": db_to_iso_utc_z(&l.created_at), "expires_at": db_to_iso_utc_z(&l.expires_at), "created_by": by })
+        }
+        None => Value::Null,
+    };
+    let pending = pending_for(&state, target.id).await?;
+    let managed = managed_by(&state, &target).await?.map(|(kind, provider)| json!({ "kind": kind, "provider": provider }));
+    Ok(Json(json!({
+        "has_password": has_password(&target),
+        "second_factor": super::mfa::factors(&state, target.id).await?.any(),
+        "managed_by": managed,
+        "link": link,
+        "pending": { "password": pending.must_change_password, "factor": pending.reenroll_factor },
+    })))
+}
+
+/**
+ * 發一條重設連結（之前的作廢）；預設同時登出對方所有網頁登入。第二因素保留：拿到連結的人登入時照樣要過。
+ * Issue a reset link (earlier ones stop working); by default the person's web sign-ins end at once. Second factors
+ * stay, so whoever opens the link still needs them to sign in.
+ */
+#[utoipa::path(post, path = "/api/user/users/{id}/password-link", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), request_body = super::schemas::PasswordLinkRequest, responses(
+    (status = 201, body = super::schemas::PasswordLinkCreated),
+    (status = 400, description = "code = self | password_managed_elsewhere | bad_expiry", body = super::schemas::PasswordError),
+    (status = 403, description = "Not an administrator, or code = reauth_required", body = super::schemas::MfaError),
+    (status = 404, body = super::schemas::ErrorBody),
+))]
+async fn admin_link_create(
+    State(state): State<AppState>,
+    AuthUser(me): AuthUser,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    AppJson(body): AppJson<Value>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let body = body_object(&body);
+    let secs = match body.get("expires_in") {
+        None | Some(Value::Null) => LINK_DEFAULT_SECS,
+        Some(v) => match v.as_i64() {
+            Some(n) if LINK_SECS_RANGE.contains(&n) => n,
+            _ => return Err(code_error(StatusCode::BAD_REQUEST, "bad_expiry", "expires_in must be between 3600 (1 hour) and 604800 (7 days) seconds.")),
+        },
+    };
+    let sign_out = optional_bool(&body, "sign_out", true)?;
+    let target = admin_target(&state, &me, id, &headers, &body).await?;
+    let issued = issue_link(&state, &target, Some(&me), secs, sign_out).await?;
+    let base = crate::oauth::issuer(state.config.public_base().as_deref(), &headers);
+    Ok((StatusCode::CREATED, Json(issued.json(Some(&base)))))
+}
+
+/// 剛發出的連結（祕密只在這裡出現一次）。/ A link just issued; the only time its secret is shown.
+pub struct IssuedLink {
+    pub token: String,
+    pub expires_at: String,
+    pub signed_out: usize,
+}
+
+impl IssuedLink {
+    pub fn path(&self) -> String {
+        format!("{LINK_PAGE}#{}", self.token)
+    }
+    pub fn json(&self, base: Option<&str>) -> Value {
+        let path = self.path();
+        let url = base.map(|b| format!("{}{path}", b.trim_end_matches('/')));
+        json!({ "token": self.token, "path": path, "url": url, "expires_at": db_to_iso_utc_z(&self.expires_at), "signed_out": self.signed_out })
+    }
+}
+
+/// 發連結（網頁與伺服器指令共用）。`by` = None 表示伺服器指令。/ Issue a link (web and server command); `by` None = the command.
+pub async fn issue_link(state: &AppState, target: &User, by: Option<&User>, secs: i64, sign_out: bool) -> ApiResult<IssuedLink> {
+    let token = crate::oauth::random_token("");
+    let expires_at = db_time(chrono::Utc::now() + chrono::Duration::seconds(secs));
+    db::passwords::create_link(&state.db, target.id, &crate::oauth::hash_token(&token), by.map(|u| u.id), &expires_at).await?;
+    let signed_out = if sign_out { crate::auth::sessions::revoke_all(state, target.id, None, "admin").await? } else { 0 };
+    let who = by.map(|u| u.username.as_str()).unwrap_or("telepy-server");
+    let hours = secs / 3600;
+    let valid = if hours % 24 == 0 { plural((hours / 24) as usize, "day", "days") } else { plural(hours as usize, "hour", "hours") };
+    let tail = if signed_out > 0 { format!("; {} signed out", plural(signed_out, "browser", "browsers")) } else { String::new() };
+    state.gateway.event("password_link", None, None, None, format!("{who} sent {} a password reset link, valid for {valid}{tail}", target.username)).await;
+    Ok(IssuedLink { token, expires_at, signed_out })
+}
+
+/// 收回還沒用掉的重設連結。/ Cancel a reset link that hasn't been used.
+#[utoipa::path(delete, path = "/api/user/users/{id}/password-link", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), responses(
+    (status = 204, description = "No live link any more (also when there was none)"),
+    (status = 403, body = super::schemas::ErrorBody),
+    (status = 404, body = super::schemas::ErrorBody),
+))]
+async fn admin_link_revoke(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    admin_only(&me).await?;
+    let target = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
+    if db::passwords::live_link(&state.db, target.id).await?.is_some() {
+        db::passwords::revoke_links(&state.db, target.id).await?;
+        state.gateway.event("password_link", None, None, None, format!("{} cancelled {}'s password reset link", me.username, target.username)).await;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/**
+ * 設臨時密碼：第二因素（驗證器、passkey、復原碼）全部移除、網頁登入全部登出、重設連結作廢；對方下次登入要先換掉
+ * 這個密碼，原本有兩步驟驗證的還要重新設定一個。API token 與 CLI 登入不動。
+ * Set a temporary password: every second factor goes (authenticator app, passkeys, recovery codes), every web sign-in
+ * ends, a reset link stops working; at the next sign-in the person has to choose their own password and, if they
+ * had two-step sign-in, set it up again. API tokens and CLI sign-ins are left alone.
+ */
+#[utoipa::path(post, path = "/api/user/users/{id}/temporary-password", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), request_body = super::schemas::TemporaryPasswordRequest, responses(
+    (status = 200, body = super::schemas::TemporaryPasswordSet),
+    (status = 400, description = "code = self | password_managed_elsewhere | password_rule (+ rule, min, max)", body = super::schemas::PasswordError),
+    (status = 403, description = "Not an administrator, or code = reauth_required", body = super::schemas::MfaError),
+    (status = 404, body = super::schemas::ErrorBody),
+))]
+async fn admin_temporary(
+    State(state): State<AppState>,
+    AuthUser(me): AuthUser,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    AppJson(body): AppJson<Value>,
+) -> ApiResult<Json<Value>> {
+    let body = body_object(&body);
+    let password = required_str(&body, "password")?;
+    let target = admin_target(&state, &me, id, &headers, &body).await?;
+    if let Some(p) = password_rules::problem(&password, &target.username, None) {
+        return Err(rule_error(p));
+    }
+    let r = set_temporary(&state, &target, Some(&me), password).await?;
+    Ok(Json(json!({ "signed_out": r.0, "factors_removed": r.1 })))
+}
+
+/// 臨時密碼（網頁與伺服器指令共用），回傳 (登出幾個, 有沒有移除第二因素)。/ Shared with the server command.
+pub async fn set_temporary(state: &AppState, target: &User, by: Option<&User>, password: String) -> ApiResult<(usize, bool)> {
+    let had_factor = super::mfa::factors(state, target.id).await?.any();
+    db::users::set_password(&state.db, target.id, &hash(password).await?).await?;
+    db::mfa::reset(&state.db, target.id).await?;
+    state.mfa.clear_failures(target.id);
+    db::passwords::revoke_links(&state.db, target.id).await?;
+    db::passwords::set_pending(&state.db, target.id, Pending { must_change_password: true, reenroll_factor: had_factor }, by.map(|u| u.id)).await?;
+    invalidate(state);
+    let signed_out = crate::auth::sessions::revoke_all(state, target.id, None, "admin").await?;
+    let who = by.map(|u| u.username.as_str()).unwrap_or("telepy-server");
+    let factors = if had_factor { "; two-step sign-in removed" } else { "" };
+    let tail = if signed_out > 0 { format!("; {} signed out", plural(signed_out, "browser", "browsers")) } else { String::new() };
+    state.gateway.event("password_temporary", None, None, None, format!("{who} set a temporary password for {}{factors}{tail}", target.username)).await;
+    tracing::warn!(by = who, user = %target.username, "[AUTH] temporary password set");
+    Ok((signed_out, had_factor))
+}
+
+// ---------------------------------------------------------------- the server command
+
+/// `--expires` 的值：`<n>h` 或 `<n>d`，1 小時到 7 天。/ `--expires`: `<n>h` or `<n>d`, 1 hour to 7 days.
+pub fn parse_link_lifetime(s: &str) -> Option<i64> {
+    let s = s.trim().to_ascii_lowercase();
+    let (n, unit) = s.split_at(s.len().checked_sub(1)?);
+    let n: i64 = n.parse().ok()?;
+    let secs = match unit {
+        "h" => n.checked_mul(3600)?,
+        "d" => n.checked_mul(86_400)?,
+        _ => return None,
+    };
+    LINK_SECS_RANGE.contains(&secs).then_some(secs)
+}
+
+/// `telepy-server reset-password`：印出連結，或 `--temporary` 設臨時密碼。回傳結束碼。
+/// `telepy-server reset-password`: print a link, or set a temporary password with `--temporary`. Returns the exit code.
+pub async fn reset_command(state: &AppState, username: &str, expires: &str, sign_out: bool, temporary: bool) -> anyhow::Result<i32> {
+    let Some(user) = db::users::by_username(&state.db, username).await? else {
+        eprintln!("No account named {username:?}.");
+        return Ok(1);
+    };
+    if let Some((kind, provider)) = managed_by(state, &user).await? {
+        let why = if kind == "scim" { "manages this account over SCIM" } else { "is how this account signs in, and it has no password" };
+        eprintln!("{provider} {why}; Telepy won't give it a password.");
+        return Ok(1);
+    }
+    if temporary {
+        let password = match std::env::var("TELEPY_TEMPORARY_PASSWORD") {
+            Ok(p) if !p.is_empty() => p,
+            _ => {
+                let mut line = String::new();
+                std::io::stdin().read_line(&mut line)?;
+                line.trim_end_matches(['\r', '\n']).to_string()
+            }
+        };
+        if let Some(p) = password_rules::problem(&password, &user.username, None) {
+            eprintln!("{}", p.message());
+            return Ok(1);
+        }
+        let (signed_out, removed) = set_temporary(state, &user, None, password).await.map_err(|e| anyhow::anyhow!("{}", e.body))?;
+        println!("{} now has a temporary password. At the next sign-in they choose their own.", user.username);
+        if removed {
+            println!("Their two-step sign-in was removed; they set it up again after the password.");
+        }
+        if signed_out > 0 {
+            println!("{} signed out.", plural(signed_out, "browser", "browsers"));
+        }
+        return Ok(0);
+    }
+    let Some(secs) = parse_link_lifetime(expires) else {
+        eprintln!("--expires takes 1h to 7d, for example 24h or 3d.");
+        return Ok(1);
+    };
+    let issued = issue_link(state, &user, None, secs, sign_out).await.map_err(|e| anyhow::anyhow!("{}", e.body))?;
+    let until = parse_db_datetime(&issued.expires_at).map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_default();
+    println!("Password reset link for {} (works once, until {until}):", user.username);
+    match state.config.public_base() {
+        Some(base) => println!("{}", issued.json(Some(&base))["url"].as_str().unwrap_or_default()),
+        None => {
+            println!("{}", issued.path());
+            println!("PUBLIC_URL is not set: put Telepy's web address in front of it.");
+        }
+    }
+    if !user.is_active {
+        println!("The account is disabled; the link works once an administrator enables it.");
+    }
+    println!("Their two-step sign-in stays as it is.");
+    if issued.signed_out > 0 {
+        println!("{} signed out.", plural(issued.signed_out, "browser", "browsers"));
+    }
+    Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_lifetimes() {
+        assert_eq!(parse_link_lifetime("3d"), Some(259_200));
+        assert_eq!(parse_link_lifetime("24h"), Some(86_400));
+        assert_eq!(parse_link_lifetime("1H"), Some(3600));
+        assert_eq!(parse_link_lifetime("7d"), Some(604_800));
+        for bad in ["", "d", "0h", "8d", "169h", "30m", "-1d", "1.5d", "99999999999999999999d"] {
+            assert_eq!(parse_link_lifetime(bad), None, "{bad}");
+        }
+    }
+}

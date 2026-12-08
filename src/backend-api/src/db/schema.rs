@@ -1228,6 +1228,33 @@ const TABLES: &[(&str, &str)] = &[
             "retired_at" datetime NOT NULL
         )"#,
     ),
+    // Rust 自有：密碼重設連結（只存祕密的 SHA-256；一個帳號同時最多一條有效）；見 db/passwords.rs。
+    // Password reset links (only the secret's SHA-256; at most one live per account); see db/passwords.rs.
+    (
+        "telepy_password_link",
+        r#"CREATE TABLE "telepy_password_link" (
+            "id" integer NOT NULL PRIMARY KEY AUTOINCREMENT,
+            "user_id" integer NOT NULL,
+            "token_hash" varchar(64) NOT NULL UNIQUE,
+            "created_by" integer NULL,
+            "created_at" datetime NOT NULL,
+            "expires_at" datetime NOT NULL,
+            "used_at" datetime NULL,
+            "revoked_at" datetime NULL
+        )"#,
+    ),
+    // Rust 自有：臨時密碼留下的待辦（先換密碼、再重新設定第二因素）；兩項都完成就刪列。
+    // What a temporary password leaves to do (choose a password, set a second factor up again); deleted once done.
+    (
+        "telepy_account_pending",
+        r#"CREATE TABLE "telepy_account_pending" (
+            "user_id" integer NOT NULL PRIMARY KEY,
+            "must_change_password" bool NOT NULL DEFAULT 0,
+            "reenroll_factor" bool NOT NULL DEFAULT 0,
+            "set_by" integer NULL,
+            "set_at" datetime NOT NULL
+        )"#,
+    ),
 ];
 
 const INDEXES: &[&str] = &[
@@ -1255,6 +1282,7 @@ const INDEXES: &[&str] = &[
     r#"CREATE UNIQUE INDEX IF NOT EXISTS "telepy_shell_history_pref_user_tunnel" ON "telepy_shell_history_pref" ("user_id", "tunnel_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_terminal_scheme_user" ON "telepy_terminal_scheme" ("user_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_web_session_user" ON "telepy_web_session" ("user_id")"#,
+    r#"CREATE INDEX IF NOT EXISTS "telepy_password_link_user" ON "telepy_password_link" ("user_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_push_subscription_user" ON "telepy_push_subscription" ("user_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_push_subscription_session" ON "telepy_push_subscription" ("session_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_passkey_user_id" ON "telepy_passkey" ("user_id")"#,

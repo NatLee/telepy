@@ -67,6 +67,7 @@ import { TerminalDetachPref } from "@/components/tunnels/TerminalDetachPref";
 import { ShellHistoryPref } from "@/components/tunnels/ShellHistoryPref";
 import { ConnectedApps } from "./ConnectedApps";
 import { SecuritySettings } from "./SecuritySettings";
+import { ChangePasswordSection } from "@/components/passwords/ChangePasswordSection";
 import { SsoLinks } from "@/components/layout/SsoLinks";
 import { SignInHistory } from "./SignInHistory";
 import { SignInDevices } from "./SignInDevices";
@@ -370,9 +371,10 @@ export function UserPreferencesModal({ isOpen, onClose, initialTab }: { isOpen: 
                 </div>
             )}
 
-            {/* 登入安全性 + 最近的登入 / Sign-in security (passkeys, authenticator app, recovery codes) + recent sign-ins */}
+            {/* 密碼 + 登入安全性 + 最近的登入 / Password, sign-in security (passkeys, authenticator app, recovery codes) + recent sign-ins */}
             {tab === "security" && (
                 <div className="space-y-6">
+                    <ChangePasswordSection />
                     <SecuritySettings />
                     <SsoLinks />
                     <SignInDevices />

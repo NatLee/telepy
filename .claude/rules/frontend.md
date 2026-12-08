@@ -13,7 +13,7 @@ paths:
   Keys are flat `namespace.camelCase` (e.g. `tunnels.deleteMessage`), namespaced by feature
   (`common`, `nav`, `api`, `login`, `firstLogin`, `tunnels`, `tunnelActions`, `tunnelDetails`,
   `wizard`, `tidy`, `platforms`, `wayIn`, `tunnelPage`, `datasets`, `discreet`, `tapiLook`, `signinLook`, `cliSignIns`, `deviceInstall`, `terminal`, `detach`, `shellHistory`, `watch`, `latency`, `kbd`, `files`, `browser`, `scripts`, `config`, `share`, `webhooks`,
-  `manageUsers`, `keys`, `groups`, `orgGroups`, `personalGroups`, `peopleGroups`, `impact`, `sso`, `logs`, `deviceFacts`, `settings`, `security`, `siteSettings`, `prefs`, `apps`, `deleteTunnel`, `steps`, `language`, `network`, `join`, `commands`, `toolbox`, `apiPage`, `cli`, `clientIp`, `tunnelName`, `eggs`, `notFound`, `about`, `ui`).
+  `manageUsers`, `keys`, `groups`, `orgGroups`, `personalGroups`, `peopleGroups`, `impact`, `sso`, `logs`, `deviceFacts`, `settings`, `security`, `siteSettings`, `prefs`, `password`, `apps`, `deleteTunnel`, `steps`, `language`, `network`, `join`, `commands`, `toolbox`, `apiPage`, `cli`, `clientIp`, `tunnelName`, `eggs`, `notFound`, `about`, `ui`).
 - **In components/hooks:** `const { t, tn, locale, language, setLanguage } = useI18n()` from
   `@/lib/i18n`. `t(key, vars?)` returns a string; `{var}` placeholders interpolate
   (`t("tunnels.deleted", { name })`). `tn(key, vars)` accepts ReactNode values so sentences keep

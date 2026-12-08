@@ -172,6 +172,7 @@ This file is loaded in full by every session, so it holds only what every task n
 | `access.md` | Target accounts dialog, permissions, tunnel identity, feature permissions / roles, people lists, timed sharing, access requests, step-up, mine vs admin |
 | `groups.md` | Sharing with groups (admin-kept and personal), pins and labels, tunnel groups + key groups |
 | `auth.md` | Two-factor sign-in, single sign-on (OIDC), web sign-in sessions, your devices |
+| `accounts.md` | Passwords (change, first password, reset links, temporary passwords, the server command), the #569 plan |
 | `signin-look.md` | Sign-in page look |
 | `client-ip.md` | Client IP + sign-in history, IP retention |
 | `device-info.md` | GeoIP + IP-change alerts, device addresses, device facts, device public IP |
