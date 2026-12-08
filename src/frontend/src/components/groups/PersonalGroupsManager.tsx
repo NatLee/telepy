@@ -49,6 +49,8 @@ export function usePersonalGroupEditor(personal: Personal) {
         if (editing === "new") {
             void personal.create(form).then((r) => {
                 if (r !== null) setEditing(null);
+                // 被拒絕：可選的人可能舊了（有人剛被停用），重讀。/ Refused: the people offered may be old (someone was just disabled), re-read.
+                else void personal.reload();
             });
             return;
         }
@@ -65,6 +67,7 @@ export function usePersonalGroupEditor(personal: Personal) {
                 if (metaChanged) ok = (await personal.update(g.id, { name: form.name, description: form.description }, membersChanged)) !== null;
                 if (ok && membersChanged) ok = (await personal.members(g.id, delta)) !== null;
                 if (ok) setEditing(null);
+                else void personal.reload();
             },
             title: t("personalGroups.confirmMembers", { name: g.name }),
             confirmText: t("common.save"),

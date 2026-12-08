@@ -4650,6 +4650,8 @@ export const en = {
     "ui.wsOfflineHint": "Live updates stopped and won't retry by themselves. Click to reconnect, or reload the page.",
     "ui.wsReconnectNow": "reconnect now",
     "ui.selectEmpty": "Nothing to choose from yet",
+    "ui.selectionGone.named": "No longer available, so taken off your selection: {names}.",
+    "ui.selectionGone.count": "{count} of your picks are no longer available and were taken off.",
     "ui.select.search": "Search {count} items",
     "ui.select.matching": "{shown} / {count}",
     "ui.select.more": "{count} more below",

@@ -102,7 +102,7 @@ export function UsersList() {
     }, [fetchUsers, reloadAccess]);
     // 有人註冊、等核准：清單上也多了一個帳號（等待清單由 RegistrationNotice 重讀）。/ A sign-up adds an account to the list too.
     useNotificationHandlers({ [NOTIFICATION_ACTIONS.REGISTRATION_REQUESTED]: () => void fetchUsers() });
-    const membershipChoices: MembershipChoices = { roles: choices.roles, groups: choices.groups, state: access.policy ? "ready" : access.loading ? "loading" : "failed" };
+    const membershipChoices: MembershipChoices = { roles: choices.roles, groups: choices.groups, state: access.policy ? "ready" : access.loading ? "loading" : "failed", refresh: reloadAccess };
 
     return (
         <div className="space-y-4">

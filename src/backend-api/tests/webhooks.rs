@@ -701,6 +701,16 @@ async fn tunnel_managers_can_opt_their_tunnels_out_of_default_site_webhooks() {
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(names(&soft), vec!["lab"], "bob is no longer ADMIN: his opt-out stopped counting");
 
+    // 那筆不算數的退出不擋 bob 之後的儲存：舊畫面把它送回來不被拒絕，沒送也不會被刪；新的退出還是要他管得到。
+    // The opt-out that stopped counting doesn't block bob's later saves: an old screen sending it back is not refused,
+    // leaving it out doesn't delete it, and a new opt-out still needs a tunnel he manages.
+    for ids in [json!([b.id]), json!([])] {
+        let r = lab.app.put(&format!("/api/webhooks/{soft_id}/optout"), Some(&bob.token), json!({"tunnel_ids": ids})).await;
+        assert_eq!((r.status, r.json["my_optout"].clone()), (StatusCode::OK, json!([b.id])), "{}", r.text);
+    }
+    let r = lab.app.put(&format!("/api/webhooks/{soft_id}/optout"), Some(&bob.token), json!({"tunnel_ids": [a.id]})).await;
+    assert_eq!((r.status, r.json["code"].clone()), (StatusCode::BAD_REQUEST, json!("not_manager")), "{}", r.text);
+
     // 管理員看得到誰退了哪條（失效的標出來）；Logs 有紀錄。/ Admins see who opted what out; the Logs have it.
     let admin = lab.app.get("/api/webhooks", Some(&lab.admin_token)).await;
     let site = admin.json["site"].as_array().unwrap().iter().find(|w| w["id"] == soft_id).unwrap().clone();

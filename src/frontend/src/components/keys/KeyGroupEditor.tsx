@@ -11,9 +11,12 @@ import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { MemberPicker, type MemberItem } from "@/components/groups/MemberPicker";
+import { SelectionGone } from "@/components/ui/selection-gone";
 import { GroupMetaFields, useGroupMetaForm } from "@/components/groups/GroupMetaFields";
 import { NAME_PROBLEM } from "@/components/tunnels/TunnelGroupEditor";
+import { useShownSelection } from "@/hooks/useShownSelection";
 import { useI18n } from "@/lib/i18n";
+import { shownOnly } from "@/lib/shownSelection";
 import { groupNameProblem, MAX_GROUP_NAME, normalizeGroupName } from "@/lib/groups";
 import type { GroupMeta, KeyGroup } from "@/types/groups";
 import type { UserKey } from "@/types/keys";
@@ -34,7 +37,11 @@ export function KeyGroupEditor({
 }) {
     const { t } = useI18n();
     const [name, setName] = useState(group?.name ?? "");
-    const [ids, setIds] = useState<number[]>(group?.key_ids ?? []);
+    // 群組記得、但已經不在你的金鑰裡的不算（畫面上沒有，伺服器也不收）。/ Keys the group remembers that are no longer yours don't count.
+    const [ids, setIds] = useState<number[]>(() => {
+        const stored = group?.key_ids ?? [];
+        return keys.length > 0 ? shownOnly(stored, keys.map((k) => k.id)) : stored;
+    });
     // 空名稱只在按下儲存後才提示（不會一離開欄位、開始挑成員就變紅）；太長 / 重名打字時就提示。
     // An empty name is flagged only after Save (not when you leave the field to pick members); too long / taken show as you type.
     const [submitted, setSubmitted] = useState(false);
@@ -67,6 +74,11 @@ export function KeyGroupEditor({
                 }),
         [keys, groupOfKey]
     );
+    // 金鑰在編輯器開著時被刪了（另一個分頁）：清單重讀後從選取裡拿掉並說是哪一把。空清單 = 還沒讀到，不動。
+    // A key deleted while the editor is open (another tab) leaves the selection once the list is re-read, and is
+    // named. An empty list counts as not read yet.
+    const options = useMemo(() => (items.length > 0 ? items.map((i) => ({ id: i.id, name: i.label })) : null), [items]);
+    const { gone } = useShownSelection(ids, setIds, options);
 
     const submit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -112,6 +124,7 @@ export function KeyGroupEditor({
                 </Field>
                 <GroupMetaFields form={meta} idPrefix="key-group" descriptionPlaceholder={t("groups.key.descriptionPlaceholder")} />
                 <MemberPicker items={items} selected={ids} onChange={setIds} current={group?.id ?? null} title={t("groups.key.keys")} hint={t("groups.key.moveHint")} />
+                <SelectionGone gone={gone} />
             </form>
         </Modal>
     );

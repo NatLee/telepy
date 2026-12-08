@@ -592,7 +592,12 @@ async fn visible_rule(state: &AppState, me: &User, reach: &Reach, rid: i64) -> A
 }
 
 /// 在我管的隧道上關掉一條可以覆寫的全站規則（`all_tunnels` = 我現在與之後管的全部）。只有 owner / ADMIN 的隧道算數。
+/// 「部分通道」取代的是我現在管的那些；以前關過、但現在不歸我管的（被降成非 ADMIN）本來就不算數
+/// （`RuleSet::off_for` 只認現在的管理者），照原樣留著：送來了不檢查、沒送來也不刪。只有新加的要我管得到。
 /// Turn an overridable site rule off on tunnels I own or administer (`all_tunnels` = all of them, later ones too).
+/// "Some tunnels" replaces the ones I manage now; a tunnel turned off earlier that I no longer manage (downgraded
+/// from ADMIN) does not count anyway (`RuleSet::off_for` only honours current managers) and stays as it is, unchecked
+/// when sent and undeleted when not. Only a newly added tunnel has to be one I manage.
 #[utoipa::path(put, path = "/api/command-rules/{rid}/off", tag = "Command Rules", security(("bearer" = [])), params(("rid" = i64, Path, description = "Rule id")), request_body = super::schemas::CommandRuleOverrideInput, responses((status = 200, body = super::schemas::CommandRule), (status = 400, description = "{field: [message]} or {code: enforced | not_site}", body = Object), (status = 404, body = super::schemas::ErrorBody)))]
 async fn set_off(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let reach = Reach::of(&state, &me).await?;
@@ -607,13 +612,24 @@ async fn set_off(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid
     if reach.manage.is_empty() {
         return Err(ApiError::field("tunnel_ids", "You don't own or administer any tunnel, so there is nowhere to turn it off."));
     }
-    if let Some(t) = ids.iter().find(|id| !reach.manage.contains(id)) {
+    let stored: Vec<i64> = db::command_rules::overrides_for(&state.db, &[rid]).await?.into_iter().find(|(o, _)| o.user_id == me.id && o.kind == "off").map(|(_, t)| t).unwrap_or_default();
+    if let Some(t) = ids.iter().find(|id| !reach.manage.contains(id) && !stored.contains(id)) {
         let name = reach.names.get(t).cloned().unwrap_or_else(|| format!("#{t}"));
         return Err(ApiError::field("tunnel_ids", format!("{name} isn't yours to change: you need to own it or be an Admin there.")));
     }
-    db::command_rules::set_override(&state.db, rid, me.id, "off", all, &ids).await?;
+    // 這次請求決定的是我現在管的；其餘存著的留著（「全部」沒有清單，不留）。
+    // The request decides the tunnels I manage now; the rest of what is stored stays (none with "every tunnel").
+    let mine: Vec<i64> = ids.iter().copied().filter(|t| reach.manage.contains(t)).collect();
+    if !all && mine.is_empty() {
+        return Err(ApiError::field("tunnel_ids", "Pick at least one tunnel, or choose every tunnel."));
+    }
+    let mut next = mine.clone();
+    if !all {
+        next.extend(stored.iter().copied().filter(|t| !reach.manage.contains(t)));
+    }
+    db::command_rules::set_override(&state.db, rid, me.id, "off", all, &next).await?;
     state.commands.invalidate();
-    log_off(&state, &me, &row, true, all, &ids).await;
+    log_off(&state, &me, &row, true, all, &mine).await;
     let row = db::command_rules::rule(&state.db, rid).await?.ok_or_else(rule_not_found)?;
     Ok(Json(rules_json(&state, &me, &reach, std::slice::from_ref(&row), None).await?.pop().unwrap_or(Value::Null)))
 }

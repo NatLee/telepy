@@ -70,7 +70,11 @@ export function useTunnelGroupsUi(tunnels: Tunnel[], isOnline: (t: Tunnel) => bo
             const same = ids.length === g.tunnel_ids.length && ids.every((id) => g.tunnel_ids.includes(id));
             if (!same) {
                 const r = await data.setMembers(g.id, ids);
-                if (!r.ok) return "";
+                if (!r.ok) {
+                    // 被拒絕多半是群組記得的通道已經不在了：重讀群組。/ A refusal mostly means the groups are out of date: re-read them.
+                    void data.load();
+                    return "";
+                }
             }
             return null;
         },

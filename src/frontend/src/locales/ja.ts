@@ -4632,6 +4632,8 @@ export const ja: Record<TranslationKey, string> = {
     "ui.wsOfflineHint": "リアルタイム更新が停止し、自動では再試行しません。クリックで再接続するか、ページを再読み込みしてください。",
     "ui.wsReconnectNow": "今すぐ再接続",
     "ui.selectEmpty": "まだ選べる項目がありません",
+    "ui.selectionGone.named": "選べなくなったため、選択から外しました：{names}。",
+    "ui.selectionGone.count": "選択していた {count} 件は選べなくなったため、外しました。",
     "ui.select.search": "{count} 件を検索",
     "ui.select.matching": "{shown} / {count}",
     "ui.select.more": "下にあと {count} 件",

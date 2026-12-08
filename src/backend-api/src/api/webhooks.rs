@@ -614,9 +614,16 @@ async fn log_optouts(state: &AppState, me: &User, row: &WebhookRow, names: &Hash
     }
 }
 
-/// 把我管的隧道退出一個「預設」的全站 webhook（整組取代我的退出清單）。只有隧道的 owner / ADMIN 能退；強制的不能退。
-/// Opt tunnels I manage out of a default site-wide webhook (replaces my opt-outs for it). Only a tunnel's owner /
-/// ADMIN may; enforced webhooks can't be opted out of.
+/// 把我管的通道退出一個「預設」的全站 webhook：取代的是「我現在管、而且這個 webhook 涵蓋」的那些通道上我的退出。只有通道的
+/// owner / ADMIN 能退；強制的不能退。以前退過、但現在不歸我管（被降成非 ADMIN）或不再涵蓋的通道，那筆退出本來就不算數
+/// （`webhooks::opted_out` 只認現在的管理者），也不是這次請求能決定的：照原樣留著，送來了不檢查，沒送來也不刪。以前是
+/// 整組取代、每一個都要我管得到——清單裡只要有一筆這樣的舊退出，之後怎麼存都被拒絕，而畫面上根本看不到它。
+/// Opt tunnels I manage out of a default site-wide webhook: what is replaced is my opt-outs on the tunnels I manage
+/// now and the webhook covers. Only a tunnel's owner / ADMIN may; enforced webhooks can't be opted out of. An opt-out
+/// stored earlier for a tunnel I no longer manage (downgraded from ADMIN) or the webhook no longer covers does not
+/// count anyway (`webhooks::opted_out` only honours current managers) and is not this request's to decide: it stays
+/// as it is, unchecked when sent and undeleted when not. This used to replace the whole set and require every id to
+/// be manageable, so one such old opt-out made every later save fail, for a row the screen never showed.
 #[utoipa::path(put, path = "/api/webhooks/{id}/optout", tag = "Webhooks", security(("bearer" = [])), params(("id" = i64, Path)), request_body = super::schemas::WebhookOptOutInput, responses((status = 200, body = super::schemas::SiteWebhookSummary), (status = 400, description = "{tunnel_ids: [message]} or {error, code: enforced}", body = Object), (status = 404, body = super::schemas::ErrorBody)))]
 async fn set_optout(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let row = site_hook(&state, id).await?;
@@ -631,18 +638,46 @@ async fn set_optout(State(state): State<AppState>, AuthUser(me): AuthUser, Path(
     ids.dedup();
     let managers = db::webhooks::all_managers(&state.db).await?;
     let managed = managed_by(&managers, me.id);
-    if ids.iter().any(|t| !managed.contains(t)) {
-        return Err(field_coded("tunnel_ids", "not_manager", "Only a tunnel's owner or an ADMIN sharee can opt it out."));
-    }
     let picked = db::webhooks::tunnels_of(&state.db, id).await?;
-    if !row.all_tunnels && ids.iter().any(|t| !picked.contains(t)) {
-        return Err(field_coded("tunnel_ids", "not_covered", "This webhook doesn't cover one of these tunnels."));
+    let stored = db::webhooks::optouts_of(&state.db, id, me.id).await?;
+    let (next, refused) = optout_change(&ids, &stored, |t| managed.contains(&t), |t| row.all_tunnels || picked.contains(&t));
+    match refused {
+        Some(OptOutRefusal::NotManager) => return Err(field_coded("tunnel_ids", "not_manager", "Only a tunnel's owner or an ADMIN sharee can opt it out.")),
+        Some(OptOutRefusal::NotCovered) => return Err(field_coded("tunnel_ids", "not_covered", "This webhook doesn't cover one of these tunnels.")),
+        None => {}
     }
-    let (added, removed) = db::webhooks::set_optouts(&state.db, id, me.id, &ids).await?;
+    let (added, removed) = db::webhooks::set_optouts(&state.db, id, me.id, &next).await?;
     state.webhooks.invalidate();
     let names = tunnel_names(&state).await?;
     log_optouts(&state, &me, &row, &names, &added, &removed).await;
     Ok(Json(summary_for(&state, &me, &row).await?))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OptOutRefusal {
+    NotManager,
+    NotCovered,
+}
+
+/// 這次請求之後我的退出清單（純函式）：我現在能決定的通道（我管、而且 webhook 涵蓋）照請求的；其餘已經存著的照原樣留著。
+/// 只有「新加的」才要我能決定——已經存著的不檢查。回傳 (新的清單, 拒絕的原因)。
+/// My opt-outs after this request (pure): the tunnels I can decide now (managed by me and covered by the webhook)
+/// become what was asked; anything else already stored stays as it is. Only a newly added id has to be one I can
+/// decide; stored ones are not checked. Returns (the new list, why it is refused).
+fn optout_change(asked: &[i64], stored: &[i64], manages: impl Fn(i64) -> bool, covers: impl Fn(i64) -> bool) -> (Vec<i64>, Option<OptOutRefusal>) {
+    let new = |t: &&i64| !stored.contains(t);
+    if asked.iter().filter(new).any(|t| !manages(*t)) {
+        return (Vec::new(), Some(OptOutRefusal::NotManager));
+    }
+    if asked.iter().filter(new).any(|t| !covers(*t)) {
+        return (Vec::new(), Some(OptOutRefusal::NotCovered));
+    }
+    let mine = |t: i64| manages(t) && covers(t);
+    let mut next: Vec<i64> = asked.iter().copied().filter(|t| mine(*t)).collect();
+    next.extend(stored.iter().copied().filter(|t| !mine(*t)));
+    next.sort_unstable();
+    next.dedup();
+    (next, None)
 }
 
 /// 拿掉我對這個全站 webhook 的所有退出（強制的也可以清）。/ Remove all my opt-outs of a site webhook (works on enforced ones too).
@@ -654,4 +689,27 @@ async fn clear_optout(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     let names = tunnel_names(&state).await?;
     log_optouts(&state, &me, &row, &names, &[], &removed).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_opt_out_i_can_no_longer_decide_stays_as_it_is() {
+        // 我管 1、2、3；webhook 涵蓋 1、2、4。以前退過 2 與 9（9 現在不歸我管）。
+        // I manage 1, 2, 3; the webhook covers 1, 2, 4. Stored: 2 and 9 (9 is no longer mine).
+        let manages = |t: i64| [1, 2, 3].contains(&t);
+        let covers = |t: i64| [1, 2, 4, 9].contains(&t);
+        let change = |asked: &[i64], stored: &[i64]| optout_change(asked, stored, manages, covers);
+        assert_eq!(change(&[1], &[2, 9]), (vec![1, 9], None), "2 comes back in, 9 is not touched");
+        assert_eq!(change(&[], &[2, 9]), (vec![9], None), "clearing what I manage leaves 9");
+        assert_eq!(change(&[2, 9], &[2, 9]), (vec![2, 9], None), "an old screen sending 9 back is not refused");
+        assert_eq!(change(&[9], &[2]).1, Some(OptOutRefusal::NotManager), "a new opt-out needs a tunnel I manage");
+        assert_eq!(change(&[3], &[]).1, Some(OptOutRefusal::NotCovered), "and one the webhook covers");
+        // 涵蓋範圍縮小之後，存著的 2 不再涵蓋：留著，不擋別的。/ Once 2 is no longer covered it is kept and blocks nothing.
+        let narrower = |t: i64| t == 1;
+        assert_eq!(optout_change(&[1, 2], &[2], manages, narrower), (vec![1, 2], None));
+        assert_eq!(optout_change(&[1], &[2], manages, narrower), (vec![1, 2], None));
+    }
 }

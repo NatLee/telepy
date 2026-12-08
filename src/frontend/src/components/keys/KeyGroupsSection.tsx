@@ -299,7 +299,20 @@ function KeyGroupsInfo({ open, onClose, groups, keys, tunnelGroups, devices }: {
     );
 }
 
-export function KeyGroupsSection({ api, keys, tunnelGroups, devices }: { api: KeyGroupsApi; keys: UserKey[]; tunnelGroups: TunnelGroup[]; devices: KeyDevice[] }) {
+export function KeyGroupsSection({
+    api,
+    keys,
+    tunnelGroups,
+    devices,
+    onRefused,
+}: {
+    api: KeyGroupsApi;
+    keys: UserKey[];
+    tunnelGroups: TunnelGroup[];
+    devices: KeyDevice[];
+    /** 儲存被拒絕：金鑰清單可能舊了，重讀（編輯器會把已經不在的從選取裡拿掉）。/ A save was refused: the key list may be old, re-read it (the editor then drops what is gone). */
+    onRefused?: () => void;
+}) {
     const { t } = useI18n();
     const { showSuccess } = useToast();
     const [editor, setEditor] = useState<{ group: KeyGroup | null } | null>(null);
@@ -327,6 +340,11 @@ export function KeyGroupsSection({ api, keys, tunnelGroups, devices }: { api: Ke
         const same = ids.length === g.key_ids.length && ids.every((id) => g.key_ids.includes(id));
         if (!same && !(await api.setKeys(g.id, ids)).ok) return "";
         return null;
+    };
+    const saveOrReload = async (name: string, meta: GroupMeta, ids: number[]): Promise<string | null> => {
+        const err = await save(name, meta, ids);
+        if (err !== null) onRefused?.();
+        return err;
     };
 
     const deletingReach = deleting ? keyGroupReach(deleting, tunnelGroups).length : 0;
@@ -401,7 +419,7 @@ export function KeyGroupsSection({ api, keys, tunnelGroups, devices }: { api: Ke
                 </div>
             )}
 
-            {editor && <KeyGroupEditor group={editor.group} groups={api.groups} keys={keys} onClose={() => setEditor(null)} onSubmit={save} />}
+            {editor && <KeyGroupEditor group={editor.group} groups={api.groups} keys={keys} onClose={() => setEditor(null)} onSubmit={saveOrReload} />}
             {granting && (
                 <KeyGroupGrantDialog
                     group={api.groups.find((g) => g.id === granting.id) ?? granting}

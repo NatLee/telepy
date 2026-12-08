@@ -202,6 +202,11 @@ pub async fn optout_map(db: &Db) -> sqlx::Result<HashMap<i64, Vec<OptOut>>> {
     Ok(map)
 }
 
+/// 某人對某個 webhook 的退出（通道 id）。/ One person's opt-outs for one webhook (tunnel ids).
+pub async fn optouts_of(db: &Db, webhook_id: i64, user_id: i64) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar("SELECT tunnel_id FROM telepy_webhook_optout WHERE webhook_id = ? AND user_id = ? ORDER BY tunnel_id").bind(webhook_id).bind(user_id).fetch_all(&db.read).await
+}
+
 /// 換掉某人對某個 webhook 的退出清單。回傳 (新加的, 拿掉的) 隧道。
 /// Replace one person's opt-outs for one webhook. Returns the tunnels (added, removed).
 pub async fn set_optouts(db: &Db, webhook_id: i64, user_id: i64, tunnel_ids: &[i64]) -> sqlx::Result<(Vec<i64>, Vec<i64>)> {

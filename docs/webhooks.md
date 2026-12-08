@@ -255,7 +255,7 @@ In the site-wide section, press **Opt my tunnels out** and switch tunnels off on
 How delivery decides:
 
 - An event about a tunnel isn't sent to a default-mode site-wide webhook as soon as **any current** manager of that tunnel has opted out. Managers are the owner plus sharees whose permission is ADMIN, read at the moment of delivery.
-- When someone loses ADMIN, their opt-out stops counting.
+- When someone loses ADMIN, their opt-out stops counting. It is kept, though: it counts again if they become ADMIN again, and changing their opt-outs for other tunnels in the meantime leaves it alone.
 - Status alerts (offline / online / degraded / recovered) follow the same rule.
 - Account events (failed sign-in, new user) can't be opted out of. Personal webhooks have no opt-out.
 - Test sends and resends ignore opt-outs.

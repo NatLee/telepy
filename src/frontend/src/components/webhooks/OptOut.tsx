@@ -17,10 +17,13 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Field } from "@/components/ui/field";
 import { Modal } from "@/components/ui/Modal";
+import { SelectionGone } from "@/components/ui/selection-gone";
 import { SelectBox } from "@/components/ui/select-box";
 import { Chip } from "@/components/ui/section";
 import { Switch } from "@/components/ui/switch";
+import { useShownSelection } from "@/hooks/useShownSelection";
 import { useAuth } from "@/lib/auth";
+import { shownOnly } from "@/lib/shownSelection";
 import { useI18n } from "@/lib/i18n";
 import { FORMAT_SHORT, hookMode, optOutChoices, optOutPath, type OptOutLayer } from "@/lib/webhooks";
 import type { TranslationKey } from "@/locales/en";
@@ -46,7 +49,14 @@ function OptOutForm({ hook, onClose, onSave }: { hook: SiteWebhookSummary; onClo
     const { t } = useI18n();
     const { user } = useAuth();
     const choices = optOutChoices(hook);
-    const [out, setOut] = useState<number[]>(() => hook.my_optout ?? []);
+    // 只握畫面上有的：以前退過、但現在不歸我管的通道不在清單上，那筆退出伺服器照原樣留著（`set_optout`），這裡不送也不動。
+    // 視窗開著時不再歸我管的，從選取裡拿掉並說是哪一條。
+    // Hold only what is on the screen: a tunnel opted out earlier that I no longer manage is not listed, and the server
+    // keeps that opt-out as it is (`set_optout`), so it is neither sent nor touched here. One that stops being mine
+    // while the dialog is open leaves the selection and is named.
+    const [out, setOut] = useState<number[]>(() => shownOnly(hook.my_optout ?? [], choices.map((c) => c.id)));
+    const options = useMemo(() => optOutChoices(hook).map((c) => ({ id: c.id, name: c.name })), [hook]);
+    const { gone } = useShownSelection(out, setOut, options);
     const [saving, setSaving] = useState(false);
     const name = siteHookName(hook);
 
@@ -99,6 +109,7 @@ function OptOutForm({ hook, onClose, onSave }: { hook: SiteWebhookSummary; onClo
                     );
                 })}
             </ul>
+            <SelectionGone gone={gone} className="mt-3" />
         </Modal>
     );
 }

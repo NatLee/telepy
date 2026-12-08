@@ -11,9 +11,12 @@ import { Button } from "@/components/ui/button";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { MemberPicker, type MemberItem } from "@/components/groups/MemberPicker";
+import { SelectionGone } from "@/components/ui/selection-gone";
 import { GroupMetaFields, useGroupMetaForm } from "@/components/groups/GroupMetaFields";
 import { StatusDot } from "@/components/tunnels/TunnelStatus";
+import { useShownSelection } from "@/hooks/useShownSelection";
 import { useI18n } from "@/lib/i18n";
+import { shownOnly } from "@/lib/shownSelection";
 import { groupNameProblem, groupOf, MAX_GROUP_NAME, normalizeGroupName, type GroupNameProblem } from "@/lib/groups";
 import type { TranslationKey } from "@/locales/en";
 import type { GroupMeta, TunnelGroup } from "@/types/groups";
@@ -47,7 +50,13 @@ export function TunnelGroupEditor({
 }) {
     const { t } = useI18n();
     const [name, setName] = useState(group?.name ?? "");
-    const [ids, setIds] = useState<number[]>(group?.tunnel_ids ?? initialTunnelIds);
+    // 群組記得的通道裡，已經刪掉或收回分享的不算：畫面上沒有它，送出去伺服器也不收（整個儲存會被拒絕）。
+    // Tunnels the group remembers that were deleted or unshared since don't count: they are not on the screen, and the
+    // server would refuse the whole save for them.
+    const [ids, setIds] = useState<number[]>(() => {
+        const stored = group?.tunnel_ids ?? initialTunnelIds;
+        return tunnels.length > 0 ? shownOnly(stored, tunnels.map((tn) => tn.id)) : stored;
+    });
     // 空名稱只在按下儲存後才提示（不會一離開欄位、開始挑成員就變紅）；太長 / 重名打字時就提示。
     // An empty name is flagged only after Save (not when you leave the field to pick members); too long / taken show as you type.
     const [submitted, setSubmitted] = useState(false);
@@ -77,6 +86,11 @@ export function TunnelGroupEditor({
                 }),
         [tunnels, of, names, health]
     );
+    // 編輯器開著的時候通道不見了（刪除、收回分享）：從選取裡拿掉並說是哪一條。清單是空的 = 當作還沒讀到，不動。
+    // A tunnel that goes away while the editor is open (deleted, unshared) leaves the selection and is named. An empty
+    // list counts as not read yet: nothing is touched.
+    const options = useMemo(() => (items.length > 0 ? items.map((i) => ({ id: i.id, name: i.label })) : null), [items]);
+    const { gone } = useShownSelection(ids, setIds, options);
 
     const submit = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -85,7 +99,8 @@ export function TunnelGroupEditor({
         setSaving(true);
         const err = await onSubmit(normalizeGroupName(name), meta.value, ids);
         setSaving(false);
-        if (err) setServerError(err);
+        // "" = 存不進去、已經用提示說了：視窗留著，打的東西不會不見。/ "" = refused and already said in a toast: the editor stays, nothing typed is lost.
+        if (err !== null) setServerError(err || null);
         else onClose();
     };
 
@@ -122,6 +137,7 @@ export function TunnelGroupEditor({
                 </Field>
                 <GroupMetaFields form={meta} idPrefix="tunnel-group" descriptionPlaceholder={t("groups.tunnel.descriptionPlaceholder")} />
                 <MemberPicker items={items} selected={ids} onChange={setIds} current={group?.id ?? null} title={t("groups.tunnel.tunnels")} hint={t("groups.tunnel.moveHint")} />
+                <SelectionGone gone={gone} />
             </form>
         </Modal>
     );

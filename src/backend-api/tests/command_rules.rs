@@ -718,6 +718,58 @@ async fn old_tunnel_rules_become_personal_rules() {
 /// Overriding site rules: owners / ADMINs turn overridable ones off on their tunnels (until they lose ADMIN); enforced
 /// ones can't be. Reminders: the command runs with a notice, anyone mutes them for themselves (not enforced ones). A
 /// rule's own approval wait can't exceed the site setting.
+/// 「部分通道」關掉一條全站規則之後，其中一條不再歸我管（被降成 VIEW）：那筆本來就不算數，也不擋我之後的儲存——
+/// 舊畫面把它送回來不被拒絕，沒送也不會被刪；新加的還是要我管得到。
+/// After turning a site rule off on "some tunnels", one of them stops being mine (downgraded to VIEW): it doesn't
+/// count any more and doesn't block my later saves. An old screen sending it back is not refused, leaving it out
+/// doesn't delete it, and a newly added tunnel still has to be one I manage.
+#[tokio::test]
+async fn turning_a_rule_off_leaves_tunnels_i_no_longer_manage_alone() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let carol = lab.user("carol").await;
+    let d = &lab.app.state.db;
+    let (k1, k2, k3) = (lab.keygen("one"), lab.keygen("two"), lab.keygen("three"));
+    fn mk<'a>(owner: i64, name: &'a str, key: &'a common::lab::LabKey) -> db::tunnels::NewTunnel<'a> {
+        db::tunnels::NewTunnel { user_id: owner, host_friendly_name: name, key: &key.public, reverse_port: common::lab::free_port() as i64, description: None, default_username_id: None }
+    }
+    let hers = db::tunnels::create(d, mk(carol.id, "hers", &k1)).await.unwrap();
+    let shared = db::tunnels::create(d, mk(alice.id, "shared", &k2)).await.unwrap();
+    let other = db::tunnels::create(d, mk(alice.id, "other", &k3)).await.unwrap();
+    let share = db::sharing::create(d, shared.id, alice.id, carol.id, "admin", None).await.unwrap();
+    let sudo = add_rule(&lab, &lab.admin_token, None, json!({"scope": "site", "action": "approve", "pattern": "sudo"})).await;
+    let off = format!("/api/command-rules/{}/off", sudo["id"]);
+    let some = |ids: Value| json!({"all_tunnels": false, "tunnel_ids": ids});
+    let stored = |r: &common::Resp| {
+        let mut ids: Vec<i64> = r.json["my_override"]["off"]["tunnels"].as_array().unwrap().iter().filter_map(|t| t["id"].as_i64()).collect();
+        ids.sort_unstable();
+        ids
+    };
+    let mut both = vec![hers.id, shared.id];
+    both.sort_unstable();
+
+    let r = lab.app.put(&off, Some(&carol.token), some(json!([hers.id, shared.id]))).await;
+    assert_eq!((r.status, stored(&r)), (StatusCode::OK, both.clone()), "{}", r.text);
+    db::sharing::set_permission(d, share.id, "view").await.unwrap();
+    lab.app.state.commands.invalidate();
+
+    // 只送還歸她管的那條：存得進去，另一條留著。/ Sending only the one she still manages saves, and the other stays.
+    let r = lab.app.put(&off, Some(&carol.token), some(json!([hers.id]))).await;
+    assert_eq!((r.status, stored(&r)), (StatusCode::OK, both.clone()), "{}", r.text);
+    // 舊畫面把兩條都送回來。/ An old screen sends both back.
+    let r = lab.app.put(&off, Some(&carol.token), some(json!([hers.id, shared.id]))).await;
+    assert_eq!((r.status, stored(&r)), (StatusCode::OK, both.clone()), "{}", r.text);
+    // 只剩不歸她管的 = 什麼都沒選；新加一條她管不到的照樣拒絕。/ Only the unmanaged one = nothing picked; a new unmanaged one is still refused.
+    let r = lab.app.put(&off, Some(&carol.token), some(json!([shared.id]))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    let r = lab.app.put(&off, Some(&carol.token), some(json!([hers.id, other.id]))).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    assert!(r.json["tunnel_ids"][0].as_str().unwrap_or("").contains("isn't yours to change"), "{}", r.text);
+    // 改成「全部」：清單不留。/ Switching to every tunnel keeps no list.
+    let r = lab.app.put(&off, Some(&carol.token), json!({})).await;
+    assert_eq!((r.status, r.json["my_override"]["off"]["all_tunnels"].clone(), stored(&r)), (StatusCode::OK, json!(true), vec![]), "{}", r.text);
+}
+
 #[tokio::test]
 async fn site_rules_can_be_overridden_and_reminders_muted() {
     let Some(lab) = Lab::start().await else { return };

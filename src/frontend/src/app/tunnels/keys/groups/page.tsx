@@ -10,5 +10,5 @@ import { useKeysArea } from "@/components/keys/KeysArea";
 
 export default function KeyGroupsPage() {
     const { page, keyGroups, tunnelGroups } = useKeysArea();
-    return <KeyGroupsSection api={keyGroups} keys={page.keys} tunnelGroups={tunnelGroups.groups} devices={page.devices} />;
+    return <KeyGroupsSection api={keyGroups} keys={page.keys} tunnelGroups={tunnelGroups.groups} devices={page.devices} onRefused={() => void page.refresh()} />;
 }

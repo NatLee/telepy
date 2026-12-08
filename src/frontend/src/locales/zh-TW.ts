@@ -4632,6 +4632,8 @@ export const zhTW: Record<TranslationKey, string> = {
     "ui.wsOfflineHint": "即時更新已停止，不會再自動重試。點一下重新連線，或重新整理頁面。",
     "ui.wsReconnectNow": "立即重新連線",
     "ui.selectEmpty": "這裡還沒有可以選的項目",
+    "ui.selectionGone.named": "已經不能選，所以從你的選取中拿掉了：{names}。",
+    "ui.selectionGone.count": "你選的項目裡有 {count} 個已經不能選，已經拿掉。",
     "ui.select.search": "搜尋 {count} 項",
     "ui.select.matching": "{shown} / {count}",
     "ui.select.more": "往下還有 {count} 項",
