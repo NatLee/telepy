@@ -23,6 +23,17 @@ export const RETRY_DELAY_MS = 60_000;
  * 這些端點的 401 是「登入本身失敗」（帳密錯、token 本來就無效），不是 access token 過期，不該拿去續期。
  * A 401 from these endpoints means the login itself failed, not an expired access token: never renew for them.
  */
+/**
+ * 不用登入也能用的頁面（設定 / 重設連結、註冊）。瀏覽器裡留著的舊登入在這裡失效時，人留在原地：填到一半的表單
+ * 不該被帶去登入頁。
+ * Pages that work without a sign-in (the setup / reset link, signing up). When an old sign-in kept by the browser
+ * turns out dead here, the person stays: a half-filled form shouldn't be swapped for the sign-in page.
+ */
+export function staysWhenSignedOut(pathname: string): boolean {
+    const p = pathname.replace(/\/+$/, "");
+    return p === "/account-setup" || p === "/register";
+}
+
 export const NO_REFRESH_PATHS = [
     "/api/auth/token",
     "/api/auth/token/refresh",

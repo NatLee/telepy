@@ -100,6 +100,21 @@ export function useAccountSetup() {
         // 開發模式 effect 跑兩次：第二次網址已經沒有 #，從 sessionStorage 拿。/ Dev runs effects twice; the second reads storage.
         token.current = token.current || readToken();
         void check();
+        // 在同一個分頁貼上另一條連結（例如舊的過期了、管理員給了新的）：只有 # 變了，頁面不會重新載入。照樣讀進來、
+        // 從網址列拿掉（否則新的祕密會留在網址列與瀏覽紀錄），表單從頭開始。
+        // Another link pasted into the same tab (the old one expired and an administrator sent a new one): only the
+        // fragment changes, so nothing reloads. Read it the same way and take it out of the address bar (it would
+        // otherwise stay there and in the history), and start the form over.
+        const onHash = () => {
+            if (!tokenFromHash(window.location.hash)) return;
+            token.current = readToken();
+            setPassword("");
+            setConfirm("");
+            setError(null);
+            void check();
+        };
+        window.addEventListener("hashchange", onHash);
+        return () => window.removeEventListener("hashchange", onHash);
     }, [check]);
 
     const problem = passwordProblem(password, username);

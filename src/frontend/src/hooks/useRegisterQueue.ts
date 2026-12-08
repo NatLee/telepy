@@ -40,7 +40,9 @@ export function reloadRegisterQueue(): Promise<boolean> {
         try {
             const res = await apiFetch("/api/user/registrations");
             const queue = res.ok ? parseSignUpQueue(await readJson(res)) : null;
-            set({ queue, failed: !queue, loading: false });
+            // 讀不到：留著上一次讀到的（清單與側欄的數字不會因為一次失敗就消失），只記下失敗。
+            // A failed read keeps the last answer (the list and the sidebar count don't vanish over one failure).
+            set(queue ? { queue, failed: false, loading: false } : { failed: true, loading: false });
             return !!queue;
         } catch {
             set({ failed: true, loading: false });

@@ -37,17 +37,42 @@ impl Registration {
     }
 }
 
-pub async fn create(db: &Db, user_id: i64, method: &str, email: &str, note: &str, ip: Option<&str>) -> sqlx::Result<()> {
-    sqlx::query(&format!("INSERT INTO {T} (user_id, method, email, note, ip, requested_at) VALUES (?, ?, ?, ?, ?, ?)"))
-        .bind(user_id)
-        .bind(method)
-        .bind(email)
-        .bind(note)
-        .bind(ip)
-        .bind(now_db())
-        .execute(&db.write)
-        .await?;
-    Ok(())
+/// 一筆申請：停用的帳號、（Google 的話）它的 Google 連結、申請列，三樣在同一個交易裡——要嘛都有，要嘛都沒有。
+/// 以前是先建一個啟用的帳號再另外停用它，中間出錯（或剛好有人在那一瞬間登入）就有一個沒經過核准的可用帳號。
+/// 伺服器上還沒有任何帳號時，第一位照舊直接啟用、不留申請（回來的帳號 `is_active` 是 true，呼叫端照「開放」處理）。
+/// A sign-up request: the disabled account, its Google link (for a Google sign-up) and the request row, in one
+/// transaction — all of them or none. The account used to be created enabled and switched off in a second step, so
+/// a failure in between (or a sign-in landing in that instant) left a usable account nobody had approved. On a server
+/// without any account the first one is still active and files no request (the returned account's `is_active` is
+/// true; the caller treats it as open registration).
+pub async fn create_account(db: &Db, new: super::users::NewUser<'_>, method: &str, google_sub: Option<&str>, note: &str, ip: Option<&str>) -> sqlx::Result<super::users::User> {
+    let mut tx = db.write.begin().await?;
+    let (id, first) = super::users::insert(&mut tx, &new, false).await?;
+    if let Some(sub) = google_sub {
+        sqlx::query("INSERT INTO social_account (provider, unique_id, user_id) VALUES ('google', ?, ?)").bind(sub).bind(id).execute(&mut *tx).await?;
+    }
+    if !first {
+        sqlx::query(&format!("INSERT INTO {T} (user_id, method, email, note, ip, requested_at) VALUES (?, ?, ?, ?, ?, ?)"))
+            .bind(id)
+            .bind(method)
+            .bind(new.email)
+            .bind(note)
+            .bind(ip)
+            .bind(now_db())
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(super::users::by_id(db, id).await?.expect("user just inserted"))
+}
+
+/// 管理員直接啟用了這個帳號（使用者清單的開關，不是核准）：申請不論在等還是被拒絕都結束了，回傳它原本的狀態。
+/// 留著的話，清單還說它在等；被拒絕的那種更糟——帳號用過之後再被停用，7 天清理會把它整個刪掉。
+/// An administrator enabled the account directly (the user list's switch, not Approve): the request is over whether
+/// it was waiting or declined; returns what it was. Left behind, the list kept saying it waits, and a declined one
+/// was worse: once used and disabled again, the 7-day purge deleted the whole account.
+pub async fn forget(db: &Db, user_id: i64) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(&format!("DELETE FROM {T} WHERE user_id = ? RETURNING status")).bind(user_id).fetch_optional(&db.write).await
 }
 
 pub async fn get(db: &Db, user_id: i64) -> sqlx::Result<Option<Registration>> {
@@ -90,20 +115,27 @@ pub async fn decline(db: &Db, user_id: i64, by: i64, reason: &str) -> sqlx::Resu
 /// Delete accounts declined more than 7 days ago (only while still disabled; an account an admin enabled anyway just
 /// loses the request row). Returns how many accounts went.
 pub async fn purge_declined(db: &Db, cutoff: &str) -> sqlx::Result<u64> {
+    let mut tx = db.write.begin().await?;
+    // 在同一個交易裡挑、刪：只刪還停用著、而且從來沒登入過的帳號；帳號真的刪掉了才清它的其他列。
+    // Picked and deleted in one transaction: only accounts still disabled that never signed in, and an account's other
+    // rows go only once the account itself did.
     let ids: Vec<i64> = sqlx::query_scalar(&format!(
-        "SELECT r.user_id FROM {T} r JOIN auth_user u ON u.id = r.user_id WHERE r.status = 'declined' AND r.decided_at < ? AND u.is_active = 0"
+        "SELECT r.user_id FROM {T} r JOIN auth_user u ON u.id = r.user_id WHERE r.status = 'declined' AND r.decided_at < ? AND u.is_active = 0 AND u.last_login IS NULL"
     ))
     .bind(cutoff)
-    .fetch_all(&db.read)
+    .fetch_all(&mut *tx)
     .await?;
-    let mut tx = db.write.begin().await?;
+    let mut gone = 0;
     for id in &ids {
+        if sqlx::query("DELETE FROM auth_user WHERE id = ? AND is_active = 0 AND last_login IS NULL").bind(id).execute(&mut *tx).await?.rows_affected() == 0 {
+            continue;
+        }
+        gone += 1;
         for table in ["social_account", "user_management_usersettings", "telepy_google_invite", "telepy_password_link", "telepy_account_pending"] {
             sqlx::query(&format!("DELETE FROM {table} WHERE user_id = ?")).bind(id).execute(&mut *tx).await?;
         }
-        sqlx::query("DELETE FROM auth_user WHERE id = ? AND is_active = 0").bind(id).execute(&mut *tx).await?;
     }
     sqlx::query(&format!("DELETE FROM {T} WHERE status = 'declined' AND decided_at < ?")).bind(cutoff).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(ids.len() as u64)
+    Ok(gone)
 }

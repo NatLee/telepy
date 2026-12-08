@@ -338,6 +338,10 @@ pub async fn registration_mode(state: &AppState) -> ApiResult<Registration> {
 /// Sign-ups per source: at most 5 an hour (the sign-in counter, keyed by a name no account can have).
 const SIGNUP_KEY: &str = "\u{0}sign-up";
 const SIGNUP_RULE: Rule = Rule { max_failures: 5, lockout: std::time::Duration::from_secs(3600) };
+/// 問「這個名稱能不能用」的頻率：同一個來源一小時最多 30 次（真的註冊成功的那幾次也算）。
+/// Asking whether a name is free: at most 30 an hour per source (the sign-ups that go through count too).
+const SIGNUP_NAME_KEY: &str = "\u{0}sign-up-name";
+const SIGNUP_NAME_RULE: Rule = Rule { max_failures: 30, lockout: std::time::Duration::from_secs(3600) };
 /// 申請附的說明最長幾個字。/ The longest note a sign-up may carry.
 pub const NOTE_MAX_CHARS: usize = 300;
 
@@ -405,26 +409,40 @@ async fn register(State(state): State<AppState>, meta: ClientMeta, AppJson(body)
         Some(e) => super::users::clean_email(&e).ok_or_else(|| ApiError::field("email", "Enter a valid email address."))?,
     };
     let note: String = json_str(&body, "note").unwrap_or_default().trim().chars().take(NOTE_MAX_CHARS).collect();
+    let too_many = |left: std::time::Duration| {
+        let mut e = code_error(StatusCode::TOO_MANY_REQUESTS, "too_many_signups", "Too many sign-ups from your address. Try again later.");
+        e.body["retry_after"] = json!(left.as_secs().max(1));
+        e
+    };
+    // 「這個名稱有人用了」會告訴陌生人哪些帳號存在，所以問的次數也有上限（比註冊本身寬，打錯幾次名稱不會被擋）。
+    // "This name is taken" tells a stranger which accounts exist, so asking is capped too (looser than signing up
+    // itself, so a few taken names don't lock anyone out).
+    if !first {
+        if let Err(left) = state.signin_limits.begin(SIGNUP_NAME_KEY, meta.ip.as_deref(), SIGNUP_NAME_RULE) {
+            return Err(too_many(left));
+        }
+    }
     if db::users::by_username(&state.db, &username).await?.is_some() {
         return Err(ApiError::field("username", "This name is taken."));
     }
     if !first {
         if let Err(left) = state.signin_limits.begin(SIGNUP_KEY, meta.ip.as_deref(), SIGNUP_RULE) {
-            let mut e = code_error(StatusCode::TOO_MANY_REQUESTS, "too_many_signups", "Too many sign-ups from your address. Try again later.");
-            e.body["retry_after"] = json!(left.as_secs().max(1));
-            return Err(e);
+            return Err(too_many(left));
         }
         if mode == Registration::Approval && db::registrations::pending_count(&state.db).await? >= db::registrations::MAX_PENDING {
             return Err(code_error(StatusCode::TOO_MANY_REQUESTS, "too_many_pending", "Too many sign-ups are waiting for an administrator. Try again later."));
         }
     }
     let hash = tokio::task::spawn_blocking(move || make_password(&password)).await.map_err(|e| ApiError::internal(e.to_string()))?;
-    let user = db::users::create(&state.db, NewUser { username: &username, password_hash: &hash, email: &email, first_name: "", last_name: "" })
-        .await
-        .map_err(|e| if is_unique_violation(&e) { ApiError::field("username", "This name is taken.") } else { ApiError::from(e) })?;
-    if mode == Registration::Approval {
-        db::users::set_flags(&state.db, user.id, Some(false), None).await?;
-        db::registrations::create(&state.db, user.id, "password", &email, &note, meta.ip.as_deref()).await?;
+    let new = NewUser { username: &username, password_hash: &hash, email: &email, first_name: "", last_name: "" };
+    // 要核准：停用的帳號與申請在同一個交易裡建立（`create_account`），沒有「先啟用再停用」的空檔。
+    // Approval: the disabled account and its request are made in one transaction, with no enabled moment in between.
+    let created = match mode {
+        Registration::Approval => db::registrations::create_account(&state.db, new, "password", None, &note, meta.ip.as_deref()).await,
+        _ => db::users::create(&state.db, new).await,
+    };
+    let user = created.map_err(|e| if is_unique_violation(&e) { ApiError::field("username", "This name is taken.") } else { ApiError::from(e) })?;
+    if !user.is_active {
         announce_request(&state, &user, "password").await;
         return Ok((
             StatusCode::ACCEPTED,
@@ -583,17 +601,18 @@ pub async fn google_sign_in(state: &AppState, claims: GoogleClaims, meta: &Clien
                 ));
             }
             let hash = unusable_password();
-            let u = db::users::create(
-                &state.db,
-                NewUser { username: account, password_hash: &hash, email: &email, first_name: &first_name, last_name: &last_name },
-            )
-            .await?;
-            db::users::social_create(&state.db, u.id, "google", &claims.sub).await?;
-            // 要核准：帳號先停用、留一筆申請；之後用同一個 Google 帳號登入都說「等待核准」。
-            // Approval: the account starts disabled with a request; later Google sign-ins hear "waiting".
-            if mode == Registration::Approval {
-                db::users::set_flags(&state.db, u.id, Some(false), None).await?;
-                db::registrations::create(&state.db, u.id, "google", &email, "", meta.ip.as_deref()).await?;
+            let new = NewUser { username: account, password_hash: &hash, email: &email, first_name: &first_name, last_name: &last_name };
+            // 要核准：停用的帳號、Google 連結與申請在同一個交易裡建立；之後用同一個 Google 帳號登入都說「等待核准」。
+            // Approval: the disabled account, its Google link and the request are made in one transaction; later
+            // Google sign-ins hear "waiting".
+            let u = if mode == Registration::Approval {
+                db::registrations::create_account(&state.db, new, "google", Some(&claims.sub), "", meta.ip.as_deref()).await?
+            } else {
+                let u = db::users::create(&state.db, new).await?;
+                db::users::social_create(&state.db, u.id, "google", &claims.sub).await?;
+                u
+            };
+            if !u.is_active {
                 announce_request(state, &u, "google").await;
                 tracing::info!(username = account, email, "[AUTH][GOOGLE] sign-up waiting for approval");
                 let r = db::registrations::get(&state.db, u.id).await?.ok_or_else(|| ApiError::internal("request vanished"))?;

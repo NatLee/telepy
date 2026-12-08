@@ -8,6 +8,7 @@ import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
 import type { LanguagePreference } from "@/lib/locale";
 import { parseImpact } from "@/lib/accountDisable";
+import { reloadRegisterQueue } from "@/hooks/useRegisterQueue";
 import type { SignInPending } from "@/lib/createUser";
 
 export interface ManagedUser {
@@ -78,6 +79,9 @@ export function useUserManagement(enabled: boolean) {
                 if (body && typeof body === "object") {
                     const { disabled, ...updated } = body;
                     setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, ...updated } : u)));
+                    // 啟用一個自己註冊、還在等（或被拒絕）的帳號 = 收下申請：等待清單與側欄的數字跟著重讀。
+                    // Enabling a sign-up that was waiting (or declined) accepts it: the queue and its count re-read.
+                    if (patch.is_active === true) void reloadRegisterQueue();
                     // 停用了帳號：回報切掉了什麼。/ The account was disabled: report what was cut.
                     const d = parseImpact(disabled);
                     if (d) {

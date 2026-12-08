@@ -22,6 +22,8 @@ let asked = false;
  * registration mode may be stale.
  */
 let answered = false;
+/** 伺服器最後一次回答的時間（毫秒）。/ When the server last answered, in ms. */
+let answeredAt = 0;
 
 function readCache(): SignInLook | null {
     try {
@@ -34,7 +36,10 @@ function readCache(): SignInLook | null {
 
 function publish(next: SignInLook, fromServer = false) {
     const firstAnswer = fromServer && !answered;
-    if (fromServer) answered = true;
+    if (fromServer) {
+        answered = true;
+        answeredAt = Date.now();
+    }
     const same =
         current &&
         current.style === next.style &&
@@ -74,6 +79,17 @@ export function refreshSignInLook() {
     answered = false;
     listeners.forEach((l) => l());
     void ask();
+}
+
+/**
+ * 這次的回答比 `ms` 舊就再問一次。註冊頁掛上來時用：從登入頁點「建立帳號」過來不會重新載入，而整個分頁只在載入時
+ * 問過一次（根 layout 一直訂閱著），那個回答可能是管理員關掉註冊之前的。
+ * Ask again when this load's answer is older than `ms`. For the sign-up page's mount: "Create an account" on the
+ * sign-in page doesn't reload the document, and the tab asks only once per load (the root layout stays subscribed),
+ * so that answer may be from before an administrator closed registration.
+ */
+export function refreshSignInLookIfOlder(ms: number) {
+    if (answered && Date.now() - answeredAt > ms) refreshSignInLook();
 }
 
 /** 每次有登入頁掛上來就重問一次（管理員剛改過、登出後回到登入頁）。/ Re-asked whenever a sign-in page mounts again. */

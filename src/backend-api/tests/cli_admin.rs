@@ -213,6 +213,10 @@ async fn a_cli_sign_in_reads_and_every_write_needs_a_fresh_code() {
 
     // 復原碼：用一次就沒了。/ Recovery codes: each works once.
     let temp = format!("/api/user/users/{bob}/temporary-password");
+    // 不合規則的臨時密碼先被擋下，碼還沒用掉（下面同一個復原碼照樣能用）。/ A temporary password that breaks a rule is
+    // refused before the code is spent (the same recovery code still works below).
+    let r = app.post(&temp, Some(&cli), json!({"password": "short", "reauth": {"method": "recovery_code", "code": recovery[0]}})).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::BAD_REQUEST, Some("password_rule")), "{}", r.text);
     let r = app.post(&temp, Some(&cli), json!({"password": "bobs temporary one", "reauth": {"method": "recovery_code", "code": recovery[0]}})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let r = app.post(&temp, Some(&cli), json!({"password": "bobs temporary two", "reauth": {"method": "recovery_code", "code": recovery[0]}})).await;

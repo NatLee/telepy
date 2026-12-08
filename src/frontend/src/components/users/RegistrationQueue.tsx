@@ -22,7 +22,7 @@ import { Modal } from "@/components/ui/Modal";
 import { Pagination } from "@/components/ui/pagination";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { Chip, SectionHeading } from "@/components/ui/section";
-import { NoMatch } from "@/components/ui/tapi-note";
+import { LoadFailed, NoMatch } from "@/components/ui/tapi-note";
 import { Textarea } from "@/components/ui/textarea";
 import { StartingAccess, type MembershipChoices } from "@/components/users/MembershipPick";
 import { usePagination } from "@/hooks/usePagination";
@@ -58,7 +58,15 @@ export function RegistrationQueue({ choices, onChanged }: { choices: MembershipC
     const pager = usePagination(found.length, { storageKey: "telepy.signUpsPageSize", resetKey: query });
     const shown = pageSlice(found, pager.page, pager.size);
 
-    if (!queue && failed) return null;
+    // 一次都沒讀到：說一聲、給重試（以前是整塊不見，有人在等也看不出來）。/ Never read: say so with a retry (the whole
+    // card used to vanish, hiding that people may be waiting).
+    if (!queue && failed)
+        return (
+            <section className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-border/80 bg-card px-4 py-3 text-card-foreground shadow-card sm:px-6" aria-label={t("registrations.title")}>
+                <LoadFailed>{t("registrations.loadFailed")}</LoadFailed>
+                <RefreshButton size="sm" busy={loading} onRefresh={reloadRegisterQueue} label={t("common.refresh")} />
+            </section>
+        );
     if (!queue || (pending.length === 0 && declined.length === 0)) return null;
 
     return (

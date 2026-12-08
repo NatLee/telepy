@@ -10,6 +10,7 @@ import {
     refreshLeadMs,
     tokenTimes,
     UNKNOWN_EXPIRY_DELAY_MS,
+    staysWhenSignedOut,
 } from "./session.ts";
 
 /** 假 JWT：只有 payload 要對，簽章隨便。/ A fake JWT: only the payload matters. */
@@ -62,4 +63,14 @@ test("canRetryAfterRefresh skips login endpoints and token-less requests", () =>
     assert.equal(canRetryAfterRefresh("/api/auth/token", true), false, "a wrong password is not an expired token");
     assert.equal(canRetryAfterRefresh("/api/auth/token/refresh", true), false);
     assert.equal(canRetryAfterRefresh("/api/auth/passkey/login", true), false);
+});
+
+test("staysWhenSignedOut: only the pages that work without a sign-in", () => {
+    assert.equal(staysWhenSignedOut("/account-setup"), true);
+    assert.equal(staysWhenSignedOut("/account-setup/"), true);
+    assert.equal(staysWhenSignedOut("/register"), true);
+    assert.equal(staysWhenSignedOut("/login"), false, "the sign-in page is where a dead sign-in goes anyway");
+    assert.equal(staysWhenSignedOut("/tunnels"), false);
+    assert.equal(staysWhenSignedOut("/account-setup/more"), false);
+    assert.equal(staysWhenSignedOut("/registered"), false);
 });

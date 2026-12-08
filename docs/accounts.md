@@ -89,7 +89,7 @@ While registration is open or requires approval, the sign-in page shows **Create
 
 With approval the button is **Send request**, and the page then says an administrator will review it. When registration is open it's **Create account**, followed by **Sign in** with the name already filled in.
 
-One address can sign up at most 5 times an hour, and at most 100 requests can wait at once. Past either limit the page asks them to try again later; a hundred strangers in the queue is a different conversation anyway.
+One address can sign up at most 5 times an hour, and at most 100 requests can wait at once. Trying names counts too: after 30 tries in an hour, taken or not, that address waits. Past any of these limits the page asks them to try again later; a hundred strangers in the queue is a different conversation anyway.
 
 Telepy doesn't email anyone when a request is decided. Until then, signing in with the right password says the account is waiting for approval; after a decline, it says the sign-up was declined, with the administrator's reason if there is one. A wrong password gets the usual answer, so the sign-in page doesn't tell a stranger which names have a request.
 
@@ -103,6 +103,8 @@ Requests wait at the top of **Users & access → Users** under **Waiting for app
 Declined requests fold into one line under the queue that opens to who declined them and when. The account and its request are deleted 7 days after the decision. Until then the account stays disabled and its name stays taken. In the user list, these accounts show **Waiting for approval** or **Declined** instead of a status.
 
 When two administrators decide on the same request, the first one counts. The second is told someone else already did and the list refreshes.
+
+Switching **Account Enabled** on under **Manage** for an account that is waiting, or was declined, accepts the sign-up as well: the request leaves the queue and the account stays. A waiting account is disabled from the moment it is made, so there is no window in which it works before someone has said yes.
 
 ## Changing your password
 
@@ -169,7 +171,7 @@ Press **Set temporary password**, type one or press **Generate**, and confirm. T
 - signs out every browser signed in to the account;
 - cancels a reset link that hasn't been used.
 
-Hand the password over. At the next sign-in the person has to choose their own password and, if they had two-step sign-in, set it up again before anything else in Telepy works.
+The window then shows the password once more, with a copy button, so a generated one isn't lost with the form. Hand it over. At the next sign-in the person has to choose their own password and, if they had two-step sign-in, set it up again before anything else in Telepy works.
 
 API tokens and CLI sign-ins are not deleted. They are refused until the person has finished those steps, and then work as before. If you're doing this because the account may be in someone else's hands, revoke them as well on the **API & CLI** tab of the same window.
 

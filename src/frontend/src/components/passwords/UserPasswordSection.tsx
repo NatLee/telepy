@@ -123,9 +123,13 @@ function CreateLinkDialog({ username, state, admin, onClose }: { username: strin
 /** 設臨時密碼：產生一組、看規則、列出會發生什麼。/ Set a temporary password: generate one, check the rules, list what happens. */
 function TemporaryPasswordDialog({ username, state, admin, onClose, onDone }: { username: string; state: UserPasswordState; admin: Admin; onClose: () => void; onDone: () => void }) {
     const { t } = useI18n();
-    const { showSuccess } = useToast();
     const [password, setPassword] = useState("");
     const [visible, setVisible] = useState(false);
+    // 設好之後留在這個視窗把密碼再顯示一次：按了「產生」沒先複製就送出的話，不然就沒人知道這組密碼了
+    // （而對方的兩步驟已經移除、瀏覽器全部登出）。
+    // Once set, the dialog stays and shows the password one more time: after Generate without copying first,
+    // nobody would know it otherwise (with the person's two-step sign-in already removed and every browser signed out).
+    const [done, setDone] = useState<{ signedOut: number } | null>(null);
     const ok = passwordProblem(password, username) === null;
 
     const generate = () => {
@@ -138,9 +142,8 @@ function TemporaryPasswordDialog({ username, state, admin, onClose, onDone }: { 
         if (!ok || admin.busy) return;
         const r = await admin.setTemporary(password);
         if (!r) return;
-        showSuccess(r.signed_out > 0 ? `${t("password.temp.done", { user: username })} ${t("password.admin.signedOut", { count: r.signed_out, user: username })}` : t("password.temp.done", { user: username }));
+        setDone({ signedOut: r.signed_out });
         onDone();
-        onClose();
     };
 
     const happens = [
@@ -150,6 +153,39 @@ function TemporaryPasswordDialog({ username, state, admin, onClose, onDone }: { 
         state.second_factor ? t("password.temp.whatNextBoth") : t("password.temp.whatNext"),
         state.second_factor ? t("password.temp.whatTokensBoth") : t("password.temp.whatTokens"),
     ].filter((x): x is string => !!x);
+
+    if (done)
+        return (
+            <Modal
+                isOpen
+                onClose={onClose}
+                title={t("password.temp.title", { user: username })}
+                icon={<KeyRound />}
+                size="lg"
+                footer={
+                    <Button type="button" onClick={onClose}>
+                        {t("common.close")}
+                    </Button>
+                }
+            >
+                <div className="space-y-4">
+                    <p className="text-sm leading-relaxed text-foreground">
+                        {t("password.temp.done", { user: username })}
+                        {done.signedOut > 0 && <span className="text-muted-foreground"> {t("password.admin.signedOut", { count: done.signedOut, user: username })}</span>}
+                    </p>
+                    <Field label={t("password.temp.field")}>
+                        <div className="flex items-center gap-1 rounded-md bg-surface py-1.5 pl-3 pr-1">
+                            <code className="min-w-0 flex-1 break-all font-mono text-sm">{password}</code>
+                            <CopyButton value={password} />
+                        </div>
+                    </Field>
+                    <Callout tone="warning">
+                        <p>{t("password.temp.handOver")}</p>
+                        <p className="mt-1 text-muted-foreground">{t("password.temp.once")}</p>
+                    </Callout>
+                </div>
+            </Modal>
+        );
 
     return (
         <Modal
