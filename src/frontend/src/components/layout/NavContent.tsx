@@ -15,8 +15,9 @@ import type { TranslationKey } from "@/locales/en";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { ScaleSwitcher } from "./ScaleSwitcher";
 import { ThemeSwitcher } from "./ThemeSwitcher";
-import { OPEN_PREFS_EVENT, UserPreferencesModal, type PrefsTab } from "./UserPreferencesModal";
+import { OPEN_PREFS_EVENT, openPreferences, UserPreferencesModal, type PrefsTab } from "./UserPreferencesModal";
 import { isTunnelPagePath } from "@/lib/tunnelPage";
+import { prefsTabFromSearch, withoutPrefsParam } from "@/lib/prefsLink";
 
 interface NavLink {
     key: TranslationKey;
@@ -197,6 +198,18 @@ export function NavContent({ onNavigate, className = "", collapsed = false }: Na
             setPrefsOpen(true);
         };
         window.addEventListener(OPEN_PREFS_EVENT, open);
+        // 網址帶 `?prefs=<分頁>`（`telepy mfa passkey add` 開的 `/tunnels?prefs=security`）：先把參數從網址拿掉，再照
+        // `openPreferences` 的路打開那一頁。側欄在手機上只是藏起來、一直都在（對話框 portal 到 body），所以手機上也是這裡
+        // 打開；抽屜裡那一份要等人點開才掛上，那時參數早就拿掉了，不會開兩次。
+        // `?prefs=<tab>` in the address (`telepy mfa passkey add` opens `/tunnels?prefs=security`): drop the parameter,
+        // then open that tab the way `openPreferences` does. The sidebar is only hidden on phones, never unmounted (the
+        // dialog portals to body), so phones open it here too; the drawer's copy mounts only once opened, by when the
+        // parameter is gone, so it never opens twice.
+        const linked = prefsTabFromSearch(window.location.search);
+        if (linked) {
+            window.history.replaceState(window.history.state, "", withoutPrefsParam(window.location.pathname, window.location.search, window.location.hash));
+            openPreferences(linked);
+        }
         return () => window.removeEventListener(OPEN_PREFS_EVENT, open);
     }, []);
 

@@ -49,7 +49,41 @@ function Label({ tab }: { tab: NavTab<string> }) {
     );
 }
 
+/**
+ * 選到的分頁捲進看得到的地方，只橫向捲那一列（頁面與對話框的內容不會上下跳）：手機上分頁是一列會橫向捲動的列，從別處
+ * 直接打開到後面的分頁時（`?prefs=security`、`openPreferences("security")`），它原本在畫面右邊外面。看得到就不動。
+ * Scroll the chosen tab into sight, sideways only within its row (the page or the dialog's body never jumps): on
+ * phones the tabs are one row that scrolls sideways, and a dialog opened straight at a later tab (`?prefs=security`,
+ * `openPreferences("security")`) had it off to the right. Nothing moves when it is already in sight.
+ */
+function useActiveInView(value: string) {
+    const ref = React.useRef<HTMLElement | null>(null);
+    React.useEffect(() => {
+        const show = () => {
+            const el = ref.current;
+            let row = el?.parentElement ?? null;
+            while (row && row !== document.body && !(/(auto|scroll)/.test(getComputedStyle(row).overflowX) && row.scrollWidth > row.clientWidth)) row = row.parentElement;
+            if (!el || !row || row === document.body) return;
+            const tab = el.getBoundingClientRect();
+            const box = row.getBoundingClientRect();
+            if (tab.left < box.left) row.scrollLeft -= box.left - tab.left;
+            else if (tab.right > box.right) row.scrollLeft += tab.right - box.right;
+        };
+        // 剛打開的對話框還在排版、字型還在載入：等下一個畫格與字型好了再量一次。/ A dialog just opened is still laying out and loading fonts: measure again after the next frame and once fonts are ready.
+        show();
+        const frame = requestAnimationFrame(show);
+        let live = true;
+        void document.fonts?.ready.then(() => live && show());
+        return () => {
+            live = false;
+            cancelAnimationFrame(frame);
+        };
+    }, [value]);
+    return ref;
+}
+
 export function NavTabs<T extends string>({ tabs, value, onChange, className, as = "tabs", below, ...rest }: NavTabsProps<T>) {
+    const activeRef = useActiveInView(value);
     if (as === "nav") {
         return (
             <nav aria-label={rest["aria-label"]}>
@@ -81,6 +115,7 @@ export function NavTabs<T extends string>({ tabs, value, onChange, className, as
                 return (
                     <button
                         key={tab.value}
+                        ref={active ? (el) => void (activeRef.current = el) : undefined}
                         type="button"
                         role="tab"
                         aria-selected={active}

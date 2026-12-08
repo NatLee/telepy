@@ -282,6 +282,8 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     { usage: "login <url>", key: "login", needs: [] },
     { usage: "logout", key: "logout", needs: [] },
     { usage: "whoami", key: "whoami", needs: [] },
+    { usage: "password [--keep-sign-ins]", key: "password", needs: [] },
+    { usage: "mfa [status] | totp add|remove | recovery-codes | passkey add", key: "mfa", needs: [] },
     { usage: "ls [--label k=v] [--group <g>] [--online]", key: "ls", needs: ["tunnels:read"] },
     { usage: "status <tunnel>", key: "status", needs: ["tunnels:read"] },
     { usage: "ssh <tunnel>[@account] [-N] [-L …] [-R …] [-D …] [--via web|ssh] [-- cmd]", key: "ssh", needs: ["tunnels:read", "ssh-key"] },
@@ -318,7 +320,7 @@ export const CLI_SUBCOMMANDS: SubcommandTree = Object.fromEntries(
     CLI_COMMANDS.map((c) => {
         const parts = c.usage.split(" | ");
         const words = parts.map((p, i) => (i === 0 ? p.split(" ")[1] ?? "" : p.split(" ")[0])).map((w) => w.replace(/^\[|\]$/g, ""));
-        return [c.key, words.filter((w) => /^[a-z]+$/.test(w))];
+        return [c.key, words.filter((w) => /^[a-z][a-z-]*$/.test(w))];
     })
 );
 

@@ -387,10 +387,32 @@ async fn reauth_options(State(state): State<AppState>, AuthUser(user): AuthUser,
     assertion_options(&state, &headers, user.id, Purpose::Reauth).await.map(Json)
 }
 
-#[utoipa::path(post, path = "/api/auth/mfa/totp/setup", tag = "Two-Factor", security(("bearer" = [])), request_body = super::schemas::ReauthRequest, responses((status = 200, description = "A new secret to scan; confirm it with /api/auth/mfa/totp/enable", body = super::schemas::TotpSetup), (status = 400, body = super::schemas::ErrorBody), (status = 403, description = "reauth_required", body = super::schemas::MfaError)))]
-async fn totp_setup(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+#[utoipa::path(post, path = "/api/auth/mfa/totp/setup", tag = "Two-Factor", security(("bearer" = [])), request_body = super::schemas::ReauthRequest, responses((status = 200, description = "A new secret to scan; confirm it with /api/auth/mfa/totp/enable", body = super::schemas::TotpSetup), (status = 400, description = "code = wrong_password (the CLI's first factor)", body = super::schemas::ErrorBody), (status = 403, description = "reauth_required; with a token and no factor yet: password_required (send `password`) or use_browser (no password)", body = super::schemas::MfaError), (status = 429, description = "too_many_attempts (wrong passwords)", body = Object)))]
+async fn totp_setup(
+    State(state): State<AppState>,
+    AuthUser(user): AuthUser,
+    delegated: crate::auth::extractor::Delegated,
+    meta: crate::client_ip::ClientMeta,
+    headers: HeaderMap,
+    AppJson(body): AppJson<Value>,
+) -> ApiResult<Json<Value>> {
     if db::mfa::get(&state.db, user.id).await?.is_some_and(|r| r.totp_enabled()) {
         return Err(ApiError::bad_request("Authenticator app sign-in is already enabled. Turn it off first to set up a new one."));
+    }
+    // 從 CLI（token）設定第一個因素：沒有現成的因素可以確認是本人，改要帳號密碼 —— 被偷的 token 不能自己綁一個驗證器，
+    // 再拿它通過其他「確認是你」。沒有密碼的帳號到網頁設定。
+    // The first factor from the CLI (a token): there is no factor to confirm with yet, so the account password is
+    // asked instead; a stolen token must not bind its own authenticator and then pass every "confirm it's you" with it.
+    // Accounts without a password set it up in the web app.
+    if delegated.0.is_some() && !factors(&state, user.id).await?.any() {
+        if !super::passwords::has_password(&user) {
+            return Err(mfa_error(StatusCode::FORBIDDEN, "use_browser", "This account has no password to confirm with. Set up two-step sign-in in the web app."));
+        }
+        let pw = body.get("password").and_then(Value::as_str).unwrap_or_default().to_string();
+        if pw.is_empty() {
+            return Err(mfa_error(StatusCode::FORBIDDEN, "password_required", "Type your Telepy password to set up the first second factor from here."));
+        }
+        super::passwords::check_current(&state, &user, &meta, pw).await?;
     }
     require_reauth(&state, &headers, &user, body.get("reauth")).await?;
     db::mfa::ensure(&state.db, user.id).await?;

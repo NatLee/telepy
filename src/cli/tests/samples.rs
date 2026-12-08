@@ -189,6 +189,9 @@ async fn sample_outputs() {
     run(&mut out, "apiTokens", h, &["api", "tokens"], &[]).await;
     run(&mut out, "doctor", h, &["doctor"], &[]).await;
     run(&mut out, "completions", h, &["completions"], &[("SHELL", "/bin/zsh")]).await;
+    // `telepy mfa` 在 lab 上是「什麼都還沒設定」；範例的那份是 `account::status_groups` 餵了示意資料（像 `status`）。
+    // `telepy mfa` on the lab shows nothing set up; the example's sample is `account::status_groups` fed sample data (like `status`).
+    run(&mut out, "zMfa", h, &["mfa"], &[]).await;
     run(&mut out, "logout", h, &["logout"], &[]).await;
 
     std::fs::write(&target, serde_json::to_string_pretty(&out).unwrap()).unwrap();

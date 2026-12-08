@@ -71,8 +71,10 @@ import { ChangePasswordSection } from "@/components/passwords/ChangePasswordSect
 import { SsoLinks } from "@/components/layout/SsoLinks";
 import { SignInHistory } from "./SignInHistory";
 import { SignInDevices } from "./SignInDevices";
+import type { PrefsTab } from "@/lib/prefsLink";
 
-export type PrefsTab = "general" | "notify" | "appearance" | "terminal" | "desktop" | "security" | "logins" | "apps" | "install";
+// 分頁的清單在 lib（`?prefs=<分頁>` 的連結也用它）。/ The tab list lives in lib (the `?prefs=<tab>` link uses it too).
+export type { PrefsTab };
 
 /** 從別的頁打開偏好設定的某個分頁。/ Open Preferences at a tab from another page. */
 export const OPEN_PREFS_EVENT = "telepy:open-prefs";

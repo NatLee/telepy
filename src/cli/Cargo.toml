@@ -49,6 +49,10 @@ hmac = "0.12"
 # 終端機寬度與字元欄寬：Tapi 旁邊的文字先折行，不讓終端機自己換行把圖切開。
 # Terminal width and character widths: the text beside Tapi is wrapped first, so the terminal never wraps it through the art.
 terminal_size = "0.4"
+# `telepy password` / `telepy mfa`：不回顯地問密碼（Ctrl+C 時先把終端機設定還原）。/ Passwords asked without echo (the terminal is restored on Ctrl+C).
+rpassword = "7"
+# `telepy mfa totp add` / `passkey add` 在終端機裡畫的 QR code（只要編碼與模組，不要圖檔、SVG）。/ The QR codes drawn in the terminal (encoding and modules only: no image or SVG renderers).
+qrcode = { version = "0.14", default-features = false }
 # `telepy ssh` 經網頁 port 連 Telepy（自己當 ProxyCommand，不需要 python3）：連線、代理、轉接都在 telepy-carrier 這個共用 crate。
 # `telepy ssh` through the web port, no python3: the connection, proxy and relay live in the shared telepy-carrier crate.
 telepy-carrier = { path = "../carrier", default-features = false }

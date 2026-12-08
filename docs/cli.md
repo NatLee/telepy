@@ -195,6 +195,26 @@ The CLI stores an access token and a refresh token:
 
 In CI there is nothing to store: see [In CI](#in-ci).
 
+### Your password and two-step sign-in
+
+```sh
+telepy password                                    # change your Telepy password
+telepy mfa                                         # what is set up: authenticator app, passkeys, recovery codes left
+telepy mfa totp add --save-codes telepy-codes.txt  # an authenticator app, with the QR code drawn in the terminal
+telepy mfa totp remove                             # turn it off (new phone: remove, then add)
+telepy mfa recovery-codes                          # a new set of recovery codes
+telepy mfa passkey add                             # a passkey, added in your browser
+```
+
+These ask as they go, so they need a terminal. Passwords never show as you type them. Codes do, because each works once: a typo is easy to spot, and someone reading over your shoulder gains nothing. Nothing secret goes on the command line or through a pipe, so they don't run from a script.
+
+- **`telepy password`** asks for your current password and the new one twice, and checks the new one against the web app's rules (at least 8 characters, not your account name, not the current password) before sending it. Changing it signs out every browser signed in to your account, this computer's included: the CLI is not a browser, so there is no "this browser" to spare. `--keep-sign-ins` leaves them signed in. Either way this telepy, your other CLI sign-ins and your API tokens keep working.
+- **An account without a password** (Google, single sign-on or passkeys only) sets its first one in the web app, right after signing in: **Preferences → Security**. If it already has two-step sign-in, `telepy password` can set it too, after a code.
+- **The first authenticator needs your password.** While your account has no second factor, `telepy mfa totp add` asks for your Telepy password, so a sign-in copied off your laptop can't bind its own authenticator and then pass every "confirm it's you" with it. Once there is a factor, later changes (`totp remove`, `recovery-codes`, adding another) ask for a code from the authenticator app or a recovery code instead.
+- **The QR code** is drawn black on white whatever your terminal's colours, so a phone reads it on dark and light themes alike. The key, in groups of four, and the `otpauth://` link are printed under it for typing in by hand. A terminal narrower than the code, or `--no-qr`, skips the drawing.
+- **Recovery codes** are shown once: when the first second factor is set up, and when you ask for a new set. `--save-codes <file>` also writes them to a new file only you can read (mode 0600). telepy never overwrites a file that is already there.
+- **Passkeys go through the browser.** A passkey is made by your browser or phone together with Telepy's own page (WebAuthn), and a terminal can't take part in that. `telepy mfa passkey add` opens **Preferences → Security** in your browser, prints the link and draws it as a QR code so a phone can add a passkey of its own, then waits up to 10 minutes and names the new passkey once it shows up. Renaming and removing passkeys happen there too.
+
 ### Meet Tapi
 
 In a terminal, `telepy login` and a clean `telepy doctor` show Tapi, Telepy's little ghost, next to the result. The text beside it wraps to the terminal's width. In a narrow terminal it moves below Tapi, and in a very narrow one Tapi is left out.
@@ -539,6 +559,8 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy login <url>` | Sign in through the browser; `--token` / `--with-token` signs in with a token, `--scope` and `--no-browser` as above | — |
 | `telepy logout` | Forget the sign-in; a browser sign-in is also revoked on the server | — |
 | `telepy whoami` | Who you are, with which token or app, scopes, tunnels and expiry | — |
+| `telepy password` | Change your Telepy password; every browser signed in to your account is signed out unless `--keep-sign-ins` | — |
+| `telepy mfa` | Two-step sign-in: what is set up (`--json`); `totp add` (`--no-qr`, `--save-codes`), `totp remove`, `recovery-codes` (`--save-codes`), `passkey add` (in your browser) | — |
 | `telepy ls` | Tunnels with health, latency, accounts, labels and group; `--label`, `--group`, `--online`, `--json` | `tunnels:read` |
 | `telepy status <tunnel>` | One tunnel: health, public and LAN addresses, uptime, device facts and warnings | `tunnels:read` |
 | `telepy ssh <target>` | SSH into the device; `-N`, `-L`, `-R`, `-D`, `-i`, `--ssh-opt`, `--via`, `--fallback`, a command after `--` | `tunnels:read` + your SSH key |
@@ -622,7 +644,7 @@ The live version of this picture is behind the **Four ways in** button on the AP
 ### What a token can and can't do
 
 - **A token is you.** Your tunnels, the accounts you may use on them, the feature switches an admin set for you and command rules all apply. It never gets more than you have.
-- **It can't manage your account.** It can't sign in to the web, change your password or two-step settings, or create more tokens. Only the REST routes on an allow-list are open to it, each needing one scope. The **What a token can call** tab is built from that same list (`GET /api/auth/tokens/routes`), so it can't disagree with the server.
+- **It can't manage your account behind your back.** It can't sign in to the web, create more tokens or add passkeys. It can change your password and two-step sign-in (`telepy password`, `telepy mfa`), but every such change carries, in the same request, the proof the web app would ask for: the current password, a code, or for the first second factor the account password. Only the REST routes on an allow-list are open to it, each needing one scope. The **What a token can call** tab is built from that same list (`GET /api/auth/tokens/routes`), so it can't disagree with the server.
 - **It can't add SSH keys.** It can read your key list and put a key you already added on a device's list (with `ssh:exec`), but adding a key happens in the web: `telepy keys add` opens it for you.
 - **Step-up tunnels refuse it.** Tunnels that ask you to confirm it's you refuse tokens, exactly like MCP agents.
 - **You choose when it expires.** Pick a number of days, a date, or **Never**. A token that never expires works until someone revokes it, so the dialog asks you to confirm that, the list keeps it marked, and Telepy tells you once when it has gone unused for 90 days (it does not revoke it for you). Admins have two site settings for this: **Personal API tokens may never expire** (on by default; off = every new personal token needs a date) and **API token lifetime (days)** (new tokens must then expire within that many days, and **Never** is gone whatever the switch says). Tokens that already exist are not changed. Revoking takes effect at once.

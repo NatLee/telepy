@@ -195,6 +195,26 @@ CLI 會存下一組 access token 與 refresh token：
 
 在 CI 裡什麼都不用存，請看[在 CI 裡](#在-ci-裡)。
 
+### 你的密碼與兩步驟登入
+
+```sh
+telepy password                                    # 改你的 Telepy 密碼
+telepy mfa                                         # 看設定了什麼：驗證器 App、passkey、還剩幾組復原碼
+telepy mfa totp add --save-codes telepy-codes.txt  # 設定驗證器 App，QR code 直接畫在終端機裡
+telepy mfa totp remove                             # 關掉它（換手機：先 remove 再 add）
+telepy mfa recovery-codes                          # 換一組新的復原碼
+telepy mfa passkey add                             # 新增 passkey，在瀏覽器裡完成
+```
+
+這幾個指令會邊做邊問，所以需要終端機。密碼打的時候不會顯示；代碼會，因為每組只能用一次：打錯了一眼就看得出來，旁邊有人偷看也撿不到便宜。祕密不會出現在指令列上，也不從管線讀，所以沒辦法寫進腳本裡跑。
+
+- **`telepy password`** 會問目前的密碼，新密碼問兩次，送出前先照網頁的同一套規則檢查（至少 8 個字元、不能是帳號名稱、不能跟目前的一樣）。改完會登出你帳號在每個瀏覽器上的登入，連這台電腦的也算在內：CLI 不是瀏覽器，沒有「目前這個瀏覽器」可以留下。加 `--keep-sign-ins` 就全部保留。不管哪一種，這個 telepy、你其他的 CLI 登入和 API token 都照常能用。
+- **沒有密碼的帳號**（只用 Google、單一登入或 passkey 登入）要在網頁設定第一個密碼：剛登入之後到**偏好設定 → 安全性**。帳號已經有兩步驟登入的話，`telepy password` 也能在你輸入代碼之後幫你設。
+- **第一個驗證器要你的密碼**：帳號還沒有任何第二因素時，`telepy mfa totp add` 會問你的 Telepy 密碼。這樣從你筆電上被複製走的登入，就沒辦法自己綁一個驗證器，再拿它通過每一次「確認是你」。有了第二因素以後，之後的變更（`totp remove`、`recovery-codes`、再加一個）改問驗證器 App 的代碼或一組復原碼。
+- **QR code** 不管終端機是什麼配色，都畫成白底黑碼，深色、淺色主題下手機都掃得到。底下也會印出設定金鑰（四個字一組）和 `otpauth://` 連結，方便手動輸入。終端機比 QR code 窄，或加了 `--no-qr`，就不畫。
+- **復原碼**只顯示一次：設定第一個第二因素時，以及你要一組新的時候。加 `--save-codes <檔案>` 會另外寫進一個只有你讀得到的新檔案（權限 0600）；已經存在的檔案，telepy 絕不覆寫。
+- **passkey 要經過瀏覽器**：passkey 是你的瀏覽器或手機跟 Telepy 自己的頁面一起做出來的（WebAuthn），終端機插不上手。`telepy mfa passkey add` 會在瀏覽器打開**偏好設定 → 安全性**，印出連結並畫成 QR code，讓手機也能新增自己的 passkey，接著最多等 10 分鐘，新的 passkey 一出現就告訴你它叫什麼。重新命名和移除 passkey 也在那裡。
+
 ### 認識 Tapi
 
 在終端機裡，`telepy login` 和一次全部通過的 `telepy doctor` 會在結果旁邊顯示 Tapi，也就是 Telepy 的小幽靈。旁邊的文字會依終端機寬度換行；終端機窄一點時，文字會移到 Tapi 下方，非常窄時就乾脆不畫 Tapi。
@@ -539,6 +559,8 @@ telepy browse close "$ID"
 | `telepy login <url>` | 用瀏覽器登入；`--token` / `--with-token` 改用 token 登入，`--scope` 與 `--no-browser` 見上方 | — |
 | `telepy logout` | 忘掉登入資料；瀏覽器登入還會在伺服器上撤銷 | — |
 | `telepy whoami` | 你是誰、用哪個 token 或 app、scope、通道與到期日 | — |
+| `telepy password` | 改你的 Telepy 密碼；除非加 `--keep-sign-ins`，帳號在每個瀏覽器上的登入都會登出 | — |
+| `telepy mfa` | 兩步驟登入：看設定了什麼（`--json`）；`totp add`（`--no-qr`、`--save-codes`）、`totp remove`、`recovery-codes`（`--save-codes`）、`passkey add`（在瀏覽器裡） | — |
 | `telepy ls` | 列出通道與健康狀態、延遲、帳號、標籤和群組；`--label`、`--group`、`--online`、`--json` | `tunnels:read` |
 | `telepy status <tunnel>` | 單一通道：健康狀態、對外 IP 與內網位址、上線時間、裝置資訊與警告 | `tunnels:read` |
 | `telepy ssh <target>` | SSH 進裝置；`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`、`--fallback`，`--` 後面接指令 | `tunnels:read` + 你的 SSH 金鑰 |
@@ -622,7 +644,7 @@ telepy browse close "$ID"
 ### token 能做與不能做的事
 
 - **token 就是你本人**：你的通道、你在通道上能用的帳號、管理員替你設的功能開關、指令規則，全都照樣適用。它永遠不會拿到比你更多的權限。
-- **它管不了你的帳號**：它不能登入網頁、不能改密碼或兩步驟驗證的設定，也不能再建立 token。它只能呼叫白名單上的 REST 路由，每條各需要一個 scope。**token 能呼叫什麼**分頁就是用同一份清單產生的（`GET /api/auth/tokens/routes`），所以不可能和伺服器說的不一樣。
+- **它不能背著你管理帳號**：它不能登入網頁、不能再建立 token，也不能新增 passkey。它可以改你的密碼和兩步驟登入（`telepy password`、`telepy mfa`），但每一次都要在同一個請求裡附上網頁也會要的證明：目前的密碼、一組代碼，或設定第一個第二因素時的帳號密碼。它只能呼叫白名單上的 REST 路由，每條各需要一個 scope。**token 能呼叫什麼**分頁就是用同一份清單產生的（`GET /api/auth/tokens/routes`），所以不可能和伺服器說的不一樣。
 - **它不能新增 SSH 金鑰**：它可以讀你的金鑰清單，也能把你已經加過的金鑰放上裝置（要 `ssh:exec`），但新增金鑰要在網頁上做：`telepy keys add` 會幫你打開。
 - **需要 step-up 的通道會拒絕它**：要求你先確認身分的通道一律拒絕 token，和 MCP agent 一樣。
 - **什麼時候到期由你選**：可以選天數、日期，或**不會到期**。不會到期的 token 會一直有效到有人撤銷為止，所以建立時要先確認這件事，清單上會一直標著，連續 90 天沒用過時 Telepy 會提醒你一次（不會替你撤銷）。管理員在站台設定裡有兩個相關設定：「個人 API token 可以不到期」（預設開啟；關掉後新的個人 token 一定要有到期日），以及「API token 效期（天）」（設了之後新的 token 都必須在這個天數內到期，不論前一個開關，都不能再選**不會到期**）。已經建立的 token 不受影響。撤銷則是立即生效。
