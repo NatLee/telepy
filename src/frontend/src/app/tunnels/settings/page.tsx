@@ -34,6 +34,7 @@ import type { TranslationKey } from "@/locales/en";
 import { SIGNIN_LOOK_KEYS, SignInLookPanel } from "@/components/auth/SignInLookSettings";
 import { OidcProvidersPanel } from "@/components/settings/OidcProviders";
 import { REGISTER_DOMAIN_KEYS, RegisterDomainsPanel } from "@/components/settings/RegisterDomains";
+import { REGISTRATION_KEYS, RegistrationModePanel } from "@/components/settings/RegistrationMode";
 import { APP_NAME_KEYS, AppNamePanel } from "@/components/settings/AppNamePanel";
 import { SettingRow } from "@/components/settings/SettingRow";
 import { ServerSettingsTab } from "@/components/settings/ServerSettings";
@@ -162,9 +163,10 @@ function SiteSettingsTab({ tab, settings }: { tab: SiteTabId; settings: ReturnTy
     const { settingsObj, meta, loading } = state;
     const { handleToggle, handleUpdate, applyValues } = actions;
     // 後端的鍵是字母序；開關整個功能的那個排最前面。/ Keys arrive sorted; the switch that turns a feature on goes first.
-    // 登入頁的樣子與允許的註冊網域各有自己的面板，不在一般清單裡。/ The sign-in look and the allowed registration domains have their own panels.
+    // 登入頁的樣子、註冊（關閉 / 要核准 / 開放）與允許的註冊網域各有自己的面板，不在一般清單裡。
+    // The sign-in look, registration (closed / approval / open) and the allowed registration domains have their own panels.
     const entries = Object.entries(settingsObj)
-        .filter(([k]) => siteTabOf(k) === tab && !SIGNIN_LOOK_KEYS.includes(k) && !REGISTER_DOMAIN_KEYS.includes(k) && !APP_NAME_KEYS.includes(k))
+        .filter(([k]) => siteTabOf(k) === tab && !SIGNIN_LOOK_KEYS.includes(k) && !REGISTER_DOMAIN_KEYS.includes(k) && !REGISTRATION_KEYS.includes(k) && !APP_NAME_KEYS.includes(k))
         .sort(([a], [b]) => leadRank(a) - leadRank(b));
 
     return (
@@ -174,6 +176,8 @@ function SiteSettingsTab({ tab, settings }: { tab: SiteTabId; settings: ReturnTy
             {tab === "ai" && <McpEndpointPanel />}
             {tab === "notify" && <WebhooksPanel />}
             {tab === "commands" && <SiteCommandRulesPanel />}
+            {/* 註冊放在這一頁最上面：它決定陌生人能不能進來。/ Registration first on this tab: it decides whether strangers get in. */}
+            {tab === "general" && !loading && <RegistrationModePanel values={settingsObj} onSaved={applyValues} />}
 
             {loading ? (
                 <div className="overflow-hidden rounded-xl border border-border/80 bg-card text-card-foreground shadow-card p-8 text-center text-muted-foreground">

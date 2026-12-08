@@ -130,6 +130,7 @@ pub fn title(kind: Kind, lang: Lang) -> String {
         Kind::KeyExpired => ("SSH 金鑰已到期", "SSH 鍵の期限切れ"),
         Kind::TokenUnused => ("API token 很久沒用了", "API トークンが長期間未使用"),
         Kind::UserCreated => ("新帳號", "新しいアカウント"),
+        Kind::UserRegistrationRequested => ("有人申請帳號", "アカウントの申請"),
         Kind::CarriersUpdated => ("裝置載體已更新", "デバイスのキャリアを更新"),
         Kind::CarriersUpdateFailed => ("裝置載體更新失敗", "デバイスのキャリアの更新に失敗"),
         Kind::Test => ("測試", "テスト"),
@@ -451,6 +452,15 @@ pub fn sentence(kind: Kind, lang: Lang, tunnel: Option<&TunnelRef>, d: &Value) -
         Kind::UserCreated => {
             let (user, via) = (s(d, "user"), s(d, "via"));
             tri(lang, format!("New account {user} ({via})"), format!("新帳號 {user}（{via}）"), format!("新しいアカウント {user}（{via}）"))
+        }
+        Kind::UserRegistrationRequested => {
+            let user = s(d, "user");
+            tri(
+                lang,
+                format!("{user} signed up and is waiting for an administrator. Approve or decline under Users & access → Users."),
+                format!("{user} 申請了帳號，正在等管理員核准。到「使用者與權限 → 使用者」核准或拒絕。"),
+                format!("{user} がアカウントを申請し、管理者の承認を待っています。「ユーザーとアクセス → ユーザー」で承認または拒否してください。"),
+            )
         }
         Kind::CarriersUpdated => {
             let tag = s(d, "tag");

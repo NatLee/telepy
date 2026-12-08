@@ -14,7 +14,7 @@
  */
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
-import { BadgeCheck, Check, Server, Sparkles, UserCheck, UserPlus, Users, X } from "lucide-react";
+import { Check, Sparkles, UserCheck, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { CopyButton } from "@/components/ui/CopyButton";
@@ -22,11 +22,10 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/Modal";
 import { Segmented } from "@/components/ui/segmented";
-import { Switch } from "@/components/ui/switch";
-import { TypeAhead } from "@/components/groups/PeopleMembers";
 import { LinkReady } from "@/components/passwords/LinkReady";
 import { NewPasswordFields } from "@/components/passwords/NewPasswordFields";
-import { searchChoices, type ChoiceItem, type MembershipKind } from "@/components/users/UserMemberships";
+import type { ChoiceItem } from "@/components/users/UserMemberships";
+import { StartingAccess, type MembershipChoices } from "@/components/users/MembershipPick";
 import { useCreateUser, useGoogleReadiness, type CreatedUser } from "@/hooks/useCreateUser";
 import type { ManagedUser } from "@/hooks/useUserManagement";
 import { useI18n } from "@/lib/i18n";
@@ -63,15 +62,7 @@ const NAME_KEY: Record<Exclude<UsernameProblem, "empty">, TranslationKey> = {
     taken: "createUser.err.taken",
 };
 
-const KIND_ICON = { role: BadgeCheck, group: Users } as const;
-
-/** 角色 / 群組的狀態（UsersList 已經載入）。/ The roles / groups as UsersList loaded them. */
-export interface MembershipChoices {
-    roles: ChoiceItem[];
-    groups: ChoiceItem[];
-    /** 還在載入 / 載入失敗 / 好了。/ Loading, failed or ready. */
-    state: "loading" | "failed" | "ready";
-}
+export type { MembershipChoices };
 
 export function CreateUserDialog({
     users,
@@ -318,135 +309,27 @@ export function CreateUserDialog({
                     </div>
                 </div>
 
-                <div>
-                    <Switch size="sm" checked={isSuperuser} onCheckedChange={setSuperuser}>
-                        <span className="text-sm text-foreground">{t("createUser.admin.label")}</span>
-                    </Switch>
-                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{t("settings.userSuperuserDescription")}</p>
-                </div>
-
-                <div className="space-y-4 border-t border-border/70 pt-5">
-                    <p className="flex items-baseline justify-between gap-2 text-sm text-foreground">
-                        {t("createUser.membership.title")}
-                        <span className="text-xs text-muted-foreground">{t("createUser.optional")}</span>
-                    </p>
-                    {choices.state === "loading" ? (
-                        <p className="text-sm text-muted-foreground">{t("access.loading")}</p>
-                    ) : choices.state === "failed" ? (
-                        <p className="text-sm text-muted-foreground">{t("access.loadFailed")}</p>
-                    ) : (
-                        <>
-                            <MembershipPick
-                                kind="role"
-                                items={choices.roles}
-                                picked={roles}
-                                onChange={(next) => {
-                                    setRoles(next);
-                                    create.clearError("roles");
-                                }}
-                                hint={isSuperuser ? t("members.rolesAdminNote") : t("createUser.roles.hint")}
-                                error={errors.roles}
-                            />
-                            <MembershipPick
-                                kind="group"
-                                items={choices.groups}
-                                picked={groups}
-                                onChange={(next) => {
-                                    setGroups(next);
-                                    create.clearError("groups");
-                                }}
-                                hint={t("createUser.groups.hint")}
-                                error={errors.groups}
-                            />
-                        </>
-                    )}
-                </div>
+                <StartingAccess
+                    choices={choices}
+                    isSuperuser={isSuperuser}
+                    onSuperuser={setSuperuser}
+                    roles={roles}
+                    onRoles={(next) => {
+                        setRoles(next);
+                        create.clearError("roles");
+                    }}
+                    groups={groups}
+                    onGroups={(next) => {
+                        setGroups(next);
+                        create.clearError("groups");
+                    }}
+                    errors={errors}
+                />
 
                 {errors.general && <Callout tone="danger">{errors.general}</Callout>}
             </form>
             {create.reauthDialog}
         </Modal>
-    );
-}
-
-/** 一開始就在的角色或群組：已選的一列一個（可移除），下面打字加入。/ Roles or groups to start in: picked rows (removable) and a type-ahead. */
-function MembershipPick({
-    kind,
-    items,
-    picked,
-    onChange,
-    hint,
-    error,
-}: {
-    kind: MembershipKind;
-    items: ChoiceItem[];
-    picked: number[];
-    onChange: (next: number[]) => void;
-    hint: string;
-    error?: string;
-}) {
-    const { t } = useI18n();
-    const Icon = KIND_ICON[kind];
-    const chosen = picked.map((id) => items.find((g) => g.id === id)).filter((g): g is ChoiceItem => !!g);
-    const others = items.filter((g) => !picked.includes(g.id));
-    const sub = (g: ChoiceItem) => (kind === "group" ? t("adminGroups.tunnelCount", { count: g.tunnels ?? 0 }) : t("access.memberCount", { count: g.members.length }));
-    return (
-        <div className="space-y-2">
-            <div>
-                <p className="text-sm text-foreground">{t(kind === "role" ? "createUser.roles.label" : "createUser.groups.label")}</p>
-                <p className="text-xs leading-relaxed text-muted-foreground">{hint}</p>
-            </div>
-            {chosen.length > 0 && (
-                <ul className="divide-y divide-border/70 rounded-md ring-1 ring-inset ring-border/80">
-                    {chosen.map((g) => (
-                        <li key={g.id} className="flex min-w-0 items-center gap-2 px-3 py-1.5 text-sm">
-                            <Icon size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-                            <span className="min-w-0 flex-1 truncate text-foreground">{g.name}</span>
-                            {kind === "group" && (g.tunnels ?? 0) > 0 && (
-                                <span className="inline-flex shrink-0 items-center gap-0.5 text-xs text-muted-foreground" title={sub(g)}>
-                                    <Server size={12} aria-hidden />
-                                    {g.tunnels}
-                                </span>
-                            )}
-                            <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-xs"
-                                className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                                onClick={() => onChange(picked.filter((id) => id !== g.id))}
-                                aria-label={t("members.remove", { name: g.name })}
-                                title={t("members.remove", { name: g.name })}
-                            >
-                                <X />
-                            </Button>
-                        </li>
-                    ))}
-                </ul>
-            )}
-            {items.length === 0 ? (
-                <p className="text-sm text-muted-foreground">{t(kind === "role" ? "roles.none" : "adminGroups.none")}</p>
-            ) : (
-                others.length > 0 && (
-                    <TypeAhead
-                        showOnFocus
-                        icon={<Icon />}
-                        placeholder={t(kind === "role" ? "members.addToRole" : "members.addToGroup")}
-                        emptyText={t("access.noMatch")}
-                        onPick={(id) => onChange([...picked, id])}
-                        search={(q) =>
-                            searchChoices(others, q)
-                                .slice(0, 8)
-                                .map((g) => ({ id: g.id, label: g.name, sub: sub(g), icon: <Icon size={14} className="shrink-0 text-muted-foreground" aria-hidden /> }))
-                        }
-                    />
-                )
-            )}
-            {error && (
-                <p className="text-xs leading-relaxed text-destructive" role="alert">
-                    {error}
-                </p>
-            )}
-        </div>
     );
 }
 

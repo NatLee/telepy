@@ -19,10 +19,15 @@ const CODE_KEYS: Record<string, TranslationKey> = {
     google_email_unverified: "login.googleEmailUnverified",
     account_disabled: "login.accountDisabled",
     too_many_attempts: "login.tooManyAttempts",
+    // 自己註冊的帳號：還在等管理員 / 被拒絕了（密碼或 Google 對了才會聽到）。/ A sign-up waiting or declined (heard only after the right password or Google).
+    registration_pending: "login.registrationPending",
+    registration_declined: "login.registrationDeclined",
 };
 
 export function loginErrorMessage(t: Translate, body: unknown): string | null {
-    const b = (body ?? {}) as { code?: string; domain?: string; username?: string; retry_after?: number };
+    const b = (body ?? {}) as { code?: string; domain?: string; username?: string; retry_after?: number; reason?: unknown };
+    // 管理員拒絕時寫了理由：一起說。/ The administrator gave a reason: include it.
+    if (b.code === "registration_declined" && typeof b.reason === "string" && b.reason.trim()) return t("login.registrationDeclinedReason", { reason: b.reason.trim() });
     const key = b.code ? CODE_KEYS[b.code] : undefined;
     // 密碼打錯太多次：還要等幾分鐘（至少 1）。/ Too many wrong passwords: the minutes left, at least 1.
     const minutes = Math.max(1, Math.ceil((typeof b.retry_after === "number" ? b.retry_after : 60) / 60));

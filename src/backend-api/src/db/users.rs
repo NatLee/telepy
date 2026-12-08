@@ -99,6 +99,11 @@ const USER_COLS: &str = "id, password, last_login, is_superuser, username, last_
 /// pickers and counts leave it out. `by_id` / `by_username` do not apply it (resolving a token must find it).
 pub const PEOPLE: &str = "id NOT IN (SELECT user_id FROM telepy_machine_identity)";
 
+/// 啟用中的管理員 id（通知用）。/ Ids of active administrators (for notifications).
+pub async fn superuser_ids(db: &Db) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar("SELECT id FROM auth_user WHERE is_superuser = 1 AND is_active = 1").fetch_all(&db.read).await
+}
+
 pub async fn count(db: &Db) -> sqlx::Result<i64> {
     sqlx::query_scalar(&format!("SELECT COUNT(*) FROM auth_user WHERE {PEOPLE}")).fetch_one(&db.read).await
 }

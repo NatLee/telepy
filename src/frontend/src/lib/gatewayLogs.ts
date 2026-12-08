@@ -101,6 +101,8 @@ export const EVENT_KINDS: Record<string, EventKind> = {
     password_temporary: { key: "logs.event.password_temporary", tone: "warning", category: "change" },
     // 管理員（或 telepy-server create-user）建了帳號；Google 邀請在第一次登入時連上。/ An account was created; a Google invite was linked.
     user_created: { key: "logs.event.user_created", tone: "outline", category: "change" },
+    // 有人自己註冊（要核准時）、管理員核准或拒絕。/ A sign-up (when approval is on), approved or declined.
+    registration: { key: "logs.event.registration", tone: "outline", category: "change" },
     google_link: { key: "logs.event.google_link", tone: "outline", category: "change" },
     sso_provider: { key: "logs.event.sso_provider", tone: "outline", category: "change" },
     sso_link: { key: "logs.event.sso_link", tone: "outline", category: "change" },

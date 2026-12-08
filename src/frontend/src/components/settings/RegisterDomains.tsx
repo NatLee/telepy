@@ -22,6 +22,7 @@ import {
     addDomains, checkAddress, coverage, newlyRefused, DEFAULT_DOMAINS, DOMAINS_MAX, fitsLimit, joinDomains, parentInList, parseStored, storedLength,
     type AddResult, type DomainProblem,
 } from "@/lib/registerDomains";
+import { modeFromSettings, type RegistrationMode } from "@/lib/registration";
 import { cn } from "@/lib/utils";
 import type { TranslationKey } from "@/locales/en";
 
@@ -29,6 +30,13 @@ import type { TranslationKey } from "@/locales/en";
 export const REGISTER_DOMAIN_KEYS = ["valid_register_domains"];
 
 const KEY = "valid_register_domains";
+
+/** 註冊的狀態 → 上面的標籤與「測試一個信箱」結果後面那句。/ The registration mode → the chip and the test result's tail. */
+const MODE_TEXT: Record<RegistrationMode, { chip: TranslationKey; tone: "neutral" | "warning" | "success"; newAccount: TranslationKey }> = {
+    closed: { chip: "regDomains.regClosed", tone: "neutral", newAccount: "regDomains.newAccountClosed" },
+    approval: { chip: "regDomains.regApproval", tone: "warning", newAccount: "regDomains.newAccountApproval" },
+    open: { chip: "regDomains.regOpen", tone: "success", newAccount: "regDomains.newAccountOpen" },
+};
 const WHY: Record<DomainProblem, TranslationKey> = {
     empty: "regDomains.why.empty",
     wildcard: "regDomains.why.wildcard",
@@ -45,7 +53,7 @@ const WHY: Record<DomainProblem, TranslationKey> = {
 export function RegisterDomainsPanel({ values, onSave }: { values: Record<string, unknown>; onSave: (key: string, value: unknown) => Promise<void> | void }) {
     const { t } = useI18n();
     const list = parseStored(typeof values[KEY] === "string" ? (values[KEY] as string) : "");
-    const registrationOpen = values.allow_registration !== false;
+    const mode = MODE_TEXT[modeFromSettings(values)];
     const [draft, setDraft] = useState("");
     const [notice, setNotice] = useState<Pick<AddResult, "rejected" | "duplicates"> | null>(null);
     const [full, setFull] = useState(false);
@@ -113,8 +121,8 @@ export function RegisterDomainsPanel({ values, onSave }: { values: Record<string
             </div>
 
             <div className="space-y-5 border-t border-border/70 p-4 sm:px-6 sm:py-5">
-                <div><Chip tone={registrationOpen ? "success" : "neutral"}>{t(registrationOpen ? "regDomains.regOpen" : "regDomains.regClosed")}</Chip></div>
-                {!registrationOpen && <Callout tone="warning">{t("regDomains.closedNote")}</Callout>}
+                <div><Chip tone={mode.tone}>{t(mode.chip)}</Chip></div>
+                {mode.chip === "regDomains.regClosed" && <Callout tone="warning">{t("regDomains.closedNote")}</Callout>}
 
                 <Field
                     label={t("regDomains.addLabel")}
@@ -212,7 +220,7 @@ export function RegisterDomainsPanel({ values, onSave }: { values: Record<string
                                             ? t(check.usingDefault ? "regDomains.whyAllowedDefault" : "regDomains.whyAllowed", { domain: check.domain })
                                             : t(check.usingDefault ? "regDomains.whyBlockedDefault" : "regDomains.whyBlocked", { domain: check.domain, default: defaults })}
                                         {check.kind === "blocked" && parentInList(check.domain, list) && ` ${t("regDomains.subdomainNote", { parent: parentInList(check.domain, list) ?? "" })}`}
-                                        {check.kind === "allowed" && ` ${t(registrationOpen ? "regDomains.newAccountOpen" : "regDomains.newAccountClosed")}`}
+                                        {check.kind === "allowed" && ` ${t(mode.newAccount)}`}
                                     </span>
                                 </>
                             )}

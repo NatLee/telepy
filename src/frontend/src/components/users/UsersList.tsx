@@ -10,7 +10,7 @@
 import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
-import { Activity, ArrowRight, BadgeCheck, History, Hourglass, KeySquare, Plug, Search, Shield, ShieldCheck, UserCog, UserPlus, Users, UsersRound } from "lucide-react";
+import { Activity, ArrowRight, BadgeCheck, History, Hourglass, KeySquare, Plug, Search, Shield, ShieldCheck, UserCog, UserPlus, Users, UsersRound, UserX } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { useI18n, LOCALE_NATIVE_NAMES, SUPPORTED_LOCALES, type LanguagePreference, type Translate } from "@/lib/i18n";
 import { Modal } from "@/components/ui/Modal";
@@ -42,6 +42,10 @@ import { pageSlice } from "@/lib/pagination";
 import { AdminChip } from "@/components/layout/AdminViews";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { CreateUserDialog } from "@/components/users/CreateUserDialog";
+import { RegistrationQueue } from "@/components/users/RegistrationQueue";
+import type { MembershipChoices } from "@/components/users/MembershipPick";
+import { NOTIFICATION_ACTIONS } from "@/lib/notificationActions";
+import { useNotificationHandlers } from "@/lib/websocket";
 import type { SignInPending } from "@/lib/createUser";
 
 /** 帳號超過這麼多才出現搜尋與篩選。/ Search and filters appear from this many accounts. */
@@ -96,6 +100,9 @@ export function UsersList() {
         void fetchUsers();
         void reloadAccess();
     }, [fetchUsers, reloadAccess]);
+    // 有人註冊、等核准：清單上也多了一個帳號（等待清單由 RegistrationNotice 重讀）。/ A sign-up adds an account to the list too.
+    useNotificationHandlers({ [NOTIFICATION_ACTIONS.REGISTRATION_REQUESTED]: () => void fetchUsers() });
+    const membershipChoices: MembershipChoices = { roles: choices.roles, groups: choices.groups, state: access.policy ? "ready" : access.loading ? "loading" : "failed" };
 
     return (
         <div className="space-y-4">
@@ -113,6 +120,8 @@ export function UsersList() {
                     </Button>
                 }
             />
+            {/* 自己註冊、等核准的人（沒有就不顯示）。/ Sign-ups waiting for approval (hidden when there are none). */}
+            <RegistrationQueue choices={membershipChoices} onChanged={onCreated} />
             {showControls && (
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                     <div className="relative min-w-0 sm:w-72">
@@ -234,7 +243,11 @@ export function UsersList() {
                                             <span className="mt-0.5 block pl-[2.375rem] text-xs text-muted-foreground sm:hidden">
                                                 <span className={u.is_superuser ? "text-primary" : undefined}>{u.is_superuser ? t("settings.roleAdmin") : t("settings.roleUser")}</span>
                                                 {" · "}
-                                                <span className={u.is_active ? "text-success" : "text-destructive"}>{u.is_active ? t("settings.statusActive") : t("settings.statusInactive")}</span>
+                                                {u.registration ? (
+                                                    <RegistrationNote state={u.registration} className="inline-flex" />
+                                                ) : (
+                                                    <span className={u.is_active ? "text-success" : "text-destructive"}>{u.is_active ? t("settings.statusActive") : t("settings.statusInactive")}</span>
+                                                )}
                                                 {u.sign_in_pending && (
                                                     <>
                                                         {" · "}
@@ -278,12 +291,17 @@ export function UsersList() {
                                             )}
                                         </td>
                                         <td className="px-4 py-3 hidden sm:table-cell">
+                                            {/* 自己註冊的帳號在等核准 / 被拒絕：說這個，不是「停用」。/ A sign-up waiting or declined: say that, not "disabled". */}
+                                            {u.registration ? (
+                                                <RegistrationNote state={u.registration} className="flex" />
+                                            ) : (
                                             <span className={`inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded-full text-xs font-medium ${u.is_active
                                                     ? "bg-success/10 text-success"
                                                     : "bg-destructive/10 text-destructive"
                                                 }`}>
                                                 {u.is_active ? t("settings.statusActive") : t("settings.statusInactive")}
                                             </span>
+                                            )}
                                             {u.sign_in_pending && <PendingNote pending={u.sign_in_pending} className="mt-1 flex" />}
                                         </td>
                                         <td className="whitespace-nowrap px-4 py-3 text-muted-foreground hidden md:table-cell">{formatDate(u.last_login)}</td>
@@ -344,7 +362,7 @@ export function UsersList() {
             {creating && (
                 <CreateUserDialog
                     users={users}
-                    choices={{ roles: choices.roles, groups: choices.groups, state: access.policy ? "ready" : access.loading ? "loading" : "failed" }}
+                    choices={membershipChoices}
                     onClose={() => setCreating(false)}
                     onCreated={onCreated}
                     onManage={(u) => {
@@ -384,6 +402,21 @@ function PendingNote({ pending, className }: { pending: NonNullable<SignInPendin
         >
             <Hourglass size={12} className="shrink-0" aria-hidden />
             {google ? t("createUser.pending.google") : t("createUser.pending.link")}
+        </span>
+    );
+}
+
+/**
+ * 自己註冊的帳號：等核准（核准 / 拒絕在清單上方）或已拒絕（7 天後刪掉）。/ A sign-up: waiting (approve / decline above
+ * the list) or declined (deleted after 7 days).
+ */
+function RegistrationNote({ state, className }: { state: "pending" | "declined"; className?: string }) {
+    const { t } = useI18n();
+    const pending = state === "pending";
+    return (
+        <span className={`items-center gap-1 whitespace-nowrap text-xs ${pending ? "text-warning" : "text-destructive"} ${className ?? ""}`} title={t(pending ? "registrations.markPendingTitle" : "registrations.markDeclinedTitle")}>
+            {pending ? <Hourglass size={12} className="shrink-0" aria-hidden /> : <UserX size={12} className="shrink-0" aria-hidden />}
+            {t(pending ? "registrations.markPending" : "registrations.markDeclined")}
         </span>
     );
 }

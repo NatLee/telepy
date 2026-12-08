@@ -751,6 +751,7 @@ mod tests {
         let mut s = SiteSettings {
             id: 1,
             allow_registration: false,
+            registration_approval: true,
             valid_register_domains: String::new(),
             remote_browser_session_idle_timeout: 60,
             remote_browser_max_sessions: 10,

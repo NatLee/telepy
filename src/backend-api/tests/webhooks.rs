@@ -234,16 +234,22 @@ async fn site_webhooks_get_the_curated_events() {
     let site = Receiver::start().await;
     let mine = Receiver::start().await;
     // 全站 webhook 可以連內網（管理員設的），不用改網站設定。/ Site webhooks may target private addresses without the setting.
-    let (site_id, _) = create(&lab, &lab.admin_token, json!({"scope": "site", "url": site.url, "events": ["user.created", "account.sign_in_failed"]})).await;
+    let (site_id, _) = create(&lab, &lab.admin_token, json!({"scope": "site", "url": site.url, "events": ["user.created", "user.registration_requested", "account.sign_in_failed"]})).await;
     let r = lab.app.patch(&format!("/api/webhooks/{site_id}"), Some(&lab.admin_token), json!({"events": ["share.received"]})).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "not a site event: {}", r.text);
     let list = lab.app.get("/api/webhooks", Some(&lab.admin_token)).await;
     assert_eq!(list.json["site"][0]["id"], site_id, "{}", list.text);
     assert!(list.json["catalog"]["site"].as_array().unwrap().iter().all(|e| e["audience"] == "site"));
 
+    // 自己註冊（預設要核准）：先送「有人申請」，核准之後才是「新帳號」。/ A sign-up waits for approval first.
     settings(&lab, json!({"allow_registration": true, "notify_private_targets": true})).await;
-    let r = lab.app.post("/api/auth/register", None, json!({"username": "dave"})).await;
-    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let r = lab.app.post("/api/auth/register", None, json!({"username": "dave", "password": "dave-password"})).await;
+    assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.text);
+    let got = site.wait("user.registration_requested").await.json();
+    assert_eq!((got["data"]["user"].as_str(), got["data"]["via"].as_str()), (Some("dave"), Some("password")), "{got}");
+    let dave = db::users::by_username(&lab.app.state.db, "dave").await.unwrap().unwrap().id;
+    let r = lab.app.post(&format!("/api/user/registrations/{dave}/approve"), Some(&lab.admin_token), json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let got = site.wait("user.created").await.json();
     assert_eq!((got["data"]["user"].as_str(), got["data"]["via"].as_str()), (Some("dave"), Some("registration")), "{got}");
 

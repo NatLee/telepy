@@ -26,6 +26,8 @@ export const SITE_TAB_IDS: readonly SiteTabId[] = SITE_TAB_GROUPS.flatMap((g) =>
 /** 沒有功能前綴的 key 各自的家。/ Homes for keys without a feature prefix. */
 const KEY_HOMES: Record<string, SiteTabId> = {
     allow_registration: "general",
+    // 註冊要不要先核准（跟 allow_registration 合成一個三選一）。/ Whether sign-ups wait for approval (one choice with allow_registration).
+    registration_approval: "general",
     valid_register_domains: "general",
     // 個人 SSH 金鑰的效期：帳號的事。/ Personal SSH key lifetime: an account matter.
     user_key_max_days: "general",

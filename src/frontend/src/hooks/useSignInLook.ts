@@ -8,6 +8,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { DEFAULT_LOOK, effectiveGoogleClientId, parseSignInLook, type SignInLook } from "@/lib/signinLook";
+import type { RegistrationMode } from "@/lib/registration";
 import type { SsoButton } from "@/lib/sso";
 
 const STORAGE_KEY = "telepy.signinLook";
@@ -15,6 +16,12 @@ const listeners = new Set<() => void>();
 /** undefined = 還沒讀快取。/ undefined = the cache has not been read yet. */
 let current: SignInLook | null | undefined;
 let asked = false;
+/**
+ * 這次載入頁面後伺服器已經回答過了（不是只有快取）。註冊頁要等它：快取裡的註冊狀態可能是舊的。
+ * The server answered since this page load (not just the cache). The sign-up page waits for it: a cached
+ * registration mode may be stale.
+ */
+let answered = false;
 
 function readCache(): SignInLook | null {
     try {
@@ -25,7 +32,9 @@ function readCache(): SignInLook | null {
     }
 }
 
-function publish(next: SignInLook) {
+function publish(next: SignInLook, fromServer = false) {
+    const firstAnswer = fromServer && !answered;
+    if (fromServer) answered = true;
     const same =
         current &&
         current.style === next.style &&
@@ -34,6 +43,7 @@ function publish(next: SignInLook) {
         current.consentStyle === next.consentStyle &&
         current.message === next.message &&
         current.googleClientId === next.googleClientId &&
+        current.registration === next.registration &&
         JSON.stringify(current.sso) === JSON.stringify(next.sso);
     current = next;
     try {
@@ -41,7 +51,7 @@ function publish(next: SignInLook) {
     } catch {
         // 寫不進去就只記在這次。/ Storage blocked: keep it for this page only.
     }
-    if (!same) listeners.forEach((l) => l());
+    if (!same || firstAnswer) listeners.forEach((l) => l());
 }
 
 /**
@@ -53,10 +63,17 @@ async function ask() {
     try {
         const res = await fetch(`${base}/api/auth/sign-in-page`, { cache: "no-store" });
         const look = res.ok ? parseSignInLook(await res.json().catch(() => null)) : null;
-        publish(look ?? DEFAULT_LOOK);
+        publish(look ?? DEFAULT_LOOK, true);
     } catch {
-        publish(current ?? DEFAULT_LOOK);
+        publish(current ?? DEFAULT_LOOK, true);
     }
+}
+
+/** 再問一次（註冊頁的「再試一次」）。/ Ask again (the sign-up page's "Try again"). */
+export function refreshSignInLook() {
+    answered = false;
+    listeners.forEach((l) => l());
+    void ask();
 }
 
 /** 每次有登入頁掛上來就重問一次（管理員剛改過、登出後回到登入頁）。/ Re-asked whenever a sign-in page mounts again. */
@@ -68,14 +85,30 @@ function subscribe(listener: () => void) {
     }
     return () => {
         listeners.delete(listener);
-        if (listeners.size === 0) asked = false;
+        if (listeners.size === 0) {
+            asked = false;
+            answered = false;
+        }
     };
 }
 
 /** 網站設定存好後更新這個瀏覽器的快取（登出時馬上是新的樣子）。/ Refresh this browser's cache after a save. */
 export function rememberSignInLook(look: SignInLook) {
     // 網站設定頁組出來的樣子沒有 Google client ID：沿用已知的。/ The settings page's look has no client ID: keep the known one.
-    publish({ ...look, googleClientId: look.googleClientId ?? current?.googleClientId ?? null, sso: look.sso ?? current?.sso ?? null });
+    publish({
+        ...look,
+        googleClientId: look.googleClientId ?? current?.googleClientId ?? null,
+        sso: look.sso ?? current?.sso ?? null,
+        registration: look.registration ?? current?.registration ?? null,
+    });
+}
+
+/** 管理員改了註冊的狀態：這個瀏覽器的登入頁跟著換（「建立帳號」連結）。/ After an admin's change, refresh this browser's sign-up link. */
+export function rememberRegistration(registration: RegistrationMode) {
+    // 沒有快取就不寫：寫一個預設樣子進去，下次登入頁會先閃一下一般樣子。/ No cache: don't plant a default look.
+    const base = current ?? readCache();
+    if (!base || base.registration === registration) return;
+    publish({ ...base, registration });
 }
 
 function snapshot(): SignInLook | null {
@@ -85,6 +118,20 @@ function snapshot(): SignInLook | null {
 
 export function useSignInLook(): SignInLook | null {
     return useSyncExternalStore(subscribe, snapshot, () => null);
+}
+
+/**
+ * 伺服器這次回答過之後的樣子（之前 = null）。註冊頁用它決定給不給表單；外框可以先照 `useSignInLook` 的快取畫。
+ * The look once the server answered this time (null before). The sign-up page decides on its form with it; the frame
+ * may paint from `useSignInLook`'s cache first.
+ */
+export function useAnsweredSignInLook(): SignInLook | null {
+    return useSyncExternalStore(subscribe, () => (answered ? snapshot() : null), () => null);
+}
+
+/** 登入頁的「建立帳號」：註冊要核准或開放時才有。/ Whether the sign-in page offers "Create an account". */
+export function useRegistrationMode(): RegistrationMode | null {
+    return useSignInLook()?.registration ?? null;
 }
 
 /**

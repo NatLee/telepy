@@ -83,6 +83,8 @@ export const NOTIFICATION_ACTIONS = {
     // The device carriers were updated ({tag, targets, by}) / the automatic update failed ({tag, error}): every admin but the clicker.
     CARRIERS_UPDATED: "CARRIERS-UPDATED",
     CARRIERS_UPDATE_FAILED: "CARRIERS-UPDATE-FAILED",
+    // 有人自己註冊、等核准：{username, method: password|google, details}（送給每位管理員）。/ A sign-up waits for approval (every admin).
+    REGISTRATION_REQUESTED: "REGISTRATION-REQUESTED",
 } as const;
 
 export type NotificationAction = typeof NOTIFICATION_ACTIONS[keyof typeof NOTIFICATION_ACTIONS];

@@ -12,7 +12,7 @@ async fn setup_status_register_login_profile_refresh() {
     assert_eq!(r.json, json!({"first_time_setup": true}));
 
     // register: first user becomes superuser
-    let r = app.post("/api/auth/register", None, json!({"username": "admin", "password": "1234"})).await;
+    let r = app.post("/api/auth/register", None, json!({"username": "admin", "password": "admin-password-1234"})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     assert_eq!(r.json["status"], "success");
     assert_eq!(r.json["data"]["user"]["username"], "admin");
@@ -37,7 +37,7 @@ async fn setup_status_register_login_profile_refresh() {
     assert_eq!(r.json["detail"], "No active account found with the given credentials");
 
     // login
-    let r = app.post("/api/auth/token", None, json!({"username": "admin", "password": "1234"})).await;
+    let r = app.post("/api/auth/token", None, json!({"username": "admin", "password": "admin-password-1234"})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let access = r.json["access_token"].as_str().unwrap().to_string();
     let refresh = r.json["refresh_token"].as_str().unwrap().to_string();

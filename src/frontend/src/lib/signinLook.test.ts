@@ -14,6 +14,7 @@ test("the public endpoint and the cache both parse", () => {
         sshHost: null,
         publicUrl: null,
         sso: null,
+        registration: null,
     });
     assert.deepEqual(parseSignInLook({ style: "standard", oauthStyle: "discreet", cliStyle: "standard", consentStyle: "standard", message: "" }), {
         style: "standard",
@@ -26,6 +27,7 @@ test("the public endpoint and the cache both parse", () => {
         sshHost: null,
         publicUrl: null,
         sso: null,
+        registration: null,
     });
     // 舊後端 / 舊快取沒有授權頁那個：一般（以前就是這樣）。/ No approval-page look = standard, as before.
     assert.equal(parseSignInLook({ style: "discreet", oauth_style: "discreet", cli_style: "discreet" })?.consentStyle, "standard");
@@ -41,6 +43,10 @@ test("the public endpoint and the cache both parse", () => {
     assert.equal(parseSignInLook({ style: "discreet", oauth_style: "discreet", message: 3 })?.message, "");
     // 單一登入按鈕。/ Single sign-on buttons.
     assert.deepEqual(parseSignInLook({ style: "standard", oauth_style: "standard", sso: [{ slug: "okta", name: "Okta" }] })?.sso, [{ slug: "okta", name: "Okta" }]);
+    // 註冊的狀態（登入頁的「建立帳號」）；快取存的是同一個值。/ The registration mode; the cache stores the same value.
+    assert.equal(parseSignInLook({ style: "standard", oauth_style: "standard", registration: "approval" })?.registration, "approval");
+    assert.equal(parseSignInLook({ style: "standard", oauth_style: "standard", registration: "sometimes" })?.registration, null);
+    assert.equal(parseSignInLook(JSON.parse(JSON.stringify(parseSignInLook({ style: "standard", oauth_style: "standard", registration: "open" }))))?.registration, "open");
 });
 
 test("each page reads its own look", () => {

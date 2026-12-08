@@ -24,7 +24,7 @@ const personal: CatalogEvent[] = [
     ev("command.approval_requested", "commands"),
     ev("account.sign_in", "account"),
 ];
-const site: CatalogEvent[] = [ev("tunnel.offline", "status"), ev("tunnel.ip_changed", "device"), ev("user.created", "admin")];
+const site: CatalogEvent[] = [ev("tunnel.offline", "status"), ev("tunnel.ip_changed", "device"), ev("user.created", "admin"), ev("user.registration_requested", "admin")];
 
 test("services are recognised from the URL like the backend does", () => {
     assert.equal(detectFormat("https://hooks.slack.com/services/T0/B0/x"), "slack");
@@ -48,7 +48,7 @@ test("catalogue groups and presets", () => {
     assert.deepEqual(presetsFor(personal), ["status", "security", "approvals", "all"]);
     assert.deepEqual(presetsFor(site), ["status", "security", "all"], "no approvals on the site catalogue");
     assert.deepEqual(presetEvents("security", personal), ["tunnel.ip_changed", "account.sign_in"]);
-    assert.deepEqual(presetEvents("security", site), ["tunnel.ip_changed", "user.created"]);
+    assert.deepEqual(presetEvents("security", site), ["tunnel.ip_changed", "user.created", "user.registration_requested"]);
     assert.equal(presetEvents("all", personal).length, personal.length);
     assert.ok(sameEvents(["a", "b"], ["b", "a"]));
     assert.ok(!sameEvents(["a"], ["a", "b"]));

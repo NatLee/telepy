@@ -53,6 +53,8 @@ pub async fn purge(db: &Db) -> sqlx::Result<u64> {
     deleted += super::push::delete_orphans(db).await?;
     // 密碼重設連結：結束（用掉、撤銷、過期）30 天後刪。/ Password reset links: 30 days after they ended.
     deleted += super::passwords::purge_links(db, &db_time(chrono::Utc::now() - chrono::Duration::days(30))).await?;
+    // 被拒絕超過 7 天的註冊申請：帳號一起刪。/ Sign-ups declined more than 7 days ago go with their accounts.
+    deleted += super::registrations::purge_declined(db, &db_time(chrono::Utc::now() - chrono::Duration::days(super::registrations::DECLINED_KEEP_DAYS))).await?;
     // 委派 token 的呼叫紀錄（帶 IP）：90 天，連同已刪除使用者的列。/ The token call log (with IPs): 90 days, plus deleted users' rows.
     let caps = super::settings::get_solo(db).await?.api_call_caps();
     deleted += super::api_calls::purge(db, &cutoff, caps).await?;

@@ -25,6 +25,7 @@ pub mod oauth;
 pub mod oidc;
 pub mod passwords;
 pub mod pool;
+pub mod registrations;
 pub mod recordings;
 pub mod retention;
 pub mod schema;

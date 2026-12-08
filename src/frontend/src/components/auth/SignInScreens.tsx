@@ -27,20 +27,20 @@ export function SignInScreen({ style, message, Form, pin }: { style: SignInStyle
     if (style === "discreet") {
         return (
             <DiscreetShell message={message} pin={pin}>
-                <Form title={t("discreet.signIn")} description={t("discreet.signInBody")} />
+                <Form title={t("discreet.signIn")} description={t("discreet.signInBody")} signUp />
             </DiscreetShell>
         );
     }
     if (style === "tapi") {
         return (
             <TapiShell scene="tea" message={message} pin={pin}>
-                <Form title={t("login.title")} description={t("tapiLook.signInBody")} />
+                <Form title={t("login.title")} description={t("tapiLook.signInBody")} signUp />
             </TapiShell>
         );
     }
     return (
         <AuthShell aside={<AuthHighlights />}>
-            <Form title={t("login.title")} description={t("login.subtitle")} />
+            <Form title={t("login.title")} description={t("login.subtitle")} signUp />
         </AuthShell>
     );
 }
