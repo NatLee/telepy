@@ -100,13 +100,34 @@ function rowCrowded(ol: HTMLElement): boolean {
  * it gets wider, when the row is tried again. It measures the text as laid out, so it holds for every diagram,
  * language and display size.
  */
-export function FlowPath({ children, className, stretch = false, top = false }: { children: React.ReactNode; className?: string; stretch?: boolean; top?: boolean }) {
+export function FlowPath({
+    children,
+    className,
+    stretch = false,
+    top = false,
+    forceColumn = false,
+    onColumn,
+}: {
+    children: React.ReactNode;
+    className?: string;
+    stretch?: boolean;
+    top?: boolean;
+    /** 不管自己量到什麼都直排（同一張圖裡別條路線直排了，這條跟著，兩條才對得齊）。/ Vertical whatever this one measured
+     *  (another lane of the same diagram went vertical, so this one follows and the two stay aligned). */
+    forceColumn?: boolean;
+    /** 回報自己量到的結果（不含 forceColumn）。/ Reports this one's own measurement (without forceColumn). */
+    onColumn?: (column: boolean) => void;
+}) {
     const outer = React.useRef<HTMLDivElement>(null);
     // 比這個寬度窄就直排（橫排量過放不下的寬度 + 1）。/ Vertical below this width (the width the row was measured not to fit at, + 1).
     const [columnBelow, setColumnBelow] = React.useState(0);
     const [width, setWidth] = React.useState<number | null>(null);
     const [fontsReady, setFontsReady] = React.useState(false);
-    const column = width !== null && width < columnBelow;
+    const own = width !== null && width < columnBelow;
+    const column = own || forceColumn;
+    React.useEffect(() => {
+        onColumn?.(own);
+    }, [own, onColumn]);
     React.useEffect(() => {
         const el = outer.current;
         if (!el) return;
