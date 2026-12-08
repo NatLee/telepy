@@ -242,9 +242,11 @@ export interface SsoLinks {
 }
 
 /**
- * 解除這個連結之後還進得來嗎：密碼、passkey、Google、別的單一登入（跟後端 `other_ways_in` 同一條規則）。
- * Whether you can still sign in after unlinking this one (the backend's `other_ways_in` rule).
+ * 解除這個連結之後還進得來嗎：密碼、passkey、Google（伺服器有 Google 登入時）、別的**開著的**單一登入（跟後端
+ * `crate::ways_in` 同一條規則）。
+ * Whether you can still sign in after unlinking this one: a password, a passkey, Google (when the server has it), or
+ * another single sign-on that is switched on (the backend's `crate::ways_in` rule).
  */
 export function canUnlink(links: SsoLinks, providerId: number): boolean {
-    return links.has_password || links.passkeys > 0 || links.google || links.providers.some((p) => p.linked && p.id !== providerId);
+    return links.has_password || links.passkeys > 0 || links.google || links.providers.some((p) => p.linked && p.enabled && p.id !== providerId);
 }

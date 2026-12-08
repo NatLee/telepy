@@ -354,6 +354,8 @@ async fn admin_status(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
         "managed_by": managed,
         "link": link,
         "pending": { "password": pending.must_change_password, "factor": pending.reenroll_factor },
+        // 「重設兩步驟驗證」在 passkey 是唯一方式時不能用（`ways_in`）。/ The two-step reset is refused when passkeys are the only way in.
+        "ways_in": crate::ways_in::of(&state, &target).await?.json(),
     })))
 }
 

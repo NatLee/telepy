@@ -13,7 +13,7 @@
  * with a generator and what happens). Your own account gets a pointer to the Security tab; an account an identity
  * provider manages gets a note. The i button opens the explainer.
  */
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Info, KeyRound, Link2, ShieldAlert, Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -224,12 +224,28 @@ function TemporaryPasswordDialog({ username, state, admin, onClose, onDone }: { 
     );
 }
 
-export function UserPasswordSection({ userId, username, isSelf, onChanged }: { userId: number; username: string; isSelf: boolean; onChanged?: () => void }) {
+export function UserPasswordSection({
+    userId,
+    username,
+    isSelf,
+    onChanged,
+    onState,
+}: {
+    userId: number;
+    username: string;
+    isSelf: boolean;
+    onChanged?: () => void;
+    /** 讀到的狀態交給外層（「重設兩步驟驗證」要知道還有哪些登入方式）。/ Hands the state up (the two-step reset needs the ways in). */
+    onState?: (state: UserPasswordState | null) => void;
+}) {
     const { t } = useI18n();
     const { showSuccess } = useToast();
     const when = useWhen();
     const admin = usePasswordAdmin(userId, !isSelf);
     const { state } = admin;
+    useEffect(() => {
+        onState?.(state);
+    }, [onState, state]);
     const [dialog, setDialog] = useState<"link" | "temporary" | "info" | null>(null);
 
     const cancelLink = async () => {

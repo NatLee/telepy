@@ -26,7 +26,7 @@ import { useToast } from "@/components/ui/Toast";
 import { PasswordInput } from "@/components/auth/PasswordInput";
 import { OidcFlowDialog } from "@/components/sso/OidcFlow";
 import { ScimTab } from "@/components/settings/OidcScim";
-import { useOidcProviders, type Discovery, type FieldErrors, type OidcProvider, type ProviderDraft } from "@/hooks/useOidcProviders";
+import { useOidcProviders, type Discovery, type FieldErrors, type LockOut, type OidcProvider, type ProviderDraft } from "@/hooks/useOidcProviders";
 import { useI18n } from "@/lib/i18n";
 import { badDomain, postLogoutUrl, fromRuleValue, grantsAdmin, groupLines, parseDomains, parseNamed, parseScimGroupsAs, ruleTargetKind, ruleValue, slugify, tidyRules, type GroupRule } from "@/lib/sso";
 
@@ -60,6 +60,10 @@ export function OidcProvidersPanel() {
     const { list, failed, save, toggle, remove, discover, test, refresh, createScimToken, removeScimToken } = useOidcProviders();
     const [editing, setEditing] = useState<OidcProvider | "new" | null>(null);
     const [deleting, setDeleting] = useState<OidcProvider | null>(null);
+    // 關掉或刪除會讓只靠這個提供者登入的人進不來：關掉要再確認一次，刪除不行（先給他們別的方式）。
+    // Switching off or deleting would lock out people who sign in only through it: switching off asks once more,
+    // deleting is refused (give them another way first).
+    const [lockOut, setLockOut] = useState<{ provider: OidcProvider; kind: "disable" | "delete"; who: LockOut } | null>(null);
     const [info, setInfo] = useState(false);
 
     return (
@@ -97,7 +101,15 @@ export function OidcProvidersPanel() {
                         {list.providers.map((p) => (
                             <li key={p.id} className="space-y-2 px-4 py-3">
                                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                                    <Switch size="sm" checked={p.enabled} onCheckedChange={(on) => void toggle(p, on)} aria-label={t("sso.admin.enabledFor", { name: p.name })} />
+                                    <Switch
+                                        size="sm"
+                                        checked={p.enabled}
+                                        onCheckedChange={async (on) => {
+                                            const who = await toggle(p, on);
+                                            if (who) setLockOut({ provider: p, kind: "disable", who });
+                                        }}
+                                        aria-label={t("sso.admin.enabledFor", { name: p.name })}
+                                    />
                                     <div className="min-w-0 flex-1">
                                         <p className="flex flex-wrap items-center gap-2">
                                             <span className="truncate">{p.name}</span>
@@ -165,14 +177,61 @@ export function OidcProvidersPanel() {
                     title={t("sso.admin.deleteTitle", { name: deleting.name })}
                     message={deleting.links > 0 ? t("sso.admin.deleteLinked", { count: deleting.links }) : t("sso.admin.deleteMessage")}
                     confirmText={t("common.delete")}
-                    onConfirm={() => {
+                    onConfirm={async () => {
                         const p = deleting;
                         setDeleting(null);
-                        void remove(p);
+                        const who = await remove(p);
+                        if (who) setLockOut({ provider: p, kind: "delete", who });
                     }}
                     onClose={() => setDeleting(null)}
                 />
             )}
+            {lockOut && (() => {
+                const who = (
+                    <ul className="max-w-full space-y-0.5 text-sm">
+                        {lockOut.who.users.map((u) => (
+                            <li key={u} className="break-all font-mono text-xs text-foreground">
+                                {u}
+                            </li>
+                        ))}
+                        {lockOut.who.count > lockOut.who.users.length && (
+                            <li className="text-xs text-muted-foreground">{t("sso.admin.lockOutMore", { count: lockOut.who.count - lockOut.who.users.length })}</li>
+                        )}
+                    </ul>
+                );
+                return lockOut.kind === "disable" ? (
+                    <ConfirmDialog
+                        isOpen
+                        isDestructive
+                        title={t("sso.admin.lockOutDisableTitle", { name: lockOut.provider.name })}
+                        message={t("sso.admin.lockOutDisable", { count: lockOut.who.count })}
+                        confirmText={t("sso.admin.lockOutDisableConfirm")}
+                        onConfirm={() => {
+                            const l = lockOut;
+                            setLockOut(null);
+                            void toggle(l.provider, false, true);
+                        }}
+                        onClose={() => setLockOut(null)}
+                    >
+                        {who}
+                    </ConfirmDialog>
+                ) : (
+                    <Modal
+                        isOpen
+                        onClose={() => setLockOut(null)}
+                        title={t("sso.admin.lockOutDeleteTitle", { name: lockOut.provider.name })}
+                        description={t("sso.admin.lockOutDelete", { count: lockOut.who.count })}
+                        size="md"
+                        footer={
+                            <Button variant="outline" onClick={() => setLockOut(null)}>
+                                {t("common.close")}
+                            </Button>
+                        }
+                    >
+                        {who}
+                    </Modal>
+                );
+            })()}
             <OidcFlowDialog isOpen={info} onClose={() => setInfo(false)} />
         </section>
     );

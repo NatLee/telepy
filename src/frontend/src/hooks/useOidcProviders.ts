@@ -38,6 +38,23 @@ export interface OidcProvider {
     scim?: { active: boolean; prefix: string; created_at: string | null; last_used_at: string | null; users: number; groups: number };
 }
 
+/** 會被鎖在外面的帳號（最多 20 個名字 + 總數）。/ Accounts that would be locked out (up to 20 names + the count). */
+export interface LockOut {
+    users: string[];
+    count: number;
+}
+
+interface LockOutBody {
+    code?: string;
+    users?: string[];
+    count?: number;
+}
+
+function lockOutOf(b: LockOutBody): LockOut {
+    const users = Array.isArray(b.users) ? b.users.filter((u): u is string => typeof u === "string") : [];
+    return { users, count: typeof b.count === "number" ? b.count : users.length };
+}
+
 export interface OidcList {
     providers: OidcProvider[];
     callback_base: string;
@@ -140,24 +157,35 @@ export function useOidcProviders() {
         [apply, showError, showSuccess, t]
     );
 
+    /**
+     * 開關提供者。關掉會讓只靠它登入的人進不來時，後端回 409 `would_lock_out`：回傳那些帳號讓頁面問一次，
+     * 確定之後帶 `confirm_lock_out` 再送。
+     * Switch a provider on or off. When switching it off would lock out people who sign in only through it, the
+     * backend answers 409 `would_lock_out`: the accounts come back so the page can ask, then it sends `confirm_lock_out`.
+     */
     const toggle = useCallback(
-        async (p: OidcProvider, enabled: boolean) => {
-            const res = await apiFetch(`/api/site/oidc/${p.id}`, { method: "PATCH", body: JSON.stringify({ enabled }) });
-            const data = await readJson<OidcList>(res);
+        async (p: OidcProvider, enabled: boolean, confirmLockOut = false): Promise<LockOut | null> => {
+            const res = await apiFetch(`/api/site/oidc/${p.id}`, { method: "PATCH", body: JSON.stringify(confirmLockOut ? { enabled, confirm_lock_out: true } : { enabled }) });
+            const data = await readJson<OidcList & LockOutBody>(res);
             if (res.ok && data) apply(data);
+            else if (res.status === 409 && data?.code === "would_lock_out") return lockOutOf(data);
             else showError(responseError(res, data, t("sso.admin.saveFailed")));
+            return null;
         },
         [apply, showError, t]
     );
 
+    /** 刪除提供者；只靠它登入的人還在 → 409，回傳那些帳號（不能硬刪）。/ Delete; 409 names who would be locked out. */
     const remove = useCallback(
-        async (p: OidcProvider) => {
+        async (p: OidcProvider): Promise<LockOut | null> => {
             const res = await apiFetch(`/api/site/oidc/${p.id}`, { method: "DELETE" });
-            const data = await readJson<OidcList>(res);
+            const data = await readJson<OidcList & LockOutBody>(res);
             if (res.ok && data) {
                 apply(data);
                 showSuccess(t("sso.admin.removed", { name: p.name }));
-            } else showError(responseError(res, data, t("sso.admin.saveFailed")));
+            } else if (res.status === 409 && data?.code === "would_lock_out") return lockOutOf(data);
+            else showError(responseError(res, data, t("sso.admin.saveFailed")));
+            return null;
         },
         [apply, showError, showSuccess, t]
     );

@@ -35,6 +35,8 @@ A public client without a secret works too. Telepy then relies on PKCE alone, wh
 
 Tip: save a new provider switched off, test it, then switch it on. Tests work on providers that are switched off.
 
+A provider that active accounts sign in through and nothing else can't be deleted until they have another way in (or are disabled), and switching it off asks once more. See [Every account keeps a way in](./accounts.md#every-account-keeps-a-way-in).
+
 ### Notes per provider
 
 | Provider | Issuer URL | Worth knowing |

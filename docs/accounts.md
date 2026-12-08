@@ -86,6 +86,18 @@ API tokens and CLI sign-ins are not deleted. They are refused until the person h
 | Lost the phone, passkeys or recovery codes, so two-step sign-in won't let them in | A temporary password |
 | Someone else may have added their own passkey or authenticator to the account | A temporary password, then revoke tokens on the **API & CLI** tab |
 
+## Every account keeps a way in
+
+Telepy won't leave an account with no way to sign in. A way in is a password, a passkey, Google sign-in (while this server has it set up) or a single sign-on provider that is switched on. An authenticator app and recovery codes don't count: they are the second step, not the way in.
+
+- **Your last passkey** can't be removed on the Security tab while it's the only way you sign in. Set a password or add another passkey first.
+- **Reset two-step verification** in the Manage dialog is refused when passkeys are the person's only way in, because it would clear them all. **Set temporary password** does the same job and leaves a password behind.
+- **Unlinking single sign-on** is refused when it's your last way in.
+- **Deleting a single sign-on provider** is refused while active accounts sign in only through it. The dialog names them; give them a reset link or a temporary password, or disable those accounts, then delete it.
+- **Switching a provider off** asks once more and names the same accounts. It's allowed, for the day the provider itself is in trouble, but those people can't sign in until it's back on, and the Audit log says who.
+
+Disabled accounts don't count: they aren't supposed to get in anyway.
+
 ## Accounts a provider manages
 
 Some passwords aren't Telepy's to hand out:

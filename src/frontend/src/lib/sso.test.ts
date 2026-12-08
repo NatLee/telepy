@@ -53,6 +53,7 @@ test("the last way in can't be unlinked", () => {
     assert.equal(canUnlink({ ...links, passkeys: 1 }, 1), true, "a passkey signs in without a password");
     assert.equal(canUnlink({ ...links, has_password: true }, 1), true);
     assert.equal(canUnlink({ ...links, providers: links.providers.map((p) => ({ ...p, linked: true })) }, 1), true, "another provider");
+    assert.equal(canUnlink({ ...links, providers: links.providers.map((p) => ({ ...p, linked: true, enabled: p.id === 1 })) }, 1), false, "a switched-off provider is no way in");
 });
 
 test("group lists and rules are tidied before saving", () => {

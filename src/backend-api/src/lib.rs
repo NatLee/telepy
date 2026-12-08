@@ -69,6 +69,7 @@ pub mod tunnel_name;
 pub mod tunnel_service;
 pub mod uploads;
 pub mod util;
+pub mod ways_in;
 pub mod vault;
 pub mod webhooks;
 pub mod ws;

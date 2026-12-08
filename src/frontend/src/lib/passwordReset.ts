@@ -7,6 +7,7 @@
 import type { SpotState } from "./flow.ts";
 import type { TranslationKey } from "../locales/en.ts";
 import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, PASSWORD_PROBLEM_KEY, type PasswordProblem } from "./passwordRules.ts";
+import type { WaysIn } from "./waysIn.ts";
 
 /** `GET /api/user/users/{id}/password`. */
 export interface UserPasswordState {
@@ -15,6 +16,8 @@ export interface UserPasswordState {
     managed_by: null | { kind: "scim" | "sso" | string; provider: string };
     link: null | { created_at: string; expires_at: string; created_by: string | null };
     pending: { password: boolean; factor: boolean };
+    /** 現在能用哪些方式登入（舊後端沒有）。/ The ways in (absent on an older backend). */
+    ways_in?: WaysIn;
 }
 
 /** `POST /api/user/users/{id}/password-link` 的回應（201）。/ The 201 answer of creating a link. */

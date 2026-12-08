@@ -8,7 +8,7 @@
  * account flags + personal settings and applies changes immediately.
  */
 import { NoMatch } from "@/components/ui/tapi-note";
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
 import { Activity, ArrowRight, BadgeCheck, History, KeySquare, Plug, Search, Shield, ShieldCheck, UserCog, Users } from "lucide-react";
 import { useAuth } from "@/lib/auth";
@@ -33,6 +33,7 @@ import { CliSignIns } from "@/components/tokens/CliSignIns";
 import { UserActivity } from "@/components/activity/UserActivity";
 import { DisableAccountDialog } from "@/components/users/DisableAccountDialog";
 import { UserPasswordSection } from "@/components/passwords/UserPasswordSection";
+import { canResetTwoStep, type WaysIn } from "@/lib/waysIn";
 import { USER_BUCKETS, bucketCounts, filterUsers, type UserBucket } from "@/lib/managedUsers";
 import { inMembership, keepVisible, liveFilter, membershipIndex, togglePage, type MemberFilter } from "@/lib/peopleMembers";
 import { useAccessPage } from "@/hooks/useAccessPage";
@@ -341,6 +342,11 @@ function UserEditModal({
 }) {
     const [saving, setSaving] = useState(false);
     const [confirmReset, setConfirmReset] = useState(false);
+    // 這個人現在能用哪些方式登入（密碼區塊讀到的）：passkey 是唯一方式時不給重設兩步驟。
+    // The person's ways in (read by the password section): no two-step reset when passkeys are the only one.
+    const [ways, setWays] = useState<WaysIn | null>(null);
+    const onPasswordState = useCallback((s: { ways_in?: WaysIn } | null) => setWays(s?.ways_in ?? null), []);
+    const resetBlocked = !canResetTwoStep(ways);
     // 停用前先看會切掉什麼（啟用不必問）。/ Disabling shows what gets cut first; enabling needs no confirmation.
     const [confirmDisable, setConfirmDisable] = useState(false);
     const [tab, setTab] = useState<UserModalTab>("account");
@@ -478,26 +484,30 @@ function UserEditModal({
             {tab === "security" && (
                 <div className="space-y-6">
                     {/* 密碼：重設連結 / 臨時密碼；兩步驟被重設後重新讀一次狀態。/ Password: reset link or temporary password; re-read after a two-step reset. */}
-                    <UserPasswordSection key={String(!!user.mfa_enabled)} userId={user.id} username={user.username} isSelf={isSelf} onChanged={onPasswordChanged} />
+                    <UserPasswordSection key={String(!!user.mfa_enabled)} userId={user.id} username={user.username} isSelf={isSelf} onChanged={onPasswordChanged} onState={onPasswordState} />
 
                     {/* 兩步驟驗證（使用者遺失 passkey / 手機時由管理員重設）/ Two-step verification reset */}
-                    <div className="flex items-start justify-between gap-4">
-                        <div>
-                            <p className="text-sm text-foreground">{t("security.adminTitle")}</p>
-                            <p className="text-sm text-muted-foreground">{user.mfa_enabled ? t("security.adminOn") : t("security.adminOff")}</p>
+                    <div className="space-y-2">
+                        {/* 標題留最小寬度，按鈕放不下就換到下一行（手機上不把文字擠成一條）。/ The title keeps a minimum; the button wraps below on phones. */}
+                        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+                            <div className="min-w-0 flex-[1_1_12rem]">
+                                <p className="text-sm text-foreground">{t("security.adminTitle")}</p>
+                                <p className="text-sm text-muted-foreground">{user.mfa_enabled ? t("security.adminOn") : t("security.adminOff")}</p>
+                            </div>
+                            {user.mfa_enabled && (
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={saving || resetBlocked}
+                                    onClick={() => setConfirmReset(true)}
+                                    className="ml-auto shrink-0 border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                >
+                                    {t("security.adminReset")}
+                                </Button>
+                            )}
                         </div>
-                        {user.mfa_enabled && (
-                            <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                disabled={saving}
-                                onClick={() => setConfirmReset(true)}
-                                className="shrink-0 border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                            >
-                                {t("security.adminReset")}
-                            </Button>
-                        )}
+                        {user.mfa_enabled && resetBlocked && <p className="text-xs leading-relaxed text-muted-foreground">{t("security.adminResetLastWay")}</p>}
                     </div>
 
                     {/* 登入中的瀏覽器（可登出）/ Signed-in browsers (sign out) */}

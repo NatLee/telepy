@@ -103,7 +103,9 @@ export function useUserManagement(enabled: boolean) {
                 showSuccess(t("security.adminResetDone", { user: username }));
                 return true;
             }
-            showError(responseError(res, await readJson(res), t("security.failed")));
+            const body = await readJson<{ code?: string }>(res);
+            // passkey 是唯一的登入方式：說清楚改用臨時密碼。/ Passkeys are the only way in: point at the temporary password.
+            showError(body?.code === "last_sign_in_method" ? t("security.adminResetLastWay") : responseError(res, body, t("security.failed")));
             return false;
         } catch (e: unknown) {
             showError(e instanceof Error ? e.message : t("security.failed"));
