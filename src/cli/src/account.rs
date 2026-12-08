@@ -59,7 +59,7 @@ pub enum MfaAction {
     ///
     /// Asks for a code from your authenticator app or one of your recovery codes first. The new codes are shown once.
     RecoveryCodes {
-        /// Also write the codes to this new file, readable only by you (an existing file is never overwritten)
+        /// Also write the codes to this new file (an existing file is never overwritten; on macOS and Linux only you can read it)
         #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
         save_codes: Option<PathBuf>,
     },
@@ -82,7 +82,7 @@ pub enum TotpAction {
         /// Don't draw the QR code (the key and the link are printed anyway)
         #[arg(long)]
         no_qr: bool,
-        /// Also write the recovery codes to this new file, readable only by you (an existing file is never overwritten)
+        /// Also write the recovery codes to this new file (an existing file is never overwritten; on macOS and Linux only you can read it)
         #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
         save_codes: Option<PathBuf>,
     },
@@ -148,6 +148,20 @@ pub(crate) fn str_of<'a>(v: &'a Value, k: &str) -> &'a str {
 
 pub(crate) fn http(e: &anyhow::Error) -> Option<&HttpError> {
     e.downcast_ref::<HttpError>()
+}
+
+/// 等 passkey 時這次沒問到：要不要停（純函式）。停 = 再問也一樣：401 / 403，或續期被拒（登入被撤銷、過期）。
+/// 其他都當成一時的（連不上、502 / 503 / 504、讀不懂的回應），等下一輪。以前反過來：後端重啟的 502 會馬上放棄，
+/// 被撤銷的登入卻每 2 秒重試到 10 分鐘結束。
+/// While waiting for a passkey, a round that got no answer: stop or not (pure). Stop = asking again won't help: a 401 /
+/// 403, or a refused renewal (the sign-in was revoked or expired). Everything else is a blip (unreachable, 502 / 503 /
+/// 504, an unreadable answer) and waits for the next round. It used to be the other way round: a 502 during a backend
+/// restart gave up at once, and a revoked sign-in retried every 2 seconds until the 10 minutes ran out.
+pub(crate) fn poll_error_stops(e: &anyhow::Error) -> bool {
+    match http(e) {
+        Some(h) => matches!(h.status, 401 | 403),
+        None => e.downcast_ref::<crate::api::SignInGone>().is_some(),
+    }
 }
 
 pub(crate) fn code_of(e: &anyhow::Error) -> &str {
@@ -538,7 +552,10 @@ fn show_codes(codes: &[String], save: Option<&Path>, username: &str, server: &st
     let today = chrono::Local::now().format("%Y-%m-%d").to_string();
     match write_private(path, &codes_file(codes, username, server, &today)) {
         Ok(()) => {
-            ui::say(Mark::Ok, &format!("Saved them to {} (only you can read it).", path.display()));
+            // Unix：檔案是 0600。Windows 的檔案權限跟著資料夾，Telepy 沒辦法替人保證。
+            // Unix: the file is 0600. On Windows a file takes its folder's permissions, which telepy can't vouch for.
+            let who = if cfg!(unix) { " (only you can read it)" } else { "; it can be read by whoever can read that folder, so keep it in one of your own" };
+            ui::say(Mark::Ok, &format!("Saved them to {}{who}.", path.display()));
             0
         }
         Err(e) => {
@@ -598,6 +615,11 @@ fn totp_add(api: &Api, no_qr: bool, save: Option<&Path>) -> Result<i32> {
     ui::say(Mark::Ok, "The authenticator app is on: signing in to Telepy now asks for a code from it.");
     let codes = recovery_list(&enabled);
     if codes.is_empty() {
+        // 帳號本來就有第二因素（passkey）：復原碼照舊，沒有新的可以存。/ The account had a factor already (a passkey):
+        // its recovery codes stay, so there is nothing new to save.
+        if let Some(path) = save {
+            ui::say(Mark::Warn, &format!("Your recovery codes are the ones you already have, so nothing was written to {}. For a new set saved to a file: telepy mfa recovery-codes --save-codes {}", path.display(), path.display()));
+        }
         return Ok(0);
     }
     Ok(show_codes(&codes, save, str_of(&me, "username"), &api.server))
@@ -623,7 +645,8 @@ fn show_setup(secret: &str, uri: &str, no_qr: bool) {
         eprintln!("{say_how}");
         eprintln!("key: {}", grouped(secret).replace(ui::GLUE, " "));
         if let Some(account) = otpauth_account(uri) {
-            eprintln!("account: {account}");
+            // 解過 % 編碼的字（`%1B` 變回 ESC）要再清一次才印。/ Percent-decoded text (`%1B` is ESC again) is cleaned before printing.
+            eprintln!("account: {}", crate::clean::line(&account));
         }
         eprintln!("link: {uri}");
     }
@@ -691,8 +714,9 @@ fn passkey_add(api: &Api, no_qr: bool) -> Result<i32> {
         std::thread::sleep(PASSKEY_POLL);
         let now = match api.get("/api/auth/mfa") {
             Ok(v) => v,
-            // 401 / 403 = 登入沒了或不准：停。網路一時不通：下一輪再問。/ Sign-in gone or refused: stop. A network blip: ask again next round.
-            Err(e) if http(&e).is_some() => return Err(e),
+            // 登入沒了或不准：停。一時不通（網路、後端重啟的 502）：下一輪再問。/ Sign-in gone or refused: stop. A blip
+            // (the network, a 502 while the backend restarts): ask again next round.
+            Err(e) if poll_error_stops(&e) => return Err(e),
             Err(_) => continue,
         };
         if let Some(p) = new_passkey(&now, &before) {
@@ -756,6 +780,18 @@ pub(crate) fn draw_qr(data: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_passkey_wait_stops_for_a_dead_sign_in_and_rides_out_a_restart() {
+        let http_err = |status: u16| anyhow::Error::new(HttpError { status, body: serde_json::json!({"error": "x"}) });
+        assert!(poll_error_stops(&http_err(401)));
+        assert!(poll_error_stops(&http_err(403)));
+        for blip in [502, 503, 504, 500, 429] {
+            assert!(!poll_error_stops(&http_err(blip)), "{blip} is a blip");
+        }
+        assert!(poll_error_stops(&anyhow::Error::new(crate::api::SignInGone("gone".into()))), "a refused renewal");
+        assert!(!poll_error_stops(&anyhow::anyhow!("connection refused")), "unreachable for a moment");
+    }
 
     #[test]
     fn a_qr_code_has_its_quiet_zone_and_finder_patterns_in_both_renderings() {
