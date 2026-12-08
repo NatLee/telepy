@@ -15,7 +15,7 @@ import { useRouter } from "next/navigation";
 import { apiFetch, readJson } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
-import { refreshSignInLook, useAnsweredSignInLook } from "@/hooks/useSignInLook";
+import { refreshSignInLook, refreshSignInLookIfOlder, useAnsweredSignInLook } from "@/hooks/useSignInLook";
 import { canSignUp, clipNote, signUpBody, signUpOutcome, signUpProblems, type RegistrationMode, type SignUpErrors } from "@/lib/registration";
 
 /** 正在問 / 關閉 / 表單 / 問不到 / 建好了 / 等核准。/ Asking, closed, the form, unreachable, created, waiting. */
@@ -38,6 +38,12 @@ export function useRegister() {
     /** 送出時後端說註冊剛被關掉。/ The backend said, on submit, that registration was just closed. */
     const [closedNow, setClosedNow] = useState(false);
     const [done, setDone] = useState<{ kind: "created" | "pending"; username: string } | null>(null);
+
+    // 從登入頁點過來：註冊的狀態再問一次，不拿分頁剛載入時的回答決定給不給表單。
+    // Arriving from the sign-in page: ask for the registration mode again instead of trusting the tab's first answer.
+    useEffect(() => {
+        refreshSignInLookIfOlder(5000);
+    }, []);
 
     useEffect(() => {
         if (isAuthenticated) {

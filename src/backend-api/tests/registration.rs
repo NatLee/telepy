@@ -156,3 +156,94 @@ async fn a_site_that_was_open_stays_open_after_the_upgrade() {
     db::schema::run_data_migrations(&app.state.db.write).await.unwrap();
     assert_eq!(mode(&app).await, "approval");
 }
+
+/// 等核准的帳號從建立那一刻就是停用的，而且帳號、Google 連結、申請是同一個交易：申請寫不進去就什麼都不留
+/// （以前是先建一個啟用的帳號再停用它）。
+/// A waiting account is disabled from the moment it exists, and the account, its Google link and the request are one
+/// transaction: when the request can't be written nothing is left behind (the account used to be created enabled and
+/// then switched off).
+#[tokio::test]
+async fn a_waiting_account_is_never_usable_and_a_failed_request_leaves_nothing() {
+    let app = common::spawn().await;
+    let admin = app.login("root", "pw").await;
+    settings(&app, &admin, json!({"allow_registration": true})).await;
+    let new = db::users::NewUser { username: "gina", password_hash: "!none", email: "gina@gmail.com", first_name: "", last_name: "" };
+    let gina = db::registrations::create_account(&app.state.db, new, "google", Some("g-gina"), "", None).await.unwrap();
+    assert!(!gina.is_active);
+    let r = db::registrations::get(&app.state.db, gina.id).await.unwrap().unwrap();
+    assert_eq!((r.pending(), r.method.as_str(), r.email.as_str()), (true, "google", "gina@gmail.com"));
+    assert!(db::users::social_for(&app.state.db, gina.id, "google").await.unwrap().is_some());
+
+    // 申請寫不進去：帳號也不會留下。/ The request can't be written: no account either.
+    sqlx::query("CREATE TRIGGER no_requests BEFORE INSERT ON telepy_registration BEGIN SELECT RAISE(ABORT, 'no requests today'); END").execute(&app.state.db.write).await.unwrap();
+    let r = sign_up(&app, "eve", "eves-password").await;
+    assert_eq!(r.status, StatusCode::INTERNAL_SERVER_ERROR, "{}", r.text);
+    assert!(db::users::by_username(&app.state.db, "eve").await.unwrap().is_none(), "no account without its request");
+    let claims = GoogleClaims { sub: "g-henry".into(), email: Some("henry@gmail.com".into()), given_name: None, family_name: None, email_verified: Some(true) };
+    assert!(google_sign_in(&app.state, claims, &ClientMeta::default()).await.is_err());
+    assert!(db::users::by_username(&app.state.db, "henry").await.unwrap().is_none());
+    assert!(db::users::social_by_uid(&app.state.db, "google", "g-henry").await.unwrap().is_none(), "no Google link without its account");
+}
+
+/// 管理員用使用者清單的開關直接啟用一個還在等（或被拒絕）的帳號：申請跟著結束。被拒絕的帳號用過之後再停用，
+/// 7 天清理不會把它刪掉；清理也只刪從來沒登入過的。
+/// An administrator enabling a waiting (or declined) account with the user list's switch ends its request. A declined
+/// account that was used and disabled again is not deleted by the 7-day purge, which only takes accounts that never
+/// signed in.
+#[tokio::test]
+async fn enabling_a_sign_up_from_the_user_list_ends_its_request() {
+    let app = common::spawn().await;
+    let admin = app.login("root", "pw").await;
+    settings(&app, &admin, json!({"allow_registration": true})).await;
+    let mut ids = std::collections::HashMap::new();
+    for name in ["alice", "bob", "carl"] {
+        assert_eq!(sign_up(&app, name, "a-long-password").await.status, StatusCode::ACCEPTED);
+        ids.insert(name, db::users::by_username(&app.state.db, name).await.unwrap().unwrap().id);
+    }
+    for name in ["bob", "carl"] {
+        assert_eq!(app.post(&format!("/api/user/registrations/{}/decline", ids[name]), Some(&admin), json!({})).await.status, StatusCode::NO_CONTENT);
+    }
+    let last_event = || async { sqlx::query_scalar::<_, String>("SELECT message FROM telepy_gateway_event WHERE event = 'registration' ORDER BY id DESC LIMIT 1").fetch_one(&app.state.db.read).await.unwrap() };
+
+    // 還在等的：啟用 = 收下申請。/ A waiting one: enabling accepts it.
+    let r = app.post(&format!("/api/user/users/{}", ids["alice"]), Some(&admin), json!({"is_active": true})).await;
+    assert_eq!((r.status, r.json["is_active"].as_bool(), r.json["registration"].is_null()), (StatusCode::OK, Some(true), true), "{}", r.text);
+    assert!(db::registrations::get(&app.state.db, ids["alice"]).await.unwrap().is_none());
+    assert_eq!(app.get("/api/user/registrations", Some(&admin)).await.json["pending"], 0);
+    assert_eq!(last_event().await, "root enabled alice, whose sign-up was waiting for approval");
+    assert_eq!(sign_in(&app, "alice", "a-long-password").await.status, StatusCode::OK);
+    let r = app.post(&format!("/api/user/registrations/{}/approve", ids["alice"]), Some(&admin), json!({})).await;
+    assert_eq!(r.json["code"], "not_pending", "{}", r.text);
+
+    // 被拒絕的：啟用、用過、再停用，過了 7 天也還在。/ A declined one: enabled, used, disabled again, and still there after 7 days.
+    let r = app.post(&format!("/api/user/users/{}", ids["bob"]), Some(&admin), json!({"is_active": true})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(last_event().await, "root enabled bob, whose sign-up had been declined");
+    assert_eq!(sign_in(&app, "bob", "a-long-password").await.status, StatusCode::OK);
+    assert_eq!(app.post(&format!("/api/user/users/{}", ids["bob"]), Some(&admin), json!({"is_active": false})).await.status, StatusCode::OK);
+    // 被拒絕、但帳號登入過（例如申請列是後來才出現的舊資料）：清理只收申請，不刪帳號。
+    // Declined, but the account has signed in before: the purge takes the request and leaves the account.
+    sqlx::query("UPDATE auth_user SET last_login = ? WHERE id = ?").bind(telepy_server::util::now_db()).bind(ids["carl"]).execute(&app.state.db.write).await.unwrap();
+    let later = telepy_server::util::db_time(chrono::Utc::now() + chrono::Duration::days(1));
+    assert_eq!(db::registrations::purge_declined(&app.state.db, &later).await.unwrap(), 0);
+    for name in ["bob", "carl"] {
+        assert!(db::users::by_username(&app.state.db, name).await.unwrap().is_some(), "{name} is kept");
+        assert!(db::registrations::get(&app.state.db, ids[name]).await.unwrap().is_none());
+    }
+}
+
+/// 「這個名稱有人用了」也有上限：同一個來源一小時 30 次，之後跟註冊太多次一樣是 429。
+/// "This name is taken" is capped as well: 30 an hour from one source, then the same 429 as too many sign-ups.
+#[tokio::test]
+async fn asking_which_names_are_taken_is_capped_too() {
+    let app = common::spawn().await;
+    let admin = app.login("root", "pw").await;
+    settings(&app, &admin, json!({"allow_registration": true})).await;
+    for i in 0..30 {
+        let r = sign_up(&app, "root", "a-long-password").await;
+        assert!(r.json["username"].is_array(), "#{i}: {}", r.text);
+    }
+    let r = sign_up(&app, "root", "a-long-password").await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::TOO_MANY_REQUESTS, Some("too_many_signups")), "{}", r.text);
+    assert!(r.json["retry_after"].as_u64().is_some_and(|s| s > 0), "{}", r.text);
+}

@@ -617,6 +617,18 @@ async fn update_user(State(state): State<AppState>, AuthUser(me): AuthUser, Path
     // 重新啟用：他的金鑰回到清單上的裝置（同步馬上跑）。/ Re-enabled: their keys go back onto the listed devices.
     if is_active == Some(true) && !target.is_active {
         crate::access_recheck::kick_device_keys(&state, id).await?;
+        // 這個帳號是自己註冊、還在等或被拒絕的：直接啟用就是收下這筆申請，申請列一起結束（否則清單還說它在等；被拒絕的
+        // 用過再停用，7 天清理會把整個帳號刪掉）。
+        // A sign-up that was still waiting, or declined: enabling it directly accepts it, so the request ends too
+        // (left behind, the list kept saying it waits, and a declined one that was used and disabled again lost the
+        // whole account to the 7-day purge).
+        if let Some(was) = db::registrations::forget(&state.db, id).await? {
+            let was = if was == "pending" { "was waiting for approval" } else { "had been declined" };
+            state.gateway.event("registration", None, None, None, format!("{} enabled {}, whose sign-up {was}", me.username, target.username)).await;
+            state.webhooks.emit(
+                crate::webhooks::Event::new(crate::webhooks::Kind::UserCreated).data(json!({ "user": target.username, "via": "registration", "by": me.username })).link("/tunnels/admin/users"),
+            );
+        }
     }
     // 他的個人群組分享跟著帳號暫停 / 恢復。/ Their personal groups' shares pause / resume with the account.
     if is_active.is_some_and(|a| a != target.is_active) {
@@ -630,6 +642,9 @@ async fn update_user(State(state): State<AppState>, AuthUser(me): AuthUser, Path
     let lang = db::users::settings_for(&state.db, id).await?.and_then(|s| s.language);
     let mfa_enabled = super::mfa::factors(&state, id).await?.any();
     let mut out = managed_user_json(&target, lang.as_deref(), mfa_enabled, state.config.tz_offset_minutes);
+    // 跟清單同一個欄位：啟用一個還在等的帳號之後是 null，那一列才不會還寫著「等待核准」。
+    // The list's own field: null once a waiting account was enabled, so its row stops saying "waiting for approval".
+    out["registration"] = json!(db::registrations::get(&state.db, id).await?.map(|r| r.status));
     if let Some(d) = disabled {
         out["disabled"] = d.json();
         let what = format!(

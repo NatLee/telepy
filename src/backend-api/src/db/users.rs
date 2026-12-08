@@ -155,12 +155,25 @@ pub struct NewUser<'a> {
 /// superuser/staff。/ Create a user; the first user becomes superuser+staff (Django signal parity).
 pub async fn create(db: &Db, new: NewUser<'_>) -> sqlx::Result<User> {
     let mut tx = db.write.begin().await?;
+    let (id, _) = insert(&mut tx, &new, true).await?;
+    tx.commit().await?;
+    Ok(by_id(db, id).await?.expect("user just inserted"))
+}
+
+/// 在呼叫端的交易裡新增帳號，回傳 (id, 是不是第一位)。`active` = false 是等管理員核准的註冊（`db::registrations::create_account`）：
+/// 帳號從第一刻就是停用的，不是先啟用再停用——中間那一步失敗會留下一個繞過核准的可用帳號。第一位使用者不管怎樣都啟用
+/// （總得有人是管理員）。
+/// Insert an account inside the caller's transaction; returns (id, whether it is the first). `active` = false is a
+/// sign-up waiting for an administrator (`db::registrations::create_account`): the account is disabled from its first
+/// moment instead of being enabled and then switched off, where a failure in between left a usable account that had
+/// skipped approval. The first user is active whatever is asked (somebody has to be the administrator).
+pub(crate) async fn insert(tx: &mut sqlx::SqliteConnection, new: &NewUser<'_>, active: bool) -> sqlx::Result<(i64, bool)> {
     let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_user").fetch_one(&mut *tx).await?;
     let first = existing == 0;
     let now = now_db();
     let id = sqlx::query(
         "INSERT INTO auth_user (password, last_login, is_superuser, username, last_name, email, is_staff, is_active, date_joined, first_name) \
-         VALUES (?, NULL, ?, ?, ?, ?, ?, 1, ?, ?)",
+         VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(new.password_hash)
     .bind(first)
@@ -168,13 +181,13 @@ pub async fn create(db: &Db, new: NewUser<'_>) -> sqlx::Result<User> {
     .bind(new.last_name)
     .bind(new.email)
     .bind(first)
+    .bind(first || active)
     .bind(&now)
     .bind(new.first_name)
     .execute(&mut *tx)
     .await?
     .last_insert_rowid();
-    tx.commit().await?;
-    Ok(by_id(db, id).await?.expect("user just inserted"))
+    Ok((id, first))
 }
 
 pub async fn touch_last_login(db: &Db, id: i64) -> sqlx::Result<()> {

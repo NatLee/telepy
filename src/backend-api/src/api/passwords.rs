@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{body_object, AppJson};
-use super::admin_cli::{self, Caller};
+use super::admin_cli;
 use crate::auth::extractor::{CurrentSession, Delegated};
 use crate::auth::password::{check_password, make_password};
 use crate::auth::AuthUser;
@@ -315,10 +315,12 @@ async fn admin_only(me: &User) -> ApiResult<()> {
     }
 }
 
-/// 管理員要改別人的密碼之前：對象存在、不是自己、密碼歸 Telepy 管，管理員本人再驗一次。
-/// Before an admin changes someone's password: the account exists, isn't yours, its password is Telepy's to set,
-/// and the admin confirms it's them.
-async fn admin_target(state: &AppState, me: &User, caller: Caller, id: i64, headers: &HeaderMap, body: &Value) -> ApiResult<User> {
+/// 管理員要改別人的密碼之前：對象存在、不是自己、密碼歸 Telepy 管。管理員本人的確認（`Caller::confirm`）由呼叫端在
+/// 請求自己的檢查都過了之後做：CLI 的每個碼只能用一次，一個不合規則的臨時密碼不該白白用掉一個。
+/// Before an admin changes someone's password: the account exists, isn't yours, and its password is Telepy's to set.
+/// The admin's own confirmation (`Caller::confirm`) is the caller's last step, after the request's own checks: a code
+/// from the CLI works once, and a temporary password that breaks a rule shouldn't use one up.
+async fn admin_target(state: &AppState, me: &User, id: i64) -> ApiResult<User> {
     admin_only(me).await?;
     let target = db::users::person_by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
     if target.id == me.id {
@@ -327,7 +329,6 @@ async fn admin_target(state: &AppState, me: &User, caller: Caller, id: i64, head
     if let Some((kind, provider)) = managed_by(state, &target).await? {
         return Err(managed_error(kind, &provider));
     }
-    caller.confirm(state, headers, me, body, true).await?;
     Ok(target)
 }
 
@@ -393,7 +394,8 @@ async fn admin_link_create(
         },
     };
     let sign_out = optional_bool(&body, "sign_out", true)?;
-    let target = admin_target(&state, &me, caller, id, &headers, &body).await?;
+    let target = admin_target(&state, &me, id).await?;
+    caller.confirm(&state, &headers, &me, &body, true).await?;
     let issued = issue_link(&state, &target, Some(&me), secs, sign_out).await?;
     let base = crate::oauth::issuer(state.config.public_base().as_deref(), &headers);
     Ok((StatusCode::CREATED, Json(issued.json(Some(&base)))))
@@ -481,10 +483,11 @@ async fn admin_temporary(
     let caller = admin_cli::guard(&state, &delegated).await?;
     let body = body_object(&body);
     let password = required_str(&body, "password")?;
-    let target = admin_target(&state, &me, caller, id, &headers, &body).await?;
+    let target = admin_target(&state, &me, id).await?;
     if let Some(p) = password_rules::problem(&password, &target.username, None) {
         return Err(rule_error(p));
     }
+    caller.confirm(&state, &headers, &me, &body, true).await?;
     let r = set_temporary(&state, &target, Some(&me), password).await?;
     Ok(Json(json!({ "signed_out": r.0, "factors_removed": r.1 })))
 }
@@ -525,7 +528,13 @@ pub fn parse_link_lifetime(s: &str) -> Option<i64> {
 /// `telepy-server reset-password`：印出連結，或 `--temporary` 設臨時密碼。回傳結束碼。
 /// `telepy-server reset-password`: print a link, or set a temporary password with `--temporary`. Returns the exit code.
 pub async fn reset_command(state: &AppState, username: &str, expires: &str, sign_out: bool, temporary: bool) -> anyhow::Result<i32> {
-    let Some(user) = db::users::by_username(&state.db, username).await? else {
+    // 只認人的帳號：通道 token 背後那個看不見的身分不是拿來登入的。/ People only: the hidden identity behind a tunnel
+    // token is not an account anyone signs in to.
+    let user = match db::users::by_username(&state.db, username).await? {
+        Some(u) => db::users::person_by_id(&state.db, u.id).await?,
+        None => None,
+    };
+    let Some(user) = user else {
         eprintln!("No account named {username:?}.");
         return Ok(1);
     };

@@ -31,7 +31,7 @@ import { dropPushHere } from "@/hooks/usePush";
 import { useI18n } from "./i18n";
 import { useToast } from "@/components/ui/Toast";
 import { isAuthorizePath, loginPathFor } from "./oauthFlow";
-import { accessTokenExpiring, refreshDelayMs, RETRY_DELAY_MS } from "./session";
+import { accessTokenExpiring, refreshDelayMs, RETRY_DELAY_MS, staysWhenSignedOut } from "./session";
 import { resetTerminalSchemes } from "@/hooks/useTerminalSchemes";
 import { resetNotifyPrefs } from "@/hooks/useNotifyPrefs";
 const AuthContext = createContext<AuthContextType>({
@@ -265,6 +265,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setAccessToken(null);
         setUser(null);
         if (!atProvider) {
+            // 設定連結頁、註冊頁不用登入：舊登入失效時留在原地（沒有指定 next 才是「失效」；換帳號有 next）。
+            // The link page and the sign-up page need no sign-in: stay there when an old one died (no `next` = it died;
+            // switching account passes one).
+            if (!next && staysWhenSignedOut(window.location.pathname)) return;
             router.push(loginPathFor(next));
             return;
         }
