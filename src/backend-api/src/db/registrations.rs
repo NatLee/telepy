@@ -111,6 +111,15 @@ pub async fn decline(db: &Db, user_id: i64, by: i64, reason: &str) -> sqlx::Resu
         == 1)
 }
 
+/// 申請帶著申請人的來源位址（個資）。等超過保留期（90 天，`db::retention`）還沒人處理的申請留著，位址清掉——
+/// 其他帶位址的紀錄都只留這麼久，一筆沒人理的申請不該是例外。回傳清了幾筆。
+/// A request carries where it came from (personal data). One still undecided after the retention period (90 days,
+/// `db::retention`) stays, without its address: every other record with an address is kept that long, and a request
+/// nobody got to should not be the exception. Returns how many were cleared.
+pub async fn forget_addresses(db: &Db, cutoff: &str) -> sqlx::Result<u64> {
+    Ok(sqlx::query(&format!("UPDATE {T} SET ip = NULL WHERE ip IS NOT NULL AND requested_at < ?")).bind(cutoff).execute(&db.write).await?.rows_affected())
+}
+
 /// 刪掉拒絕超過 7 天的帳號（還停用著的才刪；被管理員另外啟用的只刪申請列）。回傳刪了幾個帳號。
 /// Delete accounts declined more than 7 days ago (only while still disabled; an account an admin enabled anyway just
 /// loses the request row). Returns how many accounts went.

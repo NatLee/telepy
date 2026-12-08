@@ -99,7 +99,7 @@ Telepy doesn't email anyone when a request is decided. Until then, signing in wi
 
 ### Approving and declining
 
-Requests wait at the top of **Users & access → Users** under **Waiting for approval**, newest first: the name, password or Google, the email, the note, when they asked and from which address. The sidebar counts them, and every administrator gets a notice when a new one arrives. For a chat channel, subscribe a site webhook to **Sign-up waiting for approval** (see [**Webhooks**](./webhooks.md)).
+Requests wait at the top of **Users & access → Users** under **Waiting for approval**, newest first: the name, password or Google, the email, the note, when they asked and from which address. A request nobody has decided after 90 days stays in the list without its address: Telepy keeps addresses for 90 days, here as in the sign-in history. The sidebar counts them, and every administrator gets a notice when a new one arrives. For a chat channel, subscribe a site webhook to **Sign-up waiting for approval** (see [**Webhooks**](./webhooks.md)).
 
 ![Waiting for approval: two requests with their notes, and a declined one folded below](images/en/accounts-queue.png)
 

@@ -120,16 +120,24 @@ pub async fn disable_totp(db: &Db, user_id: i64) -> sqlx::Result<()> {
 /// 管理員重設：TOTP、passkey、復原碼全部清掉（WebAuthn user handle 保留）。/ Admin reset of every factor.
 pub async fn reset(db: &Db, user_id: i64) -> sqlx::Result<()> {
     let mut tx = db.write.begin().await?;
+    reset_on(&mut tx, user_id).await?;
+    tx.commit().await
+}
+
+/// 同一件事，在呼叫端的交易裡（臨時密碼：密碼、第二因素、待辦一起寫，`db::passwords::set_temporary_password`）。
+/// The same inside the caller's transaction (a temporary password writes the password, the factors and its to-do
+/// together, `db::passwords::set_temporary_password`).
+pub(crate) async fn reset_on(conn: &mut sqlx::SqliteConnection, user_id: i64) -> sqlx::Result<()> {
     sqlx::query(&format!(
         "UPDATE {M} SET totp_secret = NULL, totp_pending_secret = NULL, totp_enabled_at = NULL, totp_last_step = NULL, updated_at = ? WHERE user_id = ?"
     ))
     .bind(now_db())
     .bind(user_id)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
-    sqlx::query(&format!("DELETE FROM {P} WHERE user_id = ?")).bind(user_id).execute(&mut *tx).await?;
-    sqlx::query(&format!("DELETE FROM {R} WHERE user_id = ?")).bind(user_id).execute(&mut *tx).await?;
-    tx.commit().await
+    sqlx::query(&format!("DELETE FROM {P} WHERE user_id = ?")).bind(user_id).execute(&mut *conn).await?;
+    sqlx::query(&format!("DELETE FROM {R} WHERE user_id = ?")).bind(user_id).execute(&mut *conn).await?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------- passkeys

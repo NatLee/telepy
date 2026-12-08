@@ -215,10 +215,9 @@ async fn change_password(
         }
     }
     let first = !has_password(&user);
-    db::users::set_password(&state.db, user.id, &hash(new).await?).await?;
-    // 舊的重設連結不再需要；臨時密碼的「先換密碼」完成。/ Older reset links are moot; the temporary password is replaced.
-    db::passwords::revoke_links(&state.db, user.id).await?;
-    if db::passwords::clear_pending(&state.db, user.id, true, false).await? {
+    // 舊的重設連結不再需要；臨時密碼的「先換密碼」完成（跟密碼同一個交易）。
+    // Older reset links are moot; the temporary password is replaced (one transaction with the password).
+    if db::passwords::change_password(&state.db, user.id, &hash(new).await?).await? {
         invalidate(&state);
     }
     let signed_out = if sign_out_others { crate::auth::sessions::revoke_all(&state, user.id, sid, "user").await? } else { 0 };
@@ -321,12 +320,12 @@ async fn link_redeem(State(state): State<AppState>, AppJson(body): AppJson<Value
         return Err(managed_error(kind, &provider));
     }
     let hashed = hash(password).await?;
-    if !db::passwords::use_link(&state.db, link.id).await? {
-        return Err(code_error(StatusCode::BAD_REQUEST, "link_used", "This link has been used already. Ask your administrator for a new one."));
-    }
-    db::users::set_password(&state.db, user.id, &hashed).await?;
-    if db::passwords::clear_pending(&state.db, user.id, true, false).await? {
-        invalidate(&state);
+    // 連結用掉與密碼寫入是同一個交易：不會有「連結沒了、密碼卻沒換」。
+    // Using the link up and writing the password are one transaction: never a spent link with the old password.
+    match db::passwords::redeem_link(&state.db, link.id, user.id, &hashed).await? {
+        None => return Err(code_error(StatusCode::BAD_REQUEST, "link_used", "This link has been used already. Ask your administrator for a new one.")),
+        Some(true) => invalidate(&state),
+        Some(false) => {}
     }
     let signed_out = crate::auth::sessions::revoke_all(&state, user.id, None, "user").await?;
     let tail = if signed_out > 0 { format!(", signing out {}", plural(signed_out, "browser", "browsers")) } else { String::new() };
@@ -528,11 +527,11 @@ async fn admin_temporary(
 /// 臨時密碼（網頁與伺服器指令共用），回傳 (登出幾個, 有沒有移除第二因素)。/ Shared with the server command.
 pub async fn set_temporary(state: &AppState, target: &User, by: Option<&User>, password: String) -> ApiResult<(usize, bool)> {
     let had_factor = super::mfa::factors(state, target.id).await?.any();
-    db::users::set_password(&state.db, target.id, &hash(password).await?).await?;
-    db::mfa::reset(&state.db, target.id).await?;
+    // 密碼、第二因素、連結與待辦一起寫：不會有一組沒有「一定要換」也沒有期限的臨時密碼。
+    // The password, the factors, the links and the to-do are written together: never a temporary password without
+    // "must be replaced" and an end date.
+    db::passwords::set_temporary_password(&state.db, target.id, &hash(password).await?, had_factor, by.map(|u| u.id)).await?;
     state.mfa.clear_failures(target.id);
-    db::passwords::revoke_links(&state.db, target.id).await?;
-    db::passwords::set_pending(&state.db, target.id, Pending { must_change_password: true, reenroll_factor: had_factor }, by.map(|u| u.id)).await?;
     invalidate(state);
     let signed_out = crate::auth::sessions::revoke_all(state, target.id, None, "admin").await?;
     let who = by.map(|u| u.username.as_str()).unwrap_or("telepy-server");

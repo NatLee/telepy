@@ -199,12 +199,12 @@ pub async fn touch_last_login(db: &Db, id: i64) -> sqlx::Result<()> {
     Ok(())
 }
 
-pub async fn set_password(db: &Db, id: i64, password_hash: &str) -> sqlx::Result<()> {
-    sqlx::query("UPDATE auth_user SET password = ? WHERE id = ?")
-        .bind(password_hash)
-        .bind(id)
-        .execute(&db.write)
-        .await?;
+/// 寫密碼，只能在呼叫端的交易裡：密碼從來不單獨寫，連結與待辦跟它一起（`db::passwords` 的 `redeem_link` /
+/// `change_password` / `set_temporary_password`）。
+/// Write the password, only inside the caller's transaction: a password is never written by itself, its links and
+/// to-do go with it (`db::passwords`: `redeem_link` / `change_password` / `set_temporary_password`).
+pub(crate) async fn set_password_on(conn: &mut sqlx::SqliteConnection, id: i64, password_hash: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE auth_user SET password = ? WHERE id = ?").bind(password_hash).bind(id).execute(&mut *conn).await?;
     Ok(())
 }
 
