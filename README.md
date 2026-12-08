@@ -37,6 +37,7 @@ No port forwarding, no VPN, no public IP. The device only needs to reach the int
 - **Command rules.** Block a command, hold it for approval, or just show a reminder. Works in the web terminal and for MCP agents alike, and turns `rm -rf /` from a typo into a meeting.
 - **Live sessions.** See who is connected where, watch a terminal live, hand over the keyboard, or end a session.
 - **Single sign-on.** Okta, Microsoft Entra ID, Keycloak or any other OpenID Connect provider, whose groups can decide who gets in and with which roles. SCIM creates and switches off accounts for you.
+- **Accounts.** Create people's accounts with a one-time setup link, a Google invite or a temporary password, with their roles and groups chosen up front. Registration can be closed, open, or wait for your approval. Someone locked out gets a reset link, or a temporary password that works for 7 days.
 - **Sign-in security.** Passkeys, authenticator apps, an extra check before sensitive devices, a pause after too many wrong passwords, and an alert when your account signs in somewhere new.
 - **Notifications.** Per event, in the app, as push notifications even while Telepy is closed, and out to Slack, Discord, Teams, Telegram, ntfy or your own webhook.
 - **Audit.** Tamper-evident logs, terminal recordings and sign-in history. "I didn't touch anything" is now something you can actually check.
@@ -77,6 +78,10 @@ No port forwarding, no VPN, no public IP. The device only needs to reach the int
   <tr>
     <td><img src="./docs/screenshots/en/sheet.png" alt="Command Sheet"><br><sub><b>Command Sheet</b>: what the telepy CLI does across many devices, filled in with yours.</sub></td>
     <td><img src="./docs/screenshots/en/tunnel.png" alt="Tunnel page"><br><sub><b>Tunnel page</b>: everything about one device, from its state to the ways in.</sub></td>
+  </tr>
+  <tr>
+    <td><img src="./docs/screenshots/en/users.png" alt="Users and sign-ups waiting for approval"><br><sub><b>Users</b>: everyone's account, and the sign-ups waiting for your yes or no.</sub></td>
+    <td><img src="./docs/screenshots/en/newuser.png" alt="New user dialog"><br><sub><b>New user</b>: a setup link, Google or a temporary password, with roles and groups.</sub></td>
   </tr>
 </table>
 

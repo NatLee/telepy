@@ -9962,7 +9962,7 @@ export const ja: Record<TranslationKey, string> = {
     "password.info.cmp.handOverTemp": "変更が必要なパスワード",
     "password.info.cmp.until": "有効期限",
     "password.info.cmp.untilLink": "1 時間〜7 日、または最初に使うまで",
-    "password.info.cmp.untilTemp": "相手が自分のパスワードに変えるまで",
+    "password.info.cmp.untilTemp": "{days} 日、または相手が自分のパスワードに変えるまで",
     "password.info.cmp.signOut": "サインアウト",
     "password.info.cmp.signOutLink": "すぐに（オフにもできる）",
     "password.info.cmp.signOutTemp": "必ず、すべてのブラウザで",

@@ -9962,7 +9962,7 @@ export const zhTW: Record<TranslationKey, string> = {
     "password.info.cmp.handOverTemp": "一組對方必須換掉的密碼",
     "password.info.cmp.until": "有效到",
     "password.info.cmp.untilLink": "1 小時到 7 天，或第一次使用",
-    "password.info.cmp.untilTemp": "對方換成自己的密碼",
+    "password.info.cmp.untilTemp": "{days} 天，或對方換成自己的密碼",
     "password.info.cmp.signOut": "登出對方",
     "password.info.cmp.signOutLink": "立刻，除非你關掉",
     "password.info.cmp.signOutTemp": "一律，所有瀏覽器",

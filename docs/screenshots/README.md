@@ -2,7 +2,7 @@
 
 <p align="center"><b>English</b> | <a href="./README.zh-TW.md">繁體中文</a> | <a href="./README.ja.md">日本語</a></p>
 
-Each README shows the same fifteen screens, taken with the interface in that README's language. There is one folder per language here, and the file names are the same in all three.
+Each README shows the same seventeen screens, taken with the interface in that README's language. There is one folder per language here, and the file names are the same in all three.
 
 | File            | Screen                                                                 |
 | --------------- | ---------------------------------------------------------------------- |
@@ -21,6 +21,8 @@ Each README shows the same fifteen screens, taken with the interface in that REA
 | `activity.png`  | Agent activity (MCP tool calls)                                        |
 | `sheet.png`     | Command Sheet: the Many devices topic, telepy way, filled in for `web-01` |
 | `tunnel.png`    | The tunnel page of `office-gw`, Overview                               |
+| `users.png`     | Users & access → Users, with two sign-ups waiting for approval         |
+| `newuser.png`   | The New user dialog, with the setup link chosen                        |
 
 ## How they are made
 
@@ -30,6 +32,8 @@ Nothing on them is real data. They come from a throwaway demo:
 - Nine Debian containers playing devices, each added with the real one-command join.
 - A small office network of containers with real vendor MAC prefixes, scanned through `office-gw`.
 - Users, labels, groups, shares, rules, snippets, tokens, MCP calls and terminal sessions, all created through the API, MCP and the terminal, the same way a person would.
+
+The two account screens (`users.png`, `newuser.png`) need people and no devices, so they come from a smaller copy of the same demo: a Telepy server by itself, with the same made-up people signing up and being let in through the API.
 
 The addresses come from the ranges reserved for documentation: `203.0.113.x` for devices, `198.51.100.x` for visitors, and `telepy.example.com` for the server. Each device reports made-up memory, uptime and load, so the device health isn't just the demo machine's. The disk numbers on Server health are real, though. We didn't have the heart to fake those.
 

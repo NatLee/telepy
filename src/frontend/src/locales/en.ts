@@ -9980,7 +9980,7 @@ export const en = {
     "password.info.cmp.handOverTemp": "A password they must replace",
     "password.info.cmp.until": "Works until",
     "password.info.cmp.untilLink": "1 hour to 7 days, or its first use",
-    "password.info.cmp.untilTemp": "They choose their own",
+    "password.info.cmp.untilTemp": "{days} days, or until they choose their own",
     "password.info.cmp.signOut": "Signs them out",
     "password.info.cmp.signOutLink": "Right away, unless you turn it off",
     "password.info.cmp.signOutTemp": "Always, everywhere",

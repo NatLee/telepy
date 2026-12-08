@@ -37,6 +37,7 @@ Telepy 是自架的網頁主控台，專門對付那些你連不進去的機器�
 - **指令規則**：擋下指令、要求核准，或只是提醒一下。網頁終端機與 MCP agent 一體適用，讓 `rm -rf /` 從一次手滑，變成一場會議。
 - **即時連線**：看誰連在哪台裝置，即時觀看終端機、交出鍵盤，或直接結束連線。
 - **單一登入**：Okta、Microsoft Entra ID、Keycloak 或任何 OpenID Connect 服務，還能由它的群組決定誰進得來、拿什麼角色。帳號的建立與停用可以交給 SCIM。
+- **帳號**：替別人建立帳號，第一次登入用一次性的設定連結、Google 邀請或臨時密碼，角色與群組一開始就選好。註冊可以關閉、開放，或等你核准。有人進不來時，給他一條重設連結，或一組只能用 7 天的臨時密碼。
 - **登入安全**：通行金鑰、驗證器 app、連敏感裝置前再確認一次身分，密碼錯太多次會暫停一陣子，帳號在新地方登入時也會通知你。
 - **通知**：每種事件都能分開設定，在網頁裡、Telepy 關著也收得到推播，或送到 Slack、Discord、Teams、Telegram、ntfy 與你自己的 webhook。
 - **稽核**：防竄改的日誌、終端機錄影與登入紀錄。「我什麼都沒動」這句話，終於可以查證了。
@@ -77,6 +78,10 @@ Telepy 是自架的網頁主控台，專門對付那些你連不進去的機器�
   <tr>
     <td><img src="./docs/screenshots/zh-TW/sheet.png" alt="指令速查"><br><sub><b>指令速查</b>：telepy 命令列一次操作多台裝置，範例填好你自己的裝置。</sub></td>
     <td><img src="./docs/screenshots/zh-TW/tunnel.png" alt="通道頁"><br><sub><b>通道頁</b>：一台裝置的狀態、連進去的方式，其他東西也都在這一頁。</sub></td>
+  </tr>
+  <tr>
+    <td><img src="./docs/screenshots/zh-TW/users.png" alt="使用者與等待核准的註冊申請"><br><sub><b>使用者</b>：所有人的帳號，還有等你點頭或拒絕的註冊申請。</sub></td>
+    <td><img src="./docs/screenshots/zh-TW/newuser.png" alt="新增使用者"><br><sub><b>新增使用者</b>：設定連結、Google 或臨時密碼，角色與群組一起選。</sub></td>
   </tr>
 </table>
 
