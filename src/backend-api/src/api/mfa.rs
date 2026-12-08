@@ -524,6 +524,14 @@ async fn passkey_rename(State(state): State<AppState>, AuthUser(user): AuthUser,
 #[utoipa::path(delete, path = "/api/auth/passkeys/{id}", tag = "Two-Factor", security(("bearer" = [])), params(("id" = i64, Path)), request_body = super::schemas::ReauthRequest, responses((status = 204, description = "Removed"), (status = 403, description = "reauth_required", body = super::schemas::MfaError), (status = 404, body = super::schemas::ErrorBody)))]
 async fn passkey_delete(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<StatusCode> {
     let row = own_passkey(&state, &user, id).await?;
+    // 只剩這把 passkey 能登入：先加別的方式。/ The last way in: add another one first.
+    if !crate::ways_in::of(&state, &user).await?.after_removing_a_passkey() {
+        return Err(mfa_error(
+            StatusCode::BAD_REQUEST,
+            "last_sign_in_method",
+            "This passkey is your only way to sign in. Set a password or add another passkey first.",
+        ));
+    }
     require_reauth(&state, &headers, &user, body.get("reauth")).await?;
     let had_any = factors(&state, user.id).await?.any();
     db::mfa::passkey_delete(&state.db, row.id).await?;
@@ -532,12 +540,22 @@ async fn passkey_delete(State(state): State<AppState>, AuthUser(user): AuthUser,
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(delete, path = "/api/user/users/{id}/mfa", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), responses((status = 204, description = "Every second factor of the user removed (passkeys, authenticator app, recovery codes)"), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
+#[utoipa::path(delete, path = "/api/user/users/{id}/mfa", tag = "User Management", security(("bearer" = [])), params(("id" = i64, Path, description = "User id")), responses((status = 204, description = "Every second factor of the user removed (passkeys, authenticator app, recovery codes)"), (status = 400, description = "code = last_sign_in_method: their passkeys are their only way in (use a temporary password)", body = super::schemas::MfaError), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn admin_reset(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     if !me.is_superuser {
         return Err(ApiError::forbidden("Permission denied. Only administrators can manage users."));
     }
     let target = db::users::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("User not found."))?;
+    // passkey 是這個人唯一的登入方式：清掉就再也進不來。臨時密碼會一起清掉第二因素，又留一個方式。
+    // Their passkeys are their only way in: clearing them would lock them out. A temporary password clears the
+    // factors too and leaves a way in.
+    if !crate::ways_in::of(&state, &target).await?.after_removing_passkeys() {
+        return Err(mfa_error(
+            StatusCode::BAD_REQUEST,
+            "last_sign_in_method",
+            "Their passkeys are their only way to sign in. Set a temporary password instead: it removes two-step sign-in as well.",
+        ));
+    }
     db::mfa::reset(&state.db, target.id).await?;
     state.mfa.clear_failures(target.id);
     tracing::warn!(admin = %me.username, user = %target.username, "[AUTH][2FA] Second factors reset by an administrator");

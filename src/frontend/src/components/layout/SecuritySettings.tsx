@@ -16,6 +16,8 @@ import { useI18n } from "@/lib/i18n";
 import { useToast } from "@/components/ui/Toast";
 import { passkeySupported } from "@/lib/webauthn";
 import { useSecuritySettings, type PasskeyInfo } from "@/hooks/useSecuritySettings";
+import { useAuth } from "@/lib/auth";
+import { canRemovePasskey } from "@/lib/waysIn";
 
 type Pending = { kind: "removePasskey"; passkey: PasskeyInfo } | { kind: "disableTotp" } | { kind: "regenerate" } | null;
 
@@ -24,6 +26,10 @@ export function SecuritySettings() {
     const { showSuccess } = useToast();
     const { state, actions, reauthDialog } = useSecuritySettings();
     const { status, loadFailed, busy, totpSetup, recoveryCodes } = state;
+    // 最後一個登入方式不給拿掉：passkey 數用這裡的即時清單，其他方式看 profile（`lib/waysIn.ts`）。
+    // The last way in can't be removed: the live passkey list here, the other ways from the profile.
+    const { user } = useAuth();
+    const removable = canRemovePasskey(user?.ways_in && status ? { ...user.ways_in, passkeys: status.passkeys.length } : null);
     const [newName, setNewName] = useState("");
     const [editing, setEditing] = useState<{ id: number; name: string } | null>(null);
     const [totpCode, setTotpCode] = useState("");
@@ -113,8 +119,9 @@ export function SecuritySettings() {
                                                 </button>
                                                 <button
                                                     type="button"
-                                                    className="text-destructive hover:underline inline-flex items-center gap-1 text-xs"
-                                                    disabled={busy}
+                                                    className="text-destructive hover:underline inline-flex items-center gap-1 text-xs disabled:cursor-not-allowed disabled:text-muted-foreground disabled:no-underline"
+                                                    disabled={busy || !removable}
+                                                    title={removable ? undefined : t("security.lastWayPasskey")}
                                                     onClick={() => setPending({ kind: "removePasskey", passkey: p })}
                                                 >
                                                     <Trash2 size={13} /> {t("common.remove")}
@@ -125,6 +132,7 @@ export function SecuritySettings() {
                                 ))}
                             </ul>
                         )}
+                        {!removable && <p className="text-xs leading-relaxed text-muted-foreground">{t("security.lastWayPasskey")}</p>}
                         {supported ? (
                             <form
                                 className="flex gap-2 pt-1"

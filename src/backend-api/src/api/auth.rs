@@ -282,6 +282,8 @@ async fn profile(State(state): State<AppState>, AuthUser(user): AuthUser, d: cra
         // 有沒有可用的密碼（Google / 單一登入 / 只靠 passkey 的帳號沒有）：Security 分頁決定要不要給「改密碼」。
         // Whether the account has a usable password (Google / SSO / passkey-only ones don't): the Security tab's form.
         "has_password": crate::api::passwords::has_password(&user),
+        // 現在能用哪些方式登入（Security 分頁：最後一個方式不給拿掉）。/ The ways in (the Security tab won't offer to remove the last one).
+        "ways_in": crate::ways_in::of(&state, &user).await?.json(),
         "features": features,
         "credential": credential,
     })))

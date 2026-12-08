@@ -396,7 +396,14 @@ async fn linking_unlinking_and_test_sign_ins() {
     let r = post_with(&app, Method::POST, "/api/auth/oidc/redeem", &jar, None, json!({"ticket": ticket})).await;
     assert_eq!(r.json["code"], "sso_expired", "a test ticket never signs in");
 
-    // 刪掉提供者：連結一起走。/ Deleting a provider removes its links.
+    // 刪掉提供者：連結一起走。只靠它登入、還在用的帳號（frank）先擋下來；停用 frank 之後才可以。
+    // Deleting a provider removes its links. An active account that signs in only through it (frank) stops it
+    // first; once frank is disabled it goes through.
+    let r = app.delete(&format!("/api/site/oidc/{id}"), Some(&admin)).await;
+    assert_eq!((r.status, r.json["code"].as_str(), r.json["users"].clone()), (StatusCode::CONFLICT, Some("would_lock_out"), json!(["frank"])), "{}", r.text);
+    let frank = telepy_server::db::users::by_username(&app.state.db, "frank").await.unwrap().unwrap().id;
+    let r = app.post(&format!("/api/user/users/{frank}"), Some(&admin), json!({"is_active": false})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let r = app.delete(&format!("/api/site/oidc/{id}"), Some(&admin)).await;
     assert_eq!((r.status, r.json["providers"].as_array().map(Vec::len)), (StatusCode::OK, Some(0)), "{}", r.text);
     assert_eq!(telepy_server::db::oidc::user_for(&app.state.db, id, "kc-frank").await.unwrap(), None);

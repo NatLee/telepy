@@ -735,10 +735,9 @@ async fn links_json(state: &AppState, me: &User) -> ApiResult<Value> {
         .filter(|p| p.enabled || linked.contains(&p.id))
         .map(|p| json!({ "id": p.id, "slug": p.slug, "name": p.name, "enabled": p.enabled, "linked": linked.contains(&p.id) }))
         .collect();
-    let has_password = !me.password.starts_with('!') && !me.password.is_empty();
-    let google = db::users::social_for(&state.db, me.id, "google").await?.is_some();
-    let passkeys = super::mfa::factors(state, me.id).await?.passkeys;
-    Ok(json!({ "providers": providers, "has_password": has_password, "google": google, "passkeys": passkeys }))
+    // 跟後端的規則（`crate::ways_in`）一樣：Google 只在這台伺服器有 Google 登入時才算。/ Same rule as `crate::ways_in`.
+    let ways = crate::ways_in::of(state, me).await?;
+    Ok(json!({ "providers": providers, "has_password": ways.password, "google": ways.google, "passkeys": ways.passkeys }))
 }
 
 #[utoipa::path(get, path = "/api/auth/oidc/links", tag = "Two-factor", security(("bearer" = [])), responses(
@@ -783,8 +782,7 @@ async fn unlink(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
     if db::oidc::sub_for(&state.db, p.id, me.id).await?.is_none() {
         return Err(ApiError::not_found("This sign-in is not linked to your account."));
     }
-    let passkey = super::mfa::factors(&state, me.id).await?.passkeys > 0;
-    if !db::oidc::other_ways_in(&state.db, &me, passkey, p.id).await? {
+    if !crate::ways_in::of(&state, &me).await?.after_losing_provider(p.id) {
         return Err(sso_error(StatusCode::BAD_REQUEST, "last_sign_in_method", "This is your only way to sign in. Set a password or add a passkey first."));
     }
     super::mfa::require_reauth(&state, &headers, &me, body.get("reauth")).await?;
@@ -794,6 +792,20 @@ async fn unlink(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id):
 }
 
 // ---------------------------------------------------------------- admin
+
+/// 409 `would_lock_out`：哪些帳號會一個登入方式都不剩（最多列 20 個名字，`count` 是全部）。
+/// 409 `would_lock_out`: the accounts that would be left with no way in (up to 20 names; `count` is all of them).
+fn would_lock_out(names: &[String], msg: String) -> ApiError {
+    ApiError::new(StatusCode::CONFLICT, json!({ "error": msg, "code": "would_lock_out", "users": names.iter().take(20).collect::<Vec<_>>(), "count": names.len() }))
+}
+
+fn people(names: &[String]) -> String {
+    match names {
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        _ => format!("{} accounts", names.len()),
+    }
+}
 
 fn provider_json(p: &Provider, base: &str, links: i64, rules: &[&db::oidc::RuleRow], names: &std::collections::HashMap<i64, String>, scim_counts: (i64, i64)) -> Value {
     json!({
@@ -1107,6 +1119,7 @@ async fn admin_create(State(state): State<AppState>, AuthUser(me): AuthUser, hea
 #[utoipa::path(patch, path = "/api/site/oidc/{id}", tag = "Site Settings", security(("bearer" = [])), params(("id" = i64, Path, description = "Provider id")), request_body = super::schemas::OidcProviderRequest, responses(
     (status = 200, description = "Saved; the list again. `client_secret` omitted = kept, empty = removed", body = super::schemas::OidcProviderList),
     (status = 400, description = "Field errors", body = super::schemas::ErrorBody),
+    (status = 409, description = "code = would_lock_out: switching it off leaves these active accounts with no way in (`users`, up to 20; `count`); send `confirm_lock_out: true` to do it anyway", body = Object),
     (status = 403, description = "code = admin_only", body = super::schemas::ErrorBody),
     (status = 404, description = "No such provider", body = super::schemas::ErrorBody)
 ))]
@@ -1114,25 +1127,45 @@ async fn admin_update(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     admin_only(&me)?;
     let old = db::oidc::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("No such sign-in provider."))?;
     let known = group_names(&state).await?;
-    let form = parse_form(&body_object(&body), Some(&old), &known)?;
+    let body = body_object(&body);
+    let form = parse_form(&body, Some(&old), &known)?;
+    // 關掉提供者：只靠它登入的人會進不來。可以（例如提供者出事時），但要明說 `confirm_lock_out: true`。
+    // Switching a provider off locks out people who sign in only through it. Allowed (say the provider is
+    // compromised), but only with an explicit `confirm_lock_out: true`.
+    let mut stranded = Vec::new();
+    if old.enabled && !form.enabled {
+        stranded = crate::ways_in::stranded_by_provider(&state, id).await?;
+        if !stranded.is_empty() && body.get("confirm_lock_out") != Some(&Value::Bool(true)) {
+            return Err(would_lock_out(&stranded, format!("Turning {} off leaves {} with no way to sign in until it is back on.", old.name, people(&stranded))));
+        }
+    }
     db::oidc::update(&state.db, id, &form.row()).await.map_err(slug_taken)?;
     save_secret(&state, id, &form.secret).await?;
     if let Some(rules) = &form.rules {
         db::oidc::set_rules(&state.db, id, rules).await?;
     }
     let what = if old.enabled != form.enabled { if form.enabled { "turned on" } else { "turned off" } } else { "changed" };
-    state.gateway.event("sso_provider", None, None, None, format!("{} {what} the sign-in provider {}", me.username, form.name)).await;
+    let tail = if stranded.is_empty() { String::new() } else { format!("; {} can't sign in until it is back on", people(&stranded)) };
+    state.gateway.event("sso_provider", None, None, None, format!("{} {what} the sign-in provider {}{tail}", me.username, form.name)).await;
     Ok(Json(admin_json(&state, &headers).await?))
 }
 
 #[utoipa::path(delete, path = "/api/site/oidc/{id}", tag = "Site Settings", security(("bearer" = [])), params(("id" = i64, Path, description = "Provider id")), responses(
     (status = 200, description = "Deleted with every account link to it; the list again", body = super::schemas::OidcProviderList),
     (status = 403, description = "code = admin_only", body = super::schemas::ErrorBody),
+    (status = 409, description = "code = would_lock_out: active accounts that sign in only through this provider (`users`, up to 20; `count`); give them another way in or disable them first", body = Object),
     (status = 404, description = "No such provider", body = super::schemas::ErrorBody)
 ))]
 async fn admin_delete(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Json<Value>> {
     admin_only(&me)?;
     let old = db::oidc::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("No such sign-in provider."))?;
+    // 刪掉提供者會一起刪掉連結：只靠它登入的人得先有別的方式（重設連結、臨時密碼），或先停用他們的帳號。
+    // Deleting a provider deletes its links: people who sign in only through it need another way first (a reset
+    // link, a temporary password), or their accounts disabled.
+    let stranded = crate::ways_in::stranded_by_provider(&state, id).await?;
+    if !stranded.is_empty() {
+        return Err(would_lock_out(&stranded, format!("{} would leave {} with no way to sign in. Give them another way first (a reset link or a temporary password under Users), or disable those accounts.", old.name, people(&stranded))));
+    }
     db::oidc::delete(&state.db, id).await?;
     state.gateway.event("sso_provider", None, None, None, format!("{} removed the sign-in provider {} and its account links", me.username, old.name)).await;
     Ok(Json(admin_json(&state, &headers).await?))

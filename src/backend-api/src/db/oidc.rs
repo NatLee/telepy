@@ -2,7 +2,6 @@
 //! OIDC providers and account links (`telepy_oidc_provider`, `social_account` rows with provider `oidc:<id>`).
 
 use super::Db;
-use crate::db::users::User;
 use crate::util::now_db;
 
 const T: &str = "telepy_oidc_provider";
@@ -182,17 +181,6 @@ pub async fn unlink(db: &Db, provider_id: i64, user_id: i64) -> sqlx::Result<u64
 pub async fn linked_ids(db: &Db, user_id: i64) -> sqlx::Result<Vec<i64>> {
     let keys: Vec<String> = sqlx::query_scalar("SELECT provider FROM social_account WHERE user_id = ? AND provider LIKE 'oidc:%'").bind(user_id).fetch_all(&db.read).await?;
     Ok(keys.iter().filter_map(|k| k.strip_prefix("oidc:")?.parse().ok()).collect())
-}
-
-/// 這個人還有沒有別的登入方式（密碼、Google、別的 SSO）——拿掉最後一個會把自己鎖在外面。
-/// Whether this person has another way in (password, Google, another SSO) — removing the last one locks them out.
-/// 有 passkey 也算（passkey 可以免密碼登入）。/ A passkey counts too (it signs in without a password).
-pub async fn other_ways_in(db: &Db, user: &User, has_passkey: bool, except_provider: i64) -> sqlx::Result<bool> {
-    if has_passkey || (!user.password.starts_with('!') && !user.password.is_empty()) {
-        return Ok(true);
-    }
-    let others: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM social_account WHERE user_id = ? AND provider != ?").bind(user.id).bind(link_key(except_provider)).fetch_one(&db.read).await?;
-    Ok(others > 0)
 }
 
 /// 用 email 找既有帳號（不分大小寫；正好一個才算）。/ An existing account by email (case-insensitive; exactly one).

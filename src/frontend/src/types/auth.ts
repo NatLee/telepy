@@ -1,3 +1,4 @@
+import type { WaysIn } from "@/lib/waysIn";
 /** 
  * 認證相關型別 / Authentication types
  * Defines the shapes for user profiles and the authentication context.
@@ -41,6 +42,8 @@ export interface UserProfile {
     /** 帳號有密碼（Google / passkey / 單一登入的帳號可能沒有）；沒有時「安全性」分頁改成「設定密碼」。
      *  The account has a password (Google / passkey / SSO accounts may not); without one the Security tab offers "Set a password". */
     has_password?: boolean;
+    /** 現在能用哪些方式登入（最後一個不給拿掉；`lib/waysIn.ts`）。沒有 = 舊後端。/ The ways in (lib/waysIn.ts); absent = older backend. */
+    ways_in?: WaysIn;
     /** 這個人能用的功能 id（管理員 = 全部；lib/features.ts）。沒有 = 舊後端，當作全部可以。
      *  Feature ids this person may use (all for admins; lib/features.ts). Missing = older backend, treat as all. */
     features?: string[];

@@ -24,6 +24,7 @@ const CODE_KEYS: Record<string, TranslationKey> = {
     mfa_locked: "security.errLocked",
     passkey_failed: "security.errPasskeyFailed",
     passkey_unavailable: "security.errPasskeyUnavailable",
+    last_sign_in_method: "security.lastWayPasskey",
 };
 
 /** 有對應 code 就用字典，否則用後端訊息或 fallback。/ Dictionary text for known codes, else the server text. */
