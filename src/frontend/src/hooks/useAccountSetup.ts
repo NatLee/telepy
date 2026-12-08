@@ -1,9 +1,10 @@
 /**
- * 重設連結頁（`/account-setup#<token>`）的邏輯：秘密在 `#` 後面（不會進伺服器紀錄、代理或 Referer）；讀到就從網址列拿掉
+ * 連結頁（`/account-setup#<token>`；重設連結，或新帳號的設定連結——`check` 的 `purpose` 說是哪一種，只差在文字）的邏輯：秘密在 `#` 後面（不會進伺服器紀錄、代理或 Referer）；讀到就從網址列拿掉
  * （`history.replaceState`），存在這個分頁的 sessionStorage，重新整理也還能用、關掉分頁就沒了。先 `check`（帳號名稱與
  * 期限，或 link_invalid / link_expired / link_used），設好密碼 `redeem`，再到登入頁（帶著帳號名稱與「密碼已設定」）。
  * 已登入的人也能用（可能是另一個帳號）。
- * The reset-link page (`/account-setup#<token>`): the secret sits after `#` (never in a server log, proxy or Referer);
+ * The link page (`/account-setup#<token>`; a reset link, or a new account's setup link — `check` says which in
+ * `purpose`, and only the wording differs): the secret sits after `#` (never in a server log, proxy or Referer);
  * once read it leaves the address bar (`history.replaceState`) and stays in this tab's sessionStorage, so a reload
  * still works and closing the tab forgets it. `check` first (the account name and expiry, or link_invalid /
  * link_expired / link_used), `redeem` with the new password, then the sign-in page (with the name and "password
@@ -21,6 +22,9 @@ import { passwordProblem } from "@/lib/passwordRules";
 const STORE_KEY = "telepy.accountSetupToken";
 
 export type SetupPhase = "checking" | "ready" | "invalid" | "expired" | "used" | "error";
+
+/** 新帳號的設定連結（還沒有密碼）或重設連結；只差在頁面的文字。/ A new account's setup link (no password yet) or a reset link: wording only. */
+export type LinkPurpose = "setup" | "reset";
 
 const LINK_PHASE: Record<string, SetupPhase> = { link_invalid: "invalid", link_expired: "expired", link_used: "used" };
 
@@ -59,6 +63,7 @@ export function useAccountSetup() {
     const [phase, setPhase] = useState<SetupPhase>("checking");
     const [username, setUsername] = useState("");
     const [expiresAt, setExpiresAt] = useState<string | null>(null);
+    const [purpose, setPurpose] = useState<LinkPurpose>("reset");
     const [password, setPassword] = useState("");
     const [confirm, setConfirm] = useState("");
     const [busy, setBusy] = useState(false);
@@ -72,10 +77,12 @@ export function useAccountSetup() {
         setPhase("checking");
         try {
             const res = await apiFetch("/api/auth/password-link/check", { method: "POST", body: JSON.stringify({ token: token.current }) });
-            const data = await readJson<PasswordErrorBody & { username?: string; expires_at?: string }>(res);
+            const data = await readJson<PasswordErrorBody & { username?: string; expires_at?: string; purpose?: string }>(res);
             if (res.ok && data?.username) {
                 setUsername(data.username);
                 setExpiresAt(data.expires_at ?? null);
+                // 舊後端沒有 purpose：當成重設。/ An older backend sends no purpose: treat it as a reset.
+                setPurpose(data.purpose === "setup" ? "setup" : "reset");
                 setPhase("ready");
                 return;
             }
@@ -127,7 +134,7 @@ export function useAccountSetup() {
     };
 
     return {
-        state: { phase, username, expiresAt, password, setPassword, confirm, setConfirm, busy, error, canSubmit },
+        state: { phase, purpose, username, expiresAt, password, setPassword, confirm, setConfirm, busy, error, canSubmit },
         actions: { submit, retry: check },
     };
 }

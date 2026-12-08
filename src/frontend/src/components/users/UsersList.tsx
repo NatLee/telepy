@@ -1,16 +1,16 @@
 "use client";
 
 /**
- * 管理區「使用者」頁的清單與「管理」視窗（以前是網站設定頁的一個分頁）。清單先搜尋 / 篩選全部帳號再分頁
+ * 管理區「使用者」頁：頁首（「新增使用者」）、清單與「管理」視窗（以前是網站設定頁的一個分頁）。清單先搜尋 / 篩選全部帳號再分頁
  * （帳號多了以前只能整頁捲）；視窗是帳號旗標 + 個人設定，變更即時套用。
- * The admin Users page's list and Manage dialog (formerly a tab of the site settings page). Search and filters run
+ * The admin Users page's header ("New user"), list and Manage dialog (formerly a tab of the site settings page). Search and filters run
  * over every account, then the result is paged (the table used to be one long scroll); the dialog holds the
  * account flags + personal settings and applies changes immediately.
  */
 import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
-import { Activity, ArrowRight, BadgeCheck, History, KeySquare, Plug, Search, Shield, ShieldCheck, UserCog, Users } from "lucide-react";
+import { Activity, ArrowRight, BadgeCheck, History, Hourglass, KeySquare, Plug, Search, Shield, ShieldCheck, UserCog, UserPlus, Users, UsersRound } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { useI18n, LOCALE_NATIVE_NAMES, SUPPORTED_LOCALES, type LanguagePreference, type Translate } from "@/lib/i18n";
 import { Modal } from "@/components/ui/Modal";
@@ -39,6 +39,10 @@ import { inMembership, keepVisible, liveFilter, membershipIndex, togglePage, typ
 import { useAccessPage } from "@/hooks/useAccessPage";
 import { BulkPickDialog, MembershipCounts, MembershipFilter, MembershipTab, useChoices, useMembershipWrite, type MembershipKind } from "@/components/users/UserMemberships";
 import { pageSlice } from "@/lib/pagination";
+import { AdminChip } from "@/components/layout/AdminViews";
+import { PageHeader } from "@/components/layout/PageHeader";
+import { CreateUserDialog } from "@/components/users/CreateUserDialog";
+import type { SignInPending } from "@/lib/createUser";
 
 /** 帳號超過這麼多才出現搜尋與篩選。/ Search and filters appear from this many accounts. */
 const CONTROLS_FROM = 7;
@@ -57,6 +61,7 @@ export function UsersList() {
     const [groupFilterRaw, setGroupFilter] = useState<MemberFilter>("any");
     const [selected, setSelected] = useState<Set<number>>(() => new Set());
     const [bulk, setBulk] = useState<{ kind: MembershipKind; op: "add" | "remove" } | null>(null);
+    const [creating, setCreating] = useState(false);
     const listRef = React.useRef<HTMLDivElement>(null);
     const index = useMemo(() => membershipIndex(choices.roles, choices.groups), [choices]);
     const roleNames = useMemo(() => new Map(choices.roles.map((g) => [g.id, g.name])), [choices]);
@@ -85,8 +90,29 @@ export function UsersList() {
     const formatDate = (iso: string | null) =>
         iso ? new Date(iso).toLocaleString(locale) : t("settings.neverLoggedIn");
 
+    // 新帳號建好：清單與角色 / 群組的成員數都重讀。/ A new account: re-read the list and the role / group member counts.
+    const reloadAccess = access.reload;
+    const onCreated = useCallback(() => {
+        void fetchUsers();
+        void reloadAccess();
+    }, [fetchUsers, reloadAccess]);
+
     return (
         <div className="space-y-4">
+            {/* 頁首在這裡：「新增使用者」要用清單的資料。mb-6 跟下一塊的間距會合併。/ The page header lives here ("New user" needs the list). */}
+            <PageHeader
+                className="mb-6"
+                icon={<UsersRound />}
+                title={t("settings.tabUsers")}
+                titleAddon={<AdminChip />}
+                description={t("settings.usersBanner")}
+                actions={
+                    <Button type="button" onClick={() => setCreating(true)}>
+                        <UserPlus size={16} aria-hidden />
+                        {t("createUser.open")}
+                    </Button>
+                }
+            />
             {showControls && (
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                     <div className="relative min-w-0 sm:w-72">
@@ -209,7 +235,25 @@ export function UsersList() {
                                                 <span className={u.is_superuser ? "text-primary" : undefined}>{u.is_superuser ? t("settings.roleAdmin") : t("settings.roleUser")}</span>
                                                 {" · "}
                                                 <span className={u.is_active ? "text-success" : "text-destructive"}>{u.is_active ? t("settings.statusActive") : t("settings.statusInactive")}</span>
-                                                {u.email && <span className="block break-all">{u.email}</span>}
+                                                {u.sign_in_pending && (
+                                                    <>
+                                                        {" · "}
+                                                        <PendingNote pending={u.sign_in_pending} className="inline-flex" />
+                                                    </>
+                                                )}
+                                                {u.email && (
+                                                    // 長 email 在 @ 後面換行，不從網域中間切開（break-all 會把 example.com 切成兩半）。
+                                                    // A long email breaks after the @, not in the middle of the domain (break-all split it anywhere).
+                                                    <span className="block [overflow-wrap:anywhere]">
+                                                        {u.email.split("@")[0]}
+                                                        {u.email.includes("@") && (
+                                                            <>
+                                                                @<wbr />
+                                                                {u.email.slice(u.email.indexOf("@") + 1)}
+                                                            </>
+                                                        )}
+                                                    </span>
+                                                )}
                                             </span>
                                             {access.policy && (
                                                 <span className="mt-0.5 block pl-[2.375rem]">
@@ -240,6 +284,7 @@ export function UsersList() {
                                                 }`}>
                                                 {u.is_active ? t("settings.statusActive") : t("settings.statusInactive")}
                                             </span>
+                                            {u.sign_in_pending && <PendingNote pending={u.sign_in_pending} className="mt-1 flex" />}
                                         </td>
                                         <td className="whitespace-nowrap px-4 py-3 text-muted-foreground hidden md:table-cell">{formatDate(u.last_login)}</td>
                                         <td className="px-4 py-3 text-right">
@@ -296,6 +341,19 @@ export function UsersList() {
             )}
             {write.dialog}
 
+            {creating && (
+                <CreateUserDialog
+                    users={users}
+                    choices={{ roles: choices.roles, groups: choices.groups, state: access.policy ? "ready" : access.loading ? "loading" : "failed" }}
+                    onClose={() => setCreating(false)}
+                    onCreated={onCreated}
+                    onManage={(u) => {
+                        setCreating(false);
+                        setEditing(u);
+                    }}
+                />
+            )}
+
             {editingUser && (
                 <UserEditModal
                     user={editingUser}
@@ -309,6 +367,24 @@ export function UsersList() {
                 />
             )}
         </div>
+    );
+}
+
+/**
+ * 管理員建的帳號還在等第一次登入：一行安靜的小字（Google 邀請的 email 在 title）。/ An admin-made account still waiting
+ * for its first sign-in: one quiet line (a Google invite's email in the title).
+ */
+function PendingNote({ pending, className }: { pending: NonNullable<SignInPending>; className?: string }) {
+    const { t } = useI18n();
+    const google = pending.kind === "google";
+    return (
+        <span
+            className={`items-center gap-1 whitespace-nowrap text-xs text-muted-foreground ${className ?? ""}`}
+            title={google ? t("createUser.pending.googleTitle", { email: pending.email }) : t("createUser.pending.linkTitle")}
+        >
+            <Hourglass size={12} className="shrink-0" aria-hidden />
+            {google ? t("createUser.pending.google") : t("createUser.pending.link")}
+        </span>
     );
 }
 
@@ -484,7 +560,7 @@ function UserEditModal({
             {tab === "security" && (
                 <div className="space-y-6">
                     {/* 密碼：重設連結 / 臨時密碼；兩步驟被重設後重新讀一次狀態。/ Password: reset link or temporary password; re-read after a two-step reset. */}
-                    <UserPasswordSection key={String(!!user.mfa_enabled)} userId={user.id} username={user.username} isSelf={isSelf} onChanged={onPasswordChanged} onState={onPasswordState} />
+                    <UserPasswordSection key={String(!!user.mfa_enabled)} userId={user.id} username={user.username} isSelf={isSelf} onChanged={onPasswordChanged} onState={onPasswordState} firstSignIn={user.sign_in_pending} />
 
                     {/* 兩步驟驗證（使用者遺失 passkey / 手機時由管理員重設）/ Two-step verification reset */}
                     <div className="space-y-2">

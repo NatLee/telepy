@@ -99,6 +99,9 @@ export const EVENT_KINDS: Record<string, EventKind> = {
     password_link: { key: "logs.event.password_link", tone: "outline", category: "change" },
     // 管理員設了臨時密碼：兩步驟一起被移除，值得多看一眼。/ An admin set a temporary password: two-step went with it.
     password_temporary: { key: "logs.event.password_temporary", tone: "warning", category: "change" },
+    // 管理員（或 telepy-server create-user）建了帳號；Google 邀請在第一次登入時連上。/ An account was created; a Google invite was linked.
+    user_created: { key: "logs.event.user_created", tone: "outline", category: "change" },
+    google_link: { key: "logs.event.google_link", tone: "outline", category: "change" },
     sso_provider: { key: "logs.event.sso_provider", tone: "outline", category: "change" },
     sso_link: { key: "logs.event.sso_link", tone: "outline", category: "change" },
     sso_role: { key: "logs.event.sso_role", tone: "outline", category: "change" },

@@ -8,6 +8,7 @@ import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
 import type { LanguagePreference } from "@/lib/locale";
 import { parseImpact } from "@/lib/accountDisable";
+import type { SignInPending } from "@/lib/createUser";
 
 export interface ManagedUser {
     id: number;
@@ -22,6 +23,8 @@ export interface ManagedUser {
     mfa_enabled?: boolean;
     /** 用 SCIM 管理這個帳號的身分提供者（沒有 = null）。/ The provider managing this account over SCIM, if any. */
     provisioned_by?: string | null;
+    /** 管理員建的帳號還在等第一次登入：Google 邀請或設定連結（舊後端沒有）。/ An admin-made account still waiting for its first sign-in. */
+    sign_in_pending?: SignInPending;
 }
 
 export interface ManagedUserPatch {

@@ -25,23 +25,16 @@ import { Segmented } from "@/components/ui/segmented";
 import { Switch } from "@/components/ui/switch";
 import { LoadFailed } from "@/components/ui/tapi-note";
 import { useToast } from "@/components/ui/Toast";
+import { LinkReady, useWhen } from "@/components/passwords/LinkReady";
 import { NewPasswordFields } from "@/components/passwords/NewPasswordFields";
 import { PasswordResetInfoDialog } from "@/components/passwords/PasswordResetInfoDialog";
 import { usePasswordAdmin } from "@/hooks/usePasswordAdmin";
 import { useI18n } from "@/lib/i18n";
-import { DEFAULT_LINK_SECONDS, LINK_PRESETS, linkUrl, managedNote, type IssuedLink, type UserPasswordState } from "@/lib/passwordReset";
+import { DEFAULT_LINK_SECONDS, LINK_PRESETS, managedNote, type IssuedLink, type UserPasswordState } from "@/lib/passwordReset";
 import { generatePassword, passwordProblem } from "@/lib/passwordRules";
 import { cn } from "@/lib/utils";
 
 type Admin = ReturnType<typeof usePasswordAdmin>;
-
-function useWhen() {
-    const { locale } = useI18n();
-    return (iso: string) => {
-        const d = new Date(iso);
-        return isNaN(d.getTime()) ? iso : new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(d);
-    };
-}
 
 /** 一行狀態：圓點 + 文字。/ One status line: a dot and text. */
 function Status({ tone, children }: { tone: "success" | "warning" | "muted"; children: React.ReactNode }) {
@@ -63,7 +56,6 @@ function CreateLinkDialog({ username, state, admin, onClose }: { username: strin
     const [seconds, setSeconds] = useState(String(DEFAULT_LINK_SECONDS));
     const [signOut, setSignOut] = useState(true);
     const [issued, setIssued] = useState<IssuedLink | null>(null);
-    const url = issued ? linkUrl(issued, window.location.origin) : "";
 
     const create = async () => {
         const link = await admin.createLink(Number(seconds), signOut);
@@ -98,19 +90,9 @@ function CreateLinkDialog({ username, state, admin, onClose }: { username: strin
             }
         >
             {issued ? (
-                <div className="space-y-4">
-                    <Field label={t("password.link.url")} hint={t("password.link.until", { time: when(issued.expires_at) })}>
-                        <div className="flex items-center gap-1 rounded-md bg-surface py-1.5 pl-3 pr-1">
-                            <code className="min-w-0 flex-1 break-all font-mono text-xs">{url}</code>
-                            <CopyButton value={url} />
-                        </div>
-                    </Field>
-                    <Callout tone="warning">
-                        <p>{t("password.link.handOver")}</p>
-                        <p className="mt-1 text-muted-foreground">{t("password.link.once")}</p>
-                    </Callout>
+                <LinkReady link={issued}>
                     {issued.signed_out > 0 && <p className="text-sm text-muted-foreground">{t("password.admin.signedOut", { count: issued.signed_out, user: username })}</p>}
-                </div>
+                </LinkReady>
             ) : (
                 <div className="space-y-5">
                     {state.link && <Callout tone="info">{t("password.link.replaces", { time: when(state.link.expires_at) })}</Callout>}
@@ -230,6 +212,7 @@ export function UserPasswordSection({
     isSelf,
     onChanged,
     onState,
+    firstSignIn,
 }: {
     userId: number;
     username: string;
@@ -237,6 +220,8 @@ export function UserPasswordSection({
     onChanged?: () => void;
     /** 讀到的狀態交給外層（「重設兩步驟驗證」要知道還有哪些登入方式）。/ Hands the state up (the two-step reset needs the ways in). */
     onState?: (state: UserPasswordState | null) => void;
+    /** 還沒第一次登入的新帳號在等什麼（使用者清單的 `sign_in_pending`）。/ What a new account's first sign-in waits for. */
+    firstSignIn?: { kind: string; email?: string } | null;
 }) {
     const { t } = useI18n();
     const { showSuccess } = useToast();
@@ -272,6 +257,10 @@ export function UserPasswordSection({
                             <Status tone="warning">{t("password.admin.passwordTemporary")}</Status>
                         ) : state.has_password ? (
                             <Status tone="success">{t("password.admin.passwordSet")}</Status>
+                        ) : firstSignIn?.kind === "google" ? (
+                            <Status tone="muted">{t("password.admin.passwordGoogleInvite", { email: firstSignIn.email ?? "" })}</Status>
+                        ) : firstSignIn?.kind === "link" ? (
+                            <Status tone="muted">{t("password.admin.passwordNotChosen")}</Status>
                         ) : (
                             <Status tone="muted">{t("password.admin.passwordNone")}</Status>
                         )}

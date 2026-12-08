@@ -340,6 +340,20 @@ async fn register(State(state): State<AppState>, AppJson(body): AppJson<Value>) 
     ))
 }
 
+/// 這個 email 有沒有管理員建好、還沒連過 Google 的帳號；有就連上、刪邀請。/ Link an account an admin made for this
+/// email, if it has no Google link yet, and drop the invite.
+async fn invited_account(state: &AppState, email: &str, sub: &str) -> ApiResult<Option<db::users::User>> {
+    let Some(invite) = db::passwords::google_invite_by_email(&state.db, email).await? else { return Ok(None) };
+    let Some(user) = db::users::person_by_id(&state.db, invite.user_id).await? else { return Ok(None) };
+    if db::users::social_for(&state.db, user.id, "google").await?.is_some() {
+        return Ok(None);
+    }
+    db::users::social_create(&state.db, user.id, "google", sub).await?;
+    db::passwords::delete_google_invite(&state.db, user.id).await?;
+    state.gateway.event("google_link", None, None, None, format!("{} signed in with Google for the first time ({email})", user.username)).await;
+    Ok(Some(user))
+}
+
 /// Google 登入的錯誤：`{status: "error", detail, code, …}`。前端依 code 轉成在地化訊息，detail 是英文退路。
 /// Google-login errors carry a machine-readable `code` (mapped to dictionary text by the frontend).
 fn google_error(status: StatusCode, code: &str, detail: impl Into<String>, extra: Value) -> ApiError {
@@ -430,6 +444,12 @@ pub async fn google_sign_in(state: &AppState, claims: GoogleClaims, meta: &Clien
     let linked = match db::users::social_by_uid(&state.db, "google", &claims.sub).await? {
         Some(link) => db::users::by_id(&state.db, link.user_id).await?,
         None => None,
+    };
+    // 管理員替這個 Google 地址建好的帳號：第一次登入時連上（驗證過的完整 email，不只 `@` 前面）。
+    // An account an admin created for this Google address is linked on its first sign-in (the whole verified email).
+    let linked = match linked {
+        Some(u) => Some(u),
+        None => invited_account(state, &email, &claims.sub).await?,
     };
     let by_name = if linked.is_some() { None } else { db::users::by_username(&state.db, account).await? };
     let user = match (linked, by_name) {
