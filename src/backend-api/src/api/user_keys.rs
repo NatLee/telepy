@@ -21,6 +21,7 @@ use chrono::{Duration, Utc};
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list, create))
+        .routes(routes!(limits))
         .routes(routes!(retrieve, update, replace, destroy))
 }
 
@@ -55,6 +56,17 @@ async fn list(State(state): State<AppState>, AuthUser(user): AuthUser, delegated
             })
             .collect(),
     )))
+}
+
+/// 新增 / 續期金鑰時這個站台的規則，給表單用（一般使用者讀不到網站設定）：`max_days` = 金鑰最長可以用幾天，0 = 不限、
+/// 可以不到期；`soon_days` = 到期前幾天開始提醒（`key.expiring`）。
+/// The site's rules for a new or renewed key, for the form (people who are not admins cannot read the site settings):
+/// `max_days` = the longest a key may live, 0 = no limit and a key may never expire; `soon_days` = how many days
+/// ahead the expiry notice (`key.expiring`) goes out.
+#[utoipa::path(get, path = "/api/reverse/user/keys/limits", tag = "Reverse Server Keys", security(("bearer" = [])), responses((status = 200, body = super::schemas::UserKeyLimits)))]
+async fn limits(State(state): State<AppState>, AuthUser(_user): AuthUser) -> ApiResult<Json<Value>> {
+    let max_days = db::settings::get_solo(&state.db).await?.user_key_max_days;
+    Ok(Json(json!({ "max_days": max_days.max(0), "soon_days": crate::webhooks::keys::SOON_DAYS })))
 }
 
 /// 自己隧道的裝置金鑰（去掉註解）：標出「這把個人金鑰也是哪條隧道的裝置金鑰」。

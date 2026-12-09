@@ -1145,6 +1145,15 @@ pub struct UserKey {
     pub device_of: Vec<NamedRef>,
 }
 
+/// 這個站台對個人金鑰效期的規則（新增 / 續期的表單用）。/ The site's rules for a personal key's lifetime (for the add / renew form).
+#[derive(ToSchema)]
+pub struct UserKeyLimits {
+    /// 金鑰最長可以用幾天；0 = 不限，可以不到期。/ The longest a key may live, in days; 0 = no limit, and a key may never expire.
+    pub max_days: i64,
+    /// 到期前幾天開始提醒。/ How many days ahead the expiry notice goes out.
+    pub soon_days: i64,
+}
+
 #[derive(ToSchema)]
 pub struct UserKeyWrite {
     pub host_friendly_name: String,

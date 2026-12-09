@@ -96,6 +96,75 @@ export async function fingerprint(key: ParsedPublicKey): Promise<string> {
     return `SHA256:${btoa(bin).replace(/=+$/, "")}`;
 }
 
+/**
+ * MD5（RFC 1321）。WebCrypto 沒有 MD5；只用來算舊式的十六進位指紋（`ssh-keygen -E md5 -lf` 印的那種），不拿來做任何安全判斷。
+ * MD5 (RFC 1321). WebCrypto has none; used only for the legacy hex fingerprint (`ssh-keygen -E md5 -lf`), never for a
+ * security decision.
+ */
+export function md5(data: Uint8Array): Uint8Array {
+    const S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+    const K = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 2 ** 32) >>> 0);
+    // 補上 0x80、補零到 56 mod 64，再接 64 位元的位元長度（小端）。/ Pad with 0x80, zeros to 56 mod 64, then the bit length (little-endian).
+    const padded = new Uint8Array((((data.length + 8) >> 6) + 1) << 6);
+    padded.set(data);
+    padded[data.length] = 0x80;
+    const view = new DataView(padded.buffer);
+    view.setUint32(padded.length - 8, (data.length << 3) >>> 0, true);
+    view.setUint32(padded.length - 4, Math.floor(data.length / 2 ** 29), true);
+    let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+    for (let off = 0; off < padded.length; off += 64) {
+        let a = a0, b = b0, c = c0, d = d0;
+        for (let i = 0; i < 64; i++) {
+            const round = i >> 4;
+            const f = round === 0 ? (b & c) | (~b & d) : round === 1 ? (d & b) | (~d & c) : round === 2 ? b ^ c ^ d : c ^ (b | ~d);
+            const g = round === 0 ? i : round === 1 ? (5 * i + 1) % 16 : round === 2 ? (3 * i + 5) % 16 : (7 * i) % 16;
+            const sum = (a + f + K[i] + view.getUint32(off + g * 4, true)) >>> 0;
+            const shift = S[round * 4 + (i % 4)];
+            a = d;
+            d = c;
+            c = b;
+            b = (b + ((sum << shift) | (sum >>> (32 - shift)))) >>> 0;
+        }
+        a0 = (a0 + a) >>> 0;
+        b0 = (b0 + b) >>> 0;
+        c0 = (c0 + c) >>> 0;
+        d0 = (d0 + d) >>> 0;
+    }
+    const out = new Uint8Array(16);
+    const o = new DataView(out.buffer);
+    [a0, b0, c0, d0].forEach((w, i) => o.setUint32(i * 4, w, true));
+    return out;
+}
+
+/** `aa:bb:cc`：OpenSSH 印十六進位指紋的樣子。/ `aa:bb:cc`, how OpenSSH prints a hex fingerprint. */
+function colonHex(bytes: Uint8Array): string {
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(":");
+}
+
+/**
+ * 同一把金鑰的三種指紋寫法，各家工具顯示的不一樣：`sha256` = `ssh-keygen -lf`（現在的預設，base64）；`sha256Hex` = 同一個
+ * SHA-256 用十六進位寫；`md5` = `ssh-keygen -E md5 -lf`（舊式，一些主控台與舊版用戶端還在顯示）。
+ * The three spellings of one key's fingerprint that tools show: `sha256` = `ssh-keygen -lf` (today's default, base64);
+ * `sha256Hex` = the same SHA-256 in hex; `md5` = `ssh-keygen -E md5 -lf` (legacy; some consoles and older clients
+ * still show it).
+ */
+export interface FingerprintForms {
+    sha256: string;
+    sha256Hex: string;
+    md5: string;
+}
+
+export async function fingerprintForms(key: ParsedPublicKey): Promise<FingerprintForms> {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", key.blob as BufferSource));
+    let bin = "";
+    digest.forEach((b) => (bin += String.fromCharCode(b)));
+    return {
+        sha256: `SHA256:${btoa(bin).replace(/=+$/, "")}`,
+        sha256Hex: `SHA256:${colonHex(digest)}`,
+        md5: `MD5:${colonHex(md5(key.blob))}`,
+    };
+}
+
 /** 指紋太長時的短版：`SHA256:abcd…wxyz`。/ Shortened fingerprint for tight spots. */
 export function shortFingerprint(fp: string | null | undefined): string {
     if (!fp) return "—";

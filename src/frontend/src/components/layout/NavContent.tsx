@@ -92,8 +92,8 @@ export const navSections: { key: TranslationKey; links: NavLink[]; /** 只有管
                 icon: <Key size={18} />,
                 children: [
                     { key: "keys.mine", href: "/tunnels/keys" },
-                    { key: "groups.key.title", href: "/tunnels/keys/groups" },
                     { key: "keys.devices", href: "/tunnels/keys/devices" },
+                    { key: "groups.key.title", href: "/tunnels/keys/groups" },
                 ],
             },
             // 分享用的「人」的群組：自己的個人群組與自己所在的群組。/ People groups for sharing: mine and the ones I'm in.

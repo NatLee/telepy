@@ -33,9 +33,15 @@ async fn personal_keys_expire() {
     let r = lab.app.patch(&format!("{keys}/{extra_id}"), Some(&alice.token), json!({"expires_at": null})).await;
     assert!(r.json["expires_at"].is_null(), "{}", r.text);
 
+    // 表單讀得到站台的規則（不是管理員也行）：沒設上限 = 0，可以不到期。/ The form can read the site's rule (no admin needed): no limit = 0.
+    let r = lab.app.get(&format!("{keys}/limits"), Some(&alice.token)).await;
+    assert_eq!((r.status, r.json["max_days"].as_i64(), r.json["soon_days"].as_i64()), (StatusCode::OK, Some(0), Some(7)), "{}", r.text);
+    assert_eq!(lab.app.get(&format!("{keys}/limits"), None).await.status, StatusCode::UNAUTHORIZED);
+
     // 站台上限 30 天：沒給就自動 30 天；超過或不到期都不行。/ A 30-day site limit.
     let r = lab.app.post("/api/site/settings", Some(&lab.admin_token), json!({"user_key_max_days": 30})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(lab.app.get(&format!("{keys}/limits"), Some(&alice.token)).await.json["max_days"], 30);
     let limited = lab.keygen("limited");
     let r = lab.app.post(keys, Some(&alice.token), json!({"host_friendly_name": "limited", "key": limited.public})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);

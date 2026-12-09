@@ -26,8 +26,8 @@ export interface NewKey {
     description: string;
     /** 建好後要放進哪些裝置的清單。/ Devices whose key list gets the new key. */
     deviceIds: number[];
-    /** undefined = 用站台預設。/ undefined = the site default. */
-    expiresAt?: string;
+    /** null = 不到期；undefined = 不送，讓伺服器用站台預設。/ null = never; undefined = omitted, the server applies the site default. */
+    expiresAt?: string | null;
     /** 放進這個金鑰群組（它授予的裝置都會裝上）。/ Put it in this key group (it goes wherever the group is given). */
     groupId?: number | null;
     /** `telepy keys add` 要的：成功時說可以回終端機了。/ Asked for by `telepy keys add`: the success toast says so. */
@@ -51,6 +51,8 @@ export function useKeysPage() {
     const [keys, setKeys] = useState<UserKey[]>([]);
     const [devices, setDevices] = useState<KeyDevice[]>([]);
     const [loading, setLoading] = useState(true);
+    /** 第一次載完了（金鑰與裝置都讀過一輪）。之前不知道有沒有金鑰、有沒有裝置。/ The first load finished (keys and devices were read once); before it nothing is known about either. */
+    const [ready, setReady] = useState(false);
     /** 正在切換的 `${tunnelId}:${keyId}`。/ Cells being toggled. */
     const [pending, setPending] = useState<Set<string>>(new Set());
     const [syncing, setSyncing] = useState<Set<number>>(new Set());
@@ -83,6 +85,7 @@ export function useKeysPage() {
         setLoading(true);
         const [ok] = await Promise.all([fetchKeys(), fetchDevices()]);
         setLoading(false);
+        setReady(true);
         return ok;
     }, [fetchKeys, fetchDevices]);
 
@@ -137,7 +140,7 @@ export function useKeysPage() {
                         key: k.key.trim(),
                         host_friendly_name: k.name.trim(),
                         description: k.description,
-                        ...(k.expiresAt ? { expires_at: k.expiresAt } : {}),
+                        ...(k.expiresAt !== undefined ? { expires_at: k.expiresAt } : {}),
                         ...(k.groupId ? { group_id: k.groupId } : {}),
                     }),
                 });
@@ -307,6 +310,7 @@ export function useKeysPage() {
         keys,
         devices,
         loading,
+        ready,
         placements,
         pending,
         syncing,

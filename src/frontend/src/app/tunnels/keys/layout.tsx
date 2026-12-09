@@ -1,11 +1,13 @@
 "use client";
 
 /**
- * SSH 金鑰區的外框：標題列（運作方式 → 說明視窗 / 重新整理 / 新增金鑰）、子頁分頁（我的金鑰 / 金鑰群組 / 裝置，側欄
- * 也列出來），以及共用的資料與視窗（`KeysAreaProvider`）。以前三塊擠在同一頁，金鑰或裝置一多就很長。
- * The SSH keys area's frame: the header (how it works → explainer dialog / refresh / add key), the sub-page tabs
- * (your keys / key groups / devices, also listed in the sidebar), and the shared data and dialogs
- * (`KeysAreaProvider`). The three parts used to share one page, which got long with many keys or devices.
+ * SSH 金鑰區的外框：標題列（運作方式 → 說明視窗 / 重新整理 / 新增金鑰）、「開始使用」三步（`KeysStart`：還沒走完才出現）、
+ * 子頁分頁（我的金鑰 / 放到裝置 / 金鑰群組——照使用的先後排，進階的群組在最後；側欄也列出來），以及共用的資料與視窗
+ * （`KeysAreaProvider`）。以前三塊擠在同一頁，金鑰或裝置一多就很長。
+ * The SSH keys area's frame: the header (how it works → explainer dialog / refresh / add key), the three
+ * getting-started steps (`KeysStart`, only until they are done), the sub-page tabs (your keys / on devices / key
+ * groups — in the order they are used, the advanced groups last; also listed in the sidebar), and the shared data and
+ * dialogs (`KeysAreaProvider`). The three parts used to share one page, which got long with many keys or devices.
  */
 import React, { Suspense, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
@@ -16,15 +18,17 @@ import { RefreshButton } from "@/components/ui/refresh-button";
 import { Segmented } from "@/components/ui/segmented";
 import { KeyListExplainerDialog } from "@/components/keys/KeyListExplainer";
 import { KeysAreaProvider, useKeysArea } from "@/components/keys/KeysArea";
+import { KeysStart } from "@/components/keys/KeysStart";
 import { useI18n } from "@/lib/i18n";
 import { useFeatures } from "@/hooks/useFeatures";
 import { Callout } from "@/components/ui/callout";
 import { expiryState } from "@/lib/keyExpiry";
+import { showStart, startFacts } from "@/lib/keysStart";
 
 const KEYS_TABS = [
     { value: "mine", href: "/tunnels/keys" },
-    { value: "groups", href: "/tunnels/keys/groups" },
     { value: "devices", href: "/tunnels/keys/devices" },
+    { value: "groups", href: "/tunnels/keys/groups" },
 ] as const;
 type KeysTab = (typeof KEYS_TABS)[number]["value"];
 
@@ -51,6 +55,9 @@ function KeysShell({ children }: { children: React.ReactNode }) {
     // 「個人 SSH 金鑰」被管理員關掉：看得到、刪得掉現有的，不能新增（筆電經 gateway 也連不上）。
     // Personal keys turned off: existing keys can be seen and deleted, not added (laptop SSH is refused too).
     const keysOn = useFeatures().has("keys.personal");
+    // 「開始使用」還在時，下一步的主要按鈕在那裡：標題列這顆退成外框，畫面上只有一顆主色按鈕。
+    // While the getting-started block shows, the next step's primary button is there; the header's becomes an outline, so one primary button is on screen.
+    const startShown = page.ready && showStart(startFacts(page.keys, page.devices));
     // 重新整理後畫面上的金鑰 / 群組 / 裝置依序淡入。/ After Refresh, the keys / groups / devices on screen fade back in.
     const pageRef = useRef<HTMLDivElement>(null);
     // 三個分頁共用一顆鈕：金鑰、裝置矩陣，連金鑰群組也重抓（以前「金鑰群組」頁按了不會更新群組）。
@@ -73,7 +80,7 @@ function KeysShell({ children }: { children: React.ReactNode }) {
                         </Button>
                         <RefreshButton onRefresh={refreshAll} busy={page.loading} ripple={pageRef} label={t("common.refresh")} aria-label={t("keys.refreshAria")} />
                         {keysOn && (
-                            <Button onClick={() => setAddOpen(true)}>
+                            <Button variant={startShown ? "outline" : "default"} onClick={() => setAddOpen(true)}>
                                 <Plus size={16} />
                                 {t("keys.addKey")}
                             </Button>
@@ -85,6 +92,8 @@ function KeysShell({ children }: { children: React.ReactNode }) {
             {!keysOn && <Callout tone="warning">{t("access.keysOff")}</Callout>}
 
             <KeyListExplainerDialog isOpen={howOpen} onClose={() => setHowOpen(false)} />
+
+            <KeysStart />
 
             <div className="-mx-1 overflow-x-auto px-1 pb-0.5">
                 <Segmented
@@ -106,17 +115,6 @@ function KeysShell({ children }: { children: React.ReactNode }) {
                             ),
                         },
                         {
-                            value: "groups",
-                            icon: <Layers size={15} />,
-                            title: t("groups.key.title"),
-                            label: (
-                                <>
-                                    {t("groups.key.title")}
-                                    <Count n={keyGroups.loaded ? keyGroups.groups.length : null} />
-                                </>
-                            ),
-                        },
-                        {
                             value: "devices",
                             icon: <HardDrive size={15} />,
                             title: t("keys.devices"),
@@ -127,11 +125,27 @@ function KeysShell({ children }: { children: React.ReactNode }) {
                                 </>
                             ),
                         },
+                        {
+                            value: "groups",
+                            icon: <Layers size={15} />,
+                            title: t("groups.key.title"),
+                            label: (
+                                <>
+                                    {t("groups.key.title")}
+                                    <Count n={keyGroups.loaded ? keyGroups.groups.length : null} />
+                                </>
+                            ),
+                        },
                     ]}
                 />
             </div>
 
-            {children}
+            {/* 子頁是 Next 串流進來的（lazy）元素；跟上面這些兄弟排在同一層時，React 開發模式會在某些重繪時機把它當成清單裡
+                沒有 key 的項目而警告（`?add=…&from=cli` 打開視窗時每次都出現）。給它一個固定的 key；不影響掛載。
+                The sub-page arrives as a streamed (lazy) element; beside these siblings React's dev mode takes it, on some
+                re-render timings, for a list item without a key and warns (every time `?add=…&from=cli` opened the dialog).
+                A fixed key settles it; nothing remounts. */}
+            <React.Fragment key="page">{children}</React.Fragment>
         </div>
     );
 }

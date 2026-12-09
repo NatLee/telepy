@@ -90,12 +90,15 @@ export function useKeyListFilter(keys: UserKey[], devicesOf: (id: number) => num
 
 export type KeyListFilterState = ReturnType<typeof useKeyListFilter>;
 
-export function KeyListFilterBar({ filter }: { filter: KeyListFilterState }) {
+/** `trailing` = 這一排最右邊的東西（卡片 / 列表切換）；金鑰少、沒有搜尋列時它自己靠右一排。
+ *  `trailing` = what sits at the right end of the row (the card / list toggle); with few keys and no search it gets a row of its own, right-aligned. */
+export function KeyListFilterBar({ filter, trailing }: { filter: KeyListFilterState; trailing?: React.ReactNode }) {
     const { t } = useI18n();
-    if (!filter.showControls) return null;
+    if (!filter.showControls) return trailing ? <div className="mb-3 flex justify-end">{trailing}</div> : null;
     const shown = BUCKETS.filter((b) => b.value === "all" || filter.counts[b.value] > 0 || filter.bucket === b.value);
     return (
-        <div className="mb-3 flex flex-wrap items-center gap-2">
+        <div className="@container mb-3">
+        <div className="flex flex-wrap items-center gap-2">
             <div className="relative min-w-[12rem] max-w-md flex-1">
                 <Search size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden />
                 <Input
@@ -107,8 +110,11 @@ export function KeyListFilterBar({ filter }: { filter: KeyListFilterState }) {
                     className="h-8 pl-8"
                 />
             </div>
-            {/* 分類：手機上是一行下拉（分段在日文裡比畫面寬，會把整頁撐出橫向捲動）。
-                Buckets: a one-line select on phones (the segments are wider than the screen in Japanese and pushed the page sideways). */}
+            {/* 分類：這一排不夠寬時是一行下拉（分段在日文裡比畫面寬，會把整頁撐出橫向捲動）。看的是這一排的寬度而不是視窗：
+                820px 的視窗扣掉側欄、再放大顯示，視窗算「桌面」但這一排放不下四段。
+                Buckets: a one-line select when this row is too narrow (the segments are wider than the screen in Japanese and
+                pushed the page sideways). Decided by the row's width, not the window's: an 820px window less the sidebar, at
+                a larger display size, counts as desktop while the row cannot hold four segments. */}
             {shown.length > 1 && (
                 <>
                     <Segmented
@@ -116,14 +122,14 @@ export function KeyListFilterBar({ filter }: { filter: KeyListFilterState }) {
                         value={filter.bucket}
                         onChange={filter.setBucket}
                         aria-label={t("keys.list.bucketAria")}
-                        className="hidden sm:inline-flex"
+                        className="hidden @3xl:inline-flex"
                         options={shown.map((b) => ({ value: b.value, label: `${t(b.label)} (${filter.counts[b.value]})` }))}
                     />
                     <SelectBox
                         value={filter.bucket}
                         onValueChange={(v) => filter.setBucket(v as KeyListBucket)}
                         aria-label={t("keys.list.bucketAria")}
-                        className="w-auto min-w-0 sm:hidden h-8"
+                        className="w-auto min-w-0 @3xl:hidden h-8"
                     >
                         {shown.map((b) => (
                             <option key={b.value} value={b.value}>
@@ -140,6 +146,8 @@ export function KeyListFilterBar({ filter }: { filter: KeyListFilterState }) {
                     </option>
                 ))}
             </SelectBox>
+            {trailing && <div className="ml-auto">{trailing}</div>}
+        </div>
         </div>
     );
 }

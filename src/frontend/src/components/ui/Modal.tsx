@@ -60,8 +60,14 @@ interface ModalProps {
     toolbar?: React.ReactNode;
     /** 側欄導覽(見 NavTabs):桌面在內容左側、手機在內容上方。/ Side navigation: left rail on desktop, a row on phones. */
     nav?: React.ReactNode;
-    /** 高度固定(不隨內容伸縮),分頁切換時不會跳動。/ Fixed height, so switching tabs doesn't resize the dialog. */
-    fixedHeight?: boolean;
+    /**
+     * 高度固定(不隨內容伸縮),分頁切換時不會跳動。`"phone"` = 只有手機上佔滿整個螢幕,桌面上高度跟著內容:給步驟不多、
+     * 自己會把高度穩住的對話框(新增金鑰用 `HeightHold` 只長不縮),放得下就不捲,也不留大片空白。
+     * Fixed height, so switching tabs doesn't resize the dialog. `"phone"` = full screen on phones only, the height
+     * follows the content on desktop: for dialogs with a few steps that keep their own height steady (add key holds it
+     * grow-only with `HeightHold`), so what fits does not scroll and no large blank is left.
+     */
+    fixedHeight?: boolean | "phone";
     children?: React.ReactNode;
     footer?: React.ReactNode;
     size?: ModalSize;
@@ -250,7 +256,8 @@ export function Modal({
                         // 手機上佔滿整個螢幕（頂端讓出瀏海 / 動態島）。
                         // Desktop 54rem: the usual tabs of the settings-style dialogs (tunnel / key details, preferences…)
                         // fit without scrolling at 1080p. Phones: the whole screen (clear of the notch).
-                        fixedHeight && "sm:h-[min(calc(100dvh-4rem),54rem)] max-sm:top-0 max-sm:h-dvh max-sm:max-h-dvh max-sm:rounded-none max-sm:pt-[env(safe-area-inset-top)]",
+                        fixedHeight && "max-sm:top-0 max-sm:h-dvh max-sm:max-h-dvh max-sm:rounded-none max-sm:pt-[env(safe-area-inset-top)]",
+                        fixedHeight === true && "sm:h-[min(calc(100dvh-4rem),54rem)]",
                     )}
                 >
                     {!fixedHeight && <div className="sm:hidden mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-border" aria-hidden />}

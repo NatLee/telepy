@@ -15,7 +15,7 @@
  * comment out. A click on a row / card opens the details.
  */
 import React from "react";
-import { CalendarClock, Clock3, Fingerprint, HardDrive, KeyRound, Laptop, Layers, Trash2, TriangleAlert, PanelRightOpen } from "lucide-react";
+import { CalendarClock, Clock3, Fingerprint, HardDrive, KeyRound, Laptop, Layers, Plus, Trash2, TriangleAlert, PanelRightOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { Chip } from "@/components/ui/section";
@@ -74,9 +74,24 @@ function LastUsed({ keyItem }: { keyItem: UserKey }) {
 }
 
 /** 「7 台 · 已裝上 5」；滑過看裝置名稱。/ "7 devices · 5 installed"; hover for the names. */
-function DevicesText({ placements, className }: { placements: Placements; className?: string }) {
+function DevicesText({ placements, className, onPlace }: { placements: Placements; className?: string; onPlace?: () => void }) {
     const { t } = useI18n();
-    if (placements.length === 0) return <span className={cn("text-muted-foreground", className)}>{t("keys.onNoDevice")}</span>;
+    if (placements.length === 0) {
+        // 還沒放到任何裝置：這把的下一步就在這裡（開詳細資訊的「裝置」）。/ On no device yet: this key's next step is right here (opens the details' Devices tab).
+        if (onPlace) {
+            return (
+                <button
+                    type="button"
+                    onClick={onPlace}
+                    className={cn("inline-flex items-center gap-1 rounded-sm text-left text-foreground/80 underline decoration-border underline-offset-4 hover:text-primary hover:decoration-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60", className)}
+                >
+                    <Plus size={13} className="shrink-0" aria-hidden />
+                    {t("keys.list.place")}
+                </button>
+            );
+        }
+        return <span className={cn("text-muted-foreground", className)}>{t("keys.onNoDevice")}</span>;
+    }
     // 每個帳號都裝好才算這台「已裝上」（卡片的狀態點也這樣算）。/ Installed = every account done (as the cards' dots).
     const installed = placements.filter((p) => deviceState(p.targets) === "installed").length;
     return (
@@ -177,10 +192,12 @@ interface KeyItemProps {
     placements: Placements;
     groupName: string | null;
     onDetails: () => void;
+    /** 把這把放到裝置（沒有能用的裝置時不給）。/ Put this key on devices (absent when there is no device to use). */
+    onPlace?: () => void;
     onDelete: () => void;
 }
 
-function KeyRow({ keyItem, placements, groupName, onDetails, onDelete }: KeyItemProps) {
+function KeyRow({ keyItem, placements, groupName, onDetails, onPlace, onDelete }: KeyItemProps) {
     const name = keyItem.host_friendly_name;
     const expiring = keyItem.expires_at ? expiryState(keyItem.expires_at) : "none";
     // 列表有自己的到期欄位（寬）/ 到期文字（窄），籤不重複放到期。/ The list shows expiry in its own field, so no expiry chip.
@@ -226,8 +243,8 @@ function KeyRow({ keyItem, placements, groupName, onDetails, onDelete }: KeyItem
                             <LastUsed keyItem={keyItem} />
                         </span>
                         <span className="inline-flex min-w-0 items-center gap-1">
-                            <HardDrive size={12} className="shrink-0" aria-hidden />
-                            <DevicesText placements={placements} />
+                            {(placements.length > 0 || !onPlace) && <HardDrive size={12} className="shrink-0" aria-hidden />}
+                            <DevicesText placements={placements} onPlace={onPlace} />
                         </span>
                         {expiring !== "none" && (
                             <span className="inline-flex min-w-0 items-center gap-1">
@@ -255,7 +272,7 @@ function KeyRow({ keyItem, placements, groupName, onDetails, onDelete }: KeyItem
             </div>
 
             <div className="hidden min-w-0 text-xs @3xl:block">
-                <DevicesText placements={placements} className="block truncate text-foreground/85" />
+                <DevicesText placements={placements} onPlace={onPlace} className={placements.length > 0 ? "block text-foreground/85" : undefined} />
                 {placements.length > 0 && (
                     <p className="truncate text-[0.75rem] text-muted-foreground" title={placements.map((p) => p.device.host_friendly_name).join(", ")}>
                         {placements.map((p) => p.device.host_friendly_name).join(", ")}
@@ -289,6 +306,7 @@ export function KeyList({
     placements,
     groupNameOf,
     onDetails,
+    onPlace,
     onDelete,
 }: {
     keys: UserKey[];
@@ -296,6 +314,7 @@ export function KeyList({
     /** 金鑰所在的金鑰群組名稱。/ The key group each key is in. */
     groupNameOf: Map<number, string>;
     onDetails: (k: UserKey) => void;
+    onPlace?: (k: UserKey) => void;
     onDelete: (k: UserKey) => void;
 }) {
     const { t } = useI18n();
@@ -320,6 +339,7 @@ export function KeyList({
                         placements={placements.get(k.id) ?? []}
                         groupName={groupNameOf.get(k.id) ?? null}
                         onDetails={() => onDetails(k)}
+                        onPlace={onPlace ? () => onPlace(k) : undefined}
                         onDelete={() => onDelete(k)}
                     />
                 ))}
@@ -360,7 +380,7 @@ function CardField({ icon, label, children, className }: { icon: React.ReactNode
     );
 }
 
-function KeyCard({ keyItem, placements, groupName, onDetails, onDelete, onDevice }: KeyItemProps & { onDevice: (tunnelId: number) => void }) {
+function KeyCard({ keyItem, placements, groupName, onDetails, onPlace, onDelete, onDevice }: KeyItemProps & { onDevice: (tunnelId: number) => void }) {
     const { t } = useI18n();
     const name = keyItem.host_friendly_name;
     // 卡片沒有到期欄位以外的醒目處，到期 / 快到期做成籤放上面。/ Cards put an expired / expiring chip up top.
@@ -428,7 +448,7 @@ function KeyCard({ keyItem, placements, groupName, onDetails, onDelete, onDevice
                     className="col-span-2"
                 >
                     {placements.length === 0 ? (
-                        <span className="text-muted-foreground">{t("keys.onNoDevice")}</span>
+                        <DevicesText placements={placements} onPlace={onPlace} />
                     ) : (
                         <div className="flex min-w-0 flex-wrap items-center gap-1">
                             {devices.shown.map((d) => (
@@ -458,6 +478,7 @@ export function KeyCards({
     placements,
     groupNameOf,
     onDetails,
+    onPlace,
     onDelete,
     onDevice,
 }: {
@@ -465,6 +486,7 @@ export function KeyCards({
     placements: Map<number, Placements>;
     groupNameOf: Map<number, string>;
     onDetails: (k: UserKey) => void;
+    onPlace?: (k: UserKey) => void;
     onDelete: (k: UserKey) => void;
     /** 打開那台裝置的金鑰面板。/ Opens that device's key panel. */
     onDevice: (tunnelId: number) => void;
@@ -479,6 +501,7 @@ export function KeyCards({
                         placements={placements.get(k.id) ?? []}
                         groupName={groupNameOf.get(k.id) ?? null}
                         onDetails={() => onDetails(k)}
+                        onPlace={onPlace ? () => onPlace(k) : undefined}
                         onDelete={() => onDelete(k)}
                         onDevice={onDevice}
                     />

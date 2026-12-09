@@ -16,6 +16,7 @@ import { SectionHeading } from "@/components/ui/section";
 import { StatusDot } from "@/components/tunnels/TunnelStatus";
 import { KeyGroupFlow } from "@/components/keys/KeyGroupFlow";
 import { DeviceFilterBar, DeviceFilterFooter, useDeviceFilter } from "@/components/keys/DeviceFilter";
+import { PageHold } from "@/components/ui/page-hold";
 import { GroupSearchBox, GroupSearchFooter, useGroupSearch } from "@/components/groups/GroupSearch";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
@@ -149,6 +150,8 @@ export function KeyGroupGrantDialog({
                     <fieldset className="space-y-2">
                         <legend className="sr-only">{t("groups.grant.toDevice")}</legend>
                         <DeviceFilterBar filter={filter} modes={["all"]} />
+                        {/* 翻頁時保留整頁高度，視窗不會在最後一頁縮小。/ Keeps a whole page's height while paging, so the dialog does not shrink on the last page. */}
+                        <PageHold pager={filter.pager} resetKey={filter.query}>
                         <div className="grid gap-1.5 p-px sm:grid-cols-2">
                             {filter.visible.map((d) => (
                                 <label key={d.tunnel_id} className={choice}>
@@ -160,6 +163,7 @@ export function KeyGroupGrantDialog({
                                 </label>
                             ))}
                         </div>
+                        </PageHold>
                         <DeviceFilterFooter filter={filter} />
                     </fieldset>
                 )}
