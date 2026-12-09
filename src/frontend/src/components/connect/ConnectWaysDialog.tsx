@@ -69,7 +69,7 @@ export function ConnectWaysDialog({ onClose, example, onSshConfig }: Props) {
                 <ul className="divide-y divide-border">
                     <Way icon={SquareTerminal} title={t("sheet.modeTelepy")} body={t("reach.ways.telepy")} command={`telepy ssh ${name ? shq(name) : "<tunnel>"}`}>
                         <Button asChild variant="outline" size="sm" className="h-auto min-h-8 max-w-full py-1 whitespace-normal">
-                            <Link href="/tunnels/cli" prefetch={false}>
+                            <Link href="/tunnels/cheatsheet?guide=install" prefetch={false}>
                                 {t("reach.ways.telepyAction")} <ArrowRight size={14} />
                             </Link>
                         </Button>

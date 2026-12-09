@@ -58,7 +58,7 @@ export function ConnectPanel({ tunnel, online, health, onConfig }: Props) {
     const more: QuickLink[] = [
         { id: "sheet", icon: ArrowLeftRight, label: "reach.more.sheet", hint: "reach.more.sheetHint", href: `/tunnels/cheatsheet?tunnel=${tunnel.id}&way=${SHEET_WAY[mode]}` },
         { id: "config", icon: FileCode2, label: "reach.more.config", hint: "reach.more.configHint", onClick: onConfig },
-        { id: "cli", icon: SquareTerminal, label: "reach.more.cli", hint: "reach.more.cliHint", href: "/tunnels/cli" },
+        { id: "cli", icon: SquareTerminal, label: "reach.more.cli", hint: "reach.more.cliHint", href: "/tunnels/cheatsheet?guide=install" },
     ];
 
     return (

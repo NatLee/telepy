@@ -161,7 +161,7 @@ export function CliDoneScreen({ style, message, outcome, grant, username, loadin
                 {ok && loading && <span className="block h-16 animate-pulse rounded-lg bg-muted" aria-hidden />}
                 {ok && grant && <GrantSummary grant={grant} />}
                 <p className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
-                    <Link href="/tunnels/cli" className="inline-flex items-center gap-1.5 text-primary underline-offset-4 hover:underline">
+                    <Link href="/tunnels/cheatsheet?guide=install" className="inline-flex items-center gap-1.5 text-primary underline-offset-4 hover:underline">
                         <BookOpen size={15} aria-hidden />
                         {t("oauth.cliDone.guide")}
                     </Link>

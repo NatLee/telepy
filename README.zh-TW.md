@@ -28,7 +28,7 @@ Telepy 是自架的網頁主控台，專門對付那些你連不進去的機器�
 - **遠端瀏覽器**：真正的 Chromium，流量從裝置那頭出去，適合那些只有在那個網路裡才打得開、設計還停在 2009 年的管理頁面。
 - **裝置背後的區網**：不用裝任何東西就能掃描裝置所在的網路。Telepy 會認出每台主機是什麼、叫醒睡著的機器，也能對其中任何一台開終端機、檔案、遠端桌面或網頁。
 - **整個網段搬到你的電腦上**：`telepy vpn` 讓你的電腦像是接在裝置那個網路裡，每台主機、每個埠都用它自己的位址連。`telepy proxy` 則把通道變成一般的 HTTP／SOCKS 代理，給 app 和腳本用。
-- **從自己的電腦連**：一行指令把所有裝置加進你的 SSH 設定；指令速查頁直接給你現成的 `ssh -L`、`scp`、`rsync`，附上 `telepy` 指令跑出來的範例輸出，還畫出功能重疊的幾個指令（`forward`、`proxy`、`vpn`…）差在哪。
+- **從自己的電腦連**：一行指令把所有裝置加進你的 SSH 設定；「指令」頁直接給你現成的 `ssh -L`、`scp`、`rsync`，附上 `telepy` 指令跑出來的範例輸出，還畫出功能重疊的幾個指令（`forward`、`proxy`、`vpn`…）差在哪。
 
 ### 團隊與管控
 
@@ -76,7 +76,7 @@ Telepy 是自架的網頁主控台，專門對付那些你連不進去的機器�
     <td><img src="./docs/screenshots/zh-TW/activity.png" alt="Agent 活動"><br><sub><b>Agent 活動</b>：每一次 MCP 呼叫，包含還在等核准的。</sub></td>
   </tr>
   <tr>
-    <td><img src="./docs/screenshots/zh-TW/sheet.png" alt="指令速查"><br><sub><b>指令速查</b>：telepy 命令列一次操作多台裝置，範例填好你自己的裝置。</sub></td>
+    <td><img src="./docs/screenshots/zh-TW/sheet.png" alt="指令"><br><sub><b>指令</b>：一次看一件事，指令的每一段是什麼、跑出來長什麼樣都看得到，範例填好你自己的裝置。</sub></td>
     <td><img src="./docs/screenshots/zh-TW/tunnel.png" alt="通道頁"><br><sub><b>通道頁</b>：一台裝置的狀態、連進去的方式，其他東西也都在這一頁。</sub></td>
   </tr>
   <tr>
@@ -205,7 +205,7 @@ Telepy 用金鑰認出是哪一條通道，並把它記在記憶體裡，伺服�
 
 ### `telepy` 命令列
 
-每個 Telepy 發行版都附上 macOS、Linux、Windows 的命令列工具。網頁側欄「指令」底下的 **CLI** 頁會給你這台電腦的安裝指令，旁邊的**指令速查**則把每個範例都填好你自己的裝置。
+每個 Telepy 發行版都附上 macOS、Linux、Windows 的命令列工具。網頁側欄的**指令**頁會給你這台電腦的安裝指令（清單最後一組），同一頁的每個範例也都填好你自己的裝置。
 
 ```sh
 telepy login https://telepy.example.com        # 用瀏覽器登入

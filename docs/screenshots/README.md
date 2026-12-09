@@ -19,7 +19,7 @@ Each README shows the same seventeen screens, taken with the interface in that R
 | `health.png`    | Server health, overview                                                |
 | `api.png`       | API page, Your tokens                                                  |
 | `activity.png`  | Agent activity (MCP tool calls)                                        |
-| `sheet.png`     | Command Sheet: the Many devices topic, telepy way, filled in for `web-01` |
+| `sheet.png`     | Commands: one example of Many devices, telepy way, filled in for `web-01` |
 | `tunnel.png`    | The tunnel page of `office-gw`, Overview                               |
 | `users.png`     | Users & access → Users, with two sign-ups waiting for approval         |
 | `newuser.png`   | The New user dialog, with the setup link chosen                        |

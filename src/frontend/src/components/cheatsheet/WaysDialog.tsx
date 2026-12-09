@@ -18,7 +18,7 @@ import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
 import { useI18n } from "@/lib/i18n";
 import { CLI_EXAMPLE_TOPICS, type CliTopicId } from "@/lib/cliExamples.gen";
 import { wayCounts, type CatalogueEntry } from "@/lib/sheetCatalogue";
-import { TOPIC_ICON } from "@/components/cheatsheet/TopicBoard";
+import { TOPIC_ICON } from "@/components/cheatsheet/TopicPath";
 import type { RecipeId } from "@/lib/forwardRecipes";
 import type { TranslationKey } from "@/locales/en";
 

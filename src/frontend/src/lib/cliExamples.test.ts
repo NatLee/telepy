@@ -43,6 +43,13 @@ interface RustExample {
     lines: string[];
     needs: string[];
     output: string[];
+    quiet: string;
+}
+
+/** `QUIET` 表：沒有範例輸出時一次執行會看到什麼（id、英文的一句）。/ The `QUIET` table: what a run shows when there is no sample output (id, one English sentence). */
+function quietKinds(src: string): { id: string; text: string }[] {
+    const part = src.slice(src.indexOf("pub const QUIET"), src.indexOf("];", src.indexOf("pub const QUIET")));
+    return [...part.matchAll(/\("((?:[^"\\]|\\.)*)",\s*"((?:[^"\\]|\\.)*)"\)/g)].map((m) => ({ id: unescape(m[1]), text: unescape(m[2]) }));
 }
 
 function parse(src: string): { topics: RustTopic[]; examples: RustExample[] } {
@@ -57,13 +64,14 @@ function parse(src: string): { topics: RustTopic[]; examples: RustExample[] } {
         lines: list(b, "lines"),
         needs: list(b, "needs"),
         output: list(b, "output"),
+        quiet: str(b, "quiet"),
     }));
     return { topics, examples };
 }
 
 const q = (v: unknown) => JSON.stringify(v);
 
-function generate(topics: RustTopic[], examples: RustExample[]): string {
+function generate(topics: RustTopic[], examples: RustExample[], quiet: { id: string }[]): string {
     const out = [
         "// 由 src/cli/src/examples.rs 產生（`UPDATE_CLI_EXAMPLES=1 npm test`），不要手改。",
         "// Generated from src/cli/src/examples.rs (`UPDATE_CLI_EXAMPLES=1 npm test`); don't edit by hand.",
@@ -75,19 +83,23 @@ function generate(topics: RustTopic[], examples: RustExample[]): string {
         ...topics.map((t) => `    { id: ${q(t.id)}, intro: ${t.intro !== ""} },`),
         "] as const satisfies readonly { id: CliTopicId; intro: boolean }[];",
         "",
-        "/** 範例：`cli.ex.<id>` / `cli.ex.<id>Note` 是標題與說明；`output` = 終端機印出來的樣子（`$ ` 開頭的是指令）。/ Examples; `cli.ex.<id>` / `cli.ex.<id>Note` are the title and note; `output` = what the terminal prints (`$ ` lines are commands). */",
+        "/** 沒有範例輸出時，一次執行會看到什麼（`cli.quiet.<id>`）。/ What a run shows when there is no sample output (`cli.quiet.<id>`). */",
+        `export type CliQuietId = ${quiet.map((k) => q(k.id)).join(" | ")};`,
+        "",
+        "/** 範例：`cli.ex.<id>` / `cli.ex.<id>Note` 是標題與說明；`output` = 終端機印出來的樣子（`$ ` 開頭的是指令），沒有輸出的有 `quiet`。/ Examples; `cli.ex.<id>` / `cli.ex.<id>Note` are the title and note; `output` = what the terminal prints (`$ ` lines are commands); one without output has `quiet`. */",
         "export const CLI_EXAMPLES = [",
-        ...examples.map((e) => `    { id: ${q(e.id)}, topic: ${q(e.topic)}, lines: [${e.lines.map(q).join(", ")}], needs: [${e.needs.map(q).join(", ")}], output: [${e.output.map(q).join(", ")}] },`),
-        "] as const satisfies readonly { id: string; topic: CliTopicId; lines: readonly string[]; needs: readonly string[]; output: readonly string[] }[];",
+        ...examples.map((e) => `    { id: ${q(e.id)}, topic: ${q(e.topic)}, lines: [${e.lines.map(q).join(", ")}], needs: [${e.needs.map(q).join(", ")}], output: [${e.output.map(q).join(", ")}], quiet: ${q(e.quiet)} },`),
+        "] as const satisfies readonly { id: string; topic: CliTopicId; lines: readonly string[]; needs: readonly string[]; output: readonly string[]; quiet: CliQuietId | \"\" }[];",
         "",
     ];
     return out.join("\n");
 }
 
 const { topics, examples } = parse(readFileSync(RS, "utf8"));
+const quiet = quietKinds(readFileSync(RS, "utf8"));
 
 test("the generated examples are current", () => {
-    const want = generate(topics, examples);
+    const want = generate(topics, examples, quiet);
     if (process.env.UPDATE_CLI_EXAMPLES) writeFileSync(GEN, want);
     assert.equal(readFileSync(GEN, "utf8"), want, "run UPDATE_CLI_EXAMPLES=1 npm test after changing src/cli/src/examples.rs");
     assert.equal(examples.length, CLI_EXAMPLES.length);
@@ -103,6 +115,16 @@ test("en.ts says exactly what the CLI says", () => {
     for (const e of examples) {
         assert.equal(dict[`cli.ex.${e.id}`], e.title, `cli.ex.${e.id}`);
         assert.equal(dict[`cli.ex.${e.id}Note`], e.note, `cli.ex.${e.id}Note`);
+    }
+});
+
+test("every example shows a run: sample output, or a known reason there is none", () => {
+    const dict = en as Record<string, string>;
+    assert.ok(quiet.length > 0);
+    for (const k of quiet) assert.equal(dict[`cli.quiet.${k.id}`], k.text, `cli.quiet.${k.id}`);
+    for (const e of examples) {
+        if (e.output.length > 0) assert.equal(e.quiet, "", `${e.id}: output, so no quiet kind`);
+        else assert.ok(quiet.some((k) => k.id === e.quiet), `${e.id}: no output and no known quiet kind`);
     }
 });
 

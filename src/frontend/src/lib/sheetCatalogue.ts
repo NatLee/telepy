@@ -13,7 +13,7 @@ import type { TranslationKey } from "../locales/en.ts";
 import { CLI_EXAMPLES, type CliTopicId } from "./cliExamples.gen.ts";
 import { invokedCommands, type CliNeed } from "./cliGuide.ts";
 import { fold, queryWords, score, type Field } from "./fuzzy.ts";
-import { RECIPES, TELEPY_EXAMPLE, TELEPY_RSYNC_EXAMPLE, recipeWays, type RecipeId, type Way } from "./forwardRecipes.ts";
+import { RECIPES, TELEPY_EXAMPLE, TELEPY_RSYNC_EXAMPLE, TELEPY_VPN_NETWORK_EXAMPLE, recipeWays, type RecipeId, type Way } from "./forwardRecipes.ts";
 
 export type { Way };
 
@@ -35,6 +35,8 @@ export interface CatalogueEntry {
     keywords: string[];
     /** 範例輸出（`examples.rs` 的 `output`；任務沒有）。/ The sample output (`output` in examples.rs; tasks have none). */
     output: readonly string[];
+    /** 沒有輸出時會發生什麼（`examples.rs` 的 `quiet`，`cli.quiet.<kind>`；有輸出或是任務 = 空字串）。/ What happens instead when there is no output (`quiet` in examples.rs, `cli.quiet.<kind>`; "" with output or for a task). */
+    quiet: string;
     /** 要什麼（scope 或 `ssh-key`，`examples.rs` 的 `needs`）。/ What it needs (a scope or `ssh-key`, `needs` in examples.rs). */
     needs: readonly CliNeed[];
 }
@@ -54,6 +56,9 @@ export const TASK_KEYWORDS: Record<RecipeId, string[]> = {
     rustdesk: ["rustdesk", "remote desktop", "21118", "遠端桌面", "リモートデスクトップ"],
 };
 
+/** 任務的另一種填法也是 CLI 範例的那幾個（搬檔案選 rsync、VPN 選一個網段）：一樣併進任務，不另外列。/ The CLI examples that are a task's other form (copy with rsync, the VPN with one network): folded into the task too. */
+const ALSO_FOLDED: Partial<Record<RecipeId, string[]>> = { copy: [TELEPY_RSYNC_EXAMPLE], vpn: [TELEPY_VPN_NETWORK_EXAMPLE] };
+
 const example = (id: string) => CLI_EXAMPLES.find((e) => e.id === id);
 
 /**
@@ -70,9 +75,9 @@ export function taskTopic(id: RecipeId): CliTopicId {
 
 /** 整張目錄：任務在前（照速查頁的順序），再來是沒有併進任務的 CLI 範例（照 examples.rs 的順序）。/ The whole catalogue: tasks first, then the CLI examples not folded into a task. */
 export function catalogue(): CatalogueEntry[] {
-    const folded = new Set<string>([...Object.values(TELEPY_EXAMPLE), TELEPY_RSYNC_EXAMPLE].filter(Boolean) as string[]);
+    const folded = new Set<string>([...Object.values(TELEPY_EXAMPLE), ...Object.values(ALSO_FOLDED).flat()].filter(Boolean) as string[]);
     const tasks: CatalogueEntry[] = RECIPES.map((r) => {
-        const ids = [TELEPY_EXAMPLE[r.id], r.id === "copy" ? TELEPY_RSYNC_EXAMPLE : undefined].filter(Boolean) as string[];
+        const ids = [TELEPY_EXAMPLE[r.id], ...(ALSO_FOLDED[r.id] ?? [])].filter(Boolean) as string[];
         const ex = ids.map(example).filter((e) => e !== undefined);
         return {
             id: `task:${r.id}`,
@@ -85,6 +90,7 @@ export function catalogue(): CatalogueEntry[] {
             lines: ex.flatMap((e) => [...e.lines]),
             keywords: [r.flag, ...TASK_KEYWORDS[r.id]],
             output: [],
+            quiet: "",
             needs: [...new Set(ex.flatMap((e) => e.needs as readonly CliNeed[]))],
         };
     });
@@ -102,6 +108,7 @@ export function catalogue(): CatalogueEntry[] {
             lines: [...e.lines],
             keywords: [],
             output: e.output,
+            quiet: e.quiet,
             needs: e.needs as readonly CliNeed[],
         };
     });

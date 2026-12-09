@@ -104,7 +104,7 @@ export function CliSignIns({ userId, onShowCalls, hideHeading = false }: { userI
                     ) : (
                         <>
                             {tn("cliSignIns.empty", { cmd: code("telepy login") })}{" "}
-                            <Link href="/tunnels/cli" className="text-foreground underline underline-offset-4">
+                            <Link href="/tunnels/cheatsheet?guide=install" className="text-foreground underline underline-offset-4">
                                 {t("cliSignIns.openGuide")}
                             </Link>
                         </>

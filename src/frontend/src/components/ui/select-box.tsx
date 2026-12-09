@@ -88,6 +88,12 @@ export interface SelectBoxProps {
     align?: "start" | "center" | "end";
     /** 搜尋框 + 總數；不給 = 選項超過 LONG_LIST 個才有。/ The search box and the total; by default only with more than LONG_LIST options. */
     searchable?: boolean;
+    /**
+     * 外框裡選中的那一項太長時換行，不用省略號截斷（外框跟著長高：`className` 給 `h-auto min-h-*`）。給名稱是句子的選項用。
+     * The chosen option wraps inside the box when it is too long, instead of being cut with an ellipsis (the box grows:
+     * give `className` `h-auto min-h-*`). For options whose names are sentences.
+     */
+    wrapValue?: boolean;
     id?: string;
     name?: string;
     required?: boolean;
@@ -118,7 +124,7 @@ function OptionFace({ option, wrap }: { option: SelectOption; wrap: boolean }) {
 }
 
 /** 外框裡面：每個選項疊在同一格撐寬度，看得到的只有選中的那個。/ Inside the box: every option sits in one cell to set the width; only the chosen one shows. */
-function BoxFace({ options, children }: { options: SelectOption[]; children: React.ReactNode }) {
+function BoxFace({ options, children, wrap = false }: { options: SelectOption[]; children: React.ReactNode; wrap?: boolean }) {
     return (
         <span className="grid min-w-0 flex-1">
             {options.map((option) => (
@@ -126,7 +132,7 @@ function BoxFace({ options, children }: { options: SelectOption[]; children: Rea
                     <OptionFace option={option} wrap={false} />
                 </span>
             ))}
-            <span className="col-start-1 row-start-1 truncate">{children}</span>
+            <span className={cn("col-start-1 row-start-1", wrap ? "min-w-0 leading-snug [overflow-wrap:anywhere]" : "truncate")}>{children}</span>
         </span>
     );
 }
@@ -167,7 +173,7 @@ type ViewProps = Omit<SelectBoxProps, "value" | "defaultValue" | "onValueChange"
 };
 
 /** 短清單：Radix Select，選單在外框下方原地展開。/ A short list: Radix Select, the menu opens in place under the box. */
-function ShortSelect({ entries, options, selected, pick, placeholder, disabled, className, menuClassName, align = "start", name, required, ...triggerProps }: ViewProps) {
+function ShortSelect({ entries, options, selected, pick, placeholder, disabled, className, menuClassName, align = "start", name, required, wrapValue = false, ...triggerProps }: ViewProps) {
     const item = (option: SelectOption) => (
         <SelectItem key={option.key} value={encodeValue(option.value)} disabled={option.disabled} textValue={option.text}>
             <OptionFace option={option} wrap />
@@ -184,9 +190,9 @@ function ShortSelect({ entries, options, selected, pick, placeholder, disabled, 
             required={required}
         >
             <span data-slot="select-box" className={cn("relative block h-9 text-sm", className)}>
-                <SelectPrimitive.Trigger data-slot="select-trigger" className={cn(selectTriggerLook, boxClass)} {...triggerProps}>
-                    <BoxFace options={options}>
-                        <SelectPrimitive.Value placeholder={placeholder}>{selected && <OptionFace option={selected} wrap={false} />}</SelectPrimitive.Value>
+                <SelectPrimitive.Trigger data-slot="select-trigger" className={cn(selectTriggerLook, boxClass, wrapValue && "py-1.5")} {...triggerProps}>
+                    <BoxFace options={options} wrap={wrapValue}>
+                        <SelectPrimitive.Value placeholder={placeholder}>{selected && <OptionFace option={selected} wrap={wrapValue} />}</SelectPrimitive.Value>
                     </BoxFace>
                     <SelectChevron />
                 </SelectPrimitive.Trigger>
@@ -218,7 +224,7 @@ function ShortSelect({ entries, options, selected, pick, placeholder, disabled, 
  * "More below" strip shows while there is more. A popover under the box on desktop, a sheet from the
  * bottom edge on phones (below sm). Keys: arrows, Home / End, Enter, Esc.
  */
-function LongSelect({ entries, options, selected, pick, placeholder, disabled, className, menuClassName, align = "start", name, required, ...triggerProps }: ViewProps) {
+function LongSelect({ entries, options, selected, pick, placeholder, disabled, className, menuClassName, align = "start", name, required, wrapValue = false, ...triggerProps }: ViewProps) {
     const { t } = useI18n();
     const phone = useMediaQuery("(max-width: 639px)") === true;
     const [open, setOpen] = React.useState(false);
@@ -248,7 +254,7 @@ function LongSelect({ entries, options, selected, pick, placeholder, disabled, c
                 data-state={open ? "open" : "closed"}
                 data-placeholder={selected ? undefined : ""}
                 disabled={disabled}
-                className={cn(selectTriggerLook, boxClass)}
+                className={cn(selectTriggerLook, boxClass, wrapValue && "py-1.5")}
                 onClick={() => setOpen((was) => !was)}
                 onKeyDown={(e) => {
                     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -258,7 +264,7 @@ function LongSelect({ entries, options, selected, pick, placeholder, disabled, c
                 }}
                 {...triggerProps}
             >
-                <BoxFace options={options}>{selected ? <OptionFace option={selected} wrap={false} /> : placeholder}</BoxFace>
+                <BoxFace options={options} wrap={wrapValue}>{selected ? <OptionFace option={selected} wrap={wrapValue} /> : placeholder}</BoxFace>
                 <ChevronDownIcon className="size-4 opacity-60 transition-transform duration-150 group-data-[state=open]/select-trigger:rotate-180 motion-reduce:transition-none" />
             </button>
             {name && <input type="hidden" name={name} value={selected?.value ?? ""} required={required} />}

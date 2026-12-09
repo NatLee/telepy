@@ -26,7 +26,7 @@ src/
   cli/                # `telepy` command line (crate telepy-cli, its own Cargo.lock; the server build never sees it; release builds via .github/workflows/release-cli.yml on every published GitHub release: five targets, version = the tag (`TELEPY_VERSION`), version-less asset names so `releases/latest/download/telepy-<target>.tar.gz` is stable)
   carrier/            # `telepy-carrier` (crate telepy-carrier, lib + bin): the device-side web-port helper — a static Rust binary that is the device's ssh ProxyCommand (SSH port first with the banner check, else SSH inside a WebSocket to /ws/gateway/; HTTP CONNECT proxy via HTTPS_PROXY / --proxy / NO_PROXY; roots = system + webpki; ring only), and with the default `client` feature also the **built-in SSH client** (`telepy-carrier tunnel` / `keygen`, `src/tunnel.rs`; russh 0.64 with ring only) for devices without a usable ssh. The CLI's `_carrier` uses the same lib with `default-features = false` (no russh in the CLI). Built by release-cli.yml for the five CLI targets plus armv7 / armv6 musl (carrier only, `cross`); `telepy-carrier-<target>.tar.gz|.zip` on every release. Tests: unit + `tests/e2e.rs` (the built binary as a ProxyCommand on the SSH lab, incl. a fake CONNECT proxy, and `tunnel` over the SSH port / web port / wrong host key / probe / SIGTERM)
   frontend/           # Next.js app (unchanged by the backend rewrite)
-    src/app/          # Pages: login, first-login, tunnels (create/index/terminal/settings/logs/keys/cheatsheet/network/mcp/activity); root page.tsx redirects by auth state
+    src/app/          # Pages: login, first-login, tunnels (create/index/terminal/settings/logs/keys/cheatsheet = Commands/network/mcp/activity); root page.tsx redirects by auth state
     src/components/   # UI components (Shadcn-style + Radix)
     src/fonts/        # Local font files: huninn unicode-range subsets (src/app/huninn.css) + 0xProto (next/font/local) + terminal/ (Nerd Font Mono choices, src/app/terminal-fonts.css)
     src/hooks/        # Custom React hooks (WebSocket, notifications, etc.)
@@ -160,12 +160,13 @@ This file is loaded in full by every session, so it holds only what every task n
 | `device-install.md` | Device key lists, deleting a tunnel, long requests, switching the way in, install names |
 | `keys-page.md` | SSH keys page: layout and tab order, getting-started steps, the two-step add dialog, key details (size, fingerprints), paged lists that keep their height |
 | `lan.md` | LAN discovery, jump hosts, the Network page |
-| `cli.md` | Personal API tokens + the telepy CLI, CLI page |
+| `cli.md` | Personal API tokens + the telepy CLI, the CLI's guide (install, all commands, troubleshooting) |
 | `cli-output.md` | The CLI's two output formats (for people / for scripts), text wrapped to the terminal's width, `--help` layout, sample output |
 | `cli-update.md` | `telepy update` (progress bar, Ctrl+C, the swap), the daily release check, `telepy uninstall` (the list, keep / remove the ssh hosts) |
 | `tokens.md` | API token expiry (never-expiring tokens, the site lifetime settings, the unused notice), tunnel tokens (formerly machine tokens; the name vs the code's `machine_*`, the hidden machine identity) |
 | `cli-vpn.md` | `telepy vpn --all`, same network on both sides, `--check`, a computer that also serves, Windows (Wintun), admin rights (sudo / Touch ID / prompt / the VPN service) |
-| `ssh-config.md` | Create wizard, SSH config dialog, SSH config editor + simplifier, command sheet |
+| `ssh-config.md` | Create wizard, SSH config dialog, SSH config editor + simplifier |
+| `commands.md` | The Commands page: command sheet (features → tasks and CLI examples, one card at a time), its search, the telepy CLI's guide on it, sample output for every example, telepy vs ssh |
 | `notifications.md` | Webhooks, notification preferences, installable app (PWA), push notifications |
 | `terminal.md` | Terminal page + path pickers, terminal, shell history, terminal appearance, toolbox |
 | `files.md` | File manager |

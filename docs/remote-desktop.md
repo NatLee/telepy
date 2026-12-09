@@ -255,7 +255,7 @@ Under **Prefer the RustDesk app?**, Telepy forwards RustDesk's Direct IP port to
 
 3. In the RustDesk app, enter `127.0.0.1` as the ID (`127.0.0.1:<port>` if your local port isn't 21118) and use the permanent password.
 
-You need a device account on that device to forward the port. The Command Sheet's **Use RustDesk** recipe has the options (RustDesk host, RustDesk port, local port). The LAN scan looks for port 21118 too, and the Network page's Commands tab lists the `-L` command for a RustDesk machine.
+You need a device account on that device to forward the port. The **Use RustDesk** task on the Commands page (under Port forwarding) has the options (RustDesk host, RustDesk port, local port). The LAN scan looks for port 21118 too, and the Network page's Commands tab lists the `-L` command for a RustDesk machine.
 
 ## Saved logins
 

@@ -4705,18 +4705,27 @@ fn keys_cmd(api: &Api, a: KeysArgs) -> Result<i32> {
             let offered = keys::offered_by_default(&ssh_dir(), &creds::home_dir());
             keycheck::register(api, &offered, file.as_deref(), name.as_deref())?;
             match device {
-                Some(target) => keys_check(api, &target, true, false),
+                // 指定了金鑰檔：放上裝置的就是那一把（它的私鑰當 identity），不是 ssh 預設會給的那把。
+                // A key file was named: that key goes onto the device (its private half as the identity), not the one ssh offers by default.
+                Some(target) => keys_check(api, &target, true, false, file.as_deref().and_then(private_half)),
                 None => Ok(0),
             }
         }
-        KeysAction::Check { target, yes, json } => keys_check(api, &target, yes, json),
+        KeysAction::Check { target, yes, json } => keys_check(api, &target, yes, json, None),
     }
+}
+
+/// 公鑰檔（`id_work.pub`）旁邊的私鑰，或它自己就是私鑰；這台電腦上沒有私鑰就是 None。
+/// The private key beside a public key file (`id_work.pub`), or the file itself when it is the private key; None when this computer has no private half.
+fn private_half(file: &Path) -> Option<PathBuf> {
+    let private = if file.extension().is_some_and(|e| e == "pub") { file.with_extension("") } else { file.to_path_buf() };
+    private.is_file().then_some(private)
 }
 
 /// `telepy keys check <target>`：寫好這條的 ssh config（跟 `telepy ssh` 一樣），再一關一關看。
 /// `telepy keys check <target>`: the same ssh config as `telepy ssh`, then hop by hop.
-fn keys_check(api: &Api, target: &str, yes: bool, as_json: bool) -> Result<i32> {
-    let opts = SshOpts { via: "web".into(), no_check: true, ..Default::default() };
+fn keys_check(api: &Api, target: &str, yes: bool, as_json: bool, identity: Option<PathBuf>) -> Result<i32> {
+    let opts = SshOpts { via: "web".into(), no_check: true, identity, ..Default::default() };
     let p = write_ssh_config(api, target, &opts)?;
     keycheck::report(api, &keycheck::Target { tunnel_id: p.tunnel_id, tunnel: &p.tunnel, account: &p.account }, &p.file, &p.alias, yes, as_json)
 }

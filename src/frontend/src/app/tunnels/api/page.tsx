@@ -102,7 +102,7 @@ function ApiPageInner() {
                             <Info size={16} /> {t("apiPage.how.show")}
                         </Button>
                         <Button variant="outline" asChild>
-                            <Link href="/tunnels/cli">
+                            <Link href="/tunnels/cheatsheet?guide=install">
                                 <TerminalSquare size={16} /> {t("apiPage.cliDoc")}
                             </Link>
                         </Button>

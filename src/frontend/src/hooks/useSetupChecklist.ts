@@ -142,6 +142,8 @@ export function useSetupChecklist({ tunnelId, username, keyCount, online, mode, 
         markConfig,
         /** telepy 有沒有被看到登入過（不是自己勾的）。/ Whether a CLI sign-in was seen (not ticked by hand). */
         cliSeen: (cliSignIns?.length ?? 0) > 0,
+        /** telepy 可以用了：看到登入過，或自己勾了（token 登入看不出來）。/ telepy is usable: a sign-in was seen, or it was ticked by hand (a token sign-in can't be seen). */
+        cliReady: (cliSignIns?.length ?? 0) > 0 || cliDone,
         cliSignIns: cliSignIns ?? [],
     };
 }

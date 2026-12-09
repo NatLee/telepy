@@ -45,7 +45,7 @@ export function CliPanel() {
                     </li>
                 ))}
             </ul>
-            <Link href="/tunnels/cli" prefetch={false} className="inline-flex items-center gap-1.5 text-sm text-primary underline-offset-4 hover:underline">
+            <Link href="/tunnels/cheatsheet?guide=install" prefetch={false} className="inline-flex items-center gap-1.5 text-sm text-primary underline-offset-4 hover:underline">
                 {t("tidy.cli.guide")}
                 <ArrowRight size={14} aria-hidden />
             </Link>
