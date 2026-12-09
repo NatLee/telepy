@@ -9,7 +9,7 @@
  * window" and a link to the preferences.
  */
 import React, { useEffect, useState } from "react";
-import { ChevronDown, Minus, Plus, Settings2, ZoomIn } from "lucide-react";
+import { ChevronDown, Info, Minus, Plus, Settings2, ZoomIn } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
 import {
@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { openPreferences } from "@/components/layout/UserPreferencesModal";
 import { ResolutionChain } from "@/components/remote/ResolutionChain";
+import { HidpiInfoDialog } from "@/components/desktop/HidpiInfo";
 import type { ChainInput } from "@/lib/resolutionChain";
 import type { Immersive } from "@/hooks/useImmersive";
 import type { ZoomInfo } from "@/hooks/useDesktopZoom";
@@ -57,6 +58,8 @@ export function DisplayMenu({ info, commands, resolution, hidpi, onHidpi, view, 
     const { t } = useI18n();
     const [open, setOpen] = useState(false);
     const [chain, setChain] = useState<ChainView | null>(null);
+    // 「HiDPI 是什麼」的說明：放在選單外面（選單一關，裡面的東西就卸載了）。/ The HiDPI explanation lives outside the menu, which unmounts its content on closing.
+    const [hidpiInfo, setHidpiInfo] = useState(false);
     useEffect(() => {
         if (!open) return;
         const id = setInterval(() => setChain(resolution()), 500);
@@ -65,6 +68,7 @@ export function DisplayMenu({ info, commands, resolution, hidpi, onHidpi, view, 
     const mode = info.mode === "scale" ? "" : info.mode;
     const small = "grid size-8 place-items-center rounded-md text-foreground hover:bg-muted disabled:text-muted-foreground/50 disabled:hover:bg-transparent";
     return (
+        <>
         <DropdownMenu open={open} onOpenChange={(o) => { if (o) setChain(resolution()); setOpen(o); }}>
             <DropdownMenuTrigger asChild>
                 <Button size="sm" variant="ghost" className={className} disabled={disabled} title={t("desktop.display.menu")}>
@@ -102,12 +106,25 @@ export function DisplayMenu({ info, commands, resolution, hidpi, onHidpi, view, 
                 <DropdownMenuLabel className="text-xs text-muted-foreground">{t("remoteView.chain.title")}</DropdownMenuLabel>
                 {chain && <ResolutionChain input={chain.input} at={chain.at} percent={info.percent} max={chain.max} className="px-2 pb-1.5" />}
                 {hidpi !== null && (
-                    <DropdownMenuCheckboxItem checked={hidpi} onCheckedChange={onHidpi} onSelect={(e) => e.preventDefault()}>
-                        <span className="block">
-                            {t("desktop.display.hidpi")}
-                            <span className="block text-xs text-muted-foreground">{t("desktop.display.hidpiMenuHint")}</span>
-                        </span>
-                    </DropdownMenuCheckboxItem>
+                    // ⓘ 疊在這一列的右上角（標題那一行），說明文字照樣用整列的寬度，選單才不會多一行。
+                    // The ⓘ sits over the row's top-right corner (the label's line), so the hint keeps the full width and the menu grows no taller.
+                    <div className="relative">
+                        <DropdownMenuCheckboxItem checked={hidpi} onCheckedChange={onHidpi} onSelect={(e) => e.preventDefault()}>
+                            <span className="block">
+                                <span className="block pr-7">{t("desktop.display.hidpi")}</span>
+                                <span className="block text-xs text-muted-foreground">{t("desktop.display.hidpiMenuHint")}</span>
+                            </span>
+                        </DropdownMenuCheckboxItem>
+                        <button
+                            type="button"
+                            className="absolute right-1 top-1 grid size-6 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                            onClick={() => { setOpen(false); setHidpiInfo(true); }}
+                            title={t("desktop.hidpi.what")}
+                            aria-label={t("desktop.hidpi.what")}
+                        >
+                            <Info size={15} aria-hidden />
+                        </button>
+                    </div>
                 )}
                 <DropdownMenuSeparator />
                 <DropdownMenuCheckboxItem checked={view.full} onCheckedChange={(on) => (on ? view.enterFull() : view.exitFull())}>
@@ -122,5 +139,7 @@ export function DisplayMenu({ info, commands, resolution, hidpi, onHidpi, view, 
                 </DropdownMenuItem>
             </DropdownMenuContent>
         </DropdownMenu>
+        <HidpiInfoDialog isOpen={hidpiInfo} onClose={() => setHidpiInfo(false)} max={chain?.max ?? null} />
+        </>
     );
 }
