@@ -158,6 +158,7 @@ This file is loaded in full by every session, so it holds only what every task n
 | `gateway.md` | Gateway, tunnel names, connection history, key expiry, tunnel health, per-tunnel service keys, host-key pinning |
 | `device-join.md` | Device-side scripts, device join, device platforms + way in, web-port carriers, release signing, automatic transport |
 | `device-install.md` | Device key lists, deleting a tunnel, long requests, switching the way in, install names |
+| `keys-page.md` | SSH keys page: layout and tab order, getting-started steps, the two-step add dialog, key details (size, fingerprints), paged lists that keep their height |
 | `lan.md` | LAN discovery, jump hosts, the Network page |
 | `cli.md` | Personal API tokens + the telepy CLI, CLI page |
 | `cli-output.md` | The CLI's two output formats (for people / for scripts), text wrapped to the terminal's width, `--help` layout, sample output |

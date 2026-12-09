@@ -56,6 +56,7 @@ async fn spec_is_served_and_covers_the_rest_api() {
         ("/api/reverse/server/usernames/{id}", vec!["get", "put", "patch", "delete"]),
         ("/api/reverse/user/keys/{id}", vec!["get", "put", "patch", "delete"]),
         ("/api/reverse/user/keys/devices", vec!["get"]),
+        ("/api/reverse/user/keys/limits", vec!["get"]),
         ("/api/reverse/server/{id}/device-keys", vec!["get", "post"]),
         ("/api/reverse/server/{id}/device-keys/{key_id}", vec!["delete"]),
         ("/api/reverse/server/{id}/device-keys/sync", vec!["post"]),

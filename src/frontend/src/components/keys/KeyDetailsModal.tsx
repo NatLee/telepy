@@ -1,10 +1,12 @@
 /**
  * 金鑰詳情，分頁放在左側欄（跟偏好設定一樣），視窗固定高度、切頁不跳動：
- * 「概覽」= ID、類型、指紋、效期、建立 / 最後使用與它在幾台裝置上；「編輯」= 名稱、說明、群組、公鑰（不能和別把重複；
+ * 「概覽」= ID、類型與演算法、長度（位元）、指紋的三種寫法（SHA256、SHA256 十六進位、MD5 十六進位，各自可複製——不同工具
+ * 顯示的不一樣）、效期、建立 / 最後使用與它在幾台裝置上；「編輯」= 名稱、說明、群組、公鑰（不能和別把重複；
  * 換了內容，Telepy 會在每台有這把金鑰的裝置上換成新的）與效期；「裝置」= 它在每台裝置每個帳號上的狀態，勾選立即生效。
  * 有沒存的改動或要修正的欄位時，「編輯」分頁標一個點；「儲存」只在編輯頁或有改動時出現。
- * Key details with tabs in a side rail (like Preferences) and a fixed height: Overview (id, type, fingerprint,
- * expiry, created / last used, how many devices), Edit (name, description, group, public key — unique; new key
+ * Key details with tabs in a side rail (like Preferences) and a fixed height: Overview (id, type and algorithm, size
+ * in bits, the fingerprint's three spellings — SHA256, SHA256 in hex, MD5 in hex, each copyable, since tools differ in
+ * which they show —, expiry, created / last used, how many devices), Edit (name, description, group, public key — unique; new key
  * material is re-installed on every device that has it — and expiry) and Devices (its state on every device
  * account; ticks apply at once). Unsaved or invalid fields dot the Edit tab; Save shows there or while dirty.
  */
@@ -22,7 +24,7 @@ import { CopyButton } from "@/components/ui/CopyButton";
 import { Chip, Property, PropertyList, Section } from "@/components/ui/section";
 import { useI18n } from "@/lib/i18n";
 import { formatRelativeTime } from "@/lib/relativeTime";
-import { fingerprint, keyProblem, parsePublicKey, shortFingerprint, type KeyProblem } from "@/lib/sshKeys";
+import { fingerprint, fingerprintForms, keyProblem, parsePublicKey, shortFingerprint, type FingerprintForms, type KeyProblem } from "@/lib/sshKeys";
 import type { TranslationKey } from "@/locales/en";
 import type { KeyDevice, KeyTarget, UserKey } from "@/types/keys";
 import type { KeyGroup, KeyGroupSource } from "@/types/groups";
@@ -31,11 +33,11 @@ import { KeyTypeBadge } from "./KeyList";
 import { OnlineDot, RoleBadge } from "./DeviceMatrix";
 import { TargetChips } from "./TargetChips";
 import { DeviceFilterBar, DeviceFilterFooter, needsAttention, useDeviceFilter } from "./DeviceFilter";
-import { ExpiryPicker } from "@/components/keys/ExpiryPicker";
+import { KeyExpiryField } from "@/components/keys/KeyExpiryField";
 import { KeyExpiryText } from "@/components/keys/KeyList";
-import { expiryState } from "@/lib/keyExpiry";
-import { expiryValue, localDate, type ExpiryPreset } from "@/lib/keyExpiry";
+import { expiryState, keyExpiryValue, localDate, type KeyExpiryChoice, type KeyLimits } from "@/lib/keyExpiry";
 import { useDraft } from "@/hooks/useDraft";
+import { PageHold } from "@/components/ui/page-hold";
 
 const PROBLEM: Record<KeyProblem, TranslationKey> = {
     invalid: "keys.problem.invalid",
@@ -53,6 +55,8 @@ interface DevicesProps {
     onManageDevice: (device: KeyDevice) => void;
     /** 我的金鑰群組（選這把金鑰在哪一組）。/ My key groups (to pick this key's group). */
     keyGroups?: KeyGroup[];
+    /** 站台對金鑰效期的規則（null = 還沒讀到）。/ The site's rule for key lifetimes (null = not read yet). */
+    limits?: KeyLimits | null;
 }
 
 export function KeyDetailsModal({
@@ -62,6 +66,8 @@ export function KeyDetailsModal({
     ...devices
 }: {
     keyItem: UserKey | null;
+    /** 打開時先到哪一頁（例如清單上的「放到裝置」直接開「裝置」）。/ The tab to open on (the list's "Put on devices" opens Devices). */
+    initialTab?: KeyDetailsTab;
     onClose: () => void;
     /** 回傳欄位錯誤;null = 成功。/ Returns field errors; null on success. */
     onSave: (key: UserKey, patch: KeyPatch) => Promise<KeyPatchErrors | null>;
@@ -92,7 +98,7 @@ function deviceCounts(devices: KeyDevice[], keyId: number) {
     return { on, installed, problems, total: devices.length };
 }
 
-type KeyDetailsTab = "overview" | "edit" | "devices";
+export type KeyDetailsTab = "overview" | "edit" | "devices";
 
 function rank(p: Placement): number {
     if (p.targets && needsAttention(p.targets, p.device.online)) return 0;
@@ -101,7 +107,7 @@ function rank(p: Placement): number {
 
 /** 很多台也看得完：摘要、問題排前面、搜尋 / 篩選、勾選直接放上或拿掉。
  *  Scales to many devices: a summary, problems first, search / filter, and a tick per device. */
-function KeyDevices({ keyItem, devices, pending, onToggle, onManageDevice }: { keyItem: UserKey } & DevicesProps) {
+function KeyDevices({ keyItem, devices, pending, onToggle, onManageDevice }: { keyItem: UserKey } & Omit<DevicesProps, "limits" | "keyGroups">) {
     const { t } = useI18n();
     const placements = useMemo<Placement[]>(
         () =>
@@ -133,6 +139,8 @@ function KeyDevices({ keyItem, devices, pending, onToggle, onManageDevice }: { k
                 {problems > 0 && <Chip tone="warning">{t("keys.details.problemCount", { count: problems })}</Chip>}
             </p>
             <DeviceFilterBar filter={filter} />
+            {/* 翻頁時保留整頁高度：最後一頁筆數少，頁碼列也不會往上跳。/ Keeps a whole page's height while paging, so the pager never jumps up. */}
+            <PageHold pager={filter.pager} resetKey={`${filter.query}|${filter.mode}`}>
             <ul className="divide-y divide-border/70 rounded-xl ring-1 ring-inset ring-border/80">
                 {filter.visible.map(({ device, targets, direct, groups }) => {
                     const busy = pending.has(`${device.tunnel_id}:${keyItem.id}`);
@@ -170,23 +178,38 @@ function KeyDevices({ keyItem, devices, pending, onToggle, onManageDevice }: { k
                     );
                 })}
             </ul>
+            </PageHold>
             <DeviceFilterFooter filter={filter} />
+        </div>
+    );
+}
+
+/** 指紋的一種寫法：小標 + 整串（可換行）+ 複製。/ One spelling of the fingerprint: a small label, the whole value (wrapping) and copy. */
+function FingerprintRow({ label, value }: { label: string; value: string }) {
+    return (
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1 @md:grid-cols-[6.5rem_minmax(0,1fr)_auto] @md:gap-x-3">
+            <span className="col-span-2 text-xs text-muted-foreground @md:col-span-1">{label}</span>
+            <span className="min-w-0 break-all font-mono text-xs text-foreground">{value}</span>
+            <CopyButton value={value} className="size-7" />
         </div>
     );
 }
 
 function KeyDetailsBody({
     keyItem,
+    initialTab = "overview",
     onClose,
     onSave,
     keyGroups = [],
+    limits = null,
     ...devices
 }: {
     keyItem: UserKey;
+    initialTab?: KeyDetailsTab;
     onClose: () => void;
     onSave: (key: UserKey, patch: KeyPatch) => Promise<KeyPatchErrors | null>;
 } & DevicesProps) {
-    const { t, locale } = useI18n();
+    const { t, tn, locale } = useI18n();
     const currentGroup = keyGroups.find((g) => g.key_ids.includes(keyItem.id))?.id ?? null;
     const [form, setForm] = useState({ host_friendly_name: keyItem.host_friendly_name, key: keyItem.key, description: keyItem.description ?? "" });
     // 沒改過就跟著金鑰現在所在的群組（群組清單晚到也一樣），不會把「還沒載入」當成「移出群組」送出去。
@@ -194,11 +217,12 @@ function KeyDetailsBody({
     // never sent as "no group".
     const { value: groupId, set: setGroupId } = useDraft<number | null>(currentGroup);
     // 效期：null = 沒動。/ Expiry: null = untouched.
-    const [expiryPreset, setExpiryPreset] = useState<ExpiryPreset | null>(null);
+    const [expiryChoice, setExpiryChoice] = useState<KeyExpiryChoice | null>(null);
     const [expiryDate, setExpiryDate] = useState("");
+    const maxDays = limits?.max_days ?? 0;
     const [serverErrors, setServerErrors] = useState<KeyPatchErrors>({});
     const [saving, setSaving] = useState(false);
-    const [tab, setTabState] = useState<KeyDetailsTab>("overview");
+    const [tab, setTabState] = useState<KeyDetailsTab>(initialTab);
     const formRef = React.useRef<HTMLFormElement>(null);
     // 各頁共用同一個捲動區，切頁時回到頂端。/ The pages share one scroll area; start at the top.
     const setTab = (next: KeyDetailsTab) => {
@@ -207,16 +231,18 @@ function KeyDetailsBody({
         if (scroller) scroller.scrollTop = 0;
     };
 
-    const setField = (name: keyof typeof form, value: string) => {
-        setForm((f) => ({ ...f, [name]: value }));
-        // 刪掉而不是設成 undefined:合併 {...live, ...server} 時 undefined 會蓋掉即時檢查的錯誤。
-        // Delete rather than set undefined, which would shadow the live error when merging.
+    // 刪掉而不是設成 undefined:合併 {...live, ...server} 時 undefined 會蓋掉即時檢查的錯誤。
+    // Delete rather than set undefined, which would shadow the live error when merging.
+    const dropError = (name: keyof KeyPatchErrors) =>
         setServerErrors((e) => {
             if (!(name in e)) return e;
             const next = { ...e };
             delete next[name];
             return next;
         });
+    const setField = (name: keyof typeof form, value: string) => {
+        setForm((f) => ({ ...f, [name]: value }));
+        dropError(name);
     };
 
     const patch = useMemo(() => {
@@ -225,12 +251,12 @@ function KeyDetailsBody({
         if (form.key.trim() !== keyItem.key.trim()) p.key = form.key.trim();
         if (form.description !== (keyItem.description ?? "")) p.description = form.description;
         if (groupId !== currentGroup) p.group_id = groupId;
-        if (expiryPreset !== null) {
-            const v = expiryValue(expiryPreset, expiryDate, "update");
+        if (expiryChoice !== null) {
+            const v = keyExpiryValue(expiryChoice, expiryDate, maxDays);
             if (v !== undefined) p.expires_at = v;
         }
         return p;
-    }, [form, keyItem, expiryPreset, expiryDate, groupId, currentGroup]);
+    }, [form, keyItem, expiryChoice, expiryDate, maxDays, groupId, currentGroup]);
     const dirty = Object.keys(patch).length > 0;
     const keyChanged = patch.key !== undefined;
 
@@ -239,6 +265,11 @@ function KeyDetailsBody({
     if (keyChanged) {
         const problem = form.key.trim() ? keyProblem(form.key) : "invalid";
         if (problem) liveErrors.key = t(PROBLEM[problem]);
+    }
+    // 選了「自選日期」卻還沒有能用的日期：不能存（不然其他欄位存了，效期卻沒動）。
+    // "A date" picked without a usable one: no saving (else the other fields save and the expiry silently stays).
+    if (expiryChoice === "custom" && keyExpiryValue("custom", expiryDate, maxDays) === undefined) {
+        liveErrors.expires_at = maxDays > 0 ? t("keys.expiry.dateInvalidLimit", { days: maxDays }) : t("keys.expiry.dateInvalid");
     }
     const errors = { ...liveErrors, ...serverErrors };
     const valid = Object.keys(liveErrors).length === 0;
@@ -255,6 +286,21 @@ function KeyDetailsBody({
         };
     }, [parsed, form.key]);
     const previewFp = computed?.key === form.key ? computed.fp : null;
+
+    // 存著的那把公鑰的三種指紋寫法與演算法名稱（瀏覽器裡算；舊資料解析不了就只有後端給的 SHA256）。
+    // The saved key's three fingerprint spellings and its algorithm name (computed here; a legacy key that does not
+    // parse keeps only the backend's SHA256).
+    const saved = useMemo(() => parsePublicKey(keyItem.key), [keyItem.key]);
+    const [forms, setForms] = useState<{ key: string; forms: FingerprintForms } | null>(null);
+    useEffect(() => {
+        if (!saved) return;
+        let cancelled = false;
+        fingerprintForms(saved).then((v) => !cancelled && setForms({ key: keyItem.key, forms: v })).catch(() => {});
+        return () => {
+            cancelled = true;
+        };
+    }, [saved, keyItem.key]);
+    const prints = forms?.key === keyItem.key ? forms.forms : null;
 
     const fmt = (iso: string) => new Date(iso).toLocaleString(locale);
     const counts = deviceCounts(devices.devices, keyItem.id);
@@ -320,14 +366,31 @@ function KeyDetailsBody({
             }
         >
             <form ref={formRef} id="key-details-form" onSubmit={submit}>
-                <div role="tabpanel" hidden={tab !== "overview"} className="space-y-6">
+                <div role="tabpanel" hidden={tab !== "overview"}>
                     <PropertyList>
                         <Property label={t("keys.keyId")} mono>#{keyItem.id}</Property>
+                        {keyItem.key_type && (
+                            <Property label={t("keys.type")}>
+                                <span className="flex flex-wrap items-baseline gap-x-2">
+                                    <span>{keyItem.key_type}</span>
+                                    {saved && <span className="font-mono text-xs text-muted-foreground">{saved.algorithm}</span>}
+                                </span>
+                            </Property>
+                        )}
+                        {keyItem.bits !== null && <Property label={t("keys.size")}>{t("keys.sizeBits", { bits: keyItem.bits })}</Property>}
                         <Property label={t("keys.fingerprint")}>
-                            <span className="flex items-center gap-1">
-                                <span className="min-w-0 break-all font-mono text-xs">{keyItem.fingerprint ?? t("keys.noFingerprint")}</span>
-                                {keyItem.fingerprint && <CopyButton value={keyItem.fingerprint} />}
-                            </span>
+                            {keyItem.fingerprint ? (
+                                <div className="@container space-y-1.5" data-testid="key-fingerprints">
+                                    <FingerprintRow label="SHA256" value={keyItem.fingerprint} />
+                                    {prints && <FingerprintRow label={t("keys.fingerprintHex", { hash: "SHA256" })} value={prints.sha256Hex} />}
+                                    {prints && <FingerprintRow label={t("keys.fingerprintHex", { hash: "MD5" })} value={prints.md5} />}
+                                    <p className="pt-0.5 text-xs leading-relaxed text-muted-foreground">
+                                        {tn("keys.fingerprintHint", { sha: <code className="font-mono">ssh-keygen -lf</code>, md5: <code className="font-mono">ssh-keygen -E md5 -lf</code> })}
+                                    </p>
+                                </div>
+                            ) : (
+                                <span className="text-muted-foreground">{t("keys.noFingerprint")}</span>
+                            )}
                         </Property>
                         {keyItem.comment && (
                             <Property label={t("keys.comment")} mono><span className="text-xs">{keyItem.comment}</span></Property>
@@ -352,17 +415,19 @@ function KeyDetailsBody({
                                 <span className="text-muted-foreground">{t("keys.neverUsed")}</span>
                             )}
                         </Property>
+                        {/* 在幾台裝置上：清單裡的一列（以前是下面自己的一段，多一個標題、也把這一頁撐高）。
+                            How many devices: a row of the list (it used to be a section of its own below: one more heading and a taller page). */}
+                        <Property label={t("keys.onDevices")}>
+                            <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                                <span>{t("keys.details.devicesSummary", { on: counts.on, total: counts.total })}</span>
+                                {counts.installed > 0 && <Chip tone="success">{t("keys.details.installedCount", { count: counts.installed })}</Chip>}
+                                {counts.problems > 0 && <Chip tone="warning">{t("keys.details.problemCount", { count: counts.problems })}</Chip>}
+                                <Button type="button" variant="outline" size="xs" className="ml-auto" onClick={() => setTab("devices")}>
+                                    {t("keys.details.seeDevices")} <ArrowRight />
+                                </Button>
+                            </span>
+                        </Property>
                     </PropertyList>
-                    <Section icon={<HardDrive />} title={t("keys.onDevices")}>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-muted-foreground">
-                            <span>{t("keys.details.devicesSummary", { on: counts.on, total: counts.total })}</span>
-                            {counts.installed > 0 && <Chip tone="success">{t("keys.details.installedCount", { count: counts.installed })}</Chip>}
-                            {counts.problems > 0 && <Chip tone="warning">{t("keys.details.problemCount", { count: counts.problems })}</Chip>}
-                            <Button type="button" variant="outline" size="sm" className="ml-auto" onClick={() => setTab("devices")}>
-                                {t("keys.details.seeDevices")} <ArrowRight />
-                            </Button>
-                        </div>
-                    </Section>
                 </div>
 
                 {/* 可編輯的部分 / The editable part */}
@@ -410,21 +475,35 @@ function KeyDetailsBody({
                             </div>
                         )}
                         {keyChanged && !errors.key && <Callout tone="warning">{t("keys.keyChangedHint")}</Callout>}
-                        <Field id="key-details-expiry" label={t("keys.expiry.change")} error={errors.expires_at} hint={!errors.expires_at ? t(expiryState(keyItem.expires_at) === "expired" ? "keys.expiry.changeHintExpired" : "keys.expiry.changeHint") : undefined}>
-                            <ExpiryPicker
-                                id="key-details-expiry"
-                                preset={expiryPreset ?? (keyItem.expires_at ? "custom" : "never")}
-                                customDate={expiryPreset === null && keyItem.expires_at ? localDate(new Date(keyItem.expires_at)) : expiryDate}
-                                onPreset={(p) => {
-                                    setExpiryPreset(p);
-                                    if (p === "custom" && !expiryDate && keyItem.expires_at) setExpiryDate(localDate(new Date(keyItem.expires_at)));
-                                }}
-                                onCustomDate={(d) => {
-                                    setExpiryPreset("custom");
-                                    setExpiryDate(d);
-                                }}
-                            />
-                        </Field>
+                        <KeyExpiryField
+                            id="key-details-expiry"
+                            label={t("keys.expiry.change")}
+                            limits={limits}
+                            choice={expiryChoice ?? (keyItem.expires_at ? "custom" : "never")}
+                            customDate={expiryChoice === null && keyItem.expires_at ? localDate(new Date(keyItem.expires_at)) : expiryDate}
+                            onChoice={(c) => {
+                                setExpiryChoice(c);
+                                dropError("expires_at");
+                                if (c === "custom" && !expiryDate && keyItem.expires_at) setExpiryDate(localDate(new Date(keyItem.expires_at)));
+                            }}
+                            onCustomDate={(d) => {
+                                setExpiryChoice("custom");
+                                setExpiryDate(d);
+                                dropError("expires_at");
+                            }}
+                            // 本來就不到期的金鑰不在這裡一直提醒；改成不到期時才說風險。/ A key that already never expires is not nagged here; the risk is said when "never" is picked.
+                            untouched={expiryChoice === null}
+                            warnNever={expiryChoice === "never" && keyItem.expires_at !== null}
+                            error={expiryChoice === "custom" && !expiryDate ? undefined : errors.expires_at}
+                            // 上限設定之前就不到期的金鑰：沒有一格亮著，說一聲它現在的狀況。/ A key without expiry from before the limit: no choice is lit, so say where it stands.
+                            hint={t(
+                                expiryChoice === null && keyItem.expires_at === null && maxDays > 0
+                                    ? "keys.expiry.keptNever"
+                                    : expiryState(keyItem.expires_at) === "expired"
+                                      ? "keys.expiry.changeHintExpired"
+                                      : "keys.expiry.changeHint"
+                            )}
+                        />
                     </Section>
                 </div>
 

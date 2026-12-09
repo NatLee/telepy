@@ -7,11 +7,12 @@
  * Lives in the layout, so switching sub-pages neither refetches nor drops dialog state; the add / details / delete
  * dialogs and the per-device panel (`?device=<id>`, openable from any sub-page) exist once.
  */
-import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { AddKeyModal } from "@/components/keys/AddKeyModal";
 import { DeviceKeysModal } from "@/components/keys/DeviceKeysModal";
-import { KeyDetailsModal } from "@/components/keys/KeyDetailsModal";
+import { KeyDetailsModal, type KeyDetailsTab } from "@/components/keys/KeyDetailsModal";
+import { useKeyLimits } from "@/hooks/useKeyLimits";
 import { useKeysPage } from "@/hooks/useKeysPage";
 import { useKeyGroups } from "@/hooks/useKeyGroups";
 import { useTunnelGroups } from "@/hooks/useTunnelGroups";
@@ -31,9 +32,14 @@ function useKeysAreaState() {
         return m;
     }, [keyGroups.groups]);
     const [addOpen, setAddOpen] = useState(false);
-    const [detailsId, setDetailsId] = useState<number | null>(null);
+    // 詳細資訊開哪一把、先到哪一頁（清單上的「放到裝置」直接開「裝置」）。/ Which key's details, and the tab to open on (the list's "Put on devices" opens Devices).
+    const [details, setDetails] = useState<{ id: number; tab: KeyDetailsTab } | null>(null);
+    const openDetails = useCallback((id: number, tab: KeyDetailsTab = "overview") => setDetails({ id, tab }), []);
+    const closeDetails = useCallback(() => setDetails(null), []);
     const [deleting, setDeleting] = useState<UserKey | null>(null);
-    return { page, keyGroups, tunnelGroups, groupNameOf, addOpen, setAddOpen, detailsId, setDetailsId, deleting, setDeleting };
+    // 站台對金鑰效期的規則（新增 / 續期的表單用）。/ The site's rule for key lifetimes (for the add / renew forms).
+    const keyLimits = useKeyLimits();
+    return { page, keyGroups, tunnelGroups, groupNameOf, addOpen, setAddOpen, details, openDetails, closeDetails, deleting, setDeleting, keyLimits };
 }
 
 type KeysArea = ReturnType<typeof useKeysAreaState>;
@@ -48,7 +54,7 @@ export function useKeysArea(): KeysArea {
 
 function KeysAreaDialogs({ area }: { area: KeysArea }) {
     const { t } = useI18n();
-    const { page, keyGroups, detailsId, setDetailsId, deleting, setDeleting } = area;
+    const { page, keyGroups, details: open, closeDetails, deleting, setDeleting, keyLimits } = area;
     // `?add=`（`telepy keys add`）：打開先填好的新增視窗；「個人 SSH 金鑰」被關掉時不開（頁面上本來就有說明）。
     // `?add=` (`telepy keys add`) opens the prefilled add dialog; not while personal keys are turned off (the page says so).
     const keysOn = useFeatures().has("keys.personal");
@@ -57,18 +63,28 @@ function KeysAreaDialogs({ area }: { area: KeysArea }) {
     useEffect(() => {
         if (request && keysOn) setAddOpen(true);
     }, [request, keysOn, setAddOpen]);
-    const details = page.keys.find((k) => k.id === detailsId) ?? null;
+    const details = page.keys.find((k) => k.id === open?.id) ?? null;
+    // 打開表單時再讀一次站台的規則（管理員可能剛改）。/ Read the site's rule again when a form opens (an admin may just have changed it).
+    const formOpen = area.addOpen || details !== null;
+    const reloadLimits = keyLimits.reload;
+    useEffect(() => {
+        if (formOpen) reloadLimits();
+    }, [formOpen, reloadLimits]);
     const deletingOn = deleting ? (page.placements.get(deleting.id) ?? []).length : 0;
     return (
         <>
+            {/* 網址帶來的新增（`?add=`）在第一次載完後才打開：之前還不知道有沒有裝置，視窗會先是一步、資料到了又變兩步。
+                An add from the URL (`?add=`) opens once the first load is done: before it the devices are unknown, and the
+                dialog would start with one step and turn into two when the data arrives. */}
             <AddKeyModal
-                isOpen={area.addOpen}
+                isOpen={area.addOpen && page.ready}
                 onClose={() => {
                     area.setAddOpen(false);
                     if (request) page.clearAddRequest();
                 }}
                 devices={page.devices}
                 keyGroups={keyGroups.groups}
+                limits={keyLimits.limits}
                 initial={request}
                 onSubmit={async (k) => {
                     const ok = await page.addKey({ ...k, fromCli: request?.fromCli });
@@ -79,10 +95,12 @@ function KeysAreaDialogs({ area }: { area: KeysArea }) {
 
             <KeyDetailsModal
                 keyItem={details}
+                initialTab={open?.tab}
+                limits={keyLimits.limits}
                 devices={page.devices}
                 pending={page.pending}
                 onToggle={page.toggle}
-                onClose={() => setDetailsId(null)}
+                onClose={closeDetails}
                 keyGroups={keyGroups.groups}
                 onSave={async (k, patch) => {
                     const errors = await page.updateKey(k, patch);
@@ -90,7 +108,7 @@ function KeysAreaDialogs({ area }: { area: KeysArea }) {
                     return errors;
                 }}
                 onManageDevice={(d) => {
-                    setDetailsId(null);
+                    closeDetails();
                     page.openDevice(d.tunnel_id);
                 }}
             />
