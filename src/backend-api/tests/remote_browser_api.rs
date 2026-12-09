@@ -192,6 +192,7 @@ async fn start_relay_and_stop() {
     assert_eq!(steps, vec![("proxy".into(), "active".into()), ("proxy".into(), "done".into()), ("browser".into(), "active".into()), ("browser".into(), "done".into())]);
     let sid = r.json["session_id"].as_str().unwrap().to_string();
     assert_eq!(r.json["ws_path"], format!("/ws/remote-browser/{sid}/"));
+    assert_eq!(r.json["max_resolution"], 3840, "the default limit: nobody on a 4K screen gets a smaller browser by upgrading");
     assert!(log.0.lock().unwrap()[0].starts_with("create proxy=socks5://127.0.0.1:"), "{:?}", log.0.lock().unwrap());
 
     // ping ok
@@ -213,6 +214,24 @@ async fn start_relay_and_stop() {
     ws.send(Message::Binary(bytes::Bytes::from_static(b"client-bytes"))).await.unwrap();
     let echo = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.unwrap().unwrap().unwrap();
     assert_eq!(echo, Message::Binary(bytes::Bytes::from_static(b"client-bytes")));
+    // 要求改桌面大小（RFB SetDesktopSize）：上限以內原樣送到顯示伺服器，超過的等比縮回來。假的顯示伺服器把收到的送回來。
+    // A resize request (RFB SetDesktopSize): within the limit it reaches the display server untouched, above it it
+    // arrives scaled down keeping its shape. The fake display server echoes what it received.
+    let resize = |w: u16, h: u16| {
+        let mut f = vec![251u8, 0];
+        f.extend(w.to_be_bytes());
+        f.extend(h.to_be_bytes());
+        f.extend([1, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+        f.extend(w.to_be_bytes());
+        f.extend(h.to_be_bytes());
+        f.extend([0, 0, 0, 0]);
+        bytes::Bytes::from(f)
+    };
+    for (asked, arrives) in [((1920, 1080), (1920, 1080)), ((3840, 2160), (3840, 2160)), ((5120, 2880), (3840, 2160))] {
+        ws.send(Message::Binary(resize(asked.0, asked.1))).await.unwrap();
+        let echo = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.unwrap().unwrap().unwrap();
+        assert_eq!(echo, Message::Binary(resize(arrives.0, arrives.1)), "asked {asked:?}");
+    }
 
     // 別人拿到 session id 也沒用：就算他看得到這條通道、也能用同一個裝置帳號（ADMIN 分享），接不上畫面（4404）、不能保活、
     // 不能開分頁、也停不掉；回的跟不存在的 session 一樣。原本的人不受影響。

@@ -1544,6 +1544,10 @@ const COLUMNS: &[(&str, &str, &str)] = &[
     ("site_settings_sitesettings", "desktop_session_idle_timeout", "integer NOT NULL DEFAULT 900"),
     ("site_settings_sitesettings", "desktop_clipboard", "varchar(16) NOT NULL DEFAULT 'both'"),
     ("site_settings_sitesettings", "desktop_max_resolution", "integer NOT NULL DEFAULT 2560"),
+    // 遠端瀏覽器桌面大小的上限（長邊）。預設 3840：升級前沒有上限，4K 螢幕上的人不會因為升級而變小。
+    // The remote browser's desktop size limit (longer side). 3840 by default: there was no limit before, and
+    // nobody on a 4K screen gets a smaller browser by upgrading.
+    ("site_settings_sitesettings", "remote_browser_max_resolution", "integer NOT NULL DEFAULT 3840"),
     // 網頁內 RustDesk 的檔案傳輸（上傳 / 下載）。/ File transfer in in-browser RustDesk sessions.
     ("site_settings_sitesettings", "desktop_file_transfer", "bool NOT NULL DEFAULT 1"),
     // 管理員要求每個帳號都要有 TOTP / passkey（各自獨立）。/ Admin-required second factors, one switch each.

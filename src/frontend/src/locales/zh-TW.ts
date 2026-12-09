@@ -4564,6 +4564,8 @@ export const zhTW: Record<TranslationKey, string> = {
     "siteSettings.remote_browser_max_sessions.description": "同時可存在的代理瀏覽器 session 數上限，用來控管資源。達到上限時，新的「開啟瀏覽器」會被拒絕並提示稍後再試。設 0 = 不限制。下次開啟瀏覽器時生效。",
     "siteSettings.remote_browser_geometry.label": "代理瀏覽器解析度",
     "siteSettings.remote_browser_geometry.description": "每個代理瀏覽器桌面的解析度，格式「寬x高」（例如 1280x720、1920x1080）。下次開啟瀏覽器時生效。",
+    "siteSettings.remote_browser_max_resolution.label": "代理瀏覽器：解析度上限（像素）",
+    "siteSettings.remote_browser_max_resolution.description": "代理瀏覽器桌面的最大尺寸，以長邊計（640–16384）。面板、佔滿的視窗或全螢幕比較大時，Telepy 會等比縮小要求的大小，再在使用者的瀏覽器裡放大。畫面是在 Telepy 伺服器上算的，值越大越吃伺服器的 CPU。瀏覽器下一次改大小時生效。",
     "siteSettings.remote_browser_ssh_timeout.label": "代理瀏覽器 SSH 代理逾時（秒）",
     "siteSettings.remote_browser_ssh_timeout.description": "開啟瀏覽器時，等待「ssh -D SOCKS 代理」把本地埠拉起來的逾時（秒）。代理經裝置的反向通道連過去，第一次連線較慢；太短會把「還在連」誤判成裝置離線。下次開啟瀏覽器時生效。",
     "siteSettings.remote_browser_ssh_attempts.label": "代理瀏覽器 SSH 代理重試次數",
