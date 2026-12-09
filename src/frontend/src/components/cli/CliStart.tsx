@@ -40,8 +40,8 @@ interface Props {
     keyCount: number | null;
     tunnel: string | null;
     hasTunnels: boolean;
-    /** 「更多範例」= 指令速查（範例只在那裡）。/ "More examples" = the command sheet (the only place with them). */
-    moreExamplesHref: string;
+    /** 「更多範例」= 同一頁的「日常」那幾個範例。/ "More examples" = the Everyday examples on the same page. */
+    onMoreExamples: () => void;
 }
 
 /** 網址只留主機（含埠）。/ Just the host (and port) of a URL. */
@@ -53,7 +53,7 @@ function hostOf(url: string): string {
     }
 }
 
-export function CliStart({ base, username, platform, setPlatform, signIns, browserSignIn, tokensOn, keyCount, tunnel, hasTunnels, moreExamplesHref }: Props) {
+export function CliStart({ base, username, platform, setPlatform, signIns, browserSignIn, tokensOn, keyCount, tunnel, hasTunnels, onMoreExamples }: Props) {
     const { t, tn, locale } = useI18n();
     const ago = (iso: string) => formatRelativeTime(iso, locale);
     const [more, setMore] = useState(false);
@@ -101,11 +101,9 @@ export function CliStart({ base, username, platform, setPlatform, signIns, brows
                 title={title[step]}
                 description={hints[step]}
                 final={
-                    <Button asChild>
-                        <Link href={moreExamplesHref}>
-                            {t("cli.try.moreExamples")}
-                            <ArrowRight />
-                        </Link>
+                    <Button onClick={onMoreExamples}>
+                        {t("cli.try.moreExamples")}
+                        <ArrowRight />
                     </Button>
                 }
             >

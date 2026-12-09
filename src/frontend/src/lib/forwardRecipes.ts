@@ -83,6 +83,8 @@ export interface RecipeDef {
     /** 情境卡片上的旗標徽章（-L / -D …）。/ Flag badge shown on the recipe tile. */
     flag: string;
     title: TranslationKey;
+    /** 清單裡用的短名字（標題太長會換行的那幾個）。/ A short name for the list (for the titles long enough to wrap there). */
+    short?: TranslationKey;
     fields: FieldDef[];
     defaults: RecipeParams;
     /** 是否為長駐轉發（可加 -f / keep-alive 等選項）。/ Long-running forward that accepts -f / keep-alive options. */
@@ -111,6 +113,7 @@ export const RECIPES: RecipeDef[] = [
         direction: "local",
         flag: "-L",
         title: "sheet.recipe.local.title",
+        short: "sheet.recipe.local.short",
         fields: [
             { key: "remotePort", label: "sheet.field.devicePort", kind: "port" },
             { key: "localPort", label: "sheet.field.localPort", kind: "port" },
@@ -124,6 +127,7 @@ export const RECIPES: RecipeDef[] = [
         direction: "local",
         flag: "-L",
         title: "sheet.recipe.lan.title",
+        short: "sheet.recipe.lan.short",
         fields: [
             { key: "lanHost", label: "sheet.field.lanHost", kind: "text" },
             { key: "lanPort", label: "sheet.field.lanPort", kind: "port" },
@@ -183,13 +187,15 @@ export const RECIPES: RecipeDef[] = [
                 label: "sheet.field.vpnScope",
                 kind: "choice",
                 choices: [
-                    { value: "network", label: "sheet.field.vpnScopeNetwork" },
                     { value: "all", label: "sheet.field.vpnScopeAll" },
+                    { value: "network", label: "sheet.field.vpnScopeNetwork" },
                 ],
             },
             { key: "network", label: "sheet.field.network", kind: "text" },
         ],
-        defaults: { scope: "network", network: "192.168.1.0/24" },
+        // 先給「全部」：找 VPN 的人多半要的是「從裝置出去」，不必先知道裝置後面是哪個網段。
+        // "Everything" first: most people looking for a VPN want to leave through the device, without knowing its subnet first.
+        defaults: { scope: "all", network: "192.168.1.0/24" },
         forwarding: false,
         telepyOnly: true,
     },
@@ -370,6 +376,9 @@ export function cliTarget(target: ConnectTarget): string {
 /** 搬檔案選 rsync 時對到的 CLI 範例。/ The CLI example the copy task equals when the tool is rsync. */
 export const TELEPY_RSYNC_EXAMPLE = "rsync";
 
+/** VPN 選「一個網段」時對到的 CLI 範例（預設的「全部」是 `TELEPY_EXAMPLE.vpn`）。/ The CLI example the VPN task equals with one network (the default, everything, is `TELEPY_EXAMPLE.vpn`). */
+export const TELEPY_VPN_NETWORK_EXAMPLE = "vpn";
+
 /** 用預設值時，`telepy` 跑法產生的就是這個 CLI 範例（`src/cli/src/examples.rs`；測試比對）。/ The CLI example the telepy way equals with the defaults (tested). */
 export const TELEPY_EXAMPLE: Partial<Record<RecipeId, string>> = {
     local: "forward",
@@ -379,7 +388,7 @@ export const TELEPY_EXAMPLE: Partial<Record<RecipeId, string>> = {
     rustdesk: "forwardRustdesk",
     jump: "lanShell",
     copy: "scp",
-    vpn: "vpn",
+    vpn: "vpnAll",
 };
 
 const TELEPY: Segment = { tokens: [tok("telepy", "telepy")], explain: { key: "sheet.explain.telepy" } };

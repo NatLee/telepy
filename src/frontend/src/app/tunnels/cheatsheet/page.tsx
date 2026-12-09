@@ -1,49 +1,30 @@
 "use client";
 
 /**
- * 指令速查頁：一頁看完，不分步驟。最上面一列選裝置 / 帳號與用什麼跑（telepy、~/.ssh/config 或單行 ssh），下面一行
- * 說設定好了沒（沒好才需要點開：就緒圖 + 清單在對話框裡）。左邊是任務清單（埠轉發、連進去與搬檔案、telepy CLI
- * 還能做的事），右邊立刻是那件事的填空句與指令（跟著每次修改變）、另一種工具的寫法、接著做什麼；示意圖、
- * 每一段的意思與選項收合在下面。telepy 的指令就是 CLI 自己的範例（`src/cli/src/examples.rs`，
- * `forwardRecipes.test.ts` 比對），不是另一份。隧道在 ?tunnel=<id>，跑法 ?way=，任務與數值 ?recipe=。
- * The command sheet on one page, no steps. A top row picks the device / account and what runs it (telepy,
- * ~/.ssh/config or a one-line ssh); one line below says whether setup is done (the readiness diagram and the
- * checklist open in a dialog only when needed). Tasks are listed on the left (port forwarding, getting in / moving
- * files, more with the telepy CLI); the right side is at once that task's fill-in sentence and its command
- * (following every edit), the other tool's form and what to do next; the picture, what each part means and the
- * options are folded below. The telepy commands are the CLI's own examples (`src/cli/src/examples.rs`, compared
- * by `forwardRecipes.test.ts`), not another copy. Tunnel in ?tunnel=<id>, the way in ?way=, task and values in
- * ?recipe=.
+ * 指令速查頁：一頁看完，不分步驟，一次看一件事。最上面搜尋；一列選裝置 / 帳號與用什麼跑（telepy、~/.ssh/config 或
+ * 單行 ssh），同一張卡片的最後一行說設定好了沒（沒好才需要點開：就緒圖 + 清單在對話框裡）。左邊是一棵清單
+ * （`SheetRail`，`lib/sheetTree.ts`）：一個功能一列——埠轉發、VPN、檔案…——打開的那個底下是它能做的每一件事，填空任務
+ * 在前、CLI 的範例在後。右邊立刻是那一件事的卡片：任務是填空句與指令（跟著每次修改變）、另一種工具的寫法、接著做
+ * 什麼；範例是指令（逐段說明）、跑起來長這樣、說明（`ExampleCard`）。示意圖與選項收合在下面。telepy 的指令就是 CLI
+ * 自己的範例（`src/cli/src/examples.rs`，`forwardRecipes.test.ts` 比對），不是另一份。隧道在 ?tunnel=<id>，跑法 ?way=，
+ * 任務與數值 ?recipe=，範例 ?example=，功能 ?topic=（開它的第一件事）。
+ * The command sheet on one page, no steps, one thing at a time. Search on top; one row picks the device / account and
+ * what runs it (telepy, ~/.ssh/config or a one-line ssh), and the same card's last line says whether setup is done
+ * (the readiness diagram and the checklist open in a dialog only when needed). On the left is one tree (`SheetRail`,
+ * `lib/sheetTree.ts`): a row per feature — port forwarding, VPN, files… — and under the open one everything it can do,
+ * fill-in tasks first, the CLI's examples after. The right side is at once that item's card: a task is its fill-in
+ * sentence and command (following every edit), the other tool's form and what to do next; an example is its command
+ * (explained part by part), what a run looks like, and its note (`ExampleCard`). The picture and the options are
+ * folded below. The telepy commands are the CLI's own examples (`src/cli/src/examples.rs`, compared by
+ * `forwardRecipes.test.ts`), not another copy. Tunnel in ?tunnel=<id>, the way in ?way=, task and values in ?recipe=,
+ * an example in ?example=, a feature in ?topic= (opens its first item).
  */
 import { SelectBox } from "@/components/ui/select-box";
 import { tunnelOption } from "@/components/tunnels/tunnelOption";
 import React, { Suspense, useId, useMemo, useState } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
-import {
-    ArrowRight,
-    ChevronDown,
-    CornerDownRight,
-    Cpu,
-    Files,
-    Globe,
-    HardDrive,
-    Info,
-    Lightbulb,
-    ListTree,
-    MonitorSmartphone,
-    Network,
-    Plus,
-    Repeat,
-    Route,
-    Router,
-    Scale,
-    Settings2,
-    Share2,
-    SlidersHorizontal,
-    SquareTerminal,
-    type LucideIcon,
-} from "lucide-react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { ArrowLeft, ArrowRight, ChevronDown, Cpu, Download, Info, Lightbulb, ListTree, Plus, Repeat, Route, Scale, Settings2, SlidersHorizontal, SquareTerminal, type LucideIcon } from "lucide-react";
 import { ForwardKinds, type ForwardValues } from "@/components/flow/ForwardKinds";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -60,12 +41,20 @@ import { fieldSegments, segmentFields, taskOutput } from "@/lib/taskOutput";
 import { SetupGuide } from "@/components/cheatsheet/SetupGuide";
 import { ReadinessPath } from "@/components/cheatsheet/ReadinessPath";
 import { SHEET_CATALOGUE, SheetResults, SheetSearchBox, type WayFilter } from "@/components/cheatsheet/SheetSearch";
+import { CiActionsCard, ExampleCard } from "@/components/cheatsheet/ExampleCard";
+import { SheetPicker, SheetRail } from "@/components/cheatsheet/SheetRail";
+import { TopicPath } from "@/components/cheatsheet/TopicPath";
+import { FlagText } from "@/components/ui/flag-text";
+import { topicIntro } from "@/lib/cliGuide";
+import { topicWhat } from "@/lib/topicScenes";
+import { GUIDES, findItem, guideOf, neighbour, sheetTree, startItem, type GuideId, type SheetItem } from "@/lib/sheetTree";
+import { CliGuide } from "@/components/cheatsheet/CliGuide";
+import { useAuth } from "@/lib/auth";
+import { hasFeature } from "@/lib/features";
 import { WayMarks } from "@/components/cheatsheet/WayMarks";
 import { WaysDialog, type WaysTab } from "@/components/cheatsheet/WaysDialog";
 import { TASK_FAMILY, TOPIC_FAMILY } from "@/lib/toolOverlap";
-import { TOPIC_ICON, TopicBoard, TopicTiles } from "@/components/cheatsheet/TopicBoard";
-import { CLI_EXAMPLE_TOPICS, type CliTopicId } from "@/lib/cliExamples.gen";
-import type { TranslationKey } from "@/locales/en";
+import type { CliTopicId } from "@/lib/cliExamples.gen";
 import { useCheatsheetPage } from "@/hooks/useCheatsheetPage";
 import { useCliContext } from "@/hooks/useCliContext";
 import { useSetupChecklist, type SetupStepId } from "@/hooks/useSetupChecklist";
@@ -93,8 +82,8 @@ import {
 
 const CARD = "rounded-xl border border-border bg-card shadow-card";
 
-/** 任務的圖示：目標在哪裡（裝置自己 / 它區網裡的主機 / 網際網路…），兩個 -L 才分得出來。/ A task's icon: where the target is, so the two -L tasks can be told apart. */
-const TASK_ICON: Record<RecipeId, LucideIcon> = { local: HardDrive, lan: Router, socks: Globe, remote: Share2, rustdesk: MonitorSmartphone, jump: CornerDownRight, copy: Files, vpn: Network };
+/** 左邊那棵清單：功能 → 能做的每一件事。/ The tree on the left: features → everything each can do. */
+const TREE = sheetTree(SHEET_CATALOGUE);
 
 /** 這些埠多半是網頁服務，「接著」直接給可點的網址。/ Ports that are usually web apps get a clickable URL. */
 const WEB_PORTS = new Set(["80", "443", "3000", "3001", "4200", "5000", "5173", "8000", "8080", "8123", "8443", "8888", "9000"]);
@@ -182,7 +171,33 @@ function CheatsheetInner() {
     const searchParams = useSearchParams();
     const deepRecipe = searchParams.get("recipe");
     const deepLinked = deepRecipe !== null && deepRecipe in RECIPE_BY_ID;
-    const [recipe, setRecipe] = useState<RecipeId>(() => (deepLinked ? (deepRecipe as RecipeId) : "local"));
+    // 右邊顯示哪一件事（任務、範例或 GitHub Actions 範本）。`recipe` 是最後選的那個任務：顯示範例時，任務的數值還留著。
+    // What the right side shows (a task, an example or the GitHub Actions template). `recipe` is the task picked last: its values stay while an example is shown.
+    const [shown, setShown] = useState<string>(() => startItem(TREE, { recipe: deepRecipe, example: searchParams.get("example"), topic: searchParams.get("topic") }).id);
+    const current = findItem(TREE, shown) ?? TREE[0].items[0];
+    // telepy CLI 的說明（安裝與登入、所有指令、疑難排解）顯示在同一個位置：`?guide=<id>`。網址變了（同一頁裡的連結、
+    // 上一頁）就跟著換；自己點的也寫回網址，所以同一個連結再點一次還是有用。CLI 的功能都被關掉時不提供。
+    // The telepy CLI's guide (install and sign in, all commands, troubleshooting) shows in the same place: `?guide=<id>`.
+    // It follows the URL (a link on this very page, Back), and a pick is written back to the URL, so the same link
+    // works a second time. Not offered while the CLI's features are all off.
+    const router = useRouter();
+    const pathname = usePathname();
+    const { user } = useAuth();
+    const guides: readonly GuideId[] = hasFeature(user, "mcp.connect") || hasFeature(user, "api.tokens") ? GUIDES : [];
+    const guideParam = searchParams.get("guide");
+    const [guideState, setGuideState] = useState<GuideId | null>(() => guideOf(guideParam));
+    const [seenGuideParam, setSeenGuideParam] = useState(guideParam);
+    const guide = guideState !== null && guides.includes(guideState) ? guideState : null;
+    const writeGuide = (next: GuideId | null) => {
+        setGuideState(next);
+        const qs = new URLSearchParams(searchParams.toString());
+        if (next) qs.set("guide", next);
+        else qs.delete("guide");
+        setSeenGuideParam(next);
+        const q = qs.toString();
+        router.replace(q ? `${pathname}?${q}` : pathname, { scroll: false });
+    };
+    const [recipe, setRecipe] = useState<RecipeId>(() => (deepLinked ? (deepRecipe as RecipeId) : current.recipe ?? "local"));
     const [paramsById, setParamsById] = useState<Record<RecipeId, RecipeParams>>(() => {
         const all = Object.fromEntries(RECIPES.map((r) => [r.id, { ...r.defaults }])) as Record<RecipeId, RecipeParams>;
         if (deepLinked) {
@@ -190,6 +205,8 @@ function CheatsheetInner() {
                 const v = searchParams.get(f.key);
                 if (v) all[deepRecipe as RecipeId][f.key] = v;
             }
+            // VPN 預設是全部流量；連結指定了網段（沒說範圍）就是要那個網段。/ The VPN defaults to everything; a link that names a network (and no scope) means that network.
+            if (deepRecipe === "vpn" && searchParams.get("network") && !searchParams.get("scope")) all.vpn.scope = "network";
         }
         return all;
     });
@@ -212,24 +229,26 @@ function CheatsheetInner() {
     // `?compare=ways|reach|files|run` 直接打開比較對話框的那一頁。/ `?compare=…` opens the comparison dialog on that tab.
     const compareParam = (["ways", "reach", "files", "run"] as const).find((v) => v === searchParams.get("compare")) ?? null;
     const [dialog, setDialog] = useState<"all" | "tips" | "directions" | "ways" | "setup" | null>(compareParam ? "ways" : null);
+    // 網址換了說明（設定對話框裡的「安裝 telepy」、上一頁）：跟著換，並把開著的對話框關掉。
+    // The URL changed the guide (the setup dialog's "Install telepy", Back): follow it, and close the open dialog.
+    if (guideParam !== seenGuideParam) {
+        setSeenGuideParam(guideParam);
+        setGuideState(guideOf(guideParam));
+        if (guideOf(guideParam)) setDialog(null);
+    }
     // 「telepy 還是 ssh？」開在哪一頁：按鈕從任務或主題來時，直接開在那一組工具。/ Which tab the comparison opens on: from a task or a topic, straight on its family of tools.
     const [waysTab, setWaysTab] = useState<WaysTab>(compareParam ?? "ways");
     const openWays = (tab: WaysTab) => {
         setWaysTab(tab);
         setDialog("ways");
     };
-    // 搜尋：有字（或選了某個 CLI 主題）時，結果清單取代下面的任務與指令。`?q=` 可以帶著搜尋進來。
-    // Search: while there is a query (or a CLI topic is being browsed) the result list replaces the tasks and the command. `?q=` opens with one.
+    // 搜尋：有字的時候，結果清單取代下面的清單與卡片。`?q=` 可以帶著搜尋進來。
+    // Search: while there is a query the result list replaces the tree and the card. `?q=` opens with one.
     const [query, setQuery] = useState(() => searchParams.get("q") ?? "");
-    // `?topic=<id>` 直接打開某個主題。/ `?topic=<id>` opens a topic directly.
-    const [browseTopic, setBrowseTopic] = useState<CliTopicId | null>(() => CLI_EXAMPLE_TOPICS.find((tp) => tp.id === searchParams.get("topic"))?.id ?? null);
     const [wayFilter, setWayFilter] = useState<WayFilter>("all");
-    const searching = query.trim() !== "" || browseTopic !== null;
-    // 只選了主題、沒有打字：右邊換成那個主題的圖解頁，左邊的清單留著。/ A topic without a query: its illustrated page on the right, the list stays.
-    const boardTopic = query.trim() === "" ? browseTopic : null;
+    const searching = query.trim() !== "";
     const leaveSearch = () => {
         setQuery("");
-        setBrowseTopic(null);
         setWayFilter("all");
     };
     const headId = useId();
@@ -400,21 +419,35 @@ function CheatsheetInner() {
     const wayLabel = (m: ConnectMode) => t(m === "telepy" ? "sheet.modeTelepy" : m === "alias" ? "sheet.modeAlias" : "sheet.modeDirect");
     const wayHint = (m: ConnectMode) => t(m === "telepy" ? "sheet.way.telepyHint" : m === "alias" ? "sheet.way.aliasHint" : "sheet.way.directHint");
     const account = hasTargetUser ? target.username : null;
-    const pickTask = (id: RecipeId) => {
+    const pick = (item: SheetItem) => {
         leaveSearch();
         setDialog(null);
-        setRecipe(id);
+        setShown(item.id);
+        if (item.recipe) setRecipe(item.recipe);
+        if (guide !== null || guideParam !== null) writeGuide(null);
     };
-    const browse = (id: CliTopicId) => {
+    const openGuide = (g: GuideId) => {
+        leaveSearch();
         setDialog(null);
-        setQuery("");
-        setBrowseTopic(id);
+        writeGuide(g);
     };
+    const pickTask = (id: RecipeId) => pick(findItem(TREE, `task:${id}`)!);
+    const pickEntry = (id: string) => {
+        const item = findItem(TREE, id);
+        if (item) pick(item);
+    };
+    // 功能 = 開它的第一件事。/ A feature opens on its first item.
+    const browse = (id: CliTopicId) => pick(startItem(TREE, { topic: id }));
     // 另一種工具的同一件事（並排看）：telepy ↔ ~/.ssh/config 的 ssh。/ The same task with the other tool, side by side.
     const otherMode: ConnectMode = telepyWay ? "alias" : "telepy";
     const otherSegments = def.telepyOnly ? null : buildSegments(recipe, params, { ...target, mode: otherMode }, options);
-    const taskFamily = TASK_FAMILY[recipe];
-    const moreTopics = CLI_EXAMPLE_TOPICS.map((tp) => ({ id: tp.id, list: SHEET_CATALOGUE.filter((e) => e.kind === "example" && e.topic === tp.id) })).filter((tp) => tp.list.length > 0);
+    // 「這些工具差在哪」開在哪一組：任務看任務，範例看它的功能。/ Which family the comparison opens on: the task's, or an example's feature's.
+    const family = current.kind === "task" ? TASK_FAMILY[recipe] : TOPIC_FAMILY[current.topic];
+    // 這張卡片的指令要用 telepy（選了 telepy 的跑法，或它是 CLI 的範例），而 telepy 還沒在這個帳號登入過：提示怎麼裝。
+    // This card's command needs telepy (the telepy way is picked, or it is a CLI example) and telepy hasn't signed in for this account yet: say how to install it.
+    const needsCli = guides.length > 0 && !setupLoading && !checklist.cliReady && (current.kind !== "task" || telepyWay);
+    const before = neighbour(TREE, current.id, -1);
+    const after = neighbour(TREE, current.id, 1);
     // 方向圖用目前填的數字（埠轉發的三種各取對應任務的值）。/ The direction diagram with the numbers filled in.
     const fwd = (id: RecipeId) => resolveParams(id, paramsById[id]);
     const forwardValues: ForwardValues = {
@@ -422,13 +455,6 @@ function CheatsheetInner() {
         remote: { remote: fwd("remote").devicePort, local: fwd("remote").localPort },
         socks: { local: fwd("socks").localPort },
     };
-    const groups = [
-        { id: "forward", title: t("sheet.group.forward") },
-        { id: "reach", title: t("sheet.group.reach") },
-    ] as const;
-    const groupHead = "px-2.5 pb-1 pt-3 text-xs text-muted-foreground";
-    const rowBase = "flex w-full min-w-0 items-center gap-2 rounded-md px-2.5 py-2 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
-
     // 最上面一列：裝置、帳號、用什麼跑；下面一行說設定好了沒。/ The top row: device, account, what runs it; one line on setup below.
     const topBar = (
         <section className={cn(CARD, "px-4 py-3.5")} aria-label={t("sheet.device")}>
@@ -458,92 +484,46 @@ function CheatsheetInner() {
                     </div>
                 </Field>
             </div>
-            <p className="mt-2 text-xs text-muted-foreground">{wayHint(mode)}</p>
             {config && !hasTargetUser && <Callout tone="warning" className="mt-3">{t("sheet.noTargetUser")}</Callout>}
-            <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border pt-3 text-sm" role="status">
-                {setupLoading ? (
-                    <>
-                        <span className="size-3.5 animate-spin rounded-full border-b-2 border-muted-foreground" aria-hidden />
-                        <span className="text-muted-foreground">{t("sheet.ready.checking")}</span>
-                    </>
-                ) : (
-                    <>
-                        <span className={cn("size-2 shrink-0 rounded-full", needsSetup ? "bg-warning" : "bg-success")} aria-hidden />
-                        <span className="min-w-0 flex-1 basis-56 text-foreground">
-                            {needsSetup ? t("sheet.ready.left", { left: checklist.total - checklist.done, total: checklist.total }) : t("sheet.ready.allSet")}
-                        </span>
-                        <Button variant={needsSetup ? "outline" : "ghost"} size="sm" onClick={() => setDialog("setup")}>
-                            <Settings2 size={15} /> {t(needsSetup ? "sheet.ready.open" : "sheet.ready.review")}
-                        </Button>
-                    </>
-                )}
+            {/* 一行：這種跑法是什麼，右邊是設定好了沒。/ One line: what this way is, and on the right whether setup is done. */}
+            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-border pt-2.5">
+                {/* 手機上不佔這一段：每個選項的 title 也是同一句。/ Not on phones: each choice's title says the same. */}
+                <p className="min-w-0 flex-[1_1_18rem] text-xs leading-relaxed text-muted-foreground max-sm:hidden">{wayHint(mode)}</p>
+                <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-sm" role="status">
+                    {setupLoading ? (
+                        <>
+                            <span className="size-3.5 animate-spin rounded-full border-b-2 border-muted-foreground" aria-hidden />
+                            <span className="text-muted-foreground">{t("sheet.ready.checking")}</span>
+                        </>
+                    ) : (
+                        <>
+                            <span className="flex min-w-0 items-baseline gap-2 text-foreground">
+                                <span className={cn("size-2 shrink-0 -translate-y-px rounded-full", needsSetup ? "bg-warning" : "bg-success")} aria-hidden />
+                                {needsSetup ? t("sheet.ready.left", { left: checklist.total - checklist.done, total: checklist.total }) : t("sheet.ready.allSet")}
+                            </span>
+                            <Button variant={needsSetup ? "outline" : "ghost"} size="sm" onClick={() => setDialog("setup")}>
+                                <Settings2 size={15} /> {t(needsSetup ? "sheet.ready.open" : "sheet.ready.review")}
+                            </Button>
+                        </>
+                    )}
+                </div>
             </div>
         </section>
     );
 
-    // 左邊的任務清單（內容區夠寬時，看容器不看視窗：顯示大小調大也對）；窄的時候是一個下拉。
-    // The task list on the left when the content area is wide enough (a container query, so a larger display size works too); a select otherwise.
-    const taskList = (
-        <nav className={cn(CARD, "hidden p-1.5 @[52rem]:sticky @[52rem]:top-20 @[52rem]:block")} aria-label={t("sheet.tasks.label")}>
-            {groups.map((g) => (
-                <div key={g.id}>
-                    <h2 className={groupHead}>{g.title}</h2>
-                    <ul>
-                        {RECIPES.filter((r) => r.group === g.id).map((r) => {
-                            const active = r.id === recipe && boardTopic === null;
-                            const TaskIcon = TASK_ICON[r.id];
-                            return (
-                                <li key={r.id}>
-                                    <button
-                                        type="button"
-                                        aria-current={active ? "true" : undefined}
-                                        onClick={() => pickTask(r.id)}
-                                        className={cn(rowBase, active ? "bg-primary/10 text-primary" : "text-foreground hover:bg-muted/70")}
-                                    >
-                                        <TaskIcon size={15} className={cn("shrink-0", active ? "text-primary" : "text-muted-foreground")} aria-hidden />
-                                        <span className="min-w-0 flex-1 leading-snug">{t(r.title)}</span>
-                                        <code className={cn("shrink-0 font-mono text-[0.6875rem]", active ? "text-primary/80" : "text-muted-foreground")}>{r.flag}</code>
-                                    </button>
-                                </li>
-                            );
-                        })}
-                    </ul>
-                </div>
-            ))}
-            {/* telepy CLI 才有的事：照主題列，點了看那個主題的範例。/ What only the telepy CLI does, by topic; a click lists that topic's examples. */}
-            <h2 className={groupHead} title={t("sheet.ways.moreHint")}>{t("sheet.ways.more")}</h2>
-            <ul>
-                {moreTopics.map((tp) => {
-                    const active = boardTopic === tp.id;
-                    const Icon = TOPIC_ICON[tp.id];
-                    return (
-                        <li key={tp.id}>
-                            <button type="button" aria-current={active ? "true" : undefined} onClick={() => browse(tp.id)} className={cn(rowBase, active ? "bg-primary/10 text-primary" : "text-foreground hover:bg-muted/70")}>
-                                <Icon size={15} className={cn("shrink-0", active ? "text-primary" : "text-muted-foreground")} aria-hidden />
-                                <span className="min-w-0 flex-1 leading-snug">{t(`cli.topic.${tp.id}` as TranslationKey)}</span>
-                                <span className={cn("shrink-0 text-xs tabular-nums", active ? "text-primary/80" : "text-muted-foreground")}>{tp.list.length}</span>
-                            </button>
-                        </li>
-                    );
-                })}
-            </ul>
-        </nav>
-    );
-    const taskSelect = (
-        <div className="@[52rem]:hidden">
-            <Field label={t("sheet.tasks.label")}>
-                <Select value={recipe} onValueChange={(v) => pickTask(v as RecipeId)}>
-                    <SelectTrigger className="h-10 w-full text-sm" aria-label={t("sheet.tasks.label")}>
-                        <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                        {RECIPES.map((r) => (
-                            <SelectItem key={r.id} value={r.id}>{t(r.title)}</SelectItem>
-                        ))}
-                    </SelectContent>
-                </Select>
-            </Field>
-        </div>
+    // 卡片最下面：同一個功能的上一件 / 下一件，與終端機裡的同一份範例。/ The card's last row: the item before / after in the feature, and the same examples in the terminal.
+    const cardFooter = (
+        <footer className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border pt-3 text-xs text-muted-foreground">
+            <span className="min-w-0 flex-[1_1_12rem]">{tn("cli.ex.inTerminal", { cmd: <code className="font-mono text-foreground">telepy examples {current.topic}</code> })}</span>
+            <span className="flex shrink-0 items-center gap-1">
+                <Button variant="ghost" size="sm" disabled={!before} onClick={() => before && pick(before)} title={before ? t(before.title) : undefined}>
+                    <ArrowLeft size={15} /> {t("sheet.nav.prev")}
+                </Button>
+                <Button variant="ghost" size="sm" disabled={!after} onClick={() => after && pick(after)} title={after ? t(after.title) : undefined}>
+                    {t("sheet.nav.next")} <ArrowRight size={15} />
+                </Button>
+            </span>
+        </footer>
     );
 
     // 右邊：這件事的填空句、指令、接著做什麼。/ The right side: this task's sentence, its command and what to do next.
@@ -558,18 +538,6 @@ function CheatsheetInner() {
                     <p className="text-sm text-muted-foreground">{t("sheet.fillHint")}</p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                    {/* 同樣是 -L：服務在裝置自己身上，還是在它區網裡的別台主機？一鍵互換。/ Both are -L: is the service on the device itself or on another host in its LAN? One click swaps. */}
-                    {(recipe === "local" || recipe === "lan") && (
-                        <Segmented<RecipeId>
-                            value={recipe}
-                            onChange={pickTask}
-                            ariaLabel={t("sheet.field.where")}
-                            options={[
-                                { value: "local", label: t("sheet.field.whereDevice") },
-                                { value: "lan", label: t("sheet.field.whereLan") },
-                            ]}
-                        />
-                    )}
                     {recipe === "copy" && (
                         <Segmented
                             value={upload ? "upload" : "download"}
@@ -587,8 +555,8 @@ function CheatsheetInner() {
                             onChange={(v) => setParam("scope", v)}
                             ariaLabel={t("sheet.field.vpnScope")}
                             options={[
-                                { value: "network", label: t("sheet.field.vpnScopeNetwork") },
                                 { value: "all", label: t("sheet.field.vpnScopeAll") },
+                                { value: "network", label: t("sheet.field.vpnScopeNetwork") },
                             ]}
                         />
                     )}
@@ -659,6 +627,7 @@ function CheatsheetInner() {
                     )}
                 </div>
             </div>
+            {cardFooter}
         </section>
     );
 
@@ -677,67 +646,81 @@ function CheatsheetInner() {
                 }
             />
 
-            <SheetSearchBox value={query} onChange={setQuery} />
-
             {topBar}
 
-            {searching && boardTopic === null ? (
-                <SheetResults query={query} topic={browseTopic} way={wayFilter} onWay={setWayFilter} context={cliContext} onTask={pickTask} onTopic={browse} taskCommand={(id) => segmentsToString(buildSegments(id, paramsById[id], target, options))} onBack={leaveSearch} />
-            ) : (
-                <div className="@container">
-                <div className="grid items-start gap-4 @[52rem]:grid-cols-[15rem_minmax(0,1fr)]">
-                    {taskList}
-                    {boardTopic !== null ? (
-                        <TopicBoard
-                            topic={boardTopic}
-                            entries={SHEET_CATALOGUE}
-                            topics={moreTopics.map((tp) => tp.id)}
-                            way={wayFilter}
-                            onWay={setWayFilter}
-                            context={cliContext}
-                            onTopic={browse}
-                            onTask={pickTask}
-                            onBack={leaveSearch}
-                            onCompare={TOPIC_FAMILY[boardTopic] ? () => openWays(TOPIC_FAMILY[boardTopic]!) : undefined}
-                        />
-                    ) : (
-                    <div className="min-w-0 space-y-3">
-                        {taskSelect}
-                        {commandCard}
-                        {scene && (
-                            <Disclosure icon={Route} title={t("sheet.more.scene")}>
-                                <TunnelScene nodes={scene.nodes} links={scene.links} file={scene.file} caption={caption} />
-                            </Disclosure>
-                        )}
-                        {/* telepy 自己處理這些（等到接通、保持連線）；ssh 的跑法才有。/ telepy handles these itself; only the ssh ways have them. */}
-                        {def.forwarding && !telepyWay && (
-                            <Disclosure icon={SlidersHorizontal} title={t("sheet.more.options")}>
-                                <div className="flex flex-col">
-                                    <Switch size="sm" checked={options.background} onCheckedChange={(v) => setOptions((o) => ({ ...o, background: v }))}>{t("sheet.opt.background")}</Switch>
-                                    <Switch size="sm" checked={options.keepAlive} onCheckedChange={(v) => setOptions((o) => ({ ...o, keepAlive: v }))}>{t("sheet.opt.keepAlive")}</Switch>
-                                    <Switch size="sm" checked={options.exitOnFailure} onCheckedChange={(v) => setOptions((o) => ({ ...o, exitOnFailure: v }))}>{t("sheet.opt.exitOnFailure")}</Switch>
-                                </div>
-                            </Disclosure>
-                        )}
-                        <div className="flex flex-wrap gap-x-1 gap-y-1">
-                            <Button variant="ghost" size="sm" onClick={() => setDialog("all")}>
-                                <ListTree size={15} /> {t("sheet.allCommands")}
-                            </Button>
-                            <Button variant="ghost" size="sm" onClick={() => setDialog("tips")}>
-                                <Lightbulb size={15} /> {t("sheet.more.tips")}
-                            </Button>
-                            {taskFamily && (
-                                <Button variant="ghost" size="sm" onClick={() => openWays(taskFamily)}>
-                                    <Scale size={15} /> {t("sheet.overlap.button")}
-                                </Button>
-                            )}
-                        </div>
-                        <TopicTiles className="@[52rem]:hidden" topics={moreTopics.map((tp) => ({ id: tp.id, count: tp.list.length }))} onTopic={browse} />
+            {/* 左邊：搜尋 + 清單（一起黏在畫面上，清單自己捲）；右邊：搜尋結果，或那一件事的卡片。
+                Left: the search and the tree (stuck to the screen together, the tree scrolling by itself); right: the results, or that item's card. */}
+            <div className="@container">
+                <div className="grid items-start gap-3 @[52rem]:grid-cols-[18rem_minmax(0,1fr)] @[52rem]:gap-4">
+                    <div className="min-w-0 space-y-3 @[52rem]:sticky @[52rem]:top-20 @[52rem]:flex @[52rem]:max-h-[calc(100dvh-6.5rem)] @[52rem]:flex-col">
+                        <SheetSearchBox value={query} onChange={setQuery} />
+                        <SheetRail tree={TREE} current={current} guide={guide} guides={guides} cliReady={setupLoading ? null : checklist.cliReady} onPick={pick} onGuide={openGuide} className="hidden @[52rem]:block @[52rem]:min-h-0 @[52rem]:flex-1" />
                     </div>
+                    {searching ? (
+                        <SheetResults query={query} way={wayFilter} onWay={setWayFilter} context={cliContext} onPick={pickEntry} taskCommand={(id) => segmentsToString(buildSegments(id, paramsById[id], target, options))} onBack={leaveSearch} />
+                    ) : guide !== null ? (
+                        <div className="min-w-0 space-y-3">
+                            <SheetPicker tree={TREE} current={current} guide={guide} guides={guides} onPick={pick} onGuide={openGuide} className="@[52rem]:hidden" />
+                            <CliGuide guide={guide} onExamples={() => browse("everyday")} />
+                        </div>
+                    ) : (
+                        <div className="min-w-0 space-y-3">
+                            <SheetPicker tree={TREE} current={current} guide={null} guides={guides} onPick={pick} onGuide={openGuide} className="@[52rem]:hidden" />
+                            {needsCli && (
+                                <Callout tone="info" className="[&_p]:leading-relaxed">
+                                    <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                                        <span className="min-w-0 flex-[1_1_14rem]">{t("sheet.guide.needsCli")}</span>
+                                        <Button variant="outline" size="sm" onClick={() => openGuide("install")}>
+                                            <Download size={15} /> {t("sheet.guide.installButton")}
+                                        </Button>
+                                    </span>
+                                </Callout>
+                            )}
+                            {current.kind === "task" ? commandCard : current.entry ? <ExampleCard key={current.id} entry={current.entry} context={cliContext} footer={cardFooter} /> : <CiActionsCard context={cliContext} footer={cardFooter} />}
+                            {current.kind === "task" && scene && (
+                                <Disclosure icon={Route} title={t("sheet.more.scene")}>
+                                    <TunnelScene nodes={scene.nodes} links={scene.links} file={scene.file} caption={caption} />
+                                </Disclosure>
+                            )}
+                            {/* 範例：這類指令走哪條路（功能的一句話 + 路線圖）。/ An example: where such commands go (the feature's sentence and its route map). */}
+                            {current.kind !== "task" && (
+                                <Disclosure icon={Route} title={t("sheet.more.path")}>
+                                    <div className="space-y-3">
+                                        <p className="text-sm leading-relaxed text-muted-foreground"><FlagText text={t(topicWhat(current.topic))} /></p>
+                                        <TopicPath topic={current.topic} />
+                                        {topicIntro(current.topic) && <p className="text-sm leading-relaxed text-muted-foreground"><FlagText text={t(topicIntro(current.topic)!)} /></p>}
+                                    </div>
+                                </Disclosure>
+                            )}
+                            {/* telepy 自己處理這些（等到接通、保持連線）；ssh 的跑法才有。/ telepy handles these itself; only the ssh ways have them. */}
+                            {current.kind === "task" && def.forwarding && !telepyWay && (
+                                <Disclosure icon={SlidersHorizontal} title={t("sheet.more.options")}>
+                                    <div className="flex flex-col">
+                                        <Switch size="sm" checked={options.background} onCheckedChange={(v) => setOptions((o) => ({ ...o, background: v }))}>{t("sheet.opt.background")}</Switch>
+                                        <Switch size="sm" checked={options.keepAlive} onCheckedChange={(v) => setOptions((o) => ({ ...o, keepAlive: v }))}>{t("sheet.opt.keepAlive")}</Switch>
+                                        <Switch size="sm" checked={options.exitOnFailure} onCheckedChange={(v) => setOptions((o) => ({ ...o, exitOnFailure: v }))}>{t("sheet.opt.exitOnFailure")}</Switch>
+                                    </div>
+                                </Disclosure>
+                            )}
+                            <div className="flex flex-wrap gap-x-1 gap-y-1">
+                                {current.kind === "task" && (
+                                    <Button variant="ghost" size="sm" onClick={() => setDialog("all")}>
+                                        <ListTree size={15} /> {t("sheet.allCommands")}
+                                    </Button>
+                                )}
+                                <Button variant="ghost" size="sm" onClick={() => setDialog("tips")}>
+                                    <Lightbulb size={15} /> {t("sheet.more.tips")}
+                                </Button>
+                                {family && (
+                                    <Button variant="ghost" size="sm" onClick={() => openWays(family)}>
+                                        <Scale size={15} /> {t("sheet.overlap.button")}
+                                    </Button>
+                                )}
+                            </div>
+                        </div>
                     )}
                 </div>
-                </div>
-            )}
+            </div>
 
             <Modal isOpen={dialog === "setup"} onClose={() => setDialog(null)} size="4xl" icon={<Settings2 />} title={t("sheet.ready.title")} description={t("sheet.setup.subtitle")}>
                 <div className="space-y-4">

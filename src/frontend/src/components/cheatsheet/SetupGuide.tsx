@@ -310,7 +310,7 @@ export function SetupGuide({ openRequest, tunnelId, alias, username, online, mod
                     ) : (
                         <>
                             <Button asChild size="sm" variant={isDone ? "outline" : "default"} className="h-auto min-h-8 max-w-full py-1 whitespace-normal">
-                                <Link href="/tunnels/cli" prefetch={false}><SquareTerminal size={15} />{t("sheet.setup.cliInstall")}</Link>
+                                <Link href="/tunnels/cheatsheet?guide=install" prefetch={false}><SquareTerminal size={15} />{t("sheet.setup.cliInstall")}</Link>
                             </Button>
                             <p className="text-xs">{t("sheet.setup.cliLogin")}</p>
                             <MiniCommand command={`telepy login ${base || "<url>"}`} />

@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Network, Key, FileText, Settings, LogOut, SlidersHorizontal, SquareTerminal, Bot, Plug, Waypoints, ScreenShare, Activity, Clapperboard, ShieldCheck, ShieldAlert, Webhook, TerminalSquare, ScrollText, Braces, Terminal, HeartPulse, UsersRound, FileCode2 } from "lucide-react";
+import { Network, Key, FileText, Settings, LogOut, SlidersHorizontal, SquareTerminal, Bot, Plug, Waypoints, ScreenShare, Activity, Clapperboard, ShieldCheck, ShieldAlert, Webhook, TerminalSquare, ScrollText, Braces, HeartPulse, UsersRound, FileCode2 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
 import { hasFeature, type FeatureId } from "@/lib/features";
 import { ADMIN_AREAS, type AdminAreaId } from "@/lib/adminAreas";
@@ -45,14 +45,17 @@ const ADMIN_AREA_ICONS: Record<AdminAreaId, React.ReactNode> = {
 };
 
 // 導覽連結以翻譯 key 定義,依區段分組;Header 用攤平後的 navLinks 反查目前頁面標題。
-// 依「拿來做什麼」分五區，每區三、四項：連線（通道與連進去的畫面）、指令（在自己電腦上打的指令：速查、CLI、
-// SSH config）、紀錄（誰連著、錄影、日誌）、存取（金鑰、群組、指令規則）、整合（API、MCP、AI 活動、Webhook）。
-// 以前是一個 13 項的「工作區」加上「開發者」「AI」兩小區，速查和 CLI 分在兩邊。
+// 依「拿來做什麼」分四區：連線（通道、連進去的畫面，以及在自己電腦上打的指令）、紀錄（誰連著、錄影、日誌）、
+// 存取（金鑰、群組、指令規則）、整合（API、MCP、AI 活動、Webhook）。「指令」以前自己一區三條連結（速查、CLI、
+// SSH config 編輯器）；速查和 CLI 現在是同一頁（「指令」：找到要做的事，想用 telepy CLI 的話同一頁教你裝），所以收進
+// 連線區，剩「指令」與「SSH config 編輯器」兩行。
 // Nav links carry translation keys and are grouped by section; the Header resolves the current page title from the
-// flattened navLinks. Five sections by what they are for, three or four links each: connect (tunnels and the screens
-// that get you in), commands (what you type on your own computer: the sheet, the CLI, the SSH config), records (who
-// is connected, recordings, logs), access (keys, groups, command rules) and integrations (API, MCP, agent activity,
-// webhooks). It used to be one 13-link "Workspace" plus small "Developers" and "AI" sections.
+// flattened navLinks. Four sections by what they are for: connect (tunnels, the screens that get you in, and the
+// commands you type on your own computer), records (who is connected, recordings, logs), access (keys, groups,
+// command rules) and integrations (API, MCP, agent activity, webhooks). Commands used to be a section of three links
+// (the sheet, the CLI, the SSH config editor); the sheet and the CLI are one page now ("Commands": find the thing to
+// do, and the same page shows how to install the telepy CLI if you want it), so they moved into Connect as two rows:
+// Commands and the SSH config editor.
 export const navSections: { key: TranslationKey; links: NavLink[]; /** 只有管理員看得到。/ Admins only. */ admin?: boolean }[] = [
     {
         key: "nav.sectionConnect",
@@ -61,17 +64,7 @@ export const navSections: { key: TranslationKey; links: NavLink[]; /** 只有管
             { key: "nav.terminal", href: "/tunnels/terminal", icon: <TerminalSquare size={18} />, feature: "terminal" },
             { key: "nav.desktop", href: "/tunnels/desktop", icon: <ScreenShare size={18} />, feature: "remote_desktop" },
             { key: "nav.network", href: "/tunnels/network", icon: <Waypoints size={18} />, feature: "network" },
-        ],
-    },
-    {
-        // 指令：速查（想做某件事 → 指令與範例）在前；CLI 頁是工具本身（安裝、所有指令、疑難排解）。CLI 用瀏覽器登入
-        // （OAuth app，要 mcp.connect）或 API token，任一個開著就顯示。
-        // Commands: the sheet (a task → its command and examples) first; the CLI page is the tool itself (install,
-        // every command, troubleshooting). The CLI signs in with the browser (mcp.connect) or a token.
-        key: "nav.sectionCommands",
-        links: [
             { key: "nav.cheatsheet", href: "/tunnels/cheatsheet", icon: <SquareTerminal size={18} /> },
-            { key: "nav.cli", href: "/tunnels/cli", icon: <Terminal size={18} />, feature: ["mcp.connect", "api.tokens"] },
             { key: "nav.sshTidy", href: "/tunnels/ssh-config", icon: <FileCode2 size={18} /> },
         ],
     },

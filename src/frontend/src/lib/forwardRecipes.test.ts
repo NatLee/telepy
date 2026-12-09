@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RECIPES, RECIPE_BY_ID, TELEPY_EXAMPLE, TELEPY_RSYNC_EXAMPLE, buildSegments, segmentsToString, shellSegments, type ConnectTarget, type ForwardOptions } from "./forwardRecipes.ts";
+import { RECIPES, RECIPE_BY_ID, TELEPY_EXAMPLE, TELEPY_RSYNC_EXAMPLE, TELEPY_VPN_NETWORK_EXAMPLE, buildSegments, segmentsToString, shellSegments, type ConnectTarget, type ForwardOptions } from "./forwardRecipes.ts";
 import { CLI_EXAMPLES } from "./cliExamples.gen.ts";
 import { fillExample } from "./cliGuide.ts";
 
@@ -19,6 +19,10 @@ test("the telepy way is the CLI's own examples (src/cli/src/examples.rs), not a 
     // 搬檔案選 rsync：`telepy rsync` 那個範例。/ The copy task with rsync: the `telepy rsync` example.
     const rsync = CLI_EXAMPLES.find((e) => e.id === TELEPY_RSYNC_EXAMPLE)!;
     assert.equal(cmd("copy", "telepy", { ...RECIPE_BY_ID.copy.defaults, tool: "rsync" }), fillExample(rsync.lines, context)[0]);
+    // VPN 預設是全部流量；選一個網段時是 `telepy vpn <網段>` 那個範例。/ The VPN defaults to everything; with one network it is the `telepy vpn <network>` example.
+    assert.equal(RECIPE_BY_ID.vpn.defaults.scope, "all");
+    const network = CLI_EXAMPLES.find((e) => e.id === TELEPY_VPN_NETWORK_EXAMPLE)!;
+    assert.equal(cmd("vpn", "telepy", { ...RECIPE_BY_ID.vpn.defaults, scope: "network" }), fillExample(network.lines, context)[0]);
     // 每個任務都對到一個 CLI 範例（那邊的 clap 測試保證它跑得動）。/ Every task maps to a CLI example (whose clap test proves it parses).
     for (const r of RECIPES) assert.ok(TELEPY_EXAMPLE[r.id], `${r.id} has a CLI example`);
 });

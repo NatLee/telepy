@@ -28,7 +28,7 @@ No port forwarding, no VPN, no public IP. The device only needs to reach the int
 - **Remote browser.** A real Chromium whose traffic leaves from the device, for admin pages that only open on that network and still look like 2009.
 - **The network behind it.** Scan the device's LAN without installing anything. Telepy works out what each host is, wakes the ones that sleep, and opens a terminal, its files, a desktop or a web page on any of them.
 - **The whole network, from your laptop.** `telepy vpn` puts your computer on the device's network, every host and port at its own address. `telepy proxy` turns a tunnel into an ordinary HTTP / SOCKS proxy for apps and scripts.
-- **From your own laptop.** One command adds every device to your SSH config, and the command sheet hands you ready-made `ssh -L`, `scp` and `rsync` lines, shows what the `telepy` commands print, and draws how the overlapping ones (`forward`, `proxy`, `vpn`…) differ.
+- **From your own laptop.** One command adds every device to your SSH config, and the Commands page hands you ready-made `ssh -L`, `scp` and `rsync` lines, shows what the `telepy` commands print, and draws how the overlapping ones (`forward`, `proxy`, `vpn`…) differ.
 
 ### Teams and control
 
@@ -76,7 +76,7 @@ No port forwarding, no VPN, no public IP. The device only needs to reach the int
     <td><img src="./docs/screenshots/en/activity.png" alt="Agent activity"><br><sub><b>Agent activity</b>: every MCP call, including ones waiting for approval.</sub></td>
   </tr>
   <tr>
-    <td><img src="./docs/screenshots/en/sheet.png" alt="Command Sheet"><br><sub><b>Command Sheet</b>: what the telepy CLI does across many devices, filled in with yours.</sub></td>
+    <td><img src="./docs/screenshots/en/sheet.png" alt="Commands"><br><sub><b>Commands</b>: one thing at a time, with what each part of the command is and what a run prints, filled in with your devices.</sub></td>
     <td><img src="./docs/screenshots/en/tunnel.png" alt="Tunnel page"><br><sub><b>Tunnel page</b>: everything about one device, from its state to the ways in.</sub></td>
   </tr>
   <tr>
@@ -205,7 +205,7 @@ Registration, sign-in rules, limits, webhooks and the rest are site settings too
 
 ### The `telepy` command line
 
-Every Telepy release includes CLI builds for macOS, Linux and Windows. The **CLI** page in the web (under **Commands**) gives you the install command for your computer, and the **Command Sheet** next to it has every example filled in with your own devices.
+Every Telepy release includes CLI builds for macOS, Linux and Windows. The **Commands** page in the web gives you the install command for your computer (the last group of its list), and every example on that page is filled in with your own devices.
 
 ```sh
 telepy login https://telepy.example.com        # sign in through the browser

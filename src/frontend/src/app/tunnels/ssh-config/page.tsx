@@ -131,7 +131,8 @@ function EditorPage() {
                     ))}
                 </SelectBox>
             </div>
-            <div className="max-sm:hidden lg:hidden">
+            {/* 顯示大小調大時四個分頁可能放不下：這一列自己橫向捲，不把頁面撐寬。/ At a large display size the tabs may not fit: this row scrolls sideways instead of widening the page. */}
+            <div className="max-w-full overflow-x-auto max-sm:hidden lg:hidden">
                 <Segmented kind="tabs" aria-label={t("tidy.title")} value={ed.tab} onChange={ed.setTab} options={EDITOR_TABS.map((x) => ({ value: x, label: tabLabel(x) }))} />
             </div>
 
@@ -151,7 +152,7 @@ function EditorPage() {
                 </section>
 
                 <section aria-label={tabLabel(panelTab)} className={cn("min-w-0", phoneEditor && "max-lg:hidden")}>
-                    <div className="mb-3 max-lg:hidden">
+                    <div className="mb-3 max-w-full overflow-x-auto max-lg:hidden">
                         <Segmented
                             kind="tabs"
                             aria-label={t("tidy.title")}

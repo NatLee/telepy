@@ -41,7 +41,7 @@ export function NeedChips({ needs }: { needs: CliNeed[] }) {
     const { t } = useI18n();
     if (needs.length === 0) return null;
     return (
-        <span className="flex flex-wrap items-center gap-1">
+        <span className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
             {needs.map((need) => {
                 if (need === "ssh-key")
                     return (
@@ -52,7 +52,8 @@ export function NeedChips({ needs }: { needs: CliNeed[] }) {
                     );
                 if (need === "tunnels:manage")
                     return (
-                        <Chip key={need} tone="warning" title={t("cli.need.tokenOnlyHint")}>
+                        // 這個比較長：窄的地方可以折行，不把頁面撐寬。/ This one is long: it may wrap where it is narrow instead of widening the page.
+                        <Chip key={need} tone="warning" title={t("cli.need.tokenOnlyHint")} className="max-w-full flex-wrap whitespace-normal">
                             <Ticket aria-hidden />
                             <span className="font-mono">{need}</span> · {t("cli.need.tokenOnly")}
                         </Chip>

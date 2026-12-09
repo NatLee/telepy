@@ -53,7 +53,7 @@ function Node({ node }: { node: SceneNode }) {
             </span>
             <div className="flex flex-col @min-[42rem]:items-center gap-1.5 min-w-0">
                 <div className="min-w-0">
-                    <p className="text-sm font-semibold text-foreground truncate" title={node.name}>{node.name}</p>
+                    <p className="text-sm font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">{node.name}</p>
                     {node.sub && <p className="text-[0.75rem] leading-snug text-muted-foreground">{node.sub}</p>}
                 </div>
                 {node.socket && (

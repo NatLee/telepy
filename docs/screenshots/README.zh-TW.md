@@ -19,7 +19,7 @@
 | `health.png`    | 伺服器狀態，總覽                                     |
 | `api.png`       | API 頁，你的 token                                   |
 | `activity.png`  | Agent 活動（MCP 工具呼叫）                           |
-| `sheet.png`     | 指令速查：多台裝置主題，telepy 的跑法，填好 `web-01` |
+| `sheet.png`     | 指令：「多台裝置」的一個範例，telepy 的跑法，填好 `web-01` |
 | `tunnel.png`    | `office-gw` 的通道頁，總覽                           |
 | `users.png`     | 使用者與權限 → 使用者，有兩筆註冊申請在等核准        |
 | `newuser.png`   | 新增使用者的視窗，選的是設定連結                     |

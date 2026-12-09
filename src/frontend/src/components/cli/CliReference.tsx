@@ -17,6 +17,7 @@ import { Input } from "@/components/ui/input";
 import { SelectBox } from "@/components/ui/select-box";
 import { Segmented } from "@/components/ui/segmented";
 import { CliTerminal, CommandLine, CommandText, NeedChips } from "@/components/cli/CliBlocks";
+import { ExplainedCommand } from "@/components/cli/ExplainedCommand";
 import { FlagText } from "@/components/ui/flag-text";
 import { useI18n } from "@/lib/i18n";
 import { CLI_COMMANDS, CLI_ENV, COMPLETION_SETUP, HIDDEN_COMMAND, defaultShell, doctorSample, examplesForCommand, filterCommands, revealsHidden, type CliCommand, type CliContext, type CliOs, type CompletionShell } from "@/lib/cliGuide";
@@ -105,7 +106,7 @@ export function CliCommands({ context }: { context: CliContext }) {
                                                         {t(ex.title)}
                                                         <span className="text-muted-foreground"> · <FlagText text={t(ex.note)} /></span>
                                                     </p>
-                                                    <CommandLine value={ex.command.value} />
+                                                    <ExplainedCommand value={ex.command.value} />
                                                 </li>
                                             ))}
                                         </ul>
@@ -154,6 +155,12 @@ function CompletionCard({ os }: { os: CliOs }) {
     );
 }
 
+/** 路徑與網址可以在 `/` 和 `_` 後面換行，窄的地方才不會從字中間斷開（或把頁面撐寬）。/ Paths and URLs may break after `/` and `_`, so a narrow column doesn't split a word (or widen the page). */
+function PathBreaks({ text }: { text: string }) {
+    const parts = text.split(/(?<=[/_])(?=[^\s/_])/);
+    return <>{parts.map((p, i) => <React.Fragment key={i}>{i > 0 && <wbr />}{p}</React.Fragment>)}</>;
+}
+
 export function CliEnvironment({ base, username, os }: { base: string; username: string; os: CliOs }) {
     const { t, tn } = useI18n();
     return (
@@ -167,12 +174,14 @@ export function CliEnvironment({ base, username, os }: { base: string; username:
                 <CliTerminal label={t("cli.env.doctorSample")} lines={doctorSample(base || "https://telepy.example.com", username, os)} art={<Tapi pose="happy" size={52} label={t("eggs.tapiLabel")} />} />
             </div>
             <CompletionCard os={os} />
-            {/* 變數名很長（TELEPY_CONFIG_DIR）：手機上名字在上、說明在下。/ Long names: stacked on phones. */}
-            <dl className="divide-y divide-border rounded-xl border border-border bg-card text-card-foreground shadow-card">
+            {/* 變數名很長（TELEPY_CONFIG_DIR）：窄的時候名字在上、說明在下。看容器不看視窗——這塊放在「指令」頁右邊，視窗 820px、
+                顯示大小 130 % 時說明那一欄只剩六個字寬。/ Long names: stacked when narrow. By the container, not the window: on the
+                Commands page's right side, an 820px window at a 130 % display size left the description six characters wide. */}
+            <dl className="@container divide-y divide-border rounded-xl border border-border bg-card text-card-foreground shadow-card">
                 {CLI_ENV.map((v) => (
-                    <div key={v.name} className="grid gap-x-4 gap-y-0.5 px-4 py-2.5 text-sm sm:grid-cols-[12rem_minmax(0,1fr)] sm:items-baseline">
+                    <div key={v.name} className="grid gap-x-4 gap-y-0.5 px-4 py-2.5 text-sm @xl:grid-cols-[12rem_minmax(0,1fr)] @xl:items-baseline">
                         <dt className="min-w-0 break-all font-mono text-foreground">{v.name}</dt>
-                        <dd className="min-w-0 leading-relaxed text-muted-foreground">{t(`cli.env.${v.key}` as TranslationKey)}</dd>
+                        <dd className="min-w-0 leading-relaxed text-muted-foreground [overflow-wrap:anywhere]"><PathBreaks text={t(`cli.env.${v.key}` as TranslationKey)} /></dd>
                     </div>
                 ))}
             </dl>
