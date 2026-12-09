@@ -54,9 +54,12 @@ import { wayFor } from "@/lib/connectionWays";
 import { RustDeskSetup } from "@/components/desktop/RustDeskSetup";
 import { setupStatus, tunnelProblem } from "@/lib/rustdeskSetup";
 import { DesktopStatsButton } from "@/components/desktop/DesktopStats";
-import { DisplayMenu } from "@/components/desktop/DisplayMenu";
+import { DisplayMenu, type ChainView } from "@/components/desktop/DisplayMenu";
 import { EMPTY_ZOOM, type ZoomInfo } from "@/hooks/useDesktopZoom";
-import { followsWindow, resolutionStatus, sizeLabel } from "@/lib/desktopDisplay";
+import { followsWindow, requestedSize, sizeLabel } from "@/lib/desktopDisplay";
+import { ConnectionBar, viewNoteKey } from "@/components/remote/ConnectionBar";
+import { measureScreen } from "@/components/remote/ResolutionChain";
+import { useImmersive } from "@/hooks/useImmersive";
 import { SCALE_LABEL } from "@/components/desktop/DisplaySettings";
 import { openPreferences } from "@/components/layout/UserPreferencesModal";
 import type { FlowContext } from "@/components/desktop/DesktopFlow";
@@ -80,6 +83,9 @@ const CARD = "rounded-xl border border-border bg-card shadow-card";
 const TOOLBAR = "flex flex-wrap items-center gap-x-1 gap-y-2 border-b border-border bg-card px-3 py-2 sm:flex-nowrap sm:gap-2";
 /* 從 sm 起工具列一行：目標名稱讓位（截斷），按鈕不換行 —— 換行會把畫面框往下推出視窗。
  * From sm up the toolbar is one row: the target name gives way (truncates) so buttons never wrap and push the frame down. */
+/** 全螢幕的連線列：一律可以換行、置中（字級放大時一行放不下，連線列又不能比螢幕寬）。
+ * The connection bar in full screen: always free to wrap, centred (at a large display size one row doesn't fit, and the bar can't be wider than the screen). */
+const TOOLBAR_FULL = "flex flex-wrap items-center justify-center gap-x-1 gap-y-2 border-b border-border px-3 py-2 sm:gap-2";
 const TOOLBAR_TARGET = "flex min-w-0 basis-full items-center gap-2 sm:flex-initial sm:basis-auto";
 const TARGET_LABEL = "line-clamp-2 min-w-0 text-sm text-foreground [overflow-wrap:anywhere] sm:truncate";
 const TOOL = "max-sm:has-[>svg]:px-1.5";
@@ -100,7 +106,9 @@ const TOOL_LABEL = "hidden min-[96rem]:inline";
  * edge sat below the window).
  */
 const SCREEN_TALL = "h-[calc(100dvh-11rem)] min-h-80 sm:h-[calc(100dvh-8.5rem)]";
-/** 「佔滿瀏覽器視窗」：整個視窗，蓋住側欄與頁首。/ "Fill the browser window": the whole viewport over the app chrome. */
+/** 「佔滿瀏覽器視窗」與全螢幕：整個視窗，蓋住側欄與頁首（全螢幕是把整頁送進全螢幕，這一塊再蓋滿它，見 useImmersive）。
+ * "Fill the browser window" and full screen: the whole viewport over the app chrome (full screen sends the whole page
+ * to full screen and this block covers it, see useImmersive). */
 const FILLED = "fixed inset-0 z-40 bg-black";
 const SCREEN_FITTED = `${SCREEN_TALL} max-sm:aspect-(--screen-ratio) max-sm:h-auto max-sm:max-h-[calc(100dvh-11rem)] max-sm:min-h-0`;
 const screenRatio = (size: { width: number; height: number } | null) =>
@@ -149,9 +157,11 @@ function DesktopPageInner() {
     const [remoteClipState, setRemoteClipState] = useState<{ sid: string; text: string } | null>(null);
     const liveId = session?.session_id ?? rdSession?.session_id ?? null;
     const remoteClip = remoteClipState && liveId !== null && remoteClipState.sid === liveId ? remoteClipState.text : null;
-    const [fullscreen, setFullscreen] = useState(false);
-    // 「佔滿瀏覽器視窗」：蓋住側欄與頁首（不是瀏覽器的全螢幕；Esc 留給遠端）。/ Fill the browser window (not full screen; Esc stays with the remote).
-    const [fill, setFill] = useState(false);
+    // 版面：頁面裡 / 佔滿瀏覽器視窗（蓋住側欄與頁首，工具列還在）/ 全螢幕（工具列收成頂端的連線列，畫面框 = 整個螢幕）。
+    // The layout: in the page, filling the browser window (toolbar stays), or full screen (the toolbar becomes the
+    // connection bar at the top edge, so the picture frame is the whole screen).
+    const view = useImmersive(liveId !== null);
+    const frameBoxRef = useRef<HTMLDivElement | null>(null);
     // 縮放狀態（viewer 回報，工具列顯示百分比）。/ The zoom the viewer reports, for the toolbar.
     const [zoomInfo, setZoomInfo] = useState<ZoomInfo>(EMPTY_ZOOM);
     // 聲音：RDP 的靜音（只在這一頁，串流照收）與「正在播」；RustDesk 直接切 disable-audio。檔案面板：RustDesk 才有。
@@ -186,13 +196,8 @@ function DesktopPageInner() {
     // 開始連線、離開「佔滿視窗」：卡片捲到頁首下方，畫面框佔滿看得到的高度（佔滿時頁面變短、捲動位置會歸零）。
     // On connect and after leaving "fill the window", scroll the card up under the header (filling resets the page scroll).
     useEffect(() => {
-        if (liveId && !fill) wrapRef.current?.scrollIntoView({ block: "start" });
-    }, [liveId, fill]);
-    useEffect(() => {
-        const onChange = () => setFullscreen(document.fullscreenElement === wrapRef.current && !!wrapRef.current);
-        document.addEventListener("fullscreenchange", onChange);
-        return () => document.removeEventListener("fullscreenchange", onChange);
-    }, []);
+        if (liveId && !view.covering) wrapRef.current?.scrollIntoView({ block: "start" });
+    }, [liveId, view.covering]);
     useEffect(() => {
         const soon = setTimeout(recomputeChoices, 0);
         const painted = setTimeout(recomputeChoices, 2000);
@@ -258,12 +263,28 @@ function DesktopPageInner() {
     }), [flowPhase, flowFailure, rdNative, form.protocol, form.port, form.account, tunnel, host, clipboard, clipboardLimited, t, state.savedLogin, stats, session, rdSession, state.clipboard.limit, soundOn, muted, decoder, sound, fileTransfer, filesOpen, filesOpenNow, fileActivity]);
 
     const targetLabel = host ? `${hostName(host)} · ${address}` : t("desktop.targetDeviceShort", { address });
-    const toggleFullscreen = () => {
-        const el = wrapRef.current;
-        if (!el) return;
-        if (document.fullscreenElement) void document.exitFullscreen();
-        else void el.requestFullscreen?.().catch(() => undefined);
-    };
+    const noteKey = viewNoteKey(view.kind, view.keysLocked);
+    const barNote = noteKey ? t(noteKey) : null;
+    // 解析度鏈（顯示選單打開時量）：跟著框走的 session（RDP、要求改大小的 VNC）與固定大小的 RDP 有「向遠端要的」，
+    // 其餘（一般 VNC、RustDesk）由遠端決定。和 viewer 實際送出的是同一個算式（requestedSize）。
+    // The resolution chain, measured when the Display menu opens: a session that follows the frame, or an RDP session
+    // with a fixed size, has an "asked for"; a plain VNC or RustDesk remote decides. Same formula as the viewer sends.
+    const display = state.display;
+    const full = view.full;
+    const rdSize = rdSession ? (rdInfo?.displays[rdInfo.currentDisplay] ?? null) : null;
+    const resolution = useCallback((): ChainView | null => {
+        const facts = measureScreen(frameBoxRef.current);
+        const common = { screen: facts.screen, ratio: facts.ratio, frame: facts.frame, full };
+        if (!session) {
+            return { input: { ...common, asked: null, wanted: null, remote: rdSize ? { width: rdSize.width, height: rdSize.height } : null, hidpi: null }, at: facts.at, max: null };
+        }
+        const max = session.max_resolution ?? null;
+        const fixed = session.protocol === "rdp" && !session.resize;
+        const asks = (!!session.resize || fixed) && !!facts.frame;
+        const wanted = asks ? requestedSize(display, session.protocol, facts.frame!, pixelRatio, null) : null;
+        const asked = asks ? requestedSize(display, session.protocol, facts.frame!, pixelRatio, max) : null;
+        return { input: { ...common, asked, wanted, remote: framebuffer, fixed, couldAsk: session.protocol === "vnc" && !session.resize, hidpi: session.resize ? display.hidpi : null }, at: facts.at, max };
+    }, [session, rdSize, framebuffer, display, pixelRatio, full]);
     const onRemoteClipboard = (text: string) => {
         if (liveId !== null) setRemoteClipState({ sid: liveId, text });
         void navigator.clipboard?.writeText(text).then(() => showSuccess(t("desktop.clipboardCopied"))).catch(() => undefined);
@@ -316,8 +337,20 @@ function DesktopPageInner() {
             <PageHeader icon={<ScreenShare />} title={t("desktop.title")} description={t("desktop.description")} actions={!session && !rdSession && headerActions} />
 
             {session ? (
-                <div ref={wrapRef} className={cn("flex scroll-mt-[4.5rem] flex-col overflow-hidden", fullscreen ? "h-full bg-black" : fill ? FILLED : CARD)}>
-                    <div className={TOOLBAR}>
+                <div ref={wrapRef} className={cn("flex scroll-mt-[4.5rem] flex-col overflow-hidden", view.covering ? FILLED : CARD)}>
+                    <ConnectionBar
+                        full={view.full}
+                        className={view.full ? TOOLBAR_FULL : TOOLBAR}
+                        note={barNote}
+                        onHidden={() => viewerRef.current?.focus()}
+                        below={remoteClip !== null && clipboard === "both" && (
+                            <div className="flex items-center gap-2 border-b border-border bg-surface px-3 py-1.5 text-xs text-muted-foreground">
+                                <span className="shrink-0">{t("desktop.remoteClipboard")}</span>
+                                <span className="min-w-0 flex-1 truncate font-mono text-foreground">{remoteClip}</span>
+                                <CopyButton value={remoteClip} />
+                            </div>
+                        )}
+                    >
                         <div className={TOOLBAR_TARGET}>
                             <StatusDot online={connected} />
                             <span className={TARGET_LABEL} title={targetLabel}>{targetLabel}</span>
@@ -399,12 +432,10 @@ function DesktopPageInner() {
                         <DisplayMenu
                             info={zoomInfo}
                             commands={() => viewerRef.current?.zoom}
-                            status={resolutionStatus(session.protocol, !!session.resize)}
-                            remoteSize={framebuffer}
+                            resolution={resolution}
                             hidpi={state.display.hidpi}
                             onHidpi={(on) => actions.setDisplay({ hidpi: on })}
-                            fill={fill}
-                            onFill={setFill}
+                            view={view}
                             disabled={!connected || selecting}
                             className={TOOL}
                         />
@@ -452,27 +483,21 @@ function DesktopPageInner() {
                                 <ClipboardPaste size={15} /> <span className={TOOL_LABEL}>{t("desktop.paste")}</span>
                             </Button>
                         )}
-                        {fill && !fullscreen && (
-                            <Button size="sm" variant="secondary" className={TOOL} onClick={() => setFill(false)} title={t("desktop.display.fillExit")} aria-label={t("desktop.display.fillExit")}>
+                        {view.mode === "fill" && (
+                            <Button size="sm" variant="secondary" className={TOOL} onClick={() => view.setFill(false)} title={t("desktop.display.fillExit")} aria-label={t("desktop.display.fillExit")}>
                                 <Shrink size={15} /> <span className={TOOL_LABEL}>{t("desktop.display.fillExit")}</span>
                             </Button>
                         )}
-                        <Button size="sm" variant="ghost" className={TOOL} onClick={toggleFullscreen} title={fullscreen ? t("desktop.exitFullscreen") : t("desktop.fullscreen")} aria-label={fullscreen ? t("desktop.exitFullscreen") : t("desktop.fullscreen")}>
-                            {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                        <Button size="sm" variant={view.full ? "secondary" : "ghost"} className={TOOL} onClick={view.toggleFull} title={view.full ? t("desktop.exitFullscreen") : t("desktop.fullscreen")} aria-label={view.full ? t("desktop.exitFullscreen") : t("desktop.fullscreen")}>
+                            {view.full ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                            {view.full && <span className="hidden sm:inline">{t("desktop.exitFullscreen")}</span>}
                         </Button>
                         <Button size="sm" variant="ghost" className={TOOL} onClick={() => setInfoOpen(true)} title={t("desktop.howItWorks")} aria-label={t("desktop.howItWorks")}>
                             <Info size={15} />
                         </Button>
                         {disconnectButton(viewerRef, "max-sm:hidden")}
-                    </div>
-                    {remoteClip !== null && clipboard === "both" && (
-                        <div className="flex items-center gap-2 border-b border-border bg-surface px-3 py-1.5 text-xs text-muted-foreground">
-                            <span className="shrink-0">{t("desktop.remoteClipboard")}</span>
-                            <span className="min-w-0 flex-1 truncate font-mono text-foreground">{remoteClip}</span>
-                            <CopyButton value={remoteClip} />
-                        </div>
-                    )}
-                    <div className={cn("relative", fullscreen || fill ? "min-h-0 flex-1" : session.protocol === "vnc" && !session.resize ? SCREEN_FITTED : SCREEN_TALL)} style={screenRatio(viewport ?? framebuffer)}>
+                    </ConnectionBar>
+                    <div ref={frameBoxRef} className={cn("relative", view.covering ? "min-h-0 flex-1" : session.protocol === "vnc" && !session.resize ? SCREEN_FITTED : SCREEN_TALL)} style={screenRatio(viewport ?? framebuffer)}>
                         <DesktopViewer
                             ref={viewerRef}
                             start={session}
@@ -505,8 +530,20 @@ function DesktopPageInner() {
                     </div>
                 </div>
             ) : rdSession ? (
-                <div ref={wrapRef} className={cn("flex scroll-mt-[4.5rem] flex-col overflow-hidden", fullscreen ? "h-full bg-black" : fill ? FILLED : CARD)}>
-                    <div className={TOOLBAR}>
+                <div ref={wrapRef} className={cn("flex scroll-mt-[4.5rem] flex-col overflow-hidden", view.covering ? FILLED : CARD)}>
+                    <ConnectionBar
+                        full={view.full}
+                        className={view.full ? TOOLBAR_FULL : TOOLBAR}
+                        note={barNote}
+                        onHidden={() => rdViewerRef.current?.focus()}
+                        below={remoteClip !== null && (
+                            <div className="flex items-center gap-2 border-b border-border bg-surface px-3 py-1.5 text-xs text-muted-foreground">
+                                <span className="shrink-0">{t("desktop.remoteClipboard")}</span>
+                                <span className="min-w-0 flex-1 truncate font-mono text-foreground">{remoteClip}</span>
+                                <CopyButton value={remoteClip} />
+                            </div>
+                        )}
+                    >
                         <div className={TOOLBAR_TARGET}>
                             <StatusDot online={connected} />
                             <span className={TARGET_LABEL} title={targetLabel}>{targetLabel}</span>
@@ -550,12 +587,10 @@ function DesktopPageInner() {
                         <DisplayMenu
                             info={zoomInfo}
                             commands={() => rdViewerRef.current?.zoom}
-                            status="remote"
-                            remoteSize={rdDisplay}
+                            resolution={resolution}
                             hidpi={null}
                             onHidpi={() => undefined}
-                            fill={fill}
-                            onFill={setFill}
+                            view={view}
                             disabled={!connected}
                             className={TOOL}
                         />
@@ -592,28 +627,22 @@ function DesktopPageInner() {
                         <Button size="sm" variant={filesOpen ? "secondary" : "ghost"} className={TOOL} onClick={() => setFilesFor(filesOpen ? null : rdSession.session_id)} disabled={!connected || !fileTransfer} aria-pressed={filesOpen} title={fileTransfer ? t("desktop.files.button") : t("desktop.files.err.disabled")}>
                             <FolderOpen size={15} /> <span className={TOOL_LABEL}>{t("desktop.files.button")}</span>
                         </Button>
-                        {fill && !fullscreen && (
-                            <Button size="sm" variant="secondary" className={TOOL} onClick={() => setFill(false)} title={t("desktop.display.fillExit")} aria-label={t("desktop.display.fillExit")}>
+                        {view.mode === "fill" && (
+                            <Button size="sm" variant="secondary" className={TOOL} onClick={() => view.setFill(false)} title={t("desktop.display.fillExit")} aria-label={t("desktop.display.fillExit")}>
                                 <Shrink size={15} /> <span className={TOOL_LABEL}>{t("desktop.display.fillExit")}</span>
                             </Button>
                         )}
-                        <Button size="sm" variant="ghost" className={TOOL} onClick={toggleFullscreen} title={fullscreen ? t("desktop.exitFullscreen") : t("desktop.fullscreen")} aria-label={fullscreen ? t("desktop.exitFullscreen") : t("desktop.fullscreen")}>
-                            {fullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                        <Button size="sm" variant={view.full ? "secondary" : "ghost"} className={TOOL} onClick={view.toggleFull} title={view.full ? t("desktop.exitFullscreen") : t("desktop.fullscreen")} aria-label={view.full ? t("desktop.exitFullscreen") : t("desktop.fullscreen")}>
+                            {view.full ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+                            {view.full && <span className="hidden sm:inline">{t("desktop.exitFullscreen")}</span>}
                         </Button>
                         <Button size="sm" variant="ghost" className={TOOL} onClick={() => setInfoOpen(true)} title={t("desktop.howItWorks")} aria-label={t("desktop.howItWorks")}>
                             <Info size={15} />
                         </Button>
                         {disconnectButton(rdViewerRef, "max-sm:hidden")}
-                    </div>
-                    {remoteClip !== null && (
-                        <div className="flex items-center gap-2 border-b border-border bg-surface px-3 py-1.5 text-xs text-muted-foreground">
-                            <span className="shrink-0">{t("desktop.remoteClipboard")}</span>
-                            <span className="min-w-0 flex-1 truncate font-mono text-foreground">{remoteClip}</span>
-                            <CopyButton value={remoteClip} />
-                        </div>
-                    )}
-                    <div className={cn("flex min-h-0 flex-col lg:flex-row", (fullscreen || fill) && "flex-1")}>
-                    <div className={cn("relative min-w-0 lg:flex-1", fullscreen || fill ? "min-h-0 flex-1" : SCREEN_FITTED)} style={screenRatio(rdDisplay)}>
+                    </ConnectionBar>
+                    <div className={cn("flex min-h-0 flex-col lg:flex-row", view.covering && "flex-1")}>
+                    <div ref={frameBoxRef} className={cn("relative min-w-0 lg:flex-1", view.covering ? "min-h-0 flex-1" : SCREEN_FITTED)} style={screenRatio(rdDisplay)}>
                         <RustDeskViewer
                             audio={state.audio}
                             onSound={onSound}

@@ -98,9 +98,18 @@ Modes stick: when the window changes size, Fit fits again and 1:1 stays 1:1. The
 - **RustDesk**: the remote decides its resolution, and Telepy only scales the picture in the browser.
 - **The site's ceiling**: an administrator sets a maximum resolution (longer side, 2560 by default). A bigger request is scaled down keeping its shape, both at connect and whenever the window changes.
 
-### Filling the window
+### Full screen and filling the window
 
-**Fill the browser window** in the Display menu covers the sidebar and page header to give the picture more room. It isn't full screen: Esc still goes to the remote desktop. **Back to the page** in the toolbar leaves it. Full screen has its own toolbar button.
+**Full screen** (the toolbar button, or the Display menu) gives the remote your whole screen, and nothing else is on it:
+
+- The toolbar leaves the layout and becomes a **connection bar** at the top edge. It tucks itself away and leaves a small handle at the top centre; rest the pointer on the handle, or tap it, to bring the bar back. The pin keeps it in view. Only the handle listens, not the whole edge, because the remote keeps its own things up there (browser tabs, the macOS menu bar) and you'll want to click them.
+- The picture frame is therefore exactly your screen. An RDP desktop, or a VNC desktop that resizes, becomes your screen's resolution: a 1920×1080 screen gets a 1920×1080 remote, where it used to get 1920×1031 because the toolbar kept its 49 pixels.
+- In Chrome and Edge, Esc and the shortcuts your browser normally keeps for itself (Ctrl+W, Ctrl+T, Alt+Tab) go to the remote. Hold Esc to leave. Firefox and Safari don't offer that, so there Esc leaves full screen and never reaches the remote; the bar says which one you have.
+- A browser that can't put a page in full screen (Safari on an iPhone) fills the window instead and tucks the toolbar away the same way.
+
+**Fill the browser window** in the Display menu only covers the sidebar and page header. The toolbar stays, and so does your browser's own frame; Esc goes to the remote in every browser. **Back to the page** in the toolbar leaves it. If you then press your browser's own full-screen key, Telepy notices and switches to the connection bar, which is the way to keep Esc for the remote in Firefox.
+
+**Why isn't it my screen's resolution?** The Display menu answers that under **Resolution**: a small drawing of your screen, the picture frame and the remote picture to scale, then the chain from your screen to the frame, to what Telepy asked for, to what the remote really has. The link that lost pixels is marked, with the reason: not full screen yet, HiDPI off on a Retina screen, the site's ceiling, a fixed size you chose, or a remote that decides for itself.
 
 ### Touch screens and phones
 

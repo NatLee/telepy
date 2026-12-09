@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clampPercent, clampSize, DEFAULT_DISPLAY, followsWindow, fromServer, parseDisplayPrefs, sameDisplay, toServer, pixelRatioFor, requestedSize, resolutionStatus, serializeDisplayPrefs, validDimension } from "./desktopDisplay.ts";
+import { clampPercent, clampSize, DEFAULT_DISPLAY, followsWindow, fromServer, parseDisplayPrefs, sameDisplay, toServer, pixelRatioFor, requestedSize, serializeDisplayPrefs, validDimension } from "./desktopDisplay.ts";
 
 test("parseDisplayPrefs falls back field by field", () => {
     assert.deepEqual(parseDisplayPrefs(null), DEFAULT_DISPLAY);
@@ -41,11 +41,6 @@ test("who follows the window", () => {
     assert.equal(followsWindow(DEFAULT_DISPLAY, "vnc"), false);
     assert.equal(followsWindow({ ...DEFAULT_DISPLAY, vncResize: true }, "vnc"), true);
     assert.equal(followsWindow({ ...DEFAULT_DISPLAY, vncResize: true }, "rustdesk"), false);
-    assert.equal(resolutionStatus("rdp", true), "follows");
-    assert.equal(resolutionStatus("rdp", false), "fixed");
-    assert.equal(resolutionStatus("vnc", true), "asked");
-    assert.equal(resolutionStatus("vnc", false), "remote");
-    assert.equal(resolutionStatus("rustdesk", true), "remote");
 });
 
 test("clampSize keeps the shape like the backend", () => {
