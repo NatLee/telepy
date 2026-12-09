@@ -8,6 +8,7 @@
  * live per way. Kept in this browser; the desktop page's Display menu shares the same value.
  */
 import React, { useState } from "react";
+import { HidpiInfoButton } from "@/components/desktop/HidpiInfo";
 import { useI18n } from "@/lib/i18n";
 import { Segmented } from "@/components/ui/segmented";
 import { Switch } from "@/components/ui/switch";
@@ -146,7 +147,7 @@ export function DisplaySettings() {
                 </div>
             </Field>
 
-            <Field label={t("desktop.display.hidpi")} hint={t("desktop.display.hidpiHint")}>
+            <Field label={t("desktop.display.hidpi")} hint={t("desktop.display.hidpiHint")} addon={<HidpiInfoButton label />}>
                 <Switch size="sm" checked={display.hidpi} onCheckedChange={(on) => setDisplay({ hidpi: on })}>
                     {display.hidpi ? t("desktop.display.on") : t("desktop.display.off")}
                 </Switch>
