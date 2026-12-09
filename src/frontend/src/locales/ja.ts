@@ -4564,6 +4564,8 @@ export const ja: Record<TranslationKey, string> = {
     "siteSettings.remote_browser_max_sessions.description": "同時に存在できるプロキシブラウザセッション数の上限で、リソースを管理します。上限に達すると、新しい「ブラウザを開く」要求は拒否され、後で再試行するよう促されます。0 = 無制限。次回ブラウザを開いたときに反映されます。",
     "siteSettings.remote_browser_geometry.label": "リモートブラウザの解像度",
     "siteSettings.remote_browser_geometry.description": "各プロキシブラウザデスクトップの解像度。「幅x高さ」形式（例：1280x720、1920x1080）。次回ブラウザを開いたときに反映されます。",
+    "siteSettings.remote_browser_max_resolution.label": "リモートブラウザ：最大解像度（ピクセル）",
+    "siteSettings.remote_browser_max_resolution.description": "プロキシブラウザのデスクトップの最大サイズ（長辺、640–16384）。パネル、ウィンドウいっぱいの表示、全画面表示がこれより大きい場合、Telepy は縦横比を保って縮小した大きさを要求し、利用者のブラウザー内で拡大します。画面は Telepy サーバー上で描画されるため、値が大きいほどサーバーの CPU を使います。ブラウザーのサイズが次に変わったときから反映されます。",
     "siteSettings.remote_browser_ssh_timeout.label": "リモートブラウザ SSH プロキシタイムアウト（秒）",
     "siteSettings.remote_browser_ssh_timeout.description": "ブラウザを開く際、「ssh -D」SOCKS プロキシがローカルポートをバインドするまで待つ時間（秒）。プロキシはデバイスのリバーストンネル経由で接続するため初回接続は遅く、短すぎると「接続中」をデバイスのオフラインと誤判定します。次回ブラウザを開いたときに反映されます。",
     "siteSettings.remote_browser_ssh_attempts.label": "リモートブラウザ SSH プロキシ試行回数",

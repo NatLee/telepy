@@ -18,6 +18,7 @@ pub struct SiteSettings {
     pub remote_browser_ssh_attempts: i64,
     pub remote_browser_kasm_create_timeout: i64,
     pub remote_browser_homepage: String,
+    pub remote_browser_max_resolution: i64,
     pub remote_browser_language: String,
     pub ai_session_idle_timeout: i64,
     pub ai_session_max_lifetime: i64,
@@ -130,6 +131,7 @@ pub const FIELDS: &[&str] = &[
     "remote_browser_session_idle_timeout",
     "remote_browser_max_sessions",
     "remote_browser_geometry",
+    "remote_browser_max_resolution",
     "remote_browser_ssh_timeout",
     "remote_browser_ssh_attempts",
     "remote_browser_kasm_create_timeout",
@@ -198,7 +200,7 @@ pub const FIELDS: &[&str] = &[
 
 const COLS: &str = "id, allow_registration, registration_approval, valid_register_domains, remote_browser_session_idle_timeout, \
     remote_browser_max_sessions, remote_browser_geometry, remote_browser_ssh_timeout, remote_browser_ssh_attempts, \
-    remote_browser_kasm_create_timeout, remote_browser_homepage, remote_browser_language, ai_session_idle_timeout, \
+    remote_browser_kasm_create_timeout, remote_browser_homepage, remote_browser_language, remote_browser_max_resolution, ai_session_idle_timeout, \
     ai_session_max_lifetime, ai_max_sessions_per_user, lan_scan_enabled, device_ip_lookup_url, lan_scan_user_agent, carrier_auto_update, carrier_device_update, carrier_user_agent, proxy_enabled, proxy_max_connections, proxy_max_sessions, datasets_auto_update, notify_user_webhooks, notify_private_targets, notify_max_webhooks, user_key_max_days, api_token_max_days, api_token_allow_never, machine_token_allow_never, api_call_rows_per_credential, api_call_rows_total, api_call_hourly_days, \
     desktop_enabled, desktop_max_sessions, desktop_session_idle_timeout, desktop_clipboard, desktop_max_resolution, desktop_file_transfer, mfa_require_totp, mfa_require_passkey, recording_retention_days, command_approval_timeout, signin_lifetime, signin_access_lifetime, signin_max_failures, signin_lockout_minutes, terminal_detach_max_secs, \
     signin_page_style, signin_oauth_style, signin_page_message, signin_cli_style, signin_consent_style, \

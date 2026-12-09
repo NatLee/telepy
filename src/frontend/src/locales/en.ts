@@ -4582,6 +4582,8 @@ export const en = {
     "siteSettings.remote_browser_max_sessions.description": "Upper bound on concurrently running proxy-browser sessions, to cap resource usage. When the limit is reached, new \"open browser\" requests are rejected with a try-again-later message. 0 = unlimited. Applies the next time a browser is opened.",
     "siteSettings.remote_browser_geometry.label": "Remote Browser Screen Geometry",
     "siteSettings.remote_browser_geometry.description": "Desktop resolution of each proxy browser, in \"width x height\" form (e.g. 1280x720, 1920x1080). Applies the next time a browser is opened.",
+    "siteSettings.remote_browser_max_resolution.label": "Remote browser: maximum resolution (pixels)",
+    "siteSettings.remote_browser_max_resolution.description": "The largest desktop a proxy browser may take, measured on the longer side (640–16384). When the panel, the filled window or the full screen is bigger, Telepy asks for a size scaled down keeping its shape and enlarges the picture in the person's browser. The picture is rendered on the Telepy server, so higher values cost it more CPU. Applies the next time a browser is resized.",
     "siteSettings.remote_browser_ssh_timeout.label": "Remote Browser SSH Proxy Timeout (seconds)",
     "siteSettings.remote_browser_ssh_timeout.description": "When opening a browser, how long to wait for the \"ssh -D\" SOCKS proxy to bind its local port. The proxy reaches the device through its reverse tunnel and the first connection is slower; too short misreads \"still connecting\" as the device being offline. Applies the next time a browser is opened.",
     "siteSettings.remote_browser_ssh_attempts.label": "Remote Browser SSH Proxy Attempts",

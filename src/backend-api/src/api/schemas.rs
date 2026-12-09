@@ -2318,6 +2318,11 @@ pub struct RemoteBrowserSession {
     pub session_id: String,
     #[schema(example = "/ws/remote-browser/<session_id>/")]
     pub ws_path: String,
+    /// Clipboard direction in effect (the user's setting, capped by the site): both | to_remote | off
+    pub clipboard: String,
+    /// The site's limit (`remote_browser_max_resolution`) for the desktop's longer side; a larger resize request is
+    /// scaled down keeping its shape, by the page and again by the relay
+    pub max_resolution: i64,
 }
 
 #[derive(ToSchema)]

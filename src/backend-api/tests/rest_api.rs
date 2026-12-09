@@ -464,7 +464,11 @@ async fn user_keys_settings_and_admin_users() {
     assert_eq!(r.json["values"]["valid_register_domains"], "");
     let r = app.get("/api/site/settings", Some(&admin)).await;
     let keys: Vec<&String> = r.json["values"].as_object().unwrap().keys().collect();
-    assert_eq!(keys.len(), 70);
+    assert_eq!(keys.len(), 71);
+    assert_eq!(r.json["values"]["remote_browser_max_resolution"], 3840, "the remote browser's size limit: 4K by default");
+    let r = app.post("/api/site/settings", Some(&admin), json!({"remote_browser_max_resolution": 100})).await;
+    assert_eq!(r.json, json!({"remote_browser_max_resolution": ["Must be between 640 and 16384."]}));
+    let r = app.get("/api/site/settings", Some(&admin)).await;
     assert_eq!((r.json["values"]["signin_max_failures"].as_i64(), r.json["values"]["signin_lockout_minutes"].as_i64()), (Some(5), Some(15)), "5 wrong passwords pause for 15 minutes by default");
     assert_eq!(r.json["values"]["machine_token_allow_never"], true, "tunnel tokens may never expire by default");
     assert_eq!(r.json["values"]["api_token_allow_never"], true, "personal API tokens may never expire by default");

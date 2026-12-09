@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/button";
-import { MonitorPlay, MonitorX, AlertCircle, Languages, Network, X, Keyboard, MousePointer2, Hand } from "lucide-react";
+import { MonitorPlay, MonitorX, AlertCircle, Languages, Network, X, Keyboard, MousePointer2, Hand, Maximize2, Minimize2, Shrink, Scaling } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { ProgressSteps } from "@/components/flow/ProgressSteps";
@@ -28,6 +28,12 @@ import { getWsOrigin } from "@/lib/wsCommon";
 import KasmUI from "@/vendor/kasm-novnc/app/ui.js";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { ConnectionBar, viewNoteKey } from "@/components/remote/ConnectionBar";
+import { measureScreen, ResolutionChain } from "@/components/remote/ResolutionChain";
+import { useImmersive } from "@/hooks/useImmersive";
+import { clampScreenSize, maxResolutionOf, type ScreenSize } from "@/lib/browserView";
+import type { ChainInput } from "@/lib/resolutionChain";
 
 export type RemoteBrowserPhase = "idle" | "connecting" | "connected";
 
@@ -100,6 +106,14 @@ type KasmRFB = {
     blur(): void;
     disconnect(): void;
     addEventListener(type: string, listener: (e: Event) => void): void;
+    /** 要多大的桌面 / 畫面元素多大（`limited === false` = 後者，縮放用）。/ The desktop size to ask for, or the element's size for scaling. */
+    _screenSize(limited?: boolean): ScreenSize;
+    /** 視窗變大小時的處理：重算縮放，並（開著的話）向遠端要新的大小。/ The window-resize handler: rescale and, when on, ask the remote for the new size. */
+    _windowResize(): void;
+    /** 遠端桌面現在的大小。/ The remote desktop's size now. */
+    readonly _fbWidth: number;
+    readonly _fbHeight: number;
+    readonly _display: { scale: number };
 };
 type KasmRFBConstructor = new (
     target: HTMLElement,
@@ -154,6 +168,8 @@ export function RemoteBrowserPanel({
     const nextUrlRef = useRef<string | null>(startUrl);
     // 這個 session 開放的剪貼簿方向（開始時後端回的；舊後端沒有這個欄位 = 雙向）。/ The clipboard direction this session allows.
     const clipboardRef = useRef<"both" | "to_remote" | "off">("both");
+    // 桌面大小的上限（開始時後端回的網站設定；舊後端沒有 = 不縮）。/ The desktop size limit from the start answer (none from an older backend).
+    const maxResolutionRef = useRef<number | null>(null);
     // 外面帶來、還沒答應的網頁（按「開啟」或「先不要」之後就沒有了）。/ A page asked for from outside, not agreed to yet.
     const [askedUrl, setAskedUrl] = useState<string | null>(startUrl && !autoStart ? startUrl : null);
     const phaseRef = useRef<RemoteBrowserPhase>("idle");
@@ -227,6 +243,13 @@ export function RemoteBrowserPanel({
         if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) return;
 
         const rfb = new RFB(screen, keyboardInput, ws, { shared: true });   // 已開啟+已認證的 WS
+        // 向遠端要的桌面大小不超過網站上限（等比縮小）；縮放照舊用畫面元素真正的大小，所以畫面還是塞滿框。
+        // vendored 的 core 一行都不改，只在這個實例上包一層。要在打開 resizeSession 之前（它一打開就送一次）。
+        // The desktop size asked of the remote stays within the site's limit (scaled down keeping its shape); scaling
+        // still uses the element's real size, so the picture fills the frame. The vendored core is untouched: this
+        // wraps the one instance, before resizeSession is switched on (which sends a request at once).
+        const elementSize = rfb._screenSize.bind(rfb);
+        rfb._screenSize = (limited?: boolean) => (limited === false ? elementSize(false) : clampScreenSize(elementSize(limited), maxResolutionRef.current));
         rfb.scaleViewport = true;       // 遠端畫面等比縮放填入面板
         rfb.resizeSession = true;       // KasmVNC 會把遠端桌面調成面板大小
         rfb.background = "#000";
@@ -318,6 +341,7 @@ export function RemoteBrowserPanel({
             const data = await res.json();
             sessionIdRef.current = data.session_id;
             clipboardRef.current = data.clipboard === "off" || data.clipboard === "to_remote" ? data.clipboard : "both";
+            maxResolutionRef.current = maxResolutionOf(data.max_resolution);
             setEvents((prev) => afterStart(prev, Date.now()));
 
             const ws = new WebSocket(`${getWsOrigin()}${data.ws_path}`);
@@ -494,6 +518,50 @@ export function RemoteBrowserPanel({
 
     const active = phase === "connected";
     const busy = phase !== "idle";
+    // 版面：面板裡 / 佔滿瀏覽器視窗 / 全螢幕（標題列收成頂端的連線列，畫面框 = 整個螢幕）。dock 裡（bare）沒有標題列，不提供。
+    // The layout: in the panel, filling the browser window, or full screen (the header becomes the connection bar at
+    // the top edge, so the picture frame is the whole screen). Not offered in the dock (bare): it has no header.
+    const view = useImmersive(busy && !bare);
+    // KasmVNC 的網頁端只聽視窗的 resize；拖分隔線、收側欄、佔滿視窗時視窗沒變，畫面框卻變了，所以框一變就告訴它
+    // （重算縮放；桌機上順便向遠端要新的大小，觸控裝置的大小由 useKeyboardSteady 管）。
+    // KasmVNC's web client only listens to the window's resize; dragging the divider, folding the sidebar or filling
+    // the window changes the frame without one, so it is told whenever the frame changes (it rescales and, on
+    // desktops, asks the remote for the new size; on touch devices useKeyboardSteady owns the remote size).
+    useEffect(() => {
+        const frame = frameRef.current;
+        if (!active || !frame || typeof ResizeObserver === "undefined") return;
+        const ro = new ResizeObserver(() => {
+            try { rfbRef.current?._windowResize(); } catch { /* noop */ }
+        });
+        ro.observe(frame);
+        return () => ro.disconnect();
+    }, [active]);
+    // 解析度鏈（顯示選單開著時量）。/ The resolution chain, measured while the Display menu is open.
+    const [viewOpen, setViewOpen] = useState(false);
+    const [chain, setChain] = useState<{ input: ChainInput; at: { x: number; y: number } | null; percent: number } | null>(null);
+    const full = view.full;
+    const measureChain = useCallback(() => {
+        const rfb = rfbRef.current;
+        const facts = measureScreen(frameRef.current);
+        const remote = rfb && rfb._fbWidth > 0 && rfb._fbHeight > 0 ? { width: rfb._fbWidth, height: rfb._fbHeight } : null;
+        const touch = window.matchMedia("(pointer: coarse)").matches;
+        const wanted = facts.frame ? { width: Math.floor(facts.frame.width), height: Math.floor(facts.frame.height) } : null;
+        const limited = wanted ? clampScreenSize({ w: wanted.width, h: wanted.height, scale: 0 }, maxResolutionRef.current) : null;
+        // 觸控裝置上遠端的大小刻意不跟著每次變動（見 useKeyboardSteady），所以「要的」就是它現在的大小。
+        // On touch devices the remote size deliberately does not follow every change, so "asked for" is what it has now.
+        const asked = touch ? remote : limited && { width: limited.w, height: limited.h };
+        setChain({
+            input: { screen: facts.screen, ratio: facts.ratio, frame: facts.frame, asked, wanted: touch ? remote : wanted, remote, full, hidpi: null },
+            at: facts.at,
+            percent: (rfb?._display.scale ?? 1) * 100,
+        });
+    }, [full]);
+    useEffect(() => {
+        if (!viewOpen) return;
+        const id = setInterval(measureChain, 500);
+        return () => clearInterval(id);
+    }, [viewOpen, measureChain]);
+    const noteKey = viewNoteKey(view.kind, view.keysLocked);
     // 手機兩指放大：遠端畫面把每個觸控都拿去操作遠端，放大到畫面塞滿螢幕就縮不回來。所以放大時遠端畫面暫時不收觸控
     // （交給瀏覽器縮回、捲動），半透明蓋板畫出放大倍數、目前位置與怎麼縮回去。
     // Pinch zoom on phones: the remote screen takes every touch for the remote side, so a page zoomed until the screen
@@ -594,14 +662,25 @@ export function RemoteBrowserPanel({
     };
 
     return (
-        <div className="flex flex-col h-full w-full bg-card overflow-hidden relative shadow-xl">
-            {/* Header */}
-            {!bare && <div className="flex items-center gap-2 p-2 px-3 border-b border-border bg-muted/40">
+        <div className={cn("flex flex-col bg-card overflow-hidden", view.covering ? "fixed inset-0 z-40" : "relative h-full w-full shadow-xl")} data-browser-view={view.mode} data-browser-covering={view.covering || undefined}>
+            {/* Header（全螢幕時是頂端的連線列）/ the header, a connection bar at the top edge in full screen */}
+            {!bare && <ConnectionBar
+                full={view.full}
+                // 面板裡：這一列自己是 container，文字標籤看的是面板的寬度（rem），不是視窗（側欄旁、字級放大時面板比視窗窄得多）；
+                // 還是放不下就換行，不讓按鈕跑出去。全螢幕時不能是 container（外層是 fit-content，寬度會塌成 0）。
+                // In the panel this row is its own container: labels follow the panel's width in rem, not the window's
+                // (beside the sidebar and at a large display size the panel is much narrower), and what still does not
+                // fit wraps instead of leaving the edge. Not a container in full screen: the bar is fit-content and
+                // would collapse to nothing.
+                className={cn("flex flex-wrap items-center gap-2 p-2 px-3 border-b border-border", view.full ? "justify-center" : "@container bg-muted/40")}
+                note={noteKey ? t(noteKey) : null}
+                onHidden={() => { if (!window.matchMedia("(pointer: coarse)").matches) { try { rfbRef.current?.focus(); } catch { /* noop */ } } }}
+            >
                 <MonitorPlay size={18} className="text-muted-foreground shrink-0" />
-                <span className={cn("flex-1 text-sm font-semibold tracking-tight text-foreground", busy && "max-sm:sr-only")}>
+                <span className={cn("flex-1 text-sm font-semibold tracking-tight text-foreground", busy && "max-sm:sr-only @max-2xl:sr-only")}>
                     {t("browser.title")}
                 </span>
-                {busy && <span className="flex-1 sm:hidden" />}
+                {busy && !view.full && <span className="flex-1 @2xl:hidden" />}
                 {busy && (
                     // 手機：底部面板（背景鎖住、不會滑到整頁，整頁一捲動網址列伸縮就會讓遠端跟著改大小而閃爍）；寬螢幕：彈出框。
                     // Phones: a bottom sheet (the page behind is locked, so a swipe can't scroll it — scrolling the page
@@ -619,7 +698,7 @@ export function RemoteBrowserPanel({
                         <Popover open={portsOpen} onOpenChange={setPortsOpen}>
                             <PopoverTrigger asChild>
                                 <Button variant="outline" size="sm" className="h-8 gap-1" title={t("browser.ports.buttonTitle")}>
-                                    <Network size={14} /> <span className="max-sm:sr-only">{t("browser.ports.button")}</span>
+                                    <Network size={14} /> <span className="max-sm:sr-only @max-2xl:sr-only">{t("browser.ports.button")}</span>
                                 </Button>
                             </PopoverTrigger>
                             <PopoverContent align="end" className="w-[min(40rem,calc(100vw-2rem))] max-h-[70vh] overflow-auto p-0">
@@ -668,18 +747,50 @@ export function RemoteBrowserPanel({
                         <Languages size={14} /> IME
                     </Button>
                 )}
+                {active && (
+                    <DropdownMenu open={viewOpen} onOpenChange={(o) => { if (o) measureChain(); setViewOpen(o); }}>
+                        <DropdownMenuTrigger asChild>
+                            <Button variant="outline" size="icon" className="h-8 w-8" title={t("desktop.display.menu")} aria-label={t("desktop.display.menu")}>
+                                <Scaling size={16} />
+                            </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" collisionPadding={8} className="w-[min(20rem,calc(100vw-1rem))]">
+                            <DropdownMenuLabel>{t("desktop.display.menu")}</DropdownMenuLabel>
+                            <DropdownMenuLabel className="text-xs text-muted-foreground">{t("remoteView.chain.title")}</DropdownMenuLabel>
+                            {chain && <ResolutionChain input={chain.input} at={chain.at} percent={chain.percent} max={maxResolutionRef.current} className="px-2 pb-1.5" />}
+                            <DropdownMenuSeparator />
+                            <DropdownMenuCheckboxItem checked={view.full} onCheckedChange={(on) => (on ? view.enterFull() : view.exitFull())}>
+                                {t("desktop.fullscreen")}
+                            </DropdownMenuCheckboxItem>
+                            <DropdownMenuCheckboxItem checked={view.fill} onCheckedChange={view.setFill} disabled={view.kind === "native" || view.kind === "window"}>
+                                {t("desktop.display.fill")}
+                            </DropdownMenuCheckboxItem>
+                        </DropdownMenuContent>
+                    </DropdownMenu>
+                )}
+                {active && view.mode === "fill" && (
+                    <Button variant="secondary" size="sm" className="h-8 gap-1" onClick={() => view.setFill(false)} title={t("desktop.display.fillExit")} aria-label={t("desktop.display.fillExit")}>
+                        <Shrink size={14} /> <span className="max-sm:sr-only @max-2xl:sr-only">{t("desktop.display.fillExit")}</span>
+                    </Button>
+                )}
+                {active && (
+                    <Button variant={view.full ? "secondary" : "outline"} size={view.full ? "sm" : "icon"} className={cn("h-8", view.full ? "gap-1" : "w-8")} onClick={view.toggleFull} title={t(view.full ? "desktop.exitFullscreen" : "desktop.fullscreen")} aria-label={t(view.full ? "desktop.exitFullscreen" : "desktop.fullscreen")}>
+                        {view.full ? <Minimize2 size={14} /> : <Maximize2 size={16} />}
+                        {view.full && <span className="max-sm:sr-only @max-2xl:sr-only">{t("desktop.exitFullscreen")}</span>}
+                    </Button>
+                )}
                 {/* 停著時開始按鈕在下面的「直接開始」，標題列不再放一顆。/ While stopped, Start sits in "Start right away" below, not here too. */}
                 {/* 啟動中 = 取消（還沒有畫面可停），開好後 = 停止。/ Starting = Cancel (nothing to stop yet), running = Stop. */}
                 {busy && (active ? (
                     <Button variant="destructive" size="sm" onClick={stopSession} className="h-8 gap-1">
-                        <MonitorX size={14} /> <span className="max-sm:sr-only">{t("browser.stopSession")}</span>
+                        <MonitorX size={14} /> <span className="max-sm:sr-only @max-2xl:sr-only">{t("browser.stopSession")}</span>
                     </Button>
                 ) : (
                     <Button variant="outline" size="sm" onClick={stopSession} className="h-8 gap-1">
                         <X size={14} /> {t("common.cancel")}
                     </Button>
                 ))}
-            </div>}
+            </ConnectionBar>}
 
             {/* 第一次用指標模式：一行說明手勢，看過就收。/ First time in pointer mode: one line of gestures, dismissed for good. */}
             {pointerMode && hintSeen === "0" && (

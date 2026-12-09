@@ -136,6 +136,8 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
         })
     };
 
+    // 桌面大小的上限（網站設定）：這條連線期間固定。/ The desktop size limit (a site setting), fixed for this connection.
+    let max_resolution = db::settings::get_solo(&state.db).await.map(|s| crate::remote_browser::max_resolution(&s)).unwrap_or(crate::remote_browser::DEFAULT_MAX_RESOLUTION);
     let mut begun = false;
     let mut close_code: Option<u16> = None;
     let mut ended_by: Option<String> = None;
@@ -150,6 +152,11 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                     }
                 }
                 Some(Ok(Message::Binary(b))) => {
+                    // 要求改桌面大小且超過上限：等比縮回來再送。/ A resize request above the limit goes on scaled down.
+                    let b = match crate::remote_browser::clamp_set_desktop_size(&b, max_resolution) {
+                        Some(smaller) => smaller.into(),
+                        None => b,
+                    };
                     if upstream.send(UpMsg::Binary(b)).await.is_err() {
                         close_code = Some(4013);
                         break;

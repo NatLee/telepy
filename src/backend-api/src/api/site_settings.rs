@@ -51,6 +51,7 @@ const META: &[FieldMeta] = &[
     FieldMeta { name: "remote_browser_ssh_timeout", kind: Kind::Int, label: "Remote Browser SSH Proxy Timeout (seconds)", description: "開啟瀏覽器時,等待『ssh -D SOCKS 代理』把本地埠拉起來的逾時(秒)。此連線經 telepy-ssh兩跳到目標裝置,冷啟較久;太短會把「還在連」誤判成裝置離線。下次開啟瀏覽器時生效。" },
     FieldMeta { name: "remote_browser_ssh_attempts", kind: Kind::Int, label: "Remote Browser SSH Proxy Attempts", description: "SOCKS 代理起不來時的重試次數(含第一次)。第一次連線是冷的常較慢,第二次因連線已暖通常就會成功;真的離線的裝置會很快失敗、不會空等。建議 ≥ 2。下次開啟瀏覽器時生效。" },
     FieldMeta { name: "remote_browser_kasm_create_timeout", kind: Kind::Int, label: "Remote Browser Startup Timeout (seconds)", description: "開啟瀏覽器時,等待瀏覽器容器把桌面(Xkasmvnc)與 chromium 起好的逾時(秒)。冷啟或機器忙碌時較久,太短會讓開啟失敗;太長則卡住較久才報錯。下次開啟瀏覽器時生效。" },
+    FieldMeta { name: "remote_browser_max_resolution", kind: Kind::Int, label: "Remote Browser Max Resolution", description: "代理瀏覽器桌面大小的上限（長邊，像素，640–16384）。面板、佔滿視窗或全螢幕比這個大時，等比縮到這個值，再在使用者的瀏覽器裡放大。畫面是在 Telepy 伺服器上算的，解析度越高越吃 CPU。對連線中的瀏覽器下一次改大小時生效。" },
     FieldMeta { name: "remote_browser_homepage", kind: Kind::Str(512), label: "Remote Browser Homepage", description: "代理瀏覽器啟動時自動開啟的首頁網址(需含 http:// 或 https://)。下次開啟瀏覽器時生效。" },
     FieldMeta { name: "remote_browser_language", kind: Kind::Str(16), label: "Remote Browser Language", description: "代理瀏覽器的介面語系與 Accept-Language,格式如 zh-TW、en-US、ja-JP。也影響反爬蟲的navigator.languages(空語系是機器人特徵)。下次開啟瀏覽器時生效。" },
     FieldMeta { name: "ai_session_idle_timeout", kind: Kind::Int, label: "AI Session Idle Timeout (seconds)", description: "AI 工具（MCP）開的 SSH session 閒置多久沒有指令就自動關閉(秒)。執行中的指令不算閒置。變更後對新開的 session 生效。" },
@@ -126,6 +127,7 @@ fn values_json(s: &SiteSettings) -> Value {
     m.insert("remote_browser_ssh_attempts".into(), json!(s.remote_browser_ssh_attempts));
     m.insert("remote_browser_kasm_create_timeout".into(), json!(s.remote_browser_kasm_create_timeout));
     m.insert("remote_browser_homepage".into(), json!(s.remote_browser_homepage));
+    m.insert("remote_browser_max_resolution".into(), json!(s.remote_browser_max_resolution));
     m.insert("remote_browser_language".into(), json!(s.remote_browser_language));
     m.insert("ai_session_idle_timeout".into(), json!(s.ai_session_idle_timeout));
     m.insert("ai_session_max_lifetime".into(), json!(s.ai_session_max_lifetime));
@@ -484,7 +486,7 @@ fn validate(name: &str, value: &SettingValue) -> Result<(), ApiError> {
         ("signin_page_style" | "signin_oauth_style" | "signin_cli_style" | "signin_consent_style", SettingValue::Str(s)) if !SIGNIN_STYLES.contains(&s.as_str()) => {
             Err(ApiError::field(name, format!("Must be one of: {}.", SIGNIN_STYLES.join(", "))))
         }
-        ("desktop_max_resolution", SettingValue::Int(n)) if !(640..=16384).contains(n) => Err(ApiError::field(name, "Must be between 640 and 16384.")),
+        ("desktop_max_resolution" | "remote_browser_max_resolution", SettingValue::Int(n)) if !(640..=16384).contains(n) => Err(ApiError::field(name, "Must be between 640 and 16384.")),
         ("desktop_max_sessions" | "desktop_session_idle_timeout", SettingValue::Int(n)) if *n < 0 => Err(ApiError::field(name, "Must be 0 or more.")),
         // 網址會放進裝置上的 shell 指令。/ The URL goes into a shell command on the device.
         ("device_ip_lookup_url", SettingValue::Str(s)) if !s.is_empty() && !crate::device_info::safe_url(s) => {

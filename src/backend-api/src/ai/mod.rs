@@ -760,6 +760,7 @@ mod tests {
             remote_browser_ssh_attempts: 2,
             remote_browser_kasm_create_timeout: 30,
             remote_browser_homepage: String::new(),
+            remote_browser_max_resolution: 3840,
             remote_browser_language: String::new(),
             ai_session_idle_timeout: 600,
             ai_session_max_lifetime: 7200,

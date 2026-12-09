@@ -102,6 +102,77 @@ pub fn valid_geometry(s: &str) -> bool {
     s.split_once('x').is_some_and(|(w, h)| side(w) && side(h))
 }
 
+/// 遠端瀏覽器桌面大小上限（長邊）的預設值；網站設定 `remote_browser_max_resolution`。
+/// The default limit for the remote browser's desktop (longer side); the site setting `remote_browser_max_resolution`.
+pub const DEFAULT_MAX_RESOLUTION: u32 = 3840;
+
+/// 網站設定存的上限，夾在合理範圍。/ The stored limit, kept within range.
+pub fn max_resolution(settings: &crate::db::settings::SiteSettings) -> u32 {
+    settings.remote_browser_max_resolution.clamp(640, 16384) as u32
+}
+
+/// 起始解析度（`寬x高`）也不超過上限。/ The starting geometry stays within the limit too.
+pub fn geometry_within(geometry: &str, max: u32) -> String {
+    let parsed = geometry.split_once('x').and_then(|(w, h)| Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?)));
+    match parsed {
+        Some((w, h)) if w.max(h) > max => {
+            let (w, h) = crate::desktop::clamp_size(w, h, max);
+            format!("{w}x{h}")
+        }
+        _ => geometry.to_string(),
+    }
+}
+
+/// RFB 的 SetDesktopSize（瀏覽器 → 顯示伺服器，type 251）：`[251, pad, 寬 u16, 高 u16, 螢幕數 u8, pad]` 加上每個螢幕
+/// 16 bytes `[id u32, x u16, y u16, 寬 u16, 高 u16, flags u32]`。
+const SET_DESKTOP_SIZE: u8 = 251;
+
+/// 瀏覽器要求改桌面大小時，把超過上限的要求**等比**縮回來（畫面是在 Telepy 伺服器上算的，4K 以上很吃 CPU）。
+/// 回傳 `Some(改過的 frame)`；不是這種訊息、沒超過、或長度對不上，回 `None`（原樣轉送）。
+/// KasmVNC 的網頁端每個訊息送一個 WebSocket frame，所以只看 frame 的第一個 byte；把這個訊息接在別的訊息後面、塞進
+/// 同一個 frame 的自製 client 不會被縮（這是資源上的節制，不是存取控制：那個人本來就能開這個 session）。
+/// When the browser asks for a new desktop size, scale a request above the limit back down keeping its shape (the
+/// picture is rendered on the Telepy server, and 4K and up is heavy). `Some(rewritten frame)`, or `None` to forward
+/// the frame untouched: another message, within the limit, or a length that does not add up. KasmVNC's web client
+/// sends one message per WebSocket frame, so only the frame's first byte is looked at; a home-made client that
+/// appends this message to another one in the same frame is not scaled (this is restraint on resources, not access
+/// control: that person may open the session anyway).
+pub fn clamp_set_desktop_size(frame: &[u8], max: u32) -> Option<Vec<u8>> {
+    if frame.first() != Some(&SET_DESKTOP_SIZE) || frame.len() < 8 {
+        return None;
+    }
+    let screens = frame[6] as usize;
+    if frame.len() != 8 + 16 * screens {
+        return None;
+    }
+    let u16_at = |i: usize| u16::from_be_bytes([frame[i], frame[i + 1]]) as u32;
+    let (w, h) = (u16_at(2), u16_at(4));
+    if w.max(h) <= max {
+        return None;
+    }
+    let (nw, nh) = crate::desktop::clamp_size(w, h, max);
+    let (fx, fy) = (nw as f64 / w.max(1) as f64, nh as f64 / h.max(1) as f64);
+    let mut out = frame.to_vec();
+    let mut put = |i: usize, v: u32| out[i..i + 2].copy_from_slice(&(v.min(u16::MAX as u32) as u16).to_be_bytes());
+    put(2, nw);
+    put(4, nh);
+    for s in 0..screens {
+        let at = 8 + 16 * s;
+        // 單一螢幕（一般情況）就是整個桌面；多螢幕的位置與大小一起縮。/ One screen is the whole desktop; several are scaled together.
+        let (x, y, sw, sh) = (u16_at(at + 4), u16_at(at + 6), u16_at(at + 8), u16_at(at + 10));
+        if screens == 1 && x == 0 && y == 0 {
+            put(at + 8, nw);
+            put(at + 10, nh);
+        } else {
+            put(at + 4, (x as f64 * fx).round() as u32);
+            put(at + 6, (y as f64 * fy).round() as u32);
+            put(at + 8, ((sw as f64 * fx).round() as u32).max(1));
+            put(at + 10, ((sh as f64 * fy).round() as u32).max(1));
+        }
+    }
+    Some(out)
+}
+
 /// 語言標籤（`zh-TW`、`en-US`、`zh-Hant-TW`…），跟 `session_manager.py` 的 `LANG_RE` 同一個樣子：值會進 chromium 的啟動指令。
 /// A language tag, the same shape as the session manager's `LANG_RE`: the value reaches chromium's launch command.
 pub fn valid_language(s: &str) -> bool {
@@ -231,7 +302,8 @@ impl RemoteBrowser {
 
         // 給瀏覽器的就是實際在聽的那個位址（不靠主機名稱解析到對的介面）。/ The browser gets the very address we listen on.
         let proxy_url = format!("socks5://{}", std::net::SocketAddr::new(proxy_at, proxy_port));
-        let geometry = if settings.remote_browser_geometry.is_empty() { "1280x720".to_string() } else { settings.remote_browser_geometry.clone() };
+        let max_resolution = max_resolution(&settings);
+        let geometry = geometry_within(if settings.remote_browser_geometry.is_empty() { "1280x720" } else { &settings.remote_browser_geometry }, max_resolution);
         let homepage = if url.is_some() { Some("about:blank") } else { (!settings.remote_browser_homepage.is_empty()).then_some(settings.remote_browser_homepage.as_str()) };
         let lang = (!settings.remote_browser_language.is_empty()).then_some(settings.remote_browser_language.as_str());
         let kasm_timeout = Duration::from_secs(settings.remote_browser_kasm_create_timeout.max(1) as u64);
@@ -281,7 +353,9 @@ impl RemoteBrowser {
         }
         // `clipboard`：這個 session 實際開放的方向（網站上限與個人選擇取窄的），前端照它開關剪貼簿。
         // `clipboard`: the direction this session really allows (the narrower of the site limit and the person's choice).
-        Ok(json!({ "session_id": session_id, "ws_path": format!("/ws/remote-browser/{session_id}/"), "clipboard": clipboard.as_str() }))
+        // `max_resolution`：桌面大小的上限（長邊）。前端照它縮自己的要求，中繼也會縮（`clamp_set_desktop_size`）。
+        // `max_resolution`: the desktop size limit (longer side). The page scales its own requests to it and the relay does too.
+        Ok(json!({ "session_id": session_id, "ws_path": format!("/ws/remote-browser/{session_id}/"), "clipboard": clipboard.as_str(), "max_resolution": max_resolution }))
     }
 
     /// agent 的動作：經 session-manager 的 CDP 端點（見 `kasm::KasmClient::cdp`）；順便續命。
@@ -376,6 +450,62 @@ pub async fn clipboard_for(db: &crate::db::Db, user_id: i64) -> Result<crate::de
 
 #[cfg(test)]
 mod tests {
+    /// SetDesktopSize 的 frame：一個螢幕 = 整個桌面（KasmVNC 的網頁端送的就是這樣）。
+    fn set_desktop_size(w: u16, h: u16) -> Vec<u8> {
+        let mut f = vec![251, 0];
+        f.extend(w.to_be_bytes());
+        f.extend(h.to_be_bytes());
+        f.extend([1, 0]);
+        f.extend(7u32.to_be_bytes());
+        f.extend([0, 0, 0, 0]);
+        f.extend(w.to_be_bytes());
+        f.extend(h.to_be_bytes());
+        f.extend(0u32.to_be_bytes());
+        f
+    }
+
+    #[test]
+    fn a_resize_above_the_limit_is_scaled_down_keeping_its_shape() {
+        use super::clamp_set_desktop_size as clamp;
+        assert_eq!(clamp(&set_desktop_size(1920, 1080), 3840), None, "within the limit: untouched");
+        assert_eq!(clamp(&set_desktop_size(3840, 2160), 3840), None, "exactly the limit");
+        assert_eq!(clamp(&set_desktop_size(5120, 2880), 3840), Some(set_desktop_size(3840, 2160)));
+        assert_eq!(clamp(&set_desktop_size(3840, 2160), 2560), Some(set_desktop_size(2560, 1440)));
+        assert_eq!(clamp(&set_desktop_size(1080, 3000), 2000), Some(set_desktop_size(720, 2000)), "a tall screen: the longer side is the height");
+        // 別的訊息、長度對不上的 frame 原樣轉送。/ Other messages and frames whose length does not add up pass untouched.
+        assert_eq!(clamp(&[4, 1, 0, 0, 0, 0, 0, 65], 640), None, "a key event");
+        assert_eq!(clamp(&[251, 0, 0xff, 0xff], 640), None);
+        let mut short = set_desktop_size(5120, 2880);
+        short.pop();
+        assert_eq!(clamp(&short, 3840), None);
+        assert_eq!(clamp(&[], 3840), None);
+        // 兩個並排的螢幕一起縮。/ Two screens side by side shrink together.
+        let mut two = vec![251, 0];
+        two.extend(7680u16.to_be_bytes());
+        two.extend(2160u16.to_be_bytes());
+        two.extend([2, 0]);
+        for x in [0u16, 3840] {
+            two.extend(1u32.to_be_bytes());
+            two.extend(x.to_be_bytes());
+            two.extend(0u16.to_be_bytes());
+            two.extend(3840u16.to_be_bytes());
+            two.extend(2160u16.to_be_bytes());
+            two.extend(0u32.to_be_bytes());
+        }
+        let out = clamp(&two, 3840).expect("above the limit");
+        let at = |i: usize| u16::from_be_bytes([out[i], out[i + 1]]);
+        assert_eq!((at(2), at(4)), (3840, 1080));
+        assert_eq!((at(8 + 4), at(8 + 8), at(8 + 10)), (0, 1920, 1080));
+        assert_eq!((at(24 + 4), at(24 + 8), at(24 + 10)), (1920, 1920, 1080));
+    }
+
+    #[test]
+    fn the_starting_geometry_stays_within_the_limit() {
+        assert_eq!(super::geometry_within("1280x720", 3840), "1280x720");
+        assert_eq!(super::geometry_within("5120x2880", 3840), "3840x2160");
+        assert_eq!(super::geometry_within("not-a-size", 3840), "not-a-size", "left for the session manager's own check");
+    }
+
     /// kasm-browser 那邊（Python）的同一組規則與範例 token：兩邊的字面值要一樣。
     /// The same rules and example token on the kasm-browser side (Python): the literals must match.
     #[test]
