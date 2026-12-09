@@ -2,11 +2,13 @@
 
 /**
  * 工具列的「顯示」選單（滑鼠也能用，guacd 和 RustDesk 的畫面共用）：− / 百分比 / +、塞進框裡 / 只縮不放 / 1:1、
- * 這個 session 的解析度怎麼來的（跟著視窗 / 固定 / 遠端決定）、HiDPI、「佔滿瀏覽器視窗」，以及前往偏好設定。
+ * 這個 session 的解析度怎麼來的（一條鏈：螢幕 → 畫面框 → 向遠端要的 → 遠端，components/remote/ResolutionChain）、
+ * HiDPI、全螢幕、「佔滿瀏覽器視窗」，以及前往偏好設定。
  * The toolbar's Display menu, shared by both viewers: zoom − / % / +, fit / shrink only / 1:1, where this session's
- * resolution comes from, HiDPI, "fill the browser window" and a link to the preferences.
+ * resolution comes from (a chain: screen → frame → asked for → remote), HiDPI, full screen, "fill the browser
+ * window" and a link to the preferences.
  */
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { ChevronDown, Minus, Plus, Settings2, ZoomIn } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
 import { Button } from "@/components/ui/button";
@@ -22,39 +24,48 @@ import {
     DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { openPreferences } from "@/components/layout/UserPreferencesModal";
-import { sizeLabel, type FixedSize, type ResolutionStatus } from "@/lib/desktopDisplay";
+import { ResolutionChain } from "@/components/remote/ResolutionChain";
+import type { ChainInput } from "@/lib/resolutionChain";
+import type { Immersive } from "@/hooks/useImmersive";
 import type { ZoomInfo } from "@/hooks/useDesktopZoom";
 import type { ZoomCommands } from "@/components/desktop/DesktopViewer";
-import type { TranslationKey } from "@/locales/en";
 
-const STATUS_KEY: Record<ResolutionStatus, TranslationKey> = {
-    follows: "desktop.display.res.follows",
-    asked: "desktop.display.res.asked",
-    fixed: "desktop.display.res.fixed",
-    remote: "desktop.display.res.remote",
-};
+/** 解析度鏈要的東西：量到的值、畫面框在螢幕上的位置、站台上限。/ What the resolution chain needs. */
+export interface ChainView {
+    input: ChainInput;
+    at: { x: number; y: number } | null;
+    max: number | null;
+}
 
 interface Props {
     info: ZoomInfo;
     /** 讀最新的 viewer（ref 在 render 之後才有）。/ Reads the current viewer's commands. */
     commands: () => ZoomCommands | null | undefined;
-    status: ResolutionStatus;
-    remoteSize: FixedSize | null;
+    /** 現在量一次、組出解析度鏈（選單開著時每半秒問一次：切 HiDPI / 全螢幕後遠端要一下子才跟上）。
+     * Measure now and build the chain; asked every half second while the menu is open, since the remote takes a moment to follow. */
+    resolution: () => ChainView | null;
     /** null = 這種畫面沒有 HiDPI 選項（RustDesk）。/ null = no HiDPI choice for this viewer (RustDesk). */
     hidpi: boolean | null;
     onHidpi: (on: boolean) => void;
-    fill: boolean;
-    onFill: (on: boolean) => void;
+    /** 版面：頁面裡 / 佔滿視窗 / 全螢幕。/ The layout: in the page, filling the window, full screen. */
+    view: Immersive;
     disabled?: boolean;
     className?: string;
 }
 
-export function DisplayMenu({ info, commands, status, remoteSize, hidpi, onHidpi, fill, onFill, disabled, className }: Props) {
+export function DisplayMenu({ info, commands, resolution, hidpi, onHidpi, view, disabled, className }: Props) {
     const { t } = useI18n();
+    const [open, setOpen] = useState(false);
+    const [chain, setChain] = useState<ChainView | null>(null);
+    useEffect(() => {
+        if (!open) return;
+        const id = setInterval(() => setChain(resolution()), 500);
+        return () => clearInterval(id);
+    }, [open, resolution]);
     const mode = info.mode === "scale" ? "" : info.mode;
     const small = "grid size-8 place-items-center rounded-md text-foreground hover:bg-muted disabled:text-muted-foreground/50 disabled:hover:bg-transparent";
     return (
-        <DropdownMenu>
+        <DropdownMenu open={open} onOpenChange={(o) => { if (o) setChain(resolution()); setOpen(o); }}>
             <DropdownMenuTrigger asChild>
                 <Button size="sm" variant="ghost" className={className} disabled={disabled} title={t("desktop.display.menu")}>
                     <ZoomIn size={15} aria-hidden />
@@ -62,7 +73,7 @@ export function DisplayMenu({ info, commands, status, remoteSize, hidpi, onHidpi
                     <ChevronDown size={13} className="hidden text-muted-foreground sm:block" aria-hidden />
                 </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" collisionPadding={8} className="w-72">
+            <DropdownMenuContent align="end" collisionPadding={8} className="w-[min(20rem,calc(100vw-1rem))]">
                 <DropdownMenuLabel>{t("desktop.display.menu")}</DropdownMenuLabel>
                 {/* 放大縮小不關選單（一直按 +）。/ The zoom buttons keep the menu open. */}
                 <div className="flex items-center justify-between gap-2 px-2 py-1" role="group" aria-label={t("desktop.zoom.label")}>
@@ -88,7 +99,8 @@ export function DisplayMenu({ info, commands, status, remoteSize, hidpi, onHidpi
                     </DropdownMenuRadioItem>
                 </DropdownMenuRadioGroup>
                 <DropdownMenuSeparator />
-                <p className="px-2 py-1.5 text-xs text-muted-foreground">{t(STATUS_KEY[status], { size: remoteSize ? sizeLabel(remoteSize) : "—" })}</p>
+                <DropdownMenuLabel className="text-xs text-muted-foreground">{t("remoteView.chain.title")}</DropdownMenuLabel>
+                {chain && <ResolutionChain input={chain.input} at={chain.at} percent={info.percent} max={chain.max} className="px-2 pb-1.5" />}
                 {hidpi !== null && (
                     <DropdownMenuCheckboxItem checked={hidpi} onCheckedChange={onHidpi} onSelect={(e) => e.preventDefault()}>
                         <span className="block">
@@ -97,11 +109,12 @@ export function DisplayMenu({ info, commands, status, remoteSize, hidpi, onHidpi
                         </span>
                     </DropdownMenuCheckboxItem>
                 )}
-                <DropdownMenuCheckboxItem checked={fill} onCheckedChange={onFill}>
-                    <span className="block">
-                        {t("desktop.display.fill")}
-                        <span className="block text-xs text-muted-foreground">{t("desktop.display.fillHint")}</span>
-                    </span>
+                <DropdownMenuSeparator />
+                <DropdownMenuCheckboxItem checked={view.full} onCheckedChange={(on) => (on ? view.enterFull() : view.exitFull())}>
+                    {t("desktop.fullscreen")}
+                </DropdownMenuCheckboxItem>
+                <DropdownMenuCheckboxItem checked={view.fill} onCheckedChange={view.setFill} disabled={view.kind === "native" || view.kind === "window"}>
+                    {t("desktop.display.fill")}
                 </DropdownMenuCheckboxItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onSelect={() => openPreferences("desktop")}>

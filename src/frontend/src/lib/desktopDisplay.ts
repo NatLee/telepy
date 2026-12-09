@@ -208,15 +208,3 @@ export function dynamicFor(protocol: DesktopMode, p: DisplayPrefs): Dynamic {
 export function sizeLabel(s: FixedSize | null | undefined): string {
     return s ? `${s.width}×${s.height}` : "";
 }
-
-/**
- * 連線中的解析度狀態（工具列與偏好說明用）：follows = 遠端跟著框（RDP）；asked = 要求 VNC 跟著（伺服器不支援就不動）；
- * fixed = 固定大小、瀏覽器縮放；remote = 遠端決定、瀏覽器縮放（VNC、RustDesk）。
- * The resolution situation of a session: follows (RDP), asked (VNC asked to follow), fixed, or set by the remote.
- */
-export type ResolutionStatus = "follows" | "asked" | "fixed" | "remote";
-export function resolutionStatus(protocol: DesktopMode, sessionResize: boolean): ResolutionStatus {
-    if (protocol === "rdp") return sessionResize ? "follows" : "fixed";
-    if (protocol === "vnc") return sessionResize ? "asked" : "remote";
-    return "remote";
-}
