@@ -25,7 +25,8 @@ test("a feature lists its fill-in tasks first, and a feature is never listed twi
     }
     // VPN：任務與它的範例在同一個功能底下（以前「連整個網段」和「整個網段（VPN）」分在兩處）。/ The VPN task and its examples share one feature.
     const vpn = tree.find((f) => f.id === "vpn")!;
-    assert.equal(vpn.items[0].id, "task:vpn");
+    // 全部流量在前（找 VPN 的人多半要這個），再來是一個網段。/ Everything first (what most people want), then one network.
+    assert.deepEqual(vpn.items.slice(0, 2).map((i) => i.id), ["task:vpn", "task:vpnNet"]);
     assert.ok(vpn.items.length > 5);
     assert.equal(tree.find((f) => f.id === "ci")!.items.at(-1)!.id, CI_ACTIONS);
 });
@@ -34,13 +35,14 @@ test("every row has a name, and a task's short name exists", () => {
     for (const f of tree) for (const i of f.items) {
         assert.ok(i.short in en, `${i.id}: ${i.short}`);
         assert.ok(i.title in en, `${i.id}: ${i.title}`);
-        if (i.kind === "task" && i.recipe !== "vpn") assert.ok(i.flag, i.id);
+        if (i.kind === "task" && i.recipe !== "vpnNet") assert.ok(i.flag, i.id);
     }
 });
 
 test("the page opens on what the link names", () => {
     assert.equal(startItem(tree, {}).id, "task:local");
     assert.equal(startItem(tree, { recipe: "vpn" }).id, "task:vpn");
+    assert.equal(startItem(tree, { recipe: "vpnNet" }).id, "task:vpnNet");
     assert.equal(startItem(tree, { example: "vpnCheck" }).id, "ex:vpnCheck");
     assert.equal(startItem(tree, { topic: "files" }).id, "task:copy", "a feature opens on its first item");
     assert.equal(startItem(tree, { topic: "everyday" }).id, "ex:ls");

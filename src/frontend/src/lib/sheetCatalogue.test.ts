@@ -26,7 +26,8 @@ test("the catalogue is every task plus the CLI examples that aren't a task alrea
 test("each entry says which tools can do it", () => {
     const ways = (id: string) => all.find((e) => e.id === id)!.ways;
     assert.deepEqual(ways("task:local"), ["telepy", "ssh"]);
-    assert.deepEqual(ways("task:vpn"), ["telepy"], "a whole network needs telepy vpn");
+    assert.deepEqual(ways("task:vpn"), ["telepy"], "everything through the device needs telepy vpn");
+    assert.deepEqual(ways("task:vpnNet"), ["telepy"], "a whole network needs telepy vpn");
     assert.deepEqual(ways("ex:ssh"), ["telepy", "ssh"], "telepy ssh wraps the system's ssh");
     assert.deepEqual(ways("ex:ls"), ["telepy"]);
     assert.deepEqual(ways("ex:browsePorts"), ["telepy"]);
@@ -41,6 +42,8 @@ test("a search finds a task in any of the three languages, whatever the interfac
     assert.equal(top("轉發"), "task:local");
     assert.equal(top("ポート転送"), "task:local");
     assert.equal(top("vpn", "ja"), "task:vpn");
+    assert.equal(top("vpn subnet"), "task:vpnNet");
+    assert.equal(top("全部流量"), "task:vpn");
     assert.equal(top("跳板"), "task:jump");
     assert.equal(top("踏み台", "zh-TW"), "task:jump");
     // 「proxy」：telepy proxy 的範例在前，SOCKS 那個任務也在。/ "proxy": the telepy proxy examples first, the SOCKS task is there too.
@@ -88,6 +91,7 @@ test("a task sits in the topic of its telepy example, so the sheet and the CLI a
     for (const e of catalogue().filter((x) => x.kind === "task")) assert.equal(e.topic, taskTopic(e.recipe!), e.id);
     // VPN 是自己的主題：任務和它的每個範例都在那裡（以前三個地方三種分法）。/ VPN is its own topic: the task and every vpn example.
     assert.equal(taskTopic("vpn"), "vpn");
+    assert.equal(taskTopic("vpnNet"), "vpn");
     const vpn = catalogue().filter((e) => e.lines.some((l) => /^telepy vpn(-service)? /.test(l)));
     assert.ok(vpn.length >= 7, String(vpn.length));
     for (const e of vpn) assert.equal(e.topic, "vpn", e.id);

@@ -12,7 +12,7 @@
  */
 import type { TranslationKey } from "@/locales/en";
 
-export type RecipeId = "local" | "lan" | "socks" | "remote" | "jump" | "copy" | "rustdesk" | "vpn";
+export type RecipeId = "local" | "lan" | "socks" | "remote" | "jump" | "copy" | "rustdesk" | "vpn" | "vpnNet";
 
 /**
  * 怎麼跑：telepy = Telepy 的 CLI（`telepy forward` / `telepy ssh`，自己寫 ssh config，不碰 ~/.ssh/config）；
@@ -173,29 +173,29 @@ export const RECIPES: RecipeDef[] = [
         forwarding: false,
     },
     {
-        // 整個網段：只有 telepy vpn 做得到（ssh 只轉單一埠或給 SOCKS；整個網段要這台電腦上的虛擬網卡），裝置上不跑任何東西。
-        // A whole network: only telepy vpn does it (ssh forwards one port or gives SOCKS; a whole network needs a network
-        // device on this computer); nothing runs on the device.
+        // VPN 分兩個任務：全部流量走裝置（找 VPN 的人多半要這個，不必先知道裝置後面是哪個網段），和只連一個網段。只有
+        // telepy vpn 做得到（ssh 只轉單一埠或給 SOCKS；要這台電腦上的虛擬網卡），裝置上不跑任何東西。
+        // The VPN is two tasks: everything through the device (what most people looking for a VPN want, without knowing
+        // its subnet first), and one network only. Only telepy vpn does either (ssh forwards one port or gives SOCKS;
+        // this needs a network device on this computer); nothing runs on the device.
         id: "vpn",
         group: "reach",
-        flag: "VPN",
+        flag: "--all",
         title: "sheet.recipe.vpn.title",
-        fields: [
-            {
-                // 一個網段，或全部流量（網站看到的是裝置的位址）。/ One network, or everything (sites see the device's address).
-                key: "scope",
-                label: "sheet.field.vpnScope",
-                kind: "choice",
-                choices: [
-                    { value: "all", label: "sheet.field.vpnScopeAll" },
-                    { value: "network", label: "sheet.field.vpnScopeNetwork" },
-                ],
-            },
-            { key: "network", label: "sheet.field.network", kind: "text" },
-        ],
-        // 先給「全部」：找 VPN 的人多半要的是「從裝置出去」，不必先知道裝置後面是哪個網段。
-        // "Everything" first: most people looking for a VPN want to leave through the device, without knowing its subnet first.
-        defaults: { scope: "all", network: "192.168.1.0/24" },
+        short: "sheet.recipe.vpn.short",
+        fields: [],
+        defaults: {},
+        forwarding: false,
+        telepyOnly: true,
+    },
+    {
+        id: "vpnNet",
+        group: "reach",
+        flag: "VPN",
+        title: "sheet.recipe.vpnNet.title",
+        short: "sheet.recipe.vpnNet.short",
+        fields: [{ key: "network", label: "sheet.field.network", kind: "text" }],
+        defaults: { network: "192.168.1.0/24" },
         forwarding: false,
         telepyOnly: true,
     },
@@ -376,9 +376,6 @@ export function cliTarget(target: ConnectTarget): string {
 /** 搬檔案選 rsync 時對到的 CLI 範例。/ The CLI example the copy task equals when the tool is rsync. */
 export const TELEPY_RSYNC_EXAMPLE = "rsync";
 
-/** VPN 選「一個網段」時對到的 CLI 範例（預設的「全部」是 `TELEPY_EXAMPLE.vpn`）。/ The CLI example the VPN task equals with one network (the default, everything, is `TELEPY_EXAMPLE.vpn`). */
-export const TELEPY_VPN_NETWORK_EXAMPLE = "vpn";
-
 /** 用預設值時，`telepy` 跑法產生的就是這個 CLI 範例（`src/cli/src/examples.rs`；測試比對）。/ The CLI example the telepy way equals with the defaults (tested). */
 export const TELEPY_EXAMPLE: Partial<Record<RecipeId, string>> = {
     local: "forward",
@@ -389,6 +386,7 @@ export const TELEPY_EXAMPLE: Partial<Record<RecipeId, string>> = {
     jump: "lanShell",
     copy: "scp",
     vpn: "vpnAll",
+    vpnNet: "vpn",
 };
 
 const TELEPY: Segment = { tokens: [tok("telepy", "telepy")], explain: { key: "sheet.explain.telepy" } };
@@ -452,11 +450,10 @@ function telepySegments(id: RecipeId, params: RecipeParams, target: ConnectTarge
                 { tokens: [tok("--", "arg"), ...inner], explain: { key: "sheet.explain.telepyHop", vars: { user, host: h } } },
             ];
         }
-        case "vpn": {
+        case "vpn":
+            return [TELEPY, { tokens: [tok("vpn", "sub")], explain: { key: "sheet.explain.telepyVpn" } }, telepyTarget(target), { tokens: [tok("--all", "flag")], explain: { key: "sheet.explain.vpnAll" } }];
+        case "vpnNet": {
             const net = text(params, "network", def);
-            if (params.scope === "all") {
-                return [TELEPY, { tokens: [tok("vpn", "sub")], explain: { key: "sheet.explain.telepyVpn" } }, telepyTarget(target), { tokens: [tok("--all", "flag")], explain: { key: "sheet.explain.vpnAll" } }];
-            }
             return [TELEPY, { tokens: [tok("vpn", "sub")], explain: { key: "sheet.explain.telepyVpn" } }, telepyTarget(target), { tokens: [tok(shq(net), "value")], explain: { key: "sheet.explain.vpnNetwork", vars: { net } } }];
         }
         case "copy": {
@@ -545,6 +542,7 @@ export function buildSegments(id: RecipeId, params: RecipeParams, target: Connec
             return out;
         }
         case "vpn":
+        case "vpnNet":
             // 三種跑法都是同一個 telepy 指令。/ The same telepy command in every way.
             return telepySegments(id, params, target);
         case "copy": {
