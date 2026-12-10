@@ -134,6 +134,7 @@ export function ConnectPanel({ tunnel, online, health, onConfig }: Props) {
                         configAliases={c.config ? [c.config.server.alias, ...(c.config.hosts ?? []).map((h) => h.alias)] : undefined}
                         knownHosts={c.config?.known_hosts ?? null}
                         legacyAlias={c.config?.server.legacy_alias ?? null}
+                        carrierUrl={c.config?.carrier_url ?? null}
                         checklist={checklist}
                     />
                 </Section>

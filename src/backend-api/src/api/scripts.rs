@@ -101,9 +101,11 @@ fn server_part(state: &AppState, headers: &HeaderMap, transport: Option<String>)
     let domain = server_domain(headers, state);
     let host = ssh_host(headers, state);
     let gateway_keys = state.gateway.host_public_keys();
-    // SSH over WebSocket（筆電只能出網頁 port）或自動（先 SSH 的 port、不通再走網頁）：伺服器區塊多一行 ProxyCommand，
-    // 筆電要先存 telepy-ws.py。/ SSH over WebSocket, or automatic (the SSH port first, the web port when it fails): the
-    // server stanza gets a ProxyCommand and the laptop saves telepy-ws.py first.
+    // 自動（網頁一律要這個：先 SSH 的 port、不通再走網頁）或只走網頁 port：伺服器區塊多一行 ProxyCommand，筆電先下載
+    // telepy-carrier（`carrier_url` + `/<target>`）。沒給 `transport` = 只走 SSH 的 port——舊版 CLI 會原樣留著伺服器區塊
+    // 的 ProxyCommand，預設不能改。/ Automatic (what the web always asks for: the SSH port, else the web port) or the
+    // web port only: the server stanza gets a ProxyCommand and the laptop fetches telepy-carrier (`carrier_url` +
+    // `/<target>`) first. No `transport` = the SSH port only: older CLIs keep the server stanza's ProxyCommand as is.
     let transport = super::join::parse_transport(transport)?;
     let base = crate::oauth::issuer(state.config.public_base().as_deref(), headers);
     let ws_url = super::join::ws_url(&base);
@@ -126,8 +128,8 @@ fn server_part(state: &AppState, headers: &HeaderMap, transport: Option<String>)
         "known_hosts": known_hosts, "known_hosts_path": scripts::LAPTOP_KNOWN_HOSTS,
         "transport": transport,
         "ws_url": ws_url,
-        "ws_client_url": format!("{base}/api/join/telepy-ws.py"),
-        "ws_client_path": scripts::WS_CLIENT_PATH,
+        "carrier_url": format!("{base}/api/join/carrier"),
+        "carrier_path": scripts::LAPTOP_CARRIER_PATH,
     }) else {
         unreachable!()
     };
@@ -171,7 +173,7 @@ fn push_device_stanzas(out: &mut String, t: &Tunnel, accounts: &[&db::tunnels::U
 }
 
 /// `ReverseServerAuthorizedKeysConfig`
-#[utoipa::path(get, path = "/tunnels/server/config/{id}", tag = "Script", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username_ids" = Option<String>, Query, description = "Comma-separated target username ids to render (default: all you may use); one id = the plain device alias"), ("username_id" = Option<i64>, Query, description = "Older form of username_ids with one id"), ("transport" = Option<String>, Query, description = "ssh | websocket")), responses((status = 200, description = "~/.ssh/config stanzas (server + one per target username)", body = super::schemas::ConfigResponse), (status = 404, body = super::schemas::ErrorBody)))]
+#[utoipa::path(get, path = "/tunnels/server/config/{id}", tag = "Script", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username_ids" = Option<String>, Query, description = "Comma-separated target username ids to render (default: all you may use); one id = the plain device alias"), ("username_id" = Option<i64>, Query, description = "Older form of username_ids with one id"), ("transport" = Option<String>, Query, description = "ssh (default: the SSH port only) | auto (the SSH port, else the web port, through telepy-carrier; what the web asks for) | websocket (the web port only)")), responses((status = 200, description = "~/.ssh/config stanzas (server + one per target username)", body = super::schemas::ConfigResponse), (status = 404, body = super::schemas::ErrorBody)))]
 async fn config(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,
@@ -228,7 +230,7 @@ async fn config(
 /// overrides that per device (one account = the plain alias, several = `<name>-<account>`; ids I may not use are
 /// dropped, and a device left with none falls back to the mode). Devices without an account for me are listed in
 /// `skipped`.
-#[utoipa::path(get, path = "/tunnels/server/config", tag = "Script", security(("bearer" = [])), params(("ids" = Option<String>, Query, description = "Comma-separated tunnel ids (default: every tunnel you can log in to)"), ("accounts" = Option<String>, Query, description = "default (one Host per device) | all (one Host per account)"), ("pick" = Option<String>, Query, description = "Per-device accounts overriding `accounts`: `<tunnel id>:<username id>.<username id>,…`"), ("transport" = Option<String>, Query, description = "ssh | websocket")), responses((status = 200, description = "~/.ssh/config stanzas (server + every chosen device)", body = super::schemas::BulkConfigResponse), (status = 400, body = super::schemas::ErrorBody)))]
+#[utoipa::path(get, path = "/tunnels/server/config", tag = "Script", security(("bearer" = [])), params(("ids" = Option<String>, Query, description = "Comma-separated tunnel ids (default: every tunnel you can log in to)"), ("accounts" = Option<String>, Query, description = "default (one Host per device) | all (one Host per account)"), ("pick" = Option<String>, Query, description = "Per-device accounts overriding `accounts`: `<tunnel id>:<username id>.<username id>,…`"), ("transport" = Option<String>, Query, description = "ssh (default: the SSH port only) | auto (the SSH port, else the web port, through telepy-carrier; what the web asks for) | websocket (the web port only)")), responses((status = 200, description = "~/.ssh/config stanzas (server + every chosen device)", body = super::schemas::BulkConfigResponse), (status = 400, body = super::schemas::ErrorBody)))]
 async fn config_many(
     State(state): State<AppState>,
     AuthUser(user): AuthUser,

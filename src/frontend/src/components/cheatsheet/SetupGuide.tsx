@@ -137,6 +137,8 @@ interface SetupGuideProps {
     configAliases?: string[];
     /** 後端給的 known_hosts 行（Telepy 的主機金鑰）。/ The backend's known_hosts lines (Telepy's host key). */
     knownHosts?: string | null;
+    /** telepy-carrier 從哪下載（後端的 `carrier_url`）。/ Where telepy-carrier comes from (the backend's `carrier_url`). */
+    carrierUrl?: string | null;
     /** 舊版共用的伺服器別名（安裝指令確定安全時清掉）。/ The old shared server alias. */
     legacyAlias?: string | null;
     checklist: SetupChecklist;
@@ -144,7 +146,7 @@ interface SetupGuideProps {
     openRequest?: { id: SetupStepId; n: number } | null;
 }
 
-export function SetupGuide({ openRequest, tunnelId, alias, username, online, mode, setMode, configText, configAliases, knownHosts, legacyAlias, checklist }: SetupGuideProps) {
+export function SetupGuide({ openRequest, tunnelId, alias, username, online, mode, setMode, configText, configAliases, knownHosts, legacyAlias, carrierUrl, checklist }: SetupGuideProps) {
     const { t, tn } = useI18n();
     // `telepy login` 的網址 = RFC 9728 的 resource 去掉 /mcp（跟 CLI 頁一樣，反映 PUBLIC_URL）。/ The sign-in URL, like the CLI page's.
     const mcpUrl = useMcpServerUrl();
@@ -359,6 +361,7 @@ export function SetupGuide({ openRequest, tunnelId, alias, username, online, mod
                             serverStanza={stanzas.find((st) => !isDevice(st)) ?? null}
                             deviceStanzas={stanzas.filter(isDevice)}
                             knownHosts={knownHosts}
+                            carrierUrl={carrierUrl}
                             legacyAlias={legacyAlias}
                             active={null}
                             onActive={() => {}}

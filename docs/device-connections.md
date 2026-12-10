@@ -122,7 +122,7 @@ Both carriers go through an HTTP CONNECT proxy when the device has one (`HTTPS_P
 
 #### Laptops on the web port
 
-Laptops can come in this way too. In the SSH config dialog, set "Reach Telepy via" to "Web port only", or to "Automatic" (adds `--tcp` and tries the SSH port first). The server block gains one ProxyCommand line, once `telepy-ws.py` is saved to `~/.ssh/telepy-ws.py`.
+Laptops come in the same way, with nothing to choose. Every install command the web shows (the SSH config dialogs, the Commands page's setup steps) first saves this computer's prebuilt `telepy-carrier` as `~/.ssh/telepy-carrier`, checks that it runs, and only then writes the config; the server block's ProxyCommand runs it with `--tcp`, so it tries the SSH port first and takes the web port when that doesn't answer. No python3 is needed. If the carrier can't be fetched, the command leaves the config exactly as it was. The telepy CLI's `config install` writes the same thing with `telepy` itself as the carrier.
 
 `telepy ssh / scp / sftp` don't use this helper: they go through the web port by default (see [cli.md](./cli.md)).
 

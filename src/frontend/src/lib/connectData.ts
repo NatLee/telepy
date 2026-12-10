@@ -10,6 +10,7 @@ import { grantHost } from "@/lib/cliSignIns";
 import { CONNECT_MODES, type ConnectMode } from "@/lib/forwardRecipes";
 import type { OAuthGrant } from "@/types/oauth";
 import type { TargetUser } from "@/types/tunnel";
+import { configPath } from "@/lib/configPath";
 
 /** `/tunnels/server/config/{id}` 的回應（含指令速查用的結構化欄位）。/ Config endpoint response. */
 export interface TunnelConfigData {
@@ -26,11 +27,12 @@ export interface TunnelConfigData {
     /** 筆電要存成 known_hosts_path 的行（Telepy 的主機金鑰）；gateway 沒有金鑰時是空字串。/ Lines to save as known_hosts_path. */
     known_hosts: string;
     known_hosts_path: string;
-    /** ssh（預設）或 websocket（伺服器區塊帶 ProxyCommand，筆電要先存小程式）。/ ssh or websocket (server stanza has a ProxyCommand). */
+    /** 網頁一律要 auto（`configPath`）：伺服器區塊的 ProxyCommand 是 telepy-carrier。/ The web always asks for auto (`configPath`). */
     transport: "ssh" | "auto" | "websocket";
     ws_url: string;
-    ws_client_url: string;
-    ws_client_path: string;
+    /** telepy-carrier 從哪下載（加 `/<target>`）。/ Where telepy-carrier comes from (plus `/<target>`). */
+    carrier_url: string;
+    carrier_path: string;
 }
 
 /**
@@ -41,13 +43,13 @@ export interface TunnelConfigData {
  * like the SSH config dialog does, and the alias is the tunnel's name.
  */
 export async function fetchTunnelConfig(tunnelId: number, usernameId: number | null): Promise<TunnelConfigData | null> {
-    const res = await apiFetch(`/tunnels/server/config/${tunnelId}`);
+    const res = await apiFetch(configPath(tunnelId));
     if (!res.ok) return null;
     let data = (await res.json()) as TunnelConfigData;
     const users = data.usernames ?? [];
     if (users.length > 1) {
         const uid = users.some((u) => u.id === usernameId) ? usernameId! : users.some((u) => u.id === data.default_username_id) ? data.default_username_id! : users[0].id;
-        const one = await apiFetch(`/tunnels/server/config/${tunnelId}?username_id=${uid}`);
+        const one = await apiFetch(configPath(tunnelId, { username_id: uid }));
         if (one.ok) data = (await one.json()) as TunnelConfigData;
     }
     return data;

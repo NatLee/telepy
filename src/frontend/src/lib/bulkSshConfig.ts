@@ -39,8 +39,8 @@ export interface BulkConfigData {
     known_hosts_path: string;
     transport: "ssh" | "auto" | "websocket";
     ws_url: string;
-    ws_client_url: string;
-    ws_client_path: string;
+    carrier_url: string;
+    carrier_path: string;
 }
 
 export interface SplitConfig {

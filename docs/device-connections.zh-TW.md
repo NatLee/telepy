@@ -122,7 +122,7 @@ SSH 的名稱不該開得到網頁。`PUBLIC_URL` 有設、而且 SSH 主機是�
 
 #### 筆電走網頁埠
 
-筆電也能這樣連。在 SSH 設定對話框的「連到 Telepy 的方式」選「只有網頁 port」，或選「自動」（加上 `--tcp`，先試 SSH 埠）。把 `telepy-ws.py` 存到 `~/.ssh/telepy-ws.py` 之後，伺服器區塊就會多一行 ProxyCommand。
+筆電也這樣連，而且沒有東西要選。網頁上的每一個安裝指令（SSH 設定對話框、命令頁的設定步驟）都會先把這台電腦用的預編 `telepy-carrier` 存成 `~/.ssh/telepy-carrier`，確認跑得起來，才寫設定；伺服器區塊的 ProxyCommand 帶 `--tcp` 執行它，所以先試 SSH 埠，連不上才走網頁 port。不需要 python3。載體下載不到的話，指令不會動到設定檔。telepy CLI 的 `config install` 寫的是同一件事，只是載體換成 `telepy` 自己。
 
 `telepy ssh / scp / sftp` 不用這支小程式，它們預設就走網頁埠（見 [cli.zh-TW.md](./cli.zh-TW.md)）。
 

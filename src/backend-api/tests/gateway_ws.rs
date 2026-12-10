@@ -159,10 +159,17 @@ async fn a_device_can_dial_the_gateway_through_the_websocket() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!(r.json["transport"], "websocket");
     assert!(r.json["ws_url"].as_str().unwrap().ends_with("/ws/gateway/"), "{}", r.text);
-    assert!(r.json["config"].as_str().unwrap().contains("ProxyCommand python3 ~/.ssh/telepy-ws.py ws"), "{}", r.json["config"]);
+    assert!(r.json["config"].as_str().unwrap().contains("ProxyCommand ~/.ssh/telepy-carrier ws"), "{}", r.json["config"]);
+    // auto（網頁一律要這個）：同一個 telepy-carrier，先試 SSH 的 port。/ auto (what the web asks for): the same carrier, the SSH port first.
+    let r = app.get(&format!("/tunnels/server/config/{}?transport=auto", dev.tunnel_id), Some(&alice.token)).await;
+    assert_eq!(r.json["transport"], "auto");
+    let config = r.json["config"].as_str().unwrap();
+    assert!(config.contains("ProxyCommand ~/.ssh/telepy-carrier --tcp ") && config.contains(" ws"), "{config}");
+    assert_eq!(r.json["carrier_path"], "~/.ssh/telepy-carrier");
+    // 沒給 transport = 只走 SSH 的 port（舊版 CLI 原樣留著伺服器區塊）。/ No transport = the SSH port only (older CLIs keep the stanza as is).
     let r = app.get(&format!("/tunnels/server/config/{}", dev.tunnel_id), Some(&alice.token)).await;
     assert_eq!(r.json["transport"], "ssh");
-    assert!(!r.json["config"].as_str().unwrap().contains("telepy-ws.py"));
+    assert!(!r.json["config"].as_str().unwrap().contains("telepy-carrier"));
 }
 
 /// 真的裝置端小程式：python3 當 ProxyCommand，把 ssh 包進 /ws/gateway/。/ The real carrier as a ProxyCommand.
@@ -394,5 +401,5 @@ async fn the_automatic_carrier_takes_the_ssh_port_first_and_the_web_port_when_it
     assert_eq!(way_in(app, &alice.token, dev.tunnel_id).await["setup"], "auto");
     let r = app.get(&format!("/tunnels/server/config/{}?transport=auto", dev.tunnel_id), Some(&alice.token)).await;
     assert_eq!(r.json["transport"], "auto");
-    assert!(r.json["config"].as_str().unwrap().contains("ProxyCommand python3 ~/.ssh/telepy-ws.py --tcp "), "{}", r.json["config"]);
+    assert!(r.json["config"].as_str().unwrap().contains("ProxyCommand ~/.ssh/telepy-carrier --tcp "), "{}", r.json["config"]);
 }

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { LaptopTransport } from "@/lib/transportInfo";
 import { apiFetch } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { useToast } from "@/components/ui/Toast";
@@ -8,6 +7,7 @@ import { NOTIFICATION_ACTIONS } from "@/types/notification";
 import { pickParam, planIsEmpty, splitBulkConfig, type BulkAccounts, type BulkConfigData, type KeyPlan } from "@/lib/bulkSshConfig";
 import { saveAliasPrefix } from "@/lib/aliasPrefix";
 import type { KeyDevice, UserKey } from "@/types/keys";
+import { configPath } from "@/lib/configPath";
 
 const ACCOUNTS_KEY = "telepy.sshConfigAccounts";
 
@@ -31,8 +31,7 @@ export function useBulkConfig() {
     const { t } = useI18n();
     const { showError, showSuccess } = useToast();
     const [accounts, setAccountsState] = useState<BulkAccounts>(readAccounts);
-    const [transport, setTransport] = useState<LaptopTransport>("ssh");
-    // 哪個 (帳號模式, 傳輸) 的結果；跟目前的不同 = 載入中。/ Which (accounts, transport) a result is for.
+    // 哪個 (帳號模式, 逐台選擇) 的結果；跟目前的不同 = 載入中。/ Which (accounts, picks) a result is for.
     const [result, setResult] = useState<{ key: string; data: BulkConfigData } | null>(null);
     const [failedKey, setFailedKey] = useState<string | null>(null);
     const [devices, setDevices] = useState<KeyDevice[] | null>(null);
@@ -43,7 +42,7 @@ export function useBulkConfig() {
     const pick = pickParam(picks);
     // 存了新前綴就加一，逼它重抓（別名都變了）。/ Bumped after a new prefix is saved, to refetch (every alias changed).
     const [reload, setReload] = useState(0);
-    const key = `${accounts}|${transport}|${pick}|${reload}`;
+    const key = `${accounts}|${pick}|${reload}`;
 
     const savePrefix = async (prefix: string) => {
         const err = await saveAliasPrefix(prefix, t("config.prefix.saveFailed"));
@@ -64,10 +63,7 @@ export function useBulkConfig() {
 
     useEffect(() => {
         let stale = false;
-        const params = new URLSearchParams({ accounts });
-        if (transport !== "ssh") params.set("transport", transport);
-        if (pick) params.set("pick", pick);
-        apiFetch(`/tunnels/server/config?${params}`)
+        apiFetch(configPath(null, { accounts, pick }))
             .then(async (res) => {
                 if (stale) return;
                 if (!res.ok) throw new Error(t("config.loadFailed"));
@@ -82,7 +78,7 @@ export function useBulkConfig() {
         return () => {
             stale = true;
         };
-    }, [key, accounts, transport, pick, showError, t]);
+    }, [key, accounts, pick, showError, t]);
 
     const loadDevices = useCallback(
         () =>
@@ -160,5 +156,5 @@ export function useBulkConfig() {
         [loadDevices, showError, showSuccess, t]
     );
 
-    return { data, split, loading, accounts, setAccounts, transport, setTransport, picks, setDeviceAccounts, savePrefix, deviceMap, devicesLoaded: devices !== null, myKeys, adding, addMyKeys };
+    return { data, split, loading, accounts, setAccounts, picks, setDeviceAccounts, savePrefix, deviceMap, devicesLoaded: devices !== null, myKeys, adding, addMyKeys };
 }

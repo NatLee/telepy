@@ -20,6 +20,7 @@ import { hasSsh, scanRunning } from "@/lib/lanConnect";
 import { hostKind, hostMatches, queryTerms, type HostKind } from "@/lib/lanHosts";
 import { changeCounts, isOwn } from "@/lib/lanChanges";
 import type { LanHost, LanScan, LanSchedule, TopologyTunnel } from "@/types/lan";
+import { configPath } from "@/lib/configPath";
 
 /** 喚醒的錯誤碼 → 翻譯；其餘用後端的說明。/ Wake error codes → messages. */
 const WAKE_ERRORS: Record<string, TranslationKey> = {
@@ -457,13 +458,13 @@ export function useNetworkPage() {
             mode: "direct",
         };
         try {
-            const res = await apiFetch(`/tunnels/server/config/${tn.id}`);
+            const res = await apiFetch(configPath(tn.id));
             if (!res.ok) return fallback;
             let data = (await res.json()) as TunnelConfigData;
             const users = data.usernames ?? [];
             const pick = users.find((u) => u.username === deviceUser) ?? users[0];
             if (users.length > 1 && pick) {
-                const one = await apiFetch(`/tunnels/server/config/${tn.id}?username_id=${pick.id}`);
+                const one = await apiFetch(configPath(tn.id, { username_id: pick.id }));
                 if (one.ok) data = (await one.json()) as TunnelConfigData;
             }
             const host = data.hosts?.[0];

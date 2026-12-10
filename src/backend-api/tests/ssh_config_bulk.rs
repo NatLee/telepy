@@ -121,7 +121,8 @@ async fn one_config_for_many_devices() {
     // WebSocket 載體：伺服器區塊多 ProxyCommand，裝置區塊不變 / WebSocket transport only changes the server stanza
     let r = lab.app.get("/tunnels/server/config?transport=websocket", Some(&alice.token)).await;
     assert_eq!(r.json["transport"], "websocket");
-    assert!(r.json["config"].as_str().unwrap().contains("telepy-ws.py"), "{}", r.text);
+    assert!(r.json["config"].as_str().unwrap().contains("ProxyCommand ~/.ssh/telepy-carrier ws"), "{}", r.text);
+    assert!(r.json["carrier_url"].as_str().unwrap().ends_with("/api/join/carrier"), "{}", r.text);
 
     // 錯的參數 → 欄位錯誤 / Bad parameters are field errors
     let r = lab.app.get("/tunnels/server/config?ids=1,x", Some(&alice.token)).await;
