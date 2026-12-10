@@ -1,15 +1,19 @@
-//! 範例輸出的取樣：`examples.rs` 裡的 `output` 是終端機真正印出來的樣子（給人看的排版、帶顏色）。CLI 的排版改了之後，
-//! 跑這個把每個有輸出的範例在 SSH lab 上真的跑一次（`TELEPY_UI=human` + `--color always`，stdout 與 stderr 照順序合在一起），
-//! 寫進 `TELEPY_SAMPLES_OUT` 指的 JSON 檔，再把名稱換成範例用的（`office-pi`、`192.168.1.20`…）、太長的用 `…` 截掉，
-//! 貼回 `examples.rs`。平常的 `cargo test` 不跑它（沒設 `TELEPY_SAMPLES_OUT` 就直接結束）。
+//! 範例輸出跟著 CLI 走：`examples.rs` 裡的 `output` 是終端機真正印出來的樣子（給人看的排版、帶顏色）。這裡在 SSH lab
+//! 上把每個有輸出的範例真的跑一次（`TELEPY_UI=human` + `--color always`，stdout 與 stderr 照順序合在一起），名稱換成
+//! 範例用的（`Names`：伺服器位址、暫存路徑、裝置的家目錄…），再跟範例比（`check`：顏色、折行、數字不算，`…` 代表截掉的）。
+//! 對不上就失敗——CLI 的輸出一改，範例非跟著改不可。平常的 `cargo test` 就會跑（有 ssh / sshd 才有 lab）。
 //!
-//!     TELEPY_SAMPLES_OUT=/tmp/samples.json cargo test --test samples -- --nocapture
+//!     cargo test --test samples                                   # 比對
+//!     TELEPY_SAMPLES_UPDATE=1 cargo test --test samples           # 對不上的寫回 examples.rs（太長的再自己用 … 截）
+//!     TELEPY_SAMPLES_OUT=/tmp/samples.json cargo test --test samples   # 另外把原始執行存成 JSON
 //!
-//! Sampling the example output: `output` in examples.rs is what a terminal really shows (the layout for people, in
-//! colour). After the CLI's layout changes, run this to run every example that has output for real on the SSH lab
-//! (`TELEPY_UI=human` + `--color always`, stdout and stderr merged in order), written as JSON to `TELEPY_SAMPLES_OUT`;
-//! then swap in the sample names (`office-pi`, `192.168.1.20`…), cut long runs with `…`, and paste them back into
-//! examples.rs. A plain `cargo test` skips it (no `TELEPY_SAMPLES_OUT`, no run).
+//! The example output follows the CLI: `output` in examples.rs is what a terminal really shows (the layout for
+//! people, in colour). This runs every example that has output on the SSH lab (`TELEPY_UI=human` + `--color always`,
+//! stdout and stderr merged in order), swaps in the examples' names (`Names`: the server address, temporary paths,
+//! the devices' homes…) and compares (`check`: colour, wrapping and numbers don't count, `…` stands for what was cut).
+//! A mismatch fails — change what the CLI prints and the examples have to follow. A plain `cargo test` runs it (the
+//! lab needs ssh / sshd). `TELEPY_SAMPLES_UPDATE=1` writes the ones that differ back into examples.rs (cut long ones
+//! with … by hand); `TELEPY_SAMPLES_OUT=<file>` also keeps the raw runs as JSON.
 #[path = "../../backend-api/tests/common/mod.rs"]
 #[allow(unused_imports, clippy::all)]
 mod common;
@@ -42,9 +46,13 @@ fn telepy_bin() -> String {
 }
 
 fn command(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> tokio::process::Command {
+    command_of(&telepy_bin(), home, args, envs)
+}
+
+fn command_of(bin: &str, home: &Path, args: &[&str], envs: &[(&str, &str)]) -> tokio::process::Command {
     // `2>&1`：終端機上 stdout 與 stderr 交錯的順序。/ `2>&1`: the order a terminal shows stdout and stderr in.
     let mut c = tokio::process::Command::new("sh");
-    c.arg("-c").arg("exec \"$0\" --color always \"$@\" 2>&1").arg(telepy_bin()).args(args);
+    c.arg("-c").arg("exec \"$0\" --color always \"$@\" 2>&1").arg(bin).args(args);
     c.envs(envs.iter().copied())
         .env("TELEPY_UI", std::env::var("TELEPY_SAMPLES_UI").unwrap_or_else(|_| "human".to_string()))
         .env("COLUMNS", columns())
@@ -102,14 +110,409 @@ fn day(secs_from_now: u64) -> String {
     format!("{:04}-{:02}-{:02}", if m <= 2 { y + 1 } else { y }, m, d)
 }
 
+// ---------------------------------------------------------------- 範例跟著 CLI 走 / the examples follow the CLI
+
+/// 範例輸出是哪個測試的哪幾次執行（照順序；範例有好幾段 `$ ` 時一段一次）。`telepy` 的輸出一改，下面的比對就不過，
+/// 範例非跟著更新不可——以前取樣要人記得跑，CLI 改了排版（`sessions` 多了 VIA）、版本走到 2.36，範例還是舊的。
+/// Which runs of which test make up an example's output (in order; one per `$ ` section when the example has
+/// several). Change what `telepy` prints and the comparison below fails until the example follows — sampling used to
+/// depend on someone remembering to run it, and the examples kept an old layout (`sessions` without VIA) and an old
+/// version (2.24 while the CLI was at 2.36).
+const SAMPLED: &[(&str, u8, &[&str])] = &[
+    ("ls", 1, &["ls"]),
+    ("lsJson", 1, &["lsJson"]),
+    ("loginToken", 1, &["loginToken"]),
+    ("whoami", 1, &["whoami"]),
+    ("configTidy", 1, &["configTidy"]),
+    ("configInstall", 1, &["configInstall"]),
+    ("configInstallWeb", 1, &["configInstallWeb"]),
+    ("exec", 1, &["exec"]),
+    ("execTwo", 1, &["execTwo"]),
+    ("execJson", 1, &["execJson"]),
+    ("cpUp", 1, &["cpUp"]),
+    ("cpDown", 1, &["cpDown"]),
+    ("snippets", 1, &["snippets"]),
+    ("run", 1, &["run"]),
+    ("lanAdd", 1, &["lanAdd", "lanEdit"]),
+    ("lanLs", 1, &["lanLs", "lanMap"]),
+    ("lanWatch", 1, &["lanSchedule", "lanWatch"]),
+    ("browsePorts", 1, &["browsePorts"]),
+    ("forward", 1, &["forward"]),
+    ("proxyCurl", 1, &["proxyCurl"]),
+    ("activity", 1, &["activity"]),
+    ("apiTokens", 1, &["apiTokens"]),
+    ("doctor", 1, &["doctor"]),
+    ("completions", 1, &["completions"]),
+    ("uninstall", 1, &["uninstall"]),
+    ("logout", 1, &["logout"]),
+    ("keysAdd", 2, &["keysAdd"]),
+    ("keysLs", 2, &["keysLs"]),
+    ("keysCheck", 2, &["keysCheck"]),
+    ("sshAccount", 2, &["sshAccount"]),
+    ("sshVia", 2, &["sshVia"]),
+    ("vpnAdmin", 2, &["vpnAdmin"]),
+    ("execLabel", 2, &["execLabel"]),
+    ("execGroup", 2, &["execGroup"]),
+    ("ciEnv", 2, &["ciEnv"]),
+    ("ciTunnelToken", 2, &["ciTunnelToken1", "ciTunnelToken2"]),
+    ("execApproval", 2, &["execApproval"]),
+    ("vpnCheck", 2, &["vpnCheck"]),
+    ("proxyList", 2, &["proxyList"]),
+    ("lanScan", 2, &["lanScan1", "lanScan2"]),
+    ("lanWake", 2, &["lanWake1", "lanWake2"]),
+    ("lanOs", 2, &["lanOs1", "lanOs2"]),
+    ("lanCp", 2, &["lanCp1", "lanCp2"]),
+    ("lanRm", 2, &["lanRm"]),
+    ("sessions", 2, &["sessions"]),
+    ("sessionsEnd", 2, &["sessionsEnd"]),
+    ("recordings", 2, &["recordings"]),
+    ("examples", 2, &["examples"]),
+    ("scp", 2, &["scp"]),
+    ("login", 2, &["login"]),
+    ("loginOptions", 2, &["loginOptions"]),
+    ("adminUsers", 2, &["adminUsers"]),
+    ("adminUsersPending", 2, &["adminUsersPending"]),
+];
+
+/// 有範例輸出、但這裡不重跑的，與為什麼。加一個有輸出的範例，就要放進上面或這裡（沒有 lab 也會檢查）。
+/// Examples with output that are not re-run here, and why. A new example with output goes above or here (checked even without the lab).
+const NOT_RUN: &[(&str, &str)] = &[
+    ("status", "status_groups fed the addresses the lab lacks (public IP, LAN, hostname)"),
+    ("mfa", "status_groups fed sample data: the lab has no authenticator or passkey"),
+    ("lanWeb", "the same lines as `forward`, with --open and another address"),
+    ("forwardLan", "the same lines as `forward`, with another address"),
+    ("forwardRustdesk", "the same lines as `forward`, with another address"),
+    ("rsync", "what the system's rsync prints"),
+    ("update", "needs a release build and the release page (TELEPY_SAMPLES_UPDATE_BIN)"),
+    ("updateTo", "needs a release build and the release page (TELEPY_SAMPLES_UPDATE_BIN)"),
+];
+
+/// 好幾台裝置一起跑、誰先做完誰先印的範例。/ Examples where several devices run at once and print as each finishes.
+const ANY_ORDER: &[&str] = &["execTwo", "execLabel", "execGroup", "ciEnv"];
+
+/// 這台 Mac 的 `df -h /`（裝置的 df 換成它，每次跑才會一樣）。/ This Mac's `df -h /` (the devices' df prints it, so every run is the same).
+const MAC_DF: &str = "Filesystem        Size    Used   Avail Capacity iused ifree %iused  Mounted on\n/dev/disk3s1s1   460Gi    13Gi   143Gi     9%    484k  1.5G    0%   /";
+
+/// 一台真的 Debian（`docker run --hostname office-pi debian:bookworm-slim`，見下面第二個測試）印的 `uname -a` 與兩次 `free -h`。
+/// What a real Debian printed for `uname -a` and `free -h` twice (`docker run --hostname office-pi debian:bookworm-slim`, see the second test).
+const DEBIAN_UNAME: &str = "Linux office-pi 7.2.12… #1 SMP PREEMPT Thu Oct 22 22:17:17 UTC 2026 aarch64 GNU/Linux";
+const DEBIAN_FREE_1: &str = "               total        used        free      shared  buff/cache   available\nMem:            11Gi       5.6Gi       5.5Gi       7.0Mi       885Mi       6.2Gi\nSwap:           12Gi       307Mi        12Gi";
+const DEBIAN_FREE_2: &str = "               total        used        free      shared  buff/cache   available\nMem:            11Gi       5.6Gi       5.5Gi       7.0Mi       886Mi       6.2Gi\nSwap:           12Gi       307Mi        12Gi";
+
+/// 暫存目錄放在 /tmp：macOS 預設的 /var/folders/… 太長，路徑在 78 格裡會被折成兩行，換成 `~` 之後就對不起來。
+/// Temporary directories under /tmp: macOS's default /var/folders/… is so long that paths wrap inside 78 columns,
+/// and a wrapped path can't be swapped for `~`.
+fn short_temp_dir() {
+    std::env::set_var("TMPDIR", "/tmp");
+}
+
+/// 把一次執行裡每次都不一樣、或只屬於這台電腦的字換成範例用的（唯一一份規則，以前是貼回去之前手改）。
+/// Swaps what differs every run, or belongs to this computer, for what the examples show (the one set of rules;
+/// this used to be hand edits before pasting).
+struct Names(Vec<(String, String)>);
+
+impl Names {
+    fn new(base: &str, home: &Path, gw_port: u16, devices: &[(&common::lab::Machine, &str)]) -> Names {
+        let mut v: Vec<(String, String)> = vec![
+            (base.to_string(), "https://telepy.example.com".to_string()),
+            (base.replace("http://", "ws://"), "wss://telepy.example.com".to_string()),
+            (format!("127.0.0.1:{gw_port}"), "telepy.example.com:24242".to_string()),
+            // ssh config 裡 Telepy 那一台的名字：telepy-<主機>-<port>。/ Telepy's own host in ssh config: telepy-<host>-<port>.
+            (format!("127.0.0.1-{gw_port}"), "telepy.example.com-24242".to_string()),
+            // lab 的區網是 127.0.0.x，範例的是 192.168.1.x。/ The lab's LAN is 127.0.0.x, the examples' 192.168.1.x.
+            ("127.0.0.".to_string(), "192.168.1.".to_string()),
+            // 裝置上的檔案：lab 的裝置就是這台電腦，檔案放在 /tmp。/ Files on the device: the lab's device is this computer, its files sit in /tmp.
+            ("/tmp/telepy-sample-srv".to_string(), "/srv".to_string()),
+            ("/tmp/telepy-sample-syslog".to_string(), "/var/log/syslog".to_string()),
+            ("./telepy-sample-syslog".to_string(), "./syslog".to_string()),
+            // telepy 自己把家目錄寫成 `~`。/ telepy writes the home directory as `~` itself.
+            ("~/config".to_string(), "~/.config/telepy".to_string()),
+            ("~/ssh".to_string(), "~/.ssh/telepy".to_string()),
+            // 本機編的 telepy 沒有版本號；發行版會印版本與「最新版」。/ A local build has no version; a release prints its version and "latest".
+            ("0.1.0 (a local build, not checked for updates)".to_string(), "2.36.0 (latest)".to_string()),
+        ];
+        for (m, account) in devices {
+            let dir = m.account_home(account);
+            for d in variants(&dir) {
+                v.push((d, format!("/home/{account}")));
+            }
+        }
+        // 這台電腦：設定與工作檔放在 telepy 預設的地方。/ This computer: settings and working files where telepy keeps them by default.
+        for d in variants(&home.join("config")) {
+            v.push((d, "~/.config/telepy".to_string()));
+        }
+        for d in variants(&home.join("ssh")) {
+            v.push((d, "~/.ssh/telepy".to_string()));
+        }
+        for d in variants(home) {
+            v.push((d, "~".to_string()));
+        }
+        // 長的先換（裝置的家目錄在 lab 的暫存目錄裡）。/ Longest first (the devices' homes sit inside the lab's temporary directory).
+        v.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
+        Names(v)
+    }
+
+    fn apply(&self, text: &str) -> String {
+        let mut t = text.to_string();
+        for (from, to) in &self.0 {
+            t = t.replace(from.as_str(), to);
+        }
+        t
+    }
+}
+
+/// 一個路徑在 macOS 上的兩種寫法（/tmp 是 /private/tmp 的連結）。/ The two spellings of a path on macOS (/tmp links to /private/tmp).
+fn variants(p: &Path) -> Vec<String> {
+    let s = p.to_string_lossy().to_string();
+    let mut out = vec![s.clone()];
+    if let Some(rest) = s.strip_prefix("/private") {
+        out.push(rest.to_string());
+    } else if s.starts_with("/tmp/") || s.starts_with("/var/") {
+        out.push(format!("/private{s}"));
+    }
+    if let Ok(c) = p.canonicalize() {
+        out.push(c.to_string_lossy().to_string());
+    }
+    out
+}
+
+/// 比對用的形狀：拿掉顏色、照空白切開（折行不算）、數字都當 0（時間、port、id、IP、負載）、指紋只看是不是指紋。
+/// The shape compared: colour removed, split on whitespace (wrapping doesn't count), every number as 0 (times, ports,
+/// ids, addresses, load), a fingerprint only as being one.
+fn shape(text: &str) -> Vec<String> {
+    let mut words: Vec<String> = telepy_cli::tapi::strip_ansi(text)
+        .split_whitespace()
+        .map(|w| {
+            // 網址裡編碼過的金鑰（每次都是新的一把，折行的位置也跟著變）。/ A URL-encoded key (a new one every run, so it wraps elsewhere too).
+            if w.contains("%20") || w.contains("%2") {
+                return "%key".to_string();
+            }
+            if let Some(i) = w.find("SHA256:") {
+                return format!("{}SHA256:#", &w[..i]);
+            }
+            let mut out = String::new();
+            let mut digit = false;
+            for c in w.chars() {
+                if c.is_ascii_digit() {
+                    if !digit {
+                        out.push('0');
+                    }
+                    digit = true;
+                } else {
+                    out.push(c);
+                    digit = false;
+                }
+            }
+            out
+        })
+        .collect();
+    words.dedup_by(|a, b| a == "%key" && b == "%key");
+    words
+}
+
+/// 範例的形狀放得進這次執行嗎：單獨一個 `…` 可以代表任意多個詞（截掉的），帶 `…` 的詞代表一個被截短的詞。
+/// Does the example's shape fit this run: a lone `…` stands for any number of words (what was cut), a word with `…` for one shortened word.
+fn fits(example: &[String], run: &[String]) -> bool {
+    match example.split_first() {
+        None => run.is_empty(),
+        Some((w, rest)) if w == "…" => (0..=run.len()).any(|skip| fits(rest, &run[skip..])),
+        Some((w, rest)) => match run.split_first() {
+            Some((r, run_rest)) => (w == r || w.contains('…')) && fits(rest, run_rest),
+            None => false,
+        },
+    }
+}
+
+/// 範例輸出照 `$ ` 那幾行切成幾段（沒有 `$ ` = 一段）。/ The example's output cut at its `$ ` lines (none = one section).
+fn sections(output: &[&str]) -> Vec<(Option<String>, Vec<String>)> {
+    let mut out: Vec<(Option<String>, Vec<String>)> = Vec::new();
+    for l in output {
+        if let Some(cmd) = l.strip_prefix("$ ") {
+            out.push((Some(cmd.to_string()), Vec::new()));
+        } else {
+            if out.is_empty() {
+                out.push((None, Vec::new()));
+            }
+            out.last_mut().unwrap().1.push(l.to_string());
+        }
+    }
+    out
+}
+
+/// 一次執行印的，名字換過、尾端空白與空行拿掉。/ What a run printed, names swapped, trailing spaces and blank lines dropped.
+fn run_lines(out: &BTreeMap<String, Value>, id: &str, names: &Names) -> Option<Vec<String>> {
+    let text = out.get(id)?["output"].as_str()?;
+    // 終端機上看得到的：`\r` 之後重畫的那一段（進度列），`script` 多送的 ^D 不算。/ What a terminal shows: what was redrawn after the last `\r` (progress bars), without the ^D `script` adds.
+    let mut lines: Vec<String> = names.apply(text).lines().map(|l| l.rsplit('\r').next().unwrap_or(l).trim_start_matches("^D").trim_start_matches('\u{8}').trim_end().to_string()).collect();
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    Some(lines)
+}
+
+/// 第 `test` 個測試負責的範例，一個一個跟這次執行比。`TELEPY_SAMPLES_UPDATE=1`：對不上的直接寫回 examples.rs
+/// （之後照舊：太長的自己用 `…` 截、`UPDATE_CLI_EXAMPLES=1 npm test` 重產網頁那份）。
+/// Compares each example this test owns with this run. `TELEPY_SAMPLES_UPDATE=1` writes the ones that differ back
+/// into examples.rs (then as before: cut long ones with `…`, regenerate the web's copy with `UPDATE_CLI_EXAMPLES=1 npm test`).
+fn check(test: u8, out: &BTreeMap<String, Value>, names: &Names) {
+    let update = std::env::var("TELEPY_SAMPLES_UPDATE").is_ok_and(|v| v == "1");
+    let mut problems = Vec::new();
+    let mut rewrites: Vec<(&str, Vec<String>)> = Vec::new();
+    for (id, _, runs) in SAMPLED.iter().filter(|(_, t, _)| *t == test) {
+        let ex = telepy_cli::examples::EXAMPLES.iter().find(|e| e.id == *id).unwrap_or_else(|| panic!("{id}: no such example"));
+        let Some(got): Option<Vec<Vec<String>>> = runs.iter().map(|r| run_lines(out, r, names)).collect() else {
+            problems.push(format!("{id}: a run is missing ({runs:?}): the lab couldn't do it this time"));
+            continue;
+        };
+        let want = sections(ex.output);
+        let same = want.len() == got.len()
+            && want.iter().zip(&got).all(|((_, w), g)| {
+                if ANY_ORDER.contains(id) {
+                    // 每台裝置做完就印：順序每次不同，比的是有哪些行。/ Each device prints when it is done: the order varies, so compare which lines there are.
+                    let mut a: Vec<Vec<String>> = w.iter().map(|l| shape(l)).collect();
+                    let mut b: Vec<Vec<String>> = g.iter().map(|l| shape(l)).collect();
+                    a.sort();
+                    b.sort();
+                    a == b
+                } else {
+                    fits(&shape(&w.join("\n")), &shape(&g.join("\n")))
+                }
+            });
+        if same {
+            continue;
+        }
+        // 寫回去的樣子：原本的 `$ ` 行留著，底下換成這次印的。/ What gets written: the `$ ` lines kept, this run under each.
+        let mut lines = Vec::new();
+        for (i, g) in got.iter().enumerate() {
+            if let Some(Some(cmd)) = want.get(i).map(|(c, _)| c.clone()) {
+                lines.push(format!("$ {cmd}"));
+            }
+            lines.extend(g.iter().cloned());
+        }
+        problems.push(format!("{id}: the example's output no longer matches what telepy prints. This run:\n    {}", lines.iter().map(|l| telepy_cli::tapi::strip_ansi(l)).collect::<Vec<_>>().join("\n    ")));
+        rewrites.push((id, lines));
+    }
+    if update && !rewrites.is_empty() {
+        rewrite_examples(&rewrites);
+        eprintln!("wrote {} examples' output into src/examples.rs; cut long ones with …, then run UPDATE_CLI_EXAMPLES=1 npm test in src/frontend", rewrites.len());
+        return;
+    }
+    assert!(problems.is_empty(), "{} example(s) out of step with the CLI (TELEPY_SAMPLES_UPDATE=1 writes them):\n\n{}", problems.len(), problems.join("\n\n"));
+}
+
+static EXAMPLES_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// examples.rs 裡那個範例的 `output: &[…],` 那一行換掉（那個檔一個欄位一行，網頁的測試也照這個格式讀）。
+/// Replaces the example's `output: &[…],` line in examples.rs (one field per line, the format the web's test reads too).
+fn rewrite_examples(rewrites: &[(&str, Vec<String>)]) {
+    let _guard = EXAMPLES_FILE.lock().unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/examples.rs");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    for (id, lines) in rewrites {
+        // 只找範例：主題（`TOPICS`）也有 `id: "forward"` 這種行。/ Examples only: a topic (`TOPICS`) has lines like `id: "forward"` too.
+        let at = text.find(&format!("    Example {{\n        id: \"{id}\",\n")).unwrap_or_else(|| panic!("{id} in examples.rs"));
+        let start = at + text[at..].find("\n        output: &[").unwrap() + 1;
+        let end = start + text[start..].find('\n').unwrap();
+        let body = lines.iter().map(|l| rust_string(l)).collect::<Vec<_>>().join(", ");
+        text.replace_range(start..end, &format!("        output: &[{body}],"));
+    }
+    std::fs::write(&path, text).unwrap();
+}
+
+fn rust_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c if c.is_control() => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// 不必有 lab：每個有輸出的範例，不是在上面的表裡重跑，就是寫了為什麼不跑。
+/// Needs no lab: every example with output is either re-run by the table above or says why not.
+#[test]
+fn every_example_with_output_is_rerun_or_says_why_not() {
+    let listed: Vec<&str> = SAMPLED.iter().map(|(id, _, _)| *id).chain(NOT_RUN.iter().map(|(id, _)| *id)).collect();
+    let missing: Vec<&str> = telepy_cli::examples::EXAMPLES.iter().filter(|e| !e.output.is_empty() && !listed.contains(&e.id)).map(|e| e.id).collect();
+    assert!(missing.is_empty(), "examples with output that nothing re-runs: {missing:?} (add them to SAMPLED or NOT_RUN in tests/samples.rs)");
+    for id in &listed {
+        let ex = telepy_cli::examples::EXAMPLES.iter().find(|e| e.id == *id);
+        assert!(ex.is_some_and(|e| !e.output.is_empty()), "{id}: not an example with output");
+    }
+    // 比對本身：截掉的部分、截短的詞、數字與折行都不算不一樣。/ The comparison itself: cut parts, shortened words, numbers and wrapping don't count as differences.
+    let s = |t: &str| shape(t);
+    assert!(fits(&s("✓ Ended session 42."), &s("✓ Ended\nsession 7.")));
+    assert!(fits(&s("a\n…\nz"), &s("a b c d z")));
+    assert!(fits(&s("prefix tpt_fXjjtN…"), &s("prefix tpt_9abcQQ")));
+    assert!(!fits(&s("ID TUNNEL USER"), &s("ID TUNNEL USER VIA")));
+    assert!(!fits(&s("2 ok"), &s("2 ok, 0 failed")));
+}
+
+/// 一個會回網頁的「區網主機」（其實在這台電腦上）。127.0.0.1 與 ::1 都聽：裝置連 `localhost` 時可能先試 ::1，
+/// 只聽一邊的話 `forward` 認不出那是網頁。
+/// A "LAN host" that answers HTTP (really on this computer), on both 127.0.0.1 and ::1: the device may try ::1 first
+/// for `localhost`, and with only one of them `forward` can't tell it is a web page.
+async fn serve_web() -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    // 先試幾個「通常是網頁」的 port（`lan::web::WEB_HTTP_PORTS`）：`forward` 照 port 決定印不印成 http:// 網址。
+    // A few ports that "usually serve web pages" first (`lan::web::WEB_HTTP_PORTS`): `forward` prints an http:// URL by the port.
+    let mut v4 = None;
+    for p in [8008u16, 8081, 8888, 9090, 8000, 3000] {
+        if let Ok(l) = tokio::net::TcpListener::bind(("127.0.0.1", p)).await {
+            v4 = Some(l);
+            break;
+        }
+    }
+    let v4 = match v4 {
+        Some(l) => l,
+        None => tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+    };
+    let port = v4.local_addr().unwrap().port();
+    let mut listeners = vec![v4];
+    if let Ok(v6) = tokio::net::TcpListener::bind(("::1", port)).await {
+        listeners.push(v6);
+    }
+    for l in listeners {
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    if s.read(&mut buf).await.unwrap_or(0) > 0 {
+                        let body = "<title>NAS</title>";
+                        let _ = s.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes()).await;
+                    }
+                });
+            }
+        });
+    }
+    port
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sample_outputs() {
-    let Ok(target) = std::env::var("TELEPY_SAMPLES_OUT") else { return };
+    short_temp_dir();
+    let target = std::env::var("TELEPY_SAMPLES_OUT").ok();
     let Some(lab) = Lab::start().await else { return };
+    // 正式環境的同步迴圈：放上清單的金鑰會裝到裝置上（`forward` 前面的金鑰檢查才不會多一段警告）。
+    // The production sync loop: a listed key gets installed on the device (so the key check before `forward` has nothing to warn about).
+    tokio::spawn(telepy_server::device_keys::run(lab.app.state.clone()));
     let alice = lab.user("alice").await;
-    let opts = || MachineOpts { shell: true, stream_exec: true, ..Default::default() };
+    let opts = || MachineOpts { shell: true, stream_exec: true, allow_jump: true, ..Default::default() };
     let pi = lab.machine_with("office-pi", &[("pi", &[&lab.service, &alice.key])], opts()).await;
     let nas = lab.machine_with("nas-box", &[("admin", &[&lab.service, &alice.key])], opts()).await;
+    // 裝置的 `hostname` 是它自己的名字（lab 的裝置其實是這台 Mac）。/ A device's `hostname` is its own name (the lab's devices are really this Mac).
+    for (m, account, name) in [(&pi, "pi", "office-pi"), (&nas, "admin", "nas-box")] {
+        let home = m.account_home(account);
+        stub(&home, "hostname", &format!("echo {name}"));
+        stub(&home, "df", &format!("cat <<'TELEPY_EOF'\n{MAC_DF}\nTELEPY_EOF"));
+        // 裝置在聽什麼：一台跑著 nginx 的 Debian 的 `ss -ltnH`（第二個測試同一份）。/ What the device listens on: `ss -ltnH` on a Debian running nginx (as in the second test).
+        stub(&home, "ss", "cat <<'TELEPY_EOF'\nLISTEN 0      511    0.0.0.0:80 0.0.0.0:*\nLISTEN 0      511       [::]:80    [::]:*\nTELEPY_EOF");
+    }
     let d1 = lab.device(&alice, "office-pi", &pi).await;
     let d2 = lab.device(&alice, "nas-box", &nas).await;
     lab.username(&alice, &d1, "pi").await;
@@ -121,33 +524,33 @@ async fn sample_outputs() {
     let r = lab.app.post("/api/snippets", Some(&alice.token), json!({"scope": "user", "name": "disk", "command": "df -h /", "description": ""})).await;
     assert!(r.status.is_success(), "{}", r.text);
     // 一個會回網頁的「區網主機」（其實在這台電腦上）。/ A "LAN host" that answers HTTP (really on this computer).
-    let web = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let web_port = web.local_addr().unwrap().port();
-    tokio::spawn(async move {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        while let Ok((mut s, _)) = web.accept().await {
-            tokio::spawn(async move {
-                let mut buf = [0u8; 1024];
-                if s.read(&mut buf).await.unwrap_or(0) > 0 {
-                    let body = "<title>NAS</title>";
-                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes()).await;
-                }
-            });
-        }
-    });
+    let web_port = serve_web().await;
     let scopes = ["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use", "tunnels:manage"];
-    let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "laptop", "scopes": scopes, "expires_at": day(2 * 86_400)})).await;
+    // 30 天後才到期：不會每個指令前面都多一段「快到期」。/ Ends in 30 days, so no "expires soon" notice before every command.
+    let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "laptop", "scopes": scopes, "expires_at": day(30 * 86_400)})).await;
     assert_eq!(r.status.as_u16(), 201, "{}", r.text);
     let secret = r.json["secret"].as_str().unwrap().to_string();
     let base = lab.ws_base().await.replace("ws://", "http://");
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
-    let key = alice.key.path.to_str().unwrap().to_string();
+    // 這台電腦的金鑰就是 Telepy 裡的那一把（`doctor` 才看得到「金鑰在 Telepy 裡」）。/ This computer's key is the one in Telepy (so `doctor` finds it there).
+    let dot = h.join(".ssh");
+    std::fs::create_dir_all(&dot).unwrap();
+    std::fs::copy(&alice.key.path, dot.join("id_ed25519")).unwrap();
+    std::fs::write(dot.join("id_ed25519.pub"), format!("{}\n", alice.key.public)).unwrap();
+    let key = dot.join("id_ed25519").to_str().unwrap().to_string();
+    let names = Names::new(&base, h, lab.gw_port, &[(&pi, "pi"), (&nas, "admin")]);
     let mut out = BTreeMap::new();
+    let mut aside = BTreeMap::new();
 
     run(&mut out, "loginToken", h, &["login", &base, "--with-token", &secret], &[]).await;
+    // 金鑰放上兩台裝置的清單（平常 `telepy keys add` 之後就是這樣），等同步裝好。
+    // The key goes on both devices' lists (as it is after `telepy keys add`), and the sync installs it.
+    run(&mut aside, "keysCheck", h, &["keys", "check", "office-pi@pi", "--yes"], &[]).await;
+    run(&mut aside, "keysCheck2", h, &["keys", "check", "nas-box@admin", "--yes"], &[]).await;
     run(&mut out, "whoami", h, &["whoami"], &[]).await;
     run(&mut out, "ls", h, &["ls"], &[]).await;
+    run(&mut out, "lsJson", h, &["ls", "--online", "--json"], &[]).await;
     run(&mut out, "status", h, &["status", "office-pi"], &[]).await;
     // `config tidy` 要有東西可以簡化：先把區塊直接寫進 ~/.ssh/config（`--file`，以前的做法），簡化完再拿掉那個檔，
     // 接著才是現在的 `config install`。
@@ -160,14 +563,20 @@ async fn sample_outputs() {
     run(&mut out, "configInstall", h, &["config", "install", "--all"], &[]).await;
     run(&mut out, "configInstallWeb", h, &["config", "install", "--all"], &[]).await;
     run(&mut out, "exec", h, &["exec", "office-pi", "--", "uptime"], &[]).await;
-    run(&mut out, "execTwo", h, &["exec", "office-pi", "nas-box", "--", "echo", "hello"], &[]).await;
+    run(&mut out, "execTwo", h, &["exec", "office-pi", "nas-box", "--", "df", "-h", "/"], &[]).await;
+    run(&mut out, "execJson", h, &["exec", "--label", "env=prod", "--json", "--", "hostname"], &[]).await;
     std::fs::write(h.join("backup.tar.gz"), b"backup").unwrap();
-    run(&mut out, "cpUp", h, &["cp", h.join("backup.tar.gz").to_str().unwrap(), "office-pi:"], &[]).await;
-    run(&mut out, "cpDown", h, &["cp", "office-pi:backup.tar.gz", h.join("back.tar.gz").to_str().unwrap()], &[]).await;
+    run_in(&mut out, "cpUp", h, h, &["cp", "./backup.tar.gz", "office-pi:/tmp/"], &[]).await;
+    let _ = std::fs::remove_file("/tmp/backup.tar.gz");
+    std::fs::write("/tmp/telepy-sample-syslog", vec![b'l'; 47 * 1024]).unwrap();
+    run_in(&mut out, "cpDown", h, h, &["cp", "office-pi:/tmp/telepy-sample-syslog", "./telepy-sample-syslog"], &[]).await;
+    let _ = std::fs::remove_file("/tmp/telepy-sample-syslog");
     run(&mut out, "snippets", h, &["snippets", "ls", "--tunnel", "office-pi"], &[]).await;
     run(&mut out, "run", h, &["run", "disk", "office-pi"], &[]).await;
-    run(&mut out, "lanAdd", h, &["lan", "add", "office-pi", "127.0.0.1", "--label", "nas", "--user", "admin"], &[]).await;
+    // 區網兩台：nas（.20）與路由器（.1），只記下來、不連。/ Two LAN hosts, nas (.20) and the router (.1): recorded, never reached.
+    run(&mut out, "lanAdd", h, &["lan", "add", "office-pi", "127.0.0.20", "--label", "nas", "--user", "admin"], &[]).await;
     run(&mut out, "lanEdit", h, &["lan", "edit", "office-pi", "nas", "--labels", "rack-2,prod", "--note", "top shelf, UPS on the left"], &[]).await;
+    run(&mut aside, "lanAddRouter", h, &["lan", "add", "office-pi", "127.0.0.1", "--label", "router"], &[]).await;
     run(&mut out, "lanLs", h, &["lan", "ls", "office-pi"], &[]).await;
     // 範例裡沒有、但排版改了之後值得看一眼的幾個。/ Not in the examples, but worth a look after a layout change.
     run(&mut out, "zLanShow", h, &["lan", "show", "office-pi", "nas"], &[]).await;
@@ -178,10 +587,10 @@ async fn sample_outputs() {
     run(&mut out, "zStatusMissing", h, &["status", "nope"], &[]).await;
     run(&mut out, "lanMap", h, &["lan", "map", "office-pi"], &[]).await;
     run(&mut out, "lanSchedule", h, &["lan", "schedule", "office-pi", "--every", "6h", "--subnet", "127.0.0.1/32"], &[]).await;
-    run(&mut out, "lanWatch", h, &["lan", "watch", "office-pi", "127.0.0.1"], &[]).await;
+    run(&mut out, "lanWatch", h, &["lan", "watch", "office-pi", "127.0.0.20"], &[]).await;
     run(&mut out, "browsePorts", h, &["browse", "ports", "office-pi"], &[]).await;
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
-    let to = format!("127.0.0.1:{web_port}");
+    let to = format!("localhost:{web_port}");
     run_for(&mut out, "forward", h, &["forward", "office-pi@pi", &to, "--local", &free, "-i", &key], 6).await;
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
     run_for(&mut out, "proxyCurl", h, &["proxy", "office-pi", "--port", &free], 4).await;
@@ -192,10 +601,24 @@ async fn sample_outputs() {
     // `telepy mfa` 在 lab 上是「什麼都還沒設定」；範例的那份是 `account::status_groups` 餵了示意資料（像 `status`）。
     // `telepy mfa` on the lab shows nothing set up; the example's sample is `account::status_groups` fed sample data (like `status`).
     run(&mut out, "zMfa", h, &["mfa"], &[]).await;
+    {
+        // 裝好的樣子：telepy 在 ~/.local/bin（安裝腳本放的地方），~/.zshrc 有補完那一行。
+        // As installed: telepy in ~/.local/bin (where the install script puts it), the completion line in ~/.zshrc.
+        let bin = h.join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::copy(telepy_bin(), bin.join("telepy")).unwrap();
+        std::fs::write(h.join(".zshrc"), "eval \"$(telepy completions zsh)\"\n").unwrap();
+        let args = ["uninstall", "--dry-run"];
+        let o = command_of(bin.join("telepy").to_str().unwrap(), h, &args, &[("SHELL", "/bin/zsh")]).output().await.expect("run telepy");
+        out.insert("uninstall".to_string(), json!({"args": args, "code": o.status.code(), "output": String::from_utf8_lossy(&o.stdout)}));
+    }
     run(&mut out, "logout", h, &["logout"], &[]).await;
 
-    std::fs::write(&target, serde_json::to_string_pretty(&out).unwrap()).unwrap();
-    eprintln!("wrote {} samples to {target}", out.len());
+    if let Some(target) = target {
+        std::fs::write(&target, serde_json::to_string_pretty(&out).unwrap()).unwrap();
+        eprintln!("wrote {} samples to {target}", out.len());
+    }
+    check(1, &out, &names);
 }
 
 /// 還在跑的 telepy（等瀏覽器那邊做完的 `keys add`）：先啟動，測試去做網頁那一步，再收它印的。
@@ -272,7 +695,8 @@ fn stub(home: &Path, name: &str, body: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sample_outputs_of_the_rest() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let Ok(target) = std::env::var("TELEPY_SAMPLES_OUT") else { return };
+    short_temp_dir();
+    let target = std::env::var("TELEPY_SAMPLES_OUT").ok();
     let Some(lab) = Lab::start().await else { return };
     if sftp_server_bin().is_none() {
         eprintln!("skipping: no sftp-server");
@@ -294,11 +718,9 @@ async fn sample_outputs_of_the_rest() {
     // `uname -a`、`free -h`（兩次）、`systemctl is-active nginx`（印 active）、`sudo systemctl restart nginx`（什麼都不印）。
     // Source: a `debian:bookworm-slim` container named office-pi with systemd, nginx, procps and sudo, really running
     // `uname -a`, `free -h` (twice), `systemctl is-active nginx` (prints active) and `sudo systemctl restart nginx` (prints nothing).
-    let uname = std::env::var("TELEPY_SAMPLES_UNAME").unwrap_or_default();
-    let free = |n: &str| std::env::var(format!("TELEPY_SAMPLES_FREE{n}")).unwrap_or_default();
-    for (home, n) in [(&pi_home, "1"), (&nas_home, "2")] {
-        stub(home, "uname", &format!("cat <<'TELEPY_EOF'\n{}\nTELEPY_EOF", uname.trim_end()));
-        stub(home, "free", &format!("cat <<'TELEPY_EOF'\n{}\nTELEPY_EOF", free(n).trim_end()));
+    for (home, free) in [(&pi_home, DEBIAN_FREE_1), (&nas_home, DEBIAN_FREE_2)] {
+        stub(home, "uname", &format!("cat <<'TELEPY_EOF'\n{DEBIAN_UNAME}\nTELEPY_EOF"));
+        stub(home, "free", &format!("cat <<'TELEPY_EOF'\n{free}\nTELEPY_EOF"));
         stub(home, "systemctl", "case \"$1\" in is-active) echo active ;; esac");
         stub(home, "sudo", "exec \"$@\"");
     }
@@ -334,6 +756,7 @@ async fn sample_outputs_of_the_rest() {
     let base = lab.ws_base().await.replace("ws://", "http://");
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
+    let names = Names::new(&base, h, lab.gw_port, &[(&pi, "pi"), (&nas, "admin")]);
     let mut out = BTreeMap::new();
     out.insert("zMeta".to_string(), json!({"base": base, "home": h, "web_port": web_port, "lan_port": lan.port, "gw_port": lab.gw_port}));
     run(&mut out, "zLogin", h, &["login", &base, "--with-token", &secret], &[]).await;
@@ -494,7 +917,11 @@ async fn sample_outputs_of_the_rest() {
             t.idle(Duration::from_secs(1)).await;
             t.input("echo hello from the office\r").await;
             t.idle(Duration::from_secs(1)).await;
+            // 同時一個筆電的 ssh（`telepy ssh`）：VIA 與 CLIENT 那兩欄才有東西。/ A laptop's ssh (`telepy ssh`) at the same time, so VIA and CLIENT have something to show.
+            let mut laptop = spawn(h, &["ssh", "office-pi@pi", "-i", key, "--ssh-opt", "-o BatchMode=yes", "--", "sleep", "8"], &[]);
+            tokio::time::sleep(Duration::from_secs(3)).await;
             run(&mut out, "sessions", h, &["sessions"], &[]).await;
+            let _ = laptop.kill().await;
             let r = lab.app.get("/api/sessions", Some(&alice.token)).await;
             out.insert("zSessionsApi".to_string(), r.json.clone());
             t.close().await;
@@ -604,9 +1031,12 @@ async fn sample_outputs_of_the_rest() {
         }
     }
 
-    let more = format!("{target}.more.json");
-    std::fs::write(&more, serde_json::to_string_pretty(&out).unwrap()).unwrap();
-    eprintln!("wrote {} samples to {more}", out.len());
+    if let Some(target) = target {
+        let more = format!("{target}.more.json");
+        std::fs::write(&more, serde_json::to_string_pretty(&out).unwrap()).unwrap();
+        eprintln!("wrote {} samples to {more}", out.len());
+    }
+    check(2, &out, &names);
 }
 
 /// `%XX` 與 `+` 解回來（登入網址的參數）。/ Decode `%XX` and `+` (the sign-in URL's parameters).
