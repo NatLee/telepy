@@ -99,7 +99,7 @@ const STATE_TEXT: Record<WayInState, TranslationKey> = { live: "platforms.via.st
  * Telepy is on http). Solid while connected; dashed when offline (the last way) or not connected yet (how it was set
  * up). A ⇄ marks a device that came in another way than it was set up for.
  */
-export function TransportBadge({ tunnel, variant = "chip", className, onOpen, canManage = false }: { tunnel: Pick<Tunnel, "way_in" | "endpoint">; variant?: RowVariant; className?: string; /** 打開通道詳情的「連線方式」分頁。/ Opens the details' "How it connects" tab. */ onOpen?: () => void; /** 擁有者 / Admin：按鈕叫「改連線方式」。/ Owner / Admin: the button says "Change how it connects". */ canManage?: boolean }) {
+export function TransportBadge({ tunnel, variant = "chip", className, onOpen }: { tunnel: Pick<Tunnel, "way_in" | "endpoint">; variant?: RowVariant; className?: string; /** 打開通道詳情的「連線方式」分頁。/ Opens the details' "How it connects" tab. */ onOpen?: () => void; /** 擁有者 / Admin（以前按鈕叫「改連線方式」；現在只有一種方式，按鈕對每個人都一樣）。/ Owner / Admin (the button used to say "Change how it connects"; with one way it reads the same for everyone). */ canManage?: boolean }) {
     const { t } = useI18n();
     const https = useHttps();
     const [open, setOpen] = useState(false);
@@ -161,7 +161,7 @@ export function TransportBadge({ tunnel, variant = "chip", className, onOpen, ca
                             }}
                             className="inline-flex items-center gap-1 text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                         >
-                            <Route size={13} aria-hidden /> {t(canManage ? "deviceInstall.switch.button" : "tunnelPage.tab.connection")}
+                            <Route size={13} aria-hidden /> {t("tunnelPage.tab.connection")}
                         </button>
                     )}
                     <button

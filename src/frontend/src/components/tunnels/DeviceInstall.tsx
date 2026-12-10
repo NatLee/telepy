@@ -19,9 +19,9 @@ import { Chip, Property, PropertyList, Section } from "@/components/ui/section";
 import { FlowLink, FlowNode, FlowPath, StateLine } from "@/components/flow/PathFlow";
 import type { DeviceInstallState } from "@/hooks/useDeviceInstall";
 import { useNow } from "@/hooks/useNow";
-import { BLOCKER_KEY, METHOD_KEY, RENAME_STEPS, TIDY_STEPS, WAY_IN_KEY, failureKey, groupParts, lanes, mapRows, needsAttention, noteOf, rootCommands, stepStates, untouched, type DeviceInstallSummary, type DeviceInstallView, type InstallPart, type MapRow, type RenameReport, type RenameStep, type ReportedStep, type WayInSetup } from "@/lib/deviceInstall";
-import { WAY_NEEDS, doneKeys, isReinstall } from "@/lib/wayIn";
-import { WayChoiceCards, WayInLanes } from "@/components/tunnels/WayIn";
+import { BLOCKER_KEY, METHOD_KEY, RENAME_STEPS, TIDY_STEPS, WAY_IN_KEY, failureKey, groupParts, lanes, mapRows, needsAttention, noteOf, rootCommands, stepStates, untouched, type DeviceInstallSummary, type DeviceInstallView, type InstallPart, type MapRow, type RenameReport, type RenameStep, type ReportedStep } from "@/lib/deviceInstall";
+import { doneKeys } from "@/lib/wayIn";
+import { WayInLanes } from "@/components/tunnels/WayIn";
 import { formatRelativeTime } from "@/lib/relativeTime";
 import { compatNoServerAlive, factChips } from "@/lib/joinScript";
 import { useI18n } from "@/lib/i18n";
@@ -299,19 +299,19 @@ function RenameDialog({ isOpen, onClose, view, steps, running, report, onStart, 
  * diagram follows the pick, then what to know, the rename's make-before-break diagram with its seven steps and the
  * result. Once started the cards give way to "now → after".
  */
-export function SwitchDialog({ isOpen, onClose, view, live, steps, running, report, choice, onChoose, onStart, onCompare, deviceName }: { isOpen: boolean; onClose: () => void; view: DeviceInstallView; live: LiveTransport; steps: ReportedStep[]; running: boolean; report: RenameReport | null; choice: WayInSetup | null; onChoose: (w: WayInSetup) => void; onStart: (w: WayInSetup) => void; onCompare: () => void; deviceName: string }) {
+export function SwitchDialog({ isOpen, onClose, view, steps, running, report, onStart, deviceName }: { isOpen: boolean; onClose: () => void; view: DeviceInstallView; steps: ReportedStep[]; running: boolean; report: RenameReport | null; onStart: () => void; deviceName: string }) {
     const { t } = useI18n();
     const started = running || report !== null;
-    const now = view.switch?.way_in;
-    const reinstall = isReinstall(choice, now);
-    const target = (report?.transport as WayInSetup | undefined) ?? choice;
+    // 只有一種方式：自動。還不是自動 = 換過去；已經是 = 重新安裝（現在的 SSH 主機、現在的小幫手）。
+    // One way only, automatic: not there yet = switch to it; already there = a reinstall (current SSH host and helper).
+    const reinstall = view.switch?.way_in === "auto";
     const done = report?.ok ? doneKeys(report.transport, !!report.no_carrier) : null;
     return (
         <Modal
             isOpen={isOpen}
             onClose={running ? () => {} : onClose}
-            title={t("deviceInstall.switch.title", { name: deviceName })}
-            description={t("deviceInstall.switch.description")}
+            title={t(reinstall ? "deviceInstall.switch.reinstallDialog" : "deviceInstall.switch.title", { name: deviceName })}
+            description={t(reinstall ? "deviceInstall.switch.reinstallBody" : "deviceInstall.switch.description")}
             icon={<Route />}
             size="4xl"
             footer={
@@ -320,40 +320,26 @@ export function SwitchDialog({ isOpen, onClose, view, live, steps, running, repo
                         {report ? t("common.close") : t("common.cancel")}
                     </Button>
                     {!report && (
-                        <Button type="button" onClick={() => choice && onStart(choice)} disabled={running || !choice || !view.switch?.possible}>
+                        <Button type="button" onClick={onStart} disabled={running || !view.switch?.possible}>
                             {running ? <Loader2 size={15} className="animate-spin" /> : <Route size={15} />}
-                            {running ? t("deviceInstall.switch.running") : choice ? t(reinstall ? "deviceInstall.switch.reinstall" : "deviceInstall.switch.startTo", { way: t(WAY_IN_KEY[choice]) }) : t("deviceInstall.switch.pickFirst")}
+                            {running ? t("deviceInstall.switch.running") : t(reinstall ? "deviceInstall.switch.reinstall" : "deviceInstall.switch.startTo", { way: t(WAY_IN_KEY.auto) })}
                         </Button>
                     )}
                 </>
             }
         >
             <div className="space-y-5">
-                {!started ? (
-                    <div className="space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p className="text-sm">{t("deviceInstall.switch.pick")}</p>
-                            <Button type="button" size="sm" variant="ghost" onClick={onCompare}>
-                                <Info size={14} /> {t("wayIn.compareButton")}
-                            </Button>
-                        </div>
-                        <WayChoiceCards value={choice} current={now} onChange={onChoose} />
-                    </div>
-                ) : (
-                    target && (
-                        <PropertyList>
-                            <Property label={t("deviceInstall.switch.after")}>{t(WAY_IN_KEY[report?.no_carrier ? "ssh" : target])}</Property>
-                        </PropertyList>
-                    )
+                {started && (
+                    <PropertyList>
+                        <Property label={t("deviceInstall.switch.after")}>{t(WAY_IN_KEY[report?.no_carrier ? "ssh" : "auto"])}</Property>
+                    </PropertyList>
                 )}
-                {target && !report && <WayInLanes way={target} sshPort={view.server_port} />}
-                {!started && choice && (
-                    <Callout tone={choice === "websocket" ? "warning" : "info"} title={t(reinstall ? "deviceInstall.switch.reinstallTitle" : "deviceInstall.switch.needsTitle")}>
-                        {reinstall && <p className="mb-1">{t("deviceInstall.switch.reinstallBody")}</p>}
-                        <p>{t(WAY_NEEDS[choice])}</p>
+                {!report && <WayInLanes way="auto" sshPort={view.server_port} />}
+                {!started && (
+                    <Callout tone="info" title={t("deviceInstall.switch.needsTitle")}>
+                        <p>{t("deviceInstall.switch.needs")}</p>
                     </Callout>
                 )}
-                {!started && choice === "ssh" && live === "websocket" && <Callout tone="warning">{t("deviceInstall.switch.sshWhileWeb")}</Callout>}
                 <RenameFlow view={view} steps={steps} running={running} report={report} oldNames={view.switch?.old} newLabel={t("deviceInstall.switch.newName")} />
                 <StepList steps={steps} running={running} hintPrefix="deviceInstall.switchStep" />
                 {report &&

@@ -52,8 +52,6 @@ export function useDeviceJoin() {
     const { t } = useI18n();
     const [name, setName] = useState("");
     const [keyList, setKeyList] = useState<"mine" | "empty">("mine");
-    // 預設自動：先 SSH 的 port，不通才走網頁的 port。/ Automatic by default: the SSH port first, the web port when blocked.
-    const [transport, setTransport] = useState<JoinTransport>("auto");
     const [myKeyCount, setMyKeyCount] = useState<number | null>(null);
     const [creating, setCreating] = useState(false);
     const [nameError, setNameError] = useState<string | null>(null);
@@ -81,7 +79,7 @@ export function useDeviceJoin() {
         try {
             const res = await apiFetch("/api/reverse/join", {
                 method: "POST",
-                body: JSON.stringify({ name: name.trim() || undefined, key_list: keyList === "mine" && (myKeyCount ?? 0) > 0 ? "mine" : "empty", transport }),
+                body: JSON.stringify({ name: name.trim() || undefined, key_list: keyList === "mine" && (myKeyCount ?? 0) > 0 ? "mine" : "empty", transport: "auto" }),
             });
             const data = await readJson<JoinCommand & { name?: string[] | string | null; error?: string; code?: string }>(res);
             if (res.ok && data?.token) {
@@ -98,7 +96,7 @@ export function useDeviceJoin() {
         } finally {
             setCreating(false);
         }
-    }, [name, keyList, transport, myKeyCount, t]);
+    }, [name, keyList, myKeyCount, t]);
 
     const refresh = useCallback(async (id: string) => {
         try {
@@ -155,7 +153,7 @@ export function useDeviceJoin() {
     const rttMs: number | null = typeof status?.rtt_ms === "number" ? status.rtt_ms : null;
 
     return {
-        form: { name, setName, keyList, setKeyList, transport, setTransport, myKeyCount, creating, nameError, error },
+        form: { name, setName, keyList, setKeyList, myKeyCount, creating, nameError, error },
         ticket,
         expired: expired || waitingExpired,
         msLeft: Math.max(0, msLeft),

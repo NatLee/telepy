@@ -42,10 +42,10 @@
 #                            only when the probe shows ServerAlive times out during the key exchange)
 #   --no-compat              never switch to the compat mode automatically
 #   --no-service             same as --service loop
-#   --via-web                carry the tunnel inside a WebSocket on Telepy's web port (networks that only let
-#                            443 out); needs python3 on this machine
-#   --auto                   the SSH port first, the web port (WebSocket) whenever that is blocked, decided on
-#                            every connection; without python3 the tunnel uses the SSH port only
+#   --auto                   the default: the SSH port first, the web port (WebSocket) whenever that is blocked,
+#                            decided on every connection; without a carrier the tunnel uses the SSH port only
+#   --via-ssh                the SSH port only
+#   --via-web                the web port only: the tunnel inside a WebSocket (networks that only let 443 out)
 #   --ssh-dir DIR            where the tunnel key, known_hosts, record and uninstall script go (default: ~/.ssh)
 #
 # Without sudo the tunnel runs as a user service (systemd --user / LaunchAgent), which may stop when you log out.
@@ -157,8 +157,9 @@ Join this machine to Telepy as a device.
   --compat-no-server-alive          TCP keepalive instead of SSH ServerAlive (see --check)
   --no-compat             never switch to the compat mode automatically
   --no-service            same as --service loop
-  --via-web               carry the tunnel inside a WebSocket on Telepy's web port (needs a carrier, see --carrier)
-  --auto                  the SSH port first, the web port when it is blocked (with a carrier; without one the SSH port only)
+  --auto                  the default: the SSH port first, the web port when it is blocked (with a carrier; without one the SSH port only)
+  --via-ssh               the SSH port only
+  --via-web               the web port only: the tunnel inside a WebSocket (needs a carrier, see --carrier)
   --carrier auto|binary|python      the web-port carrier: auto (default) = the prebuilt telepy-carrier for this machine,
                           downloaded from Telepy and checked against its sha256, else python3 with telepy-ws.py
   --ssh-dir DIR           where the key, known_hosts, record and uninstall script go (default: ~/.ssh)
@@ -734,7 +735,8 @@ main() {
     SERVICE_OPT=""
     NAME=""
     COMPAT_OPT=auto
-    VIA_WEB=0
+    # 預設自動（2026-12-10 起每個入口都一樣）；--via-ssh 只走 SSH 的 port。/ Automatic by default; --via-ssh = the SSH port only.
+    VIA_WEB=2
     CARRIER_OPT=auto
     SSH_DIR_OPT=""
     while [ "$#" -gt 0 ]; do
@@ -769,6 +771,7 @@ main() {
             --compat-no-server-alive) COMPAT_OPT=force; shift ;;
             --no-compat) COMPAT_OPT=never; shift ;;
             --via-web) VIA_WEB=1; shift ;;
+            --via-ssh) VIA_WEB=0; shift ;;
             --auto) VIA_WEB=2; shift ;;
             -h|--help) usage; exit 0 ;;
             *) die "unknown option: $1 (see --help)" ;;

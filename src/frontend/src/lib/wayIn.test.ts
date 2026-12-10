@@ -1,18 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { WAY_CHOICES, WAY_ROWS, doneKeys, initialChoice, isReinstall, outcome, outcomeKey } from "./wayIn.ts";
+import { doneKeys, outcome, outcomeKey } from "./wayIn.ts";
 import { en } from "../locales/en.ts";
-
-test("the switch dialog starts on automatic unless the device already is", () => {
-    assert.equal(initialChoice("ssh"), "auto");
-    assert.equal(initialChoice("websocket"), "auto");
-    assert.equal(initialChoice(null), "auto", "unknown way in");
-    assert.equal(initialChoice("auto"), null, "already automatic: nothing preselected, the person picks");
-    assert.equal(isReinstall("auto", "auto"), true);
-    assert.equal(isReinstall("ssh", "auto"), false);
-    assert.equal(isReinstall(null, "auto"), false);
-    assert.equal(isReinstall("ssh", null), false);
-});
 
 test("each way takes the lane its rule says, and falls back only when automatic", () => {
     const none = { ssh: false, web: false };
@@ -43,17 +32,6 @@ test("the sentence under the diagram follows the outcome", () => {
     assert.equal(outcomeKey("auto"), "wayIn.out.autoOk");
     assert.equal(outcomeKey("auto", { ssh: true, web: false }), "wayIn.out.autoFallback");
     assert.equal(outcomeKey("auto", { ssh: true, web: true }), "wayIn.out.autoBoth");
-});
-
-test("the comparison table has a cell for every way, recommended first", () => {
-    assert.deepEqual([...WAY_CHOICES], ["auto", "ssh", "websocket"]);
-    for (const row of WAY_ROWS) {
-        assert.ok(row.label in en, row.label);
-        for (const w of WAY_CHOICES) assert.ok(row.cells[w].text in en, `${row.label} ${w}`);
-    }
-    // 被擋時：只有「只走 SSH port」會離線。/ When the SSH port is blocked only the SSH-port-only way goes offline.
-    const blocked = WAY_ROWS.find((r) => r.label === "wayIn.row.blocked")!;
-    assert.deepEqual(WAY_CHOICES.map((w) => blocked.cells[w].tone), ["good", "bad", "good"]);
 });
 
 test("the result after a switch names the way it ended up on", () => {

@@ -44,7 +44,7 @@ export interface JoinCommands {
 export type JoinTransport = "auto" | "ssh" | "websocket";
 
 /** 每種方式加在指令後面的旗標。/ The flag each way adds to the command. */
-export const TRANSPORT_FLAG: Record<JoinTransport, string> = { auto: " --auto", ssh: "", websocket: " --via-web" };
+export const TRANSPORT_FLAG: Record<JoinTransport, string> = { auto: " --auto", ssh: " --via-ssh", websocket: " --via-web" };
 
 /** 指令變體；`sudo` = 以 sudo 執行（路由器上本來就是 root，不需要）。/ The command variants. */
 export function joinCommands(installUrl: string, token: string, opts: { sudo: boolean; transport: JoinTransport }): JoinCommands {

@@ -70,7 +70,8 @@ async fn one_command_join() {
     let token = r.json["token"].as_str().unwrap().to_string();
     let id = r.json["id"].as_str().unwrap().to_string();
     assert!(token.starts_with("tpj_"));
-    assert!(r.json["command"].as_str().unwrap().ends_with(&format!("/api/join/install.sh' | sudo sh -s -- --token {token}")), "{}", r.json["command"]);
+    // 沒選方式 = 自動，指令明寫 --auto。/ No way picked = automatic, spelled out as --auto.
+    assert!(r.json["command"].as_str().unwrap().ends_with(&format!("/api/join/install.sh' | sudo sh -s -- --token {token} --auto")), "{}", r.json["command"]);
     assert!(!r.json["command_no_sudo"].as_str().unwrap().contains("sudo"));
     assert_eq!(r.json["phase"], "waiting");
     assert_eq!(app.get(&format!("/api/reverse/join/{id}"), Some(&bob.token)).await.status, StatusCode::NOT_FOUND, "only the owner sees it");
@@ -118,8 +119,8 @@ async fn one_command_join() {
     assert_eq!(r.json["default_username_id"], r.json["usernames"][0]["id"]);
     let t = telepy_server::db::tunnels::by_id(&app.state.db, tunnel_id).await.unwrap().unwrap();
     assert_eq!(t.description.as_deref(), Some("Joined from raspberrypi (Linux aarch64)"));
-    // 這張票走 SSH port：還沒連上就知道它是怎麼加進來的。/ The ticket chose the SSH port: known before it connects.
-    assert_eq!(t.way_in.as_deref(), Some("ssh"));
+    // 這張票沒選方式 = 自動：還沒連上就知道它是怎麼加進來的。/ The ticket named no way = automatic, known before it connects.
+    assert_eq!(t.way_in.as_deref(), Some("auto"));
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_device_key WHERE tunnel_id = ?").bind(tunnel_id).fetch_one(&app.state.db.read).await.unwrap();
     assert!(n >= 1, "key list seeded with alice's key");
     assert_eq!(wait_phase(app, &token, "registered").await.get("TUNNEL_ID").unwrap()[0], tunnel_id.to_string());

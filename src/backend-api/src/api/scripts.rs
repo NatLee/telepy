@@ -309,7 +309,7 @@ fn gateway_port(state: &AppState) -> String {
 type Carrier = (String, String, String, Option<String>);
 
 fn ws_carrier(state: &AppState, headers: &HeaderMap, transport: Option<String>) -> Result<Option<Carrier>, ApiError> {
-    let transport = super::join::parse_transport(transport)?;
+    let transport = super::join::parse_device_transport(transport)?;
     if transport == "ssh" {
         return Ok(None);
     }
@@ -435,7 +435,7 @@ async fn one_time_token(
             }
         }
     }
-    let transport = super::join::parse_transport(json_str(&body, "transport"))?;
+    let transport = super::join::parse_device_transport(json_str(&body, "transport"))?;
     let token = state.tokens.issue_script_token(ScriptTokenPayload {
         user_id: user.id,
         server_id,

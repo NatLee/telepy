@@ -4,9 +4,10 @@ import { builtinClient, carrierLabel, compatNoServerAlive, factChips, joinComman
 
 test("command variants carry the token once and the download forms check syntax first", () => {
     const c = joinCommands("https://t.example/api/join/install.sh", "tpj_abc", { sudo: true, transport: "ssh" });
-    assert.equal(c.pipe, "curl -fsSL 'https://t.example/api/join/install.sh' | sudo sh -s -- --token tpj_abc");
-    assert.equal(c.download, "curl -fsSL 'https://t.example/api/join/install.sh' -o /tmp/telepy-join.sh && sh -n /tmp/telepy-join.sh && sudo sh /tmp/telepy-join.sh --token tpj_abc");
-    assert.equal(c.wget, "wget -O /tmp/telepy-join.sh 'https://t.example/api/join/install.sh' && sh -n /tmp/telepy-join.sh && sudo sh /tmp/telepy-join.sh --token tpj_abc");
+    // 一張只走 SSH 的 port 的舊票：明寫 --via-ssh，因為腳本的預設已經是自動。/ An older SSH-port-only ticket says --via-ssh: the script defaults to automatic.
+    assert.equal(c.pipe, "curl -fsSL 'https://t.example/api/join/install.sh' | sudo sh -s -- --token tpj_abc --via-ssh");
+    assert.equal(c.download, "curl -fsSL 'https://t.example/api/join/install.sh' -o /tmp/telepy-join.sh && sh -n /tmp/telepy-join.sh && sudo sh /tmp/telepy-join.sh --token tpj_abc --via-ssh");
+    assert.equal(c.wget, "wget -O /tmp/telepy-join.sh 'https://t.example/api/join/install.sh' && sh -n /tmp/telepy-join.sh && sudo sh /tmp/telepy-join.sh --token tpj_abc --via-ssh");
     assert.ok(!c.check.includes("tpj_abc") && c.check.endsWith("--check"), "the preflight never carries the token");
     const noSudo = joinCommands("http://x/api/join/install.sh", "tpj_x", { sudo: false, transport: "websocket" });
     assert.ok(!noSudo.pipe.includes("sudo") && noSudo.pipe.endsWith("--token tpj_x --via-web"));
