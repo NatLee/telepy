@@ -169,7 +169,10 @@ function CheatsheetInner() {
     // 深連結：?recipe=<id> 選定任務，該任務的欄位可用同名參數帶入（例如網路拓撲頁的 jump + lanHost/lanUser/lanPort）。
     // Deep link: ?recipe=<id> picks the task and same-named params prefill its fields (e.g. jump from the network page).
     const searchParams = useSearchParams();
-    const deepRecipe = searchParams.get("recipe");
+    // VPN 以前是一個任務、用 scope 選範圍：舊連結指定了網段（或 scope=network）就是現在的「連一個網段」。
+    // The VPN used to be one task with a scope: an old link naming a network (or scope=network) is now "one network".
+    const askedRecipe = searchParams.get("recipe");
+    const deepRecipe = askedRecipe === "vpn" && searchParams.get("scope") !== "all" && (searchParams.get("network") || searchParams.get("scope") === "network") ? "vpnNet" : askedRecipe;
     const deepLinked = deepRecipe !== null && deepRecipe in RECIPE_BY_ID;
     // 右邊顯示哪一件事（任務、範例或 GitHub Actions 範本）。`recipe` 是最後選的那個任務：顯示範例時，任務的數值還留著。
     // What the right side shows (a task, an example or the GitHub Actions template). `recipe` is the task picked last: its values stay while an example is shown.
@@ -205,8 +208,6 @@ function CheatsheetInner() {
                 const v = searchParams.get(f.key);
                 if (v) all[deepRecipe as RecipeId][f.key] = v;
             }
-            // VPN 預設是全部流量；連結指定了網段（沒說範圍）就是要那個網段。/ The VPN defaults to everything; a link that names a network (and no scope) means that network.
-            if (deepRecipe === "vpn" && searchParams.get("network") && !searchParams.get("scope")) all.vpn.scope = "network";
         }
         return all;
     });
@@ -334,7 +335,8 @@ function CheatsheetInner() {
             case "jump": return tn("sheet.sentence.jump", { device, lanUser: blank("lanUser"), lanHost: blank("lanHost"), lanPort: blank("lanPort") });
             case "copy": return tn(upload ? "sheet.sentence.copyUp" : "sheet.sentence.copyDown", { device, localPath: blank("localPath"), remotePath: blank("remotePath"), tool });
             case "rustdesk": return tn("sheet.sentence.rustdesk", { device, lanHost: blank("lanHost"), remotePort: blank("remotePort"), localPort: blank("localPort") });
-            case "vpn": return resolved.scope === "all" ? tn("sheet.sentence.vpnAll", { device }) : tn("sheet.sentence.vpn", { device, network: blank("network") });
+            case "vpn": return tn("sheet.sentence.vpnAll", { device });
+            case "vpnNet": return tn("sheet.sentence.vpn", { device, network: blank("network") });
         }
     })();
 
@@ -348,7 +350,8 @@ function CheatsheetInner() {
             case "jump": return tn("sheet.caption.jump", { target: code(`${resolved.lanUser}@${resolved.lanHost}`), alias: name });
             case "copy": return tn(upload ? "sheet.caption.copyUp" : "sheet.caption.copyDown", { from: code(upload ? resolved.localPath : resolved.remotePath), to: code(upload ? resolved.remotePath : resolved.localPath), alias: name });
             case "rustdesk": return tn("sheet.caption.rustdesk", { you: code(`127.0.0.1:${resolved.localPort}`), target: code(`${resolved.lanHost}:${resolved.remotePort}`), alias: name });
-            case "vpn": return resolved.scope === "all" ? tn("sheet.caption.vpnAll", { alias: name }) : tn("sheet.caption.vpn", { network: code(resolved.network), alias: name });
+            case "vpn": return tn("sheet.caption.vpnAll", { alias: name });
+            case "vpnNet": return tn("sheet.caption.vpn", { network: code(resolved.network), alias: name });
         }
     })();
 
@@ -393,10 +396,11 @@ function CheatsheetInner() {
             case "copy": return null;
             case "rustdesk": return <p>{tn("sheet.next.rustdesk", { addr: code(resolved.localPort === "21118" ? "127.0.0.1" : `127.0.0.1:${resolved.localPort}`) })}</p>;
             case "vpn":
+            case "vpnNet":
                 return (
                     <>
                         {!telepyWay && <p>{t("sheet.next.vpnTelepyOnly")}</p>}
-                        <p>{t(resolved.scope === "all" ? "sheet.next.vpnAll" : "sheet.next.telepyVpn")}</p>
+                        <p>{t(recipe === "vpn" ? "sheet.next.vpnAll" : "sheet.next.telepyVpn")}</p>
                         <p className="text-xs">{tn("sheet.next.vpnCheck", { check: code("--check") })}</p>
                     </>
                 );
@@ -546,17 +550,6 @@ function CheatsheetInner() {
                             options={[
                                 { value: "upload", label: t("sheet.field.upload") },
                                 { value: "download", label: t("sheet.field.download") },
-                            ]}
-                        />
-                    )}
-                    {recipe === "vpn" && (
-                        <Segmented
-                            value={resolved.scope === "all" ? "all" : "network"}
-                            onChange={(v) => setParam("scope", v)}
-                            ariaLabel={t("sheet.field.vpnScope")}
-                            options={[
-                                { value: "all", label: t("sheet.field.vpnScopeAll") },
-                                { value: "network", label: t("sheet.field.vpnScopeNetwork") },
                             ]}
                         />
                     )}

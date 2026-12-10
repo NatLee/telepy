@@ -13,7 +13,7 @@ import type { TranslationKey } from "../locales/en.ts";
 import { CLI_EXAMPLES, type CliTopicId } from "./cliExamples.gen.ts";
 import { invokedCommands, type CliNeed } from "./cliGuide.ts";
 import { fold, queryWords, score, type Field } from "./fuzzy.ts";
-import { RECIPES, TELEPY_EXAMPLE, TELEPY_RSYNC_EXAMPLE, TELEPY_VPN_NETWORK_EXAMPLE, recipeWays, type RecipeId, type Way } from "./forwardRecipes.ts";
+import { RECIPES, TELEPY_EXAMPLE, TELEPY_RSYNC_EXAMPLE, recipeWays, type RecipeId, type Way } from "./forwardRecipes.ts";
 
 export type { Way };
 
@@ -51,13 +51,14 @@ export const TASK_KEYWORDS: Record<RecipeId, string[]> = {
     socks: ["ssh -D", "socks", "socks5", "proxy", "dynamic", "代理", "翻牆", "プロキシ"],
     remote: ["ssh -R", "reverse", "expose", "share", "反向", "分享", "公開", "リバース"],
     jump: ["ssh -J", "jump", "bastion", "hop", "proxyjump", "跳板", "跳板機", "踏み台"],
-    vpn: ["vpn", "network", "subnet", "route", "tun", "網段", "整個網路", "路由", "ネットワーク", "サブネット"],
+    vpn: ["vpn", "all traffic", "everything", "exit node", "route", "tun", "全部流量", "出口", "路由", "全トラフィック"],
+    vpnNet: ["vpn", "network", "subnet", "cidr", "route", "tun", "網段", "整個網路", "子網路", "路由", "ネットワーク", "サブネット"],
     copy: ["scp", "rsync", "sftp", "upload", "download", "sync", "上傳", "下載", "同步", "檔案", "アップロード", "ダウンロード", "同期"],
     rustdesk: ["rustdesk", "remote desktop", "21118", "遠端桌面", "リモートデスクトップ"],
 };
 
-/** 任務的另一種填法也是 CLI 範例的那幾個（搬檔案選 rsync、VPN 選一個網段）：一樣併進任務，不另外列。/ The CLI examples that are a task's other form (copy with rsync, the VPN with one network): folded into the task too. */
-const ALSO_FOLDED: Partial<Record<RecipeId, string[]>> = { copy: [TELEPY_RSYNC_EXAMPLE], vpn: [TELEPY_VPN_NETWORK_EXAMPLE] };
+/** 任務的另一種填法也是 CLI 範例的那幾個（搬檔案選 rsync）：一樣併進任務，不另外列。/ The CLI examples that are a task's other form (copy with rsync): folded into the task too. */
+const ALSO_FOLDED: Partial<Record<RecipeId, string[]>> = { copy: [TELEPY_RSYNC_EXAMPLE] };
 
 const example = (id: string) => CLI_EXAMPLES.find((e) => e.id === id);
 

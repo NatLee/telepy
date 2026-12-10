@@ -60,6 +60,7 @@ export function taskOutput(id: RecipeId, p: RecipeParams, tunnel: string, mode: 
             if (p.tool === "rsync") return { lines: [...(CLI_EXAMPLES.find((e) => e.id === TELEPY_RSYNC_EXAMPLE)?.output ?? [])], note: "sheet.out.rsync" };
             return { lines: [], note: "sheet.out.scp" };
         case "vpn":
+        case "vpnNet":
             return { lines: [], note: "sheet.out.vpn" };
     }
 }

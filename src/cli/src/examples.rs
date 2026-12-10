@@ -89,7 +89,7 @@ pub const TOPICS: &[Topic] = &[
     },
     Topic {
         id: "vpn",
-        title: "VPN (a whole network)",
+        title: "VPN",
         intro: "telepy vpn reaches the network behind a device by its own addresses: every host and every port, without one forward per port. It needs admin rights on this computer for the network device and its routes; --check tries it first, without admin rights.",
     },
     Topic {

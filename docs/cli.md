@@ -15,7 +15,7 @@ Tokens and CLI sign-ins live on the **API** page in the web (sidebar **Integrati
 
 ## Install
 
-The easy way is the **Commands** page in the web (sidebar **Commands**): the last group of its list, **telepy CLI: install and reference**, picks the install command for your computer from your browser, gives you the sign-in command for your server, and lists every command. The examples are on the same page, filled in with your own tunnels, accounts, labels, groups and snippets; `telepy examples` shows the same ones in the terminal.
+The easy way is the **Commands** page in the web (sidebar **Commands**): the first group of its list, **telepy CLI: install and reference**, picks the install command for your computer from your browser, gives you the sign-in command for your server, and lists every command. The examples are on the same page, filled in with your own tunnels, accounts, labels, groups and snippets; `telepy examples` shows the same ones in the terminal.
 
 By hand, it goes like this. Every Telepy release from `v2.8.0` on carries the CLI for:
 
@@ -559,13 +559,13 @@ Everything above is also on the **Commands** page of the web interface, filled i
 
 ![The Commands page: the features on the left, one example on the right with its command, what each part is and what a run prints](images/en/sheet-topic.png)
 
-- **Fill-in tasks** (port forwarding, a VPN, hopping to another machine, copying files) come first under their feature: fill in the blanks and the command follows. Point at any part of the command to read what it does; the blanks it uses light up, and a blank you are editing lights its part of the command. Under it is what a run looks like, with your own numbers. A command that prints nothing when it works (`ssh -N`) says so.
+- **Fill-in tasks** (port forwarding, a VPN for all traffic or for one network, hopping to another machine, copying files) come first under their feature: fill in the blanks and the command follows. Point at any part of the command to read what it does; the blanks it uses light up, and a blank you are editing lights its part of the command. Under it is what a run looks like, with your own numbers. A command that prints nothing when it works (`ssh -N`) says so.
 
 ![A task on the Commands page: the command explained part by part, and what a run looks like](images/en/sheet-task.png)
 
 - **Examples** are the CLI's own, one card each. The command comes first, each part underlined in its own colour, and a line under it says in a few words what every part is. Then comes what a run prints. The output is from real runs, and the names in it are examples. A command with nothing to print (a shell on the device, a sign-in that continues in the browser, a VPN that needs admin rights first) says what happens instead.
 - **Search** (`/`) reads every task and example, in English, 中文 or 日本語.
-- **telepy CLI: install and reference** is the last group of the list. It is the guide to the CLI itself, on the same page: install and sign in (three steps, with the install command for this computer), every command, and troubleshooting. While your account has no telepy sign-in yet, a card whose command needs telepy says so, with a button that opens the install steps. Old links to the CLI page land here.
+- **telepy CLI: install and reference** is the first group of the list. It is the guide to the CLI itself, on the same page: install and sign in (three steps, with the install command for this computer), every command, and troubleshooting. While your account has no telepy sign-in yet, a card whose command needs telepy says so, with a button that opens the install steps. Old links to the CLI page land here.
 - **telepy or ssh?** compares the tools that overlap: `forward`, `ssh`, `proxy` and `vpn` for ports and networks, `cp`, `scp`, `rsync` and `sftp` for files, `ssh`, `exec` and `run` for commands. It shows what each can do, what each needs, and which one covers another.
 
 ![Ports and networks: what forward, ssh, proxy and vpn can each do](images/en/sheet-tools.png)
