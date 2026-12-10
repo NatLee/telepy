@@ -564,7 +564,7 @@ telepy browse close "$ID"
 
 ### The Commands page on the web
 
-Everything above is also on the **Commands** page of the web interface, filled in with your own tunnel and account, so a line can be copied as it is. It is one page. The list on the left has a row per feature (port forwarding, VPN, files, many devices…), and the right side shows one thing at a time.
+Everything above is also on the **Commands** page of the web interface, filled in with your own tunnel and account, so a line can be copied as it is. It is one page. The list on the left has a row per feature (port forwarding, VPN, files, many devices…), and the right side shows one thing at a time. Everything on it runs with the telepy CLI; an item that plain ssh can do too carries a green `ssh` mark (with its flag, such as `ssh -L`). Pick an ssh way under **Run with** and the items that need telepy fade and carry the `>_` icon instead.
 
 ![The Commands page: the features on the left, one example on the right with its command, what each part is and what a run prints](images/en/sheet-topic.png)
 

@@ -189,14 +189,11 @@ export function CommandExplainer({ segments, lit, onActive, onCopy }: Props) {
     return <CommandParts parts={parts} copyText={segmentsToString(segments)} lit={lit} onActive={onActive} onCopy={onCopy} />;
 }
 
-/** CLI 範例的一行：`lib/cliParts.ts` 的每一段配幾個字。只有指令本身的那種（`telepy doctor`）就沒有圖例。/ One line of a CLI example: a few words per part from `lib/cliParts.ts`; a bare command (`telepy doctor`) gets no legend. */
+/** CLI 範例的一行：`lib/cliParts.ts` 的每一段配幾個字，只有指令本身的 `telepy doctor` 也有。/ One line of a CLI example: a few words per part from `lib/cliParts.ts`, a bare `telepy doctor` included. */
 export function ExampleExplainer({ value, compact = false }: { value: string; compact?: boolean }) {
     const { t } = useI18n();
     const parts = useMemo<ExplainPart[]>(() => {
-        const pieces = linePieces(value);
-        // 只有指令本身有說明 = 沒有要解說的：整行照原樣。/ Only the command is labelled = nothing to explain: the line as it is.
-        const explain = pieces.some((p) => p.label && !p.command);
-        return pieces.map((p) => ({ text: p.text, short: explain && p.label ? t(p.label.key, p.label.vars) : null, glued: !p.space }));
+        return linePieces(value).map((p) => ({ text: p.text, short: p.label ? t(p.label.key, p.label.vars) : null, glued: !p.space }));
     }, [value, t]);
     return <CommandParts parts={parts} copyText={value} hint={false} compact={compact} />;
 }

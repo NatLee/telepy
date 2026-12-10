@@ -56,6 +56,7 @@ import { WaysDialog, type WaysTab } from "@/components/cheatsheet/WaysDialog";
 import { TASK_FAMILY, TOPIC_FAMILY } from "@/lib/toolOverlap";
 import type { CliTopicId } from "@/lib/cliExamples.gen";
 import { useCheatsheetPage } from "@/hooks/useCheatsheetPage";
+import { useFitToViewport } from "@/hooks/useFitToViewport";
 import { useCliContext } from "@/hooks/useCliContext";
 import { useSetupChecklist, type SetupStepId } from "@/hooks/useSetupChecklist";
 import { useI18n } from "@/lib/i18n";
@@ -266,6 +267,9 @@ function CheatsheetInner() {
 
     const segments = useMemo(() => (target ? buildSegments(recipe, params, target, options) : []), [recipe, params, target, options]);
     const scene = useMemo(() => (target ? sceneFor(recipe, params, target, t) : null), [recipe, params, target, t]);
+
+    // 左邊那一欄的底邊永遠在畫面裡（還沒黏住時也是）。/ The left column's bottom edge stays on screen (before it sticks too).
+    const railColumn = useFitToViewport();
 
     // 選預設隧道的那一瞬間 target 還是 null：先顯示載入中，別閃出「沒有通道」。
     // target is briefly null while the default tunnel is being picked: keep the spinner instead of flashing "no tunnels".
@@ -645,20 +649,20 @@ function CheatsheetInner() {
                 Left: the search and the tree (stuck to the screen together, the tree scrolling by itself); right: the results, or that item's card. */}
             <div className="@container">
                 <div className="grid items-start gap-3 @[52rem]:grid-cols-[18rem_minmax(0,1fr)] @[52rem]:gap-4">
-                    <div className="min-w-0 space-y-3 @[52rem]:sticky @[52rem]:top-20 @[52rem]:flex @[52rem]:max-h-[calc(100dvh-6.5rem)] @[52rem]:flex-col">
+                    <div ref={railColumn} className="min-w-0 space-y-3 @[52rem]:sticky @[52rem]:top-20 @[52rem]:flex @[52rem]:max-h-[calc(100dvh-6.5rem)] @[52rem]:flex-col">
                         <SheetSearchBox value={query} onChange={setQuery} />
-                        <SheetRail tree={TREE} current={current} guide={guide} guides={guides} cliReady={setupLoading ? null : checklist.cliReady} onPick={pick} onGuide={openGuide} className="hidden @[52rem]:block @[52rem]:min-h-0 @[52rem]:flex-1" />
+                        <SheetRail tree={TREE} current={current} guide={guide} guides={guides} cliReady={setupLoading ? null : checklist.cliReady} sshWay={!telepyWay} onPick={pick} onGuide={openGuide} className="hidden @[52rem]:flex @[52rem]:min-h-0 @[52rem]:flex-1" />
                     </div>
                     {searching ? (
                         <SheetResults query={query} way={wayFilter} onWay={setWayFilter} context={cliContext} onPick={pickEntry} taskCommand={(id) => segmentsToString(buildSegments(id, paramsById[id], target, options))} onBack={leaveSearch} />
                     ) : guide !== null ? (
                         <div className="min-w-0 space-y-3">
-                            <SheetPicker tree={TREE} current={current} guide={guide} guides={guides} onPick={pick} onGuide={openGuide} className="@[52rem]:hidden" />
+                            <SheetPicker tree={TREE} current={current} sshWay={!telepyWay} guide={guide} guides={guides} onPick={pick} onGuide={openGuide} className="@[52rem]:hidden" />
                             <CliGuide guide={guide} onExamples={() => browse("everyday")} />
                         </div>
                     ) : (
                         <div className="min-w-0 space-y-3">
-                            <SheetPicker tree={TREE} current={current} guide={null} guides={guides} onPick={pick} onGuide={openGuide} className="@[52rem]:hidden" />
+                            <SheetPicker tree={TREE} current={current} sshWay={!telepyWay} guide={null} guides={guides} onPick={pick} onGuide={openGuide} className="@[52rem]:hidden" />
                             {needsCli && (
                                 <Callout tone="info" className="[&_p]:leading-relaxed">
                                     <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
