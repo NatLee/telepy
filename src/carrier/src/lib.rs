@@ -677,10 +677,19 @@ pub async fn connect_link(tcp: Option<&str>, url: Option<&str>, proxy: Option<&P
 /// 裝置端的 ProxyCommand：有 `tcp` = 自動，沒有 = 只走網頁 port。連上後把連線接到 stdin / stdout，結束時回 0；
 /// 兩邊都連不上回 255。/ The device's ProxyCommand: with `tcp` automatic, without the web port only. Relays stdin /
 /// stdout until the connection ends (0); 255 when nothing could be reached.
-pub async fn run_device(tcp: Option<&str>, url: &str, proxy: Option<&Proxy>, note: &dyn Fn(&str)) -> i32 {
+///
+/// `stay` = 筆電（[`laptop_install`] 或 `--stay`）：走了網頁 port 就一直走到這條連線結束，不因為 SSH 的 port 回來就切掉
+/// ——那會斷掉編輯器正在用的 session（CLI 的 `telepy _carrier` 也是這樣）。
+/// `stay` = a laptop ([`laptop_install`] or `--stay`): once on the web port it stays there until the connection ends,
+/// never cut because the SSH port came back — that would drop an editor's session (as the CLI's `telepy _carrier`).
+pub async fn run_device(tcp: Option<&str>, url: &str, proxy: Option<&Proxy>, note: &dyn Fn(&str), stay: bool) -> i32 {
     match connect_link(tcp, Some(url), proxy, note).await {
         Ok(Link::Ssh(stream, seen)) => {
             relay_tcp(stream, &seen).await;
+            0
+        }
+        Ok(Link::Web(ws)) if stay => {
+            relay_ws(*ws).await;
             0
         }
         Ok(Link::Web(ws)) => {
@@ -738,6 +747,19 @@ pub struct Cli {
     pub user_agent: Option<String>,
     pub version: bool,
     pub help: bool,
+    /// `--stay`：走了網頁 port 就不切回 SSH 的 port（筆電）。/ `--stay`: once on the web port, never cut back (laptops).
+    pub stay: bool,
+}
+
+/// 這個執行檔是不是網頁安裝指令放在筆電上的那份：`.ssh` 資料夾裡的 `telepy-carrier`（Windows 是 `.exe`）。裝置上的叫
+/// `telepy-<代號>-ws.bin`，所以不算；這樣伺服器產生的設定不用多寫旗標，舊版 carrier 也照舊看得懂。
+/// Whether this executable is the copy the web's install command puts on a laptop: `telepy-carrier` (`.exe` on Windows)
+/// inside a `.ssh` folder. A device's is called `telepy-<id>-ws.bin`, so it doesn't count; the server's config needs no
+/// extra flag, and older carriers still understand it.
+pub fn laptop_install(exe: &std::path::Path) -> bool {
+    let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let dir = exe.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()).unwrap_or("");
+    (name == "telepy-carrier" || name.eq_ignore_ascii_case("telepy-carrier.exe")) && dir == ".ssh"
 }
 
 pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
@@ -748,6 +770,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String
             "--tcp" => cli.tcp = Some(it.next().ok_or("--tcp wants host:port")?),
             "--proxy" => cli.proxy = Some(it.next().ok_or("--proxy wants a URL")?),
             "--no-proxy" => cli.no_proxy = true,
+            "--stay" => cli.stay = true,
             "--user-agent" => cli.user_agent = Some(it.next().ok_or("--user-agent wants a string")?),
             "--version" | "-V" => cli.version = true,
             "--help" | "-h" => cli.help = true,
@@ -761,18 +784,20 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String
         }
     }
     if !cli.version && !cli.help && cli.url.is_none() {
-        return Err("usage: telepy-carrier [--tcp host:port] [--proxy http://host:port | --no-proxy] [--user-agent UA] wss://host/ws/gateway/".into());
+        return Err("usage: telepy-carrier [--tcp host:port] [--stay] [--proxy http://host:port | --no-proxy] [--user-agent UA] wss://host/ws/gateway/".into());
     }
     Ok(cli)
 }
 
 pub const USAGE: &str = "telepy-carrier: carries a device's SSH connection to Telepy (ssh ProxyCommand)\n\n\
-usage: telepy-carrier [--tcp host:port] [--proxy http://[user:pass@]host:port | --no-proxy] [--user-agent UA]\n\
-                      wss://host/ws/gateway/\n\n\
+usage: telepy-carrier [--tcp host:port] [--stay] [--proxy http://[user:pass@]host:port | --no-proxy]\n\
+                      [--user-agent UA] wss://host/ws/gateway/\n\n\
   --tcp host:port   try Telepy's SSH port first (success = its SSH banner), the web port only when that fails;\n\
                     a working web port is remembered for 30 minutes, then the SSH port is tried first again;\n\
                     on the web port the SSH port is tried again for about 10 minutes, and once it answers\n\
                     the connection ends so ssh reconnects there\n\
+  --stay            on the web port, stay there until the connection ends (a laptop's editor keeps its session);\n\
+                    the default for ~/.ssh/telepy-carrier, the copy Telepy's install command puts on a computer\n\
   --proxy URL       go through this HTTP proxy (CONNECT); without it HTTPS_PROXY / ALL_PROXY and NO_PROXY apply\n\
   --no-proxy        ignore the proxy variables\n\
   --user-agent UA   the User-Agent of the WebSocket and the proxy's CONNECT (%XX escapes are decoded, so %20 is a\n\
@@ -806,6 +831,24 @@ pub fn proxy_choice(no_proxy: bool, proxy: Option<&str>, url_host: &str) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 筆電那份（`.ssh` 裡的 telepy-carrier）不切回 SSH 的 port；裝置的、測試編出來的照舊。`--stay` 誰都能給。
+    /// The laptop copy (telepy-carrier in `.ssh`) never cuts back; a device's or a test build's still does. `--stay` works for anyone.
+    #[test]
+    fn laptops_stay_on_the_web_port() {
+        use std::path::Path;
+        assert!(laptop_install(Path::new("/home/a/.ssh/telepy-carrier")));
+        assert!(laptop_install(Path::new("C:\\Users\\a\\.ssh\\telepy-carrier.exe")) || cfg!(not(windows)), "a Windows path parses only on Windows");
+        assert!(laptop_install(Path::new("/c/Users/a/.ssh/Telepy-Carrier.EXE")), "Windows names ignore case");
+        assert!(!laptop_install(Path::new("/home/a/.ssh/Telepy-Carrier")), "the Unix name is exact");
+        assert!(!laptop_install(Path::new("/home/a/.ssh/telepy-ab12cd34-ws.bin")), "a device's carrier");
+        assert!(!laptop_install(Path::new("/etc/ssh/telepy-ab12cd34-ws.bin")));
+        assert!(!laptop_install(Path::new("/repo/target/debug/telepy-carrier")), "a test build");
+        assert!(!laptop_install(Path::new("/usr/local/bin/telepy-carrier")));
+        let cli = parse_args(["--tcp", "h:1", "--stay", "wss://t/ws/gateway/"].map(String::from)).unwrap();
+        assert!(cli.stay && cli.tcp.as_deref() == Some("h:1"));
+        assert!(!parse_args(["wss://t/ws/gateway/".to_string()]).unwrap().stay);
+    }
 
     #[test]
     fn proxy_urls_parse_with_defaults_and_auth() {
