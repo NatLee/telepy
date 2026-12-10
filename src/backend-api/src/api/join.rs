@@ -56,17 +56,31 @@ pub fn ws_url(base: &str) -> String {
     format!("{ws}/ws/gateway/")
 }
 
-/// 裝置怎麼連：`ssh`（只走 SSH 的 port；沒給時的預設，舊的呼叫端照舊）、`websocket`（只走網頁的 port）或 `auto`
-/// （先試 SSH 的 port，連不上就走網頁的 port；`telepy-ws.py --tcp`，要 python3）。
-/// How a device connects: `ssh` (the SSH port only; the default when omitted, so older callers are unchanged),
-/// `websocket` (the web port only) or `auto` (the SSH port first, the web port when that fails; needs python3).
-pub fn parse_transport(v: Option<String>) -> Result<&'static str, ApiError> {
+/// 怎麼連：`ssh`（只走 SSH 的 port）、`websocket`（只走網頁的 port）或 `auto`（先試 SSH 的 port，連不上就走網頁的
+/// port）。沒給時 = `default`：裝置一律 auto（[`parse_device_transport`]）；筆電的 ssh config 是 ssh，舊版 CLI 會原樣
+/// 留著伺服器區塊（見 `scripts::server_part`）。
+/// How to connect: `ssh` (the SSH port only), `websocket` (the web port only) or `auto` (the SSH port first, the web
+/// port when that fails). Omitted = `default`: auto for devices ([`parse_device_transport`]); ssh for the laptop's ssh
+/// config, whose server stanza older CLIs keep as is (see `scripts::server_part`).
+pub fn parse_transport_or(v: Option<String>, default: &'static str) -> Result<&'static str, ApiError> {
     match v.as_deref().map(str::trim) {
-        None | Some("") | Some("ssh") => Ok("ssh"),
+        None | Some("") => Ok(default),
+        Some("ssh") => Ok("ssh"),
         Some("websocket") => Ok("websocket"),
         Some("auto") => Ok("auto"),
         Some(_) => Err(ApiError::field("transport", "Use \"auto\", \"ssh\" or \"websocket\".")),
     }
+}
+
+/// 筆電的 ssh config：沒給 = 只走 SSH 的 port。/ The laptop's ssh config: omitted = the SSH port only.
+pub fn parse_transport(v: Option<String>) -> Result<&'static str, ApiError> {
+    parse_transport_or(v, "ssh")
+}
+
+/// 裝置（腳本、一次性腳本、一行指令加入、換方式）：沒給 = auto，每個入口都一樣（2026-12-10 起）。
+/// Devices (scripts, one-time scripts, the one-command join, switching): omitted = auto, the same everywhere (since 2026-12-10).
+pub fn parse_device_transport(v: Option<String>) -> Result<&'static str, ApiError> {
+    parse_transport_or(v, "auto")
 }
 /// 伺服器透過隧道登入一次的時限。/ Time limit for the test login through the new tunnel.
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(25);
@@ -97,13 +111,15 @@ fn base_url(state: &AppState, headers: &HeaderMap) -> String {
     crate::oauth::issuer(state.config.public_base().as_deref(), headers)
 }
 
-/// `transport`：`websocket` → `--via-web`，`auto` → `--auto`，其他 = 只走 SSH 的 port。
-/// `transport`: `websocket` → `--via-web`, `auto` → `--auto`, anything else = the SSH port only.
+/// `transport`：`websocket` → `--via-web`，`ssh` → `--via-ssh`，其他 = `--auto`（腳本的預設也是自動；寫出來是給
+/// 舊版的 install.sh 看，它的預設還是 SSH 的 port）。
+/// `transport`: `websocket` → `--via-web`, `ssh` → `--via-ssh`, anything else = `--auto` (the script's default too;
+/// spelled out for an older install.sh, whose default was the SSH port).
 pub fn install_command(base: &str, token: &str, sudo: bool, transport: &str) -> String {
     let flag = match transport {
         "websocket" => " --via-web",
-        "auto" => " --auto",
-        _ => "",
+        "ssh" => " --via-ssh",
+        _ => " --auto",
     };
     format!("curl -fsSL '{base}/api/join/install.sh' | {}sh -s -- --token {token}{flag}", if sudo { "sudo " } else { "" })
 }
@@ -140,7 +156,7 @@ async fn create_ticket(State(state): State<AppState>, AuthUser(user): AuthUser, 
         }
     }
     let mine = super::device_keys::key_list_choice(&body)?;
-    let transport = parse_transport(json_str(&body, "transport"))?;
+    let transport = parse_device_transport(json_str(&body, "transport"))?;
     let (token, t) = state
         .join
         .mint(user.id, name, mine, transport)

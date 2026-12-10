@@ -120,13 +120,12 @@ export function useCreateTunnelWizard() {
 
     // ── Step 4：連線 / Connect ──
     const [method, setMethod] = useState<ConnectMethod>("autossh-service");
-    // 裝置只能出網頁 port 時，腳本把 ssh 包進 WebSocket（只有 ssh / autossh / systemd 三種腳本支援）。
-    // Devices that can only reach the web port: the script carries ssh in a WebSocket (ssh / autossh / systemd only).
-    // 預設自動：先 SSH 的 port，不通才走網頁的 port（裝置沒有 python3 就只走 SSH 的 port）。
-    // Automatic by default: the SSH port first, the web port when blocked (the SSH port only without python3).
-    const [transport, setTransport] = useState<"auto" | "ssh" | "websocket">("auto");
+    // 一律自動：先 SSH 的 port，不通才走網頁的 port（沒有東西可選，每個入口都一樣）。只有 ssh / autossh / systemd 三種
+    // 腳本帶得了載體；PowerShell 與 Docker 只走 SSH 的 port。
+    // Always automatic: the SSH port first, the web port when blocked (nothing to choose, the same everywhere). Only the
+    // ssh / autossh / systemd scripts carry a carrier; PowerShell and Docker use the SSH port only.
     const transportSupported = method === "ssh" || method === "autossh" || method === "autossh-service";
-    const effectiveTransport = transportSupported ? transport : "ssh";
+    const effectiveTransport: "auto" | "ssh" = transportSupported ? "auto" : "ssh";
     const [serviceAccountId, setServiceAccountId] = useState<number | null>(null);
     const [oneTime, setOneTime] = useState<Record<string, OneTime>>({});
     const [scripts, setScripts] = useState<Record<string, string>>({});
@@ -521,7 +520,7 @@ export function useCreateTunnelWizard() {
         },
         connect: {
             method, setMethod,
-            transport, setTransport, transportSupported,
+            transport: effectiveTransport, transportSupported,
             serviceAccountId, setServiceAccountId, needsAccount,
             sshPort, onPortChange, scriptReady,
             oneTime: oneTime[scriptKey] ?? null, generateOneTime,

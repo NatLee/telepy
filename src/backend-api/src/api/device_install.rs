@@ -128,12 +128,7 @@ async fn tidy_now(state: &AppState, tunnel: db::tunnels::Tunnel, by: String) -> 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-install/switch", tag = "Device install", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::DeviceInstallSwitchRequest, responses((status = 200, description = "The switch ran (see ok / steps / code — no_carrier when the device has neither a prebuilt telepy-carrier nor python3); the view after it", body = super::schemas::DeviceInstallRename), (status = 400, body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_offline | busy | no_accounts", body = super::schemas::ErrorBody)))]
 async fn switch(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, headers: HeaderMap, Json(body): Json<Value>) -> ApiResult<Json<Value>> {
     let tunnel = load(&state, user.id, id).await?;
-    let transport = match body.get("transport").and_then(Value::as_str).map(str::trim) {
-        Some("auto") => "auto",
-        Some("websocket") => "websocket",
-        Some("ssh") => "ssh",
-        _ => return Err(ApiError::field("transport", "Use \"auto\", \"ssh\" or \"websocket\".")),
-    };
+    let transport = super::join::parse_device_transport(body.get("transport").and_then(Value::as_str).map(str::to_string))?;
     let base = crate::oauth::issuer(state.config.public_base().as_deref(), &headers);
     let sw = device_install::Switch { transport, ws_url: super::join::ws_url(&base), carrier_url: format!("{base}/api/join/carrier") };
     let st = state.clone();

@@ -130,8 +130,15 @@ async fn a_device_can_dial_the_gateway_through_the_websocket() {
 
     // 裝置拿走 SSH port 版的一次性腳本 = 重新設定成 SSH port；最後一次還是 WSS，兩個不同（卡片多一個 ⇄）。
     // The device takes the SSH-port one-time script = set up for the SSH port again; it last came in over WSS.
-    take_one_time_script(app, &alice.token, json!({"server_id": dev.tunnel_id, "ssh_port": 22, "script_type": "ssh"})).await;
+    take_one_time_script(app, &alice.token, json!({"server_id": dev.tunnel_id, "ssh_port": 22, "script_type": "ssh", "transport": "ssh"})).await;
     assert_eq!(way_in(app, &alice.token, dev.tunnel_id).await, json!({"setup": "ssh", "last": "websocket", "live": false, "tls": true}));
+    // 沒給 transport = 自動（每個入口都一樣）。/ No transport = automatic (the same everywhere).
+    take_one_time_script(app, &alice.token, json!({"server_id": dev.tunnel_id, "ssh_port": 22, "script_type": "ssh"})).await;
+    assert_eq!(way_in(app, &alice.token, dev.tunnel_id).await["setup"], "auto");
+    let r = app.post("/api/reverse/join", Some(&alice.token), json!({})).await;
+    assert_eq!((r.json["transport"].as_str(), r.json["command"].as_str().map(|c| c.ends_with(" --auto"))), (Some("auto"), Some(true)), "{}", r.text);
+    let r = app.post("/api/reverse/join", Some(&alice.token), json!({"transport": "ssh"})).await;
+    assert!(r.json["command"].as_str().unwrap().ends_with(" --via-ssh"), "{}", r.text);
     take_one_time_script(app, &alice.token, json!({"server_id": dev.tunnel_id, "ssh_port": 22, "script_type": "autossh", "transport": "websocket"})).await;
     assert_eq!(way_in(app, &alice.token, dev.tunnel_id).await["setup"], "websocket");
 

@@ -93,7 +93,7 @@ The device's ssh gets `ProxyCommand ~/.ssh/telepy-<install id>-ws.sh`. That smal
 
 Inside is the very same SSH session: the same host key, the same key login and forward rules. Nothing extra is trusted, and there is no separate auth message, because authentication happens in the SSH inside.
 
-Choose it in the wizard's connection step or in the one-command join (`transport: websocket`). What got installed shows up on the tunnel page's Device to Telepy tab as the `carrier` fact: `binary <target>`, `python3` or `none`.
+Every new device gets it: the wizard and the one-command join always install the automatic way, and there is nothing to choose. What got installed shows up on the tunnel page's Device to Telepy tab as the `carrier` fact: `binary <target>`, `python3` or `none`.
 
 #### Which carrier a device gets
 
@@ -141,15 +141,15 @@ The one-command join uses `--auto` and reports what it actually installed at reg
 
 ### Switching a device that is already installed
 
-A device keeps the way in it was set up with until someone changes it. The tunnel's owner and Admins do that on the **Device to Telepy** tab of the tunnel's page (click the tunnel's name in the list). Other ways there: **Way in** in the tunnel's ⋯ menu, and **Change how it connects** in the popover of the SSH / SSH over WSS badge on the tunnel list. The device has to be online.
+A device keeps the way in it was set up with. Devices installed before every device became automatic may still use one port only; the tunnel's owner and Admins do that on the **Device to Telepy** tab of the tunnel's page (click the tunnel's name in the list). Other ways there: **Way in** in the tunnel's ⋯ menu, and the popover of the SSH / SSH over WSS badge on the tunnel list. The device has to be online.
 
-The tab shows the way it was set up with, how it is connected right now and the two-lane diagram lit by that: an automatic device that is on the web port at the moment gets its SSH lane drawn blocked. Everyone who can see the tunnel sees this part; only owners and Admins get the switch and the "On the device" section below it.
+The tab shows the way it was set up with, how it is connected right now and the two-lane diagram lit by that: an automatic device that is on the web port at the moment gets its SSH lane drawn blocked. Everyone who can see the tunnel sees this part; only owners and Admins get the button and the "On the device" section below it.
 
-- Pick **Automatic**, **SSH port only** or **Web port only**. Any of them can be switched again later, back included.
-- Picking the way it already has is a reinstall: the new service dials the server's current SSH host with the current helper. That is handy after changing the SSH host, or to pick up a newer carrier.
+- A device on one port only gets **Switch to automatic**. There is no way back to one port from the web; the install script's `--via-ssh` / `--via-web` are for running it by hand.
+- A device already on automatic gets **Reinstall**: the new service dials the server's current SSH host with the current helper. That is handy after changing the SSH host, or to pick up a newer carrier.
 - It is make-before-break. The new service starts next to the old one under a new install id, and takes over only once Telepy has logged in through it. Then the old one and its helper files are removed.
-- If the new way can't connect (say you pick SSH port only from a network that blocks that port), Telepy removes the new service again and nothing changes. Trying is safe, just slightly slower than not trying.
-- **How do they differ?** opens a diagram of both paths. Two "what if" switches block the SSH port or the web port, and the diagram shows where each way ends up. The same dialog opens from the SSH / SSH over WSS badge on the tunnel list.
+- If the new service can't connect, Telepy removes the new service again and nothing changes. Trying is safe, just slightly slower than not trying.
+- **How does it connect?** opens a diagram of both paths. Two "what if" switches block the SSH port or the web port, and the diagram shows where the device ends up. The same dialog opens from the SSH / SSH over WSS badge on the tunnel list.
 - It works wherever Telepy understood the service running the tunnel: systemd, launchd, a reconnect loop or OpenWrt's procd. Windows and a hand-written line in `/etc/rc.local` are listed but not switched.
 
 ### The built-in client

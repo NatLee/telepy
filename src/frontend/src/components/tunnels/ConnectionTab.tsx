@@ -16,12 +16,12 @@ import { Callout } from "@/components/ui/callout";
 import { Section } from "@/components/ui/section";
 import { CarrierRow } from "@/components/tunnels/CarrierRow";
 import { DeviceInstallSection, SwitchDialog } from "@/components/tunnels/DeviceInstall";
-import { WayChoiceCards, WayInInfoDialog, WayInLanes } from "@/components/tunnels/WayIn";
+import { WayInInfoDialog, WayInLanes } from "@/components/tunnels/WayIn";
 import { useHttps } from "@/components/tunnels/TransportVisibility";
 import { useDeviceInstall } from "@/hooks/useDeviceInstall";
-import { WAY_IN_KEY, canSwitch, type WayInSetup } from "@/lib/deviceInstall";
-import { liveTransport, wayInOf } from "@/lib/devicePlatforms";
-import { isReinstall, switchBlockKey, wayPicture } from "@/lib/wayIn";
+import { WAY_IN_KEY, canSwitch } from "@/lib/deviceInstall";
+import { wayInOf } from "@/lib/devicePlatforms";
+import { switchBlockKey, wayPicture } from "@/lib/wayIn";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { TranslationKey } from "@/locales/en";
@@ -45,7 +45,6 @@ export function ConnectionTab({ tunnel, active, manager, onChanged, onConnect }:
     const https = useHttps();
     // 上半的換方式與下半的「裝置上的安裝」共用一份資料，裝置只盤點一次。/ One view for both halves; one survey.
     const d = useDeviceInstall(manager ? tunnel.id : null, active, manager, onChanged);
-    const [choice, setChoice] = useState<WayInSetup | null>(null);
     const [switchOpen, setSwitchOpen] = useState(false);
     const [compareOpen, setCompareOpen] = useState(false);
 
@@ -57,10 +56,9 @@ export function ConnectionTab({ tunnel, active, manager, onChanged, onConnect }:
     const current = v?.switch?.way_in ?? setup;
     const switchable = !!v && canSwitch(v);
     const busy = d.renaming || d.surveying;
-    const openSwitch = (w: WayInSetup) => {
-        setChoice(w);
-        setSwitchOpen(true);
-    };
+    const openSwitch = () => setSwitchOpen(true);
+    // 一種方式：自動。還不是自動的裝置可以換過去，已經是的可以重新安裝。/ One way, automatic: switch to it, or reinstall it.
+    const onAuto = current === "auto";
 
     return (
         <div className="space-y-6">
@@ -116,8 +114,8 @@ export function ConnectionTab({ tunnel, active, manager, onChanged, onConnect }:
                 {manager ? (
                     <div className="-mx-4 space-y-3 border-t border-border px-4 pt-4 sm:-mx-5 sm:px-5">
                         <div>
-                            <p className="text-sm text-foreground">{t("wayIn.tab.change")}</p>
-                            <p className="text-xs text-muted-foreground">{t("wayIn.tab.changeHint")}</p>
+                            <p className="text-sm text-foreground">{t(onAuto ? "wayIn.tab.reinstall" : "wayIn.tab.toAuto")}</p>
+                            <p className="text-xs text-muted-foreground">{t(onAuto ? "wayIn.tab.reinstallHint" : current ? "wayIn.tab.toAutoHint" : "wayIn.tab.toAutoUnknown")}</p>
                         </div>
                         {!v ? (
                             d.error ? (
@@ -129,11 +127,10 @@ export function ConnectionTab({ tunnel, active, manager, onChanged, onConnect }:
                             )
                         ) : switchable ? (
                             <>
-                                <WayChoiceCards value={choice} current={current} onChange={setChoice} disabled={!v.online || busy} />
                                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                                    <Button type="button" onClick={() => choice && openSwitch(choice)} disabled={!choice || !v.online || busy} className="h-auto min-h-9 max-w-full py-1.5 whitespace-normal">
+                                    <Button type="button" variant={onAuto ? "outline" : "default"} onClick={openSwitch} disabled={!v.online || busy} className="h-auto min-h-9 max-w-full py-1.5 whitespace-normal">
                                         <Route size={15} />
-                                        {choice ? t(isReinstall(choice, current) ? "deviceInstall.switch.reinstall" : "deviceInstall.switch.startTo", { way: t(WAY_IN_KEY[choice]) }) : t("deviceInstall.switch.pickFirst")}
+                                        {t(onAuto ? "deviceInstall.switch.reinstall" : "deviceInstall.switch.startTo", { way: t(WAY_IN_KEY.auto) })}
                                     </Button>
                                     {!v.online && <span className="text-xs text-muted-foreground">{t("wayIn.tab.offline")}</span>}
                                 </div>
@@ -165,14 +162,10 @@ export function ConnectionTab({ tunnel, active, manager, onChanged, onConnect }:
                         d.resetRename();
                     }}
                     view={v}
-                    live={liveTransport(tunnel)}
                     steps={d.steps}
                     running={d.renaming}
                     report={d.report}
-                    choice={choice}
-                    onChoose={setChoice}
-                    onStart={(w) => void d.switchTransport(w)}
-                    onCompare={() => setCompareOpen(true)}
+                    onStart={() => void d.switchTransport("auto")}
                     deviceName={tunnel.host_friendly_name}
                 />
             )}
@@ -184,11 +177,11 @@ export function ConnectionTab({ tunnel, active, manager, onChanged, onConnect }:
                     tunnel={tunnel}
                     sshPort={v?.server_port}
                     deviceName={tunnel.host_friendly_name}
-                    onPick={
-                        switchable && v?.online && !busy
-                            ? (w) => {
+                    onSwitch={
+                        switchable && v?.online && !busy && !onAuto
+                            ? () => {
                                   setCompareOpen(false);
-                                  openSwitch(w);
+                                  openSwitch();
                               }
                             : undefined
                     }

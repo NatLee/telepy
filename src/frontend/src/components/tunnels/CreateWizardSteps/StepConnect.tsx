@@ -17,7 +17,7 @@ import { useI18n } from "@/lib/i18n";
 import { METHOD_LANGUAGE, type ConnectMethod } from "@/lib/tunnelSetup";
 import type { TranslationKey } from "@/locales/en";
 import type { CreateTunnelWizard } from "@/hooks/useCreateTunnelWizard";
-import { Disclosure, Segmented, StepFooter, StepHeading } from "./parts";
+import { Disclosure, StepFooter, StepHeading } from "./parts";
 import { DialInMonitor } from "@/components/tunnels/DialIn";
 import { TransportVisibility } from "@/components/tunnels/TransportVisibility";
 
@@ -41,24 +41,13 @@ export function StepConnect({ wizard }: { wizard: CreateTunnelWizard }) {
         <div className="space-y-6">
             <StepHeading title={t("wizard.connect.title")} subtitle={t("wizard.connect.subtitle", { name: created.name })} />
 
-            {/* 裝置連得到哪個 port：SSH port（預設）或只有網頁 port（ssh 包進 WebSocket）。/ Which port the device can reach. */}
-            <div className="space-y-2">
-                <Segmented
-                    value={c.transportSupported ? c.transport : "ssh"}
-                    onChange={c.setTransport}
-                    ariaLabel={t("wizard.connect.transportLabel")}
-                    options={[
-                        { value: "auto", label: t("wizard.connect.transportAuto") },
-                        { value: "ssh", label: t("wizard.connect.transportSsh") },
-                        { value: "websocket", label: t("wizard.connect.transportWeb") },
-                    ]}
-                />
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                    {!c.transportSupported && c.transport !== "ssh"
-                        ? t("wizard.connect.transportUnsupported")
-                        : t(c.transport === "websocket" ? "wizard.connect.transportWebHint" : c.transport === "auto" ? "wizard.connect.transportAutoHint" : "wizard.connect.transportSshHint")}
-                </p>
-                <TransportVisibility selected={c.transportSupported ? c.transport : "ssh"} />
+            {/* 裝置怎麼連 Telepy：一律自動，沒得選；腳本帶不了載體時（PowerShell、Docker）只走 SSH 的 port。
+                How the device reaches Telepy: always automatic, nothing to choose; the SSH port only where the script can't carry a carrier. */}
+            <div className="space-y-1">
+                <p className="text-sm text-foreground">{t("wizard.connect.transportLabel")}</p>
+                <p className="text-sm text-foreground/85">{t(c.transportSupported ? "wizard.connect.transportAuto" : "wizard.connect.transportSsh")}</p>
+                <p className="text-xs leading-relaxed text-muted-foreground">{t(c.transportSupported ? "wizard.connect.transportAutoHint" : "wizard.connect.transportUnsupported")}</p>
+                <TransportVisibility selected={c.transport} />
             </div>
 
             {/* gap-y-4：卡片頂端的標籤凸出 8px，手機兩欄時才不會碰到上一列。

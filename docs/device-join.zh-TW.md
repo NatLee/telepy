@@ -18,7 +18,7 @@
 
 1. 到「通道 → 建立通道」，保留預設的「一行指令（Linux / macOS / OpenWrt）」。
 2. 裝置名稱可以不填。在「這台裝置上你的 SSH 金鑰」選「裝上我的金鑰」，裝置一連上，Telepy 就把你的個人金鑰放上去，你就能從自己的電腦 ssh 進去。
-3. 選「裝置怎麼連到 Telepy」：「自動」（預設，也是建議的選擇）、「SSH port」或「只有網頁 port」。詳見[擋掉 SSH 連接埠的網路](#五擋掉-ssh-連接埠的網路)。
+3. 裝置怎麼連到 Telepy 沒有東西要選：一律**自動**，先走 SSH 連接埠，被擋時改走網頁連接埠。詳見[擋掉 SSH 連接埠的網路](#五擋掉-ssh-連接埠的網路)。
 4. 按「產生指令」。
 
 接著選執行方式：
@@ -119,7 +119,8 @@ curl -fsSL '<telepy>/api/join/install.sh' -o /tmp/telepy-join.sh && sh /tmp/tele
 | `--service procd\|systemd\|launchd\|loop` | 用什麼方式讓通道持續執行。預設看機器上有什麼 |
 | `--no-service` | 等同 `--service loop` |
 | `--name NAME` | 通道名稱：英文字母、數字、`.`、`_`、`-`。預設用 Telepy 上設定的名稱，沒有就用主機名稱 |
-| `--auto` | 先走 SSH 連接埠，被擋時改走網頁連接埠 |
+| `--auto` | 預設：先走 SSH 連接埠，被擋時改走網頁連接埠 |
+| `--via-ssh` | 只走 SSH 連接埠 |
 | `--via-web` | 只走網頁連接埠（SSH 包在 WebSocket 裡） |
 | `--carrier auto\|binary\|python` | 網頁連接埠的小幫手。`auto`（預設）= 預編的 `telepy-carrier`，沒有就 python3 |
 | `--compat-no-server-alive` | 強制使用相容模式（用 TCP keepalive 取代 SSH 的 ServerAlive） |
@@ -258,8 +259,8 @@ RFC 4253 §7.1 允許猜測，OpenSSH 伺服器也一直接受 Dropbear。修法
 
 有些網路只放行網頁的連接埠，有些網頁名稱則躲在只轉送網頁流量的代理後面。這時通道可以包在 WebSocket 裡，走 Telepy 的網頁連接埠。裡面的 SSH 連線、金鑰和主機金鑰的核對都不變。
 
-- **「自動」**（`--auto`，頁面上的預設）：先走 SSH 連接埠，被擋時改走網頁連接埠，每次連線都重新判斷。
-- **「只有網頁 port」**（`--via-web`）：一律走網頁連接埠。
+- **自動**（`--auto`，每個地方的預設，也是網頁上唯一的方式）：先走 SSH 連接埠，被擋時改走網頁連接埠，每次連線都重新判斷。
+- **只走一個連接埠**（`--via-ssh` / `--via-web`，給手動跑腳本的人）：一律走那一個。每台裝置都改成自動之前裝的裝置可能還是這樣設定；通道頁面的「裝置連到 Telepy」分頁會提供「改成自動」。
 
 不管哪一種，裝置上都需要一個小幫手：
 

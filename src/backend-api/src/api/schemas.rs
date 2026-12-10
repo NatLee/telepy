@@ -3829,7 +3829,7 @@ pub struct KeyDevice {
 pub struct JoinRequest {
     /// Tunnel name to use (default: the device's hostname)
     pub name: Option<String>,
-    /// `ssh` (default) or `websocket`: the command gets `--via-web` and the device carries the tunnel inside a WebSocket on the web port
+    /// `auto` (default: the SSH port first, the web port when it is blocked; the command gets `--auto`), `ssh` (`--via-ssh`, the SSH port only) or `websocket` (`--via-web`, the web port only)
     pub transport: Option<String>,
     /// "mine" seeds the new device's key list with your keys; "empty" (default) leaves it empty
     #[schema(example = "mine")]

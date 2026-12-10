@@ -18,7 +18,7 @@ Windows isn't covered here: the script doesn't run there, so use **Step by step*
 
 1. Go to **Tunnels → Create Tunnel** and keep **One command (Linux / macOS / OpenWrt)** selected. It's the default.
 2. Optionally give the device a name. Under **Your SSH keys on this device**, **Install my keys** puts your personal keys on the device as soon as it connects, so you can ssh in from your own computer.
-3. Choose **How the device reaches Telepy**: **Automatic** (the default, and the recommended one), **SSH port** or **Web port only**. See [Networks that block the SSH port](#5-networks-that-block-the-ssh-port).
+3. There is nothing to choose for how the device reaches Telepy: it is always **automatic**, the SSH port first and the web port when that is blocked. See [Networks that block the SSH port](#5-networks-that-block-the-ssh-port).
 4. Click **Create the command**.
 
 Then choose how to run it:
@@ -119,7 +119,8 @@ The script assumes nothing: no bash, no GNU tools, no python, no curl, no full O
 | `--service procd\|systemd\|launchd\|loop` | How the tunnel is kept running. Default: what the machine has |
 | `--no-service` | Same as `--service loop` |
 | `--name NAME` | Tunnel name: letters, digits, `.`, `_` and `-`. Default: the name set in Telepy, else the hostname |
-| `--auto` | The SSH port first, the web port when it is blocked |
+| `--auto` | The default: the SSH port first, the web port when it is blocked |
+| `--via-ssh` | The SSH port only |
 | `--via-web` | The web port only (SSH inside a WebSocket) |
 | `--carrier auto\|binary\|python` | The web-port helper. `auto` (default) = the prebuilt `telepy-carrier`, else python3 |
 | `--compat-no-server-alive` | Force compat mode (TCP keepalive instead of SSH ServerAlive) |
@@ -258,8 +259,8 @@ These details matter once the gateway accepts Dropbear's client, or when you for
 
 Some networks only let the web port out, and some web names sit behind a proxy that only carries web traffic. The tunnel can ride inside a WebSocket on Telepy's web port instead. The SSH session inside, its keys and its host-key check stay the same.
 
-- **Automatic** (`--auto`, the page's default): the SSH port first, the web port whenever that is blocked, decided again on every connection.
-- **Web port only** (`--via-web`): always the web port.
+- **Automatic** (`--auto`, the default everywhere, and the only way the web offers): the SSH port first, the web port whenever that is blocked, decided again on every connection.
+- **One port only** (`--via-ssh` / `--via-web`, for the script run by hand): always that port. Devices installed before every device became automatic may still be set up this way; the tunnel page's **Device to Telepy** tab offers **Switch to automatic** for them.
 
 Either way the device needs a small helper:
 

@@ -98,18 +98,10 @@ export function JoinPanel({ join }: { join: DeviceJoin }) {
                 )}
                 <fieldset className="space-y-2">
                     <legend className="text-sm text-foreground">{t("join.transportLabel")}</legend>
-                    <Segmented
-                        value={form.transport}
-                        onChange={form.setTransport}
-                        ariaLabel={t("join.transportLabel")}
-                        options={[
-                            { value: "auto", label: t("join.transportAuto") },
-                            { value: "ssh", label: t("join.transportSsh") },
-                            { value: "websocket", label: t("join.transportWeb") },
-                        ]}
-                    />
-                    <p className="text-xs leading-relaxed text-muted-foreground">{t(form.transport === "websocket" ? "join.transportWebHint" : form.transport === "auto" ? "join.transportAutoHint" : "join.transportSshHint")}</p>
-                    <TransportVisibility selected={form.transport} />
+                    {/* 沒有東西可選：每個入口都是自動。/ Nothing to choose: every way in is automatic. */}
+                    <p className="text-sm text-foreground/85">{t("join.transportAuto")}</p>
+                    <p className="text-xs leading-relaxed text-muted-foreground">{t("join.transportAutoHint")}</p>
+                    <TransportVisibility selected="auto" />
                 </fieldset>
                 {form.error && <Callout tone="danger">{form.error}</Callout>}
                 <StepFooter>
