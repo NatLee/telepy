@@ -92,8 +92,10 @@ impl WsCarrier<'_> {
     }
 }
 
-/// 筆電 / 使用者層級腳本存放小程式的路徑。/ Where the carrier lives for user-level scripts and laptops.
-pub const WS_CLIENT_PATH: &str = "~/.ssh/telepy-ws.py";
+/// 筆電放 telepy-carrier 的地方（網頁的安裝指令下載它；Windows 是 `%d/.ssh/telepy-carrier.exe`，前端換）。
+/// Where a laptop keeps telepy-carrier (the web's install command fetches it; on Windows the frontend writes
+/// `%d/.ssh/telepy-carrier.exe`).
+pub const LAPTOP_CARRIER_PATH: &str = "~/.ssh/telepy-carrier";
 
 /// `uname -s`/`uname -m` → 預編載體的 target，sh 的 `case`（跟 `carriers::TARGETS` 同一張表；Windows 不在 bash 腳本裡）。
 /// The sh `case` that maps `uname -s`/`uname -m` to a prebuilt carrier target (the same table as `carriers::TARGETS`).
@@ -593,13 +595,15 @@ pub fn render_client_config(host_friendly_name: &str, ssh_username: &str, tunnel
     ensure_newline(safe_substitute(SSH_CONFIG, &m))
 }
 
-/// 筆電側的 ProxyCommand（SSH over WebSocket；有 `tcp` = 自動，先試 SSH 的 port）。Windows 的寫法（`python`、`%d`）
-/// 由前端在安裝時換。/ The laptop's ProxyCommand line (`tcp` = automatic: the SSH port first); the frontend rewrites
-/// it for PowerShell (`python`, `%d`) at install time.
+/// 筆電側的 ProxyCommand：裝置用的同一個 telepy-carrier（有 `tcp` = 自動，先試 SSH 的 port、不通走網頁 port；
+/// 沒有 = 只走網頁 port）。不需要 python3。Windows 的寫法（`%d`、`.exe`）由前端在安裝時換。
+/// The laptop's ProxyCommand: the same telepy-carrier devices use (`tcp` = automatic, the SSH port first and the web
+/// port when it doesn't answer; none = the web port only). No python3. The frontend rewrites it for PowerShell (`%d`,
+/// `.exe`) at install time.
 pub fn laptop_proxy_command(tcp: Option<&str>, ws_url: &str) -> String {
     match tcp {
-        Some(t) => format!("ProxyCommand python3 {WS_CLIENT_PATH} --tcp {t} {ws_url}"),
-        None => format!("ProxyCommand python3 {WS_CLIENT_PATH} {ws_url}"),
+        Some(t) => format!("ProxyCommand {LAPTOP_CARRIER_PATH} --tcp {t} {ws_url}"),
+        None => format!("ProxyCommand {LAPTOP_CARRIER_PATH} {ws_url}"),
     }
 }
 
@@ -972,8 +976,8 @@ mod tests {
         // 只走網頁 port：PowerShell / Docker 照舊拒絕。/ Web port only: still refused there.
         let web_only = ScriptContext { ws: Some(WsCarrier { tcp: None, ..ws }), ..ctx.clone() };
         assert!(render_script("powershell", &web_only).is_err() && render_script("docker-run", &web_only).is_err());
-        assert_eq!(laptop_proxy_command(Some("ssh.t.test:24242"), "wss://t.test/ws/gateway/"), "ProxyCommand python3 ~/.ssh/telepy-ws.py --tcp ssh.t.test:24242 wss://t.test/ws/gateway/");
-        assert_eq!(laptop_proxy_command(None, "wss://t.test/ws/gateway/"), "ProxyCommand python3 ~/.ssh/telepy-ws.py wss://t.test/ws/gateway/");
+        assert_eq!(laptop_proxy_command(Some("ssh.t.test:24242"), "wss://t.test/ws/gateway/"), "ProxyCommand ~/.ssh/telepy-carrier --tcp ssh.t.test:24242 wss://t.test/ws/gateway/");
+        assert_eq!(laptop_proxy_command(None, "wss://t.test/ws/gateway/"), "ProxyCommand ~/.ssh/telepy-carrier wss://t.test/ws/gateway/");
     }
 
     /// sh 的 case 跟 `carriers::TARGETS` 同一張表。/ The sh case lists every target of the table.

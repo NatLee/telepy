@@ -737,6 +737,7 @@ function CheatsheetInner() {
                         configAliases={config ? [config.server.alias, ...(config.hosts ?? []).map((h) => h.alias)] : undefined}
                         knownHosts={config?.known_hosts ?? null}
                         legacyAlias={config?.server.legacy_alias ?? null}
+                        carrierUrl={config?.carrier_url ?? null}
                         checklist={checklist}
                     />
                 </div>

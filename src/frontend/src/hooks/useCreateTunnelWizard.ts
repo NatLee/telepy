@@ -17,6 +17,7 @@ import { tunnelNameProblem } from "@/lib/tunnelName";
 import { accountNameProblem } from "@/lib/accountName";
 import { useTunnelNameError } from "@/components/tunnels/TunnelNameHelp";
 import { summonTapi } from "@/lib/tapiCameos";
+import { configPath } from "@/lib/configPath";
 import {
     bareKey,
     checkPublicKey,
@@ -472,7 +473,7 @@ export function useCreateTunnelWizard() {
         (async () => {
             setConfigLoading(true);
             try {
-                const res = await apiFetch(`/tunnels/server/config/${created.id}`);
+                const res = await apiFetch(configPath(created.id));
                 const data = await readJson<{ config?: string }>(res);
                 if (!cancelled) setConfigContent(res.ok ? (data?.config || t("wizard.noConfig")) : t("wizard.configError"));
             } catch {

@@ -19,6 +19,7 @@ import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { useReducedMotion } from "@/hooks/useReducedMotion";
 import { Code, CopyLine, Disclosure } from "@/components/tunnels/CreateWizardSteps/parts";
+import { configPath } from "@/lib/configPath";
 
 export type RadarState = "idle" | "waiting" | "connected" | "failed";
 
@@ -217,7 +218,7 @@ export function DialInMonitor({ tunnelId, name, reversePort, connected, rttMs, k
 
     useEffect(() => {
         let cancelled = false;
-        apiFetch(`/tunnels/server/config/${tunnelId}`)
+        apiFetch(configPath(tunnelId))
             .then((res) => (res.ok ? readJson<{ server?: { host?: string; port?: string | number } }>(res) : null))
             .then((data) => {
                 if (!cancelled && data?.server?.host) setServer({ host: data.server.host, port: String(data.server.port ?? "") });

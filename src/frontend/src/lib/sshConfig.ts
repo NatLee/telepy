@@ -204,22 +204,76 @@ const INCLUDE_POWERSHELL = [
 ];
 const KNOWN_HOSTS_HEREDOC = "TELEPY_HOST_KEYS";
 
-/** SSH over WebSocket 的小程式：從哪裡下載、存到哪裡。/ The WebSocket carrier: where to fetch it and where it lives. */
-export interface WsClient {
+/** 筆電放 telepy-carrier 的地方（後端 `scripts::LAPTOP_CARRIER_PATH`）。/ Where a laptop keeps telepy-carrier. */
+export const LAPTOP_CARRIER = "~/.ssh/telepy-carrier";
+/** Windows 上的同一個檔（ProxyCommand 不經過 shell，`~` 不會展開，用 OpenSSH 的 `%d`）。/ The same on Windows (`%d`: no shell expands `~`). */
+const LAPTOP_CARRIER_WINDOWS = "%d/.ssh/telepy-carrier.exe";
+
+/**
+ * 筆電能下載的預編 telepy-carrier：`uname -s`/`uname -m` → target。跟後端的 `carriers::TARGETS` 是同一張表
+ * （`sshConfig.test.ts` 比對）；Windows 只有 x86_64（ARM 版 Windows 用模擬跑它）。
+ * The prebuilt telepy-carrier a laptop can fetch: `uname -s`/`uname -m` → target. The same table as the backend's
+ * `carriers::TARGETS` (compared in `sshConfig.test.ts`); Windows only has x86_64 (ARM Windows runs it emulated).
+ */
+export const CARRIER_TARGETS: { name: string; os: "linux" | "darwin" | "windows"; machines: string[] }[] = [
+    { name: "x86_64-unknown-linux-musl", os: "linux", machines: ["x86_64", "amd64"] },
+    { name: "aarch64-unknown-linux-musl", os: "linux", machines: ["aarch64", "arm64"] },
+    { name: "armv7-unknown-linux-musleabihf", os: "linux", machines: ["armv7l", "armv7", "armv8l"] },
+    { name: "arm-unknown-linux-musleabihf", os: "linux", machines: ["armv6l", "armv6"] },
+    { name: "x86_64-apple-darwin", os: "darwin", machines: ["x86_64"] },
+    { name: "aarch64-apple-darwin", os: "darwin", machines: ["arm64", "aarch64"] },
+    { name: "x86_64-pc-windows-msvc", os: "windows", machines: ["x86_64", "amd64"] },
+];
+const WINDOWS_TARGET = "x86_64-pc-windows-msvc";
+
+/**
+ * 筆電的 telepy-carrier：從哪裡下載（後端的 `carrier_url`，後面加 `/<target>`）。伺服器區塊的 ProxyCommand 用到它時
+ * （`carrierFor`），安裝指令先下載、跑 `--version` 確認能用，才寫設定。
+ * The laptop's telepy-carrier: where it comes from (the backend's `carrier_url`, plus `/<target>`). When the server
+ * stanza's ProxyCommand runs it (`carrierFor`), the install command fetches it and checks `--version` before writing.
+ */
+export interface LaptopCarrier {
     url: string;
-    path: string;
-    wsUrl: string;
+}
+
+/** 伺服器區塊要不要 telepy-carrier（ProxyCommand 用到它，而且知道從哪下載）。/ Whether the server stanza needs the carrier. */
+export function carrierFor(server: ConfigStanza | null, url: string | null | undefined): LaptopCarrier | null {
+    const proxy = server?.options.find((o) => o.key.toLowerCase() === "proxycommand")?.value ?? "";
+    return url && proxy.startsWith(`${LAPTOP_CARRIER} `) ? { url } : null;
+}
+
+/** sh：這台電腦的 target 放進 `$t`（沒有預編的 = 空）。/ sh: this computer's target into `$t` (none prebuilt = empty). */
+function carrierCaseSh(): string {
+    const os = { linux: "Linux", darwin: "Darwin" } as const;
+    const arms = CARRIER_TARGETS.filter((t) => t.os !== "windows").map((t) => `${t.machines.map((m) => `${os[t.os as "linux" | "darwin"]}/${m}`).join("|")}) t=${t.name} ;;`);
+    return `case "$(uname -s)/$(uname -m)" in ${arms.join(" ")} *) t= ;; esac`;
+}
+
+/** 下載載體的指令（sh / PowerShell）：下載成 `.new`、跑得動才換上。/ Fetch the carrier: to `.new`, swapped in once it runs. */
+export function carrierCommand(shell: ConfigShell, carrier: LaptopCarrier): string[] {
+    const note = "Telepy: couldn't get telepy-carrier for this computer, so ~/.ssh/config was left as it was. Use the telepy CLI instead: telepy config install";
+    if (shell === "posix") {
+        const p = LAPTOP_CARRIER;
+        return [
+            carrierCaseSh(),
+            `mkdir -p ~/.ssh && [ -n "$t" ] && curl -fsSL '${carrier.url}/'"$t" -o ${p}.new && chmod 755 ${p}.new && ${p}.new --version >/dev/null && mv -f ${p}.new ${p} || { rm -f ${p}.new; echo "${note}" >&2; }`,
+        ];
+    }
+    return [
+        `$car = "$HOME\\.ssh\\telepy-carrier.exe"; Remove-Item -Force "$car.new" -ErrorAction SilentlyContinue`,
+        `try { Invoke-WebRequest -UseBasicParsing '${carrier.url}/${WINDOWS_TARGET}' -OutFile "$car.new"; & "$car.new" --version | Out-Null; if ($LASTEXITCODE) { throw 'no' }; Move-Item -Force "$car.new" $car } catch { Remove-Item -Force "$car.new" -ErrorAction SilentlyContinue; Write-Warning "${note}" }`,
+    ];
 }
 
 /**
- * 後端給的 ProxyCommand 是 POSIX 寫法（`python3 ~/.ssh/telepy-ws.py …`）；Windows 的 OpenSSH 用 `python` 和 `%d`。
- * The backend writes the POSIX ProxyCommand; Windows OpenSSH wants `python` and `%d` for the home directory.
+ * 後端給的 ProxyCommand 是 POSIX 寫法（`~/.ssh/telepy-carrier …`）；Windows 的 OpenSSH 不經過 shell，用 `%d` 和 `.exe`。
+ * The backend writes the POSIX ProxyCommand; Windows OpenSSH runs it without a shell: `%d` and `.exe`.
  */
 export function adaptForShell(stanzas: ConfigStanza[], shell: ConfigShell): ConfigStanza[] {
     if (shell !== "powershell") return stanzas;
     return stanzas.map((s) => ({
         ...s,
-        options: s.options.map((o) => (o.key.toLowerCase() === "proxycommand" && o.value.startsWith("python3 ~/.ssh/telepy-ws.py ") ? { ...o, value: o.value.replace(/^python3 ~\/\.ssh\/telepy-ws\.py /, "python %d/.ssh/telepy-ws.py ") } : o)),
+        options: s.options.map((o) => (o.key.toLowerCase() === "proxycommand" && o.value.startsWith(`${LAPTOP_CARRIER} `) ? { ...o, value: LAPTOP_CARRIER_WINDOWS + o.value.slice(LAPTOP_CARRIER.length) } : o)),
     }));
 }
 
@@ -307,7 +361,7 @@ export interface LegacyServer {
  * server stanza pins Telepy's host key with them. With `legacy`, the old shared server block is cleaned up last by
  * the rule in [`pruneLegacyAwk`].
  */
-export function installCommand(shell: ConfigShell, stanzas: ConfigStanza[], knownHosts?: string | null, wsClient?: WsClient | null, legacy?: LegacyServer | null, opts: InstallOptions = {}): string {
+export function installCommand(shell: ConfigShell, stanzas: ConfigStanza[], knownHosts?: string | null, carrier?: LaptopCarrier | null, legacy?: LegacyServer | null, opts: InstallOptions = {}): string {
     const aliases = stanzas.map((s) => s.alias);
     const blocks = opts.blocks ?? (opts.compact ? compactBlocks(adaptForShell(stanzas, shell)) : markedBlocks(adaptForShell(stanzas, shell)));
     // 這台的共用區塊：要寫的別名從它的 Host 行拿掉（不管這次寫不寫簡化版）。/ This server's shared blocks lose these names.
@@ -325,16 +379,18 @@ export function installCommand(shell: ConfigShell, stanzas: ConfigStanza[], know
     if (shell === "posix") {
         const kh = KNOWN_HOSTS_PATH;
         const conf = INCLUDED_PATH;
+        // 載體沒拿到就後面都不跑：known_hosts 與設定檔一個字都不動。/ No carrier, nothing after it runs: known_hosts and the config stay untouched.
+        const guard = carrier ? `[ -x ${LAPTOP_CARRIER} ] && ` : "";
         return [
-            ...(wsClient ? [`mkdir -p ~/.ssh && curl -fsSL '${wsClient.url}' -o ${wsClient.path} && chmod 700 ${wsClient.path}`] : []),
+            ...(carrier ? carrierCommand(shell, carrier) : []),
             ...(hostKeys
                 ? [
-                    `mkdir -p ~/.ssh && touch ${kh} && chmod 600 ${kh}`,
-                    `{ awk -v t='${keyAliases.join(" ")}' 'BEGIN{n=split(t,A," ");for(i=1;i<=n;i++)K[A[i]]=1} !($1 in K)' ${kh}; cat <<'${KNOWN_HOSTS_HEREDOC}'; } > ${kh}.new && cat ${kh}.new > ${kh} && rm -f ${kh}.new`,
+                    `${guard}mkdir -p ~/.ssh && touch ${kh} && chmod 600 ${kh}`,
+                    `${guard}{ awk -v t='${keyAliases.join(" ")}' 'BEGIN{n=split(t,A," ");for(i=1;i<=n;i++)K[A[i]]=1} !($1 in K)' ${kh}; cat <<'${KNOWN_HOSTS_HEREDOC}'; } > ${kh}.new && cat ${kh}.new > ${kh} && rm -f ${kh}.new`,
                     hostKeys + KNOWN_HOSTS_HEREDOC,
                 ]
                 : []),
-            `mkdir -p ~/.ssh && touch ~/.ssh/config ${conf} && chmod 600 ~/.ssh/config ${conf} \\`,
+            `${guard}mkdir -p ~/.ssh && touch ~/.ssh/config ${conf} && chmod 600 ~/.ssh/config ${conf} \\`,
             `  && cp ~/.ssh/config ~/.ssh/config.bak && cp ${conf} ${conf}.bak \\`,
             ...(detect ? [`  && telepy_skip=$(cat ~/.ssh/config.bak ${conf}.bak > ${conf}.both && awk ${detectAwk(aliases, detect.me, detect.alias)} ${conf}.both ${conf}.both; rm -f ${conf}.both) \\`] : []),
             `  && awk ${stripAwk(aliases, !!detect, server)} ~/.ssh/config.bak | awk ${INCLUDE_AWK} > ~/.ssh/config \\`,
@@ -353,9 +409,7 @@ export function installCommand(shell: ConfigShell, stanzas: ConfigStanza[], know
         detect
             ? `if ($keep.Count) { $g = '(' + (($keep | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')'; ${v} = [regex]::Replace(${v}, "(?ms)^# >>> telepy $g >>>[^\\S\\n]*\\n(?:(?!^# >>> telepy ).)*?^# <<< telepy \\1 <<<[^\\S\\n]*(\\n|\\z)", '') }`
             : `${v} = [regex]::Replace(${v}, '${stripRegex(aliases)}', '')`;
-    return [
-        `$cfg = "$HOME\\.ssh\\config"; $inc = "$HOME\\.ssh\\${INCLUDED_FILE}"; New-Item -ItemType Directory -Force "$HOME\\.ssh" | Out-Null`,
-        ...(wsClient ? [`Invoke-WebRequest -UseBasicParsing '${wsClient.url}' -OutFile "$HOME\\.ssh\\telepy-ws.py"`] : []),
+    const body = [
         ...(hostKeys
             ? [
                 `$kh = "$HOME\\.ssh\\telepy_known_hosts"; $keep = ''; if (Test-Path $kh) { $keep = ([IO.File]::ReadAllLines($kh) | Where-Object { $_.Trim() -and (@(${keyList}) -notcontains ($_.Trim() -split '\\s+')[0]) }) -join "\`n"; if ($keep) { $keep += "\`n" } }`,
@@ -380,6 +434,11 @@ export function installCommand(shell: ConfigShell, stanzas: ConfigStanza[], know
         "[IO.File]::WriteAllText($cfg, $text)",
         "[IO.File]::WriteAllText($inc, $conf)",
         ...(detect ? [`if ($skip.Count) { Write-Warning "Telepy: did not overwrite $($skip -join ', ') - ${KEPT_NOTE}" }`] : []),
+    ];
+    // 載體沒拿到就整段不跑：設定檔一個字都不動。/ No carrier, no run: the config files stay untouched.
+    return [
+        `$cfg = "$HOME\\.ssh\\config"; $inc = "$HOME\\.ssh\\${INCLUDED_FILE}"; New-Item -ItemType Directory -Force "$HOME\\.ssh" | Out-Null`,
+        ...(carrier ? [...carrierCommand(shell, carrier), "if (Test-Path $car) {", ...body, "}"] : body),
     ].join("\n") + "\n";
 }
 

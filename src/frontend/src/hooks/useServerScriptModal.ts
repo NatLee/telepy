@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from "react";
 import { apiFetch } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
+import { configPath } from "@/lib/configPath";
 
 interface TunnelUsername {
     id: number;
@@ -35,7 +36,7 @@ export function useServerScriptModal(tunnelId: number | null, defaultSshPort: nu
         if (isOpen && tunnelId && !usernamesLoaded) {
             const fetchUsernames = async () => {
                 try {
-                    const res = await apiFetch(`/tunnels/server/config/${tunnelId}`);
+                    const res = await apiFetch(configPath(tunnelId));
                     if (res.ok) {
                         const data = await res.json();
                         if (data.usernames && Array.isArray(data.usernames)) {

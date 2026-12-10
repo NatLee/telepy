@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { COMPARE_ROWS, deviceCounts, deviceLinkState, deviceLinkText, laptopAddress } from "./transportInfo.ts";
+import { COMPARE_ROWS, deviceCounts, deviceLinkState, deviceLinkText, laptopAddresses } from "./transportInfo.ts";
 import { en } from "../locales/en.ts";
 
 test("device counts sort connected devices by how they came in", () => {
@@ -26,13 +26,11 @@ test("one device says how it came in; many list the non-zero counts", () => {
     ]);
 });
 
-test("the laptop's address follows the choice", () => {
+test("the laptop tries the SSH port, then the web port", () => {
     const server = { host: "telepy.example", port: "24242" };
-    assert.equal(laptopAddress("ssh", server, "wss://telepy.example/ws/gateway/"), "telepy.example:24242");
-    assert.equal(laptopAddress("websocket", server, "wss://telepy.example/ws/gateway/"), "wss://telepy.example/ws/gateway/");
-    assert.equal(laptopAddress("auto", server, "wss://telepy.example/ws/gateway/"), "telepy.example:24242 | wss://telepy.example/ws/gateway/", "the SSH port first, else the web port");
-    assert.equal(laptopAddress("ssh", { host: "h", port: "" }, null), "h");
-    assert.equal(laptopAddress("ssh", null, null), "…");
+    assert.deepEqual(laptopAddresses(server, "wss://telepy.example/ws/gateway/"), { ssh: "telepy.example:24242", web: "wss://telepy.example/ws/gateway/" });
+    assert.deepEqual(laptopAddresses({ host: "h", port: "" }, null), { ssh: "h", web: "wss://…/ws/gateway/" });
+    assert.equal(laptopAddresses(null, null).ssh, "…");
 });
 
 test("every comparison key exists in the dictionary", () => {

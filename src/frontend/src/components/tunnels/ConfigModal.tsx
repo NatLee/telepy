@@ -15,7 +15,6 @@ import { Modal } from "@/components/ui/Modal";
 import { Callout } from "@/components/ui/callout";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/section";
-import { Segmented } from "@/components/ui/segmented";
 import { MiniCommand } from "@/components/cheatsheet/CommandView";
 import { ConfigRouteMap, type ConfigPart } from "@/components/sshconfig/ConfigRouteMap";
 import { SshConfigInstall } from "@/components/sshconfig/SshConfigInstall";
@@ -46,11 +45,9 @@ type ConfigStep = "add" | "access" | "connect";
 export function ConfigModal({ isOpen, onClose, tunnelId, onBulk, tunnel }: ConfigModalProps) {
     const { t, tn } = useI18n();
     const {
-        state: { data, loading, targetUsers, selectedIds, serverStanza, deviceStanzas, deviceKeys, transport },
-        actions: { toggleUser, selectAllUsers, handleTransportChange, savePrefix }
+        state: { data, loading, targetUsers, selectedIds, serverStanza, deviceStanzas, deviceKeys },
+        actions: { toggleUser, selectAllUsers, savePrefix }
     } = useConfigModal(isOpen, tunnelId);
-    // SSH over WebSocket：筆電先存小程式，伺服器區塊的 ProxyCommand 用它。/ The carrier the server stanza's ProxyCommand runs.
-    const wsClient = data && data.transport !== "ssh" && data.ws_client_url ? { url: data.ws_client_url, path: data.ws_client_path, wsUrl: data.ws_url } : null;
     const [active, setActive] = useState<ConfigPart | null>(null);
     const [transportInfo, setTransportInfo] = useState(false);
     // Telepy 的主機金鑰（伺服器區塊釘住它）。/ Telepy's host key, pinned by the server stanza.
@@ -150,18 +147,7 @@ export function ConfigModal({ isOpen, onClose, tunnelId, onBulk, tunnel }: Confi
                         </ToolbarField>
                     )}
                     <ToolbarField label={t("config.transportLabel")} info={{ label: t("config.ti.open"), onClick: () => setTransportInfo(true) }}>
-                        <Segmented
-                            size="sm"
-                            fullWidth
-                            aria-label={t("config.transportLabel")}
-                            value={transport}
-                            onChange={handleTransportChange}
-                            options={[
-                                { value: "ssh", label: t("config.transportSsh") },
-                                { value: "auto", label: t("config.transportAuto") },
-                                { value: "websocket", label: t("config.transportWeb") },
-                            ]}
-                        />
+                        <p className="py-1 text-sm text-foreground/85">{t("config.transportAuto")}</p>
                     </ToolbarField>
                 </div>
     );
@@ -181,7 +167,7 @@ export function ConfigModal({ isOpen, onClose, tunnelId, onBulk, tunnel }: Confi
     );
     const installer = data && (
         <>
-            <SshConfigInstall serverStanza={serverStanza} deviceStanzas={deviceStanzas} knownHosts={knownHosts} wsClient={wsClient} legacyAlias={data.server.legacy_alias} aliasPrefix={{ value: data.alias_prefix ?? "", example: withoutPrefix(hosts[0]?.alias, data.alias_prefix ?? ""), onSave: savePrefix }} active={active} onActive={setActive} />
+            <SshConfigInstall serverStanza={serverStanza} deviceStanzas={deviceStanzas} knownHosts={knownHosts} carrierUrl={data.carrier_url} legacyAlias={data.server.legacy_alias} aliasPrefix={{ value: data.alias_prefix ?? "", example: withoutPrefix(hosts[0]?.alias, data.alias_prefix ?? ""), onSave: savePrefix }} active={active} onActive={setActive} />
             {onBulk && (
                 <p className="text-xs text-muted-foreground">
                     {t("config.bulk.fromSingle")}{" "}
@@ -329,8 +315,6 @@ export function ConfigModal({ isOpen, onClose, tunnelId, onBulk, tunnel }: Confi
             <TransportInfoDialog
                 isOpen={transportInfo}
                 onClose={() => setTransportInfo(false)}
-                choice={transport}
-                onChoose={handleTransportChange}
                 server={data?.server ? { host: data.server.host, port: String(data.server.port) } : null}
                 wsUrl={data?.ws_url ?? null}
                 devices={[{ online: online ?? tunnel?.way_in?.live ?? tunnel?.endpoint?.live ?? null, transport: liveTransport(tunnel) }]}

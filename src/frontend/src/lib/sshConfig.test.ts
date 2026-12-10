@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLIENT_CONFIG_KEYWORDS, hasInclude, INCLUDE_BLOCK, installCommand, markedBlocks, parseServerStanzas, parseStanzas, removeCommand, stanzaText, trustedStanza, type ConfigShell, type ConfigStanza } from "./sshConfig.ts";
+import { adaptForShell, CARRIER_TARGETS, carrierCommand, carrierFor, CLIENT_CONFIG_KEYWORDS, hasInclude, INCLUDE_BLOCK, installCommand, LAPTOP_CARRIER, markedBlocks, parseServerStanzas, parseStanzas, removeCommand, stanzaText, trustedStanza, type ConfigShell, type ConfigStanza } from "./sshConfig.ts";
 
 // 伺服器區塊叫 telepy-<網域>-<port>（= 它的 HostKeyAlias）。/ The server stanza is telepy-<domain>-<port> (= its HostKeyAlias).
 const ME = "telepy-telepy.example-24242";
@@ -410,4 +410,74 @@ test("only stanzas the backend could have generated are installed", () => {
     assert.deepEqual(aliases(extra, ["telepy-t.example-24242", "box"]), ["telepy-t.example-24242", "box"]);
     assert.equal(trustedStanza({ alias: "box", options: [] }), true);
     assert.equal(trustedStanza({ alias: "", options: [] }), false);
+});
+
+// ---------------------------------------------------------------- 筆電的 telepy-carrier / the laptop's telepy-carrier
+
+test("the laptop's carrier targets are the backend's list", () => {
+    // 一份表、兩邊用：後端 `carriers::TARGETS` 是來源。/ One table on both sides: the backend's `carriers::TARGETS` is the source.
+    const rust = readFileSync(new URL("../../../backend-api/src/carriers.rs", import.meta.url), "utf8");
+    const theirs = [...rust.matchAll(/Target \{ name: "([^"]+)", os: "([^"]+)", machines: &\[([^\]]*)\] \}/g)].map((m) => ({ name: m[1], os: m[2], machines: [...m[3].matchAll(/"([^"]+)"/g)].map((x) => x[1]) }));
+    assert.ok(theirs.length >= 6, "parsed the Rust table");
+    assert.deepEqual(CARRIER_TARGETS, theirs);
+});
+
+const carrierServer = (tcp = "telepy.example:24242"): ConfigStanza => ({ alias: ME, options: [{ key: "HostName", value: "telepy.example" }, { key: "HostKeyAlias", value: ME }, { key: "ProxyCommand", value: `${LAPTOP_CARRIER} --tcp ${tcp} wss://telepy.example/ws/gateway/` }] });
+
+test("the carrier is fetched only when the server block runs it, and Windows names it its own way", () => {
+    assert.deepEqual(carrierFor(carrierServer(), "https://telepy.example/api/join/carrier"), { url: "https://telepy.example/api/join/carrier" });
+    assert.equal(carrierFor(server("telepy.example"), "https://telepy.example/api/join/carrier"), null, "the SSH port only: nothing to fetch");
+    assert.equal(carrierFor(carrierServer(), null), null);
+    const win = adaptForShell([carrierServer(), device("pi")], "powershell");
+    assert.equal(win[0].options[2].value, "%d/.ssh/telepy-carrier.exe --tcp telepy.example:24242 wss://telepy.example/ws/gateway/");
+    assert.equal(win[1].options[1].value, `ssh -W %h:%p ${ME}`, "device blocks are untouched");
+    const ps = carrierCommand("powershell", { url: "https://t/api/join/carrier" }).join("\n");
+    assert.match(ps, /https:\/\/t\/api\/join\/carrier\/x86_64-pc-windows-msvc/);
+    const cmd = installCommand("powershell", [carrierServer(), device("pi")], null, { url: "https://t/api/join/carrier" });
+    assert.match(cmd, /\nif \(Test-Path \$car\) \{\n/, "nothing is written without the carrier");
+    assert.ok(cmd.trimEnd().endsWith("}"), cmd);
+});
+
+/** 假的「伺服器」：每個 target 一個會回 `--version` 的小腳本，用 file:// 給 curl。/ A fake server: one script per target, over file://. */
+function fakeCarriers(): string {
+    const dir = mkdtempSync(join(tmpdir(), "telepy-carriers-"));
+    for (const t of CARRIER_TARGETS) writeFileSync(join(dir, t.name), '#!/bin/sh\n[ "$1" = --version ] && echo "telepy-carrier 9.9.9"\n', { mode: 0o755 });
+    return `file://${dir}`;
+}
+
+test("posix: the command fetches this computer's carrier, checks it runs, then writes the config", () => {
+    const h = fakeHome("Host github.com\n    User git\n");
+    const url = fakeCarriers();
+    const r = spawnSync("/bin/sh", ["-c", installCommand("posix", [carrierServer(), device("pi")], KEYS, carrierFor(carrierServer(), url))], { env: { ...process.env, HOME: h.home }, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    const bin = join(h.home, ".ssh", "telepy-carrier");
+    assert.ok(statSync(bin).mode & 0o100, "executable");
+    assert.ok(!existsSync(bin + ".new"));
+    assert.deepEqual(hosts(h.flat()), [ME, "pi", "github.com"]);
+    assert.match(h.conf(), /ProxyCommand ~\/\.ssh\/telepy-carrier --tcp telepy\.example:24242 wss:/);
+});
+
+test("posix: without a carrier the config is left exactly as it was", () => {
+    const before = "Host github.com\n    User git\n";
+    const h = fakeHome(before);
+    const empty = `file://${mkdtempSync(join(tmpdir(), "telepy-no-carriers-"))}`;
+    const r = spawnSync("/bin/sh", ["-c", installCommand("posix", [carrierServer(), device("pi")], KEYS, { url: empty })], { env: { ...process.env, HOME: h.home }, encoding: "utf8" });
+    assert.match(r.stderr, /couldn't get telepy-carrier/);
+    assert.equal(h.config(), before);
+    assert.equal(h.conf(), "", "telepy.conf isn't even created");
+    assert.equal(h.knownHosts(), "", "known_hosts waits for the carrier too");
+    assert.ok(!existsSync(join(h.home, ".ssh", "telepy-carrier")) && !existsSync(join(h.home, ".ssh", "telepy-carrier.new")));
+});
+
+test("powershell: without a carrier the config is left exactly as it was, and the script still parses", { skip: !PWSH ? "set PWSH to run" : false }, () => {
+    // pwsh 不收 file://，也跑不了 Windows 的 .exe：這裡驗證拿不到時什麼都不寫（包在 if 裡的 here-string 也要解析得過）。
+    // pwsh refuses file:// and can't run a Windows .exe: this checks that nothing is written when the fetch fails
+    // (and that the here-strings inside the if block still parse).
+    const before = "Host github.com\n    User git\n";
+    const h = fakeHome(before);
+    const out = runWithStderr("powershell", h, installCommand("powershell", [carrierServer(), device("pi")], KEYS, { url: "http://127.0.0.1:1/api/join/carrier" }, LEGACY));
+    assert.match(out, /couldn't get telepy-carrier/);
+    assert.equal(h.config(), before);
+    assert.equal(h.conf(), "");
+    assert.equal(h.knownHosts(), "", "known_hosts waits for the carrier too");
 });

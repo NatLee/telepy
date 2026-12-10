@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
-import type { LaptopTransport } from "@/lib/transportInfo";
 import { apiFetch } from "@/lib/api";
+import { configPath } from "@/lib/configPath";
 import { useToast } from "@/components/ui/Toast";
 import { TargetUser } from "@/types/tunnel";
 import { useI18n } from "@/lib/i18n";
@@ -23,20 +23,15 @@ export function useConfigModal(isOpen: boolean, tunnelId: number | null) {
     const [loading, setLoading] = useState(false);
     const [targetUsers, setTargetUsers] = useState<TargetUser[]>([]);
     const [selectedIds, setSelectedIds] = useState<number[]>([]);
-    // 筆電怎麼連 Telepy：SSH port，或只開網頁 port 時包進 WebSocket。/ How the laptop reaches Telepy.
-    const [transport, setTransport] = useState<LaptopTransport>("ssh");
     const { showError } = useToast();
     const deviceKeys = useDeviceKeys(isOpen ? tunnelId : null);
 
     /** `ids` = null：第一次，拿帳號清單並決定先勾哪個。/ `ids` = null: the first load, which picks the first account. */
-    const fetchConfig = useCallback(async (ids: number[] | null, via: LaptopTransport) => {
+    const fetchConfig = useCallback(async (ids: number[] | null) => {
         if (!tunnelId) return;
         setLoading(true);
         try {
-            const params = new URLSearchParams();
-            if (ids) params.set("username_ids", ids.join(","));
-            if (via !== "ssh") params.set("transport", via);
-            const res = await apiFetch(`/tunnels/server/config/${tunnelId}${params.size ? `?${params.toString()}` : ""}`);
+            const res = await apiFetch(configPath(tunnelId, { username_ids: ids?.join(",") }));
             if (!res.ok) {
                 showError(t("config.loadFailed"));
                 return;
@@ -50,7 +45,7 @@ export function useConfigModal(isOpen: boolean, tunnelId: number | null) {
                 if (first.length > 0) {
                     // 用選好的帳號再抓一次。/ Fetch again with the picked account.
                     setLoading(false);
-                    fetchConfig(first, via);
+                    fetchConfig(first);
                     return;
                 }
             }
@@ -66,9 +61,8 @@ export function useConfigModal(isOpen: boolean, tunnelId: number | null) {
         if (isOpen && tunnelId) {
             setTargetUsers([]);
             setSelectedIds([]);
-            setTransport("ssh");
             setData(null);
-            fetchConfig(null, "ssh");
+            fetchConfig(null);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isOpen, tunnelId]);
@@ -76,7 +70,7 @@ export function useConfigModal(isOpen: boolean, tunnelId: number | null) {
     const order = useMemo(() => targetUsers.map((u) => u.id), [targetUsers]);
     const choose = (ids: number[]) => {
         setSelectedIds(ids);
-        fetchConfig(ids, transport);
+        fetchConfig(ids);
     };
     const toggleUser = (id: number) => choose(toggleAccount(selectedIds, id, order));
     const selectAllUsers = () => choose(order);
@@ -84,13 +78,8 @@ export function useConfigModal(isOpen: boolean, tunnelId: number | null) {
     /** 存前綴，成功就用新的別名重抓。/ Save the prefix and refetch with the new aliases. */
     const savePrefix = async (prefix: string) => {
         const err = await saveAliasPrefix(prefix, t("config.prefix.saveFailed"));
-        if (!err) await fetchConfig(selectedIds.length ? selectedIds : null, transport);
+        if (!err) await fetchConfig(selectedIds.length ? selectedIds : null);
         return err;
-    };
-
-    const handleTransportChange = (value: LaptopTransport) => {
-        setTransport(value);
-        fetchConfig(selectedIds.length ? selectedIds : null, value);
     };
 
     // 伺服器區塊 = 別名等於後端給的 server.alias，其餘是裝置區塊（每個帳號一個）。
@@ -109,12 +98,10 @@ export function useConfigModal(isOpen: boolean, tunnelId: number | null) {
             serverStanza,
             deviceStanzas,
             deviceKeys,
-            transport,
         },
         actions: {
             toggleUser,
             selectAllUsers,
-            handleTransportChange,
             savePrefix,
         }
     };

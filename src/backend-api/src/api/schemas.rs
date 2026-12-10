@@ -1312,14 +1312,15 @@ pub struct ConfigResponse {
     pub known_hosts: String,
     #[schema(example = "~/.ssh/telepy_known_hosts")]
     pub known_hosts_path: String,
-    /// ssh | websocket (as requested with ?transport=)
+    /// ssh (the default) | auto | websocket, as requested with ?transport=
     pub transport: String,
     /// The gateway's WebSocket address (`wss://host/ws/gateway/`)
     pub ws_url: String,
-    /// Where to download the python3 carrier from (laptops; devices get the prebuilt telepy-carrier from `/api/join/carrier/{target}`)
-    pub ws_client_url: String,
-    #[schema(example = "~/.ssh/telepy-ws.py")]
-    pub ws_client_path: String,
+    /// Where the prebuilt telepy-carrier the server stanza's ProxyCommand runs comes from: add `/<target>` (`aarch64-apple-darwin`, `x86_64-pc-windows-msvc`…)
+    #[schema(example = "https://telepy.example.com/api/join/carrier")]
+    pub carrier_url: String,
+    #[schema(example = "~/.ssh/telepy-carrier")]
+    pub carrier_path: String,
 }
 
 /// `GET /tunnels/server/config`：多台裝置一次。/ Several devices at once.
@@ -1341,12 +1342,12 @@ pub struct BulkConfigResponse {
     pub known_hosts: String,
     #[schema(example = "~/.ssh/telepy_known_hosts")]
     pub known_hosts_path: String,
-    /// ssh | websocket
+    /// ssh (the default) | auto | websocket
     pub transport: String,
     pub ws_url: String,
-    pub ws_client_url: String,
-    #[schema(example = "~/.ssh/telepy-ws.py")]
-    pub ws_client_path: String,
+    pub carrier_url: String,
+    #[schema(example = "~/.ssh/telepy-carrier")]
+    pub carrier_path: String,
 }
 
 #[derive(ToSchema)]

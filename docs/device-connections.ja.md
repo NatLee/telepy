@@ -122,7 +122,7 @@ SSH 用の名前で Web 画面が開けてはいけません。`PUBLIC_URL` が�
 
 #### ノート PC から Web ポートで
 
-ノート PC もこの方法で接続できます。SSH 設定ダイアログの「Telepy への接続方法」で「Web ポートのみ」、または「自動」（`--tcp` が付き、まず SSH ポートを試します）を選びます。`telepy-ws.py` を `~/.ssh/telepy-ws.py` に保存すると、サーバーのブロックに ProxyCommand が 1 行加わります。
+ノート PC も同じ方法で接続し、選ぶものはありません。Web に表示されるインストールコマンド（SSH 設定ダイアログ、コマンドページの設定手順）はどれも、このコンピューター用のビルド済み `telepy-carrier` を `~/.ssh/telepy-carrier` に保存して動くことを確かめてから設定を書きます。サーバーのブロックの ProxyCommand はこれを `--tcp` 付きで実行するので、まず SSH ポートを試し、応答がなければ Web ポートを使います。python3 は要りません。キャリアを取得できなければ、コマンドは設定ファイルに触れません。telepy CLI の `config install` も同じものを書き、運び役は `telepy` 自身です。
 
 `telepy ssh / scp / sftp` はこのヘルパーを使わず、既定で Web ポートを通ります（[cli.ja.md](./cli.ja.md) を参照）。
 

@@ -9,7 +9,6 @@ import type { SpotState } from "./flow.ts";
 import type { TranslationKey } from "../locales/en.ts";
 
 /** 你的電腦到 Telepy 的方式（auto = SSH port 優先，不通走網頁 port）。/ How your computer reaches Telepy (auto = the SSH port first). */
-export type LaptopTransport = "ssh" | "auto" | "websocket";
 
 /** gateway 看到的裝置連線方式（連著時才有）。/ How the device's tunnel reached the gateway (only while connected). */
 export type DeviceTransport = "tcp" | "websocket" | null | undefined;
@@ -62,12 +61,13 @@ export function deviceLinkText(c: DeviceCounts): { key: TranslationKey; count: n
     return parts.filter((p) => p.count > 0);
 }
 
-/** 你的電腦連到哪裡（圖上與卡片上顯示的位址）。/ Where your computer connects (shown on the diagram and the cards). */
-export function laptopAddress(choice: LaptopTransport, server: { host: string; port: string } | null, wsUrl: string | null): string {
-    if (choice === "websocket") return wsUrl || "wss://…/ws/gateway/";
-    const direct = !server ? "…" : server.port ? `${server.host}:${server.port}` : server.host;
-    // 自動：先 SSH 的 port，不通才網頁的 port。/ Automatic: the SSH port, else the web port.
-    return choice === "auto" ? `${direct} | ${wsUrl || "wss://…/ws/gateway/"}` : direct;
+/**
+ * 你的電腦連到哪裡：先試的 SSH port，與它不回應時的網頁 port（圖上與兩張卡片上顯示的位址）。
+ * Where your computer connects: the SSH port tried first, and the web port when it doesn't answer (shown on the
+ * diagram and the two cards).
+ */
+export function laptopAddresses(server: { host: string; port: string } | null, wsUrl: string | null): { ssh: string; web: string } {
+    return { ssh: !server ? "…" : server.port ? `${server.host}:${server.port}` : server.host, web: wsUrl || "wss://…/ws/gateway/" };
 }
 
 /** 兩條連線的對照表：①（你的，這裡設定）vs ②（裝置的通道，建立通道時設定）。/ Your connection vs the device's tunnel. */

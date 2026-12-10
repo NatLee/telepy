@@ -52,6 +52,7 @@ import { followsWindow, pixelRatioFor } from "@/lib/desktopDisplay";
 import { useStoredChoice } from "@/hooks/useStoredChoice";
 import { useDesktopClipboard } from "@/hooks/useDesktopClipboard";
 import { primeAudio } from "@/lib/soundTap";
+import { configPath } from "@/lib/configPath";
 
 export interface DesktopForm {
     account: string;
@@ -602,14 +603,14 @@ export function useDesktopPage() {
         let cancelled = false;
         (async () => {
             try {
-                const res = await apiFetch(`/tunnels/server/config/${tunnelId}`);
+                const res = await apiFetch(configPath(tunnelId));
                 if (!res.ok) return;
                 let data = await readJson<TunnelConfigData>(res);
                 if (!data) return;
                 const users = data.usernames ?? [];
                 if (users.length > 1) {
                     const one = users.find((u) => u.username === form.account) ?? users[0];
-                    const r2 = await apiFetch(`/tunnels/server/config/${tunnelId}?username_id=${one.id}`);
+                    const r2 = await apiFetch(configPath(tunnelId, { username_id: one.id }));
                     if (r2.ok) data = (await readJson<TunnelConfigData>(r2)) ?? data;
                 }
                 if (!cancelled) setConfig(data);

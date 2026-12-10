@@ -18,7 +18,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { MiniCommand } from "@/components/cheatsheet/CommandView";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
-import { adaptForShell, compactMarked, guessShell, installCommand, markedBlocks, openEditorCommand, parseStanzas, removeCommand, INCLUDED_FILE, INCLUDED_PATH, KNOWN_HOSTS_PATH, type ConfigShell, type ConfigStanza, type WsClient } from "@/lib/sshConfig";
+import { adaptForShell, compactMarked, guessShell, installCommand, markedBlocks, openEditorCommand, parseStanzas, removeCommand, INCLUDED_FILE, INCLUDED_PATH, KNOWN_HOSTS_PATH, type ConfigShell, type ConfigStanza, carrierCommand, carrierFor, LAPTOP_CARRIER } from "@/lib/sshConfig";
 import { useStoredChoice } from "@/hooks/useStoredChoice";
 import { TidyInfoDialog } from "./TidyInfoDialog";
 import { ConfigStanzaCard } from "./ConfigStanzaCard";
@@ -60,8 +60,11 @@ interface Props {
     deviceStanzas: ConfigStanza[];
     /** 後端給的 known_hosts 行（Telepy 的主機金鑰）；沒有就不釘。/ The backend's known_hosts lines (Telepy's host key); none = not pinned. */
     knownHosts?: string | null;
-    /** SSH over WebSocket：伺服器區塊的 ProxyCommand 要用的小程式。/ The carrier the server stanza's ProxyCommand runs. */
-    wsClient?: WsClient | null;
+    /**
+     * telepy-carrier 從哪下載（後端的 `carrier_url`）。伺服器區塊的 ProxyCommand 用到它時，指令先下載它。
+     * Where telepy-carrier comes from (the backend's `carrier_url`); fetched first when the server stanza runs it.
+     */
+    carrierUrl?: string | null;
     /** 舊版共用的伺服器別名（後端的 `server.legacy_alias`）：確定是這台、沒人用時清掉。/ The old shared alias, cleaned up when safe. */
     legacyAlias?: string | null;
     /** 這台 Telepy 的裝置別名前綴（同一台電腦有好幾台 Telepy 時）；沒給就不顯示。/ This server's device alias prefix. */
@@ -76,7 +79,7 @@ interface Props {
     bulk?: boolean;
 }
 
-export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, wsClient, legacyAlias, aliasPrefix, active, onActive, bulk = false }: Props) {
+export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, carrierUrl, legacyAlias, aliasPrefix, active, onActive, bulk = false }: Props) {
     const { t, tn } = useI18n();
     // 只在對話框打開後才掛載，直接讀 localStorage 不會有 hydration 不一致。/ Mounted only inside an open dialog.
     const [shell, setShellState] = useState<ConfigShell>(readShell);
@@ -106,7 +109,8 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, wsCl
     const lineCount = (text: string) => text.replace(/\n$/, "").split("\n").length;
     const shorter = bulk && compactText !== plainText;
     const compact = bulk && layout === "compact" && shorter;
-    const command = installCommand(shell, all, knownHosts, wsClient, legacy, { compact, server, blocks: compact ? compactText : undefined });
+    const carrier = carrierFor(serverStanza, carrierUrl);
+    const command = installCommand(shell, all, knownHosts, carrier, legacy, { compact, server, blocks: compact ? compactText : undefined });
     // 卡片照目前選的作業系統顯示（Windows 的 ProxyCommand 寫法不同）。/ Cards follow the chosen OS (Windows ProxyCommand differs).
     const shownServer = serverStanza ? adaptForShell([serverStanza], shell)[0] : null;
     const code = (s: string) => <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.85em] text-foreground">{s}</code>;
@@ -254,7 +258,7 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, wsCl
                     )}
                     <ul className="space-y-1 text-xs text-muted-foreground">
                         {[
-                            ...(wsClient ? [tn("config.cmd.wsClient", { path: code(shell === "posix" ? wsClient.path : "%USERPROFILE%\\.ssh\\telepy-ws.py") })] : []),
+                            ...(carrier ? [tn("config.cmd.carrier", { path: code(shell === "posix" ? LAPTOP_CARRIER : "%USERPROFILE%\\.ssh\\telepy-carrier.exe") })] : []),
                             ...(knownHosts?.trim() ? [tn("config.cmd.knownHosts", { path: code(KNOWN_HOSTS_PATH) })] : []),
                             tn("config.cmd.include", { conf: code(shell === "posix" ? INCLUDED_PATH : INCLUDED_FILE), line: code(`Include ${INCLUDED_FILE}`), config: code(shell === "posix" ? "~/.ssh/config" : "config") }),
                             tn("config.cmd.backup", { path: code(shell === "posix" ? "~/.ssh/config.bak" : "config.bak"), conf: code(shell === "posix" ? `${INCLUDED_PATH}.bak` : `${INCLUDED_FILE}.bak`) }),
@@ -305,10 +309,10 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, wsCl
                             <CodeBlock language="text" value={knownHosts.trim() + "\n"} />
                         </div>
                     )}
-                    {wsClient && (
+                    {carrier && (
                         <div className="space-y-1.5 text-muted-foreground">
-                            <p><span className="text-foreground">{knownHosts?.trim() ? "5." : "4."}</span> {tn("config.manual.wsClient", { path: code(wsClient.path) })}</p>
-                            <MiniCommand command={shell === "posix" ? `curl -fsSL '${wsClient.url}' -o ${wsClient.path} && chmod 700 ${wsClient.path}` : `Invoke-WebRequest -UseBasicParsing '${wsClient.url}' -OutFile "$HOME\\.ssh\\telepy-ws.py"`} />
+                            <p><span className="text-foreground">{knownHosts?.trim() ? "5." : "4."}</span> {tn("config.manual.carrier", { path: code(shell === "posix" ? LAPTOP_CARRIER : "%USERPROFILE%\\.ssh\\telepy-carrier.exe") })}</p>
+                            <CodeBlock language={shell === "posix" ? "bash" : "powershell"} value={carrierCommand(shell, carrier).join("\n") + "\n"} />
                         </div>
                     )}
                 </>
