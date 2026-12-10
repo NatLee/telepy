@@ -1,9 +1,10 @@
-//! 每台伺服器的偏好設定（`<設定目錄>/prefs.json`）：「網頁 port 連不到時要不要退回 SSH 的 port」，以及「不用幫我把
-//! 金鑰放上這台裝置的清單」的回答（金鑰可能是用別的方式加的；說過不用就不再問）。
-//! 退回去 Telepy 就看不到這台電腦真正的位址，所以預設先問（`ask`），使用者可以改成一律退回（`always`）或從不（`never`）。
-//! Per-server preferences (`<config dir>/prefs.json`): whether to fall back to the SSH port when the web port can't be
-//! reached, and the "don't put my key on this device's list" answers (the key may have been added another way; once
-//! declined, not asked again). Falling back hides this computer's real address from Telepy, so the default asks first.
+//! 每台伺服器的偏好設定（`<設定目錄>/prefs.json`）：「不用幫我把金鑰放上這台裝置的清單」的回答（金鑰可能是用別的
+//! 方式加的；說過不用就不再問），以及以前 `telepy config fallback` 存的選擇——現在只有舊版寫的 `_carrier` 行還讀它
+//! （`never` = 不改走 SSH 的 port，見 `carrier::may_fall_back`），沒有指令再寫它。
+//! Per-server preferences (`<config dir>/prefs.json`): the "don't put my key on this device's list" answers (the key
+//! may have been added another way; once declined, not asked again), and what `telepy config fallback` used to save —
+//! now read only by `_carrier` lines older versions wrote (`never` = keep off the SSH port, see
+//! `carrier::may_fall_back`); no command writes it any more.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -104,6 +105,7 @@ struct ServerPrefs {
 }
 
 impl ServerPrefs {
+    #[cfg(test)]
     fn is_empty(&self) -> bool {
         self.ssh_fallback.is_none() && self.key_offer_declined.is_empty()
     }
@@ -127,7 +129,9 @@ pub fn fallback(server: &str) -> Fallback {
     load().servers.get(&key(server)).and_then(|p| p.ssh_fallback.as_deref()).and_then(Fallback::parse).unwrap_or_default()
 }
 
-/// 存下這台伺服器的設定（`ask` = 刪掉，回到預設）。/ Save it for this server (`ask` = remove, back to the default).
+/// 存下這台伺服器的設定（`ask` = 刪掉，回到預設）。只剩測試用：沒有指令再寫它。
+/// Save it for this server (`ask` = remove, back to the default). Tests only: no command writes it any more.
+#[cfg(test)]
 pub fn set_fallback(server: &str, f: Fallback) -> Result<()> {
     let mut p = load();
     let k = key(server);

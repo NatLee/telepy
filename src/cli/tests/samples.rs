@@ -157,7 +157,7 @@ async fn sample_outputs() {
     run(&mut out, "configTidy", h, &["config", "tidy"], &[]).await;
     let _ = std::fs::remove_file(&ssh_config);
     run(&mut out, "configInstall", h, &["config", "install", "--all"], &[]).await;
-    run(&mut out, "configInstallWeb", h, &["config", "install", "--all", "--via", "auto"], &[]).await;
+    run(&mut out, "configInstallWeb", h, &["config", "install", "--all"], &[]).await;
     run(&mut out, "exec", h, &["exec", "office-pi", "--", "uptime"], &[]).await;
     run(&mut out, "execTwo", h, &["exec", "office-pi", "nas-box", "--", "echo", "hello"], &[]).await;
     std::fs::write(h.join("backup.tar.gz"), b"backup").unwrap();
@@ -172,7 +172,6 @@ async fn sample_outputs() {
     run(&mut out, "zLanShow", h, &["lan", "show", "office-pi", "nas"], &[]).await;
     run(&mut out, "zKeysCheck", h, &["keys", "check", "office-pi@pi"], &[]).await;
     run(&mut out, "zKeysLs", h, &["keys", "ls"], &[]).await;
-    run(&mut out, "zConfigFallback", h, &["config", "fallback"], &[]).await;
     run(&mut out, "zVpnCheck", h, &["vpn", "office-pi@pi", "10.99.0.0/24", "--check", "-i", &key], &[]).await;
     run(&mut out, "zSessions", h, &["sessions"], &[]).await;
     run(&mut out, "zStatusMissing", h, &["status", "nope"], &[]).await;
@@ -372,8 +371,7 @@ async fn sample_outputs_of_the_rest() {
     let key = dot.join("id_ed25519");
     let key = key.to_str().unwrap();
     run(&mut out, "sshAccount", h, &["ssh", "office-pi@pi", "-i", key, "--ssh-opt", "-o BatchMode=yes", "--", "uname", "-a"], &[]).await;
-    run(&mut out, "sshVia", h, &["config", "fallback", "always"], &[]).await;
-    run(&mut out, "zConfigFallbackAsk", h, &["config", "fallback", "ask"], &[]).await;
+    run(&mut out, "sshVia", h, &["config", "install", "--all", "--via", "web"], &[]).await;
     run(&mut out, "vpnAdmin", h, &["config", "vpn-admin"], &[]).await;
 
     // ---- 依標籤 / 群組執行，CI 的兩種。/ exec by label / group, and the two CI forms.

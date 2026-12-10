@@ -315,28 +315,35 @@ telepy keys check box@pi --yes             # ……並把你的金鑰放上 box 
 
 ### 網頁連接埠還是 SSH 連接埠
 
-`telepy ssh`、`scp`、`sftp` 預設經由 Telepy 的**網頁連接埠**連線。`telepy` 自己就是通往 Telepy 那一段的 ProxyCommand，把 SSH 包在 WebSocket 裡傳送（`/ws/gateway/`，不需要 python3）。
+`telepy ssh`、`scp`、`sftp`、`rsync`、`forward`、`vpn`，以及 `telepy config install` 寫的區塊，都先走 Telepy 的 **SSH 連接埠**，連不上才改走**網頁連接埠**。沒有東西要選，也沒有問題要回答：在家就是一般的 ssh，到了只放行 HTTPS 的網路，同一條 SSH 就包進 WebSocket（`/ws/gateway/`）走。那一段的 ProxyCommand 就是 `telepy` 自己，不需要 python3。
 
-裡面的 SSH 完全一樣：你的金鑰、釘選的主機金鑰、裝置自己的 sshd。差別在於 Telepy 這樣才記得到你真正的位址，而 SSH 連接埠前面的東西（OrbStack 或 Docker 的連接埠轉發、NAT）常常會把它藏起來。
+不管走哪邊，裡面的 SSH 都一樣：你的金鑰、釘選的主機金鑰、裝置自己的 sshd。改走網頁連接埠時，stderr 會留一行說明原因。接下來 30 分鐘會先試網頁連接埠，不必每次都等 SSH 連接埠逾時（大約 6 秒），之後再輪回 SSH 連接埠先試。已經走在網頁連接埠上的連線，不會因為 SSH 連接埠恢復就被切斷，編輯器存檔存到一半不會斷線。
 
-SSH 那一段每 30 秒送一次 keepalive，所以網頁連接埠前面的代理（CDN、負載平衡器）不會把閒置的連線切掉。
+`telepy doctor` 會列出裝的是哪一種，以及現在實際走哪個連接埠：
+
+```text
+✓ telepy ssh      on its SSH port, and through its web port when that
+                  doesn't answer (carried by telepy)
+✓ ssh config      on its SSH port, and through its web port when that
+                  doesn't answer (carried by telepy) (~/.ssh/telepy.conf)
+✓ right now       the SSH port telepy.example.com:24242 (the web port only
+                  when it doesn't answer)
+```
+
+走網頁連接埠時，SSH 那一段每 30 秒送一次 keepalive，所以前面的代理（CDN、負載平衡器）不會把閒置的連線切掉。
 
 走網頁連接埠時（還有對 HTTP 代理送 CONNECT 時），`telepy` 帶的是一般桌面 Chrome 的 User-Agent，只看這個標頭的代理會把它當瀏覽器放行。要換成別的字串，就設 `TELEPY_USER_AGENT`；`%20` 這類寫法會先解開。TLS 握手仍是 `telepy` 自己的，會比對指紋的服務還是看得出來。
 
+想固定只走一個連接埠（你知道哪個網路只通哪一個，或想刻意試另一個）：
+
 ```sh
-telepy ssh box --via ssh                   # 不走網頁連接埠，直接連 Telepy 的 SSH 連接埠
-telepy config fallback always              # 這台伺服器：網頁連接埠連不上時，不必問就改走 SSH 連接埠
+telepy ssh box --via ssh                   # 只走 Telepy 的 SSH 連接埠
+telepy ssh box --via web                   # 只走網頁連接埠
 ```
 
-網頁連接埠連不上時，`telepy` 一定要先得到你的同意，才會改走 SSH 連接埠：
+`TELEPY_SSH_VIA` 對每個指令都有一樣的效果。指定了一個連接埠，連不上時 telepy 就說明原因並結束，不會去試另一個。走 SSH 連接埠時，Telepy 記到的可能是擋在前面那層的位址（OrbStack 或 Docker 的連接埠轉發、NAT），不是你的；想讓登入紀錄記到你真正的位址，就用 `--via web`。
 
-| `--fallback` / `telepy config fallback` | 會怎樣 |
-| --- | --- |
-| `ask`（預設） | 在終端機問你：**y** 這次可以、**a** 這台伺服器以後都可以（會記下來）、**N** 不要。沒有終端機時（CI、腳本）不會改走，並告訴你怎麼允許。 |
-| `always` | 改走 SSH 連接埠，並在 stderr 說一聲。 |
-| `never` | 直接失敗並說明原因。 |
-
-這個選擇依伺服器存在 `<config dir>/prefs.json`，`telepy config fallback` 不帶值就會顯示目前的設定。`--fallback` 或 `TELEPY_SSH_FALLBACK` 只覆寫這一次執行。`--via ssh` 或 `TELEPY_SSH_VIA=ssh` 則完全不走網頁連接埠。`--via auto` 把順序反過來：先走 SSH 連接埠，連不上就不問、直接改走網頁連接埠。`telepy doctor` 兩者都會顯示。
+舊版在改走 SSH 連接埠之前會先問你（`--fallback`、`telepy config fallback`）。這個問題已經拿掉了：旗標還收，但不做任何事；舊版寫的區塊照樣能用，也不會再問。
 
 ### 你的 `~/.ssh/config`
 
@@ -372,14 +379,14 @@ telepy config tidy --check                 # 只回報；還能更精簡或有�
 在編輯器裡做遠端開發，底下就是一般的 ssh。VS Code 的 **Remote - SSH** 和 VSCodium 的 **Open Remote - SSH**（在 Open VSX 上）都會讀 `~/.ssh/config`、列出裡面每個 `Host`，所以跑過 `config install` 之後，裝置就已經在清單裡了。選一台，編輯器會像對待任何一台機器一樣，在裝置上裝好它的 server；中間隔著 Telepy 這件事，它完全不必知道。
 
 ```sh
-telepy config install --all                # 經 Telepy 的 SSH port（預設，跟以前一樣）
-telepy config install --all --via auto     # 先走 SSH port，連不上才走網頁 port（不需要 python3）
-telepy config install --all --via web      # 網頁 port 優先
+telepy config install --all                # 先走 SSH 連接埠，連不上才走網頁連接埠（不需要 python3）
+telepy config install --all --via web      # 只走網頁連接埠
+telepy config install --all --via ssh      # 只走 SSH 連接埠
 ```
 
-`--via auto` 適合在不同網路之間跑來跑去的筆電：在家就跟一般 ssh 一樣走 SSH port，到了只放行 HTTPS 的網路就不問、直接改走網頁 port，並在編輯器的 log 留一行說明原因。退回過一次之後，接下來 30 分鐘會先試網頁 port，不必每次都等 SSH port 逾時（大約 6 秒）。
+預設很適合在不同網路之間跑來跑去的筆電：在家就跟一般 ssh 一樣走 SSH 連接埠，到了只放行 HTTPS 的網路就不問、直接改走網頁連接埠，並在編輯器的 log 留一行說明原因。編輯器從來不必回答任何問題，這點很重要，因為它根本沒有終端機可以讓你回答。
 
-`--via web` 是給只放行 HTTPS 的網路用的。這時連 Telepy 的那個區塊會執行 `telepy _carrier`，跟 `telepy ssh` 用的是同一個載體。PATH 上找得到的就是這個 telepy 時，只寫 `telepy` 這個名字，同一份設定檔就能在好幾台電腦上共用。編輯器沒有終端機可以問你，所以網頁 port 連不到時，以當下 `telepy config fallback` 的設定為準：`always` 改走 SSH port，`ask` 和 `never` 都會拒絕連線。想寫死一個選擇就加 `--fallback`。之後不帶 `--via web` 再跑一次 `config install`，就回到 SSH port。
+連 Telepy 的那個區塊執行的是 `telepy _carrier`，跟 `telepy ssh` 用同一個載體。PATH 上找得到的就是這個 telepy 時，只寫 `telepy` 這個名字，同一份設定檔就能在好幾台電腦上共用。再跑一次 `config install` 會換掉這些區塊，舊版寫的區塊也會順便更新成現在的寫法。
 
 裝置那邊要跑得動編輯器的 server：glibc 的 Linux（x64、arm64、armhf）、macOS 或 Windows。OpenWrt 這類 musl 系統的路由器通常不行，不過 `telepy ssh` 和網頁終端機在那裡照樣能用。裝置連不到外網時，可以讓電腦先下載 server 再傳過去（VS Code 的 `remote.SSH.localServerDownload`）。
 
@@ -589,16 +596,15 @@ telepy browse close "$ID"
 | `telepy admin users` | 管理員用：所有帳號（`--pending`：等待核准的申請，`--json`）；`create <名稱>`（`--email`、`--admin`、`--role`、`--group`、`--google`、`--temporary-password`、`--expires`）、`reset-password <名稱>`（`--temporary`、`--keep-sign-ins`）、`approve <名稱>`、`decline <名稱>`（`--reason`）。只限 `telepy login`，每個變更都要代碼 | — |
 | `telepy ls` | 列出通道與健康狀態、延遲、帳號、標籤和群組；`--label`、`--group`、`--online`、`--json` | `tunnels:read` |
 | `telepy status <tunnel>` | 單一通道：健康狀態、對外 IP 與內網位址、上線時間、裝置資訊與警告 | `tunnels:read` |
-| `telepy ssh <target>` | SSH 進裝置；`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`、`--fallback`，`--` 後面接指令 | `tunnels:read` + 你的 SSH 金鑰 |
+| `telepy ssh <target>` | SSH 進裝置；`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`，`--` 後面接指令 | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy scp [-r] <from>… <to>` | 用 scp 複製；遠端寫成 `<tunnel>[@account]:<path>` | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy sftp <target>` | 對裝置開 sftp | `tunnels:read` + 你的 SSH 金鑰 |
-| `telepy rsync [rsync 選項…] <from>… <to>` | 用同一個 ssh 跑 rsync 同步；`--identity`、`--ssh-opt`、`--via`、`--fallback` 放在 rsync 的選項前面 | `tunnels:read` + 你的 SSH 金鑰 |
+| `telepy rsync [rsync 選項…] <from>… <to>` | 用同一個 ssh 跑 rsync 同步；`--identity`、`--ssh-opt`、`--via` 放在 rsync 的選項前面 | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy forward <target> <host>[:port]` | 把裝置後面的一個 port 開到這台電腦（`ssh -L`）；`--open`、`--local`、`--https` | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy vpn-service [status\|install\|remove]` | 選用的服務，裝了之後 `telepy vpn` 啟動時不必每次取得管理員權限；`status`（預設）顯示目前裝了什麼、用哪一種 | 不需要 |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | 顯示或選擇這台電腦上 `telepy vpn` 怎麼取得管理員權限（`ask` = 下次執行時再問；`touchid` 只有 macOS） | 不需要 |
 | `telepy vpn <target> [<network>…]` | 直到按 Ctrl+C 前，連得到裝置後面的整個網段（TCP 與 DNS，`--dns-domain` 底下的名稱，可用 `--dns-server` 指定 DNS；加 `--carrier` 連 ping 和 UDP 也通）；沒加 `--carrier` 時裝置上不跑任何東西；斷了會自己重連；需要管理員權限，照你選的方式取得 | `tunnels:read` + 你的 SSH 金鑰 |
-| `telepy config install` | 把 Telepy 的區塊放進 `~/.ssh/telepy.conf`，由 `~/.ssh/config` 最上面引進來；指定通道或 `--all`、`--print`、`--file`、`--via auto`（SSH port 優先，不通才走網頁 port）或 `--via web`、`--fallback` | `tunnels:read` |
-| `telepy config fallback` | 顯示或設定網頁連接埠連不上時怎麼辦：`ask`、`always`、`never` | — |
+| `telepy config install` | 把 Telepy 的區塊放進 `~/.ssh/telepy.conf`，由 `~/.ssh/config` 最上面引進來；指定通道或 `--all`、`--print`、`--file`，`--via ssh` 或 `--via web` 只走一個連接埠 | `tunnels:read` |
 | `telepy config tidy` | 簡化 ssh 設定檔；`--check`、`--wildcards`、`--yes`、`--file`；不需要登入 | — |
 | `telepy exec <targets> -- <command>` | 在一台或多台裝置上執行指令；`--label`、`--group`、`-u`、`--timeout`（預設 60，最多 600）、`--wait-approval`、`--json` | `ssh:exec` |
 | `telepy cp <from> <to>` | 經 SFTP 在裝置（或它後面的機器：`<tunnel>/[login@]<host>:<path>`）與本機之間複製檔案 | `ssh:files` |
@@ -823,8 +829,7 @@ telepy api activity --all --user bob       # 管理員：所有人的，或某�
 | `TELEPY_CONFIG_DIR` | 設定目錄（預設 `$XDG_CONFIG_HOME/telepy` 或 `~/.config/telepy`；Windows 為 `%APPDATA%\telepy`） |
 | `TELEPY_NO_KEYRING=1` | 登入資料存在 `credentials.json`，不用系統的鑰匙圈 |
 | `TELEPY_SSH_DIR` | `ssh` / `scp` / `sftp` 寫設定檔與 known_hosts 的地方（預設 `~/.ssh/telepy`） |
-| `TELEPY_SSH_VIA=ssh` | 直接連 Telepy 的 SSH 連接埠，等同 `--via ssh`（`auto`：先走 SSH 連接埠，不通才走網頁連接埠） |
-| `TELEPY_SSH_FALLBACK` | 這次執行用 `ask`、`always` 或 `never`，等同 `--fallback` |
+| `TELEPY_SSH_VIA` | `auto`（預設：先走 SSH 連接埠，不通才走網頁連接埠）、`ssh` 或 `web`，等同 `--via` |
 | `TELEPY_NO_UPDATE_CHECK=1` | 不做每天一次的新版檢查 |
 | `TELEPY_NO_KEY_CHECK=1` | `ssh` / `scp` / `sftp` / `forward` 之前不檢查金鑰，等同 `--no-check` |
 | `TELEPY_RELEASES_URL` | 發行版頁面的鏡像，給更新檢查與 `telepy update` 用 |
@@ -850,7 +855,7 @@ telepy doctor                              # 伺服器、登入、scope、到期
 - **macOS 不讓你開執行檔**：用瀏覽器下載的檔案會這樣。執行一次 `xattr -d com.apple.quarantine telepy` 就好。
 - **`ssh`、`scp` 或 `sftp` 跑不起來**：它們需要 PATH 裡有系統的 OpenSSH 用戶端。
 - **`Permission denied (publickey)`**：執行 `telepy keys check <tunnel>[@account]`，它會說金鑰被哪一關擋下（Telepy 不認得、過期了、沒放到裝置那個帳號、要 step-up……），加 `--yes` 能修的就修好。`telepy ssh` 本身也會先跑同樣的檢查。網頁上這條通道的 **SSH 設定**對話框也看得到（「確認你的金鑰進得去」）。
-- **網頁連接埠連不上**：在終端機裡，telepy 會先問過你才改走 SSH 連接埠。沒有終端機時不會改走：可以用 `--fallback always`、`TELEPY_SSH_FALLBACK=always` 或 `telepy config fallback always` 允許，或用 `--via ssh` 直接走 SSH 連接埠。
+- **Telepy 的兩個連接埠都連不上**：telepy 會說每一個各回了什麼。只放行 HTTPS 的網路也通得到網頁連接埠，所以兩個都失敗時，通常是伺服器本身停了，或從這裡連不到；`telepy doctor` 會檢查伺服器。用了 `--via ssh` 或 `--via web` 就只會試那一個。
 - **403 `token_scope`**：這個 token 缺少指令需要的 scope（見 [Scope](#scope)）。建立一把有這個 scope 的 token，或加上 `--scope` 重新登入。
 - **403 `token_route`**：這個端點根本不開放給 token：你的帳號、兩步驟驗證和 token 本身，都只能在網頁上管理。
 - **網頁上看得到的通道卻回 404**：這個 token 限定的是別的通道。

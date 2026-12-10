@@ -315,28 +315,35 @@ telepy keys check box@pi --yes             # …そして鍵を box の pi 向�
 
 ### Web ポートか SSH ポートか
 
-`telepy ssh`・`scp`・`sftp` は、デフォルトでは Telepy の **Web ポート**経由で接続します。`telepy` 自身が Telepy へのホップの ProxyCommand になり、SSH を WebSocket の中で運びます（`/ws/gateway/`、python3 は不要）。
+`telepy ssh`、`scp`、`sftp`、`rsync`、`forward`、`vpn`、そして `telepy config install` が書くブロックは、まず Telepy の **SSH ポート**を試し、応答がなければ **Web ポート**を使います。選ぶものも、答える質問もありません。自宅では普通の ssh で、HTTPS しか通らないネットワークでは同じ SSH が WebSocket（`/ws/gateway/`）に載ります。その区間の ProxyCommand は `telepy` 自身なので、python3 は要りません。
 
-中の SSH は同じです。あなたの鍵、固定されたホスト鍵、デバイス自身の sshd を使います。違いは、Telepy があなたの実際のアドレスを記録できるようになることです。SSH ポートの手前にあるもの（OrbStack や Docker のポート転送、NAT）は、これを隠してしまうことがよくあります。
+どちらを通っても中の SSH は同じです。自分の鍵、固定したホスト鍵、デバイス自身の sshd。Web ポートを使ったときは、そのことと理由を stderr に 1 行書きます。その後の 30 分間は Web ポートを先に試すので、接続のたびに SSH ポートのタイムアウト（約 6 秒）を待たずに済み、それが過ぎるとまた SSH ポートが先になります。すでに Web ポートを通っている接続は、SSH ポートが戻っても切りません。エディターが保存の途中で切れることはありません。
 
-SSH のホップは 30 秒ごとにキープアライブを送るので、Web ポートの手前にあるプロキシ（CDN、ロードバランサー）がアイドル中のセッションを閉じることはありません。
+何が設定されていて、いまどちらのポートを使っているかは `telepy doctor` で分かります：
+
+```text
+✓ telepy ssh      on its SSH port, and through its web port when that
+                  doesn't answer (carried by telepy)
+✓ ssh config      on its SSH port, and through its web port when that
+                  doesn't answer (carried by telepy) (~/.ssh/telepy.conf)
+✓ right now       the SSH port telepy.example.com:24242 (the web port only
+                  when it doesn't answer)
+```
+
+Web ポートでは SSH のホップが 30 秒ごとにキープアライブを送るので、手前のプロキシ（CDN、ロードバランサー）がアイドル中のセッションを閉じることはありません。
 
 Web ポートでは（HTTP プロキシへの CONNECT でも）、`telepy` は一般的なデスクトップ版 Chrome の User-Agent を送ります。このヘッダーだけを見るプロキシは、ブラウザーと同じように通します。別の文字列を送るには `TELEPY_USER_AGENT` を設定してください。`%20` などは先にデコードされます。TLS のハンドシェイクは `telepy` 自身のままなので、フィンガープリントを見るサービスには分かります。
 
+ポートを一つに固定するには（どちらが通るか分かっているネットワークや、わざと別のほうを試したいとき）：
+
 ```sh
-telepy ssh box --via ssh                   # Web ポートを使わず、Telepy の SSH ポートに直接つなぐ
-telepy config fallback always              # このサーバー：Web ポートに届かないときは、確認せずに SSH ポートを使う
+telepy ssh box --via ssh                   # Telepy の SSH ポートだけ
+telepy ssh box --via web                   # Web ポートだけ
 ```
 
-Web ポートに届かないとき、`telepy` があなたの同意なしに SSH ポートへ切り替えることはありません。
+`TELEPY_SSH_VIA` はすべてのコマンドに同じ効果があります。ポートを一つに決めると、届かないときはもう一方を試さず、理由を示して終了します。SSH ポートでは、Telepy が記録するのはあなたのアドレスではなく、手前にあるもの（OrbStack や Docker のポート転送、NAT）のアドレスかもしれません。サインイン履歴に実際のアドレスを残したいなら `--via web` を使ってください。
 
-| `--fallback` / `telepy config fallback` | 動作 |
-| --- | --- |
-| `ask`（デフォルト） | ターミナルで尋ねます：**y** 今回だけ、**a** このサーバーでは常に（保存されます）、**N** 使わない。ターミナルがない場合（CI、スクリプト）は切り替えず、許可する方法を表示します。 |
-| `always` | SSH ポートを使い、stderr にその旨を表示します。 |
-| `never` | 理由を表示して失敗します。 |
-
-この選択はサーバーごとに `<config dir>/prefs.json` に保存され、値なしの `telepy config fallback` で確認できます。`--fallback` または `TELEPY_SSH_FALLBACK` は、その 1 回の実行だけ上書きします。`--via ssh` または `TELEPY_SSH_VIA=ssh` は Web ポートをまったく使いません。`--via auto` は順番を逆にし、まず SSH ポート、応答がなければ確認なしに Web ポートを使います。`telepy doctor` は両方を表示します。
+以前のバージョンは、SSH ポートを使う前に確認していました（`--fallback`、`telepy config fallback`）。この確認はなくなりました。フラグは受け付けますが何もしません。以前のバージョンが書いたブロックも、確認なしでそのまま動きます。
 
 ### 自分の `~/.ssh/config`
 
@@ -372,14 +379,14 @@ telepy config tidy --check                 # 報告のみ。もっと簡略に�
 エディターでのリモート開発も、中身は普通の ssh です。VS Code の **Remote - SSH** も VSCodium の **Open Remote - SSH**（Open VSX にあります）も `~/.ssh/config` を読んで、そこにある `Host` を一覧にします。`config install` を済ませておけば、デバイスはもう一覧に並んでいます。選べば、エディターはほかのマシンと同じようにデバイス上へ自分のサーバーを入れます。間に Telepy がいることを、エディターが知る必要はありません。
 
 ```sh
-telepy config install --all                # Telepy の SSH ポート経由（既定。これまでどおり）
-telepy config install --all --via auto     # まず SSH ポート、応答がなければ Web ポート（python3 は不要）
-telepy config install --all --via web      # Web ポートを優先
+telepy config install --all                # まず SSH ポート、応答がなければ Web ポート（python3 は不要）
+telepy config install --all --via web      # Web ポートだけ
+telepy config install --all --via ssh      # SSH ポートだけ
 ```
 
-`--via auto` はネットワークを渡り歩くノートパソコン向けです。自宅では普通の ssh と同じく SSH ポートを使い、HTTPS しか通らないネットワークでは確認なしに Web ポートへ切り替え、理由を 1 行エディターのログに残します。一度切り替えたあとの 30 分間は Web ポートを先に試すので、毎回 SSH ポートのタイムアウト（約 6 秒）を待つことはありません。
+既定はネットワークを渡り歩くノートパソコン向けです。自宅では普通の ssh と同じく SSH ポートを使い、HTTPS しか通らないネットワークでは確認なしに Web ポートへ切り替え、理由を 1 行エディターのログに残します。エディターが何かに答える必要はありません。そもそも答えるための端末がないので、これは大事なところです。
 
-`--via web` は HTTPS しか外に出られないネットワーク向けです。Telepy へつなぐブロックは `telepy _carrier` を実行するようになり、`telepy ssh` と同じ運び役を使います。PATH 上の telepy が実行中のものと同じなら名前の `telepy` だけを書くので、ひとつの設定を複数のコンピューターで使い回せます。エディターには質問できる端末がないため、Web ポートに届かないときはその時点の `telepy config fallback` の設定に従います。`always` なら SSH ポートを使い、`ask` と `never` は接続を断ります。選択を固定したいときは `--fallback` を付けます。`--via web` なしでもう一度 `config install` を実行すれば、SSH ポートに戻ります。
+Telepy へつなぐブロックは `telepy _carrier` を実行し、`telepy ssh` と同じ運び役を使います。PATH 上の telepy が実行中のものと同じなら名前の `telepy` だけを書くので、一つの設定を何台ものコンピューターで使えます。`config install` をもう一度実行するとブロックが置き換わり、以前のバージョンが書いたブロックもいまの書き方になります。
 
 デバイス側はエディターのサーバーを動かせる必要があります。glibc の Linux（x64、arm64、armhf）、macOS、Windows です。OpenWrt など musl 系のルーターはたいてい無理ですが、`telepy ssh` と Web ターミナルはそこでも使えます。インターネットに出られないデバイスには、コンピューター側でサーバーを取ってきて渡せます（VS Code の `remote.SSH.localServerDownload`）。
 
@@ -589,16 +596,15 @@ telepy browse close "$ID"
 | `telepy admin users` | 管理者向け：アカウント一覧（`--pending`：承認待ちの申請、`--json`）、`create <名前>`（`--email`、`--admin`、`--role`、`--group`、`--google`、`--temporary-password`、`--expires`）、`reset-password <名前>`（`--temporary`、`--keep-sign-ins`）、`approve <名前>`、`decline <名前>`（`--reason`）。`telepy login` のみ、変更のたびにコードが必要 | — |
 | `telepy ls` | トンネルとヘルス、遅延、アカウント、ラベル、グループ。`--label`、`--group`、`--online`、`--json` | `tunnels:read` |
 | `telepy status <tunnel>` | 1 つのトンネル：ヘルス、グローバル IP と LAN のアドレス、稼働時間、デバイス情報と警告 | `tunnels:read` |
-| `telepy ssh <target>` | デバイスに SSH。`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`、`--fallback`、`--` のあとにコマンド | `tunnels:read` + 自分の SSH 鍵 |
+| `telepy ssh <target>` | デバイスに SSH。`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`、`--` のあとにコマンド | `tunnels:read` + 自分の SSH 鍵 |
 | `telepy scp [-r] <from>… <to>` | scp でコピー。リモート側は `<tunnel>[@account]:<path>` | `tunnels:read` + 自分の SSH 鍵 |
 | `telepy sftp <target>` | デバイスへの sftp を開く | `tunnels:read` + 自分の SSH 鍵 |
-| `telepy rsync [rsync のオプション…] <from>… <to>` | 同じ ssh で rsync 同期。`--identity`、`--ssh-opt`、`--via`、`--fallback` は rsync のオプションより前に | `tunnels:read` + 自分の SSH 鍵 |
+| `telepy rsync [rsync のオプション…] <from>… <to>` | 同じ ssh で rsync 同期。`--identity`、`--ssh-opt`、`--via` は rsync のオプションより前に | `tunnels:read` + 自分の SSH 鍵 |
 | `telepy forward <target> <host>[:port]` | デバイスの向こうのポートをこのコンピューターに転送（`ssh -L`）。`--open`、`--local`、`--https` | `tunnels:read` + 自分の SSH 鍵 |
 | `telepy vpn-service [status\|install\|remove]` | 任意のサービス。入れておくと `telepy vpn` の開始時に毎回管理者権限を取る必要がありません。`status`（既定）は何が入っていて何を使っているかを表示します | なし |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | このコンピューターで `telepy vpn` が管理者権限をどう取るかを表示・選択します（`ask` = 次回もう一度聞く。`touchid` は macOS のみ） | なし |
 | `telepy vpn <target> [<network>…]` | Ctrl+C までデバイスの向こうのネットワーク全体に届くようにします（TCP と DNS、`--dns-domain` の名前、`--dns-server` で DNS を指定可。`--carrier` で ping と UDP も）。`--carrier` なしならデバイスでは何も実行しません。切れたら自動でつなぎ直します。管理者権限が必要で、選んだ方法で取得します | `tunnels:read` + あなたの SSH 鍵 |
-| `telepy config install` | Telepy のブロックを `~/.ssh/telepy.conf` に入れ、`~/.ssh/config` の先頭から読み込む。トンネル名か `--all`、`--print`、`--file`、`--via auto`（SSH ポート優先、だめなら Web ポート）か `--via web`、`--fallback` | `tunnels:read` |
-| `telepy config fallback` | Web ポートに届かないときの動作を表示・設定：`ask`、`always`、`never` | — |
+| `telepy config install` | Telepy のブロックを `~/.ssh/telepy.conf` に入れ、`~/.ssh/config` の先頭から読み込む。トンネル名か `--all`、`--print`、`--file`、ポートを一つに固定する `--via ssh` か `--via web` | `tunnels:read` |
 | `telepy config tidy` | ssh の設定を簡略化。`--check`、`--wildcards`、`--yes`、`--file`。サインイン不要 | — |
 | `telepy exec <targets> -- <command>` | 1 台以上のデバイスでコマンドを実行。`--label`、`--group`、`-u`、`--timeout`（デフォルト 60、最大 600）、`--wait-approval`、`--json` | `ssh:exec` |
 | `telepy cp <from> <to>` | SFTP でデバイス（またはその奥のマシン：`<tunnel>/[login@]<host>:<path>`）とファイルをやり取り | `ssh:files` |
@@ -823,8 +829,7 @@ telepy api activity --all --user bob       # 管理者：全員分、または�
 | `TELEPY_CONFIG_DIR` | 設定ディレクトリー（デフォルトは `$XDG_CONFIG_HOME/telepy` か `~/.config/telepy`、Windows では `%APPDATA%\telepy`） |
 | `TELEPY_NO_KEYRING=1` | サインイン情報をシステムのキーリングではなく `credentials.json` に保存 |
 | `TELEPY_SSH_DIR` | `ssh` / `scp` / `sftp` が設定と known_hosts を書き込む場所（デフォルト `~/.ssh/telepy`） |
-| `TELEPY_SSH_VIA=ssh` | Telepy の SSH ポートに直接つなぐ。`--via ssh` と同じ（`auto`：まず SSH ポート、だめなら Web ポート） |
-| `TELEPY_SSH_FALLBACK` | その実行での `ask`・`always`・`never`。`--fallback` と同じ |
+| `TELEPY_SSH_VIA` | `auto`（標準：まず SSH ポート、だめなら Web ポート）、`ssh`、`web`。`--via` と同じ |
 | `TELEPY_NO_UPDATE_CHECK=1` | 1 日 1 回の新しいリリースの確認をしない |
 | `TELEPY_NO_KEY_CHECK=1` | `ssh` / `scp` / `sftp` / `forward` の前に鍵を確認しない。`--no-check` と同じ |
 | `TELEPY_RELEASES_URL` | リリースページのミラー。更新の確認と `telepy update` で使う |
@@ -850,7 +855,7 @@ telepy doctor                              # サーバー、サインイン、�
 - **macOS がバイナリーを開かせてくれない**：ブラウザーでダウンロードするとこうなります。`xattr -d com.apple.quarantine telepy` を一度実行してください。
 - **`ssh`・`scp`・`sftp` が起動しない**：PATH 上にシステムの OpenSSH クライアントが必要です。
 - **`Permission denied (publickey)`**：`telepy keys check <tunnel>[@account]` を実行すると、鍵がどの段階で断られているか（Telepy が知らない、期限切れ、デバイスのそのアカウントにない、ステップアップが必要…）が分かり、`--yes` で直せるものは直します。`telepy ssh` も最初に同じ確認をします。Web ではトンネルの **SSH 設定**ダイアログでも確認できます（「鍵でログインできるか確認する」）。
-- **Web ポートに届かない**：ターミナルでは、telepy は SSH ポートを使う前に確認します。ターミナルがない場合は切り替えません。`--fallback always`、`TELEPY_SSH_FALLBACK=always`、`telepy config fallback always` のどれかで許可するか、`--via ssh` で最初から SSH ポートを使ってください。
+- **Telepy のどちらのポートにも届かない**：telepy はそれぞれが何を返したかを示します。HTTPS しか通らないネットワークでも Web ポートには届くので、両方だめならたいていはサーバー自体が止まっているか、ここから届きません。`telepy doctor` がサーバーを確認します。`--via ssh` や `--via web` を付けていれば、そのポートしか試しません。
 - **403 `token_scope`**：このコマンドに必要なスコープがトークンにありません（[スコープ](#スコープ)を参照）。そのスコープを持つトークンを作るか、`--scope` を付けてサインインし直してください。
 - **403 `token_route`**：そのエンドポイントはトークンにはまったく開かれていません。アカウント、2 段階認証、トークン自体の管理は Web でしかできません。
 - **Web では見えるトンネルで 404 になる**：そのトークンは別のトンネルに限定されています。

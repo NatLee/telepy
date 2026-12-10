@@ -14,6 +14,53 @@ pub struct Stanza {
     pub options: Vec<(String, String)>,
 }
 
+/// 裝好的伺服器區塊怎麼連 Telepy（`doctor` 讀 `~/.ssh/telepy.conf` 與 `telepy ssh` 的檔案用）。`via`：auto = SSH 的
+/// port 先、不通走網頁 port；web = 只走網頁 port；ssh = 只走 SSH 的 port；older = 舊版寫的「網頁 port 先、不通走 SSH
+/// 的 port」。`url` / `tcp` 是 ProxyCommand 裡的，`doctor` 拿來找「最近改走網頁 port」的記憶。
+/// How an installed server stanza reaches Telepy (read by `doctor` from `~/.ssh/telepy.conf` and `telepy ssh`'s files).
+/// `via`: auto = the SSH port, then the web port; web = the web port only; ssh = the SSH port only; older = what older
+/// versions wrote, the web port then the SSH port. `url` / `tcp` come from the ProxyCommand; `doctor` uses them to
+/// find the "recently used the web port" memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerWay {
+    pub alias: String,
+    pub via: &'static str,
+    pub url: Option<String>,
+    pub tcp: Option<String>,
+}
+
+/// 文字裡每個 Telepy 伺服器區塊（有 `HostKeyAlias`、不是裝置的 `-device-`、ProxyCommand 不是 `ssh -W`）怎麼連。
+/// 認得三種載具：`telepy _carrier`（`--prefer ssh` = auto，有 `--tcp` 沒 `--prefer` = older）、`telepy-carrier`
+/// 與舊的 `telepy-ws.py`（有 `--tcp` = auto）。/ How each Telepy server stanza in the text (a `HostKeyAlias` that isn't
+/// a device's `-device-` one, a ProxyCommand that isn't `ssh -W`) connects. Three carriers are known: `telepy
+/// _carrier` (`--prefer ssh` = auto, `--tcp` without `--prefer` = older), `telepy-carrier` and the old `telepy-ws.py`
+/// (`--tcp` = auto).
+pub fn server_ways(text: &str) -> Vec<ServerWay> {
+    parse_stanzas(text)
+        .into_iter()
+        .filter(|s| s.options.iter().any(|(k, v)| k.eq_ignore_ascii_case("HostKeyAlias") && !v.contains("-device-")))
+        .filter_map(|s| {
+            let proxy = s.options.iter().find(|(k, _)| k.eq_ignore_ascii_case("ProxyCommand")).map(|(_, v)| v.as_str());
+            let Some(cmd) = proxy else { return Some(ServerWay { alias: s.alias, via: "ssh", url: None, tcp: None }) };
+            let words: Vec<&str> = cmd.split_whitespace().collect();
+            if words.first() == Some(&"ssh") {
+                return None;
+            }
+            let after = |flag: &str| words.iter().position(|w| *w == flag).and_then(|i| words.get(i + 1)).map(|w| w.replace("%%", "%"));
+            let tcp = after("--tcp");
+            let internal = words.contains(&"_carrier");
+            let url = if internal { after("--url") } else { words.iter().rev().find(|w| w.starts_with("ws://") || w.starts_with("wss://")).map(|w| w.replace("%%", "%")) };
+            let via = match (internal, tcp.is_some(), after("--prefer").as_deref()) {
+                (_, false, _) => "web",
+                (true, true, Some("ssh")) => "auto",
+                (true, true, _) => "older",
+                (false, true, _) => "auto",
+            };
+            Some(ServerWay { alias: s.alias, via, url, tcp })
+        })
+        .collect()
+}
+
 /// 後端的 config 文字 → Host 區塊（拿掉註解與空行，多餘空白收成一格）。/ Config text → Host stanzas.
 pub fn parse_stanzas(text: &str) -> Vec<Stanza> {
     let mut out: Vec<Stanza> = Vec::new();
@@ -414,24 +461,16 @@ pub fn config_path(p: &std::path::Path) -> String {
     }
 }
 
-/// 經網頁 port 那一跳的 ProxyCommand：`<exe> _carrier --url <ws> [--tcp <SSH 主機:port>] [--fallback …] --server <伺服器>`。
-/// `fallback` 是 None 時不寫，`_carrier` 連線當下才讀這台伺服器存的設定（`telepy config fallback`）——寫進
-/// `~/.ssh/config` 的那份就這樣，之後改設定不必重裝。ssh_config 會展開 ProxyCommand 裡的 `%`，所以網址的 `%` 寫成 `%%`。
-/// The ProxyCommand of the hop through the web port. Without `fallback` none is written and `_carrier` reads the
-/// server's saved choice when it connects (`telepy config fallback`): the `~/.ssh/config` form, so changing the choice
-/// needs no reinstall. ssh_config expands `%` in ProxyCommand, so a `%` in the URL is written `%%`.
-/// `ssh_first` = SSH 的 port 優先、不通才走網頁 port（`--via auto`）：這時不問、也就沒有 `--fallback`。
-/// `ssh_first` = the SSH port first, the web port when it doesn't answer (`--via auto`): nothing is asked, so no `--fallback`.
-pub fn carrier_command(exe: &str, url: &str, tcp: Option<&str>, fallback: Option<&str>, ssh_first: bool, server: &str) -> String {
+/// 連 Telepy 那一跳的 ProxyCommand：`<exe> _carrier --url <ws> [--tcp <SSH 主機:port> --prefer ssh] --server <伺服器>`。
+/// 有 SSH 的 port = auto（先 SSH 的 port，不通走網頁 port，不問）；沒有 = 只走網頁 port（`--via web`）。
+/// ssh_config 會展開 ProxyCommand 裡的 `%`，所以網址的 `%` 寫成 `%%`。
+/// The ProxyCommand of the hop to Telepy. With the SSH port = auto (the SSH port, else the web port, unasked); without
+/// it = the web port only (`--via web`). ssh_config expands `%` in ProxyCommand, so a `%` in the URL is written `%%`.
+pub fn carrier_command(exe: &str, url: &str, tcp: Option<&str>, server: &str) -> String {
     let pct = |s: &str| s.replace('%', "%%");
     let mut cmd = format!("{exe} _carrier --url {}", pct(url));
     if let Some(t) = tcp.filter(|t| !t.is_empty()) {
-        cmd.push_str(&format!(" --tcp {t}"));
-    }
-    if ssh_first && tcp.is_some_and(|t| !t.is_empty()) {
-        cmd.push_str(" --prefer ssh");
-    } else if let Some(f) = fallback {
-        cmd.push_str(&format!(" --fallback {f}"));
+        cmd.push_str(&format!(" --tcp {t} --prefer ssh"));
     }
     cmd.push_str(&format!(" --server {}", pct(server)));
     cmd
@@ -439,7 +478,7 @@ pub fn carrier_command(exe: &str, url: &str, tcp: Option<&str>, fallback: Option
 
 /// 伺服器區塊（別名 `alias`）改成經 `cmd` 連：原本的 ProxyCommand / ServerAliveInterval 換掉，再加每 30 秒一次的
 /// keepalive——代理（例如 Cloudflare）會關掉閒置的 WebSocket。其他區塊原樣。`telepy ssh` 的獨立檔與
-/// `telepy config install --via web` 都用這個。
+/// `telepy config install` 都用這個。
 /// The server stanza (`alias`) goes through `cmd`: its ProxyCommand / ServerAliveInterval are replaced and a 30 s
 /// keepalive added, as proxies (Cloudflare, say) close idle WebSockets. Other stanzas are unchanged. Used by both
 /// `telepy ssh`'s standalone file and `telepy config install --via web`.
@@ -562,6 +601,28 @@ mod tests {
     use super::*;
 
     const GENERATED: &str = "# ========================================\n# Reverse Server Configuration\n# ========================================\nHost telepy-ssh-server\n    HostName t.example\n    Port  24242\n    Compression yes\n    StrictHostKeyChecking yes\n    UserKnownHostsFile ~/.ssh/telepy_known_hosts\n    HostKeyAlias telepy-t.example-24242\n    User telepy\n    \n\n# ========================================\n# Endpoint Configuration\n# ========================================\nHost box\n    HostName box\n    Port 22 \n    Compression yes\n    StrictHostKeyChecking no\n    User pi\n    ProxyCommand ssh -W %h:%p telepy-ssh-server\n";
+
+    /// `doctor` 認得每一種裝法。/ `doctor` tells every kind of install apart.
+    #[test]
+    fn server_ways_tell_installs_apart() {
+        let server = |proxy: &str| format!("Host telepy-t.example-24242\n    HostName t.example\n    HostKeyAlias telepy-t.example-24242\n{proxy}Host box\n    HostKeyAlias telepy-t.example-24242-device-4\n    ProxyCommand ssh -W %h:%p telepy-t.example-24242\n");
+        let way = |proxy: &str| {
+            let w = server_ways(&server(proxy));
+            assert_eq!(w.len(), 1, "{w:?}");
+            w[0].clone()
+        };
+        assert_eq!(way(""), ServerWay { alias: "telepy-t.example-24242".into(), via: "ssh", url: None, tcp: None });
+        let auto = way("    ProxyCommand telepy _carrier --url wss://t.example/a%%20b/ws/gateway/ --tcp t.example:24242 --prefer ssh --server https://t.example\n");
+        assert_eq!((auto.via, auto.url.as_deref(), auto.tcp.as_deref()), ("auto", Some("wss://t.example/a%20b/ws/gateway/"), Some("t.example:24242")));
+        assert_eq!(way("    ProxyCommand telepy _carrier --url wss://t.example/ws/gateway/ --server https://t.example\n").via, "web");
+        assert_eq!(way("    ProxyCommand /usr/local/bin/telepy _carrier --url wss://t/ws/gateway/ --tcp t:24242 --fallback ask --server https://t\n").via, "older");
+        let py = way("    ProxyCommand python3 ~/.ssh/telepy-ws.py --tcp t.example:24242 wss://t.example/ws/gateway/\n");
+        assert_eq!((py.via, py.url.as_deref()), ("auto", Some("wss://t.example/ws/gateway/")));
+        assert_eq!(way("    ProxyCommand ~/.ssh/telepy-carrier --tcp t:24242 --stay wss://t/ws/gateway/\n").via, "auto");
+        assert_eq!(way("    ProxyCommand python3 ~/.ssh/telepy-ws.py wss://t/ws/gateway/\n").via, "web");
+        let generated = server_ways(GENERATED);
+        assert_eq!(generated.iter().map(|w| (w.alias.as_str(), w.via)).collect::<Vec<_>>(), [("telepy-ssh-server", "ssh")], "the device stanza isn't a server");
+    }
 
     #[test]
     fn parses_the_generated_config() {
@@ -701,19 +762,15 @@ mod tests {
         assert_eq!(out.matches("_carrier").count(), 1, "{out}");
     }
 
-    /// `telepy ssh` 寫死退回的選擇；`config install --via web` 不寫，`_carrier` 連線時才讀存的設定。`%` 要寫成 `%%`。
-    /// `telepy ssh` bakes the fallback in; `config install --via web` leaves it out so `_carrier` reads the saved choice. `%` doubles.
+    /// auto = SSH 的 port 加 `--prefer ssh`；沒有 SSH 的 port = 只走網頁 port。從不寫 `--fallback`。`%` 要寫成 `%%`。
+    /// auto = the SSH port plus `--prefer ssh`; no SSH port = the web port only. Never a `--fallback`. `%` doubles.
     #[test]
-    fn carrier_commands_with_and_without_a_fallback() {
-        let baked = carrier_command("/usr/local/bin/telepy", "wss://t.example/ws/gateway/", Some("t.example:24242"), Some("ask"), false, "https://t.example");
-        assert_eq!(baked, "/usr/local/bin/telepy _carrier --url wss://t.example/ws/gateway/ --tcp t.example:24242 --fallback ask --server https://t.example");
-        let live = carrier_command("telepy", "wss://t.example/a%20b/ws/gateway/", None, None, false, "https://t.example/a%20b");
-        assert_eq!(live, "telepy _carrier --url wss://t.example/a%%20b/ws/gateway/ --server https://t.example/a%%20b");
-        // --via auto：SSH 的 port 優先，不問所以沒有 --fallback；沒有 SSH 的 port 可試就只是網頁 port。
-        // --via auto: the SSH port first, nothing asked so no --fallback; with no SSH port to try it is the web port only.
-        let auto = carrier_command("telepy", "wss://t.example/ws/gateway/", Some("t.example:24242"), Some("never"), true, "https://t.example");
-        assert_eq!(auto, "telepy _carrier --url wss://t.example/ws/gateway/ --tcp t.example:24242 --prefer ssh --server https://t.example");
-        assert!(!carrier_command("telepy", "wss://t/ws/gateway/", None, None, true, "https://t").contains("--prefer"));
+    fn carrier_commands_auto_and_web_only() {
+        let auto = carrier_command("/usr/local/bin/telepy", "wss://t.example/ws/gateway/", Some("t.example:24242"), "https://t.example");
+        assert_eq!(auto, "/usr/local/bin/telepy _carrier --url wss://t.example/ws/gateway/ --tcp t.example:24242 --prefer ssh --server https://t.example");
+        let web = carrier_command("telepy", "wss://t.example/a%20b/ws/gateway/", None, "https://t.example/a%20b");
+        assert_eq!(web, "telepy _carrier --url wss://t.example/a%%20b/ws/gateway/ --server https://t.example/a%%20b");
+        assert_eq!(carrier_command("telepy", "wss://t/ws/gateway/", Some(""), "https://t"), "telepy _carrier --url wss://t/ws/gateway/ --server https://t");
     }
 
     /// `config install --via web`：伺服器區塊換成 carrier，裝置區塊照舊經它跳；重跑一次結果一樣（不會疊兩個 ProxyCommand），
@@ -722,7 +779,7 @@ mod tests {
     #[test]
     fn install_through_the_web_port() {
         let s = parse_stanzas(GENERATED);
-        let cmd = carrier_command("telepy", "wss://t.example/ws/gateway/", Some("t.example:24242"), None, false, "https://t.example");
+        let cmd = carrier_command("telepy", "wss://t.example/ws/gateway/", Some("t.example:24242"), "https://t.example");
         let web = with_server_proxy(&s, "telepy-ssh-server", &cmd);
         let once = install("", &web);
         let server = once.split("# >>> telepy box >>>").next().unwrap();
