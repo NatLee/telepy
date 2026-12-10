@@ -19,6 +19,7 @@ import { Chip } from "@/components/ui/section";
 import { Segmented } from "@/components/ui/segmented";
 import { SelectBox } from "@/components/ui/select-box";
 import { Pagination } from "@/components/ui/pagination";
+import { PageHold } from "@/components/ui/page-hold";
 import { TargetUsersInfoDialog } from "@/components/tunnels/TargetUsersInfoDialog";
 import { usePagination } from "@/hooks/usePagination";
 import { pageSlice } from "@/lib/pagination";
@@ -149,7 +150,8 @@ export function ManageUsersModal({ isOpen, onClose, tunnelId, readOnly = false }
                     ) : filtered.length === 0 ? (
                         <NoMatch className="py-6 text-center">{t("manageUsers.noMatch")}</NoMatch>
                     ) : (
-                        <ul className="divide-y divide-border/70 rounded-xl ring-1 ring-inset ring-border/80">
+                        <PageHold pager={pager} resetKey={`${query}|${bucket}`} className="rounded-xl ring-1 ring-inset ring-border/80">
+                        <ul className="divide-y divide-border/70">
                             {rows.map((user) => {
                                 const isDefault = user.id === defaultId;
                                 return (
@@ -195,6 +197,7 @@ export function ManageUsersModal({ isOpen, onClose, tunnelId, readOnly = false }
                                 );
                             })}
                         </ul>
+                        </PageHold>
                     )}
                     <Pagination pager={pager} />
                 </div>

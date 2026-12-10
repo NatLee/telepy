@@ -17,7 +17,7 @@ import { StatusDot } from "@/components/tunnels/TunnelStatus";
 import { KeyGroupFlow } from "@/components/keys/KeyGroupFlow";
 import { DeviceFilterBar, DeviceFilterFooter, useDeviceFilter } from "@/components/keys/DeviceFilter";
 import { PageHold } from "@/components/ui/page-hold";
-import { GroupSearchBox, GroupSearchFooter, useGroupSearch } from "@/components/groups/GroupSearch";
+import { GroupSearchBox, GroupSearchFooter, GroupSearchRows, useGroupSearch } from "@/components/groups/GroupSearch";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { accountChoices } from "@/lib/groups";
@@ -127,10 +127,12 @@ export function KeyGroupGrantDialog({
                         <fieldset className="space-y-2">
                             <legend className="sr-only">{t("groups.grant.toGroup")}</legend>
                             <GroupSearchBox s={groupSearch} />
-                            <div className="grid gap-1.5 p-px sm:grid-cols-2">
-                                {groupSearch.visible.map((g) => (
+                            <GroupSearchRows
+                                s={groupSearch}
+                                className="grid gap-1.5 p-px sm:grid-cols-2"
+                                item={(g, ghost) => (
                                     <label key={g.id} className={choice}>
-                                        <input type="radio" name="grant-group" checked={groupId === g.id} onChange={() => setGroupId(g.id)} className="size-4 shrink-0 accent-primary" />
+                                        <input type="radio" name={ghost ? undefined : "grant-group"} checked={groupId === g.id} onChange={() => setGroupId(g.id)} className="size-4 shrink-0 accent-primary" />
                                         <FolderTree size={14} className="shrink-0 text-muted-foreground" aria-hidden />
                                         <span className="min-w-0 flex-1">
                                             <span className="block truncate text-sm text-foreground" title={g.name}>{g.name}</span>
@@ -138,8 +140,8 @@ export function KeyGroupGrantDialog({
                                         </span>
                                         <span className="shrink-0 text-xs text-muted-foreground">{t("groups.grant.devices", { count: g.tunnel_ids.length })}</span>
                                     </label>
-                                ))}
-                            </div>
+                                )}
+                            />
                             <GroupSearchFooter s={groupSearch} />
                             <p className="text-xs text-muted-foreground">{t("groups.grant.groupLater")}</p>
                         </fieldset>

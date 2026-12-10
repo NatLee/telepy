@@ -12,7 +12,7 @@ import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { groupNameProblem, MAX_GROUP_NAME, normalizeGroupName } from "@/lib/groups";
 import { NAME_PROBLEM } from "@/components/tunnels/TunnelGroupEditor";
-import { GroupSearchBox, GroupSearchFooter, useGroupSearch } from "@/components/groups/GroupSearch";
+import { GroupSearchBox, GroupSearchFooter, GroupSearchRows, useGroupSearch } from "@/components/groups/GroupSearch";
 import type { TunnelGroup } from "@/types/groups";
 import type { Tunnel } from "@/types/tunnel";
 
@@ -89,16 +89,20 @@ export function MoveToGroupDialog({
                 <fieldset className="space-y-1.5">
                     <legend className="sr-only">{t("groups.move.title")}</legend>
                     <GroupSearchBox s={search} />
-                    {search.visible.map((g) => (
-                        <label key={g.id} className={row}>
-                            <input type="radio" name="group" checked={choice.kind === "group" && choice.id === g.id} onChange={() => setChoice({ kind: "group", id: g.id })} className="size-4 accent-primary" />
-                            <span className="min-w-0 flex-1">
-                                <span className="block truncate text-sm text-foreground" title={g.name}>{g.name}</span>
-                                {g.description && <span className="block truncate text-xs text-muted-foreground" title={g.description}>{g.description.replace(/\s+/g, " ")}</span>}
-                            </span>
-                            <span className="shrink-0 text-xs text-muted-foreground">{t("groups.tunnel.count", { count: g.tunnel_ids.length })}</span>
-                        </label>
-                    ))}
+                    <GroupSearchRows
+                        s={search}
+                        className="space-y-1.5"
+                        item={(g, ghost) => (
+                            <label key={g.id} className={row}>
+                                <input type="radio" name={ghost ? undefined : "group"} checked={choice.kind === "group" && choice.id === g.id} onChange={() => setChoice({ kind: "group", id: g.id })} className="size-4 accent-primary" />
+                                <span className="min-w-0 flex-1">
+                                    <span className="block truncate text-sm text-foreground" title={g.name}>{g.name}</span>
+                                    {g.description && <span className="block truncate text-xs text-muted-foreground" title={g.description}>{g.description.replace(/\s+/g, " ")}</span>}
+                                </span>
+                                <span className="shrink-0 text-xs text-muted-foreground">{t("groups.tunnel.count", { count: g.tunnel_ids.length })}</span>
+                            </label>
+                            )}
+                    />
                     <GroupSearchFooter s={search} />
                     {ordered.length > 0 && (
                         <label className={row}>

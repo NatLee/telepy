@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SelectBox } from "@/components/ui/select-box";
 import { Pagination } from "@/components/ui/pagination";
+import { PageHold } from "@/components/ui/page-hold";
 import { Segmented } from "@/components/ui/segmented";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { usePagination } from "@/hooks/usePagination";
@@ -121,7 +122,9 @@ export function ShareModalSharedList({
             {view.shown.length === 0 && (
                 <NoMatch className="rounded-xl border border-dashed border-border py-5 text-center">{t("share.list.noMatch")}</NoMatch>
             )}
-            <ul className="divide-y divide-border/70 overflow-hidden rounded-xl ring-1 ring-inset ring-border/80 empty:hidden">
+            {rows.length > 0 && (
+            <PageHold pager={pager} resetKey={`${query}|${bucket}`} className="overflow-hidden rounded-xl ring-1 ring-inset ring-border/80">
+            <ul className="divide-y divide-border/70">
                 {rows.map((sharedUser) => {
                     const allowedCount = sharedUser.allowed_target_usernames?.length ?? 0;
                     // 經由群組的分享：在群組分頁改，或改成他自己的。/ Through a group: changed on the Groups tab, or made their own.
@@ -221,6 +224,8 @@ export function ShareModalSharedList({
                     );
                 })}
             </ul>
+            </PageHold>
+            )}
             <Pagination pager={pager} className="mt-2.5" />
         </section>
     );

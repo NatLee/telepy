@@ -15,6 +15,7 @@ import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Pagination } from "@/components/ui/pagination";
+import { PageHold } from "@/components/ui/page-hold";
 import { Segmented } from "@/components/ui/segmented";
 import { usePagination } from "@/hooks/usePagination";
 import { useI18n } from "@/lib/i18n";
@@ -71,7 +72,8 @@ export function AccountPicker({ accounts, value, onChange, label }: { accounts: 
             {found.length === 0 ? (
                 <NoMatch className="rounded-lg border border-dashed border-border px-3 py-3">{t("machineTokens.accountNoMatch", { query: query.trim() })}</NoMatch>
             ) : (
-                <ul role="radiogroup" aria-label={label} className="divide-y divide-border overflow-hidden rounded-lg border border-border">
+                <PageHold pager={pager} resetKey={query} className="overflow-hidden rounded-lg border border-border">
+                <ul role="radiogroup" aria-label={label} className="divide-y divide-border">
                     {shown.map((a) => (
                         <li key={a}>
                             <label className={cn("flex cursor-pointer items-center gap-3 px-3 py-1.5 hover:bg-muted/40", a === value && "bg-muted/40")}>
@@ -81,6 +83,7 @@ export function AccountPicker({ accounts, value, onChange, label }: { accounts: 
                         </li>
                     ))}
                 </ul>
+                </PageHold>
             )}
             <Pagination pager={pager} compact />
         </div>

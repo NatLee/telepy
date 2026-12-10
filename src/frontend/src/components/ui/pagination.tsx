@@ -38,11 +38,11 @@ export function Pagination({
     if (compact) {
         return (
             <nav aria-label={t("ui.page.aria")} className={cn("flex items-center gap-1 text-xs text-muted-foreground", className)}>
-                <Button variant="ghost" size="icon-xs" disabled={pager.page <= 1} onClick={() => go(pager.page - 1)} aria-label={t("ui.page.prev")} title={t("ui.page.prev")}>
+                <Button type="button" variant="ghost" size="icon-xs" disabled={pager.page <= 1} onClick={() => go(pager.page - 1)} aria-label={t("ui.page.prev")} title={t("ui.page.prev")}>
                     <ChevronLeft />
                 </Button>
                 <span className="tabular-nums">{t("ui.page.range", { from: pager.from, to: pager.to, total: pager.total })}</span>
-                <Button variant="ghost" size="icon-xs" disabled={pager.page >= pager.count} onClick={() => go(pager.page + 1)} aria-label={t("ui.page.next")} title={t("ui.page.next")}>
+                <Button type="button" variant="ghost" size="icon-xs" disabled={pager.page >= pager.count} onClick={() => go(pager.page + 1)} aria-label={t("ui.page.next")} title={t("ui.page.next")}>
                     <ChevronRight />
                 </Button>
             </nav>
@@ -61,7 +61,7 @@ export function Pagination({
                 </SelectBox>
                 {pager.count > 1 && (
                     <div className="flex items-center gap-0.5">
-                        <Button variant="ghost" size="icon-sm" disabled={pager.page <= 1} onClick={() => go(pager.page - 1)} aria-label={t("ui.page.prev")} title={t("ui.page.prev")}>
+                        <Button type="button" variant="ghost" size="icon-sm" disabled={pager.page <= 1} onClick={() => go(pager.page - 1)} aria-label={t("ui.page.prev")} title={t("ui.page.prev")}>
                             <ChevronLeft />
                         </Button>
                         {pageWindow(pager.page, pager.count).map((p, i) =>
@@ -88,7 +88,7 @@ export function Pagination({
                         <span className="px-1.5 tabular-nums text-foreground sm:hidden">
                             {pager.page} / {pager.count}
                         </span>
-                        <Button variant="ghost" size="icon-sm" disabled={pager.page >= pager.count} onClick={() => go(pager.page + 1)} aria-label={t("ui.page.next")} title={t("ui.page.next")}>
+                        <Button type="button" variant="ghost" size="icon-sm" disabled={pager.page >= pager.count} onClick={() => go(pager.page + 1)} aria-label={t("ui.page.next")} title={t("ui.page.next")}>
                             <ChevronRight />
                         </Button>
                     </div>

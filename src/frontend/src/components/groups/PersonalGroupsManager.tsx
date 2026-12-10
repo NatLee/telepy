@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Input } from "@/components/ui/input";
 import { Pagination } from "@/components/ui/pagination";
+import { PageHold } from "@/components/ui/page-hold";
 import { Section } from "@/components/ui/section";
 import { usePagination } from "@/hooks/usePagination";
 import { pageSlice } from "@/lib/pagination";
@@ -146,7 +147,8 @@ export function PersonalGroupsSection({
             ) : shown.length === 0 ? (
                 <NoMatch>{t("access.noMatch")}</NoMatch>
             ) : (
-                <ul className="divide-y divide-border/70 rounded-xl ring-1 ring-inset ring-border/80" data-refresh-list>
+                <PageHold pager={pager} resetKey={query} className="rounded-xl ring-1 ring-inset ring-border/80">
+                <ul className="divide-y divide-border/70" data-refresh-list>
                     {pageSlice(shown, pager.page, pager.size).map((g) => {
                         const paused = g.shares.filter((s) => !s.active).length;
                         return (
@@ -193,6 +195,7 @@ export function PersonalGroupsSection({
                         );
                     })}
                 </ul>
+                </PageHold>
             )}
             <Pagination pager={pager} compact className="justify-center" />
             {!detailed && (

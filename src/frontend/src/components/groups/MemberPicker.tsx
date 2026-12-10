@@ -16,6 +16,7 @@ import { SelectBox } from "@/components/ui/select-box";
 import { Segmented } from "@/components/ui/segmented";
 import { Chip } from "@/components/ui/section";
 import { Pagination } from "@/components/ui/pagination";
+import { PageHold } from "@/components/ui/page-hold";
 import { usePagination } from "@/hooks/usePagination";
 import { useI18n } from "@/lib/i18n";
 import { pageSlice } from "@/lib/pagination";
@@ -152,6 +153,7 @@ export function MemberPicker({
                             </Button>
                         </div>
                     )}
+                    <PageHold pager={pager} resetKey={`${query}|${bucket}`}>
                     <ul className="divide-y divide-border/70">
                         {rows.map((i) => {
                             const elsewhere = i.group !== null && i.group !== current && !sel.has(i.id) ? i.groupName : null;
@@ -176,6 +178,7 @@ export function MemberPicker({
                             );
                         })}
                     </ul>
+                    </PageHold>
                 </div>
             )}
             <Pagination pager={pager} />

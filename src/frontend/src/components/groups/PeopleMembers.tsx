@@ -17,6 +17,7 @@ import { ClipboardPaste, Search, Shield, Undo2, User, UserPlus, X } from "lucide
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Pagination } from "@/components/ui/pagination";
+import { PageHold } from "@/components/ui/page-hold";
 import { Textarea } from "@/components/ui/textarea";
 import { usePagination } from "@/hooks/usePagination";
 import { pageSlice } from "@/lib/pagination";
@@ -215,7 +216,8 @@ export function PeopleMembers({
                 ) : shownRows.length === 0 ? (
                     <NoMatch className="px-1">{t("access.noMatch")}</NoMatch>
                 ) : (
-                    <ul className="divide-y divide-border/70 rounded-md ring-1 ring-inset ring-border/80">
+                    <PageHold pager={pager} resetKey={query} className="rounded-md ring-1 ring-inset ring-border/80">
+                    <ul className="divide-y divide-border/70">
                         {pageSlice(shownRows, pager.page, pager.size).map((r) => {
                             const name = r.person?.username ?? `#${r.id}`;
                             const removed = r.state === "removed";
@@ -258,6 +260,7 @@ export function PeopleMembers({
                             );
                         })}
                     </ul>
+                    </PageHold>
                 )}
                 <Pagination pager={pager} compact className="justify-center" />
             </div>

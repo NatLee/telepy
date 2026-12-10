@@ -51,6 +51,7 @@ export function CodeBlock({ language, value }: CodeBlockProps) {
             <div className="flex items-center justify-between border-b border-white/8 px-4 py-1.5 text-xs text-white/55">
                 <span className="font-mono">{language}</span>
                 <button
+                    type="button"
                     onClick={copyToClipboard}
                     className="flex items-center gap-1.5 rounded-md px-2 py-1 text-white/70 transition-colors hover:bg-white/10 hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-white/30"
                     title={t("ui.copyToClipboard")}

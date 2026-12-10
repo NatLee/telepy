@@ -15,6 +15,7 @@ export function ViewToggle({ value, onChange, className }: ViewToggleProps) {
     const { t } = useI18n();
     const item = (mode: "card" | "list", icon: React.ReactNode, label: string) => (
         <Button
+            type="button"
             variant={value === mode ? "outline" : "ghost"}
             size="sm"
             className={cn("h-7 rounded-sm px-2.5", value !== mode && "text-muted-foreground hover:text-foreground")}

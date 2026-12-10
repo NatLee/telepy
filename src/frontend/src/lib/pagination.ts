@@ -43,3 +43,18 @@ export function pageWindow(page: number, count: number): (number | "gap")[] {
     if (p >= n - 3) return [1, "gap", n - 4, n - 3, n - 2, n - 1, n];
     return [1, "gap", p - 1, p, p + 1, "gap", n];
 }
+
+/**
+ * 單選清單的一頁：選中的那項在別頁時接在最後（`extra`），選了就一定看得到；在這一頁而且有好幾頁時回傳 `ghost`，
+ * 畫面在它自己那頁留一個看不見的同款位置，每頁才一樣高（別頁多出來的那列不會在第一次翻頁時把頁碼列往下推）。
+ * One page of a single-choice list: the choice is appended (`extra`) when it is on another page, so it is always in
+ * view; when it is on this page and there are several pages, `ghost` is it, and the list keeps an invisible copy's
+ * room there, so every page is as tall (the row other pages add does not push the pager down on the first turn).
+ */
+export function choicePage<T extends { id: number }>(items: T[], page: number, size: number, current: number | null): { rows: T[]; extra?: T; ghost?: T } {
+    const rows = pageSlice(items, page, size);
+    if (current === null) return { rows };
+    const here = rows.find((r) => r.id === current);
+    if (here) return { rows, ghost: pageCount(items.length, size) > 1 ? here : undefined };
+    return { rows, extra: items.find((r) => r.id === current) };
+}
