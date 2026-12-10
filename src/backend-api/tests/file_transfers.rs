@@ -21,6 +21,44 @@ fn header(resp: &reqwest::Response, name: &str) -> Option<String> {
     resp.headers().get(name).map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
 }
 
+/// axum 的預設 body 上限。/ axum's default body limit.
+const BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+/// 送一個太大的 POST，回應的狀態碼。標頭寫真正的大小，但只送到剛好超過上限的那一個 byte：伺服器讀到超過就回 413、
+/// 關掉連線，不等剩下的。要是還有沒讀的資料，關閉會變成 RST，HTTP 客戶端在還送著的時候就只看得到「連線被重設」，
+/// 看不到 413（以前這個測試因此時好時壞）。只送到這裡，伺服器把收到的全讀完，連線正常關閉，回應一定讀得到。
+/// Sends an oversized POST and returns the status. The header states the real size, but only one byte past the limit
+/// is sent: the server answers 413 and closes as soon as it has read past the limit, without waiting for the rest. Had
+/// unread data been left, the close would be a reset, and an HTTP client still sending sees "connection reset" instead
+/// of the 413 (this test used to fail now and then because of it). Sent this far only, the server reads everything it
+/// got, the connection closes cleanly, and the answer is always there to read.
+async fn oversized_status(http: &str, path: &str, token: &str, body: &[u8]) -> u16 {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    assert!(body.len() > BODY_LIMIT + 1);
+    let host = http.trim_start_matches("http://").trim_end_matches('/');
+    let mut sock = tokio::net::TcpStream::connect(host).await.unwrap();
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    sock.write_all(head.as_bytes()).await.unwrap();
+    sock.write_all(&body[..BODY_LIMIT + 1]).await.unwrap();
+    let mut answer = Vec::new();
+    let read = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut buf = [0u8; 4096];
+        while !answer.windows(4).any(|w| w == b"\r\n\r\n") {
+            match sock.read(&mut buf).await.unwrap() {
+                0 => break,
+                n => answer.extend_from_slice(&buf[..n]),
+            }
+        }
+    })
+    .await;
+    assert!(read.is_ok(), "no answer to {path}");
+    let text = String::from_utf8_lossy(&answer);
+    text.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or_else(|| panic!("{path}: {text}"))
+}
+
 fn pattern(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i * 31 % 251) as u8).collect()
 }
@@ -272,8 +310,8 @@ async fn uploads_go_in_parts_and_land_only_when_complete() {
     // or any connection is opened, whatever the caller's access (an unknown tunnel answers 413 too, not 404).
     let huge = json!({ "paths": ["a".repeat(3 * 1024 * 1024)], "destination": "~/up" }).to_string();
     for (route, tunnel) in [("copy", id), ("delete", id), ("rename", id), ("mkdir", id), ("zip", id), ("download-link", id), ("copy", 999_999)] {
-        let resp = client.post(format!("{http}/api/sftp/{route}/{tunnel}/ubuntu")).bearer_auth(&alice.token).header("content-type", "application/json").body(huge.clone()).send().await.unwrap();
-        assert_eq!(resp.status().as_u16(), 413, "{route} on {tunnel}: {}", resp.text().await.unwrap_or_default());
+        let status = oversized_status(&http, &format!("/api/sftp/{route}/{tunnel}/ubuntu"), &alice.token, huge.as_bytes()).await;
+        assert_eq!(status, 413, "{route} on {tunnel}");
     }
     let ok = json!({ "paths": (0..2000).map(|i| format!("~/up/none-{i}-{}", "x".repeat(200))).collect::<Vec<_>>() });
     let resp = client.post(format!("{http}/api/sftp/delete/{id}/ubuntu")).bearer_auth(&alice.token).json(&ok).send().await.unwrap();
