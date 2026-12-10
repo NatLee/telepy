@@ -150,6 +150,10 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
     }
     assert!(r.out.contains("Preflight passed") && r.out.contains("handshake with ServerAliveInterval=30 completed"), "{}", r.out);
     assert!(!ssh_dir.exists(), "--check writes nothing");
+    // 不帶 --auto 也一樣：腳本的預設就是自動（2026-12-10 起）。/ Without --auto it is the same: the script defaults to automatic.
+    let plain = run_script(&script, &bin, &[&["--check"][..], &common_args[..]].concat());
+    assert_eq!(plain.status, 0, "{}", plain.out);
+    assert!(cached.is_none() && !common::lab::have("python3") || plain.out.contains(&format!("transport: automatic, the SSH port 127.0.0.1:{} first", lab.gw_port)), "{}", plain.out);
     // --carrier python 強制 python3；--carrier binary 在沒有預編 binary 的機器上就只走 SSH 的 port。/ --carrier python / binary.
     if common::lab::have("python3") {
         let r = run_script(&script, &bin, &[&["--check", "--auto", "--carrier", "python"][..], &common_args[..]].concat());
@@ -163,10 +167,10 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
     let r = run_script(&script, &bin, &["--check", "--ssh-port", "1", "--ssh-dir", ssh_dir.to_str().unwrap()]);
     assert!(r.status != 0 && r.out.contains("no SSH server answers on 127.0.0.1:1") && !r.out.contains("apt install"), "{}", r.out);
 
-    // 真的加入。/ The real join.
+    // 真的加入，只走 SSH 的 port（--via-ssh；預設是自動）。/ The real join, the SSH port only (--via-ssh; the default is automatic).
     let ticket = app.post("/api/reverse/join", Some(&alice.token), json!({"name": "wrt-lab", "key_list": "empty"})).await;
     let token = ticket.json["token"].as_str().unwrap().to_string();
-    let r = run_script(&script, &bin, &[&["--token", &token][..], &common_args[..]].concat());
+    let r = run_script(&script, &bin, &[&["--token", &token, "--via-ssh"][..], &common_args[..]].concat());
     assert_eq!(r.status, 0, "{}", r.out);
     for needle in ["registered as wrt-lab", "added the service key to", "login verified         yes", "starts at boot         yes (loop", "process running        yes", "tunnel connected       yes"] {
         assert!(r.out.contains(needle), "missing {needle:?} in:\n{}", r.out);
@@ -329,10 +333,10 @@ async fn without_any_ssh_client_the_join_uses_the_built_in_one() {
     let r = run_with_path(&script, &path, &[&["--check", "--client", "openssh"][..], &common_args[..]].concat());
     assert!(r.status != 0 && r.out.contains("no OpenSSH client found"), "{}", r.out);
 
-    // 真的加入。/ The real join.
+    // 真的加入，只走 SSH 的 port（--via-ssh；預設是自動）。/ The real join, the SSH port only (--via-ssh; the default is automatic).
     let ticket = app.post("/api/reverse/join", Some(&alice.token), json!({"name": "wrt-builtin", "key_list": "empty"})).await;
     let token = ticket.json["token"].as_str().unwrap().to_string();
-    let r = run_with_path(&script, &path, &[&["--token", &token][..], &common_args[..]].concat());
+    let r = run_with_path(&script, &path, &[&["--token", &token, "--via-ssh"][..], &common_args[..]].concat());
     assert_eq!(r.status, 0, "{}", r.out);
     for needle in ["created", "(telepy-carrier keygen)", "registered as wrt-builtin", "the built-in client runs from", "login verified         yes", "process running        yes"] {
         assert!(r.out.contains(needle), "missing {needle:?} in:\n{}", r.out);
