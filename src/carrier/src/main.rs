@@ -59,7 +59,9 @@ fn main() {
     };
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime");
     let note = |m: &str| eprintln!("telepy-carrier: {m}");
-    let code = rt.block_on(telepy_carrier::run_device(cli.tcp.as_deref(), &url, proxy.as_ref(), &note));
+    // 筆電（~/.ssh/telepy-carrier 或 --stay）：走了網頁 port 就不切回去。/ A laptop: once on the web port, never cut back.
+    let stay = cli.stay || std::env::current_exe().map(|p| telepy_carrier::laptop_install(&p)).unwrap_or(false);
+    let code = rt.block_on(telepy_carrier::run_device(cli.tcp.as_deref(), &url, proxy.as_ref(), &note, stay));
     std::process::exit(code);
 }
 

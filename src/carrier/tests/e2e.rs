@@ -467,3 +467,34 @@ async fn the_carrier_returns_to_the_ssh_port_once_it_answers_again() {
     assert_eq!(transport_of(&r, dev.tunnel_id), "tcp", "{}", r.text);
     let _ = child.start_kill();
 }
+
+/// 筆電那份（`.ssh/telepy-carrier`，網頁安裝指令放的）：走了網頁 port，SSH 的 port 回來也不切斷——編輯器的 session
+/// 不會被打斷。同一個執行檔換個地方放就照裝置的規矩走（上面那個測試）。
+/// The laptop copy (`.ssh/telepy-carrier`, where the web's install command puts it): on the web port it is not cut when
+/// the SSH port comes back, so an editor's session isn't dropped. The same binary elsewhere follows the device's rule
+/// (the test above).
+#[tokio::test]
+async fn a_laptop_copy_stays_on_the_web_port() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let url = format!("{}/ws/gateway/", lab.ws_base().await);
+    let retry = "TELEPY_SSH_PORT_RETRY=1,1,1,1,1,1,1,1,1,1";
+    let dot_ssh = lab.dir.path().join("laptop-home").join(".ssh");
+    std::fs::create_dir_all(&dot_ssh).unwrap();
+    let copy = dot_ssh.join("telepy-carrier");
+    std::fs::copy(BIN, &copy).unwrap();
+    let tmp = lab.dir.path().join("stay-tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let port = common::lab::free_port();
+    let m = lab.machine("stay-a", &[("ubuntu", &[&lab.service])], false).await;
+    let opts = ["-o".to_string(), format!("ProxyCommand=env TMPDIR={} {retry} NO_PROXY= HTTPS_PROXY= https_proxy= ALL_PROXY= {} --tcp 127.0.0.1:{port} {url}", tmp.display(), copy.display())];
+    let dev = lab.device_via_port(&alice, "stay-a", &m, 1, &opts).await;
+    let r = lab.app.get("/api/reverse/server/dashboard", Some(&alice.token)).await;
+    assert_eq!(transport_of(&r, dev.tunnel_id), "websocket", "the SSH port was closed: {}", r.text);
+    open_ssh_port(port, lab.gw_port).await;
+    // 裝置那份在這個重試間隔下幾秒內就會切掉；筆電那份 8 秒後還在網頁 port 上。/ A device's copy is cut within seconds here; the laptop's is still on after 8.
+    tokio::time::sleep(Duration::from_secs(8)).await;
+    let r = lab.app.get("/api/reverse/server/dashboard", Some(&alice.token)).await;
+    assert_eq!(transport_of(&r, dev.tunnel_id), "websocket", "still on the web port: {}", r.text);
+    assert!(listening(&lab, dev.reverse_port), "the forward was never released");
+}
