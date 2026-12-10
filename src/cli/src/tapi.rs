@@ -153,6 +153,14 @@ pub fn strip_ansi(s: &str) -> String {
                         break;
                     }
                 }
+            } else if chars.peek() == Some(&']') {
+                // OSC（超連結 `ESC ] 8 ;; url ESC \`）：到 BEL 或 ESC \ 為止。/ OSC (a hyperlink): up to BEL or ESC \.
+                chars.next();
+                while let Some(c) = chars.next() {
+                    if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                        break;
+                    }
+                }
             }
             continue;
         }

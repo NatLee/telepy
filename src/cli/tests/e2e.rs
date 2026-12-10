@@ -29,6 +29,8 @@ async fn telepy_env(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> Out {
         .envs(envs.iter().copied())
         .env_remove("TELEPY_SSH_VIA")
         .env_remove("TELEPY_SSH_FALLBACK")
+        // 樣本與比對只有 SGR：在 VS Code 之類的終端機裡跑也不要超連結。/ Samples and checks hold only SGR: no hyperlinks even when run inside VS Code and the like.
+        .env("FORCE_HYPERLINK", "0")
         .env("HOME", home)
         .env("USERPROFILE", home)
         .env("TELEPY_CONFIG_DIR", home.join("config"))

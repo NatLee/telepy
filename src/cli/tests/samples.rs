@@ -49,6 +49,7 @@ fn command(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> tokio::process:
         .env("TELEPY_UI", std::env::var("TELEPY_SAMPLES_UI").unwrap_or_else(|_| "human".to_string()))
         .env("COLUMNS", columns())
         .env_remove("NO_COLOR")
+        .env("FORCE_HYPERLINK", "0")
         .env_remove("TELEPY_SSH_VIA")
         .env_remove("TELEPY_SSH_FALLBACK")
         .env("HOME", home)
@@ -229,6 +230,7 @@ async fn run_tty(out: &mut BTreeMap<String, Value>, id: &str, home: &Path, cwd: 
     c.current_dir(cwd)
         .env("TELEPY_UI", "human")
         .env_remove("NO_COLOR")
+        .env("FORCE_HYPERLINK", "0")
         .env_remove("TELEPY_SSH_VIA")
         .env_remove("TELEPY_SSH_FALLBACK")
         .env_remove("TELEPY_URL")
@@ -596,7 +598,7 @@ async fn sample_outputs_of_the_rest() {
         for (id, args) in [("update1", vec!["update", "--check"]), ("update2", vec!["update"]), ("updateTo", vec!["update", "--to", "v2.30.0"])] {
             let mut c = tokio::process::Command::new("sh");
             c.arg("-c").arg("exec \"$0\" --color always \"$@\" 2>&1").arg(&bin).args(&args);
-            c.env("TELEPY_UI", "human").env("COLUMNS", columns()).env_remove("NO_COLOR").env("HOME", h).env("TELEPY_CONFIG_DIR", h.join("update-config")).env("TELEPY_NO_KEYRING", "1").env_remove("TELEPY_URL").env_remove("TELEPY_TOKEN").env_remove("CI").stdin(std::process::Stdio::null());
+            c.env("TELEPY_UI", "human").env("COLUMNS", columns()).env_remove("NO_COLOR").env("FORCE_HYPERLINK", "0").env("HOME", h).env("TELEPY_CONFIG_DIR", h.join("update-config")).env("TELEPY_NO_KEYRING", "1").env_remove("TELEPY_URL").env_remove("TELEPY_TOKEN").env_remove("CI").stdin(std::process::Stdio::null());
             let o = tokio::time::timeout(Duration::from_secs(180), c.output()).await.expect("update finishes").expect("run update");
             out.insert(id.to_string(), json!({"args": args, "code": o.status.code(), "output": String::from_utf8_lossy(&o.stdout)}));
         }

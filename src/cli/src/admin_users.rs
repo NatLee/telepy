@@ -479,7 +479,7 @@ fn show_link(api: &Api, link: &Value, whose: &str, purpose: &str, secs: i64, no_
     if !no_qr && account::draw_qr(&url) {
         ui::hint("Or let them scan the QR code above with their phone.");
     }
-    println!("{url}");
+    println!("{}", ui::linked_out(&url));
 }
 
 fn create(api: &Api, a: &CreateArgs) -> Result<i32> {

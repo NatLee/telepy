@@ -8176,6 +8176,7 @@ export const zhTW: Record<TranslationKey, string> = {
     "cli.env.noKeyCheck": "ssh / scp / sftp 之前不檢查金鑰（同 --no-check），例如 Telepy 看不到的硬體金鑰。",
     "cli.env.noColor": "不要顏色，Tapi 也是（指令上的 --color always / never 優先）。",
     "cli.env.clicolorForce": "輸出導到管線或檔案時也上色（同 --color always）。",
+    "cli.env.forceHyperlink": "1 = telepy 不認得的終端機也把網址做成可以點的連結；0 = 一律不要（預設只在已知支援的終端機上）。",
     "cli.complete.what": "Tab 補完：指令和選項之外，通道名稱、帳號（打 box@ 再按 Tab）、標籤、群組和片段也補得出來。",
     "cli.complete.shell": "Shell",
     "cli.complete.addTo": "把這一行加進 {file}，再開一個新的終端機：",

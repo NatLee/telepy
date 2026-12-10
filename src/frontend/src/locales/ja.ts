@@ -8176,6 +8176,7 @@ export const ja: Record<TranslationKey, string> = {
     "cli.env.noKeyCheck": "ssh / scp / sftp の前のキー確認をしない（--no-check と同じ）。ハードウェアトークンなど Telepy から見えないキー向け。",
     "cli.env.noColor": "色を使わない（Tapi も）。コマンドラインの --color always / never が優先されます。",
     "cli.env.clicolorForce": "出力がパイプやファイルでも色を付ける（--color always と同じ）。",
+    "cli.env.forceHyperlink": "1 = telepy が知らないターミナルでも URL をクリックできるリンクにする。0 = 使わない（既定では対応が分かっているターミナルだけ）。",
     "cli.complete.what": "Tab 補完：コマンドとオプションに加えて、トンネル名、アカウント（box@ の後に Tab）、ラベル、グループ、スニペットも補完します。",
     "cli.complete.shell": "シェル",
     "cli.complete.addTo": "この 1 行を {file} に追加して、新しいターミナルを開きます：",
