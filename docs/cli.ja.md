@@ -608,7 +608,7 @@ telepy browse close "$ID"
 | `telepy config tidy` | ssh の設定を簡略化。`--check`、`--wildcards`、`--yes`、`--file`。サインイン不要 | — |
 | `telepy exec <targets> -- <command>` | 1 台以上のデバイスでコマンドを実行。`--label`、`--group`、`-u`、`--timeout`（デフォルト 60、最大 600）、`--wait-approval`、`--json` | `ssh:exec` |
 | `telepy cp <from> <to>` | SFTP でデバイス（またはその奥のマシン：`<tunnel>/[login@]<host>:<path>`）とファイルをやり取り | `ssh:files` |
-| `telepy sessions` | 自分のトンネルのライブセッション | `tunnels:read` |
+| `telepy sessions` | 自分のトンネルのライブセッション。ノート PC の ssh は、Telepy のどちらのポートから入ったかを `VIA` 列で示す | `tunnels:read` |
 | `telepy sessions end <id>` | ライブセッションを 1 つ終了 | `tunnels:manage` |
 | `telepy recordings ls` | 録画の一覧（新しい順）。`--tunnel` | `ssh:exec` |
 | `telepy recordings play <id>` | このターミナルで再生。`--speed`（デフォルト 1）、`--idle-limit`（デフォルト 2 秒） | `ssh:exec` |

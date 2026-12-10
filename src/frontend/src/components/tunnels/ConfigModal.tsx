@@ -32,6 +32,7 @@ import { useConfigModal } from "@/hooks/useConfigModal";
 import { liveTransport } from "@/lib/devicePlatforms";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
+import { MySshWay } from "@/components/sshconfig/MySshWay";
 
 type ConfigModalProps = TunnelModalProps & {
     /** 通道頁清單裡的這條（看它的通道現在走哪種方式）。/ This tunnel from the list (how its tunnel came in). */
@@ -147,7 +148,10 @@ export function ConfigModal({ isOpen, onClose, tunnelId, onBulk, tunnel }: Confi
                         </ToolbarField>
                     )}
                     <ToolbarField label={t("config.transportLabel")} info={{ label: t("config.ti.open"), onClick: () => setTransportInfo(true) }}>
-                        <p className="py-1 text-sm text-foreground/85">{t("config.transportAuto")}</p>
+                        <div className="space-y-1 py-1">
+                            <p className="text-sm text-foreground/85">{t("config.transportAuto")}</p>
+                            <MySshWay />
+                        </div>
                     </ToolbarField>
                 </div>
     );

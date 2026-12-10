@@ -541,10 +541,10 @@ pub const EXAMPLES: &[Example] = &[
         id: "sessions",
         topic: "sessions",
         title: "Live sessions on your tunnels",
-        note: "Who is in a terminal, the file manager or a desktop right now.",
+        note: "Who is in a terminal, the file manager or a desktop right now; for a laptop's ssh, VIA says which of Telepy's ports it came in on.",
         lines: &["telepy sessions"],
         needs: &["tunnels:read"],
-        output: &["\u{1b}[2mID\u{1b}[0m  \u{1b}[2mTUNNEL\u{1b}[0m     \u{1b}[2mUSER\u{1b}[0m   \u{1b}[2mKIND\u{1b}[0m      \u{1b}[2mIP\u{1b}[0m         \u{1b}[2mSINCE\u{1b}[0m   \u{1b}[2mCLIENT\u{1b}[0m", "11  office-pi  alice  terminal  192.0.2.7  2s ago"],
+        output: &["\u{1b}[2mID\u{1b}[0m  \u{1b}[2mTUNNEL\u{1b}[0m     \u{1b}[2mUSER\u{1b}[0m   \u{1b}[2mKIND\u{1b}[0m      \u{1b}[2mIP\u{1b}[0m         \u{1b}[2mSINCE\u{1b}[0m   \u{1b}[2mCLIENT\u{1b}[0m  \u{1b}[2mVIA\u{1b}[0m", "11  office-pi  alice  terminal  192.0.2.7  2s ago"],
         quiet: "",
     },
     Example {

@@ -4085,6 +4085,9 @@ pub struct LiveSession {
     pub geo: Option<IpGeo>,
     pub since: String,
     /// MCP app name
+    /// kind = ssh: which of Telepy's ports the laptop came in on — `ssh` (the SSH port), `wss` or `ws` (the web port, with or without TLS)
+    #[schema(example = "ssh")]
+    pub via: Option<String>,
     pub client: Option<String>,
     /// kind = ai: interactive shells open on the agent's session
     pub shells: Option<i64>,

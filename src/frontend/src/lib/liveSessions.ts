@@ -103,3 +103,21 @@ export function lostToast(reason: LostReason, kind: string): { key: string; need
     const need = needs && (reason === "accessRemoved" || reason === "loginRemoved") && kind !== "watch" ? `sessions.need.${needs}` : null;
     return { key, need };
 }
+
+/** 我自己經 Telepy 的 ssh，各自從哪個 port 進來（SSH config 對話框用）。/ My own ssh through Telepy and the port each took. */
+export interface MySshWay {
+    id: number;
+    tunnel: string;
+    via: "ssh" | "wss" | "ws";
+}
+
+/**
+ * 從即時 session 挑出我的筆電 ssh（有記錄走哪個 port 的），最新的在前。
+ * Picks my laptop ssh sessions (those that record their port) from the live sessions, newest first.
+ */
+export function mySshWays(list: LiveSession[]): MySshWay[] {
+    return list
+        .filter((s) => s.mine && s.kind === "ssh" && s.via)
+        .sort((a, b) => b.since.localeCompare(a.since))
+        .map((s) => ({ id: s.id, tunnel: s.tunnel.name ?? `#${s.tunnel.id}`, via: s.via! }));
+}

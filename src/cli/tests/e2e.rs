@@ -200,6 +200,21 @@ async fn cli_against_the_server() {
     let web_conf = std::fs::read_to_string(h.join("ssh").join("box.conf")).unwrap();
     assert!(web_conf.contains(" _carrier --url ws://") && !web_conf.contains(" --tcp "), "{web_conf}");
     assert!(last_accept().await.contains("over websocket"), "{}", last_accept().await);
+    // 開著的時候，即時 session 說它走網頁 port（lab 沒有 TLS = WS）；`telepy sessions` 的 VIA 欄也是。
+    // While it is open the live session says it came through the web port (no TLS in the lab = WS); so does VIA in `telepy sessions`.
+    let held = [&ssh_args[..], &["--via", "web", "--", "sleep", "4"]].concat();
+    let (_, seen) = tokio::join!(telepy(h, &held), async {
+        for _ in 0..60 {
+            let o = telepy(h, &["sessions", "--json"]).await;
+            let v: serde_json::Value = serde_json::from_str(&o.stdout).unwrap_or_default();
+            if v.as_array().into_iter().flatten().any(|e| e["kind"] == "ssh" && e["via"] == "ws") {
+                return telepy(h, &["sessions"]).await.stdout;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        String::new()
+    });
+    assert!(seen.contains("VIA") && seen.contains("web port (WS)"), "telepy sessions while a web-port ssh is open: {seen}");
     let dead = [("TELEPY_WS_URL", "ws://127.0.0.1:1/ws/gateway/")];
     let o = telepy_env(h, &[&ssh_args[..], &["--via", "web", "--", "echo", "never-here"]].concat(), &dead).await;
     assert!(o.code != 0 && !o.stdout.contains("never-here") && o.stderr.contains("web port can't be reached"), "{}", o.stderr);

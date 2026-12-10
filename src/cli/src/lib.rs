@@ -4572,11 +4572,24 @@ fn sessions(api: &Api, a: &SessionsArgs) -> Result<()> {
                 s(e, "ip").to_string(),
                 table::ago(e["since"].as_str(), n),
                 s(e, "client").to_string(),
+                via_words(s(e, "via")).to_string(),
             ]
         })
         .collect();
-    print_table(&["ID", "TUNNEL", "USER", "KIND", "IP", "SINCE", "CLIENT"], &rows, plain);
+    // VIA 加在最後：照欄位位置讀的腳本不受影響。/ VIA goes last, so scripts reading columns by position are unaffected.
+    print_table(&["ID", "TUNNEL", "USER", "KIND", "IP", "SINCE", "CLIENT", "VIA"], &rows, plain);
     Ok(())
+}
+
+/// 筆電的 ssh 從 Telepy 的哪個 port 進來（即時 session 的 `via`）；其他種類沒有。
+/// Which of Telepy's ports a laptop's ssh came in on (a live session's `via`); empty for other kinds.
+fn via_words(via: &str) -> &'static str {
+    match via {
+        "ssh" => "SSH port",
+        "wss" => "web port (WSS)",
+        "ws" => "web port (WS)",
+        _ => "",
+    }
 }
 
 fn recordings(api: &Api, a: RecordingsArgs) -> Result<i32> {

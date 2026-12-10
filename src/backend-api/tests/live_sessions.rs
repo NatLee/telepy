@@ -80,6 +80,11 @@ async fn live_sessions_can_be_seen_and_ended() {
     let started = Instant::now();
     let (run, _) = tokio::join!(lab.laptop_exec(&bob, &laptop, "sleep 20"), async {
         let id = wait_for(&lab, &alice, "ssh").await;
+        // 走哪個 port 進來的：lab 的筆電直接連 SSH 的 port。/ Which port it came in on: the lab's laptop uses the SSH port.
+        let listed = sessions(&lab, &alice).await;
+        let s = listed.iter().find(|s| s["id"] == id).expect("listed");
+        assert_eq!(s["via"], "ssh", "{s}");
+        assert!(listed.iter().filter(|s| s["kind"] != "ssh").all(|s| s["via"].is_null()), "only laptop ssh says which port");
         let r = lab.app.delete(&format!("/api/sessions/{id}"), Some(&alice.token)).await;
         assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text);
     });
