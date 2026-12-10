@@ -704,7 +704,7 @@ fn passkey_add(api: &Api, no_qr: bool) -> Result<i32> {
     if !no_qr && draw_qr(&url) {
         ui::tell(color::PLAIN, "To add a passkey on your phone instead, scan the QR code above with it.");
     }
-    eprintln!("  {url}");
+    eprintln!("  {}", ui::linked_err(&url));
     if crate::open_in_browser(&url).is_err() {
         ui::say(Mark::Warn, "Couldn't open a browser here; open the link above yourself.");
     }

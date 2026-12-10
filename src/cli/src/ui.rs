@@ -177,6 +177,8 @@ pub fn render_to(groups: &[Group], colour: bool, width: usize) -> String {
     let value_col = if stacked { label_col + 2 } else { label_col + label_width + gap };
     let room = width.saturating_sub(value_col).max(1);
     let indent = " ".repeat(value_col);
+    // 值與提示裡的網址是超連結（清掉控制字元之後才包，包的是我們自己的序列）。/ URLs in values and hints become links (added after cleaning: the sequences are our own).
+    let links = colour && color::links();
     let mut out = String::new();
     for (i, g) in groups.iter().enumerate() {
         if i > 0 {
@@ -201,10 +203,10 @@ pub fn render_to(groups: &[Group], colour: bool, width: usize) -> String {
             if !r.value.is_empty() || r.code.is_empty() {
                 // 值與提示可能是別人的字：控制字元不進來（見 `crate::clean`；換行留著，折行會照它斷）。
                 // A value or a hint may be someone else's text: no control characters (see `crate::clean`; newlines stay, the wrapping breaks on them).
-                body.extend(wrap(&crate::clean::text(&r.value), room).iter().map(|l| color::paint(colour, r.style.unwrap_or(color::PLAIN), l)));
+                body.extend(wrap(&linkify(&crate::clean::text(&r.value), links), room).iter().map(|l| color::paint(colour, r.style.unwrap_or(color::PLAIN), l)));
             }
             body.extend(r.code.iter().map(|c| color::paint(colour, color::CODE, c)));
-            body.extend(r.hints.iter().flat_map(|h| wrap(&crate::clean::text(h), room)).map(|l| color::paint(colour, color::DIM, &l)));
+            body.extend(r.hints.iter().flat_map(|h| wrap(&linkify(&crate::clean::text(h), links), room)).map(|l| color::paint(colour, color::DIM, &l)));
             let mut body = body.into_iter();
             if stacked {
                 // 重複的標籤（第二張網卡）不再印一次標籤那一行。/ A repeated label (a second interface) gets no label line of its own.
@@ -341,39 +343,111 @@ const COMMANDS: [&str; 7] = ["telepy", "ssh", "scp", "sftp", "rsync", "curl", "e
 /// ordinary blank.
 pub const GLUE: char = '\u{a0}';
 
-/// 從一個太長的字前面切下最多 `max` 格（至少一個字元；顏色碼不算寬度、也不從中間切）。回 (切下的, 剩下的)。
-/// Cut at most `max` cells off the front of a word that is too long (at least one character; colour codes have no
-/// width and are never cut through). Returns (the cut, the rest).
-fn cut(word: &str, max: usize) -> (String, String) {
-    let mut head = String::new();
-    let mut used = 0;
-    let mut chars = word.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        if c == '\x1b' && matches!(chars.peek(), Some((_, '['))) {
-            head.push(c);
-            for (_, d) in chars.by_ref() {
-                head.push(d);
-                if d.is_ascii_alphabetic() {
+/// 超連結的開頭與結尾（OSC 8）。/ The start and end of a hyperlink (OSC 8).
+const LINK_END: &str = "\x1b]8;;\x1b\\";
+
+fn link_start(url: &str) -> String {
+    format!("\x1b]8;;{url}\x1b\\")
+}
+
+/// 一段字裡的 `http(s)://` 網址都包成終端機的超連結（OSC 8；純函式）。看得到的字一個都不變：不認得的終端機
+/// 根本不會收到（[`color::links`]），認得的就算網址被折成兩行，兩段點下去都是整個網址。網址從空白、開括號或引號
+/// 後面開始，到空白或不屬於網址的字元為止；結尾的標點（`.` `,` `)` 這些）不算網址的一部分。
+/// Every `http(s)://` URL in a passage wrapped as a terminal hyperlink (OSC 8; pure). Not a visible character changes:
+/// a terminal that doesn't take them never gets one ([`color::links`]), and in one that does, both halves of a URL
+/// wrapped onto two lines open the whole URL. A URL starts after a blank, an opening bracket or a quote and ends at a
+/// blank or a character URLs don't hold; punctuation at its end (`.` `,` `)` and the like) is not part of it.
+pub fn linkify(text: &str, on: bool) -> String {
+    if !on || !text.contains("://") {
+        return text.to_string();
+    }
+    let ok = |c: char| c.is_ascii_graphic() && !matches!(c, '<' | '>' | '"' | '\'' | '`' | '\\' | '{' | '}' | '|' | '^');
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        let starts = rest.starts_with("https://") || rest.starts_with("http://");
+        let after_boundary = text[..i].chars().next_back().is_none_or(|p| p.is_whitespace() || matches!(p, '(' | '[' | '<' | '"' | '\'' | '`'));
+        if starts && after_boundary {
+            let mut end = rest.find(|c: char| !ok(c)).unwrap_or(rest.len());
+            // 結尾的標點不算；括號只有沒配對時才不算（`…/wiki/Foo_(bar)` 留著）。/ Trailing punctuation is left out; a bracket only when unmatched.
+            while let Some(c) = rest[..end].chars().next_back() {
+                let unmatched = |open: char, close: char| rest[..end].matches(close).count() > rest[..end].matches(open).count();
+                if matches!(c, '.' | ',' | ';' | ':' | '!' | '?') || (c == ')' && unmatched('(', ')')) || (c == ']' && unmatched('[', ']')) {
+                    end -= 1;
+                } else {
                     break;
                 }
             }
+            let url = &rest[..end];
+            if url.split_once("://").is_some_and(|(_, host)| !host.is_empty()) {
+                out.push_str(&link_start(url));
+                out.push_str(url);
+                out.push_str(LINK_END);
+                i += end;
+                continue;
+            }
+        }
+        let c = rest.chars().next().unwrap_or(' ');
+        out.push(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// 從一個太長的字前面切下最多 `max` 格（至少一個字元；顏色碼與超連結不算寬度、也不從中間切）。回 (切下的, 剩下的)。
+/// 從超連結中間切開時，前一段在切口關上連結、後一段重新打開同一個連結：兩行都點得到整個網址。
+/// Cut at most `max` cells off the front of a word that is too long (at least one character; colour codes and
+/// hyperlinks have no width and are never cut through). Returns (the cut, the rest). Cut inside a hyperlink, the
+/// first part closes the link at the cut and the rest opens the same link again: both lines open the whole URL.
+fn cut(word: &str, max: usize) -> (String, String) {
+    let mut used = 0;
+    let mut i = 0;
+    let mut coloured = false;
+    let mut open: Option<&str> = None;
+    // 可以切的地方：(位元組位置, 到那裡的寬度, 那裡開著的連結)。/ Places to cut: (byte, width so far, the link open there).
+    let mut seps: Vec<(usize, usize, Option<&str>)> = Vec::new();
+    let mut at_overflow = word.len();
+    while i < word.len() {
+        let rest = &word[i..];
+        if let Some(csi) = rest.strip_prefix("\x1b[") {
+            let n = csi.find(|c: char| c.is_ascii_alphabetic()).map_or(rest.len(), |k| k + 3);
+            coloured = true;
+            i += n;
             continue;
         }
+        if rest.starts_with("\x1b]") {
+            let n = rest.find('\x07').map(|k| k + 1).into_iter().chain(rest.find("\x1b\\").map(|k| k + 2)).min().unwrap_or(rest.len());
+            let seq = &rest[..n];
+            open = seq.strip_prefix("\x1b]8;").and_then(|p| p.split_once(';')).and_then(|(_, u)| u.strip_suffix("\x1b\\").or_else(|| u.strip_suffix('\x07'))).filter(|u| !u.is_empty()).map(|_| seq);
+            i += n;
+            continue;
+        }
+        let c = rest.chars().next().unwrap_or(' ');
         let w = table::width(c.encode_utf8(&mut [0; 4]));
         if used > 0 && used + w > max {
-            // 路徑、網址：後半段有分隔字元就切在它後面（`…/Library/` 而不是 `…/Library/Applica`）。
-            // Paths and URLs: with a separator in the second half, cut after it (`…/Library/`, not `…/Library/Applica`).
-            if !head.contains('\x1b') {
-                if let Some(at) = head.char_indices().filter(|(_, c)| matches!(c, '/' | '\\' | ',' | ':' | ';' | '=' | '&' | '?')).map(|(i, c)| i + c.len_utf8()).rfind(|&at| at < head.len() && table::width(&head[..at]) * 2 >= max) {
-                    return (head[..at].to_string(), format!("{}{}", &head[at..], &word[i..]));
-                }
-            }
-            return (head, word[i..].to_string());
+            at_overflow = i;
+            break;
         }
-        head.push(c);
         used += w;
+        i += c.len_utf8();
+        if matches!(c, '/' | '\\' | ',' | ':' | ';' | '=' | '&' | '?') {
+            seps.push((i, used, open));
+        }
     }
-    (head, String::new())
+    if at_overflow == word.len() {
+        return (word.to_string(), String::new());
+    }
+    // 路徑、網址：後半段有分隔字元就切在它後面（`…/Library/` 而不是 `…/Library/Applica`）。
+    // Paths and URLs: with a separator in the second half, cut after it (`…/Library/`, not `…/Library/Applica`).
+    let (at, link) = match seps.iter().rfind(|&&(at, w, _)| !coloured && at < at_overflow && w * 2 >= max) {
+        Some(&(at, _, link)) => (at, link),
+        None => (at_overflow, open),
+    };
+    match link {
+        Some(start) => (format!("{}{LINK_END}", &word[..at]), format!("{start}{}", &word[at..])),
+        None => (word[..at].to_string(), word[at..].to_string()),
+    }
 }
 
 /// 把一段話折成幾行：第一行最多 `first` 格、之後每行最多 `rest` 格，只在空白處折（反引號裡的指令整個留在同一行；
@@ -466,7 +540,7 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
 /// An outcome laid out (pure): the mark first, the lines it wraps into indented two cells, under the sentence's start.
 pub fn said(mark: Mark, text: &str, width: usize, colour: bool) -> String {
     let mut out = String::new();
-    for (i, line) in wrap(text, width.saturating_sub(2)).iter().enumerate() {
+    for (i, line) in wrap(&linkify(text, colour && color::links()), width.saturating_sub(2)).iter().enumerate() {
         if i == 0 {
             out.push_str(format!("{} {line}", mark.paint(colour)).trim_end());
         } else {
@@ -479,14 +553,15 @@ pub fn said(mark: Mark, text: &str, width: usize, colour: bool) -> String {
 
 /// 提示排成幾行（純函式）：縮兩格、淡色。/ A hint laid out (pure): indented two cells, dim.
 pub fn hinted(text: &str, width: usize, colour: bool) -> String {
-    wrap(text, width.saturating_sub(2)).iter().map(|l| format!("  {}\n", color::paint(colour, color::DIM, l))).collect()
+    wrap(&linkify(text, colour && color::links()), width.saturating_sub(2)).iter().map(|l| format!("  {}\n", color::paint(colour, color::DIM, l))).collect()
 }
 
 /// 錯誤排成幾行（純函式）：`✗ telepy: 那句話`，折下去的行縮兩格；訊息裡換行之後的那幾行（建議）淡色，各自照自己的縮排折。
 /// A failure laid out (pure): `✗ telepy: the sentence`, the lines it wraps into indented two cells; the lines after a
 /// line break in the message (the advice) dim, each wrapped at its own indent.
 pub fn failed(text: &str, width: usize, colour: bool) -> String {
-    let (head, advice) = text.split_once('\n').unwrap_or((text, ""));
+    let text = linkify(text, colour && color::links());
+    let (head, advice) = text.split_once('\n').unwrap_or((&text, ""));
     let mut out = String::new();
     for (i, line) in wrap_hanging(head, width.saturating_sub(10), width.saturating_sub(2)).iter().enumerate() {
         if i == 0 {
@@ -501,6 +576,17 @@ pub fn failed(text: &str, width: usize, colour: bool) -> String {
         }
     }
     out
+}
+
+/// 一段要直接印到標準錯誤的字，裡面的網址在認得的終端機上是超連結（只給人看時；腳本拿到的是原字）。
+/// Text printed straight to stderr, its URLs hyperlinks in a terminal that takes them (for people only; scripts get the text as is).
+pub fn linked_err(text: &str) -> String {
+    linkify(text, color::links() && human_err() && color::enabled(Stream::Err))
+}
+
+/// 同 [`linked_err`]，印到標準輸出（`ID=$(…)` 接到的永遠是原字）。/ Like [`linked_err`], for stdout (what `URL=$(…)` captures is always the text as is).
+pub fn linked_out(text: &str) -> String {
+    linkify(text, color::links() && human() && color::enabled(Stream::Out))
 }
 
 /// 一句結果（stderr）：給人看時前面有記號、照終端機的寬度折行；給腳本時就是那句話，跟以前一樣。
@@ -558,7 +644,7 @@ pub fn flag(mark: Mark, text: &str) {
 /// A passage laid out (pure): wrapped to the width, each line keeping its own indent (and so do the lines it wraps
 /// into), all of it in `style`.
 pub fn told(text: &str, style: anstyle::Style, width: usize, colour: bool) -> String {
-    wrap(text, width).iter().map(|l| format!("{}\n", color::paint(colour, style, l))).collect()
+    wrap(&linkify(text, colour && color::links()), width).iter().map(|l| format!("{}\n", color::paint(colour, style, l))).collect()
 }
 
 /// 一段說明（stderr）：給人看時照終端機的寬度折行、用 `style`；給腳本時是原本那幾行（`style` 照舊）。
@@ -1087,6 +1173,48 @@ mod tests {
 
     /// 訊息裡的換行照舊；每一行自己的縮排留著，折下去的行也縮同樣多；第一行可以比較窄（前面有 `✗ telepy:`）。
     /// Line breaks stay; a line's own indent stays and so do the lines it wraps into; the first line may be narrower.
+    fn osc(url: &str) -> String {
+        format!("\x1b]8;;{url}\x1b\\")
+    }
+
+    #[test]
+    fn urls_become_links_without_changing_a_visible_character() {
+        let end = "\x1b]8;;\x1b\\";
+        let u = "https://t.example.com/tunnels?prefs=security";
+        assert_eq!(linkify(&format!("Preferences → Security ({u})."), true), format!("Preferences → Security ({}{u}{end}).", osc(u)));
+        assert_eq!(linkify(&format!("visit {u}, then"), true), format!("visit {}{u}{end}, then", osc(u)));
+        assert_eq!(linkify("http://127.0.0.1:8118", true), format!("{}http://127.0.0.1:8118{end}", osc("http://127.0.0.1:8118")));
+        assert_eq!(linkify("see https://w.example/wiki/Foo_(bar) now", true), format!("see {}https://w.example/wiki/Foo_(bar){end} now", osc("https://w.example/wiki/Foo_(bar)")));
+        // 不是網址開頭的、只有 scheme 的、關掉的：原字。/ Not at a word's start, a bare scheme, or switched off: as is.
+        for t in ["HTTPS_PROXY=http://127.0.0.1:8118", "https:// alone", "plain words", "ftp://x.example"] {
+            assert_eq!(linkify(t, true), t);
+        }
+        assert_eq!(linkify(&format!("visit {u}"), false), format!("visit {u}"));
+        // 網址裡不會帶出控制字元或引號。/ Nothing but URL characters goes into the sequence.
+        assert_eq!(linkify("https://a.example/x\x1b]8;;evil\x07y", true), format!("{}https://a.example/x{end}\x1b]8;;evil\x07y", osc("https://a.example/x")));
+        assert_eq!(linkify("\"https://a.example/\"", true), format!("\"{}https://a.example/{end}\"", osc("https://a.example/")));
+        // 看得到的字跟原本一樣。/ The visible text is the original.
+        assert_eq!(crate::tapi::strip_ansi(&linkify(&format!("a {u} b"), true)), format!("a {u} b"));
+    }
+
+    #[test]
+    fn a_url_cut_across_lines_opens_the_whole_url_from_both() {
+        let end = "\x1b]8;;\x1b\\";
+        let u = "https://telepy.example.com/oauth/authorize?client_id=abcdef&state=xyz";
+        let lines = wrap(&linkify(&format!("Open {u} now."), true), 40);
+        let plain: Vec<String> = lines.iter().map(|l| crate::tapi::strip_ansi(l)).collect();
+        // 跟沒有連結時折得一模一樣。/ Wrapped exactly as without links.
+        assert_eq!(plain, wrap(&format!("Open {u} now."), 40));
+        assert!(lines.len() >= 2);
+        for l in &lines {
+            if crate::tapi::strip_ansi(l).contains("telepy.example") || crate::tapi::strip_ansi(l).contains("state=") {
+                assert!(l.contains(&osc(u)), "every part links the whole URL: {l:?}");
+                assert_eq!(l.matches(&osc(u)).count(), l.matches(end).count(), "every opened link is closed on its own line: {l:?}");
+            }
+        }
+        assert!(plain.iter().all(|l| table::width(l) <= 40));
+    }
+
     #[test]
     fn wrapped_lines_keep_their_indent() {
         assert_eq!(wrap("first line\n  an indented piece of advice that is long", 24), ["first line", "  an indented piece of", "  advice that is long"]);

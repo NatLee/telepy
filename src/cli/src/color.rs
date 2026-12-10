@@ -149,6 +149,47 @@ pub fn escapes(stream: Stream) -> bool {
     decide(When::Auto, tty, ansi_ok(tty), cfg!(windows), |k| if preference(k) { None } else { std::env::var(k).ok() })
 }
 
+/// 終端機認不認得 OSC 8 超連結（純函式）。`FORCE_HYPERLINK` 最大（`0` 關、其他開）；接著是已知認得的終端機
+/// （VS Code、iTerm2、WezTerm、Ghostty、kitty、Alacritty、foot、Windows Terminal、Konsole、VTE 0.50 起的 GNOME
+/// Terminal 之類、DomTerm、Hyper、Zed）。認不出來的一律不送：不認得的終端機有的會把序列印成亂碼；tmux 要另外開才會轉送，
+/// 所以在 tmux 裡也不送。不送時網址照舊是純文字，終端機自己認得出網址的照樣能點。
+/// Whether the terminal understands OSC 8 hyperlinks (pure). `FORCE_HYPERLINK` wins (`0` off, anything else on); then
+/// the terminals known to (VS Code, iTerm2, WezTerm, Ghostty, kitty, Alacritty, foot, Windows Terminal, Konsole,
+/// VTE 0.50 on such as GNOME Terminal, DomTerm, Hyper, Zed). Anything unrecognised gets none: some terminals print the
+/// sequence as garbage, and tmux only passes it on when told to, so inside tmux none either. Without it a URL is plain
+/// text as before, and a terminal that spots URLs by itself still makes it clickable.
+pub fn links_supported(env: impl Fn(&str) -> Option<String>) -> bool {
+    if let Some(v) = env("FORCE_HYPERLINK").filter(|v| !v.is_empty()) {
+        return v != "0";
+    }
+    if env("TMUX").is_some_and(|v| !v.is_empty()) || env("TERM").is_some_and(|t| t.starts_with("screen") || t.starts_with("tmux")) {
+        return false;
+    }
+    if env("DOMTERM").is_some() || env("WT_SESSION").is_some() || env("KONSOLE_VERSION").is_some() {
+        return true;
+    }
+    if env("VTE_VERSION").and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v >= 5000) {
+        return true;
+    }
+    if env("TERM_PROGRAM").is_some_and(|p| matches!(p.as_str(), "vscode" | "iTerm.app" | "WezTerm" | "ghostty" | "Hyper" | "zed" | "kitty")) {
+        return true;
+    }
+    env("TERM").is_some_and(|t| matches!(t.as_str(), "xterm-kitty" | "xterm-ghostty" | "wezterm" | "alacritty" | "alacritty-direct") || t.starts_with("foot"))
+}
+
+static LINKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 程式一開始照環境設一次（`main`）；沒設就沒有連結（測試）。/ Set once from the environment at start (`main`); unset = no links (tests).
+pub fn set_links(on: bool) {
+    LINKS.store(on, Ordering::Relaxed);
+}
+
+/// 這台終端機認得超連結嗎（[`set_links`] 設的）。真正送不送還要看那條輸出有沒有上色。
+/// Whether this terminal takes hyperlinks (as [`set_links`] left it). Whether one is sent also depends on that stream getting colour.
+pub fn links() -> bool {
+    LINKS.load(Ordering::Relaxed)
+}
+
 /// 上色（`on` 為假就是原字）。空字串不包，表格行尾才修得掉空白。
 /// Paint (`on` false = the text as is). Empty text is left bare so table lines can still trim their ends.
 pub fn paint(on: bool, style: Style, text: &str) -> String {
@@ -246,6 +287,23 @@ mod tests {
         assert!(!decide(When::Auto, false, true, false, env(&[("CLICOLOR_FORCE", "0")])));
         assert!(!decide(When::Auto, true, true, false, env(&[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")])), "NO_COLOR beats CLICOLOR_FORCE");
         assert!(decide(When::Auto, true, true, false, env(&[("CI", "true")])));
+    }
+
+    #[test]
+    fn hyperlinks_only_where_the_terminal_is_known_to_take_them() {
+        assert!(links_supported(env(&[("TERM_PROGRAM", "vscode"), ("TERM", "xterm-256color")])));
+        assert!(links_supported(env(&[("TERM_PROGRAM", "iTerm.app")])));
+        assert!(links_supported(env(&[("TERM", "xterm-kitty")])));
+        assert!(links_supported(env(&[("WT_SESSION", "x")])));
+        assert!(links_supported(env(&[("VTE_VERSION", "7200")])));
+        assert!(!links_supported(env(&[("VTE_VERSION", "4600")])), "VTE before 0.50 has none");
+        assert!(!links_supported(env(&[("TERM_PROGRAM", "Apple_Terminal"), ("TERM", "xterm-256color")])), "unknown: none");
+        assert!(!links_supported(env(&[])));
+        assert!(!links_supported(env(&[("TERM_PROGRAM", "iTerm.app"), ("TMUX", "/tmp/tmux-1/default,1,0")])), "tmux drops them unless told");
+        assert!(!links_supported(env(&[("TERM_PROGRAM", "vscode"), ("TERM", "screen-256color")])));
+        assert!(links_supported(env(&[("FORCE_HYPERLINK", "1")])));
+        assert!(links_supported(env(&[("FORCE_HYPERLINK", "1"), ("TMUX", "x")])), "forced beats tmux");
+        assert!(!links_supported(env(&[("FORCE_HYPERLINK", "0"), ("TERM_PROGRAM", "vscode")])));
     }
 
     #[test]

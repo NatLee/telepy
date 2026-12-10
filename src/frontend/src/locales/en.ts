@@ -8194,6 +8194,7 @@ export const en = {
     "cli.env.noKeyCheck": "Skip the key check before ssh / scp / sftp (same as --no-check), e.g. for a key Telepy can't see such as a hardware token.",
     "cli.env.noColor": "No colours, Tapi included (--color always / never on the command line wins).",
     "cli.env.clicolorForce": "Colours even when the output goes to a pipe or a file (also --color always).",
+    "cli.env.forceHyperlink": "1 = URLs are clickable links even in a terminal telepy doesn't recognise; 0 = never (by default only where the terminal is known to take them).",
     "cli.complete.what": "Tab completion: commands and flags, and also your tunnel names, accounts (box@ then Tab), labels, groups and snippets.",
     "cli.complete.shell": "Shell",
     "cli.complete.addTo": "Add this line to {file}, then open a new terminal:",

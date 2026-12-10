@@ -367,6 +367,7 @@ export const CLI_ENV: readonly CliEnvVar[] = [
     { name: "TELEPY_RELEASES_URL", key: "releasesUrl" },
     { name: "NO_COLOR", key: "noColor" },
     { name: "CLICOLOR_FORCE", key: "clicolorForce" },
+    { name: "FORCE_HYPERLINK", key: "forceHyperlink" },
 ];
 
 // ---------------------------------------------------------------- Tab completion

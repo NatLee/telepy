@@ -20,6 +20,7 @@ fn main() {
     // `--color` 先看：clap 自己的說明與錯誤訊息也照它。/ `--color` first: clap's own help and errors follow it too.
     let when = color::when_from_args(&args);
     color::set(when);
+    color::set_links(color::links_supported(|k| std::env::var(k).ok()));
     let matches = telepy_cli::command().color(when.clap()).get_matches_from(args);
     let cli = telepy_cli::Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     match telepy_cli::run(cli) {
