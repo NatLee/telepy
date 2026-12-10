@@ -13,8 +13,9 @@ test("every part of every CLI example has a label", () => {
         for (const line of ex.lines) {
             const parts = lineParts(line);
             for (const p of parts) if (p.unknown) problems.push(`${ex.id}: ${p.unknown}`);
-            // 要標示的那一行，指令本身也要有說明。/ On a line that is marked, the command itself needs a label too.
-            if (explains(parts)) for (const p of parts) if (!p.label) problems.push(`${ex.id}: no label for "${line.slice(p.start, p.end)}" in: ${line}`);
+            // 每一行都拆解，只有指令本身的 `telepy ls` 也是；每一段都要有說明。/ Every line is explained, a bare `telepy ls` too; every part has a label.
+            if (!explains(parts)) problems.push(`${ex.id}: nothing explained in: ${line}`);
+            for (const p of parts) if (!p.label) problems.push(`${ex.id}: no label for "${line.slice(p.start, p.end)}" in: ${line}`);
             for (const p of parts) if (p.label) assert.ok(p.label.key in en, `${p.label.key} exists`);
         }
     }
@@ -66,10 +67,11 @@ test("names with quotes and spaces stay one part, and text around telepy is kept
     assert.deepEqual(text("curl -x http://127.0.0.1:8118 https://ifconfig.me"), ["-x http://127.0.0.1:8118 = cli.part.curlProxy"]);
 });
 
-test("a bare command is not marked, and an unknown flag is reported", () => {
-    assert.equal(explains(lineParts("telepy doctor")), false);
-    assert.equal(explains(lineParts("telepy config vpn-admin")), false);
-    assert.equal(explains(lineParts("telepy config vpn-admin touchid")), true);
+test("a bare command is explained too, and an unknown flag is reported", () => {
+    assert.deepEqual(text("telepy ls"), ["telepy ls = cli.part.ls"]);
+    assert.deepEqual(text("telepy sessions"), ["telepy sessions = cli.part.sessions"]);
+    assert.equal(explains(lineParts("telepy doctor")), true);
+    assert.deepEqual(Object.entries(CLI_PARTS).filter(([, spec]) => !(spec.is in en)).map(([path]) => path), []);
     assert.match(lineParts("telepy vpn box --nonsense")[2].unknown ?? "", /unknown flag --nonsense/);
     assert.match(lineParts("telepy nonsense box")[0].unknown ?? "", /unknown command/);
 });

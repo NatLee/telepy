@@ -36,8 +36,8 @@ interface FlagSpec {
 }
 
 interface CommandSpec {
-    /** 指令本身是什麼；只會單獨出現的指令（`telepy doctor`）不必寫——範例的標題已經說了。/ What the command is; one that only ever stands alone needs none, the example's title says it. */
-    is?: TranslationKey;
+    /** 指令本身是什麼；每個指令都要有，單獨一行的 `telepy doctor` 也要拆得出「這是什麼」。/ What the command is; every command has one, so a bare `telepy doctor` is explained too. */
+    is: TranslationKey;
     /** 位置參數，照順序；`repeat` = 最後一個可以重複。/ Positionals in order; `repeat` = the last one may repeat. */
     args?: Label[];
     repeat?: boolean;
@@ -94,14 +94,14 @@ export const CLI_PARTS: Readonly<Record<string, CommandSpec>> = {
             "--scope": { label: "cli.part.scope", value: "required" },
         },
     },
-    logout: {},
-    whoami: {},
-    password: {},
-    mfa: {},
+    logout: { is: "cli.part.logout" },
+    whoami: { is: "cli.part.whoami" },
+    password: { is: "cli.part.password" },
+    mfa: { is: "cli.part.mfa" },
     "mfa totp add": { is: "cli.part.mfaTotpAdd", flags: { "--save-codes": { label: "cli.part.saveCodes", value: "required" } } },
-    "mfa totp remove": {},
+    "mfa totp remove": { is: "cli.part.mfaTotpRemove" },
     "mfa recovery-codes": { is: "cli.part.mfaCodes", flags: { "--save-codes": { label: "cli.part.saveCodes", value: "required" } } },
-    "mfa passkey add": {},
+    "mfa passkey add": { is: "cli.part.mfaPasskeyAdd" },
     "admin users ls": { is: "cli.part.usersLs", flags: { "--pending": { label: "cli.part.pending" } } },
     "admin users create": {
         is: "cli.part.usersCreate",
@@ -117,7 +117,7 @@ export const CLI_PARTS: Readonly<Record<string, CommandSpec>> = {
     "admin users reset-password": { is: "cli.part.usersReset", args: ["cli.part.accountName"], flags: { "--temporary": { label: "cli.part.temporaryPassword" } } },
     "admin users approve": { is: "cli.part.usersApprove", args: ["cli.part.accountName"], flags: { "--role": { label: "cli.part.role", value: "required" } } },
     "admin users decline": { is: "cli.part.usersDecline", args: ["cli.part.accountName"], flags: { "--reason": { label: "cli.part.reason", value: "required" } } },
-    "api tokens": {},
+    "api tokens": { is: "cli.part.apiTokens" },
     "api activity": { is: "cli.part.apiActivity", flags: { "--since": { label: "cli.part.since", value: "required" }, "--follow": { label: "cli.part.follow" } } },
     ls: { is: "cli.part.ls", flags: { "--online": { label: "cli.part.online" }, "--json": json } },
     status: { is: "cli.part.status", args: [tunnel] },
@@ -136,7 +136,7 @@ export const CLI_PARTS: Readonly<Record<string, CommandSpec>> = {
     },
     run: { is: "cli.part.run", args: ["cli.part.snippet", target], flags: { "--var": { label: "cli.part.snippetVar", value: "required" } } },
     "snippets ls": { is: "cli.part.snippetsLs", flags: { "--tunnel": onlyTunnel } },
-    "keys ls": {},
+    "keys ls": { is: "cli.part.keysLs" },
     "keys add": { is: "cli.part.keysAdd", args: ["cli.part.keyFile"], flags: { "--device": { label: "cli.part.keyDevice", value: "required" } } },
     "keys check": { is: "cli.part.keysCheck", args: [target], flags: { "--yes": { label: "cli.part.keysFix" } } },
     cp: { is: "cli.part.cp", args: ["cli.part.from", "cli.part.to"] },
@@ -189,7 +189,7 @@ export const CLI_PARTS: Readonly<Record<string, CommandSpec>> = {
     },
     "lan rm": lanHostCommand("cli.part.lanRm"),
     browse: { is: "cli.part.browse", args: [tunnel, "cli.part.pageUrl"] },
-    "browse ls": {},
+    "browse ls": { is: "cli.part.browseLs" },
     "browse ports": { is: "cli.part.browsePorts", args: [tunnel] },
     "browse go": { is: "cli.part.browseGo", args: [browserId, "cli.part.pageUrl"] },
     "browse text": { is: "cli.part.browseText", args: [browserId], flags: { "--selector": { label: "cli.part.selectorOnly", value: "required" } } },
@@ -201,15 +201,15 @@ export const CLI_PARTS: Readonly<Record<string, CommandSpec>> = {
         flags: { "--enter": { label: "cli.part.enter" } },
     },
     "browse close": { is: "cli.part.browseClose", args: [browserId] },
-    sessions: {},
+    sessions: { is: "cli.part.sessions" },
     "sessions end": { is: "cli.part.sessionsEnd", args: ["cli.part.sessionId"] },
     "recordings ls": { is: "cli.part.recordingsLs", flags: { "--tunnel": onlyTunnel } },
     "recordings play": { is: "cli.part.recordingsPlay", args: ["cli.part.recordingId"], flags: { "--speed": { label: "cli.part.speed", value: "required" } } },
     "config install": { is: "cli.part.configInstall", args: [tunnel], repeat: true, flags: { "--all": { label: "cli.part.allTunnels" }, "--via": via } },
     "config vpn-admin": { is: "cli.part.vpnAdmin", args: ["cli.part.vpnAdminValue"] },
-    "config tidy": {},
-    completions: {},
-    doctor: {},
+    "config tidy": { is: "cli.part.configTidy" },
+    completions: { is: "cli.part.completions" },
+    doctor: { is: "cli.part.doctor" },
     update: { is: "cli.part.update", flags: { "--check": { label: "cli.part.updateCheck" }, "--to": { label: "cli.part.updateTo", value: "required" } } },
     uninstall: { is: "cli.part.uninstall", flags: { "--dry-run": { label: "cli.part.dryRun" } } },
     examples: { is: "cli.part.examples", args: ["cli.part.examplesWhat"] },
@@ -303,7 +303,7 @@ export function lineParts(line: string): LinePart[] {
     }
     const path = w.slice(0, depth).map((x) => x.value).join(" ");
     const spec = CLI_PARTS[path];
-    parts.push({ start: at, end: w[depth - 1].end, command: true, ...(spec.is ? { label: { key: spec.is } } : {}) });
+    parts.push({ start: at, end: w[depth - 1].end, command: true, label: { key: spec.is } });
     let arg = 0;
     for (let i = depth; i < w.length; i++) {
         const word = w[i];
@@ -376,10 +376,11 @@ export function linePieces(line: string): LinePiece[] {
 }
 
 /**
- * 這一行要不要逐段標示：指令以外還有別的段落才標（只有 `telepy doctor` 的話，範例的標題已經說完了）。
- * Whether a line gets its parts marked: only when there is something besides the command itself (for a bare
- * `telepy doctor` the example's title has said it all).
+ * 這一行要不要逐段標示：有任何一段有說明就標。只有 `telepy ls` 的那一行也要標——以前覺得「標題已經說了」，
+ * 但人看的是指令，不知道 `ls` 是什麼的人正需要那一個圖例。
+ * Whether a line gets its parts marked: whenever any part has a label. A bare `telepy ls` is marked too — the title
+ * says what the example is for, but someone who doesn't know what `ls` means reads the command, and needs its legend.
  */
 export function explains(parts: readonly LinePart[]): boolean {
-    return parts.some((p) => p.label !== undefined && !p.command);
+    return parts.some((p) => p.label !== undefined);
 }
