@@ -35,6 +35,8 @@ async fn telepy_env(home: &Path, args: &[&str], envs: &[(&str, &str)]) -> Out {
         .env("TELEPY_SSH_DIR", home.join("ssh"))
         .env("TELEPY_NO_KEYRING", "1")
         .env("TELEPY_NO_EXEC", "1")
+        // `--via auto` 記得「最近改走網頁 port」的小檔放這裡，不放系統的暫存目錄。/ auto's memory file lands here, not in the system temp dir.
+        .env("TMPDIR", home)
         .env_remove("TELEPY_URL")
         .env_remove("TELEPY_TOKEN")
         // 開發者的 ssh-agent 不算這台「電腦」的金鑰。/ The developer's ssh-agent is not this test computer's.
@@ -177,64 +179,51 @@ async fn cli_against_the_server() {
     assert!(o.stdout.contains("via-ssh"), "{}", o.stdout);
     let conf = std::fs::read_to_string(h.join("ssh").join("box.conf")).unwrap();
     assert!(conf.contains("StrictHostKeyChecking yes") && conf.contains("ProxyCommand ssh -F"), "{conf}");
-    // 預設經網頁 port：伺服器那一跳是 telepy 自己當載具，gateway 記成 websocket。
-    // By default through the web port: telepy itself carries the server hop, and the gateway records a websocket.
-    assert!(conf.contains(" _carrier --url ws://") && conf.contains("ServerAliveInterval 30"), "{conf}");
+    // 預設 auto：伺服器那一跳是 telepy 自己當載具，先連 SSH 的 port（gateway 記的不是 websocket）。
+    // The default, auto: telepy itself carries the server hop and tries the SSH port first (not a websocket at the gateway).
+    assert!(conf.contains(" _carrier --url ws://") && conf.contains(" --tcp ") && conf.contains(" --prefer ssh ") && conf.contains("ServerAliveInterval 30"), "{conf}");
     // 最後一筆 gateway 的 accepted。/ The last gateway "accepted" event.
     let last_accept = || async {
         sqlx::query_scalar::<_, String>("SELECT message FROM telepy_gateway_event WHERE event = 'accepted' ORDER BY id DESC LIMIT 1").fetch_one(&lab.app.state.db.read).await.unwrap()
     };
-    assert!(last_accept().await.contains("over websocket"), "{}", last_accept().await);
+    assert!(!last_accept().await.contains("over websocket"), "{}", last_accept().await);
     let ssh_args = ["ssh", "box@pi", "-i", alice.key.path.to_str().unwrap(), "--ssh-opt", "-o BatchMode=yes"];
-    // --via ssh：照舊直接連 SSH 的 port。/ --via ssh: the SSH port directly, as before.
+    // --via ssh：直接連 SSH 的 port，沒有載具。/ --via ssh: the SSH port directly, no carrier.
     let o = telepy(h, &[&ssh_args[..], &["--via", "ssh", "--", "echo", "plain"]].concat()).await;
     assert!(o.code == 0 && o.stdout.contains("plain"), "{}", o.stderr);
     assert!(!std::fs::read_to_string(h.join("ssh").join("box.conf")).unwrap().contains("_carrier"));
     assert!(!last_accept().await.contains("over websocket"), "{}", last_accept().await);
-    // 網頁 port 連不到：沒有終端機可以問 → 不退回，說怎麼允許。/ Web port down, no terminal to ask: no fallback, says how to allow it.
+    // --via web：只走網頁 port（那一行沒有 --tcp），gateway 記成 websocket；網頁 port 壞了就失敗，不改走 SSH 的 port。
+    // --via web: the web port only (no --tcp on the line), a websocket at the gateway; a dead web port fails, no SSH port.
+    let o = telepy(h, &[&ssh_args[..], &["--via", "web", "--", "echo", "web-only"]].concat()).await;
+    assert!(o.code == 0 && o.stdout.contains("web-only"), "{}", o.stderr);
+    let web_conf = std::fs::read_to_string(h.join("ssh").join("box.conf")).unwrap();
+    assert!(web_conf.contains(" _carrier --url ws://") && !web_conf.contains(" --tcp "), "{web_conf}");
+    assert!(last_accept().await.contains("over websocket"), "{}", last_accept().await);
     let dead = [("TELEPY_WS_URL", "ws://127.0.0.1:1/ws/gateway/")];
-    let o = telepy_env(h, &[&ssh_args[..], &["--", "echo", "never-here"]].concat(), &dead).await;
-    assert!(o.code != 0 && !o.stdout.contains("never-here"), "{}", o.stdout);
-    assert!(o.stderr.contains("no terminal to ask") && o.stderr.contains("telepy config fallback always"), "{}", o.stderr);
-    // --fallback always：改走 SSH 的 port，並說一聲。/ --fallback always: the SSH port, and it says so.
-    let o = telepy_env(h, &[&ssh_args[..], &["--fallback", "always", "--", "echo", "fell-back"]].concat(), &dead).await;
-    assert!(o.code == 0 && o.stdout.contains("fell-back"), "{}", o.stderr);
-    assert!(o.stderr.contains("connecting on the SSH port"), "{}", o.stderr);
-    // 存成這台伺服器的設定：never → 不退回；always → 不問直接退回；ask → 回到預設。
-    // Saved per server: never → no fallback; always → falls back without asking; ask → the default again.
-    let o = telepy(h, &["config", "fallback", "never"]).await;
-    assert!(o.code == 0 && o.stdout.contains("never use the SSH port"), "{}{}", o.stdout, o.stderr);
-    let o = telepy_env(h, &[&ssh_args[..], &["--", "echo", "x"]].concat(), &dead).await;
-    assert!(o.code != 0 && o.stderr.contains("turned off for this server"), "{}", o.stderr);
-    assert_eq!(telepy(h, &["config", "fallback", "always"]).await.code, 0);
-    let o = telepy_env(h, &[&ssh_args[..], &["--", "echo", "saved-always"]].concat(), &dead).await;
-    assert!(o.code == 0 && o.stdout.contains("saved-always"), "{}", o.stderr);
-    let o = telepy(h, &["config", "fallback"]).await;
-    assert!(o.stdout.contains(": always"), "{}", o.stdout);
-    assert_eq!(telepy(h, &["config", "fallback", "ask"]).await.code, 0);
+    let o = telepy_env(h, &[&ssh_args[..], &["--via", "web", "--", "echo", "never-here"]].concat(), &dead).await;
+    assert!(o.code != 0 && !o.stdout.contains("never-here") && o.stderr.contains("web port can't be reached"), "{}", o.stderr);
+    // 預設 auto 不怕網頁 port 壞掉：SSH 的 port 先，什麼都不問。舊的 --fallback 照收、只說一聲用不到了。
+    // The default, auto, doesn't mind a dead web port: the SSH port first, nothing asked. The old --fallback is accepted, with a note.
+    let o = telepy_env(h, &[&ssh_args[..], &["--fallback", "never", "--", "echo", "auto-ok"]].concat(), &dead).await;
+    assert!(o.code == 0 && o.stdout.contains("auto-ok"), "{}", o.stderr);
+    assert!(o.stderr.contains("--fallback (TELEPY_SSH_FALLBACK) does nothing now"), "{}", o.stderr);
+    // `config fallback` 藏起來了，還跑得動，說它沒了、改用什麼。/ `config fallback` is hidden, still runs, and says what replaced it.
+    let o = telepy(h, &["config", "fallback", "always"]).await;
+    assert!(o.code == 0 && o.stderr.contains("telepy config fallback is gone"), "{}{}", o.stdout, o.stderr);
 
-    // config install --via web：寫進 ~/.ssh/config 的區塊（這裡用 --file），系統的 ssh 直接讀——VS Code / VSCodium 的
-    // Remote-SSH 就是這樣連的。伺服器那一跳是 `telepy _carrier`，沒寫死 --fallback：連線時才讀存的設定。
-    // config install --via web: blocks written for ~/.ssh/config (here --file) read by plain ssh, as VS Code's or
-    // VSCodium's Remote-SSH does. The server hop is `telepy _carrier` without a baked --fallback: the saved choice applies.
+    // config install（預設 auto）：寫進 ~/.ssh/config 的區塊（這裡用 --file），系統的 ssh 直接讀——VS Code / VSCodium 的
+    // Remote-SSH 就是這樣連的。伺服器那一跳是 `telepy _carrier --prefer ssh`：先 SSH 的 port，不通就不問、改走網頁 port。
+    // config install (auto by default): blocks written for ~/.ssh/config (here --file) read by plain ssh, as VS Code's or
+    // VSCodium's Remote-SSH does. The server hop is `telepy _carrier --prefer ssh`: the SSH port, else the web port, unasked.
     let vs = h.join("vscode");
     let vs_cfg = vs.join("config");
-    let install = |envs: &'static [(&'static str, &'static str)]| {
-        let (vs, vs_cfg, key) = (vs.clone(), vs_cfg.clone(), alice.key.path.clone());
-        async move {
-            let o = telepy_env(h, &["config", "install", "box", "--via", "web", "--file", vs_cfg.to_str().unwrap()], envs).await;
-            assert_eq!(o.code, 0, "config install --via web: {}", o.stderr);
-            assert!(o.stderr.contains("through its web port"), "{}", o.stderr);
-            let text = std::fs::read_to_string(&vs_cfg).unwrap();
-            assert!(text.contains(" _carrier --url ws://") && text.contains("ServerAliveInterval 30") && !text.contains("--fallback"), "{text}");
-            assert!(text.contains("# >>> telepy box >>>") && text.contains("ProxyCommand ssh -W %h:%p "), "{text}");
-            // OpenSSH 的 `~` 是帳號的家目錄、不看 $HOME：測試裡把路徑換成這個暫存目錄，再給兩跳都用 alice 的金鑰。
-            // OpenSSH's `~` is the account's home, not $HOME: point the paths at this temp dir, alice's key for both hops.
-            let cfg = vs_cfg.to_str().unwrap();
-            let patched = text.replace("ProxyCommand ssh -W", &format!("ProxyCommand ssh -F {cfg} -W")).replace("~/.ssh/telepy_known_hosts", vs.join("telepy_known_hosts").to_str().unwrap())
-                + &format!("Host *\n    IdentityFile {}\n    IdentitiesOnly yes\n    BatchMode yes\n", key.display());
-            std::fs::write(&vs_cfg, patched).unwrap();
-        }
+    // OpenSSH 的 `~` 是帳號的家目錄、不看 $HOME：測試裡把路徑換成這個暫存目錄，再給兩跳都用 alice 的金鑰。
+    // OpenSSH's `~` is the account's home, not $HOME: point the paths at this temp dir, alice's key for both hops.
+    let patch = |text: &str| {
+        let cfg = vs_cfg.to_str().unwrap();
+        text.replace("ProxyCommand ssh -W", &format!("ProxyCommand ssh -F {cfg} -W")).replace("~/.ssh/telepy_known_hosts", vs.join("telepy_known_hosts").to_str().unwrap())
+            + &format!("Host *\n    IdentityFile {}\n    IdentitiesOnly yes\n    BatchMode yes\n", alice.key.path.display())
     };
     let plain_ssh = |cmd: &'static str| {
         let vs_cfg = vs_cfg.clone();
@@ -255,38 +244,39 @@ async fn cli_against_the_server() {
             Out { code: out.status.code().unwrap_or(-1), stdout: String::from_utf8_lossy(&out.stdout).into(), stderr: String::from_utf8_lossy(&out.stderr).into() }
         }
     };
-    install(&[]).await;
-    let o = plain_ssh("echo via-config").await;
-    assert!(o.code == 0 && o.stdout.contains("via-config"), "plain ssh with the installed blocks: {}", o.stderr);
-    assert!(last_accept().await.contains("over websocket"), "{}", last_accept().await);
-    // 網頁 port 連不到：照 `telepy config fallback` 現在的值，不必重裝。/ Web port down: whatever `telepy config fallback` says now, no reinstall.
-    install(&[("TELEPY_WS_URL", "ws://127.0.0.1:1/ws/gateway/")]).await;
-    let o = plain_ssh("echo never-here").await;
-    assert!(o.code != 0 && o.stderr.contains("no terminal to ask"), "ask, and no terminal (as in an editor): {}", o.stderr);
-    assert_eq!(telepy(h, &["config", "fallback", "always"]).await.code, 0);
-    let o = plain_ssh("echo fell-back").await;
-    assert!(o.code == 0 && o.stdout.contains("fell-back") && o.stderr.contains("connecting on the SSH port"), "{}", o.stderr);
-    assert_eq!(telepy(h, &["config", "fallback", "ask"]).await.code, 0);
-
-    // config install --via auto：SSH 的 port 優先（照舊直接連，不是 websocket）；SSH 的 port 不通就不問、改走網頁 port，說一聲為什麼。
-    // config install --via auto: the SSH port first (direct, not a websocket); when it doesn't answer, the web port without asking, with a line saying why.
-    let o = telepy(h, &["config", "install", "box", "--via", "auto", "--file", vs_cfg.to_str().unwrap()]).await;
-    assert!(o.code == 0 && o.stderr.contains("SSH port first"), "config install --via auto: {}", o.stderr);
+    let o = telepy(h, &["config", "install", "box", "--file", vs_cfg.to_str().unwrap()]).await;
+    assert!(o.code == 0 && o.stderr.contains("on its SSH port, and through its web port when that doesn't answer"), "config install: {}", o.stderr);
     let text = std::fs::read_to_string(&vs_cfg).unwrap();
     assert!(text.contains(" _carrier --url ws://") && text.contains(" --prefer ssh ") && !text.contains("--fallback"), "{text}");
-    let cfg = vs_cfg.to_str().unwrap();
-    let patched = text.replace("ProxyCommand ssh -W", &format!("ProxyCommand ssh -F {cfg} -W")).replace("~/.ssh/telepy_known_hosts", vs.join("telepy_known_hosts").to_str().unwrap());
+    assert!(text.contains("# >>> telepy box >>>") && text.contains("ProxyCommand ssh -W %h:%p "), "{text}");
+    let patched = patch(&text);
     std::fs::write(&vs_cfg, &patched).unwrap();
     let o = plain_ssh("echo ssh-port-first").await;
     assert!(o.code == 0 && o.stdout.contains("ssh-port-first") && !o.stderr.contains("web port"), "{}", o.stderr);
     assert!(!last_accept().await.contains("over websocket"), "{}", last_accept().await);
-    let o = telepy(h, &["config", "install", "box", "--via", "auto", "--fallback", "never", "--file", vs_cfg.to_str().unwrap()]).await;
-    assert!(o.code != 0 && o.stderr.contains("never asks"), "{}", o.stderr);
+    // `doctor` 說裝的是哪一種、現在走 SSH 的 port。/ `doctor` names the install and says the SSH port is in use.
+    let o = telepy(h, &["doctor"]).await;
+    assert!(o.stdout.contains("the SSH port") && o.stdout.contains("(the web port only when it doesn't answer)"), "doctor: {}", o.stdout);
     let dead_tcp = regex_like_swap(&patched, " --tcp ", " --prefer", "127.0.0.1:1");
     std::fs::write(&vs_cfg, &dead_tcp).unwrap();
     let o = plain_ssh("echo web-port-next").await;
     assert!(o.code == 0 && o.stdout.contains("web-port-next"), "{}", o.stderr);
     assert!(o.stderr.contains("connected through the web port") && o.stderr.contains("127.0.0.1:1"), "says why: {}", o.stderr);
+    assert!(last_accept().await.contains("over websocket"), "{}", last_accept().await);
+    // 舊版寫的行（網頁 port 先、有 --tcp、沒有 --prefer）：網頁 port 壞了就不問、改走 SSH 的 port。
+    // A line older versions wrote (web port first, --tcp, no --prefer): a dead web port now falls back unasked.
+    let older = regex_like_swap(&patched, "_carrier --url ", " --tcp", "ws://127.0.0.1:1/ws/gateway/").replace(" --prefer ssh", " --fallback ask");
+    std::fs::write(&vs_cfg, &older).unwrap();
+    let o = plain_ssh("echo older-line").await;
+    assert!(o.code == 0 && o.stdout.contains("older-line") && o.stderr.contains("connecting on the SSH port"), "{}", o.stderr);
+    // config install --via web：只走網頁 port。/ config install --via web: the web port only.
+    let o = telepy(h, &["config", "install", "box", "--via", "web", "--file", vs_cfg.to_str().unwrap()]).await;
+    assert!(o.code == 0 && o.stderr.contains("only through its web port"), "{}", o.stderr);
+    let text = std::fs::read_to_string(&vs_cfg).unwrap();
+    assert!(text.contains(" _carrier --url ws://") && !text.contains(" --tcp ") && !text.contains("--fallback"), "{text}");
+    std::fs::write(&vs_cfg, patch(&text)).unwrap();
+    let o = plain_ssh("echo web-config").await;
+    assert!(o.code == 0 && o.stdout.contains("web-config"), "{}", o.stderr);
     assert!(last_accept().await.contains("over websocket"), "{}", last_accept().await);
 
     // 預設（不給 --file）：區塊寫進 ~/.ssh/telepy.conf，~/.ssh/config 最上面引它；原本寫在 config 裡的區塊搬過去，

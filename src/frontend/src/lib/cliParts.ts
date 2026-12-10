@@ -206,7 +206,6 @@ export const CLI_PARTS: Readonly<Record<string, CommandSpec>> = {
     "recordings ls": { is: "cli.part.recordingsLs", flags: { "--tunnel": onlyTunnel } },
     "recordings play": { is: "cli.part.recordingsPlay", args: ["cli.part.recordingId"], flags: { "--speed": { label: "cli.part.speed", value: "required" } } },
     "config install": { is: "cli.part.configInstall", args: [tunnel], repeat: true, flags: { "--all": { label: "cli.part.allTunnels" }, "--via": via } },
-    "config fallback": { is: "cli.part.configFallback", args: ["cli.part.fallbackValue"] },
     "config vpn-admin": { is: "cli.part.vpnAdmin", args: ["cli.part.vpnAdminValue"] },
     "config tidy": {},
     completions: {},

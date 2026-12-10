@@ -287,7 +287,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     { usage: "admin users [ls [--pending]|create|reset-password|approve|decline] <name> …", key: "admin", needs: [] },
     { usage: "ls [--label k=v] [--group <g>] [--online]", key: "ls", needs: ["tunnels:read"] },
     { usage: "status <tunnel>", key: "status", needs: ["tunnels:read"] },
-    { usage: "ssh <tunnel>[@account] [-N] [-L …] [-R …] [-D …] [--via web|ssh|auto] [--fallback ask|always|never] [-- cmd]", key: "ssh", needs: ["tunnels:read", "ssh-key"] },
+    { usage: "ssh <tunnel>[@account] [-N] [-L …] [-R …] [-D …] [--via auto|ssh|web] [-- cmd]", key: "ssh", needs: ["tunnels:read", "ssh-key"] },
     { usage: "scp [-r] <from>… <to>", key: "scp", needs: ["tunnels:read", "ssh-key"] },
     { usage: "sftp <tunnel>[@account]", key: "sftp", needs: ["tunnels:read", "ssh-key"] },
     { usage: "rsync [--identity …] [rsync options…] <from>… <to>", key: "rsync", needs: ["tunnels:read", "ssh-key"] },
@@ -295,7 +295,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     { usage: "vpn <tunnel>[@account] [<network>… | --all] [--check [--probe <host:port>]] [--dns-domain <domain>] [--dns-server <ip>] [--carrier] [--over ssh|proxy]", key: "vpn", needs: ["tunnels:read", "ssh-key"] },
     { usage: "vpn-service [status|install|remove]", key: "vpn-service", needs: [] },
     { usage: "proxy [<tunnel>[@account]] [--port N] [--browser [<url>]]", key: "proxy", needs: ["proxy:use"] },
-    { usage: "config install [<tunnel>…|--all] [--via ssh|web|auto] [--print] | tidy [--check] [--yes] | fallback [ask|always|never] | vpn-admin [ask|touchid|password|service]", key: "config", needs: ["tunnels:read"] },
+    { usage: "config install [<tunnel>…|--all] [--via auto|ssh|web] [--print] | tidy [--check] [--yes] | vpn-admin [ask|touchid|password|service]", key: "config", needs: ["tunnels:read"] },
     { usage: "exec <tunnel>… [--label …] [--group …] [--wait-approval] -- <cmd>", key: "exec", needs: ["ssh:exec"] },
     { usage: "cp <from> <to>", key: "cp", needs: ["ssh:files"] },
     { usage: "sessions [end <id>]", key: "sessions", needs: ["tunnels:read"] },
@@ -360,7 +360,6 @@ export const CLI_ENV: readonly CliEnvVar[] = [
     { name: "TELEPY_CONFIG_DIR", key: "configDir" },
     { name: "TELEPY_SSH_DIR", key: "sshDir" },
     { name: "TELEPY_SSH_VIA", key: "sshVia" },
-    { name: "TELEPY_SSH_FALLBACK", key: "sshFallback" },
     { name: "TELEPY_NO_KEY_CHECK", key: "noKeyCheck" },
     { name: "TELEPY_NO_MASCOT", key: "noMascot" },
     { name: "TELEPY_PLAIN", key: "plain" },
@@ -453,6 +452,7 @@ export function doctorSample(url: string, username: string, os: CliOs): OutputLi
         { text: "✓ scp: found" },
         { text: "✓ sftp: found" },
         { text: `✓ ssh config dir: ${os === "windows" ? "C:\\Users\\you\\.ssh\\telepy" : "~/.ssh/telepy"}` },
+        { text: "✓ telepy ssh: on its SSH port, and through its web port when that doesn't answer (carried by telepy)" },
         { text: "Everything looks good.", tone: "ok" },
     ];
 }
