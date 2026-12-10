@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Chip, Section } from "@/components/ui/section";
 import { Pagination } from "@/components/ui/pagination";
+import { PageHold } from "@/components/ui/page-hold";
 import { usePagination } from "@/hooks/usePagination";
 import { pageSlice } from "@/lib/pagination";
 import { useI18n } from "@/lib/i18n";
@@ -123,7 +124,8 @@ function PeopleList({ title, people, kind }: { title: string; people: ImpactPers
     const Icon = kind === "gain" ? ArrowUpRight : ArrowDownRight;
     return (
         <Section title={`${title} · ${people.length}`} icon={<Icon />}>
-            <ul className="divide-y divide-border/70 rounded-lg ring-1 ring-inset ring-border/80">
+            <PageHold pager={pager} className="rounded-lg ring-1 ring-inset ring-border/80">
+            <ul className="divide-y divide-border/70">
                 {pageSlice(people, pager.page, pager.size).map((p) => {
                     const list = tunnelList(p);
                     return (
@@ -142,6 +144,7 @@ function PeopleList({ title, people, kind }: { title: string; people: ImpactPers
                     );
                 })}
             </ul>
+            </PageHold>
             <Pagination pager={pager} compact className="justify-center" />
         </Section>
     );

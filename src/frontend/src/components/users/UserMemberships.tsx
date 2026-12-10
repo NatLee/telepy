@@ -18,6 +18,7 @@ import { Callout } from "@/components/ui/callout";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/Modal";
 import { Pagination } from "@/components/ui/pagination";
+import { PageHold } from "@/components/ui/page-hold";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Section } from "@/components/ui/section";
 import { useToast } from "@/components/ui/Toast";
@@ -119,6 +120,7 @@ function ChoiceList({
                     <Input type="search" value={query} autoFocus onChange={(e) => setQuery(e.target.value)} placeholder={label} aria-label={label} className="h-8 pl-8" />
                 </div>
             )}
+            <PageHold pager={pager} resetKey={query}>
             <div role="radiogroup" aria-label={label} className="space-y-0.5">
                 {lead?.map((l) => option(`lead-${l.value}`, l.value, <span className="min-w-0 truncate">{l.label}</span>))}
                 {items.length === 0 && <p className="px-2.5 py-1 text-sm text-muted-foreground">{t(kind === "role" ? "roles.none" : "adminGroups.none")}</p>}
@@ -135,6 +137,7 @@ function ChoiceList({
                     ),
                 )}
             </div>
+            </PageHold>
             <Pagination pager={pager} compact className="justify-center" />
         </div>
     );
@@ -380,7 +383,8 @@ function MembershipSection({
             {mine.length === 0 ? (
                 <p className="text-sm text-muted-foreground">{t(kind === "role" ? "members.inNoRole" : "members.inNoGroup")}</p>
             ) : (
-                <ul className="divide-y divide-border/70 rounded-md ring-1 ring-inset ring-border/80">
+                <PageHold pager={pager} className="rounded-md ring-1 ring-inset ring-border/80">
+                <ul className="divide-y divide-border/70">
                     {pageSlice(mine, pager.page, pager.size).map((g) => (
                         <li key={g.id} className="flex min-w-0 items-center gap-2 px-3 py-1.5 text-sm">
                             <Icon size={14} className="shrink-0 text-muted-foreground" aria-hidden />
@@ -408,6 +412,7 @@ function MembershipSection({
                         </li>
                     ))}
                 </ul>
+                </PageHold>
             )}
             <Pagination pager={pager} compact className="justify-center" />
             <TypeAhead

@@ -11,6 +11,7 @@ import { Search, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Pagination } from "@/components/ui/pagination";
+import { PageHold } from "@/components/ui/page-hold";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { usePagination } from "@/hooks/usePagination";
 import { filterNames, foldList } from "@/lib/peopleGroups";
@@ -41,11 +42,13 @@ function NameList({ title, names }: { title: string; names: string[] }) {
             ) : shown.length === 0 ? (
                 <NoMatch>{t("groups.noMatch")}</NoMatch>
             ) : (
-                <ul className="space-y-1 text-sm">
-                    {pageSlice(shown, pager.page, pager.size).map((n) => (
-                        <li key={n} className="truncate" title={n}>{n}</li>
-                    ))}
-                </ul>
+                <PageHold pager={pager} resetKey={query}>
+                    <ul className="space-y-1 text-sm">
+                        {pageSlice(shown, pager.page, pager.size).map((n) => (
+                            <li key={n} className="truncate" title={n}>{n}</li>
+                        ))}
+                    </ul>
+                </PageHold>
             )}
             <Pagination pager={pager} compact className="justify-center" />
         </div>

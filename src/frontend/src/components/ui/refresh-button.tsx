@@ -115,7 +115,7 @@ export function RefreshButton({ onRefresh, busy = false, failed = false, label, 
 
     const turning = spinning && !reduced;
     return (
-        <Button {...rest} variant={variant} className={className} onClick={() => void click()} aria-busy={spinning || busy || undefined}>
+        <Button type="button" {...rest} variant={variant} className={className} onClick={() => void click()} aria-busy={spinning || busy || undefined}>
             {done ? (
                 <Check key="done" size={iconSize} className="animate-refresh-done text-success" aria-hidden />
             ) : (

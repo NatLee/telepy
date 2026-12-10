@@ -40,7 +40,11 @@ function useHold(key: string) {
             // Layout sizes (offset*), not painted ones: a dialog opens with a scale animation, getBoundingClientRect then
             // reads mid-scale numbers, and the width "changing" once it ends would throw the kept height away.
             hold.current = nextHold(hold.current, key, box.offsetWidth, rows.offsetHeight);
-            setHeight(hold.current.height);
+            // 外框自己的上下邊線也要算進去：min-height 量的是含邊線的整個框（border-box），只留內容的高度會差 2 px。
+            // Add the frame's own top and bottom border: min-height sizes the whole border box, so keeping only the
+            // content's height would come out 2 px short on a list framed with `border`.
+            const frame = box.offsetHeight - box.clientHeight;
+            setHeight(hold.current.height + Math.max(0, frame));
         };
         measure();
         const ro = new ResizeObserver(measure);

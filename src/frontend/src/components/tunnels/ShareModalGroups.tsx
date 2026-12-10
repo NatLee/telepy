@@ -10,7 +10,7 @@
  */
 import React, { useMemo, useState } from "react";
 import { Building2, CircleHelp, CirclePause, Pencil, Plus, Share2, User, UserCog, Users, UsersRound, X } from "lucide-react";
-import { GroupSearchBox, GroupSearchFooter, useGroupSearch } from "@/components/groups/GroupSearch";
+import { GroupSearchBox, GroupSearchFooter, GroupSearchRows, useGroupSearch } from "@/components/groups/GroupSearch";
 import { GroupKeeper } from "@/components/groups/GroupKeeper";
 import { MemberNamesPopover } from "@/components/groups/MemberNames";
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Section } from "@/components/ui/section";
 import { Modal } from "@/components/ui/Modal";
 import { Pagination } from "@/components/ui/pagination";
+import { PageHold } from "@/components/ui/page-hold";
 import { usePagination } from "@/hooks/usePagination";
 import { pageSlice } from "@/lib/pagination";
 import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
@@ -135,7 +136,8 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                     )}
                 </div>
             ) : (
-                <ul className="divide-y divide-border/70 overflow-hidden rounded-xl ring-1 ring-inset ring-border/80" data-refresh-list>
+                <PageHold pager={pager} className="overflow-hidden rounded-xl ring-1 ring-inset ring-border/80">
+                <ul className="divide-y divide-border/70" data-refresh-list>
                     {pageSlice(list.shares, pager.page, pager.size).map((g) => {
                         return (
                             <li key={g.id} className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3.5 py-3">
@@ -208,6 +210,7 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                         );
                     })}
                 </ul>
+                </PageHold>
             )}
             <Pagination pager={pager} />
 
@@ -240,16 +243,20 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                                 ) : (
                                     <>
                                         <GroupSearchBox s={search} />
-                                        {search.visible.map((g) => (
-                                            <label key={g.id} className={CHOICE_ROW}>
-                                                <input type="radio" name="group-share-pick" checked={pick === g.id} onChange={() => setPick(g.id)} className="size-4 shrink-0 accent-primary" />
-                                                <span className="flex min-w-0 flex-1 flex-col">
-                                                    <span className="truncate text-sm text-foreground" title={g.name}>{g.name}</span>
-                                                    <GroupKeeper group={{ kind: g.kind, mine: g.kind === "personal", synced: g.synced }} />
-                                                </span>
-                                                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{t("access.memberCount", { count: g.members })}</span>
-                                            </label>
-                                        ))}
+                                        <GroupSearchRows
+                                            s={search}
+                                            className="space-y-1.5"
+                                            item={(g, ghost) => (
+                                                <label key={g.id} className={CHOICE_ROW}>
+                                                    <input type="radio" name={ghost ? undefined : "group-share-pick"} checked={pick === g.id} onChange={() => setPick(g.id)} className="size-4 shrink-0 accent-primary" />
+                                                    <span className="flex min-w-0 flex-1 flex-col">
+                                                        <span className="truncate text-sm text-foreground" title={g.name}>{g.name}</span>
+                                                        <GroupKeeper group={{ kind: g.kind, mine: g.kind === "personal", synced: g.synced }} />
+                                                    </span>
+                                                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{t("access.memberCount", { count: g.members })}</span>
+                                                </label>
+                                                )}
+                                        />
                                         <GroupSearchFooter s={search} />
                                     </>
                                 )}

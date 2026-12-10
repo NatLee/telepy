@@ -18,6 +18,7 @@ import { Callout } from "@/components/ui/callout";
 import { Field } from "@/components/ui/field";
 import { Modal } from "@/components/ui/Modal";
 import { Pagination } from "@/components/ui/pagination";
+import { PageHold } from "@/components/ui/page-hold";
 import { Chip, Section, SectionHeading } from "@/components/ui/section";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/components/ui/Toast";
@@ -270,6 +271,7 @@ function ResealHistory({ history }: { history: ResealGroup[] }) {
     return (
         <section ref={top} className="space-y-3">
             <SectionHeading title={t("health.reseal.history")} action={<span className="text-sm text-muted-foreground">{t("health.reseal.historyCount", { n: n(history.length) })}</span>} />
+            <PageHold pager={pager}>
             <ul className="space-y-1.5 text-sm" data-refresh-list>
                 {pageSlice(history, pager.page, pager.size).map((h) => (
                     <li key={h.id} className="space-y-0.5 rounded-md border border-border bg-surface px-3 py-2 [overflow-wrap:anywhere]">
@@ -285,6 +287,7 @@ function ResealHistory({ history }: { history: ResealGroup[] }) {
                     </li>
                 ))}
             </ul>
+            </PageHold>
             <Pagination pager={pager} anchor={top} />
         </section>
     );
