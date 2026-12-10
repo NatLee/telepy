@@ -25,6 +25,8 @@ export interface LiveSession {
     shell_id?: string | null;
     /** kind = terminal：現在誰在看。/ Who is watching it right now. */
     watched_by?: string[];
+    /** kind = ssh：筆電從 Telepy 的哪個 port 進來（ssh = SSH 的 port，wss / ws = 網頁的 port）。/ kind = ssh: the port the laptop came in on. */
+    via?: "ssh" | "wss" | "ws" | null;
     /** kind = watch：看的是誰的 shell。/ Whose shell this watch session watches. */
     watching?: { user: { id: number; username: string }; shell_id: string } | null;
 }

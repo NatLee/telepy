@@ -31,6 +31,9 @@ import { filterSessions, groupByTunnel, usersIn, type KindFilter } from "@/lib/l
 import { formatRelativeTime } from "@/lib/relativeTime";
 import type { LiveSession } from "@/types/liveSession";
 
+/** 筆電的 ssh 從哪個 port 進來（跟 SSH config 對話框同一套說法）。/ Which port a laptop's ssh came in on. */
+const VIA_KEY = { ssh: "sessions.viaSsh", wss: "sessions.viaWss", ws: "sessions.viaWs" } as const;
+
 const KIND_FILTERS: KindFilter[] = ["all", "terminal", "files", "browser", "desktop", "rustdesk", "ssh", "ai", "watch"];
 
 function SessionRow({ s, onEnd, fromAdmin }: { s: LiveSession; onEnd: () => void; /** 從管理區來：看完回管理區。/ From the admin section: back goes there. */ fromAdmin: boolean }) {
@@ -48,6 +51,7 @@ function SessionRow({ s, onEnd, fromAdmin }: { s: LiveSession; onEnd: () => void
                     <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-foreground">
                         <span>{label}</span>
                         {s.client && <span className="text-muted-foreground">· {s.client}</span>}
+                        {s.via && <span className="text-muted-foreground">· {t(VIA_KEY[s.via])}</span>}
                         {!!s.shells && <Chip>{t("sessions.shells", { count: s.shells })}</Chip>}
                         {s.detached && (
                             <Chip tone="warning" title={new Date(s.detached.ends_at).toLocaleString(locale)}>

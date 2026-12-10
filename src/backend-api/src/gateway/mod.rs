@@ -102,6 +102,16 @@ impl Transport {
         }
     }
 
+    /// 給人看的一個字，跟通道列表上的標籤同一套：`ssh`（SSH 的 port）、`wss` / `ws`（網頁的 port，有沒有 TLS）。
+    /// One word for people, the list badge's vocabulary: `ssh` (the SSH port), `wss` / `ws` (the web port, with or without TLS).
+    pub fn via(self) -> &'static str {
+        match self {
+            Transport::Tcp => "ssh",
+            Transport::WebSocket { tls: true } => "wss",
+            Transport::WebSocket { tls: false } => "ws",
+        }
+    }
+
     /// websocket 有沒有 TLS；SSH port 沒有這個問題 = None。/ Whether the WebSocket had TLS; None for the SSH port.
     pub fn tls(self) -> Option<bool> {
         match self {
@@ -582,11 +592,12 @@ impl Gateway {
 
     /// 筆電經 gateway 連到裝置（使用者金鑰的 direct-tcpip）：算進「誰在用這條隧道」。
     /// A laptop reaching a device through the gateway counts as using that tunnel.
-    async fn ssh_presence(&self, user_id: i64, port: u16, peer: SocketAddr) -> Option<PresenceGuard> {
+    /// 走哪個 port 進來的也記下（即時 session 清單上看得到）。/ Which port it came in on is kept too (shown in the live sessions).
+    async fn ssh_presence(&self, user_id: i64, port: u16, peer: SocketAddr, transport: Transport) -> Option<PresenceGuard> {
         let tunnel = db::tunnels::by_port(&self.db, port as i64).await.ok()?.into_iter().next()?;
         let user = db::users::by_id(&self.db, user_id).await.ok().flatten()?;
         let ip = Some(peer.ip().to_canonical().to_string());
-        Some(self.presence.join(presence::Entry::new(tunnel.id, user_id, &user.username, presence::Kind::Ssh, ip)))
+        Some(self.presence.join(presence::Entry::new(tunnel.id, user_id, &user.username, presence::Kind::Ssh, ip).via(transport.via())))
     }
 
     async fn remember_release(&self, port: u16) {
@@ -1144,7 +1155,7 @@ impl Handler for GatewayHandler {
         reply.accept().await;
         let originator = originator_address.to_string();
         let guard = match (self.identity.as_ref().and_then(Identity::person), port) {
-            (Some(user_id), Some(p)) => self.gw.ssh_presence(user_id, p, self.peer).await,
+            (Some(user_id), Some(p)) => self.gw.ssh_presence(user_id, p, self.peer, self.transport).await,
             _ => None,
         };
         let gw = self.gw.clone();
@@ -1374,4 +1385,17 @@ pub fn start(gw: Arc<Gateway>, listener: TcpListener) -> anyhow::Result<tokio::t
             tokio::spawn(handle_connection(gw.clone(), stream, peer));
         }
     }))
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::Transport;
+
+    /// 即時 session 清單上的字：跟通道列表的標籤同一套。/ The live-sessions word, the list badge's vocabulary.
+    #[test]
+    fn transports_name_the_port() {
+        assert_eq!(Transport::Tcp.via(), "ssh");
+        assert_eq!(Transport::WebSocket { tls: true }.via(), "wss");
+        assert_eq!(Transport::WebSocket { tls: false }.via(), "ws");
+    }
 }

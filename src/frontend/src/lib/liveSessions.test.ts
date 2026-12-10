@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { filterSessions, groupByTunnel, usersIn } from "./liveSessions.ts";
+import { filterSessions, groupByTunnel, mySshWays, usersIn } from "./liveSessions.ts";
 import type { LiveSession } from "../types/liveSession.ts";
 
 const s = (id: number, tunnel: [number, string], kind: string, mine: boolean, since: string): LiveSession => ({
@@ -54,4 +54,19 @@ test("an access-changed toast is worded per kind", async () => {
     assert.deepEqual(lostToast("accountDisabled", "terminal"), { key: "sessions.lost.accountDisabled", need: null }, "nothing to explain");
     assert.deepEqual(lostToast("detachOff", "terminal"), { key: "sessions.lost.detachOff", need: null });
     assert.deepEqual(lostToast("loginRemoved", "something"), { key: "sessions.lost.loginRemoved", need: null }, "an unknown kind gets the plain sentence");
+});
+
+test("my own laptop ssh sessions say which port they took, newest first", () => {
+    const base = { ip: null, client: null, mine: true, kind: "ssh", user: { id: 1, username: "alice" } };
+    const list = [
+        { ...base, id: 1, tunnel: { id: 7, name: "box" }, since: "2026-12-10T01:00:00Z", via: "ssh" as const },
+        { ...base, id: 2, tunnel: { id: 8, name: null }, since: "2026-12-10T02:00:00Z", via: "wss" as const },
+        { ...base, id: 3, tunnel: { id: 7, name: "box" }, since: "2026-12-10T03:00:00Z", via: "ssh" as const, mine: false },
+        { ...base, id: 4, tunnel: { id: 7, name: "box" }, since: "2026-12-10T04:00:00Z", kind: "terminal", via: null },
+        { ...base, id: 5, tunnel: { id: 7, name: "box" }, since: "2026-12-10T05:00:00Z" },
+    ];
+    assert.deepEqual(mySshWays(list), [
+        { id: 2, tunnel: "#8", via: "wss" },
+        { id: 1, tunnel: "box", via: "ssh" },
+    ]);
 });

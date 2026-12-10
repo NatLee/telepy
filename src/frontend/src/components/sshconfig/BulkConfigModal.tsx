@@ -39,6 +39,7 @@ import { liveTransport } from "@/lib/devicePlatforms";
 import type { TranslationKey } from "@/locales/en";
 import type { TunnelGroup } from "@/types/groups";
 import type { Tunnel, TunnelHealth } from "@/types/tunnel";
+import { MySshWay } from "@/components/sshconfig/MySshWay";
 
 type BulkStep = "pick" | "add" | "access" | "connect";
 
@@ -186,7 +187,10 @@ export function BulkConfigModal({ onClose, tunnels, health, groups, shownIds }: 
     );
     const transportField = (
                     <ToolbarField label={t("config.transportLabel")} info={{ label: t("config.ti.open"), onClick: () => setTransportInfo(true) }}>
-                        <p className="py-1 text-sm text-foreground/85">{t("config.transportAuto")}</p>
+                        <div className="space-y-1 py-1">
+                            <p className="text-sm text-foreground/85">{t("config.transportAuto")}</p>
+                            <MySshWay />
+                        </div>
                     </ToolbarField>
     );
     const routeMap = data && (

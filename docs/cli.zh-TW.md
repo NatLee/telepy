@@ -608,7 +608,7 @@ telepy browse close "$ID"
 | `telepy config tidy` | 簡化 ssh 設定檔；`--check`、`--wildcards`、`--yes`、`--file`；不需要登入 | — |
 | `telepy exec <targets> -- <command>` | 在一台或多台裝置上執行指令；`--label`、`--group`、`-u`、`--timeout`（預設 60，最多 600）、`--wait-approval`、`--json` | `ssh:exec` |
 | `telepy cp <from> <to>` | 經 SFTP 在裝置（或它後面的機器：`<tunnel>/[login@]<host>:<path>`）與本機之間複製檔案 | `ssh:files` |
-| `telepy sessions` | 你的通道上的即時連線 | `tunnels:read` |
+| `telepy sessions` | 你的通道上的即時連線；筆電的 ssh 由 `VIA` 欄說明它從 Telepy 的哪個連接埠進來 | `tunnels:read` |
 | `telepy sessions end <id>` | 結束一條即時連線 | `tunnels:manage` |
 | `telepy recordings ls` | 列出錄影，新的在前；`--tunnel` | `ssh:exec` |
 | `telepy recordings play <id>` | 在這個終端機播放；`--speed`（預設 1）、`--idle-limit`（預設 2 秒） | `ssh:exec` |

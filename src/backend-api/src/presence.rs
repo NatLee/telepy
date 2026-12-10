@@ -73,6 +73,9 @@ pub struct Entry {
     /// The device account the session runs as (terminal, files, remote browser, desktop / RustDesk hop account);
     /// the access recheck (`crate::access_recheck`) checks it is still allowed.
     pub account: Option<String>,
+    /// 筆電的 ssh 經 gateway 時走哪個 port：`ssh` / `wss` / `ws`（`gateway::Transport::via`）；其他種類沒有。
+    /// For a laptop's ssh through the gateway, which port it came in on: `ssh` / `wss` / `ws`; none for other kinds.
+    pub via: Option<&'static str>,
 }
 
 /// 被看的那個 shell。/ The shell being watched.
@@ -85,7 +88,13 @@ pub struct WatchOf {
 
 impl Entry {
     pub fn new(tunnel_id: i64, user_id: i64, username: &str, kind: Kind, ip: Option<String>) -> Self {
-        Self { id: 0, tunnel_id, user_id, username: username.to_string(), kind, ip, since: now_db(), started: Instant::now(), client: None, detached: None, watching: None, account: None }
+        Self { id: 0, tunnel_id, user_id, username: username.to_string(), kind, ip, since: now_db(), started: Instant::now(), client: None, detached: None, watching: None, account: None, via: None }
+    }
+
+    /// 帶上走哪個 port 進來的。/ With the port it came in on.
+    pub fn via(mut self, via: &'static str) -> Self {
+        self.via = Some(via);
+        self
     }
 
     /// 同 [`new`](Self::new)，帶上登入的裝置帳號。/ Like [`new`](Self::new), with the device account.

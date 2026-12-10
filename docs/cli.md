@@ -608,7 +608,7 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy config tidy` | Simplify an ssh config; `--check`, `--wildcards`, `--yes`, `--file`; no sign-in needed | — |
 | `telepy exec <targets> -- <command>` | Run a command on one or more devices; `--label`, `--group`, `-u`, `--timeout` (default 60, at most 600), `--wait-approval`, `--json` | `ssh:exec` |
 | `telepy cp <from> <to>` | Copy a file to or from a device (or a machine behind it: `<tunnel>/[login@]<host>:<path>`) over SFTP | `ssh:files` |
-| `telepy sessions` | Live sessions on your tunnels | `tunnels:read` |
+| `telepy sessions` | Live sessions on your tunnels; for a laptop's ssh, `VIA` says which of Telepy's ports it came in on | `tunnels:read` |
 | `telepy sessions end <id>` | End one live session | `tunnels:manage` |
 | `telepy recordings ls` | List recordings, newest first; `--tunnel` | `ssh:exec` |
 | `telepy recordings play <id>` | Play one in this terminal; `--speed` (default 1), `--idle-limit` (default 2 s) | `ssh:exec` |
