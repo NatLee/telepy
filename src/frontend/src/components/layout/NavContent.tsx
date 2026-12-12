@@ -17,6 +17,11 @@ import { ScaleSwitcher } from "./ScaleSwitcher";
 import { ThemeSwitcher } from "./ThemeSwitcher";
 import { OPEN_PREFS_EVENT, openPreferences, UserPreferencesModal, type PrefsTab } from "./UserPreferencesModal";
 import { isTunnelPagePath } from "@/lib/tunnelPage";
+import { Download, X } from "lucide-react";
+import { useInstallApp } from "@/hooks/useInstallApp";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useStoredChoice } from "@/hooks/useStoredChoice";
+import { showInstallEntry } from "@/lib/installApp";
 import { prefsTabFromSearch, withoutPrefsParam } from "@/lib/prefsLink";
 
 interface NavLink {
@@ -183,6 +188,15 @@ export function NavContent({ onNavigate, className = "", collapsed = false }: Na
     // 等管理員核准的註冊數（只有管理員讀）。/ Sign-ups waiting for an administrator (read by admins only).
     const signUps = useRegisterQueue(!!user?.is_superuser)?.pending ?? 0;
     const [prefsOpen, setPrefsOpen] = useState(false);
+    // 「安裝 App」的入口（手機 / 平板、還沒裝、沒關掉）。/ The "Install app" entry (phone or tablet, not installed, not dismissed).
+    const { guide: installWay, install } = useInstallApp();
+    const coarse = useMediaQuery("(pointer: coarse)") === true;
+    const [installHidden, setInstallHidden] = useStoredChoice<"0" | "1">("telepy.installEntryHidden", ["0", "1"], "0");
+    const offerInstall = showInstallEntry(installWay, coarse, installHidden === "1");
+    const onInstall = () => {
+        if (installWay === "prompt") void install();
+        else openPreferences("install");
+    };
     const [prefsTab, setPrefsTab] = useState<PrefsTab | undefined>(undefined);
     // 別的頁要求打開某個分頁（`openPreferences`）。/ Another page asked for a tab (`openPreferences`).
     useEffect(() => {
@@ -314,6 +328,28 @@ export function NavContent({ onNavigate, className = "", collapsed = false }: Na
                         <ScaleSwitcher collapsed={collapsed} />
                     </div>
                 </div>
+
+                {/* 手機 / 平板上還沒裝成 app：一顆「安裝 App」。瀏覽器給了安裝鈕（Android、Chromium）就直接跳出安裝；iPhone / iPad
+                    沒有那種 API，打開偏好設定的安裝分頁（畫著要點的三步）。可以關掉，之後偏好設定裡還有。
+                    A phone or tablet that has not installed the app gets "Install app". Where the browser gave a prompt
+                    (Android, Chromium) it installs right away; iPhone and iPad have no such API, so it opens the
+                    Preferences tab that draws the three taps. It can be dismissed; Preferences keeps it. */}
+                {user && offerInstall && !collapsed && (
+                    <div className="flex items-center gap-1 rounded-lg border border-sidebar-border bg-card p-1">
+                        <button type="button" onClick={onInstall} className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm text-foreground hover:bg-sidebar-accent transition-colors">
+                            <Download size={16} className="shrink-0 text-primary" aria-hidden />
+                            <span className="min-w-0 [overflow-wrap:anywhere]">{t("app.installShort")}</span>
+                        </button>
+                        <button type="button" onClick={() => setInstallHidden("1")} title={t("app.installHide")} aria-label={t("app.installHide")} className="grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-sidebar-accent hover:text-foreground transition-colors">
+                            <X size={14} />
+                        </button>
+                    </div>
+                )}
+                {user && offerInstall && collapsed && (
+                    <button type="button" onClick={onInstall} title={t("app.installShort")} aria-label={t("app.installShort")} className="flex w-full items-center justify-center px-2 py-2 rounded-lg text-sm font-medium text-primary hover:bg-sidebar-accent transition-colors">
+                        <Download size={18} />
+                    </button>
+                )}
 
                 {/* 使用者列 + 偏好設定齒輪 + 登出 / User row + preferences gear + logout */}
                 {user && !collapsed && (

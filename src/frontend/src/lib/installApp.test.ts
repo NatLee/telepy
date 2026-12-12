@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { APP_NAME_MAX, APP_NAME_MODES, appHost, appNameFor, appNameProblem, homeLabel, installGuide, tidyAppName, type InstallEnv } from "./installApp.ts";
+import { APP_NAME_MAX, APP_NAME_MODES, appHost, appNameFor, appNameProblem, homeLabel, INSTALL_STEPS, installGuide, showInstallEntry, tidyAppName, type InstallEnv } from "./installApp.ts";
 
 test("the name follows the mode and falls back to Telepy, like the backend", () => {
     assert.equal(appNameFor("telepy", "Lab", "telepy.example.com"), "Telepy");
@@ -87,4 +87,15 @@ test("the theme colours match the backend's manifest", () => {
         const text = readFileSync(new URL(file, import.meta.url), "utf8");
         assert.ok(text.includes(light) && text.includes(dark), `${file} uses ${light} / ${dark}`);
     }
+});
+
+test("the sidebar offers installing only where a phone or tablet can still do it", () => {
+    assert.ok(showInstallEntry("ios", true, false));
+    assert.ok(showInstallEntry("android", true, false));
+    assert.ok(showInstallEntry("prompt", true, false));
+    assert.ok(!showInstallEntry("prompt", false, false), "computers keep it in Preferences");
+    assert.ok(!showInstallEntry("ios", true, true), "dismissed");
+    for (const g of ["installed", "insecure", "chromium", "macSafari", "firefox", "other"] as const) assert.ok(!showInstallEntry(g, true, false), g);
+    assert.equal(INSTALL_STEPS.ios.length, 3);
+    assert.equal(INSTALL_STEPS.android.length, 3);
 });
