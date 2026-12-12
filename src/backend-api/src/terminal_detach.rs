@@ -15,6 +15,7 @@
 //! and the last [`BUFFER_BYTES`] of output are kept for the replay. Explicit ends (closing the tab, the live sessions
 //! page, signing out) always end it at once.
 
+use crate::util::Locked;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -276,13 +277,13 @@ impl<T> Shells<T> {
             tx,
             watch: key.watch,
         };
-        self.map.lock().unwrap().insert(id.to_string(), slot);
+        self.map.locked().insert(id.to_string(), slot);
         rx
     }
 
     /// 同一個人、同一條隧道、同一個帳號與區網主機才能接回。/ Only the same user, tunnel, account and LAN host may resume.
     pub fn claim(&self, id: &str, user_id: i64, tunnel_id: i64, account: &str, lan_host: Option<&str>) -> Result<mpsc::Sender<Takeover<T>>, Refusal> {
-        let map = self.map.lock().unwrap();
+        let map = self.map.locked();
         let slot = map.get(id).ok_or(Refusal::Gone)?;
         if slot.user_id != user_id || slot.tunnel_id != tunnel_id || slot.account != account || slot.lan_host.as_deref() != lan_host {
             return Err(Refusal::NotYours);
@@ -291,7 +292,7 @@ impl<T> Shells<T> {
     }
 
     pub fn set_detached(&self, id: &str, detached: bool) {
-        if let Some(s) = self.map.lock().unwrap().get_mut(id) {
+        if let Some(s) = self.map.locked().get_mut(id) {
             s.detached_since = detached.then(Instant::now);
         }
     }
@@ -299,7 +300,7 @@ impl<T> Shells<T> {
     /// 這個人斷線中的 shell 超過上限時，最舊那幾個的 presence id（呼叫端把它們結束）。
     /// Presence ids of this user's oldest detached shells beyond the cap (the caller ends them).
     pub fn over_limit(&self, user_id: i64, cap: usize) -> Vec<u64> {
-        let map = self.map.lock().unwrap();
+        let map = self.map.locked();
         let mut detached: Vec<(Instant, u64)> = map.values().filter(|s| s.user_id == user_id).filter_map(|s| s.detached_since.map(|t| (t, s.presence_id))).collect();
         detached.sort();
         let extra = detached.len().saturating_sub(cap);
@@ -308,7 +309,7 @@ impl<T> Shells<T> {
 
     /// 看的人要找的 shell。/ The shell a watcher asks for.
     pub fn watch_target(&self, id: &str) -> Option<WatchTarget> {
-        let map = self.map.lock().unwrap();
+        let map = self.map.locked();
         let s = map.get(id)?;
         Some(WatchTarget {
             user_id: s.user_id,
@@ -323,7 +324,7 @@ impl<T> Shells<T> {
 
     /// 全部開著的 shell（連著或斷線中），給失去權限的重新檢查用。/ Every open shell, for the access recheck (`crate::access_recheck`).
     pub fn list(&self) -> Vec<ShellRef> {
-        let map = self.map.lock().unwrap();
+        let map = self.map.locked();
         let mut v: Vec<ShellRef> = map
             .iter()
             .map(|(id, s)| ShellRef {
@@ -342,15 +343,15 @@ impl<T> Shells<T> {
 
     /// 某筆「使用中」是哪個 shell（即時 session 頁的「看」按鈕）。/ The shell behind a presence entry.
     pub fn by_presence(&self, presence_id: u64) -> Option<String> {
-        self.map.lock().unwrap().iter().find(|(_, s)| s.presence_id == presence_id).map(|(id, _)| id.clone())
+        self.map.locked().iter().find(|(_, s)| s.presence_id == presence_id).map(|(id, _)| id.clone())
     }
 
     pub fn remove(&self, id: &str) {
-        self.map.lock().unwrap().remove(id);
+        self.map.locked().remove(id);
     }
 
     pub fn len(&self) -> usize {
-        self.map.lock().unwrap().len()
+        self.map.locked().len()
     }
 
     pub fn is_empty(&self) -> bool {

@@ -15,6 +15,7 @@
 //! LAN terminal's hop, the host key isn't pinned, but its fingerprint is kept and shown. Idle sessions close after
 //! `IDLE`; at most `MAX_PER_USER` per person (the oldest closes).
 
+use crate::util::Locked;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -78,7 +79,7 @@ struct Seen {
 impl Handler for Seen {
     type Error = russh::Error;
     async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
-        *self.fingerprint.lock().unwrap() = crate::ssh::host_keys::key_info(key).fingerprint;
+        *self.fingerprint.locked() = crate::ssh::host_keys::key_info(key).fingerprint;
         Ok(true)
     }
 }
@@ -112,11 +113,11 @@ pub struct LanFiles {
 
 impl LanFiles {
     fn touch(&self) {
-        *self.last_used.lock().unwrap() = Instant::now();
+        *self.last_used.locked() = Instant::now();
     }
 
     pub fn idle_for(&self) -> Duration {
-        self.last_used.lock().unwrap().elapsed()
+        self.last_used.locked().elapsed()
     }
 
     /// 一條新的 session channel（exec、raw sftp），開在那台主機的連線上。/ A fresh session channel on the host's connection.
@@ -314,7 +315,7 @@ pub async fn open(state: &AppState, user: &crate::db::users::User, t: &Tunnel, a
         }
         let ch = handle.channel_open_session().await.with_context(|| format!("{}:{port} closed the connection right after the login as {login}", host.address))?;
         let (shared, watch) = start_sftp_watched(ch).await.map_err(|_| anyhow::Error::new(NoSftp))?;
-        let fingerprint = fingerprint.lock().unwrap().clone();
+        let fingerprint = fingerprint.locked().clone();
         anyhow::Ok(LanFiles {
             id: format!("{PREFIX}{}", crate::util::uuid_hex()),
             user_id: user.id,

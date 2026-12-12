@@ -9,6 +9,7 @@
 //! single-use link with its bearer token (access, step-up and paths checked) and the browser opens
 //! `GET /api/sftp/fetch/<token>`, where access is checked again. Links live in memory only.
 
+use crate::util::Locked;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -45,7 +46,7 @@ impl DownloadLinks {
 
     fn issue_at(&self, link: Link, now: Instant) -> String {
         let token = format!("tpd_{}", crate::util::random_alnum(32));
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.inner.locked();
         map.retain(|_, (_, at)| now.duration_since(*at) < TTL);
         let mine: Vec<(String, Instant)> = map.iter().filter(|(_, (l, _))| l.user_id == link.user_id).map(|(k, (_, at))| (k.clone(), *at)).collect();
         if mine.len() >= MAX_PER_USER {
@@ -63,7 +64,7 @@ impl DownloadLinks {
     }
 
     fn take_at(&self, token: &str, now: Instant) -> Option<Link> {
-        let (link, at) = self.inner.lock().unwrap().remove(token)?;
+        let (link, at) = self.inner.locked().remove(token)?;
         (now.duration_since(at) < TTL).then_some(link)
     }
 }

@@ -2,6 +2,7 @@
 //! 一條隧道同時只跑一個掃描；狀態放記憶體（重啟就沒了，結果已存在 DB）。
 //! Running a LAN scan through the device; one scan per tunnel at a time, status kept in memory.
 
+use crate::util::Locked;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -260,7 +261,7 @@ async fn fetch(handle: &Handle<ClientHandler>, ip: Ipv4Addr, port: u16, tls: boo
     let request = fingerprint::http_request(&ip.to_string(), port, default_port, user_agent);
     let mut buf = Vec::new();
     let cert = if tls {
-        let connector = tokio_rustls::TlsConnector::from(super::tls::any_cert_config());
+        let connector = tokio_rustls::TlsConnector::from(super::tls::any_cert_config().ok()?);
         let name = rustls::pki_types::ServerName::IpAddress(std::net::IpAddr::V4(ip).into());
         let mut s = connector.connect(name, stream).await.ok()?;
         let cert = s.get_ref().1.peer_certificates().and_then(|c| c.first()).and_then(|c| fingerprint::cert_info(c.as_ref()));
@@ -545,7 +546,7 @@ async fn run(state: &AppState, req: &ScanRequest) -> Result<ScanResult, String> 
                 let r = probe(handle, ip, first).await;
                 let n = probed.fetch_add(1, Ordering::Relaxed) + 1;
                 let due = {
-                    let mut t = last_note.lock().unwrap();
+                    let mut t = last_note.locked();
                     let due = t.elapsed() >= Duration::from_millis(800);
                     if due {
                         *t = Instant::now();

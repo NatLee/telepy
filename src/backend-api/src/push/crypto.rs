@@ -58,8 +58,8 @@ pub fn random_secret() -> SecretKey {
     }
 }
 
-fn expand(prk: &Hkdf<Sha256>, info: &[u8], out: &mut [u8]) {
-    prk.expand(info, out).expect("HKDF output length is valid");
+fn expand(prk: &Hkdf<Sha256>, info: &[u8], out: &mut [u8]) -> Result<(), &'static str> {
+    prk.expand(info, out).map_err(|_| "key derivation failed")
 }
 
 /// 推出內容加密金鑰與 nonce（RFC 8291 §3.4 + RFC 8188 §2.2）。/ Derive the content key and nonce.
@@ -70,12 +70,12 @@ fn keys(as_secret: &SecretKey, salt: &[u8; 16], ua_public: &[u8], auth: &[u8]) -
     key_info.extend_from_slice(ua_public);
     key_info.extend_from_slice(&public_bytes(as_secret));
     let mut ikm = [0u8; 32];
-    expand(&Hkdf::<Sha256>::new(Some(auth), ecdh.raw_secret_bytes().as_slice()), &key_info, &mut ikm);
+    expand(&Hkdf::<Sha256>::new(Some(auth), ecdh.raw_secret_bytes().as_slice()), &key_info, &mut ikm)?;
     let prk = Hkdf::<Sha256>::new(Some(salt), &ikm);
     let mut cek = [0u8; 16];
-    expand(&prk, b"Content-Encoding: aes128gcm\0", &mut cek);
+    expand(&prk, b"Content-Encoding: aes128gcm\0", &mut cek)?;
     let mut nonce = [0u8; 12];
-    expand(&prk, b"Content-Encoding: nonce\0", &mut nonce);
+    expand(&prk, b"Content-Encoding: nonce\0", &mut nonce)?;
     Ok((cek, nonce))
 }
 
@@ -88,7 +88,7 @@ pub fn encrypt_with(as_secret: &SecretKey, salt: &[u8; 16], ua_public: &[u8], au
     let mut padded = plaintext.to_vec();
     // 最後一筆記錄的分隔字元。/ The last record's delimiter.
     padded.push(2);
-    let cipher = Aes128Gcm::new_from_slice(&cek).expect("16-byte key");
+    let cipher = Aes128Gcm::new(&cek.into());
     let sealed = cipher.encrypt(Nonce::from_slice(&nonce), padded.as_slice()).map_err(|_| "encryption failed")?;
     let key_id = public_bytes(as_secret);
     let mut out = Vec::with_capacity(16 + 4 + 1 + key_id.len() + sealed.len());
@@ -158,11 +158,11 @@ mod tests {
         key_info.extend_from_slice(&public_bytes(ua_secret));
         key_info.extend_from_slice(&body[21..21 + idlen]);
         let mut ikm = [0u8; 32];
-        expand(&Hkdf::<Sha256>::new(Some(auth), ecdh.raw_secret_bytes().as_slice()), &key_info, &mut ikm);
+        expand(&Hkdf::<Sha256>::new(Some(auth), ecdh.raw_secret_bytes().as_slice()), &key_info, &mut ikm).unwrap();
         let prk = Hkdf::<Sha256>::new(Some(&salt), &ikm);
         let (mut cek, mut nonce) = ([0u8; 16], [0u8; 12]);
-        expand(&prk, b"Content-Encoding: aes128gcm\0", &mut cek);
-        expand(&prk, b"Content-Encoding: nonce\0", &mut nonce);
+        expand(&prk, b"Content-Encoding: aes128gcm\0", &mut cek).unwrap();
+        expand(&prk, b"Content-Encoding: nonce\0", &mut nonce).unwrap();
         let mut plain = Aes128Gcm::new_from_slice(&cek).unwrap().decrypt(Nonce::from_slice(&nonce), &body[21 + idlen..]).unwrap();
         assert_eq!(plain.pop(), Some(2), "the last record ends with 0x02");
         plain

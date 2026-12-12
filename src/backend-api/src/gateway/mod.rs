@@ -237,12 +237,12 @@ fn bare_key(key: &russh::keys::PublicKey) -> anyhow::Result<String> {
 }
 
 impl Gateway {
-    pub fn new(config: Config, db: Db, status: Arc<StatusState>, presence: Arc<Presence>, hub: Arc<Hub>) -> Self {
+    pub fn new(config: Config, db: Db, status: Arc<StatusState>, presence: Arc<Presence>, hub: Arc<Hub>) -> anyhow::Result<Self> {
         let keys = config.gateway_host_keys_dir.as_deref().map(load_host_keys).unwrap_or_default();
         let host_keys_loaded = keys.len();
-        let webhooks = Arc::new(crate::webhooks::Webhooks::new(&config, db.clone(), hub.clone()));
+        let webhooks = Arc::new(crate::webhooks::Webhooks::new(&config, db.clone(), hub.clone())?);
         let features = Arc::new(crate::features::Features::new(db.clone()));
-        Self {
+        Ok(Self {
             server_config: server_config(keys),
             geoip: Arc::new(crate::geoip::GeoIp::load(&config.geoip_dir)),
             preauth: preauth::Preauth::new(config.gateway_preauth_per_source, config.gateway_preauth_max),
@@ -266,7 +266,7 @@ impl Gateway {
             host_keys_loaded,
             peers: peers::PeerStats::default(),
             started_at: chrono::Utc::now(),
-        }
+        })
     }
 
     /// gateway 看到的來源位址（送過 PROXY header 的在前）與從何時開始記。/ The addresses seen (header senders first) and since when.
@@ -331,7 +331,7 @@ impl Gateway {
 
     /// sshd 風格日誌行：`YYYY-MM-DD HH:MM:SS.fffffffff  message`。
     pub async fn log(&self, message: &str) {
-        let offset = chrono::FixedOffset::east_opt(self.config.tz_offset_minutes * 60).unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap());
+        let offset = crate::util::tz_offset(self.config.tz_offset_minutes);
         let ts = chrono::Utc::now().with_timezone(&offset).format("%Y-%m-%d %H:%M:%S%.9f");
         let line = format!("{ts}  {message}\n");
         tracing::info!(target: "gateway", "{message}");

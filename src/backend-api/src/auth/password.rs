@@ -14,7 +14,7 @@ const SALT_LEN: usize = 22;
 
 fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
     // 單一 block（輸出 32 bytes = SHA-256 長度），PRF 以 clone 重用已排程的 key。
-    let prf = Hmac::<Sha256>::new_from_slice(password).expect("hmac accepts any key length");
+    let prf: Hmac<Sha256> = crate::util::hmac(password);
     let mut mac = prf.clone();
     mac.update(salt);
     mac.update(&1u32.to_be_bytes());

@@ -527,7 +527,8 @@ pub const CLOUDFLARE_RANGES: &[&str] = &[
 /// 這個位址是不是 Cloudflare 的邊緣節點。/ Whether an address belongs to Cloudflare's edge.
 pub fn is_cloudflare(ip: IpAddr) -> bool {
     static RANGES: OnceLock<Trusted> = OnceLock::new();
-    RANGES.get_or_init(|| Trusted::parse(&CLOUDFLARE_RANGES.join(",")).expect("Cloudflare ranges parse")).contains(ip)
+    // 清單是常數（下面的測試確認解析得了）；真的解析不了就沒有位址算 Cloudflare 的。/ The list is a constant (the test below proves it parses); were it not to, no address counts as Cloudflare's.
+    RANGES.get_or_init(|| Trusted::parse(&CLOUDFLARE_RANGES.join(",")).unwrap_or_default()).contains(ip)
 }
 
 #[cfg(test)]

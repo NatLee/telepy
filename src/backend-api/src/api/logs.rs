@@ -159,7 +159,7 @@ async fn recent_events(state: &AppState, limit: i64, filter: TunnelFilter, scope
 fn render_line(e: &GatewayEvent, tz: i32) -> String {
     let ts = match crate::util::parse_db_datetime(&e.at) {
         Some(naive) => {
-            let offset = chrono::FixedOffset::east_opt(tz * 60).unwrap_or_else(|| chrono::FixedOffset::east_opt(0).unwrap());
+            let offset = crate::util::tz_offset(tz);
             chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(naive, chrono::Utc).with_timezone(&offset).format("%Y-%m-%d %H:%M:%S%.6f").to_string()
         }
         None => e.at.clone(),

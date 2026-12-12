@@ -72,6 +72,7 @@ use reqwest::Method;
 use serde_json::{json, Value};
 
 use api::Api;
+use telepy_carrier::Locked;
 use creds::Kind;
 
 /// OAuth 登入預設要的 scope：CLI 的指令用得到的全部（`tunnels:manage` 只有 API token 有）。要哪些由人在同意頁上決定，
@@ -4110,24 +4111,24 @@ struct SlotState {
 impl Slots {
     /// 等到有名額再進去（還沒被拒過就不等）。/ Wait for a slot (no waiting until a refusal taught us a cap).
     pub fn enter(&self) {
-        let mut g = self.state.lock().unwrap();
+        let mut g = self.state.locked();
         // 上限 0 也放一個進去試：不然沒有人能發現名額空出來了。/ A cap of 0 still lets one in to try.
         while g.cap.is_some_and(|cap| g.busy >= cap.max(1)) {
-            g = self.freed.wait(g).unwrap();
+            g = self.freed.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         g.busy += 1;
     }
 
     /// 跑完（或因為別的原因失敗）。/ Done, or failed for another reason.
     pub fn leave(&self) {
-        self.state.lock().unwrap().busy -= 1;
+        self.state.locked().busy -= 1;
         self.freed.notify_all();
     }
 
     /// 被「名額滿了」拒絕：退出來並記下上限。回傳值 = 值得等嗎（我們自己還有在跑的）。
     /// Refused for the limit: step out and remember the cap. Returns whether waiting can help (some of ours still run).
     pub fn refused(&self) -> bool {
-        let mut g = self.state.lock().unwrap();
+        let mut g = self.state.locked();
         g.busy -= 1;
         let cap = g.cap.map_or(g.busy, |c| c.min(g.busy));
         g.cap = Some(cap);
@@ -4239,14 +4240,16 @@ fn run_jobs(api: &Api, jobs: &[Job], command: &str, timeout: u64, wait: bool, as
                 scope.spawn(move || {
                     let o = run_on(api, job, command, timeout, wait, slots);
                     if !as_json {
-                        let _g = stdout.lock().unwrap();
+                        let _g = stdout.locked();
                         print_outcome(&o, single, color::PREFIXES[i % color::PREFIXES.len()]);
                     }
                     o
                 })
             })
             .collect();
-        handles.into_iter().map(|h| h.join().expect("exec thread")).collect()
+        // 一個目標的 thread 自己出錯（panic）：算它失敗，其他目標的結果照樣回報。/ A target whose thread panicked counts as failed; the others still report.
+        let stopped = |job: &Job| Outcome { name: name_of(&job.tunnel).to_string(), account: job.account.clone().unwrap_or_default(), result: Err("stopped unexpectedly".to_string()) };
+        handles.into_iter().zip(jobs).map(|(h, job)| h.join().unwrap_or_else(|_| stopped(job))).collect()
     });
     let code_of = |o: &Outcome| match &o.result {
         Ok(v) => v["exit_code"].as_i64().unwrap_or(if v["timed_out"].as_bool() == Some(true) { 124 } else { 1 }) as i32,
@@ -4391,7 +4394,7 @@ fn cp(api: &Api, a: &CpArgs) -> Result<()> {
             // 沒有整體時限：大檔 / 大資料夾要多久就多久（資料一直在流）。/ No overall limit: big downloads take as long as they take.
             let mut res = api.request(Method::GET, &url)?.timeout(Duration::from_secs(24 * 3600)).send().with_context(|| format!("download {}", a.from))?;
             if res.status().as_u16() >= 400 {
-                return Err(api::read(res).unwrap_err());
+                return Err(api::failure(res));
             }
             let zip = res.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|c| c.contains("zip"));
             let base = Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "download".into());
@@ -4491,7 +4494,7 @@ fn upload_in_parts(api: &Api, id: i64, user: &str, src: &Path, path: &str, name:
             }
         }
         404 => remote.to_string(),
-        _ => return Err(api::read(stat).unwrap_err()),
+        _ => return Err(api::failure(stat)),
     };
     let mut file = std::fs::File::open(src).with_context(|| format!("read {}", src.display()))?;
     let size = file.metadata()?.len();
@@ -4632,7 +4635,7 @@ fn recordings(api: &Api, a: RecordingsArgs) -> Result<i32> {
         RecordingsAction::Play { id, speed, idle_limit } => {
             let res = api.send(Method::GET, &format!("/api/recordings/{id}/cast"), None, None)?;
             if res.status().as_u16() >= 400 {
-                return Err(api::read(res).unwrap_err());
+                return Err(api::failure(res));
             }
             let c = cast::parse(&res.text()?).map_err(|e| anyhow!(e))?;
             if std::io::stdout().is_terminal() {
@@ -4834,7 +4837,7 @@ fn doctor_groups(checks: &[Check]) -> Vec<ui::Group> {
         }
         // 組名已經是 telepy，那一列說的是版本。/ The group is already called telepy; that row is its version.
         let label = if c.what == "telepy" { "version" } else { c.what.as_str() };
-        let group = groups.last_mut().expect("just pushed");
+        let Some(group) = groups.last_mut() else { continue };
         // 一長串 scope 四個一行；「結論; 怎麼辦」拆成值與底下的提示；到期時間寫成給人看的樣子。
         // A long run of scopes goes four a line; "finding; what to do" becomes the value and a hint under it; the expiry is written for people.
         let (value, advice) = match c.detail.split_once("; ") {
@@ -4844,11 +4847,11 @@ fn doctor_groups(checks: &[Check]) -> Vec<ui::Group> {
         let row = if c.what == "scopes" {
             let scopes: Vec<&str> = value.split_whitespace().collect();
             let mut chunks = scopes.chunks(4);
-            group.marked(c.mark, label, chunks.next().unwrap_or_default().join("  "));
+            let mut last = group.marked(c.mark, label, chunks.next().unwrap_or_default().join("  "));
             for more in chunks {
-                group.row(label, more.join("  "));
+                last = group.row(label, more.join("  "));
             }
-            group.rows.last_mut().expect("just pushed")
+            last
         } else if c.what == "expiry" {
             let at = value.split(" (").next().unwrap_or(&value);
             group.marked(c.mark, label, ui::moment(at, now()))

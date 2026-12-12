@@ -299,18 +299,17 @@ fn parse_config(text: &str) -> Parsed {
     for (i, raw) in raw_lines.iter().enumerate() {
         let l = parse_line(i + 1, raw);
         if l.kind == LineKind::Option && (l.slot == "host" || l.slot == "match") {
-            let cur = blocks.last_mut().unwrap();
-            let lead = close_block(cur);
+            let lead = blocks.last_mut().map(close_block).unwrap_or_default();
             let kind = if l.slot == "host" { Kind::Host } else { Kind::Match };
             let marker = lead.last().and_then(|x| open_marker(&x.raw));
             let mut b = new_block(kind, Some(l), lead);
             b.marker = marker;
             blocks.push(b);
-        } else {
-            blocks.last_mut().unwrap().body.push(l);
+        } else if let Some(cur) = blocks.last_mut() {
+            cur.body.push(l);
         }
     }
-    let trailer = close_block(blocks.last_mut().unwrap());
+    let trailer = blocks.last_mut().map(close_block).unwrap_or_default();
 
     let mut open: Option<String> = None;
     for b in blocks.iter_mut() {
@@ -324,18 +323,15 @@ fn parse_config(text: &str) -> Parsed {
                 }
             }
         }
-        if clean {
+        if let (true, Some(marker)) = (clean, b.marker.clone()) {
             open = None;
-            let marker = b.marker.clone().unwrap();
             let shared = marker.strip_prefix("shared ").filter(|s| !s.is_empty() && !s.contains(char::is_whitespace)).map(str::to_string);
             let jump = b.body.iter().find(|l| l.kind == LineKind::Option && (l.slot == "proxycommand" || l.slot == "proxyjump"));
             let via = jump.and_then(|j| if j.slot == "proxyjump" { j.args.first().cloned() } else { telepy_jump(j.rest.trim()) });
-            b.owner = if let Some(s) = shared {
-                Owner::Shared(s)
-            } else if b.patterns.len() == 1 && b.patterns[0] == marker && via.as_ref().is_some_and(|v| !v.is_empty() && *v != marker) {
-                Owner::Telepy(via.unwrap())
-            } else {
-                Owner::Frozen
+            b.owner = match (shared, via) {
+                (Some(s), _) => Owner::Shared(s),
+                (None, Some(v)) if b.patterns.len() == 1 && b.patterns[0] == marker && !v.is_empty() && v != marker => Owner::Telepy(v),
+                _ => Owner::Frozen,
             };
         } else if open.is_some() {
             b.owner = Owner::Frozen;
@@ -650,11 +646,13 @@ fn chunk_hosts(hosts: &[String]) -> Vec<Vec<String>> {
     let mut out: Vec<Vec<String>> = vec![Vec::new()];
     let mut len = 4;
     for h in hosts {
-        if !out.last().unwrap().is_empty() && len + js_len(h) + 1 > HOST_LINE_MAX {
+        if out.last().is_some_and(|line| !line.is_empty()) && len + js_len(h) + 1 > HOST_LINE_MAX {
             out.push(Vec::new());
             len = 4;
         }
-        out.last_mut().unwrap().push(h.clone());
+        if let Some(line) = out.last_mut() {
+            line.push(h.clone());
+        }
         len += js_len(h) + 1;
     }
     out

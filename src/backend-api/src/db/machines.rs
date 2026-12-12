@@ -94,7 +94,7 @@ pub async fn create(db: &Db, tunnel_id: i64, account: &str, created_by: i64, lab
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(by_user(db, user_id).await?.expect("machine identity just inserted"))
+    by_user(db, user_id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 /// 停用身分（token 撤銷 / 隧道刪除）：帳號設成停用，所以它開的 session 會被重新檢查關掉。列留著，稽核紀錄還要用它的名字。

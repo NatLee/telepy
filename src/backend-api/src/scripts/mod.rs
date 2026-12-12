@@ -18,7 +18,7 @@ pub const SSH_CONFIG: &str = include_str!("../../templates/ssh_config_template.c
 pub const ALLOWED_SCRIPT_TYPES: &[&str] = &["ssh", "powershell", "autossh", "autossh-service", "docker-run", "docker-compose"];
 
 static TEMPLATE_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"(?i)\$(?:(?P<escaped>\$)|(?P<named>[_a-z][_a-z0-9]*)|\{(?P<braced>[_a-z][_a-z0-9]*)\}|(?P<invalid>))").unwrap()
+    crate::util::static_regex(r"(?i)\$(?:(?P<escaped>\$)|(?P<named>[_a-z][_a-z0-9]*)|\{(?P<braced>[_a-z][_a-z0-9]*)\}|(?P<invalid>))")
 });
 
 /// `string.Template(text).safe_substitute(mapping)`
@@ -467,7 +467,7 @@ pub fn render_script(tunnel_type: &str, ctx: &ScriptContext) -> Result<(String, 
 /// `LocalCommand`, `Include`…) or the same keyword twice is dropped whole. Tests keep the three lists equal.
 pub const CLIENT_CONFIG_KEYWORDS: [&str; 8] = ["HostName", "Port", "Compression", "StrictHostKeyChecking", "UserKnownHostsFile", "HostKeyAlias", "User", "ProxyCommand"];
 
-static HOST_ALIAS_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"[^A-Za-z0-9._-]+").unwrap());
+static HOST_ALIAS_RE: Lazy<Regex> = Lazy::new(|| crate::util::static_regex(r"[^A-Za-z0-9._-]+"));
 
 /// `_sanitize_ssh_host_alias`
 pub fn sanitize_host_alias(value: &str) -> String {
@@ -524,7 +524,12 @@ pub fn device_aliases(prefix: &str, tunnel_name: &str, usernames: &[&str], used:
         .iter()
         .map(|u| {
             let base = sanitize_host_alias(&if multi { format!("{prefix}{tunnel_name}-{u}") } else { format!("{prefix}{tunnel_name}") });
-            let alias = if used.contains(&base) { (2..).map(|n| format!("{base}-{n}")).find(|a| !used.contains(a)).unwrap() } else { base };
+            let mut alias = base.clone();
+            let mut n = 2;
+            while used.contains(&alias) {
+                alias = format!("{base}-{n}");
+                n += 1;
+            }
             used.insert(alias.clone());
             alias
         })
@@ -637,6 +642,14 @@ pub fn render_server_config(server_domain: &str, ssh_host: &str, reverse_server_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 常數樣式都編得過（`util::static_regex` 的前提）。/ Every constant pattern compiles, which `util::static_regex` relies on.
+    #[test]
+    fn patterns_compile() {
+        for re in [&*TEMPLATE_RE, &*HOST_ALIAS_RE] {
+            assert!(!re.as_str().is_empty());
+        }
+    }
 
     #[test]
     fn id_lists_and_picks() {

@@ -117,27 +117,27 @@ impl Deref for AppState {
 }
 
 impl AppState {
-    pub fn new(config: Config, db: Db) -> Self {
+    pub fn new(config: Config, db: Db) -> anyhow::Result<Self> {
         // 狀態由內建 gateway 事件驅動餵入（永不過期）。/ Fed by the in-process gateway; never stale.
         let status = Arc::new(StatusState::new(None));
         let presence = Arc::new(Presence::default());
-        let gateway = Arc::new(Gateway::new(config.clone(), db.clone(), status.clone(), presence.clone(), Arc::new(Hub::new())));
+        let gateway = Arc::new(Gateway::new(config.clone(), db.clone(), status.clone(), presence.clone(), Arc::new(Hub::new()))?);
         Self::with_gateway(config, db, gateway, status, presence)
     }
 
     /// 沿用一個已經在跑的 gateway（測試改設定時用）。/ Reuse a running gateway (tests that reconfigure).
-    pub fn with_gateway(config: Config, db: Db, gateway: Arc<Gateway>, status: Arc<StatusState>, presence: Arc<Presence>) -> Self {
+    pub fn with_gateway(config: Config, db: Db, gateway: Arc<Gateway>, status: Arc<StatusState>, presence: Arc<Presence>) -> anyhow::Result<Self> {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()
-            .expect("reqwest client");
+            .map_err(|e| anyhow::anyhow!("the HTTP client cannot start: {e}"))?;
         let jwt = Jwt::new(&config.secret_key);
         // 身分提供者不跟隨轉址（token 端點的轉址可能把 code 帶去別處）。/ No redirects towards identity providers.
         let oidc_http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .expect("reqwest client");
+            .map_err(|e| anyhow::anyhow!("the sign-in HTTP client cannot start: {e}"))?;
         let remote_browser = Arc::new(RemoteBrowser::new(&config, http.clone()));
         let desktop = Arc::new(Desktop::new(&config));
         let rustdesk = Arc::new(crate::rustdesk::RustDesk::new());
@@ -147,9 +147,10 @@ impl AppState {
         let webhooks = gateway.webhooks();
         let push = webhooks.push();
         let features = gateway.features();
-        let carriers = Arc::new(crate::carriers::Carriers::new(&config, http.clone()));
+        let carriers = Arc::new(crate::carriers::Carriers::new(&config, http.clone())?);
         db.audit.set_anchors_file(config.log_root.join(crate::db::audit_chain::ANCHORS_FILE));
-        Self(Arc::new(Inner {
+        let datasets = Arc::new(crate::datasets::Datasets::new(config.geoip_dir.clone(), config.oui_dir.clone())?);
+        Ok(Self(Arc::new(Inner {
             remote_browser,
             desktop,
             rustdesk,
@@ -163,7 +164,7 @@ impl AppState {
             geoip: gateway.geoip(),
             oui: Arc::new(Oui::load(&config.oui_dir)),
             carriers,
-            datasets: Arc::new(crate::datasets::Datasets::new(config.geoip_dir.clone(), config.oui_dir.clone())),
+            datasets,
             vault: Vault::new(&config.secret_key),
             presence,
             gateway,
@@ -195,6 +196,6 @@ impl AppState {
             started: std::time::Instant::now(),
             config,
             db,
-        }))
+        })))
     }
 }

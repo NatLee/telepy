@@ -11,6 +11,7 @@
 //! WebSocket auth field, stored hashed); laptop SSH through the gateway is let through while the user confirmed in the
 //! web recently (like Tailscale SSH check mode); AI agents can't open sessions there. In memory only.
 
+use crate::util::Locked;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -49,10 +50,10 @@ impl StepUps {
         let token = format!("tps_{}", raw.iter().map(|b| format!("{b:02x}")).collect::<String>());
         let now = Instant::now();
         let until = now + window;
-        let mut tokens = self.tokens.lock().unwrap();
+        let mut tokens = self.tokens.locked();
         tokens.retain(|_, (_, end)| *end > now);
         tokens.insert(hash(&token), (user_id, until));
-        let mut users = self.users.lock().unwrap();
+        let mut users = self.users.locked();
         users.retain(|_, end| *end > now);
         users.insert(user_id, until);
         (token, until)
@@ -60,18 +61,18 @@ impl StepUps {
 
     /// 這個 token 屬於這個人而且還有效。/ The token is this user's and still valid.
     pub fn valid(&self, user_id: i64, token: &str) -> bool {
-        self.tokens.lock().unwrap().get(&hash(token)).is_some_and(|(u, end)| *u == user_id && *end > Instant::now())
+        self.tokens.locked().get(&hash(token)).is_some_and(|(u, end)| *u == user_id && *end > Instant::now())
     }
 
     /// 這個人最近（窗口內）確認過（給帶不了 token 的 SSH）。/ The user confirmed within the window (SSH can't carry a token).
     pub fn recent(&self, user_id: i64) -> bool {
-        self.users.lock().unwrap().get(&user_id).is_some_and(|end| *end > Instant::now())
+        self.users.locked().get(&user_id).is_some_and(|end| *end > Instant::now())
     }
 
     /// 收回某人所有的確認（測試、登出全部用）。/ Drop every confirmation of a user.
     pub fn revoke(&self, user_id: i64) {
-        self.tokens.lock().unwrap().retain(|_, (u, _)| *u != user_id);
-        self.users.lock().unwrap().remove(&user_id);
+        self.tokens.locked().retain(|_, (u, _)| *u != user_id);
+        self.users.locked().remove(&user_id);
     }
 }
 

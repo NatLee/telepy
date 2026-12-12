@@ -22,6 +22,7 @@
 //! `carriers.update_failed`; the same error is announced once). The Server health page's carriers panel
 //! (`api/carriers.rs`) checks now and updates everything; `telepy-server fetch-carriers` always fetches the latest.
 
+use crate::util::Locked;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -301,7 +302,7 @@ pub struct Carriers {
 
 impl Carriers {
     /// 公鑰：`TELEPY_RELEASE_KEYS`（`config.release_keys`）有設就用它，否則內建的。/ The env override, else the built-in keys.
-    pub fn new(config: &Config, http: reqwest::Client) -> Self {
+    pub fn new(config: &Config, http: reqwest::Client) -> anyhow::Result<Self> {
         let keys = match config.release_keys.as_deref().filter(|k| !k.trim().is_empty()) {
             Some(k) => crate::release_key::parse_keys(k),
             None => crate::release_key::parse_keys(&crate::release_key::RELEASE_KEYS.join("\n")),
@@ -310,9 +311,9 @@ impl Carriers {
     }
 
     /// 指定公鑰（測試用假的 release 伺服器時）。/ With given keys (tests against a fake release server).
-    pub fn with_keys(config: &Config, http: reqwest::Client, keys: Vec<crate::ssh_key::PublicKey>) -> Self {
-        let no_redirect = reqwest::Client::builder().timeout(Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).user_agent("telepy-server").build().expect("reqwest client");
-        Self {
+    pub fn with_keys(config: &Config, http: reqwest::Client, keys: Vec<crate::ssh_key::PublicKey>) -> anyhow::Result<Self> {
+        let no_redirect = reqwest::Client::builder().timeout(Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).user_agent("telepy-server").build().map_err(|e| anyhow::anyhow!("the carrier HTTP client cannot start: {e}"))?;
+        Ok(Self {
             dir: config.carrier_dir.clone(),
             releases: config.releases_url.clone(),
             version: option_env!("TELEPY_VERSION").map(str::to_string),
@@ -323,7 +324,7 @@ impl Carriers {
             failures: Mutex::new(HashMap::new()),
             status: Mutex::new(CheckState::default()),
             updating: AtomicBool::new(false),
-        }
+        })
     }
 
     /// 開始一次更新；已經有一次在跑 = None。/ Start an update; None while one is running.
@@ -333,7 +334,7 @@ impl Carriers {
 
     /// 自動更新到期了嗎（從沒問過，或上次問超過一天）。/ Whether the automatic check is due.
     pub fn check_due(&self, now: DateTime<Utc>) -> bool {
-        let s = self.status.lock().unwrap();
+        let s = self.status.locked();
         match s.checked_at {
             None => true,
             Some(at) => now.signed_duration_since(at).to_std().map(|d| d >= CHECK_EVERY).unwrap_or(true),
@@ -343,7 +344,7 @@ impl Carriers {
     /// 問 release 頁最新的 tag，記下結果。/ Ask for the latest tag and remember the answer.
     pub async fn check(&self) -> Result<String> {
         let r = self.latest_tag().await;
-        let mut s = self.status.lock().unwrap();
+        let mut s = self.status.locked();
         s.checked_at = Some(Utc::now());
         match &r {
             Ok(t) => {
@@ -369,7 +370,7 @@ impl Carriers {
             Ok(t) => t,
             Err(e) => {
                 run.error = Some(format!("cannot read the latest release from {}: {e:#}", self.releases));
-                self.status.lock().unwrap().last_run = Some(run.clone());
+                self.status.locked().last_run = Some(run.clone());
                 return run;
             }
         };
@@ -384,11 +385,11 @@ impl Carriers {
                 }
                 _ => {}
             }
-            let lock = self.locks.lock().unwrap().entry(t.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone();
+            let lock = self.locks.locked().entry(t.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone();
             let _held = lock.lock().await;
             match self.fetch_tag(t, &latest).await {
                 Ok(_) => {
-                    self.failures.lock().unwrap().remove(t);
+                    self.failures.locked().remove(t);
                     let (from, was) = match &had {
                         None => (None, "missing"),
                         Some(c) => (c.version.clone(), if c.version.is_some() { "release" } else { "manual" }),
@@ -397,18 +398,18 @@ impl Carriers {
                 }
                 Err(e) => {
                     let why = format!("{e:#}");
-                    self.failures.lock().unwrap().insert(t.to_string(), (Instant::now(), format!("cannot fetch the carrier for {t} from {}: {why}", self.releases)));
+                    self.failures.locked().insert(t.to_string(), (Instant::now(), format!("cannot fetch the carrier for {t} from {}: {why}", self.releases)));
                     run.failed.push((t.to_string(), why));
                 }
             }
         }
-        self.status.lock().unwrap().last_run = Some(run.clone());
+        self.status.locked().last_run = Some(run.clone());
         run
     }
 
     /// 這個錯誤還沒通知過嗎（通知過就記下）；成功時清掉。/ Whether this automatic-update error is new (and remember it).
     fn first_time(&self, error: Option<&str>) -> bool {
-        let mut s = self.status.lock().unwrap();
+        let mut s = self.status.locked();
         match error {
             None => {
                 s.notified_error = None;
@@ -424,8 +425,8 @@ impl Carriers {
 
     /// 面板與 API 用的樣子。/ The view for the panel and the API.
     pub fn view(&self) -> Value {
-        let s = self.status.lock().unwrap();
-        let failures = self.failures.lock().unwrap().clone();
+        let s = self.status.locked();
+        let failures = self.failures.locked().clone();
         let targets: Vec<Value> = TARGETS
             .iter()
             .map(|t| {
@@ -505,24 +506,24 @@ impl Carriers {
         if let Some(c) = self.cached(target) {
             return Ok(c);
         }
-        if let Some((at, why)) = self.failures.lock().unwrap().get(target).cloned() {
+        if let Some((at, why)) = self.failures.locked().get(target).cloned() {
             if at.elapsed() < RETRY_AFTER {
                 bail!("{why} (not retried for {} min)", RETRY_AFTER.as_secs() / 60);
             }
         }
-        let lock = self.locks.lock().unwrap().entry(target.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone();
+        let lock = self.locks.locked().entry(target.to_string()).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))).clone();
         let _held = lock.lock().await;
         if let Some(c) = self.cached(target) {
             return Ok(c);
         }
         match self.fetch(target).await {
             Ok(c) => {
-                self.failures.lock().unwrap().remove(target);
+                self.failures.locked().remove(target);
                 Ok(c)
             }
             Err(e) => {
                 let why = format!("cannot fetch the carrier for {target} from {}: {e:#}", self.releases);
-                self.failures.lock().unwrap().insert(target.to_string(), (Instant::now(), why.clone()));
+                self.failures.locked().insert(target.to_string(), (Instant::now(), why.clone()));
                 bail!("{why}")
             }
         }
@@ -609,7 +610,7 @@ impl Carriers {
 
     /// 全部平台更新到最新版（`telepy-server fetch-carriers`）：沒有的抓、舊的與手動放的換掉。/ Every platform to the latest release.
     pub async fn prefetch(&self) -> Run {
-        self.failures.lock().unwrap().clear();
+        self.failures.locked().clear();
         self.update(None, Trigger::Manual, None).await
     }
 }
@@ -645,7 +646,7 @@ pub async fn auto_update_once(state: &AppState) -> Option<Run> {
             let why = format!("cannot read the latest release from {}: {e:#}", c.releases);
             if c.first_time(Some(&why)) {
                 let run = Run { at: Utc::now(), trigger: Trigger::Auto, by: None, by_id: None, tag: None, updated: vec![], current: vec![], failed: vec![], error: Some(why) };
-                c.status.lock().unwrap().last_run = Some(run.clone());
+                c.status.locked().last_run = Some(run.clone());
                 announce(state, &run).await;
                 return Some(run);
             }
@@ -863,7 +864,7 @@ mod tests {
         // 信任的金鑰簽的：抓下來、解開、快取。/ Signed by the trusted key: fetched, extracted, cached.
         config.carrier_dir = dir.path().join("a");
         config.releases_url = fake_release(files(Some(sign(&key)))).await;
-        let c = Carriers::with_keys(&config, reqwest::Client::new(), trusted.clone());
+        let c = Carriers::with_keys(&config, reqwest::Client::new(), trusted.clone()).unwrap();
         let got = c.get(target).await.unwrap();
         assert_eq!((got.size as usize, got.version.as_deref()), (bin.len(), Some("vtest")));
         assert_eq!(std::fs::read(&got.path).unwrap(), bin);
@@ -872,7 +873,7 @@ mod tests {
         // 別人簽的。/ Signed by someone else.
         config.carrier_dir = dir.path().join("b");
         config.releases_url = fake_release(files(Some(sign(&other)))).await;
-        let c = Carriers::with_keys(&config, reqwest::Client::new(), trusted.clone());
+        let c = Carriers::with_keys(&config, reqwest::Client::new(), trusted.clone()).unwrap();
         let e = c.get(target).await.unwrap_err().to_string();
         assert!(e.contains("none of the Telepy release keys"), "{e}");
         assert!(c.cached(target).is_none());
@@ -880,7 +881,7 @@ mod tests {
         // 沒簽。/ Unsigned.
         config.carrier_dir = dir.path().join("c");
         config.releases_url = fake_release(files(None)).await;
-        let c = Carriers::with_keys(&config, reqwest::Client::new(), trusted);
+        let c = Carriers::with_keys(&config, reqwest::Client::new(), trusted).unwrap();
         let e = c.get(target).await.unwrap_err().to_string();
         assert!(e.contains("SHA256SUMS.sig"), "{e}");
         assert!(c.keys_description().starts_with("SHA256:"));
@@ -919,7 +920,7 @@ mod tests {
         let mut config = Config::from_env();
         config.carrier_dir = dir.path().join("carriers");
         config.releases_url = fake_release_tag("v9.9.9", files).await;
-        let c = Carriers::with_keys(&config, reqwest::Client::new(), vec![key.public_key().clone()]);
+        let c = Carriers::with_keys(&config, reqwest::Client::new(), vec![key.public_key().clone()]).unwrap();
         let put = |t: &str, version: Option<&str>| {
             let d = config.carrier_dir.join(t);
             std::fs::create_dir_all(&d).unwrap();
@@ -955,7 +956,7 @@ mod tests {
         assert!(v["last_run"]["current"].as_array().unwrap().len() == 4);
         // 抓不到 release 頁：整次失敗，記下原因。/ The release page unreachable: the whole run fails with why.
         config.releases_url = "http://127.0.0.1:9/releases".into();
-        let off = Carriers::with_keys(&config, reqwest::Client::new(), vec![key.public_key().clone()]);
+        let off = Carriers::with_keys(&config, reqwest::Client::new(), vec![key.public_key().clone()]).unwrap();
         let run = off.update(None, Trigger::Auto, None).await;
         assert!(!run.ok() && run.failure().unwrap().contains("cannot read the latest release"), "{run:?}");
         assert!(off.begin().is_some() && off.begin().is_some(), "the busy flag is released on drop");
@@ -969,7 +970,7 @@ mod tests {
         let mut config = Config::from_env();
         config.carrier_dir = dir.path().join("carriers");
         config.releases_url = "http://127.0.0.1:9/releases".into(); // 沒人聽：抓一定失敗。/ Nobody listens: a fetch always fails.
-        let c = Carriers::new(&config, reqwest::Client::new());
+        let c = Carriers::new(&config, reqwest::Client::new()).unwrap();
         assert!(c.cached_targets().is_empty());
         let t = "aarch64-unknown-linux-musl";
         std::fs::create_dir_all(config.carrier_dir.join(t)).unwrap();

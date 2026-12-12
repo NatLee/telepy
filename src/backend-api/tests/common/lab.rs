@@ -1046,7 +1046,7 @@ impl Lab {
         config.reverse_server_ssh_port = gw_port.to_string();
         config.ssh_logs_path = dir.path().join("ssh-gateway.log");
         customize(&mut config);
-        app.state = telepy_server::state::AppState::new(config, app.state.db.clone());
+        app.state = telepy_server::state::AppState::new(config, app.state.db.clone()).unwrap();
         app.router = telepy_server::app::build(app.state.clone());
         telepy_server::gateway::start(app.state.gateway.clone(), listener).unwrap();
 
@@ -1070,7 +1070,7 @@ impl Lab {
         let status = self.app.state.status.clone();
         let presence = self.app.state.presence.clone();
         let db = self.app.state.db.clone();
-        self.app.state = telepy_server::state::AppState::with_gateway(config, db, gateway, status, presence);
+        self.app.state = telepy_server::state::AppState::with_gateway(config, db, gateway, status, presence).unwrap();
         self.app.router = telepy_server::app::build(self.app.state.clone());
     }
 

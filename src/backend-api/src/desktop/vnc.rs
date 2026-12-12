@@ -164,8 +164,8 @@ pub enum VncError {
 /// 簽發者可比對；到裝置本機的那一段本來就在裝置的 SSH 通道裡。和 RDP 的 `ignore-cert` 同一個取捨。
 /// TLS towards the VNC server without certificate verification: such certificates are self-signed at install time,
 /// and the hop to the device itself already runs inside its SSH tunnel. The same trade-off as RDP's `ignore-cert`.
-fn tls_config() -> Arc<rustls::ClientConfig> {
-    crate::lan::tls::any_cert_config()
+fn tls_config() -> Result<Arc<rustls::ClientConfig>, VncError> {
+    crate::lan::tls::any_cert_config().map_err(|e| VncError::Tls(e.to_string()))
 }
 
 async fn read_reason<S: Stream>(server: &mut S) -> Result<String, VncError> {
@@ -260,7 +260,7 @@ pub async fn negotiate<C: Stream, S: Stream + 'static>(client: &mut C, mut serve
         }
         // IP 當名字：不送 SNI。/ An IP as the name, so no SNI is sent.
         let name = ServerName::IpAddress(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST).into());
-        let tls = tokio_rustls::TlsConnector::from(tls_config()).connect(name, server).await.map_err(|e| VncError::Tls(e.to_string()))?;
+        let tls = tokio_rustls::TlsConnector::from(tls_config()?).connect(name, server).await.map_err(|e| VncError::Tls(e.to_string()))?;
         Box::new(tls)
     } else {
         Box::new(server)

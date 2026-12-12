@@ -121,8 +121,9 @@ impl Group {
     }
 
     pub fn row(&mut self, label: &str, value: impl Into<String>) -> &mut Row {
+        let at = self.rows.len();
         self.rows.push(Row { mark: None, label: label.to_string(), value: value.into(), style: None, code: Vec::new(), hints: Vec::new() });
-        self.rows.last_mut().expect("just pushed")
+        &mut self.rows[at]
     }
 
     pub fn marked(&mut self, mark: Mark, label: &str, value: impl Into<String>) -> &mut Row {

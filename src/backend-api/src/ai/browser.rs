@@ -6,6 +6,7 @@
 //! instead of VNC. Bound to the OAuth grant, counted against the per-user cap, reaped like AI SSH sessions, listed as
 //! presence kind `browser` with the app as client, endable from the live sessions page, every action audited.
 
+use crate::util::Locked;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -61,13 +62,13 @@ impl AiBrowser {
         self._presence.id()
     }
     fn touch(&self) {
-        *self.activity.lock().unwrap() = (Instant::now(), now_db());
+        *self.activity.locked() = (Instant::now(), now_db());
     }
     pub fn idle_for(&self) -> Duration {
-        self.activity.lock().unwrap().0.elapsed()
+        self.activity.locked().0.elapsed()
     }
     pub fn last_used_at(&self) -> String {
-        self.activity.lock().unwrap().1.clone()
+        self.activity.locked().1.clone()
     }
     pub fn created_at(&self) -> String {
         db_time(self.created_utc)
@@ -113,10 +114,10 @@ impl AiBrowsers {
     }
     /// 最近關掉的原因（給「找不到這個瀏覽器」的錯誤訊息）。/ Why a recently closed browser went away.
     pub fn closed_reason(&self, id: &str) -> Option<String> {
-        self.closed.lock().unwrap().iter().find(|(i, _)| i == id).map(|(_, r)| r.clone())
+        self.closed.locked().iter().find(|(i, _)| i == id).map(|(_, r)| r.clone())
     }
     fn remember_closed(&self, id: &str, reason: String) {
-        let mut c = self.closed.lock().unwrap();
+        let mut c = self.closed.locked();
         c.push_back((id.to_string(), reason));
         while c.len() > REMEMBER_CLOSED {
             c.pop_front();
@@ -211,7 +212,7 @@ pub async fn close(state: &AppState, id: &str, reason: CloseReason, by: Option<&
     let (_, b) = state.ai.browsers.map.remove(id)?;
     state.remote_browser.stop(&state.db, &b.rb_session_id).await;
     tracing::info!(browser = %b.id, tunnel = %b.tunnel_name, reason = reason.as_str(), "AI browser closed");
-    let console = b.console.lock().unwrap().take();
+    let console = b.console.locked().take();
     if let Some(console) = console {
         console.close(state).await;
     }

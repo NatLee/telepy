@@ -320,6 +320,23 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
 
 pub type Ws = WebSocketStream<MaybeTlsStream<Prefixed<TcpStream>>>;
 
+// ------------------------------------------------------------------ locks
+
+/// `Mutex::lock()` 不必 unwrap 的寫法（`telepy` CLI 也用這個）。持鎖的 thread panic 過，標準庫就把鎖標成「中毒」，之後
+/// 每次 `lock().unwrap()` 都跟著 panic。這裡的鎖保護的都是幾行就放開的值，沒有做到一半的狀態，所以中毒時照樣取回繼續用。
+/// `Mutex::lock()` without the unwrap (the `telepy` CLI uses it too). Once a thread panics while holding a lock, std
+/// marks it poisoned and every later `lock().unwrap()` panics as well. The locks here guard values held for a few
+/// lines, with no half-done state to protect, so a poisoned lock hands its data back and work goes on.
+pub trait Locked<T> {
+    fn locked(&self) -> std::sync::MutexGuard<'_, T>;
+}
+
+impl<T> Locked<T> for std::sync::Mutex<T> {
+    fn locked(&self) -> std::sync::MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 // ------------------------------------------------------------------ TLS
 
 /// 根憑證 = 系統的（私有 CA）+ webpki 內建的（沒裝 ca-certificates 的機器）。/ System roots plus webpki's.

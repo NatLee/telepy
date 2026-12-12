@@ -11,6 +11,7 @@
 //! `ssh_exec`; a line still waiting stays on the prompt and a later Enter re-reads it. A background task keeps
 //! reading output (screen model + recording) whether or not the agent reads; unread output is capped.
 
+use crate::util::Locked;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -200,21 +201,21 @@ impl AiShell {
             _slot: slot,
         });
         let task = tokio::spawn(read_loop(shell.clone(), rx, first, ended));
-        *shell.reader.lock().unwrap() = Some(task);
+        *shell.reader.locked() = Some(task);
         Ok(shell)
     }
 
     fn touch(&self) {
-        self.state.lock().unwrap().last_used = Instant::now();
+        self.state.locked().last_used = Instant::now();
     }
     pub fn idle_for(&self) -> Duration {
-        self.state.lock().unwrap().last_used.elapsed()
+        self.state.locked().last_used.elapsed()
     }
     pub fn exited(&self) -> Option<Option<u32>> {
-        self.state.lock().unwrap().exited
+        self.state.locked().exited
     }
     pub fn size(&self) -> (u32, u32) {
-        let s = self.state.lock().unwrap();
+        let s = self.state.locked();
         (s.cols, s.rows)
     }
     pub fn bytes_in(&self) -> u64 {
@@ -241,37 +242,37 @@ impl AiShell {
         let mut reminders: Vec<String> = Vec::new();
         let mut input = input.to_string();
         loop {
-            let split = self.state.lock().unwrap().guard.split(&input, Instant::now());
+            let split = self.state.locked().guard.split(&input, Instant::now());
             self.write(split.send.as_bytes()).await?;
             sent += split.send.len();
             let Some(rest) = split.enter else { return Ok(SendResult { sent, unsent: 0, hold: Hold::Sent, reminders }) };
-            let started = self.state.lock().unwrap().guard.tracker.started();
+            let started = self.state.locked().guard.tracker.started();
             if !started || !command_rules::may_apply(state, self.tunnel_id, requester.user_id).await {
                 self.write(b"\r").await?;
                 sent += 1;
-                self.state.lock().unwrap().guard.reset();
+                self.state.locked().guard.reset();
                 input = rest;
                 continue;
             }
             // 等回顯到齊再讀畫面上那一行（跟網頁終端機一樣）。/ Wait for the echo, then read the line (as the web terminal does).
             let enter_at = Instant::now();
             loop {
-                let at = self.state.lock().unwrap().guard.read_at(enter_at);
+                let at = self.state.locked().guard.read_at(enter_at);
                 if at <= Instant::now() {
                     break;
                 }
                 tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await;
             }
-            let lines = self.state.lock().unwrap().guard.tracker.candidates();
+            let lines = self.state.locked().guard.tracker.candidates();
             let command = lines.first().cloned().unwrap_or_default();
             let Some(rule) = command_rules::check(state, requester, &lines).await else {
                 self.write(b"\r").await?;
                 sent += 1;
-                self.state.lock().unwrap().guard.reset();
+                self.state.locked().guard.reset();
                 input = rest;
                 continue;
             };
-            let abandon = |s: &Self| s.state.lock().unwrap().guard.reset();
+            let abandon = |s: &Self| s.state.locked().guard.reset();
             match rule.action {
                 Action::Allow | Action::Warn => {
                     if rule.action == Action::Warn {
@@ -325,7 +326,7 @@ impl AiShell {
             tokio::pin!(notified);
             notified.as_mut().enable();
             {
-                let s = self.state.lock().unwrap();
+                let s = self.state.locked();
                 if !s.buffer.is_empty() || s.exited.is_some() {
                     break;
                 }
@@ -334,7 +335,7 @@ impl AiShell {
                 break;
             }
         }
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.locked();
         let take = s.buffer.len().min(max_bytes);
         let output: Vec<u8> = s.buffer.drain(..take).collect();
         let more = !s.buffer.is_empty();
@@ -346,7 +347,7 @@ impl AiShell {
         self.touch();
         self.tx.window_change(cols, rows, 0, 0).await.context("window-change")?;
         {
-            let mut s = self.state.lock().unwrap();
+            let mut s = self.state.locked();
             s.cols = cols;
             s.rows = rows;
             s.guard.tracker.resize(rows.min(u32::from(u16::MAX)) as u16, cols.min(u32::from(u16::MAX)) as u16);
@@ -361,7 +362,7 @@ impl AiShell {
     pub async fn close(&self, state: &AppState) {
         let _ = self.tx.eof().await;
         let _ = self.tx.close().await;
-        if let Some(task) = self.reader.lock().unwrap().take() {
+        if let Some(task) = self.reader.locked().take() {
             task.abort();
         }
         if let Some(r) = self.recorder.lock().await.take() {
@@ -383,7 +384,7 @@ async fn read_loop(shell: Arc<AiShell>, mut rx: ChannelReadHalf, first: Vec<u8>,
             Some(d) => Some(ChannelMsg::Data { data: d.into() }),
             None => match ended.take() {
                 Some(code) => {
-                    shell.state.lock().unwrap().exited = Some(code);
+                    shell.state.locked().exited = Some(code);
                     shell.changed.notify_waiters();
                     return;
                 }
@@ -398,7 +399,7 @@ async fn read_loop(shell: Arc<AiShell>, mut rx: ChannelReadHalf, first: Vec<u8>,
                 continue;
             }
             Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => {
-                shell.state.lock().unwrap().exited = Some(exit);
+                shell.state.locked().exited = Some(exit);
                 shell.changed.notify_waiters();
                 return;
             }
@@ -406,7 +407,7 @@ async fn read_loop(shell: Arc<AiShell>, mut rx: ChannelReadHalf, first: Vec<u8>,
         };
         shell.bytes_out.fetch_add(data.len() as u64, Ordering::SeqCst);
         {
-            let mut s = shell.state.lock().unwrap();
+            let mut s = shell.state.locked();
             s.guard.output(&data, Instant::now());
             s.buffer.extend_from_slice(&data);
             if s.buffer.len() > BUFFER_CAP {

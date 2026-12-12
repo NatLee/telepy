@@ -31,7 +31,7 @@ use russh::keys::{Algorithm, HashAlg, PrivateKey, PrivateKeyWithHashAlg, PublicK
 use russh::{Channel, Disconnect, Preferred};
 use tokio::net::TcpStream;
 
-use crate::{connect_link, proxy_choice, split_host_port, wait_ssh_port_back, ws_endpoint, Link, VERSION};
+use crate::{connect_link, proxy_choice, split_host_port, wait_ssh_port_back, ws_endpoint, Link, Locked, VERSION};
 
 /// 結束碼。/ Exit codes.
 pub const EXIT_OK: i32 = 0;
@@ -349,7 +349,7 @@ impl Handler for Client {
     async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> Result<bool, Self::Error> {
         // 憑證不收：只認給的那幾把金鑰。/ Certificates are not accepted: only the keys given.
         let PublicKeyOrCertificate::PublicKey { key, .. } = key else { return Ok(false) };
-        *self.seen.lock().unwrap() = Some(key.clone());
+        *self.seen.locked() = Some(key.clone());
         Ok(!self.strict || self.known.iter().any(|k| k.key_data() == key.key_data()))
     }
 
@@ -459,7 +459,7 @@ pub async fn run(args: &TunnelArgs, note: &dyn Fn(&str)) -> i32 {
     let seen: Arc<Mutex<Option<PublicKey>>> = Arc::new(Mutex::new(None));
     let mut way: Option<&'static str> = None;
     let result = session(args, note, &seen, &mut way).await;
-    let seen = seen.lock().unwrap().clone();
+    let seen = seen.locked().clone();
     match result {
         Ok(code) => code,
         Err(f) => {
@@ -505,7 +505,7 @@ async fn session(args: &TunnelArgs, note: &dyn Fn(&str), seen: &Arc<Mutex<Option
     let mut handle = match handshake {
         Ok(Ok(h)) => h,
         Ok(Err(e)) => {
-            let presented = seen.lock().unwrap().clone();
+            let presented = seen.locked().clone();
             if let Some(k) = presented.filter(|k| strict && !known.iter().any(|o| o.key_data() == k.key_data())) {
                 let given: Vec<String> = known.iter().map(fingerprint).collect();
                 return Err(fail(
@@ -522,14 +522,14 @@ async fn session(args: &TunnelArgs, note: &dyn Fn(&str), seen: &Arc<Mutex<Option
     // --probe：握手完成就夠了；不給金鑰（none 認證會被拒，這正是預期的）。/ A probe stops after the handshake.
     if args.probe {
         let _ = tokio::time::timeout(Duration::from_secs(10), handle.authenticate_none(&args.user)).await;
-        let presented = seen.lock().unwrap().clone();
+        let presented = seen.locked().clone();
         print_probe("ok", presented.as_ref(), Some(way));
         let _ = handle.disconnect(Disconnect::ByApplication, "", "en").await;
         return Ok(EXIT_OK);
     }
 
     // 3. 金鑰登入。/ Public-key login.
-    let key = key.expect("checked above");
+    let Some(key) = key else { return Err(fail(EXIT_USAGE, "other", "--identity is required (the tunnel's private key)")) };
     let hash = handle.best_supported_rsa_hash().await.ok().flatten().flatten();
     match handle.authenticate_publickey(&args.user, PrivateKeyWithHashAlg::new(key.clone(), hash)).await {
         Ok(r) if r.success() => {}

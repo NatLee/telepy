@@ -349,7 +349,10 @@ async fn service_checks(config: &Config) -> Vec<Check> {
     };
     let kasm = async {
         let health = format!("{}/healthz", config.kasm_api.trim_end_matches('/'));
-        let http = reqwest::Client::builder().timeout(Duration::from_secs(4)).build().expect("reqwest client");
+        let http = match reqwest::Client::builder().timeout(Duration::from_secs(4)).build() {
+            Ok(http) => http,
+            Err(e) => return check("kasm", "kasm-browser (remote browser)", Status::Warn, format!("cannot check {health}: the HTTP client cannot start: {e}")),
+        };
         match http.get(&health).send().await {
             Ok(r) if r.status().is_success() => check("kasm", "kasm-browser (remote browser)", Status::Ok, config.kasm_api.clone()),
             Ok(r) => check("kasm", "kasm-browser (remote browser)", Status::Warn, format!("{health} answered {}", r.status())),
@@ -409,7 +412,10 @@ fn push_check(config: &Config) -> Check {
 
 /// 裝置載體：快取了哪些平台的；沒有的第一次有裝置要時從 release 頁抓。/ Device carriers: which platforms are cached.
 fn carriers_check(config: &Config) -> Check {
-    let carriers = crate::carriers::Carriers::new(config, reqwest::Client::new());
+    let carriers = match reqwest::Client::builder().build().map_err(anyhow::Error::from).and_then(|http| crate::carriers::Carriers::new(config, http)) {
+        Ok(c) => c,
+        Err(e) => return check("carriers", "device carriers", Status::Warn, format!("cannot be checked: {e}")),
+    };
     let have = carriers.cached_targets();
     let total = crate::carriers::TARGETS.len();
     if have.is_empty() {

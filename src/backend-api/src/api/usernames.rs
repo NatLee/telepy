@@ -78,7 +78,9 @@ async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson
     if !errors.is_empty() {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, Value::Object(errors)));
     }
-    let (tunnel, username) = (tunnel.unwrap(), username.unwrap());
+    let (Some(tunnel), Some(username)) = (tunnel, username) else {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, Value::Object(errors)));
+    };
 
     if !permissions::check_access(&state.db, user.id, &tunnel, Permission::Admin).await? {
         return Err(ApiError::detail(StatusCode::FORBIDDEN, "You don't have permission to add usernames to this tunnel."));

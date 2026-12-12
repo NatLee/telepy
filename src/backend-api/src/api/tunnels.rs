@@ -248,10 +248,10 @@ fn validate_full(body: &Value) -> Result<(String, String, i64), ApiError> {
         }
         _ => {}
     }
-    if !errors.is_empty() {
-        return Err(ApiError::new(StatusCode::BAD_REQUEST, Value::Object(errors)));
+    match (name, key, port) {
+        (Some(name), Some(key), Some(port)) if errors.is_empty() => Ok((name, key, port)),
+        _ => Err(ApiError::new(StatusCode::BAD_REQUEST, Value::Object(errors))),
     }
-    Ok((name.unwrap(), key.unwrap(), port.unwrap()))
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/keys", tag = "Reverse Server Keys", security(("bearer" = [])), request_body = super::schemas::TunnelWrite, responses((status = 201, body = super::schemas::Tunnel), (status = 400, description = "Validation error {field: [message]}; `key` also when the device key is malformed, weak, another tunnel's key, another user's personal key or a service key", body = Object)))]

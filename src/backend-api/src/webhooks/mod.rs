@@ -17,6 +17,7 @@ pub mod sign;
 pub mod target;
 pub mod text;
 
+use crate::util::Locked;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -307,10 +308,10 @@ pub struct Webhooks {
     push: Arc<crate::push::Push>,
 }
 
-fn client(strict: bool) -> reqwest::Client {
+fn client(strict: bool) -> anyhow::Result<reqwest::Client> {
     let b = reqwest::Client::builder().timeout(TIMEOUT).connect_timeout(Duration::from_secs(5)).redirect(reqwest::redirect::Policy::none()).user_agent("Telepy-Webhooks/1");
     let b = if strict { b.no_proxy().dns_resolver(Arc::new(target::PublicResolver)) } else { b };
-    b.build().expect("reqwest client")
+    b.build().map_err(|e| anyhow::anyhow!("the webhook HTTP client cannot start: {e}"))
 }
 
 /// reqwest 的錯誤 → 一行說明（拿掉網址：網址裡常有 token），附上底層原因。
@@ -342,21 +343,21 @@ fn clip_body(body: &[u8]) -> String {
 }
 
 impl Webhooks {
-    pub fn new(config: &Config, db: Db, hub: Arc<Hub>) -> Self {
-        let push = Arc::new(crate::push::Push::new(config, db.clone()));
-        Self {
+    pub fn new(config: &Config, db: Db, hub: Arc<Hub>) -> anyhow::Result<Self> {
+        let push = Arc::new(crate::push::Push::new(config, db.clone())?);
+        Ok(Self {
             db,
             hub,
             vault: Vault::new(&config.secret_key),
             config: config.clone(),
-            strict: client(true),
-            open: client(false),
+            strict: client(true)?,
+            open: client(false)?,
             cache: Mutex::new(None),
             gate: tokio::sync::Semaphore::new(16),
             flood: Mutex::new(HashMap::new()),
             retries: Mutex::new(vec![Duration::from_secs(10), Duration::from_secs(60)]),
             push,
-        }
+        })
     }
 
     /// 推播通知（跟 webhook 共用同一份事件與收件人）。/ Push notifications (the same events and recipients as webhooks).
@@ -366,17 +367,17 @@ impl Webhooks {
 
     /// 測試用：重試間隔。/ For tests: the retry delays.
     pub fn set_retry_delays(&self, delays: Vec<Duration>) {
-        *self.retries.lock().unwrap() = delays;
+        *self.retries.locked() = delays;
     }
 
     /// webhook 改了：下次重讀。/ Webhooks changed: reload next time.
     pub fn invalidate(&self) {
-        *self.cache.lock().unwrap() = None;
+        *self.cache.locked() = None;
     }
 
     /// 現在會送的 webhook（快取 30 秒）。/ The webhooks that deliver now (cached for 30 s).
     pub async fn hooks(&self) -> Arc<Vec<Hook>> {
-        if let Some((at, hooks)) = self.cache.lock().unwrap().as_ref() {
+        if let Some((at, hooks)) = self.cache.locked().as_ref() {
             if at.elapsed() < CACHE_TTL {
                 return hooks.clone();
             }
@@ -398,7 +399,7 @@ impl Webhooks {
         match loaded {
             Ok(v) => {
                 let v = Arc::new(v);
-                *self.cache.lock().unwrap() = Some((Instant::now(), v.clone()));
+                *self.cache.locked() = Some((Instant::now(), v.clone()));
                 v
             }
             Err(e) => {
@@ -466,7 +467,7 @@ impl Webhooks {
     }
 
     fn admit(&self, id: i64) -> Admit {
-        let mut map = self.flood.lock().unwrap();
+        let mut map = self.flood.locked();
         let f = map.entry(id).or_default();
         let now = Instant::now();
         while f.sent.front().is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60)) {
@@ -641,7 +642,7 @@ impl Webhooks {
             return (fail("The custom headers can't be read any more (the server's SECRET_KEY changed). Enter them again.".into(), 0), body);
         };
         let secret = self.secret(&hook.row).await;
-        let delays: Vec<Duration> = if retry { self.retries.lock().unwrap().clone() } else { Vec::new() };
+        let delays: Vec<Duration> = if retry { self.retries.locked().clone() } else { Vec::new() };
         let mut attempts = 0u32;
         let mut last = fail(String::new(), 0);
         for wait in std::iter::once(Duration::ZERO).chain(delays) {

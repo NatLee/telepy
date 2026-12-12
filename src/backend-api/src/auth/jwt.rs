@@ -75,6 +75,14 @@ impl Jwt {
     /// 簽任意 claims（`auth::sessions` 與測試用；一般請走 `access` / `refresh`）。
     /// Sign arbitrary claims (`auth::sessions` and tests; normally go through `access` / `refresh`).
     pub fn encode_claims(&self, claims: &Claims) -> String {
+        self.sign(claims)
+    }
+
+    // HS256 的金鑰是任意長度的位元組、claims 是純欄位的 struct：`encode` 的錯誤（金鑰型別不合、序列化失敗）在這裡發生不了。
+    // The HS256 key is bytes of any length and the claims are structs of plain fields: neither of `encode`'s errors
+    // (a key of the wrong kind, a failed serialisation) can happen here.
+    #[allow(clippy::expect_used)]
+    fn sign<T: Serialize>(&self, claims: &T) -> String {
         encode(&Header::new(Algorithm::HS256), claims, &self.enc).expect("HS256 encoding cannot fail")
     }
 
@@ -133,7 +141,7 @@ impl Jwt {
             scope: scope.to_string(),
             aud: aud.to_string(),
         };
-        encode(&Header::new(Algorithm::HS256), &claims, &self.enc).expect("HS256 encoding cannot fail")
+        self.sign(&claims)
     }
 
     /// 驗簽 + exp + `token_type == mcp_access`。`aud` 只記錄不比對（只有一個 resource，而且反向代理後的

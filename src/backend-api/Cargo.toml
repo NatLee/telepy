@@ -6,6 +6,16 @@ rust-version = "1.88"
 description = "Telepy backend: REST + WebSocket server for reverse SSH tunnel management"
 license = "AGPL-3.0-only"
 
+# 測試以外的程式碼不用 unwrap / expect / panic：出錯就回錯誤，不讓整個 task（或整支程式）倒下。`cargo clippy` 會指出來；
+# 測試裡照常可用（`src/clippy.toml`）。真的不會失敗的少數幾處個別標 `#[allow]` 並寫明原因。
+# No unwrap / expect / panic outside tests: a failure is returned as an error instead of taking the task (or the whole
+# program) down. `cargo clippy` points them out; tests may still use them (`src/clippy.toml`). The few calls that cannot
+# fail carry their own `#[allow]` with the reason.
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
 [[bin]]
 name = "telepy-server"
 path = "src/main.rs"

@@ -3,6 +3,7 @@
 //! Talking to the provider: the discovery document and the JWKS (cached an hour each; an id_token kid missing from the
 //! cache refetches once, so a key rotation needs no wait) and the code exchange. Each request is limited to 10 s.
 
+use crate::util::Locked;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -40,7 +41,7 @@ impl OidcClient {
     /// The discovery document; its issuer must be the same one (a trailing `/` aside).
     pub async fn discover(&self, issuer: &str, force: bool) -> Result<Discovery, String> {
         if !force {
-            if let Some((d, at)) = self.discovery.lock().unwrap().get(issuer) {
+            if let Some((d, at)) = self.discovery.locked().get(issuer) {
                 if at.elapsed() < CACHE_TTL {
                     return Ok(d.clone());
                 }
@@ -60,13 +61,13 @@ impl OidcClient {
                 return Err("the provider doesn't support PKCE with S256".into());
             }
         }
-        self.discovery.lock().unwrap().insert(issuer.to_string(), (d.clone(), Instant::now()));
+        self.discovery.locked().insert(issuer.to_string(), (d.clone(), Instant::now()));
         Ok(d)
     }
 
     async fn jwks(&self, uri: &str, force: bool) -> Result<JwkSet, String> {
         if !force {
-            if let Some((k, at)) = self.jwks.lock().unwrap().get(uri) {
+            if let Some((k, at)) = self.jwks.locked().get(uri) {
                 if at.elapsed() < CACHE_TTL {
                     return Ok(k.clone());
                 }
@@ -77,7 +78,7 @@ impl OidcClient {
             return Err(format!("the signing keys ({uri}) answered {}", resp.status()));
         }
         let set: JwkSet = resp.json().await.map_err(|e| format!("the signing keys are not a JWK set: {e}"))?;
-        self.jwks.lock().unwrap().insert(uri.to_string(), (set.clone(), Instant::now()));
+        self.jwks.locked().insert(uri.to_string(), (set.clone(), Instant::now()));
         Ok(set)
     }
 

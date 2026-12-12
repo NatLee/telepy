@@ -179,7 +179,7 @@ async fn serve(mut config: Config) -> anyhow::Result<()> {
     // 網站設定裡的伺服器設定（環境變數有設的照樣優先）；log 等級在這裡換成生效的那個。
     // The saved server settings (set variables still win); the log level switches to the one in effect here.
     config.reload_saved(&db).await?;
-    let state = AppState::new(config.clone(), db);
+    let state = AppState::new(config.clone(), db)?;
     tokio::spawn(telepy_server::monitor::runner::run(state.clone(), std::time::Duration::from_secs(5)));
     state.remote_browser.cleanup_orphans(&state.db).await;
     // 限時分享：到期的每 30 秒收掉。/ Timed shares end within 30 s of their expiry.
@@ -253,10 +253,19 @@ async fn serve(mut config: Config) -> anyhow::Result<()> {
 
 async fn shutdown_signal() {
     use tokio::signal::unix::{signal, SignalKind};
-    let mut term = signal(SignalKind::terminate()).expect("install SIGTERM handler");
+    // SIGTERM 裝不上（極少見）：只剩 Ctrl+C 能優雅關機，伺服器照常服務。/ Without a SIGTERM handler (rare) only Ctrl+C shuts down gracefully; the server still serves.
+    let mut term = signal(SignalKind::terminate()).map_err(|e| tracing::warn!(error = %e, "cannot listen for SIGTERM")).ok();
+    let terminated = async {
+        match term.as_mut() {
+            Some(t) => {
+                t.recv().await;
+            }
+            None => std::future::pending().await,
+        }
+    };
     tokio::select! {
         _ = tokio::signal::ctrl_c() => {},
-        _ = term.recv() => {},
+        _ = terminated => {},
     }
     tracing::info!("shutdown signal received");
 }
@@ -313,7 +322,7 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
             Some(Command::FetchCarriers) => {
-                let carriers = telepy_server::carriers::Carriers::new(&config, reqwest::Client::builder().user_agent("telepy-server").build()?);
+                let carriers = telepy_server::carriers::Carriers::new(&config, reqwest::Client::builder().user_agent("telepy-server").build()?)?;
                 println!("Fetching the device carriers from {} into {} ...", carriers.releases(), carriers.dir().display());
                 let run = carriers.prefetch().await;
                 if let Some(e) = &run.error {
@@ -360,14 +369,14 @@ async fn main() -> anyhow::Result<()> {
     if let Some(Command::CreateUser { username, email, admin, google, expires }) = &cli.command {
         let config = Config::from_env();
         let db = open_db(&config).await?;
-        let state = AppState::new(config, db);
+        let state = AppState::new(config, db)?;
         let code = telepy_server::api::passwords::create_command(&state, username, email.as_deref(), *admin, *google, expires).await?;
         std::process::exit(code);
     }
     if let Some(Command::ResetPassword { username, expires, keep_sign_ins, temporary }) = &cli.command {
         let config = Config::from_env();
         let db = open_db(&config).await?;
-        let state = AppState::new(config, db);
+        let state = AppState::new(config, db)?;
         let code = telepy_server::api::passwords::reset_command(&state, username, expires, !*keep_sign_ins, *temporary).await?;
         std::process::exit(code);
     }
@@ -379,7 +388,7 @@ async fn main() -> anyhow::Result<()> {
         let text = std::fs::read_to_string(file).map_err(|e| anyhow::anyhow!("cannot read {}: {e}", file.display()))?;
         let items = telepy_server::import_keys::parse_items(&text).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
         let db = open_db(&config).await?;
-        let state = AppState::new(config, db);
+        let state = AppState::new(config, db)?;
         let lines = telepy_server::import_keys::run(&state, &items, dry_run).await?;
         print!("{}", telepy_server::import_keys::render(&lines, dry_run));
         if telepy_server::import_keys::failed(&lines) {

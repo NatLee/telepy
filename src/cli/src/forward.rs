@@ -23,7 +23,7 @@ pub fn parse_to(raw: &str) -> Result<(String, Option<u16>), String> {
     match raw.matches(':').count() {
         0 => Ok((raw.to_string(), None)),
         1 => {
-            let (h, p) = raw.split_once(':').unwrap();
+            let (h, p) = raw.split_once(':').unwrap_or((raw, ""));
             if h.is_empty() {
                 return Err(format!("'{raw}': the host is missing."));
             }

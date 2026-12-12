@@ -157,7 +157,7 @@ pub async fn create(db: &Db, new: NewUser<'_>) -> sqlx::Result<User> {
     let mut tx = db.write.begin().await?;
     let (id, _) = insert(&mut tx, &new, true).await?;
     tx.commit().await?;
-    Ok(by_id(db, id).await?.expect("user just inserted"))
+    by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 /// 在呼叫端的交易裡新增帳號，回傳 (id, 是不是第一位)。`active` = false 是等管理員核准的註冊（`db::registrations::create_account`）：
@@ -248,7 +248,7 @@ pub async fn settings_get_or_create(db: &Db, user_id: i64) -> sqlx::Result<UserS
         .bind(user_id)
         .execute(&db.write)
         .await?;
-    Ok(settings_for(db, user_id).await?.expect("settings row just inserted"))
+    settings_for(db, user_id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 pub async fn settings_update(db: &Db, user_id: i64, patch: SettingsPatch) -> sqlx::Result<UserSettings> {
@@ -380,7 +380,7 @@ pub async fn settings_update(db: &Db, user_id: i64, patch: SettingsPatch) -> sql
             .execute(&db.write)
             .await?;
     }
-    Ok(settings_for(db, user_id).await?.expect("settings row exists"))
+    settings_for(db, user_id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 /// 這些 id 的帳號名稱（不存在的略過）。/ The usernames of these ids (missing ones are skipped).

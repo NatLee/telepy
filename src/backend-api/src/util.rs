@@ -1,10 +1,67 @@
 //! 小工具：Django 相容的時間格式、隨機字串、JSON 取值。
 //! Helpers: Django-compatible datetime formats, random strings, JSON accessors.
 
-use chrono::{DateTime, FixedOffset, NaiveDateTime, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDateTime, Offset, Utc};
 use rand::distributions::Alphanumeric;
 use rand::Rng;
 use serde_json::Value;
+use std::sync::{Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+
+/// `Mutex::lock()` 不必 unwrap 的寫法。持鎖的 task panic 過，標準庫就把鎖標成「中毒」，之後每次 `lock().unwrap()`
+/// 都跟著 panic：一個請求出錯，之後碰到同一把鎖的請求全倒。這裡的鎖保護的都是幾行就放開的表（快取、計數、
+/// 最後使用時間），資料沒有做到一半的狀態，所以中毒時照樣取回繼續用。
+/// `Mutex::lock()` without the unwrap. Once a task panics while holding a lock, std marks it poisoned and every later
+/// `lock().unwrap()` panics too: one failed request takes down each later one that touches the same lock. The locks
+/// here guard maps held for a few lines (caches, counters, last-used times) with no half-done state to protect, so a
+/// poisoned lock hands its data back and work goes on.
+pub trait Locked<T> {
+    fn locked(&self) -> MutexGuard<'_, T>;
+}
+
+impl<T> Locked<T> for Mutex<T> {
+    fn locked(&self) -> MutexGuard<'_, T> {
+        self.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// 同 [`Locked`]，給 `RwLock`。/ The same as [`Locked`], for an `RwLock`.
+pub trait RwLocked<T> {
+    fn read_locked(&self) -> RwLockReadGuard<'_, T>;
+    fn write_locked(&self) -> RwLockWriteGuard<'_, T>;
+}
+
+impl<T> RwLocked<T> for RwLock<T> {
+    fn read_locked(&self) -> RwLockReadGuard<'_, T> {
+        self.read().unwrap_or_else(PoisonError::into_inner)
+    }
+    fn write_locked(&self) -> RwLockWriteGuard<'_, T> {
+        self.write().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// 寫死在程式裡的 regex。樣式是常數，編不過是程式寫錯而不是執行期的輸入，所以這裡（也只有這裡）讓它 panic；
+/// 每個用到的模組都有一個測試把自己的樣式全編一遍（`patterns_compile`），寫錯的在 `cargo test` 就擋下來。
+/// A regex written into the program. The pattern is a constant, so one that does not compile is a mistake in the code,
+/// not runtime input, and this is the one place that panics on it; each module using it has a test that compiles all of
+/// its patterns (`patterns_compile`), so a bad one stops at `cargo test`.
+#[allow(clippy::panic)]
+pub fn static_regex(pattern: &'static str) -> regex::Regex {
+    regex::Regex::new(pattern).unwrap_or_else(|e| panic!("constant regex {pattern:?} does not compile: {e}"))
+}
+
+/// 任意長度金鑰的 HMAC。`new_from_slice` 回 `Result` 是因為這個 trait 也給固定金鑰長度的 MAC 用；HMAC 每種長度都收，
+/// 所以錯誤發生不了，`expect` 只留在這一處。
+/// An HMAC keyed with bytes of any length. `new_from_slice` returns a `Result` because the trait also serves MACs with
+/// a fixed key size; HMAC takes every length, so the error cannot happen and the `expect` lives only here.
+#[allow(clippy::expect_used)]
+pub fn hmac<M: hmac::digest::KeyInit>(key: &[u8]) -> M {
+    M::new_from_slice(key).expect("HMAC takes a key of any length")
+}
+
+/// 設定的時區位移（分鐘）；超出 ±24 小時的值當成 UTC。/ The configured offset in minutes; one beyond ±24 hours counts as UTC.
+pub fn tz_offset(minutes: i32) -> FixedOffset {
+    minutes.checked_mul(60).and_then(FixedOffset::east_opt).unwrap_or_else(|| Utc.fix())
+}
 
 /// Django 以 USE_TZ=True 存進 SQLite 的格式：UTC、無時區、6 位微秒。
 /// How Django stores aware datetimes in SQLite: naive UTC with microseconds.
@@ -45,7 +102,7 @@ pub fn parse_db_datetime(s: &str) -> Option<NaiveDateTime> {
 pub fn db_to_iso(s: &str, tz_offset_minutes: i32) -> String {
     match parse_db_datetime(s) {
         Some(naive) => {
-            let offset = FixedOffset::east_opt(tz_offset_minutes * 60).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
+            let offset = tz_offset(tz_offset_minutes);
             let local: DateTime<FixedOffset> = DateTime::<Utc>::from_naive_utc_and_offset(naive, Utc).with_timezone(&offset);
             if local.timestamp_subsec_micros() == 0 {
                 local.format("%Y-%m-%dT%H:%M:%S%:z").to_string()

@@ -129,7 +129,7 @@ pub async fn create_manual(db: &Db, tunnel_id: i64, address: &str, label: Option
     .execute(&db.write)
     .await?
     .last_insert_rowid();
-    Ok(host_by_id(db, id).await?.expect("host just inserted"))
+    host_by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 pub struct HostPatch<'a> {

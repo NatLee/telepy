@@ -5,6 +5,7 @@
 
 pub mod kasm;
 
+use crate::util::Locked;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -363,7 +364,7 @@ impl RemoteBrowser {
     pub async fn cdp(&self, id: &str, action: Value, timeout: Duration) -> Result<Value, String> {
         let Some(session) = self.get(id) else { return Err("the browser session is gone".into()) };
         let Some(kid) = session.kasm_session_id.as_deref() else { return Err("the browser session is not ready".into()) };
-        *session.last_seen.lock().unwrap() = Instant::now();
+        *session.last_seen.locked() = Instant::now();
         self.kasm.cdp(kid, action, timeout).await.map_err(|e| e.0)
     }
 
@@ -381,7 +382,7 @@ impl RemoteBrowser {
             self.stop(db, id).await;
             return false;
         }
-        *session.last_seen.lock().unwrap() = Instant::now();
+        *session.last_seen.locked() = Instant::now();
         true
     }
 
@@ -421,7 +422,7 @@ impl RemoteBrowser {
         for id in ids {
             let Some(session) = self.get(&id) else { continue };
             let dead = session.proxy.lock().await.as_ref().map(|p| !p.alive()).unwrap_or(true);
-            let idle_for = session.last_seen.lock().unwrap().elapsed();
+            let idle_for = session.last_seen.locked().elapsed();
             if dead || idle_for > Duration::from_secs(idle) {
                 tracing::info!(id, dead, idle = ?idle_for, "reaper: stopping remote-browser session");
                 self.stop(db, &id).await;

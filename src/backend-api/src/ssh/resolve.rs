@@ -11,6 +11,7 @@
 //! carries a hostname, so on Darwin devices the name is resolved with an exec of `dscacheutil` and the channel
 //! is opened to the address. Other systems get the hostname unchanged.
 
+use crate::util::Locked;
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -173,7 +174,7 @@ impl Resolver {
 
     fn entry(&self, name: &str) -> Arc<OnceCell<Option<IpAddr>>> {
         let now = Instant::now();
-        let mut entries = self.entries.lock().unwrap();
+        let mut entries = self.entries.locked();
         if entries.len() >= MAX_ENTRIES {
             entries.retain(|_, e| !e.expired(now));
             if entries.len() >= MAX_ENTRIES {

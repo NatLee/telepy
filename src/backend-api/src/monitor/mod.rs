@@ -7,6 +7,7 @@ pub mod alerts;
 pub mod ports;
 pub mod runner;
 
+use crate::util::RwLocked;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::RwLock;
 use std::time::{Duration, Instant};
@@ -99,22 +100,22 @@ impl StatusState {
     }
 
     pub fn set_listen_ports(&self, ports: HashSet<u16>) {
-        let mut g = self.inner.write().unwrap();
+        let mut g = self.inner.write_locked();
         g.listen_ports = Some(ports);
         g.listen_at = Some(Instant::now());
     }
 
     pub fn set_endpoints(&self, endpoints: HashMap<u16, Endpoint>) {
-        self.inner.write().unwrap().endpoints = endpoints;
+        self.inner.write_locked().endpoints = endpoints;
     }
 
     /// 目前每個 forward 的來源（沒有 gateway 時是空的）。/ Live source of every forward (empty without a gateway).
     pub fn endpoints(&self) -> HashMap<u16, Endpoint> {
-        self.inner.read().unwrap().endpoints.clone()
+        self.inner.read_locked().endpoints.clone()
     }
 
     pub fn set_latency(&self, latency: HashMap<u16, f64>) {
-        let mut g = self.inner.write().unwrap();
+        let mut g = self.inner.write_locked();
         g.latency = Some(latency);
         g.latency_at = Some(Instant::now());
     }
@@ -123,7 +124,7 @@ impl StatusState {
     /// 不在 `probed` 裡的（forward 已經不在）丟掉。
     /// One probe round: `probed` = the forwards probed, `latency` = the ones that answered.
     pub fn record_probes(&self, probed: &[u16], latency: HashMap<u16, f64>) {
-        let mut g = self.inner.write().unwrap();
+        let mut g = self.inner.write_locked();
         let previous = std::mem::take(&mut g.probe_failures);
         g.probe_failures = probed
             .iter()
@@ -135,27 +136,27 @@ impl StatusState {
 
     /// 這個 port 連續探測失敗幾次（沒探測過是 0）。/ Consecutive failed probes for a port (0 when never probed).
     pub fn probe_failures(&self, port: u16) -> u32 {
-        self.inner.read().unwrap().probe_failures.get(&port).copied().unwrap_or(0)
+        self.inner.read_locked().probe_failures.get(&port).copied().unwrap_or(0)
     }
 
     /// 目前降級中的 port。/ Ports that are currently degraded.
     pub fn degraded_ports(&self) -> HashSet<u16> {
-        let g = self.inner.read().unwrap();
+        let g = self.inner.read_locked();
         let listening = g.listen_ports.clone().unwrap_or_default();
         g.probe_failures.iter().filter(|(p, n)| **n >= DEGRADED_AFTER && listening.contains(p)).map(|(p, _)| *p).collect()
     }
 
     pub fn committed_ports(&self) -> BTreeMap<i64, bool> {
-        self.inner.read().unwrap().committed.clone()
+        self.inner.read_locked().committed.clone()
     }
 
     pub fn set_committed(&self, committed: BTreeMap<i64, bool>) {
-        self.inner.write().unwrap().committed = committed;
+        self.inner.write_locked().committed = committed;
     }
 
     /// 目前監聽中的埠（含非隧道的 LISTEN）；取樣不可用回 None。
     pub fn listen_ports(&self) -> Option<HashSet<u16>> {
-        let g = self.inner.read().unwrap();
+        let g = self.inner.read_locked();
         if !self.fresh(g.listen_at) {
             return None;
         }
@@ -164,7 +165,7 @@ impl StatusState {
 
     /// `get_ss_latency_from_redis()`：{reverse_port: rtt_ms}，不可用回 None。
     pub fn latency(&self) -> Option<HashMap<u16, f64>> {
-        let g = self.inner.read().unwrap();
+        let g = self.inner.read_locked();
         if !self.fresh(g.latency_at) {
             return None;
         }

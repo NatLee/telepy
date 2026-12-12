@@ -20,7 +20,7 @@ async fn app_with_public_url() -> TestApp {
     let mut app = common::spawn().await;
     let mut config = app.state.config.clone();
     config.public_url = Some(ORIGIN.into());
-    app.state = telepy_server::state::AppState::new(config, app.state.db.clone());
+    app.state = telepy_server::state::AppState::new(config, app.state.db.clone()).unwrap();
     app.router = telepy_server::app::build(app.state.clone());
     app
 }

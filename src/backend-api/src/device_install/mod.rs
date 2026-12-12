@@ -17,6 +17,7 @@ pub mod carrier;
 pub mod names;
 pub mod plan;
 
+use crate::util::Locked;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -58,13 +59,13 @@ fn busy_key(tunnel: &Tunnel) -> BusyKey {
 }
 
 pub fn busy(tunnel: &Tunnel) -> bool {
-    BUSY.lock().unwrap().contains(&busy_key(tunnel))
+    BUSY.locked().contains(&busy_key(tunnel))
 }
 
 struct BusyGuard(BusyKey);
 impl Drop for BusyGuard {
     fn drop(&mut self) {
-        BUSY.lock().unwrap().remove(&self.0);
+        BUSY.locked().remove(&self.0);
     }
 }
 
@@ -350,7 +351,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
         return Err(RenameError::Busy);
     }
     {
-        let mut b = BUSY.lock().unwrap();
+        let mut b = BUSY.locked();
         if !b.insert(busy_key(tunnel)) {
             return Err(RenameError::Busy);
         }
@@ -593,7 +594,7 @@ pub async fn tidy(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report,
         return Err(RenameError::Busy);
     }
     {
-        let mut b = BUSY.lock().unwrap();
+        let mut b = BUSY.locked();
         if !b.insert(busy_key(tunnel)) {
             return Err(RenameError::Busy);
         }
@@ -751,7 +752,7 @@ pub async fn carrier_check(state: &AppState, tunnel: &Tunnel, by: Option<&str>) 
         return Err(CarrierError::Busy);
     }
     {
-        let mut b = BUSY.lock().unwrap();
+        let mut b = BUSY.locked();
         if !b.insert(busy_key(tunnel)) {
             return Err(CarrierError::Busy);
         }

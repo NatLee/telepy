@@ -23,6 +23,7 @@
 //! one channel per connection, while bulk transfers open their own ([`DevicePool::bulk_sftp`]) with a longer
 //! per-request limit, so listings never queue behind megabytes of reads and slow uplinks don't time reads out.
 
+use crate::util::Locked;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -87,7 +88,7 @@ impl PooledConn {
     }
 
     fn has_session_room(&self, now: Instant) -> bool {
-        !self.closed() && self.sessions.load(Ordering::SeqCst) < session_limit(*self.learned.lock().unwrap(), now)
+        !self.closed() && self.sessions.load(Ordering::SeqCst) < session_limit(*self.learned.locked(), now)
     }
 
     /// 拿掉共用 SFTP（關了、卡住、或閒置）並還它的 session 額度。還有人拿著的話，channel 等他們放手才真的關。
@@ -100,8 +101,8 @@ impl PooledConn {
 
     /// 沒人拿著、閒置超過 `idle`（或已經壞掉）的共用 SFTP 關掉。/ Close the shared SFTP when unused or broken.
     fn reap_sftp(&self, idle: Duration) {
-        let mut slot = self.sftp.lock().unwrap();
-        let drop_it = slot.as_ref().is_some_and(|s| Arc::strong_count(s) == 1 && (!s.watch.healthy() || s.last_used.lock().unwrap().elapsed() >= idle));
+        let mut slot = self.sftp.locked();
+        let drop_it = slot.as_ref().is_some_and(|s| Arc::strong_count(s) == 1 && (!s.watch.healthy() || s.last_used.locked().elapsed() >= idle));
         if drop_it {
             self.forget_sftp(&mut slot);
         }
@@ -151,7 +152,7 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        *self.conn.last_used.lock().unwrap() = Instant::now();
+        *self.conn.last_used.locked() = Instant::now();
         if self.session {
             self.conn.sessions.fetch_sub(1, Ordering::SeqCst);
         }
@@ -188,7 +189,7 @@ impl Deref for PooledSftp {
 
 impl Drop for PooledSftp {
     fn drop(&mut self) {
-        *self.shared.last_used.lock().unwrap() = Instant::now();
+        *self.shared.last_used.locked() = Instant::now();
     }
 }
 
@@ -234,7 +235,7 @@ struct Slot {
 
 impl Slot {
     fn live(&self) -> std::sync::MutexGuard<'_, Vec<Arc<PooledConn>>> {
-        let mut conns = self.conns.lock().unwrap();
+        let mut conns = self.conns.locked();
         conns.retain(|c| !c.closed());
         conns
     }
@@ -243,7 +244,7 @@ impl Slot {
     /// A live connection (a transport lease takes no slot), skipping one that just could not open any channel.
     fn lease_transport(&self) -> Option<Lease> {
         let now = Instant::now();
-        self.live().iter().find(|c| session_limit(*c.learned.lock().unwrap(), now) > 0).map(|c| Lease::transport(c.clone()))
+        self.live().iter().find(|c| session_limit(*c.learned.locked(), now) > 0).map(|c| Lease::transport(c.clone()))
     }
 
     /// 還有 session 額度的現成連線。檢查與占用都在鎖裡，不會超借。
@@ -256,7 +257,7 @@ impl Slot {
     /// 現成、還能用的共用 SFTP；順手拿掉壞掉的。/ A working shared SFTP channel; broken ones are dropped on the way.
     fn shared_sftp(&self) -> Option<PooledSftp> {
         for c in self.live().iter() {
-            let mut slot = c.sftp.lock().unwrap();
+            let mut slot = c.sftp.locked();
             match slot.as_ref() {
                 Some(s) if s.watch.healthy() => return Some(PooledSftp { shared: s.clone(), lease: Lease::transport(c.clone()) }),
                 Some(_) => {
@@ -305,7 +306,7 @@ impl DevicePool {
         });
         let leased = lease(pooled.clone());
         let connections = {
-            let mut conns = slot.conns.lock().unwrap();
+            let mut conns = slot.conns.locked();
             conns.push(pooled);
             conns.len()
         };
@@ -365,7 +366,7 @@ impl DevicePool {
                     // 一條都開不了（連線已失效，例如裝置剛重連）→ 這條暫時不再借出 session，等 reaper 收或過期再試。
                     let others = lease.conn.sessions.load(Ordering::SeqCst).saturating_sub(1);
                     let limit = if lease.conn.closed() { 0 } else { others };
-                    *lease.conn.learned.lock().unwrap() = Some((limit, Instant::now()));
+                    *lease.conn.learned.locked() = Some((limit, Instant::now()));
                     tracing::info!(reverse_port, %username, limit, error = %e, "device pool: channel refused; retrying on another connection");
                     continue;
                 }
@@ -409,7 +410,7 @@ impl DevicePool {
         let (sftp, watch) = device::start_sftp_watched(channel).await?;
         let shared = Arc::new(SharedSftp { sftp, watch, last_used: Mutex::new(Instant::now()) });
         {
-            let mut current = lease.conn.sftp.lock().unwrap();
+            let mut current = lease.conn.sftp.locked();
             lease.conn.forget_sftp(&mut current);
             *current = Some(shared.clone());
         }
@@ -422,9 +423,9 @@ impl DevicePool {
     pub fn reap(&self, idle: Duration) -> usize {
         let mut closed = 0;
         for slot in self.slots.iter() {
-            let mut conns = slot.conns.lock().unwrap();
+            let mut conns = slot.conns.locked();
             conns.retain(|c| {
-                let idle_for = c.last_used.lock().unwrap().elapsed();
+                let idle_for = c.last_used.locked().elapsed();
                 let keep = !c.closed() && !(c.holders.load(Ordering::SeqCst) == 0 && idle_for >= idle);
                 if keep {
                     c.reap_sftp(idle);
@@ -441,7 +442,7 @@ impl DevicePool {
         // 空的 slot 移掉。有人剛從 map 拿到這個 Arc、正要用（strong_count > 1）就留著，否則他接著建的連線會掛在
         // 一個已經不在 map 裡的 slot 上：沒人重用得到、也沒人回收。/ Drop empty slots, except one somebody just
         // fetched and is about to use: a connection added to an orphaned slot would be neither reused nor reaped.
-        self.slots.retain(|_, s| Arc::strong_count(s) > 1 || !s.conns.lock().unwrap().is_empty());
+        self.slots.retain(|_, s| Arc::strong_count(s) > 1 || !s.conns.locked().is_empty());
         closed
     }
 
@@ -459,7 +460,7 @@ impl DevicePool {
     pub fn connections(&self, reverse_port: i64, username: &str) -> usize {
         self.slots
             .get(&(reverse_port, username.to_string()))
-            .map(|s| s.conns.lock().unwrap().iter().filter(|c| !c.closed()).count())
+            .map(|s| s.conns.locked().iter().filter(|c| !c.closed()).count())
             .unwrap_or(0)
     }
 
@@ -467,7 +468,7 @@ impl DevicePool {
     pub fn sessions(&self, reverse_port: i64, username: &str) -> usize {
         self.slots
             .get(&(reverse_port, username.to_string()))
-            .map(|s| s.conns.lock().unwrap().iter().filter(|c| !c.closed()).map(|c| c.sessions.load(Ordering::SeqCst)).sum())
+            .map(|s| s.conns.locked().iter().filter(|c| !c.closed()).map(|c| c.sessions.load(Ordering::SeqCst)).sum())
             .unwrap_or(0)
     }
 

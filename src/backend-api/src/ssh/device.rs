@@ -8,6 +8,7 @@
 //! Login uses the tunnel's own service key only; a success marks the account verified.
 //! Native SSH connection to a device over an in-process gateway channel (no loopback TCP).
 
+use crate::util::Locked;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -52,17 +53,17 @@ impl Handler for ClientHandler {
         match host_keys::verify(&pin.state, pin.tunnel_id, pin.reverse_port, &info).await {
             Ok(host_keys::Decision::Trust) => Ok(true),
             Ok(host_keys::Decision::Unproven) => {
-                *pin.unproven.lock().unwrap() = Some(info);
+                *pin.unproven.locked() = Some(info);
                 Ok(true)
             }
             Ok(why) => {
-                *pin.refused.lock().unwrap() = Some((why, info.fingerprint));
+                *pin.refused.locked() = Some((why, info.fingerprint));
                 Ok(false)
             }
             // 查不到就拒絕（fail closed）。/ Fail closed when the check itself fails.
             Err(e) => {
                 tracing::error!(tunnel_id = pin.tunnel_id, error = %e, "device host key check failed; refusing the connection");
-                *pin.refused.lock().unwrap() = Some((host_keys::Decision::Changed, info.fingerprint));
+                *pin.refused.locked() = Some((host_keys::Decision::Changed, info.fingerprint));
                 Ok(false)
             }
         }
@@ -125,9 +126,9 @@ async fn handshake(state: &AppState, reverse_port: i64, standby: bool) -> anyhow
         client::connect(client_config(), (host, port), handler()).await.with_context(|| format!("connect to {host}:{port}"))
     };
     match connected {
-        Ok(d) => Ok((d, tunnel_id, Unproven { tunnel_id, port, key: unproven.lock().unwrap().take() })),
+        Ok(d) => Ok((d, tunnel_id, Unproven { tunnel_id, port, key: unproven.locked().take() })),
         Err(e) => {
-            match refused.lock().unwrap().take() {
+            match refused.locked().take() {
                 Some((why, fp)) => Err(refusal(why, &fp)),
                 None => Err(e),
             }

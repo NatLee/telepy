@@ -18,6 +18,7 @@
 pub mod browser;
 pub mod shell;
 
+use crate::util::Locked;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -169,18 +170,18 @@ impl AiSession {
     }
 
     pub(crate) fn touch(&self) {
-        *self.activity.lock().unwrap() = (Instant::now(), now_db());
+        *self.activity.locked() = (Instant::now(), now_db());
     }
     pub fn shell(&self, id: &str) -> Option<Arc<AiShell>> {
-        self.shells.lock().unwrap().get(id).cloned()
+        self.shells.locked().get(id).cloned()
     }
     pub fn shells(&self) -> Vec<Arc<AiShell>> {
-        let mut v: Vec<Arc<AiShell>> = self.shells.lock().unwrap().values().cloned().collect();
+        let mut v: Vec<Arc<AiShell>> = self.shells.locked().values().cloned().collect();
         v.sort_by_key(|s| s.created);
         v
     }
     pub fn shell_count(&self) -> usize {
-        self.shells.lock().unwrap().len()
+        self.shells.locked().len()
     }
     fn begin(&self) -> Busy<'_> {
         self.in_flight.fetch_add(1, Ordering::SeqCst);
@@ -194,10 +195,10 @@ impl AiSession {
         self.commands.load(Ordering::SeqCst)
     }
     pub fn idle_for(&self) -> Duration {
-        self.activity.lock().unwrap().0.elapsed()
+        self.activity.locked().0.elapsed()
     }
     pub fn last_used_at(&self) -> String {
-        self.activity.lock().unwrap().1.clone()
+        self.activity.locked().1.clone()
     }
     pub fn created_at(&self) -> String {
         db_time(self.created_utc)
@@ -250,7 +251,7 @@ pub(crate) struct Reservation<'a> {
 
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
-        let mut g = self.reg.opening.lock().unwrap();
+        let mut g = self.reg.opening.locked();
         if let Some(n) = g.get_mut(&self.user_id) {
             *n = n.saturating_sub(1);
             if *n == 0 {
@@ -278,7 +279,7 @@ impl AiSessions {
     /// Take a slot (given back once the session is open or failed). When full, returns how many are still being
     /// opened: they hold slots too, so the message has to count them.
     pub(crate) fn reserve(&self, user_id: i64, max: usize) -> Result<Reservation<'_>, usize> {
-        let mut g = self.opening.lock().unwrap();
+        let mut g = self.opening.locked();
         let pending = g.get(&user_id).copied().unwrap_or(0);
         if self.count_for_user(user_id) + pending >= max {
             return Err(pending);
@@ -595,7 +596,7 @@ pub async fn open_shell(state: &AppState, s: &Arc<AiSession>, cols: u32, rows: u
         crate::shell_history::Mode::Keep => None,
     };
     let sh = AiShell::open(&s.conn.device, &s.id, s.tunnel_id, cols, rows, slot, recorder, login_shell.as_ref()).await.map_err(|e| format!("Cannot open a shell: {e:#}"))?;
-    s.shells.lock().unwrap().insert(sh.id.clone(), sh.clone());
+    s.shells.locked().insert(sh.id.clone(), sh.clone());
     tracing::info!(session = %s.id, shell = %sh.id, cols, rows, "AI shell opened");
     Ok(sh)
 }
@@ -603,7 +604,7 @@ pub async fn open_shell(state: &AppState, s: &Arc<AiSession>, cols: u32, rows: u
 /// 關一個 shell：移出 session、關 channel、收錄影、寫稽核（`shell_close`，detail = 原因與流量）。重複關閉不再寫。
 /// Close a shell: forget it, close the channel, finish the recording, audit once.
 pub async fn close_shell(state: &AppState, s: &AiSession, sh: &AiShell, reason: &str) -> bool {
-    if s.shells.lock().unwrap().remove(&sh.id).is_none() {
+    if s.shells.locked().remove(&sh.id).is_none() {
         return false;
     }
     sh.close(state).await;

@@ -139,7 +139,7 @@ pub fn base32_decode(s: &str) -> Option<Vec<u8>> {
 
 /// RFC 4226 HOTP（HMAC-SHA1、動態截斷）。/ RFC 4226 HOTP.
 pub fn hotp(secret: &[u8], counter: u64) -> u32 {
-    let mut mac = <Hmac<sha1::Sha1> as Mac>::new_from_slice(secret).expect("HMAC takes any key length");
+    let mut mac: Hmac<sha1::Sha1> = crate::util::hmac(secret);
     mac.update(&counter.to_be_bytes());
     let h = mac.finalize().into_bytes();
     let off = (h[19] & 0x0f) as usize;
@@ -213,7 +213,7 @@ impl SecretBox {
 
     fn cipher(secret_key: &str) -> Aes256Gcm {
         let key = Sha256::digest(format!("telepy-mfa-v1:{secret_key}").as_bytes());
-        Aes256Gcm::new_from_slice(&key).expect("32-byte key")
+        Aes256Gcm::new(&key)
     }
 
     /// 舊金鑰加密的 → 用目前的重新加密。/ Sealed with the old key → re-sealed under the current one.
@@ -225,6 +225,8 @@ impl SecretBox {
         Some(self.seal(&plain))
     }
 
+    // AES-GCM 只在明文超過 64 GiB 時才回錯；這裡封的是 TOTP 密鑰。/ AES-GCM only fails on a plaintext beyond 64 GiB; what is sealed here is TOTP secrets.
+    #[allow(clippy::expect_used)]
     pub fn seal(&self, plaintext: &[u8]) -> String {
         let mut nonce = [0u8; 12];
         rand::thread_rng().fill_bytes(&mut nonce);

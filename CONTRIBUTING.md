@@ -12,6 +12,9 @@ too.
   `tests/ssh_topology.rs` shows how.
 - CLI: `cd src/cli && cargo test`. It has its own `Cargo.lock`, and its end-to-end test builds the server too, so
   pointing `CARGO_TARGET_DIR` at the backend's `target` directory saves a second build.
+- Rust code outside tests does not use `unwrap()`, `expect()` or `panic!`: return the error instead. `cargo clippy`
+  in `src/backend-api`, `src/cli` and `src/carrier` warns about each one (the three lints are turned on in each
+  crate's `Cargo.toml`), and a PR should add none.
 - Frontend: `cd src/frontend && npm ci`, then `npm test` (unit tests; Node 22.18+ or 23.6+ runs the `.ts` files
   directly), `npx tsc --noEmit` and `npm run build`. Every user-visible string goes through i18n: add the key to
   `src/locales/en.ts`, then to `zh-TW.ts` and `ja.ts` (the type check fails until all three agree). After adding

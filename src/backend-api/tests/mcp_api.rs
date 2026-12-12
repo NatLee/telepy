@@ -365,7 +365,7 @@ async fn setup() -> Option<Setup> {
     config.ssh_target_host = "127.0.0.1".into();
     config.kasm_api = format!("http://127.0.0.1:{kasm_port}");
     config.kasm_host = "127.0.0.1".to_string();
-    app.state = telepy_server::state::AppState::new(config, app.state.db.clone());
+    app.state = telepy_server::state::AppState::new(config, app.state.db.clone()).unwrap();
     app.router = telepy_server::app::build(app.state.clone());
     let web = app.login("admin", "pw").await;
     let admin_id = app.get("/api/auth/user/profile", Some(&web)).await.json["id"].as_i64().unwrap();

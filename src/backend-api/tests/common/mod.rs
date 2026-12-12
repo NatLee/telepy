@@ -58,7 +58,7 @@ pub async fn spawn_with(customize: impl FnOnce(&mut Config)) -> TestApp {
     config.ssh_logs_path = dir.path().join("missing.log");
     let db = Db::open(&config.db_path).await.unwrap();
     db::schema::ensure_schema(&db.write).await.unwrap();
-    let state = AppState::new(config, db);
+    let state = AppState::new(config, db).unwrap();
     let router = telepy_server::app::build(state.clone());
     TestApp { router, state, _dir: dir }
 }
@@ -115,7 +115,7 @@ impl TestApp {
         let mut config = self.state.config.clone();
         config.ssh_binary = path.to_string();
         let db = self.state.db.clone();
-        self.state = AppState::new(config, db);
+        self.state = AppState::new(config, db).unwrap();
         self.router = telepy_server::app::build(self.state.clone());
     }
 

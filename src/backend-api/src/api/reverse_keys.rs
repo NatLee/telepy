@@ -172,7 +172,7 @@ async fn check_duplicate(State(state): State<AppState>, _user: AuthUser, Path(to
         "key_reason": problem.as_ref().map(KeyProblem::code),
         "key_personal": personal.map(|k| json!({ "id": k.id, "name": k.host_friendly_name })),
     });
-    let mut obj = base.as_object().cloned().unwrap();
+    let mut obj = base.as_object().cloned().unwrap_or_default();
     let err = match (name_exists, &problem) {
         (true, Some(KeyProblem::Taken)) => Some("Host friendly name and key already exists".to_string()),
         (true, Some(p)) => Some(format!("Host friendly name already exists. {}", p.message())),

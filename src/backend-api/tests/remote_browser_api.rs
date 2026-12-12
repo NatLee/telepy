@@ -79,7 +79,7 @@ async fn setup(app: &mut common::TestApp, kasm_base: &str) -> (String, i64) {
     config.kasm_host = "127.0.0.1".to_string();
     config.hostname = "127.0.0.1".to_string();
     config.remote_browser_gc = false;
-    app.state = telepy_server::state::AppState::new(config, app.state.db.clone());
+    app.state = telepy_server::state::AppState::new(config, app.state.db.clone()).unwrap();
     app.router = telepy_server::app::build(app.state.clone());
     let token = app.login("admin", "pw").await;
     let r = app.get("/api/reverse/issue/token", Some(&token)).await;
