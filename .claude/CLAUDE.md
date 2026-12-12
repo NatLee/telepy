@@ -166,6 +166,7 @@ This file is loaded in full by every session, so it holds only what every task n
 | `cli-update.md` | `telepy update` (progress bar, Ctrl+C, the swap), the daily release check, `telepy uninstall` (the list, keep / remove the ssh hosts) |
 | `tokens.md` | API token expiry (never-expiring tokens, the site lifetime settings, the unused notice), tunnel tokens (formerly machine tokens; the name vs the code's `machine_*`, the hidden machine identity) |
 | `cli-vpn.md` | `telepy vpn --all`, same network on both sides, `--check`, a computer that also serves, Windows (Wintun), admin rights (sudo / Touch ID / prompt / the VPN service) |
+| `cli-vpn-traffic.md` | `telepy vpn`: a connection's life, how many at once, ssh's own lines (post-quantum warning, too many open files), ssh started again when it stays full |
 | `ssh-config.md` | Create wizard, SSH config dialog, SSH config editor + simplifier |
 | `commands.md` | The Commands page: command sheet (features → tasks and CLI examples, one card at a time), its search, the telepy CLI's guide on it, sample output for every example, telepy vs ssh |
 | `notifications.md` | Webhooks, notification preferences, installable app (PWA), push notifications |

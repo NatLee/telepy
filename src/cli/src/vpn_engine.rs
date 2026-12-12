@@ -331,16 +331,20 @@ const ADAPTER_GUID: u128 = 0x7e1e_9a00_5c1d_4b7e_9f3a_7465_6c65_7079;
 /// 開網卡、加路由、設 DNS，轉到 Ctrl-C / SIGTERM / SIGHUP / 啟動它的 telepy 不在為止，最後把 DNS 設定收回。
 /// Bring the device up, route, set DNS, relay until Ctrl-C / SIGTERM / SIGHUP / the starting telepy is gone, then undo DNS.
 pub fn run(o: Options) -> Result<()> {
-    let max = vpn::max_connections(os(), raise_open_files());
+    // ssh 的上限只在本機 SOCKS 真的是 ssh 時才算（經裝置代理時在聽的是 telepy 自己）。只有 Windows 的上限跟這個有關，
+    // 所以只在那裡查。/ ssh's limit only counts when the local SOCKS really is ssh (through the device proxy telepy
+    // itself listens). Only the Windows limit depends on it, so only there is it looked up.
+    let over_ssh = os() != Os::Windows || vpn::socks_is_ssh(socks_owner(o.socks).as_ref().map(|(_, name)| name.as_str()));
+    let limit = vpn::max_connections(os(), raise_open_files(), over_ssh);
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-    let result = run_on(&rt, o, max);
+    let result = run_on(&rt, o, limit);
     // 設定都收回了：剩下的工作最多再等 2 秒，不讓哪一個卡住的把程序留著（直接丟掉 `rt` 會一直等）。
     // Everything is undone by now: leftover tasks get 2 s more, so a stuck one can't keep the process (dropping `rt` waits for good).
     rt.shutdown_timeout(Duration::from_secs(2));
     result
 }
 
-fn run_on(rt: &tokio::runtime::Runtime, o: Options, max: usize) -> Result<()> {
+fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (usize, vpn::Ceiling)) -> Result<()> {
     rt.block_on(async move {
         // Windows：不給對端位址——tun-rs 在那裡會把它當成「預設閘道」加一條 0.0.0.0/0，只導一個網段的 VPN 也會搶走全部流量。
         // 198.18.0.2 本來就在這張網卡的 /30 裡，直接到得了。
@@ -470,6 +474,7 @@ fn run_on(rt: &tokio::runtime::Runtime, o: Options, max: usize) -> Result<()> {
             sshd_names: o.sshd_names,
             started: Instant::now(),
             max,
+            ceiling,
         });
         tokio::spawn(run_agent(ctx.clone()));
         let (caller_tx, caller_rx) = std::sync::mpsc::channel::<(Ipv4Addr, u16)>();
@@ -812,12 +817,7 @@ fn sweep_leftovers() {
 /// End the `ssh -D` this VPN used if it is still there (`telepy vpn` was killed): it would hold the port and keep an SSH
 /// session open on the device. Only a process that is ssh and listens on that 127.0.0.1 port.
 fn end_socks_ssh(socks: SocketAddr) {
-    if !socks.ip().is_loopback() {
-        return;
-    }
-    let Some(cmd) = vpn::socks_owner_command(os(), socks.port()) else { return };
-    let Ok(out) = std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output() else { return };
-    let Some((pid, name)) = vpn::parse_socks_owner(os(), &String::from_utf8_lossy(&out.stdout)) else { return };
+    let Some((pid, name)) = socks_owner(socks) else { return };
     if name != "ssh" {
         return;
     }
@@ -827,6 +827,17 @@ fn end_socks_ssh(socks: SocketAddr) {
     }
     #[cfg(windows)]
     let _ = run_cmd(&["taskkill".into(), "/PID".into(), pid.to_string(), "/F".into()]);
+}
+
+/// 誰在本機的 SOCKS port 上聽：(pid, 程式名稱)。查不到（Linux 不查、指令失敗）= `None`。
+/// Who listens on the local SOCKS port: (pid, program name). `None` when it can't be told (never looked up on Linux, or the command failed).
+fn socks_owner(socks: SocketAddr) -> Option<(u32, String)> {
+    if !socks.ip().is_loopback() {
+        return None;
+    }
+    let cmd = vpn::socks_owner_command(os(), socks.port())?;
+    let out = std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+    vpn::parse_socks_owner(os(), &String::from_utf8_lossy(&out.stdout))
 }
 
 /// 這個 pid 的程序還在不在（看記錄檔是不是還有人在用）。/ Whether the process with this pid still runs (is a record still in use).
@@ -924,6 +935,8 @@ struct Ctx {
     started: Instant,
     /// 同時最多帶幾條連線（`vpn::max_connections`）。/ How many connections are carried at once (`vpn::max_connections`).
     max: usize,
+    /// 那個上限是誰定的（滿了的時候要說）。/ What sets that limit (said when the VPN is full).
+    ceiling: vpn::Ceiling,
 }
 
 enum Fail {
@@ -1059,7 +1072,7 @@ async fn on_syn(ctx: &Arc<Ctx>, syn: Syn, packet: Vec<u8>) {
         }
         Some(false) => {
             let _ = ctx.to_dev.send(vpn::rst_for(&syn));
-            ctx.note("full".to_string(), vpn::full_note(os(), ctx.max));
+            ctx.note("full".to_string(), vpn::full_note(ctx.ceiling, ctx.max));
             return;
         }
         Some(true) => {}
