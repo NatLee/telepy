@@ -2138,6 +2138,9 @@ fn rsync(api: &Api, a: &RsyncArgs) -> Result<i32> {
 /// Nothing runs on the device: names are handed to sshd too, which resolves them the device's way (fake IPs, see
 /// `vpn_engine.rs`). A dropped SSH connection is reconnected.
 fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
+    // 之後啟動的 ssh 繼承這個上限：每條經 VPN 的連線在 `ssh -D` 裡是一個檔案代號（macOS 預設只給 256 個）。
+    // The ssh started later inherits this limit: every connection through the VPN is one file descriptor in `ssh -D` (macOS gives 256 by default).
+    vpn_engine::raise_open_files();
     let d = dashboard(&api)?;
     // 通道名稱可以省略：第一個字是網段而不是通道時，它是網段。/ The tunnel may be left out: a first word that is a network and not a tunnel is a network.
     let names: Vec<String> = d.tunnels.iter().flat_map(|t| [name_of(t).to_string(), t["id"].to_string()]).collect();
@@ -2628,6 +2631,9 @@ fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<std::process:
         std::thread::spawn(move || {
             use std::io::BufRead;
             static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            // 每次重連 ssh 都會再印一次；整個 `telepy vpn` 只說一次。/ ssh prints it again on every reconnect; one `telepy vpn` says it once.
+            static SAID_PQ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            static SAID_FULL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
             for line in std::io::BufReader::new(err).lines().map_while(std::result::Result::ok) {
                 match vpn::ssh_stderr_line(&line) {
                     vpn::SshLine::Keep => eprintln!("{line}"),
@@ -2635,6 +2641,20 @@ fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<std::process:
                     vpn::SshLine::NoForwarding => {
                         if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
                             ui::tell(color::PLAIN, "The device's sshd doesn't allow TCP forwarding (AllowTcpForwarding), so nothing can go through it. Turn it on in its sshd_config.");
+                        }
+                    }
+                    vpn::SshLine::NoPostQuantum => {
+                        if !SAID_PQ.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                            ui::tell(color::PLAIN, vpn::NO_POST_QUANTUM_NOTE);
+                        }
+                    }
+                    // ssh 帶滿時每秒印一行；一分鐘說一次就好。/ ssh prints this every second while it is full; once a minute is enough.
+                    vpn::SshLine::TooManyOpen => {
+                        let now = std::time::Instant::now();
+                        let Ok(mut said) = SAID_FULL.lock() else { continue };
+                        if said.is_none_or(|at| now.duration_since(at) >= std::time::Duration::from_secs(60)) {
+                            *said = Some(now);
+                            ui::tell(color::PLAIN, "ssh on this computer holds all the connections it can (too many open files); new ones wait until others close.");
                         }
                     }
                 }

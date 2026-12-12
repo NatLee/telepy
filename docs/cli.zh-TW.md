@@ -532,6 +532,8 @@ telepy vpn box --all --check --probe 192.168.1.20:22   # 先試試看，不需�
 
 TCP 會轉送，DNS 也會：問裝置後面任何一台 DNS 伺服器的查詢（UDP 53 埠）會改走 TCP 送過去，DNS 伺服器本來就都接受 TCP。沒加 `--carrier` 時，ping 和其他 UDP 不會過去，因為 SSH 只帶 TCP；它們會馬上收到「被過濾」，不會乾等到逾時，`telepy vpn` 第一次遇到也會說明。`--dns-domain` 以外的名稱留在本機。裝置是 Mac 時，`--dns-domain` 要搭配 `--dns-server` 或 `--carrier`：Apple 的 sshd 被要求連一個名稱時會把整條 SSH 連線斷掉，所以請用那個網路的 DNS 伺服器、位址（`telepy lan ls box` 會列出來），或這台電腦的 `/etc/hosts`。閒置的連線只要兩端還留著就不會被切（SSH 放著一小時也沒事）。存取規則跟 `telepy ssh` 一樣：要有 `tunnels:read`、你的個人 SSH 金鑰，以及你在這台裝置上可以用的帳號，裝置的 sshd 也要允許 TCP 轉送（不允許時 `telepy vpn` 會告訴你）。執行期間，Telepy 會在這條通道上把你顯示成一個 SSH 連線。
 
+**連線怎麼結束、同時能有幾條**：程式關掉的連線，裝置那頭也會馬上關掉。只關一半（送完資料、等對方回覆）也會照樣傳過去，所以這類程式收得到回覆。一頭講完之後，另一頭最多可以安靜兩分鐘，超過 VPN 就把這條連線收掉，Linux 的 NAT 路由器也是這個規則；兩頭都還開著的連線沒有這個時限。每條連線在這台電腦的 `ssh` 裡也要佔一個位置。macOS 與 Linux 上，`telepy vpn` 會替自己和 ssh 調高可以開啟的檔案數，夠放幾千條。Windows 的 ssh 最多只能開 256 個檔案，而且改不了，所以 VPN 同時大約帶 230 條連線：超過時新的連線會立刻被拒絕（會說明一次），其他連線一關掉就又連得上。遠端一直不關的連線，ssh 自己會留到對方關為止；重新啟動 VPN 就清掉了。
+
 **加 `--carrier`：ping 與 UDP 也通。** 用「自動」或「網頁 port」方式加進來的裝置（以及用內建 SSH client 的裝置），登入帳號的 `~/.ssh` 裡本來就有 Telepy 的 carrier。加上 `--carrier`，`telepy vpn` 會多開一條 SSH 連線，在 VPN 開著的期間啟動那個 carrier 的 `vpn-agent`；它只透過這條連線的輸入輸出工作，不寫任何檔案、不需要 root，連線一結束（按 Ctrl+C、連線斷了、`telepy` 被強制結束）它就跟著結束。多出來的能力：
 
 - **ping**：只要那個帳號不用 root 就能 ping（Linux 看 `net.ipv4.ping_group_range`，macOS 一律可以）；
@@ -858,6 +860,7 @@ telepy doctor                              # 伺服器、登入、scope、到期
 - **macOS 不讓你開執行檔**：用瀏覽器下載的檔案會這樣。執行一次 `xattr -d com.apple.quarantine telepy` 就好。
 - **`ssh`、`scp` 或 `sftp` 跑不起來**：它們需要 PATH 裡有系統的 OpenSSH 用戶端。
 - **`Permission denied (publickey)`**：執行 `telepy keys check <tunnel>[@account]`，它會說金鑰被哪一關擋下（Telepy 不認得、過期了、沒放到裝置那個帳號、要 step-up……），加 `--yes` 能修的就修好。`telepy ssh` 本身也會先跑同樣的檢查。網頁上這條通道的 **SSH 設定**對話框也看得到（「確認你的金鑰進得去」）。
+- **ssh 警告「connection is not using a post-quantum key exchange algorithm」**：OpenSSH 10.1 起，最後連到的那台 SSH 伺服器沒有後量子金鑰交換時，就會印出這樣的三行。在 Telepy 這裡，它說的是裝置自己的 SSH 伺服器，不是 Telepy：Telepy 的 SSH 連接埠有後量子金鑰交換，警告講的是最後一段，也就是你的電腦到裝置 sshd 的那一段。把裝置的 OpenSSH 升到 9.0 以上就不會再出現（也看一下它的 `KexAlgorithms` 有沒有把這類演算法拿掉）。`telepy vpn` 會把那三行換成一句這樣的說明。這是警告不是錯誤：連線照常可用，加密也跟以前一樣。
 - **Telepy 的兩個連接埠都連不上**：telepy 會說每一個各回了什麼。只放行 HTTPS 的網路也通得到網頁連接埠，所以兩個都失敗時，通常是伺服器本身停了，或從這裡連不到；`telepy doctor` 會檢查伺服器。用了 `--via ssh` 或 `--via web` 就只會試那一個。
 - **403 `token_scope`**：這個 token 缺少指令需要的 scope（見 [Scope](#scope)）。建立一把有這個 scope 的 token，或加上 `--scope` 重新登入。
 - **403 `token_route`**：這個端點根本不開放給 token：你的帳號、兩步驟驗證和 token 本身，都只能在網頁上管理。
