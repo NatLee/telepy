@@ -3,7 +3,7 @@
 //! 不再 spawn `ssh`/`scp`、不再解析 `ls` 文字。
 //! SFTP helpers shared by the file-manager socket and the REST endpoints.
 
-use std::time::{Duration, UNIX_EPOCH};
+use crate::util::JsonAt;
 
 use chrono::{DateTime, Utc};
 use once_cell::sync::Lazy;
@@ -144,7 +144,7 @@ pub fn permissions_json(s: &str) -> Value {
 pub fn date_string(mtime: Option<u32>, tz_offset_minutes: i32) -> String {
     match mtime {
         Some(t) => {
-            let dt: DateTime<Utc> = DateTime::<Utc>::from(UNIX_EPOCH + Duration::from_secs(t as u64));
+            let dt: DateTime<Utc> = DateTime::<Utc>::from_timestamp(i64::from(t), 0).unwrap_or_default();
             let offset = crate::util::tz_offset(tz_offset_minutes);
             dt.with_timezone(&offset).format("%Y-%m-%d %H:%M").to_string()
         }
@@ -190,7 +190,7 @@ pub async fn ws_listing(sftp: &SftpSession, path: &str, entries: &[Entry]) -> Ve
     for e in entries {
         let mut v = ws_entry_json(e);
         if e.is_symlink && matches!(sftp.metadata(ops::join(path, &e.name)).await, Ok(m) if m.is_dir()) {
-            v["type"] = json!("directory");
+            v.put("type", json!("directory"));
         }
         out.push(v);
     }

@@ -20,6 +20,7 @@ pub mod peers;
 pub mod preauth;
 pub mod proxy_protocol;
 
+use crate::util::TimeMath;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::Path;
@@ -404,7 +405,7 @@ impl Gateway {
     /// 改名交接：接下來 `for` 這段時間，這條隧道的第二條連線先當備援（`crate::device_install`）。
     /// Open a handover: for a while a second connection of this tunnel becomes a standby instead of being refused.
     pub fn arm_handover(&self, port: u16, for_: Duration) {
-        self.handovers.insert(port, Instant::now() + for_);
+        self.handovers.insert(port, Instant::now().plus(for_));
     }
 
     /// 結束交接（沒接手的備援也丟掉；它的連線若還在，之後的要求照舊被拒）。/ Close the handover and drop an unpromoted standby.

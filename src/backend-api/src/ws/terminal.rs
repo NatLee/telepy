@@ -17,6 +17,8 @@
 //! Web terminal: a PTY channel on the shared device connection; the LAN hop is OpenSSH over a pool bridge. A shell
 //! outlives a dropped socket for the grace time and is resumed with `resume: <id>` (see `crate::terminal_detach`).
 
+use crate::util::TimeMath;
+use crate::util::JsonAt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -147,17 +149,17 @@ impl Utf8Decoder {
                     break;
                 }
                 Err(e) => {
-                    let valid = e.valid_up_to();
-                    out.push_str(unsafe { std::str::from_utf8_unchecked(&buf[..valid]) });
+                    let (valid, rest) = buf.split_at_checked(e.valid_up_to()).unwrap_or((&buf, &[]));
+                    out.push_str(&String::from_utf8_lossy(valid));
                     match e.error_len() {
                         None => {
                             // 不完整的多位元組序列：留待下一塊。/ Incomplete sequence: keep for the next chunk.
-                            self.pending = buf[valid..].to_vec();
+                            self.pending = rest.to_vec();
                             break;
                         }
                         Some(bad) => {
                             out.push('\u{FFFD}');
-                            buf = buf[valid + bad..].to_vec();
+                            buf = rest.get(bad..).unwrap_or_default().to_vec();
                         }
                     }
                 }
@@ -275,7 +277,7 @@ impl Shell {
         }
         let mut v = v.clone();
         if v.get("can_decide").is_some() {
-            v["can_decide"] = Value::Bool(false);
+            v.put("can_decide", Value::Bool(false));
         }
         let _ = self.watch_out.send(Frame::Event(Arc::new(v)));
     }
@@ -644,7 +646,7 @@ async fn detach(state: AppState, shell: Box<Shell>, signout: auth::SessionWatch)
 /// 斷線保留：shell 照跑（輸出照錄、照進緩衝），直到有人接回、時間到、被結束或登出。
 /// Detached: the shell keeps running (recorded, buffered) until someone resumes it, time is up, it is ended or signed out.
 async fn keep(state: AppState, mut shell: Box<Shell>, grace: u64, mut signout: auth::SessionWatch) {
-    let ends = chrono::Utc::now() + chrono::Duration::seconds(grace as i64);
+    let ends = chrono::Utc::now().plus(chrono::Duration::seconds(grace as i64));
     let marker = (now_db(), db_time(ends));
     shell.presence.set_detached(Some(marker.clone()));
     state.shells.set_detached(&shell.id, true);
@@ -653,7 +655,7 @@ async fn keep(state: AppState, mut shell: Box<Shell>, grace: u64, mut signout: a
     for pid in state.shells.over_limit(shell.user_id, terminal_detach::MAX_DETACHED_PER_USER) {
         state.presence.end(pid, "Telepy (too many detached shells)");
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(grace);
+    let deadline = tokio::time::Instant::now().plus(Duration::from_secs(grace));
     let mut buf = vec![0u8; 8192];
     loop {
         tokio::select! {
@@ -695,7 +697,7 @@ async fn keep(state: AppState, mut shell: Box<Shell>, grace: u64, mut signout: a
                 // 等核准的通知由 pending_notice 帶；其他結果接回時補送。/ Pending is carried by pending_notice; outcomes are stashed.
                 for n in shell.hold_step(&state, ev).await {
                     shell.fan_out(&n);
-                    if n["state"] != "pending" {
+                    if n.at("state") != "pending" {
                         shell.stash.push(n);
                     }
                 }
@@ -706,7 +708,7 @@ async fn keep(state: AppState, mut shell: Box<Shell>, grace: u64, mut signout: a
             }
             read = read_pty(&mut shell.pty, &mut buf) => match read {
                 Ok(n) if n > 0 => {
-                    let _ = shell.output(&buf[..n]).await;
+                    let _ = shell.output(buf.get(..n).unwrap_or_default()).await;
                 }
                 Ok(_) => {
                     finish(&state, shell, Some("the shell exited while detached".into())).await;
@@ -818,7 +820,7 @@ async fn attached(state: &AppState, socket: &mut WebSocket, shell: &mut Shell, s
                     return Exit::End(None);
                 }
                 Ok(n) => {
-                    let text = shell.output(&buf[..n]).await;
+                    let text = shell.output(buf.get(..n).unwrap_or_default()).await;
                     if !text.is_empty() && !send_text(socket, text).await {
                         return Exit::Detach;
                     }
@@ -1114,9 +1116,12 @@ async fn read_pty(pty: &mut Pty, buf: &mut [u8]) -> std::io::Result<usize> {
         Pty::Channel(s) => match s.next().await {
             Some(Output::Data(d)) => {
                 let n = d.len().min(buf.len());
-                buf[..n].copy_from_slice(&d[..n]);
-                if n < d.len() {
-                    s.unread(d[n..].to_vec());
+                let (now, later) = d.split_at_checked(n).unwrap_or((&d, &[]));
+                if let Some(slot) = buf.get_mut(..now.len()) {
+                    slot.copy_from_slice(now);
+                }
+                if !later.is_empty() {
+                    s.unread(later.to_vec());
                 }
                 Ok(n)
             }

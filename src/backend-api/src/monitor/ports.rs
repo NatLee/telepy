@@ -24,7 +24,7 @@ impl Debouncer {
             if *raw_status == prev {
                 now.insert(*port, prev);
             } else {
-                let count = self.counters.get(port).copied().unwrap_or(0) + 1;
+                let count = self.counters.get(port).copied().unwrap_or(0).saturating_add(1);
                 if count >= FLAP_THRESHOLD {
                     now.insert(*port, *raw_status);
                 } else {
@@ -78,13 +78,13 @@ impl LatencyThrottle {
                 }
             }
         }
-        let force = self.counter + 1 >= LATENCY_BROADCAST_KEEPALIVE_CYCLES;
+        let force = self.counter.saturating_add(1) >= LATENCY_BROADCAST_KEEPALIVE_CYCLES;
         if changed || force {
             self.last = latency.clone();
             self.counter = 0;
             true
         } else {
-            self.counter += 1;
+            self.counter = self.counter.saturating_add(1);
             false
         }
     }

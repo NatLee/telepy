@@ -297,7 +297,7 @@ pub fn diagnose_with(headers: &HeaderMap, peer: Option<IpAddr>, trusted_hops: Ho
     }
     let short_chain = trusted_hops.fixed().is_some_and(|n| !raw.is_empty() && raw.len() <= n);
     let skipped_hops = match idx {
-        Some(c) => raw.len() - 1 - c,
+        Some(c) => raw.len().saturating_sub(1).saturating_sub(c),
         None => 0,
     };
     let from = source;
@@ -308,26 +308,26 @@ pub fn diagnose_with(headers: &HeaderMap, peer: Option<IpAddr>, trusted_hops: Ho
         // 被當成訪客了。自己的瀏覽器不會塞 X-Forwarded-For，所以這裡不是偽造。固定層數時左邊的公網位址才是訪客能塞的。
         // Auto takes the rightmost public address; another public one left of it = a proxy with a public IP (a VPS
         // nginx, say) taken for the visitor. The admin's own browser sends no X-Forwarded-For, so this is not a spoof.
-        Some(ip) if is_public(ip) && !via_header && trusted_hops == Hops::Auto && idx.is_some_and(|c| (0..c).any(|i| is_public(raw[i].0))) => {
+        Some(ip) if is_public(ip) && !via_header && trusted_hops == Hops::Auto && idx.is_some_and(|c| (0..c).any(|i| raw.get(i).is_some_and(|r| is_public(r.0)))) => {
             let c = idx.unwrap_or(0);
-            let i = (0..c).rev().find(|&i| is_public(raw[i].0)).unwrap_or(0);
+            let i = (0..c).rev().find(|&i| raw.get(i).is_some_and(|r| is_public(r.0))).unwrap_or(0);
             verdict = "hops_too_low";
-            suggest_hops = Some(raw.len() - 1 - i);
+            suggest_hops = Some(raw.len().saturating_sub(1).saturating_sub(i));
         }
         Some(ip) if is_public(ip) => verdict = "ok",
         // 指定的標頭本身就是內部位址：那個標頭不對（或上游沒設好）。/ The configured header itself is internal.
         Some(_) if via_header => verdict = "header_private",
         Some(_) => {
             let c = idx.unwrap_or(0);
-            let left = (0..c).rev().find(|&i| is_public(raw[i].0));
-            let right = (c + 1..raw.len()).find(|&i| is_public(raw[i].0));
+            let left = (0..c).rev().find(|&i| raw.get(i).is_some_and(|r| is_public(r.0)));
+            let right = (c.saturating_add(1)..raw.len()).find(|&i| raw.get(i).is_some_and(|r| is_public(r.0)));
             let header = seen.iter().find(|h| h.addresses.iter().any(|(_, s)| *s == "public"));
             if let Some(i) = left {
                 verdict = "hops_too_low";
-                suggest_hops = Some(raw.len() - 1 - i);
+                suggest_hops = Some(raw.len().saturating_sub(1).saturating_sub(i));
             } else if let Some(i) = right {
                 verdict = "hops_too_high";
-                suggest_hops = Some(raw.len() - 1 - i);
+                suggest_hops = Some(raw.len().saturating_sub(1).saturating_sub(i));
             } else if let Some(h) = header {
                 verdict = "use_header";
                 suggest_header = Some(h.name.clone());

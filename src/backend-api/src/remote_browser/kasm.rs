@@ -1,5 +1,6 @@
 //! kasm-browser session-manager 的 HTTP client（services/kasm_client.py）。
 
+use crate::util::JsonAt;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -34,10 +35,10 @@ impl KasmClient {
         // `clipboard` (both / to_remote / off): the session manager switches KasmVNC's two directions accordingly, server-side.
         let mut payload = json!({ "proxy": proxy, "geometry": geometry, "clipboard": clipboard });
         if let Some(l) = lang {
-            payload["lang"] = json!(l);
+            payload.put("lang", json!(l));
         }
         if let Some(h) = homepage {
-            payload["homepage"] = json!(h);
+            payload.put("homepage", json!(h));
         }
         let resp = self
             .http
@@ -72,7 +73,7 @@ impl KasmClient {
             .post(format!("{}/sessions/{session_id}/cdp", self.base))
             .header("X-Internal-Token", &self.token)
             .json(&action)
-            .timeout(timeout + Duration::from_secs(5))
+            .timeout(timeout.saturating_add(Duration::from_secs(5)))
             .send()
             .await
             .map_err(|e| KasmError(format!("browser action failed: {e}")))?;

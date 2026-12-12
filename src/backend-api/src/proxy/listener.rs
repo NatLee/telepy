@@ -96,10 +96,10 @@ struct Prefixed<S> {
 impl<S: AsyncRead + Unpin> AsyncRead for Prefixed<S> {
     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
         if self.at < self.prefix.len() {
-            let n = (self.prefix.len() - self.at).min(buf.remaining());
+            let n = self.prefix.len().saturating_sub(self.at).min(buf.remaining());
             let at = self.at;
-            buf.put_slice(&self.prefix[at..at + n]);
-            self.at += n;
+            buf.put_slice(self.prefix.get(at..at.saturating_add(n)).unwrap_or_default());
+            self.at = self.at.saturating_add(n);
             return Poll::Ready(Ok(()));
         }
         Pin::new(&mut self.inner).poll_read(cx, buf)
@@ -123,26 +123,27 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(state: AppState, mut clien
     let mut buf = vec![0u8; 4096];
     let mut have = 0usize;
     let end = loop {
-        if let Some(i) = buf[..have].windows(4).position(|w| w == b"\r\n\r\n") {
-            break i + 4;
+        if let Some(i) = buf.get(..have).unwrap_or_default().windows(4).position(|w| w == b"\r\n\r\n") {
+            break i.saturating_add(4);
         }
         if have >= MAX_HEAD {
             return client.write_all(&response(&ProxyError::new(StatusCode::BAD_REQUEST, "bad_request", "The request head is too large."))).await;
         }
         if have == buf.len() {
-            buf.resize((buf.len() * 2).min(MAX_HEAD), 0);
+            buf.resize(buf.len().saturating_mul(2).min(MAX_HEAD), 0);
         }
-        match tokio::time::timeout(HEAD_TIMEOUT, client.read(&mut buf[have..])).await {
+        match tokio::time::timeout(HEAD_TIMEOUT, client.read(buf.get_mut(have..).unwrap_or_default())).await {
             Ok(Ok(0)) | Err(_) => return Ok(()),
-            Ok(Ok(n)) => have += n,
+            Ok(Ok(n)) => have = have.saturating_add(n),
             Ok(Err(e)) => return Err(e),
         }
     };
-    let wanted: Wanted = match request::parse_request(&buf[..end]) {
+    let head_bytes = buf.get(..end).unwrap_or_default();
+    let wanted: Wanted = match request::parse_request(head_bytes) {
         Ok(w) => w,
         Err(e) => return client.write_all(&response(&ProxyError::new(StatusCode::BAD_REQUEST, "bad_request", format!("Not a proxy request: {e}.")))).await,
     };
-    let head = String::from_utf8_lossy(&buf[..end]).into_owned();
+    let head = String::from_utf8_lossy(head_bytes).into_owned();
     let Some((user, token)) = credentials(&head) else {
         let e = ProxyError::new(StatusCode::UNAUTHORIZED, "token_required", "Proxy authentication: the user is the tunnel (name or id, optionally @device-account) and the password is a token with the proxy:use permission.");
         return client.write_all(&response(&e)).await;
@@ -170,7 +171,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(state: AppState, mut clien
     // 已經讀進來、屬於目標的位元組：改寫過的請求（一般 HTTP）加上標頭後面多讀到的。
     // Bytes already read that belong to the target: the rewritten request (plain HTTP) and anything read past the head.
     let mut first = wanted.head.clone().unwrap_or_default();
-    first.extend_from_slice(&buf[end..have]);
+    first.extend_from_slice(buf.get(end..have).unwrap_or_default());
     if wanted.head.is_none() {
         client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await?;
     }

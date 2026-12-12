@@ -134,12 +134,12 @@ pub async fn purge_declined(db: &Db, cutoff: &str) -> sqlx::Result<u64> {
     .bind(cutoff)
     .fetch_all(&mut *tx)
     .await?;
-    let mut gone = 0;
+    let mut gone: u64 = 0;
     for id in &ids {
         if sqlx::query("DELETE FROM auth_user WHERE id = ? AND is_active = 0 AND last_login IS NULL").bind(id).execute(&mut *tx).await?.rows_affected() == 0 {
             continue;
         }
-        gone += 1;
+        gone = gone.saturating_add(1);
         for table in ["social_account", "user_management_usersettings", "telepy_google_invite", "telepy_password_link", "telepy_account_pending"] {
             sqlx::query(&format!("DELETE FROM {table} WHERE user_id = ?")).bind(id).execute(&mut *tx).await?;
         }

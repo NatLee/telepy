@@ -14,6 +14,7 @@
 //! The same script also reads the device facts (`device_facts`); "Refresh now" (owner / ADMIN, once a minute per
 //! tunnel) runs it over the pooled connection.
 
+use crate::util::TimeMath;
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::Mutex;
@@ -69,7 +70,7 @@ impl DeviceInfoState {
         if let Some(t) = refreshed.get(&tunnel_id) {
             let since = now.saturating_duration_since(*t);
             if since < REFRESH_EVERY {
-                return Err((REFRESH_EVERY - since).as_secs().max(1));
+                return Err(REFRESH_EVERY.saturating_sub(since).as_secs().max(1));
             }
         }
         refreshed.insert(tunnel_id, now);
@@ -467,7 +468,7 @@ pub async fn run(state: AppState) {
         if live.is_empty() {
             continue;
         }
-        let stale = db_time(chrono::Utc::now() - chrono::Duration::hours(REFRESH_AFTER_HOURS));
+        let stale = db_time(chrono::Utc::now().minus(chrono::Duration::hours(REFRESH_AFTER_HOURS)));
         let due = match db::tunnel_endpoints::probe_due(&state.db, &stale).await {
             Ok(d) => d,
             Err(e) => {

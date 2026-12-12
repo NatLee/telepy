@@ -21,7 +21,7 @@ const INTERVAL: StdDuration = StdDuration::from_secs(3600);
 /// 看一輪，回傳發了幾則。/ One pass; returns how many events went out.
 pub async fn run_once(state: &AppState, now: DateTime<Utc>) -> sqlx::Result<usize> {
     let now = now.naive_utc();
-    let mut sent = 0;
+    let mut sent: usize = 0;
     for t in db::api_tokens::never_expiring_unnoticed(&state.db).await? {
         if !t.unused_too_long(now) {
             continue;
@@ -52,7 +52,7 @@ pub async fn run_once(state: &AppState, now: DateTime<Utc>) -> sqlx::Result<usiz
                 .link(&link),
         );
         db::api_tokens::mark_unused_notice(&state.db, t.id).await?;
-        sent += 1;
+        sent = sent.saturating_add(1);
     }
     Ok(sent)
 }

@@ -6,6 +6,8 @@
 //! instead of VNC. Bound to the OAuth grant, counted against the per-user cap, reaped like AI SSH sessions, listed as
 //! presence kind `browser` with the app as client, endable from the live sessions page, every action audited.
 
+use crate::util::TimeMath;
+use crate::util::JsonAt;
 use crate::util::Locked;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -74,7 +76,7 @@ impl AiBrowser {
         db_time(self.created_utc)
     }
     pub fn expires_at(&self) -> String {
-        db_time(self.created_utc + chrono::Duration::from_std(self.max_lifetime).unwrap_or_default())
+        db_time(self.created_utc.plus(chrono::Duration::from_std(self.max_lifetime).unwrap_or_default()))
     }
     pub fn actions(&self) -> u64 {
         self.actions.load(Ordering::SeqCst)
@@ -377,11 +379,11 @@ pub async fn reap_once(state: &AppState) {
 
 /// 範圍內的 agent 瀏覽器馬上跑一次授權檢查（`super::recheck`）。/ The authorization check now, for browsers in scope.
 pub async fn recheck(state: &AppState, in_scope: &impl Fn(i64, i64) -> bool) -> usize {
-    let mut n = 0;
+    let mut n: usize = 0;
     for b in state.ai.browsers.list().into_iter().filter(|b| in_scope(b.tunnel_id, b.user_id)) {
         if let Some(r) = authorization_lost(state, &b).await {
             if close(state, &b.id, r, None).await.is_some() {
-                n += 1;
+                n = n.saturating_add(1);
             }
         }
     }
@@ -390,10 +392,10 @@ pub async fn recheck(state: &AppState, in_scope: &impl Fn(i64, i64) -> bool) -> 
 
 pub async fn close_where(state: &AppState, pick: impl Fn(&AiBrowser) -> bool, reason: CloseReason) -> usize {
     let ids: Vec<String> = state.ai.browsers.list().iter().filter(|b| pick(b)).map(|b| b.id.clone()).collect();
-    let mut n = 0;
+    let mut n: usize = 0;
     for id in ids {
         if close(state, &id, reason, None).await.is_some() {
-            n += 1;
+            n = n.saturating_add(1);
         }
     }
     n
@@ -417,7 +419,7 @@ fn notify(state: &AppState, b: &AiBrowser, reason: Option<CloseReason>, by: Opti
         "client": b.client_name,
     });
     if let Some(r) = reason {
-        msg["reason"] = json!(r.as_str());
+        msg.put("reason", json!(r.as_str()));
     }
     state.hub.notify_users([b.user_id, b.tunnel_owner_id], &msg);
     let kind = if reason.is_some() { crate::webhooks::Kind::McpSessionClosed } else { crate::webhooks::Kind::McpSessionOpened };
@@ -458,7 +460,7 @@ pub fn normalize_url(raw: &str) -> Result<String, String> {
     if raw.len() > 4096 {
         return Err("url is too long (4096 characters at most)".into());
     }
-    let has_scheme = raw.find(':').is_some_and(|i| raw[..i].chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) && !raw[i + 1..].starts_with(|c: char| c.is_ascii_digit()));
+    let has_scheme = raw.find(':').is_some_and(|i| raw[..i].chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) && !raw[i.saturating_add(1)..].starts_with(|c: char| c.is_ascii_digit()));
     let candidate = if has_scheme { raw.to_string() } else { format!("https://{raw}") };
     let url = url::Url::parse(&candidate).map_err(|e| format!("'{raw}' is not a valid URL: {e}"))?;
     match url.scheme() {

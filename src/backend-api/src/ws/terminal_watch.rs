@@ -11,6 +11,7 @@
 //! Watching someone's web terminal (see `crate::terminal_watch`): the current screen first, then live output and
 //! events; control requests and (with control) input go to the shell.
 
+use crate::util::JsonAt;
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket};
@@ -149,7 +150,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, shell_id: String, me
         }
         if let Some(p) = joined.pending.take() {
             let mut p = p;
-            p["can_decide"] = Value::Bool(false);
+            p.put("can_decide", Value::Bool(false));
             binary(&mut socket, &p).await;
         }
         let mut rx = joined.rx;

@@ -1040,14 +1040,14 @@ pub fn invocations(line: &str) -> Vec<Vec<String>> {
     let mut out = Vec::new();
     let bytes = line.as_bytes();
     let mut from = 0;
-    while let Some(i) = line[from..].find("telepy ").map(|i| i + from) {
-        let starts_word = i == 0 || matches!(bytes[i - 1], b' ' | b'(' | b'\t');
-        from = i + "telepy ".len();
+    while let Some(i) = line[from..].find("telepy ").map(|i| i.saturating_add(from)) {
+        let starts_word = i == 0 || matches!(bytes.get(i.saturating_sub(1)), Some(b' ' | b'(' | b'\t'));
+        from = i.saturating_add("telepy ".len());
         if !starts_word {
             continue;
         }
         let (words, end) = split_words(&line[from..]);
-        from += end;
+        from = from.saturating_add(end);
         out.push(words);
     }
     out
@@ -1196,7 +1196,7 @@ fn help_text(found: &[&Example], path: &[String], width: usize) -> String {
     // 兩個放不下一行（窄的終端機）就各佔一行。/ When the two don't fit one line (a narrow terminal), one line each.
     let more = if topic == here {
         format!("telepy examples {here}")
-    } else if "More: telepy examples  · telepy examples ".len() + here.len() + topic.len() > width {
+    } else if "More: telepy examples  · telepy examples ".len().saturating_add(here.len()).saturating_add(topic.len()) > width {
         format!("telepy examples {here}\n      telepy examples {topic}")
     } else {
         format!("telepy examples {here} · telepy examples {topic}")
@@ -1215,7 +1215,7 @@ pub fn run(query: &[String], output: bool, root: &clap::Command) -> Result<i32> 
         return Ok(0);
     }
     if q.len() == 1 {
-        if let Some(topic) = TOPICS.iter().find(|t| t.id == q[0] || t.title.to_lowercase() == q[0]) {
+        if let Some(topic) = TOPICS.iter().find(|t| q.first().is_some_and(|w| t.id == *w || t.title.to_lowercase() == *w)) {
             let found: Vec<&Example> = EXAMPLES.iter().filter(|e| e.topic == topic.id).collect();
             print!("{}", render(topic.title, topic.intro, &found, width(), output));
             return Ok(0);

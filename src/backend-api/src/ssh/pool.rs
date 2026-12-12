@@ -421,7 +421,7 @@ impl DevicePool {
     /// 關掉沒有 lease 且閒置超過 `idle` 的連線（含已失效的）與沒人用的共用 SFTP；回傳關掉幾條連線。
     /// Close idle connections (and unused shared SFTP channels); returns how many connections were closed.
     pub fn reap(&self, idle: Duration) -> usize {
-        let mut closed = 0;
+        let mut closed: usize = 0;
         for slot in self.slots.iter() {
             let mut conns = slot.conns.locked();
             conns.retain(|c| {
@@ -430,7 +430,7 @@ impl DevicePool {
                 if keep {
                     c.reap_sftp(idle);
                 } else {
-                    closed += 1;
+                    closed = closed.saturating_add(1);
                     let c = c.clone();
                     tokio::spawn(async move {
                         let _ = c.conn.device.disconnect(Disconnect::ByApplication, "idle", "en").await;

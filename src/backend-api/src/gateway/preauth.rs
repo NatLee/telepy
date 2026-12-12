@@ -93,7 +93,7 @@ impl Preauth {
         } else if total >= max {
             1.0
         } else {
-            (total - start) as f64 / (max - start) as f64
+            total.saturating_sub(start) as f64 / max.saturating_sub(start) as f64
         }
     }
 
@@ -112,8 +112,9 @@ impl Preauth {
         if roll < Self::drop_probability(c.total, self.max) {
             return Err(Refusal::EarlyDrop);
         }
-        *c.by_source.entry(source).or_insert(0) += 1;
-        c.total += 1;
+        let tally = c.by_source.entry(source).or_insert(0);
+        *tally = tally.saturating_add(1);
+        c.total = c.total.saturating_add(1);
         Ok(Slot { limiter: self.clone(), source, released: AtomicBool::new(false) })
     }
 
@@ -206,16 +207,16 @@ impl NoiseGate {
         let seen = if tracked {
             let count = n.by_source.entry(source).or_insert(0);
             let before = *count;
-            *count += 1;
+            *count = (*count).saturating_add(1);
             before
         } else {
             EVENTS_PER_SOURCE
         };
         let record = seen < EVENTS_PER_SOURCE && n.written < EVENTS_PER_MINUTE;
         if record {
-            n.written += 1;
+            n.written = n.written.saturating_add(1);
         } else {
-            n.suppressed += 1;
+            n.suppressed = n.suppressed.saturating_add(1);
             if n.suppressed_from.len() < MAX_SOURCES {
                 n.suppressed_from.insert(source);
             }

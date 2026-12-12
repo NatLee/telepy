@@ -17,6 +17,7 @@
 //! explains; certain failures stop before OpenSSH, uncertain ones connect anyway. An older server (no endpoint) is
 //! skipped quietly, as before.
 
+use crate::json::JsonAt;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -133,7 +134,7 @@ pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[St
     let Ok(mut v) = check(api, t, &offered) else { return Ok(()) };
     let mut said: Vec<String> = Vec::new();
     for _round in 0..5 {
-        if v["ready"] == true {
+        if v.at("ready") == true {
             return Ok(());
         }
         let probs = problems(&v);
@@ -179,7 +180,7 @@ pub fn before_ssh(api: &Api, t: &Target, config: &Path, alias: &str, extra: &[St
             return Ok(());
         }
         v = check(api, t, &offered)?;
-        if v["ready"] == true {
+        if v.at("ready") == true {
             good("Ready; connecting.");
             return Ok(());
         }
@@ -208,7 +209,7 @@ fn offer_step_up(api: &Api, t: &Target, offered: &Offered) -> Result<bool> {
     }
     open(&keys::step_up_url(&api.server, t.tunnel_id));
     waiting("Waiting for you to confirm in the browser (Ctrl+C to stop)…");
-    match wait_check(api, t, offered, Duration::from_secs(600), |v| v["step_up"]["confirmed"] == true || v["step_up"]["required"] == false)? {
+    match wait_check(api, t, offered, Duration::from_secs(600), |v| v.at("step_up").at("confirmed") == true || v.at("step_up").at("required") == false)? {
         Some(_) => {
             good("Confirmed for 15 minutes.");
             Ok(true)
@@ -230,8 +231,8 @@ enum Placed {
 /// 金鑰不在裝置的清單上：放上去（只到這個帳號），等 Telepy 裝好。`yes` = 不問（`keys check --yes`）。
 /// The key isn't on the device's list: put it there (this account only) and wait for the install. `yes` = don't ask.
 fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool) -> Result<Placed> {
-    let key = &v["device"]["key"];
-    let (Some(key_id), Some(accounts)) = (key["id"].as_i64(), v["device"]["place_accounts"].as_array()) else { return Ok(Placed::No) };
+    let key = v.at("device").at("key");
+    let (Some(key_id), Some(accounts)) = (key.at("id").as_i64(), v.at("device").at("place_accounts").as_array()) else { return Ok(Placed::No) };
     let fp = key["fingerprint"].as_str().unwrap_or_default();
     let name = key["name"].as_str().unwrap_or("?");
     let uncertain = problems(v).iter().any(|p| p == "not_listed");
@@ -260,7 +261,7 @@ fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool) -
         Ok(_) => {}
         // 這次的登入不能改金鑰清單（沒有 ssh:exec）：到網頁放。/ This sign-in can't change key lists: do it in the web.
         Err(e) if e.downcast_ref::<HttpError>().is_some_and(|h| h.status == 403) => {
-            ui::tell(color::PLAIN, &format!("  Your sign-in can't change key lists here ({}).", e.downcast_ref::<HttpError>().and_then(|h| h.body["code"].as_str()).unwrap_or("forbidden")));
+            ui::tell(color::PLAIN, &format!("  Your sign-in can't change key lists here ({}).", e.downcast_ref::<HttpError>().and_then(|h| h.body.at("code").as_str()).unwrap_or("forbidden")));
             ui::tell(color::PLAIN, &format!("  Tick \"{name}\" for {} on {}'s key panel in the browser instead.", t.account, t.tunnel));
             open(&keys::device_url(&api.server, t.tunnel_id));
             waiting("Waiting for the key to reach the device (Ctrl+C to stop)…");
@@ -274,7 +275,7 @@ fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool) -
         }
         Err(e) => return Err(e),
     }
-    if v["tunnel"]["online"] == false {
+    if v.at("tunnel").at("online") == false {
         ui::tell(color::PLAIN, &format!("  On the list; {} is offline, so Telepy installs it once the device is back.", t.tunnel));
         return Ok(Placed::No);
     }
@@ -300,7 +301,7 @@ fn offer_place(api: &Api, t: &Target, offered: &Offered, v: &Value, yes: bool) -
 }
 
 fn installed(v: &Value) -> bool {
-    matches!(v["device"]["state"].as_str(), Some("installed" | "added_by_hand"))
+    matches!(v.at("device").at("state").as_str(), Some("installed" | "added_by_hand"))
 }
 
 /// 你在 Telepy 的金鑰（`GET /api/reverse/user/keys`）。/ Your keys in Telepy.
@@ -365,7 +366,7 @@ pub fn register(api: &Api, offered: &Offered, file: Option<&Path>, name: Option<
     while start.elapsed() < Duration::from_secs(900) {
         std::thread::sleep(Duration::from_secs(2));
         if let Some(k) = my_keys(api)?.into_iter().find(|k| k["fingerprint"].as_str() == Some(fp.as_str())) {
-            good(&format!("Added \"{}\" to Telepy.", k["host_friendly_name"].as_str().unwrap_or(&name)));
+            good(&format!("Added \"{}\" to Telepy.", k.at("host_friendly_name").as_str().unwrap_or(&name)));
             return Ok(k);
         }
     }
@@ -381,7 +382,7 @@ pub fn report(api: &Api, t: &Target, config: &Path, alias: &str, yes: bool, as_j
     if as_json {
         let local: Vec<Value> = offered.keys.iter().map(|k| json!({ "fingerprint": k.fingerprint, "path": k.path, "agent": k.path.is_none() })).collect();
         println!("{}", serde_json::to_string_pretty(&json!({ "offered": local, "unreadable": offered.unreadable, "check": v }))?);
-        return Ok(if v["ready"] == true { 0 } else { 1 });
+        return Ok(if v.at("ready") == true { 0 } else { 1 });
     }
     print_hops(&v, &offered, t, &home);
     // 能修的：放上清單（`--yes` 或問了說好）、登記 / step-up（只在終端機上問）。/ What can be fixed.
@@ -405,7 +406,7 @@ pub fn report(api: &Api, t: &Target, config: &Path, alias: &str, yes: bool, as_j
             }
         }
     }
-    Ok(if v["ready"] == true { 0 } else { 1 })
+    Ok(if v.at("ready") == true { 0 } else { 1 })
 }
 
 /// 一關的結果。/ How one hop came out.
@@ -433,7 +434,7 @@ fn hops(v: &Value, offered: &Offered, t: &Target, home: &Path) -> Vec<(Hop, Stri
     match v["gateway"].as_str() {
         Some("ok") => {
             let k = v["matched"].as_array().and_then(|m| m.iter().find(|k| k["expired"] != true)).cloned().unwrap_or(Value::Null);
-            rows.push((Hop::Ok, "Telepy".into(), format!("knows your key \"{}\"", k["name"].as_str().unwrap_or("?"))));
+            rows.push((Hop::Ok, "Telepy".into(), format!("knows your key \"{}\"", k.at("name").as_str().unwrap_or("?"))));
         }
         Some("expired") => rows.push((Hop::Bad, "Telepy".into(), "your key has expired".into())),
         Some("keys_off") => rows.push((Hop::Bad, "Telepy".into(), "personal SSH keys are turned off for you".into())),
@@ -449,11 +450,11 @@ fn hops(v: &Value, offered: &Offered, t: &Target, home: &Path) -> Vec<(Hop, Stri
     } else if has("account_not_allowed") {
         (Hop::Bad, "not an account you may use".to_string())
     } else {
-        match v["device"]["state"].as_str() {
+        match v.at("device").at("state").as_str() {
             Some("installed") => (Hop::Ok, "your key is installed".to_string()),
             Some("added_by_hand") => (Hop::Ok, "your key is in authorized_keys (added another way)".to_string()),
             Some("pending") => (Hop::Warn, "on the key list, not installed yet".to_string()),
-            Some("error") => (Hop::Bad, format!("installing it failed: {}", v["device"]["error"].as_str().unwrap_or("?"))),
+            Some("error") => (Hop::Bad, format!("installing it failed: {}", v.at("device").at("error").as_str().unwrap_or("?"))),
             Some("not_on_device") => (Hop::Bad, "your key isn't in authorized_keys".to_string()),
             Some("not_listed") => (Hop::Warn, "not on the key list (refused unless added another way)".to_string()),
             _ => (Hop::Unknown, "can't tell until Telepy knows your key".to_string()),

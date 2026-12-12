@@ -2,6 +2,7 @@
 //! 寫入點在各登入流程（帳密 / Google / passkey / 2FA），經 [`record`]。
 //! Sign-in history: your own, and any user's for admins. Written by the login flows through [`record`].
 
+use crate::util::TimeMath;
 use std::collections::HashMap;
 
 use axum::extract::{Path, Query, State};
@@ -45,7 +46,7 @@ impl<'a> Attempt<'a> {
 /// Is this successful sign-in's country or browser new within 90 days? A failed lookup counts as no.
 async fn new_device(state: &AppState, user_id: i64, meta: &ClientMeta) -> bool {
     use crate::auth::devices::{is_new_device, ua_family, Seen, SEEN_WINDOW_DAYS};
-    let since = crate::util::db_time(chrono::Utc::now() - chrono::Duration::days(SEEN_WINDOW_DAYS));
+    let since = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::days(SEEN_WINDOW_DAYS)));
     let Ok(rows) = db::sign_ins::recent_ok(&state.db, user_id, &since).await else { return false };
     let seen = |ip: Option<&str>, ua: Option<&str>| Seen { country: country_of(&state.geoip, ip), family: ua_family(ua) };
     let history: Vec<Seen> = rows.iter().map(|(ip, ua)| seen(ip.as_deref(), ua.as_deref())).collect();
@@ -145,7 +146,7 @@ pub fn devices_at(at: chrono::NaiveDateTime, ip: &str, spans: &[DeviceSpan]) -> 
     let slack = chrono::Duration::minutes(SPAN_SLACK_MINUTES);
     let mut out: Vec<(i64, String)> = Vec::new();
     for s in spans {
-        let overlaps = s.from - slack <= at && s.to.is_none_or(|to| at <= to + slack);
+        let overlaps = s.from.minus(slack) <= at && s.to.is_none_or(|to| at <= to.plus(slack));
         if s.ip == ip && overlaps && !out.iter().any(|(id, _)| *id == s.tunnel_id) {
             out.push((s.tunnel_id, s.name.clone()));
         }

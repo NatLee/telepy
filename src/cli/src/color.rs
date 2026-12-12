@@ -251,6 +251,12 @@ pub const PREFIXES: [Style; 6] = [
     AnsiColor::BrightCyan.on_default(),
 ];
 
+/// 第 `i` 個目標的顏色（循環）。/ The colour of target number `i` (they cycle).
+pub fn prefix(i: usize) -> Style {
+    const COUNT: usize = PREFIXES.len();
+    PREFIXES.get(i % COUNT).copied().unwrap_or_default()
+}
+
 /// `--help` 的樣式（只在 clap 判斷可以上色時出現）。/ The `--help` styles (shown only when clap decides colour is fine).
 pub fn styles() -> clap::builder::Styles {
     clap::builder::Styles::styled()

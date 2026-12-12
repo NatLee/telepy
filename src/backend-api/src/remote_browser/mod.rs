@@ -142,11 +142,11 @@ pub fn clamp_set_desktop_size(frame: &[u8], max: u32) -> Option<Vec<u8>> {
     if frame.first() != Some(&SET_DESKTOP_SIZE) || frame.len() < 8 {
         return None;
     }
-    let screens = frame[6] as usize;
-    if frame.len() != 8 + 16 * screens {
+    let screens = usize::from(*frame.get(6)?);
+    if frame.len() != screens.saturating_mul(16).saturating_add(8) {
         return None;
     }
-    let u16_at = |i: usize| u16::from_be_bytes([frame[i], frame[i + 1]]) as u32;
+    let u16_at = |i: usize| frame.get(i..i.saturating_add(2)).and_then(|b| b.try_into().ok()).map(u16::from_be_bytes).map_or(0, u32::from);
     let (w, h) = (u16_at(2), u16_at(4));
     if w.max(h) <= max {
         return None;
@@ -154,21 +154,25 @@ pub fn clamp_set_desktop_size(frame: &[u8], max: u32) -> Option<Vec<u8>> {
     let (nw, nh) = crate::desktop::clamp_size(w, h, max);
     let (fx, fy) = (nw as f64 / w.max(1) as f64, nh as f64 / h.max(1) as f64);
     let mut out = frame.to_vec();
-    let mut put = |i: usize, v: u32| out[i..i + 2].copy_from_slice(&(v.min(u16::MAX as u32) as u16).to_be_bytes());
+    let mut put = |i: usize, v: u32| {
+        if let Some(slot) = out.get_mut(i..i.saturating_add(2)) {
+            slot.copy_from_slice(&(v.min(u16::MAX as u32) as u16).to_be_bytes());
+        }
+    };
     put(2, nw);
     put(4, nh);
     for s in 0..screens {
-        let at = 8 + 16 * s;
+        let at = s.saturating_mul(16).saturating_add(8);
         // 單一螢幕（一般情況）就是整個桌面；多螢幕的位置與大小一起縮。/ One screen is the whole desktop; several are scaled together.
-        let (x, y, sw, sh) = (u16_at(at + 4), u16_at(at + 6), u16_at(at + 8), u16_at(at + 10));
+        let (x, y, sw, sh) = (u16_at(at.saturating_add(4)), u16_at(at.saturating_add(6)), u16_at(at.saturating_add(8)), u16_at(at.saturating_add(10)));
         if screens == 1 && x == 0 && y == 0 {
-            put(at + 8, nw);
-            put(at + 10, nh);
+            put(at.saturating_add(8), nw);
+            put(at.saturating_add(10), nh);
         } else {
-            put(at + 4, (x as f64 * fx).round() as u32);
-            put(at + 6, (y as f64 * fy).round() as u32);
-            put(at + 8, ((sw as f64 * fx).round() as u32).max(1));
-            put(at + 10, ((sh as f64 * fy).round() as u32).max(1));
+            put(at.saturating_add(4), (x as f64 * fx).round() as u32);
+            put(at.saturating_add(6), (y as f64 * fy).round() as u32);
+            put(at.saturating_add(8), ((sw as f64 * fx).round() as u32).max(1));
+            put(at.saturating_add(10), ((sh as f64 * fy).round() as u32).max(1));
         }
     }
     Some(out)
@@ -417,7 +421,7 @@ impl RemoteBrowser {
 
     /// 每 10s：裝置連線已斷、或超過 idle_timeout+30s 沒有心跳 → 回收。
     pub async fn reap(&self, db: &Db) {
-        let idle = db::settings::get_solo(db).await.map(|s| s.remote_browser_session_idle_timeout).unwrap_or(60).max(0) as u64 + 30;
+        let idle = (db::settings::get_solo(db).await.map(|s| s.remote_browser_session_idle_timeout).unwrap_or(60).max(0) as u64).saturating_add(30);
         let ids: Vec<String> = self.sessions.iter().map(|e| e.key().clone()).collect();
         for id in ids {
             let Some(session) = self.get(&id) else { continue };

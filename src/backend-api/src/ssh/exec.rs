@@ -2,6 +2,7 @@
 //! AI session（`ai/`）與區網探索（`lan/`）共用。
 //! Run one command over an SSH connection (exec channel, no PTY) with a timeout and head/tail output capture.
 
+use crate::util::TimeMath;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -34,27 +35,28 @@ pub struct Captured {
 impl HeadTail {
     pub fn new(budget: usize) -> Self {
         let cap_head = budget / 4;
-        Self { cap_head, cap_tail: budget - cap_head, head: Vec::new(), tail: VecDeque::new(), total: 0 }
+        Self { cap_head, cap_tail: budget.saturating_sub(cap_head), head: Vec::new(), tail: VecDeque::new(), total: 0 }
     }
     pub fn push(&mut self, mut data: &[u8]) {
-        self.total += data.len() as u64;
+        self.total = self.total.saturating_add(data.len() as u64);
         if self.head.len() < self.cap_head {
-            let n = (self.cap_head - self.head.len()).min(data.len());
-            self.head.extend_from_slice(&data[..n]);
-            data = &data[n..];
+            let n = self.cap_head.saturating_sub(self.head.len()).min(data.len());
+            let (first, rest) = data.split_at_checked(n).unwrap_or((data, &[]));
+            self.head.extend_from_slice(first);
+            data = rest;
         }
         self.tail.extend(data);
         while self.tail.len() > self.cap_tail {
-            let excess = self.tail.len() - self.cap_tail;
+            let excess = self.tail.len().saturating_sub(self.cap_tail);
             self.tail.drain(..excess);
         }
     }
     pub fn finish(self) -> Captured {
-        let kept = (self.head.len() + self.tail.len()) as u64;
+        let kept = self.head.len().saturating_add(self.tail.len()) as u64;
         let truncated = self.total > kept;
         let mut bytes = self.head;
         if truncated {
-            bytes.extend_from_slice(format!("\n[… {} bytes omitted …]\n", self.total - kept).as_bytes());
+            bytes.extend_from_slice(format!("\n[… {} bytes omitted …]\n", self.total.saturating_sub(kept)).as_bytes());
         }
         bytes.extend(self.tail);
         Captured { text: String::from_utf8_lossy(&bytes).into_owned(), bytes: self.total, truncated }
@@ -86,7 +88,7 @@ pub fn upload_commands(path: &str, content: &str) -> Vec<String> {
     };
     for ch in content.chars() {
         piece.push(ch);
-        if piece.len() + piece.matches('\'').count() * 3 >= MAX_COMMAND - 200 {
+        if piece.len().saturating_add(piece.matches('\'').count().saturating_mul(3)) >= MAX_COMMAND - 200 {
             flush(&mut piece, &mut first, &mut out);
         }
     }
@@ -124,7 +126,7 @@ pub fn script_commands(script: &str, tag: &str) -> Vec<String> {
     for ch in script.chars() {
         piece.push(ch);
         // 引號會讓 ' 變四個字：估長時算進去。/ Quoting turns ' into four characters: count it.
-        if piece.len() + piece.matches('\'').count() * 3 >= MAX_COMMAND - 200 {
+        if piece.len().saturating_add(piece.matches('\'').count().saturating_mul(3)) >= MAX_COMMAND - 200 {
             out.push(format!("printf '%s' {} >> {path}", sh_quote(&piece)));
             piece.clear();
         }
@@ -146,7 +148,7 @@ pub async fn run_script(handle: &Handle<ClientHandler>, script: &str, timeout: D
     for (i, cmd) in writes.iter().enumerate() {
         let r = run(handle, cmd, Duration::from_secs(20), max_output).await?;
         if r.exit_code != Some(0) {
-            bail!("could not write the script to the device's temp folder (step {} of {}): {}", i + 1, writes.len(), r.stderr.text.trim());
+            bail!("could not write the script to the device's temp folder (step {} of {}): {}", i.saturating_add(1), writes.len(), r.stderr.text.trim());
         }
     }
     run(handle, run_step, timeout, max_output).await
@@ -195,14 +197,14 @@ async fn run_on_with(mut ch: Channel<Msg>, command: &str, input: Option<&[u8]>, 
                 Some(ChannelMsg::ExtendedData { data, ext: 1 }) => err.push(&data),
                 Some(ChannelMsg::ExitStatus { exit_status }) => {
                     exit_code = Some(exit_status);
-                    let grace = tokio::time::Instant::now() + EXIT_GRACE;
+                    let grace = tokio::time::Instant::now().plus(EXIT_GRACE);
                     if grace < deadline.deadline() {
                         deadline.as_mut().reset(grace);
                     }
                 }
                 Some(ChannelMsg::ExitSignal { signal_name, .. }) => {
                     signal = Some(format!("{signal_name:?}"));
-                    let grace = tokio::time::Instant::now() + EXIT_GRACE;
+                    let grace = tokio::time::Instant::now().plus(EXIT_GRACE);
                     if grace < deadline.deadline() {
                         deadline.as_mut().reset(grace);
                     }

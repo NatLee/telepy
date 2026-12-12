@@ -5,6 +5,7 @@
 //! The body each receiver expects. `auto` picks one from the URL and falls back to Telepy's JSON (which has `text`
 //! too). Names and commands are user input, so mentions are neutralised per service.
 
+use crate::util::JsonAt;
 use serde_json::{json, Value};
 
 use super::catalog::{Kind, Severity};
@@ -182,7 +183,7 @@ pub fn render(format: Format, m: &Message) -> Rendered {
                 ],
             });
             if let Some(link) = m.link {
-                card["actions"] = json!([{ "type": "Action.OpenUrl", "title": m.link_label, "url": link }]);
+                card.put("actions", json!([{ "type": "Action.OpenUrl", "title": m.link_label, "url": link }]));
             }
             Rendered {
                 body: json_body(&json!({ "type": "message", "attachments": [{ "contentType": "application/vnd.microsoft.card.adaptive", "contentUrl": null, "content": card }] })),

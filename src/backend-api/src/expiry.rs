@@ -1,6 +1,7 @@
 //! 到期時間的解析與檢查（分享、個人金鑰共用）。純函式。
 //! Parsing and validating expiry times (shares, personal keys). Pure functions.
 
+use crate::util::TimeMath;
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use serde_json::Value;
 
@@ -32,7 +33,7 @@ pub fn check_expiry(at: Option<DateTime<Utc>>, now: DateTime<Utc>, max_days: i64
         None if max_days > 0 => Err(limit()),
         None => Ok(None),
         Some(t) if t <= now => Err("Pick a time in the future.".to_string()),
-        Some(t) if max_days > 0 && t > now + Duration::days(max_days) + Duration::minutes(10) => Err(limit()),
+        Some(t) if max_days > 0 && t > now.plus(Duration::days(max_days)).plus(Duration::minutes(10)) => Err(limit()),
         Some(t) => Ok(Some(t)),
     }
 }

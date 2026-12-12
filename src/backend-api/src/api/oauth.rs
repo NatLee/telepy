@@ -9,6 +9,8 @@
 //! 錯誤形狀依 OAuth 規格：`{"error": "<code>", "error_description": "..."}`。
 //! OAuth 2.1 authorization-server endpoints; errors use the OAuth `{error, error_description}` shape.
 
+use crate::util::TimeMath;
+use crate::util::JsonAt;
 use std::collections::HashMap;
 
 use axum::body::Bytes;
@@ -151,7 +153,7 @@ async fn register(State(state): State<AppState>, meta: crate::client_ip::ClientM
     // every client holds a grant.
     let count = db::oauth::client_count(&state.db).await?;
     if count >= oauth::MAX_CLIENTS {
-        let freed = db::oauth::evict_unused_clients(&state.db, count - oauth::MAX_CLIENTS + 1).await?;
+        let freed = db::oauth::evict_unused_clients(&state.db, count.saturating_sub(oauth::MAX_CLIENTS).saturating_add(1)).await?;
         tracing::warn!(count, freed, "OAuth client table is full; dropped the oldest never-used registrations");
         if freed == 0 {
             return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_client_metadata", "too many registered clients; try again later"));
@@ -185,14 +187,14 @@ async fn register(State(state): State<AppState>, meta: crate::client_ip::ClientM
         "token_endpoint_auth_method": method,
     });
     if let Some(secret) = secret {
-        body["client_secret"] = json!(secret);
-        body["client_secret_expires_at"] = json!(0);
+        body.put("client_secret", json!(secret));
+        body.put("client_secret_expires_at", json!(0));
     }
     if let Some(u) = client.client_uri {
-        body["client_uri"] = json!(u);
+        body.put("client_uri", json!(u));
     }
     if let Some(u) = client.logo_uri {
-        body["logo_uri"] = json!(u);
+        body.put("logo_uri", json!(u));
     }
     Ok((StatusCode::CREATED, Json(body)))
 }
@@ -241,8 +243,10 @@ async fn validate_authorize(state: &AppState, issuer: &str, p: &AuthorizeParams)
     let redirect_uri = match p.redirect_uri.as_deref().filter(|u| !u.is_empty()) {
         Some(u) if oauth::redirect_matches(&registered, u) => u.to_string(),
         Some(_) => return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_request", "redirect_uri is not registered for this client")),
-        None if registered.len() == 1 => registered[0].clone(),
-        None => return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_request", "redirect_uri is required")),
+        None => match registered.as_slice() {
+            [only] => only.clone(),
+            _ => return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_request", "redirect_uri is required")),
+        },
     };
     let st = p.state.as_deref();
     let fail = |error: &str, description: &str| {
@@ -556,7 +560,7 @@ fn token_response(state: &AppState, grant: &db::oauth::Grant, scope: &str, refre
 }
 
 fn refresh_expiry() -> String {
-    db_time(chrono::Utc::now() + chrono::Duration::from_std(oauth::REFRESH_TOKEN_TTL).unwrap_or_default())
+    db_time(chrono::Utc::now().plus(chrono::Duration::from_std(oauth::REFRESH_TOKEN_TTL).unwrap_or_default()))
 }
 
 async fn user_is_active(state: &AppState, user_id: i64) -> bool {
@@ -734,11 +738,11 @@ pub async fn revoke_grant_by_id(state: &AppState, grant_id: i64) -> sqlx::Result
 /// tunnel. Returns (revoked, detached).
 pub async fn detach_tunnel(state: &AppState, tunnel_id: i64, revoke_orphans: bool, revoke: &std::collections::HashSet<i64>) -> sqlx::Result<(usize, usize)> {
     let now = crate::util::now_db();
-    let (mut revoked, mut detached) = (0, 0);
+    let (mut revoked, mut detached) = (0usize, 0usize);
     for &id in revoke {
         if db::oauth::grant_by_id(&state.db, id).await?.is_some_and(|g| g.is_active(&now)) {
             revoke_grant_by_id(state, id).await?;
-            revoked += 1;
+            revoked = revoked.saturating_add(1);
         }
     }
     for g in db::oauth::grants_naming_tunnel(&state.db, tunnel_id).await? {
@@ -749,9 +753,9 @@ pub async fn detach_tunnel(state: &AppState, tunnel_id: i64, revoke_orphans: boo
         }
         if rest.is_empty() && revoke_orphans {
             revoke_grant_by_id(state, g.id).await?;
-            revoked += 1;
+            revoked = revoked.saturating_add(1);
         } else {
-            detached += 1;
+            detached = detached.saturating_add(1);
         }
     }
     Ok((revoked, detached))
@@ -835,7 +839,7 @@ async fn grants_json(state: &AppState, user_id: i64) -> sqlx::Result<Value> {
     for g in &grants {
         let mut v = grant_json(state, g).await?;
         if cli_ids.contains(&g.id) {
-            v["calls"] = super::api_tokens::summary_json(sums.get(&g.id));
+            v.put("calls", super::api_tokens::summary_json(sums.get(&g.id)));
         }
         out.push(v);
     }
@@ -885,21 +889,21 @@ async fn grant_details(State(state): State<AppState>, AuthUser(user): AuthUser, 
     let (calls, failed, last_call) = db::ai_audit::grant_stats(&state.db, grant.id).await?;
     let filter = db::ai_audit::Filter { grant_id: Some(grant.id), limit: GRANT_RECENT_ACTIVITY, ..Default::default() };
     let recent = db::ai_audit::list(&state.db, &filter).await?;
-    out["user"] = json!({ "id": grant.user_id, "username": owner.map(|u| u.username) });
-    out["client"] = json!({
+    out.put("user", json!({ "id": grant.user_id, "username": owner.map(|u| u.username) }));
+    out.put("client", json!({
         "redirect_uris": uris,
         "redirect_hosts": hosts,
         "logo_uri": client.logo_uri,
         "public": client.is_public(),
         "registered_at": db_to_iso(&client.created_at, tz),
-    });
-    out["sessions"] = Value::Array(state.ai.list().iter().filter(|s| s.credential == crate::auth::mcp::Credential::Grant(grant.id)).map(|s| super::ai::session_json(s, tz)).collect());
-    out["stats"] = json!({ "calls": calls, "failed": failed, "last_call_at": last_call.as_deref().map(|t| db_to_iso(t, tz)) });
+    }));
+    out.put("sessions", Value::Array(state.ai.list().iter().filter(|s| s.credential == crate::auth::mcp::Credential::Grant(grant.id)).map(|s| super::ai::session_json(s, tz)).collect()));
+    out.put("stats", json!({ "calls": calls, "failed": failed, "last_call_at": last_call.as_deref().map(|t| db_to_iso(t, tz)) }));
     if client.cli_host().is_some() {
         let sums = db::api_calls::grant_summaries(&state.db, &[grant.id]).await?;
-        out["calls"] = super::api_tokens::summary_json(sums.get(&grant.id));
+        out.put("calls", super::api_tokens::summary_json(sums.get(&grant.id)));
     }
-    out["activity"] = Value::Array(recent.iter().map(|e| super::ai::activity_json(e, tz)).collect());
+    out.put("activity", Value::Array(recent.iter().map(|e| super::ai::activity_json(e, tz)).collect()));
     Ok(Json(out))
 }
 

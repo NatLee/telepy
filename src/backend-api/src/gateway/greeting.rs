@@ -99,7 +99,7 @@ fn device_list(lang: Lang, devices: &[String]) -> String {
         if lang == Lang::En {
             out.push(' ');
         }
-        out.push_str(&c.more.replace("{n}", &(devices.len() - MAX_DEVICES).to_string()));
+        out.push_str(&c.more.replace("{n}", &devices.len().saturating_sub(MAX_DEVICES).to_string()));
     }
     out
 }

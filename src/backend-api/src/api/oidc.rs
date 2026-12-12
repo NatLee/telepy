@@ -14,6 +14,7 @@
 //! confirmation; the last way in can't go). Admins: `/api/site/oidc*`. Failures navigate back with a code the
 //! frontend translates.
 
+use crate::util::JsonAt;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{AppendHeaders, IntoResponse, Response};
@@ -377,7 +378,7 @@ async fn test_report(state: &AppState, p: &Provider, claims: &Claims) -> ApiResu
         if let Some(groups) = effective.as_ref().filter(|_| !rules.is_empty() || !now.granted.is_empty()) {
             let sync = roles::plan(&roles::desired(&rules, groups), &now);
             let names = group_names(state).await?;
-            would["roles"] = roles_json(&sync, &names);
+            would.put("roles", roles_json(&sync, &names));
         }
     }
     Ok(json!({ "provider": { "id": p.id, "slug": p.slug, "name": p.name }, "claims": raw, "groups_claim": p.groups_claim, "groups": groups, "would": would }))
@@ -1112,7 +1113,7 @@ async fn admin_create(State(state): State<AppState>, AuthUser(me): AuthUser, hea
     }
     state.gateway.event("sso_provider", None, None, None, format!("{} added the sign-in provider {} ({})", me.username, form.name, form.issuer)).await;
     let mut v = admin_json(&state, &headers).await?;
-    v["created_id"] = json!(id);
+    v.put("created_id", json!(id));
     Ok(Json(v))
 }
 

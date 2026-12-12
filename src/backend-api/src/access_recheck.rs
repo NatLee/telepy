@@ -14,6 +14,7 @@
 //! drops the bridge, desktop / RustDesk stop, the close event says why) and the person gets `SESSION-ENDED`.
 //! Triggers: [`kick`] right after every access change, plus the 10 s [`run`] loop for the rest.
 
+use crate::util::JsonAt;
 use std::collections::{HashMap, HashSet};
 
 use serde_json::json;
@@ -207,7 +208,7 @@ async fn recheck_entries(state: &AppState, entries: Vec<crate::presence::Entry>,
     let agent_browsers: HashSet<u64> = state.ai.browsers.list().iter().map(|b| b.presence_id()).collect();
     let policy = state.features.policy().await.ok();
     let mut cache: HashMap<(i64, i64), Option<AccessNow>> = HashMap::new();
-    let mut ended = 0;
+    let mut ended: usize = 0;
     for e in entries {
         if e.kind == Kind::Ai || agent_browsers.contains(&e.id) {
             continue;
@@ -233,14 +234,14 @@ async fn recheck_entries(state: &AppState, entries: Vec<crate::presence::Entry>,
         if state.presence.end_because(e.id, by, &why.why()).is_none() {
             continue;
         }
-        ended += 1;
+        ended = ended.saturating_add(1);
         let kind = e.kind.as_str();
         tracing::info!(session = e.id, kind, user_id = e.user_id, tunnel_id = e.tunnel_id, reason = why.as_str(), "live session ended: access changed");
         let mut msg = json!({ "action": "SESSION-ENDED", "tunnel_id": e.tunnel_id, "kind": kind, "by": by,
                               "reason": why.as_str(), "detached": view.detached,
                               "details": format!("Your {kind} session ended: {}", why.why()) });
         if let Lost::Feature(f) = why {
-            msg["feature"] = json!(f.id());
+            msg.put("feature", json!(f.id()));
         }
         state.hub.notify_user(e.user_id, &msg);
     }
@@ -337,11 +338,11 @@ async fn suspended_counts(state: &AppState, user_id: i64) -> sqlx::Result<(usize
 
 /// 他在別人通道上建的、還有效的通道 token。/ Live tunnel tokens they made on tunnels they don't own.
 async fn machine_tokens_made(state: &AppState, user_id: i64) -> sqlx::Result<usize> {
-    let mut n = 0;
+    let mut n: usize = 0;
     for k in db::api_tokens::live_machine_with_creator(&state.db, None).await?.into_iter().filter(|k| k.created_by == Some(user_id)) {
         if let Some(t) = k.machine_tunnel_id {
             if db::tunnels::by_id(&state.db, t).await?.is_some_and(|t| t.user_id != user_id) {
-                n += 1;
+                n = n.saturating_add(1);
             }
         }
     }
@@ -353,7 +354,7 @@ pub async fn disable_preview(state: &AppState, user_id: i64) -> sqlx::Result<Dis
     let agent_browsers: HashSet<u64> = state.ai.browsers.list().iter().map(|b| b.presence_id()).collect();
     let mine: Vec<_> = state.presence.all().into_iter().filter(|e| e.user_id == user_id).collect();
     let live = mine.iter().filter(|e| e.kind != Kind::Ai && !agent_browsers.contains(&e.id)).count();
-    let agents = state.ai.list().iter().filter(|s| s.user_id == user_id).count() + state.ai.browsers.list().iter().filter(|b| b.user_id == user_id).count();
+    let agents = state.ai.list().iter().filter(|s| s.user_id == user_id).count().saturating_add(state.ai.browsers.list().iter().filter(|b| b.user_id == user_id).count());
     let (api_tokens, connected_apps) = suspended_counts(state, user_id).await?;
     Ok(DisableImpact {
         web_sessions: db::web_sessions::active_for_user(&state.db, user_id).await?.len(),

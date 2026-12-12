@@ -2,6 +2,7 @@
 //! Personal API tokens (`tpt_…`): one row each; only the SHA-256 of the secret is stored and the secret is shown
 //! once. Scopes, an optional tunnel restriction and a required expiry (at most a year).
 
+use crate::util::TimeMath;
 use sqlx::FromRow;
 
 use super::Db;
@@ -62,7 +63,7 @@ impl ApiToken {
     /// 上次使用（沒用過 = 建立）到現在幾天。/ Whole days since it was last used (never used = since it was made).
     pub fn idle_days(&self, now: chrono::NaiveDateTime) -> Option<i64> {
         let last = crate::util::parse_db_datetime(self.last_used_at.as_deref().unwrap_or(&self.created_at))?;
-        Some((now - last).num_days().max(0))
+        Some(now.signed_duration_since(last).num_days().max(0))
     }
     /// 不會到期、還有效、而且太久沒用：列表標出來，並提醒擁有者一次。
     /// Never expires, still live and unused for too long: flagged in lists, and its owner is told once.
@@ -119,7 +120,7 @@ pub async fn by_hash(db: &Db, hash: &str) -> sqlx::Result<Option<ApiToken>> {
 /// 使用者的 token：還有效的 + 最近 30 天內撤銷 / 到期的（列表上看得到發生了什麼），新的在前。
 /// A user's tokens: live ones plus those revoked / expired in the last 30 days, newest first.
 pub async fn for_user(db: &Db, user_id: i64) -> sqlx::Result<Vec<ApiToken>> {
-    let since = crate::util::db_time(chrono::Utc::now() - chrono::Duration::days(30));
+    let since = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::days(30)));
     sqlx::query_as(&format!(
         "SELECT {COLS} FROM {T} WHERE user_id = ? AND (revoked_at IS NULL OR revoked_at > ?) AND expires_at > ? ORDER BY id DESC"
     ))
@@ -133,7 +134,7 @@ pub async fn for_user(db: &Db, user_id: i64) -> sqlx::Result<Vec<ApiToken>> {
 /// 一條隧道的通道 token：還有效的 + 最近 30 天內撤銷 / 到期的，新的在前。
 /// A tunnel's tunnel tokens: live ones plus those revoked / expired in the last 30 days, newest first.
 pub async fn for_machine_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<ApiToken>> {
-    let since = crate::util::db_time(chrono::Utc::now() - chrono::Duration::days(30));
+    let since = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::days(30)));
     sqlx::query_as(&format!(
         "SELECT {COLS} FROM {T} WHERE machine_tunnel_id = ? AND (revoked_at IS NULL OR revoked_at > ?) AND expires_at > ? ORDER BY id DESC"
     ))
@@ -147,7 +148,7 @@ pub async fn for_machine_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<Api
 /// 每一條隧道的通道 token（跟 `for_machine_tunnel` 同一個範圍：有效的 + 最近 30 天內撤銷 / 到期的），新的在前。
 /// Every tunnel's tunnel tokens (the range of `for_machine_tunnel`: live plus revoked / expired in the last 30 days), newest first.
 pub async fn all_machine(db: &Db) -> sqlx::Result<Vec<ApiToken>> {
-    let since = crate::util::db_time(chrono::Utc::now() - chrono::Duration::days(30));
+    let since = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::days(30)));
     sqlx::query_as(&format!("SELECT {COLS} FROM {T} WHERE machine_tunnel_id IS NOT NULL AND (revoked_at IS NULL OR revoked_at > ?) AND expires_at > ? ORDER BY id DESC"))
         .bind(&since)
         .bind(&since)
@@ -208,13 +209,13 @@ pub async fn revoke(db: &Db, id: i64) -> sqlx::Result<bool> {
 /// 隧道刪除：從每把 token 的隧道清單拿掉（限制不會因此變成「全部」）。/ A deleted tunnel leaves every token's list.
 pub async fn detach_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<usize> {
     let rows: Vec<ApiToken> = sqlx::query_as(&format!("SELECT {COLS} FROM {T} WHERE tunnel_ids IS NOT NULL")).fetch_all(&db.read).await?;
-    let mut n = 0;
+    let mut n: usize = 0;
     for t in rows {
         let ids = t.tunnel_id_list().unwrap_or_default();
         if ids.contains(&tunnel_id) {
             let rest: Vec<i64> = ids.into_iter().filter(|i| *i != tunnel_id).collect();
             sqlx::query(&format!("UPDATE {T} SET tunnel_ids = ? WHERE id = ?")).bind(serde_json::to_string(&rest).unwrap_or_else(|_| "[]".into())).bind(t.id).execute(&db.write).await?;
-            n += 1;
+            n = n.saturating_add(1);
         }
     }
     Ok(n)
@@ -240,13 +241,13 @@ pub async fn mark_unused_notice(db: &Db, id: i64) -> sqlx::Result<()> {
 
 /// 例行清理：撤銷 / 過期超過 30 天的、使用者已刪除的。/ Housekeeping: long-dead tokens and tokens of deleted users.
 pub async fn cleanup(db: &Db) -> sqlx::Result<u64> {
-    let before = crate::util::db_time(chrono::Utc::now() - chrono::Duration::days(30));
+    let before = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::days(30)));
     let mut n = sqlx::query(&format!("DELETE FROM {T} WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR expires_at < ?"))
         .bind(&before)
         .bind(&before)
         .execute(&db.write)
         .await?
         .rows_affected();
-    n += sqlx::query(&format!("DELETE FROM {T} WHERE user_id NOT IN (SELECT id FROM auth_user)")).execute(&db.write).await?.rows_affected();
+    n = n.saturating_add(sqlx::query(&format!("DELETE FROM {T} WHERE user_id NOT IN (SELECT id FROM auth_user)")).execute(&db.write).await?.rows_affected());
     Ok(n)
 }

@@ -9,6 +9,7 @@
 //! whether Telepy didn't know the key, the device's list lacked it, or something else. The pure parts (fingerprints,
 //! parsing `ssh -G`, the wording) are unit-tested; only [`offered`] and [`public_of`] run ssh's tools.
 
+use crate::json::JsonAt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -199,7 +200,7 @@ fn offered_lines(offered: &Offered, home: &Path) -> Vec<String> {
         })
         .collect();
     if offered.keys.len() > 4 {
-        out.push(format!("    … and {} more", offered.keys.len() - 4));
+        out.push(format!("    … and {} more", offered.keys.len().saturating_sub(4)));
     }
     out
 }
@@ -207,7 +208,7 @@ fn offered_lines(offered: &Offered, home: &Path) -> Vec<String> {
 /// 一個問題 → 說明。`check` = 伺服器的回答。不認得的問題（較新的伺服器）= None。
 /// One problem → its explanation; `check` is the server's answer. An unknown problem (a newer server) = None.
 pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Option<Explained> {
-    let dev_key = &check["device"]["key"];
+    let dev_key = check.at("device").at("key");
     let (t, a) = (c.tunnel, c.account);
     let e = |tone, lines: Vec<String>| Some(Explained { tone, lines });
     match problem {
@@ -238,7 +239,7 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
         }
         "key_expired" => {
             let k = check["matched"].as_array().and_then(|m| m.iter().find(|k| k["expired"] == true)).cloned().unwrap_or(Value::Null);
-            let when = k["expires_at"].as_str().map(|s| s.get(..10).unwrap_or(s).to_string()).unwrap_or_default();
+            let when = k.at("expires_at").as_str().map(|s| s.get(..10).unwrap_or(s).to_string()).unwrap_or_default();
             e(Tone::Bad, vec![
                 format!("Your key {} expired on {when}; Telepy's gateway refuses expired keys.", key_label(&k)),
                 format!("  Renew it on the Keys page: {}/tunnels/keys", c.server.trim_end_matches('/')),
@@ -267,7 +268,7 @@ pub fn explain(problem: &str, check: &Value, offered: &Offered, c: &Ctx) -> Opti
         ]),
         "pending" => e(Tone::Warn, vec![format!("Your key {} is on {t}'s key list but not installed for {a} yet.", key_label(dev_key))]),
         "sync_error" => e(Tone::Warn, vec![
-            format!("Telepy couldn't install your key {} for {a} on {t}: {}", key_label(dev_key), check["device"]["error"].as_str().unwrap_or("unknown error")),
+            format!("Telepy couldn't install your key {} for {a} on {t}: {}", key_label(dev_key), check.at("device").at("error").as_str().unwrap_or("unknown error")),
             format!("  ssh will probably be refused; see {}", device_url(c.server, c.tunnel_id)),
         ]),
         _ => None,

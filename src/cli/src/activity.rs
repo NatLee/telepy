@@ -5,6 +5,7 @@
 //! the same data as the web API page's tokens and Activity tabs. Pure helpers only: argument parsing (`--since`
 //! durations, status buckets, methods), the query string, table rows and the one-line `--follow` format.
 
+use crate::json::JsonAt;
 use chrono::{FixedOffset, TimeZone};
 use serde_json::Value;
 
@@ -37,7 +38,7 @@ pub fn parse_since(raw: &str, now: i64) -> Result<i64, String> {
     let r = raw.trim();
     let bad = || format!("Write --since as 30m, 2h, 7d (back from now) or an RFC 3339 time such as 2026-10-27T09:00:00+08:00 (not '{raw}')");
     if let Some(unit) = r.chars().last().filter(|c| c.is_ascii_alphabetic()) {
-        let n: i64 = r[..r.len() - 1].parse().map_err(|_| bad())?;
+        let n: i64 = r[..r.len().saturating_sub(1)].parse().map_err(|_| bad())?;
         let secs = match unit.to_ascii_lowercase() {
             's' => 1,
             'm' => 60,
@@ -49,7 +50,7 @@ pub fn parse_since(raw: &str, now: i64) -> Result<i64, String> {
         if n < 0 {
             return Err(bad());
         }
-        return Ok(now - n.saturating_mul(secs));
+        return Ok(now.saturating_sub(n.saturating_mul(secs)));
     }
     table::parse_iso(r).ok_or_else(bad)
 }
@@ -120,7 +121,7 @@ pub fn local_time(iso: Option<&str>, offset: FixedOffset) -> String {
 
 /// 誰打的：個人 token 的名字，否則 app 的名字。/ Who made it: the token's name, else the app's.
 pub fn caller(call: &Value) -> String {
-    call["token"]["name"].as_str().or(call["client_name"].as_str()).filter(|s| !s.is_empty()).unwrap_or("-").to_string()
+    call.at("token").at("name").as_str().or(call.at("client_name").as_str()).filter(|s| !s.is_empty()).unwrap_or("-").to_string()
 }
 
 fn dash(s: Option<&str>) -> String {
@@ -144,13 +145,13 @@ pub fn headers(show_user: bool) -> Vec<&'static str> {
 pub fn row(call: &Value, offset: FixedOffset, show_user: bool) -> Vec<String> {
     let mut r = vec![local_time(call["at"].as_str(), offset)];
     if show_user {
-        r.push(dash(call["user"]["username"].as_str()));
+        r.push(dash(call.at("user").at("username").as_str()));
     }
     r.extend([
         caller(call),
         dash(call["method"].as_str()),
         dash(call["route"].as_str()),
-        dash(call["tunnel"]["name"].as_str()),
+        dash(call.at("tunnel").at("name").as_str()),
         call["status"].as_i64().map(|s| s.to_string()).unwrap_or_else(|| "-".into()),
         duration(call),
         dash(call["ip"].as_str()),
@@ -161,28 +162,29 @@ pub fn row(call: &Value, offset: FixedOffset, show_user: bool) -> Vec<String> {
 /// `--follow` 的一行（不能事先量欄寬，所以用固定寬度）。/ One `--follow` line, fixed widths (rows arrive one by one).
 pub fn follow_line(call: &Value, offset: FixedOffset, show_user: bool) -> String {
     let r = row(call, offset, show_user);
+    let cell = |n: usize| r.get(n).map_or("", String::as_str);
     let mut out = String::new();
     let mut i = 0;
     let mut push = |cell: &str, w: usize| {
         out.push_str(cell);
-        let pad = w.saturating_sub(table::width(cell)) + 2;
+        let pad = w.saturating_sub(table::width(cell)).saturating_add(2);
         out.push_str(&" ".repeat(pad));
     };
-    push(&r[i], 19);
-    i += 1;
+    push(cell(i), 19);
+    i = i.saturating_add(1);
     if show_user {
-        push(&r[i], 12);
-        i += 1;
+        push(cell(i), 12);
+        i = i.saturating_add(1);
     }
-    push(&r[i], 16); // token
-    push(&r[i + 1], 6); // method
-    push(&r[i + 2], 0); // route
-    out.push_str(&format!("→ {}  {}", r[i + 4], r[i + 5]));
-    if r[i + 3] != "-" {
-        out.push_str(&format!("  tunnel {}", r[i + 3]));
+    push(cell(i), 16); // token
+    push(cell(i.saturating_add(1)), 6); // method
+    push(cell(i.saturating_add(2)), 0); // route
+    out.push_str(&format!("→ {}  {}", cell(i.saturating_add(4)), cell(i.saturating_add(5))));
+    if cell(i.saturating_add(3)) != "-" {
+        out.push_str(&format!("  tunnel {}", cell(i.saturating_add(3))));
     }
-    if r[i + 6] != "-" {
-        out.push_str(&format!("  {}", r[i + 6]));
+    if cell(i.saturating_add(6)) != "-" {
+        out.push_str(&format!("  {}", cell(i.saturating_add(6))));
     }
     if let Some(e) = call["error"].as_str().filter(|e| !e.is_empty()) {
         out.push_str(&format!("  ({e})"));
@@ -212,7 +214,7 @@ pub fn token_row(t: &Value, now: i64, offset: FixedOffset) -> Vec<String> {
     };
     // 不會到期的寫 never（`expires_at` 是 null）。/ A token that never expires says so (`expires_at` is null).
     let expires = if t["never_expires"].as_bool() == Some(true) { "never".to_string() } else { local_time(t["expires_at"].as_str(), offset) };
-    let n = |k: &str| t["calls"][k].as_i64().map(|x| x.to_string()).unwrap_or_else(|| "0".into());
+    let n = |k: &str| t.at("calls")[k].as_i64().map(|x| x.to_string()).unwrap_or_else(|| "0".into());
     vec![
         dash(t["name"].as_str()),
         format!("{}…", t["prefix"].as_str().unwrap_or("")),

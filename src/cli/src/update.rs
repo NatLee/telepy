@@ -193,7 +193,7 @@ pub fn write_cache(c: &Cache) {
 /// 這次要不要問（純函式）：發行版、stderr 是終端機、不在 CI、沒關掉、上次問是一天以前。
 /// Whether to ask this time (pure): a release build, stderr a terminal, not CI, not turned off, last asked a day ago.
 pub fn due(now: i64, cache: Option<&Cache>, release: bool, terminal: bool, ci: bool, off: bool) -> bool {
-    release && terminal && !ci && !off && cache.is_none_or(|c| now - c.checked_at >= CHECK_EVERY || c.checked_at > now)
+    release && terminal && !ci && !off && cache.is_none_or(|c| now.saturating_sub(c.checked_at) >= CHECK_EVERY || c.checked_at > now)
 }
 
 /// 提示的那一行（有新版才有）。/ The notice line, only when there is something newer.
@@ -279,7 +279,7 @@ fn download_with(url: &str, progress: &dyn Fn(u64, Option<u64>)) -> Result<Vec<u
         if n == 0 {
             break;
         }
-        out.extend_from_slice(&chunk[..n]);
+        out.extend_from_slice(chunk.get(..n).unwrap_or_default());
         progress(out.len() as u64, total);
     }
     Ok(out)

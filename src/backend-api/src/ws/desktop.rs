@@ -318,7 +318,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                     break "guacd";
                 }
                 Ok(n) => {
-                    from_guacd.push(&buf[..n]);
+                    from_guacd.push(buf.get(..n).unwrap_or_default());
                     let (list, err) = from_guacd.drain();
                     let mut out = String::new();
                     let mut disconnect = false;

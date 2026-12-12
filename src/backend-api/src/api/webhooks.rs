@@ -168,12 +168,12 @@ async fn visible_tunnels(state: &AppState, me: &User) -> ApiResult<HashSet<i64>>
 fn site_summary_json(row: &WebhookRow, picked: &[i64], names: &HashMap<i64, String>, visible: &HashSet<i64>, admin: bool, ctx: &OptOutContext) -> Value {
     let service = url::Url::parse(&row.url).ok().map(|u| Format::parse(&row.format).unwrap_or(Format::Auto).resolve(&u).as_str());
     let mut shown: Vec<(i64, &str)> = Vec::new();
-    let mut hidden = 0;
+    let mut hidden: i32 = 0;
     if !row.all_tunnels {
         for id in picked {
             match names.get(id) {
                 Some(name) if visible.contains(id) => shown.push((*id, name.as_str())),
-                _ => hidden += 1,
+                _ => hidden = hidden.saturating_add(1),
             }
         }
     }

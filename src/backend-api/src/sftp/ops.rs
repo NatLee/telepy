@@ -73,7 +73,7 @@ pub fn mode_octal(mode: u32) -> String {
 
 /// 開頭 [`SNIFF`] bytes 裡有 NUL 就當二進位。/ Binary = a NUL within the first [`SNIFF`] bytes.
 pub fn is_binary(data: &[u8]) -> bool {
-    data[..data.len().min(SNIFF)].contains(&0)
+    data.iter().take(SNIFF).any(|b| *b == 0)
 }
 
 /// 存檔用的暫存檔名，在目標旁邊（同一個檔案系統，rename 才是原子的）。/ Temp file next to the target.
@@ -115,7 +115,7 @@ pub struct Tally {
 
 impl Tally {
     pub fn entries(&self) -> u64 {
-        self.files + self.dirs + self.links
+        self.files.saturating_add(self.dirs).saturating_add(self.links)
     }
 }
 
@@ -171,12 +171,12 @@ pub async fn count_tree(sftp: &SftpSession, path: &str) -> Result<Tally, SftpErr
         for (child, kind, size) in children(sftp, &dir).await? {
             match kind {
                 Kind::File => {
-                    t.files += 1;
-                    t.bytes += size;
+                    t.files = t.files.saturating_add(1);
+                    t.bytes = t.bytes.saturating_add(size);
                 }
-                Kind::Link => t.links += 1,
+                Kind::Link => t.links = t.links.saturating_add(1),
                 Kind::Dir => {
-                    t.dirs += 1;
+                    t.dirs = t.dirs.saturating_add(1);
                     stack.push(child);
                 }
             }
@@ -204,7 +204,7 @@ pub async fn remove_tree(sftp: &SftpSession, path: &str) -> Result<u64, (SftpErr
     while let Some((dir, done)) = stack.pop() {
         if done {
             sftp.remove_dir(dir.as_str()).await.map_err(|e| (e, removed))?;
-            removed += 1;
+            removed = removed.saturating_add(1);
             continue;
         }
         stack.push((dir.clone(), true));
@@ -213,7 +213,7 @@ pub async fn remove_tree(sftp: &SftpSession, path: &str) -> Result<u64, (SftpErr
                 stack.push((child, false));
             } else {
                 sftp.remove_file(child.as_str()).await.map_err(|e| (e, removed))?;
-                removed += 1;
+                removed = removed.saturating_add(1);
             }
         }
     }
@@ -235,7 +235,7 @@ pub async fn chmod_tree(sftp: &SftpSession, path: &str, mode: u32, recursive: bo
         sftp.set_metadata(path, mode_attrs(mode)).await?;
         return Ok(1);
     }
-    let mut changed = 0;
+    let mut changed: u64 = 0;
     if recursive && kind == Kind::Dir {
         let mut dirs = vec![path.to_string()];
         let mut order = Vec::new();
@@ -248,7 +248,7 @@ pub async fn chmod_tree(sftp: &SftpSession, path: &str, mode: u32, recursive: bo
                     }
                     Kind::File => {
                         sftp.set_metadata(child.as_str(), mode_attrs(mode)).await?;
-                        changed += 1;
+                        changed = changed.saturating_add(1);
                     }
                     Kind::Link => {}
                 }
@@ -256,11 +256,11 @@ pub async fn chmod_tree(sftp: &SftpSession, path: &str, mode: u32, recursive: bo
         }
         for dir in order.iter().rev() {
             sftp.set_metadata(dir.as_str(), mode_attrs(mode)).await?;
-            changed += 1;
+            changed = changed.saturating_add(1);
         }
     }
     sftp.set_metadata(path, mode_attrs(mode)).await?;
-    Ok(changed + 1)
+    Ok(changed.saturating_add(1))
 }
 
 /// 新的空檔案；已經存在就失敗（不會清掉別人的檔案）。/ Create an empty file; fails when it exists.
@@ -282,7 +282,7 @@ pub async fn exists(sftp: &SftpSession, path: &str) -> Result<bool, SftpError> {
 pub async fn read_all(sftp: &SftpSession, path: &str, limit: u64) -> Result<Vec<u8>, SftpError> {
     let f = sftp.open(path).await?;
     let mut buf = Vec::new();
-    f.take(limit + 1).read_to_end(&mut buf).await.map_err(SftpError::from)?;
+    f.take(limit.saturating_add(1)).read_to_end(&mut buf).await.map_err(SftpError::from)?;
     Ok(buf)
 }
 
@@ -333,12 +333,12 @@ pub async fn stream_copy(sftp: &SftpSession, from: &str, to: &str) -> Result<u64
                     if n == 0 {
                         break;
                     }
-                    w.write_all(&buf[..n]).await.map_err(SftpError::from)?;
+                    w.write_all(buf.get(..n).unwrap_or_default()).await.map_err(SftpError::from)?;
                 }
                 w.shutdown().await.map_err(SftpError::from)?;
             }
         }
-        copied += 1;
+        copied = copied.saturating_add(1);
     }
     Ok(copied)
 }
@@ -360,7 +360,7 @@ pub fn part_path(target: &str, upload: &str) -> String {
     let name = super::basename(target);
     let mut short: String = String::new();
     for c in name.chars() {
-        if short.len() + c.len_utf8() > 180 {
+        if short.len().saturating_add(c.len_utf8()) > 180 {
             break;
         }
         short.push(c);

@@ -14,6 +14,7 @@
 //! Every write answers the whole policy (it is small) and applies at once. Personal groups live in
 //! `api::personal_groups`; the routes here can't reach them (404).
 
+use crate::util::JsonAt;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use axum::extract::{Path, State};
@@ -275,7 +276,7 @@ async fn create_group(State(state): State<AppState>, AuthUser(me): AuthUser, App
     }
     after_write(&state, &me, "user_group", msg).await;
     let mut out = policy_json(&state).await?;
-    out["created_id"] = json!(id);
+    out.put("created_id", json!(id));
     Ok((StatusCode::CREATED, Json(out)))
 }
 
@@ -374,7 +375,7 @@ async fn create_share_group(State(state): State<AppState>, AuthUser(me): AuthUse
     }
     after_share_write(&state, msg, &HashMap::new()).await?;
     let mut out = policy_json(&state).await?;
-    out["created_id"] = json!(id);
+    out.put("created_id", json!(id));
     Ok((StatusCode::CREATED, Json(out)))
 }
 

@@ -120,6 +120,10 @@ impl Group {
         Group { title: title.to_string(), rows: Vec::new() }
     }
 
+    // 回傳剛放進去的那一列：`at` 就是它的位置，一定在範圍內。`Vec::push_mut` 正是做這件事，但比這個 crate 要求的
+    // 最低 Rust 版本新。/ Returns the row just pushed: `at` is its position, always in range. `Vec::push_mut` does
+    // exactly this, but is newer than this crate's minimum Rust.
+    #[allow(clippy::indexing_slicing)]
     pub fn row(&mut self, label: &str, value: impl Into<String>) -> &mut Row {
         let at = self.rows.len();
         self.rows.push(Row { mark: None, label: label.to_string(), value: value.into(), style: None, code: Vec::new(), hints: Vec::new() });
@@ -171,11 +175,11 @@ pub fn render_to(groups: &[Group], colour: bool, width: usize) -> String {
     let groups: Vec<&Group> = groups.iter().filter(|g| !g.rows.is_empty()).collect();
     let label_width = groups.iter().flat_map(|g| g.rows.iter()).map(|r| table::width(&r.label)).max().unwrap_or(0);
     let marks = groups.iter().flat_map(|g| g.rows.iter()).any(|r| r.mark.is_some());
-    let label_col = 2 + if marks { 2 } else { 0 };
+    let label_col: usize = if marks { 4 } else { 2 };
     // 沒有任何標籤（一串帶記號的句子）：值直接接在記號後面。/ No labels at all (a list of marked sentences): the value follows the mark.
     let gap = if label_width == 0 { 0 } else { 2 };
-    let stacked = label_width > 0 && width < label_col + label_width + gap + VALUE_MIN;
-    let value_col = if stacked { label_col + 2 } else { label_col + label_width + gap };
+    let stacked = label_width > 0 && width < label_col.saturating_add(label_width).saturating_add(gap).saturating_add(VALUE_MIN);
+    let value_col = if stacked { label_col.saturating_add(2) } else { label_col.saturating_add(label_width).saturating_add(gap) };
     let room = width.saturating_sub(value_col).max(1);
     let indent = " ".repeat(value_col);
     // 值與提示裡的網址是超連結（清掉控制字元之後才包，包的是我們自己的序列）。/ URLs in values and hints become links (added after cleaning: the sequences are our own).
@@ -216,7 +220,7 @@ pub fn render_to(groups: &[Group], colour: bool, width: usize) -> String {
                     out.push('\n');
                 }
             } else {
-                let pad = " ".repeat(label_width - table::width(label) + gap);
+                let pad = " ".repeat(label_width.saturating_sub(table::width(label)).saturating_add(gap));
                 out.push_str(format!("  {mark}{}{pad}{}", color::paint(colour, color::DIM, label), body.next().unwrap_or_default()).trim_end());
                 out.push('\n');
             }
@@ -298,7 +302,7 @@ fn atoms(line: &str) -> Vec<(usize, String)> {
                 out.push((gap, std::mem::take(&mut word)));
                 gap = 0;
             }
-            gap += 1;
+            gap = gap.saturating_add(1);
         } else {
             word.push(c);
         }
@@ -363,7 +367,7 @@ pub fn linkify(text: &str, on: bool) -> String {
         return text.to_string();
     }
     let ok = |c: char| c.is_ascii_graphic() && !matches!(c, '<' | '>' | '"' | '\'' | '`' | '\\' | '{' | '}' | '|' | '^');
-    let mut out = String::with_capacity(text.len() + 32);
+    let mut out = String::with_capacity(text.len().saturating_add(32));
     let mut i = 0;
     while i < text.len() {
         let rest = &text[i..];
@@ -375,7 +379,7 @@ pub fn linkify(text: &str, on: bool) -> String {
             while let Some(c) = rest[..end].chars().next_back() {
                 let unmatched = |open: char, close: char| rest[..end].matches(close).count() > rest[..end].matches(open).count();
                 if matches!(c, '.' | ',' | ';' | ':' | '!' | '?') || (c == ')' && unmatched('(', ')')) || (c == ']' && unmatched('[', ']')) {
-                    end -= 1;
+                    end = end.saturating_sub(1);
                 } else {
                     break;
                 }
@@ -385,13 +389,13 @@ pub fn linkify(text: &str, on: bool) -> String {
                 out.push_str(&link_start(url));
                 out.push_str(url);
                 out.push_str(LINK_END);
-                i += end;
+                i = i.saturating_add(end);
                 continue;
             }
         }
         let c = rest.chars().next().unwrap_or(' ');
         out.push(c);
-        i += c.len_utf8();
+        i = i.saturating_add(c.len_utf8());
     }
     out
 }
@@ -402,7 +406,7 @@ pub fn linkify(text: &str, on: bool) -> String {
 /// hyperlinks have no width and are never cut through). Returns (the cut, the rest). Cut inside a hyperlink, the
 /// first part closes the link at the cut and the rest opens the same link again: both lines open the whole URL.
 fn cut(word: &str, max: usize) -> (String, String) {
-    let mut used = 0;
+    let mut used: usize = 0;
     let mut i = 0;
     let mut coloured = false;
     let mut open: Option<&str> = None;
@@ -412,26 +416,26 @@ fn cut(word: &str, max: usize) -> (String, String) {
     while i < word.len() {
         let rest = &word[i..];
         if let Some(csi) = rest.strip_prefix("\x1b[") {
-            let n = csi.find(|c: char| c.is_ascii_alphabetic()).map_or(rest.len(), |k| k + 3);
+            let n = csi.find(|c: char| c.is_ascii_alphabetic()).map_or(rest.len(), |k| k.saturating_add(3));
             coloured = true;
-            i += n;
+            i = i.saturating_add(n);
             continue;
         }
         if rest.starts_with("\x1b]") {
-            let n = rest.find('\x07').map(|k| k + 1).into_iter().chain(rest.find("\x1b\\").map(|k| k + 2)).min().unwrap_or(rest.len());
+            let n = rest.find('\x07').map(|k| k.saturating_add(1)).into_iter().chain(rest.find("\x1b\\").map(|k| k.saturating_add(2))).min().unwrap_or(rest.len());
             let seq = &rest[..n];
             open = seq.strip_prefix("\x1b]8;").and_then(|p| p.split_once(';')).and_then(|(_, u)| u.strip_suffix("\x1b\\").or_else(|| u.strip_suffix('\x07'))).filter(|u| !u.is_empty()).map(|_| seq);
-            i += n;
+            i = i.saturating_add(n);
             continue;
         }
         let c = rest.chars().next().unwrap_or(' ');
         let w = table::width(c.encode_utf8(&mut [0; 4]));
-        if used > 0 && used + w > max {
+        if used > 0 && used.saturating_add(w) > max {
             at_overflow = i;
             break;
         }
-        used += w;
-        i += c.len_utf8();
+        used = used.saturating_add(w);
+        i = i.saturating_add(c.len_utf8());
         if matches!(c, '/' | '\\' | ',' | ':' | ';' | '=' | '&' | '?') {
             seps.push((i, used, open));
         }
@@ -441,7 +445,7 @@ fn cut(word: &str, max: usize) -> (String, String) {
     }
     // 路徑、網址：後半段有分隔字元就切在它後面（`…/Library/` 而不是 `…/Library/Applica`）。
     // Paths and URLs: with a separator in the second half, cut after it (`…/Library/`, not `…/Library/Applica`).
-    let (at, link) = match seps.iter().rfind(|&&(at, w, _)| !coloured && at < at_overflow && w * 2 >= max) {
+    let (at, link) = match seps.iter().rfind(|&&(at, w, _)| !coloured && at < at_overflow && w.saturating_mul(2) >= max) {
         Some(&(at, _, link)) => (at, link),
         None => (at_overflow, open),
     };
@@ -481,10 +485,10 @@ pub fn wrap_hanging(text: &str, first: usize, rest: usize) -> Vec<String> {
                 }
                 continue;
             }
-            if used > 0 && used + gap + w <= limit.saturating_sub(indent).max(1) {
+            if used > 0 && used.saturating_add(gap).saturating_add(w) <= limit.saturating_sub(indent).max(1) {
                 cur.push_str(&" ".repeat(gap));
                 cur.push_str(&word);
-                used += gap + w;
+                used = used.saturating_add(gap.saturating_add(w));
                 continue;
             }
             if used > 0 {
@@ -518,7 +522,7 @@ pub fn wrap_items(items: &[&str], sep: &str, width: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     for item in items.iter().filter(|i| !i.is_empty()) {
-        if !cur.is_empty() && table::width(&cur) + table::width(sep) + table::width(item) > width {
+        if !cur.is_empty() && table::width(&cur).saturating_add(table::width(sep)).saturating_add(table::width(item)) > width {
             out.push(std::mem::take(&mut cur));
         }
         if !cur.is_empty() {
@@ -699,7 +703,7 @@ pub fn relative(delta: i64) -> String {
 pub fn moment(iso: &str, now: i64) -> String {
     let Some(at) = table::parse_iso(iso) else { return iso.to_string() };
     match chrono::TimeZone::timestamp_opt(&chrono::Local, at, 0).single() {
-        Some(local) => format!("{} ({})", local.format("%Y-%m-%d %H:%M"), relative(at - now)),
+        Some(local) => format!("{} ({})", local.format("%Y-%m-%d %H:%M"), relative(at.saturating_sub(now))),
         None => iso.to_string(),
     }
 }
@@ -715,11 +719,14 @@ pub fn fit_columns(widths: &[usize], gap: usize, max: usize, min: usize) -> Vec<
 /// Like [`fit_columns`], with a floor per column (`mins[i]`; a column that must not be cut gets its own width).
 pub fn fit_columns_min(widths: &[usize], gap: usize, max: usize, mins: &[usize]) -> Vec<usize> {
     let mut w = widths.to_vec();
-    let total = |w: &[usize]| w.iter().sum::<usize>() + gap * w.len().saturating_sub(1);
+    let total = |w: &[usize]| w.iter().sum::<usize>().saturating_add(gap.saturating_mul(w.len().saturating_sub(1)));
     let floor = |i: usize| mins.get(i).copied().unwrap_or(0);
     while total(&w) > max {
         let Some((i, widest)) = w.iter().copied().enumerate().filter(|(i, x)| *x > floor(*i)).max_by_key(|(_, x)| *x) else { break };
-        w[i] = widest.saturating_sub(total(&w) - max).max(floor(i));
+        let narrower = widest.saturating_sub(total(&w).saturating_sub(max)).max(floor(i));
+        if let Some(slot) = w.get_mut(i) {
+            *slot = narrower;
+        }
     }
     w
 }
@@ -730,14 +737,14 @@ pub fn clip(text: &str, max: usize) -> String {
         return text.to_string();
     }
     let mut out = String::new();
-    let mut used = 0;
+    let mut used: usize = 0;
     for c in text.chars() {
         let cw = table::width(&c.to_string());
-        if used + cw + 1 > max {
+        if used.saturating_add(cw).saturating_add(1) > max {
             break;
         }
         out.push(c);
-        used += cw;
+        used = used.saturating_add(cw);
     }
     out.push('…');
     out
@@ -745,6 +752,12 @@ pub fn clip(text: &str, max: usize) -> String {
 
 /// 等待中的轉圈那幾格。/ The spinner's frames.
 pub const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// 第 `frame` 格的字（循環）。/ The glyph of frame number `frame` (they cycle).
+fn frame_glyph(frame: usize) -> &'static str {
+    const COUNT: usize = FRAMES.len();
+    FRAMES.get(frame % COUNT).copied().unwrap_or_default()
+}
 /// 多久之後才開始畫（快的事不閃一下）。/ How long before anything is drawn (quick things don't flicker).
 const SPIN_AFTER: Duration = Duration::from_millis(350);
 
@@ -789,10 +802,10 @@ pub fn wait<T>(label: &str, work: impl FnOnce() -> T) -> T {
                 // 留最後一格、太長就切：這一行不能被終端機折成兩列（擦的時候只擦得到一列）。
                 // The last column stays free and a long label is cut: the terminal must not fold this line (only one row gets wiped).
                 let room = columns(Stream::Err).saturating_sub(3).max(1);
-                let _ = write!(err, "\r\x1b[2K{} {}", color::paint(colour, color::CODE, FRAMES[frame % FRAMES.len()]), color::paint(colour, color::DIM, &clip(&format!("{label}…"), room)));
+                let _ = write!(err, "\r\x1b[2K{} {}", color::paint(colour, color::CODE, frame_glyph(frame)), color::paint(colour, color::DIM, &clip(&format!("{label}…"), room)));
                 let _ = err.flush();
                 SPINNING.store(true, Ordering::SeqCst);
-                frame += 1;
+                frame = frame.saturating_add(1);
             }
             std::thread::sleep(Duration::from_millis(80));
         }
@@ -839,9 +852,9 @@ pub fn secs(d: Duration) -> String {
 /// 進度條本身：`━` 是做完的，最後半格是 `╸`，其餘 `─`（淡色）。`width` 格。
 /// The bar itself: `━` done, `╸` for a last half cell, `─` (dim) for the rest; `width` cells.
 pub fn bar(done: u64, total: u64, width: usize, colour: bool) -> String {
-    let halves = if total == 0 { 0 } else { ((done.min(total) as u128 * width as u128 * 2) / total as u128) as usize };
+    let halves = (done.min(total) as u128).saturating_mul(width as u128).saturating_mul(2).checked_div(total as u128).unwrap_or(0) as usize;
     let (full, half) = (halves / 2, halves % 2 == 1);
-    let rest = width - full - usize::from(half);
+    let rest = width.saturating_sub(full).saturating_sub(usize::from(half));
     let mut on = "━".repeat(full);
     if half {
         on.push('╸');
@@ -870,21 +883,21 @@ pub fn progress_line(label: &str, done: u64, total: Option<u64>, elapsed: Durati
         let mut parts = vec![size(done)];
         parts.extend(stalled.or_else(|| rate.map(|r| format!("{}/s", size(r as u64)))));
         let plain = format!("{label}  {}", parts.join(" · "));
-        return if table::width(&plain) + 2 <= cols { format!("{label}  {}", dim(&parts.join(" · "))) } else { fit(plain) };
+        return if table::width(&plain).saturating_add(2) <= cols { format!("{label}  {}", dim(&parts.join(" · "))) } else { fit(plain) };
     };
-    let pct = format!("{:>3}%", (done.min(total) as u128 * 100 / total.max(1) as u128));
+    let pct = format!("{:>3}%", (done.min(total) as u128).saturating_mul(100).checked_div(total.max(1) as u128).unwrap_or(0));
     // 最長會有多長：已讀最長是「1023 KB」那種 7 格；速度最長「1023.9 MB/s」；剩餘時間最長「99 min 59 s left」。
     // The longest each part gets: bytes read up to 7 cells ("1023 KB"), the rate "1023.9 MB/s", time left "99 min 59 s left".
-    let size_w = table::width(&size(total)).max(7) * 2 + 3;
+    let size_w = table::width(&size(total)).max(7).saturating_mul(2).saturating_add(3);
     // (留給尾巴的寬度, 尾巴有什麼：3 = 大小 + 速度 + 剩餘時間、2 = 大小 + 速度、1 = 大小、0 = 沒有尾巴)
     // (room for the tail, what it holds: 3 = sizes + rate + time left, 2 = sizes + rate, 1 = sizes, 0 = no tail)
-    let tiers = [(size_w + 3 + 11 + 3 + 16, 3), (size_w + 3 + 11, 2), (size_w, 1), (0, 0)];
+    let tiers = [(size_w.saturating_add(3).saturating_add(11).saturating_add(3).saturating_add(16), 3), (size_w.saturating_add(3).saturating_add(11), 2), (size_w, 1), (0, 0)];
     for (reserve, extras) in tiers {
-        let fixed = 2 + table::width(label) + 2 + 2 + pct.len() + if extras > 0 { 2 + reserve } else { 0 };
-        if fixed + 10 > cols {
+        let fixed = table::width(label).saturating_add(2).saturating_add(2).saturating_add(2).saturating_add(pct.len()).saturating_add(if extras > 0 { reserve.saturating_add(2) } else { 0 });
+        if fixed.saturating_add(10) > cols {
             continue;
         }
-        let width = (cols - fixed).min(40);
+        let width = cols.saturating_sub(fixed).min(40);
         if extras == 0 {
             return format!("{label}  {}  {}", bar(done, total, width, colour), pct);
         }
@@ -895,7 +908,7 @@ pub fn progress_line(label: &str, done: u64, total: Option<u64>, elapsed: Durati
             } else if let Some(r) = rate {
                 tail.push(format!("{}/s", size(r as u64)));
                 if extras == 3 && done < total {
-                    tail.push(format!("{} left", secs(Duration::from_secs_f64(((total - done) as f64 / r).min(5999.0)))));
+                    tail.push(format!("{} left", secs(Duration::from_secs_f64((total.saturating_sub(done) as f64 / r).min(5999.0)))));
                 }
             }
         }
@@ -912,7 +925,7 @@ pub fn progress_line(label: &str, done: u64, total: Option<u64>, elapsed: Durati
 pub fn back_over(last_width: usize, cols: usize) -> String {
     let rows = if cols == 0 { 1 } else { last_width.max(1).div_ceil(cols) };
     if rows > 1 {
-        format!("\r\x1b[{}A\x1b[J", rows - 1)
+        format!("\r\x1b[{}A\x1b[J", rows.saturating_sub(1))
     } else {
         "\r\x1b[J".to_string()
     }
@@ -952,7 +965,7 @@ pub fn with_progress<T>(label: &str, work: impl FnOnce(&dyn Fn(u64, Option<u64>)
         fresh: AtomicU64,
     }
     let origin = std::time::Instant::now();
-    let stamp = move || origin.elapsed().as_millis() as u64 + 1;
+    let stamp = move || (origin.elapsed().as_millis() as u64).saturating_add(1);
     let state = Arc::new(State { done: AtomicU64::new(0), total: AtomicU64::new(0), first: AtomicU64::new(0), fresh: AtomicU64::new(0) });
     let report = {
         let state = state.clone();
@@ -965,7 +978,7 @@ pub fn with_progress<T>(label: &str, work: impl FnOnce(&dyn Fn(u64, Option<u64>)
             }
         }
     };
-    let since = move |at: u64| if at == 0 { Duration::ZERO } else { origin.elapsed().saturating_sub(Duration::from_millis(at - 1)) };
+    let since = move |at: u64| if at == 0 { Duration::ZERO } else { origin.elapsed().saturating_sub(Duration::from_millis(at.saturating_sub(1))) };
     if !can_spin() {
         let out = work(&report);
         return (out, since(state.first.load(Ordering::Relaxed)));
@@ -980,7 +993,7 @@ pub fn with_progress<T>(label: &str, work: impl FnOnce(&dyn Fn(u64, Option<u64>)
                     let cols = crate::tapi::columns(crate::tapi::Out::Stderr).unwrap_or(80);
                     // 留最後一欄不寫：寫滿一整列時有的終端機會先換行。/ Keep the last column free: a full row makes some terminals wrap.
                     let room = cols.saturating_sub(1).max(1);
-                    let spin = color::paint(colour, color::CODE, FRAMES[frame % FRAMES.len()]);
+                    let spin = color::paint(colour, color::CODE, frame_glyph(frame));
                     let first = state.first.load(Ordering::Relaxed);
                     let line = if first == 0 {
                         color::paint(colour, color::DIM, &clip(&format!("{label}…"), room.saturating_sub(2)))
@@ -994,8 +1007,8 @@ pub fn with_progress<T>(label: &str, work: impl FnOnce(&dyn Fn(u64, Option<u64>)
                     }
                     let _ = write!(err, "{}{spin} {line}", back_over(LIVE.load(Ordering::SeqCst), cols));
                     let _ = err.flush();
-                    LIVE.store(2 + visible_width(&line), Ordering::SeqCst);
-                    frame += 1;
+                    LIVE.store(visible_width(&line).saturating_add(2), Ordering::SeqCst);
+                    frame = frame.saturating_add(1);
                 }
                 std::thread::sleep(Duration::from_millis(80));
             }

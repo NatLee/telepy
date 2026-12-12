@@ -129,7 +129,7 @@ pub async fn by_key_prefix(db: &Db, like: &str) -> sqlx::Result<Option<Tunnel>> 
 /// ignores ASCII case and base64 does not, so a key that differs only in letter case is another key and must not be
 /// taken for this one. GLOB's special characters are bracketed.
 pub fn key_pattern(bare: &str) -> String {
-    let mut out = String::with_capacity(bare.len() + 1);
+    let mut out = String::with_capacity(bare.len().saturating_add(1));
     for c in bare.chars() {
         match c {
             '*' | '?' | '[' => {

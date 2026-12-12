@@ -15,6 +15,7 @@
 //! person; an ADMIN sharee's end when they lose ADMIN or are disabled (`sweep`; a manager may keep them, handing them to
 //! the owner); deleting the tunnel revokes them all. Step-up tunnels take none.
 
+use crate::util::JsonAt;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
@@ -89,10 +90,10 @@ async fn machine_json(state: &AppState, t: &ApiToken, accounts: &[String]) -> Ap
         Some(id) => db::users::by_id(&state.db, id).await?.map(|u| json!({ "id": u.id, "username": u.username })),
         None => None,
     };
-    v["machine"] = json!(true);
-    v["account_missing"] = json!(account.as_ref().is_some_and(|a| !accounts.contains(a)));
-    v["account"] = json!(account);
-    v["created_by"] = json!(by);
+    v.put("machine", json!(true));
+    v.put("account_missing", json!(account.as_ref().is_some_and(|a| !accounts.contains(a))));
+    v.put("account", json!(account));
+    v.put("created_by", json!(by));
     Ok(v)
 }
 
@@ -128,14 +129,14 @@ pub async fn adopt(state: &AppState, t: &Tunnel, creator: i64, keep: &[i64], kee
     if keeper.id == creator {
         return Ok(0);
     }
-    let mut n = 0;
+    let mut n: usize = 0;
     for k in made_by(state, t, creator).await?.into_iter().filter(|k| keep.contains(&k.id)) {
         db::api_tokens::set_created_by(&state.db, k.id, keeper.id).await?;
         let who = db::users::by_id(&state.db, creator).await?.map(|u| u.username).unwrap_or_default();
         let by = &keeper.username;
         let now = if keeper.id == t.user_id { "the tunnel's owner looks after it now".to_string() } else { format!("{by} looks after it now, and it ends when {by} no longer manages the tunnel") };
         state.gateway.event("machine_token", None, None, Some(t.id), format!("{by} kept the tunnel token \"{}\" ({}…) made by {who}; {now}", k.name, k.prefix)).await;
-        n += 1;
+        n = n.saturating_add(1);
     }
     Ok(n)
 }
@@ -149,7 +150,7 @@ pub async fn adopt(state: &AppState, t: &Tunnel, creator: i64, keep: &[i64], kee
 /// still in a group the tunnel is shared with, the group rows are lined up first (`group_shares::reconcile`) and the
 /// level they actually hold decides: a group that gives VIEW / EDIT does not keep the token alive. Returns the count.
 pub async fn sweep(state: &AppState, tunnel: Option<i64>) -> ApiResult<usize> {
-    let mut n = 0;
+    let mut n: usize = 0;
     let mut reconciled = false;
     for k in db::api_tokens::live_machine_with_creator(&state.db, tunnel).await? {
         let (Some(tid), Some(creator)) = (k.machine_tunnel_id, k.created_by) else { continue };
@@ -181,7 +182,7 @@ pub async fn sweep(state: &AppState, tunnel: Option<i64>) -> ApiResult<usize> {
             }
         };
         if revoke_one(state, &k, t.id, "Telepy", why).await? {
-            n += 1;
+            n = n.saturating_add(1);
         }
     }
     Ok(n)
@@ -190,10 +191,10 @@ pub async fn sweep(state: &AppState, tunnel: Option<i64>) -> ApiResult<usize> {
 /// 隧道刪除：它的通道 token 全部撤銷（呼叫端之後會把隧道從 token 的清單拿掉）。回撤銷了幾把。
 /// The tunnel is being deleted: every tunnel token of it is revoked. Returns how many.
 pub async fn revoke_for_tunnel(state: &AppState, tunnel_id: i64, by: &str) -> ApiResult<usize> {
-    let mut n = 0;
+    let mut n: usize = 0;
     for t in db::api_tokens::live_for_machine_tunnel(&state.db, tunnel_id).await? {
         if revoke_one(state, &t, tunnel_id, by, " because the tunnel was deleted").await? {
-            n += 1;
+            n = n.saturating_add(1);
         }
     }
     Ok(n)
@@ -244,7 +245,7 @@ async fn mine(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegate
         let accounts: Vec<String> = db::tunnels::usernames_for_tunnel(&state.db, t.id).await?.into_iter().map(|u| u.username).collect();
         for tok in &toks {
             let mut v = machine_json(&state, tok, &accounts).await?;
-            v["tunnel"] = json!({ "id": t.id, "name": t.host_friendly_name });
+            v.put("tunnel", json!({ "id": t.id, "name": t.host_friendly_name }));
             tokens.push(v);
         }
     }
@@ -344,7 +345,7 @@ async fn calls(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegat
     let t = managed_tunnel(&state, &me, id).await?;
     let tok = db::api_tokens::by_id(&state.db, tid).await?.filter(|k| k.machine_tunnel_id == Some(t.id)).ok_or_else(ApiError::drf_not_found)?;
     let limit = q.limit.unwrap_or(CALLS_DEFAULT_LIMIT).clamp(1, CALLS_MAX_LIMIT);
-    let filter = db::api_calls::Filter { token_id: Some(tok.id), before: q.before, limit: limit + 1, ..Default::default() };
+    let filter = db::api_calls::Filter { token_id: Some(tok.id), before: q.before, limit: limit.saturating_add(1), ..Default::default() };
     let mut rows = db::api_calls::list(&state.db, &filter).await?;
     let has_more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);

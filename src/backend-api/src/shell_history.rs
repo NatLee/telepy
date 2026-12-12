@@ -19,6 +19,7 @@
 //! marker shows up drop the echo and the second prompt. No marker (a readonly `HISTFILE`, an unsupported shell, a
 //! startup script reading input) = the output goes out unchanged and the notice says it did not work.
 
+use crate::util::TimeMath;
 use std::time::Duration;
 
 use russh::client::Msg;
@@ -133,7 +134,7 @@ pub fn parse_probe(out: &str) -> LoginShell {
             return LoginShell::Cmd;
         }
         let lower = line.to_ascii_lowercase();
-        let drive = line.as_bytes().get(1..3) == Some(b":\\".as_slice()) && line.as_bytes()[0].is_ascii_alphabetic();
+        let drive = matches!(line.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic());
         if lower.contains("powershell") || drive {
             return LoginShell::PowerShell;
         }
@@ -250,8 +251,8 @@ pub async fn run<I: Io>(io: &mut I, plan: &Plan, t: &Timing) -> Outcome {
     let mut last: Option<Instant> = None;
     // 1. 提示字元：有輸出之後安靜下來。/ The prompt: output, then quiet.
     loop {
-        let give_up = start + t.prompt_max;
-        let deadline = last.map_or(give_up, |l| (l + t.prompt_quiet).min(give_up));
+        let give_up = start.plus(t.prompt_max);
+        let deadline = last.map_or(give_up, |l| l.plus(t.prompt_quiet).min(give_up));
         match tokio::time::timeout_at(deadline, io.read()).await {
             Ok(Read::Data(d)) => {
                 shown.extend_from_slice(&d);
@@ -259,7 +260,7 @@ pub async fn run<I: Io>(io: &mut I, plan: &Plan, t: &Timing) -> Outcome {
             }
             Ok(Read::Ended(code)) => return Outcome { shown, result: SetupResult::Ended(code) },
             Err(_) => match last {
-                Some(l) if Instant::now() >= l + t.prompt_quiet => break,
+                Some(l) if Instant::now() >= l.plus(t.prompt_quiet) => break,
                 _ => return Outcome { shown, result: SetupResult::NoPrompt },
             },
         }
@@ -274,7 +275,7 @@ pub async fn run<I: Io>(io: &mut I, plan: &Plan, t: &Timing) -> Outcome {
     let typed = Instant::now();
     let mut held = Vec::new();
     loop {
-        match tokio::time::timeout_at(typed + t.marker_max, io.read()).await {
+        match tokio::time::timeout_at(typed.plus(t.marker_max), io.read()).await {
             Ok(Read::Data(d)) => {
                 held.extend_from_slice(&d);
                 if contains(&held, plan.marker.as_bytes()) {
@@ -300,7 +301,7 @@ pub async fn run<I: Io>(io: &mut I, plan: &Plan, t: &Timing) -> Outcome {
     let found = Instant::now();
     let mut last = found;
     loop {
-        let deadline = (last + t.after_quiet).min(found + t.after_max);
+        let deadline = last.plus(t.after_quiet).min(found.plus(t.after_max));
         match tokio::time::timeout_at(deadline, io.read()).await {
             Ok(Read::Data(_)) => last = Instant::now(),
             Ok(Read::Ended(code)) => return Outcome { shown, result: SetupResult::Ended(code) },

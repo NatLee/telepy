@@ -21,6 +21,7 @@ pub mod creds;
 pub mod examples;
 pub mod forward;
 pub mod help;
+pub mod json;
 pub mod keycheck;
 pub mod keys;
 /// 區網主機的網頁 port 表：與伺服器共用同一個檔。/ LAN web ports, shared with the server.
@@ -47,6 +48,7 @@ pub mod sshcfg;
 pub mod table;
 pub mod target;
 pub mod tidy;
+pub mod time_math;
 pub mod ui;
 pub mod uninstall;
 pub mod update;
@@ -59,6 +61,8 @@ pub mod wintun;
 /// `release_key.rs` 跟後端共用，兩邊都以 `crate::ssh_key` 找到 ssh-key crate。/ Shared with the backend: both reach ssh-key as `crate::ssh_key`.
 pub use ssh_key;
 
+use crate::time_math::TimeMath;
+use crate::json::JsonAt;
 use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -1428,7 +1432,7 @@ fn whoami(api: &Api, as_json: bool) -> Result<()> {
                 g.row("proxy only to", only);
             }
             if let Some(e) = c["expires_at"].as_str() {
-                let soon = table::parse_iso(e).is_some_and(|t| t - now() <= 3 * 86_400);
+                let soon = table::parse_iso(e).is_some_and(|t| t.saturating_sub(now()) <= 3 * 86_400);
                 let row = g.row("expires", ui::moment(e, now()));
                 if soon {
                     row.styled(color::WARN);
@@ -1471,12 +1475,12 @@ struct Dashboard {
 
 fn dashboard(api: &Api) -> Result<Dashboard> {
     let d = ui::wait("Reading your tunnels", || api.get("/api/reverse/server/dashboard"))?;
-    let tunnels = d["tunnels"].as_array().cloned().unwrap_or_default();
+    let tunnels = d.at("tunnels").as_array().cloned().unwrap_or_default();
     // Tab 補完的名字順手更新；CI 用環境變數的 token 時不留檔。/ Tab completion's names, refreshed on the way; none written for a token from the environment (CI).
     if api.is_stored() {
         complete::remember_tunnels(&api.server, &tunnels);
     }
-    Ok(Dashboard { tunnels, latency: d["latency"].clone() })
+    Ok(Dashboard { tunnels, latency: d.at("latency").clone() })
 }
 
 fn name_of(t: &Value) -> &str {
@@ -1513,7 +1517,7 @@ fn resolve(tunnels: &[Value], raw: &str) -> Result<(Value, Option<String>)> {
 fn account(api: &Api, tunnel: &Value, wanted: Option<&str>) -> Result<(i64, String)> {
     let id = tunnel["id"].as_i64().unwrap_or_default();
     let v = api.get(&format!("/api/reverse/server/{id}/usernames"))?;
-    let list: Vec<(i64, String)> = v["usernames"].as_array().map(|a| a.iter().map(|u| (u["id"].as_i64().unwrap_or_default(), s(u, "username").to_string())).collect()).unwrap_or_default();
+    let list: Vec<(i64, String)> = v.at("usernames").as_array().map(|a| a.iter().map(|u| (u.at("id").as_i64().unwrap_or_default(), s(u, "username").to_string())).collect()).unwrap_or_default();
     let names = || list.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
     if list.is_empty() {
         bail!("You have no accounts on '{}'. Ask its owner to allow one.", name_of(tunnel));
@@ -1521,13 +1525,13 @@ fn account(api: &Api, tunnel: &Value, wanted: Option<&str>) -> Result<(i64, Stri
     if let Some(w) = wanted {
         return list.iter().find(|(_, n)| n == w).cloned().ok_or_else(|| anyhow!("'{w}' is not an account you can use on '{}'. Allowed: {}", name_of(tunnel), names()));
     }
-    if let Some(d) = v["default_username_id"].as_i64() {
+    if let Some(d) = v.at("default_username_id").as_i64() {
         if let Some(hit) = list.iter().find(|(i, _)| *i == d) {
             return Ok(hit.clone());
         }
     }
-    if list.len() == 1 {
-        return Ok(list[0].clone());
+    if let (1, Some(only)) = (list.len(), list.first()) {
+        return Ok(only.clone());
     }
     bail!("'{}' has several accounts; pick one with {}@<account>: {}", name_of(tunnel), name_of(tunnel), names())
 }
@@ -1538,7 +1542,7 @@ fn label_list(t: &Value) -> Vec<String> {
 
 fn group_ids(api: &Api, group: &str) -> Result<Option<i64>> {
     let v = api.get("/api/reverse/tunnel-groups")?;
-    let groups = v["groups"].as_array().cloned().unwrap_or_default();
+    let groups = v.at("groups").as_array().cloned().unwrap_or_default();
     let hit = groups.iter().find(|g| s(g, "name").eq_ignore_ascii_case(group) || g["id"].as_i64().map(|i| i.to_string()) == Some(group.to_string()));
     match hit {
         Some(g) => Ok(g["id"].as_i64()),
@@ -1549,7 +1553,7 @@ fn group_ids(api: &Api, group: &str) -> Result<Option<i64>> {
 fn group_names(api: &Api) -> HashMap<i64, String> {
     api.get("/api/reverse/tunnel-groups")
         .ok()
-        .and_then(|v| v["groups"].as_array().cloned())
+        .and_then(|v| v.at("groups").as_array().cloned())
         .unwrap_or_default()
         .iter()
         .filter_map(|g| Some((g["id"].as_i64()?, s(g, "name").to_string())))
@@ -1593,7 +1597,7 @@ fn accounts_fetch(api: &Api, tunnels: &[Value]) -> Vec<Vec<String>> {
                 scope.spawn(move || {
                     api.get(&format!("/api/reverse/server/{id}/usernames"))
                         .ok()
-                        .and_then(|v| v["usernames"].as_array().map(|a| a.iter().map(|u| s(u, "username").to_string()).collect()))
+                        .and_then(|v| v.at("usernames").as_array().map(|a| a.iter().map(|u| s(u, "username").to_string()).collect()))
                         .unwrap_or_default()
                 })
             })
@@ -1713,7 +1717,7 @@ fn status_groups(t: &Value, latency: Option<f64>, acc: &[String], conn: &Value, 
         addresses.row(k, v);
     }
     let mut device = ui::Group::new("Device");
-    if let Some(h) = t["endpoint"]["hostname"].as_str() {
+    if let Some(h) = t.at("endpoint").at("hostname").as_str() {
         device.row("hostname", h);
     }
     if facts.is_object() {
@@ -1729,8 +1733,8 @@ fn status_groups(t: &Value, latency: Option<f64>, acc: &[String], conn: &Value, 
     let mut uptime = ui::Group::new("Uptime");
     let pct = |v: &Value| v.as_f64().map(|x| format!("{:.1}%", x * 100.0)).unwrap_or_else(|| "-".into());
     if conn.is_object() {
-        uptime.row("24 hours", pct(&conn["uptime"]["h24"]));
-        uptime.row("7 days", pct(&conn["uptime"]["d7"]));
+        uptime.row("24 hours", pct(conn.at("uptime").at("h24")));
+        uptime.row("7 days", pct(conn.at("uptime").at("d7")));
     }
     vec![tunnel, addresses, device, uptime]
 }
@@ -1738,10 +1742,10 @@ fn status_groups(t: &Value, latency: Option<f64>, acc: &[String], conn: &Value, 
 fn status(api: &Api, a: &StatusArgs) -> Result<()> {
     let d = dashboard(api)?;
     let (t, _) = resolve(&d.tunnels, a.tunnel.as_deref().unwrap_or(""))?;
-    let id = t["id"].as_i64().unwrap_or_default();
+    let id = t.at("id").as_i64().unwrap_or_default();
     let conn = ui::wait("Reading its connections", || api.get(&format!("/api/reverse/server/{id}/connections"))).unwrap_or(Value::Null);
     let acc = accounts_of(api, std::slice::from_ref(&t)).pop().unwrap_or_default();
-    let facts = t["endpoint"]["facts"].clone();
+    let facts = t.at("endpoint").at("facts").clone();
     if a.json {
         return print_json(&json!({ "tunnel": t, "latency_ms": latency_of(&d, &t), "accounts": acc, "connections": conn, "facts": facts }));
     }
@@ -1756,16 +1760,16 @@ fn status(api: &Api, a: &StatusArgs) -> Result<()> {
     line("accounts", if acc.is_empty() { "-".into() } else { acc.join(", ") });
     line("labels", label_list(&t).join(" "));
     line("permission", s(&t, "user_permission").into());
-    for (k, v) in address_lines(&t["endpoint"]) {
+    for (k, v) in address_lines(t.at("endpoint")) {
         line(k, v);
     }
-    if let Some(h) = t["endpoint"]["hostname"].as_str() {
+    if let Some(h) = t.at("endpoint").at("hostname").as_str() {
         line("hostname", h.into());
     }
     let pct = |v: &Value| v.as_f64().map(|x| format!("{:.1}%", x * 100.0)).unwrap_or_else(|| "-".into());
     if conn.is_object() {
-        line("uptime 24h", pct(&conn["uptime"]["h24"]));
-        line("uptime 7d", pct(&conn["uptime"]["d7"]));
+        line("uptime 24h", pct(conn.at("uptime").at("h24")));
+        line("uptime 7d", pct(conn.at("uptime").at("d7")));
     }
     if facts.is_object() {
         for k in ["os", "kernel", "uptime", "load", "disk", "memory"] {
@@ -1773,11 +1777,11 @@ fn status(api: &Api, a: &StatusArgs) -> Result<()> {
                 line(k, v.as_str().map(str::to_string).unwrap_or_else(|| v.to_string()));
             }
         }
-        for w in facts["warnings"].as_array().cloned().unwrap_or_default() {
+        for w in facts.at("warnings").as_array().cloned().unwrap_or_default() {
             println!("{}      {}", color::out(color::WARN, "warning"), w.as_str().map(str::to_string).or_else(|| w.get("message").and_then(Value::as_str).map(str::to_string)).unwrap_or_else(|| w.to_string()));
         }
     }
-    if t["require_step_up"].as_bool() == Some(true) {
+    if t.at("require_step_up").as_bool() == Some(true) {
         println!("note         this tunnel asks to confirm it's you; tokens can't open sessions on it");
     }
     Ok(())
@@ -1818,7 +1822,7 @@ fn write_ssh_config(api: &Api, raw: &str, opts: &SshOpts) -> Result<Prepared> {
     let d = dashboard(api)?;
     let (t, wanted) = resolve(&d.tunnels, raw)?;
     let (uid, account_name) = account(api, &t, wanted.as_deref())?;
-    let id = t["id"].as_i64().unwrap_or_default();
+    let id = t.at("id").as_i64().unwrap_or_default();
     let cfg = api.get(&format!("/tunnels/server/config/{id}?username_id={uid}"))?;
     let stanzas = sshcfg::server_stanzas(&cfg);
     let alias = sshcfg::device_alias(&stanzas, sshcfg::server_alias(&cfg)).ok_or_else(|| anyhow!("the server sent no device stanza"))?.to_string();
@@ -1874,8 +1878,8 @@ fn fallback_gone(value: Option<&str>) {
 /// as `host:port`); None when the server sends no `ws_url` (too old). `TELEPY_WS_URL` replaces the URL (mirrors / tests).
 fn carrier_target(cfg: &Value) -> Option<(String, Option<String>)> {
     let url = std::env::var("TELEPY_WS_URL").ok().filter(|u| !u.is_empty()).or_else(|| cfg["ws_url"].as_str().filter(|u| !u.is_empty()).map(str::to_string))?;
-    let host = cfg["server"]["host"].as_str().unwrap_or("");
-    let port = cfg["server"]["port"].as_str().map(str::to_string).or_else(|| cfg["server"]["port"].as_i64().map(|p| p.to_string())).unwrap_or_default();
+    let host = cfg.at("server").at("host").as_str().unwrap_or("");
+    let port = cfg.at("server").at("port").as_str().map(str::to_string).or_else(|| cfg.at("server").at("port").as_i64().map(|p| p.to_string())).unwrap_or_default();
     let tcp = (!host.is_empty() && !port.is_empty()).then(|| format!("{host}:{port}"));
     Some((url, tcp))
 }
@@ -1951,7 +1955,7 @@ fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
     let (host, known_web) = if forward::is_device_itself(&raw_host) {
         (raw_host.clone(), None)
     } else {
-        let hosts = api.get(&format!("/api/reverse/server/{}/lan/hosts", t["id"])).ok().and_then(|v| v["hosts"].as_array().cloned()).unwrap_or_default();
+        let hosts = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id"))).ok().and_then(|v| v.at("hosts").as_array().cloned()).unwrap_or_default();
         match find_host(&hosts, &raw_host) {
             Some(h) => {
                 let web = h["web"].as_array().and_then(|w| w.first()).and_then(|w| w["port"].as_u64()).and_then(|p| u16::try_from(p).ok());
@@ -2177,7 +2181,7 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
         bail!("--carrier starts the device's carrier over SSH, and the proxy path has no SSH session on the device. Leave it out{}.", if machine.is_some() { "" } else { ", or use --over ssh" });
     }
     let proxy_account = if over_proxy { Some(vpn_proxy_account(&api, &t, &target, machine.is_some())?) } else { None };
-    let device_nets = vpn::default_nets(&t["endpoint"]["lan"]);
+    let device_nets = vpn::default_nets(t.at("endpoint").at("lan"));
     let mut nets: Vec<vpn::Net> = given_nets.iter().map(|n| vpn::parse_net(n)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
     let named = !nets.is_empty();
     if a.all {
@@ -2200,7 +2204,7 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     let (keep, mine) = vpn::split_own(&candidates, &own_nets);
     let mut lan_hosts: Option<Vec<Value>> = None;
     let mut hosts_of = |api: &Api| -> Vec<Value> {
-        lan_hosts.get_or_insert_with(|| api.get(&format!("/api/reverse/server/{}/lan/hosts", t["id"])).ok().and_then(|v| v["hosts"].as_array().cloned()).unwrap_or_default()).clone()
+        lan_hosts.get_or_insert_with(|| api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id"))).ok().and_then(|v| v.at("hosts").as_array().cloned()).unwrap_or_default()).clone()
     };
     if named {
         if !mine.is_empty() {
@@ -2213,7 +2217,7 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
         // known host that falls inside a network this computer is on.
         let shadow: Vec<vpn::Net> = if a.all { own_nets.clone() } else { mine.clone() };
         // 那邊已知的主機：掃描看過 / 手動加的，加上裝置自己的位址。/ The hosts known there: scanned or added by hand, plus the device's own addresses.
-        let mut known: Vec<std::net::Ipv4Addr> = t["endpoint"]["lan"].as_array().into_iter().flatten().filter_map(|n| n["ip"].as_str()?.parse().ok()).collect();
+        let mut known: Vec<std::net::Ipv4Addr> = t.at("endpoint").at("lan").as_array().into_iter().flatten().filter_map(|n| n.at("ip").as_str()?.parse().ok()).collect();
         known.extend(hosts_of(&api).iter().filter_map(|h| h["address"].as_str()?.parse::<std::net::Ipv4Addr>().ok()));
         // 這邊另有其人的位址：自己的、閘道、DNS。/ Addresses that are someone else here: this computer's, its gateway, its DNS.
         let mut avoid: Vec<std::net::Ipv4Addr> = own.iter().map(|(ip, _)| *ip).collect();
@@ -2253,7 +2257,7 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     // Names: asked of the DNS server when given; looked up by the carrier with --carrier; else handed to the device's
     // sshd (SOCKS with a name), which a Mac's can't take.
     // 經代理時名稱由 Telepy 用裝置自己的方式查（Mac 也行），不交給 sshd。/ Over the proxy, Telepy looks names up the device's way (a Mac too).
-    let mac = vpn::device_is_mac(&t["endpoint"]["facts"]) && !over_proxy;
+    let mac = vpn::device_is_mac(t.at("endpoint").at("facts")) && !over_proxy;
     if !domains.is_empty() && a.dns_server.is_none() && !a.carrier && mac {
         bail!(
             "{name} is a Mac: Apple's sshd ends the whole connection when asked to reach a name, so it can't find names for you. Use the device's carrier (--carrier), name the network's DNS server (--dns-server 192.168.1.1), use addresses (telepy lan ls {} lists the hosts), or put the names in this computer's /etc/hosts.",
@@ -2285,7 +2289,7 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     }
     let plan = VpnPlan { nets, domains, dns_server: a.dns_server, carrier: a.carrier, sshd_names: !mac, bypass, block_v6: a.all };
     if a.check {
-        let addrs: Vec<String> = t["endpoint"]["lan"].as_array().into_iter().flatten().filter_map(|n| n["ip"].as_str().map(str::to_string)).collect();
+        let addrs: Vec<String> = t.at("endpoint").at("lan").as_array().into_iter().flatten().filter_map(|n| n.at("ip").as_str().map(str::to_string)).collect();
         if !addrs.is_empty() {
             ui::tell_out(color::PLAIN, &format!("{name} itself is {} on its network.", addrs.join(", ")));
         }
@@ -2337,7 +2341,7 @@ fn vpn_proxy_account(api: &Api, t: &Value, target: &str, machine: bool) -> Resul
     let info = match api.get("/api/proxy/tunnels") {
         Ok(v) => v,
         Err(e) => {
-            let code = e.downcast_ref::<api::HttpError>().and_then(|h| h.body["code"].as_str().map(str::to_string)).unwrap_or_default();
+            let code = e.downcast_ref::<api::HttpError>().and_then(|h| h.body.at("code").as_str().map(str::to_string)).unwrap_or_default();
             if machine && code == "token_scope" {
                 bail!("This tunnel token can't carry a VPN: it lacks proxy:use (\"Use your devices as a network proxy\"). Make one with it ticked on the tunnel's page: Access → Tunnel tokens.");
             }
@@ -2348,7 +2352,7 @@ fn vpn_proxy_account(api: &Api, t: &Value, target: &str, machine: bool) -> Resul
         }
     };
     let name = name_of(t);
-    let tunnels = info["tunnels"].as_array().cloned().unwrap_or_default();
+    let tunnels = info.at("tunnels").as_array().cloned().unwrap_or_default();
     let Some(p) = tunnels.iter().find(|x| x["id"] == t["id"]) else {
         bail!("{name} can't be used through the device proxy with this sign-in.");
     };
@@ -2371,7 +2375,7 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     // 這次登入是在有 proxy 權限之前做的（瀏覽器登入）：在終端機上就直接重新登入一次補上，不用人自己查要加什麼。
     // A browser sign-in from before the proxy permission existed: on a terminal, sign in again right here to add it,
     // instead of leaving the person to work out what to ask for.
-    let scope_missing = |e: &anyhow::Error| e.downcast_ref::<api::HttpError>().is_some_and(|h| h.body["code"] == "token_scope");
+    let scope_missing = |e: &anyhow::Error| e.downcast_ref::<api::HttpError>().is_some_and(|h| h.body.at("code") == "token_scope");
     if first.as_ref().is_err_and(scope_missing) && api.is_stored() && !api.is_token() && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
         ui::tell(color::PLAIN, "This sign-in doesn't include the proxy permission yet (it was made before it existed). Signing in again to add it…");
         let server = api.server.clone();
@@ -2382,14 +2386,14 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     let info = match first {
         Ok(v) => v,
         Err(e) => {
-            let code = e.downcast_ref::<api::HttpError>().and_then(|h| h.body["code"].as_str().map(str::to_string)).unwrap_or_default();
+            let code = e.downcast_ref::<api::HttpError>().and_then(|h| h.body.at("code").as_str().map(str::to_string)).unwrap_or_default();
             return match proxy::advice(&code, &api.server) {
                 Some(advice) => Err(anyhow!("{e:#}\n  {advice}")),
                 None => Err(e),
             };
         }
     };
-    let tunnels = info["tunnels"].as_array().cloned().unwrap_or_default();
+    let tunnels = info.at("tunnels").as_array().cloned().unwrap_or_default();
     // 通道 token 沒給通道：就是它那一條（不必先列出來）。/ A tunnel token without a tunnel: its own one (no list first).
     let own = if a.target.is_none() && api.uses_token() { api.get("/api/auth/user/profile").ok().and_then(|me| machine_of(&me)).map(|(tunnel, _)| tunnel) } else { None };
     let a = ProxyArgs { target: a.target.clone().or(own), ..a };
@@ -2404,7 +2408,7 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
             println!("{}", serde_json::to_string_pretty(&info)?);
             return Ok(0);
         }
-        if info["enabled"] == false {
+        if info.at("enabled") == false {
             ui::say(ui::Mark::Warn, "The device proxy is turned off on this server. An administrator can turn it back on in Site settings → Features → Device proxy.");
         }
         if tunnels.is_empty() {
@@ -2419,7 +2423,7 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
             })
             .collect();
         print_table(&["TUNNEL", "ACCOUNTS", "NOTE"], &rows, plain);
-        ui::hint(&format!("Start one: telepy proxy <tunnel>   (apps connect to {} with a token that has proxy:use)", s(&info["endpoints"], "websocket")));
+        ui::hint(&format!("Start one: telepy proxy <tunnel>   (apps connect to {} with a token that has proxy:use)", s(info.at("endpoints"), "websocket")));
         return Ok(0);
     };
     let found = target::candidates(target).into_iter().find_map(|c| tunnels.iter().find(|t| s(t, "name") == c.tunnel || id_text(t) == c.tunnel).map(|t| (t.clone(), c.account)));
@@ -2431,15 +2435,15 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     if !blocked(&t).is_empty() {
         bail!("{name}: {}.", blocked(&t));
     }
-    let account = account.or_else(|| t["default_account"].as_str().map(str::to_string));
+    let account = account.or_else(|| t.at("default_account").as_str().map(str::to_string));
     if account.is_none() {
-        let accounts: Vec<&str> = t["accounts"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        let accounts: Vec<&str> = t.at("accounts").as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
         bail!("{name} has several accounts and no default. Pick one: telepy proxy {name}@{}", accounts.first().copied().unwrap_or("<account>"));
     }
     let browser = a.browser.clone();
     let (shown_name, shown_account) = (name.clone(), account.clone());
-    let only: Vec<String> = info["destinations"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-    proxy::run(api, t["id"].to_string(), account, a.port, move |port| {
+    let only: Vec<String> = info.at("destinations").as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+    proxy::run(api, t.at("id").to_string(), account, a.port, move |port| {
         if ui::human_err() {
             eprint!("{}", proxy::banner_human(&shown_name, shown_account.as_deref(), port, &only, ui::prose_width(color::Stream::Err), color::enabled(color::Stream::Err)));
             if browser.is_some() {
@@ -2468,7 +2472,8 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
 fn own_default_route() -> Option<vpn::DefaultRoute> {
     let os = vpn::this_os();
     let cmd = vpn::default_route_command(os);
-    let out = Command::new(&cmd[0]).args(&cmd[1..]).stderr(std::process::Stdio::null()).output().ok()?;
+    let (program, args) = cmd.split_first()?;
+    let out = Command::new(program).args(args).stderr(std::process::Stdio::null()).output().ok()?;
     vpn::parse_default_route(os, &String::from_utf8_lossy(&out.stdout))
 }
 
@@ -2476,7 +2481,7 @@ fn own_default_route() -> Option<vpn::DefaultRoute> {
 fn own_nameservers() -> Vec<std::net::Ipv4Addr> {
     if cfg!(windows) {
         let cmd = vpn::windows_nameservers_command();
-        let out = Command::new(&cmd[0]).args(&cmd[1..]).stderr(std::process::Stdio::null()).output();
+        let out = cmd.split_first().and_then(|(program, args)| Command::new(program).args(args).stderr(std::process::Stdio::null()).output().ok());
         out.map(|o| vpn::address_lines(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
     } else {
         vpn::resolv_nameservers(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default())
@@ -2630,7 +2635,7 @@ fn pump(from: &mut impl std::io::Read, to: &mut impl std::io::Write) {
         match from.read(&mut buf) {
             Ok(0) | Err(_) => return,
             Ok(n) => {
-                if to.write_all(&buf[..n]).and_then(|_| to.flush()).is_err() {
+                if to.write_all(buf.get(..n).unwrap_or_default()).and_then(|_| to.flush()).is_err() {
                     return;
                 }
             }
@@ -2749,7 +2754,7 @@ fn keep_socks(mut ssh: std::process::Child, life: (std::time::Instant, std::time
     const ASK_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
     let (mut spawned, mut ready) = life;
     let pause = |secs: u64| {
-        for _ in 0..secs * 10 {
+        for _ in 0..secs.saturating_mul(10) {
             if vpn_stopping() {
                 return false;
             }
@@ -2830,7 +2835,7 @@ fn keep_socks(mut ssh: std::process::Child, life: (std::time::Instant, std::time
                 }
                 Err(e) => {
                     let wait = vpn::reconnect_delay(attempt);
-                    attempt += 1;
+                    attempt = attempt.saturating_add(1);
                     if vpn_stopping() {
                         return;
                     }
@@ -2911,7 +2916,7 @@ fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &str, hosts: &
         tries.push((ip, port.parse().map_err(|_| anyhow!("'{port}' is not a port"))?, String::new()));
     }
     for h in hosts {
-        if tries.len() >= probes.len() + 5 {
+        if tries.len() >= probes.len().saturating_add(5) {
             break;
         }
         let Some(ip) = h["address"].as_str().and_then(|a| a.parse::<std::net::Ipv4Addr>().ok()) else { continue };
@@ -2940,14 +2945,14 @@ fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &str, hosts: &
             (b.port, SocksSource::Proxy(b))
         }
     };
-    let mut failed = 0;
+    let mut failed: usize = 0;
     for (ip, p, label) in &tries {
         let started = std::time::Instant::now();
         let what = if label.is_empty() { format!("{ip}:{p}") } else { format!("{ip}:{p} ({label})") };
         match socks_probe(port, *ip, *p) {
             Ok(()) => ui::tell_out(color::PLAIN, &format!("  {} {what}: reached in {} ms", color::out(color::GOOD, "ok"), started.elapsed().as_millis())),
             Err(e) => {
-                failed += 1;
+                failed = failed.saturating_add(1);
                 ui::tell_out(color::PLAIN, &format!("  {} {what}: {e}", color::out(color::BAD, "failed")));
             }
         }
@@ -3233,7 +3238,8 @@ mod admin {
         #[cfg(windows)]
         {
             let cmd = vpn::powershell(&vpn_link::elevate_script(&exe.display().to_string(), args, wait));
-            let status = Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()).status().context("cannot run PowerShell to ask Windows for permission")?;
+            let (program, rest) = cmd.split_first().context("there is no command to ask Windows for permission with")?;
+            let status = Command::new(program).args(rest).stdin(std::process::Stdio::null()).status().context("cannot run PowerShell to ask Windows for permission")?;
             Ok(status.code().unwrap_or(1))
         }
         #[cfg(unix)]
@@ -3416,7 +3422,7 @@ mod admin {
         out += "\nHow should it get them?\n\n";
         for (i, c) in choices.iter().enumerate() {
             for (n, line) in c.about.iter().enumerate() {
-                let head = if n == 0 { format!("  {}  {}", color::paint(on, color::CODE.bold(), &(i + 1).to_string()), color::paint(on, color::BOLD, &format!("{:<width$}", c.name))) } else { format!("     {:<width$}", "") };
+                let head = if n == 0 { format!("  {}  {}", color::paint(on, color::CODE.bold(), &i.saturating_add(1).to_string()), color::paint(on, color::BOLD, &format!("{:<width$}", c.name))) } else { format!("     {:<width$}", "") };
                 out += &format!("{head}   {}\n", if n == 0 { line.clone() } else { color::paint(on, color::DIM, line) });
             }
             out += "\n";
@@ -3864,8 +3870,8 @@ fn right_now(tcp: &str, url: &str, now: i64) -> String {
 fn right_now_text(tcp: &str, stamp: Option<i64>, now: i64) -> String {
     let keep = telepy_carrier::REMEMBER.as_secs() as i64;
     let at = |t: i64| chrono::TimeZone::timestamp_opt(&chrono::Local, t, 0).single().map(|d| d.format("%H:%M").to_string()).unwrap_or_default();
-    match stamp.filter(|t| now - t < keep) {
-        Some(t) => format!("the web port: the SSH port {tcp} didn't answer at {}; it is tried first again after {}", at(t), at(t + keep)),
+    match stamp.filter(|t| now.saturating_sub(*t) < keep) {
+        Some(t) => format!("the web port: the SSH port {tcp} didn't answer at {}; it is tried first again after {}", at(t), at(t.saturating_add(keep))),
         None => format!("the SSH port {tcp} (the web port only when it doesn't answer)"),
     }
 }
@@ -4048,7 +4054,7 @@ fn config(api: &Api, a: ConfigArgs) -> Result<i32> {
         let id = t["id"].as_i64().unwrap_or_default();
         let cfg = api.get(&format!("/tunnels/server/config/{id}"))?;
         server = sshcfg::server_alias(&cfg).to_string();
-        legacy = cfg["server"]["legacy_alias"].as_str().unwrap_or(sshcfg::LEGACY_SERVER_ALIAS).to_string();
+        legacy = cfg.at("server").at("legacy_alias").as_str().unwrap_or(sshcfg::LEGACY_SERVER_ALIAS).to_string();
         carrier = carrier_target(&cfg);
         for st in sshcfg::server_stanzas(&cfg) {
             if !stanzas.iter().any(|x| x.alias == st.alias) {
@@ -4211,12 +4217,14 @@ impl Slots {
         while g.cap.is_some_and(|cap| g.busy >= cap.max(1)) {
             g = self.freed.wait(g).unwrap_or_else(std::sync::PoisonError::into_inner);
         }
-        g.busy += 1;
+        g.busy = g.busy.saturating_add(1);
     }
 
     /// 跑完（或因為別的原因失敗）。/ Done, or failed for another reason.
     pub fn leave(&self) {
-        self.state.locked().busy -= 1;
+        let mut state = self.state.locked();
+        state.busy = state.busy.saturating_sub(1);
+        drop(state);
         self.freed.notify_all();
     }
 
@@ -4224,7 +4232,7 @@ impl Slots {
     /// Refused for the limit: step out and remember the cap. Returns whether waiting can help (some of ours still run).
     pub fn refused(&self) -> bool {
         let mut g = self.state.locked();
-        g.busy -= 1;
+        g.busy = g.busy.saturating_sub(1);
         let cap = g.cap.map_or(g.busy, |c| c.min(g.busy));
         g.cap = Some(cap);
         drop(g);
@@ -4236,13 +4244,13 @@ impl Slots {
 /// 伺服器說名額滿了（新的伺服器給錯誤碼，舊的只有文字）。/ The server says every slot is taken (a code on newer
 /// servers, only the text on older ones).
 fn is_session_limit(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<api::HttpError>().is_some_and(|h| h.body["code"] == "session_limit" || h.body["error"].as_str().is_some_and(|m| m.contains("open AI session(s); the limit is ")))
+    e.downcast_ref::<api::HttpError>().is_some_and(|h| h.body.at("code") == "session_limit" || h.body.at("error").as_str().is_some_and(|m| m.contains("open AI session(s); the limit is ")))
 }
 
 /// 在一條隧道上開 session、跑、關。/ Open a session on one tunnel, run, close.
 fn run_on(api: &Api, job: &Job, command: &str, timeout: u64, wait: bool, slots: &Slots) -> Outcome {
     let name = name_of(&job.tunnel).to_string();
-    let id = job.tunnel["id"].as_i64().unwrap_or_default();
+    let id = job.tunnel.at("id").as_i64().unwrap_or_default();
     let fail = |account: String, e: anyhow::Error| Outcome { name: name.clone(), account, result: Err(format!("{e:#}")) };
     let account = match account(api, &job.tunnel, job.account.as_deref()) {
         Ok((_, a)) => a,
@@ -4266,9 +4274,9 @@ fn run_on(api: &Api, job: &Job, command: &str, timeout: u64, wait: bool, slots: 
     };
     let sid = s(&session, "id").to_string();
     let body = json!({ "command": command, "timeout_s": timeout.min(600) });
-    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    let deadline = std::time::Instant::now().plus(Duration::from_secs(600));
     let result = loop {
-        match api.json_timeout(Method::POST, &format!("/api/ai/sessions/{sid}/exec"), Some(&body), Some(Duration::from_secs(timeout.min(600) + 120))) {
+        match api.json_timeout(Method::POST, &format!("/api/ai/sessions/{sid}/exec"), Some(&body), Some(Duration::from_secs(timeout.min(600).saturating_add(120)))) {
             Ok(v) => break Ok(v),
             Err(e) => {
                 let msg = format!("{e:#}");
@@ -4303,7 +4311,7 @@ fn exec_jobs(api: &Api, targets: &[String], labels: &[String], group: Option<&st
             bail!("No tunnels match those labels / that group.");
         }
         for t in more {
-            if !jobs.iter().any(|j| j.tunnel["id"] == t["id"]) {
+            if !jobs.iter().any(|j| j.tunnel.at("id") == t.at("id")) {
                 jobs.push(Job { tunnel: t, account: user.map(str::to_string) });
             }
         }
@@ -4336,7 +4344,7 @@ fn run_jobs(api: &Api, jobs: &[Job], command: &str, timeout: u64, wait: bool, as
                     let o = run_on(api, job, command, timeout, wait, slots);
                     if !as_json {
                         let _g = stdout.locked();
-                        print_outcome(&o, single, color::PREFIXES[i % color::PREFIXES.len()]);
+                        print_outcome(&o, single, color::prefix(i));
                     }
                     o
                 })
@@ -4360,12 +4368,12 @@ fn run_jobs(api: &Api, jobs: &[Job], command: &str, timeout: u64, wait: bool, as
             .collect();
         print_json(&Value::Array(out))?;
     }
-    if single {
-        return Ok(code_of(&outcomes[0]));
+    if let (true, Some(only)) = (single, outcomes.first()) {
+        return Ok(code_of(only));
     }
     let failed = outcomes.iter().filter(|o| code_of(o) != 0).count();
     if !as_json {
-        let ok = format!("{} ok", outcomes.len() - failed);
+        let ok = format!("{} ok", outcomes.len().saturating_sub(failed));
         let bad = format!("{failed} failed");
         eprintln!("{}, {}", color::err(color::GOOD, &ok), if failed > 0 { color::err(color::BAD, &bad) } else { bad });
     }
@@ -4437,16 +4445,16 @@ impl Drop for LanFiles<'_> {
 /// Log in to the LAN host through the device: Telepy's key, or the password in `TELEPY_LAN_PASSWORD`.
 fn open_lan_files<'a>(api: &'a Api, t: &Value, device_account: &str, side: &target::LanSide) -> Result<LanFiles<'a>> {
     let id = t["id"].as_i64().unwrap_or_default();
-    let hosts = api.get(&format!("/api/reverse/server/{id}/lan/hosts"))?["hosts"].as_array().cloned().unwrap_or_default();
+    let hosts = api.get(&format!("/api/reverse/server/{id}/lan/hosts"))?.at("hosts").as_array().cloned().unwrap_or_default();
     let h = find_host(&hosts, &side.host).ok_or_else(|| anyhow!("No LAN host '{}' behind {}. `telepy lan ls {}` lists them (by label, address or id).", side.host, name_of(t), name_of(t)))?;
     let mut body = json!({ "account": device_account, "auth": "telepy" });
     if let Some(login) = &side.login {
-        body["login"] = json!(login);
+        body.put("login", json!(login));
     }
     if let Ok(pw) = std::env::var("TELEPY_LAN_PASSWORD") {
         if !pw.is_empty() {
-            body["auth"] = json!("password");
-            body["password"] = json!(pw);
+            body.put("auth", json!("password"));
+            body.put("password", json!(pw));
         }
     }
     let res = api.send(Method::POST, &format!("/api/reverse/server/{id}/lan/hosts/{}/files", h["id"]), Some(&body), Some(Duration::from_secs(60)))?;
@@ -4456,9 +4464,9 @@ fn open_lan_files<'a>(api: &'a Api, t: &Value, device_account: &str, side: &targ
             Ok(LanFiles { api, tunnel_id: id, session: s(&v, "session").to_string() })
         }
         Err(e) => {
-            let code = e.downcast_ref::<api::HttpError>().and_then(|h| h.body["code"].as_str().map(str::to_string)).unwrap_or_default();
+            let code = e.downcast_ref::<api::HttpError>().and_then(|h| h.body.at("code").as_str().map(str::to_string)).unwrap_or_default();
             let hint = match code.as_str() {
-                "lan_files_login" if body["auth"] == "telepy" => "\nSet TELEPY_LAN_PASSWORD to log in with a password instead (it's used once and not stored).",
+                "lan_files_login" if body.at("auth") == "telepy" => "\nSet TELEPY_LAN_PASSWORD to log in with a password instead (it's used once and not stored).",
                 "lan_login_required" => "\nWrite the login as <tunnel>/<login>@<host>:<path>.",
                 _ => "",
             };
@@ -4476,7 +4484,7 @@ fn cp(api: &Api, a: &CpArgs) -> Result<()> {
             let (device, lan) = target::split_lan(&tgt);
             let (t, acc) = resolve(&d.tunnels, &device)?;
             let (_, mut user) = account(api, &t, acc.as_deref())?;
-            let id = t["id"].as_i64().unwrap_or_default();
+            let id = t.at("id").as_i64().unwrap_or_default();
             let _lan = match &lan {
                 Some(side) => {
                     let f = open_lan_files(api, &t, &user, side)?;
@@ -4518,7 +4526,7 @@ fn cp(api: &Api, a: &CpArgs) -> Result<()> {
             let (device, lan) = target::split_lan(&tgt);
             let (t, acc) = resolve(&d.tunnels, &device)?;
             let (_, mut user) = account(api, &t, acc.as_deref())?;
-            let id = t["id"].as_i64().unwrap_or_default();
+            let id = t.at("id").as_i64().unwrap_or_default();
             let _lan = match &lan {
                 Some(side) => {
                     let f = open_lan_files(api, &t, &user, side)?;
@@ -4582,8 +4590,8 @@ fn upload_in_parts(api: &Api, id: i64, user: &str, src: &Path, path: &str, name:
             // 指向資料夾的連結也是資料夾（macOS 的 /tmp、/var、/etc 都是連結）：以前把它當成檔名去蓋，伺服器回「is a folder」。
             // A link to a folder is a folder too (macOS's /tmp, /var and /etc are links); it used to be taken for the
             // file's name, and the server answered "is a folder".
-            if v["type"] == "directory" || (v["type"] == "symlink" && v["target_type"] == "directory") {
-                format!("{}/{name}", v["path"].as_str().unwrap_or(remote).trim_end_matches('/'))
+            if v.at("type") == "directory" || (v.at("type") == "symlink" && v.at("target_type") == "directory") {
+                format!("{}/{name}", v.at("path").as_str().unwrap_or(remote).trim_end_matches('/'))
             } else {
                 remote.to_string()
             }
@@ -4594,16 +4602,16 @@ fn upload_in_parts(api: &Api, id: i64, user: &str, src: &Path, path: &str, name:
     let mut file = std::fs::File::open(src).with_context(|| format!("read {}", src.display()))?;
     let size = file.metadata()?.len();
     let upload: String = {
-        use rand::Rng;
+        use rand::seq::SliceRandom;
         let abc = b"abcdefghijklmnopqrstuvwxyz0123456789";
         let mut rng = rand::thread_rng();
-        (0..16).map(|_| abc[rng.gen_range(0..abc.len())] as char).collect()
+        (0..16).filter_map(|_| abc.choose(&mut rng)).map(|b| *b as char).collect()
     };
     let base = format!("/api/sftp/upload-part/{id}/{}", urlencoding::encode(user));
     let mut offset = 0u64;
     let mut attempt = 0u32;
     loop {
-        let len = UPLOAD_PART.min(size - offset);
+        let len = UPLOAD_PART.min(size.saturating_sub(offset));
         let mut buf = vec![0u8; len as usize];
         file.seek(SeekFrom::Start(offset))?;
         file.read_exact(&mut buf).with_context(|| format!("read {}", src.display()))?;
@@ -4616,7 +4624,7 @@ fn upload_in_parts(api: &Api, id: i64, user: &str, src: &Path, path: &str, name:
             .send();
         let status = sent.as_ref().map(|r| r.status().as_u16()).unwrap_or(0);
         if (status == 0 || transient(status)) && attempt < 5 {
-            attempt += 1;
+            attempt = attempt.saturating_add(1);
             std::thread::sleep(Duration::from_secs(1 << attempt.min(4)));
             continue;
         }
@@ -4630,10 +4638,10 @@ fn upload_in_parts(api: &Api, id: i64, user: &str, src: &Path, path: &str, name:
         if status >= 400 {
             clean::value(&mut body);
         }
-        match (status, body["code"].as_str()) {
-            (200, _) if body["done"] == true => return Ok(Some(body["path"].as_str().unwrap_or(&target).to_string())),
-            (200, _) | (409, Some("upload_offset")) if body["received"].is_u64() => {
-                offset = body["received"].as_u64().unwrap_or(offset);
+        match (status, body.at("code").as_str()) {
+            (200, _) if body.at("done") == true => return Ok(Some(body.at("path").as_str().unwrap_or(&target).to_string())),
+            (200, _) | (409, Some("upload_offset")) if body.at("received").is_u64() => {
+                offset = body.at("received").as_u64().unwrap_or(offset);
                 attempt = 0;
             }
             _ => return Err(api::HttpError { status, body }.into()),
@@ -4650,7 +4658,7 @@ fn sessions(api: &Api, a: &SessionsArgs) -> Result<()> {
         return Ok(());
     }
     let v = api.get("/api/sessions")?;
-    let list = v["sessions"].as_array().cloned().unwrap_or_default();
+    let list = v.at("sessions").as_array().cloned().unwrap_or_default();
     if a.json {
         return print_json(&Value::Array(list));
     }
@@ -4697,10 +4705,10 @@ fn recordings(api: &Api, a: RecordingsArgs) -> Result<i32> {
             if let Some(tn) = tunnel {
                 let d = dashboard(api)?;
                 let (t, _) = resolve(&d.tunnels, &tn)?;
-                path = format!("{path}?tunnel_id={}", t["id"]);
+                path = format!("{path}?tunnel_id={}", t.at("id"));
             }
             let v = api.get(&path)?;
-            let list = v["recordings"].as_array().cloned().unwrap_or_default();
+            let list = v.at("recordings").as_array().cloned().unwrap_or_default();
             if as_json {
                 print_json(&Value::Array(list))?;
                 return Ok(0);
@@ -4772,15 +4780,15 @@ fn snippets_for(api: &Api, tunnel: Option<&str>) -> Result<Vec<Value>> {
     if let Some(tn) = tunnel {
         let d = dashboard(api)?;
         let (t, _) = resolve(&d.tunnels, tn)?;
-        path = format!("{path}?tunnel_id={}", t["id"]);
+        path = format!("{path}?tunnel_id={}", t.at("id"));
     }
-    Ok(api.get(&path)?["snippets"].as_array().cloned().unwrap_or_default())
+    Ok(api.get(&path)?.at("snippets").as_array().cloned().unwrap_or_default())
 }
 
 fn run_snippet(api: &Api, a: &RunArgs) -> Result<i32> {
     let d = dashboard(api)?;
     let (t, acc) = resolve(&d.tunnels, a.target.as_deref().unwrap_or(""))?;
-    let list = snippets_for(api, Some(&t["id"].to_string()))?;
+    let list = snippets_for(api, Some(&t.at("id").to_string()))?;
     let snip = list
         .iter()
         .find(|x| s(x, "name") == a.snippet || x["id"].as_i64().map(|i| i.to_string()) == Some(a.snippet.clone()))
@@ -5017,7 +5025,7 @@ fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
                                 }
                             }
                             if let Some(e) = c["expires_at"].as_str() {
-                                let left = table::parse_iso(e).map(|t| (t - now()) / 86_400).unwrap_or(0);
+                                let left = table::parse_iso(e).map(|t| t.saturating_sub(now()) / 86_400).unwrap_or(0);
                                 add(SIGN_IN, passed(left > 0), "expiry", format!("{e} ({left} day(s) left)"));
                             } else if c["never_expires"].as_bool() == Some(true) {
                                 add(SIGN_IN, passed(true), "expiry", "never (only a revoke stops this token)".to_string());
@@ -5563,7 +5571,7 @@ fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
         BrowseAction::Open { target, url } => {
             let d = dashboard(api)?;
             let (t, acct) = resolve(&d.tunnels, &target)?;
-            let body = json!({ "tunnel_id": t["id"], "username": acct, "url": url });
+            let body = json!({ "tunnel_id": t.at("id"), "username": acct, "url": url });
             let v = api.json_timeout(Method::POST, "/api/browser/sessions", Some(&body), Some(Duration::from_secs(90)))?;
             if !as_json {
                 // 終端機上把 id 寫進那句話；接到管線時（`ID=$(telepy browse …)`）照舊單獨印 id。
@@ -5591,11 +5599,11 @@ fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
             let d = dashboard(api)?;
             let (t, acct) = resolve(&d.tunnels, &target)?;
             let query = acct.as_deref().map(|a| format!("?username={}", urlencoding::encode(a))).unwrap_or_default();
-            let v = api.get(&format!("/api/reverse/server/{}/remote-browser/ports{query}", t["id"]))?;
+            let v = api.get(&format!("/api/reverse/server/{}/remote-browser/ports{query}", t.at("id")))?;
             if !as_json {
-                let list = v["ports"].as_array().cloned().unwrap_or_default();
+                let list = v.at("ports").as_array().cloned().unwrap_or_default();
                 if list.is_empty() {
-                    if v["listed"] == false {
+                    if v.at("listed") == false {
                         eprintln!("{} has no tool that lists its ports (ss, netstat, lsof or PowerShell).", name_of(&t));
                     } else {
                         ui::say(ui::Mark::Off, &format!("Nothing on {} listens on localhost or every address.", name_of(&t)));
@@ -5632,7 +5640,7 @@ fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
             if !as_json {
                 eprintln!("{}", page_line(&v));
                 println!("{}", s(&v, "text"));
-                if v["truncated"] == true {
+                if v.at("truncated") == true {
                     eprintln!("(cut at 100,000 characters)");
                 }
                 return Ok(());
@@ -5824,7 +5832,7 @@ fn some_addresses(v: &Value) -> String {
     let all: Vec<&str> = v.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     let shown = all.iter().take(8).copied().collect::<Vec<_>>().join(", ");
     if all.len() > 8 {
-        format!("{shown} +{} more", all.len() - 8)
+        format!("{shown} +{} more", all.len().saturating_sub(8))
     } else {
         shown
     }
@@ -5987,7 +5995,7 @@ fn lan_show_groups(h: &Value) -> Vec<ui::Group> {
     let mut g = ui::Group::new(format!("{}  {name}", s(h, "address")).trim_end());
     let what = lan_what(h);
     if !what.is_empty() {
-        let by = &h["identity"]["by"];
+        let by = h.at("identity").at("by");
         let from = format!("{} {}", s(by, "source"), s(by, "text"));
         let row = g.row("is", what);
         if !from.trim().is_empty() {
@@ -6015,7 +6023,7 @@ fn lan_show_groups(h: &Value) -> Vec<ui::Group> {
     if h["gateway"] == true {
         g.row("role", "the device's default gateway");
     }
-    if h["since_last"]["new"] == true {
+    if h.at("since_last").at("new") == true {
         g.row("last scan", "new");
     }
     let ports = port_changes(&h["since_last"]);
@@ -6073,7 +6081,7 @@ fn lan_show_lines(h: &Value) -> Vec<String> {
     if h["gateway"] == true {
         out.push("  the device's default gateway".into());
     }
-    if h["since_last"]["new"] == true {
+    if h.at("since_last").at("new") == true {
         out.push("  new in the last scan".into());
     }
     let ports = port_changes(&h["since_last"]);
@@ -6107,7 +6115,7 @@ fn lan_show_lines(h: &Value) -> Vec<String> {
     }
     let what = lan_what(h);
     if !what.is_empty() {
-        let by = &h["identity"]["by"];
+        let by = h.at("identity").at("by");
         out.push(format!("  is: {what}  (from {} {})", s(by, "source"), s(by, "text")).trim_end().to_string());
     }
     if !s(h, "vendor").is_empty() {
@@ -6157,22 +6165,22 @@ fn map_blocks(networks: &[String], host_ips: &[u32]) -> Vec<MapBlock> {
     let mut out: Vec<MapBlock> = Vec::new();
     for c in networks {
         let Some((ip, prefix)) = c.split_once('/').and_then(|(ip, p)| Some((ipv4(ip)?, p.parse::<u32>().ok().filter(|p| *p <= 32)?))) else { continue };
-        let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix) };
+        let mask = if prefix == 0 { 0 } else { u32::MAX << 32u32.saturating_sub(prefix) };
         let net = ip & mask;
         let last = net | !mask;
         let edges: Vec<u32> = if prefix <= 30 { vec![net, last] } else { vec![] };
         let mut start = net;
         while start <= last && out.len() < 8 {
             let base = start & 0xffff_ff00;
-            let end = last.min(base + 255);
+            let end = last.min(base.saturating_add(255));
             let label = if prefix >= 24 { c.clone() } else { format!("{}/24", std::net::Ipv4Addr::from(base)) };
             match out.iter_mut().find(|b| b.base == base) {
                 Some(b) => {
-                    b.from = b.from.min(start - base);
-                    b.to = b.to.max(end - base);
-                    b.edges.extend(edges.iter().filter(|e| **e >= base && **e <= base + 255));
+                    b.from = b.from.min(start.saturating_sub(base));
+                    b.to = b.to.max(end.saturating_sub(base));
+                    b.edges.extend(edges.iter().filter(|e| **e >= base && **e <= base.saturating_add(255)));
                 }
-                None => out.push(MapBlock { base, from: start - base, to: end - base, edges: edges.iter().copied().filter(|e| *e >= base && *e <= base + 255).collect(), label }),
+                None => out.push(MapBlock { base, from: start.saturating_sub(base), to: end.saturating_sub(base), edges: edges.iter().copied().filter(|e| *e >= base && *e <= base.saturating_add(255)).collect(), label }),
             }
             match base.checked_add(256) {
                 Some(n) => start = n,
@@ -6206,18 +6214,18 @@ fn lan_map_lines(networks: &[String], hosts: &[Value], device_ips: &[String], pa
     }
     for b in &blocks {
         let mut rows = Vec::new();
-        let (mut used, mut free) = (0, 0);
+        let (mut used, mut free) = (0i32, 0i32);
         for row in 0..16u32 {
-            let mut line = format!("{:>5} ", format!(".{}", row * 16));
+            let mut line = format!("{:>5} ", format!(".{}", row.saturating_mul(16)));
             for col in 0..16u32 {
-                let i = row * 16 + col;
-                let ip = b.base + i;
+                let i = row.saturating_mul(16).saturating_add(col);
+                let ip = b.base.saturating_add(i);
                 let mark = if i < b.from || i > b.to {
                     ' '
                 } else if device.contains(&ip) {
                     'D'
                 } else if let Some((_, h)) = host_at.iter().find(|(a, _)| *a == ip) {
-                    used += 1;
+                    used = used.saturating_add(1);
                     if h["gateway"] == true {
                         'G'
                     } else if h["missing"] == true {
@@ -6228,7 +6236,7 @@ fn lan_map_lines(networks: &[String], hosts: &[Value], device_ips: &[String], pa
                 } else if b.edges.contains(&ip) {
                     '-'
                 } else {
-                    free += 1;
+                    free = free.saturating_add(1);
                     '.'
                 };
                 line.push_str(&paint(mark));
@@ -6250,8 +6258,8 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
     match a.action {
         LanAction::Ls { tunnel, json: as_json } => {
             let t = tunnel_of(&tunnel)?;
-            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t["id"]))?;
-            let hosts = v["hosts"].as_array().cloned().unwrap_or_default();
+            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
             if as_json {
                 return print_json(&Value::Array(hosts));
             }
@@ -6261,26 +6269,26 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
             }
             // 表格上面的兩行背景資訊：給人看時淡色、照寬度折行。/ The two lines of background above the table: dim and wrapped for people.
             let quiet = if ui::human_err() { color::DIM } else { color::PLAIN };
-            if let Some(line) = lan_meta_line(&v["lan"], local_offset()) {
+            if let Some(line) = lan_meta_line(v.at("lan"), local_offset()) {
                 ui::tell(quiet, &line);
             }
-            if let Some(line) = lan_schedule_line(&v["schedule"], local_offset()) {
+            if let Some(line) = lan_schedule_line(v.at("schedule"), local_offset()) {
                 ui::tell(quiet, &line);
             }
             print_hosts(&hosts);
         }
         LanAction::Scan { tunnel, subnets, ports, no_identify, account, json: as_json } => {
             let t = tunnel_of(&tunnel)?;
-            let id = t["id"].as_i64().unwrap_or_default();
+            let id = t.at("id").as_i64().unwrap_or_default();
             let mut body = json!({ "identify": !no_identify });
             if !subnets.is_empty() {
-                body["subnets"] = json!(subnets);
+                body.put("subnets", json!(subnets));
             }
             if !ports.is_empty() {
-                body["ports"] = json!(ports);
+                body.put("ports", json!(ports));
             }
             if let Some(a) = &account {
-                body["username"] = json!(a);
+                body.put("username", json!(a));
             }
             api.json(Method::POST, &format!("/api/reverse/server/{id}/lan/scan"), Some(&body))?;
             let st = wait_lan(api, id, as_json)?;
@@ -6288,25 +6296,25 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
                 bail!("The scan failed: {}", s(&st, "error"));
             }
             let v = api.get(&format!("/api/reverse/server/{id}/lan/hosts"))?;
-            let hosts = v["hosts"].as_array().cloned().unwrap_or_default();
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
             if as_json {
-                return print_json(&json!({ "scan": st, "hosts": hosts, "lan": v["lan"] }));
+                return print_json(&json!({ "scan": st, "hosts": hosts, "lan": v.at("lan") }));
             }
             print_hosts(&hosts);
-            if let Some(line) = lan_changes_line(&st["changes"]) {
+            if let Some(line) = lan_changes_line(st.at("changes")) {
                 ui::tell(color::PLAIN, &line);
             }
         }
         LanAction::Check { tunnel, host, ports, json: as_json } => {
             let t = tunnel_of(&tunnel)?;
-            let id = t["id"].as_i64().unwrap_or_default();
+            let id = t.at("id").as_i64().unwrap_or_default();
             let v = api.get(&format!("/api/reverse/server/{id}/lan/hosts"))?;
-            let hosts = v["hosts"].as_array().cloned().unwrap_or_default();
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
             let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
             let hid = h["id"].as_i64().unwrap_or_default();
             let mut body = json!({});
             if !ports.is_empty() {
-                body["ports"] = json!(ports);
+                body.put("ports", json!(ports));
             }
             api.json(Method::POST, &format!("/api/reverse/server/{id}/lan/hosts/{hid}/check"), Some(&body))?;
             let st = wait_lan(api, id, as_json)?;
@@ -6314,24 +6322,24 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
                 bail!("The check failed: {}", s(&st, "error"));
             }
             let v = api.get(&format!("/api/reverse/server/{id}/lan/hosts"))?;
-            let now = v["hosts"].as_array().and_then(|a| a.iter().find(|x| x["id"].as_i64() == Some(hid)).cloned()).unwrap_or(Value::Null);
+            let now = v.at("hosts").as_array().and_then(|a| a.iter().find(|x| x.at("id").as_i64() == Some(hid)).cloned()).unwrap_or(Value::Null);
             if as_json {
                 return print_json(&json!({ "scan": st, "host": now }));
             }
-            let answered = st["hosts_found"].as_u64().unwrap_or(0) > 0;
-            let ports = now["open_ports"].as_array().map(|p| p.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+            let answered = st.at("hosts_found").as_u64().unwrap_or(0) > 0;
+            let ports = now.at("open_ports").as_array().map(|p| p.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
             if answered {
                 ui::say_out(ui::Mark::Ok, &format!("{} answered: ports {}.", s(&now, "address"), if ports.is_empty() { "-" } else { &ports }));
             } else {
                 ui::say_out(ui::Mark::Off, &format!("{} didn't answer on any of the ports tried.", s(h, "address")));
             }
-            if let Some(line) = lan_changes_line(&st["changes"]).filter(|_| answered) {
+            if let Some(line) = lan_changes_line(st.at("changes")).filter(|_| answered) {
                 ui::tell(color::PLAIN, &line);
             }
         }
         LanAction::Schedule { tunnel, every, subnets, ports, no_identify, account, json: as_json } => {
             let t = tunnel_of(&tunnel)?;
-            let id = t["id"].as_i64().unwrap_or_default();
+            let id = t.at("id").as_i64().unwrap_or_default();
             let path = format!("/api/reverse/server/{id}/lan/schedule");
             let shown = match every.as_deref().map(parse_every).transpose()? {
                 None => api.get(&path)?,
@@ -6343,13 +6351,13 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
                 Some(secs) => {
                     let mut body = json!({ "every_secs": secs, "identify": !no_identify });
                     if !subnets.is_empty() {
-                        body["subnets"] = json!(subnets);
+                        body.put("subnets", json!(subnets));
                     }
                     if !ports.is_empty() {
-                        body["ports"] = json!(ports);
+                        body.put("ports", json!(ports));
                     }
                     if let Some(a) = &account {
-                        body["username"] = json!(a);
+                        body.put("username", json!(a));
                     }
                     api.json(Method::PUT, &path, Some(&body))?
                 }
@@ -6365,10 +6373,10 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
         }
         LanAction::Map { tunnel } => {
             let t = tunnel_of(&tunnel)?;
-            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t["id"]))?;
-            let hosts = v["hosts"].as_array().cloned().unwrap_or_default();
-            let networks: Vec<String> = v["lan"]["networks"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
-            let device: Vec<String> = t["endpoint"]["lan"].as_array().into_iter().flatten().filter_map(|a| a["ip"].as_str()).map(str::to_string).collect();
+            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
+            let networks: Vec<String> = v.at("lan").at("networks").as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+            let device: Vec<String> = t.at("endpoint").at("lan").as_array().into_iter().flatten().filter_map(|a| a.at("ip").as_str()).map(str::to_string).collect();
             let paint = |c: char| {
                 let style = match c {
                     'G' => color::BOLD,
@@ -6382,7 +6390,7 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
             let lines = lan_map_lines(&networks, &hosts, &device, &paint);
             for (i, line) in lines.iter().enumerate() {
                 // 最後一行是圖例：給人看時淡色，放不下就在兩個項目之間折。/ The last line is the legend: dim for people, and broken between two items when it does not fit.
-                if ui::human() && i + 1 == lines.len() {
+                if ui::human() && i.saturating_add(1) == lines.len() {
                     for l in ui::wrap_items(&line.split("  ").collect::<Vec<_>>(), "  ", ui::prose_width(color::Stream::Out)) {
                         println!("{}", color::out(color::DIM, &l));
                     }
@@ -6393,77 +6401,77 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
         }
         LanAction::Wake { tunnel, host, account } => {
             let t = tunnel_of(&tunnel)?;
-            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t["id"]))?;
-            let hosts = v["hosts"].as_array().cloned().unwrap_or_default();
+            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
             let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
             let mut body = json!({});
             if let Some(a) = &account {
-                body["username"] = json!(a);
+                body.put("username", json!(a));
             }
-            let r = api.json(Method::POST, &format!("/api/reverse/server/{}/lan/hosts/{}/wake", t["id"], h["id"]), Some(&body))?;
+            let r = api.json(Method::POST, &format!("/api/reverse/server/{}/lan/hosts/{}/wake", t.at("id"), h.at("id")), Some(&body))?;
             let to = if s(&r, "broadcast").is_empty() { String::new() } else { format!(" to {}", s(&r, "broadcast")) };
             ui::say_out(ui::Mark::Ok, &format!("Sent a wake-up packet for {} ({}){to} with {}.", s(h, "address"), s(&r, "mac"), s(&r, "tool")));
             ui::hint(&format!("It usually takes 10–60 s to start. Then: telepy lan check {} {}", name_of(&t), s(h, "address")));
         }
         LanAction::Os { tunnel, host, smb_port, account, json: as_json } => {
             let t = tunnel_of(&tunnel)?;
-            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t["id"]))?;
-            let hosts = v["hosts"].as_array().cloned().unwrap_or_default();
+            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
             let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
             let mut body = json!({});
             if let Some(a) = &account {
-                body["username"] = json!(a);
+                body.put("username", json!(a));
             }
             if let Some(p) = smb_port {
-                body["smb_port"] = json!(p);
+                body.put("smb_port", json!(p));
             }
             eprintln!("{}", color::err(color::DIM, &format!("Asking {} through {}…", s(h, "address"), name_of(&t))));
-            let r = api.json_timeout(Method::POST, &format!("/api/reverse/server/{}/lan/hosts/{}/os", t["id"], h["id"]), Some(&body), Some(Duration::from_secs(150)))?;
+            let r = api.json_timeout(Method::POST, &format!("/api/reverse/server/{}/lan/hosts/{}/os", t.at("id"), h.at("id")), Some(&body), Some(Duration::from_secs(150)))?;
             if as_json {
-                return print_json(&r["os_check"]);
+                return print_json(r.at("os_check"));
             }
             if ui::human() {
-                print!("{}", os_human(&r["os_check"], ui::prose_width(color::Stream::Out), color::enabled(color::Stream::Out)));
+                print!("{}", os_human(r.at("os_check"), ui::prose_width(color::Stream::Out), color::enabled(color::Stream::Out)));
             } else {
-                for line in os_lines(&r["os_check"]) {
+                for line in os_lines(r.at("os_check")) {
                     println!("{line}");
                 }
             }
         }
         LanAction::Edit { tunnel, host, label, user, port, labels, note } => {
             let t = tunnel_of(&tunnel)?;
-            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t["id"]))?;
-            let hosts = v["hosts"].as_array().cloned().unwrap_or_default();
+            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
             let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
             let mut body = json!({});
             if let Some(x) = label {
-                body["label"] = json!(x);
+                body.put("label", json!(x));
             }
             if let Some(x) = user {
-                body["username"] = json!(x);
+                body.put("username", json!(x));
             }
             if let Some(x) = port {
-                body["ssh_port"] = json!(x);
+                body.put("ssh_port", json!(x));
             }
             if let Some(x) = labels {
-                body["labels"] = json!(x.split(',').map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>());
+                body.put("labels", json!(x.split(',').map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>()));
             }
             if let Some(x) = note {
-                body["notes"] = json!(x);
+                body.put("notes", json!(x));
             }
             if body.as_object().is_some_and(|o| o.is_empty()) {
                 bail!("Nothing to change: give --label, --user, --port, --labels or --note.");
             }
-            let r = api.json(Method::PATCH, &format!("/api/reverse/server/{}/lan/hosts/{}", t["id"], h["id"]), Some(&body))?;
+            let r = api.json(Method::PATCH, &format!("/api/reverse/server/{}/lan/hosts/{}", t.at("id"), h.at("id")), Some(&body))?;
             print_lan_host(&r);
         }
         LanAction::Watch { tunnel, host, off } => {
             let t = tunnel_of(&tunnel)?;
-            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t["id"]))?;
-            let hosts = v["hosts"].as_array().cloned().unwrap_or_default();
+            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
             let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
             let method = if off { Method::DELETE } else { Method::PUT };
-            api.json(method, &format!("/api/reverse/server/{}/lan/hosts/{}/watch", t["id"], h["id"]), None)?;
+            api.json(method, &format!("/api/reverse/server/{}/lan/hosts/{}/watch", t.at("id"), h.at("id")), None)?;
             if off {
                 ui::say(ui::Mark::Ok, &format!("No longer watching {}.", s(h, "address")));
             } else {
@@ -6472,8 +6480,8 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
         }
         LanAction::Show { tunnel, host, json: as_json } => {
             let t = tunnel_of(&tunnel)?;
-            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t["id"]))?;
-            let hosts = v["hosts"].as_array().cloned().unwrap_or_default();
+            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
             let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
             if as_json {
                 return print_json(h);
@@ -6483,22 +6491,22 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
         LanAction::Add { tunnel, address, label, user, port } => {
             let t = tunnel_of(&tunnel)?;
             let body = json!({ "address": address, "label": label, "username": user, "ssh_port": port });
-            let h = api.json(Method::POST, &format!("/api/reverse/server/{}/lan/hosts", t["id"]), Some(&body))?;
+            let h = api.json(Method::POST, &format!("/api/reverse/server/{}/lan/hosts", t.at("id")), Some(&body))?;
             // 終端機上把 id 寫進那句話；接到管線時（`ID=$(telepy lan add …)`）照舊單獨印 id。
             // On a terminal the id is part of the sentence; into a pipe (`ID=$(telepy lan add …)`) it is printed alone, as before.
             if ui::human() {
-                ui::say(ui::Mark::Ok, &format!("Added {} behind {} (host {}).", s(&h, "address"), name_of(&t), h["id"]));
+                ui::say(ui::Mark::Ok, &format!("Added {} behind {} (host {}).", s(&h, "address"), name_of(&t), h.at("id")));
             } else {
-                println!("{}", h["id"]);
+                println!("{}", h.at("id"));
                 ui::say(ui::Mark::Ok, &format!("Added {} behind {}.", s(&h, "address"), name_of(&t)));
             }
         }
         LanAction::Rm { tunnel, host } => {
             let t = tunnel_of(&tunnel)?;
-            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t["id"]))?;
-            let hosts = v["hosts"].as_array().cloned().unwrap_or_default();
+            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
             let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
-            api.json(Method::DELETE, &format!("/api/reverse/server/{}/lan/hosts/{}", t["id"], h["id"]), None)?;
+            api.json(Method::DELETE, &format!("/api/reverse/server/{}/lan/hosts/{}", t.at("id"), h.at("id")), None)?;
             ui::say(ui::Mark::Ok, &format!("Removed {} from {}.", s(h, "address"), name_of(&t)));
         }
     }
@@ -6525,7 +6533,7 @@ fn api_cmd(api: &Api, a: ApiArgs) -> Result<()> {
             }
             let (n, off) = (now(), local_offset());
             let rows: Vec<Vec<String>> = list.iter().map(|t| activity::token_row(t, n, off)).collect();
-            print_table(activity::TOKEN_HEADERS, &rows, |col, text| match (activity::TOKEN_HEADERS[col], text) {
+            print_table(activity::TOKEN_HEADERS, &rows, |col, text| match (activity::TOKEN_HEADERS.get(col).copied().unwrap_or_default(), text) {
                 ("STATE", "active") => color::GOOD,
                 ("STATE", _) => color::DIM,
                 ("ERRORS 7D", n) if n != "0" => color::WARN,
@@ -6540,7 +6548,7 @@ fn api_cmd(api: &Api, a: ApiArgs) -> Result<()> {
 /// 管理員才能看全站：把 403 admin_only 說清楚。/ Say plainly that the admin view needs an admin.
 fn admin_only(e: anyhow::Error) -> anyhow::Error {
     match e.downcast_ref::<api::HttpError>() {
-        Some(h) if h.status == 403 && h.body["code"] == "admin_only" => anyhow!("Only admins can see other people's API activity. Leave out --all / --user to see your own."),
+        Some(h) if h.status == 403 && h.body.at("code") == "admin_only" => anyhow!("Only admins can see other people's API activity. Leave out --all / --user to see your own."),
         _ => e,
     }
 }
@@ -6551,9 +6559,9 @@ fn fetch_calls(api: &Api, f: &activity::Filters, limit: usize, since: Option<i64
     let mut out: Vec<Value> = Vec::new();
     let mut before: Option<i64> = None;
     loop {
-        let want = (limit - out.len()).clamp(1, activity::PAGE_MAX);
+        let want = limit.saturating_sub(out.len()).clamp(1, activity::PAGE_MAX);
         let v = api.get(&activity::query(f, want, before)).map_err(admin_only)?;
-        let rows = v["calls"].as_array().cloned().unwrap_or_default();
+        let rows = v.at("calls").as_array().cloned().unwrap_or_default();
         for r in &rows {
             if since.is_some_and(|s| activity::call_time(r).is_some_and(|t| t < s)) {
                 return Ok(out);
@@ -6567,7 +6575,7 @@ fn fetch_calls(api: &Api, f: &activity::Filters, limit: usize, since: Option<i64
             }
         }
         match rows.last().and_then(|r| r["id"].as_i64()) {
-            Some(last) if v["has_more"].as_bool() == Some(true) => before = Some(last),
+            Some(last) if v.at("has_more").as_bool() == Some(true) => before = Some(last),
             _ => return Ok(out),
         }
     }
@@ -6597,7 +6605,7 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
         let cells: Vec<Vec<String>> = rows.iter().map(|c| activity::row(c, off, show_user)).collect();
         let headers = activity::headers(show_user);
         // 很多列的清單：視窗窄時先不印位址、花了多久、哪個 token，路由才看得完整。/ A list with many rows: a narrow window goes without the address, the duration and the token first, so the route stays readable.
-        print_table_sparing(&headers, &cells, &["IP", "DURATION", "TOKEN"], |col, text| if headers[col] == "STATUS" { color::status_code(text) } else { color::PLAIN });
+        print_table_sparing(&headers, &cells, &["IP", "DURATION", "TOKEN"], |col, text| if headers.get(col).is_some_and(|h| *h == "STATUS") { color::status_code(text) } else { color::PLAIN });
         return Ok(());
     }
     // --follow：先印最近的（舊的在上，像 tail），再每 2 秒印新的；自己的輪詢不印。
@@ -6632,7 +6640,7 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
                 continue;
             }
         };
-        let fresh: Vec<Value> = page["calls"].as_array().cloned().unwrap_or_default().into_iter().filter(|c| c["id"].as_i64().is_some_and(|i| i > last_id)).collect();
+        let fresh: Vec<Value> = page.at("calls").as_array().cloned().unwrap_or_default().into_iter().filter(|c| c.at("id").as_i64().is_some_and(|i| i > last_id)).collect();
         if let Some(max) = fresh.iter().filter_map(|c| c["id"].as_i64()).max() {
             last_id = max;
         }

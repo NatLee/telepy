@@ -8,6 +8,7 @@
 //! (`{targets?}`) brings platforms to the latest release (none given = every platform). Updates write an audit event
 //! and tell the other admins and the site-wide webhooks (`carriers::announce`).
 
+use crate::util::JsonAt;
 use axum::extract::State;
 use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
@@ -41,7 +42,7 @@ fn busy() -> ApiError {
 async fn view(state: &AppState) -> ApiResult<Value> {
     let mut v = state.carriers.view();
     let auto = crate::db::settings::get_solo(&state.db).await?.carrier_auto_update;
-    v["auto_update"] = json!(auto);
+    v.put("auto_update", json!(auto));
     Ok(v)
 }
 

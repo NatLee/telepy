@@ -171,8 +171,10 @@ pub fn choose_username(allowed: &[UsernameWithCreator], default_id: Option<i64>,
         Some(u) => Err(format!("Username '{u}' is not allowed on '{tunnel_name}'. Allowed: {}", names.join(", "))),
         None => match default_id.and_then(|d| allowed.iter().find(|u| u.id == d)) {
             Some(u) => Ok(u.username.clone()),
-            None if names.len() == 1 => Ok(names[0].to_string()),
-            None => Err(format!("Pick a username for '{tunnel_name}': {}", names.join(", "))),
+            None => match names.as_slice() {
+                [only] => Ok(only.to_string()),
+                _ => Err(format!("Pick a username for '{tunnel_name}': {}", names.join(", "))),
+            },
         },
     }
 }

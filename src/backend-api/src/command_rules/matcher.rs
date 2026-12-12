@@ -500,31 +500,30 @@ fn lex(line: &str) -> Vec<Token> {
         }};
     }
 
-    while i < chars.len() {
-        let c = chars[i];
+    while let Some(&c) = chars.get(i) {
         if in_single {
             if c == '\'' {
                 in_single = false;
             } else {
                 word.get_or_insert_with(String::new).push(c);
             }
-            i += 1;
+            i = i.saturating_add(1);
             continue;
         }
         if in_double {
             match c {
                 '"' => in_double = false,
-                '\\' if i + 1 < chars.len() && matches!(chars[i + 1], '$' | '`' | '"' | '\\' | '\n') => {
-                    if chars[i + 1] != '\n' {
-                        word.get_or_insert_with(String::new).push(chars[i + 1]);
+                '\\' if matches!(chars.get(i.saturating_add(1)), Some('$' | '`' | '"' | '\\' | '\n')) => {
+                    if let Some(&next) = chars.get(i.saturating_add(1)).filter(|c| **c != '\n') {
+                        word.get_or_insert_with(String::new).push(next);
                     }
-                    i += 1;
+                    i = i.saturating_add(1);
                 }
-                '$' if chars.get(i + 1) == Some(&'(') => {
+                '$' if chars.get(i.saturating_add(1)) == Some(&'(') => {
                     brk!();
                     stack.push((Nest::Paren, true));
                     in_double = false;
-                    i += 1;
+                    i = i.saturating_add(1);
                 }
                 '`' => {
                     brk!();
@@ -533,7 +532,7 @@ fn lex(line: &str) -> Vec<Token> {
                 }
                 _ => word.get_or_insert_with(String::new).push(c),
             }
-            i += 1;
+            i = i.saturating_add(1);
             continue;
         }
         match c {
@@ -546,41 +545,41 @@ fn lex(line: &str) -> Vec<Token> {
                 word.get_or_insert_with(String::new);
             }
             '\\' => {
-                if let Some(&n) = chars.get(i + 1) {
+                if let Some(&n) = chars.get(i.saturating_add(1)) {
                     if n != '\n' {
                         word.get_or_insert_with(String::new).push(n);
                     }
-                    i += 1;
+                    i = i.saturating_add(1);
                 }
             }
             ' ' | '\t' => end_word!(),
             '\n' | '\r' | ';' => brk!(),
             '|' => {
                 brk!();
-                if matches!(chars.get(i + 1), Some('|') | Some('&')) {
-                    i += 1;
+                if matches!(chars.get(i.saturating_add(1)), Some('|') | Some('&')) {
+                    i = i.saturating_add(1);
                 }
             }
             '&' => {
-                if chars.get(i + 1) == Some(&'>') {
+                if chars.get(i.saturating_add(1)) == Some(&'>') {
                     // `&>file` / `&>>file`：重新導向。/ A redirection.
                     end_word!();
-                    i += 1;
-                    if chars.get(i + 1) == Some(&'>') {
-                        i += 1;
+                    i = i.saturating_add(1);
+                    if chars.get(i.saturating_add(1)) == Some(&'>') {
+                        i = i.saturating_add(1);
                     }
                     skip_next_word = true;
                 } else {
                     brk!();
-                    if chars.get(i + 1) == Some(&'&') {
-                        i += 1;
+                    if chars.get(i.saturating_add(1)) == Some(&'&') {
+                        i = i.saturating_add(1);
                     }
                 }
             }
-            '$' if chars.get(i + 1) == Some(&'(') => {
+            '$' if chars.get(i.saturating_add(1)) == Some(&'(') => {
                 brk!();
                 stack.push((Nest::Paren, false));
-                i += 1;
+                i = i.saturating_add(1);
             }
             '(' => {
                 brk!();
@@ -589,7 +588,7 @@ fn lex(line: &str) -> Vec<Token> {
             ')' => {
                 brk!();
                 if let Some(pos) = stack.iter().rposition(|(k, _)| *k == Nest::Paren) {
-                    let (_, dq) = stack[pos];
+                    let dq = stack.get(pos).is_some_and(|(_, dq)| *dq);
                     stack.truncate(pos);
                     in_double = dq;
                 }
@@ -610,16 +609,16 @@ fn lex(line: &str) -> Vec<Token> {
                     word = None;
                 }
                 end_word!();
-                while matches!(chars.get(i + 1), Some('>') | Some('<') | Some('|')) {
-                    i += 1;
+                while matches!(chars.get(i.saturating_add(1)), Some('>') | Some('<') | Some('|')) {
+                    i = i.saturating_add(1);
                 }
-                if chars.get(i + 1) == Some(&'&') {
+                if chars.get(i.saturating_add(1)) == Some(&'&') {
                     // `>&2` / `<&-`：複製描述元，沒有檔名。/ Descriptor duplication, no file name.
-                    i += 1;
-                    while chars.get(i + 1).is_some_and(|d| d.is_ascii_digit() || *d == '-') {
-                        i += 1;
+                    i = i.saturating_add(1);
+                    while chars.get(i.saturating_add(1)).is_some_and(|d| d.is_ascii_digit() || *d == '-') {
+                        i = i.saturating_add(1);
                     }
-                } else if chars.get(i + 1) == Some(&'(') {
+                } else if chars.get(i.saturating_add(1)) == Some(&'(') {
                     // `<(cmd)` / `>(cmd)`：行程替換。/ Process substitution.
                 } else {
                     skip_next_word = true;
@@ -627,7 +626,7 @@ fn lex(line: &str) -> Vec<Token> {
             }
             _ => word.get_or_insert_with(String::new).push(c),
         }
-        i += 1;
+        i = i.saturating_add(1);
     }
     end_word!();
     out
@@ -713,18 +712,17 @@ pub fn commands(line: &str) -> Vec<SimpleCommand> {
 /// Skip options (`with_arg` options take the next word); returns the index of the first operand.
 fn skip_options(args: &[String], with_arg: &[&str]) -> usize {
     let mut i = 0;
-    while i < args.len() {
-        let a = args[i].as_str();
+    while let Some(a) = args.get(i).map(String::as_str) {
         if a == "--" {
-            return i + 1;
+            return i.saturating_add(1);
         }
         if !a.starts_with('-') || a == "-" {
             return i;
         }
         if with_arg.contains(&a) {
-            i += 2;
+            i = i.saturating_add(2);
         } else {
-            i += 1;
+            i = i.saturating_add(1);
         }
     }
     i
@@ -735,13 +733,11 @@ fn expand(words: &[String], depth: usize, out: &mut Vec<SimpleCommand>) {
         return;
     }
     let mut start = 0;
-    while start < words.len() && (words[start].is_empty() || is_assignment(&words[start]) || KEYWORDS.contains(&words[start].as_str())) {
-        start += 1;
+    while words.get(start).is_some_and(|w| w.is_empty() || is_assignment(w) || KEYWORDS.contains(&w.as_str())) {
+        start = start.saturating_add(1);
     }
-    let words = &words[start..];
-    let Some(first) = words.first() else { return };
+    let Some((first, args)) = words.get(start..).and_then(<[String]>::split_first) else { return };
     let program = program_name(first);
-    let args = &words[1..];
     out.push(SimpleCommand { program: program.clone(), args: args.to_vec() });
 
     let inner: Option<usize> = match program.as_str() {
@@ -765,14 +761,14 @@ fn expand(words: &[String], depth: usize, out: &mut Vec<SimpleCommand>) {
             let mut i = skip_options(args, &["-u", "-C", "-S", "--unset", "--chdir", "--split-string"]);
             // `env -S "cmd args"`：字串本身是指令。/ `env -S` takes the command as one string.
             if let Some(pos) = args.iter().position(|a| a == "-S" || a == "--split-string") {
-                if let Some(s) = args.get(pos + 1) {
+                if let Some(s) = args.get(pos.saturating_add(1)) {
                     for words in split_commands(s) {
-                        expand(&words, depth + 1, out);
+                        expand(&words, depth.saturating_add(1), out);
                     }
                 }
             }
-            while i < args.len() && is_assignment(&args[i]) {
-                i += 1;
+            while args.get(i).is_some_and(|a| is_assignment(a)) {
+                i = i.saturating_add(1);
             }
             Some(i)
         }
@@ -780,21 +776,20 @@ fn expand(words: &[String], depth: usize, out: &mut Vec<SimpleCommand>) {
             // `-c STRING`（`-lc`、`-ec` 也算）、`--command=STRING`：字串裡面是指令。/ The `-c` string is a command line.
             let mut script: Option<&str> = None;
             let mut i = 0;
-            while i < args.len() {
-                let a = args[i].as_str();
+            while let Some(a) = args.get(i).map(String::as_str) {
                 if let Some(s) = a.strip_prefix("--command=") {
                     script = Some(s);
                     break;
                 }
                 if a == "--command" || (a.starts_with('-') && !a.starts_with("--") && a.contains('c')) {
-                    script = args.get(i + 1).map(String::as_str);
+                    script = args.get(i.saturating_add(1)).map(String::as_str);
                     break;
                 }
-                i += 1;
+                i = i.saturating_add(1);
             }
             if let Some(s) = script {
                 for words in split_commands(s) {
-                    expand(&words, depth + 1, out);
+                    expand(&words, depth.saturating_add(1), out);
                 }
             }
             None
@@ -802,16 +797,14 @@ fn expand(words: &[String], depth: usize, out: &mut Vec<SimpleCommand>) {
         "eval" => {
             let joined = args.join(" ");
             for words in split_commands(&joined) {
-                expand(&words, depth + 1, out);
+                expand(&words, depth.saturating_add(1), out);
             }
             None
         }
         _ => None,
     };
-    if let Some(i) = inner {
-        if i < args.len() {
-            expand(&args[i..], depth + 1, out);
-        }
+    if let Some(rest) = inner.and_then(|i| args.get(i..)).filter(|rest| !rest.is_empty()) {
+        expand(rest, depth.saturating_add(1), out);
     }
 }
 
@@ -829,24 +822,27 @@ fn glob(pattern: &str, text: &str, fold: bool) -> bool {
     }
     let (mut pi, mut ti) = (0, 0);
     let (mut star, mut mark) = (None, 0);
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some(pi);
-            mark = ti;
-            pi += 1;
-        } else if let Some(s) = star {
-            pi = s + 1;
-            mark += 1;
-            ti = mark;
-        } else {
-            return false;
+    while let Some(&have) = t.get(ti) {
+        match (p.get(pi), star) {
+            (Some(&want), _) if want == '?' || want == have => {
+                pi = pi.saturating_add(1);
+                ti = ti.saturating_add(1);
+            }
+            (Some('*'), _) => {
+                star = Some(pi);
+                mark = ti;
+                pi = pi.saturating_add(1);
+            }
+            (_, Some(s)) => {
+                pi = s.saturating_add(1);
+                mark = mark.saturating_add(1);
+                ti = mark;
+            }
+            (_, None) => return false,
         }
     }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
+    while p.get(pi) == Some(&'*') {
+        pi = pi.saturating_add(1);
     }
     pi == p.len()
 }

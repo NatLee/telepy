@@ -8,6 +8,7 @@
 //! points while the browser client counts UTF-16 units; the relay parses with the sender's unit and re-encodes
 //! for the receiver only when an instruction contains astral characters.
 
+use crate::util::TimeMath;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -38,7 +39,7 @@ fn str_units(s: &str, unit: Unit) -> usize {
 
 /// 編碼一個指令（第一個元素是 opcode）。/ Encode one instruction (first element = opcode).
 pub fn encode(elements: &[&str], unit: Unit) -> String {
-    let mut out = String::with_capacity(elements.iter().map(|e| e.len() + 12).sum());
+    let mut out = String::with_capacity(elements.iter().map(|e| e.len().saturating_add(12)).sum());
     for (i, e) in elements.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -134,34 +135,28 @@ impl Parser {
         let mut astral = false;
         loop {
             let digits_start = pos;
-            while pos < b.len() && b[pos].is_ascii_digit() {
-                pos += 1;
+            while b.get(pos).is_some_and(u8::is_ascii_digit) {
+                pos = pos.saturating_add(1);
             }
-            if pos == b.len() {
-                return self.incomplete();
-            }
-            if pos == digits_start || b[pos] != b'.' {
+            let Some(&after_digits) = b.get(pos) else { return self.incomplete() };
+            if pos == digits_start || after_digits != b'.' {
                 return Err(ParseError::Malformed);
             }
-            if pos - digits_start > 9 {
+            if pos.saturating_sub(digits_start) > 9 {
                 return Err(ParseError::TooLong);
             }
-            let len: usize = std::str::from_utf8(&b[digits_start..pos]).ok().and_then(|s| s.parse().ok()).ok_or(ParseError::Malformed)?;
+            let len: usize = b.get(digits_start..pos).and_then(|digits| std::str::from_utf8(digits).ok()).and_then(|s| s.parse().ok()).ok_or(ParseError::Malformed)?;
             if len > MAX_ELEMENT {
                 return Err(ParseError::TooLong);
             }
-            pos += 1;
+            pos = pos.saturating_add(1);
             let value_start = pos;
             let mut remaining = len;
             while remaining > 0 {
-                if pos >= b.len() {
-                    return self.incomplete();
-                }
-                let w = utf8_width(b[pos]).ok_or(ParseError::Malformed)?;
-                if pos + w > b.len() {
-                    return self.incomplete();
-                }
-                if b[pos + 1..pos + w].iter().any(|c| c & 0xC0 != 0x80) {
+                let Some(&lead) = b.get(pos) else { return self.incomplete() };
+                let w = utf8_width(lead).ok_or(ParseError::Malformed)?;
+                let Some(continuation) = b.get(pos.saturating_add(1)..pos.saturating_add(w)) else { return self.incomplete() };
+                if continuation.iter().any(|c| c & 0xC0 != 0x80) {
                     return Err(ParseError::Malformed);
                 }
                 let units = if w == 4 {
@@ -176,17 +171,15 @@ impl Parser {
                 if units > remaining {
                     return Err(ParseError::Malformed);
                 }
-                remaining -= units;
-                pos += w;
+                remaining = remaining.saturating_sub(units);
+                pos = pos.saturating_add(w);
             }
             bounds.push((value_start, pos));
-            if pos >= b.len() {
-                return self.incomplete();
-            }
-            match b[pos] {
-                b',' => pos += 1,
+            let Some(&separator) = b.get(pos) else { return self.incomplete() };
+            match separator {
+                b',' => pos = pos.saturating_add(1),
                 b';' => {
-                    pos += 1;
+                    pos = pos.saturating_add(1);
                     break;
                 }
                 _ => return Err(ParseError::Malformed),
@@ -273,7 +266,7 @@ impl Guacd {
     }
 
     pub async fn read(&mut self, timeout: Duration) -> Result<Instruction, HandshakeError> {
-        let deadline = tokio::time::Instant::now() + timeout;
+        let deadline = tokio::time::Instant::now().plus(timeout);
         let mut buf = [0u8; 8192];
         loop {
             match self.parser.next_instruction() {
@@ -285,7 +278,7 @@ impl Guacd {
             if n == 0 {
                 return Err(HandshakeError::Closed);
             }
-            self.parser.push(&buf[..n]);
+            self.parser.push(buf.get(..n).unwrap_or_default());
         }
     }
 
@@ -295,7 +288,7 @@ impl Guacd {
     /// Full handshake; returns guacd's connection id. `params` is looked up by the argument names guacd asks for;
     /// `audio` lists the audio formats the browser plays (empty = no sound).
     pub async fn handshake(&mut self, protocol: &str, size: Size, audio: &[&str], params: &HashMap<String, String>, timeout: Duration) -> Result<String, HandshakeError> {
-        let deadline = tokio::time::Instant::now() + timeout;
+        let deadline = tokio::time::Instant::now().plus(timeout);
         let left = |deadline: tokio::time::Instant| deadline.saturating_duration_since(tokio::time::Instant::now());
         self.send(&["select", protocol]).await?;
         let args = self.read(left(deadline)).await?;

@@ -8,47 +8,45 @@ pub fn substitute(command: &str, vars: &HashMap<String, String>) -> String {
     let mut i = 0;
     let ident_start = |c: char| c.is_ascii_alphabetic() || c == '_';
     let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    while i < chars.len() {
-        let c = chars[i];
-        if c != '$' || i + 1 >= chars.len() {
+    while let Some(&c) = chars.get(i) {
+        let Some(&next) = chars.get(i.saturating_add(1)).filter(|_| c == '$') else {
             out.push(c);
-            i += 1;
+            i = i.saturating_add(1);
             continue;
-        }
-        let next = chars[i + 1];
+        };
         if next == '$' {
             out.push_str("$$");
-            i += 2;
+            i = i.saturating_add(2);
         } else if next == '{' {
-            let end = chars[i + 2..].iter().position(|c| *c == '}').map(|p| p + i + 2);
-            match end {
-                Some(e) if e > i + 2 && ident_start(chars[i + 2]) && chars[i + 2..e].iter().all(|c| ident(*c)) => {
-                    let name: String = chars[i + 2..e].iter().collect();
+            let end = chars.get(i.saturating_add(2)..).unwrap_or_default().iter().position(|c| *c == '}').map(|p| p.saturating_add(i).saturating_add(2));
+            match end.and_then(|e| chars.get(i.saturating_add(2)..e).map(|name| (e, name))) {
+                Some((e, name)) if name.first().is_some_and(|c| ident_start(*c)) && name.iter().all(|c| ident(*c)) => {
+                    let name: String = name.iter().collect();
                     match vars.get(&name) {
                         Some(v) => out.push_str(v),
-                        None => out.extend(&chars[i..=e]),
+                        None => out.extend(chars.get(i..=e).unwrap_or_default()),
                     }
-                    i = e + 1;
+                    i = e.saturating_add(1);
                 }
                 _ => {
                     out.push(c);
-                    i += 1;
+                    i = i.saturating_add(1);
                 }
             }
         } else if ident_start(next) {
-            let mut e = i + 1;
-            while e < chars.len() && ident(chars[e]) {
-                e += 1;
+            let mut e = i.saturating_add(1);
+            while chars.get(e).is_some_and(|c| ident(*c)) {
+                e = e.saturating_add(1);
             }
-            let name: String = chars[i + 1..e].iter().collect();
+            let name: String = chars.get(i.saturating_add(1)..e).unwrap_or_default().iter().collect();
             match vars.get(&name) {
                 Some(v) => out.push_str(v),
-                None => out.extend(&chars[i..e]),
+                None => out.extend(chars.get(i..e).unwrap_or_default()),
             }
             i = e;
         } else {
             out.push(c);
-            i += 1;
+            i = i.saturating_add(1);
         }
     }
     out

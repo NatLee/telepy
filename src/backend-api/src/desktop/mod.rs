@@ -27,6 +27,7 @@ pub mod screens;
 pub mod stats;
 pub mod vnc;
 
+use crate::util::TimeMath;
 use crate::util::Locked;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -445,7 +446,7 @@ impl Desktop {
             web_session: new.web_session,
             rdp_security: new.rdp_security,
             created: now,
-            ticket: Mutex::new(Some((ticket.clone(), now + TICKET_TTL))),
+            ticket: Mutex::new(Some((ticket.clone(), now.plus(TICKET_TTL)))),
             handoff: Mutex::new(Some(Handoff { credentials: new.credentials, prepared: new.prepared })),
             last_input: Mutex::new(now),
             connected: AtomicBool::new(false),
@@ -498,20 +499,20 @@ impl Desktop {
     /// 沒認領的過期票證 → 移除（通道與 lease 隨之關閉）；連線中閒置超過 `idle`（0 = 不限）→ 請中繼結束。
     /// Drop unclaimed sessions whose ticket expired; ask idle connected sessions (`idle` 0 = never) to end.
     pub fn reap(&self, idle: Duration) -> usize {
-        let mut n = 0;
+        let mut n: usize = 0;
         let ids: Vec<String> = self.sessions.iter().map(|e| e.key().clone()).collect();
         for id in ids {
             let Some(s) = self.get(&id) else { continue };
             if !s.connected.load(Ordering::SeqCst) {
-                if s.ticket_expired() || s.created.elapsed() > TICKET_TTL * 2 {
+                if s.ticket_expired() || s.created.elapsed() > TICKET_TTL.saturating_mul(2) {
                     tracing::info!(session = %id, "desktop: ticket expired before the browser connected; dropping the session");
                     self.sessions.remove(&id);
-                    n += 1;
+                    n = n.saturating_add(1);
                 }
             } else if !idle.is_zero() && s.idle_for() > idle {
                 tracing::info!(session = %id, idle = ?s.idle_for(), "desktop: idle session; closing");
                 s.request_stop("idle");
-                n += 1;
+                n = n.saturating_add(1);
             }
         }
         n

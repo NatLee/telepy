@@ -19,7 +19,7 @@ pub fn parse_mac(raw: &str) -> Option<[u8; 6]> {
     }
     let mut out = [0u8; 6];
     for (i, b) in out.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+        *b = u8::from_str_radix(&hex[i.saturating_mul(2)..i.saturating_mul(2).saturating_add(2)], 16).ok()?;
     }
     // 全 0、全 FF、群播位址都不是一張網卡。/ All zeros, all ones and multicast are not a NIC.
     if out == [0; 6] || out == [0xff; 6] || out[0] & 1 == 1 {

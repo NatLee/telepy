@@ -16,6 +16,7 @@ pub mod line;
 pub mod matcher;
 pub mod terminal;
 
+use crate::util::TimeMath;
 use crate::util::Locked;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -409,7 +410,7 @@ pub async fn request(state: &AppState, r: &Requester, command: &str, rule: &Rule
     // 規則自己的時間比網站設定短才算（網站設定是上限）。/ A rule's own wait counts only below the site setting (a ceiling).
     let site = db::settings::get_solo(&state.db).await.map(|s| s.command_approval_timeout).unwrap_or(300).clamp(30, 86_400);
     let timeout = rule.approval_timeout.map_or(site, |t| t.clamp(30, site));
-    let expires = db_time(Utc::now() + chrono::Duration::seconds(timeout));
+    let expires = db_time(Utc::now().plus(chrono::Duration::seconds(timeout)));
     let tunnel = db::tunnels::by_id(&state.db, r.tunnel_id).await?.ok_or_else(|| anyhow::anyhow!("tunnel is gone"))?;
     let deciders = approvers_for(state, &tunnel, rule).await;
     let snapshot = approver_ids_json(&deciders);
@@ -624,7 +625,7 @@ pub enum AgentApproval {
 /// same app, or file a new one; wait up to [`AGENT_WAIT`].
 pub async fn agent_approval(state: &AppState, r: &Requester, command: &str, rule: &Rule) -> anyhow::Result<AgentApproval> {
     let command = clip(command);
-    let since = db_time(Utc::now() - chrono::Duration::seconds(APPROVAL_REUSE_SECS));
+    let since = db_time(Utc::now().minus(chrono::Duration::seconds(APPROVAL_REUSE_SECS)));
     let existing = if r.grant_id.is_some() || r.token_id.is_some() {
         db::command_rules::reusable_agent_request(&state.db, r.user_id, r.grant_id, r.token_id, r.tunnel_id, &r.account, &command, &since).await?
     } else {

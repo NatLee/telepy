@@ -1,6 +1,7 @@
 //! `/api/reverse/server/*`：隧道（ReverseServerAuthorizedKeys）ViewSet、dashboard、狀態、
 //! 目標使用者名稱查詢、預設使用者名稱、服務金鑰。對應 authorized_keys/views.py。
 
+use crate::util::JsonAt;
 use std::collections::BTreeMap;
 
 use axum::extract::{Path, Query, State};
@@ -90,55 +91,55 @@ async fn list_json(state: &AppState, user_id: i64, is_superuser: bool) -> ApiRes
         .map(|t| {
             let eff = permissions::effective(user_id, t.user_id, my_shares.get(&t.id).map(String::as_str));
             let mut v = tunnel_json(t, eff, counts.get(&t.id).copied().unwrap_or(0), tz);
-            v["endpoint"] = if permissions::can_see_endpoint(eff, with_accounts.contains(&t.id), is_superuser) {
+            v.put("endpoint", if permissions::can_see_endpoint(eff, with_accounts.contains(&t.id), is_superuser) {
                 let port = u16::try_from(t.reverse_port).ok();
                 endpoint_json(port.and_then(|p| live.get(&p)), last.get(&t.id), &state.geoip)
             } else {
                 Value::Null
-            };
+            });
             // 怎麼連進來（SSH / SSH over WSS）：沒有位址，給每個看得到的人。/ The way in: no address, so for every viewer.
-            v["way_in"] = way_in_json(t.way_in.as_deref(), u16::try_from(t.reverse_port).ok().and_then(|p| live.get(&p)), last.get(&t.id));
+            v.put("way_in", way_in_json(t.way_in.as_deref(), u16::try_from(t.reverse_port).ok().and_then(|p| live.get(&p)), last.get(&t.id)));
             let entries = using.get(&t.id).map(Vec::as_slice).unwrap_or(&[]);
-            v["presence"] = presence_json(entries, permissions::can_see_presence_details(eff, is_superuser), &state.geoip);
+            v.put("presence", presence_json(entries, permissions::can_see_presence_details(eff, is_superuser), &state.geoip));
             let port = u16::try_from(t.reverse_port).ok();
             let listening = port.is_some_and(|p| listen.contains(&p));
             let failures = port.map(|p| state.status.probe_failures(p)).unwrap_or(0);
             let health = crate::monitor::health(listening, failures, listening || seen.contains_key(&t.id));
-            v["health"] = json!(health.as_str());
-            v["pinned"] = json!(pins.contains(&t.id));
+            v.put("health", json!(health.as_str()));
+            v.put("pinned", json!(pins.contains(&t.id)));
             // 我把它放在哪個通道群組（每個人自己的）。/ My tunnel group for it (personal).
-            v["group_id"] = json!(my_groups.get(&t.id));
+            v.put("group_id", json!(my_groups.get(&t.id)));
             // 被分享的人：我的存取到什麼時候（限時分享）。/ For sharees: when my access ends (timed shares).
-            v["share_expires_at"] = json!(my_expiries.get(&t.id).map(|e| crate::util::db_to_iso_utc_z(e)));
+            v.put("share_expires_at", json!(my_expiries.get(&t.id).map(|e| crate::util::db_to_iso_utc_z(e))));
             // 被分享的人：經由哪個群組拿到的（null = 直接分享給我）；個人群組另外給 id 與主人，讓他能退出。
             // For sharees: the group it comes through (null = shared with me directly); a personal group also gives its
             // id and owner so they can leave it.
             let via = my_share_groups.get(&t.id);
-            v["share_group"] = json!(via.map(|g| &g.0));
-            v["share_group_id"] = json!(via.map(|g| g.1));
-            v["share_group_owner"] = json!(via.and_then(|g| g.2.as_ref()));
+            v.put("share_group", json!(via.map(|g| &g.0)));
+            v.put("share_group_id", json!(via.map(|g| g.1)));
+            v.put("share_group_owner", json!(via.and_then(|g| g.2.as_ref())));
             // owner / ADMIN：還在等我決定的存取申請。/ Owner / ADMIN: access requests waiting for a decision.
             let decides = eff.is_some_and(|e| e.satisfies(permissions::Permission::Admin));
-            v["access_requests"] = json!(if decides { requests.get(&t.id).copied().unwrap_or(0) } else { 0 });
+            v.put("access_requests", json!(if decides { requests.get(&t.id).copied().unwrap_or(0) } else { 0 }));
             // owner / ADMIN（能管分享的人）：分享給誰，給「已分享給 N 人」的 hover；其他人 null。
             // Owner / ADMIN (who manage sharing): who it is shared with, for the "Shared with N" hover; null for everyone else.
-            v["shared_with"] = if decides {
+            v.put("shared_with", if decides {
                 let list = sharees.get(&t.id).map(Vec::as_slice).unwrap_or(&[]);
                 json!(list.iter().map(|s| json!({ "id": s.id, "username": s.username, "permission": s.permission })).collect::<Vec<_>>())
             } else {
                 Value::Null
-            };
-            v["labels"] = json!(labels.get(&t.id).cloned().unwrap_or_default());
+            });
+            v.put("labels", json!(labels.get(&t.id).cloned().unwrap_or_default()));
             // 裝置出示了和釘選不同的 host key、正等擁有者確認。/ The device presented a different host key; waiting for review.
-            v["host_key_changed"] = json!(key_alerts.contains(&t.id));
+            v.put("host_key_changed", json!(key_alerts.contains(&t.id)));
             // 這條隧道指到的機器屬於別的帳號，連線被拒。/ The machine behind this tunnel belongs to another account; refused.
-            v["device_claimed"] = json!(claimed.contains(&t.id));
+            v.put("device_claimed", json!(claimed.contains(&t.id)));
             // owner / ADMIN：裝置上的名稱（安裝代號）與上次盤點到的舊名稱服務。/ Managers: the install id and older-named services.
-            v["device_install"] = if decides { crate::device_install::summary(installs.get(&t.id)) } else { Value::Null };
-            v["last_seen_at"] = match (listening, seen.get(&t.id)) {
+            v.put("device_install", if decides { crate::device_install::summary(installs.get(&t.id)) } else { Value::Null });
+            v.put("last_seen_at", match (listening, seen.get(&t.id)) {
                 (false, Some(at)) => json!(crate::util::db_to_iso_utc_z(at)),
                 _ => Value::Null,
-            };
+            });
             v
         })
         .collect())
@@ -149,18 +150,18 @@ async fn single_json(state: &AppState, user_id: i64, t: &Tunnel) -> ApiResult<Va
     let count = db::sharing::sharee_ids(&state.db, t.id).await?.len() as i64;
     let mut v = tunnel_json(t, eff, count, state.config.tz_offset_minutes);
     // 標籤與我的釘選也給單筆（詳細資訊視窗編輯標籤用）。/ Labels and my pin, for the details dialog.
-    v["labels"] = json!(db::tunnel_tags::labels_of(&state.db, t.id).await?);
-    v["pinned"] = json!(db::tunnel_tags::pinned_by(&state.db, user_id).await?.contains(&t.id));
-    v["group_id"] = json!(db::groups::tunnel_group_of(&state.db, user_id).await?.get(&t.id));
+    v.put("labels", json!(db::tunnel_tags::labels_of(&state.db, t.id).await?));
+    v.put("pinned", json!(db::tunnel_tags::pinned_by(&state.db, user_id).await?.contains(&t.id)));
+    v.put("group_id", json!(db::groups::tunnel_group_of(&state.db, user_id).await?.get(&t.id)));
     let live = u16::try_from(t.reverse_port).ok().and_then(|p| state.status.endpoints().get(&p).cloned());
-    v["way_in"] = way_in_json(t.way_in.as_deref(), live.as_ref(), db::tunnel_endpoints::of_tunnel(&state.db, t.id).await?.as_ref());
+    v.put("way_in", way_in_json(t.way_in.as_deref(), live.as_ref(), db::tunnel_endpoints::of_tunnel(&state.db, t.id).await?.as_ref()));
     // 這條隧道自己的服務金鑰（裝置要授權的那把）：裝置維運的材料，只給 owner / ADMIN。
     // The tunnel's own service key (the one the device authorizes): upkeep material, owner / ADMIN only.
-    v["service_key"] = if eff.is_some_and(|e| e.satisfies(Permission::Admin)) {
+    v.put("service_key", if eff.is_some_and(|e| e.satisfies(Permission::Admin)) {
         json!(crate::ssh::tunnel_keys::ensure(state, t.id).await?)
     } else {
         Value::Null
-    };
+    });
     Ok(v)
 }
 
@@ -298,7 +299,7 @@ async fn retrieve(State(state): State<AppState>, AuthUser(user): AuthUser, Path(
     let t = visible_tunnel(&state, user.id, id).await?;
     let mut v = single_json(&state, user.id, &t).await?;
     // 裝置的位址與基本狀況（詳細資訊視窗的「裝置」段落）；看得到的人同列表。/ Addresses and facts, same viewers as the list.
-    v["endpoint"] = endpoint_for(&state, user.id, user.is_superuser, &t).await?;
+    v.put("endpoint", endpoint_for(&state, user.id, user.is_superuser, &t).await?);
     Ok(Json(v))
 }
 
@@ -917,7 +918,7 @@ async fn connections(State(state): State<AppState>, AuthUser(user): AuthUser, Pa
                 "public_geo": public_geo,
                 "connected_at": crate::util::db_to_iso_utc_z(&r.connected_at),
                 "disconnected_at": r.disconnected_at.as_deref().map(crate::util::db_to_iso_utc_z),
-                "seconds": start.map(|s| (end - s).max(0)),
+                "seconds": start.map(|s| end.saturating_sub(s).max(0)),
             })
         })
         .collect();
@@ -950,7 +951,7 @@ async fn probe_now(State(state): State<AppState>, AuthUser(user): AuthUser, Path
     };
     if let Err(wait) = state.device_info.begin_refresh(t.id, std::time::Instant::now()) {
         let mut e = probe_error(StatusCode::TOO_MANY_REQUESTS, "too_soon", format!("Refreshed less than a minute ago; try again in {wait} s."));
-        e.body["retry_after"] = json!(wait);
+        e.body.put("retry_after", json!(wait));
         return Err(e);
     }
     let peer_public = live.ip.parse::<std::net::IpAddr>().is_ok_and(|ip| crate::geoip::scope(ip) == crate::geoip::Scope::Public);

@@ -134,7 +134,7 @@ pub fn parse_posix(out: &str) -> DeviceAnswer {
 /// cmd.exe 的 `Reply from …: bytes=32 time<1ms TTL=128`（語系不同也有 `TTL=`）。/ The TTL from Windows ping output.
 pub fn parse_windows_ping(out: &str) -> Option<u8> {
     let up = out.to_ascii_uppercase();
-    let at = up.find("TTL=")? + 4;
+    let at = up.find("TTL=")?.saturating_add(4);
     up[at..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
 }
 
@@ -149,7 +149,7 @@ pub fn ttl_evidence(ttl: u8) -> Evidence {
     } else {
         (255, "network", "network equipment (routers, switches) or Solaris")
     };
-    let hops = start - u16::from(ttl);
+    let hops = start.saturating_sub(u16::from(ttl));
     ev("ttl", format!("ping TTL {ttl}: starts at {start} ({what}), {hops} hop(s) away"), Some(family), None, 1).with(serde_json::json!({ "ttl": ttl, "start": start, "hops": hops }))
 }
 
@@ -170,7 +170,7 @@ const DEBIAN: &[(&str, &str)] = &[("10.0p1", "13"), ("9.2p1", "12"), ("8.4p1", "
 
 /// `OpenSSH_8.9p1` → `8.9p1`
 fn openssh_version(banner: &str) -> Option<&str> {
-    let at = banner.find("OpenSSH_")? + 8;
+    let at = banner.find("OpenSSH_")?.saturating_add(8);
     banner[at..].split(|c: char| c.is_whitespace() || c == '-').next().filter(|v| !v.is_empty())
 }
 
@@ -202,7 +202,7 @@ fn ssh_clue(line: &str) -> Option<Evidence> {
         // `+deb12u7` 直接寫著；沒有就照 OpenSSH 版本。/ `+deb12u7` says it; else by the OpenSSH version.
         let release = lower
             .find("+deb")
-            .map(|i| lower[i + 4..].chars().take_while(char::is_ascii_digit).collect::<String>())
+            .map(|i| lower[i.saturating_add(4)..].chars().take_while(char::is_ascii_digit).collect::<String>())
             .filter(|n| !n.is_empty())
             .or_else(|| openssh_version(line).and_then(|v| DEBIAN.iter().find(|(o, _)| *o == v)).map(|(_, n)| n.to_string()));
         let name = match release {
@@ -411,16 +411,17 @@ pub fn smb_session_setup() -> Vec<u8> {
 
 /// 從 NetBIOS 收到的位元組裡取出完整的一則訊息（長度不夠 = None）。/ One whole NetBIOS message, when it has arrived.
 pub fn netbios_message(buf: &[u8]) -> Option<&[u8]> {
-    if buf.len() < 4 {
-        return None;
-    }
-    let n = (usize::from(buf[1]) << 16) | (usize::from(buf[2]) << 8) | usize::from(buf[3]);
-    buf.get(4..4 + n)
+    let [_, high, mid, low, ..] = *buf else { return None };
+    let n = (usize::from(high) << 16) | (usize::from(mid) << 8) | usize::from(low);
+    buf.get(4..n.saturating_add(4))
 }
 
 /// SMB2 回覆的狀態碼（不是 SMB2 = None）。/ An SMB2 reply's status.
 pub fn smb_status(msg: &[u8]) -> Option<u32> {
-    (msg.len() >= 12 && msg.starts_with(b"\xfeSMB")).then(|| u32::from_le_bytes([msg[8], msg[9], msg[10], msg[11]]))
+    if !msg.starts_with(b"\xfeSMB") {
+        return None;
+    }
+    msg.get(8..12).and_then(|status| status.try_into().ok()).map(u32::from_le_bytes)
 }
 
 /// NTLM CHALLENGE 裡的東西。/ What an NTLM CHALLENGE says.
@@ -452,24 +453,25 @@ fn utf16(bytes: &[u8]) -> Option<String> {
 pub fn parse_challenge(buf: &[u8]) -> Option<NtlmInfo> {
     let sig = b"NTLMSSP\0\x02\0\0\0";
     let start = buf.windows(sig.len()).position(|w| w == sig)?;
-    let m = &buf[start..];
+    let m = buf.get(start..)?;
     if m.len() < 56 {
         return None;
     }
-    let u16_at = |i: usize| u16::from_le_bytes([m[i], m[i + 1]]);
-    let u32_at = |i: usize| u32::from_le_bytes([m[i], m[i + 1], m[i + 2], m[i + 3]]);
+    // 位移都在前 56 個位元組裡（上面確認過長度）；讀不到的當 0。/ Every offset is within the first 56 bytes (length checked above); a missing one reads as 0.
+    let u16_at = |i: usize| m.get(i..i.saturating_add(2)).and_then(|b| b.try_into().ok()).map(u16::from_le_bytes).unwrap_or(0);
+    let u32_at = |i: usize| m.get(i..i.saturating_add(4)).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes).unwrap_or(0);
     let flags = u32_at(20);
     let mut info = NtlmInfo::default();
     if flags & 0x0200_0000 != 0 {
-        info.major = m[48];
-        info.minor = m[49];
+        info.major = m.get(48).copied().unwrap_or(0);
+        info.minor = m.get(49).copied().unwrap_or(0);
         info.build = u16_at(50);
     }
     let (len, off) = (usize::from(u16_at(40)), u32_at(44) as usize);
     if let Some(mut av) = m.get(off..off.saturating_add(len)) {
-        while av.len() >= 4 {
-            let (id, n) = (u16::from_le_bytes([av[0], av[1]]), usize::from(u16::from_le_bytes([av[2], av[3]])));
-            let Some(value) = av.get(4..4 + n) else { break };
+        while let [id_lo, id_hi, len_lo, len_hi, ..] = *av {
+            let (id, n) = (u16::from_le_bytes([id_lo, id_hi]), usize::from(u16::from_le_bytes([len_lo, len_hi])));
+            let Some(value) = av.get(4..n.saturating_add(4)) else { break };
             match id {
                 0 => break,
                 1 => info.computer = utf16(value),
@@ -478,7 +480,7 @@ pub fn parse_challenge(buf: &[u8]) -> Option<NtlmInfo> {
                 4 => info.dns_domain = utf16(value),
                 _ => {}
             }
-            av = &av[4 + n..];
+            av = av.get(n.saturating_add(4)..).unwrap_or_default();
         }
     }
     Some(info)
@@ -553,7 +555,7 @@ fn unix_like(f: &str) -> bool {
 pub fn verdict(evidence: &[Evidence]) -> (Option<String>, Option<String>, String, Vec<String>) {
     let own = |f: &str| evidence.iter().filter(|e| e.family.as_deref() == Some(f)).map(|e| u32::from(e.weight)).sum::<u32>();
     let unix = own("unix");
-    let score = |f: &str| own(f) + if unix_like(f) { unix } else { 0 };
+    let score = |f: &str| own(f).saturating_add(if unix_like(f) { unix } else { 0 });
     let best = FAMILIES.iter().copied().filter(|f| own(f) > 0).max_by_key(|f| (score(f), evidence.iter().filter(|e| e.family.as_deref() == Some(*f)).map(|e| e.weight).max().unwrap_or(0)));
     let (family, total) = match best {
         Some(f) => (f, score(f)),

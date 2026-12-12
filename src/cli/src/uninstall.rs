@@ -15,28 +15,30 @@ fn blocks(text: &str) -> Vec<(usize, usize, String)> {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut out = Vec::new();
     let mut i = 0;
-    while i < lines.len() {
-        let bare = lines[i].trim_end_matches('\r');
+    while let Some(line) = lines.get(i) {
+        let bare = line.trim_end_matches('\r');
         if let Some(name) = bare.strip_prefix("# >>> telepy ").and_then(|r| r.strip_suffix(" >>>")) {
             let close = format!("# <<< telepy {name} <<<");
-            let mut j = i + 1;
-            while j < lines.len() {
-                let b = lines[j].trim_end_matches('\r');
+            let mut j = i.saturating_add(1);
+            let mut closed = false;
+            while let Some(inner) = lines.get(j) {
+                let b = inner.trim_end_matches('\r');
                 if b == close {
                     out.push((i, j, name.to_string()));
+                    closed = true;
                     break;
                 }
                 if b.starts_with("# >>> telepy ") {
                     break;
                 }
-                j += 1;
+                j = j.saturating_add(1);
             }
-            if j < lines.len() && lines[j].trim_end_matches('\r') == close {
-                i = j + 1;
+            if closed {
+                i = j.saturating_add(1);
                 continue;
             }
         }
-        i += 1;
+        i = i.saturating_add(1);
     }
     out
 }
@@ -59,7 +61,7 @@ pub fn hosts(text: &str) -> (Vec<String>, Vec<String>) {
         if name.contains(' ') {
             continue;
         }
-        let body = &lines[a + 1..b];
+        let body = lines.get(a.saturating_add(1)..b).unwrap_or_default();
         if body.iter().any(|l| carrier_line(l)) {
             carrier.push(name);
         } else if body.iter().any(|l| key(l) == "proxycommand" && l.split_whitespace().nth(1) == Some("ssh")) || body.iter().any(|l| key(l) == "proxyjump") {
@@ -78,10 +80,12 @@ pub fn keep_without_telepy(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut drop = vec![false; lines.len()];
     for (a, b, _) in blocks(text) {
-        if lines[a + 1..b].iter().any(|l| carrier_line(l)) {
-            for (k, l) in lines.iter().enumerate().take(b).skip(a + 1) {
+        if lines.get(a.saturating_add(1)..b).unwrap_or_default().iter().any(|l| carrier_line(l)) {
+            for (k, l) in lines.iter().enumerate().take(b).skip(a.saturating_add(1)) {
                 if carrier_line(l) || key(l) == "serveraliveinterval" {
-                    drop[k] = true;
+                    if let Some(gone) = drop.get_mut(k) {
+                        *gone = true;
+                    }
                 }
             }
         }
@@ -97,20 +101,20 @@ pub fn remove_telepy_blocks(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
     let mut drop = vec![false; lines.len()];
     for (a, b, _) in blocks(text) {
-        for d in drop.iter_mut().take(b + 1).skip(a) {
+        for d in drop.iter_mut().take(b.saturating_add(1)).skip(a) {
             *d = true;
         }
     }
     let kept: Vec<&str> = lines.iter().zip(drop).filter(|(_, d)| !d).map(|(l, _)| *l).collect();
     let start = kept.iter().take_while(|l| l.trim().is_empty()).count().min(kept.len().saturating_sub(1));
-    kept[start..].join("\n")
+    kept.get(start..).unwrap_or_default().join("\n")
 }
 
 /// shell 設定檔裡 telepy 教人加的補全那一行（`telepy completions` 印的那幾種，前後空白不算）：回 (行號從 1 起, 原文)。
 /// The completion lines telepy told people to add (exactly what `telepy completions` prints, surrounding blanks
 /// ignored) in a shell startup file: (line number from 1, the text).
 pub fn completion_lines(text: &str, known: &[&str]) -> Vec<(usize, String)> {
-    text.split('\n').enumerate().filter(|(_, l)| known.contains(&l.trim())).map(|(i, l)| (i + 1, l.trim_end_matches('\r').to_string())).collect()
+    text.split('\n').enumerate().filter(|(_, l)| known.contains(&l.trim())).map(|(i, l)| (i.saturating_add(1), l.trim_end_matches('\r').to_string())).collect()
 }
 
 /// 拿掉那幾行。/ Drop those lines.
@@ -123,7 +127,7 @@ pub fn name_list(names: &[String], max: usize) -> String {
     if names.len() <= max {
         names.join(", ")
     } else {
-        format!("{}, … ({} more)", names[..max].join(", "), names.len() - max)
+        format!("{}, … ({} more)", names.get(..max).unwrap_or_default().join(", "), names.len().saturating_sub(max))
     }
 }
 

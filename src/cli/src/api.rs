@@ -157,7 +157,7 @@ impl Api {
         match &mut *auth {
             Auth::Token(t) => Ok(t.clone()),
             Auth::Oauth { secret, client_id } => {
-                let due = secret.expires_at.map(|e| e - 60 <= now()).unwrap_or(false);
+                let due = secret.expires_at.map(|e| e.saturating_sub(60) <= now()).unwrap_or(false);
                 if (due || force_refresh) && secret.refresh.is_some() {
                     let fresh = refresh(&self.http, &self.server, client_id, secret.refresh.as_deref().unwrap_or_default())?;
                     *secret = fresh;
@@ -217,7 +217,7 @@ impl Api {
     pub fn get_quick(&self, path: &str, timeout: Duration) -> Result<Value> {
         let bearer = match &*self.auth.locked() {
             Auth::Token(t) => t.clone(),
-            Auth::Oauth { secret, .. } if secret.expires_at.is_some_and(|e| e - 60 <= now()) => bail!("the sign-in needs renewing"),
+            Auth::Oauth { secret, .. } if secret.expires_at.is_some_and(|e| e.saturating_sub(60) <= now()) => bail!("the sign-in needs renewing"),
             Auth::Oauth { secret, .. } => secret.access.clone(),
         };
         read(self.http.get(self.url(path)).bearer_auth(bearer).timeout(timeout).send()?)
@@ -229,11 +229,11 @@ impl Api {
 /// past or unreadable. Pure.
 pub fn expiry_parts(expires: &str, now: i64) -> Option<(String, &'static str)> {
     let at = crate::table::parse_iso(expires)?;
-    let left = at - now;
+    let left = at.saturating_sub(now);
     if left <= 0 || left > 7 * 86_400 {
         return None;
     }
-    let days = (left + 86_399) / 86_400;
+    let days = left.saturating_add(86_399) / 86_400;
     let when = if days <= 1 { "within a day".to_string() } else { format!("in {days} days") };
     Some((format!("this API token expires {when} ({})", expires.get(..10).unwrap_or(expires)), "Make a new one before then: personal tokens on the API page, tunnel tokens on the tunnel's page (Access)."))
 }
@@ -325,7 +325,7 @@ pub fn refresh(http: &Client, server: &str, client_id: &str, refresh_token: &str
 
 pub fn secret_from_token_response(v: &Value) -> Result<Secret> {
     let access = v.get("access_token").and_then(Value::as_str).ok_or_else(|| anyhow!("no access_token in the response"))?.to_string();
-    Ok(Secret { access, refresh: v.get("refresh_token").and_then(Value::as_str).map(str::to_string), expires_at: v.get("expires_in").and_then(Value::as_i64).map(|s| now() + s) })
+    Ok(Secret { access, refresh: v.get("refresh_token").and_then(Value::as_str).map(str::to_string), expires_at: v.get("expires_in").and_then(Value::as_i64).map(|s| now().saturating_add(s)) })
 }
 
 pub fn profile_of(kind: Kind, server: &str, client_id: Option<String>, username: Option<String>, store: &str) -> Profile {

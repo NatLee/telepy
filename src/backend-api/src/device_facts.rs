@@ -108,7 +108,10 @@ fn int(v: &str) -> Option<u64> {
 /// `{ 1.23 1.45 1.67 }`（macOS）或 `1.23 1.45 1.67`（/proc/loadavg）。/ Both load formats.
 fn load(v: &str) -> Option<[f64; 3]> {
     let nums: Vec<f64> = v.trim().trim_start_matches('{').trim_end_matches('}').split_whitespace().filter_map(number).collect();
-    (nums.len() >= 3).then(|| [nums[0], nums[1], nums[2]])
+    match nums.as_slice() {
+        [one, five, fifteen, ..] => Some([*one, *five, *fifteen]),
+        _ => None,
+    }
 }
 
 /// macOS `sysctl -n kern.boottime`：`{ sec = 1729900000, usec = 1 } Sat Oct 26 …`。
@@ -167,14 +170,15 @@ pub fn fmt_kb(kb: u64) -> String {
     let units = ["KB", "MB", "GB", "TB", "PB"];
     let mut v = kb as f64;
     let mut i = 0;
-    while v >= 1024.0 && i < units.len() - 1 {
+    while v >= 1024.0 && i < units.len().saturating_sub(1) {
         v /= 1024.0;
-        i += 1;
+        i = i.saturating_add(1);
     }
+    let unit = units.get(i).copied().unwrap_or("PB");
     if v >= 100.0 || i == 0 {
-        format!("{:.0} {}", v, units[i])
+        format!("{v:.0} {unit}")
     } else {
-        format!("{:.1} {}", v, units[i])
+        format!("{v:.1} {unit}")
     }
 }
 

@@ -7,6 +7,7 @@
 //!
 //! 設計見 `desktop/mod.rs`。/ In-browser remote desktop endpoints; see `desktop/mod.rs`.
 
+use crate::util::JsonAt;
 use std::collections::HashMap;
 
 use axum::extract::{Path, Query, State};
@@ -203,7 +204,7 @@ fn rdp_json(a: &desktop::rdp_probe::Answer) -> Value {
 async fn device_is_wsl(state: &AppState, tunnel_id: i64) -> bool {
     let Ok(Some(last)) = db::tunnel_endpoints::of_tunnel(&state.db, tunnel_id).await else { return false };
     let facts: Value = last.facts.as_deref().and_then(|f| serde_json::from_str(f).ok()).unwrap_or(Value::Null);
-    facts["kernel"].as_str().is_some_and(desktop::rdp_probe::is_wsl)
+    facts.at("kernel").as_str().is_some_and(desktop::rdp_probe::is_wsl)
 }
 
 /// 經同一條裝置連線另開一條通道問目標是不是 RDP 伺服器；不是就擋下並說清楚是哪一種（沒有伺服器 / 不說話 / 別的服務），

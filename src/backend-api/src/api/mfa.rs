@@ -522,7 +522,7 @@ async fn passkey_register(State(state): State<AppState>, AuthUser(user): AuthUse
         .map(str::trim)
         .filter(|n| !n.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| format!("Passkey {}", count + 1))
+        .unwrap_or_else(|| format!("Passkey {}", count.saturating_add(1)))
         .chars()
         .take(MAX_NAME_CHARS)
         .collect();

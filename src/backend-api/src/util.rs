@@ -58,6 +58,86 @@ pub fn hmac<M: hmac::digest::KeyInit>(key: &[u8]) -> M {
     M::new_from_slice(key).expect("HMAC takes a key of any length")
 }
 
+/// JSON 取值：缺了（或型別不對）回 `null`，跟 `value["key"]` / `value[0]` 的結果一樣，只是不用索引運算子——
+/// `clippy::indexing_slicing` 分不出 JSON 的索引（不會 panic）與陣列的索引（會），所以全專案都寫 `.at(…)`。
+/// Reads from JSON: a missing key (or the wrong kind of value) is `null`, exactly what `value["key"]` / `value[0]`
+/// give, without the index operator: `clippy::indexing_slicing` cannot tell JSON's index (never panics) from a
+/// slice's (does), so the whole project writes `.at(…)`.
+/// `.put(key, value)` 是寫入的那一半：物件就設欄位，`null` 先變成空物件（跟 `value["key"] = …` 一樣）；其他型別
+/// （陣列、字串…）不動它——索引運算子在這裡會 panic。
+/// `.put(key, value)` is the writing half: an object gets the field, `null` becomes an empty object first (as with
+/// `value["key"] = …`); any other kind of value (an array, a string…) is left alone, where the index operator panics.
+pub trait JsonAt {
+    fn at<I: serde_json::value::Index>(&self, index: I) -> &Value;
+    fn put(&mut self, key: &str, value: Value);
+}
+
+impl JsonAt for Value {
+    fn at<I: serde_json::value::Index>(&self, index: I) -> &Value {
+        static NULL: Value = Value::Null;
+        self.get(index).unwrap_or(&NULL)
+    }
+
+    fn put(&mut self, key: &str, value: Value) {
+        if self.is_null() {
+            *self = Value::Object(serde_json::Map::new());
+        }
+        if let Some(map) = self.as_object_mut() {
+            map.insert(key.to_string(), value);
+        }
+    }
+}
+
+/// 時間加減一段長度，不會 panic：`+` / `-` 在結果超出型別範圍時會 panic（長度若來自設定或請求，就是別人能觸發的）。
+/// 超出範圍時日期停在型別的最大 / 最小值；`Instant` 沒有最大值，往後超出時停在約一百年後，往前超出時留在原地。
+/// A time plus or minus a length, without the panic: `+` / `-` panic when the result leaves the type's range (and a
+/// length taken from a setting or a request is something others can cause). Out of range, a date stops at the type's
+/// largest / smallest value; an `Instant` has no largest value, so it stops about a hundred years ahead, and stays
+/// where it is when going back too far.
+pub trait TimeMath<D>: Sized {
+    fn plus(self, length: D) -> Self;
+    fn minus(self, length: D) -> Self;
+}
+
+impl TimeMath<chrono::Duration> for DateTime<Utc> {
+    fn plus(self, length: chrono::Duration) -> Self {
+        self.checked_add_signed(length).unwrap_or(if length < chrono::Duration::zero() { DateTime::<Utc>::MIN_UTC } else { DateTime::<Utc>::MAX_UTC })
+    }
+    fn minus(self, length: chrono::Duration) -> Self {
+        self.checked_sub_signed(length).unwrap_or(if length < chrono::Duration::zero() { DateTime::<Utc>::MAX_UTC } else { DateTime::<Utc>::MIN_UTC })
+    }
+}
+
+impl TimeMath<chrono::Duration> for NaiveDateTime {
+    fn plus(self, length: chrono::Duration) -> Self {
+        self.checked_add_signed(length).unwrap_or(if length < chrono::Duration::zero() { NaiveDateTime::MIN } else { NaiveDateTime::MAX })
+    }
+    fn minus(self, length: chrono::Duration) -> Self {
+        self.checked_sub_signed(length).unwrap_or(if length < chrono::Duration::zero() { NaiveDateTime::MAX } else { NaiveDateTime::MIN })
+    }
+}
+
+/// `Instant` 往後超出範圍時用的長度（約一百年）。/ How far ahead an `Instant` stops when the sum is out of range.
+const FAR_AHEAD: std::time::Duration = std::time::Duration::from_secs(100 * 365 * 86_400);
+
+impl TimeMath<std::time::Duration> for std::time::Instant {
+    fn plus(self, length: std::time::Duration) -> Self {
+        self.checked_add(length).or_else(|| self.checked_add(FAR_AHEAD)).unwrap_or(self)
+    }
+    fn minus(self, length: std::time::Duration) -> Self {
+        self.checked_sub(length).unwrap_or(self)
+    }
+}
+
+impl TimeMath<std::time::Duration> for tokio::time::Instant {
+    fn plus(self, length: std::time::Duration) -> Self {
+        self.checked_add(length).or_else(|| self.checked_add(FAR_AHEAD)).unwrap_or(self)
+    }
+    fn minus(self, length: std::time::Duration) -> Self {
+        self.checked_sub(length).unwrap_or(self)
+    }
+}
+
 /// 設定的時區位移（分鐘）；超出 ±24 小時的值當成 UTC。/ The configured offset in minutes; one beyond ±24 hours counts as UTC.
 pub fn tz_offset(minutes: i32) -> FixedOffset {
     minutes.checked_mul(60).and_then(FixedOffset::east_opt).unwrap_or_else(|| Utc.fix())

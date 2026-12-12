@@ -5,6 +5,7 @@
 //! the backend container and goes through exactly the checks and insert of `POST /api/reverse/user/keys`, so nobody
 //! has to edit the live SQLite file from outside.
 
+use crate::util::JsonAt;
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
@@ -108,10 +109,10 @@ fn api_reason(e: &ApiError) -> String {
 fn api_body(item: &Item) -> Value {
     let mut body = json!({ "host_friendly_name": item.name, "key": item.key });
     if let Some(d) = &item.description {
-        body["description"] = json!(d);
+        body.put("description", json!(d));
     }
     if let Some(e) = &item.expires_at {
-        body["expires_at"] = e.clone();
+        body.put("expires_at", e.clone());
     }
     body
 }
@@ -125,7 +126,7 @@ pub async fn run(state: &AppState, items: &[Result<Item, String>], dry_run: bool
     let mut planned_names: HashSet<String> = HashSet::new();
     let mut lines = Vec::new();
     for (i, item) in items.iter().enumerate() {
-        let index = i + 1;
+        let index = i.saturating_add(1);
         let item = match item {
             Ok(it) => it,
             Err(msg) => {
@@ -206,23 +207,23 @@ pub fn failed(lines: &[Line]) -> bool {
 /// 一筆一行 + 摘要。只印指紋，不印公鑰本體。/ One line per entry plus a summary; fingerprints only, never key blobs.
 pub fn render(lines: &[Line], dry_run: bool) -> String {
     let mut out = String::new();
-    let (mut added, mut there, mut skipped) = (0, 0, 0);
+    let (mut added, mut there, mut skipped) = (0i32, 0i32, 0i32);
     for l in lines {
         let what = match &l.outcome {
             Outcome::Added => {
-                added += 1;
+                added = added.saturating_add(1);
                 "added".to_string()
             }
             Outcome::WouldAdd => {
-                added += 1;
+                added = added.saturating_add(1);
                 "would add".to_string()
             }
             Outcome::AlreadyThere => {
-                there += 1;
+                there = there.saturating_add(1);
                 "already there".to_string()
             }
             Outcome::Skipped(r) => {
-                skipped += 1;
+                skipped = skipped.saturating_add(1);
                 format!("skipped: {r}")
             }
         };

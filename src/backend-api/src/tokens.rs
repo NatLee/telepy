@@ -60,7 +60,7 @@ impl TokenStores {
     /// source; returns its number within the current hour.
     pub fn count_oauth_registration(&self, source: &str) -> u32 {
         let n = self.oauth_registrations.get_with(source.to_string(), || std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0)));
-        n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+        n.fetch_add(1, std::sync::atomic::Ordering::SeqCst).saturating_add(1)
     }
 
     /// `reverse_keys.utils.issue_token`

@@ -211,7 +211,7 @@ impl AuthorizedKeysFile {
     /// 開一個 exec channel 跑指令；非 0 結束就報錯（帶 stderr）。/ Run one command on a fresh exec channel.
     async fn exec_in(state: &AppState, reverse_port: i64, username: &str, command: &str) -> anyhow::Result<String> {
         let (_lease, channel) = state.pool.session_channel(state, reverse_port, username).await?;
-        let r = exec::run_on(channel, command, EXEC_TIMEOUT, MAX_SIZE as usize + 4096).await?;
+        let r = exec::run_on(channel, command, EXEC_TIMEOUT, (MAX_SIZE as usize).saturating_add(4096)).await?;
         if r.timed_out {
             bail!("the device did not answer in time");
         }
@@ -304,7 +304,7 @@ impl AuthorizedKeysFile {
         let handle = sftp.open(tmp.as_str(), OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE, attrs).await.with_context(|| format!("create {tmp}"))?.handle;
         let written = async {
             for (i, chunk) in content.as_bytes().chunks(CHUNK).enumerate() {
-                sftp.write(handle.as_str(), (i * CHUNK) as u64, chunk.to_vec()).await.context("write authorized_keys")?;
+                sftp.write(handle.as_str(), i.saturating_mul(CHUNK) as u64, chunk.to_vec()).await.context("write authorized_keys")?;
             }
             anyhow::Ok(())
         }
@@ -331,7 +331,7 @@ impl AuthorizedKeysFile {
         let handle = sftp.open(self.path.as_str(), OpenFlags::WRITE | OpenFlags::CREATE, FileAttributes::empty()).await.with_context(|| format!("open {} for writing", self.path))?.handle;
         let written = async {
             for (i, chunk) in content.as_bytes().chunks(CHUNK).enumerate() {
-                sftp.write(handle.as_str(), (i * CHUNK) as u64, chunk.to_vec()).await.context("write administrators_authorized_keys")?;
+                sftp.write(handle.as_str(), i.saturating_mul(CHUNK) as u64, chunk.to_vec()).await.context("write administrators_authorized_keys")?;
             }
             let attrs = FileAttributes { size: Some(content.len() as u64), ..FileAttributes::empty() };
             sftp.fsetstat(handle.as_str(), attrs).await.context("truncate administrators_authorized_keys")?;

@@ -72,10 +72,6 @@ impl Table {
         }
     }
 
-    fn idx(self) -> usize {
-        self as usize
-    }
-
     /// `CAST(col AS TEXT), …`：寫入與驗證都讓 SQLite 自己把值轉成文字，兩邊一定一致。
     /// Both writing and verifying let SQLite render the values as text, so they always agree.
     fn select_fields(self) -> String {
@@ -122,13 +118,7 @@ pub fn row_hash(prev_hash: Option<&str>, id: i64, fields: &[Option<&str>]) -> St
     for f in fields {
         put(&mut h, *f);
     }
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(64);
-    for b in h.finalize() {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 15) as usize] as char);
-    }
-    out
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -139,7 +129,9 @@ struct Head {
 /// 每張表一把鎖 + 記憶體裡的鏈頭（第一次用時從 DB 讀）。/ One lock per table plus the cached chain head.
 #[derive(Default)]
 pub struct AuditChains {
-    heads: [Mutex<Option<Head>>; 3],
+    gateway: Mutex<Option<Head>>,
+    sign_in: Mutex<Option<Head>>,
+    ai_audit: Mutex<Option<Head>>,
     anchors_file: RwLock<Option<PathBuf>>,
     /// 這個資料庫的鏈 id（第一次用時讀或建）。/ This database's chain id, read or created on first use.
     chain_id: RwLock<Option<String>>,
@@ -157,6 +149,15 @@ pub struct Verified {
 }
 
 impl AuditChains {
+    /// 這張表的鎖與鏈頭。/ This table's lock and chain head.
+    fn head(&self, table: Table) -> &Mutex<Option<Head>> {
+        match table {
+            Table::Gateway => &self.gateway,
+            Table::SignIn => &self.sign_in,
+            Table::AiAudit => &self.ai_audit,
+        }
+    }
+
     /// 最近一次完整驗證（沒有 = 這個程序還沒驗過）。/ The latest full verification, if this process ran one.
     pub fn last_verified(&self) -> Option<Verified> {
         self.verified.read().ok().and_then(|g| g.clone())
@@ -203,7 +204,7 @@ async fn load_head(conn: &mut SqliteConnection, table: Table) -> sqlx::Result<He
 /// 寫入一列並接上鏈（同一個 transaction 裡算好 prev_hash / hash）。回傳新列 id。
 /// Insert one row and chain it (prev_hash / hash stored in the same transaction). Returns the new id.
 pub async fn append(db: &Db, table: Table, values: &[(&str, Field)]) -> sqlx::Result<i64> {
-    let mut guard = db.audit.heads[table.idx()].lock().await;
+    let mut guard = db.audit.head(table).lock().await;
     let mut tx = db.write.begin().await?;
     if guard.is_none() {
         *guard = Some(load_head(&mut tx, table).await?);
@@ -241,7 +242,7 @@ pub async fn append(db: &Db, table: Table, values: &[(&str, Field)]) -> sqlx::Re
 /// then checkpoint the head to the anchors file. Returns how many rows went.
 pub async fn prune_through(db: &Db, table: Table, max_id: i64) -> sqlx::Result<u64> {
     let deleted = {
-        let _guard = db.audit.heads[table.idx()].lock().await;
+        let _guard = db.audit.head(table).lock().await;
         let mut tx = db.write.begin().await?;
         let newest: Option<(i64, Option<String>)> = sqlx::query_as(&format!("SELECT id, hash FROM {} WHERE id <= ? ORDER BY id DESC LIMIT 1", table.name()))
             .bind(max_id)
@@ -352,7 +353,7 @@ pub async fn checkpoint(db: &Db, table: Table) -> anyhow::Result<Option<Checkpoi
     // 先拿鏈 id（寫入池只有一條連線，不能在下面拿著連線時再要一條）。
     // Chain id first: the write pool has one connection, held below.
     let chain = ensure_chain_id(db).await?;
-    let _guard = db.audit.heads[table.idx()].lock().await;
+    let _guard = db.audit.head(table).lock().await;
     let mut conn = db.write.acquire().await?;
     let head: Option<(i64, Option<String>)> = sqlx::query_as(&format!("SELECT id, hash FROM {} ORDER BY id DESC LIMIT 1", table.name())).fetch_optional(&mut *conn).await?;
     let Some((row_id, Some(row_hash))) = head else { return Ok(None) };
@@ -541,7 +542,7 @@ fn confirmed(reseals: &[ResealRecord], table: Table) -> HashSet<&str> {
 /// step failed after the file was written, or someone added it by hand).
 pub fn split_retired<'l, 'a>(lines: &'l [&'a CheckpointLine], confirmed: &HashSet<&str>) -> (u64, &'l [&'a CheckpointLine]) {
     match lines.iter().rposition(|l| l.reseal.as_deref().is_some_and(|id| confirmed.contains(id))) {
-        Some(i) => (i as u64, &lines[i..]),
+        Some(i) => (i as u64, lines.get(i..).unwrap_or_default()),
         None => (0, lines),
     }
 }
@@ -631,12 +632,12 @@ async fn rehash(conn: &mut SqliteConnection, table: Table, write: bool) -> sqlx:
             started = true;
             let mut texts: Vec<Option<String>> = Vec::with_capacity(n_fields);
             for i in 0..n_fields {
-                texts.push(row.try_get(3 + i)?);
+                texts.push(row.try_get(i.saturating_add(3))?);
             }
             let refs: Vec<Option<&str>> = texts.iter().map(|s| s.as_deref()).collect();
             let new = row_hash(expected_prev.as_deref(), id, &refs);
             if prev != expected_prev || hash.as_deref() != Some(new.as_str()) {
-                out.rows += 1;
+                out.rows = out.rows.saturating_add(1);
                 out.from_row.get_or_insert(id);
                 if write {
                     changes.push((expected_prev.clone(), new.clone(), id));
@@ -703,7 +704,7 @@ pub async fn reseal(db: &Db, targets: &[(Table, String)], by: &ResealBy<'_>) -> 
         let (cps, _) = lines_of(&lines, table, Some(&chain));
         let (_, active) = split_retired(&cps, &confirmed(&reseals, table));
         let retired = active.len() as i64;
-        let mut guard = db.audit.heads[table.idx()].lock().await;
+        let mut guard = db.audit.head(table).lock().await;
         let mut tx = db.write.begin().await?;
         let walk = rehash(&mut tx, table, true).await?;
         let (row_id, row_hash) = walk.head.clone().unwrap_or((0, String::new()));
@@ -815,16 +816,16 @@ pub async fn verify_table(db: &Db, table: Table, checkpoints: &[&CheckpointLine]
             cursor = id;
             let Some(hash) = hash else {
                 if started {
-                    r.chain_issues += 1;
+                    r.chain_issues = r.chain_issues.saturating_add(1);
                     chain_issue.get_or_insert((id, "missing_hash"));
                 } else {
-                    r.unhashed_before += 1;
+                    r.unhashed_before = r.unhashed_before.saturating_add(1);
                 }
                 expected_prev = None;
                 continue;
             };
             started = true;
-            r.checked += 1;
+            r.checked = r.checked.saturating_add(1);
             r.first_id.get_or_insert(id);
             r.last_id = Some(id);
             let link_bad = prev != expected_prev;
@@ -833,7 +834,7 @@ pub async fn verify_table(db: &Db, table: Table, checkpoints: &[&CheckpointLine]
             }
             let mut texts: Vec<Option<String>> = Vec::with_capacity(n_fields);
             for i in 0..n_fields {
-                texts.push(row.try_get(3 + i)?);
+                texts.push(row.try_get(i.saturating_add(3))?);
             }
             let refs: Vec<Option<&str>> = texts.iter().map(|s| s.as_deref()).collect();
             let hash_bad = row_hash(prev.as_deref(), id, &refs) != hash;
@@ -841,13 +842,13 @@ pub async fn verify_table(db: &Db, table: Table, checkpoints: &[&CheckpointLine]
                 chain_issue.get_or_insert((id, "hash_mismatch"));
             }
             if link_bad || hash_bad {
-                r.chain_issues += 1;
+                r.chain_issues = r.chain_issues.saturating_add(1);
             }
             if let Some(hs) = wanted.remove(&id) {
                 for h in hs {
-                    r.checkpoints_checked += 1;
+                    r.checkpoints_checked = r.checkpoints_checked.saturating_add(1);
                     if h != hash {
-                        r.checkpoints_mismatched += 1;
+                        r.checkpoints_mismatched = r.checkpoints_mismatched.saturating_add(1);
                         cp_issue.get_or_insert((id, "checkpoint_mismatch"));
                     }
                 }
@@ -859,8 +860,8 @@ pub async fn verify_table(db: &Db, table: Table, checkpoints: &[&CheckpointLine]
     // 剩下的 checkpoint：記的列已經不在了（不是被修剪掉的，那些 id ≤ start 已排除）。
     // Leftover checkpoints point at rows that are gone (pruned ones were excluded above).
     for (id, hs) in wanted {
-        r.checkpoints_checked += hs.len() as u64;
-        r.checkpoints_mismatched += hs.len() as u64;
+        r.checkpoints_checked = r.checkpoints_checked.saturating_add(hs.len() as u64);
+        r.checkpoints_mismatched = r.checkpoints_mismatched.saturating_add(hs.len() as u64);
         // 尾端被刪時鏈本身看不出來，只有外部錨點知道。/ A truncated tail is only visible through the anchors.
         if cp_issue.is_none_or(|c| id < c.0) {
             cp_issue = Some((id, "checkpoint_missing"));

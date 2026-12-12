@@ -57,7 +57,7 @@ impl VapidKey {
     pub fn authorization(&self, endpoint: &url::Url, sub: &str, now: i64) -> Result<String, String> {
         let aud = audience(endpoint).ok_or("the endpoint has no origin")?;
         let header = b64_encode(br#"{"typ":"JWT","alg":"ES256"}"#);
-        let claims = b64_encode(json!({ "aud": aud, "exp": now + JWT_SECS, "sub": sub }).to_string().as_bytes());
+        let claims = b64_encode(json!({ "aud": aud, "exp": now.saturating_add(JWT_SECS), "sub": sub }).to_string().as_bytes());
         let signing = format!("{header}.{claims}");
         let sig: Signature = SigningKey::from(&self.secret).sign(signing.as_bytes());
         Ok(format!("vapid t={signing}.{}, k={}", b64_encode(&sig.to_bytes()), self.public))

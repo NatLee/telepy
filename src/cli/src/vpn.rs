@@ -12,6 +12,7 @@
 //! TCP forward the device's sshd does natively (direct-tcpip via `ssh -D`); names are handed to sshd too (SOCKS5 with
 //! a name), which resolves them the device's own way. Nothing is looked up by running something there.
 
+use crate::json::JsonAt;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4};
@@ -41,7 +42,7 @@ pub struct Net {
 
 impl Net {
     pub fn new(addr: Ipv4Addr, prefix: u8) -> Net {
-        let mask = if prefix == 0 { 0 } else { u32::MAX << (32 - prefix as u32) };
+        let mask = if prefix == 0 { 0 } else { u32::MAX << 32u32.saturating_sub(prefix as u32) };
         Net { addr: Ipv4Addr::from(u32::from(addr) & mask), prefix }
     }
 
@@ -198,37 +199,38 @@ pub const TYPE_A: u16 = 1;
 
 /// 讀一個只有一個問題的 DNS 查詢（不支援壓縮指標——查詢不會用）。/ Read a one-question DNS query (no compression pointers).
 pub fn parse_query(msg: &[u8]) -> Option<Query> {
-    if msg.len() < 12 || msg[2] & 0x80 != 0 || u16::from_be_bytes([msg[4], msg[5]]) != 1 {
+    let (id, flags) = (be16(msg, 0)?, *msg.get(2)?);
+    if msg.len() < 12 || flags & 0x80 != 0 || be16(msg, 4)? != 1 {
         return None;
     }
     let mut i = 12;
     let mut labels = Vec::new();
     loop {
         let len = *msg.get(i)? as usize;
-        i += 1;
+        i = i.saturating_add(1);
         if len == 0 {
             break;
         }
         if len > 63 {
             return None;
         }
-        labels.push(std::str::from_utf8(msg.get(i..i + len)?).ok()?.to_ascii_lowercase());
-        i += len;
+        labels.push(std::str::from_utf8(msg.get(i..i.saturating_add(len))?).ok()?.to_ascii_lowercase());
+        i = i.saturating_add(len);
     }
-    let qtype = u16::from_be_bytes([*msg.get(i)?, *msg.get(i + 1)?]);
-    i += 4;
-    (i <= msg.len()).then(|| Query { id: u16::from_be_bytes([msg[0], msg[1]]), rd: msg[2] & 0x01 != 0, name: labels.join("."), qtype, end: i })
+    let qtype = u16::from_be_bytes([*msg.get(i)?, *msg.get(i.saturating_add(1))?]);
+    i = i.saturating_add(4);
+    (i <= msg.len()).then(|| Query { id, rd: flags & 0x01 != 0, name: labels.join("."), qtype, end: i })
 }
 
 /// 組回覆：抄問題段，`ip` 有值就加一筆 A 記錄。`rcode` 0 = 成功、5 = 拒絕（不歸我們管的名稱）。
 /// Build an answer: the question copied, plus one A record when `ip` is given. `rcode` 0 = ok, 5 = refused.
 pub fn dns_answer(query: &[u8], q: &Query, ip: Option<Ipv4Addr>, rcode: u8) -> Vec<u8> {
-    let mut out = Vec::with_capacity(q.end + 16);
+    let mut out = Vec::with_capacity(q.end.saturating_add(16));
     out.extend_from_slice(&q.id.to_be_bytes());
     out.push(0x80 | u8::from(q.rd));
     out.push(0x80 | (rcode & 0x0f));
     out.extend_from_slice(&[0, 1, 0, u8::from(ip.is_some()), 0, 0, 0, 0]);
-    out.extend_from_slice(&query[12..q.end]);
+    out.extend_from_slice(query.get(12..q.end).unwrap_or_default());
     if let Some(ip) = ip {
         out.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1]);
         out.extend_from_slice(&FAKE_TTL.to_be_bytes());
@@ -394,12 +396,33 @@ pub const PROTO_ICMP: u8 = 1;
 pub const PROTO_TCP: u8 = 6;
 pub const PROTO_UDP: u8 = 17;
 
+/// 位元組串裡第 `at` 個位元組起的 big-endian 數字；不夠長 = None。/ A big-endian number at byte `at`; None when the bytes run out.
+fn be16(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes(b.get(at..at.checked_add(2)?)?.try_into().ok()?))
+}
+
+fn be32(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
+}
+
+/// 把 `bytes` 寫到第 `at` 個位元組起；放不下就不寫。/ Writes `bytes` at byte `at`; nothing is written when they do not fit.
+fn put(b: &mut [u8], at: usize, bytes: &[u8]) {
+    if let Some(slot) = b.get_mut(at..at.saturating_add(bytes.len())) {
+        slot.copy_from_slice(bytes);
+    }
+}
+
 pub fn parse_ipv4(p: &[u8]) -> Option<Ip4> {
-    if p.len() < 20 || p[0] >> 4 != 4 {
+    let first = *p.first()?;
+    if p.len() < 20 || first >> 4 != 4 {
         return None;
     }
-    let ihl = usize::from(p[0] & 0x0f) * 4;
-    (ihl >= 20 && p.len() >= ihl).then(|| Ip4 { src: Ipv4Addr::new(p[12], p[13], p[14], p[15]), dst: Ipv4Addr::new(p[16], p[17], p[18], p[19]), proto: p[9], ihl })
+    let ihl = usize::from(first & 0x0f) * 4;
+    if ihl < 20 || p.len() < ihl {
+        return None;
+    }
+    let (proto, &[s0, s1, s2, s3, d0, d1, d2, d3]) = (*p.get(9)?, p.get(12..20)?) else { return None };
+    Some(Ip4 { src: Ipv4Addr::new(s0, s1, s2, s3), dst: Ipv4Addr::new(d0, d1, d2, d3), proto, ihl })
 }
 
 /// 一個新連線的 SYN（沒有 ACK）。/ A new connection's SYN (no ACK).
@@ -412,13 +435,13 @@ pub struct Syn {
 
 pub fn tcp_syn(p: &[u8]) -> Option<Syn> {
     let ip = parse_ipv4(p).filter(|ip| ip.proto == PROTO_TCP)?;
-    let t = p.get(ip.ihl..ip.ihl + 20)?;
-    let (syn, ack) = (t[13] & 0x02 != 0, t[13] & 0x10 != 0);
-    (syn && !ack).then(|| Syn {
-        src: SocketAddrV4::new(ip.src, u16::from_be_bytes([t[0], t[1]])),
-        dst: SocketAddrV4::new(ip.dst, u16::from_be_bytes([t[2], t[3]])),
-        seq: u32::from_be_bytes([t[4], t[5], t[6], t[7]]),
-    })
+    let t = p.get(ip.ihl..ip.ihl.saturating_add(20))?;
+    let flags = *t.get(13)?;
+    let (syn, ack) = (flags & 0x02 != 0, flags & 0x10 != 0);
+    if !syn || ack {
+        return None;
+    }
+    Some(Syn { src: SocketAddrV4::new(ip.src, be16(t, 0)?), dst: SocketAddrV4::new(ip.dst, be16(t, 2)?), seq: be32(t, 4)? })
 }
 
 /// 網際網路校驗和（RFC 1071）。/ The Internet checksum (RFC 1071).
@@ -428,22 +451,22 @@ pub fn checksum(chunks: &[&[u8]]) -> u16 {
     for c in chunks {
         for &b in c.iter() {
             match odd.take() {
-                Some(hi) => sum += u32::from(u16::from_be_bytes([hi, b])),
+                Some(hi) => sum = sum.saturating_add(u32::from(u16::from_be_bytes([hi, b]))),
                 None => odd = Some(b),
             }
         }
     }
     if let Some(hi) = odd {
-        sum += u32::from(hi) << 8;
+        sum = sum.saturating_add(u32::from(hi) << 8);
     }
     while sum >> 16 != 0 {
-        sum = (sum & 0xffff) + (sum >> 16);
+        sum = (sum & 0xffff).saturating_add(sum >> 16);
     }
     !(sum as u16)
 }
 
 fn ipv4_header(src: Ipv4Addr, dst: Ipv4Addr, proto: u8, payload_len: usize) -> [u8; 20] {
-    let total = (20 + payload_len) as u16;
+    let total = payload_len.saturating_add(20) as u16;
     let mut h = [0u8; 20];
     h[0] = 0x45;
     h[2..4].copy_from_slice(&total.to_be_bytes());
@@ -481,11 +504,11 @@ pub fn icmp_prohibited(original: &[u8], from: Ipv4Addr) -> Option<Vec<u8>> {
     if ip.proto == PROTO_ICMP && original.get(ip.ihl).is_some_and(|t| ![0, 8].contains(t)) {
         return None;
     }
-    let quoted = &original[..original.len().min(ip.ihl + 8)];
+    let quoted = original.get(..original.len().min(ip.ihl.saturating_add(8))).unwrap_or_default();
     let mut m = vec![3u8, 13, 0, 0, 0, 0, 0, 0];
     m.extend_from_slice(quoted);
     let c = checksum(&[&m]);
-    m[2..4].copy_from_slice(&c.to_be_bytes());
+    put(&mut m, 2, &c.to_be_bytes());
     Some([&ipv4_header(from, ip.src, PROTO_ICMP, m.len())[..], &m[..]].concat())
 }
 
@@ -546,11 +569,13 @@ pub enum Refused {
 pub fn plain_zero_checksums(p: &mut [u8]) {
     let Some(ip) = parse_ipv4(p) else { return };
     let (ihl, tcp) = (ip.ihl, ip.proto == PROTO_TCP);
-    if p[10..12] == [0xff, 0xff] {
-        p[10..12].fill(0);
+    if let Some(field) = p.get_mut(10..12) {
+        if field == [0xff, 0xff] {
+            field.fill(0);
+        }
     }
     if tcp {
-        if let Some(field) = p.get_mut(ihl + 16..ihl + 18) {
+        if let Some(field) = p.get_mut(ihl.saturating_add(16)..ihl.saturating_add(18)) {
             if field == [0xff, 0xff] {
                 field.fill(0);
             }
@@ -570,23 +595,23 @@ pub fn classify(p: &[u8]) -> Inbound {
     match ip.proto {
         PROTO_TCP => tcp_syn(p).map_or(Inbound::Pass, Inbound::Connect),
         PROTO_UDP => {
-            let Some(h) = p.get(ip.ihl..ip.ihl + 8) else { return Inbound::Drop };
-            let src = SocketAddrV4::new(ip.src, u16::from_be_bytes([h[0], h[1]]));
-            let dst = SocketAddrV4::new(ip.dst, u16::from_be_bytes([h[2], h[3]]));
+            let Some(&[s0, s1, d0, d1, l0, l1, _, _]) = p.get(ip.ihl..ip.ihl.saturating_add(8)) else { return Inbound::Drop };
+            let src = SocketAddrV4::new(ip.src, u16::from_be_bytes([s0, s1]));
+            let dst = SocketAddrV4::new(ip.dst, u16::from_be_bytes([d0, d1]));
             // 問這裡（198.18.0.2）的 DNS 由堆疊交給我們答。/ DNS asked here goes to the stack, which hands it to us.
             if dst == SocketAddrV4::new(DNS_ADDR, 53) {
                 return Inbound::Pass;
             }
-            let len = usize::from(u16::from_be_bytes([h[4], h[5]])).clamp(8, p.len() - ip.ihl);
-            Inbound::Udp(Datagram { src, dst, data: p[ip.ihl + 8..ip.ihl + len].to_vec() })
+            let len = usize::from(u16::from_be_bytes([l0, l1])).clamp(8, p.len().saturating_sub(ip.ihl));
+            Inbound::Udp(Datagram { src, dst, data: p.get(ip.ihl.saturating_add(8)..ip.ihl.saturating_add(len)).unwrap_or_default().to_vec() })
         }
-        PROTO_ICMP => match p.get(ip.ihl..ip.ihl + 8) {
-            Some(m) if m[0] == 8 => Inbound::Ping(Echo {
+        PROTO_ICMP => match p.get(ip.ihl..ip.ihl.saturating_add(8)) {
+            Some(&[8, _, _, _, i0, i1, s0, s1]) => Inbound::Ping(Echo {
                 src: ip.src,
                 dst: ip.dst,
-                ident: u16::from_be_bytes([m[4], m[5]]),
-                seq: u16::from_be_bytes([m[6], m[7]]),
-                data: p[ip.ihl + 8..].to_vec(),
+                ident: u16::from_be_bytes([i0, i1]),
+                seq: u16::from_be_bytes([s0, s1]),
+                data: p.get(ip.ihl.saturating_add(8)..).unwrap_or_default().to_vec(),
             }),
             _ => Inbound::Drop,
         },
@@ -601,13 +626,13 @@ pub fn echo_reply(e: &Echo) -> Vec<u8> {
     m.extend_from_slice(&e.seq.to_be_bytes());
     m.extend_from_slice(&e.data);
     let c = checksum(&[&m]);
-    m[2..4].copy_from_slice(&c.to_be_bytes());
+    put(&mut m, 2, &c.to_be_bytes());
     [&ipv4_header(e.dst, e.src, PROTO_ICMP, m.len())[..], &m[..]].concat()
 }
 
 /// 一個 UDP 封包（含校驗和）。/ A UDP datagram (with its checksum).
 pub fn udp_packet(src: SocketAddrV4, dst: SocketAddrV4, data: &[u8]) -> Vec<u8> {
-    let len = (8 + data.len()) as u16;
+    let len = data.len().saturating_add(8) as u16;
     let mut u = Vec::with_capacity(usize::from(len));
     u.extend_from_slice(&src.port().to_be_bytes());
     u.extend_from_slice(&dst.port().to_be_bytes());
@@ -619,7 +644,7 @@ pub fn udp_packet(src: SocketAddrV4, dst: SocketAddrV4, data: &[u8]) -> Vec<u8> 
         0 => 0xffff,
         c => c,
     };
-    u[6..8].copy_from_slice(&c.to_be_bytes());
+    put(&mut u, 6, &c.to_be_bytes());
     [&ipv4_header(*src.ip(), *dst.ip(), PROTO_UDP, u.len())[..], &u[..]].concat()
 }
 
@@ -1048,7 +1073,7 @@ pub const TUN_V6_PEER: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x7e1e, 0, 0, 0, 0, 0, 2
 /// default route, so they win without touching it, and they vanish with the TUN device — a crash never leaves a
 /// computer without a default route. This computer's own connected networks are more specific still and stay local.
 pub fn routed_nets(nets: &[Net]) -> Vec<Net> {
-    let mut out = Vec::with_capacity(nets.len() + 1);
+    let mut out = Vec::with_capacity(nets.len().saturating_add(1));
     for n in nets {
         if n.prefix == 0 {
             out.push(Net::new(Ipv4Addr::UNSPECIFIED, 1));
@@ -1225,7 +1250,7 @@ pub fn parse_default_route(os: Os, text: &str) -> Option<DefaultRoute> {
         Os::Linux => {
             let line = text.lines().find(|l| l.trim_start().starts_with("default"))?;
             let words: Vec<&str> = line.split_whitespace().collect();
-            let after = |key: &str| words.iter().position(|w| *w == key).and_then(|i| words.get(i + 1)).copied();
+            let after = |key: &str| words.iter().position(|w| *w == key).and_then(|i| words.get(i.saturating_add(1))).copied();
             Some(DefaultRoute { gateway: after("via").and_then(|g| g.parse().ok()), dev: after("dev")?.to_string() })
         }
         // 「metric 下一站 介面編號」：取 metric 最小的；下一站 0.0.0.0 = 沒有閘道（直接在那張網卡上）。
@@ -1294,12 +1319,12 @@ const PROTO_ICMPV6: u8 = 58;
 /// The answer to an IPv6 packet that reached the TUN device: a RST for TCP, ICMPv6 "administratively prohibited"
 /// (type 1 code 1) for the rest, so programs fall back to IPv4 at once instead of waiting; ICMPv6 itself and RSTs get none.
 pub fn reject_v6(p: &[u8]) -> Option<Vec<u8>> {
-    if p.len() < 40 || p[0] >> 4 != 6 {
+    if p.len() < 40 || *p.first()? >> 4 != 6 {
         return None;
     }
-    let (src, dst, next) = (&p[8..24], &p[24..40], p[6]);
+    let (src, dst, next) = (p.get(8..24)?, p.get(24..40)?, *p.get(6)?);
     // 多點傳送（鄰居探索、mDNS）不回。/ Never answer multicast (neighbour discovery, mDNS).
-    if dst[0] == 0xff || next == PROTO_ICMPV6 {
+    if dst.first() == Some(&0xff) || next == PROTO_ICMPV6 {
         return None;
     }
     let header = |from: &[u8], to: &[u8], next: u8, len: usize| {
@@ -1315,20 +1340,21 @@ pub fn reject_v6(p: &[u8]) -> Option<Vec<u8>> {
     let pseudo = |from: &[u8], to: &[u8], next: u8, len: usize| [from, to, &(len as u32).to_be_bytes()[..], &[0, 0, 0, next][..]].concat();
     if next == PROTO_TCP {
         let t = p.get(40..60)?;
-        let flags = t[13];
+        let flags = *t.get(13)?;
         if flags & 0x04 != 0 {
             return None;
         }
+        // 回去的封包：來源與目的 port 對調。/ The packet going back: the source and destination ports swapped.
         let mut r = [0u8; 20];
-        r[0..2].copy_from_slice(&t[2..4]);
-        r[2..4].copy_from_slice(&t[0..2]);
+        put(&mut r, 0, t.get(2..4)?);
+        put(&mut r, 2, t.get(0..2)?);
         r[12] = 5 << 4;
         if flags & 0x10 != 0 {
-            r[4..8].copy_from_slice(&t[8..12]);
+            put(&mut r, 4, t.get(8..12)?);
             r[13] = 0x04;
         } else {
-            let data = p.len().saturating_sub(40 + usize::from(t[12] >> 4) * 4) as u32;
-            let seq = u32::from_be_bytes([t[4], t[5], t[6], t[7]]);
+            let data = p.len().saturating_sub(usize::from(*t.get(12)? >> 4).saturating_mul(4).saturating_add(40)) as u32;
+            let seq = be32(t, 4)?;
             let ack = seq.wrapping_add(data).wrapping_add(u32::from(flags & 0x02 != 0)).wrapping_add(u32::from(flags & 0x01 != 0));
             r[8..12].copy_from_slice(&ack.to_be_bytes());
             r[13] = 0x04 | 0x10;
@@ -1338,12 +1364,12 @@ pub fn reject_v6(p: &[u8]) -> Option<Vec<u8>> {
         return Some([&header(dst, src, PROTO_TCP, 20)[..], &r[..]].concat());
     }
     // ICMPv6 錯誤最多帶到整個封包 1280 位元組。/ An ICMPv6 error carries as much of the packet as fits in 1280 bytes.
-    let quoted = &p[..p.len().min(1280 - 40 - 8)];
+    let quoted = p.get(..p.len().min(1280 - 40 - 8)).unwrap_or_default();
     let mut body = vec![1u8, 1, 0, 0, 0, 0, 0, 0];
     body.extend_from_slice(quoted);
     let from = TUN_V6_PEER.octets();
     let c = checksum(&[&pseudo(&from, src, PROTO_ICMPV6, body.len()), &body]);
-    body[2..4].copy_from_slice(&c.to_be_bytes());
+    put(&mut body, 2, &c.to_be_bytes());
     Some([&header(&from, src, PROTO_ICMPV6, body.len())[..], &body[..]].concat())
 }
 
@@ -1390,13 +1416,9 @@ pub struct Segment {
 
 pub fn tcp_segment(p: &[u8]) -> Option<Segment> {
     let ip = parse_ipv4(p).filter(|ip| ip.proto == PROTO_TCP)?;
-    let t = p.get(ip.ihl..ip.ihl + 20)?;
-    Some(Segment {
-        src: SocketAddrV4::new(ip.src, u16::from_be_bytes([t[0], t[1]])),
-        dst: SocketAddrV4::new(ip.dst, u16::from_be_bytes([t[2], t[3]])),
-        syn: t[13] & 0x02 != 0,
-        ack: t[13] & 0x10 != 0,
-    })
+    let t = p.get(ip.ihl..ip.ihl.saturating_add(20))?;
+    let flags = *t.get(13)?;
+    Some(Segment { src: SocketAddrV4::new(ip.src, be16(t, 0)?), dst: SocketAddrV4::new(ip.dst, be16(t, 2)?), syn: flags & 0x02 != 0, ack: flags & 0x10 != 0 })
 }
 
 /// 這個從虛擬網卡讀到的 TCP 封包，是不是這台電腦在**回答連進來的人**：是的話回對方的位址，它要留在原本的路上。
@@ -1493,13 +1515,13 @@ pub fn parse_sockets(os: Os, text: &str) -> Sockets {
     for line in text.lines() {
         let w: Vec<&str> = line.split_whitespace().collect();
         // macOS：tcp4 0 0 本機 對方 狀態；Linux：狀態 0 0 本機 對方。/ macOS: proto recv send local peer state; Linux: state recv send local peer.
-        let (local, peer, state) = match os {
-            Os::Macos if w.len() >= 6 && w[0].starts_with("tcp") => (w[3], w[4], w[5]),
-            Os::Linux if w.len() >= 5 => (w[3], w[4], w[0]),
+        let (local, peer, state) = match (os, w.as_slice()) {
+            (Os::Macos, [proto, _, _, local, peer, state, ..]) if proto.starts_with("tcp") => (*local, *peer, *state),
+            (Os::Linux, [state, _, _, local, peer, ..]) => (*local, *peer, *state),
             // Windows：TCP 本機 對方 狀態。狀態的字會跟著系統語言變，在聽的埠改用「對方是 …:0」認。
             // Windows: TCP local peer state. The state word follows the system language, so a listening port is told
             // by its peer being `…:0`.
-            Os::Windows if w.len() >= 3 && w[0] == "TCP" => (w[1], w[2], if w[2].ends_with(":0") { "LISTEN" } else { "" }),
+            (Os::Windows, ["TCP", local, peer, ..]) => (*local, *peer, if peer.ends_with(":0") { "LISTEN" } else { "" }),
             _ => continue,
         };
         let Some((_, port)) = split_endpoint(os, local) else { continue };
@@ -1637,11 +1659,11 @@ pub struct Dropped {
 /// false stop, blamed on whoever pressed End. To get past 2 as well the other session must have lived equally long,
 /// that is, been started in the same second.
 pub fn ended_by(answer: &Value, tunnel_id: i64, d: Dropped) -> Option<EndedBy> {
-    let when_fits = |ms: u64| ms < d.since_spawn_ms && ms + ENDED_SLACK_MS >= d.asked_after_ms && ms <= d.answered_after_ms.saturating_add(ENDED_LAG_MS);
+    let when_fits = |ms: u64| ms < d.since_spawn_ms && ms.saturating_add(ENDED_SLACK_MS) >= d.asked_after_ms && ms <= d.answered_after_ms.saturating_add(ENDED_LAG_MS);
     let life_fits = |lived: u64| lived <= d.since_spawn_ms.saturating_add(ENDED_SLACK_MS) && lived.saturating_add(ENDED_LAG_MS + ENDED_SLACK_MS) >= d.since_ready_ms;
     let e = answer["ended"].as_array()?.iter().find(|e| {
         e["kind"] == "ssh"
-            && e["tunnel"]["id"].as_i64() == Some(tunnel_id)
+            && e.at("tunnel").at("id").as_i64() == Some(tunnel_id)
             && e["ms_ago"].as_u64().is_some_and(when_fits)
             // 舊伺服器沒有這個欄位：只看 1。/ An older server has no such field: 1 alone.
             && (e["lived_ms"].is_null() || e["lived_ms"].as_u64().is_some_and(life_fits))

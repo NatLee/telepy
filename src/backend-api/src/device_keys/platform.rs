@@ -101,7 +101,7 @@ pub fn parse_probe(out: &str) -> Option<(String, BTreeSet<String>)> {
 pub fn sftp_path(program_data: &str) -> String {
     let p = program_data.trim();
     let bytes = p.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+    if matches!(bytes, [drive, b':', ..] if drive.is_ascii_alphabetic()) {
         let rest = p[2..].replace('\\', "/");
         format!("/{}:{}", p[..1].to_ascii_uppercase(), rest.trim_end_matches('/'))
     } else {

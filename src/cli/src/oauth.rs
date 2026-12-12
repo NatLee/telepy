@@ -8,6 +8,7 @@
 //! The browser gets its answer only after the exchange: the server's done page when it has one, else the CLI's own
 //! page (`signed_in`).
 
+use crate::time_math::TimeMath;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
@@ -154,7 +155,7 @@ pub fn login(server: &str, scope: &str, optional: &[&str], no_browser: bool) -> 
 
     // 等瀏覽器回呼（最多 10 分鐘，同意頁的授權碼也只活 10 分鐘）。/ Wait for the callback (10 minutes, like the code).
     listener.set_nonblocking(true)?;
-    let deadline = Instant::now() + Duration::from_secs(600);
+    let deadline = Instant::now().plus(Duration::from_secs(600));
     let (mut stream, line, accept_language) = loop {
         match listener.accept() {
             Ok((mut stream, _)) => {

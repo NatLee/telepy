@@ -5,6 +5,7 @@
 //! background task writes batches every second or every 500 calls. A full channel drops the call and counts it —
 //! a request never waits on the database.
 
+use crate::util::TimeMath;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -47,7 +48,7 @@ impl ApiCalls {
     pub fn record(&self, call: NewCall) {
         let Some(tx) = &self.tx else { return };
         if tx.try_send(Msg::Call(Box::new(call))).is_err() {
-            let n = self.dropped.fetch_add(1, Ordering::Relaxed) + 1;
+            let n = self.dropped.fetch_add(1, Ordering::Relaxed).saturating_add(1);
             if n == 1 || n.is_multiple_of(1000) {
                 tracing::warn!(dropped = n, "API call log queue is full; dropping calls");
             }
@@ -79,7 +80,7 @@ async fn write(db: &Db, batch: &mut Vec<NewCall>, touched: &mut HashSet<Cred>) {
     touched.extend(batch.iter().filter_map(|c| c.token_id.map(Cred::Token).or(c.grant_id.map(Cred::Grant))));
     match crate::db::api_calls::insert_batch(db, batch).await {
         Ok(max) => {
-            if max / 1000 != (max - batch.len() as i64) / 1000 {
+            if max / 1000 != max.saturating_sub(batch.len() as i64) / 1000 {
                 // 上限是站台設定：每次修剪讀一次。/ The caps are site settings: read once per trim.
                 let caps = crate::db::settings::get_solo(db).await.map(|s| s.api_call_caps()).unwrap_or_default();
                 for cred in touched.drain() {
@@ -112,7 +113,7 @@ async fn writer(db: Db, mut rx: mpsc::Receiver<Msg>) {
         let Some(first) = rx.recv().await else { break };
         let mut flushes = Vec::new();
         take(first, &mut batch, &mut flushes);
-        let deadline = tokio::time::Instant::now() + FLUSH_EVERY;
+        let deadline = tokio::time::Instant::now().plus(FLUSH_EVERY);
         while batch.len() < BATCH && flushes.is_empty() {
             match tokio::time::timeout_at(deadline, rx.recv()).await {
                 Ok(Some(m)) => take(m, &mut batch, &mut flushes),

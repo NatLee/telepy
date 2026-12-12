@@ -98,20 +98,20 @@ pub fn parse_user_agent(raw: &str) -> Result<Option<String>, String> {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+    while let Some(&byte) = bytes.get(i) {
+        if byte == b'%' {
+            let hex = bytes.get(i.saturating_add(1)..i.saturating_add(3)).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
             match hex {
                 Some(b) => {
                     out.push(b);
-                    i += 3;
+                    i = i.saturating_add(3);
                     continue;
                 }
                 None => return Err(format!("{raw:?}: a % must start an escape like %20 (a literal % is %25)")),
             }
         }
-        out.push(bytes[i]);
-        i += 1;
+        out.push(byte);
+        i = i.saturating_add(1);
     }
     let s = String::from_utf8_lossy(&out).trim().to_string();
     if s.is_empty() {
@@ -232,20 +232,20 @@ pub async fn http_connect(mut stream: TcpStream, proxy: &Proxy, host: &str, port
         if n == 0 {
             bail!("the proxy closed the connection before answering CONNECT");
         }
-        buf.extend_from_slice(&chunk[..n]);
+        buf.extend_from_slice(chunk.get(..n).unwrap_or_default());
         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break i + 4;
+            break i.saturating_add(4);
         }
         if buf.len() > 64 * 1024 {
             bail!("the proxy's answer to CONNECT is too large");
         }
     };
-    let head = String::from_utf8_lossy(&buf[..end]).to_string();
+    let head = String::from_utf8_lossy(buf.get(..end).unwrap_or_default()).to_string();
     let status = connect_status(&head).ok_or_else(|| anyhow!("the proxy answered CONNECT with something that is not HTTP: {}", head.lines().next().unwrap_or("")))?;
     if !(200..300).contains(&status) {
         bail!("the proxy refused CONNECT {target}: {}", head.lines().next().unwrap_or(""));
     }
-    Ok((stream, buf[end..].to_vec()))
+    Ok((stream, buf.get(end..).unwrap_or_default().to_vec()))
 }
 
 /// `HTTP/1.1 200 Connection established` → 200。/ The status code of a CONNECT answer.
@@ -297,9 +297,9 @@ impl<S: AsyncRead + Unpin> AsyncRead for Prefixed<S> {
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         if this.at < this.pending.len() {
-            let n = buf.remaining().min(this.pending.len() - this.at);
-            buf.put_slice(&this.pending[this.at..this.at + n]);
-            this.at += n;
+            let n = buf.remaining().min(this.pending.len().saturating_sub(this.at));
+            buf.put_slice(this.pending.get(this.at..this.at.saturating_add(n)).unwrap_or_default());
+            this.at = this.at.saturating_add(n);
             return Poll::Ready(Ok(()));
         }
         Pin::new(&mut this.inner).poll_read(cx, buf)
@@ -432,7 +432,7 @@ pub async fn connect_ssh_port(host: &str, port: u16, proxy: Option<&Proxy>) -> R
             if n == 0 {
                 bail!("{host}:{port} closed before an SSH banner");
             }
-            seen.extend_from_slice(&chunk[..n]);
+            seen.extend_from_slice(chunk.get(..n).unwrap_or_default());
         }
     };
     tokio::time::timeout(BANNER_TIMEOUT, fut).await.map_err(|_| anyhow!("no SSH banner from {host}:{port} in time"))??;

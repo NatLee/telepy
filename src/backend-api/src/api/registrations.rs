@@ -2,6 +2,7 @@
 //! Self-registered accounts waiting for an administrator: list, approve (choosing roles and groups), decline. The design
 //! notes are in `.claude/rules/accounts.md`.
 
+use crate::util::JsonAt;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
@@ -115,7 +116,7 @@ async fn approve(State(state): State<AppState>, AuthUser(me): AuthUser, delegate
     );
     let user = db::users::by_id(&state.db, id).await?.ok_or_else(|| ApiError::internal("user vanished"))?;
     let mut u = super::users::managed_user_json(&user, None, false, state.config.tz_offset_minutes);
-    u["registration"] = Value::Null;
+    u.put("registration", Value::Null);
     Ok(Json(u))
 }
 

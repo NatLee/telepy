@@ -5,6 +5,7 @@
 //! The MCP endpoint: tools over the user's tunnels, auto-expiring SSH sessions, exec and SFTP, all under the
 //! web permission rules plus the OAuth grant's scopes and tunnel restriction; every call is audited.
 
+use crate::util::JsonAt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -590,7 +591,7 @@ pub(crate) async fn exec_in_session(state: &AppState, p: &McpPrincipal, s: &Arc<
     let max_output = max_output_bytes.unwrap_or(ai::DEFAULT_MAX_OUTPUT).clamp(1024, ai::MAX_OUTPUT);
     match ai::exec(s, command, timeout, max_output).await {
         Ok(r) => {
-            let bytes = (r.stdout.bytes + r.stderr.bytes) as i64;
+            let bytes = r.stdout.bytes.saturating_add(r.stderr.bytes) as i64;
             let error = r.timed_out.then(|| format!("timed out after {} s", timeout.as_secs()));
             audit_call(state, p, "ssh_exec", started, Audit { session: Some(s), detail: Some(command.to_string()), exit_code: r.exit_code.map(i64::from), bytes_out: Some(bytes), error, ..Default::default() }).await;
             Ok(json!({
@@ -909,7 +910,7 @@ impl TelepyMcp {
         };
         self.audit(&p, "lan_wake", started, Audit { tunnel_id: Some(tunnel.id), detail, error: error.clone(), ..Default::default() }).await;
         match out {
-            Ok(v) => Ok(CallToolResult::structured(json!({ "sent": true, "tool": v["tool"], "broadcast": v["broadcast"], "mac": v["mac"], "hint": "The machine usually needs 10–60 s to start. Check it with lan_check." }))),
+            Ok(v) => Ok(CallToolResult::structured(json!({ "sent": true, "tool": v.at("tool"), "broadcast": v.at("broadcast"), "mac": v.at("mac"), "hint": "The machine usually needs 10–60 s to start. Check it with lan_check." }))),
             Err(_) => Ok(fail(error.unwrap_or_else(|| "The wake-up packet could not be sent.".to_string()))),
         }
     }
@@ -958,8 +959,8 @@ impl TelepyMcp {
             None => {
                 let mut body = json!({ "account": account, "login": login });
                 if let Some(cid) = args.credential_id {
-                    body["auth"] = json!("credential");
-                    body["credential_id"] = json!(cid);
+                    body.put("auth", json!("credential"));
+                    body.put("credential_id", json!(cid));
                 }
                 match crate::api::lan_files::open_for(&self.state, &p.user, &tunnel, &h, &body, &opener).await {
                     Ok(f) => f,
@@ -1052,8 +1053,8 @@ impl TelepyMcp {
         };
         match crate::api::lan::identify_os(&self.state, &p.user, &tunnel, eff, &h, args.username.as_deref(), args.smb_port).await {
             Ok(host) => {
-                let os = host["os_check"].clone();
-                let detail = format!("{}: {}", h.address, os["name"].as_str().or(os["family"].as_str()).unwrap_or("nothing conclusive"));
+                let os = host.at("os_check").clone();
+                let detail = format!("{}: {}", h.address, os.at("name").as_str().or(os.at("family").as_str()).unwrap_or("nothing conclusive"));
                 self.audit(&p, "lan_os", started, Audit { tunnel_id: Some(tunnel.id), detail: Some(detail), ..Default::default() }).await;
                 Ok(CallToolResult::structured(json!({ "host": h.address, "os": os })))
             }
@@ -1118,7 +1119,7 @@ impl TelepyMcp {
         match open_session(&self.state, &p, args).await {
             Ok(s) => {
                 let mut body = Self::session_json(&s, self.state.config.tz_offset_minutes);
-                body["hint"] = json!("Run commands with ssh_exec and close the session with ssh_session_close when you are done.");
+                body.put("hint", json!("Run commands with ssh_exec and close the session with ssh_session_close when you are done."));
                 Ok(CallToolResult::structured(body))
             }
             Err(e) => Ok(fail(e)),
@@ -1395,10 +1396,10 @@ impl TelepyMcp {
             "exit_status": r.exited.flatten(),
         });
         if r.dropped > 0 {
-            body["dropped_bytes"] = json!(r.dropped);
+            body.put("dropped_bytes", json!(r.dropped));
         }
         if args.screen.unwrap_or(true) {
-            body["screen"] = json!(r.screen);
+            body.put("screen", json!(r.screen));
         }
         Ok(CallToolResult::structured(body))
     }
@@ -1454,12 +1455,12 @@ impl TelepyMcp {
         };
         let mut body = ai::browser::browser_json(&b, self.state.config.tz_offset_minutes);
         if let Some(page) = page {
-            body["page"] = page;
+            body.put("page", page);
         }
         if let Some(e) = error {
-            body["navigate_error"] = json!(e);
+            body.put("navigate_error", json!(e));
         }
-        body["hint"] = json!("Read the page with browser_read, look at it with browser_screenshot, and close it with browser_close when you are done.");
+        body.put("hint", json!("Read the page with browser_read, look at it with browser_screenshot, and close it with browser_close when you are done."));
         Ok(CallToolResult::structured(body))
     }
 
@@ -1493,7 +1494,7 @@ impl TelepyMcp {
         self.audit(&p, "browser_ports", started, Audit { tunnel_id: Some(tunnel.id), detail, error: error.clone(), ..Default::default() }).await;
         match out {
             Ok(mut v) => {
-                v["hint"] = json!("Open a port's url with browser_open (tunnel_id + url) or browser_navigate. `web: no` ports are not web pages.");
+                v.put("hint", json!("Open a port's url with browser_open (tunnel_id + url) or browser_navigate. `web: no` ports are not web pages."));
                 Ok(CallToolResult::structured(v))
             }
             Err(_) => Ok(fail(error.unwrap_or_else(|| "The device's ports could not be listed.".to_string()))),

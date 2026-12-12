@@ -42,8 +42,8 @@ impl Stage {
 /// 這把金鑰現在該發哪個通知（純函式）。/ Which notice a key needs now (pure).
 pub fn stage(expires: NaiveDateTime, now: NaiveDateTime) -> Option<Stage> {
     if expires <= now {
-        (now - expires <= Duration::hours(EXPIRED_WITHIN_HOURS)).then_some(Stage::Expired)
-    } else if expires - now <= Duration::days(SOON_DAYS) {
+        (now.signed_duration_since(expires) <= Duration::hours(EXPIRED_WITHIN_HOURS)).then_some(Stage::Expired)
+    } else if expires.signed_duration_since(now) <= Duration::days(SOON_DAYS) {
         Some(Stage::Soon)
     } else {
         None
@@ -52,15 +52,15 @@ pub fn stage(expires: NaiveDateTime, now: NaiveDateTime) -> Option<Stage> {
 
 /// 還剩幾天（無條件進位，至少 1）。/ Days left, rounded up, at least 1.
 pub fn days_left(expires: NaiveDateTime, now: NaiveDateTime) -> i64 {
-    let secs = (expires - now).num_seconds().max(0);
-    ((secs + 86_399) / 86_400).max(1)
+    let secs = expires.signed_duration_since(now).num_seconds().max(0);
+    (secs.saturating_add(86_399) / 86_400).max(1)
 }
 
 /// 看一輪，回傳發了幾則。/ One pass; returns how many events went out.
 pub async fn run_once(state: &AppState, now: DateTime<Utc>) -> sqlx::Result<usize> {
     db::webhooks::prune_expiry_notices(&state.db).await?;
     let now = now.naive_utc();
-    let mut sent = 0;
+    let mut sent: usize = 0;
     for (id, user_id, name, key, expires_at) in db::webhooks::expiring_keys(&state.db).await? {
         let Some(expires) = crate::util::parse_db_datetime(&expires_at) else { continue };
         let Some(stage) = stage(expires, now) else { continue };
@@ -82,7 +82,7 @@ pub async fn run_once(state: &AppState, now: DateTime<Utc>) -> sqlx::Result<usiz
                 .link("/tunnels/keys"),
         );
         db::webhooks::mark_expiry_notice(&state.db, id, stage.as_str(), &expires_at).await?;
-        sent += 1;
+        sent = sent.saturating_add(1);
     }
     Ok(sent)
 }

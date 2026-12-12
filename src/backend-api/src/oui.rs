@@ -44,12 +44,13 @@ pub fn parse_csv(text: &str) -> HashMap<u32, Box<str>> {
     let mut map = HashMap::new();
     for line in text.lines().skip(1) {
         let f = csv_fields(line);
-        if f.len() < 3 || f[0] != "MA-L" {
+        let [registry, assignment, name, ..] = f.as_slice() else { continue };
+        if registry != "MA-L" {
             continue;
         }
-        let Ok(prefix) = u32::from_str_radix(f[1].trim(), 16) else { continue };
-        let name = f[2].trim();
-        if f[1].trim().len() == 6 && !name.is_empty() {
+        let Ok(prefix) = u32::from_str_radix(assignment.trim(), 16) else { continue };
+        let name = name.trim();
+        if assignment.trim().len() == 6 && !name.is_empty() {
             map.insert(prefix, name.into());
         }
     }

@@ -69,7 +69,7 @@ impl Key {
         let mut raw = [0u8; vpn_link::KEY_LEN];
         rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut raw);
         // 20000–29999：不在系統自己發的臨時埠範圍裡（Windows 是 49152 起）。/ Outside the range the system hands out by itself (49152 up on Windows).
-        let port = 20000 + (rand::RngCore::next_u32(&mut rand::thread_rng()) % 10000) as u16;
+        let port = ((rand::RngCore::next_u32(&mut rand::thread_rng()) % 10000) as u16).saturating_add(20000);
         Key { port, key: hex(&raw) }
     }
 
@@ -92,7 +92,7 @@ pub fn unhex(s: &str) -> Option<Vec<u8>> {
     if !s.len().is_multiple_of(2) || !s.is_ascii() {
         return None;
     }
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i.saturating_add(2)], 16).ok()).collect()
 }
 
 /// 這個帳號的那一份。/ This account's copy.
@@ -258,7 +258,9 @@ pub fn listen() -> Result<bool> {
     // 上次被硬停時沒收掉的名稱規則（路由跟著網卡走了，規則不會）。/ Name rules an abruptly stopped run left (routes went with the adapter; rules don't).
     if cfg!(windows) {
         let cmd = crate::vpn::windows_nrpt_remove_all();
-        let _ = std::process::Command::new(&cmd[0]).args(&cmd[1..]).output();
+        if let Some((program, args)) = cmd.split_first() {
+            let _ = std::process::Command::new(program).args(args).output();
+        }
     }
     let key = read_key(&dir.join("vpn-service.json")).ok_or_else(|| anyhow!("the service has no key"))?;
     let secret = key.bytes().unwrap_or_default();

@@ -363,16 +363,16 @@ fn parse_builtin(program: &str, args: &[&str]) -> Option<SshSpec> {
     let mut b = Builtin::default();
     let (mut key, mut target, mut user) = (None, None, "telepy".to_string());
     let mut i = 0;
-    while i < args.len() {
-        let (name, inline) = match args[i].split_once('=') {
+    while let Some(&arg) = args.get(i) {
+        let (name, inline) = match arg.split_once('=') {
             Some((n, v)) if n.starts_with("--") => (n, Some(v.to_string())),
-            _ => (args[i], None),
+            _ => (arg, None),
         };
         let mut value = || -> Option<String> {
             match &inline {
                 Some(v) => Some(v.clone()),
                 None => {
-                    i += 1;
+                    i = i.saturating_add(1);
                     args.get(i).map(|s| s.to_string())
                 }
             }
@@ -394,14 +394,14 @@ fn parse_builtin(program: &str, args: &[&str]) -> Option<SshSpec> {
             // `--host-key` 的值在 /proc 裡是兩個字（`type base64`）。/ In /proc a host key is two words.
             "--host-key" => {
                 let _ = value()?;
-                if inline.is_none() && args.get(i + 1).is_some_and(|w| !w.starts_with('-')) {
-                    i += 1;
+                if inline.is_none() && args.get(i.saturating_add(1)).is_some_and(|w| !w.starts_with('-')) {
+                    i = i.saturating_add(1);
                 }
             }
             "--probe" | "--help" | "-h" => return None,
             _ => {}
         }
-        i += 1;
+        i = i.saturating_add(1);
     }
     let host = match &b.server {
         Some(s) => s.rsplit_once(':').map(|(h, _)| h.trim_start_matches('[').trim_end_matches(']').to_string())?,
@@ -433,7 +433,7 @@ pub fn parse_ssh(line: &str) -> Option<SshSpec> {
     }
     let program = (*words.first()?).to_string();
     if words.get(1) == Some(&"tunnel") {
-        return parse_builtin(&program, &words[2..]);
+        return parse_builtin(&program, words.get(2..).unwrap_or_default());
     }
     if base_name(&program) != "ssh" {
         return None;
@@ -441,15 +441,14 @@ pub fn parse_ssh(line: &str) -> Option<SshSpec> {
     let (mut key, mut port, mut target, mut dest, mut proxy, mut login) = (None, None, None, None, None, None);
     let (mut jump, mut keep): (Option<String>, Vec<String>) = (None, vec![]);
     let mut i = 1;
-    while i < words.len() {
-        let w = words[i];
+    while let Some(&w) = words.get(i) {
         if dest.is_none() && !w.starts_with('-') {
             dest = Some(w.to_string());
-            i += 1;
+            i = i.saturating_add(1);
             continue;
         }
         if !w.starts_with('-') || w == "-" {
-            i += 1;
+            i = i.saturating_add(1);
             continue;
         }
         let flags = &w[1..];
@@ -461,9 +460,9 @@ pub fn parse_ssh(line: &str) -> Option<SshSpec> {
                 }
                 continue;
             }
-            let inline = &flags[pos + c.len_utf8()..];
+            let inline = &flags[pos.saturating_add(c.len_utf8())..];
             let value = if inline.is_empty() {
-                i += 1;
+                i = i.saturating_add(1);
                 words.get(i).map(|s| s.to_string())?
             } else {
                 inline.to_string()
@@ -481,9 +480,9 @@ pub fn parse_ssh(line: &str) -> Option<SshSpec> {
                         // `-o "Key value"`：引號在 /proc 裡沒了，值是下一個字（最後一個字是目的地，不拿）。
                         // `-o "Key value"`: the quotes are gone in /proc, the value is the next word (never the last
                         // word, the destination).
-                        None if i + 2 < words.len() && !words[i + 1].starts_with('-') => {
-                            i += 1;
-                            (value.clone(), words[i].to_string())
+                        None if i.saturating_add(2) < words.len() && words.get(i.saturating_add(1)).is_some_and(|w| !w.starts_with('-')) => {
+                            i = i.saturating_add(1);
+                            (value.clone(), words.get(i).map(|w| w.to_string()).unwrap_or_default())
                         }
                         None => (value.clone(), String::new()),
                     };
@@ -496,10 +495,11 @@ pub fn parse_ssh(line: &str) -> Option<SshSpec> {
                             // 指令裡的空白在 /proc 裡分不出來：接著讀到下一個選項為止（最後一個字是目的地）。
                             // Spaces inside it are lost in /proc: read on until the next option (the last word is the destination).
                             let mut pc = v.to_string();
-                            while i + 2 < words.len() && !words[i + 1].starts_with('-') {
-                                i += 1;
+                            while i.saturating_add(2) < words.len() {
+                                let Some(next) = words.get(i.saturating_add(1)).filter(|w| !w.starts_with('-')) else { break };
+                                i = i.saturating_add(1);
                                 pc.push(' ');
-                                pc.push_str(words[i]);
+                                pc.push_str(next);
                             }
                             proxy = Some(pc);
                         }
@@ -516,7 +516,7 @@ pub fn parse_ssh(line: &str) -> Option<SshSpec> {
             break;
         }
         let _ = handled;
-        i += 1;
+        i = i.saturating_add(1);
     }
     let mut dest = dest?;
     if !dest.contains('@') {
@@ -608,7 +608,7 @@ impl Plan {
 
 /// `keep` 裡有沒有設這個 `-o` 選項（不分大小寫）。/ Whether `keep` sets this `-o` option (case-insensitive).
 fn sets_option(keep: &[String], option: &str) -> bool {
-    keep.windows(2).any(|w| w[0] == "-o" && w[1].split('=').next().is_some_and(|k| k.eq_ignore_ascii_case(option)))
+    keep.windows(2).any(|w| matches!(w, [flag, value] if flag == "-o" && value.split('=').next().is_some_and(|k| k.eq_ignore_ascii_case(option))))
 }
 
 fn safe_word(s: &str) -> bool {

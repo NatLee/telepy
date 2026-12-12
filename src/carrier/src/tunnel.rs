@@ -67,7 +67,7 @@ pub fn parse_forward(s: &str) -> Option<Forward> {
     let port: u16 = port.parse().ok()?;
     let (remote, host) = if let Some(inner) = rest.strip_suffix(']') {
         let open = inner.rfind('[')?;
-        let host = &inner[open + 1..];
+        let host = &inner[open.saturating_add(1)..];
         let before = &inner[..open];
         let remote = if before.is_empty() { 0 } else { before.strip_suffix(':')?.parse().ok()? };
         (remote, host)
@@ -240,9 +240,9 @@ pub fn parse_host_keys(text: &str) -> Vec<PublicKey> {
             continue;
         }
         let words: Vec<&str> = line.split_whitespace().collect();
-        let Some(i) = words.iter().position(|w| is_key_type(w)) else { continue };
-        let Some(b64) = words.get(i + 1) else { continue };
-        if let Ok(k) = PublicKey::from_openssh(&format!("{} {b64}", words[i])) {
+        let Some((i, kind)) = words.iter().enumerate().find(|(_, w)| is_key_type(w)) else { continue };
+        let Some(b64) = words.get(i.saturating_add(1)) else { continue };
+        if let Ok(k) = PublicKey::from_openssh(&format!("{kind} {b64}")) {
             if !out.iter().any(|o| o.key_data() == k.key_data()) {
                 out.push(k);
             }

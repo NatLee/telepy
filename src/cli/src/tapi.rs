@@ -73,8 +73,8 @@ pub fn beside(art: &[String], text: &[&str], cols: Option<usize>) -> Vec<String>
     // 最後一欄不寫：有的終端機（舊的 Windows 主控台）寫滿就先換行，多出一列空白。
     // The last column stays empty: some terminals (the legacy Windows console) wrap as soon as it is written.
     let usable = cols.saturating_sub(1).max(1);
-    if usable >= w + GAP + MIN_TEXT {
-        return place(art, w, &wrap(text, usable - w - GAP));
+    if usable >= w.saturating_add(GAP).saturating_add(MIN_TEXT) {
+        return place(art, w, &wrap(text, usable.saturating_sub(w).saturating_sub(GAP)));
     }
     let below = wrap(text, usable);
     if usable < w {
@@ -85,7 +85,7 @@ pub fn beside(art: &[String], text: &[&str], cols: Option<usize>) -> Vec<String>
 
 fn place(art: &[String], w: usize, text: &[String]) -> Vec<String> {
     let rows = art.len().max(text.len());
-    let start = (rows - text.len()) / 2;
+    let start = rows.saturating_sub(text.len()) / 2;
     (0..rows)
         .map(|i| {
             let left = art.get(i).cloned().unwrap_or_else(|| " ".repeat(w));
@@ -104,13 +104,13 @@ pub fn wrap(text: &[&str], width: usize) -> Vec<String> {
     let mut out = Vec::new();
     for line in text {
         let mut cur = String::new();
-        let mut cur_w = 0;
+        let mut cur_w: usize = 0;
         for word in line.split_whitespace() {
             let word_w = visible_width(word);
-            if cur_w > 0 && cur_w + 1 + word_w <= width {
+            if cur_w > 0 && cur_w.saturating_add(1).saturating_add(word_w) <= width {
                 cur.push(' ');
                 cur.push_str(word);
-                cur_w += 1 + word_w;
+                cur_w = cur_w.saturating_add(word_w.saturating_add(1));
                 continue;
             }
             if cur_w > 0 {
@@ -119,12 +119,12 @@ pub fn wrap(text: &[&str], width: usize) -> Vec<String> {
             }
             for c in word.chars() {
                 let c_w = char_width(c);
-                if cur_w > 0 && cur_w + c_w > width {
+                if cur_w > 0 && cur_w.saturating_add(c_w) > width {
                     out.push(std::mem::take(&mut cur));
                     cur_w = 0;
                 }
                 cur.push(c);
-                cur_w += c_w;
+                cur_w = cur_w.saturating_add(c_w);
             }
         }
         out.push(cur);
@@ -200,22 +200,22 @@ fn layout() -> Layout {
     let front_h = fronts.iter().map(|s| mascot::rows(s)).max().unwrap_or(0);
     let side_w = mascot::width(mascot::SIDE_A).max(mascot::width(mascot::SIDE_B));
     let side_h = mascot::rows(mascot::SIDE_A).max(mascot::rows(mascot::SIDE_B));
-    let sky_top = 1;
-    let ground = sky_top + front_h;
-    let under = ground + 1;
-    let caption = under + side_h + 1;
+    let sky_top: usize = 1;
+    let ground = sky_top.saturating_add(front_h);
+    let under = ground.saturating_add(1);
+    let caption = under.saturating_add(side_h).saturating_add(1);
     Layout {
         side_w,
         sky_top,
         ground,
         under,
-        tunnel: under + side_h / 2,
+        tunnel: under.saturating_add(side_h / 2),
         caption,
-        h: caption + 1,
-        wall_x: 1 + front_w + 4,
+        h: caption.saturating_add(1),
+        wall_x: front_w.saturating_add(1).saturating_add(4),
         device_x: W - 8,
         shaft_dev: W - 6,
-        shaft_telepy: 1 + front_w / 2,
+        shaft_telepy: (front_w / 2).saturating_add(1),
     }
 }
 
@@ -236,7 +236,7 @@ impl Grid {
 
     fn put(&mut self, y: usize, x: usize, text: &str, style: Option<&str>, paint: Paint) {
         for (i, c) in text.chars().enumerate() {
-            if let Some(cell) = self.cells.get_mut(y).and_then(|r| r.get_mut(x + i)) {
+            if let Some(cell) = self.cells.get_mut(y).and_then(|r| r.get_mut(x.saturating_add(i))) {
                 *cell = Some(match style {
                     Some(sgr) if paint != Paint::Mono => format!("{sgr}{c}"),
                     _ => c.to_string(),
@@ -248,7 +248,7 @@ impl Grid {
     fn sprite<S: AsRef<str>>(&mut self, y: usize, x: usize, sprite: &[S], paint: Paint) {
         for (dy, row) in mascot::cells(sprite, paint).into_iter().enumerate() {
             for (dx, cell) in row.into_iter().enumerate() {
-                if let (Some(c), Some(slot)) = (cell, self.cells.get_mut(y + dy).and_then(|r| r.get_mut(x + dx))) {
+                if let (Some(c), Some(slot)) = (cell, self.cells.get_mut(y.saturating_add(dy)).and_then(|r| r.get_mut(x.saturating_add(dx)))) {
                     *slot = Some(c);
                 }
             }
@@ -286,14 +286,14 @@ fn backdrop(l: &Layout, paint: Paint, caption: &str) -> Grid {
     let mut g = Grid::new(l.h);
     g.put(0, 1, "you · Telepy", None, paint);
     g.put(0, l.device_x, "device", None, paint);
-    let wall_top = l.ground.saturating_sub(5).max(l.sky_top + 1);
-    g.put(wall_top - 1, l.wall_x - 3, "firewall", Some(WALL_STYLE), paint);
+    let wall_top = l.ground.saturating_sub(5).max(l.sky_top.saturating_add(1));
+    g.put(wall_top.saturating_sub(1), l.wall_x.saturating_sub(3), "firewall", Some(WALL_STYLE), paint);
     for y in wall_top..l.ground {
         g.put(y, l.wall_x, "▓▓", Some(WALL_STYLE), paint);
     }
-    g.put(l.ground - 3, l.device_x, "┌────┐", None, paint);
-    g.put(l.ground - 2, l.device_x, "│ ▪▪ │", None, paint);
-    g.put(l.ground - 1, l.device_x, "└────┘", None, paint);
+    g.put(l.ground.saturating_sub(3), l.device_x, "┌────┐", None, paint);
+    g.put(l.ground.saturating_sub(2), l.device_x, "│ ▪▪ │", None, paint);
+    g.put(l.ground.saturating_sub(1), l.device_x, "└────┘", None, paint);
     g.put(l.ground, 0, &"─".repeat(W), Some(GROUND_STYLE), paint);
     for y in l.under..l.tunnel {
         g.put(y, l.shaft_dev, "║", Some(TUNNEL_STYLE), paint);
@@ -324,10 +324,10 @@ pub fn frames_for(paint: Paint, machine: Option<&str>) -> Vec<Vec<String>> {
     let mut out = Vec::new();
     // 飄：從裝置下面往左，後面留下隧道。/ Float leftwards from under the device, the tunnel behind.
     let mut x = l.shaft_dev.saturating_sub(l.side_w);
-    let mut step = 0;
+    let mut step: i32 = 0;
     loop {
         let mut g = backdrop(&l, paint, "Tapi floats out from the device, under the firewall...");
-        for tx in x + l.side_w..l.shaft_dev {
+        for tx in x.saturating_add(l.side_w)..l.shaft_dev {
             g.put(l.tunnel, tx, "═", Some(TUNNEL_STYLE), paint);
         }
         g.sprite(l.under, x, if step % 2 == 0 { mascot::SIDE_A } else { mascot::SIDE_B }, paint);
@@ -336,7 +336,7 @@ pub fn frames_for(paint: Paint, machine: Option<&str>) -> Vec<Vec<String>> {
             break;
         }
         x = x.saturating_sub(2).max(2);
-        step += 1;
+        step = step.saturating_add(1);
     }
     // 打通後的隧道（Telepy 這邊也有豎井）。/ The finished tunnel, with a shaft on Telepy's side too.
     let tunnel = |caption: &str| {
@@ -345,7 +345,7 @@ pub fn frames_for(paint: Paint, machine: Option<&str>) -> Vec<Vec<String>> {
             g.put(y, l.shaft_telepy, "║", Some(TUNNEL_STYLE), paint);
         }
         g.put(l.tunnel, l.shaft_telepy, "╚", Some(TUNNEL_STYLE), paint);
-        for tx in l.shaft_telepy + 1..l.shaft_dev {
+        for tx in l.shaft_telepy.saturating_add(1)..l.shaft_dev {
             g.put(l.tunnel, tx, "═", Some(TUNNEL_STYLE), paint);
         }
         g
@@ -357,13 +357,13 @@ pub fn frames_for(paint: Paint, machine: Option<&str>) -> Vec<Vec<String>> {
         out.push(g.lines(paint));
     }
     // 封包從 Telepy 沿同一條隧道回到裝置。/ A packet runs from Telepy back along the same tunnel to the device.
-    let mut px = l.shaft_telepy + 1;
+    let mut px = l.shaft_telepy.saturating_add(1);
     while px < l.shaft_dev {
         let mut g = tunnel("You come back in through the same tunnel.");
         g.sprite(l.sky_top, 1, mascot::WAVE, paint);
         g.put(l.tunnel, px, "▶", Some(PACKET_STYLE), paint);
         out.push(g.lines(paint));
-        px += 4;
+        px = px.saturating_add(4);
     }
     let last = machine.map(machine_caption);
     for _ in 0..6 {

@@ -226,12 +226,12 @@ pub fn win_quote(arg: &str) -> String {
         return arg.to_string();
     }
     let mut out = String::from('"');
-    let mut slashes = 0;
+    let mut slashes: usize = 0;
     for c in arg.chars() {
         match c {
-            '\\' => slashes += 1,
+            '\\' => slashes = slashes.saturating_add(1),
             '"' => {
-                out.push_str(&"\\".repeat(slashes * 2 + 1));
+                out.push_str(&"\\".repeat(slashes.saturating_mul(2).saturating_add(1)));
                 slashes = 0;
                 out.push('"');
                 continue;
@@ -245,7 +245,7 @@ pub fn win_quote(arg: &str) -> String {
             out.push(c);
         }
     }
-    out.push_str(&"\\".repeat(slashes * 2));
+    out.push_str(&"\\".repeat(slashes.saturating_mul(2)));
     out.push('"');
     out
 }

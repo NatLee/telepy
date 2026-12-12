@@ -23,6 +23,7 @@
 pub mod codec;
 pub mod file_audit;
 
+use crate::util::TimeMath;
 use crate::util::Locked;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -182,7 +183,7 @@ impl RustDesk {
             return;
         }
         list.sort_by_key(|s| s.created);
-        for old in list.iter().take(list.len() + 1 - MAX_FILES_PER_SCREEN) {
+        for old in list.iter().take(list.len().saturating_add(1).saturating_sub(MAX_FILES_PER_SCREEN)) {
             if old.connected.load(Ordering::SeqCst) {
                 old.request_stop("replaced");
             } else {
@@ -222,7 +223,7 @@ impl RustDesk {
             saved_label: new.saved_label,
             web_session: new.web_session,
             created: now,
-            ticket: Mutex::new(Some((ticket.clone(), now + TICKET_TTL))),
+            ticket: Mutex::new(Some((ticket.clone(), now.plus(TICKET_TTL)))),
             id_claimed: AtomicBool::new(false),
             handoff: Mutex::new(Some(new.prepared)),
             connected: AtomicBool::new(false),
@@ -271,14 +272,14 @@ impl RustDesk {
 
     /// 沒連上的過期票證 → 移除（通道與 lease 隨之關閉）。/ Drop sessions whose ticket expired unclaimed.
     pub fn reap(&self) -> usize {
-        let mut n = 0;
+        let mut n: usize = 0;
         let ids: Vec<String> = self.sessions.iter().map(|e| e.key().clone()).collect();
         for id in ids {
             let Some(s) = self.get(&id) else { continue };
-            if !s.connected.load(Ordering::SeqCst) && (s.ticket_expired() || s.created.elapsed() > TICKET_TTL * 2) {
+            if !s.connected.load(Ordering::SeqCst) && (s.ticket_expired() || s.created.elapsed() > TICKET_TTL.saturating_mul(2)) {
                 tracing::info!(session = %id, "rustdesk: ticket expired before the browser connected; dropping the session");
                 self.sessions.remove(&id);
-                n += 1;
+                n = n.saturating_add(1);
             } else if let Some(parent) = s.parent.as_deref().filter(|p| self.get(p).is_none()) {
                 // 保險：畫面 session 不在了，檔案 session 也收掉。/ Safety net: the screen session is gone.
                 tracing::info!(session = %id, parent, "rustdesk: files session without its screen session; closing");
@@ -286,7 +287,7 @@ impl RustDesk {
                 if !s.connected.load(Ordering::SeqCst) {
                     self.sessions.remove(&id);
                 }
-                n += 1;
+                n = n.saturating_add(1);
             }
         }
         n

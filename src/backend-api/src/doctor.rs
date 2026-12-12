@@ -4,6 +4,7 @@
 //! Read-only health check of the backend's configuration and dependencies; the admin section's Server health page runs
 //! the same checks.
 
+use crate::util::TimeMath;
 use std::path::Path;
 use std::time::Duration;
 
@@ -288,11 +289,11 @@ async fn key_checks(config: &Config, db: Option<&Db>) -> Vec<Check> {
         match db::tunnel_keys::all_public_keys(db).await {
             Ok(keys) if keys.is_empty() => out.push(check("tunnel_keys", "tunnel keys", Status::Ok, "no tunnel has its own service key yet (created on first use)")),
             Ok(keys) => {
-                let mut broken = 0;
+                let mut broken: i32 = 0;
                 for (id, _) in &keys {
                     let ok = db::tunnel_keys::get(db, *id).await.ok().flatten().is_some_and(|r| vault.open(&crate::ssh::tunnel_keys::aad(*id), &r.private_key).is_some());
                     if !ok {
-                        broken += 1;
+                        broken = broken.saturating_add(1);
                     }
                 }
                 out.push(if broken == 0 {
@@ -441,7 +442,7 @@ fn oui_check(oui_dir: &Path) -> Check {
 /// Recent sign-in addresses: all internal = a proxy in front loses the real address (or the hop count is off).
 async fn client_address_check(config: &Config, db: Option<&Db>) -> Option<Check> {
     let db = db?;
-    let since = crate::util::db_time(chrono::Utc::now() - chrono::Duration::days(30));
+    let since = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::days(30)));
     let ips: Vec<String> = sqlx::query_scalar("SELECT ip FROM telepy_sign_in_event WHERE ip IS NOT NULL AND at >= ? ORDER BY id DESC LIMIT 50")
         .bind(since)
         .fetch_all(&db.read)
@@ -595,7 +596,7 @@ fn client_addresses(ips: &[String], hops: crate::client_ip::Hops, header: Option
     }
     let internal: Vec<&std::net::IpAddr> = parsed.iter().filter(|ip| crate::geoip::scope(**ip) != crate::geoip::Scope::Public).collect();
     if internal.len() < parsed.len() {
-        return (Status::Ok, format!("{} of the last {} sign-ins came from public addresses ({setting})", parsed.len() - internal.len(), parsed.len()), key_setting);
+        return (Status::Ok, format!("{} of the last {} sign-ins came from public addresses ({setting})", parsed.len().saturating_sub(internal.len()), parsed.len()), key_setting);
     }
     let mut distinct: Vec<String> = internal.iter().map(|ip| ip.to_string()).collect();
     distinct.sort();

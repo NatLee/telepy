@@ -7,6 +7,7 @@
 //! auto-update switch and the last run; `POST /api/site/datasets/update` (`{items?}`) downloads now (none given = all
 //! three), reloads at once and writes an audit event.
 
+use crate::util::JsonAt;
 use axum::extract::State;
 use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
@@ -37,7 +38,7 @@ async fn view(state: &AppState) -> ApiResult<Value> {
     // 順便看一下檔案有沒有被別人換掉（子指令、手動放的）。/ Pick up files someone else replaced meanwhile.
     state.datasets.pick_up_changes(&state.geoip, &state.oui);
     let mut v = state.datasets.view(&state.geoip, &state.oui);
-    v["auto_update"] = json!(crate::db::settings::get_solo(&state.db).await?.datasets_auto_update);
+    v.put("auto_update", json!(crate::db::settings::get_solo(&state.db).await?.datasets_auto_update));
     Ok(v)
 }
 

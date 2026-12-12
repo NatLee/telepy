@@ -118,10 +118,10 @@ pub async fn tidy_names(db: &Db) -> sqlx::Result<u64> {
     )
     .fetch_all(&db.read)
     .await?;
-    let mut n = 0;
+    let mut n: u64 = 0;
     for (id, tunnel, token) in rows {
         let name = free_name(db, &base_name(&tunnel, &token), Some(id)).await?;
-        n += sqlx::query("UPDATE auth_user SET username = ? WHERE id = ?").bind(&name).bind(id).execute(&db.write).await?.rows_affected();
+        n = n.saturating_add(sqlx::query("UPDATE auth_user SET username = ? WHERE id = ?").bind(&name).bind(id).execute(&db.write).await?.rows_affected());
     }
     Ok(n)
 }

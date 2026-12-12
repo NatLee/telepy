@@ -28,11 +28,11 @@ pub fn format_size(mut size: f64) -> String {
     }
     let units = ["B", "KB", "MB", "GB"];
     let mut i = 0;
-    while size >= 1024.0 && i < units.len() - 1 {
+    while size >= 1024.0 && i < units.len().saturating_sub(1) {
         size /= 1024.0;
-        i += 1;
+        i = i.saturating_add(1);
     }
-    format!("{size:.1} {}", units[i])
+    format!("{size:.1} {}", units.get(i).copied().unwrap_or_default())
 }
 
 /// `parse_unix_output`：跳過 `total` 行；`type`/`name`/`size`。
@@ -43,21 +43,22 @@ pub fn parse_unix_listing(stdout: &str) -> Vec<Value> {
             continue;
         }
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 9 {
+        // 模式、連結數、擁有者、群組、大小、月、日、時間，其餘是名字。/ Mode, links, owner, group, size, month, day, time; the rest is the name.
+        let [mode, _, _, _, size, _, _, _, name @ ..] = parts.as_slice() else { continue };
+        if name.is_empty() {
             continue;
         }
-        let name = parts[8..].join(" ");
+        let name = name.join(" ");
         if name == "." || name == ".." {
             continue;
         }
-        let size = parts[4];
         let size_val = match size.parse::<f64>() {
             Ok(n) => Value::String(format_size(n)),
             Err(_) => Value::String(size.to_string()),
         };
         files.push(json!({
             "name": name,
-            "type": if parts[0].starts_with('d') { "directory" } else { "file" },
+            "type": if mode.starts_with('d') { "directory" } else { "file" },
             "size": size_val,
         }));
     }

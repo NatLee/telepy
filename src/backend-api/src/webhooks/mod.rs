@@ -653,7 +653,7 @@ impl Webhooks {
                 };
                 tokio::time::sleep(wait).await;
             }
-            attempts += 1;
+            attempts = attempts.saturating_add(1);
             let ts = chrono::Utc::now().timestamp();
             let mut req = client
                 .post(url.clone())

@@ -10,6 +10,7 @@
 
 pub mod api;
 
+use crate::util::JsonAt;
 use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
@@ -41,7 +42,7 @@ impl ScimError {
     pub fn json(&self) -> Value {
         let mut v = json!({ "schemas": [ERROR_SCHEMA], "status": self.status.to_string(), "detail": self.detail });
         if let Some(t) = self.scim_type {
-            v["scimType"] = json!(t);
+            v.put("scimType", json!(t));
         }
         v
     }
@@ -295,11 +296,11 @@ pub fn parse_filter(s: &str) -> Result<Filter, ScimError> {
 pub fn page(start_index: Option<i64>, count: Option<i64>) -> (usize, usize) {
     let start = start_index.unwrap_or(1).max(1) as usize;
     let take = count.map(|c| c.clamp(0, MAX_COUNT as i64) as usize).unwrap_or(100);
-    (start - 1, take)
+    (start.saturating_sub(1), take)
 }
 
 pub fn list_json(total: usize, skip: usize, resources: Vec<Value>) -> Value {
-    json!({ "schemas": [LIST_SCHEMA], "totalResults": total, "startIndex": skip + 1, "itemsPerPage": resources.len(), "Resources": resources })
+    json!({ "schemas": [LIST_SCHEMA], "totalResults": total, "startIndex": skip.saturating_add(1), "itemsPerPage": resources.len(), "Resources": resources })
 }
 
 #[cfg(test)]

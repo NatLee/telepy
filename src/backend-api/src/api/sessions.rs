@@ -144,7 +144,7 @@ async fn ended(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegat
         }
         out.push(json!({
             "id": e.entry.id,
-            "tunnel": { "id": tunnel_id, "name": names[&tunnel_id] },
+            "tunnel": { "id": tunnel_id, "name": names.get(&tunnel_id).cloned().flatten() },
             "kind": e.entry.kind.as_str(),
             "by": e.by,
             "by_me": e.by == me.username,

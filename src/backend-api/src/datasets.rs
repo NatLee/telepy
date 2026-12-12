@@ -16,6 +16,8 @@
 //! them without a restart; the panel reloads right after an update. Lookups stay local; this is the only place that
 //! connects outward.
 
+use crate::util::TimeMath;
+use crate::util::JsonAt;
 use crate::util::Locked;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -64,7 +66,7 @@ pub fn dbip_url_at(base: &str, kind: &str, month: &str) -> String {
 /// 這個月與上個月（DB-IP 每月初才放新檔，月初常只有上個月的）。/ This month and the previous one (the new file appears a few days in).
 pub fn months(today: NaiveDate) -> [String; 2] {
     let (y, m) = (today.year(), today.month());
-    let (py, pm) = if m == 1 { (y - 1, 12) } else { (y, m - 1) };
+    let (py, pm) = if m == 1 { (y.saturating_sub(1), 12) } else { (y, m.saturating_sub(1)) };
     [format!("{y:04}-{m:02}"), format!("{py:04}-{pm:02}")]
 }
 
@@ -80,7 +82,7 @@ pub fn release_file(kind: &str) -> String {
 /// `YYYY-MM`？/ Whether the text is a `YYYY-MM` month.
 fn is_month(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() == 7 && b[4] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || c.is_ascii_digit())
+    b.len() == 7 && b.get(4) == Some(&b'-') && b.iter().enumerate().all(|(i, c)| i == 4 || c.is_ascii_digit())
 }
 
 /// 要試哪幾個月（新的先）：這個月、上個月，遇到已經裝的那個月就停（不往回抓）。純函式。
@@ -584,7 +586,7 @@ impl Datasets {
             .map(|i| {
                 let failure = s.failures.get(i.id).map(|(at, e)| json!({ "at": at, "error": e }));
                 let mut v = serde_json::to_value(&i).unwrap_or(Value::Null);
-                v["failure"] = failure.unwrap_or(Value::Null);
+                v.put("failure", failure.unwrap_or(Value::Null));
                 v
             })
             .collect();
@@ -594,7 +596,7 @@ impl Datasets {
             "oui_dir": self.oui_dir.display().to_string(),
             "sources": { "dbip": sources.dbip, "oui": sources.oui },
             "checked_at": s.checked_at,
-            "next_check_at": s.checked_at.map(|at| at + chrono::Duration::from_std(CHECK_EVERY).unwrap_or_default()),
+            "next_check_at": s.checked_at.map(|at| at.plus(chrono::Duration::from_std(CHECK_EVERY).unwrap_or_default())),
             "updating": self.updating.load(Ordering::SeqCst),
             "last_run": s.last_run,
             "attribution": ATTRIBUTION,

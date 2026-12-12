@@ -159,12 +159,12 @@ impl Backlog {
         }
         let units = text.encode_utf16().count() as u64;
         self.chunks.push_back((self.end, text.to_string()));
-        self.end += units;
-        self.bytes += text.len();
+        self.end = self.end.saturating_add(units);
+        self.bytes = self.bytes.saturating_add(text.len());
         // 太多就從最舊的整塊丟（至少留最新一塊）。/ Drop whole chunks from the front, keeping at least the newest.
         while self.bytes > self.cap && self.chunks.len() > 1 {
             if let Some((_, old)) = self.chunks.pop_front() {
-                self.bytes -= old.len();
+                self.bytes = self.bytes.saturating_sub(old.len());
             }
             self.start = self.chunks.front().map(|c| c.0).unwrap_or(self.end);
         }
@@ -185,8 +185,8 @@ impl Backlog {
         // 前面被丟過：從第一個換行之後開始，免得半個跳脫序列畫出亂碼。/ Trimmed: start after the first newline.
         if self.start > 0 {
             if let Some(i) = text.find('\n') {
-                offset += text[..=i].encode_utf16().count() as u64;
-                text = text[i + 1..].to_string();
+                offset = offset.saturating_add(text[..=i].encode_utf16().count() as u64);
+                text = text[i.saturating_add(1)..].to_string();
             }
         }
         Replay { offset, reset: true, text }

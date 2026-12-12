@@ -18,7 +18,7 @@ struct Scrolls(u64);
 impl Callbacks for Scrolls {
     fn on_scroll(&mut self, _: vt100::capture::RowContents<'_>, alternate_screen: bool) {
         if !alternate_screen {
-            self.0 += 1;
+            self.0 = self.0.saturating_add(1);
         }
     }
 }
@@ -147,12 +147,12 @@ impl LineTracker {
         let (arow, acol, mut unknown) = if shifted > u64::from(a.row) {
             (logical_start(screen, crow), 0, true)
         } else {
-            (a.row - shifted as u16, a.col, false)
+            (a.row.saturating_sub(shifted as u16), a.col, false)
         };
         // 輸入可能折到游標下面幾列（游標移回前面改字時）。/ Input may wrap past the cursor row.
         let mut end = crow;
-        while end + 1 < rows && screen.row_wrapped(end) {
-            end += 1;
+        while end.saturating_add(1) < rows && screen.row_wrapped(end) {
+            end = end.saturating_add(1);
         }
         // 起點在游標下面（清過畫面）：同上。/ The start is below the cursor (screen cleared): same.
         let (arow, acol) = if arow > crow {
@@ -172,8 +172,8 @@ impl LineTracker {
 
 /// 往上找到這個邏輯行（折行）的第一列。/ The first row of the logical (wrapped) line.
 fn logical_start(screen: &Screen, mut row: u16) -> u16 {
-    while row > 0 && screen.row_wrapped(row - 1) {
-        row -= 1;
+    while row > 0 && screen.row_wrapped(row.saturating_sub(1)) {
+        row = row.saturating_sub(1);
     }
     row
 }
@@ -213,7 +213,7 @@ const PROMPT_ENDS: &[&str] = &["$ ", "# ", "% ", "> ", "❯ ", "➜ ", "» ", "�
 /// 去掉看起來像提示字元的開頭（`user@host:~$ `、`PS C:\> `…）。/ Drop a prompt-looking prefix.
 fn strip_generic_prompt(line: &str) -> Option<&str> {
     let head: usize = line.char_indices().nth(120).map(|(i, _)| i).unwrap_or(line.len());
-    PROMPT_ENDS.iter().filter_map(|p| line[..head].find(p).map(|i| i + p.len())).min().map(|i| &line[i..])
+    PROMPT_ENDS.iter().filter_map(|p| line[..head].find(p).map(|i| i.saturating_add(p.len()))).min().map(|i| &line[i..])
 }
 
 /// 從畫面上那段字整理出幾種讀法。/ Turn the screen text into candidate readings.
@@ -225,9 +225,9 @@ fn readings(text: &str, prompt: &str, start_unknown: bool) -> Vec<String> {
     if !prompt.is_empty() {
         if let Some(k) = lines.iter().rposition(|l| l.starts_with(prompt)) {
             if k > 0 || start_unknown {
-                let rest = &lines[k][prompt.len()..];
+                let rest = lines.get(k).and_then(|l| l.strip_prefix(prompt)).unwrap_or_default();
                 let mut tail = vec![rest];
-                tail.extend_from_slice(&lines[k + 1..]);
+                tail.extend_from_slice(lines.get(k.saturating_add(1)..).unwrap_or_default());
                 lines = tail;
                 prompt_found = true;
             }
@@ -247,7 +247,7 @@ fn readings(text: &str, prompt: &str, start_unknown: bool) -> Vec<String> {
         // bash 的 Ctrl+R：`(reverse-i-search)`rm': rm -rf x`。/ bash's reverse search line.
         if line.contains("-search)") {
             if let Some(i) = line.find("': ") {
-                push(&line[i + 3..]);
+                push(&line[i.saturating_add(3)..]);
             }
         }
         if (i > 0 || start_unknown) && !prompt_found {

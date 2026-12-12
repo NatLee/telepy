@@ -406,7 +406,7 @@ async fn announce(state: &AppState, tunnel: &Tunnel, before: &[db::lan::LanHost]
         let mut managers = vec![tunnel.user_id];
         managers.extend(db::sharing::admin_sharee_ids(&state.db, tunnel.id).await.unwrap_or_default());
         let shown: Vec<&str> = c.new.iter().take(8).map(String::as_str).collect();
-        let more = if c.new.len() > 8 { format!(" +{} more", c.new.len() - 8) } else { String::new() };
+        let more = if c.new.len() > 8 { format!(" +{} more", c.new.len().saturating_sub(8)) } else { String::new() };
         state.gateway.event("lan_new_hosts", None, None, Some(tunnel.id), format!("{} new machine(s) on the network of {}: {}{more}", c.new.len(), tunnel.host_friendly_name, shown.join(", "))).await;
         state.webhooks.emit(
             crate::webhooks::Event::new(crate::webhooks::Kind::LanNewHosts)
@@ -534,7 +534,7 @@ async fn run(state: &AppState, req: &ScanRequest) -> Result<ScanResult, String> 
     });
 
     // 1) 每個位址探測第一個 port（同時讓裝置對活主機做 ARP）。/ First port on every address (also primes ARP).
-    let first = req.ports[0];
+    let Some(&first) = req.ports.first() else { return Err("there are no ports to scan".into()) };
     let probed = AtomicUsize::new(0);
     let last_note = std::sync::Mutex::new(Instant::now());
     let mut open: BTreeMap<Ipv4Addr, (BTreeSet<u16>, Vec<Service>)> = BTreeMap::new();
@@ -544,7 +544,7 @@ async fn run(state: &AppState, req: &ScanRequest) -> Result<ScanResult, String> 
             let last_note = &last_note;
             async move {
                 let r = probe(handle, ip, first).await;
-                let n = probed.fetch_add(1, Ordering::Relaxed) + 1;
+                let n = probed.fetch_add(1, Ordering::Relaxed).saturating_add(1);
                 let due = {
                     let mut t = last_note.locked();
                     let due = t.elapsed() >= Duration::from_millis(800);
@@ -625,7 +625,7 @@ async fn run(state: &AppState, req: &ScanRequest) -> Result<ScanResult, String> 
                 let probed = &probed;
                 async move {
                     let r = identify_web(handle, ip, port, &req.user_agent).await;
-                    let n = probed.fetch_add(1, Ordering::Relaxed) + 1;
+                    let n = probed.fetch_add(1, Ordering::Relaxed).saturating_add(1);
                     progress(state, req, |s| s.probed = n);
                     (ip, r)
                 }

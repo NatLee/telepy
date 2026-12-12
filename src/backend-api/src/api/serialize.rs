@@ -1,6 +1,7 @@
 //! DRF serializer 的 JSON 形狀（欄位名、型別、日期格式）。
 //! JSON shapes of the DRF serializers the frontend consumes.
 
+use crate::util::JsonAt;
 use serde_json::{json, Value};
 
 use crate::db::keys::UserKey;
@@ -56,22 +57,22 @@ pub fn endpoint_json(live: Option<&Endpoint>, last: Option<&LastEndpoint>, geo: 
         }),
         (None, None) => return Value::Null,
     };
-    v["geo"] = geo.json(v["ip"].as_str());
-    v["previous_ip"] = json!(last.and_then(|l| l.previous_ip.clone()));
-    v["changed_at"] = json!(last.and_then(|l| l.changed_at.as_deref()).map(db_to_iso_utc_z));
+    v.put("geo", geo.json(v.at("ip").as_str()));
+    v.put("previous_ip", json!(last.and_then(|l| l.previous_ip.clone())));
+    v.put("changed_at", json!(last.and_then(|l| l.changed_at.as_deref()).map(db_to_iso_utc_z)));
     // 裝置自己的位址（`device_info`）：公網 IP（gateway 或裝置回報）、內網網卡、hostname。
     // The device's own addresses: public IP (gateway or device-reported), LAN interfaces, hostname.
     let public = last.and_then(|l| l.public_ip.as_deref());
-    v["public_ip"] = json!(public);
-    v["public_source"] = json!(last.and_then(|l| l.public_source.as_deref()));
-    v["public_geo"] = geo.json(public);
-    v["lan"] = last.and_then(|l| l.lan.as_deref()).and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or_else(|| json!([]));
-    v["hostname"] = json!(last.and_then(|l| l.hostname.as_deref()));
-    v["probed_at"] = json!(last.and_then(|l| l.probed_at.as_deref()).map(db_to_iso_utc_z));
-    v["probe_error"] = json!(last.and_then(|l| l.probe_error.as_deref()));
+    v.put("public_ip", json!(public));
+    v.put("public_source", json!(last.and_then(|l| l.public_source.as_deref())));
+    v.put("public_geo", geo.json(public));
+    v.put("lan", last.and_then(|l| l.lan.as_deref()).and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or_else(|| json!([])));
+    v.put("hostname", json!(last.and_then(|l| l.hostname.as_deref())));
+    v.put("probed_at", json!(last.and_then(|l| l.probed_at.as_deref()).map(db_to_iso_utc_z)));
+    v.put("probe_error", json!(last.and_then(|l| l.probe_error.as_deref())));
     // 裝置的基本狀況（`device_facts`，含 `warnings`）與讀到的時間。/ Device facts (with `warnings`) and when they were read.
-    v["facts"] = last.and_then(|l| l.facts.as_deref()).and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(Value::Null);
-    v["facts_at"] = json!(last.and_then(|l| l.facts_at.as_deref()).map(db_to_iso_utc_z));
+    v.put("facts", last.and_then(|l| l.facts.as_deref()).and_then(|s| serde_json::from_str::<Value>(s).ok()).unwrap_or(Value::Null));
+    v.put("facts_at", json!(last.and_then(|l| l.facts_at.as_deref()).map(db_to_iso_utc_z)));
     v
 }
 

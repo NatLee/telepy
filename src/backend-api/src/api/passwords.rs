@@ -3,6 +3,8 @@
 //! Passwords: change your own (or set a first one), an admin's reset link, an admin's temporary password, and the
 //! public link page's two calls. The rules are in `password_rules`; the design notes in `.claude/rules/accounts.md`.
 
+use crate::util::TimeMath;
+use crate::util::JsonAt;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
@@ -68,7 +70,7 @@ pub async fn pending_for(state: &AppState, user_id: i64) -> sqlx::Result<Pending
 
 /// 臨時密碼的期限（純函式）：設定的時間 + [`TEMPORARY_PASSWORD_DAYS`]。/ When a temporary password ends (pure).
 pub fn temporary_ends(set_at: chrono::NaiveDateTime) -> chrono::NaiveDateTime {
-    set_at + chrono::Duration::days(TEMPORARY_PASSWORD_DAYS)
+    set_at.plus(chrono::Duration::days(TEMPORARY_PASSWORD_DAYS))
 }
 
 /// 這個帳號還沒換掉的臨時密碼到什麼時候為止（DB 時間格式）；沒有臨時密碼 = None。平常只讀快取的待辦表，有臨時密碼
@@ -255,7 +257,7 @@ async fn fresh_sign_in(state: &AppState, sid: Option<i64>) -> ApiResult<bool> {
     let Some(sid) = sid else { return Ok(false) };
     let Some(s) = db::web_sessions::by_id(&state.db, sid).await? else { return Ok(false) };
     let Some(at) = parse_db_datetime(&s.created_at) else { return Ok(false) };
-    Ok((chrono::Utc::now().naive_utc() - at).num_seconds() <= FRESH_SIGN_IN_SECS)
+    Ok(chrono::Utc::now().naive_utc().signed_duration_since(at).num_seconds() <= FRESH_SIGN_IN_SECS)
 }
 
 // ---------------------------------------------------------------- the link page (public)
@@ -453,7 +455,7 @@ impl IssuedLink {
 /// 發連結（網頁與伺服器指令共用）。`by` = None 表示伺服器指令。/ Issue a link (web and server command); `by` None = the command.
 pub async fn issue_link(state: &AppState, target: &User, by: Option<&User>, secs: i64, sign_out: bool) -> ApiResult<IssuedLink> {
     let token = crate::oauth::random_token("");
-    let expires_at = db_time(chrono::Utc::now() + chrono::Duration::seconds(secs));
+    let expires_at = db_time(chrono::Utc::now().plus(chrono::Duration::seconds(secs)));
     db::passwords::create_link(&state.db, target.id, &crate::oauth::hash_token(&token), by.map(|u| u.id), &expires_at).await?;
     let signed_out = if sign_out { crate::auth::sessions::revoke_all(state, target.id, None, "admin").await? } else { 0 };
     let who = by.map(|u| u.username.as_str()).unwrap_or("telepy-server");
@@ -606,7 +608,7 @@ pub async fn reset_command(state: &AppState, username: &str, expires: &str, sign
     let until = parse_db_datetime(&issued.expires_at).map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_default();
     println!("Password reset link for {} (works once, until {until}):", user.username);
     match state.config.public_base() {
-        Some(base) => println!("{}", issued.json(Some(&base))["url"].as_str().unwrap_or_default()),
+        Some(base) => println!("{}", issued.json(Some(&base)).at("url").as_str().unwrap_or_default()),
         None => {
             println!("{}", issued.path());
             println!("PUBLIC_URL is not set: put Telepy's web address in front of it.");
@@ -713,7 +715,7 @@ pub async fn create_command(state: &AppState, username: &str, email: Option<&str
     let until = parse_db_datetime(&issued.expires_at).map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_default();
     println!("Created {username}. Setup link (works once, until {until}):");
     match state.config.public_base() {
-        Some(base) => println!("{}", issued.json(Some(&base))["url"].as_str().unwrap_or_default()),
+        Some(base) => println!("{}", issued.json(Some(&base)).at("url").as_str().unwrap_or_default()),
         None => {
             println!("{}", issued.path());
             println!("PUBLIC_URL is not set: put Telepy's web address in front of it.");

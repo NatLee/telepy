@@ -56,11 +56,11 @@ pub fn parse_xrandr(out: &str) -> Vec<Screen> {
     let mut screens = Vec::new();
     for line in out.lines() {
         let tokens: Vec<&str> = line.split_whitespace().collect();
-        if tokens.len() < 3 || !tokens[0].ends_with(':') || !tokens[0][..tokens[0].len() - 1].chars().all(|c| c.is_ascii_digit()) {
+        let [id, flags, geometry, ..] = tokens.as_slice() else { continue };
+        if !id.strip_suffix(':').is_some_and(|n| n.chars().all(|c| c.is_ascii_digit())) {
             continue;
         }
-        let flags = tokens[1];
-        let Some((w, h, x, y)) = parse_xrandr_geometry(tokens[2]) else { continue };
+        let Some((w, h, x, y)) = parse_xrandr_geometry(geometry) else { continue };
         let name = tokens.get(3).map(|s| s.to_string()).unwrap_or_else(|| flags.trim_start_matches(['+', '*']).to_string());
         screens.push(Screen { name, x: Some(x), y: Some(y), width: w, height: h, primary: flags.contains('*') });
         if screens.len() >= MAX_SCREENS {
@@ -128,15 +128,13 @@ pub fn parse_powershell(out: &str) -> Vec<Screen> {
     for line in out.lines() {
         let Some(rest) = line.trim().strip_prefix("TELEPY|") else { continue };
         let f: Vec<&str> = rest.split('|').collect();
-        if f.len() < 6 {
-            continue;
-        }
-        let (Ok(x), Ok(y), Ok(w), Ok(h)) = (f[1].trim().parse::<i32>(), f[2].trim().parse::<i32>(), f[3].trim().parse::<u32>(), f[4].trim().parse::<u32>()) else { continue };
+        let [name, x, y, w, h, primary, ..] = f.as_slice() else { continue };
+        let (Ok(x), Ok(y), Ok(w), Ok(h)) = (x.trim().parse::<i32>(), y.trim().parse::<i32>(), w.trim().parse::<u32>(), h.trim().parse::<u32>()) else { continue };
         if w == 0 || h == 0 {
             continue;
         }
-        let name = f[0].trim().rsplit('\\').next().unwrap_or(f[0]).to_string();
-        screens.push(Screen { name, x: Some(x), y: Some(y), width: w, height: h, primary: f[5].trim().eq_ignore_ascii_case("true") });
+        let name = name.trim().rsplit('\\').next().unwrap_or(name).to_string();
+        screens.push(Screen { name, x: Some(x), y: Some(y), width: w, height: h, primary: primary.trim().eq_ignore_ascii_case("true") });
         if screens.len() >= MAX_SCREENS {
             break;
         }

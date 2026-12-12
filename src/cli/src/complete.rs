@@ -11,6 +11,7 @@
 //! renews an OAuth token (`Api::get_quick`). `telepy completions <shell>` prints what goes into the shell's startup
 //! file; without a shell it says which line to add where.
 
+use crate::json::JsonAt;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::Write;
@@ -190,7 +191,7 @@ const RETRY_AFTER: i64 = 30;
 
 /// 問不到時的時間戳：舊的名字再用 [`RETRY_AFTER`] 秒。/ The stamp after a failed ask: the old names count as fresh for [`RETRY_AFTER`] more seconds.
 fn failed_at(ttl: i64) -> i64 {
-    now() - ttl + RETRY_AFTER
+    now().saturating_sub(ttl).saturating_add(RETRY_AFTER)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -301,7 +302,7 @@ fn api() -> Option<Api> {
 }
 
 fn fresh(at: i64, ttl: i64) -> bool {
-    now() - at < ttl
+    now().saturating_sub(at) < ttl
 }
 
 fn tunnels() -> (Option<String>, Vec<Tunnel>) {
@@ -310,7 +311,7 @@ fn tunnels() -> (Option<String>, Vec<Tunnel>) {
     if !fresh(c.tunnels_at, TUNNELS_FRESH) {
         match api().and_then(|a| a.get_quick("/api/reverse/server/dashboard", ASK_FOR).ok()) {
             Some(v) => {
-                c.tunnels = tunnels_from(v["tunnels"].as_array().map(Vec::as_slice).unwrap_or_default());
+                c.tunnels = tunnels_from(v.at("tunnels").as_array().map(Vec::as_slice).unwrap_or_default());
                 c.tunnels_at = now();
             }
             None => c.tunnels_at = failed_at(TUNNELS_FRESH),
@@ -326,7 +327,7 @@ fn accounts(server: &str, id: i64) -> Vec<String> {
         return s.names.clone();
     }
     let names = match api().and_then(|a| a.get_quick(&format!("/api/reverse/server/{id}/usernames"), ASK_FOR).ok()) {
-        Some(v) => Stamped { at: now(), names: v["usernames"].as_array().map(|a| a.iter().filter_map(|u| u["username"].as_str().map(str::to_string)).collect()).unwrap_or_default() },
+        Some(v) => Stamped { at: now(), names: v.at("usernames").as_array().map(|a| a.iter().filter_map(|u| u.at("username").as_str().map(str::to_string)).collect()).unwrap_or_default() },
         None => Stamped { at: failed_at(OTHERS_FRESH), names: c.accounts.get(&id).map(|s| s.names.clone()).unwrap_or_default() },
     };
     c.accounts.insert(id, names.clone());
@@ -342,7 +343,7 @@ fn names(pick: fn(&mut Cache) -> &mut Option<Stamped>, path: &str, list: &str) -
         return s.names.clone();
     }
     let names = match api().and_then(|a| a.get_quick(path, ASK_FOR).ok()) {
-        Some(v) => Stamped { at: now(), names: v[list].as_array().map(|a| a.iter().filter_map(|x| x["name"].as_str().map(str::to_string)).collect()).unwrap_or_default() },
+        Some(v) => Stamped { at: now(), names: v.at(list).as_array().map(|a| a.iter().filter_map(|x| x.at("name").as_str().map(str::to_string)).collect()).unwrap_or_default() },
         None => Stamped { at: failed_at(OTHERS_FRESH), names: pick(&mut c).as_ref().map(|s| s.names.clone()).unwrap_or_default() },
     };
     *pick(&mut c) = Some(names.clone());

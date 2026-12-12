@@ -200,7 +200,7 @@ impl Drop for PresenceGuard {
 
 impl Presence {
     pub fn join(self: &Arc<Self>, mut entry: Entry) -> PresenceGuard {
-        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        let id = self.next.fetch_add(1, Ordering::Relaxed).saturating_add(1);
         entry.id = id;
         let tunnel_id = entry.tunnel_id;
         let (tx, rx) = watch::channel(None);

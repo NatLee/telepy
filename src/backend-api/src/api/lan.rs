@@ -7,6 +7,8 @@
 //!
 //! LAN hosts (jump-host table) and LAN discovery endpoints.
 
+use crate::util::TimeMath;
+use crate::util::JsonAt;
 use std::net::Ipv4Addr;
 
 use axum::extract::{Path, State};
@@ -76,8 +78,8 @@ fn missing(h: &LanHost, m: Option<&db::lan::LanMeta>) -> bool {
 /// 這台主機在上次掃描跟前一次比變了什麼（沒變 = null）。/ What changed for this host in the last scan (null = nothing).
 fn since_last(h: &LanHost, m: Option<&db::lan::LanMeta>) -> Value {
     let Some(c) = m.and_then(|m| m.changes.as_deref()).and_then(|c| serde_json::from_str::<Value>(c).ok()) else { return Value::Null };
-    let is_new = c["new"].as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(h.address.as_str())));
-    let ports = c["changed"].as_array().and_then(|a| a.iter().find(|x| x["address"].as_str() == Some(h.address.as_str())));
+    let is_new = c.at("new").as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(h.address.as_str())));
+    let ports = c.at("changed").as_array().and_then(|a| a.iter().find(|x| x.at("address").as_str() == Some(h.address.as_str())));
     if !is_new && ports.is_none() {
         return Value::Null;
     }
@@ -133,7 +135,7 @@ pub fn host_json(h: &LanHost, tz: i32, oui: &crate::oui::Oui, meta: Option<&db::
 fn os_check_json(raw: Option<&str>, tz: i32) -> Value {
     let Some(mut v) = raw.and_then(|r| serde_json::from_str::<Value>(r).ok()) else { return Value::Null };
     if let Some(at) = v.get("at").and_then(Value::as_str).map(str::to_string) {
-        v["at"] = json!(db_to_iso(&at, tz));
+        v.put("at", json!(db_to_iso(&at, tz)));
     }
     v
 }
@@ -169,7 +171,8 @@ pub async fn load_paths(state: &AppState, user: &User, allows: &(dyn Fn(i64) -> 
     }
     let mut count: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for (_, ip) in &known {
-        *count.entry(ip.as_str()).or_default() += 1;
+        let tally = count.entry(ip.as_str()).or_default();
+        *tally = tally.saturating_add(1);
     }
     let shared: Vec<&(&Tunnel, String)> = known.iter().filter(|(_, ip)| count.get(ip.as_str()).copied().unwrap_or(0) > 1).collect();
     let mut hosts = Vec::with_capacity(shared.len());
@@ -187,7 +190,7 @@ pub fn hosts_json(hosts: &[LanHost], tz: i32, oui: &crate::oui::Oui, meta: Optio
         .iter()
         .map(|h| {
             let mut v = host_json(h, tz, oui, meta);
-            v["watched"] = json!(watched.contains(&h.id));
+            v.put("watched", json!(watched.contains(&h.id)));
             v
         })
         .collect()
@@ -521,7 +524,7 @@ async fn put_schedule(State(state): State<AppState>, AuthUser(user): AuthUser, h
     let allowed = permissions::allowed_usernames(&state.db, user.id, &t).await?;
     let username = permissions::choose_username(&allowed, t.default_username_id, username.as_deref(), &t.host_friendly_name).map_err(|e| lan_error(StatusCode::BAD_REQUEST, "username", e))?;
     let now = crate::util::now_db();
-    let next = crate::util::db_time(chrono::Utc::now() + chrono::Duration::seconds(every));
+    let next = crate::util::db_time(chrono::Utc::now().plus(chrono::Duration::seconds(every)));
     let created = db::lan::schedule(&state.db, t.id).await?.map(|s| s.created_at).unwrap_or_else(|| now.clone());
     db::lan::save_schedule(
         &state.db,
@@ -748,7 +751,10 @@ async fn topology(State(state): State<AppState>, AuthUser(user): AuthUser, d: cr
         let Some(eff) = permissions::effective(user.id, t.user_id, mine.get(&t.id).map(String::as_str)) else { continue };
         let port = u16::try_from(t.reverse_port).ok();
         let allowed = permissions::allowed_usernames(&state.db, user.id, t).await?;
-        let default_username = t.default_username_id.and_then(|d| allowed.iter().find(|u| u.id == d)).map(|u| u.username.clone()).or_else(|| (allowed.len() == 1).then(|| allowed[0].username.clone()));
+        let default_username = t.default_username_id.and_then(|d| allowed.iter().find(|u| u.id == d)).map(|u| u.username.clone()).or_else(|| match allowed.as_slice() {
+        [only] => Some(only.username.clone()),
+        _ => None,
+    });
         let hosts = db::lan::hosts_for_tunnel(&state.db, t.id).await?;
         let meta = db::lan::meta(&state.db, t.id).await?;
         let watched = db::lan::watched_by(&state.db, user.id, t.id).await?;

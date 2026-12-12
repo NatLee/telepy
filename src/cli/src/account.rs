@@ -11,6 +11,7 @@
 //! without echo (`rpassword`), codes typed visibly (they work once), never a secret in an argument; standard input that
 //! is no terminal is refused.
 
+use crate::json::JsonAt;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -247,7 +248,7 @@ pub(crate) fn ask_code(methods: &[String]) -> Result<Value> {
 /// field a password goes in and how to ask for it (`password` for the first factor, `current_password` when changing
 /// it). A wrong password or code is asked again at most [`TRIES`] times.
 fn confirmed(api: &Api, method: Method, path: &str, mut body: Value, password: (&str, &str), server: &str) -> Result<Value> {
-    let (mut wrong_password, mut wrong_code) = (0, 0);
+    let (mut wrong_password, mut wrong_code) = (0usize, 0usize);
     let mut methods: Vec<String> = Vec::new();
     loop {
         let e = match ui::wait("Asking Telepy", || api.json(method.clone(), path, Some(&body))) {
@@ -258,26 +259,26 @@ fn confirmed(api: &Api, method: Method, path: &str, mut body: Value, password: (
         match code_of(&e) {
             "reauth_required" => {
                 methods = h.body.get("methods").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-                body["reauth"] = ask_code(&methods)?;
+                body.put("reauth", ask_code(&methods)?);
             }
             "mfa_invalid" if body.get("reauth").is_some() => {
-                wrong_code += 1;
+                wrong_code = wrong_code.saturating_add(1);
                 if wrong_code >= TRIES {
                     bail!("That code didn't work either. Nothing was changed.");
                 }
                 ui::say(Mark::Bad, "That code didn't work. An authenticator code is good for about 30 seconds; a recovery code works once.");
-                body["reauth"] = ask_code(&methods)?;
+                body.put("reauth", ask_code(&methods)?);
             }
             "password_required" => {
-                body[password.0] = Value::String(hidden(password.1)?);
+                body.put(password.0, Value::String(hidden(password.1)?));
             }
             "wrong_password" => {
-                wrong_password += 1;
+                wrong_password = wrong_password.saturating_add(1);
                 if wrong_password >= TRIES {
                     bail!("That isn't the right password either. Nothing was changed.");
                 }
                 ui::say(Mark::Bad, "That isn't the right password.");
-                body[password.0] = Value::String(hidden(password.1)?);
+                body.put(password.0, Value::String(hidden(password.1)?));
             }
             "too_many_attempts" => return Err(too_many(h)),
             "mfa_locked" => bail!("Too many wrong codes. Try again in 15 minutes."),
@@ -353,7 +354,7 @@ pub fn password(api: &Api, a: &PasswordArgs) -> Result<i32> {
     let new = new_password(&username, current.as_deref())?;
     let mut body = json!({ "new_password": new, "sign_out_others": !a.keep_sign_ins });
     if let Some(c) = &current {
-        body["current_password"] = Value::String(c.clone());
+        body.put("current_password", Value::String(c.clone()));
     }
     let res = match confirmed(api, Method::POST, "/api/auth/password", body, ("current_password", "Current password"), &api.server) {
         Ok(v) => v,
@@ -423,7 +424,7 @@ fn passkey_line(p: &Value, when: impl Fn(&str) -> String) -> String {
 
 /// 多久以前（`3 hours ago`）；讀不懂就原樣。/ How long ago (`3 hours ago`); text that can't be read stays as it is.
 fn ago(at: &str, now: i64) -> String {
-    crate::table::parse_iso(at).map(|t| ui::relative(t - now)).unwrap_or_else(|| at.to_string())
+    crate::table::parse_iso(at).map(|t| ui::relative(t.saturating_sub(now))).unwrap_or_else(|| at.to_string())
 }
 
 /// 復原碼剩幾個時要提醒。/ When to warn about the recovery codes left.
@@ -588,7 +589,7 @@ fn totp_add(api: &Api, no_qr: bool, save: Option<&Path>) -> Result<i32> {
     }
     let mut body = json!({});
     if first {
-        body["password"] = Value::String(hidden("Telepy password")?);
+        body.put("password", Value::String(hidden("Telepy password")?));
     }
     let setup = confirmed(api, Method::POST, "/api/auth/mfa/totp/setup", body, ("password", "Telepy password"), &api.server)?;
     let (secret, uri) = (str_of(&setup, "secret"), str_of(&setup, "otpauth_uri"));
@@ -596,13 +597,13 @@ fn totp_add(api: &Api, no_qr: bool, save: Option<&Path>) -> Result<i32> {
         bail!("Telepy's answer had no key in it; try the web app (Preferences → Security).");
     }
     show_setup(secret, uri, no_qr);
-    let mut wrong = 0;
+    let mut wrong: usize = 0;
     let enabled = loop {
         let code: String = visible("6-digit code from the app")?.chars().filter(|c| !c.is_whitespace()).collect();
         match ui::wait("Checking the code", || api.json(Method::POST, "/api/auth/mfa/totp/enable", Some(&json!({ "code": code })))) {
             Ok(v) => break v,
             Err(e) if code_of(&e) == "mfa_invalid" => {
-                wrong += 1;
+                wrong = wrong.saturating_add(1);
                 if wrong >= TRIES {
                     bail!("That code didn't work either. The authenticator app is not on; run telepy mfa totp add again (and check the phone's clock).");
                 }
@@ -766,7 +767,7 @@ pub(crate) fn draw_qr(data: &str) -> bool {
     let Some(lines) = qr_lines(data, colour) else { return false };
     let width = lines.first().map(|l| crate::table::width(&crate::tapi::strip_ansi(l))).unwrap_or(0);
     // 留最後一格不寫（寫滿整列時有的終端機會先換行，碼就歪了）。/ The last column stays free (a full row makes some terminals wrap, which skews the code).
-    if 2 + width >= ui::columns(Stream::Err) {
+    if width.saturating_add(2) >= ui::columns(Stream::Err) {
         return false;
     }
     eprintln!();

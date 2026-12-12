@@ -78,12 +78,12 @@ impl PeerStats {
             last_event: None,
             touched: mono,
         });
-        entry.seen.connections += 1;
+        entry.seen.connections = entry.seen.connections.saturating_add(1);
         entry.seen.last_at = now;
         entry.seen.listed = listed;
         entry.touched = mono;
         if header {
-            entry.seen.proxy_headers += 1;
+            entry.seen.proxy_headers = entry.seen.proxy_headers.saturating_add(1);
             entry.seen.last_header_at = Some(now);
         }
         let due = header && !listed && entry.last_event.is_none_or(|t| mono.saturating_duration_since(t) >= UNLISTED_EVENT_EVERY);
@@ -123,7 +123,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for FirstRead<S> {
         let polled = Pin::new(&mut self.inner).poll_read(cx, buf);
         if matches!(polled, Poll::Ready(Ok(()))) && buf.filled().len() > before {
             if let Some(f) = self.on_first.take() {
-                f(&buf.filled()[before..]);
+                f(buf.filled().get(before..).unwrap_or_default());
             }
         }
         polled

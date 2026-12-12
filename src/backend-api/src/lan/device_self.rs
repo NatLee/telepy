@@ -30,7 +30,7 @@ pub const MAX_OWN_PORTS: usize = 64;
 fn split_endpoint(s: &str) -> Option<(String, u16)> {
     let s = s.trim();
     let cut = s.rfind([':', '.'])?;
-    let port: u16 = s[cut + 1..].parse().ok()?;
+    let port: u16 = s[cut.saturating_add(1)..].parse().ok()?;
     let addr = s[..cut].trim_start_matches('[').trim_end_matches(']').to_string();
     Some((if addr.is_empty() { "*".into() } else { addr }, port))
 }
@@ -51,19 +51,17 @@ pub fn parse_listening(text: &str) -> Vec<(String, u16)> {
             continue;
         }
         let words: Vec<&str> = line.split_whitespace().collect();
-        if words.is_empty() {
-            continue;
-        }
+        let Some(&first) = words.first() else { continue };
         // ss -ltnH：LISTEN 0 4096 0.0.0.0:22 0.0.0.0:*
-        if words[0] == "LISTEN" && words.len() >= 4 {
-            if let Some(e) = split_endpoint(words[3]) {
+        if first == "LISTEN" && words.len() >= 4 {
+            if let Some(e) = words.get(3).and_then(|w| split_endpoint(w)) {
                 out.push(e);
             }
             continue;
         }
         // netstat（Linux / macOS）：tcp[46] … 本機位址 遠端位址 LISTEN / netstat (Linux / macOS): local address is the 4th word.
-        if words[0].starts_with("tcp") && words.last() == Some(&"LISTEN") && words.len() >= 6 {
-            if let Some(e) = split_endpoint(words[3]) {
+        if first.starts_with("tcp") && words.last() == Some(&"LISTEN") && words.len() >= 6 {
+            if let Some(e) = words.get(3).and_then(|w| split_endpoint(w)) {
                 out.push(e);
             }
             continue;
@@ -71,7 +69,7 @@ pub fn parse_listening(text: &str) -> Vec<(String, u16)> {
         // lsof：… TCP *:22 (LISTEN)
         if line.ends_with("(LISTEN)") {
             if let Some(i) = words.iter().position(|w| *w == "TCP") {
-                if let Some(e) = words.get(i + 1).and_then(|w| split_endpoint(w)) {
+                if let Some(e) = words.get(i.saturating_add(1)).and_then(|w| split_endpoint(w)) {
                     out.push(e);
                 }
             }
@@ -165,7 +163,7 @@ pub fn parse_gateway(text: &str) -> Option<Ipv4Addr> {
         let found = if let Some(rest) = line.trim().strip_prefix("GATEWAY|") {
             ip(rest)
         } else if let Some(i) = words.iter().position(|w| *w == "via") {
-            words.get(i + 1).and_then(|w| ip(w))
+            words.get(i.saturating_add(1)).and_then(|w| ip(w))
         } else if words.first() == Some(&"gateway:") {
             words.get(1).and_then(|w| ip(w))
         } else if matches!(words.first(), Some(&"default") | Some(&"0.0.0.0")) {

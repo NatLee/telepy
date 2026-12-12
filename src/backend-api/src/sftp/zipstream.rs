@@ -19,6 +19,7 @@
 //! client that goes away ends both halves. Symlinks are stored as links, never followed. Unreadable entries are
 //! skipped and listed in [`NOTE_NAME`] instead of failing the whole download.
 
+use crate::util::TimeMath;
 use std::cell::RefCell;
 use std::io::{self, Write};
 use std::ops::Deref;
@@ -90,13 +91,13 @@ pub fn root_names(paths: &[String]) -> Vec<String> {
             let base = basename(p);
             let base = if base.is_empty() || base.ends_with(':') { "files".to_string() } else { base };
             let mut name = base.clone();
-            let mut n = 2;
+            let mut n: i32 = 2;
             while taken.iter().any(|t| t == &name) {
                 name = match base.rsplit_once('.') {
                     Some((stem, ext)) if !stem.is_empty() => format!("{stem} ({n}).{ext}"),
                     _ => format!("{base} ({n})"),
                 };
-                n += 1;
+                n = n.saturating_add(1);
             }
             taken.push(name.clone());
             name
@@ -112,7 +113,7 @@ pub fn note_text(skipped: &[Skipped]) -> String {
         s.push_str(&format!("{}: {}\n", k.name, k.reason));
     }
     if skipped.len() > NOTE_MAX_LINES {
-        s.push_str(&format!("… and {} more\n", skipped.len() - NOTE_MAX_LINES));
+        s.push_str(&format!("… and {} more\n", skipped.len().saturating_sub(NOTE_MAX_LINES)));
     }
     s
 }
@@ -123,7 +124,7 @@ pub fn zip_time(mtime: Option<u32>, tz_offset_minutes: i32) -> DateTime {
     use chrono::{Datelike, Timelike};
     let Some(t) = mtime else { return DateTime::default() };
     let Some(utc) = chrono::DateTime::from_timestamp(i64::from(t), 0) else { return DateTime::default() };
-    let local = utc.naive_utc() + chrono::Duration::minutes(i64::from(tz_offset_minutes));
+    let local = utc.naive_utc().plus(chrono::Duration::minutes(i64::from(tz_offset_minutes)));
     let (Ok(year), Ok(month), Ok(day)) = (u16::try_from(local.year()), u8::try_from(local.month()), u8::try_from(local.day())) else { return DateTime::default() };
     DateTime::from_date_and_time(year, month, day, local.hour() as u8, local.minute() as u8, local.second() as u8).unwrap_or_default()
 }
@@ -233,15 +234,15 @@ async fn send_file(sftp: &SftpSession, path: &str, entry: FileEntry, tx: &mpsc::
         let mut filled = 0;
         // 填滿一塊再送（SFTP 一次回的通常比 CHUNK 小）。/ Fill a whole chunk before sending.
         while filled < CHUNK {
-            match f.read(&mut buf[filled..]).await {
+            match f.read(buf.get_mut(filled..).unwrap_or_default()).await {
                 Ok(0) => break,
-                Ok(n) => filled += n,
+                Ok(n) => filled = filled.saturating_add(n),
                 Err(e) => {
                     if filled > 0 {
                         buf.truncate(filled);
                         send(tx, Item::Data(buf)).await?;
                     }
-                    skipped.push(Skipped { name, reason: format!("stopped after {} bytes: {e}", read + filled as u64) });
+                    skipped.push(Skipped { name, reason: format!("stopped after {} bytes: {e}", read.saturating_add(filled as u64)) });
                     return Ok(());
                 }
             }
@@ -249,7 +250,7 @@ async fn send_file(sftp: &SftpSession, path: &str, entry: FileEntry, tx: &mpsc::
         if filled == 0 {
             return Ok(());
         }
-        read += filled as u64;
+        read = read.saturating_add(filled as u64);
         buf.truncate(filled);
         send(tx, Item::Data(buf)).await?;
     }

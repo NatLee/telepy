@@ -175,35 +175,32 @@ fn seen(bytes: &[u8]) -> Seen {
 /// 讀到的位元組 → 判斷；還要更多位元組時是 None。`eof` = 對面已經關了。
 /// The bytes read so far → a verdict, or None while more are needed. `eof` = the other side closed.
 pub fn parse(bytes: &[u8], eof: bool) -> Option<Answer> {
-    if bytes.is_empty() {
-        return eof.then_some(Answer::Closed);
-    }
-    if bytes[0] != 0x03 {
+    let Some(&first) = bytes.first() else { return eof.then_some(Answer::Closed) };
+    if first != 0x03 {
         // 不是 TPKT：多等一點字（一行）再說它是什麼，關了或夠了就判。/ Not TPKT: wait for a line, then say what it is.
         let enough = eof || bytes.len() >= 64 || bytes.contains(&b'\n');
         return enough.then(|| Answer::NotRdp(seen(bytes)));
     }
-    if bytes.len() < 4 {
-        return eof.then(|| Answer::NotRdp(seen(bytes)));
-    }
-    let total = u16::from_be_bytes([bytes[2], bytes[3]]) as usize;
-    if !(11..=512).contains(&total) || bytes[1] != 0 {
+    let [_, reserved, total_hi, total_lo, ..] = *bytes else { return eof.then(|| Answer::NotRdp(seen(bytes))) };
+    let total = usize::from(u16::from_be_bytes([total_hi, total_lo]));
+    if !(11..=512).contains(&total) || reserved != 0 {
         return Some(Answer::NotRdp(Seen::Binary));
     }
     if bytes.len() < total {
         return eof.then_some(Answer::NotRdp(Seen::Binary));
     }
     // X.224：LI、代碼（高 4 位元 0xD = 連線確認）。/ X.224: length indicator, then the code (0xD_ = Connection Confirm).
-    let li = bytes[4] as usize;
-    if bytes[5] & 0xf0 != 0xd0 || li + 5 > total {
+    let (Some(&li), Some(&code)) = (bytes.get(4), bytes.get(5)) else { return Some(Answer::NotRdp(Seen::Binary)) };
+    let li = usize::from(li);
+    if code & 0xf0 != 0xd0 || li.saturating_add(5) > total {
         return Some(Answer::NotRdp(Seen::Binary));
     }
     // 固定部分 6 個位元組之後是協商結構（有的話）。/ The negotiation structure follows the 6 fixed bytes, when present.
-    let neg = 11;
-    if li >= 6 + 8 && total >= neg + 8 {
-        let kind = bytes[neg];
-        let len = u16::from_le_bytes([bytes[neg + 2], bytes[neg + 3]]);
-        let value = u32::from_le_bytes([bytes[neg + 4], bytes[neg + 5], bytes[neg + 6], bytes[neg + 7]]);
+    const NEG: usize = 11;
+    let negotiation = if li >= 6 + 8 && total >= NEG + 8 { bytes.get(NEG..NEG + 8) } else { None };
+    if let Some(&[kind, _, len_lo, len_hi, v0, v1, v2, v3]) = negotiation {
+        let len = u16::from_le_bytes([len_lo, len_hi]);
+        let value = u32::from_le_bytes([v0, v1, v2, v3]);
         if len == 8 {
             match kind {
                 0x02 => return Some(Answer::Rdp { security: Security::from_selected(value), failure: None }),
@@ -236,7 +233,7 @@ pub async fn probe(lease: &Lease, host: &str, port: u16) -> Answer {
             match stream.read(&mut chunk).await {
                 Ok(0) | Err(_) => return parse(&buf, true).unwrap_or(Answer::Closed),
                 Ok(n) => {
-                    buf.extend_from_slice(&chunk[..n]);
+                    buf.extend_from_slice(chunk.get(..n).unwrap_or_default());
                     if let Some(a) = parse(&buf, false) {
                         let _ = stream.shutdown().await;
                         return a;

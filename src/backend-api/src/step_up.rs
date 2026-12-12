@@ -12,6 +12,7 @@
 //! WebSocket auth field, stored hashed); laptop SSH through the gateway is let through while the user confirmed in the
 //! web recently (like Tailscale SSH check mode); AI agents can't open sessions there. In memory only.
 
+use crate::util::TimeMath;
 use crate::util::Locked;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -50,7 +51,7 @@ impl StepUps {
         rand::thread_rng().fill_bytes(&mut raw);
         let token = format!("tps_{}", raw.iter().map(|b| format!("{b:02x}")).collect::<String>());
         let now = Instant::now();
-        let until = now + window;
+        let until = now.plus(window);
         let mut tokens = self.tokens.locked();
         tokens.retain(|_, (_, end)| *end > now);
         tokens.insert(hash(&token), (user_id, until));

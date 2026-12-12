@@ -212,8 +212,8 @@ impl PtyChild {
                 }
                 return Err(e);
             }
-            written += n as usize;
-            data = &data[n as usize..];
+            written = written.saturating_add(n as usize);
+            data = data.get(n as usize..).unwrap_or_default();
         }
         Ok(written)
     }

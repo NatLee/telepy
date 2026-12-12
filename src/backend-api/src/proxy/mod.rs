@@ -94,14 +94,14 @@ pub fn human_bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut v = n as f64;
     let mut i = 0;
-    while v >= 1024.0 && i < UNITS.len() - 1 {
+    while v >= 1024.0 && i < UNITS.len().saturating_sub(1) {
         v /= 1024.0;
-        i += 1;
+        i = i.saturating_add(1);
     }
     if i == 0 {
         format!("{n} B")
     } else {
-        format!("{v:.1} {}", UNITS[i])
+        format!("{v:.1} {}", UNITS.get(i).copied().unwrap_or_default())
     }
 }
 
@@ -193,14 +193,14 @@ impl ProxySession {
             if t.0.len() < MAX_TARGETS {
                 t.0.push(target.to_string());
             } else {
-                t.1 += 1;
+                t.1 = t.1.saturating_add(1);
             }
         }
     }
 
     fn note_refused(&self, target: &str) {
         if let Ok(mut r) = self.refused.lock() {
-            r.1 += 1;
+            r.1 = r.1.saturating_add(1);
             if r.0.len() < MAX_TARGETS && !r.0.iter().any(|x| x == target) {
                 r.0.push(target.to_string());
             }
@@ -540,12 +540,12 @@ async fn lost(state: &AppState, s: &ProxySession) -> Option<&'static str> {
 
 /// 一輪：閒置的關掉、失去資格的切斷。回關了幾個。/ One pass: close the idle, cut the ones that lost access. Returns how many closed.
 pub async fn reap_once(state: &AppState) -> usize {
-    let mut n = 0;
+    let mut n: usize = 0;
     for s in state.proxy.list() {
         let reason = if s.open_connections() == 0 && s.idle_for() >= IDLE { Some("idle") } else { lost(state, &s).await };
         if let Some(r) = reason {
             if close(state, &s, r).await {
-                n += 1;
+                n = n.saturating_add(1);
             }
         }
     }

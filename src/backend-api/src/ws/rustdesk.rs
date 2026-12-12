@@ -179,7 +179,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                         close_code = Some(CLOSE_FORBIDDEN);
                         break "refused";
                     }
-                    to_device += b.len() as u64;
+                    to_device = to_device.saturating_add(b.len() as u64);
                     if let Some(a) = audit.as_mut() {
                         if let Some(op) = codec::file_op(&b) {
                             write_audit(&state, session.tunnel_id, a.on_action(&op), &audit_tail).await;
@@ -199,15 +199,15 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                     break "device";
                 }
                 Ok(n) => {
-                    pending.extend_from_slice(&buf[..n]);
+                    pending.extend_from_slice(buf.get(..n).unwrap_or_default());
                     let mut consumed = 0;
                     let mut bad = false;
                     let mut out: Vec<Vec<u8>> = Vec::new();
                     loop {
-                        match codec::decode_frame(&pending[consumed..]) {
+                        match codec::decode_frame(pending.get(consumed..).unwrap_or_default()) {
                             Ok(Some((payload, used))) => {
                                 out.push(payload.to_vec());
-                                consumed += used;
+                                consumed = consumed.saturating_add(used);
                             }
                             Ok(None) => break,
                             Err(FrameError::TooLong(len)) => {
@@ -220,7 +220,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                     pending.drain(..consumed);
                     let mut send_failed = false;
                     for m in out {
-                        to_browser += m.len() as u64;
+                        to_browser = to_browser.saturating_add(m.len() as u64);
                         if let Some(a) = audit.as_mut() {
                             if let Some(reply) = codec::file_reply(&m) {
                                 write_audit(&state, session.tunnel_id, a.on_reply(&reply), &audit_tail).await;

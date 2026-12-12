@@ -12,6 +12,7 @@
 //! visibly (each works once), never taken from arguments or the environment; without a terminal it refuses. Roles and
 //! groups are named; the server looks them up. The code prompt, QR codes and error reading come from `account.rs`.
 
+use crate::json::JsonAt;
 use anyhow::{anyhow, bail, Result};
 use clap::{Args, Subcommand};
 use reqwest::Method;
@@ -164,7 +165,7 @@ pub fn expiry_secs(v: Option<&str>) -> i64 {
 /// 連結的效期寫成字（`1 hour`、`24 hours`、`3 days`）；不是整點 / 整天的照秒數換算。純函式。
 /// A link's lifetime in words (`1 hour`, `24 hours`, `3 days`). Pure.
 pub fn lifetime_words(secs: i64) -> String {
-    let (n, unit) = if secs >= 86_400 && secs % 86_400 == 0 && secs != 86_400 { (secs / 86_400, "day") } else { ((secs + 3599) / 3600, "hour") };
+    let (n, unit) = if secs >= 86_400 && secs % 86_400 == 0 && secs != 86_400 { (secs / 86_400, "day") } else { (secs.saturating_add(3599) / 3600, "hour") };
     format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
@@ -185,7 +186,7 @@ pub const ALPHABET: &str = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz2345
 pub fn generate_password(username: &str, mut pick: impl FnMut(usize) -> usize) -> String {
     let chars: Vec<char> = ALPHABET.chars().collect();
     loop {
-        let drawn: Vec<char> = (0..16).map(|_| chars[pick(chars.len()) % chars.len()]).collect();
+        let drawn: Vec<char> = (0..16).filter_map(|_| chars.get(pick(chars.len()).checked_rem(chars.len())?).copied()).collect();
         let password = drawn.chunks(4).map(|c| c.iter().collect::<String>()).collect::<Vec<_>>().join("-");
         if password_rules::problem(&password, username, None).is_none() {
             return password;
@@ -333,7 +334,7 @@ fn explain(e: anyhow::Error, name: &str) -> anyhow::Error {
 /// The half sentence about a temporary password's end (pure): the day (UTC) when the server sent one, nothing for an
 /// older server that doesn't.
 pub fn works_until(res: &Value, key: &str) -> String {
-    match res.get(key).and_then(Value::as_str).and_then(|at| at.get(..10)).filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-') {
+    match res.get(key).and_then(Value::as_str).and_then(|at| at.get(..10)).filter(|d| d.len() == 10 && d.as_bytes().get(4) == Some(&b'-')) {
         Some(day) => format!(" It works until {day} (UTC); after that they need another one, or a reset link."),
         None => String::new(),
     }
@@ -407,7 +408,7 @@ fn find(list: &[Value], name: &str) -> Result<Value> {
 /// 送一個寫入：先問碼（每次都要），打錯再問一次。/ Send a write: ask for a code first (every time), once more after a wrong one.
 fn with_code(api: &Api, method: Method, path: &str, mut body: Value, methods: &[String], name: &str) -> Result<Value> {
     let send = |body: &Value| ui::wait("Asking Telepy", || api.json(method.clone(), path, Some(body)));
-    body["reauth"] = account::ask_code(methods)?;
+    body.put("reauth", account::ask_code(methods)?);
     match send(&body) {
         Ok(v) => return Ok(v),
         Err(e) if code_of(&e) == "mfa_invalid" => {
@@ -415,7 +416,7 @@ fn with_code(api: &Api, method: Method, path: &str, mut body: Value, methods: &[
         }
         Err(e) => return Err(explain(e, name)),
     }
-    body["reauth"] = account::ask_code(methods)?;
+    body.put("reauth", account::ask_code(methods)?);
     match send(&body) {
         Ok(v) => Ok(v),
         Err(e) if code_of(&e) == "mfa_invalid" => bail!("That code didn't work either. Nothing was changed."),
@@ -436,8 +437,8 @@ fn ls(api: &Api, as_json: bool) -> Result<i32> {
     }
     let human = ui::human();
     let n = now();
-    let rows: Vec<Vec<String>> = list.iter().map(|u| user_row(u, |at| if human { crate::table::parse_iso(at).map(|t| ui::relative(t - n)).unwrap_or_else(|| at.to_string()) } else { at.to_string() })).collect();
-    crate::print_table_sparing(USER_HEADERS, &rows, USER_SPARE, |col, text| match (USER_HEADERS[col], text) {
+    let rows: Vec<Vec<String>> = list.iter().map(|u| user_row(u, |at| if human { crate::table::parse_iso(at).map(|t| ui::relative(t.saturating_sub(n))).unwrap_or_else(|| at.to_string()) } else { at.to_string() })).collect();
+    crate::print_table_sparing(USER_HEADERS, &rows, USER_SPARE, |col, text| match (USER_HEADERS.get(col).copied().unwrap_or_default(), text) {
         ("ADMIN", "yes") => color::BOLD,
         ("ACTIVE", "no") | ("TWO-STEP", "off") => color::DIM,
         ("TWO-STEP", "on") => color::GOOD,
@@ -463,7 +464,7 @@ fn ls_pending(api: &Api, as_json: bool) -> Result<i32> {
     }
     let human = ui::human();
     let n = now();
-    let rows: Vec<Vec<String>> = waiting.iter().map(|r| pending_row(r, |at| if human { crate::table::parse_iso(at).map(|t| ui::relative(t - n)).unwrap_or_else(|| at.to_string()) } else { at.to_string() })).collect();
+    let rows: Vec<Vec<String>> = waiting.iter().map(|r| pending_row(r, |at| if human { crate::table::parse_iso(at).map(|t| ui::relative(t.saturating_sub(n))).unwrap_or_else(|| at.to_string()) } else { at.to_string() })).collect();
     crate::print_table_sparing(PENDING_HEADERS, &rows, PENDING_SPARE, |_, _| color::PLAIN);
     ui::footer(&format!("{} waiting. telepy admin users approve <name> lets one in; decline <name> turns it down.", if waiting.len() == 1 { "1 sign-up".to_string() } else { format!("{} sign-ups", waiting.len()) }));
     Ok(0)
@@ -499,17 +500,17 @@ fn create(api: &Api, a: &CreateArgs) -> Result<i32> {
     }
     let mut body = json!({ "username": a.name, "is_superuser": a.admin, "roles": a.roles, "groups": a.groups });
     if let Some(e) = &a.email {
-        body["email"] = json!(e);
+        body.put("email", json!(e));
     }
     let temporary = a.temporary_password.then(|| generate_password(&a.name, os_pick));
     if a.google {
-        body["sign_in"] = json!("google");
+        body.put("sign_in", json!("google"));
     } else if let Some(pw) = &temporary {
-        body["sign_in"] = json!("temporary");
-        body["password"] = json!(pw);
+        body.put("sign_in", json!("temporary"));
+        body.put("password", json!(pw));
     } else {
-        body["sign_in"] = json!("link");
-        body["expires_in"] = json!(expiry_secs(a.expires.as_deref()));
+        body.put("sign_in", json!("link"));
+        body.put("expires_in", json!(expiry_secs(a.expires.as_deref())));
     }
     let res = with_code(api, Method::POST, "/api/user/users", body, &methods, &a.name)?;
     let tail = joins(a.admin, &a.roles, &a.groups);

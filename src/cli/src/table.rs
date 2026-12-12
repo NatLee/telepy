@@ -44,15 +44,17 @@ pub fn render_styled(headers: &[&str], rows: &[Vec<String>], color: bool, style:
     let mut w: Vec<usize> = headers.iter().map(|h| width(h)).collect();
     for r in rows {
         for (i, c) in r.iter().enumerate().take(cols) {
-            w[i] = w[i].max(width(c));
+            if let Some(slot) = w.get_mut(i) {
+                *slot = (*slot).max(width(c));
+            }
         }
     }
     let line = |cells: Vec<&str>, pick: &dyn Fn(usize, &str) -> Style| {
         let mut out = String::new();
         for (i, c) in cells.iter().enumerate() {
             out.push_str(&color::paint(color, pick(i, c), c));
-            if i + 1 < cells.len() {
-                out.push_str(&" ".repeat(w[i] - width(c) + 2));
+            if i.saturating_add(1) < cells.len() {
+                out.push_str(&" ".repeat(w.get(i).copied().unwrap_or(0).saturating_sub(width(c)).saturating_add(2)));
             }
         }
         out.trim_end().to_string()
@@ -101,7 +103,9 @@ pub fn render_human_sparing(headers: &[&str], rows: &[Vec<String>], color: bool,
     let mut natural: Vec<usize> = headers.iter().map(|h| width(h)).collect();
     for r in rows {
         for (i, c) in r.iter().enumerate().take(headers.len()) {
-            natural[i] = natural[i].max(width(c));
+            if let Some(slot) = natural.get_mut(i) {
+                *slot = (*slot).max(width(c));
+            }
         }
     }
     // 只有數字與日期的欄位（時間、狀態碼、位址）從不切：`2026-12-06 22:1…` 什麼都沒說。
@@ -112,19 +116,21 @@ pub fn render_human_sparing(headers: &[&str], rows: &[Vec<String>], color: bool,
     };
     let whole: Vec<bool> = (0..headers.len()).map(numeric).collect();
     let limits = |kept: &[usize], min: usize| {
-        let widths: Vec<usize> = kept.iter().map(|&i| natural[i]).collect();
-        let mins: Vec<usize> = kept.iter().map(|&i| if whole[i] { natural[i] } else { min }).collect();
+        let wide = |i: usize| natural.get(i).copied().unwrap_or(0);
+        let widths: Vec<usize> = kept.iter().map(|&i| wide(i)).collect();
+        let mins: Vec<usize> = kept.iter().map(|&i| if whole.get(i).copied().unwrap_or(false) { wide(i) } else { min }).collect();
         crate::ui::fit_columns_min(&widths, 2, max_width, &mins)
     };
-    let fits = |kept: &[usize], min: usize| limits(kept, min).iter().sum::<usize>() + 2 * kept.len().saturating_sub(1) <= max_width;
+    let fits = |kept: &[usize], min: usize| limits(kept, min).iter().sum::<usize>().saturating_add(kept.len().saturating_sub(1).saturating_mul(2)) <= max_width;
     let mut kept: Vec<usize> = (0..headers.len()).collect();
     let mut left_out: Vec<String> = Vec::new();
     for name in spare {
         if fits(&kept, COMFORTABLE) || rows.is_empty() {
             break;
         }
-        if let Some(at) = kept.iter().position(|&i| headers[i] == *name) {
-            left_out.push(headers[kept.remove(at)].to_lowercase());
+        if let Some(at) = kept.iter().position(|&i| headers.get(i) == Some(name)) {
+            let gone = kept.remove(at);
+            left_out.extend(headers.get(gone).map(|h| h.to_lowercase()));
         }
     }
     if !fits(&kept, 12) && headers.len() > 2 && !rows.is_empty() {
@@ -137,14 +143,14 @@ pub fn render_human_sparing(headers: &[&str], rows: &[Vec<String>], color: bool,
         let mut text = String::new();
         for (i, (c, st)) in cells.iter().enumerate() {
             text.push_str(&color::paint(color, *st, c));
-            if i + 1 < cols {
-                text.push_str(&" ".repeat(limit[i] - width(c) + 2));
+            if i.saturating_add(1) < cols {
+                text.push_str(&" ".repeat(limit.get(i).copied().unwrap_or(0).saturating_sub(width(c)).saturating_add(2)));
             }
         }
         out.push_str(text.trim_end());
         out.push('\n');
     };
-    push(kept.iter().enumerate().map(|(n, &i)| (crate::ui::clip(headers[i], limit[n]), color::DIM)).collect());
+    push(kept.iter().enumerate().map(|(n, &i)| (crate::ui::clip(headers.get(i).copied().unwrap_or_default(), limit.get(n).copied().unwrap_or(0)), color::DIM)).collect());
     for r in rows {
         // 上色照原本的字決定（被切短的 `onli…` 也還是 online 的顏色）。/ The style follows the full text (a cut `onli…` keeps online's colour).
         push(
@@ -152,7 +158,7 @@ pub fn render_human_sparing(headers: &[&str], rows: &[Vec<String>], color: bool,
                 .enumerate()
                 .map(|(n, &i)| {
                     let full = r.get(i).map(String::as_str).unwrap_or("");
-                    (crate::ui::clip(full, limit[n]), style(i, full))
+                    (crate::ui::clip(full, limit.get(n).copied().unwrap_or(0)), style(i, full))
                 })
                 .collect(),
         );
@@ -215,7 +221,7 @@ pub fn ms(v: Option<f64>) -> String {
 pub fn ago(iso: Option<&str>, now: i64) -> String {
     let Some(iso) = iso else { return "-".into() };
     let Some(t) = parse_iso(iso) else { return iso.to_string() };
-    let s = (now - t).max(0);
+    let s = now.saturating_sub(t).max(0);
     match s {
         0..=59 => format!("{s}s ago"),
         60..=3599 => format!("{}m ago", s / 60),
@@ -239,19 +245,19 @@ pub fn parse_iso(s: &str) -> Option<i64> {
     let off = if offset == "Z" || offset.is_empty() {
         0
     } else {
-        let sign = if offset.starts_with('-') { -1 } else { 1 };
+        let sign: i64 = if offset.starts_with('-') { -1 } else { 1 };
         let mut o = offset[1..].split(':').map(|x| x.parse::<i64>().ok());
-        sign * (o.next()?? * 3600 + o.next().flatten().unwrap_or(0) * 60)
+        sign.saturating_mul(o.next()??.saturating_mul(3600).saturating_add(o.next().flatten().unwrap_or(0).saturating_mul(60)))
     };
     // 公曆日 → 天數（Howard Hinnant 的 days_from_civil）。/ Civil date → days since the epoch.
-    let y2 = if m <= 2 { y - 1 } else { y };
-    let era = if y2 >= 0 { y2 } else { y2 - 399 } / 400;
-    let yoe = y2 - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Some(days * 86_400 + hh * 3600 + mm * 60 + ss - off)
+    let y2 = if m <= 2 { y.saturating_sub(1) } else { y };
+    let era = if y2 >= 0 { y2 } else { y2.saturating_sub(399) } / 400;
+    let yoe = y2.saturating_sub(era.saturating_mul(400));
+    let mp = m.saturating_add(9) % 12;
+    let doy = (mp.saturating_mul(153).saturating_add(2) / 5).saturating_add(day).saturating_sub(1);
+    let doe = yoe.saturating_mul(365).saturating_add(yoe / 4).saturating_sub(yoe / 100).saturating_add(doy);
+    let days = era.saturating_mul(146_097).saturating_add(doe).saturating_sub(719_468);
+    Some(days.saturating_mul(86_400).saturating_add(hh.saturating_mul(3600)).saturating_add(mm.saturating_mul(60)).saturating_add(ss).saturating_sub(off))
 }
 
 #[cfg(test)]

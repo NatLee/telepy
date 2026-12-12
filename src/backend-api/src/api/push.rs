@@ -3,6 +3,7 @@
 //! This device's push subscription (Preferences → Notifications). Web sign-ins only (API tokens get 403
 //! `token_route`); a subscription is bound to this request's sign-in; anyone else's is a 404. See `crate::push`.
 
+use crate::util::JsonAt;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -158,7 +159,7 @@ async fn test(State(state): State<AppState>, AuthUser(me): AuthUser, CurrentSess
         Outcome::Failed(e) => ("failed", Some(e.clone())),
     };
     let mut v = view(&state, me.id, sid).await?;
-    v["outcome"] = json!(name);
-    v["error"] = json!(error);
+    v.put("outcome", json!(name));
+    v.put("error", json!(error));
     Ok(Json(v))
 }
