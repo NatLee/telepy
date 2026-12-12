@@ -2638,6 +2638,9 @@ fn pump(from: &mut impl std::io::Read, to: &mut impl std::io::Write) {
     }
 }
 
+/// 這個 `telepy vpn` 的 `ssh -D` 連續說了多久「帶滿了」（`vpn::FullSpell`）。/ For how long this `telepy vpn`'s `ssh -D` has kept saying it is full (`vpn::FullSpell`).
+static SSH_FULL: std::sync::Mutex<vpn::FullSpell> = std::sync::Mutex::new(vpn::FullSpell::new());
+
 /// 開一條 `ssh -D`，等它的 SOCKS port 能連（最多 30 秒）。/ Start one `ssh -D` and wait until its SOCKS port answers.
 fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<std::process::Child, String> {
     let mut ssh = cmd.stderr(std::process::Stdio::piped()).spawn().map_err(|e| format!("cannot run ssh (is OpenSSH installed?): {e}"))?;
@@ -2651,6 +2654,7 @@ fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<std::process:
             // 每次重連 ssh 都會再印一次；整個 `telepy vpn` 只說一次。/ ssh prints it again on every reconnect; one `telepy vpn` says it once.
             static SAID_PQ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             static SAID_FULL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+            static SAID_DEVICE_FULL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
             for line in std::io::BufReader::new(err).lines().map_while(std::result::Result::ok) {
                 match vpn::ssh_stderr_line(&line) {
                     vpn::SshLine::Keep => eprintln!("{line}"),
@@ -2665,13 +2669,26 @@ fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<std::process:
                             ui::tell(color::PLAIN, vpn::NO_POST_QUANTUM_NOTE);
                         }
                     }
-                    // ssh 帶滿時每秒印一行；一分鐘說一次就好。/ ssh prints this every second while it is full; once a minute is enough.
+                    // ssh 帶滿時每秒印一行；一分鐘說一次就好。連續滿多久另外記著：一直不好的話 `keep_socks` 會重開它。
+                    // ssh prints this every second while it is full; once a minute is enough. How long it has stayed full
+                    // is kept as well: `keep_socks` starts it again when it does not recover.
                     vpn::SshLine::TooManyOpen => {
                         let now = std::time::Instant::now();
+                        if let Ok(mut spell) = SSH_FULL.lock() {
+                            spell.said(now);
+                        }
                         let Ok(mut said) = SAID_FULL.lock() else { continue };
                         if said.is_none_or(|at| now.duration_since(at) >= std::time::Duration::from_secs(60)) {
                             *said = Some(now);
-                            ui::tell(color::PLAIN, "ssh on this computer holds all the connections it can (too many open files); new ones wait until others close.");
+                            ui::tell(color::PLAIN, vpn::SSH_FULL_NOTE);
+                        }
+                    }
+                    vpn::SshLine::DeviceFull => {
+                        let now = std::time::Instant::now();
+                        let Ok(mut said) = SAID_DEVICE_FULL.lock() else { continue };
+                        if said.is_none_or(|at| now.duration_since(at) >= std::time::Duration::from_secs(60)) {
+                            *said = Some(now);
+                            ui::tell(color::PLAIN, vpn::DEVICE_FULL_NOTE);
                         }
                     }
                 }
@@ -2693,6 +2710,27 @@ fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<std::process:
         }
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
+}
+
+/// 請一個 ssh 結束，等它走。先好好說（SIGTERM：它會把自己的 ProxyCommand / 跳板一起收掉），2 秒還在才硬停——直接硬停
+/// 的話，那些子程序是自己發現管子斷了才走，還會各印一行 `Broken pipe`。Windows 沒有這種訊號，直接停。
+/// Ask an ssh to end and wait for it. Politely first (SIGTERM: it takes its own ProxyCommand / jump with it), by
+/// force only when it is still there after 2 s — killed outright, those children leave only once they find their
+/// pipe broken, each printing a `Broken pipe` line. Windows has no such signal: it is stopped at once.
+fn end_ssh(ssh: &mut std::process::Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = libc::pid_t::try_from(ssh.id()) {
+        // SAFETY: 只是送訊號給我們自己啟動、還沒收回的子程序。/ A signal to a child we started and have not reaped.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+        for _ in 0..20 {
+            if !matches!(ssh.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    let _ = ssh.kill();
+    let _ = ssh.wait();
 }
 
 /// 顧著 `ssh -D`：斷了就隔 1、2、4…最多 30 秒重連，直到收工。/ Keep `ssh -D` up: reconnect after 1, 2, 4… ≤ 30 s until stopping.
@@ -2720,52 +2758,67 @@ fn keep_socks(mut ssh: std::process::Child, life: (std::time::Instant, std::time
         true
     };
     loop {
+        // `None` = 是我們自己把它停掉的（帶滿了一直沒好），不是斷線。/ `None` = we stopped it ourselves (it stayed full), not a drop.
         let status = loop {
             if vpn_stopping() {
-                let _ = ssh.kill();
-                let _ = ssh.wait();
+                end_ssh(&mut ssh);
                 return;
             }
             match ssh.try_wait() {
-                Ok(Some(s)) if s.success() => break String::new(),
-                Ok(Some(s)) => break format!(" ({s})"),
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(300)),
-                Err(e) => break format!(" ({e})"),
+                Ok(Some(s)) if s.success() => break Some(String::new()),
+                Ok(Some(s)) => break Some(format!(" ({s})")),
+                Ok(None) => {}
+                Err(e) => break Some(format!(" ({e})")),
             }
-        };
-        // Ctrl-C 也會讓 ssh 結束：先看是不是在收工。/ Ctrl-C ends ssh too: check for stopping first.
-        let dropped = std::time::Instant::now();
-        if !pause(1) {
-            return;
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        {
-            let ended = ended.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(ended(spawned, ready, dropped));
-            });
-        }
-        let asked = std::time::Instant::now();
-        let answer = loop {
-            match rx.recv_timeout(std::time::Duration::from_millis(100)) {
-                Ok(v) => break v,
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if vpn_stopping() => return,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if asked.elapsed() > ASK_LIMIT => break None,
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            // 帶滿了 30 秒還沒好：它留著的是對方一直不關的連線，只有重開才放得掉（`vpn::FullSpell`）。
+            // Full for 30 seconds on end: what it holds are connections whose other end never closes, and only starting
+            // it again lets them go (`vpn::FullSpell`).
+            if SSH_FULL.lock().is_ok_and(|spell| spell.restart_due(std::time::Instant::now())) {
+                ui::tell(color::PLAIN, vpn::SSH_RESTART_NOTE);
+                end_ssh(&mut ssh);
+                break None;
             }
+            std::thread::sleep(std::time::Duration::from_millis(300));
         };
-        if vpn_stopping() {
-            return;
+        if let Ok(mut spell) = SSH_FULL.lock() {
+            spell.clear();
         }
-        if let Some(by) = answer {
-            ui::tell(color::WARN, &by.note);
-            ui::tell(color::DIM, &vpn::ended_hint(by.code));
-            VPN_ENDED.store(by.code, std::sync::atomic::Ordering::SeqCst);
-            vpn_stop_now();
-            return;
+        // 自己重開的不必問 Telepy「是不是被結束的」，直接再開。/ Our own restart needs no question to Telepy about an end: start it again.
+        if let Some(status) = status {
+            // Ctrl-C 也會讓 ssh 結束：先看是不是在收工。/ Ctrl-C ends ssh too: check for stopping first.
+            let dropped = std::time::Instant::now();
+            if !pause(1) {
+                return;
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            {
+                let ended = ended.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(ended(spawned, ready, dropped));
+                });
+            }
+            let asked = std::time::Instant::now();
+            let answer = loop {
+                match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                    Ok(v) => break v,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break None,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) if vpn_stopping() => return,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) if asked.elapsed() > ASK_LIMIT => break None,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                }
+            };
+            if vpn_stopping() {
+                return;
+            }
+            if let Some(by) = answer {
+                ui::tell(color::WARN, &by.note);
+                ui::tell(color::DIM, &vpn::ended_hint(by.code));
+                VPN_ENDED.store(by.code, std::sync::atomic::Ordering::SeqCst);
+                vpn_stop_now();
+                return;
+            }
+            ui::tell(color::PLAIN, &format!("The SSH connection to {tunnel} ended{status}; reconnecting…"));
         }
-        ui::tell(color::PLAIN, &format!("The SSH connection to {tunnel} ended{status}; reconnecting…"));
         let mut attempt = 0;
         ssh = loop {
             spawned = std::time::Instant::now();

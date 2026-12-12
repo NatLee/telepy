@@ -164,7 +164,9 @@ pub fn socks5_reply_rest(head: [u8; 4]) -> Result<usize, String> {
     }
     if head[1] != 0 {
         let why = match head[1] {
-            2 => "not allowed by the device's sshd",
+            // `ssh -D` 連不上時直接關掉、不回這個；回 2 的是裝置代理（沒權限、到了站台的上限、裝置的 sshd 不准）。
+            // `ssh -D` just closes when it can't connect; 2 comes from the device proxy (no permission, the site's limit reached, or the device's sshd forbids it).
+            2 => "not allowed (by Telepy, or by the device's sshd)",
             3 => "network unreachable",
             4 => "host unreachable (or the device couldn't find that name)",
             5 => "connection refused",
@@ -543,11 +545,17 @@ pub enum SshLine {
     NoPostQuantum,
     /// ssh 自己開不出更多連線了（Windows 的 ssh 最多 256 個）。/ ssh itself can't open another connection (ssh on Windows holds 256 at most).
     TooManyOpen,
+    /// 裝置的 sshd 開不出更多連線了（它那邊的檔案上限）。/ The device's sshd can't open another connection (its own limit on open files).
+    DeviceFull,
 }
 
 pub fn ssh_stderr_line(line: &str) -> SshLine {
     if line.contains("open failed: administratively prohibited") {
         SshLine::NoForwarding
+    } else if line.contains("open failed:") && line.contains("Too many open files") {
+        // 這句是裝置的 sshd 回的（`channel N: open failed: connect failed: …`），不是這台電腦的 ssh。
+        // The device's sshd answered this (`channel N: open failed: connect failed: …`), not this computer's ssh.
+        SshLine::DeviceFull
     } else if line.contains("open failed: connect failed:") || line.contains("open failed: unknown channel type") {
         SshLine::Drop
     } else if line.contains("not using a post-quantum key exchange") {
@@ -570,23 +578,99 @@ pub fn ssh_stderr_line(line: &str) -> SshLine {
 /// it; OpenSSH's own text only says "the server", which reads as if it meant the Telepy server.
 pub const NO_POST_QUANTUM_NOTE: &str = "ssh warns that the device's own SSH server has no post-quantum key exchange (OpenSSH 9.0 and newer have one): traffic recorded today could be decrypted one day. Updating OpenSSH on the device ends the warning. Telepy's own port already uses one.";
 
+/// 這台電腦的 ssh 帶滿了。/ This computer's ssh holds all it can.
+pub const SSH_FULL_NOTE: &str = "ssh on this computer holds all the connections it can (too many open files); new ones wait until others close.";
+
+/// 裝置的 sshd 帶滿了：ssh 對每條被拒的連線只說「連不上」，這一種值得另外說，因為換個目的地也一樣連不上。
+/// The device's sshd holds all it can: ssh reports each refused connection alike, and this kind is worth its own line
+/// because another destination would be refused just the same.
+pub const DEVICE_FULL_NOTE: &str = "The device's SSH server holds all the connections it can (too many open files on the device); new ones are refused until others close.";
+
+/// ssh 帶滿了一直沒好，重開它時說的話。/ Said when ssh stayed full and is started again.
+pub const SSH_RESTART_NOTE: &str = "ssh has been full for 30 seconds: it still holds connections whose other end never closed. Starting it again; connections open through the VPN are cut, and programs reconnect.";
+
+/// ssh 連續說了多久「帶滿了」。它滿的時候只要還有連線在等，就每秒印一行；中間停了 `FULL_GAP` 以上就是好了、重新算。
+/// 連續滿 `FULL_FOR`：不會自己好了（它留著的是對方一直不關的連線，OpenSSH 要兩邊都結束才放），重開它是唯一放得掉的辦法。
+/// For how long ssh has kept saying it is full. While full it prints a line a second as long as a connection is
+/// waiting; a pause longer than `FULL_GAP` means it recovered and the count starts over. Full for `FULL_FOR` on end:
+/// it won't recover by itself (what it holds are connections whose other end never closes, and OpenSSH lets a
+/// channel go only when both sides are done), and starting it again is the only way to let them go.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct FullSpell {
+    since: Option<std::time::Instant>,
+    last: Option<std::time::Instant>,
+}
+
+pub const FULL_GAP: std::time::Duration = std::time::Duration::from_secs(5);
+pub const FULL_FOR: std::time::Duration = std::time::Duration::from_secs(30);
+
+impl FullSpell {
+    pub const fn new() -> FullSpell {
+        FullSpell { since: None, last: None }
+    }
+
+    /// ssh 剛又說了一次。/ ssh just said it again.
+    pub fn said(&mut self, now: std::time::Instant) {
+        if self.last.is_none_or(|last| now.duration_since(last) > FULL_GAP) {
+            self.since = Some(now);
+        }
+        self.last = Some(now);
+    }
+
+    /// 該重開 ssh 了嗎。/ Whether ssh should be started again now.
+    pub fn restart_due(&self, now: std::time::Instant) -> bool {
+        matches!((self.since, self.last), (Some(since), Some(last)) if now.duration_since(last) <= FULL_GAP && now.duration_since(since) >= FULL_FOR)
+    }
+
+    pub fn clear(&mut self) {
+        *self = FullSpell::new();
+    }
+}
+
 /// Windows 的 OpenSSH 把檔案代號表寫死成 256 個（`MAX_FDS`，win32compat/inc/sys/select.h），每條轉送的連線用一個；
 /// 留一些給它自己的連線、聽的埠、標準輸出入。
 /// OpenSSH on Windows has a fixed table of 256 file descriptors (`MAX_FDS` in win32compat/inc/sys/select.h) and every
 /// forwarded connection takes one; some are left for its own connection, its listening port and standard streams.
 pub const WINDOWS_SSH_HOLDS: usize = 256 - 26;
 
-/// 這條 VPN 同時最多帶幾條 TCP 連線。每條連線在引擎裡是一個檔案代號，在 `ssh -D` 裡也是一個：Windows 上是 ssh
-/// 的固定上限；其他系統跟著「這個程序能開幾個檔案」（`open_files`，調高之後的值；`telepy vpn` 啟動 ssh 前也調成一樣），
-/// 再留一些給引擎自己，最多 4096。到了上限由引擎自己乾淨地拒絕新連線，不讓 ssh 卡住、印錯誤。
-/// How many TCP connections this VPN carries at once. Each is one file descriptor in the engine and one in `ssh -D`:
-/// on Windows that is ssh's fixed table; elsewhere it follows how many files this process may open (`open_files`,
-/// after raising it; `telepy vpn` raises it the same way before starting ssh), less some for the engine itself, 4096
-/// at most. At the limit the engine refuses new connections cleanly itself, instead of ssh stalling and printing errors.
-pub fn max_connections(os: Os, open_files: Option<u64>) -> usize {
-    match os {
-        Os::Windows => WINDOWS_SSH_HOLDS,
-        _ => open_files.map_or(4096, |n| usize::try_from(n.saturating_sub(64)).unwrap_or(usize::MAX)).clamp(64, 4096),
+/// 引擎自己最多帶幾條（沒有別的上限更低時）。/ The most the engine carries by itself (when nothing else sets a lower limit).
+pub const MOST_CONNECTIONS: usize = 4096;
+
+/// 同時能帶幾條，是誰定的。/ What sets how many connections are carried at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ceiling {
+    /// Windows 上 ssh 的固定上限。/ ssh's fixed table on Windows.
+    WindowsSsh,
+    /// 這個程序能開幾個檔案。/ How many files this process may open.
+    OpenFiles,
+    /// 引擎自己的上限。/ The engine's own limit.
+    BuiltIn,
+}
+
+/// 本機 SOCKS 是不是 `ssh -D`。`owner` = 在那個 port 上聽的程式名稱（查不到時當作是 ssh：寧可照比較低的上限走）。
+/// 經裝置代理（`--over proxy`）時在聽的是 telepy 自己，沒有 ssh 的上限。
+/// Whether the local SOCKS is `ssh -D`. `owner` = the name of the program listening on that port (unknown counts as
+/// ssh: the lower limit is the careful one). Through the device proxy (`--over proxy`) telepy itself listens, and
+/// ssh's limit does not apply.
+pub fn socks_is_ssh(owner: Option<&str>) -> bool {
+    owner.is_none_or(|name| name.trim_end_matches(".exe").eq_ignore_ascii_case("ssh"))
+}
+
+/// 這條 VPN 同時最多帶幾條 TCP 連線，以及是誰定的。每條連線在引擎裡是一個檔案代號，在 `ssh -D` 裡也是一個：Windows 上
+/// 走 ssh 時是 ssh 的固定上限；其他情況跟著「這個程序能開幾個檔案」（`open_files`，調高之後的值；`telepy vpn` 啟動 ssh
+/// 前也調成一樣），再留一些給引擎自己，最多 `MOST_CONNECTIONS`。到了上限由引擎自己乾淨地拒絕新連線，不讓 ssh 卡住、印錯誤。
+/// How many TCP connections this VPN carries at once, and what sets that. Each is one file descriptor in the engine
+/// and one in `ssh -D`: on Windows over ssh that is ssh's fixed table; otherwise it follows how many files this
+/// process may open (`open_files`, after raising it; `telepy vpn` raises it the same way before starting ssh), less
+/// some for the engine itself, `MOST_CONNECTIONS` at most. At the limit the engine refuses new connections cleanly
+/// itself, instead of ssh stalling and printing errors.
+pub fn max_connections(os: Os, open_files: Option<u64>, over_ssh: bool) -> (usize, Ceiling) {
+    if os == Os::Windows && over_ssh {
+        return (WINDOWS_SSH_HOLDS, Ceiling::WindowsSsh);
+    }
+    match open_files.map(|n| usize::try_from(n.saturating_sub(64)).unwrap_or(usize::MAX)) {
+        Some(n) if n < MOST_CONNECTIONS => (n.max(64), Ceiling::OpenFiles),
+        _ => (MOST_CONNECTIONS, Ceiling::BuiltIn),
     }
 }
 
@@ -600,10 +684,11 @@ pub fn quietest_closing<K>(conns: impl Iterator<Item = (K, bool, u64)>) -> Optio
 }
 
 /// 滿了、也沒有快結束的可以放：拒絕新連線時說的話。/ Full, and nothing that is ending to let go: said when a new connection is refused.
-pub fn full_note(os: Os, max: usize) -> String {
-    let why = match os {
-        Os::Windows => "ssh on Windows holds no more",
-        _ => "this computer's limit on open files",
+pub fn full_note(why: Ceiling, max: usize) -> String {
+    let why = match why {
+        Ceiling::WindowsSsh => "ssh on Windows holds no more",
+        Ceiling::OpenFiles => "this computer's limit on open files",
+        Ceiling::BuiltIn => "its own limit",
     };
     format!("{max} connections at once is the most this VPN carries here ({why}); new ones are refused until others close.")
 }
@@ -2085,20 +2170,64 @@ mod tests {
     #[test]
     fn ssh_out_of_file_descriptors_is_recognised() {
         assert_eq!(ssh_stderr_line("accept: Too many open files"), SshLine::TooManyOpen);
-        assert_eq!(ssh_stderr_line("channel 5: open failed: connect failed: Too many open files"), SshLine::Drop, "the device's side: a refused forward like any other");
+        assert_eq!(ssh_stderr_line("channel 5: open failed: connect failed: Too many open files"), SshLine::DeviceFull, "the device's sshd said it, not this computer's ssh");
+        assert_eq!(ssh_stderr_line("channel 5: open failed: connect failed: Connection refused"), SshLine::Drop);
     }
 
     #[test]
     fn the_vpn_carries_as_many_connections_as_ssh_can_hold() {
-        assert_eq!(max_connections(Os::Windows, None), 230);
-        assert_eq!(max_connections(Os::Windows, Some(1 << 20)), 230, "ssh on Windows has a fixed table");
-        assert_eq!(max_connections(Os::Macos, Some(256)), 192, "an unraised Mac default");
-        assert_eq!(max_connections(Os::Macos, Some(10240)), 4096);
-        assert_eq!(max_connections(Os::Linux, Some(1024)), 960);
-        assert_eq!(max_connections(Os::Linux, Some(20)), 64, "never so low that nothing works");
-        assert_eq!(max_connections(Os::Linux, None), 4096);
-        assert!(full_note(Os::Windows, 230).starts_with("230 connections at once") && full_note(Os::Windows, 230).contains("ssh on Windows"));
-        assert!(full_note(Os::Linux, 960).contains("limit on open files"));
+        assert_eq!(max_connections(Os::Windows, None, true), (230, Ceiling::WindowsSsh));
+        assert_eq!(max_connections(Os::Windows, Some(1 << 20), true), (230, Ceiling::WindowsSsh), "ssh on Windows has a fixed table");
+        assert_eq!(max_connections(Os::Macos, Some(256), true), (192, Ceiling::OpenFiles), "an unraised Mac default");
+        assert_eq!(max_connections(Os::Macos, Some(10240), true), (4096, Ceiling::BuiltIn));
+        assert_eq!(max_connections(Os::Linux, Some(1024), true), (960, Ceiling::OpenFiles));
+        assert_eq!(max_connections(Os::Linux, Some(20), true), (64, Ceiling::OpenFiles), "never so low that nothing works");
+        assert_eq!(max_connections(Os::Linux, None, true), (4096, Ceiling::BuiltIn));
+        assert!(full_note(Ceiling::WindowsSsh, 230).starts_with("230 connections at once") && full_note(Ceiling::WindowsSsh, 230).contains("ssh on Windows"));
+        assert!(full_note(Ceiling::OpenFiles, 960).contains("limit on open files"));
+        assert!(full_note(Ceiling::BuiltIn, 4096).contains("its own limit"));
+    }
+
+    #[test]
+    fn ssh_s_limit_only_counts_when_ssh_is_what_carries_the_vpn() {
+        // 經裝置代理（`--over proxy`）：在聽的是 telepy 自己。/ Through the device proxy (`--over proxy`) telepy itself listens.
+        assert_eq!(max_connections(Os::Windows, None, false), (4096, Ceiling::BuiltIn));
+        assert_eq!(max_connections(Os::Linux, Some(1024), false), (960, Ceiling::OpenFiles), "elsewhere the limit never was ssh's");
+        assert!(socks_is_ssh(Some("ssh")) && socks_is_ssh(Some("SSH.exe")) && socks_is_ssh(Some("ssh.exe")));
+        assert!(!socks_is_ssh(Some("telepy")) && !socks_is_ssh(Some("telepy.exe")));
+        assert!(socks_is_ssh(None), "unknown: the lower limit is the careful one");
+        assert_eq!(parse_socks_owner(Os::Windows, "4242 telepy\r\n").map(|(_, name)| socks_is_ssh(Some(&name))), Some(false));
+    }
+
+    #[test]
+    fn ssh_is_started_again_only_after_it_stayed_full() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let mut spell = FullSpell::default();
+        assert!(!spell.restart_due(at(0)), "it never said so");
+        // 每秒一行，連續 30 秒。/ A line a second for 30 seconds on end.
+        for s in 0..=29 {
+            spell.said(at(s));
+            assert!(!spell.restart_due(at(s)), "not yet at {s} s");
+        }
+        spell.said(at(30));
+        assert!(spell.restart_due(at(30)));
+        assert!(spell.restart_due(at(34)), "still within the gap");
+        assert!(!spell.restart_due(at(36)), "it went quiet: it recovered by itself");
+        // 中間好了一陣子：重新算。/ It recovered for a while: the count starts over.
+        let mut spell = FullSpell::default();
+        for s in 0..=20 {
+            spell.said(at(s));
+        }
+        for s in 40..=60 {
+            spell.said(at(s));
+            assert!(!spell.restart_due(at(s)), "20 s, a pause, then {} s: never 30 on end", s - 40);
+        }
+        spell.said(at(70));
+        assert!(!spell.restart_due(at(70)), "a 10 s pause starts over too");
+        spell.clear();
+        assert!(!spell.restart_due(at(70)));
     }
 
     #[test]
