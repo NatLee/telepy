@@ -11,6 +11,8 @@
  *   1:1 / 自訂百分比，工具列與手機上的 − / % / + 都能改，雙指捏合 / 拖曳；canvas 放在裁切框裡、往左上挪平移量。
  * - 鍵盤：焦點放在隱藏的 textarea（輸入法才能組字），按鍵走 `input_key`（legacy 鍵名），組好的字走 `input_string`。
  * - 游標：`cursor_data`（RGBA）→ data URL → CSS cursor，`cursor_id` 切換。
+ * - 觸控裝置：和 guacd 的畫面一樣 —— 點畫面不叫出鍵盤（工具列的鍵盤鈕才會），鍵盤開著時上方有一排補充鍵
+ *   （修飾鍵是每個鍵附帶的旗標），「指標模式」（useDesktopPad）把手指當觸控板、游標用遠端給的圖自己畫。
  * - 聲音：核心自己解（WebCodecs Opus → AudioContext）。關掉 = 這台的 `disable-audio`（登入時就請裝置別送，不是只靜音）；
  *   連線中切換走 `option:toggle`，核心會送 option 給裝置並靜音 / 取消靜音。掛著的期間 lib/soundTap 的
  *   `installRustDeskTap` 包住 AudioContext / AudioDecoder：核心拿到頁面在點擊裡解鎖過的共用 context（不然它在 WebSocket
@@ -23,6 +25,7 @@ import React, { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, use
 import { MousePointerClick } from "lucide-react";
 import { getWsOrigin } from "@/lib/wsCommon";
 import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import type { DesktopFailure } from "@/lib/desktop";
 import { keepTypingFocus, settledBlur } from "@/lib/desktopFocus";
 import type { StreamStats } from "@/lib/desktopStats";
@@ -32,6 +35,12 @@ import { useDesktopZoom, type ZoomInfo } from "@/hooks/useDesktopZoom";
 import type { ZoomCommands } from "@/components/desktop/DesktopViewer";
 import type { DisplayPrefs } from "@/lib/desktopDisplay";
 import { ZoomControl } from "@/components/desktop/ZoomControl";
+import { useDesktopPad, type PadSink } from "@/hooks/useDesktopPad";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useDesktopKeys } from "@/hooks/useDesktopKeys";
+import { useKeyboardInset } from "@/hooks/useKeyboardInset";
+import { isMod, type DesktopKey } from "@/lib/desktopKeys";
+import { DesktopKeyBar } from "@/components/desktop/DesktopKeyBar";
 import {
     classifyMsgbox,
     inputKeyJson,
@@ -58,6 +67,8 @@ export interface RustDeskViewerHandle {
     /** RustDesk 自己的畫質檔。/ RustDesk's own quality profile. */
     setQuality: (quality: RustDeskQuality) => void;
     focus: () => void;
+    /** 叫出 / 收起螢幕鍵盤（觸控裝置；要在點擊裡呼叫）。/ Show or hide the on-screen keyboard (touch devices; call it inside the tap). */
+    toggleKeyboard: () => void;
     /** 在點擊裡呼叫：讓被自動播放限制擋住的聲音動起來。/ From a click: let sound the browser held back play. */
     resumeSound: () => void;
     /** 工具列的縮放。/ The toolbar's zoom commands. */
@@ -83,6 +94,12 @@ interface Props {
     display: DisplayPrefs;
     /** 縮放狀態變了。/ The zoom changed. */
     onZoom?: (info: ZoomInfo) => void;
+    /** 觸控裝置：手指當觸控板。/ Touch devices: the finger is a touchpad. */
+    pointerMode?: boolean;
+    /** 螢幕鍵盤開著沒。/ Whether the keyboard is up. */
+    onKeyboard?: (shown: boolean) => void;
+    /** 補充鍵列上 ⌘ / Win 那顆的字。/ The label of the ⌘ / Win key on the extra keys row. */
+    metaLabel?: string;
 }
 
 type Globals = Partial<RustDeskCore> & {
@@ -93,7 +110,7 @@ type Globals = Partial<RustDeskCore> & {
     onInitFinished?: (() => void) | null;
 };
 
-export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function RustDeskViewer({ start, password, onConnected, onEnded, onPeerInfo, onStats, onRemoteClipboard, audio, onSound, display, onZoom }, ref) {
+export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function RustDeskViewer({ start, password, onConnected, onEnded, onPeerInfo, onStats, onRemoteClipboard, audio, onSound, display, onZoom, pointerMode = false, onKeyboard, metaLabel = "Win" }, ref) {
     const { t } = useI18n();
     const frameRef = useRef<HTMLDivElement | null>(null);
     const hostRef = useRef<HTMLDivElement | null>(null);
@@ -115,12 +132,29 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
         callbacks.current = { onConnected, onEnded, onPeerInfo, onStats, onRemoteClipboard, onSound };
     });
     const [focused, setFocused] = useState(false);
-    const zoom = useDesktopZoom(frameRef, () => rescaleRef.current?.(), () => true, { mode: display.scale, percent: display.percent });
+    // 觸控裝置上的指標模式：兩指由 useDesktopPad 判斷。/ Pointer mode on a touch device decides two-finger gestures itself.
+    const touch = useMediaQuery("(pointer: coarse)") ?? false;
+    const padOn = touch && pointerMode;
+    const padOnRef = useRef(padOn);
+    useLayoutEffect(() => {
+        padOnRef.current = padOn;
+    });
+    const zoom = useDesktopZoom(frameRef, () => rescaleRef.current?.(), () => !padOnRef.current, { mode: display.scale, percent: display.percent });
+    const zoomApi = useRef({ pinch: zoom.pinch, reveal: zoom.reveal, last: zoom.last });
+    const padSink = useRef<PadSink | null>(null);
+    const pad = useDesktopPad(padOn, frameRef, hostRef, zoomApi, padSink);
+    const padRef = useRef(pad);
+    const barRef = useRef<HTMLDivElement | null>(null);
+    const bottomPadRef = useRef(0);
+    const keyboardUp = touch && focused;
+    const inset = useKeyboardInset(keyboardUp, frameRef);
     const zoomRef = useRef({ layout: zoom.layout, restart: zoom.restart });
     const zoomCmds = useRef<ZoomCommands>(zoom);
     useLayoutEffect(() => {
         zoomRef.current = { layout: zoom.layout, restart: zoom.restart };
         zoomCmds.current = zoom;
+        zoomApi.current = { pinch: zoom.pinch, reveal: zoom.reveal, last: zoom.last };
+        padRef.current = pad;
     });
     const zoomInfo = zoom.info;
     useEffect(() => {
@@ -133,6 +167,31 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
         core.setByName(name, typeof arg === "string" || arg === undefined ? arg : JSON.stringify(arg));
     };
 
+    // 補充鍵列：RustDesk 的修飾鍵是每個鍵附帶的旗標，所以修飾鍵本身不送。/ The extra keys row: RustDesk carries modifiers as flags on each key, so a modifier itself sends nothing.
+    const keys = useDesktopKeys((key: DesktopKey, down: boolean) => {
+        if (isMod(key)) return;
+        const name = keyNameFor({ key, code: key, ctrlKey: false, altKey: false, metaKey: false });
+        if (name) call("input_key", inputKeyJson(name, down, keysRef.current.flags()));
+    });
+    const keysRef = useRef(keys);
+    useLayoutEffect(() => {
+        keysRef.current = keys;
+    });
+    // 鍵盤與補充鍵列蓋住框的下面多少：畫面排在上面看得到的範圍。/ How much of the frame the keyboard and the keys row cover: the picture is laid out in what stays visible.
+    useLayoutEffect(() => {
+        const frame = frameRef.current;
+        const pad = keyboardUp ? inset + (barRef.current?.offsetHeight ?? 0) : 0;
+        if (!frame || pad === bottomPadRef.current) return;
+        bottomPadRef.current = pad;
+        frame.style.paddingBottom = pad ? `${pad}px` : "";
+        rescaleRef.current?.();
+    });
+    const releaseKeys = keys.releaseAll;
+    useEffect(() => {
+        onKeyboard?.(focused);
+        if (!focused) releaseKeys();
+    }, [focused, onKeyboard, releaseKeys]);
+
     useImperativeHandle(ref, () => ({
         disconnect: () => call("session_close", ""),
         typeText: (text: string) => call("input_string", text),
@@ -140,6 +199,12 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
         switchDisplay: (index: number) => call("switch_display", { value: index }),
         setQuality: (quality: RustDeskQuality) => call("image_quality", quality),
         focus: () => sinkRef.current?.focus(),
+        toggleKeyboard: () => {
+            const el = sinkRef.current;
+            if (!el) return;
+            if (document.activeElement === el) el.blur();
+            else el.focus({ preventScroll: true });
+        },
         resumeSound: () => soundRef.current.resume(),
         zoom: { zoomIn: () => zoomCmds.current.zoomIn(), zoomOut: () => zoomCmds.current.zoomOut(), setMode: (m) => zoomCmds.current.setMode(m), setPercent: (p) => zoomCmds.current.setPercent(p) },
     }), []);
@@ -154,7 +219,8 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
         endedRef.current = false;
         const clipboard = start.clipboard ?? "both";
         const ctx = canvas.getContext("2d");
-        const cursors = new Map<string, string>();
+        const coarse = window.matchMedia("(pointer: coarse)").matches;
+        const cursors = new Map<string, { css: string; url: string; hotX: number; hotY: number }>();
         const end = (failure: DesktopFailure | null) => {
             if (endedRef.current) return;
             endedRef.current = true;
@@ -166,7 +232,8 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
         const rescale = () => {
             const { width, height } = sizeRef.current;
             if (!width || !height) return;
-            const box = frame.getBoundingClientRect();
+            const whole = frame.getBoundingClientRect();
+            const box = { width: whole.width, height: Math.max(40, whole.height - bottomPadRef.current) };
             const l = zoomRef.current.layout(box, { width, height }, 1);
             scaleRef.current = l.scale;
             host.style.width = `${l.hostWidth}px`;
@@ -175,6 +242,7 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
             canvas.style.height = `${height * l.scale}px`;
             canvas.style.marginLeft = `${-l.ox}px`;
             canvas.style.marginTop = `${-l.oy}px`;
+            padRef.current.place();
         };
         rescaleRef.current = rescale;
         const observer = new ResizeObserver(rescale);
@@ -212,7 +280,8 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
                         callbacks.current.onPeerInfo(info);
                         if (first) {
                             callbacks.current.onConnected(info);
-                            sink.focus();
+                            // 觸控裝置：焦點 = 鍵盤，不自己叫出來。/ Touch devices: focus means the keyboard, so it is not taken here.
+                            if (!coarse) sink.focus();
                         }
                         break;
                     }
@@ -257,8 +326,12 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
                                 const cx = c.getContext("2d");
                                 if (cx) {
                                     cx.putImageData(new ImageData(new Uint8ClampedArray(colors.slice(0, width * height * 4)), width, height), 0, 0);
-                                    cursors.set(id, `url(${c.toDataURL()}) ${Number(e.hotx) || 0} ${Number(e.hoty) || 0}, auto`);
-                                    canvas.style.cursor = cursors.get(id) ?? "auto";
+                                    const url = c.toDataURL();
+                                    const hotX = Number(e.hotx) || 0;
+                                    const hotY = Number(e.hoty) || 0;
+                                    cursors.set(id, { css: `url(${url}) ${hotX} ${hotY}, auto`, url, hotX, hotY });
+                                    canvas.style.cursor = cursors.get(id)?.css ?? "auto";
+                                    if (coarse) padRef.current.setImage({ url, hotX, hotY });
                                 }
                             }
                         } catch {
@@ -267,8 +340,11 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
                         break;
                     }
                     case "cursor_id": {
-                        const css = cursors.get(String(e.id ?? ""));
-                        if (css) canvas.style.cursor = css;
+                        const cur = cursors.get(String(e.id ?? ""));
+                        if (cur) {
+                            canvas.style.cursor = cur.css;
+                            if (coarse) padRef.current.setImage(cur);
+                        }
                         break;
                     }
                     case "clipboard": {
@@ -309,7 +385,7 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
         };
         const onMouseDown = (ev: MouseEvent) => {
             ev.preventDefault();
-            sink.focus();
+            if (!coarse) sink.focus();
             const p = remotePoint(ev);
             call("send_mouse", mouseJson("down", p.x, p.y, mouseButtonName(ev.button), ev));
         };
@@ -330,6 +406,26 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
             call("send_mouse", m);
         };
         const onContextMenu = (ev: MouseEvent) => ev.preventDefault();
+        // 指標模式：座標已經是遠端像素；修飾鍵跟著補充鍵列（Ctrl + 點擊）。滾輪一次一格。
+        // Pointer mode: positions are remote px already; modifiers follow the extra keys row (Ctrl + click). The wheel goes one step at a time.
+        padSink.current = {
+            move: (p) => call("send_mouse", mouseJson("", p.x, p.y, null, keysRef.current.flags())),
+            button: (p, button, down) => {
+                call("send_mouse", mouseJson(down ? "down" : "up", p.x, p.y, button, keysRef.current.flags()));
+                // Ctrl + 點擊也算用掉只套用一次的修飾鍵。/ A Ctrl + click uses up a one-shot modifier too.
+                if (!down) keysRef.current.typed();
+            },
+            wheel: (p, x, y) => {
+                const one = (sx: number, sy: number) => {
+                    const m = mouseJson("wheel", p.x, p.y, null, keysRef.current.flags());
+                    m.x = String(sx);
+                    m.y = String(sy);
+                    call("send_mouse", m);
+                };
+                for (let i = 0; i < Math.abs(y); i++) one(0, Math.sign(y));
+                for (let i = 0; i < Math.abs(x); i++) one(Math.sign(x), 0);
+            },
+        };
         canvas.addEventListener("mousemove", onMouseMove);
         canvas.addEventListener("mousedown", onMouseDown);
         canvas.addEventListener("mouseup", onMouseUp);
@@ -337,17 +433,27 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
         canvas.addEventListener("contextmenu", onContextMenu);
 
         // 鍵盤：組字中不送按鍵；組好的字一次送。/ Keys go out as legacy names; composed text as one string.
+        // 補充鍵列上按著的修飾鍵併進每個鍵的旗標。/ Modifiers held on the extra keys row join each key's flags.
+        const withBar = (ev: KeyboardEvent) => {
+            const f = keysRef.current.flags();
+            return { altKey: ev.altKey || f.altKey, ctrlKey: ev.ctrlKey || f.ctrlKey, shiftKey: ev.shiftKey || f.shiftKey, metaKey: ev.metaKey || f.metaKey };
+        };
+        const isModifierEvent = (ev: KeyboardEvent) => ev.key === "Control" || ev.key === "Alt" || ev.key === "Shift" || ev.key === "Meta";
         const onKeyDown = (ev: KeyboardEvent) => {
-            const name = keyNameFor(ev);
+            const mods = withBar(ev);
+            const name = keyNameFor({ key: ev.key, code: ev.code, ctrlKey: mods.ctrlKey, altKey: mods.altKey, metaKey: mods.metaKey, isComposing: ev.isComposing, keyCode: ev.keyCode });
             if (!name) return;
             ev.preventDefault();
-            call("input_key", inputKeyJson(name, true, ev));
+            call("input_key", inputKeyJson(name, true, mods));
         };
         const onKeyUp = (ev: KeyboardEvent) => {
-            const name = keyNameFor(ev);
+            const mods = withBar(ev);
+            const name = keyNameFor({ key: ev.key, code: ev.code, ctrlKey: mods.ctrlKey, altKey: mods.altKey, metaKey: mods.metaKey, isComposing: ev.isComposing, keyCode: ev.keyCode });
             if (!name) return;
             ev.preventDefault();
-            call("input_key", inputKeyJson(name, false, ev));
+            call("input_key", inputKeyJson(name, false, mods));
+            // 只套用一次的修飾鍵：這個鍵打完就放開。/ One-shot modifiers let go after this key.
+            if (!isModifierEvent(ev)) keysRef.current.typed();
         };
         const onComposition = (ev: CompositionEvent) => {
             if (ev.data) call("input_string", ev.data);
@@ -356,8 +462,21 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
         const onInput = (ev: Event) => {
             const ie = ev as InputEvent;
             if (ie.isComposing) return;
-            // 沒經 keydown 的輸入（手機鍵盤、語音）整段送。/ Input that bypassed keydown (mobile keyboards, dictation).
-            if (ie.inputType === "insertText" && ie.data && ie.data.length > 1) call("input_string", ie.data);
+            // 沒經 keydown 的輸入（手機鍵盤、語音）：keydown 送出去的鍵都擋掉了預設行為，不會走到這裡，所以到這裡的都還沒送。
+            // 補充鍵列按著修飾鍵時，單一個字當成按鍵送（Ctrl + c），其餘整段送。
+            // Input that bypassed keydown (mobile keyboards, dictation): a key sent from keydown had its default
+            // cancelled and never gets here, so whatever arrives was not sent yet. With a modifier held on the extra
+            // keys row a single character goes as a key (Ctrl + c); anything else as text.
+            if (ie.inputType === "insertText" && ie.data) {
+                const f = keysRef.current.flags();
+                if (Array.from(ie.data).length === 1 && (f.ctrlKey || f.altKey || f.metaKey)) {
+                    call("input_key", inputKeyJson(ie.data.toLowerCase(), true, f));
+                    call("input_key", inputKeyJson(ie.data.toLowerCase(), false, f));
+                } else {
+                    call("input_string", ie.data);
+                }
+                keysRef.current.typed();
+            }
             sink.value = "";
         };
         const onFocus = () => setFocused(true);
@@ -412,6 +531,7 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
             disposed = true;
             clearInterval(soundTimer);
             rescaleRef.current = null;
+            padSink.current = null;
             observer.disconnect();
             canvas.removeEventListener("mousemove", onMouseMove);
             canvas.removeEventListener("mousedown", onMouseDown);
@@ -457,22 +577,28 @@ export const RustDeskViewer = forwardRef<RustDeskViewerHandle, Props>(function R
             ref={frameRef}
             className="relative flex h-full w-full touch-none items-center justify-center overflow-hidden bg-black"
             aria-label={t("desktop.viewerLabel")}
-            onMouseDown={(e) => keepTypingFocus(e, () => sinkRef.current?.focus())}
+            // 觸控裝置上點畫面不拿焦點（那會叫出鍵盤）。/ On touch devices a press on the picture takes no focus (that would bring up the keyboard).
+            onMouseDown={(e) => { if (!touch) keepTypingFocus(e, () => sinkRef.current?.focus()); }}
         >
             <div ref={hostRef} className="relative shrink-0 overflow-hidden">
                 <canvas ref={canvasRef} className="block max-w-none" width={0} height={0} />
             </div>
-            {zoom.touch && <ZoomControl zoom={zoom} />}
+            {zoom.touch && <ZoomControl zoom={zoom} pointer={padOn} />}
+            {keyboardUp && (
+                <DesktopKeyBar ref={barRef} keys={keys} metaLabel={metaLabel} onClose={() => sinkRef.current?.blur()} className="absolute inset-x-0 z-[6]" style={{ bottom: inset }} />
+            )}
             <textarea
                 ref={sinkRef}
                 aria-hidden="true"
                 tabIndex={-1}
                 autoComplete="off"
                 autoCapitalize="off"
+                autoCorrect="off"
                 spellCheck={false}
-                className="absolute bottom-0 left-0 h-0 w-0 resize-none border-0 bg-transparent p-0 text-transparent opacity-0 outline-none"
+                // 觸控裝置上釘在視窗頂端：鍵盤彈起時一定看得到，瀏覽器不必為了露出它捲動頁面。/ Pinned to the window's top on touch devices: always visible when a keyboard opens, so the browser never scrolls the page to reveal it.
+                className={cn("h-0 w-0 resize-none border-0 bg-transparent p-0 text-transparent opacity-0 outline-none", touch ? "fixed left-0 top-0" : "absolute bottom-0 left-0")}
             />
-            {!focused && (
+            {!focused && !touch && (
                 <div className="pointer-events-none absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-md bg-foreground px-3 py-1.5 text-sm font-medium text-background shadow-pop">
                     <MousePointerClick size={14} aria-hidden /> {t("desktop.clickToType")}
                 </div>

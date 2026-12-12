@@ -195,3 +195,20 @@ export function edgePan(p: Point, frame: Size, l: Pick<ZoomLayout, "hostWidth" |
     };
     return { x: axis(p.x, left, l.hostWidth), y: axis(p.y, top, l.hostHeight) };
 }
+
+/**
+ * 把內容上的一點（遠端像素，相對內容左上角）留在裁切框裡、離邊至少 `margin` px：回傳新的平移量（已夾過）。
+ * 指標模式的游標用：游標移到看得到的範圍外，畫面跟著捲過去。
+ * Keep a content point (remote px from the content's top-left) inside the clip box, at least `margin` px from its
+ * edges: the new, clamped pan. Pointer mode uses it so the view follows the cursor.
+ */
+export function revealPan(frame: Size, content: Size, b: Bounds, st: ZoomState, p: Point, margin = 24): Point {
+    const l = zoomLayout(frame, content, b, st);
+    const axis = (v: number, o: number, host: number, total: number): number => {
+        const m = Math.min(margin, host / 2);
+        const at = v * l.scale - o;
+        const next = at < m ? v * l.scale - m : at > host - m ? v * l.scale - host + m : o;
+        return clamp(next, 0, total - host);
+    };
+    return { x: axis(p.x, l.ox, l.hostWidth, content.width * l.scale), y: axis(p.y, l.oy, l.hostHeight, content.height * l.scale) };
+}

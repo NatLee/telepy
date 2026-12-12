@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { moveCursor, PAD_IDLE, padStep, readTouchMode, type PadAction, type PadEvent } from "./touchpad.ts";
+import { moveCursor, PAD_IDLE, padStep, PINCH_SLOP_PX, readTouchMode, twoFingerKind, type PadAction, type PadEvent } from "./touchpad.ts";
 
 test("pointer mode is the default", () => {
     assert.equal(readTouchMode(null), "pointer");
@@ -60,4 +60,13 @@ test("two fingers: a tap right-clicks, a slide scrolls a step per 30 px", () => 
         { type: "move", at: at(0, 75), fingers: 2, t: 20 },
         { type: "end", at: at(0, 75), fingers: 0, t: 30 },
     ]), [{ kind: "scroll", x: 0, y: 1 }, { kind: "scroll", x: 0, y: 1 }]);
+});
+
+test("two fingers: spreading is a pinch, travelling together is a slide, a still pair is undecided", () => {
+    const start = { centre: { x: 100, y: 100 }, distance: 80 };
+    assert.equal(twoFingerKind(start, { centre: { x: 102, y: 101 }, distance: 84 }), null);
+    assert.equal(twoFingerKind(start, { centre: { x: 101, y: 100 }, distance: 80 + PINCH_SLOP_PX + 6 }), "pinch");
+    assert.equal(twoFingerKind(start, { centre: { x: 100, y: 70 }, distance: 78 }), "slide");
+    // 一邊滑一邊稍微張開：位移比較大，算滑動。/ Sliding while spreading a little is still a slide.
+    assert.equal(twoFingerKind(start, { centre: { x: 100, y: 60 }, distance: 95 }), "slide");
 });

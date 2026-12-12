@@ -113,3 +113,22 @@ export function padStep(s: PadState, e: PadEvent): { state: PadState; actions: P
     else if (s.phase === "two" && e.t - s.startT <= TAP_MAX_MS) actions.push({ kind: "click", button: "right" });
     return { state: PAD_IDLE, actions };
 }
+
+/*
+ * 兩指手勢是「捏合」還是「滑動」（純函式）。畫面可以在瀏覽器裡縮放的地方（遠端桌面、固定解析度的遠端瀏覽器），
+ * 兩指有兩種意思：捏合 = 縮放這邊的畫面，一起滑 = 遠端的滾輪。看兩指距離的變化和中心點的位移哪個大；
+ * 兩個都還沒超過門檻就先不決定（null），決定之後整個手勢不再改。
+ * Whether two fingers are pinching or sliding (pure). Where the picture can be zoomed in the browser (remote desktops,
+ * a fixed-size remote browser) two fingers mean two things: a pinch zooms the picture here, a slide is the remote's
+ * wheel. The larger of "how much the distance changed" and "how far the centre moved" decides; below both
+ * thresholds nothing is decided yet (null), and a decision stands for the whole gesture.
+ */
+export const PINCH_SLOP_PX = 12;
+export type TwoFingerKind = "pinch" | "slide";
+
+export function twoFingerKind(start: { centre: Point; distance: number }, now: { centre: Point; distance: number }): TwoFingerKind | null {
+    const spread = Math.abs(now.distance - start.distance);
+    const travel = Math.hypot(now.centre.x - start.centre.x, now.centre.y - start.centre.y);
+    if (spread < PINCH_SLOP_PX && travel < MOVE_SLOP_PX) return null;
+    return spread > travel ? "pinch" : "slide";
+}
