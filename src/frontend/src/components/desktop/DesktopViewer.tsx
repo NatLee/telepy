@@ -11,6 +11,9 @@
  * - 解析度（lib/desktopDisplay）：跟著框走的 session（start 的 `resize`：RDP 預設、VNC 要另外開）在框大小改變時送
  *   `size`（HiDPI 開著時是 devicePixelRatio 倍、縮回 CSS 大小，字才銳利）；固定解析度的就只在瀏覽器裡縮放。
  *   連線中改了解析度 / HiDPI 的偏好，跟著框走的 session 立刻送新的 `size`。
+ * - 觸控裝置：點畫面不會叫出鍵盤（每點一下鍵盤就跳出來沒辦法用），由工具列的鍵盤鈕（`toggleKeyboard`）叫出；鍵盤開著時
+ *   它上方多一排原生鍵盤沒有的鍵（DesktopKeyBar），畫面排在鍵盤與那一排上方看得到的範圍裡（遠端大小不變）。
+ *   「指標模式」（`pointerMode`，useDesktopPad）把手指當觸控板：移游標、輕點、長按拖曳、雙指右鍵 / 滾輪 / 捏合縮放。
  * - 縮放（useDesktopZoom）：塞進框裡 / 只縮不放 / 1:1 / 自訂百分比，工具列與手機上的 − / % / + 都能改；
  *   雙指捏合 / 拖曳；放大後框是裁切框、畫面元素往左上挪。
  * - 串流統計：中繼每秒送 `telepy-ping`（這裡立刻回 `telepy-pong`）與 `telepy-stats`（交給 onStats）；
@@ -38,6 +41,12 @@ import { rectFromPoints, type Framebuffer, type Viewport } from "@/lib/desktopSc
 import { FIT, fitScale, zoomLayout, type ZoomMode } from "@/lib/desktopZoom";
 import { requestedSize, type DisplayPrefs } from "@/lib/desktopDisplay";
 import { useDesktopZoom, type ZoomInfo } from "@/hooks/useDesktopZoom";
+import { useDesktopPad, type PadSink } from "@/hooks/useDesktopPad";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useDesktopKeys } from "@/hooks/useDesktopKeys";
+import { useKeyboardInset } from "@/hooks/useKeyboardInset";
+import { keysymOf, type DesktopKey } from "@/lib/desktopKeys";
+import { DesktopKeyBar } from "@/components/desktop/DesktopKeyBar";
 import { Button } from "@/components/ui/button";
 import { ZoomControl } from "@/components/desktop/ZoomControl";
 
@@ -73,6 +82,9 @@ export function keysymForCodePoint(cp: number): number | null {
     return 0x01000000 | cp;
 }
 
+/** 修飾鍵的 keysym（Shift_L … Hyper_R）。/ A modifier's keysym (Shift_L … Hyper_R). */
+const isModifierKeysym = (k: number) => k >= 0xffe1 && k <= 0xffee;
+
 /** Control → Meta（⌘）。/ Control → Meta (Command). */
 function ctrlToCmd(keysym: number): number {
     if (keysym === KEY_CTRL_L) return KEY_META_L;
@@ -87,6 +99,8 @@ export interface DesktopViewerHandle {
     /** 把文字當按鍵一個個送出（IME 的備援）。/ Type text as key presses (the IME fallback). */
     typeText: (text: string) => void;
     focus: () => void;
+    /** 叫出 / 收起螢幕鍵盤（觸控裝置；要在點擊裡呼叫，iOS 才會開鍵盤）。/ Show or hide the on-screen keyboard (touch devices; call it inside the tap, or iOS opens nothing). */
+    toggleKeyboard: () => void;
     /** 畫面上這一點是不是黑的（多螢幕排列推斷用）。/ Is this framebuffer pixel black (layout inference)? */
     isBlack: (x: number, y: number) => boolean;
     /** 在點擊裡呼叫：讓被自動播放限制擋住的聲音動起來。/ From a click: let sound the browser held back play. */
@@ -133,9 +147,15 @@ interface Props {
     muted?: boolean;
     /** 聲音的狀況變了（通道、資料、靜音與否、AudioContext）。/ The sound's situation changed. */
     onSound?: (snapshot: SoundSnapshot) => void;
+    /** 觸控裝置：手指當觸控板（false = 點哪裡按哪裡）。/ Touch devices: the finger is a touchpad (false = taps press where they land). */
+    pointerMode?: boolean;
+    /** 螢幕鍵盤開著沒（輸入框有沒有焦點）。/ Whether the keyboard is up (the input has focus). */
+    onKeyboard?: (shown: boolean) => void;
+    /** 補充鍵列上 ⌘ / Win 那顆的字。/ The label of the ⌘ / Win key on the extra keys row. */
+    metaLabel?: string;
 }
 
-export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function DesktopViewer({ start, viewport, selecting, onAreaSelected, pixelRatio, display, onZoom, ctrlAsCmd, onConnected, onEnded, onRemoteClipboard, onStats, onTunnelUnstable, onDisplaySize, onScale, muted = false, onSound }, ref) {
+export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function DesktopViewer({ start, viewport, selecting, onAreaSelected, pixelRatio, display, onZoom, ctrlAsCmd, onConnected, onEnded, onRemoteClipboard, onStats, onTunnelUnstable, onDisplaySize, onScale, muted = false, onSound, pointerMode = false, onKeyboard, metaLabel = "Win" }, ref) {
     const { t } = useI18n();
     const frameRef = useRef<HTMLDivElement | null>(null);
     const hostRef = useRef<HTMLDivElement | null>(null);
@@ -150,14 +170,31 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
     const endedRef = useRef(false);
     // 最新的回呼與選項（連線只建一次，這些每次 render 都可能換）。/ Latest callbacks and options; the connection is set up once.
     const callbacks = useRef({ onConnected, onEnded, onRemoteClipboard, onStats, onTunnelUnstable, onDisplaySize, onScale, onAreaSelected, onSound });
-    const options = useRef({ viewport, pixelRatio, ctrlAsCmd, selecting, muted, display });
+    // 觸控裝置上的指標模式（框選時不算）。/ Pointer mode on a touch device (not while selecting an area).
+    const touch = useMediaQuery("(pointer: coarse)") ?? false;
+    const padOn = touch && pointerMode && !selecting;
+    const options = useRef({ viewport, pixelRatio, ctrlAsCmd, selecting, muted, display, pad: padOn });
     useLayoutEffect(() => {
         callbacks.current = { onConnected, onEnded, onRemoteClipboard, onStats, onTunnelUnstable, onDisplaySize, onScale, onAreaSelected, onSound };
-        options.current = { viewport, pixelRatio, ctrlAsCmd, selecting, muted, display };
+        options.current = { viewport, pixelRatio, ctrlAsCmd, selecting, muted, display, pad: padOn };
     });
     const [focused, setFocused] = useState(false);
-    // 框選時不縮放（兩指手勢交給框選層）。/ No zooming while selecting an area.
-    const zoom = useDesktopZoom(frameRef, () => rescaleRef.current?.(), () => !options.current.selecting, { mode: display.scale, percent: display.percent });
+    // 框選時不縮放（兩指手勢交給框選層）；指標模式的兩指由 useDesktopPad 判斷。/ No zooming while selecting an area; pointer mode decides two-finger gestures itself.
+    const zoom = useDesktopZoom(frameRef, () => rescaleRef.current?.(), () => !options.current.selecting && !options.current.pad, { mode: display.scale, percent: display.percent });
+    const zoomApi = useRef({ pinch: zoom.pinch, reveal: zoom.reveal, last: zoom.last });
+    const padSink = useRef<PadSink | null>(null);
+    const pad = useDesktopPad(padOn, frameRef, hostRef, zoomApi, padSink);
+    const padRef = useRef(pad);
+    // 補充鍵列：修飾鍵真的按住（guacd 要 keysym 的 down / up）。/ The extra keys row: modifiers are really held (guacd takes keysym down / up).
+    const keys = useDesktopKeys((key: DesktopKey, down: boolean) => {
+        const k = keysymOf(key);
+        clientRef.current?.sendKeyEvent(down ? 1 : 0, options.current.ctrlAsCmd ? ctrlToCmd(k) : k);
+    });
+    const keysRef = useRef(keys);
+    const barRef = useRef<HTMLDivElement | null>(null);
+    const bottomPadRef = useRef(0);
+    const keyboardUp = touch && focused && !selecting;
+    const inset = useKeyboardInset(keyboardUp, frameRef);
     const sendSizeRef = useRef<(() => void) | null>(null);
     // 工具列要顯示百分比。/ The toolbar shows the percentage.
     const zoomInfo = zoom.info;
@@ -174,7 +211,25 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
     useLayoutEffect(() => {
         zoomLayoutRef.current = zoom.layout;
         zoomCmds.current = zoom;
+        zoomApi.current = { pinch: zoom.pinch, reveal: zoom.reveal, last: zoom.last };
+        padRef.current = pad;
+        keysRef.current = keys;
     });
+    // 鍵盤與補充鍵列蓋住框的下面多少：畫面排在上面看得到的範圍（遠端大小不變）。/ How much of the frame the keyboard and the keys row cover: the picture is laid out in what stays visible (the remote keeps its size).
+    useLayoutEffect(() => {
+        const frame = frameRef.current;
+        const pad = keyboardUp ? inset + (barRef.current?.offsetHeight ?? 0) : 0;
+        if (!frame || pad === bottomPadRef.current) return;
+        bottomPadRef.current = pad;
+        frame.style.paddingBottom = pad ? `${pad}px` : "";
+        rescaleRef.current?.();
+    });
+    const releaseKeys = keys.releaseAll;
+    useEffect(() => {
+        onKeyboard?.(focused);
+        // 鍵盤收起：還按著的修飾鍵全部放開。/ Keyboard closed: every held modifier lets go.
+        if (!focused) releaseKeys();
+    }, [focused, onKeyboard, releaseKeys]);
 
     // 換螢幕、進出框選模式 → 重新裁切縮放。/ A new viewport or selection mode re-crops the display.
     useEffect(() => {
@@ -240,6 +295,13 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
             step();
         },
         focus: () => sinkRef.current?.focus(),
+        toggleKeyboard: () => {
+            // 同步呼叫（InputSink.focus 是延後的，iOS 會當成不是使用者的動作而不開鍵盤）。/ Synchronous: InputSink.focus is deferred, and iOS would not open the keyboard for it.
+            const el = sinkRef.current?.getElement();
+            if (!el) return;
+            if (document.activeElement === el) el.blur();
+            else el.focus({ preventScroll: true });
+        },
         resumeSound: () => soundRef.current.resume(),
         zoom: { zoomIn: () => zoomCmds.current.zoomIn(), zoomOut: () => zoomCmds.current.zoomOut(), setMode: (m) => zoomCmds.current.setMode(m), setPercent: (p) => zoomCmds.current.setPercent(p) },
         isBlack: (x: number, y: number) => {
@@ -285,6 +347,8 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
             // viewport 的位移再加平移量。比例由縮放模式決定（1:1 = 一個遠端像素一個 CSS px，HiDPI 時一個裝置像素）。
             // 框選時一律整張塞進框裡。
             // Crop and zoom: the host is the clip box, the display element shifted by the viewport's origin plus the pan.
+            // 目前顯示的那一塊在整張畫面裡的左上角（指標模式的座標要加回來）。/ Where the shown area starts in the framebuffer (pointer mode adds it back).
+            let origin = { x: 0, y: 0 };
             const rescale = () => {
                 const w = display.getWidth();
                 const h = display.getHeight();
@@ -292,8 +356,10 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
                 const selecting = options.current.selecting;
                 const vpRaw = selecting ? null : options.current.viewport;
                 const vp: Viewport = vpRaw && vpRaw.x < w && vpRaw.y < h ? { x: vpRaw.x, y: vpRaw.y, width: Math.min(vpRaw.width, w - vpRaw.x), height: Math.min(vpRaw.height, h - vpRaw.y) } : { x: 0, y: 0, width: w, height: h };
-                const box = frame.getBoundingClientRect();
+                const whole = frame.getBoundingClientRect();
+                const box = { width: whole.width, height: Math.max(40, whole.height - bottomPadRef.current) };
                 const unit = 1 / Math.max(1, options.current.pixelRatio);
+                origin = { x: vp.x, y: vp.y };
                 const l = selecting ? zoomLayout(box, vp, { fit: fitScale(box, vp), unit }, FIT) : zoomLayoutRef.current(box, vp, unit);
                 display.scale(l.scale);
                 host.style.width = `${l.hostWidth}px`;
@@ -301,6 +367,7 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
                 el.style.marginLeft = `${-(vp.x * l.scale + l.ox)}px`;
                 el.style.marginTop = `${-(vp.y * l.scale + l.oy)}px`;
                 callbacks.current.onScale(l.scale);
+                padRef.current.place();
             };
             rescaleRef.current = rescale;
             display.onresize = (w, h) => {
@@ -310,18 +377,56 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
             // 本機游標換成遠端游標的圖（沒有延遲）；瀏覽器不支援時用 Display 自己畫的軟體游標。
             // Show the remote cursor image as the local cursor (no lag); fall back to the display's software cursor.
             const mouse = new G.Mouse(el);
+            const coarse = window.matchMedia("(pointer: coarse)").matches;
             display.oncursor = (canvas, x, y) => {
                 display.showCursor(!mouse.setCursor(canvas, x, y));
+                // 觸控裝置沒有本機游標：指標模式自己畫，用遠端給的圖。/ Touch devices have no local cursor: pointer mode draws its own from the remote's image.
+                if (!coarse) return;
+                try {
+                    padRef.current.setImage(canvas.width > 0 && canvas.height > 0 ? { url: canvas.toDataURL(), hotX: x, hotY: y } : null);
+                } catch {
+                    padRef.current.setImage(null);
+                }
             };
             const sendMouse = (e: Guac.Event) => client.sendMouseState((e as unknown as { state: Guac.Mouse.State }).state, true);
             mouse.onEach(["mousedown", "mouseup", "mousemove"], sendMouse);
             const touch = new G.Mouse.Touchscreen(el);
             touch.onEach(["mousedown", "mouseup", "mousemove"], sendMouse);
+            // 指標模式：位置是內容的遠端像素，加上那一塊的左上角 = 整張畫面的座標（不再套顯示比例）。滾輪 = 按一下 4 / 5 號鍵。
+            // Pointer mode: positions are remote px of the shown content; plus its origin = framebuffer coordinates (no display scale applied). The wheel is a press of button 4 / 5.
+            const held = { left: false, right: false };
+            const padState = (p: { x: number; y: number }, up = false, down = false) =>
+                client.sendMouseState(new G.Mouse.State(origin.x + p.x, origin.y + p.y, held.left, false, held.right, up, down), false);
+            padSink.current = {
+                move: (p) => padState(p),
+                button: (p, button, isDown) => {
+                    held[button] = isDown;
+                    padState(p);
+                    // Ctrl + 點擊也算用掉只套用一次的修飾鍵。/ A Ctrl + click uses up a one-shot modifier too.
+                    if (!isDown) keysRef.current.typed();
+                },
+                wheel: (p, _x, y) => {
+                    for (let i = 0; i < Math.abs(y); i++) {
+                        padState(p, y > 0, y < 0);
+                        padState(p);
+                    }
+                },
+            };
 
             // 鍵盤：InputSink 的 textarea 收焦點（IME 才會組字），Keyboard 掛在框上（事件從 textarea 冒上來）。
             // Keyboard: the InputSink textarea holds focus (so IMEs compose); the Keyboard listens on the frame.
             const sink = new G.InputSink();
             const sinkEl = sink.getElement();
+            // InputSink 把輸入框釘在視窗左下角；觸控裝置上改釘在頂端：鍵盤彈起時它一定看得到，瀏覽器就不必為了露出它捲動頁面。
+            // InputSink pins the field to the window's bottom-left; on touch devices it goes to the top, which stays visible when a keyboard opens, so the browser never scrolls the page to reveal it.
+            if (coarse) {
+                sinkEl.style.bottom = "auto";
+                sinkEl.style.top = "0";
+                sinkEl.setAttribute("autocapitalize", "off");
+                sinkEl.setAttribute("autocomplete", "off");
+                sinkEl.setAttribute("autocorrect", "off");
+                sinkEl.spellcheck = false;
+            }
             sinkEl.setAttribute("aria-hidden", "true");
             sinkEl.setAttribute("tabindex", "-1");
             frame.appendChild(sinkEl);
@@ -348,6 +453,8 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
                 if (k === undefined) return;
                 sent.delete(keysym);
                 client.sendKeyEvent(0, k);
+                // 補充鍵列上只套用一次的修飾鍵：這個鍵打完就放開。/ One-shot modifiers from the extra keys row let go after this key.
+                if (!isModifierKeysym(keysym)) keysRef.current.typed();
             };
 
             // 畫面出來過之後才斷的，和一開始就連不上的原因不同（見 sessionFailure）。/ A drop after the picture showed is not a failed sign-in.
@@ -358,7 +465,8 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
                     callbacks.current.onDisplaySize({ width: display.getWidth(), height: display.getHeight() });
                     callbacks.current.onConnected();
                     shown = true;
-                    sink.focus();
+                    // 觸控裝置：焦點 = 鍵盤，不自己叫出來（工具列的鍵盤鈕才會）。/ Touch devices: focus means the keyboard, so it is not taken here (the toolbar's keyboard button does).
+                    if (!coarse) sink.focus();
                 } else if (state === 5) {
                     end(null);
                 }
@@ -484,6 +592,7 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
                 client.disconnect();
                 el.remove();
                 rescaleRef.current = null;
+                padSink.current = null;
                 sendSizeRef.current = null;
                 sinkRef.current = null;
                 keyboardRef.current = null;
@@ -502,15 +611,19 @@ export const DesktopViewer = forwardRef<DesktopViewerHandle, Props>(function Des
         <div
             ref={frameRef}
             tabIndex={0}
-            onMouseDown={(e) => keepTypingFocus(e, () => sinkRef.current?.focus())}
-            onFocus={(e) => { if (e.target === frameRef.current) sinkRef.current?.focus(); }}
+            // 觸控裝置上點畫面不拿焦點（那會叫出鍵盤）。/ On touch devices a press on the picture takes no focus (that would bring up the keyboard).
+            onMouseDown={(e) => { if (!touch) keepTypingFocus(e, () => sinkRef.current?.focus()); }}
+            onFocus={(e) => { if (!touch && e.target === frameRef.current) sinkRef.current?.focus(); }}
             className="relative flex h-full w-full touch-none items-center justify-center overflow-hidden bg-black outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             aria-label={t("desktop.viewerLabel")}
         >
             <div ref={hostRef} className="relative shrink-0 overflow-hidden" />
-            {zoom.touch && !selecting && <ZoomControl zoom={zoom} />}
+            {zoom.touch && !selecting && <ZoomControl zoom={zoom} pointer={padOn} />}
+            {keyboardUp && (
+                <DesktopKeyBar ref={barRef} keys={keys} metaLabel={metaLabel} onClose={() => sinkRef.current?.getElement().blur()} className="absolute inset-x-0 z-[6]" style={{ bottom: inset }} />
+            )}
             {selecting && <AreaSelector toFramebuffer={toFramebuffer} framebuffer={framebufferSize} onDone={(area) => callbacks.current.onAreaSelected(area)} />}
-            {!focused && !selecting && (
+            {!focused && !selecting && !touch && (
                 <div className="pointer-events-none absolute bottom-3 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-md bg-foreground px-3 py-1.5 text-sm font-medium text-background shadow-pop">
                     <MousePointerClick size={14} aria-hidden /> {t("desktop.clickToType")}
                 </div>

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { edgePan, FIT, fitScale, initialZoom, modeScale, percentLabel, PHONE_ZOOM, pinchZoom, remoteAt, scaleRange, stepScale, zoomAround, zoomLayout, type Bounds } from "./desktopZoom.ts";
+import { edgePan, FIT, fitScale, initialZoom, modeScale, percentLabel, PHONE_ZOOM, pinchZoom, remoteAt, revealPan, scaleRange, stepScale, zoomAround, zoomLayout, type Bounds } from "./desktopZoom.ts";
 
 // 手機上的 VNC：1280×800 塞進 368×230 的框。/ A phone frame showing a 1280×800 VNC desktop.
 const frame = { width: 368, height: 230 };
@@ -137,4 +137,21 @@ test("edgePan scrolls near the clip box edges only", () => {
     near(corner.y, 8);
     // 裁切框比框窄（置中）：框的空白處不捲。/ A narrower clip box is centred; the empty band does not scroll.
     assert.deepEqual(edgePan({ x: 50, y: 300 }, f, { hostWidth: 800, hostHeight: 600 }), { x: 0, y: 0 });
+});
+
+test("revealPan brings a point outside the clip box back in, and leaves a visible one alone", () => {
+    const frame = { width: 400, height: 300 };
+    const content = { width: 1600, height: 900 };
+    const b: Bounds = { fit: 0.25, unit: 1 };
+    const st = { mode: "scale" as const, scale: 1, ox: 0, oy: 0 };
+    // 看得到：不動。/ Visible: no change.
+    assert.deepEqual(revealPan(frame, content, b, st, { x: 200, y: 150 }), { x: 0, y: 0 });
+    // 在右下方外面：捲到離邊 24 px。/ Beyond the bottom-right: panned until 24 px from the edges.
+    assert.deepEqual(revealPan(frame, content, b, st, { x: 800, y: 600 }), { x: 800 - 400 + 24, y: 600 - 300 + 24 });
+    // 往回：左上方外面。/ Back again: beyond the top-left.
+    assert.deepEqual(revealPan(frame, content, b, { ...st, ox: 600, oy: 400 }, { x: 610, y: 410 }), { x: 586, y: 386 });
+    // 夾在內容裡。/ Clamped to the content.
+    assert.deepEqual(revealPan(frame, content, b, st, { x: 1599, y: 899 }), { x: 1200, y: 600 });
+    // 整張都放得下：沒有可以捲的。/ Everything fits: nothing to pan.
+    assert.deepEqual(revealPan(frame, content, b, { mode: "fit", scale: 1, ox: 0, oy: 0 }, { x: 1599, y: 899 }), { x: 0, y: 0 });
 });

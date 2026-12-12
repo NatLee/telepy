@@ -113,9 +113,15 @@ Modes stick: when the window changes size, Fit fits again and 1:1 stays 1:1. The
 
 ### Touch screens and phones
 
-- Pinch with two fingers to zoom, drag with two fingers to pan.
-- One finger is still the remote mouse: tap = click, long-press = right click.
-- A small − / % / + pill sits at the top right. Tap the percentage to go back to fit. Zoom goes up to at least 4×.
+On a phone a new session fills the window, since the frame inside the page would be a thin strip under the title. **More → Back to the page** puts it back.
+
+Touch devices get two extra toolbar buttons: a **keyboard** button and a **pointer / touch** switch. The switch is the remote browser's, so one choice covers both, and it stays on the device you made it on.
+
+- **Pointer mode** (the default) turns the screen into a touchpad. Slide one finger to move the remote cursor, tap to click where the cursor is, long-press then slide to drag, tap with two fingers to right-click, slide two fingers to scroll. A pinch zooms the picture, and the view follows the cursor when it leaves the visible part.
+- **Touch mode** presses where your finger lands: tap = click, long-press = right click. Two fingers pinch to zoom and drag to pan.
+- Tapping the picture never brings up the keyboard. The keyboard button does, and you type with your phone's own keyboard, input methods included. A row above it adds what that keyboard lacks: Esc, Tab, Ctrl, Alt, Shift, Win or ⌘, the arrows, Home / End, PgUp / PgDn, Del and, behind **Fn**, F1 to F12. Tap a modifier once and it applies to the next key only; tap it twice quickly and it stays down until you tap it again.
+- While the keyboard is up the picture moves into the part of the screen that is still visible. The remote keeps its size.
+- A small − / % / + / 100% pill sits at the top right. Tap the percentage to go back to fit, or 100% for one remote pixel per screen pixel. Zoom goes up to at least 4×.
 - On a phone, a shrunk picture (VNC, or RustDesk at a fixed resolution) opens at 1.5× from the top-left corner so the text is readable. RDP isn't enlarged, because its resolution already follows the frame. This starting zoom comes back on a new connection, another screen or area, or a new resolution.
 - With only a mouse, nothing changes.
 

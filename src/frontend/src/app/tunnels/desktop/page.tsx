@@ -4,7 +4,8 @@
  * 遠端桌面頁（`/tunnels/desktop?tunnel=<id>[&lanHost=<id>]`）：在瀏覽器裡看、操作裝置（或它區網裡主機）的
  * RDP / VNC 桌面。沒連線時是表單（含畫質預設）；連上後是畫面 + 工具列：延遲 / 串流狀態（點開看每一段）、
  * 螢幕選單（VNC：偵測到的螢幕、等分切法、自己框選的區域）、鍵盤選單（送出文字 —— IME 的備援、Ctrl+Alt+Del、
- * Ctrl 當 ⌘）、貼上、全螢幕、說明、中斷。「怎麼運作」（info）打開即時路徑圖，顯示現在在哪一段、卡在哪一段。
+ * Ctrl 當 ⌘）、貼上、全螢幕、說明、中斷。觸控裝置多兩顆：鍵盤（叫出原生鍵盤，上方有一排補充鍵）與指標 / 觸控模式
+ * （和遠端瀏覽器同一個選擇）；手機上一連上就佔滿視窗（頁面裡畫面只剩一小塊），貼上 / 說明 / 回到頁面收進「更多」。「怎麼運作」（info）打開即時路徑圖，顯示現在在哪一段、卡在哪一段。
  * RustDesk 模式預設在瀏覽器裡連（RustDeskViewer：vendored 的 RustDesk 核心 + Telepy 的中繼；螢幕選單列對方回報的螢幕、
  * 畫質走 RustDesk 自己的設定），另可展開「用 RustDesk app」：從裝置探測 Direct IP 埠，給 `ssh -L` 指令。
  * Remote desktop page: a form while idle, the screen plus a toolbar once connected (latency / stream button,
@@ -13,7 +14,10 @@
  */
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
-import { CheckCircle2, ChevronDown, ClipboardPaste, Crop, ExternalLink, FolderOpen, Info, KeyRound, Keyboard, Loader2, Maximize2, Minimize2, Monitor, MonitorX, Plus, RefreshCw, Route, ScreenShare, Settings2, Shrink, TextCursorInput, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, ClipboardPaste, Crop, ExternalLink, FolderOpen, Hand, Info, KeyRound, Keyboard, Loader2, Maximize2, Minimize2, Monitor, MonitorX, MoreHorizontal, MousePointer2, Plus, RefreshCw, Route, ScreenShare, Settings2, Shrink, TextCursorInput, X, XCircle } from "lucide-react";
+import { useMediaQuery } from "@/hooks/useMediaQuery";
+import { useStoredChoice } from "@/hooks/useStoredChoice";
+import { TOUCH_MODE_KEY, type TouchMode } from "@/lib/touchpad";
 import { Switch } from "@/components/ui/switch";
 import { RustDeskFiles } from "@/components/desktop/RustDeskFiles";
 import { hasAudioDecoder, streamRows } from "@/lib/desktopStreams";
@@ -80,18 +84,23 @@ const CARD = "rounded-xl border border-border bg-card shadow-card";
  * icon-only buttons; wider screens flow as before. 協定 chip 手機上不顯示（說明和延遲面板都有）。/ The protocol chip is
  * hidden on phones (the info dialog and the stats panel name it).
  */
-const TOOLBAR = "flex flex-wrap items-center gap-x-1 gap-y-2 border-b border-border bg-card px-3 py-2 sm:flex-nowrap sm:gap-2";
-/* 從 sm 起工具列一行：目標名稱讓位（截斷），按鈕不換行 —— 換行會把畫面框往下推出視窗。
- * From sm up the toolbar is one row: the target name gives way (truncates) so buttons never wrap and push the frame down. */
+const TOOLBAR = "flex flex-wrap items-center gap-x-1 gap-y-2 border-b border-border bg-card px-3 py-2 @3xl:flex-nowrap @3xl:gap-2";
+/* 卡片夠寬（48rem，看的是卡片不是視窗：側欄旁、字級放大時卡片比視窗窄得多）工具列才一行：目標名稱讓位（截斷），按鈕不換行。
+ * 不夠寬就維持兩行，不然後面的按鈕（中斷連線）會被擠出卡片外。
+ * One row only when the card is wide enough (48rem — the card, not the window: beside the sidebar and at a large
+ * display size the card is much narrower): the target name gives way (truncates) and buttons never wrap. Narrower
+ * cards keep two rows, or the last buttons (Disconnect) would leave the card. */
 /** 全螢幕的連線列：一律可以換行、置中（字級放大時一行放不下，連線列又不能比螢幕寬）。
  * The connection bar in full screen: always free to wrap, centred (at a large display size one row doesn't fit, and the bar can't be wider than the screen). */
 const TOOLBAR_FULL = "flex flex-wrap items-center justify-center gap-x-1 gap-y-2 border-b border-border px-3 py-2 sm:gap-2";
 /** 連線時間：預留到「59:59」的寬度（5 個字 + chip 的左右邊距），9s → 10s → 1:00 不會一路把旁邊的東西往右推。
  * The elapsed time keeps room for "59:59" (five characters plus the chip's padding), so 9s → 10s → 1:00 never pushes its neighbours. */
 const ELAPSED = "shrink-0 min-w-[calc(5ch+0.75rem)] justify-center";
-const TOOLBAR_TARGET = "flex min-w-0 basis-full items-center gap-2 sm:flex-initial sm:basis-auto";
-const TARGET_LABEL = "line-clamp-2 min-w-0 text-sm text-foreground [overflow-wrap:anywhere] sm:truncate";
+const TOOLBAR_TARGET = "flex min-w-0 basis-full items-center gap-2 @3xl:flex-initial @3xl:basis-auto";
+const TARGET_LABEL = "line-clamp-2 min-w-0 text-sm text-foreground [overflow-wrap:anywhere] @3xl:truncate";
 const TOOL = "max-sm:has-[>svg]:px-1.5";
+/** 手機上收進「更多」選單的按鈕。/ Buttons that move into the "More" menu on phones. */
+const TOOL_WIDE = `${TOOL} max-sm:hidden`;
 /** 工具列按鈕的文字：側欄旁 1440 寬時放不下一行（會把「中斷連線」擠到第二行、畫面框被往下推），寬螢幕才顯示。
  * Toolbar button labels: at 1440 px beside the sidebar they no longer fit one row, so only wide screens show them. */
 const TOOL_LABEL = "hidden min-[96rem]:inline";
@@ -108,7 +117,7 @@ const TOOL_LABEL = "hidden min-[96rem]:inline";
  * header, so the frame fills the visible height (it used to be 100dvh − 15rem without scrolling, and its bottom
  * edge sat below the window).
  */
-const SCREEN_TALL = "h-[calc(100dvh-11rem)] min-h-80 sm:h-[calc(100dvh-8.5rem)]";
+const SCREEN_TALL = "h-[calc(100dvh-11rem)] min-h-80 @3xl:h-[calc(100dvh-8.5rem)]";
 /** 「佔滿瀏覽器視窗」與全螢幕：整個視窗，蓋住側欄與頁首（全螢幕是把整頁送進全螢幕，這一塊再蓋滿它，見 useImmersive）。
  * "Fill the browser window" and full screen: the whole viewport over the app chrome (full screen sends the whole page
  * to full screen and this block covers it, see useImmersive). */
@@ -165,6 +174,21 @@ function DesktopPageInner() {
     // connection bar at the top edge, so the picture frame is the whole screen).
     const view = useImmersive(liveId !== null);
     const frameBoxRef = useRef<HTMLDivElement | null>(null);
+    // 觸控裝置：鍵盤鈕（點畫面不會叫出鍵盤）、指標 / 觸控模式（和遠端瀏覽器同一個選擇，留在這台裝置上）。
+    // Touch devices: the keyboard button (a tap on the picture brings up no keyboard) and pointer / touch mode
+    // (the remote browser's choice, kept on this device).
+    const coarse = useMediaQuery("(pointer: coarse)") === true;
+    // 手機：窄（直放）或矮（橫放）。/ A phone: narrow (upright) or short (on its side).
+    const phone = useMediaQuery("(pointer: coarse) and (max-width: 639.98px), (pointer: coarse) and (max-height: 499.98px)") === true;
+    const [touchMode, setTouchMode] = useStoredChoice<TouchMode>(TOUCH_MODE_KEY, ["pointer", "touch"], "pointer");
+    const [hintSeen, setHintSeen] = useStoredChoice<"0" | "1">("telepy.desktopPointerHintSeen", ["0", "1"], "0");
+    const [kbShown, setKbShown] = useState(false);
+    // 手機：頁面裡的畫面框只剩一小塊（上面是標題與說明），所以一連上就佔滿視窗；「更多」裡可以回到頁面。
+    // Phones: in the page the frame is a small strip under the title, so a new session fills the window; "More" has the way back.
+    const setFill = view.setFill;
+    useEffect(() => {
+        if (liveId !== null && phone) setFill(true);
+    }, [liveId, phone, setFill]);
     // 縮放狀態（viewer 回報，工具列顯示百分比）。/ The zoom the viewer reports, for the toolbar.
     const [zoomInfo, setZoomInfo] = useState<ZoomInfo>(EMPTY_ZOOM);
     // 聲音：RDP 的靜音（只在這一頁，串流照收）與「正在播」；RustDesk 直接切 disable-audio。檔案面板：RustDesk 才有。
@@ -268,6 +292,8 @@ function DesktopPageInner() {
     const targetLabel = host ? `${hostName(host)} · ${address}` : t("desktop.targetDeviceShort", { address });
     const noteKey = viewNoteKey(view.kind, view.keysLocked);
     const barNote = noteKey ? t(noteKey) : null;
+    // ⌘（Mac）或 Win：補充鍵列上那顆鍵的字。/ ⌘ for a Mac, Win otherwise: the label on the extra keys row.
+    const metaLabel = (session ? screens.os === "Darwin" : isMacPlatform(rdInfo?.platform ?? "")) ? "⌘" : "Win";
     // 解析度鏈（顯示選單打開時量）：跟著框走的 session（RDP、要求改大小的 VNC）與固定大小的 RDP 有「向遠端要的」，
     // 其餘（一般 VNC、RustDesk）由遠端決定。和 viewer 實際送出的是同一個算式（requestedSize）。
     // The resolution chain, measured when the Display menu opens: a session that follows the frame, or an RDP session
@@ -327,6 +353,97 @@ function DesktopPageInner() {
     );
     const currentWay = wayFor(form.protocol);
     const connected = phase === "connected";
+    const pointerMode = touchMode === "pointer";
+    const toggleKeyboard = () => (viewerRef.current ?? rdViewerRef.current)?.toggleKeyboard();
+    // 觸控裝置的兩顆：鍵盤、指標 / 觸控。/ The two touch-device buttons: keyboard, pointer / touch.
+    const touchTools = coarse && (
+        <>
+            <Button
+                size="sm"
+                variant={kbShown ? "secondary" : "ghost"}
+                className={TOOL}
+                disabled={!connected || selecting}
+                // 按下時別把焦點搶走，鍵盤才不會先收再開。/ Keep focus where it is on press, so the keyboard doesn't close and reopen.
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={toggleKeyboard}
+                aria-pressed={kbShown}
+                aria-label={t(kbShown ? "desktop.keyboard.hide" : "desktop.keyboard.show")}
+                title={t(kbShown ? "desktop.keyboard.hide" : "desktop.keyboard.show")}
+            >
+                <Keyboard size={15} />
+            </Button>
+            <Button
+                size="sm"
+                variant="ghost"
+                className={TOOL}
+                disabled={!connected || selecting}
+                onClick={() => setTouchMode(pointerMode ? "touch" : "pointer")}
+                aria-label={t(pointerMode ? "browser.touch.pointerOn" : "browser.touch.touchOn")}
+                title={t(pointerMode ? "browser.touch.pointerOn" : "browser.touch.touchOn")}
+            >
+                {pointerMode ? <MousePointer2 size={15} /> : <Hand size={15} />}
+            </Button>
+        </>
+    );
+    // 第一次用指標模式：一行手勢說明，看過就收。/ First time in pointer mode: one line of gestures, dismissed for good.
+    const touchHint = coarse && connected && pointerMode && hintSeen === "0" && (
+        <div role="status" className="flex items-start gap-2 border-b border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+            <MousePointer2 size={14} className="mt-0.5 shrink-0 text-primary" aria-hidden />
+            <span className="min-w-0 flex-1">{t("desktop.touch.hint")}</span>
+            <button type="button" onClick={() => setHintSeen("1")} aria-label={t("common.close")} className="rounded p-0.5 hover:bg-muted hover:text-foreground">
+                <X size={14} />
+            </button>
+        </div>
+    );
+    // 鍵盤選單的按鈕：觸控裝置上鍵盤圖示給了鍵盤鈕，這顆改成「更多」。/ The keyboard menu's trigger: on touch devices the keyboard icon belongs to the keyboard button, so this one reads "More".
+    const menuIcon = coarse ? <MoreHorizontal size={15} /> : <Keyboard size={15} />;
+    const menuTitle = coarse ? t("desktop.more") : t("desktop.keyboard.menu");
+    // RustDesk 的螢幕選單內容（對方回報的螢幕、畫質）：寬螢幕是自己的選單，手機上併進「更多」。
+    // The RustDesk screen menu's content (the peer's displays, quality): its own menu on wide screens, part of "More" on phones.
+    const rdScreenItems = (
+        <>
+                                <DropdownMenuLabel>{t("desktop.screen.menu")}</DropdownMenuLabel>
+                                {rdInfo && rdInfo.displays.length > 1 ? (
+                                    <DropdownMenuRadioGroup value={String(rdInfo.currentDisplay)} onValueChange={(v) => { rdViewerRef.current?.switchDisplay(Number(v)); rdViewerRef.current?.focus(); }}>
+                                        {rdInfo.displays.map((d, i) => (
+                                            <DropdownMenuRadioItem key={i} value={String(i)}>
+                                                <span className="min-w-0 flex-1 truncate">{t("desktop.screen.display", { n: i + 1 })}</span>
+                                                <span className="font-mono text-xs text-muted-foreground">{d.width}×{d.height}</span>
+                                            </DropdownMenuRadioItem>
+                                        ))}
+                                    </DropdownMenuRadioGroup>
+                                ) : (
+                                    <p className="px-2 py-1.5 text-xs text-muted-foreground">{t("desktop.screen.single")}</p>
+                                )}
+                                <DropdownMenuSeparator />
+                                <DropdownMenuLabel className="text-xs text-muted-foreground">{t("desktop.field.quality")}</DropdownMenuLabel>
+                                <DropdownMenuRadioGroup value={quality} onValueChange={(v) => actions.setQuality(v as DesktopQuality)}>
+                                    {QUALITY_VALUES.map((q) => (
+                                        <DropdownMenuRadioItem key={q} value={q}>{t(QUALITY_LABEL[q])}</DropdownMenuRadioItem>
+                                    ))}
+                                </DropdownMenuRadioGroup>
+        </>
+    );
+    // 手機上從工具列收進選單的項目。/ What leaves the toolbar for the menu on phones.
+    const phoneItems = (paste: boolean, extra?: React.ReactNode) => (
+        <div className="sm:hidden">
+            <DropdownMenuSeparator />
+            {extra}
+            {paste && (
+                <DropdownMenuItem onSelect={() => setPasteOpen(true)}>
+                    <ClipboardPaste size={14} /> {t("desktop.paste")}
+                </DropdownMenuItem>
+            )}
+            <DropdownMenuItem onSelect={() => setInfoOpen(true)}>
+                <Info size={14} /> {t("desktop.howItWorks")}
+            </DropdownMenuItem>
+            {view.mode === "fill" && (
+                <DropdownMenuItem onSelect={() => view.setFill(false)}>
+                    <Shrink size={14} /> {t("desktop.display.fillExit")}
+                </DropdownMenuItem>
+            )}
+        </div>
+    );
     const isDeviceDesktop = !!session && session.target.lan_host_id === null;
     // RustDesk：畫質預設換了就告訴核心（連上時套一次）。/ RustDesk: push the quality profile to the core (once on connect too).
     useEffect(() => {
@@ -340,26 +457,29 @@ function DesktopPageInner() {
             <PageHeader icon={<ScreenShare />} title={t("desktop.title")} description={t("desktop.description")} actions={!session && !rdSession && headerActions} />
 
             {session ? (
-                <div ref={wrapRef} className={cn("flex scroll-mt-[4.5rem] flex-col overflow-hidden", view.covering ? FILLED : CARD)}>
+                <div ref={wrapRef} className={cn("@container flex scroll-mt-[4.5rem] flex-col overflow-hidden", view.covering ? FILLED : CARD)}>
                     <ConnectionBar
                         full={view.full}
                         className={view.full ? TOOLBAR_FULL : TOOLBAR}
                         note={barNote}
                         onHidden={() => viewerRef.current?.focus()}
-                        below={remoteClip !== null && clipboard === "both" && (
-                            <div className="flex items-center gap-2 border-b border-border bg-surface px-3 py-1.5 text-xs text-muted-foreground">
-                                <span className="shrink-0">{t("desktop.remoteClipboard")}</span>
-                                <span className="min-w-0 flex-1 truncate font-mono text-foreground">{remoteClip}</span>
-                                <CopyButton value={remoteClip} />
-                            </div>
-                        )}
+                        below={<>
+                            {touchHint}
+                            {remoteClip !== null && clipboard === "both" && (
+                                <div className="flex items-center gap-2 border-b border-border bg-surface px-3 py-1.5 text-xs text-muted-foreground">
+                                    <span className="shrink-0">{t("desktop.remoteClipboard")}</span>
+                                    <span className="min-w-0 flex-1 truncate font-mono text-foreground">{remoteClip}</span>
+                                    <CopyButton value={remoteClip} />
+                                </div>
+                            )}
+                        </>}
                     >
                         <div className={TOOLBAR_TARGET}>
                             <StatusDot online={connected} />
                             <span className={TARGET_LABEL} title={targetLabel}>{targetLabel}</span>
                             <Chip mono className="hidden shrink-0 min-[96rem]:inline-flex">{MODE_LABEL[form.protocol]}</Chip>
                             {connected && connectedAt && <Chip mono className={ELAPSED}>{formatElapsed((now - connectedAt) / 1000)}</Chip>}
-                            {disconnectButton(viewerRef, "ml-auto shrink-0 sm:hidden")}
+                            {disconnectButton(viewerRef, "ml-auto shrink-0 @3xl:hidden")}
                         </div>
                         {connected && <DesktopStatsButton stats={stats} unstable={unstable} now={now} framebuffer={framebuffer} viewport={viewport} scale={scale} />}
                         <span className="flex-1" />
@@ -432,6 +552,7 @@ function DesktopPageInner() {
                                 </DropdownMenuContent>
                             </DropdownMenu>
                         )}
+                        {touchTools}
                         <DisplayMenu
                             info={zoomInfo}
                             commands={() => viewerRef.current?.zoom}
@@ -444,12 +565,12 @@ function DesktopPageInner() {
                         />
                         <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                                <Button size="sm" variant="ghost" className={TOOL} disabled={!connected || selecting} title={t("desktop.keyboard.menu")}>
-                                    <Keyboard size={15} /> <span className={TOOL_LABEL}>{t("desktop.keyboard.menu")}</span>
+                                <Button size="sm" variant="ghost" className={TOOL} disabled={!connected || selecting} title={menuTitle} aria-label={menuTitle}>
+                                    {menuIcon} <span className={TOOL_LABEL}>{menuTitle}</span>
                                     <ChevronDown size={13} className="hidden text-muted-foreground sm:block" aria-hidden />
                                 </Button>
                             </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-72">
+                            <DropdownMenuContent align="end" collisionPadding={8} className="w-[min(18rem,calc(100vw-1rem))]">
                                 <DropdownMenuItem onSelect={() => setTypeOpen(true)}>
                                     <TextCursorInput size={14} /> {t("desktop.keyboard.typeText")}
                                 </DropdownMenuItem>
@@ -465,6 +586,7 @@ function DesktopPageInner() {
                                         <span className="block text-xs text-muted-foreground">{t("desktop.keyboard.ctrlAsCmdHint")}</span>
                                     </span>
                                 </DropdownMenuCheckboxItem>
+                                {phoneItems(clipboard !== "off")}
                             </DropdownMenuContent>
                         </DropdownMenu>
                         {session.audio && sound && (
@@ -482,12 +604,12 @@ function DesktopPageInner() {
                             />
                         )}
                         {clipboard !== "off" && (
-                            <Button size="sm" variant="ghost" className={TOOL} onClick={() => setPasteOpen(true)} disabled={!connected || selecting} title={t("desktop.pasteTitle")}>
+                            <Button size="sm" variant="ghost" className={TOOL_WIDE} onClick={() => setPasteOpen(true)} disabled={!connected || selecting} title={t("desktop.pasteTitle")}>
                                 <ClipboardPaste size={15} /> <span className={TOOL_LABEL}>{t("desktop.paste")}</span>
                             </Button>
                         )}
                         {view.mode === "fill" && (
-                            <Button size="sm" variant="secondary" className={TOOL} onClick={() => view.setFill(false)} title={t("desktop.display.fillExit")} aria-label={t("desktop.display.fillExit")}>
+                            <Button size="sm" variant="secondary" className={TOOL_WIDE} onClick={() => view.setFill(false)} title={t("desktop.display.fillExit")} aria-label={t("desktop.display.fillExit")}>
                                 <Shrink size={15} /> <span className={TOOL_LABEL}>{t("desktop.display.fillExit")}</span>
                             </Button>
                         )}
@@ -495,10 +617,10 @@ function DesktopPageInner() {
                             {view.full ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                             {view.full && <span className="hidden sm:inline">{t("desktop.exitFullscreen")}</span>}
                         </Button>
-                        <Button size="sm" variant="ghost" className={TOOL} onClick={() => setInfoOpen(true)} title={t("desktop.howItWorks")} aria-label={t("desktop.howItWorks")}>
+                        <Button size="sm" variant="ghost" className={TOOL_WIDE} onClick={() => setInfoOpen(true)} title={t("desktop.howItWorks")} aria-label={t("desktop.howItWorks")}>
                             <Info size={15} />
                         </Button>
-                        {disconnectButton(viewerRef, "max-sm:hidden")}
+                        {disconnectButton(viewerRef, "@max-3xl:hidden")}
                     </ConnectionBar>
                     <div ref={frameBoxRef} className={cn("relative", view.covering ? "min-h-0 flex-1" : session.protocol === "vnc" && !session.resize ? SCREEN_FITTED : SCREEN_TALL)} style={screenRatio(viewport ?? framebuffer)}>
                         <DesktopViewer
@@ -520,6 +642,9 @@ function DesktopPageInner() {
                             onScale={actions.onScale}
                             muted={muted}
                             onSound={onSound}
+                            pointerMode={pointerMode}
+                            onKeyboard={setKbShown}
+                            metaLabel={metaLabel}
                         />
                         {!connected && (
                             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 p-4 text-center text-sm text-white">
@@ -533,60 +658,45 @@ function DesktopPageInner() {
                     </div>
                 </div>
             ) : rdSession ? (
-                <div ref={wrapRef} className={cn("flex scroll-mt-[4.5rem] flex-col overflow-hidden", view.covering ? FILLED : CARD)}>
+                <div ref={wrapRef} className={cn("@container flex scroll-mt-[4.5rem] flex-col overflow-hidden", view.covering ? FILLED : CARD)}>
                     <ConnectionBar
                         full={view.full}
                         className={view.full ? TOOLBAR_FULL : TOOLBAR}
                         note={barNote}
                         onHidden={() => rdViewerRef.current?.focus()}
-                        below={remoteClip !== null && (
-                            <div className="flex items-center gap-2 border-b border-border bg-surface px-3 py-1.5 text-xs text-muted-foreground">
-                                <span className="shrink-0">{t("desktop.remoteClipboard")}</span>
-                                <span className="min-w-0 flex-1 truncate font-mono text-foreground">{remoteClip}</span>
-                                <CopyButton value={remoteClip} />
-                            </div>
-                        )}
+                        below={<>
+                            {touchHint}
+                            {remoteClip !== null && (
+                                <div className="flex items-center gap-2 border-b border-border bg-surface px-3 py-1.5 text-xs text-muted-foreground">
+                                    <span className="shrink-0">{t("desktop.remoteClipboard")}</span>
+                                    <span className="min-w-0 flex-1 truncate font-mono text-foreground">{remoteClip}</span>
+                                    <CopyButton value={remoteClip} />
+                                </div>
+                            )}
+                        </>}
                     >
                         <div className={TOOLBAR_TARGET}>
                             <StatusDot online={connected} />
                             <span className={TARGET_LABEL} title={targetLabel}>{targetLabel}</span>
                             <Chip mono className="hidden shrink-0 min-[96rem]:inline-flex">RustDesk</Chip>
                             {connected && connectedAt && <Chip mono className={ELAPSED}>{formatElapsed((now - connectedAt) / 1000)}</Chip>}
-                            {disconnectButton(rdViewerRef, "ml-auto shrink-0 sm:hidden")}
+                            {disconnectButton(rdViewerRef, "ml-auto shrink-0 @3xl:hidden")}
                         </div>
                         {connected && <DesktopStatsButton stats={stats} unstable={unstable} now={now} framebuffer={rdDisplay} viewport={null} scale={null} engine="rustdesk" />}
                         <span className="flex-1" />
                         <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                                <Button size="sm" variant="ghost" className={TOOL} disabled={!connected} title={t("desktop.screen.menu")}>
+                                <Button size="sm" variant="ghost" className={TOOL_WIDE} disabled={!connected} title={t("desktop.screen.menu")}>
                                     <Monitor size={15} />
                                     <span className={cn(TOOL_LABEL, "max-w-32 truncate")}>{rdInfo && rdInfo.displays.length > 1 ? t("desktop.screen.display", { n: rdInfo.currentDisplay + 1 }) : t("desktop.screen.whole")}</span>
                                     <ChevronDown size={13} className="hidden text-muted-foreground sm:block" aria-hidden />
                                 </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" className="w-64">
-                                <DropdownMenuLabel>{t("desktop.screen.menu")}</DropdownMenuLabel>
-                                {rdInfo && rdInfo.displays.length > 1 ? (
-                                    <DropdownMenuRadioGroup value={String(rdInfo.currentDisplay)} onValueChange={(v) => { rdViewerRef.current?.switchDisplay(Number(v)); rdViewerRef.current?.focus(); }}>
-                                        {rdInfo.displays.map((d, i) => (
-                                            <DropdownMenuRadioItem key={i} value={String(i)}>
-                                                <span className="min-w-0 flex-1 truncate">{t("desktop.screen.display", { n: i + 1 })}</span>
-                                                <span className="font-mono text-xs text-muted-foreground">{d.width}×{d.height}</span>
-                                            </DropdownMenuRadioItem>
-                                        ))}
-                                    </DropdownMenuRadioGroup>
-                                ) : (
-                                    <p className="px-2 py-1.5 text-xs text-muted-foreground">{t("desktop.screen.single")}</p>
-                                )}
-                                <DropdownMenuSeparator />
-                                <DropdownMenuLabel className="text-xs text-muted-foreground">{t("desktop.field.quality")}</DropdownMenuLabel>
-                                <DropdownMenuRadioGroup value={quality} onValueChange={(v) => actions.setQuality(v as DesktopQuality)}>
-                                    {QUALITY_VALUES.map((q) => (
-                                        <DropdownMenuRadioItem key={q} value={q}>{t(QUALITY_LABEL[q])}</DropdownMenuRadioItem>
-                                    ))}
-                                </DropdownMenuRadioGroup>
+                                {rdScreenItems}
                             </DropdownMenuContent>
                         </DropdownMenu>
+                        {touchTools}
                         <DisplayMenu
                             info={zoomInfo}
                             commands={() => rdViewerRef.current?.zoom}
@@ -599,18 +709,26 @@ function DesktopPageInner() {
                         />
                         <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                                <Button size="sm" variant="ghost" className={TOOL} disabled={!connected} title={t("desktop.keyboard.menu")}>
-                                    <Keyboard size={15} /> <span className={TOOL_LABEL}>{t("desktop.keyboard.menu")}</span>
+                                <Button size="sm" variant="ghost" className={TOOL} disabled={!connected} title={menuTitle} aria-label={menuTitle}>
+                                    {menuIcon} <span className={TOOL_LABEL}>{menuTitle}</span>
                                     <ChevronDown size={13} className="hidden text-muted-foreground sm:block" aria-hidden />
                                 </Button>
                             </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-72">
+                            <DropdownMenuContent align="end" collisionPadding={8} className="w-[min(18rem,calc(100vw-1rem))]">
                                 <DropdownMenuItem onSelect={() => setTypeOpen(true)}>
                                     <TextCursorInput size={14} /> {t("desktop.keyboard.typeText")}
                                 </DropdownMenuItem>
                                 <DropdownMenuItem onSelect={() => rdViewerRef.current?.sendCtrlAltDel()}>
                                     <Keyboard size={14} /> Ctrl+Alt+Del
                                 </DropdownMenuItem>
+                                {phoneItems(false, <>
+                                    <DropdownMenuCheckboxItem checked={filesOpen} disabled={!fileTransfer} onCheckedChange={(on) => setFilesFor(on ? rdSession.session_id : null)}>
+                                        {t("desktop.files.button")}
+                                    </DropdownMenuCheckboxItem>
+                                    <DropdownMenuSeparator />
+                                    {rdScreenItems}
+                                    <DropdownMenuSeparator />
+                                </>)}
                             </DropdownMenuContent>
                         </DropdownMenu>
                         {sound && (
@@ -627,11 +745,11 @@ function DesktopPageInner() {
                                 onResume={() => rdViewerRef.current?.resumeSound()}
                             />
                         )}
-                        <Button size="sm" variant={filesOpen ? "secondary" : "ghost"} className={TOOL} onClick={() => setFilesFor(filesOpen ? null : rdSession.session_id)} disabled={!connected || !fileTransfer} aria-pressed={filesOpen} title={fileTransfer ? t("desktop.files.button") : t("desktop.files.err.disabled")}>
+                        <Button size="sm" variant={filesOpen ? "secondary" : "ghost"} className={TOOL_WIDE} onClick={() => setFilesFor(filesOpen ? null : rdSession.session_id)} disabled={!connected || !fileTransfer} aria-pressed={filesOpen} title={fileTransfer ? t("desktop.files.button") : t("desktop.files.err.disabled")}>
                             <FolderOpen size={15} /> <span className={TOOL_LABEL}>{t("desktop.files.button")}</span>
                         </Button>
                         {view.mode === "fill" && (
-                            <Button size="sm" variant="secondary" className={TOOL} onClick={() => view.setFill(false)} title={t("desktop.display.fillExit")} aria-label={t("desktop.display.fillExit")}>
+                            <Button size="sm" variant="secondary" className={TOOL_WIDE} onClick={() => view.setFill(false)} title={t("desktop.display.fillExit")} aria-label={t("desktop.display.fillExit")}>
                                 <Shrink size={15} /> <span className={TOOL_LABEL}>{t("desktop.display.fillExit")}</span>
                             </Button>
                         )}
@@ -639,10 +757,10 @@ function DesktopPageInner() {
                             {view.full ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                             {view.full && <span className="hidden sm:inline">{t("desktop.exitFullscreen")}</span>}
                         </Button>
-                        <Button size="sm" variant="ghost" className={TOOL} onClick={() => setInfoOpen(true)} title={t("desktop.howItWorks")} aria-label={t("desktop.howItWorks")}>
+                        <Button size="sm" variant="ghost" className={TOOL_WIDE} onClick={() => setInfoOpen(true)} title={t("desktop.howItWorks")} aria-label={t("desktop.howItWorks")}>
                             <Info size={15} />
                         </Button>
-                        {disconnectButton(rdViewerRef, "max-sm:hidden")}
+                        {disconnectButton(rdViewerRef, "@max-3xl:hidden")}
                     </ConnectionBar>
                     <div className={cn("flex min-h-0 flex-col lg:flex-row", view.covering && "flex-1")}>
                     <div ref={frameBoxRef} className={cn("relative min-w-0 lg:flex-1", view.covering ? "min-h-0 flex-1" : SCREEN_FITTED)} style={screenRatio(rdDisplay)}>
@@ -659,6 +777,9 @@ function DesktopPageInner() {
                             onRemoteClipboard={onRemoteClipboard}
                             display={state.display}
                             onZoom={setZoomInfo}
+                            pointerMode={pointerMode}
+                            onKeyboard={setKbShown}
+                            metaLabel={metaLabel}
                         />
                         {!connected && (
                             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 p-4 text-center text-sm text-white">

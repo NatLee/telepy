@@ -6,12 +6,14 @@
  * - 工具列的縮放選單（滑鼠也能用）與觸控裝置上畫面右上角的 − / % / + 都呼叫這裡的 zoomIn / zoomOut / setMode。
  * - 雙指捏合縮放、雙指拖曳平移（單指照舊是遠端滑鼠：點一下 = 點擊、長按 = 右鍵）；滑鼠移到畫面邊緣就往那邊捲（畫面比框大時）。
  * - 手機（觸控 + 窄螢幕）上被縮小的畫面一打開放大一級，遠端的字才看得清楚。
+ * - 指標模式（手指當觸控板，useDesktopPad）自己判斷兩指是捏合還是滾輪，所以那時這裡不聽觸控（`enabled()` 回 false），
+ *   改由它呼叫 `pinch`；游標移到看不到的地方時呼叫 `reveal` 讓畫面跟過去。
  * - 畫面元件在自己的 rescale 裡呼叫 `layout()` 取得比例、裁切框與平移量；手勢 / 按鈕改了狀態就叫它重排。
  * Zoom and pan for both desktop viewers. The starting mode comes from the display preferences; the toolbar menu,
  * the touch pill and two-finger gestures change it. Viewers call `layout()` from their rescale.
  */
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
-import { edgePan, FIT, fitScale, percentOf, initialZoom, pinchZoom, scaleRange, stepScale, zoomAround, zoomLayout, modeScale, type Bounds, type Point, type Size, type ZoomLayout, type ZoomMode, type ZoomState } from "@/lib/desktopZoom";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { edgePan, FIT, fitScale, percentOf, initialZoom, pinchZoom, revealPan, scaleRange, stepScale, zoomAround, zoomLayout, modeScale, type Bounds, type Point, type Size, type ZoomLayout, type ZoomMode, type ZoomState } from "@/lib/desktopZoom";
 import type { ScaleMode } from "@/lib/desktopDisplay";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 
@@ -62,6 +64,12 @@ export interface DesktopZoom {
     setPercent: (percent: number) => void;
     /** 觸控裝置：畫面上顯示縮放按鈕。/ Touch device: show the on-picture buttons. */
     touch: boolean;
+    /** 兩指捏合（座標相對於框；指標模式判斷出是捏合後呼叫）。/ A two-finger pinch, in frame coordinates (pointer mode calls it once it knows the gesture is one). */
+    pinch: { begin: (mid: Point, distance: number) => void; move: (mid: Point, distance: number) => void; end: () => void };
+    /** 把內容上的一點（遠端像素）捲進看得到的範圍。/ Pan until a content point (remote px) is in view. */
+    reveal: (p: Point) => void;
+    /** 最近一次排版（還沒有畫面 = null）。/ The last layout, or null before the first picture. */
+    last: () => (ZoomLayout & { content: Size; frame: Size }) | null;
 }
 
 export function useDesktopZoom(frameRef: RefObject<HTMLElement | null>, relayout: () => void, enabled: () => boolean, pref: ZoomPref): DesktopZoom {
@@ -130,6 +138,33 @@ export function useDesktopZoom(frameRef: RefObject<HTMLElement | null>, relayout
         const centre = { x: g.frame.width / 2, y: g.frame.height / 2 };
         apply(zoomAround(g.frame, g.content, g.bounds, stateRef.current, centre, target));
     };
+    // 兩指捏合：內建的觸控監聽與指標模式共用。/ The pinch, shared by the built-in touch listeners and pointer mode.
+    const gestureRef = useRef<Gesture | null>(null);
+    const pinch = useMemo(() => ({
+        begin: (mid: Point, distance: number) => {
+            if (geomRef.current) gestureRef.current = { start: stateRef.current, from: mid, distance: Math.max(1, distance) };
+        },
+        move: (mid: Point, distance: number) => {
+            const gesture = gestureRef.current;
+            const g = geomRef.current;
+            if (gesture && g) apply(pinchZoom(g.frame, g.content, g.bounds, gesture.start, gesture.from, mid, distance / gesture.distance));
+        },
+        end: () => {
+            gestureRef.current = null;
+        },
+    }), [apply]);
+    const reveal = useCallback((p: Point) => {
+        const g = geomRef.current;
+        if (!g) return;
+        const st = stateRef.current;
+        const pan = revealPan(g.frame, g.content, g.bounds, st, p);
+        if (Math.abs(pan.x - st.ox) < 0.5 && Math.abs(pan.y - st.oy) < 0.5) return;
+        apply({ ...st, ox: pan.x, oy: pan.y });
+    }, [apply]);
+    const last = useCallback(() => {
+        const g = geomRef.current;
+        return g ? { ...zoomLayout(g.frame, g.content, g.bounds, stateRef.current), content: g.content, frame: g.frame } : null;
+    }, []);
     const step = (dir: 1 | -1) => {
         const g = geomRef.current;
         if (!g) return;
@@ -139,7 +174,6 @@ export function useDesktopZoom(frameRef: RefObject<HTMLElement | null>, relayout
     useEffect(() => {
         const frame = frameRef.current;
         if (!frame) return;
-        let gesture: Gesture | null = null;
         const pair = (e: TouchEvent): { mid: Point; distance: number } | null => {
             if (e.touches.length < 2) return null;
             const r = frame.getBoundingClientRect();
@@ -155,18 +189,17 @@ export function useDesktopZoom(frameRef: RefObject<HTMLElement | null>, relayout
             const p = pair(e);
             if (!p || !geomRef.current) return;
             e.preventDefault();
-            gesture = { start: stateRef.current, from: p.mid, distance: Math.max(1, p.distance) };
+            pinch.begin(p.mid, p.distance);
         };
         const onMove = (e: TouchEvent) => {
-            if (!gesture) return;
+            if (!gestureRef.current || !fns.current.enabled()) return;
             const p = pair(e);
-            const g = geomRef.current;
-            if (!p || !g) return;
+            if (!p) return;
             e.preventDefault();
-            apply(pinchZoom(g.frame, g.content, g.bounds, gesture.start, gesture.from, p.mid, p.distance / gesture.distance));
+            pinch.move(p.mid, p.distance);
         };
         const onEnd = (e: TouchEvent) => {
-            if (gesture && e.touches.length < 2) gesture = null;
+            if (gestureRef.current && e.touches.length < 2 && fns.current.enabled()) pinch.end();
         };
         // 滑鼠的邊緣捲動：指標在畫面邊緣時每個畫格捲一點，捲不動了就停。/ Mouse edge scrolling, one step per frame until it stops moving.
         let pointer: Point | null = null;
@@ -210,7 +243,7 @@ export function useDesktopZoom(frameRef: RefObject<HTMLElement | null>, relayout
             if (raf.current !== null) cancelAnimationFrame(raf.current);
             raf.current = null;
         };
-    }, [frameRef, apply]);
+    }, [frameRef, apply, pinch]);
 
     return {
         layout,
@@ -224,5 +257,8 @@ export function useDesktopZoom(frameRef: RefObject<HTMLElement | null>, relayout
             if (g) around({ mode: "scale", scale: (percent / 100) * g.bounds.unit });
         },
         touch,
+        pinch,
+        reveal,
+        last,
     };
 }
