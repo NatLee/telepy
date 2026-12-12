@@ -24,6 +24,15 @@ const HEALTH_KEY: Record<StreamHealth, TranslationKey> = {
     idle: "desktop.stats.health.idle",
 };
 
+/** 狀態字的顏色。/ The health word's colour. */
+const HEALTH_TEXT: Record<StreamHealth, string> = {
+    live: "text-muted-foreground",
+    slow: "text-warning",
+    stalled: "text-destructive",
+    idle: "text-muted-foreground",
+};
+const HEALTHS = Object.keys(HEALTH_KEY) as StreamHealth[];
+
 const HEALTH_DOT: Record<StreamHealth, string> = {
     live: "bg-success",
     slow: "bg-warning",
@@ -56,12 +65,25 @@ export function DesktopStatsButton({ stats, unstable, now, framebuffer, viewport
                     aria-label={t("desktop.stats.button")}
                     title={t("desktop.stats.button")}
                 >
-                    <LatencyIndicator rttMs={rd ? stats?.netMs ?? null : stats?.frameMs ?? null} online={health !== "stalled"} size="xs" withTooltip={false} reserveWidth />
+                    <LatencyIndicator rttMs={rd ? stats?.netMs ?? null : stats?.frameMs ?? null} online={health !== "stalled"} size="xs" withTooltip={false} reserveWidth={4} />
                     <span className="inline-flex items-center gap-1.5">
                         <span className={cn("size-1.5 rounded-full", HEALTH_DOT[health])} aria-hidden />
-                        <span className={cn("hidden md:inline", health === "stalled" ? "text-destructive" : health === "slow" ? "text-warning" : "text-muted-foreground")}>{t(HEALTH_KEY[health])}</span>
+                        {/* 四種狀態的字疊在同一格，只顯示現在這個：這一格永遠是最長那個字的寬度。畫面一動一停，狀態每秒在
+                            「靜止 / 串流中」之間換，字的長度不一樣，按鈕（和全螢幕時跟著內容寬度走的連線列）就會忽長忽短。
+                            All four health words share one grid cell and only the current one shows, so the cell is always as
+                            wide as the longest. The state flips between Idle and Streaming every second a picture starts
+                            and stops; words of different lengths made the button (and the connection bar in full screen,
+                            which is as wide as its content) grow and shrink. */}
+                        <span className="hidden md:inline-grid">
+                            {HEALTHS.map((h) => (
+                                <span key={h} aria-hidden={h !== health} className={cn("col-start-1 row-start-1 whitespace-nowrap text-left", h === health ? HEALTH_TEXT[h] : "invisible")}>
+                                    {t(HEALTH_KEY[h])}
+                                </span>
+                            ))}
+                        </span>
                     </span>
-                    {stats && health !== "stalled" && <span className="hidden font-mono tabular-nums text-muted-foreground lg:inline">{stats.fps} fps</span>}
+                    {/* fps 的位置一直留著（沒有資料時看不見），位數變了也不動。/ The fps slot is always there (unseen without data) and wide enough for three digits. */}
+                    <span className={cn("hidden min-w-[7ch] text-right font-mono tabular-nums text-muted-foreground lg:inline-block", !(stats && health !== "stalled") && "invisible")}>{stats ? stats.fps : 0} fps</span>
                 </button>
             </PopoverTrigger>
             <PopoverContent align="end" className="w-[22rem] max-w-[calc(100vw-2rem)] space-y-3 p-3">
