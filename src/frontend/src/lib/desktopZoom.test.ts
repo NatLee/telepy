@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { edgePan, FIT, fitScale, initialZoom, modeScale, percentLabel, PHONE_ZOOM, pinchZoom, remoteAt, revealPan, scaleRange, stepScale, zoomAround, zoomLayout, type Bounds } from "./desktopZoom.ts";
+import { edgePan, FIT, fitScale, initialZoom, modeScale, panBy, percentLabel, PHONE_ZOOM, pinchZoom, remoteAt, revealPan, scaleRange, stepScale, zoomAround, zoomLayout, type Bounds } from "./desktopZoom.ts";
 
 // 手機上的 VNC：1280×800 塞進 368×230 的框。/ A phone frame showing a 1280×800 VNC desktop.
 const frame = { width: 368, height: 230 };
@@ -154,4 +154,17 @@ test("revealPan brings a point outside the clip box back in, and leaves a visibl
     assert.deepEqual(revealPan(frame, content, b, st, { x: 1599, y: 899 }), { x: 1200, y: 600 });
     // 整張都放得下：沒有可以捲的。/ Everything fits: nothing to pan.
     assert.deepEqual(revealPan(frame, content, b, { mode: "fit", scale: 1, ox: 0, oy: 0 }, { x: 1599, y: 899 }), { x: 0, y: 0 });
+});
+
+test("panBy moves the view first and hands back what is left at the edge", () => {
+    const frame = { width: 400, height: 300 };
+    const content = { width: 800, height: 600 };
+    const b: Bounds = { fit: 0.5, unit: 1 };
+    const st = { mode: "scale" as const, scale: 1, ox: 0, oy: 250 };
+    // 還有 50 px 可以往下捲：用掉 50，剩 70。/ 50 px left to pan down: 50 used, 70 left over.
+    assert.deepEqual(panBy(frame, content, b, st, 0, 120), { ox: 0, oy: 300, rest: { x: 0, y: 70 } });
+    // 往回都捲得動。/ Back up, all of it pans.
+    assert.deepEqual(panBy(frame, content, b, st, 30, -100), { ox: 30, oy: 150, rest: { x: 0, y: 0 } });
+    // 整張放得下：全部都是剩餘量。/ Everything fits: all of it is left over.
+    assert.deepEqual(panBy(frame, content, b, { mode: "fit", scale: 1, ox: 0, oy: 0 }, 0, 40), { ox: 0, oy: 0, rest: { x: 0, y: 40 } });
 });

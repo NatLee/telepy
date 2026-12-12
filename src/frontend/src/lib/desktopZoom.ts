@@ -212,3 +212,16 @@ export function revealPan(frame: Size, content: Size, b: Bounds, st: ZoomState, 
     };
     return { x: axis(p.x, l.ox, l.hostWidth, content.width * l.scale), y: axis(p.y, l.oy, l.hostHeight, content.height * l.scale) };
 }
+
+/**
+ * 把畫面平移 (dx, dy)（CSS px，正值 = 內容往左 / 上捲，也就是看更右 / 下面）：回傳新的平移量與「捲不動的剩餘量」。
+ * 兩指滑動用：先捲這邊的畫面，捲到邊了剩下的才交給遠端的滾輪（和巢狀捲動一樣）。
+ * Pan by (dx, dy) CSS px (positive = see further right / down): the new pan and what could not be panned. Two-finger
+ * slides use it: the picture here moves first, and only what is left at its edge goes to the remote's wheel, like
+ * nested scrolling.
+ */
+export function panBy(frame: Size, content: Size, b: Bounds, st: ZoomState, dx: number, dy: number): { ox: number; oy: number; rest: Point } {
+    const l = zoomLayout(frame, content, b, st);
+    const next = zoomLayout(frame, content, b, { ...st, ox: l.ox + dx, oy: l.oy + dy });
+    return { ox: next.ox, oy: next.oy, rest: { x: dx - (next.ox - l.ox), y: dy - (next.oy - l.oy) } };
+}
