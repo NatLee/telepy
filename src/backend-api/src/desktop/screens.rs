@@ -6,6 +6,7 @@
 //! - Linux：`xrandr --listmonitors`（有位置）
 //! - Windows：PowerShell `[System.Windows.Forms.Screen]::AllScreens`（有位置）
 //! - macOS：`system_profiler SPDisplaysDataType -json`（只有大小、沒有位置；前端用整張畫面的大小推排列）
+//!
 //! 只有「桌面就是裝置自己」時才有意義（區網主機沒有 SSH 可問）。解析器是純函式，有單元測試；偵測流程接受
 //! 可注入的 exec（和 `ssh::resolve` 同一個做法）。
 //! The device's monitor layout for the VNC "one screen only" crop. VNC servers send every monitor as one big

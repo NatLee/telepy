@@ -1174,7 +1174,7 @@ pub fn config_hostnames(config: &str) -> Vec<String> {
     let mut block: (Option<String>, bool) = (None, false);
     let mut flush = |block: &mut (Option<String>, bool)| {
         if let (Some(host), false) = (block.0.take(), block.1) {
-            if host != "localhost" && !host.starts_with("127.") && host != "::1" && !out.iter().any(|h| *h == host) {
+            if host != "localhost" && !host.starts_with("127.") && host != "::1" && !out.contains(&host) {
                 out.push(host);
             }
         }

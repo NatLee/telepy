@@ -86,10 +86,10 @@ impl LanScans {
         self.status.get(&tunnel_id).map(|s| s.clone())
     }
     /// 開始一個掃描（同一條隧道已有進行中的就拒絕）。/ Start a scan unless one is running for the tunnel.
-    pub fn begin(&self, tunnel_id: i64, user: &User, ports: &[u16], trigger: Trigger) -> Result<ScanStatus, ScanStatus> {
+    pub fn begin(&self, tunnel_id: i64, user: &User, ports: &[u16], trigger: Trigger) -> Result<ScanStatus, Box<ScanStatus>> {
         let mut entry = self.status.entry(tunnel_id).or_insert_with(|| blank(tunnel_id, user, ports));
         if entry.running() && !entry.scan_id.is_empty() {
-            return Err(entry.clone());
+            return Err(Box::new(entry.clone()));
         }
         *entry = ScanStatus { scan_id: crate::util::uuid_hex(), trigger: trigger.as_str(), host_id: trigger.host(), ..blank(tunnel_id, user, ports) };
         Ok(entry.clone())
@@ -587,7 +587,7 @@ async fn run(state: &AppState, req: &ScanRequest) -> Result<ScanResult, String> 
         s.hosts_found = live.len();
     });
     let probed = AtomicUsize::new(0);
-    let results: Vec<(Ipv4Addr, u16, Option<Option<Service>>)> = stream::iter(rest.into_iter())
+    let results: Vec<(Ipv4Addr, u16, Option<Option<Service>>)> = stream::iter(rest)
         .map(|(ip, port)| {
             let probed = &probed;
             async move {
@@ -620,7 +620,7 @@ async fn run(state: &AppState, req: &ScanRequest) -> Result<ScanResult, String> 
             s.total = web.len();
         });
         let probed = AtomicUsize::new(0);
-        let seen: Vec<(Ipv4Addr, Option<Service>)> = stream::iter(web.into_iter())
+        let seen: Vec<(Ipv4Addr, Option<Service>)> = stream::iter(web)
             .map(|(ip, port)| {
                 let probed = &probed;
                 async move {

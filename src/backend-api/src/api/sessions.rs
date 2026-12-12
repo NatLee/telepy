@@ -139,8 +139,8 @@ async fn ended(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegat
         if !d.allows(tunnel_id) {
             continue;
         }
-        if !names.contains_key(&tunnel_id) {
-            names.insert(tunnel_id, db::tunnels::by_id(&state.db, tunnel_id).await?.map(|t| t.host_friendly_name));
+        if let std::collections::hash_map::Entry::Vacant(slot) = names.entry(tunnel_id) {
+            slot.insert(db::tunnels::by_id(&state.db, tunnel_id).await?.map(|t| t.host_friendly_name));
         }
         out.push(json!({
             "id": e.entry.id,

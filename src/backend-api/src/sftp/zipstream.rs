@@ -206,10 +206,19 @@ async fn send(tx: &mpsc::Sender<Item>, item: Item) -> Result<(), Gone> {
     tx.send(item).await.map_err(|_| Gone)
 }
 
+/// 壓縮檔裡一個檔案的開頭資訊。/ What a file's header in the archive says.
+struct FileEntry {
+    name: String,
+    mode: u32,
+    mtime: Option<u32>,
+    size: u64,
+}
+
 /// 一個檔案：先開得起來才寫開頭（開不了 = 跳過，不留空殼）；讀到一半失敗 = 留下讀到的部分並記下來。
 /// One file: the header goes out only once it opens (no empty shell for an unreadable file); a read error halfway
 /// keeps what was read and is noted.
-async fn send_file(sftp: &SftpSession, path: &str, name: String, mode: u32, mtime: Option<u32>, size: u64, tx: &mpsc::Sender<Item>, skipped: &mut Vec<Skipped>) -> Result<(), Gone> {
+async fn send_file(sftp: &SftpSession, path: &str, entry: FileEntry, tx: &mpsc::Sender<Item>, skipped: &mut Vec<Skipped>) -> Result<(), Gone> {
+    let FileEntry { name, mode, mtime, size } = entry;
     let mut f = match sftp.open(path).await {
         Ok(f) => f,
         Err(e) => {
@@ -258,7 +267,7 @@ async fn walk(sftp: &SftpSession, roots: Vec<(String, String)>, tx: &mpsc::Sende
                 send(tx, Item::Dir { name: name.clone(), mode: m.permissions.unwrap_or(0o755), mtime: m.mtime }).await?;
                 stack.push((path, name));
             }
-            Ok(m) => send_file(sftp, &path, name, m.permissions.unwrap_or(0o644), m.mtime, m.size.unwrap_or(0), tx, &mut skipped).await?,
+            Ok(m) => send_file(sftp, &path, FileEntry { name, mode: m.permissions.unwrap_or(0o644), mtime: m.mtime, size: m.size.unwrap_or(0) }, tx, &mut skipped).await?,
         }
         while let Some((dir, rel)) = stack.pop() {
             let entries = match list_dir(sftp, &dir).await {
@@ -280,7 +289,7 @@ async fn walk(sftp: &SftpSession, roots: Vec<(String, String)>, tx: &mpsc::Sende
                     send(tx, Item::Dir { name: child_rel.clone(), mode: e.mode, mtime: e.mtime }).await?;
                     stack.push((child, child_rel));
                 } else {
-                    send_file(sftp, &child, child_rel, e.mode, e.mtime, e.size, tx, &mut skipped).await?;
+                    send_file(sftp, &child, FileEntry { name: child_rel, mode: e.mode, mtime: e.mtime, size: e.size }, tx, &mut skipped).await?;
                 }
             }
         }

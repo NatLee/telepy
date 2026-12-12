@@ -270,41 +270,53 @@ async fn shutdown_signal() {
     tracing::info!("shutdown signal received");
 }
 
+/// 維運指令的結尾：失敗 = 結束碼 1。/ How a maintenance command ends: a failure exits with 1.
+fn finish(ok: bool) -> anyhow::Result<()> {
+    if !ok {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    if matches!(cli.command, Some(Command::Openapi)) {
-        // 不碰 DB、不開 log（stdout 要保持乾淨給 pipe 用）。/ No DB, no logging: keep stdout clean for pipes.
-        println!("{}", telepy_server::app::openapi().to_pretty_json()?);
-        return Ok(());
-    }
-    if let Some(Command::Doctor { json }) = cli.command {
-        // 也不開 log：報告本身就是輸出。/ No logging either: the report is the output.
-        let config = Config::from_env();
-        let checks = telepy_server::doctor::run(&config).await;
-        if json {
-            println!("{}", serde_json::to_string_pretty(&checks)?);
-        } else {
-            print!("{}", telepy_server::doctor::render(&checks));
+    match cli.command.unwrap_or(Command::Serve) {
+        Command::Openapi => {
+            // 不碰 DB、不開 log（stdout 要保持乾淨給 pipe 用）。/ No DB, no logging: keep stdout clean for pipes.
+            println!("{}", telepy_server::app::openapi().to_pretty_json()?);
+            Ok(())
         }
-        if telepy_server::doctor::failed(&checks) {
-            std::process::exit(1);
+        Command::Doctor { json } => {
+            // 也不開 log：報告本身就是輸出。/ No logging either: the report is the output.
+            let config = Config::from_env();
+            let checks = telepy_server::doctor::run(&config).await;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&checks)?);
+            } else {
+                print!("{}", telepy_server::doctor::render(&checks));
+            }
+            if telepy_server::doctor::failed(&checks) {
+                std::process::exit(1);
+            }
+            Ok(())
         }
-        return Ok(());
-    }
-    if matches!(cli.command, Some(Command::Keygen | Command::Geoip | Command::Oui | Command::FetchCarriers)) {
         // 維運指令：輸出就是報告，不開 log。/ Maintenance commands: the report is the output, no logging.
-        let config = Config::from_env();
-        let ok = match cli.command {
-            Some(Command::Keygen) => {
+        Command::Keygen => {
+            let config = Config::from_env();
+            let ok = {
                 let out = telepy_server::keygen::ensure(&config);
                 print!("{}", telepy_server::keygen::render(&out));
                 if out.iter().any(|o| matches!(o, telepy_server::keygen::Outcome::Created(..))) {
                     println!("Restart the backend to use the new keys: docker compose restart backend");
                 }
                 !telepy_server::keygen::failed(&out)
-            }
-            Some(Command::Geoip) => {
+            };
+            finish(ok)
+        }
+        Command::Geoip => {
+            let config = Config::from_env();
+            let ok = {
                 println!("Downloading DB-IP Lite into {} ...", config.geoip_dir.display());
                 match telepy_server::datasets::fetch_geoip(&config.geoip_dir, chrono::Utc::now().date_naive()).await {
                     Ok(lines) => {
@@ -320,8 +332,12 @@ async fn main() -> anyhow::Result<()> {
                         false
                     }
                 }
-            }
-            Some(Command::FetchCarriers) => {
+            };
+            finish(ok)
+        }
+        Command::FetchCarriers => {
+            let config = Config::from_env();
+            let ok = {
                 let carriers = telepy_server::carriers::Carriers::new(&config, reqwest::Client::builder().user_agent("telepy-server").build()?)?;
                 println!("Fetching the device carriers from {} into {} ...", carriers.releases(), carriers.dir().display());
                 let run = carriers.prefetch().await;
@@ -344,8 +360,12 @@ async fn main() -> anyhow::Result<()> {
                     println!("  {t}: FAILED: {e}");
                 }
                 run.ok()
-            }
-            Some(Command::Oui) => {
+            };
+            finish(ok)
+        }
+        Command::Oui => {
+            let config = Config::from_env();
+            let ok = {
                 println!("Downloading the IEEE OUI registry into {} ...", config.oui_dir.display());
                 match telepy_server::datasets::fetch_oui(&config.oui_dir).await {
                     Ok(line) => {
@@ -358,49 +378,46 @@ async fn main() -> anyhow::Result<()> {
                         false
                     }
                 }
+            };
+            finish(ok)
+        }
+        Command::CreateUser { username, email, admin, google, expires } => {
+            let config = Config::from_env();
+            let db = open_db(&config).await?;
+            let state = AppState::new(config, db)?;
+            let code = telepy_server::api::passwords::create_command(&state, &username, email.as_deref(), admin, google, &expires).await?;
+            std::process::exit(code);
+        }
+        Command::ResetPassword { username, expires, keep_sign_ins, temporary } => {
+            let config = Config::from_env();
+            let db = open_db(&config).await?;
+            let state = AppState::new(config, db)?;
+            let code = telepy_server::api::passwords::reset_command(&state, &username, &expires, !keep_sign_ins, temporary).await?;
+            std::process::exit(code);
+        }
+        Command::ImportUserKeys { file, dry_run } => {
+            // 不開 log：stdout 只放報告（gateway 事件照樣寫進 DB 與 ssh-gateway.log）。
+            // No logging: stdout carries only the report (the gateway events still reach the DB and ssh-gateway.log).
+            let config = Config::from_env();
+            let text = std::fs::read_to_string(&file).map_err(|e| anyhow::anyhow!("cannot read {}: {e}", file.display()))?;
+            let items = telepy_server::import_keys::parse_items(&text).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
+            let db = open_db(&config).await?;
+            let state = AppState::new(config, db)?;
+            let lines = telepy_server::import_keys::run(&state, &items, dry_run).await?;
+            print!("{}", telepy_server::import_keys::render(&lines, dry_run));
+            if telepy_server::import_keys::failed(&lines) {
+                std::process::exit(1);
             }
-            _ => unreachable!(),
-        };
-        if !ok {
-            std::process::exit(1);
+            Ok(())
         }
-        return Ok(());
-    }
-    if let Some(Command::CreateUser { username, email, admin, google, expires }) = &cli.command {
-        let config = Config::from_env();
-        let db = open_db(&config).await?;
-        let state = AppState::new(config, db)?;
-        let code = telepy_server::api::passwords::create_command(&state, username, email.as_deref(), *admin, *google, expires).await?;
-        std::process::exit(code);
-    }
-    if let Some(Command::ResetPassword { username, expires, keep_sign_ins, temporary }) = &cli.command {
-        let config = Config::from_env();
-        let db = open_db(&config).await?;
-        let state = AppState::new(config, db)?;
-        let code = telepy_server::api::passwords::reset_command(&state, username, expires, !*keep_sign_ins, *temporary).await?;
-        std::process::exit(code);
-    }
-    if let Some(Command::ImportUserKeys { file, dry_run }) = &cli.command {
-        let dry_run = *dry_run;
-        // 不開 log：stdout 只放報告（gateway 事件照樣寫進 DB 與 ssh-gateway.log）。
-        // No logging: stdout carries only the report (the gateway events still reach the DB and ssh-gateway.log).
-        let config = Config::from_env();
-        let text = std::fs::read_to_string(file).map_err(|e| anyhow::anyhow!("cannot read {}: {e}", file.display()))?;
-        let items = telepy_server::import_keys::parse_items(&text).map_err(|e| anyhow::anyhow!("{}: {e}", file.display()))?;
-        let db = open_db(&config).await?;
-        let state = AppState::new(config, db)?;
-        let lines = telepy_server::import_keys::run(&state, &items, dry_run).await?;
-        print!("{}", telepy_server::import_keys::render(&lines, dry_run));
-        if telepy_server::import_keys::failed(&lines) {
-            std::process::exit(1);
+        Command::Serve => {
+            let config = Config::from_env();
+            let _guards = init_logging(&config);
+            serve(config).await
         }
-        return Ok(());
-    }
-    let mut config = Config::from_env();
-    let _guards = init_logging(&config);
-    match cli.command.unwrap_or(Command::Serve) {
-        Command::Serve => serve(config).await,
         Command::Migrate => {
+            let mut config = Config::from_env();
+            let _guards = init_logging(&config);
             ensure_secret_key(&mut config)?;
             let db = open_db(&config).await?;
             reseal(&config, &db).await;
@@ -408,6 +425,8 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::CreateSuperuser { username, email, password } => {
+            let config = Config::from_env();
+            let _guards = init_logging(&config);
             let db = open_db(&config).await?;
             let hash = make_password(&password);
             let user = db::users::create(
@@ -419,6 +438,5 @@ async fn main() -> anyhow::Result<()> {
             println!("superuser '{}' created (id={})", user.username, user.id);
             Ok(())
         }
-        Command::Openapi | Command::Doctor { .. } | Command::ImportUserKeys { .. } | Command::ResetPassword { .. } | Command::CreateUser { .. } | Command::Keygen | Command::Geoip | Command::Oui | Command::FetchCarriers => unreachable!("handled above"),
     }
 }

@@ -2,6 +2,7 @@
 //! - reverse-key 建立 token（10 分鐘，值 = user_id）
 //! - 一次性腳本 token（10 分鐘，值 = payload；取用即刪）
 //! - OAuth authorization code（10 分鐘，值 = 同意內容；換 token 時取用即刪）
+//!
 //! TTL in-memory stores replacing the Redis-backed Django cache for short-lived tokens.
 
 use std::time::Duration;

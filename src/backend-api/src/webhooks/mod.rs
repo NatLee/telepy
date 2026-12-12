@@ -501,13 +501,13 @@ impl Webhooks {
         db::webhooks::set_headers(&self.db, id, &sealed).await
     }
 
-    /// 解開自訂 header；解不開（換了 SECRET_KEY）回 Err。/ Open the custom headers; Err when SECRET_KEY changed.
-    pub fn headers(&self, row: &WebhookRow) -> Result<Vec<Header>, ()> {
+    /// 解開自訂 header；解不開（換了 SECRET_KEY）回 None。/ Open the custom headers; None when SECRET_KEY changed.
+    pub fn headers(&self, row: &WebhookRow) -> Option<Vec<Header>> {
         if row.headers.is_empty() {
-            return Ok(Vec::new());
+            return Some(Vec::new());
         }
-        let raw = self.vault.open(&Self::headers_aad(row.id), &row.headers).ok_or(())?;
-        serde_json::from_slice(&raw).map_err(|_| ())
+        let raw = self.vault.open(&Self::headers_aad(row.id), &row.headers)?;
+        serde_json::from_slice(&raw).ok()
     }
 
     /// 簽章密鑰；還沒有就產生一把存起來。解不開（換了 SECRET_KEY）回 None。
@@ -638,7 +638,7 @@ impl Webhooks {
             return (fail(target::Problem::Private.message().to_string(), 0), body);
         }
         let client = if allow_private { &self.open } else { &self.strict };
-        let Ok(custom) = self.headers(&hook.row) else {
+        let Some(custom) = self.headers(&hook.row) else {
             return (fail("The custom headers can't be read any more (the server's SECRET_KEY changed). Enter them again.".into(), 0), body);
         };
         let secret = self.secret(&hook.row).await;

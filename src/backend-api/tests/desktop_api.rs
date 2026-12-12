@@ -48,7 +48,7 @@ impl Conn {
     async fn next(&mut self) -> Option<Instruction> {
         let mut buf = [0u8; 8192];
         loop {
-            if let Some(i) = self.p.next().unwrap() {
+            if let Some(i) = self.p.next_instruction().unwrap() {
                 return Some(i);
             }
             let n = self.s.read(&mut buf).await.ok()?;

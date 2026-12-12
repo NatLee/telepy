@@ -9,6 +9,7 @@
 //!   IPv6 以 /64 當一個來源（一個用戶通常拿到一整段）。
 //! - [`NoiseGate`]：認證前的事件每個來源每分鐘只記前幾筆，全部來源加起來每分鐘也有上限；其餘的只數數，下一分鐘用一筆
 //!   「還有 N 筆」帶過。
+//!
 //! 兩個都是記憶體裡的小結構，不碰 I/O，時鐘與亂數從外面給（測試用）。
 //!
 //! The allowance for connections that have not authenticated yet, and a throttle on the events they cause. The
@@ -194,7 +195,7 @@ impl NoiseGate {
         let source = source_of(ip);
         let mut n = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut summary = None;
-        if n.window_start.map_or(true, |s| now.duration_since(s) >= WINDOW) {
+        if n.window_start.is_none_or(|s| now.duration_since(s) >= WINDOW) {
             if n.suppressed > 0 {
                 summary = Some((n.suppressed, n.suppressed_from.len()));
             }

@@ -123,16 +123,15 @@ fn server_part(state: &AppState, headers: &HeaderMap, transport: Option<String>)
     // 筆電要存的 known_hosts（`HostKeyAlias` 的別名 + gateway 的 host key）；gateway 沒有金鑰時是空字串。
     // The known_hosts the laptop saves (alias for `HostKeyAlias` + the gateway's host keys); empty without gateway keys.
     let known_hosts = scripts::known_hosts_lines(&scripts::gateway_alias(&domain, &state.config.reverse_server_ssh_port), &gateway_keys);
-    let Value::Object(fields) = json!({
-        "server": server,
-        "known_hosts": known_hosts, "known_hosts_path": scripts::LAPTOP_KNOWN_HOSTS,
-        "transport": transport,
-        "ws_url": ws_url,
-        "carrier_url": format!("{base}/api/join/carrier"),
-        "carrier_path": scripts::LAPTOP_CARRIER_PATH,
-    }) else {
-        unreachable!()
-    };
+    let fields = serde_json::Map::from_iter([
+        ("server".to_string(), server),
+        ("known_hosts".to_string(), json!(known_hosts)),
+        ("known_hosts_path".to_string(), json!(scripts::LAPTOP_KNOWN_HOSTS)),
+        ("transport".to_string(), json!(transport)),
+        ("ws_url".to_string(), json!(ws_url)),
+        ("carrier_url".to_string(), json!(format!("{base}/api/join/carrier"))),
+        ("carrier_path".to_string(), json!(scripts::LAPTOP_CARRIER_PATH)),
+    ]);
     Ok(ServerPart { text, alias, fields, domain })
 }
 
@@ -191,7 +190,7 @@ async fn config(
         .collect();
     // 挑幾個帳號（照帳號清單的順序）；沒給 = 全部。不能用的 id 直接略過。/ Picked accounts, in list order; none = all.
     let picked: Option<Vec<i64>> = match (q.get("username_ids").map(|s| s.trim()).filter(|s| !s.is_empty()), q.get("username_id").and_then(|s| s.parse::<i64>().ok())) {
-        (Some(list), _) => Some(scripts::parse_id_list(list).map_err(|_| ApiError::field("username_ids", "A comma-separated list of username ids."))?),
+        (Some(list), _) => Some(scripts::parse_id_list(list).ok_or_else(|| ApiError::field("username_ids", "A comma-separated list of username ids."))?),
         (None, Some(one)) => Some(vec![one]),
         (None, None) => None,
     };
@@ -251,7 +250,7 @@ async fn config_many(
                 .map_err(|_| ApiError::field("ids", "A comma-separated list of tunnel ids."))?,
         ),
     };
-    let picks = scripts::parse_picks(q.get("pick").map(String::as_str).unwrap_or("")).map_err(|_| ApiError::field("pick", "Use <tunnel id>:<username id>.<username id>, separated by commas."))?;
+    let picks = scripts::parse_picks(q.get("pick").map(String::as_str).unwrap_or("")).ok_or_else(|| ApiError::field("pick", "Use <tunnel id>:<username id>.<username id>, separated by commas."))?;
     let mut part = server_part(&state, &headers, q.get("transport").cloned())?;
     let server_alias = part.alias.clone();
     let all_pins = db::host_keys::pinned_lines_by_tunnel(&state.db).await?;
@@ -318,19 +317,22 @@ fn ws_carrier(state: &AppState, headers: &HeaderMap, transport: Option<String>) 
     Ok(Some((super::join::ws_url(&base), format!("{base}/api/join/telepy-ws.py"), format!("{base}/api/join/carrier"), tcp)))
 }
 
-/// 六種腳本的共用渲染：autossh-service 需要目標使用者名稱（username_id 可指定）。
-async fn render_for(
-    state: &AppState,
-    user_id: i64,
-    t: &Tunnel,
-    kind: &str,
+/// 要哪一種腳本、怎麼連：種類、SSH port、金鑰路徑、目標帳號、網頁與 SSH 的主機名稱、走網頁 port 時的載體。
+/// Which script is wanted and how it connects: kind, SSH port, key path, target account, the web and SSH host names,
+/// and the carrier when it goes through the web port.
+struct ScriptAsk<'a> {
+    kind: &'a str,
     ssh_port: i64,
-    key_path: Option<&str>,
+    key_path: Option<&'a str>,
     username_id: Option<i64>,
-    domain: &str,
-    ssh_host: &str,
+    domain: &'a str,
+    ssh_host: &'a str,
     ws: Option<Carrier>,
-) -> Result<(String, &'static str), ApiError> {
+}
+
+/// 六種腳本的共用渲染：autossh-service 需要目標使用者名稱（username_id 可指定）。
+async fn render_for(state: &AppState, user_id: i64, t: &Tunnel, ask: ScriptAsk<'_>) -> Result<(String, &'static str), ApiError> {
+    let ScriptAsk { kind, ssh_port, key_path, username_id, domain, ssh_host, ws } = ask;
     let username = if kind == "autossh-service" {
         let allowed = permissions::allowed_usernames(&state.db, user_id, t).await?;
         let selected = allowed.iter().find(|u| username_id.map(|id| u.id == id).unwrap_or(true));
@@ -392,7 +394,7 @@ async fn script(
     let key_path = clean_key_path(q.get("key_path"));
     let username_id = q.get("username_id").and_then(|s| s.parse::<i64>().ok());
     let ws = ws_carrier(&state, &headers, q.get("transport").cloned())?;
-    let (script, language) = render_for(&state, user.id, &t, &kind, ssh_port, key_path.as_deref(), username_id, &domain, &ssh_host(&headers, &state), ws).await?;
+    let (script, language) = render_for(&state, user.id, &t, ScriptAsk { kind: &kind, ssh_port, key_path: key_path.as_deref(), username_id, domain: &domain, ssh_host: &ssh_host(&headers, &state), ws }).await?;
     Ok(Json(json!({ "script": script, "language": language })))
 }
 
@@ -497,7 +499,7 @@ async fn one_time_script(State(state): State<AppState>, Path(token): Path<String
         Some(_) => "websocket",
         None => "ssh",
     };
-    match render_for(&state, user.id, &t, &payload.script_type, payload.ssh_port, key_path.as_deref(), payload.username_id, &domain, &ssh_host(&headers, &state), ws).await {
+    match render_for(&state, user.id, &t, ScriptAsk { kind: &payload.script_type, ssh_port: payload.ssh_port, key_path: key_path.as_deref(), username_id: payload.username_id, domain: &domain, ssh_host: &ssh_host(&headers, &state), ws }).await {
         Ok((script, _)) => {
             // 裝置拿走了腳本：它就是這樣加進來的（重新安裝就覆蓋）。/ The device took the script: this is how it is added.
             if let Err(e) = db::tunnels::set_way_in(&state.db, t.id, way).await {

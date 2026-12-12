@@ -5,6 +5,7 @@
 //! - 筆電的 SSH（gateway `direct-tcpip`）帶不了 token：這個人 15 分鐘內在網頁確認過才放行（像 Tailscale SSH 的 check
 //!   mode），沒有就拒絕、記一筆 `step_up_required` 事件並通知他的網頁。
 //! - AI agent 不能互動，所以這種隧道上不能開 session。
+//!
 //! 只放記憶體：重啟後大家重新確認一次。
 //! Step-up for sensitive tunnels: with `require_step_up`, opening a terminal / files / remote browser / desktop / LAN
 //! scan needs a second-factor confirmation from the last 15 minutes. The web gets a browser-bound token (header or

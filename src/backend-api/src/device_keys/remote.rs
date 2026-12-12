@@ -166,8 +166,6 @@ impl AuthorizedKeysFile {
                 (format!("{}/.ssh", home.trim_end_matches('/')), "authorized_keys".to_string(), false)
             }
         };
-        let backend = Backend::Sftp { sftp, _lease: lease, posix_rename };
-        let Backend::Sftp { sftp, .. } = &backend else { unreachable!() };
         match sftp.stat(ssh_dir.as_str()).await {
             Ok(a) if a.attrs.is_dir() => {}
             Ok(_) => bail!("{ssh_dir} exists but is not a directory"),
@@ -177,6 +175,7 @@ impl AuthorizedKeysFile {
             }
             Err(e) if is_status(&e, StatusCode::NoSuchFile) => {
                 let path = format!("{ssh_dir}/{file_name}");
+                let backend = Backend::Sftp { sftp, _lease: lease, posix_rename };
                 return Ok(Self { backend, state: state.clone(), reverse_port, account: username.to_string(), dir: ssh_dir, path, mode: None, in_place });
             }
             Err(e) => return Err(e).with_context(|| format!("stat {ssh_dir}")),
@@ -195,6 +194,7 @@ impl AuthorizedKeysFile {
             Err(e) => return Err(e).with_context(|| format!("stat {link}")),
         };
         let dir = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or(ssh_dir);
+        let backend = Backend::Sftp { sftp, _lease: lease, posix_rename };
         Ok(Self { backend, state: state.clone(), reverse_port, account: username.to_string(), dir, path, mode, in_place })
     }
 

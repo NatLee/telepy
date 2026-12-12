@@ -227,8 +227,8 @@ impl Stats {
     /// One line for the close event.
     pub fn summary(&self) -> String {
         let mut s = format!("{} to the browser, {} frames", fmt_bytes(self.total_down), self.total_frames);
-        if self.frame_samples > 0 {
-            s.push_str(&format!(", frame latency avg {} ms (max {} ms)", self.frame_sum_ms / self.frame_samples, self.frame_max_ms));
+        if let Some(avg) = self.frame_sum_ms.checked_div(self.frame_samples) {
+            s.push_str(&format!(", frame latency avg {avg} ms (max {} ms)", self.frame_max_ms));
         }
         if self.audio_opened {
             s.push_str(&format!(", sound {}", fmt_bytes(self.total_audio)));
@@ -276,7 +276,7 @@ mod tests {
     fn parse(unit: Unit, wire: &str) -> guac::Instruction {
         let mut p = Parser::new(unit);
         p.push(wire.as_bytes());
-        p.next().unwrap().unwrap()
+        p.next_instruction().unwrap().unwrap()
     }
 
     fn stats_json(wire: &str) -> serde_json::Value {

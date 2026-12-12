@@ -536,24 +536,24 @@ pub fn device_aliases(prefix: &str, tunnel_name: &str, usernames: &[&str], used:
         .collect()
 }
 
-/// `1,2,3` → id 清單（空白忽略）；有一個不是數字就是 `Err`。/ `1,2,3` → ids; any non-number is an error.
-pub fn parse_id_list(s: &str) -> Result<Vec<i64>, ()> {
-    s.split(',').map(str::trim).filter(|p| !p.is_empty()).map(|p| p.parse::<i64>().map_err(|_| ())).collect()
+/// `1,2,3` → id 清單（空白忽略）；有一個不是數字就是 `None`。/ `1,2,3` → ids; `None` when any of them is not a number.
+pub fn parse_id_list(s: &str) -> Option<Vec<i64>> {
+    s.split(',').map(str::trim).filter(|p| !p.is_empty()).map(|p| p.parse::<i64>().ok()).collect()
 }
 
 /// 多台 config 的逐台帳號：`<隧道>:<帳號>.<帳號>,<隧道>:<帳號>` → 隧道 id → 帳號 id。同一條隧道出現兩次 = 錯。
 /// Per-device accounts for the bulk config: `<tunnel>:<account>.<account>,…` → tunnel id → account ids.
-pub fn parse_picks(s: &str) -> Result<HashMap<i64, Vec<i64>>, ()> {
+pub fn parse_picks(s: &str) -> Option<HashMap<i64, Vec<i64>>> {
     let mut out = HashMap::new();
     for part in s.split(',').map(str::trim).filter(|p| !p.is_empty()) {
-        let (tunnel, accounts) = part.split_once(':').ok_or(())?;
-        let tunnel = tunnel.trim().parse::<i64>().map_err(|_| ())?;
-        let ids: Vec<i64> = accounts.split('.').map(|a| a.trim().parse::<i64>().map_err(|_| ())).collect::<Result<_, _>>()?;
+        let (tunnel, accounts) = part.split_once(':')?;
+        let tunnel = tunnel.trim().parse::<i64>().ok()?;
+        let ids: Vec<i64> = accounts.split('.').map(|a| a.trim().parse::<i64>().ok()).collect::<Option<_>>()?;
         if ids.is_empty() || out.insert(tunnel, ids).is_some() {
-            return Err(());
+            return None;
         }
     }
-    Ok(out)
+    Some(out)
 }
 
 fn ensure_newline(mut s: String) -> String {
@@ -653,15 +653,15 @@ mod tests {
 
     #[test]
     fn id_lists_and_picks() {
-        assert_eq!(parse_id_list("3, 1,,2"), Ok(vec![3, 1, 2]));
-        assert_eq!(parse_id_list(""), Ok(vec![]));
-        assert!(parse_id_list("1,x").is_err());
+        assert_eq!(parse_id_list("3, 1,,2"), Some(vec![3, 1, 2]));
+        assert_eq!(parse_id_list(""), Some(vec![]));
+        assert!(parse_id_list("1,x").is_none());
         let p = parse_picks("12:5.6, 13:7").unwrap();
         assert_eq!(p.get(&12), Some(&vec![5, 6]));
         assert_eq!(p.get(&13), Some(&vec![7]));
         assert!(parse_picks("").unwrap().is_empty());
         for bad in ["12", "12:", "x:1", "12:1.y", "12:1,12:2"] {
-            assert!(parse_picks(bad).is_err(), "{bad}");
+            assert!(parse_picks(bad).is_none(), "{bad}");
         }
     }
 

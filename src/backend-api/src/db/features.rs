@@ -2,6 +2,7 @@
 //! - **角色**（`owner_id` NULL、`purpose = 'role'`）：管理員 / 單一登入 / SCIM 管，只決定功能權限，永遠不能拿來分享通道。
 //! - **管理員維護的群組**（`owner_id` NULL、`purpose = 'group'`）：管理員 / 單一登入 / SCIM 管，只用來分享通道。
 //! - **個人群組**（`owner_id` = 建立的人、`purpose = 'group'`）：某人自己建、只有他看得到，只用來分享通道。
+//!
 //! 功能權限只看角色；分享只看群組。下面的函式名稱就說明它們看哪一種，呼叫的地方不必自己再過濾。
 //! Roles, groups, members and per-feature allow / deny rows (resolved by `crate::features`). One table holds three
 //! kinds, told apart by `owner_id` + `purpose`:
@@ -10,6 +11,7 @@
 //! - **admin-kept groups** (`owner_id` NULL, `purpose = 'group'`): kept by admins / single sign-on / SCIM; sharing only;
 //! - **personal groups** (`owner_id` = their maker, `purpose = 'group'`): made by one person, seen only by them; sharing
 //!   only.
+//!
 //! Feature permissions read roles only; sharing reads groups only. Each function's name says which kind it reads, so
 //! callers never have to filter again.
 

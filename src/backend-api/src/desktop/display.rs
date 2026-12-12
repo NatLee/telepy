@@ -18,11 +18,17 @@ pub const RULE: &str = "Must be an object with scale (fit, shrink, actual, custo
 
 /// 預設值（和前端的 DEFAULT_DISPLAY 一樣）。/ The defaults, as in the frontend.
 pub fn defaults() -> Map<String, Value> {
-    let Value::Object(m) = json!({
-        "scale": "fit", "percent": 100, "resolution": "window", "width": 1920, "height": 1080,
-        "hidpi": false, "vnc_resize": false, "quality": "auto", "audio": false,
-    }) else { unreachable!() };
-    m
+    Map::from_iter([
+        ("scale".to_string(), json!("fit")),
+        ("percent".to_string(), json!(100)),
+        ("resolution".to_string(), json!("window")),
+        ("width".to_string(), json!(1920)),
+        ("height".to_string(), json!(1080)),
+        ("hidpi".to_string(), json!(false)),
+        ("vnc_resize".to_string(), json!(false)),
+        ("quality".to_string(), json!("auto")),
+        ("audio".to_string(), json!(false)),
+    ])
 }
 
 fn choice(v: &Value, allowed: &[&str]) -> Option<String> {

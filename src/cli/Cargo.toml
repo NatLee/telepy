@@ -9,15 +9,17 @@ license = "AGPL-3.0-only"
 # 跟伺服器分開的 crate：伺服器的 Docker build 只看 src/backend-api，這裡改什麼都不影響它。
 # A crate of its own: the server's Docker build only sees src/backend-api, so nothing here affects it.
 
-# 測試以外的程式碼不用 unwrap / expect / panic：出錯就回錯誤，不讓整個 task（或整支程式）倒下。`cargo clippy` 會指出來；
-# 測試裡照常可用（`src/clippy.toml`）。真的不會失敗的少數幾處個別標 `#[allow]` 並寫明原因。
-# No unwrap / expect / panic outside tests: a failure is returned as an error instead of taking the task (or the whole
-# program) down. `cargo clippy` points them out; tests may still use them (`src/clippy.toml`). The few calls that cannot
-# fail carry their own `#[allow]` with the reason.
+# 測試以外的程式碼不用 unwrap / expect / panic / unreachable：出錯就回錯誤，不讓整個 task（或整支程式）倒下。`cargo clippy`
+# 會指出來，而且應該什麼都不印；測試裡 unwrap / expect / panic 照常可用（`src/clippy.toml`）。真的不會失敗的少數幾處個別標
+# `#[allow]` 並寫明原因。
+# No unwrap / expect / panic / unreachable outside tests: a failure is returned as an error instead of taking the task
+# (or the whole program) down. `cargo clippy` points them out and should print nothing at all; tests may still use
+# unwrap / expect / panic (`src/clippy.toml`). The few calls that cannot fail carry their own `#[allow]` with the reason.
 [lints.clippy]
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
+unreachable = "warn"
 
 [[bin]]
 name = "telepy"

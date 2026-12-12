@@ -40,9 +40,19 @@ fn send_alerts(state: &AppState, hook: &Hook, tunnels: &[Tunnel], due: Vec<(i64,
     }
 }
 
+/// 這一輪檢查共用的：收得到狀態的 webhook、開了推播的人與他們的延遲、全部的隧道。
+/// What one round of checks shares: the webhooks that hear about status, the people with push on and their delays, and every tunnel.
+#[derive(Clone, Copy)]
+struct Round<'a> {
+    hooks: &'a [Hook],
+    pushers: &'a HashMap<i64, Duration>,
+    tunnels: &'a [Tunnel],
+}
+
 /// 一條隧道的狀況開始或結束：每個收得到它的 webhook 各自計時，結束時發過的就送恢復。
 /// A condition starts or ends on a tunnel: each webhook that hears about it times it; announced ones send the end.
-fn status_change(state: &AppState, runner: &mut Runner, hooks: &[Hook], pushers: &HashMap<i64, Duration>, viewers: &[i64], tunnels: &[Tunnel], t: &Tunnel, (c, starting): (Condition, bool)) {
+fn status_change(state: &AppState, runner: &mut Runner, round: &Round<'_>, viewers: &[i64], t: &Tunnel, (c, starting): (Condition, bool)) {
+    let Round { hooks, pushers, tunnels } = *round;
     for h in hooks.iter().filter(|h| h.receives_status_of(t.id, viewers)) {
         let timers = runner.alerts.entry(h.row.id).or_default();
         if starting {
@@ -196,7 +206,7 @@ pub async fn cycle(state: &AppState, runner: &mut Runner) -> sqlx::Result<()> {
         for port in changed {
             let health = super::health(listen.contains(&port), state.status.probe_failures(port), true);
             for t in tunnels.iter().filter(|t| t.reverse_port == i64::from(port)) {
-                status_change(state, runner, &hooks, &pushers, viewers(t.id), &tunnels, t, (Condition::Degraded, health == super::Health::Degraded));
+                status_change(state, runner, &Round { hooks: &hooks, pushers: &pushers, tunnels: &tunnels }, viewers(t.id), t, (Condition::Degraded, health == super::Health::Degraded));
                 let users = audience.get(&t.id).cloned().unwrap_or_default();
                 state.hub.notify_users(users, &json!({
                     "action": "UPDATE-TUNNEL-HEALTH",
@@ -242,7 +252,7 @@ pub async fn cycle(state: &AppState, runner: &mut Runner) -> sqlx::Result<()> {
             users.dedup();
             let (verb, status) = if connected { ("connected", "connected") } else { ("disconnected", "disconnected") };
             for t in &affected {
-                status_change(state, runner, &hooks, &pushers, viewers(t.id), &tunnels, t, (Condition::Down, !connected));
+                status_change(state, runner, &Round { hooks: &hooks, pushers: &pushers, tunnels: &tunnels }, viewers(t.id), t, (Condition::Down, !connected));
             }
             if !users.is_empty() {
                 // `tunnels`（id + 名稱）給桌面通知用。/ `tunnels` (id + name) for desktop notifications.

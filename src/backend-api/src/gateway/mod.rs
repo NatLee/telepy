@@ -32,7 +32,7 @@ use dashmap::DashMap;
 use russh::keys::{load_secret_key, HashAlg, PrivateKey};
 use russh::server::{self, Auth, Config as ServerConfig, Handle, Handler, Msg, Session};
 use russh::{Channel, ChannelId, ChannelOpenFailure, ChannelStream, Disconnect, MethodKind, MethodSet};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 
@@ -314,7 +314,7 @@ impl Gateway {
         self.log(&message).await;
         // 保留：最多 EVENT_RETENTION_ROWS 列（每 128 筆順手清一次；先寫 prune 錨點，雜湊鏈照樣驗得過）。
         // Retention: cap the table size (every 128 events, behind a prune anchor so the chain still verifies).
-        if self.event_counter.fetch_add(1, Ordering::Relaxed) % 128 == 0 {
+        if self.event_counter.fetch_add(1, Ordering::Relaxed).is_multiple_of(128) {
             let cut: Option<i64> = sqlx::query_scalar("SELECT id FROM telepy_gateway_event ORDER BY id DESC LIMIT 1 OFFSET ?")
                 .bind(EVENT_RETENTION_ROWS)
                 .fetch_optional(&self.db.read)
@@ -543,6 +543,7 @@ impl Gateway {
     /// - 同一個網路業者、國家沒變 = ISP 換發的浮動 IP：只記一筆 `ip_rotated`，不通知、不發 webhook；
     /// - 換了業者 / 國家，或沒有資料分不出來：記 `ip_changed`、通知擁有者與 ADMIN sharee、發 webhook（可能搬了地方，
     ///   也可能金鑰被複製），payload 帶 `change` 與新舊位址的 `geo`。
+    ///
     /// gateway 與 `device_info` 共用。
     /// The device's public IP changed. Offline GeoIP grades it: the same network owner in the same country (an ISP
     /// handing out a new address) is only logged as `ip_rotated`; another network or country, or no data to tell, is

@@ -4,6 +4,7 @@
 //! - `POST   /api/reverse/server/{id}/lan/scan`：開始掃描（owner 或 ADMIN 分享者，且站台開關 `lan_scan_enabled`）
 //! - `GET    /api/reverse/server/{id}/lan/scan`：進度 / 最近一次結果
 //! - `GET    /api/reverse/lan/topology`：拓撲圖的資料（看得到的每條隧道 + 它的區網主機）
+//!
 //! LAN hosts (jump-host table) and LAN discovery endpoints.
 
 use std::net::Ipv4Addr;

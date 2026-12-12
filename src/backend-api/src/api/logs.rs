@@ -2,6 +2,7 @@
 //! - gateway 模式（預設）：從 `telepy_gateway_event` 渲染最後 500 筆成 sshd 風格文字行（JSON 字串，前端 unwrap），
 //!   沒有事件時回空字串（200），不再 404。
 //! - 外接 sshd 模式：讀 `SSH_LOGS_PATH` 的文字檔最後 500 行（舊行為）。
+//!
 //! `/api/log/ssh/events`：結構化事件（JSON 陣列），給 Logs 頁與自動化用；`?tunnel_id=` 只看某條隧道。
 //!
 //! `/api/log/tunnels`：管理區篩選用的全站隧道清單（只有管理員）。

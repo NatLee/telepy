@@ -141,17 +141,15 @@ pub fn script_commands(script: &str, tag: &str) -> Vec<String> {
 pub async fn run_script(handle: &Handle<ClientHandler>, script: &str, timeout: Duration, max_output: usize) -> anyhow::Result<ExecResult> {
     let tag = crate::util::random_alnum(12).to_ascii_lowercase();
     let commands = script_commands(script, &tag);
-    let last = commands.len() - 1;
-    for (i, cmd) in commands.iter().enumerate() {
-        let r = run(handle, cmd, if i == last { timeout } else { Duration::from_secs(20) }, max_output).await?;
-        if i == last {
-            return Ok(r);
-        }
+    // 最後一段是執行，前面都是寫檔。/ The last command runs the script; the ones before it write the file.
+    let Some((run_step, writes)) = commands.split_last() else { bail!("there is no script to run") };
+    for (i, cmd) in writes.iter().enumerate() {
+        let r = run(handle, cmd, Duration::from_secs(20), max_output).await?;
         if r.exit_code != Some(0) {
-            bail!("could not write the script to the device's temp folder (step {} of {}): {}", i + 1, last, r.stderr.text.trim());
+            bail!("could not write the script to the device's temp folder (step {} of {}): {}", i + 1, writes.len(), r.stderr.text.trim());
         }
     }
-    unreachable!("script_commands always ends with the run step")
+    run(handle, run_step, timeout, max_output).await
 }
 
 /// 跑指令，`input` 當它的 stdin（送完才送 EOF）：把檔案經目前的連線送到裝置上，不需要 SFTP（OpenWrt 的 dropbear

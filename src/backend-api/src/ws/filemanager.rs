@@ -94,6 +94,7 @@ pub fn parse_powershell_listing(stdout: &str) -> Vec<Value> {
 /// - PowerShell：`-LiteralPath '<路徑>'`（單引號裡什麼都不展開，`'` 寫兩次；`-LiteralPath` 也不解讀萬用字元）；
 ///   開頭的 `~` 換成 `$HOME`。Windows 的檔名本來就不能有 `" < > | ? *` 與控制字元，含這些的路徑直接拒絕——sshd 把整條
 ///   指令包進 `powershell -c "…"`，裡面的 `"` 會讓外層提早結束。
+///
 /// 兩邊都不收 NUL。回 `Err` = 給使用者看的訊息。純函式。
 ///
 /// The command that lists a directory when there is no SFTP. `path` comes from the browser, so it must reach `ls` /

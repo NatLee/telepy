@@ -104,6 +104,7 @@ pub async fn check_share_access(db: &Db, user_id: i64, tunnel: &Tunnel) -> sqlx:
 /// - owner / ADMIN → 該隧道全部 usernames（也只有他們能新增 / 改 / 刪 OS 帳號）
 /// - VIEW / EDIT 分享 → 只有 owner / ADMIN 指派的允許清單；清單空 = 一個都沒有
 /// - 未分享 → 無
+///
 /// 自己建立的不會自動算進去：裝置分不出是哪位 Telepy 使用者（大家都用同一把服務金鑰），所以允許清單是唯一的關卡。
 /// Usable target accounts: everything for owner / ADMIN, exactly the allow-list for other sharees.
 pub async fn allowed_usernames(db: &Db, user_id: i64, tunnel: &Tunnel) -> sqlx::Result<Vec<UsernameWithCreator>> {

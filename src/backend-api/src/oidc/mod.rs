@@ -247,6 +247,7 @@ pub fn username_for(claims: &Claims, from: UsernameFrom) -> Option<String> {
 /// - email 只有 `email_verified` 是 true 才算，否則同一個身分提供者裡的人改了自己的 email 就能接走別人的帳號。
 /// - 登入名稱 = `preferred_username`（例如 Entra 的 UPN，管理員管的），只在管理員選了用它當使用者名稱時才算；
 ///   它對的是 SCIM 當初送來的 `userName`，所以不送 `email_verified` 的身分提供者照樣對得上。
+///
 /// The (verified email, login name) used to find an account provisioned over SCIM, both as whole strings: matching
 /// only the part before `@` would let the same name at another domain of the provider take the account before its
 /// owner signs in. The email counts only when `email_verified` is true; the login name is `preferred_username` (an

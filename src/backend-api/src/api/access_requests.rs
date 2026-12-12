@@ -37,6 +37,11 @@ fn coded(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiError {
     ApiError::new(status, json!({ "error": msg.into(), "code": code }))
 }
 
+/// [`validate`] 通過時真的要給的：(帳號 id, 權限)。/ What [`validate`] lets through: (account ids, permission).
+pub type Asked = (Vec<i64>, Option<Permission>);
+/// [`validate`] 拒絕的原因：(code, 訊息)。/ Why [`validate`] refused: (code, message).
+pub type Refused = (&'static str, String);
+
 /// 申請內容的檢查（純函式）：時長在範圍內、權限比現在高、帳號屬於這條隧道；已經有的帳號略過。
 /// 回傳真的要給的帳號與權限。
 /// Validate a request (pure): duration in range, a higher permission, accounts of this tunnel; accounts already
@@ -48,7 +53,7 @@ pub fn validate(
     tunnel_account_ids: &[i64],
     allowed_ids: &[i64],
     duration_secs: i64,
-) -> Result<(Vec<i64>, Option<Permission>), (&'static str, String)> {
+) -> Result<Asked, Refused> {
     if !(MIN_SECS..=MAX_SECS).contains(&duration_secs) {
         return Err(("bad_duration", "Ask for between 15 minutes and 7 days.".into()));
     }

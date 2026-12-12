@@ -85,7 +85,7 @@ impl Recorder {
             out.write_all(head.as_bytes()).await?;
             out.write_all(b"\n").await?;
             out.flush().await?;
-            let id = db::recordings::create(&state.db, tunnel_id, user_id, username, os_user, lan_host, kind, &rel).await?;
+            let id = db::recordings::create(&state.db, db::recordings::NewRecording { tunnel_id, user_id, username, os_user, lan_host, kind, file: &rel }).await?;
             anyhow::Ok(Self { id, out, started: Instant::now(), last_flush: Instant::now(), bytes: head.len() as u64 + 1, truncated: false })
         };
         match result.await {

@@ -1,6 +1,7 @@
 //! Process 內的通知匯流排，取代 channels_redis 的 channel layer。
 //! - `user_{id}_notifications` 群組 → `users` map（NotificationConsumer）
 //! - `tunnel_connection_{id}` 群組 → `tunnels` map（TunnelConnectionConsumer）
+//!
 //! 單一 process，所以不需要跨 worker 的 Redis；sender 留在 map 裡，沒有 receiver 時 send 只是 no-op。
 //! In-process broadcast hub replacing the Redis channel layer (single process = no fan-out across workers).
 
