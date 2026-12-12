@@ -16,7 +16,7 @@ function triggerHaptic() {
 }
 
 const KEY_BASE =
-    "shrink-0 h-9 min-w-9 px-2.5 rounded-md text-[0.875rem] font-medium select-none " +
+    "shrink-0 h-9 min-w-9 px-2 rounded-md text-[0.875rem] font-medium select-none " +
     "flex items-center justify-center transition-all duration-75 active:scale-[0.94] active:opacity-90 " +
     "shadow-[0_1px_1px_rgba(0,0,0,0.4)]";
 
@@ -31,9 +31,16 @@ function modClass(state: ModState): string {
 
 interface AccessoryBarProps {
     controller: KeyboardController;
+    /** 釘在右端、不跟著捲的按鈕（換成完整鍵盤）。/ Pinned at the right end, outside the scrolling keys (switch to the full keyboard). */
+    pinned?: React.ReactNode;
+    /** 排在最後面的按鈕（收起）。/ Comes after the last key (hide). */
+    last?: React.ReactNode;
 }
 
-export function AccessoryBar({ controller }: AccessoryBarProps) {
+/** 這一列的鍵的樣子，給外面傳進來的按鈕用。/ The look of this row's keys, for buttons passed in. */
+export const ACCESSORY_KEY = "shrink-0 h-9 min-w-9 px-2 rounded-md select-none flex items-center justify-center transition-all duration-75 active:scale-[0.94] active:opacity-90";
+
+export function AccessoryBar({ controller, pinned, last }: AccessoryBarProps) {
     const { t } = useI18n();
     const [showFn, setShowFn] = useState(false);
     const { mods, active, press, emitSeq, emitChar, emitRaw } = controller;
@@ -84,29 +91,30 @@ export function AccessoryBar({ controller }: AccessoryBarProps) {
                 </div>
             )}
 
-            {/* 主特殊鍵列（橫向可捲） */}
-            <div className={cn("flex gap-1 overflow-x-auto px-2 py-1.5 items-center", SCROLL_HIDE)}
+            {/* 主特殊鍵列（橫向可捲）+ 釘在右端的按鈕 / the main row (scrolls sideways) + what is pinned at its right end */}
+            <div className="flex items-stretch">
+            <div className={cn("flex min-w-0 flex-1 gap-1 overflow-x-auto px-1.5 py-1.5 items-center", SCROLL_HIDE)}
                 style={{ touchAction: "pan-x" }}>
                 <button aria-label={t("kbd.escape")} className={cn(KEY_BASE, "bg-secondary text-secondary-foreground active:bg-secondary/80 font-semibold")}
                     onPointerDown={fire(() => emitSeq("esc"))}>Esc</button>
                 <button aria-label={t("kbd.tab")} className={cn(KEY_BASE, "bg-secondary text-secondary-foreground active:bg-secondary/80 font-semibold")}
                     onPointerDown={fire(() => emitSeq("tab"))}>Tab</button>
 
-                <span className="shrink-0 w-px h-6 bg-border/70 mx-0.5" />
+                <span className="shrink-0 w-px h-6 bg-border/70" />
 
                 <button aria-label={t("kbd.control")} aria-pressed={active.ctrl} className={cn(KEY_BASE, "font-semibold", modClass(mods.ctrl))}
                     onPointerDown={fire(() => press("ctrl"))}>Ctrl</button>
                 <button aria-label={t("kbd.alt")} aria-pressed={active.alt} className={cn(KEY_BASE, "font-semibold", modClass(mods.alt))}
                     onPointerDown={fire(() => press("alt"))}>Alt</button>
 
-                <span className="shrink-0 w-px h-6 bg-border/70 mx-0.5" />
+                <span className="shrink-0 w-px h-6 bg-border/70" />
 
                 {seqKey("left", t("kbd.left"), <ArrowLeft size={16} />)}
                 {seqKey("up", t("kbd.up"), <ArrowUp size={16} />)}
                 {seqKey("down", t("kbd.down"), <ArrowDown size={16} />)}
                 {seqKey("right", t("kbd.right"), <ArrowRight size={16} />)}
 
-                <span className="shrink-0 w-px h-6 bg-border/70 mx-0.5" />
+                <span className="shrink-0 w-px h-6 bg-border/70" />
 
                 {seqKey("home", t("kbd.home"), "Home")}
                 {seqKey("end", t("kbd.end"), "End")}
@@ -114,7 +122,7 @@ export function AccessoryBar({ controller }: AccessoryBarProps) {
                 {seqKey("pageDown", t("kbd.pageDown"), "PgDn")}
                 {seqKey("delete", t("kbd.delete"), "Del")}
 
-                <span className="shrink-0 w-px h-6 bg-border/70 mx-0.5" />
+                <span className="shrink-0 w-px h-6 bg-border/70" />
 
                 {charKey("/")}
                 {charKey("-")}
@@ -123,7 +131,7 @@ export function AccessoryBar({ controller }: AccessoryBarProps) {
                 {charKey(":")}
                 {charKey("_")}
 
-                <span className="shrink-0 w-px h-6 bg-border/70 mx-0.5" />
+                <span className="shrink-0 w-px h-6 bg-border/70" />
 
                 <button aria-label={t("kbd.functionKeys")} aria-pressed={showFn}
                     className={cn(KEY_BASE, "font-semibold", showFn ? "bg-primary/80 text-primary-foreground" : "bg-secondary text-secondary-foreground active:bg-secondary/80")}
@@ -134,6 +142,9 @@ export function AccessoryBar({ controller }: AccessoryBarProps) {
                     onPointerDown={(e) => { e.preventDefault(); triggerHaptic(); paste(); }}>
                     <ClipboardPaste size={16} />
                 </button>
+                {last}
+            </div>
+            {pinned && <div className="flex shrink-0 items-center border-l border-border/70 px-1" data-kbd-pinned>{pinned}</div>}
             </div>
         </div>
     );
