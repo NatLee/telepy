@@ -19,6 +19,7 @@ import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useStoredChoice } from "@/hooks/useStoredChoice";
 import { TOUCH_MODE_KEY, type TouchMode } from "@/lib/touchpad";
 import { Switch } from "@/components/ui/switch";
+import { CoverHost } from "@/components/desktop/CoverHost";
 import { RustDeskFiles } from "@/components/desktop/RustDeskFiles";
 import { hasAudioDecoder, streamRows } from "@/lib/desktopStreams";
 import { EMPTY_SNAPSHOT, isMacPlatform, soundReport, type SoundSnapshot } from "@/lib/desktopSound";
@@ -473,7 +474,7 @@ function DesktopPageInner() {
             <PageHeader icon={<ScreenShare />} title={t("desktop.title")} description={t("desktop.description")} actions={!session && !rdSession && headerActions} />
 
             {session ? (
-                <div ref={wrapRef} className={cn("@container flex scroll-mt-[4.5rem] flex-col overflow-hidden", view.covering ? FILLED : CARD)}>
+                <CoverHost covering={view.covering} slotClassName="" ref={wrapRef} className={cn("@container flex scroll-mt-[4.5rem] flex-col overflow-hidden", view.covering ? FILLED : CARD)}>
                     <ConnectionBar
                         full={view.full}
                         className={view.full ? TOOLBAR_FULL : TOOLBAR}
@@ -673,9 +674,9 @@ function DesktopPageInner() {
                             </div>
                         )}
                     </div>
-                </div>
+                </CoverHost>
             ) : rdSession ? (
-                <div ref={wrapRef} className={cn("@container flex scroll-mt-[4.5rem] flex-col overflow-hidden", view.covering ? FILLED : CARD)}>
+                <CoverHost covering={view.covering} slotClassName="" ref={wrapRef} className={cn("@container flex scroll-mt-[4.5rem] flex-col overflow-hidden", view.covering ? FILLED : CARD)}>
                     <ConnectionBar
                         full={view.full}
                         className={view.full ? TOOLBAR_FULL : TOOLBAR}
@@ -815,7 +816,7 @@ function DesktopPageInner() {
                         </div>
                     )}
                     </div>
-                </div>
+                </CoverHost>
             ) : (
                 <ConnectPanel state={state} actions={actions} onInfo={() => setInfoOpen(true)} onCompare={() => setWaysOpen(true)} />
             )}

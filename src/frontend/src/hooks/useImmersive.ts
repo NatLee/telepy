@@ -2,14 +2,14 @@
 
 /**
  * 遠端畫面的版面（頁面裡 / 佔滿視窗 / 全螢幕）與全螢幕時的系統鍵；規則在 lib/immersive.ts。
- * - 全螢幕的對象是**整個頁面**（`documentElement`），畫面那一塊再用 `fixed inset-0` 蓋滿：選單、對話框、提示都畫在
+ * - 全螢幕的對象是**整個頁面**（`documentElement`），畫面那一塊再用 `fixed inset-0` 蓋滿（蓋住時搬到 `body` 底下，見 CoverHost）：選單、對話框、提示都畫在
  *   `body` 底下，若只把那一塊送進全螢幕，它們就全部看不到。
  * - Chromium 有 Keyboard Lock：全螢幕時 Esc、Alt+Tab、Ctrl+W 這些原本被瀏覽器 / 系統拿走的鍵改送到頁面（也就是遠端），
  *   長按 Esc 才離開。其他瀏覽器沒有，Esc 會直接離開全螢幕。
  * - 瀏覽器不給全螢幕（iPhone 的 Safari 沒有這個 API，或拒絕了）就只佔滿視窗、收起工具列。
  * The layout of a remote picture (in the page / filling the window / full screen) and the system keys while full
  * screen; the rules are in lib/immersive.ts. Full screen is asked for the **whole page** and the picture's block
- * covers it with `fixed inset-0`: menus, dialogs and tooltips are drawn under `body`, so sending only that block
+ * covers it with `fixed inset-0` (moved under `body` while it covers, see CoverHost): menus, dialogs and tooltips are drawn under `body`, so sending only that block
  * to full screen would hide all of them. Chromium's Keyboard Lock then hands Esc, Alt+Tab, Ctrl+W and the like to
  * the page (= the remote), and holding Esc leaves; other browsers leave full screen on Esc. A browser that gives
  * no full screen (iPhone Safari) only fills the window with the toolbar tucked away.

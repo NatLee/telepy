@@ -15,6 +15,7 @@ import { useKeyboardSteady } from "@/hooks/useKeyboardSteady";
 import { useFixedTouch, useTouchpad, type ZoomApi } from "@/hooks/useTouchpad";
 import { useDesktopZoom } from "@/hooks/useDesktopZoom";
 import { useKeyboardInset } from "@/hooks/useKeyboardInset";
+import { CoverHost } from "@/components/desktop/CoverHost";
 import { ZoomControl } from "@/components/desktop/ZoomControl";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useStoredChoice } from "@/hooks/useStoredChoice";
@@ -766,7 +767,7 @@ export function RemoteBrowserPanel({
     };
 
     return (
-        <div className={cn("flex flex-col bg-card overflow-hidden", view.covering ? "fixed inset-0 z-40" : "relative h-full w-full shadow-xl")} data-browser-view={view.mode} data-browser-covering={view.covering || undefined}>
+        <CoverHost covering={view.covering} className={cn("flex flex-col bg-card overflow-hidden", view.covering ? "fixed inset-0 z-40" : "relative h-full w-full shadow-xl")} data-browser-view={view.mode}>
             {/* Header（全螢幕時是頂端的連線列）/ the header, a connection bar at the top edge in full screen */}
             {!bare && <ConnectionBar
                 full={view.full}
@@ -1055,6 +1056,6 @@ export function RemoteBrowserPanel({
                 </div>
             )}
             {zoomed && zoom && typeof document !== "undefined" && createPortal(<ZoomOverlay zoom={zoom} />, document.body)}
-        </div>
+        </CoverHost>
     );
 }
