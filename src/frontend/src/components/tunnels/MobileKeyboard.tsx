@@ -5,23 +5,34 @@
  * 定位：浮在原生鍵盤上方（bottom = 量測到的原生鍵盤高度）；並把
  * 「原生鍵盤高度 + 本容器高度」寫入 CSS 變數 --kb-offset，供終端機容器保留底部空間。
  *
- * 控制列（收起 + 原生 / 完整）在**最下面**，打字的鍵在它上面：iPhone 連點兩下螢幕最底緣會叫出「打字給 Siri」，
- * 網頁關不掉這個手勢，而空白鍵、Return、方向鍵正是會連按的鍵（原本離螢幕底只有 10px，打兩個空白就中）。
- * iPhone 自己的鍵盤也是這樣排：最下面一列只有地球與麥克風，打字鍵離底緣很遠。控制列一次只按一下，放在那裡不會誤觸。
- * The control row (hide + Native / Full) is the **bottom** row and the typing keys sit above it: on an iPhone a
- * double tap on the screen's bottom edge opens Type to Siri, a page cannot switch that gesture off, and space,
- * Return and the arrows are exactly the keys that get tapped twice (they used to be 10px from the bottom of the
- * screen, so two spaces did it). The phone's own keyboard is laid out the same way: its last row holds only the
- * globe and the microphone. The controls are tapped once at a time, so they are safe down there.
+ * 打字的鍵不碰螢幕最底緣：iPhone 連點兩下最底緣會叫出「打字給 Siri」，網頁關不掉這個手勢，而空白鍵、Return、方向鍵
+ * 正是會連按的鍵（原本離螢幕底只有 10px，打兩個空白就中）。所以：
+ * - 完整鍵盤：最後一列只有兩個圖示，左下「換成手機的鍵盤」（地球）、右下「收起」，和 iPhone 自己的鍵盤一樣
+ *   （它的最後一列是地球與麥克風）。沒有文字、沒有分段切換：那看起來像貼上去的工具列。
+ * - 特殊鍵列（手機鍵盤開著時）：不另外佔一列。「換成完整鍵盤」釘在這一列右端，「收起」排在最後一個鍵後面。
+ * - 特殊鍵列在螢幕底（手機鍵盤沒開）：安裝成 App 時頁面一路到螢幕底，下面留一段給 home 橫條的空白（BUFFER）。
+ * Typing keys stay off the screen's bottom edge: on an iPhone a double tap there opens Type to Siri, a page cannot
+ * switch that gesture off, and space, Return and the arrows are the keys tapped twice (they used to be 10px from
+ * the bottom, so two spaces did it). So: the full keyboard ends with a row of two icons, "the phone's keyboard"
+ * (globe) bottom left and "hide" bottom right, as the phone's own keyboard does (globe and microphone); no words
+ * and no segmented switch, which read as a toolbar stuck on. The accessory bar takes no extra row while the
+ * phone's keyboard is open: "full keyboard" is pinned at its right end and "hide" follows its last key. When the
+ * bar is at the bottom of the screen (phone keyboard closed) and the app is installed, the page runs to the
+ * screen's edge, so a blank strip for the home indicator goes under it (BUFFER).
  */
 import React, { useEffect, useRef } from "react";
-import { ChevronDown, ChevronUp, Keyboard, Type } from "lucide-react";
+import { ChevronDown, ChevronUp, Globe, Keyboard } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { AccessoryBar } from "@/components/tunnels/AccessoryBar";
+import { ACCESSORY_KEY, AccessoryBar } from "@/components/tunnels/AccessoryBar";
 import { VirtualKeyboard } from "@/components/tunnels/VirtualKeyboard";
 import { useKeyboardViewport } from "@/hooks/useKeyboardViewport";
 import type { KeyboardController, KeyboardMode } from "@/hooks/useKeyboardController";
 import { useI18n } from "@/lib/i18n";
+
+// 安裝成 App 時特殊鍵列下面的空白：home 橫條那一帶（34pt），或系統報的安全區。
+// The blank under the accessory bar in the installed app: the home indicator's area (34pt) or the reported inset.
+const BUFFER = "hidden h-[max(env(safe-area-inset-bottom),2.125rem)] [@media(display-mode:standalone)]:block";
+const CORNER = "grid size-10 place-items-center rounded-md text-muted-foreground active:bg-muted/60";
 
 function triggerHaptic() {
     navigator.vibrate?.(10);
@@ -97,48 +108,37 @@ export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded,
                         <ChevronUp size={16} /> {t("kbd.keyboard")}
                     </button>
                 ) : (
-                    <>
-                        {mode === "accessory" ? (
-                            <AccessoryBar controller={controller} />
-                        ) : (
+                    mode === "accessory" ? (
+                        <>
+                            <AccessoryBar
+                                controller={controller}
+                                pinned={
+                                    <button aria-label={t("kbd.fullAria")} title={t("kbd.fullAria")} className={cn(ACCESSORY_KEY, "text-muted-foreground active:bg-muted/60")} onPointerDown={(e) => { e.preventDefault(); triggerHaptic(); setMode("full"); }}>
+                                        <Keyboard size={20} />
+                                    </button>
+                                }
+                                last={
+                                    <button aria-label={t("kbd.hideKeyboard")} title={t("kbd.hideKeyboard")} className={cn(ACCESSORY_KEY, "text-muted-foreground active:bg-muted/60")} onPointerDown={(e) => { e.preventDefault(); collapse(); }}>
+                                        <ChevronDown size={18} />
+                                    </button>
+                                }
+                            />
+                            {nativeKbHeight === 0 && <div className={BUFFER} data-kbd-buffer aria-hidden />}
+                        </>
+                    ) : (
+                        <>
                             <VirtualKeyboard controller={controller} isExpanded={expanded} onToggleExpand={() => setExpanded(!expanded)} />
-                        )}
-                        {/* 控制列：收起 + 模式切換（Native / Full）；在最下面，理由見檔頭。/ The controls, last on purpose (see the top of the file). */}
-                        <div className="flex items-center justify-between px-2 h-9" data-kbd-controls>
-                            <button
-                                aria-label={t("kbd.hideKeyboard")}
-                                onPointerDown={(e) => { e.preventDefault(); collapse(); }}
-                                className="h-7 w-9 flex items-center justify-center rounded text-muted-foreground active:bg-muted/60"
-                            >
-                                <ChevronDown size={18} />
-                            </button>
-
-                            <div className="flex items-center gap-0.5 bg-muted/60 rounded-md p-0.5">
-                                <button
-                                    aria-label={t("kbd.nativeAria")}
-                                    aria-pressed={mode === "accessory"}
-                                    onPointerDown={(e) => { e.preventDefault(); triggerHaptic(); setMode("accessory"); }}
-                                    className={cn(
-                                        "h-6 px-2.5 rounded flex items-center gap-1 text-[0.75rem] font-medium transition-colors",
-                                        mode === "accessory" ? "bg-background shadow text-foreground" : "text-muted-foreground"
-                                    )}
-                                >
-                                    <Type size={13} /> {t("kbd.native")}
+                            {/* 最後一列：只有這兩個圖示（理由見檔頭）。/ The last row: these two icons only (see the top of the file). */}
+                            <div className="-mt-1 flex h-10 items-center justify-between px-2" data-kbd-controls>
+                                <button aria-label={t("kbd.nativeAria")} title={t("kbd.nativeAria")} className={CORNER} onPointerDown={(e) => { e.preventDefault(); triggerHaptic(); setMode("accessory"); }}>
+                                    <Globe size={22} strokeWidth={1.75} />
                                 </button>
-                                <button
-                                    aria-label={t("kbd.fullAria")}
-                                    aria-pressed={mode === "full"}
-                                    onPointerDown={(e) => { e.preventDefault(); triggerHaptic(); setMode("full"); }}
-                                    className={cn(
-                                        "h-6 px-2.5 rounded flex items-center gap-1 text-[0.75rem] font-medium transition-colors",
-                                        mode === "full" ? "bg-background shadow text-foreground" : "text-muted-foreground"
-                                    )}
-                                >
-                                    <Keyboard size={13} /> {t("kbd.full")}
+                                <button aria-label={t("kbd.hideKeyboard")} title={t("kbd.hideKeyboard")} className={CORNER} onPointerDown={(e) => { e.preventDefault(); collapse(); }}>
+                                    <ChevronDown size={24} strokeWidth={1.75} />
                                 </button>
                             </div>
-                        </div>
-                    </>
+                        </>
+                    )
                 )}
             </div>
         </div>
