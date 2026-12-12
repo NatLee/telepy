@@ -291,11 +291,10 @@ export function TerminalContent({
                         </div>
 
                         {/* Browser — always mounted, hidden when not active */}
-                        {/* 面板佔滿視窗 / 全螢幕時（它自己是 fixed inset-0），這一層要跟著升到頁首（z-30）與側欄（z-20）之上：
-                            這一層的 z-10 是一個堆疊環境，裡面的 z-40 出不去。/ While the panel fills the window or the screen (it is
-                            fixed inset-0 itself) this layer rises above the header (z-30) and sidebar (z-20): its z-10 is a
-                            stacking context the panel's own z-40 cannot leave. */}
-                        <div className={`absolute inset-0 flex flex-col bg-card rounded-lg border border-border transition-opacity duration-200 has-[[data-browser-covering]]:z-40 ${mainView === "browser" ? "opacity-100 z-10" : "opacity-0 pointer-events-none z-0"}`}>
+                        {/* 面板佔滿視窗 / 全螢幕時不在這一層裡：它搬到 <body> 底下（CoverHost），這裡的 overflow-hidden 與 z-10 都管不到它。
+                            While the panel fills the window or the screen it is not in this layer: it moves under <body>
+                            (CoverHost), out of reach of the overflow-hidden boxes and the z-10 here. */}
+                        <div className={`absolute inset-0 flex flex-col bg-card rounded-lg border border-border transition-opacity duration-200 ${mainView === "browser" ? "opacity-100 z-10" : "opacity-0 pointer-events-none z-0"}`}>
                             {username && (
                                 <RemoteBrowserPanel
                                     serverId={serverId}
