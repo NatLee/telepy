@@ -158,7 +158,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Health, latency, its public and LAN addresses, hostname, uptime, device facts and warnings.",
         lines: &["telepy status <tunnel>"],
         needs: &["tunnels:read"],
-        output: &["\u{1b}[1mTunnel\u{1b}[0m", "  \u{1b}[2mname\u{1b}[0m        \u{1b}[1moffice-pi\u{1b}[0m", "  \u{1b}[2mhealth\u{1b}[0m      \u{1b}[32monline\u{1b}[0m", "  \u{1b}[2mlatency\u{1b}[0m     -", "  \u{1b}[2maccounts\u{1b}[0m    pi", "  \u{1b}[2mlabels\u{1b}[0m      env=prod", "  \u{1b}[2mpermission\u{1b}[0m  owner", "", "\u{1b}[1mAddresses\u{1b}[0m", "  \u{1b}[2maddress\u{1b}[0m     203.0.113.7", "  \u{1b}[2mseen from\u{1b}[0m   172.19.0.1", "  \u{1b}[2mlan\u{1b}[0m         192.168.1.20/24 (eth0)", "              10.0.0.5/24 (wlan0)", "  \u{1b}[2mconnected\u{1b}[0m   since 2026-12-01 14:06 (3 hours ago)", "", "\u{1b}[1mDevice\u{1b}[0m", "  \u{1b}[2mhostname\u{1b}[0m    office-pi", "", "\u{1b}[1mUptime\u{1b}[0m", "  \u{1b}[2m24 hours\u{1b}[0m    100.0%", "  \u{1b}[2m7 days\u{1b}[0m      100.0%"],
+        output: &["\u{1b}[1mTunnel\u{1b}[0m", "  \u{1b}[2mname\u{1b}[0m        \u{1b}[1moffice-pi\u{1b}[0m", "  \u{1b}[2mhealth\u{1b}[0m      \u{1b}[32monline\u{1b}[0m", "  \u{1b}[2mlatency\u{1b}[0m     -", "  \u{1b}[2maccounts\u{1b}[0m    pi", "  \u{1b}[2mlabels\u{1b}[0m      env=prod", "  \u{1b}[2mpermission\u{1b}[0m  owner", "", "\u{1b}[1mAddresses\u{1b}[0m", "  \u{1b}[2maddress\u{1b}[0m     203.0.113.7", "  \u{1b}[2mseen from\u{1b}[0m   172.19.0.1", "  \u{1b}[2mlan\u{1b}[0m         192.168.1.20/24 (eth0)", "              10.0.0.5/24 (wlan0)", "  \u{1b}[2mconnected\u{1b}[0m   since 2026-12-12 22:38 (just now)", "", "\u{1b}[1mDevice\u{1b}[0m", "  \u{1b}[2mhostname\u{1b}[0m    office-pi", "  …", "", "\u{1b}[1mUptime\u{1b}[0m", "  \u{1b}[2m24 hours\u{1b}[0m    100.0%", "  \u{1b}[2m7 days\u{1b}[0m      100.0%"],
         quiet: "",
     },
     Example {
@@ -523,7 +523,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "rsync's own options as usual; only what changed travels. rsync has to be installed on the device too.",
         lines: &["telepy rsync -avz --progress ./project <tunnel>@<account>:~/"],
         needs: &["tunnels:read", "ssh-key"],
-        output: &["Transfer starting: 4 files", "project/", "project/index.html", "              6 100%  210.05KB/s   00:00:00 (xfer#1, to-check=1/4)", "project/css/", "project/css/site.css", "              7 100%  201.92KB/s   00:00:00 (xfer#2, to-check=3/4)", "", "sent 317 bytes  received 76 bytes  187142 bytes/sec", "total size is 13  speedup is 0.03"],
+        output: &["Transfer starting: 5 files", "project/", "project/app.js", "          18432 100%  195.05MB/s   00:00:00 (xfer#1, to-check=1/5)", "project/index.html", "             12 100%  267.13KB/s   00:00:00 (xfer#2, to-check=2/5)", "project/css/", "project/css/site.css", "           4096 100%   89.04MB/s   00:00:00 (xfer#3, to-check=4/5)", "", "sent 439 bytes  received 98 bytes  130975 bytes/sec", "total size is 22540  speedup is 41.97"],
         quiet: "",
     },
     Example {
@@ -977,7 +977,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "--check only says whether a newer release is out. The update is checked against the release's SHA-256 and rolled back if the new binary doesn't start; --to v2.9.0 installs a given release.",
         lines: &["telepy update --check", "telepy update"],
         needs: &[],
-        output: &["$ telepy update --check", "\u{1b}[33m!\u{1b}[0m telepy 2.33.0 is out (you have 2.30.0): run `telepy update`.", "$ telepy update", "\u{1b}[1mtelepy\u{1b}[0m \u{1b}[2m2.30.0\u{1b}[0m → \u{1b}[1m2.33.0\u{1b}[0m  \u{1b}[2m(aarch64-apple-darwin)\u{1b}[0m", "\u{1b}[32m✓\u{1b}[0m Downloaded telepy-aarch64-apple-darwin.tar.gz (3.9 MB in 0.4 s)", "\u{1b}[32m✓\u{1b}[0m Signed by a Telepy release key, and the checksum matches", "\u{1b}[32m✓\u{1b}[0m Updated /usr/local/bin/telepy from 2.30.0 to 2.33.0 (telepy 2.33.0).", "  \u{1b}[2mWhat's new: https://github.com/NatLee/telepy/releases/tag/v2.33.0\u{1b}[0m"],
+        output: &["$ telepy update --check", "\u{1b}[33m!\u{1b}[0m telepy 2.33.0 is out (you have 2.30.0): run `telepy update`.", "$ telepy update", "\u{1b}[1mtelepy\u{1b}[0m \u{1b}[2m2.30.0\u{1b}[0m → \u{1b}[1m2.33.0\u{1b}[0m  \u{1b}[2m(aarch64-apple-darwin)\u{1b}[0m", "\u{1b}[32m✓\u{1b}[0m Downloaded telepy-aarch64-apple-darwin.tar.gz (4.0 MB in 0.1 s)", "\u{1b}[32m✓\u{1b}[0m Signed by a Telepy release key, and the checksum matches", "\u{1b}[32m✓\u{1b}[0m Updated ~/.local/bin/telepy from 2.30.0 to 2.33.0 (telepy 2.33.0).", "  \u{1b}[2mWhat's new: https://github.com/NatLee/telepy/releases/tag/v2.33.0\u{1b}[0m"],
         quiet: "",
     },
     Example {
@@ -987,7 +987,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Installs that release instead of the latest, checked against its SHA-256 like every update.",
         lines: &["telepy update --to v2.30.0"],
         needs: &[],
-        output: &["\u{1b}[1mtelepy\u{1b}[0m \u{1b}[2m2.33.0\u{1b}[0m → \u{1b}[1m2.30.0\u{1b}[0m  \u{1b}[2m(aarch64-apple-darwin)\u{1b}[0m", "\u{1b}[32m✓\u{1b}[0m Downloaded telepy-aarch64-apple-darwin.tar.gz (3.6 MB in 0.3 s)", "\u{1b}[32m✓\u{1b}[0m Signed by a Telepy release key, and the checksum matches", "\u{1b}[32m✓\u{1b}[0m Updated /usr/local/bin/telepy from 2.33.0 to 2.30.0 (telepy 2.30.0).", "  \u{1b}[2mWhat's new: https://github.com/NatLee/telepy/releases/tag/v2.30.0\u{1b}[0m"],
+        output: &["\u{1b}[1mtelepy\u{1b}[0m \u{1b}[2m2.33.0\u{1b}[0m → \u{1b}[1m2.30.0\u{1b}[0m  \u{1b}[2m(aarch64-apple-darwin)\u{1b}[0m", "\u{1b}[32m✓\u{1b}[0m Downloaded telepy-aarch64-apple-darwin.tar.gz (4.0 MB in 0.1 s)", "\u{1b}[32m✓\u{1b}[0m Signed by a Telepy release key, and the checksum matches", "\u{1b}[32m✓\u{1b}[0m Updated ~/.local/bin/telepy from 2.33.0 to 2.30.0 (telepy 2.30.0).", "  \u{1b}[2mWhat's new: https://github.com/NatLee/telepy/releases/tag/v2.30.0\u{1b}[0m"],
         quiet: "",
     },
     Example {

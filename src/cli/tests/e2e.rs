@@ -106,7 +106,8 @@ async fn cli_against_the_server() {
     let status = telepy_env(h, &["status", "box"], &[("TELEPY_UI", "human")]).await.stdout;
     // 標籤從第 3 欄開始；更深的縮排是上一列的續行（第二張網卡），組名頂格。/ Labels start at column 3; deeper indents continue the row above, group titles start at 1.
     let keys = |text: &[String]| {
-        text.iter().filter(|l| l.starts_with("  ") && !l.starts_with("   ")).filter_map(|l| l.trim_start().split("  ").next()).map(|k| k.trim().to_string()).collect::<std::collections::BTreeSet<_>>()
+        // `…` 是範例截掉的地方，不是欄位。/ `…` marks what the sample cut, not a field.
+        text.iter().filter(|l| l.starts_with("  ") && !l.starts_with("   ") && l.trim() != "…").filter_map(|l| l.trim_start().split("  ").next()).map(|k| k.trim().to_string()).collect::<std::collections::BTreeSet<_>>()
     };
     let real = keys(&status.lines().map(str::to_string).collect::<Vec<_>>());
     let shown = keys(&sample("status"));

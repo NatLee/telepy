@@ -86,8 +86,12 @@ async fn run(out: &mut BTreeMap<String, Value>, id: &str, home: &Path, args: &[&
 /// 一直跑的指令（forward、proxy）：讓它跑一下，收下到那時為止印的，再停掉。
 /// A command that keeps running (forward, proxy): let it run a moment, keep what it printed by then, stop it.
 async fn run_for(out: &mut BTreeMap<String, Value>, id: &str, home: &Path, args: &[&str], secs: u64) {
+    run_for_with(out, id, home, args, &[], secs).await;
+}
+
+async fn run_for_with(out: &mut BTreeMap<String, Value>, id: &str, home: &Path, args: &[&str], envs: &[(&str, &str)], secs: u64) {
     use tokio::io::AsyncReadExt;
-    let mut child = command(home, args, &[]).spawn().expect("spawn telepy");
+    let mut child = command(home, args, envs).spawn().expect("spawn telepy");
     let mut stdout = child.stdout.take().unwrap();
     let mut buf = Vec::new();
     let _ = tokio::time::timeout(Duration::from_secs(secs), stdout.read_to_end(&mut buf)).await;
@@ -145,6 +149,14 @@ const SAMPLED: &[(&str, u8, &[&str])] = &[
     ("completions", 1, &["completions"]),
     ("uninstall", 1, &["uninstall"]),
     ("logout", 1, &["logout"]),
+    ("status", 1, &["status"]),
+    ("mfa", 1, &["mfa"]),
+    ("lanWeb", 1, &["lanWeb"]),
+    ("forwardLan", 1, &["forwardLan"]),
+    ("forwardRustdesk", 1, &["forwardRustdesk"]),
+    ("rsync", 2, &["rsync"]),
+    ("update", 3, &["update1", "update2"]),
+    ("updateTo", 3, &["updateTo"]),
     ("keysAdd", 2, &["keysAdd"]),
     ("keysLs", 2, &["keysLs"]),
     ("keysCheck", 2, &["keysCheck"]),
@@ -176,16 +188,7 @@ const SAMPLED: &[(&str, u8, &[&str])] = &[
 
 /// 有範例輸出、但這裡不重跑的，與為什麼。加一個有輸出的範例，就要放進上面或這裡（沒有 lab 也會檢查）。
 /// Examples with output that are not re-run here, and why. A new example with output goes above or here (checked even without the lab).
-const NOT_RUN: &[(&str, &str)] = &[
-    ("status", "status_groups fed the addresses the lab lacks (public IP, LAN, hostname)"),
-    ("mfa", "status_groups fed sample data: the lab has no authenticator or passkey"),
-    ("lanWeb", "the same lines as `forward`, with --open and another address"),
-    ("forwardLan", "the same lines as `forward`, with another address"),
-    ("forwardRustdesk", "the same lines as `forward`, with another address"),
-    ("rsync", "what the system's rsync prints"),
-    ("update", "needs a release build and the release page (TELEPY_SAMPLES_UPDATE_BIN)"),
-    ("updateTo", "needs a release build and the release page (TELEPY_SAMPLES_UPDATE_BIN)"),
-];
+const NOT_RUN: &[(&str, &str)] = &[];
 
 /// 好幾台裝置一起跑、誰先做完誰先印的範例。/ Examples where several devices run at once and print as each finishes.
 const ANY_ORDER: &[&str] = &["execTwo", "execLabel", "execGroup", "ciEnv"];
@@ -196,6 +199,10 @@ const MAC_DF: &str = "Filesystem        Size    Used   Avail Capacity iused ifre
 /// 一台真的 Debian（`docker run --hostname office-pi debian:bookworm-slim`，見下面第二個測試）印的 `uname -a` 與兩次 `free -h`。
 /// What a real Debian printed for `uname -a` and `free -h` twice (`docker run --hostname office-pi debian:bookworm-slim`, see the second test).
 const DEBIAN_UNAME: &str = "Linux office-pi 7.2.12… #1 SMP PREEMPT Thu Oct 22 22:17:17 UTC 2026 aarch64 GNU/Linux";
+/// `uname -sr` 與 `df -Pk /`：`docker run --hostname office-pi debian:bookworm-slim`（OrbStack 的核心）印的。
+/// `uname -sr` and `df -Pk /` as printed by `docker run --hostname office-pi debian:bookworm-slim` (OrbStack's kernel).
+const DEBIAN_KERNEL: &str = "Linux 7.2.12-orbstack-00394-gbecdd6130068";
+const DEBIAN_DF_PK: &str = "Filesystem     1024-blocks     Used Available Capacity Mounted on\noverlay          103415808 83261176  20154632      81% /";
 const DEBIAN_FREE_1: &str = "               total        used        free      shared  buff/cache   available\nMem:            11Gi       5.6Gi       5.5Gi       7.0Mi       885Mi       6.2Gi\nSwap:           12Gi       307Mi        12Gi";
 const DEBIAN_FREE_2: &str = "               total        used        free      shared  buff/cache   available\nMem:            11Gi       5.6Gi       5.5Gi       7.0Mi       886Mi       6.2Gi\nSwap:           12Gi       307Mi        12Gi";
 
@@ -257,8 +264,41 @@ impl Names {
         for (from, to) in &self.0 {
             t = t.replace(from.as_str(), to);
         }
-        t
+        public_ips_hidden(&t)
     }
+}
+
+/// 公網 IPv4 一律換成文件用的 203.0.113.7：裝置的探測會問出這台電腦真正的對外位址，那不能進範例。私有、迴路、
+/// 文件用的範圍照舊。/ Every public IPv4 becomes the documentation address 203.0.113.7: the device probe finds this
+/// computer's real address, which must never reach an example. Private, loopback and documentation ranges stay.
+fn public_ips_hidden(text: &str) -> String {
+    let b = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < b.len() {
+        let starts = b[i].is_ascii_digit() && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'.'));
+        if starts {
+            let end = (i..b.len()).find(|&j| !(b[j].is_ascii_digit() || b[j] == b'.')).unwrap_or(b.len());
+            let mut cand = &text[i..end];
+            while cand.ends_with('.') {
+                cand = &cand[..cand.len() - 1];
+            }
+            if let Ok(ip) = cand.parse::<std::net::Ipv4Addr>() {
+                let o = ip.octets();
+                let keep = ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.is_broadcast() || ip.is_documentation() || (o[0] == 100 && (64..128).contains(&o[1]));
+                out.push_str(if keep { cand } else { "203.0.113.7" });
+                i += cand.len();
+                continue;
+            }
+            out.push_str(&text[i..end]);
+            i = end;
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 /// 一個路徑在 macOS 上的兩種寫法（/tmp 是 /private/tmp 的連結）。/ The two spellings of a path on macOS (/tmp links to /private/tmp).
@@ -451,6 +491,51 @@ fn every_example_with_output_is_rerun_or_says_why_not() {
     assert!(fits(&s("prefix tpt_fXjjtN…"), &s("prefix tpt_9abcQQ")));
     assert!(!fits(&s("ID TUNNEL USER"), &s("ID TUNNEL USER VIA")));
     assert!(!fits(&s("2 ok"), &s("2 ok, 0 failed")));
+    // 公網位址不會進範例。/ No public address reaches an example.
+    assert_eq!(public_ips_hidden("address 114.34.69.11 (from 192.168.1.20, 10.0.0.5, 127.0.0.1)."), "address 203.0.113.7 (from 192.168.1.20, 10.0.0.5, 127.0.0.1).");
+    assert_eq!(public_ips_hidden("telepy 2.36.0 on 7.2.12-orbstack, 8.8.8.8:53"), "telepy 2.36.0 on 7.2.12-orbstack, 203.0.113.7:53");
+}
+
+/// 一個只接受連線的 port（`forward` 等到它有回應才印位址）：先試 `ports` 裡的（沒有就隨便一個）。
+/// A port that only accepts connections (`forward` prints its address once the target answers): one of `ports` first, else any.
+async fn listen_on(ports: &[u16]) -> u16 {
+    let mut l = None;
+    for p in ports {
+        if let Ok(x) = tokio::net::TcpListener::bind(("127.0.0.1", *p)).await {
+            l = Some(x);
+            break;
+        }
+    }
+    let l = match l {
+        Some(l) => l,
+        None => tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+    };
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move { while l.accept().await.is_ok() {} });
+    port
+}
+
+/// alice 的兩步驟登入：驗證器 App（真的 API，用後端自己的 TOTP 算碼）、兩把通行金鑰（直接寫進 lab 的資料庫——
+/// 真的 WebAuthn 要一個軟體驗證器，不值得為範例拉進 CLI）、用掉兩組備用碼；時間往前調，「多久以前」才像範例。
+/// alice's two-step sign-in: the authenticator app (the real API, codes from the backend's own TOTP), two passkeys
+/// (written into the lab's database: real WebAuthn needs a software authenticator, not worth pulling into the CLI
+/// for a sample), two recovery codes spent; the times moved back so "how long ago" reads like the example.
+async fn mfa_set_up(lab: &Lab, user: &common::lab::LabUser) {
+    use telepy_server::mfa;
+    let r = lab.app.post("/api/auth/mfa/totp/setup", Some(&user.token), json!({})).await;
+    let secret = mfa::base32_decode(r.json["secret"].as_str().unwrap()).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let code = format!("{:06}", mfa::hotp(&secret, mfa::totp_step(now)));
+    let r = lab.app.post("/api/auth/mfa/totp/enable", Some(&user.token), json!({"code": code})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let db = &lab.app.state.db;
+    for (i, name) in ["MacBook Touch ID", "YubiKey 5C"].iter().enumerate() {
+        telepy_server::db::mfa::passkey_create(db, user.id, name, &format!("sample-credential-{i}"), "{}").await.unwrap();
+    }
+    let ago = |what: &str| format!("strftime('%Y-%m-%d %H:%M:%f000', 'now', '{what}')");
+    sqlx::query(&format!("UPDATE telepy_user_mfa SET totp_enabled_at = {} WHERE user_id = ?", ago("-7 days"))).bind(user.id).execute(&db.write).await.unwrap();
+    sqlx::query(&format!("UPDATE telepy_passkey SET last_used_at = {} WHERE user_id = ? AND name = 'MacBook Touch ID'", ago("-3 hours"))).bind(user.id).execute(&db.write).await.unwrap();
+    sqlx::query(&format!("UPDATE telepy_recovery_code SET used_at = {} WHERE id IN (SELECT id FROM telepy_recovery_code WHERE user_id = ? ORDER BY id LIMIT 2)", ago("-1 days"))).bind(user.id).execute(&db.write).await.unwrap();
 }
 
 /// 一個會回網頁的「區網主機」（其實在這台電腦上）。127.0.0.1 與 ::1 都聽：裝置連 `localhost` 時可能先試 ::1，
@@ -509,7 +594,15 @@ async fn sample_outputs() {
     for (m, account, name) in [(&pi, "pi", "office-pi"), (&nas, "admin", "nas-box")] {
         let home = m.account_home(account);
         stub(&home, "hostname", &format!("echo {name}"));
-        stub(&home, "df", &format!("cat <<'TELEPY_EOF'\n{MAC_DF}\nTELEPY_EOF"));
+        // `df -h /` 印這台 Mac 的（exec / run 的範例），裝置的探測腳本問的 `df -Pk /` 印一台 Debian 的。
+        // `df -h /` prints this Mac's (the exec / run examples); the probe's `df -Pk /` prints a Debian's.
+        stub(&home, "df", &format!("case \"$1\" in -Pk) cat <<'TELEPY_EOF'\n{DEBIAN_DF_PK}\nTELEPY_EOF\n;; *) cat <<'TELEPY_EOF'\n{MAC_DF}\nTELEPY_EOF\n;; esac"));
+        // 探測腳本看 `uname` 決定是哪一種系統：裝置是 Debian（數字是一個 debian:bookworm-slim 容器印的）。
+        // The probe script picks the system by `uname`: the device is a Debian (values printed by a debian:bookworm-slim container).
+        stub(&home, "uname", &format!("case \"$*\" in -sr) echo '{DEBIAN_KERNEL}' ;; -m) echo aarch64 ;; -s) echo Linux ;; *) echo '{DEBIAN_UNAME}' ;; esac"));
+        // 介面：範例裡的那個區網，加一張 wlan0（迴路位址會被當成不是區網而略過，所以直接寫 192.168.1.20）。
+        // Interfaces: the examples' LAN and a wlan0 (a loopback address would be skipped as not a LAN, so 192.168.1.20 as is).
+        stub(&home, "ip", "case \"$*\" in '-o -4 addr'*) echo '2: eth0    inet 192.168.1.20/24 brd 192.168.1.255 scope global eth0\\       valid_lft forever preferred_lft forever'; echo '3: wlan0    inet 10.0.0.5/24 brd 10.0.0.255 scope global dynamic wlan0\\       valid_lft 86000sec preferred_lft 86000sec' ;; *) exit 1 ;; esac");
         // 裝置在聽什麼：一台跑著 nginx 的 Debian 的 `ss -ltnH`（第二個測試同一份）。/ What the device listens on: `ss -ltnH` on a Debian running nginx (as in the second test).
         stub(&home, "ss", "cat <<'TELEPY_EOF'\nLISTEN 0      511    0.0.0.0:80 0.0.0.0:*\nLISTEN 0      511       [::]:80    [::]:*\nTELEPY_EOF");
     }
@@ -551,6 +644,17 @@ async fn sample_outputs() {
     run(&mut out, "whoami", h, &["whoami"], &[]).await;
     run(&mut out, "ls", h, &["ls"], &[]).await;
     run(&mut out, "lsJson", h, &["ls", "--online", "--json"], &[]).await;
+    // 裝置的探測（平常每天一次）現在就跑：主機名稱、區網位址、裝置資訊。/ The device probe (daily in production) runs now: hostname, LAN addresses, device facts.
+    let mut probed = Value::Null;
+    for _ in 0..20 {
+        let r = lab.app.post(&format!("/api/reverse/server/{}/probe", d1.tunnel_id), Some(&alice.token), json!({})).await;
+        if r.status.as_u16() == 200 && r.json["probe_error"].is_null() {
+            probed = r.json;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    aside.insert("zProbe".to_string(), probed);
     run(&mut out, "status", h, &["status", "office-pi"], &[]).await;
     // `config tidy` 要有東西可以簡化：先把區塊直接寫進 ~/.ssh/config（`--file`，以前的做法），簡化完再拿掉那個檔，
     // 接著才是現在的 `config install`。
@@ -596,11 +700,27 @@ async fn sample_outputs() {
     run_for(&mut out, "proxyCurl", h, &["proxy", "office-pi", "--port", &free], 4).await;
     run(&mut out, "activity", h, &["api", "activity", "--since", "1h", "--limit", "4"], &[]).await;
     run(&mut out, "apiTokens", h, &["api", "tokens"], &[]).await;
+    // forward 的另外三種：區網的網頁（--open，測試裡不開瀏覽器）、HTTPS 的 port、不是網頁的 port。
+    // The other three forwards: a LAN web page (--open; no browser in a test), an HTTPS port, a port that isn't a web page.
+    let no_browser = [("TELEPY_NO_BROWSER", "1")];
+    let lan_web = format!("127.0.0.1:{web_port}");
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    run_for_with(&mut out, "lanWeb", h, &["forward", "office-pi@pi", &lan_web, "--open", "--local", &free, "-i", &key], &no_browser, 6).await;
+    let https = listen_on(&[9443, 10443, 8006, 8443]).await;
+    let lan_https = format!("127.0.0.1:{https}");
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    run_for(&mut out, "forwardLan", h, &["forward", "office-pi@pi", &lan_https, "--local", &free, "-i", &key], 6).await;
+    let plain = listen_on(&[]).await;
+    let rustdesk = format!("localhost:{plain}");
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+    run_for(&mut out, "forwardRustdesk", h, &["forward", "office-pi@pi", &rustdesk, "--local", &free, "-i", &key], 6).await;
     run(&mut out, "doctor", h, &["doctor"], &[]).await;
     run(&mut out, "completions", h, &["completions"], &[("SHELL", "/bin/zsh")]).await;
-    // `telepy mfa` 在 lab 上是「什麼都還沒設定」；範例的那份是 `account::status_groups` 餵了示意資料（像 `status`）。
-    // `telepy mfa` on the lab shows nothing set up; the example's sample is `account::status_groups` fed sample data (like `status`).
-    run(&mut out, "zMfa", h, &["mfa"], &[]).await;
+    // 兩步驟登入都設好的帳號：驗證器 App 走真的 API（七天前開的），兩把通行金鑰（一把三小時前用過），用掉兩組備用碼。
+    // An account with two-step sign-in set up: the authenticator app through the real API (turned on seven days ago),
+    // two passkeys (one used three hours ago), two recovery codes spent.
+    mfa_set_up(&lab, &alice).await;
+    run(&mut out, "mfa", h, &["mfa"], &[]).await;
     {
         // 裝好的樣子：telepy 在 ~/.local/bin（安裝腳本放的地方），~/.zshrc 有補完那一行。
         // As installed: telepy in ~/.local/bin (where the install script puts it), the completion line in ~/.zshrc.
@@ -954,6 +1074,9 @@ async fn sample_outputs_of_the_rest() {
     std::fs::write(h.join("project/index.html"), "<h1>hi</h1>\n").unwrap();
     std::fs::write(h.join("project/app.js"), vec![b'x'; 18 * 1024]).unwrap();
     std::fs::write(h.join("project/css/site.css"), vec![b'y'; 4 * 1024]).unwrap();
+    // rsync 在 scp 之前：scp 先放上去的話 rsync 就沒東西可傳了。/ rsync before scp: once scp has put the files there, rsync has nothing to send.
+    run_in(&mut out, "rsync", h, h, &["rsync", "--identity", key, "--ssh-opt", "-o BatchMode=yes", "-avz", "--progress", "./project", "office-pi@pi:~/"], &[]).await;
+    let _ = std::fs::remove_dir_all(pi_home.join("project"));
     run_tty(&mut out, "scp", h, h, &["scp", "-i", key, "--ssh-opt", "-o BatchMode=yes", "-r", "./project", "office-pi@pi:~/"]).await;
     out.insert("zScpLanded".to_string(), json!({"index": pi_home.join("project/index.html").exists(), "css": pi_home.join("project/css/site.css").exists()}));
     run_in(&mut out, "zScpPlain", h, h, &["scp", "-i", key, "--ssh-opt", "-o BatchMode=yes", "-r", "./project", "office-pi@pi:again"], &[]).await;
@@ -1016,21 +1139,6 @@ async fn sample_outputs_of_the_rest() {
         }
     }
 
-    // `telepy update`：要一個帶著發行版號的 telepy 的拋棄式複本（`TELEPY_SAMPLES_UPDATE_BIN`，例如用
-    // `TELEPY_VERSION=<最新版> cargo build` 編出來再複製一份）；會真的連到發行頁，`--to` 會把那個複本換掉。
-    // `telepy update`: needs a throwaway copy of a telepy that carries a release version (`TELEPY_SAMPLES_UPDATE_BIN`,
-    // e.g. built with `TELEPY_VERSION=<the latest> cargo build` and copied); it really asks the release page, and `--to`
-    // replaces that copy.
-    if let Ok(bin) = std::env::var("TELEPY_SAMPLES_UPDATE_BIN") {
-        for (id, args) in [("update1", vec!["update", "--check"]), ("update2", vec!["update"]), ("updateTo", vec!["update", "--to", "v2.30.0"])] {
-            let mut c = tokio::process::Command::new("sh");
-            c.arg("-c").arg("exec \"$0\" --color always \"$@\" 2>&1").arg(&bin).args(&args);
-            c.env("TELEPY_UI", "human").env("COLUMNS", columns()).env_remove("NO_COLOR").env("FORCE_HYPERLINK", "0").env("HOME", h).env("TELEPY_CONFIG_DIR", h.join("update-config")).env("TELEPY_NO_KEYRING", "1").env_remove("TELEPY_URL").env_remove("TELEPY_TOKEN").env_remove("CI").stdin(std::process::Stdio::null());
-            let o = tokio::time::timeout(Duration::from_secs(180), c.output()).await.expect("update finishes").expect("run update");
-            out.insert(id.to_string(), json!({"args": args, "code": o.status.code(), "output": String::from_utf8_lossy(&o.stdout)}));
-        }
-    }
-
     if let Some(target) = target {
         let more = format!("{target}.more.json");
         std::fs::write(&more, serde_json::to_string_pretty(&out).unwrap()).unwrap();
@@ -1057,4 +1165,118 @@ fn pct(v: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `telepy update` 對著一個假的發行版伺服器（跟 `tests/update.rs` 同一種做法）：兩個版本（最新的 v2.33.0 與 v2.30.0），
+/// 用一把用完即丟的發行金鑰簽（`TELEPY_RELEASE_KEYS` 只信它），archive 裡的 telepy 是一行會報版本的 sh。不用 lab。
+/// `telepy update` against a fake release server (the way `tests/update.rs` does it): two releases (v2.33.0, the
+/// latest, and v2.30.0), signed with a throwaway release key (`TELEPY_RELEASE_KEYS` trusts only it), the telepy in
+/// each archive a one-line sh that reports its version. No lab needed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sample_outputs_of_update() {
+    use telepy_cli::update::{archive_name, sha256_hex, target};
+    let Some(target) = target() else { return };
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tmp.path();
+    let key = dir.join("release-key");
+    let made = std::process::Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "release", "-f"]).arg(&key).status();
+    if !made.is_ok_and(|s| s.success()) {
+        eprintln!("skipping: no ssh-keygen to sign the fake release with");
+        return;
+    }
+    let public = std::fs::read_to_string(key.with_extension("pub")).unwrap().trim().to_string();
+    let name = archive_name(target);
+    let mut files: std::collections::HashMap<String, Vec<u8>> = std::collections::HashMap::new();
+    for (tag, version) in [("v2.33.0", "2.33.0"), ("v2.30.0", "2.30.0")] {
+        // 跟真的差不多大（幾 MB）：「下載了多少」那一行才是同一種單位。/ About as large as the real one (a few MB), so the download line uses the same unit.
+        let archive = release_archive(&format!("#!/bin/sh\necho 'telepy {version}'\n"), 4 * 1024 * 1024);
+        let sums = format!("{}  {name}\n", sha256_hex(&archive));
+        let f = dir.join(format!("SHA256SUMS-{version}"));
+        std::fs::write(&f, &sums).unwrap();
+        let signed = std::process::Command::new("ssh-keygen").args(["-Y", "sign", "-f"]).arg(&key).args(["-n", "telepy-release"]).arg(&f).status().unwrap();
+        assert!(signed.success());
+        files.insert(format!("/releases/download/{tag}/{name}"), archive);
+        files.insert(format!("/releases/download/{tag}/SHA256SUMS"), sums.into_bytes());
+        files.insert(format!("/releases/download/{tag}/SHA256SUMS.sig"), std::fs::read(format!("{}.sig", f.display())).unwrap());
+    }
+    let base = serve_releases(files, "v2.33.0").await;
+    let home = dir.join("home");
+    let bin = home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let envs = [("TELEPY_RELEASES_URL", base.as_str()), ("TELEPY_RELEASE_KEYS", public.as_str())];
+    let mut out = BTreeMap::new();
+    for (id, args) in [("update1", vec!["update", "--check"]), ("update2", vec!["update"]), ("updateTo", vec!["update", "--to", "v2.30.0"])] {
+        // 每次一個新的複本（`update` 會把它換掉）。/ A fresh copy each time (`update` replaces it).
+        let exe = bin.join("telepy");
+        let _ = std::fs::remove_file(&exe);
+        std::fs::copy(telepy_bin(), &exe).unwrap();
+        let o = command_of(exe.to_str().unwrap(), &home, &args, &envs).output().await.expect("run telepy");
+        out.insert(id.to_string(), json!({"args": args, "code": o.status.code(), "output": String::from_utf8_lossy(&o.stdout)}));
+    }
+    let mut names = vec![(base.clone(), "https://github.com/NatLee/telepy/releases".to_string())];
+    for d in variants(&home) {
+        names.push((d, "~".to_string()));
+    }
+    names.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
+    if let Ok(target) = std::env::var("TELEPY_SAMPLES_OUT") {
+        std::fs::write(format!("{target}.update.json"), serde_json::to_string_pretty(&out).unwrap()).unwrap();
+    }
+    check(3, &out, &Names(names));
+}
+
+/// 一個發行版的 archive：`telepy`（給的內容）與一個不會被壓小的填充檔。/ A release archive: `telepy` (the given script) and a filler that won't compress.
+fn release_archive(script: &str, filler: usize) -> Vec<u8> {
+    let mut noise = Vec::with_capacity(filler);
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    while noise.len() < filler {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        noise.extend_from_slice(&x.to_le_bytes());
+    }
+    let mut out = Vec::new();
+    {
+        let gz = flate2::write::GzEncoder::new(&mut out, flate2::Compression::default());
+        let mut b = tar::Builder::new(gz);
+        for (name, data, mode) in [("telepy", script.as_bytes(), 0o755), ("LICENSE", &noise[..], 0o644)] {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(data.len() as u64);
+            h.set_mode(mode);
+            h.set_cksum();
+            b.append_data(&mut h, name, data).unwrap();
+        }
+        b.into_inner().unwrap().finish().unwrap();
+    }
+    out
+}
+
+/// 只會發這些檔的發行版伺服器；`/releases/latest` 跟 GitHub 一樣轉到最新的 tag。回 base（`…/releases`）。
+/// A release server for these files; `/releases/latest` redirects to the latest tag as GitHub does. Returns the base (`…/releases`).
+async fn serve_releases(files: std::collections::HashMap<String, Vec<u8>>, latest: &'static str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let files = std::sync::Arc::new(files);
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            let files = files.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let reply = if path == "/releases/latest" {
+                    format!("HTTP/1.1 302 Found\r\nlocation: /releases/tag/{latest}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").into_bytes()
+                } else if let Some(body) = files.get(&path) {
+                    let mut r = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).into_bytes();
+                    r.extend_from_slice(body);
+                    r
+                } else {
+                    b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".to_vec()
+                };
+                let _ = s.write_all(&reply).await;
+            });
+        }
+    });
+    format!("http://127.0.0.1:{port}/releases")
 }
