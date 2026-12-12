@@ -6,7 +6,8 @@
 //!
 //! 名稱：指定網域底下的名字由這裡自己回一個假位址（198.18.128.0/17），連到假位址的連線用**名稱**交給 SOCKS5，
 //! 由裝置的 sshd 照裝置自己的方式解析——裝置上不跑任何東西；給了 `--dns-server` 就改問那台 DNS（走 TCP）。
-//! 問任何 DNS 伺服器的 UDP 查詢都改走 TCP 經裝置送過去。ping 與其他 UDP 不轉（SSH 只帶 TCP），回 ICMP
+//! 問任何 DNS 伺服器的 UDP 查詢都改走 TCP 經裝置送過去；經裝置問不到的那一台，照 `vpn::dns_way` 留在這台電腦自己的
+//! 網路上，或改由裝置找名稱。ping 與其他 UDP 不轉（SSH 只帶 TCP），回 ICMP
 //! 「禁止」讓程式馬上知道。SSH 斷了由 `lib.rs` 重連；這裡在斷線期間只是連不出去，不會收工。
 //!
 //! `telepy vpn`'s engine (needs root, an administrator on Windows: a TUN device and routes). TCP connections reaching the TUN device are terminated
@@ -20,7 +21,8 @@
 //! Names: names under the chosen domains get a fake address from here (198.18.128.0/17), and a connection to a fake
 //! address is handed to SOCKS5 **by name**, so the device's sshd resolves it the device's own way — nothing runs on the
 //! device; with `--dns-server` that DNS server is asked instead (over TCP). UDP DNS queries to any server are carried as
-//! TCP through the device. Ping and other UDP are not carried (SSH carries TCP only); an ICMP "prohibited" tells the
+//! TCP through the device; a server that can't be asked that way keeps this computer's own path or has the device find
+//! the names instead (`vpn::dns_way`). Ping and other UDP are not carried (SSH carries TCP only); an ICMP "prohibited" tells the
 //! program at once. When SSH drops, `lib.rs` reconnects it; meanwhile connections simply fail here, the engine goes on.
 
 use std::collections::{HashMap, HashSet};
@@ -162,6 +164,26 @@ impl Bypass {
             }
         }
         self.record();
+    }
+
+    /// 一個位址留在原本的路上（這台電腦自己網路上、裝置連不到的 DNS 伺服器）。回 true = 路由在了。
+    /// One address keeps its original path (a DNS server of this computer's own network that the device can't reach). True = the route is in place.
+    fn keep_ip(&mut self, ip: Ipv4Addr) -> bool {
+        if self.done {
+            return false;
+        }
+        if self.added.contains(&ip) {
+            return true;
+        }
+        if self.callers.remove(&ip).is_none() {
+            if let Err(e) = run_cmd(&vpn::bypass_add(os(), &self.via, ip)) {
+                say!("  could not keep {ip} outside the VPN: {e:#}");
+                return false;
+            }
+        }
+        self.added.push(ip);
+        self.record();
+        true
     }
 
     /// 現在有哪些例外路由，記進記錄檔（引擎被硬砍時下一次照著收回）。/ Write the exceptions now in place to the record (undone by the next start when the engine is killed).
@@ -315,6 +337,19 @@ fn out_of_files(e: &std::io::Error) -> bool {
     let codes = [10024, 10055];
     e.raw_os_error().is_some_and(|c| codes.contains(&c))
 }
+/// 經裝置連一台 DNS 伺服器最多等多久（一般連線是 20 秒；解析程式自己幾秒就放棄了）。
+/// How long a DNS server may take to accept the device's connection (20 s for ordinary connections; resolvers give up within seconds).
+const DNS_CONNECT: Duration = Duration::from_secs(6);
+/// 連上之後整個問答最多多久。/ How long the whole exchange may take once connected.
+const DNS_ANSWER: Duration = Duration::from_secs(10);
+/// 名稱改由裝置找之後，多久再試一次那台 DNS 伺服器。/ How long until a DNS server is tried again once names went to the device.
+const DNS_RETRY: Duration = Duration::from_secs(300);
+
+/// `DNS_RETRY`，或 `TELEPY_VPN_DNS_RETRY`（秒；給實驗室用，五分鐘太久）。/ `DNS_RETRY`, or `TELEPY_VPN_DNS_RETRY` (seconds; for the lab, where five minutes is too long).
+fn dns_retry() -> Duration {
+    std::env::var("TELEPY_VPN_DNS_RETRY").ok().and_then(|v| v.parse().ok()).map_or(DNS_RETRY, Duration::from_secs)
+}
+
 /// 同一句說明多久內不重複。/ How long the same note stays quiet.
 const NOTE_EVERY: Duration = Duration::from_secs(60);
 
@@ -475,6 +510,10 @@ fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (usize, vpn:
             started: Instant::now(),
             max,
             ceiling,
+            nets: o.nets.clone(),
+            fake_routed: everything || !dns.domains.is_empty(),
+            bypass: bypass.clone(),
+            dns_by_device: Mutex::new(HashMap::new()),
         });
         tokio::spawn(run_agent(ctx.clone()));
         let (caller_tx, caller_rx) = std::sync::mpsc::channel::<(Ipv4Addr, u16)>();
@@ -937,6 +976,15 @@ struct Ctx {
     max: usize,
     /// 那個上限是誰定的（滿了的時候要說）。/ What sets that limit (said when the VPN is full).
     ceiling: vpn::Ceiling,
+    /// 使用者要導的網段（`--all` = 一個 /0）。/ The networks asked for (`--all` = one /0).
+    nets: Vec<Net>,
+    /// 假位址有沒有導進來（`--all` 或給了網域）。/ Whether the fake addresses are routed in (`--all`, or domains were given).
+    fake_routed: bool,
+    /// 例外路由（沒有預設路由可留時是 None）。/ The exceptions (None when there is no default route to keep anything on).
+    bypass: Option<Arc<Mutex<Bypass>>>,
+    /// 經裝置問不到、名稱改由裝置找的 DNS 伺服器：什麼時候開始的、是不是正在背景重試。
+    /// DNS servers that could not be asked through the device, whose names the device finds instead: since when, and whether a retry is running.
+    dns_by_device: Mutex<HashMap<Ipv4Addr, (Instant, bool)>>,
 }
 
 enum Fail {
@@ -974,7 +1022,36 @@ impl Ctx {
 
     /// 假位址背後的名稱。/ The name behind a fake address.
     fn name_of(&self, ip: Ipv4Addr) -> Option<String> {
-        self.fake.lock().ok()?.name_of(ip).map(str::to_string)
+        let mut fake = self.fake.lock().ok()?;
+        // 連過 = 用到：位址發完時，收回的是最久沒用到的。/ Connected to = used: when the addresses run out, the one unused the longest goes.
+        fake.touch(ip);
+        fake.name_of(ip).map(str::to_string)
+    }
+
+    /// 一台 DNS 伺服器經裝置問不到：照 [`vpn::dns_way`] 決定怎麼辦、做掉、說一句。回傳決定（None = 跟那台伺服器無關）。
+    /// A DNS server could not be asked through the device: decide with [`vpn::dns_way`], do it, say one line. Returns
+    /// the decision (None = nothing to do with that server).
+    async fn dns_failed(&self, server: Ipv4Addr, fail: &vpn::DnsFail) -> Option<vpn::DnsWay> {
+        let named = self.nets.iter().any(|n| n.prefix > 0 && n.contains(server));
+        let device_names = self.sshd_names && self.fake_routed;
+        let mut way = vpn::dns_way(server, fail, named, self.bypass.is_some(), device_names)?;
+        if way == vpn::DnsWay::Own {
+            // 加路由是跑指令（會卡住）：不在這條工作上做。/ Adding the route runs a command (blocking): not on this task.
+            let kept = match self.bypass.clone() {
+                Some(b) => tokio::task::spawn_blocking(move || b.lock().is_ok_and(|mut b| b.keep_ip(server))).await.unwrap_or(false),
+                None => false,
+            };
+            if !kept {
+                way = vpn::dns_way(server, fail, named, false, device_names)?;
+            }
+        }
+        if way == vpn::DnsWay::ByDevice {
+            if let Ok(mut by_device) = self.dns_by_device.lock() {
+                by_device.insert(server, (Instant::now(), false));
+            }
+        }
+        self.note(format!("dns {server}"), vpn::dns_note(server, fail, way, !self.sshd_names));
+        Some(way)
     }
 
     /// 這個位址真正要去哪：一般位址就是它；假位址 = 它的名稱，有 carrier 時請裝置查成位址。
@@ -1453,6 +1530,11 @@ async fn udp_out(ctx: Arc<Ctx>, d: Datagram) {
 
 /// 經本機的 SOCKS5（`ssh -D`）連到目的地。/ Connect through the local SOCKS5 (`ssh -D`).
 async fn socks_connect(ctx: &Ctx, request: &[u8]) -> std::result::Result<TcpStream, Fail> {
+    socks_connect_within(ctx, request, Duration::from_secs(20)).await
+}
+
+/// 同上；`device_wait` = 裝置最多花多久把連線接通。/ The same; `device_wait` = how long the device may take to get through.
+async fn socks_connect_within(ctx: &Ctx, request: &[u8], device_wait: Duration) -> std::result::Result<TcpStream, Fail> {
     let refused = |why: &str| Fail::Refused(why.to_string());
     let mut s = match tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(ctx.socks)).await {
         Ok(Ok(s)) => {
@@ -1483,8 +1565,8 @@ async fn socks_connect(ctx: &Ctx, request: &[u8]) -> std::result::Result<TcpStre
     }
     s.write_all(request).await.map_err(|_| Fail::Down)?;
     let mut head = [0u8; 4];
-    match tokio::time::timeout(Duration::from_secs(20), s.read_exact(&mut head)).await {
-        Err(_) => return Err(refused("the device didn't get through within 20 seconds")),
+    match tokio::time::timeout(device_wait, s.read_exact(&mut head)).await {
+        Err(_) => return Err(refused(&format!("the device didn't get through within {} seconds", device_wait.as_secs()))),
         // ssh -D 在裝置開不出連線時直接關掉（不回 SOCKS 錯誤）。/ ssh -D just closes when the device couldn't open it.
         Ok(Err(_)) => return Err(refused("the device couldn't connect (refused, unreachable, or no such name there)")),
         Ok(Ok(_)) => {}
@@ -1495,13 +1577,22 @@ async fn socks_connect(ctx: &Ctx, request: &[u8]) -> std::result::Result<TcpStre
     Ok(s)
 }
 
-/// 一個 DNS 查詢經 SOCKS 用 TCP 問那台 DNS 伺服器。/ One DNS query asked of a server over TCP through SOCKS.
-async fn dns_over_tcp(ctx: &Ctx, server: Ipv4Addr, query: &[u8]) -> Option<Vec<u8>> {
-    let mut s = socks_connect(ctx, &vpn::socks5_connect(server, 53)).await.ok()?;
+/// 一個 DNS 查詢經 SOCKS 用 TCP 問那台 DNS 伺服器。問不到時說是哪一種（`vpn::DnsFail`）。
+/// One DNS query asked of a server over TCP through SOCKS. A failure says which kind (`vpn::DnsFail`).
+async fn dns_over_tcp(ctx: &Ctx, server: Ipv4Addr, query: &[u8]) -> std::result::Result<Vec<u8>, vpn::DnsFail> {
+    let mut s = match socks_connect_within(ctx, &vpn::socks5_connect(server, 53), DNS_CONNECT).await {
+        Ok(s) => s,
+        Err(Fail::Refused(why)) => return Err(vpn::DnsFail::Unreachable(why)),
+        Err(Fail::Busy(why)) => {
+            ctx.note("busy".to_string(), why.to_string());
+            return Err(vpn::DnsFail::NotItsFault);
+        }
+        Err(Fail::Down) => return Err(vpn::DnsFail::NotItsFault),
+    };
     // 整個問答一個期限：以前只有長度那兩個位元組有，伺服器送了長度就不動的話，這條連線會一直留著。
     // One limit for the whole exchange: only the two length bytes had one, so a server that sent a length and then
     // nothing kept this connection for good.
-    tokio::time::timeout(Duration::from_secs(10), async {
+    let answer = tokio::time::timeout(DNS_ANSWER, async {
         s.write_all(&vpn::dns_tcp_frame(query)).await.ok()?;
         let mut len = [0u8; 2];
         s.read_exact(&mut len).await.ok()?;
@@ -1509,8 +1600,56 @@ async fn dns_over_tcp(ctx: &Ctx, server: Ipv4Addr, query: &[u8]) -> Option<Vec<u
         s.read_exact(&mut answer).await.ok()?;
         Some(answer)
     })
-    .await
-    .ok()?
+    .await;
+    match answer {
+        Ok(Some(answer)) => Ok(answer),
+        _ => Err(vpn::DnsFail::Silent),
+    }
+}
+
+/// 問某台 DNS 伺服器的一個查詢，連同問不到時的處理：已經知道它經裝置問不到的，名稱直接由裝置找（隔 `DNS_RETRY`
+/// 在背景再試那台伺服器一次，通了就改回去）；這次才問不到的，照 `Ctx::dns_failed` 決定。回傳要回給程式的答案。
+/// One query for a DNS server, with what happens when it can't be asked: for a server already known not to answer
+/// through the device, the device finds the name at once (and every `DNS_RETRY` that server is tried again in the
+/// background, going back to it when it answers); a failure now is decided by `Ctx::dns_failed`. Returns the answer
+/// for the program.
+async fn dns_ask(ctx: &Arc<Ctx>, server: Ipv4Addr, query: &[u8]) -> Option<Vec<u8>> {
+    let by_device = |ctx: &Ctx| ctx.fake.lock().ok().and_then(|mut f| vpn::answer_any(query, &mut f));
+    // Some(要不要現在重試) = 這台的名稱由裝置找。/ Some(whether to retry now) = the device finds this server's names.
+    let known = ctx.dns_by_device.lock().ok().and_then(|mut m| {
+        let (since, retrying) = m.get_mut(&server)?;
+        let due = !*retrying && since.elapsed() >= dns_retry();
+        *retrying |= due;
+        Some(due)
+    });
+    match known {
+        Some(due) => {
+            if due {
+                let (ctx, query) = (ctx.clone(), query.to_vec());
+                tokio::spawn(async move {
+                    let back = dns_over_tcp(&ctx, server, &query).await.is_ok();
+                    if let Ok(mut m) = ctx.dns_by_device.lock() {
+                        if back {
+                            m.remove(&server);
+                        } else {
+                            m.insert(server, (Instant::now(), false));
+                        }
+                    }
+                    if back {
+                        ctx.note(format!("dns back {server}"), format!("DNS server {server} answers through the device again; lookups go to it."));
+                    }
+                });
+            }
+            by_device(ctx)
+        }
+        None => match dns_over_tcp(ctx, server, query).await {
+            Ok(answer) => Some(answer),
+            Err(fail) => match ctx.dns_failed(server, &fail).await {
+                Some(vpn::DnsWay::ByDevice) => by_device(ctx),
+                _ => None,
+            },
+        },
+    }
 }
 
 /// 送到 198.18.0.2:53 的查詢：網域底下的名稱給假位址（或問 `--dns-server`），其他的拒絕。
@@ -1524,7 +1663,16 @@ async fn answer_here(ctx: Arc<Ctx>, mut udp: ipstack::IpStackUdpStream) {
         let query = q[..n].to_vec();
         let ours = vpn::parse_query(&query).is_some_and(|parsed| vpn::in_domains(&parsed.name, &ctx.domains));
         let answer = match ctx.dns_server {
-            Some(server) if ours => dns_over_tcp(&ctx, server, &query).await,
+            // 使用者自己指定的那台：問不到就說原因，不改由裝置找（指定它就是要它的答案）。
+            // The server the user chose: a failure is said, and the device is not asked instead (its answers were the point).
+            Some(server) if ours => match dns_over_tcp(&ctx, server, &query).await {
+                Ok(answer) => Some(answer),
+                Err(vpn::DnsFail::NotItsFault) => None,
+                Err(fail) => {
+                    ctx.note(format!("dns {server}"), vpn::dns_note(server, &fail, vpn::DnsWay::Nothing, !ctx.sshd_names));
+                    None
+                }
+            },
             _ => ctx.fake.lock().ok().and_then(|mut f| vpn::answer_query(&query, &ctx.domains, &mut f)),
         };
         if let Some(a) = answer {
@@ -1544,13 +1692,11 @@ async fn dns_relay(ctx: Arc<Ctx>, mut udp: ipstack::IpStackUdpStream, server: Ip
         if n == 0 {
             break;
         }
-        match dns_over_tcp(&ctx, server, &q[..n]).await {
-            Some(a) => {
-                if udp.write_all(&a).await.is_err() {
-                    break;
-                }
+        let Some(query) = q.get(..n) else { break };
+        if let Some(a) = dns_ask(&ctx, server, query).await {
+            if udp.write_all(&a).await.is_err() {
+                break;
             }
-            None => ctx.note(format!("dns {server}"), format!("DNS server {server} didn't answer over TCP through the device.")),
         }
     }
     let _ = udp.shutdown().await;
