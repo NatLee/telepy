@@ -25,7 +25,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -261,8 +261,60 @@ fn read_sockets() -> Option<vpn::Sockets> {
 /// How long a quiet TCP connection is kept: practically for good, like a normal network (the stack's default of 60 s cut
 /// an idle SSH session after a minute).
 const IDLE: Duration = Duration::from_secs(7 * 24 * 3600);
+/// 一頭已經講完（程式關了送出的那一半，或伺服器先關了）之後，另一頭最多能安靜多久；超過就整條收掉。沒有這條，
+/// 「程式關了、伺服器卻一直不關」的連線會永遠留著，各佔引擎與 ssh 一個檔案代號。120 秒是 Linux 連線追蹤對同一種
+/// 狀態的預設（`nf_conntrack_tcp_timeout_fin_wait`），也就是任何 Linux NAT 路由器後面本來就有的規則。兩頭都開著的
+/// 連線不受影響（那是 `IDLE`）。
+/// Once one side has finished (the program closed its sending half, or the server closed first), how long the other
+/// may stay silent before the whole connection goes. Without it a connection the program closed but the server never
+/// does stays for good, holding a file descriptor in the engine and one in ssh. 120 s is Linux connection tracking's
+/// default for the same state (`nf_conntrack_tcp_timeout_fin_wait`) — the rule behind any Linux NAT router already.
+/// Connections open both ways are not affected (that is `IDLE`).
+const HALF_CLOSED: Duration = Duration::from_secs(120);
 /// 連上了但堆疊還沒接的連線最多留多久。/ How long a connected upstream waits for the stack to accept.
 const READY_FOR: Duration = Duration::from_secs(30);
+
+/// 把「這個程序能開幾個檔案」調到系統允許的上限（macOS 的預設只有 256，Linux 1024；每條 VPN 連線要一個），回傳
+/// 調完的值。`telepy vpn` 在啟動 ssh 之前也叫一次：ssh 繼承這個值，而每條轉送的連線在它那裡也是一個。
+/// Raise how many files this process may open to what the system allows (macOS starts at 256, Linux at 1024; every
+/// VPN connection needs one) and return the value in force. `telepy vpn` also calls it before starting ssh, which
+/// inherits it: every forwarded connection is one file there too.
+#[cfg(unix)]
+pub fn raise_open_files() -> Option<u64> {
+    // macOS：硬上限是「無限」時，軟上限最多只能設到 OPEN_MAX（10240）。/ macOS: with an unlimited hard limit the soft one may go to OPEN_MAX (10240) at most.
+    let most: u64 = if cfg!(target_os = "macos") { 10240 } else { 65536 };
+    let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: getrlimit / setrlimit 只讀寫這個區域變數。/ They only read and write this local.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+        return None;
+    }
+    #[allow(clippy::unnecessary_cast)]
+    let (cur, max) = (lim.rlim_cur as u64, lim.rlim_max as u64);
+    let want = most.min(max);
+    if cur < want {
+        let raised = libc::rlimit { rlim_cur: want as libc::rlim_t, rlim_max: lim.rlim_max };
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
+            return Some(want);
+        }
+    }
+    Some(cur)
+}
+
+/// Windows 沒有這個上限可調（那裡的上限在 ssh 自己身上，見 `vpn::WINDOWS_SSH_HOLDS`）。/ Nothing to raise on Windows (the limit there is ssh's own, see `vpn::WINDOWS_SSH_HOLDS`).
+#[cfg(not(unix))]
+pub fn raise_open_files() -> Option<u64> {
+    None
+}
+
+/// 這個錯誤是不是「開不出更多檔案 / socket 了」。/ Whether this error means no more files / sockets can be opened.
+fn out_of_files(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    let codes = [libc::EMFILE, libc::ENFILE];
+    // WSAEMFILE、WSAENOBUFS。
+    #[cfg(not(unix))]
+    let codes = [10024, 10055];
+    e.raw_os_error().is_some_and(|c| codes.contains(&c))
+}
 /// 同一句說明多久內不重複。/ How long the same note stays quiet.
 const NOTE_EVERY: Duration = Duration::from_secs(60);
 
@@ -279,15 +331,16 @@ const ADAPTER_GUID: u128 = 0x7e1e_9a00_5c1d_4b7e_9f3a_7465_6c65_7079;
 /// 開網卡、加路由、設 DNS，轉到 Ctrl-C / SIGTERM / SIGHUP / 啟動它的 telepy 不在為止，最後把 DNS 設定收回。
 /// Bring the device up, route, set DNS, relay until Ctrl-C / SIGTERM / SIGHUP / the starting telepy is gone, then undo DNS.
 pub fn run(o: Options) -> Result<()> {
+    let max = vpn::max_connections(os(), raise_open_files());
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-    let result = run_on(&rt, o);
+    let result = run_on(&rt, o, max);
     // 設定都收回了：剩下的工作最多再等 2 秒，不讓哪一個卡住的把程序留著（直接丟掉 `rt` 會一直等）。
     // Everything is undone by now: leftover tasks get 2 s more, so a stuck one can't keep the process (dropping `rt` waits for good).
     rt.shutdown_timeout(Duration::from_secs(2));
     result
 }
 
-fn run_on(rt: &tokio::runtime::Runtime, o: Options) -> Result<()> {
+fn run_on(rt: &tokio::runtime::Runtime, o: Options, max: usize) -> Result<()> {
     rt.block_on(async move {
         // Windows：不給對端位址——tun-rs 在那裡會把它當成「預設閘道」加一條 0.0.0.0/0，只導一個網段的 VPN 也會搶走全部流量。
         // 198.18.0.2 本來就在這張網卡的 /30 裡，直接到得了。
@@ -415,6 +468,8 @@ fn run_on(rt: &tokio::runtime::Runtime, o: Options) -> Result<()> {
             said: Mutex::new(HashMap::new()),
             agent: Agent::new(o.agent.clone()),
             sshd_names: o.sshd_names,
+            started: Instant::now(),
+            max,
         });
         tokio::spawn(run_agent(ctx.clone()));
         let (caller_tx, caller_rx) = std::sync::mpsc::channel::<(Ipv4Addr, u16)>();
@@ -426,7 +481,8 @@ fn run_on(rt: &tokio::runtime::Runtime, o: Options) -> Result<()> {
                 // 剛報過的人（路由加好之前同一條連線還會再掉進來幾個封包）。/ Callers just reported (a few more packets arrive before the route is in).
                 let mut reported: HashMap<Ipv4Addr, Instant> = HashMap::new();
                 while let Ok(n) = dev.recv(&mut buf).await {
-                    let p = buf[..n].to_vec();
+                    let mut p = buf[..n].to_vec();
+                    vpn::plain_zero_checksums(&mut p);
                     if block_v6 && p.first().is_some_and(|b| b >> 4 == 6) {
                         if let Some(reply) = vpn::reject_v6(&p) {
                             let _ = ctx.to_dev.send(reply);
@@ -440,7 +496,7 @@ fn run_on(rt: &tokio::runtime::Runtime, o: Options) -> Result<()> {
                         let from_listener = (seg.syn && seg.ack) || (!seg.syn && listening.read().is_ok_and(|l| l.contains(&seg.src.port())));
                         if from_listener {
                             let key = (seg.src, seg.dst);
-                            let known = ctx.conns.lock().is_ok_and(|c| c.live.contains(&key) || c.ready.contains_key(&key) || c.pending.contains(&key));
+                            let known = ctx.conns.lock().is_ok_and(|c| c.live.contains_key(&key) || c.ready.contains_key(&key) || c.pending.contains(&key));
                             let ports = listening.read().map(|l| l.clone()).unwrap_or_default();
                             if let Some(ip) = vpn::answers_a_caller(&seg, known, &ports) {
                                 let now = Instant::now();
@@ -604,8 +660,8 @@ fn run_on(rt: &tokio::runtime::Runtime, o: Options) -> Result<()> {
                 s = stack.accept() => match s {
                     Ok(IpStackStream::Tcp(tcp)) => {
                         let (SocketAddr::V4(src), SocketAddr::V4(dst)) = (tcp.local_addr(), tcp.peer_addr()) else { continue };
-                        let up = ctx.accepted((src, dst));
-                        relays.spawn(relay(ctx.clone(), tcp, (src, dst), up));
+                        let (up, live) = ctx.accepted((src, dst));
+                        relays.spawn(relay(ctx.clone(), tcp, (src, dst), up, live));
                     }
                     Ok(IpStackStream::Udp(udp)) => {
                         let SocketAddr::V4(to) = udp.peer_addr() else { continue };
@@ -823,12 +879,31 @@ fn run_cmd_settled(cmd: &[String]) -> Result<()> {
 /// (程式那頭, 目的地)。/ (the program's end, the destination).
 type Key = (SocketAddrV4, SocketAddrV4);
 
+/// 一條正在轉的連線，引擎其他地方看得到的部分。/ What the rest of the engine sees of a connection being relayed.
+#[derive(Default)]
+struct Live {
+    /// 最後一次有資料經過（引擎啟動後的毫秒數）。/ When data last passed (milliseconds since the engine started).
+    seen: AtomicU64,
+    /// 有一頭已經講完了（讀到它的結尾）。/ One side has finished (its end was read).
+    closing: AtomicBool,
+    /// 剛有一頭講完：叫 `relay` 開始算安靜的期限。/ A side just finished: tells `relay` to start the quiet deadline.
+    ending: tokio::sync::Notify,
+    /// 滿了、要它讓位。/ The VPN is full and this one has to make room.
+    cut: tokio::sync::Notify,
+}
+
 /// 連線在哪一步：連線中、連上了等堆疊接、已經在轉。/ Where connections stand: connecting, connected waiting, relaying.
 #[derive(Default)]
 struct Conns {
     pending: HashSet<Key>,
     ready: HashMap<Key, (TcpStream, Instant)>,
-    live: HashSet<Key>,
+    live: HashMap<Key, Arc<Live>>,
+}
+
+impl Conns {
+    fn held(&self) -> usize {
+        self.pending.len() + self.ready.len() + self.live.len()
+    }
 }
 
 /// 轉連線時共用的東西。/ What the relays share.
@@ -845,12 +920,18 @@ struct Ctx {
     said: Mutex<HashMap<String, Instant>>,
     agent: Agent,
     sshd_names: bool,
+    /// `Live.seen` 從這裡算起。/ `Live.seen` counts from here.
+    started: Instant,
+    /// 同時最多帶幾條連線（`vpn::max_connections`）。/ How many connections are carried at once (`vpn::max_connections`).
+    max: usize,
 }
 
 enum Fail {
     /// SSH 那頭不在（重連中）：不回 RST，程式會自己重送 SYN。/ The SSH side is away (reconnecting): no RST, the program resends its SYN.
     Down,
     Refused(String),
+    /// 是這台電腦這一頭帶不動了（ssh 帶滿、開不出 socket），跟目的地無關。/ This computer's own side can't take more (ssh is full, no socket to be had); nothing to do with the destination.
+    Busy(&'static str),
 }
 
 impl Ctx {
@@ -916,16 +997,27 @@ impl Ctx {
     }
 
     /// 堆疊接下一條連線：拿走先連好的那頭。/ The stack accepted a connection: take the upstream connected for it.
-    fn accepted(&self, key: Key) -> Option<TcpStream> {
-        let mut c = self.conns.lock().ok()?;
-        c.live.insert(key);
-        c.ready.remove(&key).map(|(s, _)| s)
+    fn accepted(&self, key: Key) -> (Option<TcpStream>, Arc<Live>) {
+        let live = Arc::new(Live::default());
+        live.seen.store(self.now_ms(), Ordering::Relaxed);
+        let Ok(mut c) = self.conns.lock() else { return (None, live) };
+        c.live.insert(key, live.clone());
+        (c.ready.remove(&key).map(|(s, _)| s), live)
     }
 
-    fn finished(&self, key: Key) {
+    /// 這條轉完了。只拿掉它自己那一筆：被要求讓位的那條已經不在表裡，同一組位址可能已經是下一條連線的了。
+    /// This relay is over. Only its own entry goes: one that was asked to make room is no longer listed, and the same
+    /// addresses may already belong to the next connection.
+    fn finished(&self, key: Key, live: &Arc<Live>) {
         if let Ok(mut c) = self.conns.lock() {
-            c.live.remove(&key);
+            if c.live.get(&key).is_some_and(|l| Arc::ptr_eq(l, live)) {
+                c.live.remove(&key);
+            }
         }
+    }
+
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 }
 
@@ -934,22 +1026,43 @@ impl Ctx {
 /// dropped; a new one starts connecting.
 async fn on_syn(ctx: &Arc<Ctx>, syn: Syn, packet: Vec<u8>) {
     let key = (syn.src, syn.dst);
+    // 新的 = Some(有沒有位子)；None = 已經連上的重送。/ A new one = Some(whether there is room); None = a resend for one already connected.
     let start = {
         let Ok(mut c) = ctx.conns.lock() else { return };
-        if c.live.contains(&key) || c.ready.contains_key(&key) {
-            false
+        if c.live.contains_key(&key) || c.ready.contains_key(&key) {
+            None
         } else if c.pending.contains(&key) {
             return;
         } else {
             let now = Instant::now();
             c.ready.retain(|_, (_, at)| now.duration_since(*at) < READY_FOR);
-            c.pending.insert(key);
-            true
+            // 滿了：先請一條「一頭已經講完」的讓位；沒有就拒絕這條新的（兩頭都開著的不動）。
+            // Full: a connection with one side finished makes room first; with none, this new one is refused (ones open both ways are never touched).
+            let mut room = c.held() < ctx.max;
+            if !room {
+                let ending = vpn::quietest_closing(c.live.iter().map(|(k, l)| (*k, l.closing.load(Ordering::Relaxed), l.seen.load(Ordering::Relaxed))));
+                if let Some(gone) = ending.and_then(|k| c.live.remove(&k)) {
+                    gone.cut.notify_one();
+                    room = true;
+                }
+            }
+            if room {
+                c.pending.insert(key);
+            }
+            Some(room)
         }
     };
-    if !start {
-        let _ = ctx.to_stack.send(packet).await;
-        return;
+    match start {
+        None => {
+            let _ = ctx.to_stack.send(packet).await;
+            return;
+        }
+        Some(false) => {
+            let _ = ctx.to_dev.send(vpn::rst_for(&syn));
+            ctx.note("full".to_string(), vpn::full_note(os(), ctx.max));
+            return;
+        }
+        Some(true) => {}
     }
     let ctx = ctx.clone();
     tokio::spawn(async move {
@@ -957,7 +1070,8 @@ async fn on_syn(ctx: &Arc<Ctx>, syn: Syn, packet: Vec<u8>) {
             Ok((request, what)) => socks_connect(&ctx, &request).await.map_err(|f| (f, what)),
             Err(why) => Err((Fail::Refused(why), syn.dst.ip().to_string())),
         };
-        // 先在鎖裡記好，鎖放掉之後才送封包。/ Record under the lock, send packets after releasing it.
+        // 先在鎖裡記好，鎖放掉之後才送封包。`None` = 放行；`Some((哪一種, 要說的話))` = 回 RST 並說明。
+        // Record under the lock, send packets after releasing it. `None` = let it through; `Some((which kind, the line))` = an RST and that note.
         let refused = {
             let Ok(mut c) = ctx.conns.lock() else { return };
             c.pending.remove(&key);
@@ -967,25 +1081,76 @@ async fn on_syn(ctx: &Arc<Ctx>, syn: Syn, packet: Vec<u8>) {
                     None
                 }
                 Err((Fail::Down, _)) => return,
-                Err((Fail::Refused(why), what)) => Some((why, what)),
+                Err((Fail::Refused(why), what)) => {
+                    let port = syn.dst.port();
+                    Some((format!("refused {what}:{port}"), format!("{what}:{port}: {why}")))
+                }
+                // 跟目的地無關：一分鐘一句，不是每個目的地各一句。/ Not about the destination: one line a minute, not one per destination.
+                Err((Fail::Busy(why), _)) => Some(("busy".to_string(), why.to_string())),
             }
         };
         match refused {
             None => {
                 let _ = ctx.to_stack.send(packet).await;
             }
-            Some((why, what)) => {
+            Some((kind, line)) => {
                 let _ = ctx.to_dev.send(vpn::rst_for(&syn));
-                let port = syn.dst.port();
-                ctx.note(format!("refused {what}:{port}"), format!("{what}:{port}: {why}"));
+                ctx.note(kind, line);
             }
         }
     });
 }
 
+/// 轉完（或被中止）時把這條從表裡拿掉。/ Takes the connection off the list when its relay ends (or is aborted).
+struct Finished(Arc<Ctx>, Key, Arc<Live>);
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        self.0.finished(self.1, &self.2);
+    }
+}
+
+/// 一個方向：讀到多少寫多少，讀到結尾就把結尾也傳過去（關掉寫入那一半）。
+/// One direction: write what was read, and pass the end on too (shut down the writing half).
+async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(from: &mut R, to: &mut W, ctx: &Ctx, live: &Live) -> std::io::Result<()> {
+    let mut buf = vec![0u8; 16 * 1024];
+    loop {
+        let n = from.read(&mut buf).await?;
+        live.seen.store(ctx.now_ms(), Ordering::Relaxed);
+        if n == 0 {
+            break;
+        }
+        to.write_all(&buf[..n]).await?;
+    }
+    // 在把結尾傳過去**之前**就記下「這頭講完了」：傳結尾要等對方確認，對方不見了的話會等很久，期限得已經在算。
+    // Noted **before** the end is passed on: passing it on waits for the other side to confirm, which takes long when
+    // that side is gone, and the deadline has to be running by then.
+    live.closing.store(true, Ordering::Relaxed);
+    live.ending.notify_one();
+    to.shutdown().await
+}
+
 /// 一條 TCP 連線：通常裝置那頭已經連好；沒有的話（不該發生）現在連。
+///
+/// **什麼時候結束**（之前只有「兩個方向都讀到結尾」，而且堆疊在程式關連線時不會叫醒在等的那一頭，所以程式關掉的
+/// 連線要等伺服器先說話才收得掉——每條都佔引擎與 ssh 各一個檔案代號，開久了就是「too many open files」）：
+/// - 兩個方向都講完：正常結束。一頭先講完時，結尾照樣傳給另一頭（半關閉），另一頭還能繼續講。
+/// - 任一方向出錯（被重置）：馬上整條收掉，剩下的也送不到了。
+/// - 一頭講完之後，另一頭安靜超過 `HALF_CLOSED`：收掉。
+/// - VPN 滿了、它被選去讓位（`Live.cut`）。
+///
 /// One TCP connection: the device side is normally connected already; if not (it shouldn't happen) connect now.
-async fn relay(ctx: Arc<Ctx>, mut tcp: ipstack::IpStackTcpStream, key: Key, up: Option<TcpStream>) {
+///
+/// **When it ends** (it used to be only "both directions read their end", and the stack did not wake the waiting
+/// side when the program closed, so a connection the program closed went only once the server spoke first — each
+/// holding a file descriptor in the engine and one in ssh: "too many open files" after a while):
+/// - both directions finished: the normal end. When one finishes first its end is passed on (a half-close) and the
+///   other may go on;
+/// - an error either way (a reset): everything goes at once, nothing more could be delivered;
+/// - one side finished and the other silent for more than `HALF_CLOSED`;
+/// - the VPN is full and this one was picked to make room (`Live.cut`).
+async fn relay(ctx: Arc<Ctx>, tcp: ipstack::IpStackTcpStream, key: Key, up: Option<TcpStream>, live: Arc<Live>) {
+    let _finished = Finished(ctx.clone(), key, live.clone());
     let up = match up {
         Some(up) => Some(up),
         None => match ctx.request(*key.1.ip(), key.1.port()).await {
@@ -993,12 +1158,43 @@ async fn relay(ctx: Arc<Ctx>, mut tcp: ipstack::IpStackTcpStream, key: Key, up: 
             Err(_) => None,
         },
     };
-    if let Some(mut up) = up {
-        let _ = tokio::io::copy_bidirectional(&mut tcp, &mut up).await;
-        let _ = up.shutdown().await;
+    // 沒有裝置那頭：丟掉 `tcp` 就會跟程式說結束。/ No device side: dropping `tcp` tells the program it is over.
+    let Some(up) = up else { return };
+    let (mut from_app, mut to_app) = tokio::io::split(tcp);
+    let (mut from_device, mut to_device) = up.into_split();
+    let out = pump(&mut from_app, &mut to_device, &ctx, &live);
+    let back = pump(&mut from_device, &mut to_app, &ctx, &live);
+    tokio::pin!(out, back);
+    let (mut out_done, mut back_done) = (false, false);
+    while !(out_done && back_done) {
+        let closing = live.closing.load(Ordering::Relaxed);
+        // 一頭講完之後才有期限：從最後一次有資料經過算起。/ A deadline only once one side has finished: counted from when data last passed.
+        let quiet_until = ctx.started + Duration::from_millis(live.seen.load(Ordering::Relaxed)) + HALF_CLOSED;
+        tokio::select! {
+            r = &mut out, if !out_done => {
+                if r.is_err() {
+                    break;
+                }
+                out_done = true;
+            }
+            r = &mut back, if !back_done => {
+                if r.is_err() {
+                    break;
+                }
+                back_done = true;
+            }
+            _ = live.cut.notified() => break,
+            // 回到迴圈開頭，這次帶著期限等。/ Back to the top of the loop, to wait with the deadline this time.
+            _ = live.ending.notified(), if !closing => {}
+            _ = tokio::time::sleep_until(quiet_until.into()), if closing => {
+                if ctx.now_ms().saturating_sub(live.seen.load(Ordering::Relaxed)) >= HALF_CLOSED.as_millis() as u64 {
+                    break;
+                }
+            }
+        }
     }
-    let _ = tcp.shutdown().await;
-    ctx.finished(key);
+    // 兩頭在這裡丟掉：裝置那頭的 socket 關閉（ssh 收掉那條 channel），堆疊跟程式說結束。
+    // Both ends are dropped here: the device side's socket closes (ssh ends that channel) and the stack tells the program it is over.
 }
 
 /// 裝置上 carrier 的 agent（`telepy vpn --carrier`）：ping、UDP、查名稱。沒接上時 `up()` 是 false，一切照沒有它的方式走。
@@ -1244,6 +1440,7 @@ async fn udp_out(ctx: Arc<Ctx>, d: Datagram) {
 
 /// 經本機的 SOCKS5（`ssh -D`）連到目的地。/ Connect through the local SOCKS5 (`ssh -D`).
 async fn socks_connect(ctx: &Ctx, request: &[u8]) -> std::result::Result<TcpStream, Fail> {
+    let refused = |why: &str| Fail::Refused(why.to_string());
     let mut s = match tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(ctx.socks)).await {
         Ok(Ok(s)) => {
             if ctx.down.swap(false, Ordering::Relaxed) {
@@ -1251,6 +1448,9 @@ async fn socks_connect(ctx: &Ctx, request: &[u8]) -> std::result::Result<TcpStre
             }
             s
         }
+        // 不是 SSH 斷了，是這台電腦開不出更多 socket：照實說，不要說「重連中」。
+        // Not SSH being down: this computer can't open another socket. Say that, not "reconnecting".
+        Ok(Err(e)) if out_of_files(&e) => return Err(Fail::Busy("This computer can't open another connection right now (too many open files); new ones are refused until others close.")),
         _ => {
             if !ctx.down.swap(true, Ordering::Relaxed) {
                 say!("  The SSH connection to the device is down; telepy is reconnecting.");
@@ -1258,11 +1458,15 @@ async fn socks_connect(ctx: &Ctx, request: &[u8]) -> std::result::Result<TcpStre
             return Err(Fail::Down);
         }
     };
-    let refused = |why: &str| Fail::Refused(why.to_string());
     s.set_nodelay(true).ok();
     let mut hello = [0u8; 2];
-    if s.write_all(&[5, 1, 0]).await.is_err() || s.read_exact(&mut hello).await.is_err() || hello != [5, 0] {
-        return Err(Fail::Down);
+    // 這一問一答是 ssh 在本機自己回的。等不到 = ssh 沒在接新連線（它帶滿了），不是裝置的問題；以前這裡沒有期限，
+    // 會一直等下去。/ ssh answers this exchange itself, locally. No answer = ssh isn't taking new connections (it
+    // holds all it can), not the device's doing; without a limit this used to wait for good.
+    match tokio::time::timeout(Duration::from_secs(10), async { s.write_all(&[5, 1, 0]).await.is_ok() && s.read_exact(&mut hello).await.is_ok() }).await {
+        Err(_) => return Err(Fail::Busy("ssh on this computer isn't taking new connections (it holds all it can); new ones are refused until others close.")),
+        Ok(ok) if !ok || hello != [5, 0] => return Err(Fail::Down),
+        Ok(_) => {}
     }
     s.write_all(request).await.map_err(|_| Fail::Down)?;
     let mut head = [0u8; 4];
@@ -1281,12 +1485,19 @@ async fn socks_connect(ctx: &Ctx, request: &[u8]) -> std::result::Result<TcpStre
 /// 一個 DNS 查詢經 SOCKS 用 TCP 問那台 DNS 伺服器。/ One DNS query asked of a server over TCP through SOCKS.
 async fn dns_over_tcp(ctx: &Ctx, server: Ipv4Addr, query: &[u8]) -> Option<Vec<u8>> {
     let mut s = socks_connect(ctx, &vpn::socks5_connect(server, 53)).await.ok()?;
-    s.write_all(&vpn::dns_tcp_frame(query)).await.ok()?;
-    let mut len = [0u8; 2];
-    tokio::time::timeout(Duration::from_secs(10), s.read_exact(&mut len)).await.ok()?.ok()?;
-    let mut answer = vec![0u8; usize::from(u16::from_be_bytes(len))];
-    s.read_exact(&mut answer).await.ok()?;
-    Some(answer)
+    // 整個問答一個期限：以前只有長度那兩個位元組有，伺服器送了長度就不動的話，這條連線會一直留著。
+    // One limit for the whole exchange: only the two length bytes had one, so a server that sent a length and then
+    // nothing kept this connection for good.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        s.write_all(&vpn::dns_tcp_frame(query)).await.ok()?;
+        let mut len = [0u8; 2];
+        s.read_exact(&mut len).await.ok()?;
+        let mut answer = vec![0u8; usize::from(u16::from_be_bytes(len))];
+        s.read_exact(&mut answer).await.ok()?;
+        Some(answer)
+    })
+    .await
+    .ok()?
 }
 
 /// 送到 198.18.0.2:53 的查詢：網域底下的名稱給假位址（或問 `--dns-server`），其他的拒絕。

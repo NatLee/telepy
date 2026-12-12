@@ -430,6 +430,33 @@ pub enum Refused {
     Other(u8),
 }
 
+/// 交給堆疊之前，把寫成 `0xFFFF` 的檢查碼改寫成 `0x0000`（IPv4 標頭的與 TCP 的）。兩個都是一補數的「零」，照
+/// RFC 1071 把整段加起來驗都是對的；Linux 用增量方式算檢查碼時就會送出 `0xFFFF`（RFC 1624 講的就是這件事）。
+/// ipstack 1.1 卻是「自己重算一次再比對」，重算只會得到 `0x0000`，於是把這種封包當成壞的丟掉——核心重送的是一模一樣
+/// 的封包，每次都被丟，那條連線就永遠卡在那一段（大約每幾百萬個封包一次：上傳幾百 MB 就遇得到）。只改這一個值，
+/// 所以不必先驗證：對的封包還是對的，壞的還是壞的。
+/// Before a packet goes to the stack, a checksum written as `0xFFFF` is rewritten to `0x0000` (the IPv4 header's and
+/// TCP's). Both are zero in ones' complement and both verify when the whole thing is summed the RFC 1071 way; Linux
+/// sends `0xFFFF` when it computed the checksum incrementally (what RFC 1624 is about). ipstack 1.1 instead computes
+/// the checksum again and compares, which can only give `0x0000`, so it dropped such packets as corrupt — and the
+/// kernel resends the very same packet, dropped every time, so that connection stalled on that segment for good
+/// (about one packet in a few million: a few hundred MB of upload meets one). Only this one value is rewritten, so no
+/// verification is needed first: a good packet stays good and a bad one stays bad.
+pub fn plain_zero_checksums(p: &mut [u8]) {
+    let Some(ip) = parse_ipv4(p) else { return };
+    let (ihl, tcp) = (ip.ihl, ip.proto == PROTO_TCP);
+    if p[10..12] == [0xff, 0xff] {
+        p[10..12].fill(0);
+    }
+    if tcp {
+        if let Some(field) = p.get_mut(ihl + 16..ihl + 18) {
+            if field == [0xff, 0xff] {
+                field.fill(0);
+            }
+        }
+    }
+}
+
 pub fn classify(p: &[u8]) -> Inbound {
     let Some(ip) = parse_ipv4(p) else { return Inbound::Drop };
     // 群播與廣播（mDNS、LLMNR、SSDP、NetBIOS、IGMP…）是系統對每張網卡都會喊的，不是誰要連去哪裡：安靜丟掉，
@@ -511,6 +538,11 @@ pub enum SshLine {
     Keep,
     Drop,
     NoForwarding,
+    /// OpenSSH 10.1 起的三行警告的第一行：協商到的金鑰交換不是後量子的。/ The first of the three lines OpenSSH 10.1+
+    /// prints when the negotiated key exchange is not a post-quantum one.
+    NoPostQuantum,
+    /// ssh 自己開不出更多連線了（Windows 的 ssh 最多 256 個）。/ ssh itself can't open another connection (ssh on Windows holds 256 at most).
+    TooManyOpen,
 }
 
 pub fn ssh_stderr_line(line: &str) -> SshLine {
@@ -518,9 +550,62 @@ pub fn ssh_stderr_line(line: &str) -> SshLine {
         SshLine::NoForwarding
     } else if line.contains("open failed: connect failed:") || line.contains("open failed: unknown channel type") {
         SshLine::Drop
+    } else if line.contains("not using a post-quantum key exchange") {
+        SshLine::NoPostQuantum
+    } else if line.starts_with("** ") && (line.contains("store now, decrypt later") || line.contains("openssh.com/pq.html")) {
+        // 同一則警告的後兩行：第一行已經換成我們自己的說明。/ The same warning's other two lines: our own note replaced the first.
+        SshLine::Drop
+    } else if line.contains("Too many open files") {
+        SshLine::TooManyOpen
     } else {
         SshLine::Keep
     }
+}
+
+/// ssh 警告「沒有後量子金鑰交換」時說的話。警告講的是**裝置自己的 sshd**：Telepy 的 SSH port 一直都提供
+/// `mlkem768x25519-sha256`，會印這則警告的 ssh（10.1 起）也一定會選它；OpenSSH 原文只說「the server」，看起來像在說
+/// Telepy 伺服器。
+/// What to say when ssh warns about no post-quantum key exchange. The warning is about **the device's own sshd**:
+/// Telepy's SSH port has always offered `mlkem768x25519-sha256`, and any ssh that prints this warning (10.1 on) picks
+/// it; OpenSSH's own text only says "the server", which reads as if it meant the Telepy server.
+pub const NO_POST_QUANTUM_NOTE: &str = "ssh warns that the device's own SSH server has no post-quantum key exchange (OpenSSH 9.0 and newer have one): traffic recorded today could be decrypted one day. Updating OpenSSH on the device ends the warning. Telepy's own port already uses one.";
+
+/// Windows 的 OpenSSH 把檔案代號表寫死成 256 個（`MAX_FDS`，win32compat/inc/sys/select.h），每條轉送的連線用一個；
+/// 留一些給它自己的連線、聽的埠、標準輸出入。
+/// OpenSSH on Windows has a fixed table of 256 file descriptors (`MAX_FDS` in win32compat/inc/sys/select.h) and every
+/// forwarded connection takes one; some are left for its own connection, its listening port and standard streams.
+pub const WINDOWS_SSH_HOLDS: usize = 256 - 26;
+
+/// 這條 VPN 同時最多帶幾條 TCP 連線。每條連線在引擎裡是一個檔案代號，在 `ssh -D` 裡也是一個：Windows 上是 ssh
+/// 的固定上限；其他系統跟著「這個程序能開幾個檔案」（`open_files`，調高之後的值；`telepy vpn` 啟動 ssh 前也調成一樣），
+/// 再留一些給引擎自己，最多 4096。到了上限由引擎自己乾淨地拒絕新連線，不讓 ssh 卡住、印錯誤。
+/// How many TCP connections this VPN carries at once. Each is one file descriptor in the engine and one in `ssh -D`:
+/// on Windows that is ssh's fixed table; elsewhere it follows how many files this process may open (`open_files`,
+/// after raising it; `telepy vpn` raises it the same way before starting ssh), less some for the engine itself, 4096
+/// at most. At the limit the engine refuses new connections cleanly itself, instead of ssh stalling and printing errors.
+pub fn max_connections(os: Os, open_files: Option<u64>) -> usize {
+    match os {
+        Os::Windows => WINDOWS_SSH_HOLDS,
+        _ => open_files.map_or(4096, |n| usize::try_from(n.saturating_sub(64)).unwrap_or(usize::MAX)).clamp(64, 4096),
+    }
+}
+
+/// 滿了的時候先放掉哪一條：只在「有一頭已經講完」的連線裡挑最久沒動靜的（`(連線, 一頭講完了, 最後有動靜的時刻)`）。
+/// 兩頭都還開著的不動——跟 Linux 的連線追蹤表滿了時一樣：先丟快結束的，不然拒絕新的。
+/// Which connection goes first when the VPN is full: only among those with one side already finished, the one quiet
+/// the longest (`(connection, one side finished, when it last moved)`). Connections open both ways are never touched
+/// — what Linux's connection tracking does when its table is full: drop the ones that are ending, else refuse new ones.
+pub fn quietest_closing<K>(conns: impl Iterator<Item = (K, bool, u64)>) -> Option<K> {
+    conns.filter(|(_, closing, _)| *closing).min_by_key(|(_, _, seen)| *seen).map(|(k, _, _)| k)
+}
+
+/// 滿了、也沒有快結束的可以放：拒絕新連線時說的話。/ Full, and nothing that is ending to let go: said when a new connection is refused.
+pub fn full_note(os: Os, max: usize) -> String {
+    let why = match os {
+        Os::Windows => "ssh on Windows holds no more",
+        _ => "this computer's limit on open files",
+    };
+    format!("{max} connections at once is the most this VPN carries here ({why}); new ones are refused until others close.")
 }
 
 /// 特權那一半（`sudo telepy _vpn …`）要知道的事。/ What the privileged half (`sudo telepy _vpn …`) needs to know.
@@ -1934,5 +2019,93 @@ mod tests {
         assert_eq!(ssh_stderr_line("channel 2: open failed: connect failed: Connection refused"), SshLine::Drop);
         assert_eq!(ssh_stderr_line("channel 3: open failed: administratively prohibited: open failed"), SshLine::NoForwarding);
         assert_eq!(ssh_stderr_line("Permission denied (publickey)."), SshLine::Keep);
+    }
+
+    #[test]
+    fn a_checksum_written_as_ffff_reaches_the_stack_as_zero() {
+        // 一個 TCP 封包，資料湊到整段加起來讓檢查碼欄位剛好是「零」。/ A TCP packet whose payload makes the checksum field come out as zero.
+        let (from, to) = (SocketAddrV4::new(Ipv4Addr::new(198, 18, 0, 1), 40000), SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 9), 443));
+        let mut p = vec![0x45, 0, 0, 44, 0, 1, 0x40, 0, 64, PROTO_TCP, 0, 0];
+        p.extend_from_slice(&from.ip().octets());
+        p.extend_from_slice(&to.ip().octets());
+        let ip_sum = checksum(&[&p[..20]]);
+        p[10..12].copy_from_slice(&ip_sum.to_be_bytes());
+        let mut tcp = vec![0u8; 24];
+        tcp[0..2].copy_from_slice(&from.port().to_be_bytes());
+        tcp[2..4].copy_from_slice(&to.port().to_be_bytes());
+        tcp[12] = 0x50;
+        tcp[13] = 0x18;
+        let pseudo = |tcp: &[u8]| [&from.ip().octets()[..], &to.ip().octets()[..], &[0, PROTO_TCP][..], &(tcp.len() as u16).to_be_bytes()[..]].concat();
+        // 最後兩個位元組補上「還差多少」，整段的和就是 0xFFFF，檢查碼欄位該填 0。/ The last two bytes take what is missing, so the sum is 0xFFFF and the field is 0.
+        let missing = checksum(&[&pseudo(&tcp), &tcp]);
+        tcp[22..24].copy_from_slice(&missing.to_be_bytes());
+        assert_eq!(checksum(&[&pseudo(&tcp), &tcp]), 0, "the field is zero and the packet verifies");
+        // Linux 的另一種寫法：同一個封包，欄位寫 0xFFFF——照樣驗得過。/ Linux's other spelling: the same packet with 0xFFFF in the field still verifies.
+        tcp[16..18].copy_from_slice(&[0xff, 0xff]);
+        assert_eq!(checksum(&[&pseudo(&tcp), &tcp]), 0, "0xFFFF verifies too");
+        p.extend_from_slice(&tcp);
+        let before = p.clone();
+        plain_zero_checksums(&mut p);
+        assert_eq!(p[36..38], [0, 0], "rewritten to the form a recomputation gives");
+        assert_eq!(checksum(&[&pseudo(&p[20..]), &p[20..]]), 0, "and it still verifies");
+        assert_eq!((&p[..36], &p[38..]), (&before[..36], &before[38..]), "nothing else changed");
+        // 其他值不動；IPv4 標頭的 0xFFFF 也改；不是 TCP 的不看那個位置；太短的不碰。
+        // Any other value is left alone; the IPv4 header's 0xFFFF is rewritten too; a non-TCP packet's bytes there are not looked at; a short one is untouched.
+        let mut other = before.clone();
+        other[36..38].copy_from_slice(&[0x12, 0x34]);
+        plain_zero_checksums(&mut other);
+        assert_eq!(other[36..38], [0x12, 0x34]);
+        let mut header = before.clone();
+        header[10..12].copy_from_slice(&[0xff, 0xff]);
+        plain_zero_checksums(&mut header);
+        assert_eq!(header[10..12], [0, 0]);
+        let mut udp = before.clone();
+        udp[9] = 17;
+        plain_zero_checksums(&mut udp);
+        assert_eq!(udp[36..38], [0xff, 0xff], "UDP: 0xFFFF there means something else");
+        let mut short = before[..30].to_vec();
+        plain_zero_checksums(&mut short);
+        assert_eq!(short, before[..30]);
+        plain_zero_checksums(&mut []);
+    }
+
+    #[test]
+    fn the_post_quantum_warning_becomes_one_line_of_ours() {
+        // OpenSSH 10.3 印的原文（三行）。/ What OpenSSH 10.3 prints (three lines).
+        let said = [
+            "** WARNING: connection is not using a post-quantum key exchange algorithm.",
+            "** This session may be vulnerable to \"store now, decrypt later\" attacks.",
+            "** The server may need to be upgraded. See https://openssh.com/pq.html",
+        ];
+        assert_eq!(said.map(ssh_stderr_line), [SshLine::NoPostQuantum, SshLine::Drop, SshLine::Drop]);
+        assert_eq!(ssh_stderr_line("** WARNING: something else entirely"), SshLine::Keep, "other warnings stay");
+        assert!(NO_POST_QUANTUM_NOTE.contains("the device's own SSH server") && NO_POST_QUANTUM_NOTE.contains("OpenSSH 9.0"));
+    }
+
+    #[test]
+    fn ssh_out_of_file_descriptors_is_recognised() {
+        assert_eq!(ssh_stderr_line("accept: Too many open files"), SshLine::TooManyOpen);
+        assert_eq!(ssh_stderr_line("channel 5: open failed: connect failed: Too many open files"), SshLine::Drop, "the device's side: a refused forward like any other");
+    }
+
+    #[test]
+    fn the_vpn_carries_as_many_connections_as_ssh_can_hold() {
+        assert_eq!(max_connections(Os::Windows, None), 230);
+        assert_eq!(max_connections(Os::Windows, Some(1 << 20)), 230, "ssh on Windows has a fixed table");
+        assert_eq!(max_connections(Os::Macos, Some(256)), 192, "an unraised Mac default");
+        assert_eq!(max_connections(Os::Macos, Some(10240)), 4096);
+        assert_eq!(max_connections(Os::Linux, Some(1024)), 960);
+        assert_eq!(max_connections(Os::Linux, Some(20)), 64, "never so low that nothing works");
+        assert_eq!(max_connections(Os::Linux, None), 4096);
+        assert!(full_note(Os::Windows, 230).starts_with("230 connections at once") && full_note(Os::Windows, 230).contains("ssh on Windows"));
+        assert!(full_note(Os::Linux, 960).contains("limit on open files"));
+    }
+
+    #[test]
+    fn a_full_vpn_lets_go_of_a_connection_that_is_ending_never_an_open_one() {
+        // (連線, 一頭講完了, 最後有動靜) / (connection, one side finished, last moved)
+        assert_eq!(quietest_closing([("open", false, 1), ("ending-new", true, 90), ("ending-old", true, 20)].into_iter()), Some("ending-old"));
+        assert_eq!(quietest_closing([("a", false, 1), ("b", false, 2)].into_iter()), None, "all open both ways: the new one is refused instead");
+        assert_eq!(quietest_closing(std::iter::empty::<(u8, bool, u64)>()), None);
     }
 }

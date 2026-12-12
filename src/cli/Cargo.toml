@@ -74,7 +74,9 @@ urlencoding = "2"
 # `telepy vpn` 的內建引擎（macOS / Linux / Windows；Windows 的虛擬網卡是旁邊的 wintun.dll，見 src/wintun.rs）：虛擬網卡 + 使用者空間的 TCP/IP 堆疊，每條連線經裝置的 sshd 出去。
 # `telepy vpn`'s built-in engine (macOS / Linux / Windows, where the TUN device is the wintun.dll beside telepy, see src/wintun.rs): a TUN device + a userspace TCP/IP stack; each connection leaves through the device's sshd.
 tun-rs = { version = "2", features = ["async"] }
-ipstack = "1"
+# 1.1 起：程式關掉連線（FIN / RST）會叫醒在等資料的那一頭，半關閉也照 TCP 的規則走；1.0 兩樣都沒有，關掉的連線就一直留著。
+# From 1.1: a connection the program closes (FIN / RST) wakes whoever waits for its data, and a half-close follows TCP's rules; 1.0 did neither, so closed connections stayed.
+ipstack = "1.1"
 # 這台電腦自己的網段（預設不把它們導進 VPN）。/ This computer's own networks (never routed into the VPN by default).
 getifaddrs = "0.6"
 
