@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { clampScreenSize, maxResolutionOf } from "./browserView.ts";
+import { clampScreenSize, fixedSizeOf, maxResolutionOf, requestedScreenSize } from "./browserView.ts";
 
 test("a request within the limit is untouched", () => {
     const s = { w: 1920, h: 1080, scale: 0 };
@@ -22,4 +22,12 @@ test("maxResolutionOf reads the start answer", () => {
     assert.equal(maxResolutionOf(undefined), null);
     assert.equal(maxResolutionOf("3840"), null);
     assert.equal(maxResolutionOf(0), null);
+});
+
+test("following asks for the frame, fixed asks for the chosen size, both within the limit", () => {
+    const frame = { w: 393, h: 700, scale: 0 };
+    assert.deepEqual(requestedScreenSize(true, frame, "1280x720", 3840), frame);
+    assert.deepEqual(requestedScreenSize(false, frame, "1280x720", 3840), { w: 1280, h: 720, scale: 0 });
+    assert.deepEqual(requestedScreenSize(false, frame, "1920x1080", 1600), { w: 1600, h: 900, scale: 0 });
+    assert.deepEqual(fixedSizeOf("1600x900"), { width: 1600, height: 900 });
 });

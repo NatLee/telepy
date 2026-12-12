@@ -2,6 +2,7 @@
 
 /**
  * 工具列的「顯示」選單（滑鼠也能用，guacd 和 RustDesk 的畫面共用）：− / 百分比 / +、塞進框裡 / 只縮不放 / 1:1、
+ * 「解析度跟著視窗」的開關（和遠端瀏覽器同一句話；RDP 連線中就能切，其餘下次連線起生效）、
  * 這個 session 的解析度怎麼來的（一條鏈：螢幕 → 畫面框 → 向遠端要的 → 遠端，components/remote/ResolutionChain）、
  * HiDPI、全螢幕、「佔滿瀏覽器視窗」，以及前往偏好設定。
  * The toolbar's Display menu, shared by both viewers: zoom − / % / +, fit / shrink only / 1:1, where this session's
@@ -48,13 +49,15 @@ interface Props {
     /** null = 這種畫面沒有 HiDPI 選項（RustDesk）。/ null = no HiDPI choice for this viewer (RustDesk). */
     hidpi: boolean | null;
     onHidpi: (on: boolean) => void;
+    /** 「解析度跟著視窗」：目前的選擇、能不能改、下面那行說明。/ "Resolution follows the window": the choice, whether it can change, and the line under it. */
+    follow: { checked: boolean; onChange?: (on: boolean) => void; note: string | null };
     /** 版面：頁面裡 / 佔滿視窗 / 全螢幕。/ The layout: in the page, filling the window, full screen. */
     view: Immersive;
     disabled?: boolean;
     className?: string;
 }
 
-export function DisplayMenu({ info, commands, resolution, hidpi, onHidpi, view, disabled, className }: Props) {
+export function DisplayMenu({ info, commands, resolution, hidpi, onHidpi, follow, view, disabled, className }: Props) {
     const { t } = useI18n();
     const [open, setOpen] = useState(false);
     const [chain, setChain] = useState<ChainView | null>(null);
@@ -103,7 +106,14 @@ export function DisplayMenu({ info, commands, resolution, hidpi, onHidpi, view, 
                     </DropdownMenuRadioItem>
                 </DropdownMenuRadioGroup>
                 <DropdownMenuSeparator />
-                <DropdownMenuLabel className="text-xs text-muted-foreground">{t("remoteView.chain.title")}</DropdownMenuLabel>
+                <DropdownMenuCheckboxItem checked={follow.checked} disabled={!follow.onChange} onCheckedChange={follow.onChange} onSelect={(e) => e.preventDefault()}>
+                    {/* 這一項就是解析度那一段的標題（下面接解析度鏈），沒有要說的就只有一行：選單在 1366×768 的螢幕上要放得下。
+                        This item heads the resolution block (the chain follows) and is one line unless there is something to say: the menu has to fit a 1366×768 screen. */}
+                    <span className="block">
+                        <span className="block">{t("remoteView.follow.label")}</span>
+                        {follow.note && <span className="block text-xs text-muted-foreground">{follow.note}</span>}
+                    </span>
+                </DropdownMenuCheckboxItem>
                 {chain && <ResolutionChain input={chain.input} at={chain.at} percent={info.percent} max={chain.max} className="px-2 pb-1.5" />}
                 {hidpi !== null && (
                     // ⓘ 疊在這一列的右上角（標題那一行），說明文字照樣用整列的寬度，選單才不會多一行。

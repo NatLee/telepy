@@ -13,7 +13,7 @@
  * the touch pill and two-finger gestures change it. Viewers call `layout()` from their rescale.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
-import { edgePan, FIT, fitScale, percentOf, initialZoom, pinchZoom, revealPan, scaleRange, stepScale, zoomAround, zoomLayout, modeScale, type Bounds, type Point, type Size, type ZoomLayout, type ZoomMode, type ZoomState } from "@/lib/desktopZoom";
+import { edgePan, FIT, fitScale, percentOf, initialZoom, panBy as panByPure, pinchZoom, revealPan, scaleRange, stepScale, zoomAround, zoomLayout, modeScale, type Bounds, type Point, type Size, type ZoomLayout, type ZoomMode, type ZoomState } from "@/lib/desktopZoom";
 import type { ScaleMode } from "@/lib/desktopDisplay";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 
@@ -68,6 +68,8 @@ export interface DesktopZoom {
     pinch: { begin: (mid: Point, distance: number) => void; move: (mid: Point, distance: number) => void; end: () => void };
     /** 把內容上的一點（遠端像素）捲進看得到的範圍。/ Pan until a content point (remote px) is in view. */
     reveal: (p: Point) => void;
+    /** 平移 (dx, dy) CSS px；回傳捲不動的剩餘量（兩指滑動：剩下的交給遠端滾輪）。/ Pan by CSS px; returns what could not be panned (two-finger slides hand the rest to the remote's wheel). */
+    panBy: (dx: number, dy: number) => Point;
     /** 最近一次排版（還沒有畫面 = null）。/ The last layout, or null before the first picture. */
     last: () => (ZoomLayout & { content: Size; frame: Size }) | null;
 }
@@ -160,6 +162,14 @@ export function useDesktopZoom(frameRef: RefObject<HTMLElement | null>, relayout
         const pan = revealPan(g.frame, g.content, g.bounds, st, p);
         if (Math.abs(pan.x - st.ox) < 0.5 && Math.abs(pan.y - st.oy) < 0.5) return;
         apply({ ...st, ox: pan.x, oy: pan.y });
+    }, [apply]);
+    const panBy = useCallback((dx: number, dy: number): Point => {
+        const g = geomRef.current;
+        if (!g) return { x: dx, y: dy };
+        const st = stateRef.current;
+        const r = panByPure(g.frame, g.content, g.bounds, st, dx, dy);
+        if (Math.abs(r.ox - st.ox) >= 0.01 || Math.abs(r.oy - st.oy) >= 0.01) apply({ ...st, ox: r.ox, oy: r.oy });
+        return r.rest;
     }, [apply]);
     const last = useCallback(() => {
         const g = geomRef.current;
@@ -259,6 +269,7 @@ export function useDesktopZoom(frameRef: RefObject<HTMLElement | null>, relayout
         touch,
         pinch,
         reveal,
+        panBy,
         last,
     };
 }

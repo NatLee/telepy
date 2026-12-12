@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/button";
-import { MonitorPlay, MonitorX, AlertCircle, Languages, Network, X, Keyboard, MousePointer2, Hand, Maximize2, Minimize2, Shrink, Scaling } from "lucide-react";
+import { MonitorPlay, MonitorX, AlertCircle, Languages, Network, X, Keyboard, MousePointer2, Hand, Maximize2, Minimize2, Minus, Plus, Shrink, Scaling } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { ProgressSteps } from "@/components/flow/ProgressSteps";
@@ -12,7 +12,10 @@ import { Modal } from "@/components/ui/Modal";
 import { useDevicePorts } from "@/hooks/useDevicePorts";
 import { useVisualZoom } from "@/hooks/useVisualZoom";
 import { useKeyboardSteady } from "@/hooks/useKeyboardSteady";
-import { useTouchpad } from "@/hooks/useTouchpad";
+import { useFixedTouch, useTouchpad, type ZoomApi } from "@/hooks/useTouchpad";
+import { useDesktopZoom } from "@/hooks/useDesktopZoom";
+import { useKeyboardInset } from "@/hooks/useKeyboardInset";
+import { ZoomControl } from "@/components/desktop/ZoomControl";
 import { useMediaQuery } from "@/hooks/useMediaQuery";
 import { useStoredChoice } from "@/hooks/useStoredChoice";
 import { TOUCH_MODE_KEY, type TouchMode } from "@/lib/touchpad";
@@ -28,11 +31,11 @@ import { getWsOrigin } from "@/lib/wsCommon";
 import KasmUI from "@/vendor/kasm-novnc/app/ui.js";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
-import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ConnectionBar, viewNoteKey } from "@/components/remote/ConnectionBar";
 import { measureScreen, ResolutionChain } from "@/components/remote/ResolutionChain";
 import { useImmersive } from "@/hooks/useImmersive";
-import { clampScreenSize, maxResolutionOf, type ScreenSize } from "@/lib/browserView";
+import { clampScreenSize, FIXED_SIZE_KEY, FIXED_SIZES, fixedSizeOf, FOLLOW_KEY, maxResolutionOf, requestedScreenSize, type FixedSizeId, type ScreenSize } from "@/lib/browserView";
 import type { ChainInput } from "@/lib/resolutionChain";
 
 export type RemoteBrowserPhase = "idle" | "connecting" | "connected";
@@ -81,6 +84,8 @@ function setIme(rfb: { keyboard: { enableIME: boolean }; focus(): void; blur(): 
     } catch { /* noop */ }
 }
 
+const ZOOM_BTN = "grid size-8 place-items-center rounded-md text-foreground hover:bg-muted disabled:text-muted-foreground/50 disabled:hover:bg-transparent";
+
 const CLOSE_MESSAGES: Record<number, TranslationKey> = {
     4403: "browser.permissionDenied",
     4404: "browser.sessionNotFound",
@@ -114,6 +119,10 @@ type KasmRFB = {
     readonly _fbWidth: number;
     readonly _fbHeight: number;
     readonly _display: { scale: number };
+    /** 重算顯示比例（遠端畫面大小變了、視窗變了都會叫它）。/ Recomputes the display scale (called on a remote or window resize). */
+    _updateScale(): void;
+    /** 包著 canvas 的捲動容器。/ The scroll container around the canvas. */
+    readonly _screen: HTMLElement;
 };
 type KasmRFBConstructor = new (
     target: HTMLElement,
@@ -170,6 +179,17 @@ export function RemoteBrowserPanel({
     const clipboardRef = useRef<"both" | "to_remote" | "off">("both");
     // 桌面大小的上限（開始時後端回的網站設定；舊後端沒有 = 不縮）。/ The desktop size limit from the start answer (none from an older backend).
     const maxResolutionRef = useRef<number | null>(null);
+    // 「解析度跟著視窗」：開 = 遠端改成畫面框的大小（原本的行為）；關 = 遠端固定一個大小，畫面在這邊縮放。留在這台裝置上。
+    // dock 裡（bare）沒有顯示選單，一律跟著。
+    // "Resolution follows the window": on = the remote takes the frame's size (the behaviour so far); off = the remote
+    // keeps one size and the picture is zoomed here. Kept on this device. The dock (bare) has no Display menu: always on.
+    const [followChoice, setFollowChoice] = useStoredChoice<"on" | "off">(FOLLOW_KEY, ["on", "off"], "on");
+    const [fixedSize, setFixedSize] = useStoredChoice<FixedSizeId>(FIXED_SIZE_KEY, FIXED_SIZES, "1280x720");
+    const follow = bare || followChoice === "on";
+    const sizeRef = useRef({ follow, fixedSize });
+    useLayoutEffect(() => {
+        sizeRef.current = { follow, fixedSize };
+    });
     // 外面帶來、還沒答應的網頁（按「開啟」或「先不要」之後就沒有了）。/ A page asked for from outside, not agreed to yet.
     const [askedUrl, setAskedUrl] = useState<string | null>(startUrl && !autoStart ? startUrl : null);
     const phaseRef = useRef<RemoteBrowserPhase>("idle");
@@ -249,7 +269,7 @@ export function RemoteBrowserPanel({
         // still uses the element's real size, so the picture fills the frame. The vendored core is untouched: this
         // wraps the one instance, before resizeSession is switched on (which sends a request at once).
         const elementSize = rfb._screenSize.bind(rfb);
-        rfb._screenSize = (limited?: boolean) => (limited === false ? elementSize(false) : clampScreenSize(elementSize(limited), maxResolutionRef.current));
+        rfb._screenSize = (limited?: boolean) => (limited === false ? elementSize(false) : requestedScreenSize(sizeRef.current.follow, elementSize(limited), sizeRef.current.fixedSize, maxResolutionRef.current));
         rfb.scaleViewport = true;       // 遠端畫面等比縮放填入面板
         rfb.resizeSession = true;       // KasmVNC 會把遠端桌面調成面板大小
         rfb.background = "#000";
@@ -549,9 +569,13 @@ export function RemoteBrowserPanel({
         const limited = wanted ? clampScreenSize({ w: wanted.width, h: wanted.height, scale: 0 }, maxResolutionRef.current) : null;
         // 觸控裝置上遠端的大小刻意不跟著每次變動（見 useKeyboardSteady），所以「要的」就是它現在的大小。
         // On touch devices the remote size deliberately does not follow every change, so "asked for" is what it has now.
-        const asked = touch ? remote : limited && { width: limited.w, height: limited.h };
+        // 固定解析度：要的就是選的那個大小（夾在網站上限內）。/ Fixed size: what is asked for is the chosen size (within the site's limit).
+        const chosen = requestedScreenSize(false, { w: 0, h: 0, scale: 0 }, sizeRef.current.fixedSize, maxResolutionRef.current);
+        const fixedAsk = { width: chosen.w, height: chosen.h };
+        const isFixed = !sizeRef.current.follow;
+        const asked = isFixed ? fixedAsk : touch ? remote : limited && { width: limited.w, height: limited.h };
         setChain({
-            input: { screen: facts.screen, ratio: facts.ratio, frame: facts.frame, asked, wanted: touch ? remote : wanted, remote, full, hidpi: null },
+            input: { screen: facts.screen, ratio: facts.ratio, frame: facts.frame, asked, wanted: isFixed ? fixedSizeOf(sizeRef.current.fixedSize) : touch ? remote : wanted, remote, full, fixed: isFixed, hidpi: null },
             at: facts.at,
             percent: (rfb?._display.scale ?? 1) * 100,
         });
@@ -576,8 +600,75 @@ export function RemoteBrowserPanel({
     const narrow = useMediaQuery("(max-width: 639.98px)") === true;
     const [touchMode, setTouchMode] = useStoredChoice<TouchMode>(TOUCH_MODE_KEY, ["pointer", "touch"], "pointer");
     const pointerMode = active && coarse && touchMode === "pointer";
-    useTouchpad(pointerMode, screenRef, rfbRef, pointYRef);
-    useKeyboardSteady(active, frameRef, screenRef, rfbRef, pointerMode ? pointYRef : undefined);
+    // 固定解析度：畫面在這邊縮放（和遠端桌面同一個縮放模組）。滑鼠：移到邊緣就捲；觸控：兩指由下面的 hook 判斷，所以內建的觸控監聽不開。
+    // Fixed size: the picture is zoomed here with the remote desktop's zoom module. A mouse pans by moving to an
+    // edge; on touch devices the hooks below decide two-finger gestures, so the module's own touch listeners stay off.
+    const fixed = active && !follow;
+    const zoomOnRef = useRef(false);
+    const rescaleRef = useRef<(() => void) | null>(null);
+    const zoomApiRef = useRef<ZoomApi | null>(null);
+    const padPlaceRef = useRef<(() => void) | null>(null);
+    const bottomPadRef = useRef(0);
+    useLayoutEffect(() => {
+        zoomOnRef.current = fixed && !coarse;
+    });
+    const picZoom = useDesktopZoom(frameRef, () => rescaleRef.current?.(), () => zoomOnRef.current, { mode: "fit", percent: 100 });
+    const zoomLayoutRef = useRef(picZoom.layout);
+    useLayoutEffect(() => {
+        zoomLayoutRef.current = picZoom.layout;
+        zoomApiRef.current = fixed ? { pinch: picZoom.pinch, reveal: picZoom.reveal, panBy: picZoom.panBy } : null;
+    });
+    useTouchpad(pointerMode, screenRef, rfbRef, pointYRef, zoomApiRef, padPlaceRef);
+    useFixedTouch(fixed && coarse && touchMode === "touch", screenRef, rfbRef, zoomApiRef);
+    // 鍵盤彈起：跟著視窗時遠端大小不變、畫面往上推（useKeyboardSteady）；固定解析度時畫面排在鍵盤上方看得到的範圍（下面）。
+    // Keyboard up: while following, the remote keeps its size and the picture is pushed up (useKeyboardSteady); with a
+    // fixed size the picture is laid out in what stays visible above the keyboard (below).
+    useKeyboardSteady(active && follow, frameRef, screenRef, rfbRef, pointerMode ? pointYRef : undefined);
+    const zoomRestart = picZoom.restart;
+    useEffect(() => {
+        const rfb = rfbRef.current;
+        const frame = frameRef.current;
+        const screen = screenRef.current;
+        if (!fixed || !rfb || !frame || !screen) return;
+        const inner = rfb._screen;
+        // noVNC 自己的縮放只有「塞進元素」；固定解析度時換成我們的排版（比例、平移）。vendored 的 core 不改，只包這個實例。
+        // noVNC's own scaling only fits the element; with a fixed size our layout (scale and pan) replaces it. The vendored core is untouched: only this instance is wrapped.
+        const original = rfb._updateScale;
+        let shown = "";
+        const rescale = () => {
+            const width = rfb._fbWidth, height = rfb._fbHeight;
+            if (!(width > 0 && height > 0)) return;
+            // 遠端換了大小（剛要到固定的大小、換了另一個）：倍率回到起始值（手機上放大一級）。
+            // The remote changed size (the fixed size just arrived, or another was chosen): back to the starting zoom (one step in on phones).
+            if (shown !== `${width}x${height}`) {
+                shown = `${width}x${height}`;
+                zoomRestart();
+            }
+            const box = frame.getBoundingClientRect();
+            const l = zoomLayoutRef.current({ width: box.width, height: Math.max(40, box.height - bottomPadRef.current) }, { width, height }, 1);
+            rfb._display.scale = l.scale;
+            inner.style.overflow = "hidden";
+            inner.scrollLeft = l.ox;
+            inner.scrollTop = l.oy;
+            padPlaceRef.current?.();
+        };
+        rfb._updateScale = rescale;
+        rescaleRef.current = rescale;
+        // 設成 true 會立刻向遠端要一次（_screenSize 這時回的是固定的大小）。/ Setting it asks the remote at once (_screenSize answers the fixed size now).
+        try { rfb.resizeSession = true; } catch { /* noop */ }
+        rescale();
+        return () => {
+            rescaleRef.current = null;
+            rfb._updateScale = original;
+            inner.style.overflow = "auto";
+            inner.scrollLeft = 0;
+            inner.scrollTop = 0;
+            screen.style.bottom = "";
+            bottomPadRef.current = 0;
+            // 回到跟著視窗（或換了固定大小）：再要一次，並讓 noVNC 重算縮放。/ Back to following (or another fixed size): ask again and let noVNC rescale.
+            try { rfb.resizeSession = true; } catch { /* noop */ }
+        };
+    }, [fixed, fixedSize, zoomRestart]);
     useEffect(() => {
         const rfb = rfbRef.current;
         if (rfb && active) rfb.focusOnClick = !coarse;
@@ -597,6 +688,16 @@ export function RemoteBrowserPanel({
         if (!rfb) return;
         if (kbShown) rfb.blur(); else rfb.focus();
     };
+    // 固定解析度 + 鍵盤：畫面元素的底邊收到鍵盤上方（遠端大小不變），游標 / 平移照縮放模組。
+    // Fixed size with a keyboard up: the screen element ends above the keyboard (the remote keeps its size).
+    const kbInset = useKeyboardInset(fixed && coarse && kbShown, frameRef);
+    useLayoutEffect(() => {
+        const screen = screenRef.current;
+        if (!fixed || !screen || kbInset === bottomPadRef.current) return;
+        bottomPadRef.current = kbInset;
+        screen.style.bottom = kbInset ? `${kbInset}px` : "";
+        rescaleRef.current?.();
+    });
     const [hintSeen, setHintSeen] = useStoredChoice<"0" | "1">("telepy.browserPointerHintSeen", ["0", "1"], "0");
     const zoomed = busy && isZoomed(zoom?.scale);
 
@@ -616,6 +717,9 @@ export function RemoteBrowserPanel({
             void startSession();
         }
     }, [openTab, startSession]);
+    // 固定大小的選項：比網站上限大的不列（第一個一定在，超過時會被等比縮小）。/ The fixed sizes on offer: none above the site's limit (the first always stays, scaled down if it must be).
+    const maxNow = active ? maxResolutionRef.current : null;
+    const fixedChoices = FIXED_SIZES.filter((id, i) => i === 0 || !maxNow || fixedSizeOf(id).width <= maxNow);
     const run: RunPhase = phase === "connected" ? "done" : phase === "connecting" ? "running" : error ? "failed" : "idle";
     const stepList = (
         <ProgressSteps
@@ -756,6 +860,36 @@ export function RemoteBrowserPanel({
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" collisionPadding={8} className="w-[min(20rem,calc(100vw-1rem))]">
                             <DropdownMenuLabel>{t("desktop.display.menu")}</DropdownMenuLabel>
+                            {/* 跟著視窗 / 固定解析度（選了不關選單：下面的鏈會跟著變）。/ Follow the window or a fixed size; the menu stays open so the chain below can be watched changing. */}
+                            <DropdownMenuCheckboxItem checked={follow} onCheckedChange={(on) => setFollowChoice(on ? "on" : "off")} onSelect={(e) => e.preventDefault()}>
+                                {t("remoteView.follow.label")}
+                            </DropdownMenuCheckboxItem>
+                            {!follow && (
+                                <>
+                                    <DropdownMenuRadioGroup value={fixedSize} onValueChange={(v) => setFixedSize(v as FixedSizeId)} className="grid grid-cols-3 px-1">
+                                        {fixedChoices.map((id) => (
+                                            <DropdownMenuRadioItem key={id} value={id} onSelect={(e) => e.preventDefault()} className="justify-center px-1 font-mono text-xs data-[state=checked]:bg-muted [&>span:first-child]:hidden">
+                                                {id.replace("x", "×")}
+                                            </DropdownMenuRadioItem>
+                                        ))}
+                                    </DropdownMenuRadioGroup>
+                                    {/* 觸控裝置的縮放鈕在畫面上（− / % / + / 100%），選單裡不重複（選單在手機上已經很長）。
+                                        Touch devices have the zoom pill on the picture (− / % / + / 100%); the menu, long enough on a phone, does not repeat it. */}
+                                    {!coarse && <div className="flex items-center gap-1 px-2 py-1" role="group" aria-label={t("desktop.zoom.label")}>
+                                        <button type="button" className={ZOOM_BTN} onClick={picZoom.zoomOut} disabled={!picZoom.info.canZoomOut} aria-label={t("desktop.zoom.out")} title={t("desktop.zoom.out")}>
+                                            <Minus size={15} aria-hidden />
+                                        </button>
+                                        <span className="min-w-12 text-center font-mono text-sm tabular-nums text-foreground" aria-live="polite">{picZoom.info.percent}%</span>
+                                        <button type="button" className={ZOOM_BTN} onClick={picZoom.zoomIn} disabled={!picZoom.info.canZoomIn} aria-label={t("desktop.zoom.in")} title={t("desktop.zoom.in")}>
+                                            <Plus size={15} aria-hidden />
+                                        </button>
+                                        <span className="flex-1" />
+                                        <Button size="xs" variant={picZoom.info.mode === "fit" ? "secondary" : "outline"} onClick={() => picZoom.setMode("fit")}>{t("desktop.display.scale.fit")}</Button>
+                                        <Button size="xs" variant={picZoom.info.mode === "actual" ? "secondary" : "outline"} onClick={() => picZoom.setMode("actual")}>100%</Button>
+                                    </div>}
+                                </>
+                            )}
+                            <DropdownMenuSeparator />
                             <DropdownMenuLabel className="text-xs text-muted-foreground">{t("remoteView.chain.title")}</DropdownMenuLabel>
                             {chain && <ResolutionChain input={chain.input} at={chain.at} percent={chain.percent} max={maxResolutionRef.current} className="px-2 pb-1.5" />}
                             <DropdownMenuSeparator />
@@ -888,18 +1022,27 @@ export function RemoteBrowserPanel({
             {busy && (
                 <div ref={frameRef} className="flex-1 min-h-0 relative overflow-hidden bg-black">
                     <div ref={screenRef} className={cn("absolute inset-0", zoomed && "pointer-events-none [&_*]:pointer-events-none")} data-zoomed={zoomed || undefined}>
-                        {/* IME/行動鍵盤輸入用的隱形 textarea(對齊 kasm vnc.html 的 #noVNC_keyboardinput):
-                            要可聚焦(不能 display:none),擺在畫面中段讓 IME 候選窗出現在內容附近。 */}
-                        <textarea
-                            ref={keyboardInputRef}
-                            autoCapitalize="off"
-                            autoComplete="off"
-                            spellCheck={false}
-                            tabIndex={-1}
-                            className="absolute w-0 h-0 p-0 border-0 resize-none overflow-hidden bg-transparent text-transparent caret-transparent outline-none"
-                            style={{ left: "35%", top: "40%" }}
-                        />
                     </div>
+                    {/* IME / 行動鍵盤輸入用的隱形 textarea（對齊 kasm vnc.html 的 #noVNC_keyboardinput）：要可聚焦（不能 display:none）。
+                        桌機：擺在畫面中段，IME 候選窗出現在內容附近。觸控裝置：釘在視窗頂端 —— 鍵盤彈起時瀏覽器會把有焦點的欄位捲進
+                        看得到的範圍，放在畫面中段就會被鍵盤蓋到、整頁被往上捲（頂端的工具列被擋住一截）；放在頂端永遠看得到，就不捲。
+                        也不放在會被往上推的畫面元素裡。
+                        The hidden textarea for IME / mobile keyboard input (kasm's #noVNC_keyboardinput): focusable, never
+                        display:none. Desktops: mid-picture, so IME candidates appear near the content. Touch devices: pinned
+                        to the window's top — a browser scrolls the focused field into view when a keyboard opens, and one
+                        placed mid-picture ended up under the keyboard, so the whole page was scrolled up and the toolbar at
+                        the top was cut; at the top it is always visible and nothing scrolls. It also stays out of the
+                        screen element, which is pushed up while a keyboard is open. */}
+                    <textarea
+                        ref={keyboardInputRef}
+                        autoCapitalize="off"
+                        autoComplete="off"
+                        spellCheck={false}
+                        tabIndex={-1}
+                        className={cn("h-0 w-0 resize-none overflow-hidden border-0 bg-transparent p-0 text-transparent caret-transparent outline-none", coarse ? "fixed left-0 top-0" : "absolute")}
+                        style={coarse ? undefined : { left: "35%", top: "40%" }}
+                    />
+                    {fixed && coarse && <ZoomControl zoom={picZoom} pointer={pointerMode} />}
                     {!active && (
                         <div className="absolute inset-0 overflow-auto bg-black/80 p-2 sm:p-4">
                             <div className="mx-auto mt-[6vh] max-w-2xl space-y-4 rounded-xl border border-border bg-card p-3 shadow-dialog sm:p-4" role="status">

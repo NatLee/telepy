@@ -33,3 +33,28 @@ export function clampScreenSize(size: ScreenSize, max: number | null | undefined
 export function maxResolutionOf(v: unknown): number | null {
     return typeof v === "number" && Number.isFinite(v) && v >= MIN_SIDE ? Math.round(v) : null;
 }
+
+/*
+ * 「解析度跟著視窗」關掉時的固定大小。開著 = 遠端桌面改成畫面框的大小（原本的行為）；關掉 = 遠端維持下面選的大小，
+ * 畫面在瀏覽器裡縮放（塞進框裡 / 100% / 捏合），手機上也能看到桌機寬度的網頁。選擇留在這台裝置上（手機和桌機要的不一樣）。
+ * The fixed size used while "Resolution follows the window" is off. On = the remote desktop takes the frame's size
+ * (the behaviour so far); off = the remote keeps the size chosen below and the picture is zoomed in the browser
+ * (fit / 100% / pinch), so a phone can show a desktop-width page too. Kept on this device: a phone and a desktop
+ * want different things.
+ */
+export const FOLLOW_KEY = "telepy.browserFollow";
+export const FIXED_SIZE_KEY = "telepy.browserFixedSize";
+export const FIXED_SIZES = ["1280x720", "1600x900", "1920x1080"] as const;
+export type FixedSizeId = (typeof FIXED_SIZES)[number];
+
+export function fixedSizeOf(id: FixedSizeId): { width: number; height: number } {
+    const [w, h] = id.split("x").map(Number);
+    return { width: w, height: h };
+}
+
+/** 向遠端要多大：跟著視窗 = 畫面元素的大小，固定 = 選的大小；兩者都不超過網站上限。/ What to ask the remote for: the element's size when following, the chosen size when fixed; both within the site's limit. */
+export function requestedScreenSize(follow: boolean, element: ScreenSize, fixed: FixedSizeId, max: number | null | undefined): ScreenSize {
+    if (follow) return clampScreenSize(element, max);
+    const f = fixedSizeOf(fixed);
+    return clampScreenSize({ w: f.width, h: f.height, scale: 0 }, max);
+}

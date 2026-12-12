@@ -314,6 +314,22 @@ function DesktopPageInner() {
         const asked = asks ? requestedSize(display, session.protocol, facts.frame!, pixelRatio, max) : null;
         return { input: { ...common, asked, wanted, remote: framebuffer, fixed, couldAsk: session.protocol === "vnc" && !session.resize, hidpi: session.resize ? display.hidpi : null }, at: facts.at, max };
     }, [session, rdSize, framebuffer, display, pixelRatio, full]);
+    // 「解析度跟著視窗」（顯示選單）：RDP 是帳號上的解析度選擇，一開始就跟著視窗的 session 連線中就能切（改成固定 = 送一次
+    // 固定的大小）；一開始就固定的 session（中繼不收 size）和 VNC（連線時就決定要不要請遠端改）要下次連線才生效；RustDesk 做不到。
+    // "Resolution follows the window" (Display menu): for RDP it is the account's resolution choice, live in a session
+    // that started following (switching to fixed sends the fixed size once); a session that started fixed (the relay
+    // drops `size`) and VNC (decided at connect) take it from the next connection; RustDesk cannot.
+    const followSwitch = (() => {
+        if (!session) return { checked: false, note: t("remoteView.follow.rustdesk") };
+        const checked = followsWindow(display, session.protocol);
+        const live = session.protocol === "rdp" && !!session.resize;
+        const pending = !live && checked !== !!session.resize;
+        // 一切照常（跟著視窗、或 VNC 沒開）就不多說；要說的只有：下次連線才生效、固定大小在這邊縮放、VNC 只有虛擬桌面會照做。
+        // Nothing to add while things are as usual (following, or VNC left off); only: takes effect next time, a fixed size is zoomed here, VNC only resizes virtual desktops.
+        const note = pending ? t("remoteView.follow.next") : session.protocol === "vnc" ? (checked ? t("remoteView.follow.vnc") : null) : checked ? null : t("remoteView.follow.offHint");
+        const onChange = (on: boolean) => actions.setDisplay(session.protocol === "vnc" ? { vncResize: on } : { resolution: on ? "window" : "fixed" });
+        return { checked, onChange, note };
+    })();
     const onRemoteClipboard = (text: string) => {
         if (liveId !== null) setRemoteClipState({ sid: liveId, text });
         void navigator.clipboard?.writeText(text).then(() => showSuccess(t("desktop.clipboardCopied"))).catch(() => undefined);
@@ -559,6 +575,7 @@ function DesktopPageInner() {
                             resolution={resolution}
                             hidpi={state.display.hidpi}
                             onHidpi={(on) => actions.setDisplay({ hidpi: on })}
+                            follow={followSwitch}
                             view={view}
                             disabled={!connected || selecting}
                             className={TOOL}
@@ -703,6 +720,7 @@ function DesktopPageInner() {
                             resolution={resolution}
                             hidpi={null}
                             onHidpi={() => undefined}
+                            follow={followSwitch}
                             view={view}
                             disabled={!connected}
                             className={TOOL}
