@@ -498,3 +498,54 @@ async fn a_laptop_copy_stays_on_the_web_port() {
     assert_eq!(transport_of(&r, dev.tunnel_id), "websocket", "still on the web port: {}", r.text);
     assert!(listening(&lab, dev.reverse_port), "the forward was never released");
 }
+
+/// 假的 SSH port：送出 banner，`after` 之後關掉（只有結尾，像後端重啟那樣），或一直開著（`None`）。
+/// A fake SSH port: a banner, then it closes after `after` (an end and nothing else, like a restarted backend), or stays open (`None`).
+async fn fake_ssh_port(after: Option<Duration>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut s, _) = listener.accept().await.unwrap();
+        s.write_all(b"SSH-2.0-lab\r\n").await.unwrap();
+        match after {
+            Some(after) => tokio::time::sleep(after).await,
+            None => {
+                let mut rest = Vec::new();
+                let _ = s.read_to_end(&mut rest).await;
+            }
+        }
+    });
+    port
+}
+
+fn on_the_ssh_port(tmp: &std::path::Path, port: u16) -> tokio::process::Child {
+    let mut c = tokio::process::Command::new(BIN);
+    c.args(["--no-proxy", "--tcp", &format!("127.0.0.1:{port}"), "ws://127.0.0.1:9/ws/gateway/"]).env("TMPDIR", tmp);
+    c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    c.spawn().unwrap()
+}
+
+#[tokio::test]
+async fn the_carrier_ends_as_soon_as_the_ssh_port_closes_the_connection() {
+    let tmp = tempfile::tempdir().unwrap();
+    // 伺服器那頭關了，ssh 這頭什麼都沒說（閒置的通道）：carrier 要自己結束，ssh 才知道連線沒了。
+    // The server closed and ssh has nothing to say (an idle tunnel): the carrier must end by itself, or ssh never learns the connection is gone.
+    let port = fake_ssh_port(Some(Duration::from_millis(300))).await;
+    let mut child = on_the_ssh_port(tmp.path(), port);
+    let stdin = child.stdin.take();
+    let mut out = child.stdout.take().unwrap();
+    let status = tokio::time::timeout(Duration::from_secs(5), child.wait()).await.expect("the carrier stayed although the server had closed the connection").unwrap();
+    assert!(status.success());
+    let mut banner = String::new();
+    out.read_to_string(&mut banner).await.unwrap();
+    assert_eq!(banner, "SSH-2.0-lab\r\n", "what the server said still reached ssh, then the end");
+    drop(stdin);
+
+    // 反過來，ssh 先走：也是很快就結束（伺服器不必先關）。/ The other way round, ssh leaves first: it ends soon as well (the server need not close first).
+    let port = fake_ssh_port(None).await;
+    let mut child = on_the_ssh_port(tmp.path(), port);
+    drop(child.stdin.take());
+    let status = tokio::time::timeout(Duration::from_secs(5), child.wait()).await.expect("the carrier stayed although ssh had closed its side").unwrap();
+    assert!(status.success());
+}
+

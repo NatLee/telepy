@@ -478,10 +478,24 @@ where
     relay_ws_io(ws, tokio::io::stdin(), tokio::io::stdout()).await
 }
 
+/// 這頭讀到結尾、該送 Close 之後，再等對方多久。WebSocket 沒有「只關一半」：Close 送出去之後對方不能再送資料，
+/// 會到的只剩已經在路上的那些。/ How long the other side is waited for once this side read its end and a Close is
+/// due. A WebSocket has no half-close: after our Close the other side may send no more data, so only what is
+/// already on its way can still arrive.
+const CLOSE_LINGER: Duration = Duration::from_secs(5);
+
 /// 任一對讀寫 ↔ WebSocket 二進位 frame（stdin / stdout，或內建 SSH client 的那一頭）。讀的那邊結束 = 送 Close；
 /// WebSocket 結束 = 寫的那邊關掉（對方讀到 EOF）。
+///
+/// 讀的那邊結束之後最多再等 `CLOSE_LINGER`：以前是等到對方回 Close 為止，對方不回（或根本不收資料，Close 排不出去）
+/// 的話，這條連線連同它的 WebSocket 就一直留著——`telepy proxy` 的每條連線都走這裡。
+///
 /// Any reader / writer pair ↔ binary frames (stdin / stdout, or the built-in SSH client's end). The reader ending sends
 /// a Close; the WebSocket ending shuts the writer (the other side reads EOF).
+///
+/// Once the reader has ended this waits `CLOSE_LINGER` at most. It used to wait until the other side answered the
+/// Close, and when that never came (or the other side was not taking data at all, so the Close could not even be
+/// queued) the connection stayed with its WebSocket for good — every `telepy proxy` connection goes through here.
 pub async fn relay_ws_io<S, R, W>(ws: WebSocketStream<S>, mut input: R, mut output: W)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -491,7 +505,7 @@ where
     let (mut sink, mut stream) = ws.split();
     let (tx, mut rx) = mpsc::channel::<Message>(64);
     // 只有一個地方寫：資料、Pong 與最後的 Close 都排進同一條。/ One writer: data, pongs and the final close.
-    let writer = tokio::spawn(async move {
+    let mut writer = tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
             let close = matches!(m, Message::Close(_));
             if sink.send(m).await.is_err() || close {
@@ -500,57 +514,118 @@ where
         }
         let _ = sink.close().await;
     });
+    let input_ended = Arc::new(tokio::sync::Notify::new());
     let up = {
-        let tx = tx.clone();
+        let (tx, input_ended) = (tx.clone(), input_ended.clone());
         tokio::spawn(async move {
             let mut buf = vec![0u8; 64 * 1024];
             loop {
                 match input.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if tx.send(Message::Binary(buf[..n].to_vec().into())).await.is_err() {
+                        let Some(data) = buf.get(..n) else { break };
+                        if tx.send(Message::Binary(data.to_vec().into())).await.is_err() {
                             return;
                         }
                     }
                 }
             }
+            // 先說「讀完了」再排 Close：對方不收資料時 Close 排不進去，期限也得已經在算。
+            // Said before the Close is queued: when the other side takes no data the Close can't be queued, and the
+            // time limit has to be running by then.
+            input_ended.notify_one();
             let _ = tx.send(Message::Close(None)).await;
         })
     };
-    while let Some(msg) = stream.next().await {
+    let mut linger = None;
+    loop {
+        let msg = tokio::select! {
+            msg = stream.next() => msg,
+            _ = input_ended.notified(), if linger.is_none() => {
+                linger = Some(Box::pin(tokio::time::sleep(CLOSE_LINGER)));
+                continue;
+            }
+            _ = async {
+                match linger.as_mut() {
+                    Some(limit) => limit.await,
+                    None => std::future::pending().await,
+                }
+            } => break,
+        };
         match msg {
-            Ok(Message::Binary(b)) => {
+            Some(Ok(Message::Binary(b))) => {
                 if output.write_all(&b).await.is_err() || output.flush().await.is_err() {
                     break;
                 }
             }
-            Ok(Message::Text(t)) => {
+            Some(Ok(Message::Text(t))) => {
                 if output.write_all(t.as_bytes()).await.is_err() || output.flush().await.is_err() {
                     break;
                 }
             }
-            Ok(Message::Ping(p)) => {
+            Some(Ok(Message::Ping(p))) => {
                 let _ = tx.send(Message::Pong(p)).await;
             }
-            Ok(Message::Close(_)) | Err(_) => break,
-            Ok(_) => {}
+            Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+            Some(Ok(_)) => {}
         }
     }
     up.abort();
     drop(tx);
     let _ = output.shutdown().await;
     drop(output);
-    let _ = tokio::time::timeout(Duration::from_secs(1), writer).await;
+    // 給寫的那邊一秒把最後的 Close 送出去；送不出去就中止它，不留一個卡著的工作拿著 WebSocket。
+    // The writer gets a second to send the final Close; when it can't, it is aborted, so no stuck task keeps the WebSocket.
+    if tokio::time::timeout(Duration::from_secs(1), &mut writer).await.is_err() {
+        writer.abort();
+    }
 }
 
-/// stdin / stdout ↔ TCP，原封不動；`pending` = 已經讀到的 banner，先吐給 ssh。/ stdin / stdout ↔ TCP, the banner first.
-pub async fn relay_tcp(mut tcp: TcpStream, pending: &[u8]) {
+/// ssh 把自己那一半關掉之後，再等伺服器那頭多久。/ How long the server's side is waited for once ssh closed its own.
+const SERVER_LINGER: Duration = Duration::from_secs(2);
+
+/// stdin / stdout ↔ TCP，原封不動；`pending` = 已經讀到的 banner，先吐給 ssh。
+///
+/// **伺服器那頭結束 = 整條結束，馬上回傳**（呼叫的人接著結束程序，ssh 才讀得到結尾）。以前這裡是一個
+/// `copy_bidirectional`：它要兩個方向都結束才回傳，而把結尾傳給 ssh 的方式是 `shutdown(stdout)`，tokio 的 stdout
+/// 只會 flush、不會關掉 fd 1。所以伺服器只送結尾（後端重啟、中間的 port 轉發被收掉）時，ssh 完全不知道連線沒了，
+/// 要等它自己下一次送東西才撞到錯誤：一般裝置是 ServerAlive 的 30–60 秒，相容模式（`ServerAliveInterval 0`）
+/// 的閒置通道則永遠不重連。python3 那一份（`relay_raw`）一直是對的。
+///
+/// stdin / stdout ↔ TCP, unchanged; `pending` = the banner already read, written to ssh first.
+///
+/// **The server's side ending ends everything, and this returns at once** (the caller then exits the process, which
+/// is what lets ssh read the end). This used to be one `copy_bidirectional`: that returns only when both directions
+/// are done, and it passed the end on to ssh with `shutdown(stdout)`, which for tokio's stdout only flushes and never
+/// closes fd 1. So when the server sent only an end (the backend restarted, a port forward in between went away) ssh
+/// never learned the connection was gone until its own next write hit an error: 30–60 s of ServerAlive for an
+/// ordinary device, and never for an idle tunnel in compat mode (`ServerAliveInterval 0`). The python3 twin
+/// (`relay_raw`) always had it right.
+pub async fn relay_tcp(tcp: TcpStream, pending: &[u8]) {
     let mut stdout = tokio::io::stdout();
     if !pending.is_empty() && (stdout.write_all(pending).await.is_err() || stdout.flush().await.is_err()) {
         return;
     }
-    let mut local = tokio::io::join(tokio::io::stdin(), stdout);
-    let _ = tokio::io::copy_bidirectional(&mut local, &mut tcp).await;
+    let (mut from_server, mut to_server) = tcp.into_split();
+    let mut stdin = tokio::io::stdin();
+    // ssh → 伺服器；ssh 關掉自己那一半時把結尾傳過去。/ ssh → the server; ssh closing its half is passed on.
+    let up = async {
+        let _ = tokio::io::copy(&mut stdin, &mut to_server).await;
+        let _ = to_server.shutdown().await;
+    };
+    // 伺服器 → ssh。/ The server → ssh.
+    let down = async {
+        let _ = tokio::io::copy(&mut from_server, &mut stdout).await;
+        let _ = stdout.flush().await;
+    };
+    tokio::pin!(up, down);
+    tokio::select! {
+        _ = &mut down => {}
+        // ssh 先走：伺服器還有話就讓它說完，但不久等。/ ssh left first: the server may finish what it is saying, briefly.
+        _ = &mut up => {
+            let _ = tokio::time::timeout(SERVER_LINGER, &mut down).await;
+        }
+    }
 }
 
 // ------------------------------------------------------------------ remembering the web port
@@ -929,6 +1004,21 @@ mod tests {
         assert!(retry_schedule(Some("off")).is_empty());
         assert_eq!(secs(retry_schedule(Some(""))), RETRY_SSH_PORT.to_vec());
         assert_eq!(secs(retry_schedule(Some("1,x"))), RETRY_SSH_PORT.to_vec(), "unreadable = the default");
+    }
+
+    #[tokio::test]
+    async fn a_relay_whose_reader_ended_does_not_wait_for_the_other_side_for_good() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        // 對方收下了 WebSocket，可是什麼都不讀、不回、也不關。/ The other side holds the WebSocket but reads nothing, answers nothing and never closes.
+        let (near, far) = tokio::io::duplex(1 << 16);
+        let ws = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
+        let (out, _held) = tokio::io::duplex(64);
+        let started = std::time::Instant::now();
+        // 這頭一開始就讀到結尾（程式關了連線）。/ This side reads its end at once (the program closed the connection).
+        let done = tokio::time::timeout(CLOSE_LINGER.saturating_add(Duration::from_secs(4)), relay_ws_io(ws, tokio::io::empty(), out)).await;
+        assert!(done.is_ok(), "it waited for an answer to its Close that never came");
+        assert!(started.elapsed() >= CLOSE_LINGER, "the other side still gets {CLOSE_LINGER:?} for what is on its way");
+        drop(far);
     }
 
     #[tokio::test]
