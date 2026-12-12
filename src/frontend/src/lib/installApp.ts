@@ -89,6 +89,24 @@ export function installGuide(env: InstallEnv): InstallGuide {
 }
 
 /**
+ * 側欄要不要放「安裝 App」的入口：手機 / 平板上還沒裝、而且這台真的裝得起來（瀏覽器給了安裝鈕，或是有固定步驟的
+ * iOS / Android）才放。電腦上不放（偏好設定裡有，網址列也有瀏覽器自己的圖示）；已經關掉的不再出現。
+ * Whether the sidebar offers "Install app": only on a phone or tablet that has not installed it and really can (the
+ * browser gave a prompt, or it is iOS / Android with known steps). Not on computers (Preferences has it and the
+ * address bar has the browser's own icon), and never again once dismissed.
+ */
+export function showInstallEntry(guide: InstallGuide, coarse: boolean, dismissed: boolean): boolean {
+    return coarse && !dismissed && (guide === "prompt" || guide === "ios" || guide === "android");
+}
+
+/** 沒有安裝鈕的平台要照著點的幾步（圖示 + 一句話）。/ The taps a platform without an install button needs (an icon and a line each). */
+export type InstallStepIcon = "share" | "addToHome" | "confirm" | "menu" | "install";
+export const INSTALL_STEPS: Record<"ios" | "android", readonly InstallStepIcon[]> = {
+    ios: ["share", "addToHome", "confirm"],
+    android: ["menu", "install", "confirm"],
+};
+
+/**
  * 說明圖：按下 Ctrl+W 會到哪裡（Windows / Linux）。分頁裡瀏覽器先吃掉、關掉分頁；app 視窗裡交給頁面——焦點在終端機就是
  * shell 的「刪前一個字」，不在終端機就關掉整個視窗。
  * The diagram: where Ctrl+W goes (Windows / Linux). In a tab the browser takes it and closes the tab; in an app window
