@@ -86,6 +86,9 @@ const TOOLBAR = "flex flex-wrap items-center gap-x-1 gap-y-2 border-b border-bor
 /** 全螢幕的連線列：一律可以換行、置中（字級放大時一行放不下，連線列又不能比螢幕寬）。
  * The connection bar in full screen: always free to wrap, centred (at a large display size one row doesn't fit, and the bar can't be wider than the screen). */
 const TOOLBAR_FULL = "flex flex-wrap items-center justify-center gap-x-1 gap-y-2 border-b border-border px-3 py-2 sm:gap-2";
+/** 連線時間：預留到「59:59」的寬度（5 個字 + chip 的左右邊距），9s → 10s → 1:00 不會一路把旁邊的東西往右推。
+ * The elapsed time keeps room for "59:59" (five characters plus the chip's padding), so 9s → 10s → 1:00 never pushes its neighbours. */
+const ELAPSED = "shrink-0 min-w-[calc(5ch+0.75rem)] justify-center";
 const TOOLBAR_TARGET = "flex min-w-0 basis-full items-center gap-2 sm:flex-initial sm:basis-auto";
 const TARGET_LABEL = "line-clamp-2 min-w-0 text-sm text-foreground [overflow-wrap:anywhere] sm:truncate";
 const TOOL = "max-sm:has-[>svg]:px-1.5";
@@ -355,7 +358,7 @@ function DesktopPageInner() {
                             <StatusDot online={connected} />
                             <span className={TARGET_LABEL} title={targetLabel}>{targetLabel}</span>
                             <Chip mono className="hidden shrink-0 min-[96rem]:inline-flex">{MODE_LABEL[form.protocol]}</Chip>
-                            {connected && connectedAt && <Chip mono className="shrink-0">{formatElapsed((now - connectedAt) / 1000)}</Chip>}
+                            {connected && connectedAt && <Chip mono className={ELAPSED}>{formatElapsed((now - connectedAt) / 1000)}</Chip>}
                             {disconnectButton(viewerRef, "ml-auto shrink-0 sm:hidden")}
                         </div>
                         {connected && <DesktopStatsButton stats={stats} unstable={unstable} now={now} framebuffer={framebuffer} viewport={viewport} scale={scale} />}
@@ -548,7 +551,7 @@ function DesktopPageInner() {
                             <StatusDot online={connected} />
                             <span className={TARGET_LABEL} title={targetLabel}>{targetLabel}</span>
                             <Chip mono className="hidden shrink-0 min-[96rem]:inline-flex">RustDesk</Chip>
-                            {connected && connectedAt && <Chip mono className="shrink-0">{formatElapsed((now - connectedAt) / 1000)}</Chip>}
+                            {connected && connectedAt && <Chip mono className={ELAPSED}>{formatElapsed((now - connectedAt) / 1000)}</Chip>}
                             {disconnectButton(rdViewerRef, "ml-auto shrink-0 sm:hidden")}
                         </div>
                         {connected && <DesktopStatsButton stats={stats} unstable={unstable} now={now} framebuffer={rdDisplay} viewport={null} scale={null} engine="rustdesk" />}

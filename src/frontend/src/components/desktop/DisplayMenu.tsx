@@ -73,7 +73,7 @@ export function DisplayMenu({ info, commands, resolution, hidpi, onHidpi, view, 
             <DropdownMenuTrigger asChild>
                 <Button size="sm" variant="ghost" className={className} disabled={disabled} title={t("desktop.display.menu")}>
                     <ZoomIn size={15} aria-hidden />
-                    <span className="font-mono text-xs tabular-nums">{info.percent}%</span>
+                    <span className="inline-block min-w-[4ch] text-right font-mono text-xs tabular-nums">{info.percent}%</span>
                     <ChevronDown size={13} className="hidden text-muted-foreground sm:block" aria-hidden />
                 </Button>
             </DropdownMenuTrigger>

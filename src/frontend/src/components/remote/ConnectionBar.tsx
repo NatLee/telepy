@@ -154,8 +154,13 @@ export function ConnectionBar({ full, className, children, below, note, onHidden
                         </button>
                     )}
                 </div>
-                {below}
-                {full && note && <p className="border-t border-border bg-surface px-3 py-1.5 text-center text-xs text-balance text-muted-foreground">{note}</p>}
+                {/* 全螢幕時連線列的寬度 = 工具列那一列的寬度。下面的列（遠端剪貼簿的文字可以很長）和說明都不參與決定寬度
+                    （`w-0 min-w-full`：自己算 0、再撐到父層那麼寬），不然遠端一複製東西，整條就忽然變寬。
+                    In full screen the bar is as wide as its toolbar row. The rows below (the remote clipboard's text can be
+                    long) and the note take no part in that (`w-0 min-w-full`: nothing by themselves, then stretched to the
+                    parent), or the whole bar would jump wider the moment something is copied on the remote. */}
+                <div className={full ? "w-0 min-w-full" : "contents"}>{below}</div>
+                {full && note && <p className="w-0 min-w-full border-t border-border bg-surface px-3 py-1.5 text-center text-xs text-balance text-muted-foreground">{note}</p>}
             </div>
             {full && <button
                 ref={handleRef}

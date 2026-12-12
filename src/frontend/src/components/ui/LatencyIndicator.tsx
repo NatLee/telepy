@@ -35,10 +35,13 @@ export interface LatencyIndicatorProps {
     /** Small muted prefix rendered before the value (e.g. "你→伺服器"). */
     label?: string;
     /**
-     * 為數值保留固定欄寬（tabular-nums + min-width），位數變動時不推擠周圍版面。
-     * Reserve a fixed-width slot for the value so digit-count changes never shift the layout.
+     * 為數值保留固定欄寬，位數變動時不推擠周圍版面。`true` = 三位數（999ms），數字 = 那麼多位數。
+     * 寬度是用一個看不見的「888ms」撐出來的（和數值疊在同一格），所以不管什麼字型都剛好。
+     * Reserve a fixed-width slot for the value so digit-count changes never shift the layout: `true` = three
+     * digits (999ms), a number = that many. The width comes from an unseen "888ms" in the same grid cell as the
+     * value, so it is exact in any font.
      */
-    reserveWidth?: boolean;
+    reserveWidth?: boolean | number;
     className?: string;
 }
 
@@ -110,14 +113,15 @@ export function LatencyIndicator({
             {showValue && (
                 <span className="inline-flex items-center gap-0.5">
                     {label && <span className="text-muted-foreground/70">{label}</span>}
-                    <span
-                        className={cn(
-                            "transition-colors",
-                            tier ? tier.textClass : "text-muted-foreground",
-                            reserveWidth && "inline-block min-w-[4.75ch] text-left"
+                    <span className={cn(reserveWidth && "inline-grid text-left")}>
+                        {reserveWidth && (
+                            <span className="invisible col-start-1 row-start-1" aria-hidden>
+                                {"8".repeat(reserveWidth === true ? 3 : Math.max(1, reserveWidth))}ms
+                            </span>
                         )}
-                    >
-                        {known ? `${Math.round(rttMs as number)}ms` : "—"}
+                        <span className={cn("transition-colors", tier ? tier.textClass : "text-muted-foreground", reserveWidth && "col-start-1 row-start-1")}>
+                            {known ? `${Math.round(rttMs as number)}ms` : "—"}
+                        </span>
                     </span>
                 </span>
             )}
