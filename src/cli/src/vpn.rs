@@ -238,34 +238,55 @@ pub fn dns_answer(query: &[u8], q: &Query, ip: Option<Ipv4Addr>, rcode: u8) -> V
     out
 }
 
-/// 名稱 ↔ 假位址。第一次問到就發一個，之後一樣的名稱拿到一樣的位址。
-/// Names ↔ fake addresses: one is handed out the first time a name is asked, the same one afterwards.
+/// 名稱 ↔ 假位址。第一次問到就發一個，之後一樣的名稱拿到一樣的位址。位址發完了（三萬多個）就收回**最久沒用到**的那個
+/// 給新的名稱——查過或連過都算用到，所以被收回的那個名稱至少已經三萬多個新名稱沒人碰了。
+/// Names ↔ fake addresses: one is handed out the first time a name is asked, the same one afterwards. When all are
+/// handed out (some thirty thousand) the one **unused the longest** goes to the new name — asked or connected to
+/// both count as use, so the name that loses its address went untouched for thirty thousand new names.
 #[derive(Debug, Default)]
 pub struct FakeDns {
     by_name: HashMap<String, Ipv4Addr>,
     by_ip: HashMap<Ipv4Addr, String>,
     next: u32,
+    /// 每個位址最後一次用到是第幾次（`tick`）。/ When each address was last used, counted in uses (`tick`).
+    used: HashMap<Ipv4Addr, u64>,
+    tick: u64,
 }
 
 impl FakeDns {
     pub fn ip_for(&mut self, name: &str) -> Option<Ipv4Addr> {
-        if let Some(ip) = self.by_name.get(name) {
-            return Some(*ip);
+        if let Some(ip) = self.by_name.get(name).copied() {
+            self.touch(ip);
+            return Some(ip);
         }
-        let size = 1u32 << (32 - FAKE_NET.prefix as u32);
+        let size = 1u32.checked_shl(32u32.saturating_sub(u32::from(FAKE_NET.prefix))).unwrap_or(0);
         // 從 .1 開始，不發網段位址與廣播位址。/ From .1; never the network or broadcast address.
-        if self.next + 2 >= size {
-            return None;
-        }
-        self.next += 1;
-        let ip = Ipv4Addr::from(u32::from(FAKE_NET.addr) + self.next);
+        let ip = if self.next.saturating_add(2) >= size {
+            let oldest = self.used.iter().min_by_key(|(_, at)| **at).map(|(ip, _)| *ip)?;
+            if let Some(gone) = self.by_ip.remove(&oldest) {
+                self.by_name.remove(&gone);
+            }
+            oldest
+        } else {
+            self.next = self.next.saturating_add(1);
+            Ipv4Addr::from(u32::from(FAKE_NET.addr).saturating_add(self.next))
+        };
         self.by_name.insert(name.to_string(), ip);
         self.by_ip.insert(ip, name.to_string());
+        self.touch(ip);
         Some(ip)
     }
 
     pub fn name_of(&self, ip: Ipv4Addr) -> Option<&str> {
         self.by_ip.get(&ip).map(String::as_str)
+    }
+
+    /// 這個位址剛被用到（有人連它）。/ This address was just used (something connected to it).
+    pub fn touch(&mut self, ip: Ipv4Addr) {
+        if self.by_ip.contains_key(&ip) {
+            self.tick = self.tick.saturating_add(1);
+            self.used.insert(ip, self.tick);
+        }
     }
 }
 
@@ -279,6 +300,84 @@ pub fn answer_query(msg: &[u8], domains: &[String], fake: &mut FakeDns) -> Optio
     }
     let ip = if q.qtype == TYPE_A { fake.ip_for(&q.name) } else { None };
     Some(dns_answer(msg, &q, ip, 0))
+}
+
+/// 任何名稱都由裝置去找：A 查詢 → 假位址；其他類型 → 空的成功（客戶端改問 A）；假位址發不出來 → 伺服器失敗。
+/// 用在「這台 DNS 伺服器經裝置問不到」之後（[`dns_way`]）。
+/// Every name is found by the device: an A query → a fake address; other types → an empty success (the client then
+/// asks for A); no fake address to give → a server failure. Used once a DNS server turned out not to answer through
+/// the device ([`dns_way`]).
+pub fn answer_any(msg: &[u8], fake: &mut FakeDns) -> Option<Vec<u8>> {
+    let q = parse_query(msg)?;
+    if q.qtype != TYPE_A {
+        return Some(dns_answer(msg, &q, None, 0));
+    }
+    match fake.ip_for(&q.name) {
+        Some(ip) => Some(dns_answer(msg, &q, Some(ip), 0)),
+        None => Some(dns_answer(msg, &q, None, 2)),
+    }
+}
+
+/// 一台 DNS 伺服器經裝置問不到，是哪一種。/ How asking a DNS server through the device failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DnsFail {
+    /// 裝置連不到它（被拒、到不了、沒有回應）；裡面是原因。/ The device can't connect to it (refused, unreachable, no answer); why.
+    Unreachable(String),
+    /// 連上了，可是期限內沒有回答（那台伺服器不接 TCP 的查詢）。/ Connected, but no answer in time (that server takes no queries over TCP).
+    Silent,
+    /// 跟那台伺服器無關：SSH 斷了，或這台電腦這一頭帶滿了（那些各有自己的說明）。
+    /// Nothing to do with that server: SSH is down, or this computer's own side is full (each has a note of its own).
+    NotItsFault,
+}
+
+/// 問不到之後，問那台伺服器的查詢怎麼辦。/ What happens to queries for that server once it could not be asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DnsWay {
+    /// 那是這台電腦自己網路上的 DNS 伺服器：留在原本的路上（一條例外路由），不再經 VPN。
+    /// It is a DNS server of this computer's own network: it keeps its original path (an exception route), outside the VPN.
+    Own,
+    /// 名稱改由裝置去找（假位址，連線時把名稱交給裝置）。/ Names are found by the device (fake addresses; the name goes to the device at connect time).
+    ByDevice,
+    /// 沒有別的辦法：說明原因。/ No other way: the reason is said.
+    Nothing,
+}
+
+/// 只在自己那個網路裡有意義的位址（私有、電信業者 NAT、link-local）：裝置連不到的話，它就是這台電腦這邊的。
+/// An address that only means something inside its own network (private, carrier-grade NAT, link-local): when the
+/// device can't reach it, it belongs to this computer's side.
+pub fn own_network_address(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    ip.is_private() || ip.is_link_local() || (a == 100 && (64..128).contains(&b))
+}
+
+/// 決定怎麼辦。`named` = 那台伺服器在使用者自己點名要導的網段裡（那它就是裝置那邊的，不能留在這邊）；
+/// `can_keep` = 這台電腦有原本的預設路由可以留；`device_names` = 名稱交得出去（假位址有導進來，而且裝置的 sshd 收名稱）。
+/// The decision. `named` = the server is inside a network the user asked to route by name (then it is the device's
+/// side and can't stay here); `can_keep` = this computer has a default route of its own to keep it on;
+/// `device_names` = names can be handed over (the fake addresses are routed in and the device's sshd takes names).
+pub fn dns_way(server: Ipv4Addr, fail: &DnsFail, named: bool, can_keep: bool, device_names: bool) -> Option<DnsWay> {
+    match fail {
+        DnsFail::NotItsFault => None,
+        DnsFail::Unreachable(_) if !named && can_keep && own_network_address(server) => Some(DnsWay::Own),
+        _ if device_names => Some(DnsWay::ByDevice),
+        _ => Some(DnsWay::Nothing),
+    }
+}
+
+/// 說給人看的那一句。`device_is_mac` 只影響「沒辦法」時的建議。/ The line for people. `device_is_mac` only changes the advice when nothing can be done.
+pub fn dns_note(server: Ipv4Addr, fail: &DnsFail, way: DnsWay, device_is_mac: bool) -> String {
+    let what = match fail {
+        DnsFail::Unreachable(why) => format!("DNS server {server} can't be asked through the device: {why}."),
+        DnsFail::Silent => format!("DNS server {server} took the device's connection but gave no answer over TCP."),
+        DnsFail::NotItsFault => format!("DNS server {server} could not be asked."),
+    };
+    let then = match way {
+        DnsWay::Own => "It belongs to this computer's own network, so it stays there: lookups sent to it no longer go through the VPN.".to_string(),
+        DnsWay::ByDevice => format!("Names are found by the device instead; programs see stand-in addresses from {FAKE_NET}."),
+        DnsWay::Nothing if device_is_mac => "Names asked of it won't resolve: the device is a Mac, whose sshd can't look names up. Add --carrier, or set a DNS server the device can reach.".to_string(),
+        DnsWay::Nothing => "Names asked of it won't resolve. Set a DNS server the device can reach, or add --carrier.".to_string(),
+    };
+    format!("{what} {then}")
 }
 
 /// 一個 IPv4 封包裡我們要看的部分。/ What we read from an IPv4 packet.
@@ -1744,6 +1843,69 @@ mod tests {
         let other = answer_query(&query("example.com", TYPE_A), &d, &mut fake).unwrap();
         assert_eq!(other[3] & 0x0f, 5);
         assert!(parse_query(&[0u8; 5]).is_none());
+    }
+
+    #[test]
+    fn a_dns_server_the_device_cannot_ask_gets_another_way() {
+        let office = Ipv4Addr::new(10, 1, 100, 10);
+        let public = Ipv4Addr::new(8, 8, 8, 8);
+        let gone = DnsFail::Unreachable("connection refused".into());
+        // 經路由器才到得了的私有 DNS、裝置連不到：它是這台電腦這邊的，留在原本的路上。
+        // A private DNS server behind this computer's router that the device can't reach: it is this computer's, and stays on its own path.
+        assert_eq!(dns_way(office, &gone, false, true, true), Some(DnsWay::Own));
+        assert_eq!(dns_way(Ipv4Addr::new(100, 64, 0, 1), &gone, false, true, true), Some(DnsWay::Own), "carrier-grade NAT space is nobody else's either");
+        // 使用者自己點名要導的網段裡的：那是裝置那邊的，不能留在這邊。/ Inside a network the user named: the device's side, never kept here.
+        assert_eq!(dns_way(office, &gone, true, true, true), Some(DnsWay::ByDevice));
+        // 沒有預設路由可留。/ No default route to keep it on.
+        assert_eq!(dns_way(office, &gone, false, false, true), Some(DnsWay::ByDevice));
+        // 連得上卻不回答：它在裝置那邊，只是不接 TCP 的查詢。/ It connects but never answers: it is on the device's side and takes no queries over TCP.
+        assert_eq!(dns_way(office, &DnsFail::Silent, false, true, true), Some(DnsWay::ByDevice));
+        // 公開的 DNS：不會改從這台電腦自己出去（那就繞過 VPN 了）。/ A public one never leaves from this computer instead (that would go around the VPN).
+        assert_eq!(dns_way(public, &gone, false, true, true), Some(DnsWay::ByDevice));
+        assert_eq!(dns_way(public, &gone, false, true, false), Some(DnsWay::Nothing), "names can't be handed to the device");
+        assert_eq!(dns_way(public, &DnsFail::NotItsFault, false, true, true), None, "SSH being down says nothing about the server");
+        assert!(!own_network_address(public) && !own_network_address(Ipv4Addr::new(100, 128, 0, 1)) && own_network_address(Ipv4Addr::new(169, 254, 1, 1)));
+
+        let said = dns_note(office, &gone, DnsWay::Own, false);
+        assert!(said.starts_with("DNS server 10.1.100.10 can't be asked through the device: connection refused. It belongs to this computer's own network") && said.contains("no longer go through the VPN"), "{said}");
+        assert!(dns_note(public, &DnsFail::Silent, DnsWay::ByDevice, false).contains("gave no answer over TCP") && dns_note(public, &gone, DnsWay::ByDevice, false).contains("198.18.128.0/17"));
+        assert!(dns_note(public, &gone, DnsWay::Nothing, true).contains("Mac") && !dns_note(public, &gone, DnsWay::Nothing, false).contains("Mac"));
+    }
+
+    #[test]
+    fn any_name_can_be_left_to_the_device() {
+        let mut fake = FakeDns::default();
+        let a = answer_any(&query("example.com", TYPE_A), &mut fake).unwrap();
+        assert_eq!((a[3] & 0x0f, u16::from_be_bytes([a[6], a[7]])), (0, 1));
+        let ip = Ipv4Addr::new(a[a.len() - 4], a[a.len() - 3], a[a.len() - 2], a[a.len() - 1]);
+        assert!(FAKE_NET.contains(ip));
+        assert_eq!(fake.name_of(ip), Some("example.com"));
+        // 其他類型（AAAA、HTTPS）：空的成功，客戶端就改問 A。/ Other types (AAAA, HTTPS): an empty success, so the client asks for A.
+        for qtype in [28, 65] {
+            let other = answer_any(&query("example.com", qtype), &mut fake).unwrap();
+            assert_eq!((other[3] & 0x0f, u16::from_be_bytes([other[6], other[7]])), (0, 0));
+        }
+        assert!(answer_any(&[0u8; 5], &mut fake).is_none());
+    }
+
+    #[test]
+    fn when_the_fake_addresses_run_out_the_one_unused_longest_is_reused() {
+        let mut fake = FakeDns::default();
+        let first = fake.ip_for("first.example").unwrap();
+        let second = fake.ip_for("second.example").unwrap();
+        let mut n = 2u32;
+        while fake.next + 2 < (1 << (32 - FAKE_NET.prefix as u32)) {
+            fake.ip_for(&format!("n{n}.example")).unwrap();
+            n += 1;
+        }
+        // 第一個剛被連過，所以輪到第二個讓出來。/ The first was just connected to, so the second is the one to go.
+        fake.touch(first);
+        let reused = fake.ip_for("new.example").unwrap();
+        assert_eq!(reused, second);
+        assert_eq!(fake.name_of(second), Some("new.example"));
+        assert_eq!(fake.name_of(first), Some("first.example"));
+        assert_ne!(fake.ip_for("second.example").unwrap(), second, "the name that lost its address gets another");
+        assert_eq!(fake.ip_for("first.example"), Some(first), "a name still there keeps its address");
     }
 
     #[test]
