@@ -127,7 +127,7 @@ impl Parser {
     }
 
     /// 下一個完整指令；`Ok(None)` = 還不完整。/ Next complete instruction; `Ok(None)` = need more bytes.
-    pub fn next(&mut self) -> Result<Option<Instruction>, ParseError> {
+    pub fn next_instruction(&mut self) -> Result<Option<Instruction>, ParseError> {
         let b = &self.buf;
         let mut pos = 0;
         let mut bounds = Vec::with_capacity(4);
@@ -211,7 +211,7 @@ impl Parser {
     pub fn drain(&mut self) -> (Vec<Instruction>, Option<ParseError>) {
         let mut out = Vec::new();
         loop {
-            match self.next() {
+            match self.next_instruction() {
                 Ok(Some(i)) => out.push(i),
                 Ok(None) => return (out, None),
                 Err(e) => return (out, Some(e)),
@@ -276,7 +276,7 @@ impl Guacd {
         let deadline = tokio::time::Instant::now() + timeout;
         let mut buf = [0u8; 8192];
         loop {
-            match self.parser.next() {
+            match self.parser.next_instruction() {
                 Ok(Some(i)) => return Ok(i),
                 Ok(None) => {}
                 Err(e) => return Err(HandshakeError::Protocol(e.to_string())),
@@ -372,12 +372,12 @@ mod tests {
     fn splits_a_stream_at_instruction_boundaries() {
         let mut p = Parser::new(Unit::CodePoints);
         p.push(b"4.size,1.0,4.1024,3.768;4.sync,2.");
-        let first = p.next().unwrap().unwrap();
+        let first = p.next_instruction().unwrap().unwrap();
         assert_eq!(first.opcode(), "size");
         assert_eq!(first.args().collect::<Vec<_>>(), vec!["0", "1024", "768"]);
-        assert!(p.next().unwrap().is_none(), "second instruction is incomplete");
+        assert!(p.next_instruction().unwrap().is_none(), "second instruction is incomplete");
         p.push(b"42;");
-        let second = p.next().unwrap().unwrap();
+        let second = p.next_instruction().unwrap().unwrap();
         assert_eq!(second.raw(), "4.sync,2.42;");
         assert_eq!(p.buffered(), 0);
     }
@@ -389,9 +389,9 @@ mod tests {
         let cut = wire.find('測').unwrap() + 1;
         let mut p = Parser::new(Unit::CodePoints);
         p.push(&bytes[..cut]);
-        assert!(p.next().unwrap().is_none());
+        assert!(p.next_instruction().unwrap().is_none());
         p.push(&bytes[cut..]);
-        assert_eq!(p.next().unwrap().unwrap().element(1), Some("測"));
+        assert_eq!(p.next_instruction().unwrap().unwrap().element(1), Some("測"));
     }
 
     #[test]
@@ -409,18 +409,18 @@ mod tests {
         let from_browser = "4.blob,1.0,3.a😀;";
         let mut p = Parser::new(Unit::Utf16);
         p.push(from_browser.as_bytes());
-        let i = p.next().unwrap().unwrap();
+        let i = p.next_instruction().unwrap().unwrap();
         assert_eq!(i.element(2), Some("a😀"));
         assert_eq!(i.wire(Unit::CodePoints), "4.blob,1.0,2.a😀;");
         assert_eq!(i.wire(Unit::Utf16), from_browser);
         let mut p = Parser::new(Unit::CodePoints);
         p.push("4.blob,1.0,2.a😀;".as_bytes());
-        let i = p.next().unwrap().unwrap();
+        let i = p.next_instruction().unwrap().unwrap();
         assert_eq!(i.wire(Unit::Utf16), "4.blob,1.0,3.a😀;");
         // 沒有輔助平面字元時原樣透傳（不配置新字串）。/ Plain instructions pass through untouched.
         let mut p = Parser::new(Unit::CodePoints);
         p.push(b"3.nop;");
-        assert!(matches!(p.next().unwrap().unwrap().wire(Unit::Utf16), Cow::Borrowed(_)));
+        assert!(matches!(p.next_instruction().unwrap().unwrap().wire(Unit::Utf16), Cow::Borrowed(_)));
     }
 
     #[test]
@@ -428,18 +428,18 @@ mod tests {
         for bad in [&b"abc;"[..], b"3.nopX", b".x;", b"3.ab,"] {
             let mut p = Parser::new(Unit::CodePoints);
             p.push(bad);
-            let r = p.next();
+            let r = p.next_instruction();
             assert!(matches!(r, Err(ParseError::Malformed)) || matches!(r, Ok(None)), "{:?} → {r:?}", String::from_utf8_lossy(bad));
         }
         let mut p = Parser::new(Unit::CodePoints);
         p.push(b"abc;");
-        assert_eq!(p.next().unwrap_err(), ParseError::Malformed);
+        assert_eq!(p.next_instruction().unwrap_err(), ParseError::Malformed);
         let mut p = Parser::new(Unit::CodePoints);
         p.push(b"99999999999.x;");
-        assert_eq!(p.next().unwrap_err(), ParseError::TooLong);
+        assert_eq!(p.next_instruction().unwrap_err(), ParseError::TooLong);
         let mut p = Parser::new(Unit::CodePoints);
         p.push(&[b'2', b'.', 0xFF, 0xFE, b';']);
-        assert_eq!(p.next().unwrap_err(), ParseError::Malformed);
+        assert_eq!(p.next_instruction().unwrap_err(), ParseError::Malformed);
     }
 
     #[test]

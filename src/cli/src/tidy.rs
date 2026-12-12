@@ -353,7 +353,7 @@ fn parse_config(text: &str) -> Parsed {
             }
         }
     }
-    indents.sort_by(|a, b| b.1.cmp(&a.1));
+    indents.sort_by_key(|a| std::cmp::Reverse(a.1));
     let indent = indents.first().map(|(i, _)| i.clone()).unwrap_or_else(|| "    ".to_string());
     let headed: Vec<&Block> = blocks.iter().filter(|b| b.kind != Kind::Global).skip(1).collect();
     let spaced = !headed.is_empty() && headed.iter().filter(|b| b.lead.first().is_some_and(|l| l.kind == LineKind::Blank)).count() * 2 >= headed.len();
@@ -741,8 +741,9 @@ fn candidates(seg: &[Block], keep: &HashSet<usize>, tried: &HashSet<String>) -> 
         }
         // 一個共用區塊裡每個選項只放一個值：有的區塊最多的那個。/ One value per option: the most common.
         // (成員的 Host 行號, 成員在 blocks 裡的位置, 選項 → entries 的位置) / (key, member positions, slot → entry)
-        let mut by_set: Vec<(String, Vec<usize>, Vec<(String, usize)>)> = Vec::new();
-        fn add(by_set: &mut Vec<(String, Vec<usize>, Vec<(String, usize)>)>, blocks: &[&Block], members: Vec<usize>, ei: usize, entries: &[Entry]) {
+        type Shared = (String, Vec<usize>, Vec<(String, usize)>);
+        let mut by_set: Vec<Shared> = Vec::new();
+        fn add(by_set: &mut Vec<Shared>, blocks: &[&Block], members: Vec<usize>, ei: usize, entries: &[Entry]) {
             let key = members.iter().map(|&m| header_n(blocks[m]).to_string()).collect::<Vec<_>>().join(",");
             let pos = match by_set.iter().position(|(k, _, _)| *k == key) {
                 Some(p) => p,

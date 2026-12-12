@@ -297,7 +297,7 @@ pub fn parse_facts(v: Option<&Value>) -> Option<Value> {
             out.insert(k.to_string(), Value::String(s));
         }
     }
-    (!out.is_empty()).then(|| Value::Object(out))
+    (!out.is_empty()).then_some(Value::Object(out))
 }
 
 /// 事件與日誌用的一句話（例如 `ash, dbclient 2022.82 → Dropbear 2022.82, procd, keepalive tcp (compat: no_server_alive)`）。

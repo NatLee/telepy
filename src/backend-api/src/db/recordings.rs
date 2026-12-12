@@ -28,7 +28,20 @@ pub struct Recording {
 const R: &str = "telepy_terminal_recording";
 const COLS: &str = "id, tunnel_id, user_id, username, os_user, lan_host, kind, file, started_at, ended_at, duration_ms, bytes, truncated";
 
-pub async fn create(db: &Db, tunnel_id: i64, user_id: i64, username: &str, os_user: &str, lan_host: Option<&str>, kind: &str, file: &str) -> sqlx::Result<i64> {
+/// 一筆新錄影：誰、在哪條通道的哪個帳號（或區網主機）、哪一種、檔案放哪。
+/// A new recording: who, on which tunnel and account (or LAN host), which kind, and where the file is.
+pub struct NewRecording<'a> {
+    pub tunnel_id: i64,
+    pub user_id: i64,
+    pub username: &'a str,
+    pub os_user: &'a str,
+    pub lan_host: Option<&'a str>,
+    pub kind: &'a str,
+    pub file: &'a str,
+}
+
+pub async fn create(db: &Db, new: NewRecording<'_>) -> sqlx::Result<i64> {
+    let NewRecording { tunnel_id, user_id, username, os_user, lan_host, kind, file } = new;
     Ok(sqlx::query(&format!("INSERT INTO {R} (tunnel_id, user_id, username, os_user, lan_host, kind, file, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"))
         .bind(tunnel_id)
         .bind(user_id)

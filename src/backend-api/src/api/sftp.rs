@@ -457,7 +457,7 @@ async fn upload_start(State(state): State<AppState>, AuthUser(user): AuthUser, h
     let lease = crate::util::random_alnum(24);
     let now = chrono::Utc::now();
     if let (true, Some(name), Some(modified)) = (resume, local_name, local_modified) {
-        for row in upload_parts::resumable(&state.db, op.t.id, &op.username, user.id, &target, total, name, modified).await? {
+        for row in upload_parts::resumable(&state.db, op.t.id, &op.username, user.id, &target, upload_parts::LocalFile { name, size: total, modified }).await? {
             let size = ops::size_of(&op.sftp, &row.part_path).await.map_err(|e| sftp_error(&e, "stat"))?;
             let same_window = previous.is_some() && row.lease.as_deref() == previous;
             match uploads::decide(uploads::idle_for(&row.updated_at, now), same_window, size, total) {

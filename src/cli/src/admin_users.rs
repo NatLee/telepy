@@ -406,18 +406,21 @@ fn find(list: &[Value], name: &str) -> Result<Value> {
 
 /// 送一個寫入：先問碼（每次都要），打錯再問一次。/ Send a write: ask for a code first (every time), once more after a wrong one.
 fn with_code(api: &Api, method: Method, path: &str, mut body: Value, methods: &[String], name: &str) -> Result<Value> {
-    for attempt in 0..2 {
-        body["reauth"] = account::ask_code(methods)?;
-        match ui::wait("Asking Telepy", || api.json(method.clone(), path, Some(&body))) {
-            Ok(v) => return Ok(v),
-            Err(e) if code_of(&e) == "mfa_invalid" && attempt == 0 => {
-                ui::say(Mark::Bad, "That code didn't work. An authenticator code works once, so after another telepy admin command wait for the next one; a recovery code works once too.");
-            }
-            Err(e) if code_of(&e) == "mfa_invalid" => bail!("That code didn't work either. Nothing was changed."),
-            Err(e) => return Err(explain(e, name)),
+    let send = |body: &Value| ui::wait("Asking Telepy", || api.json(method.clone(), path, Some(body)));
+    body["reauth"] = account::ask_code(methods)?;
+    match send(&body) {
+        Ok(v) => return Ok(v),
+        Err(e) if code_of(&e) == "mfa_invalid" => {
+            ui::say(Mark::Bad, "That code didn't work. An authenticator code works once, so after another telepy admin command wait for the next one; a recovery code works once too.");
         }
+        Err(e) => return Err(explain(e, name)),
     }
-    unreachable!("two tries")
+    body["reauth"] = account::ask_code(methods)?;
+    match send(&body) {
+        Ok(v) => Ok(v),
+        Err(e) if code_of(&e) == "mfa_invalid" => bail!("That code didn't work either. Nothing was changed."),
+        Err(e) => Err(explain(e, name)),
+    }
 }
 
 fn now() -> i64 {

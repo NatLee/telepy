@@ -105,8 +105,17 @@ pub fn human_bytes(n: u64) -> String {
     }
 }
 
+/// 一個代理 session 總共做了多少：連線數、送出與收到的位元組。/ What a proxy session did in all: connections, bytes sent and received.
+#[derive(Debug, Clone, Copy)]
+pub struct Traffic {
+    pub connections: u64,
+    pub up: u64,
+    pub down: u64,
+}
+
 /// 關閉事件的那一句（純函式）。/ The sentence of the close event (pure).
-pub fn close_summary(who: &str, client: &str, account: &str, reason: &str, connections: u64, up: u64, down: u64, targets: &[String], more: usize) -> String {
+pub fn close_summary(who: &str, client: &str, account: &str, reason: &str, traffic: Traffic, targets: &[String], more: usize) -> String {
+    let Traffic { connections, up, down } = traffic;
     let mut s = format!("{who} via {client}: proxy through the device as {account} closed ({reason}) — {connections} connection(s), {} sent, {} received", human_bytes(up), human_bytes(down));
     if !targets.is_empty() {
         s.push_str(&format!("; to {}", targets.join(", ")));
@@ -473,7 +482,7 @@ pub async fn close(state: &AppState, session: &Arc<ProxySession>, reason: &str) 
     }
     let _ = session.stop.send(Some(reason.to_string()));
     let (targets, more) = session.targets.lock().map(|t| (t.0.clone(), t.1)).unwrap_or_default();
-    let mut msg = close_summary(&session.user_name, &session.client_name, &session.account, reason, session.total.load(Ordering::Relaxed), session.up.load(Ordering::Relaxed), session.down.load(Ordering::Relaxed), &targets, more);
+    let mut msg = close_summary(&session.user_name, &session.client_name, &session.account, reason, Traffic { connections: session.total.load(Ordering::Relaxed), up: session.up.load(Ordering::Relaxed), down: session.down.load(Ordering::Relaxed) }, &targets, more);
     let (refused, refused_count) = session.refused.lock().map(|r| (r.0.clone(), r.1)).unwrap_or_default();
     msg.push_str(&refused_note(refused_count, &refused));
     state.gateway.event("proxy_close", None, None, Some(session.tunnel_id), msg).await;
@@ -576,11 +585,11 @@ mod tests {
         assert_eq!(human_bytes(1023), "1023 B");
         assert_eq!(human_bytes(1536), "1.5 KB");
         assert_eq!(human_bytes(5 * 1024 * 1024), "5.0 MB");
-        let s = close_summary("alice", "API token \"ci\"", "ubuntu", "idle", 3, 2048, 5 * 1024 * 1024, &["10.0.0.5:5432".into(), "example.com:443".into()], 0);
+        let s = close_summary("alice", "API token \"ci\"", "ubuntu", "idle", Traffic { connections: 3, up: 2048, down: 5 * 1024 * 1024 }, &["10.0.0.5:5432".into(), "example.com:443".into()], 0);
         assert_eq!(s, "alice via API token \"ci\": proxy through the device as ubuntu closed (idle) — 3 connection(s), 2.0 KB sent, 5.0 MB received; to 10.0.0.5:5432, example.com:443");
-        let s = close_summary("bob", "Acme app", "root", "revoked", 0, 0, 0, &[], 0);
+        let s = close_summary("bob", "Acme app", "root", "revoked", Traffic { connections: 0, up: 0, down: 0 }, &[], 0);
         assert!(s.ends_with("0 B received"), "{s}");
-        assert!(close_summary("bob", "x", "root", "idle", 30, 1, 1, &["a:1".into()], 4).ends_with("to a:1 and 4 more"));
+        assert!(close_summary("bob", "x", "root", "idle", Traffic { connections: 30, up: 1, down: 1 }, &["a:1".into()], 4).ends_with("to a:1 and 4 more"));
         assert_eq!(refused_note(0, &[]), "");
         assert_eq!(refused_note(3, &["www.google.com:443".into(), "10.0.0.9:22".into()]), "; 3 refused (not on the token's destination list): www.google.com:443, 10.0.0.9:22");
     }

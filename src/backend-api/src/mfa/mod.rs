@@ -5,6 +5,7 @@
 //! - 帳密 / Google 登入後先回 `mfa_required`，通過 TOTP / passkey / 復原碼才發 token；
 //! - 用 passkey 直接登入（免密碼）本身就是兩個因素（裝置 + 生物辨識/PIN），不再要求第二步；
 //! - 敏感操作（新增 / 刪除因素、重產復原碼、核可 MCP app）要「再驗證」一次。
+//!
 //! Pure two-factor logic: TOTP, base32, TOTP secret encryption at rest, recovery codes, otpauth URI, QR code.
 
 pub mod passkey;

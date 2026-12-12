@@ -37,6 +37,7 @@ pub const DEGRADED_AFTER: u32 = 2;
 /// - `Degraded`：forward 在，但連續 [`DEGRADED_AFTER`] 次讀不到 sshd（裝置的 sshd 停了、被防火牆擋或卡住）。
 /// - `Offline`：曾經連上過，現在沒有 forward。
 /// - `Never`：建好後從沒連上過（還沒在裝置上跑腳本）。
+///
 /// Tunnel health, after Cloudflare Tunnel's healthy / degraded / down / inactive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Health {

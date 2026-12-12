@@ -4,6 +4,7 @@
 //! - `POST   /api/reverse/server/{id}/host-key/accept` `{fingerprint}`：擁有者 / ADMIN 改信任被拒絕的那把
 //!   （屬於別的帳號的機器 → 409 `device_claimed`）
 //! - `DELETE /api/reverse/server/{id}/host-key`：擁有者 / ADMIN 忘掉全部（下一次連線重新第一次使用）
+//!
 //! 邏輯見 `ssh::host_keys`。/ Device host-key endpoints; see `ssh::host_keys`.
 
 use axum::extract::{Path, State};

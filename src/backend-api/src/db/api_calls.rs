@@ -9,6 +9,7 @@
 //!   站台設定（`Caps`）。
 //! - 每小時彙總 `telepy_api_call_hourly`（跟明細同一個 transaction 寫；留 `Caps::hourly_days` 天）：每個憑證每小時每個路由的
 //!   次數、錯誤數、總耗時與最長耗時。摘要（24 小時 / 7 天）與圖表讀它，所以明細被修剪後數字仍然是對的。
+//!
 //! The call log of delegated tokens: every REST request made with a personal API token, a tunnel token or an OAuth app
 //! token (reads included) and every MCP tool call made with an API token. Route templates only, never query strings.
 //! Not hash-chained: it is high-volume and a deleted user's rows must go; writes also get a chained `token_call`
@@ -133,7 +134,11 @@ pub async fn insert_batch(db: &Db, calls: &[NewCall]) -> sqlx::Result<i64> {
         q.build().execute(&mut *tx).await?;
     }
     // 每小時彙總：這一批先在記憶體裡加總，再一列一個 upsert。/ The hourly roll-up: summed in memory, then one upsert per key.
-    let mut hourly: HashMap<(String, i64, i64, i64, String, String), (i64, i64, i64, i64)> = HashMap::new();
+    // 鍵 = (小時, 使用者, token, grant, method, route)；值 = (次數, 錯誤數, 總耗時 ms, 最長耗時 ms)。
+    // Key = (hour, user, token, grant, method, route); value = (calls, errors, total ms, longest ms).
+    type HourKey = (String, i64, i64, i64, String, String);
+    type HourSum = (i64, i64, i64, i64);
+    let mut hourly: HashMap<HourKey, HourSum> = HashMap::new();
     let mut per_token: HashMap<i64, i64> = HashMap::new();
     for c in calls {
         if let Some(t) = c.token_id {

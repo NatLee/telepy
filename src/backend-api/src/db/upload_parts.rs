@@ -102,9 +102,17 @@ pub async fn remove_part(db: &Db, tunnel_id: i64, username: &str, part_path: &st
     Ok(())
 }
 
+/// 瀏覽器那邊的檔案，用來認出「同一個檔案」：名字、大小、修改時間。/ The file on the browser's side, which is how "the same file" is told: name, size, modified time.
+pub struct LocalFile<'a> {
+    pub name: &'a str,
+    pub size: u64,
+    pub modified: i64,
+}
+
 /// 同一個人、同一個目標、同一個本機檔案（名字 + 大小 + 修改時間）的未完成上傳，新的在前。
 /// Unfinished uploads of the same person, target and local file (name + size + mtime), newest first.
-pub async fn resumable(db: &Db, tunnel_id: i64, username: &str, user_id: i64, target: &str, total: u64, local_name: &str, local_modified: i64) -> sqlx::Result<Vec<PartRow>> {
+pub async fn resumable(db: &Db, tunnel_id: i64, username: &str, user_id: i64, target: &str, local: LocalFile<'_>) -> sqlx::Result<Vec<PartRow>> {
+    let LocalFile { name: local_name, size: total, modified: local_modified } = local;
     sqlx::query_as(&format!(
         "SELECT {COLS} FROM {P} WHERE tunnel_id = ? AND username = ? AND user_id = ? AND target = ? AND total = ? AND local_name = ? AND local_modified = ? ORDER BY updated_at DESC"
     ))

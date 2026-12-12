@@ -518,19 +518,19 @@ fn no_store(resp: &mut Response) {
 
 /// 客戶端認證：confidential client 要 secret（Basic 或 POST 皆可）；public client 只要 client_id。
 /// Client authentication: confidential clients need their secret (Basic or POST); public ones only the id.
-async fn authenticate_client(state: &AppState, headers: &HeaderMap, params: &HashMap<String, String>) -> Result<Client, Response> {
+async fn authenticate_client(state: &AppState, headers: &HeaderMap, params: &HashMap<String, String>) -> Result<Client, Box<Response>> {
     let (client_id, secret) = match basic_credentials(headers) {
         Some((id, secret)) => (id, Some(secret)),
         None => (params.get("client_id").cloned().unwrap_or_default(), params.get("client_secret").cloned()),
     };
-    let invalid = || token_error(StatusCode::UNAUTHORIZED, "invalid_client", "Client authentication failed");
+    let invalid = || Box::new(token_error(StatusCode::UNAUTHORIZED, "invalid_client", "Client authentication failed"));
     if client_id.is_empty() {
         return Err(invalid());
     }
     let client = match db::oauth::client_by_id(&state.db, &client_id).await {
         Ok(Some(c)) => c,
         Ok(None) => return Err(invalid()),
-        Err(e) => return Err(ApiError::from(e).into_response()),
+        Err(e) => return Err(Box::new(ApiError::from(e).into_response())),
     };
     if let Some(expected) = client.client_secret_hash.as_deref() {
         match secret.as_deref() {
@@ -568,7 +568,7 @@ async fn token(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -
     let params = parse_params(&headers, &body);
     let client = match authenticate_client(&state, &headers, &params).await {
         Ok(c) => c,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     let get = |k: &str| params.get(k).map(String::as_str).filter(|v| !v.is_empty());
     match get("grant_type") {
@@ -762,7 +762,7 @@ async fn revoke(State(state): State<AppState>, headers: HeaderMap, body: Bytes) 
     let params = parse_params(&headers, &body);
     let client = match authenticate_client(&state, &headers, &params).await {
         Ok(c) => c,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     let Some(token) = params.get("token").filter(|t| !t.is_empty()) else {
         return token_error(StatusCode::BAD_REQUEST, "invalid_request", "token is required");

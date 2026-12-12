@@ -124,7 +124,7 @@ pub fn allowed(required: &[String], groups: Option<&[String]>) -> Result<(), &'s
 
 /// 這些群組照規則該有的角色。/ The roles the rules give these groups.
 pub fn desired(rules: &[Rule], groups: &[String]) -> BTreeSet<Target> {
-    rules.iter().filter(|r| groups.iter().any(|g| *g == r.idp_group)).map(|r| r.target).collect()
+    rules.iter().filter(|r| groups.contains(&r.idp_group)).map(|r| r.target).collect()
 }
 
 /// 現在的狀態。/ Where the person stands now.

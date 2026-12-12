@@ -79,7 +79,7 @@ fn optouts_json(rows: &[OptOut], names: &HashMap<i64, String>, users: &HashMap<i
         .collect::<Vec<_>>())
 }
 
-fn webhook_json(row: &WebhookRow, tunnels: &[i64], names: &HashMap<i64, String>, creators: &HashMap<i64, String>, headers: Result<Vec<Header>, ()>, optouts: Value) -> Value {
+fn webhook_json(row: &WebhookRow, tunnels: &[i64], names: &HashMap<i64, String>, creators: &HashMap<i64, String>, headers: Option<Vec<Header>>, optouts: Value) -> Value {
     let resolved = url::Url::parse(&row.url).ok().map(|u| Format::parse(&row.format).unwrap_or(Format::Auto).resolve(&u).as_str());
     json!({
         "id": row.id,
@@ -103,7 +103,7 @@ fn webhook_json(row: &WebhookRow, tunnels: &[i64], names: &HashMap<i64, String>,
             "http_status": row.last_code,
             "error": row.last_error,
         }) },
-        "headers_unreadable": headers.is_err(),
+        "headers_unreadable": headers.is_none(),
         "headers": headers.unwrap_or_default(),
         "created_by": row.user_id.and_then(|u| creators.get(&u)),
         "mode": if row.is_site() { json!(row.mode) } else { Value::Null },

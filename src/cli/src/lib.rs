@@ -1143,6 +1143,11 @@ pub fn exit_code(e: &anyhow::Error) -> i32 {
     }
 }
 
+/// 通道的 id 寫成文字（拿來跟人打的目標比）。/ A tunnel's id as text, to compare with a target someone typed.
+fn id_text(t: &Value) -> String {
+    t["id"].to_string()
+}
+
 fn run_command(cli: Cli) -> Result<i32> {
     ui::set_plain(cli.plain);
     let server = cli.server.as_deref();
@@ -1152,6 +1157,7 @@ fn run_command(cli: Cli) -> Result<i32> {
         _ => None,
     };
     let token = cli.token.as_deref().or(from_file.as_deref());
+    let open = || Api::open(server, token);
     match cli.command {
         Cmd::Login(a) => login(a, token).map(|_| 0),
         Cmd::Logout => logout().map(|_| 0),
@@ -1182,36 +1188,46 @@ fn run_command(cli: Cli) -> Result<i32> {
         Cmd::Config(ConfigArgs { action: ConfigAction::Tidy { file, wildcards, check, yes } }) => config_tidy(file, wildcards, check, yes),
         // 這台電腦自己的設定，不用登入。/ This computer's own setting; no sign-in needed.
         Cmd::Config(ConfigArgs { action: ConfigAction::VpnAdmin { value } }) => admin::config(value.as_deref()),
-        cmd => {
-            let api = Api::open(server, token)?;
-            match cmd {
-                Cmd::Whoami(a) => whoami(&api, a.json).map(|_| 0),
-                Cmd::Ls(a) => ls(&api, &a).map(|_| 0),
-                Cmd::Status(a) => status(&api, &a).map(|_| 0),
-                Cmd::Ssh(a) => refuse_machine(&api, "ssh").and_then(|_| ssh(&api, &a)),
-                Cmd::Scp(a) => refuse_machine(&api, "scp").and_then(|_| scp(&api, &a)),
-                Cmd::Rsync(a) => refuse_machine(&api, "rsync").and_then(|_| rsync(&api, &a)),
-                Cmd::Sftp(a) => refuse_machine(&api, "sftp").and_then(|_| sftp(&api, &a)),
-                Cmd::Forward(a) => refuse_machine(&api, "forward").and_then(|_| forward_cmd(&api, &a)),
-                Cmd::Vpn(a) => vpn_cmd(api, &a),
-                Cmd::Proxy(a) => proxy_cmd(api, a),
-                Cmd::Config(a) => config(&api, a).map(|_| 0),
-                Cmd::Exec(a) => exec(&api, &a),
-                Cmd::Cp(a) => cp(&api, &a).map(|_| 0),
-                Cmd::Sessions(a) => sessions(&api, &a).map(|_| 0),
-                Cmd::Recordings(a) => recordings(&api, a),
-                Cmd::Snippets(a) => snippet_list(&api, a).map(|_| 0),
-                Cmd::Run(a) => run_snippet(&api, &a),
-                Cmd::Browse(a) => browse(&api, a).map(|_| 0),
-                Cmd::Lan(a) => lan(&api, a).map(|_| 0),
-                Cmd::Api(a) => api_cmd(&api, a).map(|_| 0),
-                Cmd::Keys(a) => keys_cmd(&api, a),
-                Cmd::Password(a) => account::password(&api, &a),
-                Cmd::Mfa(a) => account::mfa(&api, a),
-                Cmd::Admin(a) => admin_users::run(&api, a),
-                Cmd::Login(_) | Cmd::Logout | Cmd::Doctor | Cmd::Update(_) | Cmd::Uninstall(_) | Cmd::Dig | Cmd::Carrier(_) | Cmd::VpnHelper(_) | Cmd::VpnService(_) | Cmd::VpnServiceHelper(_) | Cmd::Completions(_) | Cmd::Examples(_) => unreachable!(),
-            }
+        // 其餘的都要登入：各自開 API。/ Everything else needs a sign-in and opens the API itself.
+        Cmd::Whoami(a) => whoami(&open()?, a.json).map(|_| 0),
+        Cmd::Ls(a) => ls(&open()?, &a).map(|_| 0),
+        Cmd::Status(a) => status(&open()?, &a).map(|_| 0),
+        Cmd::Ssh(a) => {
+            let api = open()?;
+            refuse_machine(&api, "ssh").and_then(|_| ssh(&api, &a))
         }
+        Cmd::Scp(a) => {
+            let api = open()?;
+            refuse_machine(&api, "scp").and_then(|_| scp(&api, &a))
+        }
+        Cmd::Rsync(a) => {
+            let api = open()?;
+            refuse_machine(&api, "rsync").and_then(|_| rsync(&api, &a))
+        }
+        Cmd::Sftp(a) => {
+            let api = open()?;
+            refuse_machine(&api, "sftp").and_then(|_| sftp(&api, &a))
+        }
+        Cmd::Forward(a) => {
+            let api = open()?;
+            refuse_machine(&api, "forward").and_then(|_| forward_cmd(&api, &a))
+        }
+        Cmd::Vpn(a) => vpn_cmd(open()?, &a),
+        Cmd::Proxy(a) => proxy_cmd(open()?, a),
+        Cmd::Config(a) => config(&open()?, a),
+        Cmd::Exec(a) => exec(&open()?, &a),
+        Cmd::Cp(a) => cp(&open()?, &a).map(|_| 0),
+        Cmd::Sessions(a) => sessions(&open()?, &a).map(|_| 0),
+        Cmd::Recordings(a) => recordings(&open()?, a),
+        Cmd::Snippets(a) => snippet_list(&open()?, a).map(|_| 0),
+        Cmd::Run(a) => run_snippet(&open()?, &a),
+        Cmd::Browse(a) => browse(&open()?, a).map(|_| 0),
+        Cmd::Lan(a) => lan(&open()?, a).map(|_| 0),
+        Cmd::Api(a) => api_cmd(&open()?, a).map(|_| 0),
+        Cmd::Keys(a) => keys_cmd(&open()?, a),
+        Cmd::Password(a) => account::password(&open()?, &a),
+        Cmd::Mfa(a) => account::mfa(&open()?, a),
+        Cmd::Admin(a) => admin_users::run(&open()?, a),
     }
 }
 
@@ -2342,7 +2358,8 @@ fn vpn_proxy_account(api: &Api, t: &Value, target: &str, machine: bool) -> Resul
         Some("offline") => bail!("{name} is offline."),
         _ => {}
     }
-    let asked = target::candidates(target).into_iter().find(|c| c.tunnel == name || c.tunnel == t["id"].to_string()).and_then(|c| c.account);
+    let id = t["id"].to_string();
+    let asked = target::candidates(target).into_iter().find(|c| c.tunnel == name || c.tunnel == id).and_then(|c| c.account);
     Ok(asked.or_else(|| p["default_account"].as_str().map(str::to_string)))
 }
 
@@ -2405,7 +2422,7 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
         ui::hint(&format!("Start one: telepy proxy <tunnel>   (apps connect to {} with a token that has proxy:use)", s(&info["endpoints"], "websocket")));
         return Ok(0);
     };
-    let found = target::candidates(target).into_iter().find_map(|c| tunnels.iter().find(|t| s(t, "name") == c.tunnel || t["id"].to_string() == c.tunnel).map(|t| (t.clone(), c.account)));
+    let found = target::candidates(target).into_iter().find_map(|c| tunnels.iter().find(|t| s(t, "name") == c.tunnel || id_text(t) == c.tunnel).map(|t| (t.clone(), c.account)));
     let Some((t, account)) = found else {
         let names: Vec<&str> = tunnels.iter().map(|t| s(t, "name")).collect();
         bail!("No tunnel called '{target}' that you may proxy through. You can use: {}", if names.is_empty() { "(none)".to_string() } else { names.join(", ") });
@@ -3014,38 +3031,38 @@ fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32> {
     let socks = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     // 已經是 root / 管理員就自己做；不然特權那一半在另一個程序（sudo、Windows 的提示或服務）。
     // As root / an administrator do it here; otherwise the privileged half is another process (sudo, Windows' prompt or the service).
-    let code = if far.is_none() {
-        let agent = bridge.as_ref().map(|(p, _, token)| (std::net::SocketAddr::from(([127, 0, 0, 1], *p)), token.clone()));
-        vpn_engine::run(vpn_engine::Options {
-            socks,
-            nets: plan.nets.clone(),
-            dns_domains: plan.domains.clone(),
-            dns_server: plan.dns_server,
-            owner: None,
-            agent,
-            sshd_names: plan.sshd_names,
-            bypass: plan.bypass.clone(),
-            block_v6: plan.block_v6,
-            wintun,
-            stop: None,
-        })
-        .map(|_| 0)
-    } else {
-        let exe = std::env::current_exe().context("where is telepy?")?;
-        let helper = vpn::Helper {
-            socks_port: port,
-            nets: plan.nets.clone(),
-            dns_domains: plan.domains.clone(),
-            dns_server: plan.dns_server,
-            agent: bridge.as_ref().map(|(p, path, _)| (*p, path.display().to_string())),
-            sshd_names: plan.sshd_names,
-            bypass: plan.bypass.clone(),
-            block_v6: plan.block_v6,
-            owner: std::process::id(),
-        };
-        match far {
-            Some(how) => far_engine(&exe, &helper, how),
-            None => unreachable!(),
+    let code = match far {
+        None => {
+            let agent = bridge.as_ref().map(|(p, _, token)| (std::net::SocketAddr::from(([127, 0, 0, 1], *p)), token.clone()));
+            vpn_engine::run(vpn_engine::Options {
+                socks,
+                nets: plan.nets.clone(),
+                dns_domains: plan.domains.clone(),
+                dns_server: plan.dns_server,
+                owner: None,
+                agent,
+                sshd_names: plan.sshd_names,
+                bypass: plan.bypass.clone(),
+                block_v6: plan.block_v6,
+                wintun,
+                stop: None,
+            })
+            .map(|_| 0)
+        }
+        Some(how) => {
+            let exe = std::env::current_exe().context("where is telepy?")?;
+            let helper = vpn::Helper {
+                socks_port: port,
+                nets: plan.nets.clone(),
+                dns_domains: plan.domains.clone(),
+                dns_server: plan.dns_server,
+                agent: bridge.as_ref().map(|(p, path, _)| (*p, path.display().to_string())),
+                sshd_names: plan.sshd_names,
+                bypass: plan.bypass.clone(),
+                block_v6: plan.block_v6,
+                owner: std::process::id(),
+            };
+            far_engine(&exe, &helper, how)
         }
     };
     VPN_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -3837,13 +3854,13 @@ fn config_tidy(file: Option<PathBuf>, wildcards: bool, check: bool, yes: bool) -
         .collect();
     let looks: Vec<String> = worth
         .iter()
-        .map(|n| match n {
+        .filter_map(|n| Some(match n {
             tidy::Note::Shadowed { n, key, host, by, value, winner } => format!("line {n}: {key} {value} (Host {host}) never takes effect: line {by} already sets {winner}"),
             tidy::Note::Unknown { n, key } => format!("line {n}: {key} is not an OpenSSH option; ssh refuses the whole file unless IgnoreUnknown lists it"),
             tidy::Note::Ignored { n, key } => format!("line {n}: ssh ignores {key}, an option it no longer supports"),
             tidy::Note::Invalid { n } => format!("line {n} can't be read (an unclosed quote?); its block is left alone"),
-            tidy::Note::Wall { .. } => unreachable!(),
-        })
+            tidy::Note::Wall { .. } => return None,
+        }))
         .collect();
     const EDITOR: &str = "The SSH config editor in Telepy (SSH config editor in the sidebar) offers one-click fixes for these.";
     let checked = format!("Checked {} names: ssh reads each one exactly as before.", r.checked.len());
@@ -3949,12 +3966,17 @@ fn sftp(api: &Api, a: &SftpArgs) -> Result<i32> {
     hand_over(cmd)
 }
 
-fn config(api: &Api, a: ConfigArgs) -> Result<()> {
-    if let ConfigAction::Fallback { .. } = &a.action {
-        ui::say(ui::Mark::Warn, &format!("telepy config fallback is gone: Telepy's SSH port is tried first and its web port when that doesn't answer, by itself. To keep to one port, run `telepy config install --via ssh` or `--via web` (or give `telepy ssh` the same flag). {}", api.server));
-        return Ok(());
-    }
-    let ConfigAction::Install { tunnels, all, print, file, via, fallback } = a.action else { unreachable!("config tidy and vpn-admin run before signing in") };
+fn config(api: &Api, a: ConfigArgs) -> Result<i32> {
+    let (tunnels, all, print, file, via, fallback) = match a.action {
+        ConfigAction::Install { tunnels, all, print, file, via, fallback } => (tunnels, all, print, file, via, fallback),
+        ConfigAction::Fallback { .. } => {
+            ui::say(ui::Mark::Warn, &format!("telepy config fallback is gone: Telepy's SSH port is tried first and its web port when that doesn't answer, by itself. To keep to one port, run `telepy config install --via ssh` or `--via web` (or give `telepy ssh` the same flag). {}", api.server));
+            return Ok(0);
+        }
+        // 這兩個不用登入，`run_command` 先做掉了；真的走到這裡就照做。/ These two need no sign-in and `run_command` runs them first; should one get here, it is simply run.
+        ConfigAction::Tidy { file, wildcards, check, yes } => return config_tidy(file, wildcards, check, yes),
+        ConfigAction::VpnAdmin { value } => return admin::config(value.as_deref()),
+    };
     let d = dashboard(api)?;
     let picked: Vec<Value> = if all {
         d.tunnels.clone()
@@ -4005,7 +4027,7 @@ fn config(api: &Api, a: ConfigArgs) -> Result<()> {
     };
     if print {
         print!("{}", sshcfg::marked_blocks(&stanzas));
-        return Ok(());
+        return Ok(0);
     }
     let ssh_home = creds::home_dir().join(".ssh");
     // 沒給 --file：區塊寫進 ~/.ssh/telepy.conf，~/.ssh/config 最上面引它（網頁的安裝指令一樣）。給了：只寫那個檔，照舊。
@@ -4064,7 +4086,7 @@ fn config(api: &Api, a: ConfigArgs) -> Result<()> {
     let aliases: Vec<&str> = stanzas.iter().map(|s| s.alias.as_str()).filter(|a| *a != server && !kept.iter().any(|k| k == a)).collect();
     ui::say(ui::Mark::Ok, &format!("Wrote {} host(s) to {}: {}. Connect with: ssh {}", aliases.len(), tilde(&target), aliases.join(", "), aliases.first().unwrap_or(&"")));
     ui::say(ui::Mark::Ok, &format!("They reach Telepy {}.", way_in(if carried { &via } else { "ssh" })));
-    Ok(())
+    Ok(0)
 }
 
 /// 寫檔並設成只有自己能讀寫（ssh 不讀群組可寫的設定檔）。/ Write a file readable by its owner only (ssh refuses a group-writable config).
@@ -5567,8 +5589,7 @@ fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
         BrowseAction::Shot { id, output } => {
             let res = api.send(Method::GET, &path(&id, "/screenshot"), None, Some(Duration::from_secs(60)))?;
             if res.status().as_u16() >= 400 {
-                api::read(res)?;
-                unreachable!("read() returns the error");
+                return Err(api::failure(res));
             }
             let page = res.headers().get("x-telepy-page-url").and_then(|v| v.to_str().ok()).map(str::to_string);
             let bytes = res.bytes().context("read the screenshot")?;

@@ -3,12 +3,14 @@
 //!   分享通道，所以改角色從不動到誰拿得到哪條通道。
 //! - 管理員維護的群組（`/api/access/share-groups*`）：只用來分享通道（出現在每個人的分享對話框）；改成員、刪掉前可以先
 //!   預告（`…/preview`）誰會多了 / 少了哪些通道。功能權限永遠不看它。
+//!
 //! 每個寫入都回整份設定（很小），改完立即生效。個人群組不在這裡（`api::personal_groups`），這裡的路徑碰不到它（404）。
 //! Roles, feature permissions and admin-kept groups (admins only).
 //! - Roles (`/api/access/groups*`): members and allow / deny per feature for everyone, a role or a user. They decide
 //!   features only and can never be shared with, so a role change never touches who reaches which tunnel.
 //! - Admin-kept groups (`/api/access/share-groups*`): sharing only (offered in everyone's share dialog); a member change
 //!   or a delete can be previewed first (`…/preview`). Feature permissions never read them.
+//!
 //! Every write answers the whole policy (it is small) and applies at once. Personal groups live in
 //! `api::personal_groups`; the routes here can't reach them (404).
 

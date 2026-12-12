@@ -134,7 +134,7 @@ pub async fn user_key_create(db: &Db, user_id: i64, name: &str, key: &str, descr
         .execute(&db.write)
         .await?
         .last_insert_rowid();
-    Ok(sqlx::query_as(&format!("SELECT {UK_COLS} FROM {UK} WHERE id = ?")).bind(id).fetch_one(&db.read).await?)
+    sqlx::query_as(&format!("SELECT {UK_COLS} FROM {UK} WHERE id = ?")).bind(id).fetch_one(&db.read).await
 }
 
 pub async fn user_key_update(
@@ -160,7 +160,7 @@ pub async fn user_key_update(
     }
     sqlx::query(&format!("UPDATE {UK} SET updated_at = ? WHERE id = ?")).bind(now_db()).bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(sqlx::query_as(&format!("SELECT {UK_COLS} FROM {UK} WHERE id = ?")).bind(id).fetch_one(&db.read).await?)
+    sqlx::query_as(&format!("SELECT {UK_COLS} FROM {UK} WHERE id = ?")).bind(id).fetch_one(&db.read).await
 }
 
 pub async fn user_key_delete(db: &Db, id: i64) -> sqlx::Result<()> {

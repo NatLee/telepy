@@ -474,7 +474,9 @@ const CLEANUP_TIMEOUT: Duration = Duration::from_secs(20);
 pub async fn installed_summary(db: &db::Db, tunnel_id: i64) -> sqlx::Result<Vec<serde_json::Value>> {
     let installed = db::device_keys::installed_for_tunnel(db, tunnel_id).await?;
     let entries: HashMap<i64, db::device_keys::Entry> = db::device_keys::effective_entries_for_tunnel(db, tunnel_id).await?.into_iter().map(|e| (e.user_key_id, e)).collect();
-    let mut keys: BTreeMap<String, (Option<i64>, Option<i64>, String, Vec<String>)> = BTreeMap::new();
+    // 每把金鑰：(個人金鑰 id, 擁有者 id, 指紋, 裝著它的帳號)。/ Per key: (personal key id, owner id, fingerprint, the accounts holding it).
+    type Holders = (Option<i64>, Option<i64>, String, Vec<String>);
+    let mut keys: BTreeMap<String, Holders> = BTreeMap::new();
     for i in installed {
         let k = keys.entry(i.key_bare.clone()).or_insert_with(|| (i.user_key_id, i.user_id, i.fingerprint.clone(), Vec::new()));
         k.3.push(i.username);

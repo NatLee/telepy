@@ -170,7 +170,7 @@ pub fn user_key_json(k: &UserKey, tz: i32) -> Value {
 /// `is_valid_ssh_public_key`
 pub fn is_valid_ssh_public_key(key: &str) -> bool {
     const PREFIXES: [&str; 6] = ["ssh-rsa", "ssh-dss", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-ed25519"];
-    let mut parts = key.trim().split_whitespace();
+    let mut parts = key.split_whitespace();
     let (Some(kind), Some(body)) = (parts.next(), parts.next()) else { return false };
     if !PREFIXES.contains(&kind) {
         return false;

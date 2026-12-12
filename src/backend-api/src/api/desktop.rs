@@ -4,6 +4,7 @@
 //! - `GET /api/reverse/server/{id}/desktop/probe?port=&username=&lan_host_id=`：從裝置試連一個埠（RustDesk 的
 //!   Direct IP 21118 之類不經 guacd 的桌面）——和 start 一樣先開通道，通了就關，回 reachable
 //! - `POST /api/reverse/server/desktop/{sid}/stop`：結束（自己的 session；管理員任何人的）
+//!
 //! 設計見 `desktop/mod.rs`。/ In-browser remote desktop endpoints; see `desktop/mod.rs`.
 
 use std::collections::HashMap;
@@ -295,7 +296,7 @@ async fn stop(State(state): State<AppState>, AuthUser(user): AuthUser, Path(sid)
     match state.desktop.stop(&sid, user.id, user.is_superuser) {
         Ok(true) => Ok(Json(json!({ "status": "success" }))),
         Ok(false) => Err(ApiError::not_found("Session not found")),
-        Err(()) => Err(ApiError::forbidden("Permission denied")),
+        Err(crate::rustdesk::NotOwner) => Err(ApiError::forbidden("Permission denied")),
     }
 }
 

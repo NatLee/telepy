@@ -482,10 +482,10 @@ impl Desktop {
 
     /// REST stop：連線中 → 請中繼結束（它收尾時移除）；還沒連 → 直接移除。回「原本是否存在」；別人的 session → Err。
     /// REST stop: a connected session is asked to end, an unclaimed one is dropped. Someone else's → Err.
-    pub fn stop(&self, id: &str, by_user: i64, is_admin: bool) -> Result<bool, ()> {
+    pub fn stop(&self, id: &str, by_user: i64, is_admin: bool) -> Result<bool, crate::rustdesk::NotOwner> {
         let Some(session) = self.get(id) else { return Ok(false) };
         if session.user_id != by_user && !is_admin {
-            return Err(());
+            return Err(crate::rustdesk::NotOwner);
         }
         if session.connected.load(Ordering::SeqCst) {
             session.request_stop("stopped");

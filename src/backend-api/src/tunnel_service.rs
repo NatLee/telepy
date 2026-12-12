@@ -10,6 +10,7 @@
 //!    檔案（unit、plist、crontab 行、迴圈腳本、金鑰、解除安裝腳本、known_hosts…），把「停止」寫進一次性的停止腳本。
 //! 2. 金鑰清理做完後才在背景啟動每個停止腳本（systemd-run / setsid / start-stop-daemon / nohup / 背景子 shell；Windows 用 WMI 建立行程，
 //!    不受 session 結束影響），它停掉服務 / 容器 / 程序、最後刪 log 和自己。
+//!
 //! 驗證：等隧道的 forward **自己**消失（裝置真的停了），再觀察一下會不會又連回來（還有東西在重啟它）。
 //!
 //! Removing a deleted tunnel's service from the device: every install method is tried, only things that
@@ -98,7 +99,7 @@ pub fn last_step(stdout: &str) -> Option<String> {
     stdout
         .lines()
         .filter_map(|l| l.trim_end_matches('\r').strip_prefix("TELEPY|step|"))
-        .last()
+        .next_back()
         .map(|rest| rest.split('|').next().unwrap_or("").to_string())
         .filter(|s| !s.is_empty())
 }

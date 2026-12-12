@@ -4,6 +4,7 @@
 //! - `Basic`：**帳號 = 通道**（名稱或 id，可加 `@裝置帳號`）、**密碼 = token**（OAuth access token 或個人 API token，
 //!   scope `proxy:use`）——所以代理網址寫成 `https://<通道>:<token>@proxy.example.com:8443` 就能用；
 //! - `Bearer <token>` 加上 `Telepy-Tunnel: <通道>[@帳號]` 標頭（自己寫的程式）。
+//!
 //! 沒帶 / 無效 = 407（帶 `Proxy-Authenticate`，瀏覽器會跳出帳密框）。之後跟 `/ws/proxy/` 完全同一套：`proxy::authorize`
 //! 再 `ProxySession::open`，拒絕的狀態與 `{error, code}` 也一樣。
 //!

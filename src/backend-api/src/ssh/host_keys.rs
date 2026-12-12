@@ -7,6 +7,7 @@
 //! - 是釘選的那把（或其中一把） → 放行。
 //! - 不一樣 → 拒絕這次連線、記成 rejected（`host_key_mismatch` 事件；第一次見到時通知擁有者與分享者）。
 //!   擁有者 / ADMIN 在隧道詳細資訊確認後（`POST …/host-key/accept`）才改信任新的那把。
+//!
 //! 為什麼要做：拿到隧道金鑰的人可以把 `-R` 指到自己的 sshd 冒充裝置，接住終端機的輸入、上傳的檔案與遠端桌面的密碼。
 //!
 //! 釘選的金鑰同時是「這台機器」的身分（一台機器一組 host key）。釘選前先看同一把還被誰信任：
@@ -14,6 +15,7 @@
 //!   這台 sshd、誰就能用自己隧道的帳號清單登入它。被拒的隧道記 `claim_refused`，那台機器的隧道記 `claim_attempt` 並通知擁有者。
 //!   複製出來的 VM 若沒重做 host key 也會撞到；訊息會請他重產 host key。
 //! - 自己的另一條隧道 → 照常釘選，`GET …/host-key` 的 `same_machine` 列出來（兩條隧道管同一台會互相干擾）。
+//!
 //! 加入腳本在註冊時就送 host key（`source = join`），所以第一次連線不再是「看到什麼信什麼」。
 //! Device SSH host-key pinning (TOFU per tunnel); a changed key blocks every backend connection until the owner
 //! reviews it, so a stolen tunnel key cannot impersonate the device's sshd. A pinned key is also the machine's
@@ -228,7 +230,7 @@ pub fn same_machine_note(same: &[Claimant]) -> String {
 /// Refuse: the key belongs to another account's machine. Both tunnels get an event, the owner a notification; reported once per key.
 async fn refuse_claim(state: &AppState, tunnel: &db::tunnels::Tunnel, reverse_port: u16, key: &KeyInfo, foreign: &Claimant) -> anyhow::Result<()> {
     let pins = &state.host_keys;
-    let first = pins.refused_claim(tunnel.id).map_or(true, |c| c.fingerprint != key.fingerprint);
+    let first = pins.refused_claim(tunnel.id).is_none_or(|c| c.fingerprint != key.fingerprint);
     pins.claims.insert(tunnel.id, RefusedClaim { key_type: key.key_type.clone(), fingerprint: key.fingerprint.clone(), at: crate::util::now_db() });
     tracing::warn!(tunnel_id = tunnel.id, fingerprint = %key.fingerprint, owner_tunnel = foreign.tunnel_id, "device host key belongs to another account's tunnel; connection refused");
     if !first {
