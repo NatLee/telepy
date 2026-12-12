@@ -119,7 +119,7 @@ pub fn parse_authorized_keys(content: &str) -> Vec<AuthorizedLine> {
                 let (options, rest) = split_options(trimmed);
                 (options.map(str::to_string), parse_public_key(rest))
             };
-            AuthorizedLine { line_no: i + 1, raw: raw.to_string(), options, key }
+            AuthorizedLine { line_no: i.saturating_add(1), raw: raw.to_string(), options, key }
         })
         .collect()
 }
@@ -149,7 +149,7 @@ pub fn plan(content: &str, wanted: &[WantedKey], managed: &BTreeSet<String>, pro
     let wanted_bares: BTreeSet<&str> = wanted.iter().map(|w| w.bare.as_str()).collect();
     let remove: BTreeSet<&str> = managed.iter().map(String::as_str).filter(|b| !wanted_bares.contains(b) && !protected.contains(*b)).collect();
     let lines = parse_authorized_keys(content);
-    let mut out = String::with_capacity(content.len() + 128);
+    let mut out = String::with_capacity(content.len().saturating_add(128));
     let mut removed = BTreeSet::new();
     let mut present = BTreeSet::new();
     for l in &lines {
@@ -218,7 +218,7 @@ pub struct Restore {
 /// Appends removed lines; lines whose key is present again are skipped (restoring twice is a no-op).
 pub fn restore_lines(content: &str, lines: &[String]) -> Restore {
     let mut present: BTreeSet<String> = parse_authorized_keys(content).into_iter().filter_map(|l| l.key.map(|k| k.bare)).collect();
-    let mut out = String::with_capacity(content.len() + lines.iter().map(|l| l.len() + 1).sum::<usize>());
+    let mut out = String::with_capacity(content.len().saturating_add(lines.iter().map(|l| l.len().saturating_add(1)).sum::<usize>()));
     out.push_str(content);
     if !content.is_empty() && !content.ends_with('\n') {
         out.push('\n');
@@ -228,13 +228,13 @@ pub fn restore_lines(content: &str, lines: &[String]) -> Restore {
         let parsed = parse_authorized_keys(raw).into_iter().next().and_then(|l| l.key);
         if let Some(k) = parsed {
             if !present.insert(k.bare) {
-                r.skipped += 1;
+                r.skipped = r.skipped.saturating_add(1);
                 continue;
             }
         }
         out.push_str(raw);
         out.push('\n');
-        r.restored += 1;
+        r.restored = r.restored.saturating_add(1);
     }
     r.content = (r.restored > 0).then_some(out);
     r

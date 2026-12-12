@@ -18,6 +18,7 @@
 //! key as given (accounts are case-sensitive, so signing in as `Admin` does not clear `admin`), an overlong name is
 //! keyed by its hash, and an IPv6 /64 is one source.
 
+use crate::util::TimeMath;
 use std::time::{Duration, Instant};
 
 /// 鎖定最長可以設多久（分鐘）。/ The longest lockout that can be set, in minutes.
@@ -42,13 +43,13 @@ pub struct Rule {
 
 impl Rule {
     pub fn from_settings(max_failures: i64, lockout_minutes: i64) -> Self {
-        Rule { max_failures: max_failures.clamp(0, MAX_FAILURES_SETTING) as u32, lockout: Duration::from_secs(lockout_minutes.clamp(1, MAX_LOCKOUT_MINUTES) as u64 * 60) }
+        Rule { max_failures: max_failures.clamp(0, MAX_FAILURES_SETTING) as u32, lockout: Duration::from_secs((lockout_minutes.clamp(1, MAX_LOCKOUT_MINUTES) as u64).saturating_mul(60)) }
     }
 }
 
 /// 純函式：現在還鎖著嗎（剩多久）。/ Pure: is it locked now, and for how long.
 pub fn locked_for(entry: Option<&Entry>, now: Instant) -> Option<Duration> {
-    entry.and_then(|e| e.locked_until).filter(|until| *until > now).map(|until| until - now)
+    entry.and_then(|e| e.locked_until).filter(|until| *until > now).map(|until| until.saturating_duration_since(now))
 }
 
 /// 純函式：再錯一次之後的狀態。/ Pure: the state after one more failure.
@@ -63,7 +64,7 @@ pub fn after_failure(entry: Option<Entry>, rule: Rule, now: Instant) -> Entry {
     };
     e.failures = e.failures.saturating_add(1);
     if rule.max_failures > 0 && e.failures >= rule.max_failures && e.locked_until.is_none() {
-        e.locked_until = Some(now + rule.lockout);
+        e.locked_until = Some(now.plus(rule.lockout));
     }
     e
 }
@@ -81,7 +82,7 @@ pub struct SignInLimits {
 
 impl Default for SignInLimits {
     fn default() -> Self {
-        Self { entries: moka::sync::Cache::builder().time_to_live(Duration::from_secs(MAX_LOCKOUT_MINUTES as u64 * 60)).max_capacity(100_000).build(), step: Default::default() }
+        Self { entries: moka::sync::Cache::builder().time_to_live(Duration::from_secs((MAX_LOCKOUT_MINUTES as u64).saturating_mul(60))).max_capacity(100_000).build(), step: Default::default() }
     }
 }
 

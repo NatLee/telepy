@@ -3,6 +3,7 @@
 //! asciicast v2 (Telepy's terminal recordings): parse into events and schedule them for playback, squeezing pauses
 //! longer than `idle_limit` like the web player. The pure part lives here; the caller sleeps.
 
+use crate::json::JsonAt;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cast {
     pub width: u64,
@@ -25,7 +26,7 @@ pub fn parse(text: &str) -> Result<Cast, String> {
             events.push((t, data.to_string()));
         }
     }
-    Ok(Cast { width: header["width"].as_u64().unwrap_or(80), height: header["height"].as_u64().unwrap_or(24), events })
+    Ok(Cast { width: header.at("width").as_u64().unwrap_or(80), height: header.at("height").as_u64().unwrap_or(24), events })
 }
 
 /// 每個事件前要等多久（秒）：除以速度、停頓上限 `idle_limit`（0 = 不限）。/ The delay before each event.

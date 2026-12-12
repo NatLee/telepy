@@ -186,7 +186,10 @@ pub async fn linked_ids(db: &Db, user_id: i64) -> sqlx::Result<Vec<i64>> {
 /// 用 email 找既有帳號（不分大小寫；正好一個才算）。/ An existing account by email (case-insensitive; exactly one).
 pub async fn user_by_email(db: &Db, email: &str) -> sqlx::Result<Option<i64>> {
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM auth_user WHERE lower(email) = lower(?) LIMIT 2").bind(email).fetch_all(&db.read).await?;
-    Ok(if ids.len() == 1 { Some(ids[0]) } else { None })
+    Ok(match ids.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    })
 }
 
 /// 每個身分提供者連了幾個帳號。/ How many accounts each provider links.

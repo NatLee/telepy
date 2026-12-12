@@ -4,6 +4,7 @@
 //! One-command device join: a short-lived ticket minted on the web; the device registers itself with it and
 //! the server verifies a real login through the new tunnel. Tickets live in memory, tokens are kept hashed.
 
+use crate::util::TimeMath;
 use crate::util::Locked;
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -152,8 +153,8 @@ impl JoinTickets {
             same_machine_as: None,
             facts: None,
             created_at: now,
-            expires_at: now + chrono::Duration::from_std(TICKET_TTL).unwrap_or_default(),
-            deadline: Instant::now() + TICKET_TTL,
+            expires_at: now.plus(chrono::Duration::from_std(TICKET_TTL).unwrap_or_default()),
+            deadline: Instant::now().plus(TICKET_TTL),
             verifying: false,
         };
         map.insert(ticket.token_hash.clone(), ticket.clone());
@@ -196,8 +197,8 @@ impl JoinTickets {
         t.os = Some(r.os);
         t.same_machine_as = r.same_machine_as;
         t.facts = r.facts;
-        t.deadline = Instant::now() + STATUS_TTL;
-        t.expires_at = Utc::now() + chrono::Duration::from_std(STATUS_TTL).unwrap_or_default();
+        t.deadline = Instant::now().plus(STATUS_TTL);
+        t.expires_at = Utc::now().plus(chrono::Duration::from_std(STATUS_TTL).unwrap_or_default());
         Some(t.clone())
     }
 

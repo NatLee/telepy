@@ -143,21 +143,22 @@ fn argv_split(s: &str) -> Option<Vec<String>> {
     let c: Vec<char> = s.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
-    while i < c.len() {
-        if c[i] == ' ' || c[i] == '\t' {
-            i += 1;
+    while let Some(&lead) = c.get(i) {
+        if lead == ' ' || lead == '\t' {
+            i = i.saturating_add(1);
             continue;
         }
-        if c[i] == '#' {
+        if lead == '#' {
             break;
         }
         let mut arg = String::new();
         let mut quote: Option<char> = None;
-        while i < c.len() {
-            let ch = c[i];
-            if ch == '\\' && i + 1 < c.len() && (c[i + 1] == '\'' || c[i + 1] == '"' || c[i + 1] == '\\' || (quote.is_none() && c[i + 1] == ' ')) {
-                i += 1;
-                arg.push(c[i]);
+        while let Some(&ch) = c.get(i) {
+            // 反斜線後面接引號、反斜線（或引號外的空白）：那個字照字面。/ A backslash before a quote, a backslash (or, outside quotes, a space): that character is literal.
+            let escaped = c.get(i.saturating_add(1)).copied().filter(|next| ch == '\\' && (*next == '\'' || *next == '"' || *next == '\\' || (quote.is_none() && *next == ' ')));
+            if let Some(next) = escaped {
+                i = i.saturating_add(1);
+                arg.push(next);
             } else if quote.is_none() && (ch == ' ' || ch == '\t') {
                 break;
             } else if quote.is_none() && (ch == '"' || ch == '\'') {
@@ -167,7 +168,7 @@ fn argv_split(s: &str) -> Option<Vec<String>> {
             } else {
                 arg.push(ch);
             }
-            i += 1;
+            i = i.saturating_add(1);
         }
         if quote.is_some() {
             return None;
@@ -240,8 +241,8 @@ fn new_block(kind: Kind, header: Option<Line>, lead: Vec<Line>) -> Block {
 /// 區塊最後一個選項後面的行：結尾標記以前留在區塊，其餘交給下一個區塊。/ Split the lines after a block's last option.
 fn close_block(b: &mut Block) -> Vec<Line> {
     let mut last = b.body.len();
-    while last > 0 && matches!(b.body[last - 1].kind, LineKind::Blank | LineKind::Comment) {
-        last -= 1;
+    while last > 0 && b.body.get(last.saturating_sub(1)).is_some_and(|l| matches!(l.kind, LineKind::Blank | LineKind::Comment)) {
+        last = last.saturating_sub(1);
     }
     let suffix = b.body.split_off(last);
     let at = b.marker.as_ref().and_then(|m| {
@@ -252,7 +253,7 @@ fn close_block(b: &mut Block) -> Vec<Line> {
         None => suffix,
         Some(at) => {
             let mut suffix = suffix;
-            let rest = suffix.split_off(at + 1);
+            let rest = suffix.split_off(at.saturating_add(1));
             b.tail = suffix;
             rest
         }
@@ -274,11 +275,11 @@ fn telepy_jump(cmd: &str) -> Option<String> {
     }
     let words: Vec<&str> = cmd.split_whitespace().collect();
     let n = words.len();
-    if n < 4 || words[n - 3] != "-W" {
+    if n < 4 || words.get(n.saturating_sub(3)) != Some(&"-W") {
         return None;
     }
     // 正規式要求 `-W` 前面是空白（不是第一個字之後就緊接）且最後一個字只有別名字元。/ Alias characters only.
-    let last = words[n - 1];
+    let last = *words.last()?;
     if last.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) && cmd.trim_end() == cmd {
         Some(last.to_string())
     } else {
@@ -290,14 +291,14 @@ fn parse_config(text: &str) -> Parsed {
     let newline = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let pieces: Vec<&str> = text.split('\n').collect();
     let count = pieces.len();
-    let mut raw_lines: Vec<&str> = pieces.iter().enumerate().map(|(i, l)| if i + 1 < count { l.strip_suffix('\r').unwrap_or(l) } else { l }).collect();
+    let mut raw_lines: Vec<&str> = pieces.iter().enumerate().map(|(i, l)| if i.saturating_add(1) < count { l.strip_suffix('\r').unwrap_or(l) } else { l }).collect();
     let ends_with_newline = raw_lines.len() > 1 && raw_lines.last() == Some(&"");
     if ends_with_newline {
         raw_lines.pop();
     }
     let mut blocks: Vec<Block> = vec![new_block(Kind::Global, None, Vec::new())];
     for (i, raw) in raw_lines.iter().enumerate() {
-        let l = parse_line(i + 1, raw);
+        let l = parse_line(i.saturating_add(1), raw);
         if l.kind == LineKind::Option && (l.slot == "host" || l.slot == "match") {
             let lead = blocks.last_mut().map(close_block).unwrap_or_default();
             let kind = if l.slot == "host" { Kind::Host } else { Kind::Match };
@@ -330,7 +331,7 @@ fn parse_config(text: &str) -> Parsed {
             let via = jump.and_then(|j| if j.slot == "proxyjump" { j.args.first().cloned() } else { telepy_jump(j.rest.trim()) });
             b.owner = match (shared, via) {
                 (Some(s), _) => Owner::Shared(s),
-                (None, Some(v)) if b.patterns.len() == 1 && b.patterns[0] == marker && !v.is_empty() && v != marker => Owner::Telepy(v),
+                (None, Some(v)) if matches!(b.patterns.as_slice(), [only] if *only == marker) && !v.is_empty() && v != marker => Owner::Telepy(v),
                 _ => Owner::Frozen,
             };
         } else if open.is_some() {
@@ -347,7 +348,7 @@ fn parse_config(text: &str) -> Parsed {
             let ind: String = l.raw.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
             if l.kind == LineKind::Option && !ind.is_empty() {
                 match indents.iter_mut().find(|(i, _)| *i == ind) {
-                    Some(e) => e.1 += 1,
+                    Some(e) => e.1 = e.1.saturating_add(1),
                     None => indents.push((ind, 1)),
                 }
             }
@@ -356,7 +357,7 @@ fn parse_config(text: &str) -> Parsed {
     indents.sort_by_key(|a| std::cmp::Reverse(a.1));
     let indent = indents.first().map(|(i, _)| i.clone()).unwrap_or_else(|| "    ".to_string());
     let headed: Vec<&Block> = blocks.iter().filter(|b| b.kind != Kind::Global).skip(1).collect();
-    let spaced = !headed.is_empty() && headed.iter().filter(|b| b.lead.first().is_some_and(|l| l.kind == LineKind::Blank)).count() * 2 >= headed.len();
+    let spaced = !headed.is_empty() && headed.iter().filter(|b| b.lead.first().is_some_and(|l| l.kind == LineKind::Blank)).count().saturating_mul(2) >= headed.len();
     Parsed { blocks, trailer, indent, newline, ends_with_newline, spaced }
 }
 
@@ -368,23 +369,26 @@ fn glob_match(s: &str, pattern: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let (mut i, mut j) = (0, 0);
     let mut star: Option<(usize, usize)> = None;
-    while i < s.len() {
-        if j < p.len() && (p[j] == '?' || p[j] == s[i]) {
-            i += 1;
-            j += 1;
-        } else if j < p.len() && p[j] == '*' {
-            star = Some((j, i));
-            j += 1;
-        } else if let Some((sj, si)) = star {
-            j = sj + 1;
-            i = si + 1;
-            star = Some((sj, si + 1));
-        } else {
-            return false;
+    while let Some(&have) = s.get(i) {
+        match (p.get(j), star) {
+            (Some(&want), _) if want == '?' || want == have => {
+                i = i.saturating_add(1);
+                j = j.saturating_add(1);
+            }
+            (Some('*'), _) => {
+                star = Some((j, i));
+                j = j.saturating_add(1);
+            }
+            (_, Some((sj, si))) => {
+                j = sj.saturating_add(1);
+                i = si.saturating_add(1);
+                star = Some((sj, si.saturating_add(1)));
+            }
+            (_, None) => return false,
         }
     }
-    while j < p.len() && p[j] == '*' {
-        j += 1;
+    while p.get(j) == Some(&'*') {
+        j = j.saturating_add(1);
     }
     j == p.len()
 }
@@ -476,7 +480,7 @@ fn segments(blocks: &[Block]) -> Vec<(usize, usize)> {
             if i > start {
                 out.push((start, i));
             }
-            start = i + 1;
+            start = i.saturating_add(1);
         }
     }
     if blocks.len() > start {
@@ -600,13 +604,12 @@ fn hostname_template(b: &Block, l: &Line) -> Option<String> {
     if b.patterns.len() != 1 || l.args.len() != 1 {
         return None;
     }
-    let name = &b.patterns[0];
-    let value = &l.args[0];
+    let (Some(name), Some(value)) = (b.patterns.first(), l.args.first()) else { return None };
     if value.contains('%') || name.contains('%') {
         return None;
     }
     let at = value.find(name.as_str())?;
-    Some(format!("{}%h{}", &value[..at], &value[at + name.len()..]))
+    Some(format!("{}%h{}", &value[..at], &value[at.saturating_add(name.len())..]))
 }
 
 fn block_features(b: &Block, keep: &HashSet<usize>, templates: &HashMap<String, usize>) -> Vec<Feature> {
@@ -644,16 +647,16 @@ fn block_features(b: &Block, keep: &HashSet<usize>, templates: &HashMap<String, 
 
 fn chunk_hosts(hosts: &[String]) -> Vec<Vec<String>> {
     let mut out: Vec<Vec<String>> = vec![Vec::new()];
-    let mut len = 4;
+    let mut len: usize = 4;
     for h in hosts {
-        if out.last().is_some_and(|line| !line.is_empty()) && len + js_len(h) + 1 > HOST_LINE_MAX {
+        if out.last().is_some_and(|line| !line.is_empty()) && len.saturating_add(js_len(h)).saturating_add(1) > HOST_LINE_MAX {
             out.push(Vec::new());
             len = 4;
         }
         if let Some(line) = out.last_mut() {
             line.push(h.clone());
         }
-        len += js_len(h) + 1;
+        len = len.saturating_add(js_len(h).saturating_add(1));
     }
     out
 }
@@ -679,23 +682,23 @@ fn candidate(members: Vec<Block>, entries: &[Entry]) -> Option<Candidate> {
         return None;
     }
     let per_member: usize = used.iter().map(|e| e.feature.lines.len()).sum();
-    let telepy = matches!(members[0].owner, Owner::Telepy(_));
+    let telepy = members.first().is_some_and(|m| matches!(m.owner, Owner::Telepy(_)));
     let mut moves: HashMap<usize, HashSet<usize>> = HashMap::new();
     let mut removed = 0usize;
     let mut emptied = 0usize;
     for m in &members {
         let moved: HashSet<usize> = used.iter().filter_map(|e| e.get(m.id)).flat_map(|f| f.lines.iter().map(|l| l.uid)).collect();
-        removed += moved.len();
+        removed = removed.saturating_add(moved.len());
         if !telepy && m.body.iter().all(|l| moved.contains(&l.uid) || l.kind == LineKind::Blank) {
-            emptied += 1;
+            emptied = emptied.saturating_add(1);
         }
         moves.insert(m.id, moved);
     }
-    let added = chunk_hosts(&hosts_of(&members)).len() * (1 + per_member + if telepy { 2 } else { 0 });
+    let added = chunk_hosts(&hosts_of(&members)).len().saturating_mul(per_member.saturating_add(1).saturating_add(if telepy { 2 } else { 0 }));
     let mut feature_ids: Vec<&str> = used.iter().map(|e| e.feature.id.as_str()).collect();
     feature_ids.sort();
     let key = format!("{}|{}", members.iter().map(|m| header_n(m).to_string()).collect::<Vec<_>>().join(","), feature_ids.join("|"));
-    Some(Candidate { members, entries: used, moves, saving: removed as i64 + emptied as i64 - added as i64, key })
+    Some(Candidate { members, entries: used, moves, saving: (removed as i64).saturating_add(emptied as i64).saturating_sub(added as i64), key })
 }
 
 fn candidates(seg: &[Block], keep: &HashSet<usize>, tried: &HashSet<String>) -> Vec<Candidate> {
@@ -717,7 +720,8 @@ fn candidates(seg: &[Block], keep: &HashSet<usize>, tried: &HashSet<String>) -> 
             for l in options(b) {
                 if l.slot == "hostname" && !keep.contains(&l.uid) {
                     if let Some(t) = hostname_template(b, l) {
-                        *templates.entry(t).or_default() += 1;
+                        let tally = templates.entry(t).or_default();
+        *tally = tally.saturating_add(1);
                     }
                 }
             }
@@ -744,50 +748,52 @@ fn candidates(seg: &[Block], keep: &HashSet<usize>, tried: &HashSet<String>) -> 
         type Shared = (String, Vec<usize>, Vec<(String, usize)>);
         let mut by_set: Vec<Shared> = Vec::new();
         fn add(by_set: &mut Vec<Shared>, blocks: &[&Block], members: Vec<usize>, ei: usize, entries: &[Entry]) {
-            let key = members.iter().map(|&m| header_n(blocks[m]).to_string()).collect::<Vec<_>>().join(",");
+            let key = members.iter().filter_map(|&m| blocks.get(m)).map(|b| header_n(b).to_string()).collect::<Vec<_>>().join(",");
             let pos = match by_set.iter().position(|(k, _, _)| *k == key) {
                 Some(p) => p,
                 None => {
                     by_set.push((key, members, Vec::new()));
-                    by_set.len() - 1
+                    by_set.len().saturating_sub(1)
                 }
             };
-            let slot = entries[ei].feature.slot.clone();
-            let g = &mut by_set[pos].2;
+            let (Some(entry), Some((_, _, g))) = (entries.get(ei), by_set.get_mut(pos)) else { return };
+            let slot = entry.feature.slot.clone();
             match g.iter_mut().find(|(s, _)| *s == slot) {
                 Some(had) => {
-                    if entries[had.1].holders.len() < entries[ei].holders.len() {
+                    if entries.get(had.1).is_some_and(|old| old.holders.len() < entry.holders.len()) {
                         had.1 = ei;
                     }
                 }
                 None => g.push((slot, ei)),
             }
         }
-        for ei in 0..entries.len() {
-            let e = &entries[ei];
+        for (ei, e) in entries.iter().enumerate() {
             if e.holders.len() < 2 {
                 continue;
             }
-            let holders: Vec<usize> = (0..blocks.len()).filter(|&i| e.has(blocks[i].id)).collect();
+            let holders: Vec<usize> = blocks.iter().enumerate().filter(|(_, b)| e.has(b.id)).map(|(i, _)| i).collect();
             let held = holders.len();
             add(&mut by_set, blocks, holders, ei, &entries);
             let slot = e.feature.slot.clone();
             if stacks(&slot) {
                 continue;
             }
-            let wider: Vec<usize> = (0..blocks.len())
-                .filter(|&i| {
-                    let b = blocks[i];
-                    entries[ei].has(b.id) || (sets[&b.id].contains(&slot) && !(slot == "proxycommand" && sets[&b.id].contains("proxyjump")))
+            let wider: Vec<usize> = blocks
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| {
+                    let set = sets.get(&b.id);
+                    e.has(b.id) || (set.is_some_and(|s| s.contains(&slot)) && !(slot == "proxycommand" && set.is_some_and(|s| s.contains("proxyjump"))))
                 })
+                .map(|(i, _)| i)
                 .collect();
             if wider.len() > held {
                 add(&mut by_set, blocks, wider, ei, &entries);
             }
         }
         for (_, members, slots) in by_set {
-            let es: Vec<Entry> = slots.iter().map(|(_, ei)| entries[*ei].clone()).collect();
-            if let Some(c) = candidate(members.into_iter().map(|i| blocks[i].clone()).collect(), &es) {
+            let es: Vec<Entry> = slots.iter().filter_map(|(_, ei)| entries.get(*ei).cloned()).collect();
+            if let Some(c) = candidate(members.into_iter().filter_map(|i| blocks.get(i).map(|b| (*b).clone())).collect(), &es) {
                 if !tried.contains(&c.key) && c.saving >= MIN_SAVING {
                     out.push(c);
                 }
@@ -804,12 +810,13 @@ fn made_line(indent: &str, key: &str, value: &str, slot: &str, args: Vec<String>
 }
 
 fn shared_blocks(cfg: &Parsed, members: &[Block], entries: &[Entry]) -> Vec<Block> {
-    let owner = members[0].owner.clone();
+    let Some(first) = members.first() else { return Vec::new() };
+    let owner = first.owner.clone();
     let mut body: Vec<Line> = Vec::new();
     for e in entries {
         let f = &e.feature;
         match &f.template {
-            Some(t) => body.push(made_line(&cfg.indent, &f.lines[0].key, t, "hostname", vec![t.clone()], t)),
+            Some(t) => body.push(made_line(&cfg.indent, f.lines.first().map_or("", |l| l.key.as_str()), t, "hostname", vec![t.clone()], t)),
             None => {
                 for l in &f.lines {
                     let mut c = l.clone();
@@ -821,7 +828,7 @@ fn shared_blocks(cfg: &Parsed, members: &[Block], entries: &[Entry]) -> Vec<Bloc
             }
         }
     }
-    let key = members[0].header.as_ref().map(|h| h.key.clone()).unwrap_or_else(|| "Host".into());
+    let key = first.header.as_ref().map(|h| h.key.clone()).unwrap_or_else(|| "Host".into());
     chunk_hosts(&hosts_of(members))
         .into_iter()
         .map(|hosts| {
@@ -847,7 +854,7 @@ fn shared_blocks(cfg: &Parsed, members: &[Block], entries: &[Entry]) -> Vec<Bloc
 fn apply_group(cfg: &Parsed, seg: &[Block], c: &Candidate, after: bool) -> Vec<Block> {
     let made = shared_blocks(cfg, &c.members, &c.entries);
     let idx: Vec<usize> = seg.iter().enumerate().filter(|(_, b)| c.moves.contains_key(&b.id)).map(|(i, _)| i).collect();
-    let pos = if after { idx[idx.len() - 1] + 1 } else { idx[0] };
+    let pos = if after { idx.last().map_or(0, |i| i.saturating_add(1)) } else { idx.first().copied().unwrap_or(0) };
     let mut out: Vec<Block> = seg
         .iter()
         .map(|b| match c.moves.get(&b.id) {
@@ -881,7 +888,7 @@ fn dead_lines(all: &[Block], changes: &mut Vec<Change>, notes: &mut Vec<Note>, k
             }
             let sets = |x: &Line| if l.slot == "proxyjump" { x.slot == "proxycommand" || x.slot == "proxyjump" } else { x.slot == l.slot };
             let host = b.patterns.join(" ");
-            if let Some(same_block) = opts[..j].iter().find(|x| sets(x)) {
+            if let Some(same_block) = opts.iter().take(j).find(|x| sets(x)) {
                 if id_text(same_block) != id_text(l) {
                     notes.push(Note::Shadowed { n: l.n, key: l.key.clone(), host, by: same_block.n, value: l.rest.trim().into(), winner: same_block.rest.trim().into() });
                     keep.insert(l.uid);
@@ -901,7 +908,7 @@ fn dead_lines(all: &[Block], changes: &mut Vec<Change>, notes: &mut Vec<Note>, k
             let mut covered = true;
             for h in &b.patterns {
                 let mut setter: Option<&Line> = None;
-                for e in &all[..i] {
+                for e in all.iter().take(i) {
                     if e.kind == Kind::Match || !applies(e, h, false) {
                         continue;
                     }
@@ -965,32 +972,29 @@ fn globs_intersect(a: &str, b: &str) -> bool {
         }
         acc.push((i, j));
         if a.get(i) == Some(&'*') {
-            close(i + 1, j, a, b, seen, acc);
+            close(i.saturating_add(1), j, a, b, seen, acc);
         }
         if b.get(j) == Some(&'*') {
-            close(i, j + 1, a, b, seen, acc);
+            close(i, j.saturating_add(1), a, b, seen, acc);
         }
     }
     let mut states = Vec::new();
     close(0, 0, &a, &b, &mut seen, &mut states);
     let mut guard = 0;
-    while guard <= a.len() + b.len() + 1 && !states.is_empty() {
+    while guard <= a.len().saturating_add(b.len()).saturating_add(1) && !states.is_empty() {
         if states.iter().any(|&(i, j)| i == a.len() && j == b.len()) {
             return true;
         }
         let mut next = Vec::new();
         for &(i, j) in &states {
-            if i >= a.len() || j >= b.len() {
-                continue;
-            }
-            let (ca, cb) = (a[i], b[j]);
+            let (Some(&ca), Some(&cb)) = (a.get(i), b.get(j)) else { continue };
             if ca != '*' && ca != '?' && cb != '*' && cb != '?' && ca != cb {
                 continue;
             }
-            close(if ca == '*' { i } else { i + 1 }, if cb == '*' { j } else { j + 1 }, &a, &b, &mut seen, &mut next);
+            close(if ca == '*' { i } else { i.saturating_add(1) }, if cb == '*' { j } else { j.saturating_add(1) }, &a, &b, &mut seen, &mut next);
         }
         states = next;
-        guard += 1;
+        guard = guard.saturating_add(1);
     }
     states.iter().any(|&(i, j)| i == a.len() && j == b.len())
 }
@@ -1003,14 +1007,14 @@ fn wildcard_for(hosts: &[String], all: &[&Block], group_id: usize) -> Option<Str
     let pre_c: Vec<char> = pre.chars().collect();
     let cut = pre_c.iter().rposition(|c| matches!(c, '-' | '.' | '_'));
     let prefix = match cut {
-        Some(c) if c >= 1 => pre_c[..=c].iter().collect::<String>(),
+        Some(c) if c >= 1 => pre_c.iter().take(c.saturating_add(1)).collect::<String>(),
         _ if pre_c.len() >= 3 => pre.clone(),
         _ => String::new(),
     };
     let suf = common_suffix(hosts);
     let suf_c: Vec<char> = suf.chars().collect();
     let suffix = match suf_c.iter().position(|c| matches!(c, '-' | '.' | '_')) {
-        Some(s) if suf_c.len() - s >= 3 => suf_c[s..].iter().collect::<String>(),
+        Some(s) if suf_c.len().saturating_sub(s) >= 3 => suf_c.iter().skip(s).collect::<String>(),
         _ => String::new(),
     };
     let in_group: HashSet<&str> = hosts.iter().map(String::as_str).collect();
@@ -1046,7 +1050,7 @@ fn stats(blocks: &[Block], text: &str) -> Stats {
     let trimmed = text.strip_suffix('\n').map(|t| t.strip_suffix('\r').unwrap_or(t)).unwrap_or(text);
     Stats {
         lines: if text.is_empty() { 0 } else { trimmed.split('\n').count() },
-        settings: live.iter().map(|b| usize::from(b.header.is_some()) + b.body.iter().filter(|l| l.kind == LineKind::Option).count()).sum(),
+        settings: live.iter().map(|b| usize::from(b.header.is_some()).saturating_add(b.body.iter().filter(|l| l.kind == LineKind::Option).count())).sum(),
         blocks: live.iter().filter(|b| b.kind != Kind::Global).count(),
     }
 }
@@ -1146,11 +1150,11 @@ pub fn tidy(text: &str, wildcards: bool) -> TidyResult {
     let mut start = 0;
     for (from, to) in segments(&blocks) {
         while start < from {
-            out.push(blocks[start].clone());
-            start += 1;
+            out.extend(blocks.get(start).cloned());
+            start = start.saturating_add(1);
         }
         start = to;
-        let seg: Vec<Block> = blocks[from..to].to_vec();
+        let seg: Vec<Block> = blocks.get(from..to).unwrap_or_default().to_vec();
         let mut tried: HashSet<String> = HashSet::new();
         let mut cur = seg.clone();
         for _round in 0..500 {
@@ -1184,17 +1188,16 @@ pub fn tidy(text: &str, wildcards: bool) -> TidyResult {
             let removed: usize = cand.moves.values().map(HashSet::len).sum();
             changes.push(Change::Shared {
                 hosts: hosts_of(&cand.members),
-                keys: cand.entries.iter().map(|e| e.feature.lines[0].key.clone()).collect(),
+                keys: cand.entries.iter().filter_map(|e| e.feature.lines.first().map(|l| l.key.clone())).collect(),
                 removed,
-                telepy: matches!(cand.members[0].owner, Owner::Telepy(_)),
+                telepy: cand.members.first().is_some_and(|m| matches!(m.owner, Owner::Telepy(_))),
             });
             cur = n;
         }
         if wildcards {
             let mut i = 0;
-            while i < cur.len() {
-                let g = cur[i].clone();
-                i += 1;
+            while let Some(g) = cur.get(i).cloned() {
+                i = i.saturating_add(1);
                 if g.owner != Owner::User || !g.literal || g.dropped || g.patterns.len() < 2 {
                     continue;
                 }
@@ -1202,7 +1205,7 @@ pub fn tidy(text: &str, wildcards: bool) -> TidyResult {
                 if !listed {
                     continue;
                 }
-                let everything: Vec<&Block> = out.iter().chain(cur.iter()).chain(blocks[start..].iter()).collect();
+                let everything: Vec<&Block> = out.iter().chain(cur.iter()).chain(blocks.iter().skip(start)).collect();
                 let Some(pattern) = wildcard_for(&g.patterns, &everything, g.id) else { continue };
                 let key = g.header.as_ref().map(|h| h.key.clone()).unwrap_or_else(|| "Host".into());
                 let mut next = cur.clone();
@@ -1210,7 +1213,9 @@ pub fn tidy(text: &str, wildcards: bool) -> TidyResult {
                 ng.header = Some(made_line("", &key, &pattern, "host", vec![pattern.clone()], &pattern));
                 ng.patterns = vec![pattern.clone()];
                 ng.literal = false;
-                next[i - 1] = ng;
+                if let Some(slot) = next.get_mut(i.saturating_sub(1)) {
+                    *slot = ng;
+                }
                 if !differing(&seg, &next, &g.patterns).is_empty() {
                     continue;
                 }
@@ -1222,8 +1227,8 @@ pub fn tidy(text: &str, wildcards: bool) -> TidyResult {
         out.extend(cur);
     }
     while start < blocks.len() {
-        out.push(blocks[start].clone());
-        start += 1;
+        out.extend(blocks.get(start).cloned());
+        start = start.saturating_add(1);
     }
 
     let widen = |h: &str| widened.iter().any(|(p, hs)| glob_match(h, p) && !hs.iter().any(|x| x == h));
@@ -1272,37 +1277,40 @@ pub fn diff(text: &str, r: &TidyResult) -> Vec<DiffLine> {
     let flush = |upto: usize, out: &mut Vec<DiffLine>, next: &mut usize| {
         while *next < upto && *next <= src.len() {
             if !kept.contains(next) {
-                out.push(DiffLine { sign: '-', text: src[*next - 1].to_string(), n: *next });
+                out.push(DiffLine { sign: '-', text: src.get((*next).saturating_sub(1)).map(|s| s.to_string()).unwrap_or_default(), n: *next });
             }
-            *next += 1;
+            *next = (*next).saturating_add(1);
         }
     };
     // 每一行之後下一個留著的原始行號：新寫的行之前，先列完它前面那段拿掉的行（差異習慣 - 在 + 前）。
     // The next kept source line after each output line: before new lines, the removed lines of that gap come first.
-    let mut upcoming = vec![src.len() + 1; r.lines.len() + 1];
-    for i in (0..r.lines.len()).rev() {
-        upcoming[i] = if r.lines[i].1 > 0 { r.lines[i].1 } else { upcoming[i + 1] };
+    let mut upcoming = vec![src.len().saturating_add(1); r.lines.len().saturating_add(1)];
+    for (i, (_, n)) in r.lines.iter().enumerate().rev() {
+        let after = upcoming.get(i.saturating_add(1)).copied().unwrap_or(0);
+        if let Some(slot) = upcoming.get_mut(i) {
+            *slot = if *n > 0 { *n } else { after };
+        }
     }
     for (i, (t, n)) in r.lines.iter().enumerate() {
         if *n == 0 {
-            flush(upcoming[i], &mut out, &mut next);
+            flush(upcoming.get(i).copied().unwrap_or(0), &mut out, &mut next);
             out.push(DiffLine { sign: '+', text: t.clone(), n: 0 });
         } else {
             flush(*n, &mut out, &mut next);
             out.push(DiffLine { sign: ' ', text: t.clone(), n: *n });
-            next = n + 1;
+            next = n.saturating_add(1);
         }
     }
-    flush(src.len() + 1, &mut out, &mut next);
+    flush(src.len().saturating_add(1), &mut out, &mut next);
     out
 }
 
 /// 只留改動附近 `context` 行，其餘收成「…」（None）。/ Keep `context` lines around changes; the rest collapse to None.
 pub fn hunks(d: &[DiffLine], context: usize) -> Vec<Option<&DiffLine>> {
-    let near: Vec<bool> = (0..d.len()).map(|i| (i.saturating_sub(context)..=(i + context).min(d.len().saturating_sub(1))).any(|j| d[j].sign != ' ')).collect();
+    let near: Vec<bool> = (0..d.len()).map(|i| (i.saturating_sub(context)..=i.saturating_add(context).min(d.len().saturating_sub(1))).any(|j| d.get(j).is_some_and(|l| l.sign != ' '))).collect();
     let mut out = Vec::new();
     for (i, l) in d.iter().enumerate() {
-        if near[i] {
+        if near.get(i).copied().unwrap_or(false) {
             out.push(Some(l));
         } else if out.last().is_none_or(|x: &Option<&DiffLine>| x.is_some()) {
             out.push(None);

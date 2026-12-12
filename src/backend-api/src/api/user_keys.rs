@@ -1,5 +1,7 @@
 //! `/api/reverse/user/keys`：使用者金鑰 ViewSet（`UserAuthorizedKeysViewSet`）。
 
+use crate::util::TimeMath;
+use crate::util::JsonAt;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -50,8 +52,8 @@ async fn list(State(state): State<AppState>, AuthUser(user): AuthUser, delegated
         rows.iter()
             .map(|k| {
                 let mut v = user_key_json(k, tz);
-                v["group_id"] = json!(groups.get(&k.id));
-                v["device_of"] = devices.of(&k.key);
+                v.put("group_id", json!(groups.get(&k.id)));
+                v.put("device_of", devices.of(&k.key));
                 v
             })
             .collect(),
@@ -89,8 +91,8 @@ impl OwnDevices {
 /// 單筆金鑰的 JSON，加上它在哪個金鑰群組、也是哪條隧道的裝置金鑰。/ One key's JSON plus its key group and the tunnels it is the device key of.
 async fn key_reply(state: &AppState, k: &UserKey) -> ApiResult<Value> {
     let mut v = user_key_json(k, state.config.tz_offset_minutes);
-    v["group_id"] = json!(db::groups::key_group_of_key(&state.db, k.id).await?);
-    v["device_of"] = OwnDevices::load(&state.db, k.user_id).await?.of(&k.key);
+    v.put("group_id", json!(db::groups::key_group_of_key(&state.db, k.id).await?));
+    v.put("device_of", OwnDevices::load(&state.db, k.user_id).await?.of(&k.key));
     Ok(v)
 }
 
@@ -179,7 +181,7 @@ pub async fn new_key_expiry(db: &Db, given: Option<&Value>) -> ApiResult<Option<
     let now = Utc::now();
     let expires = match given {
         Some(v) => check_expiry(parse_expiry(v).map_err(|m| ApiError::field("expires_at", m))?, now, max_days),
-        None if max_days > 0 => Ok(Some(now + Duration::days(max_days))),
+        None if max_days > 0 => Ok(Some(now.plus(Duration::days(max_days)))),
         None => Ok(None),
     }
     .map_err(|m| ApiError::field("expires_at", m))?;

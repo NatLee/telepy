@@ -37,7 +37,7 @@ impl WaysIn {
 
     /// 現在能用的方式有幾種（passkey 算一種）。/ How many ways in work right now (passkeys count as one).
     pub fn count(&self) -> usize {
-        usize::from(self.password) + usize::from(self.passkeys > 0) + usize::from(self.google) + self.usable_sso(None)
+        usize::from(self.password).saturating_add(usize::from(self.passkeys > 0)).saturating_add(usize::from(self.google)).saturating_add(self.usable_sso(None))
     }
 
     /// passkey 以外還有沒有路。/ Whether anything besides passkeys gets them in.

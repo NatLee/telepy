@@ -82,7 +82,7 @@ pub async fn insert(db: &Db, e: NewEvent<'_>) -> sqlx::Result<i64> {
     let id = audit_chain::append(db, Table::AiAudit, &row).await?;
     // 偶爾修剪（每 1000 列一次），不必每筆都算；先寫 prune 錨點。/ Trim occasionally, behind a prune anchor.
     if id % 1000 == 0 && id > RETENTION_ROWS {
-        audit_chain::prune_through(db, Table::AiAudit, id - RETENTION_ROWS).await?;
+        audit_chain::prune_through(db, Table::AiAudit, id.saturating_sub(RETENTION_ROWS)).await?;
     }
     Ok(id)
 }

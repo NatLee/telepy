@@ -107,8 +107,8 @@ impl Stats {
             "blob" => {
                 if instruction.element(1).is_some_and(|i| self.audio_streams.contains(i)) {
                     let n = instruction.element(2).map(str::len).unwrap_or(0) as u64;
-                    self.window.audio += n;
-                    self.total_audio += n;
+                    self.window.audio = self.window.audio.saturating_add(n);
+                    self.total_audio = self.total_audio.saturating_add(n);
                 }
                 return;
             }
@@ -120,8 +120,8 @@ impl Stats {
             }
             _ => return,
         }
-        self.window.frames += 1;
-        self.total_frames += 1;
+        self.window.frames = self.window.frames.saturating_add(1);
+        self.total_frames = self.total_frames.saturating_add(1);
         if let Some(merged) = instruction.element(2).and_then(|f| f.parse::<u32>().ok()) {
             self.window.merged = self.window.merged.max(merged);
         }
@@ -137,13 +137,13 @@ impl Stats {
     }
 
     pub fn add_down(&mut self, bytes: usize) {
-        self.window.down += bytes as u64;
-        self.total_down += bytes as u64;
+        self.window.down = self.window.down.saturating_add(bytes as u64);
+        self.total_down = self.total_down.saturating_add(bytes as u64);
     }
 
     pub fn add_up(&mut self, bytes: usize) {
-        self.window.up += bytes as u64;
-        self.total_up += bytes as u64;
+        self.window.up = self.window.up.saturating_add(bytes as u64);
+        self.total_up = self.total_up.saturating_add(bytes as u64);
     }
 
     /// 瀏覽器 → guacd 的一個指令：`sync` 的回音結算那一幀（連同更早、沒回音的），`telepy-pong` 結算 ping。
@@ -165,8 +165,8 @@ impl Stats {
                     if let Some(at) = matched {
                         let ms = clamp_ms(now.saturating_duration_since(at));
                         self.last_frame = Some((ms, now));
-                        self.frame_sum_ms += ms as u64;
-                        self.frame_samples += 1;
+                        self.frame_sum_ms = self.frame_sum_ms.saturating_add(ms as u64);
+                        self.frame_samples = self.frame_samples.saturating_add(1);
                         self.frame_max_ms = self.frame_max_ms.max(ms);
                     }
                 }
@@ -193,7 +193,7 @@ impl Stats {
     /// 下一個 ping 的線路文字（瀏覽器端的長度單位）。/ The next ping, encoded for the browser.
     pub fn ping(&mut self, now: Instant) -> String {
         let n = self.next_ping;
-        self.next_ping += 1;
+        self.next_ping = self.next_ping.saturating_add(1);
         self.pending_pings.push_back((n, now));
         while self.pending_pings.len() > 8 {
             self.pending_pings.pop_front();

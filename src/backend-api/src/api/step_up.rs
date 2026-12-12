@@ -1,6 +1,7 @@
 //! Step-up（見 [`crate::step_up`]）的 API：換一個 step-up token、開關隧道的 `require_step_up`，以及 REST 端的檢查。
 //! Step-up API: exchange a second-factor proof for a token, switch a tunnel's `require_step_up`, and the REST check.
 
+use crate::util::TimeMath;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
@@ -47,7 +48,7 @@ async fn grant(State(state): State<AppState>, AuthUser(user): AuthUser, headers:
     mfa::require_reauth(&state, &headers, &user, body.get("reauth")).await?;
     let (token, _) = state.step_up.grant(user.id);
     let window = step_up::WINDOW.as_secs() as i64;
-    let until = Utc::now() + chrono::Duration::seconds(window);
+    let until = Utc::now().plus(chrono::Duration::seconds(window));
     Ok(Json(json!({ "token": token, "until": until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "window_secs": window })))
 }
 

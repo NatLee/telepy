@@ -22,6 +22,7 @@
 //! `carriers.update_failed`; the same error is announced once). The Server health page's carriers panel
 //! (`api/carriers.rs`) checks now and updates everything; `telepy-server fetch-carriers` always fetches the latest.
 
+use crate::util::TimeMath;
 use crate::util::Locked;
 use std::collections::HashMap;
 use std::io::Read;
@@ -61,7 +62,7 @@ const FIRST_LOOK_AFTER: Duration = Duration::from_secs(120);
 /// encoded value needs no quoting anywhere; the carrier and its python3 twin decode it.
 pub fn device_user_agent(setting: &str) -> Option<String> {
     let ua = crate::lan::fingerprint::check_user_agent(setting).ok().filter(|s| !s.is_empty())?;
-    let mut out = String::with_capacity(ua.len() * 2);
+    let mut out = String::with_capacity(ua.len().saturating_mul(2));
     for b in ua.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~/:+,=".contains(&b) {
             out.push(b as char);
@@ -250,7 +251,7 @@ pub fn extract_binary(archive: &[u8], archive_name: &str) -> Result<Vec<u8>> {
             let entry = zip.by_index(i)?;
             if entry.is_file() && entry.name().is_ok_and(|n| wanted(&n)) {
                 let mut out = Vec::new();
-                entry.take(MAX_BINARY as u64 + 1).read_to_end(&mut out)?;
+                entry.take((MAX_BINARY as u64).saturating_add(1)).read_to_end(&mut out)?;
                 return Ok(out);
             }
         }
@@ -261,7 +262,7 @@ pub fn extract_binary(archive: &[u8], archive_name: &str) -> Result<Vec<u8>> {
             let name = entry.path()?.to_string_lossy().into_owned();
             if entry.header().entry_type().is_file() && wanted(&name) {
                 let mut out = Vec::new();
-                entry.take(MAX_BINARY as u64 + 1).read_to_end(&mut out)?;
+                entry.take((MAX_BINARY as u64).saturating_add(1)).read_to_end(&mut out)?;
                 return Ok(out);
             }
         }
@@ -432,7 +433,7 @@ impl Carriers {
             .map(|t| {
                 let cached = self.cached(t.name);
                 let failure = failures.get(t.name).map(|(at, why)| {
-                    let when = Utc::now() - chrono::Duration::from_std(at.elapsed()).unwrap_or_default();
+                    let when = Utc::now().minus(chrono::Duration::from_std(at.elapsed()).unwrap_or_default());
                     json!({ "at": when, "error": why })
                 });
                 let update_available = match (&s.latest, cached.as_ref()) {
@@ -454,7 +455,7 @@ impl Carriers {
             "dir": self.dir.display().to_string(),
             "keys": self.keys.iter().map(|k| json!({ "fingerprint": k.fingerprint(crate::ssh_key::HashAlg::Sha256).to_string(), "comment": k.comment().to_string() })).collect::<Vec<_>>(),
             "latest": { "tag": s.latest, "checked_at": s.checked_at, "error": s.error },
-            "next_check_at": s.checked_at.map(|at| at + chrono::Duration::from_std(CHECK_EVERY).unwrap_or_default()),
+            "next_check_at": s.checked_at.map(|at| at.plus(chrono::Duration::from_std(CHECK_EVERY).unwrap_or_default())),
             "updating": self.updating.load(Ordering::SeqCst),
             "targets": targets,
             "last_run": s.last_run,
@@ -486,9 +487,10 @@ impl Carriers {
             return None;
         }
         let sums = std::fs::read_to_string(self.dir.join(target).join("sha256")).ok();
-        let (sha256, version) = match sums.as_deref().map(|s| s.split_whitespace().map(str::to_string).collect::<Vec<_>>()) {
-            Some(parts) if parts.first().is_some_and(|h| h.len() == 64) => (parts[0].clone(), parts.get(1).cloned()),
-            _ => (sha256_hex(&std::fs::read(&path).ok()?), None),
+        let listed: Vec<String> = sums.as_deref().map(|s| s.split_whitespace().map(str::to_string).collect()).unwrap_or_default();
+        let (sha256, version) = match listed.first().filter(|h| h.len() == 64) {
+            Some(hash) => (hash.clone(), listed.get(1).cloned()),
+            None => (sha256_hex(&std::fs::read(&path).ok()?), None),
         };
         let fetched_at = meta.modified().ok().map(DateTime::<Utc>::from);
         Some(Cached { path, sha256, size: meta.len(), version, fetched_at })

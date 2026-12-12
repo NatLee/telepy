@@ -7,6 +7,7 @@
 //! bounded to 30 s. Tokens need `browser:use`; web sign-ins may call them too. A browser belongs to the credential
 //! that opened it. Step-up tunnels are refused.
 
+use crate::util::JsonAt;
 use std::sync::Arc;
 
 use axum::extract::{Path, Query, State};
@@ -62,7 +63,7 @@ async fn act(state: &AppState, p: &McpPrincipal, tool: &str, id: &str, action: V
 
 fn json_of(b: &AiBrowser, state: &AppState) -> Value {
     let mut v = ai::browser::browser_json(b, state.config.tz_offset_minutes);
-    v["id"] = v["browser_id"].clone();
+    v.put("id", v.at("browser_id").clone());
     v
 }
 
@@ -101,10 +102,10 @@ async fn open(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegate
     })?;
     let mut v = json_of(&b, &state);
     if let Some(page) = page {
-        v["page"] = page;
+        v.put("page", page);
     }
     if let Some(e) = nav_error {
-        v["navigate_error"] = json!(e);
+        v.put("navigate_error", json!(e));
     }
     Ok((StatusCode::CREATED, Json(v)))
 }

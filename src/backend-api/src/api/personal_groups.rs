@@ -19,6 +19,7 @@
 //! Every handler touches only rows with `owner_id = me`; roles and admin-kept groups are a 404. Tunnels shared with one follow its members while its owner still manages the tunnel (see
 //! `crate::group_shares`). Someone else's group is a 404.
 
+use crate::util::JsonAt;
 use std::collections::HashMap;
 
 use axum::extract::{Path, State};
@@ -215,7 +216,7 @@ async fn create(State(state): State<AppState>, AuthUser(me): AuthUser, AppJson(b
         db::features::set_members(&state.db, id, m).await?;
     }
     let mut out = list_json(&state, &me).await?;
-    out["created_id"] = json!(id);
+    out.put("created_id", json!(id));
     Ok((StatusCode::CREATED, Json(out)))
 }
 
@@ -287,7 +288,7 @@ async fn members(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id)
     }
     let current = db::features::members_of(&state.db, id).await?;
     let growth = add.iter().filter(|u| !current.contains(u)).count();
-    if current.len() + growth > MAX_MEMBERS {
+    if current.len().saturating_add(growth) > MAX_MEMBERS {
         return Err(ApiError::field("add", format!("At most {MAX_MEMBERS} people in a group.")));
     }
     let (added, removed) = db::features::apply_delta(&state.db, id, &add, &remove).await?;

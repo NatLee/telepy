@@ -11,6 +11,7 @@
 //! with the CLI's sign-in token (scope `proxy:use`). The top half of this file is pure and unit-tested (reading and
 //! rewriting requests, the SOCKS5 handshake, messages); the bottom half relays.
 
+use crate::json::JsonAt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,44 +34,43 @@ pub use crate::proxy_request::{host_port, parse_request, Wanted};
 /// A SOCKS5 request → the target; `Err(reply code)`: 7 = command not supported, 8 = address type not supported, 1 =
 /// malformed. Returns (host, port, bytes used); `Ok(None)` while more bytes are needed.
 pub fn socks5_request(buf: &[u8]) -> std::result::Result<Option<(String, u16, usize)>, u8> {
-    if buf.len() < 4 {
-        return Ok(None);
-    }
-    if buf[0] != 5 {
+    let [version, command, _, kind, ..] = *buf else { return Ok(None) };
+    if version != 5 {
         return Err(1);
     }
-    if buf[1] != 1 {
+    if command != 1 {
         return Err(7);
     }
-    let (host, used) = match buf[3] {
+    let (host, used) = match kind {
         1 => {
             if buf.len() < 10 {
                 return Ok(None);
             }
-            (std::net::Ipv4Addr::new(buf[4], buf[5], buf[6], buf[7]).to_string(), 8)
+            let Some(&[a, b, c, d]) = buf.get(4..8) else { return Ok(None) };
+            (std::net::Ipv4Addr::new(a, b, c, d).to_string(), 8)
         }
         3 => {
             let Some(len) = buf.get(4).map(|l| usize::from(*l)) else { return Ok(None) };
-            if buf.len() < 5 + len + 2 {
+            if buf.len() < len.saturating_add(5).saturating_add(2) {
                 return Ok(None);
             }
-            (String::from_utf8_lossy(&buf[5..5 + len]).into_owned(), 5 + len)
+            (String::from_utf8_lossy(buf.get(5..len.saturating_add(5)).unwrap_or_default()).into_owned(), len.saturating_add(5))
         }
         4 => {
             if buf.len() < 22 {
                 return Ok(None);
             }
-            let mut a = [0u8; 16];
-            a.copy_from_slice(&buf[4..20]);
-            (std::net::Ipv6Addr::from(a).to_string(), 20)
+            let Some(address) = buf.get(4..20).and_then(|b| <[u8; 16]>::try_from(b).ok()) else { return Ok(None) };
+            (std::net::Ipv6Addr::from(address).to_string(), 20)
         }
         _ => return Err(8),
     };
-    let port = u16::from_be_bytes([buf[used], buf[used + 1]]);
+    let Some(&[port_hi, port_lo]) = buf.get(used..used.saturating_add(2)) else { return Ok(None) };
+    let port = u16::from_be_bytes([port_hi, port_lo]);
     if host.is_empty() || port == 0 {
         return Err(1);
     }
-    Ok(Some((host, port, used + 2)))
+    Ok(Some((host, port, used.saturating_add(2))))
 }
 
 /// SOCKS5 的回覆（綁定位址填 0）。/ A SOCKS5 reply with a zero bind address.
@@ -108,7 +108,7 @@ pub fn refusal_parts(r: &Refused) -> (String, String) {
     // This answer bypasses `api::read` and its sentence is printed on the terminal: one line, no control characters.
     let line = |t: &str| crate::clean::line(t.trim()).into_owned();
     match serde_json::from_str::<serde_json::Value>(&r.body) {
-        Ok(v) => (line(v["error"].as_str().unwrap_or("refused")), line(v["code"].as_str().unwrap_or(""))),
+        Ok(v) => (line(v.at("error").as_str().unwrap_or("refused")), line(v.at("code").as_str().unwrap_or(""))),
         Err(_) => (if r.body.trim().is_empty() { format!("HTTP {}", r.status) } else { line(&r.body) }, String::new()),
     }
 }
@@ -280,28 +280,28 @@ async fn serve(ctx: Arc<Ctx>, mut client: TcpStream) -> Result<()> {
     if n == 0 {
         return Ok(());
     }
-    have += n;
-    if buf[0] == 5 {
+    have = have.saturating_add(n);
+    if buf.first() == Some(&5) {
         return serve_socks(ctx, client, buf, have).await;
     }
     let end = loop {
-        if let Some(i) = buf[..have].windows(4).position(|w| w == b"\r\n\r\n") {
-            break i + 4;
+        if let Some(i) = buf.get(..have).unwrap_or_default().windows(4).position(|w| w == b"\r\n\r\n") {
+            break i.saturating_add(4);
         }
         if have >= MAX_HEAD {
             client.write_all(&http_error(400, "the request head is too large")).await?;
             return Ok(());
         }
         if have == buf.len() {
-            buf.resize((buf.len() * 2).min(MAX_HEAD), 0);
+            buf.resize(buf.len().saturating_mul(2).min(MAX_HEAD), 0);
         }
-        let n = client.read(&mut buf[have..]).await?;
+        let n = client.read(buf.get_mut(have..).unwrap_or_default()).await?;
         if n == 0 {
             return Ok(());
         }
-        have += n;
+        have = have.saturating_add(n);
     };
-    let wanted = match parse_request(&buf[..end]) {
+    let wanted = match parse_request(buf.get(..end).unwrap_or_default()) {
         Ok(w) => w,
         Err(e) => {
             client.write_all(&http_error(400, &e)).await?;
@@ -319,7 +319,7 @@ async fn serve(ctx: Arc<Ctx>, mut client: TcpStream) -> Result<()> {
     // 已經讀進來、屬於目標的位元組：改寫過的請求（一般 HTTP）加上標頭後面多讀到的。
     // Bytes already read that belong to the target: the rewritten request (plain HTTP) plus anything read past the head.
     let mut first = wanted.head.clone().unwrap_or_default();
-    first.extend_from_slice(&buf[end..have]);
+    first.extend_from_slice(buf.get(end..have).unwrap_or_default());
     if wanted.head.is_none() {
         client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await?;
     }
@@ -331,25 +331,25 @@ async fn serve(ctx: Arc<Ctx>, mut client: TcpStream) -> Result<()> {
 async fn serve_socks(ctx: Arc<Ctx>, mut client: TcpStream, mut buf: Vec<u8>, mut have: usize) -> Result<()> {
     // 方法協商：VER NMETHODS METHODS…；只接受「不用認證」（只聽 127.0.0.1）。/ Method selection; "no authentication" only (loopback).
     loop {
-        if have >= 2 && have >= 2 + usize::from(buf[1]) {
+        if have >= 2 && buf.get(1).is_some_and(|count| have >= usize::from(*count).saturating_add(2)) {
             break;
         }
-        let n = client.read(&mut buf[have..]).await?;
+        let n = client.read(buf.get_mut(have..).unwrap_or_default()).await?;
         if n == 0 {
             return Ok(());
         }
-        have += n;
+        have = have.saturating_add(n);
     }
-    let methods = 2 + usize::from(buf[1]);
-    if !buf[2..methods].contains(&0) {
+    let methods = usize::from(buf.get(1).copied().unwrap_or(0)).saturating_add(2);
+    if !buf.get(2..methods).unwrap_or_default().contains(&0) {
         client.write_all(&[5, 0xff]).await?;
         return Ok(());
     }
     client.write_all(&[5, 0]).await?;
     buf.copy_within(methods..have, 0);
-    have -= methods;
+    have = have.saturating_sub(methods);
     let (host, port, used) = loop {
-        match socks5_request(&buf[..have]) {
+        match socks5_request(buf.get(..have).unwrap_or_default()) {
             Ok(Some(r)) => break r,
             Ok(None) => {}
             Err(code) => {
@@ -360,11 +360,11 @@ async fn serve_socks(ctx: Arc<Ctx>, mut client: TcpStream, mut buf: Vec<u8>, mut
         if have == buf.len() {
             bail!("SOCKS request too long");
         }
-        let n = client.read(&mut buf[have..]).await?;
+        let n = client.read(buf.get_mut(have..).unwrap_or_default()).await?;
         if n == 0 {
             return Ok(());
         }
-        have += n;
+        have = have.saturating_add(n);
     };
     let ws = match dial(&ctx, &host, port).await {
         Ok(ws) => ws,
@@ -375,7 +375,7 @@ async fn serve_socks(ctx: Arc<Ctx>, mut client: TcpStream, mut buf: Vec<u8>, mut
         }
     };
     client.write_all(&socks5_reply(0)).await?;
-    let first = buf[used..have].to_vec();
+    let first = buf.get(used..have).unwrap_or_default().to_vec();
     let (read, write) = client.into_split();
     relay_ws_io(ws, std::io::Cursor::new(first).chain(read), write).await;
     Ok(())

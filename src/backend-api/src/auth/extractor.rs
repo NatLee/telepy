@@ -1,6 +1,7 @@
 //! `Authorization: Bearer <access>` → 使用者。錯誤形狀與 DRF simplejwt 一致。
 //! Bearer-token extractor reproducing simplejwt's 401 payloads.
 
+use crate::util::JsonAt;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::http::StatusCode;
@@ -167,7 +168,7 @@ async fn delegated(parts: &mut Parts, state: &AppState, token: &str) -> Result<U
     if let Some(scope) = route.scope {
         if !p.has_scope(scope) {
             let mut e = token_error(StatusCode::FORBIDDEN, "token_scope", format!("This token was not given the `{scope}` scope."));
-            e.body["scope"] = json!(scope);
+            e.body.put("scope", json!(scope));
             return Err(e);
         }
     }

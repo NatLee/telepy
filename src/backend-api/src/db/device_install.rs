@@ -1,6 +1,7 @@
 //! `telepy_device_install`：每條隧道在裝置上用的安裝代號，與最近一次盤點（裝置上跑這條隧道的是什麼）。
 //! 邏輯在 `crate::device_install`。/ A tunnel's install id on its device and the latest survey; logic in `crate::device_install`.
 
+use crate::util::TimeMath;
 use std::collections::HashMap;
 
 use sqlx::FromRow;
@@ -123,7 +124,7 @@ pub async fn survey_due(db: &Db, tunnel_id: i64, older_than_days: i64) -> sqlx::
     if error.is_some() {
         return Ok(true);
     }
-    let cutoff = crate::util::db_time(chrono::Utc::now() - chrono::Duration::days(older_than_days));
+    let cutoff = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::days(older_than_days)));
     Ok(at < cutoff)
 }
 

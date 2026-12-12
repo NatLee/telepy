@@ -4,6 +4,7 @@
 //! Bridge between guacd (which can only dial TCP) and the device: a one-shot rendezvous listener per session,
 //! whose single accepted connection is piped into a direct-tcpip channel opened on the device's sshd.
 
+use crate::util::TimeMath;
 use crate::util::Locked;
 use std::net::IpAddr;
 use std::time::Duration;
@@ -32,7 +33,7 @@ impl Rendezvous {
     /// 接 guacd 的那一條（來源要在 `expected` 裡；空清單 = 不檢查）。逾時回 Err；回傳後 listener 關閉。
     /// Accept guacd's connection (peer must be in `expected`; empty = unchecked). The listener closes on return.
     pub async fn accept(self, expected: &[IpAddr], timeout: Duration) -> std::io::Result<TcpStream> {
-        let deadline = tokio::time::Instant::now() + timeout;
+        let deadline = tokio::time::Instant::now().plus(timeout);
         loop {
             let (stream, peer) = tokio::time::timeout_at(deadline, self.listener.accept())
                 .await
@@ -153,7 +154,7 @@ pub async fn pipe<G: vnc::Stream, S: vnc::Stream + ?Sized>(guacd: &mut G, server
                 Ok(0) => return (EndedBy::Guacd, None),
                 Err(e) => return (EndedBy::Guacd, Some(e.to_string())),
                 Ok(n) => {
-                    if let Err(e) = async { server_tx.write_all(&buf[..n]).await?; server_tx.flush().await }.await {
+                    if let Err(e) = async { server_tx.write_all(buf.get(..n).unwrap_or_default()).await?; server_tx.flush().await }.await {
                         return (EndedBy::Server, Some(e.to_string()));
                     }
                     to_server.fetch_add(n as u64, Ordering::Relaxed);
@@ -170,7 +171,7 @@ pub async fn pipe<G: vnc::Stream, S: vnc::Stream + ?Sized>(guacd: &mut G, server
                 Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return (EndedBy::Server, None),
                 Err(e) => return (EndedBy::Server, Some(e.to_string())),
                 Ok(n) => {
-                    if let Err(e) = guacd_tx.write_all(&buf[..n]).await {
+                    if let Err(e) = guacd_tx.write_all(buf.get(..n).unwrap_or_default()).await {
                         return (EndedBy::Guacd, Some(e.to_string()));
                     }
                     to_guacd.fetch_add(n as u64, Ordering::Relaxed);

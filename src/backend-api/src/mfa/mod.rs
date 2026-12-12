@@ -56,7 +56,7 @@ impl LoginChallenge {
     }
     /// 記一次失敗，回傳累計次數。/ Record a failure; returns the new total.
     pub fn fail(&self) -> u32 {
-        self.attempts.fetch_add(1, Ordering::SeqCst) + 1
+        self.attempts.fetch_add(1, Ordering::SeqCst).saturating_add(1)
     }
     pub fn exhausted(&self) -> bool {
         self.attempts.load(Ordering::SeqCst) >= CHALLENGE_ATTEMPTS
@@ -93,7 +93,7 @@ impl MfaStores {
         self.failures.get(&user_id).unwrap_or(0) >= MAX_FAILURES
     }
     pub fn record_failure(&self, user_id: i64) {
-        let n = self.failures.get(&user_id).unwrap_or(0) + 1;
+        let n = self.failures.get(&user_id).unwrap_or(0).saturating_add(1);
         self.failures.insert(user_id, n);
     }
     pub fn clear_failures(&self, user_id: i64) {
@@ -106,14 +106,17 @@ impl MfaStores {
 const B32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 pub fn base32_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(5) * 8);
+    let mut out = String::with_capacity(data.len().div_ceil(5).saturating_mul(8));
     for chunk in data.chunks(5) {
         let mut buf = [0u8; 5];
-        buf[..chunk.len()].copy_from_slice(chunk);
+        for (slot, byte) in buf.iter_mut().zip(chunk) {
+            *slot = *byte;
+        }
         let n = u64::from_be_bytes([0, 0, 0, buf[0], buf[1], buf[2], buf[3], buf[4]]);
-        let chars = (chunk.len() * 8).div_ceil(5);
+        let chars = chunk.len().saturating_mul(8).div_ceil(5);
         for i in 0..chars {
-            out.push(B32[((n >> (35 - i * 5)) & 31) as usize] as char);
+            let shift = 35usize.saturating_sub(i.saturating_mul(5));
+            out.push(B32.get(((n >> shift) & 31) as usize).copied().unwrap_or(b'A') as char);
         }
     }
     out
@@ -126,11 +129,11 @@ pub fn base32_decode(s: &str) -> Option<Vec<u8>> {
     for c in s.chars().filter(|c| !c.is_whitespace() && *c != '=') {
         let v = B32.iter().position(|b| *b as char == c.to_ascii_uppercase())? as u64;
         bits = (bits << 5) | v;
-        nbits += 5;
+        nbits = nbits.saturating_add(5);
         if nbits >= 8 {
-            nbits -= 8;
+            nbits = nbits.saturating_sub(8);
             out.push((bits >> nbits) as u8);
-            bits &= (1 << nbits) - 1;
+            bits &= (1u64 << nbits).saturating_sub(1);
         }
     }
     Some(out)
@@ -143,9 +146,14 @@ pub fn hotp(secret: &[u8], counter: u64) -> u32 {
     let mut mac: Hmac<sha1::Sha1> = crate::util::hmac(secret);
     mac.update(&counter.to_be_bytes());
     let h = mac.finalize().into_bytes();
-    let off = (h[19] & 0x0f) as usize;
-    let bin = ((h[off] as u32 & 0x7f) << 24) | ((h[off + 1] as u32) << 16) | ((h[off + 2] as u32) << 8) | h[off + 3] as u32;
-    bin % 10u32.pow(TOTP_DIGITS)
+    // 動態截斷：最後一個位元組的低 4 位元是位移，取那裡的 4 個位元組。/ Dynamic truncation: the last byte's low nibble is the offset of the four bytes taken.
+    let off = usize::from(h.last().copied().unwrap_or(0) & 0x0f);
+    let bin = match h.get(off..off.saturating_add(4)) {
+        Some(&[a, b, c, d]) => ((u32::from(a) & 0x7f) << 24) | (u32::from(b) << 16) | (u32::from(c) << 8) | u32::from(d),
+        _ => 0,
+    };
+    const MODULUS: u32 = 10u32.pow(TOTP_DIGITS);
+    bin % MODULUS
 }
 
 pub fn totp_step(unix_secs: u64) -> u64 {
@@ -162,7 +170,7 @@ pub fn totp_verify(secret: &[u8], code: &str, unix_secs: u64, last_step: Option<
     let want: u32 = code.parse().ok()?;
     let now = totp_step(unix_secs) as i64;
     (-TOTP_SKEW..=TOTP_SKEW)
-        .map(|d| now + d)
+        .map(|d| now.saturating_add(d))
         .filter(|step| *step >= 0 && last_step.is_none_or(|last| *step > last))
         .find(|step| {
             use subtle::ConstantTimeEq;
@@ -258,7 +266,7 @@ const RECOVERY_ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
 /// `xxxx-xxxx-xxxx`（去掉易混淆字元；約 59 bits）。/ Recovery code without ambiguous characters.
 pub fn new_recovery_code() -> String {
     let mut rng = rand::thread_rng();
-    let chars: String = (0..12).map(|_| RECOVERY_ALPHABET[(rng.next_u32() as usize) % RECOVERY_ALPHABET.len()] as char).collect();
+    let chars: String = (0..12).filter_map(|_| rand::seq::SliceRandom::choose(RECOVERY_ALPHABET, &mut rng)).map(|b| *b as char).collect();
     format!("{}-{}-{}", &chars[0..4], &chars[4..8], &chars[8..12])
 }
 

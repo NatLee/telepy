@@ -25,6 +25,7 @@
 //! the names instead (`vpn::dns_way`). Ping and other UDP are not carried (SSH carries TCP only); an ICMP "prohibited" tells the
 //! program at once. When SSH drops, `lib.rs` reconnects it; meanwhile connections simply fail here, the engine goes on.
 
+use crate::time_math::TimeMath;
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -123,7 +124,7 @@ impl Bypass {
     /// Without a default route there is no original path: an error when hosts must keep it, otherwise nothing is kept.
     fn set_up(hosts: &[String]) -> Result<Option<Bypass>> {
         let cmd = vpn::default_route_command(os());
-        let via = std::process::Command::new(&cmd[0]).args(&cmd[1..]).output().ok().and_then(|out| vpn::parse_default_route(os(), &String::from_utf8_lossy(&out.stdout)));
+        let via = command_of(&cmd).and_then(|mut c| c.output().ok()).and_then(|out| vpn::parse_default_route(os(), &String::from_utf8_lossy(&out.stdout)));
         let Some(via) = via else {
             if hosts.is_empty() {
                 return Ok(None);
@@ -275,7 +276,7 @@ fn look_up(hosts: &[String]) -> Vec<(String, Ipv4Addr)> {
 /// 這台電腦現在的 TCP 連線表（讀不到 = 沒有）。/ This computer's TCP sockets right now (unreadable = none).
 fn read_sockets() -> Option<vpn::Sockets> {
     let cmd = vpn::sockets_command(os());
-    let out = std::process::Command::new(&cmd[0]).args(&cmd[1..]).stderr(std::process::Stdio::null()).output().ok()?;
+    let out = command_of(&cmd)?.stderr(std::process::Stdio::null()).output().ok()?;
     out.status.success().then(|| vpn::parse_sockets(os(), &String::from_utf8_lossy(&out.stdout)))
 }
 
@@ -432,7 +433,7 @@ fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (usize, vpn:
                 // 這台電腦自己所在的網段本來就直接到，不必（也不該）改走預設閘道。/ This computer's own networks are reached directly; they need no exception (and must not get one through the gateway).
                 let own: Vec<Net> = crate::local_addrs().into_iter().map(|(ip, prefix)| Net::new(ip, prefix)).collect();
                 for ip in sockets.callers().into_iter().filter(|ip| routed.iter().any(|n| n.contains(*ip)) && !own.iter().any(|n| n.contains(*ip))).take(CALLERS_MAX) {
-                    already += usize::from(b.caller(ip, None));
+                    already = already.saturating_add(usize::from(b.caller(ip, None)));
                 }
                 b.told = already > 0;
             }
@@ -525,7 +526,7 @@ fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (usize, vpn:
                 // 剛報過的人（路由加好之前同一條連線還會再掉進來幾個封包）。/ Callers just reported (a few more packets arrive before the route is in).
                 let mut reported: HashMap<Ipv4Addr, Instant> = HashMap::new();
                 while let Ok(n) = dev.recv(&mut buf).await {
-                    let mut p = buf[..n].to_vec();
+                    let mut p = buf.get(..n).unwrap_or_default().to_vec();
                     vpn::plain_zero_checksums(&mut p);
                     if block_v6 && p.first().is_some_and(|b| b >> 4 == 6) {
                         if let Some(reply) = vpn::reject_v6(&p) {
@@ -824,16 +825,16 @@ fn sweep_leftovers() {
         }
         if let Some(via) = &l.via {
             for ip in &l.ips {
-                routes += usize::from(run_cmd(&vpn::bypass_del(os(), via, *ip)).is_ok());
+                routes = routes.saturating_add(usize::from(run_cmd(&vpn::bypass_del(os(), via, *ip)).is_ok()));
             }
         }
         for f in &l.files {
             if std::fs::read_to_string(f).is_ok_and(|t| t.contains("telepy vpn")) && std::fs::remove_file(f).is_ok() {
-                names += 1;
+                names = names.saturating_add(1);
             }
         }
         if !l.nrpt.is_empty() && run_cmd(&vpn::windows_nrpt_remove(&l.nrpt)).is_ok() {
-            names += l.nrpt.len();
+            names = names.saturating_add(l.nrpt.len());
         }
         let _ = std::fs::remove_file(entry.path());
     }
@@ -841,7 +842,7 @@ fn sweep_leftovers() {
         for entry in std::fs::read_dir("/etc/resolver").into_iter().flatten().flatten() {
             let path = entry.path().display().to_string();
             if !kept_files.contains(&path) && std::fs::read_to_string(&path).is_ok_and(|t| t.starts_with("# telepy vpn")) && std::fs::remove_file(&path).is_ok() {
-                names += 1;
+                names = names.saturating_add(1);
             }
         }
     }
@@ -875,7 +876,7 @@ fn socks_owner(socks: SocketAddr) -> Option<(u32, String)> {
         return None;
     }
     let cmd = vpn::socks_owner_command(os(), socks.port())?;
-    let out = std::process::Command::new(&cmd[0]).args(&cmd[1..]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
+    let out = command_of(&cmd)?.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()?;
     vpn::parse_socks_owner(os(), &String::from_utf8_lossy(&out.stdout))
 }
 
@@ -901,8 +902,17 @@ fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// argv → 可以跑的指令；空的 argv = None。/ An argv as a command that can be run; None for an empty one.
+fn command_of<S: AsRef<std::ffi::OsStr>>(argv: &[S]) -> Option<std::process::Command> {
+    let (program, args) = argv.split_first()?;
+    let mut command = std::process::Command::new(program);
+    command.args(args);
+    Some(command)
+}
+
 fn run_cmd(cmd: &[String]) -> Result<()> {
-    let out = std::process::Command::new(&cmd[0]).args(&cmd[1..]).output().with_context(|| format!("cannot run {}", cmd[0]))?;
+    let mut command = command_of(cmd).context("there is no command to run")?;
+    let out = command.output().with_context(|| format!("cannot run {}", cmd.first().map_or("", String::as_str)))?;
     if !out.status.success() {
         // netsh 把錯誤印在 stdout（而且是系統語言的編碼）。/ netsh prints its errors on stdout (in the system's own encoding).
         let said = if out.stderr.iter().any(|b| !b.is_ascii_whitespace()) { &out.stderr } else { &out.stdout };
@@ -952,7 +962,7 @@ struct Conns {
 
 impl Conns {
     fn held(&self) -> usize {
-        self.pending.len() + self.ready.len() + self.live.len()
+        self.pending.len().saturating_add(self.ready.len()).saturating_add(self.live.len())
     }
 }
 
@@ -1210,7 +1220,7 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(from: &mut R, to: &mu
         if n == 0 {
             break;
         }
-        to.write_all(&buf[..n]).await?;
+        to.write_all(buf.get(..n).unwrap_or_default()).await?;
     }
     // 在把結尾傳過去**之前**就記下「這頭講完了」：傳結尾要等對方確認，對方不見了的話會等很久，期限得已經在算。
     // Noted **before** the end is passed on: passing it on waits for the other side to confirm, which takes long when
@@ -1259,7 +1269,7 @@ async fn relay(ctx: Arc<Ctx>, tcp: ipstack::IpStackTcpStream, key: Key, up: Opti
     while !(out_done && back_done) {
         let closing = live.closing.load(Ordering::Relaxed);
         // 一頭講完之後才有期限：從最後一次有資料經過算起。/ A deadline only once one side has finished: counted from when data last passed.
-        let quiet_until = ctx.started + Duration::from_millis(live.seen.load(Ordering::Relaxed)) + HALF_CLOSED;
+        let quiet_until = ctx.started.plus(Duration::from_millis(live.seen.load(Ordering::Relaxed))).plus(HALF_CLOSED);
         tokio::select! {
             r = &mut out, if !out_done => {
                 if r.is_err() {
@@ -1348,7 +1358,7 @@ impl Agent {
         if !self.send(Frame::Ping { id, to, seq, data }).await {
             return None;
         }
-        tokio::time::timeout(agent::PING_WAIT + Duration::from_secs(2), rx).await.ok()?.ok()
+        tokio::time::timeout(agent::PING_WAIT.saturating_add(Duration::from_secs(2)), rx).await.ok()?.ok()
     }
 
     /// 這個 (程式那頭, 目的地) 的 UDP 流編號。/ The UDP flow id of this (program end, destination).
@@ -1438,7 +1448,7 @@ async fn agent_session(ctx: &Arc<Ctx>, addr: SocketAddr, token: &[u8]) -> AgentE
         if n == 0 {
             break;
         }
-        buf.extend_from_slice(&chunk[..n]);
+        buf.extend_from_slice(chunk.get(..n).unwrap_or_default());
         loop {
             let (f, used) = match agent::decode(&buf) {
                 Ok(Some(x)) => x,
@@ -1660,7 +1670,7 @@ async fn answer_here(ctx: Arc<Ctx>, mut udp: ipstack::IpStackUdpStream) {
         if n == 0 {
             break;
         }
-        let query = q[..n].to_vec();
+        let query = q.get(..n).unwrap_or_default().to_vec();
         let ours = vpn::parse_query(&query).is_some_and(|parsed| vpn::in_domains(&parsed.name, &ctx.domains));
         let answer = match ctx.dns_server {
             // 使用者自己指定的那台：問不到就說原因，不改由裝置找（指定它就是要它的答案）。
@@ -1741,7 +1751,9 @@ impl Dns {
                 d.undo.push(vpn::windows_nrpt_remove(domains));
                 // 第一條是清掉上次留下的（沒有也無妨），其餘才是加規則。/ The first clears leftovers (fine if there are none); the rest add the rules.
                 let cmds = vpn::windows_nrpt_add(domains);
-                let _ = run_cmd(&cmds[0]);
+                if let Some(first) = cmds.first() {
+                    let _ = run_cmd(first);
+                }
                 let failed = cmds.iter().skip(1).filter_map(|c| run_cmd(c).err()).collect::<Vec<_>>().pop();
                 if let Some(e) = failed {
                     say!("  Windows did not take the name rule ({e:#}), so lookups aren't sent here on their own. Ask {DNS_ADDR} directly, e.g. nslookup <name> {DNS_ADDR}.");

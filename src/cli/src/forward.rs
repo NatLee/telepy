@@ -37,7 +37,7 @@ pub fn parse_to(raw: &str) -> Result<(String, Option<u16>), String> {
 /// 沒指定時本機用哪個 port：一樣的號碼，1024 以下加 10000（免管理員權限）。/ The local port by default.
 pub fn suggest_local(port: u16) -> u16 {
     if port < 1024 {
-        port + 10000
+        port.saturating_add(10000)
     } else {
         port
     }

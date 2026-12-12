@@ -1,5 +1,6 @@
 //! `/api/user/settings`、`/api/user/users[/{id}]`（user_management app）。
 
+use crate::util::JsonAt;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -308,10 +309,10 @@ async fn list_users(State(state): State<AppState>, AuthUser(me): AuthUser, deleg
         // 由哪個身分提供者用 SCIM 管理（停用 / 啟用可能被它改回去）。/ Which provider manages it over SCIM.
         "users": users.iter().map(|u| {
             let mut v = managed_user_json(u, langs.get(&u.id).and_then(|l| l.as_deref()), mfa.contains(&u.id), tz);
-            v["provisioned_by"] = json!(scim.get(&u.id));
-            v["sign_in_pending"] = sign_in_pending(u, invites.get(&u.id), links.contains(&u.id));
+            v.put("provisioned_by", json!(scim.get(&u.id)));
+            v.put("sign_in_pending", sign_in_pending(u, invites.get(&u.id), links.contains(&u.id)));
             // 自己註冊的申請：pending（等核准）/ declined（7 天後刪）。/ A sign-up request: pending or declined.
-            v["registration"] = json!(requests.get(&u.id));
+            v.put("registration", json!(requests.get(&u.id)));
             v
         }).collect::<Vec<_>>()
     })))
@@ -552,20 +553,20 @@ async fn create_user(State(state): State<AppState>, AuthUser(me): AuthUser, dele
         FirstSignIn::Link => {
             let issued = super::passwords::issue_link(&state, &user, Some(&me), link_secs, false).await?;
             let base = crate::oauth::issuer(state.config.public_base().as_deref(), &headers);
-            out["link"] = issued.json(Some(&base));
+            out.put("link", issued.json(Some(&base)));
             "a setup link"
         }
         FirstSignIn::Google => {
             let email = email.clone().unwrap_or_default();
             db::passwords::create_google_invite(&state.db, user.id, &email, Some(me.id)).await?;
-            out["google"] = json!({ "email": email });
+            out.put("google", json!({ "email": email }));
             "Google"
         }
         FirstSignIn::Temporary => {
             state.mfa.pending.invalidate_all();
-            out["temporary"] = json!(true);
+            out.put("temporary", json!(true));
             // 臨時密碼的期限（跟重設時一樣，`api::passwords::TEMPORARY_PASSWORD_DAYS`）。/ When the temporary password ends.
-            out["temporary_expires_at"] = json!(super::passwords::temporary_until(&state, user.id).await?.as_deref().map(crate::util::db_to_iso_utc_z));
+            out.put("temporary_expires_at", json!(super::passwords::temporary_until(&state, user.id).await?.as_deref().map(crate::util::db_to_iso_utc_z)));
             "a temporary password"
         }
     };
@@ -578,12 +579,12 @@ async fn create_user(State(state): State<AppState>, AuthUser(me): AuthUser, dele
     let user = db::users::by_id(&state.db, user.id).await?.ok_or_else(|| ApiError::internal("user vanished"))?;
     let tz = state.config.tz_offset_minutes;
     let mut u = managed_user_json(&user, None, false, tz);
-    u["sign_in_pending"] = match first {
+    u.put("sign_in_pending", match first {
         FirstSignIn::Google => json!({ "kind": "google", "email": email }),
         FirstSignIn::Link => json!({ "kind": "link" }),
         FirstSignIn::Temporary => Value::Null,
-    };
-    out["user"] = u;
+    });
+    out.put("user", u);
     Ok((StatusCode::CREATED, Json(out)))
 }
 
@@ -645,9 +646,9 @@ async fn update_user(State(state): State<AppState>, AuthUser(me): AuthUser, Path
     let mut out = managed_user_json(&target, lang.as_deref(), mfa_enabled, state.config.tz_offset_minutes);
     // 跟清單同一個欄位：啟用一個還在等的帳號之後是 null，那一列才不會還寫著「等待核准」。
     // The list's own field: null once a waiting account was enabled, so its row stops saying "waiting for approval".
-    out["registration"] = json!(db::registrations::get(&state.db, id).await?.map(|r| r.status));
+    out.put("registration", json!(db::registrations::get(&state.db, id).await?.map(|r| r.status)));
     if let Some(d) = disabled {
-        out["disabled"] = d.json();
+        out.put("disabled", d.json());
         let what = format!(
             "{} disabled {}: {} sign-ins revoked, {} live sessions and {} agent sessions ended, {} API tokens and {} connected apps suspended, keys Telepy installed on {} devices ({} offline) being removed",
             me.username, target.username, d.web_sessions, d.live_sessions, d.agent_sessions, d.api_tokens, d.connected_apps, d.device_keys.devices, d.device_keys.offline_devices

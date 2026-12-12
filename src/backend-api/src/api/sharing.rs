@@ -1,6 +1,7 @@
 //! `/tunnels/share|unshare|update-permission|shared-users|available-users`：分享 API
 //! （tunnels/views.py + services/tunnel_permissions.py）。錯誤字串逐字相同。
 
+use crate::util::JsonAt;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -72,10 +73,10 @@ pub async fn end_share(state: &AppState, t: &Tunnel, sharing: &db::sharing::Shar
     if let Some(details) = to_sharee {
         let mut msg = json!({ "action": "TUNNEL-UNSHARED", "details": details, "tunnel_id": t.id });
         if let EndReason::Revoked { by } = &reason {
-            msg["revoked_by"] = json!(by);
+            msg.put("revoked_by", json!(by));
         }
         if matches!(reason, EndReason::Expired) {
-            msg["expired"] = json!(true);
+            msg.put("expired", json!(true));
         }
         state.hub.notify_user(uid, &msg);
     }
@@ -112,12 +113,12 @@ pub async fn end_share(state: &AppState, t: &Tunnel, sharing: &db::sharing::Shar
 
 /// 收掉所有已到期的分享，回傳收了幾筆。/ End every share past its expiry; returns how many.
 pub async fn expire_once(state: &AppState) -> ApiResult<usize> {
-    let mut n = 0;
+    let mut n: usize = 0;
     for s in db::sharing::expired(&state.db).await? {
         let Some(t) = db::tunnels::by_id(&state.db, s.tunnel_id).await? else { continue };
         end_share(state, &t, &s, None, EndReason::Expired).await?;
         tracing::info!(tunnel = %t.host_friendly_name, user_id = s.shared_with_id, "share expired");
-        n += 1;
+        n = n.saturating_add(1);
     }
     Ok(n)
 }

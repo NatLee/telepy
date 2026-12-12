@@ -18,6 +18,7 @@
 //! Different people never share a part file. Idle parts are removed after [`RETENTION`] when the device is online —
 //! only the exact recorded path, only while it is still a regular file.
 
+use crate::util::TimeMath;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -66,7 +67,7 @@ pub fn decide(idle: Duration, same_window: bool, part_size: Option<u64>, total: 
 
 /// 離 `at`（DB 時間）多久；讀不懂當成很久。/ Time since a DB timestamp; unreadable = long ago.
 pub fn idle_for(at: &str, now: DateTime<Utc>) -> Duration {
-    parse_db_datetime(at).map(|t| (now.naive_utc() - t).to_std().unwrap_or_default()).unwrap_or(GIVE_UP)
+    parse_db_datetime(at).map(|t| now.naive_utc().signed_duration_since(t).to_std().unwrap_or_default()).unwrap_or(GIVE_UP)
 }
 
 /// 清理時這一筆要怎麼辦（純函式）。/ What the cleanup does with an entry.
@@ -105,9 +106,9 @@ pub async fn run(state: AppState) {
 
 /// 一輪清理（`now` 給測試用）；回傳刪了幾個暫存檔。/ One pass (`now` for tests); returns how many part files went.
 pub async fn reap_once(state: &AppState, now: DateTime<Utc>) -> usize {
-    let before = db_time(now - chrono::Duration::from_std(RETENTION).unwrap_or_default());
+    let before = db_time(now.minus(chrono::Duration::from_std(RETENTION).unwrap_or_default()));
     let Ok(rows) = upload_parts::idle_since(&state.db, &before, 200).await else { return 0 };
-    let mut removed = 0;
+    let mut removed: usize = 0;
     for row in rows {
         // 區網主機的檔案 session 的上傳：那台主機不在這裡清（session 關掉時就刪了）；留下來的（重啟前的）只忘掉帳本那筆。
         // A LAN file session's upload: never cleaned through the device (closing the session removes it); a leftover
@@ -131,7 +132,7 @@ pub async fn reap_once(state: &AppState, now: DateTime<Utc>) -> usize {
             }
             Sweep::Remove => {
                 if remove_part_file(state, t.reverse_port, &row).await {
-                    removed += 1;
+                    removed = removed.saturating_add(1);
                     let msg = format!(
                         "Removed an unfinished upload of {} ({} of {} bytes) as {}, idle for {} h",
                         row.target,

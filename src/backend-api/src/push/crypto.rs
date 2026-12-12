@@ -32,7 +32,7 @@ pub fn b64_encode(bytes: &[u8]) -> String {
 /// Whether a subscription's keys make sense: `p256dh` = a 65-byte uncompressed P-256 point, `auth` = 16 bytes.
 pub fn check_keys(p256dh: &str, auth: &str) -> Result<(), &'static str> {
     let key = b64(p256dh)?;
-    if key.len() != 65 || key[0] != 4 || PublicKey::from_sec1_bytes(&key).is_err() {
+    if key.len() != 65 || key.first() != Some(&4) || PublicKey::from_sec1_bytes(&key).is_err() {
         return Err("p256dh is not a P-256 public key");
     }
     if b64(auth)?.len() != 16 {
@@ -91,7 +91,7 @@ pub fn encrypt_with(as_secret: &SecretKey, salt: &[u8; 16], ua_public: &[u8], au
     let cipher = Aes128Gcm::new(&cek.into());
     let sealed = cipher.encrypt(Nonce::from_slice(&nonce), padded.as_slice()).map_err(|_| "encryption failed")?;
     let key_id = public_bytes(as_secret);
-    let mut out = Vec::with_capacity(16 + 4 + 1 + key_id.len() + sealed.len());
+    let mut out = Vec::with_capacity(key_id.len().saturating_add(sealed.len()).saturating_add(16 + 4 + 1));
     out.extend_from_slice(salt);
     out.extend_from_slice(&RECORD_SIZE.to_be_bytes());
     out.push(key_id.len() as u8);

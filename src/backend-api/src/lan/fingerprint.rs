@@ -130,14 +130,14 @@ pub fn parse_http(buf: &[u8], tls: bool, port: u16) -> Option<Service> {
             _ => {}
         }
     }
-    let body_at = text.find("\r\n\r\n").map(|i| i + 4).unwrap_or(text.len());
+    let body_at = text.find("\r\n\r\n").map(|i| i.saturating_add(4)).unwrap_or(text.len());
     s.title = title_of(&text[body_at..]);
     Some(s)
 }
 
 fn realm_of(header: &str) -> Option<String> {
     let lower = header.to_ascii_lowercase();
-    let i = lower.find("realm=")? + 6;
+    let i = lower.find("realm=")?.saturating_add(6);
     let rest = header[i..].trim_start_matches('"');
     let end = rest.find('"').unwrap_or(rest.len());
     let r = clean(&rest[..end]);
@@ -149,8 +149,8 @@ fn realm_of(header: &str) -> Option<String> {
 pub fn title_of(html: &str) -> Option<String> {
     let lower = html.to_ascii_lowercase();
     let open = lower.find("<title")?;
-    let start = open + lower[open..].find('>')? + 1;
-    let end = start + lower[start..].find("</title")?;
+    let start = open.saturating_add(lower[open..].find('>')?).saturating_add(1);
+    let end = start.saturating_add(lower[start..].find("</title")?);
     let t = clean(&decode_entities(&html[start..end]));
     (!t.is_empty()).then_some(t)
 }
@@ -181,7 +181,7 @@ fn decode_entities(s: &str) -> String {
         match ch {
             Some(c) => {
                 out.push(c);
-                rest = &tail[semi + 1..];
+                rest = &tail[semi.saturating_add(1)..];
             }
             None => {
                 out.push('&');
@@ -209,9 +209,10 @@ pub fn parse_banner(buf: &[u8]) -> Option<(&'static str, String)> {
         return None;
     }
     // MySQL：4 位元組封包頭 + 協定版本 10 + 以 NUL 結尾的版本字串。/ MySQL: 4-byte header, protocol 10, NUL-terminated version.
-    if buf.len() > 6 && buf[4] == 10 {
-        if let Some(end) = buf[5..].iter().position(|b| *b == 0) {
-            let v = String::from_utf8_lossy(&buf[5..5 + end]).to_string();
+    if buf.len() > 6 && buf.get(4) == Some(&10) {
+        let version = buf.get(5..).unwrap_or_default();
+        if let Some(end) = version.iter().position(|b| *b == 0) {
+            let v = String::from_utf8_lossy(version.get(..end).unwrap_or_default()).to_string();
             if !v.is_empty() && v.chars().all(|c| c.is_ascii_graphic()) {
                 let name = if v.to_ascii_lowercase().contains("mariadb") { "MariaDB" } else { "MySQL" };
                 return Some(("mysql", format!("{name} {}", v.trim_end_matches("-log"))));

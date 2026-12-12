@@ -1865,7 +1865,7 @@ async fn tunnel_token_no_scan(pool: &SqlitePool) -> anyhow::Result<()> {
         if kept.len() == scope.split_whitespace().count() {
             continue;
         }
-        changed += sqlx::query("UPDATE telepy_api_token SET scope = ? WHERE id = ?").bind(kept.join(" ")).bind(id).execute(&mut *tx).await?.rows_affected();
+        changed = changed.saturating_add(sqlx::query("UPDATE telepy_api_token SET scope = ? WHERE id = ?").bind(kept.join(" ")).bind(id).execute(&mut *tx).await?.rows_affected());
     }
     sqlx::query("INSERT INTO telepy_data_migration (name, applied_at) VALUES (?, ?)").bind(TUNNEL_TOKEN_NO_SCAN).bind(crate::util::now_db()).execute(&mut *tx).await?;
     tx.commit().await?;
@@ -1924,7 +1924,7 @@ async fn roles_and_groups(pool: &SqlitePool) -> anyhow::Result<()> {
             .await?
             .into_iter()
             .collect();
-    let (mut converted, mut copied, mut dropped) = (0, 0, 0);
+    let (mut converted, mut copied, mut dropped) = (0i32, 0i32, 0i32);
     let mut unsynced: Vec<String> = Vec::new();
     for (id, name, description, shareable) in shared {
         if !shareable {
@@ -1932,7 +1932,7 @@ async fn roles_and_groups(pool: &SqlitePool) -> anyhow::Result<()> {
             // Closed to sharing: its shares never counted (the reconcile skipped them), so deleting them changes nothing.
             sqlx::query("DELETE FROM telepy_group_share_username WHERE group_share_id IN (SELECT id FROM telepy_group_share WHERE group_id = ?)").bind(id).execute(&mut *tx).await?;
             sqlx::query("DELETE FROM telepy_group_share WHERE group_id = ?").bind(id).execute(&mut *tx).await?;
-            dropped += 1;
+            dropped = dropped.saturating_add(1);
             continue;
         }
         // 只有功能規則才讓它是角色：沒有功能規則的成員資格什麼功能都不決定，所以就地轉成群組不會改到任何人的功能，
@@ -1980,10 +1980,10 @@ async fn roles_and_groups(pool: &SqlitePool) -> anyhow::Result<()> {
             if scim {
                 unsynced.push(label.clone());
             }
-            copied += 1;
+            copied = copied.saturating_add(1);
         } else {
             sqlx::query("UPDATE telepy_user_group SET purpose = 'group', display_name = ?, name = ? WHERE id = ?").bind(&label).bind(&placeholder).bind(id).execute(&mut *tx).await?;
-            converted += 1;
+            converted = converted.saturating_add(1);
         }
     }
     sqlx::query("UPDATE telepy_user_group SET purpose = 'group' WHERE owner_id IS NOT NULL").execute(&mut *tx).await?;
@@ -2108,8 +2108,8 @@ async fn fake_cli_clients(pool: &SqlitePool) -> anyhow::Result<()> {
         }
         let new_name: String = format!("Unverified app ({})", name.trim()).chars().take(crate::oauth::MAX_CLIENT_NAME_LEN).collect();
         sqlx::query("UPDATE telepy_oauth_client SET client_name = ? WHERE client_id = ?").bind(&new_name).bind(&id).execute(&mut *tx).await?;
-        revoked += sqlx::query("UPDATE telepy_oauth_grant SET revoked_at = ? WHERE client_id = ? AND revoked_at IS NULL").bind(&now).bind(&id).execute(&mut *tx).await?.rows_affected();
-        renamed += 1;
+        revoked = revoked.saturating_add(sqlx::query("UPDATE telepy_oauth_grant SET revoked_at = ? WHERE client_id = ? AND revoked_at IS NULL").bind(&now).bind(&id).execute(&mut *tx).await?.rows_affected());
+        renamed = renamed.saturating_add(1);
         tracing::warn!(client_id = %id, name = %name, redirect_uris = ?uris, "data migration: an OAuth client used the telepy CLI's name with a callback that is not local; renamed and its grants revoked");
     }
     sqlx::query("INSERT INTO telepy_data_migration (name, applied_at) VALUES (?, ?)").bind(FAKE_CLI_CLIENTS).bind(&now).execute(&mut *tx).await?;

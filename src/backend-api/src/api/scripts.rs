@@ -277,7 +277,7 @@ async fn config_many(
         } else if every_account {
             allowed.iter().collect()
         } else {
-            vec![allowed.iter().find(|u| Some(u.id) == t.default_username_id).unwrap_or(&allowed[0])]
+            allowed.iter().find(|u| Some(u.id) == t.default_username_id).or(allowed.first()).into_iter().collect()
         };
         if listed.is_empty() {
             part.text.push_str(CLIENT_STEM);

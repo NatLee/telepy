@@ -6,6 +6,7 @@
 //! and changes the accounts and groups it created. Not in the OpenAPI document (that is for people and API tokens;
 //! a SCIM token opens nothing else).
 
+use crate::util::JsonAt;
 use std::collections::{BTreeSet, HashMap};
 
 use axum::body::Bytes;
@@ -101,13 +102,13 @@ fn user_json(base: &str, r: &ScimUserRow) -> Value {
         },
     });
     if let Some(x) = &r.external_id {
-        v["externalId"] = json!(x);
+        v.put("externalId", json!(x));
     }
     if let Some(x) = &r.display_name {
-        v["displayName"] = json!(x);
+        v.put("displayName", json!(x));
     }
     if !r.email.is_empty() {
-        v["emails"] = json!([{ "value": r.email, "type": "work", "primary": true }]);
+        v.put("emails", json!([{ "value": r.email, "type": "work", "primary": true }]));
     }
     v
 }
@@ -313,10 +314,10 @@ fn group_json(base: &str, g: &ScimGroupRow, members: Option<&[(i64, String)]>) -
         },
     });
     if let Some(x) = &g.external_id {
-        v["externalId"] = json!(x);
+        v.put("externalId", json!(x));
     }
     if let Some(m) = members {
-        v["members"] = json!(m.iter().map(|(id, name)| json!({ "value": id.to_string(), "display": name, "$ref": format!("{base}/Users/{id}") })).collect::<Vec<_>>());
+        v.put("members", json!(m.iter().map(|(id, name)| json!({ "value": id.to_string(), "display": name, "$ref": format!("{base}/Users/{id}") })).collect::<Vec<_>>()));
     }
     v
 }

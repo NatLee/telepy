@@ -17,6 +17,7 @@ pub mod carrier;
 pub mod names;
 pub mod plan;
 
+use crate::util::TimeMath;
 use crate::util::Locked;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -488,7 +489,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     run.step("install", "done", run.report.new_name.clone()).await;
 
     // 3. 新服務連上來當備援。/ The new service connects as the standby.
-    let deadline = tokio::time::Instant::now() + Duration::from_millis(STANDBY_WAIT_MS.load(Ordering::Relaxed));
+    let deadline = tokio::time::Instant::now().plus(Duration::from_millis(STANDBY_WAIT_MS.load(Ordering::Relaxed)));
     while state.gateway.standby_conn(port).is_none() && tokio::time::Instant::now() < deadline {
         if !state.gateway.conn_alive(old_conn) {
             break;
@@ -842,7 +843,7 @@ pub async fn carrier_if_due(state: &AppState, tunnel: &Tunnel) {
     if !on || busy(tunnel) || !online(state, tunnel) {
         return;
     }
-    let since = crate::util::db_time(chrono::Utc::now() - chrono::Duration::hours(CARRIER_EVERY_HOURS));
+    let since = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::hours(CARRIER_EVERY_HOURS)));
     if db::device_install::carrier_due(&state.db, tunnel.id, &since).await.unwrap_or(false) {
         if let Err(e) = carrier_check(state, tunnel, None).await {
             tracing::debug!(tunnel = tunnel.id, error = ?e, "carrier check skipped");

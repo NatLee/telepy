@@ -9,6 +9,7 @@
 //! In-browser RustDesk endpoints. A typed password never reaches the backend; a saved one (`credential_id`) is unsealed
 //! here and returned to the browser, because unlike guacd the backend cannot answer RustDesk's challenge itself.
 
+use crate::util::JsonAt;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
@@ -72,7 +73,7 @@ async fn start(State(state): State<AppState>, AuthUser(user): AuthUser, CurrentS
         None => (None, None),
     };
     let max = settings.desktop_max_sessions;
-    if max > 0 && (state.desktop.count() + state.rustdesk.count()) as i64 >= max {
+    if max > 0 && state.desktop.count().saturating_add(state.rustdesk.count()) as i64 >= max {
         return Err(super::desktop::coded(StatusCode::SERVICE_UNAVAILABLE, "desktop_busy", "All remote desktop slots are in use. Please wait for someone to disconnect and try again."));
     }
     let prepared = desktop::prepare(&state, tunnel.reverse_port, &hop_username, &target).await.map_err(|e| super::desktop::coded(StatusCode::BAD_GATEWAY, e.code(), e.to_string()))?;
@@ -103,7 +104,7 @@ async fn start(State(state): State<AppState>, AuthUser(user): AuthUser, CurrentS
         "file_transfer": settings.desktop_file_transfer,
     });
     if let Some(p) = password {
-        out["password"] = json!(p);
+        out.put("password", json!(p));
     }
     Ok(Json(out))
 }

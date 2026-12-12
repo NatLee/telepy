@@ -58,7 +58,7 @@ impl Network {
         if self.prefix == 0 {
             0
         } else {
-            u32::MAX << (32 - u32::from(self.prefix))
+            u32::MAX << 32u32.saturating_sub(u32::from(self.prefix))
         }
     }
     pub fn network(&self) -> Ipv4Addr {
@@ -68,7 +68,7 @@ impl Network {
         format!("{}/{}", self.network(), self.prefix)
     }
     pub fn size(&self) -> u64 {
-        1u64 << (32 - u32::from(self.prefix))
+        1u64 << 32u32.saturating_sub(u32::from(self.prefix))
     }
     pub fn contains(&self, ip: Ipv4Addr) -> bool {
         u32::from(ip) & self.mask() == u32::from(self.addr) & self.mask()
@@ -78,9 +78,9 @@ impl Network {
         let base = u32::from(self.network());
         let size = self.size() as u32;
         if self.prefix >= 31 {
-            return (0..size).map(|i| Ipv4Addr::from(base + i)).collect();
+            return (0..size).map(|i| Ipv4Addr::from(base.saturating_add(i))).collect();
         }
-        (1..size - 1).map(|i| Ipv4Addr::from(base + i)).collect()
+        (1..size.saturating_sub(1)).map(|i| Ipv4Addr::from(base.saturating_add(i))).collect()
     }
     /// 太大的網段縮成裝置所在的 /24。/ Shrink an oversized network to the /24 around the address.
     pub fn narrowed(&self) -> Network {
@@ -115,7 +115,7 @@ pub fn parse_cidr(raw: &str) -> Result<Network, String> {
     if n.size() > MAX_ADDRESSES as u64 {
         return Err(format!("{raw} is too large; scan at most {MAX_ADDRESSES} addresses (a /22)"));
     }
-    let last = Ipv4Addr::from(u32::from(n.network()) + (n.size() as u32 - 1));
+    let last = Ipv4Addr::from(u32::from(n.network()).saturating_add((n.size() as u32).saturating_sub(1)));
     if !is_scannable(n.network()) || !is_scannable(last) {
         return Err(format!("{raw} is not a private network"));
     }
@@ -149,7 +149,7 @@ fn mask_to_prefix(mask: &str) -> Option<u8> {
     } else {
         u32::from(mask.parse::<Ipv4Addr>().ok()?)
     };
-    (bits.leading_ones() + bits.trailing_zeros() == 32).then_some(bits.leading_ones() as u8)
+    (bits.leading_ones().saturating_add(bits.trailing_zeros()) == 32).then_some(bits.leading_ones() as u8)
 }
 
 /// 裝置的 IPv4 網段：`ip -o -4 addr`、`ifconfig`（BSD / macOS / 舊 Linux）或我們的 PowerShell 輸出
@@ -213,7 +213,7 @@ pub fn parse_neighbours(output: &str) -> Vec<Neighbour> {
         } else if let Some(ip) = line.split_whitespace().next().and_then(|t| t.parse::<Ipv4Addr>().ok()) {
             // `ip neigh`：`IP dev IFACE [lladdr MAC] [router] STATE`
             let tokens: Vec<&str> = line.split_whitespace().collect();
-            let mac = tokens.iter().position(|t| *t == "lladdr").and_then(|i| tokens.get(i + 1)).and_then(|m| normalise_mac(m));
+            let mac = tokens.iter().position(|t| *t == "lladdr").and_then(|i| tokens.get(i.saturating_add(1))).and_then(|m| normalise_mac(m));
             let state = tokens.last().map(|t| t.to_ascii_uppercase()).unwrap_or_default();
             Some((ip, mac.clone(), mac.is_some() && !matches!(state.as_str(), "FAILED" | "INCOMPLETE")))
         } else {

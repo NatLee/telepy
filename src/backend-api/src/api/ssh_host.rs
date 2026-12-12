@@ -4,6 +4,7 @@
 //! resolves to, whether it sits on Cloudflare's proxy (DNS, plus whether this request carried Cloudflare's headers),
 //! and the verdict on both together.
 
+use crate::util::JsonAt;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
@@ -41,12 +42,12 @@ async fn ssh_host_check(State(state): State<AppState>, AuthUser(me): AuthUser, h
     let via_cf = via_cloudflare(&headers);
     let web_proxied = web.cloudflare() || via_cf;
     let mut ssh_json = ssh.json();
-    ssh_json["port"] = json!(state.config.reverse_server_ssh_port);
-    ssh_json["source"] = json!(if set.is_some() { source.as_str() } else { "web" });
+    ssh_json.put("port", json!(state.config.reverse_server_ssh_port));
+    ssh_json.put("source", json!(if set.is_some() { source.as_str() } else { "web" }));
     let mut web_json = web.json();
-    web_json["from"] = json!(web_from);
-    web_json["via_cloudflare"] = json!(via_cf);
-    web_json["proxied"] = json!(web_proxied);
+    web_json.put("from", json!(web_from));
+    web_json.put("via_cloudflare", json!(via_cf));
+    web_json.put("proxied", json!(web_proxied));
     Ok(Json(json!({
         "ssh": ssh_json,
         "web": web_json,

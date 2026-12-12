@@ -18,7 +18,7 @@ pub const RELAY_RESPONSE: u32 = 19;
 /// 一則訊息 → 帶長度前綴的 TCP 框。/ One message with its frame header.
 pub fn encode_frame(data: &[u8]) -> Vec<u8> {
     let n = data.len();
-    let mut out = Vec::with_capacity(n + 4);
+    let mut out = Vec::with_capacity(n.saturating_add(4));
     if n <= 0x3F {
         out.push((n << 2) as u8);
     } else if n <= 0x3FFF {
@@ -42,30 +42,19 @@ pub enum FrameError {
 /// 緩衝區開頭有沒有一則完整的框：`Ok(Some((payload, consumed)))`；不完整 → `Ok(None)`。
 /// A complete frame at the start of the buffer, if any.
 pub fn decode_frame(buf: &[u8]) -> Result<Option<(&[u8], usize)>, FrameError> {
-    if buf.is_empty() {
-        return Ok(None);
-    }
-    let head_len = ((buf[0] & 0x3) + 1) as usize;
-    if buf.len() < head_len {
-        return Ok(None);
-    }
-    let mut n = (buf[0] >> 2) as usize;
-    if head_len >= 2 {
-        n |= (buf[1] as usize) << 6;
-    }
-    if head_len >= 3 {
-        n |= (buf[2] as usize) << 14;
-    }
-    if head_len >= 4 {
-        n |= (buf[3] as usize) << 22;
+    let Some(&first) = buf.first() else { return Ok(None) };
+    let head_len = usize::from(first & 0x3).saturating_add(1);
+    let Some(head) = buf.get(..head_len) else { return Ok(None) };
+    // 長度：第一個位元組的高 6 位元，接著每個位元組再 8 位元（little-endian）。/ The length: the first byte's high 6 bits, then 8 more per byte (little-endian).
+    let mut n = usize::from(first >> 2);
+    for (i, byte) in head.iter().enumerate().skip(1) {
+        n |= usize::from(*byte) << i.saturating_mul(8).saturating_sub(2);
     }
     if n > MAX_FRAME {
         return Err(FrameError::TooLong(n));
     }
-    if buf.len() < head_len + n {
-        return Ok(None);
-    }
-    Ok(Some((&buf[head_len..head_len + n], head_len + n)))
+    let end = head_len.saturating_add(n);
+    Ok(buf.get(head_len..end).map(|payload| (payload, end)))
 }
 
 fn varint(mut n: u64, out: &mut Vec<u8>) {
@@ -82,13 +71,13 @@ fn varint(mut n: u64, out: &mut Vec<u8>) {
 
 fn read_varint(buf: &[u8]) -> Option<(u64, usize)> {
     let mut n: u64 = 0;
-    let mut shift = 0;
+    let mut shift: i32 = 0;
     for (i, b) in buf.iter().enumerate().take(10) {
         n |= ((b & 0x7F) as u64) << shift;
         if b & 0x80 == 0 {
-            return Some((n, i + 1));
+            return Some((n, i.saturating_add(1)));
         }
-        shift += 7;
+        shift = shift.saturating_add(7);
     }
     None
 }
@@ -127,12 +116,12 @@ fn fields(mut msg: &[u8]) -> Option<Vec<Field<'_>>> {
     let mut out = Vec::new();
     while !msg.is_empty() {
         let (tag, used) = read_varint(msg)?;
-        msg = &msg[used..];
+        msg = msg.get(used..)?;
         let num = (tag >> 3) as u32;
         match tag & 7 {
             0 => {
                 let (value, used) = read_varint(msg)?;
-                msg = &msg[used..];
+                msg = msg.get(used..)?;
                 out.push(Field { num, bytes: &[], value });
             }
             1 => {
@@ -143,7 +132,7 @@ fn fields(mut msg: &[u8]) -> Option<Vec<Field<'_>>> {
                 let (len, used) = read_varint(msg)?;
                 let end = used.checked_add(usize::try_from(len).ok()?)?;
                 let bytes = msg.get(used..end)?;
-                msg = &msg[end..];
+                msg = msg.get(end..)?;
                 out.push(Field { num, bytes, value: 0 });
             }
             5 => {
@@ -407,7 +396,7 @@ impl LoginGuard {
             Some(Err(())) => Err("a malformed login request".into()),
             None if self.logged_in => Ok(()),
             None => {
-                self.before_login += 1;
+                self.before_login = self.before_login.saturating_add(1);
                 if self.before_login > MESSAGES_BEFORE_LOGIN {
                     Err("no login request within the first messages".into())
                 } else {

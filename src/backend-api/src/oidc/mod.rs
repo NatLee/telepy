@@ -306,8 +306,10 @@ pub fn verify_id_token(token: &str, jwks: &JwkSet, issuer: &str, client_id: &str
     }
     let jwk = match &header.kid {
         Some(kid) => jwks.find(kid).ok_or_else(|| TokenError::UnknownKey(kid.clone()))?,
-        None if jwks.keys.len() == 1 => &jwks.keys[0],
-        None => return Err(TokenError::UnknownKey("(none)".into())),
+        None => match jwks.keys.as_slice() {
+            [only] => only,
+            _ => return Err(TokenError::UnknownKey("(none)".into())),
+        },
     };
     let key = DecodingKey::from_jwk(jwk).map_err(|e| TokenError::Invalid(e.to_string()))?;
     let mut v = Validation::new(header.alg);

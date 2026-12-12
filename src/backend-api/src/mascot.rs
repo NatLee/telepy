@@ -215,10 +215,11 @@ pub fn clip_color(name: &str) -> Option<[u8; 3]> {
 /// The stored choice → today's colour name: a name as is, `daily` rotates by the UTC day (same rule as the web's
 /// lib/mascot.ts), anything else = the default.
 pub fn clip_name(choice: &str, unix_day: i64) -> &'static str {
+    let first = CLIP_COLORS.first().map_or("", |(n, _)| *n);
     if choice == DAILY {
-        return CLIP_COLORS[unix_day.rem_euclid(CLIP_COLORS.len() as i64) as usize].0;
+        return CLIP_COLORS.get(unix_day.rem_euclid(CLIP_COLORS.len() as i64) as usize).map_or(first, |(n, _)| *n);
     }
-    CLIP_COLORS.iter().find(|(n, _)| *n == choice).map(|(n, _)| *n).unwrap_or(CLIP_COLORS[0].0)
+    CLIP_COLORS.iter().find(|(n, _)| *n == choice).map_or(first, |(n, _)| *n)
 }
 
 /// 今天是第幾天（UTC，1970-01-01 = 0）。/ Today's day number (UTC, 1970-01-01 = 0).
@@ -237,17 +238,18 @@ fn color_with(c: char, clip: Option<[u8; 3]>) -> Option<[u8; 3]> {
 /// 最接近的 xterm 256 色（6×6×6 色塊或灰階）。/ The nearest xterm-256 colour (colour cube or grey ramp).
 pub fn ansi256([r, g, b]: [u8; 3]) -> u8 {
     const LEVELS: [i32; 6] = [0, 95, 135, 175, 215, 255];
-    let nearest = |v: u8| (0..6).min_by_key(|&i| (LEVELS[i] - v as i32).abs()).unwrap_or(0);
+    let level = |i: usize| LEVELS.get(i).copied().unwrap_or(0);
+    let nearest = |v: u8| (0..6).min_by_key(|&i| level(i).saturating_sub(v as i32).abs()).unwrap_or(0);
     let (ri, gi, bi) = (nearest(r), nearest(g), nearest(b));
-    let cube = [LEVELS[ri], LEVELS[gi], LEVELS[bi]];
-    let avg = (r as i32 + g as i32 + b as i32) / 3;
-    let grey_i = ((avg - 8).max(0) / 10).min(23);
-    let grey = 8 + grey_i * 10;
-    let dist = |c: [i32; 3]| (c[0] - r as i32).pow(2) + (c[1] - g as i32).pow(2) + (c[2] - b as i32).pow(2);
+    let cube = [level(ri), level(gi), level(bi)];
+    let avg = (r as i32).saturating_add(g as i32).saturating_add(b as i32) / 3;
+    let grey_i = (avg.saturating_sub(8).max(0) / 10).min(23);
+    let grey = grey_i.saturating_mul(10).saturating_add(8);
+    let dist = |c: [i32; 3]| c[0].saturating_sub(r as i32).pow(2).saturating_add(c[1].saturating_sub(g as i32).pow(2)).saturating_add(c[2].saturating_sub(b as i32).pow(2));
     if dist([grey, grey, grey]) < dist(cube) {
-        232 + grey_i as u8
+        (grey_i as u8).saturating_add(232)
     } else {
-        16 + 36 * ri as u8 + 6 * gi as u8 + bi as u8
+        (ri as u8).saturating_mul(36).saturating_add(16).saturating_add((gi as u8).saturating_mul(6)).saturating_add(bi as u8)
     }
 }
 
@@ -298,7 +300,7 @@ pub fn cells_with<S: AsRef<str>>(sprite: &[S], paint: Paint, clip: Option<[u8; 3
         .map(|row| {
             (0..w)
                 .map(|x| {
-                    let (top, bottom) = (pixel(row * 2, x), pixel(row * 2 + 1, x));
+                    let (top, bottom) = (pixel(row.saturating_mul(2), x), pixel(row.saturating_mul(2).saturating_add(1), x));
                     if paint == Paint::Mono {
                         return match (ink(top), ink(bottom)) {
                             (true, true) => Some("█".to_string()),

@@ -98,7 +98,7 @@ impl Jwt {
         let now = chrono::Utc::now().timestamp();
         self.encode_claims(&Claims {
             token_type: TokenType::Access.as_str().to_string(),
-            exp: now + lifetime.as_secs() as i64,
+            exp: now.saturating_add(lifetime.as_secs() as i64),
             iat: now,
             jti: crate::util::uuid_hex(),
             user_id,
@@ -132,7 +132,7 @@ impl Jwt {
         let now = chrono::Utc::now().timestamp();
         let claims = McpClaims {
             token_type: MCP_TOKEN_TYPE.to_string(),
-            exp: now + lifetime.as_secs() as i64,
+            exp: now.saturating_add(lifetime.as_secs() as i64),
             iat: now,
             jti: crate::util::uuid_hex(),
             user_id,

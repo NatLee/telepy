@@ -65,7 +65,7 @@ pub fn command_list(cmd: &Command, width: usize) -> String {
         subs.push(("help".to_string(), "This list, or the help of the command you name".to_string()));
     }
     let name_w = subs.iter().map(|(n, _)| table::width(n)).max().unwrap_or(0);
-    let room = width.saturating_sub(2 + name_w + 2).max(16);
+    let room = width.saturating_sub(name_w.saturating_add(2).saturating_add(2)).max(16);
     let grouped: Vec<&str> = GROUPS.iter().flat_map(|(_, names)| names.iter().copied()).collect();
     let other: Vec<&str> = subs.iter().map(|(n, _)| n.as_str()).filter(|n| !grouped.contains(n)).collect();
     let mut out = String::new();
@@ -76,7 +76,7 @@ pub fn command_list(cmd: &Command, width: usize) -> String {
         }
         let _ = writeln!(out, "{}{title}:{}", header.render(), header.render_reset());
         for (name, about) in rows {
-            let pad = " ".repeat(name_w - table::width(name));
+            let pad = " ".repeat(name_w.saturating_sub(table::width(name)));
             for (i, line) in ui::wrap(about, room).iter().enumerate() {
                 if i == 0 {
                     let _ = writeln!(out, "  {}{name}{}{pad}  {line}", literal.render(), literal.render_reset());

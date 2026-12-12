@@ -6,6 +6,8 @@
 //! off; a schedule whose person lost owner / ADMIN or was disabled is deleted (and logged); an offline device or a
 //! running scan means another look in 5 minutes.
 
+use crate::util::TimeMath;
+use crate::util::JsonAt;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -29,7 +31,7 @@ pub async fn run(state: AppState) {
 }
 
 fn later(secs: i64) -> String {
-    db_time(Utc::now() + chrono::Duration::seconds(secs))
+    db_time(Utc::now().plus(chrono::Duration::seconds(secs)))
 }
 
 /// 一輪：把到期的都開始（不等它們掃完）。測試直接呼叫。/ One pass: start every due schedule (without waiting). Tests call it.
@@ -78,13 +80,13 @@ async fn start(state: &AppState, s: db::lan::LanSchedule) {
         Ok(r) => r,
         Err(e) => {
             let body = e.body;
-            let code = body["code"].as_str().unwrap_or_default().to_string();
+            let code = body.at("code").as_str().unwrap_or_default().to_string();
             if matches!(code.as_str(), "device_offline" | "lan_scan_running") {
                 // 晚一點再看，不算一次。/ Look again a bit later; it doesn't count as a run.
                 let _ = db::lan::postpone_schedule(&state.db, s.tunnel_id, &later(RETRY_SECS)).await;
             } else {
                 let at = now_db();
-                let msg = body["error"].as_str().unwrap_or("could not start").to_string();
+                let msg = body.at("error").as_str().unwrap_or("could not start").to_string();
                 let _ = db::lan::schedule_ran(&state.db, s.tunnel_id, &at, &later(s.every_secs), Some(&msg)).await;
             }
             return;

@@ -1,6 +1,7 @@
 //! `/api/site/settings`（site_settings app）：`{"values": {...}, "meta": {...}}`。
 //! meta 的 label/description 直接取自 Django model 的 verbose_name/help_text（前端以字典優先、meta 退回）。
 
+use crate::util::JsonAt;
 use axum::http::HeaderMap;
 use axum::extract::State;
 use axum::Json;
@@ -206,11 +207,11 @@ fn meta_json() -> Value {
         };
         let mut entry = json!({ "label": f.label, "description": f.description, "type": kind });
         if let Kind::Choice(choices) = f.kind {
-            entry["choices"] = json!(choices);
+            entry.put("choices", json!(choices));
         }
         // 留空時實際用的值（設定頁拿來當提示文字）。/ What a blank value means (the page shows it as the placeholder).
         if let Some(d) = blank_default(f.name) {
-            entry["default"] = json!(d);
+            entry.put("default", json!(d));
         }
         m.insert(f.name.into(), entry);
     }

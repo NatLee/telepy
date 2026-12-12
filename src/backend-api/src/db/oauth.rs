@@ -2,6 +2,7 @@
 //! OAuth clients (dynamic registration) and grants (one row per consent; the refresh token is stored hashed
 //! and rotated on every use).
 
+use crate::util::TimeMath;
 use sqlx::FromRow;
 
 use super::Db;
@@ -186,7 +187,7 @@ pub async fn grant_rotate_refresh(db: &Db, id: i64, old_hash: &str, new_hash: &s
     if n == 1 {
         // 記下被換掉的那一把（重複使用偵測），順手清掉早就過期的。/ Remember the token just rotated away; drop long-dead ones.
         sqlx::query("INSERT OR REPLACE INTO telepy_oauth_refresh_used (token_hash, grant_id, rotated_at) VALUES (?, ?, ?)").bind(old_hash).bind(id).bind(now_db()).execute(&db.write).await?;
-        let cutoff = crate::util::db_time(chrono::Utc::now() - chrono::Duration::from_std(crate::oauth::REFRESH_TOKEN_TTL).unwrap_or_default());
+        let cutoff = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::from_std(crate::oauth::REFRESH_TOKEN_TTL).unwrap_or_default()));
         sqlx::query("DELETE FROM telepy_oauth_refresh_used WHERE rotated_at < ?").bind(cutoff).execute(&db.write).await?;
     }
     Ok(n == 1)
@@ -270,20 +271,20 @@ pub async fn grant_set_tunnels(db: &Db, id: i64, tunnel_ids: &[i64]) -> sqlx::Re
 /// Housekeeping: never-used clients, long-dead grants, grants of deleted users.
 pub async fn cleanup(db: &Db) -> sqlx::Result<u64> {
     let now = chrono::Utc::now();
-    let unused_before = db_time(now - chrono::Duration::from_std(crate::oauth::UNUSED_CLIENT_TTL).unwrap_or_default());
-    let dead_before = db_time(now - chrono::Duration::from_std(crate::oauth::DEAD_GRANT_TTL).unwrap_or_default());
-    let mut n = 0;
-    n += sqlx::query(&format!("DELETE FROM {G} WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR (refresh_expires_at < ?)"))
+    let unused_before = db_time(now.minus(chrono::Duration::from_std(crate::oauth::UNUSED_CLIENT_TTL).unwrap_or_default()));
+    let dead_before = db_time(now.minus(chrono::Duration::from_std(crate::oauth::DEAD_GRANT_TTL).unwrap_or_default()));
+    let mut n: u64 = 0;
+    n = n.saturating_add(sqlx::query(&format!("DELETE FROM {G} WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR (refresh_expires_at < ?)"))
         .bind(&dead_before)
         .bind(&dead_before)
         .execute(&db.write)
         .await?
-        .rows_affected();
-    n += sqlx::query(&format!("DELETE FROM {G} WHERE user_id NOT IN (SELECT id FROM auth_user)")).execute(&db.write).await?.rows_affected();
-    n += sqlx::query(&format!("DELETE FROM {C} WHERE created_at < ? AND client_id NOT IN (SELECT client_id FROM {G})"))
+        .rows_affected());
+    n = n.saturating_add(sqlx::query(&format!("DELETE FROM {G} WHERE user_id NOT IN (SELECT id FROM auth_user)")).execute(&db.write).await?.rows_affected());
+    n = n.saturating_add(sqlx::query(&format!("DELETE FROM {C} WHERE created_at < ? AND client_id NOT IN (SELECT client_id FROM {G})"))
         .bind(&unused_before)
         .execute(&db.write)
         .await?
-        .rows_affected();
+        .rows_affected());
     Ok(n)
 }

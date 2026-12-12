@@ -32,26 +32,28 @@ pub struct Framer {
 impl Framer {
     /// 吃進一段位元組，回傳這段裡結束了幾個封包。/ Feed bytes; returns how many packets they completed.
     pub fn feed(&mut self, mut data: &[u8]) -> u64 {
-        let mut done = 0;
+        let mut done: u64 = 0;
         while !data.is_empty() {
             if self.remaining > 0 {
                 let n = usize::try_from(self.remaining).unwrap_or(usize::MAX).min(data.len());
-                self.remaining -= n as u64;
-                data = &data[n..];
+                self.remaining = self.remaining.saturating_sub(n as u64);
+                data = data.get(n..).unwrap_or_default();
                 if self.remaining == 0 {
-                    done += 1;
+                    done = done.saturating_add(1);
                 }
                 continue;
             }
-            let n = (4 - self.have).min(data.len());
-            self.header[self.have..self.have + n].copy_from_slice(&data[..n]);
-            self.have += n;
-            data = &data[n..];
+            let n = 4usize.saturating_sub(self.have).min(data.len());
+            if let (Some(slot), Some(bytes)) = (self.header.get_mut(self.have..self.have.saturating_add(n)), data.get(..n)) {
+                slot.copy_from_slice(bytes);
+            }
+            self.have = self.have.saturating_add(n);
+            data = data.get(n..).unwrap_or_default();
             if self.have == 4 {
                 self.have = 0;
                 self.remaining = u64::from(u32::from_be_bytes(self.header));
                 if self.remaining == 0 {
-                    done += 1;
+                    done = done.saturating_add(1);
                 }
             }
         }
@@ -82,7 +84,7 @@ impl Watch {
             if s.sent <= s.received {
                 s.waiting_since = Some(now);
             }
-            s.sent += done;
+            s.sent = s.sent.saturating_add(done);
         }
     }
 
@@ -90,7 +92,7 @@ impl Watch {
     fn on_read(&self, data: &[u8], now: Instant) {
         let mut s = self.0.locked();
         let done = s.inbound.feed(data);
-        s.received += done;
+        s.received = s.received.saturating_add(done);
         s.waiting_since = (s.sent > s.received).then_some(now);
     }
 
@@ -137,7 +139,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for Watched<S> {
         let polled = Pin::new(&mut this.inner).poll_read(cx, buf);
         match &polled {
             Poll::Ready(Ok(())) if had_room && buf.filled().len() == before => this.watch.on_closed(),
-            Poll::Ready(Ok(())) => this.watch.on_read(&buf.filled()[before..], Instant::now()),
+            Poll::Ready(Ok(())) => this.watch.on_read(buf.filled().get(before..).unwrap_or_default(), Instant::now()),
             Poll::Ready(Err(_)) => this.watch.on_closed(),
             Poll::Pending => {}
         }
@@ -150,7 +152,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
         let this = self.get_mut();
         let polled = Pin::new(&mut this.inner).poll_write(cx, buf);
         match &polled {
-            Poll::Ready(Ok(n)) => this.watch.on_write(&buf[..*n], Instant::now()),
+            Poll::Ready(Ok(n)) => this.watch.on_write(buf.get(..*n).unwrap_or_default(), Instant::now()),
             Poll::Ready(Err(_)) => this.watch.on_closed(),
             Poll::Pending => {}
         }

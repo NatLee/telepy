@@ -109,7 +109,7 @@ const SEALED: &[(&str, &str, &str, Option<Aad>)] = &[
 /// Re-seal every value still sealed with the old key under the current one; values already current, or opened by
 /// neither key, are left alone. Returns how many changed. Safe to run again.
 pub async fn reseal_all(db: &Db, vault: &crate::vault::Vault, totp: &crate::mfa::SecretBox) -> sqlx::Result<usize> {
-    let mut n = 0;
+    let mut n: usize = 0;
     for (table, key, col, aad) in SEALED {
         // credential 的 AAD 也要擁有者。/ A credential's AAD also needs its owner.
         let owner = if *table == "telepy_credential" { "user_id" } else { "0" };
@@ -122,7 +122,7 @@ pub async fn reseal_all(db: &Db, vault: &crate::vault::Vault, totp: &crate::mfa:
                 None => totp.reseal(&sealed),
             };
             if let Some(fresh) = fresh {
-                n += sqlx::query(&format!("UPDATE {table} SET {col} = ? WHERE {key} = ? AND {col} = ?")).bind(&fresh).bind(id).bind(&sealed).execute(&db.write).await?.rows_affected() as usize;
+                n = n.saturating_add(sqlx::query(&format!("UPDATE {table} SET {col} = ? WHERE {key} = ? AND {col} = ?")).bind(&fresh).bind(id).bind(&sealed).execute(&db.write).await?.rows_affected() as usize);
             }
         }
     }

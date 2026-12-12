@@ -6,6 +6,7 @@
 //! round trips and no audit-chain walk: in-memory state plus a few indexed counts on the read pool; directory
 //! walks are capped.
 
+use crate::util::TimeMath;
 use std::path::{Path, PathBuf};
 
 use axum::extract::State;
@@ -74,9 +75,11 @@ pub fn fill(rows: &[(i64, i64, i64)], n: usize) -> (Vec<i64>, Vec<i64>) {
         if i < 0 {
             continue;
         }
-        let i = (i as usize).min(n - 1);
-        all[i] += a;
-        flagged[i] += f;
+        let i = (i as usize).min(n.saturating_sub(1));
+        if let (Some(total), Some(marked)) = (all.get_mut(i), flagged.get_mut(i)) {
+            *total = total.saturating_add(a);
+            *marked = marked.saturating_add(f);
+        }
     }
     (all, flagged)
 }
@@ -84,20 +87,20 @@ pub fn fill(rows: &[(i64, i64, i64)], n: usize) -> (Vec<i64>, Vec<i64>) {
 /// 窗口起點：`now` 去掉小數秒再往前 `n` 小時（SQL 的桶號用整數秒算）。
 /// The window start: `now` without sub-seconds, minus `n` hours (the SQL buckets use whole seconds).
 pub fn window_start(now: DateTime<Utc>, n: usize) -> DateTime<Utc> {
-    now.with_nanosecond(0).unwrap_or(now) - Duration::hours(n as i64)
+    now.with_nanosecond(0).unwrap_or(now).minus(Duration::hours(n as i64))
 }
 
 /// 每一桶的起點（RFC 3339，`Z`）。/ Each bucket's start (RFC 3339, `Z`).
 pub fn bucket_starts(start: DateTime<Utc>, n: usize) -> Vec<String> {
-    (0..n).map(|i| (start + Duration::hours(i as i64)).to_rfc3339_opts(SecondsFormat::Secs, true)).collect()
+    (0..n).map(|i| start.plus(Duration::hours(i as i64)).to_rfc3339_opts(SecondsFormat::Secs, true)).collect()
 }
 
 /// 依種類數在線 session（每種都列，沒有就是 0）。/ Count live sessions per kind (every kind listed).
 pub fn sessions_by_kind(kinds: impl IntoIterator<Item = Kind>) -> serde_json::Map<String, Value> {
     let mut counts = [0i64; SESSION_KINDS.len()];
     for k in kinds {
-        if let Some(i) = SESSION_KINDS.iter().position(|s| *s == k) {
-            counts[i] += 1;
+        if let Some(count) = SESSION_KINDS.iter().position(|s| *s == k).and_then(|i| counts.get_mut(i)) {
+            *count = count.saturating_add(1);
         }
     }
     SESSION_KINDS.iter().zip(counts).map(|(k, c)| (k.as_str().to_string(), json!(c))).collect()
@@ -105,14 +108,14 @@ pub fn sessions_by_kind(kinds: impl IntoIterator<Item = Kind>) -> serde_json::Ma
 
 /// 依健康狀態數隧道。/ Count tunnels per health.
 pub fn health_counts(healths: impl IntoIterator<Item = Health>) -> Value {
-    let (mut online, mut degraded, mut offline, mut never, mut total) = (0, 0, 0, 0, 0);
+    let (mut online, mut degraded, mut offline, mut never, mut total) = (0i32, 0i32, 0i32, 0i32, 0i32);
     for h in healths {
-        total += 1;
+        total = total.saturating_add(1);
         match h {
-            Health::Online => online += 1,
-            Health::Degraded => degraded += 1,
-            Health::Offline => offline += 1,
-            Health::Never => never += 1,
+            Health::Online => online = online.saturating_add(1),
+            Health::Degraded => degraded = degraded.saturating_add(1),
+            Health::Offline => offline = offline.saturating_add(1),
+            Health::Never => never = never.saturating_add(1),
         }
     }
     json!({ "total": total, "online": online, "degraded": degraded, "offline": offline, "never": never })
@@ -152,12 +155,12 @@ pub fn dir_size(root: &Path, cap: usize) -> Option<DirSize> {
                 out.truncated = true;
                 return Some(out);
             }
-            out.entries += 1;
+            out.entries = out.entries.saturating_add(1);
             let Ok(m) = entry.metadata() else { continue };
             if m.is_dir() {
                 stack.push(entry.path());
             } else if m.is_file() {
-                out.bytes += m.len();
+                out.bytes = out.bytes.saturating_add(m.len());
             }
         }
     }
@@ -173,7 +176,7 @@ fn file_len(path: &Path) -> u64 {
 fn fs_space(path: &Path) -> Option<(u64, u64)> {
     let s = nix::sys::statvfs::statvfs(path).ok()?;
     let frag = s.fragment_size() as u64;
-    Some((s.blocks_available() as u64 * frag, s.blocks() as u64 * frag))
+    Some(((s.blocks_available() as u64).saturating_mul(frag), (s.blocks() as u64).saturating_mul(frag)))
 }
 
 /// 儲存空間要看的路徑。/ The paths the storage block looks at.
@@ -221,7 +224,7 @@ async fn server_stats(State(state): State<AppState>, AuthUser(me): AuthUser) -> 
     }
     let now = Utc::now();
     let start = window_start(now, HOURS);
-    let (start_db, end_db, since_db) = (crate::util::db_time(start), crate::util::db_time(now), crate::util::db_time(now - Duration::hours(24)));
+    let (start_db, end_db, since_db) = (crate::util::db_time(start), crate::util::db_time(now), crate::util::db_time(now.minus(Duration::hours(24))));
     let start_unix = start.timestamp();
 
     // 隧道健康：與列表的 `health` 同一個分類。/ Tunnel health: the list items' classification.

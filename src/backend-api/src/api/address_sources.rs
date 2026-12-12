@@ -49,7 +49,7 @@ async fn address_sources(State(state): State<AppState>, AuthUser(me): AuthUser) 
         let sc = scope(ip);
         let listed_now = listed.contains(ip);
         if sc == Scope::Public && s.proxy_headers == 0 && !listed_now {
-            other_public += 1;
+            other_public = other_public.saturating_add(1);
             continue;
         }
         peers.push(json!({

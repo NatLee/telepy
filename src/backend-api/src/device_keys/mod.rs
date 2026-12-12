@@ -20,6 +20,7 @@ pub mod remote;
 pub mod ssh_check;
 pub mod view;
 
+use crate::util::TimeMath;
 use crate::util::Locked;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -171,17 +172,17 @@ impl DeviceKeys {
                     tracing::info!(reverse_port, account = username, file = %p, candidates = ?holders, "device keys: several files hold Telepy's key; a login showed which one the server reads");
                     (p, true)
                 }
-                Ok(None) => (holders[0].clone(), false),
+                Ok(None) => (holders.first().cloned().unwrap_or_default(), false),
                 Err(e) => {
                     tracing::warn!(reverse_port, account = username, error = %e, "device keys: could not test which authorized_keys the server reads");
-                    (holders[0].clone(), false)
+                    (holders.first().cloned().unwrap_or_default(), false)
                 }
             },
             // 沒拿鎖：之前登入試出來的那個（就算快取過期）還在候選裡就沿用，否則先用第一個。/ Not locked: an earlier
             // login-tested answer (even if expired) while it is still a holder, else the first holder.
             locate::Choice::Ambiguous(holders) => {
                 let earlier = self.files.locked().get(&key).map(|(p, _)| p.clone()).filter(|p| holders.contains(p));
-                (earlier.unwrap_or_else(|| holders[0].clone()), false)
+                (earlier.or_else(|| holders.first().cloned()).unwrap_or_default(), false)
             }
         };
         if remember {
@@ -229,7 +230,7 @@ pub async fn desired(db: &db::Db, tunnel: &Tunnel) -> sqlx::Result<Desired> {
             let names = permissions::allowed_usernames(db, e.user_id, tunnel).await?.into_iter().map(|u| (u.id, u.username)).collect();
             slot.insert(names);
         }
-        for (id, os_user) in &allowed[&e.user_id] {
+        for (id, os_user) in allowed.get(&e.user_id).into_iter().flatten() {
             if !e.covers(*id, os_user) {
                 continue;
             }
@@ -359,7 +360,7 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
     if !online(state, tunnel.reverse_port) {
         return Ok(SyncOutcome::Offline);
     }
-    let (mut changed, mut errors) = (false, 0);
+    let (mut changed, mut errors) = (false, 0usize);
     // 停用帳號的金鑰被移掉了：每條隧道記一筆（哪些帳號、誰的）。/ Keys of disabled accounts removed: one event per tunnel.
     let disabled = db::users::inactive_ids(&state.db).await?;
     let mut owner_removed: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
@@ -380,10 +381,10 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
                 db::device_keys::sync_set(&state.db, tunnel.id, acct, None).await?;
             }
             Err(e) => {
-                errors += 1;
+                errors = errors.saturating_add(1);
                 let msg = format!("{e:#}");
                 tracing::warn!(tunnel_id = tunnel.id, account = %acct, error = %msg, "device keys: sync failed");
-                state.device_keys.retry_at.locked().insert((tunnel.id, acct.clone()), now + RETRY_AFTER);
+                state.device_keys.retry_at.locked().insert((tunnel.id, acct.clone()), now.plus(RETRY_AFTER));
                 db::device_keys::sync_set(&state.db, tunnel.id, acct, Some(&msg)).await?;
             }
         }

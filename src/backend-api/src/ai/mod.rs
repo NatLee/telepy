@@ -18,6 +18,8 @@
 pub mod browser;
 pub mod shell;
 
+use crate::util::TimeMath;
+use crate::util::JsonAt;
 use crate::util::Locked;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -205,7 +207,7 @@ impl AiSession {
     }
     /// 牆鐘的到期時間（最長壽命）。/ Wall-clock end of the maximum lifetime.
     pub fn expires_at(&self) -> String {
-        db_time(self.created_utc + chrono::Duration::from_std(self.max_lifetime).unwrap_or_default())
+        db_time(self.created_utc.plus(chrono::Duration::from_std(self.max_lifetime).unwrap_or_default()))
     }
     pub fn time_expiry(&self) -> Option<CloseReason> {
         expiry(self.created.elapsed(), self.idle_for(), self.busy(), self.idle_timeout, self.max_lifetime)
@@ -273,7 +275,7 @@ impl AiSessions {
     }
     /// 這個人開著的 SSH session + 瀏覽器。/ Open SSH sessions plus browsers of one user.
     pub fn count_for_user(&self, user_id: i64) -> usize {
-        self.map.iter().filter(|e| e.value().user_id == user_id).count() + self.browsers.count_for_user(user_id)
+        self.map.iter().filter(|e| e.value().user_id == user_id).count().saturating_add(self.browsers.count_for_user(user_id))
     }
     /// 佔一個名額（開好或失敗時歸還）。滿了就回「正在開、還沒開好」的數量：它們也佔名額，訊息要算進去。
     /// Take a slot (given back once the session is open or failed). When full, returns how many are still being
@@ -281,10 +283,11 @@ impl AiSessions {
     pub(crate) fn reserve(&self, user_id: i64, max: usize) -> Result<Reservation<'_>, usize> {
         let mut g = self.opening.locked();
         let pending = g.get(&user_id).copied().unwrap_or(0);
-        if self.count_for_user(user_id) + pending >= max {
+        if self.count_for_user(user_id).saturating_add(pending) >= max {
             return Err(pending);
         }
-        *g.entry(user_id).or_insert(0) += 1;
+        let tally = g.entry(user_id).or_insert(0);
+        *tally = tally.saturating_add(1);
         Ok(Reservation { reg: self, user_id })
     }
 }
@@ -345,7 +348,7 @@ pub async fn open(state: &AppState, p: &McpPrincipal, req: OpenRequest) -> Resul
         Err(opening) => {
             let open: Vec<String> = state.ai.list().iter().filter(|s| s.user_id == p.user.id).map(|s| format!("{} ({})", s.id, s.tunnel_name)).collect();
             let browsers = state.ai.browsers.count_for_user(p.user.id);
-            let head = limit_message("AI session(s)", open.len() + browsers, opening, limits.max_sessions_per_user);
+            let head = limit_message("AI session(s)", open.len().saturating_add(browsers), opening, limits.max_sessions_per_user);
             return Err(if open.is_empty() {
                 format!("{head} Wait for one to finish, or close a browser with browser_close.")
             } else {
@@ -427,20 +430,20 @@ pub async fn close_for_grant(state: &AppState, grant_id: i64, reason: CloseReaso
 
 /// grant 或 API token 撤銷時立即關掉它的所有 session 與瀏覽器。/ Close everything a grant or API token opened.
 pub async fn close_for(state: &AppState, c: crate::auth::mcp::Credential, reason: CloseReason) -> usize {
-    close_where(state, |s| s.credential == c, reason).await + browser::close_where(state, |b| b.credential == c, reason).await
+    close_where(state, |s| s.credential == c, reason).await.saturating_add(browser::close_where(state, |b| b.credential == c, reason).await)
 }
 
 /// 隧道刪除時立即關掉上面的 session 與瀏覽器（不等 reaper）。/ Close every session and browser on a tunnel (on delete).
 pub async fn close_for_tunnel(state: &AppState, tunnel_id: i64, reason: CloseReason) -> usize {
-    close_where(state, |s| s.tunnel_id == tunnel_id, reason).await + browser::close_where(state, |b| b.tunnel_id == tunnel_id, reason).await
+    close_where(state, |s| s.tunnel_id == tunnel_id, reason).await.saturating_add(browser::close_where(state, |b| b.tunnel_id == tunnel_id, reason).await)
 }
 
 async fn close_where(state: &AppState, pick: impl Fn(&AiSession) -> bool, reason: CloseReason) -> usize {
     let ids: Vec<String> = state.ai.list().iter().filter(|s| pick(s)).map(|s| s.id.clone()).collect();
-    let mut n = 0;
+    let mut n: usize = 0;
     for id in ids {
         if close(state, &id, reason).await.is_some() {
-            n += 1;
+            n = n.saturating_add(1);
         }
     }
     n
@@ -498,15 +501,15 @@ pub async fn reap_once(state: &AppState) {
 /// agent sessions and browsers in scope. Returns how many were closed.
 pub async fn recheck(state: &AppState, tunnel_id: Option<i64>, user_id: Option<i64>) -> usize {
     let in_scope = |t: i64, u: i64| tunnel_id.is_none_or(|x| x == t) && user_id.is_none_or(|x| x == u);
-    let mut n = 0;
+    let mut n: usize = 0;
     for s in state.ai.list().into_iter().filter(|s| in_scope(s.tunnel_id, s.user_id)) {
         if let Some(r) = authorization_lost(state, &s).await {
             if close(state, &s.id, r).await.is_some() {
-                n += 1;
+                n = n.saturating_add(1);
             }
         }
     }
-    n + browser::recheck(state, &in_scope).await
+    n.saturating_add(browser::recheck(state, &in_scope).await)
 }
 
 pub async fn run_reaper(state: AppState, interval: Duration) {
@@ -533,7 +536,7 @@ fn notify(state: &AppState, s: &AiSession, action: &str, reason: Option<CloseRea
         "client": s.client_name,
     });
     if let Some(r) = reason {
-        msg["reason"] = json!(r.as_str());
+        msg.put("reason", json!(r.as_str()));
     }
     state.hub.notify_users([s.user_id, s.tunnel_owner_id], &msg);
     let kind = if reason.is_some() { crate::webhooks::Kind::McpSessionClosed } else { crate::webhooks::Kind::McpSessionOpened };
@@ -686,14 +689,14 @@ pub async fn read_on(session: &SftpSession, home: &str, path: &str, offset: u64,
     let mut data = Vec::with_capacity(max_bytes.min(64 * 1024));
     let mut buf = vec![0u8; 32 * 1024];
     while data.len() < max_bytes {
-        let want = (max_bytes - data.len()).min(buf.len());
-        let n = f.read(&mut buf[..want]).await?;
+        let want = max_bytes.saturating_sub(data.len()).min(buf.len());
+        let n = f.read(buf.get_mut(..want).unwrap_or_default()).await?;
         if n == 0 {
             break;
         }
-        data.extend_from_slice(&buf[..n]);
+        data.extend_from_slice(buf.get(..n).unwrap_or_default());
     }
-    let eof = offset + data.len() as u64 >= size;
+    let eof = offset.saturating_add(data.len() as u64) >= size;
     Ok(ReadResult { path, size, offset, data, eof })
 }
 

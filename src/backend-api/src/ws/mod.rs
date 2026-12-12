@@ -13,6 +13,7 @@ pub mod terminal;
 pub mod terminal_watch;
 pub mod tunnel_connection;
 
+use crate::util::TimeMath;
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -108,7 +109,7 @@ pub const CLOSE_ENDED: u16 = 4009;
 pub async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
     let mut end = reason.len().min(120);
     while !reason.is_char_boundary(end) {
-        end -= 1;
+        end = end.saturating_sub(1);
     }
     let frame = Message::Close(Some(CloseFrame { code, reason: Utf8Bytes::from(reason[..end].to_string()) }));
     let _ = tokio::time::timeout(CLOSE_TIMEOUT, socket.send(frame)).await;
@@ -155,7 +156,7 @@ impl Heartbeat {
     }
 
     pub fn with(interval: Duration, timeout: Duration) -> Self {
-        Self { interval, timeout, next_ping: Instant::now() + interval, waiting: None }
+        Self { interval, timeout, next_ping: Instant::now().plus(interval), waiting: None }
     }
 
     /// 取代 `socket.recv()`：收到任何 frame（含 Pong）都算對方還在。cancel-safe，可放進 `select!`。
@@ -163,7 +164,7 @@ impl Heartbeat {
     pub async fn recv(&mut self, socket: &mut WebSocket) -> Option<Result<Message, axum::Error>> {
         loop {
             let deadline = match self.waiting {
-                Some(sent) => self.next_ping.min(sent + self.timeout),
+                Some(sent) => self.next_ping.min(sent.plus(self.timeout)),
                 None => self.next_ping,
             };
             tokio::select! {
@@ -178,7 +179,7 @@ impl Heartbeat {
                 }
                 _ = tokio::time::sleep_until(deadline) => {
                     let now = Instant::now();
-                    if self.waiting.is_some_and(|sent| now >= sent + self.timeout) {
+                    if self.waiting.is_some_and(|sent| now >= sent.plus(self.timeout)) {
                         return None;
                     }
                     if now >= self.next_ping {
@@ -186,7 +187,7 @@ impl Heartbeat {
                             return None;
                         }
                         self.waiting.get_or_insert(now);
-                        self.next_ping = now + self.interval;
+                        self.next_ping = now.plus(self.interval);
                     }
                 }
             }

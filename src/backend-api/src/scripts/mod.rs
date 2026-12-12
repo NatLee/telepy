@@ -315,7 +315,7 @@ pub fn render_script(tunnel_type: &str, ctx: &ScriptContext) -> Result<(String, 
             let (ws_setup, proxy) = bash_ws(ctx.ws, "$HOME/.ssh", &names);
             m.insert("ws_client_setup", ws_setup);
             m.insert("proxy_option", proxy);
-            m.insert("keepalive_setup", keepalive_probe_sh(&m["host_key_options"], &m["proxy_option"], ctx.ssh_host, ctx.reverse_server_ssh_port));
+            m.insert("keepalive_setup", keepalive_probe_sh(m.get("host_key_options").map_or("", String::as_str), m.get("proxy_option").map_or("", String::as_str), ctx.ssh_host, ctx.reverse_server_ssh_port));
             m.insert("keepalive_option", "\"${KEEPALIVE_ARGS[@]}\" \\\n".into());
             let tpl = if tunnel_type.eq_ignore_ascii_case("ssh") { SSH } else { AUTOSSH };
             Ok((safe_substitute(tpl, &m), "bash"))
@@ -375,10 +375,10 @@ pub fn render_script(tunnel_type: &str, ctx: &ScriptContext) -> Result<(String, 
             }
             // keepalive：寫好 unit（引號 heredoc，不能用變數）後依握手的結果改。/ Keepalive: the unit is a quoted heredoc,
             // so the handshake's result is applied to the written file.
-            m.insert("keepalive_setup", keepalive_probe_sh(&m["host_key_options"], "${WS_SH:+-o \"ProxyCommand=$WS_SH\" }", ctx.ssh_host, ctx.reverse_server_ssh_port));
+            m.insert("keepalive_setup", keepalive_probe_sh(m.get("host_key_options").map_or("", String::as_str), "${WS_SH:+-o \"ProxyCommand=$WS_SH\" }", ctx.ssh_host, ctx.reverse_server_ssh_port));
             let fixup = format!(
                 "{}[ \"$TELEPY_COMPAT\" != 1 ] || $SUDO sed -i 's|-o \"ServerAliveInterval 30\" -o \"ServerAliveCountMax 3\"|-o \"ServerAliveInterval 0\" -o \"ServerAliveCountMax 3\" -o \"TCPKeepAlive yes\"|' \"$SERVICE_PATH\"\n",
-                m["unit_fixup"]
+                m.get("unit_fixup").map_or("", String::as_str)
             );
             m.insert("unit_fixup", fixup);
             Ok((safe_substitute(AUTOSSH_SERVICE, &m), "bash"))
@@ -525,10 +525,10 @@ pub fn device_aliases(prefix: &str, tunnel_name: &str, usernames: &[&str], used:
         .map(|u| {
             let base = sanitize_host_alias(&if multi { format!("{prefix}{tunnel_name}-{u}") } else { format!("{prefix}{tunnel_name}") });
             let mut alias = base.clone();
-            let mut n = 2;
+            let mut n: i32 = 2;
             while used.contains(&alias) {
                 alias = format!("{base}-{n}");
-                n += 1;
+                n = n.saturating_add(1);
             }
             used.insert(alias.clone());
             alias

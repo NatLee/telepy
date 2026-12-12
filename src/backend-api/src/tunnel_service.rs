@@ -17,6 +17,7 @@
 //! belong to this tunnel are touched, files go in phase 1, stopping is a detached one-shot script started
 //! last, and the gateway confirms it (the forward drops by itself and does not come back).
 
+use crate::util::TimeMath;
 use std::time::Duration;
 
 use base64::Engine;
@@ -341,7 +342,7 @@ fn listening(state: &AppState, port: i64) -> bool {
 }
 
 async fn wait_for(state: &AppState, port: i64, want_listening: bool, limit: Duration) -> bool {
-    let deadline = tokio::time::Instant::now() + limit;
+    let deadline = tokio::time::Instant::now().plus(limit);
     loop {
         if listening(state, port) == want_listening {
             return true;
@@ -379,7 +380,9 @@ pub async fn finish_observed(state: &AppState, tunnel: &Tunnel, mut prepared: Pr
             Err(e) => vec![Item { kind: "failed".into(), what: "launch".into(), detail: format!("{e:#}") }],
         };
         launched |= items.iter().any(|i| i.kind == "launched");
-        prepared.accounts[idx].items.extend(items);
+        if let Some(account) = prepared.accounts.get_mut(idx) {
+            account.items.extend(items);
+        }
         // 停止腳本已脫離 session 在背景跑，這條連線可以先關。/ The stop script runs detached; close our session.
         drop(conn);
     }
@@ -411,12 +414,14 @@ pub async fn finish_relabel(state: &AppState, tunnel: &Tunnel, mut prepared: Pre
             Err(e) => vec![Item { kind: "failed".into(), what: "launch".into(), detail: format!("{e:#}") }],
         };
         launched |= items.iter().any(|i| i.kind == "launched");
-        prepared.accounts[idx].items.extend(items);
+        if let Some(account) = prepared.accounts.get_mut(idx) {
+            account.items.extend(items);
+        }
         drop(conn);
     }
     let found = prepared.accounts.iter().any(|a| a.items.iter().any(|i| i.kind == "found"));
     let port = u16::try_from(tunnel.reverse_port).unwrap_or(0);
-    let deadline = tokio::time::Instant::now() + DROP_WAIT;
+    let deadline = tokio::time::Instant::now().plus(DROP_WAIT);
     while state.gateway.conn_alive(old_conn) && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -424,7 +429,7 @@ pub async fn finish_relabel(state: &AppState, tunnel: &Tunnel, mut prepared: Pre
     let new_conn = state.gateway.forward_conn(port);
     let mut came_back = false;
     if stopped {
-        let watch = tokio::time::Instant::now() + COMEBACK_WATCH;
+        let watch = tokio::time::Instant::now().plus(COMEBACK_WATCH);
         while tokio::time::Instant::now() < watch {
             if state.gateway.tunnel_conns(tunnel.id).iter().any(|c| Some(*c) != new_conn) {
                 came_back = true;
@@ -450,13 +455,15 @@ pub async fn finish_tidy(state: &AppState, tunnel: &Tunnel, mut prepared: Prepar
             Err(e) => vec![Item { kind: "failed".into(), what: "launch".into(), detail: format!("{e:#}") }],
         };
         launched |= items.iter().any(|i| i.kind == "launched");
-        prepared.accounts[idx].items.extend(items);
+        if let Some(account) = prepared.accounts.get_mut(idx) {
+            account.items.extend(items);
+        }
         drop(conn);
     }
     let found = prepared.accounts.iter().any(|a| a.items.iter().any(|i| i.kind == "found"));
     let port = u16::try_from(tunnel.reverse_port).unwrap_or(0);
     let (mut kept, mut came_back) = (true, false);
-    let watch = tokio::time::Instant::now() + COMEBACK_WATCH;
+    let watch = tokio::time::Instant::now().plus(COMEBACK_WATCH);
     while tokio::time::Instant::now() < watch {
         if !state.gateway.conn_alive(keep_conn) || state.gateway.forward_conn(port) != Some(keep_conn) {
             kept = false;

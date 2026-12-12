@@ -199,7 +199,8 @@ fn account(i: &Inputs, acct: &str) -> AccountView {
     for l in &lines {
         if let Some(k) = &l.key {
             in_file.entry(k.bare.as_str()).or_insert(l);
-            *line_counts.entry(k.bare.as_str()).or_default() += 1;
+            let tally = line_counts.entry(k.bare.as_str()).or_default();
+            *tally = tally.saturating_add(1);
         }
     }
     let count = |bare: &str| line_counts.get(bare).copied().unwrap_or(0);

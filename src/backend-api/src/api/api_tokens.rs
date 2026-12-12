@@ -7,6 +7,8 @@
 //! Personal API token management (web sign-ins only — a token cannot mint tokens). Creating needs `reauth` once the
 //! account has a second factor; the secret is returned once. Revocation is immediate (cache cleared, its sessions closed).
 
+use crate::util::TimeMath;
+use crate::util::JsonAt;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
@@ -61,7 +63,7 @@ pub fn check_expiry(given: &Value, now: chrono::DateTime<chrono::Utc>, max_days:
         None if !allow_never => Err("Pick when the token expires.".into()),
         None => Err("Pick when the token expires, or \"never\" for a token that does not expire.".into()),
         Some(t) if t <= now => Err("Pick a time in the future.".into()),
-        Some(t) if max_days > 0 && t > now + chrono::Duration::days(max_days) + chrono::Duration::days(1) => Err(limit()),
+        Some(t) if max_days > 0 && t > now.plus(chrono::Duration::days(max_days)).plus(chrono::Duration::days(1)) => Err(limit()),
         Some(t) => Ok(Some(t)),
     }
 }
@@ -102,7 +104,7 @@ pub(crate) fn destinations_note(list: Option<&[crate::proxy::destinations::Dest]
 pub(crate) async fn token_json(state: &AppState, t: &ApiToken) -> Value {
     let mut v = token_json_bare(state, t).await;
     let sums = db::api_calls::summaries(&state.db, &[t.id]).await.unwrap_or_default();
-    v["calls"] = summary_json(sums.get(&t.id));
+    v.put("calls", summary_json(sums.get(&t.id)));
     v
 }
 
@@ -152,7 +154,7 @@ async fn list_json(state: &AppState, user_id: i64) -> ApiResult<Value> {
     let mut out = Vec::new();
     for t in &tokens {
         let mut v = token_json_bare(state, t).await;
-        v["calls"] = summary_json(sums.get(&t.id));
+        v.put("calls", summary_json(sums.get(&t.id)));
         out.push(v);
     }
     Ok(Value::Array(out))
@@ -358,7 +360,7 @@ async fn call_stats(State(state): State<AppState>, AuthUser(me): AuthUser, d: De
     let (_, user_id, also_token_ids) = call_scope(&state, &me, &d, q.scope.as_deref(), q.user_id, q.username.as_deref()).await?;
     let days = q.days.unwrap_or(STATS_DEFAULT_DAYS).clamp(1, caps.hourly_days);
     let cred = q.token_id.map(Cred::Token).or(q.grant_id.map(Cred::Grant));
-    let since = db_time(chrono::Utc::now() - chrono::Duration::days(days));
+    let since = db_time(chrono::Utc::now().minus(chrono::Duration::days(days)));
     let filter = StatsFilter { user_id, also_token_ids, cred, since_hour: db::api_calls::hour_of(&since).to_string() };
     let hours = db::api_calls::hourly(&state.db, &filter).await?;
     let routes = db::api_calls::top_routes(&state.db, &filter, STATS_TOP_ROUTES).await?;
@@ -372,12 +374,12 @@ async fn call_stats(State(state): State<AppState>, AuthUser(me): AuthUser, d: De
         }
         _ => Value::Null,
     };
-    let (calls, errors) = hours.iter().fold((0, 0), |a, h| (a.0 + h.1, a.1 + h.2));
+    let (calls, errors) = hours.iter().fold((0i64, 0i64), |a, h| (a.0.saturating_add(h.1), a.1.saturating_add(h.2)));
     Ok(Json(json!({
         "days": days,
         "hours": hours.iter().map(|(hour, calls, errors)| json!({ "hour": format!("{}:00:00Z", hour.replacen(' ', "T", 1)), "calls": calls, "errors": errors })).collect::<Vec<_>>(),
         "totals": { "calls": calls, "errors": errors },
-        "routes": routes.iter().map(|r| json!({ "method": r.method, "route": r.route, "calls": r.calls, "errors": r.errors, "avg_ms": if r.calls > 0 { r.duration_ms / r.calls } else { 0 }, "max_ms": r.max_ms })).collect::<Vec<_>>(),
+        "routes": routes.iter().map(|r| json!({ "method": r.method, "route": r.route, "calls": r.calls, "errors": r.errors, "avg_ms": r.duration_ms.checked_div(r.calls).unwrap_or(0), "max_ms": r.max_ms })).collect::<Vec<_>>(),
         "limits": { "rows_per_credential": caps.per_credential, "rows_total": caps.total, "detail_days": crate::db::retention::IP_RETENTION_DAYS, "hourly_days": caps.hourly_days },
         "detail": detail,
         // 全站明細到上限了嗎（管理員才看得到）：到了的話最舊的明細不分是誰的都在被清，每個憑證自己的上限就不保證了。

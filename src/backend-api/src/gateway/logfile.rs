@@ -49,7 +49,7 @@ impl RotatingLog {
         if self.open.is_none() {
             self.open().await?;
         }
-        if self.open.as_ref().is_some_and(|(_, size)| *size > 0 && *size + line.len() as u64 > self.max) {
+        if self.open.as_ref().is_some_and(|(_, size)| *size > 0 && (*size).saturating_add(line.len() as u64) > self.max) {
             // 先關檔再改名（Windows 上開著的檔不能改名）；改名失敗就繼續寫原檔，不丟記錄。
             // Close before renaming (an open file cannot be renamed on Windows); if the rename fails, keep writing.
             self.open = None;
@@ -63,7 +63,7 @@ impl RotatingLog {
             // tokio 的檔案寫入是交給背景執行緒的：flush 等它真的寫完，輪替改名與讀檔的人才看得到這一行。
             // tokio hands file writes to a background thread: flushing waits for it, so a rotation or a reader sees the line.
             file.flush().await?;
-            *size += line.len() as u64;
+            *size = (*size).saturating_add(line.len() as u64);
         }
         Ok(())
     }

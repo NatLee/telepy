@@ -268,7 +268,7 @@ pub async fn negotiate<C: Stream, S: Stream + 'static>(client: &mut C, mut serve
     let shown = if security.wants_login() {
         // Plain：長度 ×2、帳號、密碼；結果這裡讀（密碼錯才說得出來），再回 guacd 一個成功。
         // Plain: both lengths, username, password; the result is read here so a wrong password can be named.
-        let mut msg = Vec::with_capacity(8 + login.len() + password.len());
+        let mut msg = Vec::with_capacity(login.len().saturating_add(8).saturating_add(password.len()));
         msg.extend_from_slice(&(login.len() as u32).to_be_bytes());
         msg.extend_from_slice(&(password.len() as u32).to_be_bytes());
         msg.extend_from_slice(login.as_bytes());

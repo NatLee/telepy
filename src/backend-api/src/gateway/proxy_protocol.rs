@@ -58,12 +58,20 @@ impl Trusted {
 }
 
 fn prefix_eq(a: &[u8], b: &[u8], bits: u8) -> bool {
-    let full = (bits / 8) as usize;
-    if a[..full] != b[..full] {
+    let full = usize::from(bits / 8);
+    // 位址比前綴短：不算符合。/ An address shorter than the prefix does not match.
+    let (Some(head_a), Some(head_b)) = (a.get(..full), b.get(..full)) else { return false };
+    if head_a != head_b {
         return false;
     }
     let rest = bits % 8;
-    rest == 0 || (a[full] ^ b[full]) & (0xffu8 << (8 - rest)) == 0
+    if rest == 0 {
+        return true;
+    }
+    match (a.get(full), b.get(full)) {
+        (Some(x), Some(y)) => (x ^ y) & (0xffu8 << 8u8.saturating_sub(rest)) == 0,
+        _ => false,
+    }
 }
 
 /// header 的意思。/ What a header says.
@@ -110,17 +118,15 @@ pub fn parse_v2(prefix: &[u8; 16], body: &[u8]) -> Result<Header, String> {
     }
     match prefix[13] {
         // TCP over IPv4：src(4) dst(4) sport(2) dport(2)
-        0x11 if body.len() >= 12 => {
-            let ip = Ipv4Addr::new(body[0], body[1], body[2], body[3]);
-            Ok(Header::Proxied(SocketAddr::new(IpAddr::V4(ip), u16::from_be_bytes([body[8], body[9]]))))
-        }
+        0x11 => match body.get(..12) {
+            Some(&[a, b, c, d, _, _, _, _, port_hi, port_lo, _, _]) => Ok(Header::Proxied(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(a, b, c, d)), u16::from_be_bytes([port_hi, port_lo])))),
+            _ => Err("v2 address block too short".into()),
+        },
         // TCP over IPv6：src(16) dst(16) sport(2) dport(2)
-        0x21 if body.len() >= 36 => {
-            let mut a = [0u8; 16];
-            a.copy_from_slice(&body[..16]);
-            Ok(Header::Proxied(SocketAddr::new(IpAddr::V6(Ipv6Addr::from(a)), u16::from_be_bytes([body[32], body[33]]))))
-        }
-        0x11 | 0x21 => Err("v2 address block too short".into()),
+        0x21 => match (body.first_chunk::<16>(), body.get(32..34), body.len() >= 36) {
+            (Some(source), Some(&[port_hi, port_lo]), true) => Ok(Header::Proxied(SocketAddr::new(IpAddr::V6(Ipv6Addr::from(*source)), u16::from_be_bytes([port_hi, port_lo])))),
+            _ => Err("v2 address block too short".into()),
+        },
         // UNSPEC / UDP / UNIX：沒有可用的 TCP 來源，當作代理自己的連線。/ No TCP source to use.
         _ => Ok(Header::Local),
     }

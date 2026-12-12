@@ -5,6 +5,7 @@
 //! registers, closed when it goes away; rows still open at startup are closed (a restart drops every forward).
 //! The newest [`KEEP_PER_TUNNEL`] rows per tunnel are kept, and they carry IPs, so the 90-day retention applies.
 
+use crate::util::TimeMath;
 use sqlx::FromRow;
 
 use super::Db;
@@ -149,7 +150,7 @@ pub struct Summary {
 
 pub async fn summary(db: &Db, tunnel_id: i64) -> sqlx::Result<Summary> {
     let now = chrono::Utc::now();
-    let since = crate::util::db_time(now - chrono::Duration::days(7));
+    let since = crate::util::db_time(now.minus(chrono::Duration::days(7)));
     let rows = overlapping(db, tunnel_id, &since).await?;
     let first = first_seen(db, tunnel_id).await?;
     let now = now.timestamp();
@@ -159,8 +160,8 @@ pub async fn summary(db: &Db, tunnel_id: i64) -> sqlx::Result<Summary> {
     let sp = spans(&rows, now);
     Ok(Summary {
         tracked_since: first,
-        h24: uptime(&sp, start, now - 86_400, now),
-        d7: uptime(&sp, start, now - 7 * 86_400, now),
+        h24: uptime(&sp, start, now.saturating_sub(86_400), now),
+        d7: uptime(&sp, start, now.saturating_sub(7 * 86_400), now),
         hourly: buckets(&sp, start, now, 24, 3_600),
     })
 }
@@ -192,20 +193,20 @@ pub fn covered(spans: &[(i64, i64)], from: i64, to: i64) -> i64 {
         cur = match cur {
             Some((cs, ce)) if s <= ce => Some((cs, ce.max(e))),
             Some((cs, ce)) => {
-                total += ce - cs;
+                total = total.saturating_add(ce.saturating_sub(cs));
                 Some((s, e))
             }
             None => Some((s, e)),
         };
     }
-    total + cur.map(|(s, e)| e - s).unwrap_or(0)
+    total.saturating_add(cur.map(|(s, e)| e.saturating_sub(s)).unwrap_or(0))
 }
 
 /// 在線率：`[from, to)` 裡 `start` 之後的部分（之前沒有資料，不算離線）。沒有可算的時間就 None。
 /// Uptime over `[from, to)`, counting only from `start` (before it there is no data, not downtime).
 pub fn uptime(spans: &[(i64, i64)], start: i64, from: i64, to: i64) -> Option<f64> {
     let from = from.max(start);
-    (to > from).then(|| covered(spans, from, to) as f64 / (to - from) as f64)
+    (to > from).then(|| covered(spans, from, to) as f64 / to.saturating_sub(from) as f64)
 }
 
 /// `[to - n*size, to)` 切成 n 格，每格的在線率；`start` 之前的格子是 None。
@@ -213,8 +214,8 @@ pub fn uptime(spans: &[(i64, i64)], start: i64, from: i64, to: i64) -> Option<f6
 pub fn buckets(spans: &[(i64, i64)], start: i64, to: i64, n: usize, size: i64) -> Vec<Option<f64>> {
     (0..n as i64)
         .map(|i| {
-            let from = to - (n as i64 - i) * size;
-            uptime(spans, start, from, from + size)
+            let from = to.saturating_sub((n as i64).saturating_sub(i).saturating_mul(size));
+            uptime(spans, start, from, from.saturating_add(size))
         })
         .collect()
 }

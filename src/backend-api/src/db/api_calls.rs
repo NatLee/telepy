@@ -22,6 +22,7 @@
 //! total and longest duration per credential, hour and route. Summaries and charts read the roll-up, so their numbers
 //! stay right after detail rows are trimmed.
 
+use crate::util::TimeMath;
 use std::collections::HashMap;
 
 use sqlx::{FromRow, QueryBuilder, Sqlite};
@@ -142,13 +143,14 @@ pub async fn insert_batch(db: &Db, calls: &[NewCall]) -> sqlx::Result<i64> {
     let mut per_token: HashMap<i64, i64> = HashMap::new();
     for c in calls {
         if let Some(t) = c.token_id {
-            *per_token.entry(t).or_default() += 1;
+            let tally = per_token.entry(t).or_default();
+            *tally = tally.saturating_add(1);
         }
         let key = (hour_of(&c.at).to_string(), c.user_id, c.token_id.unwrap_or(0), c.grant_id.unwrap_or(0), clip(&c.method, 10), clip(&c.route, MAX_ROUTE_CHARS));
         let e = hourly.entry(key).or_default();
-        e.0 += 1;
-        e.1 += i64::from(c.status >= 400);
-        e.2 += c.duration_ms;
+        e.0 = e.0.saturating_add(1);
+        e.1 = e.1.saturating_add(i64::from(c.status >= 400));
+        e.2 = e.2.saturating_add(c.duration_ms);
         e.3 = e.3.max(c.duration_ms);
     }
     for ((hour, user, token, grant, method, route), (n, errors, total, max)) in hourly {
@@ -185,10 +187,10 @@ pub async fn insert_batch(db: &Db, calls: &[NewCall]) -> sqlx::Result<i64> {
 /// would delete a quiet credential's rows long before their time. It waits for 5 % over. Returns the rows deleted.
 pub async fn trim(db: &Db, cap: i64) -> sqlx::Result<u64> {
     let count = total_rows(db).await?;
-    if count <= cap + cap / 20 {
+    if count <= cap.saturating_add(cap / 20) {
         return Ok(0);
     }
-    Ok(sqlx::query(&format!("DELETE FROM {T} WHERE id IN (SELECT id FROM {T} ORDER BY id LIMIT ?)")).bind(count - cap).execute(&db.write).await?.rows_affected())
+    Ok(sqlx::query(&format!("DELETE FROM {T} WHERE id IN (SELECT id FROM {T} ORDER BY id LIMIT ?)")).bind(count.saturating_sub(cap)).execute(&db.write).await?.rows_affected())
 }
 
 /// 全站現在有幾列明細。/ Detail rows on the whole site right now.
@@ -211,7 +213,7 @@ pub async fn over_cap(db: &Db, cap: i64) -> sqlx::Result<Vec<Cred>> {
 /// go first and only then the oldest of anything, so failures and changes stay longest. It waits for 5 % over the cap,
 /// so not every batch deletes. Returns the rows deleted.
 pub async fn trim_credential(db: &Db, cred: Cred, cap: i64) -> sqlx::Result<u64> {
-    trim_credential_from(db, cred, cap, cap + cap / 20).await
+    trim_credential_from(db, cred, cap, cap.saturating_add(cap / 20)).await
 }
 
 /// 同上，但超過 `over` 列才動手（`over = cap` = 一超過就修剪：每小時的整理用）。/ The same, acting only above `over` rows (`over = cap` trims at once: the hourly sweep).
@@ -221,19 +223,19 @@ pub async fn trim_credential_from(db: &Db, cred: Cred, cap: i64, over: i64) -> s
     if count <= over {
         return Ok(0);
     }
-    let excess = count - cap;
+    let excess = count.saturating_sub(cap);
     let reads = sqlx::query(&format!("DELETE FROM {T} WHERE id IN (SELECT id FROM {T} WHERE {col} = ? AND method = 'GET' AND status < 400 ORDER BY at, id LIMIT ?)"))
         .bind(cred.id())
         .bind(excess)
         .execute(&db.write)
         .await?
         .rows_affected();
-    let left = excess - reads as i64;
+    let left = excess.saturating_sub(reads as i64);
     if left <= 0 {
         return Ok(reads);
     }
     let rest = sqlx::query(&format!("DELETE FROM {T} WHERE id IN (SELECT id FROM {T} WHERE {col} = ? ORDER BY at, id LIMIT ?)")).bind(cred.id()).bind(left).execute(&db.write).await?.rows_affected();
-    Ok(reads + rest)
+    Ok(reads.saturating_add(rest))
 }
 
 /// 一個憑證現在留著幾列明細、最舊的是什麼時候（畫面說明「明細保留到哪裡」用）。
@@ -249,14 +251,14 @@ pub async fn detail_span(db: &Db, cred: Cred) -> sqlx::Result<(i64, Option<Strin
 /// effect: the writer's trim only reaches credentials that are calling). Returns the rows deleted.
 pub async fn purge(db: &Db, before: &str, caps: Caps) -> sqlx::Result<u64> {
     let mut n = sqlx::query(&format!("DELETE FROM {T} WHERE at < ?")).bind(before).execute(&db.write).await?.rows_affected();
-    n += sqlx::query(&format!("DELETE FROM {T} WHERE user_id NOT IN (SELECT id FROM auth_user)")).execute(&db.write).await?.rows_affected();
-    let oldest_hour = db_time(chrono::Utc::now() - chrono::Duration::days(caps.hourly_days));
-    n += sqlx::query(&format!("DELETE FROM {H} WHERE hour < ?")).bind(hour_of(&oldest_hour)).execute(&db.write).await?.rows_affected();
-    n += sqlx::query(&format!("DELETE FROM {H} WHERE user_id NOT IN (SELECT id FROM auth_user)")).execute(&db.write).await?.rows_affected();
+    n = n.saturating_add(sqlx::query(&format!("DELETE FROM {T} WHERE user_id NOT IN (SELECT id FROM auth_user)")).execute(&db.write).await?.rows_affected());
+    let oldest_hour = db_time(chrono::Utc::now().minus(chrono::Duration::days(caps.hourly_days)));
+    n = n.saturating_add(sqlx::query(&format!("DELETE FROM {H} WHERE hour < ?")).bind(hour_of(&oldest_hour)).execute(&db.write).await?.rows_affected());
+    n = n.saturating_add(sqlx::query(&format!("DELETE FROM {H} WHERE user_id NOT IN (SELECT id FROM auth_user)")).execute(&db.write).await?.rows_affected());
     for cred in over_cap(db, caps.per_credential).await? {
-        n += trim_credential_from(db, cred, caps.per_credential, caps.per_credential).await?;
+        n = n.saturating_add(trim_credential_from(db, cred, caps.per_credential, caps.per_credential).await?);
     }
-    n += trim(db, caps.total).await?;
+    n = n.saturating_add(trim(db, caps.total).await?);
     Ok(n)
 }
 
@@ -403,8 +405,8 @@ async fn summaries_by(db: &Db, column: &'static str, ids: &[i64]) -> sqlx::Resul
     // 數量讀每小時彙總（明細有上限，數不準）；以小時為單位，所以「24 小時」是 24 到 25 小時。
     // Counts come from the hourly roll-up (detail rows are capped); by the hour, so "24 h" spans 24 to 25 hours.
     let now = chrono::Utc::now();
-    let day = hour_of(&db_time(now - chrono::Duration::days(1))).to_string();
-    let week = hour_of(&db_time(now - chrono::Duration::days(7))).to_string();
+    let day = hour_of(&db_time(now.minus(chrono::Duration::days(1)))).to_string();
+    let week = hour_of(&db_time(now.minus(chrono::Duration::days(7)))).to_string();
     let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!("SELECT {column}, COALESCE(SUM(CASE WHEN hour >= "));
     q.push_bind(day).push(format!(" THEN calls ELSE 0 END), 0), COALESCE(SUM(calls), 0), COALESCE(SUM(errors), 0) FROM {H} WHERE hour >= ")).push_bind(week).push(format!(" AND {column} IN ("));
     let mut sep = q.separated(", ");

@@ -45,7 +45,7 @@ async fn ssh_greeting(lease: &Lease, ip: &str, port: u16) -> Option<String> {
             if n == 0 {
                 break;
             }
-            buf.extend_from_slice(&chunk[..n]);
+            buf.extend_from_slice(chunk.get(..n).unwrap_or_default());
         }
         Some(())
     };
@@ -67,7 +67,7 @@ async fn read_message(s: &mut ChannelStream<Msg>) -> Option<Vec<u8>> {
         if n == 0 {
             return None;
         }
-        buf.extend_from_slice(&chunk[..n]);
+        buf.extend_from_slice(chunk.get(..n).unwrap_or_default());
     }
 }
 

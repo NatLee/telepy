@@ -107,7 +107,7 @@ impl FileAudit {
             FileOp::RemoveFile { id, path } => {
                 self.track(*id);
                 let d = self.deletions.entry(*id).or_default();
-                d.files_asked += 1;
+                d.files_asked = d.files_asked.saturating_add(1);
                 d.last_file = path.clone();
             }
             FileOp::RemoveDir { id, path, .. } => {
@@ -145,17 +145,17 @@ impl FileAudit {
             self.forget(id);
             return Vec::new();
         }
-        let answered = d.files_done + d.files_failed;
+        let answered = d.files_done.saturating_add(d.files_failed);
         if answered < d.files_asked {
             match error {
-                None => d.files_done += 1,
+                None => d.files_done = d.files_done.saturating_add(1),
                 Some(e) => {
-                    d.files_failed += 1;
+                    d.files_failed = d.files_failed.saturating_add(1);
                     d.first_error.get_or_insert(e);
                 }
             }
             // 單一檔案（沒有資料夾那步要等）：回答了就寫。/ A single file: written once answered.
-            if d.folder.is_none() && !d.dir_asked && d.files_done + d.files_failed == d.files_asked {
+            if d.folder.is_none() && !d.dir_asked && d.files_done.saturating_add(d.files_failed) == d.files_asked {
                 let d = self.deletions.remove(&id).unwrap_or_default();
                 self.forget(id);
                 return vec![delete_event(&d, None, true)];
@@ -221,7 +221,7 @@ fn delete_event(d: &Deletion, dir_error: Option<&str>, answered: bool) -> AuditE
                     msg.push_str(&format!(" (first error: {})", clip(e)));
                 }
             }
-            let unanswered = d.files_asked.saturating_sub(d.files_done + d.files_failed);
+            let unanswered = d.files_asked.saturating_sub(d.files_done.saturating_add(d.files_failed));
             if unanswered > 0 {
                 msg.push_str(&format!("; {} unanswered", plural(unanswered, "file", "files")));
             }

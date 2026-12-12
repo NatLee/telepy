@@ -186,7 +186,11 @@ where
 
 /// zip 的檔名：一個 = 它的名字，好幾個 = 所在資料夾的名字。/ The zip's name: the item's, or the folder's for several.
 fn zip_name(paths: &[String]) -> String {
-    let name = if paths.len() == 1 { sftp::basename(&paths[0]) } else { sftp::basename(&ops::parent(&paths[0])) };
+    let name = match paths {
+        [only] => sftp::basename(only),
+        [first, ..] => sftp::basename(&ops::parent(first)),
+        [] => String::new(),
+    };
     let name = if name.is_empty() || name == "/" || name.ends_with(':') { "files".to_string() } else { name };
     format!("{name}.zip")
 }
@@ -233,7 +237,7 @@ async fn download_link(State(state): State<AppState>, AuthUser(user): AuthUser, 
         }
     }
     let zip = file_size.is_none();
-    let name = if zip { zip_name(&paths) } else { sftp::basename(&paths[0]) };
+    let name = if zip { zip_name(&paths) } else { paths.first().map(|p| sftp::basename(p)).unwrap_or_default() };
     let token = state.downloads.issue(Link { user_id: user.id, tunnel_id: op.t.id, username: op.username.clone(), paths, zip, name: name.clone() });
     Ok(Json(json!({
         "url": format!("/api/sftp/fetch/{token}"),
@@ -280,7 +284,7 @@ async fn fetch_link(state: &AppState, token: &str) -> Result<Response, (StatusCo
         }
         Ok(zip_response(state, sftp, link.paths, &link.name))
     } else {
-        file_response(sftp, &link.paths[0], &link.name).await.map_err(failed)
+        file_response(sftp, link.paths.first().map_or("", String::as_str), &link.name).await.map_err(failed)
     }
 }
 
@@ -645,11 +649,11 @@ async fn upload_part(
     let mut stream = body.into_data_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| coded(StatusCode::BAD_REQUEST, "interrupted", format!("The upload was cut off: {e}")))?;
-        written += chunk.len() as u64;
+        written = written.saturating_add(chunk.len() as u64);
         if written > ops::MAX_PART {
             return Err(coded(StatusCode::PAYLOAD_TOO_LARGE, "too_large", format!("A part may be at most {} MiB", ops::MAX_PART / 1024 / 1024)));
         }
-        if offset + written > total {
+        if offset.saturating_add(written) > total {
             return Err(coded(StatusCode::BAD_REQUEST, "bad_offset", "More data than the file's size"));
         }
         file.write_all(&chunk).await.map_err(|e| sftp_error(&SftpError::from(e), "write"))?;
@@ -657,12 +661,12 @@ async fn upload_part(
         // On a slow device a part takes a while: keep saying "still writing" so another window doesn't take over.
         if beat.elapsed() >= uploads::HEARTBEAT {
             beat = std::time::Instant::now();
-            let _ = upload_parts::touch(&state.db, row_id, offset + written, &crate::util::now_db()).await;
+            let _ = upload_parts::touch(&state.db, row_id, offset.saturating_add(written), &crate::util::now_db()).await;
         }
     }
     file.shutdown().await.map_err(|e| sftp_error(&SftpError::from(e), "write"))?;
     drop(bulk);
-    let received = offset + written;
+    let received = offset.saturating_add(written);
     upload_parts::touch(&state.db, row_id, received, &crate::util::now_db()).await?;
     if received < total {
         return Ok(Json(json!({ "received": received, "done": false })));
@@ -844,10 +848,10 @@ async fn rename(State(state): State<AppState>, AuthUser(user): AuthUser, headers
     if body.get("paths").is_some() {
         let paths = op.paths(&body)?;
         let dest = op.path(str_field(&body, "destination"))?;
-        let (mut moved, mut failed) = (0, Vec::new());
+        let (mut moved, mut failed) = (0i32, Vec::new());
         for from in &paths {
             match move_one(&op, from, &ops::join(&dest, &sftp::basename(from))).await {
-                Ok(()) => moved += 1,
+                Ok(()) => moved = moved.saturating_add(1),
                 Err(e) => failed.push(failure(from, &e)),
             }
         }
@@ -877,10 +881,10 @@ async fn delete(
         let mut total = ops::Tally::default();
         for p in &paths {
             let t = ops::count_tree(&op.sftp, p).await.map_err(|e| sftp_error(&e, p))?;
-            total.files += t.files;
-            total.dirs += t.dirs;
-            total.links += t.links;
-            total.bytes += t.bytes;
+            total.files = total.files.saturating_add(t.files);
+            total.dirs = total.dirs.saturating_add(t.dirs);
+            total.links = total.links.saturating_add(t.links);
+            total.bytes = total.bytes.saturating_add(t.bytes);
             total.truncated |= t.truncated;
         }
         return Ok(Json(json!({
@@ -892,11 +896,11 @@ async fn delete(
     for p in &paths {
         match ops::remove_tree(&op.sftp, p).await {
             Ok(n) => {
-                removed += n;
+                removed = removed.saturating_add(n);
                 gone.push(p.clone());
             }
             Err((e, n)) => {
-                removed += n;
+                removed = removed.saturating_add(n);
                 failed.push(failure(p, &sftp_error(&e, "delete")));
             }
         }
@@ -918,7 +922,7 @@ async fn chmod(State(state): State<AppState>, AuthUser(user): AuthUser, headers:
     let (mut changed, mut failed) = (0u64, Vec::new());
     for p in &paths {
         match ops::chmod_tree(&op.sftp, p, mode, recursive).await {
-            Ok(n) => changed += n,
+            Ok(n) => changed = changed.saturating_add(n),
             Err(e) => failed.push(failure(p, &sftp_error(&e, "chmod"))),
         }
     }
@@ -971,10 +975,10 @@ async fn copy(State(state): State<AppState>, AuthUser(user): AuthUser, headers: 
     let op = Op::open(&state, &user, id, &username, &headers).await?;
     let paths = op.paths(&body)?;
     let dest = op.path(str_field(&body, "destination"))?;
-    let (mut copied, mut failed, mut method) = (0, Vec::new(), "device");
+    let (mut copied, mut failed, mut method) = (0i32, Vec::new(), "device");
     for from in &paths {
         match copy_one(&state, &op, from, &dest, &mut method).await {
-            Ok(()) => copied += 1,
+            Ok(()) => copied = copied.saturating_add(1),
             Err(e) => failed.push(failure(from, &e)),
         }
     }

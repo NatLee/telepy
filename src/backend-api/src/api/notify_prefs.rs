@@ -87,7 +87,7 @@ async fn mine_json(state: &AppState, user: &User) -> ApiResult<Value> {
     let events: Vec<Value> = np::events()
         .map(|k| {
             let mut m = event_base(k, &site);
-            let locked = m["locked"].as_bool().unwrap_or(false);
+            let locked = m.get("locked").and_then(Value::as_bool).unwrap_or(false);
             let (mut mine, mut eff, mut src) = (Map::new(), Map::new(), Map::new());
             for c in np::channels(k) {
                 let key = (k.name().to_string(), c.as_str().to_string());

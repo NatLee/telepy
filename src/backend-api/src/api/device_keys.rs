@@ -13,6 +13,7 @@
 //!
 //! REST endpoints for per-device key lists, the live authorized_keys audit, removal undo and the keys-page matrix.
 
+use crate::util::TimeMath;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
@@ -251,7 +252,7 @@ async fn build_view(state: &AppState, t: &Tunnel, snap: &Snapshot, accounts: &[S
 
 /// 重讀這些帳號的檔案（最近 `fresh` 內讀過的跳過），失敗的記下原因。/ Re-read accounts not read within `fresh`.
 async fn refresh_snapshots(state: &AppState, t: &Tunnel, accounts: &[String], fresh: Duration) {
-    let cutoff = chrono::Utc::now() - chrono::Duration::from_std(fresh).unwrap_or_default();
+    let cutoff = chrono::Utc::now().minus(chrono::Duration::from_std(fresh).unwrap_or_default());
     let reads = accounts
         .iter()
         .filter(|a| state.device_keys.snapshot(t.reverse_port, a).is_none_or(|s| s.at < cutoff))
@@ -283,8 +284,8 @@ async fn device_json(state: &AppState, user_id: i64, t: &Tunnel, eff: Effective)
     let mut names: HashMap<i64, String> = HashMap::new();
     let mut entry_values = Vec::new();
     let grouped = by_key(&entries);
-    for (_, list) in grouped.iter().filter(|(_, l)| manager || l[0].user_id == user_id) {
-        let e = list[0];
+    for (_, list) in grouped.iter().filter(|(_, l)| manager || l.first().is_some_and(|e| e.user_id == user_id)) {
+        let Some(&e) = list.first() else { continue };
         let direct_entry = list.iter().find(|e| e.is_direct()).copied();
         let parsed = parse_public_key(&e.key);
         if let std::collections::hash_map::Entry::Vacant(slot) = names.entry(e.added_by_id) {
@@ -300,7 +301,7 @@ async fn device_json(state: &AppState, user_id: i64, t: &Tunnel, eff: Effective)
             "mine": e.user_id == user_id,
             // 擁有者的帳號停用了：還在清單上，但已不在（或正在離開）裝置上。/ The owner is disabled: listed, off the device.
             "owner_disabled": !e.owner_active,
-            "added_by": names[&e.added_by_id],
+            "added_by": names.get(&e.added_by_id),
             "created_at": db_to_iso(&e.created_at, tz),
             "accounts": direct_entry.and_then(|d| d.account_ids()),
             "direct": direct_entry.is_some(),
@@ -308,7 +309,7 @@ async fn device_json(state: &AppState, user_id: i64, t: &Tunnel, eff: Effective)
             "targets": parsed.map(|p| snap.targets(&p.bare)).unwrap_or_default(),
         }));
     }
-    let my_via: HashMap<i64, Vec<Value>> = grouped.iter().filter(|(_, l)| l[0].user_id == user_id).map(|(k, l)| (*k, group_sources(l))).collect();
+    let my_via: HashMap<i64, Vec<Value>> = grouped.iter().filter(|(_, l)| l.first().is_some_and(|e| e.user_id == user_id)).map(|(k, l)| (*k, group_sources(l))).collect();
     let owners: HashMap<i64, String> = entries.iter().map(|e| (e.user_id, e.owner_username.clone())).collect();
     let removals: Vec<Value> = if manager {
         let mut out = Vec::new();
@@ -776,10 +777,10 @@ async fn ssh_check(State(state): State<AppState>, AuthUser(me): AuthUser, Path(i
                 (ssh_check::device_state(status.as_deref(), in_file.as_ref().map(|s| s.contains(&p.bare))), error)
             })
             .collect();
-        if let Some(i) = ssh_check::best(&states.iter().map(|(s, _)| *s).collect::<Vec<_>>()) {
-            let (k, p) = candidates[i];
-            device = states[i].0;
-            device_error = states[i].1.clone();
+        let best = ssh_check::best(&states.iter().map(|(s, _)| *s).collect::<Vec<_>>()).and_then(|i| Some((*candidates.get(i)?, states.get(i)?)));
+        if let Some(((k, p), (best_state, best_error))) = best {
+            device = *best_state;
+            device_error = best_error.clone();
             device_key = Some(key_json(k, p));
             let direct = db::device_keys::effective_entries_for_tunnel(&state.db, t.id).await?.into_iter().find(|e| e.is_direct() && e.user_id == me.id && e.user_key_id == k.id);
             entry_accounts = direct.map(|e| e.account_ids());

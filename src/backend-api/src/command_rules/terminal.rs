@@ -4,6 +4,7 @@
 //! what comes before goes out as is, the Enter and the rest wait. Newlines inside a bracketed paste are pasted text,
 //! not Enter; Enter inside a full-screen program (vim, less) is not checked.
 
+use crate::util::TimeMath;
 use std::time::{Duration, Instant};
 
 use super::line::LineTracker;
@@ -72,7 +73,7 @@ impl TerminalGuard {
                 self.tracker.typing();
             }
             send.push(c);
-            i += c.len_utf8();
+            i = i.saturating_add(c.len_utf8());
         }
         self.sent(&send, now);
         Split { send, enter: None }
@@ -87,10 +88,10 @@ impl TerminalGuard {
     /// 什麼時候讀畫面：回顯到了而且安靜了 [`ECHO_QUIET`]，或從現在起最多 [`ECHO_WAIT`]。
     /// When to read the screen: once the echo arrived and stayed quiet for [`ECHO_QUIET`], or [`ECHO_WAIT`] from now at most.
     pub fn read_at(&self, enter_at: Instant) -> Instant {
-        let deadline = enter_at + ECHO_WAIT;
+        let deadline = enter_at.plus(ECHO_WAIT);
         match (self.last_key, self.last_output) {
             // 最後一個鍵之後有輸出：安靜一下就讀。/ Output after the last key: read after a quiet moment.
-            (Some(k), Some(o)) if o >= k => (o + ECHO_QUIET).min(deadline),
+            (Some(k), Some(o)) if o >= k => o.plus(ECHO_QUIET).min(deadline),
             (None, _) => enter_at,
             _ => deadline,
         }

@@ -215,12 +215,12 @@ pub async fn clear_pending(db: &Db, user_id: i64, password: bool, factor: bool) 
 }
 
 async fn clear_pending_on(conn: &mut SqliteConnection, user_id: i64, password: bool, factor: bool) -> sqlx::Result<bool> {
-    let mut changed = 0;
+    let mut changed: u64 = 0;
     if password {
-        changed += sqlx::query(&format!("UPDATE {PENDING} SET must_change_password = 0 WHERE user_id = ? AND must_change_password = 1")).bind(user_id).execute(&mut *conn).await?.rows_affected();
+        changed = changed.saturating_add(sqlx::query(&format!("UPDATE {PENDING} SET must_change_password = 0 WHERE user_id = ? AND must_change_password = 1")).bind(user_id).execute(&mut *conn).await?.rows_affected());
     }
     if factor {
-        changed += sqlx::query(&format!("UPDATE {PENDING} SET reenroll_factor = 0 WHERE user_id = ? AND reenroll_factor = 1")).bind(user_id).execute(&mut *conn).await?.rows_affected();
+        changed = changed.saturating_add(sqlx::query(&format!("UPDATE {PENDING} SET reenroll_factor = 0 WHERE user_id = ? AND reenroll_factor = 1")).bind(user_id).execute(&mut *conn).await?.rows_affected());
     }
     sqlx::query(&format!("DELETE FROM {PENDING} WHERE user_id = ? AND must_change_password = 0 AND reenroll_factor = 0")).bind(user_id).execute(&mut *conn).await?;
     Ok(changed > 0)

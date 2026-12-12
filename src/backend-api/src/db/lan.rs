@@ -179,7 +179,7 @@ pub async fn delete(db: &Db, id: i64) -> sqlx::Result<()> {
 /// exactly `last_seen < scanned_at`.
 pub async fn upsert_scanned(db: &Db, tunnel_id: i64, hosts: &[Found], now: &str) -> sqlx::Result<(usize, usize)> {
     let mut tx = db.write.begin().await?;
-    let (mut inserted, mut updated) = (0, 0);
+    let (mut inserted, mut updated) = (0usize, 0usize);
     for h in hosts {
         let ports = serde_json::to_string(&h.open_ports).unwrap_or_else(|_| "[]".into());
         let services = serde_json::to_string(&h.services).unwrap_or_else(|_| "[]".into());
@@ -205,7 +205,7 @@ pub async fn upsert_scanned(db: &Db, tunnel_id: i64, hosts: &[Found], now: &str)
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
-                updated += 1;
+                updated = updated.saturating_add(1);
             }
             None => {
                 sqlx::query(&format!(
@@ -228,7 +228,7 @@ pub async fn upsert_scanned(db: &Db, tunnel_id: i64, hosts: &[Found], now: &str)
                 .await?;
                 // 裝置自己不算「新主機」。/ The device itself isn't a "new host".
                 if !h.own {
-                    inserted += 1;
+                    inserted = inserted.saturating_add(1);
                 }
             }
         }

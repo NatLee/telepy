@@ -125,12 +125,12 @@ pub fn encode(f: &Frame) -> Vec<u8> {
 }
 
 fn u32_at(b: &[u8], i: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?))
+    Some(u32::from_be_bytes(b.get(i..i.saturating_add(4))?.try_into().ok()?))
 }
 
 fn addr_at(b: &[u8], i: usize) -> Option<SocketAddrV4> {
-    let ip = Ipv4Addr::new(*b.get(i)?, *b.get(i + 1)?, *b.get(i + 2)?, *b.get(i + 3)?);
-    Some(SocketAddrV4::new(ip, u16::from_be_bytes([*b.get(i + 4)?, *b.get(i + 5)?])))
+    let ip = Ipv4Addr::new(*b.get(i)?, *b.get(i.saturating_add(1))?, *b.get(i.saturating_add(2))?, *b.get(i.saturating_add(3))?);
+    Some(SocketAddrV4::new(ip, u16::from_be_bytes([*b.get(i.saturating_add(4))?, *b.get(i.saturating_add(5))?])))
 }
 
 /// 從緩衝區讀一筆 frame：`Ok(None)` = 還不夠；`Err` = 壞掉的資料（連線該斷）。
@@ -144,15 +144,16 @@ pub fn decode(buf: &[u8]) -> Result<Option<(Frame, usize)>, String> {
     if buf.len() < 4 + len {
         return Ok(None);
     }
-    let b = &buf[4..4 + len];
-    let bad = || format!("short frame of kind {}", b[0]);
-    let f = match b[0] {
+    let Some(b) = buf.get(4..4usize.saturating_add(len)) else { return Ok(None) };
+    let Some(&kind) = b.first() else { return Ok(None) };
+    let bad = || format!("short frame of kind {kind}");
+    let f = match kind {
         K_HELLO => Frame::Hello { ping: *b.get(1).ok_or_else(bad)? != 0, version: String::from_utf8_lossy(b.get(2..).unwrap_or_default()).into_owned() },
         K_UDP_OUT | K_UDP_IN => {
             let flow = u32_at(b, 1).ok_or_else(bad)?;
             let a = addr_at(b, 5).ok_or_else(bad)?;
-            let data = b[11..].to_vec();
-            if b[0] == K_UDP_OUT {
+            let data = b.get(11..).unwrap_or_default().to_vec();
+            if kind == K_UDP_OUT {
                 Frame::UdpOut { flow, to: a, data }
             } else {
                 Frame::UdpIn { flow, from: a, data }
@@ -162,7 +163,7 @@ pub fn decode(buf: &[u8]) -> Result<Option<(Frame, usize)>, String> {
         K_PING => {
             let id = u32_at(b, 1).ok_or_else(bad)?;
             let to = addr_at(b, 5).ok_or_else(bad)?;
-            Frame::Ping { id, to: *to.ip(), seq: to.port(), data: b[11..].to_vec() }
+            Frame::Ping { id, to: *to.ip(), seq: to.port(), data: b.get(11..).unwrap_or_default().to_vec() }
         }
         K_PONG => Frame::Pong { id: u32_at(b, 1).ok_or_else(bad)?, status: *b.get(5).ok_or_else(bad)? },
         K_RESOLVE => Frame::Resolve { id: u32_at(b, 1).ok_or_else(bad)?, name: String::from_utf8_lossy(b.get(5..).ok_or_else(bad)?).into_owned() },
@@ -187,21 +188,29 @@ pub fn echo_request(seq: u16, data: &[u8]) -> Vec<u8> {
     m.extend_from_slice(&seq.to_be_bytes());
     m.extend_from_slice(data);
     let c = checksum(&m);
-    m[2..4].copy_from_slice(&c.to_be_bytes());
+    if let Some(slot) = m.get_mut(2..4) {
+        slot.copy_from_slice(&c.to_be_bytes());
+    }
     m
 }
 
 /// 從 ICMP datagram socket 收到的東西裡找 echo reply 的序號（macOS 會連 IP 標頭一起給）。
 /// The echo reply's sequence number in what an ICMP datagram socket returned (macOS includes the IP header).
 pub fn echo_reply_seq(got: &[u8]) -> Option<u16> {
-    let m = if got.first().is_some_and(|b| b >> 4 == 4) { got.get(usize::from(got[0] & 0x0f) * 4..)? } else { got };
-    (m.first() == Some(&0) && m.len() >= 8).then(|| u16::from_be_bytes([m[6], m[7]]))
+    let m = match got.first() {
+        Some(b) if b >> 4 == 4 => got.get(usize::from(b & 0x0f) * 4..)?,
+        _ => got,
+    };
+    match m {
+        [0, _, _, _, _, _, hi, lo, ..] => Some(u16::from_be_bytes([*hi, *lo])),
+        _ => None,
+    }
 }
 
 fn checksum(data: &[u8]) -> u16 {
-    let mut sum: u32 = data.chunks(2).map(|c| u32::from(u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)]))).sum();
+    let mut sum: u32 = data.chunks(2).map(|c| u32::from(u16::from_be_bytes([*c.first().unwrap_or(&0), *c.get(1).unwrap_or(&0)]))).sum();
     while sum >> 16 != 0 {
-        sum = (sum & 0xffff) + (sum >> 16);
+        sum = (sum & 0xffff).saturating_add(sum >> 16);
     }
     !(sum as u16)
 }
@@ -238,7 +247,7 @@ async fn ping_once(to: Ipv4Addr, seq: u16, data: &[u8]) -> u8 {
     let wait = async {
         loop {
             match sock.recv_from(&mut buf).await {
-                Ok((n, _)) if echo_reply_seq(&buf[..n]) == Some(seq) => return PONG_OK,
+                Ok((n, _)) if echo_reply_seq(buf.get(..n).unwrap_or_default()) == Some(seq) => return PONG_OK,
                 Ok(_) => continue,
                 Err(_) => return PONG_FAILED,
             }
@@ -291,7 +300,7 @@ where
         if n == 0 {
             break;
         }
-        buf.extend_from_slice(&chunk[..n]);
+        buf.extend_from_slice(chunk.get(..n).unwrap_or_default());
         loop {
             match decode(&buf) {
                 Ok(Some((f, used))) => {
@@ -326,7 +335,7 @@ async fn handle(f: Frame, tx: &mpsc::Sender<Frame>, flows: &Arc<Mutex<HashMap<u3
                     tokio::spawn(async move {
                         let mut b = vec![0u8; 65536];
                         while let Ok(Ok((n, SocketAddr::V4(from)))) = tokio::time::timeout(UDP_IDLE, s2.recv_from(&mut b)).await {
-                            if tx2.send(Frame::UdpIn { flow, from, data: b[..n].to_vec() }).await.is_err() {
+                            if tx2.send(Frame::UdpIn { flow, from, data: b.get(..n).unwrap_or_default().to_vec() }).await.is_err() {
                                 break;
                             }
                         }
@@ -485,7 +494,7 @@ mod tests {
         let mut chunk = [0u8; 4096];
         while seen.len() < 3 {
             let n = tokio::time::timeout(Duration::from_secs(5), r.read(&mut chunk)).await.unwrap().unwrap();
-            buf.extend_from_slice(&chunk[..n]);
+            buf.extend_from_slice(chunk.get(..n).unwrap_or_default());
             while let Some((f, used)) = decode(&buf).unwrap() {
                 buf.drain(..used);
                 seen.push(f);

@@ -1,5 +1,6 @@
 //! `/api/auth/*`：custom_jwt、custom_auth（Google）、login（register）三個 Django app 的端點。
 
+use crate::util::JsonAt;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
@@ -420,7 +421,7 @@ async fn register(State(state): State<AppState>, meta: ClientMeta, AppJson(body)
     let note: String = json_str(&body, "note").unwrap_or_default().trim().chars().take(NOTE_MAX_CHARS).collect();
     let too_many = |left: std::time::Duration| {
         let mut e = code_error(StatusCode::TOO_MANY_REQUESTS, "too_many_signups", "Too many sign-ups from your address. Try again later.");
-        e.body["retry_after"] = json!(left.as_secs().max(1));
+        e.body.put("retry_after", json!(left.as_secs().max(1)));
         e
     };
     // 「這個名稱有人用了」會告訴陌生人哪些帳號存在，所以問的次數也有上限（比註冊本身寬，打錯幾次名稱不會被擋）。

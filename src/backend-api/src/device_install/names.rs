@@ -9,7 +9,7 @@
 //! device), and it is recorded on the tunnel, so cleanup knows the exact names. A hash was rejected: without the
 //! record nobody can recompute it either, and rotating `SECRET_KEY` would change every name.
 
-use rand::Rng;
+use rand::seq::SliceRandom;
 
 /// 不易看錯的字元（沒有 0 / 1 / l / o）。/ Unambiguous characters (no 0 / 1 / l / o).
 const ALPHABET: &[u8] = b"abcdefghijkmnpqrstuvwxyz23456789";
@@ -17,7 +17,7 @@ pub const ID_LEN: usize = 8;
 
 pub fn new_id() -> String {
     let mut rng = rand::thread_rng();
-    (0..ID_LEN).map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char).collect()
+    (0..ID_LEN).filter_map(|_| ALPHABET.choose(&mut rng)).map(|b| *b as char).collect()
 }
 
 /// 形狀對不對（腳本、路徑裡會用到，只收小寫英數）。/ Shape check: it goes into scripts and paths.

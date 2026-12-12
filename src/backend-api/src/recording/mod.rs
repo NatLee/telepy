@@ -5,6 +5,7 @@
 //! v2 (one JSON event per line). Keystrokes are never recorded, so typed passwords stay out of the file. Each file is
 //! capped at [`MAX_BYTES`] (then marked `truncated`); retention follows `recording_retention_days`.
 
+use crate::util::TimeMath;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -86,7 +87,7 @@ impl Recorder {
             out.write_all(b"\n").await?;
             out.flush().await?;
             let id = db::recordings::create(&state.db, db::recordings::NewRecording { tunnel_id, user_id, username, os_user, lan_host, kind, file: &rel }).await?;
-            anyhow::Ok(Self { id, out, started: Instant::now(), last_flush: Instant::now(), bytes: head.len() as u64 + 1, truncated: false })
+            anyhow::Ok(Self { id, out, started: Instant::now(), last_flush: Instant::now(), bytes: (head.len() as u64).saturating_add(1), truncated: false })
         };
         match result.await {
             Ok(r) => Some(r),
@@ -106,7 +107,7 @@ impl Recorder {
             return;
         }
         let line = event(self.started.elapsed().as_secs_f64(), kind, data);
-        if self.bytes + line.len() as u64 + 1 > MAX_BYTES {
+        if self.bytes.saturating_add(line.len() as u64).saturating_add(1) > MAX_BYTES {
             self.truncated = true;
             return;
         }
@@ -114,7 +115,7 @@ impl Recorder {
             self.truncated = true;
             return;
         }
-        self.bytes += line.len() as u64 + 1;
+        self.bytes = self.bytes.saturating_add((line.len() as u64).saturating_add(1));
         // 每秒寫一次盤，正在錄的也看得到。/ Flush every second so a live recording can be watched too.
         if self.last_flush.elapsed() >= FLUSH_EVERY {
             let _ = self.out.flush().await;
@@ -166,7 +167,7 @@ pub async fn purge_expired(state: &AppState) -> sqlx::Result<usize> {
     if days <= 0 {
         return Ok(0);
     }
-    let cutoff = db_time(chrono::Utc::now() - chrono::Duration::days(days));
+    let cutoff = db_time(chrono::Utc::now().minus(chrono::Duration::days(days)));
     let old = db::recordings::ended_before(&state.db, &cutoff).await?;
     for r in &old {
         remove(state, r).await?;

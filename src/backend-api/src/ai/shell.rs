@@ -11,6 +11,7 @@
 //! `ssh_exec`; a line still waiting stays on the prompt and a later Enter re-reads it. A background task keeps
 //! reading output (screen model + recording) whether or not the agent reads; unread output is capped.
 
+use crate::util::TimeMath;
 use crate::util::Locked;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -135,7 +136,7 @@ pub fn describe_input(input: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\x1b' => out.push_str("\\e"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("^{}", ((c as u8) + 0x40) as char)),
+            c if (c as u32) < 0x20 => out.push_str(&format!("^{}", (c as u8).saturating_add(0x40) as char)),
             '\x7f' => out.push_str("^?"),
             c => out.push(c),
         }
@@ -244,12 +245,12 @@ impl AiShell {
         loop {
             let split = self.state.locked().guard.split(&input, Instant::now());
             self.write(split.send.as_bytes()).await?;
-            sent += split.send.len();
+            sent = sent.saturating_add(split.send.len());
             let Some(rest) = split.enter else { return Ok(SendResult { sent, unsent: 0, hold: Hold::Sent, reminders }) };
             let started = self.state.locked().guard.tracker.started();
             if !started || !command_rules::may_apply(state, self.tunnel_id, requester.user_id).await {
                 self.write(b"\r").await?;
-                sent += 1;
+                sent = sent.saturating_add(1);
                 self.state.locked().guard.reset();
                 input = rest;
                 continue;
@@ -267,7 +268,7 @@ impl AiShell {
             let command = lines.first().cloned().unwrap_or_default();
             let Some(rule) = command_rules::check(state, requester, &lines).await else {
                 self.write(b"\r").await?;
-                sent += 1;
+                sent = sent.saturating_add(1);
                 self.state.locked().guard.reset();
                 input = rest;
                 continue;
@@ -279,13 +280,13 @@ impl AiShell {
                         reminders.push(command_rules::reminder_text(&rule));
                     }
                     self.write(b"\r").await?;
-                    sent += 1;
+                    sent = sent.saturating_add(1);
                     abandon(self);
                     input = rest;
                 }
                 Action::Block => {
                     self.write(b"\x03").await?;
-                    sent += 1;
+                    sent = sent.saturating_add(1);
                     abandon(self);
                     command_rules::record_block(state, requester, &command, &rule).await;
                     return Ok(SendResult { sent, unsent: rest.len(), hold: Hold::Blocked { rule, command }, reminders });
@@ -293,13 +294,13 @@ impl AiShell {
                 Action::Approve => match command_rules::agent_approval(state, requester, &command, &rule).await {
                     Ok(AgentApproval::Approved { .. }) => {
                         self.write(b"\r").await?;
-                        sent += 1;
+                        sent = sent.saturating_add(1);
                         abandon(self);
                         input = rest;
                     }
                     Ok(AgentApproval::Denied { id, message }) => {
                         self.write(b"\x03").await?;
-                        sent += 1;
+                        sent = sent.saturating_add(1);
                         abandon(self);
                         return Ok(SendResult { sent, unsent: rest.len(), hold: Hold::Denied { rule, command, id, message }, reminders });
                     }
@@ -307,7 +308,7 @@ impl AiShell {
                     Ok(AgentApproval::Waiting { id }) => return Ok(SendResult { sent, unsent: rest.len(), hold: Hold::Waiting { rule, command, id }, reminders }),
                     Err(e) => {
                         self.write(b"\x03").await?;
-                        sent += 1;
+                        sent = sent.saturating_add(1);
                         abandon(self);
                         return Ok(SendResult { sent, unsent: rest.len(), hold: Hold::Error { rule, command, message: format!("{e:#}") }, reminders });
                     }
@@ -319,7 +320,7 @@ impl AiShell {
     /// 讀新輸出：沒有就等最多 `wait`；回輸出、畫面與游標。/ Read new output, waiting up to `wait` for some; returns the screen too.
     pub async fn read(&self, wait: Duration, max_bytes: usize) -> ReadResult {
         self.touch();
-        let deadline = tokio::time::Instant::now() + wait;
+        let deadline = tokio::time::Instant::now().plus(wait);
         loop {
             // 先登記再檢查，免得漏掉中間到的通知。/ Register before checking so a notification in between is not missed.
             let notified = self.changed.notified();
@@ -411,9 +412,9 @@ async fn read_loop(shell: Arc<AiShell>, mut rx: ChannelReadHalf, first: Vec<u8>,
             s.guard.output(&data, Instant::now());
             s.buffer.extend_from_slice(&data);
             if s.buffer.len() > BUFFER_CAP {
-                let excess = s.buffer.len() - BUFFER_CAP;
+                let excess = s.buffer.len().saturating_sub(BUFFER_CAP);
                 s.buffer.drain(..excess);
-                s.dropped += excess as u64;
+                s.dropped = s.dropped.saturating_add(excess as u64);
             }
         }
         if shell.recorded {

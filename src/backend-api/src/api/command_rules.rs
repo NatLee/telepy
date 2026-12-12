@@ -8,6 +8,7 @@
 //! rule may name its approvers (`approver_ids`): a personal rule only owners / ADMIN sharees of tunnels its author
 //! manages, a site-wide rule any active account.
 
+use crate::util::JsonAt;
 use std::collections::{HashMap, HashSet};
 
 use axum::extract::{Path, Query, State};
@@ -361,33 +362,33 @@ async fn rules_json(state: &AppState, me: &User, reach: &Reach, rows: &[RuleRow]
         .map(|r| {
             let mut v = rules::rule_json(r);
             let mine = !r.is_site() && r.user_id == Some(me.id);
-            v["mine"] = json!(mine);
-            v["approvers"] = rules::parse_approver_ids(r.approver_ids.as_deref())
+            v.put("mine", json!(mine));
+            v.put("approvers", rules::parse_approver_ids(r.approver_ids.as_deref())
                 .into_iter()
                 .map(|id| json!({ "id": id, "username": names.get(&id).cloned().unwrap_or_else(|| format!("#{id}")) }))
-                .collect();
-            let mut hidden = 0;
+                .collect());
+            let mut hidden: i32 = 0;
             let mut tunnels = Vec::new();
             for id in map.get(&r.id).map(Vec::as_slice).unwrap_or(&[]) {
                 match reach.names.get(id) {
                     Some(name) => {
                         let mut t = json!({ "id": id, "name": name });
                         if mine {
-                            t["applies"] = json!(if r.who == "me" { reach.sees(*id) } else { reach.manage.contains(id) });
+                            t.put("applies", json!(if r.who == "me" { reach.sees(*id) } else { reach.manage.contains(id) }));
                         }
                         tunnels.push(t);
                     }
-                    None => hidden += 1,
+                    None => hidden = hidden.saturating_add(1),
                 }
             }
             tunnels.sort_by(|a, b| a["name"].as_str().unwrap_or("").to_lowercase().cmp(&b["name"].as_str().unwrap_or("").to_lowercase()));
-            v["tunnels"] = json!(tunnels);
-            v["hidden_tunnels"] = json!(hidden);
+            v.put("tunnels", json!(tunnels));
+            v.put("hidden_tunnels", json!(hidden));
             let mine_of = |kind: &str| overrides.iter().find(|(o, _)| o.rule_id == r.id && o.user_id == me.id && o.kind == kind);
-            v["my_override"] = json!({
+            v.put("my_override", json!({
                 "off": mine_of("off").map(|(o, t)| json!({ "all_tunnels": o.all_tunnels, "tunnels": t.iter().filter_map(tunnel_brief).collect::<Vec<_>>() })),
                 "muted": mine_of("mute").is_some(),
-            });
+            }));
             if let Some((tid, managers)) = here {
                 let by: Vec<Value> = overrides
                     .iter()
@@ -395,7 +396,7 @@ async fn rules_json(state: &AppState, me: &User, reach: &Reach, rows: &[RuleRow]
                     .map(|(o, _)| json!({ "id": o.user_id, "username": names.get(&o.user_id).cloned().unwrap_or_else(|| format!("#{}", o.user_id)) }))
                     .collect();
                 // 強制的關不掉：就算有人留著舊的關掉紀錄也不算。/ Enforced rules can't be off, whatever was left behind.
-                v["off_here"] = if r.is_site() && r.mode == "default" { json!(by) } else { json!([]) };
+                v.put("off_here", if r.is_site() && r.mode == "default" { json!(by) } else { json!([]) });
             }
             v
         })
@@ -847,10 +848,10 @@ async fn check(State(state): State<AppState>, AuthUser(me): AuthUser, AppJson(bo
     if let Some(draft) = body.get("rule").filter(|v| v.is_object()) {
         let kind = draft.get("kind").and_then(Value::as_str).and_then(Kind::parse).unwrap_or(Kind::Command);
         let pattern = draft.get("pattern").and_then(Value::as_str).unwrap_or("");
-        out["draft"] = match Matcher::new(kind, pattern) {
+        out.put("draft", match Matcher::new(kind, pattern) {
             Ok(m) => json!({ "matches": m.matches(&command, &matcher::commands(&command)), "error": null }),
             Err(e) => json!({ "matches": false, "error": e }),
-        };
+        });
     }
     Ok(Json(out))
 }
@@ -902,8 +903,8 @@ async fn requests(State(state): State<AppState>, AuthUser(me): AuthUser, Query(q
             // 規則指定了核准人就只有他們；否則 owner / ADMIN。/ The rule's own approvers when it named some, else owner / ADMIN.
             let named = rules::parse_approver_ids(e.approver_ids.as_deref());
             let decides = if named.is_empty() { approves.contains_key(&e.tunnel_id) } else { named.contains(&me.id) };
-            v["can_decide"] = json!(pending && decides);
-            v["can_cancel"] = json!(pending && e.user_id == me.id);
+            v.put("can_decide", json!(pending && decides));
+            v.put("can_cancel", json!(pending && e.user_id == me.id));
             v
         })
         .collect();

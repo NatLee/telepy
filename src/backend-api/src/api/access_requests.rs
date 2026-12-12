@@ -2,6 +2,8 @@
 //! Access requests: a sharee asks for more (accounts and/or a higher permission) for a while; once the owner or an
 //! ADMIN approves, it is a temporary grant that ends on its own.
 
+use crate::util::TimeMath;
+use crate::util::JsonAt;
 use std::collections::{BTreeSet, HashMap};
 
 use axum::extract::{Path, State};
@@ -83,7 +85,7 @@ pub fn human_duration(secs: i64) -> String {
     } else if secs % 3_600 == 0 {
         unit(secs / 3_600, "hour")
     } else {
-        unit((secs + 59) / 60, "minute")
+        unit(secs.saturating_add(59) / 60, "minute")
     }
 }
 
@@ -93,10 +95,10 @@ fn what(accounts: &[String], permission: Option<&str>) -> String {
     if let Some(p) = permission.and_then(Permission::parse) {
         items.push(format!("{} permission", p.display()));
     }
-    match items.len() {
-        0 => String::new(),
-        1 => items.remove(0),
-        n => format!("{} and {}", items[..n - 1].join(", "), items[n - 1]),
+    match items.split_last() {
+        None => String::new(),
+        Some((only, [])) => only.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -171,11 +173,11 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): P
         let ends = db::access_requests::username_ends(&state.db, sharing.id).await?;
         let mut accounts: Vec<(&i64, &String)> = names.iter().collect();
         accounts.sort_by(|a, b| a.1.cmp(b.1));
-        body["accounts"] = json!(accounts
+        body.put("accounts", json!(accounts
             .into_iter()
             .map(|(id, name)| json!({ "id": id, "username": name, "allowed": allowed.contains(id), "until": ends.get(id).map(|e| db_to_iso_utc_z(e)) }))
-            .collect::<Vec<_>>());
-        body["permission_until"] = json!(db::access_requests::raise_of(&state.db, sharing.id).await?.map(|(_, until)| db_to_iso_utc_z(&until)));
+            .collect::<Vec<_>>()));
+        body.put("permission_until", json!(db::access_requests::raise_of(&state.db, sharing.id).await?.map(|(_, until)| db_to_iso_utc_z(&until))));
     }
     Ok(Json(body))
 }
@@ -268,7 +270,7 @@ async fn approve(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid
         db::access_requests::decide(&state.db, r.id, "cancelled", None, None).await?;
         return Err(coded(StatusCode::CONFLICT, "share_gone", "The tunnel is no longer shared with this person."));
     };
-    let until = db_time(Utc::now() + Duration::seconds(duration));
+    let until = db_time(Utc::now().plus(Duration::seconds(duration)));
     if !db::access_requests::decide(&state.db, r.id, "approved", Some(me.id), Some(&until)).await? {
         return Err(coded(StatusCode::CONFLICT, "already_decided", "Someone else decided this request first."));
     }
@@ -360,18 +362,18 @@ async fn cancel(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid)
 pub async fn revert_once(state: &AppState) -> ApiResult<usize> {
     // (tunnel, sharee) → 結束的帳號名與權限。/ What ended, per (tunnel, sharee).
     let mut ended: HashMap<(i64, i64), (Vec<String>, Option<String>)> = HashMap::new();
-    let mut n = 0;
+    let mut n: usize = 0;
     for (sharing_id, tunnel_id, user_id, username_id) in db::access_requests::expired_usernames(&state.db).await? {
         db::access_requests::remove_username(&state.db, sharing_id, username_id).await?;
         let name = db::tunnels::username_by_id(&state.db, username_id).await?.map(|u| u.username).unwrap_or_default();
         ended.entry((tunnel_id, user_id)).or_default().0.push(name);
-        n += 1;
+        n = n.saturating_add(1);
     }
     for (sharing_id, tunnel_id, user_id, _base) in db::access_requests::expired_raises(&state.db).await? {
         let raised = db::sharing::get(&state.db, tunnel_id, user_id).await?.map(|s| s.permission_type);
         db::access_requests::revert_raise(&state.db, sharing_id).await?;
         ended.entry((tunnel_id, user_id)).or_default().1 = raised;
-        n += 1;
+        n = n.saturating_add(1);
     }
     for ((tunnel_id, user_id), (accounts, permission)) in ended {
         let Some(t) = db::tunnels::by_id(&state.db, tunnel_id).await? else { continue };

@@ -8,6 +8,7 @@
 //! `ssh -F` (`telepy ssh / scp / sftp`, never touching `~/.ssh/config`), or installed into `~/.ssh/config` between
 //! the same markers the dialog's command uses (re-running replaces complete blocks; an unterminated one is kept).
 
+use crate::json::JsonAt;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stanza {
     pub alias: String,
@@ -46,7 +47,7 @@ pub fn server_ways(text: &str) -> Vec<ServerWay> {
             if words.first() == Some(&"ssh") {
                 return None;
             }
-            let after = |flag: &str| words.iter().position(|w| *w == flag).and_then(|i| words.get(i + 1)).map(|w| w.replace("%%", "%"));
+            let after = |flag: &str| words.iter().position(|w| *w == flag).and_then(|i| words.get(i.saturating_add(1))).map(|w| w.replace("%%", "%"));
             let tcp = after("--tcp");
             let internal = words.contains(&"_carrier");
             let url = if internal { after("--url") } else { words.iter().rev().find(|w| w.starts_with("ws://") || w.starts_with("wss://")).map(|w| w.replace("%%", "%")) };
@@ -158,7 +159,7 @@ pub fn strip_blocks(existing: &str, aliases: &[String]) -> String {
             } else if bare.starts_with("# >>> telepy ") {
                 // 前一個區塊沒有結尾：原樣保留，這一行重新判斷。/ The previous block never closed: keep it.
                 let text = std::mem::take(buf);
-                let keep = &text[..text.len() - line.len()];
+                let keep = &text[..text.len().saturating_sub(line.len())];
                 out.push_str(keep);
                 buffered = None;
                 if let Some(a) = aliases.iter().find(|a| bare == open_marker(a)) {
@@ -319,7 +320,7 @@ pub fn has_include(config: &str) -> bool {
         if first.eq_ignore_ascii_case("host") || first.eq_ignore_ascii_case("match") {
             return false;
         }
-        if first.eq_ignore_ascii_case("include") && words[1..].iter().any(|w| names_included_file(&w.replace('"', ""))) {
+        if first.eq_ignore_ascii_case("include") && words.iter().skip(1).any(|w| names_included_file(&w.replace('"', ""))) {
             return true;
         }
     }
@@ -530,7 +531,7 @@ pub const LEGACY_SERVER_ALIAS: &str = "telepy-ssh-server";
 
 /// 回應裡伺服器區塊的別名（`server.alias`；舊版伺服器沒給就是共用的那個）。/ The server stanza's alias from a response.
 pub fn server_alias(cfg: &serde_json::Value) -> &str {
-    cfg["server"]["alias"].as_str().filter(|a| !a.is_empty()).unwrap_or(LEGACY_SERVER_ALIAS)
+    cfg.at("server").at("alias").as_str().filter(|a| !a.is_empty()).unwrap_or(LEGACY_SERVER_ALIAS)
 }
 
 /// 裝置那一段的別名（不是伺服器區塊的那個）。/ The device stanza's alias (not the server stanza's).
@@ -562,13 +563,13 @@ pub fn prune_legacy(text: &str, legacy: &str, me: &str) -> String {
     let bare = |l: &str| l.trim_end_matches(['\n', '\r']).to_string();
     let mut block: Option<(usize, usize)> = None;
     let mut i = 0;
-    while i < lines.len() && block.is_none() {
-        if bare(lines[i]) == open_marker(legacy) {
-            let mut j = i + 1;
-            while j < lines.len() {
-                let b = bare(lines[j]);
+    while let (Some(line), None) = (lines.get(i), block) {
+        if bare(line) == open_marker(legacy) {
+            let mut j = i.saturating_add(1);
+            while let Some(inner) = lines.get(j) {
+                let b = bare(inner);
                 if b == close_marker(legacy) {
-                    let mine = lines[i + 1..j].iter().any(|l| {
+                    let mine = lines.get(i.saturating_add(1)..j).unwrap_or_default().iter().any(|l| {
                         let mut w = l.split_whitespace();
                         w.next().is_some_and(|k| k.eq_ignore_ascii_case("HostKeyAlias")) && w.next() == Some(me)
                     });
@@ -580,10 +581,10 @@ pub fn prune_legacy(text: &str, legacy: &str, me: &str) -> String {
                 if b.starts_with("# >>> telepy ") {
                     break;
                 }
-                j += 1;
+                j = j.saturating_add(1);
             }
         }
-        i += 1;
+        i = i.saturating_add(1);
     }
     let Some((start, end)) = block else { return text.to_string() };
     let used = lines.iter().enumerate().filter(|(k, _)| *k < start || *k > end).any(|(_, l)| {
@@ -593,7 +594,7 @@ pub fn prune_legacy(text: &str, legacy: &str, me: &str) -> String {
     if used {
         return text.to_string();
     }
-    lines[..start].concat() + &lines[end + 1..].concat()
+    lines.get(..start).unwrap_or_default().concat() + &lines.get(end.saturating_add(1)..).unwrap_or_default().concat()
 }
 
 #[cfg(test)]
