@@ -7,6 +7,7 @@
 //! [`PresenceGuard::ended`] 就收掉自己。/ Every entry can be ended (the live sessions page): [`Presence::end`]
 //! signals the connection holding the guard, whose loop waits on [`PresenceGuard::ended`].
 
+use crate::util::Locked;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -225,7 +226,7 @@ impl Presence {
         slot.1.send_replace(Some(Ended { by: by.to_string(), why: why.clone() }));
         let entry = slot.0.clone();
         drop(slot);
-        let mut ended = self.ended.lock().unwrap();
+        let mut ended = self.ended.locked();
         let now = Instant::now();
         while ended.front().is_some_and(|e| now.duration_since(e.at) > ENDED_KEEP) || ended.len() >= ENDED_MAX {
             ended.pop_front();
@@ -242,7 +243,7 @@ impl Presence {
     /// 這個人最近（[`ENDED_KEEP`] 內）被結束的 session，新的在前。/ This person's sessions ended within [`ENDED_KEEP`], newest first.
     pub fn recently_ended(&self, user_id: i64) -> Vec<EndedSession> {
         let now = Instant::now();
-        self.ended.lock().unwrap().iter().rev().filter(|e| e.entry.user_id == user_id && now.duration_since(e.at) <= ENDED_KEEP).cloned().collect()
+        self.ended.locked().iter().rev().filter(|e| e.entry.user_id == user_id && now.duration_since(e.at) <= ENDED_KEEP).cloned().collect()
     }
 
     pub fn get(&self, id: u64) -> Option<Entry> {
@@ -257,7 +258,7 @@ impl Presence {
     }
 
     fn mark(&self, tunnel_id: i64) {
-        self.dirty.lock().unwrap().insert(tunnel_id);
+        self.dirty.locked().insert(tunnel_id);
     }
 
     /// 依隧道分組，每組依開始時間排序。/ Entries grouped by tunnel, oldest first.
@@ -279,7 +280,7 @@ impl Presence {
 
     /// 取出並清空「有變動的隧道」。/ Drain the set of tunnels whose presence changed.
     pub fn take_dirty(&self) -> Vec<i64> {
-        self.dirty.lock().unwrap().drain().collect()
+        self.dirty.locked().drain().collect()
     }
 }
 

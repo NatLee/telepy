@@ -47,7 +47,7 @@ pub async fn insert(db: &Db, tunnel_id: i64, public_key: &str, private_key_seale
         .bind(now_db())
         .execute(&db.write)
         .await?;
-    get(db, tunnel_id).await.map(|k| k.expect("row just inserted"))
+    get(db, tunnel_id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 pub async fn set_verified(db: &Db, tunnel_id: i64) -> sqlx::Result<()> {

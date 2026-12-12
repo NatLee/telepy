@@ -4,6 +4,7 @@
 //! One-command device join: a short-lived ticket minted on the web; the device registers itself with it and
 //! the server verifies a real login through the new tunnel. Tickets live in memory, tokens are kept hashed.
 
+use crate::util::Locked;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -125,7 +126,7 @@ impl JoinTickets {
 
     /// 發一張票；回傳 (token 原文, 票)。超過每人上限回 None。/ Mint a ticket; None when the user has too many open.
     pub fn mint(&self, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str) -> Option<(String, Ticket)> {
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.inner.locked();
         Self::sweep(&mut map);
         if map.values().filter(|t| t.user_id == user_id && t.open()).count() >= MAX_OPEN_PER_USER {
             return None;
@@ -151,7 +152,7 @@ impl JoinTickets {
             same_machine_as: None,
             facts: None,
             created_at: now,
-            expires_at: now + chrono::Duration::from_std(TICKET_TTL).unwrap(),
+            expires_at: now + chrono::Duration::from_std(TICKET_TTL).unwrap_or_default(),
             deadline: Instant::now() + TICKET_TTL,
             verifying: false,
         };
@@ -162,7 +163,7 @@ impl JoinTickets {
     /// 裝置要註冊：把票標成使用中並交回（原子；同一張票只能拿一次）。失敗時呼叫 [`Self::release`] 放回去。
     /// Claim a waiting ticket for registration (atomic, once). Put it back with [`Self::release`] on failure.
     pub fn claim(&self, token: &str) -> Result<Ticket, TakeError> {
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.inner.locked();
         Self::sweep(&mut map);
         let t = map.get_mut(&hash_token(token)).ok_or(TakeError::Invalid)?;
         if !t.open() {
@@ -174,7 +175,7 @@ impl JoinTickets {
 
     /// 註冊失敗：票回到等待狀態，裝置可以修正後重試。/ Registration failed: the ticket waits again.
     pub fn release(&self, token_hash: &str) {
-        if let Some(t) = self.inner.lock().unwrap().get_mut(token_hash) {
+        if let Some(t) = self.inner.locked().get_mut(token_hash) {
             if t.phase == Phase::Registered && t.tunnel_id.is_none() {
                 t.phase = Phase::Waiting;
             }
@@ -183,7 +184,7 @@ impl JoinTickets {
 
     /// 註冊成功：記下隧道，期限改成 [`STATUS_TTL`]。/ Registered: remember the tunnel and extend the deadline.
     pub fn registered(&self, token_hash: &str, r: Registration) -> Option<Ticket> {
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.inner.locked();
         let t = map.get_mut(token_hash)?;
         t.phase = Phase::Registered;
         t.tunnel_id = Some(r.tunnel_id);
@@ -196,25 +197,25 @@ impl JoinTickets {
         t.same_machine_as = r.same_machine_as;
         t.facts = r.facts;
         t.deadline = Instant::now() + STATUS_TTL;
-        t.expires_at = Utc::now() + chrono::Duration::from_std(STATUS_TTL).unwrap();
+        t.expires_at = Utc::now() + chrono::Duration::from_std(STATUS_TTL).unwrap_or_default();
         Some(t.clone())
     }
 
     pub fn by_token(&self, token: &str) -> Option<Ticket> {
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.inner.locked();
         Self::sweep(&mut map);
         map.get(&hash_token(token)).cloned()
     }
 
     pub fn by_id(&self, user_id: i64, id: &str) -> Option<Ticket> {
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.inner.locked();
         Self::sweep(&mut map);
         map.values().find(|t| t.id == id && t.user_id == user_id).cloned()
     }
 
     /// 改階段；回傳更新後的票（階段沒變回 None，避免重複通知）。/ Move to a phase; None when unchanged.
     pub fn set_phase(&self, token_hash: &str, phase: Phase, detail: Option<String>) -> Option<Ticket> {
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.inner.locked();
         let t = map.get_mut(token_hash)?;
         if t.phase == phase && t.detail == detail {
             return None;
@@ -226,7 +227,7 @@ impl JoinTickets {
 
     /// 開始驗證（已在驗證中回 false）。/ Start verifying; false when one is already running.
     pub fn begin_verify(&self, token_hash: &str) -> bool {
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.inner.locked();
         match map.get_mut(token_hash) {
             Some(t) if !t.verifying && matches!(t.phase, Phase::Registered | Phase::Connected) => {
                 t.verifying = true;
@@ -237,14 +238,14 @@ impl JoinTickets {
     }
 
     pub fn end_verify(&self, token_hash: &str) {
-        if let Some(t) = self.inner.lock().unwrap().get_mut(token_hash) {
+        if let Some(t) = self.inner.locked().get_mut(token_hash) {
             t.verifying = false;
         }
     }
 
     /// 撤銷還沒用的票。/ Revoke an unused ticket.
     pub fn revoke(&self, user_id: i64, id: &str) -> bool {
-        let mut map = self.inner.lock().unwrap();
+        let mut map = self.inner.locked();
         let before = map.len();
         map.retain(|_, t| !(t.id == id && t.user_id == user_id && t.open()));
         map.len() != before

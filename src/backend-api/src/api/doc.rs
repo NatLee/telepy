@@ -84,7 +84,11 @@ impl Modify for SecurityAddon {
 /// 登入後才看得到的文件路由：規格 JSON、Swagger 殼頁、初始化腳本、靜態資產。
 /// Login-gated documentation routes: spec JSON, Swagger shell, initializer and static assets.
 pub fn router(openapi: &utoipa::openapi::OpenApi) -> Router<AppState> {
-    let spec = Bytes::from(openapi.to_json().expect("OpenAPI document serialises"));
+    // 序列化不了（`tests/openapi.rs` 會先擋下）：文件頁是空的，其他路由照常。/ If it cannot be serialised (`tests/openapi.rs` catches that first), the docs are empty and every other route still works.
+    let spec = Bytes::from(openapi.to_json().unwrap_or_else(|e| {
+        tracing::error!(error = %e, "the OpenAPI document cannot be serialised");
+        "{}".to_string()
+    }));
     Router::new()
         .route(
             OPENAPI_JSON_PATH,

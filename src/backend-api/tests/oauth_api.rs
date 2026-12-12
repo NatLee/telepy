@@ -103,7 +103,7 @@ async fn discovery_documents() {
 
     let mut config = app.state.config.clone();
     config.public_url = Some("https://t.example".into());
-    app.state = telepy_server::state::AppState::new(config, app.state.db.clone());
+    app.state = telepy_server::state::AppState::new(config, app.state.db.clone()).unwrap();
     app.router = telepy_server::app::build(app.state.clone());
     for path in ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"] {
         let r = app.get(path, None).await;

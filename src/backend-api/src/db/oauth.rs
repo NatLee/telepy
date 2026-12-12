@@ -123,7 +123,7 @@ pub async fn client_create(db: &Db, new: NewClient<'_>) -> sqlx::Result<Client> 
     .bind(now_db())
     .execute(&db.write)
     .await?;
-    Ok(client_by_id(db, new.client_id).await?.expect("client just inserted"))
+    client_by_id(db, new.client_id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 pub async fn client_by_id(db: &Db, client_id: &str) -> sqlx::Result<Option<Client>> {
@@ -158,7 +158,7 @@ pub async fn grant_create(db: &Db, new: NewGrant<'_>) -> sqlx::Result<Grant> {
     .execute(&db.write)
     .await?
     .last_insert_rowid();
-    Ok(grant_by_id(db, id).await?.expect("grant just inserted"))
+    grant_by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 pub async fn grant_by_id(db: &Db, id: i64) -> sqlx::Result<Option<Grant>> {

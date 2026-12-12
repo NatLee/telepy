@@ -59,7 +59,7 @@ pub async fn insert(db: &Db, user_id: i64, scheme_id: &str, name: &str, colors: 
         .bind(&now)
         .execute(&db.write)
         .await?;
-    Ok(get(db, user_id, scheme_id).await?.expect("scheme just inserted"))
+    get(db, user_id, scheme_id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 /// None = 不動該欄位。/ None leaves the field alone.

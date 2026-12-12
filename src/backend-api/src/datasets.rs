@@ -16,6 +16,7 @@
 //! them without a restart; the panel reloads right after an update. Lookups stay local; this is the only place that
 //! connects outward.
 
+use crate::util::Locked;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -456,22 +457,22 @@ pub struct Datasets {
 }
 
 impl Datasets {
-    pub fn new(geoip_dir: PathBuf, oui_dir: PathBuf) -> Self {
+    pub fn new(geoip_dir: PathBuf, oui_dir: PathBuf) -> Result<Self> {
         let loaded = (signature(&geoip_dir, &geoip_names()), signature(&oui_dir, &[crate::oui::FILE]));
-        Self {
+        Ok(Self {
             geoip_dir,
             oui_dir,
-            http: client().expect("reqwest client"),
+            http: client()?,
             sources: Mutex::new(Sources::default()),
             status: Mutex::new(Status::default()),
             updating: AtomicBool::new(false),
             loaded: Mutex::new(loaded),
-        }
+        })
     }
 
     /// 測試：下載來源指到假的伺服器。/ Tests: point the downloads at a fake server.
     pub fn set_sources(&self, sources: Sources) {
-        *self.sources.lock().unwrap() = sources;
+        *self.sources.locked() = sources;
     }
 
     /// 開始一次更新；已經有一次在跑 = None。/ Start an update; None while one is running.
@@ -481,7 +482,7 @@ impl Datasets {
 
     /// 自動更新到期了嗎（從沒看過，或上次看超過一天）。/ Whether the automatic check is due.
     pub fn check_due(&self, now: DateTime<Utc>) -> bool {
-        match self.status.lock().unwrap().checked_at {
+        match self.status.locked().checked_at {
             None => true,
             // 上次檢查比 `now` 還晚（剛手動更新過、時鐘往回調）= 還沒到。/ Checked after `now` = not due yet.
             Some(at) => now.signed_duration_since(at).to_std().is_ok_and(|d| d >= CHECK_EVERY),
@@ -489,7 +490,7 @@ impl Datasets {
     }
 
     fn mark_checked(&self, now: DateTime<Utc>) {
-        self.status.lock().unwrap().checked_at = Some(now);
+        self.status.locked().checked_at = Some(now);
     }
 
     pub fn items(&self, geoip: &GeoIp, oui: &Oui, now: DateTime<Utc>) -> Vec<Item> {
@@ -500,7 +501,7 @@ impl Datasets {
     pub fn pick_up_changes(&self, geoip: &GeoIp, oui: &Oui) -> bool {
         let g = signature(&self.geoip_dir, &geoip_names());
         let o = signature(&self.oui_dir, &[crate::oui::FILE]);
-        let mut loaded = self.loaded.lock().unwrap();
+        let mut loaded = self.loaded.locked();
         let mut changed = false;
         if g != loaded.0 {
             geoip.reload(&self.geoip_dir);
@@ -519,7 +520,7 @@ impl Datasets {
 
     /// 更新 `wanted` 這幾項（DB-IP：抓比裝的新的那個月；廠商表：重抓）。/ Update the given items.
     pub async fn update(&self, wanted: &[&'static str], trigger: Trigger, by: Option<(i64, String)>, geoip: &GeoIp, oui: &Oui, now: DateTime<Utc>) -> Run {
-        let sources = self.sources.lock().unwrap().clone();
+        let sources = self.sources.locked().clone();
         let items = self.items(geoip, oui, now);
         let mut run = Run { at: now, trigger, by: by.as_ref().map(|b| b.1.clone()), by_id: by.map(|b| b.0), items: vec![] };
         for id in ITEMS.into_iter().filter(|i| wanted.contains(i)) {
@@ -534,7 +535,7 @@ impl Datasets {
                 let installed = item.filter(|i| i.present).and_then(|i| i.release.clone());
                 fetch_dbip(&self.http, &sources.dbip, &self.geoip_dir, id, now.date_naive(), installed.as_deref()).await
             };
-            let mut status = self.status.lock().unwrap();
+            let mut status = self.status.locked();
             run.items.push(match outcome {
                 Outcome::Updated { from, to } => {
                     status.failures.remove(id);
@@ -550,7 +551,7 @@ impl Datasets {
                 }
             });
         }
-        let mut status = self.status.lock().unwrap();
+        let mut status = self.status.locked();
         status.checked_at = Some(now);
         status.last_run = Some(run.clone());
         run
@@ -558,7 +559,7 @@ impl Datasets {
 
     /// 這個錯誤還沒說過嗎（說過就記下）；成功時清掉。/ Whether this automatic-update error is new (and remember it).
     fn first_time(&self, error: Option<&str>) -> bool {
-        let mut s = self.status.lock().unwrap();
+        let mut s = self.status.locked();
         match error {
             None => {
                 s.notified_error = None;
@@ -576,8 +577,8 @@ impl Datasets {
     pub fn view(&self, geoip: &GeoIp, oui: &Oui) -> Value {
         let now = Utc::now();
         let items = self.items(geoip, oui, now);
-        let s = self.status.lock().unwrap();
-        let sources = self.sources.lock().unwrap().clone();
+        let s = self.status.locked();
+        let sources = self.sources.locked().clone();
         let items: Vec<Value> = items
             .into_iter()
             .map(|i| {

@@ -105,7 +105,7 @@ pub async fn create(db: &Db, new: NewToken<'_>) -> sqlx::Result<ApiToken> {
         .execute(&db.write)
         .await?
         .last_insert_rowid();
-    Ok(by_id(db, id).await?.expect("token just inserted"))
+    by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 pub async fn by_id(db: &Db, id: i64) -> sqlx::Result<Option<ApiToken>> {

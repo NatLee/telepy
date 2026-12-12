@@ -12,6 +12,7 @@ use reqwest::Method;
 use serde_json::Value;
 
 use crate::creds::{self, Kind, Profile, Secret};
+use telepy_carrier::Locked;
 
 /// `telepy-cli/<version>`（版本見 `crate::VERSION`）。/ `telepy-cli/<version>` (see `crate::VERSION`).
 pub fn user_agent() -> String {
@@ -147,12 +148,12 @@ impl Api {
     }
 
     pub fn is_token(&self) -> bool {
-        matches!(*self.auth.lock().unwrap(), Auth::Token(_))
+        matches!(*self.auth.locked(), Auth::Token(_))
     }
 
     /// 現在的 Bearer；OAuth 剩不到一分鐘就先換。/ The bearer now; OAuth renews when under a minute is left.
     fn bearer(&self, force_refresh: bool) -> Result<String> {
-        let mut auth = self.auth.lock().unwrap();
+        let mut auth = self.auth.locked();
         match &mut *auth {
             Auth::Token(t) => Ok(t.clone()),
             Auth::Oauth { secret, client_id } => {
@@ -214,7 +215,7 @@ impl Api {
     /// process at any moment, and a refresh cut short would lose the rotated token). A token due for renewal fails here;
     /// the next ordinary command renews it.
     pub fn get_quick(&self, path: &str, timeout: Duration) -> Result<Value> {
-        let bearer = match &*self.auth.lock().unwrap() {
+        let bearer = match &*self.auth.locked() {
             Auth::Token(t) => t.clone(),
             Auth::Oauth { secret, .. } if secret.expires_at.is_some_and(|e| e - 60 <= now()) => bail!("the sign-in needs renewing"),
             Auth::Oauth { secret, .. } => secret.access.clone(),
@@ -280,6 +281,20 @@ pub fn read(res: Response) -> Result<Value> {
 /// the control characters a terminal would act on (`clean::value`); an error answer loses them whatever `raw` says,
 /// because an error message is always printed.
 pub fn read_as(res: Response, raw: bool) -> Result<Value> {
+    let (status, body) = status_and_body(res, raw);
+    if status >= 400 {
+        return Err(HttpError { status, body }.into());
+    }
+    Ok(body)
+}
+
+/// 已經知道是錯誤的回應（狀態 ≥ 400）→ 它的錯誤。/ An answer already known to be an error (status ≥ 400), as that error.
+pub fn failure(res: Response) -> anyhow::Error {
+    let (status, body) = status_and_body(res, false);
+    HttpError { status, body }.into()
+}
+
+fn status_and_body(res: Response, raw: bool) -> (u16, Value) {
     note_expiry(&res);
     let status = res.status().as_u16();
     let text = res.text().unwrap_or_default();
@@ -287,10 +302,7 @@ pub fn read_as(res: Response, raw: bool) -> Result<Value> {
     if status >= 400 || !raw {
         crate::clean::value(&mut body);
     }
-    if status >= 400 {
-        return Err(HttpError { status, body }.into());
-    }
-    Ok(body)
+    (status, body)
 }
 
 /// OAuth refresh_token（每次都輪替）。/ The OAuth refresh grant (rotated on every use).

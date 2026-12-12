@@ -40,11 +40,11 @@ async fn start(State(state): State<AppState>, AuthUser(user): AuthUser, headers:
             u
         }
         None => {
-            if allowed.is_empty() {
-                return Err(ApiError::forbidden("No authorized target user available"));
-            }
             let default = tunnel.default_username_id.and_then(|d| allowed.iter().find(|a| a.id == d));
-            default.or_else(|| allowed.first()).map(|a| a.username.clone()).unwrap()
+            match default.or_else(|| allowed.first()) {
+                Some(a) => a.username.clone(),
+                None => return Err(ApiError::forbidden("No authorized target user available")),
+            }
         }
     };
     // 一開始要打開的網址（區網主機的網頁）：只收 http / https。/ The page to open first (a LAN host's web page): http / https only.

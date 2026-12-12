@@ -193,7 +193,7 @@ fn marked(existing: &str) -> Vec<(String, Vec<String>)> {
         }
         if let Some((alias, body)) = cur.as_mut() {
             if line == close_marker(alias) {
-                out.push(cur.take().unwrap());
+                out.extend(cur.take());
             } else {
                 body.push(line.to_string());
             }

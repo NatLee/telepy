@@ -233,7 +233,7 @@ pub async fn create(db: &Db, new: NewTunnel<'_>) -> sqlx::Result<Tunnel> {
     .execute(&db.write)
     .await?
     .last_insert_rowid();
-    Ok(by_id(db, id).await?.expect("tunnel just inserted"))
+    by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 pub struct TunnelPatch<'a> {
@@ -263,7 +263,7 @@ pub async fn update(db: &Db, id: i64, p: TunnelPatch<'_>) -> sqlx::Result<Tunnel
     }
     sqlx::query(&format!("UPDATE {T} SET updated_at = ? WHERE id = ?")).bind(now_db()).bind(id).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(by_id(db, id).await?.expect("tunnel exists"))
+    by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 pub async fn set_default_username(db: &Db, id: i64, username_id: Option<i64>) -> sqlx::Result<()> {
@@ -384,7 +384,7 @@ pub async fn username_create(db: &Db, user_id: i64, tunnel_id: i64, username: &s
         .execute(&db.write)
         .await?
         .last_insert_rowid();
-    Ok(username_by_id(db, id).await?.expect("username just inserted"))
+    username_by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 pub async fn username_update(db: &Db, id: i64, username: Option<&str>) -> sqlx::Result<Username> {
@@ -396,7 +396,7 @@ pub async fn username_update(db: &Db, id: i64, username: Option<&str>) -> sqlx::
             .execute(&db.write)
             .await?;
     }
-    Ok(username_by_id(db, id).await?.expect("username exists"))
+    username_by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 /// 刪除 username：連帶清掉 allowed-username 列，並把指向它的 default_username 設 NULL（SET_NULL）。

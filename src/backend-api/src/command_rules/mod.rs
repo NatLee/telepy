@@ -16,6 +16,7 @@ pub mod line;
 pub mod matcher;
 pub mod terminal;
 
+use crate::util::Locked;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -74,7 +75,7 @@ pub struct CommandRules {
 impl CommandRules {
     /// 規則改了：整個快取丟掉（一條規則可以套用很多條隧道）。/ Rules changed: drop the whole cache.
     pub fn invalidate(&self) {
-        self.cache.lock().unwrap().clear();
+        self.cache.locked().clear();
     }
 
     /// 等這筆申請的結果（不在了 = None）。/ Wait on a request's outcome (None when it is not pending here).
@@ -163,7 +164,7 @@ pub fn approver_ids_json(ids: &[i64]) -> Option<String> {
 /// at when evaluating ([`Ctx`]), so sharing changes need no cache flush. A database error means no rules (a guard
 /// rail, not a lock).
 pub async fn rules_for(state: &AppState, tunnel_id: i64) -> Arc<RuleSet> {
-    if let Some(r) = state.commands.cache.lock().unwrap().get(&tunnel_id) {
+    if let Some(r) = state.commands.cache.locked().get(&tunnel_id) {
         return r.clone();
     }
     let load = async {
@@ -190,7 +191,7 @@ pub async fn rules_for(state: &AppState, tunnel_id: i64) -> Arc<RuleSet> {
             return Arc::new(RuleSet::default());
         }
     };
-    state.commands.cache.lock().unwrap().insert(tunnel_id, rules.clone());
+    state.commands.cache.locked().insert(tunnel_id, rules.clone());
     rules
 }
 

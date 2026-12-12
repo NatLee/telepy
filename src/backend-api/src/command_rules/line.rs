@@ -39,7 +39,7 @@ pub struct LineTracker {
 }
 
 fn nz(v: u16, default: u16) -> NonZeroU16 {
-    NonZeroU16::new(v).or(NonZeroU16::new(default)).expect("non-zero default")
+    NonZeroU16::new(v).or(NonZeroU16::new(default)).unwrap_or(NonZeroU16::MIN)
 }
 
 impl Default for LineTracker {

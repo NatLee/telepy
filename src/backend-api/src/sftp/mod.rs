@@ -5,7 +5,7 @@
 
 use std::time::{Duration, UNIX_EPOCH};
 
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, Utc};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use russh_sftp::client::SftpSession;
@@ -29,7 +29,7 @@ pub struct Entry {
     pub mtime: Option<u32>,
 }
 
-static WINDOWS_ABS: Lazy<Regex> = Lazy::new(|| Regex::new(r"^/?[A-Za-z]:([\\/]|$)").unwrap());
+static WINDOWS_ABS: Lazy<Regex> = Lazy::new(|| crate::util::static_regex(r"^/?[A-Za-z]:([\\/]|$)"));
 
 /// 家目錄（`canonicalize(".")`）。/ Home directory as the server resolves it.
 pub async fn home(sftp: &SftpSession) -> String {
@@ -145,7 +145,7 @@ pub fn date_string(mtime: Option<u32>, tz_offset_minutes: i32) -> String {
     match mtime {
         Some(t) => {
             let dt: DateTime<Utc> = DateTime::<Utc>::from(UNIX_EPOCH + Duration::from_secs(t as u64));
-            let offset = FixedOffset::east_opt(tz_offset_minutes * 60).unwrap_or_else(|| FixedOffset::east_opt(0).unwrap());
+            let offset = crate::util::tz_offset(tz_offset_minutes);
             dt.with_timezone(&offset).format("%Y-%m-%d %H:%M").to_string()
         }
         None => "Unknown".to_string(),
@@ -224,6 +224,14 @@ pub async fn upload_target(sftp: &SftpSession, destination: &str, filename: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 常數樣式都編得過（`util::static_regex` 的前提）。/ Every constant pattern compiles, which `util::static_regex` relies on.
+    #[test]
+    fn patterns_compile() {
+        for re in [&*WINDOWS_ABS] {
+            assert!(!re.as_str().is_empty());
+        }
+    }
 
     #[test]
     fn path_resolution() {

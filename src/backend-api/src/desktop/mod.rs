@@ -27,6 +27,7 @@ pub mod screens;
 pub mod stats;
 pub mod vnc;
 
+use crate::util::Locked;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -335,23 +336,23 @@ pub struct Session {
 
 impl Session {
     pub fn touch(&self) {
-        *self.last_input.lock().unwrap() = Instant::now();
+        *self.last_input.locked() = Instant::now();
     }
 
     pub fn idle_for(&self) -> Duration {
-        self.last_input.lock().unwrap().elapsed()
+        self.last_input.locked().elapsed()
     }
 
     pub fn take_handoff(&self) -> Option<Handoff> {
-        self.handoff.lock().unwrap().take()
+        self.handoff.locked().take()
     }
 
     pub fn ticket_expired(&self) -> bool {
-        self.ticket.lock().unwrap().as_ref().map(|(_, exp)| *exp <= Instant::now()).unwrap_or(false)
+        self.ticket.locked().as_ref().map(|(_, exp)| *exp <= Instant::now()).unwrap_or(false)
     }
 
     pub fn request_stop(&self, reason: &'static str) {
-        let mut r = self.stop_reason.lock().unwrap();
+        let mut r = self.stop_reason.locked();
         if r.is_none() {
             *r = Some(reason);
         }
@@ -359,7 +360,7 @@ impl Session {
     }
 
     pub fn stop_reason(&self) -> Option<&'static str> {
-        *self.stop_reason.lock().unwrap()
+        *self.stop_reason.locked()
     }
 
     /// 日誌用的一句話：`Remote desktop (RDP) by alice to 192.168.1.50:3389 through ubuntu@office-pi`。
@@ -459,7 +460,7 @@ impl Desktop {
     /// Redeem the ticket: compare-and-take (single use); expired or wrong → None.
     pub fn redeem(&self, id: &str, ticket: &str) -> Option<Arc<Session>> {
         let session = self.get(id)?;
-        let mut slot = session.ticket.lock().unwrap();
+        let mut slot = session.ticket.locked();
         match slot.as_ref() {
             Some((t, exp)) if *exp > Instant::now() && constant_eq(t, ticket) => {
                 *slot = None;

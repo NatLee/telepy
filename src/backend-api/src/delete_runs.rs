@@ -7,6 +7,7 @@
 //! Telepy's own part (rows, grants, disconnect) still runs. A stuck device can no longer hold a delete up.
 //! Keyed by (tunnel id, created_at): in tests every app has its own DB, so ids repeat but creation times do not.
 
+use crate::util::Locked;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -54,13 +55,13 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
-        RUNS.lock().unwrap().remove(&self.key);
+        RUNS.locked().remove(&self.key);
     }
 }
 
 /// 開始刪除；這條已經在刪 → None。/ Start a delete; None when this tunnel is already being deleted.
 pub fn begin(t: &Tunnel) -> Option<Run> {
-    let mut runs = RUNS.lock().unwrap();
+    let mut runs = RUNS.locked();
     let k = key(t);
     if runs.contains_key(&k) {
         return None;
@@ -72,12 +73,12 @@ pub fn begin(t: &Tunnel) -> Option<Run> {
 
 /// 這條正在刪嗎（改名 / 換連線方式這時不跑）。/ Is this tunnel being deleted (no rename or switch meanwhile)?
 pub fn running(t: &Tunnel) -> bool {
-    RUNS.lock().unwrap().contains_key(&key(t))
+    RUNS.locked().contains_key(&key(t))
 }
 
 /// 叫正在跑的刪除跳過裝置；沒有在刪 → false。/ Tell a running delete to skip the device; false when none runs.
 pub fn skip_device(t: &Tunnel) -> bool {
-    let entry = RUNS.lock().unwrap().get(&key(t)).cloned();
+    let entry = RUNS.locked().get(&key(t)).cloned();
     match entry {
         Some(e) => {
             e.skip.send_replace(true);

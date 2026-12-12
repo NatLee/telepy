@@ -40,8 +40,16 @@ pub const KEY_LEN: usize = 32;
 pub const PROTO: u32 = 1;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
+// `new_from_slice` 回 `Result` 是因為這個 trait 也給固定金鑰長度的 MAC 用；HMAC 每種長度都收，錯誤發生不了。
+// `new_from_slice` returns a `Result` because the trait also serves MACs with a fixed key size; HMAC takes every
+// length, so the error cannot happen.
+#[allow(clippy::expect_used)]
+fn keyed(key: &[u8]) -> Hmac<Sha256> {
+    <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC takes a key of any length")
+}
+
 fn tag(key: &[u8], who: &str, nonce_c: &[u8], nonce_s: &[u8]) -> Vec<u8> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC takes a key of any length");
+    let mut mac = keyed(key);
     mac.update(b"telepy-vpn ");
     mac.update(who.as_bytes());
     mac.update(nonce_c);

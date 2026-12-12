@@ -160,7 +160,7 @@ pub async fn create_account_with_temporary(db: &Db, new: super::users::NewUser<'
     let (id, _) = super::users::insert(&mut tx, &new, true).await?;
     set_pending_on(&mut tx, id, Pending { must_change_password: true, reenroll_factor: false }, set_by).await?;
     tx.commit().await?;
-    Ok(super::users::by_id(db, id).await?.expect("user just inserted"))
+    super::users::by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 /// 結束超過 30 天的連結（用掉、撤銷或過期）。/ Links that ended more than 30 days ago.

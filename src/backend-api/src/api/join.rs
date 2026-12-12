@@ -163,11 +163,12 @@ async fn create_ticket(State(state): State<AppState>, AuthUser(user): AuthUser, 
         .ok_or_else(|| join_error(StatusCode::TOO_MANY_REQUESTS, "too_many_join_tokens", "Too many open join commands; use or cancel one first."))?;
     let base = base_url(&state, &headers);
     let mut v = ticket_json(&t);
-    let o = v.as_object_mut().unwrap();
-    o.insert("token".into(), json!(token));
-    o.insert("install_url".into(), json!(format!("{base}/api/join/install.sh")));
-    o.insert("command".into(), json!(install_command(&base, &token, true, &t.transport)));
-    o.insert("command_no_sudo".into(), json!(install_command(&base, &token, false, &t.transport)));
+    if let Some(o) = v.as_object_mut() {
+        o.insert("token".into(), json!(token));
+        o.insert("install_url".into(), json!(format!("{base}/api/join/install.sh")));
+        o.insert("command".into(), json!(install_command(&base, &token, true, &t.transport)));
+        o.insert("command_no_sudo".into(), json!(install_command(&base, &token, false, &t.transport)));
+    }
     Ok((StatusCode::CREATED, Json(v)))
 }
 

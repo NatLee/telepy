@@ -102,7 +102,7 @@ async fn google_token_errors_are_specific() {
     for (client_id, status, code) in [(None, StatusCode::INTERNAL_SERVER_ERROR, "google_not_configured"), (Some("cid.apps.googleusercontent.com"), StatusCode::BAD_REQUEST, "google_invalid")] {
         let mut config = app.state.config.clone();
         config.google_client_id = client_id.map(str::to_string);
-        app.state = telepy_server::state::AppState::new(config, app.state.db.clone());
+        app.state = telepy_server::state::AppState::new(config, app.state.db.clone()).unwrap();
         app.router = telepy_server::app::build(app.state.clone());
         let r = app.post("/api/auth/google/token", None, json!({"credential": "not-a-jwt"})).await;
         assert_eq!(r.status, status, "{}", r.text);

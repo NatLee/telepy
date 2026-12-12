@@ -8,6 +8,7 @@
 //! request in SFTP v3) and note when anything last arrived; a closed channel, or requests waiting with no
 //! progress for [`STUCK_AFTER`], marks it broken and the pool opens a new one.
 
+use crate::util::Locked;
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -75,7 +76,7 @@ pub struct Watch(Mutex<State>);
 
 impl Watch {
     fn on_write(&self, data: &[u8], now: Instant) {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.0.locked();
         let done = s.out.feed(data);
         if done > 0 {
             if s.sent <= s.received {
@@ -87,19 +88,19 @@ impl Watch {
 
     /// 收到東西 = 對方還活著：重新計時（還有請求在等的話）。/ Anything received resets the clock.
     fn on_read(&self, data: &[u8], now: Instant) {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.0.locked();
         let done = s.inbound.feed(data);
         s.received += done;
         s.waiting_since = (s.sent > s.received).then_some(now);
     }
 
     fn on_closed(&self) {
-        self.0.lock().unwrap().closed = true;
+        self.0.locked().closed = true;
     }
 
     /// 還能用：沒關，也沒有卡住的請求。/ Usable: not closed and not stuck.
     pub fn healthy_at(&self, now: Instant) -> bool {
-        let s = self.0.lock().unwrap();
+        let s = self.0.locked();
         !s.closed && !s.waiting_since.is_some_and(|t| now.saturating_duration_since(t) >= STUCK_AFTER)
     }
 

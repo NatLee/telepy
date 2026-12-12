@@ -5,6 +5,7 @@
 //! the host's SSH greeting and its SMB's NTLM CHALLENGE (no login) through the device's sshd, plus the last scan's HTTP
 //! headers and MAC vendor. Everything rides the pooled device connection; one host, only when someone asks.
 
+use crate::util::Locked;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -95,13 +96,13 @@ static RUNNING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<i
 
 pub fn begin(host_id: i64) -> Option<Running> {
     let set = RUNNING.get_or_init(Default::default);
-    set.lock().unwrap().insert(host_id).then_some(Running(host_id))
+    set.locked().insert(host_id).then_some(Running(host_id))
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         if let Some(set) = RUNNING.get() {
-            set.lock().unwrap().remove(&self.0);
+            set.locked().remove(&self.0);
         }
     }
 }

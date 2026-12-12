@@ -138,10 +138,10 @@ fn is_virtual_iface(name: &str) -> bool {
         .any(|p| n.starts_with(p) || n.contains("(wsl") || n.contains("hyper-v"))
 }
 
-static IP_ADDR: Lazy<Regex> = Lazy::new(|| Regex::new(r"^\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)").unwrap());
-static IFCONFIG_HEAD: Lazy<Regex> = Lazy::new(|| Regex::new(r"^([A-Za-z0-9_.\-]+):?\s").unwrap());
-static IFCONFIG_INET: Lazy<Regex> = Lazy::new(|| Regex::new(r"inet (?:addr:)?(\d+\.\d+\.\d+\.\d+)\b.*?(?:netmask |Mask:)(0x[0-9a-fA-F]{8}|\d+\.\d+\.\d+\.\d+)").unwrap());
-static PS_ADDR: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(.*?)\s*\|\s*(\d+\.\d+\.\d+\.\d+)/(\d+)\s*$").unwrap());
+static IP_ADDR: Lazy<Regex> = Lazy::new(|| crate::util::static_regex(r"^\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)"));
+static IFCONFIG_HEAD: Lazy<Regex> = Lazy::new(|| crate::util::static_regex(r"^([A-Za-z0-9_.\-]+):?\s"));
+static IFCONFIG_INET: Lazy<Regex> = Lazy::new(|| crate::util::static_regex(r"inet (?:addr:)?(\d+\.\d+\.\d+\.\d+)\b.*?(?:netmask |Mask:)(0x[0-9a-fA-F]{8}|\d+\.\d+\.\d+\.\d+)"));
+static PS_ADDR: Lazy<Regex> = Lazy::new(|| crate::util::static_regex(r"^(.*?)\s*\|\s*(\d+\.\d+\.\d+\.\d+)/(\d+)\s*$"));
 
 fn mask_to_prefix(mask: &str) -> Option<u8> {
     let bits = if let Some(hex) = mask.strip_prefix("0x") {
@@ -188,8 +188,8 @@ pub struct Neighbour {
     pub mac: Option<String>,
 }
 
-static NEIGH_ARP: Lazy<Regex> = Lazy::new(|| Regex::new(r"\((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-fA-F:]{11,17}|\(incomplete\)|<incomplete>)").unwrap());
-static NEIGH_PS: Lazy<Regex> = Lazy::new(|| Regex::new(r"^(\d+\.\d+\.\d+\.\d+)\s+([0-9A-Fa-f]{2}(?:[-:][0-9A-Fa-f]{2}){5})\s*$").unwrap());
+static NEIGH_ARP: Lazy<Regex> = Lazy::new(|| crate::util::static_regex(r"\((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-fA-F:]{11,17}|\(incomplete\)|<incomplete>)"));
+static NEIGH_PS: Lazy<Regex> = Lazy::new(|| crate::util::static_regex(r"^(\d+\.\d+\.\d+\.\d+)\s+([0-9A-Fa-f]{2}(?:[-:][0-9A-Fa-f]{2}){5})\s*$"));
 
 fn normalise_mac(mac: &str) -> Option<String> {
     let parts: Vec<String> = mac.split([':', '-']).map(|p| format!("{:0>2}", p.to_ascii_lowercase())).collect();
@@ -302,6 +302,14 @@ mod tests {
 
 
     use super::*;
+
+    /// 常數樣式都編得過（`util::static_regex` 的前提）。/ Every constant pattern compiles, which `util::static_regex` relies on.
+    #[test]
+    fn patterns_compile() {
+        for re in [&*IP_ADDR, &*IFCONFIG_HEAD, &*IFCONFIG_INET, &*PS_ADDR, &*NEIGH_ARP, &*NEIGH_PS] {
+            assert!(!re.as_str().is_empty());
+        }
+    }
 
     #[test]
     fn avahi_and_netbios_names() {

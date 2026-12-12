@@ -80,7 +80,7 @@ pub fn parse_view_modes(v: &Value) -> Result<String, &'static str> {
             _ => return Err(VIEW_MODES_RULE),
         }
     }
-    Ok(serde_json::to_string(&out).expect("a map of strings serialises"))
+    serde_json::to_string(&out).map_err(|_| VIEW_MODES_RULE)
 }
 
 /// 存的 JSON → 物件（壞掉的就當空的）。/ Stored JSON → object (anything broken reads as empty).

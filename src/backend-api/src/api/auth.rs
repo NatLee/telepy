@@ -536,10 +536,12 @@ async fn google_login(State(state): State<AppState>, meta: ClientMeta, AppJson(b
 /// id_token 驗過之後：網域白名單 → 找 / 建帳號 → 檢查 → 發 token 或 2FA 挑戰。拆出來以便直接測試各種錯誤。
 /// After the id_token is verified: domain allow-list, find or create the account, checks, tokens or a 2FA challenge.
 pub async fn google_sign_in(state: &AppState, claims: GoogleClaims, meta: &ClientMeta) -> ApiResult<Value> {
-    let Some(email) = claims.email.filter(|e| e.contains('@')) else {
+    let no_email = || {
         tracing::error!("[AUTH][GOOGLE] Token has no `email` claim");
-        return Err(google_error(StatusCode::BAD_REQUEST, "google_no_email", "Your Google account did not share an email address.", json!({})));
+        google_error(StatusCode::BAD_REQUEST, "google_no_email", "Your Google account did not share an email address.", json!({}))
     };
+    let Some(email) = claims.email else { return Err(no_email()) };
+    let Some((account, domain)) = email.split_once('@') else { return Err(no_email()) };
     // 沒驗證過的 email 不能拿來認人（名字、網域白名單都看它）。/ An unverified email can't identify anyone.
     if claims.email_verified != Some(true) {
         tracing::warn!(email, "[AUTH][GOOGLE] email not verified");
@@ -550,7 +552,6 @@ pub async fn google_sign_in(state: &AppState, claims: GoogleClaims, meta: &Clien
             json!({}),
         ));
     }
-    let (account, domain) = email.split_once('@').expect("checked above");
     let settings = db::settings::get_solo(&state.db).await?;
     let allowed = settings.register_domains(&state.config.default_register_domains);
     if !allowed.contains(&domain.to_ascii_lowercase()) {

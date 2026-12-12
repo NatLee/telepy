@@ -20,6 +20,7 @@ pub mod remote;
 pub mod ssh_check;
 pub mod view;
 
+use crate::util::Locked;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -76,8 +77,8 @@ pub struct FileSnapshot {
 impl DeviceKeys {
     /// 清單或權限變了：盡快同步這台裝置（略過失敗重試的等待）。
     pub fn kick(&self, tunnel_id: i64) {
-        self.dirty.lock().unwrap().insert(tunnel_id);
-        self.retry_at.lock().unwrap().retain(|(t, _), _| *t != tunnel_id);
+        self.dirty.locked().insert(tunnel_id);
+        self.retry_at.locked().retain(|(t, _), _| *t != tunnel_id);
         self.notify.notify_one();
     }
 
@@ -99,16 +100,16 @@ impl DeviceKeys {
 
     /// 同上，連實際的檔案路徑一起記。/ Same, with the file's actual path.
     pub fn record_snapshot_at(&self, reverse_port: i64, account: &str, content: Option<String>, path: Option<String>) {
-        self.snapshots.lock().unwrap().insert((reverse_port, account.to_string()), FileSnapshot { content, at: chrono::Utc::now(), error: None, path });
+        self.snapshots.locked().insert((reverse_port, account.to_string()), FileSnapshot { content, at: chrono::Utc::now(), error: None, path });
     }
 
     /// 讀不到（例如服務金鑰不在這個帳號）。/ The read failed (e.g. the service key is not in that account).
     pub fn record_failure(&self, reverse_port: i64, account: &str, error: String) {
-        self.snapshots.lock().unwrap().insert((reverse_port, account.to_string()), FileSnapshot { content: None, at: chrono::Utc::now(), error: Some(error), path: None });
+        self.snapshots.locked().insert((reverse_port, account.to_string()), FileSnapshot { content: None, at: chrono::Utc::now(), error: Some(error), path: None });
     }
 
     pub fn snapshot(&self, reverse_port: i64, account: &str) -> Option<FileSnapshot> {
-        self.snapshots.lock().unwrap().get(&(reverse_port, account.to_string())).cloned()
+        self.snapshots.locked().get(&(reverse_port, account.to_string())).cloned()
     }
 
     /// 這台裝置的平台：快取還新就直接回，否則登入 `username` 探測一次（同一台同時只探測一次）。
@@ -128,19 +129,19 @@ impl DeviceKeys {
         } else if p.windows {
             tracing::info!(reverse_port, admins = ?p.admins, "device keys: Windows device; administrators use the shared admin key file");
         }
-        self.platforms.lock().unwrap().insert(reverse_port, platform::Cached { platform: p.clone(), at: Instant::now() });
+        self.platforms.locked().insert(reverse_port, platform::Cached { platform: p.clone(), at: Instant::now() });
         p
     }
 
     /// 不連裝置：快取裡（還新的）平台。/ The cached platform, if still fresh; never dials the device.
     pub fn cached_platform(&self, reverse_port: i64) -> Option<platform::Platform> {
-        self.platforms.lock().unwrap().get(&reverse_port).filter(|c| c.fresh(Instant::now())).map(|c| c.platform.clone())
+        self.platforms.locked().get(&reverse_port).filter(|c| c.fresh(Instant::now())).map(|c| c.platform.clone())
     }
 
     /// 「立即同步」：下次重新探測（平台與每個帳號的檔案）。/ Forget the platform and the files so the next open re-probes.
     pub fn forget_platform(&self, reverse_port: i64) {
-        self.platforms.lock().unwrap().remove(&reverse_port);
-        self.files.lock().unwrap().retain(|(p, _), _| *p != reverse_port);
+        self.platforms.locked().remove(&reverse_port);
+        self.files.locked().retain(|(p, _), _| *p != reverse_port);
     }
 
     /// 這個帳號的 authorized_keys 是哪個檔（見 [`locate`]）。`may_probe` = 呼叫者拿著這台裝置的鎖（寫入路徑），好幾個
@@ -150,7 +151,7 @@ impl DeviceKeys {
     /// remembered. None when it cannot be found out (no shell…): the caller uses the default.
     pub async fn keys_file(&self, state: &AppState, reverse_port: i64, username: &str, may_probe: bool) -> Option<String> {
         let key = (reverse_port, username.to_string());
-        if let Some((path, at)) = self.files.lock().unwrap().get(&key) {
+        if let Some((path, at)) = self.files.locked().get(&key) {
             if at.elapsed() < platform::TTL {
                 return Some(path.clone());
             }
@@ -179,12 +180,12 @@ impl DeviceKeys {
             // 沒拿鎖：之前登入試出來的那個（就算快取過期）還在候選裡就沿用，否則先用第一個。/ Not locked: an earlier
             // login-tested answer (even if expired) while it is still a holder, else the first holder.
             locate::Choice::Ambiguous(holders) => {
-                let earlier = self.files.lock().unwrap().get(&key).map(|(p, _)| p.clone()).filter(|p| holders.contains(p));
+                let earlier = self.files.locked().get(&key).map(|(p, _)| p.clone()).filter(|p| holders.contains(p));
                 (earlier.unwrap_or_else(|| holders[0].clone()), false)
             }
         };
         if remember {
-            self.files.lock().unwrap().insert(key, (path.clone(), Instant::now()));
+            self.files.locked().insert(key, (path.clone(), Instant::now()));
         }
         Some(path)
     }
@@ -309,7 +310,7 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
     let lock = state.device_keys.lock_for(tunnel_id);
     let _guard = lock.lock().await;
     let force = force && {
-        let mut forced = state.device_keys.forced_at.lock().unwrap();
+        let mut forced = state.device_keys.forced_at.locked();
         let now = Instant::now();
         let due = forced.get(&tunnel_id).is_none_or(|t| now.duration_since(*t) >= FORCE_INTERVAL);
         if due {
@@ -349,7 +350,7 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
     let now = Instant::now();
     let todo: Vec<&String> = diffs
         .iter()
-        .filter(|(acct, d)| force || (!d.is_empty() && state.device_keys.retry_at.lock().unwrap().get(&(tunnel.id, (*acct).clone())).is_none_or(|t| *t <= now)))
+        .filter(|(acct, d)| force || (!d.is_empty() && state.device_keys.retry_at.locked().get(&(tunnel.id, (*acct).clone())).is_none_or(|t| *t <= now)))
         .map(|(acct, _)| acct)
         .collect();
     if todo.is_empty() {
@@ -375,14 +376,14 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
                         owner_removed.entry(uid).or_default().insert(acct.clone());
                     }
                 }
-                state.device_keys.retry_at.lock().unwrap().remove(&(tunnel.id, acct.clone()));
+                state.device_keys.retry_at.locked().remove(&(tunnel.id, acct.clone()));
                 db::device_keys::sync_set(&state.db, tunnel.id, acct, None).await?;
             }
             Err(e) => {
                 errors += 1;
                 let msg = format!("{e:#}");
                 tracing::warn!(tunnel_id = tunnel.id, account = %acct, error = %msg, "device keys: sync failed");
-                state.device_keys.retry_at.lock().unwrap().insert((tunnel.id, acct.clone()), now + RETRY_AFTER);
+                state.device_keys.retry_at.locked().insert((tunnel.id, acct.clone()), now + RETRY_AFTER);
                 db::device_keys::sync_set(&state.db, tunnel.id, acct, Some(&msg)).await?;
             }
         }
@@ -576,7 +577,7 @@ pub async fn run(state: AppState) {
             _ = state.device_keys.notify.notified() => {}
             _ = tokio::time::sleep(TICK) => {}
         }
-        let dirty: HashSet<i64> = std::mem::take(&mut *state.device_keys.dirty.lock().unwrap());
+        let dirty: HashSet<i64> = std::mem::take(&mut *state.device_keys.dirty.locked());
         let mut tunnels: BTreeSet<i64> = match db::device_keys::tunnels_with_state(&state.db).await {
             Ok(v) => v.into_iter().collect(),
             Err(e) => {
@@ -589,7 +590,7 @@ pub async fn run(state: AppState) {
             // 同一台正在同步就跳過；它結束後若又被 kick 會再通知。/ Skip a device already syncing.
             let lock = state.device_keys.lock_for(tunnel_id);
             if lock.try_lock().is_err() {
-                state.device_keys.dirty.lock().unwrap().insert(tunnel_id);
+                state.device_keys.dirty.locked().insert(tunnel_id);
                 continue;
             }
             let state = state.clone();
@@ -597,7 +598,7 @@ pub async fn run(state: AppState) {
                 if let Err(e) = sync_tunnel(&state, tunnel_id, false).await {
                     tracing::warn!(tunnel_id, error = %format!("{e:#}"), "device keys: sync error");
                 }
-                if state.device_keys.dirty.lock().unwrap().contains(&tunnel_id) {
+                if state.device_keys.dirty.locked().contains(&tunnel_id) {
                     state.device_keys.notify.notify_one();
                 }
             });

@@ -158,10 +158,10 @@ pub fn validate_full(body: &Value) -> Result<(String, String), ApiError> {
     if key.is_none() {
         errors.insert("key".into(), json!(["This field is required."]));
     }
-    if !errors.is_empty() {
-        return Err(ApiError::new(StatusCode::BAD_REQUEST, Value::Object(errors)));
+    match (name, key) {
+        (Some(name), Some(key)) if errors.is_empty() => Ok((name, key)),
+        _ => Err(ApiError::new(StatusCode::BAD_REQUEST, Value::Object(errors))),
     }
-    Ok((name.unwrap(), key.unwrap()))
 }
 
 /// 驗證過、可以寫進 DB 的新金鑰。/ A new key that passed every check, ready to insert.

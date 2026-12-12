@@ -160,7 +160,7 @@ pub async fn passkey_create(db: &Db, user_id: i64, name: &str, credential_id: &s
         .execute(&db.write)
         .await?
         .last_insert_rowid();
-    Ok(passkey_by_id(db, id).await?.expect("passkey just inserted"))
+    passkey_by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 /// 用過之後：更新 last_used_at，有新的計數器就一併存。/ After a use: last_used_at and, when changed, the counter.

@@ -146,7 +146,7 @@ impl Parser {
             if pos - digits_start > 9 {
                 return Err(ParseError::TooLong);
             }
-            let len: usize = std::str::from_utf8(&b[digits_start..pos]).unwrap().parse().map_err(|_| ParseError::Malformed)?;
+            let len: usize = std::str::from_utf8(&b[digits_start..pos]).ok().and_then(|s| s.parse().ok()).ok_or(ParseError::Malformed)?;
             if len > MAX_ELEMENT {
                 return Err(ParseError::TooLong);
             }

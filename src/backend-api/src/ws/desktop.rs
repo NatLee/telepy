@@ -9,6 +9,7 @@
 //! fps、流量、落後幾幀）；瀏覽器回的 `telepy-pong` 在這裡結算、不轉給 guacd。
 //! Browser ↔ guacd relay for the in-browser remote desktop; see `desktop/mod.rs` for the design.
 
+use crate::util::Locked;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -177,7 +178,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                         Some((login, password)) => bridge::spawn_vnc_bridge(tcp, prepared.channel, prepared.lease, login, password, vnc_tx, ending),
                         None => bridge::spawn_bridge(tcp, prepared.channel, prepared.lease),
                     };
-                    *slot.lock().unwrap() = Some(handle);
+                    *slot.locked() = Some(handle);
                 }
                 Err(e) => tracing::warn!(session = %sid, error = %e, "desktop: guacd never connected back"),
             }
@@ -185,7 +186,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     };
     let abort_bridge = |accept: &tokio::task::JoinHandle<()>| {
         accept.abort();
-        if let Some(b) = bridge_slot.lock().unwrap().take() {
+        if let Some(b) = bridge_slot.locked().take() {
             b.abort();
         }
     };
@@ -408,7 +409,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     }
     // 橋先結束的（伺服器關了連線、通道斷了）才寫：使用者自己關的時候橋是被我們收掉的。
     // Only when the bridge ended by itself (the server closed, the channel broke), not when we tear it down.
-    if let Some(end) = vnc_ending.lock().unwrap().take() {
+    if let Some(end) = vnc_ending.locked().take() {
         message.push_str(&format!("; {end}"));
     }
     if let Some(e) = &last_error {

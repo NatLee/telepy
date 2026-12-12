@@ -7,6 +7,7 @@
 //! its state (two tabs don't clobber each other): the callback and the ticket redemption need the same browser, so a
 //! callback URL handed to someone else signs nobody in (login CSRF).
 
+use crate::util::Locked;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -124,21 +125,21 @@ fn prune<V>(map: &mut HashMap<String, V>, ttl: Duration, created: impl Fn(&V) ->
 
 impl Flows {
     pub fn put_pending(&self, state: String, p: Pending) {
-        let mut m = self.pending.lock().unwrap();
+        let mut m = self.pending.locked();
         prune(&mut m, PENDING_TTL, |v| v.created);
         m.insert(state, p);
     }
 
     /// 拿走（單次）。過期的當作沒有。/ Take it (once). An expired one counts as missing.
     pub fn take_pending(&self, state: &str) -> Option<Pending> {
-        let p = self.pending.lock().unwrap().remove(state)?;
+        let p = self.pending.locked().remove(state)?;
         (p.created.elapsed() < PENDING_TTL).then_some(p)
     }
 
     /// 存一張票券，回它的代號。/ Store a ticket; returns its id.
     pub fn put_ticket(&self, outcome: Outcome, binding: String) -> String {
         let id = super::random_token(24);
-        let mut m = self.tickets.lock().unwrap();
+        let mut m = self.tickets.locked();
         prune(&mut m, TICKET_TTL, |v| v.created);
         m.insert(id.clone(), Ticket { outcome, binding, created: Instant::now() });
         id
@@ -147,7 +148,7 @@ impl Flows {
     /// 兌換票券：同一個瀏覽器（綁定的雜湊對得上）才給，給了就沒了。綁定對不上時票券不作廢（不讓別人拿來亂試）。
     /// Redeem a ticket: only for the same browser (binding hash), once. A wrong binding doesn't burn the ticket.
     pub fn take_ticket(&self, id: &str, binding: &str) -> Option<Outcome> {
-        let mut m = self.tickets.lock().unwrap();
+        let mut m = self.tickets.locked();
         let t = m.get(id)?;
         if t.created.elapsed() >= TICKET_TTL {
             m.remove(id);
@@ -163,7 +164,7 @@ impl Flows {
     /// A signed-in person's link / test: store the intent (bound to the browser that made it), then navigate to start.
     pub fn put_intent(&self, provider_id: i64, purpose: Purpose, binding: String) -> String {
         let id = super::random_token(24);
-        let mut m = self.intents.lock().unwrap();
+        let mut m = self.intents.locked();
         prune(&mut m, TICKET_TTL, |v| v.created);
         m.insert(id.clone(), Intent { provider_id, purpose, binding, created: Instant::now() });
         id
@@ -172,7 +173,7 @@ impl Flows {
     /// 拿走意圖：同一個身分提供者、同一個瀏覽器（別人丟來的連結網址連不到他的帳號）。
     /// Take an intent: same provider, same browser (a link URL sent by someone else links nothing to their account).
     pub fn take_intent(&self, id: &str, provider_id: i64, binding: &str) -> Option<Purpose> {
-        let mut m = self.intents.lock().unwrap();
+        let mut m = self.intents.locked();
         let i = m.get(id)?;
         if i.binding != binding {
             return None;
@@ -182,20 +183,20 @@ impl Flows {
     }
 
     pub fn put_awaiting_mfa(&self, mfa_token: String, provider_id: i64, id_token: String) {
-        let mut m = self.awaiting_mfa.lock().unwrap();
+        let mut m = self.awaiting_mfa.locked();
         prune(&mut m, PENDING_TTL, |v| v.created);
         m.insert(mfa_token, AwaitingMfa { provider_id, id_token, created: Instant::now() });
     }
 
     /// (provider_id, id_token)；過期的當作沒有。/ (provider id, id_token); an expired one counts as missing.
     pub fn take_awaiting_mfa(&self, mfa_token: &str) -> Option<(i64, String)> {
-        let a = self.awaiting_mfa.lock().unwrap().remove(mfa_token)?;
+        let a = self.awaiting_mfa.locked().remove(mfa_token)?;
         (a.created.elapsed() < PENDING_TTL).then_some((a.provider_id, a.id_token))
     }
 
     /// 測試用：有幾筆進行中。/ For tests: how many are pending.
     pub fn pending_len(&self) -> usize {
-        self.pending.lock().unwrap().len()
+        self.pending.locked().len()
     }
 }
 

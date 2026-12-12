@@ -20,6 +20,7 @@ pub mod crypto;
 pub mod notice;
 pub mod vapid;
 
+use crate::util::Locked;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -108,7 +109,7 @@ pub struct Push {
 }
 
 impl Push {
-    pub fn new(config: &Config, db: Db) -> Self {
+    pub fn new(config: &Config, db: Db) -> anyhow::Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(TIMEOUT)
             .connect_timeout(Duration::from_secs(5))
@@ -117,8 +118,8 @@ impl Push {
             .no_proxy()
             .dns_resolver(Arc::new(crate::webhooks::target::PublicResolver))
             .build()
-            .expect("reqwest client");
-        Self {
+            .map_err(|e| anyhow::anyhow!("the push HTTP client cannot start: {e}"))?;
+        Ok(Self {
             db,
             config: config.clone(),
             client,
@@ -127,17 +128,17 @@ impl Push {
             flood: Mutex::new(HashMap::new()),
             status_caps: Mutex::new(HashMap::new()),
             test_service: Mutex::new(None),
-        }
+        })
     }
 
     /// 測試用：把一個本機的假推播服務當成認得的。/ For tests: accept a local fake push service.
     pub fn set_test_service(&self, prefix: &str) {
-        *self.test_service.lock().unwrap() = Some(prefix.to_string());
+        *self.test_service.locked() = Some(prefix.to_string());
     }
 
     /// 訂閱網址檢查（測試的假服務也算）。/ Check a subscription URL (the test service counts too).
     pub fn check_endpoint(&self, s: &str) -> Result<url::Url, &'static str> {
-        if let Some(prefix) = self.test_service.lock().unwrap().as_deref() {
+        if let Some(prefix) = self.test_service.locked().as_deref() {
             if s.starts_with(prefix) {
                 return url::Url::parse(s).map_err(|_| "The subscription URL is not a URL.");
             }
@@ -147,7 +148,7 @@ impl Push {
 
     /// VAPID 金鑰：第一次用時讀檔，沒有就產生。/ The VAPID key: read on first use, created when missing.
     pub fn key(&self) -> Result<Arc<VapidKey>, String> {
-        let mut slot = self.key.lock().unwrap();
+        let mut slot = self.key.locked();
         if let Some(k) = slot.as_ref() {
             return Ok(k.clone());
         }
@@ -239,7 +240,7 @@ impl Push {
         if subs.is_empty() {
             return Ok(());
         }
-        let outcome = self.status_caps.lock().unwrap().entry(user).or_default().admit(Instant::now(), settings.notify_push_per_hour);
+        let outcome = self.status_caps.locked().entry(user).or_default().admit(Instant::now(), settings.notify_push_per_hour);
         let app_name = app_name(&self.config, &settings);
         for sub in subs {
             let lang = Lang::from_pref(Some(&sub.lang));
@@ -269,7 +270,7 @@ impl Push {
     }
 
     fn admit(&self, id: i64) -> bool {
-        let mut map = self.flood.lock().unwrap();
+        let mut map = self.flood.locked();
         let q = map.entry(id).or_default();
         let now = Instant::now();
         while q.front().is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60)) {
@@ -321,7 +322,7 @@ impl Push {
             Ok(a) => a,
             Err(e) => return Outcome::Failed(e),
         };
-        let direct = self.test_service.lock().unwrap().as_deref().is_some_and(|p| sub.endpoint.starts_with(p));
+        let direct = self.test_service.locked().as_deref().is_some_and(|p| sub.endpoint.starts_with(p));
         let client = if direct { reqwest::Client::new() } else { self.client.clone() };
         let res = client
             .post(endpoint)

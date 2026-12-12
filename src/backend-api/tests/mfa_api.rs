@@ -21,7 +21,7 @@ async fn app_with_public_url() -> TestApp {
     let mut app = common::spawn().await;
     let mut config = app.state.config.clone();
     config.public_url = Some(ORIGIN.into());
-    app.state = telepy_server::state::AppState::new(config, app.state.db.clone());
+    app.state = telepy_server::state::AppState::new(config, app.state.db.clone()).unwrap();
     app.router = telepy_server::app::build(app.state.clone());
     app
 }
@@ -329,7 +329,7 @@ async fn admin_reset_and_oauth_consent_step_up() {
     let mut app = app;
     let mut config = app.state.config.clone();
     config.public_url = Some("http://192.168.1.10:8787".into());
-    app.state = telepy_server::state::AppState::new(config, app.state.db.clone());
+    app.state = telepy_server::state::AppState::new(config, app.state.db.clone()).unwrap();
     app.router = telepy_server::app::build(app.state.clone());
     let r = app.post("/api/auth/passkey/options", None, json!({})).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);

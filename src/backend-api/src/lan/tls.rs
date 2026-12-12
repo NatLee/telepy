@@ -32,18 +32,17 @@ impl ServerCertVerifier for ReadOnly {
 }
 
 /// 只讀憑證的 TLS 設定（建一次）。/ The read-only-certificate TLS config (built once).
-pub fn any_cert_config() -> Arc<ClientConfig> {
-    static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+pub fn any_cert_config() -> Result<Arc<ClientConfig>, rustls::Error> {
+    static CONFIG: OnceLock<Result<Arc<ClientConfig>, rustls::Error>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
             let provider = Arc::new(rustls::crypto::ring::default_provider());
             let config = ClientConfig::builder_with_provider(provider.clone())
-                .with_safe_default_protocol_versions()
-                .expect("ring supports the default TLS versions")
+                .with_safe_default_protocol_versions()?
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(ReadOnly(provider)))
                 .with_no_client_auth();
-            Arc::new(config)
+            Ok(Arc::new(config))
         })
         .clone()
 }

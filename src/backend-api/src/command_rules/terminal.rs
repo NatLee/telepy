@@ -55,7 +55,7 @@ impl TerminalGuard {
             } else if rest.starts_with(PASTE_END) {
                 self.in_paste = false;
             }
-            let c = rest.chars().next().expect("non-empty");
+            let Some(c) = rest.chars().next() else { break };
             if (c == '\r' || c == '\n') && !self.in_paste && !self.tracker.full_screen() {
                 let mut after = &rest[1..];
                 // `\r\n` 算一個 Enter。/ `\r\n` is one Enter.

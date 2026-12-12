@@ -4,6 +4,7 @@
 //! Bridge between guacd (which can only dial TCP) and the device: a one-shot rendezvous listener per session,
 //! whose single accepted connection is piped into a direct-tcpip channel opened on the device's sshd.
 
+use crate::util::Locked;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -93,7 +94,7 @@ pub fn spawn_vnc_bridge(tcp: TcpStream, channel: ChannelStream<Msg>, lease: Leas
                 let _ = report.send(Ok(outcome));
                 let end = pipe(&mut tcp, &mut server).await;
                 tracing::debug!(ending = %end, "desktop: bridge closed");
-                *ending.lock().unwrap() = Some(end.to_string());
+                *ending.locked() = Some(end.to_string());
             }
             Err(e) => {
                 tracing::debug!(error = %e, "desktop: VNC handshake failed");

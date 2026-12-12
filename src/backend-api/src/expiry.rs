@@ -15,9 +15,10 @@ pub fn parse_expiry(v: &Value) -> Result<Option<DateTime<Utc>>, String> {
             let s = s.trim();
             DateTime::parse_from_rfc3339(s)
                 .map(|d| d.with_timezone(&Utc))
-                .or_else(|_| NaiveDate::parse_from_str(s, "%Y-%m-%d").map(|d| d.and_hms_opt(23, 59, 59).unwrap().and_utc()))
+                .ok()
+                .or_else(|| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok().and_then(|d| d.and_hms_opt(23, 59, 59)).map(|d| d.and_utc()))
                 .map(Some)
-                .map_err(|_| bad())
+                .ok_or_else(bad)
         }
         _ => Err(bad()),
     }

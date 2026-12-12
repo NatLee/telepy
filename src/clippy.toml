@@ -1,0 +1,7 @@
+# 三個 Rust crate（backend-api、cli、carrier）共用：clippy 從 crate 的資料夾往上找到這個檔。
+# 各 crate 的 Cargo.toml 開了 unwrap_used / expect_used / panic；測試裡照常可用。
+# Shared by the three Rust crates (backend-api, cli, carrier): clippy finds this file by walking up from the crate.
+# Each crate's Cargo.toml turns on unwrap_used / expect_used / panic; tests may still use them.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

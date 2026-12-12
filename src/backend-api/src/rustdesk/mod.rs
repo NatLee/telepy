@@ -23,6 +23,7 @@
 pub mod codec;
 pub mod file_audit;
 
+use crate::util::Locked;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -103,15 +104,15 @@ pub struct Session {
 
 impl Session {
     pub fn take_handoff(&self) -> Option<Prepared> {
-        self.handoff.lock().unwrap().take()
+        self.handoff.locked().take()
     }
 
     pub fn ticket_expired(&self) -> bool {
-        self.ticket.lock().unwrap().as_ref().map(|(_, exp)| *exp <= Instant::now()).unwrap_or(true)
+        self.ticket.locked().as_ref().map(|(_, exp)| *exp <= Instant::now()).unwrap_or(true)
     }
 
     pub fn request_stop(&self, reason: &'static str) {
-        let mut r = self.stop_reason.lock().unwrap();
+        let mut r = self.stop_reason.locked();
         if r.is_none() {
             *r = Some(reason);
         }
@@ -119,7 +120,7 @@ impl Session {
     }
 
     pub fn stop_reason(&self) -> Option<&'static str> {
-        *self.stop_reason.lock().unwrap()
+        *self.stop_reason.locked()
     }
 
     /// 日誌用的一句話。/ One line for the logs.
@@ -237,7 +238,7 @@ impl RustDesk {
     pub fn redeem(&self, id: &str, ticket: &str, role: Role) -> Option<Arc<Session>> {
         let session = self.get(id)?;
         {
-            let slot = session.ticket.lock().unwrap();
+            let slot = session.ticket.locked();
             match slot.as_ref() {
                 Some((t, exp)) if *exp > Instant::now() && constant_eq(t, ticket) => {}
                 _ => return None,
@@ -245,7 +246,7 @@ impl RustDesk {
         }
         let claimed = match role {
             Role::Id => session.id_claimed.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok(),
-            Role::Relay => session.handoff.lock().unwrap().is_some(),
+            Role::Relay => session.handoff.locked().is_some(),
         };
         claimed.then_some(session)
     }

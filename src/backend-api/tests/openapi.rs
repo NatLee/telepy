@@ -192,7 +192,7 @@ async fn openapi_can_be_disabled() {
     let mut app = common::spawn().await;
     let mut config = app.state.config.clone();
     config.openapi_enabled = Some(false);
-    app.state = telepy_server::state::AppState::new(config, app.state.db.clone());
+    app.state = telepy_server::state::AppState::new(config, app.state.db.clone()).unwrap();
     app.router = telepy_server::app::build(app.state.clone());
     let token = app.login("admin", "pw").await;
     assert_eq!(app.get("/api/openapi.json", Some(&token)).await.status, StatusCode::NOT_FOUND);

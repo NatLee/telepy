@@ -70,7 +70,7 @@ pub async fn upsert(db: &Db, user_id: i64, tunnel_id: i64, f: &ProfileFields) ->
     .bind(now_db())
     .execute(&db.write)
     .await?;
-    Ok(get(db, user_id, tunnel_id).await?.expect("profile just upserted"))
+    get(db, user_id, tunnel_id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 /// 回傳是否真的刪了一列。/ Returns whether a row was removed.

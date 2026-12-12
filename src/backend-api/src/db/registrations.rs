@@ -63,7 +63,7 @@ pub async fn create_account(db: &Db, new: super::users::NewUser<'_>, method: &st
             .await?;
     }
     tx.commit().await?;
-    Ok(super::users::by_id(db, id).await?.expect("user just inserted"))
+    super::users::by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
 }
 
 /// 管理員直接啟用了這個帳號（使用者清單的開關，不是核准）：申請不論在等還是被拒絕都結束了，回傳它原本的狀態。

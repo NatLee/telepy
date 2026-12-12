@@ -26,7 +26,7 @@ impl Vault {
 
     fn cipher(secret_key: &str) -> Aes256Gcm {
         let key = Sha256::digest(format!("telepy-vault-v1:{secret_key}").as_bytes());
-        Aes256Gcm::new_from_slice(&key).expect("32-byte key")
+        Aes256Gcm::new(&key)
     }
 
     /// 還是用舊金鑰加密的：改用目前的金鑰重新加密（已經是新的或解不開 = None）。
@@ -39,6 +39,8 @@ impl Vault {
         Some(self.seal(aad, &plain))
     }
 
+    // AES-GCM 只在明文超過 64 GiB 時才回錯；這裡封的是記憶體裡的密碼、金鑰。/ AES-GCM only fails on a plaintext beyond 64 GiB; what is sealed here is passwords and keys held in memory.
+    #[allow(clippy::expect_used)]
     pub fn seal(&self, aad: &str, plaintext: &[u8]) -> String {
         let mut nonce = [0u8; 12];
         rand::thread_rng().fill_bytes(&mut nonce);
