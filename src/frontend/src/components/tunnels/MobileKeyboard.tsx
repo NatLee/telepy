@@ -6,11 +6,11 @@
  * 「原生鍵盤高度 + 本容器高度」寫入 CSS 變數 --kb-offset，供終端機容器保留底部空間。
  *
  * 控制列（收起 + 原生 / 完整）在**最下面**，打字的鍵在它上面：iPhone 連點兩下螢幕最底緣會叫出「打字給 Siri」，
- * 網頁關不掉這個手勢，而空白鍵、Return、方向鍵正是會連按的鍵（原本離螢幕底只有 8px，打兩個空白就中）。
+ * 網頁關不掉這個手勢，而空白鍵、Return、方向鍵正是會連按的鍵（原本離螢幕底只有 10px，打兩個空白就中）。
  * iPhone 自己的鍵盤也是這樣排：最下面一列只有地球與麥克風，打字鍵離底緣很遠。控制列一次只按一下，放在那裡不會誤觸。
  * The control row (hide + Native / Full) is the **bottom** row and the typing keys sit above it: on an iPhone a
  * double tap on the screen's bottom edge opens Type to Siri, a page cannot switch that gesture off, and space,
- * Return and the arrows are exactly the keys that get tapped twice (they used to be 8px from the bottom of the
+ * Return and the arrows are exactly the keys that get tapped twice (they used to be 10px from the bottom of the
  * screen, so two spaces did it). The phone's own keyboard is laid out the same way: its last row holds only the
  * globe and the microphone. The controls are tapped once at a time, so they are safe down there.
  */
