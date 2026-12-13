@@ -79,7 +79,7 @@ fn tri(lang: Lang, en: String, zh: String, ja: String) -> String {
 fn cmd(data: &Value) -> String {
     let one = s(data, "command").replace('\n', " ⏎ ");
     match one.char_indices().nth(120) {
-        Some((i, _)) => format!("{}…", &one[..i]),
+        Some((i, _)) => format!("{}…", one.get(..i).unwrap_or_default()),
         None => one,
     }
 }

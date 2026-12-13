@@ -30,8 +30,8 @@ pub const MAX_OWN_PORTS: usize = 64;
 fn split_endpoint(s: &str) -> Option<(String, u16)> {
     let s = s.trim();
     let cut = s.rfind([':', '.'])?;
-    let port: u16 = s[cut.saturating_add(1)..].parse().ok()?;
-    let addr = s[..cut].trim_start_matches('[').trim_end_matches(']').to_string();
+    let port: u16 = s.get(cut.saturating_add(1)..).unwrap_or_default().parse().ok()?;
+    let addr = s.get(..cut).unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_string();
     Some((if addr.is_empty() { "*".into() } else { addr }, port))
 }
 

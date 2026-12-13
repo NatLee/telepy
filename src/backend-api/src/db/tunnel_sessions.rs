@@ -150,7 +150,7 @@ pub struct Summary {
 
 pub async fn summary(db: &Db, tunnel_id: i64) -> sqlx::Result<Summary> {
     let now = chrono::Utc::now();
-    let since = crate::util::db_time(now.minus(chrono::Duration::days(7)));
+    let since = crate::util::db_time(now.minus(crate::util::span::days(7)));
     let rows = overlapping(db, tunnel_id, &since).await?;
     let first = first_seen(db, tunnel_id).await?;
     let now = now.timestamp();

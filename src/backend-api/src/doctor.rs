@@ -405,7 +405,7 @@ fn push_check(config: &Config) -> Check {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => check("push", "push notifications", Status::Info, format!("no VAPID key yet: {} is created the first time someone opens Preferences → Notifications", path.display())),
         Err(e) => check("push", "push notifications", Status::Fail, format!("cannot read {}: {e}", path.display())).fp(&["unreadable"]),
         Ok(text) => match crate::push::vapid::VapidKey::parse(&text) {
-            Ok(k) => check("push", "push notifications", Status::Ok, format!("VAPID key in {} (public key {}…); keep it in backups: a new key ends every device's subscription", path.display(), &k.public_key()[..16])),
+            Ok(k) => check("push", "push notifications", Status::Ok, format!("VAPID key in {} (public key {}…); keep it in backups: a new key ends every device's subscription", path.display(), k.public_key().get(..16).unwrap_or_default())),
             Err(e) => check("push", "push notifications", Status::Fail, format!("{} is not a VAPID key ({e}): restore it from a backup, or delete it so Telepy makes a new one (every device then turns push on again)", path.display())).fp(&["broken"]),
         },
     }
@@ -442,7 +442,7 @@ fn oui_check(oui_dir: &Path) -> Check {
 /// Recent sign-in addresses: all internal = a proxy in front loses the real address (or the hop count is off).
 async fn client_address_check(config: &Config, db: Option<&Db>) -> Option<Check> {
     let db = db?;
-    let since = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::days(30)));
+    let since = crate::util::db_time(chrono::Utc::now().minus(crate::util::span::days(30)));
     let ips: Vec<String> = sqlx::query_scalar("SELECT ip FROM telepy_sign_in_event WHERE ip IS NOT NULL AND at >= ? ORDER BY id DESC LIMIT 50")
         .bind(since)
         .fetch_all(&db.read)

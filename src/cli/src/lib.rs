@@ -761,11 +761,11 @@ pub enum RecordingsAction {
     /// Play a recording in this terminal, with its timing
     Play {
         id: i64,
-        /// Playback speed
-        #[arg(long, default_value_t = 1.0)]
+        /// Playback speed (0.01 to 1000)
+        #[arg(long, default_value_t = 1.0, value_parser = cast::parse_speed)]
         speed: f64,
         /// Longest pause in seconds (0 = keep every pause)
-        #[arg(long, default_value_t = 2.0)]
+        #[arg(long, default_value_t = 2.0, value_parser = cast::parse_idle_limit)]
         idle_limit: f64,
     },
 }
@@ -2101,12 +2101,11 @@ pub fn rsync_remotes(args: &[String]) -> Result<(String, Vec<(usize, String)>)> 
             value_next = !a.contains('=') && RSYNC_VALUE_OPTS.contains(&name);
             continue;
         }
-        if !after_dashes && a.starts_with('-') && a.len() > 1 {
-            let shorts: Vec<char> = a[1..].chars().collect();
-            if shorts.contains(&'e') {
+        if let Some(shorts) = a.strip_prefix('-').filter(|s| !after_dashes && !s.is_empty()) {
+            if shorts.contains('e') {
                 bail!("telepy rsync sets rsync's -e itself (its ssh through Telepy); put extra ssh options in --ssh-opt before rsync's options.");
             }
-            value_next = shorts.last().is_some_and(|c| RSYNC_VALUE_SHORTS.contains(c));
+            value_next = shorts.ends_with(RSYNC_VALUE_SHORTS);
             continue;
         }
         if a.starts_with("rsync://") {
@@ -4856,8 +4855,10 @@ fn recordings(api: &Api, a: RecordingsArgs) -> Result<i32> {
             }
             let mut out = std::io::stdout();
             for ((_, data), wait) in c.events.iter().zip(cast::schedule(&c.events, speed, idle_limit)) {
-                if wait > 0.0 {
-                    std::thread::sleep(Duration::from_secs_f64(wait));
+                // 錄影檔裡的時間是別人的資料：算不出來的等待（太大、不是數字）就不等。/ The file's times are someone
+                // else's data: a wait that cannot be a length (too large, not a number) is skipped.
+                if let Ok(pause) = Duration::try_from_secs_f64(wait) {
+                    std::thread::sleep(pause);
                 }
                 out.write_all(data.as_bytes())?;
                 out.flush()?;

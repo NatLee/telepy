@@ -153,22 +153,17 @@ pub fn strip_blocks(existing: &str, aliases: &[String]) -> String {
     for line in existing.split_inclusive('\n') {
         let bare = line.trim_end_matches(['\n', '\r']);
         if let Some((alias, buf)) = buffered.as_mut() {
-            buf.push_str(line);
             if bare == close_marker(alias) {
                 buffered = None;
-            } else if bare.starts_with("# >>> telepy ") {
-                // 前一個區塊沒有結尾：原樣保留，這一行重新判斷。/ The previous block never closed: keep it.
-                let text = std::mem::take(buf);
-                let keep = &text[..text.len().saturating_sub(line.len())];
-                out.push_str(keep);
-                buffered = None;
-                if let Some(a) = aliases.iter().find(|a| bare == open_marker(a)) {
-                    buffered = Some((a.clone(), line.to_string()));
-                } else {
-                    out.push_str(line);
-                }
+                continue;
             }
-            continue;
+            if !bare.starts_with("# >>> telepy ") {
+                buf.push_str(line);
+                continue;
+            }
+            // 前一個區塊沒有結尾：原樣保留，這一行重新判斷。/ The previous block never closed: keep it.
+            out.push_str(buf);
+            buffered = None;
         }
         if let Some(a) = aliases.iter().find(|a| bare == open_marker(a)) {
             buffered = Some((a.clone(), line.to_string()));
@@ -511,8 +506,10 @@ pub fn standalone(stanzas: &[Stanza], self_path: &str, known_hosts: &str, identi
     for s in &stanzas {
         let mut s = s.clone();
         for (k, v) in s.options.iter_mut() {
-            if k.eq_ignore_ascii_case("ProxyCommand") && v.starts_with("ssh ") && !v.contains(" -F ") {
-                *v = format!("ssh -F {self_path} {}", &v[4..]);
+            if k.eq_ignore_ascii_case("ProxyCommand") && !v.contains(" -F ") {
+                if let Some(args) = v.strip_prefix("ssh ") {
+                    *v = format!("ssh -F {self_path} {args}");
+                }
             }
             if k.eq_ignore_ascii_case("UserKnownHostsFile") {
                 *v = known_hosts.to_string();

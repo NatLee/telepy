@@ -337,7 +337,7 @@ fn error_line(e: reqwest::Error) -> String {
 fn clip_body(body: &[u8]) -> String {
     let s = String::from_utf8_lossy(body);
     match s.char_indices().nth(BODY_KEPT) {
-        Some((i, _)) => format!("{}…", &s[..i]),
+        Some((i, _)) => format!("{}…", s.get(..i).unwrap_or_default()),
         None => s.into_owned(),
     }
 }

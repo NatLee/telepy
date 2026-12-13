@@ -135,7 +135,7 @@ pub fn parse_posix(out: &str) -> DeviceAnswer {
 pub fn parse_windows_ping(out: &str) -> Option<u8> {
     let up = out.to_ascii_uppercase();
     let at = up.find("TTL=")?.saturating_add(4);
-    up[at..].chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
+    up.get(at..).unwrap_or_default().chars().take_while(char::is_ascii_digit).collect::<String>().parse().ok()
 }
 
 // ---------------------------------------------------------------- clues
@@ -171,7 +171,7 @@ const DEBIAN: &[(&str, &str)] = &[("10.0p1", "13"), ("9.2p1", "12"), ("8.4p1", "
 /// `OpenSSH_8.9p1` → `8.9p1`
 fn openssh_version(banner: &str) -> Option<&str> {
     let at = banner.find("OpenSSH_")?.saturating_add(8);
-    banner[at..].split(|c: char| c.is_whitespace() || c == '-').next().filter(|v| !v.is_empty())
+    banner.get(at..).unwrap_or_default().split(|c: char| c.is_whitespace() || c == '-').next().filter(|v| !v.is_empty())
 }
 
 /// SSH 問候 → 線索（發行版、版本）。沒有發行版字樣的 OpenSSH 只當說明。/ An SSH greeting → a clue.
@@ -202,7 +202,7 @@ fn ssh_clue(line: &str) -> Option<Evidence> {
         // `+deb12u7` 直接寫著；沒有就照 OpenSSH 版本。/ `+deb12u7` says it; else by the OpenSSH version.
         let release = lower
             .find("+deb")
-            .map(|i| lower[i.saturating_add(4)..].chars().take_while(char::is_ascii_digit).collect::<String>())
+            .map(|i| lower.get(i.saturating_add(4)..).unwrap_or_default().chars().take_while(char::is_ascii_digit).collect::<String>())
             .filter(|n| !n.is_empty())
             .or_else(|| openssh_version(line).and_then(|v| DEBIAN.iter().find(|(o, _)| *o == v)).map(|(_, n)| n.to_string()));
         let name = match release {

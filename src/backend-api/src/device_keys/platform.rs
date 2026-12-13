@@ -102,8 +102,8 @@ pub fn sftp_path(program_data: &str) -> String {
     let p = program_data.trim();
     let bytes = p.as_bytes();
     if matches!(bytes, [drive, b':', ..] if drive.is_ascii_alphabetic()) {
-        let rest = p[2..].replace('\\', "/");
-        format!("/{}:{}", p[..1].to_ascii_uppercase(), rest.trim_end_matches('/'))
+        let rest = p.get(2..).unwrap_or_default().replace('\\', "/");
+        format!("/{}:{}", p.get(..1).unwrap_or_default().to_ascii_uppercase(), rest.trim_end_matches('/'))
     } else {
         p.trim_end_matches('/').to_string()
     }

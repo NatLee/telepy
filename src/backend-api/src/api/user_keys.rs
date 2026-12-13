@@ -18,7 +18,7 @@ use crate::state::AppState;
 use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::util::json_str;
 use crate::expiry::{check_expiry, parse_expiry};
-use chrono::{Duration, Utc};
+use chrono::Utc;
 
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -181,7 +181,7 @@ pub async fn new_key_expiry(db: &Db, given: Option<&Value>) -> ApiResult<Option<
     let now = Utc::now();
     let expires = match given {
         Some(v) => check_expiry(parse_expiry(v).map_err(|m| ApiError::field("expires_at", m))?, now, max_days),
-        None if max_days > 0 => Ok(Some(now.plus(Duration::days(max_days)))),
+        None if max_days > 0 => Ok(Some(now.plus(crate::util::span::days(max_days)))),
         None => Ok(None),
     }
     .map_err(|m| ApiError::field("expires_at", m))?;

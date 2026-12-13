@@ -468,7 +468,7 @@ pub async fn run(state: AppState) {
         if live.is_empty() {
             continue;
         }
-        let stale = db_time(chrono::Utc::now().minus(chrono::Duration::hours(REFRESH_AFTER_HOURS)));
+        let stale = db_time(chrono::Utc::now().minus(crate::util::span::hours(REFRESH_AFTER_HOURS)));
         let due = match db::tunnel_endpoints::probe_due(&state.db, &stale).await {
             Ok(d) => d,
             Err(e) => {

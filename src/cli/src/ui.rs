@@ -322,7 +322,7 @@ fn atoms(line: &str) -> Vec<(usize, String)> {
     // 2. A flag and its value (`--probe 192.168.1.20:22`): broken between them, the next line would start with a
     //    value out of nowhere. The value has to look like one (a digit or a punctuation mark in it): the "or" of
     //    `--plain or …` belongs to the sentence and is left alone.
-    let is_flag = |w: &str| w.len() > 2 && w.starts_with("--") && w[2..].chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let is_flag = |w: &str| w.strip_prefix("--").is_some_and(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
     let is_value = |w: &str| !w.starts_with(['(', '-']) && w.trim_end_matches(['.', ',', ';', ':', ')']).chars().any(|c| !c.is_ascii_alphabetic());
     let mut merged: Vec<(usize, String)> = Vec::with_capacity(out.len());
     let mut command = false;
@@ -369,31 +369,30 @@ pub fn linkify(text: &str, on: bool) -> String {
     let ok = |c: char| c.is_ascii_graphic() && !matches!(c, '<' | '>' | '"' | '\'' | '`' | '\\' | '{' | '}' | '|' | '^');
     let mut out = String::with_capacity(text.len().saturating_add(32));
     let mut i = 0;
-    while i < text.len() {
-        let rest = &text[i..];
+    while let Some((before, rest)) = text.split_at_checked(i) {
+        let Some(c) = rest.chars().next() else { break };
         let starts = rest.starts_with("https://") || rest.starts_with("http://");
-        let after_boundary = text[..i].chars().next_back().is_none_or(|p| p.is_whitespace() || matches!(p, '(' | '[' | '<' | '"' | '\'' | '`'));
+        let after_boundary = before.chars().next_back().is_none_or(|p| p.is_whitespace() || matches!(p, '(' | '[' | '<' | '"' | '\'' | '`'));
         if starts && after_boundary {
-            let mut end = rest.find(|c: char| !ok(c)).unwrap_or(rest.len());
+            let mut url = rest.split(|c: char| !ok(c)).next().unwrap_or_default();
+            let mut chars = url.chars();
             // 結尾的標點不算；括號只有沒配對時才不算（`…/wiki/Foo_(bar)` 留著）。/ Trailing punctuation is left out; a bracket only when unmatched.
-            while let Some(c) = rest[..end].chars().next_back() {
-                let unmatched = |open: char, close: char| rest[..end].matches(close).count() > rest[..end].matches(open).count();
-                if matches!(c, '.' | ',' | ';' | ':' | '!' | '?') || (c == ')' && unmatched('(', ')')) || (c == ']' && unmatched('[', ']')) {
-                    end = end.saturating_sub(1);
+            while let Some(last) = chars.next_back() {
+                let unmatched = |open: char, close: char| url.matches(close).count() > url.matches(open).count();
+                if matches!(last, '.' | ',' | ';' | ':' | '!' | '?') || (last == ')' && unmatched('(', ')')) || (last == ']' && unmatched('[', ']')) {
+                    url = chars.as_str();
                 } else {
                     break;
                 }
             }
-            let url = &rest[..end];
             if url.split_once("://").is_some_and(|(_, host)| !host.is_empty()) {
                 out.push_str(&link_start(url));
                 out.push_str(url);
                 out.push_str(LINK_END);
-                i = i.saturating_add(end);
+                i = i.saturating_add(url.len());
                 continue;
             }
         }
-        let c = rest.chars().next().unwrap_or(' ');
         out.push(c);
         i = i.saturating_add(c.len_utf8());
     }
@@ -413,8 +412,8 @@ fn cut(word: &str, max: usize) -> (String, String) {
     // 可以切的地方：(位元組位置, 到那裡的寬度, 那裡開著的連結)。/ Places to cut: (byte, width so far, the link open there).
     let mut seps: Vec<(usize, usize, Option<&str>)> = Vec::new();
     let mut at_overflow = word.len();
-    while i < word.len() {
-        let rest = &word[i..];
+    while let Some(rest) = word.get(i..) {
+        let Some(c) = rest.chars().next() else { break };
         if let Some(csi) = rest.strip_prefix("\x1b[") {
             let n = csi.find(|c: char| c.is_ascii_alphabetic()).map_or(rest.len(), |k| k.saturating_add(3));
             coloured = true;
@@ -423,12 +422,11 @@ fn cut(word: &str, max: usize) -> (String, String) {
         }
         if rest.starts_with("\x1b]") {
             let n = rest.find('\x07').map(|k| k.saturating_add(1)).into_iter().chain(rest.find("\x1b\\").map(|k| k.saturating_add(2))).min().unwrap_or(rest.len());
-            let seq = &rest[..n];
+            let Some(seq) = rest.get(..n) else { break };
             open = seq.strip_prefix("\x1b]8;").and_then(|p| p.split_once(';')).and_then(|(_, u)| u.strip_suffix("\x1b\\").or_else(|| u.strip_suffix('\x07'))).filter(|u| !u.is_empty()).map(|_| seq);
             i = i.saturating_add(n);
             continue;
         }
-        let c = rest.chars().next().unwrap_or(' ');
         let w = table::width(c.encode_utf8(&mut [0; 4]));
         if used > 0 && used.saturating_add(w) > max {
             at_overflow = i;
@@ -440,6 +438,7 @@ fn cut(word: &str, max: usize) -> (String, String) {
             seps.push((i, used, open));
         }
     }
+    // 沒有超寬或位元組位置無效時，保留整個字。/ Keep the word intact if it fits or a byte offset is invalid.
     if at_overflow == word.len() {
         return (word.to_string(), String::new());
     }
@@ -449,9 +448,10 @@ fn cut(word: &str, max: usize) -> (String, String) {
         Some(&(at, _, link)) => (at, link),
         None => (at_overflow, open),
     };
+    let Some((head, tail)) = word.split_at_checked(at) else { return (word.to_string(), String::new()) };
     match link {
-        Some(start) => (format!("{}{LINK_END}", &word[..at]), format!("{start}{}", &word[at..])),
-        None => (word[..at].to_string(), word[at..].to_string()),
+        Some(start) => (format!("{head}{LINK_END}"), format!("{start}{tail}")),
+        None => (head.to_string(), tail.to_string()),
     }
 }
 
@@ -908,7 +908,7 @@ pub fn progress_line(label: &str, done: u64, total: Option<u64>, elapsed: Durati
             } else if let Some(r) = rate {
                 tail.push(format!("{}/s", size(r as u64)));
                 if extras == 3 && done < total {
-                    tail.push(format!("{} left", secs(Duration::from_secs_f64((total.saturating_sub(done) as f64 / r).min(5999.0)))));
+                    tail.push(format!("{} left", secs(Duration::try_from_secs_f64((total.saturating_sub(done) as f64 / r).min(5999.0)).unwrap_or_default())));
                 }
             }
         }

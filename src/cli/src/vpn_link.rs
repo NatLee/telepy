@@ -76,7 +76,7 @@ pub fn client_handshake(stream: &mut TcpStream, key: &[u8]) -> Result<String> {
     stream.write_all(&nc)?;
     let mut reply = [0u8; KEY_LEN * 2];
     stream.read_exact(&mut reply).context("the service did not answer")?;
-    let (ns, proof) = reply.split_at(KEY_LEN);
+    let (ns, proof) = reply.split_first_chunk::<KEY_LEN>().map(|(ns, proof)| (ns.as_slice(), proof)).context("the service's answer is too short")?;
     if !same(proof, &tag(key, "server", &nc, ns)) {
         bail!("what answered on the service's port is not the Telepy VPN service installed for this account");
     }

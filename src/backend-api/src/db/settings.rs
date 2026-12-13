@@ -4,6 +4,11 @@ use sqlx::FromRow;
 
 use super::Db;
 
+/// 以「天」計的站台設定最多幾天（十年，跟 `api_token_max_days` 一樣）。超過的日期會越過 9999 年，資料庫裡用字串比的時間就錯了。
+/// The most days a day-count site setting takes (ten years, as `api_token_max_days`). Further dates pass the year
+/// 9999, where the times the database compares as text go wrong.
+pub const MAX_DAYS: i64 = 3650;
+
 #[derive(Debug, Clone, FromRow)]
 pub struct SiteSettings {
     pub id: i64,
@@ -51,6 +56,7 @@ pub struct SiteSettings {
     pub notify_private_targets: bool,
     /// 每個人最多幾個個人 webhook。/ Personal webhooks per user.
     pub notify_max_webhooks: i64,
+    /// 0 = 不限；寫入時最多 [`MAX_DAYS`]。/ 0 = no limit; at most [`MAX_DAYS`] when written.
     pub user_key_max_days: i64,
     /// API token 最長效期（天，0 = 不限，也可以不到期）。/ Longest an API token may be valid, in days (0 = no limit, "never" allowed).
     pub api_token_max_days: i64,
@@ -74,6 +80,7 @@ pub struct SiteSettings {
     pub desktop_file_transfer: bool,
     pub mfa_require_totp: bool,
     pub mfa_require_passkey: bool,
+    /// 0 = 一直留；寫入時最多 [`MAX_DAYS`]。/ 0 = keep them; at most [`MAX_DAYS`] when written.
     pub recording_retention_days: i64,
     pub command_approval_timeout: i64,
     pub signin_lifetime: i64,

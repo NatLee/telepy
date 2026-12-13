@@ -37,8 +37,9 @@ pub fn parse_method(raw: &str) -> Result<String, String> {
 pub fn parse_since(raw: &str, now: i64) -> Result<i64, String> {
     let r = raw.trim();
     let bad = || format!("Write --since as 30m, 2h, 7d (back from now) or an RFC 3339 time such as 2026-10-27T09:00:00+08:00 (not '{raw}')");
-    if let Some(unit) = r.chars().last().filter(|c| c.is_ascii_alphabetic()) {
-        let n: i64 = r[..r.len().saturating_sub(1)].parse().map_err(|_| bad())?;
+    let mut chars = r.chars();
+    if let Some(unit) = chars.next_back().filter(|c| c.is_ascii_alphabetic()) {
+        let n: i64 = chars.as_str().parse().map_err(|_| bad())?;
         let secs = match unit.to_ascii_lowercase() {
             's' => 1,
             'm' => 60,
@@ -50,7 +51,10 @@ pub fn parse_since(raw: &str, now: i64) -> Result<i64, String> {
         if n < 0 {
             return Err(bad());
         }
-        return Ok(now.saturating_sub(n.saturating_mul(secs)));
+        // 往回超過 1970 年（或大到算不出來）：說清楚，不要悄悄變成「從最早開始」。
+        // Further back than 1970 (or too large to compute): say so instead of quietly meaning "from the start".
+        let back = n.checked_mul(secs).filter(|b| *b <= now).ok_or_else(|| format!("--since {raw} reaches back before 1970; give a smaller number"))?;
+        return Ok(now.saturating_sub(back));
     }
     table::parse_iso(r).ok_or_else(bad)
 }
@@ -269,6 +273,10 @@ mod tests {
         assert_eq!(parse_since("2026-10-27T08:00:00+08:00", now), Ok(table::parse_iso("2026-10-27T00:00:00Z").unwrap()));
         for bad in ["", "h", "3y", "-2h", "yesterday", "1.5h", "2026-10-27"] {
             assert!(parse_since(bad, now).is_err(), "{bad}");
+        }
+        // 大到溢位或早於 1970：錯誤，不是「從最早開始」。/ Overflowing or before 1970: an error, not "from the start".
+        for far in ["9999999999999999w", "99999999999d", "100000w"] {
+            assert!(parse_since(far, now).unwrap_err().contains("before 1970"), "{far}");
         }
     }
 

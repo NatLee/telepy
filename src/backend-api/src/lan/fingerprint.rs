@@ -131,16 +131,16 @@ pub fn parse_http(buf: &[u8], tls: bool, port: u16) -> Option<Service> {
         }
     }
     let body_at = text.find("\r\n\r\n").map(|i| i.saturating_add(4)).unwrap_or(text.len());
-    s.title = title_of(&text[body_at..]);
+    s.title = title_of(text.get(body_at..).unwrap_or_default());
     Some(s)
 }
 
 fn realm_of(header: &str) -> Option<String> {
     let lower = header.to_ascii_lowercase();
     let i = lower.find("realm=")?.saturating_add(6);
-    let rest = header[i..].trim_start_matches('"');
+    let rest = header.get(i..).unwrap_or_default().trim_start_matches('"');
     let end = rest.find('"').unwrap_or(rest.len());
-    let r = clean(&rest[..end]);
+    let r = clean(rest.get(..end).unwrap_or_default());
     (!r.is_empty()).then_some(r)
 }
 
@@ -149,24 +149,27 @@ fn realm_of(header: &str) -> Option<String> {
 pub fn title_of(html: &str) -> Option<String> {
     let lower = html.to_ascii_lowercase();
     let open = lower.find("<title")?;
-    let start = open.saturating_add(lower[open..].find('>')?).saturating_add(1);
-    let end = start.saturating_add(lower[start..].find("</title")?);
-    let t = clean(&decode_entities(&html[start..end]));
+    let start = open.saturating_add(lower.get(open..).unwrap_or_default().find('>')?).saturating_add(1);
+    let end = start.saturating_add(lower.get(start..).unwrap_or_default().find("</title")?);
+    let t = clean(&decode_entities(html.get(start..end).unwrap_or_default()));
     (!t.is_empty()).then_some(t)
 }
 
 fn decode_entities(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
-    while let Some(i) = rest.find('&') {
-        out.push_str(&rest[..i]);
-        let tail = &rest[i..];
-        let Some(semi) = tail[..tail.len().min(10)].find(';') else {
+    while let Some((before, tail)) = rest.find('&').and_then(|i| rest.split_at_checked(i)) {
+        out.push_str(before);
+        // `&` 之後 10 個位元組內的 `;`。以前切 `tail[..10]`，第 10 個位元組落在中文字中間就 panic（`&abc 東京`）。
+        // A `;` within 10 bytes of the `&`. This used to slice `tail[..10]`, which panicked when byte 10 fell inside a
+        // multi-byte character (`&abc 東京`).
+        let after_amp = tail.strip_prefix('&').unwrap_or(tail);
+        let Some(semi) = tail.bytes().take(10).position(|b| b == b';') else {
             out.push('&');
-            rest = &tail[1..];
+            rest = after_amp;
             continue;
         };
-        let name = &tail[1..semi];
+        let name = tail.get(1..semi).unwrap_or_default();
         let ch = match name {
             "amp" => Some('&'),
             "lt" => Some('<'),
@@ -174,18 +177,18 @@ fn decode_entities(s: &str) -> String {
             "quot" => Some('"'),
             "apos" | "#39" => Some('\''),
             "nbsp" => Some(' '),
-            n if n.starts_with("#x") || n.starts_with("#X") => u32::from_str_radix(&n[2..], 16).ok().and_then(char::from_u32),
-            n if n.starts_with('#') => n[1..].parse().ok().and_then(char::from_u32),
+            n if n.starts_with("#x") || n.starts_with("#X") => n.get(2..).and_then(|hex| u32::from_str_radix(hex, 16).ok()).and_then(char::from_u32),
+            n if n.starts_with('#') => n.strip_prefix('#').and_then(|dec| dec.parse().ok()).and_then(char::from_u32),
             _ => None,
         };
         match ch {
             Some(c) => {
                 out.push(c);
-                rest = &tail[semi.saturating_add(1)..];
+                rest = tail.get(semi.saturating_add(1)..).unwrap_or_default();
             }
             None => {
                 out.push('&');
-                rest = &tail[1..];
+                rest = after_amp;
             }
         }
     }
@@ -269,6 +272,19 @@ pub fn cert_info(der: &[u8]) -> Option<CertInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 以前在這裡 panic：`&` 之後第 10 個位元組落在多位元組字元中間。/ Used to panic: byte 10 after the `&` inside a multi-byte character.
+    #[test]
+    fn entities_next_to_wide_characters() {
+        assert_eq!(decode_entities("Tom &abc 東京"), "Tom &abc 東京");
+        assert_eq!(decode_entities("東京 &amp; 大阪 &#x6771; &#20140;"), "東京 & 大阪 東 京");
+        assert_eq!(title_of("<TITLE>&abc 東京 &lt;b&gt;</title>").as_deref(), Some("&abc 東京 <b>"));
+        // 一長串 `&`：每個只看後面 10 個位元組，不會越來越慢。/ A long run of `&`: each looks at 10 bytes only.
+        let many = "&".repeat(200_000);
+        let started = std::time::Instant::now();
+        assert_eq!(decode_entities(&many), many);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
 
     #[test]
     fn reads_an_http_answer() {

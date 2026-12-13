@@ -810,7 +810,7 @@ impl Memory {
 
 pub fn memory_path(temp: &Path, tcp: &str, url: &str, uid: &str) -> PathBuf {
     use sha2::Digest;
-    let tag = hex(&sha2::Sha256::digest(format!("{tcp} {url}").as_bytes()))[..12].to_string();
+    let tag: String = hex(&sha2::Sha256::digest(format!("{tcp} {url}").as_bytes())).chars().take(12).collect();
     temp.join(format!("telepy-ws-{tag}-{uid}"))
 }
 

@@ -120,7 +120,7 @@ pub async fn by_hash(db: &Db, hash: &str) -> sqlx::Result<Option<ApiToken>> {
 /// 使用者的 token：還有效的 + 最近 30 天內撤銷 / 到期的（列表上看得到發生了什麼），新的在前。
 /// A user's tokens: live ones plus those revoked / expired in the last 30 days, newest first.
 pub async fn for_user(db: &Db, user_id: i64) -> sqlx::Result<Vec<ApiToken>> {
-    let since = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::days(30)));
+    let since = crate::util::db_time(chrono::Utc::now().minus(crate::util::span::days(30)));
     sqlx::query_as(&format!(
         "SELECT {COLS} FROM {T} WHERE user_id = ? AND (revoked_at IS NULL OR revoked_at > ?) AND expires_at > ? ORDER BY id DESC"
     ))
@@ -134,7 +134,7 @@ pub async fn for_user(db: &Db, user_id: i64) -> sqlx::Result<Vec<ApiToken>> {
 /// 一條隧道的通道 token：還有效的 + 最近 30 天內撤銷 / 到期的，新的在前。
 /// A tunnel's tunnel tokens: live ones plus those revoked / expired in the last 30 days, newest first.
 pub async fn for_machine_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<ApiToken>> {
-    let since = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::days(30)));
+    let since = crate::util::db_time(chrono::Utc::now().minus(crate::util::span::days(30)));
     sqlx::query_as(&format!(
         "SELECT {COLS} FROM {T} WHERE machine_tunnel_id = ? AND (revoked_at IS NULL OR revoked_at > ?) AND expires_at > ? ORDER BY id DESC"
     ))
@@ -148,7 +148,7 @@ pub async fn for_machine_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<Api
 /// 每一條隧道的通道 token（跟 `for_machine_tunnel` 同一個範圍：有效的 + 最近 30 天內撤銷 / 到期的），新的在前。
 /// Every tunnel's tunnel tokens (the range of `for_machine_tunnel`: live plus revoked / expired in the last 30 days), newest first.
 pub async fn all_machine(db: &Db) -> sqlx::Result<Vec<ApiToken>> {
-    let since = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::days(30)));
+    let since = crate::util::db_time(chrono::Utc::now().minus(crate::util::span::days(30)));
     sqlx::query_as(&format!("SELECT {COLS} FROM {T} WHERE machine_tunnel_id IS NOT NULL AND (revoked_at IS NULL OR revoked_at > ?) AND expires_at > ? ORDER BY id DESC"))
         .bind(&since)
         .bind(&since)
@@ -241,7 +241,7 @@ pub async fn mark_unused_notice(db: &Db, id: i64) -> sqlx::Result<()> {
 
 /// 例行清理：撤銷 / 過期超過 30 天的、使用者已刪除的。/ Housekeeping: long-dead tokens and tokens of deleted users.
 pub async fn cleanup(db: &Db) -> sqlx::Result<u64> {
-    let before = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::days(30)));
+    let before = crate::util::db_time(chrono::Utc::now().minus(crate::util::span::days(30)));
     let mut n = sqlx::query(&format!("DELETE FROM {T} WHERE (revoked_at IS NOT NULL AND revoked_at < ?) OR expires_at < ?"))
         .bind(&before)
         .bind(&before)

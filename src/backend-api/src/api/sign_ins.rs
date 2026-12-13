@@ -46,7 +46,7 @@ impl<'a> Attempt<'a> {
 /// Is this successful sign-in's country or browser new within 90 days? A failed lookup counts as no.
 async fn new_device(state: &AppState, user_id: i64, meta: &ClientMeta) -> bool {
     use crate::auth::devices::{is_new_device, ua_family, Seen, SEEN_WINDOW_DAYS};
-    let since = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::days(SEEN_WINDOW_DAYS)));
+    let since = crate::util::db_time(chrono::Utc::now().minus(crate::util::span::days(SEEN_WINDOW_DAYS)));
     let Ok(rows) = db::sign_ins::recent_ok(&state.db, user_id, &since).await else { return false };
     let seen = |ip: Option<&str>, ua: Option<&str>| Seen { country: country_of(&state.geoip, ip), family: ua_family(ua) };
     let history: Vec<Seen> = rows.iter().map(|(ip, ua)| seen(ip.as_deref(), ua.as_deref())).collect();
@@ -143,7 +143,7 @@ const MAX_DEVICES: usize = 3;
 /// Pure: the devices whose public address at that time equals the sign-in's (behind the same NAT, usually the same
 /// place). Only connections that overlap in time count: a dynamic address is later handed to someone else.
 pub fn devices_at(at: chrono::NaiveDateTime, ip: &str, spans: &[DeviceSpan]) -> Vec<(i64, String)> {
-    let slack = chrono::Duration::minutes(SPAN_SLACK_MINUTES);
+    let slack = crate::util::span::minutes(SPAN_SLACK_MINUTES);
     let mut out: Vec<(i64, String)> = Vec::new();
     for s in spans {
         let overlaps = s.from.minus(slack) <= at && s.to.is_none_or(|to| at <= to.plus(slack));

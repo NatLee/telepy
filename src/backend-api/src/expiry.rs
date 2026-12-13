@@ -2,7 +2,7 @@
 //! Parsing and validating expiry times (shares, personal keys). Pure functions.
 
 use crate::util::TimeMath;
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 
 /// null / "" = 不到期；RFC 3339 時間，或 `YYYY-MM-DD`（那天 UTC 23:59:59）。
@@ -33,7 +33,7 @@ pub fn check_expiry(at: Option<DateTime<Utc>>, now: DateTime<Utc>, max_days: i64
         None if max_days > 0 => Err(limit()),
         None => Ok(None),
         Some(t) if t <= now => Err("Pick a time in the future.".to_string()),
-        Some(t) if max_days > 0 && t > now.plus(Duration::days(max_days)).plus(Duration::minutes(10)) => Err(limit()),
+        Some(t) if max_days > 0 && t > now.plus(crate::util::span::days(max_days)).plus(crate::util::span::minutes(10)) => Err(limit()),
         Some(t) => Ok(Some(t)),
     }
 }

@@ -192,11 +192,10 @@ fn parse_line(n: usize, raw: &str) -> Line {
         return plain(n, raw, LineKind::Comment);
     }
     let end = s.find(|c: char| c.is_whitespace() || c == '=').unwrap_or(s.len());
-    if end == 0 {
+    let Some((key, rest)) = s.split_at_checked(end).filter(|(key, _)| !key.is_empty()) else {
         return plain(n, raw, LineKind::Invalid);
-    }
-    let key = &s[..end];
-    let mut rest = s[end..].trim_start_matches([' ', '\t']);
+    };
+    let mut rest = rest.trim_start_matches([' ', '\t']);
     if let Some(r) = rest.strip_prefix('=') {
         rest = r.trim_start_matches([' ', '\t']);
     }
@@ -270,7 +269,7 @@ fn close_marker(raw: &str) -> Option<String> {
 
 /// Telepy 產生的裝置 ProxyCommand：`ssh … -W <x> <伺服器別名>`。/ The device ProxyCommand Telepy writes.
 fn telepy_jump(cmd: &str) -> Option<String> {
-    if !cmd.starts_with("ssh") || !cmd[3..].starts_with(char::is_whitespace) {
+    if !cmd.strip_prefix("ssh")?.starts_with(char::is_whitespace) {
         return None;
     }
     let words: Vec<&str> = cmd.split_whitespace().collect();
@@ -608,8 +607,8 @@ fn hostname_template(b: &Block, l: &Line) -> Option<String> {
     if value.contains('%') || name.contains('%') {
         return None;
     }
-    let at = value.find(name.as_str())?;
-    Some(format!("{}%h{}", &value[..at], &value[at.saturating_add(name.len())..]))
+    let (prefix, suffix) = value.split_once(name.as_str())?;
+    Some(format!("{prefix}%h{suffix}"))
 }
 
 fn block_features(b: &Block, keep: &HashSet<usize>, templates: &HashMap<String, usize>) -> Vec<Feature> {

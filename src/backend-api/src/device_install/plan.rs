@@ -334,7 +334,7 @@ fn forward_target(spec: &str) -> Option<String> {
     port.parse::<u16>().ok()?;
     let host = if let Some(stripped) = rest.strip_suffix(']') {
         let open = stripped.rfind('[')?;
-        &rest[open..]
+        rest.get(open..).unwrap_or_default()
     } else {
         rest.rsplit(':').next()?
     };
@@ -451,7 +451,7 @@ pub fn parse_ssh(line: &str) -> Option<SshSpec> {
             i = i.saturating_add(1);
             continue;
         }
-        let flags = &w[1..];
+        let flags = w.get(1..).unwrap_or_default();
         let mut handled = false;
         for (pos, c) in flags.char_indices() {
             if !VALUE_FLAGS.contains(c) {
@@ -460,7 +460,7 @@ pub fn parse_ssh(line: &str) -> Option<SshSpec> {
                 }
                 continue;
             }
-            let inline = &flags[pos.saturating_add(c.len_utf8())..];
+            let inline = flags.get(pos.saturating_add(c.len_utf8())..).unwrap_or_default();
             let value = if inline.is_empty() {
                 i = i.saturating_add(1);
                 words.get(i).map(|s| s.to_string())?

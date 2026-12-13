@@ -440,7 +440,7 @@ fn strictest<'a>(each: &[ScopeVerdict<'a>]) -> ScopeVerdict<'a> {
 
 fn truncate(s: &str) -> &str {
     match s.char_indices().nth(MAX_LINE) {
-        Some((i, _)) => &s[..i],
+        Some((i, _)) => s.get(..i).unwrap_or_default(),
         None => s,
     }
 }

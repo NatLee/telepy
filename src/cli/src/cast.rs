@@ -29,6 +29,17 @@ pub fn parse(text: &str) -> Result<Cast, String> {
     Ok(Cast { width: header.at("width").as_u64().unwrap_or(80), height: header.at("height").as_u64().unwrap_or(24), events })
 }
 
+/// `--speed`：0.01 到 1000 倍。太慢的速度會讓一秒的停頓變成好幾年（以前在這裡 panic）。
+/// `--speed`: 0.01 to 1000 times. A tiny speed turns a one-second pause into years (this used to panic).
+pub fn parse_speed(raw: &str) -> Result<f64, String> {
+    raw.trim().parse::<f64>().ok().filter(|s| (0.01..=1000.0).contains(s)).ok_or_else(|| format!("--speed must be a number from 0.01 to 1000 (not '{raw}')"))
+}
+
+/// `--idle-limit`：0（不限）或正的秒數。/ `--idle-limit`: 0 (no limit) or a positive number of seconds.
+pub fn parse_idle_limit(raw: &str) -> Result<f64, String> {
+    raw.trim().parse::<f64>().ok().filter(|s| s.is_finite() && *s >= 0.0).ok_or_else(|| format!("--idle-limit must be 0 or a number of seconds (not '{raw}')"))
+}
+
 /// 每個事件前要等多久（秒）：除以速度、停頓上限 `idle_limit`（0 = 不限）。/ The delay before each event.
 pub fn schedule(events: &[(f64, String)], speed: f64, idle_limit: f64) -> Vec<f64> {
     let speed = if speed > 0.0 { speed } else { 1.0 };
@@ -49,6 +60,19 @@ pub fn schedule(events: &[(f64, String)], speed: f64, idle_limit: f64) -> Vec<f6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speed_and_idle_limit_are_bounded() {
+        assert_eq!(parse_speed("2"), Ok(2.0));
+        assert_eq!(parse_speed("0.01"), Ok(0.01));
+        for bad in ["0", "-1", "1e-20", "1e9", "NaN", "inf", "fast"] {
+            assert!(parse_speed(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse_idle_limit("0"), Ok(0.0));
+        for bad in ["-1", "NaN", "inf", "x"] {
+            assert!(parse_idle_limit(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn parses_and_squeezes_pauses() {

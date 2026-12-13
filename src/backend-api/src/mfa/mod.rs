@@ -254,7 +254,7 @@ impl SecretBox {
         if blob.len() < 12 + 16 {
             return None;
         }
-        let (nonce, ct) = blob.split_at(12);
+        let (nonce, ct) = blob.split_at_checked(12)?;
         cipher.decrypt(Nonce::from_slice(nonce), ct).ok()
     }
 }
@@ -267,7 +267,7 @@ const RECOVERY_ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
 pub fn new_recovery_code() -> String {
     let mut rng = rand::thread_rng();
     let chars: String = (0..12).filter_map(|_| rand::seq::SliceRandom::choose(RECOVERY_ALPHABET, &mut rng)).map(|b| *b as char).collect();
-    format!("{}-{}-{}", &chars[0..4], &chars[4..8], &chars[8..12])
+    format!("{}-{}-{}", chars.get(0..4).unwrap_or_default(), chars.get(4..8).unwrap_or_default(), chars.get(8..12).unwrap_or_default())
 }
 
 /// 比對前正規化：小寫、去掉空白與連字號。/ Normalise before hashing: lowercase, no spaces or dashes.

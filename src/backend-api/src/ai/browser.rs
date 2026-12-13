@@ -460,7 +460,7 @@ pub fn normalize_url(raw: &str) -> Result<String, String> {
     if raw.len() > 4096 {
         return Err("url is too long (4096 characters at most)".into());
     }
-    let has_scheme = raw.find(':').is_some_and(|i| raw[..i].chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) && !raw[i.saturating_add(1)..].starts_with(|c: char| c.is_ascii_digit()));
+    let has_scheme = raw.find(':').is_some_and(|i| raw.get(..i).unwrap_or_default().chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) && !raw.get(i.saturating_add(1)..).unwrap_or_default().starts_with(|c: char| c.is_ascii_digit()));
     let candidate = if has_scheme { raw.to_string() } else { format!("https://{raw}") };
     let url = url::Url::parse(&candidate).map_err(|e| format!("'{raw}' is not a valid URL: {e}"))?;
     match url.scheme() {
