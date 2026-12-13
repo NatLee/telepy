@@ -38,6 +38,8 @@ use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 /// `telepy vpn --carrier` 在裝置上的幫手（UDP、ping、查名稱），只活在那條 SSH 連線裡。
 /// The device-side helper of `telepy vpn --carrier` (UDP, ping, names), alive only inside that SSH session.
 pub mod agent;
+/// `telepy vpn --carrier` 的一條 TCP 連線（兩端共用）。/ One TCP connection of `telepy vpn --carrier` (shared by both ends).
+pub mod flow;
 
 /// 內建的 SSH client：沒有可用 ssh 的裝置由它自己跑反向隧道（`telepy-carrier tunnel`）。
 /// The built-in SSH client: runs the reverse tunnel itself on devices without a usable ssh (`telepy-carrier tunnel`).
@@ -466,6 +468,51 @@ pub async fn ssh_port_back(host: &str, port: u16, proxy: Option<&Proxy>, schedul
         }
     }
     std::future::pending::<()>().await
+}
+
+// ------------------------------------------------------------------ open files
+
+/// 把「這個程序能開幾個檔案」調到系統允許的上限（macOS 的預設只有 256，Linux 1024），回傳調完的值；Windows 沒有
+/// 這個上限可調。每條 VPN 連線在引擎裡是一個、在 `ssh -D` 裡也是一個（`telepy vpn` 啟動 ssh 前先調，ssh 會繼承），
+/// 裝置上的 agent 每條連線、每個 UDP 流也各一個。
+/// Raise how many files this process may open to what the system allows (macOS starts at 256, Linux at 1024) and
+/// return the value in force; nothing to raise on Windows. Every VPN connection is one in the engine and one in
+/// `ssh -D` (`telepy vpn` raises it before starting ssh, which inherits it), and on the device the agent holds one
+/// per connection and per UDP flow.
+#[cfg(unix)]
+pub fn raise_open_files() -> Option<u64> {
+    // macOS：硬上限是「無限」時，軟上限最多只能設到 OPEN_MAX（10240）。/ macOS: with an unlimited hard limit the soft one may go to OPEN_MAX (10240) at most.
+    let most: u64 = if cfg!(target_os = "macos") { 10240 } else { 65536 };
+    let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: getrlimit / setrlimit 只讀寫這個區域變數。/ They only read and write this local.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+        return None;
+    }
+    #[allow(clippy::unnecessary_cast)]
+    let (cur, max) = (lim.rlim_cur as u64, lim.rlim_max as u64);
+    let want = most.min(max);
+    if cur < want {
+        let raised = libc::rlimit { rlim_cur: want as libc::rlim_t, rlim_max: lim.rlim_max };
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
+            return Some(want);
+        }
+    }
+    Some(cur)
+}
+
+#[cfg(not(unix))]
+pub fn raise_open_files() -> Option<u64> {
+    None
+}
+
+/// 這個錯誤是不是「開不出更多檔案 / socket 了」。/ Whether this error means no more files / sockets can be opened.
+pub fn out_of_files(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    let codes = [libc::EMFILE, libc::ENFILE];
+    // WSAEMFILE、WSAENOBUFS。
+    #[cfg(not(unix))]
+    let codes = [10024, 10055];
+    e.raw_os_error().is_some_and(|c| codes.contains(&c))
 }
 
 // ------------------------------------------------------------------ relays

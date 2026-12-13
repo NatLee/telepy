@@ -769,6 +769,40 @@ pub fn max_connections(os: Os, open_files: Option<u64>, over_ssh: bool) -> (usiz
     }
 }
 
+/// agent 沒把一條 TCP 連線開起來：是那個目的地連不上，還是 agent 自己帶滿了。
+/// The agent did not open a TCP connection: the destination could not be reached, or the agent itself is full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentTcpFail {
+    Refused(&'static str),
+    Full(&'static str),
+}
+
+/// 讀 agent 的 `TcpOpened`。經 agent 走時，連不上的原因是裝置自己說的（`ssh -D` 連不上只會把連線關掉，分不出來）。
+/// Reads the agent's `TcpOpened`. Through the agent the reason a connection failed is the device's own (`ssh -D` just
+/// closes the connection, so its reasons can't be told apart).
+pub fn agent_tcp_result(status: u8) -> Result<(), AgentTcpFail> {
+    use telepy_carrier::agent as a;
+    match status {
+        a::TCP_OK => Ok(()),
+        a::TCP_REFUSED => Err(AgentTcpFail::Refused("connection refused")),
+        a::TCP_UNREACHABLE => Err(AgentTcpFail::Refused("no route to it from the device")),
+        a::TCP_TIMED_OUT => Err(AgentTcpFail::Refused("no answer from it (timed out)")),
+        a::TCP_FULL => Err(AgentTcpFail::Full("The device's carrier holds all the connections it can (the device's limit on open files); new ones are refused until others close.")),
+        _ => Err(AgentTcpFail::Refused("the device couldn't open it")),
+    }
+}
+
+/// agent 接上時說的那一句。`tcp` = TCP 連線也經它走。/ The line said when the agent connects. `tcp` = TCP connections go through it too.
+pub fn agent_up_note(version: &str, ping: bool, tcp: bool) -> String {
+    let what = match (ping, tcp) {
+        (true, true) => "TCP connections, ping, UDP and names go through it",
+        (false, true) => "TCP connections, UDP and names go through it (this account may not ping there)",
+        (true, false) => "ping, UDP and names go through too",
+        (false, false) => "UDP and names go through too (this account may not ping there)",
+    };
+    format!("The device's carrier ({version}) is helping: {what}.")
+}
+
 /// 滿了的時候先放掉哪一條：只在「有一頭已經講完」的連線裡挑最久沒動靜的（`(連線, 一頭講完了, 最後有動靜的時刻)`）。
 /// 兩頭都還開著的不動——跟 Linux 的連線追蹤表滿了時一樣：先丟快結束的，不然拒絕新的。
 /// Which connection goes first when the VPN is full: only among those with one side already finished, the one quiet
