@@ -860,9 +860,9 @@ async fn bridge_channels(fwd: Arc<Forward>, client: Channel<Msg>, originator: St
         .channel_open_forwarded_tcpip(fwd.address.clone(), fwd.client_port, originator, originator_port)
         .await
         .map_err(|e| anyhow::anyhow!("open forwarded-tcpip: {e}"))?;
-    let mut a = client.into_stream();
-    let mut b = device.into_stream();
-    tokio::io::copy_bidirectional(&mut a, &mut b).await?;
+    // 不是 `copy_bidirectional`：一頭不在了、另一個方向卡在寫入時它永遠不回傳（見 `crate::relay`）。
+    // Not `copy_bidirectional`: with one side gone and the other direction stuck in a write it never returns (see `crate::relay`).
+    crate::relay::both(client.into_stream(), device.into_stream(), crate::relay::half_closed()).await;
     Ok(())
 }
 

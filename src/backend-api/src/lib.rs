@@ -47,6 +47,7 @@ pub mod permissions;
 pub mod presence;
 pub mod proxy;
 pub mod recording;
+pub mod relay;
 pub mod release_key;
 pub mod remote_browser;
 pub mod scim;

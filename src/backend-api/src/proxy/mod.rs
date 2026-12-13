@@ -315,13 +315,14 @@ impl ProxyConn {
         if stop.borrow().is_some() {
             return;
         }
-        let copy = tokio::io::copy_bidirectional(&mut client, &mut self.stream);
-        tokio::pin!(copy);
+        // `relay::both`：一頭結束後另一頭安靜太久就收掉，不然這條連線的名額會一直佔著（`copy_bidirectional` 要兩頭都結束）。
+        // `relay::both`: once one side has ended, too long a silence from the other ends it, or the connection would keep
+        // its slot for good (`copy_bidirectional` needs both sides to end).
         let moved = tokio::select! {
-            r = &mut copy => r.ok(),
+            moved = crate::relay::both(&mut client, &mut self.stream, crate::relay::half_closed()) => Some(moved),
             _ = stop.wait_for(Option::is_some) => None,
         };
-        if let Some((up, down)) = moved {
+        if let Some(crate::relay::Moved { a_to_b: up, b_to_a: down }) = moved {
             session.up.fetch_add(up, Ordering::Relaxed);
             session.down.fetch_add(down, Ordering::Relaxed);
         }

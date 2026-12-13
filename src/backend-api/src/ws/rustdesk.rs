@@ -185,7 +185,12 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
                             write_audit(&state, session.tunnel_id, a.on_action(&op), &audit_tail).await;
                         }
                     }
-                    if channel.write_all(&codec::encode_frame(&b)).await.is_err() {
+                    // 這個寫入在 `select!` 的分支裡面：卡住的話（裝置不見了，而它的接收視窗剛好是 0，russh 不會醒），
+                    // 下面的停止、結束、登出訊號全都進不來，這個 session 就永遠佔著一個遠端桌面的名額。
+                    // This write sits inside the `select!` arm: stuck (the device is gone while its receive window was
+                    // 0, which russh never wakes from), none of the stop / end / sign-out signals below get in, and
+                    // the session keeps a remote-desktop slot for good.
+                    if crate::relay::write_all_moving(&mut channel, &codec::encode_frame(&b), crate::relay::WRITE_STALL).await.is_err() {
                         close_code = Some(CLOSE_DEVICE_CLOSED);
                         break "device";
                     }
