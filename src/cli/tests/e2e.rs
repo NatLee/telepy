@@ -240,7 +240,7 @@ async fn cli_against_the_server() {
     // OpenSSH's `~` is the account's home, not $HOME: point the paths at this temp dir, alice's key for both hops.
     let patch = |text: &str| {
         let cfg = vs_cfg.to_str().unwrap();
-        text.replace("ProxyCommand ssh -W", &format!("ProxyCommand ssh -F {cfg} -W")).replace("~/.ssh/telepy_known_hosts", vs.join("telepy_known_hosts").to_str().unwrap())
+        text.replace("ProxyCommand ssh -W", &format!("ProxyCommand ssh -F {cfg} -W")).replace("~/.ssh/telepy_known_hosts", h.join(".ssh").join("telepy_known_hosts").to_str().unwrap())
             + &format!("Host *\n    IdentityFile {}\n    IdentitiesOnly yes\n    BatchMode yes\n", alice.key.path.display())
     };
     let plain_ssh = |cmd: &'static str| {
@@ -1038,6 +1038,11 @@ async fn a_machine_token_needs_no_tunnel_name_reads_from_files_and_says_when_it_
     // 通道名稱省略。/ The tunnel name left out.
     let o = telepy(h, &["exec", "--", "echo", "hi-from-$USER"]).await;
     assert!(o.code == 0 && o.stdout.trim() == "hi-from-pi", "{}\n{}", o.stdout, o.stderr);
+    // config install：通道 token 沒有個人金鑰，裝了也連不上——說清楚，什麼都不寫。
+    // config install: a tunnel token has no personal key, so the blocks couldn't log in — said plainly, nothing written.
+    let o = telepy(h, &["config", "install", "--all"]).await;
+    assert!(o.code != 0 && o.stderr.contains("telepy config install needs a personal SSH key"), "{}", o.stderr);
+    assert!(!h.join(".ssh").join("telepy.conf").exists() && !h.join(".ssh").join("config").exists());
     let o = telepy(h, &["status"]).await;
     assert!(o.code == 0 && o.stdout.contains("box"), "{}\n{}", o.stdout, o.stderr);
     if sftp_server_bin().is_some() {

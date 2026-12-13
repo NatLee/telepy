@@ -1482,7 +1482,8 @@ struct Dashboard {
 
 fn dashboard(api: &Api) -> Result<Dashboard> {
     let d = ui::wait("Reading your tunnels", || api.get("/api/reverse/server/dashboard"))?;
-    let tunnels = d.at("tunnels").as_array().cloned().unwrap_or_default();
+    // 少了清單不能當成「沒有通道」：之後的指令照這份清單做事。/ A missing list is not "no tunnels": what follows acts on it.
+    let tunnels = d.at("tunnels").as_array().cloned().ok_or_else(|| anyhow!("Telepy's answer has no tunnel list; try again, or update telepy (`telepy update`)."))?;
     // Tab 補完的名字順手更新；CI 用環境變數的 token 時不留檔。/ Tab completion's names, refreshed on the way; none written for a token from the environment (CI).
     if api.is_stored() {
         complete::remember_tunnels(&api.server, &tunnels);
@@ -4149,6 +4150,8 @@ fn config(api: &Api, a: ConfigArgs) -> Result<i32> {
         ConfigAction::Tidy { file, wildcards, check, yes } => return config_tidy(file, wildcards, check, yes),
         ConfigAction::VpnAdmin { value } => return admin::config(value.as_deref()),
     };
+    // 通道 token 沒有個人的 SSH 金鑰，裝了區塊也連不上。/ A tunnel token has no personal SSH key: the blocks couldn't log in.
+    refuse_machine(api, "config install")?;
     let d = dashboard(api)?;
     let picked: Vec<Value> = if all {
         d.tunnels.clone()
@@ -4157,29 +4160,31 @@ fn config(api: &Api, a: ConfigArgs) -> Result<i32> {
     } else {
         tunnels.iter().map(|n| resolve(&d.tunnels, n).map(|(t, _)| t)).collect::<Result<_>>()?
     };
-    let mut stanzas: Vec<sshcfg::Stanza> = Vec::new();
     let mut known: Vec<String> = Vec::new();
     // 這台 Telepy 的伺服器區塊別名與舊版的共用別名（每個回應都一樣）。/ This server's alias and the old shared one.
     let mut server = sshcfg::LEGACY_SERVER_ALIAS.to_string();
     let mut legacy = sshcfg::LEGACY_SERVER_ALIAS.to_string();
     let mut carrier: Option<(String, Option<String>)> = None;
+    let mut gathered = sshcfg::Gathered::default();
     for t in &picked {
-        let id = t["id"].as_i64().unwrap_or_default();
+        let name = name_of(t);
+        let id = t["id"].as_i64().ok_or_else(|| anyhow!("Telepy's tunnel list has an entry without an id ({name}); nothing was changed."))?;
         let cfg = api.get(&format!("/tunnels/server/config/{id}"))?;
+        // 回應不像 ssh config 就停：少了一段不能當成「沒有」。/ An answer that isn't an ssh config stops here: a missing part is not "nothing".
+        if !cfg.is_object() || !cfg.at("config").is_string() {
+            bail!("Telepy's answer for {name} is not an ssh config; nothing was changed. Try again, or update telepy (`telepy update`).");
+        }
         server = sshcfg::server_alias(&cfg).to_string();
         legacy = cfg.at("server").at("legacy_alias").as_str().unwrap_or(sshcfg::LEGACY_SERVER_ALIAS).to_string();
         carrier = carrier_target(&cfg);
-        for st in sshcfg::server_stanzas(&cfg) {
-            if !stanzas.iter().any(|x| x.alias == st.alias) {
-                stanzas.push(st);
-            }
-        }
+        gathered.add(name, &server, sshcfg::server_stanzas(&cfg));
         for l in s(&cfg, "known_hosts").lines().filter(|l| !l.trim().is_empty()) {
             if !known.iter().any(|k| k == l) {
                 known.push(l.to_string());
             }
         }
     }
+    let sshcfg::Gathered { mut stanzas, clashes, .. } = gathered;
     if stanzas.iter().all(|s| s.alias == server) {
         bail!("None of these tunnels has an account you can use.");
     }
@@ -4207,19 +4212,27 @@ fn config(api: &Api, a: ConfigArgs) -> Result<i32> {
     // command does). With --file: only that file, as before.
     let split = file.is_none();
     let target = file.unwrap_or_else(|| ssh_home.join(sshcfg::INCLUDED_FILE));
+    // 要動的檔先全部讀到，才開始寫：讀不到（權限、不是 UTF-8…）就停，不能當成空檔——那會把整份檔案換掉。
+    // Every file this touches is read before anything is written: one that can't be read (permissions, not UTF-8…)
+    // stops the install instead of counting as empty, which would replace the whole file.
+    // 區塊裡寫的是 ~/.ssh/telepy_known_hosts（後端的 LAPTOP_KNOWN_HOSTS），用 --file 時也存在那裡，不放在目標檔旁邊。
+    // The blocks name ~/.ssh/telepy_known_hosts (the backend's LAPTOP_KNOWN_HOSTS), so it is saved there with --file too,
+    // not next to the target.
+    let kh = ssh_home.join("telepy_known_hosts");
+    let kh_text = if known.is_empty() { None } else { Some(read_or_empty(&kh)?) };
+    let existing = read_or_empty(&target)?;
+    let cfg_path = ssh_home.join("config");
+    let cfg = if split { read_or_empty(&cfg_path)? } else { String::new() };
     if let Some(dir) = target.parent() {
         std::fs::create_dir_all(dir)?;
     }
     // 生成的 config 指到 ~/.ssh/telepy_known_hosts：先存它（只換這台的行，別的伺服器的留著）。
     // The generated config points at ~/.ssh/telepy_known_hosts: save it first (this server's lines replaced, others kept).
-    if !known.is_empty() {
-        let kh = target.parent().unwrap_or(&ssh_home).join("telepy_known_hosts");
-        std::fs::write(&kh, sshcfg::merge_known_hosts(&std::fs::read_to_string(&kh).unwrap_or_default(), &known))?;
+    if let Some(text) = kh_text {
+        std::fs::create_dir_all(&ssh_home)?;
+        write_owner_only(&kh, &sshcfg::merge_known_hosts(&text, &known))?;
     }
-    let existing = std::fs::read_to_string(&target).unwrap_or_default();
     let (kept, shadowed, shadow_note) = if split {
-        let cfg_path = ssh_home.join("config");
-        let cfg = std::fs::read_to_string(&cfg_path).unwrap_or_default();
         let r = sshcfg::install_split(&cfg, &existing, &stanzas, &server, &legacy);
         // 有變才動 ~/.ssh/config（先留 config.bak）；telepy.conf 每次都寫（舊的留 telepy.conf.bak）。
         // ~/.ssh/config is touched only when it changes (config.bak first); telepy.conf is written every time (the old one kept as telepy.conf.bak).
@@ -4255,19 +4268,50 @@ fn config(api: &Api, a: ConfigArgs) -> Result<i32> {
     if !shadowed.is_empty() {
         ui::say(ui::Mark::Warn, &format!("Note: {}", shadow_note.replace("{}", &shadowed.join(" "))));
     }
+    if !clashes.is_empty() {
+        ui::say(ui::Mark::Warn, &format!("Not written, the name is taken by another tunnel: {}. Rename one of the tunnels to reach both with plain ssh (`telepy ssh <tunnel>` reaches either).", clashes.join(", ")));
+    }
     let aliases: Vec<&str> = stanzas.iter().map(|s| s.alias.as_str()).filter(|a| *a != server && !kept.iter().any(|k| k == a)).collect();
     ui::say(ui::Mark::Ok, &format!("Wrote {} host(s) to {}: {}. Connect with: ssh {}", aliases.len(), tilde(&target), aliases.join(", "), aliases.first().unwrap_or(&"")));
     ui::say(ui::Mark::Ok, &format!("They reach Telepy {}.", way_in(if carried { &via } else { "ssh" })));
     Ok(0)
 }
 
-/// 寫檔並設成只有自己能讀寫（ssh 不讀群組可寫的設定檔）。/ Write a file readable by its owner only (ssh refuses a group-writable config).
+/// 讀一個設定檔；不存在 = 空的。其他讀不到的情況（權限、不是 UTF-8…）是錯誤：當成空檔會把整份檔案換掉。
+/// Read a config file; a missing one is empty. Any other failure (permissions, not UTF-8…) is an error: counting it as
+/// empty would replace the whole file.
+fn read_or_empty(path: &Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(anyhow!("can't read {}: {e}; nothing was changed", tilde(path))),
+    }
+}
+
+/// 寫檔並設成只有自己能讀寫（ssh 不讀群組可寫的設定檔）。先寫到同一個目錄的暫存檔再換上，寫到一半斷掉時原檔還在；
+/// 連結（dotfiles 常把 ~/.ssh/config 連到別處）寫的是它指到的檔，連結本身留著。暫存檔名不以 `.conf` 結尾，ssh 的
+/// `Include *.conf` 不會讀到它。
+/// Write a file readable by its owner only (ssh refuses a group-writable config). The text goes to a temp file in the
+/// same directory first and then replaces the file, so a write cut short leaves the old file; a link (dotfiles often
+/// link ~/.ssh/config elsewhere) has its target written and stays a link. The temp name never ends in `.conf`, so an
+/// `Include *.conf` never reads it.
 fn write_owner_only(path: &std::path::Path, text: &str) -> Result<()> {
-    std::fs::write(path, text)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let dir = real.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+    let name = real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
+    let tmp = dir.join(format!(".{name}.telepy-{}.tmp", std::process::id()));
+    let done = (|| -> std::io::Result<()> {
+        std::fs::write(&tmp, text)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&tmp, &real)
+    })();
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(anyhow!("can't write {}: {e}", tilde(path)));
     }
     Ok(())
 }
@@ -6933,6 +6977,50 @@ mod tests {
     /// 每個指令預設都是 auto；`--fallback` 還收（舊腳本），但不再影響寫出來的那一行；`--via web` 只帶網址。
     /// Every command defaults to auto; `--fallback` is still accepted (older scripts) but changes nothing written;
     /// `--via web` carries only the URL.
+    #[test]
+    fn a_config_file_that_cannot_be_read_is_not_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_or_empty(&dir.path().join("missing")).unwrap(), "", "missing = empty");
+        let bad = dir.path().join("latin1");
+        std::fs::write(&bad, b"Host caf\xe9\n").unwrap();
+        let e = read_or_empty(&bad).unwrap_err().to_string();
+        assert!(e.contains("nothing was changed"), "{e}");
+        assert!(read_or_empty(dir.path()).is_err(), "a directory is not an empty file");
+    }
+
+    #[test]
+    fn config_files_are_replaced_whole_and_links_stay_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("config");
+        write_owner_only(&plain, "one\n").unwrap();
+        write_owner_only(&plain, "two\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&plain).unwrap(), "two\n");
+        let left: Vec<String> = std::fs::read_dir(dir.path()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, ["config"], "no temp file is left behind");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&plain).unwrap().permissions().mode() & 0o777, 0o600);
+            // dotfiles 的連結：寫的是它指到的檔，連結還在。/ A dotfiles link: its target is written, the link stays.
+            let real = dir.path().join("dotfiles-ssh-config");
+            std::fs::write(&real, "old\n").unwrap();
+            let link = dir.path().join("linked");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            write_owner_only(&link, "new\n").unwrap();
+            assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::read_to_string(&real).unwrap(), "new\n");
+            // 寫不進去：原檔不動，暫存檔不留。/ A write that fails leaves the file and no temp file.
+            let ro = dir.path().join("ro");
+            std::fs::create_dir(&ro).unwrap();
+            std::fs::write(ro.join("config"), "keep\n").unwrap();
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o500)).unwrap();
+            assert!(write_owner_only(&ro.join("config"), "lost\n").is_err());
+            std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert_eq!(std::fs::read_to_string(ro.join("config")).unwrap(), "keep\n");
+            assert_eq!(std::fs::read_dir(&ro).unwrap().count(), 1);
+        }
+    }
+
     #[test]
     fn config_install_via_and_the_carrier_fallback() {
         let via = |argv: &[&str]| match Cli::try_parse_from(argv).unwrap().command {
