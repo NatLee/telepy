@@ -1327,7 +1327,7 @@ mod tests {
         assert!(r.ok, "{r:?}");
         assert_eq!(r.checked, 100_000);
         assert!(took < Duration::from_secs(10), "verify took {took:?}");
-        eprintln!("verified 100k rows in {took:?}");
+        eoutln!("verified 100k rows in {took:?}");
     }
 
     /// 100k 列、第 2 列被改：重新封存要重算幾乎每一列，也要在合理時間內做完。
@@ -1344,7 +1344,7 @@ mod tests {
         // 單跑約 5 秒（debug）；上限放寬給滿載的機器（和其他測試一起跑），只抓得到失控的慢。
         // About 5 s alone on a debug build; the bound leaves room for a loaded machine and only catches a runaway.
         assert!(took < Duration::from_secs(60), "re-seal took {took:?}");
-        eprintln!("re-sealed 100k rows in {took:?}");
+        eoutln!("re-sealed 100k rows in {took:?}");
         assert!(report(&db, Table::Gateway).await.ok);
     }
 }

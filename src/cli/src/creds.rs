@@ -304,7 +304,7 @@ mod tests {
         let kc = dir.path().join("t.keychain-db").display().to_string();
         let ok = |args: &[&str]| std::process::Command::new("/usr/bin/security").args(args).output().is_ok_and(|o| o.status.success());
         if !ok(&["create-keychain", "-p", "pw", &kc]) || !ok(&["unlock-keychain", "-p", "pw", &kc]) {
-            eprintln!("no keychain could be created here; skipped");
+            eoutln!("no keychain could be created here; skipped");
             return;
         }
         let server = "https://t.example";

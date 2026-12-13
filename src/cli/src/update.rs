@@ -232,7 +232,7 @@ pub fn finish(bg: Option<Background>) {
     if let Some(bg) = bg {
         if let Ok(Some(latest)) = bg.rx.recv_timeout(WAIT_AT_EXIT) {
             if let Some(line) = notice(VERSION, &latest) {
-                eprintln!("\n{line}");
+                eoutln!("\n{line}");
             }
         }
     }

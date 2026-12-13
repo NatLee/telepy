@@ -252,9 +252,9 @@ impl Ctx {
             return;
         }
         said.push(key);
-        eprintln!("{}: {message}", self.label);
+        eoutln!("{}: {message}", self.label);
         if let Some(a) = advice(code, &self.api.server) {
-            eprintln!("  {a}");
+            eoutln!("  {a}");
         }
     }
 }

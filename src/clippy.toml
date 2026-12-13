@@ -8,6 +8,9 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
+# `print!` / `println!` / `eprint!` / `eprintln!` 寫不出去就 panic：改用 `out!` / `outln!` / `eout!` / `eoutln!`
+# （`out.rs`）。/ The `print!` family panics when the write fails: use `out!` / `outln!` / `eout!` / `eoutln!` (`out.rs`).
+allow-print-in-tests = true
 
 # 會 panic、但不是運算子的呼叫（上面的 lint 看不到）。chrono 的長度建構子在數字超出範圍時 panic：改用
 # `util::span::{days, seconds, …}`（backend），它們超出時停在最長 / 最短的長度。

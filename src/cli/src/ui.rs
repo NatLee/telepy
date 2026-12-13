@@ -238,13 +238,13 @@ pub fn render_to(groups: &[Group], colour: bool, width: usize) -> String {
 /// is a line, as it always was).
 pub fn print(groups: &[Group]) {
     let width = if human() { prose_width(Stream::Out) } else { usize::MAX };
-    print!("{}", render_to(groups, color::enabled(Stream::Out), width));
+    out!("{}", render_to(groups, color::enabled(Stream::Out), width));
 }
 
 /// 同 [`print`]，印到標準錯誤。/ Like [`print`], on stderr.
 pub fn eprint(groups: &[Group]) {
     let width = if human_err() { prose_width(Stream::Err) } else { usize::MAX };
-    eprint!("{}", render_to(groups, color::enabled(Stream::Err), width));
+    eout!("{}", render_to(groups, color::enabled(Stream::Err), width));
 }
 
 /// 散文最寬幾格：一行再長就不好讀，寬螢幕上也不拉到底。/ Prose is never wider than this: longer lines are hard to read, however wide the window.
@@ -599,18 +599,18 @@ pub fn linked_out(text: &str) -> String {
 /// sentence, as it always was.
 pub fn say(mark: Mark, text: &str) {
     if human_err() {
-        eprint!("{}", said(mark, text, prose_width(Stream::Err), color::enabled(Stream::Err)));
+        eout!("{}", said(mark, text, prose_width(Stream::Err), color::enabled(Stream::Err)));
     } else {
-        eprintln!("{text}");
+        eoutln!("{text}");
     }
 }
 
 /// 同 [`say`]，但印在標準輸出（那句話本身就是這個指令的結果時）。/ Like [`say`], on stdout (when the sentence itself is the command's result).
 pub fn say_out(mark: Mark, text: &str) {
     if human() {
-        print!("{}", said(mark, text, prose_width(Stream::Out), color::enabled(Stream::Out)));
+        out!("{}", said(mark, text, prose_width(Stream::Out), color::enabled(Stream::Out)));
     } else {
-        println!("{text}");
+        outln!("{text}");
     }
 }
 
@@ -618,18 +618,18 @@ pub fn say_out(mark: Mark, text: &str) {
 /// A hint after an outcome (stderr): indented, dim and wrapped for people; the plain line for scripts.
 pub fn hint(text: &str) {
     if human_err() {
-        eprint!("{}", hinted(text, prose_width(Stream::Err), color::enabled(Stream::Err)));
+        eout!("{}", hinted(text, prose_width(Stream::Err), color::enabled(Stream::Err)));
     } else {
-        eprintln!("{text}");
+        eoutln!("{text}");
     }
 }
 
 /// 同 [`hint`]，印在標準輸出。/ Like [`hint`], on stdout.
 pub fn hint_out(text: &str) {
     if human() {
-        print!("{}", hinted(text, prose_width(Stream::Out), color::enabled(Stream::Out)));
+        out!("{}", hinted(text, prose_width(Stream::Out), color::enabled(Stream::Out)));
     } else {
-        println!("{text}");
+        outln!("{text}");
     }
 }
 
@@ -639,9 +639,9 @@ pub fn hint_out(text: &str) {
 /// the layout must not drop it): for people wrapped to the terminal's width, the lines it wraps into under its start.
 pub fn flag(mark: Mark, text: &str) {
     if human_err() {
-        eprint!("{}", said(mark, text, prose_width(Stream::Err), color::enabled(Stream::Err)));
+        eout!("{}", said(mark, text, prose_width(Stream::Err), color::enabled(Stream::Err)));
     } else {
-        eprintln!("{} {text}", mark.paint(color::enabled(Stream::Err)));
+        eoutln!("{} {text}", mark.paint(color::enabled(Stream::Err)));
     }
 }
 
@@ -657,25 +657,25 @@ pub fn told(text: &str, style: anstyle::Style, width: usize, colour: bool) -> St
 /// (in `style` as before).
 pub fn tell(style: anstyle::Style, text: &str) {
     if human_err() {
-        eprint!("{}", told(text, style, prose_width(Stream::Err), color::enabled(Stream::Err)));
+        eout!("{}", told(text, style, prose_width(Stream::Err), color::enabled(Stream::Err)));
     } else {
-        eprintln!("{}", color::err(style, text));
+        eoutln!("{}", color::err(style, text));
     }
 }
 
 /// 同 [`tell`]，印在標準輸出。/ Like [`tell`], on stdout.
 pub fn tell_out(style: anstyle::Style, text: &str) {
     if human() {
-        print!("{}", told(text, style, prose_width(Stream::Out), color::enabled(Stream::Out)));
+        out!("{}", told(text, style, prose_width(Stream::Out), color::enabled(Stream::Out)));
     } else {
-        println!("{}", color::out(style, text));
+        outln!("{}", color::out(style, text));
     }
 }
 
 /// 表格底下的一行小結（只給人看；stdout）。/ A summary line under a table (for people only; stdout).
 pub fn footer(text: &str) {
     if human() {
-        println!("{}", color::out(color::DIM, text));
+        outln!("{}", color::out(color::DIM, text));
     }
 }
 

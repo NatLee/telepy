@@ -10,11 +10,11 @@ license = "AGPL-3.0-only"
 # A crate of its own: the server's Docker build only sees src/backend-api, so nothing here affects it.
 
 # 測試以外的程式碼不用會 panic 的寫法：unwrap / expect / panic / unreachable、`a[i]` 與 `a[i..j]`（越界）、整數的
-# `+ - * / %`（溢位、除以零）。出錯就回錯誤或用有定義的結果（`.get()`、`saturating_*`、`checked_*`），不讓整個 task
+# `+ - * / %`（溢位、除以零）、`print!` 那一組（寫不出去，改用 `outln!` 等）。出錯就回錯誤或用有定義的結果（`.get()`、`saturating_*`、`checked_*`），不讓整個 task
 # （或整支程式）倒下。`cargo clippy` 會指出來，而且應該什麼都不印；測試裡照常可用（`src/clippy.toml`；算術在測試裡
 # clippy 預設就不看）。真的不會失敗的少數幾處個別標 `#[allow]` 並寫明原因。
 # Nothing that can panic outside tests: unwrap / expect / panic / unreachable, `a[i]` and `a[i..j]` (out of range),
-# integer `+ - * / %` (overflow, division by zero). A failure is returned as an error or given a defined result
+# integer `+ - * / %` (overflow, division by zero), the `print!` family (a failed write; use `outln!` and co.). A failure is returned as an error or given a defined result
 # (`.get()`, `saturating_*`, `checked_*`) instead of taking the task (or the whole program) down. `cargo clippy` points
 # them out and should print nothing at all; tests may still use them (`src/clippy.toml`; clippy does not look at
 # arithmetic in tests anyway). The few calls that cannot fail carry their own `#[allow]` with the reason.
@@ -27,6 +27,8 @@ indexing_slicing = "warn"
 arithmetic_side_effects = "warn"
 string_slice = "warn"
 disallowed_methods = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
 
 [[bin]]
 name = "telepy"
@@ -93,8 +95,8 @@ getifaddrs = "0.6"
 
 # 憑證存在系統的金鑰圈（macOS Keychain、Windows 認證管理員）；Linux 用 0600 的檔案（無頭伺服器 / CI 常沒有 Secret Service）。
 # Credentials go to the OS keyring on macOS / Windows; Linux uses a 0600 file (headless boxes and CI rarely run a Secret Service).
-# SIGPIPE 回到預設：輸出管線被關掉（`telepy ls | head`）就安靜結束，不是 println! panic。
-# SIGPIPE back to its default: a closed output pipe (`telepy ls | head`) ends telepy quietly instead of a println! panic.
+# SIGPIPE 回到預設：輸出管線被關掉（`telepy ls | head`）就安靜結束，不是照樣跑完（寫入只會得到錯誤）。
+# SIGPIPE back to its default: a closed output pipe (`telepy ls | head`) ends telepy quietly instead of running on (writes would only get an error).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

@@ -148,9 +148,9 @@ pub fn login(server: &str, scope: &str, optional: &[&str], no_browser: bool) -> 
     if !scope.trim().is_empty() {
         url.query_pairs_mut().append_pair("scope", scope.trim());
     }
-    eprintln!("Opening Telepy in your browser to approve the CLI. If nothing opens, visit:\n\n  {}\n", crate::ui::linked_err(url.as_str()));
+    eoutln!("Opening Telepy in your browser to approve the CLI. If nothing opens, visit:\n\n  {}\n", crate::ui::linked_err(url.as_str()));
     if !no_browser && !open_browser(url.as_str()) {
-        eprintln!("(Could not start a browser.)");
+        eoutln!("(Could not start a browser.)");
     }
 
     // 等瀏覽器回呼（最多 10 分鐘，同意頁的授權碼也只活 10 分鐘）。/ Wait for the callback (10 minutes, like the code).

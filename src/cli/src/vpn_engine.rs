@@ -65,7 +65,7 @@ pub(crate) fn say_line(line: String) {
             return;
         }
     }
-    eprintln!("{}", crate::vpn_line(&line));
+    eoutln!("{}", crate::vpn_line(&line));
 }
 
 macro_rules! say {

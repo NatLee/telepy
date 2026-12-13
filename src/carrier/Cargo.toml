@@ -12,11 +12,11 @@ license = "AGPL-3.0-only"
 # functions. The server's Docker build only sees src/backend-api.
 
 # 測試以外的程式碼不用會 panic 的寫法：unwrap / expect / panic / unreachable、`a[i]` 與 `a[i..j]`（越界）、整數的
-# `+ - * / %`（溢位、除以零）。出錯就回錯誤或用有定義的結果（`.get()`、`saturating_*`、`checked_*`），不讓整個 task
+# `+ - * / %`（溢位、除以零）、`print!` 那一組（寫不出去，改用 `outln!` 等）。出錯就回錯誤或用有定義的結果（`.get()`、`saturating_*`、`checked_*`），不讓整個 task
 # （或整支程式）倒下。`cargo clippy` 會指出來，而且應該什麼都不印；測試裡照常可用（`src/clippy.toml`；算術在測試裡
 # clippy 預設就不看）。真的不會失敗的少數幾處個別標 `#[allow]` 並寫明原因。
 # Nothing that can panic outside tests: unwrap / expect / panic / unreachable, `a[i]` and `a[i..j]` (out of range),
-# integer `+ - * / %` (overflow, division by zero). A failure is returned as an error or given a defined result
+# integer `+ - * / %` (overflow, division by zero), the `print!` family (a failed write; use `outln!` and co.). A failure is returned as an error or given a defined result
 # (`.get()`, `saturating_*`, `checked_*`) instead of taking the task (or the whole program) down. `cargo clippy` points
 # them out and should print nothing at all; tests may still use them (`src/clippy.toml`; clippy does not look at
 # arithmetic in tests anyway). The few calls that cannot fail carry their own `#[allow]` with the reason.
@@ -29,6 +29,8 @@ indexing_slicing = "warn"
 arithmetic_side_effects = "warn"
 string_slice = "warn"
 disallowed_methods = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
 
 [[bin]]
 name = "telepy-carrier"
