@@ -71,12 +71,8 @@ pub async fn resolve(addr: &str) -> Vec<IpAddr> {
 pub fn spawn_bridge(tcp: TcpStream, channel: ChannelStream<Msg>, lease: Lease) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let _lease = lease;
-        let mut tcp = tcp;
-        let mut channel = channel;
-        match tokio::io::copy_bidirectional(&mut tcp, &mut channel).await {
-            Ok((to_device, to_guacd)) => tracing::debug!(to_device, to_guacd, "desktop: bridge closed"),
-            Err(e) => tracing::debug!(error = %e, "desktop: bridge ended with an error"),
-        }
+        let moved = crate::relay::both(tcp, channel, crate::relay::half_closed()).await;
+        tracing::debug!(to_device = moved.a_to_b, to_guacd = moved.b_to_a, "desktop: bridge closed");
     })
 }
 

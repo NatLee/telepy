@@ -9,6 +9,9 @@ use russh::{Channel, ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
 
 use super::pool::Lease;
 
+/// 寫進 PTY 的一段輸入最多可以等多久（見 `Shell::write`）。/ How long one piece of input to the PTY may wait (see `Shell::write`).
+const INPUT_STALL: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// 一個開著的 PTY shell。欄位順序 = drop 順序：先關 channel，再還 lease。
 pub struct PtySession {
     rx: ChannelReadHalf,
@@ -88,8 +91,19 @@ impl PtySession {
         }
     }
 
+    /// 每一段（16 KiB）最多等 `INPUT_STALL`：前景程式不讀輸入、視窗用完時，寫入會一直等；呼叫它的地方在網頁終端機的
+    /// `select!` 分支裡，等著的時候輸出、心跳、「結束」都進不來，而裝置這時斷線的話 russh 不會叫醒它。
+    /// Each piece (16 KiB) may take `INPUT_STALL` at most: with a foreground program that reads no input and the
+    /// window used up, the write waits; its caller sits inside the web terminal's `select!` arm, where output, the
+    /// heartbeat and End are all kept out meanwhile, and russh never wakes it if the device drops then.
     pub async fn write(&self, data: &[u8]) -> anyhow::Result<()> {
-        self.tx.data_bytes(data.to_vec()).await.context("write to the pty")
+        for piece in data.chunks(16 * 1024) {
+            match tokio::time::timeout(INPUT_STALL, self.tx.data_bytes(piece.to_vec())).await {
+                Ok(sent) => sent.context("write to the pty")?,
+                Err(_) => anyhow::bail!("the device took no input for {} seconds; the rest of it was dropped", INPUT_STALL.as_secs()),
+            }
+        }
+        Ok(())
     }
 
     pub async fn resize(&self, size: WindowSize) -> anyhow::Result<()> {

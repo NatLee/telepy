@@ -173,8 +173,7 @@ async fn serve(state: &AppState, lease: Arc<Lease>, resolver: Arc<Resolver>, mut
         }
     };
     reply(&mut client, 0).await?;
-    let mut device = channel.into_stream();
-    let _ = tokio::io::copy_bidirectional(&mut client, &mut device).await;
+    crate::relay::both(client, channel.into_stream(), crate::relay::half_closed()).await;
     Ok(())
 }
 

@@ -22,7 +22,7 @@ pub async fn one_shot(state: AppState, lease: Lease, host: String, port: u16) ->
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.context("bind a loopback entry point")?;
     let local = listener.local_addr()?.port();
     tokio::spawn(async move {
-        let Ok(Ok((mut tcp, peer))) = tokio::time::timeout(ACCEPT_TIMEOUT, listener.accept()).await else {
+        let Ok(Ok((tcp, peer))) = tokio::time::timeout(ACCEPT_TIMEOUT, listener.accept()).await else {
             tracing::debug!(%host, port, "bridge: nobody connected; closing");
             return;
         };
@@ -43,8 +43,7 @@ pub async fn one_shot(state: AppState, lease: Lease, host: String, port: u16) ->
                 return;
             }
         };
-        let mut device = channel.into_stream();
-        let _ = tokio::io::copy_bidirectional(&mut tcp, &mut device).await;
+        crate::relay::both(tcp, channel.into_stream(), crate::relay::half_closed()).await;
         drop(lease);
     });
     Ok(local)
