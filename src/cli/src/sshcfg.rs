@@ -37,9 +37,13 @@ pub struct ServerWay {
 /// _carrier` (`--prefer ssh` = auto, `--tcp` without `--prefer` = older), `telepy-carrier` and the old `telepy-ws.py`
 /// (`--tcp` = auto).
 pub fn server_ways(text: &str) -> Vec<ServerWay> {
-    parse_stanzas(text)
+    let stanzas = parse_stanzas(text);
+    let targets = crate::managed::jump_targets(&stanzas);
+    stanzas
         .into_iter()
-        .filter(|s| s.options.iter().any(|(k, v)| k.eq_ignore_ascii_case("HostKeyAlias") && !v.contains("-device-")))
+        // 伺服器區塊：裝置跳過去的那些，或 `HostKeyAlias` 不是裝置的那種（網域可能本身就含 `-device-`）。
+        // Server blocks: the ones devices jump through, or a `HostKeyAlias` that isn't a device's (a domain may itself hold `-device-`).
+        .filter(|s| s.options.iter().any(|(k, v)| k.eq_ignore_ascii_case("HostKeyAlias") && (targets.contains(&s.alias) || !v.contains("-device-"))))
         .filter_map(|s| {
             let proxy = s.options.iter().find(|(k, _)| k.eq_ignore_ascii_case("ProxyCommand")).map(|(_, v)| v.as_str());
             let Some(cmd) = proxy else { return Some(ServerWay { alias: s.alias, via: "ssh", url: None, tcp: None }) };
@@ -443,14 +447,14 @@ pub fn release_shared(existing: &str, aliases: &[String], server: &str) -> Strin
                 block = None;
             } else {
                 raw.push_str(line);
-                let mut w = bare.split_whitespace();
-                match w.next() {
-                    Some(k) if k.eq_ignore_ascii_case("Host") => {
+                // Host 行照 ssh 的讀法（`Host=a b`、引號；`tidy::lex_line`）。/ The Host line read the way ssh reads it.
+                match crate::tidy::lex_line(bare) {
+                    Some(Some((k, names))) if k == "host" => {
                         *host = true;
-                        let left: Vec<&str> = w.filter(|h| !aliases.iter().any(|a| a == h)).collect();
+                        let left: Vec<&String> = names.iter().filter(|h| !aliases.iter().any(|a| a == *h)).collect();
                         if !left.is_empty() {
                             *kept = true;
-                            edited.push_str(&format!("{k} {}\n", left.join(" ")));
+                            edited.push_str(&format!("Host {}\n", left.iter().map(|h| h.as_str()).collect::<Vec<_>>().join(" ")));
                         }
                     }
                     _ => edited.push_str(line),
@@ -575,6 +579,16 @@ pub fn device_alias<'a>(stanzas: &'a [Stanza], server_alias: &str) -> Option<&'a
 /// other server's lines, append the new ones.
 pub fn merge_known_hosts(existing: &str, new: &[String]) -> String {
     let aliases: Vec<&str> = new.iter().filter_map(|l| l.split_whitespace().next()).collect();
+    // 這些別名的行已經一模一樣：原樣留著（不搬到最後），兩台伺服器輪流更新時檔案才不會一直「變了」。
+    // The lines of these aliases are already exactly these: keep the file as it is (nothing moved to the end), so two
+    // servers updating in turn don't keep "changing" it.
+    let mut have: Vec<&str> = existing.lines().filter(|l| l.split_whitespace().next().is_some_and(|a| aliases.contains(&a))).collect();
+    let mut want: Vec<&str> = new.iter().map(String::as_str).collect();
+    have.sort_unstable();
+    want.sort_unstable();
+    if have == want && existing.ends_with('\n') {
+        return existing.to_string();
+    }
     let mut lines: Vec<String> = existing.lines().filter(|l| l.split_whitespace().next().is_some_and(|a| !aliases.contains(&a))).map(str::to_string).collect();
     lines.extend(new.iter().cloned());
     lines.join("\n") + "\n"

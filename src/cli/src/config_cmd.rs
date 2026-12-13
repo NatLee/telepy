@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 
 use crate::api::Api;
 use crate::json::JsonAt;
-use crate::managed::{self, Accounts, Change, Entry, Header, OldHost};
+use crate::managed::{self, Accounts, Change, Entry, Header, Older};
 use crate::{creds, sshcfg, ui};
 
 /// 要做的事。/ What to do.
@@ -83,6 +83,11 @@ fn load(text: &str, path: &Path, server: &str, user_id: i64) -> Result<Option<ma
     if p.header.server != server || p.header.user_id != user_id {
         bail!("{shown} belongs to user {} on {}, not to this sign-in; move it elsewhere and run this again.", p.header.user_id, p.header.server);
     }
+    let mut p = p;
+    // `# alias` 那一行之前寫的檔：從內容推回 S。/ A file from before the `# alias` line: S from its blocks.
+    if p.header.alias.is_empty() {
+        p.header.alias = managed::infer_alias(&p.body).unwrap_or_default();
+    }
     Ok(Some(p))
 }
 
@@ -96,7 +101,7 @@ fn edited(path: &Path, check: bool) -> Result<Option<i32>> {
         ui::hint("Run `telepy config update` in a terminal to replace it (your version is kept as .bak), and put your own settings in ~/.ssh/config.");
         return Ok(Some(2));
     }
-    match crate::ask(&format!("\n{shown} was edited by hand. Replace it? Your version is kept as {}.bak [y/N] ", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())).as_deref() {
+    match crate::ask(&format!("\n{shown} was edited by hand. Replace it? Your version is kept as {} [y/N] ", crate::tilde(&backup_of(path)))).as_deref() {
         Some("y") | Some("yes") => Ok(None),
         Some(_) => {
             eoutln!("Nothing was changed.");
@@ -108,25 +113,218 @@ fn edited(path: &Path, check: bool) -> Result<Option<i32>> {
 
 /// `telepy.d` 裡別的檔（其他伺服器、其他人）。讀不到就停：不知道裡面有什麼名字。/ The other files in `telepy.d`;
 /// one that can't be read stops this, as its names are unknown.
-fn other_files(dir: &Path, mine: &Path) -> Result<Vec<String>> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Ok(Vec::new()) };
+fn other_files(dir: &Path, mine: &Path) -> Result<Vec<(PathBuf, String)>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => bail!("can't list {}: {e}; nothing was changed", crate::tilde(dir)),
+    };
     let mut out = Vec::new();
     for e in entries.flatten() {
         let p = e.path();
-        if p == mine || p.extension().is_none_or(|x| x != "conf") {
+        // 指到自己這個檔的連結也是自己。/ A link to this very file is this file.
+        let same = |a: &Path, b: &Path| std::fs::canonicalize(a).ok().zip(std::fs::canonicalize(b).ok()).is_some_and(|(x, y)| x == y);
+        let hidden = p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+        if p == mine || same(&p, mine) || hidden || p.extension().is_none_or(|x| x != "conf") {
             continue;
         }
-        out.push(crate::read_or_empty(&p)?);
+        let text = crate::read_or_empty(&p)?;
+        out.push((p, text));
     }
     Ok(out)
 }
 
-/// 以前裝的區塊怎麼辦。/ What to do with the older blocks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Older {
-    Replace,
-    Delete,
-    Keep,
+
+/// `~/.ssh/config` 透過 `Include` 讀得到的每個檔（往下最多 8 層，telepy.conf 與 telepy.d 的也在內：誰引進來都一樣）。相對路徑從
+/// `~/.ssh` 算，`*` / `?` 照 ssh 比對檔名。讀不到（不是不存在）就停：不知道裡面用了哪些名字。
+/// Every file `~/.ssh/config` reaches through `Include` (up to 8 levels down, telepy.conf and telepy.d included:
+/// whoever includes them). Relative paths count from `~/.ssh`, `*` / `?` match file names as ssh does. One that can't be read
+/// (other than missing) stops this: its names would be unknown.
+/// 一段文字裡每個 `Include` 參數展開成的完整路徑樣式（`~`、`~user`、`%d`、`${VAR}` 照 ssh；相對路徑從 `~/.ssh` 算）。
+/// The full path patterns a text's `Include` arguments expand to (`~`, `~user`, `%d`, `${VAR}` as ssh; relative from
+/// `~/.ssh`).
+fn include_patterns(text: &str, ssh: &Path) -> Vec<PathBuf> {
+    let home = ssh.parent().map(Path::to_path_buf).unwrap_or_default();
+    // Include 的參數照 ssh 的讀法（引號裡的空格是路徑的一部分，`#` 之後是註解）。/ Include arguments read the way ssh
+    // reads them (a space inside quotes is part of the path, a `#` starts a comment).
+    text.lines()
+        .filter_map(|raw| crate::tidy::lex_line(raw).flatten())
+        .filter(|(k, _)| k == "include")
+        .flat_map(|(_, a)| a)
+        .map(|p| {
+            let p = expand_tokens(&p.replace('\\', "/"), &home);
+            // `~/…` 自己的家目錄，`~alice/…` 是 alice 的。/ `~/…` is your home, `~alice/…` alice's.
+            if let Some(rest) = p.strip_prefix("~/") {
+                home.join(rest)
+            } else if let Some((user, rest)) = p.strip_prefix('~').and_then(|r| r.split_once('/')) {
+                home_of(user, &home).join(rest)
+            } else if p.starts_with('/') {
+                PathBuf::from(&p)
+            } else {
+                ssh.join(&p)
+            }
+        })
+        .collect()
+}
+
+/// 能 canonicalize 的那一段上層先 canonicalize，再接上還不存在的部分（經過連結的資料夾也比得到）。/ Canonicalize
+/// the longest existing ancestor, then add the parts that don't exist yet (so a linked folder still matches).
+fn canon_soft(p: &Path) -> PathBuf {
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = p.to_path_buf();
+    loop {
+        if let Ok(c) = std::fs::canonicalize(&cur) {
+            return rest.iter().rev().fold(c, |acc, part| acc.join(part));
+        }
+        match (cur.file_name().map(|n| n.to_os_string()), cur.parent().map(Path::to_path_buf)) {
+            (Some(name), Some(parent)) => {
+                rest.push(name);
+                cur = parent;
+            }
+            _ => return p.to_path_buf(),
+        }
+    }
+}
+
+/// 一個樣式比得到這個路徑嗎（每一層照 ssh 的 glob；檔案不必已經存在）。/ Whether a pattern matches this path (each
+/// part by ssh's glob; the file need not exist yet).
+fn pattern_matches(pattern: &Path, target: &Path) -> bool {
+    // `.` 與 `..` 先照字面消掉（檔案可能還不存在，不能靠 canonicalize）。/ `.` and `..` are resolved lexically first
+    // (the file may not exist yet, so canonicalize can't help).
+    let parts = |p: &Path| -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for c in p.components() {
+            match c {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    out.pop();
+                }
+                other => out.push(other.as_os_str().to_string_lossy().into_owned()),
+            }
+        }
+        out
+    };
+    let a = parts(pattern);
+    let b = parts(target);
+    a.len() == b.len() && a.iter().zip(&b).all(|(p, t)| managed::glob(p, t))
+}
+
+/// `config` 引進來的每個檔（往下最多 8 層）。`skip_main` = 不跟著回到 `~/.ssh/config`（主流程從它出發）。`ours` 的
+/// Include 不往下讀（它整份重寫）。/ Every file `config` brings in (up to 8 levels). `skip_main` = never back into
+/// `~/.ssh/config` (the main run starts there). `ours`' Includes are not followed (it is rewritten whole).
+fn include_graph(config: &str, ssh: &Path, ours: &Path, skip_main: bool) -> Result<Vec<(PathBuf, String)>> {
+    let ours = std::fs::canonicalize(ours).unwrap_or_else(|_| ours.to_path_buf());
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let main = canon(&ssh.join("config"));
+    let mut out: Vec<(PathBuf, String)> = Vec::new();
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut queue: Vec<(String, usize)> = vec![(config.to_string(), 0)];
+    while let Some((text, depth)) = queue.pop() {
+        if depth >= 8 {
+            continue;
+        }
+        for full in include_patterns(&text, ssh) {
+            for f in expand(&full)? {
+                // 同一個檔換條路（連結）還是同一個檔。/ The same file by another path (a link) is the same file.
+                let c = canon(&f);
+                if (skip_main && c == main) || seen.contains(&c) {
+                    continue;
+                }
+                seen.push(c.clone());
+                let t = crate::read_or_empty(&f)?;
+                // 新檔整份重寫：它（手改進去的）Include 不往下讀。/ The new file is rewritten whole: its (hand-added)
+                // Includes are not followed.
+                if c != ours {
+                    queue.push((t.clone(), depth.saturating_add(1)));
+                }
+                out.push((c, t));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 某個帳號的家目錄：先查 `/etc/passwd`，查不到就當成跟自己的家目錄放在同一層（macOS 的 `/Users/<帳號>`）。
+/// An account's home: `/etc/passwd` first, else beside your own home (macOS' `/Users/<account>`).
+fn home_of(user: &str, home: &Path) -> PathBuf {
+    let from_passwd = std::fs::read_to_string("/etc/passwd").ok().and_then(|t| {
+        t.lines().find_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            (f.first() == Some(&user)).then(|| f.get(5).map(PathBuf::from)).flatten()
+        })
+    });
+    from_passwd.unwrap_or_else(|| home.parent().map(|h| h.join(user)).unwrap_or_default())
+}
+
+/// Include 路徑裡 ssh 會展開的記號：`%d`（家目錄）、`%u`（帳號）、`%%`，以及 `${環境變數}`（沒設就空的）。
+/// The tokens ssh expands in an Include path: `%d` (home), `%u` (the user), `%%`, and `${VARIABLE}` (empty when unset).
+fn expand_tokens(p: &str, home: &Path) -> String {
+    // 帳號名稱：環境變數，沒有的話（排程裡常見）用家目錄的最後一段。/ The account name: the environment, else (common
+    // under cron) the last part of the home directory.
+    let user = ["USER", "LOGNAME", "USERNAME"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_else(|| home.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let mut out = String::new();
+    let mut rest = p;
+    while let Some(i) = rest.find(['%', '$']) {
+        let (head, tail) = rest.split_at_checked(i).unwrap_or((rest, ""));
+        out.push_str(head);
+        if let Some(t) = tail.strip_prefix("%d") {
+            out.push_str(&home.display().to_string());
+            rest = t;
+        } else if let Some(t) = tail.strip_prefix("%u") {
+            out.push_str(&user);
+            rest = t;
+        } else if let Some(t) = tail.strip_prefix("%%") {
+            out.push('%');
+            rest = t;
+        } else if let Some(t) = tail.strip_prefix('%').filter(|t| t.chars().next().is_some_and(|c| c.is_ascii_alphabetic())) {
+            // 依連線目標而變的記號（`%n` `%h` `%r` `%l`…）：哪個檔都可能被讀到，掃描時當成 `*`。/ Tokens that depend on
+            // the destination (`%n` `%h` `%r` `%l`…): any file may be read, so they scan as `*`.
+            out.push('*');
+            rest = t.get(1..).unwrap_or_default();
+        } else if let Some((name, t)) = tail.strip_prefix("${").and_then(|t| t.split_once('}')) {
+            out.push_str(&std::env::var(name).unwrap_or_default());
+            rest = t;
+        } else {
+            let mut chars = tail.chars();
+            if let Some(c) = chars.next() {
+                out.push(c);
+            }
+            rest = chars.as_str();
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 展開一個 Include 路徑：每一層都可以有 `*` `?` `[…]`（照 ssh 的 glob）。資料夾讀不到（不是不存在）就停。
+/// Expand an Include path: every part may hold `*` `?` `[…]` (as ssh's glob). A folder that can't be listed (other
+/// than missing) stops this.
+fn expand(path: &Path) -> Result<Vec<PathBuf>> {
+    Ok(expand_all(path)?.into_iter().filter(|f| !f.is_dir()).collect())
+}
+
+/// 同 [`expand`]，資料夾也留著（判斷新檔會不會被讀到用）。/ Like [`expand`], folders kept (to tell whether a new file
+/// would be read).
+fn expand_all(path: &Path) -> Result<Vec<PathBuf>> {
+    let mut found: Vec<PathBuf> = vec![PathBuf::new()];
+    for part in path.components() {
+        let text = part.as_os_str().to_string_lossy().into_owned();
+        if !text.contains(['*', '?', '[']) {
+            found = found.into_iter().map(|f| f.join(part.as_os_str())).collect();
+            continue;
+        }
+        let mut next = Vec::new();
+        for dir in &found {
+            match std::fs::read_dir(dir) {
+                Ok(entries) => next.extend(entries.flatten().map(|e| e.path()).filter(|e| e.file_name().is_some_and(|n| managed::glob(&text, &n.to_string_lossy())))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.kind() == std::io::ErrorKind::NotADirectory => {}
+                Err(e) => bail!("can't list {}: {e}; nothing was changed", crate::tilde(dir)),
+            }
+        }
+        next.sort();
+        found = next;
+    }
+    Ok(found)
 }
 
 /// 寫之前再讀一次：跟一開始讀到的不一樣 = 有別的程式在改，停。/ Read again before writing: different from what was
@@ -138,6 +336,22 @@ fn unchanged(path: &Path, was: &str) -> Result<()> {
     Ok(())
 }
 
+/// 備份放的地方：CLI 的設定目錄裡，ssh 怎麼 Include 都讀不到（`~/.ssh` 裡的 `.bak` 會被 `Include telepy.conf*`
+/// 之類的讀到）。/ Where backups go: the CLI's config dir, out of reach of any Include (a `.bak` in `~/.ssh` would be
+/// read by something like `Include telepy.conf*`).
+fn backup_of(path: &Path) -> PathBuf {
+    creds::config_dir().join("backups").join(format!("{}.bak", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()))
+}
+
+pub(crate) fn keep_backup(path: &Path, text: &str) -> Result<PathBuf> {
+    let bak = backup_of(path);
+    if let Some(dir) = bak.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    crate::backup_to(&bak, text)?;
+    Ok(bak)
+}
+
 /// 寫一個檔：有變才寫，舊的（不是空的）先留 `.bak`。/ Write a file when it changed, the old one (if any) kept as `.bak`.
 fn replace(path: &Path, was: &str, now: &str) -> Result<bool> {
     if was == now {
@@ -145,9 +359,7 @@ fn replace(path: &Path, was: &str, now: &str) -> Result<bool> {
     }
     unchanged(path, was)?;
     if !was.is_empty() {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        // 備份不能是 `.conf` 結尾：`Include telepy.d/*.conf` 會讀到它。/ A backup must not end in `.conf`: `Include telepy.d/*.conf` would read it.
-        std::fs::write(path.with_file_name(format!("{name}.bak")), was)?;
+        keep_backup(path, was)?;
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -160,8 +372,7 @@ fn replace(path: &Path, was: &str, now: &str) -> Result<bool> {
 /// (hand edits never just vanish).
 fn delete_with_backup(path: &Path, was: &str) -> Result<()> {
     unchanged(path, was)?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    std::fs::write(path.with_file_name(format!("{name}.bak")), was)?;
+    keep_backup(path, was)?;
     std::fs::remove_file(path)?;
     Ok(())
 }
@@ -200,6 +411,57 @@ fn change_json(c: &Change) -> Value {
     }
 }
 
+/// 一條通道的回答，檢查過的：伺服器別名、伺服器區塊、裝置區塊、主機金鑰、載具。
+/// One tunnel's answer, checked: the server alias, the server block, the device blocks, host keys, the carrier.
+struct Answer {
+    server: String,
+    /// 伺服器自己給的別名（`server.alias`；很舊的伺服器沒有）。/ The alias the server gave itself (none from a very old one).
+    alias: Option<String>,
+    gateway: Option<sshcfg::Stanza>,
+    devices: Vec<sshcfg::Stanza>,
+    known: Vec<String>,
+    carrier: Option<(String, Option<String>)>,
+}
+
+/// 回答完整才收：是 ssh config、列出的主機都有區塊、有裝置就有伺服器區塊、伺服器給了別名時每個裝置都認得出是哪條通道。
+/// 少一樣都不能拿來覆寫檔案。/ An answer is taken only when complete: an ssh config, a block for every host listed, the
+/// server block whenever there are devices, and with a server alias every device telling its tunnel. Missing any of
+/// these, it must not overwrite a file.
+fn answer(cfg: &Value, name: &str, id: i64, all_accounts: bool) -> Result<Answer> {
+    let broken = |what: &str| anyhow!("Telepy's answer for {name} {what}; nothing was changed. Try again, or update telepy (`telepy update`).");
+    if !cfg.is_object() || !cfg.at("config").is_string() {
+        return Err(broken("is not an ssh config"));
+    }
+    // 推理要用到的欄位一定要在：沒有帳號清單的回答分不出「沒有帳號」與「少了一段」。/ The fields the reasoning
+    // uses must be there: without the account list "no accounts" can't be told from "a part missing".
+    if !cfg.at("usernames").is_array() {
+        return Err(broken("has no account list"));
+    }
+    let server = sshcfg::server_alias(cfg).to_string();
+    let alias = cfg.at("server").at("alias").as_str().filter(|a| !a.is_empty()).map(str::to_string);
+    let (gateways, devices): (Vec<sshcfg::Stanza>, Vec<sshcfg::Stanza>) = sshcfg::server_stanzas(cfg).into_iter().partition(|s| s.alias == server);
+    let listed: Vec<&str> = cfg.at("hosts").as_array().map(|hs| hs.iter().filter_map(|h| h.at("alias").as_str()).collect()).unwrap_or_default();
+    if let Some(a) = listed.iter().find(|a| !devices.iter().any(|d| d.alias == **a)) {
+        return Err(broken(&format!("lists {a} but has no block for it")));
+    }
+    if !devices.is_empty() && gateways.is_empty() {
+        return Err(broken("has no block for the server itself"));
+    }
+    if let Some(s) = &alias {
+        if let Some(d) = devices.iter().find(|d| managed::tunnel_in(&d.options, s) != Some(id)) {
+            return Err(broken(&format!("has a block for {} that isn't this tunnel's", d.alias)));
+        }
+    }
+    // 有你能用的帳號（而且要的是全部帳號），卻一個裝置區塊都沒有：不完整，不是「沒有」。/ Accounts you can use (all of
+    // them wanted) but not one device block: incomplete, not "none".
+    let usable = cfg.at("usernames").as_array().is_some_and(|u| !u.is_empty());
+    if all_accounts && usable && devices.is_empty() {
+        return Err(broken("lists accounts but no block for any of them"));
+    }
+    let known = crate::s(cfg, "known_hosts").lines().filter(|l| !l.trim().is_empty()).map(str::to_string).collect();
+    Ok(Answer { server, alias, gateway: gateways.into_iter().next(), devices, known, carrier: crate::carrier_target(cfg) })
+}
+
 /// `install` 與 `update`。/ `install` and `update`.
 pub fn run(api: &Api, what: Run) -> Result<i32> {
     let installing = matches!(what, Run::Install { .. });
@@ -213,6 +475,10 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     let current_text = crate::read_or_empty(&f.path)?;
     let current = load(&current_text, &f.path, &api.server, me.id)?;
     if let Some(p) = &current {
+        if !p.intact && as_json {
+            crate::print_json(&json!({ "file": f.path.display().to_string(), "up_to_date": false, "written": false, "state": "edited" }))?;
+            return Ok(2);
+        }
         if !p.intact && !print {
             if let Some(code) = edited(&f.path, check)? {
                 return Ok(code);
@@ -222,6 +488,10 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     let mut header = match (&what, &current) {
         (_, Some(p)) => p.header.clone(),
         (Run::Install { .. }, None) => Header::new(&api.server, me.id, &me.username, "auto"),
+        (Run::Update { .. }, None) if as_json => {
+            crate::print_json(&json!({ "file": f.path.display().to_string(), "up_to_date": false, "written": false, "state": "not_installed" }))?;
+            return Ok(2);
+        }
         (Run::Update { .. }, None) => {
             let old = sshcfg::marked(&crate::read_or_empty(&f.conf)?).len();
             ui::say(ui::Mark::Warn, &format!("Nothing to update: telepy hasn't put this server's hosts in {} yet.", crate::tilde(&f.path)));
@@ -300,17 +570,11 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     };
     let gone: Vec<String> = header.tunnels.iter().filter(|e| !visible.contains_key(&e.id)).map(|e| e.name.clone()).collect();
 
-    let mut offers: Vec<(String, Vec<sshcfg::Stanza>)> = Vec::new();
-    let mut known: Vec<String> = Vec::new();
-    let mut server = sshcfg::LEGACY_SERVER_ALIAS.to_string();
-    let mut legacy = sshcfg::LEGACY_SERVER_ALIAS.to_string();
-    let mut carrier: Option<(String, Option<String>)> = None;
+    // 1. 回答：每條通道問一次，只收完整的（`answer`）。/ The answers: one request per tunnel, complete ones only (`answer`).
+    let mut answers: Vec<(Entry, Answer)> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     for e in &selected {
         let cfg = api.get(&format!("/tunnels/server/config/{}{}", e.id, e.accounts.query()))?;
-        if !cfg.is_object() || !cfg.at("config").is_string() {
-            bail!("Telepy's answer for {} is not an ssh config; nothing was changed. Try again, or update telepy (`telepy update`).", e.name);
-        }
         if let Accounts::Ids(ids) = &e.accounts {
             let hosts = cfg.at("hosts").as_array().ok_or_else(|| anyhow!("This Telepy server is too old to keep the accounts chosen for {}; update the server, or install the tunnel without @account.", e.name))?;
             let got: Vec<i64> = hosts.iter().filter_map(|h| h.at("username_id").as_i64()).collect();
@@ -319,78 +583,105 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
                 notes.push(format!("{}: {lost} of the accounts chosen for it are no longer yours", e.name));
             }
         }
-        server = sshcfg::server_alias(&cfg).to_string();
-        legacy = cfg.at("server").at("legacy_alias").as_str().unwrap_or(sshcfg::LEGACY_SERVER_ALIAS).to_string();
-        carrier = crate::carrier_target(&cfg);
-        offers.push((e.name.clone(), sshcfg::server_stanzas(&cfg)));
-        for l in crate::s(&cfg, "known_hosts").lines().filter(|l| !l.trim().is_empty()) {
-            if !known.iter().any(|k| k == l) {
-                known.push(l.to_string());
-            }
-        }
+        answers.push((e.clone(), answer(&cfg, &e.name, e.id, e.accounts == Accounts::All)?));
     }
     header.tunnels = selected.clone();
-    // 名字跟著原本的主人：檔案裡記著哪個別名是哪條通道的。/ Names stay with their owners, as the file records them.
-    let previous: Vec<(String, i64)> = current
-        .as_ref()
-        .map(|p| sshcfg::parse_stanzas(&p.body).into_iter().filter_map(|s| managed::tunnel_of(&s.options).map(|id| (s.alias, id))).collect())
-        .unwrap_or_default();
-    let (mut stanzas, clashes) = managed::assign(&server, &offers, &previous);
-    if installing && !selected.is_empty() && stanzas.iter().all(|s| s.alias == server) {
+    // S：伺服器自己給的別名（記在檔頭；這次一條通道都沒有時就用檔頭記的）。/ S: the alias the server gave itself
+    // (kept in the header; used from there when no tunnel is asked about this time).
+    if let Some(s) = answers.iter().find_map(|(_, a)| a.alias.clone()) {
+        header.alias = s;
+    }
+    let key = header.alias.clone();
+    let server = answers.first().map(|(_, a)| a.server.clone()).unwrap_or_else(|| key.clone());
+    let mut known: Vec<String> = Vec::new();
+    for l in answers.iter().flat_map(|(_, a)| a.known.iter()) {
+        if !known.contains(l) {
+            known.push(l.clone());
+        }
+    }
+    let devices: Vec<(String, sshcfg::Stanza)> = answers.iter().flat_map(|(e, a)| a.devices.iter().map(move |d| (e.name.clone(), d.clone()))).collect();
+    if installing && !selected.is_empty() && devices.is_empty() {
         bail!("None of these tunnels has an account you can use.");
     }
-    let carried = match (header.via.as_str(), carrier) {
+    let wants: Vec<managed::Want> = devices
+        .iter()
+        .map(|(_, d)| managed::Want {
+            alias: d.alias.clone(),
+            tunnel: managed::tunnel_in(&d.options, &key).unwrap_or(-1),
+            user: d.options.iter().find(|(k, _)| k.eq_ignore_ascii_case("User")).map(|(_, v)| v.clone()),
+        })
+        .collect();
+    let mut gateway: Vec<sshcfg::Stanza> = answers.iter().find_map(|(_, a)| a.gateway.clone()).into_iter().collect();
+    let carried = match (header.via.as_str(), answers.first().and_then(|(_, a)| a.carrier.clone())) {
         // 一條都沒有：沒有伺服器區塊，連法無從談起。/ None at all: no server block, nothing to carry.
-        _ if offers.is_empty() => false,
+        _ if gateway.is_empty() => false,
         ("ssh", _) => false,
         ("web", None) => bail!("This Telepy server is too old to be reached through its web port; leave out --via web."),
         (_, None) => false,
         (_, Some((url, tcp))) => {
             let cmd = crate::proxy_for(&crate::exe_for_config()?, &url, tcp.as_deref(), &header.via, &api.server);
-            stanzas = sshcfg::with_server_proxy(&stanzas, &server, &cmd);
+            gateway = sshcfg::with_server_proxy(&gateway, &server, &cmd);
             true
         }
     };
-    let device_aliases: Vec<String> = stanzas.iter().filter(|s| s.alias != server).map(|s| s.alias.clone()).collect();
 
-    // 別的檔：這台伺服器以前裝的區塊、別人已經用掉的名字。/ The other files: this server's older blocks, names taken.
+    // 2. 現況：ssh 會讀的每個檔裡的每個主機（`managed::hosts_in`）。檔 0 = 這個檔，1 = ~/.ssh/config，2 = telepy.conf
+    // （有被引進來才算），3… = telepy.d 裡別人的檔。/ The current state: every host in every file ssh reads. File 0 =
+    // this file, 1 = ~/.ssh/config, 2 = telepy.conf (only when included), 3… = other people's files in telepy.d.
     let config_text = crate::read_or_empty(&f.config)?;
     let conf_text = crate::read_or_empty(&f.conf)?;
-    let others = other_files(&f.ssh.join(managed::DIR), &f.path)?;
     let home = creds::home_dir().display().to_string();
-    let (old_conf, _) = managed::old_hosts(&conf_text, &server, &legacy);
-    let (old_cfg, _) = managed::old_hosts(&config_text, &server, &legacy);
-    let mut older: Vec<OldHost> = old_conf.clone();
-    for h in &old_cfg {
-        if !older.iter().any(|o| o.alias == h.alias) {
-            older.push(h.clone());
-        }
-    }
-    // 別人用掉的名字（手寫的、別台伺服器的、telepy.d 裡別的檔）；這台伺服器的舊區塊不算，所以拿掉之前算也一樣。
-    // Names taken elsewhere (hand-written, another server's, other files in telepy.d); this server's older blocks
-    // don't count, so computing it before they go gives the same answer.
-    let taken = managed::taken(&config_text, &conf_text, &others, &device_aliases, &server, &legacy);
-    // 真的會寫進新檔的裝置區塊：「換掉」只拿掉有替代品的舊主機。/ The device blocks the new file will really hold:
-    // "replace" only takes older hosts that have a replacement.
-    let replacing: Vec<&sshcfg::Stanza> = stanzas.iter().filter(|s| s.alias != server && !taken.contains(&s.alias)).collect();
-    let replaced = |h: &OldHost| {
-        replacing.iter().any(|s| {
-            s.alias == h.alias
-                || (h.tunnel.is_some() && managed::tunnel_of(&s.options) == h.tunnel && h.user.is_some() && s.options.iter().find(|(k, _)| k.eq_ignore_ascii_case("User")).map(|(_, v)| v) == h.user.as_ref())
-        })
+    // ssh 從 ~/.ssh/config 讀得到的每個檔（一張引入圖）。telepy.conf 在圖裡才算；telepy.d 的其他檔一定算（Include 這次
+    // 就會加上去）；其餘都是你自己的檔。/ Every file ssh reaches from ~/.ssh/config (one include graph). telepy.conf
+    // counts only when it is in it; telepy.d's other files always count (the Include is added this time); the rest are
+    // your own files.
+    // 照「Include telepy.d 已經加上去」的樣子算（這次就會加），telepy.d 裡別的檔引進來的也算。/ Worked out as if the
+    // telepy.d Include were there (it is added this time), so what other telepy.d files include counts too.
+    let graph = include_graph(&format!("{config_text}\nInclude {}/*.conf\n", managed::DIR), &f.ssh, &f.path, true)?;
+    let graph_was = graph.clone();
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let (conf_c, path_c) = (canon(&f.conf), canon(&f.path));
+    // telepy.conf 若其實就是 telepy.d 裡的某個檔（連結），它就是那個檔，不另外算。/ A telepy.conf that is really one of
+    // the telepy.d files (a link) is that file, not another one.
+    // （只看 ssh 真的會從 telepy.d 讀的：不是隱藏的 `.conf`。/ Only what ssh really reads from telepy.d: visible `.conf`.）
+    let read_from_dir = |e: &std::fs::DirEntry| {
+        let n = e.file_name().to_string_lossy().into_owned();
+        !n.starts_with('.') && n.ends_with(".conf")
     };
-    let asked = !older.is_empty() && !take_over && !(check || print || as_json) && std::io::IsTerminal::is_terminal(&std::io::stdin());
-    let action = if older.is_empty() {
+    let conf_read = graph.iter().any(|(p, _)| *p == conf_c) && conf_c != path_c && !std::fs::read_dir(f.ssh.join(managed::DIR)).into_iter().flatten().flatten().filter(read_from_dir).any(|e| canon(&e.path()) == conf_c);
+    let others = other_files(&f.ssh.join(managed::DIR), &f.path)?;
+    let others_c: Vec<PathBuf> = others.iter().map(|(p, _)| canon(p)).collect();
+    let mine: Vec<(PathBuf, String)> = graph.into_iter().filter(|(p, _)| *p != conf_c && *p != path_c && !others_c.contains(p)).collect();
+    // 這台伺服器的 SSH 端點：這次的回答，否則檔頭記的；兩個都沒有就什麼都證明不了。/ This server's SSH endpoint: this
+    // answer's, else the header's; with neither nothing can be proven.
+    let ep: Option<(String, String)> = answers.iter().find_map(|(_, a)| a.gateway.as_ref()).map(managed::endpoint).or_else(|| header.endpoint.clone());
+    header.endpoint = ep.clone();
+    let mut texts: Vec<String> = vec![current_text.clone(), config_text.clone(), if conf_read { conf_text.clone() } else { String::new() }];
+    texts.extend(others.iter().map(|(_, t)| t.clone()));
+    texts.extend(mine.iter().map(|(_, t)| t.clone()));
+    let mut hosts: Vec<managed::Host> = Vec::new();
+    for (n, t) in texts.iter().enumerate() {
+        hosts.extend(managed::hosts_in(n, t, &key, ep.as_ref(), n >= 3));
+    }
+    let older: Vec<&managed::Host> = hosts.iter().filter(|h| h.file == 1 || h.file == 2).filter(|h| matches!(h.role, managed::Role::Device { .. })).collect();
+
+    // 3. 以前裝的 S 的主機怎麼辦：終端機裡問。/ What to do with S's older hosts: asked in a terminal.
+    let asked = !older.is_empty() && !take_over && !(check || print || as_json) && std::io::IsTerminal::is_terminal(&std::io::stdin()) && std::io::IsTerminal::is_terminal(&std::io::stderr());
+    let action = if older.is_empty() || !(take_over || asked) {
         Older::Keep
     } else if take_over {
         Older::Replace
-    } else if !asked {
-        Older::Keep
     } else {
-        let listed: Vec<String> = older.iter().map(|h| if h.tunnel.is_some_and(|id| !visible.contains_key(&id)) { format!("{} (gone from Telepy)", h.alias) } else { h.alias.clone() }).collect();
-        let place = match (old_conf.is_empty(), old_cfg.is_empty()) {
-            (false, true) => crate::tilde(&f.conf),
-            (true, false) => crate::tilde(&f.config),
+        let listed: Vec<String> = older
+            .iter()
+            .map(|h| match h.role {
+                managed::Role::Device { tunnel, .. } if !visible.contains_key(&tunnel) => format!("{} (gone from Telepy)", h.alias),
+                _ => h.alias.clone(),
+            })
+            .collect();
+        let place = match (older.iter().any(|h| h.file == 2), older.iter().any(|h| h.file == 1)) {
+            (true, false) => crate::tilde(&f.conf),
+            (false, true) => crate::tilde(&f.config),
             _ => format!("{} and {}", crate::tilde(&f.conf), crate::tilde(&f.config)),
         };
         let question = format!(
@@ -409,47 +700,73 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
             None => Older::Keep,
         }
     };
-    let to_drop: Vec<String> = older
-        .iter()
-        .filter(|h| match action {
-            Older::Delete => true,
-            Older::Replace => replaced(h),
-            Older::Keep => false,
-        })
-        .map(|h| h.alias.clone())
-        .collect();
-    // 每個檔只拿它自己裡面的（`drop_old` 也只拿這台伺服器的）。/ Each file loses only its own (and `drop_old` only this server's).
-    let in_conf: Vec<String> = to_drop.iter().filter(|a| old_conf.iter().any(|h| &h.alias == *a)).cloned().collect();
-    let in_cfg: Vec<String> = to_drop.iter().filter(|a| old_cfg.iter().any(|h| &h.alias == *a)).cloned().collect();
-    let new_conf = if in_conf.is_empty() { conf_text.clone() } else { managed::drop_old(&conf_text, &in_conf, &server, &legacy) };
-    let dropped_cfg = if in_cfg.is_empty() { config_text.clone() } else { managed::drop_old(&config_text, &in_cfg, &server, &legacy) };
+
+    // 4. 規劃與套用（規則全在 `managed::plan`）。/ Plan and apply (every rule lives in `managed::plan`).
+    let plan = managed::plan(&hosts, 0, &wants, action);
+    let applied = managed::apply(&texts, 0, &hosts, &plan.remove, ep.as_ref());
+    let dropped_cfg = applied.get(1).cloned().unwrap_or_else(|| config_text.clone());
     let new_config = managed::add_dir_include(&dropped_cfg, &home);
-    // 留著的舊區塊與別人的名字：新檔不寫同名的（ssh 會把同名的合在一起）。/ Older blocks kept and names taken
-    // elsewhere: the new file leaves those names out (ssh would merge same-name hosts).
-    let mut skipped: Vec<String> = older.iter().filter(|h| !to_drop.contains(&h.alias) && device_aliases.contains(&h.alias)).map(|h| h.alias.clone()).collect();
-    for a in &taken {
-        if !skipped.contains(a) {
-            skipped.push(a.clone());
+    let new_conf = if conf_read { applied.get(2).cloned().unwrap_or_else(|| conf_text.clone()) } else { conf_text.clone() };
+    let to_drop: Vec<String> = plan.remove.iter().filter_map(|i| hosts.get(*i)).map(|h| h.alias.clone()).collect();
+    let mut skipped: Vec<String> = Vec::new();
+    let mut older_kept_names: Vec<String> = Vec::new();
+    let mut clashes: Vec<String> = Vec::new();
+    for ((name, d), why) in devices.iter().zip(&plan.skip) {
+        match why {
+            None => continue,
+            Some(managed::Skip::Older) => older_kept_names.push(d.alias.clone()),
+            Some(managed::Skip::Clash(winner)) => clashes.push(format!("{} ({name}; {} has it)", d.alias, devices.get(*winner).map(|(n, _)| n.as_str()).unwrap_or("?"))),
+            Some(managed::Skip::Taken) => {}
+        }
+        if !skipped.contains(&d.alias) {
+            skipped.push(d.alias.clone());
         }
     }
-    // 伺服器區塊的別名：平常就是伺服器的別名；別的檔已經有同名的 Host（留著的舊區塊、別人的檔、手寫的）時加上標記，
-    // 免得 ssh 把兩個同名的一個選項一個選項合起來。/ The server block's alias: the server's own as a rule; with a
-    // `Host` of that name in another file (older blocks kept, another person's file, a hand-written one) the tag is
-    // added, so ssh never merges the two option by option.
-    let named = |t: &str| managed::host_names(t, true).contains(&server);
-    let own = if named(&new_config) || named(&new_conf) || others.iter().any(|t| named(t)) { managed::gateway_alias(&server, &api.server, me.id) } else { server.clone() };
-    let stanzas = managed::rehome(&stanzas, &server, &own);
-    let written: Vec<sshcfg::Stanza> = stanzas.into_iter().filter(|s| !skipped.contains(&s.alias)).collect();
-    let older_kept_names: Vec<String> = older.iter().filter(|h| skipped.contains(&h.alias)).map(|h| h.alias.clone()).collect();
+    // 伺服器區塊的別名：平常就是 S；別的檔還有同名的 Host 時加上標記（ssh 會把同名的合起來）。/ The server block's
+    // alias: S as a rule; tagged while another file still has a `Host` of that name (ssh would merge the two).
+    let mut held: Vec<String> = managed::host_names(&new_config, true);
+    if conf_read {
+        held.extend(managed::host_names(&new_conf, true));
+    }
+    for (_, t) in others.iter().chain(mine.iter()) {
+        held.extend(managed::host_names(t, true));
+        held.extend(managed::references(t));
+    }
+    // 被引用的名字也不是空的（手寫的 `ProxyJump S` 會改走新的區塊）。/ A referenced name isn't free either (a
+    // hand-written `ProxyJump S` would start using the new block).
+    held.extend(managed::references(&new_config));
+    if conf_read {
+        held.extend(managed::references(&new_conf));
+    }
+    // 這次要寫的裝置名字也不能撞；證明不了的區塊正在跳的名字也不行（不然下次它就變成「證明得了」）。/ Nor may it be a
+    // device name written this time, or a name an unproven block jumps through (that block would turn "proven" next time).
+    held.extend(devices.iter().map(|(_, d)| d.alias.clone()));
+    held.extend(hosts.iter().filter(|h| h.file != 0 && h.role == managed::Role::Other).filter_map(|h| h.jump.clone()));
+    let own = std::iter::once(server.clone())
+        .chain(std::iter::once(managed::gateway_alias(&server, &api.server, me.id)))
+        .chain((2..100).map(|n: u32| format!("{}-{n}", managed::gateway_alias(&server, &api.server, me.id))))
+        .find(|a| !held.contains(a))
+        .ok_or_else(|| anyhow!("Every name tried for this server's block is already used in your ssh config ({server}, {}…); nothing was changed.", managed::gateway_alias(&server, &api.server, me.id)))?;
+    let written: Vec<sshcfg::Stanza> = gateway.into_iter().chain(devices.iter().zip(&plan.skip).filter(|(_, s)| s.is_none()).map(|((_, d), _)| d.clone())).collect();
+    let written = managed::rehome(&written, &server, &own);
     let hosts: Vec<String> = written.iter().filter(|s| s.alias != own).map(|s| s.alias.clone()).collect();
+    let older: Vec<String> = older.iter().map(|h| h.alias.clone()).collect();
     let body = if written.is_empty() { String::new() } else { sshcfg::marked_blocks(&written) };
+    // 寫出去的檔要過模型自己的檢查：每個裝置都認得出是 S 的（不然下次就會把它當成別人的）。/ The file written must pass
+    // the model's own check: every device reads as S's (else the next run would take it for someone else's).
+    if let (Some(e), false) = (ep.as_ref(), key.is_empty()) {
+        let proven = managed::hosts_in(0, &body, &key, Some(e), false);
+        if let Some(a) = hosts.iter().find(|a| !proven.iter().any(|h| h.alias == **a && matches!(h.role, managed::Role::Device { .. }))) {
+            bail!("Telepy's answer gave a block for {a} that doesn't go through the server's own block; nothing was changed. Try again, or update telepy (`telepy update`).");
+        }
+    }
     let text = managed::render(&header, &body);
     if print {
         out!("{text}");
         return Ok(0);
     }
     let old_body = current.as_ref().map(|p| p.body.clone()).unwrap_or_default();
-    let changes = managed::changes(&old_body, &body);
+    let changes = managed::changes(&old_body, &body, &key);
     let kh = f.ssh.join("telepy_known_hosts");
     let kh_was = if known.is_empty() { String::new() } else { crate::read_or_empty(&kh)? };
     let kh_now = if known.is_empty() { String::new() } else { sshcfg::merge_known_hosts(&kh_was, &known) };
@@ -457,7 +774,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     let shown = crate::tilde(&f.path);
 
     if check || as_json && !pending {
-        let skipped_older = older.iter().filter(|h| skipped.contains(&h.alias)).count();
+        let skipped_older = older.iter().filter(|a| skipped.contains(a)).count();
         if as_json {
             crate::print_json(&json!({
                 "file": f.path.display().to_string(),
@@ -466,7 +783,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
                 "hosts": hosts,
                 "changes": changes.iter().map(change_json).collect::<Vec<_>>(),
                 "skipped": skipped,
-                "older": older.iter().map(|h| h.alias.clone()).collect::<Vec<_>>(),
+                "older": older,
                 "gone": gone,
             }))?;
         } else if !pending {
@@ -487,6 +804,16 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     // 寫：known_hosts（只換這台的行）、這個檔、telepy.conf、最後 ~/.ssh/config（Include 加上去之前這個檔不會被讀）。
     // Write: known_hosts (this server's lines only), this file, telepy.conf, and ~/.ssh/config last (the file is not
     // read until the Include is there).
+    // 寫任何一個之前，讀過的每個檔都還是讀到時的樣子（等你回答的時候，可能有別的程式改了它們）。/ Before writing
+    // anything, every file read is still as it was read (something may have changed them while you were answering).
+    for (path, was) in [(&f.path, &current_text), (&f.config, &config_text), (&f.conf, &conf_text)].into_iter().chain(others.iter().chain(mine.iter()).map(|(p, t)| (p, t))) {
+        unchanged(path, was)?;
+    }
+    // 也不能多出、少了會被讀到的檔（例如等你回答時，`Include conf.d/*.conf` 底下多了一個檔）。/ Nor may a file ssh
+    // reads have appeared or gone (say a new file under `Include conf.d/*.conf` while you were answering).
+    if include_graph(&format!("{config_text}\nInclude {}/*.conf\n", managed::DIR), &f.ssh, &f.path, true)? != graph_was {
+        bail!("The files your ssh config includes changed while telepy was working; nothing more was written. Run this again.");
+    }
     if kh_now != kh_was {
         // ssh 可能剛記下別台裝置的金鑰：寫之前再讀一次、照最新的合併。/ ssh may have just learned another device's key:
         // read again right before writing and merge into the latest.
@@ -494,9 +821,12 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
         std::fs::create_dir_all(&f.ssh)?;
         crate::write_owner_only(&kh, &sshcfg::merge_known_hosts(&latest, &known))?;
     }
+    // 新檔、~/.ssh/config（Include 與裡面的舊區塊一次寫好）、最後才清 telepy.conf：中途失敗時，舊主機還讀得到。
+    // The new file, ~/.ssh/config (the Include and its older blocks in one write), telepy.conf last: should anything
+    // fail on the way, the older hosts are still read.
     replace(&f.path, &current_text, &text)?;
-    let conf_changed = replace(&f.conf, &conf_text, &new_conf)?;
     let config_changed = replace(&f.config, &config_text, &new_config)?;
+    let conf_changed = replace(&f.conf, &conf_text, &new_conf)?;
 
     if as_json {
         crate::print_json(&json!({
@@ -506,7 +836,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
             "hosts": hosts,
             "changes": changes.iter().map(change_json).collect::<Vec<_>>(),
             "skipped": skipped,
-            "older": older.iter().map(|h| h.alias.clone()).collect::<Vec<_>>(),
+            "older": older,
             "removed_older": to_drop,
             "gone": gone,
         }))?;
@@ -517,7 +847,7 @@ pub fn run(api: &Api, what: Run) -> Result<i32> {
     }
     if !to_drop.is_empty() {
         let verb = if action == Older::Delete { "Deleted" } else { "Replaced" };
-        let wheres: Vec<String> = [(conf_changed, &f.conf), (config_changed && dropped_cfg != config_text, &f.config)].iter().filter(|(c, _)| *c).map(|(_, p)| format!("{} (kept as {}.bak)", crate::tilde(p), p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())).collect();
+        let wheres: Vec<String> = [(conf_changed, &f.conf), (config_changed && dropped_cfg != config_text, &f.config)].iter().filter(|(c, _)| *c).map(|(_, p)| format!("{} (kept as {})", crate::tilde(p), crate::tilde(&backup_of(p)))).collect();
         ui::say(ui::Mark::Ok, &format!("{verb} {} older Telepy host(s) in {}: {}.", to_drop.len(), wheres.join(" and "), to_drop.join(", ")));
     }
     if installing {
@@ -560,6 +890,224 @@ fn print_changes(changes: &[Change], visible: &HashMap<i64, String>, excluded: &
     ui::eprint(&[g]);
 }
 
+/// `--file` 的目標加上 ssh 會跟它一起讀的每個檔：它自己 Include 的；它若是 `~/.ssh/config` 或會被它讀到（照 Include 的
+/// 樣式判斷，還不存在的檔也算），再加上 `~/.ssh/config` 與它的整張引入圖。/ The `--file` target plus every file ssh
+/// reads with it: what it includes; and when it is `~/.ssh/config` or read through it (by Include patterns, so a file
+/// that doesn't exist yet counts), `~/.ssh/config` and its whole include graph.
+fn file_graph(text: &str, file: &Path, ssh: &Path) -> Result<Vec<(PathBuf, String)>> {
+    // 這個檔 Include 進來的檔也是 ssh 會一起讀的：裡面的名字算其他。/ What this file includes is read by ssh along with
+    // it: those names count as other.
+    let mut graph = include_graph(text, ssh, file, false)?;
+    // 這個檔若是 ~/.ssh/config 本身或被它讀到：ssh 也會一起讀 ~/.ssh/config 與它引進來的每個檔。/ When this file is
+    // ~/.ssh/config or read through it, ssh also reads ~/.ssh/config and everything it includes.
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let main = ssh.join("config");
+    let main_text = crate::read_or_empty(&main)?;
+    let main_graph = include_graph(&main_text, ssh, &main, true)?;
+    let me_c = canon(file);
+    // 會被讀到嗎：已經在圖裡，或某個 Include 的樣式比得到它（還不存在的檔也算）。/ Is it read: already in the graph,
+    // or some Include pattern matches it (a file that doesn't exist yet counts too).
+    let abs = if file.is_absolute() { file.to_path_buf() } else { std::env::current_dir().unwrap_or_default().join(file) };
+    let patterns: Vec<PathBuf> = std::iter::once(main_text.as_str()).chain(main_graph.iter().map(|(_, t)| t.as_str())).flat_map(|t| include_patterns(t, ssh)).collect();
+    // 樣式裡沒有萬用字元的那段上層也經過連結：一起 canonicalize 再比。/ A pattern's wildcard-free leading folders may
+    // be links too: canonicalize them before comparing.
+    let me_soft = canon_soft(&abs);
+    let soft_pattern = |p: &Path| -> PathBuf {
+        let parts: Vec<&std::ffi::OsStr> = p.iter().collect();
+        let cut = parts.iter().position(|c| c.to_string_lossy().contains(['*', '?', '['])).unwrap_or(parts.len());
+        let head: PathBuf = parts.iter().take(cut).collect();
+        let tail: PathBuf = parts.iter().skip(cut).collect();
+        canon_soft(&head).join(tail)
+    };
+    // 最一般的判斷：樣式的上層照實展開成真的資料夾（哪一層經過連結都一樣），目標的資料夾是其中之一、檔名又比得到。
+    // The general test: a pattern's folders expanded to the real ones (whichever level goes through a link), the
+    // target's folder one of them and its name matching.
+    let me_dir = me_soft.parent().map(Path::to_path_buf).unwrap_or_default();
+    // macOS 與 Windows 的檔案系統不分大小寫：還不存在的檔，名字也照不分大小寫比。/ macOS and Windows file systems
+    // ignore case: a file that doesn't exist yet is compared ignoring case too.
+    let fold = |n: &str| if cfg!(any(target_os = "macos", windows)) { n.to_lowercase() } else { n.to_string() };
+    let me_name = fold(&me_soft.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+    let mut by_folder = false;
+    for p in &patterns {
+        let (Some(dir), Some(name)) = (p.parent(), p.file_name()) else { continue };
+        if managed::glob(&fold(&name.to_string_lossy()), &me_name) && expand_all(dir)?.iter().any(|d| canon_soft(d) == me_dir) {
+            by_folder = true;
+        }
+    }
+    let reached = by_folder || main_graph.iter().any(|(p, _)| *p == me_c) || patterns.iter().any(|p| pattern_matches(p, &abs) || pattern_matches(p, &me_c) || pattern_matches(&soft_pattern(p), &me_soft));
+    if me_c == canon(&main) || reached {
+        if me_c != canon(&main) {
+            graph.push((canon(&main), main_text.clone()));
+        }
+        for (p, t) in main_graph {
+            if p != me_c && !graph.iter().any(|(q, _)| *q == p) {
+                graph.push((p, t));
+            }
+        }
+    }
+    Ok(graph)
+}
+
+/// `config install --file <檔>`：寫進你指定的那一個檔，用同一套模型——那個檔裡 S 的舊主機照身分換掉，別人的（手寫、
+/// 別台伺服器的）一個字都不動，名字被佔的就不寫並說出來。`config update` 不管這個檔。
+/// `config install --file <file>`: into the one file you name, through the same model — S's older hosts in it are
+/// replaced by identity, anyone else's (hand-written, another server's) is left exactly as it is, and a name already
+/// taken is left out and named. `config update` leaves this file alone.
+pub fn into_file(api: &Api, tunnels: &[String], all: bool, print: bool, file: &Path, via: &str) -> Result<i32> {
+    crate::refuse_machine(api, "config install")?;
+    let d = crate::dashboard(api)?;
+    if let Some(t) = d.tunnels.iter().find(|t| t.at("id").as_i64().is_none()) {
+        bail!("Telepy's tunnel list has an entry without an id ({}); nothing was changed. Try again, or update telepy (`telepy update`).", crate::name_of(t));
+    }
+    let mut selected: Vec<Entry> = Vec::new();
+    if all {
+        for t in &d.tunnels {
+            if let Some(id) = t.at("id").as_i64() {
+                selected.push(Entry { id, name: crate::name_of(t).to_string(), accounts: Accounts::All });
+            }
+        }
+        selected.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
+    } else if tunnels.is_empty() {
+        bail!("Name the tunnels to install, or pass --all.");
+    } else {
+        for raw in tunnels {
+            let (t, account) = crate::resolve(&d.tunnels, raw)?;
+            let name = crate::name_of(&t).to_string();
+            let id = t.at("id").as_i64().ok_or_else(|| anyhow!("Telepy's tunnel list has an entry without an id ({name}); nothing was changed."))?;
+            // 同一條通道的幾個帳號（`box@pi box@root`）併成一次：分開問會各得到一個叫 `box` 的區塊。/ Several accounts of
+            // one tunnel go in one request: asked apart, each would come back as `box`.
+            let accounts = match account {
+                None => Accounts::All,
+                Some(acc) => {
+                    let cfg = api.get(&format!("/tunnels/server/config/{id}"))?;
+                    let uid = cfg.at("usernames").as_array().and_then(|l| l.iter().find(|u| u.at("username").as_str() == Some(acc.as_str()))).and_then(|u| u.at("id").as_i64());
+                    Accounts::Ids(vec![uid.ok_or_else(|| anyhow!("{name} has no account {acc} you can use."))?])
+                }
+            };
+            match selected.iter_mut().find(|e| e.id == id) {
+                Some(e) => {
+                    e.accounts = match (&e.accounts, accounts) {
+                        (Accounts::Ids(have), Accounts::Ids(more)) => Accounts::Ids(have.iter().chain(more.iter()).fold(Vec::new(), |mut v, i| {
+                            if !v.contains(i) {
+                                v.push(*i);
+                            }
+                            v
+                        })),
+                        _ => Accounts::All,
+                    };
+                }
+                None => selected.push(Entry { id, name, accounts }),
+            }
+        }
+    }
+    let mut answers: Vec<(Entry, Answer)> = Vec::new();
+    for e in &selected {
+        let cfg = api.get(&format!("/tunnels/server/config/{}{}", e.id, e.accounts.query()))?;
+        answers.push((e.clone(), answer(&cfg, &e.name, e.id, e.accounts == Accounts::All)?));
+    }
+    let key = answers.iter().find_map(|(_, a)| a.alias.clone()).unwrap_or_default();
+    let server = answers.first().map(|(_, a)| a.server.clone()).unwrap_or_default();
+    let ep: Option<(String, String)> = answers.iter().find_map(|(_, a)| a.gateway.as_ref()).map(managed::endpoint);
+    let devices: Vec<(String, sshcfg::Stanza)> = answers.iter().flat_map(|(e, a)| a.devices.iter().map(move |d| (e.name.clone(), d.clone()))).collect();
+    if devices.is_empty() {
+        bail!("None of these tunnels has an account you can use.");
+    }
+    let wants: Vec<managed::Want> = devices
+        .iter()
+        .map(|(_, d)| managed::Want { alias: d.alias.clone(), tunnel: managed::tunnel_in(&d.options, &key).unwrap_or(-1), user: d.options.iter().find(|(k, _)| k.eq_ignore_ascii_case("User")).map(|(_, v)| v.clone()) })
+        .collect();
+    let mut gateway: Vec<sshcfg::Stanza> = answers.iter().find_map(|(_, a)| a.gateway.clone()).into_iter().collect();
+    let carried = match (via, answers.first().and_then(|(_, a)| a.carrier.clone())) {
+        ("ssh", _) => false,
+        ("web", None) => bail!("This Telepy server is too old to be reached through its web port; leave out --via web."),
+        (_, None) => false,
+        (_, Some((url, tcp))) => {
+            let cmd = crate::proxy_for(&crate::exe_for_config()?, &url, tcp.as_deref(), via, &api.server);
+            gateway = sshcfg::with_server_proxy(&gateway, &server, &cmd);
+            true
+        }
+    };
+    // 現況只有這個檔（檔 1；新寫的區塊是檔 0）。S 的舊主機一律換掉。/ The current state is this one file (file 1; the
+    // blocks written now are file 0). S's older hosts are replaced.
+    let text = crate::read_or_empty(file)?;
+    if managed::parse(&text).is_ok() {
+        bail!("{} is a file `telepy config install` keeps itself; leave out --file to update it.", crate::tilde(file));
+    }
+    let ssh = creds::home_dir().join(".ssh");
+    let graph = file_graph(&text, file, &ssh)?;
+    let mut hosts = managed::hosts_in(1, &text, &key, ep.as_ref(), false);
+    for (n, (_, t)) in graph.iter().enumerate() {
+        hosts.extend(managed::hosts_in(n.saturating_add(2), t, &key, ep.as_ref(), true));
+    }
+    let plan = managed::plan(&hosts, 0, &wants, Older::Replace);
+    let mut texts = vec![String::new(), text.clone()];
+    texts.extend(graph.iter().map(|(_, t)| t.clone()));
+    let kept = managed::apply(&texts, 0, &hosts, &plan.remove, ep.as_ref()).get(1).cloned().unwrap_or_else(|| text.clone());
+    let mut held = managed::host_names(&kept, true);
+    held.extend(devices.iter().map(|(_, d)| d.alias.clone()));
+    held.extend(hosts.iter().filter(|h| h.role == managed::Role::Other).flat_map(|h| [Some(h.alias.clone()), h.jump.clone()]).flatten());
+    held.extend(managed::references(&kept));
+    for (_, t) in &graph {
+        held.extend(managed::host_names(t, true));
+        held.extend(managed::references(t));
+    }
+    let tag = managed::gateway_alias(&server, &api.server, 0);
+    let own = std::iter::once(server.clone())
+        .chain(std::iter::once(tag.clone()))
+        .chain((2..100).map(|n: u32| format!("{tag}-{n}")))
+        .find(|a| !held.contains(a))
+        .ok_or_else(|| anyhow!("Every name tried for this server's block is already used in {}; nothing was changed.", crate::tilde(file)))?;
+    let written: Vec<sshcfg::Stanza> = gateway.into_iter().chain(devices.iter().zip(&plan.skip).filter(|(_, s)| s.is_none()).map(|((_, d), _)| d.clone())).collect();
+    let written = managed::rehome(&written, &server, &own);
+    let aliases: Vec<String> = written.iter().filter(|s| s.alias != own).map(|s| s.alias.clone()).collect();
+    let body = if aliases.is_empty() { String::new() } else { sshcfg::marked_blocks(&written) };
+    if let (Some(e), false) = (ep.as_ref(), key.is_empty()) {
+        let proven = managed::hosts_in(0, &body, &key, Some(e), false);
+        if let Some(a) = aliases.iter().find(|a| !proven.iter().any(|h| h.alias == **a && matches!(h.role, managed::Role::Device { .. }))) {
+            bail!("Telepy's answer gave a block for {a} that doesn't go through the server's own block; nothing was changed. Try again, or update telepy (`telepy update`).");
+        }
+    }
+    if print {
+        out!("{body}");
+        return Ok(0);
+    }
+    let taken: Vec<&str> = devices.iter().zip(&plan.skip).filter(|(_, s)| s.is_some()).map(|((_, d), _)| d.alias.as_str()).collect();
+    if aliases.is_empty() {
+        bail!("Nothing was written: every name is already used in {} ({}).", crate::tilde(file), taken.join(", "));
+    }
+    let new_text = if kept.is_empty() || kept.ends_with('\n') { format!("{kept}{body}") } else { format!("{kept}\n{body}") };
+    let known: Vec<String> = answers.iter().flat_map(|(_, a)| a.known.iter().cloned()).fold(Vec::new(), |mut v, l| {
+        if !v.contains(&l) {
+            v.push(l);
+        }
+        v
+    });
+    unchanged(file, &text)?;
+    // 會被一起讀到的檔也不能在這段時間變了。/ Nor may the files read with it have changed meanwhile.
+    for (p, t) in &graph {
+        unchanged(p, t)?;
+    }
+    if file_graph(&text, file, &ssh)? != graph {
+        bail!("The files your ssh config includes changed while telepy was working; nothing was written. Run this again.");
+    }
+    if !known.is_empty() {
+        let kh = ssh.join("telepy_known_hosts");
+        let was = crate::read_or_empty(&kh)?;
+        let now = sshcfg::merge_known_hosts(&was, &known);
+        if now != was {
+            std::fs::create_dir_all(&ssh)?;
+            crate::write_owner_only(&kh, &now)?;
+        }
+    }
+    replace(file, &text, &new_text)?;
+    if !taken.is_empty() {
+        ui::say(ui::Mark::Warn, &format!("Left out, the name is already used in {}: {}.", crate::tilde(file), taken.join(", ")));
+    }
+    ui::say(ui::Mark::Ok, &format!("Wrote {} host(s) to {}: {}. Connect with: ssh {}", aliases.len(), crate::tilde(file), aliases.join(", "), aliases.first().map(String::as_str).unwrap_or("")));
+    ui::say(ui::Mark::Ok, &format!("They reach Telepy {}.", crate::way_in(if carried { via } else { "ssh" })));
+    Ok(0)
+}
+
 /// `telepy config remove <通道…> | --all`：只動這個檔，不用問伺服器裡面有什麼（通道刪掉了也拿得掉）。
 /// `telepy config remove <tunnel…> | --all`: only this file changes, nothing is asked of the server about its content
 /// (a deleted tunnel can be taken out too).
@@ -572,13 +1120,24 @@ pub fn remove(api: &Api, tunnels: &[String], all: bool) -> Result<i32> {
         ui::say(ui::Mark::Warn, &format!("Nothing to remove: telepy hasn't put this server's hosts in {shown}."));
         return Ok(1);
     };
-    if !p.intact {
+    // 手改過的檔：remove 只會拿掉區塊、留下其餘的改動再重新封好，等於替那些改動蓋章——不做，交給 update 或你自己。
+    // An edited file: remove would take blocks out and seal the rest of the edits as its own — it doesn't; that is for
+    // update or for you.
+    if !p.intact && !all {
+        bail!("{shown} was edited by hand, so telepy won't take tunnels out of it. Run `telepy config update` in a terminal to replace the file (your version is kept as .bak), or edit it yourself.");
+    }
+    // 整個刪掉也一樣問（沒有終端機就停）：手改的內容不會被一個指令悄悄帶走。/ Deleting it whole asks too (no terminal =
+    // stop): hand edits never leave quietly with one command.
+    if !p.intact && all {
         if let Some(code) = edited(&f.path, false)? {
             return Ok(code);
         }
     }
     if all {
-        let n = sshcfg::parse_stanzas(&p.body).iter().filter(|s| s.options.iter().any(|(k, _)| k.eq_ignore_ascii_case("User"))).count();
+        let stanzas = sshcfg::parse_stanzas(&p.body);
+        let servers = managed::jump_targets(&stanzas);
+        let n = stanzas.iter().filter(|s| !servers.contains(&s.alias)).count();
+        // (伺服器區塊 = 裝置跳過去的那個；其餘都是裝置。/ The server block = the one devices jump through; the rest are devices.)
         delete_with_backup(&f.path, &text)?;
         ui::say(ui::Mark::Ok, &format!("Removed {shown} ({n} host(s)). `telepy config install` puts it back."));
         return Ok(0);
@@ -587,24 +1146,31 @@ pub fn remove(api: &Api, tunnels: &[String], all: bool) -> Result<i32> {
         bail!("Name the tunnels to remove, or pass --all.");
     }
     let mut header = p.header.clone();
+    let key = header.alias.clone();
     let mut body = p.body.clone();
     let mut taken_out: Vec<String> = Vec::new();
     for raw in tunnels {
-        let by_entry = header.tunnels.iter().find(|e| e.name == managed::one_line(raw) || e.id.to_string() == *raw).map(|e| (e.id, e.name.clone()));
-        let by_alias = || sshcfg::parse_stanzas(&body).into_iter().find(|s| s.alias == *raw).and_then(|s| managed::tunnel_of(&s.options)).map(|id| (id, header.tunnels.iter().find(|e| e.id == id).map(|e| e.name.clone()).unwrap_or_else(|| raw.clone())));
-        let Some((id, name)) = by_entry.or_else(by_alias) else { bail!("{raw} isn't in {shown}; nothing was changed.") };
-        let (rest, mut aliases) = managed::without_tunnel(&body, id);
-        // 很舊的伺服器產生的區塊沒有 `HostKeyAlias`：照名字拿。/ Blocks from a very old server have no `HostKeyAlias`: by name.
-        let rest = if aliases.is_empty() {
-            let by_name: Vec<String> = sshcfg::parse_stanzas(&body).into_iter().map(|s| s.alias).filter(|a| *a == name || a == raw).collect();
-            if by_name.is_empty() {
-                ui::say(ui::Mark::Warn, &format!("{name} has no host in {shown}; only its line in the header goes."));
+        // 先比名字、再比 id（跟 install 的 `resolve` 一樣：叫「7」的通道不會被 id 7 搶走）。/ The name first, then the id
+        // (as install's `resolve`: a tunnel called "7" is never taken for id 7).
+        let by_name = header.tunnels.iter().find(|e| e.name == managed::one_line(raw));
+        let by_id = header.tunnels.iter().find(|e| e.id.to_string() == *raw);
+        // 一個字同時是某條的名字、又是另一條的 id：不猜。/ One word that is one tunnel's name and another's id: no guessing.
+        if let (Some(a), Some(b)) = (by_name, by_id) {
+            if a.id != b.id {
+                bail!("{raw} is the name of one tunnel and the id of another ({}); nothing was changed. Use the name.", b.name);
             }
-            aliases = by_name.clone();
-            sshcfg::strip_blocks(&body, &by_name)
-        } else {
-            rest
-        };
+        }
+        let by_entry = by_name.or(by_id).map(|e| (e.id, e.name.clone()));
+        // 只認通道名稱與 id（ssh 的別名會隨前綴與帳號變，同一個字下次可能指到別條）。/ Tunnel names and ids only (ssh
+        // aliases change with the prefix and accounts, so the same word could mean another tunnel next time).
+        let Some((id, name)) = by_entry else { bail!("{raw} isn't a tunnel in {shown} (give its name or id); nothing was changed.") };
+        let (rest, aliases) = managed::without_tunnel(&body, id, &key);
+        // 認不出是哪條通道的區塊（很舊的伺服器沒有 `HostKeyAlias`）不照名字猜：只拿掉檔頭那一行，說清楚。/ Blocks that
+        // don't tell their tunnel (a very old server has no `HostKeyAlias`) are never matched by name: only the header
+        // line goes, and that is said.
+        if aliases.is_empty() {
+            ui::say(ui::Mark::Warn, &format!("No host in {shown} says it is {name}'s (an older server's blocks don't), so only its line in the header goes. `telepy config update` rewrites the file."));
+        }
         body = rest;
         header.tunnels.retain(|e| e.id != id);
         if header.all && !header.excluded.iter().any(|(x, _)| *x == id) {
@@ -612,7 +1178,12 @@ pub fn remove(api: &Api, tunnels: &[String], all: bool) -> Result<i32> {
         }
         taken_out.push(if aliases.is_empty() || aliases == [name.clone()] { name } else { format!("{name} ({})", aliases.join(", ")) });
     }
-    if !header.all && header.tunnels.is_empty() {
+    // 範圍空了、檔裡也沒有任何裝置區塊了才刪檔；還有證明不了的區塊就留著。/ The file goes only when the scope is
+    // empty and no device block is left in it; unproven blocks keep it.
+    // 裝置 = 會跳的區塊（伺服器那一跳自己不跳）。/ Devices = blocks that jump (the server hop itself doesn't).
+    let left = sshcfg::parse_stanzas(&body);
+    let devices_left = left.iter().filter(|s| !managed::jump_targets(std::slice::from_ref(*s)).is_empty()).count();
+    if !header.all && header.tunnels.is_empty() && devices_left == 0 {
         delete_with_backup(&f.path, &text)?;
         ui::say(ui::Mark::Ok, &format!("Removed {}; nothing was left, so {shown} is gone too.", taken_out.join(", ")));
         return Ok(0);
@@ -664,9 +1235,13 @@ pub fn doctor_line(api: &Api, user_id: i64, limited: bool) -> Option<(ui::Mark, 
 }
 
 /// `telepy.d` 裡的每個檔（`doctor`、`uninstall` 用）。/ Every file in `telepy.d` (for `doctor` and `uninstall`).
-pub fn installed_files() -> Vec<(PathBuf, String, bool)> {
+pub fn installed_files() -> Result<Vec<(PathBuf, String, bool)>> {
     let dir = creds::home_dir().join(".ssh").join(managed::DIR);
-    let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => bail!("can't list {}: {e}", crate::tilde(&dir)),
+    };
     let mut out: Vec<(PathBuf, String, bool)> = entries
         .flatten()
         .map(|e| e.path())
@@ -675,5 +1250,72 @@ pub fn installed_files() -> Vec<(PathBuf, String, bool)> {
         .filter_map(|(p, t)| managed::parse(&t).ok().map(|m| (p, t.clone(), m.intact)))
         .collect();
     out.sort();
-    out
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn include_paths_expand_like_ssh() {
+        let home = Path::new("/home/a");
+        std::env::set_var("TELEPY_TEST_XDG", "/home/a/.config");
+        assert_eq!(expand_tokens("%d/.ssh/conf.d/*.conf", home), "/home/a/.ssh/conf.d/*.conf");
+        assert_eq!(expand_tokens("${TELEPY_TEST_XDG}/ssh/*.conf", home), "/home/a/.config/ssh/*.conf");
+        assert_eq!(expand_tokens("100%%.conf", home), "100%.conf");
+        assert_eq!(expand_tokens("${TELEPY_TEST_UNSET_VARIABLE}x", home), "x");
+        assert_eq!(expand_tokens("plain$name%", home), "plain$name%");
+        assert_eq!(expand_tokens("hosts/%n.conf", home), "hosts/*.conf", "a per-destination token scans every candidate");
+    }
+
+    #[test]
+    fn a_pattern_reaches_a_file_that_doesnt_exist_yet() {
+        let ssh = Path::new("/home/a/.ssh");
+        let pats = include_patterns("Include conf.d/*.conf ~/vscode/[a-z]*\n", ssh);
+        assert!(pattern_matches(&pats[0], Path::new("/home/a/.ssh/conf.d/telepy.conf")));
+        assert!(!pattern_matches(&pats[0], Path::new("/home/a/.ssh/conf.d/deeper/telepy.conf")), "one part per part");
+        assert!(pattern_matches(&pats[1], Path::new("/home/a/vscode/config")));
+        let up = include_patterns("Include ../.config/ssh/*.conf\n", ssh);
+        assert!(pattern_matches(&up[0], Path::new("/home/a/.config/ssh/telepy.conf")), "{up:?}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_new_file_through_a_linked_folder_is_still_reached() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles/ssh");
+        std::fs::create_dir_all(&real).unwrap();
+        let ssh = dir.path().join(".ssh");
+        std::fs::create_dir_all(&ssh).unwrap();
+        std::os::unix::fs::symlink(&real, ssh.join("conf.d")).unwrap();
+        let soft = canon_soft(&real.join("new.conf"));
+        assert_eq!(soft, std::fs::canonicalize(&real).unwrap().join("new.conf"));
+        let pat = include_patterns("Include conf.d/*.conf\n", &ssh).remove(0);
+        let head = canon_soft(&ssh.join("conf.d"));
+        assert!(pattern_matches(&head.join("*.conf"), &soft), "{pat:?} {head:?} {soft:?}");
+    }
+
+    #[test]
+    fn the_include_graph_follows_every_part_of_a_glob_and_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let ssh = dir.path().join(".ssh");
+        std::fs::create_dir_all(ssh.join("conf.d/team")).unwrap();
+        std::fs::write(ssh.join("conf.d/team/work.conf"), "Host box\n    User me\nInclude deeper.conf\n").unwrap();
+        std::fs::write(ssh.join("deeper.conf"), "Host deep\n").unwrap();
+        std::fs::write(ssh.join("work7.conf"), "Host seven\n").unwrap();
+        std::fs::write(ssh.join("quoted name.conf"), "Host quoted\n").unwrap();
+        let graph = include_graph("Include conf.d/*/*.conf\nInclude work[0-9].conf \"quoted name.conf\"\n", &ssh, &ssh.join("none"), true).unwrap();
+        let names: Vec<String> = graph.iter().flat_map(|(_, t)| managed::host_names(t, true)).collect();
+        for want in ["box", "deep", "seven", "quoted"] {
+            assert!(names.contains(&want.to_string()), "{want}: {names:?}");
+        }
+        // 經過連結讀到的同一個檔只算一次。/ The same file reached through a link counts once.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(ssh.join("work7.conf"), ssh.join("alias.conf")).unwrap();
+            let graph = include_graph("Include work7.conf alias.conf\n", &ssh, &ssh.join("none"), true).unwrap();
+            assert_eq!(graph.len(), 1);
+        }
+    }
 }
