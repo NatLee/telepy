@@ -32,13 +32,15 @@ import { ACCESSORY_KEY, AccessoryBar } from "@/components/tunnels/AccessoryBar";
 import { VirtualKeyboard } from "@/components/tunnels/VirtualKeyboard";
 import { KeyboardReadout } from "@/components/tunnels/KeyboardReadout";
 import { useKeyboardViewport } from "@/hooks/useKeyboardViewport";
+import { useStillPage } from "@/hooks/useStillPage";
 import { reserveBelow } from "@/lib/keyboardViewport";
 import type { KeyboardController, KeyboardMode } from "@/hooks/useKeyboardController";
 import { useI18n } from "@/lib/i18n";
 
-// 安裝成 App 時鍵盤最下面的空白：home 橫條那一帶（34pt），或系統報的安全區。
+// 安裝成 App 時鍵盤最下面的空白：home 橫條那一帶（34pt），或系統報的安全區。用 px 不用 rem：home 橫條不跟著「顯示大小」變。
 // The blank at the keyboard's bottom in the installed app: the home indicator's area (34pt) or the reported inset.
-const BUFFER = "hidden h-[max(env(safe-area-inset-bottom),2.125rem)] [@media(display-mode:standalone)]:block";
+// px, not rem: the home indicator does not grow with the display-size setting.
+const BUFFER = "hidden h-[max(env(safe-area-inset-bottom),34px)] [@media(display-mode:standalone)]:block";
 const CONTROL = "grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground active:bg-muted/60";
 
 function triggerHaptic() {
@@ -61,6 +63,9 @@ const noSubscribe = () => () => undefined;
 export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded, setExpanded, areaRef }: MobileKeyboardProps) {
     const { t } = useI18n();
     const viewport = useKeyboardViewport();
+    // 整頁不會被手指拖動：拖得動時，鍵盤開著的可見範圍跟著移、特殊鍵列追著跳，鍵盤收著時特殊鍵列被拉出畫面。
+    // The page cannot be dragged: when it could, the visible area under an open keyboard moved with the key bar chasing it, and with the keyboard closed the bar was pulled off screen.
+    useStillPage();
     const nativeKbOpen = viewport?.open ?? false;
     const visibleBottom = viewport?.bottom ?? null;
     // 只在瀏覽器裡畫（portal 到 body）。/ Drawn in the browser only (portalled to body).

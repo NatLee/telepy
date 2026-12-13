@@ -14,8 +14,17 @@ export function useKeyboardViewport(): KeyboardViewport | null {
 
     useEffect(() => {
         const vv = window.visualViewport;
+        // 這個寬度下量過最高的可見高度（沒縮放時）；轉向時重來。iPhone 安裝版鍵盤打開時 innerHeight 也會縮，只比它會以為鍵盤收著。
+        // The tallest visible height seen at this width (unzoomed), reset on rotation: in an installed iPhone app
+        // innerHeight shrinks with the keyboard too, so comparing with it alone reads "closed".
+        let tallest = 0;
+        let tallestWidth = 0;
         const update = () => {
-            const next = !vv || window.innerWidth >= MOBILE_MAX_WIDTH ? { open: false, bottom: window.innerHeight } : keyboardViewport(window.innerHeight, vv.height, vv.offsetTop);
+            if (vv && Math.abs(vv.scale - 1) < 0.01) {
+                if (window.innerWidth !== tallestWidth) { tallestWidth = window.innerWidth; tallest = 0; }
+                tallest = Math.max(tallest, vv.height);
+            }
+            const next = !vv || window.innerWidth >= MOBILE_MAX_WIDTH ? { open: false, bottom: window.innerHeight } : keyboardViewport(window.innerHeight, vv.height, vv.offsetTop, tallest);
             setState((prev) => (prev && prev.open === next.open && prev.bottom === next.bottom ? prev : next));
         };
         // 大小變了之後每一幀再量，量 600ms：iPhone 安裝版有過 resize 當下 offsetTop 還是 0 的情況（WebKit bug 237851），

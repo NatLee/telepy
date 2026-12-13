@@ -14,6 +14,14 @@ test("open keyboard: the edge is the visual viewport's bottom, wherever it has p
     assert.deepEqual(keyboardViewport(852, 516, 336), { open: true, bottom: 852 });
 });
 
+test("an installed iPhone app shrinks innerHeight with the keyboard: the tallest height seen still says open", () => {
+    // innerHeight 跟著縮成 470 時，只比 innerHeight 會說收著 / with innerHeight shrunk to 470 too, innerHeight alone says closed
+    assert.deepEqual(keyboardViewport(470, 470, 0), { open: false, bottom: 470 });
+    assert.deepEqual(keyboardViewport(470, 470, 0, 818), { open: true, bottom: 470 });
+    assert.deepEqual(keyboardViewport(818, 818, 0, 818), { open: false, bottom: 818 });
+    assert.deepEqual(keyboardViewport(818, 760, 0, 818), { open: false, bottom: 760 }, "a small change is not a keyboard");
+});
+
 test("the terminal's room is measured, so a scrolled document or a container taller than the window still lines up", () => {
     // 容器底在 852、特殊鍵列頂在 467 / area bottom 852, bar top 467
     assert.equal(reserveBelow(852, 467), 385);
