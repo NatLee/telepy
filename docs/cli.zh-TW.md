@@ -117,7 +117,7 @@ telepy uninstall             # 先列出來，問 ssh 設定要怎麼處理，�
 
 `telepy uninstall` 動手之前，會先列出 telepy 放在這台電腦上的每樣東西。ssh 主機一台一列，另外還有登入、設定資料夾、`~/.ssh/telepy` 裡的工作檔、Telepy VPN 服務、shell 設定檔裡的補全那一行，以及 telepy 自己。
 
-ssh 設定有兩種處理方式可以選。**保留**是預設：主機都留著，伺服器區塊拿掉 `telepy _carrier` 那一跳、改成直接連 Telepy 的 SSH port，所以沒有 telepy 之後，`ssh <裝置>` 和 VS Code 照樣能用。**移除**（按 `r`，或加 `--purge`）會拿掉 `~/.ssh/telepy.conf`、`~/.ssh/config` 裡的 Include 和 Telepy 區塊，以及 `~/.ssh/telepy_known_hosts`；你自己寫的設定都會留著。改到的檔案都會留 `.bak`。
+ssh 設定有兩種處理方式可以選。**保留**是預設：主機都留著，伺服器區塊拿掉 `telepy _carrier` 那一跳、改成直接連 Telepy 的 SSH port，所以沒有 telepy 之後，`ssh <裝置>` 和 VS Code 照樣能用。**移除**（按 `r`，或加 `--purge`）會拿掉 `~/.ssh/telepy.conf`、`~/.ssh/telepy.d` 裡的檔、`~/.ssh/config` 裡的 Include 和 Telepy 區塊，以及 `~/.ssh/telepy_known_hosts`；你自己寫的設定都會留著。改到的檔案都會留 `.bak`。
 
 用網頁登入的 CLI 授權，離開時會在伺服器上撤銷；用 API token 登入的話，token 要到 API 頁面自己撤銷，否則會一直有效。移除 VPN 服務、或刪掉放在 `/usr/local/bin` 的 telepy 都需要管理員權限，所以 sudo（或 Windows 的提示）可能會問你。VPN 服務拿不掉的話，telepy 也會留著，方便你再跑一次。用 Homebrew 或 `cargo install` 裝的 telepy，交給那些工具處理。加 `--yes` 就不問。
 
@@ -349,15 +349,20 @@ telepy ssh box --via web                   # 只走網頁連接埠
 
 ### 你的 `~/.ssh/config`
 
-想把 Telepy 的區塊放進你自己的設定檔，就像網頁的 SSH 設定對話框那樣：
+想把裝置放進你自己的 ssh 設定：
 
 ```sh
-telepy config install box nas              # 替你執行網頁對話框的安裝指令（~/.ssh/telepy.conf、加了標記的區塊、備份）
-telepy config install --all --print        # 你能用的每一條通道；只印出區塊、不寫入
-telepy config install --all --file ~/.ssh/config   # 只寫進一個檔，跟以前一樣（其他都不動）
+telepy config install box nas              # 這兩台；放在 ~/.ssh/telepy.d/，整個檔由 telepy 產生
+telepy config install --all                # 你能用的每一條通道，之後新增的也會由 config update 補上
+telepy config update                       # 讓檔案跟上 Telepy：新增、改名、刪除的通道，變動的帳號與金鑰
+telepy config update --check               # 只回報；有東西要改時結束碼是 1（登入腳本、排程）
+telepy config remove nas                   # 拿掉一台；之後 update 也不會放回來
+telepy config install --all --file ~/.ssh/config   # 只寫進一個檔，跟以前一樣（update 不管它）
 ```
 
-區塊寫進 `~/.ssh/telepy.conf`，`~/.ssh/config` 最上面則加一行 `Include telepy.conf`：只加一次，那裡已經有的話就不動。ssh 採用第一個讀到的值，所以你寫在後面的 `Host *` 預設值，再也蓋不過 Telepy 的主機金鑰釘選和 keepalive。舊版寫進 `~/.ssh/config` 的區塊會搬過去。它會留下 `config.bak` 和 `telepy.conf.bak`，並把主機金鑰存到 `~/.ssh/telepy_known_hosts`。和網頁對話框一樣，它不會去動屬於另一台 Telepy 伺服器的同名裝置。想讓兩邊並存，就在 SSH 設定對話框的「這台電腦上有好幾台 Telepy？」設一個名稱前綴。
+你登入的每台伺服器在 `~/.ssh/telepy.d/` 裡都有自己的檔，`~/.ssh/config` 最上面則加一行 `Include telepy.d/*.conf`，只加一次。ssh 採用第一個讀到的值，所以你寫在後面的 `Host *` 預設值，蓋不過 Telepy 的主機金鑰釘選和 keepalive。檔案開頭幾行記著這是誰的、裝了什麼，telepy 每次都整份重寫，所以改了名的通道就是換個名字，刪掉的就不見了。主機只在三件事都成立時才會被拿掉：這個檔是你在這台伺服器上裝的、沒人改過、你的登入沒有限定通道。有限定的話，telepy 分不出通道是被刪了還是你看不到，所以乾脆不替你管這個檔。手動改過會被發現、原樣留著（在終端機裡會問要不要換掉，你的版本留成 `.bak`）；自己的設定請寫在 `~/.ssh/config`。主機金鑰存在 `~/.ssh/telepy_known_hosts`，ssh 第一次連線時記下的金鑰也會留著。`telepy doctor` 會告訴你這個檔是不是落後 Telepy 的通道清單。
+
+網頁的 SSH 設定對話框或舊版 telepy 裝的主機在 `~/.ssh/telepy.conf`。`install` 或 `update` 在那裡找到這台伺服器的主機時會問你：換成新檔、全部刪掉，或是留著。留著的那些名字不會再寫進新檔，因為 ssh 會把兩個同名的主機一行一行拼在一起，結果誰都不像。沒有終端機就什麼都不問、什麼都不搬；腳本裡加 `--take-over` 就會換掉。和網頁對話框一樣，它不會去動屬於另一台 Telepy 伺服器的同名裝置。想讓兩邊並存，就在 SSH 設定對話框的「這台電腦上有好幾台 Telepy？」設一個名稱前綴。
 
 `config tidy` 則是幫你簡化現有的設定檔：
 
@@ -388,7 +393,7 @@ telepy config install --all --via ssh      # 只走 SSH 連接埠
 
 預設很適合在不同網路之間跑來跑去的筆電：在家就跟一般 ssh 一樣走 SSH 連接埠，到了只放行 HTTPS 的網路就不問、直接改走網頁連接埠，並在編輯器的 log 留一行說明原因。編輯器從來不必回答任何問題，這點很重要，因為它根本沒有終端機可以讓你回答。
 
-連 Telepy 的那個區塊執行的是 `telepy _carrier`，跟 `telepy ssh` 用同一個載體。PATH 上找得到的就是這個 telepy 時，只寫 `telepy` 這個名字，同一份設定檔就能在好幾台電腦上共用。再跑一次 `config install` 會換掉這些區塊，舊版寫的區塊也會順便更新成現在的寫法。
+連 Telepy 的那個區塊執行的是 `telepy _carrier`，跟 `telepy ssh` 用同一個載體。PATH 上找得到的就是這個 telepy 時，只寫 `telepy` 這個名字，同一份設定檔就能在好幾台電腦上共用。通道有增減時，`telepy config update` 會把整個檔更新到最新，連 Telepy 的那個區塊也一起。
 
 裝置那邊要跑得動編輯器的 server：glibc 的 Linux（x64、arm64、armhf）、macOS 或 Windows。OpenWrt 這類 musl 系統的路由器通常不行，不過 `telepy ssh` 和網頁終端機在那裡照樣能用。裝置連不到外網時，可以讓電腦先下載 server 再傳過去（VS Code 的 `remote.SSH.localServerDownload`）。
 
@@ -611,7 +616,9 @@ telepy browse close "$ID"
 | `telepy vpn-service [status\|install\|remove]` | 選用的服務，裝了之後 `telepy vpn` 啟動時不必每次取得管理員權限；`status`（預設）顯示目前裝了什麼、用哪一種 | 不需要 |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | 顯示或選擇這台電腦上 `telepy vpn` 怎麼取得管理員權限（`ask` = 下次執行時再問；`touchid` 只有 macOS） | 不需要 |
 | `telepy vpn <target> [<network>…]` | 直到按 Ctrl+C 前，連得到裝置後面的整個網段（TCP 與 DNS，`--dns-domain` 底下的名稱，可用 `--dns-server` 指定 DNS；裝置有 carrier 時 ping 和 UDP 也通）；加 `--no-carrier` 時裝置上不跑任何東西；斷了會自己重連；需要管理員權限，照你選的方式取得 | `tunnels:read` + 你的 SSH 金鑰 |
-| `telepy config install` | 把 Telepy 的區塊放進 `~/.ssh/telepy.conf`，由 `~/.ssh/config` 最上面引進來；指定通道或 `--all`、`--print`、`--file`，`--via ssh` 或 `--via web` 只走一個連接埠 | `tunnels:read` |
+| `telepy config install` | 把裝置放進 `~/.ssh/telepy.d/` 裡專屬的檔，由 `~/.ssh/config` 最上面引進來；指定通道（`box@root` 只裝一個帳號）或 `--all`、`--print`、`--file`，`--via ssh` 或 `--via web` 只走一個連接埠，`--take-over` | `tunnels:read` |
+| `telepy config update` | 讓那個檔跟上 Telepy；`--check`、`--json`、`--take-over` | `tunnels:read` |
+| `telepy config remove` | 把通道從那個檔拿掉；`--all` 刪掉整個檔 | — |
 | `telepy config tidy` | 簡化 ssh 設定檔；`--check`、`--wildcards`、`--yes`、`--file`；不需要登入 | — |
 | `telepy exec <targets> -- <command>` | 在一台或多台裝置上執行指令；`--label`、`--group`、`-u`、`--timeout`（預設 60，最多 600）、`--wait-approval`、`--json` | `ssh:exec` |
 | `telepy cp <from> <to>` | 經 SFTP 在裝置（或它後面的機器：`<tunnel>/[login@]<host>:<path>`）與本機之間複製檔案 | `ssh:files` |
@@ -695,7 +702,7 @@ telepy browse close "$ID"
 
 | Scope | 在哪裡發生 | 讓 token 可以 | CLI 指令 |
 | --- | --- | --- | --- |
-| `tunnels:read` | 只在 Telepy | 列出通道、狀態、上線時間、帳號、產生的 ssh 設定檔、即時連線 | `ls`、`status`、`ssh`、`scp`、`sftp`、`config install`、`sessions`、`lan ls` |
+| `tunnels:read` | 只在 Telepy | 列出通道、狀態、上線時間、帳號、產生的 ssh 設定檔、即時連線 | `ls`、`status`、`ssh`、`scp`、`sftp`、`config install`、`config update`、`sessions`、`lan ls` |
 | `ssh:exec` | 在裝置上開 shell | 開 exec 連線並執行指令（指令規則照樣適用）、讀取錄影與片段 | `exec`、`run`、`recordings`、`snippets` |
 | `ssh:files` | 在裝置上走 SFTP | 所有 SFTP 操作 | `cp` |
 | `network:scan` | 從裝置連到它的區網 | 區網掃描（MCP 的 `lan_scan`、掃描用的 REST 路由） | — |

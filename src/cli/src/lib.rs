@@ -31,6 +31,8 @@ pub mod keys;
 /// 區網主機的網頁 port 表：與伺服器共用同一個檔。/ LAN web ports, shared with the server.
 #[path = "../../backend-api/src/lan/web.rs"]
 pub mod lan_web;
+pub mod managed;
+mod config_cmd;
 pub mod tapi;
 /// Tapi 的像素格：與伺服器共用同一個檔（網頁的 `lib/mascot.ts` 是同一份）。/ Tapi's grids, shared with the server.
 #[path = "../../backend-api/src/mascot.rs"]
@@ -589,9 +591,9 @@ pub struct ConfigArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum ConfigAction {
-    /// Add or refresh the ssh config blocks for these tunnels
+    /// Add these tunnels to your ssh config
     ///
-    /// They live in ~/.ssh/telepy.conf, included at the top of ~/.ssh/config.
+    /// They live in ~/.ssh/telepy.d/, a file per server written by telepy and included at the top of ~/.ssh/config; `telepy config update` keeps it current.
     Install {
         /// Tunnels (names or ids); omit with --all
         #[arg(add = ArgValueCompleter::new(complete::tunnel))]
@@ -602,15 +604,43 @@ pub enum ConfigAction {
         /// Print the blocks instead of writing them
         #[arg(long)]
         print: bool,
-        /// Write the blocks into this file only (for example ~/.ssh/config itself, as before); ~/.ssh/config is then left alone
+        /// Write the blocks into this file only (for example ~/.ssh/config itself, as before); `config update` doesn't keep it current
         #[arg(long, value_hint = clap::ValueHint::FilePath)]
         file: Option<PathBuf>,
-        /// How these blocks reach Telepy: auto = its SSH port, and its web port when that doesn't answer (default, carried by telepy itself); ssh = only the SSH port; web = only the web port
-        #[arg(long, value_parser = ["auto", "ssh", "web"], default_value = "auto")]
-        via: String,
+        /// How these blocks reach Telepy: auto = its SSH port, and its web port when that doesn't answer (the default, carried by telepy itself); ssh = only the SSH port; web = only the web port. Kept for `config update`
+        #[arg(long, value_parser = ["auto", "ssh", "web"])]
+        via: Option<String>,
+        /// Replace this server's older blocks in ~/.ssh/telepy.conf or ~/.ssh/config without asking
+        #[arg(long)]
+        take_over: bool,
         /// No longer used: --via auto switches ports by itself (kept so older scripts still run)
         #[arg(long, hide = true)]
         fallback: Option<String>,
+    },
+    /// Bring the installed hosts up to date with Telepy
+    ///
+    /// Added, renamed and removed tunnels, and changed accounts and keys, reach the file `config install` wrote; nothing else is touched.
+    Update {
+        /// Only report; exit 1 when something would change, 2 when it can't tell
+        #[arg(long)]
+        check: bool,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+        /// Replace this server's older blocks in ~/.ssh/telepy.conf or ~/.ssh/config without asking
+        #[arg(long)]
+        take_over: bool,
+    },
+    /// Take tunnels out of the installed hosts
+    ///
+    /// Only the file `config install` wrote changes; with --all it is deleted.
+    Remove {
+        /// Tunnels (names, host names or ids); omit with --all
+        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
+        tunnels: Vec<String>,
+        /// Remove this server's whole file
+        #[arg(long)]
+        all: bool,
     },
     /// No longer used: Telepy's SSH port and web port are tried by themselves (--via auto)
     #[command(hide = true)]
@@ -1145,6 +1175,19 @@ pub fn run(cli: Cli) -> Result<i32> {
 /// The exit code of an error: Telepy refused the sign-in (401: the token expired, was revoked or is wrong) = 3; it
 /// was accepted but not allowed (403: scope, feature, permission) = 4; anything else = 1. Lets CI tell "replace the
 /// token" from "change its permissions".
+/// 印一個錯誤（給人看時 ✗ + 照終端機寬度折行；給腳本時 `telepy: …`）。`main` 與自己決定結束碼的指令用。
+/// Print an error (for people a ✗ and wrapped to the terminal; for scripts `telepy: …`). Used by `main` and by
+/// commands that pick their own exit code.
+pub fn print_error(e: &anyhow::Error) {
+    let text = format!("{e:#}");
+    let text = clean::text(&text).into_owned();
+    if ui::human_err() {
+        eout!("{}", ui::failed(&text, ui::prose_width(color::Stream::Err), color::enabled(color::Stream::Err)));
+    } else {
+        eoutln!("{} {text}", color::err(color::ERROR, "telepy:"));
+    }
+}
+
 pub fn exit_code(e: &anyhow::Error) -> i32 {
     let status = e.downcast_ref::<api::HttpError>().map(|h| h.status).or_else(|| e.downcast_ref::<api::Explained>().map(|x| x.status));
     match status {
@@ -4056,6 +4099,11 @@ fn config_tidy(file: Option<PathBuf>, wildcards: bool, check: bool, yes: bool) -
     use std::io::{BufRead, IsTerminal};
     let target = file.unwrap_or_else(|| creds::home_dir().join(".ssh").join("config"));
     let text = std::fs::read_to_string(&target).with_context(|| format!("reading {}", target.display()))?;
+    // `config install` 寫的檔整份由 telepy 產生：簡化了 `config update` 就當成被改過、不再更新它。
+    // A file `config install` wrote is generated whole: simplifying it would make `config update` see an edit and stop.
+    if managed::parse(&text).is_ok() {
+        bail!("{} is written by `telepy config install` and kept current by `telepy config update`; there is nothing to simplify by hand.", tilde(&target));
+    }
     let r = tidy::tidy(&text, wildcards);
     let paint = |style: anstyle::Style, s: &str| color::out(style, s);
     if !r.failed.is_empty() {
@@ -4188,25 +4236,46 @@ fn sftp(api: &Api, a: &SftpArgs) -> Result<i32> {
 }
 
 fn config(api: &Api, a: ConfigArgs) -> Result<i32> {
-    let (tunnels, all, print, file, via, fallback) = match a.action {
-        ConfigAction::Install { tunnels, all, print, file, via, fallback } => (tunnels, all, print, file, via, fallback),
+    match a.action {
+        ConfigAction::Install { tunnels, all, print, file: Some(file), via, fallback, .. } => {
+            config_into_file(api, tunnels, all, print, Some(file), via.unwrap_or_else(|| "auto".into()), fallback)
+        }
+        ConfigAction::Install { tunnels, all, print, file: None, via, fallback, take_over } => {
+            fallback_gone(fallback.as_deref());
+            config_cmd::run(api, config_cmd::Run::Install { tunnels, all, via, print, take_over })
+        }
+        // `--check` 判斷不了（網路、伺服器的回答、檔頭壞了…）= 2；登入的 3 / 4 照全指令的規則。
+        // `--check` that can't tell (network, the server's answer, a damaged header…) = 2; sign-in problems keep 3 / 4.
+        ConfigAction::Update { check, json, take_over } => match config_cmd::run(api, config_cmd::Run::Update { check, json, take_over }) {
+            Err(e) if check && exit_code(&e) == 1 => {
+                print_error(&e);
+                Ok(2)
+            }
+            other => other,
+        },
+        ConfigAction::Remove { tunnels, all } => config_cmd::remove(api, &tunnels, all),
         ConfigAction::Fallback { .. } => {
             ui::say(ui::Mark::Warn, &format!("telepy config fallback is gone: Telepy's SSH port is tried first and its web port when that doesn't answer, by itself. To keep to one port, run `telepy config install --via ssh` or `--via web` (or give `telepy ssh` the same flag). {}", api.server));
-            return Ok(0);
+            Ok(0)
         }
         // 這兩個不用登入，`run_command` 先做掉了；真的走到這裡就照做。/ These two need no sign-in and `run_command` runs them first; should one get here, it is simply run.
-        ConfigAction::Tidy { file, wildcards, check, yes } => return config_tidy(file, wildcards, check, yes),
-        ConfigAction::VpnAdmin { value } => return admin::config(value.as_deref()),
-    };
+        ConfigAction::Tidy { file, wildcards, check, yes } => config_tidy(file, wildcards, check, yes),
+        ConfigAction::VpnAdmin { value } => admin::config(value.as_deref()),
+    }
+}
+
+/// `config install --file`：區塊寫進使用者指定的那一個檔（以前的做法，`config update` 不管它）。
+/// `config install --file`: the blocks go into the one file named (the former way; `config update` leaves it alone).
+fn config_into_file(api: &Api, tunnels: Vec<String>, all: bool, print: bool, file: Option<PathBuf>, via: String, fallback: Option<String>) -> Result<i32> {
     // 通道 token 沒有個人的 SSH 金鑰，裝了區塊也連不上。/ A tunnel token has no personal SSH key: the blocks couldn't log in.
     refuse_machine(api, "config install")?;
     let d = dashboard(api)?;
-    let picked: Vec<Value> = if all {
-        d.tunnels.clone()
+    let picked: Vec<(Value, Option<String>)> = if all {
+        d.tunnels.iter().map(|t| (t.clone(), None)).collect()
     } else if tunnels.is_empty() {
         bail!("Name the tunnels to install, or pass --all.");
     } else {
-        tunnels.iter().map(|n| resolve(&d.tunnels, n).map(|(t, _)| t)).collect::<Result<_>>()?
+        tunnels.iter().map(|n| resolve(&d.tunnels, n)).collect::<Result<_>>()?
     };
     let mut known: Vec<String> = Vec::new();
     // 這台 Telepy 的伺服器區塊別名與舊版的共用別名（每個回應都一樣）。/ This server's alias and the old shared one.
@@ -4214,10 +4283,16 @@ fn config(api: &Api, a: ConfigArgs) -> Result<i32> {
     let mut legacy = sshcfg::LEGACY_SERVER_ALIAS.to_string();
     let mut carrier: Option<(String, Option<String>)> = None;
     let mut gathered = sshcfg::Gathered::default();
-    for t in &picked {
+    for (t, account) in &picked {
         let name = name_of(t);
         let id = t["id"].as_i64().ok_or_else(|| anyhow!("Telepy's tunnel list has an entry without an id ({name}); nothing was changed."))?;
-        let cfg = api.get(&format!("/tunnels/server/config/{id}"))?;
+        let mut cfg = api.get(&format!("/tunnels/server/config/{id}"))?;
+        // `box@root`：只要那個帳號（一個帳號 = 別名就是裝置名稱）。/ `box@root`: that account only (one account = the device name as alias).
+        if let Some(acc) = account {
+            let uid = cfg.at("usernames").as_array().and_then(|list| list.iter().find(|u| u.at("username").as_str() == Some(acc.as_str()))).and_then(|u| u.at("id").as_i64());
+            let uid = uid.ok_or_else(|| anyhow!("{name} has no account {acc} you can use."))?;
+            cfg = api.get(&format!("/tunnels/server/config/{id}?username_ids={uid}"))?;
+        }
         // 回應不像 ssh config 就停：少了一段不能當成「沒有」。/ An answer that isn't an ssh config stops here: a missing part is not "nothing".
         if !cfg.is_object() || !cfg.at("config").is_string() {
             bail!("Telepy's answer for {name} is not an ssh config; nothing was changed. Try again, or update telepy (`telepy update`).");
@@ -5200,6 +5275,7 @@ fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
     // Tapi 的顏色（帳號設定），最後全部通過時用。/ Tapi's colour from the account, for the all-good line.
     let mut tapi_color = String::new();
     let mut scope_notes: Vec<String> = Vec::new();
+    let mut hosts_line: Option<(ui::Mark, String)> = None;
     let server_url = server.map(creds::normalize_server).or_else(|| profile.as_ref().map(|p| p.server.clone()));
     match &server_url {
         None => add(SIGN_IN, Bad, "server", "not signed in; run `telepy login <url>`".into()),
@@ -5226,6 +5302,10 @@ fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
                                 (None, false) => add(SIGN_IN, Warn, "ssh key", "none of this computer's keys is in Telepy; `telepy keys add` adds it (ssh / scp / sftp need it)".into()),
                             }
                         }
+                        // `config install` 寫的檔跟 Telepy 現在的通道清單一致嗎（印在「這台電腦」那一組）。
+                        // Whether the file `config install` wrote matches Telepy's tunnels now (shown under "This computer").
+                        let limited = me.at("credential").at("tunnel_ids").is_array();
+                        hosts_line = me.at("id").as_i64().and_then(|id| ui::wait("Comparing your ssh hosts with Telepy", || config_cmd::doctor_line(&api, id, limited)));
                         if let Some(c) = me.get("credential").filter(|c| c.is_object()) {
                             let scopes: Vec<&str> = c["scopes"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
                             add(SIGN_IN, passed(!scopes.is_empty()), "scopes", scopes.join(" "));
@@ -5260,14 +5340,22 @@ fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
         let via = env_via.clone().unwrap_or_else(|| "auto".into());
         add(HERE, Good, "telepy ssh", format!("{}{}", way_in(&via), if env_via.is_some() { " (TELEPY_SSH_VIA)" } else { "" }));
         let conf = creds::home_dir().join(".ssh").join(sshcfg::INCLUDED_FILE);
-        let installed = sshcfg::server_ways(&std::fs::read_to_string(&conf).unwrap_or_default());
-        for w in &installed {
+        // telepy.conf（網頁或舊版裝的）與 telepy.d 裡 `config install` 寫的檔。/ telepy.conf (the web's or an older
+        // install) and the files `config install` writes in telepy.d.
+        let mut sources: Vec<(PathBuf, String)> = vec![(conf.clone(), std::fs::read_to_string(&conf).unwrap_or_default())];
+        sources.extend(config_cmd::installed_files().into_iter().map(|(p, t, _)| (p, t)));
+        let ways: Vec<(PathBuf, sshcfg::ServerWay)> = sources.iter().flat_map(|(p, t)| sshcfg::server_ways(t).into_iter().map(move |w| (p.clone(), w))).collect();
+        for (path, w) in &ways {
             let (mark, detail) = match w.via {
                 "older" => (Warn, "its web port, then its SSH port (an older install: run `telepy config install` again)".to_string()),
                 v => (Good, way_in(v).to_string()),
             };
-            let whose = if installed.len() > 1 { format!("{}: ", w.alias) } else { String::new() };
-            add(HERE, mark, "ssh config", format!("{whose}{detail} ({})", tilde(&conf)));
+            let whose = if ways.len() > 1 { format!("{}: ", w.alias) } else { String::new() };
+            add(HERE, mark, "ssh config", format!("{whose}{detail} ({})", tilde(path)));
+        }
+        let installed: Vec<sshcfg::ServerWay> = ways.into_iter().map(|(_, w)| w).collect();
+        if let Some((mark, line)) = hosts_line.take() {
+            add(HERE, mark, "ssh hosts", line);
         }
         // 「現在」：auto 的連線改走網頁 port 時記 30 分鐘；沒記就是 SSH 的 port。/ "Right now": auto remembers the web port for 30 minutes.
         let mut routes: Vec<(String, String)> = Vec::new();
@@ -5450,6 +5538,9 @@ struct Footprint {
     rc: Vec<(PathBuf, Vec<(usize, String)>)>,
     exe: PathBuf,
     managed: Option<&'static str>,
+    /// `config install` 寫的檔（`~/.ssh/telepy.d/*.conf`）與它們有沒有被手改過。/ The files `config install` wrote,
+    /// and whether each is untouched.
+    files: Vec<(PathBuf, String, bool)>,
 }
 
 fn completion_known() -> Vec<&'static str> {
@@ -5484,6 +5575,12 @@ fn footprint() -> Result<Footprint> {
     let (c2, d2) = uninstall::hosts(&config);
     carrier.extend(c2);
     devices.extend(d2);
+    let files = config_cmd::installed_files();
+    for (_, text, _) in &files {
+        let (c, d) = uninstall::hosts(text);
+        carrier.extend(c);
+        devices.extend(d);
+    }
     let signed_in = creds::load_profile().map(|p| (p.server.clone(), p.kind == Kind::Oauth));
     let config_dir = Some(creds::config_dir()).filter(|d| d.exists());
     let ssh_dir = Some(ssh_dir()).filter(|d| d.exists());
@@ -5505,6 +5602,7 @@ fn footprint() -> Result<Footprint> {
         rc: rc_files(&home),
         managed: update::managed_by(&exe),
         exe,
+        files,
     })
 }
 
@@ -5515,7 +5613,7 @@ const HOST_ROWS: usize = 40;
 fn uninstall_plan(f: &Footprint, way: SshWay) -> Vec<ui::Group> {
     use ui::Mark::{Off, Ok as Stay, Warn};
     let mut ssh = ui::Group::new("SSH config");
-    let has_ssh = f.conf_exists || !f.carrier.is_empty() || !f.devices.is_empty() || sshcfg::has_include(&f.config);
+    let has_ssh = f.conf_exists || !f.files.is_empty() || !f.carrier.is_empty() || !f.devices.is_empty() || sshcfg::has_include(&f.config) || managed::has_dir_include(&f.config, &creds::home_dir().display().to_string());
     if has_ssh {
         match way {
             // 一台一列（太多才收成一列）：每台主機會怎樣都看得到。/ One row per host (folded only when there are many), so
@@ -5543,6 +5641,9 @@ fn uninstall_plan(f: &Footprint, way: SshWay) -> Vec<ui::Group> {
                 }
                 if f.conf_exists {
                     ssh.marked(Off, "telepy.conf", tilde(&f.ssh_home.join(sshcfg::INCLUDED_FILE)));
+                }
+                for (path, _, _) in &f.files {
+                    ssh.marked(Off, managed::DIR, tilde(path));
                 }
                 if sshcfg::has_include(&f.config) || f.config.contains("# >>> telepy ") {
                     ssh.marked(Off, "config", format!("Telepy's Include and blocks leave {} (the rest stays; config.bak first)", tilde(&f.ssh_home.join("config"))));
@@ -5597,13 +5698,16 @@ fn ask(question: &str) -> Option<String> {
     eout!("{question}");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line).ok()?;
-    Some(line.trim().to_ascii_lowercase())
+    // 輸入結束（Ctrl-D）不是「按了 Enter」：當成沒有回答。/ The end of input (Ctrl-D) is not "pressed Enter": no answer.
+    match std::io::stdin().lock().read_line(&mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(line.trim().to_ascii_lowercase()),
+    }
 }
 
 fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
     let f = footprint()?;
-    let has_ssh = f.conf_exists || !f.carrier.is_empty() || !f.devices.is_empty() || sshcfg::has_include(&f.config);
+    let has_ssh = f.conf_exists || !f.files.is_empty() || !f.carrier.is_empty() || !f.devices.is_empty() || sshcfg::has_include(&f.config) || managed::has_dir_include(&f.config, &creds::home_dir().display().to_string());
     let mut way = if a.purge { SshWay::Remove } else { SshWay::Keep };
     ui::eprint(&uninstall_plan(&f, way));
     if a.dry_run {
@@ -5650,6 +5754,17 @@ fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
                     std::fs::write(f.ssh_home.join("config.bak"), &f.config)?;
                     write_owner_only(&cfg_path, &kept)?;
                 }
+                // config install 寫的檔：拿掉 `telepy _carrier` 那一跳，摘要重算（之後 `config update` 還認得它）。
+                // The files config install wrote: the `telepy _carrier` hop goes and the digest is recomputed (a later
+                // `config update` still takes the file as its own).
+                for (path, text, intact) in &f.files {
+                    let kept = uninstall::keep_without_telepy(text);
+                    if kept != *text {
+                        // 手改過的檔不重算摘要：它要一直被認成「改過」，之後的 update 才不會蓋掉它。
+                        // An edited file keeps its stale digest: it must still read as edited, so a later update won't overwrite it.
+                        write_owner_only(path, &if *intact { managed::reseal(&kept) } else { kept })?;
+                    }
+                }
                 ui::say(ui::Mark::Ok, &format!("Your ssh config keeps {} host(s); they reach Telepy on its SSH port now.", f.devices.len()));
             }
             SshWay::Remove => {
@@ -5661,6 +5776,16 @@ fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
                 for p in [conf_path, f.ssh_home.join("telepy_known_hosts")] {
                     let _ = std::fs::remove_file(p);
                 }
+                for (path, _, intact) in &f.files {
+                    if *intact {
+                        let _ = std::fs::remove_file(path);
+                    } else {
+                        // 手改過的留成 .bak（不再被 Include 讀到）。/ An edited one is kept as .bak (no longer read by the Include).
+                        let _ = std::fs::rename(path, path.with_extension("conf.bak"));
+                    }
+                }
+                // 空了才拿掉資料夾（別的東西留著）。/ The folder goes only when empty (anything else stays).
+                let _ = std::fs::remove_dir(f.ssh_home.join(managed::DIR));
                 ui::say(ui::Mark::Ok, "Telepy's hosts left your ssh config (the old file is kept as config.bak).");
             }
         }
@@ -7086,7 +7211,8 @@ mod tests {
             Cmd::Config(ConfigArgs { action: ConfigAction::Install { via, fallback, .. } }) => (via, fallback),
             _ => panic!("not config install"),
         };
-        assert_eq!(via(&["telepy", "config", "install", "--all"]), ("auto".to_string(), None));
+        // 沒給 --via：新裝的用 auto，裝過的照檔頭記的（`config_cmd`）。/ No --via: auto for a new install, the header's for an existing one.
+        assert_eq!(via(&["telepy", "config", "install", "--all"]), (None, None));
         for argv in [&["telepy", "ssh", "box"][..], &["telepy", "scp", "a", "box:b"], &["telepy", "sftp", "box"], &["telepy", "forward", "box", "nas:80"], &["telepy", "rsync", "a", "box:b"]] {
             let c = Cli::try_parse_from(argv).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
             let v = match c.command {
@@ -7103,9 +7229,15 @@ mod tests {
         assert_eq!(auto, "telepy _carrier --url wss://t/ws/gateway/ --tcp t:24242 --prefer ssh --server https://t");
         assert_eq!(proxy_for("telepy", "wss://t/ws/gateway/", Some("t:24242"), "web", "https://t"), "telepy _carrier --url wss://t/ws/gateway/ --server https://t", "web only: no SSH port to fall back to");
         assert!(Cli::try_parse_from(["telepy", "config", "fallback", "always"]).is_ok(), "the hidden subcommand still parses, to say it is gone");
-        assert_eq!(via(&["telepy", "config", "install", "box", "--via", "web"]), ("web".to_string(), None));
-        assert_eq!(via(&["telepy", "config", "install", "--all", "--via", "web", "--fallback", "always"]), ("web".to_string(), Some("always".to_string())));
-        assert_eq!(via(&["telepy", "config", "install", "--all", "--via", "auto"]), ("auto".to_string(), None));
+        assert_eq!(via(&["telepy", "config", "install", "box", "--via", "web"]), (Some("web".to_string()), None));
+        assert_eq!(via(&["telepy", "config", "install", "--all", "--via", "web", "--fallback", "always"]), (Some("web".to_string()), Some("always".to_string())));
+        assert_eq!(via(&["telepy", "config", "install", "--all", "--via", "auto"]), (Some("auto".to_string()), None));
+        let Cmd::Config(ConfigArgs { action: ConfigAction::Update { check, json, take_over } }) = Cli::try_parse_from(["telepy", "config", "update", "--check"]).unwrap().command else { panic!("not config update") };
+        assert_eq!((check, json, take_over), (true, false, false));
+        let Cmd::Config(ConfigArgs { action: ConfigAction::Remove { tunnels, all } }) = Cli::try_parse_from(["telepy", "config", "remove", "nas", "pi"]).unwrap().command else { panic!("not config remove") };
+        assert_eq!((tunnels, all), (vec!["nas".to_string(), "pi".to_string()], false));
+        let Cmd::Config(ConfigArgs { action: ConfigAction::Install { take_over, .. } }) = Cli::try_parse_from(["telepy", "config", "install", "--all", "--take-over"]).unwrap().command else { panic!("not config install") };
+        assert!(take_over);
         assert!(Cli::try_parse_from(["telepy", "config", "install", "--all", "--via", "carrier-pigeon"]).is_err());
         let Cmd::Carrier(a) = Cli::try_parse_from(["telepy", "_carrier", "--url", "wss://t/ws/gateway/", "--server", "https://t"]).unwrap().command else { panic!("not _carrier") };
         assert_eq!((a.fallback, a.prefer.as_str()), (None, "web"));

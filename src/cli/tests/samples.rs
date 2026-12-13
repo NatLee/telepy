@@ -130,6 +130,8 @@ const SAMPLED: &[(&str, u8, &[&str])] = &[
     ("configTidy", 1, &["configTidy"]),
     ("configInstall", 1, &["configInstall"]),
     ("configInstallWeb", 1, &["configInstallWeb"]),
+    ("configUpdate", 1, &["configUpdate"]),
+    ("configRemove", 1, &["configRemove"]),
     ("exec", 1, &["exec"]),
     ("execTwo", 1, &["execTwo"]),
     ("execJson", 1, &["execJson"]),
@@ -219,8 +221,14 @@ fn short_temp_dir() {
 struct Names(Vec<(String, String)>);
 
 impl Names {
-    fn new(base: &str, home: &Path, gw_port: u16, devices: &[(&common::lab::Machine, &str)]) -> Names {
+    fn new(base: &str, home: &Path, gw_port: u16, user_id: i64, devices: &[(&common::lab::Machine, &str)]) -> Names {
+        // `config install` 的檔名與伺服器區塊別名裡的標記（伺服器網址 + user id 的雜湊，每次都不同）。
+        // The tag in `config install`'s file name and server alias (a hash of the server URL and user id, different every run).
+        let sample = "https://telepy.example.com";
+        let (tag, sample_tag) = (telepy_cli::managed::tag(base, user_id), telepy_cli::managed::tag(sample, user_id));
         let mut v: Vec<(String, String)> = vec![
+            (telepy_cli::managed::file_name(base, user_id), telepy_cli::managed::file_name(sample, user_id)),
+            (tag, sample_tag),
             (base.to_string(), "https://telepy.example.com".to_string()),
             (base.replace("http://", "ws://"), "wss://telepy.example.com".to_string()),
             (format!("127.0.0.1:{gw_port}"), "telepy.example.com:24242".to_string()),
@@ -632,7 +640,7 @@ async fn sample_outputs() {
     std::fs::copy(&alice.key.path, dot.join("id_ed25519")).unwrap();
     std::fs::write(dot.join("id_ed25519.pub"), format!("{}\n", alice.key.public)).unwrap();
     let key = dot.join("id_ed25519").to_str().unwrap().to_string();
-    let names = Names::new(&base, h, lab.gw_port, &[(&pi, "pi"), (&nas, "admin")]);
+    let names = Names::new(&base, h, lab.gw_port, alice.id, &[(&pi, "pi"), (&nas, "admin")]);
     let mut out = BTreeMap::new();
     let mut aside = BTreeMap::new();
 
@@ -665,6 +673,15 @@ async fn sample_outputs() {
     run(&mut out, "configTidy", h, &["config", "tidy"], &[]).await;
     let _ = std::fs::remove_file(&ssh_config);
     run(&mut out, "configInstall", h, &["config", "install", "--all"], &[]).await;
+    // `config update` 要有東西可以更新：多一條通道，更新、再從檔案拿掉，最後刪掉它（後面的範例照舊只有兩台）。
+    // `config update` needs something to bring in: one more tunnel, updated, taken out of the file, then deleted (the
+    // examples after this still see two devices).
+    let cam = lab.device(&alice, "cam", &pi).await;
+    lab.username(&alice, &cam, "pi").await;
+    run(&mut out, "configUpdate", h, &["config", "update"], &[]).await;
+    run(&mut out, "configRemove", h, &["config", "remove", "cam"], &[]).await;
+    let r = lab.app.delete(&format!("/api/reverse/server/keys/{}?remove_device_keys=false", cam.tunnel_id), Some(&alice.token)).await;
+    assert!(r.status.is_success(), "{}", r.text);
     run(&mut out, "configInstallWeb", h, &["config", "install", "--all"], &[]).await;
     run(&mut out, "exec", h, &["exec", "office-pi", "--", "uptime"], &[]).await;
     run(&mut out, "execTwo", h, &["exec", "office-pi", "nas-box", "--", "df", "-h", "/"], &[]).await;
@@ -876,7 +893,7 @@ async fn sample_outputs_of_the_rest() {
     let base = lab.ws_base().await.replace("ws://", "http://");
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
-    let names = Names::new(&base, h, lab.gw_port, &[(&pi, "pi"), (&nas, "admin")]);
+    let names = Names::new(&base, h, lab.gw_port, alice.id, &[(&pi, "pi"), (&nas, "admin")]);
     let mut out = BTreeMap::new();
     out.insert("zMeta".to_string(), json!({"base": base, "home": h, "web_port": web_port, "lan_port": lan.port, "gw_port": lab.gw_port}));
     run(&mut out, "zLogin", h, &["login", &base, "--with-token", &secret], &[]).await;
