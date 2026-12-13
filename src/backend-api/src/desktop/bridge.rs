@@ -68,38 +68,34 @@ pub async fn resolve(addr: &str) -> Vec<IpAddr> {
 
 /// 把 guacd 那條 TCP 跟裝置通道對接到任一端關閉為止。lease 跟著活（= 池裡那條連線的一個額度）。
 /// Pipe guacd's TCP connection and the device channel until either side closes; the lease lives as long.
-pub fn spawn_bridge(tcp: TcpStream, channel: ChannelStream<Msg>, lease: Lease) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let _lease = lease;
-        let moved = crate::relay::both(tcp, channel, crate::relay::half_closed()).await;
-        tracing::debug!(to_device = moved.a_to_b, to_guacd = moved.b_to_a, "desktop: bridge closed");
-    })
+pub async fn run_bridge(tcp: TcpStream, channel: ChannelStream<Msg>, lease: Lease) {
+    let _lease = lease;
+    let moved = crate::relay::both(tcp, channel, crate::relay::half_closed()).await;
+    tracing::debug!(to_device = moved.a_to_b, to_guacd = moved.b_to_a, "desktop: bridge closed");
 }
 
 /// VNC 版的橋：先走安全握手（[`vnc::negotiate`]，guacd 做不了的 VeNCrypt 由後端做），結果從 `report` 回報，再對接。
 /// 失敗時 guacd 那條多留一下才關：讓中繼先把真正的原因送到瀏覽器，免得被 guacd 自己那句籠統的錯誤搶先。
 /// The VNC bridge: the security handshake first (Telepy does the VeNCrypt guacd cannot), its result on `report`, then
 /// the pipe. After a failure guacd's socket is held a moment so the relay's reason reaches the browser before guacd's.
-pub fn spawn_vnc_bridge(tcp: TcpStream, channel: ChannelStream<Msg>, lease: Lease, login: String, password: String, report: tokio::sync::oneshot::Sender<Result<vnc::Outcome, vnc::VncError>>, ending: EndingSlot) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let _lease = lease;
-        let mut tcp = tcp;
-        let negotiated = tokio::time::timeout(vnc::TIMEOUT, vnc::negotiate(&mut tcp, channel, &login, &password)).await.unwrap_or(Err(vnc::VncError::Timeout));
-        drop(password);
-        match negotiated {
-            Ok((mut server, outcome)) => {
-                let _ = report.send(Ok(outcome));
-                let end = pipe(&mut tcp, &mut server).await;
-                tracing::debug!(ending = %end, "desktop: bridge closed");
-                *ending.locked() = Some(end.to_string());
-            }
-            Err(e) => {
-                tracing::debug!(error = %e, "desktop: VNC handshake failed");
-                let _ = report.send(Err(e));
-                tokio::time::sleep(VNC_FAILURE_LINGER).await;
-            }
+pub async fn run_vnc_bridge(tcp: TcpStream, channel: ChannelStream<Msg>, lease: Lease, login: String, password: String, report: tokio::sync::oneshot::Sender<Result<vnc::Outcome, vnc::VncError>>, ending: EndingSlot) {
+    let _lease = lease;
+    let mut tcp = tcp;
+    let negotiated = tokio::time::timeout(vnc::TIMEOUT, vnc::negotiate(&mut tcp, channel, &login, &password)).await.unwrap_or(Err(vnc::VncError::Timeout));
+    drop(password);
+    match negotiated {
+        Ok((mut server, outcome)) => {
+            let _ = report.send(Ok(outcome));
+            let end = pipe(&mut tcp, &mut server).await;
+            tracing::debug!(ending = %end, "desktop: bridge closed");
+            *ending.locked() = Some(end.to_string());
         }
-    })
+        Err(e) => {
+            tracing::debug!(error = %e, "desktop: VNC handshake failed");
+            let _ = report.send(Err(e));
+            tokio::time::sleep(VNC_FAILURE_LINGER).await;
+        }
+    }
 }
 
 /// 橋是怎麼結束的（給 `desktop_close` 看）。/ How the bridge ended, for `desktop_close`.

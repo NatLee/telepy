@@ -12,7 +12,6 @@
 use crate::util::Locked;
 use std::collections::HashMap;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket};
@@ -154,7 +153,6 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
         }
     };
     let desktop::Handoff { credentials, prepared } = handoff;
-    let bridge_slot: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
     // VNC：橋先走安全握手（guacd 做不了的 VeNCrypt 由後端做），結果從這裡回來。
     // VNC: the bridge runs the security handshake first (Telepy does the VeNCrypt guacd cannot) and reports here.
     let (vnc_tx, mut vnc_rx) = tokio::sync::oneshot::channel::<Result<Outcome, VncError>>();
@@ -167,29 +165,25 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     // Keyboard / mouse before guacd's first frame is not forwarded: guacd 1.6's VNC client dies outright on a mouse
     // event that arrives before it has connected to the server (a bare 4013, nothing in guacd's log).
     let mut frame_seen = false;
+    // 等 guacd 連回來，接著就在同一個 task 裡跑橋：結束 session 時 abort 這一個 task 就收掉兩者。以前橋另起一個 task、
+    // handle 放進 slot，abort 剛好落在「橋起好、還沒放進 slot」之間時，橋（與它的 lease）就漏掉了。
+    // Wait for guacd to connect back, then run the bridge in the same task: aborting this one task at the session's
+    // end stops both. The bridge used to be a task of its own with its handle in a slot; an abort landing between
+    // "bridge started" and "handle stored" left the bridge (and its lease) behind.
     let accept = {
-        let slot = bridge_slot.clone();
         let sid = session_id.clone();
         let ending = vnc_ending.clone();
         tokio::spawn(async move {
             match rendezvous.accept(&expected, desktop::RENDEZVOUS_TIMEOUT).await {
-                Ok(tcp) => {
-                    let handle = match vnc_login {
-                        Some((login, password)) => bridge::spawn_vnc_bridge(tcp, prepared.channel, prepared.lease, login, password, vnc_tx, ending),
-                        None => bridge::spawn_bridge(tcp, prepared.channel, prepared.lease),
-                    };
-                    *slot.locked() = Some(handle);
-                }
+                Ok(tcp) => match vnc_login {
+                    Some((login, password)) => bridge::run_vnc_bridge(tcp, prepared.channel, prepared.lease, login, password, vnc_tx, ending).await,
+                    None => bridge::run_bridge(tcp, prepared.channel, prepared.lease).await,
+                },
                 Err(e) => tracing::warn!(session = %sid, error = %e, "desktop: guacd never connected back"),
             }
         })
     };
-    let abort_bridge = |accept: &tokio::task::JoinHandle<()>| {
-        accept.abort();
-        if let Some(b) = bridge_slot.locked().take() {
-            b.abort();
-        }
-    };
+    let abort_bridge = |accept: &tokio::task::JoinHandle<()>| accept.abort();
     let params = desktop::guacd_params(session.protocol, &credentials, session.clipboard, session.quality, session.audio, session.resize, &state.desktop.callback_host, callback_port, size);
     drop(credentials);
     let audio: &[&str] = if session.audio { desktop::AUDIO_MIMETYPES } else { &[] };

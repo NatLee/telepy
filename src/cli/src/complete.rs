@@ -14,7 +14,6 @@
 use crate::json::JsonAt;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -165,7 +164,7 @@ pub fn run(shell: Option<&str>) -> Result<i32> {
     if shell == "zsh" {
         buf = patch_zsh(&String::from_utf8_lossy(&buf)).into_bytes();
     }
-    std::io::stdout().write_all(&buf)?;
+    out!("{}", String::from_utf8_lossy(&buf));
     Ok(0)
 }
 

@@ -1180,7 +1180,11 @@ fn run_command(cli: Cli) -> Result<i32> {
         // With a tunnel token Tapi ends holding this tunnel's key. Only a token run asks who it is; no answer = as before.
         Cmd::Dig => {
             let machine = Api::open(server, token).ok().filter(|api| api.uses_token()).and_then(|api| api.get("/api/auth/user/profile").ok()).and_then(|me| machine_of(&me)).map(|(tunnel, _)| tunnel);
-            tapi::dig(machine.as_deref()).map(|_| 0).map_err(Into::into)
+            // 管線被關掉（`telepy dig | head`）是讀的那一方不要了，不是錯誤。/ A closed pipe is the reader having had enough, not an error.
+            match tapi::dig(machine.as_deref()) {
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(0),
+                done => done.map(|_| 0).map_err(Into::into),
+            }
         }
         Cmd::Completions(a) => complete::run(a.shell.as_deref()),
         // 範例在 binary 裡，不用登入。/ The examples are built in: no sign-in needed.
@@ -2573,13 +2577,15 @@ fn dies_with_us(c: &mut Command) {
 }
 
 /// `--carrier` 的本機轉接：特權那一半連到 127.0.0.1 的這個 port、先送 32 位元組的通行碼（存在只有這個帳號讀得到的
-/// 檔案），這裡再開一條 SSH 在裝置上找並啟動 carrier 的 agent，兩邊對接。一次一條；斷了它會再連。
+/// 檔案），這裡再開一條 SSH 在裝置上找並啟動 carrier 的 agent，兩邊對接。引擎一次只用一條、斷了會再連；每條連線
+/// 各有自己的 thread（[`agent_bridge_conn`]），所以一條卡住的 ssh 擋不住下一條。
 /// The `--carrier` bridge: the privileged half connects to this 127.0.0.1 port and sends the 32-byte token first (kept
 /// in a file only this account can read); then another SSH session finds and starts the carrier's agent on the device,
-/// and the two are joined. One at a time; the engine reconnects when it drops.
-fn agent_bridge(make: impl Fn() -> Command + Send + 'static, no_tcp: bool) -> Result<(u16, PathBuf, Vec<u8>)> {
+/// and the two are joined. The engine uses one at a time and reconnects when it drops; each connection has a thread of
+/// its own ([`agent_bridge_conn`]), so a stuck ssh cannot hold up the next one.
+fn agent_bridge(make: impl Fn() -> Command + Send + Sync + 'static, no_tcp: bool) -> Result<(u16, PathBuf, Vec<u8>)> {
     use rand::RngCore;
-    use std::io::{Read, Write};
+    use std::io::Write;
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
     let mut token = vec![0u8; 32];
@@ -2601,61 +2607,98 @@ fn agent_bridge(make: impl Fn() -> Command + Send + 'static, no_tcp: bool) -> Re
         f.write_all(&token)?;
     }
     let expected = token.clone();
+    std::thread::spawn(move || serve_agent_bridge(listener, expected, make, no_tcp));
+    Ok((port, path, token))
+}
+
+/// 轉接的接聽迴圈：每條連線一個 thread。/ The bridge's accept loop: a thread per connection.
+fn serve_agent_bridge(listener: std::net::TcpListener, expected: Vec<u8>, make: impl Fn() -> Command + Send + Sync + 'static, no_tcp: bool) {
+    let expected = std::sync::Arc::new(expected);
+    let make = std::sync::Arc::new(make);
+    let current: std::sync::Arc<std::sync::Mutex<Option<std::net::TcpStream>>> = std::sync::Arc::default();
+    for conn in listener.incoming() {
+        if vpn_stopping() {
+            break;
+        }
+        let Ok(conn) = conn else { continue };
+        let (expected, make, current) = (expected.clone(), make.clone(), current.clone());
+        std::thread::spawn(move || agent_bridge_conn(conn, &expected, &current, &*make, no_tcp));
+    }
+}
+
+/// 轉接的一條連線：驗通行碼、開 ssh、兩邊對接，任一邊結束就把另一邊也收掉。
+/// - 引擎那頭結束（讀到結尾或出錯）就結束 ssh：不靠 ssh 自己在 stdin 關掉後離開（網路卡住時它可能一直不走）。
+/// - 新的一條通過通行碼時關掉上一條：引擎一次只用一條，新的來了表示它已經放棄舊的。
+///
+/// One connection of the bridge: check the token, start ssh, join the two, and when either side ends end the other.
+/// - When the engine's side ends (end of stream or an error) ssh is ended too, instead of trusting ssh to leave once its
+///   stdin closes (on a stuck network it may never).
+/// - A new connection that passes the token closes the previous one: the engine uses one at a time, so a new one means
+///   it gave up on the old.
+fn agent_bridge_conn(mut conn: std::net::TcpStream, expected: &[u8], current: &std::sync::Mutex<Option<std::net::TcpStream>>, make: &dyn Fn() -> Command, no_tcp: bool) {
+    use std::io::{Read, Write};
+    use std::net::Shutdown;
+    let mut got = [0u8; 32];
+    let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    if conn.read_exact(&mut got).is_err() || got[..] != *expected {
+        return;
+    }
+    let _ = conn.set_read_timeout(None);
+    let _ = conn.set_nodelay(true);
+    let Ok(mut back) = conn.try_clone() else { return };
+    if let Ok(mine) = conn.try_clone() {
+        if let Some(old) = current.locked().replace(mine) {
+            let _ = old.shutdown(Shutdown::Both);
+        }
+    }
+    let mut cmd = make();
+    cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let Ok(mut child) = cmd.spawn() else { return };
+    let (Some(mut cin), Some(mut cout), Some(err)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return;
+    };
+    let child = std::sync::Arc::new(std::sync::Mutex::new(child));
     std::thread::spawn(move || {
-        for conn in listener.incoming() {
-            if vpn_stopping() {
-                break;
+        use std::io::BufRead;
+        for line in std::io::BufReader::new(err).lines().map_while(std::result::Result::ok) {
+            if vpn::ssh_stderr_line(&line) == vpn::SshLine::Keep && !line.starts_with("Warning: Permanently added") && !line.starts_with("debug") {
+                eoutln!("{}", ui::stamped(&format!("  carrier: {line}")));
             }
-            let Ok(mut conn) = conn else { continue };
-            let mut got = [0u8; 32];
-            let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(5)));
-            if conn.read_exact(&mut got).is_err() || got[..] != expected[..] {
-                continue;
-            }
-            let _ = conn.set_read_timeout(None);
-            let mut cmd = make();
-            cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
-            let Ok(mut child) = cmd.spawn() else { continue };
-            let (Some(mut cin), Some(mut cout), Some(err)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else { continue };
-            std::thread::spawn(move || {
-                use std::io::BufRead;
-                for line in std::io::BufReader::new(err).lines().map_while(std::result::Result::ok) {
-                    if vpn::ssh_stderr_line(&line) == vpn::SshLine::Keep && !line.starts_with("Warning: Permanently added") && !line.starts_with("debug") {
-                        eoutln!("{}", ui::stamped(&format!("  carrier: {line}")));
-                    }
-                }
-            });
-            let _ = conn.set_nodelay(true);
-            let Ok(mut back) = conn.try_clone() else { continue };
-            let up = std::thread::spawn(move || pump(&mut conn, &mut cin));
-            // 裝置的 sshd 限制了轉送：把 agent 開頭說的「會帶 TCP」拿掉再交給引擎，TCP 就留在 sshd 的轉送上。
-            // The device's sshd limits forwarding: take "carries TCP" out of the agent's opening before the engine sees it, so TCP stays on sshd's forwarding.
-            if no_tcp {
-                let mut opening: Vec<u8> = Vec::new();
-                let mut chunk = vec![0u8; 4096];
-                loop {
-                    match std::io::Read::read(&mut cout, &mut chunk) {
-                        Ok(0) | Err(_) => break,
-                        Ok(n) => opening.extend_from_slice(chunk.get(..n).unwrap_or_default()),
-                    }
-                    if telepy_carrier::agent::clear_tcp_in_opening(&mut opening).is_some() {
-                        break;
-                    }
-                }
-                if back.write_all(&opening).and_then(|_| back.flush()).is_err() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    continue;
-                }
-            }
-            pump(&mut cout, &mut back);
-            let _ = back.shutdown(std::net::Shutdown::Both);
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = up.join();
         }
     });
-    Ok((port, path, token))
+    let up = {
+        let child = child.clone();
+        std::thread::spawn(move || {
+            pump(&mut conn, &mut cin);
+            drop(cin);
+            let _ = child.locked().kill();
+        })
+    };
+    // 裝置的 sshd 限制了轉送：把 agent 開頭說的「會帶 TCP」拿掉再交給引擎，TCP 就留在 sshd 的轉送上。
+    // The device's sshd limits forwarding: take "carries TCP" out of the agent's opening before the engine sees it, so TCP stays on sshd's forwarding.
+    let opened = !no_tcp || {
+        let mut opening: Vec<u8> = Vec::new();
+        let mut chunk = vec![0u8; 4096];
+        loop {
+            match cout.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => opening.extend_from_slice(chunk.get(..n).unwrap_or_default()),
+            }
+            if telepy_carrier::agent::clear_tcp_in_opening(&mut opening).is_some() {
+                break;
+            }
+        }
+        back.write_all(&opening).and_then(|_| back.flush()).is_ok()
+    };
+    if opened {
+        pump(&mut cout, &mut back);
+    }
+    let _ = back.shutdown(Shutdown::Both);
+    let _ = child.locked().kill();
+    let _ = up.join();
+    let _ = child.locked().wait();
 }
 
 /// 讀到多少就馬上寫多少。不用 `std::io::copy`：它在 Linux 用 splice，socket 到 pipe 會把資料留著等下一筆才送出，
@@ -4010,7 +4053,7 @@ fn way_in(via: &str) -> &'static str {
 /// lists what changed, lines worth a look and the diff, asks before writing and backs up to `<file>.bak` first.
 /// `--check` only reports and exits 1 when the file could be shorter or has lines worth a look.
 fn config_tidy(file: Option<PathBuf>, wildcards: bool, check: bool, yes: bool) -> Result<i32> {
-    use std::io::{BufRead, IsTerminal, Write};
+    use std::io::{BufRead, IsTerminal};
     let target = file.unwrap_or_else(|| creds::home_dir().join(".ssh").join("config"));
     let text = std::fs::read_to_string(&target).with_context(|| format!("reading {}", target.display()))?;
     let r = tidy::tidy(&text, wildcards);
@@ -4122,7 +4165,7 @@ fn config_tidy(file: Option<PathBuf>, wildcards: bool, check: bool, yes: bool) -
             return Ok(0);
         }
         out!("\nWrite it to {}? The current file is kept as {}. [y/N] ", target.display(), backup.display());
-        std::io::stdout().flush()?;
+        telepy_carrier::out::flush();
         let mut answer = String::new();
         std::io::stdin().lock().read_line(&mut answer)?;
         if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
@@ -4906,15 +4949,18 @@ fn recordings(api: &Api, a: RecordingsArgs) -> Result<i32> {
             if std::io::stdout().is_terminal() {
                 eoutln!("Playing recording {id} ({}x{}); Ctrl+C stops.", c.width, c.height);
             }
-            let mut out = std::io::stdout();
             for ((_, data), wait) in c.events.iter().zip(cast::schedule(&c.events, speed, idle_limit)) {
                 // 錄影檔裡的時間是別人的資料：算不出來的等待（太大、不是數字）就不等。/ The file's times are someone
                 // else's data: a wait that cannot be a length (too large, not a number) is skipped.
                 if let Ok(pause) = Duration::try_from_secs_f64(wait) {
                     std::thread::sleep(pause);
                 }
-                out.write_all(data.as_bytes())?;
-                out.flush()?;
+                out!("{data}");
+                telepy_carrier::out::flush();
+                // 讀的那一方走了（`| head`）或寫不出去：不必播完。/ The reader left (`| head`) or it cannot be written: no need to play on.
+                if telepy_carrier::out::failed() {
+                    break;
+                }
             }
             Ok(0)
         }
@@ -6782,11 +6828,16 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
         } else {
             outln!("{}", activity::follow_line(c, off, show_user));
         }
-        std::io::stdout().flush()?;
+        telepy_carrier::out::flush();
         Ok(())
     };
     for c in first.iter().rev() {
         emit(c)?;
+    }
+    // 讀的那一方走了（`| head`）或寫不出去：不再看下去（Unix 的 SIGPIPE 會先結束我們，Windows 沒有）。
+    // The reader left (`| head`) or it cannot be written: stop watching (on Unix SIGPIPE ends us first; Windows has none).
+    if telepy_carrier::out::failed() {
+        return Ok(());
     }
     if !a.json {
         eoutln!("(watching for new calls every 2 s; Ctrl+C stops)");
@@ -6810,6 +6861,9 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
         }
         for c in fresh.iter().rev().filter(|c| !activity::is_log_read(c)) {
             emit(c)?;
+        }
+        if telepy_carrier::out::failed() {
+            return Ok(());
         }
     }
 }
@@ -7231,5 +7285,121 @@ mod tests {
         assert_eq!(find_host(&hosts, "nas").unwrap()["id"], 4);
         assert!(find_host(&hosts, "printer").is_none());
         assert_eq!(url_escape("div.main > a"), "div.main%20%3E%20a");
+    }
+
+    /// 轉接的測試：一個接聽中的轉接，第 i 條連線跑 `scripts[i]`（`sh -c`，代替 ssh）。
+    /// For the bridge tests: a listening bridge whose i-th connection runs `scripts[i]` (`sh -c`, in place of ssh).
+    #[cfg(unix)]
+    fn test_bridge(scripts: Vec<String>) -> (std::net::SocketAddr, Vec<u8>) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let token = vec![7u8; 32];
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let expected = token.clone();
+        std::thread::spawn(move || {
+            serve_agent_bridge(
+                listener,
+                expected,
+                move || {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let mut c = Command::new("sh");
+                    c.arg("-c").arg(scripts.get(i).cloned().unwrap_or_else(|| "exit 0".into()));
+                    c
+                },
+                false,
+            )
+        });
+        (addr, token)
+    }
+
+    #[cfg(unix)]
+    fn bridge_conn(addr: std::net::SocketAddr, token: &[u8]) -> std::net::TcpStream {
+        use std::io::Write;
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        s.write_all(token).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        s
+    }
+
+    /// 這個程序還在不在（`kill(pid, 0)`）。/ Whether the process is still there.
+    #[cfg(unix)]
+    fn alive(pid_file: &std::path::Path) -> bool {
+        let Ok(text) = std::fs::read_to_string(pid_file) else { return true };
+        let pid: i32 = text.trim().parse().unwrap();
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    #[cfg(unix)]
+    fn gone_within(pid_file: &std::path::Path, wait: Duration) -> bool {
+        let until = std::time::Instant::now() + wait;
+        while std::time::Instant::now() < until {
+            if pid_file.exists() && !alive(pid_file) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    /// 「ssh」不理 stdin、永遠不走（像網路卡住的 ssh）：引擎放掉連線時它被結束，下一條連線照樣有人服務。
+    /// 以前接聽迴圈一次只處理一條，卡在等這個 ssh，後面每一條都沒人理。
+    /// An "ssh" that ignores stdin and never leaves (like ssh on a stuck network) is ended when the engine lets the
+    /// connection go, and the next connection is still served. The accept loop used to serve one at a time and sat
+    /// waiting on that ssh, so nothing after it was answered.
+    #[cfg(unix)]
+    #[test]
+    fn a_stuck_ssh_is_ended_and_the_next_connection_is_served() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let pid = dir.path().join("pid");
+        let (addr, token) = test_bridge(vec![format!("echo $$ > '{}'; exec sleep 600", pid.display()), "echo second".into()]);
+        let first = bridge_conn(addr, &token);
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !pid.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(alive(&pid), "the stuck ssh runs while its connection is open");
+        drop(first);
+        assert!(gone_within(&pid, Duration::from_secs(5)), "the stuck ssh is ended once the engine lets go");
+        let mut second = bridge_conn(addr, &token);
+        let mut got = String::new();
+        second.read_to_string(&mut got).unwrap();
+        assert_eq!(got, "second\n");
+    }
+
+    /// 引擎一次只用一條：新的一條通過通行碼，上一條就被關掉（它的 ssh 也結束）。
+    /// The engine uses one at a time: when a new connection passes the token the previous one is closed (and its ssh ended).
+    #[cfg(unix)]
+    #[test]
+    fn a_new_connection_replaces_the_previous_one() {
+        use std::io::Read;
+        let dir = tempfile::tempdir().unwrap();
+        let pid = dir.path().join("pid");
+        let (addr, token) = test_bridge(vec![format!("echo $$ > '{}'; exec sleep 600", pid.display()), "exec sleep 600".into()]);
+        let mut first = bridge_conn(addr, &token);
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while !pid.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _second = bridge_conn(addr, &token);
+        let mut rest = Vec::new();
+        assert!(first.read_to_end(&mut rest).is_ok(), "the first connection ends instead of timing out");
+        assert!(gone_within(&pid, Duration::from_secs(5)), "and its ssh is ended");
+    }
+
+    /// 通行碼不對的連線不開 ssh，也不影響正在用的那條。/ A connection with the wrong token starts no ssh and leaves the one in use alone.
+    #[cfg(unix)]
+    #[test]
+    fn a_wrong_token_changes_nothing() {
+        use std::io::Read;
+        let (addr, token) = test_bridge(vec!["sleep 1; echo first".into()]);
+        let mut first = bridge_conn(addr, &token);
+        let mut stranger = bridge_conn(addr, &[0u8; 32]);
+        let mut nothing = Vec::new();
+        assert!(stranger.read_to_end(&mut nothing).is_ok() && nothing.is_empty());
+        let mut got = String::new();
+        first.read_to_string(&mut got).unwrap();
+        assert_eq!(got, "first\n");
     }
 }
