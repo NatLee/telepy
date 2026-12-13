@@ -232,6 +232,7 @@ export function TerminalContent({
                 不加 transition：捲動時每次重量都會被動畫拖慢，變成一下空白、一下重疊。/ No transition: every re-measure while scrolling would lag behind. */}
             <div
                 ref={kbAreaRef}
+                data-kb-area
                 className="flex-1 min-h-0 w-full relative overflow-hidden flex flex-col"
                 style={{ paddingBottom: "var(--kb-offset, 0px)" }}
             >

@@ -18,13 +18,20 @@ export function useKeyboardViewport(): KeyboardViewport | null {
             const next = !vv || window.innerWidth >= MOBILE_MAX_WIDTH ? { open: false, bottom: window.innerHeight } : keyboardViewport(window.innerHeight, vv.height, vv.offsetTop);
             setState((prev) => (prev && prev.open === next.open && prev.bottom === next.bottom ? prev : next));
         };
-        // 大小變了之後隔兩幀再量一次：iPhone 安裝版有過 resize 當下 offsetTop 還是 0 的情況（WebKit bug 237851）。
-        // Measure again two frames after a resize: in an installed iPhone app offsetTop has read 0 during the resize (WebKit bug 237851).
+        // 大小變了之後每一幀再量，量 600ms：iPhone 安裝版有過 resize 當下 offsetTop 還是 0 的情況（WebKit bug 237851），
+        // Safari 的網址列在鍵盤打開後還會動畫一陣子，動完不一定再發事件。
+        // Re-read every frame for 600ms after a resize: in an installed iPhone app offsetTop has read 0 during the resize
+        // (WebKit bug 237851), and Safari's address bar keeps animating after the keyboard opens without always firing again.
         let frame = 0;
-        const settle = () => {
+        let until = 0;
+        const tick = () => {
             update();
-            cancelAnimationFrame(frame);
-            frame = requestAnimationFrame(() => { frame = requestAnimationFrame(update); });
+            frame = performance.now() < until ? requestAnimationFrame(tick) : 0;
+        };
+        const settle = () => {
+            until = performance.now() + 600;
+            if (!frame) frame = requestAnimationFrame(tick);
+            update();
         };
         update();
         vv?.addEventListener("resize", settle);
