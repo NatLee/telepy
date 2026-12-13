@@ -68,6 +68,7 @@ export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded,
     useStillPage();
     const nativeKbOpen = viewport?.open ?? false;
     const visibleBottom = viewport?.bottom ?? null;
+    const covered = viewport?.covered ?? 0;
     // 只在瀏覽器裡畫（portal 到 body）。/ Drawn in the browser only (portalled to body).
     const inBrowser = useSyncExternalStore(noSubscribe, () => true, () => false);
     const contentRef = useRef<HTMLDivElement>(null);
@@ -106,7 +107,7 @@ export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded,
             window.removeEventListener("scroll", apply);
             root.style.setProperty("--kb-offset", "0px");
         };
-    }, [isVisible, visibleBottom, mode, expanded, areaRef]);
+    }, [isVisible, visibleBottom, covered, mode, expanded, areaRef]);
 
     const collapse = () => { triggerHaptic(); setMode("hidden"); };
     const restore = () => { triggerHaptic(); setMode(lastOpenMode.current); };
@@ -177,6 +178,9 @@ export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded,
                 )}
                 {/* 看鍵盤開著沒，不看抬多少：捲到底時抬 0，鍵盤還是開著。/ Open or not, not the lift: scrolled to the bottom the lift is 0 with the keyboard open. */}
                 {!nativeKbOpen && <div className={BUFFER} data-kbd-buffer aria-hidden />}
+                {/* iPhone 瀏覽器分頁鍵盤上方那條網址列蓋住的一段：只有底色，按鍵留在它上面（lib/keyboardViewport.ts）。
+                    The band the iPhone browser's strip above the keyboard covers: colour only, the keys stay above it. */}
+                {covered > 0 && <div style={{ height: covered }} data-kbd-covered aria-hidden />}
             </div>
         </div>
         </>,
