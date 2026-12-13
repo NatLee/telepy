@@ -1,32 +1,24 @@
 /**
- * 量測手機原生鍵盤佔用的高度（用於把特殊鍵列與終端機頂到鍵盤上方）。
- * Measure the on-screen (native) keyboard height so the accessory bar and terminal
- * can be lifted above it.
- *
- * 原理：原生鍵盤彈出時 layout viewport 不變，但 visualViewport 會縮小；
- * 兩者高度差即約略為鍵盤高度。這是跨瀏覽器的最佳可用近似（iOS Safari / Android Chrome）。
- * 只在手機寬度（<768px）計算，桌機回傳 0。
+ * 手機的系統鍵盤開著沒、特殊鍵列與終端機要往上抬多少；規則在 lib/keyboardViewport.ts。只在手機寬度（<768px）計算。
+ * Whether the phone's keyboard is open and how far the accessory bar and the terminal are lifted; the rules are in
+ * lib/keyboardViewport.ts. Phone widths (<768px) only.
  */
 import { useEffect, useState } from "react";
+import { keyboardViewport, type KeyboardViewport } from "@/lib/keyboardViewport";
 
 const MOBILE_MAX_WIDTH = 768;
-// 過濾位址列/工具列微幅變動造成的假訊號；真正的鍵盤通常遠高於此。
-const KEYBOARD_MIN_HEIGHT = 80;
+const CLOSED: KeyboardViewport = { open: false, offset: 0 };
 
-export function useKeyboardViewport(): number {
-    const [keyboardHeight, setKeyboardHeight] = useState(0);
+export function useKeyboardViewport(): KeyboardViewport {
+    const [state, setState] = useState<KeyboardViewport>(CLOSED);
 
     useEffect(() => {
         const vv = typeof window !== "undefined" ? window.visualViewport : null;
         if (!vv) return;
 
         const update = () => {
-            if (window.innerWidth >= MOBILE_MAX_WIDTH) {
-                setKeyboardHeight(0);
-                return;
-            }
-            const diff = window.innerHeight - vv.height - vv.offsetTop;
-            setKeyboardHeight(diff > KEYBOARD_MIN_HEIGHT ? Math.round(diff) : 0);
+            const next = window.innerWidth >= MOBILE_MAX_WIDTH ? CLOSED : keyboardViewport(window.innerHeight, vv.height, vv.offsetTop);
+            setState((prev) => (prev.open === next.open && prev.offset === next.offset ? prev : next));
         };
 
         update();
@@ -40,5 +32,5 @@ export function useKeyboardViewport(): number {
         };
     }, []);
 
-    return keyboardHeight;
+    return state;
 }
