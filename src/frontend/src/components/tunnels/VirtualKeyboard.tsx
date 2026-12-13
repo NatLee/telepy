@@ -21,9 +21,12 @@ interface VirtualKeyboardProps {
     controller: KeyboardController;
     isExpanded?: boolean;
     onToggleExpand?: () => void;
+    /** 把手左右兩邊的按鈕（收起 / 換鍵盤）。/ The buttons either side of the handle (hide / switch keyboard). */
+    leading?: React.ReactNode;
+    trailing?: React.ReactNode;
 }
 
-export function VirtualKeyboard({ controller, isExpanded = true, onToggleExpand }: VirtualKeyboardProps) {
+export function VirtualKeyboard({ controller, isExpanded = true, onToggleExpand, leading, trailing }: VirtualKeyboardProps) {
     const { t } = useI18n();
     const [isSym, setIsSym] = useState(false);
     const { mods, active, press, emitChar, emitSeq } = controller;
@@ -68,15 +71,21 @@ export function VirtualKeyboard({ controller, isExpanded = true, onToggleExpand 
     };
 
     return (
-        <div className="p-1.5 pb-2 w-full flex flex-col max-w-[100vw]">
-            {/* 展開/收合 QWERTY 的把手 */}
+        <div className="p-1.5 pt-1 pb-2 w-full flex flex-col max-w-[100vw]">
+            {/* 最上面一列：收起、展開 / 收合 QWERTY 的把手、換鍵盤。把手的可按範圍是整個中段，不只那條線。
+                The top row: hide, the handle that folds the letter rows, switch keyboard. The handle's target is the
+                whole middle, not just the line. */}
             {onToggleExpand && (
-                <div className="flex justify-center w-full mb-1.5">
+                <div className="mb-1 flex w-full items-center gap-1" data-kbd-controls>
+                    {leading}
                     <button
                         onPointerDown={(e) => { e.preventDefault(); triggerHaptic(); onToggleExpand(); }}
-                        className="bg-muted border border-border w-16 h-1.5 rounded-full shadow-inner active:bg-muted/80 active:scale-[0.95] transition-colors"
+                        className="group flex h-8 min-w-0 flex-1 items-center justify-center"
                         aria-label={isExpanded ? t("kbd.collapseRows") : t("kbd.expandRows")}
-                    />
+                    >
+                        <span className="h-1.5 w-16 rounded-full border border-border bg-muted shadow-inner transition-colors group-active:bg-muted/80" aria-hidden />
+                    </button>
+                    {trailing}
                 </div>
             )}
 

@@ -5,20 +5,24 @@
  * 定位：浮在原生鍵盤上方（bottom = 量測到的原生鍵盤高度）；並把
  * 「原生鍵盤高度 + 本容器高度」寫入 CSS 變數 --kb-offset，供終端機容器保留底部空間。
  *
- * 打字的鍵不碰螢幕最底緣：iPhone 連點兩下最底緣會叫出「打字給 Siri」，網頁關不掉這個手勢，而空白鍵、Return、方向鍵
- * 正是會連按的鍵（原本離螢幕底只有 10px，打兩個空白就中）。所以：
- * - 完整鍵盤：最後一列只有兩個圖示，左下「換成手機的鍵盤」（地球）、右下「收起」，和 iPhone 自己的鍵盤一樣
- *   （它的最後一列是地球與麥克風）。沒有文字、沒有分段切換：那看起來像貼上去的工具列。
- * - 特殊鍵列（手機鍵盤開著時）：不另外佔一列。「換成完整鍵盤」釘在這一列右端，「收起」排在最後一個鍵後面。
- * - 特殊鍵列在螢幕底（手機鍵盤沒開）：安裝成 App 時頁面一路到螢幕底，下面留一段給 home 橫條的空白（BUFFER）。
- * Typing keys stay off the screen's bottom edge: on an iPhone a double tap there opens Type to Siri, a page cannot
- * switch that gesture off, and space, Return and the arrows are the keys tapped twice (they used to be 10px from
- * the bottom, so two spaces did it). So: the full keyboard ends with a row of two icons, "the phone's keyboard"
- * (globe) bottom left and "hide" bottom right, as the phone's own keyboard does (globe and microphone); no words
- * and no segmented switch, which read as a toolbar stuck on. The accessory bar takes no extra row while the
- * phone's keyboard is open: "full keyboard" is pinned at its right end and "hide" follows its last key. When the
- * bar is at the bottom of the screen (phone keyboard closed) and the app is installed, the page runs to the
- * screen's edge, so a blank strip for the home indicator goes under it (BUFFER).
+ * 螢幕最底下那一段（home 橫條、圓角）不放任何東西：
+ * - iPhone 連點兩下最底緣會叫出「打字給 Siri」，網頁關不掉；空白鍵、Return、方向鍵正是會連按的鍵。
+ * - 左下、右下角會被螢幕的圓角切掉，放在那裡的按鈕缺一塊。
+ * - Apple 的版面準則：底部安全區留給 home 橫條，互動元件不放在螢幕最底與角落；自訂的底部列把底色延伸到螢幕邊，
+ *   內容留在安全區內。終端機 App（Termius、Blink）的作法也一樣：控制放在鍵盤**上緣**那一列。
+ * 所以：安裝成 App 時（頁面一路到螢幕底）鍵盤最下面是一段只有底色的空白（BUFFER）；控制都在上緣：
+ * 完整鍵盤 = 把手那一列的左（收起）右（換成手機的鍵盤）；特殊鍵列 = 右端釘著「換成完整鍵盤」，「收起」排在最後一個鍵後面。
+ * 兩種模式的「換鍵盤」都在鍵盤的右上角，切換時按鈕不換位置。
+ * Nothing goes in the last strip of the screen (home indicator, rounded corners): a double tap on the bottom edge
+ * of an iPhone opens Type to Siri and a page cannot switch that off, while space, Return and the arrows are the
+ * keys tapped twice; the bottom corners are cut by the display's curve, so a button there loses a piece; and
+ * Apple's layout guidance keeps the bottom safe area for the home indicator and interactive controls out of the
+ * screen's bottom and corners, with a custom bar's background running to the edge and its content inside the
+ * safe area. Terminal apps (Termius, Blink) do the same: controls sit in the row on the keyboard's **top** edge.
+ * So in the installed app (where the page runs to the screen's edge) the keyboard ends with a blank strip of its
+ * own colour (BUFFER), and the controls are on top: the full keyboard has hide left and "the phone's keyboard"
+ * right of its handle; the accessory bar has "full keyboard" pinned at its right end and "hide" after its last
+ * key. Both modes' switch is the keyboard's top right corner, so it does not move when you switch.
  */
 import React, { useEffect, useRef } from "react";
 import { ChevronDown, ChevronUp, Globe, Keyboard } from "lucide-react";
@@ -29,10 +33,10 @@ import { useKeyboardViewport } from "@/hooks/useKeyboardViewport";
 import type { KeyboardController, KeyboardMode } from "@/hooks/useKeyboardController";
 import { useI18n } from "@/lib/i18n";
 
-// 安裝成 App 時特殊鍵列下面的空白：home 橫條那一帶（34pt），或系統報的安全區。
-// The blank under the accessory bar in the installed app: the home indicator's area (34pt) or the reported inset.
+// 安裝成 App 時鍵盤最下面的空白：home 橫條那一帶（34pt），或系統報的安全區。
+// The blank at the keyboard's bottom in the installed app: the home indicator's area (34pt) or the reported inset.
 const BUFFER = "hidden h-[max(env(safe-area-inset-bottom),2.125rem)] [@media(display-mode:standalone)]:block";
-const CORNER = "grid size-10 place-items-center rounded-md text-muted-foreground active:bg-muted/60";
+const CONTROL = "grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground active:bg-muted/60";
 
 function triggerHaptic() {
     navigator.vibrate?.(10);
@@ -95,10 +99,9 @@ export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded,
             )}
             style={{ bottom: nativeKbHeight }}
         >
-            {/* 底部安全區算在這一塊裡：有底色，也算進 --kb-offset（原本在外層，終端機少留了這一段）。
-                The bottom safe area belongs to this box: painted, and counted in --kb-offset (it used to sit on the
-                wrapper, so the terminal kept that much too little room). */}
-            <div ref={contentRef} className="w-full bg-background border-t border-border shadow-[0_-4px_20px_rgba(0,0,0,0.6)]" style={{ paddingBottom: "env(safe-area-inset-bottom)" }}>
+            {/* 這一塊有底色，也是 --kb-offset 量的那一塊：最下面的空白（BUFFER）算在裡面。
+                This box is painted and is what --kb-offset measures: the blank at the bottom (BUFFER) is inside it. */}
+            <div ref={contentRef} className="w-full bg-background border-t border-border shadow-[0_-4px_20px_rgba(0,0,0,0.6)]">
                 {mode === "hidden" ? (
                     <button
                         aria-label={t("kbd.showKeyboard")}
@@ -123,23 +126,26 @@ export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded,
                                     </button>
                                 }
                             />
-                            {nativeKbHeight === 0 && <div className={BUFFER} data-kbd-buffer aria-hidden />}
                         </>
                     ) : (
-                        <>
-                            <VirtualKeyboard controller={controller} isExpanded={expanded} onToggleExpand={() => setExpanded(!expanded)} />
-                            {/* 最後一列：只有這兩個圖示（理由見檔頭）。/ The last row: these two icons only (see the top of the file). */}
-                            <div className="-mt-1 flex h-10 items-center justify-between px-2" data-kbd-controls>
-                                <button aria-label={t("kbd.nativeAria")} title={t("kbd.nativeAria")} className={CORNER} onPointerDown={(e) => { e.preventDefault(); triggerHaptic(); setMode("accessory"); }}>
-                                    <Globe size={22} strokeWidth={1.75} />
+                        <VirtualKeyboard
+                            controller={controller}
+                            isExpanded={expanded}
+                            onToggleExpand={() => setExpanded(!expanded)}
+                            leading={
+                                <button aria-label={t("kbd.hideKeyboard")} title={t("kbd.hideKeyboard")} className={CONTROL} onPointerDown={(e) => { e.preventDefault(); collapse(); }}>
+                                    <ChevronDown size={20} />
                                 </button>
-                                <button aria-label={t("kbd.hideKeyboard")} title={t("kbd.hideKeyboard")} className={CORNER} onPointerDown={(e) => { e.preventDefault(); collapse(); }}>
-                                    <ChevronDown size={24} strokeWidth={1.75} />
+                            }
+                            trailing={
+                                <button aria-label={t("kbd.nativeAria")} title={t("kbd.nativeAria")} className={CONTROL} onPointerDown={(e) => { e.preventDefault(); triggerHaptic(); setMode("accessory"); }}>
+                                    <Globe size={20} />
                                 </button>
-                            </div>
-                        </>
+                            }
+                        />
                     )
                 )}
+                {nativeKbHeight === 0 && <div className={BUFFER} data-kbd-buffer aria-hidden />}
             </div>
         </div>
     );
