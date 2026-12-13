@@ -24,12 +24,14 @@
  * right of its handle; the accessory bar has "full keyboard" pinned at its right end and "hide" after its last
  * key. Both modes' switch is the keyboard's top right corner, so it does not move when you switch.
  */
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useSyncExternalStore, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { ChevronDown, ChevronUp, Globe, Keyboard } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ACCESSORY_KEY, AccessoryBar } from "@/components/tunnels/AccessoryBar";
 import { VirtualKeyboard } from "@/components/tunnels/VirtualKeyboard";
 import { useKeyboardViewport } from "@/hooks/useKeyboardViewport";
+import { reserveBelow } from "@/lib/keyboardViewport";
 import type { KeyboardController, KeyboardMode } from "@/hooks/useKeyboardController";
 import { useI18n } from "@/lib/i18n";
 
@@ -49,11 +51,19 @@ interface MobileKeyboardProps {
     isVisible: boolean;      // 僅在 Terminal 分頁顯示
     expanded: boolean;       // 模式 B 的 QWERTY 展開狀態
     setExpanded: (v: boolean) => void;
+    /** 終端機那一塊（底部留空間的那個元素）。/ The terminal's area (the element that keeps room at its bottom). */
+    areaRef: RefObject<HTMLElement | null>;
 }
 
-export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded, setExpanded }: MobileKeyboardProps) {
+const noSubscribe = () => () => undefined;
+
+export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded, setExpanded, areaRef }: MobileKeyboardProps) {
     const { t } = useI18n();
-    const { open: nativeKbOpen, offset: nativeKbHeight } = useKeyboardViewport();
+    const viewport = useKeyboardViewport();
+    const nativeKbOpen = viewport?.open ?? false;
+    const visibleBottom = viewport?.bottom ?? null;
+    // 只在瀏覽器裡畫（portal 到 body）。/ Drawn in the browser only (portalled to body).
+    const inBrowser = useSyncExternalStore(noSubscribe, () => true, () => false);
     const contentRef = useRef<HTMLDivElement>(null);
     const lastOpenMode = useRef<KeyboardMode>(mode === "hidden" ? "accessory" : mode);
 
@@ -62,27 +72,35 @@ export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded,
         if (mode !== "hidden") lastOpenMode.current = mode;
     }, [mode]);
 
-    // 回報鍵盤總佔用高度到 --kb-offset：原生鍵盤高度 + 本容器高度（僅手機、僅可見時）。
+    // --kb-offset = 終端機底下要留的空間：它的底 − 特殊鍵列的頂，都在畫面上量（文件捲動時也重量）。
+    // --kb-offset = the room under the terminal: its bottom minus the bar's top, both measured on screen (again on scroll).
     useEffect(() => {
         const root = document.documentElement;
         const apply = () => {
-            if (!isVisible || window.innerWidth >= 768) {
+            const area = areaRef.current;
+            const bar = contentRef.current;
+            if (!isVisible || window.innerWidth >= 768 || !area || !bar || visibleBottom === null) {
                 root.style.setProperty("--kb-offset", "0px");
                 return;
             }
-            const self = contentRef.current?.offsetHeight ?? 0;
-            root.style.setProperty("--kb-offset", `${nativeKbHeight + self}px`);
+            // 特殊鍵列的頂用「底緣 − 自己的高度」算，不量它的框：滑入動畫的 transform 會讓量到的位置偏低，動畫結束後也沒有事件再量一次。
+            // The bar's top is the edge minus its own height, not its measured box: the slide-in transform makes the box read low, and nothing fires again when it ends.
+            const reserve = reserveBelow(area.getBoundingClientRect().bottom, visibleBottom - bar.offsetHeight);
+            root.style.setProperty("--kb-offset", `${reserve}px`);
         };
         apply();
         const ro = new ResizeObserver(apply);
         if (contentRef.current) ro.observe(contentRef.current);
+        if (areaRef.current) ro.observe(areaRef.current, { box: "border-box" });
         window.addEventListener("resize", apply);
+        window.addEventListener("scroll", apply, { passive: true });
         return () => {
             ro.disconnect();
             window.removeEventListener("resize", apply);
+            window.removeEventListener("scroll", apply);
             root.style.setProperty("--kb-offset", "0px");
         };
-    }, [isVisible, nativeKbHeight, mode, expanded]);
+    }, [isVisible, visibleBottom, mode, expanded, areaRef]);
 
     const collapse = () => { triggerHaptic(); setMode("hidden"); };
     const restore = () => { triggerHaptic(); setMode(lastOpenMode.current); };
@@ -91,13 +109,17 @@ export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded,
     // 原本的 z-[100] 會蓋住底部 sheet 的下半與按鈕列。
     // z-40: above the terminal (disconnected overlay z-20, phone files view z-30) but under dialogs and the
     // nav drawer (z-50); the old z-[100] covered the bottom of every bottom sheet, footer buttons included.
-    return (
+    // 貼在看得到的底緣（fixed + visualViewport），不貼在容器底：iPhone 鍵盤開著時文件會捲、100dvh 也不一定等於 innerHeight。
+    // 放在 body 底下：iPhone 的 WebKit 會把 fixed 元素裁在 overflow-hidden 的外層裡（見 CoverHost）。
+    // Pinned to the visible bottom edge (fixed + visualViewport), not to the container: with the keyboard open an
+    // iPhone scrolls the document and 100dvh need not equal innerHeight. Under body: iPhone WebKit clips a fixed
+    // element to overflow-hidden ancestors (see CoverHost).
+    if (!inBrowser || visibleBottom === null) return null;
+    return createPortal(
         <div
-            className={cn(
-                "md:hidden absolute left-0 w-full z-40 transition-transform duration-300 ease-in-out",
-                isVisible ? "translate-y-0" : "translate-y-full pointer-events-none"
-            )}
-            style={{ bottom: nativeKbHeight }}
+            className={cn("md:hidden fixed left-0 top-0 w-full z-40 transition-transform duration-300 ease-in-out", !isVisible && "pointer-events-none")}
+            style={{ top: visibleBottom, transform: isVisible ? "translateY(-100%)" : "translateY(0)" }}
+            data-mobile-keyboard
         >
             {/* 這一塊有底色，也是 --kb-offset 量的那一塊：最下面的空白（BUFFER）算在裡面。
                 This box is painted and is what --kb-offset measures: the blank at the bottom (BUFFER) is inside it. */}
@@ -148,6 +170,7 @@ export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded,
                 {/* 看鍵盤開著沒，不看抬多少：捲到底時抬 0，鍵盤還是開著。/ Open or not, not the lift: scrolled to the bottom the lift is 0 with the keyboard open. */}
                 {!nativeKbOpen && <div className={BUFFER} data-kbd-buffer aria-hidden />}
             </div>
-        </div>
+        </div>,
+        document.body,
     );
 }
