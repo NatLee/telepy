@@ -544,6 +544,13 @@
     font-size: 100%;
   }
 
+  /* 手機的終端機頁整頁不回彈（hooks/useStillPage.ts 加上這個 class，也擋手指拖動）。
+     The phone terminal page does not bounce (hooks/useStillPage.ts adds the class and also stops drags). */
+  html.page-still,
+  html.page-still body {
+    overscroll-behavior: none;
+  }
+
   body {
     @apply bg-background text-foreground;
     /* 粉圓只有一個字重(400)。讓瀏覽器「假粗體」會把圓角筆畫糊掉、看起來像系統黑體,所以關掉合成,
