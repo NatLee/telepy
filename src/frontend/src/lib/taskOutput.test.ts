@@ -11,8 +11,8 @@ const out = (id: RecipeId, mode: ConnectMode, params = {}, o = opts) => taskOutp
 
 test("the Forwarding line is the CLI's own format string", () => {
     const rs = readFileSync(new URL("../../../cli/src/lib.rs", import.meta.url), "utf8");
-    assert.ok(rs.includes(`eprintln!("${FORWARDING_LINE}", name_of(&t));`), "src/cli/src/lib.rs prints something else now");
-    assert.ok(rs.includes('println!("{shown}");'));
+    assert.ok(rs.includes(`eoutln!("${FORWARDING_LINE}", name_of(&t));`), "src/cli/src/lib.rs prints something else now");
+    assert.ok(rs.includes('outln!("{shown}");'));
 });
 
 test("telepy forward prints a URL for a web port and localhost:<port> otherwise", () => {
