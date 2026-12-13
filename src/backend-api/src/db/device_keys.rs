@@ -344,7 +344,7 @@ pub const REMOVAL_RETENTION_DAYS: i64 = 7;
 
 /// 清掉過期的移除紀錄。/ Purge expired removal records.
 pub async fn removals_purge(db: &Db) -> sqlx::Result<u64> {
-    let cutoff = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::days(REMOVAL_RETENTION_DAYS)));
+    let cutoff = crate::util::db_time(chrono::Utc::now().minus(crate::util::span::days(REMOVAL_RETENTION_DAYS)));
     Ok(sqlx::query("DELETE FROM telepy_device_key_removal WHERE removed_at < ?").bind(cutoff).execute(&db.write).await?.rows_affected())
 }
 

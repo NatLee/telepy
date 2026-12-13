@@ -124,7 +124,7 @@ pub async fn survey_due(db: &Db, tunnel_id: i64, older_than_days: i64) -> sqlx::
     if error.is_some() {
         return Ok(true);
     }
-    let cutoff = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::days(older_than_days)));
+    let cutoff = crate::util::db_time(chrono::Utc::now().minus(crate::util::span::days(older_than_days)));
     Ok(at < cutoff)
 }
 

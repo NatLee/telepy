@@ -19,7 +19,6 @@
 //! client that goes away ends both halves. Symlinks are stored as links, never followed. Unreadable entries are
 //! skipped and listed in [`NOTE_NAME`] instead of failing the whole download.
 
-use crate::util::TimeMath;
 use std::cell::RefCell;
 use std::io::{self, Write};
 use std::ops::Deref;
@@ -124,7 +123,7 @@ pub fn zip_time(mtime: Option<u32>, tz_offset_minutes: i32) -> DateTime {
     use chrono::{Datelike, Timelike};
     let Some(t) = mtime else { return DateTime::default() };
     let Some(utc) = chrono::DateTime::from_timestamp(i64::from(t), 0) else { return DateTime::default() };
-    let local = utc.naive_utc().plus(chrono::Duration::minutes(i64::from(tz_offset_minutes)));
+    let local = utc.with_timezone(&crate::util::tz_offset(tz_offset_minutes)).naive_local();
     let (Ok(year), Ok(month), Ok(day)) = (u16::try_from(local.year()), u8::try_from(local.month()), u8::try_from(local.day())) else { return DateTime::default() };
     DateTime::from_date_and_time(year, month, day, local.hour() as u8, local.minute() as u8, local.second() as u8).unwrap_or_default()
 }

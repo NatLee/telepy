@@ -213,7 +213,7 @@ const PROMPT_ENDS: &[&str] = &["$ ", "# ", "% ", "> ", "❯ ", "➜ ", "» ", "�
 /// 去掉看起來像提示字元的開頭（`user@host:~$ `、`PS C:\> `…）。/ Drop a prompt-looking prefix.
 fn strip_generic_prompt(line: &str) -> Option<&str> {
     let head: usize = line.char_indices().nth(120).map(|(i, _)| i).unwrap_or(line.len());
-    PROMPT_ENDS.iter().filter_map(|p| line[..head].find(p).map(|i| i.saturating_add(p.len()))).min().map(|i| &line[i..])
+    PROMPT_ENDS.iter().filter_map(|p| line.get(..head).unwrap_or_default().find(p).map(|i| i.saturating_add(p.len()))).min().map(|i| line.get(i..).unwrap_or_default())
 }
 
 /// 從畫面上那段字整理出幾種讀法。/ Turn the screen text into candidate readings.
@@ -247,7 +247,7 @@ fn readings(text: &str, prompt: &str, start_unknown: bool) -> Vec<String> {
         // bash 的 Ctrl+R：`(reverse-i-search)`rm': rm -rf x`。/ bash's reverse search line.
         if line.contains("-search)") {
             if let Some(i) = line.find("': ") {
-                push(&line[i.saturating_add(3)..]);
+                push(line.get(i.saturating_add(3)..).unwrap_or_default());
             }
         }
         if (i > 0 || start_unknown) && !prompt_found {

@@ -7,7 +7,7 @@
 
 use std::time::Duration as StdDuration;
 
-use chrono::{DateTime, Duration, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, Utc};
 use serde_json::json;
 
 use super::{Event, Kind};
@@ -42,8 +42,8 @@ impl Stage {
 /// 這把金鑰現在該發哪個通知（純函式）。/ Which notice a key needs now (pure).
 pub fn stage(expires: NaiveDateTime, now: NaiveDateTime) -> Option<Stage> {
     if expires <= now {
-        (now.signed_duration_since(expires) <= Duration::hours(EXPIRED_WITHIN_HOURS)).then_some(Stage::Expired)
-    } else if expires.signed_duration_since(now) <= Duration::days(SOON_DAYS) {
+        (now.signed_duration_since(expires) <= crate::util::span::hours(EXPIRED_WITHIN_HOURS)).then_some(Stage::Expired)
+    } else if expires.signed_duration_since(now) <= crate::util::span::days(SOON_DAYS) {
         Some(Stage::Soon)
     } else {
         None

@@ -59,7 +59,7 @@ impl Vault {
         if blob.len() < 12 + 16 {
             return None;
         }
-        let (nonce, ct) = blob.split_at(12);
+        let (nonce, ct) = blob.split_at_checked(12)?;
         cipher.decrypt(Nonce::from_slice(nonce), Payload { msg: ct, aad: aad.as_bytes() }).ok()
     }
 }

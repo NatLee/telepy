@@ -63,7 +63,7 @@ pub fn check_expiry(given: &Value, now: chrono::DateTime<chrono::Utc>, max_days:
         None if !allow_never => Err("Pick when the token expires.".into()),
         None => Err("Pick when the token expires, or \"never\" for a token that does not expire.".into()),
         Some(t) if t <= now => Err("Pick a time in the future.".into()),
-        Some(t) if max_days > 0 && t > now.plus(chrono::Duration::days(max_days)).plus(chrono::Duration::days(1)) => Err(limit()),
+        Some(t) if max_days > 0 && t > now.plus(crate::util::span::days(max_days)).plus(crate::util::span::days(1)) => Err(limit()),
         Some(t) => Ok(Some(t)),
     }
 }
@@ -360,7 +360,7 @@ async fn call_stats(State(state): State<AppState>, AuthUser(me): AuthUser, d: De
     let (_, user_id, also_token_ids) = call_scope(&state, &me, &d, q.scope.as_deref(), q.user_id, q.username.as_deref()).await?;
     let days = q.days.unwrap_or(STATS_DEFAULT_DAYS).clamp(1, caps.hourly_days);
     let cred = q.token_id.map(Cred::Token).or(q.grant_id.map(Cred::Grant));
-    let since = db_time(chrono::Utc::now().minus(chrono::Duration::days(days)));
+    let since = db_time(chrono::Utc::now().minus(crate::util::span::days(days)));
     let filter = StatsFilter { user_id, also_token_ids, cred, since_hour: db::api_calls::hour_of(&since).to_string() };
     let hours = db::api_calls::hourly(&state.db, &filter).await?;
     let routes = db::api_calls::top_routes(&state.db, &filter, STATS_TOP_ROUTES).await?;

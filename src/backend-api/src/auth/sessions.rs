@@ -161,7 +161,7 @@ fn pair(state: &AppState, user_id: i64, sid: i64, jti: &str, iat: i64, exp: i64,
 
 async fn start(state: &AppState, user_id: i64, meta: &ClientMeta, how: SignInMethod<'_>, lt: Lifetimes, now: DateTime<Utc>) -> ApiResult<Value> {
     let jti = uuid_hex();
-    let expires = now.plus(chrono::Duration::seconds(lt.signin.as_secs() as i64));
+    let expires = now.plus(crate::util::span::from_std(lt.signin));
     let sid = web_sessions::create(&state.db, user_id, &jti, &db_time(expires), meta.ip.as_deref(), meta.user_agent.as_deref(), how).await?;
     Ok(pair(state, user_id, sid, &jti, now.timestamp(), expires.timestamp(), lt.access))
 }
@@ -219,7 +219,7 @@ pub async fn refresh(state: &AppState, token: &str, meta: &ClientMeta) -> ApiRes
     };
     if claims.jti == session.jti {
         let jti = uuid_hex();
-        let expires = now.plus(chrono::Duration::seconds(lt.signin.as_secs() as i64));
+        let expires = now.plus(crate::util::span::from_std(lt.signin));
         if web_sessions::rotate(&state.db, sid, &session.jti, &jti, &db_time(expires), meta.ip.as_deref(), meta.user_agent.as_deref()).await? {
             return Ok(pair(state, user.id, sid, &jti, now.timestamp(), expires.timestamp(), lt.access));
         }

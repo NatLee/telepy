@@ -1038,17 +1038,16 @@ pub const EXAMPLES: &[Example] = &[
 /// The arguments of each `telepy …` in a line (inside `$(…)` too; stops at `|`, `;`, `&&` or an unmatched `)`).
 pub fn invocations(line: &str) -> Vec<Vec<String>> {
     let mut out = Vec::new();
-    let bytes = line.as_bytes();
-    let mut from = 0;
-    while let Some(i) = line[from..].find("telepy ").map(|i| i.saturating_add(from)) {
-        let starts_word = i == 0 || matches!(bytes.get(i.saturating_sub(1)), Some(b' ' | b'(' | b'\t'));
-        from = i.saturating_add("telepy ".len());
-        if !starts_word {
+    let mut rest = line;
+    while let Some((before, args)) = rest.split_once("telepy ") {
+        if !before.is_empty() && !before.ends_with([' ', '(', '\t']) {
+            rest = args;
             continue;
         }
-        let (words, end) = split_words(&line[from..]);
-        from = from.saturating_add(end);
+        let (words, end) = split_words(args);
         out.push(words);
+        let Some(next) = args.get(end..) else { break };
+        rest = next;
     }
     out
 }

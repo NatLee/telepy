@@ -31,7 +31,7 @@ pub async fn run(state: AppState) {
 }
 
 fn later(secs: i64) -> String {
-    db_time(Utc::now().plus(chrono::Duration::seconds(secs)))
+    db_time(Utc::now().plus(crate::util::span::seconds(secs)))
 }
 
 /// 一輪：把到期的都開始（不等它們掃完）。測試直接呼叫。/ One pass: start every due schedule (without waiting). Tests call it.

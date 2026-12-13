@@ -236,7 +236,7 @@ pub fn parse_iso(s: &str) -> Option<i64> {
     let mut d = date.split('-').map(|x| x.parse::<i64>().ok());
     let (y, m, day) = (d.next()??, d.next()??, d.next()??);
     let (time, offset) = match rest.find(['Z', '+', '-']) {
-        Some(i) => (&rest[..i], &rest[i..]),
+        Some(i) => rest.split_at_checked(i)?,
         None => (rest, "Z"),
     };
     let time = time.split('.').next()?;
@@ -245,8 +245,9 @@ pub fn parse_iso(s: &str) -> Option<i64> {
     let off = if offset == "Z" || offset.is_empty() {
         0
     } else {
-        let sign: i64 = if offset.starts_with('-') { -1 } else { 1 };
-        let mut o = offset[1..].split(':').map(|x| x.parse::<i64>().ok());
+        let mut zone = offset.chars();
+        let sign: i64 = if zone.next()? == '-' { -1 } else { 1 };
+        let mut o = zone.as_str().split(':').map(|x| x.parse::<i64>().ok());
         sign.saturating_mul(o.next()??.saturating_mul(3600).saturating_add(o.next().flatten().unwrap_or(0).saturating_mul(60)))
     };
     // 公曆日 → 天數（Howard Hinnant 的 days_from_civil）。/ Civil date → days since the epoch.

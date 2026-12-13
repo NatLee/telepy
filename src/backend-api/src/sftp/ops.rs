@@ -45,7 +45,7 @@ pub fn parent(path: &str) -> String {
     let p = path.trim_end_matches('/');
     match p.rfind('/') {
         Some(0) | None => "/".to_string(),
-        Some(i) => p[..i].to_string(),
+        Some(i) => p.get(..i).unwrap_or_default().to_string(),
     }
 }
 

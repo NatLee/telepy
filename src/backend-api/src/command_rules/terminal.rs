@@ -50,7 +50,7 @@ impl TerminalGuard {
         let mut send = String::new();
         let mut i = 0;
         while i < input.len() {
-            let rest = &input[i..];
+            let rest = input.get(i..).unwrap_or_default();
             if rest.starts_with(PASTE_START) {
                 self.in_paste = true;
             } else if rest.starts_with(PASTE_END) {
@@ -58,7 +58,7 @@ impl TerminalGuard {
             }
             let Some(c) = rest.chars().next() else { break };
             if (c == '\r' || c == '\n') && !self.in_paste && !self.tracker.full_screen() {
-                let mut after = &rest[1..];
+                let mut after = rest.get(1..).unwrap_or_default();
                 // `\r\n` 算一個 Enter。/ `\r\n` is one Enter.
                 if c == '\r' {
                     after = after.strip_prefix('\n').unwrap_or(after);

@@ -1,7 +1,7 @@
 //! 小工具：Django 相容的時間格式、隨機字串、JSON 取值。
 //! Helpers: Django-compatible datetime formats, random strings, JSON accessors.
 
-use chrono::{DateTime, FixedOffset, NaiveDateTime, Offset, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, Offset, Utc};
 use rand::distributions::Alphanumeric;
 use rand::Rng;
 use serde_json::Value;
@@ -117,6 +117,43 @@ impl TimeMath<chrono::Duration> for NaiveDateTime {
     }
 }
 
+/// 時間長度，不會 panic。chrono 的 `Duration::days(n)` / `seconds(n)` 在 n 超出它的範圍（約 ±2.9 億年）時會 panic，
+/// 而 n 常常來自站台設定或請求；這裡超出時停在最長 / 最短的長度，跟 [`TimeMath`] 一起用就是「停在最遠的時間」。
+/// chrono 的那幾個建構子在 `src/clippy.toml` 的 `disallowed-methods` 裡，寫了會被 `cargo clippy` 指出來。
+/// Lengths of time, without the panic. chrono's `Duration::days(n)` / `seconds(n)` panic when n is beyond its range
+/// (about ±290 million years), and n often comes from a site setting or a request; here such a length stops at the
+/// longest / shortest one, which with [`TimeMath`] means "stops at the furthest time". chrono's constructors are in
+/// `disallowed-methods` in `src/clippy.toml`, so `cargo clippy` points them out.
+pub mod span {
+    use chrono::Duration;
+
+    fn clamp(n: i64, made: Option<Duration>) -> Duration {
+        made.unwrap_or(if n < 0 { Duration::MIN } else { Duration::MAX })
+    }
+    pub fn weeks(n: i64) -> Duration {
+        clamp(n, Duration::try_weeks(n))
+    }
+    pub fn days(n: i64) -> Duration {
+        clamp(n, Duration::try_days(n))
+    }
+    pub fn hours(n: i64) -> Duration {
+        clamp(n, Duration::try_hours(n))
+    }
+    pub fn minutes(n: i64) -> Duration {
+        clamp(n, Duration::try_minutes(n))
+    }
+    pub fn seconds(n: i64) -> Duration {
+        clamp(n, Duration::try_seconds(n))
+    }
+    pub fn milliseconds(n: i64) -> Duration {
+        clamp(n, Duration::try_milliseconds(n))
+    }
+    /// `std::time::Duration` → chrono 的長度（超出就停在最長）。/ A std length as chrono's, stopping at the longest.
+    pub fn from_std(d: std::time::Duration) -> Duration {
+        Duration::from_std(d).unwrap_or(Duration::MAX)
+    }
+}
+
 /// `Instant` 往後超出範圍時用的長度（約一百年）。/ How far ahead an `Instant` stops when the sum is out of range.
 const FAR_AHEAD: std::time::Duration = std::time::Duration::from_secs(100 * 365 * 86_400);
 
@@ -163,7 +200,19 @@ pub fn now_db() -> String {
 
 /// 任意時間點的 DB 格式（到期時間等）；字串可直接字典序比較。/ DB format for any instant; compares lexicographically.
 pub fn db_time(t: DateTime<Utc>) -> String {
-    t.naive_utc().format("%Y-%m-%d %H:%M:%S%.6f").to_string()
+    // 停在 0001 年到 9999 年之間：之外的年份 chrono 寫成 `+10000-…`，用字串比的時候反而比現在早（到期的會變成「早就過期」）。
+    // Kept within the years 1 to 9999: beyond them chrono writes `+10000-…`, which compares as text earlier than now
+    // (something expiring that far ahead would read as long expired).
+    let first = NaiveDate::from_ymd_opt(1, 1, 1).and_then(|d| d.and_hms_opt(0, 0, 0));
+    let last = NaiveDate::from_ymd_opt(9999, 12, 31).and_then(|d| d.and_hms_micro_opt(23, 59, 59, 999_999));
+    let mut naive = t.naive_utc();
+    if let Some(last) = last.filter(|l| naive > *l) {
+        naive = last;
+    }
+    if let Some(first) = first.filter(|f| naive < *f) {
+        naive = first;
+    }
+    naive.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
 }
 
 pub fn parse_db_datetime(s: &str) -> Option<NaiveDateTime> {
@@ -276,7 +325,7 @@ pub fn host_without_port(host: &str) -> String {
     let host = host.trim();
     if let Some(rest) = host.strip_prefix('[') {
         if let Some(end) = rest.find(']') {
-            return rest[..end].to_string();
+            return rest.get(..end).unwrap_or_default().to_string();
         }
     }
     match host.rsplit_once(':') {
@@ -288,6 +337,15 @@ pub fn host_without_port(host: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 太遠的時間停在 9999 年，字串比較才對。/ A time too far away stops at 9999, so text comparison stays right.
+    #[test]
+    fn db_time_stays_within_four_digit_years() {
+        let far = Utc::now().plus(span::days(i64::MAX));
+        assert_eq!(db_time(far), "9999-12-31 23:59:59.999999");
+        assert!(db_time(far) > now_db());
+        assert_eq!(db_time(Utc::now().minus(span::days(i64::MAX))), "0001-01-01 00:00:00.000000");
+    }
 
     #[test]
     fn iso_formatting_matches_drf() {

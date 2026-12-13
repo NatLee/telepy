@@ -95,7 +95,7 @@ fn split_options(line: &str) -> (Option<&str>, &str) {
                 continue;
             }
             '"' if !escaped => in_quotes = !in_quotes,
-            c if c.is_whitespace() && !in_quotes => return (Some(&line[..i]), line[i..].trim_start()),
+            c if c.is_whitespace() && !in_quotes => return (Some(line.get(..i).unwrap_or_default()), line.get(i..).unwrap_or_default().trim_start()),
             _ => {}
         }
         escaped = false;

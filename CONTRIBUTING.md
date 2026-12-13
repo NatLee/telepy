@@ -13,8 +13,9 @@ too.
 - CLI: `cd src/cli && cargo test`. It has its own `Cargo.lock`, and its end-to-end test builds the server too, so
   pointing `CARGO_TARGET_DIR` at the backend's `target` directory saves a second build.
 - Rust code outside tests does not use anything that can panic: `unwrap()`, `expect()`, `panic!`,
-  `unreachable!`, indexing (`a[i]`, `a[i..j]`; use `.get()` or a slice pattern) or plain integer arithmetic (use
-  `saturating_*` / `checked_*`). Return the error instead. `cargo clippy` in `src/backend-api`, `src/cli` and
+  `unreachable!`, indexing (`a[i]`, `a[i..j]`, `&s[a..b]` on a string; use `.get()`, a slice pattern or
+  `split_once`) or plain integer arithmetic (use `saturating_*` / `checked_*`), and none of the calls listed in
+  `src/clippy.toml` (`disallowed-methods`). Return the error instead. `cargo clippy` in `src/backend-api`, `src/cli` and
   `src/carrier` prints no warning (those lints are turned on in each crate's `Cargo.toml`), and a PR should keep
   it that way.
 - Frontend: `cd src/frontend && npm ci`, then `npm test` (unit tests; Node 22.18+ or 23.6+ runs the `.ts` files

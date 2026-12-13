@@ -67,12 +67,12 @@ impl Instruction {
     }
 
     pub fn element(&self, i: usize) -> Option<&str> {
-        self.bounds.get(i).map(|&(s, e)| &self.raw[s..e])
+        self.bounds.get(i).map(|&(s, e)| self.raw.get(s..e).unwrap_or_default())
     }
 
     /// 參數（不含 opcode）。/ Arguments after the opcode.
     pub fn args(&self) -> impl Iterator<Item = &str> {
-        self.bounds.iter().skip(1).map(|&(s, e)| &self.raw[s..e])
+        self.bounds.iter().skip(1).map(|&(s, e)| self.raw.get(s..e).unwrap_or_default())
     }
 
     pub fn raw(&self) -> &str {
@@ -85,7 +85,7 @@ impl Instruction {
         if !self.astral {
             return Cow::Borrowed(&self.raw);
         }
-        let elements: Vec<&str> = self.bounds.iter().map(|&(s, e)| &self.raw[s..e]).collect();
+        let elements: Vec<&str> = self.bounds.iter().map(|&(s, e)| self.raw.get(s..e).unwrap_or_default()).collect();
         Cow::Owned(encode(&elements, unit))
     }
 }

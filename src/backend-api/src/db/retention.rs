@@ -18,7 +18,7 @@ const INTERVAL: Duration = Duration::from_secs(3600);
 /// `audit_chain::prune_through` (prune anchor first). Anchors older than 90 days go too, except each
 /// table's newest prune anchor, which verification starts from.
 pub async fn purge(db: &Db) -> sqlx::Result<u64> {
-    let cutoff = db_time(chrono::Utc::now().minus(chrono::Duration::days(IP_RETENTION_DAYS)));
+    let cutoff = db_time(chrono::Utc::now().minus(crate::util::span::days(IP_RETENTION_DAYS)));
     let mut deleted: u64 = 0;
     for t in audit_chain::TABLES {
         let cut: Option<i64> = sqlx::query_scalar(&format!("SELECT MAX(id) FROM {} WHERE at < ?", t.name())).bind(&cutoff).fetch_one(&db.read).await?;
@@ -40,22 +40,22 @@ pub async fn purge(db: &Db) -> sqlx::Result<u64> {
         .rows_affected());
     // webhook 送出紀錄（內容可能有 IP 與指令）：留 30 天。/ Webhook deliveries (bodies may hold IPs and commands): 30 days.
     deleted = deleted.saturating_add(sqlx::query("DELETE FROM telepy_webhook_delivery WHERE at < ?")
-        .bind(db_time(chrono::Utc::now().minus(chrono::Duration::days(30))))
+        .bind(db_time(chrono::Utc::now().minus(crate::util::span::days(30))))
         .execute(&db.write)
         .await?
         .rows_affected());
     // 手動移除的 authorized_keys 行（還原用）：7 天。/ Removed authorized_keys lines (for undo): 7 days.
     deleted = deleted.saturating_add(super::device_keys::removals_purge(db).await?);
     // 網頁登入 session（帶 IP）：到期或登出超過一天就沒用了。/ Web sign-in sessions (with IPs): gone a day after expiry or logout.
-    deleted = deleted.saturating_add(super::web_sessions::purge(db, &db_time(chrono::Utc::now().minus(chrono::Duration::days(1)))).await?);
+    deleted = deleted.saturating_add(super::web_sessions::purge(db, &db_time(chrono::Utc::now().minus(crate::util::span::days(1)))).await?);
     // 單一登入的 id_token：登入不在了就刪（用來登出身分提供者）。/ SSO id_tokens of sign-ins that are gone.
     deleted = deleted.saturating_add(super::oidc::purge_sessions(db).await?);
     // 登入已經不在的推播訂閱（到期的登入不會經過撤銷）。/ Push subscriptions of sign-ins that are gone (expiry doesn't revoke).
     deleted = deleted.saturating_add(super::push::delete_orphans(db).await?);
     // 密碼重設連結：結束（用掉、撤銷、過期）30 天後刪。/ Password reset links: 30 days after they ended.
-    deleted = deleted.saturating_add(super::passwords::purge_links(db, &db_time(chrono::Utc::now().minus(chrono::Duration::days(30)))).await?);
+    deleted = deleted.saturating_add(super::passwords::purge_links(db, &db_time(chrono::Utc::now().minus(crate::util::span::days(30)))).await?);
     // 被拒絕超過 7 天的註冊申請：帳號一起刪。/ Sign-ups declined more than 7 days ago go with their accounts.
-    deleted = deleted.saturating_add(super::registrations::purge_declined(db, &db_time(chrono::Utc::now().minus(chrono::Duration::days(super::registrations::DECLINED_KEEP_DAYS)))).await?);
+    deleted = deleted.saturating_add(super::registrations::purge_declined(db, &db_time(chrono::Utc::now().minus(crate::util::span::days(super::registrations::DECLINED_KEEP_DAYS)))).await?);
     // 還在等的註冊申請：申請留著，來源位址過了保留期就清掉。/ Sign-ups still waiting keep their place, not their address.
     deleted = deleted.saturating_add(super::registrations::forget_addresses(db, &cutoff).await?);
     // 委派 token 的呼叫紀錄（帶 IP）：90 天，連同已刪除使用者的列。/ The token call log (with IPs): 90 days, plus deleted users' rows.

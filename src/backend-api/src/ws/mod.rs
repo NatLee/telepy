@@ -111,7 +111,7 @@ pub async fn close_with(socket: &mut WebSocket, code: u16, reason: &str) {
     while !reason.is_char_boundary(end) {
         end = end.saturating_sub(1);
     }
-    let frame = Message::Close(Some(CloseFrame { code, reason: Utf8Bytes::from(reason[..end].to_string()) }));
+    let frame = Message::Close(Some(CloseFrame { code, reason: Utf8Bytes::from(reason.get(..end).unwrap_or_default().to_string()) }));
     let _ = tokio::time::timeout(CLOSE_TIMEOUT, socket.send(frame)).await;
 }
 

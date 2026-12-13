@@ -25,6 +25,8 @@ panic = "warn"
 unreachable = "warn"
 indexing_slicing = "warn"
 arithmetic_side_effects = "warn"
+string_slice = "warn"
+disallowed_methods = "warn"
 
 [[bin]]
 name = "telepy"

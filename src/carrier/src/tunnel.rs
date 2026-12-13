@@ -66,9 +66,7 @@ pub fn parse_forward(s: &str) -> Option<Forward> {
     let (rest, port) = s.rsplit_once(':')?;
     let port: u16 = port.parse().ok()?;
     let (remote, host) = if let Some(inner) = rest.strip_suffix(']') {
-        let open = inner.rfind('[')?;
-        let host = &inner[open.saturating_add(1)..];
-        let before = &inner[..open];
+        let (before, host) = inner.rsplit_once('[')?;
         let remote = if before.is_empty() { 0 } else { before.strip_suffix(':')?.parse().ok()? };
         (remote, host)
     } else {

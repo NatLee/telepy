@@ -433,7 +433,7 @@ pub async fn authorize(state: &AppState, p: &McpPrincipal, tunnel: &str, account
         .map_err(|e| ProxyError::new(StatusCode::BAD_GATEWAY, "device_login_failed", format!("Telepy could not log in to the device as {account}: {e:#}")))?;
     let (stop, _) = watch::channel(None);
     let session = Arc::new(ProxySession {
-        id: format!("px_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]),
+        id: format!("px_{}", uuid::Uuid::new_v4().simple().to_string().get(..12).unwrap_or_default()),
         user_id: p.user.id,
         user_name: p.user.username.clone(),
         credential: p.credential,

@@ -98,7 +98,7 @@ pub fn dbip_due(present: bool, installed: Option<&str>, today: NaiveDate) -> boo
 
 /// 自動更新：裝了、超過 [`OUI_REFRESH_DAYS`] 天（或不知道多舊）→ 該重抓了。純函式。/ The vendor table is due. Pure.
 pub fn oui_due(present: bool, modified: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
-    present && modified.is_none_or(|m| now.signed_duration_since(m) >= chrono::Duration::days(OUI_REFRESH_DAYS))
+    present && modified.is_none_or(|m| now.signed_duration_since(m) >= crate::util::span::days(OUI_REFRESH_DAYS))
 }
 
 /// 建置時間 → 它是哪個月的（沒有 `.release` 檔時的猜測）。/ The month a build date belongs to (when there is no `.release`).
@@ -329,7 +329,7 @@ pub fn geoip_freshness(country: Option<&InUse>, asn: Option<&InUse>, releases: (
     let list = parts.iter().map(describe).collect::<Vec<_>>().join(" + ");
     let oldest = parts.iter().filter_map(|(_, u, _)| u.built).min();
     match oldest {
-        Some(b) if now.signed_duration_since(b) > chrono::Duration::days(GEOIP_STALE_DAYS) => {
+        Some(b) if now.signed_duration_since(b) > crate::util::span::days(GEOIP_STALE_DAYS) => {
             let days = now.signed_duration_since(b).num_days();
             Freshness::Stale(
                 format!("{list} in {}: built {} ({days} days ago). Update it on Server health → Companion services (IP and vendor data), or turn on automatic updates there", dir.display(), b.format("%Y-%m-%d")),
@@ -347,7 +347,7 @@ pub fn oui_freshness(vendors: usize, modified: Option<DateTime<Utc>>, dir: &Path
     }
     let date = modified.map(|m| m.format("%Y-%m-%d").to_string()).unwrap_or_else(|| "unknown date".into());
     match modified {
-        Some(m) if now.signed_duration_since(m) > chrono::Duration::days(OUI_STALE_DAYS) => Freshness::Stale(
+        Some(m) if now.signed_duration_since(m) > crate::util::span::days(OUI_STALE_DAYS) => Freshness::Stale(
             format!("{vendors} vendors from {}, downloaded {date} ({} days ago). Update it on Server health → Companion services (IP and vendor data)", dir.display(), now.signed_duration_since(m).num_days()),
             date,
         ),

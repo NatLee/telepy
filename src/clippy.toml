@@ -8,3 +8,28 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
+
+# 會 panic、但不是運算子的呼叫（上面的 lint 看不到）。chrono 的長度建構子在數字超出範圍時 panic：改用
+# `util::span::{days, seconds, …}`（backend），它們超出時停在最長 / 最短的長度。
+# Calls that panic but are not operators (the lints above cannot see them). chrono's length constructors panic when
+# the number is out of range: use `util::span::{days, seconds, …}` (backend) instead, which stop at the longest /
+# shortest length.
+disallowed-methods = [
+    { path = "chrono::TimeDelta::weeks", reason = "panics when out of range; use util::span::weeks" },
+    { path = "chrono::TimeDelta::days", reason = "panics when out of range; use util::span::days" },
+    { path = "chrono::TimeDelta::hours", reason = "panics when out of range; use util::span::hours" },
+    { path = "chrono::TimeDelta::minutes", reason = "panics when out of range; use util::span::minutes" },
+    { path = "chrono::TimeDelta::seconds", reason = "panics when out of range; use util::span::seconds" },
+    { path = "chrono::TimeDelta::milliseconds", reason = "panics when out of range; use util::span::milliseconds" },
+    # 位置不在範圍內（字串：不在字元邊界上）就 panic：用 `split_at_checked`。/ Panic when the position is out of range
+    # (for a string: not on a character boundary): use `split_at_checked`.
+    { path = "str::split_at", reason = "panics off a character boundary; use split_at_checked" },
+    { path = "str::split_at_mut", reason = "panics off a character boundary; use split_at_mut_checked" },
+    { path = "slice::split_at", reason = "panics when out of range; use split_at_checked" },
+    { path = "slice::split_at_mut", reason = "panics when out of range; use split_at_mut_checked" },
+    # 負數、NaN、太大就 panic：用 `try_from_secs_f64`。/ Panic on a negative, NaN or too large value: use `try_from_secs_f64`.
+    { path = "std::time::Duration::from_secs_f64", reason = "panics on a negative, NaN or huge value; use try_from_secs_f64" },
+    { path = "std::time::Duration::from_secs_f32", reason = "panics on a negative, NaN or huge value; use try_from_secs_f32" },
+    { path = "std::time::Duration::mul_f64", reason = "panics on overflow; compute the seconds and use try_from_secs_f64" },
+    { path = "std::time::Duration::div_f64", reason = "panics on overflow; compute the seconds and use try_from_secs_f64" },
+]

@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
-use chrono::{Duration, Utc};
+use chrono::Utc;
 use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -270,7 +270,7 @@ async fn approve(State(state): State<AppState>, AuthUser(me): AuthUser, Path(rid
         db::access_requests::decide(&state.db, r.id, "cancelled", None, None).await?;
         return Err(coded(StatusCode::CONFLICT, "share_gone", "The tunnel is no longer shared with this person."));
     };
-    let until = db_time(Utc::now().plus(Duration::seconds(duration)));
+    let until = db_time(Utc::now().plus(crate::util::span::seconds(duration)));
     if !db::access_requests::decide(&state.db, r.id, "approved", Some(me.id), Some(&until)).await? {
         return Err(coded(StatusCode::CONFLICT, "already_decided", "Someone else decided this request first."));
     }

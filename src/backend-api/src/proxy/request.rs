@@ -63,7 +63,7 @@ pub fn parse_request(head: &[u8]) -> std::result::Result<Wanted, String> {
         }
     })?;
     let (authority, path) = match rest.find('/') {
-        Some(i) => (&rest[..i], &rest[i..]),
+        Some(i) => (rest.get(..i).unwrap_or_default(), rest.get(i..).unwrap_or_default()),
         None => (rest, "/"),
     };
     // 帳密寫在網址裡的不轉（user:pass@host）。/ Credentials inside the URL are not forwarded.

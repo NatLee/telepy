@@ -508,6 +508,9 @@ fn validate(name: &str, value: &SettingValue) -> Result<(), ApiError> {
         ("proxy_max_connections", SettingValue::Int(n)) if !(1..=1024).contains(n) => Err(ApiError::field(name, "Must be between 1 and 1024.")),
         ("proxy_max_sessions", SettingValue::Int(n)) if !(1..=64).contains(n) => Err(ApiError::field(name, "Must be between 1 and 64.")),
         ("api_token_max_days", SettingValue::Int(n)) if !(0..=crate::auth::api_tokens::MAX_DAYS_SETTING).contains(n) => Err(ApiError::field(name, "Must be between 0 and 3650 days.")),
+        ("user_key_max_days" | "recording_retention_days", SettingValue::Int(n)) if !(0..=crate::db::settings::MAX_DAYS).contains(n) => {
+            Err(ApiError::field(name, "Must be between 0 and 3650 days (0 = no limit)."))
+        }
         ("api_call_rows_per_credential", SettingValue::Int(n)) if !(1_000..=1_000_000).contains(n) => Err(ApiError::field(name, "Must be between 1000 and 1000000 rows.")),
         ("api_call_rows_total", SettingValue::Int(n)) if !(10_000..=10_000_000).contains(n) => Err(ApiError::field(name, "Must be between 10000 and 10000000 rows.")),
         ("api_call_hourly_days", SettingValue::Int(n)) if !(30..=3650).contains(n) => Err(ApiError::field(name, "Must be between 30 and 3650 days.")),

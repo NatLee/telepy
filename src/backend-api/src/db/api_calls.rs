@@ -252,7 +252,7 @@ pub async fn detail_span(db: &Db, cred: Cred) -> sqlx::Result<(i64, Option<Strin
 pub async fn purge(db: &Db, before: &str, caps: Caps) -> sqlx::Result<u64> {
     let mut n = sqlx::query(&format!("DELETE FROM {T} WHERE at < ?")).bind(before).execute(&db.write).await?.rows_affected();
     n = n.saturating_add(sqlx::query(&format!("DELETE FROM {T} WHERE user_id NOT IN (SELECT id FROM auth_user)")).execute(&db.write).await?.rows_affected());
-    let oldest_hour = db_time(chrono::Utc::now().minus(chrono::Duration::days(caps.hourly_days)));
+    let oldest_hour = db_time(chrono::Utc::now().minus(crate::util::span::days(caps.hourly_days)));
     n = n.saturating_add(sqlx::query(&format!("DELETE FROM {H} WHERE hour < ?")).bind(hour_of(&oldest_hour)).execute(&db.write).await?.rows_affected());
     n = n.saturating_add(sqlx::query(&format!("DELETE FROM {H} WHERE user_id NOT IN (SELECT id FROM auth_user)")).execute(&db.write).await?.rows_affected());
     for cred in over_cap(db, caps.per_credential).await? {
@@ -405,8 +405,8 @@ async fn summaries_by(db: &Db, column: &'static str, ids: &[i64]) -> sqlx::Resul
     // 數量讀每小時彙總（明細有上限，數不準）；以小時為單位，所以「24 小時」是 24 到 25 小時。
     // Counts come from the hourly roll-up (detail rows are capped); by the hour, so "24 h" spans 24 to 25 hours.
     let now = chrono::Utc::now();
-    let day = hour_of(&db_time(now.minus(chrono::Duration::days(1)))).to_string();
-    let week = hour_of(&db_time(now.minus(chrono::Duration::days(7)))).to_string();
+    let day = hour_of(&db_time(now.minus(crate::util::span::days(1)))).to_string();
+    let week = hour_of(&db_time(now.minus(crate::util::span::days(7)))).to_string();
     let mut q: QueryBuilder<Sqlite> = QueryBuilder::new(format!("SELECT {column}, COALESCE(SUM(CASE WHEN hour >= "));
     q.push_bind(day).push(format!(" THEN calls ELSE 0 END), 0), COALESCE(SUM(calls), 0), COALESCE(SUM(errors), 0) FROM {H} WHERE hour >= ")).push_bind(week).push(format!(" AND {column} IN ("));
     let mut sep = q.separated(", ");

@@ -270,7 +270,7 @@ pub fn parse_nmblookup(output: &str) -> Vec<(Ipv4Addr, String)> {
             continue;
         }
         if let Some(i) = line.find("<00>") {
-            let name = line[..i].trim();
+            let name = line.get(..i).unwrap_or_default().trim();
             if !name.is_empty() && name.len() <= 15 && !name.contains(char::is_whitespace) {
                 out.push((ip, name.to_string()));
                 current = None;

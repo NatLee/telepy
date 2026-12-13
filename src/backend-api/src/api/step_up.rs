@@ -48,7 +48,7 @@ async fn grant(State(state): State<AppState>, AuthUser(user): AuthUser, headers:
     mfa::require_reauth(&state, &headers, &user, body.get("reauth")).await?;
     let (token, _) = state.step_up.grant(user.id);
     let window = step_up::WINDOW.as_secs() as i64;
-    let until = Utc::now().plus(chrono::Duration::seconds(window));
+    let until = Utc::now().plus(crate::util::span::seconds(window));
     Ok(Json(json!({ "token": token, "until": until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true), "window_secs": window })))
 }
 

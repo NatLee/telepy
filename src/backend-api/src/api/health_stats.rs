@@ -13,7 +13,7 @@ use axum::extract::State;
 use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
-use chrono::{DateTime, Duration, SecondsFormat, Timelike, Utc};
+use chrono::{DateTime, SecondsFormat, Timelike, Utc};
 use serde_json::{json, Value};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -87,12 +87,12 @@ pub fn fill(rows: &[(i64, i64, i64)], n: usize) -> (Vec<i64>, Vec<i64>) {
 /// 窗口起點：`now` 去掉小數秒再往前 `n` 小時（SQL 的桶號用整數秒算）。
 /// The window start: `now` without sub-seconds, minus `n` hours (the SQL buckets use whole seconds).
 pub fn window_start(now: DateTime<Utc>, n: usize) -> DateTime<Utc> {
-    now.with_nanosecond(0).unwrap_or(now).minus(Duration::hours(n as i64))
+    now.with_nanosecond(0).unwrap_or(now).minus(crate::util::span::hours(n as i64))
 }
 
 /// 每一桶的起點（RFC 3339，`Z`）。/ Each bucket's start (RFC 3339, `Z`).
 pub fn bucket_starts(start: DateTime<Utc>, n: usize) -> Vec<String> {
-    (0..n).map(|i| start.plus(Duration::hours(i as i64)).to_rfc3339_opts(SecondsFormat::Secs, true)).collect()
+    (0..n).map(|i| start.plus(crate::util::span::hours(i as i64)).to_rfc3339_opts(SecondsFormat::Secs, true)).collect()
 }
 
 /// 依種類數在線 session（每種都列，沒有就是 0）。/ Count live sessions per kind (every kind listed).
@@ -224,7 +224,7 @@ async fn server_stats(State(state): State<AppState>, AuthUser(me): AuthUser) -> 
     }
     let now = Utc::now();
     let start = window_start(now, HOURS);
-    let (start_db, end_db, since_db) = (crate::util::db_time(start), crate::util::db_time(now), crate::util::db_time(now.minus(Duration::hours(24))));
+    let (start_db, end_db, since_db) = (crate::util::db_time(start), crate::util::db_time(now), crate::util::db_time(now.minus(crate::util::span::hours(24))));
     let start_unix = start.timestamp();
 
     // 隧道健康：與列表的 `health` 同一個分類。/ Tunnel health: the list items' classification.
@@ -294,6 +294,7 @@ async fn server_stats(State(state): State<AppState>, AuthUser(me): AuthUser) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration;
     use chrono::TimeZone;
 
     #[test]

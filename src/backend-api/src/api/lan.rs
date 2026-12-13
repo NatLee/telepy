@@ -524,7 +524,7 @@ async fn put_schedule(State(state): State<AppState>, AuthUser(user): AuthUser, h
     let allowed = permissions::allowed_usernames(&state.db, user.id, &t).await?;
     let username = permissions::choose_username(&allowed, t.default_username_id, username.as_deref(), &t.host_friendly_name).map_err(|e| lan_error(StatusCode::BAD_REQUEST, "username", e))?;
     let now = crate::util::now_db();
-    let next = crate::util::db_time(chrono::Utc::now().plus(chrono::Duration::seconds(every)));
+    let next = crate::util::db_time(chrono::Utc::now().plus(crate::util::span::seconds(every)));
     let created = db::lan::schedule(&state.db, t.id).await?.map(|s| s.created_at).unwrap_or_else(|| now.clone());
     db::lan::save_schedule(
         &state.db,

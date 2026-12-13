@@ -843,7 +843,7 @@ pub async fn carrier_if_due(state: &AppState, tunnel: &Tunnel) {
     if !on || busy(tunnel) || !online(state, tunnel) {
         return;
     }
-    let since = crate::util::db_time(chrono::Utc::now().minus(chrono::Duration::hours(CARRIER_EVERY_HOURS)));
+    let since = crate::util::db_time(chrono::Utc::now().minus(crate::util::span::hours(CARRIER_EVERY_HOURS)));
     if db::device_install::carrier_due(&state.db, tunnel.id, &since).await.unwrap_or(false) {
         if let Err(e) = carrier_check(state, tunnel, None).await {
             tracing::debug!(tunnel = tunnel.id, error = ?e, "carrier check skipped");

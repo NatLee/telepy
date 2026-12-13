@@ -80,7 +80,7 @@ pub const DEFAULT_KASM_PASSWORD: &str = "telepyvnc";
 pub fn derive_kasm_password(token: &str) -> String {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(format!("telepy-kasmvnc:{token}").as_bytes());
-    digest.iter().map(|b| format!("{b:02x}")).collect::<String>()[..32].to_string()
+    digest.iter().map(|b| format!("{b:02x}")).collect::<String>().get(..32).unwrap_or_default().to_string()
 }
 
 /// 後端連每個 session 的 KasmVNC 用哪個密碼：明確設了 `KASM_WS_PASSWORD` 就用它；否則有 `INTERNAL_API_TOKEN` 就導出；

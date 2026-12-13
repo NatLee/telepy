@@ -167,7 +167,7 @@ pub async fn purge_expired(state: &AppState) -> sqlx::Result<usize> {
     if days <= 0 {
         return Ok(0);
     }
-    let cutoff = db_time(chrono::Utc::now().minus(chrono::Duration::days(days)));
+    let cutoff = db_time(chrono::Utc::now().minus(crate::util::span::days(days)));
     let old = db::recordings::ended_before(&state.db, &cutoff).await?;
     for r in &old {
         remove(state, r).await?;

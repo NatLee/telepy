@@ -70,7 +70,7 @@ pub async fn pending_for(state: &AppState, user_id: i64) -> sqlx::Result<Pending
 
 /// 臨時密碼的期限（純函式）：設定的時間 + [`TEMPORARY_PASSWORD_DAYS`]。/ When a temporary password ends (pure).
 pub fn temporary_ends(set_at: chrono::NaiveDateTime) -> chrono::NaiveDateTime {
-    set_at.plus(chrono::Duration::days(TEMPORARY_PASSWORD_DAYS))
+    set_at.plus(crate::util::span::days(TEMPORARY_PASSWORD_DAYS))
 }
 
 /// 這個帳號還沒換掉的臨時密碼到什麼時候為止（DB 時間格式）；沒有臨時密碼 = None。平常只讀快取的待辦表，有臨時密碼
@@ -455,7 +455,7 @@ impl IssuedLink {
 /// 發連結（網頁與伺服器指令共用）。`by` = None 表示伺服器指令。/ Issue a link (web and server command); `by` None = the command.
 pub async fn issue_link(state: &AppState, target: &User, by: Option<&User>, secs: i64, sign_out: bool) -> ApiResult<IssuedLink> {
     let token = crate::oauth::random_token("");
-    let expires_at = db_time(chrono::Utc::now().plus(chrono::Duration::seconds(secs)));
+    let expires_at = db_time(chrono::Utc::now().plus(crate::util::span::seconds(secs)));
     db::passwords::create_link(&state.db, target.id, &crate::oauth::hash_token(&token), by.map(|u| u.id), &expires_at).await?;
     let signed_out = if sign_out { crate::auth::sessions::revoke_all(state, target.id, None, "admin").await? } else { 0 };
     let who = by.map(|u| u.username.as_str()).unwrap_or("telepy-server");
@@ -549,13 +549,11 @@ pub async fn set_temporary(state: &AppState, target: &User, by: Option<&User>, p
 /// `--expires` 的值：`<n>h` 或 `<n>d`，1 小時到 7 天。/ `--expires`: `<n>h` or `<n>d`, 1 hour to 7 days.
 pub fn parse_link_lifetime(s: &str) -> Option<i64> {
     let s = s.trim().to_ascii_lowercase();
-    let (n, unit) = s.split_at(s.len().checked_sub(1)?);
+    // 單位是最後一個字（以前用位元組切，`3天` 會切在「天」中間而 panic）。/ The unit is the last character (this used
+    // to cut by bytes, and `3天` panicked inside the character).
+    let (secs_per, n) = if let Some(n) = s.strip_suffix('h') { (3600, n) } else { (86_400, s.strip_suffix('d')?) };
     let n: i64 = n.parse().ok()?;
-    let secs = match unit {
-        "h" => n.checked_mul(3600)?,
-        "d" => n.checked_mul(86_400)?,
-        _ => return None,
-    };
+    let secs = n.checked_mul(secs_per)?;
     LINK_SECS_RANGE.contains(&secs).then_some(secs)
 }
 
@@ -640,7 +638,7 @@ mod tests {
         assert_eq!(parse_link_lifetime("24h"), Some(86_400));
         assert_eq!(parse_link_lifetime("1H"), Some(3600));
         assert_eq!(parse_link_lifetime("7d"), Some(604_800));
-        for bad in ["", "d", "0h", "8d", "169h", "30m", "-1d", "1.5d", "99999999999999999999d"] {
+        for bad in ["", "d", "0h", "8d", "169h", "30m", "-1d", "1.5d", "99999999999999999999d", "3天", "天", "3d天"] {
             assert_eq!(parse_link_lifetime(bad), None, "{bad}");
         }
     }

@@ -259,7 +259,7 @@ async fn resolve_oauth(state: &AppState, token: &str) -> Result<McpPrincipal, Mc
     }
     let denied = crate::features::Feature::ALL.into_iter().filter(|f| !policy.allowed(&user, *f)).collect();
     let client_name = db::oauth::client_by_id(&state.db, &grant.client_id).await.ok().flatten().map(|c| c.client_name).unwrap_or_default();
-    let stale_before = db_time(now.minus(chrono::Duration::seconds(TOUCH_INTERVAL_SECS)));
+    let stale_before = db_time(now.minus(crate::util::span::seconds(TOUCH_INTERVAL_SECS)));
     if grant.last_used_at.as_deref().map(|t| t < stale_before.as_str()).unwrap_or(true) {
         if let Err(e) = db::oauth::grant_touch(&state.db, grant.id).await {
             tracing::warn!(error = %e, grant_id = grant.id, "cannot update grant last_used_at");

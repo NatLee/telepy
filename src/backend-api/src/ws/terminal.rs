@@ -646,7 +646,7 @@ async fn detach(state: AppState, shell: Box<Shell>, signout: auth::SessionWatch)
 /// 斷線保留：shell 照跑（輸出照錄、照進緩衝），直到有人接回、時間到、被結束或登出。
 /// Detached: the shell keeps running (recorded, buffered) until someone resumes it, time is up, it is ended or signed out.
 async fn keep(state: AppState, mut shell: Box<Shell>, grace: u64, mut signout: auth::SessionWatch) {
-    let ends = chrono::Utc::now().plus(chrono::Duration::seconds(grace as i64));
+    let ends = chrono::Utc::now().plus(crate::util::span::seconds(i64::try_from(grace).unwrap_or(i64::MAX)));
     let marker = (now_db(), db_time(ends));
     shell.presence.set_detached(Some(marker.clone()));
     state.shells.set_detached(&shell.id, true);

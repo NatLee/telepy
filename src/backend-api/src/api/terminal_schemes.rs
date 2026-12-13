@@ -40,7 +40,7 @@ pub const NAME_MAX: usize = 40;
 /// `#rrggbb`（大小寫皆可）→ 小寫。/ `#rrggbb` in either case → lower-case.
 pub fn parse_hex_color(s: &str) -> Option<String> {
     let s = s.trim();
-    if s.len() != 7 || !s.starts_with('#') || !s[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+    if s.len() != 7 || !s.starts_with('#') || !s.get(1..).unwrap_or_default().bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     Some(s.to_ascii_lowercase())
@@ -98,7 +98,7 @@ fn scheme_json(s: &TerminalScheme) -> Value {
 /// `custom-<8 hex>`：合乎 id 規則（小寫字母 / 數字 / `-`，≤ 32），內建配色永遠不以 `custom-` 開頭。
 /// `custom-<8 hex>`: fits the id rule (lower-case letters / digits / `-`, ≤ 32); built-ins never start with `custom-`.
 fn new_scheme_id() -> String {
-    format!("custom-{}", &crate::util::uuid_hex()[..8])
+    format!("custom-{}", crate::util::uuid_hex().get(..8).unwrap_or_default())
 }
 
 #[utoipa::path(get, path = "/api/user/terminal-schemes", tag = "User Management", security(("bearer" = [])), responses((status = 200, description = "The caller's custom schemes, oldest first", body = Vec<super::schemas::TerminalScheme>)))]
