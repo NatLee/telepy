@@ -34,7 +34,12 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use ipstack::{IpStack, IpStackConfig, IpStackStream, TcpConfig};
+use std::pin::Pin;
+use std::task::{Context as TaskContext, Poll};
+
 use telepy_carrier::agent::{self, Frame};
+use telepy_carrier::flow::{self, FromPeer};
+use telepy_carrier::Locked;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
@@ -297,47 +302,16 @@ const HALF_CLOSED: Duration = Duration::from_secs(120);
 /// 連上了但堆疊還沒接的連線最多留多久。/ How long a connected upstream waits for the stack to accept.
 const READY_FOR: Duration = Duration::from_secs(30);
 
-/// 把「這個程序能開幾個檔案」調到系統允許的上限（macOS 的預設只有 256，Linux 1024；每條 VPN 連線要一個），回傳
-/// 調完的值。`telepy vpn` 在啟動 ssh 之前也叫一次：ssh 繼承這個值，而每條轉送的連線在它那裡也是一個。
-/// Raise how many files this process may open to what the system allows (macOS starts at 256, Linux at 1024; every
-/// VPN connection needs one) and return the value in force. `telepy vpn` also calls it before starting ssh, which
-/// inherits it: every forwarded connection is one file there too.
-#[cfg(unix)]
+/// 把「這個程序能開幾個檔案」調到系統允許的上限，回傳調完的值（`telepy_carrier::raise_open_files`：引擎、`telepy vpn`
+/// 啟動 ssh 之前、裝置上的 agent 用的是同一個）。/ Raise how many files this process may open to what the system allows and
+/// return the value in force (`telepy_carrier::raise_open_files`: the engine, `telepy vpn` before it starts ssh, and
+/// the agent on the device all use the same one).
 pub fn raise_open_files() -> Option<u64> {
-    // macOS：硬上限是「無限」時，軟上限最多只能設到 OPEN_MAX（10240）。/ macOS: with an unlimited hard limit the soft one may go to OPEN_MAX (10240) at most.
-    let most: u64 = if cfg!(target_os = "macos") { 10240 } else { 65536 };
-    let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-    // SAFETY: getrlimit / setrlimit 只讀寫這個區域變數。/ They only read and write this local.
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
-        return None;
-    }
-    #[allow(clippy::unnecessary_cast)]
-    let (cur, max) = (lim.rlim_cur as u64, lim.rlim_max as u64);
-    let want = most.min(max);
-    if cur < want {
-        let raised = libc::rlimit { rlim_cur: want as libc::rlim_t, rlim_max: lim.rlim_max };
-        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
-            return Some(want);
-        }
-    }
-    Some(cur)
+    telepy_carrier::raise_open_files()
 }
 
-/// Windows 沒有這個上限可調（那裡的上限在 ssh 自己身上，見 `vpn::WINDOWS_SSH_HOLDS`）。/ Nothing to raise on Windows (the limit there is ssh's own, see `vpn::WINDOWS_SSH_HOLDS`).
-#[cfg(not(unix))]
-pub fn raise_open_files() -> Option<u64> {
-    None
-}
+use telepy_carrier::out_of_files;
 
-/// 這個錯誤是不是「開不出更多檔案 / socket 了」。/ Whether this error means no more files / sockets can be opened.
-fn out_of_files(e: &std::io::Error) -> bool {
-    #[cfg(unix)]
-    let codes = [libc::EMFILE, libc::ENFILE];
-    // WSAEMFILE、WSAENOBUFS。
-    #[cfg(not(unix))]
-    let codes = [10024, 10055];
-    e.raw_os_error().is_some_and(|c| codes.contains(&c))
-}
 /// 經裝置連一台 DNS 伺服器最多等多久（一般連線是 20 秒；解析程式自己幾秒就放棄了）。
 /// How long a DNS server may take to accept the device's connection (20 s for ordinary connections; resolvers give up within seconds).
 const DNS_CONNECT: Duration = Duration::from_secs(6);
@@ -955,7 +929,7 @@ struct Live {
 #[derive(Default)]
 struct Conns {
     pending: HashSet<Key>,
-    ready: HashMap<Key, (TcpStream, Instant)>,
+    ready: HashMap<Key, (Up, Instant)>,
     live: HashMap<Key, Arc<Live>>,
 }
 
@@ -1096,7 +1070,7 @@ impl Ctx {
     }
 
     /// 堆疊接下一條連線：拿走先連好的那頭。/ The stack accepted a connection: take the upstream connected for it.
-    fn accepted(&self, key: Key) -> (Option<TcpStream>, Arc<Live>) {
+    fn accepted(&self, key: Key) -> (Option<Up>, Arc<Live>) {
         let live = Arc::new(Live::default());
         live.seen.store(self.now_ms(), Ordering::Relaxed);
         let Ok(mut c) = self.conns.lock() else { return (None, live) };
@@ -1125,6 +1099,7 @@ impl Ctx {
 /// dropped; a new one starts connecting.
 async fn on_syn(ctx: &Arc<Ctx>, syn: Syn, packet: Vec<u8>) {
     let key = (syn.src, syn.dst);
+    let mut full = (ctx.max, ctx.ceiling);
     // 新的 = Some(有沒有位子)；None = 已經連上的重送。/ A new one = Some(whether there is room); None = a resend for one already connected.
     let start = {
         let Ok(mut c) = ctx.conns.lock() else { return };
@@ -1137,7 +1112,12 @@ async fn on_syn(ctx: &Arc<Ctx>, syn: Syn, packet: Vec<u8>) {
             c.ready.retain(|_, (_, at)| now.duration_since(*at) < READY_FOR);
             // 滿了：先請一條「一頭已經講完」的讓位；沒有就拒絕這條新的（兩頭都開著的不動）。
             // Full: a connection with one side finished makes room first; with none, this new one is refused (ones open both ways are never touched).
-            let mut room = c.held() < ctx.max;
+            // 經 carrier 走的連線不佔這台電腦的檔案，也不佔 ssh 的位子：只有引擎自己的上限。
+            // Connections carried by the carrier take no file on this computer and no place in ssh: only the engine's own limit counts.
+            let over_agent = ctx.agent.carries_tcp();
+            let (max, ceiling) = if over_agent { (vpn::MOST_CONNECTIONS, vpn::Ceiling::BuiltIn) } else { (ctx.max, ctx.ceiling) };
+            full = (max, ceiling);
+            let mut room = c.held() < max;
             if !room {
                 let ending = vpn::quietest_closing(c.live.iter().map(|(k, l)| (*k, l.closing.load(Ordering::Relaxed), l.seen.load(Ordering::Relaxed))));
                 if let Some(gone) = ending.and_then(|k| c.live.remove(&k)) {
@@ -1158,17 +1138,14 @@ async fn on_syn(ctx: &Arc<Ctx>, syn: Syn, packet: Vec<u8>) {
         }
         Some(false) => {
             let _ = ctx.to_dev.send(vpn::rst_for(&syn));
-            ctx.note("full".to_string(), vpn::full_note(ctx.ceiling, ctx.max));
+            ctx.note("full".to_string(), vpn::full_note(full.1, full.0));
             return;
         }
         Some(true) => {}
     }
     let ctx = ctx.clone();
     tokio::spawn(async move {
-        let outcome = match ctx.request(*syn.dst.ip(), syn.dst.port()).await {
-            Ok((request, what)) => socks_connect(&ctx, &request).await.map_err(|f| (f, what)),
-            Err(why) => Err((Fail::Refused(why), syn.dst.ip().to_string())),
-        };
+        let outcome = connect(&ctx, *syn.dst.ip(), syn.dst.port()).await;
         // 先在鎖裡記好，鎖放掉之後才送封包。`None` = 放行；`Some((哪一種, 要說的話))` = 回 RST 並說明。
         // Record under the lock, send packets after releasing it. `None` = let it through; `Some((which kind, the line))` = an RST and that note.
         let refused = {
@@ -1248,19 +1225,16 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(from: &mut R, to: &mu
 /// - an error either way (a reset): everything goes at once, nothing more could be delivered;
 /// - one side finished and the other silent for more than `HALF_CLOSED`;
 /// - the VPN is full and this one was picked to make room (`Live.cut`).
-async fn relay(ctx: Arc<Ctx>, tcp: ipstack::IpStackTcpStream, key: Key, up: Option<TcpStream>, live: Arc<Live>) {
+async fn relay(ctx: Arc<Ctx>, tcp: ipstack::IpStackTcpStream, key: Key, up: Option<Up>, live: Arc<Live>) {
     let _finished = Finished(ctx.clone(), key, live.clone());
     let up = match up {
         Some(up) => Some(up),
-        None => match ctx.request(*key.1.ip(), key.1.port()).await {
-            Ok((request, _)) => socks_connect(&ctx, &request).await.ok(),
-            Err(_) => None,
-        },
+        None => connect(&ctx, *key.1.ip(), key.1.port()).await.ok(),
     };
     // 沒有裝置那頭：丟掉 `tcp` 就會跟程式說結束。/ No device side: dropping `tcp` tells the program it is over.
     let Some(up) = up else { return };
     let (mut from_app, mut to_app) = tokio::io::split(tcp);
-    let (mut from_device, mut to_device) = up.into_split();
+    let (mut from_device, mut to_device) = tokio::io::split(up);
     let out = pump(&mut from_app, &mut to_device, &ctx, &live);
     let back = pump(&mut from_device, &mut to_app, &ctx, &live);
     tokio::pin!(out, back);
@@ -1296,19 +1270,222 @@ async fn relay(ctx: Arc<Ctx>, tcp: ipstack::IpStackTcpStream, key: Key, up: Opti
     // Both ends are dropped here: the device side's socket closes (ssh ends that channel) and the stack tells the program it is over.
 }
 
-/// 裝置上 carrier 的 agent（`telepy vpn --carrier`）：ping、UDP、查名稱。沒接上時 `up()` 是 false，一切照沒有它的方式走。
-/// The device carrier's agent (`telepy vpn --carrier`): ping, UDP, names. While it isn't connected `up()` is false and
-/// everything goes the way it does without it.
+/// 一條連線在裝置那一頭的串流：本機 SOCKS（`ssh -D`、裝置代理）的 socket，或經裝置 carrier 的 agent 走的那一條。
+/// A connection's stream on the device side: the socket to the local SOCKS (`ssh -D`, the device proxy), or one carried by the device carrier's agent.
+enum Up {
+    Socks(TcpStream),
+    Agent(AgentStream),
+}
+
+impl AsyncRead for Up {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut TaskContext<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Up::Socks(s) => Pin::new(s).poll_read(cx, buf),
+            Up::Agent(s) => Pin::new(s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for Up {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut TaskContext<'_>, data: &[u8]) -> Poll<std::io::Result<usize>> {
+        match self.get_mut() {
+            Up::Socks(s) => Pin::new(s).poll_write(cx, data),
+            Up::Agent(s) => Pin::new(s).poll_write(cx, data),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Up::Socks(s) => Pin::new(s).poll_flush(cx),
+            Up::Agent(s) => Pin::new(s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Up::Socks(s) => Pin::new(s).poll_shutdown(cx),
+            Up::Agent(s) => Pin::new(s).poll_shutdown(cx),
+        }
+    }
+}
+
+/// 經 agent 走的那條連線，引擎與搬它的工作（`flow::run`）共用的狀態。/ What the engine and the task carrying a connection through the agent (`flow::run`) share.
+#[derive(Default)]
+struct AgentConn {
+    /// 不是好好結束的（對方放掉、裝置那頭出錯、整條線斷了）：讀寫要回錯誤，不能看起來像正常結尾。
+    /// It did not end cleanly (the other end let go, the device's end failed, the line dropped): reads and writes must fail, not look like a normal end.
+    reset: AtomicBool,
+    /// 引擎這一頭不要了（串流被丟掉）：叫裝置那頭馬上關。/ The engine's end is done with it (the stream was dropped): tell the device's end to close at once.
+    gone: tokio::sync::Notify,
+}
+
+/// 引擎拿在手上的那一頭。丟掉它 = 放掉這條連線：裝置那頭的 socket 馬上關，不必等對方（`ssh -D` 做不到這件事）。
+/// The end the engine holds. Dropping it lets the connection go: the device's socket closes at once, without waiting for the far side (what `ssh -D` can't do).
+struct AgentStream {
+    io: tokio::io::DuplexStream,
+    conn: Arc<AgentConn>,
+    /// 裝置那頭的結尾讀到了。/ The device side's end was read.
+    read_end: bool,
+    /// 這一頭的結尾送出去了。/ This side's end was sent.
+    sent_end: bool,
+}
+
+impl Drop for AgentStream {
+    fn drop(&mut self) {
+        // 兩個方向都好好結束的不必「放掉」：搬它的工作會把還在路上的最後一段送完再自己結束。這時叫它放掉，那一段就丟了。
+        // Nothing to let go when both directions ended properly: the task carrying it sends what is still on its way
+        // and ends by itself. Telling it to let go then would lose that last piece.
+        if !(self.read_end && self.sent_end) {
+            self.conn.gone.notify_one();
+        }
+    }
+}
+
+fn reset_error() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::ConnectionReset, "the device's end of the connection is gone")
+}
+
+impl AsyncRead for AgentStream {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut TaskContext<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let before = buf.filled().len();
+        match Pin::new(&mut this.io).poll_read(cx, buf) {
+            // 讀到結尾，但其實是被放掉的：回錯誤。/ An end that really is the connection being let go: an error.
+            Poll::Ready(Ok(())) if buf.filled().len() == before && this.conn.reset.load(Ordering::Relaxed) => Poll::Ready(Err(reset_error())),
+            Poll::Ready(Ok(())) => {
+                this.read_end |= buf.filled().len() == before;
+                Poll::Ready(Ok(()))
+            }
+            other => other,
+        }
+    }
+}
+
+impl AsyncWrite for AgentStream {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut TaskContext<'_>, data: &[u8]) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        if this.conn.reset.load(Ordering::Relaxed) {
+            return Poll::Ready(Err(reset_error()));
+        }
+        Pin::new(&mut this.io).poll_write(cx, data)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        let done = Pin::new(&mut this.io).poll_shutdown(cx);
+        this.sent_end |= matches!(done, Poll::Ready(Ok(())));
+        done
+    }
+}
+
+/// 從裝置連到這個位址：agent 會帶 TCP 就經它（不佔 ssh 的位子、放掉時裝置那頭馬上關），否則經本機的 SOCKS。
+/// 失敗時連同說給人看的名字一起回。`TELEPY_VPN_TCP=ssh` = 一律走 SOCKS（實驗室比較兩條路用）。
+/// Connect to this address from the device: through the agent when it carries TCP (no place taken in ssh, and the
+/// device's end closes at once when let go), else through the local SOCKS. A failure comes with the name to show.
+/// `TELEPY_VPN_TCP=ssh` = always the SOCKS (for the lab, to compare the two ways).
+async fn connect(ctx: &Arc<Ctx>, ip: Ipv4Addr, port: u16) -> std::result::Result<Up, (Fail, String)> {
+    if ctx.agent.carries_tcp() {
+        let what = ctx.name_of(ip).unwrap_or_else(|| ip.to_string());
+        let real = match ctx.real_ip(ip).await {
+            Ok(real) => real,
+            Err(why) => return Err((Fail::Refused(why), what)),
+        };
+        match agent_tcp(ctx, SocketAddrV4::new(real, port)).await {
+            Ok(Some(stream)) => return Ok(Up::Agent(stream)),
+            // agent 剛好不在了：照沒有它的方式走。/ The agent just went away: go the way it goes without one.
+            Ok(None) => {}
+            Err(fail) => return Err((fail, what)),
+        }
+    }
+    match ctx.request(ip, port).await {
+        Ok((request, what)) => socks_connect(ctx, &request).await.map(Up::Socks).map_err(|f| (f, what)),
+        Err(why) => Err((Fail::Refused(why), ip.to_string())),
+    }
+}
+
+/// 請 agent 從裝置開一條 TCP 連線。`Ok(None)` = agent 不在（或剛斷）。
+/// Ask the agent to open a TCP connection from the device. `Ok(None)` = the agent is not there (or just dropped).
+async fn agent_tcp(ctx: &Arc<Ctx>, to: SocketAddrV4) -> std::result::Result<Option<AgentStream>, Fail> {
+    let Some(tx) = ctx.agent.tx.lock().ok().and_then(|t| t.clone()) else { return Ok(None) };
+    let id = ctx.agent.id();
+    let (opened_tx, opened) = oneshot::channel();
+    let (from_peer_tx, from_peer) = mpsc::unbounded_channel();
+    ctx.agent.opens.locked().insert(id, opened_tx);
+    ctx.agent.conns.locked().insert(id, from_peer_tx);
+    let forget = |ctx: &Ctx| {
+        ctx.agent.opens.locked().remove(&id);
+        ctx.agent.conns.locked().remove(&id);
+    };
+    if tx.send(Frame::TcpOpen { flow: id, to }).await.is_err() {
+        forget(ctx);
+        return Ok(None);
+    }
+    let status = match tokio::time::timeout(agent::TCP_CONNECT_WAIT.saturating_add(Duration::from_secs(5)), opened).await {
+        Ok(Ok(status)) => status,
+        // 線斷了：等著的都被丟掉。/ The line dropped: everything waiting was dropped.
+        Ok(Err(_)) => {
+            forget(ctx);
+            return Ok(None);
+        }
+        Err(_) => {
+            forget(ctx);
+            let _ = tx.send(Frame::Close { flow: id }).await;
+            return Err(Fail::Refused("the device's carrier didn't answer in time".to_string()));
+        }
+    };
+    if let Err(fail) = vpn::agent_tcp_result(status) {
+        forget(ctx);
+        return Err(match fail {
+            vpn::AgentTcpFail::Refused(why) => Fail::Refused(why.to_string()),
+            vpn::AgentTcpFail::Full(why) => Fail::Busy(why),
+        });
+    }
+    let (near, mut far) = tokio::io::duplex(64 * 1024);
+    let conn = Arc::new(AgentConn::default());
+    let (task_ctx, task_conn) = (ctx.clone(), conn.clone());
+    tokio::spawn(async move {
+        let end = flow::run(&mut far, id, from_peer, tx, task_conn.gone.notified()).await;
+        // 先記下「不是好好結束的」，再把這一頭關掉：引擎讀到的結尾才會是錯誤。
+        // Note "not a clean end" first and close this end after, so the end the engine reads is an error.
+        if end != flow::End::Done {
+            task_conn.reset.store(true, Ordering::Relaxed);
+        }
+        drop(far);
+        task_ctx.agent.conns.locked().remove(&id);
+    });
+    Ok(Some(AgentStream { io: near, conn, read_end: false, sent_end: false }))
+}
+
+/// 裝置上 carrier 的 agent（`telepy vpn --carrier`）：ping、UDP、查名稱，新的還帶 TCP 連線。沒接上時 `up()` 是 false，
+/// 一切照沒有它的方式走。
+/// The device carrier's agent (`telepy vpn --carrier`): ping, UDP, names, and with a current one TCP connections too.
+/// While it isn't connected `up()` is false and everything goes the way it does without it.
 struct Agent {
     link: Option<(SocketAddr, Vec<u8>)>,
     tx: Mutex<Option<mpsc::Sender<Frame>>>,
     can_ping: AtomicBool,
+    /// 這個 agent 會帶 TCP 連線（`Hello` 說的）。/ This agent carries TCP connections (its `Hello` said so).
+    tcp: AtomicBool,
     next: AtomicU32,
     pings: Mutex<HashMap<u32, oneshot::Sender<u8>>>,
     resolves: Mutex<HashMap<u32, oneshot::Sender<Vec<Ipv4Addr>>>>,
+    /// 最近查過的名稱（`RESOLVED_FOR` 內不再問）：不然每個 UDP 封包、每個 ping 都要裝置查一次。
+    /// Names looked up lately (not asked again within `RESOLVED_FOR`): otherwise every UDP datagram and every ping had the device look one up.
+    resolved: Mutex<HashMap<String, (Vec<Ipv4Addr>, Instant)>>,
     flows: Mutex<HashMap<Key, u32>>,
     by_id: Mutex<HashMap<u32, Key>>,
+    /// 經 agent 走的 TCP 連線：agent 送來的東西交給哪一條。/ TCP connections carried by the agent: where what it sends goes.
+    conns: Mutex<HashMap<u32, mpsc::UnboundedSender<FromPeer>>>,
+    /// 等著「開好了沒」的。/ Those waiting to hear whether it opened.
+    opens: Mutex<HashMap<u32, oneshot::Sender<u8>>>,
 }
+
+/// 查過的名稱記多久（跟假位址的 TTL 一樣）。/ How long a looked-up name is remembered (the fake addresses' TTL).
+const RESOLVED_FOR: Duration = Duration::from_secs(60);
 
 impl Agent {
     fn new(link: Option<(SocketAddr, Vec<u8>)>) -> Agent {
@@ -1316,16 +1493,25 @@ impl Agent {
             link,
             tx: Mutex::new(None),
             can_ping: AtomicBool::new(false),
+            tcp: AtomicBool::new(false),
             next: AtomicU32::new(1),
             pings: Mutex::new(HashMap::new()),
             resolves: Mutex::new(HashMap::new()),
+            resolved: Mutex::new(HashMap::new()),
             flows: Mutex::new(HashMap::new()),
             by_id: Mutex::new(HashMap::new()),
+            conns: Mutex::new(HashMap::new()),
+            opens: Mutex::new(HashMap::new()),
         }
     }
 
     fn up(&self) -> bool {
         self.tx.lock().is_ok_and(|t| t.is_some())
+    }
+
+    /// TCP 連線現在是不是經 agent 走。/ Whether TCP connections go through the agent right now.
+    fn carries_tcp(&self) -> bool {
+        self.tcp.load(Ordering::Relaxed) && self.up() && std::env::var("TELEPY_VPN_TCP").as_deref() != Ok("ssh")
     }
 
     async fn send(&self, f: Frame) -> bool {
@@ -1341,61 +1527,76 @@ impl Agent {
     }
 
     async fn resolve(&self, name: &str) -> Option<Vec<Ipv4Addr>> {
+        if let Some(ips) = self.resolved.locked().get(name).filter(|(_, at)| at.elapsed() < RESOLVED_FOR).map(|(ips, _)| ips.clone()) {
+            return Some(ips);
+        }
         let id = self.id();
         let (tx, rx) = oneshot::channel();
-        self.resolves.lock().ok()?.insert(id, tx);
-        if !self.send(Frame::Resolve { id, name: name.to_string() }).await {
-            return None;
+        self.resolves.locked().insert(id, tx);
+        let answer = match self.send(Frame::Resolve { id, name: name.to_string() }).await {
+            true => tokio::time::timeout(Duration::from_secs(10), rx).await.ok().and_then(std::result::Result::ok),
+            false => None,
+        };
+        // 沒等到（逾時、送不出去）也要把這一筆拿掉，不然只會越積越多。/ Taken off the list also when nothing came (a timeout, nothing sent), or the list only grows.
+        self.resolves.locked().remove(&id);
+        if let Some(ips) = &answer {
+            let mut resolved = self.resolved.locked();
+            resolved.retain(|_, (_, at)| at.elapsed() < RESOLVED_FOR);
+            resolved.insert(name.to_string(), (ips.clone(), Instant::now()));
         }
-        tokio::time::timeout(Duration::from_secs(10), rx).await.ok()?.ok()
+        answer
     }
 
     async fn ping(&self, to: Ipv4Addr, seq: u16, data: Vec<u8>) -> Option<u8> {
         let id = self.id();
         let (tx, rx) = oneshot::channel();
-        self.pings.lock().ok()?.insert(id, tx);
-        if !self.send(Frame::Ping { id, to, seq, data }).await {
-            return None;
-        }
-        tokio::time::timeout(agent::PING_WAIT.saturating_add(Duration::from_secs(2)), rx).await.ok()?.ok()
+        self.pings.locked().insert(id, tx);
+        let answer = match self.send(Frame::Ping { id, to, seq, data }).await {
+            true => tokio::time::timeout(agent::PING_WAIT.saturating_add(Duration::from_secs(2)), rx).await.ok().and_then(std::result::Result::ok),
+            false => None,
+        };
+        self.pings.locked().remove(&id);
+        answer
     }
 
-    /// 這個 (程式那頭, 目的地) 的 UDP 流編號。/ The UDP flow id of this (program end, destination).
+    /// 這個 (程式那頭, 目的地) 的 UDP 流編號。查與發在同一把鎖裡：兩個封包同時到也只會有一個流（不然裝置上是兩個
+    /// socket、兩個來源 port）。/ The UDP flow id of this (program end, destination). Looked up and handed out under
+    /// one lock: two datagrams arriving together still get one flow (else two sockets, two source ports on the device).
     fn flow(&self, key: Key) -> u32 {
-        if let Some(id) = self.flows.lock().ok().and_then(|f| f.get(&key).copied()) {
-            return id;
+        let mut flows = self.flows.locked();
+        if let Some(id) = flows.get(&key) {
+            return *id;
         }
         let id = self.id();
-        if let (Ok(mut f), Ok(mut b)) = (self.flows.lock(), self.by_id.lock()) {
-            f.insert(key, id);
-            b.insert(id, key);
-        }
+        flows.insert(key, id);
+        self.by_id.locked().insert(id, key);
         id
     }
 
+    /// 裝置說這個流結束了。只在那組位址現在還是這個流時才忘掉它：晚到的結束不能抹掉後來的新流。
+    /// The device says this flow ended. Its addresses are forgotten only while they still belong to this flow: a late end must not wipe a newer one.
     fn forget_flow(&self, id: u32) {
-        if let (Ok(mut f), Ok(mut b)) = (self.flows.lock(), self.by_id.lock()) {
-            if let Some(key) = b.remove(&id) {
-                f.remove(&key);
+        let mut flows = self.flows.locked();
+        if let Some(key) = self.by_id.locked().remove(&id) {
+            if flows.get(&key) == Some(&id) {
+                flows.remove(&key);
             }
         }
     }
 
-    /// 連線斷了：等著的 ping / 查詢都失敗，流都忘掉。/ The link dropped: waiting pings / lookups fail, flows are forgotten.
+    /// 連線斷了：等著的 ping / 查詢 / 開連線都失敗，流都忘掉，經它走的 TCP 連線都斷（它們的工作讀到「線不在了」）。
+    /// The link dropped: waiting pings / lookups / opens fail, flows are forgotten, and the TCP connections it carried end (their tasks read "the line is gone").
     fn reset(&self) {
         if let Ok(mut t) = self.tx.lock() {
             *t = None;
         }
-        if let Ok(mut m) = self.pings.lock() {
-            m.clear();
-        }
-        if let Ok(mut m) = self.resolves.lock() {
-            m.clear();
-        }
-        if let (Ok(mut f), Ok(mut b)) = (self.flows.lock(), self.by_id.lock()) {
-            f.clear();
-            b.clear();
-        }
+        self.tcp.store(false, Ordering::Relaxed);
+        self.pings.locked().clear();
+        self.resolves.locked().clear();
+        self.opens.locked().clear();
+        self.conns.locked().clear();
+        self.flows.locked().clear();
+        self.by_id.locked().clear();
     }
 }
 
@@ -1456,13 +1657,13 @@ async fn agent_session(ctx: &Arc<Ctx>, addr: SocketAddr, token: &[u8]) -> AgentE
             };
             buf.drain(..used);
             match f {
-                Frame::Hello { version, ping } => {
+                Frame::Hello { version, ping, tcp } => {
                     ctx.agent.can_ping.store(ping, Ordering::Relaxed);
+                    ctx.agent.tcp.store(tcp, Ordering::Relaxed);
                     if let Ok(mut t) = ctx.agent.tx.lock() {
                         *t = Some(tx.clone());
                     }
-                    let what = if ping { "ping, UDP and names" } else { "UDP and names (this account may not ping there)" };
-                    ctx.note("agent up".into(), format!("The device's carrier ({version}) is helping: {what} go through too."));
+                    ctx.note("agent up".into(), vpn::agent_up_note(&version, ping, tcp && ctx.agent.carries_tcp()));
                 }
                 Frame::UdpIn { flow, data, .. } => {
                     let key = ctx.agent.by_id.lock().ok().and_then(|b| b.get(&flow).copied());
@@ -1471,7 +1672,25 @@ async fn agent_session(ctx: &Arc<Ctx>, addr: SocketAddr, token: &[u8]) -> AgentE
                         let _ = ctx.to_dev.send(vpn::udp_packet(dst, app, &data));
                     }
                 }
-                Frame::Close { flow } => ctx.agent.forget_flow(flow),
+                Frame::Close { flow } => {
+                    // 先放開鎖再做事。/ Let the lock go before acting.
+                    let conn = ctx.agent.conns.locked().remove(&flow);
+                    match conn {
+                        Some(conn) => {
+                            let _ = conn.send(FromPeer::Close);
+                        }
+                        None => ctx.agent.forget_flow(flow),
+                    }
+                }
+                Frame::TcpOpened { flow, status } => {
+                    let waiting = ctx.agent.opens.locked().remove(&flow);
+                    if let Some(tx) = waiting {
+                        let _ = tx.send(status);
+                    }
+                }
+                Frame::TcpData { flow, data } => to_conn(&ctx.agent, flow, FromPeer::Data(data)),
+                Frame::TcpEof { flow } => to_conn(&ctx.agent, flow, FromPeer::Eof),
+                Frame::TcpWindow { flow, credit } => to_conn(&ctx.agent, flow, FromPeer::Window(credit)),
                 Frame::Pong { id, status } => {
                     if let Some(tx) = ctx.agent.pings.lock().ok().and_then(|mut m| m.remove(&id)) {
                         let _ = tx.send(status);
@@ -1482,12 +1701,19 @@ async fn agent_session(ctx: &Arc<Ctx>, addr: SocketAddr, token: &[u8]) -> AgentE
                         let _ = tx.send(ips);
                     }
                 }
-                Frame::UdpOut { .. } | Frame::Ping { .. } | Frame::Resolve { .. } => {}
+                Frame::UdpOut { .. } | Frame::Ping { .. } | Frame::Resolve { .. } | Frame::TcpOpen { .. } => {}
             }
         }
     }
     writer.abort();
     AgentEnd::Dropped
+}
+
+/// agent 送來的東西交給那條 TCP 連線（已經不在的就算了）。/ What the agent sent goes to that TCP connection (nothing when it is gone).
+fn to_conn(agent: &Agent, flow: u32, what: FromPeer) {
+    if let Some(conn) = agent.conns.locked().get(&flow) {
+        let _ = conn.send(what);
+    }
 }
 
 /// ping：有 carrier 且能 ping 就請裝置 ping，通了回 echo reply；不然回 ICMP 禁止。

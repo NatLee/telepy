@@ -1,6 +1,7 @@
 //! `telepy-carrier vpn-agent`：`telepy vpn --carrier` 時在裝置上、經 SSH 的 stdin / stdout 幫忙做 SSH 的 TCP 轉送
 //! 做不到的事——送 UDP、ping、用裝置自己的方式查名稱。只活在那一條 SSH 連線裡：不寫檔、不需要 root、stdin 一關就結束。
-//! 能做的只是登入的帳號本來就能做的事（跟 `ssh -D` 一樣）。
+//! 能做的只是登入的帳號本來就能做的事（跟 `ssh -D` 一樣）。TCP 連線也可以經它走（[`crate::flow`]）：所有連線都是同一條
+//! SSH 連線裡的 frame，不佔 ssh 的轉送名額，什麼時候放掉也由 `telepy vpn` 決定。
 //!
 //! 協定（兩端都是這個模組）：agent 先寫一行 `TELEPY-AGENT 1\n`，之後是一筆筆 frame：`[u32 長度][u8 種類][內容]`，
 //! 長度 = 種類 + 內容的位元組數，大端序。
@@ -8,19 +9,24 @@
 //! `telepy-carrier vpn-agent`: on the device, over the SSH session's stdin / stdout, it does for `telepy vpn --carrier`
 //! what SSH's TCP forwarding can't — send UDP, ping, look names up the device's own way. It lives only inside that SSH
 //! session: no files, no root, it ends when stdin closes. It can only do what the logged-in account could anyway (like
-//! `ssh -D`).
+//! `ssh -D`). TCP connections can go through it too ([`crate::flow`]): every one is frames inside the same SSH session,
+//! takes none of ssh's forwarding slots, and is let go when `telepy vpn` says so.
 //!
 //! Protocol (both ends use this module): the agent first writes the line `TELEPY-AGENT 1\n`, then frames:
 //! `[u32 length][u8 kind][body]`, length = kind + body bytes, big-endian.
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::net::UdpSocket;
-use tokio::sync::mpsc;
+use tokio::net::{TcpStream, UdpSocket};
+use tokio::sync::{mpsc, Notify, Semaphore};
+
+use crate::flow::{self, FromPeer};
+use crate::Locked;
 
 /// agent 開頭寫的那一行。/ The line the agent starts with.
 pub const HELLO_LINE: &str = "TELEPY-AGENT 1";
@@ -28,8 +34,55 @@ pub const HELLO_LINE: &str = "TELEPY-AGENT 1";
 pub const NONE_LINE: &str = "TELEPY-AGENT-NONE";
 /// 一筆 frame 最多多大（UDP 封包最大 64 KiB）。/ The largest frame (a UDP datagram is at most 64 KiB).
 pub const MAX_FRAME: usize = 70_000;
-/// UDP 流多久沒動靜就關。/ A UDP flow quiet this long is closed.
+/// UDP 流：程式那頭多久沒再送出封包就關（NAT 的做法：只有往外送的封包才延長對應，RFC 4787）。
+/// A UDP flow closes once the program's side has sent nothing for this long (what a NAT does: only outbound packets
+/// keep a mapping alive, RFC 4787).
 pub const UDP_IDLE: Duration = Duration::from_secs(120);
+/// 問 DNS 的流（目的地 port 53）：一問一答就結束了，不必佔兩分鐘。/ A flow to a DNS server (port 53): one question, one answer, no need to keep it two minutes.
+pub const UDP_IDLE_DNS: Duration = Duration::from_secs(10);
+/// 裝置連一個 TCP 目的地最多等多久。/ How long the device may take to connect to a TCP destination.
+pub const TCP_CONNECT_WAIT: Duration = Duration::from_secs(20);
+/// 同時查幾個名稱（每個佔一條會卡住的執行緒）。/ How many names are looked up at once (each takes a blocking thread).
+pub const LOOKUPS_AT_ONCE: usize = 8;
+
+/// `TcpOpened` 的結果。/ What `TcpOpened` says.
+pub const TCP_OK: u8 = 0;
+pub const TCP_REFUSED: u8 = 1;
+pub const TCP_UNREACHABLE: u8 = 2;
+pub const TCP_TIMED_OUT: u8 = 3;
+/// 裝置上這個 agent 開不出更多 socket 了。/ The agent on the device can't open another socket.
+pub const TCP_FULL: u8 = 4;
+pub const TCP_FAILED: u8 = 5;
+
+/// 一個流多久沒往外送就關。/ How long a flow may send nothing before it closes.
+pub fn udp_idle(to_port: u16) -> Duration {
+    if to_port == 53 {
+        UDP_IDLE_DNS
+    } else {
+        UDP_IDLE
+    }
+}
+
+/// 連不上的原因 → `TcpOpened` 的結果。/ Why a connection failed, as a `TcpOpened` result.
+pub fn tcp_status(e: &std::io::Error) -> u8 {
+    use std::io::ErrorKind;
+    if crate::out_of_files(e) {
+        return TCP_FULL;
+    }
+    match e.kind() {
+        ErrorKind::ConnectionRefused => TCP_REFUSED,
+        ErrorKind::HostUnreachable | ErrorKind::NetworkUnreachable => TCP_UNREACHABLE,
+        ErrorKind::TimedOut => TCP_TIMED_OUT,
+        _ => TCP_FAILED,
+    }
+}
+
+/// 這個 agent 同時最多開幾個 socket（UDP 流加 TCP 連線）：這個程序能開的檔案數（調高之後）留 64 個給自己，
+/// 最多 4096。/ How many sockets (UDP flows plus TCP connections) the agent holds at once: the files this process may
+/// open (after raising the limit) less 64 for itself, 4096 at most.
+pub fn max_sockets(open_files: Option<u64>) -> usize {
+    open_files.map_or(4096, |n| usize::try_from(n.saturating_sub(64)).unwrap_or(usize::MAX)).clamp(32, 4096)
+}
 /// 等 ping 回覆多久。/ How long a ping waits for its reply.
 pub const PING_WAIT: Duration = Duration::from_secs(3);
 
@@ -42,8 +95,8 @@ pub const PONG_FAILED: u8 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Frame {
-    /// agent → telepy：版本、能不能 ping。/ agent → telepy: version, whether it may ping.
-    Hello { version: String, ping: bool },
+    /// agent → telepy：版本、能不能 ping、會不會帶 TCP 連線。/ agent → telepy: version, whether it may ping, whether it carries TCP connections.
+    Hello { version: String, ping: bool, tcp: bool },
     /// telepy → agent：從這個流送一個 UDP 封包。/ telepy → agent: send a UDP datagram on this flow.
     UdpOut { flow: u32, to: SocketAddrV4, data: Vec<u8> },
     /// agent → telepy：這個流收到一個 UDP 封包。/ agent → telepy: this flow received a datagram.
@@ -54,6 +107,17 @@ pub enum Frame {
     Pong { id: u32, status: u8 },
     Resolve { id: u32, name: String },
     Resolved { id: u32, ips: Vec<Ipv4Addr> },
+    /// telepy → agent：從裝置開一條 TCP 連線。只送給 `Hello` 說會帶的 agent（舊的不認得）。
+    /// telepy → agent: open a TCP connection from the device. Only sent to an agent whose `Hello` said it carries them (an older one does not know it).
+    TcpOpen { flow: u32, to: SocketAddrV4 },
+    /// agent → telepy：開好了沒有（`TCP_*`）。/ agent → telepy: whether it opened (`TCP_*`).
+    TcpOpened { flow: u32, status: u8 },
+    /// 這條連線的資料（[`crate::flow`]）。/ Data of this connection ([`crate::flow`]).
+    TcpData { flow: u32, data: Vec<u8> },
+    /// 這一頭講完了。/ This end has finished.
+    TcpEof { flow: u32 },
+    /// 對方可以再送這麼多位元組。/ The other end may send this many more bytes.
+    TcpWindow { flow: u32, credit: u32 },
 }
 
 const K_HELLO: u8 = 1;
@@ -64,6 +128,11 @@ const K_PING: u8 = 5;
 const K_PONG: u8 = 6;
 const K_RESOLVE: u8 = 7;
 const K_RESOLVED: u8 = 8;
+const K_TCP_OPEN: u8 = 9;
+const K_TCP_OPENED: u8 = 10;
+const K_TCP_DATA: u8 = 11;
+const K_TCP_EOF: u8 = 12;
+const K_TCP_WINDOW: u8 = 13;
 
 fn put_addr(out: &mut Vec<u8>, a: &SocketAddrV4) {
     out.extend_from_slice(&a.ip().octets());
@@ -73,9 +142,13 @@ fn put_addr(out: &mut Vec<u8>, a: &SocketAddrV4) {
 pub fn encode(f: &Frame) -> Vec<u8> {
     let mut b = Vec::new();
     match f {
-        Frame::Hello { version, ping } => {
+        Frame::Hello { version, ping, tcp } => {
             b.push(K_HELLO);
-            b.push(u8::from(*ping));
+            // 一個位元組的旗標：bit 0 = ping、bit 1 = TCP。舊的 telepy 只看「是不是 0」：不能 ping 卻會帶 TCP 的 agent
+            // 在它眼中是「能 ping」，它送來的 ping 會得到 `PONG_NOT_ALLOWED`，照樣說得清楚。
+            // One byte of flags: bit 0 = ping, bit 1 = TCP. An older telepy only asks "is it 0": an agent that may not
+            // ping but carries TCP looks like one that may, and its pings get `PONG_NOT_ALLOWED`, which it explains anyway.
+            b.push(u8::from(*ping) | (u8::from(*tcp) << 1));
             b.extend_from_slice(version.as_bytes());
         }
         Frame::UdpOut { flow, to, data } => {
@@ -118,6 +191,30 @@ pub fn encode(f: &Frame) -> Vec<u8> {
                 b.extend_from_slice(&ip.octets());
             }
         }
+        Frame::TcpOpen { flow, to } => {
+            b.push(K_TCP_OPEN);
+            b.extend_from_slice(&flow.to_be_bytes());
+            put_addr(&mut b, to);
+        }
+        Frame::TcpOpened { flow, status } => {
+            b.push(K_TCP_OPENED);
+            b.extend_from_slice(&flow.to_be_bytes());
+            b.push(*status);
+        }
+        Frame::TcpData { flow, data } => {
+            b.push(K_TCP_DATA);
+            b.extend_from_slice(&flow.to_be_bytes());
+            b.extend_from_slice(data);
+        }
+        Frame::TcpEof { flow } => {
+            b.push(K_TCP_EOF);
+            b.extend_from_slice(&flow.to_be_bytes());
+        }
+        Frame::TcpWindow { flow, credit } => {
+            b.push(K_TCP_WINDOW);
+            b.extend_from_slice(&flow.to_be_bytes());
+            b.extend_from_slice(&credit.to_be_bytes());
+        }
     }
     let mut out = (b.len() as u32).to_be_bytes().to_vec();
     out.extend_from_slice(&b);
@@ -148,7 +245,10 @@ pub fn decode(buf: &[u8]) -> Result<Option<(Frame, usize)>, String> {
     let Some(&kind) = b.first() else { return Ok(None) };
     let bad = || format!("short frame of kind {kind}");
     let f = match kind {
-        K_HELLO => Frame::Hello { ping: *b.get(1).ok_or_else(bad)? != 0, version: String::from_utf8_lossy(b.get(2..).unwrap_or_default()).into_owned() },
+        K_HELLO => {
+            let flags = *b.get(1).ok_or_else(bad)?;
+            Frame::Hello { ping: flags & 1 != 0, tcp: flags & 2 != 0, version: String::from_utf8_lossy(b.get(2..).unwrap_or_default()).into_owned() }
+        }
         K_UDP_OUT | K_UDP_IN => {
             let flow = u32_at(b, 1).ok_or_else(bad)?;
             let a = addr_at(b, 5).ok_or_else(bad)?;
@@ -172,6 +272,11 @@ pub fn decode(buf: &[u8]) -> Result<Option<(Frame, usize)>, String> {
             let ips = b.get(5..).ok_or_else(bad)?.as_chunks::<4>().0.iter().map(|c| Ipv4Addr::from(*c)).collect();
             Frame::Resolved { id, ips }
         }
+        K_TCP_OPEN => Frame::TcpOpen { flow: u32_at(b, 1).ok_or_else(bad)?, to: addr_at(b, 5).ok_or_else(bad)? },
+        K_TCP_OPENED => Frame::TcpOpened { flow: u32_at(b, 1).ok_or_else(bad)?, status: *b.get(5).ok_or_else(bad)? },
+        K_TCP_DATA => Frame::TcpData { flow: u32_at(b, 1).ok_or_else(bad)?, data: b.get(5..).unwrap_or_default().to_vec() },
+        K_TCP_EOF => Frame::TcpEof { flow: u32_at(b, 1).ok_or_else(bad)? },
+        K_TCP_WINDOW => Frame::TcpWindow { flow: u32_at(b, 1).ok_or_else(bad)?, credit: u32_at(b, 5).ok_or_else(bad)? },
         k => return Err(format!("unknown frame kind {k}")),
     };
     Ok(Some((f, 4 + len)))
@@ -273,8 +378,84 @@ fn libc_eperm() -> i32 {
     -1
 }
 
+/// 一個 UDP 流：它的 socket、程式那頭最後一次往外送的時刻（`Device.started` 之後的毫秒數）、叫它結束的訊號。
+/// A UDP flow: its socket, when the program's side last sent on it (milliseconds since `Device.started`), and the signal that ends it.
+struct UdpFlow {
+    sock: Arc<UdpSocket>,
+    last_out: Arc<AtomicU64>,
+    stop: Arc<Notify>,
+}
+
+/// agent 手上的東西。/ What the agent holds.
+struct Device {
+    tx: mpsc::Sender<Frame>,
+    started: Instant,
+    udp: Mutex<HashMap<u32, UdpFlow>>,
+    tcp: Mutex<HashMap<u32, mpsc::UnboundedSender<FromPeer>>>,
+    limits: Limits,
+    lookups: Arc<Semaphore>,
+}
+
+/// agent 的上限（測試會給小一點的）。/ The agent's limits (tests give smaller ones).
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// 同時最多幾個 socket（[`max_sockets`]）。/ The most sockets at once ([`max_sockets`]).
+    pub max_sockets: usize,
+    /// 一般的 UDP 流、問 DNS 的流各多久沒往外送就關（[`udp_idle`]）。/ How long an ordinary UDP flow and one to a DNS server may send nothing ([`udp_idle`]).
+    pub udp_idle: Duration,
+    pub udp_idle_dns: Duration,
+}
+
+impl Limits {
+    /// 這個程序實際用的：把能開的檔案數調到系統允許的上限，再照它定。/ What this process really uses: the open-file limit raised to what the system allows, and the rest set from it.
+    pub fn of_this_process() -> Limits {
+        Limits { max_sockets: max_sockets(crate::raise_open_files()), udp_idle: UDP_IDLE, udp_idle_dns: UDP_IDLE_DNS }
+    }
+
+    fn idle(&self, to_port: u16) -> Duration {
+        if udp_idle(to_port) == UDP_IDLE_DNS {
+            self.udp_idle_dns
+        } else {
+            self.udp_idle
+        }
+    }
+}
+
+impl Device {
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    fn held(&self) -> usize {
+        self.udp.locked().len().saturating_add(self.tcp.locked().len())
+    }
+
+    /// 滿了的時候讓出一個位子：關掉最久沒往外送的那個 UDP 流（TCP 連線不動）。回 true = 有位子了。
+    /// Make room when full: close the UDP flow that has sent nothing the longest (TCP connections are never touched). True = there is room.
+    fn make_room(&self) -> bool {
+        if self.held() < self.limits.max_sockets {
+            return true;
+        }
+        let mut udp = self.udp.locked();
+        let Some(oldest) = udp.iter().min_by_key(|(_, f)| f.last_out.load(Ordering::Relaxed)).map(|(id, _)| *id) else { return false };
+        if let Some(gone) = udp.remove(&oldest) {
+            gone.stop.notify_one();
+        }
+        true
+    }
+}
+
 /// 在 stdin / stdout 上跑 agent，直到 stdin 關掉。/ Run the agent over stdin / stdout until stdin closes.
-pub async fn serve<R, W>(input: R, mut output: W, version: &str) -> std::io::Result<()>
+pub async fn serve<R, W>(input: R, output: W, version: &str) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    serve_with(input, output, version, Limits::of_this_process()).await
+}
+
+/// 同上，上限由呼叫的人給。/ The same, with the limits given by the caller.
+pub async fn serve_with<R, W>(input: R, mut output: W, version: &str, limits: Limits) -> std::io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
@@ -282,16 +463,20 @@ where
     let (tx, mut rx) = mpsc::channel::<Frame>(256);
     output.write_all(format!("{HELLO_LINE}\n").as_bytes()).await?;
     let can_ping = icmp_socket().is_ok();
-    output.write_all(&encode(&Frame::Hello { version: version.to_string(), ping: can_ping })).await?;
+    output.write_all(&encode(&Frame::Hello { version: version.to_string(), ping: can_ping, tcp: true })).await?;
     output.flush().await?;
     let writer = tokio::spawn(async move {
         while let Some(f) = rx.recv().await {
-            if output.write_all(&encode(&f)).await.is_err() || output.flush().await.is_err() {
+            if output.write_all(&encode(&f)).await.is_err() {
+                break;
+            }
+            // 後面還有排著的就先不 flush：大量資料時少很多次系統呼叫。/ No flush while more is queued: far fewer system calls under load.
+            if rx.is_empty() && output.flush().await.is_err() {
                 break;
             }
         }
     });
-    let flows: Arc<Mutex<HashMap<u32, Arc<UdpSocket>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let device = Arc::new(Device { tx, started: Instant::now(), udp: Mutex::new(HashMap::new()), tcp: Mutex::new(HashMap::new()), limits, lookups: Arc::new(Semaphore::new(LOOKUPS_AT_ONCE)) });
     let mut input = BufReader::new(input);
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = vec![0u8; 65536];
@@ -301,69 +486,147 @@ where
             break;
         }
         buf.extend_from_slice(chunk.get(..n).unwrap_or_default());
+        let mut used_all: usize = 0;
         loop {
-            match decode(&buf) {
+            match decode(buf.get(used_all..).unwrap_or_default()) {
                 Ok(Some((f, used))) => {
-                    buf.drain(..used);
-                    handle(f, &tx, &flows).await;
+                    used_all = used_all.saturating_add(used);
+                    handle(f, &device).await;
                 }
                 Ok(None) => break,
                 Err(e) => return Err(std::io::Error::other(e)),
             }
         }
+        buf.drain(..used_all.min(buf.len()));
     }
     writer.abort();
     Ok(())
 }
 
-async fn handle(f: Frame, tx: &mpsc::Sender<Frame>, flows: &Arc<Mutex<HashMap<u32, Arc<UdpSocket>>>>) {
+/// 一個新的 UDP 流：開 socket、收它的回覆，程式那頭 [`udp_idle`] 沒再送就關。
+/// A new UDP flow: open its socket and receive its replies; it closes once the program's side has sent nothing for [`udp_idle`].
+async fn open_udp(device: &Arc<Device>, flow: u32, to: SocketAddrV4) -> Option<Arc<UdpSocket>> {
+    if !device.make_room() {
+        return None;
+    }
+    let sock = Arc::new(UdpSocket::bind("0.0.0.0:0").await.ok()?);
+    let (last_out, stop) = (Arc::new(AtomicU64::new(device.now_ms())), Arc::new(Notify::new()));
+    device.udp.locked().insert(flow, UdpFlow { sock: sock.clone(), last_out: last_out.clone(), stop: stop.clone() });
+    let (device, mine) = (device.clone(), sock.clone());
+    tokio::spawn(async move {
+        let idle = u64::try_from(device.limits.idle(to.port()).as_millis()).unwrap_or(u64::MAX);
+        let mut b = vec![0u8; 65536];
+        loop {
+            let left = last_out.load(Ordering::Relaxed).saturating_add(idle).saturating_sub(device.now_ms());
+            if left == 0 {
+                break;
+            }
+            tokio::select! {
+                _ = stop.notified() => break,
+                got = tokio::time::timeout(Duration::from_millis(left), mine.recv_from(&mut b)) => match got {
+                    Ok(Ok((n, SocketAddr::V4(from)))) => {
+                        if device.tx.send(Frame::UdpIn { flow, from, data: b.get(..n).unwrap_or_default().to_vec() }).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Ok(_)) => {}
+                    Ok(Err(_)) => break,
+                    // 到期了再看一次：這期間程式那頭可能又送過。/ Time is up: look again, the program's side may have sent meanwhile.
+                    Err(_) => {}
+                },
+            }
+        }
+        // 只拿掉自己：同一個編號可能已經換成新的流了。/ Remove only itself: the same id may already belong to a new flow.
+        {
+            let mut udp = device.udp.locked();
+            if udp.get(&flow).is_some_and(|f| Arc::ptr_eq(&f.sock, &mine)) {
+                udp.remove(&flow);
+            }
+        }
+        let _ = device.tx.send(Frame::Close { flow }).await;
+    });
+    Some(sock)
+}
+
+/// 從裝置開一條 TCP 連線，開好就在它與 frame 之間搬到結束為止（[`flow::run`]）。
+/// Open a TCP connection from the device; once open it is carried between its socket and the frames until it ends ([`flow::run`]).
+fn open_tcp(device: &Arc<Device>, flow: u32, to: SocketAddrV4) {
+    let (from_peer, rx) = mpsc::unbounded_channel();
+    device.tcp.locked().insert(flow, from_peer);
+    let device = device.clone();
+    tokio::spawn(async move {
+        let status = match tokio::time::timeout(TCP_CONNECT_WAIT, TcpStream::connect(to)).await {
+            Ok(Ok(sock)) => {
+                let _ = sock.set_nodelay(true);
+                if device.tx.send(Frame::TcpOpened { flow, status: TCP_OK }).await.is_ok() {
+                    flow::run(sock, flow, rx, device.tx.clone(), std::future::pending()).await;
+                }
+                None
+            }
+            Ok(Err(e)) => Some(tcp_status(&e)),
+            Err(_) => Some(TCP_TIMED_OUT),
+        };
+        device.tcp.locked().remove(&flow);
+        if let Some(status) = status {
+            let _ = device.tx.send(Frame::TcpOpened { flow, status }).await;
+        }
+    });
+}
+
+async fn handle(f: Frame, device: &Arc<Device>) {
     match f {
         Frame::UdpOut { flow, to, data } => {
-            let existing = flows.lock().ok().and_then(|m| m.get(&flow).cloned());
+            let existing = device.udp.locked().get(&flow).map(|f| {
+                f.last_out.store(device.now_ms(), Ordering::Relaxed);
+                f.sock.clone()
+            });
             let sock = match existing {
                 Some(s) => s,
-                None => {
-                    let Ok(s) = UdpSocket::bind("0.0.0.0:0").await else {
-                        let _ = tx.send(Frame::Close { flow }).await;
+                None => match open_udp(device, flow, to).await {
+                    Some(s) => s,
+                    None => {
+                        let _ = device.tx.send(Frame::Close { flow }).await;
                         return;
-                    };
-                    let s = Arc::new(s);
-                    if let Ok(mut m) = flows.lock() {
-                        m.insert(flow, s.clone());
                     }
-                    let (s2, tx2, flows2) = (s.clone(), tx.clone(), flows.clone());
-                    tokio::spawn(async move {
-                        let mut b = vec![0u8; 65536];
-                        while let Ok(Ok((n, SocketAddr::V4(from)))) = tokio::time::timeout(UDP_IDLE, s2.recv_from(&mut b)).await {
-                            if tx2.send(Frame::UdpIn { flow, from, data: b.get(..n).unwrap_or_default().to_vec() }).await.is_err() {
-                                break;
-                            }
-                        }
-                        if let Ok(mut m) = flows2.lock() {
-                            m.remove(&flow);
-                        }
-                        let _ = tx2.send(Frame::Close { flow }).await;
-                    });
-                    s
-                }
+                },
             };
             let _ = sock.send_to(&data, to).await;
         }
         Frame::Close { flow } => {
-            if let Ok(mut m) = flows.lock() {
-                m.remove(&flow);
+            // 先放開鎖再做事。/ Let the locks go before acting.
+            let tcp = device.tcp.locked().remove(&flow);
+            if let Some(conn) = tcp {
+                let _ = conn.send(FromPeer::Close);
+                return;
+            }
+            let udp = device.udp.locked().remove(&flow);
+            if let Some(gone) = udp {
+                gone.stop.notify_one();
             }
         }
+        Frame::TcpOpen { flow, to } => {
+            if device.make_room() {
+                open_tcp(device, flow, to);
+            } else {
+                let _ = device.tx.send(Frame::TcpOpened { flow, status: TCP_FULL }).await;
+            }
+        }
+        Frame::TcpData { flow, data } => to_conn(device, flow, FromPeer::Data(data)),
+        Frame::TcpEof { flow } => to_conn(device, flow, FromPeer::Eof),
+        Frame::TcpWindow { flow, credit } => to_conn(device, flow, FromPeer::Window(credit)),
         Frame::Ping { id, to, seq, data } => {
-            let tx = tx.clone();
+            let tx = device.tx.clone();
             tokio::spawn(async move {
                 let status = ping_once(to, seq, &data).await;
                 let _ = tx.send(Frame::Pong { id, status }).await;
             });
         }
         Frame::Resolve { id, name } => {
-            let tx = tx.clone();
+            let (tx, lookups) = (device.tx.clone(), device.lookups.clone());
             tokio::spawn(async move {
+                // 同時只查幾個：每個查詢佔一條會卡住的執行緒，裝置的 DNS 慢的時候不能讓它們堆上去。
+                // Only a few at once: each lookup takes a blocking thread, and with a slow DNS server on the device they must not pile up.
+                let _permit = lookups.acquire_owned().await;
                 let ips = if plausible_name(&name) {
                     tokio::task::spawn_blocking(move || {
                         use std::net::ToSocketAddrs;
@@ -380,7 +643,14 @@ async fn handle(f: Frame, tx: &mpsc::Sender<Frame>, flows: &Arc<Mutex<HashMap<u3
             });
         }
         // 這些只會從 agent 送出。/ Only the agent sends these.
-        Frame::Hello { .. } | Frame::UdpIn { .. } | Frame::Pong { .. } | Frame::Resolved { .. } => {}
+        Frame::Hello { .. } | Frame::UdpIn { .. } | Frame::Pong { .. } | Frame::Resolved { .. } | Frame::TcpOpened { .. } => {}
+    }
+}
+
+/// 交給那條 TCP 連線（已經不在的就算了）。/ Hand it to that TCP connection (nothing when it is gone).
+fn to_conn(device: &Device, flow: u32, what: FromPeer) {
+    if let Some(conn) = device.tcp.locked().get(&flow) {
+        let _ = conn.send(what);
     }
 }
 
@@ -419,7 +689,13 @@ mod tests {
     #[test]
     fn every_frame_round_trips_and_partial_input_waits() {
         let frames = vec![
-            Frame::Hello { version: "2.18.0".into(), ping: true },
+            Frame::Hello { version: "2.18.0".into(), ping: true, tcp: false },
+            Frame::Hello { version: "2.38.0".into(), ping: false, tcp: true },
+            Frame::TcpOpen { flow: 11, to: "10.77.0.10:443".parse().unwrap() },
+            Frame::TcpOpened { flow: 11, status: TCP_REFUSED },
+            Frame::TcpData { flow: 11, data: vec![9; 300] },
+            Frame::TcpEof { flow: 11 },
+            Frame::TcpWindow { flow: 11, credit: 262_144 },
             Frame::UdpOut { flow: 7, to: "10.77.0.10:123".parse().unwrap(), data: vec![1, 2, 3] },
             Frame::UdpIn { flow: 7, from: "10.77.0.10:123".parse().unwrap(), data: vec![] },
             Frame::Close { flow: 9 },
@@ -444,6 +720,43 @@ mod tests {
         assert!(decode(&[0, 0, 0, 0]).is_err());
         assert!(decode(&[0, 0, 0, 1, 99]).is_err(), "unknown kind");
         assert!(decode(&[0, 0, 0, 2, K_PONG, 1]).is_err(), "too short for its kind");
+    }
+
+    #[test]
+    fn an_older_telepy_still_reads_a_newer_agents_hello() {
+        // 舊的 telepy 只看第二個位元組「是不是 0」，後面整段當版本。/ An older telepy only asks whether the second byte is 0 and takes the rest as the version.
+        let old_reads = |f: &Frame| {
+            let wire = encode(f);
+            let body = &wire[4..];
+            (body[0], body[1] != 0, String::from_utf8_lossy(&body[2..]).into_owned())
+        };
+        assert_eq!(old_reads(&Frame::Hello { version: "2.38.0".into(), ping: true, tcp: true }), (K_HELLO, true, "2.38.0".into()));
+        // 不能 ping 卻會帶 TCP：舊的以為能 ping，它的 ping 會得到「不准」，照樣說得清楚。
+        // May not ping but carries TCP: the older one believes it may, and its pings get "not allowed", which it explains.
+        assert_eq!(old_reads(&Frame::Hello { version: "2.38.0".into(), ping: false, tcp: true }).1, true);
+        assert_eq!(old_reads(&Frame::Hello { version: "2.38.0".into(), ping: false, tcp: false }).1, false);
+        // 新的 telepy 讀舊 agent 的（0 或 1）：不帶 TCP。/ A newer telepy reading an older agent's (0 or 1): no TCP.
+        for (byte, ping) in [(0u8, false), (1u8, true)] {
+            let wire = [&[0u8, 0, 0, 7, K_HELLO, byte][..], b"2.18."].concat();
+            assert_eq!(decode(&wire).unwrap().unwrap().0, Frame::Hello { version: "2.18.".into(), ping, tcp: false });
+        }
+    }
+
+    #[test]
+    fn limits_and_reasons() {
+        assert_eq!(udp_idle(53), UDP_IDLE_DNS);
+        assert_eq!(udp_idle(123), UDP_IDLE);
+        assert_eq!(max_sockets(Some(1024)), 960);
+        assert_eq!(max_sockets(Some(65536)), 4096);
+        assert_eq!(max_sockets(Some(40)), 32, "never so low that nothing works");
+        assert_eq!(max_sockets(None), 4096);
+        let err = |kind| std::io::Error::from(kind);
+        assert_eq!(tcp_status(&err(std::io::ErrorKind::ConnectionRefused)), TCP_REFUSED);
+        assert_eq!(tcp_status(&err(std::io::ErrorKind::HostUnreachable)), TCP_UNREACHABLE);
+        assert_eq!(tcp_status(&err(std::io::ErrorKind::TimedOut)), TCP_TIMED_OUT);
+        assert_eq!(tcp_status(&err(std::io::ErrorKind::PermissionDenied)), TCP_FAILED);
+        #[cfg(unix)]
+        assert_eq!(tcp_status(&std::io::Error::from_raw_os_error(libc::EMFILE)), TCP_FULL);
     }
 
     #[test]
@@ -503,5 +816,165 @@ mod tests {
         assert!(matches!(&seen[0], Frame::Hello { version, .. } if version == "test"));
         assert!(seen.contains(&Frame::UdpIn { flow: 1, from: echo_addr, data: b"hello".to_vec() }), "{seen:?}");
         assert!(seen.iter().any(|f| matches!(f, Frame::Resolved { id: 5, ips } if ips.contains(&Ipv4Addr::LOCALHOST))), "{seen:?}");
+    }
+
+    /// 接上一個 agent（兩條管子），回：寫給它的那一頭、讀它的 frame 的函式要用的東西。
+    /// An agent on two pipes; returns the end that writes to it and what reading its frames needs.
+    struct Rig {
+        to_agent: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+        from_agent: BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+        buf: Vec<u8>,
+    }
+
+    impl Rig {
+        async fn start() -> Rig {
+            Rig::with(Limits { max_sockets: 64, udp_idle: UDP_IDLE, udp_idle_dns: UDP_IDLE_DNS }).await
+        }
+
+        async fn with(limits: Limits) -> Rig {
+            let (ours, theirs) = tokio::io::duplex(1 << 20);
+            let (their_in, their_out) = tokio::io::split(theirs);
+            tokio::spawn(serve_with(their_in, their_out, "test", limits));
+            let (read_half, to_agent) = tokio::io::split(ours);
+            let mut from_agent = BufReader::new(read_half);
+            assert!(read_opening(&mut from_agent).await.unwrap());
+            let mut rig = Rig { to_agent, from_agent, buf: Vec::new() };
+            assert!(matches!(rig.next().await, Frame::Hello { tcp: true, .. }), "a current agent says it carries TCP");
+            rig
+        }
+
+        async fn send(&mut self, f: Frame) {
+            self.to_agent.write_all(&encode(&f)).await.unwrap();
+        }
+
+        async fn next(&mut self) -> Frame {
+            loop {
+                if let Some((f, used)) = decode(&self.buf).unwrap() {
+                    self.buf.drain(..used);
+                    return f;
+                }
+                let mut chunk = [0u8; 65536];
+                let n = tokio::time::timeout(Duration::from_secs(5), self.from_agent.read(&mut chunk)).await.expect("the agent said nothing for 5 s").unwrap();
+                assert!(n > 0, "the agent closed its side");
+                self.buf.extend_from_slice(&chunk[..n]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_agent_carries_a_tcp_connection_and_closes_it_when_told() {
+        // 本機的伺服器：收到什麼回什麼；記下它那頭什麼時候讀到結尾。/ A local server that echoes, and notes when its end reads the end.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let SocketAddr::V4(addr) = listener.local_addr().unwrap() else { panic!("an IPv4 listener") };
+        let (ended_tx, mut ended) = mpsc::unbounded_channel::<&'static str>();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let ended_tx = ended_tx.clone();
+                tokio::spawn(async move {
+                    let mut b = [0u8; 4096];
+                    loop {
+                        match sock.read(&mut b).await {
+                            Ok(0) => break ended_tx.send("end").unwrap(),
+                            Ok(n) => sock.write_all(&b[..n]).await.unwrap(),
+                            Err(_) => break ended_tx.send("reset").unwrap(),
+                        }
+                    }
+                    // 讀到結尾後不關：等對方。/ It does not close after reading the end: it waits for the other side.
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                });
+            }
+        });
+        let mut rig = Rig::start().await;
+
+        rig.send(Frame::TcpOpen { flow: 3, to: addr }).await;
+        assert_eq!(rig.next().await, Frame::TcpOpened { flow: 3, status: TCP_OK });
+        rig.send(Frame::TcpData { flow: 3, data: b"hello".to_vec() }).await;
+        let mut frames = vec![rig.next().await, rig.next().await];
+        frames.sort_by_key(|f| matches!(f, Frame::TcpData { .. }));
+        assert_eq!(frames, [Frame::TcpWindow { flow: 3, credit: 5 }, Frame::TcpData { flow: 3, data: b"hello".to_vec() }], "what it took is acknowledged, and the echo comes back");
+
+        // 這一頭講完：伺服器讀到結尾，但它自己不關——以前這種連線只能等它。現在說放掉就放掉。
+        // This end finishes: the server reads the end but never closes — such a connection used to wait for it. Now it goes when told.
+        rig.send(Frame::TcpEof { flow: 3 }).await;
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), ended.recv()).await.unwrap(), Some("end"));
+        rig.send(Frame::Close { flow: 3 }).await;
+
+        // 沒人在聽的 port：說是被拒絕，不是含糊的「連不上」。/ A port nobody listens on: "refused", not a vague "could not connect".
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let SocketAddr::V4(nobody) = closed.local_addr().unwrap() else { panic!("an IPv4 listener") };
+        drop(closed);
+        rig.send(Frame::TcpOpen { flow: 4, to: nobody }).await;
+        assert_eq!(rig.next().await, Frame::TcpOpened { flow: 4, status: TCP_REFUSED });
+    }
+
+    /// 一個收到第一個封包後就一直往回送的對方。/ A far side that keeps sending back once it got a first datagram.
+    async fn chatty() -> SocketAddrV4 {
+        let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let SocketAddr::V4(addr) = sock.local_addr().unwrap() else { panic!("an IPv4 socket") };
+        tokio::spawn(async move {
+            let mut b = [0u8; 1500];
+            let (_, from) = sock.recv_from(&mut b).await.unwrap();
+            loop {
+                let _ = sock.send_to(b"still here", from).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn a_udp_flow_the_program_stopped_using_is_closed_even_while_replies_keep_coming() {
+        let to = chatty().await;
+        let mut rig = Rig::with(Limits { max_sockets: 64, udp_idle: Duration::from_millis(800), udp_idle_dns: Duration::from_millis(800) }).await;
+        rig.send(Frame::UdpOut { flow: 8, to, data: b"hi".to_vec() }).await;
+        let started = Instant::now();
+        let mut replies = 0;
+        // 以前只要對方還在送，這個流（裝置上的一個 socket）就永遠留著。/ It used to stay (a socket on the device) for as long as the far side kept sending.
+        loop {
+            assert!(started.elapsed() < Duration::from_secs(5), "the flow stayed although the program had sent nothing");
+            match rig.next().await {
+                Frame::UdpIn { flow: 8, .. } => replies += 1,
+                Frame::Close { flow: 8 } => break,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert!(replies >= 3, "replies came in the meantime ({replies})");
+        assert!(started.elapsed() >= Duration::from_millis(800));
+    }
+
+    #[tokio::test]
+    async fn a_full_agent_lets_the_quietest_udp_flow_go_and_never_a_tcp_connection() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let SocketAddr::V4(tcp_to) = listener.local_addr().unwrap() else { panic!("an IPv4 listener") };
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            loop {
+                held.push(listener.accept().await.unwrap());
+            }
+        });
+        let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let SocketAddr::V4(udp_to) = silent.local_addr().unwrap() else { panic!("an IPv4 socket") };
+        let mut rig = Rig::with(Limits { max_sockets: 2, udp_idle: UDP_IDLE, udp_idle_dns: UDP_IDLE_DNS }).await;
+
+        // 兩個位子：一個 UDP 流、一條 TCP 連線。/ Two places: a UDP flow and a TCP connection.
+        rig.send(Frame::UdpOut { flow: 1, to: udp_to, data: b"a".to_vec() }).await;
+        rig.send(Frame::TcpOpen { flow: 2, to: tcp_to }).await;
+        assert_eq!(rig.next().await, Frame::TcpOpened { flow: 2, status: TCP_OK });
+        // 第三個：UDP 流讓位。/ A third: the UDP flow makes room.
+        rig.send(Frame::TcpOpen { flow: 3, to: tcp_to }).await;
+        let mut got = vec![rig.next().await, rig.next().await];
+        got.sort_by_key(|f| matches!(f, Frame::TcpOpened { .. }));
+        assert_eq!(got, [Frame::Close { flow: 1 }, Frame::TcpOpened { flow: 3, status: TCP_OK }]);
+        // 第四個：只剩 TCP 連線，沒有可以讓的。/ A fourth: only TCP connections are left, and none of them gives way.
+        rig.send(Frame::TcpOpen { flow: 4, to: tcp_to }).await;
+        assert_eq!(rig.next().await, Frame::TcpOpened { flow: 4, status: TCP_FULL });
+        rig.send(Frame::UdpOut { flow: 5, to: udp_to, data: b"b".to_vec() }).await;
+        assert_eq!(rig.next().await, Frame::Close { flow: 5 }, "a new UDP flow finds no room either");
+        // 放掉一條，就又有位子。/ Let one go and there is room again.
+        rig.send(Frame::Close { flow: 2 }).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        rig.send(Frame::TcpOpen { flow: 6, to: tcp_to }).await;
+        assert_eq!(rig.next().await, Frame::TcpOpened { flow: 6, status: TCP_OK });
     }
 }
