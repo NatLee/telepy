@@ -2475,6 +2475,8 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
                 None => ui::say(ui::Mark::Warn, &format!("No Chrome, Chromium, Edge or Brave found. Set your browser's proxy to http://127.0.0.1:{port} yourself.")),
             }
         }
+        // 開場說完了；之後跑著時說的每一句都帶時間。/ The opening is said; every sentence while it runs carries the time.
+        ui::stamp_lines(true);
     })
 }
 
@@ -2619,7 +2621,7 @@ fn agent_bridge(make: impl Fn() -> Command + Send + 'static, no_tcp: bool) -> Re
                 use std::io::BufRead;
                 for line in std::io::BufReader::new(err).lines().map_while(std::result::Result::ok) {
                     if vpn::ssh_stderr_line(&line) == vpn::SshLine::Keep && !line.starts_with("Warning: Permanently added") && !line.starts_with("debug") {
-                        eoutln!("  carrier: {line}");
+                        eoutln!("{}", ui::stamped(&format!("  carrier: {line}")));
                     }
                 }
             });
@@ -2752,7 +2754,7 @@ fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<std::process:
                     let _ = FORWARDING.compare_exchange(FORWARDING_UNKNOWN, FORWARDING_OPEN, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst);
                 }
                 match vpn::ssh_stderr_line(&line) {
-                    vpn::SshLine::Keep => eoutln!("{line}"),
+                    vpn::SshLine::Keep => eoutln!("{}", ui::stamped(&line)),
                     vpn::SshLine::Drop => {}
                     vpn::SshLine::NoForwarding => {
                         FORWARDING.store(FORWARDING_LIMITED, std::sync::atomic::Ordering::SeqCst);
@@ -3093,6 +3095,9 @@ fn socks_probe(socks_port: u16, ip: std::net::Ipv4Addr, port: u16) -> std::resul
 /// another process, started through Windows' prompt (UAC) or handed to the installed service (asked the first time),
 /// see `vpn_link.rs`.
 fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32> {
+    // 從這裡起每一句都帶時間：VPN 常常一跑好幾個鐘頭，事後要看得出斷線、重連是幾點的事。
+    // From here every sentence carries the time: a VPN often runs for hours, and a drop or a reconnect must say when.
+    ui::stamp_lines(true);
     #[cfg(windows)]
     let (wintun, far) = {
         let dll = wintun::ensure()?;
@@ -3264,7 +3269,7 @@ fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32> {
 /// or `--color never`). For people it is wrapped to the terminal's width (the string returned may hold line breaks).
 pub(crate) fn vpn_line(line: &str) -> String {
     let on = color::enabled(color::Stream::Err);
-    vpn_line_at(line, ui::human_err().then(|| ui::prose_width(color::Stream::Err)), on)
+    ui::stamped(&vpn_line_at(line, ui::human_err().then(|| ui::prose_width(color::Stream::Err).saturating_sub(ui::stamp_width())), on))
 }
 
 /// [`vpn_line`] 的純函式：`width` = 折到幾格（None = 不折，給腳本的格式）。「標籤 內容」的那幾行（`kept`、`rest`…）

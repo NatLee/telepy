@@ -161,7 +161,7 @@ pub fn drive(stream: TcpStream, stopping: impl Fn() -> bool) -> i32 {
             match line.strip_prefix(ERR_MARK) {
                 Some(err) => {
                     failed = true;
-                    eoutln!("telepy: {err}");
+                    eoutln!("{}", crate::ui::stamped(&format!("telepy: {err}")));
                 }
                 None => eoutln!("{}", crate::vpn_line(&line)),
             }
