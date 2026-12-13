@@ -208,6 +208,8 @@ export const CLI_PARTS: Readonly<Record<string, CommandSpec>> = {
     "recordings play": { is: "cli.part.recordingsPlay", args: ["cli.part.recordingId"], flags: { "--speed": { label: "cli.part.speed", value: "required" } } },
     "config install": { is: "cli.part.configInstall", args: [tunnel], repeat: true, flags: { "--all": { label: "cli.part.allTunnels" }, "--via": via } },
     "config vpn-admin": { is: "cli.part.vpnAdmin", args: ["cli.part.vpnAdminValue"] },
+    "config update": { is: "cli.part.configUpdate" },
+    "config remove": { is: "cli.part.configRemove", args: [tunnel], repeat: true, flags: { "--all": { label: "cli.part.allTunnels" } } },
     "config tidy": { is: "cli.part.configTidy" },
     completions: { is: "cli.part.completions" },
     doctor: { is: "cli.part.doctor" },

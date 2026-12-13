@@ -117,7 +117,7 @@ telepy uninstall             # 一覧を出し、ssh 設定の扱いを聞いて
 
 `telepy uninstall` は何かに触れる前に、telepy がこのコンピューターに置いたものをすべて一覧にします。ssh ホストは 1 台ずつ 1 行で、ほかにサインイン、設定フォルダー、`~/.ssh/telepy` の作業ファイル、Telepy VPN サービス、シェルの起動ファイルにある補完の行、telepy 本体が並びます。
 
-ssh 設定は 2 通りから選べます。既定の**残す**では、ホストはそのまま残り、サーバーのブロックから `telepy _carrier` の段を外して Telepy の SSH ポートに直接つなぎます。telepy がなくなっても `ssh <デバイス>` や VS Code はそのまま使えます。**削除**（`r`、または `--purge`）は `~/.ssh/telepy.conf`、`~/.ssh/config` の Include と Telepy のブロック、`~/.ssh/telepy_known_hosts` を消します。自分で書いた行は残ります。変更したファイルには `.bak` が残ります。
+ssh 設定は 2 通りから選べます。既定の**残す**では、ホストはそのまま残り、サーバーのブロックから `telepy _carrier` の段を外して Telepy の SSH ポートに直接つなぎます。telepy がなくなっても `ssh <デバイス>` や VS Code はそのまま使えます。**削除**（`r`、または `--purge`）は `~/.ssh/telepy.conf`、`~/.ssh/telepy.d` のファイル、`~/.ssh/config` の Include と Telepy のブロック、`~/.ssh/telepy_known_hosts` を消します。自分で書いた行は残ります。変更したファイルには `.bak` が残ります。
 
 Web からの CLI サインインは最後にサーバー側で取り消します。API トークンは API ページで取り消すまで有効です。VPN サービスと `/usr/local/bin` の telepy には管理者権限が要るので、sudo（または Windows の確認）が聞いてくることがあります。VPN サービスを外せなかったときは telepy も残すので、もう一度実行できます。Homebrew や `cargo install` で入れた telepy は、それらのツールに任せます。`--yes` なら確認しません。
 
@@ -349,15 +349,20 @@ telepy ssh box --via web                   # Web ポートだけ
 
 ### 自分の `~/.ssh/config`
 
-Web の SSH 設定ダイアログと同じように、Telepy のブロックを自分の設定に入れるには次のようにします。
+デバイスを自分の ssh 設定に入れるには次のようにします。
 
 ```sh
-telepy config install box nas              # Web のダイアログのインストールコマンドを代わりに実行（~/.ssh/telepy.conf、マーカー付きブロック、バックアップ）
-telepy config install --all --print        # 使えるすべてのトンネル。書き込まずにブロックを表示
-telepy config install --all --file ~/.ssh/config   # 1 つのファイルだけに書く、以前と同じやり方（ほかには触れない）
+telepy config install box nas              # この 2 台。~/.ssh/telepy.d/ に、telepy が丸ごと書くファイルとして入る
+telepy config install --all                # 使えるすべてのトンネル。新しいものも config update で入る
+telepy config update                       # ファイルを最新にする：追加・名前変更・削除されたトンネル、変わったアカウントと鍵
+telepy config update --check               # 報告だけ。変更があれば終了コード 1（ログインスクリプト、cron）
+telepy config remove nas                   # 1 台外す。以後 update も戻さない
+telepy config install --all --file ~/.ssh/config   # 1 つのファイルだけに書く、以前と同じやり方（update は触れない）
 ```
 
-ブロックは `~/.ssh/telepy.conf` に入り、`~/.ssh/config` の先頭には `Include telepy.conf` が 1 行入ります。入れるのは一度だけで、すでにあれば触れません。ssh は最初に読んだ値を使うので、後ろにあるあなたの `Host *` の既定値が、Telepy のホスト鍵の固定や keepalive を上書きすることはもうありません。以前のバージョンが `~/.ssh/config` に書いたブロックは移されます。`config.bak` と `telepy.conf.bak` を残し、ホスト鍵を `~/.ssh/telepy_known_hosts` に保存します。Web のダイアログと同様に、別の Telepy サーバーに属する同名のデバイスには手を付けません。両方を共存させるには、SSH 設定ダイアログの「このコンピューターで複数の Telepy を使っていますか？」で名前のプレフィックスを設定します。
+サインインしたサーバーごとに `~/.ssh/telepy.d/` に専用のファイルができ、`~/.ssh/config` の先頭には `Include telepy.d/*.conf` が一度だけ入ります。ssh は最初に読んだ値を使うので、後ろにあるあなたの `Host *` の既定値が Telepy のホスト鍵の固定や keepalive を上書きすることはありません。ファイルの冒頭には誰のもので何が入っているかが書かれ、telepy は毎回丸ごと書き直します。名前が変わったトンネルは名前が変わり、削除されたものは消えるだけです。ホストが消えるのは、そのサーバーであなたが入れたファイルで、誰も手を加えておらず、サインインがトンネルを限定していないときだけです。限定されていると、削除されたのか見えないだけなのか telepy には区別できないので、ファイル自体を扱いません。手で編集したファイルは検出してそのままにします（ターミナルでは置き換えるか確認し、あなたの版は `.bak` に残します）。自分の設定は `~/.ssh/config` に書いてください。ホスト鍵は `~/.ssh/telepy_known_hosts` に保存し、ssh が初回接続で覚えた鍵もそのまま残ります。ファイルが Telepy のトンネル一覧より古くなっていれば `telepy doctor` が知らせます。
+
+Web の SSH 設定ダイアログや以前の telepy が入れたホストは `~/.ssh/telepy.conf` にあります。`install` や `update` がそこにこのサーバーのホストを見つけると、新しいファイルに置き換えるか、全部削除するか、残すかを聞きます。残したホストの名前は新しいファイルには書きません。ssh は同じ名前のホストを 1 行ずつ混ぜ合わせるので、どちらの設定でもない何かができあがるからです。ターミナルがなければ何も聞かず、何も動かしません。スクリプトからは `--take-over` で置き換えます。Web のダイアログと同様に、別の Telepy サーバーに属する同名のデバイスには手を付けません。両方を共存させるには、SSH 設定ダイアログの「このコンピューターで複数の Telepy を使っていますか？」で名前のプレフィックスを設定します。
 
 `config tidy` は、すでにある設定を簡略化します。
 
@@ -388,7 +393,7 @@ telepy config install --all --via ssh      # SSH ポートだけ
 
 既定はネットワークを渡り歩くノートパソコン向けです。自宅では普通の ssh と同じく SSH ポートを使い、HTTPS しか通らないネットワークでは確認なしに Web ポートへ切り替え、理由を 1 行エディターのログに残します。エディターが何かに答える必要はありません。そもそも答えるための端末がないので、これは大事なところです。
 
-Telepy へつなぐブロックは `telepy _carrier` を実行し、`telepy ssh` と同じ運び役を使います。PATH 上の telepy が実行中のものと同じなら名前の `telepy` だけを書くので、一つの設定を何台ものコンピューターで使えます。`config install` をもう一度実行するとブロックが置き換わり、以前のバージョンが書いたブロックもいまの書き方になります。
+Telepy へつなぐブロックは `telepy _carrier` を実行し、`telepy ssh` と同じ運び役を使います。PATH 上の telepy が実行中のものと同じなら名前の `telepy` だけを書くので、一つの設定を何台ものコンピューターで使えます。トンネルが増えたり減ったりしたら、`telepy config update` が Telepy へのブロックも含めてファイルを最新にします。
 
 デバイス側はエディターのサーバーを動かせる必要があります。glibc の Linux（x64、arm64、armhf）、macOS、Windows です。OpenWrt など musl 系のルーターはたいてい無理ですが、`telepy ssh` と Web ターミナルはそこでも使えます。インターネットに出られないデバイスには、コンピューター側でサーバーを取ってきて渡せます（VS Code の `remote.SSH.localServerDownload`）。
 
@@ -611,7 +616,9 @@ telepy browse close "$ID"
 | `telepy vpn-service [status\|install\|remove]` | 任意のサービス。入れておくと `telepy vpn` の開始時に毎回管理者権限を取る必要がありません。`status`（既定）は何が入っていて何を使っているかを表示します | なし |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | このコンピューターで `telepy vpn` が管理者権限をどう取るかを表示・選択します（`ask` = 次回もう一度聞く。`touchid` は macOS のみ） | なし |
 | `telepy vpn <target> [<network>…]` | Ctrl+C までデバイスの向こうのネットワーク全体に届くようにします（TCP と DNS、`--dns-domain` の名前、`--dns-server` で DNS を指定可。デバイスに carrier があれば ping と UDP も）。`--no-carrier` ならデバイスでは何も実行しません。切れたら自動でつなぎ直します。管理者権限が必要で、選んだ方法で取得します | `tunnels:read` + あなたの SSH 鍵 |
-| `telepy config install` | Telepy のブロックを `~/.ssh/telepy.conf` に入れ、`~/.ssh/config` の先頭から読み込む。トンネル名か `--all`、`--print`、`--file`、ポートを一つに固定する `--via ssh` か `--via web` | `tunnels:read` |
+| `telepy config install` | デバイスを `~/.ssh/telepy.d/` の専用ファイルに入れ、`~/.ssh/config` の先頭から読み込む。トンネル名（1 アカウントだけなら `box@root`）か `--all`、`--print`、`--file`、ポートを一つに固定する `--via ssh` か `--via web`、`--take-over` | `tunnels:read` |
+| `telepy config update` | そのファイルを Telepy に合わせて最新にする。`--check`、`--json`、`--take-over` | `tunnels:read` |
+| `telepy config remove` | そのファイルからトンネルを外す。`--all` でファイルごと削除 | — |
 | `telepy config tidy` | ssh の設定を簡略化。`--check`、`--wildcards`、`--yes`、`--file`。サインイン不要 | — |
 | `telepy exec <targets> -- <command>` | 1 台以上のデバイスでコマンドを実行。`--label`、`--group`、`-u`、`--timeout`（デフォルト 60、最大 600）、`--wait-approval`、`--json` | `ssh:exec` |
 | `telepy cp <from> <to>` | SFTP でデバイス（またはその奥のマシン：`<tunnel>/[login@]<host>:<path>`）とファイルをやり取り | `ssh:files` |
@@ -695,7 +702,7 @@ telepy browse close "$ID"
 
 | スコープ | どこで起きるか | トークンにできること | CLI コマンド |
 | --- | --- | --- | --- |
-| `tunnels:read` | Telepy 内のみ | トンネル一覧、状態、稼働時間、アカウント、生成された ssh config、ライブセッションの取得 | `ls`、`status`、`ssh`、`scp`、`sftp`、`config install`、`sessions`、`lan ls` |
+| `tunnels:read` | Telepy 内のみ | トンネル一覧、状態、稼働時間、アカウント、生成された ssh config、ライブセッションの取得 | `ls`、`status`、`ssh`、`scp`、`sftp`、`config install`、`config update`、`sessions`、`lan ls` |
 | `ssh:exec` | デバイスでシェル | exec セッションを開いてコマンドを実行（コマンドルールが適用されます）、録画とスニペットの読み取り | `exec`、`run`、`recordings`、`snippets` |
 | `ssh:files` | デバイスで SFTP | すべての SFTP 操作 | `cp` |
 | `network:scan` | デバイスからその LAN へ | LAN スキャン（MCP の `lan_scan`、スキャン用 REST ルート） | — |

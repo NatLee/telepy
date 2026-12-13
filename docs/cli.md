@@ -117,7 +117,7 @@ telepy uninstall             # the list, a question about your ssh config, then 
 
 `telepy uninstall` lists everything telepy put on this computer before it touches anything. Every ssh host gets its own row, and so do the sign-in, the settings folder, the working files in `~/.ssh/telepy`, the Telepy VPN service, the completion line in your shell's startup file, and telepy itself.
 
-For the ssh config you choose between two ways. **Keep** is the default: the hosts stay, and the server block drops the `telepy _carrier` hop and reaches Telepy's SSH port directly, so `ssh <device>` and VS Code keep working without telepy. **Remove** (`r`, or `--purge`) takes `~/.ssh/telepy.conf`, the Include and Telepy's blocks in `~/.ssh/config`, and `~/.ssh/telepy_known_hosts` away; your own lines stay. Files it changes keep a `.bak`.
+For the ssh config you choose between two ways. **Keep** is the default: the hosts stay, and the server block drops the `telepy _carrier` hop and reaches Telepy's SSH port directly, so `ssh <device>` and VS Code keep working without telepy. **Remove** (`r`, or `--purge`) takes `~/.ssh/telepy.conf`, the files in `~/.ssh/telepy.d`, the Includes and Telepy's blocks in `~/.ssh/config`, and `~/.ssh/telepy_known_hosts` away; your own lines stay. Files it changes keep a `.bak`.
 
 A CLI sign-in is revoked on the server on the way out; an API token keeps working until you revoke it on the API page. The VPN service and a telepy in `/usr/local/bin` need admin rights, so sudo (or Windows' prompt) may ask. If the VPN service can't be removed, telepy stays too, so you can run it again. A telepy from Homebrew or `cargo install` is left to those tools. `--yes` doesn't ask.
 
@@ -349,15 +349,20 @@ Older versions asked before using the SSH port (`--fallback`, `telepy config fal
 
 ### Your `~/.ssh/config`
 
-To put Telepy's blocks into your own config, the way the web's SSH config dialog does:
+To put your devices into your own ssh config:
 
 ```sh
-telepy config install box nas              # the web dialog's install command, done for you (~/.ssh/telepy.conf, marked blocks, backups)
-telepy config install --all --print        # every tunnel you can use; print the blocks instead of writing
-telepy config install --all --file ~/.ssh/config   # into one file only, the way it worked before (nothing else touched)
+telepy config install box nas              # these two; kept in ~/.ssh/telepy.d/, a file telepy writes whole
+telepy config install --all                # every tunnel you can use, new ones included once config update runs
+telepy config update                       # bring the file up to date: new, renamed and deleted tunnels, changed accounts and keys
+telepy config update --check               # report only; exit 1 when something would change (a login script, a cron job)
+telepy config remove nas                   # take one out; update leaves it out from then on
+telepy config install --all --file ~/.ssh/config   # into one file only, the way it worked before (update leaves it alone)
 ```
 
-The blocks go into `~/.ssh/telepy.conf`, and `~/.ssh/config` gets one `Include telepy.conf` at the very top, added once and left alone if you already have one there. ssh keeps the first value it reads, so your own `Host *` defaults further down can't override Telepy's host-key pinning or keepalive any more. Blocks an earlier version wrote into `~/.ssh/config` move over. It keeps `config.bak` and `telepy.conf.bak`, and saves the host keys to `~/.ssh/telepy_known_hosts`. Like the web dialog, it leaves alone same-named devices that belong to another Telepy server. To have both, set a name prefix in the SSH config dialog ("Several Telepy servers on this computer?").
+Each server you sign in to gets its own file in `~/.ssh/telepy.d/`, and `~/.ssh/config` gets one `Include telepy.d/*.conf` at the very top, added once. ssh keeps the first value it reads, so your own `Host *` defaults further down can't override Telepy's host-key pinning or keepalive. The file starts with a few lines saying whose it is and what it holds, and telepy rewrites it whole, so a renamed tunnel simply changes its name and a deleted one is gone. A host only goes when the file is yours on that server, nobody has edited it, and your sign-in isn't limited to some tunnels: with a limit, telepy can't tell a deleted tunnel from one it isn't allowed to see, so it won't keep a file at all. Hand edits are noticed and left alone (in a terminal it offers to replace the file and keeps yours as `.bak`); your own settings belong in `~/.ssh/config`. Host keys go to `~/.ssh/telepy_known_hosts`, and the keys ssh learned on first contact stay there. `telepy doctor` says when the file is behind Telepy's tunnel list.
+
+Hosts from the web's SSH config dialog or an earlier telepy live in `~/.ssh/telepy.conf`. When `install` or `update` finds this server's hosts there, it asks: replace them with the new file, delete them all, or keep them. Kept hosts keep their names to themselves, because ssh merges two hosts of the same name line by line, which helps nobody. Without a terminal nothing is asked and nothing moves; `--take-over` replaces them from a script. Like the web dialog, it leaves alone same-named devices that belong to another Telepy server. To have both, set a name prefix in the SSH config dialog ("Several Telepy servers on this computer?").
 
 `config tidy` simplifies the config you already have:
 
@@ -388,7 +393,7 @@ telepy config install --all --via ssh      # only the SSH port
 
 The default suits a laptop that moves between networks: at home it uses the SSH port as plain ssh would, and on a network that only lets HTTPS out it takes the web port without asking, with one line in the editor's log saying why. An editor never has a question to answer, which matters because it has no terminal to answer it in.
 
-The block for Telepy runs `telepy _carrier`, the same carrier `telepy ssh` uses. It names plain `telepy` when that is the one on your PATH, so one config can serve several computers. Running `config install` again replaces the blocks, which also brings blocks an older version wrote up to date.
+The block for Telepy runs `telepy _carrier`, the same carrier `telepy ssh` uses. It names plain `telepy` when that is the one on your PATH, so one config can serve several computers. When tunnels come and go, `telepy config update` brings the file up to date, the block for Telepy included.
 
 The device has to run the editor's server: Linux with glibc (x64, arm64, armhf), macOS or Windows. Routers on OpenWrt and other musl systems usually can't, though `telepy ssh` and the web terminal still work there. A device without internet access can take the server from your computer (VS Code's `remote.SSH.localServerDownload`).
 
@@ -611,7 +616,9 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy vpn-service [status\|install\|remove]` | The optional service that lets `telepy vpn` start without asking for admin rights; `status` (the default) says what is installed and in use | none |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | Show or choose how `telepy vpn` gets admin rights on this computer (`ask` = ask again at the next run; `touchid` on macOS only) | none |
 | `telepy vpn <target> [<network>…]` | Reach whole networks behind the device until Ctrl+C (TCP and DNS, names under `--dns-domain`, optionally from `--dns-server`; ping and UDP through the device's carrier when it has one); with `--no-carrier` nothing runs on the device; reconnects by itself; needs admin rights, asked the way you chose | `tunnels:read` + your SSH key |
-| `telepy config install` | Put Telepy's blocks into `~/.ssh/telepy.conf`, included at the top of `~/.ssh/config`; tunnels or `--all`, `--print`, `--file`, `--via ssh` or `--via web` to keep to one port | `tunnels:read` |
+| `telepy config install` | Put your devices into a file of their own in `~/.ssh/telepy.d/`, included at the top of `~/.ssh/config`; tunnels (`box@root` for one account) or `--all`, `--print`, `--file`, `--via ssh` or `--via web` to keep to one port, `--take-over` | `tunnels:read` |
+| `telepy config update` | Bring that file up to date with Telepy; `--check`, `--json`, `--take-over` | `tunnels:read` |
+| `telepy config remove` | Take tunnels out of that file; `--all` deletes it | — |
 | `telepy config tidy` | Simplify an ssh config; `--check`, `--wildcards`, `--yes`, `--file`; no sign-in needed | — |
 | `telepy exec <targets> -- <command>` | Run a command on one or more devices; `--label`, `--group`, `-u`, `--timeout` (default 60, at most 600), `--wait-approval`, `--json` | `ssh:exec` |
 | `telepy cp <from> <to>` | Copy a file to or from a device (or a machine behind it: `<tunnel>/[login@]<host>:<path>`) over SFTP | `ssh:files` |
@@ -695,7 +702,7 @@ The live version of this picture is behind the **Four ways in** button on the AP
 
 | Scope | Where it happens | Lets the token | CLI commands |
 | --- | --- | --- | --- |
-| `tunnels:read` | in Telepy only | list tunnels, status, uptime, accounts, the generated ssh config, live sessions | `ls`, `status`, `ssh`, `scp`, `sftp`, `config install`, `sessions`, `lan ls` |
+| `tunnels:read` | in Telepy only | list tunnels, status, uptime, accounts, the generated ssh config, live sessions | `ls`, `status`, `ssh`, `scp`, `sftp`, `config install`, `config update`, `sessions`, `lan ls` |
 | `ssh:exec` | a shell on the device | open exec sessions and run commands (command rules apply), read recordings and snippets | `exec`, `run`, `recordings`, `snippets` |
 | `ssh:files` | SFTP on the device | every SFTP operation | `cp` |
 | `network:scan` | from the device to its network | LAN scans (MCP `lan_scan`, the scan REST route) | — |

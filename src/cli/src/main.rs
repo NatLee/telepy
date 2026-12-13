@@ -43,13 +43,7 @@ fn main() {
             // 給人看時多一個 ✗、照終端機的寬度折行，建議（訊息裡換行後的那幾行）淡一點；給腳本的格式不變。
             // For people a ✗ in front, wrapped to the terminal's width, and the advice (the lines after a line break)
             // dimmer; the script format is unchanged.
-            let text = format!("{e:#}");
-            let text = telepy_cli::clean::text(&text).into_owned();
-            if telepy_cli::ui::human_err() {
-                eout!("{}", telepy_cli::ui::failed(&text, telepy_cli::ui::prose_width(color::Stream::Err), color::enabled(color::Stream::Err)));
-            } else {
-                eoutln!("{} {text}", color::err(color::ERROR, "telepy:"));
-            }
+            telepy_cli::print_error(&e);
             // 401 = 3（換 token）、403 = 4（改權限）、其他 = 1。/ 401 = 3 (replace the token), 403 = 4 (change its permissions), else 1.
             std::process::exit(telepy_cli::exit_code(&e));
         }

@@ -71,7 +71,9 @@ pub fn parse_stanzas(text: &str) -> Vec<Stanza> {
             continue;
         }
         let Some((key, value)) = line.split_once(char::is_whitespace) else { continue };
-        let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+        // 有引號的值原樣保留（`User "John  Doe"` 的兩個空白是名字的一部分）；其他的空白收成一個。
+        // A quoted value stays as it is (the two spaces in `User "John  Doe"` are part of the name); others collapse.
+        let value = if value.contains('"') { value.trim().to_string() } else { value.split_whitespace().collect::<Vec<_>>().join(" ") };
         if key.eq_ignore_ascii_case("host") {
             out.push(Stanza { alias: value, options: Vec::new() });
         } else if let Some(last) = out.last_mut() {
@@ -210,7 +212,7 @@ pub fn strip_blocks(existing: &str, aliases: &[String]) -> String {
 }
 
 /// 完整的標記區塊：(別名, 內容行)。沒有結尾標記的不算。/ Complete marked blocks: (alias, body lines); unterminated ones are skipped.
-fn marked(existing: &str) -> Vec<(String, Vec<String>)> {
+pub fn marked(existing: &str) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
     let mut cur: Option<(String, Vec<String>)> = None;
     for raw in existing.lines() {
@@ -231,7 +233,7 @@ fn marked(existing: &str) -> Vec<(String, Vec<String>)> {
 }
 
 /// 區塊經哪個伺服器別名跳過去（`ProxyCommand … <別名>` 的最後一個字，或 `ProxyJump`）。/ The server alias a block jumps through.
-fn jump_target(body: &[String]) -> Option<String> {
+pub fn jump_target(body: &[String]) -> Option<String> {
     body.iter().find_map(|l| {
         let mut w = l.split_whitespace();
         match w.next() {

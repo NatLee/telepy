@@ -297,10 +297,11 @@ async fn cli_against_the_server() {
     assert!(o.code == 0 && o.stdout.contains("web-config"), "{}", o.stderr);
     assert!(last_accept().await.contains("over websocket"), "{}", last_accept().await);
 
-    // 預設（不給 --file）：區塊寫進 ~/.ssh/telepy.conf，~/.ssh/config 最上面引它；原本寫在 config 裡的區塊搬過去，
-    // `Host *` 不再蓋過 Telepy 的值。這裡的 HOME 是暫存目錄。
-    // The default (no --file): blocks go to ~/.ssh/telepy.conf, included at the top of ~/.ssh/config; blocks written
-    // into the config before move over, and `Host *` no longer overrides Telepy's values. HOME is a temp dir here.
+    // 預設（不給 --file）：區塊寫進 ~/.ssh/telepy.d/<伺服器>-<標記>.conf（整份由 telepy 產生），~/.ssh/config 最上面
+    // 引它。以前寫進 config 的區塊：沒有終端機可以問就留著、同名的不寫進新檔；--take-over 才換掉。這裡的 HOME 是暫存目錄。
+    // The default (no --file): blocks go to ~/.ssh/telepy.d/<server>-<tag>.conf (generated whole by telepy), included
+    // at the top of ~/.ssh/config. Blocks written into the config before: with no terminal to ask they stay and their
+    // names are left out of the new file; --take-over replaces them. HOME is a temp dir here.
     let dot = h.join(".ssh");
     std::fs::create_dir_all(&dot).unwrap();
     let o = telepy(h, &["config", "install", "box", "--file", dot.join("config").to_str().unwrap()]).await;
@@ -309,25 +310,46 @@ async fn cli_against_the_server() {
     old = format!("# mine\nHost work\n    User me\n{old}Host *\n    StrictHostKeyChecking accept-new\n");
     std::fs::write(dot.join("config"), &old).unwrap();
     let o = telepy(h, &["config", "install", "box"]).await;
-    assert_eq!(o.code, 0, "config install (default): {}", o.stderr);
-    assert!(o.stderr.contains("Added `Include telepy.conf`") && o.stderr.contains("Moved 2 Telepy block(s)") && o.stderr.contains("~/.ssh/telepy.conf"), "{}", o.stderr);
+    assert_eq!(o.code, 0, "config install (default), no terminal: {}", o.stderr);
+    assert!(o.stderr.contains("Left out, older Telepy hosts of the same name") && o.stderr.contains(": box.") && o.stderr.contains("--take-over"), "{}", o.stderr);
+    let managed_path = || std::fs::read_dir(dot.join("telepy.d")).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "conf")).unwrap();
+    assert!(!std::fs::read_to_string(managed_path()).unwrap().contains("Host box\n"), "the older block keeps the name");
+    assert!(std::fs::read_to_string(dot.join("config")).unwrap().contains("# >>> telepy box >>>"), "kept as it was");
+    let o = telepy(h, &["config", "install", "box", "--take-over"]).await;
+    assert_eq!(o.code, 0, "--take-over: {}", o.stderr);
+    assert!(o.stderr.contains("Replaced 1 older Telepy host(s) in ~/.ssh/config (kept as config.bak): box."), "{}", o.stderr);
+    assert!(o.stderr.contains("Wrote 1 host(s) to ~/.ssh/telepy.d/") && o.stderr.contains("Connect with: ssh box"), "{}", o.stderr);
     let cfg = std::fs::read_to_string(dot.join("config")).unwrap();
-    let conf = std::fs::read_to_string(dot.join("telepy.conf")).unwrap();
-    assert!(cfg.starts_with(telepy_cli::sshcfg::INCLUDE_BLOCK) && !cfg.contains("# >>> telepy box >>>") && cfg.contains("Host work") && cfg.contains("Host *"), "{cfg}");
-    assert!(conf.contains("# >>> telepy box >>>") && conf.matches("# >>> telepy ").count() == 2, "{conf}");
-    assert_eq!(std::fs::read_to_string(dot.join("config.bak")).unwrap(), old);
-    // ssh 的 Include 相對路徑從真正的家目錄找：測試裡換成這個 telepy.conf 的完整路徑再問 ssh -G。
-    // ssh resolves a relative Include from the real home: point it at this telepy.conf before asking ssh -G.
+    let managed = std::fs::read_to_string(managed_path()).unwrap();
+    assert!(cfg.starts_with(telepy_cli::managed::INCLUDE_DIR_BLOCK) && !cfg.contains("# >>> telepy box >>>") && !cfg.contains("Host telepy-") && cfg.contains("Host work") && cfg.contains("Host *"), "{cfg}");
+    assert!(managed.contains("# >>> telepy box >>>") && managed.contains("# telepy-managed v1") && telepy_cli::managed::parse(&managed).unwrap().intact, "{managed}");
+    // ssh 的 Include 相對路徑從真正的家目錄找：測試裡換成完整路徑再問 ssh -G；再真的連一次（兩跳都經這個檔）。
+    // ssh resolves a relative Include from the real home: point it at the full path before asking ssh -G; then connect
+    // for real (both hops through this file).
     let probe = dot.join("config.probe");
-    std::fs::write(&probe, cfg.replace("Include telepy.conf", &format!("Include {}", dot.join("telepy.conf").display()))).unwrap();
+    let hop = |text: &str| text.replace("ProxyCommand ssh -W", &format!("ProxyCommand ssh -F {} -W", probe.display())).replace("~/.ssh/telepy_known_hosts", dot.join("telepy_known_hosts").to_str().unwrap());
+    std::fs::write(dot.join("managed.probe"), hop(&managed)).unwrap();
+    let probe_text = |cfg: &str| {
+        format!("{}Host *\n    IdentityFile {}\n    IdentitiesOnly yes\n    BatchMode yes\n", cfg.replace("Include telepy.d/*.conf", &format!("Include {}", dot.join("managed.probe").display())), alice.key.path.display())
+    };
+    std::fs::write(&probe, probe_text(&cfg)).unwrap();
     let g = tokio::process::Command::new("ssh").arg("-G").arg("-F").arg(&probe).arg("box").output().await.unwrap();
     let g = String::from_utf8_lossy(&g.stdout).to_lowercase();
     assert!(g.lines().any(|l| l == "stricthostkeychecking true"), "Telepy's pinning wins over Host *: {g}");
-    // 再跑一次：config 不變，telepy.conf 一樣。/ Again: the config is unchanged and telepy.conf the same.
+    let run = tokio::process::Command::new("ssh").arg("-F").arg(&probe).args(["box", "echo managed-file-ok"]).env("HOME", h).env("TELEPY_CONFIG_DIR", h.join("config")).env("TMPDIR", h).env_remove("SSH_AUTH_SOCK").stdin(std::process::Stdio::null()).output().await.unwrap();
+    assert!(String::from_utf8_lossy(&run.stdout).contains("managed-file-ok"), "plain ssh through the managed file: {}", String::from_utf8_lossy(&run.stderr));
+    // 再跑一次：什麼都不變；update 說是最新的。/ Again: nothing changes; update says it is current.
     let o = telepy(h, &["config", "install", "box"]).await;
-    assert!(o.code == 0 && !o.stderr.contains("Added `Include") && !o.stderr.contains("Moved"), "{}", o.stderr);
+    assert!(o.code == 0 && !o.stderr.contains("Added `Include") && !o.stderr.contains("Replaced"), "{}", o.stderr);
     assert_eq!(std::fs::read_to_string(dot.join("config")).unwrap(), cfg);
-    assert_eq!(std::fs::read_to_string(dot.join("telepy.conf")).unwrap(), conf);
+    assert_eq!(std::fs::read_to_string(managed_path()).unwrap(), managed);
+    let o = telepy(h, &["config", "update"]).await;
+    assert!(o.code == 0 && o.stderr.contains("is up to date (1 host(s))."), "{}", o.stderr);
+    let o = telepy(h, &["config", "update", "--check"]).await;
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    // doctor 拿這個檔跟 Telepy 的通道清單比。/ doctor compares this file with Telepy's tunnel list.
+    let o = telepy(h, &["doctor"]).await;
+    assert!(o.stdout.contains("lists Telepy's tunnels as they are (1)"), "doctor: {}", o.stdout);
 
     // lan：手動加一台、列出、用標籤刪掉。/ lan: add one by hand, list, remove it by label.
     let o = telepy(h, &["lan", "add", "box", "192.168.50.9", "--label", "nas", "--user", "pi"]).await;
@@ -1326,4 +1348,196 @@ fn regex_like_swap(text: &str, start: &str, end: &str, with: &str) -> String {
     let i = text.find(start).expect("start") + start.len();
     let j = i + text[i..].find(end).expect("end");
     format!("{}{with}{}", &text[..i], &text[j..])
+}
+
+/// `config update` 跟著 Telepy 走：改名、新增、刪除、帳號收回、`remove`、手改過的檔、限定通道的 token。
+/// 每一步都是真的伺服器與真的 API，檔案在暫存的 HOME。
+/// `config update` follows Telepy: a rename, a new tunnel, a deleted one, an account taken away, `remove`, a
+/// hand-edited file and a token limited to some tunnels. Every step uses the real server and API; files live in a
+/// temp HOME.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn config_update_follows_telepy() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let m = lab.machine("box", &[("pi", &[&lab.service, &alice.key]), ("root", &[&lab.service, &alice.key])], false).await;
+    let boxd = lab.device(&alice, "box", &m).await;
+    lab.username(&alice, &boxd, "pi").await;
+    let root = lab.username(&alice, &boxd, "root").await;
+    let nas = lab.device(&alice, "nas", &m).await;
+    lab.username(&alice, &nas, "pi").await;
+    let expires = chrono_like((std::time::SystemTime::now() + std::time::Duration::from_secs(86_400)).duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+    let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "laptop", "scopes": ["tunnels:read"], "expires_at": expires})).await;
+    assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+    let secret = r.json["secret"].as_str().unwrap().to_string();
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path();
+    assert_eq!(telepy(h, &["login", &base, "--token", &secret]).await.code, 0);
+    let dir = h.join(".ssh").join("telepy.d");
+    let file = || std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "conf")).unwrap();
+    let text = || std::fs::read_to_string(file()).unwrap();
+    let hosts = || telepy_cli::sshcfg::parse_stanzas(&text()).into_iter().filter(|s| s.options.iter().any(|(k, v)| k == "HostKeyAlias" && v.contains("-device-"))).map(|s| s.alias).collect::<Vec<_>>();
+
+    // 固定一個帳號：一個帳號 = 裝置名稱就是別名。/ One account chosen: one account = the device name is the alias.
+    let o = telepy(h, &["config", "install", "box@root"]).await;
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(text().contains("Host box\n") && text().contains("User root"), "{}", text());
+    let o = telepy(h, &["config", "install", "nas"]).await;
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert_eq!(hosts(), ["box", "nas"]);
+    assert!(std::fs::read_to_string(h.join(".ssh").join("config")).unwrap().starts_with(telepy_cli::managed::INCLUDE_DIR_BLOCK));
+
+    // 改名。/ A rename.
+    let r = lab.app.patch(&format!("/api/reverse/server/keys/{}", nas.tunnel_id), Some(&alice.token), json!({"host_friendly_name": "nas-box"})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let o = telepy(h, &["config", "update", "--check"]).await;
+    assert!(o.code == 1 && o.stderr.contains("is out of date") && o.stderr.contains("renamed from nas"), "{}", o.stderr);
+    let before = text();
+    assert_eq!(text(), before, "--check writes nothing");
+    let o = telepy(h, &["config", "update"]).await;
+    assert!(o.code == 0 && o.stderr.contains("Updated ~/.ssh/telepy.d/") && o.stderr.contains("renamed from nas"), "{}", o.stderr);
+    assert_eq!(hosts(), ["box", "nas-box"]);
+
+    // 新的通道：範圍是「這幾條」時不會自己加進來；--all 之後會。/ A new tunnel: not added while the scope is "these
+    // tunnels"; it is after --all.
+    let cam = lab.device(&alice, "cam", &m).await;
+    lab.username(&alice, &cam, "pi").await;
+    let o = telepy(h, &["config", "update"]).await;
+    assert!(o.code == 0 && o.stderr.contains("is up to date (2 host(s))"), "{}", o.stderr);
+    let o = telepy(h, &["config", "install", "--all"]).await;
+    assert!(o.code == 0 && o.stderr.contains("Wrote 3 host(s)"), "{}", o.stderr);
+    assert!(text().contains("# scope all"), "{}", text());
+    assert!(text().contains("User root") && !text().contains("Host box-pi"), "box keeps the one account chosen for it: {}", text());
+
+    // 刪掉的通道走掉。/ A deleted tunnel goes.
+    let r = lab.app.delete(&format!("/api/reverse/server/keys/{}?remove_device_keys=false", cam.tunnel_id), Some(&alice.token)).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let o = telepy(h, &["config", "update"]).await;
+    assert!(o.code == 0 && o.stderr.contains("cam") && o.stderr.contains("removed: the tunnel is gone"), "{}", o.stderr);
+    assert_eq!(hosts(), ["box", "nas-box"]);
+
+    // 固定的帳號被收回：那個主機走掉，說清楚為什麼。/ The chosen account taken away: that host goes, and why is said.
+    let r = lab.app.delete(&format!("/api/reverse/server/usernames/{root}"), Some(&alice.token)).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let o = telepy(h, &["config", "update"]).await;
+    assert!(o.code == 0 && o.stderr.contains("removed: that account is no longer yours") && o.stderr.contains("box: 1 of the accounts chosen for it are no longer yours"), "{}", o.stderr);
+    assert_eq!(hosts(), ["nas-box"]);
+    // 再裝一次 box（全部帳號）：回來了。/ box again with all accounts: back.
+    let o = telepy(h, &["config", "install", "box"]).await;
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert_eq!(hosts(), ["box", "nas-box"]);
+
+    // remove：從範圍拿掉，之後的 update 也不放回來。/ remove: out of the scope, and later updates leave it out.
+    let o = telepy(h, &["config", "remove", "nas-box"]).await;
+    assert!(o.code == 0 && o.stderr.contains("Removed nas-box from ~/.ssh/telepy.d/"), "{}", o.stderr);
+    assert!(text().contains(&format!("# exclude {} nas-box", nas.tunnel_id)), "{}", text());
+    let o = telepy(h, &["config", "update"]).await;
+    assert!(o.code == 0 && o.stderr.contains("is up to date (1 host(s))"), "{}", o.stderr);
+    assert_eq!(hosts(), ["box"]);
+    let o = telepy(h, &["config", "update", "--json"]).await;
+    let j: Value = serde_json::from_str(&o.stdout).unwrap_or_else(|_| panic!("{} {}", o.stdout, o.stderr));
+    assert_eq!((j["up_to_date"].as_bool(), j["hosts"].clone()), (Some(true), json!(["box"])), "{j}");
+
+    // 手改過的檔：不再自動覆寫（沒有終端機就停；--check 結束碼 2）。/ A hand-edited file is no longer overwritten
+    // (no terminal = stop; --check exits 2).
+    let kept = text();
+    std::fs::write(file(), format!("{kept}Host mine\n    User me\n")).unwrap();
+    let o = telepy(h, &["config", "update"]).await;
+    assert!(o.code != 0 && o.stderr.contains("was edited by hand, so it was left as it is"), "{}", o.stderr);
+    assert_eq!(telepy(h, &["config", "update", "--check"]).await.code, 2);
+    assert!(text().contains("Host mine"), "left as it is");
+    let o = telepy(h, &["config", "tidy", "--file", file().to_str().unwrap()]).await;
+    assert!(o.code != 0, "tidy doesn't touch a managed file even after an edit? it reads as managed: {}", o.stderr);
+    std::fs::write(file(), &kept).unwrap();
+    assert_eq!(telepy(h, &["config", "update", "--check"]).await.code, 0);
+
+    // 限定通道的 token：看不到 ≠ 刪了，所以不管檔案。/ A token limited to some tunnels: not visible ≠ deleted, so no file.
+    let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "one", "scopes": ["tunnels:read"], "expires_at": expires, "tunnel_ids": [boxd.tunnel_id]})).await;
+    assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+    let limited = r.json["secret"].as_str().unwrap().to_string();
+    let home2 = tempfile::tempdir().unwrap();
+    assert_eq!(telepy(home2.path(), &["login", &base, "--token", &limited]).await.code, 0);
+    let o = telepy(home2.path(), &["config", "install", "--all"]).await;
+    assert!(o.code != 0 && o.stderr.contains("limited to some tunnels"), "{}", o.stderr);
+    assert!(!home2.path().join(".ssh").join("telepy.d").exists());
+
+    // 以前裝在 telepy.conf 的區塊（網頁或舊版）：在終端機裡問。k = 留著（同名的不寫進新檔），d = 全部刪掉。
+    // Older blocks in telepy.conf (the web's or an older version's): asked in a terminal. k = keep (the same names
+    // stay out of the new file), d = delete them all.
+    if cfg!(target_os = "macos") {
+        let conf = h.join(".ssh").join("telepy.conf");
+        let o = telepy(h, &["config", "install", "--all", "--file", conf.to_str().unwrap()]).await;
+        assert_eq!(o.code, 0, "{}", o.stderr);
+        assert!(std::fs::read_to_string(&conf).unwrap().contains("# >>> telepy box >>>"));
+        // 看不懂的回答：什麼都不動。/ An answer not understood: nothing moves.
+        let o = telepy_tty(h, &["config", "update"], "x\n").await;
+        assert!(o.stdout.contains("\"x\" isn't one of r, d or k, so the older hosts are kept."), "{}", o.stdout);
+        assert!(std::fs::read_to_string(&conf).unwrap().contains("# >>> telepy box >>>"));
+        let o = telepy_tty(h, &["config", "update"], "k\n").await;
+        assert!(o.stdout.contains("Older Telepy hosts for this server are in ~/.ssh/telepy.conf: box, nas-box.") && o.stdout.contains("[d] delete them all"), "{}", o.stdout);
+        assert!(o.stdout.contains("Left out, older Telepy hosts of the same name are still in"), "{}", o.stdout);
+        assert!(hosts().is_empty(), "box is left to the older block: {:?}", hosts());
+        assert!(std::fs::read_to_string(&conf).unwrap().contains("# >>> telepy box >>>"));
+        let o = telepy_tty(h, &["config", "update"], "d\n").await;
+        assert!(o.stdout.contains("Deleted 2 older Telepy host(s) in ~/.ssh/telepy.conf (kept as telepy.conf.bak): box, nas-box."), "{}", o.stdout);
+        let left = std::fs::read_to_string(&conf).unwrap();
+        assert!(!left.contains("# >>> telepy "), "nothing of this server's is left, the server block included: {left}");
+        assert!(std::fs::read_to_string(h.join(".ssh").join("telepy.conf.bak")).unwrap().contains("# >>> telepy nas-box >>>"));
+        assert_eq!(hosts(), ["box"], "the new file has box again");
+        // 再跑：沒有舊的了，不再問。/ Again: nothing older is left, nothing is asked.
+        let o = telepy_tty(h, &["config", "update"], "").await;
+        assert!(!o.stdout.contains("Older Telepy hosts") && o.stdout.contains("is up to date"), "{}", o.stdout);
+    }
+
+    // --file 加上 @帳號：只裝那個帳號（box 現在只剩 pi）。/ --file with @account: that account only (box has only pi now).
+    let own = h.join("own.conf");
+    let o = telepy(h, &["config", "install", "box@pi", "--file", own.to_str().unwrap()]).await;
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(std::fs::read_to_string(&own).unwrap().contains("User pi"), "{}", std::fs::read_to_string(&own).unwrap());
+    let o = telepy(h, &["config", "install", "box@nobody", "--file", own.to_str().unwrap()]).await;
+    assert!(o.code != 0 && o.stderr.contains("box has no account nobody you can use"), "{}", o.stderr);
+
+    // remove --all：整個檔拿掉，留一份 .bak。/ remove --all: the whole file goes, a .bak stays.
+    let was = text();
+    let o = telepy(h, &["config", "remove", "--all"]).await;
+    assert!(o.code == 0 && o.stderr.contains("Removed ~/.ssh/telepy.d/"), "{}", o.stderr);
+    assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|e| e.path().extension().is_none_or(|x| x != "conf")));
+    let bak = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with(".conf.bak")).expect("a .bak");
+    assert_eq!(std::fs::read_to_string(bak).unwrap(), was);
+}
+
+/// 在假終端機（macOS 的 `script`）裡跑，`input` 當成打進去的字；輸出全在 stdout（終端機只有一個）。
+/// Run inside a pseudo-terminal (macOS `script`) with `input` typed in; everything lands on stdout (one terminal).
+async fn telepy_tty(home: &Path, args: &[&str], input: &str) -> Out {
+    use tokio::io::AsyncWriteExt;
+    let mut child = tokio::process::Command::new("script")
+        .args(["-q", "/dev/null", env!("CARGO_BIN_EXE_telepy")])
+        .args(args)
+        .env_remove("TELEPY_SSH_VIA")
+        .env("FORCE_HYPERLINK", "0")
+        .env("NO_COLOR", "1")
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("TELEPY_CONFIG_DIR", home.join("config"))
+        .env("TELEPY_SSH_DIR", home.join("ssh"))
+        .env("TELEPY_NO_KEYRING", "1")
+        .env("TMPDIR", home)
+        .env_remove("TELEPY_URL")
+        .env_remove("TELEPY_TOKEN")
+        .env_remove("SSH_AUTH_SOCK")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run script");
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).await.unwrap();
+    // 先讓程式走到問題再關掉輸入（`script` 收到 EOF 會送 ^D）。/ Let it reach the question before closing input (`script` sends ^D on EOF).
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    drop(stdin);
+    let out = child.wait_with_output().await.unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).replace("\r\n", "\n");
+    // 折行的終端機輸出接回一行再比。/ Lines the terminal wrapped are joined before comparing.
+    let joined = text.lines().map(str::trim).collect::<Vec<_>>().join(" ");
+    Out { code: out.status.code().unwrap_or(-1), stdout: format!("{text}\n{joined}"), stderr: String::from_utf8_lossy(&out.stderr).into() }
 }
