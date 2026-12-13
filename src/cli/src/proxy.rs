@@ -252,9 +252,9 @@ impl Ctx {
             return;
         }
         said.push(key);
-        eoutln!("{}: {message}", self.label);
+        eoutln!("{}", crate::ui::stamped(&format!("{}: {message}", self.label)));
         if let Some(a) = advice(code, &self.api.server) {
-            eoutln!("  {a}");
+            eoutln!("{}", crate::ui::stamped(&format!("  {a}")));
         }
     }
 }

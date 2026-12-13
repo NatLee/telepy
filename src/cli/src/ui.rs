@@ -652,14 +652,77 @@ pub fn told(text: &str, style: anstyle::Style, width: usize, colour: bool) -> St
     wrap(&linkify(text, colour && color::links()), width).iter().map(|l| format!("{}\n", color::paint(colour, style, l))).collect()
 }
 
+/// 開著時，印到 stderr 的每一句前面都有本機時間（`telepy vpn` 跑起來以後：跑久了才看得出事情是什麼時候發生的）。
+/// When on, every sentence printed to stderr starts with the local time (once `telepy vpn` runs: over a long run that
+/// is the only way to tell when something happened).
+static STAMP: AtomicBool = AtomicBool::new(false);
+/// 上一句蓋時間的日期：換日時先印一行日期，時間欄才不會在兩天之間看不出差別。
+/// The date of the last stamped sentence: a new day gets a date line first, so the time column stays unambiguous.
+static STAMP_DAY: std::sync::Mutex<Option<chrono::NaiveDate>> = std::sync::Mutex::new(None);
+
+pub fn stamp_lines(on: bool) {
+    STAMP.store(on, Ordering::SeqCst);
+}
+
+/// 時間欄佔幾格（給人看時 `HH:MM:SS ` = 9；沒開 = 0）：折行時從寬度裡扣掉。
+/// How many cells the time column takes (`HH:MM:SS ` = 9 for people; 0 when off), taken off the width when wrapping.
+pub fn stamp_width() -> usize {
+    if STAMP.load(Ordering::SeqCst) && human_err() {
+        9
+    } else {
+        0
+    }
+}
+
+/// 一句（可以是折好的幾行，結尾的換行照留）蓋上現在的本機時間。沒開時原樣傳回。
+/// A sentence (possibly several wrapped lines, a trailing newline kept) stamped with the local time now; as it is when off.
+pub fn stamped(text: &str) -> String {
+    if !STAMP.load(Ordering::SeqCst) {
+        return text.to_string();
+    }
+    let now = chrono::Local::now();
+    let day = now.date_naive();
+    let human = human_err();
+    let colour = color::enabled(Stream::Err);
+    let mut out = String::new();
+    if let Ok(mut last) = STAMP_DAY.lock() {
+        if human && last.is_some_and(|d| d != day) {
+            out.push_str(&format!("{}\n", color::paint(colour, color::DIM, &format!("── {} ──", day.format("%Y-%m-%d")))));
+        }
+        *last = Some(day);
+    }
+    out.push_str(&stamp_at(text, &now.format(if human { "%H:%M:%S" } else { "%Y-%m-%d %H:%M:%S" }).to_string(), human && colour));
+    out
+}
+
+/// [`stamped`] 的純函式：第一行前面是時間，折下去的行對齊時間後面的字。
+/// The pure part of [`stamped`]: the time before the first line, the lines it wraps into under the text after it.
+pub fn stamp_at(text: &str, time: &str, colour: bool) -> String {
+    let pad = " ".repeat(table::width(time).saturating_add(1));
+    let mut out = String::new();
+    for (i, line) in text.split_inclusive('\n').enumerate() {
+        if i == 0 {
+            out.push_str(&color::paint(colour, color::DIM, time));
+            out.push(' ');
+        } else if line != "\n" {
+            out.push_str(&pad);
+        }
+        out.push_str(line);
+    }
+    if out.is_empty() {
+        out.push_str(&color::paint(colour, color::DIM, time));
+    }
+    out
+}
+
 /// 一段說明（stderr）：給人看時照終端機的寬度折行、用 `style`；給腳本時是原本那幾行（`style` 照舊）。
 /// A passage (stderr): for people wrapped to the terminal's width, in `style`; for scripts the lines as they were
 /// (in `style` as before).
 pub fn tell(style: anstyle::Style, text: &str) {
     if human_err() {
-        eout!("{}", told(text, style, prose_width(Stream::Err), color::enabled(Stream::Err)));
+        eout!("{}", stamped(&told(text, style, prose_width(Stream::Err).saturating_sub(stamp_width()), color::enabled(Stream::Err))));
     } else {
-        eoutln!("{}", color::err(style, text));
+        eoutln!("{}", stamped(&color::err(style, text)));
     }
 }
 
@@ -1035,6 +1098,17 @@ fn visible_width(text: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stamp_goes_before_the_first_line_and_wrapped_lines_stay_under_the_text() {
+        assert_eq!(stamp_at("VPN up on utun8.\n", "09:41:07", false), "09:41:07 VPN up on utun8.\n");
+        assert_eq!(stamp_at("The SSH connection ended;\nreconnecting…\n", "09:41:07", false), "09:41:07 The SSH connection ended;\n         reconnecting…\n");
+        assert_eq!(stamp_at("  rest     everything else", "2026-12-14 09:41:07", false), "2026-12-14 09:41:07   rest     everything else", "the script format: one line, the full date");
+        assert_eq!(stamp_at("a\n\nb\n", "09:41:07", false), "09:41:07 a\n\n         b\n", "an empty line stays empty");
+        assert_eq!(crate::tapi::strip_ansi(&stamp_at("x\n", "09:41:07", true)), "09:41:07 x\n", "colour only wraps the time");
+        let stamped = stamp_at("The SSH connection to the device is\ndown; telepy is reconnecting.\n", "09:41:07", false);
+        assert!(stamped.lines().all(|l| table::width(l) <= 9 + 36), "a line wrapped to the width less the time column fits: {stamped}");
+    }
 
     #[test]
     fn sizes_and_durations_read_like_people_write_them() {
