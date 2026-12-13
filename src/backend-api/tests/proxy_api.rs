@@ -283,6 +283,21 @@ async fn a_standard_proxy_client_gets_through_with_the_tunnel_as_user_and_a_toke
     let basic = |user: &str, pass: &str| format!("Proxy-Authorization: Basic {}\r\n", base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}")));
     let get = |auth: String, port: u16| format!("GET http://127.0.0.1:{port}/status?x=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth}Proxy-Connection: keep-alive\r\n\r\n");
 
+    // 連上來不說話的連線有上限：同一個來源第 33 條直接被關掉；說話的那些一走，又有位子。
+    // Connections that connect and say nothing are limited: the 33rd from one source is closed at once; once those go, there is room again.
+    let mut idle = Vec::new();
+    for _ in 0..telepy_server::proxy::listener::WAITING_PER_SOURCE {
+        idle.push(tokio::net::TcpStream::connect(("127.0.0.1", proxy)).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut extra = tokio::net::TcpStream::connect(("127.0.0.1", proxy)).await.unwrap();
+    let _ = extra.write_all(get(String::new(), web).as_bytes()).await;
+    let mut answer = Vec::new();
+    let got = tokio::time::timeout(Duration::from_secs(5), extra.read_to_end(&mut answer)).await;
+    assert!(matches!(got, Ok(Ok(0)) | Ok(Err(_))), "the 33rd silent connection got an answer: {:?}", String::from_utf8_lossy(&answer));
+    drop(idle);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
     // 沒帶帳密 / token 不對 = 407，請客戶端帶帳密。/ No credentials or a wrong token = 407 asking for them.
     let r = through(proxy, get(String::new(), web)).await;
     assert!(r.starts_with("HTTP/1.1 407 ") && r.contains("Proxy-Authenticate: Basic realm=") && r.contains("token_required"), "{r}");
