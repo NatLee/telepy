@@ -20,7 +20,11 @@ use super::pool::Lease;
 use super::resolve::Resolver;
 use crate::state::AppState;
 
-/// 一個開著的代理。drop 即停止接新連線；lease 跟著 proxy 活（已在傳的連線各自持有一份）。
+/// 一個開著的代理。drop 即停止接新連線，**已經在傳的連線也一起結束**（它們是接連線那個工作底下的工作）：遠端瀏覽器的
+/// session 停了，它的連線沒有理由留著——以前它們各自拿著一份 lease 繼續跑，要等瀏覽器那頭的 socket 自己關。
+/// An open proxy. Dropping it stops accepting **and ends the connections already relaying** (they are tasks of the
+/// accepting task): once the remote browser's session has stopped nothing should keep its connections — they used to
+/// run on, each holding a lease, until the browser's own sockets closed.
 pub struct SocksProxy {
     pub port: u16,
     lease: Arc<Lease>,
@@ -81,8 +85,20 @@ impl SocksProxy {
         let resolver = Arc::new(Resolver::default());
         let for_task = lease.clone();
         let accept = tokio::spawn(async move {
+            // 這個集合跟著這個工作走：工作被中止，裡面的連線全部中止。/ The set lives with this task: aborting the task aborts every connection in it.
+            let mut conns = tokio::task::JoinSet::new();
             loop {
-                let Ok((client, peer)) = listener.accept().await else { break };
+                let accepted = tokio::select! {
+                    accepted = listener.accept() => accepted,
+                    // 結束了的收掉，不然集合只會長大。/ Reap the finished ones, or the set only grows.
+                    Some(_) = conns.join_next(), if !conns.is_empty() => continue,
+                };
+                // 接不了（多半是開不出更多檔案）：等一下再試。不能就此結束：這個工作一結束，正在傳的連線會跟著被中止。
+                // An accept that failed (mostly: no more files): try again shortly. Ending here is not an option: when this task ends, the connections relaying end with it.
+                let Ok((client, peer)) = accepted else {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    continue;
+                };
                 // 不是瀏覽器容器來的：直接關掉，什麼都不讀（誰都能來敲，所以只記 debug）。
                 // Not from the browser container: closed unread (anyone can knock, so debug level only).
                 if !source_allowed(&allow, peer.ip()) {
@@ -90,7 +106,7 @@ impl SocksProxy {
                     continue;
                 }
                 let (state, lease, resolver) = (state.clone(), for_task.clone(), resolver.clone());
-                tokio::spawn(async move {
+                conns.spawn(async move {
                     if let Err(e) = serve(&state, lease, resolver, client, peer).await {
                         tracing::debug!(error = %e, "socks: connection ended with error");
                     }

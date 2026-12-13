@@ -191,6 +191,26 @@ async fn socks_proxy_only_serves_the_browser_container() {
     s.read_exact(&mut hello).await.unwrap();
     assert_eq!(&hello, b"hello");
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    // session 停了（代理被丟掉）：已經在傳的連線一起結束，不等瀏覽器或目的地先關。
+    // The session stopped (the proxy was dropped): connections already relaying end with it, without waiting for the browser or the destination to close.
+    let quiet = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let quiet_port = quiet.local_addr().unwrap().port();
+    let (ended_tx, mut ended) = tokio::sync::mpsc::unbounded_channel::<()>();
+    tokio::spawn(async move {
+        let (mut held, _) = quiet.accept().await.unwrap();
+        let mut b = [0u8; 64];
+        // 自己從不關，也不說話：只等對方結束。/ Never closes or speaks itself: it only waits for the other end.
+        while matches!(held.read(&mut b).await, Ok(n) if n > 0) {}
+        let _ = ended_tx.send(());
+    });
+    let mut kept = socks_connect(open.port, "127.0.0.1", quiet_port).await.expect("CONNECT to the quiet service");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(open);
+    let mut b = [0u8; 8];
+    let got = tokio::time::timeout(Duration::from_secs(5), kept.read(&mut b)).await;
+    assert!(matches!(got, Ok(Ok(0) | Err(_))), "the browser's connection stayed after the session stopped: {got:?}");
+    assert!(tokio::time::timeout(Duration::from_secs(5), ended.recv()).await.is_ok(), "the device's side of it stayed too");
 }
 
 /// 找不到瀏覽器容器（名稱解析不到）：開不了 session，錯誤說的是伺服器這邊的問題，沒有任何代理被開出來

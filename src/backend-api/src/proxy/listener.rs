@@ -38,11 +38,61 @@ use tokio::net::TcpListener;
 use super::request::{self, Wanted};
 use super::ProxyError;
 use crate::state::AppState;
-use crate::util::TimeMath;
+use crate::util::{Locked, TimeMath};
 
 /// 請求標頭最多讀這麼多、最多等這麼久。/ How much of a request head is read, and for how long.
 pub const MAX_HEAD: usize = 32 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(20);
+/// 還沒通過認證的連線，同時最多幾條、同一個來源最多幾條。入口對整個網際網路開著，而一條連線在送完請求、驗過 token
+/// 之前不必付出任何代價：沒有上限的話，光是連上來不說話就能把伺服器的檔案代號用光（每條最多留 `HEAD_TIMEOUT`）。
+/// 驗過之後就不算在這裡了（那時歸每個憑證自己的連線上限管）。
+/// How many connections may be waiting to authenticate at once, in all and from one source. The endpoint faces the
+/// whole Internet, and until it has sent its request and its token was checked a connection costs its sender
+/// nothing: without a limit, connecting and saying nothing was enough to use up the server's file descriptors (each
+/// stays `HEAD_TIMEOUT` at most). Once checked it no longer counts here (each credential's own connection limit does).
+pub const WAITING_MAX: usize = 256;
+pub const WAITING_PER_SOURCE: usize = 32;
+
+/// 還在等認證的連線，照來源數。/ Connections still waiting to authenticate, counted by source.
+#[derive(Default)]
+pub struct Waiting {
+    by_source: std::sync::Mutex<std::collections::HashMap<IpAddr, usize>>,
+}
+
+impl Waiting {
+    /// 佔一個位子；滿了（全部，或這個來源）回 `None`，那條連線直接關掉。/ Take a place; `None` when full (in all, or for this source), and that connection is just closed.
+    pub fn enter(self: &Arc<Self>, source: IpAddr) -> Option<WaitingPlace> {
+        let mut by_source = self.by_source.locked();
+        let total: usize = by_source.values().sum();
+        let mine = by_source.get(&source).copied().unwrap_or(0);
+        if total >= WAITING_MAX || mine >= WAITING_PER_SOURCE {
+            return None;
+        }
+        by_source.insert(source, mine.saturating_add(1));
+        Some(WaitingPlace { waiting: self.clone(), source })
+    }
+}
+
+/// 佔著的那個位子；丟掉就還回去。/ The place taken; dropping it gives it back.
+pub struct WaitingPlace {
+    waiting: Arc<Waiting>,
+    source: IpAddr,
+}
+
+impl Drop for WaitingPlace {
+    fn drop(&mut self) {
+        let mut by_source = self.waiting.by_source.locked();
+        match by_source.get(&self.source).copied() {
+            Some(n) if n > 1 => {
+                by_source.insert(self.source, n.saturating_sub(1));
+            }
+            _ => {
+                by_source.remove(&self.source);
+            }
+        }
+    }
+}
+
 const REALM: &str = "Telepy device proxy: user = tunnel, password = token";
 
 /// `Proxy-Authorization`（加 `Telepy-Tunnel`）→（通道那一段、token）。/ `Proxy-Authorization` (and `Telepy-Tunnel`) → (the tunnel part, the token).
@@ -120,7 +170,13 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
 }
 
 /// 一條代理客戶端的連線，從讀請求到轉接結束。/ One proxy client connection, from reading the request to the end of the relay.
-pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(state: AppState, mut client: S, ip: Option<IpAddr>) -> std::io::Result<()> {
+pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(state: AppState, client: S, ip: Option<IpAddr>) -> std::io::Result<()> {
+    serve_from(state, client, ip, None).await
+}
+
+/// 同上；`place` = 這條連線在「等認證」裡佔的位子，token 與通道都驗過就還回去。
+/// The same; `place` = this connection's place among those waiting to authenticate, given back once its token and tunnel were checked.
+pub async fn serve_from<S: AsyncRead + AsyncWrite + Unpin>(state: AppState, mut client: S, ip: Option<IpAddr>, place: Option<WaitingPlace>) -> std::io::Result<()> {
     let mut buf = vec![0u8; 4096];
     let mut have = 0usize;
     // 整段請求開頭一個期限：以前是每次讀取各 20 秒，一次送一個位元組就能把一條連線撐很久。
@@ -168,6 +224,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(state: AppState, mut clien
         Ok(s) => s,
         Err(e) => return client.write_all(&response(&e)).await,
     };
+    drop(place);
     let conn = match session.open(&state, &wanted.host, wanted.port, max).await {
         Ok(c) => c,
         Err(e) => return client.write_all(&response(&e)).await,
@@ -205,9 +262,15 @@ pub fn tls_acceptor(cert: Option<&str>, key: Option<&str>) -> anyhow::Result<Opt
 
 /// 在 `listener` 上接代理客戶端，直到程式結束。/ Accepts proxy clients on `listener` for as long as the process runs.
 pub async fn accept_loop(state: AppState, listener: TcpListener, tls: Option<tokio_rustls::TlsAcceptor>) {
+    let waiting = Arc::new(Waiting::default());
     loop {
         let Ok((stream, peer)) = listener.accept().await else {
             tokio::time::sleep(Duration::from_millis(200)).await;
+            continue;
+        };
+        // 等認證的已經滿了：這條直接關掉，什麼都不讀。/ Those waiting to authenticate are at the limit: this one is closed unread.
+        let Some(place) = waiting.enter(peer.ip()) else {
+            tracing::debug!(%peer, "proxy endpoint: too many connections waiting to authenticate, closed");
             continue;
         };
         let _ = stream.set_nodelay(true);
@@ -216,10 +279,10 @@ pub async fn accept_loop(state: AppState, listener: TcpListener, tls: Option<tok
             let ip = Some(peer.ip());
             let result = match tls {
                 Some(acceptor) => match tokio::time::timeout(HEAD_TIMEOUT, acceptor.accept(stream)).await {
-                    Ok(Ok(s)) => serve(state, s, ip).await,
+                    Ok(Ok(s)) => serve_from(state, s, ip, Some(place)).await,
                     _ => Ok(()),
                 },
-                None => serve(state, stream, ip).await,
+                None => serve_from(state, stream, ip, Some(place)).await,
             };
             if let Err(e) = result {
                 tracing::debug!(error = %e, %peer, "proxy endpoint: connection ended with an error");
@@ -249,6 +312,35 @@ pub async fn run(state: AppState) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn connections_waiting_to_authenticate_are_limited_in_all_and_per_source() {
+        use std::net::{IpAddr, Ipv4Addr};
+        let waiting = std::sync::Arc::new(super::Waiting::default());
+        let ip = |n: u8| IpAddr::V4(Ipv4Addr::new(203, 0, 113, n));
+        // 一個來源佔不滿整個入口。/ One source can't take the whole endpoint.
+        let mut held: Vec<_> = (0..super::WAITING_PER_SOURCE).map(|_| waiting.enter(ip(1)).expect("room for this source")).collect();
+        assert!(waiting.enter(ip(1)).is_none(), "the same source is at its limit");
+        assert!(waiting.enter(ip(2)).is_some(), "another source still gets in");
+        // 驗過（或走了）就把位子還回去。/ Authenticated (or gone) gives the place back.
+        held.pop();
+        let again = waiting.enter(ip(1));
+        assert!(again.is_some());
+        drop(again);
+        drop(held);
+        // 全部的上限。/ The limit in all.
+        let mut all = Vec::new();
+        let mut n = 0u8;
+        while all.len() < super::WAITING_MAX {
+            n += 1;
+            for _ in 0..super::WAITING_PER_SOURCE.min(super::WAITING_MAX - all.len()) {
+                all.push(waiting.enter(ip(n)).expect("room in all"));
+            }
+        }
+        assert!(waiting.enter(ip(250)).is_none(), "full in all, whoever asks");
+        all.clear();
+        assert!(waiting.enter(ip(250)).is_some());
+    }
+
     use super::*;
 
     #[test]
