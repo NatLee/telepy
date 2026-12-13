@@ -654,6 +654,33 @@ fn to_conn(device: &Device, flow: u32, what: FromPeer) {
     }
 }
 
+/// 在 agent 的開頭（`HELLO_LINE` 那一行加上緊接著的 `Hello` frame）裡把「會帶 TCP」拿掉。給在中間轉接的 `telepy vpn`
+/// 用：裝置的 sshd 限制了 TCP 轉送時，TCP 就不經 carrier 走（那些限制管不到 carrier 開的連線）。回 `Some(true)` = 找到
+/// 並拿掉了；`Some(false)` = 開頭不是那個樣子（沒有 carrier、舊的 agent），原樣放行；`None` = 還不夠，多讀一點再來。
+/// In the agent's opening (the `HELLO_LINE` and the `Hello` frame right after it), take "carries TCP" out. For
+/// `telepy vpn`, which sits in between: when the device's sshd limits TCP forwarding, TCP does not go through the
+/// carrier (those limits can't reach connections the carrier opens). `Some(true)` = found and taken out;
+/// `Some(false)` = the opening is not of that shape (no carrier, an older agent), let through as it is; `None` = not
+/// enough yet, read more and try again.
+pub fn clear_tcp_in_opening(buf: &mut [u8]) -> Option<bool> {
+    let hello = format!("{HELLO_LINE}\n");
+    let at = buf.windows(hello.len()).position(|w| w == hello.as_bytes());
+    let Some(at) = at else {
+        let none = buf.windows(NONE_LINE.len()).any(|w| w == NONE_LINE.as_bytes());
+        // 登入時的雜訊可能很長：太長還沒看到就算了。/ Login noise may be long: give up past a limit.
+        return (none || buf.len() > 64 * 1024).then_some(false);
+    };
+    let frame = at.saturating_add(hello.len());
+    // [u32 長度][種類][旗標]… / [u32 length][kind][flags]…
+    let kind = *buf.get(frame.saturating_add(4))?;
+    let flags = buf.get_mut(frame.saturating_add(5))?;
+    if kind != K_HELLO {
+        return Some(false);
+    }
+    *flags &= !2;
+    Some(true)
+}
+
 /// 讀 agent 的開頭：`Ok(true)` = agent 在，`Ok(false)` = 裝置上沒有能用的 carrier。
 /// Read the agent's opening: `Ok(true)` = the agent is there, `Ok(false)` = no usable carrier on the device.
 pub async fn read_opening<R: AsyncRead + Unpin>(r: &mut BufReader<R>) -> std::io::Result<bool> {
@@ -740,6 +767,17 @@ mod tests {
             let wire = [&[0u8, 0, 0, 7, K_HELLO, byte][..], b"2.18."].concat();
             assert_eq!(decode(&wire).unwrap().unwrap().0, Frame::Hello { version: "2.18.".into(), ping, tcp: false });
         }
+    }
+
+    #[test]
+    fn the_tcp_flag_can_be_taken_out_of_the_opening() {
+        let hello = encode(&Frame::Hello { version: "2.38.0".into(), ping: true, tcp: true });
+        let mut opening = [b"Welcome to the device\n".as_slice(), format!("{HELLO_LINE}\n").as_bytes(), &hello].concat();
+        assert_eq!(clear_tcp_in_opening(&mut opening[..30]), None, "not all there yet");
+        assert_eq!(clear_tcp_in_opening(&mut opening), Some(true));
+        let at = opening.len() - hello.len();
+        assert_eq!(decode(&opening[at..]).unwrap().unwrap().0, Frame::Hello { version: "2.38.0".into(), ping: true, tcp: false }, "ping stays, TCP goes");
+        assert_eq!(clear_tcp_in_opening(&mut format!("{NONE_LINE}\n").into_bytes()), Some(false), "no carrier: through as it is");
     }
 
     #[test]

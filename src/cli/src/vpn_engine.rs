@@ -1064,7 +1064,7 @@ impl Ctx {
             return Ok((vpn::socks5_connect(real, port), name));
         }
         if !self.sshd_names {
-            return Err(format!("{name}: the device is a Mac, whose sshd can't take a name; names need its carrier (--carrier) or --dns-server"));
+            return Err(format!("{name}: the device is a Mac, whose sshd can't take a name; names need its carrier or --dns-server"));
         }
         Ok((vpn::socks5_connect_name(&name, port).ok_or("a name too long for SOCKS")?, name))
     }

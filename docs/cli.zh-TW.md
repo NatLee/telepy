@@ -489,20 +489,20 @@ telepy vpn box 192.168.1.0/24                          # 那個網段上的每�
 telepy vpn box                                         # Telepy 知道的裝置網段（跟你自己重疊的會略過）
 telepy vpn box 192.168.1.0/24 --dns-domain corp.lan    # corp.lan 底下的名稱也通，由裝置去找
 telepy vpn box 192.168.1.0/24 --dns-domain corp.lan --dns-server 192.168.1.1   # …或改問那個網路的 DNS 伺服器
-telepy vpn box 192.168.1.0/24 --carrier                # ping 和 UDP 也通，借裝置上本來就有的 Telepy carrier
+telepy vpn box 192.168.1.0/24 --no-carrier             # 只帶 TCP 與 DNS，裝置上什麼都不跑
 telepy vpn box --all                                   # 全部流量都經過裝置：網站看到的是它的位址
 telepy vpn box --all --check --probe 192.168.1.20:22   # 先試試看，不需要管理員權限
 ```
 
 `telepy vpn` 讓這台電腦連得到裝置後面的網段，直到按 Ctrl+C：`ssh`、瀏覽器、資料庫工具，任何走 TCP 的程式連 `192.168.1.20` 都像人在那個網路上一樣。它會在這台電腦加一張網路卡和路由，所以需要管理員權限；第一次執行會問你要怎麼給（細節見下面的 **管理員權限**）。
 
-**它不打擾裝置。** 裝置上什麼都不裝、不複製、不執行：沒有 shell、沒有腳本、也沒有 Python。每條連線都是裝置的 sshd 本來就會為 `ssh -L`、`ssh -D` 做的 TCP 轉送，所以只要 sshd 允許 TCP 轉送就能用（路由器上的 Dropbear 也行），裝置的紀錄裡也只會看到一次帶轉送的 SSH 登入。跟它很像的 sshuttle 會在裝置上跑一小段 Python 程式，`telepy vpn` 不會——除非你加 `--carrier`（見下面），那會啟動裝置上本來就有的 Telepy carrier。
+**它不打擾裝置。** 裝置上什麼都不裝、不複製、不執行：沒有 shell、沒有腳本、也沒有 Python。每條連線都是裝置的 sshd 本來就會為 `ssh -L`、`ssh -D` 做的 TCP 轉送，所以只要 sshd 允許 TCP 轉送就能用（路由器上的 Dropbear 也行），裝置的紀錄裡也只會看到一次帶轉送的 SSH 登入。跟它很像的 sshuttle 會在裝置上跑一小段 Python 程式。`telepy vpn` 只會在裝置本來就有 Telepy carrier 時啟動它（見下面），而且只在 VPN 開著時跑；加 `--no-carrier` 連這個也不跑。
 
 | | 會發生什麼事 |
 | --- | --- |
 | 這台電腦 | 一張網路卡（`utun` / `tun`；Windows 上是名叫 `telepy` 的 Wintun 網路卡），每個網段一條路由；用 `--dns-domain` 時再加上 `/etc/resolver/<網域>`（macOS）、這張網卡的 systemd-resolved 設定（Linux）或一條名稱解析原則規則（Windows）。按 Ctrl+C 全部收掉。如果 `telepy vpn` 是被強制結束（或電腦斷電），網路卡和它的路由會自己消失，其他留下的東西由下一次 `telepy vpn` 收掉。 |
 | 中間 | 一條經過 Telepy 的 SSH 連線（127.0.0.1 上的 `ssh -D`）。斷了的話 `telepy vpn` 會隔 1、2、4… 最多 30 秒重連，這段期間網路卡會留著。如果是在 Telepy 的**即時連線**頁被結束的（你自己按的，或管理這條通道的人按的），它就不重連：說出是誰結束的、把 VPN 收掉，並以 5 結束。權限沒有被收回，同一行指令就能再開。如果連線是因為你的權限被拿掉而收掉的，它以 4 結束，再開也會被拒絕。 |
-| 裝置上 | 它的 sshd 用你登入的帳號開出每條連線；加 `--carrier` 時還有 carrier 的 `vpn-agent`，只在 VPN 開著時跑 |
+| 裝置上 | 它的 sshd 用你登入的帳號開出每條連線；裝置有 carrier 時還有它的 `vpn-agent`（加 `--no-carrier` 就沒有），只在 VPN 開著時跑 |
 | 名稱（`--dns-domain`） | 這台電腦用 198.18.128.0/17 裡的替身位址回答這個網域底下的名稱；連到替身位址的連線會用名稱交給裝置，由裝置的 sshd 照裝置自己的方式查（`/etc/hosts`、它的 DNS 伺服器…） |
 | 名稱（`--dns-server`） | 這個網域底下的名稱改問那台 DNS 伺服器，經裝置走 TCP：拿到真正的答案（各種紀錄都有），裝置是 Mac 也行 |
 | 連線 | VPN 先從裝置連，連上了才讓你程式的連線接通，所以連到沒開的埠會馬上「連線被拒」，不會看起來像開著 |
@@ -524,24 +524,24 @@ telepy vpn box --all --check --probe 192.168.1.20:22   # 先試試看，不需�
 - **連進這台電腦的人照樣收得到回覆。** 這台電腦同時在服務別人時，回覆本來會被導進 VPN，對方永遠收不到。Telepy 伺服器本機就是這種電腦：每台裝置的通道都是連進來的連線，連這個 VPN 自己走的那條也是。所以每個連到這台電腦「在聽的埠」的位址，都會得到一條照原路回去的主機路由：VPN 啟動時已經連著的先加，之後新來的出現時再加（新來的第一次連線會多等大約一秒）。那條路由還在的期間，這台電腦自己連到那個位址的連線也不走 VPN。對方最後一條連線關閉十分鐘後，路由就拿掉。
 - DNS 伺服器在你自己區網裡時，名稱仍由它查。公開的 DNS 伺服器（`1.1.1.1`）跟其他流量一樣經過裝置。
 - 在你路由器後面、屬於你自己網路的 DNS 伺服器（例如公司內部、私有位址的那一台），裝置是連不到的。`telepy vpn` 在第一次查詢時會發現（大約要六秒），說明一句，之後那台伺服器就留在原本的路上，不經過 VPN。
-- 其他原因讓裝置問不到的 DNS 伺服器（裝置的網路擋掉了，或那台伺服器不接 TCP 的查詢），改由裝置自己查：程式看到的是 198.18.128.0/17 裡的替身位址，跟 `--dns-domain` 一樣，連線時才把名稱交給裝置。會說明一句，而且每五分鐘再試一次那台伺服器。這需要裝置的 sshd 收得下名稱，所以沒加 `--carrier` 的 Mac 裝置不行。
+- 其他原因讓裝置問不到的 DNS 伺服器（裝置的網路擋掉了，或那台伺服器不接 TCP 的查詢），改由裝置自己查：程式看到的是 198.18.128.0/17 裡的替身位址，跟 `--dns-domain` 一樣，連線時才把名稱交給裝置。會說明一句，而且每五分鐘再試一次那台伺服器。這需要裝置的 sshd 收得下名稱，所以沒有 carrier 的 Mac 裝置不行。
 
 **兩邊是同一個網段。** 裝置那邊是 192.168.1.0/24、你這邊也是的話，整段導過去會切斷你自己的網路。`telepy vpn` 會略過這一段，改成把 Telepy 知道的那幾台主機一台一台導過去（來自 `telepy lan scan` 或 `telepy lan add`），並跳過在你這邊是自己電腦、閘道或 DNS 伺服器的位址。其他主機自己指定：`telepy vpn box 192.168.1.50`。
 
 **先試試看（`--check`）。** `telepy vpn box --check` 什麼都不啟動，也不需要管理員權限。它會列出要導哪些流量、略過哪些與原因、哪些走原本的路，然後真的開 SSH 連線，經裝置去連幾台主機：掃描看過有開埠的，加上你用 `--probe 主機:埠` 指定的。這一步通了，VPN 就會通；不通的話，會寫出哪一台失敗、怎麼失敗。
 
-**不用 SSH 金鑰（`--over proxy`）。** VPN 也可以改走 Telepy 的裝置代理，不用你自己的 SSH 連線：`telepy vpn box --over proxy`。每條連線經網頁的埠送到 Telepy，再由裝置的 sshd 照常開出去，所以裝置那邊什麼都沒變。它需要 `proxy:use`（而且裝置代理要開著），不需要 SSH 金鑰；通道 token 不用加這個參數，一律走這條路。`--dns-domain` 底下的名稱由 Telepy 用裝置自己的方式查，所以 Mac 裝置不加 `--dns-server` 也行。`--carrier` 需要 SSH 那條路。Telepy 會把它記成通道上的一段代理，並套用站台的同時連線上限（站台設定 → **裝置代理** →「**每個憑證經每條通道的連線數**」，預設 128）。`--check` 一樣適用。
+**不用 SSH 金鑰（`--over proxy`）。** VPN 也可以改走 Telepy 的裝置代理，不用你自己的 SSH 連線：`telepy vpn box --over proxy`。每條連線經網頁的埠送到 Telepy，再由裝置的 sshd 照常開出去，所以裝置那邊什麼都沒變。它需要 `proxy:use`（而且裝置代理要開著），不需要 SSH 金鑰；通道 token 不用加這個參數，一律走這條路。`--dns-domain` 底下的名稱由 Telepy 用裝置自己的方式查，所以 Mac 裝置不加 `--dns-server` 也行。裝置的 carrier 需要 SSH 那條路，所以這裡不用它。Telepy 會把它記成通道上的一段代理，並套用站台的同時連線上限（站台設定 → **裝置代理** →「**每個憑證經每條通道的連線數**」，預設 128）。`--check` 一樣適用。
 
-TCP 會轉送，DNS 也會：問裝置後面任何一台 DNS 伺服器的查詢（UDP 53 埠）會改走 TCP 送過去，DNS 伺服器本來就都接受 TCP。沒加 `--carrier` 時，ping 和其他 UDP 不會過去，因為 SSH 只帶 TCP；它們會馬上收到「被過濾」，不會乾等到逾時，`telepy vpn` 第一次遇到也會說明。`--dns-domain` 以外的名稱留在本機。裝置是 Mac 時，`--dns-domain` 要搭配 `--dns-server` 或 `--carrier`：Apple 的 sshd 被要求連一個名稱時會把整條 SSH 連線斷掉，所以請用那個網路的 DNS 伺服器、位址（`telepy lan ls box` 會列出來），或這台電腦的 `/etc/hosts`。閒置的連線只要兩端還留著就不會被切（SSH 放著一小時也沒事）。存取規則跟 `telepy ssh` 一樣：要有 `tunnels:read`、你的個人 SSH 金鑰，以及你在這台裝置上可以用的帳號，裝置的 sshd 也要允許 TCP 轉送（不允許時 `telepy vpn` 會告訴你）。執行期間，Telepy 會在這條通道上把你顯示成一個 SSH 連線。
+TCP 會轉送，DNS 也會：問裝置後面任何一台 DNS 伺服器的查詢（UDP 53 埠）會改走 TCP 送過去，DNS 伺服器本來就都接受 TCP。沒有裝置的 carrier 時，ping 和其他 UDP 不會過去，因為 SSH 只帶 TCP；它們會馬上收到「被過濾」，不會乾等到逾時，`telepy vpn` 第一次遇到也會說明。`--dns-domain` 以外的名稱留在本機。裝置是 Mac 而且沒有 carrier 時，`--dns-domain` 要搭配 `--dns-server`：Apple 的 sshd 被要求連一個名稱時會把整條 SSH 連線斷掉，所以請用那個網路的 DNS 伺服器、位址（`telepy lan ls box` 會列出來），或這台電腦的 `/etc/hosts`。閒置的連線只要兩端還留著就不會被切（SSH 放著一小時也沒事）。存取規則跟 `telepy ssh` 一樣：要有 `tunnels:read`、你的個人 SSH 金鑰，以及你在這台裝置上可以用的帳號，裝置的 sshd 也要允許 TCP 轉送（不允許時 `telepy vpn` 會告訴你）。執行期間，Telepy 會在這條通道上把你顯示成一個 SSH 連線。
 
-**連線怎麼結束、同時能有幾條**：程式關掉的連線，裝置那頭也會馬上關掉。只關一半（送完資料、等對方回覆）也會照樣傳過去，所以這類程式收得到回覆。一頭講完之後，另一頭最多可以安靜兩分鐘，超過 VPN 就把這條連線收掉，Linux 的 NAT 路由器也是這個規則；兩頭都還開著的連線沒有這個時限。每條連線在這台電腦的 `ssh` 裡也要佔一個位置。macOS 與 Linux 上，`telepy vpn` 會替自己和 ssh 調高可以開啟的檔案數，夠放幾千條。Windows 的 ssh 最多只能開 256 個檔案，而且改不了，所以 VPN 同時大約帶 230 條連線：超過時新的連線會立刻被拒絕（會說明一次），其他連線一關掉就又連得上。用 `--over proxy` 時中間沒有 ssh，上限是裝置代理自己的（預設 128 條，網站設定可以改）。遠端一直不關的連線，ssh 自己會留到對方關為止。這種連線把 ssh 佔滿、而且連續 30 秒都沒空出來的話，`telepy vpn` 會把 ssh 重開：當下經 VPN 開著的連線會斷，程式會自己重連。裝置的 SSH 伺服器也有它自己的上限；滿的是它的時候，會另外說一句。加了 `--carrier`、而且裝置上的 carrier 是這一版或更新的，連線就完全不經過 ssh 的轉送，上面這些 ssh 的上限都不適用：見下一段。
+**連線怎麼結束、同時能有幾條**：程式關掉的連線，裝置那頭也會馬上關掉。只關一半（送完資料、等對方回覆）也會照樣傳過去，所以這類程式收得到回覆。一頭講完之後，另一頭最多可以安靜兩分鐘，超過 VPN 就把這條連線收掉，Linux 的 NAT 路由器也是這個規則；兩頭都還開著的連線沒有這個時限。每條連線在這台電腦的 `ssh` 裡也要佔一個位置。macOS 與 Linux 上，`telepy vpn` 會替自己和 ssh 調高可以開啟的檔案數，夠放幾千條。Windows 的 ssh 最多只能開 256 個檔案，而且改不了，所以 VPN 同時大約帶 230 條連線：超過時新的連線會立刻被拒絕（會說明一次），其他連線一關掉就又連得上。用 `--over proxy` 時中間沒有 ssh，上限是裝置代理自己的（預設 128 條，網站設定可以改）。遠端一直不關的連線，ssh 自己會留到對方關為止。這種連線把 ssh 佔滿、而且連續 30 秒都沒空出來的話，`telepy vpn` 會把 ssh 重開：當下經 VPN 開著的連線會斷，程式會自己重連。裝置的 SSH 伺服器也有它自己的上限；滿的是它的時候，會另外說一句。裝置上的 carrier 是 v2.38.0 或更新的，連線就完全不經過 ssh 的轉送，上面這些 ssh 的上限都不適用：見下一段。
 
-**加 `--carrier`：ping 與 UDP 也通。** 用「自動」或「網頁 port」方式加進來的裝置（以及用內建 SSH client 的裝置），登入帳號的 `~/.ssh` 裡本來就有 Telepy 的 carrier。加上 `--carrier`，`telepy vpn` 會多開一條 SSH 連線，在 VPN 開著的期間啟動那個 carrier 的 `vpn-agent`；它只透過這條連線的輸入輸出工作，不寫任何檔案、不需要 root，連線一結束（按 Ctrl+C、連線斷了、`telepy` 被強制結束）它就跟著結束。多出來的能力：
+**裝置的 carrier：ping、UDP，以及走在同一條連線裡的 TCP。** 用「自動」或「網頁 port」方式加進來的裝置（以及用內建 SSH client 的裝置），登入帳號的 `~/.ssh` 裡本來就有 Telepy 的 carrier。裝置有 carrier 時，`telepy vpn` 會在 VPN 開著的期間啟動它的 `vpn-agent`，用同一條 SSH 連線裡的另一個工作階段（Windows 的 OpenSSH 不能共用連線，那裡會多開一條）；它只透過這條連線的輸入輸出工作，不寫任何檔案、不需要 root，連線一結束（按 Ctrl+C、連線斷了、`telepy` 被強制結束）它就跟著結束。加 `--no-carrier` 就不用它。多出來的能力：
 
 - **ping**：只要那個帳號不用 root 就能 ping（Linux 看 `net.ipv4.ping_group_range`，macOS 一律可以）；
 - **各種 UDP**（NTP、SNMP、syslog、走 UDP 的區網 DNS…），從裝置的位址送出；
 - **`--dns-domain` 的名稱由裝置查**，裝置是 Mac 也行。
-- **TCP 連線也走在同一條連線裡**（裝置上的 carrier 要是這一版或更新的）。每條連線不再各佔你電腦上 `ssh` 的一個位置，也不佔裝置 SSH 伺服器的，所以兩邊的上限都不算（Windows 上 ssh 的 256 個檔案也是）。VPN 一放掉某條連線，裝置那頭就馬上關，就算遠端一直不關也一樣。連不上的連線會說原因：被拒絕、裝置到不了那裡，或沒有回應。用上這個功能時，`telepy vpn` 會說「TCP connections … go through it」；carrier 比較舊的話，TCP 照舊走 ssh 的轉送。這些連線是 carrier 用你在裝置上的帳號開的，不是 sshd 的轉送，所以 sshd 的 `AllowTcpForwarding` 與 `PermitOpen` 規則管不到它們（不能執行指令的帳號根本啟動不了 carrier，會留在 sshd 的轉送上）。
+- **TCP 連線也走在同一條連線裡**（裝置上的 carrier 要是 v2.38.0 或更新的）。每條連線不再各佔你電腦上 `ssh` 的一個位置，也不佔裝置 SSH 伺服器的，所以兩邊的上限都不算（Windows 上 ssh 的 256 個檔案也是）。VPN 一放掉某條連線，裝置那頭就馬上關，就算遠端一直不關也一樣。連不上的連線會說原因：被拒絕、裝置到不了那裡，或沒有回應。用上這個功能時，`telepy vpn` 會說「TCP connections … go through it」；carrier 比較舊的話，TCP 照舊走 ssh 的轉送。裝置的 sshd 限制了轉送（關掉 `AllowTcpForwarding`，或設了 `PermitOpen`）時，TCP 會留在 sshd 的轉送上，讓那些規則照樣算數，並說明一句；`telepy vpn` 啟動時會請裝置連一個沒人用的 port 來判斷。
 
 這不會替裝置安裝任何東西：裝置上沒有 carrier，或是舊版的 carrier，`telepy vpn` 會說明，然後照常只帶 TCP 與 DNS。裝置的服務重新設定一次（通道頁的「裝置連到 Telepy」分頁）就會換上新版 carrier。在這台電腦上，引擎經 127.0.0.1 的一個本機 port 接到那條連線，這個 port 只認一組一次性的通行碼，存在只有你讀得到的檔案裡。
 
@@ -610,7 +610,7 @@ telepy browse close "$ID"
 | `telepy forward <target> <host>[:port]` | 把裝置後面的一個 port 開到這台電腦（`ssh -L`）；`--open`、`--local`、`--https` | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy vpn-service [status\|install\|remove]` | 選用的服務，裝了之後 `telepy vpn` 啟動時不必每次取得管理員權限；`status`（預設）顯示目前裝了什麼、用哪一種 | 不需要 |
 | `telepy config vpn-admin [ask\|touchid\|password\|service]` | 顯示或選擇這台電腦上 `telepy vpn` 怎麼取得管理員權限（`ask` = 下次執行時再問；`touchid` 只有 macOS） | 不需要 |
-| `telepy vpn <target> [<network>…]` | 直到按 Ctrl+C 前，連得到裝置後面的整個網段（TCP 與 DNS，`--dns-domain` 底下的名稱，可用 `--dns-server` 指定 DNS；加 `--carrier` 連 ping 和 UDP 也通）；沒加 `--carrier` 時裝置上不跑任何東西；斷了會自己重連；需要管理員權限，照你選的方式取得 | `tunnels:read` + 你的 SSH 金鑰 |
+| `telepy vpn <target> [<network>…]` | 直到按 Ctrl+C 前，連得到裝置後面的整個網段（TCP 與 DNS，`--dns-domain` 底下的名稱，可用 `--dns-server` 指定 DNS；裝置有 carrier 時 ping 和 UDP 也通）；加 `--no-carrier` 時裝置上不跑任何東西；斷了會自己重連；需要管理員權限，照你選的方式取得 | `tunnels:read` + 你的 SSH 金鑰 |
 | `telepy config install` | 把 Telepy 的區塊放進 `~/.ssh/telepy.conf`，由 `~/.ssh/config` 最上面引進來；指定通道或 `--all`、`--print`、`--file`，`--via ssh` 或 `--via web` 只走一個連接埠 | `tunnels:read` |
 | `telepy config tidy` | 簡化 ssh 設定檔；`--check`、`--wildcards`、`--yes`、`--file`；不需要登入 | — |
 | `telepy exec <targets> -- <command>` | 在一台或多台裝置上執行指令；`--label`、`--group`、`-u`、`--timeout`（預設 60，最多 600）、`--wait-approval`、`--json` | `ssh:exec` |
@@ -864,7 +864,7 @@ telepy doctor                              # 伺服器、登入、scope、到期
 - **`ssh`、`scp` 或 `sftp` 跑不起來**：它們需要 PATH 裡有系統的 OpenSSH 用戶端。
 - **`Permission denied (publickey)`**：執行 `telepy keys check <tunnel>[@account]`，它會說金鑰被哪一關擋下（Telepy 不認得、過期了、沒放到裝置那個帳號、要 step-up……），加 `--yes` 能修的就修好。`telepy ssh` 本身也會先跑同樣的檢查。網頁上這條通道的 **SSH 設定**對話框也看得到（「確認你的金鑰進得去」）。
 - **ssh 警告「connection is not using a post-quantum key exchange algorithm」**：OpenSSH 10.1 起，最後連到的那台 SSH 伺服器沒有後量子金鑰交換時，就會印出這樣的三行。在 Telepy 這裡，它說的是裝置自己的 SSH 伺服器，不是 Telepy：Telepy 的 SSH 連接埠有後量子金鑰交換，警告講的是最後一段，也就是你的電腦到裝置 sshd 的那一段。把裝置的 OpenSSH 升到 9.0 以上就不會再出現（也看一下它的 `KexAlgorithms` 有沒有把這類演算法拿掉）。`telepy vpn` 會把那三行換成一句這樣的說明。這是警告不是錯誤：連線照常可用，加密也跟以前一樣。
-- **`telepy vpn` 說「DNS server … can't be asked through the device」**：你的電腦送給那台 DNS 伺服器的查詢進了 VPN，而裝置從它那裡拿不到答案。那一行的後半句會說接下來怎麼處理：那台伺服器留在你自己的網路上（它本來就是你這邊的）、改由裝置自己查名稱，或是沒有辦法、問那台伺服器的名稱都解析不出來。最後一種情況，請改用裝置連得到的 DNS 伺服器，或加上 `--carrier`，讓 DNS 以 UDP 從裝置送出。
+- **`telepy vpn` 說「DNS server … can't be asked through the device」**：你的電腦送給那台 DNS 伺服器的查詢進了 VPN，而裝置從它那裡拿不到答案。那一行的後半句會說接下來怎麼處理：那台伺服器留在你自己的網路上（它本來就是你這邊的）、改由裝置自己查名稱，或是沒有辦法、問那台伺服器的名稱都解析不出來。最後一種情況，請改用裝置連得到的 DNS 伺服器，或讓裝置有 Telepy 的 carrier（用「自動」方式重新設定它的服務），讓 DNS 以 UDP 從裝置送出。
 - **Telepy 的兩個連接埠都連不上**：telepy 會說每一個各回了什麼。只放行 HTTPS 的網路也通得到網頁連接埠，所以兩個都失敗時，通常是伺服器本身停了，或從這裡連不到；`telepy doctor` 會檢查伺服器。用了 `--via ssh` 或 `--via web` 就只會試那一個。
 - **403 `token_scope`**：這個 token 缺少指令需要的 scope（見 [Scope](#scope)）。建立一把有這個 scope 的 token，或加上 `--scope` 重新登入。
 - **403 `token_route`**：這個端點根本不開放給 token：你的帳號、兩步驟驗證和 token 本身，都只能在網頁上管理。

@@ -159,6 +159,7 @@ export const CLI_PARTS: Readonly<Record<string, CommandSpec>> = {
             "--dns-domain": { label: "cli.part.vpnDnsDomain", value: "required" },
             "--dns-server": { label: "cli.part.vpnDnsServer", value: "required" },
             "--carrier": { label: "cli.part.vpnCarrier" },
+            "--no-carrier": { label: "cli.part.vpnNoCarrier" },
             "--over": { label: "cli.part.vpnOver", value: "required" },
         },
     },

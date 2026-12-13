@@ -376,8 +376,8 @@ pub fn dns_note(server: Ipv4Addr, fail: &DnsFail, way: DnsWay, device_is_mac: bo
     let then = match way {
         DnsWay::Own => "It belongs to this computer's own network, so it stays there: lookups sent to it no longer go through the VPN.".to_string(),
         DnsWay::ByDevice => format!("Names are found by the device instead; programs see stand-in addresses from {FAKE_NET}."),
-        DnsWay::Nothing if device_is_mac => "Names asked of it won't resolve: the device is a Mac, whose sshd can't look names up. Add --carrier, or set a DNS server the device can reach.".to_string(),
-        DnsWay::Nothing => "Names asked of it won't resolve. Set a DNS server the device can reach, or add --carrier.".to_string(),
+        DnsWay::Nothing if device_is_mac => "Names asked of it won't resolve: the device is a Mac, whose sshd can't look names up, and it has no Telepy carrier. Set a DNS server the device can reach.".to_string(),
+        DnsWay::Nothing => "Names asked of it won't resolve. Set a DNS server the device can reach.".to_string(),
     };
     format!("{what} {then}")
 }
