@@ -287,7 +287,15 @@ async fn cli_against_the_server() {
     std::fs::write(&vs_cfg, &older).unwrap();
     let o = plain_ssh("echo older-line").await;
     assert!(o.code == 0 && o.stdout.contains("older-line") && o.stderr.contains("connecting on the SSH port"), "{}", o.stderr);
-    // config install --via web：只走網頁 port。/ config install --via web: the web port only.
+    // 手改過的區塊（上面為了測試改了 ProxyCommand）不再證明得了是 Telepy 寫的：再裝一次不碰它、說名字被佔了。
+    // A hand-edited block (the ProxyCommand was patched above for the test) no longer proves it is Telepy's: installing
+    // again leaves it alone and says the name is taken.
+    let o = telepy(h, &["config", "install", "box", "--via", "web", "--file", vs_cfg.to_str().unwrap()]).await;
+    assert!(o.code != 0 && o.stderr.contains("every name is already used") && o.stderr.contains("box"), "{}", o.stderr);
+    assert_eq!(std::fs::read_to_string(&vs_cfg).unwrap(), older, "left exactly as it was");
+    // config install --via web：只走網頁 port（從原本安裝的樣子開始）。/ config install --via web: the web port only
+    // (starting from the file as installed).
+    std::fs::write(&vs_cfg, &text).unwrap();
     let o = telepy(h, &["config", "install", "box", "--via", "web", "--file", vs_cfg.to_str().unwrap()]).await;
     assert!(o.code == 0 && o.stderr.contains("only through its web port"), "{}", o.stderr);
     let text = std::fs::read_to_string(&vs_cfg).unwrap();
@@ -317,7 +325,7 @@ async fn cli_against_the_server() {
     assert!(std::fs::read_to_string(dot.join("config")).unwrap().contains("# >>> telepy box >>>"), "kept as it was");
     let o = telepy(h, &["config", "install", "box", "--take-over"]).await;
     assert_eq!(o.code, 0, "--take-over: {}", o.stderr);
-    assert!(o.stderr.contains("Replaced 1 older Telepy host(s) in ~/.ssh/config (kept as config.bak): box."), "{}", o.stderr);
+    assert!(o.stderr.contains("Replaced 1 older Telepy host(s) in ~/.ssh/config (kept as ~/config/backups/config.bak): box."), "{}", o.stderr);
     assert!(o.stderr.contains("Wrote 1 host(s) to ~/.ssh/telepy.d/") && o.stderr.contains("Connect with: ssh box"), "{}", o.stderr);
     let cfg = std::fs::read_to_string(dot.join("config")).unwrap();
     let managed = std::fs::read_to_string(managed_path()).unwrap();
@@ -1385,6 +1393,16 @@ async fn config_update_follows_telepy() {
     let o = telepy(h, &["config", "install", "nas"]).await;
     assert_eq!(o.code, 0, "{}", o.stderr);
     assert_eq!(hosts(), ["box", "nas"]);
+    // --file 同一條通道的兩個帳號：一次問，兩個都在（box-pi、box-root）。/ --file with two accounts of one tunnel: asked
+    // once, both there (box-pi, box-root).
+    let two = h.join("two.conf");
+    let o = telepy(h, &["config", "install", "box@pi", "box@root", "--file", two.to_str().unwrap()]).await;
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    let t = std::fs::read_to_string(&two).unwrap();
+    assert!(t.contains("Host box-pi") && t.contains("Host box-root"), "{t}");
+    // 沒登入的 --check：判斷不了 = 2。/ --check without a sign-in: can't tell = 2.
+    let nobody = tempfile::tempdir().unwrap();
+    assert_eq!(telepy(nobody.path(), &["config", "update", "--check"]).await.code, 2);
     assert!(std::fs::read_to_string(h.join(".ssh").join("config")).unwrap().starts_with(telepy_cli::managed::INCLUDE_DIR_BLOCK));
 
     // 改名。/ A rename.
@@ -1469,6 +1487,14 @@ async fn config_update_follows_telepy() {
         let o = telepy(h, &["config", "install", "--all", "--file", conf.to_str().unwrap()]).await;
         assert_eq!(o.code, 0, "{}", o.stderr);
         assert!(std::fs::read_to_string(&conf).unwrap().contains("# >>> telepy box >>>"));
+        // 沒被 ~/.ssh/config 引進來的 telepy.conf，ssh 不讀：不問、不佔名字。/ A telepy.conf that ~/.ssh/config doesn't
+        // include is never read by ssh: nothing asked, no name taken.
+        let o = telepy_tty(h, &["config", "update"], "d\n").await;
+        assert!(!o.stdout.contains("Older Telepy hosts") && o.stdout.contains("is up to date"), "{}", o.stdout);
+        // 網頁的安裝指令會引它進來。/ The web's install command includes it.
+        let cfg_path = h.join(".ssh").join("config");
+        let cfg = std::fs::read_to_string(&cfg_path).unwrap();
+        std::fs::write(&cfg_path, telepy_cli::sshcfg::add_include(&cfg)).unwrap();
         // 看不懂的回答：什麼都不動。/ An answer not understood: nothing moves.
         let o = telepy_tty(h, &["config", "update"], "x\n").await;
         assert!(o.stdout.contains("\"x\" isn't one of r, d or k, so the older hosts are kept."), "{}", o.stdout);
@@ -1479,10 +1505,13 @@ async fn config_update_follows_telepy() {
         assert!(hosts().is_empty(), "box is left to the older block: {:?}", hosts());
         assert!(std::fs::read_to_string(&conf).unwrap().contains("# >>> telepy box >>>"));
         let o = telepy_tty(h, &["config", "update"], "d\n").await;
-        assert!(o.stdout.contains("Deleted 2 older Telepy host(s) in ~/.ssh/telepy.conf (kept as telepy.conf.bak): box, nas-box."), "{}", o.stdout);
+        // 備份放在 telepy 的設定目錄：ssh 的 Include 怎麼寫都讀不到它。/ The backup lives in telepy's config dir, out of
+        // reach of any Include.
+        assert!(o.stdout.contains("Deleted 2 older Telepy host(s) in ~/.ssh/telepy.conf (kept as ~/config/backups/telepy.conf.bak): box, nas-box."), "{}", o.stdout);
         let left = std::fs::read_to_string(&conf).unwrap();
         assert!(!left.contains("# >>> telepy "), "nothing of this server's is left, the server block included: {left}");
-        assert!(std::fs::read_to_string(h.join(".ssh").join("telepy.conf.bak")).unwrap().contains("# >>> telepy nas-box >>>"));
+        assert!(std::fs::read_to_string(h.join("config").join("backups").join("telepy.conf.bak")).unwrap().contains("# >>> telepy nas-box >>>"));
+        assert!(!h.join(".ssh").join("telepy.conf.bak").exists());
         assert_eq!(hosts(), ["box"], "the new file has box again");
         // 再跑：沒有舊的了，不再問。/ Again: nothing older is left, nothing is asked.
         let o = telepy_tty(h, &["config", "update"], "").await;
@@ -1499,10 +1528,11 @@ async fn config_update_follows_telepy() {
 
     // remove --all：整個檔拿掉，留一份 .bak。/ remove --all: the whole file goes, a .bak stays.
     let was = text();
+    let name = file().file_name().unwrap().to_string_lossy().into_owned();
     let o = telepy(h, &["config", "remove", "--all"]).await;
     assert!(o.code == 0 && o.stderr.contains("Removed ~/.ssh/telepy.d/"), "{}", o.stderr);
     assert!(std::fs::read_dir(&dir).unwrap().flatten().all(|e| e.path().extension().is_none_or(|x| x != "conf")));
-    let bak = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with(".conf.bak")).expect("a .bak");
+    let bak = h.join("config").join("backups").join(format!("{name}.bak"));
     assert_eq!(std::fs::read_to_string(bak).unwrap(), was);
 }
 

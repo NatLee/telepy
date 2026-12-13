@@ -171,6 +171,7 @@ This file is loaded in full by every session, so it holds only what every task n
 | `keys-page.md` | SSH keys page: layout and tab order, getting-started steps, the two-step add dialog, key details (size, fingerprints), paged lists that keep their height |
 | `lan.md` | LAN discovery, jump hosts, the Network page |
 | `cli.md` | Personal API tokens + the telepy CLI, the CLI's guide (install, all commands, troubleshooting) |
+| `cli-config.md` | `telepy config install / update / remove`: the managed file per (server, user), the identity model and `plan()`, older blocks and the terminal question |
 | `cli-output.md` | The CLI's two output formats (for people / for scripts), text wrapped to the terminal's width, `--help` layout, sample output |
 | `cli-update.md` | `telepy update` (progress bar, Ctrl+C, the swap), the daily release check, `telepy uninstall` (the list, keep / remove the ssh hosts) |
 | `tokens.md` | API token expiry (never-expiring tokens, the site lifetime settings, the unused notice), tunnel tokens (formerly machine tokens; the name vs the code's `machine_*`, the hidden machine identity) |
