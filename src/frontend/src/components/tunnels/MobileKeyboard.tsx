@@ -53,7 +53,7 @@ interface MobileKeyboardProps {
 
 export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded, setExpanded }: MobileKeyboardProps) {
     const { t } = useI18n();
-    const nativeKbHeight = useKeyboardViewport();
+    const { open: nativeKbOpen, offset: nativeKbHeight } = useKeyboardViewport();
     const contentRef = useRef<HTMLDivElement>(null);
     const lastOpenMode = useRef<KeyboardMode>(mode === "hidden" ? "accessory" : mode);
 
@@ -145,7 +145,8 @@ export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded,
                         />
                     )
                 )}
-                {nativeKbHeight === 0 && <div className={BUFFER} data-kbd-buffer aria-hidden />}
+                {/* 看鍵盤開著沒，不看抬多少：捲到底時抬 0，鍵盤還是開著。/ Open or not, not the lift: scrolled to the bottom the lift is 0 with the keyboard open. */}
+                {!nativeKbOpen && <div className={BUFFER} data-kbd-buffer aria-hidden />}
             </div>
         </div>
     );
