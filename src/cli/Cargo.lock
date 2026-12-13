@@ -2064,9 +2064,9 @@ checksum = "cf370abdafd54d13e54a620e8c3e1145f28e46cc9d704bc6d94414559df41763"
 
 [[package]]
 name = "ipstack"
-version = "1.1.0"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0000e8070cdc6508ef16a13eb0499455b590f4460e32f06cf9a2bcdee38b81b6"
+checksum = "64dc784ef0ac5921e64e7e405070d773e288154f8e9de6fe2c3aff680e571684"
 dependencies = [
  "ahash",
  "atomic-waker",

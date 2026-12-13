@@ -83,7 +83,9 @@ urlencoding = "2"
 tun-rs = { version = "2", features = ["async"] }
 # 1.1 起：程式關掉連線（FIN / RST）會叫醒在等資料的那一頭，半關閉也照 TCP 的規則走；1.0 兩樣都沒有，關掉的連線就一直留著。
 # From 1.1: a connection the program closes (FIN / RST) wakes whoever waits for its data, and a half-close follows TCP's rules; 1.0 did neither, so closed connections stayed.
-ipstack = "1.1"
+# 1.1.1 起：檢查碼欄位寫成 0xFFFF 的封包不再被當成壞的丟掉（narrowlink/ipstack#147；1.1.0 會，那條連線就永遠卡住）。
+# From 1.1.1: a packet whose checksum field is written 0xFFFF is no longer dropped as corrupt (narrowlink/ipstack#147; 1.1.0 did, and that connection stalled for good).
+ipstack = "1.1.1"
 # 這台電腦自己的網段（預設不把它們導進 VPN）。/ This computer's own networks (never routed into the VPN by default).
 getifaddrs = "0.6"
 
