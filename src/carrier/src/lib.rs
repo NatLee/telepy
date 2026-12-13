@@ -382,7 +382,11 @@ pub struct Refused {
 /// Opens a WebSocket with `Authorization: Bearer` (`/ws/proxy/`). A plain HTTP refusal comes back as
 /// `Ok(Err(Refused))`: it is an answer, not a connection error (401, 404 no such tunnel, 502 the device couldn't reach
 /// the target…).
-pub async fn connect_ws_bearer(url: &str, bearer: &str, proxy: Option<&Proxy>, timeout: Duration) -> Result<std::result::Result<Ws, Refused>> {
+/// 伺服器同意「只關一半」時回應裡的標頭（客戶端在網址帶 `halfclose=1` 要求）。/ The response header by which the server agrees to half-closes (asked for with `halfclose=1` in the URL).
+pub const HALF_CLOSE_HEADER: &str = "x-telepy-half-close";
+
+/// 回傳的布林 = 伺服器同意「只關一半」（[`relay_ws_half_close`]）。/ The boolean returned = the server agreed to half-closes ([`relay_ws_half_close`]).
+pub async fn connect_ws_bearer(url: &str, bearer: &str, proxy: Option<&Proxy>, timeout: Duration) -> Result<std::result::Result<(Ws, bool), Refused>> {
     let (host, port, tls) = ws_endpoint(url)?;
     let fut = async {
         let (tcp, pending) = tcp_connect(&host, port, proxy, timeout).await?;
@@ -392,7 +396,10 @@ pub async fn connect_ws_bearer(url: &str, bearer: &str, proxy: Option<&Proxy>, t
         req.headers_mut().insert("Authorization", format!("Bearer {bearer}").parse().context("the token has characters a header can't carry")?);
         let connector = if tls { Some(Connector::Rustls(tls_config()?)) } else { None };
         match tokio_tungstenite::client_async_tls_with_config(req, stream, None, connector).await {
-            Ok((ws, _)) => Ok(Ok(ws)),
+            Ok((ws, response)) => {
+                let half_close = response.headers().get(HALF_CLOSE_HEADER).is_some_and(|v| v.as_bytes() == b"1");
+                Ok(Ok((ws, half_close)))
+            }
             Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => Ok(Err(Refused { status: resp.status().as_u16(), body: resp.body().as_ref().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default() })),
             Err(e) => Err(anyhow::Error::new(e).context("the server did not accept the WebSocket")),
         }
@@ -623,6 +630,108 @@ where
     drop(output);
     // 給寫的那邊一秒把最後的 Close 送出去；送不出去就中止它，不留一個卡著的工作拿著 WebSocket。
     // The writer gets a second to send the final Close; when it can't, it is aborted, so no stuck task keeps the WebSocket.
+    if tokio::time::timeout(Duration::from_secs(1), &mut writer).await.is_err() {
+        writer.abort();
+    }
+}
+
+/// 跟 [`relay_ws_io`] 一樣，但對方同意了「只關一半」（`/ws/proxy/`，見 [`HALF_CLOSE_HEADER`]）：**空的二進位 frame =
+/// 「這一頭講完了」**，WebSocket 照樣開著。所以這頭讀到結尾時送的是那個記號、不是 Close，對方的回覆還收得到——
+/// 送完資料、關掉送出端再等回覆的程式，經 `telepy proxy`、`telepy vpn --over proxy` 以前收不到回覆。對方送來記號 =
+/// 把寫的那邊關掉（程式讀到結尾），這頭還能繼續送。兩頭都講完才真的 Close；一頭講完之後 `quiet` 內兩個方向都沒有
+/// 資料經過，也 Close（跟 VPN 引擎同一條規則）。
+/// Like [`relay_ws_io`], but the other side agreed to half-closes (`/ws/proxy/`, see [`HALF_CLOSE_HEADER`]): **an empty
+/// binary frame = "this side has finished"**, and the WebSocket stays open. So when this side reads its end it sends
+/// that mark, not a Close, and the other side's answer still arrives — a program that sends, shuts down its sending
+/// side and waits used to lose the answer through `telepy proxy` and `telepy vpn --over proxy`. The mark from the
+/// other side shuts the writer (the program reads the end) while this side may go on sending. The real Close comes
+/// when both sides finished, or when one has and nothing passed either way for `quiet` (the VPN engine's rule).
+pub async fn relay_ws_half_close<S, R, W>(ws: WebSocketStream<S>, mut input: R, mut output: W, quiet: Duration)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin,
+{
+    let (mut sink, mut stream) = ws.split();
+    let (tx, mut rx) = mpsc::channel::<Message>(64);
+    let mut writer = tokio::spawn(async move {
+        while let Some(m) = rx.recv().await {
+            let close = matches!(m, Message::Close(_));
+            if sink.send(m).await.is_err() || close {
+                break;
+            }
+        }
+        let _ = sink.close().await;
+    });
+    let (input_ended, input_moved) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let up = {
+        let (tx, input_ended, input_moved) = (tx.clone(), input_ended.clone(), input_moved.clone());
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                match input.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let Some(data) = buf.get(..n) else { break };
+                        if tx.send(Message::Binary(data.to_vec().into())).await.is_err() {
+                            return;
+                        }
+                        input_moved.notify_one();
+                    }
+                }
+            }
+            // 先說「讀完了」再排記號（對方不收資料時記號排不進去，期限也得已經在算）。
+            // Said before the mark is queued (a peer that takes no data keeps it out of the queue, and the limit has to be running by then).
+            input_ended.notify_one();
+            let _ = tx.send(Message::Binary(Vec::new().into())).await;
+        })
+    };
+    let (mut local_done, mut server_done) = (false, false);
+    let mut limit = Box::pin(tokio::time::sleep(quiet));
+    while !(local_done && server_done) {
+        let msg = tokio::select! {
+            msg = stream.next() => msg,
+            _ = input_ended.notified(), if !local_done => {
+                local_done = true;
+                limit.as_mut().reset(tokio::time::Instant::now().checked_add(quiet).unwrap_or_else(tokio::time::Instant::now));
+                continue;
+            }
+            _ = input_moved.notified() => {
+                limit.as_mut().reset(tokio::time::Instant::now().checked_add(quiet).unwrap_or_else(tokio::time::Instant::now));
+                continue;
+            }
+            _ = &mut limit, if local_done || server_done => break,
+        };
+        limit.as_mut().reset(tokio::time::Instant::now().checked_add(quiet).unwrap_or_else(tokio::time::Instant::now));
+        match msg {
+            Some(Ok(Message::Binary(b))) if b.is_empty() => {
+                server_done = true;
+                if output.shutdown().await.is_err() {
+                    break;
+                }
+            }
+            Some(Ok(Message::Binary(b))) => {
+                if output.write_all(&b).await.is_err() || output.flush().await.is_err() {
+                    break;
+                }
+            }
+            Some(Ok(Message::Text(t))) => {
+                if output.write_all(t.as_bytes()).await.is_err() || output.flush().await.is_err() {
+                    break;
+                }
+            }
+            Some(Ok(Message::Ping(p))) => {
+                let _ = tx.send(Message::Pong(p)).await;
+            }
+            Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+            Some(Ok(_)) => {}
+        }
+    }
+    up.abort();
+    let _ = tokio::time::timeout(Duration::from_secs(1), tx.send(Message::Close(None))).await;
+    drop(tx);
+    let _ = output.shutdown().await;
+    drop(output);
     if tokio::time::timeout(Duration::from_secs(1), &mut writer).await.is_err() {
         writer.abort();
     }
@@ -1051,6 +1160,52 @@ mod tests {
         assert!(retry_schedule(Some("off")).is_empty());
         assert_eq!(secs(retry_schedule(Some(""))), RETRY_SSH_PORT.to_vec());
         assert_eq!(secs(retry_schedule(Some("1,x"))), RETRY_SSH_PORT.to_vec(), "unreadable = the default");
+    }
+
+    #[tokio::test]
+    async fn with_half_closes_agreed_the_answer_arrives_after_this_side_finished() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let (near, far) = tokio::io::duplex(1 << 16);
+        let ws = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
+        let mut server = WebSocketStream::from_raw_socket(far, Role::Server, None).await;
+        // 程式那頭：送出問題、關掉送出端，然後等答案。/ The program's side: it sends its question, shuts its sending side, then waits for the answer.
+        let (mut program, relay_end) = tokio::io::duplex(1 << 16);
+        let (relay_in, relay_out) = tokio::io::split(relay_end);
+        let relay = tokio::spawn(relay_ws_half_close(ws, relay_in, relay_out, Duration::from_secs(30)));
+        program.write_all(b"question").await.unwrap();
+        program.shutdown().await.unwrap();
+        // 伺服器：收到問題，然後是空的 frame（不是 Close）。/ The server gets the question, then an empty frame (not a Close).
+        let mut got = Vec::new();
+        loop {
+            match tokio::time::timeout(Duration::from_secs(5), server.next()).await.unwrap() {
+                Some(Ok(Message::Binary(b))) if b.is_empty() => break,
+                Some(Ok(Message::Binary(b))) => got.extend_from_slice(&b),
+                other => panic!("a Close (or worse) where the empty frame was due: {other:?}"),
+            }
+        }
+        assert_eq!(got, b"question");
+        // 這時才回答，再說自己也講完了。/ Only now it answers, and then says it has finished too.
+        server.send(Message::Binary(b"answer".to_vec().into())).await.unwrap();
+        server.send(Message::Binary(Vec::new().into())).await.unwrap();
+        let mut answer = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), program.read_to_end(&mut answer)).await.unwrap().unwrap();
+        assert_eq!(answer, b"answer", "the answer reached the program, followed by the end");
+        // 兩頭都講完了：這頭送出真的 Close。/ Both sides finished: this side sends the real Close.
+        assert!(matches!(tokio::time::timeout(Duration::from_secs(5), server.next()).await.unwrap(), Some(Ok(Message::Close(_)))));
+        relay.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn after_a_half_close_a_silent_other_side_is_waited_for_only_so_long() {
+        use tokio_tungstenite::tungstenite::protocol::Role;
+        let (near, far) = tokio::io::duplex(1 << 16);
+        let ws = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
+        let (out, _held) = tokio::io::duplex(64);
+        let started = std::time::Instant::now();
+        let done = tokio::time::timeout(Duration::from_secs(5), relay_ws_half_close(ws, tokio::io::empty(), out, Duration::from_millis(600))).await;
+        assert!(done.is_ok(), "it waited for an answer that never came");
+        assert!(started.elapsed() >= Duration::from_millis(600));
+        drop(far);
     }
 
     #[tokio::test]

@@ -417,3 +417,99 @@ async fn a_token_with_a_destination_list_reaches_only_those() {
     assert_eq!(say(&mut ws, "open").await, "OPEN");
     assert_eq!(app.get("/api/proxy/tunnels", Some(&open_tok)).await.json["destinations"], Value::Null);
 }
+
+/// 讀到結尾才回答的伺服器：`late:` 加上它收到的東西，然後關掉。/ A server that answers only once it read the end: `late:` plus what it got, then it closes.
+async fn late_server() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                if s.read_to_end(&mut got).await.is_ok() {
+                    let _ = s.write_all(&[b"late:", &got[..]].concat()).await;
+                }
+            });
+        }
+    });
+    port
+}
+
+#[tokio::test]
+async fn a_half_close_through_the_proxy_gets_its_answer_and_a_client_that_went_silent_is_let_go() {
+    let Some(lab) = Lab::start_with(|c| {
+        c.ws_ping_interval = Duration::from_millis(400);
+        c.ws_peer_timeout = Duration::from_millis(1500);
+    })
+    .await
+    else {
+        return;
+    };
+    let app = &lab.app;
+    let base = lab.ws_base().await;
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], true).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let (tok, _) = token(app, &alice.token, json!({"name": "ci", "scopes": ["proxy:use"], "expires_at": in_days(3)})).await;
+    let (late, shout) = (late_server().await, shout_server().await);
+    let open = |query: String| {
+        let (base, tok) = (base.clone(), tok.clone());
+        async move {
+            let mut req = format!("{base}/ws/proxy/?{query}").into_client_request().unwrap();
+            req.headers_mut().insert("authorization", format!("Bearer {tok}").parse().unwrap());
+            connect_async(req).await.unwrap()
+        }
+    };
+
+    // 1) 講好「只關一半」：送完、說「我講完了」（空的 frame），答案照樣回來，然後是伺服器的「講完了」。
+    // Half-closes agreed: send, say "finished" (an empty frame), and the answer still comes, followed by the server's own "finished".
+    let (mut ws, response) = open(format!("tunnel=box&host=127.0.0.1&port={late}&halfclose=1")).await;
+    assert_eq!(response.headers().get("x-telepy-half-close").and_then(|v| v.to_str().ok()), Some("1"), "the server says it agreed");
+    ws.send(Message::Binary(b"question".to_vec().into())).await.unwrap();
+    ws.send(Message::Binary(Vec::new().into())).await.unwrap();
+    let mut frames: Vec<Vec<u8>> = Vec::new();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(10), ws.next()).await.expect("the answer to a half-close never came") {
+            Some(Ok(Message::Binary(b))) => frames.push(b.to_vec()),
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+            Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+            other => panic!("unexpected frame: {other:?}"),
+        }
+    }
+    assert_eq!(frames.concat(), b"late:question", "the answer arrived after the half-close");
+    assert_eq!(frames.last().map(Vec::len), Some(0), "and the server's end came as the agreed empty frame: {frames:?}");
+
+    // 2) 沒要求的客戶端：沒有那個標頭，行為跟以前一樣。/ A client that did not ask: no such header, and everything as before.
+    let (mut ws, response) = open(format!("tunnel=box&host=127.0.0.1&port={shout}")).await;
+    assert!(response.headers().get("x-telepy-half-close").is_none());
+    assert_eq!(say(&mut ws, "hello").await, "HELLO");
+    // 一直有在讀（收到 Ping 會自動回 Pong）的客戶端，安靜再久也不會被放掉。
+    // A client that keeps reading (a Ping gets its Pong by itself) is never let go for being quiet.
+    let quiet_until = std::time::Instant::now() + Duration::from_secs(4);
+    while std::time::Instant::now() < quiet_until {
+        match tokio::time::timeout(Duration::from_millis(100), ws.next()).await {
+            Err(_) | Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => {}
+            other => panic!("the quiet connection was ended: {other:?}"),
+        }
+    }
+    assert_eq!(say(&mut ws, "still here").await, "STILL HERE");
+
+    // 3) 不再讀也不再回的客戶端（筆電睡著了）：過了期限伺服器就把它放掉。
+    // A client that reads and answers no more (a laptop that fell asleep): past the time limit the server lets it go.
+    let (mut gone, _) = open(format!("tunnel=box&host=127.0.0.1&port={shout}")).await;
+    assert_eq!(say(&mut gone, "hi").await, "HI");
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    let ended = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match gone.next().await {
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                other => panic!("unexpected frame: {other:?}"),
+            }
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "the server kept a connection whose client had gone silent");
+}
+

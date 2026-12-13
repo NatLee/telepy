@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
-use telepy_carrier::{connect_ws_bearer, relay_ws_io, ws_endpoint, Proxy, Refused};
+use telepy_carrier::{connect_ws_bearer, relay_ws_half_close, relay_ws_io, ws_endpoint, Proxy, Refused};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -26,6 +26,13 @@ use crate::api::Api;
 /// 請求標頭最多讀這麼多。/ How much of a request head is read at most.
 pub const MAX_HEAD: usize = 32 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// 一條新連線最多花多久把請求開頭（HTTP 的標頭、SOCKS 的握手）送完。/ How long a new connection may take to send its opening (an HTTP head, the SOCKS handshake).
+const HEAD_TIMEOUT: Duration = Duration::from_secs(20);
+/// 一頭講完之後，另一頭最多能安靜多久（跟 VPN 引擎同一條規則）。/ How long the other side may stay silent once one side has finished (the VPN engine's rule).
+const HALF_CLOSED: Duration = Duration::from_secs(120);
+/// 接新連線失敗（通常是開不出更多檔案）之後停多久再試；不停的話迴圈會空轉、吃滿一顆 CPU。
+/// How long to pause after a failed accept (usually no more files can be opened); without a pause the loop spins and takes a whole CPU.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 pub use crate::proxy_request::{host_port, parse_request, Wanted};
 
@@ -99,6 +106,9 @@ pub fn ws_url(server: &str, tunnel: &str, account: Option<&str>, host: &str, por
     if let Some(a) = account {
         url.push_str(&format!("&account={}", enc(a)));
     }
+    // 要求「只關一半」：伺服器同意的話會在回應裡說（舊的伺服器不認得這個參數，就照以前的方式）。
+    // Ask for half-closes: a server that agrees says so in its response (an older one does not know the parameter, and everything goes as before).
+    url.push_str("&halfclose=1");
     url
 }
 
@@ -250,7 +260,7 @@ impl Ctx {
 }
 
 /// 連到 Telepy：成功回 WebSocket，被拒回（狀態、訊息、代碼）。/ Dial Telepy: the socket, or (status, message, code) when refused.
-async fn dial(ctx: &Ctx, host: &str, port: u16) -> std::result::Result<telepy_carrier::Ws, (u16, String, String)> {
+async fn dial(ctx: &Ctx, host: &str, port: u16) -> std::result::Result<(telepy_carrier::Ws, bool), (u16, String, String)> {
     let api = ctx.api.clone();
     // 換新 OAuth token 是阻塞的 HTTP。/ Renewing an OAuth token is blocking HTTP.
     let bearer = match tokio::task::spawn_blocking(move || api.bearer_now()).await {
@@ -271,18 +281,42 @@ async fn dial(ctx: &Ctx, host: &str, port: u16) -> std::result::Result<telepy_ca
     }
 }
 
+/// 轉到結束。伺服器同意「只關一半」就用那一種（程式關掉送出端之後還收得到回覆），否則照舊。
+/// Relay to the end: the half-closing kind when the server agreed (a program still gets its answer after shutting its sending side), else as before.
+async fn relay<R, W>(ws: telepy_carrier::Ws, half_close: bool, input: R, output: W)
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    if half_close {
+        relay_ws_half_close(ws, input, output, HALF_CLOSED).await
+    } else {
+        relay_ws_io(ws, input, output).await
+    }
+}
+
+/// 在期限前讀一次；過了期限 = 當作對方走了（0）。/ One read before the time limit; past it = as if the other side had left (0).
+async fn read_by(client: &mut TcpStream, buf: &mut [u8], by: tokio::time::Instant) -> std::io::Result<usize> {
+    match tokio::time::timeout_at(by, client.read(buf)).await {
+        Ok(read) => read,
+        Err(_) => Ok(0),
+    }
+}
+
 async fn serve(ctx: Arc<Ctx>, mut client: TcpStream) -> Result<()> {
     let _ = client.set_nodelay(true);
+    // 連上之後什麼都不送（或只送一半）的程式，以前會一直佔著一條連線。/ A program that connects and sends nothing (or half an opening) used to hold a connection for good.
+    let head_by = tokio::time::Instant::now().checked_add(HEAD_TIMEOUT).unwrap_or_else(tokio::time::Instant::now);
     let mut buf = vec![0u8; 4096];
     let mut have = 0usize;
     // 第一個位元組決定協定：0x05 = SOCKS5，其他 = HTTP。/ The first byte picks the protocol: 0x05 = SOCKS5, else HTTP.
-    let n = client.read(&mut buf).await?;
+    let n = read_by(&mut client, &mut buf, head_by).await?;
     if n == 0 {
         return Ok(());
     }
     have = have.saturating_add(n);
     if buf.first() == Some(&5) {
-        return serve_socks(ctx, client, buf, have).await;
+        return serve_socks(ctx, client, buf, have, head_by).await;
     }
     let end = loop {
         if let Some(i) = buf.get(..have).unwrap_or_default().windows(4).position(|w| w == b"\r\n\r\n") {
@@ -295,7 +329,7 @@ async fn serve(ctx: Arc<Ctx>, mut client: TcpStream) -> Result<()> {
         if have == buf.len() {
             buf.resize(buf.len().saturating_mul(2).min(MAX_HEAD), 0);
         }
-        let n = client.read(buf.get_mut(have..).unwrap_or_default()).await?;
+        let n = read_by(&mut client, buf.get_mut(have..).unwrap_or_default(), head_by).await?;
         if n == 0 {
             return Ok(());
         }
@@ -308,7 +342,7 @@ async fn serve(ctx: Arc<Ctx>, mut client: TcpStream) -> Result<()> {
             return Ok(());
         }
     };
-    let ws = match dial(&ctx, &wanted.host, wanted.port).await {
+    let (ws, half_close) = match dial(&ctx, &wanted.host, wanted.port).await {
         Ok(ws) => ws,
         Err((status, message, code)) => {
             ctx.note(&code, &message);
@@ -324,17 +358,17 @@ async fn serve(ctx: Arc<Ctx>, mut client: TcpStream) -> Result<()> {
         client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await?;
     }
     let (read, write) = client.into_split();
-    relay_ws_io(ws, std::io::Cursor::new(first).chain(read), write).await;
+    relay(ws, half_close, std::io::Cursor::new(first).chain(read), write).await;
     Ok(())
 }
 
-async fn serve_socks(ctx: Arc<Ctx>, mut client: TcpStream, mut buf: Vec<u8>, mut have: usize) -> Result<()> {
+async fn serve_socks(ctx: Arc<Ctx>, mut client: TcpStream, mut buf: Vec<u8>, mut have: usize, head_by: tokio::time::Instant) -> Result<()> {
     // 方法協商：VER NMETHODS METHODS…；只接受「不用認證」（只聽 127.0.0.1）。/ Method selection; "no authentication" only (loopback).
     loop {
         if have >= 2 && buf.get(1).is_some_and(|count| have >= usize::from(*count).saturating_add(2)) {
             break;
         }
-        let n = client.read(buf.get_mut(have..).unwrap_or_default()).await?;
+        let n = read_by(&mut client, buf.get_mut(have..).unwrap_or_default(), head_by).await?;
         if n == 0 {
             return Ok(());
         }
@@ -360,13 +394,13 @@ async fn serve_socks(ctx: Arc<Ctx>, mut client: TcpStream, mut buf: Vec<u8>, mut
         if have == buf.len() {
             bail!("SOCKS request too long");
         }
-        let n = client.read(buf.get_mut(have..).unwrap_or_default()).await?;
+        let n = read_by(&mut client, buf.get_mut(have..).unwrap_or_default(), head_by).await?;
         if n == 0 {
             return Ok(());
         }
         have = have.saturating_add(n);
     };
-    let ws = match dial(&ctx, &host, port).await {
+    let (ws, half_close) = match dial(&ctx, &host, port).await {
         Ok(ws) => ws,
         Err((status, message, code)) => {
             ctx.note(&code, &message);
@@ -377,13 +411,16 @@ async fn serve_socks(ctx: Arc<Ctx>, mut client: TcpStream, mut buf: Vec<u8>, mut
     client.write_all(&socks5_reply(0)).await?;
     let first = buf.get(used..have).unwrap_or_default().to_vec();
     let (read, write) = client.into_split();
-    relay_ws_io(ws, std::io::Cursor::new(first).chain(read), write).await;
+    relay(ws, half_close, std::io::Cursor::new(first).chain(read), write).await;
     Ok(())
 }
 
 /// 開代理並一直跑到 Ctrl-C。`ready` = 開始聽之後呼叫一次（印說明、開瀏覽器）。
 /// Runs the proxy until Ctrl-C. `ready` is called once after it listens (prints the banner, opens the browser).
 pub fn run(api: Api, tunnel: String, account: Option<String>, port: u16, ready: impl FnOnce(u16) + Send + 'static) -> Result<i32> {
+    // 每條代理連線在這裡是兩個檔案（程式的 socket 與 WebSocket）；macOS 的預設上限只有 256。
+    // Every proxy connection is two files here (the program's socket and the WebSocket); macOS starts at a limit of 256.
+    telepy_carrier::raise_open_files();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     rt.block_on(async move {
         let listener = TcpListener::bind(("127.0.0.1", port)).await.with_context(|| format!("port {port} on this computer is taken; pick another with --port"))?;
@@ -396,7 +433,10 @@ pub fn run(api: Api, tunnel: String, account: Option<String>, port: u16, ready: 
         loop {
             tokio::select! {
                 accepted = listener.accept() => {
-                    let Ok((client, _)) = accepted else { continue };
+                    let Ok((client, _)) = accepted else {
+                        tokio::time::sleep(ACCEPT_PAUSE).await;
+                        continue;
+                    };
                     let ctx = ctx.clone();
                     tokio::spawn(async move {
                         let _ = serve(ctx, client).await;
@@ -441,6 +481,7 @@ impl Drop for Background {
 
 /// 開背景 SOCKS5，回傳它聽的 port。/ Start the background SOCKS5; returns the port it listens on.
 pub fn spawn(api: Api, tunnel: String, account: Option<String>, label: &'static str) -> Result<Background> {
+    telepy_carrier::raise_open_files();
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::channel::<std::result::Result<u16, String>>();
     let flag = stop.clone();
@@ -467,7 +508,10 @@ pub fn spawn(api: Api, tunnel: String, account: Option<String>, label: &'static 
             while !flag.load(Ordering::Relaxed) {
                 tokio::select! {
                     accepted = listener.accept() => {
-                        let Ok((client, _)) = accepted else { continue };
+                        let Ok((client, _)) = accepted else {
+                            tokio::time::sleep(ACCEPT_PAUSE).await;
+                            continue;
+                        };
                         let ctx = ctx.clone();
                         tokio::spawn(async move {
                             let _ = serve(ctx, client).await;
@@ -513,8 +557,8 @@ mod tests {
 
     #[test]
     fn urls_refusals_and_advice() {
-        assert_eq!(ws_url("https://telepy.example.com/", "my box", Some("ubuntu"), "nas.lan", 5000), "wss://telepy.example.com/ws/proxy/?tunnel=my%20box&host=nas.lan&port=5000&account=ubuntu");
-        assert_eq!(ws_url("http://localhost:8787", "7", None, "::1", 22), "ws://localhost:8787/ws/proxy/?tunnel=7&host=%3A%3A1&port=22");
+        assert_eq!(ws_url("https://telepy.example.com/", "my box", Some("ubuntu"), "nas.lan", 5000), "wss://telepy.example.com/ws/proxy/?tunnel=my%20box&host=nas.lan&port=5000&account=ubuntu&halfclose=1");
+        assert_eq!(ws_url("http://localhost:8787", "7", None, "::1", 22), "ws://localhost:8787/ws/proxy/?tunnel=7&host=%3A%3A1&port=22&halfclose=1");
         let r = Refused { status: 403, body: r#"{"error":"This credential lacks the proxy:use permission.","code":"token_scope"}"#.into() };
         assert_eq!(refusal_parts(&r), ("This credential lacks the proxy:use permission.".into(), "token_scope".into()));
         assert_eq!(refusal_parts(&Refused { status: 502, body: String::new() }).0, "HTTP 502");

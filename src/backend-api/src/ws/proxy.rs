@@ -62,5 +62,13 @@ pub async fn upgrade(State(state): State<AppState>, Query(q): Query<HashMap<Stri
         Ok(c) => c,
         Err(e) => return refuse(&e),
     };
-    super::prepare(ws).on_upgrade(move |socket| conn.relay(super::gateway::WsStream::new(socket)))
+    // 客戶端要求「只關一半」（空的二進位 frame = 那一頭講完了）：同意，並在回應裡說一聲，它才知道可以這樣用。
+    // The client asked for half-closes (an empty binary frame = that side finished): agreed, and said in the response, which is how it knows it may.
+    let half_close = get("halfclose") == Some("1");
+    let (interval, timeout) = (state.config.ws_ping_interval, state.config.ws_peer_timeout);
+    let mut response = super::prepare(ws).on_upgrade(move |socket| conn.relay(super::gateway::WsStream::for_proxy(socket, half_close, interval, timeout)));
+    if half_close {
+        response.headers_mut().insert(super::gateway::HALF_CLOSE_HEADER, axum::http::HeaderValue::from_static("1"));
+    }
+    response
 }

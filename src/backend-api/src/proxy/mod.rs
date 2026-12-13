@@ -322,6 +322,9 @@ impl ProxyConn {
             moved = crate::relay::both(&mut client, &mut self.stream, crate::relay::half_closed()) => Some(moved),
             _ = stop.wait_for(Option::is_some) => None,
         };
+        // 兩頭都講完了（或被停掉）：把客戶端那一頭真的關掉。對「只關一半」的 WebSocket，這才是那個 Close。
+        // Both sides finished (or it was stopped): really close the client's end. For a half-closing WebSocket this is the Close itself.
+        let _ = tokio::time::timeout(Duration::from_secs(2), tokio::io::AsyncWriteExt::shutdown(&mut client)).await;
         if let Some(crate::relay::Moved { a_to_b: up, b_to_a: down }) = moved {
             session.up.fetch_add(up, Ordering::Relaxed);
             session.down.fetch_add(down, Ordering::Relaxed);

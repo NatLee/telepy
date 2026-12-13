@@ -839,6 +839,34 @@ async fn proxy_reaches_the_devices_network_from_this_computer() {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(15), s.read_to_end(&mut out)).await;
     assert!(String::from_utf8_lossy(&out).ends_with("got [GET /through-socks HTTP/1.1] close=true"), "{}", String::from_utf8_lossy(&out));
 
+    // 3b) 送完、關掉送出端、再等回覆的程式（SOCKS5）：回覆照樣收得到。以前這一頭的結尾會變成整條 WebSocket 的 Close，回覆就沒了。
+    // A program that sends, shuts down its sending side and then waits (SOCKS5) still gets its answer. This side's end used to become a Close of the whole WebSocket, and the answer was lost.
+    let late = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let late_port = late.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = late.accept().await {
+            tokio::spawn(async move {
+                let mut got = Vec::new();
+                if s.read_to_end(&mut got).await.is_ok() {
+                    let _ = s.write_all(&[b"late:", &got[..]].concat()).await;
+                }
+            });
+        }
+    });
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    s.write_all(&[5, 1, 0]).await.unwrap();
+    s.read_exact(&mut method).await.unwrap();
+    let mut req = vec![5, 1, 0, 1, 127, 0, 0, 1];
+    req.extend_from_slice(&late_port.to_be_bytes());
+    s.write_all(&req).await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(15), s.read_exact(&mut reply)).await.expect("the SOCKS reply").unwrap();
+    assert_eq!(reply[..2], [5, 0]);
+    s.write_all(b"question").await.unwrap();
+    s.shutdown().await.unwrap();
+    let mut out = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(15), s.read_to_end(&mut out)).await.expect("the answer to a half-close never came").unwrap();
+    assert_eq!(String::from_utf8_lossy(&out), "late:question");
+
     // 4) 關著的 port：HTTP 客戶端拿到 502 與原因；不是代理請求 = 400。/ A closed port: a 502 with the reason; not a proxy request = 400.
     let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let answer = talk(format!("GET http://127.0.0.1:{dead}/ HTTP/1.1\r\n\r\n").into_bytes()).await;

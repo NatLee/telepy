@@ -77,6 +77,8 @@ Authorization: Bearer <token>
 
 Telepy checks everything and has the device connect **before** it upgrades. So a failure is an ordinary HTTP answer with `{error, code}`, and a `101` means the device reached the destination. From then on binary frames are the connection's bytes, and either side closing ends it.
 
+**Keeping it alive, and closing one direction only.** Telepy sends a WebSocket ping every 20 seconds and ends a connection from which nothing at all arrived for 40 seconds, so a client that vanished (a laptop asleep, a changed network) does not hold its place among the connections; any WebSocket library answers pings by itself. A WebSocket can't close one direction only: after a Close neither side may send. For a program that finishes sending and then waits for the answer, add `&halfclose=1` to the URL. When the `101` carries the header `X-Telepy-Half-Close: 1`, Telepy agreed, and from then on **an empty binary frame means "this side has finished"**, in either direction, while the other direction goes on; send the real Close once both have finished. Without the header (an older Telepy) nothing changes. `telepy proxy` and `telepy vpn --over proxy` do this by themselves.
+
 | Status | `code` | Meaning |
 | --- | --- | --- |
 | 401 | `token_required`, `token_invalid` | no token, or it is invalid, expired or revoked |

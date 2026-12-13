@@ -38,6 +38,7 @@ use tokio::net::TcpListener;
 use super::request::{self, Wanted};
 use super::ProxyError;
 use crate::state::AppState;
+use crate::util::TimeMath;
 
 /// 請求標頭最多讀這麼多、最多等這麼久。/ How much of a request head is read, and for how long.
 pub const MAX_HEAD: usize = 32 * 1024;
@@ -122,6 +123,9 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
 pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(state: AppState, mut client: S, ip: Option<IpAddr>) -> std::io::Result<()> {
     let mut buf = vec![0u8; 4096];
     let mut have = 0usize;
+    // 整段請求開頭一個期限：以前是每次讀取各 20 秒，一次送一個位元組就能把一條連線撐很久。
+    // One time limit for the whole head: it was 20 s per read, and a byte at a time kept a connection for very long.
+    let head_by = tokio::time::Instant::from_std(std::time::Instant::now().plus(HEAD_TIMEOUT));
     let end = loop {
         if let Some(i) = buf.get(..have).unwrap_or_default().windows(4).position(|w| w == b"\r\n\r\n") {
             break i.saturating_add(4);
@@ -132,7 +136,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(state: AppState, mut clien
         if have == buf.len() {
             buf.resize(buf.len().saturating_mul(2).min(MAX_HEAD), 0);
         }
-        match tokio::time::timeout(HEAD_TIMEOUT, client.read(buf.get_mut(have..).unwrap_or_default())).await {
+        match tokio::time::timeout_at(head_by, client.read(buf.get_mut(have..).unwrap_or_default())).await {
             Ok(Ok(0)) | Err(_) => return Ok(()),
             Ok(Ok(n)) => have = have.saturating_add(n),
             Ok(Err(e)) => return Err(e),
