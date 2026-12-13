@@ -281,28 +281,36 @@ pub fn read(res: Response) -> Result<Value> {
 /// the control characters a terminal would act on (`clean::value`); an error answer loses them whatever `raw` says,
 /// because an error message is always printed.
 pub fn read_as(res: Response, raw: bool) -> Result<Value> {
-    let (status, body) = status_and_body(res, raw);
+    let (status, body, cut) = status_and_body(res, raw);
     if status >= 400 {
         return Err(HttpError { status, body }.into());
+    }
+    // 成功的回應沒讀完（連線中途斷了）：拿到的一半不能當成整份。/ A success whose body was cut off: half an answer is not the answer.
+    if let Some(e) = cut {
+        bail!("the answer from Telepy was cut off ({e}); try again");
     }
     Ok(body)
 }
 
 /// 已經知道是錯誤的回應（狀態 ≥ 400）→ 它的錯誤。/ An answer already known to be an error (status ≥ 400), as that error.
 pub fn failure(res: Response) -> anyhow::Error {
-    let (status, body) = status_and_body(res, false);
+    let (status, body, _) = status_and_body(res, false);
     HttpError { status, body }.into()
 }
 
-fn status_and_body(res: Response, raw: bool) -> (u16, Value) {
+/// 狀態、內容，以及內容沒讀完時的原因。/ The status, the body, and why the body was cut off when it was.
+fn status_and_body(res: Response, raw: bool) -> (u16, Value, Option<String>) {
     note_expiry(&res);
     let status = res.status().as_u16();
-    let text = res.text().unwrap_or_default();
+    let (text, cut) = match res.text() {
+        Ok(t) => (t, None),
+        Err(e) => (String::new(), Some(e.to_string())),
+    };
     let mut body: Value = if text.is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::String(text)) };
     if status >= 400 || !raw {
         crate::clean::value(&mut body);
     }
-    (status, body)
+    (status, body, cut)
 }
 
 /// OAuth refresh_token（每次都輪替）。/ The OAuth refresh grant (rotated on every use).

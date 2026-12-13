@@ -126,6 +126,38 @@ pub fn server_stanzas(cfg: &serde_json::Value) -> Vec<Stanza> {
     ok
 }
 
+/// 幾條通道的區塊收在一起：伺服器區塊只留一個；兩條通道的裝置別名一樣時（`nas` 的 root 帳號 = `nas-root`，又有一條
+/// 叫 `nas-root` 的通道）只收第一個，另一個記在 `clashes`（「別名 (通道; 已經用了它的通道)」），讓指令說出來，不會
+/// 默默少裝一台。/ Several tunnels' stanzas gathered: one server stanza; when two tunnels' device aliases are the same
+/// (`nas`'s root account is `nas-root`, and a tunnel is called `nas-root`) the first is kept and the other recorded in
+/// `clashes` ("alias (tunnel; the tunnel that has it)") for the command to name, instead of one device going missing.
+#[derive(Debug, Default)]
+pub struct Gathered {
+    pub stanzas: Vec<Stanza>,
+    pub clashes: Vec<String>,
+    owner_of: std::collections::HashMap<String, String>,
+}
+
+impl Gathered {
+    pub fn add(&mut self, tunnel: &str, server: &str, stanzas: Vec<Stanza>) {
+        for st in stanzas {
+            if st.alias == server {
+                if !self.stanzas.iter().any(|x| x.alias == st.alias) {
+                    self.stanzas.push(st);
+                }
+                continue;
+            }
+            match self.owner_of.get(&st.alias) {
+                Some(first) => self.clashes.push(format!("{} ({tunnel}; {first} has it)", st.alias)),
+                None => {
+                    self.owner_of.insert(st.alias.clone(), tunnel.to_string());
+                    self.stanzas.push(st);
+                }
+            }
+        }
+    }
+}
+
 pub fn stanza_text(s: &Stanza) -> String {
     let mut out = format!("Host {}\n", s.alias);
     for (k, v) in &s.options {
@@ -620,6 +652,18 @@ mod tests {
         assert_eq!(way("    ProxyCommand python3 ~/.ssh/telepy-ws.py wss://t/ws/gateway/\n").via, "web");
         let generated = server_ways(GENERATED);
         assert_eq!(generated.iter().map(|w| (w.alias.as_str(), w.via)).collect::<Vec<_>>(), [("telepy-ssh-server", "ssh")], "the device stanza isn't a server");
+    }
+
+    #[test]
+    fn gathering_names_a_device_alias_two_tunnels_share() {
+        let st = |a: &str, user: &str| Stanza { alias: a.into(), options: vec![("User".into(), user.into())] };
+        let mut g = Gathered::default();
+        g.add("nas", "srv", vec![st("srv", "x"), st("nas-root", "root"), st("nas-pi", "pi")]);
+        g.add("nas-root", "srv", vec![st("srv", "x"), st("nas-root", "admin")]);
+        let aliases: Vec<&str> = g.stanzas.iter().map(|s| s.alias.as_str()).collect();
+        assert_eq!(aliases, ["srv", "nas-root", "nas-pi"], "one server block, the first tunnel keeps the name");
+        assert_eq!(g.stanzas[1].options[0].1, "root");
+        assert_eq!(g.clashes, ["nas-root (nas-root; nas has it)"]);
     }
 
     #[test]
