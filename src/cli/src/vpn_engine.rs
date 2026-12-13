@@ -526,8 +526,7 @@ fn run_on(rt: &tokio::runtime::Runtime, o: Options, (max, ceiling): (usize, vpn:
                 // 剛報過的人（路由加好之前同一條連線還會再掉進來幾個封包）。/ Callers just reported (a few more packets arrive before the route is in).
                 let mut reported: HashMap<Ipv4Addr, Instant> = HashMap::new();
                 while let Ok(n) = dev.recv(&mut buf).await {
-                    let mut p = buf.get(..n).unwrap_or_default().to_vec();
-                    vpn::plain_zero_checksums(&mut p);
+                    let p = buf.get(..n).unwrap_or_default().to_vec();
                     if block_v6 && p.first().is_some_and(|b| b >> 4 == 6) {
                         if let Some(reply) = vpn::reject_v6(&p) {
                             let _ = ctx.to_dev.send(reply);

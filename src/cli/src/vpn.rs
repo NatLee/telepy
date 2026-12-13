@@ -554,35 +554,6 @@ pub enum Refused {
     Other(u8),
 }
 
-/// 交給堆疊之前，把寫成 `0xFFFF` 的檢查碼改寫成 `0x0000`（IPv4 標頭的與 TCP 的）。兩個都是一補數的「零」，照
-/// RFC 1071 把整段加起來驗都是對的；Linux 用增量方式算檢查碼時就會送出 `0xFFFF`（RFC 1624 講的就是這件事）。
-/// ipstack 1.1 卻是「自己重算一次再比對」，重算只會得到 `0x0000`，於是把這種封包當成壞的丟掉——核心重送的是一模一樣
-/// 的封包，每次都被丟，那條連線就永遠卡在那一段（大約每幾百萬個封包一次：上傳幾百 MB 就遇得到）。只改這一個值，
-/// 所以不必先驗證：對的封包還是對的，壞的還是壞的。
-/// Before a packet goes to the stack, a checksum written as `0xFFFF` is rewritten to `0x0000` (the IPv4 header's and
-/// TCP's). Both are zero in ones' complement and both verify when the whole thing is summed the RFC 1071 way; Linux
-/// sends `0xFFFF` when it computed the checksum incrementally (what RFC 1624 is about). ipstack 1.1 instead computes
-/// the checksum again and compares, which can only give `0x0000`, so it dropped such packets as corrupt — and the
-/// kernel resends the very same packet, dropped every time, so that connection stalled on that segment for good
-/// (about one packet in a few million: a few hundred MB of upload meets one). Only this one value is rewritten, so no
-/// verification is needed first: a good packet stays good and a bad one stays bad.
-pub fn plain_zero_checksums(p: &mut [u8]) {
-    let Some(ip) = parse_ipv4(p) else { return };
-    let (ihl, tcp) = (ip.ihl, ip.proto == PROTO_TCP);
-    if let Some(field) = p.get_mut(10..12) {
-        if field == [0xff, 0xff] {
-            field.fill(0);
-        }
-    }
-    if tcp {
-        if let Some(field) = p.get_mut(ihl.saturating_add(16)..ihl.saturating_add(18)) {
-            if field == [0xff, 0xff] {
-                field.fill(0);
-            }
-        }
-    }
-}
-
 pub fn classify(p: &[u8]) -> Inbound {
     let Some(ip) = parse_ipv4(p) else { return Inbound::Drop };
     // 群播與廣播（mDNS、LLMNR、SSDP、NetBIOS、IGMP…）是系統對每張網卡都會喊的，不是誰要連去哪裡：安靜丟掉，
@@ -2288,54 +2259,6 @@ mod tests {
         assert_eq!(ssh_stderr_line("channel 2: open failed: connect failed: Connection refused"), SshLine::Drop);
         assert_eq!(ssh_stderr_line("channel 3: open failed: administratively prohibited: open failed"), SshLine::NoForwarding);
         assert_eq!(ssh_stderr_line("Permission denied (publickey)."), SshLine::Keep);
-    }
-
-    #[test]
-    fn a_checksum_written_as_ffff_reaches_the_stack_as_zero() {
-        // 一個 TCP 封包，資料湊到整段加起來讓檢查碼欄位剛好是「零」。/ A TCP packet whose payload makes the checksum field come out as zero.
-        let (from, to) = (SocketAddrV4::new(Ipv4Addr::new(198, 18, 0, 1), 40000), SocketAddrV4::new(Ipv4Addr::new(10, 0, 0, 9), 443));
-        let mut p = vec![0x45, 0, 0, 44, 0, 1, 0x40, 0, 64, PROTO_TCP, 0, 0];
-        p.extend_from_slice(&from.ip().octets());
-        p.extend_from_slice(&to.ip().octets());
-        let ip_sum = checksum(&[&p[..20]]);
-        p[10..12].copy_from_slice(&ip_sum.to_be_bytes());
-        let mut tcp = vec![0u8; 24];
-        tcp[0..2].copy_from_slice(&from.port().to_be_bytes());
-        tcp[2..4].copy_from_slice(&to.port().to_be_bytes());
-        tcp[12] = 0x50;
-        tcp[13] = 0x18;
-        let pseudo = |tcp: &[u8]| [&from.ip().octets()[..], &to.ip().octets()[..], &[0, PROTO_TCP][..], &(tcp.len() as u16).to_be_bytes()[..]].concat();
-        // 最後兩個位元組補上「還差多少」，整段的和就是 0xFFFF，檢查碼欄位該填 0。/ The last two bytes take what is missing, so the sum is 0xFFFF and the field is 0.
-        let missing = checksum(&[&pseudo(&tcp), &tcp]);
-        tcp[22..24].copy_from_slice(&missing.to_be_bytes());
-        assert_eq!(checksum(&[&pseudo(&tcp), &tcp]), 0, "the field is zero and the packet verifies");
-        // Linux 的另一種寫法：同一個封包，欄位寫 0xFFFF——照樣驗得過。/ Linux's other spelling: the same packet with 0xFFFF in the field still verifies.
-        tcp[16..18].copy_from_slice(&[0xff, 0xff]);
-        assert_eq!(checksum(&[&pseudo(&tcp), &tcp]), 0, "0xFFFF verifies too");
-        p.extend_from_slice(&tcp);
-        let before = p.clone();
-        plain_zero_checksums(&mut p);
-        assert_eq!(p[36..38], [0, 0], "rewritten to the form a recomputation gives");
-        assert_eq!(checksum(&[&pseudo(&p[20..]), &p[20..]]), 0, "and it still verifies");
-        assert_eq!((&p[..36], &p[38..]), (&before[..36], &before[38..]), "nothing else changed");
-        // 其他值不動；IPv4 標頭的 0xFFFF 也改；不是 TCP 的不看那個位置；太短的不碰。
-        // Any other value is left alone; the IPv4 header's 0xFFFF is rewritten too; a non-TCP packet's bytes there are not looked at; a short one is untouched.
-        let mut other = before.clone();
-        other[36..38].copy_from_slice(&[0x12, 0x34]);
-        plain_zero_checksums(&mut other);
-        assert_eq!(other[36..38], [0x12, 0x34]);
-        let mut header = before.clone();
-        header[10..12].copy_from_slice(&[0xff, 0xff]);
-        plain_zero_checksums(&mut header);
-        assert_eq!(header[10..12], [0, 0]);
-        let mut udp = before.clone();
-        udp[9] = 17;
-        plain_zero_checksums(&mut udp);
-        assert_eq!(udp[36..38], [0xff, 0xff], "UDP: 0xFFFF there means something else");
-        let mut short = before[..30].to_vec();
-        plain_zero_checksums(&mut short);
-        assert_eq!(short, before[..30]);
-        plain_zero_checksums(&mut []);
     }
 
     #[test]
