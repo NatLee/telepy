@@ -4,7 +4,8 @@
  * lib/keyboardViewport.ts. Phone widths (<768px) only.
  */
 import { useEffect, useState } from "react";
-import { keyboardViewport, type KeyboardViewport } from "@/lib/keyboardViewport";
+import { IOS_TAB_KEYBOARD_STRIP, keyboardViewport, type KeyboardViewport } from "@/lib/keyboardViewport";
+import { isIos } from "@/lib/push";
 
 const MOBILE_MAX_WIDTH = 768;
 
@@ -19,13 +20,16 @@ export function useKeyboardViewport(): KeyboardViewport | null {
         // innerHeight shrinks with the keyboard too, so comparing with it alone reads "closed".
         let tallest = 0;
         let tallestWidth = 0;
+        // iPhone 的瀏覽器分頁：鍵盤上方那條網址列蓋進可見範圍（lib/keyboardViewport.ts）。/ An iPhone browser tab: its strip above the keyboard covers the visible area.
+        const standalone = window.matchMedia("(display-mode: standalone)").matches || (navigator as Navigator & { standalone?: boolean }).standalone === true;
+        const strip = isIos(navigator.userAgent, navigator.maxTouchPoints) && !standalone ? IOS_TAB_KEYBOARD_STRIP : 0;
         const update = () => {
             if (vv && Math.abs(vv.scale - 1) < 0.01) {
                 if (window.innerWidth !== tallestWidth) { tallestWidth = window.innerWidth; tallest = 0; }
                 tallest = Math.max(tallest, vv.height);
             }
-            const next = !vv || window.innerWidth >= MOBILE_MAX_WIDTH ? { open: false, bottom: window.innerHeight } : keyboardViewport(window.innerHeight, vv.height, vv.offsetTop, tallest);
-            setState((prev) => (prev && prev.open === next.open && prev.bottom === next.bottom ? prev : next));
+            const next = !vv || window.innerWidth >= MOBILE_MAX_WIDTH ? { open: false, bottom: window.innerHeight, covered: 0 } : keyboardViewport(window.innerHeight, vv.height, vv.offsetTop, tallest, strip);
+            setState((prev) => (prev && prev.open === next.open && prev.bottom === next.bottom && prev.covered === next.covered ? prev : next));
         };
         // 大小變了之後每一幀再量，量 600ms：iPhone 安裝版有過 resize 當下 offsetTop 還是 0 的情況（WebKit bug 237851），
         // Safari 的網址列在鍵盤打開後還會動畫一陣子，動完不一定再發事件。
