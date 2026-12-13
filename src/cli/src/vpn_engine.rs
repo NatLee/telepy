@@ -1621,6 +1621,11 @@ async fn run_agent(ctx: Arc<Ctx>) {
     }
 }
 
+/// 等 agent 開場最多多久：包括 ssh 登入裝置、找到並啟動 carrier（沒有主連線可搭時要自己連）。
+/// How long the agent's opening may take: ssh's login to the device and finding and starting the carrier included
+/// (with no master connection to ride, ssh connects on its own).
+const AGENT_OPENING_WAIT: Duration = Duration::from_secs(60);
+
 async fn agent_session(ctx: &Arc<Ctx>, addr: SocketAddr, token: &[u8]) -> AgentEnd {
     let Ok(mut s) = TcpStream::connect(addr).await else { return AgentEnd::Dropped };
     s.set_nodelay(true).ok();
@@ -1629,10 +1634,14 @@ async fn agent_session(ctx: &Arc<Ctx>, addr: SocketAddr, token: &[u8]) -> AgentE
     }
     let (r, mut w) = s.into_split();
     let mut r = BufReader::new(r);
-    match agent::read_opening(&mut r).await {
-        Ok(true) => {}
-        Ok(false) => return AgentEnd::NoCarrier,
-        Err(_) => return AgentEnd::Dropped,
+    // agent 的開場（那一行加上第一個 `Hello`）等有限的時間：ssh 卡住時轉接那頭永遠不說話，這裡放掉、隔一下再連，
+    // 新的那條會把卡住的收掉。/ The agent's opening (its line and the first `Hello`) is waited for a bounded time: with
+    // ssh stuck the bridge never speaks, so let go and connect again shortly; the new connection ends the stuck one.
+    let opening_until = tokio::time::Instant::now().checked_add(AGENT_OPENING_WAIT).unwrap_or_else(tokio::time::Instant::now);
+    match tokio::time::timeout_at(opening_until, agent::read_opening(&mut r)).await {
+        Ok(Ok(true)) => {}
+        Ok(Ok(false)) => return AgentEnd::NoCarrier,
+        Ok(Err(_)) | Err(_) => return AgentEnd::Dropped,
     }
     let (tx, mut rx) = mpsc::channel::<Frame>(256);
     let writer = tokio::spawn(async move {
@@ -1644,10 +1653,27 @@ async fn agent_session(ctx: &Arc<Ctx>, addr: SocketAddr, token: &[u8]) -> AgentE
     });
     let mut buf: Vec<u8> = Vec::new();
     let mut chunk = vec![0u8; 65536];
-    'read: while let Ok(n) = r.read(&mut chunk).await {
-        if n == 0 {
+    let mut greeted = false;
+    'read: loop {
+        // 期限自己看：`timeout_at` 遇到馬上就好的讀取不會說逾時，agent 一直送別的 frame 就永遠不到期。
+        // The deadline is checked here: `timeout_at` never times out a read that is ready at once, so an agent sending
+        // other frames all along would never run out.
+        if !greeted && tokio::time::Instant::now() >= opening_until {
             break;
         }
+        let read = if greeted {
+            r.read(&mut chunk).await
+        } else {
+            match tokio::time::timeout_at(opening_until, r.read(&mut chunk)).await {
+                Ok(read) => read,
+                // 開場那一行到了，`Hello` 卻沒來。/ The opening line came, the `Hello` did not.
+                Err(_) => break,
+            }
+        };
+        let n = match read {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
         buf.extend_from_slice(chunk.get(..n).unwrap_or_default());
         loop {
             let (f, used) = match agent::decode(&buf) {
@@ -1658,6 +1684,7 @@ async fn agent_session(ctx: &Arc<Ctx>, addr: SocketAddr, token: &[u8]) -> AgentE
             buf.drain(..used);
             match f {
                 Frame::Hello { version, ping, tcp } => {
+                    greeted = true;
                     ctx.agent.can_ping.store(ping, Ordering::Relaxed);
                     ctx.agent.tcp.store(tcp, Ordering::Relaxed);
                     if let Ok(mut t) = ctx.agent.tx.lock() {

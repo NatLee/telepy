@@ -55,7 +55,8 @@ fn run_with_a_full_file(args: &[&str], to_stderr: bool) -> std::process::Output 
     // SAFETY: between fork and exec only async-signal-safe calls (setrlimit, signal) run.
     unsafe {
         cmd.pre_exec(|| {
-            let limit = libc::rlimit { rlim_cur: 0, rlim_max: libc::RLIM_INFINITY };
+            // 硬上限也設 0：只降不升，受限的機器上也設得成。/ The hard limit goes to 0 too: lowering only, so it works under a limited hard limit.
+            let limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
             if libc::setrlimit(libc::RLIMIT_FSIZE, &limit) != 0 {
                 return Err(std::io::Error::last_os_error());
             }
@@ -80,4 +81,31 @@ fn an_error_that_cannot_be_written_still_ends_with_its_code() {
     // 101 = Rust 的 panic；1 = telepy 自己的失敗。/ 101 = Rust's panic; 1 = telepy's own failure.
     let out = run_with_a_full_file(&["examples", "no-such-topic"], true);
     assert_eq!(out.status.code(), Some(1), "{:?}", out.status);
+}
+
+/// `telepy vpn` 寫進關掉的管子（這裡是它的 stderr）只得到錯誤、照樣用自己的結束碼收尾，不是被 SIGPIPE 結束：它結束
+/// 前要把路由與 DNS 收回。這裡沒有登入，所以它很快就以錯誤結束。
+/// `telepy vpn` writing into a closed pipe (its stderr here) only gets an error and ends with its own code instead of
+/// by SIGPIPE: it must put routes and DNS back before it ends. Not signed in here, so it ends quickly with an error.
+#[test]
+fn a_vpn_is_not_ended_by_sigpipe() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let (out_reader, out_writer) = std::io::pipe().unwrap();
+    drop(out_reader);
+    let out = Command::new(env!("CARGO_BIN_EXE_telepy"))
+        .args(["vpn", "some-device"])
+        .env("HOME", tmp.path())
+        .env("TELEPY_CONFIG_DIR", tmp.path().join("config"))
+        .env("TELEPY_SSH_DIR", tmp.path().join("ssh"))
+        .env("TELEPY_NO_KEYRING", "1")
+        .env_remove("TELEPY_URL")
+        .env_remove("TELEPY_TOKEN")
+        .stdout(Stdio::from(out_writer))
+        .stderr(Stdio::from(writer))
+        .status()
+        .unwrap();
+    assert_eq!(out.signal(), None, "not ended by a signal: {out:?}");
+    assert!(out.code().is_some_and(|c| c != 0), "ends with its own error code: {out:?}");
 }
