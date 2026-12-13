@@ -77,6 +77,8 @@ Authorization: Bearer <token>
 
 Telepy 會在升級**之前**做完所有檢查，並讓裝置先連上目的地。所以失敗就是一般的 HTTP 回應加 `{error, code}`，拿到 `101` 就表示裝置已經連上了。之後二進位 frame 就是那條連線的位元組，任何一邊關閉就結束。
 
+**保持連線，以及只關一個方向**：Telepy 每 20 秒送一個 WebSocket ping，40 秒完全沒收到任何東西就結束那條連線，所以消失的客戶端（筆電睡著、換了網路）不會一直佔著連線的名額；任何 WebSocket 函式庫都會自己回 ping。WebSocket 本身不能只關一個方向：Close 一送出，兩邊都不能再送。送完資料之後還要等回覆的程式，請在網址加上 `&halfclose=1`。`101` 的回應帶著標頭 `X-Telepy-Half-Close: 1` 就表示 Telepy 同意了，之後**空的二進位 frame 代表「這一頭講完了」**，兩個方向都一樣，另一個方向可以繼續送；兩頭都講完再送真正的 Close。沒有那個標頭（比較舊的 Telepy）的話，一切照舊。`telepy proxy` 與 `telepy vpn --over proxy` 會自己這樣做。
+
 | 狀態 | `code` | 意思 |
 | --- | --- | --- |
 | 401 | `token_required`、`token_invalid` | 沒帶 token，或 token 無效、過期、已撤銷 |
