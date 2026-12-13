@@ -115,6 +115,8 @@ export function TerminalContent({
 }: TerminalContentProps) {
     const { t } = useI18n();
     const groupRef = useRef<GroupImperativeHandle>(null);
+    // 底部留給手機鍵盤的那一塊（MobileKeyboard 量它的底）。/ The area that keeps room for the phone keyboard (MobileKeyboard measures its bottom).
+    const kbAreaRef = useRef<HTMLDivElement>(null);
     const filesPanelRef = usePanelRef();
 
     // File 面板只在「看得到」時掛載：桌面版右側面板打開、手機版切到檔案畫面。掛著就是一條 filemanager
@@ -226,9 +228,11 @@ export function TerminalContent({
             </div>
 
             {/* Main Layout: Main View + Optional Files Side Panel.
-                底部保留手機鍵盤佔用的空間（--kb-offset 由 MobileKeyboard 依原生鍵盤高度+自身高度動態設定，桌機為 0）。 */}
+                底部保留手機鍵盤佔用的空間（--kb-offset = 這一塊的底 − 特殊鍵列的頂，由 MobileKeyboard 在畫面上量，桌機為 0）。
+                不加 transition：捲動時每次重量都會被動畫拖慢，變成一下空白、一下重疊。/ No transition: every re-measure while scrolling would lag behind. */}
             <div
-                className="flex-1 min-h-0 w-full relative overflow-hidden flex flex-col transition-all duration-300"
+                ref={kbAreaRef}
+                className="flex-1 min-h-0 w-full relative overflow-hidden flex flex-col"
                 style={{ paddingBottom: "var(--kb-offset, 0px)" }}
             >
                 <ResizablePanelGroup className="flex-1 min-h-0 w-full relative overflow-hidden" groupRef={groupRef} onLayoutChanged={handleLayoutChanged}>
@@ -358,6 +362,7 @@ export function TerminalContent({
                 isVisible={mainView === "terminal"}
                 expanded={keyboardExpanded}
                 setExpanded={setKeyboardExpanded}
+                areaRef={kbAreaRef}
             />
 
             <Modal isOpen={serviceKeyModalOpen} onClose={() => setServiceKeyModalOpen(false)} title={t("terminal.serviceKeys")} icon={<KeyRound />} size="lg">
