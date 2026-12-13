@@ -772,9 +772,9 @@ mod tests {
         assert_eq!(smb_status(&neg), Some(0), "negotiate");
         s.write_all(&smb_session_setup()).unwrap();
         let reply = read(&mut s);
-        println!("status {:#x?}", smb_status(&reply));
+        outln!("status {:#x?}", smb_status(&reply));
         let info = parse_challenge(&reply).expect("an NTLM challenge");
-        println!("{info:?}\n{:?}", smb_evidence(445, &info));
+        outln!("{info:?}\n{:?}", smb_evidence(445, &info));
     }
 
     #[test]

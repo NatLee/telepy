@@ -267,7 +267,7 @@ fn note_expiry(res: &Response) {
             crate::ui::hint(todo);
         });
     } else {
-        eprintln!("{}", crate::color::err(crate::color::WARN, &format!("telepy: note: {what}. {todo}")));
+        eoutln!("{}", crate::color::err(crate::color::WARN, &format!("telepy: note: {what}. {todo}")));
     }
 }
 

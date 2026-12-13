@@ -161,9 +161,9 @@ pub fn drive(stream: TcpStream, stopping: impl Fn() -> bool) -> i32 {
             match line.strip_prefix(ERR_MARK) {
                 Some(err) => {
                     failed = true;
-                    eprintln!("telepy: {err}");
+                    eoutln!("telepy: {err}");
                 }
-                None => eprintln!("{}", crate::vpn_line(&line)),
+                None => eoutln!("{}", crate::vpn_line(&line)),
             }
         }
         let _ = tx.send(failed);
@@ -181,7 +181,7 @@ pub fn drive(stream: TcpStream, stopping: impl Fn() -> bool) -> i32 {
                 asked = Some(std::time::Instant::now());
             }
             Some(at) if at.elapsed() > Duration::from_secs(20) => {
-                eprintln!("telepy: the privileged half did not finish in 20 seconds; its routes go when its adapter does.");
+                eoutln!("telepy: the privileged half did not finish in 20 seconds; its routes go when its adapter does.");
                 let _ = stream.shutdown(Shutdown::Both);
                 return 1;
             }

@@ -567,12 +567,12 @@ pub async fn reset_command(state: &AppState, username: &str, expires: &str, sign
         None => None,
     };
     let Some(user) = user else {
-        eprintln!("No account named {username:?}.");
+        eoutln!("No account named {username:?}.");
         return Ok(1);
     };
     if let Some((kind, provider)) = managed_by(state, &user).await? {
         let why = if kind == "scim" { "manages this account over SCIM" } else { "is how this account signs in, and it has no password" };
-        eprintln!("{provider} {why}; Telepy won't give it a password.");
+        eoutln!("{provider} {why}; Telepy won't give it a password.");
         return Ok(1);
     }
     if temporary {
@@ -585,39 +585,39 @@ pub async fn reset_command(state: &AppState, username: &str, expires: &str, sign
             }
         };
         if let Some(p) = password_rules::problem(&password, &user.username, None) {
-            eprintln!("{}", p.message());
+            eoutln!("{}", p.message());
             return Ok(1);
         }
         let (signed_out, removed) = set_temporary(state, &user, None, password).await.map_err(|e| anyhow::anyhow!("{}", e.body))?;
-        println!("{} now has a temporary password. At the next sign-in they choose their own; it works for {TEMPORARY_PASSWORD_DAYS} days.", user.username);
+        outln!("{} now has a temporary password. At the next sign-in they choose their own; it works for {TEMPORARY_PASSWORD_DAYS} days.", user.username);
         if removed {
-            println!("Their two-step sign-in was removed; they set it up again after the password.");
+            outln!("Their two-step sign-in was removed; they set it up again after the password.");
         }
         if signed_out > 0 {
-            println!("{} signed out.", plural(signed_out, "browser", "browsers"));
+            outln!("{} signed out.", plural(signed_out, "browser", "browsers"));
         }
         return Ok(0);
     }
     let Some(secs) = parse_link_lifetime(expires) else {
-        eprintln!("--expires takes 1h to 7d, for example 24h or 3d.");
+        eoutln!("--expires takes 1h to 7d, for example 24h or 3d.");
         return Ok(1);
     };
     let issued = issue_link(state, &user, None, secs, sign_out).await.map_err(|e| anyhow::anyhow!("{}", e.body))?;
     let until = parse_db_datetime(&issued.expires_at).map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_default();
-    println!("Password reset link for {} (works once, until {until}):", user.username);
+    outln!("Password reset link for {} (works once, until {until}):", user.username);
     match state.config.public_base() {
-        Some(base) => println!("{}", issued.json(Some(&base)).at("url").as_str().unwrap_or_default()),
+        Some(base) => outln!("{}", issued.json(Some(&base)).at("url").as_str().unwrap_or_default()),
         None => {
-            println!("{}", issued.path());
-            println!("PUBLIC_URL is not set: put Telepy's web address in front of it.");
+            outln!("{}", issued.path());
+            outln!("PUBLIC_URL is not set: put Telepy's web address in front of it.");
         }
     }
     if !user.is_active {
-        println!("The account is disabled; the link works once an administrator enables it.");
+        outln!("The account is disabled; the link works once an administrator enables it.");
     }
-    println!("Their two-step sign-in stays as it is.");
+    outln!("Their two-step sign-in stays as it is.");
     if issued.signed_out > 0 {
-        println!("{} signed out.", plural(issued.signed_out, "browser", "browsers"));
+        outln!("{} signed out.", plural(issued.signed_out, "browser", "browsers"));
     }
     Ok(0)
 }
@@ -650,11 +650,11 @@ mod tests {
 pub async fn create_command(state: &AppState, username: &str, email: Option<&str>, admin: bool, google: bool, expires: &str) -> anyhow::Result<i32> {
     let username = username.trim();
     if crate::oidc::clean_username(username).as_deref() != Some(username) {
-        eprintln!("Use letters, digits and . @ + - _ only, at most 150.");
+        eoutln!("Use letters, digits and . @ + - _ only, at most 150.");
         return Ok(1);
     }
     if db::users::by_username(&state.db, username).await?.is_some() {
-        eprintln!("An account named {username:?} already exists. To give it a way back in: telepy-server reset-password {username}");
+        eoutln!("An account named {username:?} already exists. To give it a way back in: telepy-server reset-password {username}");
         return Ok(1);
     }
     let email = match email.map(str::trim).filter(|e| !e.is_empty()) {
@@ -662,7 +662,7 @@ pub async fn create_command(state: &AppState, username: &str, email: Option<&str
         Some(e) => match super::users::clean_email(e) {
             Some(e) => Some(e),
             None => {
-                eprintln!("{e:?} is not an email address.");
+                eoutln!("{e:?} is not an email address.");
                 return Ok(1);
             }
         },
@@ -671,27 +671,27 @@ pub async fn create_command(state: &AppState, username: &str, email: Option<&str
         match parse_link_lifetime(expires) {
             Some(s) => s,
             None => {
-                eprintln!("--expires takes 1h to 7d, for example 24h or 3d.");
+                eoutln!("--expires takes 1h to 7d, for example 24h or 3d.");
                 return Ok(1);
             }
         }
     };
     if google {
         let Some(e) = &email else {
-            eprintln!("--google needs --email: the person's Google address.");
+            eoutln!("--google needs --email: the person's Google address.");
             return Ok(1);
         };
         if state.config.google_client().is_none() {
-            eprintln!("Google sign-in is not set up on this server (SOCIAL_GOOGLE_CLIENT_ID).");
+            eoutln!("Google sign-in is not set up on this server (SOCIAL_GOOGLE_CLIENT_ID).");
             return Ok(1);
         }
         let domain = e.split_once('@').map(|(_, d)| d.to_ascii_lowercase()).unwrap_or_default();
         if !db::settings::get_solo(&state.db).await?.register_domains(&state.config.default_register_domains).contains(&domain) {
-            eprintln!("Google accounts from {domain} can't sign in here. Add the domain under Site settings → Registration & keys first.");
+            eoutln!("Google accounts from {domain} can't sign in here. Add the domain under Site settings → Registration & keys first.");
             return Ok(1);
         }
         if db::passwords::google_invite_by_email(&state.db, e).await?.is_some() {
-            eprintln!("Another account is already waiting for {e}.");
+            eoutln!("Another account is already waiting for {e}.");
             return Ok(1);
         }
     }
@@ -705,18 +705,18 @@ pub async fn create_command(state: &AppState, username: &str, email: Option<&str
         let e = email.unwrap_or_default();
         db::passwords::create_google_invite(&state.db, user.id, &e, None).await?;
         state.gateway.event("user_created", None, None, None, format!("telepy-server created {what}{username} (signs in with Google)")).await;
-        println!("Created {username}. It is linked on the first Google sign-in as {e}.");
+        outln!("Created {username}. It is linked on the first Google sign-in as {e}.");
         return Ok(0);
     }
     state.gateway.event("user_created", None, None, None, format!("telepy-server created {what}{username} (signs in with a setup link)")).await;
     let issued = issue_link(state, &user, None, secs, false).await.map_err(|e| anyhow::anyhow!("{}", e.body))?;
     let until = parse_db_datetime(&issued.expires_at).map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string()).unwrap_or_default();
-    println!("Created {username}. Setup link (works once, until {until}):");
+    outln!("Created {username}. Setup link (works once, until {until}):");
     match state.config.public_base() {
-        Some(base) => println!("{}", issued.json(Some(&base)).at("url").as_str().unwrap_or_default()),
+        Some(base) => outln!("{}", issued.json(Some(&base)).at("url").as_str().unwrap_or_default()),
         None => {
-            println!("{}", issued.path());
-            println!("PUBLIC_URL is not set: put Telepy's web address in front of it.");
+            outln!("{}", issued.path());
+            outln!("PUBLIC_URL is not set: put Telepy's web address in front of it.");
         }
     }
     Ok(0)

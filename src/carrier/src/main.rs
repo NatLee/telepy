@@ -3,12 +3,15 @@
 //! (the helper of `telepy vpn --carrier`), the `tunnel` / `keygen` subcommands (the built-in SSH client); anything else
 //! is the ssh ProxyCommand, with the same arguments as before (installed wrappers keep working).
 
+#[macro_use]
+extern crate telepy_carrier;
+
 /// 單一 thread 的 tokio runtime；起不來（極少見：開不了 epoll / kqueue）就說原因，`Err` 是結束碼。
 /// The single-threaded tokio runtime; when it cannot start (rare: no epoll / kqueue) the reason is printed and `Err`
 /// is the exit code.
 fn runtime() -> Result<tokio::runtime::Runtime, i32> {
     tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| {
-        eprintln!("telepy-carrier: cannot start: {e}");
+        eoutln!("telepy-carrier: cannot start: {e}");
         1
     })
 }
@@ -37,39 +40,44 @@ fn main() {
     let cli = match telepy_carrier::parse_args(args) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("telepy-carrier: {e}");
+            eoutln!("telepy-carrier: {e}");
             std::process::exit(2);
         }
     };
-    if cli.version {
-        println!("telepy-carrier {}", telepy_carrier::VERSION);
+    if cli.version || cli.help {
+        if cli.version {
+            outln!("telepy-carrier {}", telepy_carrier::VERSION);
+        } else {
+            out!("{}", telepy_carrier::USAGE);
+        }
+        // 寫不出去（導到 `/dev/full`）就不說成功。/ Output that could not be written is not a success.
+        if let Some(why) = telepy_carrier::out::finish() {
+            eoutln!("telepy-carrier: could not write the output: {why}");
+            std::process::exit(1);
+        }
         return;
     }
-    if cli.help {
-        print!("{}", telepy_carrier::USAGE);
-        return;
-    }
-    if let Err(e) = telepy_carrier::init_user_agent(cli.user_agent.as_deref(), &|m| eprintln!("telepy-carrier: {m}")) {
-        eprintln!("telepy-carrier: {e}");
+    if let Err(e) = telepy_carrier::init_user_agent(cli.user_agent.as_deref(), &|m| eoutln!("telepy-carrier: {m}")) {
+        eoutln!("telepy-carrier: {e}");
         std::process::exit(2);
     }
     let url = cli.url.clone().unwrap_or_default();
     let host = match telepy_carrier::ws_endpoint(&url) {
         Ok((h, _, _)) => h,
         Err(e) => {
-            eprintln!("telepy-carrier: {e:#}");
+            eoutln!("telepy-carrier: {e:#}");
             std::process::exit(2);
         }
     };
     let proxy = match telepy_carrier::choose_proxy(&cli, &host) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("telepy-carrier: {e}");
+            eoutln!("telepy-carrier: {e}");
             std::process::exit(2);
         }
     };
     let rt = runtime().unwrap_or_else(|code| std::process::exit(code));
-    let note = |m: &str| eprintln!("telepy-carrier: {m}");
+    let note = |m: &str| eoutln!("telepy-carrier: {m}");
     // 筆電（~/.ssh/telepy-carrier 或 --stay）：走了網頁 port 就不切回去。/ A laptop: once on the web port, never cut back.
     let stay = cli.stay || std::env::current_exe().map(|p| telepy_carrier::laptop_install(&p)).unwrap_or(false);
     let code = rt.block_on(telepy_carrier::run_device(cli.tcp.as_deref(), &url, proxy.as_ref(), &note, stay));
@@ -82,23 +90,23 @@ fn tunnel(args: Vec<String>) -> i32 {
     let t = match tunnel::parse_tunnel_args(args) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("telepy-carrier: {e}");
+            eoutln!("telepy-carrier: {e}");
             return tunnel::EXIT_USAGE;
         }
     };
     if t.help {
-        print!("{}", tunnel::TUNNEL_USAGE);
+        out!("{}", tunnel::TUNNEL_USAGE);
         return 0;
     }
-    if let Err(e) = telepy_carrier::init_user_agent(t.user_agent.as_deref(), &|m| eprintln!("telepy-carrier: {m}")) {
-        eprintln!("telepy-carrier: {e}");
+    if let Err(e) = telepy_carrier::init_user_agent(t.user_agent.as_deref(), &|m| eoutln!("telepy-carrier: {m}")) {
+        eoutln!("telepy-carrier: {e}");
         return tunnel::EXIT_USAGE;
     }
     let rt = match runtime() {
         Ok(rt) => rt,
         Err(code) => return code,
     };
-    let note = |m: &str| eprintln!("telepy-carrier: {m}");
+    let note = |m: &str| eoutln!("telepy-carrier: {m}");
     rt.block_on(tunnel::run(&t, &note))
 }
 
@@ -108,18 +116,18 @@ fn keygen(args: Vec<String>) -> i32 {
     let k = match tunnel::parse_keygen_args(args) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("telepy-carrier: {e}");
+            eoutln!("telepy-carrier: {e}");
             return tunnel::EXIT_USAGE;
         }
     };
     let made = if k.public_only { tunnel::public_line(&k.file) } else { tunnel::keygen(&k.file, &k.comment) };
     match made {
         Ok(public) => {
-            println!("{public}");
+            outln!("{public}");
             0
         }
         Err(e) => {
-            eprintln!("telepy-carrier: {e:#}");
+            eoutln!("telepy-carrier: {e:#}");
             1
         }
     }

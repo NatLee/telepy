@@ -27,6 +27,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context as _, Result};
 use base64::Engine;
+/// 不會 panic 的輸出（`out!` / `outln!` / `eout!` / `eoutln!`），CLI 也用。/ Output that cannot panic, used by the CLI too.
+#[macro_use]
+pub mod out;
+
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
@@ -156,7 +160,7 @@ fn from_env_user_agent(note: &dyn Fn(&str)) -> Option<String> {
 /// 送出的 User-Agent（WebSocket 的升級請求與代理的 CONNECT 都用它）。/ The User-Agent sent (the WebSocket upgrade and the
 /// proxy's CONNECT alike).
 pub fn user_agent() -> &'static str {
-    USER_AGENT.get_or_init(|| from_env_user_agent(&|m| eprintln!("telepy-carrier: {m}")).unwrap_or_else(|| DEFAULT_USER_AGENT.to_string()))
+    USER_AGENT.get_or_init(|| from_env_user_agent(&|m| eoutln!("telepy-carrier: {m}")).unwrap_or_else(|| DEFAULT_USER_AGENT.to_string()))
 }
 
 // ------------------------------------------------------------------ HTTP CONNECT proxy

@@ -382,7 +382,7 @@ async fn serve_channel(channel: Channel<Msg>, target: Arc<Forward>) {
                 Ok(Err(e)) => e.to_string(),
                 _ => "timed out".to_string(),
             };
-            eprintln!("telepy-carrier: cannot reach {}:{} for a connection from Telepy: {why}", target.host, target.port);
+            eoutln!("telepy-carrier: cannot reach {}:{} for a connection from Telepy: {why}", target.host, target.port);
             let _ = channel.close().await;
         }
     }
@@ -442,13 +442,13 @@ fn way_word(way: &str) -> &'static str {
 }
 
 fn print_probe(result: &str, seen: Option<&PublicKey>, way: Option<&str>) {
-    println!("PROBE={result}");
+    outln!("PROBE={result}");
     if let Some(k) = seen {
-        println!("HOST_KEY={}", key_line(k));
-        println!("FINGERPRINT={}", fingerprint(k));
+        outln!("HOST_KEY={}", key_line(k));
+        outln!("FINGERPRINT={}", fingerprint(k));
     }
     if let Some(w) = way {
-        println!("WAY={}", way_word(w));
+        outln!("WAY={}", way_word(w));
     }
 }
 

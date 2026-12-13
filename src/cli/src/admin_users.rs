@@ -432,7 +432,7 @@ fn ls(api: &Api, as_json: bool) -> Result<i32> {
     no_token(api)?;
     let list = users(api)?;
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&Value::Array(list))?);
+        outln!("{}", serde_json::to_string_pretty(&Value::Array(list))?);
         return Ok(0);
     }
     let human = ui::human();
@@ -455,7 +455,7 @@ fn ls_pending(api: &Api, as_json: bool) -> Result<i32> {
     let v = ui::wait("Reading the sign-ups", || api.get("/api/user/registrations")).map_err(|e| explain(e, ""))?;
     let waiting: Vec<Value> = v.get("registrations").and_then(Value::as_array).map(|a| a.iter().filter(|r| r["status"] == "pending").cloned().collect()).unwrap_or_default();
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&Value::Array(waiting))?);
+        outln!("{}", serde_json::to_string_pretty(&Value::Array(waiting))?);
         return Ok(0);
     }
     if waiting.is_empty() {
@@ -483,7 +483,7 @@ fn show_link(api: &Api, link: &Value, whose: &str, purpose: &str, secs: i64, no_
     if !no_qr && account::draw_qr(&url) {
         ui::hint("Or let them scan the QR code above with their phone.");
     }
-    println!("{}", ui::linked_out(&url));
+    outln!("{}", ui::linked_out(&url));
 }
 
 fn create(api: &Api, a: &CreateArgs) -> Result<i32> {
@@ -521,7 +521,7 @@ fn create(api: &Api, a: &CreateArgs) -> Result<i32> {
         ui::hint(&format!("Telepy doesn't email them: tell them to sign in with Google at {}.", api.server));
     } else if let Some(pw) = temporary {
         ui::say(Mark::Ok, &format!("Created the account {}{tail} with a temporary password, shown once below.", a.name));
-        println!("{pw}");
+        outln!("{pw}");
         ui::hint(&format!("Give it to {} privately. They choose their own password at their first sign-in.{}", a.name, works_until(&res, "temporary_expires_at")));
     } else {
         ui::say(Mark::Ok, &format!("Created the account {}{tail}.", a.name));
@@ -549,7 +549,7 @@ fn reset_password(api: &Api, a: &ResetArgs) -> Result<i32> {
         let pw = generate_password(&a.name, os_pick);
         let res = with_code(api, Method::POST, &format!("/api/user/users/{id}/temporary-password"), json!({ "password": pw }), &methods, &a.name)?;
         ui::say(Mark::Ok, &format!("{} has a temporary password now, shown once below.", a.name));
-        println!("{pw}");
+        outln!("{pw}");
         let mut facts = Vec::new();
         if res.get("factors_removed").and_then(Value::as_bool).unwrap_or(false) {
             facts.push("their two-step sign-in was removed".to_string());

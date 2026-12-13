@@ -15,7 +15,8 @@ too.
 - Rust code outside tests does not use anything that can panic: `unwrap()`, `expect()`, `panic!`,
   `unreachable!`, indexing (`a[i]`, `a[i..j]`, `&s[a..b]` on a string; use `.get()`, a slice pattern or
   `split_once`) or plain integer arithmetic (use `saturating_*` / `checked_*`), and none of the calls listed in
-  `src/clippy.toml` (`disallowed-methods`). Return the error instead. `cargo clippy` in `src/backend-api`, `src/cli` and
+  `src/clippy.toml` (`disallowed-methods`), and no `print!` / `println!` / `eprint!` / `eprintln!` (they panic
+  when the output cannot be written; use `out!` / `outln!` / `eout!` / `eoutln!`). Return the error instead. `cargo clippy` in `src/backend-api`, `src/cli` and
   `src/carrier` prints no warning (those lints are turned on in each crate's `Cargo.toml`), and a PR should keep
   it that way.
 - Frontend: `cd src/frontend && npm ci`, then `npm test` (unit tests; Node 22.18+ or 23.6+ runs the `.ts` files

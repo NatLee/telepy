@@ -1,6 +1,10 @@
 //! Telepy backend（Rust）：REST + WebSocket，取代 Django/DRF/Channels。
 //! 模組對應見 docs/rust-migration-plan.md §5。
 
+/// 不會 panic 的輸出（`out!` / `outln!` / `eout!` / `eoutln!`）；排第一個，後面的模組才看得到這些巨集。
+/// Output that cannot panic; declared first so the modules after it see the macros.
+#[macro_use]
+pub mod out;
 pub mod access_recheck;
 pub mod account_name;
 pub mod ai;

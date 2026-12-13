@@ -149,9 +149,9 @@ pub fn run(shell: Option<&str>) -> Result<i32> {
     let Some(shell) = shell else {
         let found = detect_shell(cfg!(windows), |k| std::env::var(k).ok());
         if crate::ui::human() {
-            print!("{}", setup_human(found, crate::ui::prose_width(color::Stream::Out), color::enabled(color::Stream::Out)));
+            out!("{}", setup_human(found, crate::ui::prose_width(color::Stream::Out), color::enabled(color::Stream::Out)));
         } else {
-            print!("{}", setup_text(found, |l| color::out(color::CODE, l)));
+            out!("{}", setup_text(found, |l| color::out(color::CODE, l)));
         }
         return Ok(0);
     };

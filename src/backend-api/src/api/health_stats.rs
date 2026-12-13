@@ -24,8 +24,9 @@ use crate::monitor::Health;
 use crate::presence::Kind;
 use crate::state::AppState;
 
-/// 分桶數（每桶一小時）。/ Number of hourly buckets.
-pub const HOURS: usize = 24;
+/// 分桶數（每桶一小時）。桶數是 `u16`：配置的記憶體有上限，傳多大都不會配置失敗。
+/// Number of hourly buckets. Bucket counts are `u16`, so what they allocate is bounded and never fails.
+pub const HOURS: u16 = 24;
 
 /// 目錄走訪最多看幾個項目（檔案 + 資料夾），超過就停、回報已算到的。/ Directory walks stop after this many entries.
 pub const WALK_CAP: usize = 20_000;
@@ -65,7 +66,8 @@ pub fn router() -> OpenApiRouter<AppState> {
 /// （`now` 落在最後一秒時會算出 `n`）。
 /// Fill (index, all, flagged) rows into two series of length `n`; negative indices are dropped and `≥ n`
 /// lands in the last bucket (an event in the very last second computes `n`).
-pub fn fill(rows: &[(i64, i64, i64)], n: usize) -> (Vec<i64>, Vec<i64>) {
+pub fn fill(rows: &[(i64, i64, i64)], n: u16) -> (Vec<i64>, Vec<i64>) {
+    let n = usize::from(n);
     let mut all = vec![0; n];
     let mut flagged = vec![0; n];
     if n == 0 {
@@ -86,13 +88,13 @@ pub fn fill(rows: &[(i64, i64, i64)], n: usize) -> (Vec<i64>, Vec<i64>) {
 
 /// 窗口起點：`now` 去掉小數秒再往前 `n` 小時（SQL 的桶號用整數秒算）。
 /// The window start: `now` without sub-seconds, minus `n` hours (the SQL buckets use whole seconds).
-pub fn window_start(now: DateTime<Utc>, n: usize) -> DateTime<Utc> {
-    now.with_nanosecond(0).unwrap_or(now).minus(crate::util::span::hours(n as i64))
+pub fn window_start(now: DateTime<Utc>, n: u16) -> DateTime<Utc> {
+    now.with_nanosecond(0).unwrap_or(now).minus(crate::util::span::hours(i64::from(n)))
 }
 
 /// 每一桶的起點（RFC 3339，`Z`）。/ Each bucket's start (RFC 3339, `Z`).
-pub fn bucket_starts(start: DateTime<Utc>, n: usize) -> Vec<String> {
-    (0..n).map(|i| start.plus(crate::util::span::hours(i as i64)).to_rfc3339_opts(SecondsFormat::Secs, true)).collect()
+pub fn bucket_starts(start: DateTime<Utc>, n: u16) -> Vec<String> {
+    (0..n).map(|i| start.plus(crate::util::span::hours(i64::from(i))).to_rfc3339_opts(SecondsFormat::Secs, true)).collect()
 }
 
 /// 依種類數在線 session（每種都列，沒有就是 0）。/ Count live sessions per kind (every kind listed).
@@ -321,6 +323,9 @@ mod tests {
         assert_eq!(hours[0], "2026-10-29T12:34:56Z");
         assert_eq!(hours[1], "2026-10-29T13:34:56Z");
         assert_eq!(hours[23], "2026-10-30T11:34:56Z");
+        // 最多的桶數也配置得出來（型別就是上限）。/ The largest bucket count still allocates (the type is the limit).
+        assert_eq!(bucket_starts(start, u16::MAX).len(), 65_535);
+        assert_eq!(fill(&[], u16::MAX).0.len(), 65_535);
     }
 
     #[test]

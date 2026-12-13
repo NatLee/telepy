@@ -68,7 +68,7 @@ pub fn ensure() -> Result<PathBuf> {
     let manual = format!("Or put bin\\amd64\\{DLL} from Wintun {VERSION} (https://www.wintun.net) beside {}.", exe.display());
     let Some(target) = update::target() else { bail!("telepy has no release for this kind of Windows, so it can't get {DLL} by itself. {manual}") };
     let tag = if update::release_build() { format!("v{}", crate::VERSION) } else { update::latest_tag(std::time::Duration::from_secs(10)).with_context(|| format!("looking for a Telepy release to take {DLL} from"))? };
-    eprintln!("Getting {DLL} (Wintun {VERSION}, the network adapter driver telepy vpn uses on Windows) from Telepy release {tag}…");
+    eoutln!("Getting {DLL} (Wintun {VERSION}, the network adapter driver telepy vpn uses on Windows) from Telepy release {tag}…");
     let (archive, name) = update::fetch_archive(&tag, target).with_context(|| format!("{DLL} is missing beside telepy.exe and could not be downloaded. {manual}"))?;
     let Some(dll) = update::extract_named(&archive, &name, DLL) else { bail!("Telepy release {tag} has no {DLL} in it (it is older than telepy vpn on Windows). Run `telepy update` first. {manual}") };
     install(&exe, &dll)

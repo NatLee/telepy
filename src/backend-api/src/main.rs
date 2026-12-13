@@ -4,6 +4,8 @@
 //! 不需要 supervisor / collectstatic。
 
 
+#[macro_use]
+extern crate telepy_server;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::{fmt, layer::SubscriberExt, reload, util::SubscriberInitExt, EnvFilter, Layer};
 
@@ -273,18 +275,38 @@ async fn shutdown_signal() {
 /// 維運指令的結尾：失敗 = 結束碼 1。/ How a maintenance command ends: a failure exits with 1.
 fn finish(ok: bool) -> anyhow::Result<()> {
     if !ok {
-        std::process::exit(1);
+        exit(1);
     }
     Ok(())
 }
 
+/// 以 `code` 結束；報告寫不出去（導到 `/dev/full`、磁碟滿）時不說成功，改成 1 並說原因。
+/// Exit with `code`; when the report could not be written (sent to `/dev/full`, a full disk) success becomes 1, with
+/// the reason.
+fn exit(code: i32) -> ! {
+    match telepy_server::out::finish() {
+        Some(why) if code == 0 => {
+            eoutln!("telepy-server: could not write the output: {why}");
+            std::process::exit(1);
+        }
+        _ => std::process::exit(code),
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let cli = Cli::parse();
+    let result = run(Cli::parse()).await;
+    if result.is_ok() && telepy_server::out::finish().is_some() {
+        exit(0);
+    }
+    result
+}
+
+async fn run(cli: Cli) -> anyhow::Result<()> {
     match cli.command.unwrap_or(Command::Serve) {
         Command::Openapi => {
             // 不碰 DB、不開 log（stdout 要保持乾淨給 pipe 用）。/ No DB, no logging: keep stdout clean for pipes.
-            println!("{}", telepy_server::app::openapi().to_pretty_json()?);
+            outln!("{}", telepy_server::app::openapi().to_pretty_json()?);
             Ok(())
         }
         Command::Doctor { json } => {
@@ -292,12 +314,12 @@ async fn main() -> anyhow::Result<()> {
             let config = Config::from_env();
             let checks = telepy_server::doctor::run(&config).await;
             if json {
-                println!("{}", serde_json::to_string_pretty(&checks)?);
+                outln!("{}", serde_json::to_string_pretty(&checks)?);
             } else {
-                print!("{}", telepy_server::doctor::render(&checks));
+                out!("{}", telepy_server::doctor::render(&checks));
             }
             if telepy_server::doctor::failed(&checks) {
-                std::process::exit(1);
+                exit(1);
             }
             Ok(())
         }
@@ -306,9 +328,9 @@ async fn main() -> anyhow::Result<()> {
             let config = Config::from_env();
             let ok = {
                 let out = telepy_server::keygen::ensure(&config);
-                print!("{}", telepy_server::keygen::render(&out));
+                out!("{}", telepy_server::keygen::render(&out));
                 if out.iter().any(|o| matches!(o, telepy_server::keygen::Outcome::Created(..))) {
-                    println!("Restart the backend to use the new keys: docker compose restart backend");
+                    outln!("Restart the backend to use the new keys: docker compose restart backend");
                 }
                 !telepy_server::keygen::failed(&out)
             };
@@ -317,18 +339,18 @@ async fn main() -> anyhow::Result<()> {
         Command::Geoip => {
             let config = Config::from_env();
             let ok = {
-                println!("Downloading DB-IP Lite into {} ...", config.geoip_dir.display());
+                outln!("Downloading DB-IP Lite into {} ...", config.geoip_dir.display());
                 match telepy_server::datasets::fetch_geoip(&config.geoip_dir, chrono::Utc::now().date_naive()).await {
                     Ok(lines) => {
                         for l in lines {
-                            println!("  {l}");
+                            outln!("  {l}");
                         }
-                        println!("Done. The running backend loads them within an hour; to load them now: docker compose restart backend");
-                        println!("{}", telepy_server::datasets::ATTRIBUTION);
+                        outln!("Done. The running backend loads them within an hour; to load them now: docker compose restart backend");
+                        outln!("{}", telepy_server::datasets::ATTRIBUTION);
                         true
                     }
                     Err(e) => {
-                        eprintln!("download failed:\n{e:#}");
+                        eoutln!("download failed:\n{e:#}");
                         false
                     }
                 }
@@ -339,10 +361,10 @@ async fn main() -> anyhow::Result<()> {
             let config = Config::from_env();
             let ok = {
                 let carriers = telepy_server::carriers::Carriers::new(&config, reqwest::Client::builder().user_agent("telepy-server").build()?)?;
-                println!("Fetching the device carriers from {} into {} ...", carriers.releases(), carriers.dir().display());
+                outln!("Fetching the device carriers from {} into {} ...", carriers.releases(), carriers.dir().display());
                 let run = carriers.prefetch().await;
                 if let Some(e) = &run.error {
-                    println!("  FAILED: {e}");
+                    outln!("  FAILED: {e}");
                 }
                 for u in &run.updated {
                     let c = carriers.cached(&u.target);
@@ -351,13 +373,13 @@ async fn main() -> anyhow::Result<()> {
                         ("manual", _) => ", replaced a hand-placed one".to_string(),
                         _ => String::new(),
                     };
-                    println!("  {}: {} {} bytes{was}", u.target, run.tag.as_deref().unwrap_or(""), c.map(|c| c.size).unwrap_or(0));
+                    outln!("  {}: {} {} bytes{was}", u.target, run.tag.as_deref().unwrap_or(""), c.map(|c| c.size).unwrap_or(0));
                 }
                 for t in &run.current {
-                    println!("  {t}: already {}", run.tag.as_deref().unwrap_or(""));
+                    outln!("  {t}: already {}", run.tag.as_deref().unwrap_or(""));
                 }
                 for (t, e) in &run.failed {
-                    println!("  {t}: FAILED: {e}");
+                    outln!("  {t}: FAILED: {e}");
                 }
                 run.ok()
             };
@@ -366,15 +388,15 @@ async fn main() -> anyhow::Result<()> {
         Command::Oui => {
             let config = Config::from_env();
             let ok = {
-                println!("Downloading the IEEE OUI registry into {} ...", config.oui_dir.display());
+                outln!("Downloading the IEEE OUI registry into {} ...", config.oui_dir.display());
                 match telepy_server::datasets::fetch_oui(&config.oui_dir).await {
                     Ok(line) => {
-                        println!("  {line}");
-                        println!("Done. The running backend loads it within an hour; to load it now: docker compose restart backend");
+                        outln!("  {line}");
+                        outln!("Done. The running backend loads it within an hour; to load it now: docker compose restart backend");
                         true
                     }
                     Err(e) => {
-                        eprintln!("download failed: {e:#}");
+                        eoutln!("download failed: {e:#}");
                         false
                     }
                 }
@@ -386,14 +408,14 @@ async fn main() -> anyhow::Result<()> {
             let db = open_db(&config).await?;
             let state = AppState::new(config, db)?;
             let code = telepy_server::api::passwords::create_command(&state, &username, email.as_deref(), admin, google, &expires).await?;
-            std::process::exit(code);
+            exit(code);
         }
         Command::ResetPassword { username, expires, keep_sign_ins, temporary } => {
             let config = Config::from_env();
             let db = open_db(&config).await?;
             let state = AppState::new(config, db)?;
             let code = telepy_server::api::passwords::reset_command(&state, &username, &expires, !keep_sign_ins, temporary).await?;
-            std::process::exit(code);
+            exit(code);
         }
         Command::ImportUserKeys { file, dry_run } => {
             // 不開 log：stdout 只放報告（gateway 事件照樣寫進 DB 與 ssh-gateway.log）。
@@ -404,9 +426,9 @@ async fn main() -> anyhow::Result<()> {
             let db = open_db(&config).await?;
             let state = AppState::new(config, db)?;
             let lines = telepy_server::import_keys::run(&state, &items, dry_run).await?;
-            print!("{}", telepy_server::import_keys::render(&lines, dry_run));
+            out!("{}", telepy_server::import_keys::render(&lines, dry_run));
             if telepy_server::import_keys::failed(&lines) {
-                std::process::exit(1);
+                exit(1);
             }
             Ok(())
         }
@@ -421,7 +443,7 @@ async fn main() -> anyhow::Result<()> {
             ensure_secret_key(&mut config)?;
             let db = open_db(&config).await?;
             reseal(&config, &db).await;
-            println!("schema is up to date: {}", config.db_path.display());
+            outln!("schema is up to date: {}", config.db_path.display());
             Ok(())
         }
         Command::CreateSuperuser { username, email, password } => {
@@ -435,7 +457,7 @@ async fn main() -> anyhow::Result<()> {
             )
             .await?;
             db::users::set_flags(&db, user.id, Some(true), Some(true)).await?;
-            println!("superuser '{}' created (id={})", user.username, user.id);
+            outln!("superuser '{}' created (id={})", user.username, user.id);
             Ok(())
         }
     }

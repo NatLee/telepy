@@ -59,7 +59,7 @@ pub fn ask(question: &str) -> Option<bool> {
     if !interactive() {
         return None;
     }
-    eprint!("{question} [Y/n] ");
+    eout!("{question} [Y/n] ");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).ok()?;
@@ -88,7 +88,7 @@ fn good(line: &str) {
 }
 
 fn waiting(line: &str) {
-    eprintln!("{} {line}", color::err(color::DIM, "…"));
+    eoutln!("{} {line}", color::err(color::DIM, "…"));
 }
 
 fn check(api: &Api, t: &Target, offered: &Offered) -> Result<Value> {
@@ -358,8 +358,8 @@ pub fn register(api: &Api, offered: &Offered, file: Option<&Path>, name: Option<
     let taken: Vec<String> = mine.iter().filter_map(|k| k["host_friendly_name"].as_str().map(str::to_string)).collect();
     let name = name.map(str::to_string).unwrap_or_else(|| keys::unique_name(&keys::name_base(&keys::hostname()), &taken));
     let url = keys::add_url(&api.server, &line, &name);
-    eprintln!("Adding {shown} to Telepy as \"{name}\". Confirm it in the browser;");
-    eprintln!("the fingerprint there should read {}.", color::err(color::BOLD, &fp));
+    eoutln!("Adding {shown} to Telepy as \"{name}\". Confirm it in the browser;");
+    eoutln!("the fingerprint there should read {}.", color::err(color::BOLD, &fp));
     open(&url);
     waiting("Waiting for you to add it (Ctrl+C to stop)…");
     let start = Instant::now();
@@ -381,7 +381,7 @@ pub fn report(api: &Api, t: &Target, config: &Path, alias: &str, yes: bool, as_j
     let mut v = check(api, t, &offered)?;
     if as_json {
         let local: Vec<Value> = offered.keys.iter().map(|k| json!({ "fingerprint": k.fingerprint, "path": k.path, "agent": k.path.is_none() })).collect();
-        println!("{}", serde_json::to_string_pretty(&json!({ "offered": local, "unreadable": offered.unreadable, "check": v }))?);
+        outln!("{}", serde_json::to_string_pretty(&json!({ "offered": local, "unreadable": offered.unreadable, "check": v }))?);
         return Ok(if v.at("ready") == true { 0 } else { 1 });
     }
     print_hops(&v, &offered, t, &home);
@@ -395,11 +395,11 @@ pub fn report(api: &Api, t: &Target, config: &Path, alias: &str, yes: bool, as_j
     };
     if fixed {
         v = check(api, t, &keys::offered(config, alias, &[], &home))?;
-        println!();
+        outln!();
         print_hops(&v, &offered, t, &home);
     } else if !probs.is_empty() {
         let ctx = Ctx { server: &api.server, tunnel: t.tunnel, tunnel_id: t.tunnel_id, account: t.account, home: &home };
-        println!();
+        outln!();
         for p in &probs {
             if let Some(x) = keys::explain(p, &v, &offered, &ctx) {
                 say(&x);
@@ -490,6 +490,6 @@ fn print_hops(v: &Value, offered: &Offered, t: &Target, home: &Path) {
             Hop::Warn => color::out(color::WARN, "!"),
             Hop::Unknown => color::out(color::DIM, "·"),
         };
-        println!("{m} {label:<16} {text}");
+        outln!("{m} {label:<16} {text}");
     }
 }

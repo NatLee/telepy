@@ -259,7 +259,7 @@ mod tests {
     #[test]
     fn ssh_keygen_writes_the_same_files_the_wrapper_did() {
         if !have_ssh_keygen() {
-            eprintln!("skipping: no ssh-keygen");
+            eoutln!("skipping: no ssh-keygen");
             return;
         }
         let dir = tempfile::tempdir().unwrap();

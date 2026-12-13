@@ -8,6 +8,10 @@
 //! recordings, run toolbox snippets, and `doctor`. Sign in with the browser (OAuth + PKCE, loopback) or a personal
 //! API token (`--token tpt_…`, `TELEPY_TOKEN` for CI).
 
+/// 不會 panic 的輸出（`out!` / `outln!` / `eout!` / `eoutln!`，`telepy_carrier::out`）。/ Output that cannot panic.
+#[macro_use]
+extern crate telepy_carrier;
+
 pub mod account;
 pub mod activity;
 pub mod admin_users;
@@ -1254,9 +1258,9 @@ fn print_table_sparing(headers: &[&str], rows: &[Vec<String>], spare: &[&str], s
     let colour = color::enabled(color::Stream::Out);
     if ui::human() {
         // 留最後一格不寫：寫滿一整列時有的終端機會先換行。/ The last column stays free: a full row makes some terminals wrap first.
-        print!("{}", table::render_human_sparing(headers, rows, colour, style, ui::columns(color::Stream::Out).saturating_sub(1), spare));
+        out!("{}", table::render_human_sparing(headers, rows, colour, style, ui::columns(color::Stream::Out).saturating_sub(1), spare));
     } else {
-        print!("{}", table::render_styled(headers, rows, colour, style));
+        out!("{}", table::render_styled(headers, rows, colour, style));
     }
 }
 
@@ -1265,7 +1269,7 @@ fn plain(_: usize, _: &str) -> anstyle::Style {
 }
 
 fn print_json(v: &Value) -> Result<()> {
-    println!("{}", serde_json::to_string_pretty(v)?);
+    outln!("{}", serde_json::to_string_pretty(v)?);
     Ok(())
 }
 
@@ -1337,7 +1341,7 @@ fn login(a: LoginArgs, global_token: Option<&str>) -> Result<()> {
             // 十字髮夾用帳號選的顏色（「每天換一個」照 UTC 日期）。/ The clips wear the account's colour.
             let clip = mascot::clip_color(mascot::clip_name(s(&me, "tapi_color"), mascot::unix_day()));
             for line in tapi::beside(&mascot::render_with(mascot::WAVE, paint, clip), &[&msg], tapi::columns(tapi::Out::Stderr)) {
-                eprintln!("{line}");
+                eoutln!("{line}");
             }
         }
         None => ui::say(ui::Mark::Ok, &msg),
@@ -1449,21 +1453,21 @@ fn whoami(api: &Api, as_json: bool) -> Result<()> {
         return Ok(());
     }
     match machine_of(&me) {
-        Some((tunnel, account)) => println!("tunnel token of {} (logs in as {account}) on {}", color::out(color::BOLD, &tunnel), api.server),
-        None => println!("{} on {}", color::out(color::BOLD, s(&me, "username")), api.server),
+        Some((tunnel, account)) => outln!("tunnel token of {} (logs in as {account}) on {}", color::out(color::BOLD, &tunnel), api.server),
+        None => outln!("{} on {}", color::out(color::BOLD, s(&me, "username")), api.server),
     }
     if let Some(c) = me.get("credential").filter(|c| c.is_object()) {
         let scopes: Vec<&str> = c["scopes"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-        println!("  via {} · {}", s(c, "name"), scopes.join(" "));
+        outln!("  via {} · {}", s(c, "name"), scopes.join(" "));
         let tunnels = c["tunnel_ids"].as_array().map(|a| format!("{} tunnel(s)", a.len())).unwrap_or_else(|| "every tunnel".into());
-        println!("  tunnels: {tunnels}");
+        outln!("  tunnels: {tunnels}");
         if let Some(only) = destinations_of(c) {
-            println!("  proxy only to: {only}");
+            outln!("  proxy only to: {only}");
         }
         if let Some(e) = c["expires_at"].as_str() {
-            println!("  expires: {e}");
+            outln!("  expires: {e}");
         } else if c["never_expires"].as_bool() == Some(true) {
-            println!("  expires: never");
+            outln!("  expires: never");
         }
     }
     Ok(())
@@ -1756,7 +1760,7 @@ fn status(api: &Api, a: &StatusArgs) -> Result<()> {
         ui::print(&status_groups(&t, latency_of(&d, &t), &acc, &conn, &facts));
         return Ok(());
     }
-    let line = |k: &str, v: String| println!("{k:<12} {v}");
+    let line = |k: &str, v: String| outln!("{k:<12} {v}");
     line("name", color::out(color::BOLD, name_of(&t)));
     line("health", color::out(color::health(s(&t, "health")), s(&t, "health")));
     line("latency", table::ms(latency_of(&d, &t)));
@@ -1781,11 +1785,11 @@ fn status(api: &Api, a: &StatusArgs) -> Result<()> {
             }
         }
         for w in facts.at("warnings").as_array().cloned().unwrap_or_default() {
-            println!("{}      {}", color::out(color::WARN, "warning"), w.as_str().map(str::to_string).or_else(|| w.get("message").and_then(Value::as_str).map(str::to_string)).unwrap_or_else(|| w.to_string()));
+            outln!("{}      {}", color::out(color::WARN, "warning"), w.as_str().map(str::to_string).or_else(|| w.get("message").and_then(Value::as_str).map(str::to_string)).unwrap_or_else(|| w.to_string()));
         }
     }
     if t.at("require_step_up").as_bool() == Some(true) {
-        println!("note         this tunnel asks to confirm it's you; tokens can't open sessions on it");
+        outln!("note         this tunnel asks to confirm it's you; tokens can't open sessions on it");
     }
     Ok(())
 }
@@ -1872,7 +1876,7 @@ fn proxy_for(exe: &str, url: &str, tcp: Option<&str>, via: &str, server: &str) -
 /// Someone still passes `--fallback` (an older script, `TELEPY_SSH_FALLBACK`): carry on, and say it does nothing now.
 fn fallback_gone(value: Option<&str>) {
     if value.is_some_and(|v| !v.trim().is_empty()) {
-        eprintln!("telepy: --fallback (TELEPY_SSH_FALLBACK) does nothing now: Telepy's SSH port is tried first and its web port when that doesn't answer (--via auto); --via ssh or --via web keeps to one.");
+        eoutln!("telepy: --fallback (TELEPY_SSH_FALLBACK) does nothing now: Telepy's SSH port is tried first and its web port when that doesn't answer (--via auto); --via ssh or --via web keeps to one.");
     }
 }
 
@@ -2003,12 +2007,12 @@ fn forward_cmd(api: &Api, a: &ForwardArgs) -> Result<i32> {
     }
     let shown = forward::local_url(port, local, a.https).unwrap_or_else(|| format!("localhost:{local}"));
     let target_text = if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") };
-    println!("{shown}");
+    outln!("{shown}");
     if ui::human_err() {
         ui::say(ui::Mark::Ok, &format!("Forwarding {shown} → {target_text} behind {}", name_of(&t)));
         ui::hint("Press Ctrl+C to stop.");
     } else {
-        eprintln!("Forwarding {shown} → {target_text} behind {}. Press Ctrl+C to stop.", name_of(&t));
+        eoutln!("Forwarding {shown} → {target_text} behind {}. Press Ctrl+C to stop.", name_of(&t));
     }
     if a.open {
         match forward::local_url(port, local, a.https) {
@@ -2410,7 +2414,7 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     };
     let Some(target) = a.target.as_deref() else {
         if a.json {
-            println!("{}", serde_json::to_string_pretty(&info)?);
+            outln!("{}", serde_json::to_string_pretty(&info)?);
             return Ok(0);
         }
         if info.at("enabled") == false {
@@ -2450,13 +2454,13 @@ fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     let only: Vec<String> = info.at("destinations").as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
     proxy::run(api, t.at("id").to_string(), account, a.port, move |port| {
         if ui::human_err() {
-            eprint!("{}", proxy::banner_human(&shown_name, shown_account.as_deref(), port, &only, ui::prose_width(color::Stream::Err), color::enabled(color::Stream::Err)));
+            eout!("{}", proxy::banner_human(&shown_name, shown_account.as_deref(), port, &only, ui::prose_width(color::Stream::Err), color::enabled(color::Stream::Err)));
             if browser.is_some() {
-                eprintln!();
+                eoutln!();
             }
         } else {
             for line in proxy::banner(&shown_name, shown_account.as_deref(), port, &only) {
-                eprintln!("{line}");
+                eoutln!("{line}");
             }
         }
         if let Some(url) = browser {
@@ -2614,7 +2618,7 @@ fn agent_bridge(make: impl Fn() -> Command + Send + 'static, no_tcp: bool) -> Re
                 use std::io::BufRead;
                 for line in std::io::BufReader::new(err).lines().map_while(std::result::Result::ok) {
                     if vpn::ssh_stderr_line(&line) == vpn::SshLine::Keep && !line.starts_with("Warning: Permanently added") && !line.starts_with("debug") {
-                        eprintln!("  carrier: {line}");
+                        eoutln!("  carrier: {line}");
                     }
                 }
             });
@@ -2747,7 +2751,7 @@ fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<std::process:
                     let _ = FORWARDING.compare_exchange(FORWARDING_UNKNOWN, FORWARDING_OPEN, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst);
                 }
                 match vpn::ssh_stderr_line(&line) {
-                    vpn::SshLine::Keep => eprintln!("{line}"),
+                    vpn::SshLine::Keep => eoutln!("{line}"),
                     vpn::SshLine::Drop => {}
                     vpn::SshLine::NoForwarding => {
                         FORWARDING.store(FORWARDING_LIMITED, std::sync::atomic::Ordering::SeqCst);
@@ -3553,7 +3557,7 @@ mod admin {
         fn the_question_lines_up_and_offers_what_this_computer_has() {
             let choices = choices();
             let text = question(&choices);
-            println!("{text}");
+            outln!("{text}");
             // 預設是第一個；服務永遠是最後一個。/ The default leads; the service is always last.
             assert_eq!(choices.last().unwrap().how, VpnAdmin::Service);
             assert!(choices.len() >= 2 && text.contains("press Enter for 1"));
@@ -3773,7 +3777,7 @@ mod admin {
             return Ok(0);
         }
         let (good, warn, dim) = (ui::Mark::Ok.paint(color::enabled(color::Stream::Out)), ui::Mark::Warn.paint(color::enabled(color::Stream::Out)), ui::Mark::Off.paint(color::enabled(color::Stream::Out)));
-        let row = |label: &str, mark: &str, text: &str| println!("{}  {mark} {text}", color::out(color::BOLD, &format!("{label:<17}")));
+        let row = |label: &str, mark: &str, text: &str| outln!("{}  {mark} {text}", color::out(color::BOLD, &format!("{label:<17}")));
         row("VPN admin rights", if prefs::vpn_admin().is_some() { &good } else { &dim }, way());
         match service_state() {
             Some((true, state)) => row("VPN service", &good, &state),
@@ -4056,7 +4060,7 @@ fn config_tidy(file: Option<PathBuf>, wildcards: bool, check: bool, yes: bool) -
             groups.push(look);
         }
         if !groups.is_empty() {
-            println!();
+            outln!();
         }
         ui::print(&groups);
         if !looks.is_empty() {
@@ -4064,32 +4068,32 @@ fn config_tidy(file: Option<PathBuf>, wildcards: bool, check: bool, yes: bool) -
         }
     } else {
         if changed {
-            println!("{}: {} -> {} lines ({} -> {} settings). {checked}", target.display(), r.before.lines, r.after.lines, r.before.settings, r.after.settings);
-            println!("\nWhat changed:");
+            outln!("{}: {} -> {} lines ({} -> {} settings). {checked}", target.display(), r.before.lines, r.after.lines, r.before.settings, r.after.settings);
+            outln!("\nWhat changed:");
             for line in &changes {
-                println!("  - {line}");
+                outln!("  - {line}");
             }
         } else {
             ui::say_out(ui::Mark::Ok, &format!("{}: nothing to simplify.", target.display()));
         }
         if !looks.is_empty() {
-            println!("\nWorth a look:");
+            outln!("\nWorth a look:");
             for line in &looks {
-                println!("  {} {line}", paint(color::WARN, "!"));
+                outln!("  {} {line}", paint(color::WARN, "!"));
             }
-            println!("  {EDITOR}");
+            outln!("  {EDITOR}");
         }
     }
     if changed {
-        println!();
-        println!("{}", paint(color::BOLD, &format!("--- {}", if ui::human() { tilde(&target) } else { target.display().to_string() })));
-        println!("{}", paint(color::BOLD, "+++ simplified"));
+        outln!();
+        outln!("{}", paint(color::BOLD, &format!("--- {}", if ui::human() { tilde(&target) } else { target.display().to_string() })));
+        outln!("{}", paint(color::BOLD, "+++ simplified"));
         for h in tidy::hunks(&tidy::diff(&text, &r), 2) {
             match h {
-                None => println!("{}", paint(color::CODE, "@@")),
-                Some(l) if l.sign == '-' => println!("{}", paint(color::BAD, &format!("-{}", l.text))),
-                Some(l) if l.sign == '+' => println!("{}", paint(color::GOOD, &format!("+{}", l.text))),
-                Some(l) => println!(" {}", l.text),
+                None => outln!("{}", paint(color::CODE, "@@")),
+                Some(l) if l.sign == '-' => outln!("{}", paint(color::BAD, &format!("-{}", l.text))),
+                Some(l) if l.sign == '+' => outln!("{}", paint(color::GOOD, &format!("+{}", l.text))),
+                Some(l) => outln!(" {}", l.text),
             }
         }
     }
@@ -4103,15 +4107,15 @@ fn config_tidy(file: Option<PathBuf>, wildcards: bool, check: bool, yes: bool) -
     if !yes {
         if !std::io::stdin().is_terminal() {
             if ui::human_err() {
-                eprintln!();
+                eoutln!();
                 ui::say(ui::Mark::Off, "Not written.");
                 ui::hint(&format!("Run again with --yes to write it (the current file is kept as {}).", tilde(&backup)));
             } else {
-                eprintln!("\nNot written. Run again with --yes to write it (the current file is kept as {}).", backup.display());
+                eoutln!("\nNot written. Run again with --yes to write it (the current file is kept as {}).", backup.display());
             }
             return Ok(0);
         }
-        print!("\nWrite it to {}? The current file is kept as {}. [y/N] ", target.display(), backup.display());
+        out!("\nWrite it to {}? The current file is kept as {}. [y/N] ", target.display(), backup.display());
         std::io::stdout().flush()?;
         let mut answer = String::new();
         std::io::stdin().lock().read_line(&mut answer)?;
@@ -4194,7 +4198,7 @@ fn config(api: &Api, a: ConfigArgs) -> Result<i32> {
         }
     };
     if print {
-        print!("{}", sshcfg::marked_blocks(&stanzas));
+        out!("{}", sshcfg::marked_blocks(&stanzas));
         return Ok(0);
     }
     let ssh_home = creds::home_dir().join(".ssh");
@@ -4392,7 +4396,7 @@ fn run_on(api: &Api, job: &Job, command: &str, timeout: u64, wait: bool, slots: 
                 // 指令規則要核准：`--wait-approval` 時每 10 秒再問一次（核准一次只能跑一次、10 分鐘內）。
                 // Held for approval: with --wait-approval ask again every 10 s (an approval is good for one run within 10 minutes).
                 if wait && msg.contains("is waiting in Telepy") && std::time::Instant::now() < deadline {
-                    eprintln!("[{name}] waiting for approval…");
+                    eoutln!("[{name}] waiting for approval…");
                     std::thread::sleep(Duration::from_secs(10));
                     continue;
                 }
@@ -4484,7 +4488,7 @@ fn run_jobs(api: &Api, jobs: &[Job], command: &str, timeout: u64, wait: bool, as
     if !as_json {
         let ok = format!("{} ok", outcomes.len().saturating_sub(failed));
         let bad = format!("{failed} failed");
-        eprintln!("{}, {}", color::err(color::GOOD, &ok), if failed > 0 { color::err(color::BAD, &bad) } else { bad });
+        eoutln!("{}, {}", color::err(color::GOOD, &ok), if failed > 0 { color::err(color::BAD, &bad) } else { bad });
     }
     Ok(if failed > 0 { 1 } else { 0 })
 }
@@ -4499,17 +4503,17 @@ fn print_outcome(o: &Outcome, single: bool, style: anstyle::Style) {
         }
         if single {
             if err {
-                eprint!("{text}");
+                eout!("{text}");
             } else {
-                print!("{text}");
+                out!("{text}");
             }
             return;
         }
         for line in text.lines() {
             if err {
-                eprintln!("{eprefix}{line}");
+                eoutln!("{eprefix}{line}");
             } else {
-                println!("{prefix}{line}");
+                outln!("{prefix}{line}");
             }
         }
     };
@@ -4518,18 +4522,18 @@ fn print_outcome(o: &Outcome, single: bool, style: anstyle::Style) {
             emit(s(v, "stdout"), false);
             emit(s(v, "stderr"), true);
             if v["truncated"].as_bool() == Some(true) {
-                eprintln!("{eprefix}{}", color::err(color::WARN, "(output truncated; the start and the end are kept)"));
+                eoutln!("{eprefix}{}", color::err(color::WARN, "(output truncated; the start and the end are kept)"));
             }
             if v["timed_out"].as_bool() == Some(true) {
-                eprintln!("{eprefix}{}", color::err(color::WARN, "(timed out and killed)"));
+                eoutln!("{eprefix}{}", color::err(color::WARN, "(timed out and killed)"));
             }
             if !single {
                 let code = v["exit_code"].as_i64();
                 let text = format!("exit {}", code.map(|c| c.to_string()).unwrap_or_else(|| "-".into()));
-                eprintln!("{eprefix}{}", color::err(if code == Some(0) { color::GOOD } else { color::BAD }, &text));
+                eoutln!("{eprefix}{}", color::err(if code == Some(0) { color::GOOD } else { color::BAD }, &text));
             }
         }
-        Err(e) => eprintln!("{eprefix}{} {e}", color::err(color::BAD, "error:")),
+        Err(e) => eoutln!("{eprefix}{} {e}", color::err(color::BAD, "error:")),
     }
     let _ = std::io::stdout().flush();
 }
@@ -4569,7 +4573,7 @@ fn open_lan_files<'a>(api: &'a Api, t: &Value, device_account: &str, side: &targ
     let res = api.send(Method::POST, &format!("/api/reverse/server/{id}/lan/hosts/{}/files", h["id"]), Some(&body), Some(Duration::from_secs(60)))?;
     match api::read(res) {
         Ok(v) => {
-            eprintln!("{}", color::err(color::DIM, &format!("{}@{} through {}@{} ({})", s(&v, "login"), s(&v, "address"), device_account, name_of(t), s(&v, "auth"))));
+            eoutln!("{}", color::err(color::DIM, &format!("{}@{} through {}@{} ({})", s(&v, "login"), s(&v, "address"), device_account, name_of(t), s(&v, "auth"))));
             Ok(LanFiles { api, tunnel_id: id, session: s(&v, "session").to_string() })
         }
         Err(e) => {
@@ -4628,7 +4632,7 @@ fn cp(api: &Api, a: &CpArgs) -> Result<()> {
                 // 大小的數字與單位之間用不換行空白：折行不會把「6 B」拆成兩行。/ A no-break space between the number and its unit, so wrapping never splits "6 B".
                 ui::say(ui::Mark::Ok, &format!("{} → {} ({}{})", a.from, dest.display(), ui::size(written).replace(' ', &ui::GLUE.to_string()), if zip { ", zipped directory" } else { "" }));
             } else {
-                eprintln!("{} → {} ({} bytes{})", a.from, dest.display(), written, if zip { ", zipped directory" } else { "" });
+                eoutln!("{} → {} ({} bytes{})", a.from, dest.display(), written, if zip { ", zipped directory" } else { "" });
             }
         }
         (None, Some((tgt, path))) => {
@@ -4654,7 +4658,7 @@ fn cp(api: &Api, a: &CpArgs) -> Result<()> {
                 if ui::human_err() {
                     ui::say(ui::Mark::Ok, &format!("{} → {}:{}", a.from, tgt, landed));
                 } else {
-                    eprintln!("{} → {} {}", a.from, tgt, landed);
+                    eoutln!("{} → {} {}", a.from, tgt, landed);
                 }
             };
             if let Some(landed) = upload_in_parts(api, id, &user, src, &path, &name)? {
@@ -4851,7 +4855,7 @@ fn recordings(api: &Api, a: RecordingsArgs) -> Result<i32> {
             }
             let c = cast::parse(&res.text()?).map_err(|e| anyhow!(e))?;
             if std::io::stdout().is_terminal() {
-                eprintln!("Playing recording {id} ({}x{}); Ctrl+C stops.", c.width, c.height);
+                eoutln!("Playing recording {id} ({}x{}); Ctrl+C stops.", c.width, c.height);
             }
             let mut out = std::io::stdout();
             for ((_, data), wait) in c.events.iter().zip(cast::schedule(&c.events, speed, idle_limit)) {
@@ -4920,7 +4924,7 @@ fn run_snippet(api: &Api, a: &RunArgs) -> Result<i32> {
     }
     let command = snippets::substitute(s(snip, "command"), &vars);
     if snip["confirm"].as_bool() == Some(true) && !a.yes {
-        eprint!("Run on {}?\n  {command}\n[y/N] ", name_of(&t));
+        eout!("Run on {}?\n  {command}\n[y/N] ", name_of(&t));
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
         if !matches!(answer.trim(), "y" | "Y" | "yes") {
@@ -5012,7 +5016,7 @@ fn keys_ls(api: &Api, as_json: bool) -> Result<()> {
         _ => color::PLAIN,
     });
     if !mine.iter().any(|k| here(k).is_some() && k["expired"] != true) {
-        println!();
+        outln!();
         ui::say_out(ui::Mark::Warn, "None of these is on this computer, so `telepy ssh` from here would be refused. Add its key: telepy keys add");
     }
     Ok(())
@@ -5204,19 +5208,19 @@ fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
     if ui::human() {
         ui::print(&doctor_groups(&checks));
     } else {
-        print!("{}", doctor_plain(&checks, colour));
+        out!("{}", doctor_plain(&checks, colour));
     }
     if bad == 0 {
         // 全部通過、而且是終端機：Tapi 開心一下。/ All good in a terminal: a happy Tapi.
         if let Some(paint) = tapi::paint_for(color::Stream::Out) {
-            println!();
+            outln!();
             let clip = mascot::clip_color(mascot::clip_name(&tapi_color, mascot::unix_day()));
             for line in tapi::beside(&mascot::render_with(mascot::HAPPY, paint, clip), &["Everything looks good."], tapi::columns(tapi::Out::Stdout)) {
-                println!("{line}");
+                outln!("{line}");
             }
         }
     } else if ui::human() {
-        println!("\n{}", color::out(color::BAD, &format!("{bad} thing{} to fix (marked ✗).", if bad == 1 { "" } else { "s" })));
+        outln!("\n{}", color::out(color::BAD, &format!("{bad} thing{} to fix (marked ✗).", if bad == 1 { "" } else { "s" })));
     }
     Ok(if bad > 0 { 1 } else { 0 })
 }
@@ -5268,9 +5272,9 @@ fn update_cmd(a: UpdateArgs) -> Result<i32> {
     if human {
         // 一眼看到從哪一版到哪一版。/ From which version to which, at a glance.
         let c = color::enabled(color::Stream::Err);
-        eprintln!("{} {} → {}  {}", color::paint(c, color::BOLD, "telepy"), color::paint(c, color::DIM, VERSION), color::paint(c, color::BOLD, &version), color::paint(c, color::DIM, &format!("({target})")));
+        eoutln!("{} {} → {}  {}", color::paint(c, color::BOLD, "telepy"), color::paint(c, color::DIM, VERSION), color::paint(c, color::BOLD, &version), color::paint(c, color::DIM, &format!("({target})")));
     } else {
-        eprintln!("Downloading telepy {version} for {target}…");
+        eoutln!("Downloading telepy {version} for {target}…");
     }
     let (release, took) = ui::with_progress("Downloading", |report| update::fetch_release_with(&tag, target, report));
     let release = release?;
@@ -5495,7 +5499,7 @@ fn ask(question: &str) -> Option<String> {
     if !std::io::stdin().is_terminal() {
         return None;
     }
-    eprint!("{question}");
+    eout!("{question}");
     let _ = std::io::stderr().flush();
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line).ok()?;
@@ -5508,7 +5512,7 @@ fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
     let mut way = if a.purge { SshWay::Remove } else { SshWay::Keep };
     ui::eprint(&uninstall_plan(&f, way));
     if a.dry_run {
-        eprintln!();
+        eoutln!();
         ui::tell(color::PLAIN, &format!("Nothing was changed (--dry-run).{}", if has_ssh && !a.purge { " With --purge Telepy's hosts would leave your ssh config instead." } else { "" }));
         return Ok(0);
     }
@@ -5518,7 +5522,7 @@ fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
                 None => bail!("No terminal to ask in: run `telepy uninstall --yes` (keeps the ssh config working without telepy) or add --purge."),
                 Some("r") => {
                     way = SshWay::Remove;
-                    eprintln!();
+                    eoutln!();
                     ui::eprint(&uninstall_plan(&f, way));
                 }
                 _ => {}
@@ -5528,7 +5532,7 @@ fn uninstall_cmd(a: UninstallArgs) -> Result<i32> {
             None => bail!("No terminal to ask in: run `telepy uninstall --yes` to go ahead."),
             Some("y") | Some("yes") => {}
             _ => {
-                eprintln!("Nothing was changed.");
+                eoutln!("Nothing was changed.");
                 return Ok(1);
             }
         }
@@ -5611,7 +5615,7 @@ fn remove_self(exe: &std::path::Path) -> Result<()> {
         if std::fs::remove_file(exe).is_ok() {
             return Ok(());
         }
-        eprintln!("{} is in a folder only an admin can change: sudo may ask for your password.", exe.display());
+        eoutln!("{} is in a folder only an admin can change: sudo may ask for your password.", exe.display());
         let ok = Command::new("sudo").arg("rm").arg("-f").arg(exe).status().map(|s| s.success()).unwrap_or(false);
         if !ok || exe.exists() {
             bail!("telepy is still at {}; remove it with: sudo rm {}", exe.display(), exe.display());
@@ -5691,7 +5695,7 @@ fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
                 let opened = if ui::human() {
                     format!("Opened browser {id} through {}", name_of(&t))
                 } else {
-                    println!("{id}");
+                    outln!("{id}");
                     format!("Opened through {}", name_of(&t))
                 };
                 if let Some(page) = v.get("page").filter(|p| p.is_object()) {
@@ -5715,7 +5719,7 @@ fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
                 let list = v.at("ports").as_array().cloned().unwrap_or_default();
                 if list.is_empty() {
                     if v.at("listed") == false {
-                        eprintln!("{} has no tool that lists its ports (ss, netstat, lsof or PowerShell).", name_of(&t));
+                        eoutln!("{} has no tool that lists its ports (ss, netstat, lsof or PowerShell).", name_of(&t));
                     } else {
                         ui::say(ui::Mark::Off, &format!("Nothing on {} listens on localhost or every address.", name_of(&t)));
                     }
@@ -5749,10 +5753,10 @@ fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
             let q = selector.map(|sel| format!("?selector={}", url_escape(&sel))).unwrap_or_default();
             let v = api.json_timeout(Method::GET, &path(&id, &format!("/text{q}")), None, Some(Duration::from_secs(60)))?;
             if !as_json {
-                eprintln!("{}", page_line(&v));
-                println!("{}", s(&v, "text"));
+                eoutln!("{}", page_line(&v));
+                outln!("{}", s(&v, "text"));
                 if v.at("truncated") == true {
-                    eprintln!("(cut at 100,000 characters)");
+                    eoutln!("(cut at 100,000 characters)");
                 }
                 return Ok(());
             }
@@ -5769,7 +5773,7 @@ fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
             std::fs::write(&file, &bytes).with_context(|| format!("write {}", file.display()))?;
             let v = json!({ "file": file.display().to_string(), "bytes": bytes.len(), "url": page });
             if !as_json {
-                println!("{}", file.display());
+                outln!("{}", file.display());
                 return Ok(());
             }
             v
@@ -5799,7 +5803,7 @@ fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
     if let Some(c) = out.get("clicked").and_then(Value::as_str) {
         ui::say(ui::Mark::Ok, &format!("Clicked {c}."));
     }
-    println!("{}", page_line(&out));
+    outln!("{}", page_line(&out));
     Ok(())
 }
 
@@ -5919,7 +5923,7 @@ fn wait_lan(api: &Api, id: i64, quiet: bool) -> Result<Value> {
         let phase = s(&st, "phase").to_string();
         let line = lan_scan_line(&st);
         if line != last && !quiet {
-            eprintln!("{line}");
+            eoutln!("{line}");
             last = line;
         }
         if phase == "done" || phase == "failed" {
@@ -6179,7 +6183,7 @@ fn print_lan_host(h: &Value) {
         ui::print(&lan_show_groups(h));
     } else {
         for line in lan_show_lines(h) {
-            println!("{line}");
+            outln!("{line}");
         }
     }
 }
@@ -6503,10 +6507,10 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
                 // 最後一行是圖例：給人看時淡色，放不下就在兩個項目之間折。/ The last line is the legend: dim for people, and broken between two items when it does not fit.
                 if ui::human() && i.saturating_add(1) == lines.len() {
                     for l in ui::wrap_items(&line.split("  ").collect::<Vec<_>>(), "  ", ui::prose_width(color::Stream::Out)) {
-                        println!("{}", color::out(color::DIM, &l));
+                        outln!("{}", color::out(color::DIM, &l));
                     }
                 } else {
-                    println!("{line}");
+                    outln!("{line}");
                 }
             }
         }
@@ -6536,16 +6540,16 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
             if let Some(p) = smb_port {
                 body.put("smb_port", json!(p));
             }
-            eprintln!("{}", color::err(color::DIM, &format!("Asking {} through {}…", s(h, "address"), name_of(&t))));
+            eoutln!("{}", color::err(color::DIM, &format!("Asking {} through {}…", s(h, "address"), name_of(&t))));
             let r = api.json_timeout(Method::POST, &format!("/api/reverse/server/{}/lan/hosts/{}/os", t.at("id"), h.at("id")), Some(&body), Some(Duration::from_secs(150)))?;
             if as_json {
                 return print_json(r.at("os_check"));
             }
             if ui::human() {
-                print!("{}", os_human(r.at("os_check"), ui::prose_width(color::Stream::Out), color::enabled(color::Stream::Out)));
+                out!("{}", os_human(r.at("os_check"), ui::prose_width(color::Stream::Out), color::enabled(color::Stream::Out)));
             } else {
                 for line in os_lines(r.at("os_check")) {
-                    println!("{line}");
+                    outln!("{line}");
                 }
             }
         }
@@ -6608,7 +6612,7 @@ fn lan(api: &Api, a: LanArgs) -> Result<()> {
             if ui::human() {
                 ui::say(ui::Mark::Ok, &format!("Added {} behind {} (host {}).", s(&h, "address"), name_of(&t), h.at("id")));
             } else {
-                println!("{}", h.at("id"));
+                outln!("{}", h.at("id"));
                 ui::say(ui::Mark::Ok, &format!("Added {} behind {}.", s(&h, "address"), name_of(&t)));
             }
         }
@@ -6725,9 +6729,9 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
     let mut last_id = first.iter().filter_map(|c| c["id"].as_i64()).max().unwrap_or(0);
     let emit = |c: &Value| -> Result<()> {
         if a.json {
-            println!("{}", serde_json::to_string(c)?);
+            outln!("{}", serde_json::to_string(c)?);
         } else {
-            println!("{}", activity::follow_line(c, off, show_user));
+            outln!("{}", activity::follow_line(c, off, show_user));
         }
         std::io::stdout().flush()?;
         Ok(())
@@ -6736,7 +6740,7 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
         emit(c)?;
     }
     if !a.json {
-        eprintln!("(watching for new calls every 2 s; Ctrl+C stops)");
+        eoutln!("(watching for new calls every 2 s; Ctrl+C stops)");
     }
     loop {
         std::thread::sleep(Duration::from_secs(2));
@@ -6747,7 +6751,7 @@ fn api_activity(api: &Api, a: &ActivityArgs) -> Result<()> {
                 if e.downcast_ref::<api::HttpError>().is_some_and(|h| matches!(h.status, 401 | 403)) {
                     return Err(admin_only(e));
                 }
-                eprintln!("(cannot reach the server: {e:#}; trying again)");
+                eoutln!("(cannot reach the server: {e:#}; trying again)");
                 continue;
             }
         };

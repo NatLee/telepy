@@ -121,7 +121,7 @@ pub fn server_stanzas(cfg: &serde_json::Value) -> Vec<Stanza> {
     let (ok, dropped): (Vec<Stanza>, Vec<Stanza>) =
         parse_stanzas(cfg["config"].as_str().unwrap_or_default()).into_iter().partition(|s| trusted(s) && listed.as_ref().is_none_or(|l| l.contains(&s.alias.as_str())));
     for d in &dropped {
-        eprintln!("telepy: ignored the ssh config block {:?} from the server: it holds lines Telepy never generates.", d.alias);
+        eoutln!("telepy: ignored the ssh config block {:?} from the server: it holds lines Telepy never generates.", d.alias);
     }
     ok
 }

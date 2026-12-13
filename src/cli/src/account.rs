@@ -203,11 +203,11 @@ fn hidden(prompt: &str) -> Result<String> {
 /// Ask for one line, shown as typed (a code works once; seeing it avoids typos). An empty line asks again.
 fn visible(prompt: &str) -> Result<String> {
     loop {
-        eprint!("{prompt}: ");
+        eout!("{prompt}: ");
         let _ = std::io::stderr().flush();
         let mut line = String::new();
         if std::io::stdin().lock().read_line(&mut line)? == 0 {
-            eprintln!();
+            eoutln!();
             return Err(stopped());
         }
         let t = line.trim();
@@ -400,14 +400,14 @@ fn status(api: &Api, as_json: bool) -> Result<i32> {
     }
     let v = mfa_status(api)?;
     if as_json {
-        println!("{}", serde_json::to_string_pretty(&v)?);
+        outln!("{}", serde_json::to_string_pretty(&v)?);
         return Ok(0);
     }
     if ui::human() {
         ui::print(&status_groups(&v, crate::now()));
     } else {
         for line in status_plain(&v) {
-            println!("{line}");
+            outln!("{line}");
         }
     }
     Ok(0)
@@ -537,15 +537,15 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
 fn show_codes(codes: &[String], save: Option<&Path>, username: &str, server: &str) -> i32 {
     let human = ui::human();
     if human {
-        println!();
-        println!("{}", color::out(color::BOLD, "Recovery codes"));
+        outln!();
+        outln!("{}", color::out(color::BOLD, "Recovery codes"));
         for c in codes {
-            println!("  {c}");
+            outln!("  {c}");
         }
-        println!();
+        outln!();
     } else {
         for c in codes {
-            println!("{c}");
+            outln!("{c}");
         }
     }
     ui::say(Mark::Warn, "Keep these somewhere safe, such as a password manager: each works once, for when your authenticator app or passkey isn't at hand, and Telepy doesn't show them again.");
@@ -641,15 +641,15 @@ fn show_setup(secret: &str, uri: &str, no_qr: bool) {
         g.row("type", "time-based, 6 digits");
         g.row("link", "").code(uri);
         ui::eprint(&[g]);
-        eprintln!();
+        eoutln!();
     } else {
-        eprintln!("{say_how}");
-        eprintln!("key: {}", grouped(secret).replace(ui::GLUE, " "));
+        eoutln!("{say_how}");
+        eoutln!("key: {}", grouped(secret).replace(ui::GLUE, " "));
         if let Some(account) = otpauth_account(uri) {
             // 解過 % 編碼的字（`%1B` 變回 ESC）要再清一次才印。/ Percent-decoded text (`%1B` is ESC again) is cleaned before printing.
-            eprintln!("account: {}", crate::clean::line(&account));
+            eoutln!("account: {}", crate::clean::line(&account));
         }
-        eprintln!("link: {uri}");
+        eoutln!("link: {uri}");
     }
 }
 
@@ -705,11 +705,11 @@ fn passkey_add(api: &Api, no_qr: bool) -> Result<i32> {
     if !no_qr && draw_qr(&url) {
         ui::tell(color::PLAIN, "To add a passkey on your phone instead, scan the QR code above with it.");
     }
-    eprintln!("  {}", ui::linked_err(&url));
+    eoutln!("  {}", ui::linked_err(&url));
     if crate::open_in_browser(&url).is_err() {
         ui::say(Mark::Warn, "Couldn't open a browser here; open the link above yourself.");
     }
-    eprintln!("{} Waiting for the new passkey (Ctrl+C to stop)…", color::err(color::DIM, "…"));
+    eoutln!("{} Waiting for the new passkey (Ctrl+C to stop)…", color::err(color::DIM, "…"));
     let start = Instant::now();
     while start.elapsed() < PASSKEY_WAIT {
         std::thread::sleep(PASSKEY_POLL);
@@ -770,11 +770,11 @@ pub(crate) fn draw_qr(data: &str) -> bool {
     if width.saturating_add(2) >= ui::columns(Stream::Err) {
         return false;
     }
-    eprintln!();
+    eoutln!();
     for l in &lines {
-        eprintln!("  {l}");
+        eoutln!("  {l}");
     }
-    eprintln!();
+    eoutln!();
     true
 }
 

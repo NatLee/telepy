@@ -1210,13 +1210,13 @@ fn help_text(found: &[&Example], path: &[String], width: usize) -> String {
 pub fn run(query: &[String], output: bool, root: &clap::Command) -> Result<i32> {
     let q: Vec<String> = query.iter().map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect();
     if q.is_empty() {
-        print!("{}", list_topics());
+        out!("{}", list_topics());
         return Ok(0);
     }
     if q.len() == 1 {
         if let Some(topic) = TOPICS.iter().find(|t| q.first().is_some_and(|w| t.id == *w || t.title.to_lowercase() == *w)) {
             let found: Vec<&Example> = EXAMPLES.iter().filter(|e| e.topic == topic.id).collect();
-            print!("{}", render(topic.title, topic.intro, &found, width(), output));
+            out!("{}", render(topic.title, topic.intro, &found, width(), output));
             return Ok(0);
         }
     }
@@ -1237,7 +1237,7 @@ pub fn run(query: &[String], output: bool, root: &clap::Command) -> Result<i32> 
         if found.is_empty() {
             bail!("No examples for `telepy {}` yet; try `telepy {} --help`.", path.join(" "), path.join(" "));
         }
-        print!("{}", render(&format!("telepy {}", path.join(" ")), "", &found, width(), output));
+        out!("{}", render(&format!("telepy {}", path.join(" ")), "", &found, width(), output));
         return Ok(0);
     }
     let topics: Vec<&str> = TOPICS.iter().map(|t| t.id).collect();
