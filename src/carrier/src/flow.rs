@@ -191,6 +191,10 @@ mod tests {
                         break;
                     }
                 }
+                // 真的 agent 要等這條連線自己的 `run` 結束才拿掉它的管道；一頭先結束，不代表另一頭的線斷了。
+                // The real agent drops a connection's sender only once that connection's own `run` ends: one end
+                // finishing first does not mean the other end's line is gone.
+                std::future::pending::<()>().await;
             })
         };
         cross(a_frames, to_b);
