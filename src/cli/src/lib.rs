@@ -277,9 +277,12 @@ pub struct VpnArgs {
     /// Ask this DNS server for the --dns-domain names instead (through the device, over TCP), e.g. 192.168.1.1
     #[arg(long = "dns-server")]
     pub dns_server: Option<std::net::Ipv4Addr>,
-    /// Also use the Telepy carrier already on the device (only while the VPN runs) for ping, UDP and names; nothing is installed or written there
-    #[arg(long)]
+    /// Use the Telepy carrier already on the device (the default when there is one; only while the VPN runs): TCP, ping, UDP and names through it; nothing is installed or written there
+    #[arg(long, conflicts_with = "no_carrier")]
     pub carrier: bool,
+    /// Don't use the device's carrier: TCP and DNS only, through the device's sshd, and nothing runs on the device
+    #[arg(long = "no-carrier")]
+    pub no_carrier: bool,
     /// How the traffic reaches the device: ssh = your SSH key through the gateway (the default for people); proxy = Telepy's device proxy over the web port, no SSH key (needs proxy:use; the only way for a tunnel token)
     #[arg(long, value_parser = ["ssh", "proxy"])]
     pub over: Option<String>,
@@ -2258,9 +2261,12 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     // sshd (SOCKS with a name), which a Mac's can't take.
     // 經代理時名稱由 Telepy 用裝置自己的方式查（Mac 也行），不交給 sshd。/ Over the proxy, Telepy looks names up the device's way (a Mac too).
     let mac = vpn::device_is_mac(t.at("endpoint").at("facts")) && !over_proxy;
-    if !domains.is_empty() && a.dns_server.is_none() && !a.carrier && mac {
+    // carrier：預設就用（裝置上有的話）；`--no-carrier` 不用；經代理時沒有 SSH，用不了。
+    // The carrier: used by default (when the device has one); not with `--no-carrier`; not over the proxy, which has no SSH.
+    let use_carrier = !a.no_carrier && !over_proxy;
+    if !domains.is_empty() && a.dns_server.is_none() && !use_carrier && mac {
         bail!(
-            "{name} is a Mac: Apple's sshd ends the whole connection when asked to reach a name, so it can't find names for you. Use the device's carrier (--carrier), name the network's DNS server (--dns-server 192.168.1.1), use addresses (telepy lan ls {} lists the hosts), or put the names in this computer's /etc/hosts.",
+            "{name} is a Mac: Apple's sshd ends the whole connection when asked to reach a name, so it can't find names for you. Use the device's carrier (leave out --no-carrier), name the network's DNS server (--dns-server 192.168.1.1), use addresses (telepy lan ls {} lists the hosts), or put the names in this computer's /etc/hosts.",
             target
         );
     }
@@ -2287,7 +2293,7 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     if !bypass.is_empty() && own_default_route().is_none() {
         bail!("These networks include the Telepy server itself, and this computer has no default route to keep it on. Pick narrower networks.");
     }
-    let plan = VpnPlan { nets, domains, dns_server: a.dns_server, carrier: a.carrier, sshd_names: !mac, bypass, block_v6: a.all };
+    let plan = VpnPlan { nets, domains, dns_server: a.dns_server, carrier: use_carrier, sshd_names: !mac, bypass, block_v6: a.all };
     if a.check {
         let addrs: Vec<String> = t.at("endpoint").at("lan").as_array().into_iter().flatten().filter_map(|n| n.at("ip").as_str().map(str::to_string)).collect();
         if !addrs.is_empty() {
@@ -2565,7 +2571,7 @@ fn dies_with_us(c: &mut Command) {
 /// The `--carrier` bridge: the privileged half connects to this 127.0.0.1 port and sends the 32-byte token first (kept
 /// in a file only this account can read); then another SSH session finds and starts the carrier's agent on the device,
 /// and the two are joined. One at a time; the engine reconnects when it drops.
-fn agent_bridge(make: impl Fn() -> Command + Send + 'static) -> Result<(u16, PathBuf, Vec<u8>)> {
+fn agent_bridge(make: impl Fn() -> Command + Send + 'static, no_tcp: bool) -> Result<(u16, PathBuf, Vec<u8>)> {
     use rand::RngCore;
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
@@ -2616,6 +2622,26 @@ fn agent_bridge(make: impl Fn() -> Command + Send + 'static) -> Result<(u16, Pat
             let _ = conn.set_nodelay(true);
             let Ok(mut back) = conn.try_clone() else { continue };
             let up = std::thread::spawn(move || pump(&mut conn, &mut cin));
+            // 裝置的 sshd 限制了轉送：把 agent 開頭說的「會帶 TCP」拿掉再交給引擎，TCP 就留在 sshd 的轉送上。
+            // The device's sshd limits forwarding: take "carries TCP" out of the agent's opening before the engine sees it, so TCP stays on sshd's forwarding.
+            if no_tcp {
+                let mut opening: Vec<u8> = Vec::new();
+                let mut chunk = vec![0u8; 4096];
+                loop {
+                    match std::io::Read::read(&mut cout, &mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => opening.extend_from_slice(chunk.get(..n).unwrap_or_default()),
+                    }
+                    if telepy_carrier::agent::clear_tcp_in_opening(&mut opening).is_some() {
+                        break;
+                    }
+                }
+                if back.write_all(&opening).and_then(|_| back.flush()).is_err() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    continue;
+                }
+            }
             pump(&mut cout, &mut back);
             let _ = back.shutdown(std::net::Shutdown::Both);
             let _ = child.kill();
@@ -2643,6 +2669,62 @@ fn pump(from: &mut impl std::io::Read, to: &mut impl std::io::Write) {
     }
 }
 
+/// ssh 對轉送說過什麼：還不知道、准了、被 sshd 的設定擋了（`AllowTcpForwarding` / `PermitOpen`）。
+/// What ssh said about forwarding: not known yet, allowed, or held back by sshd's settings (`AllowTcpForwarding` / `PermitOpen`).
+static FORWARDING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(FORWARDING_UNKNOWN);
+const FORWARDING_UNKNOWN: u8 = 0;
+const FORWARDING_OPEN: u8 = 1;
+const FORWARDING_LIMITED: u8 = 2;
+/// 正在探測（`forwarding_limited`）。/ The probe (`forwarding_limited`) is running.
+static PROBING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 裝置的 sshd 有沒有限制 TCP 轉送。經 `ssh -D` 請裝置連它自己的 127.0.0.1:1（幾乎一定沒人聽）：sshd 在連之前先看
+/// 規則，所以「拒絕」= 有限制（`AllowTcpForwarding` 關了，或 `PermitOpen` 只准某些目的地），「連不上」或「連上了」=
+/// 沒有限制。看不出來的時候當作有限制：那就照以前的方式，讓 sshd 管每一條。
+/// carrier 開的 TCP 連線不經 sshd 的轉送，那些規則管不到；有限制時 TCP 就留在 sshd 的轉送上，尊重它。
+/// Whether the device's sshd limits TCP forwarding. Through `ssh -D` the device is asked to reach its own 127.0.0.1:1
+/// (almost never listened on): sshd checks its rules before connecting, so a refusal = limited (`AllowTcpForwarding`
+/// off, or `PermitOpen` allowing some destinations only), and a failed or a successful connection = not limited.
+/// When it can't be told it counts as limited: then everything goes as before, every connection under sshd's rules.
+/// TCP connections the carrier opens do not go through sshd's forwarding and those rules can't reach them; when there
+/// are limits, TCP stays on sshd's forwarding, which honours them.
+fn forwarding_limited(socks_port: u16) -> bool {
+    PROBING.store(true, std::sync::atomic::Ordering::SeqCst);
+    let limited = probe_forwarding(socks_port);
+    // ssh 印那一行比探測結束晚一點：等一下再把開關放掉。/ ssh prints its line a little after the probe ends: wait before letting the switch go.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    PROBING.store(false, std::sync::atomic::Ordering::SeqCst);
+    limited
+}
+
+fn probe_forwarding(socks_port: u16) -> bool {
+    use std::io::{Read, Write};
+    use std::sync::atomic::Ordering;
+    let answered = (|| -> Option<bool> {
+        let mut s = std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], socks_port)), std::time::Duration::from_secs(5)).ok()?;
+        s.set_read_timeout(Some(std::time::Duration::from_secs(10))).ok()?;
+        s.write_all(&[5, 1, 0]).ok()?;
+        let mut hello = [0u8; 2];
+        s.read_exact(&mut hello).ok()?;
+        s.write_all(&vpn::socks5_connect(std::net::Ipv4Addr::LOCALHOST, 1)).ok()?;
+        let mut head = [0u8; 4];
+        // 回了成功 = 准了；關掉 = 看 ssh 說什麼。/ A success = allowed; closed = see what ssh said.
+        Some(s.read_exact(&mut head).is_ok() && head.get(1) == Some(&0))
+    })();
+    if answered == Some(true) {
+        return false;
+    }
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(3) {
+        match FORWARDING.load(Ordering::SeqCst) {
+            FORWARDING_OPEN => return false,
+            FORWARDING_LIMITED => return true,
+            _ => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    }
+    true
+}
+
 /// 這個 `telepy vpn` 的 `ssh -D` 連續說了多久「帶滿了」（`vpn::FullSpell`）。/ For how long this `telepy vpn`'s `ssh -D` has kept saying it is full (`vpn::FullSpell`).
 static SSH_FULL: std::sync::Mutex<vpn::FullSpell> = std::sync::Mutex::new(vpn::FullSpell::new());
 
@@ -2661,12 +2743,18 @@ fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<std::process:
             static SAID_FULL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
             static SAID_DEVICE_FULL: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
             for line in std::io::BufReader::new(err).lines().map_while(std::result::Result::ok) {
+                // 裝置連不上目的地 = sshd 准了這個轉送（拒絕是在連之前）。/ The device failed to connect = sshd allowed the forward (a refusal comes before connecting).
+                if line.contains("open failed: connect failed:") {
+                    let _ = FORWARDING.compare_exchange(FORWARDING_UNKNOWN, FORWARDING_OPEN, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst);
+                }
                 match vpn::ssh_stderr_line(&line) {
                     vpn::SshLine::Keep => eprintln!("{line}"),
                     vpn::SshLine::Drop => {}
                     vpn::SshLine::NoForwarding => {
-                        if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                            ui::tell(color::PLAIN, "The device's sshd doesn't allow TCP forwarding (AllowTcpForwarding), so nothing can go through it. Turn it on in its sshd_config.");
+                        FORWARDING.store(FORWARDING_LIMITED, std::sync::atomic::Ordering::SeqCst);
+                        // 探測自己引起的拒絕不說：那是在問規則，不是哪條連線被拒。/ Not for the refusal the probe itself caused: that was a question about the rules, not a connection refused.
+                        if !PROBING.load(std::sync::atomic::Ordering::SeqCst) && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                            ui::tell(color::PLAIN, "The device's sshd refused to forward a connection: AllowTcpForwarding is off for this account, or PermitOpen doesn't list that destination. Its sshd_config decides.");
                         }
                     }
                     vpn::SshLine::NoPostQuantum => {
@@ -2899,7 +2987,7 @@ fn vpn_check(path: VpnPath, plan: &VpnPlan, tunnel: &str, target: &str, hosts: &
     if !plan.bypass.is_empty() {
         ui::tell_out(color::PLAIN, &format!("  Kept on your own network: {} (the Telepy server; the VPN's own connection)", plan.bypass.join(", ")));
     }
-    ui::tell_out(color::PLAIN, &format!("  Carried: TCP, and DNS as TCP.{}", if plan.carrier { " With --carrier also ping and UDP, when the device has a carrier." } else { " Not ping or other UDP: a ping that gets no answer is expected (add --carrier)." }));
+    ui::tell_out(color::PLAIN, &format!("  Carried: TCP, and DNS as TCP.{}", if plan.carrier { " With the device's carrier (when it has one) also ping and UDP, and TCP goes through it." } else { " Not ping or other UDP: a ping that gets no answer is expected." }));
     if !plan.domains.is_empty() {
         let how = match plan.dns_server {
             Some(s) => format!("asked of {s} through the device"),
@@ -3014,9 +3102,6 @@ fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32> {
     let mut asker: Option<(Api, i64)> = None;
     let (port, ssh_parts, mut proxy_source) = match path {
         VpnPath::Ssh { file, alias, extra, api, tunnel } => {
-            if !plan.carrier {
-                ui::tell(color::DIM, "Ping and other UDP need the device's carrier: add --carrier.");
-            }
             let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
             asker = Some((api, tunnel));
             (port, Some((file, alias, extra)), None)
@@ -3027,11 +3112,24 @@ fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32> {
             (b.port, None, Some(b))
         }
     };
+    // macOS / Linux：`ssh -D` 當主連線，carrier 那一條走同一條 SSH 連線（OpenSSH 的連線共用），裝置那邊只看到一次登入、
+    // 即時 session 也只有一列。Windows 的 OpenSSH 沒有這個功能，兩條各自連。
+    // macOS / Linux: `ssh -D` is the master and the carrier's session rides the same SSH connection (OpenSSH's
+    // connection sharing), so the device sees one login and Live sessions one row. OpenSSH on Windows has no such
+    // thing; there the two connect separately.
+    let control = (cfg!(unix) && plan.carrier).then(|| creds::config_dir().join(format!("vpn-{}.ssh", std::process::id())));
+    if control.is_some() {
+        std::fs::create_dir_all(creds::config_dir())?;
+    }
     let make = ssh_parts.as_ref().map(|(file, alias, extra)| {
-        let (file, alias, extra) = (file.clone(), alias.clone(), extra.clone());
+        let (file, alias, extra, control) = (file.clone(), alias.clone(), extra.clone(), control.clone());
         move || {
             let mut c = Command::new("ssh");
-            c.arg("-F").arg(&file).args(["-N", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-D"]).arg(format!("127.0.0.1:{port}")).args(&extra).arg(&alias);
+            c.arg("-F").arg(&file).args(["-N", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-D"]).arg(format!("127.0.0.1:{port}"));
+            if let Some(path) = &control {
+                c.arg("-o").arg("ControlMaster=yes").arg("-o").arg(format!("ControlPath={}", path.display()));
+            }
+            c.args(&extra).arg(&alias);
             dies_with_us(&mut c);
             c
         }
@@ -3076,13 +3174,25 @@ fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32> {
     // `--carrier`: another SSH session starts the carrier's agent on the device (reads only, writes nothing, ends with
     // SSH). Only on the SSH path (vpn_cmd refuses it otherwise).
     let bridge = if let (true, Some((file, alias, extra))) = (plan.carrier, ssh_parts.as_ref()) {
-        let (file, alias, extra) = (file.clone(), alias.clone(), extra.clone());
-        Some(agent_bridge(move || {
-            let mut c = Command::new("ssh");
-            c.arg("-F").arg(&file).args(["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15"]).args(&extra).arg(&alias).arg(telepy_carrier::agent::remote_command());
-            dies_with_us(&mut c);
-            c
-        })?)
+        let (file, alias, extra, control) = (file.clone(), alias.clone(), extra.clone(), control.clone());
+        let limited = forwarding_limited(port);
+        if limited {
+            ui::tell(color::DIM, "The device's sshd limits TCP forwarding (AllowTcpForwarding / PermitOpen), so TCP stays on its forwarding; the carrier helps with ping, UDP and names only.");
+        }
+        Some(agent_bridge(
+            move || {
+                let mut c = Command::new("ssh");
+                c.arg("-F").arg(&file).args(["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15"]);
+                // 有主連線就搭它的便車，沒有（剛重連、還沒起來）就自己連。/ Ride the master when there is one, connect on its own when not (reconnecting, not up yet).
+                if let Some(path) = &control {
+                    c.arg("-o").arg("ControlMaster=no").arg("-o").arg(format!("ControlPath={}", path.display()));
+                }
+                c.args(&extra).arg(&alias).arg(telepy_carrier::agent::remote_command());
+                dies_with_us(&mut c);
+                c
+            },
+            limited,
+        )?)
     } else {
         None
     };
