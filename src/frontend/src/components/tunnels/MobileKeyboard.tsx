@@ -30,6 +30,7 @@ import { ChevronDown, ChevronUp, Globe, Keyboard } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { ACCESSORY_KEY, AccessoryBar } from "@/components/tunnels/AccessoryBar";
 import { VirtualKeyboard } from "@/components/tunnels/VirtualKeyboard";
+import { KeyboardReadout } from "@/components/tunnels/KeyboardReadout";
 import { useKeyboardViewport } from "@/hooks/useKeyboardViewport";
 import { reserveBelow } from "@/lib/keyboardViewport";
 import type { KeyboardController, KeyboardMode } from "@/hooks/useKeyboardController";
@@ -116,6 +117,8 @@ export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded,
     // element to overflow-hidden ancestors (see CoverHost).
     if (!inBrowser || visibleBottom === null) return null;
     return createPortal(
+        <>
+        <KeyboardReadout />
         <div
             className={cn("md:hidden fixed left-0 top-0 w-full z-40 transition-transform duration-300 ease-in-out", !isVisible && "pointer-events-none")}
             style={{ top: visibleBottom, transform: isVisible ? "translateY(-100%)" : "translateY(0)" }}
@@ -170,7 +173,8 @@ export function MobileKeyboard({ controller, mode, setMode, isVisible, expanded,
                 {/* 看鍵盤開著沒，不看抬多少：捲到底時抬 0，鍵盤還是開著。/ Open or not, not the lift: scrolled to the bottom the lift is 0 with the keyboard open. */}
                 {!nativeKbOpen && <div className={BUFFER} data-kbd-buffer aria-hidden />}
             </div>
-        </div>,
+        </div>
+        </>,
         document.body,
     );
 }
