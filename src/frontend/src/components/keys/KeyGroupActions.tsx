@@ -1,8 +1,8 @@
 /**
- * 金鑰群組的動作與共用零件（金鑰頁依群組分段，每段標題就是群組）：新增 / 編輯 / 刪除 / 授予的視窗與它們的狀態
+ * 金鑰群組的動作與共用零件（「金鑰群組」分頁的每張群組卡）：新增 / 編輯 / 刪除 / 授予的視窗與它們的狀態
  * （`useKeyGroupActions`）、群組的「⋯」選單、標題上的授予摘要（可直接收回）、「金鑰群組怎麼運作」——三句話加上即時的
  * `KeyGroupFlow`（還沒有群組時用例子）。
- * Key group actions and shared parts (the keys page is sectioned by key group, each section's header is the group):
+ * Key group actions and shared parts (each group card on the Key groups tab):
  * the create / edit / delete / grant dialogs and their state (`useKeyGroupActions`), a group's "⋯" menu, the grant
  * summary in a header (revocable in place), and "How key groups work" — three lines plus the live `KeyGroupFlow` (an
  * example until there is a group).

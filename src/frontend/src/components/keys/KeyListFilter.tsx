@@ -1,9 +1,9 @@
 /**
- * 金鑰頁的清單金鑰很多時：搜尋、分類（附數量）與排序，永遠對全部金鑰做；結果再依金鑰群組分段、每段各自分頁
- * （`GroupedKeys`）。金鑰少時控制項不出現、順序不變。外觀對齊 DeviceFilter。
- * The keys list with many keys: search, buckets with counts and sort, always over every key; the result is then
- * sectioned by key group and each section paged on its own (`GroupedKeys`). With few keys nothing appears and the
- * order is unchanged. Looks like DeviceFilter.
+ * 「金鑰」分頁清單的篩選：搜尋字從外面來（頁面上方共用的搜尋框，`?q=`，有字就套用）；分類與排序在金鑰多時才出現（看全部金鑰
+ * 的數量）。結果整份一起分頁（`page.tsx`）。金鑰少時控制項不出現、順序不變。外觀對齊 DeviceFilter。
+ * The Keys tab list's filter: the search text comes from outside (the page's shared box, `?q=`; applied whenever it has
+ * text); buckets and sort appear with many keys (by the whole key count). The result is paged as one (`page.tsx`).
+ * With few keys nothing appears and the order is unchanged. Looks like DeviceFilter.
  */
 import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useCallback, useDeferredValue, useMemo, useState } from "react";
@@ -38,14 +38,16 @@ const SORTS: { value: KeyListSort; label: TranslationKey }[] = [
 export function useKeyListFilter(
     keys: UserKey[],
     devicesOf: (id: number) => number,
-    opts: { query: string; setQuery: (q: string) => void; extraOf?: (id: number) => readonly string[] }
+    opts: { query: string; setQuery: (q: string) => void; extraOf?: (id: number) => readonly string[]; controlsFor?: number }
 ) {
     const { locale } = useI18n();
     const { query, setQuery, extraOf } = opts;
     const deferred = useDeferredValue(query);
     const [bucket, setBucket] = useState<KeyListBucket>("all");
     const [sort, setSort] = useState<KeyListSort>("recent");
-    const showControls = keys.length >= KEY_LIST_FILTER_FROM;
+    // 分類 / 排序出不出現看全部金鑰的數量（`controlsFor`），不看群組篩選後剩幾把——不然選一組就把分類打回全部。
+    // Buckets / sort show by the whole key count (`controlsFor`), not what a group filter left — else picking a group reset the bucket.
+    const showControls = (opts.controlsFor ?? keys.length) >= KEY_LIST_FILTER_FROM;
     const searching = deferred.trim() !== "";
 
     const result = useMemo(() => {

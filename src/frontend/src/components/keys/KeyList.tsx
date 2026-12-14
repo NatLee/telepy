@@ -15,7 +15,7 @@
  * comment out. A click on a row / card opens the details.
  */
 import React from "react";
-import { CalendarClock, Clock3, Fingerprint, HardDrive, KeyRound, Laptop, Plus, Trash2, TriangleAlert, PanelRightOpen } from "lucide-react";
+import { CalendarClock, Clock3, Fingerprint, HardDrive, KeyRound, Laptop, Layers, Plus, Trash2, TriangleAlert, PanelRightOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { Chip } from "@/components/ui/section";
@@ -169,6 +169,17 @@ function BadgeChip({ badge }: { badge: KeyBadge }) {
         }
         case "device":
             return <DeviceKeyChip tunnels={badge.names.map((name, i) => ({ id: i, name }))} />;
+        case "groups":
+            // 好幾組：第一個名稱 + 「+N」，全部寫在提示裡。/ Several groups: the first name and "+N"; all of them in the tooltip.
+            return (
+                <Chip className={CHIP} title={`${t("groups.key.chipTitle")}: ${badge.names.join(", ")}`}>
+                    <Layers className={CHIP_ICON} aria-hidden />
+                    <span className={CHIP_TEXT}>
+                        {badge.names[0]}
+                        {badge.names.length > 1 && <span className="ml-1 text-muted-foreground">+{badge.names.length - 1}</span>}
+                    </span>
+                </Chip>
+            );
     }
 }
 
@@ -210,6 +221,8 @@ function KeyActions({ name, focusId, onDetails, onDelete }: { name: string; focu
 interface KeyItemProps {
     keyItem: UserKey;
     placements: Placements;
+    /** 它所在的金鑰群組名稱。/ The names of the key groups it is in. */
+    groupNames: string[];
     onDetails: () => void;
     /** 把這把放到裝置（沒有能用的裝置時不給）。/ Put this key on devices (absent when there is no device to use). */
     onPlace?: () => void;
@@ -218,11 +231,11 @@ interface KeyItemProps {
     onDelete: () => void;
 }
 
-function KeyRow({ keyItem, placements, onDetails, onPlace, onDevices, onDelete }: KeyItemProps) {
+function KeyRow({ keyItem, placements, groupNames, onDetails, onPlace, onDevices, onDelete }: KeyItemProps) {
     const name = keyItem.host_friendly_name;
     const expiring = keyItem.expires_at ? expiryState(keyItem.expires_at) : "none";
     // 列表有自己的到期欄位（寬）/ 到期文字（窄），籤不重複放到期。/ The list shows expiry in its own field, so no expiry chip.
-    const badges = keyBadges(keyItem, false);
+    const badges = keyBadges(keyItem, false, undefined, groupNames);
     const note = [keyItem.comment, keyItem.description].filter(Boolean).join(" · ");
     return (
         <li
@@ -326,25 +339,25 @@ function FingerprintText({ keyItem, className, truncate = false }: { keyItem: Us
 export function KeyList({
     keys,
     placements,
+    groupsOf,
     onDetails,
     onPlace,
     onDevices,
     onDelete,
-    bare = false,
 }: {
     keys: UserKey[];
     placements: Map<number, Placements>;
+    /** 每把金鑰所在的金鑰群組名稱。/ The key group names of each key. */
+    groupsOf?: Map<number, string[]>;
     onDetails: (k: UserKey) => void;
     onPlace?: (k: UserKey) => void;
     onDevices: (k: UserKey) => void;
     onDelete: (k: UserKey) => void;
-    /** 放在群組卡片裡：不要自己的外框。/ Inside a group card: no frame of its own. */
-    bare?: boolean;
 }) {
     const { t } = useI18n();
     return (
         <div
-            className={cn("@container", !bare && "overflow-hidden rounded-xl border border-border bg-card shadow-card")}
+            className="@container overflow-hidden rounded-xl border border-border bg-card shadow-card"
             style={{ "--key-cols": "minmax(0,2fr) minmax(0,1.2fr) minmax(0,1fr) minmax(0,1fr) auto" } as React.CSSProperties}
         >
             {/* 欄位標題只在表格排版時出現。/ Column titles only in the table layout. */}
@@ -361,6 +374,7 @@ export function KeyList({
                         key={k.id}
                         keyItem={k}
                         placements={placements.get(k.id) ?? []}
+                        groupNames={groupsOf?.get(k.id) ?? []}
                         onDetails={() => onDetails(k)}
                         onPlace={onPlace ? () => onPlace(k) : undefined}
                         onDevices={() => onDevices(k)}
@@ -404,11 +418,11 @@ function CardField({ icon, label, children, className }: { icon: React.ReactNode
     );
 }
 
-function KeyCard({ keyItem, placements, onDetails, onPlace, onDevices, onDelete, onDevice }: KeyItemProps & { onDevice: (tunnelId: number) => void }) {
+function KeyCard({ keyItem, placements, groupNames, onDetails, onPlace, onDevices, onDelete, onDevice }: KeyItemProps & { onDevice: (tunnelId: number) => void }) {
     const { t } = useI18n();
     const name = keyItem.host_friendly_name;
     // 卡片沒有到期欄位以外的醒目處，到期 / 快到期做成籤放上面。/ Cards put an expired / expiring chip up top.
-    const badges = keyBadges(keyItem, true);
+    const badges = keyBadges(keyItem, true, undefined, groupNames);
     const devices = cardDevices(placements.map((p) => ({ id: p.device.tunnel_id, name: p.device.host_friendly_name, online: p.device.online, state: deviceState(p.targets) })));
     const installed = placements.filter((p) => deviceState(p.targets) === "installed").length;
     return (
@@ -503,6 +517,7 @@ function KeyCard({ keyItem, placements, onDetails, onPlace, onDevices, onDelete,
 export function KeyCards({
     keys,
     placements,
+    groupsOf,
     onDetails,
     onPlace,
     onDevices,
@@ -511,6 +526,8 @@ export function KeyCards({
 }: {
     keys: UserKey[];
     placements: Map<number, Placements>;
+    /** 每把金鑰所在的金鑰群組名稱。/ The key group names of each key. */
+    groupsOf?: Map<number, string[]>;
     onDetails: (k: UserKey) => void;
     onPlace?: (k: UserKey) => void;
     onDevices: (k: UserKey) => void;
@@ -526,6 +543,7 @@ export function KeyCards({
                         key={k.id}
                         keyItem={k}
                         placements={placements.get(k.id) ?? []}
+                        groupNames={groupsOf?.get(k.id) ?? []}
                         onDetails={() => onDetails(k)}
                         onPlace={onPlace ? () => onPlace(k) : undefined}
                         onDevices={() => onDevices(k)}

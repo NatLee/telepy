@@ -154,7 +154,7 @@ Your key → the device's key list → the accounts you may use there (and picke
 
 ![Where your public key goes: list, allowed accounts, authorized_keys](images/en/key-placement.png)
 
-Find it: **Keys → How key groups work** (above the list, which is grouped by key group).
+Find it: **Keys → Key groups → How key groups work**.
 
 Give a group of keys once, to a device or to a tunnel group. It stays in step as you add keys or tunnels later.
 

@@ -1,35 +1,36 @@
 "use client";
 
 /**
- * SSH 金鑰（一頁）：工具列一排——「清單 / 對照表」、說明與新增群組；清單 = 依金鑰群組分段的金鑰（每段標題就是群組，
- * `GroupedKeys`），對照表 = 金鑰 × 裝置（`DeviceMatrix`，以前的「放到裝置」）。看法存在網址（`?view=matrix`）。
- * 到期提醒、搜尋 / 分類 / 排序與分頁對全部金鑰；卡片 / 列表跟著帳號（`view_modes.keys`）。還沒有金鑰時只說一句——
- * 怎麼開始在上面的「開始使用」（`KeysStart`）。外框、資料與視窗在 `layout.tsx` / `KeysArea`。
- * SSH keys (one page): one toolbar row — "List / Matrix", the explainer and new group; the list = keys sectioned by
- * key group (each section's header is the group, `GroupedKeys`), the matrix = keys × devices (`DeviceMatrix`, the
- * former "On devices"). The view lives in the URL (`?view=matrix`). The expiry notice, search / buckets / sort and pages
- * cover every key; card / list follows the account (`view_modes.keys`). With no keys this part says one line — how to
- * start is the getting-started block above (`KeysStart`). The frame, data and dialogs live in `layout.tsx` /
- * `KeysArea`.
+ * 「金鑰」分頁：工具列一排——「清單 / 對照表」、一個搜尋框（兩種看法共用，`?q=`）、金鑰群組篩選；清單 = 一把金鑰一列
+ * （所在的金鑰群組寫成籤，一把可以在好幾組），整份一起搜尋 / 分類 / 排序 / 分頁；對照表 = 金鑰 × 裝置（`DeviceMatrix`）。
+ * 金鑰群組本身在「金鑰群組」分頁（`groups/page.tsx`）——多對多之後依群組分段會讓同一把金鑰重複出現。到期提醒對全部金鑰；
+ * 卡片 / 列表跟著帳號（`view_modes.keys`）。還沒有金鑰時只說一句——怎麼開始在上面的「開始使用」（`KeysStart`）。
+ * The Keys tab: one toolbar row — "List / Matrix", one search box (shared by both views, `?q=`), a key group filter;
+ * the list = one row per key (its key groups as a chip; a key may be in several), searched / bucketed / sorted / paged
+ * as one; the matrix = keys × devices (`DeviceMatrix`). Key groups themselves are the Key groups tab
+ * (`groups/page.tsx`) — with many-to-many, sections by group repeated keys. The expiry notice covers every key; card /
+ * list follows the account (`view_modes.keys`). With no keys this part says one line (`KeysStart` is above).
  */
-import React, { useCallback, useMemo, useRef } from "react";
-import { HardDrive, Info, KeyRound, Plus, Search } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import React, { useCallback, useMemo, useRef, useState } from "react";
+import { HardDrive, KeyRound, Search } from "lucide-react";
 import { Callout } from "@/components/ui/callout";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
 import { ViewToggle } from "@/components/ui/ViewToggle";
 import { DeviceMatrix } from "@/components/keys/DeviceMatrix";
 import { FILTER_FROM } from "@/components/keys/DeviceFilter";
-import { GroupedKeys } from "@/components/keys/GroupedKeys";
+import { KeyCards, KeyList } from "@/components/keys/KeyList";
+import { Pagination } from "@/components/ui/pagination";
+import { SelectBox } from "@/components/ui/select-box";
+import { usePagination } from "@/hooks/usePagination";
+import { CARD_PAGE_SIZES, PAGE_SIZES, pageSlice } from "@/lib/pagination";
 import { KeyColumnsPicker, useKeyColumns } from "@/components/keys/KeyColumnsPicker";
-import { useKeyGroupActions } from "@/components/keys/KeyGroupActions";
 import { KeyListFilterBar, KeyListNoMatch, useKeyListFilter } from "@/components/keys/KeyListFilter";
 import { useKeysArea } from "@/components/keys/KeysArea";
 import { useKeysQuery, useKeysView } from "@/hooks/useKeysView";
 import { useViewMode } from "@/hooks/useViewMode";
 import { useI18n } from "@/lib/i18n";
-import { keyGroupText, keySections } from "@/lib/groups";
+import { keyGroupText } from "@/lib/groups";
 import { expiryState } from "@/lib/keyExpiry";
 import { matrixSearch } from "@/lib/keysSearch";
 import { KEY_LIST_FILTER_FROM, keyFields } from "@/lib/userKeyList";
@@ -39,7 +40,7 @@ export default function KeysPage() {
     const { page, keyGroups, tunnelGroups, openDetails, openDevice, setDeleting } = useKeysArea();
     const [view, setView] = useKeysView();
     const top = useRef<HTMLElement>(null);
-    // 金鑰多時：搜尋 / 分類 / 排序（對全部金鑰），結果再依群組分段、每段分頁。/ Many keys: search, buckets and sort over every key, then sections and pages.
+    // 金鑰多時：搜尋 / 分類 / 排序（對全部金鑰），結果整份一起分頁。/ Many keys: search, buckets and sort over every key, then one pager.
     const devicesOf = useCallback((id: number) => (page.placements.get(id) ?? []).length, [page.placements]);
     // 卡片 / 列表跟著帳號（偏好設定也能改）。/ Card / list follows the account (also in Preferences).
     const [mode, setMode] = useViewMode("keys");
@@ -56,12 +57,31 @@ export default function KeysPage() {
         (id: number) => [...(groupText.get(id) ?? []), ...(page.placements.get(id) ?? []).map((p) => p.device.host_friendly_name)],
         [groupText, page.placements]
     );
-    const keyFilter = useKeyListFilter(page.keys, devicesOf, { query, setQuery: setQ, extraOf: listText });
-    const sections = useMemo(
-        () => keySections(keyGroups.groups, keyFilter.keys, keyFilter.appliedQuery, keyFilter.filtering),
-        [keyGroups.groups, keyFilter.keys, keyFilter.appliedQuery, keyFilter.filtering]
-    );
-    const groupActions = useKeyGroupActions({ api: keyGroups, keys: page.keys, tunnelGroups: tunnelGroups.groups, devices: page.devices, onRefused: () => void page.refresh() });
+    // 金鑰群組篩選：全部 / 不在任何群組 / 某一組（一把可以在好幾組）。/ Key group filter: all / in none / one group (a key may be in several).
+    const [groupFilter, setGroupFilter] = useState("all");
+    const known = keyGroups.groups.some((g) => String(g.id) === groupFilter);
+    const scope = groupFilter === "none" ? "none" : known ? groupFilter : "all";
+    const scoped = useMemo(() => {
+        if (scope === "all") return page.keys;
+        const inAny = new Set(keyGroups.groups.flatMap((g) => g.key_ids));
+        if (scope === "none") return page.keys.filter((k) => !inAny.has(k.id));
+        const members = new Set(keyGroups.groups.find((g) => String(g.id) === scope)?.key_ids ?? []);
+        return page.keys.filter((k) => members.has(k.id));
+    }, [scope, page.keys, keyGroups.groups]);
+    const keyFilter = useKeyListFilter(scoped, devicesOf, { query, setQuery: setQ, extraOf: listText, controlsFor: page.keys.length });
+    // 每把金鑰所在的群組名稱（列上的籤）。/ Each key's group names (the row's chip).
+    const groupsOf = useMemo(() => {
+        const m = new Map<number, string[]>();
+        for (const g of keyGroups.groups) for (const id of g.key_ids) m.set(id, [...(m.get(id) ?? []), g.name]);
+        return m;
+    }, [keyGroups.groups]);
+    const cards = mode === "card";
+    const pager = usePagination(keyFilter.keys.length, {
+        storageKey: cards ? "telepy.keyCardsPageSize" : "telepy.keysPageSize",
+        resetKey: `${keyFilter.appliedQuery}|${keyFilter.bucket}|${keyFilter.sort}|${scope}|${cards}`,
+        sizes: cards ? CARD_PAGE_SIZES : PAGE_SIZES,
+    });
+    const shown = pageSlice(keyFilter.keys, pager.page, pager.size);
     const { columns, setChosen } = useKeyColumns(page.keys);
     // 對照表：打裝置就篩列，打金鑰（或它的群組）就把那些金鑰當欄位。/ The matrix: a device filters rows, a key (or its group) becomes the columns.
     const matrix = useMemo(() => {
@@ -85,9 +105,7 @@ export default function KeysPage() {
         const states = page.keys.map((k) => expiryState(k.expires_at));
         return { expired: states.filter((s) => s === "expired").length, soon: states.filter((s) => s === "soon").length };
     }, [page.keys]);
-    // 沒有金鑰時等群組也讀完再說「還沒有金鑰」：有群組就照樣列出（才能編輯、授予、刪除）。
-    // With no keys, wait for the groups before saying "no keys yet": existing groups are still listed (to edit, give, delete).
-    const loadingFirst = page.keys.length === 0 && (page.loading || !keyGroups.loaded);
+    const loadingFirst = page.loading && page.keys.length === 0;
 
     return (
         <section aria-label={t("keys.title")} ref={top} className="scroll-mt-20 space-y-3">
@@ -118,16 +136,14 @@ export default function KeysPage() {
                         <Input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("keys.search.placeholder")} aria-label={t("keys.search.placeholder")} className="h-8 pl-8" />
                     </div>
                 )}
-                {view === "keys" && (
-                    <span className="ml-auto flex flex-wrap items-center gap-2">
-                        {/* 手機上只留圖示（名稱仍在），工具列才不會排成三行。/ Icon only on phones (the name stays), so the toolbar keeps to two rows. */}
-                        <Button variant="outline" size="sm" onClick={groupActions.info} aria-label={t("groups.key.howAria")} title={t("groups.key.howAria")}>
-                            <Info /> <span className="max-sm:hidden">{t("groups.key.howAria")}</span>
-                        </Button>
-                        <Button variant="outline" size="sm" onClick={groupActions.create}>
-                            <Plus /> {t("groups.new")}
-                        </Button>
-                    </span>
+                {view === "keys" && keyGroups.groups.length > 0 && page.keys.length > 0 && (
+                    <SelectBox value={scope} onValueChange={setGroupFilter} aria-label={t("keys.groupFilter.aria")} className="h-8 w-auto min-w-0 max-w-[16rem]">
+                        <option value="all">{t("keys.groupFilter.all")}</option>
+                        <option value="none">{t("keys.groupFilter.none")}</option>
+                        {keyGroups.groups.map((g) => (
+                            <option key={g.id} value={String(g.id)}>{g.name}</option>
+                        ))}
+                    </SelectBox>
                 )}
             </div>
 
@@ -162,33 +178,33 @@ export default function KeysPage() {
                         searchColumns={matrix.columns !== null}
                     />
                 </div>
-            ) : page.keys.length === 0 && keyGroups.groups.length === 0 ? (
+            ) : page.keys.length === 0 ? (
                 // 怎麼開始在上面的「開始使用」；這裡只說清單是空的。/ How to start is the block above; this only says the list is empty.
                 <p className="rounded-xl border border-dashed border-border px-4 py-8 text-center text-sm text-muted-foreground">{t("keys.emptyTitle")}</p>
             ) : (
-                <div>
+                <div className="space-y-3">
                     <KeyListFilterBar filter={keyFilter} trailing={<ViewToggle value={mode} onChange={setMode} />} />
-                    <GroupedKeys
-                        grouped={keyGroups.groups.length > 0}
-                        sections={sections}
-                        filtered={keyFilter.keys}
-                        anchor={top}
-                        resetKey={`${keyFilter.appliedQuery}|${keyFilter.bucket}|${keyFilter.sort}`}
-                        cards={mode === "card"}
-                        placements={page.placements}
-                        tunnelGroups={tunnelGroups.groups}
-                        actions={groupActions}
-                        onDetails={(k) => openDetails(k.id)}
-                        onPlace={canPlace ? (k) => openDetails(k.id, "devices") : undefined}
-                        onDevices={(k) => openDetails(k.id, "devices")}
-                        onDelete={setDeleting}
-                        onDevice={openDevice}
-                    />
-                    {/* 搜尋 / 分類之後畫面上一段都沒有：說一句並給「清除」。/ Nothing on screen after search / bucket: say so with "Clear". */}
-                    {keyFilter.filtering && (keyGroups.groups.length > 0 ? sections.length === 0 : keyFilter.keys.length === 0) && <KeyListNoMatch filter={keyFilter} />}
+                    {shown.length > 0 &&
+                        (cards ? (
+                            <KeyCards keys={shown} placements={page.placements} groupsOf={groupsOf} onDetails={(k) => openDetails(k.id)} onPlace={canPlace ? (k) => openDetails(k.id, "devices") : undefined} onDevices={(k) => openDetails(k.id, "devices")} onDelete={setDeleting} onDevice={openDevice} />
+                        ) : (
+                            <KeyList keys={shown} placements={page.placements} groupsOf={groupsOf} onDetails={(k) => openDetails(k.id)} onPlace={canPlace ? (k) => openDetails(k.id, "devices") : undefined} onDevices={(k) => openDetails(k.id, "devices")} onDelete={setDeleting} />
+                        ))}
+                    <Pagination pager={pager} anchor={top} />
+                    {/* 搜尋 / 分類 / 群組篩選之後一把都沒有：說一句並給「清除」。/ Nothing after search / bucket / group: say so with "Clear". */}
+                    {(keyFilter.filtering || scope !== "all") && keyFilter.keys.length === 0 && (
+                        <KeyListNoMatch
+                            filter={{
+                                ...keyFilter,
+                                reset: () => {
+                                    keyFilter.reset();
+                                    setGroupFilter("all");
+                                },
+                            }}
+                        />
+                    )}
                 </div>
             )}
-            {groupActions.dialogs}
         </section>
     );
 }

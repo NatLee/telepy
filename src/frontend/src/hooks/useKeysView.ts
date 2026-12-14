@@ -1,9 +1,9 @@
 "use client";
 
 /**
- * 金鑰頁的兩種看法：依金鑰（依群組分段的清單）或對照表（金鑰 × 裝置）。存在網址（`?view=matrix`），換的時候用瀏覽器
+ * 「金鑰」分頁的兩種看法：清單（一把一列）或對照表（金鑰 × 裝置）。存在網址（`?view=matrix`），換的時候用瀏覽器
  * 自己的 replaceState（不多一筆瀏覽紀錄），並保留檢視視窗的記號（`useInspector`）。
- * The keys page's two views: by key (the list sectioned by key group) or the matrix (keys × devices). Kept in the URL
+ * The Keys tab's two views: the list (one row per key) or the matrix (keys × devices). Kept in the URL
  * (`?view=matrix`); switching uses the browser's own replaceState (no extra history entry) and keeps the inspector's
  * stamp (`useInspector`). The one search box shared by both views lives there too (`?q=`, `useKeysQuery`).
  */
