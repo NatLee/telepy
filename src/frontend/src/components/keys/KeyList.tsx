@@ -15,7 +15,7 @@
  * comment out. A click on a row / card opens the details.
  */
 import React from "react";
-import { CalendarClock, Clock3, Fingerprint, HardDrive, KeyRound, Laptop, Layers, Plus, Trash2, TriangleAlert, PanelRightOpen } from "lucide-react";
+import { CalendarClock, Clock3, Fingerprint, HardDrive, KeyRound, Laptop, Plus, Trash2, TriangleAlert, PanelRightOpen } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { Chip } from "@/components/ui/section";
@@ -60,7 +60,7 @@ export function KeyExpiryText({ expiresAt, compact = false }: { expiresAt: strin
 }
 
 /** 一把金鑰在哪些裝置的清單上（`useKeysPage().placements` 的值）。/ Where a key is listed (a `placements` value). */
-type Placements = { device: KeyDevice; targets: KeyTarget[] }[];
+export type Placements = { device: KeyDevice; targets: KeyTarget[] }[];
 
 /** 「3 天前使用過」；滑過看完整時間與來源 IP。/ "Used 3 days ago"; hover for the full time and source IP. */
 function LastUsed({ keyItem }: { keyItem: UserKey }) {
@@ -74,7 +74,7 @@ function LastUsed({ keyItem }: { keyItem: UserKey }) {
 }
 
 /** 「7 台 · 已裝上 5」；滑過看裝置名稱。/ "7 devices · 5 installed"; hover for the names. */
-function DevicesText({ placements, className, onPlace }: { placements: Placements; className?: string; onPlace?: () => void }) {
+function DevicesText({ placements, className, onPlace, focusId, focusHome }: { placements: Placements; className?: string; onPlace?: () => void; focusId?: string; focusHome?: string }) {
     const { t } = useI18n();
     if (placements.length === 0) {
         // 還沒放到任何裝置：這把的下一步就在這裡（開詳細資訊的「裝置」）。/ On no device yet: this key's next step is right here (opens the details' Devices tab).
@@ -83,6 +83,8 @@ function DevicesText({ placements, className, onPlace }: { placements: Placement
                 <button
                     type="button"
                     onClick={onPlace}
+                    data-focus-id={focusId}
+                    data-focus-home={focusHome}
                     className={cn("inline-flex items-center gap-1 rounded-sm text-left text-foreground/80 underline decoration-border underline-offset-4 hover:text-primary hover:decoration-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60", className)}
                 >
                     <Plus size={13} className="shrink-0" aria-hidden />
@@ -142,13 +144,6 @@ function BadgeChip({ badge }: { badge: KeyBadge }) {
         }
         case "device":
             return <DeviceKeyChip tunnels={badge.names.map((name, i) => ({ id: i, name }))} />;
-        case "group":
-            return (
-                <Chip className={CHIP} title={t("groups.key.chipTitle")}>
-                    <Layers className={CHIP_ICON} aria-hidden />
-                    <span className={CHIP_TEXT}>{badge.name}</span>
-                </Chip>
-            );
     }
 }
 
@@ -173,11 +168,11 @@ function openUnlessControl(onDetails: () => void) {
     };
 }
 
-function KeyActions({ name, onDetails, onDelete }: { name: string; onDetails: () => void; onDelete: () => void }) {
+function KeyActions({ name, focusId, onDetails, onDelete }: { name: string; focusId: string; onDetails: () => void; onDelete: () => void }) {
     const { t } = useI18n();
     return (
         <div className="flex shrink-0 items-center gap-0.5">
-            <Button variant="ghost" size="icon-sm" onClick={onDetails} aria-label={t("keys.list.detailsAria", { name })} title={t("common.details")} className="text-muted-foreground hover:text-primary">
+            <Button variant="ghost" size="icon-sm" onClick={onDetails} data-focus-id={`${focusId}-details`} data-focus-home={focusId} aria-label={t("keys.list.detailsAria", { name })} title={t("common.details")} className="text-muted-foreground hover:text-primary">
                 <PanelRightOpen />
             </Button>
             <Button variant="ghost" size="icon-sm" onClick={onDelete} aria-label={t("keys.list.deleteAria", { name })} title={t("common.delete")} className="text-muted-foreground hover:bg-destructive/8 hover:text-destructive">
@@ -190,18 +185,17 @@ function KeyActions({ name, onDetails, onDelete }: { name: string; onDetails: ()
 interface KeyItemProps {
     keyItem: UserKey;
     placements: Placements;
-    groupName: string | null;
     onDetails: () => void;
     /** 把這把放到裝置（沒有能用的裝置時不給）。/ Put this key on devices (absent when there is no device to use). */
     onPlace?: () => void;
     onDelete: () => void;
 }
 
-function KeyRow({ keyItem, placements, groupName, onDetails, onPlace, onDelete }: KeyItemProps) {
+function KeyRow({ keyItem, placements, onDetails, onPlace, onDelete }: KeyItemProps) {
     const name = keyItem.host_friendly_name;
     const expiring = keyItem.expires_at ? expiryState(keyItem.expires_at) : "none";
     // 列表有自己的到期欄位（寬）/ 到期文字（窄），籤不重複放到期。/ The list shows expiry in its own field, so no expiry chip.
-    const badges = keyBadges(keyItem, groupName, false);
+    const badges = keyBadges(keyItem, false);
     const note = [keyItem.comment, keyItem.description].filter(Boolean).join(" · ");
     return (
         <li
@@ -218,6 +212,7 @@ function KeyRow({ keyItem, placements, groupName, onDetails, onPlace, onDelete }
                         <button
                             type="button"
                             onClick={onDetails}
+                            data-focus-id={`key-${keyItem.id}`}
                             className="mr-2 rounded-sm text-left text-[0.9375rem] text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                         >
                             {name}
@@ -244,7 +239,7 @@ function KeyRow({ keyItem, placements, groupName, onDetails, onPlace, onDelete }
                         </span>
                         <span className="inline-flex min-w-0 items-center gap-1">
                             {(placements.length > 0 || !onPlace) && <HardDrive size={12} className="shrink-0" aria-hidden />}
-                            <DevicesText placements={placements} onPlace={onPlace} />
+                            <DevicesText placements={placements} onPlace={onPlace} focusId={`key-${keyItem.id}-place`} focusHome={`key-${keyItem.id}`} />
                         </span>
                         {expiring !== "none" && (
                             <span className="inline-flex min-w-0 items-center gap-1">
@@ -272,7 +267,7 @@ function KeyRow({ keyItem, placements, groupName, onDetails, onPlace, onDelete }
             </div>
 
             <div className="hidden min-w-0 text-xs @3xl:block">
-                <DevicesText placements={placements} onPlace={onPlace} className={placements.length > 0 ? "block text-foreground/85" : undefined} />
+                <DevicesText placements={placements} onPlace={onPlace} focusId={`key-${keyItem.id}-place`} focusHome={`key-${keyItem.id}`} className={placements.length > 0 ? "block text-foreground/85" : undefined} />
                 {placements.length > 0 && (
                     <p className="truncate text-[0.75rem] text-muted-foreground" title={placements.map((p) => p.device.host_friendly_name).join(", ")}>
                         {placements.map((p) => p.device.host_friendly_name).join(", ")}
@@ -280,7 +275,7 @@ function KeyRow({ keyItem, placements, groupName, onDetails, onPlace, onDelete }
                 )}
             </div>
 
-            <KeyActions name={name} onDetails={onDetails} onDelete={onDelete} />
+            <KeyActions name={name} focusId={`key-${keyItem.id}`} onDetails={onDetails} onDelete={onDelete} />
         </li>
     );
 }
@@ -304,23 +299,23 @@ function FingerprintText({ keyItem, className, truncate = false }: { keyItem: Us
 export function KeyList({
     keys,
     placements,
-    groupNameOf,
     onDetails,
     onPlace,
     onDelete,
+    bare = false,
 }: {
     keys: UserKey[];
     placements: Map<number, Placements>;
-    /** 金鑰所在的金鑰群組名稱。/ The key group each key is in. */
-    groupNameOf: Map<number, string>;
     onDetails: (k: UserKey) => void;
     onPlace?: (k: UserKey) => void;
     onDelete: (k: UserKey) => void;
+    /** 放在群組卡片裡：不要自己的外框。/ Inside a group card: no frame of its own. */
+    bare?: boolean;
 }) {
     const { t } = useI18n();
     return (
         <div
-            className="@container overflow-hidden rounded-xl border border-border bg-card shadow-card"
+            className={cn("@container", !bare && "overflow-hidden rounded-xl border border-border bg-card shadow-card")}
             style={{ "--key-cols": "minmax(0,2fr) minmax(0,1.2fr) minmax(0,1fr) minmax(0,1fr) auto" } as React.CSSProperties}
         >
             {/* 欄位標題只在表格排版時出現。/ Column titles only in the table layout. */}
@@ -337,7 +332,6 @@ export function KeyList({
                         key={k.id}
                         keyItem={k}
                         placements={placements.get(k.id) ?? []}
-                        groupName={groupNameOf.get(k.id) ?? null}
                         onDetails={() => onDetails(k)}
                         onPlace={onPlace ? () => onPlace(k) : undefined}
                         onDelete={() => onDelete(k)}
@@ -380,11 +374,11 @@ function CardField({ icon, label, children, className }: { icon: React.ReactNode
     );
 }
 
-function KeyCard({ keyItem, placements, groupName, onDetails, onPlace, onDelete, onDevice }: KeyItemProps & { onDevice: (tunnelId: number) => void }) {
+function KeyCard({ keyItem, placements, onDetails, onPlace, onDelete, onDevice }: KeyItemProps & { onDevice: (tunnelId: number) => void }) {
     const { t } = useI18n();
     const name = keyItem.host_friendly_name;
     // 卡片沒有到期欄位以外的醒目處，到期 / 快到期做成籤放上面。/ Cards put an expired / expiring chip up top.
-    const badges = keyBadges(keyItem, groupName, true);
+    const badges = keyBadges(keyItem, true);
     const devices = cardDevices(placements.map((p) => ({ id: p.device.tunnel_id, name: p.device.host_friendly_name, online: p.device.online, state: deviceState(p.targets) })));
     const installed = placements.filter((p) => deviceState(p.targets) === "installed").length;
     return (
@@ -401,6 +395,7 @@ function KeyCard({ keyItem, placements, groupName, onDetails, onPlace, onDelete,
                         <button
                             type="button"
                             onClick={onDetails}
+                            data-focus-id={`key-${keyItem.id}`}
                             className="rounded-sm text-left text-[0.9375rem] text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                         >
                             {name}
@@ -411,7 +406,7 @@ function KeyCard({ keyItem, placements, groupName, onDetails, onPlace, onDelete,
                     </div>
                 </div>
                 <div className="-mr-1.5 -mt-0.5">
-                    <KeyActions name={name} onDetails={onDetails} onDelete={onDelete} />
+                    <KeyActions name={name} focusId={`key-${keyItem.id}`} onDetails={onDetails} onDelete={onDelete} />
                 </div>
             </header>
 
@@ -448,7 +443,7 @@ function KeyCard({ keyItem, placements, groupName, onDetails, onPlace, onDelete,
                     className="col-span-2"
                 >
                     {placements.length === 0 ? (
-                        <DevicesText placements={placements} onPlace={onPlace} />
+                        <DevicesText placements={placements} onPlace={onPlace} focusId={`key-${keyItem.id}-place`} focusHome={`key-${keyItem.id}`} />
                     ) : (
                         <div className="flex min-w-0 flex-wrap items-center gap-1">
                             {devices.shown.map((d) => (
@@ -476,7 +471,6 @@ function KeyCard({ keyItem, placements, groupName, onDetails, onPlace, onDelete,
 export function KeyCards({
     keys,
     placements,
-    groupNameOf,
     onDetails,
     onPlace,
     onDelete,
@@ -484,7 +478,6 @@ export function KeyCards({
 }: {
     keys: UserKey[];
     placements: Map<number, Placements>;
-    groupNameOf: Map<number, string>;
     onDetails: (k: UserKey) => void;
     onPlace?: (k: UserKey) => void;
     onDelete: (k: UserKey) => void;
@@ -499,7 +492,6 @@ export function KeyCards({
                         key={k.id}
                         keyItem={k}
                         placements={placements.get(k.id) ?? []}
-                        groupName={groupNameOf.get(k.id) ?? null}
                         onDetails={() => onDetails(k)}
                         onPlace={onPlace ? () => onPlace(k) : undefined}
                         onDelete={() => onDelete(k)}

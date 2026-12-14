@@ -212,6 +212,7 @@ export function ModalShell({
     const contentRef = useRef<HTMLDivElement>(null);
     // 打開它的元素（關掉時把焦點還回去）。/ The element that opened it (focus returns there on close).
     const opener = useRef<HTMLElement | null>(null);
+    const openerId = useRef<string[]>([]);
     // 打開後換過內容沒有（換過一次之後，每次換——包括退回第一個——新標題都拿焦點）。
     // Whether the content changed since opening (after the first change every change, back to the first one included,
     // gives the new title focus).
@@ -236,11 +237,28 @@ export function ModalShell({
                         e.preventDefault();
                         const active = document.activeElement;
                         opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
+                        openerId.current = opener.current ? [opener.current.getAttribute("data-focus-id"), opener.current.getAttribute("data-focus-home")].filter((x): x is string => !!x) : [];
                         contentRef.current?.focus({ preventScroll: true });
                     }}
                     onCloseAutoFocus={(e) => {
                         e.preventDefault();
-                        if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
+                        // 觸發的元素還看得見就回到它；不在了或藏起來了（金鑰換了群組、搬到另一段；「放到裝置」放好後消失；
+                        // 窄版 / 寬版各一份）就找看得見的同一個 `data-focus-id`，再不行就它的 `data-focus-home`（那把金鑰的名稱）。
+                        // Back to the opener while it is visible; when gone or hidden (the key moved to another section, "Put
+                        // on devices" vanished once placed, a narrow / wide copy) the visible element with the same
+                        // `data-focus-id`, else its `data-focus-home` (the key's name).
+                        const visible = (el: HTMLElement | null | undefined): el is HTMLElement => !!el?.isConnected && el.getClientRects().length > 0;
+                        if (visible(opener.current)) {
+                            opener.current.focus({ preventScroll: true });
+                            return;
+                        }
+                        for (const id of openerId.current) {
+                            const el = [...document.querySelectorAll<HTMLElement>(`[data-focus-id="${CSS.escape(id)}"]`)].find(visible);
+                            if (el) {
+                                el.focus({ preventScroll: true });
+                                return;
+                            }
+                        }
                     }}
                     className={contentClass(size, fixedHeight)}
                 >

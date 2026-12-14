@@ -9,6 +9,8 @@ import {
     groupOf,
     groupSections,
     keyGroupReach,
+    keyGroupText,
+    keySections,
     moveId,
     normalizeGroupDescription,
     normalizeGroupName,
@@ -106,4 +108,29 @@ test("descriptions are trimmed like the backend, and meta compares both fields",
     assert.ok(sameMeta({ description: "x", labels: ["a", "b"] }, { description: "x", labels: ["a", "b"] }));
     assert.ok(!sameMeta({ description: "x", labels: ["a"] }, { description: "x", labels: ["a", "b"] }));
     assert.ok(!sameMeta({ description: "x", labels: [] }, { description: "y", labels: [] }));
+});
+
+test("the keys page in sections by key group", () => {
+    const kg = (id: number, name: string, keyIds: number[], description = ""): KeyGroup => ({ id, name, description, labels: [], key_ids: keyIds, created_at: "", grants: [] });
+    const groups = [kg(1, "Ops", [1, 2]), kg(2, "Empty", []), kg(3, "Laptops", [3], "personal machines")];
+    const all = [1, 2, 3, 4, 5].map((id) => ({ id }));
+    const shape = (s: ReturnType<typeof keySections<{ id: number }>>) => s.map((x) => [x.key, x.keys.map((k) => k.id)]);
+    // 沒篩選：每個群組（空的也留著），沒分組的在最後。/ Not filtering: every group (empty ones too), ungrouped last.
+    assert.deepEqual(shape(keySections(groups, all, "", false)), [["g1", [1, 2]], ["g2", []], ["g3", [3]], ["none", [4, 5]]]);
+    // 篩選中：沒有符合金鑰的群組不出現。/ Filtering: groups without matching keys are left out.
+    assert.deepEqual(shape(keySections(groups, [{ id: 2 }, { id: 5 }], "x", true)), [["g1", [2]], ["none", [5]]]);
+    // 只用分類篩選（沒有搜尋字）：空群組也不出現。/ A bucket alone (no text): empty groups are left out too.
+    assert.deepEqual(shape(keySections(groups, [{ id: 5 }], "", true)), [["none", [5]]]);
+    // 群組本身符合搜尋字：沒有金鑰（或都被分類濾掉）也出現。/ The group itself matches the text: shown even with no keys left.
+    assert.deepEqual(shape(keySections(groups, [], "empty", true)), [["g2", []]]);
+    assert.deepEqual(shape(keySections(groups, [], "ops", true)), [["g1", []], ["g3", []]]); // "Lapt-ops" too
+    // 全部都分好組：沒有「未分組」段。/ Everything grouped: no ungrouped section.
+    assert.deepEqual(shape(keySections(groups, all.slice(0, 3), "", false)), [["g1", [1, 2]], ["g2", []], ["g3", [3]]]);
+});
+
+test("a key's group text is searched with it", () => {
+    const groups: KeyGroup[] = [{ id: 1, name: "Ops", description: "on call", labels: ["prod"], key_ids: [7, 8], created_at: "", grants: [] }];
+    const text = keyGroupText(groups);
+    assert.deepEqual(text.get(7), ["Ops", "on call", "prod"]);
+    assert.equal(text.get(9), undefined);
 });

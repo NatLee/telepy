@@ -14,7 +14,7 @@
  */
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useKeysView } from "@/hooks/useKeysView";
 import { ArrowRight, HardDrive, KeyRound, Plus, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { StepPath, type PathStep } from "@/components/ui/step-path";
@@ -29,7 +29,7 @@ const PANEL_ID = "keys-start-panel";
 
 export function KeysStart() {
     const { t, locale } = useI18n();
-    const router = useRouter();
+    const [, setView] = useKeysView();
     const { page, setAddOpen, openDetails } = useKeysArea();
     const keysOn = useFeatures().has("keys.personal");
     const facts = useMemo(() => startFacts(page.keys, page.devices), [page.keys, page.devices]);
@@ -58,8 +58,9 @@ export function KeysStart() {
         },
     ];
 
-    // 只有一把金鑰：直接開它的「裝置」；好幾把：到「放到裝置」那一頁挑。/ One key: straight to its Devices tab; several: the "On devices" page.
-    const place = () => (page.keys.length === 1 ? openDetails(page.keys[0].id, "devices") : router.push("/tunnels/keys/devices"));
+    // 只有一把金鑰：直接開它的「裝置」；好幾把：換到對照表挑。/ One key: straight to its Devices tab; several: the matrix.
+    // 切到對照表和工具列的切換一樣是取代（不多一筆紀錄，上一頁直接回到來的地方）。/ Switching to the matrix replaces, like the toolbar toggle (Back returns to where you came from).
+    const place = () => (page.keys.length === 1 ? openDetails(page.keys[0].id, "devices") : setView("matrix"));
     // 該做的那一步的按鈕用主色，其他步用外框。/ The step that is due gets the primary button; the others an outline.
     const variant = current === next ? "default" : "outline";
 

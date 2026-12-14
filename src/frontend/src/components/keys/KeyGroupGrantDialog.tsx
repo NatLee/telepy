@@ -59,11 +59,18 @@ export function KeyGroupGrantDialog({
     const existing = group.grants.find((g) => (kind === "group" ? g.tunnel_group?.id === groupId : g.tunnel?.id === deviceId));
     const hasTarget = kind === "group" ? groupId !== null : deviceId !== null;
 
-    // 換對象時帶入已經授予過的帳號選擇。/ Switching to an already granted target loads its account choice.
-    const [loadedFor, setLoadedFor] = useState<number | null>(null);
-    if (existing && loadedFor !== existing.id) {
-        setLoadedFor(existing.id);
-        setSome(existing.accounts);
+    // 每換一個對象就重新起頭：授予過的帶入它的帳號選擇，沒授予過的回到「每個帳號」——以前只處理前者，上一個對象勾的帳號
+    // 會帶到新的對象（甚至是新對象沒有的帳號）。
+    // Every new target starts afresh: an already granted one loads its account choice, a new one goes back to "every
+    // account" — only the former used to happen, so the previous target's ticks carried over (even accounts the new
+    // target does not have).
+    const targetKey = hasTarget ? `${kind}:${kind === "group" ? groupId : deviceId}` : null;
+    // 一開始是 null：預設的對象若已授予過，也要帶入它的帳號（不然按「更新」會變成每個帳號）。
+    // Starts at null: a default target that is already granted loads its accounts too (else "Update" widened it to every account).
+    const [loadedFor, setLoadedFor] = useState<string | null>(null);
+    if (targetKey !== loadedFor) {
+        setLoadedFor(targetKey);
+        setSome(existing?.accounts ?? null);
     }
 
     const target: KeyGroupGrant | null = !hasTarget

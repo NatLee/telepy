@@ -457,7 +457,7 @@ export function BulkConfigModal({ onClose, tunnels, health, groups, shownIds }: 
                                         )}
                                         <p className="text-xs text-muted-foreground">
                                             {tn("config.access.manual", { path: code("~/.ssh/authorized_keys") })}{" "}
-                                            <Link href="/tunnels/keys/devices" prefetch={false} className="text-primary underline-offset-4 hover:underline">
+                                            <Link href="/tunnels/keys?view=matrix" prefetch={false} className="text-primary underline-offset-4 hover:underline">
                                                 {t("config.bulk.manageAll")}
                                             </Link>
                                         </p>

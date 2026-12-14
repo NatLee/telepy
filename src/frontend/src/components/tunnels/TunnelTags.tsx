@@ -42,7 +42,8 @@ export function TunnelLabels({ labels, onLabel, variant = "chip", className }: {
                     type="button"
                     onClick={onLabel ? () => onLabel(l) : undefined}
                     disabled={!onLabel}
-                    title={t("tunnels.filterByLabel", { label: l })}
+                    // 沒有點擊動作（例如金鑰群組的標籤）就不說「顯示標了…的通道」。/ No "Show tunnels labelled …" when it does nothing.
+                    title={onLabel ? t("tunnels.filterByLabel", { label: l }) : undefined}
                     className={
                         variant === "text"
                             ? quiet("muted", "disabled:pointer-events-none")

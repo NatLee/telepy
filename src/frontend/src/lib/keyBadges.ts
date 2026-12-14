@@ -14,22 +14,19 @@ export type KeyBadge =
     /** 已到期 / 7 天內到期。/ Expired / expiring within a week. */
     | { kind: "expired" | "expiring"; at: string }
     /** 也是你某幾條隧道的裝置金鑰。/ Also the device key of some of your tunnels. */
-    | { kind: "device"; names: string[] }
-    /** 所在的金鑰群組。/ Its key group. */
-    | { kind: "group"; name: string };
+    | { kind: "device"; names: string[] };
 
 /**
  * 一把金鑰的籤（類型籤另外畫在名稱旁）。`withExpiry` = 版面沒有自己的到期欄位時把到期狀態也做成籤。
  * A key's chips (the type badge sits by the name). `withExpiry` adds the expiry state as a chip when the layout
  * has no expiry field of its own.
  */
-export function keyBadges(key: Pick<UserKey, "expires_at" | "device_of">, groupName: string | null, withExpiry: boolean, now: number = Date.now()): KeyBadge[] {
+export function keyBadges(key: Pick<UserKey, "expires_at" | "device_of">, withExpiry: boolean, now: number = Date.now()): KeyBadge[] {
     const out: KeyBadge[] = [];
     const state = expiryState(key.expires_at, now);
     if (withExpiry && key.expires_at && (state === "expired" || state === "soon")) out.push({ kind: state === "expired" ? "expired" : "expiring", at: key.expires_at });
     const names = (key.device_of ?? []).map((d) => d.name).filter(Boolean);
     if (names.length) out.push({ kind: "device", names });
-    if (groupName) out.push({ kind: "group", name: groupName });
     return out;
 }
 

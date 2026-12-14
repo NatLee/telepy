@@ -45,20 +45,33 @@ export function sortKeys(keys: UserKey[], sort: KeyListSort, locale?: string): U
     }
 }
 
-export function keyMatches(k: UserKey, terms: string[]): boolean {
-    return fieldsMatch([k.host_friendly_name, k.comment, k.fingerprint, k.key_type, k.bits, k.description, k.last_used_ip], terms);
+/** `extra` = 這把金鑰另外算進搜尋的文字（它所在金鑰群組的名稱、說明、標籤）。/ `extra` = more text searched for this key
+ *  (its key group's name, description and labels). */
+export function keyMatches(k: UserKey, terms: string[], extra: readonly string[] = []): boolean {
+    return fieldsMatch([k.host_friendly_name, k.comment, k.fingerprint, k.key_type, k.bits, k.description, k.last_used_ip, ...extra], terms);
 }
 
 /**
- * 套用搜尋、分類、排序。數量依搜尋算。`devicesOf(id)` = 這把金鑰在幾台裝置的清單上。
- * Applies query, bucket and sort; bucket counts reflect the query.
+ * 套用搜尋、分類、排序。數量依搜尋算。`devicesOf(id)` = 這把金鑰在幾台裝置的清單上；`extraOf(id)` = 也算進搜尋的文字
+ * （所在群組的名稱等：搜群組名稱就找到它的金鑰，數量與分類也照這個算——只有一種「符合」）。
+ * Applies query, bucket and sort; bucket counts reflect the query. `devicesOf(id)` = on how many devices' lists the key
+ * is; `extraOf(id)` = more text searched (its group's name and so on: a group's name finds its keys, and counts and
+ * buckets follow — one meaning of "matches").
  */
-export function filterKeys(keys: UserKey[], query: string, bucket: KeyListBucket, sort: KeyListSort, devicesOf: (id: number) => number, locale?: string) {
+export function filterKeys(
+    keys: UserKey[],
+    query: string,
+    bucket: KeyListBucket,
+    sort: KeyListSort,
+    devicesOf: (id: number) => number,
+    locale?: string,
+    extraOf?: (id: number) => readonly string[]
+) {
     const terms = queryTerms(query);
     const counts: Record<KeyListBucket, number> = { all: 0, placed: 0, unplaced: 0, unused: 0 };
     const matching: UserKey[] = [];
     for (const k of keys) {
-        if (!keyMatches(k, terms)) continue;
+        if (!keyMatches(k, terms, extraOf?.(k.id))) continue;
         const n = devicesOf(k.id);
         counts.all++;
         if (inKeyBucket(k, "placed", n)) counts.placed++;

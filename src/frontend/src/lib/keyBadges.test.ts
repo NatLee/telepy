@@ -6,26 +6,26 @@ const NOW = Date.parse("2026-10-29T00:00:00Z");
 const day = 86_400_000;
 const iso = (ms: number) => new Date(ms).toISOString();
 
-test("warnings come first, then the device key, then the group", () => {
+test("warnings come first, then the device key", () => {
     const key = { expires_at: iso(NOW - day), device_of: [{ id: 1, name: "laptop" }] };
     assert.deepEqual(
-        keyBadges(key, "work", true, NOW).map((b) => b.kind),
-        ["expired", "device", "group"],
+        keyBadges(key, true, NOW).map((b) => b.kind),
+        ["expired", "device"],
     );
-    assert.equal(keyBadges({ expires_at: iso(NOW + 3 * day), device_of: [] }, null, true, NOW)[0].kind, "expiring");
+    assert.equal(keyBadges({ expires_at: iso(NOW + 3 * day), device_of: [] }, true, NOW)[0].kind, "expiring");
 });
 
 test("expiry is a chip only when the layout has no expiry field, and only when it needs attention", () => {
     const soon = { expires_at: iso(NOW + 3 * day), device_of: [] };
-    assert.deepEqual(keyBadges(soon, null, false, NOW), []);
-    assert.deepEqual(keyBadges({ expires_at: iso(NOW + 60 * day), device_of: [] }, null, true, NOW), []);
-    assert.deepEqual(keyBadges({ expires_at: null, device_of: undefined }, null, true, NOW), []);
+    assert.deepEqual(keyBadges(soon, false, NOW), []);
+    assert.deepEqual(keyBadges({ expires_at: iso(NOW + 60 * day), device_of: [] }, true, NOW), []);
+    assert.deepEqual(keyBadges({ expires_at: null, device_of: undefined }, true, NOW), []);
 });
 
 test("the device-key chip names one tunnel and counts several", () => {
     assert.deepEqual(deviceBadgeText(["laptop"]), { one: "laptop" });
     assert.deepEqual(deviceBadgeText(["a", "b", "c"]), { count: 3 });
-    const badge = keyBadges({ expires_at: null, device_of: [{ id: 1, name: "a" }, { id: 2, name: "b" }] }, null, false, NOW)[0];
+    const badge = keyBadges({ expires_at: null, device_of: [{ id: 1, name: "a" }, { id: 2, name: "b" }] }, false, NOW)[0];
     assert.deepEqual(badge, { kind: "device", names: ["a", "b"] });
 });
 
