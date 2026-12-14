@@ -23,7 +23,7 @@ import { TargetChips } from "./TargetChips";
  * Names joined the language's way: 、 in Chinese and Japanese (ListFormat gives "deploy和pi", glued to the Latin
  * names), "Ops and Dev" in English.
  */
-function useList() {
+export function useList() {
     const { locale } = useI18n();
     return (names: string[]) => {
         if (/^(zh|ja)/.test(locale)) return names.join("、");

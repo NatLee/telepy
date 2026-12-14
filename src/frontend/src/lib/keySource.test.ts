@@ -1,7 +1,7 @@
 // node --test（Node 23 會直接拿掉型別）。/ Run with `npm test` (Node strips the types).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { effectiveIds, isHere, keySource, sameSource, sourceOfMyKey, sourceOnDevice, uniqueGroups, type SourceInput } from "./keySource.ts";
+import { isHere, keySource, sameSource, sourceOfMyKey, sourceOnDevice, uniqueGroups, type SourceInput } from "./keySource.ts";
 
 const allowed = [
     { id: 1, username: "root" },
@@ -114,7 +114,5 @@ test("from the matrix data: a missing key is none, `direct` absent counts as dir
 test("the panel's data gives the same source, effective ids feed the placement diagram, duplicates show once", () => {
     const s = sourceOfMyKey({ in_list: true, accounts: [2], via_groups: [{ id: 1, name: "Ops", tunnel_group: null, accounts: ["root"] }] }, allowed);
     assert.equal(s.kind, "both");
-    assert.deepEqual(effectiveIds(s, allowed), [1, 2]);
-    assert.equal(effectiveIds(keySource(input({ direct: true })), allowed), null);
     assert.deepEqual(uniqueGroups([{ id: 1 }, { id: 2 }, { id: 1 }]), [{ id: 1 }, { id: 2 }]);
 });

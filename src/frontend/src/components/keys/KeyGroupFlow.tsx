@@ -10,7 +10,7 @@ import React from "react";
 import { FolderTree, HardDrive, KeyRound, Layers, Send } from "lucide-react";
 import { Chip } from "@/components/ui/section";
 import { StatusDot } from "@/components/tunnels/TunnelStatus";
-import { FlowLink, FlowNode, FlowRow } from "@/components/keys/KeyPlacementFlow";
+import { FlowLink, FlowNode, FlowRow } from "@/components/keys/FlowParts";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { deviceProgress, keyGroupReach, placedAccounts } from "@/lib/groups";
