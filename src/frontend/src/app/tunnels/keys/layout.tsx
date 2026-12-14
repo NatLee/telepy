@@ -1,16 +1,18 @@
 "use client";
 
 /**
- * SSH 金鑰區的外框：標題列（運作方式 → 說明視窗 / 重新整理 / 新增金鑰）、「開始使用」三步（`KeysStart`：還沒走完才出現），
- * 以及共用的資料與視窗（`KeysAreaProvider`）。以前下面是三個分頁（我的金鑰 / 放到裝置 / 金鑰群組），現在是一頁：依群組分段的
- * 金鑰與「清單 / 對照表」切換（`page.tsx`）；舊的子頁網址轉過來。
- * The SSH keys area's frame: the header (how it works → explainer dialog / refresh / add key), the three
- * getting-started steps (`KeysStart`, only until they are done), and the shared data and dialogs (`KeysAreaProvider`).
- * Below it used to be three tabs (your keys / on devices / key groups); now it is one page — keys sectioned by group and
- * a "List / Matrix" switch (`page.tsx`); the old sub-page URLs redirect here.
+ * SSH 金鑰區的外框：標題列（運作方式 → 說明視窗 / 重新整理 / 新增金鑰）、「開始使用」三步（`KeysStart`：還沒走完才出現）、
+ * 兩個分頁——「金鑰」（一把一列，清單 / 對照表，`page.tsx`）與「金鑰群組」（`groups/page.tsx`）——以及共用的資料與視窗
+ * （`KeysAreaProvider`）。一把金鑰可以在好幾個群組（多對多），所以群組不再當金鑰清單的分段。`/tunnels/keys/devices` 轉到對照表。
+ * The SSH keys area's frame: the header (how it works → explainer / refresh / add key), the getting-started steps
+ * (`KeysStart`, until done), two tabs — "Keys" (one row per key, list / matrix, `page.tsx`) and "Key groups"
+ * (`groups/page.tsx`) — and the shared data and dialogs (`KeysAreaProvider`). A key may be in several groups
+ * (many-to-many), so groups are no longer the key list's sections. `/tunnels/keys/devices` goes to the matrix.
  */
 import React, { Suspense, useRef, useState } from "react";
-import { Info, Key as KeyIcon, Plus } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
+import { Info, Key as KeyIcon, KeyRound, Layers, Plus } from "lucide-react";
+import { Segmented } from "@/components/ui/segmented";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { RefreshButton } from "@/components/ui/refresh-button";
@@ -22,8 +24,16 @@ import { useFeatures } from "@/hooks/useFeatures";
 import { Callout } from "@/components/ui/callout";
 import { showStart, startFacts } from "@/lib/keysStart";
 
+/** 分頁上的數量（還沒讀到就不寫）。/ A tab's count (none until read). */
+function Count({ n }: { n: number | null }) {
+    if (n === null) return null;
+    return <span className="ml-1.5 rounded-sm bg-muted px-1.5 font-mono text-xs leading-5 text-muted-foreground tabular-nums">{n}</span>;
+}
+
 function KeysShell({ children }: { children: React.ReactNode }) {
     const { t } = useI18n();
+    const router = useRouter();
+    const tab = usePathname().startsWith("/tunnels/keys/groups") ? "groups" : "keys";
     const { page, keyGroups, tunnelGroups, setAddOpen } = useKeysArea();
     // 「運作方式」跟其他頁面的 info 一樣打開對話框。/ "How it works" opens a dialog like every other page's info.
     const [howOpen, setHowOpen] = useState(false);
@@ -69,6 +79,39 @@ function KeysShell({ children }: { children: React.ReactNode }) {
             <KeyListExplainerDialog isOpen={howOpen} onClose={() => setHowOpen(false)} />
 
             <KeysStart />
+
+            <div className="-mx-1 overflow-x-auto px-1 pb-0.5">
+                <Segmented
+                    kind="tabs"
+                    aria-label={t("keys.title")}
+                    value={tab}
+                    onChange={(v) => v !== tab && router.push(v === "groups" ? "/tunnels/keys/groups" : "/tunnels/keys")}
+                    options={[
+                        {
+                            value: "keys",
+                            icon: <KeyRound size={15} />,
+                            title: t("keys.tabs.keys"),
+                            label: (
+                                <>
+                                    {t("keys.tabs.keys")}
+                                    <Count n={page.ready ? page.keys.length : null} />
+                                </>
+                            ),
+                        },
+                        {
+                            value: "groups",
+                            icon: <Layers size={15} />,
+                            title: t("keys.tabs.groups"),
+                            label: (
+                                <>
+                                    {t("keys.tabs.groups")}
+                                    <Count n={keyGroups.loaded ? keyGroups.groups.length : null} />
+                                </>
+                            ),
+                        },
+                    ]}
+                />
+            </div>
 
             {/* 子頁是 Next 串流進來的（lazy）元素；跟上面這些兄弟排在同一層時，React 開發模式會在某些重繪時機把它當成清單裡
                 沒有 key 的項目而警告（`?add=…&from=cli` 打開視窗時每次都出現）。給它一個固定的 key；不影響掛載。
