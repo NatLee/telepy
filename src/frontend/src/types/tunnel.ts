@@ -77,6 +77,8 @@ export interface TunnelSharee {
     username: string;
     /** view / edit / admin */
     permission: string;
+    /** false = 帳號被停用（分享還在，但登不進來）。/ false = the account is disabled (the share stays, they cannot sign in). */
+    is_active?: boolean;
 }
 
 /** 人數給所有人；sessions 只給 owner / ADMIN / 管理員（其他人 null）。/ Count for all; sessions for owner / ADMIN / admins. */

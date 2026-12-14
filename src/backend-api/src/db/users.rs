@@ -137,10 +137,11 @@ pub async fn all_ordered(db: &Db) -> sqlx::Result<Vec<User>> {
 }
 
 /// `User.objects.exclude(id__in=...)`，回 (id, username, email)。
-pub async fn all_except(db: &Db, exclude: &[i64]) -> sqlx::Result<Vec<(i64, String, String)>> {
-    let users: Vec<(i64, String, String)> =
-        sqlx::query_as(&format!("SELECT id, username, email FROM auth_user WHERE {PEOPLE} ORDER BY id")).fetch_all(&db.read).await?;
-    Ok(users.into_iter().filter(|(id, _, _)| !exclude.contains(id)).collect())
+/// 除了這些人以外的每個人：(id, username, email, is_active)。/ Everyone but these: (id, username, email, is_active).
+pub async fn all_except(db: &Db, exclude: &[i64]) -> sqlx::Result<Vec<(i64, String, String, bool)>> {
+    let users: Vec<(i64, String, String, bool)> =
+        sqlx::query_as(&format!("SELECT id, username, email, is_active FROM auth_user WHERE {PEOPLE} ORDER BY id")).fetch_all(&db.read).await?;
+    Ok(users.into_iter().filter(|(id, _, _, _)| !exclude.contains(id)).collect())
 }
 
 pub struct NewUser<'a> {
