@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
     accountChoices,
     deviceProgress,
+    groupBringsTo,
     groupMatches,
     groupNameProblem,
     groupOf,
@@ -133,4 +134,29 @@ test("a key's group text is searched with it", () => {
     const text = keyGroupText(groups);
     assert.deepEqual(text.get(7), ["Ops", "on call", "prod"]);
     assert.equal(text.get(9), undefined);
+});
+
+test("where a key group brings a new key", () => {
+    const tgs = [tg(10, "Prod", 0, [1, 2])];
+    const kg: KeyGroup = {
+        id: 5,
+        name: "Ops",
+        description: "",
+        labels: [],
+        key_ids: [],
+        created_at: "",
+        grants: [grant(1, { tunnel_group: { id: 10, name: "Prod" }, accounts: ["deploy"] }), grant(2, { tunnel: { id: 3, name: "three" } })],
+    };
+    const devices = [
+        { tunnel_id: 1, accounts: ["root", "deploy"] },
+        { tunnel_id: 2, accounts: ["root"] }, // 群組只給 deploy，這裡我沒有 / the group gives deploy only, which I lack here
+        { tunnel_id: 3, accounts: ["pi"] },
+    ];
+    assert.deepEqual(
+        groupBringsTo(kg, tgs, devices).map((r) => [r.device.tunnel_id, r.accounts, r.all]),
+        [
+            [1, ["deploy"], false],
+            [3, ["pi"], true],
+        ]
+    );
 });

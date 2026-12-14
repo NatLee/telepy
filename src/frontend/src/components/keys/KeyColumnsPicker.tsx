@@ -14,7 +14,7 @@ import { MoreBelow } from "@/components/ui/Modal";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useI18n } from "@/lib/i18n";
 import { fieldsMatch, queryTerms } from "@/lib/keyRows";
-import { KEY_LIST_FILTER_FROM, matrixColumns, sortKeys } from "@/lib/userKeyList";
+import { KEY_LIST_FILTER_FROM, keyFields, matrixColumns, sortKeys } from "@/lib/userKeyList";
 import type { UserKey } from "@/types/keys";
 
 const COLUMNS_KEY = "telepy.keyMatrixColumns";
@@ -51,7 +51,7 @@ export function KeyColumnsPicker({ keys, columns, onChange }: { keys: UserKey[];
     const [query, setQuery] = useState("");
     const sorted = useMemo(() => sortKeys(keys, "recent", locale), [keys, locale]);
     const terms = queryTerms(query);
-    const shown = sorted.filter((k) => fieldsMatch([k.host_friendly_name, k.comment, k.fingerprint], terms));
+    const shown = sorted.filter((k) => fieldsMatch(keyFields(k), terms));
     const on = new Set(columns.map((k) => k.id));
     const toggle = (id: number) => {
         const next = new Set(on);

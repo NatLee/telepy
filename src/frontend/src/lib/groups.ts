@@ -189,6 +189,24 @@ export function placedAccounts(allowed: string[], chosen: string[] | null): stri
     return chosen === null ? allowed : allowed.filter((a) => chosen.includes(a));
 }
 
+/**
+ * 一把放進這個金鑰群組的新金鑰，會被群組帶到我能用的哪些裝置、哪些帳號（新增金鑰視窗用；`all` = 我在那台能用的每個帳號）。
+ * 我在那台一個帳號都不能用、或群組給的帳號我都不能用的裝置不列。
+ * Where a new key put in this key group is brought by the group: which of my devices and accounts (for the add
+ * dialog; `all` = every account I may use there). Devices where I may use none of the accounts are left out.
+ */
+export function groupBringsTo<D extends { tunnel_id: number; accounts: string[] }>(group: KeyGroup, tunnelGroups: TunnelGroup[], devices: D[]): { device: D; accounts: string[]; all: boolean }[] {
+    const out: { device: D; accounts: string[]; all: boolean }[] = [];
+    for (const r of keyGroupReach(group, tunnelGroups)) {
+        const device = devices.find((d) => d.tunnel_id === r.tunnelId);
+        if (!device) continue;
+        const accounts = placedAccounts(device.accounts, r.accounts);
+        if (accounts.length === 0) continue;
+        out.push({ device, accounts, all: accounts.length === device.accounts.length });
+    }
+    return out;
+}
+
 /** 這些裝置上我能用的帳號名稱（聯集、排序）：授予時「只裝到這些帳號」的選項。/ Account names I may use on these devices. */
 export function accountChoices(tunnelIds: number[], devices: { tunnel_id: number; accounts: string[] }[]): string[] {
     const set = new Set<string>();

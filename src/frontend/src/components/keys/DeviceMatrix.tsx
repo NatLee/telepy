@@ -23,6 +23,7 @@ import type { KeyDevice, TunnelRole, UserKey } from "@/types/keys";
 import type { TunnelGroup } from "@/types/groups";
 import { PlacementState, WidenPopover, useDirectAdd } from "./KeySource";
 import { sourceOnDevice } from "@/lib/keySource";
+import { hiddenProblemKeys } from "@/lib/keysSearch";
 import { DeviceFilterBar, DeviceFilterFooter, needsAttention, useDeviceFilter } from "./DeviceFilter";
 import { Pagination } from "@/components/ui/pagination";
 import { usePagination, useSectionPages } from "@/hooks/usePagination";
@@ -72,6 +73,29 @@ export function RoleBadge({ role }: { role: TunnelRole }) {
         <span className={cn("rounded-full px-1.5 py-px text-[0.6875rem] ring-1 ring-inset", role === "owner" ? "bg-primary/8 text-primary ring-primary/25" : "bg-info/10 text-info ring-info/30")}>
             {t(ROLE_KEY[role])}
         </span>
+    );
+}
+
+/**
+ * 這台上「需要處理、但不是欄位」的金鑰：說一聲，按一下加進欄位（以前「需要處理」把它們算進去，畫面上卻找不到）。
+ * Keys on this device that need attention but are not columns: say so, one click adds them as columns ("needs
+ * attention" used to count them while nothing on screen showed them).
+ */
+function HiddenProblems({ ids, onShow }: { ids: number[]; onShow?: (ids: number[]) => void }) {
+    const { t } = useI18n();
+    if (ids.length === 0) return null;
+    return (
+        <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.75rem] text-warning">
+            <span className="inline-flex items-center gap-1">
+                <span className="size-1.5 shrink-0 rounded-full bg-warning" aria-hidden />
+                {t("keys.matrix.hiddenProblems", { count: ids.length })}
+            </span>
+            {onShow && (
+                <button type="button" onClick={() => onShow(ids)} className="rounded-sm text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+                    {t("keys.matrix.showHidden")}
+                </button>
+            )}
+        </p>
     );
 }
 
@@ -199,6 +223,9 @@ export function DeviceMatrix({
     onToggle,
     onSync,
     onManage,
+    text,
+    onShowKeys,
+    searchColumns = false,
 }: {
     devices: KeyDevice[];
     /** 當欄位的金鑰（金鑰欄挑的）。/ The keys shown as columns (picked with the key-column picker). */
@@ -214,6 +241,12 @@ export function DeviceMatrix({
     onToggle: (device: KeyDevice, key: UserKey, on: boolean) => void;
     onSync: (device: KeyDevice) => void;
     onManage: (device: KeyDevice) => void;
+    /** 金鑰頁上方共用的搜尋（這裡篩列）。/ The keys page's shared search (filters the rows here). */
+    text?: { active: boolean; key: string; matches: (d: KeyDevice) => boolean };
+    /** 把這些金鑰加進欄位。/ Add these keys as columns. */
+    onShowKeys?: (ids: number[]) => void;
+    /** 欄位暫時是搜尋到的金鑰：不提醒沒顯示的（清掉搜尋就回來）。/ Columns are the search's keys for now: no hidden-key notice (it returns once cleared). */
+    searchColumns?: boolean;
 }) {
     const { t } = useI18n();
     // 有裝置在群組裡、而且通道頁選的是「依群組」時分段。/ Sections once a device is in a group (unless the tunnels page shows one list).
@@ -226,18 +259,21 @@ export function DeviceMatrix({
         isOn: (d) => d.keys.length > 0,
         isProblem,
         collapse: false,
+        text,
     });
+    const columnIds = new Set(keys.map((k) => k.id));
+    const hiddenOf = (d: KeyDevice) => (searchColumns ? [] : hiddenProblemKeys(d.keys, columnIds, (k) => needsAttention(k.targets, d.online)));
     const top = useRef<HTMLDivElement>(null);
     // 畫面上的金鑰有任何一把經由群組到某台，才需要圖例。/ The legend only matters once a shown key comes through a group somewhere.
     const anyGroup = devices.some((d) => d.keys.some((k) => (k.groups?.length ?? 0) > 0 && keys.some((x) => x.id === k.user_key_id)));
-    const filtering = filter.query.trim() !== "" || filter.mode !== "all";
+    const filtering = filter.searching || filter.mode !== "all";
     const sections = grouped ? matrixSections(filter.visible, devices, tunnelGroups, (d) => d.tunnel_id, filtering) : [];
 
     // 收合：存過就照存的；沒存過依裝置數量給預設。篩選中全部展開（收合只到清掉搜尋為止）。
     // Collapsing: the stored set, else a default by device count. While filtering everything starts open
     // (a section closed then stays closed only until the filter changes).
     const [stored, setStored] = useState<Set<string> | null>(readCollapsed);
-    const sig = `${filter.query}|${filter.mode}`;
+    const sig = `${filter.searchKey}|${filter.mode}`;
     const [whileFiltering, setWhileFiltering] = useState<{ sig: string; closed: Set<string> }>({ sig: "", closed: new Set() });
     const closedNow = filtering
         ? whileFiltering.sig === sig
@@ -260,7 +296,7 @@ export function DeviceMatrix({
         }
     };
     // 分頁：沒分段時整份一起；分段時每段各自（同一個每頁筆數）。/ Pages: the whole list, or each section on its own (one shared size).
-    const pageKey = `${filter.query}|${filter.mode}|${grouped}`;
+    const pageKey = `${filter.searchKey}|${filter.mode}|${grouped}`;
     const pager = usePagination(filter.filtered.length, { storageKey: "telepy.keyDevicesPageSize", resetKey: pageKey });
     const sectionPages = useSectionPages({ storageKey: "telepy.keyDevicesPageSize", resetKey: pageKey });
     const of = groupOf(tunnelGroups);
@@ -329,6 +365,7 @@ export function DeviceMatrix({
         <tr key={d.tunnel_id} className="group/row align-top transition-colors hover:bg-muted/30">
             <th scope="row" className={cn("sticky left-0 z-10 w-[16rem] min-w-[12rem] max-w-[18rem] px-4 py-2.5 font-normal", STICKY_BG)}>
                 <DeviceHeading device={d} />
+                <HiddenProblems ids={hiddenOf(d)} onShow={onShowKeys} />
             </th>
             {keys.map((k) => (
                 <td key={k.id} className="min-w-[8rem] max-w-[13rem] px-3 py-2.5">
@@ -344,7 +381,10 @@ export function DeviceMatrix({
     const card = (d: KeyDevice) => (
         <div key={d.tunnel_id} className="rounded-xl border border-border/80 bg-card p-3 shadow-card">
             <div className="flex items-start justify-between gap-2">
-                <DeviceHeading device={d} />
+                <div className="min-w-0">
+                    <DeviceHeading device={d} />
+                    <HiddenProblems ids={hiddenOf(d)} onShow={onShowKeys} />
+                </div>
                 {actions(d)}
             </div>
             <ul className="mt-2.5 space-y-2 border-t border-border/70 pt-2.5">
@@ -361,7 +401,7 @@ export function DeviceMatrix({
         <div ref={top} className="scroll-mt-20 space-y-3">
             <div className="flex flex-wrap items-center gap-2">
                 <div className="min-w-0 flex-1">
-                    <DeviceFilterBar filter={filter} onLabel={t("keys.filter.withMine")} modes={["all", "on", "problems"]} />
+                    <DeviceFilterBar filter={filter} onLabel={t("keys.filter.withMine")} modes={["all", "on", "problems"]} search={!text} />
                 </div>
                 {toolbar}
             </div>

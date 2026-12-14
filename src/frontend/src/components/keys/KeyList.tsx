@@ -74,7 +74,22 @@ function LastUsed({ keyItem }: { keyItem: UserKey }) {
 }
 
 /** 「7 台 · 已裝上 5」；滑過看裝置名稱。/ "7 devices · 5 installed"; hover for the names. */
-function DevicesText({ placements, className, onPlace, focusId, focusHome }: { placements: Placements; className?: string; onPlace?: () => void; focusId?: string; focusHome?: string }) {
+function DevicesText({
+    placements,
+    className,
+    onPlace,
+    onDevices,
+    focusId,
+    focusHome,
+}: {
+    placements: Placements;
+    className?: string;
+    onPlace?: () => void;
+    /** 開這把金鑰的「裝置」分頁。/ Opens this key's Devices tab. */
+    onDevices: () => void;
+    focusId?: string;
+    focusHome?: string;
+}) {
     const { t } = useI18n();
     if (placements.length === 0) {
         // 還沒放到任何裝置：這把的下一步就在這裡（開詳細資訊的「裝置」）。/ On no device yet: this key's next step is right here (opens the details' Devices tab).
@@ -96,10 +111,20 @@ function DevicesText({ placements, className, onPlace, focusId, focusHome }: { p
     }
     // 每個帳號都裝好才算這台「已裝上」（卡片的狀態點也這樣算）。/ Installed = every account done (as the cards' dots).
     const installed = placements.filter((p) => deviceState(p.targets) === "installed").length;
+    const text = t("keys.list.devices", { count: placements.length, installed });
+    const names = placements.map((p) => p.device.host_friendly_name).join(", ");
+    // 數量直接開這把的「裝置」分頁（以前只能滑過看名稱）。/ The count opens this key's Devices tab (it used to be hover-only).
     return (
-        <span className={className} title={placements.map((p) => p.device.host_friendly_name).join(", ")}>
-            {t("keys.list.devices", { count: placements.length, installed })}
-        </span>
+        <button
+            type="button"
+            onClick={onDevices}
+            title={names}
+            data-focus-id={focusHome ? `${focusHome}-devices` : undefined}
+            data-focus-home={focusHome}
+            className={cn("rounded-sm text-left underline decoration-border underline-offset-4 hover:text-primary hover:decoration-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60", className)}
+        >
+            {text}
+        </button>
     );
 }
 
@@ -188,10 +213,12 @@ interface KeyItemProps {
     onDetails: () => void;
     /** 把這把放到裝置（沒有能用的裝置時不給）。/ Put this key on devices (absent when there is no device to use). */
     onPlace?: () => void;
+    /** 開這把的「裝置」分頁。/ Opens this key's Devices tab. */
+    onDevices: () => void;
     onDelete: () => void;
 }
 
-function KeyRow({ keyItem, placements, onDetails, onPlace, onDelete }: KeyItemProps) {
+function KeyRow({ keyItem, placements, onDetails, onPlace, onDevices, onDelete }: KeyItemProps) {
     const name = keyItem.host_friendly_name;
     const expiring = keyItem.expires_at ? expiryState(keyItem.expires_at) : "none";
     // 列表有自己的到期欄位（寬）/ 到期文字（窄），籤不重複放到期。/ The list shows expiry in its own field, so no expiry chip.
@@ -239,7 +266,7 @@ function KeyRow({ keyItem, placements, onDetails, onPlace, onDelete }: KeyItemPr
                         </span>
                         <span className="inline-flex min-w-0 items-center gap-1">
                             {(placements.length > 0 || !onPlace) && <HardDrive size={12} className="shrink-0" aria-hidden />}
-                            <DevicesText placements={placements} onPlace={onPlace} focusId={`key-${keyItem.id}-place`} focusHome={`key-${keyItem.id}`} />
+                            <DevicesText placements={placements} onPlace={onPlace} onDevices={onDevices} focusId={`key-${keyItem.id}-place`} focusHome={`key-${keyItem.id}`} />
                         </span>
                         {expiring !== "none" && (
                             <span className="inline-flex min-w-0 items-center gap-1">
@@ -267,7 +294,7 @@ function KeyRow({ keyItem, placements, onDetails, onPlace, onDelete }: KeyItemPr
             </div>
 
             <div className="hidden min-w-0 text-xs @3xl:block">
-                <DevicesText placements={placements} onPlace={onPlace} focusId={`key-${keyItem.id}-place`} focusHome={`key-${keyItem.id}`} className={placements.length > 0 ? "block text-foreground/85" : undefined} />
+                <DevicesText placements={placements} onPlace={onPlace} onDevices={onDevices} focusId={`key-${keyItem.id}-place`} focusHome={`key-${keyItem.id}`} className={placements.length > 0 ? "block text-foreground/85" : undefined} />
                 {placements.length > 0 && (
                     <p className="truncate text-[0.75rem] text-muted-foreground" title={placements.map((p) => p.device.host_friendly_name).join(", ")}>
                         {placements.map((p) => p.device.host_friendly_name).join(", ")}
@@ -301,6 +328,7 @@ export function KeyList({
     placements,
     onDetails,
     onPlace,
+    onDevices,
     onDelete,
     bare = false,
 }: {
@@ -308,6 +336,7 @@ export function KeyList({
     placements: Map<number, Placements>;
     onDetails: (k: UserKey) => void;
     onPlace?: (k: UserKey) => void;
+    onDevices: (k: UserKey) => void;
     onDelete: (k: UserKey) => void;
     /** 放在群組卡片裡：不要自己的外框。/ Inside a group card: no frame of its own. */
     bare?: boolean;
@@ -334,6 +363,7 @@ export function KeyList({
                         placements={placements.get(k.id) ?? []}
                         onDetails={() => onDetails(k)}
                         onPlace={onPlace ? () => onPlace(k) : undefined}
+                        onDevices={() => onDevices(k)}
                         onDelete={() => onDelete(k)}
                     />
                 ))}
@@ -374,7 +404,7 @@ function CardField({ icon, label, children, className }: { icon: React.ReactNode
     );
 }
 
-function KeyCard({ keyItem, placements, onDetails, onPlace, onDelete, onDevice }: KeyItemProps & { onDevice: (tunnelId: number) => void }) {
+function KeyCard({ keyItem, placements, onDetails, onPlace, onDevices, onDelete, onDevice }: KeyItemProps & { onDevice: (tunnelId: number) => void }) {
     const { t } = useI18n();
     const name = keyItem.host_friendly_name;
     // 卡片沒有到期欄位以外的醒目處，到期 / 快到期做成籤放上面。/ Cards put an expired / expiring chip up top.
@@ -443,7 +473,7 @@ function KeyCard({ keyItem, placements, onDetails, onPlace, onDelete, onDevice }
                     className="col-span-2"
                 >
                     {placements.length === 0 ? (
-                        <DevicesText placements={placements} onPlace={onPlace} focusId={`key-${keyItem.id}-place`} focusHome={`key-${keyItem.id}`} />
+                        <DevicesText placements={placements} onPlace={onPlace} onDevices={onDevices} focusId={`key-${keyItem.id}-place`} focusHome={`key-${keyItem.id}`} />
                     ) : (
                         <div className="flex min-w-0 flex-wrap items-center gap-1">
                             {devices.shown.map((d) => (
@@ -452,7 +482,9 @@ function KeyCard({ keyItem, placements, onDetails, onPlace, onDelete, onDevice }
                             {devices.more.length > 0 && (
                                 <button
                                     type="button"
-                                    onClick={onDetails}
+                                    onClick={onDevices}
+                                    data-focus-id={`key-${keyItem.id}-more`}
+                                    data-focus-home={`key-${keyItem.id}`}
                                     title={devices.more.map((d) => d.name).join(", ")}
                                     className="rounded-sm px-1 text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                                 >
@@ -473,6 +505,7 @@ export function KeyCards({
     placements,
     onDetails,
     onPlace,
+    onDevices,
     onDelete,
     onDevice,
 }: {
@@ -480,6 +513,7 @@ export function KeyCards({
     placements: Map<number, Placements>;
     onDetails: (k: UserKey) => void;
     onPlace?: (k: UserKey) => void;
+    onDevices: (k: UserKey) => void;
     onDelete: (k: UserKey) => void;
     /** 打開那台裝置的金鑰面板。/ Opens that device's key panel. */
     onDevice: (tunnelId: number) => void;
@@ -494,6 +528,7 @@ export function KeyCards({
                         placements={placements.get(k.id) ?? []}
                         onDetails={() => onDetails(k)}
                         onPlace={onPlace ? () => onPlace(k) : undefined}
+                        onDevices={() => onDevices(k)}
                         onDelete={() => onDelete(k)}
                         onDevice={onDevice}
                     />
