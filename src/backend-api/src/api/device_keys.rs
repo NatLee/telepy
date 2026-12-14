@@ -340,7 +340,7 @@ async fn device_json(state: &AppState, user_id: i64, t: &Tunnel, eff: Effective)
         .filter(|s| manager || accounts.contains(&s.username))
         .map(|s| json!({ "username": s.username, "ok": s.ok, "error": s.error, "synced_at": db_to_iso(&s.synced_at, tz) }))
         .collect();
-    let my_group_of = db::groups::key_group_of(&state.db, user_id).await?;
+    let my_groups_of = db::groups::key_groups_of(&state.db, user_id).await?;
     let my_keys: Vec<Value> = db::keys::user_keys(&state.db, user_id)
         .await?
         .iter()
@@ -354,12 +354,13 @@ async fn device_json(state: &AppState, user_id: i64, t: &Tunnel, eff: Effective)
                 "in_list": in_list.contains(&k.id),
                 "expired": k.expired(),
                 "accounts": my_restrictions.get(&k.id).cloned().flatten(),
-                "group_id": my_group_of.get(&k.id),
+                "group_id": my_groups_of.get(&k.id).and_then(|g| g.first()),
+                "group_ids": my_groups_of.get(&k.id).cloned().unwrap_or_default(),
                 "via_groups": my_via.get(&k.id).cloned().unwrap_or_default(),
             })
         })
         .collect();
-    let my_key_groups = my_key_groups_here(state, user_id, t.id, &my_group_of).await?;
+    let my_key_groups = my_key_groups_here(state, user_id, t.id, &my_groups_of).await?;
     let view_accounts = visible_accounts(state, t, user_id, manager, &snap.desired).await?;
     let view = build_view(state, t, &snap, &view_accounts, user_id, manager).await?;
     let platform = state.device_keys.cached_platform(t.reverse_port).map(|p| json!({ "windows": p.windows, "error": p.error }));
@@ -380,7 +381,7 @@ async fn device_json(state: &AppState, user_id: i64, t: &Tunnel, eff: Effective)
 
 /// 面板的「你的金鑰群組」：每組有幾把金鑰、有沒有直接授予這台裝置、經由我的哪個通道群組授予了。
 /// The panel's "your key groups": key count, a direct grant to this device, and grants through my tunnel group.
-async fn my_key_groups_here(state: &AppState, user_id: i64, tunnel_id: i64, group_of: &HashMap<i64, i64>) -> ApiResult<Vec<Value>> {
+async fn my_key_groups_here(state: &AppState, user_id: i64, tunnel_id: i64, groups_of: &HashMap<i64, Vec<i64>>) -> ApiResult<Vec<Value>> {
     let groups = db::groups::key_groups(&state.db, user_id).await?;
     if groups.is_empty() {
         return Ok(vec![]);
@@ -395,7 +396,7 @@ async fn my_key_groups_here(state: &AppState, user_id: i64, tunnel_id: i64, grou
             json!({
                 "id": g.id,
                 "name": g.name,
-                "key_count": group_of.values().filter(|v| **v == g.id).count(),
+                "key_count": groups_of.values().filter(|v| v.contains(&g.id)).count(),
                 "grant": direct.map(|gr| json!({ "id": gr.id, "accounts": gr.account_names() })),
                 "via_tunnel_group": via.map(|gr| json!({ "id": gr.tunnel_group_id, "name": gr.tunnel_group_name, "grant_id": gr.id, "accounts": gr.account_names() })),
             })

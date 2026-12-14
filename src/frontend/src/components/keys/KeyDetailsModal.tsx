@@ -18,7 +18,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Field } from "@/components/ui/field";
-import { SelectBox } from "@/components/ui/select-box";
 import { Callout } from "@/components/ui/callout";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { Chip, Property, PropertyList, Section } from "@/components/ui/section";
@@ -39,6 +38,8 @@ import { KeyExpiryText } from "@/components/keys/KeyList";
 import { expiryState, keyExpiryValue, localDate, type KeyExpiryChoice, type KeyLimits } from "@/lib/keyExpiry";
 import { useDraft, useDraftFields } from "@/hooks/useDraft";
 import { PageHold } from "@/components/ui/page-hold";
+import { KeyGroupsPick } from "@/components/keys/KeyGroupsPick";
+import { sameIds } from "@/lib/groups";
 
 const PROBLEM: Record<KeyProblem, TranslationKey> = {
     invalid: "keys.problem.invalid",
@@ -251,7 +252,8 @@ function KeyDetailsBody({
     onSave: (key: UserKey, patch: KeyPatch) => Promise<KeyPatchErrors | null>;
 } & DevicesProps) {
     const { t, tn, locale } = useI18n();
-    const currentGroup = keyGroups.find((g) => g.key_ids.includes(keyItem.id))?.id ?? null;
+    // 這把現在在哪些群組（照群組清單的順序）。/ The groups this key is in now (in the group list's order).
+    const currentGroups = useMemo(() => keyGroups.filter((g) => g.key_ids.includes(keyItem.id)).map((g) => g.id), [keyGroups, keyItem.id]);
     // 表單只記改過的欄位，沒動過的跟著最新存好的值（另一筆儲存剛回來時，不會把舊公鑰當成新改的送出去）。
     // The form keeps only changed fields; untouched ones follow the latest saved value (a save landing meanwhile never
     // makes the old key look like a new change).
@@ -263,7 +265,7 @@ function KeyDetailsBody({
     // 沒改過就跟著金鑰現在所在的群組（群組清單晚到也一樣），不會把「還沒載入」當成「移出群組」送出去。
     // Follows the key's current group until changed here (also when the groups arrive late), so "not loaded yet" is
     // never sent as "no group".
-    const { value: groupId, set: setGroupId } = useDraft<number | null>(currentGroup);
+    const { value: groupIds, set: setGroupIds } = useDraft<number[]>(currentGroups, sameIds);
     // 效期：null = 沒動。/ Expiry: null = untouched.
     const [expiryChoice, setExpiryChoice] = useState<KeyExpiryChoice | null>(null);
     const [expiryDate, setExpiryDate] = useState("");
@@ -313,13 +315,13 @@ function KeyDetailsBody({
         if (form.host_friendly_name.trim() !== keyItem.host_friendly_name) p.host_friendly_name = form.host_friendly_name.trim();
         if (form.key.trim() !== keyItem.key.trim()) p.key = form.key.trim();
         if (form.description !== (keyItem.description ?? "")) p.description = form.description;
-        if (groupId !== currentGroup) p.group_id = groupId;
+        if (!sameIds(groupIds, currentGroups)) p.group_ids = groupIds;
         if (expiryChoice !== null) {
             const v = keyExpiryValue(expiryChoice, expiryDate, maxDays);
             if (v !== undefined) p.expires_at = v;
         }
         return p;
-    }, [form, keyItem, expiryChoice, expiryDate, maxDays, groupId, currentGroup]);
+    }, [form, keyItem, expiryChoice, expiryDate, maxDays, groupIds, currentGroups]);
     const dirty = Object.keys(patch).length > 0;
     const keyChanged = patch.key !== undefined;
 
@@ -508,17 +510,12 @@ function KeyDetailsBody({
                             <Field id="key-details-description" label={t("common.description")} addon={t("common.optional")} error={errors.description}>
                                 <Input value={form.description} onChange={(e) => setField("description", e.target.value)} placeholder={t("keys.descriptionPlaceholder")} />
                             </Field>
-                            {keyGroups.length > 0 && (
-                                <Field id="key-details-group" label={t("groups.key.field")} hint={t("groups.key.fieldHint")}>
-                                    <SelectBox value={groupId ?? ""} onValueChange={(v) => setGroupId(v ? Number(v) : null)}>
-                                        <option value="">{t("groups.key.fieldNone")}</option>
-                                        {keyGroups.map((g) => (
-                                            <option key={g.id} value={g.id}>{g.name}</option>
-                                        ))}
-                                    </SelectBox>
-                                </Field>
-                            )}
                         </div>
+                        {keyGroups.length > 0 && (
+                            <Field id="key-details-group" label={t("groups.key.field")} hint={t("groups.key.fieldHint")}>
+                                <KeyGroupsPick groups={keyGroups} picked={groupIds} onChange={setGroupIds} />
+                            </Field>
+                        )}
                         <Field
                             id="key-details-key"
                             label={t("keys.publicKey")}

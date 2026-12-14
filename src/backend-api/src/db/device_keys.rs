@@ -130,7 +130,7 @@ const GROUP_ENTRY_SELECT: &str = "WITH g AS ( \
      kg.user_id AS added_by_id, g.created_at, k.expires_at, NULL AS accounts, kg.id AS via_group, kg.name AS group_name, \
      g.tunnel_group_id AS via_tunnel_group, g.tg_name AS tunnel_group_name, g.accounts AS account_names, a.is_active AS owner_active \
      FROM g JOIN telepy_key_group kg ON kg.id = g.key_group_id \
-     JOIN telepy_key_group_member m ON m.group_id = kg.id \
+     JOIN telepy_key_group_membership m ON m.group_id = kg.id \
      JOIN authorized_keys_userauthorizedkeys k ON k.id = m.user_key_id AND k.user_id = kg.user_id \
      JOIN auth_user a ON a.id = kg.user_id \
      WHERE (g.tg_user IS NULL OR g.tg_user = kg.user_id)";
@@ -213,8 +213,8 @@ pub async fn delete_entries_for_key(db: &Db, user_key_id: i64) -> sqlx::Result<(
 const GRANTED_TUNNELS: &str = "SELECT tunnel_id FROM telepy_key_group_grant WHERE tunnel_id IS NOT NULL \
      UNION SELECT m.tunnel_id FROM telepy_key_group_grant gr JOIN telepy_tunnel_group_member m ON m.group_id = gr.tunnel_group_id";
 
-/// 用到這把金鑰的隧道（在清單上、經群組授予、或已裝上）。
-/// Tunnels that use this key: listed, granted through its group, or installed.
+/// 用到這把金鑰的隧道（在清單上、經它所在的任一群組授予、或已裝上）。
+/// Tunnels that use this key: listed, granted through any of its groups, or installed.
 pub async fn tunnels_with_key(db: &Db, user_key_id: i64) -> sqlx::Result<Vec<i64>> {
     let mut v: Vec<i64> = sqlx::query_scalar(
         "SELECT tunnel_id FROM telepy_device_key WHERE user_key_id = ? UNION SELECT tunnel_id FROM telepy_device_key_installed WHERE user_key_id = ?",
@@ -223,7 +223,7 @@ pub async fn tunnels_with_key(db: &Db, user_key_id: i64) -> sqlx::Result<Vec<i64
     .bind(user_key_id)
     .fetch_all(&db.read)
     .await?;
-    if let Some(g) = super::groups::key_group_of_key(db, user_key_id).await? {
+    for g in super::groups::key_groups_of_key(db, user_key_id).await? {
         for t in super::groups::key_group_reach(db, g).await? {
             if !v.contains(&t) {
                 v.push(t);

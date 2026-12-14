@@ -51,38 +51,50 @@ export interface KeySection<K> {
 }
 
 /**
- * 金鑰頁依群組分段。`filtered` = 搜尋 / 分類 / 排序之後的金鑰（搜尋已經算進群組的名稱、說明、標籤：`keyGroupText`）。
- * 篩選中沒有符合金鑰的群組不出現——除非群組本身符合搜尋字（空的群組搜名稱也找得到）；沒篩選時空群組也留著（才看得到、
- * 才能放金鑰進去）。沒分組的金鑰在最後一段，沒有就不出現。一把金鑰最多在一個群組裡（後端保證）。
+ * 金鑰頁依群組分段。`filtered` = 搜尋 / 分類 / 排序之後的金鑰（搜尋已經算進所屬群組的名稱、說明、標籤：`keyGroupText`）。
+ * 一把金鑰可以在好幾組（多對多），就出現在每一組裡；不在任何一組的在最後一段，沒有就不出現。篩選中沒有符合金鑰的群組
+ * 不出現——除非群組本身符合搜尋字（空的群組搜名稱也找得到）；沒篩選時空群組也留著（才看得到、才能放金鑰進去）。
  * The keys page in sections by group. `filtered` = the keys after search / bucket / sort (the search already covers
- * the group's name, description and labels: `keyGroupText`). While filtering a group without matching keys is left
- * out — unless the group itself matches the text (an empty group is found by name); otherwise an empty group stays (so
- * it can be seen and filled). Ungrouped keys come last, and only when there are any. A key is in at most one group
- * (the backend makes sure).
+ * their groups' names, descriptions and labels: `keyGroupText`). A key may be in several groups (many-to-many) and
+ * then shows in each; keys in no group come last, only when there are any. While filtering a group without matching
+ * keys is left out — unless the group itself matches the text (an empty group is found by name); otherwise an empty
+ * group stays (so it can be seen and filled).
  */
 export function keySections<K extends { id: number }>(groups: KeyGroup[], filtered: K[], query: string, filtering: boolean): KeySection<K>[] {
-    const groupOfKey = new Map<number, number>();
-    for (const g of groups) for (const id of g.key_ids) groupOfKey.set(id, g.id);
+    const grouped = new Set<number>();
+    for (const g of groups) for (const id of g.key_ids) grouped.add(id);
     const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const out: KeySection<K>[] = [];
     for (const g of groups) {
-        const keys = filtered.filter((k) => groupOfKey.get(k.id) === g.id);
+        const members = new Set(g.key_ids);
+        const keys = filtered.filter((k) => members.has(k.id));
         if (filtering && keys.length === 0 && !(terms.length > 0 && groupMatches(g, terms))) continue;
         out.push({ key: `g${g.id}`, group: g, keys });
     }
-    const loose = filtered.filter((k) => !groupOfKey.has(k.id));
+    const loose = filtered.filter((k) => !grouped.has(k.id));
     if (loose.length > 0) out.push({ key: "none", group: null, keys: loose });
     return out;
 }
 
-/** 每把金鑰另外算進搜尋的文字：所在金鑰群組的名稱、說明、標籤。/ More text searched per key: its key group's name, description, labels. */
+/** 每把金鑰另外算進搜尋的文字：它所在每個金鑰群組的名稱、說明、標籤。/ More text searched per key: the name,
+ *  description and labels of every key group it is in. */
 export function keyGroupText(groups: KeyGroup[]): Map<number, string[]> {
     const out = new Map<number, string[]>();
     for (const g of groups) {
         const text = [g.name, g.description ?? "", ...(g.labels ?? [])];
-        for (const id of g.key_ids) out.set(id, text);
+        for (const id of g.key_ids) out.set(id, [...(out.get(id) ?? []), ...text]);
     }
     return out;
+}
+
+/** 一把金鑰在哪些群組（舊後端只有 `group_id`）。/ The groups a key is in (an older backend sends only `group_id`). */
+export function groupIdsOf(k: { group_ids?: number[]; group_id?: number | null }): number[] {
+    return k.group_ids ?? (k.group_id != null ? [k.group_id] : []);
+}
+
+/** 兩組 id 一樣嗎（不看順序）。/ Whether two id lists hold the same ids (order ignored). */
+export function sameIds(a: readonly number[], b: readonly number[]): boolean {
+    return a.length === b.length && a.every((x) => b.includes(x));
 }
 
 /** 去頭尾空白、連續空白變一個（與後端一樣）。/ Trim and collapse whitespace, like the backend. */
@@ -190,20 +202,32 @@ export function placedAccounts(allowed: string[], chosen: string[] | null): stri
 }
 
 /**
- * 一把放進這個金鑰群組的新金鑰，會被群組帶到我能用的哪些裝置、哪些帳號（新增金鑰視窗用；`all` = 我在那台能用的每個帳號）。
- * 我在那台一個帳號都不能用、或群組給的帳號我都不能用的裝置不列。
- * Where a new key put in this key group is brought by the group: which of my devices and accounts (for the add
- * dialog; `all` = every account I may use there). Devices where I may use none of the accounts are left out.
+ * 一把放進這些金鑰群組的新金鑰，會被它們帶到我能用的哪些裝置、哪些帳號（新增金鑰視窗用）：每組的觸及取聯集，帳號也取聯集；
+ * `all` = 我在那台能用的每個帳號，`via` = 帶它去的群組。我在那台一個帳號都不能用、或群組給的帳號我都不能用的裝置不列。
+ * Where a new key put in these key groups is brought: which of my devices and accounts (for the add dialog) — the union
+ * of every group's reach, accounts too; `all` = every account I may use there, `via` = the groups that bring it.
+ * Devices where I may use none of the accounts are left out.
  */
-export function groupBringsTo<D extends { tunnel_id: number; accounts: string[] }>(group: KeyGroup, tunnelGroups: TunnelGroup[], devices: D[]): { device: D; accounts: string[]; all: boolean }[] {
-    const out: { device: D; accounts: string[]; all: boolean }[] = [];
-    for (const r of keyGroupReach(group, tunnelGroups)) {
-        const device = devices.find((d) => d.tunnel_id === r.tunnelId);
-        if (!device) continue;
-        const accounts = placedAccounts(device.accounts, r.accounts);
-        if (accounts.length === 0) continue;
-        out.push({ device, accounts, all: accounts.length === device.accounts.length });
+export function groupBringsTo<D extends { tunnel_id: number; accounts: string[] }>(
+    groups: KeyGroup[],
+    tunnelGroups: TunnelGroup[],
+    devices: D[]
+): { device: D; accounts: string[]; all: boolean; via: KeyGroup[] }[] {
+    const out: { device: D; accounts: string[]; all: boolean; via: KeyGroup[] }[] = [];
+    for (const group of groups) {
+        for (const r of keyGroupReach(group, tunnelGroups)) {
+            const device = devices.find((d) => d.tunnel_id === r.tunnelId);
+            if (!device) continue;
+            const accounts = placedAccounts(device.accounts, r.accounts);
+            if (accounts.length === 0) continue;
+            const seen = out.find((x) => x.device.tunnel_id === device.tunnel_id);
+            if (seen) {
+                seen.accounts = device.accounts.filter((a) => seen.accounts.includes(a) || accounts.includes(a));
+                if (!seen.via.includes(group)) seen.via.push(group);
+            } else out.push({ device, accounts, all: false, via: [group] });
+        }
     }
+    for (const x of out) x.all = x.accounts.length === x.device.accounts.length;
     return out;
 }
 

@@ -22,7 +22,9 @@ export interface UserKey {
     /** 到期時間；null = 不到期。到期後 Telepy 拒絕它、並從裝置移除。/ Expiry; null = never. Expired keys are refused and removed. */
     expires_at: string | null;
     expired: boolean;
-    /** 它在哪個金鑰群組；null = 未分組。/ Its key group; null = none. */
+    /** 它在哪些金鑰群組（一把可以在好幾組；空 = 未分組）。/ The key groups it is in (several allowed; empty = none). */
+    group_ids?: number[];
+    /** 舊欄位：`group_ids` 的第一個。/ Older field: the first of `group_ids`. */
     group_id?: number | null;
     /**
      * 這把也是你哪些隧道的裝置金鑰（那台電腦既是裝置、也拿這把連別的裝置）；舊後端沒有。
@@ -126,7 +128,9 @@ export interface DeviceKeys {
         in_list: boolean;
         expired?: boolean;
         accounts: number[] | null;
-        /** 它的金鑰群組。/ Its key group. */
+        /** 它在哪些金鑰群組。/ The key groups it is in. */
+        group_ids?: number[];
+        /** 舊欄位：第一個群組。/ Older field: the first group. */
         group_id?: number | null;
         /** 經由金鑰群組來到這台。/ Group grants that bring it to this device. */
         via_groups?: KeyGroupSource[];

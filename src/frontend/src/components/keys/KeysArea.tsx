@@ -201,7 +201,7 @@ function KeysAreaDialogs({ area }: { area: KeysArea }) {
                 initial={request}
                 onSubmit={async (k) => {
                     const ok = await page.addKey({ ...k, fromCli: request?.fromCli });
-                    if (ok && k.groupId) void keyGroups.load();
+                    if (ok && k.groupIds && k.groupIds.length > 0) void keyGroups.load();
                     return ok;
                 }}
             />
@@ -228,7 +228,7 @@ function KeysAreaDialogs({ area }: { area: KeysArea }) {
                             keyGroups={keyGroups.groups}
                             onSave={async (k, patch) => {
                                 const errors = await page.updateKey(k, patch);
-                                if (errors === null && patch.group_id !== undefined) void keyGroups.load();
+                                if (errors === null && patch.group_ids !== undefined) void keyGroups.load();
                                 return errors;
                             }}
                             onManageDevice={(d) => area.openDevice(d.tunnel_id)}

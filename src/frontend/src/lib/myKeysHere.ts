@@ -1,10 +1,11 @@
 /**
- * 裝置金鑰面板「你的金鑰」分頁的純邏輯：金鑰依金鑰群組分段（群組列在上、組員在下，沒分組的最後），
+ * 裝置金鑰面板「你的金鑰」分頁的純邏輯：金鑰依金鑰群組分段（群組列在上、組員在下，一把在好幾組就每組都列，沒分組的最後），
  * 每把金鑰怎麼到這台（直接 / 經由群組 / 兩者 / 沒有），以及一行摘要的數字。
  * Pure helpers for the device panel's "Your keys" tab: keys sectioned by key group (the group row with its
  * members under it, ungrouped keys last), how each key reaches this device, and the summary counts.
  */
 import { fieldsMatch, queryTerms } from "./keyRows.ts";
+import { groupIdsOf } from "./groups.ts";
 
 export interface HereKey {
     id: number;
@@ -12,6 +13,7 @@ export interface HereKey {
     fingerprint: string | null;
     key_type: string | null;
     in_list: boolean;
+    group_ids?: number[];
     group_id?: number | null;
     via_groups?: { id: number }[];
 }
@@ -58,7 +60,8 @@ export function keySections<K extends HereKey, G extends HereGroup>(keys: K[], g
     const matches = (k: K) => fieldsMatch([k.name, k.fingerprint, k.key_type], terms);
     const out: Section<K, G>[] = [];
     for (const g of groups) {
-        const members = keys.filter((k) => k.group_id === g.id);
+        // 一把金鑰可以在好幾組：每一組都列它。/ A key may be in several groups: each lists it.
+        const members = keys.filter((k) => groupIdsOf(k).includes(g.id));
         if (!terms.length || fieldsMatch([g.name], terms)) {
             out.push({ group: g, keys: members, total: members.length });
             continue;
@@ -66,7 +69,7 @@ export function keySections<K extends HereKey, G extends HereGroup>(keys: K[], g
         const hits = members.filter(matches);
         if (hits.length) out.push({ group: g, keys: hits, total: members.length });
     }
-    const loose = keys.filter((k) => k.group_id == null || !known.has(k.group_id));
+    const loose = keys.filter((k) => !groupIdsOf(k).some((id) => known.has(id)));
     const looseShown = terms.length ? loose.filter(matches) : loose;
     if (looseShown.length) out.push({ group: null, keys: looseShown, total: loose.length });
     return out;

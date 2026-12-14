@@ -25,7 +25,6 @@ import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Field } from "@/components/ui/field";
-import { SelectBox } from "@/components/ui/select-box";
 import { Textarea } from "@/components/ui/textarea";
 import { Callout } from "@/components/ui/callout";
 import { HeightHold, PageHold } from "@/components/ui/page-hold";
@@ -44,6 +43,7 @@ import { OnlineDot } from "./DeviceMatrix";
 import { DeviceFilterBar, DeviceFilterFooter, useDeviceFilter } from "./DeviceFilter";
 import { KeyExpiryField } from "./KeyExpiryField";
 import { CommandChip } from "./CommandChip";
+import { KeyGroupsPick } from "./KeyGroupsPick";
 
 const PROBLEM: Record<KeyProblem, TranslationKey> = {
     invalid: "keys.problem.invalid",
@@ -84,7 +84,7 @@ function AddKeyForm({ onClose, devices, keyGroups = [], tunnelGroups = [], initi
     const [nameInput, setNameInput] = useState<string | null>(initial?.name || null);
     const [description, setDescription] = useState("");
     const [deviceIds, setDeviceIds] = useState<number[]>([]);
-    const [groupId, setGroupId] = useState<number | null>(null);
+    const [groupIds, setGroupIds] = useState<number[]>([]);
     const [moreOpen, setMoreOpen] = useState(false);
     // null = 還沒選：用站台的預設（沒有上限 = 不到期，有上限 = 用滿）。/ null = not chosen: the site's default (never without a limit, else the whole lifetime).
     const [picked, setPicked] = useState<KeyExpiryChoice | null>(null);
@@ -121,10 +121,16 @@ function AddKeyForm({ onClose, devices, keyGroups = [], tunnelGroups = [], initi
     const matching = filter.filtered.map((d) => d.tunnel_id);
     const allPicked = matching.length > 0 && matching.every((id) => deviceIds.includes(id));
 
-    // 選的群組已經授予出去：它會把這把金鑰帶到哪些裝置、哪些帳號（第二步說清楚，按鈕照實說）。
-    // The chosen group is already given somewhere: where it brings this key, and to which accounts (step 2 says so, the button tells the truth).
-    const group = keyGroups.find((g) => g.id === groupId) ?? null;
-    const brings = useMemo(() => (group ? groupBringsTo(group, tunnelGroups, devices) : []), [group, tunnelGroups, devices]);
+    // 選的群組已經授予出去：它們會把這把金鑰帶到哪些裝置、哪些帳號（聯集；第二步說清楚，按鈕照實說）。
+    // The chosen groups are already given somewhere: where they bring this key, and to which accounts (the union; step 2
+    // says so, the button tells the truth).
+    const chosenGroups = useMemo(() => keyGroups.filter((g) => groupIds.includes(g.id)), [keyGroups, groupIds]);
+    const brings = useMemo(() => groupBringsTo(chosenGroups, tunnelGroups, devices), [chosenGroups, tunnelGroups, devices]);
+    // 標題只寫真的帶到裝置的群組。/ The title names only the groups that really bring it somewhere.
+    const groupNames = [...new Set(brings.flatMap((b) => b.via.map((g) => g.name)))].join(", ");
+    // 選的群組有授予、但範圍還算不出來（通道群組還沒讀到）：不說「先不放到裝置」。
+    // The chosen groups are given somewhere but the reach is not known yet (tunnel groups not read): never "without devices".
+    const groupsGiven = chosenGroups.some((g) => g.grants.length > 0);
     const broughtTo = new Map(brings.map((b) => [b.device.tunnel_id, b]));
 
     // `telepy keys add` 開的：只有金鑰這一步（文件說的「網頁上按一下」）——要放到哪台裝置，telepy 自己接著做。
@@ -153,7 +159,7 @@ function AddKeyForm({ onClose, devices, keyGroups = [], tunnelGroups = [], initi
     const submit = async () => {
         if (!keyReady || submitting || expiresAt === undefined) return;
         setSubmitting(true);
-        const ok = await onSubmit({ key, name, description, deviceIds, groupId, expiresAt });
+        const ok = await onSubmit({ key, name, description, deviceIds, groupIds, expiresAt });
         setSubmitting(false);
         if (ok) onClose();
         // 沒成功：錯誤已經用通知說了；回到金鑰那一步，要改的欄位都在那裡。/ Refused: a toast said why; back to the key step, where the fields are.
@@ -175,10 +181,10 @@ function AddKeyForm({ onClose, devices, keyGroups = [], tunnelGroups = [], initi
     ) : deviceIds.length > 0 ? (
         // 勾的加上群組帶去的：這把實際會到幾台。/ Ticked plus the group's: how many devices the key really lands on.
         t("keys.addAndInstall", { count: new Set([...deviceIds, ...broughtTo.keys()]).size })
-    ) : group && brings.length > 0 ? (
+    ) : brings.length > 0 ? (
         // 不勾也會裝上：群組會帶過去，所以不說「先不放到裝置」。/ Installed anyway through the group, so not "without devices".
         t("keys.add.submitViaGroup", { count: brings.length })
-    ) : twoSteps ? (
+    ) : twoSteps && !groupsGiven ? (
         t("keys.add.submitNoDevices")
     ) : (
         t("keys.addModalTitle")
@@ -238,19 +244,14 @@ function AddKeyForm({ onClose, devices, keyGroups = [], tunnelGroups = [], initi
                 hint={choice === "never" ? undefined : t("keys.expiry.hint")}
             />
             {/* 很少用到的欄位收起來；填過就留著開。/ Rarely used fields stay folded; once filled they stay open. */}
-            {moreOpen || description !== "" || groupId !== null ? (
-                <div className="grid gap-4 sm:grid-cols-2">
+            {moreOpen || description !== "" || groupIds.length > 0 ? (
+                <div className="space-y-4">
                     <Field id="add-key-description" label={t("common.description")} addon={t("common.optional")}>
                         <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder={t("keys.descriptionPlaceholder")} />
                     </Field>
                     {keyGroups.length > 0 && (
                         <Field id="add-key-group" label={t("groups.key.field")} addon={t("common.optional")} hint={t("groups.key.fieldHint")}>
-                            <SelectBox value={groupId ?? ""} onValueChange={(v) => setGroupId(v ? Number(v) : null)}>
-                                <option value="">{t("groups.key.fieldNone")}</option>
-                                {keyGroups.map((g) => (
-                                    <option key={g.id} value={g.id}>{g.name}</option>
-                                ))}
-                            </SelectBox>
+                            <KeyGroupsPick groups={keyGroups} picked={groupIds} onChange={setGroupIds} />
                         </Field>
                     )}
                 </div>
@@ -266,8 +267,8 @@ function AddKeyForm({ onClose, devices, keyGroups = [], tunnelGroups = [], initi
         <fieldset className="min-w-0 space-y-3">
             <legend className="sr-only">{t("keys.add.stepDevices")}</legend>
             <p className="text-sm leading-relaxed text-muted-foreground">{t("keys.add.devicesIntro")}</p>
-            {group && brings.length > 0 && (
-                <Callout icon={<Layers />} title={t("keys.add.groupBrings", { name: group.name, count: brings.length })}>
+            {brings.length > 0 && (
+                <Callout icon={<Layers />} title={t("keys.add.groupBrings", { name: groupNames, count: brings.length })}>
                     <span className="block">
                         {brings.map((b, i) => (
                             <React.Fragment key={b.device.tunnel_id}>
@@ -307,10 +308,10 @@ function AddKeyForm({ onClose, devices, keyGroups = [], tunnelGroups = [], initi
                                 <span className="flex flex-wrap items-center gap-x-1.5 text-sm text-foreground">
                                     <HardDrive size={13} className="shrink-0 text-muted-foreground" aria-hidden />
                                     <span className="min-w-0 [overflow-wrap:anywhere]">{d.host_friendly_name}</span>
-                                    {group && broughtTo.has(d.tunnel_id) && (
+                                    {broughtTo.has(d.tunnel_id) && (
                                         <span className="inline-flex items-center gap-1 text-[0.75rem] text-muted-foreground">
                                             <Layers size={11} className="shrink-0" aria-hidden />
-                                            {t("keys.add.viaGroup", { name: group.name })}
+                                            {t("keys.add.viaGroup", { name: (broughtTo.get(d.tunnel_id)?.via ?? []).map((g) => g.name).join(", ") })}
                                         </span>
                                     )}
                                 </span>

@@ -1138,7 +1138,10 @@ pub struct UserKey {
     /// 到期時間；null = 不到期。到期後 gateway 拒絕它、裝置清單把它移除。/ Expiry; null = never. Expired keys are refused and removed from devices.
     pub expires_at: Option<String>,
     pub expired: bool,
-    /// 它在哪個金鑰群組（`/api/reverse/user/key-groups`）；null = 未分組。/ Its key group; null = none.
+    /// 它在哪些金鑰群組（`/api/reverse/user/key-groups`；由小到大；空 = 未分組）。一把金鑰可以在好幾組。
+    /// The key groups it is in (ascending; empty = none). A key may be in several.
+    pub group_ids: Vec<i64>,
+    /// 舊欄位：`group_ids` 的第一個（沒有 = null）。/ Older field: the first of `group_ids` (null without).
     pub group_id: Option<i64>,
     /// 這把也是你哪些隧道的裝置金鑰（那台電腦既是裝置、也拿這把連別的裝置）；通常是空的。
     /// Your tunnels whose device key this also is (that computer is a device and reaches others with it); usually empty.
@@ -1163,7 +1166,9 @@ pub struct UserKeyWrite {
     /// RFC 3339 or `YYYY-MM-DD` (end of that day, UTC); null = never. Omitted = the site's `user_key_max_days` (0 = never).
     #[schema(example = "2026-12-31")]
     pub expires_at: Option<String>,
-    /// 放進這個金鑰群組（它授予的裝置都會裝上）。/ Put it in this key group (every device the group is granted to gets it).
+    /// 放進這些金鑰群組（它們授予的裝置都會裝上）。/ Put it in these key groups (every device they are granted to gets it).
+    pub group_ids: Option<Vec<i64>>,
+    /// 舊欄位：放進一個金鑰群組（給了 `group_ids` 就不看）。/ Older field: put it in one key group (ignored when `group_ids` is given).
     pub group_id: Option<i64>,
 }
 
@@ -1172,7 +1177,11 @@ pub struct UserKeyPatch {
     pub description: Option<String>,
     /// 續期或改到期時間（null = 不到期，站台有上限時不允許）。/ Renew or change the expiry (null = never, refused under a site limit).
     pub expires_at: Option<String>,
-    /// 換金鑰群組（null = 拿出群組）；沒給 = 不動。/ Move it to a key group (null = none); absent = unchanged.
+    /// 它要在哪些金鑰群組（整組取代；[] = 都不在）；沒給 = 不動。/ The key groups it should be in (replaces the set; [] =
+    /// none); absent = unchanged.
+    pub group_ids: Option<Vec<i64>>,
+    /// 舊欄位：一個群組（null = 都不在）；金鑰在好幾組時拒絕（請用 `group_ids`）。/ Older field: one group (null = none);
+    /// refused while the key is in several groups (use `group_ids`).
     pub group_id: Option<i64>,
 }
 
@@ -3495,7 +3504,9 @@ pub struct MyKeyChoice {
     pub in_list: bool,
     /// When on the list: login account ids it is limited to (null = all)
     pub accounts: Option<Vec<i64>>,
-    /// Its key group (null = none)
+    /// Its key groups (ascending; empty = none)
+    pub group_ids: Vec<i64>,
+    /// Older field: the first of `group_ids` (null = none)
     pub group_id: Option<i64>,
     /// Key group grants that put it on this device
     pub via_groups: Vec<KeyGroupSource>,
@@ -5068,12 +5079,13 @@ pub struct KeyGroupWrite {
     pub name: String,
     pub description: Option<String>,
     pub labels: Option<Vec<String>>,
-    /// Your keys to move into it (out of any other group)
+    /// Your keys to put in it (they stay in their other groups too)
     pub key_ids: Option<Vec<i64>>,
 }
 
 #[derive(ToSchema)]
 pub struct KeyGroupMembers {
+    /// 這組的金鑰（整組取代；不影響它們在別的群組）。/ The group's keys (replaces the set; their other groups are untouched).
     pub key_ids: Vec<i64>,
 }
 

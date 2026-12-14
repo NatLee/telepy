@@ -5,6 +5,7 @@ import {
     accountChoices,
     deviceProgress,
     groupBringsTo,
+    groupIdsOf,
     groupMatches,
     groupNameProblem,
     groupOf,
@@ -12,6 +13,7 @@ import {
     keyGroupReach,
     keyGroupText,
     keySections,
+    sameIds,
     moveId,
     normalizeGroupDescription,
     normalizeGroupName,
@@ -153,10 +155,39 @@ test("where a key group brings a new key", () => {
         { tunnel_id: 3, accounts: ["pi"] },
     ];
     assert.deepEqual(
-        groupBringsTo(kg, tgs, devices).map((r) => [r.device.tunnel_id, r.accounts, r.all]),
+        groupBringsTo([kg], tgs, devices).map((r) => [r.device.tunnel_id, r.accounts, r.all]),
         [
             [1, ["deploy"], false],
             [3, ["pi"], true],
         ]
     );
+    // 好幾組（多對多）：觸及與帳號都取聯集，並記下是哪幾組帶去的。/ Several groups: reach and accounts are unions, with the groups that bring it.
+    const root: KeyGroup = { ...kg, id: 6, name: "Root", grants: [grant(4, { tunnel: { id: 1, name: "one" }, accounts: ["root"] })] };
+    assert.deepEqual(
+        groupBringsTo([kg, root], tgs, devices).map((r) => [r.device.tunnel_id, r.accounts, r.all, r.via.map((g) => g.name)]),
+        [
+            [1, ["root", "deploy"], true, ["Ops", "Root"]],
+            [3, ["pi"], true, ["Ops"]],
+        ]
+    );
+});
+
+test("a key in several groups shows in each section, and its text includes every group's", () => {
+    const kg = (id: number, name: string, keyIds: number[]): KeyGroup => ({ id, name, description: "", labels: [], key_ids: keyIds, created_at: "", grants: [] });
+    const groups = [kg(1, "Ops", [1, 2]), kg(2, "Oncall", [2, 3])];
+    const all = [1, 2, 3, 4].map((id) => ({ id }));
+    assert.deepEqual(
+        keySections(groups, all, "", false).map((x) => [x.key, x.keys.map((k) => k.id)]),
+        [
+            ["g1", [1, 2]],
+            ["g2", [2, 3]],
+            ["none", [4]],
+        ]
+    );
+    assert.deepEqual(keyGroupText(groups).get(2), ["Ops", "", "Oncall", ""]);
+    assert.deepEqual(groupIdsOf({ group_ids: [1, 2] }), [1, 2]);
+    assert.deepEqual(groupIdsOf({ group_id: 3 }), [3], "an older backend sends one group_id");
+    assert.deepEqual(groupIdsOf({}), []);
+    assert.equal(sameIds([1, 2], [2, 1]), true);
+    assert.equal(sameIds([1, 2], [1]), false);
 });
