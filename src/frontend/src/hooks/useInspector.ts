@@ -52,7 +52,7 @@ function readMark(): OriginMark | null {
 
 /** 一台裝置的金鑰在金鑰區的網址。/ The keys-area URL of one device's keys. */
 export function deviceKeysHref(tunnelId: number): string {
-    return `/tunnels/keys/devices?device=${tunnelId}`;
+    return `/tunnels/keys?view=matrix&device=${tunnelId}`;
 }
 
 /**

@@ -1,11 +1,9 @@
 /**
- * 金鑰頁「我的金鑰」金鑰很多時：搜尋、分類（附數量）、排序，以及分頁（每頁筆數記在 localStorage
- * `telepy.keysPageSize`）。搜尋 / 分類 / 排序永遠對全部金鑰做，結果再分頁；條件一變就回第 1 頁。
- * 金鑰少時控制項不出現、順序不變。下方的裝置矩陣用同一份篩選結果當欄位。外觀對齊 DeviceFilter。
- * "My keys" with many keys: search, buckets with counts, sort, and pages (page size kept in localStorage
- * `telepy.keysPageSize`). Search / buckets / sort always run over every key and the result is paged; any change
- * goes back to page 1. With few keys nothing appears and the order is unchanged. The device matrix below uses the
- * same result for its columns. Looks like DeviceFilter.
+ * 金鑰頁的清單金鑰很多時：搜尋、分類（附數量）與排序，永遠對全部金鑰做；結果再依金鑰群組分段、每段各自分頁
+ * （`GroupedKeys`）。金鑰少時控制項不出現、順序不變。外觀對齊 DeviceFilter。
+ * The keys list with many keys: search, buckets with counts and sort, always over every key; the result is then
+ * sectioned by key group and each section paged on its own (`GroupedKeys`). With few keys nothing appears and the
+ * order is unchanged. Looks like DeviceFilter.
  */
 import { NoMatch } from "@/components/ui/tapi-note";
 import React, { useCallback, useDeferredValue, useMemo, useState } from "react";
@@ -18,9 +16,6 @@ import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
 import type { UserKey } from "@/types/keys";
 import { filterKeys, KEY_LIST_FILTER_FROM, type KeyListBucket, type KeyListSort } from "@/lib/userKeyList";
-import { CARD_PAGE_SIZES, PAGE_SIZES, pageSlice } from "@/lib/pagination";
-import { usePagination } from "@/hooks/usePagination";
-import { Pagination } from "@/components/ui/pagination";
 
 const BUCKETS: { value: KeyListBucket; label: TranslationKey }[] = [
     { value: "all", label: "keys.list.bucket.all" },
@@ -39,7 +34,8 @@ const SORTS: { value: KeyListSort; label: TranslationKey }[] = [
  * `cards` = 卡片檢視：每頁 12 / 24 / 48 / 96 張（1–3 欄剛好排滿），每頁張數另記在 `telepy.keyCardsPageSize`。
  * `cards` = the card view: 12 / 24 / 48 / 96 per page (fills 1–3 columns), kept in `telepy.keyCardsPageSize`.
  */
-export function useKeyListFilter(keys: UserKey[], devicesOf: (id: number) => number, cards = false) {
+/** `extraOf(id)` = 也算進搜尋的文字（所在群組的名稱、說明、標籤）。/ `extraOf(id)` = more text searched (the key group's name, description, labels). */
+export function useKeyListFilter(keys: UserKey[], devicesOf: (id: number) => number, extraOf?: (id: number) => readonly string[]) {
     const { locale } = useI18n();
     const [query, setQuery] = useState("");
     const deferred = useDeferredValue(query);
@@ -50,19 +46,13 @@ export function useKeyListFilter(keys: UserKey[], devicesOf: (id: number) => num
     const result = useMemo(() => {
         // 金鑰少：不篩選、不排序（維持原本的順序）。/ Few keys: no filtering, original order.
         if (!showControls) return { keys, counts: { all: keys.length, placed: 0, unplaced: 0, unused: 0 }, bucket: "all" as KeyListBucket };
-        const r = filterKeys(keys, deferred, bucket, sort, devicesOf, locale);
+        const r = filterKeys(keys, deferred, bucket, sort, devicesOf, locale, extraOf);
         // 選的分類變空了就退回全部。/ Fall back to "all" when the chosen bucket empties.
-        if (bucket !== "all" && r.counts[bucket] === 0) return { ...filterKeys(keys, deferred, "all", sort, devicesOf, locale), bucket: "all" as KeyListBucket };
+        if (bucket !== "all" && r.counts[bucket] === 0) return { ...filterKeys(keys, deferred, "all", sort, devicesOf, locale, extraOf), bucket: "all" as KeyListBucket };
         return { ...r, bucket };
-    }, [keys, deferred, bucket, sort, devicesOf, locale, showControls]);
+    }, [keys, deferred, bucket, sort, devicesOf, locale, showControls, extraOf]);
 
     const filtering = showControls && (deferred.trim() !== "" || result.bucket !== "all");
-    const pager = usePagination(result.keys.length, {
-        storageKey: cards ? "telepy.keyCardsPageSize" : "telepy.keysPageSize",
-        resetKey: `${deferred}|${result.bucket}|${sort}|${cards}`,
-        sizes: cards ? CARD_PAGE_SIZES : PAGE_SIZES,
-    });
-    const visible = pageSlice(result.keys, pager.page, pager.size);
     const reset = useCallback(() => {
         setQuery("");
         setBucket("all");
@@ -76,11 +66,10 @@ export function useKeyListFilter(keys: UserKey[], devicesOf: (id: number) => num
         sort,
         setSort,
         counts: result.counts,
-        /** 符合條件、排好序的全部金鑰（矩陣用）。/ Every matching key, sorted (used by the matrix). */
+        /** 符合條件、排好序的全部金鑰（還沒分段、分頁）。/ Every matching key, sorted (not yet sectioned or paged). */
         keys: result.keys,
-        /** 這一頁要畫出來的列。/ The rows on this page. */
-        visible,
-        pager,
+        /** 實際生效的搜尋字（延後一拍）。/ The search text in effect (deferred). */
+        appliedQuery: showControls ? deferred : "",
         filtering,
         reset,
         showControls,
@@ -152,18 +141,15 @@ export function KeyListFilterBar({ filter, trailing }: { filter: KeyListFilterSt
     );
 }
 
-/** 分頁列與「沒有符合的金鑰」。/ The pager and the no-match line. */
-export function KeyListFilterFooter({ filter, anchor }: { filter: KeyListFilterState; anchor?: React.RefObject<HTMLElement | null> }) {
+/** 搜尋 / 分類之後一個都沒有：說一句並給「清除」。/ Nothing left after search / bucket: say so, with "Clear". */
+export function KeyListNoMatch({ filter }: { filter: KeyListFilterState }) {
     const { t } = useI18n();
-    if (filter.keys.length === 0 && filter.total > 0) {
-        return (
-            <p className="flex flex-wrap items-center justify-center gap-x-2 rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
-                <NoMatch as="span">{t("keys.rows.noMatch")}</NoMatch>
-                <Button variant="ghost" size="xs" className="text-primary hover:text-primary" onClick={filter.reset}>
-                    {t("keys.rows.clearFilter")}
-                </Button>
-            </p>
-        );
-    }
-    return <Pagination pager={filter.pager} anchor={anchor} className="mt-3" />;
+    return (
+        <p className="flex flex-wrap items-center justify-center gap-x-2 rounded-xl border border-dashed border-border px-4 py-6 text-center text-sm text-muted-foreground">
+            <NoMatch as="span">{t("keys.rows.noMatch")}</NoMatch>
+            <Button variant="ghost" size="xs" className="text-primary hover:text-primary" onClick={filter.reset}>
+                {t("keys.rows.clearFilter")}
+            </Button>
+        </p>
+    );
 }

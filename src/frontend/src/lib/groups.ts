@@ -42,6 +42,49 @@ export function groupMatches(g: { name: string; description?: string; labels?: s
     return terms.every((term) => hay.some((h) => h.includes(term)));
 }
 
+/** 金鑰頁的一段：一個金鑰群組（`null` = 沒分組的）和要列出的金鑰。/ One section of the keys page: a key group
+ *  (`null` = ungrouped) and the keys it lists. */
+export interface KeySection<K> {
+    key: string;
+    group: KeyGroup | null;
+    keys: K[];
+}
+
+/**
+ * 金鑰頁依群組分段。`filtered` = 搜尋 / 分類 / 排序之後的金鑰（搜尋已經算進群組的名稱、說明、標籤：`keyGroupText`）。
+ * 篩選中沒有符合金鑰的群組不出現——除非群組本身符合搜尋字（空的群組搜名稱也找得到）；沒篩選時空群組也留著（才看得到、
+ * 才能放金鑰進去）。沒分組的金鑰在最後一段，沒有就不出現。一把金鑰最多在一個群組裡（後端保證）。
+ * The keys page in sections by group. `filtered` = the keys after search / bucket / sort (the search already covers
+ * the group's name, description and labels: `keyGroupText`). While filtering a group without matching keys is left
+ * out — unless the group itself matches the text (an empty group is found by name); otherwise an empty group stays (so
+ * it can be seen and filled). Ungrouped keys come last, and only when there are any. A key is in at most one group
+ * (the backend makes sure).
+ */
+export function keySections<K extends { id: number }>(groups: KeyGroup[], filtered: K[], query: string, filtering: boolean): KeySection<K>[] {
+    const groupOfKey = new Map<number, number>();
+    for (const g of groups) for (const id of g.key_ids) groupOfKey.set(id, g.id);
+    const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const out: KeySection<K>[] = [];
+    for (const g of groups) {
+        const keys = filtered.filter((k) => groupOfKey.get(k.id) === g.id);
+        if (filtering && keys.length === 0 && !(terms.length > 0 && groupMatches(g, terms))) continue;
+        out.push({ key: `g${g.id}`, group: g, keys });
+    }
+    const loose = filtered.filter((k) => !groupOfKey.has(k.id));
+    if (loose.length > 0) out.push({ key: "none", group: null, keys: loose });
+    return out;
+}
+
+/** 每把金鑰另外算進搜尋的文字：所在金鑰群組的名稱、說明、標籤。/ More text searched per key: its key group's name, description, labels. */
+export function keyGroupText(groups: KeyGroup[]): Map<number, string[]> {
+    const out = new Map<number, string[]>();
+    for (const g of groups) {
+        const text = [g.name, g.description ?? "", ...(g.labels ?? [])];
+        for (const id of g.key_ids) out.set(id, text);
+    }
+    return out;
+}
+
 /** 去頭尾空白、連續空白變一個（與後端一樣）。/ Trim and collapse whitespace, like the backend. */
 export function normalizeGroupName(raw: string): string {
     return raw.split(/\s+/).filter(Boolean).join(" ");

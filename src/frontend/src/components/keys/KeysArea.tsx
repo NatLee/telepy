@@ -10,7 +10,7 @@
  * device switches to that device with "← this key" above it, and the browser's Back returns too. The add dialog and
  * the delete confirmation exist once.
  */
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { AddKeyModal } from "@/components/keys/AddKeyModal";
 import { DeviceKeysModal } from "@/components/keys/DeviceKeysModal";
@@ -38,11 +38,6 @@ function useKeysAreaState() {
     // Key groups (writes move keys, so the device matrix is refetched) and tunnel groups (grant targets, matrix sections).
     const keyGroups = useKeyGroups(page.fetchDevices);
     const tunnelGroups = useTunnelGroups();
-    const groupNameOf = useMemo(() => {
-        const m = new Map<number, string>();
-        for (const g of keyGroups.groups) for (const k of g.key_ids) m.set(k, g.name);
-        return m;
-    }, [keyGroups.groups]);
     const [addOpen, setAddOpen] = useState(false);
     // 檢視視窗：開哪一把金鑰（先到哪一頁，清單上的「放到裝置」直接開「裝置」）或哪一台裝置。
     // The inspector: which key (and its tab — the list's "Put on devices" opens Devices) or which device is open.
@@ -53,7 +48,7 @@ function useKeysAreaState() {
     const [deleting, setDeleting] = useState<UserKey | null>(null);
     // 站台對金鑰效期的規則（新增 / 續期的表單用）。/ The site's rule for key lifetimes (for the add / renew forms).
     const keyLimits = useKeyLimits();
-    return { page, keyGroups, tunnelGroups, groupNameOf, addOpen, setAddOpen, inspector, openDetails, openDevice, deleting, setDeleting, keyLimits };
+    return { page, keyGroups, tunnelGroups, addOpen, setAddOpen, inspector, openDetails, openDevice, deleting, setDeleting, keyLimits };
 }
 
 type KeysArea = ReturnType<typeof useKeysAreaState>;

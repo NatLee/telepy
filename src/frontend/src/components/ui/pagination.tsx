@@ -18,6 +18,7 @@ export function Pagination({
     anchor,
     className,
     compact = false,
+    label,
 }: {
     pager: PaginationState;
     /** 換頁後若它已捲出畫面就捲回來（清單或段落的頂端）。/ Scrolled back into view after a page change when off screen. */
@@ -25,6 +26,8 @@ export function Pagination({
     className?: string;
     /** 只有「‹ 1–10 / 40 ›」（樹裡、卡片裡的小分頁）。/ Just "‹ 1–10 of 40 ›" (small pagers inside trees and cards). */
     compact?: boolean;
+    /** 一頁裡有好幾個分頁列時，各自的名稱（螢幕報讀才分得出來）。/ Each pager's own name when a page has several (so screen readers can tell them apart). */
+    label?: string;
 }) {
     const { t } = useI18n();
     if (pager.total <= (compact ? pager.size : pager.sizes[0])) return null;
@@ -37,7 +40,7 @@ export function Pagination({
     };
     if (compact) {
         return (
-            <nav aria-label={t("ui.page.aria")} className={cn("flex items-center gap-1 text-xs text-muted-foreground", className)}>
+            <nav aria-label={label ?? t("ui.page.aria")} className={cn("flex items-center gap-1 text-xs text-muted-foreground", className)}>
                 <Button type="button" variant="ghost" size="icon-xs" disabled={pager.page <= 1} onClick={() => go(pager.page - 1)} aria-label={t("ui.page.prev")} title={t("ui.page.prev")}>
                     <ChevronLeft />
                 </Button>
@@ -49,7 +52,7 @@ export function Pagination({
         );
     }
     return (
-        <nav aria-label={t("ui.page.aria")} className={cn("flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-muted-foreground", className)}>
+        <nav aria-label={label ?? t("ui.page.aria")} className={cn("flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-muted-foreground", className)}>
             <span className="tabular-nums">{t("ui.page.range", { from: pager.from, to: pager.to, total: pager.total })}</span>
             <div className="flex flex-wrap items-center gap-2">
                 <SelectBox value={pager.size} onValueChange={(v) => pager.setSize(Number(v))} aria-label={t("ui.page.size")} className="w-auto h-8 text-xs">

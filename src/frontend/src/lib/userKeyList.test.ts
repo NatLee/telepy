@@ -32,3 +32,18 @@ test("filter counts follow the query", () => {
     assert.equal(r.counts.all, 2);
     assert.equal(r.counts.unused, 0);
 });
+
+test("a key group's text finds its keys, and buckets count them", () => {
+    const mk = (id: number, name: string, last: string | null = null) => ({ id, host_friendly_name: name, comment: "", fingerprint: "", key_type: "ssh-ed25519", bits: 256, description: "", last_used_ip: null, last_used_at: last, created_at: "2026-01-01T00:00:00Z", expires_at: null }) as unknown as UserKey;
+    const keys = [mk(1, "alpha"), mk(2, "beta"), mk(3, "gamma")];
+    const extraOf = (id: number) => (id <= 2 ? ["Ops"] : []);
+    const placed = (id: number) => (id === 1 ? 1 : 0);
+    // 「ops」沒有金鑰自己符合，但群組名稱讓 alpha、beta 符合；數量照這個算，分類不會被打回全部。
+    // No key matches "ops" itself, but the group's name makes alpha and beta match; counts follow, so the bucket holds.
+    const r = filterKeys(keys, "ops", "placed", "name", placed, "en", extraOf);
+    assert.deepEqual(r.keys.map((k) => k.id), [1]);
+    assert.equal(r.counts.all, 2);
+    assert.equal(r.counts.placed, 1);
+    // 金鑰的字和群組的字可以一起用。/ Key and group words combine.
+    assert.deepEqual(filterKeys(keys, "ops beta", "all", "name", placed, "en", extraOf).keys.map((k) => k.id), [2]);
+});
