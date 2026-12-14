@@ -263,7 +263,7 @@ export function ConfigModal({ isOpen, onClose, tunnelId, onBulk, tunnel }: Confi
                                         </ul>
                                         {keyCount > 0 && keyPlanHere && !planIsEmpty(keyPlanHere) && states.some((s) => s === "missing") && (
                                             <div className="space-y-1.5">
-                                                <Button size="sm" onClick={() => deviceKeys.placeMine(keyPlanHere)} disabled={deviceKeys.busy !== null}>
+                                                <Button size="sm" onClick={() => deviceKeys.placeMine(keyPlanHere)} disabled={deviceKeys.busy !== null || deviceKeys.locked}>
                                                     {deviceKeys.busy === "all" ? <Loader2 size={15} className="animate-spin" /> : <KeyRound size={15} />}
                                                     {t("config.access.addMineTo", { names: keyPlanHere.accounts.map((a) => a.username).join(", ") })}
                                                 </Button>

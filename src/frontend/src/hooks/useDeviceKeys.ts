@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, readJson } from "@/lib/api";
+import { freshness } from "@/lib/freshness";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
 import { useNotificationHandlers } from "@/lib/websocket";
@@ -35,13 +36,25 @@ export function oldestCheck(d: DeviceKeys | null): number | null {
     return times.length ? Math.min(...times) : null;
 }
 
-export function useDeviceKeys(tunnelId: number | null, onChanged?: () => void) {
+/**
+ * `onChanged(confirmed)`：清單可能變了，外面要重讀；`confirmed` = 這是一個確定成功的變更（重讀失敗時才值得說）。
+ * `onChanged(confirmed)`: the list may have changed, re-read outside; `confirmed` = a change known to have gone
+ * through (only then is a failed re-read worth saying).
+ */
+export function useDeviceKeys(tunnelId: number | null, onChanged?: (confirmed?: boolean) => void) {
     const { showError, showSuccess } = useToast();
     const { t } = useI18n();
     const [data, setData] = useState<DeviceKeys | null>(null);
     const [loading, setLoading] = useState(false);
     const [notFound, setNotFound] = useState(false);
-    const [busy, setBusy] = useState<string | null>(null);
+    // 進行中的操作記在發出它的那台裝置上：換台之後，上一台還沒跑完的不會讓這一台看起來在忙或被鎖住。
+    // Operations in flight are kept with the device that sent them: after a switch, the previous device's unfinished
+    // ones neither show as busy here nor lock this one.
+    // `busy` = 寫入本身還在送（等重讀是 `locked` 的事）；`id` 讓舊操作收尾時不會清掉後來同名的那個。
+    // `busy` = the write itself is still being sent (waiting for the re-read is `locked`'s job); `id` keeps an old
+    // operation's finish from clearing a later one with the same label.
+    const [busyAt, setBusyAt] = useState<{ base: string; label: string; id: number } | null>(null);
+    const opId = useRef(0);
     /** 正在同步 / 重讀裝置。/ A sync (apply + re-read) is running. */
     const [syncing, setSyncing] = useState(false);
     const autoSynced = useRef<number | null>(null);
@@ -50,38 +63,99 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: () => void) {
     const [removals, setRemovals] = useState<{ days: number; items: KeyRemoval[] } | null>(null);
 
     const base = tunnelId ? `/api/reverse/server/${tunnelId}` : null;
+    // 現在開著哪台：換了裝置之後，上一台晚到的回應不能蓋掉這台的資料（否則確認框說的是一台、送出的是另一台）。
+    // The device open now: a late answer for the previous one must not overwrite this one's data (a confirmation
+    // would then describe one device while the request goes to another).
+    const current = useRef(base);
+    useEffect(() => {
+        current.current = base;
+    }, [base]);
+    // 資料的新舊：每個讀取 / 變更出發時拿一個號碼，回應只有比已套用的更新才套用（晚到的舊回應不能把新資料蓋回去，
+    // 例如撤回群組授予之後，撤回前就發出的讀取）。打開或重開一台時，之前發出的全部作廢。
+    // How fresh the data is: every read / change takes a number when it starts, and an answer is applied only when it
+    // is newer than what is applied (a late older answer cannot put back data a change replaced — e.g. a read sent
+    // before a group grant was withdrawn). Opening or reopening a device voids everything sent before.
+    const answers = useRef(freshness());
+    // 進行中的變更有幾個；變更成功但沒讀到新資料（`stale`）。兩者之一成立時，依賴目前來源的操作先鎖住。
+    // Changes in flight, and "a change went through but no fresh data came back" (`stale`): while either holds,
+    // actions that depend on the current source wait.
+    // 寫入還在送的數量（每台）；變更後在等哪個號碼的重讀（每台）；已套用到哪個號碼。等的那份（或更新的）一套用就不鎖了，
+    // 不必等那個重讀本身回來（例如中途按了同步、已經拿到更新的資料）。
+    // Writes still being sent (per device); the re-read number a change waits for (per device); the newest number
+    // applied. Once that answer (or a newer one) is applied the lock ends — the re-read itself need not come back
+    // (a sync in between may already have brought newer data).
+    const [changingAt, setChangingAt] = useState<Record<string, number>>({});
+    const [awaitingAt, setAwaitingAt] = useState<Record<string, number>>({});
+    const [appliedSeq, setAppliedSeq] = useState(0);
+    const [stale, setStale] = useState(false);
+    // 目前這次同步的號碼：只有它能把「同步中」清掉。/ The current sync's number: only it clears "syncing".
+    const syncRun = useRef(0);
+    /** 套用號碼 n 的回應（比已套用的新才算）。/ Apply answer n (only when newer than what is applied). */
+    const accept = useCallback((n: number) => {
+        if (!answers.current.accept(n)) return false;
+        setAppliedSeq(n);
+        return true;
+    }, []);
 
-    const load = useCallback(async () => {
-        if (!base) return null;
+    /**
+     * 讀一次。`applied` = 套用了；`void` = 已經不算數（換了台、有更新的、或之後有變更完成）；`failed` = 真的沒讀到，
+     * 而且這個答案本來還算數。
+     * One read. `applied`; `void` = no longer counts (another device, something newer, or a change finished since);
+     * `failed` = it really failed while its answer still counted.
+     */
+    const read = useCallback(async (given?: number): Promise<{ data: DeviceKeys | null; status: "applied" | "void" | "failed" }> => {
+        if (!base) return { data: null, status: "void" };
+        const n = given ?? answers.current.take();
         try {
             const res = await apiFetch(`${base}/device-keys`);
+            if (current.current !== base) return { data: null, status: "void" };
             if (res.status === 404) {
+                if (!accept(n)) return { data: null, status: "void" };
                 setNotFound(true);
                 setData(null);
-                return null;
+                return { data: null, status: "applied" };
             }
             if (res.ok) {
                 const body: DeviceKeys = await res.json();
+                if (current.current !== base || !accept(n)) return { data: null, status: "void" };
                 setNotFound(false);
                 setData(body);
-                return body;
+                setStale(false);
+                return { data: body, status: "applied" };
             }
         } catch {
             /* keep the last state */
         }
-        return null;
-    }, [base]);
+        return { data: null, status: current.current === base && answers.current.wanted(n) ? "failed" : "void" };
+    }, [base, accept]);
+    const load = useCallback(async () => (await read()).data, [read]);
 
     /** 套用清單並重讀每個帳號（後端限制 5 秒內不重讀）。/ Apply the list and re-read every account. */
     const sync = useCallback(
         async (quiet = false) => {
             if (!base) return;
+            const mine = ++syncRun.current;
+            const n = answers.current.take();
             setSyncing(true);
             try {
                 const res = await apiFetch(`${base}/device-keys/sync`, { method: "POST" });
                 const body = await readJson(res);
+                if (current.current !== base) return;
                 if (res.ok && body && typeof body === "object" && "view" in body) {
-                    setData(body as DeviceKeys);
+                    if (accept(n)) {
+                        setData(body as DeviceKeys);
+                        setStale(false);
+                    }
+                    // 同步途中發出的讀取（例如它自己的通知觸發的）可能是同步讀檔之前的樣子，不管先到後到都作廢，
+                    // 同步完再讀一次。/ Reads sent during the sync (its own notification's, say) may predate its final read
+                    // of the device: void them whichever arrives first, and read once more now that it is done.
+                    answers.current.reset();
+                    if ((await read()).status === "failed") {
+                        // 讀不到：照變更後重讀失敗的方式鎖住並說出來（不然會無聲地一直鎖著）。
+                        // Not read: lock and say so like a failed re-read after a change (else it stays locked silently).
+                        setStale(true);
+                        showError(t("keys.refreshFailed"));
+                    }
                     onChanged?.();
                 } else if (errorCode(body) === "device_offline") {
                     await load();
@@ -91,10 +165,10 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: () => void) {
             } catch (e) {
                 if (!quiet) showError(e instanceof Error ? e.message : t("keys.syncFailed"));
             } finally {
-                setSyncing(false);
+                if (syncRun.current === mine) setSyncing(false);
             }
         },
-        [base, load, onChanged, showError, t]
+        [accept, base, load, read, onChanged, showError, t]
     );
 
     useEffect(() => {
@@ -102,26 +176,31 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: () => void) {
         setNotFound(false);
         setLastRemoval(null);
         setRemovals(null);
+        // 之前發出的讀取 / 同步都不算數了；這台要重新決定要不要自動同步（換台時不一定經過「關閉」）。
+        // Nothing sent before counts any more; this device decides about the auto sync afresh (switching need not pass "closed").
+        answers.current.reset();
+        autoSynced.current = null;
+        syncRun.current += 1;
+        setSyncing(false);
+        setStale(false);
         if (!base || tunnelId === null) return;
         let cancelled = false;
         setLoading(true);
-        load()
-            .then((d) => {
-                // 打開時自動檢查一次（太久沒讀過的話）。/ Check once on open when stale.
-                if (cancelled || !d?.tunnel.online || autoSynced.current === tunnelId) return;
-                const oldest = oldestCheck(d);
-                if (oldest === null || Date.now() - oldest > STALE_MS) {
-                    autoSynced.current = tunnelId;
-                    sync(true);
-                }
-            })
-            .finally(() => !cancelled && setLoading(false));
+        load().finally(() => !cancelled && setLoading(false));
         return () => {
             cancelled = true;
         };
-        // sync 只在打開時用一次，不跟著它變。/ sync is only used once on open.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [base, load, tunnelId]);
+
+    // 打開時自動檢查一次（太久沒讀過的話）：看這次打開後第一份套用的資料決定（第一個讀取可能被更新的蓋過）。
+    // Check once on open when stale, decided by the first data applied after opening (the first read may be superseded).
+    useEffect(() => {
+        if (!data || tunnelId === null || data.tunnel.id !== tunnelId || autoSynced.current === tunnelId) return;
+        autoSynced.current = tunnelId;
+        if (!data.tunnel.online) return;
+        const oldest = oldestCheck(data);
+        if (oldest === null || Date.now() - oldest > STALE_MS) sync(true);
+    }, [data, tunnelId, sync]);
 
     // 關掉再打開同一台時要能再自動檢查。/ Re-arm the auto check after the panel closes.
     useEffect(() => {
@@ -144,26 +223,51 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: () => void) {
     /** 共用：送出請求 → 成功用回應更新畫面，失敗顯示在地化錯誤。/ Shared request runner. */
     const run = useCallback(
         async (label: string, req: () => Promise<Response>, fallback: string) => {
-            setBusy(label);
+            if (!base) return false;
+            const at = base;
+            const id = ++opId.current;
+            const done = () => setBusyAt((b) => (b && b.id === id ? null : b));
+            setBusyAt({ base: at, label, id });
+            setChangingAt((m) => ({ ...m, [at]: (m[at] ?? 0) + 1 }));
+            let sent = false;
             try {
                 const res = await req();
                 const body = await readJson(res);
+                // 寫入送完了；之後鎖不鎖看重讀。/ The write is done; from here the lock follows the re-read.
+                sent = true;
+                done();
+                setChangingAt((m) => ({ ...m, [at]: Math.max(0, (m[at] ?? 1) - 1) }));
                 if (!res.ok) {
                     showError(deviceKeyError(res, body, fallback));
                     return false;
                 }
-                if (body && typeof body === "object" && "view" in body) setData(body as DeviceKeys);
-                else await load();
-                onChanged?.();
+                // 變更成功：外面（矩陣）一定要重讀，就算面板已經換台或關了。/ It went through: the page re-reads even if the panel moved on.
+                onChanged?.(true);
+                if (current.current !== base) return true;
+                // 它完成前發出的讀取都不算數了，接著一律重讀：它自己的回應可能比另一個已經完成的變更還舊
+                // （兩個變更重疊時），直接套用會把那個變更蓋掉（例如剛加的帳號）。重讀完之前一直鎖著。
+                // Reads sent before it finished no longer count, and it always re-reads: its own answer may be older than
+                // another change that already finished (overlapping changes), and applying it would undo that one (an
+                // account just added, say). Locked until the re-read is in.
+                answers.current.reset();
+                const n = answers.current.take();
+                setAwaitingAt((m) => ({ ...m, [at]: Math.max(m[at] ?? 0, n) }));
+                if ((await read(n)).status === "failed") {
+                    // 改了卻沒讀到新資料：畫面可能是舊的，先鎖住再說。/ Changed but not re-read: the screen may be old, so lock.
+                    setStale(true);
+                    showError(t("keys.refreshFailed"));
+                }
                 return true;
             } catch (e) {
                 showError(e instanceof Error ? e.message : fallback);
                 return false;
             } finally {
-                setBusy(null);
+                // 重疊的操作：只清自己的標籤。/ Overlapping changes: clear only our own label.
+                done();
+                if (!sent) setChangingAt((m) => ({ ...m, [at]: Math.max(0, (m[at] ?? 1) - 1) }));
             }
         },
-        [load, onChanged, showError]
+        [base, read, onChanged, showError, t]
     );
 
     const toggleMine = useCallback(
@@ -261,7 +365,9 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: () => void) {
     const restore = useCallback(
         async (ids: number[]) => {
             if (!base || ids.length === 0) return false;
-            setBusy("restore");
+            const at = base;
+            const id = ++opId.current;
+            setBusyAt({ base: at, label: "restore", id });
             let restored = 0;
             let skipped = 0;
             let account = "";
@@ -282,7 +388,7 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: () => void) {
             } catch (e) {
                 failed = e instanceof Error ? e.message : t("keys.undo.failed");
             } finally {
-                setBusy(null);
+                setBusyAt((b) => (b && b.id === id ? null : b));
             }
             await load();
             await loadRemovals();
@@ -317,7 +423,9 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: () => void) {
     const removeLines = useCallback(
         async (groups: Map<string, string[]>) => {
             if (!base || groups.size === 0) return false;
-            setBusy("bulk");
+            const at = base;
+            const id = ++opId.current;
+            setBusyAt({ base: at, label: "bulk", id });
             let keys = 0;
             let skipped = 0;
             let failed: string | null = null;
@@ -342,7 +450,7 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: () => void) {
             } catch (e) {
                 failed = e instanceof Error ? e.message : t("keys.row.removeFailed");
             } finally {
-                setBusy(null);
+                setBusyAt((b) => (b && b.id === id ? null : b));
             }
             await load();
             onChanged?.();
@@ -357,5 +465,8 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: () => void) {
 
     const dismissRemoval = useCallback(() => setLastRemoval(null), []);
 
-    return { data, loading, notFound, busy, syncing, load, sync, toggleMine, addAllMine, placeMine, removeEntry, setAccounts, toggleGroup, removeLine, removeLines, lastRemoval, dismissRemoval, removals, loadRemovals, restore };
+    /** 依賴目前來源的操作（直接加入）要先等：有變更還在跑，或變更後沒讀到新資料。/ Source-dependent actions wait. */
+    const busy = busyAt && busyAt.base === base ? busyAt.label : null;
+    const locked = !!base && ((changingAt[base] ?? 0) > 0 || (awaitingAt[base] ?? 0) > appliedSeq || stale);
+    return { data, loading, notFound, busy, locked, syncing, load, sync, toggleMine, addAllMine, placeMine, removeEntry, setAccounts, toggleGroup, removeLine, removeLines, lastRemoval, dismissRemoval, removals, loadRemovals, restore };
 }

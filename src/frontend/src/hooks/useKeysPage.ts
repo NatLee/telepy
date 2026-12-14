@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { freshness } from "@/lib/freshness";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
@@ -71,14 +72,33 @@ export function useKeysPage() {
         return false;
     }, [showError, t]);
 
+    // 矩陣的讀取也照出發順序：晚到的舊回應（例如變更前就發出的）不能把變更後的資料蓋回去。
+    // The matrix's reads apply in the order they started: a late older answer (one sent before a change) cannot
+    // put back the data from after the change.
+    const deviceAnswers = useRef(freshness());
+    /** 讀矩陣；回答有沒有讀到（被更新的取代也算）。/ Read the matrix; answers whether it worked (superseded counts). */
     const fetchDevices = useCallback(async () => {
+        const n = deviceAnswers.current.take();
         try {
             const res = await apiFetch("/api/reverse/user/keys/devices");
-            if (res.ok) setDevices(await res.json());
+            if (res.ok) {
+                const body = await res.json();
+                if (deviceAnswers.current.accept(n)) setDevices(body);
+                return true;
+            }
         } catch {
             /* the matrix just stays as it was */
         }
+        return !deviceAnswers.current.wanted(n);
     }, []);
+    /**
+     * 裝置面板改了東西之後重讀矩陣；讀不到就說（矩陣上的直接加入是照舊資料判斷的）。
+     * Re-read the matrix after the device panel changed something, and say so when it fails (the matrix's direct adds
+     * would be judged on old data).
+     */
+    const fetchDevicesAfterChange = useCallback(async () => {
+        if (!(await fetchDevices())) showError(t("keys.refreshFailed"));
+    }, [fetchDevices, showError, t]);
 
     // 回傳金鑰有沒有拿到（裝置矩陣失敗時維持原樣，不算失敗）。/ Answers whether the keys arrived (a failed matrix keeps its rows).
     const refresh = useCallback(async () => {
@@ -319,6 +339,7 @@ export function useKeysPage() {
         clearAddRequest,
         refresh,
         fetchDevices,
+        fetchDevicesAfterChange,
         addKey,
         deleteKey,
         updateKey,

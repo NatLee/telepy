@@ -55,6 +55,7 @@ import { oldestCheck, useDeviceKeys, type LastRemoval } from "@/hooks/useDeviceK
 import type { DeviceKeys, KeyRemoval, RowState, ViewAccount, ViewRow } from "@/types/keys";
 import { isRemovable, ownerDisabledNote, splitUnplaced } from "@/lib/keyRows";
 import { accountsFromDevice, placeKey } from "@/lib/keyPlacement";
+import { effectiveIds, isHere, sourceOfMyKey, uniqueGroups } from "@/lib/keySource";
 import { OnlineDot, RoleBadge } from "./DeviceMatrix";
 import { KeyPlacementFlow } from "./KeyPlacementFlow";
 import { MyKeysOnDevice } from "./MyKeysOnDevice";
@@ -169,7 +170,8 @@ function RemovalsPanel({
 /** 「金鑰去哪」：選一把在清單上的金鑰，看它在這台裝置會進哪些帳號、哪個檔案。/ The placement flow for this device. */
 function PlacementDialog({ d, isOpen, onClose }: { d: DeviceKeys; isOpen: boolean; onClose: () => void }) {
     const { t } = useI18n();
-    const listed = d.my_keys.filter((k) => k.in_list);
+    // 這台有的金鑰（直接加入或群組授予），各自實際涵蓋的帳號。/ Keys here by either source, with what they cover.
+    const listed = d.my_keys.map((k) => ({ ...k, source: sourceOfMyKey(k, d.account_ids) })).filter((k) => isHere(k.source));
     const [keyId, setKeyId] = useState<number | null>(null);
     const key = listed.find((k) => k.id === keyId) ?? listed[0] ?? null;
     const accounts = useMemo(() => accountsFromDevice(d.view.accounts, d.account_ids), [d.view.accounts, d.account_ids]);
@@ -188,7 +190,12 @@ function PlacementDialog({ d, isOpen, onClose }: { d: DeviceKeys; isOpen: boolea
                             </SelectBox>
                         </label>
                     )}
-                    <KeyPlacementFlow keyLabel={key.name} listLabel={d.tunnel.host_friendly_name} placements={placeKey(accounts, allowedIds, key.accounts)} />
+                    {/* 已到期的金鑰不在任何帳號上，不畫成裝好了。/ An expired key is on no account: not drawn as installed. */}
+                    {key.expired ? (
+                        <Callout tone="info">{t("keys.place.expired")}</Callout>
+                    ) : (
+                        <KeyPlacementFlow keyLabel={key.name} listLabel={d.tunnel.host_friendly_name} placements={placeKey(accounts, allowedIds, effectiveIds(key.source, d.account_ids))} />
+                    )}
                     {d.platform?.windows && <Callout tone="info">{t("keys.place.adminFileTip")}</Callout>}
                 </div>
             ) : (
@@ -281,6 +288,7 @@ function KeyRowView({
     accountError,
     d,
     busy,
+    locked = false,
     onRemoveFromList,
     onAddToList,
     onRemoveFromDevice,
@@ -292,6 +300,8 @@ function KeyRowView({
     accountError: string | null;
     d: DeviceKeys;
     busy: string | null;
+    /** 變更或它的重讀還沒完成：按鈕先停用（轉圈只看 `busy`）。/ A change or its re-read is pending: buttons wait (the spinner follows `busy`). */
+    locked?: boolean;
     onRemoveFromList: (row: ViewRow) => void;
     onAddToList: (row: ViewRow) => void;
     onRemoveFromDevice: (account: string, row: ViewRow) => void;
@@ -329,7 +339,7 @@ function KeyRowView({
                     <StateBadge row={row} online={d.tunnel.online} />
                     <span className="min-w-0 truncate text-sm text-foreground">{row.state === "invalid" ? t("keys.row.invalidLine", { line: row.line_no ?? "?" }) : title}</span>
                     {row.owner && row.state !== "service" && <Chip tone={row.mine ? "primary" : "neutral"}>{row.mine ? t("keys.device.you") : row.owner}</Chip>}
-                    {(row.groups ?? []).map((g) => (
+                    {uniqueGroups(row.groups ?? []).map((g) => (
                         <Chip key={g.id} title={row.mine ? t("groups.viaGroupTip", { name: g.name }) : t("groups.viaGroupOther", { name: g.name, owner: row.owner ?? "" })}>
                             <Layers aria-hidden /> {t("groups.viaGroupShort", { name: g.name })}
                         </Chip>
@@ -363,7 +373,7 @@ function KeyRowView({
             <div className="flex shrink-0 items-center gap-1 self-start sm:self-center">
                 {rowBusy && <Loader2 size={14} className="animate-spin text-muted-foreground" aria-hidden />}
                 {canAddToList && (
-                    <Button variant="ghost" size="xs" className="text-primary hover:text-primary" disabled={rowBusy} onClick={() => onAddToList(row)}>
+                    <Button variant="ghost" size="xs" className="text-primary hover:text-primary" disabled={rowBusy || locked} onClick={() => onAddToList(row)}>
                         <Plus /> {t("keys.row.addToList")}
                     </Button>
                 )}
@@ -372,7 +382,7 @@ function KeyRowView({
                         variant="ghost"
                         size="xs"
                         className="text-destructive hover:bg-destructive/8 hover:text-destructive"
-                        disabled={rowBusy}
+                        disabled={rowBusy || locked}
                         title={t("keys.row.removeFromListTip")}
                         onClick={() => onRemoveFromList(row)}
                     >
@@ -380,7 +390,7 @@ function KeyRowView({
                     </Button>
                 )}
                 {canRemoveFromDevice && (
-                    <Button variant="ghost" size="xs" className="text-destructive hover:bg-destructive/8 hover:text-destructive" disabled={rowBusy} onClick={() => onRemoveFromDevice(account, row)}>
+                    <Button variant="ghost" size="xs" className="text-destructive hover:bg-destructive/8 hover:text-destructive" disabled={rowBusy || locked} onClick={() => onRemoveFromDevice(account, row)}>
                         <Trash2 /> {t("keys.row.removeFromDevice")}
                     </Button>
                 )}
@@ -461,7 +471,7 @@ const NO_ACCOUNTS: ViewAccount[] = [];
 
 type DeviceKeysTab = "keys" | "accounts" | "removals";
 
-export function DeviceKeysModal({ tunnelId, onClose, onChanged }: { tunnelId: number | null; onClose: () => void; onChanged: () => void }) {
+export function DeviceKeysModal({ tunnelId, onClose, onChanged }: { tunnelId: number | null; onClose: () => void; onChanged: (confirmed?: boolean) => void }) {
     // 「個人 SSH 金鑰」被關掉：不能把自己的金鑰加進清單。/ Personal keys turned off: you cannot add your own keys.
     const keysOn = useFeatures().has("keys.personal");
     const { t } = useI18n();
@@ -579,6 +589,7 @@ export function DeviceKeysModal({ tunnelId, onClose, onChanged }: { tunnelId: nu
                                 <MyKeysOnDevice
                                     d={d}
                                     busy={dk.busy}
+                                    locked={dk.locked}
                                     onToggle={dk.toggleMine}
                                     onAddAll={dk.addAllMine}
                                     onSetAccounts={dk.setAccounts}
@@ -614,6 +625,7 @@ export function DeviceKeysModal({ tunnelId, onClose, onChanged }: { tunnelId: nu
                                                         accountError={a.error}
                                                         d={d}
                                                         busy={dk.busy}
+                                                        locked={dk.locked}
                                                         onRemoveFromList={(row) => row.user_key_id !== null && dk.removeEntry(row.user_key_id)}
                                                         onAddToList={(row) => row.user_key_id !== null && dk.toggleMine(row.user_key_id, true)}
                                                         onRemoveFromDevice={(username, row) => setConfirm({ username, row })}
@@ -647,7 +659,7 @@ export function DeviceKeysModal({ tunnelId, onClose, onChanged }: { tunnelId: nu
                                                     <span className="truncate text-sm">{e.name}</span>
                                                     <Chip>{e.mine ? t("keys.device.you") : e.owner.username}</Chip>
                                                     <span className="font-mono text-xs" title={e.fingerprint ?? ""}>{shortFingerprint(e.fingerprint)}</span>
-                                                    {e.groups.map((g) => (
+                                                    {uniqueGroups(e.groups).map((g) => (
                                                         <Chip key={g.id} title={t("groups.viaGroup", { name: g.name })}>
                                                             <Layers aria-hidden /> {t("groups.viaGroupShort", { name: g.name })}
                                                         </Chip>
@@ -658,7 +670,7 @@ export function DeviceKeysModal({ tunnelId, onClose, onChanged }: { tunnelId: nu
                                                         variant="ghost"
                                                         size="xs"
                                                         className="text-destructive hover:bg-destructive/8 hover:text-destructive"
-                                                        disabled={dk.busy === `entry:${e.user_key_id}`}
+                                                        disabled={dk.busy === `entry:${e.user_key_id}` || dk.locked}
                                                         onClick={() => dk.removeEntry(e.user_key_id)}
                                                     >
                                                         <Trash2 /> {t("keys.row.removeFromList")}
@@ -681,7 +693,7 @@ export function DeviceKeysModal({ tunnelId, onClose, onChanged }: { tunnelId: nu
                                                     <Chip tone={e.mine ? "primary" : "neutral"}>{e.mine ? t("keys.device.you") : e.owner.username}</Chip>
                                                     <span className="font-mono text-xs text-muted-foreground" title={e.fingerprint ?? ""}>{shortFingerprint(e.fingerprint)}</span>
                                                 </span>
-                                                {e.groups.map((g) => (
+                                                {uniqueGroups(e.groups).map((g) => (
                                                     <Chip key={g.id} title={t("groups.viaGroup", { name: g.name })}>
                                                         <Layers aria-hidden /> {t("groups.viaGroupShort", { name: g.name })}
                                                     </Chip>
@@ -691,7 +703,7 @@ export function DeviceKeysModal({ tunnelId, onClose, onChanged }: { tunnelId: nu
                                                         variant="ghost"
                                                         size="xs"
                                                         className="text-destructive hover:bg-destructive/8 hover:text-destructive"
-                                                        disabled={dk.busy === `entry:${e.user_key_id}`}
+                                                        disabled={dk.busy === `entry:${e.user_key_id}` || dk.locked}
                                                         onClick={() => dk.removeEntry(e.user_key_id)}
                                                     >
                                                         <Trash2 /> {t("keys.row.removeFromList")}
