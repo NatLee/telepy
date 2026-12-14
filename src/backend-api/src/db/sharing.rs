@@ -50,6 +50,9 @@ pub struct SharingWithUser {
     pub base_permission: Option<String>,
     pub permission_until: Option<String>,
     pub group_share_id: Option<i64>,
+    /// 分享對象的帳號還能用嗎（被停用的帳號分享仍在，但登不進來）。/ Whether the sharee's account still works (a disabled
+    /// account keeps its shares but cannot sign in).
+    pub is_active: bool,
 }
 
 const S: &str = "tunnels_tunnelsharing";
@@ -93,7 +96,7 @@ pub async fn get(db: &Db, tunnel_id: i64, user_id: i64) -> sqlx::Result<Option<S
 
 pub async fn for_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<SharingWithUser>> {
     sqlx::query_as(&format!(
-        "SELECT s.id, s.tunnel_id, s.shared_with_id, s.permission_type, s.shared_at, a.username, a.email, s.expires_at, s.base_permission, s.permission_until, s.group_share_id \
+        "SELECT s.id, s.tunnel_id, s.shared_with_id, s.permission_type, s.shared_at, a.username, a.email, s.expires_at, s.base_permission, s.permission_until, s.group_share_id, a.is_active \
          FROM {S} s JOIN auth_user a ON a.id = s.shared_with_id WHERE s.tunnel_id = ? ORDER BY s.id"
     ))
     .bind(tunnel_id)
@@ -138,6 +141,8 @@ pub struct Sharee {
     pub username: String,
     /// 現在有效的權限（同 [`Sharing::permission`]）。/ The permission in force now (as [`Sharing::permission`]).
     pub permission: String,
+    /// 帳號還能用嗎。/ Whether the account still works.
+    pub is_active: bool,
 }
 
 /// 我看得到的隧道（owned ∪ shared）各自分享給誰，一次查完；順序同分享視窗（分享的先後）。
@@ -146,7 +151,7 @@ pub struct Sharee {
 pub async fn sharees_of_visible(db: &Db, user_id: i64) -> sqlx::Result<HashMap<i64, Vec<Sharee>>> {
     let rows: Vec<Sharee> = sqlx::query_as(&format!(
         "SELECT s.tunnel_id, s.shared_with_id AS id, a.username, \
-         CASE WHEN s.base_permission IS NOT NULL AND s.permission_until <= ? THEN s.base_permission ELSE s.permission_type END AS permission \
+         CASE WHEN s.base_permission IS NOT NULL AND s.permission_until <= ? THEN s.base_permission ELSE s.permission_type END AS permission, a.is_active \
          FROM {S} s JOIN auth_user a ON a.id = s.shared_with_id \
          WHERE s.tunnel_id IN (SELECT id FROM authorized_keys_reverseserverauthorizedkeys WHERE user_id = ? UNION SELECT tunnel_id FROM {S} WHERE shared_with_id = ?) \
          ORDER BY s.tunnel_id, s.id"

@@ -398,6 +398,8 @@ async fn shared_users(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
             "id": s.shared_with_id,
             "username": s.username,
             "email": s.email,
+            // 帳號被停用了嗎：分享還在，但他登不進來——名單上要看得出來。/ Disabled account: the share stays but they cannot sign in — the list shows it.
+            "is_active": s.is_active,
             "permission_type": if s.base_permission.is_some() && raise.is_none() { s.base_permission.clone().unwrap_or_default() } else { s.permission_type.clone() },
             "shared_at": db_to_iso_utc_offset(&s.shared_at),
             "expires_at": s.expires_at.as_deref().map(crate::util::db_to_iso_utc_z),
@@ -423,7 +425,7 @@ async fn available_users(State(state): State<AppState>, AuthUser(me): AuthUser, 
     exclude.push(t.user_id);
     let users = db::users::all_except(&state.db, &exclude).await?;
     Ok(Json(json!({
-        "users": users.iter().map(|(id, u, e)| json!({ "id": id, "username": u, "email": e })).collect::<Vec<_>>()
+        "users": users.iter().map(|(id, u, e, active)| json!({ "id": id, "username": u, "email": e, "is_active": active })).collect::<Vec<_>>()
     })))
 }
 

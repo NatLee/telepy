@@ -14,7 +14,7 @@ import { ShareExpiryChoice } from "@/components/tunnels/ShareExpiry";
 export interface ShareModalShareFormProps {
     selectedUser: string;
     setSelectedUser: (v: string) => void;
-    availableUsers: { id: number; username: string }[];
+    availableUsers: { id: number; username: string; is_active?: boolean }[];
     tunnelUsernames: ReverseServerUsername[];
     selectedAllowedIds: number[];
     setSelectedAllowedIds: React.Dispatch<React.SetStateAction<number[]>>;
@@ -54,6 +54,8 @@ export function ShareModalShareForm({
                         {availableUsers.map((availableUser) => (
                             <SelectItem key={availableUser.id} value={availableUser.id.toString()}>
                                 {availableUser.username}
+                                {/* 被停用的帳號也列（之後啟用就能用），但標明。/ Disabled accounts are listed (usable once enabled again), but marked. */}
+                                {availableUser.is_active === false && <span className="ml-2 text-xs text-warning">{t("share.accountDisabled")}</span>}
                             </SelectItem>
                         ))}
                     </SelectContent>

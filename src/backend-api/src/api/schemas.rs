@@ -436,6 +436,8 @@ pub struct TunnelSharee {
     /// view / edit / admin（暫時提升過期了就是原本的）。/ view / edit / admin (a temporary raise that ran out counts as the original).
     #[schema(example = "view")]
     pub permission: String,
+    /// 帳號還能用嗎（false = 被停用：分享還在，但登不進來）。/ Whether the account works (false = disabled: the share stays, they cannot sign in).
+    pub is_active: bool,
 }
 
 #[derive(ToSchema)]
@@ -1466,6 +1468,8 @@ pub struct SharedUser {
     pub id: i64,
     pub username: String,
     pub email: String,
+    /// 帳號還能用嗎（false = 被停用：分享還在，但登不進來）。/ Whether the account works (false = disabled: the share stays, they cannot sign in).
+    pub is_active: bool,
     pub permission_type: String,
     pub shared_at: String,
     /// 分享到什麼時候（UTC）；null = 一直有效。/ When the share ends (UTC); null = never.
@@ -1573,6 +1577,8 @@ pub struct AvailableUser {
     pub id: i64,
     pub username: String,
     pub email: String,
+    /// 帳號還能用嗎（被停用的也列出來，但標明）。/ Whether the account works (disabled ones are listed, marked).
+    pub is_active: bool,
 }
 
 #[derive(ToSchema)]

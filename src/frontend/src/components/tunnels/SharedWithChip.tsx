@@ -15,6 +15,7 @@ import { useI18n } from "@/lib/i18n";
 import { shareePreview } from "@/lib/sharedWith";
 import type { TranslationKey } from "@/locales/en";
 import type { TunnelSharee } from "@/types/tunnel";
+import { AccountDisabled } from "@/components/tunnels/ShareModalSharedList";
 
 const PERM_LABEL: Record<string, TranslationKey> = { view: "share.permView", edit: "share.permEdit", admin: "share.permAdmin" };
 
@@ -51,6 +52,7 @@ export function SharedWithChip({
     }, []);
     useEffect(() => clear, [clear]);
     const label = t("tunnels.sharedWithCount", { count });
+    const disabled = (sharees ?? []).filter((s) => s.is_active === false).length;
 
     if (!sharees) {
         return (
@@ -82,7 +84,7 @@ export function SharedWithChip({
             <PopoverTrigger asChild>
                 <button
                     type="button"
-                    aria-label={`${label} · ${t("tunnels.sharedWithShow")}`}
+                    aria-label={disabled > 0 ? `${label} · ${t("share.accountsDisabled", { count: disabled })} · ${t("tunnels.sharedWithShow")}` : `${label} · ${t("tunnels.sharedWithShow")}`}
                     className={cn(
                         className,
                         "transition-colors hover:border-foreground/25 hover:text-foreground",
@@ -126,6 +128,8 @@ export function SharedWithChip({
                     }}
                 >
                     <Users /> {label}
+                    {/* 有人的帳號被停用：標籤上就看得到。/ Someone's account is disabled: visible on the chip itself. */}
+                    {disabled > 0 && <span className="size-1.5 rounded-full bg-warning" aria-hidden title={t("share.accountsDisabled", { count: disabled })} />}
                 </button>
             </PopoverTrigger>
             <PopoverContent
@@ -158,8 +162,11 @@ export function SharedWithChip({
                             >
                                 {s.username.slice(0, 1)}
                             </span>
-                            <span className="min-w-0 flex-1 truncate text-sm text-foreground" title={s.username}>
-                                {s.username}
+                            <span className="flex min-w-0 flex-1 flex-col">
+                                <span className="truncate text-sm text-foreground" title={s.username}>
+                                    {s.username}
+                                </span>
+                                {s.is_active === false && <AccountDisabled />}
                             </span>
                             <span className="shrink-0 rounded-sm bg-muted px-1.5 py-px text-[0.75rem] text-foreground/75">
                                 {PERM_LABEL[s.permission] ? t(PERM_LABEL[s.permission]) : s.permission}

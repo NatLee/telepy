@@ -24,6 +24,8 @@ import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
 export interface SharedUserRow {
     id: number;
     username: string;
+    /** false = 帳號被停用（分享還在，但登不進來）。/ false = the account is disabled (the share stays, they cannot sign in). */
+    is_active?: boolean;
     permission_type?: string;
     can_admin_tunnel?: boolean;
     can_edit_tunnel?: boolean;
@@ -70,6 +72,7 @@ export function ShareModalSharedList({
     onGroups,
 }: ShareModalSharedListProps) {
     const { t } = useI18n();
+    const disabledCount = sharedUsers.filter((u) => u.is_active === false).length;
     // 分享給群組後可能上百人：搜尋、直接 / 經由群組分類，再分頁。/ A group share can bring in hundreds: search, buckets, pages.
     const [query, setQuery] = useState("");
     const [bucket, setBucket] = useState<SharedBucket>("all");
@@ -122,6 +125,13 @@ export function ShareModalSharedList({
             {view.shown.length === 0 && (
                 <NoMatch className="rounded-xl border border-dashed border-border py-5 text-center">{t("share.list.noMatch")}</NoMatch>
             )}
+            {/* 有人的帳號被停用了：名單最上面先說一聲，不用一列一列找。/ Someone's account is disabled: say so above the list, no row-by-row hunting. */}
+            {disabledCount > 0 && (
+                <p className="flex items-start gap-1.5 text-xs text-warning">
+                    <span className="mt-1 size-1.5 shrink-0 rounded-full bg-warning" aria-hidden />
+                    {t("share.accountsDisabled", { count: disabledCount })}
+                </p>
+            )}
             {rows.length > 0 && (
             <PageHold pager={pager} resetKey={`${query}|${bucket}`} className="overflow-hidden rounded-xl ring-1 ring-inset ring-border/80">
             <ul className="divide-y divide-border/70">
@@ -139,7 +149,10 @@ export function ShareModalSharedList({
                                     {sharedUser.username.slice(0, 1)}
                                 </span>
                                 <span className="flex min-w-0 flex-col items-start">
-                                    <span className="max-w-full truncate text-sm text-foreground">{sharedUser.username}</span>
+                                    <span className="flex max-w-full flex-wrap items-center gap-x-2">
+                                        <span className="min-w-0 truncate text-sm text-foreground">{sharedUser.username}</span>
+                                        {sharedUser.is_active === false && <AccountDisabled />}
+                                    </span>
                                     {via && (
                                         <button
                                             type="button"
@@ -228,5 +241,16 @@ export function ShareModalSharedList({
             )}
             <Pagination pager={pager} className="mt-2.5" />
         </section>
+    );
+}
+
+/** 帳號被停用的標記（分享名單、通道列表的名單、通道頁的存取分頁共用）。/ The disabled-account mark (share list, tunnel list's hover list, tunnel page's Access tab). */
+export function AccountDisabled() {
+    const { t } = useI18n();
+    return (
+        <span className="inline-flex shrink-0 items-center gap-1 text-xs text-warning" title={t("share.accountDisabledHint")}>
+            <span className="size-1.5 rounded-full bg-warning" aria-hidden />
+            {t("share.accountDisabled")}
+        </span>
     );
 }
