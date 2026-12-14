@@ -2,16 +2,16 @@
  * 金鑰詳情，分頁放在左側欄（跟偏好設定一樣），視窗固定高度、切頁不跳動：
  * 「概覽」= ID、類型與演算法、長度（位元）、指紋的三種寫法（SHA256、SHA256 十六進位、MD5 十六進位，各自可複製——不同工具
  * 顯示的不一樣）、效期、建立 / 最後使用與它在幾台裝置上；「編輯」= 名稱、說明、群組、公鑰（不能和別把重複；
- * 換了內容，Telepy 會在每台有這把金鑰的裝置上換成新的）與效期；「裝置」= 它在每台裝置每個帳號上的狀態，勾選立即生效。
+ * 換了內容，Telepy 會在每台有這把金鑰的裝置上換成新的）與效期；「裝置」= 它怎麼到每台裝置（直接加入 / 群組授予）與每個帳號上的狀態，按鈕立即生效。
  * 有沒存的改動或要修正的欄位時，「編輯」分頁標一個點；「儲存」只在編輯頁或有改動時出現。
  * Key details with tabs in a side rail (like Preferences) and a fixed height: Overview (id, type and algorithm, size
  * in bits, the fingerprint's three spellings — SHA256, SHA256 in hex, MD5 in hex, each copyable, since tools differ in
  * which they show —, expiry, created / last used, how many devices), Edit (name, description, group, public key — unique; new key
  * material is re-installed on every device that has it — and expiry) and Devices (its state on every device
- * account; ticks apply at once). Unsaved or invalid fields dot the Edit tab; Save shows there or while dirty.
+ * account and how it gets there — added directly / granted by a group; its buttons apply at once). Unsaved or invalid fields dot the Edit tab; Save shows there or while dirty.
  */
 import React, { useEffect, useMemo, useState } from "react";
-import { ArrowRight, HardDrive, Hash, Info, KeyRound, Layers, Loader2, Pencil, Save, Settings2 } from "lucide-react";
+import { ArrowRight, HardDrive, Hash, Info, KeyRound, Loader2, Pencil, Save, Settings2 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { NavTabLabel, NavTabs } from "@/components/ui/nav-tabs";
 import { Button } from "@/components/ui/button";
@@ -27,11 +27,12 @@ import { formatRelativeTime } from "@/lib/relativeTime";
 import { fingerprint, fingerprintForms, keyProblem, parsePublicKey, shortFingerprint, type FingerprintForms, type KeyProblem } from "@/lib/sshKeys";
 import type { TranslationKey } from "@/locales/en";
 import type { KeyDevice, KeyTarget, UserKey } from "@/types/keys";
-import type { KeyGroup, KeyGroupSource } from "@/types/groups";
+import type { KeyGroup } from "@/types/groups";
 import type { KeyPatch, KeyPatchErrors } from "@/hooks/useKeysPage";
 import { KeyTypeBadge } from "./KeyList";
 import { OnlineDot, RoleBadge } from "./DeviceMatrix";
-import { TargetChips } from "./TargetChips";
+import { DirectAction, PlacementState, SourceLine, WidenPopover, useDirectAdd } from "./KeySource";
+import { sourceOnDevice, type KeySource } from "@/lib/keySource";
 import { DeviceFilterBar, DeviceFilterFooter, needsAttention, useDeviceFilter } from "./DeviceFilter";
 import { KeyExpiryField } from "@/components/keys/KeyExpiryField";
 import { KeyExpiryText } from "@/components/keys/KeyList";
@@ -77,13 +78,13 @@ export function KeyDetailsModal({
 }
 
 /**
- * 這把金鑰在每台裝置上：在那裡（直接或經由金鑰群組）的才有 targets；`direct` = 直接在清單上（勾選框就是它）。
- * The key on every device: targets when it is there (directly or through key groups); `direct` = listed
- * directly (that is what the tick means).
+ * 這把金鑰在每台裝置上：在那裡（直接加入或金鑰群組授予）的才有 targets；`source` = 怎麼到這台、各涵蓋哪些帳號。
+ * The key on every device: targets when it is there (added directly or granted by key groups); `source` = how it
+ * gets there and which accounts each way covers.
  */
-type Placement = { device: KeyDevice; targets: KeyTarget[] | null; direct: boolean; groups: KeyGroupSource[] };
+type Placement = { device: KeyDevice; targets: KeyTarget[] | null; source: KeySource };
 
-/** 這把金鑰在幾台清單上、幾台全裝好、幾台要處理。/ Devices with this key listed, fully installed, needing attention. */
+/** 這把金鑰在幾台上、幾台全裝好、幾台要處理。/ Devices with this key, fully installed, needing attention. */
 function deviceCounts(devices: KeyDevice[], keyId: number) {
     let on = 0;
     let installed = 0;
@@ -105,17 +106,19 @@ function rank(p: Placement): number {
     return p.targets ? 1 : 2;
 }
 
-/** 很多台也看得完：摘要、問題排前面、搜尋 / 篩選、勾選直接放上或拿掉。
- *  Scales to many devices: a summary, problems first, search / filter, and a tick per device. */
+/**
+ * 很多台也看得完：摘要、問題排前面、搜尋 / 篩選。每台一列：怎麼到這台（直接加入 / 群組授予，各自的帳號）與一顆
+ * 依來源改字的按鈕；群組只給部分帳號時，直接加入要先確認。
+ * Scales to many devices: a summary, problems first, search / filter. One row per device: how the key gets there
+ * (added directly / granted by a group, with their accounts) and one button whose words follow that; when the group
+ * grants only some accounts, adding directly asks first.
+ */
 function KeyDevices({ keyItem, devices, pending, onToggle, onManageDevice }: { keyItem: UserKey } & Omit<DevicesProps, "limits" | "keyGroups">) {
     const { t } = useI18n();
     const placements = useMemo<Placement[]>(
         () =>
             devices
-                .map((device) => {
-                    const k = device.keys.find((x) => x.user_key_id === keyItem.id);
-                    return { device, targets: k?.targets ?? null, direct: !!k && k.direct !== false, groups: k?.groups ?? [] };
-                })
+                .map((device) => ({ device, targets: device.keys.find((x) => x.user_key_id === keyItem.id)?.targets ?? null, source: sourceOnDevice(device, keyItem.id) }))
                 .sort((a, b) => rank(a) - rank(b) || a.device.host_friendly_name.localeCompare(b.device.host_friendly_name)),
         [devices, keyItem.id]
     );
@@ -142,45 +145,71 @@ function KeyDevices({ keyItem, devices, pending, onToggle, onManageDevice }: { k
             {/* 翻頁時保留整頁高度：最後一頁筆數少，頁碼列也不會往上跳。/ Keeps a whole page's height while paging, so the pager never jumps up. */}
             <PageHold pager={filter.pager} resetKey={`${filter.query}|${filter.mode}`}>
             <ul className="divide-y divide-border/70 rounded-xl ring-1 ring-inset ring-border/80">
-                {filter.visible.map(({ device, targets, direct, groups }) => {
-                    const busy = pending.has(`${device.tunnel_id}:${keyItem.id}`);
-                    const id = `key-${keyItem.id}-dev-${device.tunnel_id}`;
-                    return (
-                        <li key={device.tunnel_id} className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
-                            <label htmlFor={id} className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
-                                {busy ? (
-                                    <Loader2 size={16} className="mt-0.5 animate-spin text-primary" aria-hidden />
-                                ) : (
-                                    <input id={id} type="checkbox" checked={direct} onChange={(e) => onToggle(device, keyItem, e.target.checked)} className="mt-0.5 size-4 accent-primary" />
-                                )}
-                                <span className="flex min-w-0 flex-col gap-1">
-                                    <span className="flex flex-wrap items-center gap-2 text-sm">
-                                        <span className="truncate text-foreground">{device.host_friendly_name}</span>
-                                        <RoleBadge role={device.role} />
-                                        <OnlineDot online={device.online} />
-                                        {groups.map((g) => (
-                                            <Chip key={g.id} title={t("groups.viaGroup", { name: g.name })}>
-                                                <Layers aria-hidden /> {t("groups.viaGroupShort", { name: g.name })}
-                                            </Chip>
-                                        ))}
-                                    </span>
-                                    {targets ? (
-                                        <TargetChips targets={targets} online={device.online} />
-                                    ) : (
-                                        <span className="text-xs text-muted-foreground">{t("keys.matrix.notInList")}</span>
-                                    )}
-                                </span>
-                            </label>
-                            <Button type="button" variant="ghost" size="xs" onClick={() => onManageDevice(device)} className="text-muted-foreground hover:text-foreground" title={t("keys.matrix.manage")}>
-                                <Settings2 /> <span className="sr-only sm:not-sr-only">{t("keys.matrix.manage")}</span>
-                            </Button>
-                        </li>
-                    );
-                })}
+                {filter.visible.map(({ device, targets, source }) => (
+                    <DeviceRow
+                        key={device.tunnel_id}
+                        device={device}
+                        targets={targets}
+                        source={source}
+                        keyItem={keyItem}
+                        busy={pending.has(`${device.tunnel_id}:${keyItem.id}`)}
+                        onToggle={onToggle}
+                        onManageDevice={onManageDevice}
+                    />
+                ))}
             </ul>
             </PageHold>
             <DeviceFilterFooter filter={filter} />
         </div>
+    );
+}
+
+/**
+ * 裝置清單的一列：名稱、來源、各帳號狀態，以及依來源改字的按鈕。確認是按鈕旁的浮層，換頁就跟著這一列卸載。
+ * One row of the device list: name, source, per-account state and the button whose words follow the source. The
+ * confirmation is a popover by the button and goes away with the row when the page changes.
+ */
+function DeviceRow({
+    device,
+    targets,
+    source,
+    keyItem,
+    busy,
+    onToggle,
+    onManageDevice,
+}: Placement & { keyItem: UserKey; busy: boolean } & Pick<DevicesProps, "onToggle" | "onManageDevice">) {
+    const { t } = useI18n();
+    const { open: asking, shown, mark, returnRef, request, cancel, confirm } = useDirectAdd(source, () => onToggle(device, keyItem, true), busy);
+    return (
+        <li className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5 px-3.5 py-2.5">
+            <div className="flex min-w-0 flex-[1_1_14rem] flex-col gap-1">
+                <span className="flex flex-wrap items-center gap-2 text-sm">
+                    <span className="truncate text-foreground">{device.host_friendly_name}</span>
+                    <RoleBadge role={device.role} />
+                    <OnlineDot online={device.online} />
+                </span>
+                <SourceLine source={source} />
+                {targets && <PlacementState targets={targets} online={device.online} expired={keyItem.expired} allowedCount={device.account_list.length} />}
+            </div>
+            <div className="ml-auto flex shrink-0 items-center gap-1">
+                <WidenPopover open={asking} shown={shown} mark={mark} busy={busy} deviceName={device.host_friendly_name} onCancel={cancel} onConfirm={confirm}>
+                    <span className="inline-flex">
+                        <DirectAction
+                            ref={returnRef}
+                            source={source}
+                            busy={busy}
+                            keyName={keyItem.host_friendly_name}
+                            deviceName={device.host_friendly_name}
+                            onAdd={request}
+                            onRemove={() => onToggle(device, keyItem, false)}
+                        />
+                    </span>
+                </WidenPopover>
+                <Button type="button" variant="ghost" size="xs" onClick={() => onManageDevice(device)} className="text-muted-foreground hover:text-foreground" title={t("keys.matrix.manage")}>
+                    <Settings2 /> <span className="sr-only sm:not-sr-only">{t("keys.matrix.manage")}</span>
+                </Button>
+            </div>
+        </li>
     );
 }
 
@@ -507,7 +536,7 @@ function KeyDetailsBody({
                     </Section>
                 </div>
 
-                {/* 在哪些裝置上（勾選立即生效，與儲存無關）/ Devices (ticks apply right away, separate from Save) */}
+                {/* 在哪些裝置上（按鈕立即生效，與儲存無關）/ Devices (the buttons apply right away, separate from Save) */}
                 <div role="tabpanel" hidden={tab !== "devices"}>
                     <Section icon={<HardDrive />} title={t("keys.onDevices")} description={t("keys.details.devicesHint")}>
                         <KeyDevices keyItem={keyItem} {...devices} />

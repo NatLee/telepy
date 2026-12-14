@@ -51,11 +51,17 @@ export function useDeviceFilter<T>(
         }),
         [items, isOn, isProblem]
     );
-    // 選的分類變空了就退回全部（例如最後一個問題解決了）。/ Fall back to "all" when the chosen bucket empties.
-    const effective: DeviceFilterMode = mode !== "all" && counts[mode] === 0 ? "all" : mode;
+    // 選的分類變空了就退回全部（例如最後一個問題解決了）；篩選列沒顯示時（裝置少）一律全部——否則預設的「有這把
+    // 金鑰」會把其他裝置藏起來，又沒有地方切回來。
+    // Fall back to "all" when the chosen bucket empties, and always while the controls are hidden (few devices):
+    // otherwise the initial "has this key" hid every other device with no way back.
+    const showControls = items.length >= FILTER_FROM;
+    const effective: DeviceFilterMode = !showControls || (mode !== "all" && counts[mode] === 0) ? "all" : mode;
+    // 搜尋也一樣：裝置變少、搜尋框不見了，打過的字就不再生效（不然清不掉）。/ Same for the search once its box is gone.
+    const shownQuery = showControls ? query : "";
 
     const filtered = useMemo(() => {
-        const q = query.trim().toLowerCase();
+        const q = shownQuery.trim().toLowerCase();
         return items.filter((it) => {
             if (effective === "on" && isOn && !isOn(it)) return false;
             if (effective === "problems" && isProblem && !isProblem(it)) return false;
@@ -63,13 +69,13 @@ export function useDeviceFilter<T>(
             const d = device(it);
             return d.host_friendly_name.toLowerCase().includes(q) || d.accounts.some((a) => a.toLowerCase().includes(q));
         });
-    }, [items, query, effective, isOn, isProblem, device]);
+    }, [items, shownQuery, effective, isOn, isProblem, device]);
 
     const paged = opts.collapse !== false;
-    const pager = usePagination(filtered.length, { storageKey: "telepy.deviceListPageSize", resetKey: `${query}|${effective}` });
+    const pager = usePagination(filtered.length, { storageKey: "telepy.deviceListPageSize", resetKey: `${shownQuery}|${effective}` });
     const visible = paged ? pageSlice(filtered, pager.page, pager.size) : filtered;
     return {
-        query,
+        query: shownQuery,
         setQuery,
         mode: effective,
         setMode,
@@ -78,7 +84,7 @@ export function useDeviceFilter<T>(
         visible,
         /** 分頁狀態（不分頁時 null）。/ The pager (null without pages). */
         pager: paged ? pager : null,
-        showControls: items.length >= FILTER_FROM,
+        showControls,
     };
 }
 

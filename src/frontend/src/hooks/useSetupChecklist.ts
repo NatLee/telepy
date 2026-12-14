@@ -137,8 +137,9 @@ export function useSetupChecklist({ tunnelId, username, keyCount, online, mode, 
         keysToPlace: planKeyCount(plan),
         role: data?.tunnel.role ?? null,
         deviceKeysLoaded: data !== null,
-        busy: deviceKeys.busy,
-        addKeys: () => deviceKeys.placeMine(plan),
+        // 資料還沒在變更後重讀到（`locked`）時也算忙：計畫是照舊資料算的。/ Also busy while the data is not re-read after a change.
+        busy: deviceKeys.busy ?? (deviceKeys.locked ? "locked" : null),
+        addKeys: () => !deviceKeys.locked && deviceKeys.placeMine(plan),
         markConfig,
         /** telepy 有沒有被看到登入過（不是自己勾的）。/ Whether a CLI sign-in was seen (not ticked by hand). */
         cliSeen: (cliSignIns?.length ?? 0) > 0,

@@ -113,7 +113,7 @@ function KeysAreaDialogs({ area }: { area: KeysArea }) {
                 }}
             />
 
-            <DeviceKeysModal tunnelId={page.openDeviceId} onClose={() => page.openDevice(null)} onChanged={page.fetchDevices} />
+            <DeviceKeysModal tunnelId={page.openDeviceId} onClose={() => page.openDevice(null)} onChanged={(confirmed) => void (confirmed ? page.fetchDevicesAfterChange() : page.fetchDevices())} />
 
             <ConfirmDialog
                 isOpen={!!deleting}

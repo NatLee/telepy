@@ -12,16 +12,17 @@
  * sections; page size in `telepy.keyDevicesPageSize`. The search always covers every device. A table on desktop
  * (scrolls sideways with many keys, device and action columns stay put), cards on phones.
  */
-import React, { useRef, useState } from "react";
+import React, { useId, useRef, useState } from "react";
 import Link from "next/link";
-import { HardDrive, Layers, Loader2, Plus, RefreshCw, Settings2, ShieldAlert } from "lucide-react";
+import { Check, HardDrive, Layers, Loader2, Plus, RefreshCw, Settings2, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
 import type { KeyDevice, TunnelRole, UserKey } from "@/types/keys";
 import type { TunnelGroup } from "@/types/groups";
-import { TargetChips } from "./TargetChips";
+import { PlacementState, WidenPopover, useDirectAdd } from "./KeySource";
+import { sourceOnDevice } from "@/lib/keySource";
 import { DeviceFilterBar, DeviceFilterFooter, needsAttention, useDeviceFilter } from "./DeviceFilter";
 import { Pagination } from "@/components/ui/pagination";
 import { usePagination, useSectionPages } from "@/hooks/usePagination";
@@ -85,7 +86,8 @@ function DeviceHeading({ device }: { device: KeyDevice }) {
                 <OnlineDot online={device.online} />
             </div>
             {device.accounts.length > 0 ? (
-                <p className="mt-0.5 truncate text-[0.75rem] text-muted-foreground" title={device.accounts.join(", ")}>
+                // 帳號名單換行而不截斷（手機卡片上原本被切成 "root, deploy, p…"）。/ The account list wraps instead of being cut.
+                <p className="mt-0.5 text-[0.75rem] text-muted-foreground [overflow-wrap:anywhere]">
                     {t("keys.matrix.accounts")} <span className="font-mono text-foreground/80">{device.accounts.join(", ")}</span>
                 </p>
             ) : (
@@ -99,70 +101,89 @@ function DeviceHeading({ device }: { device: KeyDevice }) {
 }
 
 /**
- * 一格：勾選框＋（經由的群組、各帳號狀態）。「在清單上 / 不在清單上」只在滑過勾選框時出現（勾選本身就說明了），
- * 手機上 `label` 是金鑰名稱。
- * One cell: the checkbox plus (groups it comes through, per-account state). "On / not on the list" only shows on
- * hover (the tick says it already); on phones `label` is the key's name.
+ * 一格：勾選框 = 直接加入（群組授予的另外標出來，取消勾選不會拿掉它），加上經由的群組（只給部分帳號時寫出帳號）
+ * 與各帳號狀態。群組只給部分帳號時，勾選會先在格子旁問一次（直接加入 = 所有帳號）。手機上 `label` 是金鑰名稱。
+ * One cell: the checkbox = added directly (group grants are marked apart and unticking leaves them), the groups it
+ * comes through (with their accounts when limited) and the per-account state. When a group grants only some
+ * accounts, ticking asks first next to the cell (a direct add covers every account). On phones `label` is the key's name.
  */
 function Cell({ device, keyItem, busy, onToggle, label }: { device: KeyDevice; keyItem: UserKey; busy: boolean; onToggle: (on: boolean) => void; label?: string }) {
     const { t } = useI18n();
     const placed = device.keys.find((k) => k.user_key_id === keyItem.id);
-    // 勾選 = 直接在清單上；經由金鑰群組來的另外標出來（取消勾選不會拿掉它）。
-    // The tick = listed directly; keys that come through key groups are marked separately (unticking leaves them).
-    const direct = !!placed && placed.direct !== false;
-    const groups = placed?.groups ?? [];
-    const id = `cell-${device.tunnel_id}-${keyItem.id}`;
-    const state = direct ? t("keys.matrix.inList") : groups.length ? t("groups.matrix.viaGroup") : t("keys.matrix.notInList");
+    const source = sourceOnDevice(device, keyItem.id);
+    const direct = source.direct !== null;
+    // 表格與手機卡片同時掛著，id 不能只靠裝置 + 金鑰。/ The table and the phone cards are both mounted: ids must be unique.
+    const id = useId();
+    const { open: asking, shown, mark, returnRef, request, cancel, confirm } = useDirectAdd(source, () => onToggle(true), busy);
+    const state = [source.direct && t("keys.source.direct"), source.group && t("keys.source.group", { groups: source.groupNames.join(", ") })].filter(Boolean).join(" ＋ ") || t("keys.source.none");
+    // 沒涵蓋到的帳號（灰色劃線）：兩種來源合起來還沒給的。/ Accounts neither source covers (struck through).
+    const covered = source.effective.all ? null : new Set(source.effective.names);
+    const unchosen = covered ? device.accounts.filter((a) => !covered.has(a)) : [];
     return (
         <div className="flex min-w-0 items-start gap-2">
-            <label htmlFor={id} title={state} className="-m-1 flex shrink-0 cursor-pointer items-center rounded-md p-1 has-[:disabled]:cursor-wait">
-                {busy ? (
-                    <Loader2 size={16} className="animate-spin text-primary" aria-hidden />
-                ) : (
-                    <input
-                        id={id}
-                        type="checkbox"
-                        checked={direct}
-                        disabled={busy}
-                        onChange={(e) => onToggle(e.target.checked)}
-                        className="size-4 cursor-pointer rounded accent-primary"
-                    />
-                )}
-                <span className="sr-only">
-                    {t("keys.matrix.toggleAria", { key: keyItem.host_friendly_name, device: device.host_friendly_name })} ({state})
-                </span>
-            </label>
-            {(label || groups.length > 0 || placed) && (
+            <WidenPopover open={asking} shown={shown} mark={mark} busy={busy} deviceName={device.host_friendly_name} onCancel={cancel} onConfirm={confirm} align="start">
+                <label htmlFor={id} title={state} className="-m-1 flex shrink-0 cursor-pointer items-center rounded-md p-1 has-[:disabled]:cursor-wait">
+                    {busy ? (
+                        <Loader2 size={16} className="animate-spin text-primary" aria-hidden />
+                    ) : (
+                        <input
+                            id={id}
+                            ref={returnRef}
+                            type="checkbox"
+                            checked={direct}
+                            disabled={busy}
+                            onChange={(e) => (e.target.checked ? request() : onToggle(false))}
+                            className="size-4 cursor-pointer rounded accent-primary"
+                        />
+                    )}
+                    <span className="sr-only">
+                        {t("keys.matrix.toggleAria", { key: keyItem.host_friendly_name, device: device.host_friendly_name })} ({state})
+                    </span>
+                </label>
+            </WidenPopover>
+            {(label || source.groups.length > 0 || placed) && (
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
                     {label && (
                         <span className="mr-1 min-w-0 max-w-full truncate text-xs text-foreground" title={label}>
                             {label}
                         </span>
                     )}
-                    {groups.map((g) => (
-                        <span key={g.id} className="inline-flex max-w-full items-center gap-1 rounded-sm bg-muted px-1.5 py-px text-[0.75rem] text-muted-foreground" title={t("groups.viaGroup", { name: g.name })}>
-                            <Layers size={11} className="shrink-0" aria-hidden /> <span className="truncate">{g.name}</span>
+                    {/* 群組只給部分帳號時寫出這台實際涵蓋的帳號。/ A group limited to some accounts names what it covers here. */}
+                    {source.groups.map((g) => (
+                        <span key={g.id} className="inline-flex max-w-full items-center gap-1 rounded-sm bg-muted px-1.5 py-px text-[0.75rem] text-muted-foreground" title={t("keys.source.group", { groups: g.name })}>
+                            <Layers size={11} className="shrink-0" aria-hidden />
+                            <span className="[overflow-wrap:anywhere]">{g.coverage.all ? g.name : `${g.name} · ${g.coverage.names.join(", ") || "—"}`}</span>
                         </span>
                     ))}
-                    {placed && (
-                        <TargetChips
-                            compact
-                            className="contents"
-                            targets={placed.targets}
-                            online={device.online}
-                            unchosen={direct && groups.length === 0 ? unchosenAccounts(placed.accounts, device.account_list) : device.accounts.filter((a) => !placed.targets.some((x) => x.username === a))}
-                        />
-                    )}
+                    {placed && <PlacementState compact className="contents" targets={placed.targets} online={device.online} unchosen={unchosen} expired={keyItem.expired} allowedCount={device.account_list.length} />}
                 </div>
             )}
         </div>
     );
 }
 
-/** 金鑰只選了部分帳號：沒選的帳號名（矩陣上以灰籤標示）。/ Accounts the key was not chosen for (shown muted). */
-export function unchosenAccounts(chosen: number[] | null, accounts: { id: number; username: string }[]): string[] {
-    if (chosen === null) return [];
-    return accounts.filter((a) => !chosen.includes(a.id)).map((a) => a.username);
+/**
+ * 圖例：勾選 = 直接加入、層疊圖示 = 金鑰群組授予；取消勾選只拿掉直接加入的。只在畫面上有群組授予時出現。
+ * The legend: the tick = added directly, the layers icon = granted by a key group; unticking removes only the
+ * direct add. Shown only when a group grant is on screen.
+ */
+function SourceLegend() {
+    const { t } = useI18n();
+    return (
+        <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5">
+                <span className="grid size-3.5 place-items-center rounded-[3px] bg-primary text-primary-foreground" aria-hidden>
+                    <Check size={10} strokeWidth={3} />
+                </span>
+                {t("keys.source.legendDirect")}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+                <Layers size={12} aria-hidden />
+                {t("keys.source.legendGroup")}
+            </span>
+            <span>{t("keys.source.legendNote")}</span>
+        </p>
+    );
 }
 
 const isProblem = (d: KeyDevice) => d.keys.some((k) => needsAttention(k.targets, d.online));
@@ -204,6 +225,8 @@ export function DeviceMatrix({
         collapse: false,
     });
     const top = useRef<HTMLDivElement>(null);
+    // 畫面上的金鑰有任何一把經由群組到某台，才需要圖例。/ The legend only matters once a shown key comes through a group somewhere.
+    const anyGroup = devices.some((d) => d.keys.some((k) => (k.groups?.length ?? 0) > 0 && keys.some((x) => x.id === k.user_key_id)));
     const filtering = filter.query.trim() !== "" || filter.mode !== "all";
     const sections = grouped ? matrixSections(filter.visible, devices, tunnelGroups, (d) => d.tunnel_id, filtering) : [];
 
@@ -339,6 +362,7 @@ export function DeviceMatrix({
                 </div>
                 {toolbar}
             </div>
+            {anyGroup && <SourceLegend />}
             {/* 桌面：表格。`relative` 讓 sr-only 的欄位名留在捲動框裡（否則整頁會被撐寬）。
                 Desktop: table. `relative` keeps the sr-only column title inside the scroll box (it widened the page). */}
             {filter.filtered.length > 0 && (

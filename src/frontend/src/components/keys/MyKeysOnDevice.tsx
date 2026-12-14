@@ -1,11 +1,12 @@
 /**
  * 裝置金鑰面板的「你的金鑰」分頁：金鑰與金鑰群組在同一張清單裡一覽。每個金鑰群組是一段（標題列的勾選 = 把整組
- * 交給這台），組裡的金鑰列在它下面，沒分組的放最後；每把金鑰一列：勾選 = 直接放進這台的清單，旁邊寫它怎麼到這台
- * （直接 / 經由群組 / 兩者）、裝到哪些帳號（可選），以及每個帳號上的實際狀態。金鑰多時有搜尋、每段先顯示幾把。
+ * 交給這台），組裡的金鑰列在它下面，沒分組的放最後；每把金鑰一列：它怎麼到這台（直接加入 / 群組授予 / 兩者，
+ * 各自的帳號；直接加入的帳號可選）、一顆依來源改字的按鈕（`KeySource.tsx`），以及每個帳號上的實際狀態。
+ * 金鑰多時有搜尋、每段先顯示幾把。
  * The device panel's "Your keys" tab: keys and key groups in one list. Each key group is a section (its header's
- * tick grants the whole group to this device) with its keys under it, ungrouped keys last; each key is one row —
- * the tick puts it on this device's list directly — saying how it gets here (directly / through a group / both),
- * which accounts it goes into (adjustable) and its real state per account. Many keys get a search and short
+ * tick grants the whole group to this device) with its keys under it, ungrouped keys last; each key is one row
+ * saying how it gets here (added directly / granted by a group / both, with their accounts; the direct add's are
+ * adjustable), one button whose words follow that (`KeySource.tsx`) and its real state per account. Many keys get a search and short
  * sections with "show more".
  */
 import { NoMatch } from "@/components/ui/tapi-note";
@@ -21,11 +22,11 @@ import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { shortFingerprint } from "@/lib/sshKeys";
 import { chosenCount, toggleChosen } from "@/lib/keyPlacement";
-import { groupHere, initialOrder, keySections, reachOf, reachSummary, type Reach } from "@/lib/myKeysHere";
-import type { TranslationKey } from "@/locales/en";
+import { groupHere, initialOrder, keySections, reachOf, reachSummary } from "@/lib/myKeysHere";
+import { sourceOfMyKey } from "@/lib/keySource";
 import type { DeviceAccount, DeviceKeys, KeyTarget } from "@/types/keys";
 import type { MyKeyGroupHere } from "@/types/groups";
-import { TargetChips } from "./TargetChips";
+import { DirectAction, PlacementState, SourceLine, WidenPopover, useDirectAdd } from "./KeySource";
 
 /** 這麼多把以上才有搜尋。/ Search from this many keys on. */
 export const MY_KEYS_FILTER_FROM = 7;
@@ -33,12 +34,6 @@ export const MY_KEYS_FILTER_FROM = 7;
 export const MY_KEYS_COLLAPSED = 8;
 
 type MyKey = DeviceKeys["my_keys"][number];
-
-const REACH: Record<Exclude<Reach, "none">, { label: TranslationKey; tip: TranslationKey }> = {
-    direct: { label: "keys.here.reachDirect", tip: "keys.here.reachDirectTip" },
-    group: { label: "keys.here.reachGroup", tip: "keys.here.reachGroupTip" },
-    both: { label: "keys.here.reachBoth", tip: "keys.here.reachBothTip" },
-};
 
 /**
  * 清單上的金鑰要裝到哪些帳號：預設「我的每個帳號」，浮層裡每個帳號一個勾選框；取消勾選的帳號下次同步就移除。
@@ -94,59 +89,73 @@ function AccountPicker({ k, accounts, busy, onChange }: { k: MyKey; accounts: De
 
 interface Handlers {
     busy: string | null;
+    /** 有變更還在跑、或變更後沒讀到新資料：直接加入先等（`useDeviceKeys().locked`）。/ Direct adds wait (`useDeviceKeys().locked`). */
+    locked?: boolean;
     onToggle: (keyId: number, on: boolean) => void;
     onSetAccounts: (keyId: number, accounts: number[] | null) => void;
     onToggleGroup: (groupId: number, on: boolean, grantId?: number) => void;
 }
 
-/** 一把金鑰一列。/ One row per key. */
-function KeyRow({ k, d, targets, busy, onToggle, onSetAccounts, indent }: { k: MyKey; d: DeviceKeys; targets: KeyTarget[] | null; indent: boolean } & Omit<Handlers, "onToggleGroup">) {
+/**
+ * 一把金鑰一列：怎麼到這台（直接加入 / 群組授予，各自的帳號；直接加入的帳號可在這裡選）與一顆依來源改字的按鈕；
+ * 群組只給部分帳號時，直接加入要先確認。
+ * One row per key: how it gets here (added directly / granted by a group, with their accounts; the direct add's
+ * accounts are chosen here) and one button whose words follow that; when the group grants only some accounts,
+ * adding directly asks first.
+ */
+function KeyRow({ k, d, targets, busy, locked: lockedByPanel = false, onToggle, onSetAccounts, indent }: { k: MyKey; d: DeviceKeys; targets: KeyTarget[] | null; indent: boolean } & Omit<Handlers, "onToggleGroup">) {
     const { t } = useI18n();
     const keyBusy = busy === `key:${k.id}` || busy === "all" || busy === `accounts:${k.id}`;
-    const reach = reachOf(k);
-    const id = `here-key-${k.id}`;
-    // 帳號只在直接放上、而且有兩個以上帳號時能選。/ Accounts are chosen only for a direct entry with 2+ accounts.
+    const source = sourceOfMyKey(k, d.account_ids);
+    // 面板上任何一個變更還在跑、或變更後沒讀到新資料，就先別讓人直接加入：來源可能已經不一樣了。
+    // While any change in the panel is in flight or was not re-read, adding directly waits: the source may differ.
+    const locked = busy !== null || lockedByPanel;
+    const { open: asking, shown, mark, returnRef, request, cancel, confirm } = useDirectAdd(source, () => onToggle(k.id, true), locked);
+    // 帳號只在直接加入、而且有兩個以上帳號時能選。/ Accounts are chosen only for a direct add with 2+ accounts.
     const picker = k.in_list && d.account_ids.length > 1;
     return (
-        <li className={cn("flex flex-col gap-1.5 py-2.5 pr-3.5 @xl:flex-row @xl:items-center @xl:justify-between @xl:gap-3", indent ? "pl-9" : "pl-3.5", reach !== "none" && "bg-primary/[0.03]")}>
-            <label htmlFor={id} className="flex min-w-0 cursor-pointer items-start gap-2.5" title={k.fingerprint ?? ""}>
-                {keyBusy ? (
-                    <Loader2 size={16} className="mt-0.5 shrink-0 animate-spin text-primary" aria-hidden />
-                ) : (
-                    <input id={id} type="checkbox" checked={k.in_list} onChange={(e) => onToggle(k.id, e.target.checked)} className="mt-0.5 size-4 shrink-0 accent-primary" aria-label={t("keys.here.toggleAria", { key: k.name })} />
-                )}
-                <span className="min-w-0">
-                    <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                        <KeyRound size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-                        <span className="break-all text-sm text-foreground">{k.name}</span>
-                        {k.expired && <Chip tone="danger">{t("keys.here.expired")}</Chip>}
-                    </span>
-                    <span className="mt-0.5 flex flex-wrap gap-x-2 font-mono text-xs text-muted-foreground">
-                        <span>{k.key_type ?? "?"}</span>
-                        {k.fingerprint && <span>{shortFingerprint(k.fingerprint)}</span>}
-                    </span>
+        <li className={cn("flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5 py-2.5 pr-3.5", indent ? "pl-9" : "pl-3.5", source.kind !== "none" && "bg-primary/[0.03]")}>
+            <div className="min-w-0 flex-[1_1_14rem]" title={k.fingerprint ?? ""}>
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <KeyRound size={14} className="shrink-0 text-muted-foreground" aria-hidden />
+                    <span className="break-all text-sm text-foreground">{k.name}</span>
+                    {k.expired && <Chip tone="danger">{t("keys.here.expired")}</Chip>}
                 </span>
-            </label>
-            <span className="flex min-w-0 flex-wrap items-center gap-1.5 pl-[1.625rem] @xl:shrink-0 @xl:justify-end @xl:pl-0">
-                {reach === "none" ? (
-                    <span className="text-xs text-muted-foreground">{t("keys.here.notHere")}</span>
-                ) : (
-                    <>
-                        <Chip tone={reach === "group" ? "neutral" : "primary"} title={t(REACH[reach].tip)}>
-                            {reach === "group" ? <Layers aria-hidden /> : null}
-                            {t(REACH[reach].label)}
-                        </Chip>
-                        {picker && <AccountPicker k={k} accounts={d.account_ids} busy={keyBusy} onChange={(accounts) => onSetAccounts(k.id, accounts)} />}
-                        {targets && <TargetChips targets={targets} online={d.tunnel.online} compact />}
-                    </>
+                <span className="mt-0.5 flex flex-wrap gap-x-2 font-mono text-xs text-muted-foreground">
+                    <span>{k.key_type ?? "?"}</span>
+                    {k.fingerprint && <span>{shortFingerprint(k.fingerprint)}</span>}
+                </span>
+                <SourceLine
+                    className="mt-1"
+                    source={source}
+                    directAccounts={picker ? <AccountPicker k={k} accounts={d.account_ids} busy={keyBusy || locked} onChange={(accounts) => onSetAccounts(k.id, accounts)} /> : undefined}
+                />
+                {targets && source.kind !== "none" && (
+                    <div className="mt-1 flex flex-wrap gap-1">
+                        <PlacementState targets={targets} online={d.tunnel.online} compact expired={!!k.expired} allowedCount={d.account_ids.length} />
+                    </div>
                 )}
-            </span>
+            </div>
+            <WidenPopover open={asking} shown={shown} mark={mark} busy={locked} deviceName={d.tunnel.host_friendly_name} onCancel={cancel} onConfirm={confirm}>
+                <span className="ml-auto inline-flex shrink-0">
+                    <DirectAction
+                        ref={returnRef}
+                        source={source}
+                        busy={keyBusy}
+                        disabled={locked}
+                        keyName={k.name}
+                        deviceName={d.tunnel.host_friendly_name}
+                        onAdd={request}
+                        onRemove={() => onToggle(k.id, false)}
+                    />
+                </span>
+            </WidenPopover>
         </li>
     );
 }
 
 /** 金鑰群組的標題列：勾選 = 整組交給這台。/ A key group's header row; the tick grants the whole group here. */
-function GroupHeader({ g, count, open, onOpen, busy, onToggle }: { g: MyKeyGroupHere; count: number; open: boolean; onOpen: () => void; busy: boolean; onToggle: (on: boolean) => void }) {
+function GroupHeader({ g, count, open, onOpen, busy, locked, onToggle }: { g: MyKeyGroupHere; count: number; open: boolean; onOpen: () => void; busy: boolean; locked: boolean; onToggle: (on: boolean) => void }) {
     const { t } = useI18n();
     const here = groupHere(g);
     return (
@@ -165,7 +174,7 @@ function GroupHeader({ g, count, open, onOpen, busy, onToggle }: { g: MyKeyGroup
                     {busy ? (
                         <Loader2 size={16} className="shrink-0 animate-spin text-primary" aria-hidden />
                     ) : (
-                        <input type="checkbox" checked={!!g.grant} onChange={(e) => onToggle(e.target.checked)} aria-label={t("groups.device.toggleAria", { name: g.name })} className="size-4 shrink-0 accent-primary" />
+                        <input type="checkbox" checked={!!g.grant} disabled={locked} onChange={(e) => onToggle(e.target.checked)} aria-label={t("groups.device.toggleAria", { name: g.name })} className="size-4 shrink-0 accent-primary" />
                     )}
                     <Layers size={14} className="shrink-0 text-muted-foreground" aria-hidden />
                     <span className="break-all text-sm text-foreground">{g.name}</span>
@@ -188,6 +197,7 @@ function GroupHeader({ g, count, open, onOpen, busy, onToggle }: { g: MyKeyGroup
 export function MyKeysOnDevice({
     d,
     busy,
+    locked = false,
     onToggle,
     onAddAll,
     onSetAccounts,
@@ -217,11 +227,15 @@ export function MyKeysOnDevice({
         const known = new Set(ids);
         return [...ids.flatMap((id) => byId.get(id) ?? []), ...keys.filter((k) => !known.has(k.id))];
     }, [keys, ids]);
-    const sections = useMemo(() => keySections(ordered, groups, query), [ordered, groups, query]);
+    // 金鑰變少、搜尋框不見了，打過的字就不再生效（不然清單空了又清不掉）。/ The search stops counting once its box is gone.
+    const shownQuery = keys.length >= MY_KEYS_FILTER_FROM ? query : "";
+    const sections = useMemo(() => keySections(ordered, groups, shownQuery), [ordered, groups, shownQuery]);
     const targetsOf = useMemo(() => new Map(d.entries.filter((e) => e.mine).map((e) => [e.user_key_id, e.targets])), [d.entries]);
     const sum = reachSummary(keys);
-    const notHere = keys.filter((k) => !k.in_list).map((k) => k.id);
-    const searching = query.trim().length > 0;
+    // 只算還沒到這台的：只經由群組來的已經在了，一起直接加入會悄悄多開帳號。
+    // Only keys not here at all: ones a group already brings are here, and adding them directly would quietly open more accounts.
+    const notHere = keys.filter((k) => reachOf(k) === "none").map((k) => k.id);
+    const searching = shownQuery.trim().length > 0;
 
     if (keys.length === 0 && groups.length === 0) {
         return (
@@ -260,7 +274,7 @@ export function MyKeysOnDevice({
                     {sum.viaGroup > 0 && <Chip><Layers aria-hidden /> {t("keys.here.countGroup", { count: sum.viaGroup })}</Chip>}
                 </span>
                 {notHere.length > 0 && keys.length > 1 && (
-                    <Button variant="ghost" size="sm" className="ml-auto text-primary hover:text-primary" disabled={busy === "all"} onClick={() => onAddAll(notHere)}>
+                    <Button variant="ghost" size="sm" className="ml-auto text-primary hover:text-primary" disabled={busy === "all" || locked} onClick={() => onAddAll(notHere)}>
                         <Plus /> {t("keys.device.addAllMine")}
                     </Button>
                 )}
@@ -284,6 +298,7 @@ export function MyKeysOnDevice({
                                         open={open}
                                         onOpen={() => toggleSet(closed, setClosed, sid)}
                                         busy={busy === `group:${s.group.id}`}
+                                        locked={locked}
                                         onToggle={(on) => onToggleGroup(s.group!.id, on, s.group!.grant?.id)}
                                     />
                                 ) : (
@@ -301,7 +316,7 @@ export function MyKeysOnDevice({
                                         ) : (
                                             <ul className="divide-y divide-border/50">
                                                 {shown.map((k) => (
-                                                    <KeyRow key={k.id} k={k} d={d} targets={targetsOf.get(k.id) ?? null} busy={busy} onToggle={onToggle} onSetAccounts={onSetAccounts} indent={!!s.group} />
+                                                    <KeyRow key={k.id} k={k} d={d} targets={targetsOf.get(k.id) ?? null} busy={busy} locked={locked} onToggle={onToggle} onSetAccounts={onSetAccounts} indent={!!s.group} />
                                                 ))}
                                             </ul>
                                         )}
