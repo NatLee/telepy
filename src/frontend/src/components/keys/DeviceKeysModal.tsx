@@ -55,14 +55,14 @@ import type { TranslationKey } from "@/locales/en";
 import { oldestCheck, type DeviceKeysState, type LastRemoval } from "@/hooks/useDeviceKeys";
 import type { DeviceKeys, KeyRemoval, RowState, ViewAccount, ViewRow } from "@/types/keys";
 import { isRemovable, ownerDisabledNote, splitUnplaced } from "@/lib/keyRows";
-import { accountsFromDevice, placeKey } from "@/lib/keyPlacement";
-import { effectiveIds, isHere, sourceOfMyKey, uniqueGroups } from "@/lib/keySource";
+import { isHere, sourceOfMyKey, uniqueGroups } from "@/lib/keySource";
 import { OnlineDot, RoleBadge } from "./DeviceMatrix";
-import { KeyPlacementFlow } from "./KeyPlacementFlow";
 import { MyKeysOnDevice } from "./MyKeysOnDevice";
 import { reachSummary } from "@/lib/myKeysHere";
 import { useFeatures } from "@/hooks/useFeatures";
 import { RowFilterBar, RowsMore, SelectAllRemovable, useRowFilter, useRowLimit, useRowSelection, type RowFilterState, type RowSelection } from "./KeyRowFilter";
+import { KeyReachDiagram } from "./KeyReachDiagram";
+import { keyReach } from "@/lib/keyReach";
 
 type Tone = "neutral" | "success" | "warning" | "danger" | "primary";
 
@@ -180,10 +180,8 @@ function PlacementDialog({ d, isOpen, onClose }: { d: DeviceKeys; isOpen: boolea
     const listed = d.my_keys.map((k) => ({ ...k, source: sourceOfMyKey(k, d.account_ids) })).filter((k) => isHere(k.source));
     const [keyId, setKeyId] = useState<number | null>(null);
     const key = listed.find((k) => k.id === keyId) ?? listed[0] ?? null;
-    const accounts = useMemo(() => accountsFromDevice(d.view.accounts, d.account_ids), [d.view.accounts, d.account_ids]);
-    const allowedIds = d.account_ids.map((a) => a.id);
     return (
-        <Modal isOpen={isOpen} onClose={onClose} title={t("keys.place.title")} description={t("keys.place.subtitle")} icon={<Info />} size="2xl" footer={<Button variant="outline" onClick={onClose}>{t("common.close")}</Button>}>
+        <Modal isOpen={isOpen} onClose={onClose} title={t("keys.place.title")} description={t("keys.place.subtitle")} icon={<Info />} size="4xl" footer={<Button variant="outline" onClick={onClose}>{t("common.close")}</Button>}>
             {key ? (
                 <div className="space-y-3">
                     {listed.length > 1 && (
@@ -200,7 +198,11 @@ function PlacementDialog({ d, isOpen, onClose }: { d: DeviceKeys; isOpen: boolea
                     {key.expired ? (
                         <Callout tone="info">{t("keys.place.expired")}</Callout>
                     ) : (
-                        <KeyPlacementFlow keyLabel={key.name} listLabel={d.tunnel.host_friendly_name} placements={placeKey(accounts, allowedIds, effectiveIds(key.source, d.account_ids))} />
+                        <KeyReachDiagram
+                            keyName={key.name}
+                            deviceName={d.tunnel.host_friendly_name}
+                            map={keyReach({ keyId: key.id, direct: key.in_list, directAccounts: key.accounts, groups: key.via_groups ?? [], allowed: d.account_ids, view: d.view.accounts })}
+                        />
                     )}
                     {d.platform?.windows && <Callout tone="info">{t("keys.place.adminFileTip")}</Callout>}
                 </div>

@@ -1,9 +1,9 @@
 /**
  * 金鑰區標題列「運作方式」按鈕打開的「裝置金鑰清單怎麼運作」視窗（跟其他頁面的 info 一樣是對話框）。
  * 上面是總覽：每個人勾自己的金鑰 → 裝置 pi-lab 的清單 → 裝置上各帳號的 authorized_keys；擁有者與被分享者的
- * 金鑰用不同顏色，分享已結束的那把劃掉。下面是放大其中一把（bob 的 laptop）：允許 ∩ 選定 → 哪些帳號的檔案，
- * 由 `lib/keyPlacement` 的純函式算出，裝置面板用同一張圖顯示真實狀態。兩張圖用同一個例子
- * （帳號 ubuntu / deploy / root；bob 能用 ubuntu 與 deploy，這把金鑰只選 ubuntu）。
+ * 金鑰用不同顏色，分享已結束的那把劃掉。下面是放大其中一把（bob 的 laptop）：每條路徑（直接加入、金鑰群組）→ 哪些帳號，
+ * 由 `lib/keyReach` 的純函式算出，裝置面板用同一張路徑圖（`KeyReachDiagram`）顯示真實狀態。兩張圖用同一個例子
+ * （帳號 ubuntu / deploy / root；bob 能用 ubuntu 與 deploy，這把金鑰兩條路徑都只給 ubuntu）。
  * 版面：容器夠寬（@3xl）橫排，否則直排；文字一律換行，不截斷、不溢出。
  * The "how device key lists work" dialog behind the keys area's "How it works" button. Overview on top:
  * everyone ticks their own keys → pi-lab's list → each account's authorized_keys (owner / sharee colours, the
@@ -17,9 +17,10 @@ import { Modal } from "@/components/ui/Modal";
 import { Callout } from "@/components/ui/callout";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
-import { EXAMPLE_ACCOUNTS, EXAMPLE_ALLOWED, EXAMPLE_CHOSEN, placeKey } from "@/lib/keyPlacement";
+import { exampleReach } from "@/lib/keyReach";
+import { KeyReachDiagram } from "./KeyReachDiagram";
 import type { TranslationKey } from "@/locales/en";
-import { FlowLink, FlowRow, KeyPlacementFlow } from "./KeyPlacementFlow";
+import { FlowLink, FlowRow } from "./FlowParts";
 
 type Who = "owner" | "sharee" | "revoked";
 
@@ -161,7 +162,8 @@ export function KeyListExplainerDialog({ isOpen, onClose }: { isOpen: boolean; o
             <section className="mt-5 rounded-xl bg-surface p-3 ring-1 ring-border sm:p-4">
                 <h3 className="text-sm text-foreground">{t("keys.place.title")}</h3>
                 <p className="mb-3 mt-0.5 text-xs text-muted-foreground">{t("keys.place.subtitle")}</p>
-                <KeyPlacementFlow keyLabel="bob/laptop" listLabel="pi-lab" placements={placeKey(EXAMPLE_ACCOUNTS, EXAMPLE_ALLOWED, EXAMPLE_CHOSEN)} note={t("keys.place.exampleNote")} />
+                <KeyReachDiagram keyName="bob/laptop" deviceName="pi-lab" map={exampleReach()} />
+                <p className="mt-2 text-xs text-muted-foreground">{t("keys.reach.exampleNote")}</p>
                 <Callout tone="info" title={t("keys.place.adminFile")} className="mt-3 text-xs leading-relaxed">
                     <span className="[overflow-wrap:anywhere]">{t("keys.place.adminFileTip")}</span>
                 </Callout>

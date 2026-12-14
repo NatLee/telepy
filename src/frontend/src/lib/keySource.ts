@@ -122,16 +122,6 @@ export function sourceOfMyKey(k: Pick<DeviceKeys["my_keys"][number], "in_list" |
     });
 }
 
-/**
- * 兩種來源合起來涵蓋的帳號，寫成帳號 id（null = 全部），給「金鑰去哪」那張圖用。
- * What both sources cover, as account ids (null = all), for the "where the key goes" diagram.
- */
-export function effectiveIds(s: Pick<KeySource, "effective">, allowed: SourceInput["allowed"]): number[] | null {
-    if (s.effective.all) return null;
-    const names = new Set(s.effective.names);
-    return allowed.filter((a) => names.has(a.username)).map((a) => a.id);
-}
-
 /** 同一個金鑰群組經由兩條路徑來時只留一個（顯示用）。/ One per key group when it comes two ways (for display). */
 export function uniqueGroups<G extends { id: number }>(groups: G[]): G[] {
     const seen = new Set<number>();
