@@ -203,6 +203,7 @@ async fn sharing_permissions_flow() {
     let r = app.get(&format!("/tunnels/available-users/{id}"), Some(&owner)).await;
     assert_eq!(r.json["users"].as_array().unwrap().len(), 1);
     assert_eq!(r.json["users"][0]["username"], "bob");
+    assert_eq!(r.json["users"][0]["is_active"], true);
 
     // share errors
     let r = app.post(&format!("/tunnels/share/{id}"), Some(&owner), json!({})).await;
@@ -252,6 +253,19 @@ async fn sharing_permissions_flow() {
     assert_eq!(u["permission_type"], "view");
     assert_eq!(u["allowed_target_usernames"][0]["id"], root_uid);
     assert!(u["shared_at"].as_str().unwrap().ends_with("+00:00"));
+    assert_eq!(u["is_active"], true);
+
+    // 停用 bob 的帳號：分享還在，名單與通道列表都看得出來；再啟用回來（後面還要用 bob）。
+    // Disable bob's account: the share stays and both the share list and the tunnel list say so; enabled again after (bob is used below).
+    let r = app.post(&format!("/api/user/users/{bob_id}"), Some(&owner), json!({"is_active": false})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = app.get(&format!("/tunnels/shared-users/{id}"), Some(&owner)).await;
+    assert_eq!((r.json["users"][0]["username"].as_str(), r.json["users"][0]["is_active"].as_bool()), (Some("bob"), Some(false)), "{}", r.text);
+    let r = app.get("/api/reverse/server/dashboard", Some(&owner)).await;
+    assert_eq!(r.json["tunnels"][0]["shared_with"][0]["is_active"], false, "{}", r.text);
+    let r = app.post(&format!("/api/user/users/{bob_id}"), Some(&owner), json!({"is_active": true})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let bob = app.login("bob", "pw").await;
 
     // an editor still cannot manage target users: only the owner and ADMIN sharees can
     let r = app.patch(&format!("/tunnels/update-permission/{id}/{bob_id}"), Some(&owner), json!({"permission_type": "edit"})).await;
@@ -567,8 +581,8 @@ async fn shared_with_names_go_to_owner_and_admin_sharees_only() {
         assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     }
     let expected = json!([
-        {"id": carol_id, "username": "carol", "permission": "view"},
-        {"id": bob_id, "username": "bob", "permission": "admin"},
+        {"id": carol_id, "username": "carol", "permission": "view", "is_active": true},
+        {"id": bob_id, "username": "bob", "permission": "admin", "is_active": true},
     ]);
     // the owner: names in sharing order, like the share dialog
     let r = app.get("/api/reverse/server/dashboard", Some(&owner)).await;
@@ -591,7 +605,7 @@ async fn shared_with_names_go_to_owner_and_admin_sharees_only() {
         .await
         .unwrap();
     let r = app.get("/api/reverse/server/dashboard", Some(&owner)).await;
-    assert_eq!(item(&r.json)["shared_with"][1], json!({"id": bob_id, "username": "bob", "permission": "view"}));
+    assert_eq!(item(&r.json)["shared_with"][1], json!({"id": bob_id, "username": "bob", "permission": "view", "is_active": true}));
     let r = app.get("/api/reverse/server/dashboard", Some(&bob)).await;
     assert!(item(&r.json)["shared_with"].is_null(), "an expired ADMIN raise no longer shows the list");
 }

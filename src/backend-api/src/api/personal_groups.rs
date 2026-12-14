@@ -104,7 +104,7 @@ async fn list_json(state: &AppState, me: &User) -> ApiResult<Value> {
     }
     let member_of = member_of_json(state, me).await?;
     let pickable: Vec<Value> = if can_share {
-        users.iter().filter(|u| u.is_active && u.id != me.id).map(|u| json!({ "id": u.id, "username": u.username, "email": u.email })).collect()
+        users.iter().filter(|u| u.is_active && u.id != me.id).map(|u| json!({ "id": u.id, "username": u.username, "email": u.email, "is_active": u.is_active })).collect()
     } else {
         vec![]
     };

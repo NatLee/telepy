@@ -21,6 +21,7 @@ import { MachineTokens } from "@/components/tokens/MachineTokens";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
 import type { Tunnel } from "@/types/tunnel";
+import { AccountDisabled } from "@/components/tunnels/ShareModalSharedList";
 
 /** 分享對象的權限（跟「分享給 N 人」浮層同一套字）。/ A sharee's permission (the shared-with chip's words). */
 const PERM_LABEL: Record<string, TranslationKey> = { view: "share.permView", edit: "share.permEdit", admin: "share.permAdmin" };
@@ -107,7 +108,10 @@ export function AccessPanel({ tunnel, role, manager, onShare, onUsers, onRequest
                             <ul className="divide-y divide-border rounded-lg border border-border">
                                 {sharees.map((s) => (
                                     <li key={s.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm">
-                                        <span className="min-w-0 truncate text-foreground">{s.username}</span>
+                                        <span className="flex min-w-0 items-center gap-2">
+                                            <span className="min-w-0 truncate text-foreground">{s.username}</span>
+                                            {s.is_active === false && <AccountDisabled />}
+                                        </span>
                                         <Chip>{PERM_LABEL[s.permission] ? t(PERM_LABEL[s.permission]) : s.permission}</Chip>
                                     </li>
                                 ))}
