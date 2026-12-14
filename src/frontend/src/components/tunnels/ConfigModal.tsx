@@ -10,6 +10,7 @@
  */
 import React, { useState } from "react";
 import Link from "next/link";
+import { deviceKeysHref, markOnPlainClick } from "@/hooks/useInspector";
 import { ArrowRight, Check, FileCode2, KeyRound, Loader2, UserRound } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Callout } from "@/components/ui/callout";
@@ -276,7 +277,7 @@ export function ConfigModal({ isOpen, onClose, tunnelId, onBulk, tunnel }: Confi
                                         )}
                                         <p className="text-xs text-muted-foreground">
                                             {tn("config.access.manual", { path: code("~/.ssh/authorized_keys") })}{" "}
-                                            <Link href={`/tunnels/keys/devices?device=${tunnelId}`} prefetch={false} className="text-primary underline-offset-4 hover:underline">
+                                            <Link href={deviceKeysHref(tunnelId ?? 0)} prefetch={false} onClick={markOnPlainClick(deviceKeysHref(tunnelId ?? 0))} className="text-primary underline-offset-4 hover:underline">
                                                 {t("config.access.manage")}
                                             </Link>
                                         </p>

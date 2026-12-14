@@ -11,6 +11,7 @@
 import React, { useRef } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
+import { goToDeviceKeys } from "@/hooks/useInspector";
 import { Activity, ArrowLeft, Cpu, History, KeyRound, Laptop, LayoutDashboard, Loader2, Rocket, Route, Server, Settings, Users, UserCheck } from "lucide-react";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
@@ -148,7 +149,7 @@ export function TunnelPageView() {
         onConfig: () => modals.setConfigModal({ isOpen: true, tunnelId: tunnel.id }),
         onScript: () => modals.setScriptModal({ isOpen: true, tunnelId: tunnel.id, sshPort: 22 }),
         onLogs: () => router.push(`/tunnels/logs?tunnel=${tunnel.id}`),
-        onKeys: () => router.push(`/tunnels/keys/devices?device=${tunnel.id}`),
+        onKeys: () => goToDeviceKeys(router, tunnel.id),
         onCommands: () => router.push(`/tunnels/cheatsheet?tunnel=${tunnel.id}`),
         onNetwork: () => router.push(`/tunnels/network?tunnel=${tunnel.id}`),
         onDesktop: () => router.push(`/tunnels/desktop?tunnel=${tunnel.id}`),

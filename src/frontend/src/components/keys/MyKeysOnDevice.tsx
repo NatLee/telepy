@@ -89,6 +89,8 @@ function AccountPicker({ k, accounts, busy, onChange }: { k: MyKey; accounts: De
 
 interface Handlers {
     busy: string | null;
+    /** 打開這把金鑰的詳細資訊（檢視視窗會留下「← 這台」）。/ Open this key's details (the inspector keeps "← this device"). */
+    onOpenKey?: (keyId: number) => void;
     /** 有變更還在跑、或變更後沒讀到新資料：直接加入先等（`useDeviceKeys().locked`）。/ Direct adds wait (`useDeviceKeys().locked`). */
     locked?: boolean;
     onToggle: (keyId: number, on: boolean) => void;
@@ -103,7 +105,7 @@ interface Handlers {
  * accounts are chosen here) and one button whose words follow that; when the group grants only some accounts,
  * adding directly asks first.
  */
-function KeyRow({ k, d, targets, busy, locked: lockedByPanel = false, onToggle, onSetAccounts, indent }: { k: MyKey; d: DeviceKeys; targets: KeyTarget[] | null; indent: boolean } & Omit<Handlers, "onToggleGroup">) {
+function KeyRow({ k, d, targets, busy, locked: lockedByPanel = false, onOpenKey, onToggle, onSetAccounts, indent }: { k: MyKey; d: DeviceKeys; targets: KeyTarget[] | null; indent: boolean } & Omit<Handlers, "onToggleGroup">) {
     const { t } = useI18n();
     const keyBusy = busy === `key:${k.id}` || busy === "all" || busy === `accounts:${k.id}`;
     const source = sourceOfMyKey(k, d.account_ids);
@@ -118,7 +120,17 @@ function KeyRow({ k, d, targets, busy, locked: lockedByPanel = false, onToggle, 
             <div className="min-w-0 flex-[1_1_14rem]" title={k.fingerprint ?? ""}>
                 <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                     <KeyRound size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-                    <span className="break-all text-sm text-foreground">{k.name}</span>
+                    {onOpenKey ? (
+                        <button
+                            type="button"
+                            onClick={() => onOpenKey(k.id)}
+                            className="break-all rounded-sm text-left text-sm text-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                        >
+                            {k.name}
+                        </button>
+                    ) : (
+                        <span className="break-all text-sm text-foreground">{k.name}</span>
+                    )}
                     {k.expired && <Chip tone="danger">{t("keys.here.expired")}</Chip>}
                 </span>
                 <span className="mt-0.5 flex flex-wrap gap-x-2 font-mono text-xs text-muted-foreground">
@@ -170,16 +182,24 @@ function GroupHeader({ g, count, open, onOpen, busy, locked, onToggle }: { g: My
                 >
                     {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                 </button>
-                <label className="flex min-w-0 cursor-pointer items-center gap-2">
-                    {busy ? (
-                        <Loader2 size={16} className="shrink-0 animate-spin text-primary" aria-hidden />
-                    ) : (
-                        <input type="checkbox" checked={!!g.grant} disabled={locked} onChange={(e) => onToggle(e.target.checked)} aria-label={t("groups.device.toggleAria", { name: g.name })} className="size-4 shrink-0 accent-primary" />
-                    )}
+                {/* 勾選框自己一個：以前名稱也包在 label 裡，點名稱就把整組授予這台了。名稱只負責展開 / 收合。
+                    The checkbox stands alone: the name used to sit in its label, so clicking the name granted the whole
+                    group here. The name only expands / collapses. */}
+                {busy ? (
+                    <Loader2 size={16} className="shrink-0 animate-spin text-primary" aria-hidden />
+                ) : (
+                    <input type="checkbox" checked={!!g.grant} disabled={locked} onChange={(e) => onToggle(e.target.checked)} aria-label={t("groups.device.toggleAria", { name: g.name })} className="size-4 shrink-0 cursor-pointer accent-primary" />
+                )}
+                <button
+                    type="button"
+                    onClick={onOpen}
+                    aria-expanded={open}
+                    className="flex min-w-0 items-center gap-2 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                >
                     <Layers size={14} className="shrink-0 text-muted-foreground" aria-hidden />
                     <span className="break-all text-sm text-foreground">{g.name}</span>
                     <span className="shrink-0 text-xs text-muted-foreground">{t("groups.device.keyCount", { count })}</span>
-                </label>
+                </button>
             </span>
             <span className="flex flex-wrap items-center gap-1.5 pl-8">
                 {g.grant?.accounts && <Chip tone="warning" mono className="whitespace-normal break-all">{t("groups.grant.only", { accounts: g.grant.accounts.join(", ") })}</Chip>}
@@ -198,6 +218,7 @@ export function MyKeysOnDevice({
     d,
     busy,
     locked = false,
+    onOpenKey,
     onToggle,
     onAddAll,
     onSetAccounts,
@@ -316,7 +337,7 @@ export function MyKeysOnDevice({
                                         ) : (
                                             <ul className="divide-y divide-border/50">
                                                 {shown.map((k) => (
-                                                    <KeyRow key={k.id} k={k} d={d} targets={targetsOf.get(k.id) ?? null} busy={busy} locked={locked} onToggle={onToggle} onSetAccounts={onSetAccounts} indent={!!s.group} />
+                                                    <KeyRow key={k.id} k={k} d={d} targets={targetsOf.get(k.id) ?? null} busy={busy} locked={locked} onOpenKey={onOpenKey} onToggle={onToggle} onSetAccounts={onSetAccounts} indent={!!s.group} />
                                                 ))}
                                             </ul>
                                         )}

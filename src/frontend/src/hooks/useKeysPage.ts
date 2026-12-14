@@ -9,6 +9,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { freshness } from "@/lib/freshness";
+import { sourceFresh, sourceStore } from "@/lib/sourceVersion";
+import { useSourceVersion } from "@/hooks/useSourceVersion";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
@@ -58,11 +60,19 @@ export function useKeysPage() {
     const [pending, setPending] = useState<Set<string>>(new Set());
     const [syncing, setSyncing] = useState<Set<number>>(new Set());
 
+    // 金鑰清單的讀取照出發順序；存好一把金鑰時，之前發出的讀取都不算了（晚到的舊清單不會把新名稱蓋回去）。
+    // The key list's reads apply in the order they started; saving a key voids reads sent before (a late old list never
+    // puts the old name back).
+    const keyAnswers = useRef(freshness());
     const fetchKeys = useCallback(async (): Promise<boolean> => {
+        const n = keyAnswers.current.take();
         try {
             const res = await apiFetch("/api/reverse/user/keys");
             if (res.ok) {
-                setKeys(await res.json());
+                const body = await res.json();
+                // 只有真的套用了才算讀到（被較新的取代 = 這次的內容沒用上）。/ Only an applied answer counts as read.
+                if (!keyAnswers.current.accept(n)) return false;
+                setKeys(body);
                 return true;
             }
             showError(t("keys.fetchFailed"));
@@ -76,14 +86,24 @@ export function useKeysPage() {
     // The matrix's reads apply in the order they started: a late older answer (one sent before a change) cannot
     // put back the data from after the change.
     const deviceAnswers = useRef(freshness());
+    // 矩陣資料是在金鑰來源的哪一版開始讀的；落後或有寫入在跑，依賴來源的操作（金鑰詳細資訊的直接加入、矩陣的勾選）都鎖著，
+    // 版本一變就重讀（`lib/sourceVersion.ts`）。/ The key-source version the matrix data's read started under; behind, or
+    // with a write running, source-dependent actions (key details' direct adds, matrix ticks) stay locked, and a new
+    // version reads again (`lib/sourceVersion.ts`).
+    const shared = useSourceVersion();
+    const [devicesVersion, setDevicesVersion] = useState(-1);
     /** 讀矩陣；回答有沒有讀到（被更新的取代也算）。/ Read the matrix; answers whether it worked (superseded counts). */
     const fetchDevices = useCallback(async () => {
         const n = deviceAnswers.current.take();
+        const v = sourceStore.get().version;
         try {
             const res = await apiFetch("/api/reverse/user/keys/devices");
             if (res.ok) {
                 const body = await res.json();
-                if (deviceAnswers.current.accept(n)) setDevices(body);
+                if (deviceAnswers.current.accept(n)) {
+                    setDevices(body);
+                    setDevicesVersion((a) => Math.max(a, v));
+                }
                 return true;
             }
         } catch {
@@ -99,6 +119,14 @@ export function useKeysPage() {
     const fetchDevicesAfterChange = useCallback(async () => {
         if (!(await fetchDevices())) showError(t("keys.refreshFailed"));
     }, [fetchDevices, showError, t]);
+    // 金鑰來源換版本了（任何地方的寫入完成）：矩陣重讀，讀不到就說（不然只是一直鎖著）。
+    // A new key-source version (a write finished anywhere): re-read the matrix and say so when that fails (else it just stays locked).
+    const sharedVersion = shared.version;
+    useEffect(() => {
+        if (sharedVersion > 0) void fetchDevicesAfterChange();
+    }, [sharedVersion, fetchDevicesAfterChange]);
+
+    // 金鑰來源換版本了（任何地方的寫入完成）：矩陣重讀。/ A new key-source version (a write finished anywhere): re-read the matrix.
 
     // 回傳金鑰有沒有拿到（裝置矩陣失敗時維持原樣，不算失敗）。/ Answers whether the keys arrived (a failed matrix keeps its rows).
     const refresh = useCallback(async () => {
@@ -146,13 +174,21 @@ export function useKeysPage() {
         return map;
     }, [devices]);
 
-    const addToDevice = useCallback(async (tunnelId: number, keyIds: number[]) => {
-        const res = await apiFetch(`/api/reverse/server/${tunnelId}/device-keys`, { method: "POST", body: JSON.stringify({ user_key_ids: keyIds }) });
-        if (!res.ok) throw new Error(deviceKeyError(res, await readJson(res), t("keys.toggleFailed")));
+    /** `track` = 自己算一筆寫入（新增金鑰時整批算一筆，由外面算）。/ `track` = counts as its own write (a key add counts the batch once). */
+    const addToDevice = useCallback(async (tunnelId: number, keyIds: number[], track = true) => {
+        const end = track ? sourceStore.begin() : () => {};
+        try {
+            const res = await apiFetch(`/api/reverse/server/${tunnelId}/device-keys`, { method: "POST", body: JSON.stringify({ user_key_ids: keyIds }) });
+            end(res.ok);
+            if (!res.ok) throw new Error(deviceKeyError(res, await readJson(res), t("keys.toggleFailed")));
+        } finally {
+            end(false);
+        }
     }, [t]);
 
     const addKey = useCallback(
         async (k: NewKey): Promise<boolean> => {
+            const end = sourceStore.begin();
             try {
                 const res = await apiFetch("/api/reverse/user/keys", {
                     method: "POST",
@@ -166,65 +202,80 @@ export function useKeysPage() {
                 });
                 const body = await readJson<UserKey>(res);
                 if (!res.ok || !body) {
+                    end(false);
                     showError(responseError(res, body, t("keys.addFailed")));
                     return false;
                 }
                 const failed: string[] = [];
                 for (const id of k.deviceIds) {
                     try {
-                        await addToDevice(id, [body.id]);
+                        await addToDevice(id, [body.id], false);
                     } catch {
                         failed.push(devices.find((d) => d.tunnel_id === id)?.host_friendly_name ?? String(id));
                     }
                 }
+                // 新的金鑰馬上放進清單（群組清單會先讀到它；清單還沒到，群組編輯器會以為它不存在而把它拿掉）。
+                // The new key goes into the list at once (the group list sees it first; without it the group editor took it
+                // for gone and removed it).
+                keyAnswers.current.reset();
+                setKeys((prev) => [...prev.filter((k) => k.id !== body.id), body]);
+                // 新增與放到各台算一筆寫入：全部做完才換一次版本（不然放五台就重讀五次）。
+                // Adding and placing count as one write: the version changes once at the end (not once per device).
+                end(true);
                 if (failed.length) showError(t("keys.addedButNotOn", { devices: failed.join(", ") }));
                 else if (body.device_of?.length) showSuccess(t("keys.addedAlsoDevice", { name: body.device_of.map((d) => d.name).join(", ") }));
                 else if (k.fromCli) showSuccess(t("keys.addedFromCli", { name: body.host_friendly_name }));
                 else showSuccess(k.deviceIds.length ? t("keys.addedAndQueued", { count: k.deviceIds.length }) : t("keys.added"));
-                await Promise.all([fetchKeys(), fetchDevices()]);
+                await fetchKeys();
                 return true;
             } catch (e) {
+                end(false);
                 showError(e instanceof Error ? e.message : t("keys.addFailed"));
                 return false;
             }
         },
-        [addToDevice, devices, fetchDevices, fetchKeys, showError, showSuccess, t]
+        [addToDevice, devices, fetchKeys, showError, showSuccess, t]
     );
 
     const deleteKey = useCallback(
         async (key: UserKey): Promise<boolean> => {
+            const end = sourceStore.begin();
             try {
                 const res = await apiFetch(`/api/reverse/user/keys/${key.id}`, { method: "DELETE" });
+                end(res.ok);
                 if (!res.ok) {
                     showError(t("keys.deleteFailed"));
                     return false;
                 }
                 showSuccess(t("keys.deleted", { name: key.host_friendly_name }));
-                await Promise.all([fetchKeys(), fetchDevices()]);
+                await fetchKeys();
                 return true;
             } catch (e) {
+                end(false);
                 showError(e instanceof Error ? e.message : t("keys.deleteFailed"));
                 return false;
             }
         },
-        [fetchDevices, fetchKeys, showError, showSuccess, t]
+        [fetchKeys, showError, showSuccess, t]
     );
 
     /**
      * 改名稱 / 公鑰 / 說明。回傳欄位錯誤(null = 成功):重複的公鑰翻成好懂的句子,其餘照後端文字。
-     * 換了公鑰內容後裝置清單會重新同步,所以也重抓裝置。
+     * 成功就換金鑰來源的版本,裝置矩陣跟著重讀。
      * Rename / replace key material / describe. Returns field errors (null on success): a duplicate key
      * gets a friendly sentence, anything else is shown verbatim. New key material re-syncs devices.
      */
     const updateKey = useCallback(
         async (key: UserKey, patch: KeyPatch): Promise<KeyPatchErrors | null> => {
+            const end = sourceStore.begin();
             try {
                 const res = await apiFetch(`/api/reverse/user/keys/${key.id}`, { method: "PATCH", body: JSON.stringify(patch) });
                 const body = await readJson<Record<string, unknown>>(res);
+                end(res.ok && !!body);
                 if (res.ok && body) {
+                    keyAnswers.current.reset();
                     setKeys((prev) => prev.map((k) => (k.id === key.id ? (body as unknown as UserKey) : k)));
                     showSuccess(t("keys.updated"));
-                    if (patch.key !== undefined || patch.expires_at !== undefined || patch.group_id !== undefined) void fetchDevices();
                     return null;
                 }
                 const errors: KeyPatchErrors = {};
@@ -241,11 +292,12 @@ export function useKeysPage() {
                 showError(responseError(res, body, t("keys.updateFailed")));
                 return {};
             } catch (e) {
+                end(false);
                 showError(e instanceof Error ? e.message : t("keys.updateFailed"));
                 return {};
             }
         },
-        [fetchDevices, showError, showSuccess, t]
+        [showError, showSuccess, t]
     );
 
     /** 勾選 / 取消：把我的金鑰放進或移出某台裝置的清單。/ Put a key on, or take it off, a device's list. */
@@ -257,10 +309,15 @@ export function useKeysPage() {
                 if (on) {
                     await addToDevice(device.tunnel_id, [key.id]);
                 } else {
-                    const res = await apiFetch(`/api/reverse/server/${device.tunnel_id}/device-keys/${key.id}`, { method: "DELETE" });
-                    if (!res.ok) throw new Error(deviceKeyError(res, await readJson(res), t("keys.toggleFailed")));
+                    const end = sourceStore.begin();
+                    try {
+                        const res = await apiFetch(`/api/reverse/server/${device.tunnel_id}/device-keys/${key.id}`, { method: "DELETE" });
+                        end(res.ok);
+                        if (!res.ok) throw new Error(deviceKeyError(res, await readJson(res), t("keys.toggleFailed")));
+                    } finally {
+                        end(false);
+                    }
                 }
-                await fetchDevices();
             } catch (e) {
                 showError(e instanceof Error ? e.message : t("keys.toggleFailed"));
             } finally {
@@ -271,7 +328,7 @@ export function useKeysPage() {
                 });
             }
         },
-        [addToDevice, fetchDevices, showError, t]
+        [addToDevice, showError, t]
     );
 
     const syncDevice = useCallback(
@@ -293,19 +350,6 @@ export function useKeysPage() {
             }
         },
         [fetchDevices, showError, showSuccess, t]
-    );
-
-    // ?device=<id>：從隧道選單直接打開某台裝置的管理視窗。/ Deep link from the tunnel menu.
-    const deviceParam = Number(searchParams.get("device")) || null;
-    const openDevice = useCallback(
-        (id: number | null) => {
-            const params = new URLSearchParams(searchParams.toString());
-            if (id) params.set("device", String(id));
-            else params.delete("device");
-            const qs = params.toString();
-            router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
-        },
-        [pathname, router, searchParams]
     );
 
     // ?add=<公鑰>&name=…&from=cli：`telepy keys add` 開的。只拿第一行、限長度（網址是別人也能做的連結，按下去的仍是使用者）。
@@ -334,17 +378,18 @@ export function useKeysPage() {
         placements,
         pending,
         syncing,
-        openDeviceId: deviceParam,
         addRequest,
         clearAddRequest,
         refresh,
+        fetchKeys,
         fetchDevices,
         fetchDevicesAfterChange,
+        /** 矩陣資料落後（或有寫入在跑）。/ The matrix data is behind (or a write is running). */
+        devicesBehind: !sourceFresh(shared, devicesVersion),
         addKey,
         deleteKey,
         updateKey,
         toggle,
         syncDevice,
-        openDevice,
     };
 }

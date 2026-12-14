@@ -37,7 +37,7 @@ import { DeviceFilterBar, DeviceFilterFooter, needsAttention, useDeviceFilter } 
 import { KeyExpiryField } from "@/components/keys/KeyExpiryField";
 import { KeyExpiryText } from "@/components/keys/KeyList";
 import { expiryState, keyExpiryValue, localDate, type KeyExpiryChoice, type KeyLimits } from "@/lib/keyExpiry";
-import { useDraft } from "@/hooks/useDraft";
+import { useDraft, useDraftFields } from "@/hooks/useDraft";
 import { PageHold } from "@/components/ui/page-hold";
 
 const PROBLEM: Record<KeyProblem, TranslationKey> = {
@@ -54,6 +54,11 @@ interface DevicesProps {
     pending: Set<string>;
     onToggle: (device: KeyDevice, key: UserKey, on: boolean) => void;
     onManageDevice: (device: KeyDevice) => void;
+    /**
+     * 裝置那邊的變更還在跑、或矩陣還沒讀到變更後的資料：直接加入先等（來源可能已經不一樣）。
+     * A change on the device side is running, or the matrix has not read past it: direct adds wait (the source may differ).
+     */
+    sourceLocked?: boolean;
     /** 我的金鑰群組（選這把金鑰在哪一組）。/ My key groups (to pick this key's group). */
     keyGroups?: KeyGroup[];
     /** 站台對金鑰效期的規則（null = 還沒讀到）。/ The site's rule for key lifetimes (null = not read yet). */
@@ -69,6 +74,8 @@ export function KeyDetailsModal({
     keyItem: UserKey | null;
     /** 打開時先到哪一頁（例如清單上的「放到裝置」直接開「裝置」）。/ The tab to open on (the list's "Put on devices" opens Devices). */
     initialTab?: KeyDetailsTab;
+    /** 換頁時（檢視視窗把它寫回網址，退回來時還在同一頁）。/ On a tab change (the inspector writes it back to the URL). */
+    onTabChange?: (tab: KeyDetailsTab) => void;
     onClose: () => void;
     /** 回傳欄位錯誤;null = 成功。/ Returns field errors; null on success. */
     onSave: (key: UserKey, patch: KeyPatch) => Promise<KeyPatchErrors | null>;
@@ -113,7 +120,7 @@ function rank(p: Placement): number {
  * (added directly / granted by a group, with their accounts) and one button whose words follow that; when the group
  * grants only some accounts, adding directly asks first.
  */
-function KeyDevices({ keyItem, devices, pending, onToggle, onManageDevice }: { keyItem: UserKey } & Omit<DevicesProps, "limits" | "keyGroups">) {
+function KeyDevices({ keyItem, devices, pending, onToggle, onManageDevice, sourceLocked = false }: { keyItem: UserKey } & Omit<DevicesProps, "limits" | "keyGroups">) {
     const { t } = useI18n();
     const placements = useMemo<Placement[]>(
         () =>
@@ -153,6 +160,7 @@ function KeyDevices({ keyItem, devices, pending, onToggle, onManageDevice }: { k
                         source={source}
                         keyItem={keyItem}
                         busy={pending.has(`${device.tunnel_id}:${keyItem.id}`)}
+                        locked={sourceLocked}
                         onToggle={onToggle}
                         onManageDevice={onManageDevice}
                     />
@@ -177,9 +185,10 @@ function DeviceRow({
     busy,
     onToggle,
     onManageDevice,
-}: Placement & { keyItem: UserKey; busy: boolean } & Pick<DevicesProps, "onToggle" | "onManageDevice">) {
+    locked,
+}: Placement & { keyItem: UserKey; busy: boolean; locked: boolean } & Pick<DevicesProps, "onToggle" | "onManageDevice">) {
     const { t } = useI18n();
-    const { open: asking, shown, mark, returnRef, request, cancel, confirm } = useDirectAdd(source, () => onToggle(device, keyItem, true), busy);
+    const { open: asking, shown, mark, returnRef, request, cancel, confirm } = useDirectAdd(source, () => onToggle(device, keyItem, true), busy || locked);
     return (
         <li className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5 px-3.5 py-2.5">
             <div className="flex min-w-0 flex-[1_1_14rem] flex-col gap-1">
@@ -192,12 +201,13 @@ function DeviceRow({
                 {targets && <PlacementState targets={targets} online={device.online} expired={keyItem.expired} allowedCount={device.account_list.length} />}
             </div>
             <div className="ml-auto flex shrink-0 items-center gap-1">
-                <WidenPopover open={asking} shown={shown} mark={mark} busy={busy} deviceName={device.host_friendly_name} onCancel={cancel} onConfirm={confirm}>
+                <WidenPopover open={asking} shown={shown} mark={mark} busy={busy || locked} deviceName={device.host_friendly_name} onCancel={cancel} onConfirm={confirm}>
                     <span className="inline-flex">
                         <DirectAction
                             ref={returnRef}
                             source={source}
                             busy={busy}
+                            disabled={locked}
                             keyName={keyItem.host_friendly_name}
                             deviceName={device.host_friendly_name}
                             onAdd={request}
@@ -227,6 +237,7 @@ function FingerprintRow({ label, value }: { label: string; value: string }) {
 function KeyDetailsBody({
     keyItem,
     initialTab = "overview",
+    onTabChange,
     onClose,
     onSave,
     keyGroups = [],
@@ -235,12 +246,20 @@ function KeyDetailsBody({
 }: {
     keyItem: UserKey;
     initialTab?: KeyDetailsTab;
+    onTabChange?: (tab: KeyDetailsTab) => void;
     onClose: () => void;
     onSave: (key: UserKey, patch: KeyPatch) => Promise<KeyPatchErrors | null>;
 } & DevicesProps) {
     const { t, tn, locale } = useI18n();
     const currentGroup = keyGroups.find((g) => g.key_ids.includes(keyItem.id))?.id ?? null;
-    const [form, setForm] = useState({ host_friendly_name: keyItem.host_friendly_name, key: keyItem.key, description: keyItem.description ?? "" });
+    // 表單只記改過的欄位，沒動過的跟著最新存好的值（另一筆儲存剛回來時，不會把舊公鑰當成新改的送出去）。
+    // The form keeps only changed fields; untouched ones follow the latest saved value (a save landing meanwhile never
+    // makes the old key look like a new change).
+    const savedFields = useMemo(
+        () => ({ host_friendly_name: keyItem.host_friendly_name, key: keyItem.key, description: keyItem.description ?? "" }),
+        [keyItem.host_friendly_name, keyItem.key, keyItem.description]
+    );
+    const { value: form, set: setFormField } = useDraftFields(savedFields);
     // 沒改過就跟著金鑰現在所在的群組（群組清單晚到也一樣），不會把「還沒載入」當成「移出群組」送出去。
     // Follows the key's current group until changed here (also when the groups arrive late), so "not loaded yet" is
     // never sent as "no group".
@@ -252,10 +271,25 @@ function KeyDetailsBody({
     const [serverErrors, setServerErrors] = useState<KeyPatchErrors>({});
     const [saving, setSaving] = useState(false);
     const [tab, setTabState] = useState<KeyDetailsTab>(initialTab);
+    // 網址的分頁變了（上一頁 / 下一頁落在同一把金鑰的另一頁）：跟著它。/ The URL's tab changed (Back / Forward on this key): follow it.
+    const [seenTab, setSeenTab] = useState(initialTab);
+    if (initialTab !== seenTab) {
+        setSeenTab(initialTab);
+        setTabState(initialTab);
+    }
+    // 這份表單還在不在（儲存回來時視窗可能已經關了或換成別的）。/ Whether this form is still mounted (a save may return after it closed).
+    const alive = React.useRef(true);
+    useEffect(() => {
+        alive.current = true;
+        return () => {
+            alive.current = false;
+        };
+    }, []);
     const formRef = React.useRef<HTMLFormElement>(null);
     // 各頁共用同一個捲動區，切頁時回到頂端。/ The pages share one scroll area; start at the top.
     const setTab = (next: KeyDetailsTab) => {
         setTabState(next);
+        onTabChange?.(next);
         const scroller = formRef.current?.parentElement;
         if (scroller) scroller.scrollTop = 0;
     };
@@ -270,7 +304,7 @@ function KeyDetailsBody({
             return next;
         });
     const setField = (name: keyof typeof form, value: string) => {
-        setForm((f) => ({ ...f, [name]: value }));
+        setFormField(name, value);
         dropError(name);
     };
 
@@ -351,6 +385,8 @@ function KeyDetailsBody({
         if (!dirty || !valid || saving) return;
         setSaving(true);
         const errs = await onSave(keyItem, patch);
+        // 已經關掉或換成別的了：不再關一次、也不切頁（不然瀏覽紀錄會多退一步）。/ Gone already: neither close again nor switch tabs.
+        if (!alive.current) return;
         setSaving(false);
         if (errs) {
             setServerErrors(errs);
@@ -362,7 +398,9 @@ function KeyDetailsBody({
         <Modal
             isOpen
             onClose={onClose}
-            title={t("keys.detailsTitle")}
+            // 標題是這把金鑰的名稱（跟裝置的「db-01 的金鑰」一樣說是哪一個；手機上側欄沒有名稱）。
+            // The title is the key's name (like a device's "db-01's keys"; phones show no name in the rail).
+            title={keyItem.host_friendly_name}
             description={
                 <span className="flex flex-wrap items-center gap-1.5">
                     <Chip mono title={t("keys.keyId")}><Hash /> {keyItem.id}</Chip>
@@ -374,11 +412,12 @@ function KeyDetailsBody({
             fixedHeight
             nav={
                 <div className="space-y-4">
-                    {/* 這把金鑰（桌面在側欄上方）。/ Which key: top of the rail on desktop. */}
-                    <div className="hidden min-w-0 px-1.5 sm:block">
-                        <span className="block break-all text-sm text-foreground">{keyItem.host_friendly_name}</span>
-                        {keyItem.fingerprint && <span className="mt-0.5 block truncate font-mono text-xs text-muted-foreground" title={keyItem.fingerprint}>{shortFingerprint(keyItem.fingerprint)}</span>}
-                    </div>
+                    {/* 這把金鑰的指紋（桌面在側欄上方；名稱已經是標題）。/ The key's fingerprint, top of the rail on desktop (the name is the title). */}
+                    {keyItem.fingerprint && (
+                        <div className="hidden min-w-0 px-1.5 sm:block">
+                            <span className="block truncate font-mono text-xs text-muted-foreground" title={keyItem.fingerprint}>{shortFingerprint(keyItem.fingerprint)}</span>
+                        </div>
+                    )}
                     <NavTabs tabs={tabs} value={tab} onChange={setTab} aria-label={t("keys.detailsTitle")} />
                 </div>
             }

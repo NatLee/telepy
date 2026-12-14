@@ -34,8 +34,8 @@
  * Settings-style tabbed dialogs use `nav` (a rail left of the body from `sm` up, a row above it on phones;
  * it never scrolls with the body) plus `fixedHeight`, so switching tabs never resizes the dialog.
  */
-import React, { useEffect, useRef, useState } from "react";
-import { ChevronDown, Loader2, X } from "lucide-react";
+import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+import { ArrowLeft, ChevronDown, Loader2, X } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
@@ -175,9 +175,152 @@ function useSnugBody(el: HTMLDivElement | null): boolean {
     return snug;
 }
 
-export function Modal({
-    isOpen,
+/**
+ * 檢視視窗的外框：開著的時候 Radix 的 Root / 遮罩 / 卡片一直掛著，裡面的 `<Modal>` 只畫自己的版面（標題、分頁、內容、
+ * 頁尾），所以換成另一個東西（金鑰 → 裝置）時不會閃一下、焦點也不會掉；`back` = 標題上方的「← 上一個」。關掉時焦點回到
+ * 打開它的那個元素。
+ * An inspector's frame: while open, Radix's Root / overlay / card stay mounted and a `<Modal>` inside draws only its
+ * own layout (title, tabs, body, footer), so switching to something else (key → device) neither flashes nor drops
+ * focus; `back` = "← previous" above the title. On close focus returns to the element that opened it.
+ */
+interface ShellContext {
+    back: { label: React.ReactNode; onClick: () => void } | null;
+    /** 打開後換過內容：之後每個新內容的標題拿焦點。/ The content changed since opening: each new content's title gets focus. */
+    switched: boolean;
+    /** 現在是哪一個內容。/ Which content this is. */
+    entry: string;
+}
+const ModalShellContext = createContext<ShellContext | null>(null);
+
+export function ModalShell({
+    open,
     onClose,
+    size = "5xl",
+    fixedHeight = true,
+    back = null,
+    entry,
+    children,
+}: {
+    open: boolean;
+    onClose: () => void;
+    size?: ModalSize;
+    fixedHeight?: boolean | "phone";
+    back?: ShellContext["back"];
+    entry: string;
+    children: React.ReactNode;
+}) {
+    const contentRef = useRef<HTMLDivElement>(null);
+    // 打開它的元素（關掉時把焦點還回去）。/ The element that opened it (focus returns there on close).
+    const opener = useRef<HTMLElement | null>(null);
+    // 打開後換過內容沒有（換過一次之後，每次換——包括退回第一個——新標題都拿焦點）。
+    // Whether the content changed since opening (after the first change every change, back to the first one included,
+    // gives the new title focus).
+    const [openedWith, setOpenedWith] = useState<string | null>(null);
+    const [changed, setChanged] = useState(false);
+    if (!open && (openedWith !== null || changed)) {
+        setOpenedWith(null);
+        setChanged(false);
+    }
+    if (open && openedWith === null) setOpenedWith(entry);
+    if (open && openedWith !== null && entry !== openedWith && !changed) setChanged(true);
+    const switched = open && changed;
+    return (
+        <DialogPrimitive.Root open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
+            <SectionFlat>
+            <DialogPortal>
+                <DialogOverlay />
+                <DialogPrimitive.Content
+                    ref={contentRef}
+                    data-slot="dialog-content"
+                    onOpenAutoFocus={(e) => {
+                        e.preventDefault();
+                        const active = document.activeElement;
+                        opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
+                        contentRef.current?.focus({ preventScroll: true });
+                    }}
+                    onCloseAutoFocus={(e) => {
+                        e.preventDefault();
+                        if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
+                    }}
+                    className={contentClass(size, fixedHeight)}
+                >
+                    <ModalShellContext.Provider value={{ back, entry, switched }}>{children}</ModalShellContext.Provider>
+                </DialogPrimitive.Content>
+            </DialogPortal>
+            </SectionFlat>
+        </DialogPrimitive.Root>
+    );
+}
+
+function contentClass(size: ModalSize, fixedHeight: boolean | "phone") {
+    return cn(
+        "fixed z-50 flex flex-col overflow-hidden bg-card text-card-foreground shadow-dialog outline-none",
+        // 桌面:置中卡片,上下各留 2rem(不是 10% 視窗高:高視窗上那 10% 太多,內容只差一點就冒出捲軸)。
+        // Desktop: centred card with 2rem above and below (not 10% of the viewport, which wasted
+        // space on tall windows and left content that only just fit with a sliver of scrollbar).
+        "sm:top-1/2 sm:left-1/2 sm:w-full sm:max-w-[calc(100%-2rem)] sm:max-h-[min(calc(100dvh-4rem),64rem)] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-xl",
+        "sm:data-[state=open]:animate-dialog-content-show sm:data-[state=closed]:animate-dialog-content-hide",
+        // 手機:底部 sheet。/ Phone: bottom sheet.
+        "max-sm:inset-x-0 max-sm:bottom-0 max-sm:max-h-[92dvh] max-sm:rounded-t-xl",
+        "max-sm:data-[state=open]:animate-sheet-up-show max-sm:data-[state=closed]:animate-sheet-up-hide",
+        SIZE_CLASS[size],
+        // 桌面 54rem:分頁對話框的一般內容(通道詳細資訊、金鑰詳細資訊、偏好設定…)在 1080p 上不用捲;
+        // 手機上佔滿整個螢幕（頂端讓出瀏海 / 動態島）。
+        // Desktop 54rem: the usual tabs of the settings-style dialogs (tunnel / key details, preferences…)
+        // fit without scrolling at 1080p. Phones: the whole screen (clear of the notch).
+        fixedHeight && "max-sm:top-0 max-sm:h-dvh max-sm:max-h-dvh max-sm:rounded-none max-sm:pt-[env(safe-area-inset-top)]",
+        fixedHeight === true && "sm:h-[min(calc(100dvh-4rem),54rem)]",
+    );
+}
+
+export function Modal(props: ModalProps) {
+    const shell = useContext(ModalShellContext);
+    // 放在檢視視窗裡：外框由它負責，這裡只畫版面。/ Inside an inspector: it owns the frame; only the layout here.
+    if (shell) {
+        if (!props.isOpen) return null;
+        // 裡面再開的對話框（確認框之類）是獨立的一層：外框的記號到這裡為止。/ Dialogs opened inside (confirms) are their own layer.
+        return (
+            <ModalShellContext.Provider value={null}>
+                <ModalLayout {...props} back={shell.back} entry={shell.switched ? shell.entry : null} inShell />
+            </ModalShellContext.Provider>
+        );
+    }
+    const { isOpen, onClose, description, size = "md", fixedHeight = false } = props;
+    return <PlainModal isOpen={isOpen} onClose={onClose} description={description} size={size} fixedHeight={fixedHeight} props={props} />;
+}
+
+/** 一般的對話框（自己一個 Radix Root）。/ An ordinary dialog (its own Radix Root). */
+function PlainModal({ isOpen, onClose, description, size, fixedHeight, props }: { isOpen: boolean; onClose: () => void; description: React.ReactNode; size: ModalSize; fixedHeight: boolean | "phone"; props: ModalProps }) {
+    const contentRef = useRef<HTMLDivElement>(null);
+    return (
+        <DialogPrimitive.Root open={isOpen} onOpenChange={(open) => { if (!open) onClose(); }}>
+            {/* 對話框本身就是一張卡片：從卡片頁面打開的也照舊畫平的區塊（React context 會穿過 portal）。
+                A dialog is already a card: its sections stay flat even when opened from a page of cards (context crosses portals). */}
+            <SectionFlat>
+            <DialogPortal>
+                <DialogOverlay />
+                {/* Content 要是 Portal 的直接子元素：Radix 的 Presence 靠它的 ref 播關閉動畫。
+                    Content must be the Portal's direct child: Radix's Presence needs its ref to play the closing animation. */}
+                <DialogPrimitive.Content
+                    ref={contentRef}
+                    data-slot="dialog-content"
+                    {...(description ? {} : { "aria-describedby": undefined })}
+                    onOpenAutoFocus={(e) => {
+                        e.preventDefault();
+                        contentRef.current?.focus({ preventScroll: true });
+                    }}
+                    className={contentClass(size, fixedHeight)}
+                >
+                    <ModalLayout {...props} back={null} entry={null} />
+                </DialogPrimitive.Content>
+            </DialogPortal>
+            </SectionFlat>
+        </DialogPrimitive.Root>
+    );
+}
+
+/** 對話框裡面的版面：標題列、工具列、側欄、內容、頁尾。/ The dialog's inside: header, toolbar, rail, body, footer. */
+function ModalLayout({
     title,
     description,
     icon,
@@ -187,12 +330,13 @@ export function Modal({
     fixedHeight = false,
     children,
     footer,
-    size = "md",
     isLoading = false,
     bodyClassName,
-}: ModalProps) {
+    back,
+    entry,
+    inShell = false,
+}: ModalProps & { back: ShellContext["back"]; entry: string | null; inShell?: boolean }) {
     const { t } = useI18n();
-    const contentRef = useRef<HTMLDivElement>(null);
     const hasBody = children !== undefined && children !== null && children !== false;
     const hasToolbar = toolbar !== undefined && toolbar !== null && toolbar !== false;
     const hasNav = nav !== undefined && nav !== null && nav !== false;
@@ -226,113 +370,98 @@ export function Modal({
         </div>
     );
 
+    // 檢視視窗換了內容：焦點移到新的標題（換之前按的那個元素已經不在了）。`entry` 只在換過之後才有值。
+    // New content in an inspector: focus its title (the element pressed before is gone). `entry` is set only once switched.
+    const titleRef = useRef<HTMLHeadingElement>(null);
+    useEffect(() => {
+        if (entry !== null) titleRef.current?.focus({ preventScroll: true });
+    }, [entry]);
     return (
-        <DialogPrimitive.Root open={isOpen} onOpenChange={(open) => { if (!open) onClose(); }}>
-            {/* 對話框本身就是一張卡片：從卡片頁面打開的也照舊畫平的區塊（React context 會穿過 portal）。
-                A dialog is already a card: its sections stay flat even when opened from a page of cards (context crosses portals). */}
-            <SectionFlat>
-            <DialogPortal>
-                <DialogOverlay />
-                <DialogPrimitive.Content
-                    ref={contentRef}
-                    data-slot="dialog-content"
-                    {...(description ? {} : { "aria-describedby": undefined })}
-                    onOpenAutoFocus={(e) => {
-                        e.preventDefault();
-                        contentRef.current?.focus({ preventScroll: true });
-                    }}
-                    className={cn(
-                        "fixed z-50 flex flex-col overflow-hidden bg-card text-card-foreground shadow-dialog outline-none",
-                        // 桌面:置中卡片,上下各留 2rem(不是 10% 視窗高:高視窗上那 10% 太多,內容只差一點就冒出捲軸)。
-                        // Desktop: centred card with 2rem above and below (not 10% of the viewport, which wasted
-                        // space on tall windows and left content that only just fit with a sliver of scrollbar).
-                        "sm:top-1/2 sm:left-1/2 sm:w-full sm:max-w-[calc(100%-2rem)] sm:max-h-[min(calc(100dvh-4rem),64rem)] sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-xl",
-                        "sm:data-[state=open]:animate-dialog-content-show sm:data-[state=closed]:animate-dialog-content-hide",
-                        // 手機:底部 sheet。/ Phone: bottom sheet.
-                        "max-sm:inset-x-0 max-sm:bottom-0 max-sm:max-h-[92dvh] max-sm:rounded-t-xl",
-                        "max-sm:data-[state=open]:animate-sheet-up-show max-sm:data-[state=closed]:animate-sheet-up-hide",
-                        SIZE_CLASS[size],
-                        // 桌面 54rem:分頁對話框的一般內容(通道詳細資訊、金鑰詳細資訊、偏好設定…)在 1080p 上不用捲;
-                        // 手機上佔滿整個螢幕（頂端讓出瀏海 / 動態島）。
-                        // Desktop 54rem: the usual tabs of the settings-style dialogs (tunnel / key details, preferences…)
-                        // fit without scrolling at 1080p. Phones: the whole screen (clear of the notch).
-                        fixedHeight && "max-sm:top-0 max-sm:h-dvh max-sm:max-h-dvh max-sm:rounded-none max-sm:pt-[env(safe-area-inset-top)]",
-                        fixedHeight === true && "sm:h-[min(calc(100dvh-4rem),54rem)]",
-                    )}
-                >
-                    {!fixedHeight && <div className="sm:hidden mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-border" aria-hidden />}
+        <>
+            {!fixedHeight && <div className="sm:hidden mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-border" aria-hidden />}
 
-                    <div
+            <div
+                className={cn(
+                    "flex shrink-0 items-start gap-3.5 px-5 sm:px-6 pt-4 sm:pt-5",
+                    descriptionInBody && "items-center",
+                    hasToolbar || hasNav ? "pb-3" : "pb-4",
+                    hasBody && !hasToolbar && !hasNav && "border-b border-border/70",
+                    // 側欄:桌面上標題列和下面兩欄用細線分開;手機上導覽列自己有底線。/ Desktop: hairline above the rail + body.
+                    hasNav && "sm:pb-4 sm:border-b sm:border-border/70",
+                )}
+            >
+                {icon && (
+                    <span
+                        aria-hidden
                         className={cn(
-                            "flex shrink-0 items-start gap-3.5 px-5 sm:px-6 pt-4 sm:pt-5",
-                            descriptionInBody && "items-center",
-                            hasToolbar || hasNav ? "pb-3" : "pb-4",
-                            hasBody && !hasToolbar && !hasNav && "border-b border-border/70",
-                            // 側欄:桌面上標題列和下面兩欄用細線分開;手機上導覽列自己有底線。/ Desktop: hairline above the rail + body.
-                            hasNav && "sm:pb-4 sm:border-b sm:border-border/70",
+                            // 圖示方塊是中性的；只有危險操作才上色，免得每個對話框都一片橘。
+                            // The icon tile is neutral; only dangerous actions get colour, so dialogs aren't all orange.
+                            // 手機上不顯示，標題多一點寬度；危險操作的紅色圖示是警示，留著。
+                            // Hidden on phones so the title gets the width — except the red tile of a dangerous action.
+                            "grid size-9 shrink-0 place-items-center rounded-md border [&_svg]:size-[18px]",
+                            tone !== "danger" && "max-sm:hidden",
+                            tone === "danger"
+                                ? "border-destructive/20 bg-destructive/10 text-destructive"
+                                : "border-border bg-surface text-foreground/70",
                         )}
                     >
-                        {icon && (
-                            <span
-                                aria-hidden
-                                className={cn(
-                                    // 圖示方塊是中性的；只有危險操作才上色，免得每個對話框都一片橘。
-                                    // The icon tile is neutral; only dangerous actions get colour, so dialogs aren't all orange.
-                                    // 手機上不顯示，標題多一點寬度；危險操作的紅色圖示是警示，留著。
-                                    // Hidden on phones so the title gets the width — except the red tile of a dangerous action.
-                                    "grid size-9 shrink-0 place-items-center rounded-md border [&_svg]:size-[18px]",
-                                    tone !== "danger" && "max-sm:hidden",
-                                    tone === "danger"
-                                        ? "border-destructive/20 bg-destructive/10 text-destructive"
-                                        : "border-border bg-surface text-foreground/70",
-                                )}
-                            >
-                                {icon}
-                            </span>
-                        )}
-                        <div className={cn("min-w-0 flex-1", icon && (tone === "danger" ? "pt-0.5" : "sm:pt-0.5"))}>
-                            {/* min-w-0 + 換行:長的在地化標題(帶使用者名稱等)不會把關閉鈕擠出去，也不會被截成「…」(手機放大顯示時)。
-                                min-w-0 + wrapping: long localized titles neither push out the close button nor end in "…" on phones. */}
-                            <DialogPrimitive.Title className="text-lg leading-snug text-foreground [overflow-wrap:anywhere]">
-                                {title}
-                            </DialogPrimitive.Title>
-                            {!descriptionInBody && descriptionNode}
-                        </div>
-                        <DialogPrimitive.Close
-                            className="-mr-1.5 -mt-0.5 grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                        {icon}
+                    </span>
+                )}
+                <div className={cn("min-w-0 flex-1", icon && (tone === "danger" ? "pt-0.5" : "sm:pt-0.5"))}>
+                    {/* min-w-0 + 換行:長的在地化標題(帶使用者名稱等)不會把關閉鈕擠出去，也不會被截成「…」(手機放大顯示時)。
+                        min-w-0 + wrapping: long localized titles neither push out the close button nor end in "…" on phones. */}
+                    {/* 「← 上一個」：跟頁面的返回一樣在左上方。/ "← previous", top left like a page's way back. */}
+                    {back && (
+                        <button
+                            type="button"
+                            onClick={back.onClick}
+                            className="mb-1 inline-flex max-w-full items-center gap-1.5 rounded-sm text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                         >
-                            <X size={18} />
-                            <span className="sr-only">{t("common.close")}</span>
-                        </DialogPrimitive.Close>
+                            <ArrowLeft size={15} className="shrink-0" aria-hidden /> <span className="[overflow-wrap:anywhere] text-left">{back.label}</span>
+                        </button>
+                    )}
+                    <DialogPrimitive.Title ref={titleRef} tabIndex={-1} className="text-lg leading-snug text-foreground outline-none [overflow-wrap:anywhere]">
+                        {title}
+                    </DialogPrimitive.Title>
+                    {!descriptionInBody && descriptionNode}
+                    {/* 檢視視窗的外框不知道現在的內容有沒有說明：沒有就放一個看不見的，免得卡片指向不存在的說明。
+                        The inspector's frame cannot know whether this content has a description: an invisible one keeps
+                        the card from pointing at a missing description. */}
+                    {inShell && !description && <DialogPrimitive.Description className="sr-only">{title}</DialogPrimitive.Description>}
+                </div>
+                <DialogPrimitive.Close
+                    className="-mr-1.5 -mt-0.5 grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                >
+                    <X size={18} />
+                    <span className="sr-only">{t("common.close")}</span>
+                </DialogPrimitive.Close>
+            </div>
+
+            {hasToolbar && (
+                <div className={cn("shrink-0 px-5 sm:px-6 pb-3.5", hasBody && "border-b border-border/70")}>
+                    {/* 窄視窗時分頁橫向捲動,不會被壓扁。/ Scrolls sideways when narrow instead of squashing. */}
+                    <div className="-mx-1 overflow-x-auto px-1 py-0.5">{toolbar}</div>
+                </div>
+            )}
+
+            {hasNav ? (
+                <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+                    <div className="shrink-0 border-b border-border/70 px-5 pb-3 sm:w-52 sm:overflow-y-auto sm:border-b-0 sm:border-r sm:bg-surface sm:px-3 sm:py-4">
+                        {/* 手機上橫向捲動,不會被壓扁。/ Scrolls sideways on phones instead of squashing. */}
+                        <div className="-mx-1 overflow-x-auto px-1 py-0.5 sm:m-0 sm:overflow-visible sm:p-0">{nav}</div>
                     </div>
+                    {body}
+                </div>
+            ) : (
+                body
+            )}
 
-                    {hasToolbar && (
-                        <div className={cn("shrink-0 px-5 sm:px-6 pb-3.5", hasBody && "border-b border-border/70")}>
-                            {/* 窄視窗時分頁橫向捲動,不會被壓扁。/ Scrolls sideways when narrow instead of squashing. */}
-                            <div className="-mx-1 overflow-x-auto px-1 py-0.5">{toolbar}</div>
-                        </div>
-                    )}
-
-                    {hasNav ? (
-                        <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
-                            <div className="shrink-0 border-b border-border/70 px-5 pb-3 sm:w-52 sm:overflow-y-auto sm:border-b-0 sm:border-r sm:bg-surface sm:px-3 sm:py-4">
-                                {/* 手機上橫向捲動,不會被壓扁。/ Scrolls sideways on phones instead of squashing. */}
-                                <div className="-mx-1 overflow-x-auto px-1 py-0.5 sm:m-0 sm:overflow-visible sm:p-0">{nav}</div>
-                            </div>
-                            {body}
-                        </div>
-                    ) : (
-                        body
-                    )}
-
-                    {footer && (
-                        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border/70 bg-surface px-5 sm:px-6 py-3.5 max-sm:pb-[max(0.875rem,env(safe-area-inset-bottom))]">
-                            {footer}
-                        </div>
-                    )}
-                </DialogPrimitive.Content>
-            </DialogPortal>
-            </SectionFlat>
-        </DialogPrimitive.Root>
+            {footer && (
+                <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border/70 bg-surface px-5 sm:px-6 py-3.5 max-sm:pb-[max(0.875rem,env(safe-area-inset-bottom))]">
+                    {footer}
+                </div>
+            )}
+        </>
     );
 }

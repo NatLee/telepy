@@ -10,6 +10,7 @@
  */
 import React from "react";
 import Link from "next/link";
+import { deviceKeysHref, markOnPlainClick } from "@/hooks/useInspector";
 import { ArrowRight, KeyRound, LockKeyholeOpen, Share2, ShieldCheck, UserRound, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { GroupKeeper } from "@/components/groups/GroupKeeper";
@@ -135,7 +136,7 @@ export function AccessPanel({ tunnel, role, manager, onShare, onUsers, onRequest
             <Section icon={<KeyRound />} title={t("tunnelActions.deviceKeys")} description={t("tunnelPage.access.keysHint")}>
                 <div>
                     <Button asChild variant="outline">
-                        <Link href={`/tunnels/keys/devices?device=${tunnel.id}`} prefetch={false}>
+                        <Link href={deviceKeysHref(tunnel.id)} prefetch={false} onClick={markOnPlainClick(deviceKeysHref(tunnel.id))}>
                             <KeyRound size={15} /> {t("tunnelPage.access.keysOpen")} <ArrowRight size={14} />
                         </Link>
                     </Button>
