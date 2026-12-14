@@ -7,7 +7,7 @@
 //! Personal groups:
 //! - tunnel groups are folders for the tunnel list; a tunnel is in at most one of a person's groups, and only
 //!   tunnels they can see (membership goes when access goes);
-//! - key groups hold a person's own keys, a key in at most one group;
+//! - key groups hold a person's own keys; a key may be in several groups (`telepy_key_group_membership`);
 //! - a grant gives a key group to one tunnel or to one of the owner's tunnel groups. Grants are live: keys added
 //!   to the group, or tunnels added to the tunnel group, are installed (and removed) on the next sync, because
 //!   `db::device_keys::group_entries` derives them every time instead of copying them into the key lists.
@@ -345,90 +345,84 @@ pub async fn update_key_group(db: &Db, id: i64, name: &str, meta: &Meta) -> sqlx
     Ok(())
 }
 
-/// 刪掉金鑰群組：金鑰留著（回到未分組），授予全部刪掉。呼叫前先用 [`key_group_reach`] 記下要同步的通道。
-/// Delete a key group: the keys stay (ungrouped), its grants go. Take [`key_group_reach`] first to know what to sync.
+/// 刪掉金鑰群組：金鑰留著（還在別的群組裡的照舊），授予全部刪掉。呼叫前先用 [`key_group_reach`] 記下要同步的通道。
+/// Delete a key group: the keys stay (in their other groups, if any), its grants go. Take [`key_group_reach`] first to know what to sync.
 pub async fn delete_key_group(db: &Db, user_id: i64, id: i64) -> sqlx::Result<()> {
     let mut tx = db.write.begin().await?;
-    sqlx::query("DELETE FROM telepy_key_group_member WHERE group_id = ?").bind(id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM telepy_key_group_membership WHERE group_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_key_group_grant WHERE key_group_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_key_group WHERE id = ? AND user_id = ?").bind(id).bind(user_id).execute(&mut *tx).await?;
     tx.commit().await?;
     Ok(())
 }
 
-/// 這個人的金鑰分組：key id → group id。/ This person's keys: key id → group id.
-pub async fn key_group_of(db: &Db, user_id: i64) -> sqlx::Result<HashMap<i64, i64>> {
+/// 這個人的金鑰各在哪些群組：key id → group ids（由小到大）。一把金鑰可以在好幾組。
+/// Which key groups each of this person's keys is in: key id → group ids (ascending). A key may be in several.
+pub async fn key_groups_of(db: &Db, user_id: i64) -> sqlx::Result<HashMap<i64, Vec<i64>>> {
     let rows: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT m.user_key_id, m.group_id FROM telepy_key_group_member m JOIN telepy_key_group g ON g.id = m.group_id WHERE g.user_id = ?",
+        "SELECT m.user_key_id, m.group_id FROM telepy_key_group_membership m JOIN telepy_key_group g ON g.id = m.group_id \
+         WHERE g.user_id = ? ORDER BY m.user_key_id, m.group_id",
     )
     .bind(user_id)
     .fetch_all(&db.read)
     .await?;
-    Ok(rows.into_iter().collect())
+    let mut out: HashMap<i64, Vec<i64>> = HashMap::new();
+    for (k, g) in rows {
+        out.entry(k).or_default().push(g);
+    }
+    Ok(out)
 }
 
-pub async fn key_group_of_key(db: &Db, user_key_id: i64) -> sqlx::Result<Option<i64>> {
-    sqlx::query_scalar("SELECT group_id FROM telepy_key_group_member WHERE user_key_id = ?").bind(user_key_id).fetch_optional(&db.read).await
+/// 一把金鑰在哪些群組（由小到大）。/ The key groups one key is in (ascending).
+pub async fn key_groups_of_key(db: &Db, user_key_id: i64) -> sqlx::Result<Vec<i64>> {
+    sqlx::query_scalar("SELECT group_id FROM telepy_key_group_membership WHERE user_key_id = ? ORDER BY group_id").bind(user_key_id).fetch_all(&db.read).await
 }
 
 pub async fn key_group_members(db: &Db, group_id: i64) -> sqlx::Result<Vec<i64>> {
-    sqlx::query_scalar("SELECT user_key_id FROM telepy_key_group_member WHERE group_id = ? ORDER BY user_key_id").bind(group_id).fetch_all(&db.read).await
+    sqlx::query_scalar("SELECT user_key_id FROM telepy_key_group_membership WHERE group_id = ? ORDER BY user_key_id").bind(group_id).fetch_all(&db.read).await
 }
 
-/// 把一把金鑰放進某組（None = 拿出來）。回傳原本的組。/ Put a key in a group (None = ungroup); returns the old group.
-pub async fn set_key_group(db: &Db, user_key_id: i64, group_id: Option<i64>) -> sqlx::Result<Option<i64>> {
-    let old = key_group_of_key(db, user_key_id).await?;
-    match group_id {
-        Some(g) => {
-            sqlx::query(
-                "INSERT INTO telepy_key_group_member (user_key_id, group_id, created_at) VALUES (?, ?, ?) \
-                 ON CONFLICT (user_key_id) DO UPDATE SET group_id = excluded.group_id, created_at = excluded.created_at",
-            )
+/// 一把金鑰的群組整組換掉（空 = 不在任何群組）。回傳原本的群組。/ Replace the groups one key is in (empty = none);
+/// returns the old ones.
+pub async fn set_key_groups(db: &Db, user_key_id: i64, groups: &[i64]) -> sqlx::Result<Vec<i64>> {
+    let old = key_groups_of_key(db, user_key_id).await?;
+    let now = now_db();
+    let mut tx = db.write.begin().await?;
+    sqlx::query("DELETE FROM telepy_key_group_membership WHERE user_key_id = ?").bind(user_key_id).execute(&mut *tx).await?;
+    for g in groups {
+        // 只寫還存在的群組（剛被刪掉的不留孤兒列）。/ Only groups that still exist (one deleted meanwhile leaves no orphan row).
+        sqlx::query("INSERT OR IGNORE INTO telepy_key_group_membership (user_key_id, group_id, created_at) SELECT ?, id, ? FROM telepy_key_group WHERE id = ?")
             .bind(user_key_id)
+            .bind(&now)
             .bind(g)
-            .bind(now_db())
-            .execute(&db.write)
+            .execute(&mut *tx)
             .await?;
-        }
-        None => {
-            sqlx::query("DELETE FROM telepy_key_group_member WHERE user_key_id = ?").bind(user_key_id).execute(&db.write).await?;
-        }
     }
+    tx.commit().await?;
     Ok(old)
 }
 
-/// 整組成員換掉（同 [`replace_tunnel_group_members`]）。回傳被移出別組的金鑰原本所在的組（那些組的裝置也要同步）。
-/// Replace a key group's members. Returns the groups keys were taken out of (their devices need a sync too).
-pub async fn replace_key_group_members(db: &Db, group_id: i64, key_ids: &[i64]) -> sqlx::Result<BTreeSet<i64>> {
-    let mut others = BTreeSet::new();
-    for k in key_ids {
-        if let Some(g) = key_group_of_key(db, *k).await? {
-            if g != group_id {
-                others.insert(g);
-            }
-        }
-    }
+/// 整組成員換掉（同 [`replace_tunnel_group_members`]）。金鑰不會因此離開別的群組（多對多）。
+/// Replace a key group's members. Keys do not leave their other groups (many-to-many).
+pub async fn replace_key_group_members(db: &Db, group_id: i64, key_ids: &[i64]) -> sqlx::Result<()> {
     let now = now_db();
     let mut tx = db.write.begin().await?;
-    sqlx::query("DELETE FROM telepy_key_group_member WHERE group_id = ?").bind(group_id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM telepy_key_group_membership WHERE group_id = ?").bind(group_id).execute(&mut *tx).await?;
     for k in key_ids {
-        sqlx::query(
-            "INSERT INTO telepy_key_group_member (user_key_id, group_id, created_at) VALUES (?, ?, ?) \
-             ON CONFLICT (user_key_id) DO UPDATE SET group_id = excluded.group_id, created_at = excluded.created_at",
-        )
-        .bind(k)
-        .bind(group_id)
-        .bind(&now)
-        .execute(&mut *tx)
-        .await?;
+        sqlx::query("INSERT INTO telepy_key_group_membership (user_key_id, group_id, created_at) VALUES (?, ?, ?) ON CONFLICT (user_key_id, group_id) DO NOTHING")
+            .bind(k)
+            .bind(group_id)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
     }
     tx.commit().await?;
-    Ok(others)
+    Ok(())
 }
 
-/// 金鑰被刪除：從群組拿掉。/ A deleted key leaves its group.
+/// 金鑰被刪除：從每個群組拿掉。/ A deleted key leaves every group.
 pub async fn forget_key(db: &Db, user_key_id: i64) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM telepy_key_group_member WHERE user_key_id = ?").bind(user_key_id).execute(&db.write).await?;
+    sqlx::query("DELETE FROM telepy_key_group_membership WHERE user_key_id = ?").bind(user_key_id).execute(&db.write).await?;
     Ok(())
 }
 

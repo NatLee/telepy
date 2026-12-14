@@ -185,6 +185,125 @@ async fn key_group_follows_its_groups() {
     assert_eq!(r.json["groups"][0]["grants"], json!([]), "{}", r.text);
 }
 
+/// 一把金鑰在兩個金鑰群組（2026-12-15 起多對多）：兩組授予同一台裝置的不同帳號 → 裝置上是聯集；拿出其中一組只少那組的帳號；
+/// 舊的單一 `group_id` 對在好幾組的金鑰會被拒絕（說不清要留哪些）；`group_ids` 整組取代。
+/// A key in two key groups (many-to-many since 2026-12-15): the two grant different accounts on one device → the device
+/// gets the union; leaving one group removes only that group's account; the older single `group_id` is refused for a key
+/// in several groups (it cannot say which to keep); `group_ids` replaces the set.
+#[tokio::test]
+async fn a_key_in_two_groups_gets_the_union() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let laptop = first_key(&lab, &alice).await;
+    let one = lab.machine("one", &[("ubuntu", &[&lab.service]), ("deploy", &[&lab.service])], false).await;
+    one.account_home("ubuntu");
+    one.account_home("deploy");
+    let d1 = lab.device(&alice, "one", &one).await;
+    lab.username(&alice, &d1, "ubuntu").await;
+    lab.username(&alice, &d1, "deploy").await;
+
+    // Ops 給 ubuntu、Oncall 給 deploy，筆電金鑰在兩組。/ Ops grants ubuntu, Oncall grants deploy; the laptop key is in both.
+    let r = lab.app.post("/api/reverse/user/key-groups", Some(&alice.token), json!({"name": "Ops", "key_ids": [laptop]})).await;
+    let ops = r.json["group"]["id"].as_i64().unwrap();
+    let r = lab.app.post("/api/reverse/user/key-groups", Some(&alice.token), json!({"name": "Oncall", "key_ids": [laptop]})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let oncall = r.json["group"]["id"].as_i64().unwrap();
+    // 放進 Oncall 不會把它從 Ops 拿出來。/ Joining Oncall does not take it out of Ops.
+    let groups = r.json["groups"].as_array().unwrap().clone();
+    assert!(groups.iter().all(|g| g["key_ids"] == json!([laptop])), "{groups:?}");
+    for (g, acct) in [(ops, "ubuntu"), (oncall, "deploy")] {
+        let r = lab.app.post(&format!("/api/reverse/user/key-groups/{g}/grants"), Some(&alice.token), json!({"tunnel_id": d1.tunnel_id, "accounts": [acct]})).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    }
+    let keys = lab.app.get("/api/reverse/user/keys", Some(&alice.token)).await.json;
+    let k = keys.as_array().unwrap().iter().find(|k| k["id"] == laptop).unwrap().clone();
+    let mut want = vec![ops, oncall];
+    want.sort_unstable();
+    assert_eq!((k["group_ids"].clone(), k["group_id"].as_i64()), (json!(want), want.first().copied()), "{k}");
+
+    let d = sync(&lab, &alice, &d1).await;
+    assert!(one.authorized_keys("ubuntu").contains(&alice.key.bare()));
+    assert!(one.authorized_keys("deploy").contains(&alice.key.bare()));
+    let entry = d["entries"].as_array().unwrap().iter().find(|e| e["user_key_id"] == laptop).unwrap().clone();
+    assert_eq!((entry["direct"].as_bool(), entry["groups"].as_array().unwrap().len()), (Some(false), 2), "{d}");
+    let mine = d["my_keys"].as_array().unwrap().iter().find(|k| k["id"] == laptop).unwrap().clone();
+    assert_eq!(mine["group_ids"], json!(want), "{d}");
+    assert!(d["my_key_groups"].as_array().unwrap().iter().all(|g| g["key_count"] == 1), "{d}");
+
+    // 舊的單一欄位說不清要留哪組：拒絕，什麼都不動。/ The single field cannot say which to keep: refused, nothing changes.
+    let r = lab.app.patch(&format!("/api/reverse/user/keys/{laptop}"), Some(&alice.token), json!({"group_id": ops})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    assert!(r.json["group_id"].is_array(), "{}", r.text);
+
+    // 拿出 Oncall（整組成員換掉）：deploy 上的離開，ubuntu 的留著。/ Out of Oncall: deploy loses it, ubuntu keeps it.
+    let r = lab.app.put(&format!("/api/reverse/user/key-groups/{oncall}/keys"), Some(&alice.token), json!({"key_ids": []})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    sync(&lab, &alice, &d1).await;
+    assert!(one.authorized_keys("ubuntu").contains(&alice.key.bare()));
+    assert!(!one.authorized_keys("deploy").contains(&alice.key.bare()));
+
+    // `group_ids` 整組取代：只在 Oncall → 換成 deploy。/ `group_ids` replaces the set: only Oncall → deploy instead.
+    let r = lab.app.patch(&format!("/api/reverse/user/keys/{laptop}"), Some(&alice.token), json!({"group_ids": [oncall]})).await;
+    assert_eq!((r.status, r.json["group_ids"].clone()), (StatusCode::OK, json!([oncall])), "{}", r.text);
+    sync(&lab, &alice, &d1).await;
+    assert!(!one.authorized_keys("ubuntu").contains(&alice.key.bare()));
+    assert!(one.authorized_keys("deploy").contains(&alice.key.bare()));
+    // 別人的、不存在的群組不行。/ Someone else's or a missing group is refused.
+    let r = lab.app.patch(&format!("/api/reverse/user/keys/{laptop}"), Some(&alice.token), json!({"group_ids": [oncall, 999_999]})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    assert!(r.json["group_ids"].is_array(), "{}", r.text);
+
+    // 新金鑰一建立就放進兩組 → 兩個帳號都有。/ A new key created into both groups lands on both accounts.
+    let key = lab.keygen("desk");
+    let r = lab.app.post("/api/reverse/user/keys", Some(&alice.token), json!({"host_friendly_name": "desk", "key": key.public, "group_ids": [ops, oncall]})).await;
+    assert_eq!((r.status, r.json["group_ids"].clone()), (StatusCode::CREATED, json!(want)), "{}", r.text);
+    let desk = r.json["id"].as_i64().unwrap();
+    sync(&lab, &alice, &d1).await;
+    assert!(one.authorized_keys("ubuntu").contains(&key.bare()));
+    assert!(one.authorized_keys("deploy").contains(&key.bare()));
+
+    // 刪掉一組：金鑰還在另一組，那組的帳號照舊。/ Deleting one group: the key stays in the other, whose account keeps it.
+    lab.app.delete(&format!("/api/reverse/user/key-groups/{ops}"), Some(&alice.token)).await;
+    sync(&lab, &alice, &d1).await;
+    assert!(!one.authorized_keys("ubuntu").contains(&key.bare()));
+    assert!(one.authorized_keys("deploy").contains(&key.bare()));
+    // 刪掉金鑰：每組都拿掉，裝置上也拿掉。/ Deleting the key: out of every group and off the device.
+    let r = lab.app.delete(&format!("/api/reverse/user/keys/{desk}"), Some(&alice.token)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text);
+    sync(&lab, &alice, &d1).await;
+    assert!(!one.authorized_keys("deploy").contains(&key.bare()));
+    let r = lab.app.get("/api/reverse/user/key-groups", Some(&alice.token)).await;
+    assert_eq!(r.json["groups"][0]["key_ids"], json!([laptop]), "{}", r.text);
+}
+
+/// 升級：舊表（一把一組）的成員搬進多對多的表一次，之後再跑不會重複。/ Upgrade: the old one-group-per-key members are
+/// copied into the many-to-many table once; running again changes nothing.
+#[tokio::test]
+async fn old_key_group_members_move_to_the_many_to_many_table() {
+    let app = common::spawn().await;
+    let token = app.login("root", "pw").await;
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHAgjb8hhCbQ4/2TIVTp6pRlUi97oIezKoHrwtI5hIDU old@box";
+    let r = app.post("/api/reverse/user/keys", Some(&token), json!({"host_friendly_name": "old", "key": key})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let k = r.json["id"].as_i64().unwrap();
+    let r = app.post("/api/reverse/user/key-groups", Some(&token), json!({"name": "Old"})).await;
+    let g = r.json["group"]["id"].as_i64().unwrap();
+    let db = &app.state.db.write;
+    // 舊版本寫下的樣子：只有舊表有。/ What an older version left: only the old table has it.
+    sqlx::query("INSERT INTO telepy_key_group_member (user_key_id, group_id, created_at) VALUES (?, ?, '2026-01-01 00:00:00.000000')").bind(k).bind(g).execute(db).await.unwrap();
+    sqlx::query("DELETE FROM telepy_data_migration WHERE name = ?").bind(db::schema::KEY_GROUPS_MANY).execute(db).await.unwrap();
+    db::schema::run_data_migrations(db).await.unwrap();
+    db::schema::run_data_migrations(db).await.unwrap();
+    let r = app.get("/api/reverse/user/key-groups", Some(&token)).await;
+    assert_eq!(r.json["groups"][0]["key_ids"], json!([k]), "{}", r.text);
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_key_group_membership").fetch_one(db).await.unwrap();
+    assert_eq!(n, 1);
+}
+
 #[tokio::test]
 async fn groups_stay_inside_what_you_may_use() {
     let Some(lab) = Lab::start().await else { return };

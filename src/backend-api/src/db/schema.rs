@@ -687,7 +687,9 @@ const TABLES: &[(&str, &str)] = &[
         )"#,
     ),
     // Rust 自有：金鑰群組——自己的金鑰分組（一把金鑰最多一組），整組授予通道或通道群組。
-    // Key groups: a person's own keys in groups (a key is in at most one), granted as a unit to tunnels or tunnel groups.
+    // Key groups: a person's own keys in groups, granted as a unit to tunnels or tunnel groups. A key may be in several groups
+    // (`telepy_key_group_membership`, since 2026-12-15); `telepy_key_group_member` is the older one-group-per-key table, read
+    // once by the `KEY_GROUPS_MANY` data migration and no longer used.
     (
         "telepy_key_group",
         r#"CREATE TABLE "telepy_key_group" (
@@ -704,6 +706,16 @@ const TABLES: &[(&str, &str)] = &[
             "user_key_id" integer NOT NULL PRIMARY KEY,
             "group_id" integer NOT NULL,
             "created_at" datetime NOT NULL
+        )"#,
+    ),
+    // 金鑰 ↔ 金鑰群組，多對多：一把金鑰可以在好幾個群組裡。/ Keys ↔ key groups, many-to-many: a key may be in several groups.
+    (
+        "telepy_key_group_membership",
+        r#"CREATE TABLE "telepy_key_group_membership" (
+            "user_key_id" integer NOT NULL,
+            "group_id" integer NOT NULL,
+            "created_at" datetime NOT NULL,
+            PRIMARY KEY ("user_key_id", "group_id")
         )"#,
     ),
     // 授予：金鑰群組 → 一條通道（`tunnel_id`）或自己的一個通道群組（`tunnel_group_id`），兩者只有一個；
@@ -1332,6 +1344,7 @@ const INDEXES: &[&str] = &[
     r#"CREATE INDEX IF NOT EXISTS "telepy_tunnel_group_member_group" ON "telepy_tunnel_group_member" ("group_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_tunnel_group_member_tunnel" ON "telepy_tunnel_group_member" ("tunnel_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_key_group_member_group" ON "telepy_key_group_member" ("group_id")"#,
+    r#"CREATE INDEX IF NOT EXISTS "telepy_key_group_membership_group" ON "telepy_key_group_membership" ("group_id", "user_key_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_key_group_grant_tunnel" ON "telepy_key_group_grant" ("tunnel_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_key_group_grant_tunnel_group" ON "telepy_key_group_grant" ("tunnel_group_id")"#,
     r#"CREATE INDEX IF NOT EXISTS "telepy_audit_anchor_table_name_id" ON "telepy_audit_anchor" ("table_name", "id")"#,
@@ -1789,6 +1802,11 @@ pub const FAKE_CLI_CLIENTS: &str = "2026-12-03-fake-cli-clients";
 /// summaries don't start from zero.
 pub const API_CALL_HOURLY: &str = "2026-12-03-api-call-hourly";
 
+/// 金鑰與金鑰群組改成多對多：舊表（一把一組）的成員搬進新表一次。舊表留著不動（不刪欄、不刪表）。
+/// Keys ↔ key groups became many-to-many: the old one-group-per-key members are copied into the new table once. The old
+/// table stays as it is (no column or table is dropped).
+pub const KEY_GROUPS_MANY: &str = "2026-12-15-key-groups-many";
+
 /// 通道 token 不再能拿 `network:scan`（掃描要 owner / ADMIN，通道 token 只有 VIEW，從來沒用得上）：從已經發出去的
 /// 通道 token 的 scope 裡拿掉，清單上就不會再列出一個永遠被拒的權限。
 /// Tunnel tokens no longer carry `network:scan` (scans need owner or ADMIN, a tunnel token only has VIEW, so it never
@@ -1826,7 +1844,26 @@ pub async fn run_data_migrations(pool: &SqlitePool) -> anyhow::Result<()> {
     api_call_hourly(pool).await?;
     tunnel_token_no_scan(pool).await?;
     proxy_connections_128(pool).await?;
-    registration_keeps_open(pool).await
+    registration_keeps_open(pool).await?;
+    key_groups_many(pool).await
+}
+
+async fn key_groups_many(pool: &SqlitePool) -> anyhow::Result<()> {
+    if applied(pool, KEY_GROUPS_MANY).await? {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    let copied = sqlx::query(
+        "INSERT OR IGNORE INTO telepy_key_group_membership (user_key_id, group_id, created_at) \
+         SELECT user_key_id, group_id, created_at FROM telepy_key_group_member",
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    sqlx::query("INSERT INTO telepy_data_migration (name, applied_at) VALUES (?, ?)").bind(KEY_GROUPS_MANY).bind(crate::util::now_db()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    tracing::debug!(copied, "data migration: key group members copied into the many-to-many table");
+    Ok(())
 }
 
 async fn registration_keeps_open(pool: &SqlitePool) -> anyhow::Result<()> {

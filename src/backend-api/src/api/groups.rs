@@ -243,12 +243,12 @@ async fn set_tunnel_group(State(state): State<AppState>, AuthUser(user): AuthUse
 /// 我的金鑰群組（依名稱），每組的金鑰與授予。/ My key groups by name, with their keys and grants.
 async fn key_groups_json(state: &AppState, user_id: i64) -> ApiResult<Vec<Value>> {
     let groups = g::key_groups(&state.db, user_id).await?;
-    let membership = g::key_group_of(&state.db, user_id).await?;
+    let membership = g::key_groups_of(&state.db, user_id).await?;
     let grants = g::grants_of_user(&state.db, user_id).await?;
     Ok(groups
         .iter()
         .map(|grp| {
-            let mut keys: Vec<i64> = membership.iter().filter(|(_, gid)| **gid == grp.id).map(|(k, _)| *k).collect();
+            let mut keys: Vec<i64> = membership.iter().filter(|(_, gids)| gids.contains(&grp.id)).map(|(k, _)| *k).collect();
             keys.sort_unstable();
             let grants: Vec<Value> = grants.iter().filter(|gr| gr.key_group_id == grp.id).map(grant_json).collect();
             json!({
@@ -297,7 +297,7 @@ async fn list_key_groups(State(state): State<AppState>, AuthUser(user): AuthUser
     key_groups_reply(&state, user.id, None).await
 }
 
-/// 建立金鑰群組，可順便放進金鑰（從別組移過來）。/ Create a key group, optionally moving keys into it.
+/// 建立金鑰群組，可順便放進金鑰（它們也留在原本的群組）。/ Create a key group, optionally with keys (which stay in their other groups too).
 #[utoipa::path(post, path = "/api/reverse/user/key-groups", tag = "Groups", security(("bearer" = [])), request_body = super::schemas::KeyGroupWrite, responses((status = 201, body = super::schemas::KeyGroups), (status = 400, description = "{name: [message]} / {key_ids: [message]}", body = super::schemas::ErrorBody)))]
 async fn create_key_group(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let name = name_from(&body)?;
@@ -312,8 +312,8 @@ async fn create_key_group(State(state): State<AppState>, AuthUser(user): AuthUse
     check_keys(&state, user.id, &keys).await?;
     let grp = g::create_key_group(&state.db, user.id, &name, &meta).await?;
     if !keys.is_empty() {
-        let others = g::replace_key_group_members(&state.db, grp.id, &keys).await?;
-        kick_key_groups(&state, others).await?;
+        // 新群組還沒授予任何地方，不必同步。/ A new group is not given anywhere yet: nothing to sync.
+        g::replace_key_group_members(&state.db, grp.id, &keys).await?;
     }
     Ok((StatusCode::CREATED, key_groups_reply(&state, user.id, Some(grp.id)).await?))
 }
@@ -348,9 +348,9 @@ async fn set_key_group_members(State(state): State<AppState>, AuthUser(user): Au
     own_key_group(&state, user.id, id).await?;
     let keys = ids_from(&body, "key_ids")?.ok_or_else(|| ApiError::field("key_ids", "This field is required."))?;
     check_keys(&state, user.id, &keys).await?;
-    let mut touched = g::replace_key_group_members(&state.db, id, &keys).await?;
-    touched.insert(id);
-    kick_key_groups(&state, touched).await?;
+    g::replace_key_group_members(&state.db, id, &keys).await?;
+    // 只有這組授予的裝置會變（金鑰不會離開別的群組）。/ Only this group's devices change (keys do not leave other groups).
+    kick_key_groups(&state, [id]).await?;
     key_groups_reply(&state, user.id, Some(id)).await
 }
 

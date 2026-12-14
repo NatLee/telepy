@@ -20,7 +20,7 @@ import type { KeyDevice, UserKey } from "@/types/keys";
 import { deviceKeyError } from "@/lib/deviceKeyErrors";
 
 /** 金鑰可改的欄位(PATCH 只送有改的)。/ Editable key fields (PATCH sends only what changed). */
-export type KeyPatch = Partial<{ host_friendly_name: string; key: string; description: string; expires_at: string | null; group_id: number | null }>;
+export type KeyPatch = Partial<{ host_friendly_name: string; key: string; description: string; expires_at: string | null; group_ids: number[] }>;
 export type KeyPatchErrors = Partial<Record<keyof KeyPatch, string>>;
 
 export interface NewKey {
@@ -31,8 +31,8 @@ export interface NewKey {
     deviceIds: number[];
     /** null = 不到期；undefined = 不送，讓伺服器用站台預設。/ null = never; undefined = omitted, the server applies the site default. */
     expiresAt?: string | null;
-    /** 放進這個金鑰群組（它授予的裝置都會裝上）。/ Put it in this key group (it goes wherever the group is given). */
-    groupId?: number | null;
+    /** 放進這些金鑰群組（它們授予的裝置都會裝上）。/ Put it in these key groups (it goes wherever they are given). */
+    groupIds?: number[];
     /** `telepy keys add` 要的：成功時說可以回終端機了。/ Asked for by `telepy keys add`: the success toast says so. */
     fromCli?: boolean;
 }
@@ -197,7 +197,7 @@ export function useKeysPage() {
                         host_friendly_name: k.name.trim(),
                         description: k.description,
                         ...(k.expiresAt !== undefined ? { expires_at: k.expiresAt } : {}),
-                        ...(k.groupId ? { group_id: k.groupId } : {}),
+                        ...(k.groupIds && k.groupIds.length > 0 ? { group_ids: k.groupIds } : {}),
                     }),
                 });
                 const body = await readJson<UserKey>(res);

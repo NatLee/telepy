@@ -35,6 +35,19 @@ test("sections follow the group order, keep empty groups and put ungrouped keys 
     );
 });
 
+test("a key in two groups is listed under both, counted once", () => {
+    const both = [key(1, "laptop", { group_ids: [10, 20] }), key(2, "ci", { group_ids: [20] }), key(3, "phone", { group_ids: [] })];
+    assert.deepEqual(
+        keySections(both, groups).map((x) => [x.group?.id ?? null, x.keys.map((k) => k.id)]),
+        [
+            [10, [1]],
+            [20, [1, 2]],
+            [30, []],
+            [null, [3]],
+        ]
+    );
+});
+
 test("no ungrouped section without ungrouped keys", () => {
     assert.deepEqual(
         keySections([keys[0]], groups).map((x) => x.group?.id ?? null),

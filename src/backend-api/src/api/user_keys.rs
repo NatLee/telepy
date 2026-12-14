@@ -43,7 +43,7 @@ pub fn unique_error(e: sqlx::Error) -> ApiError {
 #[utoipa::path(get, path = "/api/reverse/user/keys", tag = "Reverse Server Keys", security(("bearer" = [])), responses((status = 200, body = Vec<super::schemas::UserKey>)))]
 async fn list(State(state): State<AppState>, AuthUser(user): AuthUser, delegated: Delegated) -> ApiResult<Json<Value>> {
     let rows = db::keys::user_keys(&state.db, user.id).await?;
-    let groups = db::groups::key_group_of(&state.db, user.id).await?;
+    let groups = db::groups::key_groups_of(&state.db, user.id).await?;
     let mut devices = OwnDevices::load(&state.db, user.id).await?;
     // 限定隧道的 token（`telepy keys`）：別的隧道的名稱不給。/ A tunnel-limited token doesn't learn other tunnels' names.
     devices.0.retain(|(id, _, _)| delegated.allows(*id));
@@ -52,7 +52,7 @@ async fn list(State(state): State<AppState>, AuthUser(user): AuthUser, delegated
         rows.iter()
             .map(|k| {
                 let mut v = user_key_json(k, tz);
-                v.put("group_id", json!(groups.get(&k.id)));
+                put_groups(&mut v, groups.get(&k.id).map(Vec::as_slice).unwrap_or_default());
                 v.put("device_of", devices.of(&k.key));
                 v
             })
@@ -91,31 +91,69 @@ impl OwnDevices {
 /// 單筆金鑰的 JSON，加上它在哪個金鑰群組、也是哪條隧道的裝置金鑰。/ One key's JSON plus its key group and the tunnels it is the device key of.
 async fn key_reply(state: &AppState, k: &UserKey) -> ApiResult<Value> {
     let mut v = user_key_json(k, state.config.tz_offset_minutes);
-    v.put("group_id", json!(db::groups::key_group_of_key(&state.db, k.id).await?));
+    put_groups(&mut v, &db::groups::key_groups_of_key(&state.db, k.id).await?);
     v.put("device_of", OwnDevices::load(&state.db, k.user_id).await?.of(&k.key));
     Ok(v)
 }
 
-/// `group_id`：沒給 = 不動；null = 拿出群組；否則必須是自己的金鑰群組。/ `group_id`: absent = unchanged; null = none;
-/// else one of the caller's key groups.
-async fn group_choice(state: &AppState, user_id: i64, body: &Value) -> ApiResult<Option<Option<i64>>> {
-    match body.get("group_id") {
-        None => Ok(None),
-        Some(Value::Null) => Ok(Some(None)),
-        Some(v) => {
-            let id = v.as_i64().ok_or_else(|| ApiError::field("group_id", "Expected a key group id or null."))?;
-            if db::groups::key_group(&state.db, user_id, id).await?.is_none() {
-                return Err(ApiError::field("group_id", "Key group not found."));
-            }
-            Ok(Some(Some(id)))
-        }
-    }
+/// 金鑰在哪些群組：`group_ids`（全部，由小到大）與舊的 `group_id`（第一個，沒有 = null；只為相容留著）。
+/// The key's groups: `group_ids` (all, ascending) and the older `group_id` (the first, null without; kept for compatibility).
+fn put_groups(v: &mut Value, groups: &[i64]) {
+    v.put("group_ids", json!(groups));
+    v.put("group_id", json!(groups.first()));
 }
 
-/// 金鑰換組：舊組與新組授予的裝置都要同步。/ A key changed group: sync the devices of both groups.
-async fn move_key(state: &AppState, key_id: i64, group: Option<i64>) -> ApiResult<()> {
-    let old = db::groups::set_key_group(&state.db, key_id, group).await?;
-    for g in old.into_iter().chain(group) {
+/// 要把金鑰放進哪些群組。`group_ids`（陣列，整組取代；[] = 都不在）優先；舊的 `group_id`（一個 id 或 null）只在金鑰最多在
+/// 一個群組時接受——它在好幾組時，一個值說不清要留哪些，寧可拒絕也不默默拿掉。沒給 = 不動。每個都必須是自己的金鑰群組。
+/// Which groups to put the key in. `group_ids` (an array, replacing the set; [] = none) wins; the older `group_id` (one id or
+/// null) is taken only while the key is in at most one group — with several, one value cannot say which to keep, so it is
+/// refused rather than quietly dropping some. Absent = unchanged. Each must be one of the caller's key groups.
+async fn group_choice(state: &AppState, user_id: i64, key_id: Option<i64>, body: &Value) -> ApiResult<Option<Vec<i64>>> {
+    let wanted: Vec<i64> = if let Some(v) = body.get("group_ids").filter(|v| !v.is_null()) {
+        let list = v.as_array().ok_or_else(|| ApiError::field("group_ids", "Expected a list of key group ids."))?;
+        let mut ids = Vec::new();
+        for x in list {
+            let id = x.as_i64().ok_or_else(|| ApiError::field("group_ids", "Expected a list of key group ids."))?;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        ids
+    } else {
+        match body.get("group_id") {
+            None => return Ok(None),
+            Some(v) => {
+                if let Some(k) = key_id {
+                    if db::groups::key_groups_of_key(&state.db, k).await?.len() > 1 {
+                        return Err(ApiError::field("group_id", "This key is in several key groups; send group_ids instead."));
+                    }
+                }
+                match v {
+                    Value::Null => vec![],
+                    v => vec![v.as_i64().ok_or_else(|| ApiError::field("group_id", "Expected a key group id or null."))?],
+                }
+            }
+        }
+    };
+    let field = if body.get("group_ids").is_some_and(|v| !v.is_null()) { "group_ids" } else { "group_id" };
+    for id in &wanted {
+        if db::groups::key_group(&state.db, user_id, *id).await?.is_none() {
+            return Err(ApiError::field(field, "Key group not found."));
+        }
+    }
+    Ok(Some(wanted))
+}
+
+/// 金鑰的群組換了：原本的與現在的群組授予的裝置都要同步。/ A key's groups changed: sync the devices of the old and the new ones.
+async fn set_groups(state: &AppState, key_id: i64, groups: &[i64]) -> ApiResult<()> {
+    let old = db::groups::set_key_groups(&state.db, key_id, groups).await?;
+    let mut all: Vec<i64> = old;
+    for g in groups {
+        if !all.contains(g) {
+            all.push(*g);
+        }
+    }
+    for g in all {
         state.device_keys.kick_many(db::groups::key_group_reach(&state.db, g).await?);
     }
     Ok(())
@@ -206,11 +244,11 @@ pub async fn insert_new(db: &Db, user_id: i64, k: &NewKey) -> ApiResult<UserKey>
 #[utoipa::path(post, path = "/api/reverse/user/keys", tag = "Reverse Server Keys", security(("bearer" = [])), request_body = super::schemas::UserKeyWrite, responses((status = 201, body = super::schemas::UserKey), (status = 400, description = "Validation error {field: [message]}", body = Object)))]
 async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson(body): AppJson<Value>) -> ApiResult<(StatusCode, Json<Value>)> {
     let new = prepare_new(&state.db, &body, user.id).await?;
-    let group = group_choice(&state, user.id, &body).await?;
+    let groups = group_choice(&state, user.id, None, &body).await?;
     let k = insert_new(&state.db, user.id, &new).await?;
-    // 放進金鑰群組：那組授予的裝置都會裝上它。/ Into a key group: every device the group is granted to gets it.
-    if let Some(Some(g)) = group {
-        move_key(&state, k.id, Some(g)).await?;
+    // 放進金鑰群組：那些群組授予的裝置都會裝上它。/ Into key groups: every device those groups are granted to gets it.
+    if let Some(groups) = groups.filter(|g| !g.is_empty()) {
+        set_groups(&state, k.id, &groups).await?;
     }
     state.hub.notify_user(
         user.id,
@@ -231,7 +269,7 @@ async fn retrieve(State(state): State<AppState>, AuthUser(user): AuthUser, Path(
 #[utoipa::path(patch, path = "/api/reverse/user/keys/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Key id")), request_body = super::schemas::UserKeyPatch, responses((status = 200, body = super::schemas::UserKey), (status = 404, body = super::schemas::ErrorBody)))]
 async fn update(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     own_key(&state, user.id, id).await?;
-    let group = group_choice(&state, user.id, &body).await?;
+    let groups = group_choice(&state, user.id, Some(id), &body).await?;
     let name = json_str(&body, "host_friendly_name");
     let key = match json_str(&body, "key") {
         Some(k) => Some(checked_key(&state.db, &k, Some(id), user.id).await?),
@@ -257,12 +295,14 @@ async fn update(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id
     )
     .await
     .map_err(unique_error)?;
+    // 群組先換好，再為新公鑰同步：剛離開的群組不會先拿到新的那把。/ Groups first, then sync for new key material: a group
+    // the key just left never receives the new one first.
+    if let Some(groups) = groups {
+        set_groups(&state, id, &groups).await?;
+    }
     if key.is_some() || expires.is_some() {
         // 公鑰換了：裝置上的舊金鑰換成新的。/ New key material: replace it on every device.
         state.device_keys.kick_many(db::device_keys::tunnels_with_key(&state.db, id).await?);
-    }
-    if let Some(group) = group {
-        move_key(&state, id, group).await?;
     }
     Ok(Json(key_reply(&state, &k).await?))
 }

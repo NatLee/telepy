@@ -1,8 +1,9 @@
 /**
- * 建立 / 編輯金鑰群組：名稱 + 挑金鑰（`MemberPicker`：已選的籤、搜尋 / 分類 / 全選、分頁；在別組的會顯示「在 X」，
- * 勾了就移過來），金鑰再多視窗也不會變很長。
+ * 建立 / 編輯金鑰群組：名稱 + 挑金鑰（`MemberPicker`：已選的籤、搜尋 / 分類 / 全選、分頁；一把金鑰可以在好幾組，
+ * 也在別組的會寫「也在 X」，勾了只是多加進這組），金鑰再多視窗也不會變很長。
  * Create or edit a key group: a name plus the key picker (`MemberPicker`: selected chips, search / buckets / select
- * all, pages; keys in another group say so and move here), so many keys never make the dialog long.
+ * all, pages; a key may be in several groups — one also in another says "also in X", and ticking only adds it here
+ * too), so many keys never make the dialog long.
  */
 import React, { useMemo, useState } from "react";
 import { KeyRound, Layers, Loader2 } from "lucide-react";
@@ -48,11 +49,12 @@ export function KeyGroupEditor({
     const [serverError, setServerError] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
     const meta = useGroupMetaForm(group);
-    const groupOfKey = useMemo(() => {
-        const m = new Map<number, KeyGroup>();
-        for (const g of groups) for (const k of g.key_ids) m.set(k, g);
+    // 每把金鑰也在哪些別的群組（多對多）。/ The other groups each key is in too (many-to-many).
+    const othersOf = useMemo(() => {
+        const m = new Map<number, string[]>();
+        for (const g of groups) if (g.id !== group?.id) for (const k of g.key_ids) m.set(k, [...(m.get(k) ?? []), g.name]);
         return m;
-    }, [groups]);
+    }, [groups, group?.id]);
     const problem = groupNameProblem(name, groups, group?.id);
     const nameError = serverError ?? (problem && (submitted || problem !== "empty") ? t(NAME_PROBLEM[problem]) : undefined);
     const items = useMemo<MemberItem[]>(
@@ -60,19 +62,24 @@ export function KeyGroupEditor({
             [...keys]
                 .sort((a, b) => a.host_friendly_name.localeCompare(b.host_friendly_name, undefined, { numeric: true, sensitivity: "base" }))
                 .map((k) => {
-                    const g = groupOfKey.get(k.id);
+                    const others = othersOf.get(k.id) ?? [];
                     return {
                         id: k.id,
                         label: k.host_friendly_name,
-                        text: [k.host_friendly_name, k.fingerprint, k.comment, k.key_type],
-                        group: g?.id ?? null,
-                        groupName: g?.name ?? null,
+                        text: [k.host_friendly_name, k.fingerprint, k.comment, k.key_type, ...others],
+                        group: null,
+                        groupName: null,
                         title: k.fingerprint ?? undefined,
                         icon: <KeyRound size={14} className="shrink-0 text-muted-foreground" aria-hidden />,
-                        meta: <span className="shrink-0 font-mono text-xs text-muted-foreground">{k.key_type ?? "?"}</span>,
+                        meta: (
+                            <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                                {others.length > 0 && <span className="max-w-[12rem] truncate" title={others.join(", ")}>{t("groups.key.alsoIn", { names: others.join(", ") })}</span>}
+                                <span className="font-mono">{k.key_type ?? "?"}</span>
+                            </span>
+                        ),
                     };
                 }),
-        [keys, groupOfKey]
+        [keys, othersOf, t]
     );
     // 金鑰在編輯器開著時被刪了（另一個分頁）：清單重讀後從選取裡拿掉並說是哪一把。空清單 = 還沒讀到，不動。
     // A key deleted while the editor is open (another tab) leaves the selection once the list is re-read, and is
@@ -123,7 +130,7 @@ export function KeyGroupEditor({
                     />
                 </Field>
                 <GroupMetaFields form={meta} idPrefix="key-group" descriptionPlaceholder={t("groups.key.descriptionPlaceholder")} />
-                <MemberPicker items={items} selected={ids} onChange={setIds} current={group?.id ?? null} title={t("groups.key.keys")} hint={t("groups.key.moveHint")} />
+                <MemberPicker items={items} selected={ids} onChange={setIds} current={group?.id ?? null} title={t("groups.key.keys")} hint={t("groups.key.moveHint")} showFree={false} />
                 <SelectionGone gone={gone} />
             </form>
         </Modal>
