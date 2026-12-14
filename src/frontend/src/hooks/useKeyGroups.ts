@@ -5,6 +5,9 @@
  * some accounts only), change or revoke a grant. Writes move keys on devices, so `onChanged` runs after each.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { freshness } from "@/lib/freshness";
+import { sourceStore } from "@/lib/sourceVersion";
+import { useSourceVersion } from "@/hooks/useSourceVersion";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
@@ -22,11 +25,16 @@ export function useKeyGroups(onChanged?: () => void) {
     const changed = useRef(onChanged);
     changed.current = onChanged;
 
+    // 群組的讀取照出發順序；寫入成功時之前發出的讀取都不算了（晚到的舊清單不會把剛改的群組蓋回去）。
+    // Group reads apply in the order they started; a successful write voids reads sent before (a late old list never
+    // puts back the group just changed).
+    const answers = useRef(freshness());
     const load = useCallback(async () => {
+        const n = answers.current.take();
         try {
             const res = await apiFetch("/api/reverse/user/key-groups");
             const body = await readJson<GroupsReply<KeyGroup>>(res);
-            if (res.ok && body) setGroups(body.groups);
+            if (res.ok && body && answers.current.accept(n)) setGroups(body.groups);
         } catch {
             /* keep what we have */
         } finally {
@@ -37,13 +45,24 @@ export function useKeyGroups(onChanged?: () => void) {
     useEffect(() => {
         void load();
     }, [load]);
+    // 金鑰來源換版本了（別處改了東西）：群組也重讀，免得之後用舊的成員清單整組取代掉別人剛加的。
+    // A new key-source version (a change elsewhere): groups read again too, so an old member list never replaces the
+    // whole set later and drops what was just added.
+    const sharedVersion = useSourceVersion().version;
+    useEffect(() => {
+        if (sharedVersion > 0) void load();
+    }, [sharedVersion, load]);
 
     const write = useCallback(
         async (path: string, method: string, body?: unknown): Promise<GroupWrite<KeyGroup>> => {
+            // 群組的變更會改金鑰的來源：算進共用的寫入狀態。/ A group change can change key sources: counted in the shared write state.
+            const end = sourceStore.begin();
             try {
                 const res = await apiFetch(path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
                 const reply = await readJson<GroupsReply<KeyGroup>>(res);
+                end(res.ok && !!reply);
                 if (res.ok && reply) {
+                    answers.current.reset();
                     setGroups(reply.groups);
                     changed.current?.();
                     return { ok: true, group: reply.group };
@@ -52,6 +71,7 @@ export function useKeyGroups(onChanged?: () => void) {
                 if (!nameError) showError(responseError(res, reply, t("groups.saveFailed")));
                 return { ok: false, group: null, nameError };
             } catch (e) {
+                end(false);
                 showError(e instanceof Error ? e.message : t("groups.saveFailed"));
                 return { ok: false, group: null };
             }

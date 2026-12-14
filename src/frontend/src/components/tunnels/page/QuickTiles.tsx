@@ -20,6 +20,8 @@ export interface QuickLink {
     hint: TranslationKey;
     href?: string;
     onClick?: () => void;
+    /** 連結被點時（仍照常前往）。/ When the link is clicked (it still navigates). */
+    onNavigate?: (e: React.MouseEvent) => void;
 }
 
 export function QuickTiles({ items }: { items: QuickLink[] }) {
@@ -44,7 +46,7 @@ export function QuickTiles({ items }: { items: QuickLink[] }) {
                     return (
                         <li key={q.id}>
                             {q.href ? (
-                                <Link href={q.href} prefetch={false} className={cls}>
+                                <Link href={q.href} prefetch={false} className={cls} onClick={q.onNavigate}>
                                     {body}
                                 </Link>
                             ) : (

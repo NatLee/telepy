@@ -13,6 +13,7 @@
  */
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { deviceKeysHref, markOnPlainClick } from "@/hooks/useInspector";
 import { Check, ChevronDown, CircleAlert, CircleCheck, Clock3, KeyRound, Loader2, SquareTerminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MiniCommand } from "@/components/cheatsheet/CommandView";
@@ -240,7 +241,7 @@ export function SetupGuide({ openRequest, tunnelId, alias, username, online, mod
     const deviceKeyStep = () => {
         const state = stateOf("deviceKey");
         const manage = (
-            <Link href={`/tunnels/keys?device=${tunnelId}`} prefetch={false} className="text-xs text-primary underline-offset-4 hover:underline">
+            <Link href={deviceKeysHref(tunnelId)} prefetch={false} onClick={markOnPlainClick(deviceKeysHref(tunnelId))} className="text-xs text-primary underline-offset-4 hover:underline">
                 {t("sheet.setup.manageKeys")}
             </Link>
         );

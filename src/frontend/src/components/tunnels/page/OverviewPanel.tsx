@@ -13,6 +13,7 @@ import { Callout } from "@/components/ui/callout";
 import { Section } from "@/components/ui/section";
 import { LatencyIndicator } from "@/components/ui/LatencyIndicator";
 import { QuickTiles, type QuickLink } from "@/components/tunnels/page/QuickTiles";
+import { deviceKeysHref, markOnPlainClick } from "@/hooks/useInspector";
 import { TunnelOpenButtons } from "@/components/tunnels/TunnelOpenButtons";
 import { TunnelAccessBadges, TunnelLastSeen, TunnelStatusPill } from "@/components/tunnels/TunnelStatus";
 import { TunnelEndpointChip, TunnelLanChip } from "@/components/tunnels/TunnelEndpoint";
@@ -57,7 +58,7 @@ export function OverviewPanel({ tunnel, health, online, latency, onTab, onShare 
         { id: "connect", icon: Laptop, label: "tunnelPage.quick.connect", hint: "tunnelPage.quick.connectHint", onClick: () => onTab("connect") },
         { id: "forward", icon: ArrowLeftRight, label: "tunnelActions.portForwarding", hint: "tunnelActions.portForwardingHint", href: `/tunnels/cheatsheet?tunnel=${tunnel.id}` },
         ...(has("toolbox") && has("terminal") ? [{ id: "toolbox", icon: Wrench, label: "toolbox.menu", hint: "toolbox.menuHint", href: `${getTerminalPageUrl(tunnel)}&toolbox=1` } satisfies QuickLink] : []),
-        { id: "keys", icon: KeyRound, label: "tunnelActions.deviceKeys", hint: "tunnelActions.deviceKeysHint", href: `/tunnels/keys/devices?device=${tunnel.id}` },
+        { id: "keys", icon: KeyRound, label: "tunnelActions.deviceKeys", hint: "tunnelActions.deviceKeysHint", href: deviceKeysHref(tunnel.id), onNavigate: markOnPlainClick(deviceKeysHref(tunnel.id)) },
         ...(has("network") ? [{ id: "lan", icon: Waypoints, label: "tunnelActions.network", hint: "tunnelActions.networkHint", href: `/tunnels/network?tunnel=${tunnel.id}` } satisfies QuickLink] : []),
         { id: "sessions", icon: Users, label: "tunnelPage.quick.sessions", hint: "tunnelPage.quick.sessionsHint", href: `/tunnels/sessions?tunnel=${tunnel.id}` },
         { id: "logs", icon: ScrollText, label: "tunnelActions.logs", hint: "tunnelActions.logsHint", href: `/tunnels/logs?tunnel=${tunnel.id}` },

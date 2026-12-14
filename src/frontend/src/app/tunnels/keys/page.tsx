@@ -22,7 +22,7 @@ import { expiryState } from "@/lib/keyExpiry";
 
 export default function YourKeysPage() {
     const { t } = useI18n();
-    const { page, groupNameOf, openDetails, setDeleting } = useKeysArea();
+    const { page, groupNameOf, openDetails, openDevice, setDeleting } = useKeysArea();
     const top = useRef<HTMLElement>(null);
     // 金鑰多時：搜尋 / 分類 / 排序（對全部金鑰），結果再分頁。/ Many keys: search, buckets and sort over every key, then pages.
     const devicesOf = useCallback((id: number) => (page.placements.get(id) ?? []).length, [page.placements]);
@@ -67,7 +67,7 @@ export default function YourKeysPage() {
                                 onDetails={(k) => openDetails(k.id)}
                                 onPlace={canPlace ? (k) => openDetails(k.id, "devices") : undefined}
                                 onDelete={setDeleting}
-                                onDevice={page.openDevice}
+                                onDevice={openDevice}
                             />
                         ) : (
                             <KeyList

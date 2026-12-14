@@ -41,6 +41,7 @@ import {
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { LoadFailed } from "@/components/ui/tapi-note";
 import { SelectBox } from "@/components/ui/select-box";
 import { NavTabLabel, NavTabs } from "@/components/ui/nav-tabs";
 import { Chip, SectionHeading } from "@/components/ui/section";
@@ -51,7 +52,7 @@ import { useI18n } from "@/lib/i18n";
 import { formatRelativeTime } from "@/lib/relativeTime";
 import { shortFingerprint } from "@/lib/sshKeys";
 import type { TranslationKey } from "@/locales/en";
-import { oldestCheck, useDeviceKeys, type LastRemoval } from "@/hooks/useDeviceKeys";
+import { oldestCheck, type DeviceKeysState, type LastRemoval } from "@/hooks/useDeviceKeys";
 import type { DeviceKeys, KeyRemoval, RowState, ViewAccount, ViewRow } from "@/types/keys";
 import { isRemovable, ownerDisabledNote, splitUnplaced } from "@/lib/keyRows";
 import { accountsFromDevice, placeKey } from "@/lib/keyPlacement";
@@ -123,12 +124,15 @@ function StateBadge({ row, online }: { row: ViewRow; online: boolean }) {
 /** 「最近的移除」分頁：7 天內的移除，每筆可還原。/ The "Recent removals" tab: the last 7 days, each restorable. */
 function RemovalsPanel({
     removals,
+    failed,
     busy,
     online,
     onRestore,
     now,
 }: {
     removals: { days: number; items: KeyRemoval[] } | null;
+    /** 讀不到（還沒有清單時說出來，不要一直轉圈）。/ The read failed (said while there is no list, instead of spinning forever). */
+    failed: boolean;
     busy: string | null;
     online: boolean;
     onRestore: (id: number) => void;
@@ -138,7 +142,9 @@ function RemovalsPanel({
     return (
         <section className="space-y-3">
             <SectionHeading title={t("keys.undo.recent")} description={t("keys.undo.recentHint", { days: removals?.days ?? 7 })} />
-            {!removals ? (
+            {!removals && failed ? (
+                <LoadFailed>{t("keys.undo.loadFailed")}</LoadFailed>
+            ) : !removals ? (
                 <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 size={14} className="animate-spin" aria-hidden /> {t("keys.loading")}</p>
             ) : removals.items.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-border px-4 py-4 text-center text-sm text-muted-foreground">{t("keys.undo.none", { days: removals.days })}</p>
@@ -469,13 +475,34 @@ function AccountCard({
 
 const NO_ACCOUNTS: ViewAccount[] = [];
 
-type DeviceKeysTab = "keys" | "accounts" | "removals";
+export type DeviceKeysTab = "keys" | "accounts" | "removals";
 
-export function DeviceKeysModal({ tunnelId, onClose, onChanged }: { tunnelId: number | null; onClose: () => void; onChanged: (confirmed?: boolean) => void }) {
+export function DeviceKeysModal({
+    tunnelId,
+    dk,
+    onClose,
+    initialTab = null,
+    onTabChange,
+    onOpenKey,
+}: {
+    tunnelId: number | null;
+    /**
+     * 這台的資料與寫入（`useDeviceKeys`），由一直掛著的上層持有：換到一把金鑰再退回來，還在跑的寫入和它的重讀不會被忘掉。
+     * This device's data and writes (`useDeviceKeys`), held by a parent that stays mounted: switching to a key and back
+     * does not forget a write in flight or its re-read.
+     */
+    dk: DeviceKeysState;
+    onClose: () => void;
+    /** 先開哪一頁（網址的 `tab`）；null = 依內容決定。/ The tab to start on (the URL's `tab`); null = decided by content. */
+    initialTab?: DeviceKeysTab | null;
+    /** 換頁時（檢視視窗把它寫回網址，退回來時還在同一頁）。/ On a tab change (the inspector writes it back to the URL). */
+    onTabChange?: (tab: DeviceKeysTab) => void;
+    /** 打開自己的一把金鑰的詳細資訊（檢視視窗會留下「← 這台」）。/ Open one of my keys' details (the inspector keeps "← this device"). */
+    onOpenKey?: (keyId: number) => void;
+}) {
     // 「個人 SSH 金鑰」被關掉：不能把自己的金鑰加進清單。/ Personal keys turned off: you cannot add your own keys.
     const keysOn = useFeatures().has("keys.personal");
     const { t } = useI18n();
-    const dk = useDeviceKeys(tunnelId, onChanged);
     const [confirm, setConfirm] = useState<{ username: string; row: ViewRow } | null>(null);
     const now = useNow(15_000);
     const d = dk.data;
@@ -495,8 +522,14 @@ export function DeviceKeysModal({ tunnelId, onClose, onChanged }: { tunnelId: nu
     const { suspended, unplaced } = useMemo(() => splitUnplaced(d?.entries ?? []), [d]);
 
     // 分頁：換一台裝置就回到預設那頁。/ Tabs: back to the default tab for every device.
-    const [tab, setTab] = useState<{ tunnel: number | null; value: DeviceKeysTab | null }>({ tunnel: tunnelId, value: null });
+    const [tab, setTab] = useState<{ tunnel: number | null; value: DeviceKeysTab | null }>({ tunnel: tunnelId, value: initialTab });
     if (tab.tunnel !== tunnelId) setTab({ tunnel: tunnelId, value: null });
+    // 網址的分頁變了（上一頁 / 下一頁落在這台的另一頁）：跟著它。/ The URL's tab changed (Back / Forward on this device): follow it.
+    const [seenTab, setSeenTab] = useState(initialTab);
+    if (initialTab !== seenTab) {
+        setSeenTab(initialTab);
+        setTab({ tunnel: tunnelId, value: initialTab });
+    }
     // 有自己的金鑰或群組就先看「你的金鑰」，否則先看帳號。/ Start on "Your keys" when there are any, else the accounts.
     const hasMine = keysOn && !!d && (d.my_keys.length > 0 || (d.my_key_groups ?? []).length > 0);
     const showRemovals = !!d?.can_manage;
@@ -509,6 +542,7 @@ export function DeviceKeysModal({ tunnelId, onClose, onChanged }: { tunnelId: nu
     }, [active, loadRemovals]);
     const pick = (value: DeviceKeysTab) => {
         setTab({ tunnel: tunnelId, value });
+        onTabChange?.(value);
         // 各頁共用同一個捲動區，切頁時回到頂端。/ The pages share one scroll area; start at the top.
         const scroller = bodyRef.current?.parentElement;
         if (scroller) scroller.scrollTop = 0;
@@ -559,10 +593,11 @@ export function DeviceKeysModal({ tunnelId, onClose, onChanged }: { tunnelId: nu
             }
             footer={
                 <>
-                    {d && dk.lastRemoval && selection.count === 0 && (
+                    {/* 勾選的列只在「裝置上的金鑰」那頁才有，批次移除也只在那頁出現。/ Ticked rows and bulk removal belong to the accounts tab only. */}
+                    {d && dk.lastRemoval && (active !== "accounts" || selection.count === 0) && (
                         <UndoBar last={dk.lastRemoval} busy={dk.busy} online={d.tunnel.online} onUndo={() => dk.lastRemoval && dk.restore(dk.lastRemoval.ids)} onDismiss={dk.dismissRemoval} />
                     )}
-                    {d?.can_manage && selection.count > 0 && (
+                    {d?.can_manage && active === "accounts" && selection.count > 0 && (
                         <span className="mr-auto flex flex-wrap items-center gap-x-2 gap-y-1">
                             <span className="text-sm text-foreground">{t("keys.rows.selected", { count: selection.count })}</span>
                             <Button variant="ghost" size="sm" onClick={selection.clear} disabled={dk.busy === "bulk"}>
@@ -571,7 +606,7 @@ export function DeviceKeysModal({ tunnelId, onClose, onChanged }: { tunnelId: nu
                         </span>
                     )}
                     <Button variant="outline" onClick={onClose}>{t("common.close")}</Button>
-                    {d?.can_manage && selection.count > 0 && (
+                    {d?.can_manage && active === "accounts" && selection.count > 0 && (
                         <Button variant="destructive" onClick={() => setBulkConfirm(true)} disabled={dk.busy === "bulk" || !d.tunnel.online}>
                             {dk.busy === "bulk" ? <Loader2 className="animate-spin" /> : <Trash2 />} {t("keys.rows.removeSelected", { count: selection.count })}
                         </Button>
@@ -590,11 +625,14 @@ export function DeviceKeysModal({ tunnelId, onClose, onChanged }: { tunnelId: nu
                                     d={d}
                                     busy={dk.busy}
                                     locked={dk.locked}
+                                    onOpenKey={onOpenKey}
                                     onToggle={dk.toggleMine}
                                     onAddAll={dk.addAllMine}
                                     onSetAccounts={dk.setAccounts}
                                     onToggleGroup={(id, on, grantId) => void dk.toggleGroup(id, on, grantId)}
-                                    onNavigate={onClose}
+                                    onNavigate={() => {
+                                        /* 連結自己會換頁（金鑰頁），檢視視窗跟著網址關掉。/ The link navigates; the inspector follows the URL. */
+                                    }}
                                 />
                             </div>
                         )}
@@ -718,7 +756,7 @@ export function DeviceKeysModal({ tunnelId, onClose, onChanged }: { tunnelId: nu
 
                         {showRemovals && (
                             <div role="tabpanel" hidden={active !== "removals"}>
-                                <RemovalsPanel removals={dk.removals} busy={dk.busy} online={d.tunnel.online} onRestore={(id) => dk.restore([id])} now={now} />
+                                <RemovalsPanel removals={dk.removals} failed={dk.removalsFailed} busy={dk.busy} online={d.tunnel.online} onRestore={(id) => dk.restore([id])} now={now} />
                             </div>
                         )}
                     </>
@@ -741,7 +779,7 @@ export function DeviceKeysModal({ tunnelId, onClose, onChanged }: { tunnelId: nu
             />
             {d && <PlacementDialog d={d} isOpen={placement} onClose={() => setPlacement(false)} />}
             <ConfirmDialog
-                isOpen={bulkConfirm}
+                isOpen={bulkConfirm && active === "accounts"}
                 onClose={() => setBulkConfirm(false)}
                 onConfirm={async () => {
                     if (await dk.removeLines(selection.groups)) selection.clear();

@@ -107,21 +107,21 @@ function DeviceHeading({ device }: { device: KeyDevice }) {
  * comes through (with their accounts when limited) and the per-account state. When a group grants only some
  * accounts, ticking asks first next to the cell (a direct add covers every account). On phones `label` is the key's name.
  */
-function Cell({ device, keyItem, busy, onToggle, label }: { device: KeyDevice; keyItem: UserKey; busy: boolean; onToggle: (on: boolean) => void; label?: string }) {
+function Cell({ device, keyItem, busy, locked = false, onToggle, label }: { device: KeyDevice; keyItem: UserKey; busy: boolean; locked?: boolean; onToggle: (on: boolean) => void; label?: string }) {
     const { t } = useI18n();
     const placed = device.keys.find((k) => k.user_key_id === keyItem.id);
     const source = sourceOnDevice(device, keyItem.id);
     const direct = source.direct !== null;
     // 表格與手機卡片同時掛著，id 不能只靠裝置 + 金鑰。/ The table and the phone cards are both mounted: ids must be unique.
     const id = useId();
-    const { open: asking, shown, mark, returnRef, request, cancel, confirm } = useDirectAdd(source, () => onToggle(true), busy);
+    const { open: asking, shown, mark, returnRef, request, cancel, confirm } = useDirectAdd(source, () => onToggle(true), busy || locked);
     const state = [source.direct && t("keys.source.direct"), source.group && t("keys.source.group", { groups: source.groupNames.join(", ") })].filter(Boolean).join(" ＋ ") || t("keys.source.none");
     // 沒涵蓋到的帳號（灰色劃線）：兩種來源合起來還沒給的。/ Accounts neither source covers (struck through).
     const covered = source.effective.all ? null : new Set(source.effective.names);
     const unchosen = covered ? device.accounts.filter((a) => !covered.has(a)) : [];
     return (
         <div className="flex min-w-0 items-start gap-2">
-            <WidenPopover open={asking} shown={shown} mark={mark} busy={busy} deviceName={device.host_friendly_name} onCancel={cancel} onConfirm={confirm} align="start">
+            <WidenPopover open={asking} shown={shown} mark={mark} busy={busy || locked} deviceName={device.host_friendly_name} onCancel={cancel} onConfirm={confirm} align="start">
                 <label htmlFor={id} title={state} className="-m-1 flex shrink-0 cursor-pointer items-center rounded-md p-1 has-[:disabled]:cursor-wait">
                     {busy ? (
                         <Loader2 size={16} className="animate-spin text-primary" aria-hidden />
@@ -131,7 +131,7 @@ function Cell({ device, keyItem, busy, onToggle, label }: { device: KeyDevice; k
                             ref={returnRef}
                             type="checkbox"
                             checked={direct}
-                            disabled={busy}
+                            disabled={busy || locked}
                             onChange={(e) => (e.target.checked ? request() : onToggle(false))}
                             className="size-4 cursor-pointer rounded accent-primary"
                         />
@@ -195,6 +195,7 @@ export function DeviceMatrix({
     tunnelGroups = [],
     pending,
     syncing,
+    locked = false,
     onToggle,
     onSync,
     onManage,
@@ -208,6 +209,8 @@ export function DeviceMatrix({
     tunnelGroups?: TunnelGroup[];
     pending: Set<string>;
     syncing: Set<number>;
+    /** 矩陣還沒讀到最近一次變更之後的資料：勾選先等。/ Not read past the latest change yet: ticks wait. */
+    locked?: boolean;
     onToggle: (device: KeyDevice, key: UserKey, on: boolean) => void;
     onSync: (device: KeyDevice) => void;
     onManage: (device: KeyDevice) => void;
@@ -329,7 +332,7 @@ export function DeviceMatrix({
             </th>
             {keys.map((k) => (
                 <td key={k.id} className="min-w-[8rem] max-w-[13rem] px-3 py-2.5">
-                    <Cell device={d} keyItem={k} busy={pending.has(`${d.tunnel_id}:${k.id}`)} onToggle={(on) => onToggle(d, k, on)} />
+                    <Cell device={d} keyItem={k} busy={pending.has(`${d.tunnel_id}:${k.id}`)} locked={locked} onToggle={(on) => onToggle(d, k, on)} />
                 </td>
             ))}
             <td className={cn("sticky right-0 z-10 px-4 py-2", STICKY_BG)}>
@@ -347,7 +350,7 @@ export function DeviceMatrix({
             <ul className="mt-2.5 space-y-2 border-t border-border/70 pt-2.5">
                 {keys.map((k) => (
                     <li key={k.id}>
-                        <Cell device={d} keyItem={k} label={k.host_friendly_name} busy={pending.has(`${d.tunnel_id}:${k.id}`)} onToggle={(on) => onToggle(d, k, on)} />
+                        <Cell device={d} keyItem={k} label={k.host_friendly_name} busy={pending.has(`${d.tunnel_id}:${k.id}`)} locked={locked} onToggle={(on) => onToggle(d, k, on)} />
                     </li>
                 ))}
             </ul>

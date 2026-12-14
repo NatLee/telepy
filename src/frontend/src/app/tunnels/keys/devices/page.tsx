@@ -15,7 +15,7 @@ import { useI18n } from "@/lib/i18n";
 
 export default function KeyDevicesPage() {
     const { t } = useI18n();
-    const { page, tunnelGroups } = useKeysArea();
+    const { page, tunnelGroups, openDevice } = useKeysArea();
     const { columns, setChosen } = useKeyColumns(page.keys);
     return (
         <section aria-label={t("keys.devices")} className="space-y-3">
@@ -33,9 +33,10 @@ export default function KeyDevicesPage() {
                     tunnelGroups={tunnelGroups.groups}
                     pending={page.pending}
                     syncing={page.syncing}
+                    locked={page.devicesBehind}
                     onToggle={page.toggle}
                     onSync={page.syncDevice}
-                    onManage={(d) => page.openDevice(d.tunnel_id)}
+                    onManage={(d) => openDevice(d.tunnel_id)}
                 />
             )}
         </section>
