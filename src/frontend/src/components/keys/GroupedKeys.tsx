@@ -38,6 +38,7 @@ export function GroupedKeys({
     actions,
     onDetails,
     onPlace,
+    onDevices,
     onDelete,
     onDevice,
 }: {
@@ -57,6 +58,7 @@ export function GroupedKeys({
     actions: Actions;
     onDetails: (k: UserKey) => void;
     onPlace?: (k: UserKey) => void;
+    onDevices: (k: UserKey) => void;
     onDelete: (k: UserKey) => void;
     onDevice: (tunnelId: number) => void;
 }) {
@@ -67,10 +69,10 @@ export function GroupedKeys({
     const body = (keys: UserKey[], framed: boolean) =>
         cards ? (
             <div className={framed ? undefined : "p-3"}>
-                <KeyCards keys={keys} placements={placements} onDetails={onDetails} onPlace={onPlace} onDelete={onDelete} onDevice={onDevice} />
+                <KeyCards keys={keys} placements={placements} onDetails={onDetails} onPlace={onPlace} onDevices={onDevices} onDelete={onDelete} onDevice={onDevice} />
             </div>
         ) : (
-            <KeyList keys={keys} placements={placements} onDetails={onDetails} onPlace={onPlace} onDelete={onDelete} bare={!framed} />
+            <KeyList keys={keys} placements={placements} onDetails={onDetails} onPlace={onPlace} onDevices={onDevices} onDelete={onDelete} bare={!framed} />
         );
 
     // 還沒有群組：原本那張清單。/ No group yet: the plain list.

@@ -5,9 +5,9 @@
  * 自己的 replaceState（不多一筆瀏覽紀錄），並保留檢視視窗的記號（`useInspector`）。
  * The keys page's two views: by key (the list sectioned by key group) or the matrix (keys × devices). Kept in the URL
  * (`?view=matrix`); switching uses the browser's own replaceState (no extra history entry) and keeps the inspector's
- * stamp (`useInspector`).
+ * stamp (`useInspector`). The one search box shared by both views lives there too (`?q=`, `useKeysQuery`).
  */
-import { useCallback } from "react";
+import { useCallback, useState } from "react";
 import { useSearchParams } from "next/navigation";
 
 export type KeysView = "keys" | "matrix";
@@ -16,19 +16,59 @@ const STAMP_KEY = "__telepyInspector";
 
 /** 換成這種看法的網址（其他參數照舊）。/ The URL for this view (other parameters kept). */
 export function keysViewHref(pathname: string, search: string, view: KeysView): string {
+    return withParam(pathname, search, "view", view === "matrix" ? "matrix" : null);
+}
+
+/** 設定（或拿掉）一個參數，其他照舊。/ Set (or drop) one parameter, keeping the rest. */
+export function withParam(pathname: string, search: string, name: string, value: string | null): string {
     const params = new URLSearchParams(search);
-    if (view === "matrix") params.set("view", "matrix");
-    else params.delete("view");
+    if (value === null || value === "") params.delete(name);
+    else params.set(name, value);
     const qs = params.toString();
     return qs ? `${pathname}?${qs}` : pathname;
+}
+
+/** 用瀏覽器自己的 replaceState 換網址，保留檢視視窗的記號。/ Replace the URL with the browser's own replaceState, keeping the inspector's stamp. */
+function replaceKeepingStamp(href: string) {
+    const stamp = (window.history.state as Record<string, unknown> | null)?.[STAMP_KEY];
+    window.history.replaceState(stamp ? { [STAMP_KEY]: stamp } : {}, "", href);
 }
 
 export function useKeysView(): [KeysView, (v: KeysView) => void] {
     const view: KeysView = useSearchParams().get("view") === "matrix" ? "matrix" : "keys";
     const setView = useCallback((v: KeysView) => {
-        const href = keysViewHref(window.location.pathname, window.location.search, v);
-        const stamp = (window.history.state as Record<string, unknown> | null)?.[STAMP_KEY];
-        window.history.replaceState(stamp ? { [STAMP_KEY]: stamp } : {}, "", href);
+        replaceKeepingStamp(keysViewHref(window.location.pathname, window.location.search, v));
     }, []);
     return [view, setView];
+}
+
+/**
+ * 金鑰頁的搜尋字（`?q=`，兩種看法共用）。打字以這裡為準（輸入框不等網址），網址跟著取代。網址被別的方式換掉（側欄的
+ * 「金鑰」、上一頁 / 下一頁、貼連結）就跟著網址——但自己剛寫、Next 還沒趕上的那幾個值不算（否則連續打字會被舊值蓋回去：
+ * 寫了「d」再寫「db」，Next 才回報「d」）。
+ * The keys page's search text (`?q=`, shared by both views). Typing is held here (the box never waits for the URL)
+ * and the URL is replaced alongside. When the URL changes some other way (the sidebar's Keys, Back / Forward, a pasted
+ * link) the text follows it — except for values written here that Next has not caught up with yet (else fast typing
+ * was put back: "d" then "db" written, Next reports "d").
+ */
+export function useKeysQuery(): [string, (q: string) => void] {
+    const fromUrl = useSearchParams().get("q") ?? "";
+    const [s, setS] = useState<{ q: string; seen: string; pending: string[] }>({ q: fromUrl, seen: fromUrl, pending: [] });
+    let q = s.q;
+    if (fromUrl !== s.seen) {
+        const at = s.pending.indexOf(fromUrl);
+        if (at >= 0) {
+            // 自己寫的值到了：之前的也都過去了。/ One of ours arrived: the earlier ones are past too.
+            setS({ q: s.q, seen: fromUrl, pending: s.pending.slice(at + 1) });
+        } else {
+            q = fromUrl;
+            setS({ q: fromUrl, seen: fromUrl, pending: [] });
+        }
+    }
+    const setQ = useCallback((next: string) => {
+        const written = next.trim() === "" ? "" : next;
+        setS((prev) => ({ ...prev, q: next, pending: [...prev.pending, written].slice(-20) }));
+        replaceKeepingStamp(withParam(window.location.pathname, window.location.search, "q", written || null));
+    }, [setS]);
+    return [q, setQ];
 }

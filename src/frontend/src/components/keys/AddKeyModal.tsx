@@ -20,7 +20,7 @@
  * just asked for in your terminal and to compare the fingerprint.
  */
 import React, { useEffect, useMemo, useState } from "react";
-import { ArrowLeft, ArrowRight, ChevronDown, HardDrive, KeyRound, Loader2, Terminal } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronDown, HardDrive, KeyRound, Layers, Loader2, Terminal } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -36,7 +36,8 @@ import type { TranslationKey } from "@/locales/en";
 import { fingerprint, keyProblem, parsePublicKey, type KeyProblem } from "@/lib/sshKeys";
 import { defaultKeyExpiry, keyExpiryChoices, keyExpiryValue, type KeyExpiryChoice, type KeyLimits } from "@/lib/keyExpiry";
 import type { KeyDevice } from "@/types/keys";
-import type { KeyGroup } from "@/types/groups";
+import type { KeyGroup, TunnelGroup } from "@/types/groups";
+import { groupBringsTo } from "@/lib/groups";
 import type { AddRequest, NewKey } from "@/hooks/useKeysPage";
 import { KeyTypeBadge } from "./KeyList";
 import { OnlineDot } from "./DeviceMatrix";
@@ -61,6 +62,8 @@ interface AddKeyProps {
     devices: KeyDevice[];
     /** 我的金鑰群組（有的話可以直接放進去）。/ My key groups (the new key can go straight into one). */
     keyGroups?: KeyGroup[];
+    /** 我的通道群組（算金鑰群組會到哪裡）。/ My tunnel groups (to work out where a key group reaches). */
+    tunnelGroups?: TunnelGroup[];
     /** 先填好的公鑰與名稱（網址的 `?add=`）。/ A key and name to start from (the URL's `?add=`). */
     initial?: AddRequest | null;
     /** 站台對金鑰效期的規則（null = 還沒讀到）。/ The site's rule for key lifetimes (null = not read yet). */
@@ -74,7 +77,7 @@ export function AddKeyModal({ isOpen, ...props }: AddKeyProps & { isOpen: boolea
     return isOpen ? <AddKeyForm {...props} /> : <Modal isOpen={false} onClose={props.onClose} title="" />;
 }
 
-function AddKeyForm({ onClose, devices, keyGroups = [], initial = null, limits = null, onSubmit }: AddKeyProps) {
+function AddKeyForm({ onClose, devices, keyGroups = [], tunnelGroups = [], initial = null, limits = null, onSubmit }: AddKeyProps) {
     const { t } = useI18n();
     const [key, setKey] = useState(initial?.key ?? "");
     // null = 還沒改過，名稱跟著金鑰註解。/ null = untouched: the name follows the key comment.
@@ -118,6 +121,12 @@ function AddKeyForm({ onClose, devices, keyGroups = [], initial = null, limits =
     const matching = filter.filtered.map((d) => d.tunnel_id);
     const allPicked = matching.length > 0 && matching.every((id) => deviceIds.includes(id));
 
+    // 選的群組已經授予出去：它會把這把金鑰帶到哪些裝置、哪些帳號（第二步說清楚，按鈕照實說）。
+    // The chosen group is already given somewhere: where it brings this key, and to which accounts (step 2 says so, the button tells the truth).
+    const group = keyGroups.find((g) => g.id === groupId) ?? null;
+    const brings = useMemo(() => (group ? groupBringsTo(group, tunnelGroups, devices) : []), [group, tunnelGroups, devices]);
+    const broughtTo = new Map(brings.map((b) => [b.device.tunnel_id, b]));
+
     // `telepy keys add` 開的：只有金鑰這一步（文件說的「網頁上按一下」）——要放到哪台裝置，telepy 自己接著做。
     // Opened by `telepy keys add`: the key step only (the docs' "one click in the web") — telepy places it on a device itself afterwards.
     const twoSteps = devices.length > 0 && !initial?.fromCli;
@@ -131,8 +140,13 @@ function AddKeyForm({ onClose, devices, keyGroups = [], initial = null, limits =
         {
             value: "devices",
             label: t("keys.add.stepDevices"),
-            state: deviceIds.length > 0 ? "done" : "todo",
-            status: deviceIds.length > 0 ? t("keys.installOnSelected", { count: deviceIds.length }) : t("keys.add.stepDevicesTodo"),
+            state: deviceIds.length > 0 || brings.length > 0 ? "done" : "todo",
+            status:
+                deviceIds.length > 0
+                    ? t("keys.installOnSelected", { count: deviceIds.length })
+                    : brings.length > 0
+                      ? t("keys.add.stepDevicesGroup", { count: brings.length })
+                      : t("keys.add.stepDevicesTodo"),
         },
     ];
 
@@ -159,7 +173,11 @@ function AddKeyForm({ onClose, devices, keyGroups = [], initial = null, limits =
             <Loader2 className="animate-spin" /> {t("keys.adding")}
         </>
     ) : deviceIds.length > 0 ? (
-        t("keys.addAndInstall", { count: deviceIds.length })
+        // 勾的加上群組帶去的：這把實際會到幾台。/ Ticked plus the group's: how many devices the key really lands on.
+        t("keys.addAndInstall", { count: new Set([...deviceIds, ...broughtTo.keys()]).size })
+    ) : group && brings.length > 0 ? (
+        // 不勾也會裝上：群組會帶過去，所以不說「先不放到裝置」。/ Installed anyway through the group, so not "without devices".
+        t("keys.add.submitViaGroup", { count: brings.length })
     ) : twoSteps ? (
         t("keys.add.submitNoDevices")
     ) : (
@@ -248,6 +266,20 @@ function AddKeyForm({ onClose, devices, keyGroups = [], initial = null, limits =
         <fieldset className="min-w-0 space-y-3">
             <legend className="sr-only">{t("keys.add.stepDevices")}</legend>
             <p className="text-sm leading-relaxed text-muted-foreground">{t("keys.add.devicesIntro")}</p>
+            {group && brings.length > 0 && (
+                <Callout icon={<Layers />} title={t("keys.add.groupBrings", { name: group.name, count: brings.length })}>
+                    <span className="block">
+                        {brings.map((b, i) => (
+                            <React.Fragment key={b.device.tunnel_id}>
+                                {i > 0 && ", "}
+                                <span className="text-foreground">{b.device.host_friendly_name}</span>{" "}
+                                <span className="text-muted-foreground">{b.all ? t("keys.add.groupAllAccounts") : t("keys.add.groupOnly", { accounts: b.accounts.join(", ") })}</span>
+                            </React.Fragment>
+                        ))}
+                    </span>
+                    <span className="mt-1 block">{t("keys.add.groupTickHint")}</span>
+                </Callout>
+            )}
             <div className="flex flex-wrap items-center gap-2">
                 <div className="min-w-0 flex-1 basis-56">
                     <DeviceFilterBar filter={filter} modes={["all"]} />
@@ -272,9 +304,15 @@ function AddKeyForm({ onClose, devices, keyGroups = [], initial = null, limits =
                         >
                             <input type="checkbox" checked={deviceIds.includes(d.tunnel_id)} onChange={() => toggleDevice(d.tunnel_id)} className="mt-0.5 size-4 accent-primary" />
                             <span className="min-w-0">
-                                <span className="flex items-center gap-1.5 text-sm text-foreground">
+                                <span className="flex flex-wrap items-center gap-x-1.5 text-sm text-foreground">
                                     <HardDrive size={13} className="shrink-0 text-muted-foreground" aria-hidden />
                                     <span className="min-w-0 [overflow-wrap:anywhere]">{d.host_friendly_name}</span>
+                                    {group && broughtTo.has(d.tunnel_id) && (
+                                        <span className="inline-flex items-center gap-1 text-[0.75rem] text-muted-foreground">
+                                            <Layers size={11} className="shrink-0" aria-hidden />
+                                            {t("keys.add.viaGroup", { name: group.name })}
+                                        </span>
+                                    )}
                                 </span>
                                 <span className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[0.75rem] text-muted-foreground">
                                     <OnlineDot online={d.online} />
@@ -307,7 +345,7 @@ function AddKeyForm({ onClose, devices, keyGroups = [], initial = null, limits =
                         <Button type="button" variant="outline" onClick={() => setStep("key")} disabled={submitting}>
                             <ArrowLeft /> {t("ui.steps.back")}
                         </Button>
-                        <Button type="submit" form="add-key-form" disabled={submitting || !keyReady}>
+                        <Button type="submit" form="add-key-form" disabled={submitting || !keyReady} className="h-auto min-h-9 min-w-0 shrink whitespace-normal text-left">
                             {submitLabel}
                         </Button>
                     </>

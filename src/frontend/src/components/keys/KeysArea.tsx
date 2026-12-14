@@ -196,6 +196,7 @@ function KeysAreaDialogs({ area }: { area: KeysArea }) {
                 }}
                 devices={page.devices}
                 keyGroups={keyGroups.groups}
+                tunnelGroups={area.tunnelGroups.groups}
                 limits={keyLimits.limits}
                 initial={request}
                 onSubmit={async (k) => {

@@ -37,6 +37,9 @@ export function useDeviceFilter<T>(
         initial?: DeviceFilterMode;
         /** false = 不分頁（裝置矩陣自己分頁）。/ false = no pages (the device matrix pages itself). */
         collapse?: boolean;
+        /** 搜尋由外面決定（金鑰頁上方共用的搜尋框）：有的話不用自己的搜尋字。/ The search decided outside (the keys
+         *  page's shared search box): when given, the own search text is not used. */
+        text?: { active: boolean; key: string; matches: (item: T) => boolean };
     }
 ) {
     const { device, isOn, isProblem } = opts;
@@ -60,23 +63,30 @@ export function useDeviceFilter<T>(
     // 搜尋也一樣：裝置變少、搜尋框不見了，打過的字就不再生效（不然清不掉）。/ Same for the search once its box is gone.
     const shownQuery = showControls ? query : "";
 
+    const text = opts.text;
     const filtered = useMemo(() => {
         const q = shownQuery.trim().toLowerCase();
         return items.filter((it) => {
             if (effective === "on" && isOn && !isOn(it)) return false;
             if (effective === "problems" && isProblem && !isProblem(it)) return false;
+            if (text) return !text.active || text.matches(it);
             if (!q) return true;
             const d = device(it);
             return d.host_friendly_name.toLowerCase().includes(q) || d.accounts.some((a) => a.toLowerCase().includes(q));
         });
-    }, [items, shownQuery, effective, isOn, isProblem, device]);
+    }, [items, shownQuery, effective, isOn, isProblem, device, text]);
 
     const paged = opts.collapse !== false;
+    const searching = text ? text.active : shownQuery.trim() !== "";
     const pager = usePagination(filtered.length, { storageKey: "telepy.deviceListPageSize", resetKey: `${shownQuery}|${effective}` });
     const visible = paged ? pageSlice(filtered, pager.page, pager.size) : filtered;
     return {
         query: shownQuery,
         setQuery,
+        /** 有搜尋字在作用（自己的或外面的）。/ A search is in effect (own or outside). */
+        searching,
+        /** 作用中的搜尋字（換了就回第一頁）。/ The search in effect (a change goes back to page 1). */
+        searchKey: text ? (text.active ? text.key : "") : shownQuery,
         mode: effective,
         setMode,
         counts,
@@ -91,9 +101,21 @@ export function useDeviceFilter<T>(
 export type DeviceFilterState = ReturnType<typeof useDeviceFilter>;
 
 /** 搜尋框＋分類（裝置少時不顯示）。`onLabel` 是「在清單上」那一格的字。/ Search box + buckets. */
-export function DeviceFilterBar({ filter, onLabel, modes = ["on", "problems", "all"] }: { filter: DeviceFilterState; onLabel?: string; modes?: DeviceFilterMode[] }) {
+export function DeviceFilterBar({
+    filter,
+    onLabel,
+    modes = ["on", "problems", "all"],
+    search = true,
+}: {
+    filter: DeviceFilterState;
+    onLabel?: string;
+    modes?: DeviceFilterMode[];
+    /** false = 搜尋框在別處（金鑰頁上方）。/ false = the search box is elsewhere (the keys page's top). */
+    search?: boolean;
+}) {
     const { t } = useI18n();
     if (!filter.showControls) return null;
+    if (!search && !modes.some((m) => m !== "all" && filter.counts[m] > 0)) return null;
     const label: Record<DeviceFilterMode, string> = {
         on: `${onLabel ?? t("keys.filter.on")} (${filter.counts.on})`,
         problems: `${t("keys.filter.problems")} (${filter.counts.problems})`,
@@ -102,17 +124,19 @@ export function DeviceFilterBar({ filter, onLabel, modes = ["on", "problems", "a
     const shown = modes.filter((m) => m === "all" || filter.counts[m] > 0);
     return (
         <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[12rem] flex-1">
-                <Search size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden />
-                <Input
-                    type="search"
-                    value={filter.query}
-                    onChange={(e) => filter.setQuery(e.target.value)}
-                    placeholder={t("keys.filter.search")}
-                    aria-label={t("keys.filter.search")}
-                    className="h-8 pl-8"
-                />
-            </div>
+            {search && (
+                <div className="relative min-w-[12rem] flex-1">
+                    <Search size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden />
+                    <Input
+                        type="search"
+                        value={filter.query}
+                        onChange={(e) => filter.setQuery(e.target.value)}
+                        placeholder={t("keys.filter.search")}
+                        aria-label={t("keys.filter.search")}
+                        className="h-8 pl-8"
+                    />
+                </div>
+            )}
             {shown.length > 1 && (
                 <Segmented
                     size="sm"

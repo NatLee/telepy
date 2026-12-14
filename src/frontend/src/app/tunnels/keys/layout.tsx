@@ -24,7 +24,7 @@ import { showStart, startFacts } from "@/lib/keysStart";
 
 function KeysShell({ children }: { children: React.ReactNode }) {
     const { t } = useI18n();
-    const { page, keyGroups, setAddOpen } = useKeysArea();
+    const { page, keyGroups, tunnelGroups, setAddOpen } = useKeysArea();
     // 「運作方式」跟其他頁面的 info 一樣打開對話框。/ "How it works" opens a dialog like every other page's info.
     const [howOpen, setHowOpen] = useState(false);
     // 「個人 SSH 金鑰」被管理員關掉：看得到、刪得掉現有的，不能新增（筆電經 gateway 也連不上）。
@@ -35,10 +35,10 @@ function KeysShell({ children }: { children: React.ReactNode }) {
     const startShown = page.ready && showStart(startFacts(page.keys, page.devices));
     // 重新整理後畫面上的金鑰 / 群組 / 裝置依序淡入。/ After Refresh, the keys / groups / devices on screen fade back in.
     const pageRef = useRef<HTMLDivElement>(null);
-    // 三個分頁共用一顆鈕：金鑰、裝置矩陣，連金鑰群組也重抓（以前「金鑰群組」頁按了不會更新群組）。
-    // One button for all three sub-pages: keys, the matrix and the key groups too (the groups page used to skip them).
+    // 一顆鈕重抓這一頁用到的全部：金鑰、裝置矩陣、金鑰群組，以及通道群組（授予對象、新增視窗算群組會到哪裡）。
+    // One button re-reads everything the page uses: keys, the matrix, key groups, and tunnel groups (grant targets, where the add dialog says a group reaches).
     const refreshAll = async () => {
-        const [ok] = await Promise.all([page.refresh(), keyGroups.load()]);
+        const [ok] = await Promise.all([page.refresh(), keyGroups.load(), tunnelGroups.load()]);
         return ok;
     };
 

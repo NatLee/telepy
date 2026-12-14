@@ -48,7 +48,14 @@ export function sortKeys(keys: UserKey[], sort: KeyListSort, locale?: string): U
 /** `extra` = 這把金鑰另外算進搜尋的文字（它所在金鑰群組的名稱、說明、標籤）。/ `extra` = more text searched for this key
  *  (its key group's name, description and labels). */
 export function keyMatches(k: UserKey, terms: string[], extra: readonly string[] = []): boolean {
-    return fieldsMatch([k.host_friendly_name, k.comment, k.fingerprint, k.key_type, k.bits, k.description, k.last_used_ip, ...extra], terms);
+    return fieldsMatch([...keyFields(k), ...extra], terms);
+}
+
+/** 一把金鑰可以被搜尋的欄位——清單、對照表、欄位挑選器都用這一份（各自一份時同一個字在兩處結果不同）。
+ *  A key's searchable fields — the list, the matrix and the column picker all use this one (separate copies made the
+ *  same text find a key in one place and not the other). */
+export function keyFields(k: Pick<UserKey, "host_friendly_name" | "comment" | "fingerprint" | "key_type" | "bits" | "description" | "last_used_ip">) {
+    return [k.host_friendly_name, k.comment, k.fingerprint, k.key_type, k.bits, k.description, k.last_used_ip];
 }
 
 /**

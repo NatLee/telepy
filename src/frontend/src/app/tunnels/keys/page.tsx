@@ -13,22 +13,26 @@
  * `KeysArea`.
  */
 import React, { useCallback, useMemo, useRef } from "react";
-import { HardDrive, Info, KeyRound, Plus } from "lucide-react";
+import { HardDrive, Info, KeyRound, Plus, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
 import { ViewToggle } from "@/components/ui/ViewToggle";
 import { DeviceMatrix } from "@/components/keys/DeviceMatrix";
+import { FILTER_FROM } from "@/components/keys/DeviceFilter";
 import { GroupedKeys } from "@/components/keys/GroupedKeys";
 import { KeyColumnsPicker, useKeyColumns } from "@/components/keys/KeyColumnsPicker";
 import { useKeyGroupActions } from "@/components/keys/KeyGroupActions";
 import { KeyListFilterBar, KeyListNoMatch, useKeyListFilter } from "@/components/keys/KeyListFilter";
 import { useKeysArea } from "@/components/keys/KeysArea";
-import { useKeysView } from "@/hooks/useKeysView";
+import { useKeysQuery, useKeysView } from "@/hooks/useKeysView";
 import { useViewMode } from "@/hooks/useViewMode";
 import { useI18n } from "@/lib/i18n";
 import { keyGroupText, keySections } from "@/lib/groups";
 import { expiryState } from "@/lib/keyExpiry";
+import { matrixSearch } from "@/lib/keysSearch";
+import { KEY_LIST_FILTER_FROM, keyFields } from "@/lib/userKeyList";
 
 export default function KeysPage() {
     const { t } = useI18n();
@@ -39,17 +43,42 @@ export default function KeysPage() {
     const devicesOf = useCallback((id: number) => (page.placements.get(id) ?? []).length, [page.placements]);
     // 卡片 / 列表跟著帳號（偏好設定也能改）。/ Card / list follows the account (also in Preferences).
     const [mode, setMode] = useViewMode("keys");
-    // 搜尋也看金鑰所在群組的名稱、說明、標籤（搜群組名稱就列出它的金鑰，數量與分類照樣對）。
-    // The search also covers the key's group name, description and labels (a group's name lists its keys; counts and buckets agree).
+    // 一個搜尋框，兩種看法共用（`?q=`）；金鑰或裝置多時才出現（框不在時打過的字不生效，否則清不掉）。
+    // One search box shared by both views (`?q=`); shown with many keys or devices (its text is void while the box is gone, else it could not be cleared).
+    const [q, setQ] = useKeysQuery();
+    const searchShown = page.keys.length >= KEY_LIST_FILTER_FROM || page.devices.length >= FILTER_FROM;
+    const query = searchShown ? q : "";
+    // 清單的搜尋也看金鑰所在群組的名稱、說明、標籤，以及它所在裝置的名稱（搜群組或裝置就列出那些金鑰，數量與分類照樣對）。
+    // The list's search also covers the key's group name, description and labels and the names of the devices it is on
+    // (a group or a device lists those keys; counts and buckets agree).
     const groupText = useMemo(() => keyGroupText(keyGroups.groups), [keyGroups.groups]);
-    const extraOf = useCallback((id: number) => groupText.get(id) ?? [], [groupText]);
-    const keyFilter = useKeyListFilter(page.keys, devicesOf, extraOf);
+    const listText = useCallback(
+        (id: number) => [...(groupText.get(id) ?? []), ...(page.placements.get(id) ?? []).map((p) => p.device.host_friendly_name)],
+        [groupText, page.placements]
+    );
+    const keyFilter = useKeyListFilter(page.keys, devicesOf, { query, setQuery: setQ, extraOf: listText });
     const sections = useMemo(
         () => keySections(keyGroups.groups, keyFilter.keys, keyFilter.appliedQuery, keyFilter.filtering),
         [keyGroups.groups, keyFilter.keys, keyFilter.appliedQuery, keyFilter.filtering]
     );
     const groupActions = useKeyGroupActions({ api: keyGroups, keys: page.keys, tunnelGroups: tunnelGroups.groups, devices: page.devices, onRefused: () => void page.refresh() });
     const { columns, setChosen } = useKeyColumns(page.keys);
+    // 對照表：打裝置就篩列，打金鑰（或它的群組）就把那些金鑰當欄位。/ The matrix: a device filters rows, a key (or its group) becomes the columns.
+    const matrix = useMemo(() => {
+        const hit = matrixSearch(
+            query,
+            page.devices,
+            page.keys,
+            (d) => [d.host_friendly_name, ...d.accounts],
+            (k) => [...keyFields(k), ...(groupText.get(k.id) ?? [])]
+        );
+        const rows = hit.devices ? new Set(hit.devices.map((d) => d.tunnel_id)) : null;
+        return {
+            columns: hit.keys,
+            text: { active: query.trim() !== "", key: query, matches: (d: { tunnel_id: number }) => rows === null || rows.has(d.tunnel_id) },
+        };
+    }, [query, page.devices, page.keys, groupText]);
+    const showKeys = (ids: number[]) => setChosen([...new Set([...columns.map((k) => k.id), ...ids])]);
     // 有能用的裝置才給「放到裝置」。/ "Put on devices" only when there is a device to put it on.
     const canPlace = page.devices.length > 0;
     const expiry = useMemo(() => {
@@ -83,6 +112,12 @@ export default function KeysPage() {
                         { value: "matrix", icon: <HardDrive size={14} />, label: t("keys.view.matrix") },
                     ]}
                 />
+                {searchShown && (
+                    <div className="relative min-w-[min(100%,14rem)] max-w-md flex-1">
+                        <Search size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden />
+                        <Input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("keys.search.placeholder")} aria-label={t("keys.search.placeholder")} className="h-8 pl-8" />
+                    </div>
+                )}
                 {view === "keys" && (
                     <span className="ml-auto flex flex-wrap items-center gap-2">
                         {/* 手機上只留圖示（名稱仍在），工具列才不會排成三行。/ Icon only on phones (the name stays), so the toolbar keeps to two rows. */}
@@ -106,8 +141,15 @@ export default function KeysPage() {
                     <p className="max-w-3xl text-sm text-muted-foreground">{t("keys.devicesDescription")}</p>
                     <DeviceMatrix
                         devices={page.devices}
-                        keys={columns}
-                        toolbar={<KeyColumnsPicker keys={page.keys} columns={columns} onChange={setChosen} />}
+                        keys={matrix.columns ?? columns}
+                        toolbar={
+                            matrix.columns ? (
+                                // 欄位暫時是搜尋到的金鑰；清掉搜尋就回到自己挑的。/ Columns are the keys the search found for now; clearing it restores the chosen ones.
+                                <span className="text-xs text-muted-foreground">{t("keys.matrix.searchColumns", { count: matrix.columns.length })}</span>
+                            ) : (
+                                <KeyColumnsPicker keys={page.keys} columns={columns} onChange={setChosen} />
+                            )
+                        }
                         tunnelGroups={tunnelGroups.groups}
                         pending={page.pending}
                         syncing={page.syncing}
@@ -115,6 +157,9 @@ export default function KeysPage() {
                         onToggle={page.toggle}
                         onSync={page.syncDevice}
                         onManage={(d) => openDevice(d.tunnel_id)}
+                        text={matrix.text}
+                        onShowKeys={showKeys}
+                        searchColumns={matrix.columns !== null}
                     />
                 </div>
             ) : page.keys.length === 0 && keyGroups.groups.length === 0 ? (
@@ -135,6 +180,7 @@ export default function KeysPage() {
                         actions={groupActions}
                         onDetails={(k) => openDetails(k.id)}
                         onPlace={canPlace ? (k) => openDetails(k.id, "devices") : undefined}
+                        onDevices={(k) => openDetails(k.id, "devices")}
                         onDelete={setDeleting}
                         onDevice={openDevice}
                     />
