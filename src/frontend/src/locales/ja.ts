@@ -6505,6 +6505,7 @@ export const ja: Record<TranslationKey, string> = {
     "groups.tunnel.title": "トンネルグループ",
     "groups.tunnel.description": "トンネル一覧用の自分だけのフォルダーです。1 つのトンネルは 1 グループにだけ入ります。",
     "groups.tunnel.manage": "グループ",
+    "groups.tunnel.newHint": "このリスト用の自分のフォルダー。キーグループはフォルダーごと付与できます",
     "groups.tunnel.manageAria": "トンネルグループを管理",
     "groups.tunnel.empty": "グループはまだありません。作成して、ここかトンネルのメニューからトンネルを入れてください。",
     "groups.tunnel.count": "{count} 本のトンネル",
