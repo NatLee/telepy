@@ -243,6 +243,14 @@ export default function TunnelsPage() {
                 actions={
                     <>
                         <RefreshButton onRefresh={fetchData} busy={loading} ripple={listArea} label={t("common.refresh")} aria-label={t("tunnels.refreshAria")} />
+                        {/* 新增群組放在標題列，一進來就看得到（以前只在搜尋列的「群組」裡面，新使用者找不到）。
+                            New group sits in the header, visible on arrival (it used to live only inside the search row's "Groups", where new people did not find it). */}
+                        {tunnels.length > 0 && (
+                            <Button variant="outline" onClick={() => groupsUi.openNew()} title={t("groups.tunnel.newHint")}>
+                                <FolderPlus size={16} />
+                                {t("groups.new")}
+                            </Button>
+                        )}
                         {tunnels.length > 0 && (
                             <Button variant="outline" onClick={() => setWaysOpen(true)} title={t("reach.ways.openHint")}>
                                 <Laptop size={16} />
@@ -300,9 +308,11 @@ export default function TunnelsPage() {
                         total={tunnels.length}
                         groupControls={
                             <>
-                                <Button variant="outline" size="sm" className="h-9" onClick={groupsUi.openManage} aria-label={t("groups.tunnel.manageAria")}>
+                                <Button variant="outline" size="sm" className="h-9" onClick={groupsUi.openManage} aria-label={groupsUi.groups.length > 0 ? `${t("groups.tunnel.manageAria")} (${groupsUi.groups.length})` : t("groups.tunnel.manageAria")}>
                                     <FolderTree size={15} />
                                     {t("groups.tunnel.manage")}
+                                    {/* 有幾個群組一眼看得到。/ How many groups there are, at a glance. */}
+                                    {groupsUi.groups.length > 0 && <span className="tabular-nums text-muted-foreground">{groupsUi.groups.length}</span>}
                                 </Button>
                                 {/* 先用搜尋 / 篩選挑出一批（所有頁，不只這一頁），再一次建成群組。/ Filter first, then group every result (all pages). */}
                                 {filtering && visible.length > 0 && (

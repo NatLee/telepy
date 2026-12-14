@@ -6523,6 +6523,7 @@ export const en = {
     "groups.tunnel.title": "Tunnel groups",
     "groups.tunnel.description": "Your own folders for the tunnel list. A tunnel is in at most one of your groups.",
     "groups.tunnel.manage": "Groups",
+    "groups.tunnel.newHint": "Your own folders for the tunnel list; a key group can be given to a whole folder",
     "groups.tunnel.manageAria": "Manage tunnel groups",
     "groups.tunnel.empty": "No groups yet. Create one, then move tunnels into it from here or from a tunnel's menu.",
     "groups.tunnel.count": "{count} tunnel(s)",

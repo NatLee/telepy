@@ -6505,6 +6505,7 @@ export const zhTW: Record<TranslationKey, string> = {
     "groups.tunnel.title": "通道群組",
     "groups.tunnel.description": "你自己的通道資料夾。一條通道在你這裡最多放在一個群組。",
     "groups.tunnel.manage": "群組",
+    "groups.tunnel.newHint": "通道清單裡你自己的資料夾；金鑰群組可以整個授予給一個資料夾",
     "groups.tunnel.manageAria": "管理通道群組",
     "groups.tunnel.empty": "還沒有群組。建立一個，再從這裡或通道選單把通道放進去。",
     "groups.tunnel.count": "{count} 條通道",
