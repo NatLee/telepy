@@ -1,10 +1,11 @@
 /**
  * 「這個金鑰群組的金鑰去哪」的即時圖：群組裡的金鑰 → 授予給（通道群組 / 裝置）→ 每台到得了的裝置與帳號
  * （允許的 ∩ 選的帳號，加上裝好了幾個、在等幾個、失敗幾個）。直線與直角，桌面橫排、手機直排。
- * `extra` = 授予視窗裡還沒存的那筆（預覽，標成主色）。
+ * `extras` = 授予視窗裡還沒存的那幾筆（預覽，標成主色；同一個對象取代原本那筆）。
  * Live picture of where a key group's keys go: the keys → what it is given to (tunnel groups / devices) → each
  * device reached with its accounts (allowed ∩ chosen) and how many are installed / waiting / failed. Straight
- * lines only; a row from `sm`, a column on phones. `extra` = an unsaved grant from the grant dialog (preview).
+ * lines only; a row from `sm`, a column on phones. `extras` = unsaved grants from the grant dialog (preview; one to
+ * a target already given replaces that grant).
  */
 import React from "react";
 import { FolderTree, HardDrive, KeyRound, Layers, Send } from "lucide-react";
@@ -14,6 +15,7 @@ import { FlowLink, FlowNode, FlowRow } from "@/components/keys/FlowParts";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { deviceProgress, keyGroupReach, placedAccounts } from "@/lib/groups";
+import { withPreview } from "@/lib/grantPlan";
 import type { KeyGroup, KeyGroupGrant, TunnelGroup } from "@/types/groups";
 import type { KeyDevice, UserKey } from "@/types/keys";
 
@@ -39,7 +41,11 @@ export function GrantTarget({ grant, tunnelGroups }: { grant: KeyGroupGrant; tun
             <span className="min-w-0 text-sm text-foreground [overflow-wrap:anywhere]">
                 {grant.tunnel_group?.name ?? grant.tunnel?.name ?? "?"}
             </span>
-            {grant.tunnel_group && <span className="shrink-0 text-xs text-muted-foreground">{t("groups.grant.devices", { count: tg?.tunnel_ids.length ?? 0 })}</span>}
+            {grant.tunnel_group && (
+                <span className="shrink-0 text-xs text-muted-foreground">
+                    {(tg?.tunnel_ids.length ?? 0) === 1 ? t("groups.grant.devices.one") : t("groups.grant.devices.other", { count: tg?.tunnel_ids.length ?? 0 })}
+                </span>
+            )}
         </span>
     );
 }
@@ -49,7 +55,7 @@ export function KeyGroupFlow({
     keys,
     tunnelGroups,
     devices,
-    extra,
+    extras,
     className,
 }: {
     group: KeyGroup;
@@ -58,12 +64,13 @@ export function KeyGroupFlow({
     tunnelGroups: TunnelGroup[];
     /** 金鑰頁矩陣的資料：我能用的裝置、帳號與安裝狀態。/ The keys-page matrix: devices, accounts and install state. */
     devices: KeyDevice[];
-    extra?: KeyGroupGrant | null;
+    extras?: KeyGroupGrant[];
     className?: string;
 }) {
     const { t } = useI18n();
     const members = keys.filter((k) => group.key_ids.includes(k.id));
-    const grants = extra ? [...group.grants.filter((g) => !sameTarget(g, extra)), extra] : group.grants;
+    const unsaved = new Set(extras ?? []);
+    const grants = extras?.length ? withPreview(group.grants, extras) : group.grants;
     const reach = keyGroupReach({ ...group, grants }, tunnelGroups).flatMap((r) => {
         const d = devices.find((x) => x.tunnel_id === r.tunnelId);
         return d ? [{ ...r, device: d }] : [];
@@ -93,7 +100,7 @@ export function KeyGroupFlow({
                     ) : (
                         <ul className="flex flex-col gap-1.5">
                             {grants.map((g) => (
-                                <li key={g.id} className={cn("flex min-w-0 flex-col gap-1 rounded-lg bg-surface px-2 py-1.5 ring-1 ring-inset", g === extra ? "ring-primary/50" : "ring-border")}>
+                                <li key={g.id} className={cn("flex min-w-0 flex-col gap-1 rounded-lg bg-surface px-2 py-1.5 ring-1 ring-inset", unsaved.has(g) ? "ring-primary/50" : "ring-border")}>
                                     <GrantTarget grant={g} tunnelGroups={tunnelGroups} />
                                     <span>
                                         <GrantAccounts accounts={g.accounts} />
@@ -113,7 +120,7 @@ export function KeyGroupFlow({
                                 const placed = placedAccounts(d.accounts, accounts);
                                 const p = deviceProgress(d, group.key_ids);
                                 const viaGroup = via.find((g) => g.tunnel_group)?.tunnel_group?.name;
-                                const preview = extra && via.includes(extra) && via.length === 1;
+                                const preview = via.every((g) => unsaved.has(g));
                                 return (
                                     <li key={d.tunnel_id} className={cn("flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-surface px-2 py-1.5 ring-1 ring-inset", preview ? "ring-primary/50" : placed.length ? "ring-success/40" : "ring-border")}>
                                         <StatusDot health={d.online ? "online" : "offline"} />
@@ -151,9 +158,4 @@ export function KeyGroupFlow({
             <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{t("groups.flow.note")}</p>
         </div>
     );
-}
-
-/** 兩筆授予是不是給同一個對象。/ Whether two grants point at the same target. */
-export function sameTarget(a: KeyGroupGrant, b: KeyGroupGrant): boolean {
-    return (!!a.tunnel && a.tunnel.id === b.tunnel?.id) || (!!a.tunnel_group && a.tunnel_group.id === b.tunnel_group?.id);
 }

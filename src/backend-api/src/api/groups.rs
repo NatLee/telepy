@@ -3,7 +3,7 @@
 //!   `PUT /api/reverse/tunnel-groups/{id}/tunnels`（整組成員換掉）、`PUT /api/reverse/tunnel-groups/order`、
 //!   `PUT /api/reverse/server/{id}/group`（一條通道換組；`group_id: null` = 拿出來）
 //! - `GET/POST /api/reverse/user/key-groups`、`PATCH/DELETE /api/reverse/user/key-groups/{id}`、
-//!   `PUT /api/reverse/user/key-groups/{id}/keys`、`POST /api/reverse/user/key-groups/{id}/grants`、
+//!   `PUT /api/reverse/user/key-groups/{id}/keys`、`POST /api/reverse/user/key-groups/{id}/grants`（`targets` 一次好幾個）、
 //!   `PATCH/DELETE /api/reverse/user/key-groups/{id}/grants/{grant_id}`
 //!
 //! 兩種群組都有說明（≤ 500 字）與標籤（規則同通道標籤，≤ 12 個）：建立時可給，PATCH 只改有給的欄位。
@@ -364,33 +364,86 @@ fn grant_accounts(body: &Value) -> ApiResult<Option<Vec<String>>> {
     g::normalize_accounts(names.as_deref()).map_err(|m| ApiError::field("accounts", m))
 }
 
-/// 授予這個金鑰群組：給一條通道（`tunnel_id`，看得到就行）或自己的一個通道群組（`tunnel_group_id`）。同一個對象再給一次 = 改帳號。
-/// Grant the key group to a tunnel (`tunnel_id`, any tunnel you can see) or one of your tunnel groups
-/// (`tunnel_group_id`). Granting the same target again updates its accounts.
+/// 請求裡的一個對象：`{tunnel_id}` 或 `{tunnel_group_id}`，剛好一個。/ One target in a request: exactly one of
+/// `{tunnel_id}` / `{tunnel_group_id}`.
+fn parse_target(v: &Value, field: &str) -> ApiResult<g::Target> {
+    match (v.get("tunnel_id").and_then(Value::as_i64), v.get("tunnel_group_id").and_then(Value::as_i64)) {
+        (Some(t), None) => Ok(g::Target::Tunnel(t)),
+        (None, Some(tg)) => Ok(g::Target::TunnelGroup(tg)),
+        _ => Err(ApiError::field(field, "Give exactly one of tunnel_id or tunnel_group_id.")),
+    }
+}
+
+/// 要授予的對象：`targets: [{tunnel_id} | {tunnel_group_id}, …]`（一次好幾個），或舊的單一 `tunnel_id` / `tunnel_group_id`。
+/// 重複的只留第一個。/ The targets to grant: `targets: [...]` (several at once) or the older single `tunnel_id` /
+/// `tunnel_group_id`. Repeats keep the first.
+fn grant_targets(body: &Value) -> ApiResult<Vec<g::Target>> {
+    // `targets: null` = 沒給（照 OpenAPI 產生的客戶端會把沒填的欄位送成 null）。/ `targets: null` = not given (clients
+    // generated from the OpenAPI document send unset fields as null).
+    let Some(list) = body.get("targets").filter(|v| !v.is_null()) else {
+        return Ok(vec![parse_target(body, "tunnel_id")?]);
+    };
+    if body.get("tunnel_id").is_some() || body.get("tunnel_group_id").is_some() {
+        return Err(ApiError::field("targets", "Give targets, or one tunnel_id / tunnel_group_id — not both."));
+    }
+    let Value::Array(items) = list else {
+        return Err(ApiError::field("targets", "Expected a list of targets."));
+    };
+    if items.is_empty() {
+        return Err(ApiError::field("targets", "Pick at least one place."));
+    }
+    if items.len() > g::MAX_GRANTS {
+        return Err(ApiError::field("targets", format!("At most {} places at once.", g::MAX_GRANTS)));
+    }
+    let mut out: Vec<g::Target> = Vec::with_capacity(items.len());
+    for item in items {
+        let t = parse_target(item, "targets")?;
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    Ok(out)
+}
+
+/// 授予這個金鑰群組：給通道（`tunnel_id`，看得到就行）或自己的通道群組（`tunnel_group_id`）；`targets` 一次給好幾個，
+/// 全部檢查過才一起寫（一個不行就都不寫）。已經授予過的對象 = 改成這次的帳號。
+/// Grant the key group to tunnels (`tunnel_id`, any tunnel you can see) or your tunnel groups (`tunnel_group_id`);
+/// `targets` gives several at once, all checked before any is written (one bad target writes none). A target already
+/// granted gets this request's accounts.
 #[utoipa::path(post, path = "/api/reverse/user/key-groups/{id}/grants", tag = "Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Key group id")), request_body = super::schemas::KeyGroupGrantWrite, responses((status = 200, body = super::schemas::KeyGroups), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn add_grant(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     own_key_group(&state, user.id, id).await?;
-    let tunnel = body.get("tunnel_id").and_then(Value::as_i64);
-    let tunnel_group = body.get("tunnel_group_id").and_then(Value::as_i64);
-    let target = match (tunnel, tunnel_group) {
-        (Some(t), None) => {
-            check_tunnels(&state, user.id, &[t]).await.map_err(|_| ApiError::field("tunnel_id", "Tunnel not found or access denied."))?;
-            g::Target::Tunnel(t)
+    let targets = grant_targets(&body)?;
+    let single = body.get("targets").is_none_or(Value::is_null);
+    if targets.iter().any(|t| matches!(t, g::Target::Tunnel(_))) {
+        let visible: BTreeSet<i64> = db::tunnels::visible_to(&state.db, user.id).await?.into_iter().map(|t| t.id).collect();
+        if let Some(bad) = targets.iter().find_map(|t| match t {
+            g::Target::Tunnel(t) if !visible.contains(t) => Some(*t),
+            _ => None,
+        }) {
+            return Err(if single { ApiError::field("tunnel_id", "Tunnel not found or access denied.") } else { ApiError::field("targets", format!("Tunnel {bad} not found or access denied.")) });
         }
-        (None, Some(tg)) => {
-            own_tunnel_group(&state, user.id, tg).await.map_err(|_| ApiError::field("tunnel_group_id", "Group not found."))?;
-            g::Target::TunnelGroup(tg)
-        }
-        _ => return Err(ApiError::field("tunnel_id", "Give exactly one of tunnel_id or tunnel_group_id.")),
-    };
+    }
+    let mine: BTreeSet<i64> = g::tunnel_groups(&state.db, user.id).await?.into_iter().map(|tg| tg.id).collect();
+    if let Some(bad) = targets.iter().find_map(|t| match t {
+        g::Target::TunnelGroup(tg) if !mine.contains(tg) => Some(*tg),
+        _ => None,
+    }) {
+        return Err(if single { ApiError::field("tunnel_group_id", "Group not found.") } else { ApiError::field("targets", format!("Tunnel group {bad} not found.")) });
+    }
     let accounts = grant_accounts(&body)?;
-    if g::grant_count(&state.db, id).await? >= g::MAX_GRANTS {
+    let existing = g::grant_targets(&state.db, id).await?;
+    if existing.len().saturating_add(g::new_targets(&existing, &targets)) > g::MAX_GRANTS {
         return Err(ApiError::bad_request(format!("A key group can be granted to at most {} places.", g::MAX_GRANTS)));
     }
-    let gid = g::upsert_grant(&state.db, id, target, accounts.as_deref()).await?;
-    if let Some(gr) = g::grant(&state.db, id, gid).await? {
-        state.device_keys.kick_many(g::grant_reach(&state.db, &gr).await?);
+    let ids = g::upsert_grants(&state.db, id, &targets, accounts.as_deref()).await?;
+    let mut reach: BTreeSet<i64> = BTreeSet::new();
+    for gid in ids {
+        if let Some(gr) = g::grant(&state.db, id, gid).await? {
+            reach.extend(g::grant_reach(&state.db, &gr).await?);
+        }
     }
+    state.device_keys.kick_many(reach);
     key_groups_reply(&state, user.id, Some(id)).await
 }
 

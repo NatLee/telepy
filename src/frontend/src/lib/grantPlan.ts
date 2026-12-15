@@ -1,0 +1,144 @@
+/**
+ * 一次把金鑰群組授予給好幾個地方（`KeyGroupGrantDialog`）的純函式，`grantPlan.test.ts` 有測試。
+ *
+ * 對象有單數也有複數：一台裝置（`device`）是一條通道，一個通道群組（`group`）是好幾條。所以
+ * - 「幾台裝置」要去重：同一台可能同時是勾的裝置、又在勾的（或已授予的）通道群組裡；
+ * - 單獨勾一台已經被通道群組帶到的裝置不是錯：它是另一筆授予，那台離開群組後金鑰還在——只是要讓人看得出來；
+ * - 已經授予過的對象再勾 = 改成這次的帳號；帳號一樣的不必送。
+ *
+ * Pure helpers for giving a key group to several places at once (tested in grantPlan.test.ts). Targets are singular
+ * or plural: a device is one tunnel, a tunnel group is several. So the device count is deduplicated (a device can be
+ * picked and also sit in a picked or already given tunnel group); picking a device a tunnel group already reaches is
+ * not an error (a grant of its own, which keeps the keys there if it leaves the group) but is shown; picking a target
+ * already given changes its accounts, and one whose accounts would not change is not sent.
+ */
+import type { KeyGroup, KeyGroupGrant, TunnelGroup } from "../types/groups";
+
+export type TargetKind = "group" | "device";
+
+/** 勾的一個對象。/ One picked target. */
+export interface TargetRef {
+    kind: TargetKind;
+    id: number;
+}
+
+export const sameRef = (a: TargetRef, b: TargetRef): boolean => a.kind === b.kind && a.id === b.id;
+
+/** 一筆授予指向的對象。/ The target a grant points at. */
+export function refOf(g: KeyGroupGrant): TargetRef | null {
+    if (g.tunnel_group) return { kind: "group", id: g.tunnel_group.id };
+    if (g.tunnel) return { kind: "device", id: g.tunnel.id };
+    return null;
+}
+
+/** 這個對象現在的授予（沒有 = undefined）。/ The existing grant to this target, if any. */
+export function existingGrant(group: KeyGroup, ref: TargetRef): KeyGroupGrant | undefined {
+    return group.grants.find((g) => {
+        const r = refOf(g);
+        return r !== null && sameRef(r, ref);
+    });
+}
+
+/** 兩個帳號選擇一樣嗎（null = 全部；名稱不看順序）。/ Whether two account choices are the same (null = all). */
+export function sameAccounts(a: string[] | null, b: string[] | null): boolean {
+    if (a === null || b === null) return a === b;
+    return a.length === b.length && a.every((x) => b.includes(x));
+}
+
+/** 勾 / 取消一個對象（勾的接在最後）。/ Tick (appended) or untick one target. */
+export function togglePick(picked: TargetRef[], ref: TargetRef, on: boolean): TargetRef[] {
+    const rest = picked.filter((p) => !sameRef(p, ref));
+    return on ? [...rest, ref] : rest;
+}
+
+/** 同一種的一批一起勾 / 取消（「全選這 N 個」）。/ Tick or untick a batch of one kind ("select all N"). */
+export function togglePicks(picked: TargetRef[], kind: TargetKind, ids: number[], on: boolean): TargetRef[] {
+    const set = new Set(ids);
+    const rest = picked.filter((p) => !(p.kind === kind && set.has(p.id)));
+    if (!on) return rest;
+    const have = new Set(picked.filter((p) => p.kind === kind).map((p) => p.id));
+    // 已經勾的留在原位，新的照順序接在後面。/ Ticked ones keep their place; new ones are appended in order.
+    return [...picked, ...ids.filter((id) => !have.has(id)).map((id) => ({ kind, id }))];
+}
+
+/** 這些對象碰到的通道（去重，照第一次碰到的順序）。/ Tunnels these targets reach, deduplicated, first-reached order. */
+export function reachOf(refs: TargetRef[], tunnelGroups: TunnelGroup[]): number[] {
+    const out: number[] = [];
+    for (const r of refs) {
+        const ids = r.kind === "device" ? [r.id] : (tunnelGroups.find((g) => g.id === r.id)?.tunnel_ids ?? []);
+        for (const id of ids) if (!out.includes(id)) out.push(id);
+    }
+    return out;
+}
+
+/**
+ * 會把金鑰帶到這台裝置的通道群組名稱：勾的，以及這個金鑰群組已經授予的（照通道群組的順序、不重複）。
+ * The tunnel groups that bring the keys to this device: the picked ones and the ones this key group is already given
+ * to (in tunnel-group order, each once).
+ */
+export function coveringGroups(deviceId: number, group: KeyGroup, picked: TargetRef[], tunnelGroups: TunnelGroup[]): string[] {
+    const ids = new Set<number>([
+        ...picked.filter((p) => p.kind === "group").map((p) => p.id),
+        ...group.grants.flatMap((g) => (g.tunnel_group ? [g.tunnel_group.id] : [])),
+    ]);
+    return tunnelGroups.filter((tg) => ids.has(tg.id) && tg.tunnel_ids.includes(deviceId)).map((tg) => tg.name);
+}
+
+export interface GrantPlan {
+    /** 新的授予。/ New grants. */
+    fresh: TargetRef[];
+    /** 已授予、帳號會改的（`from` = 原本的帳號）。/ Already given, accounts change (`from` = the old choice). */
+    changed: { ref: TargetRef; from: string[] | null }[];
+    /** 已授予、帳號一樣的：不必送。/ Already given with the same accounts: nothing to send. */
+    same: TargetRef[];
+    /** 要送出的 = fresh + changed（照勾的順序）。/ What to send = fresh + changed, in pick order. */
+    send: TargetRef[];
+    /** 勾的這些碰到幾台裝置（去重）。/ Devices the picked targets reach, deduplicated. */
+    devices: number[];
+    /** 勾的裝置裡，同時被通道群組（勾的或已授予的）帶到的。/ Picked devices a tunnel group (picked or given) also reaches. */
+    overlap: number[];
+}
+
+/** 這次勾的、選的帳號會造成什麼。/ What the picked targets and the chosen accounts would do. */
+export function grantPlan(group: KeyGroup, picked: TargetRef[], accounts: string[] | null, tunnelGroups: TunnelGroup[]): GrantPlan {
+    const fresh: TargetRef[] = [];
+    const changed: GrantPlan["changed"] = [];
+    const same: TargetRef[] = [];
+    const send: TargetRef[] = [];
+    for (const ref of picked) {
+        const g = existingGrant(group, ref);
+        if (!g) {
+            fresh.push(ref);
+            send.push(ref);
+        } else if (!sameAccounts(g.accounts, accounts)) {
+            changed.push({ ref, from: g.accounts });
+            send.push(ref);
+        } else same.push(ref);
+    }
+    const overlap = picked.filter((p) => p.kind === "device" && coveringGroups(p.id, group, picked, tunnelGroups).length > 0).map((p) => p.id);
+    return { fresh, changed, same, send, devices: reachOf(picked, tunnelGroups), overlap };
+}
+
+/**
+ * 預覽用：把這次要送的接到群組現有的授予上（id 用負數、帳號 = 這次選的），`KeyGroupFlow` 的 `extras`。
+ * For the preview: the grants to send, as unsaved grants (negative ids, this choice of accounts) for `KeyGroupFlow`.
+ */
+export function previewGrants(plan: GrantPlan, accounts: string[] | null, names: { group: (id: number) => string; device: (id: number) => string }): KeyGroupGrant[] {
+    return plan.send.map((ref, i) => ({
+        id: -1 - i,
+        tunnel: ref.kind === "device" ? { id: ref.id, name: names.device(ref.id) } : null,
+        tunnel_group: ref.kind === "group" ? { id: ref.id, name: names.group(ref.id) } : null,
+        accounts,
+        created_at: "",
+    }));
+}
+
+/** 現有的授予換上預覽的那幾筆（同一個對象 = 取代）。/ The existing grants with the previewed ones put in (same target = replaced). */
+export function withPreview(grants: KeyGroupGrant[], extras: KeyGroupGrant[]): KeyGroupGrant[] {
+    const refs = extras.map(refOf).filter((r): r is TargetRef => r !== null);
+    const kept = grants.filter((g) => {
+        const r = refOf(g);
+        return r === null || !refs.some((x) => sameRef(x, r));
+    });
+    return [...kept, ...extras];
+}
