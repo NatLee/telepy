@@ -51,6 +51,13 @@ interface ModalProps {
     isOpen: boolean;
     onClose: () => void;
     title: React.ReactNode;
+    /**
+     * 標題上方的一行小字：這是哪一類東西（「通道裝置」「SSH 金鑰」），大標題只放名稱。放在標題元素裡，螢幕閱讀器念出的
+     * 對話框名稱也帶著類別。
+     * A small line above the title saying what kind of thing this is ("Tunnel device", "SSH key"), so the title is the
+     * name alone. It sits inside the title element, so the dialog's accessible name carries the kind too.
+     */
+    eyebrow?: React.ReactNode;
     /** 標題下的一行說明。/ One-line description under the title. */
     description?: React.ReactNode;
     /** 標題左側的圖示(lucide 元件實例)。/ Icon shown in a tile left of the title (a lucide element). */
@@ -340,6 +347,7 @@ function PlainModal({ isOpen, onClose, description, size, fixedHeight, props }: 
 /** 對話框裡面的版面：標題列、工具列、側欄、內容、頁尾。/ The dialog's inside: header, toolbar, rail, body, footer. */
 function ModalLayout({
     title,
+    eyebrow,
     description,
     icon,
     tone = "default",
@@ -440,6 +448,8 @@ function ModalLayout({
                         </button>
                     )}
                     <DialogPrimitive.Title ref={titleRef} tabIndex={-1} className="text-lg leading-snug text-foreground outline-none [overflow-wrap:anywhere]">
+                        {eyebrow && <span className="mb-0.5 flex items-center gap-1.5 text-xs leading-normal text-muted-foreground">{eyebrow}</span>}
+                        {eyebrow && " "}
                         {title}
                     </DialogPrimitive.Title>
                     {!descriptionInBody && descriptionNode}

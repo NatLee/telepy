@@ -38,6 +38,7 @@ import {
     UserX,
     WifiOff,
     X,
+    ArrowRight,
     UserRound,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
@@ -704,12 +705,20 @@ export function DeviceKeysModal({
         <Modal
             isOpen={tunnelId !== null}
             onClose={onClose}
-            title={d ? t("keys.device.title", { device: d.tunnel.host_friendly_name }) : t("keys.device.titleLoading")}
+            // 身分卡：上方小字說這是一台通道裝置，大標題只放名稱，下面一行是你在這台的角色、上線狀態和它的通道頁。
+            // An identity card: a small line says this is a tunnel device, the title is its name, the line below your
+            // role here, whether it is online and a way to its tunnel page.
+            eyebrow={d ? t("keys.device.kind") : undefined}
+            title={d ? d.tunnel.host_friendly_name : t("keys.device.titleLoading")}
             description={
                 d ? (
-                    <span className="inline-flex flex-wrap items-center gap-2">
+                    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
                         <RoleBadge role={d.tunnel.role} />
                         <OnlineDot online={d.tunnel.online} />
+                        <Link href={`/tunnels/${d.tunnel.id}`} prefetch={false} className="inline-flex items-center gap-0.5 rounded-sm text-[0.75rem] text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60">
+                            {t("keys.device.openTunnel")}
+                            <ArrowRight className="size-3" aria-hidden />
+                        </Link>
                     </span>
                 ) : undefined
             }

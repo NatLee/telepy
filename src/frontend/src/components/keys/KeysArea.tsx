@@ -179,10 +179,12 @@ function KeysAreaDialogs({ area }: { area: KeysArea }) {
     }, [formOpen, reloadLimits]);
     const deletingOn = deleting ? (page.placements.get(deleting.id) ?? []).length : 0;
     // 「← 上一個」寫它的名字：金鑰名稱 / 裝置名稱（還沒讀到就寫編號）。/ "← previous" names it (the number until loaded).
+    // 返回箭頭寫出是金鑰還是裝置（名字本身分不出來：natlee-macbook 可能是一把金鑰、也可能是一台裝置）。
+    // The back arrow says key or device (a name alone does not: natlee-macbook can be a key or a device).
     const entryLabel = (e: NonNullable<typeof inspector.previous>) =>
         e.kind === "key"
-            ? (page.keys.find((k) => k.id === e.id)?.host_friendly_name ?? `#${e.id}`)
-            : (page.devices.find((d) => d.tunnel_id === e.id)?.host_friendly_name ?? `#${e.id}`);
+            ? t("keys.inspector.backKey", { name: page.keys.find((k) => k.id === e.id)?.host_friendly_name ?? `#${e.id}` })
+            : t("keys.inspector.backDevice", { name: page.devices.find((d) => d.tunnel_id === e.id)?.host_friendly_name ?? `#${e.id}` });
     return (
         <>
             {/* 網址帶來的新增（`?add=`）在第一次載完後才打開：之前還不知道有沒有裝置，視窗會先是一步、資料到了又變兩步。
