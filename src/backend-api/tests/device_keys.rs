@@ -127,9 +127,17 @@ async fn device_key_list_installs_and_revokes() {
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
     let r = lab.app.get(&path(dev.tunnel_id, "authorized-keys"), Some(&bob.token)).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "{}", r.text);
-    // 擁有者看得到全部。/ The owner sees everyone's entries.
+    // 擁有者看得到全部，也知道每個人怎麼拿到這條通道（bob = 直接分享、VIEW）。被分享者拿不到這份。
+    // The owner sees everyone's entries and how each person has the tunnel (bob = a direct VIEW share); sharees get none of it.
+    let r = lab.app.get(&path(dev.tunnel_id, "device-keys"), Some(&bob.token)).await;
+    assert_eq!(r.json["people"], json!([]), "{}", r.text);
     let r = lab.app.get(&path(dev.tunnel_id, "device-keys"), Some(&alice.token)).await;
     assert_eq!(r.json["entries"].as_array().unwrap().len(), 2);
+    let people = r.json["people"].as_array().unwrap();
+    let who = |name: &str| people.iter().find(|p| p["username"] == name).cloned().unwrap_or_default();
+    assert_eq!(who("alice")["access"], "owner", "{}", r.text);
+    let b = who("bob");
+    assert_eq!((b["access"].as_str(), b["permission"].as_str(), b["via_group"].is_null(), b["is_active"].as_bool()), (Some("share"), Some("view"), true, Some(true)), "{}", r.text);
     // 金鑰頁矩陣。/ Keys-page matrix.
     let r = lab.app.get("/api/reverse/user/keys/devices", Some(&bob.token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);

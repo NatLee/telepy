@@ -55,6 +55,16 @@ pub struct SharingWithUser {
     pub is_active: bool,
 }
 
+impl SharingWithUser {
+    /// 現在有效的權限（同 [`Sharing::permission`]）。/ The permission in force now (as [`Sharing::permission`]).
+    pub fn permission(&self) -> &str {
+        match (&self.base_permission, &self.permission_until) {
+            (Some(base), Some(until)) if until.as_str() <= now_db().as_str() => base,
+            _ => &self.permission_type,
+        }
+    }
+}
+
 const S: &str = "tunnels_tunnelsharing";
 const S_COLS: &str = "id, tunnel_id, shared_by_id, shared_with_id, permission_type, shared_at, updated_at, expires_at, base_permission, permission_until, group_share_id";
 const A: &str = "tunnels_tunnelsharingallowedusername";

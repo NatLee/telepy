@@ -3592,6 +3592,24 @@ pub struct DeviceKeys {
     pub my_keys: Vec<MyKeyChoice>,
     /// Your key groups and whether each reaches this device
     pub my_key_groups: Vec<MyKeyGroupHere>,
+    /// 管理者才有：每個人怎麼拿到這條通道（看別人的金鑰時說明來源）。/ Managers only: how each person has this tunnel (explains others' keys).
+    pub people: Vec<DevicePerson>,
+}
+
+#[derive(ToSchema)]
+pub struct DevicePerson {
+    pub id: i64,
+    pub username: String,
+    /// owner = 通道擁有者；share = 分享對象。/ owner = the tunnel's owner; share = someone it is shared with.
+    #[schema(example = "share")]
+    pub access: String,
+    /// 現在有效的權限（只有 share）。/ The permission in force (share only).
+    pub permission: Option<String>,
+    /// 經由哪個群組分享（null = 直接分享）。/ The group it is shared through (null = directly).
+    pub via_group: Option<String>,
+    /// 分享到什麼時候（UTC）。/ When the share ends (UTC).
+    pub expires_at: Option<String>,
+    pub is_active: bool,
 }
 
 #[derive(ToSchema)]

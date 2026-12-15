@@ -37,6 +37,7 @@ import {
     UserX,
     WifiOff,
     X,
+    UserRound,
 } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
@@ -54,7 +55,9 @@ import { shortFingerprint } from "@/lib/sshKeys";
 import type { TranslationKey } from "@/locales/en";
 import { oldestCheck, type DeviceKeysState, type LastRemoval } from "@/hooks/useDeviceKeys";
 import type { DeviceKeys, KeyRemoval, RowState, ViewAccount, ViewRow } from "@/types/keys";
-import { isRemovable, ownerDisabledNote, splitUnplaced } from "@/lib/keyRows";
+import { isRemovable, ownerDisabledNote, rowSections, splitUnplaced } from "@/lib/keyRows";
+import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
+import type { DevicePerson } from "@/types/keys";
 import { isHere, sourceOfMyKey, uniqueGroups } from "@/lib/keySource";
 import { OnlineDot, RoleBadge } from "./DeviceMatrix";
 import { MyKeysOnDevice } from "./MyKeysOnDevice";
@@ -63,6 +66,7 @@ import { useFeatures } from "@/hooks/useFeatures";
 import { RowFilterBar, RowsMore, SelectAllRemovable, useRowFilter, useRowLimit, useRowSelection, type RowFilterState, type RowSelection } from "./KeyRowFilter";
 import { KeyReachDiagram } from "./KeyReachDiagram";
 import { keyReach } from "@/lib/keyReach";
+import Link from "next/link";
 
 type Tone = "neutral" | "success" | "warning" | "danger" | "primary";
 
@@ -298,6 +302,7 @@ function KeyRowView({
     busy,
     locked = false,
     onRemoveFromList,
+    onRemoveOthers,
     onAddToList,
     onRemoveFromDevice,
     selection,
@@ -311,6 +316,8 @@ function KeyRowView({
     /** 變更或它的重讀還沒完成：按鈕先停用（轉圈只看 `busy`）。/ A change or its re-read is pending: buttons wait (the spinner follows `busy`). */
     locked?: boolean;
     onRemoveFromList: (row: ViewRow) => void;
+    /** 別人的金鑰：先說明（他的分享還在、能再加回來）再移除。/ Someone else's key: explain first (their share stays, they can add it again). */
+    onRemoveOthers: (row: ViewRow) => void;
     onAddToList: (row: ViewRow) => void;
     onRemoveFromDevice: (account: string, row: ViewRow) => void;
     /** 擁有者 / ADMIN 才有：勾選後一次移除。/ Owners / ADMIN only: bulk selection. */
@@ -346,7 +353,8 @@ function KeyRowView({
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <StateBadge row={row} online={d.tunnel.online} />
                     <span className="min-w-0 truncate text-sm text-foreground">{row.state === "invalid" ? t("keys.row.invalidLine", { line: row.line_no ?? "?" }) : title}</span>
-                    {row.owner && row.state !== "service" && <Chip tone={row.mine ? "primary" : "neutral"}>{row.mine ? t("keys.device.you") : row.owner}</Chip>}
+                    {/* 別人的列在他自己那段裡（標題已寫名字），不再重複名字。/ Others' rows sit under their own section header, which names them. */}
+                    {row.owner && row.state !== "service" && (row.mine || !(d.people?.length)) && <Chip tone={row.mine ? "primary" : "neutral"}>{row.mine ? t("keys.device.you") : row.owner}</Chip>}
                     {uniqueGroups(row.groups ?? []).map((g) => (
                         <Chip key={g.id} title={row.mine ? t("groups.viaGroupTip", { name: g.name }) : t("groups.viaGroupOther", { name: g.name, owner: row.owner ?? "" })}>
                             <Layers aria-hidden /> {t("groups.viaGroupShort", { name: g.name })}
@@ -391,10 +399,11 @@ function KeyRowView({
                         size="xs"
                         className="text-destructive hover:bg-destructive/8 hover:text-destructive"
                         disabled={rowBusy || locked}
-                        title={t("keys.row.removeFromListTip")}
-                        onClick={() => onRemoveFromList(row)}
+                        title={row.mine ? t("keys.row.removeFromListTip") : t("keys.people.removeTipOther", { name: row.owner ?? "" })}
+                        aria-label={row.mine ? undefined : t("keys.people.removeAria", { key: title, name: row.owner ?? "" })}
+                        onClick={() => (row.mine ? onRemoveFromList(row) : onRemoveOthers(row))}
                     >
-                        <Trash2 /> {t("keys.row.removeFromList")}
+                        <Trash2 /> {row.mine ? t("keys.row.removeFromList") : t("keys.people.remove")}
                     </Button>
                 )}
                 {canRemoveFromDevice && (
@@ -415,6 +424,7 @@ function AccountCard({
     filter,
     selection,
     renderRow,
+    people = [],
 }: {
     account: ViewAccount;
     /** 符合篩選的列。/ Rows matching the filter. */
@@ -424,9 +434,16 @@ function AccountCard({
     filter: RowFilterState;
     selection?: RowSelection;
     renderRow: (row: ViewRow, i: number) => React.ReactNode;
+    /** 每個人怎麼拿到這條通道（管理者才有）。/ How each person has this tunnel (managers only). */
+    people?: DevicePerson[];
 }) {
     const { t, locale } = useI18n();
     const limit = useRowLimit(rows.length, filter.resetKey, filter.filtering);
+    // 依「誰的」分段：你的 → 每個別人（他怎麼拿到這條通道）→ 不是 Telepy 加的；沒有別人的金鑰就照舊一張清單。
+    // Sections by whose: yours → each other person (how they have this tunnel) → not added by Telepy; one plain list without others' keys.
+    const { sections, sectioned } = useMemo(() => rowSections(rows, people), [rows, people]);
+    const ordered = sectioned ? sections.flatMap((s) => s.rows) : rows;
+    const shown = ordered.slice(0, limit.shown);
     return (
         <section className="overflow-hidden rounded-xl ring-1 ring-inset ring-border">
             <header className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b border-border/70 bg-surface px-3.5 py-2">
@@ -461,7 +478,20 @@ function AccountCard({
             )}
             {rows.length > 0 ? (
                 <>
-                    <ul className="divide-y divide-border/70">{rows.slice(0, limit.shown).map(renderRow)}</ul>
+                    {sectioned ? (
+                        sections.map((s) => {
+                            const here = s.rows.filter((r) => shown.includes(r));
+                            if (here.length === 0) return null;
+                            return (
+                                <div key={s.key}>
+                                    <SectionHeader section={s} tunnelId={d.tunnel.id} />
+                                    <ul className="divide-y divide-border/70">{here.map((r) => renderRow(r, ordered.indexOf(r)))}</ul>
+                                </div>
+                            );
+                        })
+                    ) : (
+                        <ul className="divide-y divide-border/70">{shown.map(renderRow)}</ul>
+                    )}
                     <RowsMore shown={limit.shown} total={rows.length} onMore={limit.more} onAll={limit.all} />
                 </>
             ) : account.rows.length > 0 ? (
@@ -474,6 +504,63 @@ function AccountCard({
         </section>
     );
 }
+
+/**
+ * 一段的標題：你的 / 不是 Telepy 加的；別人的寫他怎麼拿到這條通道（分享、經由群組、權限、到期、帳號停用；不在名單上 =
+ * 已經沒有存取權，金鑰會被拿掉），旁邊「管理分享」。
+ * A section's header: yours / not added by Telepy; another person's says how they have the tunnel (shared, through a
+ * group, permission, end, disabled account; not in the list = no access any more, the key is being taken off) with
+ * "Manage sharing" beside it.
+ */
+function SectionHeader({ section, tunnelId }: { section: ReturnType<typeof rowSections>["sections"][number]; tunnelId: number }) {
+    const { t, locale } = useI18n();
+    const p = section.person;
+    const perm = p?.permission ? t(PERM_LABEL[p.permission] ?? "share.permView") : "";
+    return (
+        <h4 className="flex flex-wrap items-center gap-x-2 gap-y-1 border-y border-border/70 bg-surface/60 px-3.5 py-1.5 text-xs font-normal text-muted-foreground first:border-t-0">
+            {section.kind === "mine" ? (
+                <span>{t("keys.people.mine")}</span>
+            ) : section.kind === "unmanaged" ? (
+                <span>{t("keys.people.unmanaged")}</span>
+            ) : (
+                <>
+                    <span className="inline-flex items-center gap-1.5 text-foreground">
+                        <UserRound size={12} className="shrink-0 text-muted-foreground" aria-hidden />
+                        {section.owner}
+                    </span>
+                    <span>
+                        {!p
+                            ? t("keys.people.noAccess")
+                            : p.access === "owner"
+                              ? t("keys.people.owner")
+                              : p.via_group
+                                ? t("keys.people.viaGroup", { group: p.via_group, permission: perm })
+                                : t("keys.people.shared", { permission: perm })}
+                        {p?.expires_at && ` · ${t("keys.people.until", { when: new Date(p.expires_at).toLocaleDateString(locale) })}`}
+                        {p?.access === "share" && ` · ${t("keys.people.addedByThem")}`}
+                    </span>
+                    {p && !p.is_active && <AccountDisabled />}
+                    {p?.access === "share" && (
+                        <Link href={`/tunnels/${tunnelId}?tab=access`} prefetch={false} className="ml-auto text-primary underline-offset-4 hover:underline">
+                            {t("keys.people.manage")}
+                        </Link>
+                    )}
+                </>
+            )}
+        </h4>
+    );
+}
+
+/** 要移除的別人的金鑰（清單列或清單外那兩區）。/ Someone else's key to remove (a list row or the two areas outside the cards). */
+interface OthersRemoval {
+    userKeyId: number;
+    owner: string;
+    key: string;
+    /** 他經由哪些金鑰群組也把它帶來。/ Their key groups that bring it too. */
+    groups: string[];
+}
+
+const PERM_LABEL: Record<string, TranslationKey> = { view: "share.permView", edit: "share.permEdit", admin: "share.permAdmin" };
 
 const NO_ACCOUNTS: ViewAccount[] = [];
 
@@ -506,6 +593,8 @@ export function DeviceKeysModal({
     const keysOn = useFeatures().has("keys.personal");
     const { t } = useI18n();
     const [confirm, setConfirm] = useState<{ username: string; row: ViewRow } | null>(null);
+    // 移除別人的金鑰前先說清楚：他的分享還在、能再加回來；要擋他請結束分享。/ Before removing someone else's key: their share stays.
+    const [othersConfirm, setOthersConfirm] = useState<OthersRemoval | null>(null);
     const now = useNow(15_000);
     const d = dk.data;
     const [bulkConfirm, setBulkConfirm] = useState(false);
@@ -657,6 +746,7 @@ export function DeviceKeysModal({
                                                 now={now}
                                                 filter={filter}
                                                 selection={d.can_manage ? selection : undefined}
+                                                people={d.people ?? []}
                                                 renderRow={(r, i) => (
                                                     <KeyRowView
                                                         key={`${r.state}:${r.fingerprint ?? r.line_no ?? i}`}
@@ -667,6 +757,10 @@ export function DeviceKeysModal({
                                                         busy={dk.busy}
                                                         locked={dk.locked}
                                                         onRemoveFromList={(row) => row.user_key_id !== null && dk.removeEntry(row.user_key_id)}
+                                                        onRemoveOthers={(row) =>
+                                                            row.user_key_id !== null &&
+                                                            setOthersConfirm({ userKeyId: row.user_key_id, owner: row.owner ?? "", key: row.name || row.comment || shortFingerprint(row.fingerprint ?? null), groups: (row.groups ?? []).map((g) => g.name) })
+                                                        }
                                                         onAddToList={(row) => row.user_key_id !== null && dk.toggleMine(row.user_key_id, true)}
                                                         onRemoveFromDevice={(username, row) => setConfirm({ username, row })}
                                                         selection={d.can_manage ? selection : undefined}
@@ -711,7 +805,9 @@ export function DeviceKeysModal({
                                                         size="xs"
                                                         className="text-destructive hover:bg-destructive/8 hover:text-destructive"
                                                         disabled={dk.busy === `entry:${e.user_key_id}` || dk.locked}
-                                                        onClick={() => dk.removeEntry(e.user_key_id)}
+                                                        onClick={() =>
+                                                            e.mine ? dk.removeEntry(e.user_key_id) : setOthersConfirm({ userKeyId: e.user_key_id, owner: e.owner.username, key: e.name, groups: e.groups.map((g) => g.name) })
+                                                        }
                                                     >
                                                         <Trash2 /> {t("keys.row.removeFromList")}
                                                     </Button>
@@ -744,7 +840,9 @@ export function DeviceKeysModal({
                                                         size="xs"
                                                         className="text-destructive hover:bg-destructive/8 hover:text-destructive"
                                                         disabled={dk.busy === `entry:${e.user_key_id}` || dk.locked}
-                                                        onClick={() => dk.removeEntry(e.user_key_id)}
+                                                        onClick={() =>
+                                                            e.mine ? dk.removeEntry(e.user_key_id) : setOthersConfirm({ userKeyId: e.user_key_id, owner: e.owner.username, key: e.name, groups: e.groups.map((g) => g.name) })
+                                                        }
                                                     >
                                                         <Trash2 /> {t("keys.row.removeFromList")}
                                                     </Button>
@@ -780,6 +878,38 @@ export function DeviceKeysModal({
                 isDestructive
             />
             {d && <PlacementDialog d={d} isOpen={placement} onClose={() => setPlacement(false)} />}
+            {d && (
+                <ConfirmDialog
+                    isOpen={!!othersConfirm}
+                    onClose={() => setOthersConfirm(null)}
+                    onConfirm={async () => {
+                        if (othersConfirm) await dk.removeEntry(othersConfirm.userKeyId);
+                        setOthersConfirm(null);
+                    }}
+                    title={t("keys.people.removeTitle", { name: othersConfirm?.owner ?? "" })}
+                    message={(() => {
+                        if (!othersConfirm) return "";
+                        const { owner: name, key } = othersConfirm;
+                        const p = (d.people ?? []).find((x) => x.username === name);
+                        const base =
+                            p?.access === "owner"
+                                ? t("keys.people.removeBodyOwner", { name, key })
+                                : !p
+                                  ? t("keys.people.removeBodyNoAccess", { name, key })
+                                  : p.via_group
+                                    ? t("keys.people.removeBodyGroup", { name, key, group: p.via_group })
+                                    : t("keys.people.removeBody", { name, key });
+                        // 他的金鑰群組也把它帶來：只拿掉直接加的那筆，金鑰還在。/ Their key group brings it too: only the direct entry goes.
+                        return othersConfirm.groups.length > 0 ? `${base} ${t("keys.people.alsoViaGroup", { groups: othersConfirm.groups.join(", ") })}` : base;
+                    })()}
+                    confirmText={t("keys.people.removeKeyOnly")}
+                    isDestructive
+                >
+                    <Link href={`/tunnels/${d.tunnel.id}?tab=access`} prefetch={false} className="text-sm text-primary underline-offset-4 hover:underline">
+                        {t("keys.people.manageArrow")}
+                    </Link>
+                </ConfirmDialog>
+            )}
             <ConfirmDialog
                 isOpen={bulkConfirm && active === "accounts"}
                 onClose={() => setBulkConfirm(false)}
