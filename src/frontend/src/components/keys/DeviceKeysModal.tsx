@@ -325,8 +325,8 @@ function KeyRowView({
     onRemoveOthers: (row: ViewRow) => void;
     onAddToList: (row: ViewRow) => void;
     onRemoveFromDevice: (account: string, row: ViewRow) => void;
-    /** 換到「你的金鑰」分頁（有個人金鑰功能時）。/ Switch to the Your keys tab (when personal keys are on). */
-    onGoToKeys?: () => void;
+    /** 換到「你的金鑰」分頁並停在這些群組（有個人金鑰功能時）。/ Switch to the Your keys tab, landing on these groups (when personal keys are on). */
+    onGoToKeys?: (groupIds: number[]) => void;
     /** 擁有者 / ADMIN 才有：勾選後一次移除。/ Owners / ADMIN only: bulk selection. */
     selection?: RowSelection;
 }) {
@@ -446,14 +446,19 @@ function KeyRowView({
  * where to change it (yours → the Your keys tab, stop giving the group here; someone else's → take back their access; the
  * tunnel owner's → only they can). A popover, so a tap opens it on phones.
  */
-function GrantedNote({ row, d, onGoToKeys }: { row: ViewRow; d: DeviceKeys; onGoToKeys?: () => void }) {
+function GrantedNote({ row, d, onGoToKeys }: { row: ViewRow; d: DeviceKeys; onGoToKeys?: (groupIds: number[]) => void }) {
     const { t, locale } = useI18n();
-    const groups = uniqueGroups(row.groups ?? [])
+    const granting = uniqueGroups(row.groups ?? []);
+    const groups = granting
         .map((g) => g.name)
         .join(/^(zh|ja)/.test(locale) ? "、" : ", ");
     const owner = row.owner ?? "";
     const isTunnelOwner = !row.mine && (d.people ?? []).some((p) => p.username === owner && p.access === "owner");
     const [open, setOpen] = useState(false);
+    // 「到你的金鑰調整」：先讓提示框在原地收起，收完才換分頁——先換的話，它貼著的這一列被藏起來，淡出時會跑到左上角。
+    // "Adjust in Your keys": the popover closes where it is first and the tab changes once it is gone — switching first
+    // hid the row it hangs on, and it flew to the top-left corner while fading out.
+    const goAfterClose = React.useRef(false);
     return (
         <Popover open={open} onOpenChange={setOpen}>
             <PopoverTrigger asChild>
@@ -462,7 +467,17 @@ function GrantedNote({ row, d, onGoToKeys }: { row: ViewRow; d: DeviceKeys; onGo
                     <Info className="opacity-70" />
                 </Button>
             </PopoverTrigger>
-            <PopoverContent align="end" className="w-80 space-y-2 p-3 text-xs leading-relaxed">
+            <PopoverContent
+                align="end"
+                className="w-80 space-y-2 p-3 text-xs leading-relaxed"
+                onCloseAutoFocus={(e) => {
+                    if (!goAfterClose.current) return;
+                    goAfterClose.current = false;
+                    // 焦點交給要去的群組，不回到這顆按鈕。/ Focus goes to the group landed on, not back to this button.
+                    e.preventDefault();
+                    onGoToKeys?.(granting.map((g) => g.id));
+                }}
+            >
                 <p className="text-sm text-foreground">{t("keys.granted.title")}</p>
                 <p className="text-muted-foreground">
                     {row.mine ? t("keys.granted.mine", { groups }) : isTunnelOwner ? t("keys.granted.otherOwner", { owner, groups }) : t("keys.granted.other", { owner, groups })}
@@ -472,8 +487,8 @@ function GrantedNote({ row, d, onGoToKeys }: { row: ViewRow; d: DeviceKeys; onGo
                         variant="outline"
                         size="xs"
                         onClick={() => {
+                            goAfterClose.current = true;
                             setOpen(false);
-                            onGoToKeys();
                         }}
                     >
                         {t("keys.granted.goMine")} <ArrowRight />
@@ -736,6 +751,8 @@ export function DeviceKeysModal({
     const fallback: DeviceKeysTab = hasMine ? "keys" : "accounts";
     const active: DeviceKeysTab = tab.value === "keys" && !keysOn ? "accounts" : tab.value === "removals" && !showRemovals ? fallback : (tab.value ?? fallback);
     const bodyRef = React.useRef<HTMLDivElement>(null);
+    // 從「由群組授予」過來時，「你的金鑰」要停在哪些群組。/ Where Your keys lands when coming from "Given by a group".
+    const [landOn, setLandOn] = useState<{ groupIds: number[]; seq: number } | null>(null);
     const loadRemovals = dk.loadRemovals;
     useEffect(() => {
         if (active === "removals") void loadRemovals();
@@ -838,6 +855,7 @@ export function DeviceKeysModal({
                                     onAddAll={dk.addAllMine}
                                     onSetAccounts={dk.setAccounts}
                                     onToggleGroup={(id, on, grantId) => void dk.toggleGroup(id, on, grantId)}
+                                    landOn={landOn}
                                     onNavigate={() => {
                                         /* 連結自己會換頁（金鑰頁），檢視視窗跟著網址關掉。/ The link navigates; the inspector follows the URL. */
                                     }}
@@ -880,7 +898,14 @@ export function DeviceKeysModal({
                                                         }
                                                         onAddToList={(row) => row.user_key_id !== null && dk.toggleMine(row.user_key_id, true)}
                                                         onRemoveFromDevice={(username, row) => setConfirm({ username, row })}
-                                                        onGoToKeys={keysOn ? () => pick("keys") : undefined}
+                                                        onGoToKeys={
+                                                            keysOn
+                                                                ? (groupIds) => {
+                                                                      setLandOn((p) => ({ groupIds, seq: (p?.seq ?? 0) + 1 }));
+                                                                      pick("keys");
+                                                                  }
+                                                                : undefined
+                                                        }
                                                         selection={d.can_manage ? selection : undefined}
                                                     />
                                                 )}
