@@ -5150,10 +5150,22 @@ pub struct KeyGroupMembers {
 }
 
 #[derive(ToSchema)]
-pub struct KeyGroupGrantWrite {
+pub struct KeyGroupGrantTarget {
     /// A tunnel you can see (or give `tunnel_group_id`)
     pub tunnel_id: Option<i64>,
     /// One of your tunnel groups (or give `tunnel_id`)
+    pub tunnel_group_id: Option<i64>,
+}
+
+#[derive(ToSchema)]
+pub struct KeyGroupGrantWrite {
+    /// Several places at once (all checked before any is written; one already granted gets these accounts). Give
+    /// either this or one `tunnel_id` / `tunnel_group_id`.
+    #[schema(example = json!([{"tunnel_id": 12}, {"tunnel_group_id": 3}]))]
+    pub targets: Option<Vec<KeyGroupGrantTarget>>,
+    /// A tunnel you can see (or give `tunnel_group_id`, or `targets`)
+    pub tunnel_id: Option<i64>,
+    /// One of your tunnel groups (or give `tunnel_id`, or `targets`)
     pub tunnel_group_id: Option<i64>,
     /// Account names to limit it to; null / absent = every account you may use
     #[schema(example = json!(["deploy"]))]

@@ -156,7 +156,7 @@ Your key → the device's key list → the accounts you may use there (and picke
 
 Find it: **Keys → Key groups → How key groups work**.
 
-Give a group of keys once, to a device or to a tunnel group. It stays in step as you add keys or tunnels later.
+Give a group of keys once, to devices and tunnel groups — tick as many as you need in one go (**Give to…**). It stays in step as you add keys or tunnels later.
 
 ![A key group granted to a tunnel group and the devices it reaches](images/en/key-groups.png)
 

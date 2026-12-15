@@ -462,3 +462,84 @@ async fn groups_carry_description_and_labels() {
         assert_eq!(g["labels"], json!(["db"]), "{}", r.text);
     }
 }
+
+#[tokio::test]
+async fn a_key_group_goes_to_several_places_at_once() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let bob = lab.user("bob").await;
+    let laptop = first_key(&lab, &alice).await;
+    let one = lab.machine("one", &[("ubuntu", &[&lab.service]), ("deploy", &[&lab.service])], false).await;
+    let two = lab.machine("two", &[("ubuntu", &[&lab.service]), ("deploy", &[&lab.service])], false).await;
+    for m in [&one, &two] {
+        m.account_home("ubuntu");
+        m.account_home("deploy");
+    }
+    let d1 = lab.device(&alice, "one", &one).await;
+    let d2 = lab.device(&alice, "two", &two).await;
+    for d in [&d1, &d2] {
+        lab.username(&alice, d, "ubuntu").await;
+        lab.username(&alice, d, "deploy").await;
+    }
+    let bobs = lab.machine("bobs", &[("ubuntu", &[&lab.service])], false).await;
+    let hidden = lab.device(&bob, "bobs", &bobs).await;
+
+    // 一台裝置（單數）+ 一個通道群組（複數，裡面是 two）。/ One device (singular) + one tunnel group (plural, holding `two`).
+    let r = lab.app.post("/api/reverse/tunnel-groups", Some(&alice.token), json!({"name": "Prod", "tunnel_ids": [d2.tunnel_id]})).await;
+    let prod = r.json["group"]["id"].as_i64().unwrap();
+    let r = lab.app.post("/api/reverse/user/key-groups", Some(&alice.token), json!({"name": "Laptops", "key_ids": [laptop]})).await;
+    let laptops = r.json["group"]["id"].as_i64().unwrap();
+    let grants = format!("/api/reverse/user/key-groups/{laptops}/grants");
+
+    // 一個看不到的通道 → 整批都不寫。/ One tunnel she can't see → nothing of the batch is written.
+    let r = lab.app.post(&grants, Some(&alice.token), json!({"targets": [{"tunnel_id": d1.tunnel_id}, {"tunnel_id": hidden.tunnel_id}]})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    assert!(r.json["targets"].is_array(), "{}", r.text);
+    let r = lab.app.post(&grants, Some(&alice.token), json!({"targets": [{"tunnel_group_id": prod + 1000}]})).await;
+    assert!(r.json["targets"].is_array(), "{}", r.text);
+    for bad in [json!({"targets": []}), json!({"targets": [{"tunnel_id": d1.tunnel_id, "tunnel_group_id": prod}]}), json!({"targets": [{"tunnel_id": d1.tunnel_id}], "tunnel_id": d1.tunnel_id}), json!({"targets": {"tunnel_id": d1.tunnel_id}})] {
+        let r = lab.app.post(&grants, Some(&alice.token), bad.clone()).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{bad} → {}", r.text);
+    }
+    let list = lab.app.get("/api/reverse/user/key-groups", Some(&alice.token)).await.json;
+    assert_eq!(list["groups"][0]["grants"], json!([]), "{list}");
+
+    // 兩個對象一次給，只給 deploy；重複的只算一次。/ Both at once, only `deploy`; a repeat counts once.
+    let r = lab
+        .app
+        .post(&grants, Some(&alice.token), json!({"targets": [{"tunnel_id": d1.tunnel_id}, {"tunnel_group_id": prod}, {"tunnel_id": d1.tunnel_id}], "accounts": ["deploy"]}))
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let got = r.json["group"]["grants"].as_array().unwrap().clone();
+    assert_eq!(got.len(), 2, "{}", r.text);
+    assert!(got.iter().all(|g| g["accounts"] == json!(["deploy"])), "{}", r.text);
+    for (dev, m) in [(&d1, &one), (&d2, &two)] {
+        sync(&lab, &alice, dev).await;
+        assert!(m.authorized_keys("deploy").contains(&alice.key.bare()));
+        assert!(!m.authorized_keys("ubuntu").contains(&alice.key.bare()));
+    }
+
+    // 再給一次（含已有的）= 改成這次的帳號，不會多出授予。/ Again, including the existing ones = their accounts change, no new grants.
+    let r = lab.app.post(&grants, Some(&alice.token), json!({"targets": [{"tunnel_group_id": prod}, {"tunnel_id": d1.tunnel_id}], "accounts": null})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let got = r.json["group"]["grants"].as_array().unwrap().clone();
+    assert_eq!(got.len(), 2, "{}", r.text);
+    assert!(got.iter().all(|g| g["accounts"].is_null()), "{}", r.text);
+    sync(&lab, &alice, &d2).await;
+    assert!(two.authorized_keys("ubuntu").contains(&alice.key.bare()));
+
+    // 舊的單一寫法照舊。/ The older single form still works.
+    let r = lab.app.post(&grants, Some(&alice.token), json!({"tunnel_id": d2.tunnel_id})).await;
+    assert_eq!((r.status, r.json["group"]["grants"].as_array().map(Vec::len)), (StatusCode::OK, Some(3)), "{}", r.text);
+    let r = lab.app.post(&grants, Some(&alice.token), json!({"tunnel_id": hidden.tunnel_id})).await;
+    assert!(r.json["tunnel_id"].is_array(), "{}", r.text);
+    // `targets: null` = 沒給。/ `targets: null` means not given.
+    let r = lab.app.post(&grants, Some(&alice.token), json!({"tunnel_id": d1.tunnel_id, "targets": null, "accounts": null})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = lab.app.post(&grants, Some(&alice.token), json!({"targets": null})).await;
+    assert!(r.json["tunnel_id"].is_array(), "{}", r.text);
+}

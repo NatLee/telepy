@@ -215,11 +215,14 @@ export function useKeyGroupActions({
                     tunnelGroups={tunnelGroups}
                     devices={devices}
                     onClose={() => setGranting(null)}
-                    onSubmit={async (target, accounts) => {
-                        const r = await api.grant(granting.id, target, accounts);
+                    onSubmit={async (targets, accounts, places) => {
+                        const r = await api.grant(granting.id, targets, accounts);
                         if (r.ok) {
-                            const name = "tunnel_group_id" in target ? tunnelGroups.find((g) => g.id === target.tunnel_group_id)?.name : devices.find((d) => d.tunnel_id === target.tunnel_id)?.host_friendly_name;
-                            showSuccess(t("groups.grant.given", { group: granting.name, target: name ?? "" }));
+                            const [only] = targets;
+                            if (places === 1 && only) {
+                                const name = "tunnel_group_id" in only ? tunnelGroups.find((g) => g.id === only.tunnel_group_id)?.name : devices.find((d) => d.tunnel_id === only.tunnel_id)?.host_friendly_name;
+                                showSuccess(t("groups.grant.given", { group: granting.name, target: name ?? "" }));
+                            } else showSuccess(t("groups.grant.givenMany", { group: granting.name, count: places }));
                         }
                         return r.ok;
                     }}

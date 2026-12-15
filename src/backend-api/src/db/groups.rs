@@ -114,6 +114,16 @@ pub enum Target {
     TunnelGroup(i64),
 }
 
+impl Target {
+    /// `(tunnel_id, tunnel_group_id)` 欄位值。/ The `(tunnel_id, tunnel_group_id)` column values.
+    pub fn columns(self) -> (Option<i64>, Option<i64>) {
+        match self {
+            Target::Tunnel(t) => (Some(t), None),
+            Target::TunnelGroup(g) => (None, Some(g)),
+        }
+    }
+}
+
 /// 群組名稱：去頭尾空白、連續空白變一個；1–48 字、不能有控制字元。/ A group name: trimmed, inner whitespace
 /// collapsed, 1–48 characters, no control characters.
 pub fn normalize_name(raw: &str) -> Result<String, String> {
@@ -445,36 +455,77 @@ pub async fn grant(db: &Db, key_group_id: i64, id: i64) -> sqlx::Result<Option<G
     sqlx::query_as(&format!("{GRANT_SELECT} WHERE gr.key_group_id = ? AND gr.id = ?")).bind(key_group_id).bind(id).fetch_optional(&db.read).await
 }
 
-pub async fn grant_count(db: &Db, key_group_id: i64) -> sqlx::Result<usize> {
-    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_key_group_grant WHERE key_group_id = ?").bind(key_group_id).fetch_one(&db.read).await?;
-    Ok(n as usize)
-}
-
 /// 授予（已有同一個對象就改帳號）。回傳授予的 id。/ Grant (or update the accounts of the existing grant to the same target).
 pub async fn upsert_grant(db: &Db, key_group_id: i64, target: Target, accounts: Option<&[String]>) -> sqlx::Result<i64> {
-    let (tunnel, tunnel_group) = match target {
-        Target::Tunnel(t) => (Some(t), None),
-        Target::TunnelGroup(g) => (None, Some(g)),
-    };
-    let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM telepy_key_group_grant WHERE key_group_id = ? AND tunnel_id IS ? AND tunnel_group_id IS ?")
-        .bind(key_group_id)
-        .bind(tunnel)
-        .bind(tunnel_group)
-        .fetch_optional(&db.read)
-        .await?;
-    if let Some(id) = existing {
-        sqlx::query("UPDATE telepy_key_group_grant SET accounts = ? WHERE id = ?").bind(names_json(accounts)).bind(id).execute(&db.write).await?;
-        return Ok(id);
+    upsert_grants(db, key_group_id, &[target], accounts).await?.into_iter().next().ok_or(sqlx::Error::RowNotFound)
+}
+
+/// 一次授予好幾個對象（同一組帳號選擇），全部在一個 transaction 裡：要嘛都寫進去，要嘛都沒有。已經授予過的對象改帳號。
+/// 回傳每個對象的授予 id（照 `targets` 的順序）。
+/// Grant several targets at once (one account choice) in one transaction — all of them or none. A target already
+/// granted gets its accounts changed. Answers each target's grant id, in the order of `targets`.
+pub async fn upsert_grants(db: &Db, key_group_id: i64, targets: &[Target], accounts: Option<&[String]>) -> sqlx::Result<Vec<i64>> {
+    let names = names_json(accounts);
+    let now = now_db();
+    let mut tx = db.write.begin().await?;
+    let mut ids = Vec::with_capacity(targets.len());
+    for target in targets {
+        let (tunnel, tunnel_group) = target.columns();
+        let existing: Option<i64> = sqlx::query_scalar("SELECT id FROM telepy_key_group_grant WHERE key_group_id = ? AND tunnel_id IS ? AND tunnel_group_id IS ?")
+            .bind(key_group_id)
+            .bind(tunnel)
+            .bind(tunnel_group)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let id = match existing {
+            Some(id) => {
+                sqlx::query("UPDATE telepy_key_group_grant SET accounts = ? WHERE id = ?").bind(&names).bind(id).execute(&mut *tx).await?;
+                id
+            }
+            None => sqlx::query("INSERT INTO telepy_key_group_grant (key_group_id, tunnel_id, tunnel_group_id, accounts, created_at) VALUES (?, ?, ?, ?, ?)")
+                .bind(key_group_id)
+                .bind(tunnel)
+                .bind(tunnel_group)
+                .bind(&names)
+                .bind(&now)
+                .execute(&mut *tx)
+                .await?
+                .last_insert_rowid(),
+        };
+        ids.push(id);
     }
-    let r = sqlx::query("INSERT INTO telepy_key_group_grant (key_group_id, tunnel_id, tunnel_group_id, accounts, created_at) VALUES (?, ?, ?, ?, ?)")
+    tx.commit().await?;
+    Ok(ids)
+}
+
+/// 這個金鑰群組現在授予給哪些對象。/ What this key group is granted to now.
+pub async fn grant_targets(db: &Db, key_group_id: i64) -> sqlx::Result<Vec<Target>> {
+    let rows: Vec<(Option<i64>, Option<i64>)> = sqlx::query_as("SELECT tunnel_id, tunnel_group_id FROM telepy_key_group_grant WHERE key_group_id = ?")
         .bind(key_group_id)
-        .bind(tunnel)
-        .bind(tunnel_group)
-        .bind(names_json(accounts))
-        .bind(now_db())
-        .execute(&db.write)
+        .fetch_all(&db.read)
         .await?;
-    Ok(r.last_insert_rowid())
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| match r {
+            (Some(t), _) => Some(Target::Tunnel(t)),
+            (None, Some(g)) => Some(Target::TunnelGroup(g)),
+            (None, None) => None,
+        })
+        .collect())
+}
+
+/// 這批對象裡有幾個是新的（不在 `existing` 裡、也不重複算）：授予數上限只算它們。
+/// How many of these targets are new (not in `existing`, each counted once): only they count against the cap.
+pub fn new_targets(existing: &[Target], targets: &[Target]) -> usize {
+    let mut seen: Vec<Target> = existing.to_vec();
+    let mut n: usize = 0;
+    for t in targets {
+        if !seen.contains(t) {
+            seen.push(*t);
+            n = n.saturating_add(1);
+        }
+    }
+    n
 }
 
 pub async fn set_grant_accounts(db: &Db, id: i64, accounts: Option<&[String]>) -> sqlx::Result<()> {
@@ -534,6 +585,15 @@ mod tests {
         assert!(normalize_name(&"x".repeat(MAX_NAME_CHARS + 1)).is_err());
         assert!(normalize_name(&"字".repeat(MAX_NAME_CHARS)).is_ok());
         assert!(normalize_name("a\u{7}b").is_err());
+    }
+
+    #[test]
+    fn only_new_targets_count_against_the_cap() {
+        let have = [Target::Tunnel(1), Target::TunnelGroup(1)];
+        // 同一個 id 的通道與通道群組是不同的對象；重複的只算一次。/ A tunnel and a tunnel group with one id differ; repeats count once.
+        assert_eq!(new_targets(&have, &[Target::Tunnel(1), Target::TunnelGroup(1)]), 0);
+        assert_eq!(new_targets(&have, &[Target::TunnelGroup(1), Target::Tunnel(2), Target::Tunnel(2), Target::TunnelGroup(2)]), 2);
+        assert_eq!(new_targets(&[], &[]), 0);
     }
 
     #[test]

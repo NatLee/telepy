@@ -1,8 +1,8 @@
 /**
- * 我的金鑰群組：讀取、建立、改名稱 / 說明 / 標籤、刪除、整組金鑰、授予（給一條通道或一個通道群組，可只給某些帳號）、改 / 收回授予。
+ * 我的金鑰群組：讀取、建立、改名稱 / 說明 / 標籤、刪除、整組金鑰、授予（給通道與通道群組，一次可以好幾個，可只給某些帳號）、改 / 收回授予。
  * 改動會讓 Telepy 把金鑰裝上 / 移除，所以每次成功後呼叫 `onChanged`（金鑰頁重抓裝置矩陣）。
- * My key groups: load, create, edit (name / description / labels), delete, replace keys, grant (to a tunnel or a tunnel group, optionally to
- * some accounts only), change or revoke a grant. Writes move keys on devices, so `onChanged` runs after each.
+ * My key groups: load, create, edit (name / description / labels), delete, replace keys, grant (to tunnels and tunnel groups, several at
+ * once, optionally to some accounts only), change or revoke a grant. Writes move keys on devices, so `onChanged` runs after each.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { freshness } from "@/lib/freshness";
@@ -85,7 +85,8 @@ export function useKeyGroups(onChanged?: () => void) {
     const update = useCallback((id: number, patch: Partial<GroupMeta> & { name?: string }) => write(`${base}/${id}`, "PATCH", patch), [write]);
     const remove = useCallback((id: number) => write(`${base}/${id}`, "DELETE"), [write]);
     const setKeys = useCallback((id: number, keyIds: number[]) => write(`${base}/${id}/keys`, "PUT", { key_ids: keyIds }), [write]);
-    const grant = useCallback((id: number, target: GrantTarget, accounts: string[] | null) => write(`${base}/${id}/grants`, "POST", { ...target, accounts }), [write]);
+    /** 一次授予好幾個對象（後端全部檢查過才一起寫）。/ Grant several targets at once (the backend writes all or none). */
+    const grant = useCallback((id: number, targets: GrantTarget[], accounts: string[] | null) => write(`${base}/${id}/grants`, "POST", { targets, accounts }), [write]);
     const updateGrant = useCallback((id: number, grantId: number, accounts: string[] | null) => write(`${base}/${id}/grants/${grantId}`, "PATCH", { accounts }), [write]);
     const revoke = useCallback((id: number, grantId: number) => write(`${base}/${id}/grants/${grantId}`, "DELETE"), [write]);
 
