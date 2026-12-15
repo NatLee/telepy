@@ -191,3 +191,13 @@ test("the reach summary counts each device once with its state", () => {
     assert.deepEqual(s.rows.map((r) => [r.device.tunnel_id, r.state]), [[10, "installed"], [11, "offline"]]);
     assert.deepEqual(s.counts, { installed: 1, waiting: 0, offline: 1, failed: 0, none: 0 });
 });
+
+import { heldOrder } from "./groups.ts";
+
+test("a held order keeps what is still there in place and appends the new", () => {
+    const id = (x: { id: number }) => x.id;
+    const items = [{ id: 3 }, { id: 1 }, { id: 4 }, { id: 2 }];
+    assert.deepEqual(heldOrder(items, id, null).map(id), [3, 1, 4, 2]);
+    // 9 已經不在；4 是新的。/ 9 is gone; 4 is new.
+    assert.deepEqual(heldOrder(items, id, [1, 9, 2, 3]).map(id), [1, 2, 3, 4]);
+});

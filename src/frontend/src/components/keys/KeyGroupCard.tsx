@@ -10,7 +10,7 @@
  * or changing a grant's accounts sits in that grant's own "⋯", not an × on every one. Long lists show a few and fold
  * the rest into "+N".
  */
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { FolderTree, HardDrive, KeyRound, Layers, MoreHorizontal, Plus, Send, SquarePen, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/section";
@@ -19,7 +19,7 @@ import { TunnelLabels } from "@/components/tunnels/TunnelTags";
 import { GroupMenu } from "@/components/keys/KeyGroupActions";
 import { cn } from "@/lib/utils";
 import { useI18n, type Translate } from "@/lib/i18n";
-import { reachSummary, type ReachState } from "@/lib/groups";
+import { heldOrder, reachSummary, type ReachState } from "@/lib/groups";
 import type { KeyGroup, KeyGroupGrant, TunnelGroup } from "@/types/groups";
 import type { KeyDevice, UserKey } from "@/types/keys";
 
@@ -97,7 +97,7 @@ function DownLink({ tone }: { tone: "success" | "neutral" }) {
 }
 
 /** 「+N」/「收起」。/ "+N" / "Show fewer". */
-function Fold({ hidden, open, onToggle, label }: { hidden: number; open: boolean; onToggle: () => void; label: string }) {
+function Fold({ hidden, open, onToggle, label, focusId }: { hidden: number; open: boolean; onToggle: () => void; label: string; focusId?: string }) {
     const { t } = useI18n();
     if (hidden <= 0 && !open) return null;
     return (
@@ -105,6 +105,7 @@ function Fold({ hidden, open, onToggle, label }: { hidden: number; open: boolean
             type="button"
             onClick={onToggle}
             aria-expanded={open}
+            data-focus-id={focusId}
             aria-label={`${label}: ${open ? t("groups.list.showFewer") : t("groups.list.showMore", { count: hidden })}`}
             className="self-start rounded-sm px-1 text-xs text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
         >
@@ -189,7 +190,33 @@ export function KeyGroupCard({
     // Trouble first (failed → waiting → offline → no account → installed), so folding into "+N" never hides the
     // device that needs attention; the order within a state is kept.
     const byNeed = [...reach.rows].sort((a, b) => NEED_ORDER.indexOf(a.state) - NEED_ORDER.indexOf(b.state));
-    const shownDevices = open.devices ? byNeed : byNeed.slice(0, DEVICES_SHOWN);
+    // 鍵盤焦點在裝置清單裡時凍結順序：別台的狀態變了也不重排，焦點所在的那台不會被移走或擠進「+N」而失去焦點；
+    // 焦點離開清單後才照新狀態排。
+    // While keyboard focus is inside the device list its order is frozen: another device's state change neither moves
+    // the focused device nor pushes it behind "+N" (which lost focus); the list re-sorts once focus leaves it.
+    const [held, setHeld] = useState<number[] | null>(null);
+    const ordered = heldOrder(byNeed, (r) => r.device.tunnel_id, held);
+    const deviceList = useRef<HTMLUListElement>(null);
+    const orderKey = ordered.map((r) => r.device.tunnel_id).join(",");
+    // 凍結期間新出現的裝置併進凍結的順序（之後它們之間也不會互換）。/ Devices that appear while frozen join the held order
+    // (so they don't swap among themselves later either).
+    // 一台都不剩時整個清單會被拿掉（下面的觀察看不到），直接解除。/ With no device left the whole list is removed (the
+    // observer below can't see that): lift the freeze here.
+    if (held !== null && held.join(",") !== orderKey) setHeld(total === 0 ? null : ordered.map((r) => r.device.tunnel_id));
+    // 有焦點的那顆按鈕被拿掉時瀏覽器不會送 blur：看著清單的子節點，焦點已經不在裡面就解除凍結。
+    // Removing the focused button fires no blur: watch the list's children and lift the freeze once focus is no
+    // longer inside it.
+    const frozen = held !== null;
+    useEffect(() => {
+        const list = deviceList.current;
+        if (!frozen || !list) return;
+        const watch = new MutationObserver(() => {
+            if (!list.contains(document.activeElement)) setHeld(null);
+        });
+        watch.observe(list, { childList: true, subtree: true });
+        return () => watch.disconnect();
+    }, [frozen]);
+    const shownDevices = open.devices ? ordered : ordered.slice(0, DEVICES_SHOWN);
 
     return (
         <li id={id} aria-labelledby={`${id}-title`} className="scroll-mt-20 overflow-hidden rounded-xl border border-border bg-card shadow-card">
@@ -297,12 +324,23 @@ export function KeyGroupCard({
                                 </p>
                                 </>
                                 )}
-                                <ul className="flex flex-wrap gap-x-1 gap-y-1">
+                                <ul
+                                    ref={deviceList}
+                                    className="flex flex-wrap gap-x-1 gap-y-1"
+                                    onFocus={() => setHeld((h) => h ?? ordered.map((r) => r.device.tunnel_id))}
+                                    onBlur={(e) => {
+                                        if (!e.currentTarget.contains(e.relatedTarget)) setHeld(null);
+                                    }}
+                                >
                                     {shownDevices.map(({ device: d, state }) => (
                                         <li key={d.tunnel_id} className="min-w-0">
                                             <button
                                                 type="button"
                                                 onClick={() => onDevice(d.tunnel_id)}
+                                                // 開了那台的視窗後它可能被排到「+N」裡：關掉視窗時焦點回到同一台，不在了就回「+N」。
+                                                // Its dialog open, the device may sort behind "+N": closing returns focus to it, or to "+N" when it is folded.
+                                                data-focus-id={`${id}-device-${d.tunnel_id}`}
+                                                data-focus-home={`${id}-devices-fold`}
                                                 title={members.length > 0 ? stateLabel(t, state, 1) : undefined}
                                                 className="inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-sm text-foreground/85 ring-1 ring-inset ring-border hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                                             >
@@ -313,7 +351,7 @@ export function KeyGroupCard({
                                     ))}
                                     {(open.devices || total > shownDevices.length) && (
                                         <li className="flex items-center">
-                                            <Fold hidden={total - shownDevices.length} open={open.devices} onToggle={() => flip("devices")} label={t("groups.list.reaches")} />
+                                            <Fold hidden={total - shownDevices.length} open={open.devices} onToggle={() => flip("devices")} label={t("groups.list.reaches")} focusId={`${id}-devices-fold`} />
                                         </li>
                                     )}
                                 </ul>

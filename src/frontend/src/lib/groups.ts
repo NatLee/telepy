@@ -262,3 +262,21 @@ export function reachSummary<D extends { tunnel_id: number; online: boolean; acc
     }
     return { rows, counts };
 }
+
+/**
+ * 照 `held`（之前記下的 id 順序）排：還在的維持那個順序，新出現的接在後面（照 `items` 的順序）；`held` 是 null 就是
+ * `items` 原樣。鍵盤焦點在清單裡時用它凍結順序，狀態變了也不重排，焦點所在的那列才不會被移走。
+ * Order by `held` (an id order remembered earlier): what is still there keeps that order, new items follow in `items`
+ * order; null = `items` as is. Used to freeze a list while keyboard focus is inside it, so a state change never moves
+ * the focused row away.
+ */
+export function heldOrder<T>(items: T[], idOf: (item: T) => number, held: readonly number[] | null): T[] {
+    if (!held) return items;
+    const byId = new Map(items.map((it) => [idOf(it), it]));
+    const kept = held.flatMap((id) => {
+        const it = byId.get(id);
+        return it ? [it] : [];
+    });
+    const seen = new Set(held);
+    return [...kept, ...items.filter((it) => !seen.has(idOf(it)))];
+}
