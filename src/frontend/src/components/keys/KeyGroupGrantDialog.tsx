@@ -1,33 +1,30 @@
 /**
- * 「把金鑰群組授予給…」：一次勾好幾個通道群組和裝置（兩個分頁，標籤帶已勾數量），右邊是已選的籤、帳號選擇（一個選擇
- * 套用到全部）與「會發生什麼」（新授予幾個、哪些已授予的帳號會改、碰到幾台裝置——去重），下面是即時預覽
- * （`KeyGroupFlow`，還沒存的標成主色）。規則在 `lib/grantPlan.ts`：對象有單數（一台裝置）也有複數（通道群組），
- * 已被通道群組帶到的裝置標「經由 X」；已授予過的對象再勾 = 改帳號，帳號一樣的不送。
- * "Give a key group to…": tick several tunnel groups and devices at once (two tabs whose labels count the ticks); on
- * the right the picked chips, one account choice for all of them and "what happens" (how many are new, which given
- * ones change their accounts, how many devices — deduplicated); below, the live preview (`KeyGroupFlow`, unsaved
- * grants in the primary colour). Rules in `lib/grantPlan.ts`: targets are singular (a device) or plural (a tunnel
- * group), a device a tunnel group already reaches says "via X"; a given target ticked again changes its accounts, and
- * one whose accounts would not change is not sent.
+ * 「把金鑰群組授予給…」：一棵樹、一次勾好幾個。我的通道群組是資料夾（底下是它裡面我能用的裝置），不在任何群組的裝置放最後
+ * 一段——一條通道最多只在我的一個群組裡，所以每台只出現一次。勾資料夾 = 整個通道群組（之後加進去的也會拿到），底下的裝置
+ * 變成「已包含」；勾裝置 = 只有那一台。右邊是已選的籤、帳號選擇（一個選擇套用到全部）與「會發生什麼」（一條直線：幾個地方
+ * → 幾台裝置 → 哪些帳號，下面是新授予 / 改帳號 / 不變），下面是即時預覽。規則在 `lib/grantPlan.ts`。
+ * "Give a key group to…": one tree, many ticks. My tunnel groups are folders (holding the devices I can use in them),
+ * devices in no group come last — a tunnel is in at most one of my groups, so each device shows once. Ticking a folder
+ * gives the whole tunnel group (later members too) and its devices turn "included"; ticking a device gives just that
+ * one. On the right: picked chips, one account choice for all, and "what happens" (one straight line: places →
+ * devices → accounts, then new / changed / unchanged); below, the live preview. Rules in `lib/grantPlan.ts`.
  */
 import React, { useState } from "react";
-import Link from "next/link";
-import { ArrowRight, CheckSquare, FolderTree, HardDrive, Loader2, Send, Square, X } from "lucide-react";
+import { ArrowRight, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, FolderTree, HardDrive, Loader2, Search, Send, UserRound, X } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/button";
-import { Callout } from "@/components/ui/callout";
-import { Segmented } from "@/components/ui/segmented";
+import { Input } from "@/components/ui/input";
+import { Pagination } from "@/components/ui/pagination";
 import { Chip, SectionHeading } from "@/components/ui/section";
 import { StatusDot } from "@/components/tunnels/TunnelStatus";
 import { GrantAccounts, KeyGroupFlow } from "@/components/keys/KeyGroupFlow";
-import { DeviceFilterBar, DeviceFilterFooter, useDeviceFilter } from "@/components/keys/DeviceFilter";
+import { NoMatch } from "@/components/ui/tapi-note";
 import { PageHold } from "@/components/ui/page-hold";
-import { GroupSearchBox, GroupSearchFooter, GroupSearchRows, useGroupSearch } from "@/components/groups/GroupSearch";
+import { usePagination } from "@/hooks/usePagination";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
-import { accountChoices, groupMatches } from "@/lib/groups";
-import { pickerTerms } from "@/lib/memberPicker";
-import { coveringGroups, existingGrant, grantPlan, previewGrants, togglePick, togglePicks, type TargetKind, type TargetRef } from "@/lib/grantPlan";
+import { accountChoices } from "@/lib/groups";
+import { existingGrant, grantPlan, grantTree, pickFolder, previewGrants, togglePick, togglePicks, treePage, type TargetRef } from "@/lib/grantPlan";
 import type { GrantTarget } from "@/hooks/useKeyGroups";
 import type { KeyGroup, TunnelGroup } from "@/types/groups";
 import type { KeyDevice, UserKey } from "@/types/keys";
@@ -36,16 +33,21 @@ import type { KeyDevice, UserKey } from "@/types/keys";
 const CHIPS = 12;
 
 const row = "flex min-w-0 cursor-pointer items-center gap-2.5 px-2.5 py-2 transition-colors hover:bg-muted/40 has-[:checked]:bg-primary/6";
+/** 裝置不多時資料夾一開始就打開。/ Folders start open while there are this few devices. */
+const OPEN_UP_TO = 30;
 
 export function KeyGroupGrantDialog({
     group,
     keys,
     tunnelGroups,
     devices,
+    initial = [],
     onClose,
     onSubmit,
 }: {
     group: KeyGroup;
+    /** 打開時先勾好的（從某筆授予的「改帳號…」來）。/ Ticked on open (from a grant's "Change accounts…"). */
+    initial?: TargetRef[];
     keys: UserKey[];
     tunnelGroups: TunnelGroup[];
     devices: KeyDevice[];
@@ -56,16 +58,38 @@ export function KeyGroupGrantDialog({
 }) {
     const { t } = useI18n();
     const ordered = [...tunnelGroups].sort((a, b) => a.position - b.position || a.id - b.id);
-    const [tab, setTab] = useState<TargetKind>(ordered.length ? "group" : "device");
-    const [pickedRaw, setPicked] = useState<TargetRef[]>([]);
+    const [pickedRaw, setPicked] = useState<TargetRef[]>(initial);
     // 人自己選過的帳號（null = 還沒動過）。/ The accounts the person chose (null = not touched yet).
-    const [chosen, setChosen] = useState<{ accounts: string[] | null } | null>(null);
+    // 從「改帳號…」來的那一筆：一開始就把它的帳號當成人選的，之後多勾別的地方也不會悄悄放寬它。
+    // From "Change accounts…": its accounts start as the chosen ones, so ticking more places never quietly widens it.
+    const [chosen, setChosen] = useState<{ accounts: string[] | null } | null>(() => {
+        const [only] = initial;
+        const given = initial.length === 1 && only ? existingGrant(group, only) : undefined;
+        return given ? { accounts: given.accounts } : null;
+    });
     const [showAll, setShowAll] = useState(false);
     const [saving, setSaving] = useState(false);
-    const filter = useDeviceFilter(devices, { device: (d) => d });
-    const groupSearch = useGroupSearch(ordered, null);
-    const groupTerms = pickerTerms(groupSearch.query);
-    const matchingGroups = groupTerms.length ? ordered.filter((g) => groupMatches(g, groupTerms)) : ordered;
+    const [query, setQuery] = useState("");
+    // 裝置少時全部打開；多時只打開帶進來的對象（群組本身，或裝置所在的群組）。/ Few devices: all open; many: only what was
+    // brought in (the group itself, or the group holding the device).
+    const [open, setOpen] = useState<Set<number>>(() =>
+        new Set(
+            devices.length <= OPEN_UP_TO
+                ? ordered.map((g) => g.id)
+                : initial.flatMap((r) => (r.kind === "group" ? [r.id] : ordered.filter((g) => g.tunnel_ids.includes(r.id)).map((g) => g.id)))
+        )
+    );
+    const rows = grantTree(ordered, devices, query, open);
+    const pager = usePagination(rows.length, { storageKey: "telepy.deviceListPageSize", resetKey: query });
+    const pageRows = treePage(rows, pager.page, pager.size);
+    const loose = rows.flatMap((r) => (r.kind === "device" && r.parent === null ? [r.id] : []));
+    const toggleOpen = (id: number) => setOpen((o) => {
+        const n = new Set(o);
+        if (n.has(id)) n.delete(id);
+        else n.add(id);
+        return n;
+    });
+    const allOpen = ordered.length > 0 && ordered.every((g) => open.has(g.id));
 
     const groupName = (id: number) => ordered.find((g) => g.id === id)?.name ?? "?";
     const deviceName = (id: number) => devices.find((d) => d.tunnel_id === id)?.host_friendly_name ?? "?";
@@ -73,8 +97,7 @@ export function KeyGroupGrantDialog({
     // 視窗開著時被刪掉的通道群組 / 不見的裝置不算（不然整批送出會被拒）。
     // A tunnel group deleted or a device gone while the dialog is open no longer counts (else the whole batch is refused).
     const picked = pickedRaw.filter((p) => (p.kind === "group" ? ordered.some((g) => g.id === p.id) : devices.some((d) => d.tunnel_id === p.id)));
-    const isPicked = (kind: TargetKind, id: number) => picked.some((p) => p.kind === kind && p.id === id);
-    const count = (kind: TargetKind) => picked.filter((p) => p.kind === kind).length;
+    const isPicked = (kind: TargetRef["kind"], id: number) => picked.some((p) => p.kind === kind && p.id === id);
 
     // 帳號：人沒動過時是「每個帳號」——只勾了一個、而且已經授予過的對象時帶入它的帳號（和以前一次只能選一個時一樣，
     // 按「更新」不會悄悄變成每個帳號）；人選過就照人選的。勾選清空就重來。
@@ -117,20 +140,6 @@ export function KeyGroupGrantDialog({
         if (ok) onClose();
     };
 
-    /** 「全選這 N 個」：作用在符合搜尋的全部，不只這一頁。/ "Select all N": every match, not only this page. */
-    const selectAll = (kind: TargetKind, ids: number[]) => {
-        if (ids.length < 2) return null;
-        const allOn = ids.every((id) => isPicked(kind, id));
-        return (
-            <div className="flex items-center justify-between gap-2 border-b border-border bg-surface px-2.5 py-1.5">
-                <Button type="button" variant="ghost" size="xs" className="text-primary hover:text-primary" onClick={() => pick(togglePicks(picked, kind, ids, !allOn))}>
-                    {allOn ? <Square /> : <CheckSquare />}
-                    {allOn ? t("groups.picker.deselectShown", { count: ids.length }) : t("groups.picker.selectShown", { count: ids.length })}
-                </Button>
-            </div>
-        );
-    };
-
     /** 已授予的籤（列上用）。/ The "given" chip on a row. */
     const givenChip = (ref: TargetRef) => {
         const g = existingGrant(group, ref);
@@ -145,84 +154,117 @@ export function KeyGroupGrantDialog({
 
     const devicesLabel = (n: number) => (n === 1 ? t("groups.grant.devices.one") : t("groups.grant.devices.other", { count: n }));
     const placesLabel = (n: number) => (n === 1 ? t("groups.grant.plan.places.one") : t("groups.grant.plan.places.other", { count: n }));
+    const looseAllOn = loose.length > 0 && loose.every((id) => isPicked("device", id));
 
-    const groupList =
-        ordered.length === 0 ? (
-            <Callout tone="info">
-                {t("groups.grant.noTunnelGroups")}{" "}
-                <Link href="/tunnels" className="text-primary hover:underline">{t("tunnels.title")}</Link>
-            </Callout>
-        ) : (
-            <fieldset className="min-w-0 space-y-2">
-                <legend className="sr-only">{t("groups.grant.toGroup")}</legend>
-                <GroupSearchBox s={groupSearch} />
-                {matchingGroups.length > 0 && (
-                    <div className="overflow-hidden rounded-lg ring-1 ring-border">
-                        {selectAll("group", matchingGroups.map((g) => g.id))}
-                        <GroupSearchRows
-                            s={groupSearch}
-                            className="divide-y divide-border/70"
-                            item={(g) => (
-                                <label key={g.id} className={row}>
-                                    <input type="checkbox" checked={isPicked("group", g.id)} onChange={(e) => pick(togglePick(picked, { kind: "group", id: g.id }, e.target.checked))} className="size-4 shrink-0 accent-primary" />
-                                    <FolderTree size={14} className="shrink-0 text-muted-foreground" aria-hidden />
-                                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                                        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-                                            <span className="min-w-0 max-w-full truncate text-sm text-foreground" title={g.name}>{g.name}</span>
-                                            {givenChip({ kind: "group", id: g.id })}
-                                        </span>
-                                        {g.description && <span className="block truncate text-xs text-muted-foreground" title={g.description}>{g.description.replace(/\s+/g, " ")}</span>}
-                                    </span>
-                                    <span className="shrink-0 text-xs text-muted-foreground">{devicesLabel(g.tunnel_ids.length)}</span>
-                                </label>
-                            )}
-                        />
-                    </div>
-                )}
-                <GroupSearchFooter s={groupSearch} />
-                <p className="text-xs text-muted-foreground">{t("groups.grant.groupLater")}</p>
-            </fieldset>
-        );
-
-    const deviceList =
-        devices.length === 0 ? (
+    const tree =
+        devices.length === 0 && ordered.length === 0 ? (
             <p className="text-sm text-muted-foreground">{t("groups.grant.noDevices")}</p>
         ) : (
             <fieldset className="min-w-0 space-y-2">
-                <legend className="sr-only">{t("groups.grant.toDevice")}</legend>
-                <DeviceFilterBar filter={filter} modes={["all"]} />
-                {filter.filtered.length > 0 && (
-                    <div className="overflow-hidden rounded-lg ring-1 ring-border">
-                        {selectAll("device", filter.filtered.map((d) => d.tunnel_id))}
-                        {/* 翻頁時保留整頁高度，視窗不會在最後一頁縮小。/ Keeps a whole page's height while paging. */}
-                        <PageHold pager={filter.pager} resetKey={filter.query}>
-                            <div className="divide-y divide-border/70">
-                                {filter.visible.map((d) => {
-                                    const via = coveringGroups(d.tunnel_id, group, picked, ordered);
+                <legend className="sr-only">{t("groups.grant.tree.legend")}</legend>
+                <div className="flex items-center gap-2">
+                    <div className="relative min-w-0 flex-1">
+                        <Search size={15} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden />
+                        <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("groups.grant.tree.search")} aria-label={t("groups.grant.tree.search")} className="h-8 pl-8" />
+                    </div>
+                    {ordered.length > 0 && (
+                        <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(allOpen ? new Set() : new Set(ordered.map((g) => g.id)))}>
+                            {allOpen ? <ChevronsDownUp /> : <ChevronsUpDown />}
+                            <span className="max-sm:sr-only">{allOpen ? t("groups.grant.tree.collapseAll") : t("groups.grant.tree.expandAll")}</span>
+                        </Button>
+                    )}
+                </div>
+                {rows.length === 0 ? (
+                    <NoMatch className="rounded-lg border border-dashed border-border py-4 text-center">{t("groups.noMatch")}</NoMatch>
+                ) : (
+                    <PageHold pager={pager} resetKey={query}>
+                        <ul className="overflow-hidden rounded-lg ring-1 ring-border">
+                            {pageRows.map((r, i) => {
+                                const top = i > 0 ? "border-t border-border/70" : "";
+                                if (r.kind === "folder") {
+                                    const g = r.group;
+                                    const on = isPicked("group", g.id);
+                                    const name = g.name;
                                     return (
-                                        <label key={d.tunnel_id} className={row}>
-                                            <input type="checkbox" checked={isPicked("device", d.tunnel_id)} onChange={(e) => pick(togglePick(picked, { kind: "device", id: d.tunnel_id }, e.target.checked))} className="size-4 shrink-0 accent-primary" />
+                                        <li key={`f${g.id}`} className={cn("flex min-w-0 items-center bg-surface", top)}>
+                                            <button
+                                                type="button"
+                                                onClick={() => toggleOpen(g.id)}
+                                                // 只因裝置符合而被搜尋打開時不能收；資料夾本身也符合時，切換只列符合的 / 整組。
+                                                // Opened by the search only for its devices: it can't close; when the folder matches too, it switches between the matches and all of it.
+                                                disabled={r.forced && !r.matched}
+                                                aria-expanded={r.forced && r.matched ? r.full : r.open}
+                                                aria-label={t("groups.grant.tree.toggle", { name })}
+                                                className="grid size-9 shrink-0 place-items-center text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60 disabled:opacity-40"
+                                            >
+                                                {(r.forced && r.matched ? r.full : r.open) ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                                            </button>
+                                            <label className={cn(row, "flex-1 pl-0")}>
+                                                <input type="checkbox" checked={on} onChange={(e) => pick(pickFolder(picked, g, e.target.checked))} className="size-4 shrink-0 accent-primary" />
+                                                <FolderTree size={14} className="shrink-0 text-muted-foreground" aria-hidden />
+                                                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                                    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                                                        <span className="min-w-0 text-sm text-foreground [overflow-wrap:anywhere]">{name}</span>
+                                                        {givenChip({ kind: "group", id: g.id })}
+                                                    </span>
+                                                    {g.description && <span className="line-clamp-1 text-xs text-muted-foreground" title={g.description}>{g.description.replace(/\s+/g, " ")}</span>}
+                                                </span>
+                                                <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{devicesLabel(g.tunnel_ids.length)}</span>
+                                            </label>
+                                        </li>
+                                    );
+                                }
+                                if (r.kind === "loose") {
+                                    return (
+                                        <li key="loose" className={cn("flex min-w-0 flex-wrap items-center justify-between gap-2 bg-surface px-3 py-1.5", top)}>
+                                            <span className="text-xs text-muted-foreground">{t("groups.grant.tree.loose", { count: r.total })}</span>
+                                            {loose.length > 1 && (
+                                                <Button type="button" variant="ghost" size="xs" className="text-primary hover:text-primary" onClick={() => pick(togglePicks(picked, "device", loose, !looseAllOn))}>
+                                                    {looseAllOn ? t("groups.picker.deselectShown", { count: loose.length }) : t("groups.picker.selectShown", { count: loose.length })}
+                                                </Button>
+                                            )}
+                                        </li>
+                                    );
+                                }
+                                const d = devices.find((x) => x.tunnel_id === r.id);
+                                if (!d) return null;
+                                const parent = r.parent !== null ? ordered.find((g) => g.id === r.parent) : undefined;
+                                const included = !!parent && isPicked("group", parent.id);
+                                const viaGiven = !!parent && !included && !!existingGrant(group, { kind: "group", id: parent.id });
+                                return (
+                                    <li key={`d${d.tunnel_id}`} className={top}>
+                                        <label className={cn(row, parent && "pl-11", included && "cursor-default")}>
+                                            <input
+                                                type="checkbox"
+                                                checked={included || isPicked("device", d.tunnel_id)}
+                                                disabled={included}
+                                                onChange={(e) => pick(togglePick(picked, { kind: "device", id: d.tunnel_id }, e.target.checked))}
+                                                className="size-4 shrink-0 accent-primary disabled:opacity-50"
+                                            />
                                             <HardDrive size={14} className="shrink-0 text-muted-foreground" aria-hidden />
                                             <StatusDot health={d.online ? "online" : "offline"} />
                                             <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                                                <span className="min-w-0 max-w-full truncate text-sm text-foreground" title={d.host_friendly_name}>{d.host_friendly_name}</span>
+                                                <span className={cn("min-w-0 text-sm [overflow-wrap:anywhere]", included ? "text-muted-foreground" : "text-foreground")}>{d.host_friendly_name}</span>
                                                 {givenChip({ kind: "device", id: d.tunnel_id })}
-                                                {via.length > 0 && (
-                                                    <Chip tone="success" className="max-w-full truncate" title={t("groups.grant.viaTip", { name: via.join(", ") })}>
-                                                        {t("groups.flow.via", { name: via.join(", ") })}
-                                                    </Chip>
+                                                {included && <span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{t("groups.grant.tree.included", { name: parent.name })}</span>}
+                                                {/* 資料夾那列已經有「已授予」，這裡只用小字，不再每台一個籤。/ The folder row already says "given": quiet text here, not a chip per device. */}
+                                                {viaGiven && (
+                                                    <span className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]" title={t("groups.grant.viaTip", { name: parent.name })}>
+                                                        {t("groups.flow.via", { name: parent.name })}
+                                                    </span>
                                                 )}
-                                                {/* 帳號靠右；放不下就換到下一行，不截成「…」。/ Accounts on the right; they wrap to a line of their own rather than being cut. */}
+                                                {/* 帳號靠右；放不下就換行，不截成「…」。/ Accounts on the right; they wrap rather than being cut. */}
                                                 <span className="ml-auto font-mono text-xs text-muted-foreground [overflow-wrap:anywhere]">{d.accounts.join(", ") || t("keys.status.noAccounts")}</span>
                                             </span>
                                         </label>
-                                    );
-                                })}
-                            </div>
-                        </PageHold>
-                    </div>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+                    </PageHold>
                 )}
-                <DeviceFilterFooter filter={filter} />
+                <Pagination pager={pager} />
+                <p className="text-xs text-muted-foreground">{t("groups.grant.tree.hint")}</p>
             </fieldset>
         );
 
@@ -237,20 +279,8 @@ export function KeyGroupGrantDialog({
             description={t("groups.grant.description")}
             icon={<Send />}
             size="5xl"
-            // 兩個分頁的內容高度不同：固定視窗大小，切換時才不會跳來跳去。/ The two tabs differ in height: a fixed size keeps the dialog still.
+            // 固定視窗大小：展開 / 收合、翻頁時視窗不會跳。/ A fixed size: opening folders or paging never resizes the dialog.
             fixedHeight
-            toolbar={
-                <Segmented
-                    size="sm"
-                    value={tab}
-                    onChange={setTab}
-                    aria-label={t("groups.grant.title", { name: group.name })}
-                    options={[
-                        { value: "group", label: `${t("groups.grant.toGroup")} (${count("group")})` },
-                        { value: "device", label: `${t("groups.grant.toDevice")} (${count("device")})` },
-                    ]}
-                />
-            }
             footer={
                 <>
                     <Button variant="outline" onClick={onClose} disabled={saving}>{t("common.cancel")}</Button>
@@ -262,7 +292,7 @@ export function KeyGroupGrantDialog({
         >
             <div className="space-y-6">
                 <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,21rem)]">
-                    <div className="min-w-0">{tab === "group" ? groupList : deviceList}</div>
+                    <div className="min-w-0">{tree}</div>
 
                     <aside className="min-w-0 space-y-4">
                         {/* 已選：兩種混在一起，一眼看到要給哪些地方，也能直接拿掉。/ Picked, both kinds together; removable in place. */}
@@ -345,11 +375,28 @@ export function KeyGroupGrantDialog({
                         {picked.length > 0 && (
                             <section className="space-y-2 rounded-lg bg-surface p-3 ring-1 ring-inset ring-border" aria-live="polite">
                                 <h3 className="text-sm text-foreground">{t("groups.grant.plan.title")}</h3>
-                                <p className="flex flex-wrap items-center gap-1.5 text-sm text-foreground">
-                                    {placesLabel(picked.length)}
-                                    <ArrowRight size={14} className="text-muted-foreground" aria-hidden />
-                                    {devicesLabel(plan.devices.length)}
-                                </p>
+                                {/* 一條直線：幾個地方 → 幾台裝置 → 哪些帳號。/ One straight line: places → devices → accounts. */}
+                                <div className="flex items-start" role="img" aria-label={`${placesLabel(picked.length)} → ${devicesLabel(plan.devices.length)} → ${some === null ? t("groups.grant.allAccounts") : some.join(", ")}`}>
+                                    {[
+                                        { icon: FolderTree, big: String(picked.length), small: picked.length === 1 ? t("groups.grant.plan.placeWord.one") : t("groups.grant.plan.placeWord.other") },
+                                        { icon: HardDrive, big: String(plan.devices.length), small: plan.devices.length === 1 ? t("groups.grant.plan.deviceWord.one") : t("groups.grant.plan.deviceWord.other") },
+                                        { icon: UserRound, big: some === null ? t("groups.grant.plan.all") : some.length ? some.join(", ") : "—", small: t("groups.grant.accounts") },
+                                    ].map((stop, i) => (
+                                        <React.Fragment key={i}>
+                                            {/* 一律橫向的直線箭頭（這一欄窄，FlowLink 會變成往下）。/ Always a rightward straight arrow (this column is narrow; FlowLink would turn downward). */}
+                                            {i > 0 && (
+                                                <svg className="mt-[0.3rem] h-2 w-6 shrink-0 text-success" viewBox="0 0 24 8" fill="none" stroke="currentColor" strokeWidth={1.25} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+                                                    <path d="M1 4h21M19.5 1.5 22 4l-2.5 2.5" vectorEffect="non-scaling-stroke" />
+                                                </svg>
+                                            )}
+                                            <span className="flex min-w-0 flex-1 flex-col items-center gap-0.5 text-center">
+                                                <stop.icon size={14} className="text-primary" aria-hidden />
+                                                <span className={cn("max-w-full text-sm tabular-nums text-foreground [overflow-wrap:anywhere]", i === 2 && some !== null && "font-mono text-xs")}>{stop.big}</span>
+                                                <span className="text-[0.6875rem] leading-tight text-muted-foreground">{stop.small}</span>
+                                            </span>
+                                        </React.Fragment>
+                                    ))}
+                                </div>
                                 <ul className="space-y-1.5 text-xs text-muted-foreground">
                                     {plan.fresh.length > 0 && <li>{t("groups.grant.plan.new", { count: plan.fresh.length })}</li>}
                                     {plan.changed.length > 0 && (

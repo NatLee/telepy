@@ -74,3 +74,42 @@ test("the preview replaces a re-given target instead of listing it twice", () =>
     assert.deepEqual(all.map((x) => x.id), [6, -1, -2]);
     assert.equal(all.find((x) => x.id === -1)?.accounts, null);
 });
+
+import { grantTree, pickFolder, treePage, type TreeRow } from "./grantPlan.ts";
+
+const dev = (id: number, name: string, accounts = ["root"]) => ({ tunnel_id: id, host_friendly_name: name, accounts });
+const devs = [dev(10, "db-01"), dev(11, "web-01", ["deploy"]), dev(12, "edge"), dev(13, "nas"), dev(14, "pi")];
+const brief = (rows: TreeRow[]) => rows.map((r) => (r.kind === "folder" ? `F${r.group.id}${r.open ? "+" : ""}` : r.kind === "loose" ? `L${r.total}` : `d${r.id}`));
+
+test("the tree puts each device under its one tunnel group, the rest last", () => {
+    assert.deepEqual(brief(grantTree(groups, devs, "", new Set([1]))), ["F1+", "d10", "d11", "F2", "L2", "d13", "d14"]);
+    assert.deepEqual(brief(grantTree([], devs, "", new Set())), ["L5", "d10", "d11", "d12", "d13", "d14"]);
+});
+
+test("search opens the folders of matching devices and shows a matching folder whole", () => {
+    assert.deepEqual(brief(grantTree(groups, devs, "deploy", new Set())), ["F1+", "d11", "F2+", "d11"]);
+    assert.deepEqual(brief(grantTree(groups, devs, "prod", new Set())), ["F1"]);
+    // 資料夾與裡面的裝置都符合：裝置不會被收起來的資料夾藏住。/ Folder and device both match: a closed folder doesn't hide the device.
+    const web = [{ ...prod, name: "web" }];
+    assert.deepEqual(brief(grantTree(web, devs, "web", new Set())), ["F1+", "d11"]);
+    assert.deepEqual(brief(grantTree(web, devs, "web", new Set([1]))), ["F1+", "d10", "d11"]);
+    const f = grantTree(groups, devs, "deploy", new Set())[0];
+    assert.ok(f?.kind === "folder" && f.forced && !f.matched && !f.full);
+    const w = grantTree(web, devs, "web", new Set())[0];
+    // 名稱符合的資料夾：開關仍可切到整組。/ A folder matching by name: its toggle still switches to all of it.
+    assert.ok(w?.kind === "folder" && w.forced && w.matched && !w.full);
+    assert.deepEqual(brief(grantTree(groups, devs, "nas", new Set())), ["L1", "d13"]);
+});
+
+test("a page that starts inside a folder repeats the folder on top", () => {
+    const rows = grantTree(groups, devs, "", new Set([1, 2]));
+    assert.deepEqual(brief(rows), ["F1+", "d10", "d11", "F2+", "d11", "d12", "L2", "d13", "d14"]);
+    assert.deepEqual(brief(treePage(rows, 2, 4)), ["F2+", "d11", "d12", "L2", "d13"]);
+    assert.deepEqual(brief(treePage(rows, 3, 4)), ["L2", "d14"]);
+    assert.deepEqual(brief(treePage(rows, 9, 4)), ["L2", "d14"]);
+});
+
+test("ticking a tunnel group drops the devices inside it that were ticked one by one", () => {
+    assert.deepEqual(pickFolder([D(10), D(13), G(2)], prod, true), [D(13), G(2), G(1)]);
+    assert.deepEqual(pickFolder([D(13), G(1)], prod, false), [D(13)]);
+});
