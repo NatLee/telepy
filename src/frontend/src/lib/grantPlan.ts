@@ -13,6 +13,9 @@
  * already given changes its accounts, and one whose accounts would not change is not sent.
  */
 import type { KeyGroup, KeyGroupGrant, TunnelGroup } from "../types/groups";
+import { groupMatches } from "./groups.ts";
+import { pickerTerms } from "./memberPicker.ts";
+import { clampPage, pageCount } from "./pagination.ts";
 
 export type TargetKind = "group" | "device";
 
@@ -141,4 +144,85 @@ export function withPreview(grants: KeyGroupGrant[], extras: KeyGroupGrant[]): K
         return r === null || !refs.some((x) => sameRef(x, r));
     });
     return [...kept, ...extras];
+}
+
+/**
+ * 勾一個通道群組（整組，之後加進去的也算）：裡面個別勾的裝置拿掉——群組已經包含它們。
+ * Tick a tunnel group (the whole group, later members too): its individually ticked devices are dropped, since the
+ * group already includes them.
+ */
+export function pickFolder(picked: TargetRef[], group: TunnelGroup, on: boolean): TargetRef[] {
+    const inside = new Set(group.tunnel_ids);
+    const rest = picked.filter((p) => !(p.kind === "device" && inside.has(p.id)));
+    return togglePick(on ? rest : picked, { kind: "group", id: group.id }, on);
+}
+
+/** 樹的一列：通道群組（資料夾）、它底下的一台裝置、「沒有分組」的標題。/ One row of the tree. */
+export type TreeRow =
+    | { kind: "folder"; group: TunnelGroup; open: boolean; forced: boolean; matched: boolean; full: boolean }
+    | { kind: "device"; id: number; parent: number | null }
+    | { kind: "loose"; total: number };
+
+/**
+ * 授予視窗的樹：我的通道群組（照我排的順序）是資料夾，底下是它裡面我能用的裝置；不在任何群組的裝置放最後一段。
+ * 一條通道最多只在我的一個群組裡，所以每台裝置只出現一次。搜尋：資料夾名稱 / 說明 / 標籤符合 → 整個資料夾（打開時
+ * 列出全部裝置）；裝置名稱或帳號符合 → 那台，它的資料夾跟著出現並打開。
+ * The grant dialog's tree: my tunnel groups (in my order) are folders holding the devices I can use in them; devices
+ * in no group come last. A tunnel is in at most one of my groups, so each device shows once. Search: a folder whose
+ * name / description / labels match shows whole (all its devices when open); a device whose name or accounts match
+ * shows, with its folder shown and opened.
+ */
+export function grantTree(
+    groups: TunnelGroup[],
+    devices: { tunnel_id: number; host_friendly_name: string; accounts: string[] }[],
+    query: string,
+    open: ReadonlySet<number>
+): TreeRow[] {
+    const terms = pickerTerms(query);
+    const deviceHit = (d: { host_friendly_name: string; accounts: string[] }) =>
+        terms.every((t) => d.host_friendly_name.toLowerCase().includes(t) || d.accounts.some((a) => a.toLowerCase().includes(t)));
+    const ordered = [...groups].sort((a, b) => a.position - b.position || a.id - b.id);
+    const rows: TreeRow[] = [];
+    const grouped = new Set<number>();
+    for (const g of ordered) {
+        const members = devices.filter((d) => g.tunnel_ids.includes(d.tunnel_id));
+        for (const d of members) grouped.add(d.tunnel_id);
+        const folderHit = terms.length === 0 || groupMatches(g, terms);
+        const hits = terms.length === 0 ? [] : members.filter(deviceHit);
+        if (!folderHit && hits.length === 0) continue;
+        // 搜尋中有裝置符合 → 一定打開，至少列出符合的。資料夾本身也符合時，開關切換「只列符合的」與「整組」；
+        // 只因裝置符合而打開的，開關這時不能用。
+        // While searching, matching devices force the folder open with at least those devices listed. When the folder
+        // matches too, its toggle switches between "only the matches" and "all of it"; opened only by its devices, the
+        // toggle is off then.
+        const forced = terms.length > 0 && hits.length > 0;
+        const matched = terms.length > 0 && folderHit;
+        const full = open.has(g.id) && (folderHit || !forced);
+        const isOpen = forced || open.has(g.id);
+        rows.push({ kind: "folder", group: g, open: isOpen, forced, matched, full });
+        if (isOpen) for (const d of full ? members : hits) rows.push({ kind: "device", id: d.tunnel_id, parent: g.id });
+    }
+    const loose = devices.filter((d) => !grouped.has(d.tunnel_id) && (terms.length === 0 || deviceHit(d)));
+    if (loose.length > 0) {
+        rows.push({ kind: "loose", total: loose.length });
+        for (const d of loose) rows.push({ kind: "device", id: d.tunnel_id, parent: null });
+    }
+    return rows;
+}
+
+/**
+ * 樹的一頁：一頁從某個資料夾中間開始時，把那個資料夾（或「沒有分組」標題）放回最上面，才看得出這些裝置屬於誰。
+ * One page of the tree: a page that starts inside a folder gets that folder (or the "no group" heading) back on top,
+ * so the devices still show whose they are.
+ */
+export function treePage(rows: TreeRow[], page: number, size: number): TreeRow[] {
+    const start = (clampPage(page, pageCount(rows.length, size)) - 1) * size;
+    const slice = rows.slice(start, start + size);
+    const first = slice[0];
+    if (!first || first.kind !== "device") return slice;
+    for (let i = start - 1; i >= 0; i--) {
+        const r = rows[i];
+        if (r && r.kind !== "device") return [r, ...slice];
+    }
+    return slice;
 }

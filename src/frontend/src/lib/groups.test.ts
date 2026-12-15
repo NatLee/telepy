@@ -163,3 +163,31 @@ test("a key in several groups: its text includes every group's", () => {
     assert.equal(sameIds([1, 2], [2, 1]), true);
     assert.equal(sameIds([1, 2], [1]), false);
 });
+
+import { reachState, reachSummary } from "./groups.ts";
+
+test("a device's state for a key group: failed, installed, waiting, offline or none", () => {
+    const d = (online: boolean, statuses: string[], accounts = ["deploy", "root"]) => ({ online, accounts, keys: [{ user_key_id: 1, targets: statuses.map((status) => ({ status })) }] });
+    assert.equal(reachState(d(true, ["installed", "error"]), [1], null), "failed");
+    assert.equal(reachState(d(false, ["installed", "installed"]), [1], null), "installed");
+    assert.equal(reachState(d(true, ["installed", "pending"]), [1], null), "waiting");
+    assert.equal(reachState(d(false, []), [1], null), "offline");
+    // 群組沒有金鑰、或選的帳號這台都沒有。/ No keys, or none of the chosen accounts here.
+    assert.equal(reachState(d(true, []), [], null), "none");
+    assert.equal(reachState(d(true, []), [1], ["pi"]), "none");
+});
+
+test("the reach summary counts each device once with its state", () => {
+    const tg = { id: 1, name: "Prod", description: "", labels: [], position: 0, tunnel_ids: [10, 11], created_at: "" };
+    const group = { id: 1, name: "K", description: "", labels: [], key_ids: [1], created_at: "", grants: [
+        { id: 1, tunnel: null, tunnel_group: { id: 1, name: "Prod" }, accounts: null, created_at: "" },
+        { id: 2, tunnel: { id: 10, name: "a" }, tunnel_group: null, accounts: null, created_at: "" },
+    ] };
+    const devices = [
+        { tunnel_id: 10, online: true, accounts: ["root"], keys: [{ user_key_id: 1, targets: [{ status: "installed" }] }] },
+        { tunnel_id: 11, online: false, accounts: ["root"], keys: [] },
+    ];
+    const s = reachSummary(group, [tg], devices);
+    assert.deepEqual(s.rows.map((r) => [r.device.tunnel_id, r.state]), [[10, "installed"], [11, "offline"]]);
+    assert.deepEqual(s.counts, { installed: 1, waiting: 0, offline: 1, failed: 0, none: 0 });
+});

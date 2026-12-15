@@ -1,14 +1,14 @@
 /**
  * 金鑰群組的動作與共用零件（「金鑰群組」分頁的每張群組卡）：新增 / 編輯 / 刪除 / 授予的視窗與它們的狀態
- * （`useKeyGroupActions`）、群組的「⋯」選單、標題上的授予摘要（可直接收回）、「金鑰群組怎麼運作」——三句話加上即時的
+ * （`useKeyGroupActions`）、群組的「⋯」選單、「金鑰群組怎麼運作」——三句話加上即時的
  * `KeyGroupFlow`（還沒有群組時用例子）。
  * Key group actions and shared parts (each group card on the Key groups tab):
- * the create / edit / delete / grant dialogs and their state (`useKeyGroupActions`), a group's "⋯" menu, the grant
- * summary in a header (revocable in place), and "How key groups work" — three lines plus the live `KeyGroupFlow` (an
+ * the create / edit / delete / grant dialogs and their state (`useKeyGroupActions`), a group's "⋯" menu, and "How
+ * key groups work" — three lines plus the live `KeyGroupFlow` (an
  * example until there is a group).
  */
 import React, { useMemo, useState } from "react";
-import { CircleHelp, KeyRound, Layers, MoreHorizontal, Send, SquarePen, Trash2, X } from "lucide-react";
+import { CircleHelp, KeyRound, Layers, MoreHorizontal, Send, SquarePen, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/Modal";
 import { SelectBox } from "@/components/ui/select-box";
@@ -17,17 +17,15 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { useToast } from "@/components/ui/Toast";
 import { KeyGroupEditor } from "@/components/keys/KeyGroupEditor";
 import { KeyGroupGrantDialog } from "@/components/keys/KeyGroupGrantDialog";
-import { GrantAccounts, GrantTarget, KeyGroupFlow } from "@/components/keys/KeyGroupFlow";
+import { KeyGroupFlow } from "@/components/keys/KeyGroupFlow";
 import { useI18n } from "@/lib/i18n";
 import { groupPatch, keyGroupReach } from "@/lib/groups";
+import { refOf, type TargetRef } from "@/lib/grantPlan";
 import type { useKeyGroups } from "@/hooks/useKeyGroups";
 import type { GroupMeta, KeyGroup, KeyGroupGrant, TunnelGroup } from "@/types/groups";
 import type { KeyDevice, UserKey } from "@/types/keys";
 
 type KeyGroupsApi = ReturnType<typeof useKeyGroups>;
-
-/** 標題先顯示幾筆授予。/ Grants a header shows before folding the rest. */
-const GRANTS_SHOWN = 3;
 
 /** 群組的「⋯」選單（編輯 / 刪除），卡片與清單共用。/ A group's "⋯" menu (edit / delete), shared by cards and rows. */
 export function GroupMenu({ name, onEdit, onDelete }: { name: string; onEdit: () => void; onDelete: () => void }) {
@@ -49,46 +47,6 @@ export function GroupMenu({ name, onEdit, onDelete }: { name: string; onEdit: ()
                 </DropdownMenuItem>
             </DropdownMenuContent>
         </DropdownMenu>
-    );
-}
-
-/**
- * 群組標題上的「交給哪裡」：每筆授予一個小框（對象 + 帳號 + 收回），前幾筆之後收成「還有 N 筆」；沒有就說還沒交出去。
- * The "given to" line of a group's header: one small box per grant (target + accounts + revoke), folding into "N
- * more" after the first few; none = not given anywhere yet.
- */
-export function GroupGrants({ group, tunnelGroups, onRevoke }: { group: KeyGroup; tunnelGroups: TunnelGroup[]; onRevoke: (g: KeyGroupGrant) => void }) {
-    const { t } = useI18n();
-    const [all, setAll] = useState(false);
-    if (group.grants.length === 0) return <span className="text-xs text-muted-foreground">{t("groups.key.nowhere")}</span>;
-    const grants = all || group.grants.length <= GRANTS_SHOWN + 1 ? group.grants : group.grants.slice(0, GRANTS_SHOWN);
-    return (
-        <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-            {grants.map((g) => {
-                const target = g.tunnel_group?.name ?? g.tunnel?.name ?? "";
-                return (
-                    <span key={g.id} className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-md bg-surface py-0.5 pl-2 pr-0.5 ring-1 ring-inset ring-border">
-                        <GrantTarget grant={g} tunnelGroups={tunnelGroups} />
-                        {g.accounts !== null && <GrantAccounts accounts={g.accounts} />}
-                        <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            className="shrink-0 text-muted-foreground hover:text-destructive"
-                            onClick={() => onRevoke(g)}
-                            aria-label={t("groups.grant.remove", { group: group.name, target })}
-                            title={t("groups.grant.remove", { group: group.name, target })}
-                        >
-                            <X />
-                        </Button>
-                    </span>
-                );
-            })}
-            {grants.length < group.grants.length && (
-                <Button variant="ghost" size="xs" className="text-primary hover:text-primary" onClick={() => setAll(true)}>
-                    {t("groups.key.moreGrants", { count: group.grants.length - grants.length })}
-                </Button>
-            )}
-        </span>
     );
 }
 
@@ -174,7 +132,8 @@ export function useKeyGroupActions({
     const { t } = useI18n();
     const { showSuccess } = useToast();
     const [editor, setEditor] = useState<{ group: KeyGroup | null } | null>(null);
-    const [granting, setGranting] = useState<KeyGroup | null>(null);
+    // 正在授予的群組；`initial` = 打開時先勾好的對象（從某筆授予的「改帳號…」來）。/ The group being given; `initial` = targets ticked on open (from a grant's "Change accounts…").
+    const [granting, setGranting] = useState<{ group: KeyGroup; initial: TargetRef[] } | null>(null);
     const [deleting, setDeleting] = useState<KeyGroup | null>(null);
     const [info, setInfo] = useState(false);
     const revoke = async (g: KeyGroup, gr: KeyGroupGrant) => {
@@ -210,19 +169,20 @@ export function useKeyGroupActions({
                 {editor && <KeyGroupEditor group={editor.group} groups={api.groups} keys={keys} onClose={() => setEditor(null)} onSubmit={saveOrReload} />}
             {granting && (
                 <KeyGroupGrantDialog
-                    group={api.groups.find((g) => g.id === granting.id) ?? granting}
+                    group={api.groups.find((g) => g.id === granting.group.id) ?? granting.group}
+                    initial={granting.initial}
                     keys={keys}
                     tunnelGroups={tunnelGroups}
                     devices={devices}
                     onClose={() => setGranting(null)}
                     onSubmit={async (targets, accounts, places) => {
-                        const r = await api.grant(granting.id, targets, accounts);
+                        const r = await api.grant(granting.group.id, targets, accounts);
                         if (r.ok) {
                             const [only] = targets;
                             if (places === 1 && only) {
                                 const name = "tunnel_group_id" in only ? tunnelGroups.find((g) => g.id === only.tunnel_group_id)?.name : devices.find((d) => d.tunnel_id === only.tunnel_id)?.host_friendly_name;
-                                showSuccess(t("groups.grant.given", { group: granting.name, target: name ?? "" }));
-                            } else showSuccess(t("groups.grant.givenMany", { group: granting.name, count: places }));
+                                showSuccess(t("groups.grant.given", { group: granting.group.name, target: name ?? "" }));
+                            } else showSuccess(t("groups.grant.givenMany", { group: granting.group.name, count: places }));
                         }
                         return r.ok;
                     }}
@@ -247,7 +207,10 @@ export function useKeyGroupActions({
     return {
         create: () => setEditor({ group: null }),
         edit: (g: KeyGroup) => setEditor({ group: g }),
-        grant: (g: KeyGroup) => setGranting(g),
+        grant: (g: KeyGroup, from?: KeyGroupGrant) => {
+            const ref = from ? refOf(from) : null;
+            setGranting({ group: g, initial: ref ? [ref] : [] });
+        },
         remove: (g: KeyGroup) => setDeleting(g),
         info: () => setInfo(true),
         revoke: (g: KeyGroup, gr: KeyGroupGrant) => void revoke(g, gr),

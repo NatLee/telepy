@@ -223,3 +223,42 @@ export function deviceProgress(device: { keys: { user_key_id: number; targets: {
     }
     return p;
 }
+
+/** 一台到得了的裝置上，這個金鑰群組的狀態。/ The state of a key group on one device it reaches. */
+export type ReachState = "installed" | "waiting" | "offline" | "failed" | "none";
+
+/**
+ * 一台裝置的狀態：有失敗就是失敗；全部裝上是已裝上；還沒裝完時離線 = 離線（連上時套用），在線 = 等待中；群組沒有金鑰、
+ * 或這台沒有我能用（而且選了）的帳號 = none。
+ * One device's state: any failure → failed; everything in → installed; not done yet → offline (applied when it
+ * connects) or waiting; no keys in the group, or no account I may use (and chose) there → none.
+ */
+export function reachState(
+    device: { online: boolean; accounts: string[]; keys: { user_key_id: number; targets: { status: string }[] }[] },
+    keyIds: number[],
+    accounts: string[] | null
+): ReachState {
+    if (keyIds.length === 0 || placedAccounts(device.accounts, accounts).length === 0) return "none";
+    const p = deviceProgress(device, keyIds);
+    if (p.error > 0) return "failed";
+    if (p.installed > 0 && p.pending === 0) return "installed";
+    return device.online ? "waiting" : "offline";
+}
+
+/** 金鑰群組到得了的每台裝置與狀態，加上各狀態的台數。/ Every device a key group reaches with its state, and counts per state. */
+export function reachSummary<D extends { tunnel_id: number; online: boolean; accounts: string[]; keys: { user_key_id: number; targets: { status: string }[] }[] }>(
+    group: KeyGroup,
+    tunnelGroups: TunnelGroup[],
+    devices: D[]
+): { rows: { device: D; state: ReachState; via: Reach }[]; counts: Record<ReachState, number> } {
+    const counts: Record<ReachState, number> = { installed: 0, waiting: 0, offline: 0, failed: 0, none: 0 };
+    const rows: { device: D; state: ReachState; via: Reach }[] = [];
+    for (const r of keyGroupReach(group, tunnelGroups)) {
+        const device = devices.find((d) => d.tunnel_id === r.tunnelId);
+        if (!device) continue;
+        const state = reachState(device, group.key_ids, r.accounts);
+        counts[state] += 1;
+        rows.push({ device, state, via: r });
+    }
+    return { rows, counts };
+}
