@@ -135,7 +135,8 @@ async fn username_of(state: &AppState, id: Option<i64>) -> ApiResult<Option<Stri
 /// 申請人：名字與帳號還能不能用（停用了就標出來，核准也沒有用）。/ The requester: name and whether the account works.
 async fn requester_json(state: &AppState, id: i64) -> ApiResult<Value> {
     let u = db::users::by_id(&state.db, id).await?;
-    Ok(json!({ "id": id, "username": u.as_ref().map(|u| u.username.clone()), "is_active": u.as_ref().is_none_or(|u| u.is_active) }))
+    // 帳號已刪除：名字沒了，也不再是誰（`deleted`）；核准不會有任何作用。/ A deleted account: no name, nobody (`deleted`); approving does nothing.
+    Ok(json!({ "id": id, "username": u.as_ref().map(|u| u.username.clone()), "is_active": u.as_ref().is_some_and(|u| u.is_active), "deleted": u.is_none() }))
 }
 
 async fn request_json(state: &AppState, r: &AccessRequest, names: &HashMap<i64, String>) -> ApiResult<Value> {

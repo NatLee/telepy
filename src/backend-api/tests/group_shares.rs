@@ -74,6 +74,15 @@ async fn a_group_share_follows_the_group_and_a_direct_share_wins() {
     let r = lab.app.get(&url, Some(&bob.token)).await;
     assert_eq!((r.json["can_manage"].as_bool(), r.json["shares"][0]["member_names"].is_null()), (Some(false), true), "{}", r.text);
     assert!(r.json["shares"][0]["member_disabled"].is_null(), "{}", r.text);
+    // 裝置金鑰的人員：bob 經由群組 ops、carol 直接分享——每條路與它的權限都寫出來。
+    // Device keys' people: bob through group ops, carol directly — each path with its permission.
+    let r = lab.app.get(&format!("/api/reverse/server/{}/device-keys", dev.tunnel_id), Some(&alice.token)).await;
+    let people = r.json["people"].as_array().unwrap().clone();
+    let who = |id: i64| people.iter().find(|p| p["id"] == id).cloned().unwrap_or_default();
+    let b = who(bob.id);
+    assert_eq!((b["direct"].as_bool(), b["groups"][0]["group"].as_str(), b["groups"][0]["permission"].as_str()), (Some(false), Some("ops"), Some("view")), "{}", r.text);
+    let c = who(carol.id);
+    assert_eq!((c["direct"].as_bool(), c["groups"][0]["group"].as_str()), (Some(true), Some("ops")), "carol is in ops too and also shared directly: {}", r.text);
     // 成員的帳號被停用：能管分享的人看得到是誰；再啟用回來。/ A member's account disabled: managers see who; enabled again after.
     let r = lab.app.get(&url, Some(&alice.token)).await;
     assert_eq!(r.json["shares"][0]["member_disabled"], json!([]), "{}", r.text);

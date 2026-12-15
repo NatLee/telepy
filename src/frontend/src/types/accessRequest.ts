@@ -8,7 +8,7 @@ export type AccessRequestStatus = "pending" | "approved" | "denied" | "cancelled
 export interface AccessRequest {
     id: number;
     tunnel_id: number;
-    requester: { id: number; username: string | null; is_active?: boolean };
+    requester: { id: number; username: string | null; is_active?: boolean; deleted?: boolean };
     accounts: { id: number; username: string | null }[];
     permission: SharePermission | null;
     duration_secs: number;

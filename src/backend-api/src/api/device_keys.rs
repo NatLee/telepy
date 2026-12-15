@@ -268,7 +268,13 @@ async fn refresh_snapshots(state: &AppState, t: &Tunnel, accounts: &[String], fr
     let _ = tokio::time::timeout(AUDIT_TIMEOUT, futures::future::join_all(reads)).await;
 }
 
-async fn device_json(state: &AppState, user_id: i64, t: &Tunnel, eff: Effective) -> ApiResult<Value> {
+async fn device_json(state: &AppState, user_id: i64, t: &Tunnel) -> ApiResult<Value> {
+    // 回覆用「現在」的權限：寫入或同步可能跑了一陣子，期間暫時提升的權限到期了，或分享被收回。
+    // The reply uses the permission as of now: a write or sync may have taken a while, long enough for a temporary
+    // raise to run out or the share to be taken back.
+    let Some(eff) = permissions::effective_for(&state.db, user_id, t).await? else {
+        return Err(ApiError::forbidden("You no longer have access to this tunnel."));
+    };
     let tz = state.config.tz_offset_minutes;
     let manager = eff.satisfies(Permission::Admin);
     let snap = snapshot(state, t).await?;
@@ -364,7 +370,7 @@ async fn device_json(state: &AppState, user_id: i64, t: &Tunnel, eff: Effective)
     let view_accounts = visible_accounts(state, t, user_id, manager, &snap.desired).await?;
     let view = build_view(state, t, &snap, &view_accounts, user_id, manager).await?;
     let platform = state.device_keys.cached_platform(t.reverse_port).map(|p| json!({ "windows": p.windows, "error": p.error }));
-    Ok(json!({
+    let reply = json!({
         "tunnel": { "id": t.id, "host_friendly_name": t.host_friendly_name, "online": dk::online(state, t.reverse_port), "role": eff.label() },
         "view": { "accounts": view },
         "platform": platform,
@@ -377,7 +383,14 @@ async fn device_json(state: &AppState, user_id: i64, t: &Tunnel, eff: Effective)
         "my_keys": my_keys,
         "my_key_groups": my_key_groups,
         "people": if manager { people_here(state, t).await? } else { vec![] },
-    }))
+    });
+    // 組回應時（讀裝置可能要一陣子）權限又變了：管理者才有的資料不能交出去，用現在的權限重組一次（那次不會再是管理者，不會再遞迴）。
+    // The permission changed while the reply was built (reading the device can take a while): manager-only data must not
+    // go out, so build it once more with the permission now (no longer a manager, so it does not recurse again).
+    if manager && !permissions::effective_for(&state.db, user_id, t).await?.is_some_and(|e| e.satisfies(Permission::Admin)) {
+        return Box::pin(device_json(state, user_id, t)).await;
+    }
+    Ok(reply)
 }
 
 /// 管理者看「別人的金鑰」時要知道那個人怎麼拿到這條通道：擁有者、直接分享或經由群組（權限、到期、帳號停用了沒有）。
@@ -387,6 +400,28 @@ async fn device_json(state: &AppState, user_id: i64, t: &Tunnel, eff: Effective)
 /// their own share, and leave when it ends. Managers only.
 async fn people_here(state: &AppState, t: &Tunnel) -> ApiResult<Vec<Value>> {
     let via = db::group_shares::row_groups(&state.db, t.id).await?;
+    // 每個人經由的「每一條」群組分享（同一個人可能在好幾個分享到這裡的群組裡，權限、到期各不同；暫停的不算）。
+    // Every group share each person holds the tunnel through (one person may be in several shared groups, each with its own
+    // permission and end; paused ones don't count).
+    let active = crate::group_shares::active_shares(state).await?;
+    let mut paths: HashMap<i64, Vec<Value>> = HashMap::new();
+    for gs in db::group_shares::for_tunnel(&state.db, t.id).await? {
+        if !active.contains(&gs.id) {
+            continue;
+        }
+        let Some(group) = db::features::sharing_group(&state.db, gs.group_id).await? else { continue };
+        for (uid, _) in db::group_shares::member_names(&state.db, gs.group_id).await? {
+            // 分享的人不從自己的群組分享拿到（同 `group_shares` 的規則）。/ The sharer gets nothing from their own group share (as `group_shares`).
+            if Some(uid) == gs.shared_by_id {
+                continue;
+            }
+            paths.entry(uid).or_default().push(json!({
+                "group": group.label(),
+                "permission": gs.permission_type,
+                "expires_at": gs.expires_at.as_deref().map(crate::util::db_to_iso_utc_z),
+            }));
+        }
+    }
     let mut out = Vec::new();
     if let Some(owner) = db::users::by_id(&state.db, t.user_id).await? {
         out.push(json!({ "id": owner.id, "username": owner.username, "access": "owner", "is_active": owner.is_active }));
@@ -400,6 +435,12 @@ async fn people_here(state: &AppState, t: &Tunnel) -> ApiResult<Vec<Value>> {
             "via_group": via.get(&s.id).map(|(_, _, name)| name.clone()),
             "expires_at": s.expires_at.as_deref().map(crate::util::db_to_iso_utc_z),
             "is_active": s.is_active,
+            // 他拿到這條通道的每一條路：直接分享（`direct`）與每個群組分享（`groups`）。要讓他進不來，每一條都要結束。
+            // Every way they have the tunnel: a direct share (`direct`) and each group share (`groups`). Keeping them out
+            // means ending every one.
+            // 到期但還沒被收掉的直接分享不算一條路。/ A direct share past its end (not reaped yet) is no path.
+            "direct": s.group_share_id.is_none() && s.expires_at.as_deref().is_none_or(|e| e > crate::util::now_db().as_str()),
+            "groups": paths.remove(&s.shared_with_id).unwrap_or_default(),
         }));
     }
     Ok(out)
@@ -432,8 +473,8 @@ async fn my_key_groups_here(state: &AppState, user_id: i64, tunnel_id: i64, grou
 
 #[utoipa::path(get, path = "/api/reverse/server/{id}/device-keys", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, body = super::schemas::DeviceKeys), (status = 404, body = super::schemas::ErrorBody)))]
 async fn show(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
-    let (t, eff) = access(&state, me.id, id).await?;
-    Ok(Json(device_json(&state, me.id, &t, eff).await?))
+    let (t, _) = access(&state, me.id, id).await?;
+    Ok(Json(device_json(&state, me.id, &t).await?))
 }
 
 /// `accounts`：沒給 / null = 每個允許的帳號；否則是這條隧道的 username id（非空、去重、排序），不是的回 400 `bad_accounts`。
@@ -458,7 +499,7 @@ async fn chosen_accounts(state: &AppState, t: &Tunnel, body: &Value) -> ApiResul
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-keys", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::DeviceKeysAdd, responses((status = 200, body = super::schemas::DeviceKeys), (status = 400, description = "Missing ids, a key that is not yours, or bad account ids (code bad_accounts)", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn add(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
-    let (t, eff) = access(&state, me.id, id).await?;
+    let (t, _) = access(&state, me.id, id).await?;
     let ids: Vec<i64> = match body.get("user_key_ids") {
         Some(Value::Array(a)) if !a.is_empty() => a.iter().filter_map(Value::as_i64).collect(),
         _ => return Err(coded(StatusCode::BAD_REQUEST, "user_key_ids_required", "user_key_ids must be a non-empty list of your key ids")),
@@ -478,7 +519,7 @@ async fn add(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Pa
         }
     }
     state.device_keys.kick(t.id);
-    Ok(Json(device_json(&state, me.id, &t, eff).await?))
+    Ok(Json(device_json(&state, me.id, &t).await?))
 }
 
 #[utoipa::path(patch, path = "/api/reverse/server/{id}/device-keys/{key_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("key_id" = i64, Path, description = "User key id")), request_body = super::schemas::DeviceKeyAccounts, responses((status = 200, body = super::schemas::DeviceKeys), (status = 400, description = "Bad account ids (code bad_accounts)", body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
@@ -492,7 +533,7 @@ async fn set_accounts(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     let accounts = chosen_accounts(&state, &t, &body).await?;
     db::device_keys::set_entry_accounts(&state.db, t.id, key_id, accounts.as_deref()).await?;
     state.device_keys.kick(t.id);
-    Ok(Json(device_json(&state, me.id, &t, eff).await?))
+    Ok(Json(device_json(&state, me.id, &t).await?))
 }
 
 #[utoipa::path(delete, path = "/api/reverse/server/{id}/device-keys/{key_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("key_id" = i64, Path, description = "User key id")), responses((status = 200, body = super::schemas::DeviceKeys), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
@@ -505,7 +546,7 @@ async fn remove(State(state): State<AppState>, AuthUser(me): AuthUser, Path((id,
     }
     db::device_keys::delete_entry(&state.db, t.id, key_id).await?;
     state.device_keys.kick(t.id);
-    Ok(Json(device_json(&state, me.id, &t, eff).await?))
+    Ok(Json(device_json(&state, me.id, &t).await?))
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-keys/sync", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, body = super::schemas::DeviceKeys), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "Device offline (code device_offline)", body = super::schemas::ErrorBody)))]
@@ -519,7 +560,7 @@ async fn sync_now(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id
             let desired = dk::desired(&state.db, &t).await?;
             let accounts = visible_accounts(&state, &t, me.id, eff.satisfies(Permission::Admin), &desired).await?;
             refresh_snapshots(&state, &t, &accounts, FRESH).await;
-            Ok(Json(device_json(&state, me.id, &t, eff).await?))
+            Ok(Json(device_json(&state, me.id, &t).await?))
         }
     }
 }
