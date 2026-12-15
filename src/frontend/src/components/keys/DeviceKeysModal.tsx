@@ -515,7 +515,6 @@ function AccountCard({
 function SectionHeader({ section, tunnelId }: { section: ReturnType<typeof rowSections>["sections"][number]; tunnelId: number }) {
     const { t, locale } = useI18n();
     const p = section.person;
-    const perm = p?.permission ? t(PERM_LABEL[p.permission] ?? "share.permView") : "";
     return (
         <h4 className="flex flex-wrap items-center gap-x-2 gap-y-1 border-y border-border/70 bg-surface/60 px-3.5 py-1.5 text-xs font-normal text-muted-foreground first:border-t-0">
             {section.kind === "mine" ? (
@@ -533,10 +532,7 @@ function SectionHeader({ section, tunnelId }: { section: ReturnType<typeof rowSe
                             ? t("keys.people.noAccess")
                             : p.access === "owner"
                               ? t("keys.people.owner")
-                              : p.via_group
-                                ? t("keys.people.viaGroup", { group: p.via_group, permission: perm })
-                                : t("keys.people.shared", { permission: perm })}
-                        {p?.expires_at && ` · ${t("keys.people.until", { when: new Date(p.expires_at).toLocaleDateString(locale) })}`}
+                              : sharePaths(p, t, locale)}
                         {p?.access === "share" && ` · ${t("keys.people.addedByThem")}`}
                     </span>
                     {p && !p.is_active && <AccountDisabled />}
@@ -558,6 +554,34 @@ interface OthersRemoval {
     key: string;
     /** 他經由哪些金鑰群組也把它帶來。/ Their key groups that bring it too. */
     groups: string[];
+}
+
+/**
+ * 一個分享對象拿到這條通道的每一條路：直接分享、每一個群組分享（各自的權限與到期）。只有一條時就是原本那句。
+ * Every way a sharee has the tunnel: a direct share and each group share (each with its permission and end). One path
+ * reads as before.
+ */
+function sharePaths(p: DevicePerson, t: ReturnType<typeof useI18n>["t"], locale: string): string {
+    const perm = (x: string | null | undefined) => (x ? t(PERM_LABEL[x] ?? "share.permView") : "");
+    const end = (at: string | null | undefined) => (at ? ` · ${t("keys.people.until", { when: new Date(at).toLocaleDateString(locale) })}` : "");
+    const groups = p.groups ?? [];
+    // 只用還有效的路（暫停的群組分享不在 `groups` 裡，舊的 `via_group` 可能還寫著它）。/ Only live paths (a paused group share is not in `groups`; `via_group` may still name it).
+    if (!p.direct && groups.length === 1) return t("keys.people.viaGroup", { group: groups[0].group, permission: perm(groups[0].permission) }) + end(groups[0].expires_at);
+    if (p.direct && groups.length === 0) return t("keys.people.shared", { permission: perm(p.permission) }) + end(p.expires_at);
+    if (!p.direct && groups.length === 0) {
+        const line = p.via_group ? t("keys.people.viaGroup", { group: p.via_group, permission: perm(p.permission) }) : t("keys.people.shared", { permission: perm(p.permission) });
+        return line + end(p.expires_at);
+    }
+    const parts = [
+        ...(p.direct ? [t("keys.people.pathDirect", { permission: perm(p.permission) }) + end(p.expires_at)] : []),
+        ...groups.map((g) => t("keys.people.pathGroup", { group: g.group, permission: perm(g.permission) }) + end(g.expires_at)),
+    ];
+    return t("keys.people.paths", { count: parts.length, paths: parts.join(/^(zh|ja)/.test(locale) ? "；" : "; ") });
+}
+
+/** 一個分享對象有幾條路拿到這條通道。/ How many ways a sharee has the tunnel. */
+function pathCount(p: DevicePerson): number {
+    return (p.direct ? 1 : 0) + (p.groups ?? []).length;
 }
 
 const PERM_LABEL: Record<string, TranslationKey> = { view: "share.permView", edit: "share.permEdit", admin: "share.permAdmin" };
@@ -896,9 +920,11 @@ export function DeviceKeysModal({
                                 ? t("keys.people.removeBodyOwner", { name, key })
                                 : !p
                                   ? t("keys.people.removeBodyNoAccess", { name, key })
-                                  : p.via_group
-                                    ? t("keys.people.removeBodyGroup", { name, key, group: p.via_group })
-                                    : t("keys.people.removeBody", { name, key });
+                                  : pathCount(p) > 1
+                                    ? t("keys.people.removeBodyMany", { name, key, count: pathCount(p) })
+                                    : !p.direct && (p.groups?.[0]?.group ?? p.via_group)
+                                      ? t("keys.people.removeBodyGroup", { name, key, group: p.groups?.[0]?.group ?? p.via_group ?? "" })
+                                      : t("keys.people.removeBody", { name, key });
                         // 他的金鑰群組也把它帶來：只拿掉直接加的那筆，金鑰還在。/ Their key group brings it too: only the direct entry goes.
                         return othersConfirm.groups.length > 0 ? `${base} ${t("keys.people.alsoViaGroup", { groups: othersConfirm.groups.join(", ") })}` : base;
                     })()}

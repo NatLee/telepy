@@ -173,8 +173,10 @@ pub struct Requester {
     pub id: i64,
     /// null = 帳號已刪除。/ null = the account was deleted.
     pub username: Option<String>,
-    /// 帳號還能用嗎（false = 停用：核准也登不進來）。/ Whether the account works (false = disabled: approving won't let them in).
+    /// 帳號還能用嗎（false = 停用或已刪除：核准也登不進來）。/ Whether the account works (false = disabled or deleted: approving won't let them in).
     pub is_active: bool,
+    /// 帳號已經刪除。/ The account was deleted.
+    pub deleted: bool,
 }
 
 #[derive(ToSchema)]
@@ -3610,6 +3612,17 @@ pub struct DevicePerson {
     /// 分享到什麼時候（UTC）。/ When the share ends (UTC).
     pub expires_at: Option<String>,
     pub is_active: bool,
+    /// 有直接分享（不是經由群組）。/ Holds a direct share (not through a group).
+    pub direct: Option<bool>,
+    /// 經由的每一個群組分享（權限、到期各自的）。/ Every group share they hold it through (each with its own permission and end).
+    pub groups: Option<Vec<DevicePersonGroup>>,
+}
+
+#[derive(ToSchema)]
+pub struct DevicePersonGroup {
+    pub group: String,
+    pub permission: String,
+    pub expires_at: Option<String>,
 }
 
 #[derive(ToSchema)]

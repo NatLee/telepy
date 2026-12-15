@@ -24,6 +24,7 @@ import { pageSlice } from "@/lib/pagination";
 import { addCandidates, memberRows, parsePaste, personMatches, resolvePaste, type MemberPerson } from "@/lib/peopleMembers";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
 
 const NO_PEOPLE: MemberPerson[] = [];
 
@@ -34,6 +35,8 @@ export interface TypeAheadItem {
     label: string;
     sub?: string;
     icon?: React.ReactNode;
+    /** 名稱後面的標記（例如帳號已停用）。/ A mark after the name (an account disabled, say). */
+    badge?: React.ReactNode;
 }
 
 /**
@@ -136,6 +139,7 @@ export function TypeAhead({
                             >
                                 {it.icon}
                                 <span className="min-w-0 truncate">{it.label}</span>
+                                {it.badge}
                                 {it.sub && <span className="min-w-0 truncate text-xs text-muted-foreground">{it.sub}</span>}
                                 <span className="ml-auto shrink-0 text-xs text-muted-foreground" aria-hidden>{i === current ? t("members.enterToAdd") : ""}</span>
                             </li>
@@ -286,7 +290,7 @@ export function PeopleMembers({
                             emptyText={t("members.noPerson")}
                             onPick={(id) => add([id])}
                             search={(q) =>
-                                addCandidates(people, q, draft).map((p) => ({ id: p.id, label: p.username, sub: p.email || undefined, icon: personIcon(p) }))
+                                addCandidates(people, q, draft).map((p) => ({ id: p.id, label: p.username, sub: p.email || undefined, icon: personIcon(p), badge: p.is_active === false ? <AccountDisabled /> : undefined }))
                             }
                         />
                         {pasting && <PasteSeveral people={people} members={draft} disabled={disabled} onAdd={(ids) => { add(ids); setPasting(false); }} onCancel={() => setPasting(false)} />}

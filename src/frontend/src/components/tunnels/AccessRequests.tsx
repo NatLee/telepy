@@ -254,9 +254,17 @@ function PendingRequest({ request, busy, onApprove, onDeny }: { request: AccessR
                 <span className="grid size-7 shrink-0 place-items-center rounded-full bg-foreground text-xs text-background uppercase" aria-hidden>
                     {(request.requester.username ?? "?").slice(0, 1)}
                 </span>
-                <span className="text-sm text-foreground">{request.requester.username}</span>
-                {/* 申請人的帳號被停用：核准了他也登不進來。/ The requester is disabled: approving won't let them in. */}
-                {request.requester.is_active === false && <AccountDisabled />}
+                <span className="text-sm text-foreground">{request.requester.username ?? `#${request.requester.id}`}</span>
+                {/* 申請人的帳號被停用（核准了也登不進來）或已刪除（核准沒有作用，只能拒絕）。
+                    The requester is disabled (approving won't let them in) or deleted (approving does nothing; only decline). */}
+                {request.requester.deleted ? (
+                    <span className="inline-flex shrink-0 items-center gap-1 text-xs text-warning">
+                        <span className="size-1.5 rounded-full bg-warning" aria-hidden />
+                        {t("share.accountDeleted")}
+                    </span>
+                ) : (
+                    request.requester.is_active === false && <AccountDisabled />
+                )}
                 <span className="text-xs text-muted-foreground">{t("share.request.asksFor")}</span>
                 <RequestChips request={request} />
                 <span className="ml-auto text-xs text-muted-foreground" title={new Date(request.created_at).toLocaleString(locale)}>
@@ -265,6 +273,7 @@ function PendingRequest({ request, busy, onApprove, onDeny }: { request: AccessR
             </div>
             {request.reason && <p className="border-l-2 border-border pl-2.5 text-sm text-muted-foreground">{request.reason}</p>}
             <div className="flex flex-wrap items-center gap-2">
+                {!request.requester.deleted && (
                 <label className="flex items-center gap-2 text-xs text-muted-foreground">
                     <Clock size={13} aria-hidden />
                     {t("share.request.grantFor")}
@@ -276,13 +285,16 @@ function PendingRequest({ request, busy, onApprove, onDeny }: { request: AccessR
                         ))}
                     </SelectBox>
                 </label>
+                )}
                 <div className="ml-auto flex gap-2">
                     <Button variant="ghost" size="sm" disabled={busy} onClick={onDeny}>
                         <X /> {t("share.request.deny")}
                     </Button>
-                    <Button size="sm" disabled={busy} onClick={() => onApprove(secs)}>
-                        <Check /> {t("share.request.approve")}
-                    </Button>
+                    {!request.requester.deleted && (
+                        <Button size="sm" disabled={busy} onClick={() => onApprove(secs)}>
+                            <Check /> {t("share.request.approve")}
+                        </Button>
+                    )}
                 </div>
             </div>
         </li>

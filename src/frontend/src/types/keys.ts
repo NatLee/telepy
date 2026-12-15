@@ -118,6 +118,10 @@ export interface DevicePerson {
     via_group?: string | null;
     expires_at?: string | null;
     is_active: boolean;
+    /** 有直接分享。/ Holds a direct share. */
+    direct?: boolean;
+    /** 經由的每一個群組分享（各自的權限、到期）。/ Every group share they hold it through (each with its own permission and end). */
+    groups?: { group: string; permission: string; expires_at: string | null }[];
 }
 
 /** `GET /api/reverse/server/{id}/device-keys` */
