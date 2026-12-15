@@ -10,7 +10,8 @@
  * sections with "show more".
  */
 import { NoMatch } from "@/components/ui/tapi-note";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { useReducedMotion } from "@/hooks/useReducedMotion";
 import Link from "next/link";
 import { ChevronDown, ChevronRight, FolderTree, KeyRound, Layers, Loader2, Plus, Search, Users } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -224,9 +225,17 @@ export function MyKeysOnDevice({
     onSetAccounts,
     onToggleGroup,
     onNavigate,
+    landOn = null,
 }: Handlers & {
     d: DeviceKeys;
     onAddAll: (keyIds: number[]) => void;
+    /**
+     * 從別處帶過來時停在哪個群組（「裝置上的金鑰」的「由群組授予」）：展開、捲到、打亮一下、焦點放在它的勾選框。
+     * `seq` 每次都不同，同一組再來一次也會再停一次。
+     * The group to land on when sent here (On the device's "Given by a group"): opened, scrolled to, lit briefly, its
+     * checkbox focused. `seq` differs every time, so landing on the same group again works again.
+     */
+    landOn?: { groupIds: number[]; seq: number } | null;
     /** 點「新增金鑰」離開面板時。/ Called when the "add a key" link leaves the panel. */
     onNavigate: () => void;
 }) {
@@ -236,6 +245,33 @@ export function MyKeysOnDevice({
     const [query, setQuery] = useState("");
     const [closed, setClosed] = useState<Set<string>>(() => new Set());
     const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+    const reduced = useReducedMotion();
+    const listRef = useRef<HTMLDivElement>(null);
+    const [landed, setLanded] = useState(0);
+    const [flash, setFlash] = useState<{ sid: string; seq: number } | null>(null);
+    // 新的落點：在畫之前就展開那組、清掉搜尋（不然它可能被收著或被篩掉）。/ A new landing: open the group and clear the search before drawing (else it may be collapsed or filtered out).
+    if (landOn && landOn.seq !== landed) {
+        setLanded(landOn.seq);
+        const target = landOn.groupIds.find((id) => groups.some((g) => g.id === id));
+        if (target !== undefined) {
+            const sid = `g${target}`;
+            if (closed.has(sid)) {
+                const next = new Set(closed);
+                next.delete(sid);
+                setClosed(next);
+            }
+            if (query) setQuery("");
+            setFlash({ sid, seq: landOn.seq });
+        }
+    }
+    useEffect(() => {
+        if (!flash) return;
+        const el = listRef.current?.querySelector<HTMLElement>(`[data-section="${flash.sid}"]`);
+        el?.scrollIntoView({ block: "center", behavior: reduced ? "auto" : "smooth" });
+        el?.querySelector<HTMLInputElement>("input[type=checkbox]")?.focus({ preventScroll: true });
+        const timer = window.setTimeout(() => setFlash(null), 1800);
+        return () => window.clearTimeout(timer);
+    }, [flash, reduced]);
     // 順序在打開（換裝置）時排一次；之後新出現的金鑰接在後面。/ Ordered once per device; new keys go last.
     const [order, setOrder] = useState<{ tunnel: number; ids: number[] }>(() => ({ tunnel: d.tunnel.id, ids: initialOrder(keys) }));
     let ids = order.ids;
@@ -304,14 +340,14 @@ export function MyKeysOnDevice({
             {sections.length === 0 ? (
                 <NoMatch className="rounded-xl border border-dashed border-border px-4 py-3 text-center">{t("keys.rows.noMatch")}</NoMatch>
             ) : (
-                <div className="divide-y divide-border/70 overflow-hidden rounded-xl ring-1 ring-inset ring-border">
+                <div ref={listRef} className="divide-y divide-border/70 overflow-hidden rounded-xl ring-1 ring-inset ring-border">
                     {sections.map((s) => {
                         const sid = s.group ? `g${s.group.id}` : "loose";
                         const open = searching || !closed.has(sid);
                         const long = !searching && !expanded.has(sid) && s.keys.length > MY_KEYS_COLLAPSED + 2;
                         const shown = long ? s.keys.slice(0, MY_KEYS_COLLAPSED) : s.keys;
                         return (
-                            <section key={sid}>
+                            <section key={sid} data-section={sid} className={cn("transition-shadow duration-700", flash?.sid === sid && "shadow-[inset_0_0_0_2px] shadow-primary/50")}>
                                 {s.group ? (
                                     <GroupHeader
                                         g={s.group}
