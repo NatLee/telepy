@@ -15,7 +15,7 @@ import { useI18n } from "@/lib/i18n";
 import { shareePreview } from "@/lib/sharedWith";
 import type { TranslationKey } from "@/locales/en";
 import type { TunnelSharee } from "@/types/tunnel";
-import { AccountDisabled } from "@/components/tunnels/ShareModalSharedList";
+import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
 
 const PERM_LABEL: Record<string, TranslationKey> = { view: "share.permView", edit: "share.permEdit", admin: "share.permAdmin" };
 

@@ -383,6 +383,7 @@ pub async fn preview(state: &AppState, group_id: i64, change: &Change) -> ApiRes
     let d = diff(&loaded.rules, &after, &direct);
     let ids: Vec<i64> = d.gain.keys().chain(d.lose.keys()).copied().collect();
     let names = db::users::usernames_for(&state.db, &ids).await?;
+    let inactive = db::users::inactive_ids(&state.db).await?;
     let tunnels = loaded.tunnels;
     let side = |m: &BTreeMap<i64, BTreeSet<i64>>| -> Vec<serde_json::Value> {
         m.iter()
@@ -390,6 +391,7 @@ pub async fn preview(state: &AppState, group_id: i64, change: &Change) -> ApiRes
                 json!({
                     "user_id": u,
                     "username": names.get(u).cloned().unwrap_or_else(|| format!("#{u}")),
+                    "is_active": !inactive.contains(u),
                     "tunnels": ts.iter().map(|t| json!({ "id": t, "name": tunnels.get(t).map(|t| t.host_friendly_name.clone()).unwrap_or_default() })).collect::<Vec<_>>(),
                 })
             })

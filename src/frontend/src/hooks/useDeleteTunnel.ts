@@ -57,7 +57,7 @@ export interface DeleteCheck {
     /** 同一台機器上我看得到的其他通道。/ My other tunnels on this machine. */
     same_machine: { id: number; name: string }[];
     accounts: string[];
-    sharees: { id: number; username: string; permission: string }[];
+    sharees: { id: number; username: string; permission: string; is_active?: boolean }[];
     in_use: number;
     lan_hosts: number;
     device_keys: DeleteCheckKey[];

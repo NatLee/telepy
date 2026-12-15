@@ -19,6 +19,7 @@ import { usePagination } from "@/hooks/usePagination";
 import { pageSlice } from "@/lib/pagination";
 import { useI18n } from "@/lib/i18n";
 import { impactEmpty, impactSummary, tunnelList, type Impact, type ImpactPerson } from "@/lib/peopleGroups";
+import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
 
 export interface ImpactRequest {
     /** 問後端（失敗 = null，錯誤已顯示）；不給 = 不必問。/ Ask the backend (null on failure); omitted = nothing to ask. */
@@ -133,6 +134,7 @@ function PeopleList({ title, people, kind }: { title: string; people: ImpactPers
                             <span className="flex min-w-0 items-center gap-1.5 text-foreground">
                                 <User size={14} className="shrink-0 text-muted-foreground" aria-hidden />
                                 <span className="truncate">{p.username}</span>
+                                {p.is_active === false && <AccountDisabled />}
                             </span>
                             <span className="flex min-w-0 flex-wrap gap-1" title={p.tunnels.map((x) => x.name).join(", ")}>
                                 {list.names.map((n) => (

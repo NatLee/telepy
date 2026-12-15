@@ -124,12 +124,13 @@ test("the impact preview: empty means save straight away, the summary counts tun
         gain: [{ user_id: 5, username: "bob", tunnels: [{ id: 3, name: "web-1" }] }],
         lose: [
             { user_id: 9, username: "dave", tunnels: [{ id: 3, name: "web-1" }, { id: 4, name: "db" }, { id: 5, name: "a" }, { id: 6, name: "b" }] },
-            { user_id: 8, username: "carol", tunnels: [{ id: 4, name: "db" }] },
+            { user_id: 8, username: "carol", is_active: false, tunnels: [{ id: 4, name: "db" }] },
         ],
         shares: 2,
     });
     assert.equal(impactEmpty(i), false);
     assert.deepEqual(i.lose.map((p) => p.username), ["carol", "dave"], "sorted by name");
+    assert.deepEqual(i.lose.map((p) => p.is_active), [false, true], "a disabled account is kept as such");
     assert.deepEqual(impactSummary(i), { gainPeople: 1, losePeople: 2, tunnels: 4, shares: 2 });
     assert.deepEqual(tunnelList(i.lose[1]), { names: ["web-1", "db", "a"], more: 1 });
     assert.equal(impactEmpty(parseImpact({ shares: 1 })), false, "a share ending is worth asking about");

@@ -496,7 +496,7 @@ async fn delete_check(State(state): State<AppState>, AuthUser(user): AuthUser, P
         "last_on_machine": on_machine.is_empty(),
         "same_machine": same_machine,
         "accounts": accounts,
-        "sharees": sharees.iter().map(|s| json!({ "id": s.shared_with_id, "username": s.username, "permission": s.permission_type })).collect::<Vec<_>>(),
+        "sharees": sharees.iter().map(|s| json!({ "id": s.shared_with_id, "username": s.username, "permission": s.permission_type, "is_active": s.is_active })).collect::<Vec<_>>(),
         "in_use": crate::presence::distinct_users(&using),
         "lan_hosts": lan_hosts,
         "device_keys": keys,

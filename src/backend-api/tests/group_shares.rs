@@ -73,6 +73,16 @@ async fn a_group_share_follows_the_group_and_a_direct_share_wins() {
     assert!(users.iter().find(|u| u["id"] == carol.id).unwrap()["via_group"].is_null());
     let r = lab.app.get(&url, Some(&bob.token)).await;
     assert_eq!((r.json["can_manage"].as_bool(), r.json["shares"][0]["member_names"].is_null()), (Some(false), true), "{}", r.text);
+    assert!(r.json["shares"][0]["member_disabled"].is_null(), "{}", r.text);
+    // 成員的帳號被停用：能管分享的人看得到是誰；再啟用回來。/ A member's account disabled: managers see who; enabled again after.
+    let r = lab.app.get(&url, Some(&alice.token)).await;
+    assert_eq!(r.json["shares"][0]["member_disabled"], json!([]), "{}", r.text);
+    let r = lab.app.post(&format!("/api/user/users/{}", carol.id), Some(&lab.admin_token), json!({"is_active": false})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = lab.app.get(&url, Some(&alice.token)).await;
+    assert_eq!(r.json["shares"][0]["member_disabled"], json!(["carol"]), "{}", r.text);
+    let r = lab.app.post(&format!("/api/user/users/{}", carol.id), Some(&lab.admin_token), json!({"is_active": true})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
 
     // 經由群組的分享不能單獨改、撤銷或自己離開。/ It can't be changed, revoked or left on its own.
     let code = |r: &common::Resp| r.json["code"].as_str().unwrap_or_default().to_string();
@@ -466,6 +476,7 @@ async fn personal_groups_share_only_while_their_owner_manages_the_tunnel() {
     // 預告 + 改成員：dave 會拿到。/ Preview, then add dave.
     let r = lab.app.post(&format!("/api/user/groups/{pals}/preview"), Some(&alice.token), json!({"members": [carol.id, dave.id]})).await;
     assert_eq!((r.json["gain"][0]["user_id"].as_i64(), r.json["gain"][0]["tunnels"][0]["name"].as_str()), (Some(dave.id), Some("box")), "{}", r.text);
+    assert_eq!(r.json["gain"][0]["is_active"], true, "{}", r.text);
     let r = lab.app.patch(&format!("/api/user/groups/{pals}"), Some(&alice.token), json!({"members": [carol.id, dave.id]})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert!(item(&lab, &dave.token, dev.tunnel_id).await.is_some(), "dave joined pals");

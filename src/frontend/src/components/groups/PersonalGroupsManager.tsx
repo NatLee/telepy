@@ -162,7 +162,7 @@ export function PersonalGroupsSection({
                                         {t("access.memberCount", { count: g.members.length })} · {t("personalGroups.usedBy", { count: g.shares.length })}
                                         {paused > 0 && <span className="text-warning"> · {t("personalGroups.pausedCount", { count: paused })}</span>}
                                     </span>
-                                    {detailed && <FoldedNames title={t("share.group.membersOf", { name: g.name })} names={g.member_names} />}
+                                    {detailed && <FoldedNames title={t("share.group.membersOf", { name: g.name })} names={g.member_names} disabled={g.member_people.filter((p) => !p.is_active).map((p) => p.username)} />}
                                     {detailed && g.shares.length > 0 && (
                                         <FoldedItems
                                             label={t("personalGroups.sharedOn")}

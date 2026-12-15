@@ -21,7 +21,7 @@ import { MachineTokens } from "@/components/tokens/MachineTokens";
 import { useI18n } from "@/lib/i18n";
 import type { TranslationKey } from "@/locales/en";
 import type { Tunnel } from "@/types/tunnel";
-import { AccountDisabled } from "@/components/tunnels/ShareModalSharedList";
+import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
 
 /** 分享對象的權限（跟「分享給 N 人」浮層同一套字）。/ A sharee's permission (the shared-with chip's words). */
 const PERM_LABEL: Record<string, TranslationKey> = { view: "share.permView", edit: "share.permEdit", admin: "share.permAdmin" };

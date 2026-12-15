@@ -134,7 +134,7 @@ async fn delete_check_and_cleanup_on_a_live_device() {
     let c = r.json;
     assert_eq!(c["online"], true);
     assert_eq!(c["accounts"], json!(["ubuntu", "root"]));
-    assert_eq!(c["sharees"], json!([{"id": bob.id, "username": "bob", "permission": "view"}]));
+    assert_eq!(c["sharees"], json!([{"id": bob.id, "username": "bob", "permission": "view", "is_active": true}]));
     // 移除腳本的名字：有安裝代號就用代號的，沒有就用隧道編號的舊名字。/ The uninstall script: install-id name, else the older one.
     let script = c["uninstall_script"].as_str().unwrap();
     match db::device_install::get(&lab.app.state.db, dev.tunnel_id).await.unwrap() {
