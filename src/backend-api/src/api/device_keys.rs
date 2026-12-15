@@ -376,7 +376,33 @@ async fn device_json(state: &AppState, user_id: i64, t: &Tunnel, eff: Effective)
         "sync": sync,
         "my_keys": my_keys,
         "my_key_groups": my_key_groups,
+        "people": if manager { people_here(state, t).await? } else { vec![] },
     }))
+}
+
+/// 管理者看「別人的金鑰」時要知道那個人怎麼拿到這條通道：擁有者、直接分享或經由群組（權限、到期、帳號停用了沒有）。
+/// 清單上別人的金鑰是他們用自己的分享加進來的；分享一結束，金鑰也會被拿掉。只給管理者。
+/// For a manager looking at other people's keys: how each person has this tunnel — the owner, a direct share or one
+/// through a group (permission, end, whether the account is disabled). Others' keys on the list were added through
+/// their own share, and leave when it ends. Managers only.
+async fn people_here(state: &AppState, t: &Tunnel) -> ApiResult<Vec<Value>> {
+    let via = db::group_shares::row_groups(&state.db, t.id).await?;
+    let mut out = Vec::new();
+    if let Some(owner) = db::users::by_id(&state.db, t.user_id).await? {
+        out.push(json!({ "id": owner.id, "username": owner.username, "access": "owner", "is_active": owner.is_active }));
+    }
+    for s in db::sharing::for_tunnel(&state.db, t.id).await? {
+        out.push(json!({
+            "id": s.shared_with_id,
+            "username": s.username,
+            "access": "share",
+            "permission": s.permission(),
+            "via_group": via.get(&s.id).map(|(_, _, name)| name.clone()),
+            "expires_at": s.expires_at.as_deref().map(crate::util::db_to_iso_utc_z),
+            "is_active": s.is_active,
+        }));
+    }
+    Ok(out)
 }
 
 /// 面板的「你的金鑰群組」：每組有幾把金鑰、有沒有直接授予這台裝置、經由我的哪個通道群組授予了。

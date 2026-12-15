@@ -107,6 +107,19 @@ export interface DeviceKeyRemoval {
     error: string | null;
 }
 
+/** 管理者才有：一個人怎麼拿到這條通道（說明別人的金鑰從哪來）。/ Managers only: how a person has this tunnel. */
+export interface DevicePerson {
+    id: number;
+    username: string;
+    /** owner = 通道擁有者；share = 分享對象。/ owner = the tunnel's owner; share = someone it is shared with. */
+    access: "owner" | "share";
+    permission?: string | null;
+    /** 經由哪個群組分享（null = 直接）。/ The group it is shared through (null = directly). */
+    via_group?: string | null;
+    expires_at?: string | null;
+    is_active: boolean;
+}
+
 /** `GET /api/reverse/server/{id}/device-keys` */
 export interface DeviceKeys {
     tunnel: { id: number; host_friendly_name: string; online: boolean; role: TunnelRole };
@@ -137,6 +150,8 @@ export interface DeviceKeys {
     }[];
     /** 我的金鑰群組與它們有沒有到這台。/ My key groups and whether each reaches this device. */
     my_key_groups?: MyKeyGroupHere[];
+    /** 管理者才有：每個人怎麼拿到這條通道。/ Managers only: how each person has this tunnel. */
+    people?: DevicePerson[];
     /** 每個帳號一張卡：清單與裝置上實際內容合在一起。/ Per-account merged view. */
     view: { accounts: ViewAccount[] };
 }

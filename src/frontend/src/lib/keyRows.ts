@@ -3,7 +3,7 @@
  * Pure helpers for the device-key panel's rows: an authorized_keys file can hold hundreds of keys, so rows are
  * searched, bucketed (with counts), shown in pages and selected in bulk for removal.
  */
-import type { DeviceKeyEntry, ViewAccount, ViewRow } from "@/types/keys";
+import type { DeviceKeyEntry, DevicePerson, ViewAccount, ViewRow } from "@/types/keys";
 
 /** 全部 / 在清單上 / 不是 Telepy 放的 / 需要處理。/ All, on the list, not from Telepy, needs attention. */
 export type RowBucket = "all" | "list" | "other" | "attention";
@@ -145,4 +145,35 @@ export function liveSelection(selected: Set<string>, accounts: ViewAccount[]): S
         }
     }
     return live.size === selected.size ? selected : live;
+}
+
+/**
+ * 一個帳號卡裡的列依「誰的」分段：你的（含 Telepy 服務金鑰）→ 每個別人一段（他怎麼拿到這條通道：`person`，找不到 = 已經沒有
+ * 存取權）→ 不是 Telepy 加的（沒有擁有者的列）。沒有別人的金鑰時只有一段，畫面照舊不加段落標題（`sectioned` = false）。
+ * 每段裡照原本的順序。
+ * One account card's rows in sections by whose they are: yours (the Telepy service key too) → one per other person (how
+ * they have this tunnel: `person`; none = no access any more) → not added by Telepy (rows without an owner). With no one
+ * else's keys there is one section and no headers (`sectioned` = false). Rows keep their order inside a section.
+ */
+export interface RowSection {
+    key: string;
+    kind: "mine" | "person" | "unmanaged";
+    owner: string | null;
+    person: DevicePerson | null;
+    rows: ViewRow[];
+}
+
+export function rowSections(rows: ViewRow[], people: DevicePerson[]): { sections: RowSection[]; sectioned: boolean } {
+    const mine = rows.filter((r) => r.state === "service" || r.mine);
+    // 手動貼進檔案的（manual / unknown）就算認得是誰的，也不是經由分享加的：歸到「不是 Telepy 加的」。
+    // Hand-added lines (manual / unknown) are not added through a share even when the owner is known: "not added by Telepy".
+    const viaTelepy = (r: ViewRow) => r.state !== "manual" && r.state !== "unknown" && r.state !== "invalid";
+    const others = rows.filter((r) => r.state !== "service" && !r.mine && r.owner && viaTelepy(r));
+    const unmanaged = rows.filter((r) => r.state !== "service" && !r.mine && (!r.owner || !viaTelepy(r)));
+    const owners = [...new Set(others.map((r) => r.owner as string))].sort((a, b) => a.localeCompare(b));
+    const sections: RowSection[] = [];
+    if (mine.length) sections.push({ key: "mine", kind: "mine", owner: null, person: null, rows: mine });
+    for (const o of owners) sections.push({ key: `p:${o}`, kind: "person", owner: o, person: people.find((p) => p.username === o) ?? null, rows: others.filter((r) => r.owner === o) });
+    if (unmanaged.length) sections.push({ key: "unmanaged", kind: "unmanaged", owner: null, person: null, rows: unmanaged });
+    return { sections, sectioned: owners.length > 0 };
 }

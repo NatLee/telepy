@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { filterAccounts, inBucket, ownerDisabledNote, splitUnplaced } from "./keyRows.ts";
+import { filterAccounts, inBucket, ownerDisabledNote, rowSections, splitUnplaced } from "./keyRows.ts";
 import type { DeviceKeyEntry, ViewAccount, ViewRow } from "../types/keys.ts";
 
 function row(state: ViewRow["state"], extra: Partial<ViewRow> = {}): ViewRow {
@@ -49,4 +49,30 @@ test("listed keys in no account are split by a disabled owner", () => {
     const { suspended, unplaced } = splitUnplaced([entry(1, 0, true), entry(2, 0), entry(3, 1), entry(4, 0, false)]);
     assert.deepEqual(suspended.map((e) => e.user_key_id), [1]);
     assert.deepEqual(unplaced.map((e) => e.user_key_id), [2, 4]);
+});
+
+test("rows in sections by whose they are", () => {
+    const rs = [
+        row("service"),
+        row("installed", { owner: "zoe", mine: false, user_key_id: 3 }),
+        row("installed", { owner: "nat", mine: true, user_key_id: 1 }),
+        row("manual", { owner: null, mine: false }),
+        row("manual", { owner: "amy", mine: false, user_key_id: 6 }), // 手動貼的：不算經由分享 / hand-added: not through a share
+        row("installed", { owner: "amy", mine: false, user_key_id: 4 }),
+        row("removing", { owner: "zoe", mine: false, user_key_id: 5 }),
+    ];
+    const people = [{ id: 7, username: "amy", access: "share" as const, permission: "view", via_group: null, expires_at: null, is_active: true }];
+    const { sections, sectioned } = rowSections(rs, people);
+    assert.equal(sectioned, true);
+    assert.deepEqual(
+        sections.map((s) => [s.key, s.rows.length, s.person?.id ?? null]),
+        [
+            ["mine", 2, null],
+            ["p:amy", 1, 7],
+            ["p:zoe", 2, null], // 不在 people 裡 = 已經沒有存取權 / not in people = no access any more
+            ["unmanaged", 2, null],
+        ]
+    );
+    // 沒有別人的金鑰：一段，不加標題。/ No one else's keys: one section, no headers.
+    assert.equal(rowSections([row("service"), row("manual", { owner: null })], []).sectioned, false);
 });
