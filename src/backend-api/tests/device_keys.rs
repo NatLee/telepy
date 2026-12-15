@@ -680,3 +680,39 @@ async fn keys_go_to_the_file_the_server_reads() {
     assert!(!read("authorized_keys2").contains(&alice.key.bare()), "{}", read("authorized_keys2"));
     assert!(!lab.laptop_exec(&alice, &to_root, "echo in").await.ok);
 }
+
+/// 某台裝置的檔案裡有另一條通道的裝置金鑰（那台電腦能登入這個帳號）：面板的列說是哪條通道的，看不到那條通道的人只看到「另一條通道」。
+/// A device's file holds another tunnel's device key (that computer can sign in to this account): the panel's row says
+/// which tunnel; someone who cannot see that tunnel only gets "another tunnel".
+#[tokio::test]
+async fn a_tunnel_key_in_another_devices_file_is_named() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let bob = lab.user("bob").await;
+    let mini = lab.machine("mini", &[("ubuntu", &[&lab.service])], false).await;
+    let mac = lab.device(&alice, "mac-mini", &mini).await;
+    let boxm = lab.machine("hd-dev", &[("ubuntu", &[&lab.service])], false).await;
+    let home = boxm.account_home("ubuntu");
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    // mac-mini 的通道金鑰被手動放進 hd-dev。/ mac-mini's tunnel key placed on hd-dev by hand.
+    let content = format!("{}\n{}\n", std::fs::read_to_string(home.join(".ssh/authorized_keys")).unwrap_or_default().trim_end(), mac.key.public);
+    std::fs::write(home.join(".ssh/authorized_keys"), content).unwrap();
+    let dev = lab.device(&alice, "hd-dev", &boxm).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let r = lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let rows = r.json["view"]["accounts"][0]["rows"].as_array().unwrap().clone();
+    let row = rows.iter().find(|r| !r["device_of"].as_array().unwrap().is_empty()).unwrap_or_else(|| panic!("no tunnel key row: {}", r.text));
+    assert_eq!((row["device_of"][0]["id"].as_i64(), row["device_of"][0]["name"].as_str(), row["owner"].as_str()), (Some(mac.tunnel_id), Some("mac-mini"), None), "{}", r.text);
+
+    // bob 是 hd-dev 的管理者，但看不到 mac-mini：只知道是另一條通道。/ bob manages hd-dev but cannot see mac-mini.
+    lab.share(&alice, &dev, &bob, "admin", &[]).await;
+    let r = lab.app.get(&path(dev.tunnel_id, "device-keys"), Some(&bob.token)).await;
+    let rows = r.json["view"]["accounts"][0]["rows"].as_array().unwrap().clone();
+    let row = rows.iter().find(|r| !r["device_of"].as_array().unwrap().is_empty()).unwrap_or_else(|| panic!("no tunnel key row: {}", r.text));
+    assert_eq!((row["device_of"][0]["id"].is_null(), row["device_of"][0]["name"].is_null()), (true, true), "{}", r.text);
+}

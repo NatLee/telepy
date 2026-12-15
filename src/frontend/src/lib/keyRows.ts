@@ -68,7 +68,7 @@ export function fieldsMatch(fields: (string | number | null | undefined)[], term
 }
 
 export function rowMatches(r: ViewRow, terms: string[]): boolean {
-    return fieldsMatch([r.name, r.owner, r.comment, r.fingerprint, r.key_type, r.bits, r.options, r.raw, r.error], terms);
+    return fieldsMatch([r.name, r.owner, r.comment, r.fingerprint, r.key_type, r.bits, r.options, r.raw, r.error, ...(r.device_of ?? []).map((d) => d.name)], terms);
 }
 
 /** 能從裝置移除的列：不是 Telepy 放的、有指紋（後端也會擋服務金鑰與清單上的）。 */
@@ -151,19 +151,26 @@ export function liveSelection(selected: Set<string>, accounts: ViewAccount[]): S
  * 一個帳號卡裡的列依「誰的」分段：你的（含 Telepy 服務金鑰）→ 每個別人一段（他怎麼拿到這條通道：`person`，找不到 = 已經沒有
  * 存取權）→ 不是 Telepy 加的（沒有擁有者的列）。沒有別人的金鑰時只有一段，畫面照舊不加段落標題（`sectioned` = false）。
  * 每段裡照原本的順序。
+ * (Tunnel device keys come right after yours, in a section of their own: they stand for a computer, not a person.)
  * One account card's rows in sections by whose they are: yours (the Telepy service key too) → one per other person (how
  * they have this tunnel: `person`; none = no access any more) → not added by Telepy (rows without an owner). With no one
  * else's keys there is one section and no headers (`sectioned` = false). Rows keep their order inside a section.
  */
 export interface RowSection {
     key: string;
-    kind: "mine" | "person" | "unmanaged";
+    kind: "mine" | "device" | "person" | "unmanaged";
     owner: string | null;
     person: DevicePerson | null;
     rows: ViewRow[];
 }
 
 export function rowSections(rows: ViewRow[], people: DevicePerson[]): { sections: RowSection[]; sectioned: boolean } {
+    // 某條通道的裝置金鑰：自成一段（它代表的是那台電腦能登入，不是某個人）——就算它也登記成某人的個人金鑰。
+    // A tunnel's device key: a section of its own (it means that computer can sign in, not a person) — even when it is
+    // also registered as someone's personal key.
+    const isDevice = (r: ViewRow) => r.state !== "service" && (r.device_of?.length ?? 0) > 0;
+    const devices = rows.filter(isDevice);
+    rows = rows.filter((r) => !isDevice(r));
     const mine = rows.filter((r) => r.state === "service" || r.mine);
     // 手動貼進檔案的（manual / unknown）就算認得是誰的，也不是經由分享加的：歸到「不是 Telepy 加的」。
     // Hand-added lines (manual / unknown) are not added through a share even when the owner is known: "not added by Telepy".
@@ -173,7 +180,8 @@ export function rowSections(rows: ViewRow[], people: DevicePerson[]): { sections
     const owners = [...new Set(others.map((r) => r.owner as string))].sort((a, b) => a.localeCompare(b));
     const sections: RowSection[] = [];
     if (mine.length) sections.push({ key: "mine", kind: "mine", owner: null, person: null, rows: mine });
+    if (devices.length) sections.push({ key: "devices", kind: "device", owner: null, person: null, rows: devices });
     for (const o of owners) sections.push({ key: `p:${o}`, kind: "person", owner: o, person: people.find((p) => p.username === o) ?? null, rows: others.filter((r) => r.owner === o) });
     if (unmanaged.length) sections.push({ key: "unmanaged", kind: "unmanaged", owner: null, person: null, rows: unmanaged });
-    return { sections, sectioned: owners.length > 0 };
+    return { sections, sectioned: owners.length > 0 || devices.length > 0 };
 }

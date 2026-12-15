@@ -61,6 +61,18 @@ pub struct Row {
     /// The key owner's account is disabled: `removing` = Telepy is taking it off; `manual` = added by hand, Telepy
     /// leaves it, a manager has to remove it.
     pub owner_disabled: bool,
+    /// 這把也是哪些通道的裝置金鑰（那台裝置用它連上 Telepy；在這裡代表那台電腦能登入這個帳號）。看不到的通道沒有名字。
+    /// The tunnels whose device key this is (that device connects to Telepy with it; here it means that computer can sign
+    /// in to this account). Tunnels the viewer cannot see have no name.
+    pub device_of: Vec<DeviceOf>,
+}
+
+/// 一條用這把當裝置金鑰的通道。/ A tunnel whose device key this is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeviceOf {
+    /// null = 你看不到那條通道。/ null = a tunnel you cannot see.
+    pub id: Option<i64>,
+    pub name: Option<String>,
 }
 
 /// 一個金鑰群組（名稱給畫面用）。/ A key group, named for display.
@@ -160,6 +172,7 @@ fn base(state: RowState) -> Row {
         direct: false,
         groups: Vec::new(),
         owner_disabled: false,
+        device_of: Vec::new(),
     }
 }
 

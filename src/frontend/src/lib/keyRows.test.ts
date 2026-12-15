@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { filterAccounts, inBucket, ownerDisabledNote, rowSections, splitUnplaced } from "./keyRows.ts";
+import { filterAccounts, inBucket, ownerDisabledNote, rowMatches, rowSections, splitUnplaced } from "./keyRows.ts";
 import type { DeviceKeyEntry, ViewAccount, ViewRow } from "../types/keys.ts";
 
 function row(state: ViewRow["state"], extra: Partial<ViewRow> = {}): ViewRow {
@@ -75,4 +75,18 @@ test("rows in sections by whose they are", () => {
     );
     // 沒有別人的金鑰：一段，不加標題。/ No one else's keys: one section, no headers.
     assert.equal(rowSections([row("service"), row("manual", { owner: null })], []).sectioned, false);
+});
+
+test("a tunnel's device key gets a section of its own, even when it is someone's personal key too", () => {
+    const rs = [
+        row("service"),
+        row("installed", { owner: "nat", mine: true, user_key_id: 1, device_of: [{ id: 3, name: "mac-mini" }] }),
+        row("unknown", { owner: null, mine: false, device_of: [{ id: null, name: null }] }),
+        row("installed", { owner: "nat", mine: true, user_key_id: 2 }),
+    ];
+    const { sections, sectioned } = rowSections(rs, []);
+    assert.equal(sectioned, true);
+    assert.deepEqual(sections.map((s) => [s.kind, s.rows.length]), [["mine", 2], ["device", 2]]);
+    // 搜尋也找得到裝置名稱。/ The search finds the device's name too.
+    assert.equal(rowMatches(rs[1], ["mac-mini"]), true);
 });
