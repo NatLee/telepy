@@ -400,8 +400,10 @@ function KeyDetailsBody({
         <Modal
             isOpen
             onClose={onClose}
-            // 標題是這把金鑰的名稱（跟裝置的「db-01 的金鑰」一樣說是哪一個；手機上側欄沒有名稱）。
-            // The title is the key's name (like a device's "db-01's keys"; phones show no name in the rail).
+            // 身分卡：上方小字說這是一把 SSH 金鑰，大標題是它的名稱（跟裝置視窗同一個樣子；手機上側欄沒有名稱）。
+            // An identity card: a small line says this is an SSH key, the title is its name (as on a device; phones
+            // show no name in the rail).
+            eyebrow={t("keys.key.kind")}
             title={keyItem.host_friendly_name}
             description={
                 <span className="flex flex-wrap items-center gap-1.5">
