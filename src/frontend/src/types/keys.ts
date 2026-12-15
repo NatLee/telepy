@@ -191,6 +191,8 @@ export interface ViewRow {
     groups?: NamedRef[];
     /** 金鑰擁有者的帳號停用了（removing = Telepy 正在拿掉；manual = 手動加的，Telepy 不動）。/ The key owner is disabled. */
     owner_disabled?: boolean;
+    /** 這把也是哪些通道的裝置金鑰（id / name 是 null = 你看不到那條通道）。/ The tunnels whose device key this is (null = one you cannot see). */
+    device_of?: { id: number | null; name: string | null }[];
 }
 
 export interface ViewAccount {

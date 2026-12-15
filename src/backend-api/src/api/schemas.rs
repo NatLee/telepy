@@ -3680,6 +3680,14 @@ pub struct DeviceKeyViewRow {
     pub groups: Vec<NamedRef>,
     /// The key owner's account is disabled (`removing`: Telepy is taking it off; `manual`: added by hand, Telepy leaves it)
     pub owner_disabled: bool,
+    /// The tunnels whose device key this is (that device connects to Telepy with it); `id` / `name` null = a tunnel you cannot see
+    pub device_of: Vec<ViewRowDeviceOf>,
+}
+
+#[derive(ToSchema)]
+pub struct ViewRowDeviceOf {
+    pub id: Option<i64>,
+    pub name: Option<String>,
 }
 
 /// `POST …/ssh-check`: the keys this computer's ssh would offer.

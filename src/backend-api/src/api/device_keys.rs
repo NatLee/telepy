@@ -23,6 +23,7 @@ use axum::Json;
 use serde_json::{json, Value};
 
 use super::AppJson;
+use crate::auth::extractor::Delegated;
 use crate::auth::AuthUser;
 use crate::db::{self, device_keys::Installed, device_keys::SyncStatus, tunnels::Tunnel};
 use crate::device_keys::authorized_keys::{parse_authorized_keys, parse_public_key, plan_removal, remove_key_lines, restore_lines};
@@ -173,7 +174,7 @@ async fn visible_accounts(state: &AppState, t: &Tunnel, user_id: i64, manager: b
 
 /// 合併檢視：清單 × Telepy 裝過的 × 最近一次讀到的檔案（`device_keys::view`）。不連裝置。
 /// The merged per-account view; never dials the device.
-async fn build_view(state: &AppState, t: &Tunnel, snap: &Snapshot, accounts: &[String], viewer: i64, manager: bool) -> ApiResult<Vec<view::AccountView>> {
+async fn build_view(state: &AppState, t: &Tunnel, snap: &Snapshot, accounts: &[String], viewer: i64, manager: bool, delegated: &Delegated) -> ApiResult<Vec<view::AccountView>> {
     let desired: BTreeMap<String, BTreeSet<String>> = snap.desired.iter().map(|(a, keys)| (a.clone(), keys.keys().cloned().collect())).collect();
     let installed: Vec<(String, String, String, Option<i64>)> = snap.installed.iter().map(|i| (i.username.clone(), i.key_bare.clone(), i.fingerprint.clone(), i.user_id)).collect();
     let mut errors: HashMap<String, String> = snap.sync.values().filter(|s| !s.ok).filter_map(|s| s.error.clone().map(|e| (s.username.clone(), e))).collect();
@@ -231,7 +232,7 @@ async fn build_view(state: &AppState, t: &Tunnel, snap: &Snapshot, accounts: &[S
         });
         sources.insert(key_id, view::Sources { direct: list.iter().any(|e| e.is_direct()), groups });
     }
-    Ok(view::build(&view::Inputs {
+    let mut views = view::build(&view::Inputs {
         accounts,
         desired: &desired,
         installed: &installed,
@@ -247,7 +248,31 @@ async fn build_view(state: &AppState, t: &Tunnel, snap: &Snapshot, accounts: &[S
         restrictions: &restrictions,
         sources: &sources,
         disabled: &db::users::inactive_ids(&state.db).await?,
-    }))
+    });
+    // 哪些列其實是某條通道的裝置金鑰：用指紋對每條通道的金鑰。看得到的通道給名字，看不到的只說「另一條通道」。
+    // Which rows are some tunnel's device key: fingerprints against every tunnel's key. Tunnels the viewer can see are
+    // named, the rest only "another tunnel".
+    // 沒有列就不必比對（每條通道的金鑰都要讀）。/ No rows: nothing to compare (it reads every tunnel's key).
+    if views.iter().all(|a| a.rows.iter().all(|r| r.fingerprint.is_none())) {
+        return Ok(views);
+    }
+    // 看得到的通道：自己的與分享給自己的，再受限於 token 的通道限制（限定通道的 token 不會知道別條通道的名字）。
+    // Visible tunnels: owned and shared, within the token's tunnel restriction (a tunnel-limited token learns no other name).
+    let visible: BTreeSet<i64> = db::tunnels::visible_to(&state.db, viewer).await?.iter().map(|t| t.id).filter(|id| delegated.allows(*id)).collect();
+    let mut tunnel_keys: HashMap<String, Vec<view::DeviceOf>> = HashMap::new();
+    for (id, name, key) in db::tunnels::all_device_keys(&state.db).await? {
+        let Some(p) = parse_public_key(&key) else { continue };
+        let seen = visible.contains(&id);
+        tunnel_keys.entry(p.fingerprint).or_default().push(view::DeviceOf { id: seen.then_some(id), name: seen.then_some(name) });
+    }
+    for a in &mut views {
+        for r in &mut a.rows {
+            if let Some(list) = r.fingerprint.as_ref().and_then(|f| tunnel_keys.get(f)) {
+                r.device_of = list.clone();
+            }
+        }
+    }
+    Ok(views)
 }
 
 /// 重讀這些帳號的檔案（最近 `fresh` 內讀過的跳過），失敗的記下原因。/ Re-read accounts not read within `fresh`.
@@ -268,7 +293,7 @@ async fn refresh_snapshots(state: &AppState, t: &Tunnel, accounts: &[String], fr
     let _ = tokio::time::timeout(AUDIT_TIMEOUT, futures::future::join_all(reads)).await;
 }
 
-async fn device_json(state: &AppState, user_id: i64, t: &Tunnel) -> ApiResult<Value> {
+async fn device_json(state: &AppState, user_id: i64, t: &Tunnel, delegated: &Delegated) -> ApiResult<Value> {
     // 回覆用「現在」的權限：寫入或同步可能跑了一陣子，期間暫時提升的權限到期了，或分享被收回。
     // The reply uses the permission as of now: a write or sync may have taken a while, long enough for a temporary
     // raise to run out or the share to be taken back.
@@ -368,7 +393,7 @@ async fn device_json(state: &AppState, user_id: i64, t: &Tunnel) -> ApiResult<Va
         .collect();
     let my_key_groups = my_key_groups_here(state, user_id, t.id, &my_groups_of).await?;
     let view_accounts = visible_accounts(state, t, user_id, manager, &snap.desired).await?;
-    let view = build_view(state, t, &snap, &view_accounts, user_id, manager).await?;
+    let view = build_view(state, t, &snap, &view_accounts, user_id, manager, delegated).await?;
     let platform = state.device_keys.cached_platform(t.reverse_port).map(|p| json!({ "windows": p.windows, "error": p.error }));
     let reply = json!({
         "tunnel": { "id": t.id, "host_friendly_name": t.host_friendly_name, "online": dk::online(state, t.reverse_port), "role": eff.label() },
@@ -388,7 +413,7 @@ async fn device_json(state: &AppState, user_id: i64, t: &Tunnel) -> ApiResult<Va
     // The permission changed while the reply was built (reading the device can take a while): manager-only data must not
     // go out, so build it once more with the permission now (no longer a manager, so it does not recurse again).
     if manager && !permissions::effective_for(&state.db, user_id, t).await?.is_some_and(|e| e.satisfies(Permission::Admin)) {
-        return Box::pin(device_json(state, user_id, t)).await;
+        return Box::pin(device_json(state, user_id, t, delegated)).await;
     }
     Ok(reply)
 }
@@ -472,9 +497,9 @@ async fn my_key_groups_here(state: &AppState, user_id: i64, tunnel_id: i64, grou
 }
 
 #[utoipa::path(get, path = "/api/reverse/server/{id}/device-keys", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, body = super::schemas::DeviceKeys), (status = 404, body = super::schemas::ErrorBody)))]
-async fn show(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+async fn show(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let (t, _) = access(&state, me.id, id).await?;
-    Ok(Json(device_json(&state, me.id, &t).await?))
+    Ok(Json(device_json(&state, me.id, &t, &delegated).await?))
 }
 
 /// `accounts`：沒給 / null = 每個允許的帳號；否則是這條隧道的 username id（非空、去重、排序），不是的回 400 `bad_accounts`。
@@ -498,7 +523,7 @@ async fn chosen_accounts(state: &AppState, t: &Tunnel, body: &Value) -> ApiResul
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-keys", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::DeviceKeysAdd, responses((status = 200, body = super::schemas::DeviceKeys), (status = 400, description = "Missing ids, a key that is not yours, or bad account ids (code bad_accounts)", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn add(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn add(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let (t, _) = access(&state, me.id, id).await?;
     let ids: Vec<i64> = match body.get("user_key_ids") {
         Some(Value::Array(a)) if !a.is_empty() => a.iter().filter_map(Value::as_i64).collect(),
@@ -519,11 +544,11 @@ async fn add(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Pa
         }
     }
     state.device_keys.kick(t.id);
-    Ok(Json(device_json(&state, me.id, &t).await?))
+    Ok(Json(device_json(&state, me.id, &t, &delegated).await?))
 }
 
 #[utoipa::path(patch, path = "/api/reverse/server/{id}/device-keys/{key_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("key_id" = i64, Path, description = "User key id")), request_body = super::schemas::DeviceKeyAccounts, responses((status = 200, body = super::schemas::DeviceKeys), (status = 400, description = "Bad account ids (code bad_accounts)", body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn set_accounts(State(state): State<AppState>, AuthUser(me): AuthUser, Path((id, key_id)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn set_accounts(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path((id, key_id)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let (t, eff) = access(&state, me.id, id).await?;
     let entry = db::device_keys::entries_for_tunnel(&state.db, t.id).await?.into_iter().find(|e| e.user_key_id == key_id);
     let Some(entry) = entry else { return Err(ApiError::not_found("This key is not in the device's key list")) };
@@ -533,11 +558,11 @@ async fn set_accounts(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     let accounts = chosen_accounts(&state, &t, &body).await?;
     db::device_keys::set_entry_accounts(&state.db, t.id, key_id, accounts.as_deref()).await?;
     state.device_keys.kick(t.id);
-    Ok(Json(device_json(&state, me.id, &t).await?))
+    Ok(Json(device_json(&state, me.id, &t, &delegated).await?))
 }
 
 #[utoipa::path(delete, path = "/api/reverse/server/{id}/device-keys/{key_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("key_id" = i64, Path, description = "User key id")), responses((status = 200, body = super::schemas::DeviceKeys), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn remove(State(state): State<AppState>, AuthUser(me): AuthUser, Path((id, key_id)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
+async fn remove(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path((id, key_id)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
     let (t, eff) = access(&state, me.id, id).await?;
     let entry = db::device_keys::entries_for_tunnel(&state.db, t.id).await?.into_iter().find(|e| e.user_key_id == key_id);
     let Some(entry) = entry else { return Err(ApiError::not_found("This key is not in the device's key list")) };
@@ -546,11 +571,11 @@ async fn remove(State(state): State<AppState>, AuthUser(me): AuthUser, Path((id,
     }
     db::device_keys::delete_entry(&state.db, t.id, key_id).await?;
     state.device_keys.kick(t.id);
-    Ok(Json(device_json(&state, me.id, &t).await?))
+    Ok(Json(device_json(&state, me.id, &t, &delegated).await?))
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-keys/sync", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, body = super::schemas::DeviceKeys), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "Device offline (code device_offline)", body = super::schemas::ErrorBody)))]
-async fn sync_now(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+async fn sync_now(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let (t, eff) = access(&state, me.id, id).await?;
     match dk::sync_tunnel(&state, t.id, true).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))? {
         dk::SyncOutcome::Offline => Err(coded(StatusCode::CONFLICT, "device_offline", "The device is offline; changes will be applied when it reconnects.")),
@@ -560,7 +585,7 @@ async fn sync_now(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id
             let desired = dk::desired(&state.db, &t).await?;
             let accounts = visible_accounts(&state, &t, me.id, eff.satisfies(Permission::Admin), &desired).await?;
             refresh_snapshots(&state, &t, &accounts, FRESH).await;
-            Ok(Json(device_json(&state, me.id, &t).await?))
+            Ok(Json(device_json(&state, me.id, &t, &delegated).await?))
         }
     }
 }

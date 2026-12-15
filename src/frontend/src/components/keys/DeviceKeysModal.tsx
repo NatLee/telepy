@@ -25,6 +25,7 @@ import {
     History,
     Info,
     KeyRound,
+    Laptop,
     Layers,
     Loader2,
     Lock,
@@ -354,7 +355,20 @@ function KeyRowView({
                     <StateBadge row={row} online={d.tunnel.online} />
                     <span className="min-w-0 truncate text-sm text-foreground">{row.state === "invalid" ? t("keys.row.invalidLine", { line: row.line_no ?? "?" }) : title}</span>
                     {/* 別人的列在他自己那段裡（標題已寫名字），不再重複名字。/ Others' rows sit under their own section header, which names them. */}
-                    {row.owner && row.state !== "service" && (row.mine || !(d.people?.length)) && <Chip tone={row.mine ? "primary" : "neutral"}>{row.mine ? t("keys.device.you") : row.owner}</Chip>}
+                    {row.owner && row.state !== "service" && (row.mine || !(d.people?.length) || (row.device_of?.length ?? 0) > 0) && <Chip tone={row.mine ? "primary" : "neutral"}>{row.mine ? t("keys.device.you") : row.owner}</Chip>}
+                    {/* 某條通道的裝置金鑰：說是哪台裝置（看不到的寫「另一條通道」）。/ A tunnel's device key: which device (or "another tunnel"). */}
+                    {(row.device_of ?? []).length > 0 && (
+                        <Chip className="max-w-full items-start bg-info/10 text-info" title={t("keys.people.deviceKeyTip", { names: (row.device_of ?? []).map((x) => x.name ?? t("keys.people.otherTunnel")).join(", ") })}>
+                            <Laptop className="mt-[0.1875rem] shrink-0" aria-hidden />
+                            <span className="min-w-0 whitespace-normal text-left [overflow-wrap:anywhere]">
+                                {(row.device_of ?? []).length === 1
+                                    ? t("keys.deviceOf.chip", { name: row.device_of?.[0]?.name ?? t("keys.people.otherTunnel") })
+                                    : t("keys.deviceOf.chipMany", { count: (row.device_of ?? []).length })}
+                                {/* 好幾條時名字也給螢幕報讀。/ Several: the names for screen readers too. */}
+                                {(row.device_of ?? []).length > 1 && <span className="sr-only">: {(row.device_of ?? []).map((x) => x.name ?? t("keys.people.otherTunnel")).join(", ")}</span>}
+                            </span>
+                        </Chip>
+                    )}
                     {uniqueGroups(row.groups ?? []).map((g) => (
                         <Chip key={g.id} title={row.mine ? t("groups.viaGroupTip", { name: g.name }) : t("groups.viaGroupOther", { name: g.name, owner: row.owner ?? "" })}>
                             <Layers aria-hidden /> {t("groups.viaGroupShort", { name: g.name })}
@@ -519,6 +533,12 @@ function SectionHeader({ section, tunnelId }: { section: ReturnType<typeof rowSe
         <h4 className="flex flex-wrap items-center gap-x-2 gap-y-1 border-y border-border/70 bg-surface/60 px-3.5 py-1.5 text-xs font-normal text-muted-foreground first:border-t-0">
             {section.kind === "mine" ? (
                 <span>{t("keys.people.mine")}</span>
+            ) : section.kind === "device" ? (
+                <span className="inline-flex flex-wrap items-center gap-x-1.5">
+                    <Laptop size={12} className="shrink-0 text-muted-foreground" aria-hidden />
+                    <span className="text-foreground">{t("keys.people.devices")}</span>
+                    <span>· {t("keys.people.devicesHint")}</span>
+                </span>
             ) : section.kind === "unmanaged" ? (
                 <span>{t("keys.people.unmanaged")}</span>
             ) : (
