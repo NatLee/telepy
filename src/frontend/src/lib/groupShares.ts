@@ -17,6 +17,8 @@ export interface GroupShare {
     members: number;
     /** 成員名稱（只給能管分享的人）。/ Member names (only for those who manage sharing). */
     member_names: string[] | null;
+    /** 其中帳號被停用的（只給能管分享的人）。/ Those whose account is disabled (managers only). */
+    member_disabled?: string[] | null;
     /** 經由這筆拿到存取的人數。/ Members holding access through it. */
     through: number;
     /** 另有直接分享、照自己那筆的人數。/ Members with a direct share of their own. */
@@ -79,6 +81,7 @@ export function parseGroupShares(v: unknown): GroupShareList {
                 name: typeof r.name === "string" ? r.name : "",
                 members: num(r.members),
                 member_names: Array.isArray(r.member_names) ? r.member_names.filter((n): n is string => typeof n === "string") : null,
+                member_disabled: Array.isArray(r.member_disabled) ? r.member_disabled.filter((n): n is string => typeof n === "string") : null,
                 through: num(r.through),
                 direct: num(r.direct),
                 elsewhere: num(r.elsewhere),

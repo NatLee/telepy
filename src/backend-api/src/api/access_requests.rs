@@ -132,12 +132,18 @@ async fn username_of(state: &AppState, id: Option<i64>) -> ApiResult<Option<Stri
     })
 }
 
+/// 申請人：名字與帳號還能不能用（停用了就標出來，核准也沒有用）。/ The requester: name and whether the account works.
+async fn requester_json(state: &AppState, id: i64) -> ApiResult<Value> {
+    let u = db::users::by_id(&state.db, id).await?;
+    Ok(json!({ "id": id, "username": u.as_ref().map(|u| u.username.clone()), "is_active": u.as_ref().is_none_or(|u| u.is_active) }))
+}
+
 async fn request_json(state: &AppState, r: &AccessRequest, names: &HashMap<i64, String>) -> ApiResult<Value> {
     let accounts: Vec<Value> = r.usernames().iter().map(|id| json!({ "id": id, "username": names.get(id) })).collect();
     Ok(json!({
         "id": r.id,
         "tunnel_id": r.tunnel_id,
-        "requester": { "id": r.requester_id, "username": username_of(state, Some(r.requester_id)).await? },
+        "requester": requester_json(state, r.requester_id).await?,
         "accounts": accounts,
         "permission": r.permission,
         "duration_secs": r.duration_secs,

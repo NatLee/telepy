@@ -322,6 +322,8 @@ export function nameProblem(name: string): "empty" | "long" | null {
 export interface ImpactPerson {
     user_id: number;
     username: string;
+    /** false = 帳號被停用。/ false = the account is disabled. */
+    is_active?: boolean;
     tunnels: { id: number; name: string }[];
 }
 
@@ -339,6 +341,7 @@ function people(v: unknown): ImpactPerson[] {
         .map((p) => ({
             user_id: num(p.user_id),
             username: str(p.username) || `#${num(p.user_id)}`,
+            is_active: p.is_active !== false,
             tunnels: (Array.isArray(p.tunnels) ? p.tunnels : [])
                 .map(obj)
                 .filter((t) => typeof t.id === "number")

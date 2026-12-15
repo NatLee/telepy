@@ -158,6 +158,7 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                                         )}
                                         <span className="text-xs text-muted-foreground">
                                             {t("share.group.counts", { members: g.members, through: g.through })}
+                                            {(g.member_disabled?.length ?? 0) > 0 && <span className="text-warning"> · {t("share.group.disabledCount", { count: g.member_disabled?.length ?? 0 })}</span>}
                                             {memberParts(g).map((part) => (
                                                 <React.Fragment key={part}>
                                                     {" · "}
@@ -169,7 +170,7 @@ export function ShareModalGroups({ tunnelId, isOpen, tunnelUsernames, readOnly, 
                                     </span>
                                 </div>
                                 <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-                                    {g.member_names && <MemberNamesPopover title={t("share.group.membersOf", { name: g.name })} names={g.member_names} />}
+                                    {g.member_names && <MemberNamesPopover title={t("share.group.membersOf", { name: g.name })} names={g.member_names} disabled={g.member_disabled ?? []} />}
                                     <button
                                         type="button"
                                         disabled={!canAdd || tunnelUsernames.length === 0}

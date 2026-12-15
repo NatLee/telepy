@@ -20,6 +20,7 @@ import { useI18n } from "@/lib/i18n";
 import { ShareExpiryControl } from "@/components/tunnels/ShareExpiry";
 import { TemporaryGrantText } from "@/components/tunnels/AccessRequests";
 import type { MachineTokenRef } from "@/components/tunnels/KeepMachineTokens";
+import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
 
 export interface SharedUserRow {
     id: number;
@@ -241,16 +242,5 @@ export function ShareModalSharedList({
             )}
             <Pagination pager={pager} className="mt-2.5" />
         </section>
-    );
-}
-
-/** 帳號被停用的標記（分享名單、通道列表的名單、通道頁的存取分頁共用）。/ The disabled-account mark (share list, tunnel list's hover list, tunnel page's Access tab). */
-export function AccountDisabled() {
-    const { t } = useI18n();
-    return (
-        <span className="inline-flex shrink-0 items-center gap-1 text-xs text-warning" title={t("share.accountDisabledHint")}>
-            <span className="size-1.5 rounded-full bg-warning" aria-hidden />
-            {t("share.accountDisabled")}
-        </span>
     );
 }

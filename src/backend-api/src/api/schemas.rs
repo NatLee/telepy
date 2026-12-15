@@ -169,6 +169,15 @@ pub struct UserRef {
 }
 
 #[derive(ToSchema)]
+pub struct Requester {
+    pub id: i64,
+    /// null = 帳號已刪除。/ null = the account was deleted.
+    pub username: Option<String>,
+    /// 帳號還能用嗎（false = 停用：核准也登不進來）。/ Whether the account works (false = disabled: approving won't let them in).
+    pub is_active: bool,
+}
+
+#[derive(ToSchema)]
 pub struct RegisterData {
     pub user: UserRef,
 }
@@ -1217,7 +1226,7 @@ pub struct AccessRequestDecision {
 pub struct AccessRequestItem {
     pub id: i64,
     pub tunnel_id: i64,
-    pub requester: UserRef,
+    pub requester: Requester,
     pub accounts: Vec<UserRef>,
     pub permission: Option<String>,
     pub duration_secs: i64,
@@ -1541,6 +1550,8 @@ pub struct GroupShare {
     pub members: i64,
     /// 成員名稱（只給能管分享的人）。/ Members by name (only for those who manage sharing).
     pub member_names: Option<Vec<String>>,
+    /// 其中帳號被停用的（只給能管分享的人）。/ Those whose account is disabled (only for those who manage sharing).
+    pub member_disabled: Option<Vec<String>>,
     /// 經由這筆拿到存取的人數；另有直接分享的人照自己的。/ Members holding access through it; ones with a direct share keep theirs.
     pub through: i64,
     pub direct: i64,
@@ -3930,6 +3941,8 @@ pub struct TunnelDeleteSharee {
     pub username: String,
     #[schema(example = "view")]
     pub permission: String,
+    /// 帳號還能用嗎。/ Whether the account works.
+    pub is_active: bool,
 }
 
 /// A key Telepy installed on the device (from the device key list)
@@ -4734,6 +4747,8 @@ pub struct PreviewTunnel {
 pub struct PreviewPerson {
     pub user_id: i64,
     pub username: String,
+    /// 帳號還能用嗎（停用的人多拿到通道也登不進來）。/ Whether the account works (a disabled one gains nothing usable).
+    pub is_active: bool,
     pub tunnels: Vec<PreviewTunnel>,
 }
 

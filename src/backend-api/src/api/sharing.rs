@@ -495,6 +495,8 @@ async fn group_shares_json(state: &AppState, t: &Tunnel, me: i64, can_manage: bo
     let rows = db::sharing::for_tunnel(&state.db, t.id).await?;
     let active = crate::group_shares::active_shares(state).await?;
     let synced = db::group_shares::synced_groups(&state.db).await?;
+    // 停用的帳號：成員名單上標出來（分享還在，但他們登不進來）。/ Disabled accounts, marked in member lists.
+    let inactive = db::users::inactive_ids(&state.db).await?;
     let mut shares = Vec::new();
     let mut shared = std::collections::HashSet::new();
     for g in db::group_shares::for_tunnel(&state.db, t.id).await? {
@@ -524,6 +526,7 @@ async fn group_shares_json(state: &AppState, t: &Tunnel, me: i64, can_manage: bo
             "synced": synced.contains(&g.group_id),
             "members": members.len(),
             "member_names": if can_manage { json!(members.iter().map(|(_, n)| n).collect::<Vec<_>>()) } else { Value::Null },
+            "member_disabled": if can_manage { json!(members.iter().filter(|(uid, _)| inactive.contains(uid)).map(|(_, n)| n).collect::<Vec<_>>()) } else { Value::Null },
             "through": through,
             "direct": direct,
             "elsewhere": elsewhere,
@@ -628,7 +631,10 @@ async fn update_group_share(State(state): State<AppState>, AuthUser(me): AuthUse
     state.gateway.event("group_share", None, None, Some(t.id), format!("{} changed the share of \"{}\" with the group \"{name}\": {}", me.username, t.host_friendly_name, what.join(", "))).await;
     crate::group_shares::reconcile(&state, &std::collections::HashMap::new()).await?;
     state.hub.notify_user(me.id, &json!({ "action": "TUNNEL-PERMISSION-UPDATED", "tunnel_id": t.id }));
-    Ok(Json(group_shares_json(&state, &t, me.id, true).await?))
+    // 改完之後重新看一次：經由這個群組拿到 ADMIN 的人可能剛把自己降下來（成員名單只給還能管分享的人）。
+    // Look again after the change: someone holding ADMIN through this group may just have lowered it (member names are for managers only).
+    let still = permissions::check_share_access(&state.db, me.id, &t).await?;
+    Ok(Json(group_shares_json(&state, &t, me.id, still).await?))
 }
 
 /// 不再分享給這個群組：經由它拿到的人都結束（直接分享的人不受影響；owner / ADMIN）。

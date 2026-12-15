@@ -16,6 +16,7 @@ import { Chip } from "@/components/ui/section";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import type { DeleteCheck, DeleteCheckGrant, DeleteOptions, GrantChoice } from "@/hooks/useDeleteTunnel";
+import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
 
 type Tone = "danger" | "warning" | "neutral";
 
@@ -117,7 +118,12 @@ export function DeleteImpactMap({
                         {check.sharees.map((s) => (
                             <Row
                                 key={s.id}
-                                name={s.username}
+                                name={
+                                    <span className="inline-flex flex-wrap items-center gap-x-2">
+                                        {s.username}
+                                        {s.is_active === false && <AccountDisabled />}
+                                    </span>
+                                }
                                 detail={s.permission.toUpperCase()}
                                 outcome={<Outcome tone="danger">{t("deleteTunnel.outLosesAccess")}</Outcome>}
                             />

@@ -26,6 +26,7 @@ import { shareEndsIn, shareExpiryState } from "@/lib/shareExpiry";
 import { cn } from "@/lib/utils";
 import type { TranslationKey } from "@/locales/en";
 import type { AccessRequest, SharePermission } from "@/types/accessRequest";
+import { AccountDisabled } from "@/components/tunnels/AccountDisabled";
 
 const PERM_LABEL: Record<string, TranslationKey> = { view: "share.permView", edit: "share.permEdit", admin: "share.permAdmin" };
 const REASON_MAX = 500;
@@ -254,6 +255,8 @@ function PendingRequest({ request, busy, onApprove, onDeny }: { request: AccessR
                     {(request.requester.username ?? "?").slice(0, 1)}
                 </span>
                 <span className="text-sm text-foreground">{request.requester.username}</span>
+                {/* 申請人的帳號被停用：核准了他也登不進來。/ The requester is disabled: approving won't let them in. */}
+                {request.requester.is_active === false && <AccountDisabled />}
                 <span className="text-xs text-muted-foreground">{t("share.request.asksFor")}</span>
                 <RequestChips request={request} />
                 <span className="ml-auto text-xs text-muted-foreground" title={new Date(request.created_at).toLocaleString(locale)}>

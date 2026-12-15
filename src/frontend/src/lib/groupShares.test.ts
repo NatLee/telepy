@@ -5,12 +5,13 @@ import { groupShareSpots, mergeShares, memberParts, parseGroupShares, pickableGr
 test("the answer is parsed defensively", () => {
     const l = parseGroupShares({
         can_manage: true,
-        shares: [{ id: 3, group_id: 9, name: "ops", members: 4, member_names: ["bob", 2], through: 2, direct: 1, elsewhere: 1, owner_in: "yes", permission_type: "boss", expires_at: null, allowed_target_usernames: [{ id: 5, username: "ubuntu" }, { username: "x" }] }],
+        shares: [{ id: 3, group_id: 9, name: "ops", members: 4, member_names: ["bob", 2], member_disabled: ["bob", 7], through: 2, direct: 1, elsewhere: 1, owner_in: "yes", permission_type: "boss", expires_at: null, allowed_target_usernames: [{ id: 5, username: "ubuntu" }, { username: "x" }] }],
         groups: [{ id: 9, name: "ops", members: 4, shared: true }, { id: 10, name: "dev", members: 0 }, { name: "no id" }],
     });
     assert.equal(l.can_manage, true);
     assert.equal(l.shares[0].permission_type, "view", "unknown permissions read as view");
     assert.deepEqual(l.shares[0].member_names, ["bob"]);
+    assert.deepEqual(l.shares[0].member_disabled, ["bob"]);
     assert.deepEqual(l.shares[0].allowed_target_usernames, [{ id: 5, username: "ubuntu" }]);
     assert.deepEqual(pickableGroups(l).map((g) => g.name), ["dev"]);
     // 經由別的群組的人另外列出；擁有者只認 true。/ Members through another group are listed; owner_in only takes true.

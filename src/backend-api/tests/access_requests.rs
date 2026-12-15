@@ -70,6 +70,7 @@ async fn sharees_ask_and_owners_grant_for_a_while() {
     let r = lab.app.get(&list, Some(&carol.token)).await;
     assert_eq!(r.json["requests"][0]["status"], "pending", "{}", r.text);
     assert_eq!(r.json["requests"][0]["reason"], "deploy the fix");
+    assert_eq!(r.json["requests"][0]["requester"]["is_active"], true, "{}", r.text);
 
     // alice 核准、改成兩小時；第二個人再按就是 409。/ alice approves for two hours; a second decision is a 409.
     let r = lab.app.post(&approve, Some(&alice.token), json!({"duration_secs": 7200})).await;
