@@ -16,7 +16,6 @@ import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/section";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { TunnelLabels } from "@/components/tunnels/TunnelTags";
-import { FlowLink } from "@/components/keys/FlowParts";
 import { GroupMenu } from "@/components/keys/KeyGroupActions";
 import { cn } from "@/lib/utils";
 import { useI18n, type Translate } from "@/lib/i18n";
@@ -31,6 +30,8 @@ const DEVICES_SHOWN = 8;
 
 /** 狀態的顏色（點與進度條）與順序。/ State colours (dot and bar) and their order. */
 const STATE_ORDER: ReachState[] = ["installed", "waiting", "offline", "failed", "none"];
+/** 裝置清單的順序：要處理的在前。/ The device list's order: what needs attention first. */
+const NEED_ORDER: ReachState[] = ["failed", "waiting", "offline", "none", "installed"];
 const STATE_BG: Record<ReachState, string> = {
     installed: "bg-success",
     waiting: "bg-warning",
@@ -61,14 +62,37 @@ function stateLabel(t: Translate, s: ReachState, count: number): string {
     }
 }
 
-/** 一段的標題：圖示、名稱、數量。/ A step's title: icon, name, count. */
-function StepTitle({ icon: Icon, title, count }: { icon: React.ComponentType<{ size?: number; className?: string }>; title: string; count: number }) {
+/**
+ * 一段的標題：圖示、名稱、數量；寬的時候後面拉一條直線箭頭，一路接到下一段的標題（三段的標題在同一條軌道上）。
+ * A step's title: icon, name, count; when wide, a straight arrowed line runs from it to the next step's title (the
+ * three titles sit on one rail).
+ */
+function StepTitle({ icon: Icon, title, count, link }: { icon: React.ComponentType<{ size?: number; className?: string }>; title: string; count: number; link?: "success" | "neutral" }) {
     return (
-        <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground @3xl:pr-2">
             <Icon size={13} className="shrink-0 text-primary" aria-hidden />
-            <span>{title}</span>
-            <span className="tabular-nums text-foreground/70">{count}</span>
+            <span className="shrink-0">{title}</span>
+            <span className="shrink-0 tabular-nums text-foreground/70">{count}</span>
+            {link && (
+                <span className={cn("ml-2 hidden min-w-6 flex-1 items-center @3xl:flex", link === "success" ? "text-success" : "text-muted-foreground/40")} aria-hidden>
+                    <span className="h-px flex-1 bg-current" />
+                    <svg className="-ml-px h-2 w-1.5 shrink-0" viewBox="0 0 6 8" fill="none" stroke="currentColor" strokeWidth={1.25} strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M1 1.5 4.5 4 1 6.5" vectorEffect="non-scaling-stroke" />
+                    </svg>
+                </span>
+            )}
         </div>
+    );
+}
+
+/** 窄的時候兩段之間往下的箭頭（寬的時候由標題的軌道連起來）。/ The downward arrow between steps when narrow (the title rail joins them when wide). */
+function DownLink({ tone }: { tone: "success" | "neutral" }) {
+    return (
+        <span className={cn("flex justify-start pl-1 @3xl:hidden", tone === "success" ? "text-success" : "text-muted-foreground/40")} aria-hidden>
+            <svg className="h-4 w-2" viewBox="0 0 8 16" fill="none" stroke="currentColor" strokeWidth={1.25} strokeLinecap="round" strokeLinejoin="round">
+                <path d="M4 1v13M1.5 11.5 4 14l2.5-2.5" vectorEffect="non-scaling-stroke" />
+            </svg>
+        </span>
     );
 }
 
@@ -97,7 +121,8 @@ function GrantRow({ group, grant, tunnelGroups, onChange, onRevoke }: { group: K
     return (
         <li className="group/grant flex min-w-0 items-start gap-1.5">
             {grant.tunnel_group ? <FolderTree size={13} className="mt-[0.2rem] shrink-0 text-muted-foreground" aria-hidden /> : <HardDrive size={13} className="mt-[0.2rem] shrink-0 text-muted-foreground" aria-hidden />}
-            <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            {/* 不撐滿：「⋯」緊跟在名稱後面。/ Not stretched: the "⋯" follows the name. */}
+            <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
                 <span className="min-w-0 text-sm text-foreground [overflow-wrap:anywhere]">{target}</span>
                 {size !== null && <span className="text-xs tabular-nums text-muted-foreground">{size === 1 ? t("groups.grant.devices.one") : t("groups.grant.devices.other", { count: size })}</span>}
                 {grant.accounts !== null && (
@@ -160,7 +185,11 @@ export function KeyGroupCard({
     const lit = members.length > 0 && g.grants.length > 0;
     const shownKeys = open.keys ? members : members.slice(0, KEYS_SHOWN);
     const shownGrants = open.grants ? g.grants : g.grants.slice(0, GRANTS_SHOWN);
-    const shownDevices = open.devices ? reach.rows : reach.rows.slice(0, DEVICES_SHOWN);
+    // 有問題的排前面（失敗 → 等待 → 離線 → 沒帳號 → 已裝上），收成「+N」時才不會把要處理的那台藏起來；同狀態維持原順序。
+    // Trouble first (failed → waiting → offline → no account → installed), so folding into "+N" never hides the
+    // device that needs attention; the order within a state is kept.
+    const byNeed = [...reach.rows].sort((a, b) => NEED_ORDER.indexOf(a.state) - NEED_ORDER.indexOf(b.state));
+    const shownDevices = open.devices ? byNeed : byNeed.slice(0, DEVICES_SHOWN);
 
     return (
         <li id={id} aria-labelledby={`${id}-title`} className="scroll-mt-20 overflow-hidden rounded-xl border border-border bg-card shadow-card">
@@ -188,26 +217,32 @@ export function KeyGroupCard({
             <div className="px-4 py-4">
                 {/* 不用 FlowRow：它是 role="img"，裡面的按鈕讀屏器會讀不到。/ Not FlowRow: it is role="img", which hides the buttons inside from screen readers. */}
                 <div className="@container">
-                <div className="flex flex-col @3xl:flex-row @3xl:items-start" aria-label={t("groups.flow.aria", { group: g.name })} role="group">
+                {/* 寬的時候三段按 1 : 1 : 2 分寬度（卡片多寬都填滿），窄的時候往下排。/ Wide: the three steps share the width 1 : 1 : 2 (filling any card width); narrow: they stack. */}
+                <div className="grid gap-y-2 @3xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)] @3xl:gap-y-0" aria-label={t("groups.flow.aria", { group: g.name })} role="group">
                     {/* 金鑰 / Keys */}
-                    <section className="flex min-w-0 flex-col gap-2 @3xl:w-[11rem] @3xl:shrink-0">
-                        <StepTitle icon={KeyRound} title={t("groups.list.keys")} count={members.length} />
+                    <section className="flex min-w-0 flex-col gap-2.5">
+                        <StepTitle icon={KeyRound} title={t("groups.list.keys")} count={members.length} link={lit ? "success" : "neutral"} />
                         {members.length === 0 ? (
                             <Button variant="outline" size="xs" className="self-start border-dashed" onClick={onEdit}>
                                 <Plus /> {t("groups.card.addKeys")}
                             </Button>
                         ) : (
                             // 窄的時候橫排換行（省高度），寬的時候一把一行。/ Narrow: names wrap in a row (saves height); wide: one per line.
-                            <ul className="flex flex-wrap gap-x-3 gap-y-1 @3xl:flex-col @3xl:flex-nowrap">
+                            <ul className="-mx-1 flex flex-wrap gap-x-3 gap-y-1 @3xl:flex-col @3xl:flex-nowrap @3xl:pr-6">
                                 {shownKeys.map((k) => (
-                                    <li key={k.id} className="min-w-0">
+                                    // 橫排時不壓縮：放不下就整把換到下一列，不在名稱中間折斷。/ Not squeezed in the row: a key that doesn't fit moves to the next line whole.
+                                    <li key={k.id} className="min-w-0 max-w-full shrink-0">
+                                        {/* 名稱與類型是同一行文字，只有真的放不下才換行。/ Name and type are one line of text, wrapping only when it doesn't fit. */}
                                         <button
                                             type="button"
                                             onClick={() => onKey(k.id)}
-                                            className="-mx-1 inline-flex max-w-full items-baseline gap-1.5 rounded-sm px-1 text-left text-sm text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                                            // 負邊距放在外層清單：放在按鈕上會讓它的寬度被少算 8px，名稱就在「Mac-」處折行。
+                                            // The negative margin sits on the list: on the button it made its width 8px short, so names broke at "Mac-".
+                                            className="max-w-full rounded-sm px-1 text-left text-sm text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                                         >
-                                            <span className="min-w-0 [overflow-wrap:anywhere]">{k.host_friendly_name}</span>
-                                            <span className="shrink-0 font-mono text-[0.75rem] text-muted-foreground">{k.key_type ?? ""}</span>
+                                            <span className="[overflow-wrap:anywhere]">{k.host_friendly_name}</span>
+                                            {/* 真的空白字元：讀屏器才不會念成「WorkRSA」。/ A real space, so screen readers don't read "WorkRSA". */}
+                                            {k.key_type && <> <span className="ml-0.5 font-mono text-[0.75rem] text-muted-foreground">{k.key_type}</span></>}
                                         </button>
                                     </li>
                                 ))}
@@ -216,17 +251,16 @@ export function KeyGroupCard({
                         <Fold hidden={members.length - shownKeys.length} open={open.keys} onToggle={() => flip("keys")} label={t("groups.list.keys")} />
                     </section>
 
-                    <FlowLink tone={lit ? "success" : "neutral"} className="my-2 @3xl:mx-3 @3xl:my-0 @3xl:mt-[0.15rem]" />
+                    <DownLink tone={lit ? "success" : "neutral"} />
 
                     {/* 授予給 / Given to */}
-                    <section className="flex min-w-0 flex-col gap-2 @3xl:w-[16rem] @3xl:shrink-0">
-                        <StepTitle icon={Send} title={t("groups.key.goesTo")} count={g.grants.length} />
+                    <section className="flex min-w-0 flex-col gap-2.5">
+                        <StepTitle icon={Send} title={t("groups.key.goesTo")} count={g.grants.length} link={lit && total > 0 ? "success" : "neutral"} />
                         {g.grants.length === 0 ? (
-                            <Button variant="outline" size="xs" className="self-start border-dashed" onClick={() => onGive()}>
-                                <Send /> {t("groups.grant.add")}
-                            </Button>
+                            // 標題列已經有「授予給…」，這裡不再放第二顆。/ The header already has "Give to…": no second button here.
+                            <span className="text-xs text-muted-foreground">{t("groups.flow.noGrants")}</span>
                         ) : (
-                            <ul className="flex flex-col gap-1.5">
+                            <ul className="flex flex-col gap-1.5 @3xl:pr-6">
                                 {shownGrants.map((gr) => (
                                     <GrantRow key={gr.id} group={g} grant={gr} tunnelGroups={tunnelGroups} onChange={() => onGive(gr)} onRevoke={() => onRevoke(gr)} />
                                 ))}
@@ -235,10 +269,10 @@ export function KeyGroupCard({
                         <Fold hidden={g.grants.length - shownGrants.length} open={open.grants} onToggle={() => flip("grants")} label={t("groups.key.goesTo")} />
                     </section>
 
-                    <FlowLink tone={lit && total > 0 ? "success" : "neutral"} className="my-2 @3xl:mx-3 @3xl:my-0 @3xl:mt-[0.15rem]" />
+                    <DownLink tone={lit && total > 0 ? "success" : "neutral"} />
 
                     {/* 到達的裝置 / Devices reached */}
-                    <section className="flex min-w-0 flex-col gap-2 @3xl:flex-1">
+                    <section className="flex min-w-0 flex-col gap-2.5">
                         <StepTitle icon={HardDrive} title={t("groups.list.reaches")} count={total} />
                         {total === 0 ? (
                             <span className="text-xs text-muted-foreground">{t(g.grants.length > 0 ? "groups.flow.noDevices" : "groups.key.nowhere")}</span>
@@ -250,7 +284,7 @@ export function KeyGroupCard({
                                 ) : (
                                 <>
                                 {/* 進度條：每台一格的比例，同狀態放在一起。/ The bar: each state's share of the devices. */}
-                                <div className="flex h-1.5 w-full max-w-md overflow-hidden rounded-full bg-muted" aria-hidden>
+                                <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden>
                                     {STATE_ORDER.map((s) => (reach.counts[s] > 0 ? <span key={s} className={STATE_BG[s]} style={{ width: `${(reach.counts[s] / total) * 100}%` }} /> : null))}
                                 </div>
                                 <p className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs">
