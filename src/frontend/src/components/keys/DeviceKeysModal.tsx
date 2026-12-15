@@ -31,6 +31,7 @@ import {
     Lock,
     Plus,
     RefreshCw,
+    Server,
     ShieldCheck,
     Trash2,
     Undo2,
@@ -50,6 +51,7 @@ import { NavTabLabel, NavTabs } from "@/components/ui/nav-tabs";
 import { Chip, SectionHeading } from "@/components/ui/section";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { formatRelativeTime } from "@/lib/relativeTime";
@@ -307,6 +309,7 @@ function KeyRowView({
     onRemoveOthers,
     onAddToList,
     onRemoveFromDevice,
+    onGoToKeys,
     selection,
 }: {
     row: ViewRow;
@@ -322,6 +325,8 @@ function KeyRowView({
     onRemoveOthers: (row: ViewRow) => void;
     onAddToList: (row: ViewRow) => void;
     onRemoveFromDevice: (account: string, row: ViewRow) => void;
+    /** 換到「你的金鑰」分頁（有個人金鑰功能時）。/ Switch to the Your keys tab (when personal keys are on). */
+    onGoToKeys?: () => void;
     /** 擁有者 / ADMIN 才有：勾選後一次移除。/ Owners / ADMIN only: bulk selection. */
     selection?: RowSelection;
 }) {
@@ -330,6 +335,8 @@ function KeyRowView({
     const title = row.state === "service" ? t("keys.row.serviceName") : row.name ?? row.comment ?? shortFingerprint(row.fingerprint ?? null);
     // 只經由金鑰群組來的列沒有可移除的清單項目（改群組或授予）。/ Rows that only come through key groups have no list entry to remove.
     const canRemoveFromList = row.on_list && row.direct !== false && row.user_key_id !== null && (row.mine || d.can_manage);
+    // 只由群組授予：沒有移除鈕，改放一個說明（為什麼、去哪裡改）。/ Granted only by a group: no remove button, an explanation instead (why, and where to change it).
+    const grantedOnly = row.on_list && row.direct === false && row.user_key_id !== null && (row.groups?.length ?? 0) > 0 && (row.mine || d.can_manage);
     const canAddToList = !row.on_list && row.mine && row.user_key_id !== null && row.state === "manual";
     const canRemoveFromDevice = d.can_manage && (row.state === "manual" || row.state === "unknown") && !!row.fingerprint;
     const rowBusy = busy === `entry:${row.user_key_id}` || busy === `key:${row.user_key_id}` || busy === `line:${account}:${row.fingerprint}` || (busy === "bulk" && !!selection?.isSelected(account, row));
@@ -421,6 +428,7 @@ function KeyRowView({
                         <Trash2 /> {row.mine ? t("keys.row.removeFromList") : t("keys.people.remove")}
                     </Button>
                 )}
+                {grantedOnly && <GrantedNote row={row} d={d} onGoToKeys={onGoToKeys} />}
                 {canRemoveFromDevice && (
                     <Button variant="ghost" size="xs" className="text-destructive hover:bg-destructive/8 hover:text-destructive" disabled={rowBusy || locked} onClick={() => onRemoveFromDevice(account, row)}>
                         <Trash2 /> {t("keys.row.removeFromDevice")}
@@ -428,6 +436,56 @@ function KeyRowView({
                 )}
             </div>
         </li>
+    );
+}
+
+/**
+ * 只由金鑰群組授予的列：清單上沒有它自己的項目，所以沒有移除鈕；這顆按鈕說明為什麼，以及要去哪裡改（自己的 → 「你的金鑰」
+ * 分頁取消群組的授予；別人的 → 收回他的存取；通道擁有者的 → 只有他自己能改）。用 Popover，手機點得開。
+ * A row only a key group grants: the list has no entry of its own, so there is no remove button; this button says why and
+ * where to change it (yours → the Your keys tab, stop giving the group here; someone else's → take back their access; the
+ * tunnel owner's → only they can). A popover, so a tap opens it on phones.
+ */
+function GrantedNote({ row, d, onGoToKeys }: { row: ViewRow; d: DeviceKeys; onGoToKeys?: () => void }) {
+    const { t, locale } = useI18n();
+    const groups = uniqueGroups(row.groups ?? [])
+        .map((g) => g.name)
+        .join(/^(zh|ja)/.test(locale) ? "、" : ", ");
+    const owner = row.owner ?? "";
+    const isTunnelOwner = !row.mine && (d.people ?? []).some((p) => p.username === owner && p.access === "owner");
+    const [open, setOpen] = useState(false);
+    return (
+        <Popover open={open} onOpenChange={setOpen}>
+            <PopoverTrigger asChild>
+                <Button variant="ghost" size="xs" className="text-muted-foreground">
+                    <Layers /> {t("keys.granted.button")}
+                    <Info className="opacity-70" />
+                </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" className="w-80 space-y-2 p-3 text-xs leading-relaxed">
+                <p className="text-sm text-foreground">{t("keys.granted.title")}</p>
+                <p className="text-muted-foreground">
+                    {row.mine ? t("keys.granted.mine", { groups }) : isTunnelOwner ? t("keys.granted.otherOwner", { owner, groups }) : t("keys.granted.other", { owner, groups })}
+                </p>
+                {row.mine && onGoToKeys && (
+                    <Button
+                        variant="outline"
+                        size="xs"
+                        onClick={() => {
+                            setOpen(false);
+                            onGoToKeys();
+                        }}
+                    >
+                        {t("keys.granted.goMine")} <ArrowRight />
+                    </Button>
+                )}
+                {!row.mine && !isTunnelOwner && (
+                    <Link href={`/tunnels/${d.tunnel.id}?tab=access`} prefetch={false} className="inline-flex items-center gap-1 text-primary underline-offset-4 hover:underline">
+                        {t("keys.people.manage")} <ArrowRight className="size-3" aria-hidden />
+                    </Link>
+                )}
+            </PopoverContent>
+        </Popover>
     );
 }
 
@@ -454,7 +512,7 @@ function AccountCard({
 }) {
     const { t, locale } = useI18n();
     const limit = useRowLimit(rows.length, filter.resetKey, filter.filtering);
-    // 依「誰的」分段：你的 → 每個別人（他怎麼拿到這條通道）→ 不是 Telepy 加的；沒有別人的金鑰就照舊一張清單。
+    // 依「誰的」分段：Telepy 服務 → 你的 → 裝置金鑰 → 每個別人（他怎麼拿到這條通道）→ 不是 Telepy 加的；沒有別人的金鑰就照舊一張清單。
     // Sections by whose: yours → each other person (how they have this tunnel) → not added by Telepy; one plain list without others' keys.
     const { sections, sectioned } = useMemo(() => rowSections(rows, people), [rows, people]);
     const ordered = sectioned ? sections.flatMap((s) => s.rows) : rows;
@@ -532,7 +590,13 @@ function SectionHeader({ section, tunnelId }: { section: ReturnType<typeof rowSe
     const p = section.person;
     return (
         <h4 className="flex flex-wrap items-center gap-x-2 gap-y-1 border-y border-border/70 bg-surface/60 px-3.5 py-1.5 text-xs font-normal text-muted-foreground first:border-t-0">
-            {section.kind === "mine" ? (
+            {section.kind === "service" ? (
+                <span className="inline-flex flex-wrap items-center gap-x-1.5">
+                    <Server size={12} className="shrink-0 text-muted-foreground" aria-hidden />
+                    <span className="text-foreground">{t("keys.people.service")}</span>
+                    <span>· {t("keys.people.serviceHint")}</span>
+                </span>
+            ) : section.kind === "mine" ? (
                 <span>{t("keys.people.mine")}</span>
             ) : section.kind === "device" ? (
                 <span className="inline-flex flex-wrap items-center gap-x-1.5">
@@ -816,6 +880,7 @@ export function DeviceKeysModal({
                                                         }
                                                         onAddToList={(row) => row.user_key_id !== null && dk.toggleMine(row.user_key_id, true)}
                                                         onRemoveFromDevice={(username, row) => setConfirm({ username, row })}
+                                                        onGoToKeys={keysOn ? () => pick("keys") : undefined}
                                                         selection={d.can_manage ? selection : undefined}
                                                     />
                                                 )}

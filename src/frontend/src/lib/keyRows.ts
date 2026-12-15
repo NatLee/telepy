@@ -148,17 +148,18 @@ export function liveSelection(selected: Set<string>, accounts: ViewAccount[]): S
 }
 
 /**
- * 一個帳號卡裡的列依「誰的」分段：你的（含 Telepy 服務金鑰）→ 每個別人一段（他怎麼拿到這條通道：`person`，找不到 = 已經沒有
- * 存取權）→ 不是 Telepy 加的（沒有擁有者的列）。沒有別人的金鑰時只有一段，畫面照舊不加段落標題（`sectioned` = false）。
+ * 一個帳號卡裡的列依「誰的」分段：Telepy 服務（這條通道自己的金鑰，跟任何人無關，自成一段）→ 你的 → 每個別人一段（他怎麼拿到這條通道：`person`，找不到 = 已經沒有
+ * 存取權）→ 不是 Telepy 加的（沒有擁有者的列）。只有一段時畫面照舊不加段落標題（`sectioned` = false）。
  * 每段裡照原本的順序。
  * (Tunnel device keys come right after yours, in a section of their own: they stand for a computer, not a person.)
- * One account card's rows in sections by whose they are: yours (the Telepy service key too) → one per other person (how
- * they have this tunnel: `person`; none = no access any more) → not added by Telepy (rows without an owner). With no one
- * else's keys there is one section and no headers (`sectioned` = false). Rows keep their order inside a section.
+ * One account card's rows in sections by whose they are: the Telepy service (this tunnel's own key, nobody's, a section
+ * of its own; user, 2026-12-15) → yours → one per other person (how
+ * they have this tunnel: `person`; none = no access any more) → not added by Telepy (rows without an owner). With one
+ * section only there are no headers (`sectioned` = false). Rows keep their order inside a section.
  */
 export interface RowSection {
     key: string;
-    kind: "mine" | "device" | "person" | "unmanaged";
+    kind: "service" | "mine" | "device" | "person" | "unmanaged";
     owner: string | null;
     person: DevicePerson | null;
     rows: ViewRow[];
@@ -171,7 +172,8 @@ export function rowSections(rows: ViewRow[], people: DevicePerson[]): { sections
     const isDevice = (r: ViewRow) => r.state !== "service" && (r.device_of?.length ?? 0) > 0;
     const devices = rows.filter(isDevice);
     rows = rows.filter((r) => !isDevice(r));
-    const mine = rows.filter((r) => r.state === "service" || r.mine);
+    const service = rows.filter((r) => r.state === "service");
+    const mine = rows.filter((r) => r.state !== "service" && r.mine);
     // 手動貼進檔案的（manual / unknown）就算認得是誰的，也不是經由分享加的：歸到「不是 Telepy 加的」。
     // Hand-added lines (manual / unknown) are not added through a share even when the owner is known: "not added by Telepy".
     const viaTelepy = (r: ViewRow) => r.state !== "manual" && r.state !== "unknown" && r.state !== "invalid";
@@ -179,9 +181,10 @@ export function rowSections(rows: ViewRow[], people: DevicePerson[]): { sections
     const unmanaged = rows.filter((r) => r.state !== "service" && !r.mine && (!r.owner || !viaTelepy(r)));
     const owners = [...new Set(others.map((r) => r.owner as string))].sort((a, b) => a.localeCompare(b));
     const sections: RowSection[] = [];
+    if (service.length) sections.push({ key: "service", kind: "service", owner: null, person: null, rows: service });
     if (mine.length) sections.push({ key: "mine", kind: "mine", owner: null, person: null, rows: mine });
     if (devices.length) sections.push({ key: "devices", kind: "device", owner: null, person: null, rows: devices });
     for (const o of owners) sections.push({ key: `p:${o}`, kind: "person", owner: o, person: people.find((p) => p.username === o) ?? null, rows: others.filter((r) => r.owner === o) });
     if (unmanaged.length) sections.push({ key: "unmanaged", kind: "unmanaged", owner: null, person: null, rows: unmanaged });
-    return { sections, sectioned: owners.length > 0 || devices.length > 0 };
+    return { sections, sectioned: sections.length > 1 };
 }

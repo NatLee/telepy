@@ -67,14 +67,18 @@ test("rows in sections by whose they are", () => {
     assert.deepEqual(
         sections.map((s) => [s.key, s.rows.length, s.person?.id ?? null]),
         [
-            ["mine", 2, null],
+            ["service", 1, null],
+            ["mine", 1, null],
             ["p:amy", 1, 7],
             ["p:zoe", 2, null], // 不在 people 裡 = 已經沒有存取權 / not in people = no access any more
             ["unmanaged", 2, null],
         ]
     );
-    // 沒有別人的金鑰：一段，不加標題。/ No one else's keys: one section, no headers.
-    assert.equal(rowSections([row("service"), row("manual", { owner: null })], []).sectioned, false);
+    // Telepy 服務金鑰自成一段，就算旁邊只有一把。/ The Telepy service key is a section of its own, even beside one other row.
+    assert.equal(rowSections([row("service"), row("manual", { owner: null })], []).sectioned, true);
+    // 只有一段：不加標題。/ One section only: no headers.
+    assert.equal(rowSections([row("installed", { owner: "nat", mine: true })], []).sectioned, false);
+    assert.equal(rowSections([row("service")], []).sectioned, false);
 });
 
 test("a tunnel's device key gets a section of its own, even when it is someone's personal key too", () => {
@@ -86,7 +90,7 @@ test("a tunnel's device key gets a section of its own, even when it is someone's
     ];
     const { sections, sectioned } = rowSections(rs, []);
     assert.equal(sectioned, true);
-    assert.deepEqual(sections.map((s) => [s.kind, s.rows.length]), [["mine", 2], ["device", 2]]);
+    assert.deepEqual(sections.map((s) => [s.kind, s.rows.length]), [["service", 1], ["mine", 1], ["device", 2]]);
     // 搜尋也找得到裝置名稱。/ The search finds the device's name too.
     assert.equal(rowMatches(rs[1], ["mac-mini"]), true);
 });
