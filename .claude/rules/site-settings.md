@@ -15,6 +15,8 @@ paths:
 
 # Site settings — the page, adding a setting
 
+Covers: Site settings page layout, adding a site setting.
+
 The admin-only Site settings page and what a new setting needs on both sides. Which settings an environment variable overrides is in `deploy.md`.
 
 - **Site-setting labels/descriptions:** the settings page prefers dictionary keys

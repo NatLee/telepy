@@ -1,0 +1,13 @@
+---
+paths:
+  - "src/backend-api/src/gateway/logfile.rs"
+  - "src/backend-api/src/gateway/mod.rs"
+  - "src/backend-api/src/gateway/preauth.rs"
+  - "src/backend-api/tests/gateway_preauth.rs"
+---
+
+# Before authentication
+
+A part of `gateway.md`, which loads with every file of its area and lists the other parts.
+
+- **Before authentication the gateway gives little away (`gateway/preauth.rs`, pure + unit-tested; `serve()` in `gateway/mod.rs`; test `tests/gateway_preauth.rs` on the SSH lab):** the port is open to the internet, and `serve()` (the TCP listener and `/ws/gateway/` alike) knows nothing about the peer until it authenticates. All connections used to share `GATEWAY_MAX_CONNECTIONS`, with a minute for the version line and another to log in, so a few thousand silent connections reopened every minute kept every device from reconnecting; and each connection closed unauthenticated wrote an audit event. Now: (1) **an allowance of its own** — `Preauth::admit(ip, roll)` at the top of `serve()`, before any handshake: `GATEWAY_PREAUTH_PER_SOURCE` (64) unauthenticated connections at once per source (`source_of`: an IPv4 address, an IPv6 **/64**, IPv4-mapped IPv6 as its IPv4) and `GATEWAY_PREAUTH_MAX` (1024) over all, with a random early drop past half (`drop_probability`, linear to 1 when full — sshd's `MaxStartups`). The `Slot` lives in `GatewayHandler.preauth_slot`: `auth_succeeded` takes it (authenticated connections never count here), otherwise it returns when the handler drops. (2) **`GATEWAY_BANNER_SECS` (20)** — `server::run_stream` returns once the peer's SSH version line is read, so that wait is short; key exchange and authentication stay under `GATEWAY_LOGIN_GRACE_SECS`. (3) **Pre-authentication events go through `Gateway::preauth_event`** (`preauth_close`, `invalid_user`, `refused_proxy`, and the new refusals, which reuse the `preauth_close` kind with "Refused connection … [preauth]"): `NoiseGate` records the first `EVENTS_PER_SOURCE` (5) per source per minute and `EVENTS_PER_MINUTE` (60) over all, and the next minute opens with one summary line ("N more connections closed or refused before authenticating…"). Any new event that can be caused without authenticating must go through `preauth_event`, never `event` — `telepy_gateway_event` is the hash-chained audit table with a row cap, pruned oldest first, and a single database writer. `ssh-gateway.log` (`gateway/logfile.rs` `RotatingLog`, unit-tested) is capped: once it holds 16 MiB it is renamed to `ssh-gateway.log.1` (replacing the previous one) and a fresh file starts, so it takes at most twice that. Not done: the event table's retention is still one cap for all event kinds.

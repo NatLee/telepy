@@ -11,7 +11,7 @@ The backend is a single Rust process (`src/backend-api/`, binary `telepy-server`
 - **Backend:** Rust (edition 2021) / axum 0.8 + tokio / sqlx (SQLite) / russh (SSH server for the gateway, SSH+SFTP client to devices) / jsonwebtoken / tower-http
 - **Frontend:** Next.js 16 (App Router) / TypeScript / Tailwind CSS 4 / Radix UI / xterm.js
 - **Database:** SQLite3 (`/data/db.sqlite3`, Django-era table names kept)
-- **Auth:** Google OAuth2 (id_token verified against Google JWKS) + OIDC single sign-on (any OpenID Connect provider, see **Single sign-on** in `.claude/rules/auth.md`) + JWT (simplejwt-compatible HS256; `SECRET_KEY` env, else generated into `<DATA_DIR>/secret_key`); sign-in lifetimes are site settings, see **Web sign-in sessions** in `.claude/rules/auth.md`
+- **Auth:** Google OAuth2 (id_token verified against Google JWKS) + OIDC single sign-on (any OpenID Connect provider, see **Single sign-on** in `.claude/rules/auth-sso.md`) + JWT (simplejwt-compatible HS256; `SECRET_KEY` env, else generated into `<DATA_DIR>/secret_key`); sign-in lifetimes are site settings, see **Web sign-in sessions** in `.claude/rules/auth-sessions.md`
 - **Infra:** Docker Compose / Traefik v3 (reverse proxy)
 - **Browser:** KasmVNC + Chromium in the `kasm-browser` container (per-session Xkasmvnc, WS↔WS relay through the backend; the frontend uses the vendored KasmVNC noVNC fork in `src/frontend/src/vendor/kasm-novnc/`)
 
@@ -24,7 +24,7 @@ src/
       …               # one directory per area; the module-by-module map is in .claude/rules/backend.md
     Dockerfile        # multi-stage build → debian-slim + openssh-client
   cli/                # `telepy` command line (crate telepy-cli, its own Cargo.lock; the server build never sees it; release builds via .github/workflows/release-cli.yml on every published GitHub release: five targets, version = the tag (`TELEPY_VERSION`), version-less asset names so `releases/latest/download/telepy-<target>.tar.gz` is stable)
-  carrier/            # `telepy-carrier` (crate telepy-carrier, lib + bin): the device-side web-port helper — a static Rust binary that is the device's ssh ProxyCommand (SSH port first with the banner check, else SSH inside a WebSocket to /ws/gateway/; HTTP CONNECT proxy via HTTPS_PROXY / --proxy / NO_PROXY; roots = system + webpki; ring only), and with the default `client` feature also the **built-in SSH client** (`telepy-carrier tunnel` / `keygen`, `src/tunnel.rs`; russh 0.64 with ring only) for devices without a usable ssh. The CLI's `_carrier` uses the same lib with `default-features = false` (no russh in the CLI). Built by release-cli.yml for the five CLI targets plus armv7 / armv6 musl (carrier only, `cross`); `telepy-carrier-<target>.tar.gz|.zip` on every release. Tests: unit + `tests/e2e.rs` (the built binary as a ProxyCommand on the SSH lab, incl. a fake CONNECT proxy, and `tunnel` over the SSH port / web port / wrong host key / probe / SIGTERM)
+  carrier/            # `telepy-carrier` (crate telepy-carrier, lib + bin): the device-side web-port helper and built-in SSH client; the CLI's `_carrier` uses its lib (details in `.claude/rules/carriers.md`)
   frontend/           # Next.js app (unchanged by the backend rewrite)
     src/app/          # Pages: login, first-login, tunnels (create/index/terminal/settings/logs/keys/cheatsheet = Commands/network/mcp/activity); root page.tsx redirects by auth state
     src/components/   # UI components (Shadcn-style + Radix)
@@ -150,69 +150,18 @@ hardcode display text in components, hooks, or lib error builders.
 - Anything on an SSH path (gateway, device login, terminal, SFTP, laptop ProxyCommand/ProxyJump, sharing/username permissions) gets an end-to-end test on `tests/common/lab.rs`: `Lab::start()` runs the real gateway; `lab.machine(name, &[(os_user, &[keys])], allow_jump)` is a device/LAN sshd with per-OS-user `authorized_keys` and a login log (`logged_in(user, key)`); `lab.device(owner, name, &machine)` brings its tunnel up with a real `ssh -NR`; paths: `backend_exec` / `backend_sftp` (russh), `backend_ssh` (OpenSSH), `laptop_exec(user, &[Hop::Tunnel(..), Hop::Direct(..)], cmd)`, `generated_ssh_config`, `terminal` (WS). Users are created in the DB (no pbkdf2), so a scenario runs in seconds — see `tests/ssh_topology.rs`
 - DB access goes through `db/*` functions (sqlx, runtime-checked queries against the Django-named tables); never alter or drop an existing column in `db/schema/`
 - Frontend uses centralized `apiFetch()` with auto JWT injection and 401 handling
-- Pages run under a CSP `script-src` (hashes per static page, a nonce on `/tunnels/[id]`): no new inline scripts, no `eval`, and a new external script host or dynamic route needs the steps in **Script policy** (`.claude/rules/deploy.md`)
+- Pages run under a CSP `script-src` (hashes per static page, a nonce on `/tunnels/[id]`): no new inline scripts, no `eval`, and a new external script host or dynamic route needs the steps in **Script policy** (`.claude/rules/deploy-csp.md`)
 - **All frontend UI strings go through i18n (`useI18n().t` / `tn`) — see the i18n section above**
 - Comments are mixed English and Traditional Chinese
 - Frontend components follow Shadcn/Radix patterns with `class-variance-authority`
 
 ## Where the detailed notes live
 
-This file is loaded in full by every session, so it holds only what every task needs. The per-feature notes are in `.claude/rules/<area>.md`; each starts with a `paths:` list and is loaded only when a file matching one of those globs is read or edited. Before working on an area whose files you have not opened yet, read its file directly.
+This file is loaded in full by every session, so it holds only what every task needs. The per-feature notes are in `.claude/rules/<area>.md`; each starts with a `paths:` list and is loaded only when a file matching one of those globs is read or edited. Before working on an area whose files you have not opened yet, read its file directly. An area's file may list `<area>-<part>.md` files for its larger parts, which load with the files they are about.
 
-| File | Covers |
-|---|---|
-| `backend.md` | Backend module map, startup, API docs, status / latency, log files |
-| `rust-style.md` | What replaces `unwrap`, indexing, plain arithmetic and `print!` in the three crates |
-| `websocket.md` | First-frame sign-in, close codes, pings and liveness of the browser's sockets |
-| `relays.md` | Relaying two byte streams: `relay::both`, stuck writes, what was and was not reproduced |
-| `logs-audit.md` | Gateway events, the Logs / Audit log pages, the tamper-evident chain, re-sealing |
-| `gateway.md` | Gateway, tunnel names, connection history, key expiry, tunnel health, per-tunnel service keys, host-key pinning |
-| `device-join.md` | Device-side scripts, device join, platforms + way in |
-| `carriers.md` | Web-port carriers, release signing, automatic transport |
-| `device-install.md` | Switching the way in, install names |
-| `device-keys.md` | Device key lists, others' keys |
-| `tunnel-delete.md` | Deleting a tunnel, long requests |
-| `keys-page.md` | SSH keys page: layout, the list / matrix / device panel, one search, getting started, the add dialog, key details, the inspector |
-| `keys-sources.md` | Added directly vs granted by a key group, changes made elsewhere reach every tab |
-| `lan.md` | LAN discovery + alerts, jump hosts, Wake-on-LAN, host files, OS |
-| `network-page.md` | Network page: host panel, dock, IP map |
-| `cli.md` | The telepy CLI, its guide (install, commands, help) |
-| `api-tokens.md` | Personal API tokens, delegated REST, call log, API page |
-| `cli-config.md` | `telepy config install / update / remove`: the managed file per (server, user), the identity model and `plan()`, older blocks and the terminal question |
-| `cli-output.md` | The CLI's two output formats (for people / for scripts), text wrapped to the terminal's width, `--help` layout, sample output |
-| `cli-update.md` | `telepy update` (progress bar, Ctrl+C, the swap), the daily release check, `telepy uninstall` |
-| `tokens.md` | API token expiry (never-expiring tokens, site lifetime settings, the unused notice), tunnel tokens (formerly machine tokens, the code's `machine_*`) |
-| `cli-vpn.md` | `telepy vpn --all`, same network on both sides, `--check`, a computer that also serves, Windows (Wintun), admin rights (sudo / Touch ID / prompt / the VPN service) |
-| `cli-vpn-traffic.md` | `telepy vpn`: a connection's life, how many at once, ssh's own lines, ssh started again when it stays full, DNS through the device, TCP through the device's carrier (the agent's protocol and limits) |
-| `ssh-config.md` | Create wizard, SSH config dialog, SSH config editor + simplifier |
-| `commands.md` | The Commands page: command sheet (features → tasks and CLI examples), its search, the CLI's guide on it, sample output, telepy vs ssh |
-| `notifications.md` | Webhooks, notification preferences, installable app (PWA), push notifications |
-| `terminal.md` | Terminal page + path pickers, terminal, shell history, terminal appearance, toolbox |
-| `files.md` | File manager |
-| `sessions.md` | Console session events, presence, live sessions, access loss, terminal watching, terminal recording, command rules |
-| `access.md` | Target accounts dialog, permissions, tunnel identity, feature permissions / roles, people lists, timed sharing, access requests, step-up, mine vs admin |
-| `groups.md` | Sharing with groups (admin-kept and personal), pins and labels, tunnel groups + key groups |
-| `auth.md` | Two-factor sign-in, single sign-on (OIDC), web sign-in sessions, your devices |
-| `accounts.md` | Passwords (change, first password, reset links, temporary passwords, the server command), the #569 plan |
-| `signin-look.md` | Sign-in page look |
-| `client-ip.md` | Client IP + sign-in history, IP retention |
-| `device-info.md` | GeoIP + IP-change alerts, device addresses, device facts, device public IP |
-| `mcp.md` | OAuth 2.1 (MCP connectors), MCP server + AI sessions, interactive shells + agent browsers over MCP |
-| `remote-desktop.md` | Remote desktop (RDP / VNC), saved logins |
-| `rustdesk.md` | RustDesk in the browser |
-| `remote-view.md` | Full screen, HiDPI, touch devices |
-| `remote-browser.md` | Remote browser panel, the device's own ports |
-| `proxy.md` | Device proxy (`proxy:use`): the core, `/ws/proxy/`, `telepy proxy`, the API page's Proxy tab |
-| `tunnels-ui.md` | Tunnels list data, dense rows, tunnel page + quick-access menu, list search |
-| `frontend.md` | Frontend map, how i18n works, type scale, which building block to use, design language, design tokens |
-| `ui-blocks.md` | How each UI building block works, no squeezed text |
-| `forms.md` | Selections of server objects, drafts, a dialog reused for several targets |
-| `preferences.md` | User preferences: language, theme, display size, card / list; the preferences dialog |
-| `site-settings.md` | Site settings page layout, adding a site setting |
-| `brand.md` | Fonts, favicon, easter eggs + Tapi, disclaimer, sponsoring |
-| `deploy.md` | More environment variables + the override model, TLS / deployment, SSH host vs web host, env-backed site settings, response headers + script policy (CSP) |
+`node scripts/check-notes.mjs --for <path>` names the notes that load with a file; `--list` prints every notes file with what it covers. The areas: `backend`, `rust-style`, `websocket`, `relays`, `logs-audit`, `gateway`, `device-join`, `carriers`, `device-install`, `device-keys`, `tunnel-delete`, `keys-page`, `keys-sources`, `lan`, `network-page`, `cli`, `api-tokens`, `cli-config`, `cli-output`, `cli-update`, `tokens`, `cli-vpn`, `cli-vpn-traffic`, `ssh-config`, `commands`, `notifications`, `terminal`, `files`, `sessions`, `access`, `groups`, `auth`, `accounts`, `signin-look`, `client-ip`, `device-info`, `mcp`, `remote-desktop`, `rustdesk`, `remote-view`, `remote-browser`, `proxy`, `tunnels-ui`, `frontend`, `frontend-ui`, `ui-blocks`, `forms`, `preferences`, `site-settings`, `brand`, `deploy`.
 
 - Notes refer to each other by their bold title (`**Terminal appearance**`, "the CLI bullet"): `grep -rn '\*\*<title>' .claude/rules/` finds the file.
-- **New or changed notes go into the matching rules file, not here.** A new area gets a new file with its own `paths:` and a row in the table above. When a feature adds files, add them to that file's `paths:`.
+- **New or changed notes go into the matching rules file, not here.** A new area gets a new file with its own `paths:`, a title, a `Covers:` line under it, and its name in the list above. When a feature adds files, add them to that file's `paths:`.
 - **A note says what the code cannot:** the rule that must hold, why it is this way, what was measured or decided, which tests to run; it names the files and functions so a reader can jump to them, and does not retell them. A file for a whole directory starts with a `Where the code is` map.
-- **What loads with many files stays small.** `scripts/check-notes.mjs` (part of `scripts/check`) fails on: this file over 25 KB, a rules file over 40 KB, one over 12 KB whose globs match more than 200 source files, a glob that matches nothing, a missing table row, a map naming a path that is gone. `--report` shows what loads with what; split a file that outgrows its limit.
+- **What loads with many files stays small.** `scripts/check-notes.mjs` (part of `scripts/check`) fails on: this file over 25 KB, a rules file over 40 KB, one over 12 KB whose globs match more than 200 source files, a glob that matches nothing, an area missing from the list above, a map naming a path that is gone. `--report` shows what loads with what; split a file that outgrows its limit.

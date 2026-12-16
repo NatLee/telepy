@@ -1,0 +1,21 @@
+---
+paths:
+  - "src/frontend/src/lib/csp.ts"
+  - "src/frontend/src/lib/bootstrapScript.ts"
+  - "src/frontend/scripts/csp.mjs"
+  - "src/frontend/src/proxy.ts"
+  - "src/frontend/Dockerfile"
+  - "src/frontend/next.config.ts"
+---
+
+# Script policy (CSP)
+
+A part of `deploy.md`, which loads with every file of its area and lists the other parts.
+
+- **Script policy (CSP `script-src`; `src/frontend/src/lib/csp.ts` pure + tested, `scripts/csp.mjs`, `src/proxy.ts`, `src/lib/bootstrapScript.ts`):** every page tells the browser which scripts may run, so an injected `<script>`, `on*` attribute, `javascript:` link, external script or `eval` does not (the sign-in tokens live in localStorage, which is what an XSS would be after). **Not a nonce everywhere:** a nonce differs per request and would make every route dynamic (the same reason `metadata` stays English). Instead:
+  - **Static pages get hashes.** Their inline scripts (the layout's bootstrap script + Next's `self.__next_f.push(…)` payload, 5–9 per page) are fixed per build. `npm run build` = `next build && node scripts/csp.mjs`: the script reads every `.next/server/app/**/*.html`, hashes each inline script and appends one header rule per page to `headers` in `.next/routes-manifest.json` (and the copy under `.next/standalone/`): that page's existing CSP (the last rule matching it, so `/oauth/*` keeps `frame-ancestors 'none'`) + `script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client <its hashes>`. The existing rules get the **fallback** `script-src` (hashes of `_not-found.html` and `_global-error.html`), which every other path receives: 404s, static files, the service worker, worker scripts.
+  - **The dynamic page gets a nonce.** `/tunnels/[id]`'s payload carries the id, so no hash can be known; `src/proxy.ts` (Next 16's middleware, matcher `/tunnels/:id(\\d+)`) sets a per-request nonce in the request's CSP header (Next copies it onto its scripts) and in the response. The layout's bootstrap script has no nonce (taking one means reading request headers in the layout = everything dynamic), so the proxy adds its hash; **`BOOTSTRAP_SCRIPT` must stay a fixed string**. The matcher must not match a static page (those carry no nonce). A new dynamic route goes into `NONCE_ROUTES` **and** the matcher; the build script fails on a dynamic page that is in neither.
+  - **Why each source:** `'self'` = our chunks, `/vendor/rustdesk-web-core`, `/sw.js`; `'wasm-unsafe-eval'` = compiling WebAssembly only (the RustDesk core, KasmVNC's QOI decoder), not `eval`; the Google URL is the form Google documents for the sign-in button. No `'unsafe-inline'`, `'unsafe-eval'`, `'strict-dynamic'`, `data:` or `blob:`. Only `script-src` is set: styles, images, connections and frames are not restricted.
+  - **Switch (build time):** `CSP_SCRIPT_SRC` in `.env` → build arg `NEXT_PUBLIC_CSP_SCRIPT_SRC`: empty / `enforce`, `report` (`Content-Security-Policy-Report-Only`, the browser console only; there is no report endpoint), `off`. `next dev` sends no `script-src` (hot reload needs `eval`; the proxy skips non-production).
+  - **What breaks it:** anything that adds or rewrites an inline script after the build — a new `dangerouslySetInnerHTML` script, `next/script` with inline content, or a proxy in front that edits HTML (Cloudflare's Rocket Loader / JavaScript detections inject scripts; those get blocked, the page itself still works). A new external script host needs an entry in `SCRIPT_SOURCES`. The script refuses an unknown routes-manifest format (version ≠ 3): after a Next upgrade run the two checks below.
+  - **Checks:** `npm test` (`csp.test.ts`); `node scripts/csp.mjs --check http://host:port` against a running production build asks for every static page, a 404 and each nonce route and verifies the answered `script-src` allows every inline script of that response (it fails on a server built with `off`). A real-browser pass means: every page signed in with a `securitypolicyviolation` listener, terminal, remote browser, remote desktop, the RustDesk core's `init()`, the login page with a Google client id, `/sw.js`, and an injection attempt (inline / attribute / `javascript:` / external / `data:` / `eval` from a page task — code run straight through CDP `Runtime.evaluate` is exempt from the eval rule and proves nothing).

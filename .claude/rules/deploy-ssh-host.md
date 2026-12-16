@@ -1,0 +1,19 @@
+---
+paths:
+  - "src/backend-api/src/ssh_host.rs"
+  - "src/backend-api/src/doctor.rs"
+  - "src/backend-api/src/api/ssh_host.rs"
+  - "src/backend-api/tests/doctor.rs"
+  - "src/frontend/src/lib/sshHost*.ts"
+  - "src/backend-api/src/server_settings.rs"
+  - "src/backend-api/tests/settings_env.rs"
+  - "src/frontend/src/components/settings/SshHost.tsx"
+  - "src/backend-api/src/api/site_settings.rs"
+  - "src/frontend/src/components/settings/ServerAddresses.tsx"
+---
+
+# SSH host vs web host
+
+A part of `deploy.md`, which loads with every file of its area and lists the other parts.
+
+- **SSH host vs web host (`ssh_host.rs` pure verdicts + DNS lookup, `api/ssh_host.rs` `GET /api/site/ssh-host` superusers, `api::scripts::ssh_host`, doctor check `ssh_host`; tests `a_separate_ssh_host_*` / `ssh_server_domain_in_env_locks_the_field` in `tests/settings_env.rs`, unit tests in `scripts/mod.rs`, `ssh_host.rs`, `doctor.rs`; frontend `components/settings/SshHost.tsx` (`SshHostControl` + `SshHostDialog`), pure + tested `lib/sshHost.ts`; copy under `sshHost.*`):** `server_ssh_host` / `SSH_SERVER_DOMAIN` is the host every SSH client dials — device scripts (`ScriptContext.ssh_host`; templates' `$server_domain` is always it), the docker known_hosts lines (`[host]:port`), the laptop server block's `HostName`, the join's `GATEWAY_HOST`; empty = the web host (`server_domain`). **The identity stays the domain:** the server alias / `HostKeyAlias` `telepy-<domain>-<port>` and device-key aliases never change with it (the join gets it as `GATEWAY_ALIAS`), so existing configs are not taken for another server. Values: host name or IPv4 (`check_ssh_host` = `lib/sshHost.hostProblem`; `.env` may say `ssh://host:port/`, `strip_host`). The check resolves both names with the system resolver: an SSH host on Cloudflare's ranges = `ssh_proxied` (doctor ✗); only Cloudflare can be recognised — other proxies (CDNs, HTTP load balancers, tunnel services) look like any address, and the UI says so ("web proxy", Cloudflare named only when detected). Its editor (the open SSH lane of the Addresses diagram, see `proxy.md`) = input + both names' lookups + verdict; "Why two names?" = web lane and SSH lane on `PathFlow` with switches (web name proxied? / SSH own name?). Installed devices keep the name they were set up with. **The SSH name must not serve the web** (`ssh_host::{request_host, web_host, arrives_on_ssh_host}` pure; `app::ssh_host_guard`; test `sign_ins_through_the_ssh_host_name_are_refused`): only when `PUBLIC_URL` is set, the SSH host is set and differs, and the request's `X-Forwarded-Host` / `Host` is the SSH host — never otherwise, so nobody is locked out — `POST /api/auth/{token,token/refresh,google/token,passkey/login,register}` answer 421 `{code: ssh_host, public_url}`; the public `GET /api/auth/sign-in-page` adds `web_host` / `ssh_host` / `public_url` and `components/auth/SshHostGate.tsx` (root layout, pure `lib/signinLook.onSshHost` = the same rule) replaces the page with the wrong-door scene — a pixel signpost (web ←, ssh →) with Tapi beside it, the 404 page's family, so it counts as an egg — + link to the same path at `PUBLIC_URL` (renders normally until the look is known, so prerendered HTML stays neutral); saving `server_ssh_host` refuses the name the admin is browsing on when PUBLIC_URL names another (400 field error, the lock-out case); the settings row probes `https://<ssh host>/api/auth/setup-status` from the browser and warns when that name serves the web (`sshHost.webOnSshHost`). This blocks mistakes, not a forged `Host`: lock the origin to the proxy for that. **A switch (#341) first resolves the SSH host on the server** and refuses `ssh_host_proxied` (a name on Cloudflare's ranges) before touching the device; a name the *server* cannot resolve is only logged (split DNS / `host.docker.internal` resolve on the devices' side) and the standby wait decides.

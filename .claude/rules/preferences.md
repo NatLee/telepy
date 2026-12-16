@@ -29,11 +29,13 @@ paths:
 
 # Personal preferences — language, theme, display size, card or list
 
+Covers: User preferences: language, theme, display size, card / list; the preferences dialog.
+
 Where each preference is kept, how it is applied before the first paint, and where a person changes it.
 
 - **Preference resolution:** `"auto" | "en" | "zh-TW" | "ja"` stored in the `telepy.language`
   cookie, resolved **client-side**: a pre-paint inline script (`lib/bootstrapScript.ts`, rendered by `app/layout.tsx`;
-  a fixed string, the CSP lets it run by hash — **Script policy** in `deploy.md`) sets
+  a fixed string, the CSP lets it run by hash — **Script policy** in `deploy-csp.md`) sets
   `<html lang>`, and `I18nProvider` applies the locale in a `useLayoutEffect` before the hydrated
   frame paints. **Never read `cookies()`/`headers()` in the root layout** — that makes every
   route dynamic, disables full Link prefetch, and made page navigation take seconds (real
@@ -49,7 +51,7 @@ Where each preference is kept, how it is applied before the first paint, and whe
 - **Other user preferences** (`lib/userPrefs.ts` + the `user_management_usersettings` row): `theme` **Card / list per page** (`view_modes` in `/api/user/settings` and the profile: a JSON map page id → `card` | `list`, replaced whole, validated by `api::users::parse_view_modes`; pages in `lib/viewModes.ts` `VIEW_PAGES` = tunnels, your SSH keys, the API page's API tokens and CLI sign-ins (`api_tokens` / `cli_signins`, list by default)) follows the account: `hooks/useViewMode.ts` + `lib/viewModeStore.ts` cache it in localStorage `telepy.viewModes` for the first paint, `UserSettingsSync` applies the server's at sign-in (or uploads the local one, including the old tunnels page's `tunnels-view`, while the account has none), Preferences → Appearance lists every page; `ViewToggle` only draws the two buttons. The tunnels page still shows cards below 1200px without changing the choice.
   (system/light/dark; class-based Tailwind dark mode, applied pre-paint by the same inline
   script from localStorage `telepy.theme`), the terminal defaults `terminal_font` / `terminal_font_size` /
-  `terminal_scheme` / `terminal_bold` / `terminal_ligatures` (see **Terminal appearance** in `terminal.md`) and `ui_scale` (display size in percent, 85–130, step 5;
+  `terminal_scheme` / `terminal_bold` / `terminal_ligatures` (see **Terminal appearance** in `terminal-appearance.md`) and `ui_scale` (display size in percent, 85–130, step 5;
   localStorage `telepy.uiScale`; applied pre-paint as the `<html>` `font-size` so every rem-based size
   scales together while Tailwind's rem breakpoints stay put; presets small/medium/large = 90/100/115 in
   the sidebar footer `ScaleSwitcher`, the finer slider in the preferences modal; `hooks/useUiScale.ts`
