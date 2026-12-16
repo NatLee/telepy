@@ -166,19 +166,25 @@ This file is loaded in full by every session, so it holds only what every task n
 |---|---|
 | `backend.md` | Startup, API docs, WebSocket protocol, status / latency, logging |
 | `gateway.md` | Gateway, tunnel names, connection history, key expiry, tunnel health, per-tunnel service keys, host-key pinning |
-| `device-join.md` | Device-side scripts, device join, device platforms + way in, web-port carriers, release signing, automatic transport |
-| `device-install.md` | Device key lists, deleting a tunnel, long requests, switching the way in, install names |
-| `keys-page.md` | SSH keys page: layout and tab order, the list / matrix / device panel, getting-started steps, the two-step add dialog, key details, paged lists that keep their height |
-| `lan.md` | LAN discovery, jump hosts, the Network page |
-| `cli.md` | Personal API tokens + the telepy CLI, the CLI's guide (install, all commands, troubleshooting) |
+| `device-join.md` | Device-side scripts, device join, platforms + way in |
+| `carriers.md` | Web-port carriers, release signing, automatic transport |
+| `device-install.md` | Switching the way in, install names |
+| `device-keys.md` | Device key lists, others' keys |
+| `tunnel-delete.md` | Deleting a tunnel, long requests |
+| `keys-page.md` | SSH keys page: layout, the list / matrix / device panel, one search, getting started, the add dialog, key details, the inspector |
+| `keys-sources.md` | Added directly vs granted by a key group, changes made elsewhere reach every tab |
+| `lan.md` | LAN discovery + alerts, jump hosts, Wake-on-LAN, host files, OS |
+| `network-page.md` | Network page: host panel, dock, IP map |
+| `cli.md` | The telepy CLI, its guide (install, commands, help) |
+| `api-tokens.md` | Personal API tokens, delegated REST, call log, API page |
 | `cli-config.md` | `telepy config install / update / remove`: the managed file per (server, user), the identity model and `plan()`, older blocks and the terminal question |
 | `cli-output.md` | The CLI's two output formats (for people / for scripts), text wrapped to the terminal's width, `--help` layout, sample output |
-| `cli-update.md` | `telepy update` (progress bar, Ctrl+C, the swap), the daily release check, `telepy uninstall` (the list, keep / remove the ssh hosts) |
-| `tokens.md` | API token expiry (never-expiring tokens, the site lifetime settings, the unused notice), tunnel tokens (formerly machine tokens; the name vs the code's `machine_*`, the hidden machine identity) |
+| `cli-update.md` | `telepy update` (progress bar, Ctrl+C, the swap), the daily release check, `telepy uninstall` |
+| `tokens.md` | API token expiry (never-expiring tokens, site lifetime settings, the unused notice), tunnel tokens (formerly machine tokens, the code's `machine_*`) |
 | `cli-vpn.md` | `telepy vpn --all`, same network on both sides, `--check`, a computer that also serves, Windows (Wintun), admin rights (sudo / Touch ID / prompt / the VPN service) |
-| `cli-vpn-traffic.md` | `telepy vpn`: a connection's life, how many at once, ssh's own lines (post-quantum warning, too many open files), ssh started again when it stays full, a DNS server that can't be asked through the device, TCP through the device's carrier (the agent's protocol and limits) |
+| `cli-vpn-traffic.md` | `telepy vpn`: a connection's life, how many at once, ssh's own lines, ssh started again when it stays full, DNS through the device, TCP through the device's carrier (the agent's protocol and limits) |
 | `ssh-config.md` | Create wizard, SSH config dialog, SSH config editor + simplifier |
-| `commands.md` | The Commands page: command sheet (features → tasks and CLI examples, one card at a time), its search, the telepy CLI's guide on it, sample output for every example, telepy vs ssh |
+| `commands.md` | The Commands page: command sheet (features → tasks and CLI examples), its search, the CLI's guide on it, sample output, telepy vs ssh |
 | `notifications.md` | Webhooks, notification preferences, installable app (PWA), push notifications |
 | `terminal.md` | Terminal page + path pickers, terminal, shell history, terminal appearance, toolbox |
 | `files.md` | File manager |
@@ -191,7 +197,9 @@ This file is loaded in full by every session, so it holds only what every task n
 | `client-ip.md` | Client IP + sign-in history, IP retention |
 | `device-info.md` | GeoIP + IP-change alerts, device addresses, device facts, device public IP |
 | `mcp.md` | OAuth 2.1 (MCP connectors), MCP server + AI sessions, interactive shells + agent browsers over MCP |
-| `remote-desktop.md` | Remote desktop, RustDesk in the browser |
+| `remote-desktop.md` | Remote desktop (RDP / VNC), saved logins |
+| `rustdesk.md` | RustDesk in the browser |
+| `remote-view.md` | Full screen, HiDPI, touch devices |
 | `remote-browser.md` | Remote browser panel, the device's own ports |
 | `proxy.md` | Device proxy (`proxy:use`): the core, `/ws/proxy/`, `telepy proxy`, the API page's Proxy tab |
 | `tunnels-ui.md` | Tunnels list data, dense rows, tunnel page + quick-access menu, list search |
