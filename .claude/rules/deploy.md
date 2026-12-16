@@ -1,7 +1,7 @@
 ---
 paths:
   - "docker-compose.yml"
-  - ".env.example"
+  - ".env*"
   - "docker/**"
   - "src/configs/**"
   - "src/backend-api/Dockerfile"
@@ -41,6 +41,18 @@ The larger parts of this area are in files of their own, each loaded with the fi
 | `deploy-ssh-host.md` | SSH host vs web host |
 | `deploy-csp.md` | Script policy (CSP) |
 
+## Environment variables: the core list
+
+- `PROJECT_NAME` — container name suffix (default: `main`)
+- `DEBUG` — debug logging (default: `false`); `LOG_LEVEL` overrides the level
+- `SECRET_KEY` — JWT signing key and the root of every sealed secret (empty = generated once into `<DATA_DIR>/secret_key`; the variable wins over the file; see `secret_key.rs`)
+- `WEB_SERVER_PORT` — Traefik exposed port (default: `8787`)
+- `REVERSE_SERVER_SSH_PORT` — port devices connect their reverse SSH to (default: `24242`, published to the gateway's 2222)
+- `SOCIAL_GOOGLE_CLIENT_ID` — Google OAuth client ID
+- `SERVER_DOMAIN` — server hostname (default: `localhost`)
+- `SSH_SERVER_DOMAIN` — optional separate name for SSH (devices' tunnels, laptops' `HostName`, the join's `GATEWAY_HOST`); empty = `SERVER_DOMAIN`. For a web name behind a proxy that only carries web ports (Cloudflare's orange cloud, another CDN, an HTTP load balancer)
+- `INTERNAL_API_TOKEN` — secret for backend → kasm-browser session-manager calls
+
 ## Environment variables beyond the core list
 
 **Many of these are optional overrides of Site settings → Server** (`server_settings.rs`, test `tests/settings_env.rs`): `TRUSTED_PROXY_HOPS`, `CLIENT_IP_HEADER`, `DEVICE_PROBE`, `GATEWAY_PROXY_PROTOCOL_FROM`, `LOG_LEVEL` / `DEBUG`, `OPENAPI_ENABLED`, `SOCIAL_GOOGLE_CLIENT_ID`, `PUBLIC_URL`, `SSH_SERVER_DOMAIN`, `PROXY_URL`. Precedence: a variable that is **set** (present, non-blank) wins and locks the field → else the saved site setting → else the built-in default (`Config::effective(key)` → `(value, Source::Env | Setting | Default)`; typed accessors `client_ip_hops()`, `public_base()`, `google_client()` …; read at use time, so a save needs no restart — log level through a `tracing_subscriber::reload` handle, OpenAPI by a per-request 404 layer, PROXY protocol per gateway connection, device probe per cycle). Keep compose passing them as `${VAR:-}` so an unset variable stays empty and doesn't lock anything. Only-in-.env (needed before start / read by Compose / shared with another container / secret): `SECRET_KEY`, `INTERNAL_API_TOKEN`, `WEB_SERVER_PORT`, `REVERSE_SERVER_SSH_PORT`, `SERVER_DOMAIN`, `PROJECT_NAME`, `GEOIP_DIR` / `OUI_DIR`.
@@ -55,3 +67,15 @@ The larger parts of this area are in files of their own, each loaded with the fi
 - **Env-backed site settings (Settings → Server, `?tab=server`; `server_settings.rs`, `api/site_settings.rs`; frontend `components/settings/ServerSettings.tsx`, `SettingRow.tsx`, `SettingSourceDialog.tsx`, pure + tested `lib/settingSource.ts`; tests `tests/settings_env.rs`, `settingSource.test.ts`):** keys `client_ip_hops` (auto / 0–10), `client_ip_header`, `client_ip_cloudflare` (`auto` default / `always` / `off`), `server_device_probe`, `server_gateway_proxy_protocol_from`, `server_log_level`, `server_openapi_enabled`, `server_google_client_id`, `server_public_url`, `server_ssh_host`; `lib/siteSettingsTabs.ts` sends `client_ip_` / `server_` to the Server group. `GET/POST /api/site/settings` (admins) add `env {key: {var, set, value}}`; saving a key whose variable is set = 400 `{key: ["Set by VAR in .env; …"]}`, nothing saved. The UI locks those fields ("Set by .env · VAR" chip + how to unlock), hints the variable on the others, and the info button opens `SettingSourceDialog`: `.env` ─ this page ─ built-in default ─▶ in effect with the deciding layer lit per key, a table of every env-backed key's source, and the only-in-.env list with reasons. **Cloudflare:** `CF-Connecting-IP` is used in `auto` only when the hop the chain would pick as the visitor is inside Cloudflare's published ranges (`server_settings::CLOUDFLARE_RANGES`, checked against cloudflare.com/ips-v4 + ips-v6 on 2026-10-30 — update both lists together), `always` = whenever present (spoofable unless only Cloudflare reaches the origin), `off` = never; the address check adds `cloudflare {mode, header, edge_seen, used}`, `sources` and `hints: ["cloudflare_masked"]` (header present but a proxy in front replaced Cloudflare's address — e.g. NPM in Docker). **Google client id at runtime:** the public `GET /api/auth/sign-in-page` answers `google_client_id` (effective value, "" = no Google sign-in); the sign-in / first-login pages and the preview read it through `useGoogleClientId()` (cached with the sign-in look) and fall back to the build-time `NEXT_PUBLIC_GOOGLE_CLIENT_ID` only when an older backend omits it.
 - **`SECRET_KEY` (`secret_key.rs`; tests `tests/secret_key.rs` + unit tests; `main.rs` `ensure_secret_key` / `reseal`):** resolved as the variable (non-blank), else `<DATA_DIR>/secret_key` (`#` comment lines + the key), else — only until `serve` / `migrate` run — the old public Django default (`Source::Legacy`, `secret_key_is_default`). `serve` and `migrate` generate 48 random bytes (base64url) into that file (0600, tmp + rename) when neither exists. `Vault` and the TOTP `SecretBox` hold the primary key plus the public default as a fallback (`secret_key::fallback_for`, none when the primary *is* the default), and every start runs `reseal_all` over the `SEALED` table of columns (tunnel service keys, saved logins, OIDC client secrets and sessions, webhook secrets and headers, TOTP) so nothing stays sealed with the public key. JWTs use only the primary: tokens of the old key (and any forged with it) are refused. A sealed column added later must join `SEALED`. Doctor: Warn only before the first start; Ok "set in the environment" / "generated … back it up with the database". Upgrade order matters: setting `SECRET_KEY` while a release *without* the fallback runs breaks every sealed value.
 - **Baseline response headers (two places, no Traefik middleware):** `src/frontend/next.config.ts` `headers()` sets, for every page and static file Next serves, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN` + CSP `frame-ancestors 'self'; object-src 'none'; base-uri 'self'` (same-origin framing must keep working: the sign-in look preview is a same-origin iframe) and `Referrer-Policy: strict-origin-when-cross-origin` (the Google button needs the origin). The stricter `/oauth/:path*` rule (`DENY`, `frame-ancestors 'none'`, `no-referrer`) comes **after** it, because a later rule overrides an earlier one for the same header. The backend (`app.rs` `build`) adds `nosniff` and `X-Frame-Options: DENY` to every response through `SetResponseHeaderLayer::if_not_present` (test `every_response_refuses_sniffing_and_framing` in `tests/rest_api.rs`). `script-src` is added to these rules after the build, see **Script policy** in `deploy-csp.md`.
+
+## Maintenance = `telepy-server` inside the container (no host-side wrapper scripts; the same on every OS)
+
+```bash
+docker compose exec backend telepy-server doctor            # Read-only health check: config, keys, DB, guacd, kasm, GeoIP, audit chain (exit 1 on ✗); the admin Server health page runs the same
+docker compose exec backend telepy-server create-superuser --username admin --password 1234   # (the first account is a superuser anyway)
+docker compose exec backend telepy-server keygen            # Create missing gateway host keys (GATEWAY_HOST_KEYS_DIR); `serve` does the same at every start; existing keys are kept
+docker compose exec backend telepy-server geoip             # Download DB-IP Lite (country + ASN) into GEOIP_DIR (`datasets.rs`; same as Server health's "IP and vendor data" panel); the backend picks the files up within an hour and keeps them current after that
+docker compose exec backend telepy-server oui               # Download IEEE's OUI registry into OUI_DIR/oui.csv so LAN hosts show their NIC vendor; picked up and kept current the same way
+docker compose exec backend telepy-server migrate           # Reconcile the DB schema (runs automatically on start)
+docker compose logs -f backend                               # Follow the backend's logs
+```

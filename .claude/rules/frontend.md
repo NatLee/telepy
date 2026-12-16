@@ -25,6 +25,42 @@ Loaded with every frontend file, so it holds only what every change needs: where
 - `locales/` — the dictionaries; `types/` — API shapes; `vendor/` — vendored code with its license; `fonts/` — local font files.
 - `proxy.ts` and `../scripts/csp.mjs` — the script policy (**Script policy** in `deploy-csp.md`).
 
+## Conventions
+
+- Frontend uses centralized `apiFetch()` with auto JWT injection and 401 handling
+- Pages run under a CSP `script-src` (hashes per static page, a nonce on `/tunnels/[id]`): no new inline scripts, no `eval`, and a new external script host or dynamic route needs the steps in **Script policy** (`.claude/rules/deploy-csp.md`)
+- Frontend components follow Shadcn/Radix patterns with `class-variance-authority`
+
+## Commands
+
+```bash
+cd src/frontend
+npm install
+npm run dev    # Dev server (port 3000)
+npm run build  # Production build
+```
+
+## Rules when changing UI text
+
+1. **Add/change a string:** add or edit the key in `en/<namespace>.ts` FIRST (the namespace is the key's first
+   part: `keys.addModalTitle` is in `en/keys.ts`), then mirror it in the same file under `zh-TW/` and `ja/`
+   (TypeScript fails the build until all three agree). Then use `t("the.key")` in code.
+2. **Wording:** in zh-TW a tunnel is always **通道** (never 隧道 — `src/locales/terms.test.ts` fails on it); 通道 also stays for a sound channel.
+3. **Remove UI:** delete its keys from all three dictionaries (unused keys rot; the extra-key
+   check only catches keys missing from zh-TW/ja, not orphans in en).
+4. **Do NOT translate:** keycap glyphs (Esc/Tab/Ctrl/F1…), format examples in placeholders
+   (`ssh-rsa AAAA…`, `22`), code/paths inside `<code>` (pass them as `tn()` vars), size units,
+   product names (SSH, PowerShell, AutoSSH, Docker), the Telepy brand, and gateway log *messages*
+   (rendered verbatim; the event badges next to them are translated via `logs.event.<kind>`).
+4. Backend-provided text (server error `detail` fields, log lines) is NOT frontend-translated —
+   it renders verbatim. Exceptions with a mapping layer: site-setting labels/descriptions use
+   the `siteSettings.<field>.*` keys (fallback = backend meta), and remote-browser start
+   errors with a machine-readable `code` (e.g. `device_offline`) map to `browser.*` keys, Google-login errors (`google_*`, `registration_closed`, `account_disabled`; `lib/loginErrors.ts`) map to `login.*` keys, and two-factor errors (`lib/mfa.ts`) map to `security.*` keys.
+5. Locale-aware formatting: use `useI18n().locale` for `Date.toLocaleString()` /
+   `Intl.DateTimeFormat` instead of hardcoding `'en-US'`.
+6. `metadata` in `app/layout.tsx` deliberately stays English (localizing it would force dynamic
+   rendering for every route).
+
 ## Text on the screen
 
 - **Dictionaries:** `src/frontend/src/locales/`, one file per key namespace and language. `en/<namespace>.ts`
