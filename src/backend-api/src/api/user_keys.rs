@@ -6,6 +6,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 
 use super::serialize::user_key_json;
 use super::AppJson;
@@ -109,12 +110,17 @@ fn put_groups(v: &mut Value, groups: &[i64]) {
 /// null) is taken only while the key is in at most one group — with several, one value cannot say which to keep, so it is
 /// refused rather than quietly dropping some. Absent = unchanged. Each must be one of the caller's key groups.
 async fn group_choice(state: &AppState, user_id: i64, key_id: Option<i64>, body: &Value) -> ApiResult<Option<Vec<i64>>> {
-    let wanted: Vec<i64> = if let Some(v) = body.get("group_ids").filter(|v| !v.is_null()) {
+    let listed = body.get("group_ids").filter(|v| !v.is_null());
+    let field = if listed.is_some() { "group_ids" } else { "group_id" };
+    let wanted: Vec<i64> = if let Some(v) = listed {
         let list = v.as_array().ok_or_else(|| ApiError::field("group_ids", "Expected a list of key group ids."))?;
+        // 去重複用集合：清單的長度只受請求大小限制，逐一比對會是平方。/ Deduplicated through a set: the list is only as
+        // short as the request body allows, and comparing each id with all the others is quadratic.
+        let mut seen = BTreeSet::new();
         let mut ids = Vec::new();
         for x in list {
             let id = x.as_i64().ok_or_else(|| ApiError::field("group_ids", "Expected a list of key group ids."))?;
-            if !ids.contains(&id) {
+            if seen.insert(id) {
                 ids.push(id);
             }
         }
@@ -135,9 +141,11 @@ async fn group_choice(state: &AppState, user_id: i64, key_id: Option<i64>, body:
             }
         }
     };
-    let field = if body.get("group_ids").is_some_and(|v| !v.is_null()) { "group_ids" } else { "group_id" };
-    for id in &wanted {
-        if db::groups::key_group(&state.db, user_id, *id).await?.is_none() {
+    if !wanted.is_empty() {
+        // 自己的群組讀一次（最多 `MAX_GROUPS` 個），不是每個 id 查一次。/ The caller's groups are read once (at most
+        // `MAX_GROUPS`), not once per id.
+        let mine: BTreeSet<i64> = db::groups::key_groups(&state.db, user_id).await?.into_iter().map(|g| g.id).collect();
+        if wanted.iter().any(|id| !mine.contains(id)) {
             return Err(ApiError::field(field, "Key group not found."));
         }
     }

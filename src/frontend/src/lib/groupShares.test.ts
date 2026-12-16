@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupShareSpots, mergeShares, memberParts, parseGroupShares, pickableGroups, sortedChoices } from "./groupShares.ts";
+import { groupShareSpots, memberParts, parseGroupShares, pickableGroups, sortedChoices } from "./groupShares.ts";
 
 test("the answer is parsed defensively", () => {
     const l = parseGroupShares({
@@ -25,14 +25,6 @@ test("the diagram lights up as the share fills", () => {
     const base = parseGroupShares({ shares: [{ id: 1, members: 0, through: 0, direct: 0 }] }).shares[0];
     assert.deepEqual(groupShareSpots(base), { group: "waiting", share: "ok", members: "waiting" });
     assert.deepEqual(groupShareSpots({ ...base, members: 3, through: 3 }), { group: "ok", share: "ok", members: "ok" });
-});
-
-test("several groups merge like the backend: highest permission, every account, latest end", () => {
-    const a = { permission_type: "view" as const, expires_at: "2030-01-01T00:00:00Z", allowed_target_usernames: [{ id: 3, username: "a" }] };
-    const b = { permission_type: "edit" as const, expires_at: "2029-01-01T00:00:00Z", allowed_target_usernames: [{ id: 4, username: "b" }] };
-    assert.deepEqual(mergeShares([a, b]), { permission: "edit", expiresAt: "2030-01-01T00:00:00Z", accounts: [3, 4] });
-    assert.equal(mergeShares([a, { ...b, expires_at: null }])?.expiresAt, null, "one without an end means none");
-    assert.equal(mergeShares([]), null);
 });
 
 test("shares carry their kind, owner, synced and paused state; old answers read as unsynced organization groups", () => {

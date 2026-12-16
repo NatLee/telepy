@@ -256,6 +256,16 @@ async fn a_key_in_two_groups_gets_the_union() {
     let r = lab.app.patch(&format!("/api/reverse/user/keys/{laptop}"), Some(&alice.token), json!({"group_ids": [oncall, 999_999]})).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
     assert!(r.json["group_ids"].is_array(), "{}", r.text);
+    // 重複的只算一次；很長的清單（裡面一定有不是自己的）一樣是欄位錯誤，什麼都不改。
+    // Repeats count once; a very long list (which must hold groups that are not yours) is the same field error and changes nothing.
+    let r = lab.app.patch(&format!("/api/reverse/user/keys/{laptop}"), Some(&alice.token), json!({"group_ids": [oncall, oncall, oncall]})).await;
+    assert_eq!((r.status, r.json["group_ids"].clone()), (StatusCode::OK, json!([oncall])), "{}", r.text);
+    let long: Vec<i64> = (1..=50_000).collect();
+    let r = lab.app.patch(&format!("/api/reverse/user/keys/{laptop}"), Some(&alice.token), json!({"group_ids": long})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    assert!(r.json["group_ids"].is_array(), "{}", r.text);
+    let r = lab.app.get(&format!("/api/reverse/user/keys/{laptop}"), Some(&alice.token)).await;
+    assert_eq!(r.json["group_ids"], json!([oncall]), "{}", r.text);
 
     // 新金鑰一建立就放進兩組 → 兩個帳號都有。/ A new key created into both groups lands on both accounts.
     let key = lab.keygen("desk");
@@ -461,6 +471,104 @@ async fn groups_carry_description_and_labels() {
         let g = r.json["groups"].as_array().unwrap().iter().find(|g| g["id"] == id).unwrap().clone();
         assert_eq!(g["labels"], json!(["db"]), "{}", r.text);
     }
+}
+
+/// 編輯視窗一次送出：PATCH 帶名稱 / 說明 / 標籤與成員清單，全部檢查過才寫——成員不行時名稱也不會先被改掉。
+/// The editor saves in one request: PATCH carries name / description / labels and the member list, all checked before
+/// anything is written — a refused member list leaves the name as it was.
+#[tokio::test]
+async fn a_group_edit_is_one_request_and_all_or_nothing() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let bob = lab.user("bob").await;
+    let laptop = first_key(&lab, &alice).await;
+    let bob_key = first_key(&lab, &bob).await;
+    let one = lab.machine("one", &[("ubuntu", &[&lab.service])], false).await;
+    one.account_home("ubuntu");
+    let d1 = lab.device(&alice, "one", &one).await;
+    lab.username(&alice, &d1, "ubuntu").await;
+    let other = lab.machine("private", &[("ubuntu", &[&lab.service])], false).await;
+    let private = lab.device(&bob, "private", &other).await;
+
+    // --- 金鑰群組：空的群組授予給 one，再用一個 PATCH 改名並放進金鑰。/ A key group given to `one` while empty, then one PATCH renames it and puts the key in.
+    let r = lab.app.post("/api/reverse/user/key-groups", Some(&alice.token), json!({"name": "Ops"})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let ops = r.json["group"]["id"].as_i64().unwrap();
+    let r = lab.app.post(&format!("/api/reverse/user/key-groups/{ops}/grants"), Some(&alice.token), json!({"tunnel_id": d1.tunnel_id})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let key_group = format!("/api/reverse/user/key-groups/{ops}");
+    // 別人的金鑰：整個請求被拒，名稱沒有改。/ Someone else's key: the whole request is refused and the name is unchanged.
+    let r = lab.app.patch(&key_group, Some(&alice.token), json!({"name": "Renamed", "key_ids": [laptop, bob_key]})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    assert!(r.json["key_ids"].is_array(), "{}", r.text);
+    // 壞的名稱：金鑰也沒有放進去。/ A bad name: the keys are not put in either.
+    let r = lab.app.patch(&key_group, Some(&alice.token), json!({"name": "  ", "key_ids": [laptop]})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    assert!(r.json["name"].is_array(), "{}", r.text);
+    let r = lab.app.get("/api/reverse/user/key-groups", Some(&alice.token)).await;
+    assert_eq!((r.json["groups"][0]["name"].as_str(), r.json["groups"][0]["key_ids"].clone()), (Some("Ops"), json!([])), "{}", r.text);
+    // 寫到一半失敗（成員那一步被資料庫擋下）：名稱也退回去——兩個寫入在同一個 transaction 裡。
+    // A write failing half way (the database refuses the member step): the name rolls back too — one transaction.
+    let pool = &lab.app.state.db.write;
+    sqlx::query("CREATE TRIGGER refuse_key_members BEFORE INSERT ON telepy_key_group_membership BEGIN SELECT RAISE(ABORT, 'refused for the test'); END").execute(pool).await.unwrap();
+    let r = lab.app.patch(&key_group, Some(&alice.token), json!({"name": "Renamed", "key_ids": [laptop]})).await;
+    assert!(r.status.is_server_error(), "{} {}", r.status, r.text);
+    sqlx::query("DROP TRIGGER refuse_key_members").execute(pool).await.unwrap();
+    let r = lab.app.get("/api/reverse/user/key-groups", Some(&alice.token)).await;
+    assert_eq!((r.json["groups"][0]["name"].as_str(), r.json["groups"][0]["key_ids"].clone()), (Some("Ops"), json!([])), "{}", r.text);
+    // 都對：一次存好，金鑰裝上那台。/ All good: saved at once, and the key lands on the device.
+    let r = lab.app.patch(&key_group, Some(&alice.token), json!({"name": "On call", "labels": ["ops"], "key_ids": [laptop, laptop]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!((r.json["group"]["name"].as_str(), r.json["group"]["labels"].clone(), r.json["group"]["key_ids"].clone()), (Some("On call"), json!(["ops"]), json!([laptop])), "{}", r.text);
+    sync(&lab, &alice, &d1).await;
+    assert!(one.authorized_keys("ubuntu").contains(&alice.key.bare()));
+    // `key_ids` 沒給或 null = 成員不動；[] = 清空，金鑰離開那台。/ Absent or null `key_ids` keep the members; [] empties the group and the key leaves the device.
+    let r = lab.app.patch(&key_group, Some(&alice.token), json!({"description": "people on call", "key_ids": null})).await;
+    assert_eq!((r.status, r.json["group"]["key_ids"].clone()), (StatusCode::OK, json!([laptop])), "{}", r.text);
+    let r = lab.app.patch(&key_group, Some(&alice.token), json!({"key_ids": []})).await;
+    assert_eq!((r.status, r.json["group"]["key_ids"].clone(), r.json["group"]["description"].as_str()), (StatusCode::OK, json!([]), Some("people on call")), "{}", r.text);
+    sync(&lab, &alice, &d1).await;
+    assert!(!one.authorized_keys("ubuntu").contains(&alice.key.bare()));
+
+    // --- 通道群組：同樣一個 PATCH。/ A tunnel group: the same single PATCH.
+    let r = lab.app.post("/api/reverse/tunnel-groups", Some(&alice.token), json!({"name": "Prod"})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let prod = r.json["group"]["id"].as_i64().unwrap();
+    let tunnel_group = format!("/api/reverse/tunnel-groups/{prod}");
+    // 看不到的通道：整個請求被拒，名稱沒有改。/ A tunnel you can't see: refused whole, the name unchanged.
+    let r = lab.app.patch(&tunnel_group, Some(&alice.token), json!({"name": "Renamed", "tunnel_ids": [d1.tunnel_id, private.tunnel_id]})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    assert!(r.json["tunnel_ids"].is_array(), "{}", r.text);
+    let r = lab.app.get("/api/reverse/tunnel-groups", Some(&alice.token)).await;
+    assert_eq!((r.json["groups"][0]["name"].as_str(), r.json["groups"][0]["tunnel_ids"].clone()), (Some("Prod"), json!([])), "{}", r.text);
+    sqlx::query("CREATE TRIGGER refuse_tunnel_members BEFORE INSERT ON telepy_tunnel_group_member BEGIN SELECT RAISE(ABORT, 'refused for the test'); END").execute(pool).await.unwrap();
+    let r = lab.app.patch(&tunnel_group, Some(&alice.token), json!({"name": "Renamed", "tunnel_ids": [d1.tunnel_id]})).await;
+    assert!(r.status.is_server_error(), "{} {}", r.status, r.text);
+    sqlx::query("DROP TRIGGER refuse_tunnel_members").execute(pool).await.unwrap();
+    let r = lab.app.get("/api/reverse/tunnel-groups", Some(&alice.token)).await;
+    assert_eq!((r.json["groups"][0]["name"].as_str(), r.json["groups"][0]["tunnel_ids"].clone()), (Some("Prod"), json!([])), "{}", r.text);
+    let r = lab.app.patch(&tunnel_group, Some(&alice.token), json!({"name": "Production", "tunnel_ids": [d1.tunnel_id]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!((r.json["group"]["name"].as_str(), r.json["group"]["tunnel_ids"].clone()), (Some("Production"), json!([d1.tunnel_id])), "{}", r.text);
+    // 成員換了，授予給這個通道群組的金鑰群組跟著到那台。/ The members changed, so a key group given to this tunnel group follows to that device.
+    let r = lab.app.patch(&key_group, Some(&alice.token), json!({"key_ids": [laptop]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let grant = r.json["group"]["grants"][0]["id"].as_i64().unwrap();
+    let r = lab.app.delete(&format!("{key_group}/grants/{grant}"), Some(&alice.token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = lab.app.post(&format!("{key_group}/grants"), Some(&alice.token), json!({"tunnel_group_id": prod})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    sync(&lab, &alice, &d1).await;
+    assert!(one.authorized_keys("ubuntu").contains(&alice.key.bare()));
+    // `name: null` = 名稱不動。/ `name: null` leaves the name.
+    let r = lab.app.patch(&tunnel_group, Some(&alice.token), json!({"tunnel_ids": [], "name": null})).await;
+    assert_eq!((r.status, r.json["group"]["tunnel_ids"].clone(), r.json["group"]["name"].as_str()), (StatusCode::OK, json!([]), Some("Production")), "{}", r.text);
+    sync(&lab, &alice, &d1).await;
+    assert!(!one.authorized_keys("ubuntu").contains(&alice.key.bare()));
 }
 
 #[tokio::test]

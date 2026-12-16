@@ -19,7 +19,7 @@ import { TunnelLabels } from "@/components/tunnels/TunnelTags";
 import { GroupMenu } from "@/components/keys/KeyGroupActions";
 import { cn } from "@/lib/utils";
 import { useI18n, type Translate } from "@/lib/i18n";
-import { heldOrder, reachSummary, type ReachState } from "@/lib/groups";
+import { heldOrder, keyExpired, liveKeyIds, reachSummary, type ReachState } from "@/lib/groups";
 import type { KeyGroup, KeyGroupGrant, TunnelGroup } from "@/types/groups";
 import type { KeyDevice, UserKey } from "@/types/keys";
 
@@ -181,9 +181,13 @@ export function KeyGroupCard({
     const flip = (k: keyof typeof open) => setOpen((o) => ({ ...o, [k]: !o[k] }));
     const id = `key-group-${g.id}`;
     const members = keys.filter((k) => g.key_ids.includes(k.id));
-    const reach = reachSummary(g, tunnelGroups, devices);
+    // 過期的金鑰不會裝：只剩過期的就沒有東西要裝，不畫進度（不然每台都永遠「等待中」）。
+    // Expired keys are not installed: with only expired ones left there is nothing to install, so no progress is drawn
+    // (every device would read "waiting" for ever).
+    const live = liveKeyIds(g, keys);
+    const reach = reachSummary(g, tunnelGroups, devices, live);
     const total = reach.rows.length;
-    const lit = members.length > 0 && g.grants.length > 0;
+    const lit = live.length > 0 && g.grants.length > 0;
     const shownKeys = open.keys ? members : members.slice(0, KEYS_SHOWN);
     const shownGrants = open.grants ? g.grants : g.grants.slice(0, GRANTS_SHOWN);
     // 有問題的排前面（失敗 → 等待 → 離線 → 沒帳號 → 已裝上），收成「+N」時才不會把要處理的那台藏起來；同狀態維持原順序。
@@ -270,6 +274,7 @@ export function KeyGroupCard({
                                             <span className="[overflow-wrap:anywhere]">{k.host_friendly_name}</span>
                                             {/* 真的空白字元：讀屏器才不會念成「WorkRSA」。/ A real space, so screen readers don't read "WorkRSA". */}
                                             {k.key_type && <> <span className="ml-0.5 font-mono text-[0.75rem] text-muted-foreground">{k.key_type}</span></>}
+                                            {keyExpired(k) && <> <span className="ml-0.5 text-[0.75rem] text-destructive">{t("keys.here.expired")}</span></>}
                                         </button>
                                     </li>
                                 ))}
@@ -305,9 +310,9 @@ export function KeyGroupCard({
                             <span className="text-xs text-muted-foreground">{t(g.grants.length > 0 ? "groups.flow.noDevices" : "groups.key.nowhere")}</span>
                         ) : (
                             <>
-                                {/* 群組還沒有金鑰：沒有東西要裝，不畫進度條（不然會說成「沒有帳號」）。/ No keys yet: nothing to install, so no bar (it would read as "no account"). */}
-                                {members.length === 0 ? (
-                                    <span className="text-xs text-muted-foreground">{t("groups.flow.noKeys")}</span>
+                                {/* 群組還沒有金鑰、或都過期了：沒有東西要裝，不畫進度條（不然會說成「沒有帳號」）。/ No keys yet, or all expired: nothing to install, so no bar (it would read as "no account"). */}
+                                {live.length === 0 ? (
+                                    <span className="text-xs text-muted-foreground">{t(members.length === 0 ? "groups.flow.noKeys" : "groups.flow.allExpired")}</span>
                                 ) : (
                                 <>
                                 {/* 進度條：每台一格的比例，同狀態放在一起。/ The bar: each state's share of the devices. */}
@@ -341,10 +346,10 @@ export function KeyGroupCard({
                                                 // Its dialog open, the device may sort behind "+N": closing returns focus to it, or to "+N" when it is folded.
                                                 data-focus-id={`${id}-device-${d.tunnel_id}`}
                                                 data-focus-home={`${id}-devices-fold`}
-                                                title={members.length > 0 ? stateLabel(t, state, 1) : undefined}
+                                                title={live.length > 0 ? stateLabel(t, state, 1) : undefined}
                                                 className="inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-sm text-foreground/85 ring-1 ring-inset ring-border hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                                             >
-                                                {members.length > 0 && <span className={cn("size-1.5 shrink-0 rounded-full", STATE_BG[state])} aria-hidden />}
+                                                {live.length > 0 && <span className={cn("size-1.5 shrink-0 rounded-full", STATE_BG[state])} aria-hidden />}
                                                 <span className="min-w-0 [overflow-wrap:anywhere]">{d.host_friendly_name}</span>
                                             </button>
                                         </li>

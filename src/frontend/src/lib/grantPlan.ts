@@ -66,12 +66,12 @@ export function togglePicks(picked: TargetRef[], kind: TargetKind, ids: number[]
 
 /** 這些對象碰到的通道（去重，照第一次碰到的順序）。/ Tunnels these targets reach, deduplicated, first-reached order. */
 export function reachOf(refs: TargetRef[], tunnelGroups: TunnelGroup[]): number[] {
-    const out: number[] = [];
+    const out = new Set<number>();
     for (const r of refs) {
         const ids = r.kind === "device" ? [r.id] : (tunnelGroups.find((g) => g.id === r.id)?.tunnel_ids ?? []);
-        for (const id of ids) if (!out.includes(id)) out.push(id);
+        for (const id of ids) out.add(id);
     }
-    return out;
+    return [...out];
 }
 
 /**
@@ -100,6 +100,14 @@ export interface GrantPlan {
     devices: number[];
     /** 勾的裝置裡，同時被通道群組（勾的或已授予的）帶到的。/ Picked devices a tunnel group (picked or given) also reaches. */
     overlap: number[];
+    /**
+     * 送出後這個金鑰群組總共授予給幾個地方（現有的 + 新的）。超過 `MAX_KEY_GROUP_GRANTS` 後端會整批拒絕，所以視窗先擋下來；
+     * 要送的（新的 + 改帳號的）不會比它多，一個數字就夠。
+     * How many places the key group is given to after this (existing + new). Past `MAX_KEY_GROUP_GRANTS` the backend
+     * refuses the whole batch, so the dialog stops it first; what is sent (new + changed) is never more than this, so
+     * one number is enough.
+     */
+    after: number;
 }
 
 /** 這次勾的、選的帳號會造成什麼。/ What the picked targets and the chosen accounts would do. */
@@ -119,7 +127,7 @@ export function grantPlan(group: KeyGroup, picked: TargetRef[], accounts: string
         } else same.push(ref);
     }
     const overlap = picked.filter((p) => p.kind === "device" && coveringGroups(p.id, group, picked, tunnelGroups).length > 0).map((p) => p.id);
-    return { fresh, changed, same, send, devices: reachOf(picked, tunnelGroups), overlap };
+    return { fresh, changed, same, send, devices: reachOf(picked, tunnelGroups), overlap, after: group.grants.length + fresh.length };
 }
 
 /**

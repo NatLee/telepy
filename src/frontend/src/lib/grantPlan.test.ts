@@ -113,3 +113,15 @@ test("ticking a tunnel group drops the devices inside it that were ticked one by
     assert.deepEqual(pickFolder([D(10), D(13), G(2)], prod, true), [D(13), G(2), G(1)]);
     assert.deepEqual(pickFolder([D(13), G(1)], prod, false), [D(13)]);
 });
+
+test("the plan counts the places after this: existing grants plus new ones, changed ones once", () => {
+    // 已經給了 Prod 與裝置 12；勾 Prod（改帳號）、Staging（新）、裝置 13（新）。
+    // Given to Prod and device 12 already; picking Prod (accounts change), Staging (new) and device 13 (new).
+    const g = kg([grant(1, G(1), null), grant(2, D(12), null)]);
+    const plan = grantPlan(g, [G(1), G(2), D(13)], ["deploy"], groups);
+    assert.equal(plan.after, 4);
+    assert.ok(plan.send.length <= plan.after, "what is sent never exceeds the places after it");
+    // 只改帳號不會變多。/ Only changing accounts adds no place.
+    assert.equal(grantPlan(g, [G(1), D(12)], ["deploy"], groups).after, 2);
+    assert.equal(grantPlan(kg([]), [], null, groups).after, 0);
+});

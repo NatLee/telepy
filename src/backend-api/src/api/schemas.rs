@@ -5074,14 +5074,28 @@ pub struct TunnelGroupWrite {
     pub tunnel_ids: Option<Vec<i64>>,
 }
 
-/// Only the fields given change; `description` / `labels` null clears them.
+/// Only the fields given change; `description` / `labels` null clears them. Everything is checked before anything is written.
 #[derive(ToSchema)]
-pub struct GroupUpdate {
+pub struct TunnelGroupUpdate {
     pub name: Option<String>,
     /// Up to 500 characters
     pub description: Option<String>,
     /// Same rules as tunnel labels (up to 12)
     pub labels: Option<Vec<String>>,
+    /// The group's tunnels (replaces the set: listed tunnels move in from other groups, the rest become ungrouped); absent or null = unchanged
+    pub tunnel_ids: Option<Vec<i64>>,
+}
+
+/// Only the fields given change; `description` / `labels` null clears them. Everything is checked before anything is written.
+#[derive(ToSchema)]
+pub struct KeyGroupUpdate {
+    pub name: Option<String>,
+    /// Up to 500 characters
+    pub description: Option<String>,
+    /// Same rules as tunnel labels (up to 12)
+    pub labels: Option<Vec<String>>,
+    /// The group's keys (replaces the set; their other groups are untouched); absent or null = unchanged
+    pub key_ids: Option<Vec<i64>>,
 }
 
 /// Group ids in the new order; groups not listed keep their order after them.

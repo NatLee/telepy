@@ -9,6 +9,9 @@
 //! 兩種群組都有說明（≤ 500 字）與標籤（規則同通道標籤，≤ 12 個）：建立時可給，PATCH 只改有給的欄位。
 //! Both kinds carry a description (≤ 500 characters) and labels (the tunnel label rules, ≤ 12): optional on
 //! create, and PATCH changes only the fields it is given.
+//! PATCH 也收成員清單（`tunnel_ids` / `key_ids`，選填）：名稱、說明、標籤、成員全部檢查過才寫，編輯視窗一次送出。
+//! PATCH also takes the member list (`tunnel_ids` / `key_ids`, optional): name, description, labels and members are
+//! all checked before anything is written, so the editor saves in one request.
 //!
 //! 改動都回傳整份清單 `{groups, group?}`（`group` = 新建 / 改到的那組）。動到金鑰群組或通道群組的成員、授予時，
 //! 受影響的裝置立刻同步金鑰（`device_keys.kick`）。
@@ -78,9 +81,9 @@ fn meta_from(body: &Value, base: g::Meta) -> ApiResult<g::Meta> {
     Ok(meta)
 }
 
-/// PATCH 的名稱：沒給就是原本的。/ The name on PATCH: absent = unchanged.
+/// PATCH 的名稱：沒給或 null 就是原本的（同 [`ids_if_given`]）。/ The name on PATCH: absent or null = unchanged (as [`ids_if_given`]).
 fn name_or(body: &Value, current: &str) -> ApiResult<String> {
-    if body.get("name").is_some() { name_from(body) } else { Ok(current.to_string()) }
+    if body.get("name").is_none_or(Value::is_null) { Ok(current.to_string()) } else { name_from(body) }
 }
 
 /// 一串 id（`field` 必須是整數陣列；去重複、保留順序）。/ A list of ids (deduplicated, order kept).
@@ -96,6 +99,19 @@ fn ids_from(body: &Value, field: &str) -> ApiResult<Option<Vec<i64>>> {
         }
     }
     Ok(Some(out))
+}
+
+/// PATCH 有沒有帶名稱 / 說明 / 標籤（`description` / `labels` 的 null 是「清掉」，算有帶；`name` 的 null = 不動）。
+/// Whether a PATCH carries name / description / labels (a null `description` / `labels` clears it, so it counts; a
+/// null `name` = unchanged).
+fn meta_given(body: &Value) -> bool {
+    !body.get("name").is_none_or(Value::is_null) || body.get("description").is_some() || body.get("labels").is_some()
+}
+
+/// PATCH 裡的成員清單：沒給或 null = 不動（照 OpenAPI 產生的客戶端會把沒填的欄位送成 null）。
+/// A member list on PATCH: absent or null = unchanged (clients generated from the OpenAPI document send unset fields as null).
+fn ids_if_given(body: &Value, field: &str) -> ApiResult<Option<Vec<i64>>> {
+    if body.get(field).is_none_or(Value::is_null) { Ok(None) } else { ids_from(body, field) }
 }
 
 /// 只能放自己看得到的通道。/ Only tunnels the caller can see.
@@ -184,15 +200,26 @@ async fn reorder_tunnel_groups(State(state): State<AppState>, AuthUser(user): Au
     tunnel_groups_reply(&state, user.id, None).await
 }
 
-#[utoipa::path(patch, path = "/api/reverse/tunnel-groups/{id}", tag = "Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel group id")), request_body = super::schemas::GroupUpdate, responses((status = 200, body = super::schemas::TunnelGroups), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
+#[utoipa::path(patch, path = "/api/reverse/tunnel-groups/{id}", tag = "Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel group id")), request_body = super::schemas::TunnelGroupUpdate, responses((status = 200, body = super::schemas::TunnelGroups), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn update_tunnel_group(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let grp = own_tunnel_group(&state, user.id, id).await?;
     let name = name_or(&body, &grp.name)?;
     let meta = meta_from(&body, g::Meta { description: grp.description.clone(), labels: g::parse_labels(&grp.labels) })?;
-    if g::tunnel_group_name_taken(&state.db, user.id, &name, Some(id)).await? {
+    if name != grp.name && g::tunnel_group_name_taken(&state.db, user.id, &name, Some(id)).await? {
         return Err(ApiError::field("name", "You already have a group with this name."));
     }
-    g::update_tunnel_group(&state.db, id, &name, &meta).await?;
+    // `tunnel_ids`（選填）= 順便把成員整組換掉：全部檢查過才開始寫，編輯視窗一次送出就不會只存到一半。
+    // `tunnel_ids` (optional) also replaces the members: everything is checked before anything is written, so the
+    // editor's one request is never half saved.
+    let tunnels = ids_if_given(&body, "tunnel_ids")?;
+    if let Some(tunnels) = &tunnels {
+        check_tunnels(&state, user.id, tunnels).await?;
+    }
+    // 一個 transaction；只帶成員的請求不碰名稱 / 說明 / 標籤（不會把同時進行的改名寫回舊的）。
+    // One transaction; a request with members only leaves name / description / labels alone (it never writes a
+    // concurrent rename back to the old name).
+    let involved = g::save_tunnel_group(&state.db, user.id, id, meta_given(&body).then_some((name.as_str(), &meta)), tunnels.as_deref()).await?;
+    state.device_keys.kick_many(involved);
     tunnel_groups_reply(&state, user.id, Some(id)).await
 }
 
@@ -318,15 +345,24 @@ async fn create_key_group(State(state): State<AppState>, AuthUser(user): AuthUse
     Ok((StatusCode::CREATED, key_groups_reply(&state, user.id, Some(grp.id)).await?))
 }
 
-#[utoipa::path(patch, path = "/api/reverse/user/key-groups/{id}", tag = "Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Key group id")), request_body = super::schemas::GroupUpdate, responses((status = 200, body = super::schemas::KeyGroups), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
+#[utoipa::path(patch, path = "/api/reverse/user/key-groups/{id}", tag = "Groups", security(("bearer" = [])), params(("id" = i64, Path, description = "Key group id")), request_body = super::schemas::KeyGroupUpdate, responses((status = 200, body = super::schemas::KeyGroups), (status = 400, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
 async fn update_key_group(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let grp = own_key_group(&state, user.id, id).await?;
     let name = name_or(&body, &grp.name)?;
     let meta = meta_from(&body, g::Meta { description: grp.description.clone(), labels: g::parse_labels(&grp.labels) })?;
-    if g::key_group_name_taken(&state.db, user.id, &name, Some(id)).await? {
+    if name != grp.name && g::key_group_name_taken(&state.db, user.id, &name, Some(id)).await? {
         return Err(ApiError::field("name", "You already have a group with this name."));
     }
-    g::update_key_group(&state.db, id, &name, &meta).await?;
+    // `key_ids`（選填）= 順便把金鑰整組換掉；同上，全部檢查過才開始寫。/ `key_ids` (optional) also replaces the keys; as
+    // above, everything is checked before anything is written.
+    let keys = ids_if_given(&body, "key_ids")?;
+    if let Some(keys) = &keys {
+        check_keys(&state, user.id, keys).await?;
+    }
+    g::save_key_group(&state.db, id, meta_given(&body).then_some((name.as_str(), &meta)), keys.as_deref()).await?;
+    if keys.is_some() {
+        kick_key_groups(&state, [id]).await?;
+    }
     key_groups_reply(&state, user.id, Some(id)).await
 }
 

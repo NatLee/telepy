@@ -1,10 +1,10 @@
 "use client";
 
 /**
- * 「金鑰群組」分頁：每個群組一張卡（`KeyGroupList`：成員名稱、授予給哪裡、碰到哪些裝置，授予 / 編輯 / 刪除），上面一排是搜尋
+ * 「金鑰群組」分頁：每個群組一張流向卡（`KeyGroupList` → `KeyGroupCard`：金鑰 → 授予給 → 到達的裝置，授予 / 編輯 / 刪除），上面一排是搜尋
  * （群組多時）、「金鑰群組怎麼運作」與「新增群組」。一把金鑰可以在好幾組（多對多），所以群組跟金鑰清單分開放：金鑰一把一列
  * 在「金鑰」分頁。還沒有群組時說它是做什麼的，並給新增與說明。
- * The Key groups tab: one card per group (`KeyGroupList`: member names, where it is given, the devices it reaches;
+ * The Key groups tab: one flow card per group (`KeyGroupList` → `KeyGroupCard`: keys → given to → devices reached;
  * give / edit / delete), with a row above for the search (with many groups), "How key groups work" and "New group".
  * A key may be in several groups (many-to-many), so groups live apart from the key list, which is one row per key on
  * the Keys tab. With no group yet it says what groups are for and offers New group and the explainer.
