@@ -6,6 +6,7 @@
 //   node scripts/check-notes.mjs --report      also how much is loaded with a file, and by what
 //   node scripts/check-notes.mjs --for <path>  which notes load with that file
 //   node scripts/check-notes.mjs --list        every notes file with what it covers (parts indented)
+//   node scripts/check-notes.mjs --stale       backticked names that are nowhere in the sources
 //
 // What is checked:
 //   - sizes: the always-loaded file and each rules file stay under their limit;
@@ -15,7 +16,10 @@
 //     and nothing that is gone; every file has a title;
 //   - a rules file that loads with many source files is small: what almost every task pays
 //     for is kept to what almost every task needs;
-//   - "Where the code is": every path such a map names exists.
+//   - "Where the code is": every path such a map names exists;
+//   - a backticked source file (`lib/x.ts`, `api/y.rs`) is in the repository, and `lib/x.name` is a
+//     name that file still has. `--stale` also lists the backticked names found nowhere in the
+//     sources: some are history told on purpose ("was `old_name`"), the rest are out of date.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -40,6 +44,9 @@ const SOURCE = /\.(rs|tsx?|mjs|js|css|py|sh|toml|ya?ml)$/;
 const MAP_START = /^(#{1,6} )?Where the code is\b(?: \(`([^`]+)`\))?/;
 /** A backticked word that is a path: it has a slash or a source file's extension. */
 const PATH_LIKE = /\/|\.(rs|tsx?|mjs|js|css|md|toml|py|sh|ya?ml|json)$/;
+
+/** Source files the notes name that are not this repository's (another project's code). */
+const EXTERNAL = new Set(["channels/io/tx.rs", "channels/mod.rs"]);
 
 const problems = [];
 const problem = (file, text) => problems.push(`${file}: ${text}`);
@@ -151,6 +158,42 @@ function mapPaths(text) {
   return found;
 }
 
+/**
+ * Backticked source files that are not tracked (by the end of their path, as the notes write
+ * `lib/x.ts` for `src/frontend/src/lib/x.ts`), and `dir/file.name` whose file no longer has `name`.
+ */
+function goneSources(text) {
+  const out = [];
+  const body = text.replace(/^---\n[\s\S]*?\n---\n/, "");
+  const seen = new Set();
+  const holds = (path) => tracked.filter((file) => file === path || file.endsWith(`/${path}`));
+  for (const [, raw] of body.matchAll(/`([^`\s]+)`/g)) {
+    const token = raw.replace(/\(\)(?=[)\],;:]*$)/, "").replace(/^[([]+|[)\],;:]+$/g, "");
+    if (seen.has(token) || /[<>…*{}$|]/.test(token) || EXTERNAL.has(token)) continue;
+    seen.add(token);
+    if (/^[\w.@[\]-]+(\/[\w.@[\]-]+)*\.(rs|tsx?|css)$/.test(token)) {
+      if (holds(token).length === 0) out.push(`names a source file that is not in the repository: ${token}`);
+      continue;
+    }
+    const named = /^((?:[\w@[\]-]+\/)+[\w-]+)\.([A-Za-z_]\w*)$/.exec(token);
+    if (!named || holds(token).length > 0) continue; // `app/ui.js` is a file, not `app/ui` + a name
+    const files = [".ts", ".tsx", ".rs"].flatMap((ext) => holds(named[1] + ext));
+    if (files.length === 0) {
+      // Not a file of ours (a key, a MIME type, another project) unless it sits in one of our source directories.
+      const dir = named[1].slice(0, named[1].lastIndexOf("/") + 1);
+      if (/^(lib|hooks|components|app|api|db|ws|ssh|gateway|types)\//.test(dir) && sources.some((file) => `/${file}`.includes(`/${dir}`))) {
+        out.push(`${token}: there is no ${named[1]}.ts / .tsx / .rs`);
+      }
+      continue;
+    }
+    const word = new RegExp(`\\b${named[2]}\\b`);
+    if (!files.some((file) => word.test(readFileSync(join(ROOT, file), "utf8")))) {
+      out.push(`${token}: ${files[0]} has no \`${named[2]}\` any more`);
+    }
+  }
+  return out;
+}
+
 function git(...args) {
   return execFileSync("git", ["-c", "core.quotePath=false", ...args], { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 26 });
 }
@@ -161,6 +204,7 @@ const bytes = (file) => readFileSync(join(ROOT, file)).length;
 
 // ── the always-loaded file ──
 const mainText = readFileSync(join(ROOT, MAIN), "utf8").replace(/\r\n/g, "\n");
+for (const gone of goneSources(mainText)) problem(MAIN, gone);
 if (bytes(MAIN) > MAIN_LIMIT) problem(MAIN, `${bytes(MAIN)} bytes, over the ${MAIN_LIMIT} every session loads; move a section into a rules file`);
 // The areas are named in one sentence of the section about the notes ("The areas: `a`, `b`, …").
 const notesSection = (/^## Where the detailed notes live\n([\s\S]*?)(?=^#{1,2} |(?![\s\S]))/m.exec(mainText) ?? ["", ""])[1];
@@ -223,6 +267,8 @@ for (const name of rules) {
     }
   }
 
+  for (const gone of goneSources(text)) problem(file, gone);
+
   for (const { token, tries } of mapPaths(text)) {
     if (!tries.some((path) => existsSync(join(ROOT, path)))) problem(file, `"Where the code is" names a path that does not exist: ${token}`);
   }
@@ -240,6 +286,37 @@ if (process.argv.includes("--list")) {
     console.log(`${area.padEnd(30)} ${titles.get(area) ?? ""}`);
     for (const part of partsOf(area)) console.log(`  ${part.padEnd(28)} ${titles.get(part) ?? ""}`);
   }
+}
+
+if (process.argv.includes("--stale")) {
+  // Every word of the tracked text files, the notes themselves aside.
+  const TEXT = /\.(rs|tsx?|mjs|js|css|py|sh|toml|ya?ml|json|md|html|conf|ps1|txt|xml)$|(^|\/)Dockerfile$/;
+  const words = new Set();
+  let corpus = "";
+  for (const file of tracked) {
+    if (file.startsWith(".claude/") || file.includes("/vendor/") || /(package-lock\.json|Cargo\.lock)$/.test(file) || !TEXT.test(file)) continue;
+    const text = readFileSync(join(ROOT, file), "utf8");
+    corpus += `${text}\n`;
+    for (const word of text.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []) words.add(word);
+  }
+  let count = 0;
+  for (const name of rules) {
+    const body = readFileSync(join(ROOT, RULES, name), "utf8").replace(/^---\n[\s\S]*?\n---\n/, "");
+    const gone = new Set();
+    for (const [, raw] of body.matchAll(/`([^`\s]+)`/g)) {
+      const token = raw.replace(/\(\)(?=[)\],;:?!]*$)/, "").replace(/^[([]+|[)\],;:?!]+$/g, "");
+      if (token.length < 4 || !/^[A-Za-z_]\w*((::|\.|-)[A-Za-z_]\w*)*$/.test(token)) continue;
+      // A plain name must be a whole word somewhere (`TIMED_OUT` is not in `TCP_TIMED_OUT`); a qualified one may appear as written.
+      if (/^\w+$/.test(token) ? words.has(token) : corpus.includes(token)) continue;
+      if (/\.(rs|tsx?|mjs|js|py|sh|css|md|json|ya?ml|toml)$/.test(token)) continue; // a file name: the check above, or a lab script
+      // A name of ours has an underscore, mixed case or is all capitals; a plain word is prose.
+      const parts = token.split(/::|\.|-/).filter((part) => part.length >= 4 && (part.includes("_") || part !== part.toLowerCase()));
+      if (parts.some((part) => !words.has(part))) gone.add(token);
+    }
+    if (gone.size > 0) console.log(`${name}: ${[...gone].join(", ")}`);
+    count += gone.size;
+  }
+  console.log(`${count} backticked names are nowhere in the tracked sources (history told on purpose, another project's names, or out of date)`);
 }
 
 const forAt = process.argv.indexOf("--for");
