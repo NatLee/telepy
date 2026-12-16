@@ -240,6 +240,73 @@ async fn a_rename_that_cannot_connect_is_undone() {
     assert_eq!(lab.app.state.gateway.standby_conn(u16::try_from(dev.reverse_port).unwrap()), None);
 }
 
+/// 另一台 Telepy 用**同一個 port**（兩台都是預設的）與同一把裝置金鑰：它的腳本釘的是它自己的主機金鑰，所以刪除這邊
+/// 的通道時不碰它，金鑰也留著。
+/// Another Telepy server on the **same port** (both on the default) with the same device key: its script pins its own
+/// host keys, so deleting the tunnel here leaves it and the key alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_keeps_another_servers_service_on_the_same_port() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let opts = MachineOpts { shell: true, ..Default::default() };
+    let boxm = lab.machine_with("box", &[("pi", &[&lab.service])], opts).await;
+    let home = boxm.account_home("pi");
+    let _cleanup = Cleanup(home.clone());
+    let ssh = home.join(".ssh");
+    std::fs::create_dir_all(&ssh).unwrap();
+    let dev = lab.device_requesting(&alice, "box", &boxm, 0).await;
+    lab.username(&alice, &dev, "pi").await;
+    std::fs::write(ssh.join("telepy_tunnel_ed25519"), "private\n").unwrap();
+    std::fs::write(ssh.join("telepy_tunnel_ed25519.pub"), format!("{}\n", dev.key.public)).unwrap();
+    // 別台：同一個 port，釘的是別台的主機金鑰。腳本是連線頁下載的那種寫法（路徑在變數裡、known_hosts 的內容寫在腳本裡）。
+    // The other server: the same port, its own host key pinned, written the way a downloaded connection script is
+    // (the path in a variable, the known_hosts lines in the script).
+    let b_host = lab.keygen("server-b-host");
+    let b_line = format!("telepy-b.example-{} {}", lab.gw_port, b_host.public.split_whitespace().take(2).collect::<Vec<_>>().join(" "));
+    std::fs::write(ssh.join("telepy-b.known_hosts"), format!("{b_line}\n")).unwrap();
+    let other = home.join("telepy-b.sh");
+    std::fs::write(
+        &other,
+        format!(
+            "#!/bin/bash\nKNOWN_HOSTS=\"$HOME/.ssh/telepy-b.known_hosts\"\ncat > \"$KNOWN_HOSTS\" <<'TELEPY_HOST_KEYS'\n{b_line}\nTELEPY_HOST_KEYS\nssh -i ~/.ssh/telepy_tunnel_ed25519 \\\n-o \"StrictHostKeyChecking=yes\" \\\n-o \"UserKnownHostsFile=$KNOWN_HOSTS\" \\\n-o \"HostKeyAlias=telepy-b.example-{port}\" \\\n-p {port} -NR '*:0:localhost:22' telepy@b.example\n",
+            port = lab.gw_port
+        ),
+    )
+    .unwrap();
+    // 別台還有一行開機時直接跑 ssh 的 crontab（沒有腳本、現在沒在跑）：金鑰也要為它留著。
+    // The other server also has a crontab line that runs ssh at boot (no script, not running now): the key stays for it too.
+    let b_cron = format!("@reboot ssh -i ~/.ssh/telepy_tunnel_ed25519 -o UserKnownHostsFile=~/.ssh/telepy-b.known_hosts -o HostKeyAlias=telepy-b.example-{port} -p {port} -NR '*:0:localhost:22' telepy@b.example", port = lab.gw_port);
+    stub_crontab(&home, &format!("0 3 * * * echo keep-me\n{b_cron}\n"));
+    // 這台自己的舊腳本：釘的是這台 gateway 的金鑰。/ This server's own older script pins this gateway's keys.
+    let here: String = lab.app.state.gateway.host_public_keys().iter().map(|k| format!("telepy-gw {k}\n")).collect();
+    assert!(!here.is_empty(), "the lab gateway has host keys");
+    std::fs::write(ssh.join("telepy-a.known_hosts"), here).unwrap();
+    let mine = home.join("telepy-ssh.sh");
+    std::fs::write(&mine, format!("ssh -i ~/.ssh/telepy_tunnel_ed25519 -o UserKnownHostsFile=~/.ssh/telepy-a.known_hosts -p {} -NR '*:0:localhost:22' telepy@gw\n", lab.gw_port)).unwrap();
+
+    let r = lab.app.post(&format!("/api/reverse/server/{}/device-install/survey", dev.tunnel_id), Some(&alice.token), serde_json::json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let others = r.json["others"].as_array().unwrap();
+    assert!(others.iter().any(|o| o["name"] == "telepy-b.sh" && o["port"] == lab.gw_port), "the other server shows up although it shares the port: {}", r.json);
+    assert!(!others.iter().any(|o| o["name"] == "telepy-ssh.sh"), "{}", r.json);
+
+    let r = lab.app.delete(&format!("/api/reverse/server/keys/{}?remove_device_keys=true&remove_service=true", dev.tunnel_id), Some(&alice.token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let items = r.json["service"]["accounts"][0]["items"].as_array().unwrap().clone();
+    let has = |kind: &str, what: &str, detail: &str| items.iter().any(|i| i["kind"] == kind && i["what"] == what && i["detail"].as_str().unwrap_or("").contains(detail));
+    assert!(has("kept", "other-server", "telepy-b.sh"), "{items:?}");
+    assert!(has("kept", "key", "another server"), "{items:?}");
+    assert!(ssh.join("telepy_tunnel_ed25519").exists(), "the shared key stays");
+    assert!(other.exists() && ssh.join("telepy-b.known_hosts").exists(), "the other server's script and known_hosts stay");
+    let cron = std::fs::read_to_string(home.join("crontab.txt")).unwrap_or_default();
+    assert!(cron.contains(&b_cron) && cron.contains("keep-me"), "the other server's crontab line stays: {cron}");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while mine.exists() {
+        assert!(tokio::time::Instant::now() < deadline, "this server's own script goes");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// 同一把裝置金鑰也給別台 Telepy 用（hdre 與新站就是）：刪這邊的隧道時，那把金鑰與連到別台的腳本都留著。
 /// The same device key also serves another Telepy server: deleting the tunnel here keeps the key and that server's script.
 #[tokio::test(flavor = "multi_thread")]
@@ -426,7 +493,10 @@ async fn a_deleted_tunnels_leftover_is_an_extra_copy_removed_without_a_drop() {
     let leftover = home.join(format!(".ssh/telepy-{retired}.sh"));
     let leftover_kh = home.join(format!(".ssh/telepy-{retired}.known_hosts"));
     write_exec(&leftover, &loop_body(&lab, &dev, &home, retired));
-    std::fs::write(&leftover_kh, "x ssh-ed25519 AAAA\n").unwrap();
+    // 它是這台伺服器的舊安裝，所以釘的是這台 gateway 的金鑰（釘別台金鑰的會被當成別台的，不碰）。
+    // An older install of this server, so it pins this gateway's keys (one pinning other keys is another server's).
+    let here: String = lab.app.state.gateway.host_public_keys().iter().map(|k| format!("telepy-gw {k}\n")).collect();
+    std::fs::write(&leftover_kh, here).unwrap();
     stub_crontab(&home, &format!("0 3 * * * echo keep-me\n@reboot sh {} >/dev/null 2>&1\n@reboot sh {} >/dev/null 2>&1\n", current.display(), leftover.display()));
 
     let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/survey"), Some(&alice.token), serde_json::json!({})).await;

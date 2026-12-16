@@ -51,7 +51,14 @@ pub fn parts(accounts: &[AccountResult], names: &Names) -> Vec<Part> {
             }
         }
     }
-    mark_extras(&mut out);
+    // 裝置上還有連到別台伺服器的東西時，不判「多出來的一份」：別台的服務寫法若有這裡讀不準的地方，它的檔案可能被當成
+    // 這條通道的，而它正在跑的程序卻（正確地）不算——那樣它會被當成多出來的而被清掉。寧可不提供清理。
+    // With something that dials another server on the device, nothing is called an extra copy: where that server's
+    // service is written in a way this cannot read for sure, its file may be taken for this tunnel's while its running
+    // process (rightly) is not, and it would then be removed as an extra. Better not to offer the cleanup.
+    if others(accounts).is_empty() {
+        mark_extras(&mut out);
+    }
     out
 }
 

@@ -6,7 +6,8 @@
 # SSH session this runs in. Every result is a line "TELEPY|<kind>|<what>|<detail>".
 # Modes: delete (the above), survey (only report what is there: nothing is changed), relabel (the tunnel's service got
 # new names: remove the older ones, keep the key and everything named after the install id).
-# Anything that dials another server (its -p / Port / SSH_REMOTE_PORT is not this gateway's) is never touched.
+# Anything that dials another server is never touched: its -p / Port / SSH_REMOTE_PORT is not this gateway's, or (on
+# this gateway's port) the host keys it pins are all known and none is this gateway's.
 T_ID=${t_id}
 T_PORT=${t_port}
 T_NAME=${t_name}
@@ -14,6 +15,8 @@ T_KEY=${t_key}
 T_MODE=${t_mode}
 T_INSTALL=${t_install}
 T_GW_PORT=${t_gw_port}
+# This gateway's host keys (the base64 part of each, space-separated): a server's identity, whatever its port or name.
+T_GW_KEYS=${t_gw_keys}
 # The install id a switch replaced (relabel only): its leftover files go, named after it.
 T_OLD_INSTALL=${t_old_install}
 SURVEY=0
@@ -125,13 +128,160 @@ dial_ports() {
     printf '%s\n' "$1" | grep -oE -- "(^|[ '\"=])-p['\"]? ?['\"]?[0-9]+" | grep -oE '[0-9]+$'
     printf '%s\n' "$1" | grep -oE -- "(Port[= ]['\"]?|SSH_REMOTE_PORT[=:] ?['\"]?)[0-9]+" | grep -oE '[0-9]+$'
 }
-# Goes to another server: it names a port and none is this gateway's (the same key may serve two Telepy servers).
-foreign() {
-    [ -n "$T_GW_PORT" ] || return 1
-    fp_list=$(dial_ports "$1")
-    [ -n "$fp_list" ] || return 1
-    printf '%s\n' "$fp_list" | grep -qx -- "$T_GW_PORT" && return 1
+# --- which server a text dials -------------------------------------------------------------------------
+# The port decides first, as it always did: a text that names ports, none of them this gateway's, is another server's.
+# The host keys it pins can only ADD to that, never take it away: on this gateway's port, a text whose pinned keys are
+# all known and none is this gateway's is another server's too (two Telepy servers on the default port, one device key).
+# Anything that cannot be read with certainty (a path with a token this script does not expand, a file it may not
+# read, a certificate authority) is no evidence, and the port alone decides, as before.
+#
+# The known_hosts files a text names, one per line: ssh's UserKnownHostsFile in every way it is written (the option
+# or only its value in quotes, glued to -o, several files in one option; a process line has lost its quotes, so the
+# words after the first file that look like paths are files too), the built-in client's --known-hosts, and the file
+# a container mounts at /known_hosts.
+kh_values() {
+    printf '%s\n' "$1" | grep -oiE -- "UserKnownHostsFile ?[= ] ?\"[^\"]*\"" | sed -E "s/^[A-Za-z]+ ?[= ] ?\"//; s/\"\$//" | tr ' ' '\n'
+    printf '%s\n' "$1" | grep -oiE -- "UserKnownHostsFile ?[= ] ?'[^']*'" | sed -E "s/^[A-Za-z]+ ?[= ] ?'//; s/'\$//" | tr ' ' '\n'
+    printf '%s\n' "$1" | grep -oiE -- "UserKnownHostsFile[= ][^ '\"]+( +[/~%\$][^ '\"]+)*" | sed -E "s/^[A-Za-z]+[= ]//" | tr ' ' '\n'
+    printf '%s\n' "$1" | grep -oE -- "--known-hosts['\"]?[ =]['\"]?[^ '\"]+" | sed -E "s/^--known-hosts['\"]?[ =]['\"]?//"
+    printf '%s\n' "$1" | grep -oE -- "[^ \"']+:/known_hosts([: \"']|\$)" | sed -E "s#:/known_hosts.*\$##"
+}
+# A known_hosts path as the account ($2 = its home) would open it: ~, $HOME, %d; a shell variable the same text
+# assigns (the connection scripts write KNOWN_HOSTS="$HOME/.ssh/..." first); a relative path from the folder of the
+# file that names it ($4: a compose file mounts ./telepy_known_hosts). Fails when something is left unexpanded.
+kh_resolve() {
+    kr_path=$1
+    case "$kr_path" in
+        '$'[A-Za-z_]*|'${'[A-Za-z_]*)
+            kr_var=$(printf '%s' "$kr_path" | sed -E 's/^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?.*$/\1/')
+            case "$kr_var" in
+                HOME) ;;
+                *)
+                    kr_rest=$(printf '%s' "$kr_path" | sed -E 's/^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?//')
+                    kr_val=$(printf '%s\n' "$3" | sed -n -E "s/^[[:space:]]*(export[[:space:]]+)?$kr_var=[\"']?([^\"']*)[\"']?[[:space:]]*\$/\\2/p" | head -n 1)
+                    [ -n "$kr_val" ] || return 1
+                    kr_path=$kr_val$kr_rest ;;
+            esac ;;
+    esac
+    # In a systemd unit, %h is the home of the account the unit runs as (systemd expands it before ssh sees it).
+    case "$4" in */systemd/*) case "$kr_path" in '%h'|'%h/'*) kr_path=$2${kr_path#%h} ;; esac ;; esac
+    case "$kr_path" in
+        "~") kr_path=$2 ;;
+        "~/"*) kr_path=$2${kr_path#\~} ;;
+        '$HOME'|'$HOME/'*) kr_path=$2${kr_path#\$HOME} ;;
+        '${HOME}'*) kr_path=$2${kr_path#\$\{HOME\}} ;;
+        '%d'|'%d/'*) kr_path=$2${kr_path#%d} ;;
+    esac
+    case "$kr_path" in *'$'*|*'%'*|*'~'*|"") return 1 ;; esac
+    case "$kr_path" in
+        /*) ;;
+        *) [ -n "$4" ] || return 1; kr_path=$4/${kr_path#./} ;;
+    esac
+    printf '%s' "$kr_path"
+}
+# The key of every known_hosts line of stdin that applies to the alias $1 (no alias: every line). A line is
+# [marker] [hosts] <key type> <key>: the hosts may be missing (the built-in client takes a bare key), the key type is
+# one ssh really has and the key starts the way every SSH public key does, so ordinary text (`if ssh-add -l`,
+# `After=ssh-agent.service …`) is never taken for a pinned key. Comments and @revoked lines never apply; a hashed or
+# wildcard host may, so it counts. A @cert-authority line prints "CA": a server could then show a certificate, which
+# this script cannot judge.
+# $2 = exact: only a line whose host is the alias itself counts, and a hashed or wildcard host prints "CA" (it cannot
+# be told whether it is that host). For text that is not a file of pinned hosts: a script that carries its own
+# known_hosts lines also carries other keys (an authorized_keys line it appends), and the account's own known_hosts
+# holds every host it ever met.
+kh_keys() {
+    tr -d '\r' | awk -v alias="$1" -v exact="$2" '
+        function is_type(w) { return w ~ /^(ssh-rsa|ssh-dss|ssh-ed25519|ecdsa-sha2-nistp256|ecdsa-sha2-nistp384|ecdsa-sha2-nistp521|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)$/ }
+        function is_key(w) { return w ~ /^AAAA[A-Za-z0-9+\/=]+$/ }
+        /^[[:space:]]*#/ || NF < 2 { next }
+        {
+            marker = ""; first = 1
+            if ($1 ~ /^@/) { marker = $1; first = 2 }
+            if (is_type($first) && is_key($(first + 1))) { host = ""; key = $(first + 1) }
+            else if (NF > first && is_type($(first + 1)) && is_key($(first + 2))) { host = $first; key = $(first + 2) }
+            else next
+            if (marker == "@revoked") next
+            if (exact != "") {
+                if (host == "" || alias == "") next
+                if (host ~ /^\|/ || host ~ /[*?!]/) { print "CA"; next }
+            }
+            if (marker == "@cert-authority") { print "CA"; next }
+            if (marker != "") next
+            if (alias != "" && host != "" && host !~ /^\|/ && host !~ /[*?!]/) {
+                n = split(host, hosts, ","); hit = 0
+                for (i = 1; i <= n; i++) if (hosts[i] == alias) hit = 1
+                if (!hit) next
+            }
+            print key
+        }'
+}
+# Does this text pin host keys, all of them known, none of them this gateway's? $2 = the home of whoever runs it,
+# $3 = the folder of the file the text is from (for a relative path), when there is one.
+pins_other() {
+    [ -n "$T_GW_KEYS" ] || return 1
+    po_home=${2:-$HOME}
+    po_alias=$(printf '%s\n' "$1" | grep -oiE -- "HostKeyAlias[= ][^ '\"]+" | head -n 1 | sed -E "s/^[A-Za-z]+[= ]//")
+    # Keys in the text itself: the built-in client's --host-key, and the known_hosts lines a connection script carries.
+    po_keys=$(printf '%s\n' "$1" | grep -oE -- "--host-key['\"]?[ =]['\"]?([^ '\"]+ ){1,2}[A-Za-z0-9+/=]+" | sed -E "s/^--host-key['\"]?[ =]['\"]?//" | kh_keys "")
+    # Lines the text carries itself (a downloaded script writes them out under the alias it then names).
+    po_keys="$po_keys
+$(printf '%s\n' "$1" | kh_keys "$po_alias" exact)"
+    po_files=$(kh_values "$1")
+    # Dropbear's dbclient has no such option: it pins the host by name in the account's own known_hosts, and only
+    # that host's own line counts there (the file holds every host the account ever met). OpenSSH without the option
+    # is NOT read this way: its port may come from ~/.ssh/config and the same name may be pinned for another port.
+    if [ -z "$po_files" ] && printf '%s' "$1" | grep -Eq -- "(^|[ /'\"])dbclient([ '\"]|\$)"; then
+        po_host=$(printf '%s\n' "$1" | grep -oE -- "[A-Za-z0-9._-]+@[A-Za-z0-9._:-]+" | tail -n 1 | sed 's/^.*@//')
+        [ -n "$po_host" ] || return 1
+        [ -f "$po_home/.ssh/known_hosts" ] || return 1
+        po_text=$(rd "$po_home/.ssh/known_hosts" </dev/null) || return 1
+        po_keys="$po_keys
+$(printf '%s\n' "$po_text" | kh_keys "$po_host" exact)"
+    fi
+    for po_file in $po_files; do
+        po_path=$(kh_resolve "$po_file" "$po_home" "$1" "$3") || return 1
+        [ "$po_path" = /dev/null ] && continue
+        if [ ! -e "$po_path" ]; then
+            # Not there for this account; unknown when it may only be hidden from it.
+            [ -n "$SUDO" ] && $SUDO test -e "$po_path" 2>/dev/null || { [ -r "$(dirname "$po_path")" ] && continue; return 1; }
+        fi
+        # Only a plain file is read (never a device or a pipe such as /dev/stdin: reading one would take the input
+        # of whatever loop this runs in), and with no input of its own.
+        [ -f "$po_path" ] || { [ -n "$SUDO" ] && $SUDO test -f "$po_path" 2>/dev/null; } || return 1
+        po_text=$(rd "$po_path" </dev/null) || return 1
+        po_keys="$po_keys
+$(printf '%s\n' "$po_text" | kh_keys "$po_alias")"
+    done
+    po_keys=$(printf '%s\n' "$po_keys" | grep -v '^$')
+    [ -n "$po_keys" ] || return 1
+    printf '%s\n' "$po_keys" | grep -qx CA && return 1
+    for po_key in $T_GW_KEYS; do
+        printf '%s\n' "$po_keys" | grep -qxF -- "$po_key" && return 1
+    done
     return 0
+}
+# Goes to another server (the same key may serve two Telepy servers). $2 = the home of whoever runs the text, $3 =
+# the folder of the file it is from, when there is one.
+foreign() {
+    if [ -n "$T_GW_PORT" ]; then
+        fp_list=$(dial_ports "$1")
+        if [ -n "$fp_list" ] && ! printf '%s\n' "$fp_list" | grep -qx -- "$T_GW_PORT"; then return 0; fi
+    fi
+    pins_other "$1" "$2" "$3"
+}
+# The home a PROCESS line's known_hosts paths are relative to: its owner's (the line starts with the pid). A crontab
+# or rc.local line starts with a number too (the minute): its caller says whose it is instead.
+line_home() {
+    lh_pid=$(printf '%s' "$1" | awk '{print $1}')
+    case "$lh_pid" in
+        ""|*[!0-9]*) printf '%s' "$HOME" ;;
+        *) owner_home "$lh_pid" ;;
+    esac
+}
+# " (port N)" for a report line, or nothing when the text names no port (the built-in client on the web port only).
+port_note() {
+    pn_port=$(dial_ports "$1" | head -n 1)
+    [ -n "$pn_port" ] && printf ' (port %s)' "$pn_port"
 }
 # A command that names no key file uses its account's default keys (what ssh tries on its own). It is this tunnel's
 # when it dials this very gateway (its port is named) with a -R forward and one of those defaults is the tunnel key.
@@ -171,9 +321,10 @@ has_port() {
     exists "$1" || return 1
     kept_new "$1" && return 1
     hp_text=$(text_of "$1")
-    if printf '%s\n' "$hp_text" | grep -Eq -- "$PORT_RE|SSH_TUNNEL_PORT[=:][\" ]*$T_PORT([^0-9]|$)" || uses_key "$hp_text" || default_key_of "$hp_text" "$(file_home "$1" "$(rd "$1")")"; then
-        if foreign "$hp_text"; then
-            out kept other-server "$1 (port $(dial_ports "$hp_text" | head -n 1))"
+    hp_home=$(file_home "$1" "$(rd "$1")")
+    if printf '%s\n' "$hp_text" | grep -Eq -- "$PORT_RE|SSH_TUNNEL_PORT[=:][\" ]*$T_PORT([^0-9]|$)" || uses_key "$hp_text" || default_key_of "$hp_text" "$hp_home"; then
+        if foreign "$hp_text" "$hp_home" "$(dirname "$1")"; then
+            out kept other-server "$1$(port_note "$hp_text")"
             uses_key "$hp_text" && KEY_ELSEWHERE="$KEY_ELSEWHERE $1"
             return 1
         fi
@@ -182,18 +333,17 @@ has_port() {
     return 1
 }
 # A command line of this tunnel: -R with its number, or any -R plus its key (never a -L only client).
-# A process line starts with its pid (its owner's default keys count); a crontab line belongs to this account.
+# A process line starts with its pid (its owner's default keys count). For a crontab or rc.local line the caller
+# gives the home of the account it belongs to ($2): the files it pins its host by are read from there. Whose default
+# keys such a line would use is left as it always was (read off the line's first word): a line that names no key and
+# no known_hosts says too little about its server to be removed on a better guess of the account.
 line_is_mine() {
     kept_new "$1" && return 1
-    foreign "$1" && return 1
+    lm_home=$(line_home "$1")
+    foreign "$1" "${2:-$lm_home}" && return 1
     printf '%s' "$1" | grep -Eq -- "$PROC_RE" && return 0
     printf '%s' "$1" | grep -Eq -- "$ANY_R_RE" || return 1
     uses_key "$1" && return 0
-    lm_pid=$(printf '%s' "$1" | awk '{print $1}')
-    case "$lm_pid" in
-        ""|*[!0-9]*) lm_home=$HOME ;;
-        *) lm_home=$(owner_home "$lm_pid") ;;
-    esac
     default_key_of "$1" "$lm_home"
 }
 
@@ -407,11 +557,11 @@ else
 fi
 MATCHED=$(printf '%s\n' "$ALL" | grep -E -- "$ANY_R_RE" | grep -E 'ssh|telepy' | grep -v 'telepy-remove-tunnel' | grep -v 'telepy-stop-' | while IFS= read -r l; do line_is_mine "$l" && printf '%s\n' "$l"; done)
 # A running tunnel to another server with this key: keep the key (and that tunnel).
-ELSEWHERE=$(printf '%s\n' "$ALL" | grep -E -- "$ANY_R_RE" | grep -E 'ssh|telepy' | grep -v 'telepy-remove-tunnel' | grep -v 'telepy-stop-' | while IFS= read -r l; do foreign "$l" && uses_key "$l" && printf '%s\n' "$l"; done)
+ELSEWHERE=$(printf '%s\n' "$ALL" | grep -E -- "$ANY_R_RE" | grep -E 'ssh|telepy' | grep -v 'telepy-remove-tunnel' | grep -v 'telepy-stop-' | while IFS= read -r l; do else_home=$(line_home "$l"); foreign "$l" "$else_home" && { uses_key "$l" || default_key_of "$l" "$else_home"; } && printf '%s\n' "$l"; done)
 if [ -n "$ELSEWHERE" ]; then
     KEY_ELSEWHERE="$KEY_ELSEWHERE (a running ssh)"
     printf '%s\n' "$ELSEWHERE" | while IFS= read -r l; do
-        [ -n "$l" ] && out kept other-server "$(printf '%s' "$l" | cut -c1-400) (port $(dial_ports "$l" | head -n 1))"
+        [ -n "$l" ] && out kept other-server "$(printf '%s' "$l" | cut -c1-400)$(port_note "$l")"
     done
 fi
 while IFS= read -r line; do
@@ -445,9 +595,18 @@ $MATCHED
 EOF
 
 # Crontab lines pointing at the runners or carrying the forward.
+# Lines of a crontab / rc.local ($1, of the account whose home is $3) that start another server's tunnel with this
+# tunnel's key: the key stays for them.
+note_elsewhere() {
+    ne_lines=$(printf '%s\n' "$1" | grep -E -- "$ANY_R_RE" | while IFS= read -r l; do foreign "$l" "$3" && ( HOME=$3; KM_YES=" "; KM_NO=" "; uses_key "$l" || default_key_of "$l" "$3" ) && printf '%s\n' "$l"; done)
+    [ -n "$ne_lines" ] || return 0
+    KEY_ELSEWHERE="$KEY_ELSEWHERE ($2)"
+    printf '%s\n' "$ne_lines" | while IFS= read -r l; do out kept other-server "$(printf '%s' "$l" | cut -c1-400)$(port_note "$l")"; done
+}
 crontab_clean() {
     CR=$(lim 10 $1 crontab -l 2>/dev/null) || return 0
-    KEEP=$(printf '%s\n' "$CR" | while IFS= read -r l; do line_is_mine "$l" || printf '%s\n' "$l"; done)
+    note_elsewhere "$CR" "a crontab line of $2" "$3"
+    KEEP=$(printf '%s\n' "$CR" | while IFS= read -r l; do line_is_mine "$l" "$3" || printf '%s\n' "$l"; done)
     for r in $RUNNERS; do KEEP=$(printf '%s\n' "$KEEP" | grep -vF -- "$r"); done
     [ "$KEEP" = "$CR" ] && return 0
     printf '%s\n' "$CR" | grep -v -x -F -- "$KEEP" | while IFS= read -r l; do [ -n "$l" ] && out found cron "$l"; done
@@ -457,8 +616,8 @@ crontab_clean() {
 }
 step "crontab"
 if command -v crontab >/dev/null 2>&1; then
-    crontab_clean "" "$ME"
-    [ -n "$SUDO" ] && crontab_clean "$SUDO" root
+    crontab_clean "" "$ME" "$HOME"
+    [ -n "$SUDO" ] && crontab_clean "$SUDO" root "$(home_of root)"
 fi
 # OpenWrt (procd) init scripts and /etc/rc.local: what a router's tunnel is usually started from.
 step "init.d scripts"
@@ -483,7 +642,9 @@ fi
 step "/etc/rc.local"
 if [ -f /etc/rc.local ]; then
     RL=$(rd /etc/rc.local)
-    RL_KEEP=$(printf '%s\n' "$RL" | while IFS= read -r l; do line_is_mine "$l" || printf '%s\n' "$l"; done)
+    RL_HOME=$(home_of root)
+    note_elsewhere "$RL" "a line of /etc/rc.local" "${RL_HOME:-/root}"
+    RL_KEEP=$(printf '%s\n' "$RL" | while IFS= read -r l; do line_is_mine "$l" "${RL_HOME:-/root}" || printf '%s\n' "$l"; done)
     for r in $RUNNERS; do RL_KEEP=$(printf '%s\n' "$RL_KEEP" | grep -vF -- "$r"); done
     if [ "$RL_KEEP" != "$RL" ]; then
         printf '%s\n' "$RL" | grep -v -x -F -- "$RL_KEEP" | while IFS= read -r l; do [ -n "$l" ] && out found rc.local "$l"; done
@@ -549,6 +710,13 @@ if [ -n "$DOCKER" ]; then
             [ -n "$mounted" ] && key_matches "$mounted" || continue
         fi
         cname=$(lim 10 $DOCKER inspect -f '{{.Name}}' "$c" 2>/dev/null | sed 's:^/::')
+        # The server it dials: its environment names the port, and the known_hosts it mounts pins the host keys.
+        dk_text=$(lim 10 $DOCKER inspect -f '{{range .Config.Env}}{{println .}}{{end}}{{range .Mounts}}{{if eq .Destination "/known_hosts"}}UserKnownHostsFile={{.Source}}{{end}}{{end}}' "$c" 2>/dev/null)
+        if foreign "$dk_text" "$HOME"; then
+            out kept other-server "docker $cname$(port_note "$dk_text")"
+            KEY_ELSEWHERE="$KEY_ELSEWHERE (the container $cname)"
+            continue
+        fi
         out found docker "$cname"
         later "$DOCKER rm -f $c >/dev/null 2>&1" stop "docker $cname"
         compose=$(lim 10 $DOCKER inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$c" 2>/dev/null)
@@ -647,6 +815,9 @@ for KH in $KHS; do
         grep -qF "$KH" "$f" 2>/dev/null && USERS="$USERS $f"
     done
     case "$KH" in "$SSH_DIR"/telepy_known_hosts) grep -qF "telepy_known_hosts" "$SSH_DIR/config" 2>/dev/null && USERS="$USERS $SSH_DIR/config" ;; esac
+    # A line that starts a tunnel at boot (another server's stays, with the key): the file it pins its host by stays too.
+    if command -v crontab >/dev/null 2>&1 && lim 10 crontab -l 2>/dev/null | grep -qF -e "$KH" -e "~/.ssh/$(basename "$KH")"; then USERS="$USERS (a crontab line)"; fi
+    if rd /etc/rc.local 2>/dev/null | grep -qF -e "$KH" -e "~/.ssh/$(basename "$KH")"; then USERS="$USERS /etc/rc.local"; fi
     if [ -n "$USERS" ]; then out kept file "$KH (still used by$USERS)"; else rmf "$KH" file; fi
 done
 
