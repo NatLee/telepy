@@ -179,6 +179,10 @@ fn key_body(key: &str) -> String {
 pub struct Context {
     pub install_id: Option<String>,
     pub gateway_port: String,
+    /// 這台 gateway 的主機金鑰（只有 base64 那段）：伺服器的身分，兩台 Telepy 用同一個 port 時靠它分。空 = 只比 port。
+    /// This gateway's host keys (the base64 part only): the server's identity, which tells two Telepy servers on one
+    /// port apart. Empty = the port alone decides.
+    pub gateway_keys: Vec<String>,
     /// 換連線方式換掉的舊安裝代號：它留下的紀錄、uninstall 腳本、known_hosts、小程式一起拿掉（服務本身照金鑰認）。
     /// The install id a switch replaced: its record, uninstall script, known_hosts and carrier go too (the service itself is matched by key).
     pub old_install: Option<String>,
@@ -188,8 +192,14 @@ impl Context {
     pub async fn load(state: &AppState, tunnel: &Tunnel) -> Self {
         let install_id = crate::db::device_install::get(&state.db, tunnel.id).await.ok().flatten().map(|r| r.install_id);
         let gateway_port = state.config.reverse_server_ssh_port.trim().to_string();
-        Self { install_id, gateway_port: if gateway_port.bytes().all(|b| b.is_ascii_digit()) { gateway_port } else { String::new() }, old_install: None }
+        let gateway_keys = state.gateway.host_public_keys().iter().filter_map(|k| k.split_whitespace().nth(1)).filter(|b| is_key_blob(b)).map(str::to_string).collect();
+        Self { install_id, gateway_port: if gateway_port.bytes().all(|b| b.is_ascii_digit()) { gateway_port } else { String::new() }, gateway_keys, old_install: None }
     }
+}
+
+/// 公鑰的 base64 那段（會放進腳本，只收這些字元）。/ The base64 part of a public key: it goes into a script.
+fn is_key_blob(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
 }
 
 /// 把範本填好。/ Fill in the template for a platform.
@@ -205,6 +215,7 @@ pub fn render(platform: Platform, tunnel: &Tunnel, mode: Mode, ctx: &Context) ->
             let id = ctx.install_id.as_deref().filter(|i| crate::device_install::names::is_id(i)).unwrap_or("");
             m.insert("t_install", id.to_string());
             m.insert("t_gw_port", ctx.gateway_port.clone());
+            m.insert("t_gw_keys", sh_quote(&ctx.gateway_keys.iter().filter(|b| is_key_blob(b)).map(String::as_str).collect::<Vec<_>>().join(" ")));
             m.insert("t_old_install", ctx.old_install.clone().unwrap_or_default());
             safe_substitute(POSIX, &m)
         }
@@ -525,10 +536,10 @@ mod tests {
 
     #[test]
     fn templates_are_filled_without_touching_shell_syntax() {
-        let ctx = Context { install_id: Some("k7m2q9xd".into()), gateway_port: "24242".into(), old_install: Some("xa6r6xpj".into()) };
+        let ctx = Context { install_id: Some("k7m2q9xd".into()), gateway_port: "24242".into(), gateway_keys: vec!["AAAAC3here".into()], old_install: Some("xa6r6xpj".into()) };
         let sh = render(Platform::Posix, &tunnel(), Mode::Delete, &ctx);
         assert!(sh.contains("T_ID=7\nT_PORT=40001\nT_NAME='pi'\\''s lab'\nT_KEY='AAAAC3Nza+/='\nT_MODE=delete\nT_INSTALL=k7m2q9xd\nT_GW_PORT=24242\n"), "{sh}");
-        let survey = render(Platform::Posix, &tunnel(), Mode::Survey, &Context { install_id: Some("bad id;".into()), gateway_port: String::new(), old_install: None });
+        let survey = render(Platform::Posix, &tunnel(), Mode::Survey, &Context { install_id: Some("bad id;".into()), gateway_port: String::new(), gateway_keys: Vec::new(), old_install: None });
         assert!(survey.contains("T_MODE=survey\nT_INSTALL=\nT_GW_PORT=\n"), "an odd id never reaches the shell: {survey}");
         assert!(!sh.contains("${t_"), "every key is filled");
         for kept in ["${TMPDIR:-/tmp}", "${r%.sh}", "\"$0\"", "$((STOPS + 1))", "${d#/proc/}"] {
@@ -554,7 +565,7 @@ mod tests {
         let key = dir.path().join("telepy_tunnel_ed25519");
         std::fs::write(&key, "private").unwrap();
         std::fs::write(dir.path().join("telepy_tunnel_ed25519.pub"), "ssh-ed25519 AAAAC3Nza+/= telepy-tunnel@pi\n").unwrap();
-        let ctx = Context { install_id: Some("k7m2q9xd".into()), gateway_port: "24242".into(), old_install: None };
+        let ctx = Context { install_id: Some("k7m2q9xd".into()), gateway_port: "24242".into(), gateway_keys: vec!["AAAAC3here".into()], old_install: None };
         let sh = render(Platform::Posix, &tunnel(), Mode::Survey, &ctx);
         let helpers = &sh[..sh.find("\nOS=$(uname").expect("helpers end before the first command")];
         let kh_at = sh.find("note_kh() {").expect("note_kh");
@@ -584,6 +595,178 @@ mod tests {
         assert_eq!(lines[5], "kh: /root/.ssh/telepy-k7m2q9xd.known_hosts", "{text}");
         assert_eq!((lines[6], lines[7]), ("quoted-mine", "24242"), "{text}");
         assert!(lines[8..].contains(&key.display().to_string().as_str()), "{text}");
+    }
+
+    /// 連的是哪台伺服器：port 不同就是別台的（跟以前一樣）；同一個 port 時，釘的主機金鑰都讀得懂、而且沒有一把是這台的，
+    /// 也是別台的（兩台 Telepy 都用預設 port、同一把裝置金鑰）。主機金鑰只會多擋，不會把 port 擋下的放行；讀不準的
+    /// （CA、展不開的路徑）不算證據。
+    /// Which server a text dials: another port is another server, as before; on the same port, pinned host keys that
+    /// are all known and none this gateway's are another server too (two Telepy servers on the default port with one
+    /// device key). Host keys only add protection, never undo the port's; what cannot be read for sure (a CA, a path
+    /// that does not expand) is no evidence.
+    #[test]
+    fn the_pinned_host_key_tells_two_servers_on_one_port_apart() {
+        if !std::path::Path::new("/bin/sh").exists() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().display().to_string();
+        let w = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        std::fs::create_dir_all(dir.path().join(".ssh")).unwrap();
+        w("key", "private");
+        w("key.pub", "ssh-ed25519 AAAAC3Nza+/= telepy-tunnel@pi\n");
+        w("here.kh", "# comment\ntelepy-a.example-24242 ssh-rsa AAAAB3rsaHere\ntelepy-a.example-24242 ssh-ed25519 AAAAC3here\n");
+        // 別台的：這台的金鑰只出現在註解與 @revoked 裡，不算數；它自己的是一行 hashed、一行明寫。
+        // The other server's: this gateway's key only shows in a comment and a @revoked line, which do not count.
+        w("there.kh", "# telepy-a ssh-ed25519 AAAAC3here\n@revoked * ssh-ed25519 AAAAC3here\n|1|c2FsdA==|aGFzaA== ssh-ed25519 AAAAC3there\ntelepy-b.example-24242 ssh-rsa AAAAB3rsaThere\r\n");
+        w("shared.kh", "telepy-a.example-24242 ssh-ed25519 AAAAC3here\ntelepy-b.example-24242,b.example ssh-ed25519 AAAAC3there\n");
+        w("ca.kh", "@cert-authority * ssh-ed25519 AAAAC3ca\ntelepy-b.example-24242 ssh-ed25519 AAAAC3there\n");
+        w("dashed.kh", "ssh-a.example ssh-ed25519 AAAAC3here\n");
+        w("empty.kh", "\n# nothing pinned\n");
+        w("there2.kh", "telepy-c.example-24242 ecdsa-sha2-nistp256 AAAAE2ecdsaThere\n");
+        // 內建 client 收只有金鑰、沒有主機名稱的一行。/ The built-in client takes a line with the key alone.
+        w("bare.kh", "ssh-ed25519 AAAAC3there\n");
+        w(".ssh/known_hosts", "a.example ssh-ed25519 AAAAC3here\nb.example ssh-ed25519 AAAAC3there\n[b2.example]:24242 ssh-ed25519 AAAAC3there\n");
+        // 帳號的預設金鑰就是這條通道的金鑰（指令裡沒寫 -i 的那種安裝）。/ The account's default key is the tunnel's.
+        w(".ssh/id_ed25519", "private");
+        w(".ssh/id_ed25519.pub", "ssh-ed25519 AAAAC3Nza+/= pi@box\n");
+        let ctx = Context { install_id: Some("k7m2q9xd".into()), gateway_port: "24242".into(), gateway_keys: vec!["AAAAB3other".into(), "AAAAC3here".into()], old_install: None };
+        let sh = render(Platform::Posix, &tunnel(), Mode::Survey, &ctx);
+        assert!(sh.contains("T_GW_KEYS='AAAAB3other AAAAC3here'\n"), "{sh}");
+        let helpers = &sh[..sh.find("\nOS=$(uname").expect("helpers end before the first command")];
+        let ssh = |opts: &str, port: &str, host: &str| format!("4242 ssh -i {d}/key {opts} -p {port} -NR 0:localhost:22 telepy@{host}");
+        let kh = |file: &str| format!("-o UserKnownHostsFile={d}/{file}");
+        let carrier = |pin: &str, host: &str| format!("4243 /x/telepy-ws.bin tunnel --identity {d}/key {pin} --user telepy --ws wss://{host}/ws/gateway/ --forward 0:localhost:22");
+        // 連線頁下載的腳本的樣子：路徑在變數裡，known_hosts 的內容就寫在腳本裡。/ A downloaded connection script: the
+        // path is in a variable and the known_hosts lines are in the script itself.
+        let script = |alias: &str, key: &str| {
+            format!("KNOWN_HOSTS=\"$HOME/.ssh/telepy-zz.known_hosts\"\ncat > \"$KNOWN_HOSTS\" <<'TELEPY_HOST_KEYS'\n{alias} ssh-ed25519 {key}\nTELEPY_HOST_KEYS\nssh -i {d}/key \\\n-o \"UserKnownHostsFile=$KNOWN_HOSTS\" \\\n-o \"HostKeyAlias={alias}\" \\\n-p 24242 -NR '*:0:localhost:22' telepy@x\n")
+        };
+        let cases: Vec<(String, &str, &str)> = vec![
+            (ssh(&kh("here.kh"), "24242", "old-name.example"), "mine", "this gateway's key, whatever the name"),
+            (ssh(&kh("there.kh"), "24242", "b.example"), "other", "the same port, another server's keys"),
+            (ssh(&kh("here.kh"), "2222", "b.example"), "other", "another port stays another server even when the file also holds this gateway's key"),
+            (ssh(&kh("shared.kh"), "2222", "b.example"), "other", "a shared known_hosts never undoes the port"),
+            (ssh("-o UserKnownHostsFile=/dev/null", "24242", "a.example"), "mine", "nothing pinned: the port"),
+            (ssh("-o UserKnownHostsFile=/dev/null", "2222", "b.example"), "other", "nothing pinned: the port"),
+            (ssh(&kh("empty.kh"), "24242", "a.example"), "mine", "an empty file pins nothing"),
+            (ssh(&kh("gone.kh"), "24242", "a.example"), "mine", "a missing file pins nothing"),
+            (ssh(&format!("{} -o HostKeyAlias=telepy-b.example-24242", kh("shared.kh")), "24242", "b.example"), "other", "a shared file: the alias picks the other server's line"),
+            (ssh(&format!("{} -o HostKeyAlias=telepy-a.example-24242", kh("shared.kh")), "24242", "a.example"), "mine", "a shared file: the alias picks this gateway's line"),
+            (ssh(&kh("shared.kh"), "24242", "a.example"), "mine", "a shared file without an alias holds this gateway's key"),
+            (ssh(&kh("ca.kh"), "24242", "b.example"), "mine", "a certificate authority cannot be judged: no evidence"),
+            (ssh(&format!("{} -o HostKeyAlias=ssh-a.example", kh("dashed.kh")), "24242", "a.example"), "mine", "a host name that looks like a key type"),
+            (ssh(&format!("-o \"UserKnownHostsFile={d}/there.kh {d}/here.kh\""), "24242", "a.example"), "mine", "several files in one option are all read"),
+            (ssh("-o UserKnownHostsFile=%d/.ssh/%h.kh", "24242", "a.example"), "mine", "a token this script does not expand: no evidence"),
+            (ssh("-o userknownhostsfile=~/there.kh", "24242", "b.example"), "other", "lower case, and ~ is the owner's home"),
+            (carrier(&format!("--known-hosts {d}/there.kh"), "b.example"), "other", "the built-in client on the web port only"),
+            (carrier(&format!("--known-hosts {d}/here.kh"), "a.example"), "mine", "the built-in client on the web port only"),
+            (carrier("--host-key 'ssh-ed25519 AAAAC3there'", "b.example"), "other", "the built-in client's --host-key"),
+            (carrier("--host-key 'ssh-ed25519 AAAAC3here'", "a.example"), "mine", "the built-in client's --host-key"),
+            (format!("4244 /usr/bin/dbclient -i {d}/key -p 24242 -R 0:localhost:22 telepy@b.example"), "other", "dbclient pins by host name in the account's known_hosts"),
+            (format!("4245 /usr/bin/dbclient -i {d}/key -p 24242 -R 0:localhost:22 telepy@a.example"), "mine", "dbclient pins by host name in the account's known_hosts"),
+            (format!("4246 /usr/bin/dbclient -i {d}/key -p 24242 -R 0:localhost:22 telepy@unknown.example"), "mine", "a host dbclient has not pinned: no evidence"),
+            (ssh(&format!("-o UserKnownHostsFile=\"$HOME/there.kh\""), "24242", "b.example"), "other", "only the value in quotes, as a loop script writes it"),
+            (ssh(&format!("-oUserKnownHostsFile={d}/there.kh"), "24242", "b.example"), "other", "the option glued to -o"),
+            (ssh(&format!("-o UserKnownHostsFile={d}/there.kh {d}/there2.kh"), "24242", "b.example"), "other", "a process line has lost its quotes: both files are read"),
+            (ssh(&format!("-o UserKnownHostsFile={d}/there.kh {d}/here.kh"), "24242", "a.example"), "mine", "a process line has lost its quotes: the second file holds this gateway's key"),
+            (carrier(&format!("--known-hosts {d}/bare.kh"), "b.example"), "other", "a known_hosts line with the key alone"),
+            (carrier("--host-key 'b.example ssh-ed25519 AAAAC3there'", "b.example"), "other", "--host-key with a host name in front"),
+            (carrier("--host-key b.example ssh-ed25519 AAAAC3there", "b.example"), "other", "--host-key as a process line shows it"),
+            (format!("#!/bin/sh\nif ssh-add -l >/dev/null; then echo agent; fi\nwhile :; do\n ssh -i {d}/key -p 24242 -NR 0:localhost:22 telepy@a\n sleep 5\ndone\n"), "mine", "ordinary script text is not a pinned key"),
+            (format!("[Unit]\nAfter=network.target ssh-agent.service network-online.target\n[Service]\nExecStart=/usr/bin/ssh -i {d}/key -p 24242 -NR 0:localhost:22 telepy@a\n"), "mine", "a unit's After= line is not a pinned key"),
+            (ssh("-o UserKnownHostsFile=/dev/stdin", "24242", "a.example"), "mine", "not a plain file: never read, no evidence"),
+            (ssh(&format!("-o UserKnownHostsFile='{d}/there.kh'"), "24242", "b.example"), "other", "only the value in single quotes"),
+            (ssh(&format!("-o UserKnownHostsFile={d}/there.kh %d/here.kh"), "24242", "a.example"), "mine", "a second file that starts with a token is read too"),
+            (ssh("", "24242", "b.example"), "mine", "OpenSSH with no file named: its own known_hosts is not read (the port may come from ssh's config), so the port decides as before"),
+            (ssh("", "24242", "never-met.example"), "mine", "no file named and a host the account never met: no evidence"),
+            (format!("#!/bin/sh\ncat >> \"$HOME/.ssh/authorized_keys\" <<'EOF'\nssh-ed25519 AAAAC3there telepy-service\nEOF\nssh -i {d}/key -p 24242 -NR 0:localhost:22 telepy@never-met.example\n"), "mine", "an authorized_keys line a script appends is not a pinned host key"),
+            (script("telepy-b.example-24242", "AAAAC3there"), "other", "a downloaded script of another server on the same port"),
+            (script("telepy-a.example-24242", "AAAAC3here"), "mine", "this server's own downloaded script"),
+        ];
+        let mut test = format!("{helpers}\nSUDO=\nHOME={}\nowner_home() {{ printf '%s' \"$HOME\"; }}\n", sh_quote(&d));
+        for (text, _, _) in &cases {
+            test.push_str(&format!("l={}\nif foreign \"$l\" \"$HOME\"; then echo \"other$(port_note \"$l\")\"; elif line_is_mine \"$(printf '%s' \"$l\" | tr '\\n' ' ')\"; then echo mine; else echo no; fi\n", sh_quote(text)));
+        }
+        let out = std::process::Command::new("/bin/sh").arg("-c").arg(&test).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let err = String::from_utf8_lossy(&out.stderr).to_string();
+        let got: Vec<&str> = text.lines().collect();
+        assert_eq!(got.len(), cases.len(), "{text}{err}");
+        for ((line, want, why), got) in cases.iter().zip(&got) {
+            assert_eq!(got.split(' ').next().unwrap_or_default(), *want, "{why}:\n{line}\n{err}");
+        }
+        assert_eq!((got[1], got[16]), ("other (port 24242)", "other"), "a report names the port when the command does: {text}");
+        assert!(err.is_empty(), "{err}");
+
+        // 判斷本身以外的幾件事，各印一行。/ What lies around the verdict itself, one line each.
+        let b_cron = format!("1 3 * * * ssh -i {d}/key -o UserKnownHostsFile=~/there.kh -p 24242 -NR 0:localhost:22 telepy@b.example");
+        let compose = format!("services:\n  tunnel:\n    environment:\n      - SSH_REMOTE_PORT=24242\n    volumes:\n      - {d}/key:/id_rsa:ro\n      - ./there.kh:/known_hosts:ro\n");
+        let stdin_text = ssh("-o UserKnownHostsFile=/dev/stdin", "24242", "a.example");
+        let ne_at = sh.find("note_elsewhere() {").expect("note_elsewhere");
+        let note_elsewhere = &sh[ne_at..ne_at + sh[ne_at..].find("\n}\n").unwrap() + 3];
+        let around = format!(
+            "{helpers}\n{note_elsewhere}SUDO=\nHOME={home}\nowner_home() {{ echo /nonexistent-root; }}\n\
+             if line_is_mine {cron} \"$HOME\"; then echo cron-mine; else echo cron-not-mine; fi\n\
+             KEY_ELSEWHERE=\nnote_elsewhere {cron} 'a crontab line of pi' \"$HOME\" >/dev/null\necho \"elsewhere:$KEY_ELSEWHERE\"\n\
+             if foreign {compose} \"$HOME\" {dir}; then echo compose-other; else echo compose-here; fi\n\
+             if foreign {compose} \"$HOME\"; then echo nodir-other; else echo nodir-here; fi\n\
+             printf 'first\\nsecond\\n' | while IFS= read -r l; do foreign {stdin} \"$HOME\"; echo \"read:$l\"; done\n\
+             if foreign {unit} \"$HOME\" /etc/systemd/system; then echo unit-other; else echo unit-here; fi\n\
+             if foreign {unit} \"$HOME\"; then echo line-other; else echo line-here; fi\n\
+             if line_is_mine {plain_cron} \"$HOME\"; then echo keyless-cron-mine; else echo keyless-cron-kept; fi\n\
+             if line_is_mine {reboot_cron} \"$HOME\"; then echo reboot-cron-mine; else echo reboot-cron-kept; fi\n\
+             l={nokey}\nif foreign \"$l\" \"$HOME\" && {{ uses_key \"$l\" || default_key_of \"$l\" \"$HOME\"; }}; then echo default-key-elsewhere; else echo default-key-missed; fi\n",
+            unit = sh_quote(&format!("[Service]\nExecStart=/usr/bin/ssh -N -p 24242 -o UserKnownHostsFile=%h/there.kh -R 0:localhost:22 telepy@never-met.example\n")),
+            plain_cron = sh_quote("0 * * * * ssh -p 24242 -NR 0:localhost:22 telepy@b.example"),
+            reboot_cron = sh_quote("@reboot ssh -p 24242 -NR 0:localhost:22 telepy@a.example"),
+            nokey = sh_quote(&format!("4250 /usr/bin/ssh -N -p 24242 -o UserKnownHostsFile={d}/there.kh -R 0:localhost:22 telepy@never-met.example")),
+            home = sh_quote(&d),
+            cron = sh_quote(&b_cron),
+            compose = sh_quote(&compose),
+            dir = sh_quote(&d),
+            stdin = sh_quote(&stdin_text),
+        );
+        let out = std::process::Command::new("/bin/sh").arg("-c").arg(&around).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                // crontab 行開頭的分鐘不是 pid：家目錄由呼叫的人給。/ A crontab line's minute is not a pid: its caller gives the home.
+                "cron-not-mine",
+                // 別台只剩一行 crontab：金鑰為它留著。/ All that is left of the other server is a crontab line: the key stays for it.
+                "elsewhere: (a crontab line of pi)",
+                // compose 檔掛載的相對路徑從它自己的資料夾算。/ A compose file's relative mount, from its own folder.
+                "compose-other",
+                "nodir-here",
+                // 判斷不吃掉外面迴圈的輸入。/ The verdict does not eat the input of the loop around it.
+                "read:first",
+                "read:second",
+                // systemd 的 unit 檔裡 %h 是家目錄；同一段文字不是 unit 檔時 %h 是 ssh 自己的符號，展不開 = 不算證據。
+                // In a systemd unit %h is the home; the same text elsewhere holds ssh's own token: not expanded, no evidence.
+                "unit-other",
+                "line-here",
+                // 沒寫金鑰、也沒寫 known_hosts 的 crontab 行：它用誰的預設金鑰，照舊從行首那個字判斷（數字開頭的當成 pid
+                // 查，查不到那把金鑰就不算這條通道的）。帳號猜得再準，也不拿來刪一行什麼都沒說的排程。
+                // A crontab line naming neither a key nor a known_hosts: whose default keys it uses is read off its
+                // first word as always (a number is looked up as a pid, and without the key there it is not this
+                // tunnel's). A better guess of the account is no reason to remove a line that says nothing.
+                "keyless-cron-kept",
+                "reboot-cron-mine",
+                // 別台的程序用的是帳號的預設金鑰（沒寫 -i）：一樣算「別台也在用這把金鑰」。
+                // Another server's process uses the account's default key (no -i): it still counts as using this key.
+                "default-key-elsewhere",
+            ],
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        // 沒有主機金鑰可比（gateway 沒給）：只比 port，跟以前一樣。/ No host keys to compare: the port alone, as before.
+        let bare = render(Platform::Posix, &tunnel(), Mode::Survey, &Context { gateway_keys: Vec::new(), ..ctx });
+        let helpers = &bare[..bare.find("\nOS=$(uname").expect("helpers")];
+        let test = format!("{helpers}\nSUDO=\nHOME=/nonexistent\nif foreign {} /nonexistent; then echo other; else echo here; fi\n", sh_quote(&cases[1].0));
+        let out = std::process::Command::new("/bin/sh").arg("-c").arg(&test).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "here");
     }
 
     #[test]

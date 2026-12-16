@@ -540,7 +540,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     run.step("switch", "done", None).await;
 
     // 6. 經新連線移除舊服務（留下金鑰與新服務）。/ Remove the older service over the new connection.
-    let ctx = tunnel_service::Context { install_id: Some(id.clone()), gateway_port: tunnel_service::Context::load(state, tunnel).await.gateway_port, old_install: switch.as_ref().map(|_| current.clone()) };
+    let ctx = tunnel_service::Context { install_id: Some(id.clone()), old_install: switch.as_ref().map(|_| current.clone()), ..tunnel_service::Context::load(state, tunnel).await };
     let prepared = tunnel_service::prepare_with(state, tunnel, &accounts, Mode::Relabel, &ctx).await;
     let removal = tunnel_service::finish_relabel(state, tunnel, prepared, old_conn).await;
     let removed_ok = removal.stopped && removal.handed_over == Some(true) && !removal.came_back;
@@ -637,7 +637,7 @@ pub async fn tidy(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report,
     let Some(keep_conn) = state.gateway.forward_conn(port) else {
         return Ok(run.fail("remove", "device_offline", "the device went offline".into()).await);
     };
-    let ctx = tunnel_service::Context { install_id: Some(id.clone()), gateway_port: tunnel_service::Context::load(state, tunnel).await.gateway_port, old_install: None };
+    let ctx = tunnel_service::Context { install_id: Some(id.clone()), old_install: None, ..tunnel_service::Context::load(state, tunnel).await };
     let prepared = tunnel_service::prepare_with(state, tunnel, &accounts, Mode::Relabel, &ctx).await;
     let removal = tunnel_service::finish_tidy(state, tunnel, prepared, keep_conn).await;
     let needs_root: Vec<String> = removal.accounts.iter().flat_map(|a| a.items.iter().filter(|i| i.kind == "needs_root").map(|i| i.detail.clone())).collect();

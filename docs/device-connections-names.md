@@ -60,7 +60,16 @@ What the survey copes with:
 
 ### Leaving other servers alone
 
-The same key may serve two Telepy servers, and matching by key alone once took down the other server's unit too. So when a file or command line names a port (`-p N`, `'-p' 'N'`, `Port=N`, `SSH_REMOTE_PORT=N`) and none of them is this gateway's `REVERSE_SERVER_SSH_PORT`, it belongs to another server (`kept other-server`). Delete, survey and rename all skip it. Anything that names no port is recognised as before.
+The same key may serve two Telepy servers, and matching by key alone once took down the other server's unit too. So Telepy checks which server a file, command line or container dials:
+
+1. **The port.** It names a port (`-p N`, `'-p' 'N'`, `Port=N`, `SSH_REMOTE_PORT=N`, `--server host:N`) and none of them is this gateway's `REVERSE_SERVER_SSH_PORT`: another server's.
+2. **The host keys it pins**, when the port is this gateway's or none is named. Two Telepy servers can share a port (both on the default) and even a name, but never a host key. When every key it pins can be read and none of them is this gateway's, it is another server's. The keys come from the known_hosts files it names (`UserKnownHostsFile`, the built-in client's `--known-hosts`; with a `HostKeyAlias`, only that alias's lines), the built-in client's `--host-key`, the lines a downloaded connection script carries in itself, the known_hosts a container mounts, and for Dropbear's dbclient the account's own `known_hosts` line for that host.
+
+Either way it is kept (`kept other-server`): delete, survey and rename all skip it, and a key it uses stays, also when all that is left of that server is a crontab or `/etc/rc.local` line.
+
+Host keys only ever add to what the port says. A known_hosts file that several servers share never makes another server's service look like this one's. What cannot be read for sure is no evidence, and the port alone decides, as before: a path with a token Telepy does not expand, a file the login account may not read, a certificate authority line. A different host name alone proves nothing either, since a device may reach the same server by an address or an older name.
+
+One consequence: after the gateway's host keys are replaced, a leftover that still pins the old keys reads as another server's and is kept and reported, not removed.
 
 ### Renaming without going offline
 
