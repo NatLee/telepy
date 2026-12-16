@@ -125,7 +125,7 @@ pub struct Cli {
     pub command: Cmd,
 }
 
-/// `telepy` 的 clap 指令（Tab 補完與 `main` 用），每個子指令的說明結尾帶著它的範例（`examples.rs`）。
+/// `telepy` 的 clap 指令（Tab 補完與 `main` 用），每個子指令的說明結尾帶著它的範例（`examples/`）。
 /// telepy's clap command (for Tab completion and `main`), each subcommand's help ending with its examples.
 pub fn command() -> clap::Command {
     let width = help::width();

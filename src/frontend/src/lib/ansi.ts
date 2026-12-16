@@ -1,9 +1,9 @@
 /**
- * 終端機的顏色碼（ANSI SGR：`ESC[…m`）切成一段一段帶樣式的字（純函式）。範例輸出（`examples.rs` 的 `output`）就是 CLI
+ * 終端機的顏色碼（ANSI SGR：`ESC[…m`）切成一段一段帶樣式的字（純函式）。範例輸出（`examples/catalogue.rs` 的 `output`）就是 CLI
  * 在終端機上印的樣子，顏色碼原封不動；網頁照這裡切好的樣式畫，不另外猜哪個字該上色。只認 CLI 會印的那幾種：
  * 重設、粗體、淡色、前景 8 色（含亮色）；其他的碼略過，字照印。
  * Terminal colour codes (ANSI SGR, `ESC[…m`) cut into styled runs (pure). The sample output (`output` in
- * examples.rs) is what the CLI prints in a terminal, escapes and all; the web draws these runs instead of guessing
+ * examples/catalogue.rs) is what the CLI prints in a terminal, escapes and all; the web draws these runs instead of guessing
  * what to colour. Only what the CLI prints is understood: reset, bold, dim, the eight foreground colours (bright ones
  * too); other codes are skipped and the text still shows.
  */

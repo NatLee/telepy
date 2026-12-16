@@ -376,7 +376,7 @@ export function cliTarget(target: ConnectTarget): string {
 /** 搬檔案選 rsync 時對到的 CLI 範例。/ The CLI example the copy task equals when the tool is rsync. */
 export const TELEPY_RSYNC_EXAMPLE = "rsync";
 
-/** 用預設值時，`telepy` 跑法產生的就是這個 CLI 範例（`src/cli/src/examples.rs`；測試比對）。/ The CLI example the telepy way equals with the defaults (tested). */
+/** 用預設值時，`telepy` 跑法產生的就是這個 CLI 範例（`src/cli/src/examples/catalogue.rs`；測試比對）。/ The CLI example the telepy way equals with the defaults (tested). */
 export const TELEPY_EXAMPLE: Partial<Record<RecipeId, string>> = {
     local: "forward",
     lan: "forwardLan",

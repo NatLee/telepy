@@ -169,7 +169,7 @@ export type CliNeed = "tunnels:read" | "ssh:exec" | "ssh:files" | "network:scan"
 /** 瀏覽器登入預設要的 scope（`DEFAULT_SCOPE`）：CLI 用得到的全部；`tunnels:manage` 只有 token 有。 */
 export const LOGIN_SCOPES: readonly CliNeed[] = ["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use"];
 
-/** 主題順序（`examples.rs` 的 `TOPICS`）。/ The topic order (`TOPICS` in examples.rs). */
+/** 主題順序（`examples/catalogue.rs` 的 `TOPICS`）。/ The topic order (`TOPICS` in examples/catalogue.rs). */
 export const CLI_TOPICS: readonly CliTopicId[] = CLI_EXAMPLE_TOPICS.map((t) => t.id);
 
 /** 有開頭一句的主題（`cli.topic.<id>Intro`）。/ Topics with an opening sentence. */

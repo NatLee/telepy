@@ -1,0 +1,236 @@
+use super::*;
+use clap::FromArgMatches;
+
+/// 佔位字換成能解析的值。/ Placeholders become parseable values.
+fn sample(line: &str) -> String {
+    line.replace("<tunnel>", "box")
+        .replace("<account>", "pi")
+        .replace("<tunnel2>", "nas")
+        .replace("<label>", "env=prod")
+        .replace("<group>", "lab")
+        .replace("<snippet>", "df")
+        .replace("<url>", "https://telepy.example.com")
+}
+
+#[test]
+fn every_example_parses_with_the_real_command() {
+    for ex in EXAMPLES {
+        let mut seen = 0;
+        for line in ex.lines {
+            for argv in invocations(&sample(line)) {
+                seen += 1;
+                let mut args = vec!["telepy".to_string()];
+                args.extend(argv);
+                let m = crate::command().try_get_matches_from(&args).unwrap_or_else(|e| panic!("example {} does not parse: {}\n{e}", ex.id, args.join(" ")));
+                crate::Cli::from_arg_matches(&m).unwrap_or_else(|e| panic!("example {}: {e}", ex.id));
+            }
+        }
+        assert!(seen > 0, "example {} runs no telepy command", ex.id);
+    }
+}
+
+#[test]
+fn ids_topics_and_texts_are_well_formed() {
+    let mut ids: Vec<&str> = EXAMPLES.iter().map(|e| e.id).collect();
+    ids.sort();
+    let n = ids.len();
+    ids.dedup();
+    assert_eq!(ids.len(), n, "example ids are unique");
+    for ex in EXAMPLES {
+        assert!(TOPICS.iter().any(|t| t.id == ex.topic), "{} has a known topic", ex.id);
+        assert!(ex.id.chars().all(|c| c.is_ascii_alphanumeric()) && ex.id.starts_with(|c: char| c.is_ascii_lowercase()), "{}: camelCase id (it is a translation key)", ex.id);
+        assert!(!ex.title.ends_with('.'), "{}: a title, not a sentence", ex.id);
+        // 標題與指令會寫進 clap 的說明模板：大括號在那裡是標籤。/ Titles and commands go into clap's help template, where a brace starts a tag.
+        assert!(!ex.title.contains(['{', '}']) && ex.lines.iter().all(|l| !l.contains(['{', '}'])), "{}: no braces in a title or a command", ex.id);
+        assert!(ex.note.ends_with('.') || ex.note.ends_with('?'), "{}: the note is a sentence", ex.id);
+        for need in ex.needs {
+            assert!(["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use", "tunnels:manage", "ssh-key"].contains(need), "{}: unknown need {need}", ex.id);
+        }
+    }
+    for t in TOPICS {
+        assert!(EXAMPLES.iter().any(|e| e.topic == t.id), "topic {} has examples", t.id);
+    }
+}
+
+#[test]
+fn every_visible_command_has_an_example() {
+    let cmd = crate::command();
+    for sub in cmd.get_subcommands().filter(|s| !s.is_hide_set()) {
+        let found = examples_under(&cmd, &[sub.get_name().to_string()]);
+        assert!(!found.is_empty(), "`telepy {}` has no example", sub.get_name());
+    }
+}
+
+/// 子指令也一樣：每個看得到的都要有範例，網頁的指令頁才不會漏掉新功能。裸指令自己就會跑的那個（`telepy mfa` =
+/// `mfa status`、`telepy browse <tunnel>` = `browse open`）算有。
+/// The same one level down: every visible subcommand has an example, so the web's command page cannot miss a new
+/// one. What the bare command already runs (`telepy mfa` = `mfa status`, `telepy browse <tunnel>` = `browse open`) counts.
+#[test]
+fn every_visible_subcommand_has_an_example() {
+    const BARE: &[&[&str]] = &[&["mfa", "status"], &["browse", "open"]];
+    fn walk(root: &clap::Command, cmd: &clap::Command, path: &mut Vec<String>, missing: &mut Vec<String>) {
+        for sub in cmd.get_subcommands().filter(|s| !s.is_hide_set() && s.get_name() != "help") {
+            path.push(sub.get_name().to_string());
+            let bare = BARE.iter().any(|b| b.iter().map(|w| w.to_string()).collect::<Vec<_>>() == *path);
+            if !bare && examples_under(root, path).is_empty() {
+                missing.push(path.join(" "));
+            }
+            walk(root, sub, path, missing);
+            path.pop();
+        }
+    }
+    let cmd = crate::command();
+    let mut missing = Vec::new();
+    walk(&cmd, &cmd, &mut Vec::new(), &mut missing);
+    assert!(missing.is_empty(), "no example for: telepy {}", missing.join(", telepy "));
+}
+
+#[test]
+fn invocations_are_found_inside_substitutions_and_quotes() {
+    assert_eq!(invocations("telepy ls"), vec![vec!["ls".to_string()]]);
+    assert_eq!(invocations("ID=$(telepy browse box http://x/)"), vec![vec!["browse", "box", "http://x/"].into_iter().map(String::from).collect::<Vec<_>>()]);
+    assert_eq!(invocations("telepy lan edit box nas --note \"top shelf, UPS\""), vec![vec!["lan", "edit", "box", "nas", "--note", "top shelf, UPS"].into_iter().map(String::from).collect::<Vec<_>>()]);
+    assert_eq!(invocations("export TELEPY_URL=x"), Vec::<Vec<String>>::new());
+    assert_eq!(invocations("TELEPY_LAN_PASSWORD=… telepy cp a b | tee log").len(), 1);
+    assert_eq!(invocations("telepy ls --json && telepy whoami").len(), 2);
+    assert!(invocations("mytelepy ls").is_empty(), "only the word telepy");
+}
+
+#[test]
+fn help_shows_the_commands_examples_and_a_missing_argument_shows_help() {
+    let mut cmd = crate::command().color(clap::ColorChoice::Never);
+    let fwd = cmd.find_subcommand_mut("forward").unwrap();
+    let help = fwd.render_long_help().to_string();
+    assert!(help.contains("Examples:"));
+    assert!(help.contains("$ telepy forward <tunnel>@<account> 192.168.1.20:8080 --open"));
+    assert!(help.contains("More: telepy examples forward"));
+    // 子指令的子指令：只有它自己的。/ A nested subcommand gets only its own.
+    let wake = cmd.find_subcommand_mut("lan").unwrap().find_subcommand_mut("wake").unwrap().render_long_help().to_string();
+    assert!(wake.contains("telepy lan wake <tunnel> 192.168.1.20"));
+    assert!(!wake.contains("lan scan"));
+    let err = crate::command().try_get_matches_from(["telepy", "forward"]).unwrap_err();
+    assert_eq!(err.kind(), clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand);
+}
+
+#[test]
+fn the_examples_command_finds_topics_and_commands() {
+    let root = crate::command();
+    assert!(run(&["forward".into()], false, &root).is_ok());
+    assert!(run(&["lan".into(), "wake".into()], false, &root).is_ok());
+    assert!(run(&["Port forwarding".into()], false, &root).is_ok());
+    assert!(run(&["nonsense".into()], false, &root).is_err());
+    let text = render("Port forwarding", "", &EXAMPLES.iter().filter(|e| e.topic == "forward").collect::<Vec<_>>(), Some(40), false);
+    assert!(text.contains("$ telepy ssh <tunnel>@<account> -N -R 9000:localhost:3000"), "commands are never wrapped");
+    assert!(text.lines().all(|l| l.contains("$ telepy") || crate::tapi::visible_width(l) <= 40), "notes are wrapped to the width");
+}
+
+/// 只有 SGR、而且結尾回到預設。/ SGR only, ending back at the default.
+fn sgr_only(l: &str) -> bool {
+    let mut open = false;
+    let mut rest = l;
+    while let Some(at) = rest.find('\x1b') {
+        let after = &rest[at + 1..];
+        let Some(body) = after.strip_prefix('[') else { return false };
+        let Some(end) = body.find('m') else { return false };
+        let code = &body[..end];
+        if !code.chars().all(|c| c.is_ascii_digit() || c == ';') {
+            return false;
+        }
+        open = !(code.is_empty() || code == "0");
+        rest = &body[end + 1..];
+    }
+    !open
+}
+
+#[test]
+/// 範例輸出：沒有本機路徑、沒有尾端空白、不會太長；有好幾行指令的範例，輸出裡的 `$ ` 行就是它自己的指令（照順序）。
+/// Sample output: no local paths, no trailing spaces, not too long; in an example with several commands the
+/// `$ ` lines are its own commands, in order.
+fn sample_outputs_are_clean_and_follow_their_commands() {
+    let mut with = 0;
+    for ex in EXAMPLES {
+        if ex.output.is_empty() {
+            continue;
+        }
+        with += 1;
+        assert!(ex.output.len() <= 24, "{}: cut it with … ({} lines)", ex.id, ex.output.len());
+        for l in ex.output {
+            // 顏色只能是 SGR（`ESC[…m`），而且每一段都收回來（`ESC[0m`）；拿掉之後的字照舊規矩。
+            // Colour is SGR only (`ESC[…m`), every run closed (`ESC[0m`); the text without it keeps the old rules.
+            assert!(sgr_only(l), "{}: only `\\u{{1b}}[…m` escapes, each closed: {l:?}", ex.id);
+            let l = &crate::tapi::strip_ansi(l);
+            assert_eq!(l.trim_end(), *l, "{}: trailing space in {l:?}", ex.id);
+            assert!(!l.contains('\t'), "{}: {l:?}", ex.id);
+            for bad in ["/var/folders", "/Users/", "/private/", "127.0.0.1:5", "mac-mini"] {
+                assert!(!l.contains(bad), "{}: {bad} in {l:?}", ex.id);
+            }
+            // 取樣的終端機是 78 格寬：telepy 自己排的每一行都放得下（縮兩格印在範例底下 = 80 格）。裝置印的東西
+            // （exec、run、rsync）與要照抄的指令不歸 telepy 折。
+            // The sampling terminal is 78 columns wide: every line telepy lays out itself fits (printed under its
+            // example, indented two cells, that is 80). What a device printed (exec, run, rsync) and commands to
+            // copy are not telepy's to wrap.
+            // `keysAdd`：指紋那一行 telepy 不折（指紋要能整段對照）。/ `keysAdd`: telepy never wraps the fingerprint line (it is there to be compared whole).
+            let devices_own = ["exec", "execTwo", "run", "rsync", "sshAccount", "execGroup", "ciEnv", "ciTunnelToken", "scp", "keysAdd"].contains(&ex.id);
+            if !devices_own && !l.starts_with("$ ") {
+                assert!(crate::table::width(l) <= SAMPLE_COLUMNS, "{}: wider than the {SAMPLE_COLUMNS}-column terminal it was sampled in: {l:?}", ex.id);
+            }
+        }
+        let shown: Vec<String> = ex.output.iter().filter_map(|l| l.strip_prefix("$ ")).map(str::to_string).collect();
+        if !shown.is_empty() {
+            assert!(ex.lines.len() > 1, "{}: one command needs no `$ ` line", ex.id);
+            let own: Vec<String> = ex.lines.iter().map(|l| sample(l).replace("box", "office-pi")).collect();
+            let mut at = 0;
+            for cmd in &shown {
+                let found = own[at..].iter().position(|o| o == cmd);
+                assert!(found.is_some(), "{}: `{cmd}` is not one of its commands (in order): {own:?}", ex.id);
+                at += found.unwrap() + 1;
+            }
+        } else {
+            assert!(ex.output.iter().all(|l| !l.starts_with('$')), "{}", ex.id);
+        }
+    }
+    assert!(with >= 20, "{with} examples have output");
+}
+
+#[test]
+fn examples_print_their_output_only_when_asked() {
+    let found: Vec<&Example> = EXAMPLES.iter().filter(|e| e.id == "ls" || e.id == "lanLs").collect();
+    let plain = render("x", "", &found, None, false);
+    assert!(plain.contains("$ telepy ls") && !plain.contains("NAME       HEALTH"), "{plain}");
+    let with = render("x", "", &found, None, true);
+    // 測試裡沒有終端機：顏色碼拿掉，排版不變。/ No terminal in a test: the escapes go, the layout stays.
+    assert!(with.contains("$ telepy ls\n  NAME       HEALTH  LATENCY") && !with.contains('\x1b'), "{with}");
+    assert!(with.contains("  2 tunnels, 2 online"), "{with}");
+    // 多行指令的範例：輸出裡自己帶指令，不重複印 `<tunnel>` 那幾行。/ A several-command example: its output carries the commands.
+    assert!(with.contains("$ telepy lan map office-pi") && !with.contains("telepy lan map <tunnel>"), "{with}");
+    // 沒有輸出的範例：在輸出的位置說一次執行會看到什麼；不加 --output 就不說。/ An example without output says what a run shows, only with --output.
+    let none: Vec<&Example> = EXAMPLES.iter().filter(|e| e.id == "ssh").collect();
+    let shell = quiet_text("shell").unwrap();
+    assert!(render("x", "", &none, None, true).contains(&format!("$ telepy ssh <tunnel>\n  {shell}")), "{}", render("x", "", &none, None, true));
+    assert!(!render("x", "", &none, None, false).contains(shell));
+    let wrapped = render("x", "", &none, Some(40), true);
+    assert!(wrapped.lines().all(|l| l.contains("$ telepy") || crate::tapi::visible_width(l) <= 40), "the sentence wraps to the width: {wrapped}");
+}
+
+/// 每個範例都說得出一次執行會看到什麼：有範例輸出，或 `QUIET` 裡的一種——不會兩個都有，也不會都沒有。
+/// Every example says what a run shows: sample output, or one kind from `QUIET`; never both and never neither.
+#[test]
+fn every_example_has_output_or_says_why_not() {
+    for ex in EXAMPLES {
+        if ex.output.is_empty() {
+            assert!(quiet_text(ex.quiet).is_some(), "{}: no output and no known quiet kind ({:?})", ex.id, ex.quiet);
+        } else {
+            assert_eq!(ex.quiet, "", "{}: it has output, so no quiet kind", ex.id);
+        }
+    }
+    let mut ids: Vec<&str> = QUIET.iter().map(|(id, _)| *id).collect();
+    let n = ids.len();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), n, "quiet kinds are unique");
+    for (id, text) in QUIET {
+        assert!(id.chars().all(|c| c.is_ascii_lowercase()), "{id}: a translation key");
+        assert!(text.ends_with('.') && !text.contains('\n'), "{id}: one sentence");
+        assert!(EXAMPLES.iter().any(|e| e.quiet == *id), "{id}: no example uses it");
+    }
+}

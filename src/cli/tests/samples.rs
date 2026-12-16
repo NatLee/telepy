@@ -1,18 +1,18 @@
-//! 範例輸出跟著 CLI 走：`examples.rs` 裡的 `output` 是終端機真正印出來的樣子（給人看的排版、帶顏色）。這裡在 SSH lab
+//! 範例輸出跟著 CLI 走：`examples/catalogue.rs` 裡的 `output` 是終端機真正印出來的樣子（給人看的排版、帶顏色）。這裡在 SSH lab
 //! 上把每個有輸出的範例真的跑一次（`TELEPY_UI=human` + `--color always`，stdout 與 stderr 照順序合在一起），名稱換成
 //! 範例用的（`Names`：伺服器位址、暫存路徑、裝置的家目錄…），再跟範例比（`check`：顏色、折行、數字不算，`…` 代表截掉的）。
 //! 對不上就失敗——CLI 的輸出一改，範例非跟著改不可。平常的 `cargo test` 就會跑（有 ssh / sshd 才有 lab）。
 //!
 //!     cargo test --test samples                                   # 比對
-//!     TELEPY_SAMPLES_UPDATE=1 cargo test --test samples           # 對不上的寫回 examples.rs（太長的再自己用 … 截）
+//!     TELEPY_SAMPLES_UPDATE=1 cargo test --test samples           # 對不上的寫回 examples/catalogue.rs（太長的再自己用 … 截）
 //!     TELEPY_SAMPLES_OUT=/tmp/samples.json cargo test --test samples   # 另外把原始執行存成 JSON
 //!
-//! The example output follows the CLI: `output` in examples.rs is what a terminal really shows (the layout for
+//! The example output follows the CLI: `output` in examples/catalogue.rs is what a terminal really shows (the layout for
 //! people, in colour). This runs every example that has output on the SSH lab (`TELEPY_UI=human` + `--color always`,
 //! stdout and stderr merged in order), swaps in the examples' names (`Names`: the server address, temporary paths,
 //! the devices' homes…) and compares (`check`: colour, wrapping and numbers don't count, `…` stands for what was cut).
 //! A mismatch fails — change what the CLI prints and the examples have to follow. A plain `cargo test` runs it (the
-//! lab needs ssh / sshd). `TELEPY_SAMPLES_UPDATE=1` writes the ones that differ back into examples.rs (cut long ones
+//! lab needs ssh / sshd). `TELEPY_SAMPLES_UPDATE=1` writes the ones that differ back into examples/catalogue.rs (cut long ones
 //! with … by hand); `TELEPY_SAMPLES_OUT=<file>` also keeps the raw runs as JSON.
 #[path = "../../backend-api/tests/common/mod.rs"]
 #[allow(unused_imports, clippy::all)]
@@ -398,10 +398,10 @@ fn run_lines(out: &BTreeMap<String, Value>, id: &str, names: &Names) -> Option<V
     Some(lines)
 }
 
-/// 第 `test` 個測試負責的範例，一個一個跟這次執行比。`TELEPY_SAMPLES_UPDATE=1`：對不上的直接寫回 examples.rs
+/// 第 `test` 個測試負責的範例，一個一個跟這次執行比。`TELEPY_SAMPLES_UPDATE=1`：對不上的直接寫回 examples/catalogue.rs
 /// （之後照舊：太長的自己用 `…` 截、`UPDATE_CLI_EXAMPLES=1 npm test` 重產網頁那份）。
 /// Compares each example this test owns with this run. `TELEPY_SAMPLES_UPDATE=1` writes the ones that differ back
-/// into examples.rs (then as before: cut long ones with `…`, regenerate the web's copy with `UPDATE_CLI_EXAMPLES=1 npm test`).
+/// into examples/catalogue.rs (then as before: cut long ones with `…`, regenerate the web's copy with `UPDATE_CLI_EXAMPLES=1 npm test`).
 fn check(test: u8, out: &BTreeMap<String, Value>, names: &Names) {
     let update = std::env::var("TELEPY_SAMPLES_UPDATE").is_ok_and(|v| v == "1");
     let mut problems = Vec::new();
@@ -442,7 +442,7 @@ fn check(test: u8, out: &BTreeMap<String, Value>, names: &Names) {
     }
     if update && !rewrites.is_empty() {
         rewrite_examples(&rewrites);
-        eprintln!("wrote {} examples' output into src/examples.rs; cut long ones with …, then run UPDATE_CLI_EXAMPLES=1 npm test in src/frontend", rewrites.len());
+        eprintln!("wrote {} examples' output into src/examples/catalogue.rs; cut long ones with …, then run UPDATE_CLI_EXAMPLES=1 npm test in src/frontend", rewrites.len());
         return;
     }
     assert!(problems.is_empty(), "{} example(s) out of step with the CLI (TELEPY_SAMPLES_UPDATE=1 writes them):\n\n{}", problems.len(), problems.join("\n\n"));
@@ -450,15 +450,15 @@ fn check(test: u8, out: &BTreeMap<String, Value>, names: &Names) {
 
 static EXAMPLES_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// examples.rs 裡那個範例的 `output: &[…],` 那一行換掉（那個檔一個欄位一行，網頁的測試也照這個格式讀）。
-/// Replaces the example's `output: &[…],` line in examples.rs (one field per line, the format the web's test reads too).
+/// examples/catalogue.rs 裡那個範例的 `output: &[…],` 那一行換掉（那個檔一個欄位一行，網頁的測試也照這個格式讀）。
+/// Replaces the example's `output: &[…],` line in examples/catalogue.rs (one field per line, the format the web's test reads too).
 fn rewrite_examples(rewrites: &[(&str, Vec<String>)]) {
     let _guard = EXAMPLES_FILE.lock().unwrap();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/examples.rs");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/examples/catalogue.rs");
     let mut text = std::fs::read_to_string(&path).unwrap();
     for (id, lines) in rewrites {
         // 只找範例：主題（`TOPICS`）也有 `id: "forward"` 這種行。/ Examples only: a topic (`TOPICS`) has lines like `id: "forward"` too.
-        let at = text.find(&format!("    Example {{\n        id: \"{id}\",\n")).unwrap_or_else(|| panic!("{id} in examples.rs"));
+        let at = text.find(&format!("    Example {{\n        id: \"{id}\",\n")).unwrap_or_else(|| panic!("{id} in examples/catalogue.rs"));
         let start = at + text[at..].find("\n        output: &[").unwrap() + 1;
         let end = start + text[start..].find('\n').unwrap();
         let body = lines.iter().map(|l| rust_string(l)).collect::<Vec<_>>().join(", ");

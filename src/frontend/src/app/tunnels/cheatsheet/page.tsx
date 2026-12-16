@@ -6,7 +6,7 @@
  * （`SheetRail`，`lib/sheetTree.ts`）：一個功能一列——埠轉發、VPN、檔案…——打開的那個底下是它能做的每一件事，填空任務
  * 在前、CLI 的範例在後。右邊立刻是那一件事的卡片：任務是填空句與指令（跟著每次修改變）、另一種工具的寫法、接著做
  * 什麼；範例是指令（逐段說明）、跑起來長這樣、說明（`ExampleCard`）。示意圖與選項收合在下面。telepy 的指令就是 CLI
- * 自己的範例（`src/cli/src/examples.rs`，`forwardRecipes.test.ts` 比對），不是另一份。隧道在 ?tunnel=<id>，跑法 ?way=，
+ * 自己的範例（`src/cli/src/examples/catalogue.rs`，`forwardRecipes.test.ts` 比對），不是另一份。隧道在 ?tunnel=<id>，跑法 ?way=，
  * 任務與數值 ?recipe=，範例 ?example=，功能 ?topic=（開它的第一件事）。
  * The command sheet on one page, no steps, one thing at a time. Search on top; one row picks the device / account and
  * what runs it (telepy, ~/.ssh/config or a one-line ssh), and the same card's last line says whether setup is done
@@ -15,7 +15,7 @@
  * fill-in tasks first, the CLI's examples after. The right side is at once that item's card: a task is its fill-in
  * sentence and command (following every edit), the other tool's form and what to do next; an example is its command
  * (explained part by part), what a run looks like, and its note (`ExampleCard`). The picture and the options are
- * folded below. The telepy commands are the CLI's own examples (`src/cli/src/examples.rs`, compared by
+ * folded below. The telepy commands are the CLI's own examples (`src/cli/src/examples/catalogue.rs`, compared by
  * `forwardRecipes.test.ts`), not another copy. Tunnel in ?tunnel=<id>, the way in ?way=, task and values in ?recipe=,
  * an example in ?example=, a feature in ?topic= (opens its first item).
  */

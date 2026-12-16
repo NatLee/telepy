@@ -9,7 +9,7 @@ const target = (mode: ConnectTarget["mode"]): ConnectTarget => ({ tunnel: "box",
 const cmd = (id: (typeof RECIPES)[number]["id"], mode: ConnectTarget["mode"], params?: Record<string, string>) =>
     segmentsToString(buildSegments(id, params ?? RECIPE_BY_ID[id].defaults, target(mode), OFF));
 
-test("the telepy way is the CLI's own examples (src/cli/src/examples.rs), not a third copy", () => {
+test("the telepy way is the CLI's own examples (src/cli/src/examples/catalogue.rs), not a third copy", () => {
     const context = { base: "", tunnel: "box", account: "pi", other: null, label: null, group: null, snippet: null };
     for (const [recipe, exampleId] of Object.entries(TELEPY_EXAMPLE)) {
         const ex = CLI_EXAMPLES.find((e) => e.id === exampleId);
