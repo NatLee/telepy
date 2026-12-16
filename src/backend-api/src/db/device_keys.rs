@@ -107,7 +107,7 @@ pub struct SyncStatus {
     pub ok: bool,
     pub error: Option<String>,
     pub synced_at: String,
-    /// 檔案與紀錄還沒對過（見 `schema.rs` 的欄位說明）。/ The file and the records are not settled (see the column's note in `schema.rs`).
+    /// 檔案與紀錄還沒對過（見 `schema/columns.rs` 的欄位說明）。/ The file and the records are not settled (see the column's note in `schema/columns.rs`).
     pub unsettled: bool,
 }
 
