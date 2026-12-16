@@ -1,12 +1,12 @@
 //! `telepy vpn` 的純邏輯：網段怎麼讀、預設走哪些網段、SOCKS5 請求、名稱的「假 IP」DNS（查詢怎麼讀、回覆怎麼組、
-//! 位址怎麼發），以及加路由、設 DNS 的指令。真正開虛擬網卡、轉連線的在 `vpn_engine/`，接起來的在 `lib.rs`。
+//! 位址怎麼發），以及加路由、設 DNS 的指令。真正開虛擬網卡、轉連線的在 `vpn_engine/`，接起來的在 `cmd/vpn_*.rs`。
 //!
 //! 原則：**不打擾目標機器**——裝置上不開 shell、不跑指令、不放檔案。每條連線都是裝置 sshd 原生的 TCP 轉送
 //! （direct-tcpip，`ssh -D` 開的）；名稱也交給 sshd 用裝置自己的解析方式找（SOCKS5 帶名稱），不在裝置上查。
 //!
 //! The pure parts of `telepy vpn`: reading networks, the defaults, SOCKS5 requests, the fake-IP DNS for names (reading
 //! queries, building answers, handing out addresses), and the route / DNS commands. The TUN device and the relaying live
-//! in `vpn_engine/`, the wiring in `lib.rs`.
+//! in `vpn_engine/`, the wiring in `cmd/vpn_*.rs`.
 //!
 //! The rule: **leave the target machine alone** — no shell, no command, no file on the device. Every connection is a
 //! TCP forward the device's sshd does natively (direct-tcpip via `ssh -D`); names are handed to sshd too (SOCKS5 with

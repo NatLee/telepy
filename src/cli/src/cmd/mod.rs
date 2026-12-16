@@ -1,0 +1,98 @@
+//! 子指令真正做的事，一個主題一個檔（`password`、`mfa`、`admin users` 在 `account.rs`、`admin_users.rs`）；`lib.rs` 的 `run_command_inner` 照子指令分派到這裡。這裡放大家共用的小工具
+//! （表格、JSON、時間）。
+//! What the subcommands do, one file per subject (`password`, `mfa` and `admin users` are in `account.rs` and
+//! `admin_users.rs`); `run_command_inner` in `lib.rs` dispatches here. This file keeps
+//! the small helpers they share (tables, JSON, the time).
+//!
+//! - `login.rs`：登入、登出、`whoami`、通道 token 的身分 / sign-in, sign-out, `whoami`, tunnel-token identity
+//! - `tunnels.rs`：通道清單、名稱解析、`ls`、`status` / the tunnel list, name resolution, `ls`, `status`
+//! - `ssh.rs`：寫 `ssh -F` 檔、`ssh` / `scp` / `rsync` / `forward` / `sftp` / writing the `ssh -F` file and those commands
+//! - `config.rs`：`config` 的分派、`config tidy`、設定檔的讀寫與備份 / `config`, `config tidy`, reading and writing config files
+//! - `vpn_start.rs`：`telepy vpn` 的開頭、`telepy proxy` / the start of `telepy vpn`, `telepy proxy`
+//! - `vpn_socks.rs`：本機的 SOCKS（`ssh -D`）、carrier 的轉接、重連 / the local SOCKS (`ssh -D`), the carrier bridge, reconnects
+//! - `vpn_up.rs`：`vpn --check`、跑起 VPN、特權那一半與 VPN 服務的指令 / `vpn --check`, running the VPN, the privileged half
+//! - `exec.rs`、`cp.rs`、`sessions.rs`（session / 錄影 / 片段）、`keys_cmd.rs`、`doctor.rs`、`update_cmd.rs`、
+//!   `uninstall_cmd.rs`、`browse.rs`、`lan.rs`（`lan_map.rs` = `lan map` 的圖）、`tokens.rs`（`api tokens` / `api activity`）
+
+use super::*;
+
+mod browse;
+mod config;
+mod cp;
+mod doctor;
+mod exec;
+mod keys_cmd;
+mod lan;
+mod lan_map;
+mod login;
+mod sessions;
+mod ssh;
+mod tokens;
+mod tunnels;
+mod uninstall_cmd;
+mod update_cmd;
+mod vpn_socks;
+mod vpn_start;
+mod vpn_up;
+pub use browse::*;
+pub(crate) use config::*;
+pub(crate) use cp::*;
+pub(crate) use doctor::*;
+pub use exec::*;
+pub(crate) use keys_cmd::*;
+pub(crate) use lan::*;
+pub(crate) use lan_map::*;
+pub use login::*;
+pub(crate) use sessions::*;
+pub use ssh::*;
+pub(crate) use tokens::*;
+pub(crate) use tunnels::*;
+pub(crate) use uninstall_cmd::*;
+pub(crate) use update_cmd::*;
+pub(crate) use vpn_socks::*;
+pub(crate) use vpn_start::*;
+pub(crate) use vpn_up::*;
+
+/// 通道的 id 寫成文字（拿來跟人打的目標比）。/ A tunnel's id as text, to compare with a target someone typed.
+fn id_text(t: &Value) -> String {
+    t["id"].to_string()
+}
+
+/// 表格印到標準輸出：終端機上標題粗體、每格照 `style(欄, 字)` 上色。/ A table on stdout: in a terminal, bold headers and cells styled by `style(column, text)`.
+/// 給人看時（終端機）表頭淡色、太寬的欄位縮到放得下；給腳本時（管線、`--plain`）是原本完整的格式。
+/// For people (a terminal) the headers are dim and too-wide columns shrink to fit; scripts (a pipe, `--plain`) get the
+/// full format as it always was.
+fn print_table(headers: &[&str], rows: &[Vec<String>], style: impl Fn(usize, &str) -> anstyle::Style) {
+    print_table_sparing(headers, rows, &[], style)
+}
+
+/// 同 [`print_table`]；`spare` = 視窗太窄時可以先不印的欄位（最不重要的在前，見 `table::render_human_sparing`）。
+/// 給腳本的格式永遠是全部的欄位。
+/// Like [`print_table`]; `spare` = the columns a narrow window may go without (the least important first, see
+/// `table::render_human_sparing`). The script format always has every column.
+pub(crate) fn print_table_sparing(headers: &[&str], rows: &[Vec<String>], spare: &[&str], style: impl Fn(usize, &str) -> anstyle::Style) {
+    let colour = color::enabled(color::Stream::Out);
+    if ui::human() {
+        // 留最後一格不寫：寫滿一整列時有的終端機會先換行。/ The last column stays free: a full row makes some terminals wrap first.
+        out!("{}", table::render_human_sparing(headers, rows, colour, style, ui::columns(color::Stream::Out).saturating_sub(1), spare));
+    } else {
+        out!("{}", table::render_styled(headers, rows, colour, style));
+    }
+}
+
+fn plain(_: usize, _: &str) -> anstyle::Style {
+    color::PLAIN
+}
+
+pub(crate) fn print_json(v: &Value) -> Result<()> {
+    outln!("{}", serde_json::to_string_pretty(v)?);
+    Ok(())
+}
+
+pub(crate) fn now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+pub(crate) fn s<'a>(v: &'a Value, k: &str) -> &'a str {
+    v.get(k).and_then(Value::as_str).unwrap_or("")
+}

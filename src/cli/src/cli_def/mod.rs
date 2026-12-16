@@ -1,0 +1,176 @@
+//! `telepy` 的指令列定義（clap）：`Cli`、`command()` 與子指令的列舉 `Cmd`。這些 doc comment 就是 `--help` 的文字，
+//! 子指令照宣告的順序印。各子指令的參數在旁邊：`local.rs`（這台電腦上的：VPN、代理、carrier、補完、範例、移除、更新）、
+//! `connect.rs`（登入、列表、ssh / scp / rsync / forward / sftp、config、exec、cp）、`manage.rs`（金鑰、session、錄影、
+//! 片段、browse、lan、api）。`password`、`mfa`、`admin` 的參數在 `account.rs`、`admin_users.rs`。
+//! telepy's command line (clap): `Cli`, `command()` and the `Cmd` enum of subcommands. Their doc comments are the
+//! `--help` text, and subcommands print in declaration order. Each subcommand's arguments are next door: `local.rs`
+//! (this computer: VPN, proxy, carrier, completions, examples, uninstall, update), `connect.rs` (sign-in, lists,
+//! ssh / scp / rsync / forward / sftp, config, exec, cp), `manage.rs` (keys, sessions, recordings, snippets, browse,
+//! lan, api). The arguments of `password`, `mfa` and `admin` are in `account.rs` and `admin_users.rs`.
+
+use super::*;
+
+mod connect;
+mod local;
+mod manage;
+pub use connect::*;
+pub use local::*;
+pub use manage::*;
+
+#[derive(Parser, Debug)]
+#[command(name = "telepy", version = VERSION, about = "Telepy from the command line: tunnels, SSH, commands, files, sessions and recordings.", styles = color::styles())]
+pub struct Cli {
+    /// Telepy server URL (default: the one you signed in to)
+    #[arg(long, global = true, env = "TELEPY_URL", help_heading = help::GLOBAL)]
+    pub server: Option<String>,
+    /// Personal API token (tpt_…) instead of the stored sign-in; handy in CI
+    #[arg(long, global = true, env = "TELEPY_TOKEN", hide_env_values = true, help_heading = help::GLOBAL)]
+    pub token: Option<String>,
+    /// Read the API token from this file instead (a Docker or Kubernetes secret, say); --token wins when both are given
+    #[arg(long, global = true, env = "TELEPY_TOKEN_FILE", value_name = "PATH", value_hint = clap::ValueHint::FilePath, help_heading = help::GLOBAL)]
+    pub token_file: Option<PathBuf>,
+    /// Colour the output: auto (a terminal that shows colour; NO_COLOR turns it off), always or never
+    #[arg(long, global = true, value_enum, value_name = "WHEN", default_value_t = color::When::Auto, help_heading = help::GLOBAL)]
+    pub color: color::When,
+    /// Print the stable format scripts read, even in a terminal: no grouping, no wrapping, no cut columns, no spinner (a pipe or a file gets it anyway)
+    #[arg(long, global = true, env = "TELEPY_PLAIN", value_parser = clap::builder::FalseyValueParser::new(), help_heading = help::GLOBAL)]
+    pub plain: bool,
+    #[command(subcommand)]
+    pub command: Cmd,
+}
+
+/// `telepy` 的 clap 指令（Tab 補完與 `main` 用），每個子指令的說明結尾帶著它的範例（`examples/`）。
+/// telepy's clap command (for Tab completion and `main`), each subcommand's help ending with its examples.
+pub fn command() -> clap::Command {
+    let width = help::width();
+    examples::attach(help::arrange(Cli::command(), width), width)
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Cmd {
+    /// Sign in: the browser (OAuth) or a personal API token
+    Login(LoginArgs),
+    /// Forget the sign-in stored on this computer
+    ///
+    /// A browser sign-in is also revoked on the server; an API token keeps working until you revoke it in Telepy.
+    Logout,
+    /// Who you are signed in as, and with what
+    Whoami(JsonFlag),
+    /// Change your Telepy password
+    ///
+    /// Asks for the current password and the new one twice, never showing them. Every browser signed in to your account is signed out, unless --keep-sign-ins; this telepy stays signed in.
+    Password(account::PasswordArgs),
+    /// Two-step sign-in: authenticator app, passkeys, recovery codes
+    ///
+    /// Without a subcommand it shows what is set up. Codes are typed as they are shown; passwords are never echoed, and nothing secret goes on the command line. Passkeys are added in your browser.
+    Mfa(account::MfaArgs),
+    /// Administrators: accounts, password resets, sign-ups
+    ///
+    /// telepy admin users lists accounts, creates them, resets passwords and approves sign-ups. It needs the browser sign-in of telepy login (not an API token), and every change asks for a code from your authenticator app or a recovery code.
+    Admin(admin_users::AdminArgs),
+    /// List tunnels with health, latency, accounts and labels
+    Ls(LsArgs),
+    /// One tunnel in detail: health, addresses, uptime, warnings
+    ///
+    /// Health, latency, accounts and labels; the device's public and LAN addresses; device facts such as its hostname; uptime; and warnings.
+    Status(StatusArgs),
+    /// A shell or one command on a device, with your system's ssh
+    ///
+    /// SSH into a device through its tunnel: the system's ssh with a config Telepy generates, so nothing has to be set up in ~/.ssh first.
+    Ssh(SshArgs),
+    /// Copy files with your system's scp
+    ///
+    /// Write a remote side as <tunnel>[@account]:<path>.
+    Scp(ScpArgs),
+    /// Open sftp to a device
+    Sftp(SftpArgs),
+    /// Sync files with your system's rsync
+    ///
+    /// Through Telepy, with rsync on both ends: rsync's options as usual, the remote side as <tunnel>[@account]:<path>. Telepy's own options (--identity, --ssh-opt, --via) go first.
+    Rsync(RsyncArgs),
+    /// Bring a port behind a device to your computer
+    ///
+    /// An ssh -L through Telepy: `telepy forward <tunnel> <host>[:port] --open` opens a LAN web page in your own browser.
+    Forward(ForwardArgs),
+    /// Reach whole networks behind a device as if you were there
+    ///
+    /// TCP, plus names under chosen domains. Nothing runs on the device: only its sshd forwards. It needs admin rights on this computer, asked the way you chose: sudo, Touch ID, Windows' prompt or the Telepy VPN service.
+    Vpn(VpnArgs),
+    /// A proxy on this computer whose connections leave from a device
+    ///
+    /// An HTTP proxy and SOCKS5 on 127.0.0.1: your own browser, curl or any tool then reaches the device's network, and sites see its address. No SSH key and no admin rights. Without a tunnel it lists the ones you may use.
+    Proxy(ProxyArgs),
+    /// Your devices in ~/.ssh/config, and telepy's settings here
+    ///
+    /// install writes Telepy's ssh config blocks (~/.ssh/telepy.conf, included from ~/.ssh/config, like the web's SSH config dialog) and tidy simplifies your ~/.ssh/config; fallback and vpn-admin are settings kept on this computer.
+    Config(ConfigArgs),
+    /// Run a command on one or many devices through Telepy
+    ///
+    /// It goes through Telepy, so command rules apply and it is audited.
+    Exec(ExecArgs),
+    /// Copy a file to or from a device over SFTP
+    ///
+    /// Write the remote side as <tunnel>[@account]:<path>, or a LAN host behind it as <tunnel>/[login@]<host>:<path>.
+    Cp(CpArgs),
+    /// Live sessions on your tunnels; `sessions end <id>` ends one
+    Sessions(SessionsArgs),
+    /// Terminal recordings: list or play one in this terminal
+    Recordings(RecordingsArgs),
+    /// Your toolbox snippets
+    Snippets(SnippetsArgs),
+    /// Run a toolbox snippet on a device
+    Run(RunArgs),
+    /// A scripted browser that browses through a device
+    ///
+    /// `telepy browse <tunnel> [url]` opens one and prints its id; text / shot / click / type / go / close then work on that id.
+    Browse(BrowseArgs),
+    /// The LAN hosts behind a device: list, scan, watch, wake
+    Lan(LanArgs),
+    /// Your API tokens and the calls made with them
+    ///
+    /// `telepy api tokens` lists the tokens; `telepy api activity [--follow]` lists the calls.
+    Api(ApiArgs),
+    /// Your SSH keys in Telepy, and why ssh won't get in
+    ///
+    /// ls lists them, add opens your browser to add this computer's key, and check finds out whether ssh gets into a device and fixes what Telepy can.
+    Keys(KeysArgs),
+    /// Check the server, the sign-in and the local ssh
+    ///
+    /// Checks the server, the sign-in, its scopes and the local ssh, and says whether a newer telepy is out.
+    Doctor,
+    /// Update telepy to the latest release
+    ///
+    /// The download is checked against the release's SHA256SUMS. --check only reports.
+    Update(UpdateArgs),
+    /// Remove telepy from this computer
+    ///
+    /// It lists everything it put here first (ssh config, sign-in, settings, the VPN service, the completion line, telepy itself) and asks.
+    Uninstall(UninstallArgs),
+    /// Tab completion for your shell, tunnel names included
+    ///
+    /// `eval "$(telepy completions zsh)"` in your shell's startup file turns it on; without a shell it says what to add where.
+    Completions(CompletionsArgs),
+    /// Examples by topic or by command
+    ///
+    /// `telepy examples forward`, `telepy examples lan wake`; without one it lists the topics.
+    Examples(ExamplesArgs),
+    #[command(hide = true)]
+    Dig,
+    /// The ProxyCommand `telepy ssh` writes for the hop to Telepy (SSH inside a WebSocket on the web port)
+    #[command(name = "_carrier")]
+    #[command(hide = true)]
+    Carrier(CarrierArgs),
+    /// The privileged part of `telepy vpn` (the network device and routes), started with sudo
+    #[command(name = "_vpn")]
+    #[command(hide = true)]
+    VpnHelper(VpnHelperArgs),
+    /// Let telepy vpn start without asking for admin rights
+    ///
+    /// The optional service that gives telepy vpn its admin rights, so it doesn't ask each time: status, install or remove.
+    #[command(name = "vpn-service")]
+    VpnService(VpnServiceArgs),
+    /// The Telepy VPN service itself and its elevated install / removal (Windows)
+    #[command(name = "_vpn-service")]
+    #[command(hide = true)]
+    VpnServiceHelper(VpnServiceHelperArgs),
+}

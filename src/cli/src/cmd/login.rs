@@ -1,0 +1,196 @@
+//! `telepy login` / `logout` / `whoami`，以及通道 token 的身分（哪些指令它不能跑）。
+//! `telepy login` / `logout` / `whoami`, and a tunnel token's identity (the commands it may not run).
+
+use super::*;
+
+// ---------------------------------------------------------------- login
+
+/// 從檔案讀 token：去掉前後空白（檔案結尾常有換行）；空的或看起來不是 token 就說清楚。
+/// Read a token from a file: surrounding whitespace dropped (files often end in a newline); empty or not a token is said plainly.
+pub(crate) fn read_token_file(path: &Path) -> Result<String> {
+    let text = std::fs::read_to_string(path).with_context(|| format!("cannot read the token file {}", path.display()))?;
+    token_from_text(&text).map_err(|e| anyhow!("{} ({})", e, path.display()))
+}
+
+/// 一段文字裡的 token（純函式）。/ The token in a piece of text (pure).
+pub fn token_from_text(text: &str) -> std::result::Result<String, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Err("the token file is empty".into());
+    }
+    if !t.starts_with("tpt_") || t.contains(char::is_whitespace) {
+        return Err("that is not a Telepy API token (one line starting with tpt_)".into());
+    }
+    Ok(t.to_string())
+}
+
+pub(crate) fn login(a: LoginArgs, global_token: Option<&str>) -> Result<()> {
+    let server = creds::normalize_server(&a.url);
+    // `--with-token -`：從標準輸入讀（不會留在 shell 的歷史裡）。/ `--with-token -`: read from standard input (stays out of the shell history).
+    let with_token = match a.with_token.as_deref() {
+        Some("-") => {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).context("reading the token from standard input")?;
+            Some(token_from_text(&text).map_err(|e| anyhow!("{e} (standard input)"))?)
+        }
+        _ => a.with_token,
+    };
+    // `telepy login <url> --token tpt_…`（全域的 --token / TELEPY_TOKEN）或 `--with-token`。/ Either spelling.
+    let token = with_token.or_else(|| global_token.map(str::to_string)).filter(|t| !t.is_empty());
+    let (kind, secret, client_id) = match token {
+        Some(t) => {
+            if !t.starts_with("tpt_") {
+                bail!("That does not look like a Telepy API token (they start with tpt_).");
+            }
+            (Kind::Token, creds::Secret { access: t, refresh: None, expires_at: None }, None)
+        }
+        None => {
+            // 只有沒加 --scope 的預設才會被調整；自己指定的原樣送出（伺服器不認得就會說）。
+            // Only the default (no --scope) is fitted; an explicit list goes as is, and the server says so if it doesn't know one.
+            let optional: &[&str] = if a.scope == DEFAULT_SCOPE { OPTIONAL_DEFAULT_SCOPES } else { &[] };
+            let l = oauth::login(&server, &a.scope, optional, a.no_browser)?;
+            (Kind::Oauth, l.secret, Some(l.client_id))
+        }
+    };
+    let probe = Api::with_token(&server, &secret.access)?;
+    let me = ui::wait("Checking the sign-in", || probe.get("/api/auth/user/profile")).context("check the sign-in")?;
+    let store = creds::save_secret(&server, &secret)?;
+    creds::save_profile(&api::profile_of(kind, &server, client_id, Some(s(&me, "username").to_string()), store))?;
+    let msg = format!("Signed in to {server} as {} (credentials in the {}).", s(&me, "username"), if store == "keyring" { "system keyring" } else { "config file" });
+    match tapi::paint_for(color::Stream::Err) {
+        // 終端機：Tapi 揮手，訊息在旁邊；不是終端機時輸出跟以前一樣。/ A terminal gets Tapi waving beside it; otherwise unchanged.
+        Some(paint) => {
+            // 十字髮夾用帳號選的顏色（「每天換一個」照 UTC 日期）。/ The clips wear the account's colour.
+            let clip = mascot::clip_color(mascot::clip_name(s(&me, "tapi_color"), mascot::unix_day()));
+            for line in tapi::beside(&mascot::render_with(mascot::WAVE, paint, clip), &[&msg], tapi::columns(tapi::Out::Stderr)) {
+                eoutln!("{line}");
+            }
+        }
+        None => ui::say(ui::Mark::Ok, &msg),
+    }
+    Ok(())
+}
+
+pub(crate) fn logout() -> Result<()> {
+    let Some(p) = creds::load_profile() else {
+        ui::say(ui::Mark::Off, "Not signed in.");
+        return Ok(());
+    };
+    if p.kind == Kind::Oauth {
+        if let (Some(sec), Some(cid)) = (creds::load_secret(&p.server), p.client_id.as_deref()) {
+            if let Some(r) = sec.refresh.as_deref() {
+                // 盡力撤銷（伺服器連不上也照樣忘掉本機的）。/ Best effort; local state is forgotten anyway.
+                let _ = api::http_client()?.post(format!("{}/api/oauth/revoke", p.server)).form(&[("token", r), ("client_id", cid)]).send();
+            }
+        }
+    }
+    creds::forget(&p.server)?;
+    complete::forget();
+    ui::say(ui::Mark::Ok, &format!("Signed out of {}.", p.server));
+    if p.kind == Kind::Token {
+        ui::hint("The API token itself still works until you revoke it in Telepy (the API page → Your tokens).");
+    }
+    Ok(())
+}
+
+/// 通道 token（屬於一條通道、不屬於任何人）：profile 的 `credential.machine` → (通道名稱, 裝置上的帳號)。
+/// A tunnel token (it belongs to one tunnel, not to a person): the profile's `credential.machine` → (tunnel, account).
+pub fn machine_of(me: &Value) -> Option<(String, String)> {
+    let m = me.get("credential")?.get("machine").filter(|m| m.is_object())?;
+    let tunnel = m["tunnel_name"].as_str().map(str::to_string).unwrap_or_else(|| format!("#{}", m["tunnel_id"]));
+    Some((tunnel, m["account"].as_str().unwrap_or("-").to_string()))
+}
+
+/// `telepy ssh` 那一類指令走的是 SSH，要一把屬於某個人的 SSH 金鑰；通道 token 沒有，所以先說清楚、指到能用的指令。
+/// `telepy ssh` and its kind go over SSH and need a person's SSH key; a tunnel token has none, so this says so
+/// first and points at the commands that work.
+pub fn machine_refusal(command: &str, tunnel: &str) -> String {
+    format!(
+        "telepy {command} needs a personal SSH key, and a tunnel token has none: it belongs to the tunnel \"{tunnel}\", not to a person.\n\
+         Use these with a tunnel token instead:\n  telepy exec {tunnel} -- <command>   run a command\n  telepy cp <from> <to>               copy files\n  telepy proxy {tunnel}                reach what the device can reach (needs proxy:use)\n  telepy vpn {tunnel}                  route networks through the device (needs proxy:use)"
+    )
+}
+
+/// 用 token 時先問一次自己是誰：是通道 token 就拒絕 SSH 類的指令。瀏覽器登入不多打這一趟。
+/// With a token, ask once who this is and refuse the SSH commands for a tunnel token. Browser sign-ins skip the call.
+pub(crate) fn refuse_machine(api: &Api, command: &str) -> Result<()> {
+    if !api.uses_token() {
+        return Ok(());
+    }
+    // 問不到就照舊往下走，讓原本的錯誤說話。/ When the answer can't be had, carry on and let the usual error speak.
+    let Ok(me) = api.get("/api/auth/user/profile") else { return Ok(()) };
+    match machine_of(&me) {
+        Some((tunnel, _)) => bail!("{}", machine_refusal(command, &tunnel)),
+        None => Ok(()),
+    }
+}
+
+/// 憑證的代理目的地清單，給人看的一行（沒有清單 = None）。/ A credential's proxy destinations as one line (None = no list).
+fn destinations_of(c: &Value) -> Option<String> {
+    let list: Vec<&str> = c["proxy_destinations"].as_array()?.iter().filter_map(Value::as_str).collect();
+    Some(list.join(", "))
+}
+
+pub(crate) fn whoami(api: &Api, as_json: bool) -> Result<()> {
+    let me = ui::wait("Asking Telepy who you are", || api.get("/api/auth/user/profile"))?;
+    if as_json {
+        return print_json(&json!({ "server": api.server, "user": me }));
+    }
+    if ui::human() {
+        let mut g = ui::Group::new("");
+        // 通道 token 不是誰的帳號：說它是哪條通道的機器、以哪個帳號登入裝置。/ A tunnel token is nobody's account: name its tunnel and its account on the device.
+        match machine_of(&me) {
+            Some((tunnel, account)) => {
+                g.row("tunnel token", tunnel).styled(color::BOLD);
+                g.row("logs in as", account);
+            }
+            None => {
+                g.row("account", s(&me, "username")).styled(color::BOLD);
+            }
+        }
+        g.row("server", api.server.clone());
+        if let Some(c) = me.get("credential").filter(|c| c.is_object()) {
+            g.row("signed in", format!("via {}", s(c, "name")));
+            let scopes: Vec<&str> = c["scopes"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            // 一行放四個，不讓一長串 scope 被終端機折得亂七八糟。/ Four a line, so a long run of scopes is never wrapped at random.
+            for chunk in scopes.chunks(4) {
+                g.row("scopes", chunk.join("  "));
+            }
+            g.row("tunnels", c["tunnel_ids"].as_array().map(|a| format!("{} tunnel(s)", a.len())).unwrap_or_else(|| "every tunnel".into()));
+            if let Some(only) = destinations_of(c) {
+                g.row("proxy only to", only);
+            }
+            if let Some(e) = c["expires_at"].as_str() {
+                let soon = table::parse_iso(e).is_some_and(|t| t.saturating_sub(now()) <= 3 * 86_400);
+                let row = g.row("expires", ui::moment(e, now()));
+                if soon {
+                    row.styled(color::WARN);
+                }
+            } else if c["never_expires"].as_bool() == Some(true) {
+                // 不會到期：只有撤銷才會停，所以標出來。/ Never expires: only a revoke stops it, so it is marked.
+                g.row("expires", "never").styled(color::WARN);
+            }
+        }
+        ui::print(&[g]);
+        return Ok(());
+    }
+    match machine_of(&me) {
+        Some((tunnel, account)) => outln!("tunnel token of {} (logs in as {account}) on {}", color::out(color::BOLD, &tunnel), api.server),
+        None => outln!("{} on {}", color::out(color::BOLD, s(&me, "username")), api.server),
+    }
+    if let Some(c) = me.get("credential").filter(|c| c.is_object()) {
+        let scopes: Vec<&str> = c["scopes"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        outln!("  via {} · {}", s(c, "name"), scopes.join(" "));
+        let tunnels = c["tunnel_ids"].as_array().map(|a| format!("{} tunnel(s)", a.len())).unwrap_or_else(|| "every tunnel".into());
+        outln!("  tunnels: {tunnels}");
+        if let Some(only) = destinations_of(c) {
+            outln!("  proxy only to: {only}");
+        }
+        if let Some(e) = c["expires_at"].as_str() {
+            outln!("  expires: {e}");
+        } else if c["never_expires"].as_bool() == Some(true) {
+            outln!("  expires: never");
+        }
+    }
+    Ok(())
+}

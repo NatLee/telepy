@@ -1,0 +1,437 @@
+//! 其餘子指令的參數：`keys`、`sessions`、`recordings`、`snippets`、`run`、`browse`、`lan`、`api`（含 `api activity`）。
+//! Arguments of the other subcommands: `keys`, `sessions`, `recordings`, `snippets`, `run`, `browse`, `lan`, `api`
+//! (with `api activity`).
+
+use super::*;
+
+#[derive(Args, Debug)]
+pub struct KeysArgs {
+    #[command(subcommand)]
+    pub action: Option<KeysAction>,
+    /// Machine-readable output (for the list)
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum KeysAction {
+    /// Your keys in Telepy, and which of them this computer has
+    ///
+    /// What `telepy keys` does when no subcommand is given.
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add this computer's key to Telepy; you confirm in the browser
+    ///
+    /// The web app's add dialog opens prefilled and you confirm it there. No key yet? ssh-keygen makes one first.
+    Add {
+        /// The public key file (or a private key with a readable public half); default: the key ssh offers
+        #[arg(value_hint = clap::ValueHint::FilePath)]
+        file: Option<PathBuf>,
+        /// The key's name in Telepy (default: this computer's name)
+        #[arg(long)]
+        name: Option<String>,
+        /// Then also put it on this device's key list: <tunnel>[@account]
+        #[arg(long, add = ArgValueCompleter::new(complete::target))]
+        device: Option<String>,
+    },
+    /// Check hop by hop whether ssh gets into a device, and fix it
+    ///
+    /// Checks whether `telepy ssh <target>` gets in, and fixes what Telepy can.
+    Check {
+        /// <tunnel>[@account] (account@tunnel works too)
+        #[arg(add = ArgValueCompleter::new(complete::target))]
+        target: String,
+        /// Fix without asking: put your key on the device's key list for this account
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Machine-readable output (the keys offered and the server's answer)
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct SessionsArgs {
+    #[command(subcommand)]
+    pub action: Option<SessionsAction>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SessionsAction {
+    /// End one live session
+    ///
+    /// They can reconnect: this is not a revoke.
+    End { id: u64 },
+}
+
+#[derive(Args, Debug)]
+pub struct RecordingsArgs {
+    #[command(subcommand)]
+    pub action: RecordingsAction,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RecordingsAction {
+    /// List recordings (newest first)
+    Ls {
+        /// Only this tunnel
+        #[arg(long, add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Play a recording in this terminal, with its timing
+    Play {
+        id: i64,
+        /// Playback speed (0.01 to 1000)
+        #[arg(long, default_value_t = 1.0, value_parser = cast::parse_speed)]
+        speed: f64,
+        /// Longest pause in seconds (0 = keep every pause)
+        #[arg(long, default_value_t = 2.0, value_parser = cast::parse_idle_limit)]
+        idle_limit: f64,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct SnippetsArgs {
+    #[command(subcommand)]
+    pub action: Option<SnippetsAction>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SnippetsAction {
+    /// List snippets: yours, the site's, a tunnel's with --tunnel
+    Ls {
+        #[arg(long, add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct RunArgs {
+    /// Snippet name or id
+    #[arg(add = ArgValueCompleter::new(complete::snippet))]
+    pub snippet: String,
+    /// <tunnel>[@account] (may be left out when you can use only one tunnel, as with a tunnel token)
+    #[arg(add = ArgValueCompleter::new(complete::target))]
+    pub target: Option<String>,
+    /// Variable value: --var name=value (repeatable)
+    #[arg(long = "var")]
+    pub vars: Vec<String>,
+    /// Skip the confirmation snippets marked "ask first" need
+    #[arg(long, short = 'y')]
+    pub yes: bool,
+    #[arg(long, default_value_t = 60)]
+    pub timeout: u64,
+}
+
+#[derive(Args, Debug)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct BrowseArgs {
+    #[command(subcommand)]
+    pub action: Option<BrowseAction>,
+    /// <tunnel>[@account] to open a browser through (same as `browse open`)
+    #[arg(add = ArgValueCompleter::new(complete::target))]
+    pub target: Option<String>,
+    /// First page to load (http / https)
+    pub url: Option<String>,
+    /// Machine-readable output
+    #[arg(long, global = true)]
+    pub json: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum BrowseAction {
+    /// Open a browser through a device and print its id
+    Open {
+        /// <tunnel>[@account]
+        #[arg(add = ArgValueCompleter::new(complete::target))]
+        target: String,
+        url: Option<String>,
+    },
+    /// The browsers this sign-in has open
+    Ls,
+    /// The ports the device itself serves, web pages first
+    ///
+    /// Its listening ports, each with the URL to open.
+    Ports {
+        /// <tunnel>[@account]
+        #[arg(add = ArgValueCompleter::new(complete::target))]
+        target: String,
+    },
+    /// Go to a URL
+    Go { id: String, url: String },
+    /// Print the page's text (of one element with --selector)
+    Text {
+        id: String,
+        #[arg(long)]
+        selector: Option<String>,
+    },
+    /// Save a PNG screenshot
+    Shot {
+        id: String,
+        /// Output file (default: <id>.png)
+        #[arg(long, short = 'o')]
+        output: Option<PathBuf>,
+    },
+    /// Click an element by CSS selector, or by its text with --text
+    Click {
+        id: String,
+        selector: Option<String>,
+        #[arg(long)]
+        text: Option<String>,
+    },
+    /// Type into a field (logged by length only unless --show)
+    Type {
+        id: String,
+        selector: String,
+        text: String,
+        /// Press Enter afterwards (submits most forms)
+        #[arg(long)]
+        enter: bool,
+        /// Let the audit log show the text (it only records the length otherwise)
+        #[arg(long)]
+        show: bool,
+    },
+    /// Close a browser
+    Close { id: String },
+}
+
+#[derive(Args, Debug)]
+pub struct LanArgs {
+    #[command(subcommand)]
+    pub action: LanAction,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum LanAction {
+    /// List the LAN hosts Telepy knows behind a device
+    Ls {
+        /// Tunnel name or id
+        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Scan the device's network and list what it found
+    ///
+    /// Needs network:scan. It waits, shows progress, then lists the hosts.
+    Scan {
+        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: String,
+        /// Private CIDR to scan instead of the device's own networks (repeatable), e.g. 192.168.1.0/24
+        #[arg(long = "subnet")]
+        subnets: Vec<String>,
+        /// Ports to probe, comma-separated (default: the server's list)
+        #[arg(long, value_delimiter = ',')]
+        ports: Vec<u16>,
+        /// Don't send a GET / to web ports (by default each open web port gets one, so the scan can tell what the machine is)
+        #[arg(long)]
+        no_identify: bool,
+        /// Device account to scan as (default: the tunnel's default)
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check one host again now
+    ///
+    /// Needs network:scan. Every port it had open plus the defaults, on that address only.
+    Check {
+        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: String,
+        /// Id, address or label
+        host: String,
+        /// Ports to probe, comma-separated (default: the ones it had open plus the server's list)
+        #[arg(long, value_delimiter = ',')]
+        ports: Vec<u16>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show or set the scheduled rescan
+    ///
+    /// Setting it needs network:scan: --every 1h|6h|12h|1d|1w, or --every off.
+    Schedule {
+        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: String,
+        /// How often: 1h, 6h, 12h, 1d or 1w; `off` stops it. Leave out to show the current one
+        #[arg(long)]
+        every: Option<String>,
+        /// Private CIDR to scan instead of the device's own networks (repeatable)
+        #[arg(long = "subnet")]
+        subnets: Vec<String>,
+        /// Ports to probe, comma-separated (default: the server's list)
+        #[arg(long, value_delimiter = ',')]
+        ports: Vec<u16>,
+        /// Don't send a GET / to web ports
+        #[arg(long)]
+        no_identify: bool,
+        /// Device account to scan as (default: the tunnel's default)
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Be told when a scan finds a host gone, back or changed
+    ///
+    /// Watch a host: you are told when a scan finds it gone, back or with other ports. --off stops.
+    Watch {
+        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: String,
+        /// Id, address or label
+        host: String,
+        #[arg(long)]
+        off: bool,
+    },
+    /// Send a Wake-on-LAN packet from the device to a host
+    ///
+    /// Needs ssh:exec and the host's MAC address from an earlier scan.
+    Wake {
+        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: String,
+        /// Id, address or label
+        host: String,
+        /// Device account to run it as (default: the tunnel's default)
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Find out which OS one host runs
+    ///
+    /// Needs network:scan. A ping from the device, the host's SSH greeting, its SMB's NTLM info, and nmap -O when the device has nmap and root.
+    Os {
+        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: String,
+        /// Id, address or label
+        host: String,
+        /// Ask this port's SMB server too (default 445 when the last scan saw it open)
+        #[arg(long)]
+        smb_port: Option<u16>,
+        /// Device account to run the ping / nmap as (default: the tunnel's default)
+        #[arg(long)]
+        account: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change a host's name, login, SSH port, labels or note
+    ///
+    /// Needs tunnels:manage.
+    Edit {
+        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: String,
+        /// Id, address or label
+        host: String,
+        /// Display name (empty clears it)
+        #[arg(long)]
+        label: Option<String>,
+        /// Default login on that machine (empty clears it)
+        #[arg(long)]
+        user: Option<String>,
+        #[arg(long)]
+        port: Option<u16>,
+        /// Labels, comma-separated; replaces them (empty clears them)
+        #[arg(long)]
+        labels: Option<String>,
+        /// A note (empty clears it)
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Draw the device's networks as a map of addresses
+    ///
+    /// Hosts, the gateway, the device itself and the free addresses.
+    Map {
+        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: String,
+    },
+    /// What Telepy saw on one host
+    ///
+    /// What it is, and each port's page title, server, certificate or banner.
+    Show {
+        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: String,
+        /// Id, address or label
+        host: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a host by hand
+    Add {
+        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: String,
+        /// Private IPv4 address
+        address: String,
+        #[arg(long)]
+        label: Option<String>,
+        /// Login for the jump host terminal
+        #[arg(long)]
+        user: Option<String>,
+        /// SSH port (default 22)
+        #[arg(long)]
+        port: Option<u16>,
+    },
+    /// Remove a host by id, address or label
+    ///
+    /// A later scan finds it again if it is still there.
+    Rm {
+        #[arg(add = ArgValueCompleter::new(complete::tunnel))]
+        tunnel: String,
+        host: String,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct ApiArgs {
+    #[command(subcommand)]
+    pub action: ApiAction,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ApiAction {
+    /// Your API tokens: scopes, expiry, last use and call counts
+    ///
+    /// Calls are counted over the last 24 hours and the last 7 days.
+    Tokens {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Calls made with your API tokens and CLI sign-ins
+    ///
+    /// Newest first: the web API page's Activity tab, in the terminal.
+    Activity(ActivityArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct ActivityArgs {
+    /// Only one token's calls: its name, id or prefix (`--token` is taken: it is the sign-in override)
+    #[arg(long = "api-token", value_name = "NAME|ID")]
+    pub api_token: Option<String>,
+    /// ok, 4xx, 5xx or error (= 4xx + 5xx)
+    #[arg(long, value_parser = |s: &str| activity::parse_status(s))]
+    pub status: Option<String>,
+    /// GET, POST, PUT, PATCH, DELETE, or MCP for tool calls
+    #[arg(long, value_parser = |s: &str| activity::parse_method(s))]
+    pub method: Option<String>,
+    /// Only calls since then: 30m, 2h, 7d, or an RFC 3339 time
+    #[arg(long)]
+    pub since: Option<String>,
+    /// How many calls (at most 1000)
+    #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u16).range(1..=1000))]
+    pub limit: u16,
+    /// Everyone's calls (admins only)
+    #[arg(long)]
+    pub all: bool,
+    /// Only this person's calls, by username or id (admins only; implies --all)
+    #[arg(long, value_name = "NAME|ID")]
+    pub user: Option<String>,
+    /// Keep watching and print new calls as they come (every 2 s); Ctrl+C stops
+    #[arg(long, short = 'f')]
+    pub follow: bool,
+    /// Machine-readable output (with --follow: one JSON object per line)
+    #[arg(long)]
+    pub json: bool,
+}

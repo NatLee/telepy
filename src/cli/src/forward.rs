@@ -1,6 +1,6 @@
-//! `telepy forward` 的純邏輯：`<主機>[:port]` 怎麼讀、本機 port 怎麼挑、轉好以後印什麼網址。真正的 `ssh -L` 在 `lib.rs`。
+//! `telepy forward` 的純邏輯：`<主機>[:port]` 怎麼讀、本機 port 怎麼挑、轉好以後印什麼網址。真正的 `ssh -L` 在 `cmd/ssh.rs`。
 //! The pure parts of `telepy forward`: reading `<host>[:port]`, picking the local port, and the URL to print once the
-//! forward is up. The `ssh -L` itself lives in `lib.rs`.
+//! forward is up. The `ssh -L` itself lives in `cmd/ssh.rs`.
 
 use crate::lan_web;
 

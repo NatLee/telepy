@@ -208,7 +208,7 @@ test("command search matches the command and its text", () => {
 });
 
 test("every command the page lists is a real subcommand", () => {
-    const lib = readFileSync(new URL("../../../cli/src/lib.rs", import.meta.url), "utf8");
+    const lib = readFileSync(new URL("../../../cli/src/cli_def/mod.rs", import.meta.url), "utf8");
     const block = lib.slice(lib.indexOf("pub enum Cmd {"), lib.indexOf("}", lib.indexOf("pub enum Cmd {")));
     // 整個名稱（`VpnHelper` 不是 `vpn`），照 clap 的寫法：`VpnService` → `vpn-service`。
     // The whole name (`VpnHelper` is not `vpn`), spelled the way clap does: `VpnService` → `vpn-service`.
@@ -225,7 +225,7 @@ test("the Tab completion setup is what the CLI prints", () => {
     const block = rs.slice(rs.indexOf("pub const SETUP"), rs.indexOf("];", rs.indexOf("pub const SETUP")));
     const rows = [...block.matchAll(/Setup \{ shell: "([^"]+)", file: "([^"]+)", line: (?:r#"(.*?)"#|"(.*?)") \}/g)].map((m) => ({ shell: m[1], file: m[2], line: m[3] ?? m[4] }));
     assert.deepEqual(rows, COMPLETION_SETUP.map((s) => ({ ...s })));
-    const lib = readFileSync(new URL("../../../cli/src/lib.rs", import.meta.url), "utf8");
+    const lib = readFileSync(new URL("../../../cli/src/cli_def/local.rs", import.meta.url), "utf8");
     assert.match(lib, /value_parser = \["bash", "zsh", "fish", "powershell", "elvish"\]/, "the same shells");
     assert.equal(defaultShell("macos"), "zsh");
     assert.equal(defaultShell("linux"), "bash");
@@ -248,12 +248,12 @@ test("the hidden command only shows up when searched for by name", () => {
     assert.equal(revealsHidden("di"), false);
     assert.equal(revealsHidden("digest"), false);
     assert.ok(!CLI_COMMANDS.some((c) => c.key === HIDDEN_COMMAND.key), "never in the list itself");
-    const lib = readFileSync(new URL("../../../cli/src/lib.rs", import.meta.url), "utf8");
+    const lib = readFileSync(new URL("../../../cli/src/cli_def/mod.rs", import.meta.url), "utf8");
     assert.match(lib, /#\[command\(hide = true\)\]\s*\n\s*Dig,/, "still a hidden subcommand of the CLI");
 });
 
 test("the output previews are what the CLI really prints", () => {
-    const lib = readFileSync(new URL("../../../cli/src/lib.rs", import.meta.url), "utf8");
+    const lib = ["login", "doctor"].map((f) => readFileSync(new URL(`../../../cli/src/cmd/${f}.rs`, import.meta.url), "utf8")).join("\n");
     const oauth = readFileSync(new URL("../../../cli/src/oauth.rs", import.meta.url), "utf8");
     assert.ok(oauth.includes("Opening Telepy in your browser to approve the CLI. If nothing opens, visit:"));
     assert.ok(lib.includes('"Signed in to {server} as {} (credentials in the {}).'));

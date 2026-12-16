@@ -2,7 +2,7 @@
 
 /**
  * CLI 頁的參考：全部指令（可以搜尋；指令與說明一起比對）、`telepy doctor`（全部通過時旁邊是開心的 Tapi，跟真的 CLI 一樣）
- * 與環境變數。指令表是 `lib/cliGuide.CLI_COMMANDS`（測試會比對 `src/cli/src/lib.rs` 的子指令）。
+ * 與環境變數。指令表是 `lib/cliGuide.CLI_COMMANDS`（測試會比對 `src/cli/src/cli_def/mod.rs` 的子指令）。
  * 彩蛋：隱藏的 `telepy dig` 不在表裡，只有在搜尋框打 `dig` 才出現。
  * The CLI page's reference: every command (searchable over the command and its text), `telepy doctor` (a happy Tapi
  * beside a clean run, like the real CLI), Tab completion (the line for each shell, as `telepy completions` prints it)
