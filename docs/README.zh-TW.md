@@ -16,7 +16,11 @@
 | [遠端桌面](./remote-desktop.zh-TW.md) | 瀏覽器裡的 RDP、VNC 與 RustDesk：畫質、剪貼簿、聲音、螢幕與檔案 |
 | [遠端瀏覽器](./remote-browser.zh-TW.md) | 從裝置那頭上網的 Chromium、它的限制與疑難排解 |
 | [裝置代理](./proxy.zh-TW.md) | 把通道當成網路代理，給自己的瀏覽器、工具與串接的 app 用：怎麼開啟、`telepy proxy`、app 的 API、檢查與記錄了什麼 |
-| [命令列與 API token](./cli.zh-TW.md) | 安裝、登入、所有指令，以及 token 能做什麼 |
+| [命令列與 API token](./cli.zh-TW.md) | 安裝與登入，以及 CLI 指南其他頁面的位置 |
+| [日常指令](./cli-commands.zh-TW.md) | 通道、SSH、你的 SSH 金鑰與 `~/.ssh/config`、執行指令、複製檔案、區網主機、連接埠轉發 |
+| [裝置的網路](./cli-vpn.zh-TW.md) | 用 `telepy vpn` 連裝置後面的整個網段，用 `telepy browse` 開裝置網路上的腳本化瀏覽器 |
+| [Token、腳本與呼叫紀錄](./cli-tokens.zh-TW.md) | token 能做什麼、scope、通道 token、CI 與 curl，以及呼叫紀錄 |
+| [指令速查](./cli-reference.zh-TW.md) | 各個指令與它需要的 scope、結束碼、環境變數、疑難排解 |
 | [MCP](./mcp.zh-TW.md) | 連接 MCP 用戶端、核准流程，以及 agent 能做與不能做的事 |
 | [Webhook](./webhooks.zh-TW.md) | 個人與全站 webhook：事件、格式、簽章與重試 |
 | [帳號與密碼](./accounts.zh-TW.md) | 建立帳號（設定連結、Google 邀請或臨時密碼）、關閉 / 開放 / 要核准的註冊、更改密碼、設定第一個密碼、替登入不了的人發重設連結或臨時密碼，以及沒有管理員登入得了時用的伺服器指令 |

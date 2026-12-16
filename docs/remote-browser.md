@@ -50,7 +50,7 @@ On the **Network** page, open a host: its **Connect** tab starts with **Services
 - The ↗ button opens the same page on the terminal page's browser view, in a new tab.
 - The tree and the **All hosts** table show a globe button on every host with a web port.
 
-The page loads as if from the device, so LAN addresses, local names and the device's own `localhost` all work. Downloads stay in the remote browser. When you want your own browser instead (downloads, saved passwords, extensions), run `telepy forward <tunnel> <host>:<port> --open` from the [CLI](cli.md); the host panel's **Commands** tab has it ready to copy. The info button next to **Services on this machine** draws both ways side by side, and the page's own **How it works** shows every way to a machine with its state right now.
+The page loads as if from the device, so LAN addresses, local names and the device's own `localhost` all work. Downloads stay in the remote browser. When you want your own browser instead (downloads, saved passwords, extensions), run `telepy forward <tunnel> <host>:<port> --open` from the [CLI](cli-commands.md); the host panel's **Commands** tab has it ready to copy. The info button next to **Services on this machine** draws both ways side by side, and the page's own **How it works** shows every way to a machine with its state right now.
 
 The audit log records `opened at <host>:<port>` with the session, never the path or query (they often carry tokens).
 
@@ -133,7 +133,7 @@ The same browser can be driven without anyone watching the screen:
 
 - **MCP agents** with the `browser:use` scope get the `browser_*` tools. See [MCP](mcp.md).
 - **Scripts** use the REST routes under `/api/browser/sessions*`: open (`{tunnel_id, username?, url?}`), `navigate`, `text?selector=`, `screenshot` (image/png), `click`, `type`, `DELETE`, and list. A personal API token needs the `browser:use` scope; a web sign-in works too.
-- **The command line** has `telepy browse`. See [the CLI](cli.md).
+- **The command line** has `telepy browse`. See [the CLI](cli-vpn.md).
 
 ```bash
 ID=$(telepy browse box http://192.168.1.1/)   # a browser on the device's network (browser:use); prints its id

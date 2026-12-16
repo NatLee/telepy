@@ -1,0 +1,265 @@
+# 普段使う `telepy` コマンド
+
+<p align="center"><a href="./cli-commands.md">English</a> | <a href="./cli-commands.zh-TW.md">繁體中文</a> | <b>日本語</b></p>
+
+`telepy` で普段行う操作です。このページは [CLI ガイド](cli.ja.md)の一部で、インストールとサインインはそちらにあります。VPN とスクリプト用ブラウザーは[デバイスのネットワーク](cli-vpn.ja.md)に、コマンドごとに必要なスコープは[コマンド一覧](cli-reference.ja.md)にあります。
+
+## 普段使うコマンド
+
+![CLI がデバイスに届く経路](images/ja/cli-flow.png)
+
+ターゲットはトンネルで、デバイスのアカウントを付けることもできます。`box` ならトンネルのデフォルトのアカウント、`box@pi` なら `pi` を使います（`pi@box` でも可）。`telepy <コマンド> --help` で、そのコマンドのすべてのオプションと、最後にその例を表示できます。`telepy examples` はトピック別（`telepy examples forward`）やコマンド別（`telepy examples lan wake`）に例を表示します。
+
+### トンネルを探す
+
+```sh
+telepy ls                                  # NAME  HEALTH  LATENCY  ACCOUNTS  LABELS  GROUP  SEEN
+telepy ls --label env=prod --online --json
+telepy ls --group "Lab"
+telepy status box                          # ヘルス、グローバル IP と LAN のアドレス、稼働時間、デバイス情報と警告
+```
+
+### SSH、scp、sftp
+
+```sh
+telepy ssh box                             # トンネルのデフォルトのアカウント
+telepy ssh box@pi -- uname -a              # <トンネル>@<アカウント>（pi@box でも可）
+telepy ssh box -N -L 8080:localhost:80     # シェルなしでポートを転送する（ポートフォワーディングを参照）
+telepy ssh box -i ~/.ssh/id_work           # 両方のホップで特定の鍵を使う
+telepy ssh box --ssh-opt "-o ServerAliveInterval=30"   # その他の ssh オプション（繰り返し可。scp / sftp でも使える）
+telepy scp ./build.tar.gz box@pi:/tmp/
+telepy scp -r box@pi:/var/log/app ./logs
+telepy sftp box@pi
+telepy rsync -avz --progress ./site box@pi:~/site   # rsync のオプションはいつもどおり。telepy のもの（--identity、--ssh-opt、--via）は先に
+```
+
+これらはシステムの OpenSSH を実行し、**あなた自身の個人用 SSH 鍵**で、Telepy のゲートウェイとトンネルを通ってログインします。Web の **SSH 設定**ダイアログが用意するのと同じ経路です。
+
+`telepy rsync` は同じ ssh を `-e` としてシステムの rsync に渡すので、デバイス側にも rsync が必要です。rsync 自身の `-i`（`--itemize-changes`）はそのまま使えるよう、ここでの鍵のオプションは `--identity` です。自分で `-e` を渡すと Telepy を迂回してしまうので拒否します。
+
+実行のたびに `~/.ssh/telepy/` に 2 つのファイルを書き込みます（フォルダーは `TELEPY_SSH_DIR` で移せます）。
+
+- `<alias>.conf`：生成された設定。ProxyCommand がこのファイル自身を指しています。
+- `known_hosts-<server>`：固定された Telepy ゲートウェイのホスト鍵。
+
+そのうえで OpenSSH を `-F` 付きで起動します。あなた自身の `~/.ssh/config` には一切触れません。
+
+### 自分の SSH 鍵
+
+`ssh`・`scp`・`sftp`・`forward` には、Telepy が知っていて、デバイスのそのアカウントも受け入れる個人用 SSH 鍵が必要です。OpenSSH を起動する前に、telepy はこのコンピューターが差し出す鍵（既定の鍵ファイル、`-i`、ssh-agent の鍵）が各段階でどうなるかを Telepy に尋ねます。何かに阻まれていれば、どの段階で、どう直せばよいかを伝えます。OpenSSH の `Permission denied (publickey)` と、おまけの `Connection closed by UNKNOWN port 65535` だけを残すことはありません。ターミナルでは、その場で直すかどうかも尋ねます。
+
+- **Telepy がその鍵を知らない**：Web のキーのページが鍵を入力済みの状態で開くので、そこで確認します。telepy は鍵が現れるまで待ちます。このコンピューターに鍵がまだなければ、先に `ssh-keygen` で作ります。
+- **鍵がデバイスにない**：telepy がそのアカウント向けにだけデバイスのキーリストへ載せ、Telepy がインストールし終えるまで待ちます。
+- **トンネルがステップアップを求めている**：トンネルのページが開いて本人確認を求めます。telepy は確認を待ちます。
+
+同じ確認と修正は単独でも使えます。
+
+```sh
+telepy keys                                # Telepy にある自分の鍵と、このコンピューターにあるのはどれか
+telepy keys add                            # このコンピューターの鍵を追加（ブラウザーで確認）
+telepy keys add ~/.ssh/id_work.pub --device box@pi   # 特定の鍵を追加し、box の pi にも載せる
+telepy keys check box@pi                   # 段階ごとに：ssh がどこで断られるか
+telepy keys check box@pi --yes             # …そして鍵を box の pi 向けリストに載せる
+```
+
+```text
+✓ this computer    offers 1 key(s): ~/.ssh/id_ed25519
+✓ Telepy           knows your key "laptop"
+✓ box              online
+✗ pi@box           your key isn't in authorized_keys
+```
+
+**鍵の追加がブラウザー経由の理由**：鍵は、追加したときのサインインが終わっても使え続けます。そのためトークンや CLI のサインインは、鍵を読むことと、追加済みの鍵をデバイスに載せることはできても、新しい鍵は追加できません。追加は Web でのワンクリックのままにしてあり、そのすぐ横で telepy が表示した指紋と照らし合わせられます。鍵をデバイスに載せるには `ssh:exec` スコープが必要で、ブラウザーでのサインインには最初から含まれています。そのアカウントでコマンドを実行できる人なら、どのみち自分で鍵を追加できるからです。
+
+ターミナルがない場合、telepy は説明するだけです。確実に断られるときは OpenSSH の前で止まり、確かでないとき（デバイスに手作業で追加した鍵、読めない鍵ファイル）はそのまま接続します。`--no-check` または `TELEPY_NO_KEY_CHECK=1` で確認を省けます。Telepy から見えないハードウェアトークンなどに使います。
+
+### Web ポートか SSH ポートか
+
+`telepy ssh`、`scp`、`sftp`、`rsync`、`forward`、`vpn`、そして `telepy config install` が書くブロックは、まず Telepy の **SSH ポート**を試し、応答がなければ **Web ポート**を使います。選ぶものも、答える質問もありません。自宅では普通の ssh で、HTTPS しか通らないネットワークでは同じ SSH が WebSocket（`/ws/gateway/`）に載ります。その区間の ProxyCommand は `telepy` 自身なので、python3 は要りません。
+
+どちらを通っても中の SSH は同じです。自分の鍵、固定したホスト鍵、デバイス自身の sshd。Web ポートを使ったときは、そのことと理由を stderr に 1 行書きます。その後の 30 分間は Web ポートを先に試すので、接続のたびに SSH ポートのタイムアウト（約 6 秒）を待たずに済み、それが過ぎるとまた SSH ポートが先になります。すでに Web ポートを通っている接続は、SSH ポートが戻っても切りません。エディターが保存の途中で切れることはありません。
+
+何が設定されていて、いまどちらのポートを使っているかは `telepy doctor` で分かります：
+
+```text
+✓ telepy ssh      on its SSH port, and through its web port when that
+                  doesn't answer (carried by telepy)
+✓ ssh config      on its SSH port, and through its web port when that
+                  doesn't answer (carried by telepy) (~/.ssh/telepy.conf)
+✓ right now       the SSH port telepy.example.com:24242 (the web port only
+                  when it doesn't answer)
+```
+
+Web ポートでは SSH のホップが 30 秒ごとにキープアライブを送るので、手前のプロキシ（CDN、ロードバランサー）がアイドル中のセッションを閉じることはありません。
+
+Web ポートでは（HTTP プロキシへの CONNECT でも）、`telepy` は一般的なデスクトップ版 Chrome の User-Agent を送ります。このヘッダーだけを見るプロキシは、ブラウザーと同じように通します。別の文字列を送るには `TELEPY_USER_AGENT` を設定してください。`%20` などは先にデコードされます。TLS のハンドシェイクは `telepy` 自身のままなので、フィンガープリントを見るサービスには分かります。
+
+ポートを一つに固定するには（どちらが通るか分かっているネットワークや、わざと別のほうを試したいとき）：
+
+```sh
+telepy ssh box --via ssh                   # Telepy の SSH ポートだけ
+telepy ssh box --via web                   # Web ポートだけ
+```
+
+`TELEPY_SSH_VIA` はすべてのコマンドに同じ効果があります。ポートを一つに決めると、届かないときはもう一方を試さず、理由を示して終了します。SSH ポートでは、Telepy が記録するのはあなたのアドレスではなく、手前にあるもの（OrbStack や Docker のポート転送、NAT）のアドレスかもしれません。サインイン履歴に実際のアドレスを残したいなら `--via web` を使ってください。
+
+以前のバージョンは、SSH ポートを使う前に確認していました（`--fallback`、`telepy config fallback`）。この確認はなくなりました。フラグは受け付けますが何もしません。以前のバージョンが書いたブロックも、確認なしでそのまま動きます。
+
+### 自分の `~/.ssh/config`
+
+デバイスを自分の ssh 設定に入れるには次のようにします。
+
+```sh
+telepy config install box nas              # この 2 台。~/.ssh/telepy.d/ に、telepy が丸ごと書くファイルとして入る
+telepy config install --all                # 使えるすべてのトンネル。新しいものも config update で入る
+telepy config update                       # ファイルを最新にする：追加・名前変更・削除されたトンネル、変わったアカウントと鍵
+telepy config update --check               # 報告だけ。変更があれば終了コード 1（ログインスクリプト、cron）
+telepy config remove nas                   # 1 台外す。以後 update も戻さない
+telepy config install --all --file ~/.ssh/config   # 1 つのファイルだけに書く、以前と同じやり方（update は触れない）
+```
+
+サインインしたサーバーごとに `~/.ssh/telepy.d/` に専用のファイルができ、`~/.ssh/config` の先頭には `Include telepy.d/*.conf` が一度だけ入ります。ssh は最初に読んだ値を使うので、後ろにあるあなたの `Host *` の既定値が Telepy のホスト鍵の固定や keepalive を上書きすることはありません。ファイルの冒頭には誰のもので何が入っているかが書かれ、telepy は毎回丸ごと書き直します。名前が変わったトンネルは名前が変わり、削除されたものは消えるだけです。ホストが消えるのは、そのサーバーであなたが入れたファイルで、誰も手を加えておらず、サインインがトンネルを限定していないときだけです。限定されていると、削除されたのか見えないだけなのか telepy には区別できないので、ファイル自体を扱いません。手で編集したファイルは検出してそのままにします（ターミナルでは置き換えるか確認し、あなたの版はバックアップに残します）。自分の設定は `~/.ssh/config` に書いてください。ホスト鍵は `~/.ssh/telepy_known_hosts` に保存し、ssh が初回接続で覚えた鍵もそのまま残ります。変更・削除するファイルは、先に telepy の設定フォルダーの `backups`（`~/.config/telepy/backups`）へバックアップします。そこならどの `Include` からも読まれません。ファイルが Telepy のトンネル一覧より古くなっていれば `telepy doctor` が知らせます。
+
+Web の SSH 設定ダイアログや以前の telepy が入れたホストは `~/.ssh/telepy.conf` にあります。`install` や `update` がそこにこのサーバーのホストを見つけると、新しいファイルに置き換えるか、全部削除するか、残すかを聞きます。残したホストの名前は新しいファイルには書きません。ssh は同じ名前のホストを 1 行ずつ混ぜ合わせるので、どちらの設定でもない何かができあがるからです。ターミナルがなければ何も聞かず、何も動かしません。スクリプトからは `--take-over` で置き換えます。Web のダイアログと同様に、別の Telepy サーバーに属する同名のデバイスには手を付けません。両方を共存させるには、SSH 設定ダイアログの「このコンピューターで複数の Telepy を使っていますか？」で名前のプレフィックスを設定します。
+
+`config tidy` は、すでにある設定を簡略化します。
+
+```sh
+telepy config tidy                         # ~/.ssh/config を簡略化：変更点と差分を表示し、確認してから書き込み、config.bak を残す
+telepy config tidy --check                 # 報告のみ。もっと簡略にできるか、確認すべき行があれば 1 で終了（dotfiles の CI 向け）
+```
+
+サインインは不要で、ファイルをどこにも送信しません。Web の **SSH config エディター**と同じルールに従います（同じエンジンで、共通のテストケースによって一致が保たれています）。
+
+- 複数のホストが共有する行は、それらの後ろに置いた `Host a b c` ブロックに 1 回だけ書かれます。独自の値を設定しているホストは、その値を保ちます。
+- `Host web1` の下の `HostName web1.example.com` は `HostName %h.example.com` になります。
+- ssh が読むことのない重複は削除されます。
+
+そのあと、ファイルに挙がっているすべての名前をもう一度解決し、以前とまったく同じ結果になることを確かめます。`Match` や `Include` をまたいで移動するものはなく、Telepy 自身のブロックはマーカーを保ちます。効果のない行や、ssh が知らないオプションも一覧します。
+
+`--wildcards` は、ファイル内の他のどの名前にも一致しない場合に `Host web-*` を許可します。`--yes` は確認なしで書き込みます（バックアップは作られます）。`--file <path>` は別のファイルを簡略化します。
+
+### VS Code と VSCodium
+
+エディターでのリモート開発も、中身は普通の ssh です。VS Code の **Remote - SSH** も VSCodium の **Open Remote - SSH**（Open VSX にあります）も `~/.ssh/config` を読んで、そこにある `Host` を一覧にします。`config install` を済ませておけば、デバイスはもう一覧に並んでいます。選べば、エディターはほかのマシンと同じようにデバイス上へ自分のサーバーを入れます。間に Telepy がいることを、エディターが知る必要はありません。
+
+```sh
+telepy config install --all                # まず SSH ポート、応答がなければ Web ポート（python3 は不要）
+telepy config install --all --via web      # Web ポートだけ
+telepy config install --all --via ssh      # SSH ポートだけ
+```
+
+既定はネットワークを渡り歩くノートパソコン向けです。自宅では普通の ssh と同じく SSH ポートを使い、HTTPS しか通らないネットワークでは確認なしに Web ポートへ切り替え、理由を 1 行エディターのログに残します。エディターが何かに答える必要はありません。そもそも答えるための端末がないので、これは大事なところです。
+
+Telepy へつなぐブロックは `telepy _carrier` を実行し、`telepy ssh` と同じ運び役を使います。PATH 上の telepy が実行中のものと同じなら名前の `telepy` だけを書くので、一つの設定を何台ものコンピューターで使えます。トンネルが増えたり減ったりしたら、`telepy config update` が Telepy へのブロックも含めてファイルを最新にします。
+
+デバイス側はエディターのサーバーを動かせる必要があります。glibc の Linux（x64、arm64、armhf）、macOS、Windows です。OpenWrt など musl 系のルーターはたいてい無理ですが、`telepy ssh` と Web ターミナルはそこでも使えます。インターネットに出られないデバイスには、コンピューター側でサーバーを取ってきて渡せます（VS Code の `remote.SSH.localServerDownload`）。
+
+### コマンドを実行する
+
+```sh
+telepy exec box -- systemctl is-active nginx
+telepy exec --label env=prod -- uptime     # ラベルの付いたすべてのトンネルで並列実行。各行に「名前 | 」が付く
+telepy exec --group Lab -u root --timeout 300 -- apt-get -y upgrade   # 自分のトンネルグループ、1 つのアカウント、タイムアウトは 600 秒まで
+telepy exec box nas --json -- df -h /
+telepy exec box --wait-approval -- sudo reboot   # コマンドルールが承認待ちにしている間、待ち続ける
+```
+
+`exec` は Telepy を通してトンネルごとに短命のセッションを開き、コマンドを実行してから閉じます（`POST /api/ai/sessions`、続いて `POST /api/ai/sessions/{id}/exec`）。このセッションは MCP エージェントと同じ扱いで、後片付け、コマンドルール、監査も同じです。タイムアウトは、指定しなければ 60 秒です。1 人が同時に持てるセッション数には上限があります（サイト設定の **AI Sessions per User**、既定は 3）。対象がそれより多いときは、残りが順番を待ちます。コマンドはすべてのデバイスで実行され、一度に動くのが数台になるだけです。自分のほかのプログラム（MCP エージェント、別の `exec`）が開いているセッションも数に入ります。それらで枠が埋まっているときは、対象は失敗し、メッセージに上限が出ます。
+
+コマンドは **AI アクティビティ**ページに、トークンの名前（ブラウザーでのサインインなら CLI のアプリ名）で表示されます。
+
+### ファイルをコピーする
+
+```sh
+telepy cp box@pi:/var/log/syslog ./syslog
+telepy cp ./config.yml box@pi:/etc/app/
+telepy cp box/admin@nas:/srv/backup/db.tgz .   # デバイスの奥のマシン
+```
+
+`cp` は Telepy の API を通して SFTP でコピーし、`ssh:files` スコープが必要です。デバイスの奥のマシンには、スラッシュの後にそのマシンを書きます：`<tunnel>[@account]/[login@]<host>:<path>`。ホストは `lan ls` に出るラベル・アドレス・id のどれでも構いません。デバイスの sshd が中継を開き、Telepy は自分の鍵でそのマシンにログインします。パスワードを使うには `TELEPY_LAN_PASSWORD` を設定します（一度だけ使い、保存しません）。どちらのマシンにも何もインストールしません。`scp` は OpenSSH を使う方法で、個人用 SSH 鍵が必要です。
+
+デバイス側がフォルダー、またはフォルダーへのリンク（Mac の `/tmp` など）のときは、ファイルは元の名前のままその中に置かれます。
+
+ダウンロードはそのままディスクに書き込みます（デバイス上のフォルダーは 1 つの zip になります）。アップロードは 8 MiB ずつ送るので、Telepy の前にあるプロキシがリクエストサイズを制限していても（Cloudflare は 100 MB）大きなファイルを送れ、途切れた部分だけ送り直します。
+
+### セッション、録画、スニペット
+
+```sh
+telepy sessions                            # 自分のトンネルのライブセッション
+telepy sessions end 42
+telepy recordings ls --tunnel box
+telepy recordings play 17 --speed 2        # 録画のタイミングどおりに再生。間は最大 2 秒（--idle-limit 0 ですべての間を残す）
+telepy snippets ls --tunnel box
+telepy run "restart service" box --var svc=nginx   # -y で「先に確認」の確認を省く
+```
+
+セッションを終了しても、権限を失効させたことにはなりません。相手は再接続できます。
+
+### LAN ホスト
+
+```sh
+telepy lan ls box                          # Telepy が把握している、デバイスの背後の LAN ホスト
+telepy lan map box                         # デバイスのネットワークをアドレスのマップで表示（# ホスト、G ゲートウェイ、D デバイス、x 見えず、. 空き）
+telepy lan add box 192.168.1.20 --label nas --user pi --port 22
+telepy lan rm box nas                      # ID、アドレス、ラベルのどれかで指定
+telepy lan scan box                        # ネットワークをスキャン（network:scan）。完了を待ち、WHAT・NOTE 列付きで一覧
+telepy lan show box 192.168.1.20           # 各ポートで見えたもの：ページタイトル、サーバー、証明書、バナー
+telepy lan check box 192.168.1.20          # そのマシンだけを今すぐ再確認（network:scan）
+telepy lan schedule box --every 6h         # デバイスがオンラインの間、あなたとして定期スキャン（1h、6h、12h、1d、1w。off で停止）
+telepy lan watch box 192.168.1.20          # スキャンで消えた・戻った・ポートが変わったときに知らせる
+telepy lan wake box 192.168.1.20           # デバイスから Wake-on-LAN パケットを送る（ssh:exec。スキャンで得た MAC が必要）
+telepy lan os box 192.168.1.20             # 何の OS か：ping の TTL、SSH のあいさつ、SMB の名前、デバイスにできれば nmap -O（network:scan）
+telepy lan edit box nas --labels rack-2,prod --note "top shelf"   # ラベルとメモ（tunnels:manage）
+```
+
+一覧と `show` に必要なのは `tunnels:read` だけで、`scan` には `network:scan` が必要です。追加と削除には `tunnels:manage` が必要で、このスコープは API トークンしか持てません。
+
+スキャンは既定で、開いている Web ポートごとに `GET /` を 1 回送ります（HTTPS なら証明書も見ます）。これでルーター、NAS、Proxmox などを見分けます。相手のマシンのログには、デバイスからの普通のブラウザー（デスクトップ版 Chrome）のアクセスとして 1 件残ります。User-Agent は管理者がサイト設定 → デバイスとネットワークで変えられます。ほかのポートは聞くだけです。`--no-identify` で GET を送らなくなります。
+
+スキャンはデバイス自身が待ち受けているサービスも一覧にし（1 行、アドレスは `localhost`。デバイスの localhost でしか応答しないサービスもそこから開けます。最初に何も送ってこないポートには同じく `GET /` を 1 回だけ送ります）、デバイスのデフォルトゲートウェイに印を付け、その前のスキャンと比べます。`lan scan` の最後には `Since the previous scan: 1 new (192.168.1.40); 1 not seen (192.168.1.33); ports changed on 1 (192.168.1.20 +443 -80).` のような行が出て、表の NOTE 列には `this device`、`gateway`、`new`、`+443 -80`、`not seen` が入ります。比べるのはスキャンしたネットワーク内のマシンだけで、ポートも今回調べたものだけなので、`--ports` を減らしても「閉じた」にはなりません。`lan ls` の先頭には前回のスキャンの日時、ネットワーク、ゲートウェイが出ます。
+
+**定期スキャン**（`lan schedule`、または Web のスキャン画面の「このスキャンを繰り返す」）は、設定した人として、デバイスがオンラインの間に同じスキャンを実行します。その人がオーナー／ADMIN でなくなると自動で止まります。ネットワーク全体のスキャンの後、一覧になかったアドレスはオーナーと ADMIN の共有先に知らせます（そのネットワークの初回スキャンでは出ません）。ホストに**注目**すると（`lan watch`、Web のベル）、スキャンや `lan check` で消えた・戻った・ポートが開いた／閉じたときに知らせます。どちらもページ内通知、デスクトップ通知、プッシュ、Webhook イベント `lan.new_hosts` / `lan.watched_host` になり、通知の設定に従います。1 つのアドレスだけをスキャンするとき（`lan check` など）は、一番小さいポートだけでなく全ポートを試します。
+
+**マシンの起動**：Wake-on-LAN パケットはデバイス自身のネットワークの中でしか届かないので、`lan wake`（または Web のホストパネルの「起動」）はデバイスに送らせます。`wakeonlan`、`etherwake` / `ether-wake`（`sudo -n` でも）、`python3` を順に試し、Windows デバイスでは PowerShell を使って、ホストのネットワークへ UDP 9 でブロードキャストします。マシン側で Wake-on-LAN を有効にし、MAC アドレスが分かっている必要があります（マシンが動いているときにスキャンすると、デバイスの近隣テーブルから読み取ります）。トンネルを見られて、そこで使えるアカウントがある人なら誰でもそのマシンを起動でき、起動のたびにトンネルのログに残ります。**ラベルとメモ**（`lan edit`、またはホストパネルの「詳細」タブ）はあなたが書くもので、スキャンでは変わりません。Web の検索でも見つかります（`label:rack-2`、またはメモ内の語）。
+
+### ポートフォワーディング
+
+```sh
+telepy forward box 192.168.1.20:8080 --open   # LAN の Web ページ：ポートを localhost に転送して、ブラウザーを開く
+telepy forward box@pi nas --open              # `telepy lan ls` のラベルでホストを指定。最初の Web ポートを使う
+telepy forward box localhost:3000 -l 13000    # デバイス自身の 3000 番を localhost:13000 に
+telepy ssh box -N -L 8080:localhost:80 -L 15432:localhost:5432   # 複数のポートをまとめて
+telepy ssh box -N -D 1080                     # SOCKS プロキシ：どのアドレスもデバイスから見たとおりに
+telepy ssh box -N -R 9000:localhost:3000      # 逆方向：デバイスの localhost:9000 があなたの 3000 番につながる
+```
+
+| したいこと | 使うもの | 接続の向き |
+| --- | --- | --- |
+| デバイス、またはその向こうのマシンのポートを 1 つ | `telepy forward` | あなたのコンピューター → デバイス → ホスト |
+| 複数のポート、またはシェルも一緒に | `telepy ssh -L`（`-N` = シェルなし） | あなたのコンピューター → デバイス → ホスト |
+| どのアドレスもデバイスから見たとおりに | `telepy ssh -D` とブラウザーの SOCKS プロキシ | あなたのコンピューター → デバイス → どこでも |
+| デバイスからあなたのコンピューター上のものを呼ぶ | `telepy ssh -R` | デバイス → あなたのコンピューター |
+
+`-L`、`-R`、`-D` の書き方は ssh と同じで、Telepy はトンネルを通る経路を足すだけです。`-L`、`-D`、`forward` ではホストに接続するのはデバイスなので、そこに届く必要があるのはデバイスだけです。`-R` は、デバイスの sshd が許可しない限り（`GatewayPorts`）デバイスの localhost でだけ待ち受けます。`telepy examples forward` でこれらの例をターミナルに表示でき、Web の「コマンド早見表」は自分のポートでコマンドを組み立てます。
+
+`forward` は `telepy ssh` と同じ ssh config を書き、デバイス経由で `ssh -N -L 127.0.0.1:<ローカル>:<ホスト>:<ポート>` を実行します。ローカルのポートが応答したらアドレスを表示し、Ctrl+C まで転送を続けます。ローカルのポートは同じ番号（1024 未満は 10000 を足す）で、使用中なら次の空き番号です。`--local` で指定できます。127.0.0.1 だけで待ち受けるので、使えるのはこのコンピューターだけです。`telepy ssh` と同じく `tunnels:read` と個人用 SSH 鍵が必要です。Web アプリのネットワークページでは、同じページを Telepy のリモートブラウザーで開きます。
+
+### Web のコマンドページ
+
+ここまでの内容は Web の**コマンド**ページにもあります。自分のトンネルとアカウントが入った状態なので、そのままコピーして実行できます。すべて 1 ページにまとまっています。左の一覧は機能ごとに 1 行（ポートフォワーディング、VPN、ファイル、複数のデバイス…）で、右側には一度に 1 つだけ表示されます。どの項目も telepy CLI で実行できます。普通の ssh でもできる項目には、右側に緑の `ssh` マークが付きます（タスクはフラグ付きで、たとえば `ssh -L`）。上の「実行に使う」で ssh の方法を選ぶと、telepy が必要な項目は薄くなり、代わりに `>_` アイコンが付きます。
+
+![コマンドページ：左に機能の一覧、右に 1 つの例。コマンド、各部分の意味、実行結果](images/ja/sheet-topic.png)
+
+- **穴埋めタスク**（ポートフォワーディング、VPN（すべての通信または 1 つのネットワーク）、別のマシンへの接続、ファイルのコピー）は、それぞれの機能の先頭に並びます。空欄を埋めると、コマンドがそれに合わせて変わります。コマンドの各部分にマウスを合わせるとその役割が表示され、そこで使われている空欄も光ります。逆に、編集中の空欄はコマンドの対応する部分を光らせます。その下には、入力した数字を使った「実行するとこうなります」が出ます。成功しても何も表示しないコマンド（`ssh -N`）は、そのとおりに書いてあります。
+
+![コマンドページのタスク：部分ごとの解説と、実行したときの様子](images/ja/sheet-task.png)
+
+- **例**は CLI 自身のもので、1 つの例が 1 枚のカードです。いちばん上にコマンドがあり、各部分に色の違う下線が付いて、その下の行がそれぞれの意味を短く示します。続いて実行結果が出ます。出力は実際に実行したもので、中の名前はサンプルです。表示するものがないコマンド（デバイス上のシェル、ブラウザーで続けるサインイン、先に管理者権限が要る VPN）は、代わりに何が起きるかを説明します。
+- **検索**（`/`）は、すべてのタスクと例を日本語、English、中文のどれでも探します。
+- **telepy CLI：導入と説明**は一覧の最初のグループです。CLI そのものの説明も同じページにあります。インストールとサインイン（3 ステップ、このコンピューター向けのインストールコマンド付き）、すべてのコマンド、トラブルシューティングです。あなたのアカウントでまだ telepy からサインインしていない間は、telepy が必要なカードの上にその旨が表示され、インストール手順を開くボタンが付きます。以前の CLI ページへのリンクはここに届きます。
+- **telepy と ssh、どちら？** は役割の重なるツールを並べて比べます。ポートとネットワークの `forward`・`ssh`・`proxy`・`vpn`、ファイル転送の `cp`・`scp`・`rsync`・`sftp`、コマンド実行の `ssh`・`exec`・`run`。それぞれにできること、必要なもの、どれがどれを含むかが分かります。
+
+![ポートとネットワーク：forward・ssh・proxy・vpn にできること](images/ja/sheet-tools.png)
+
+同じ出力例はターミナルでも見られます：`telepy examples everyday --output`。

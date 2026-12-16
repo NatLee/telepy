@@ -217,7 +217,7 @@ telepy vpn office-gw 192.168.1.0/24            # 裝置背後的整個區網
 telepy update                                  # 更新到最新版
 ```
 
-CI 裡不用登入，設好 `TELEPY_URL` 與 `TELEPY_TOKEN` 就行。詳見 [CLI 指南](./docs/cli.zh-TW.md)。
+CI 裡不用登入，設好 `TELEPY_URL` 與 `TELEPY_TOKEN` 就行。詳見 [CLI 指南](./docs/cli-tokens.zh-TW.md#在-ci-裡)。
 
 ### REST API
 

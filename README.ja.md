@@ -217,7 +217,7 @@ telepy vpn office-gw 192.168.1.0/24            # デバイスの向こうの LAN
 telepy update                                  # 最新のリリースに更新
 ```
 
-CI ではサインインの代わりに `TELEPY_URL` と `TELEPY_TOKEN` を設定します。詳しくは [CLI ガイド](./docs/cli.ja.md) へ。
+CI ではサインインの代わりに `TELEPY_URL` と `TELEPY_TOKEN` を設定します。詳しくは [CLI ガイド](./docs/cli-tokens.ja.md#ci-で) へ。
 
 ### REST API
 

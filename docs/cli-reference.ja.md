@@ -1,0 +1,147 @@
+# `telepy` コマンド一覧とトラブルシューティング
+
+<p align="center"><a href="./cli-reference.md">English</a> | <a href="./cli-reference.zh-TW.md">繁體中文</a> | <b>日本語</b></p>
+
+`telepy` のコマンドとそれぞれに必要なスコープ、終了コード、環境変数、うまくいかないときの対処、リリースのビルド方法をまとめたページです。インストールとサインインは [CLI ガイド](cli.ja.md)に、使用例は[普段使うコマンド](cli-commands.ja.md)と[デバイスのネットワーク](cli-vpn.ja.md)にあります。
+
+## コマンド一覧
+
+どのコマンドも `--server <url>` と `--token tpt_…`（または `TELEPY_URL` と `TELEPY_TOKEN`）を受け付け、その実行で使うサーバーと認証情報を選べます。色は `--color auto|always|never` で選べます。
+
+<details>
+<summary>すべてのコマンド、その働きと必要なスコープ</summary>
+
+| コマンド | 働き | スコープ |
+| --- | --- | --- |
+| `telepy login <url>` | ブラウザーでサインイン。`--token` / `--with-token` でトークンを使ってサインイン、`--scope` と `--no-browser` は[サインイン](cli.ja.md#サインイン)を参照 | — |
+| `telepy logout` | サインイン情報を忘れる。ブラウザーでのサインインはサーバー側でも失効 | — |
+| `telepy whoami` | 誰として、どのトークンまたはアプリで、スコープ、トンネル、有効期限 | — |
+| `telepy password` | Telepy のパスワードを変更。`--keep-sign-ins` を付けない限り、アカウントにサインインしているブラウザーはすべてサインアウト | — |
+| `telepy mfa` | 2 段階認証：設定の確認（`--json`）、`totp add`（`--no-qr`、`--save-codes`）、`totp remove`、`recovery-codes`（`--save-codes`）、`passkey add`（ブラウザーで） | — |
+| `telepy admin users` | 管理者向け：アカウント一覧（`--pending`：承認待ちの申請、`--json`）、`create <名前>`（`--email`、`--admin`、`--role`、`--group`、`--google`、`--temporary-password`、`--expires`）、`reset-password <名前>`（`--temporary`、`--keep-sign-ins`）、`approve <名前>`、`decline <名前>`（`--reason`）。`telepy login` のみ、変更のたびにコードが必要 | — |
+| `telepy ls` | トンネルとヘルス、遅延、アカウント、ラベル、グループ。`--label`、`--group`、`--online`、`--json` | `tunnels:read` |
+| `telepy status <tunnel>` | 1 つのトンネル：ヘルス、グローバル IP と LAN のアドレス、稼働時間、デバイス情報と警告 | `tunnels:read` |
+| `telepy ssh <target>` | デバイスに SSH。`-N`、`-L`、`-R`、`-D`、`-i`、`--ssh-opt`、`--via`、`--` のあとにコマンド | `tunnels:read` + 自分の SSH 鍵 |
+| `telepy scp [-r] <from>… <to>` | scp でコピー。リモート側は `<tunnel>[@account]:<path>` | `tunnels:read` + 自分の SSH 鍵 |
+| `telepy sftp <target>` | デバイスへの sftp を開く | `tunnels:read` + 自分の SSH 鍵 |
+| `telepy rsync [rsync のオプション…] <from>… <to>` | 同じ ssh で rsync 同期。`--identity`、`--ssh-opt`、`--via` は rsync のオプションより前に | `tunnels:read` + 自分の SSH 鍵 |
+| `telepy forward <target> <host>[:port]` | デバイスの向こうのポートをこのコンピューターに転送（`ssh -L`）。`--open`、`--local`、`--https` | `tunnels:read` + 自分の SSH 鍵 |
+| `telepy vpn-service [status\|install\|remove]` | 任意のサービス。入れておくと `telepy vpn` の開始時に毎回管理者権限を取る必要がありません。`status`（既定）は何が入っていて何を使っているかを表示します | なし |
+| `telepy config vpn-admin [ask\|touchid\|password\|service]` | このコンピューターで `telepy vpn` が管理者権限をどう取るかを表示・選択します（`ask` = 次回もう一度聞く。`touchid` は macOS のみ） | なし |
+| `telepy vpn <target> [<network>…]` | Ctrl+C までデバイスの向こうのネットワーク全体に届くようにします（TCP と DNS、`--dns-domain` の名前、`--dns-server` で DNS を指定可。デバイスに carrier があれば ping と UDP も）。`--no-carrier` ならデバイスでは何も実行しません。切れたら自動でつなぎ直します。管理者権限が必要で、選んだ方法で取得します | `tunnels:read` + あなたの SSH 鍵 |
+| `telepy config install` | デバイスを `~/.ssh/telepy.d/` の専用ファイルに入れ、`~/.ssh/config` の先頭から読み込む。トンネル名（1 アカウントだけなら `box@root`）か `--all`、`--print`、`--file`、ポートを一つに固定する `--via ssh` か `--via web`、`--take-over` | `tunnels:read` |
+| `telepy config update` | そのファイルを Telepy に合わせて最新にする。`--check`、`--json`、`--take-over` | `tunnels:read` |
+| `telepy config remove` | そのファイルからトンネルを外す。`--all` でファイルごと削除 | — |
+| `telepy config tidy` | ssh の設定を簡略化。`--check`、`--wildcards`、`--yes`、`--file`。サインイン不要 | — |
+| `telepy exec <targets> -- <command>` | 1 台以上のデバイスでコマンドを実行。`--label`、`--group`、`-u`、`--timeout`（デフォルト 60、最大 600）、`--wait-approval`、`--json` | `ssh:exec` |
+| `telepy cp <from> <to>` | SFTP でデバイス（またはその奥のマシン：`<tunnel>/[login@]<host>:<path>`）とファイルをやり取り | `ssh:files` |
+| `telepy sessions` | 自分のトンネルのライブセッション。ノート PC の ssh は、Telepy のどちらのポートから入ったかを `VIA` 列で示す | `tunnels:read` |
+| `telepy sessions end <id>` | ライブセッションを 1 つ終了 | `tunnels:manage` |
+| `telepy recordings ls` | 録画の一覧（新しい順）。`--tunnel` | `ssh:exec` |
+| `telepy recordings play <id>` | このターミナルで再生。`--speed`（デフォルト 1）、`--idle-limit`（デフォルト 2 秒） | `ssh:exec` |
+| `telepy snippets ls` | 自分のスニペット、サイトのスニペット、`--tunnel` を付ければそのトンネルのもの | `ssh:exec` |
+| `telepy run <snippet> <target>` | ツールボックスのスニペットを実行。`--var name=value`、`-y`、`--timeout` | `ssh:exec` |
+| `telepy lan ls <tunnel>` | Telepy が把握している、デバイスの背後の LAN ホスト | `tunnels:read` |
+| `telepy lan map <tunnel>` | スキャンしたネットワークを /24 ごとに 16 × 16 のマップで表示：ホスト、ゲートウェイ、デバイス自身、今回見えなかったマシン、空きアドレス（Web の IP マップと同じ） | `tunnels:read` |
+| `telepy lan add <tunnel> <address>` | ホストを手動で追加。`--label`、`--user`、`--port` | `tunnels:manage` |
+| `telepy lan scan <tunnel>` | デバイスのネットワークをスキャンし、見つかったものを各マシンの種類とその前のスキャンからの変化付きで一覧。`--subnet`、`--ports`、`--no-identify`、`--account`、`--json` | `network:scan` |
+| `telepy lan show <tunnel> <host>` | 1 台のホストが何か、各ポートで何が見えたか | `tunnels:read` |
+| `telepy lan check <tunnel> <host>` | 1 台を今すぐ再確認：開いていたポートと既定のポートを、そのアドレスだけ。`--ports`、`--json` | `network:scan` |
+| `telepy lan schedule <tunnel>` | 定期スキャンの表示・設定。`--every 1h\|6h\|12h\|1d\|1w\|off`、`--subnet`、`--ports`、`--no-identify`、`--account` | 表示は `tunnels:read`、設定は `network:scan` |
+| `telepy lan watch <tunnel> <host>` | スキャンで消えた・戻った・ポートが変わったときに知らせる。`--off` | `tunnels:manage` |
+| `telepy lan wake <tunnel> <host>` | デバイスから Wake-on-LAN パケットを送る（デバイス上の wakeonlan・etherwake・python3）。`--account` | `ssh:exec` |
+| `telepy lan os <tunnel> <host>` | 1 台のホストの OS を、求めたときだけ調べる：デバイスからの ping、SSH のあいさつ、SMB の Windows ビルド（ログインなし）、デバイスに nmap と root があれば `nmap -O`。推定とすべての手がかりを表示。`--smb-port`、`--account`、`--json` | `network:scan` |
+| `telepy lan edit <tunnel> <host>` | 名前・ログイン・SSH ポート・ラベル（`--labels a,b`）・メモ（`--note`）を変更。空の値で消去 | `tunnels:manage` |
+| `telepy lan rm <tunnel> <host>` | ID、アドレス、ラベルでホストを削除 | `tunnels:manage` |
+| `telepy browse <target> [url]` | スクリプト用ブラウザーを開き、ID を表示（`browse open` と同じ） | `browser:use` |
+| `telepy browse ls` / `go` / `text` / `shot` / `click` / `type` / `close` | このサインインで開いているブラウザーの一覧、または ID で 1 つを操作 | `browser:use` |
+| `telepy api tokens` | 自分のトークンと呼び出しの集計 | — |
+| `telepy api activity` | トークンと CLI のサインインによる呼び出し（[呼び出しログ](cli-tokens.ja.md#呼び出しログ)を参照） | — |
+| `telepy keys` | Telepy にある自分の SSH 鍵と、このコンピューターにあるのはどれか。`--json` | — |
+| `telepy keys add [file]` | このコンピューターの鍵を追加：鍵を入力済みのキーのページが開くので、そこで確認。`--name`、`--device <target>` | — |
+| `telepy keys check <target>` | `telepy ssh` が入れるかを段階ごとに確認。`--yes` でそのアカウント向けにデバイスのリストへ鍵を載せる。`--json` | `tunnels:read`（`--yes` は `ssh:exec`） |
+| `telepy doctor` | サーバー、サインイン、スコープ、有効期限、手元の ssh ツール、バージョンを確認 | — |
+| `telepy update` | telepy を更新。`--check`、`--to <version>` | — |
+| `telepy uninstall` | 置いたものを一覧にしてから telepy を削除。`--dry-run`、`--yes`、`--purge`（ssh ホストも） | — |
+| `telepy completions [shell]` | bash、zsh、fish、powershell、elvish の Tab 補完スクリプトを出力。シェルを省くと、どのファイルにどの行を追加するかを表示 | — |
+| `telepy examples [topic\|command]` | トピック別（`forward`、`network`…）またはコマンド別（`lan wake`）の例。省くとトピックの一覧。`--output` を付けると各例の出力例も表示します。サインイン不要 | — |
+
+</details>
+
+### 終了コード
+
+- 1 つのターゲットに対する `exec` と `run` は、リモートコマンドの終了コードで終了します。タイムアウトして強制終了された場合は 124、Telepy が拒否したか実行できなかった場合は 255 です。
+- ターゲットが複数あるときは、どれかが失敗すると `exec` は 1 で終了します。
+- `ssh`・`scp`・`sftp` は OpenSSH の終了コードで終了します。鍵の確認で OpenSSH の前に止まった場合は 1 です（理由が表示されます）。
+- Telepy がサインインを受け付けない場合（HTTP 401：トークンの期限切れ、取り消し、誤り）は 3 で終了します。CI で「トークンを替える」を区別できます。
+- 受け付けたが許可されない場合（HTTP 403：スコープ、機能、権限が足りない）は 4 で終了します。
+- `vpn` は Ctrl+C で止めると 0、ライブセッションページで誰か（自分を含む）が終了を押したときは **5**、権限の取り消しや機能の無効化で接続が閉じられたときは 4 で終了します。5 はほかの意味では使わないので、VPN を見張っているプログラムは「止めるよう求められた」と「故障」を区別できます。systemd ユニットで `Restart=on-failure` を使うなら `RestartPreventExitStatus=4 5` を足し、シェルのループはこの 2 つで止めてください。止まるのは、終了が確かに自分の接続のものだったときだけです。つまり、自分の接続が切れたのと同じ瞬間に起き、終了されたセッションの長さが自分の接続とちょうど同じ場合です。それ以外はネットワークの切断として、これまでどおりつなぎ直します。
+- Telepy からのその他のエラーは 1 で終了し、サーバーのメッセージを表示します。
+
+## 環境変数
+
+| 変数 | 働き |
+| --- | --- |
+| `TELEPY_URL` | Telepy サーバー。`--server` と同じ |
+| `TELEPY_TOKEN` | API トークン（個人用またはトンネル）。`--token` と同じで、CI 向け |
+| `TELEPY_TOKEN_FILE` | API トークンを入れたファイル。`--token-file` と同じ |
+| `TELEPY_CONFIG_DIR` | 設定ディレクトリー（デフォルトは `$XDG_CONFIG_HOME/telepy` か `~/.config/telepy`、Windows では `%APPDATA%\telepy`） |
+| `TELEPY_NO_KEYRING=1` | サインイン情報をシステムのキーリングではなく `credentials.json` に保存 |
+| `TELEPY_SSH_DIR` | `ssh` / `scp` / `sftp` が設定と known_hosts を書き込む場所（デフォルト `~/.ssh/telepy`） |
+| `TELEPY_SSH_VIA` | `auto`（標準：まず SSH ポート、だめなら Web ポート）、`ssh`、`web`。`--via` と同じ |
+| `TELEPY_NO_UPDATE_CHECK=1` | 1 日 1 回の新しいリリースの確認をしない |
+| `TELEPY_NO_KEY_CHECK=1` | `ssh` / `scp` / `sftp` / `forward` の前に鍵を確認しない。`--no-check` と同じ |
+| `TELEPY_RELEASES_URL` | リリースページのミラー。更新の確認と `telepy update` で使う |
+| `TELEPY_RELEASE_KEYS` | 内蔵の鍵の代わりに信頼するリリース公開鍵（署名し直すミラー向け） |
+| `TELEPY_NO_MASCOT=1` | `login` と `doctor` の横に Tapi を表示しない |
+| `TELEPY_PLAIN=1` | ターミナルでも、スクリプトが読む安定した形式で出力する（`--plain` と同じ） |
+| `NO_COLOR` | 色を付けない。Tapi も同じ（`--color` が優先） |
+| `CLICOLOR=0` | これも色を付けない |
+| `CLICOLOR_FORCE=1` | パイプやファイルにも色を付ける（`--color always` と同じ） |
+| `FORCE_HYPERLINK=1` / `0` | telepy が知らないターミナルでも URL をクリックできるリンクにする／使わない |
+| `CI` | 設定されていれば、更新を確認しない |
+| `TELEPY_VERSION` | ビルド時に使用：バイナリーに刻印するバージョン |
+
+## トラブルシューティング
+
+まずは `telepy doctor` を実行してください。
+
+```sh
+telepy doctor                              # サーバー、サインイン、スコープ、有効期限、ssh / scp / sftp
+```
+
+これで、サーバー、サインイン、そのスコープと有効期限、手元の `ssh` / `scp` / `sftp`、ポートの設定、新しい telepy が出ているかどうかを確認します。
+
+- **macOS がバイナリーを開かせてくれない**：ブラウザーでダウンロードするとこうなります。`xattr -d com.apple.quarantine telepy` を一度実行してください。
+- **`ssh`・`scp`・`sftp` が起動しない**：PATH 上にシステムの OpenSSH クライアントが必要です。
+- **`Permission denied (publickey)`**：`telepy keys check <tunnel>[@account]` を実行すると、鍵がどの段階で断られているか（Telepy が知らない、期限切れ、デバイスのそのアカウントにない、ステップアップが必要…）が分かり、`--yes` で直せるものは直します。`telepy ssh` も最初に同じ確認をします。Web ではトンネルの **SSH 設定**ダイアログでも確認できます（「鍵でログインできるか確認する」）。
+- **ssh が「connection is not using a post-quantum key exchange algorithm」と警告する**：OpenSSH 10.1 以降は、最後につながった SSH サーバーに耐量子鍵交換がないと、このような 3 行を表示します。Telepy では、これはデバイス自身の SSH サーバーのことで、Telepy のことではありません。Telepy の SSH ポートは耐量子鍵交換に対応していて、警告が指しているのは最後の区間、つまりあなたのコンピューターからデバイスの sshd までです。デバイスの OpenSSH を 9.0 以上にすれば出なくなります（`KexAlgorithms` でこの種のアルゴリズムを外していないかも確認してください）。`telepy vpn` はこの 3 行を、同じ内容の 1 行に置き換えます。これは警告であってエラーではありません。接続はそのまま使え、暗号化もこれまでどおりです。
+- **`telepy vpn` が「DNS server … can't be asked through the device」と言う**：コンピューターがその DNS サーバーへ送った問い合わせが VPN に入り、デバイスはそこから答えをもらえませんでした。行の後半が、そのあとどうなるかを示します。そのサーバーは自分のネットワークに残る（もともと自分側のものだった）、デバイス自身が名前を引く、または打つ手がなく、そのサーバーに尋ねた名前は解決できない、のどれかです。最後の場合は、デバイスから届く DNS サーバーを設定するか、デバイスに Telepy の carrier を入れて（「自動」の方法でサービスを設定し直す）、DNS を UDP のままデバイスから送ってください。
+- **Telepy のどちらのポートにも届かない**：telepy はそれぞれが何を返したかを示します。HTTPS しか通らないネットワークでも Web ポートには届くので、両方だめならたいていはサーバー自体が止まっているか、ここから届きません。`telepy doctor` がサーバーを確認します。`--via ssh` や `--via web` を付けていれば、そのポートしか試しません。
+- **403 `token_scope`**：このコマンドに必要なスコープがトークンにありません（[スコープ](cli-tokens.ja.md#スコープ)を参照）。そのスコープを持つトークンを作るか、`--scope` を付けてサインインし直してください。
+- **403 `token_route`**：そのエンドポイントはトークンにはまったく開かれていません。アカウント、2 段階認証、トークン自体の管理は Web でしかできません。
+- **Web では見えるトンネルで 404 になる**：そのトークンは別のトンネルに限定されています。
+- **403 `feature_disabled`**：管理者がその機能をあなたに対してオフにしています。トークンにも Web と同じ答えが返ります。
+- **トンネルがトークンや `browse` を拒否する**：本人確認（ステップアップ）を求めるトンネルです。トークンやスクリプト用ブラウザーは本人確認ができないので、そのトンネルは Web から使ってください。
+- **アカウントを無効にされてから何もかも拒否される**：トークンと CLI のサインインは、失効ではなく一時停止しています。管理者がアカウントを有効に戻せば、また使えます。
+- **`exec` がコマンドルールで止まる**：ルールがコマンドを承認待ちにしています。`--wait-approval` を付けると待ち続けます（最大 10 分）。
+- **`telepy update` がバイナリーを置き換えられない**：telepy があるフォルダーへの書き込み権限が必要です（`/usr/local/bin` なら `sudo telepy update`）。`cargo install` や Homebrew でインストールした場合は、そちらで更新してください。
+- **「Only admins can see other people's API activity.」と出る**：`--all` / `--user` を外せば、自分の分を見られます。
+
+## メンテナー向け：リリースのビルド
+
+<details>
+<summary>GitHub リリースが CLI をビルドし、署名して添付するまで</summary>
+
+GitHub リリースを公開すると（`gh release create v2.7.0 …`）、`.github/workflows/release-cli.yml` が動きます。
+
+1. そのタグから 5 つのターゲットをビルドします。`TELEPY_VERSION` には、先頭の `v` を除いたタグが入ります。
+2. 各ビルドにスモークテストを行います。`telepy --version` がそのバージョンを表示しなければなりません。
+3. ファイルの来歴を証明し、それぞれの `.sha256` と一緒にリリースへ添付します。
+4. `RELEASE_SIGNING_KEY` secret（OpenSSH の ed25519 秘密鍵）で署名した `SHA256SUMS` を加えます。この secret がなければ、release ジョブは失敗します。
+
+Actions タブから workflow を手動で実行することもできます。タグを指定すると、既存のそのリリースにファイルを（再）添付します。指定しなければ試験ビルドとなり、ファイルはその実行の artifacts に残るだけです。
+
+バージョン刻印より前のタグ（`v2.8.0` など）にも同じ方法でビルドを付けられ、その CLI は Cargo.toml の `0.1.0` を報告します。`v2.8.0` 以降のすべての Telepy リリースには、そこからビルドした CLI が含まれ、CLI 専用のタグはありません。
+
+</details>
