@@ -119,7 +119,7 @@ webhook 分兩種。每個人都能建立**個人 webhook**，收自己本來就
 
 ### 裝置載體更新
 
-`carriers.*` 講的是這台伺服器交給裝置的**載體**，也就是裝置的通道走網頁埠時用的那支程式（見[後端怎麼連到裝置](./device-connections.zh-TW.md)）。
+`carriers.*` 講的是這台伺服器交給裝置的**載體**，也就是裝置的通道走網頁埠時用的那支程式（見[後端怎麼連到裝置](./device-connections-gateway.zh-TW.md#裝置拿到哪一種載體)）。
 
 - `carriers.updated`：載體換成了較新的 release，可能是每天的自動更新，也可能是管理員在「伺服器狀態 → 相依服務 → 裝置載體」手動更新的。`data` 有 `tag`、`targets`、`by`（自動更新時 `by` 是 null）。
 - `carriers.update_failed`：每天的自動更新讀不到或抓不到最新版（`data.error`）。同一個錯誤只送一次，伺服器上現有的載體照樣提供。

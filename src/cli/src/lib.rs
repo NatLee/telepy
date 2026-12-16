@@ -2333,7 +2333,7 @@ fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
         }
     }
     let domains: Vec<String> = a.dns_domain.iter().map(|d| vpn::check_domain(d)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
-    // Apple 的 sshd 收到「用名稱轉送」會整條斷線（見 docs/device-connections.md），Mac 上名稱不轉。
+    // Apple 的 sshd 收到「用名稱轉送」會整條斷線（見 docs/device-connections-identity.md），Mac 上名稱不轉。
     // Apple's sshd drops the whole connection on a forward to a name, so names are not carried to a Mac.
     if a.dns_server.is_some() && domains.is_empty() {
         bail!("--dns-server answers the names under --dns-domain; add the domain too, e.g. --dns-domain corp.lan");

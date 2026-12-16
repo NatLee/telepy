@@ -33,7 +33,10 @@ New here? The [project README](../README.md) covers what Telepy is and how to in
 
 | Document | What it covers |
 | --- | --- |
-| [How the backend reaches devices](./device-connections.md) | Shared connections, host-key checks, machine identity, and the two ways in (SSH and WebSocket) |
+| [How the backend reaches devices](./device-connections.md) | The big picture of a connection from the backend to a device's sshd, where ports are used and whether they can run out, what isn't done yet, the tests |
+| [The way in: from device to gateway](./device-connections-gateway.md) | The SSH port, the web port (WebSocket), the automatic way, the built-in client, your own carrier, PROXY protocol |
+| [Keys, machine identity and shared connections](./device-connections-identity.md) | Tunnels recognised by their key, host-key pinning, one owner per machine, per-tunnel service keys, one shared connection per device and account |
+| [What Telepy leaves on the device](./device-connections-names.md) | The install id, surveying what is installed, renaming without going offline, extra copies |
 | [Where the latency number comes from](./latency-deep-dive.md) | How each hop is measured and shown |
 | [Benchmark: Django vs Rust](./benchmarks.md) | Numbers from the backend rewrite |
 | [How the README screenshots are made](./screenshots/README.md) | The demo server behind every picture |

@@ -33,7 +33,10 @@
 
 | 文件 | 內容 |
 | --- | --- |
-| [後端怎麼連到裝置](./device-connections.zh-TW.md) | 共用連線、主機金鑰檢查、機器身分，以及兩種連入方式（SSH 與 WebSocket） |
+| [後端怎麼連到裝置](./device-connections.zh-TW.md) | 從後端到裝置 sshd 的連線全貌、連接埠用在哪裡與會不會用完、還沒做的、測試 |
+| [連入方式：從裝置到閘道](./device-connections-gateway.zh-TW.md) | SSH 埠、網頁埠（WebSocket）、自動方式、內建的 SSH client、自備載體、PROXY protocol |
+| [金鑰、機器身分與共用連線](./device-connections-identity.zh-TW.md) | 用金鑰認通道、釘選主機金鑰、一台機器一個主人、每條通道一把服務金鑰、每台裝置與帳號共用一條連線 |
+| [Telepy 在裝置上留下什麼](./device-connections-names.zh-TW.md) | 安裝代號、盤點裝了什麼、改名不離線、多出來的一份 |
 | [延遲數字從哪裡來](./latency-deep-dive.zh-TW.md) | 每一段怎麼量、怎麼顯示 |
 | [效能測試：Django 對 Rust](./benchmarks.zh-TW.md) | 後端改寫的實測數字 |
 | [README 截圖是怎麼做的](./screenshots/README.zh-TW.md) | 每張圖背後的示範伺服器 |
