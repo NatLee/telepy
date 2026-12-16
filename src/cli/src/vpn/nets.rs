@@ -1,0 +1,148 @@
+//! 網段：第一個字是通道還是網段、讀網段、預設的網段、重疊與自己咬自己、`--dns-domain`，以及 `--all` 的網段與
+//! 兩邊同一個網段時逐台導的主機。
+//! Networks: tunnel or network as the first word, reading networks, the defaults, overlaps and routing into itself,
+//! `--dns-domain`, plus the `--all` networks and the hosts routed one by one when both sides share a network.
+
+use super::*;
+use std::net::Ipv6Addr;
+
+use serde_json::Value;
+
+/// `10.0.0.5/24` → `10.0.0.0/24`；只有位址 = /32。/ `10.0.0.5/24` → `10.0.0.0/24`; a bare address is a /32.
+/// `telepy vpn [<通道>] [網段…]` 的第一個字是通道還是網段：它是某條通道的名稱或 id 就是通道；不是、而且讀得成網段，
+/// 它就是第一個網段、通道留空（交給 `resolve` 挑唯一的那條）。回傳 (通道, 網段)。純函式。
+/// Is the first word of `telepy vpn [<tunnel>] [networks…]` a tunnel or a network: a tunnel's name or id is a tunnel;
+/// otherwise, when it reads as a network, it is the first network and the tunnel is left empty (for `resolve` to pick
+/// the only one). Returns (tunnel, networks). Pure.
+pub fn split_target(first: Option<&str>, rest: &[String], tunnels: &[String]) -> (String, Vec<String>) {
+    match first {
+        Some(w) if !tunnels.iter().any(|t| t == w) && parse_net(w).is_ok() => (String::new(), std::iter::once(w.to_string()).chain(rest.iter().cloned()).collect()),
+        Some(w) => (w.to_string(), rest.to_vec()),
+        None => (String::new(), rest.to_vec()),
+    }
+}
+
+pub fn parse_net(raw: &str) -> Result<Net, String> {
+    let raw = raw.trim();
+    let (ip, prefix) = match raw.split_once('/') {
+        Some((ip, p)) => (ip, p.parse::<u8>().ok().filter(|p| *p <= 32).ok_or_else(|| format!("'{raw}': the part after / must be 0–32."))?),
+        None => (raw, 32),
+    };
+    let ip: Ipv4Addr = ip.parse().map_err(|_| format!("'{raw}' is not an IPv4 network like 192.168.1.0/24."))?;
+    Ok(Net::new(ip, prefix))
+}
+
+/// 沒指定網段時：Telepy 記得的裝置內網（通道清單 `endpoint.lan` = `[{iface, ip, prefix}]`），不含回送、
+/// link-local 與比 /16 還大的網段。/ The default networks: the device's own LANs Telepy knows, without loopback,
+/// link-local or anything larger than a /16.
+pub fn default_nets(endpoint_lan: &Value) -> Vec<Net> {
+    let mut out: Vec<Net> = endpoint_lan
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| {
+            let ip: Ipv4Addr = n["ip"].as_str()?.parse().ok()?;
+            let prefix = u8::try_from(n["prefix"].as_u64()?).ok()?;
+            ((16..=32).contains(&prefix) && !ip.is_loopback() && !ip.is_link_local()).then(|| Net::new(ip, prefix))
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// 兩個網段有沒有重疊。/ Whether two networks overlap.
+pub fn overlaps(a: &Net, b: &Net) -> bool {
+    let p = a.prefix.min(b.prefix);
+    Net::new(a.addr, p) == Net::new(b.addr, p)
+}
+
+/// 跟這台電腦自己的網段重疊的挑出來（預設的網段就略過、自己指定的只警告）。/ Split off networks overlapping this computer's own.
+pub fn split_own(nets: &[Net], own: &[Net]) -> (Vec<Net>, Vec<Net>) {
+    nets.iter().copied().partition(|n| !own.iter().any(|o| overlaps(n, o)))
+}
+
+/// 會把連到 Telepy 的那條連線也導進 VPN 的網段（自己咬自己）。/ Networks that would route the connection to Telepy into the VPN itself.
+pub fn swallows(nets: &[Net], server: &[Ipv4Addr]) -> Option<(Net, Ipv4Addr)> {
+    nets.iter().find_map(|n| server.iter().find(|ip| n.contains(**ip)).map(|ip| (*n, *ip)))
+}
+
+/// 裝置是不是 Mac（Telepy 記得的裝置資訊）：Apple 的 sshd 收到「用名稱轉送」會整條斷線，所以 Mac 上名稱不轉。
+/// Whether the device is a Mac (from the facts Telepy keeps): Apple's sshd drops the whole connection on a forward to a
+/// name, so names are not carried to a Mac.
+pub fn device_is_mac(facts: &Value) -> bool {
+    let has = |k: &str, needle: &str| facts[k].as_str().is_some_and(|s| s.to_ascii_lowercase().contains(needle));
+    has("kernel", "darwin") || has("os", "macos") || has("os", "mac os")
+}
+
+/// `--dns-domain` 的網域：字母、數字、`-`、`.`，不以 `.` 開頭結尾。/ A `--dns-domain`: letters, digits, `-`, `.`.
+pub fn check_domain(raw: &str) -> Result<String, String> {
+    let d = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    let ok = !d.is_empty() && d.len() <= 253 && !d.starts_with('.') && !d.contains("..") && d.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+    if ok {
+        Ok(d)
+    } else {
+        Err(format!("'{raw}' is not a domain like corp.lan."))
+    }
+}
+
+/// 名稱在不在這些網域底下（網域本身也算）。/ Whether a name is under one of the domains (the domain itself counts).
+pub fn in_domains(name: &str, domains: &[String]) -> bool {
+    domains.iter().any(|d| name == d || name.ends_with(&format!(".{d}")))
+}
+
+// ---------------------------------------------------------------- everything through the device (--all)
+
+/// 全部的 IPv4（`--all`）。/ All of IPv4 (`--all`).
+pub const EVERYTHING: Net = Net { addr: Ipv4Addr::UNSPECIFIED, prefix: 0 };
+/// 虛擬網卡的 IPv6 位址（只用來把 IPv6 收進來拒絕掉，見 [`reject_v6`]）。/ The TUN device's IPv6 address (only there to take IPv6 in and refuse it, see [`reject_v6`]).
+pub const TUN_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x7e1e, 0, 0, 0, 0, 0, 1);
+/// 回 IPv6 拒絕訊息時用的來源位址。/ The source of the IPv6 refusals.
+pub const TUN_V6_PEER: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x7e1e, 0, 0, 0, 0, 0, 2);
+
+/// 真的寫進路由表的網段：`0.0.0.0/0` 拆成兩個 /1。它們比預設路由精確所以贏過它，預設路由本身不用動；虛擬網卡一消失
+/// 它們就跟著消失，當機也不會留下一台沒有預設路由的電腦。這台電腦自己接著的網段更精確，照舊走原本的網卡。
+/// The networks really put in the routing table: `0.0.0.0/0` becomes two /1 routes. They are more specific than the
+/// default route, so they win without touching it, and they vanish with the TUN device — a crash never leaves a
+/// computer without a default route. This computer's own connected networks are more specific still and stay local.
+pub fn routed_nets(nets: &[Net]) -> Vec<Net> {
+    let mut out = Vec::with_capacity(nets.len().saturating_add(1));
+    for n in nets {
+        if n.prefix == 0 {
+            out.push(Net::new(Ipv4Addr::UNSPECIFIED, 1));
+            out.push(Net::new(Ipv4Addr::new(128, 0, 0, 0), 1));
+        } else {
+            out.push(*n);
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// 一次最多逐台路由幾台主機。/ How many hosts are routed one by one at most.
+pub const MAX_HOST_ROUTES: usize = 64;
+
+/// 裝置的網段跟這台電腦的一樣（兩邊都是 192.168.1.0/24）時，整段導過去會切斷自己的網路——改成把 Telepy 知道的那幾台
+/// 主機一台一台導過去（/32 比接著的網段精確）。這台電腦自己的位址、它的閘道與 DNS（`avoid`）不導：那些位址在這邊
+/// 另有其人。回傳（要導的主機、因為 `avoid` 跳過的）。
+/// When the device's network is the same as this computer's (192.168.1.0/24 on both sides), routing all of it away would
+/// cut this computer's own network — so the hosts Telepy knows there are routed one by one instead (a /32 beats the
+/// connected network). This computer's own addresses, its gateway and its DNS servers (`avoid`) are left alone: here
+/// those addresses belong to something else. Returns (the hosts to route, the ones skipped because of `avoid`).
+pub fn host_routes(hosts: &[Ipv4Addr], left_out: &[Net], avoid: &[Ipv4Addr]) -> (Vec<Net>, Vec<Ipv4Addr>) {
+    let mut seen: Vec<Ipv4Addr> = Vec::new();
+    let (mut keep, mut skipped) = (Vec::new(), Vec::new());
+    for ip in hosts {
+        if seen.contains(ip) || !left_out.iter().any(|n| n.contains(*ip)) {
+            continue;
+        }
+        seen.push(*ip);
+        if avoid.contains(ip) {
+            skipped.push(*ip);
+        } else if keep.len() < MAX_HOST_ROUTES {
+            keep.push(Net::new(*ip, 32));
+        }
+    }
+    (keep, skipped)
+}
