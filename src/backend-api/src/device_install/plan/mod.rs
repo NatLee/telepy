@@ -1,0 +1,306 @@
+//! 純邏輯：讀懂盤點結果（裝置上跑這條隧道的是什麼、叫什麼名字）、讀懂正在跑的 ssh 指令，排出「換成新名稱」的計畫，
+//! 再把新服務的檔案（systemd unit / launchd plist / 迴圈腳本 / OpenWrt 的 procd 腳本）與安裝、復原腳本產生出來。I/O 在 `super`。
+//!
+//! Pure: read the survey (what runs this tunnel on the device and what it is called), read the running ssh command,
+//! plan the switch to private names, and render the new service (unit / plist / loop / OpenWrt's procd script) plus its install and undo
+//! scripts. The I/O lives in `super`.
+//!
+//! 檔案分工：`mod.rs` = 共用的型別（`Method`、`Part`、`Blocker`、`Plan`、`Route`）與排出計畫的 `plan`；`survey.rs` = 盤點的
+//! 每一樣東西（`parts`、多出來的一份、帳本、別台伺服器）；`parse.rs` = 讀正在跑的 ssh / `telepy-carrier tunnel` 指令；
+//! `args.rs` = 新服務的參數；`render.rs` = 服務檔與安裝、復原腳本；`tests.rs`、`procd_tests.rs` = 測試。
+//! Which file holds what: `mod.rs` = the shared types and `plan`; `survey.rs` = the survey's parts, extra copies, the
+//! ledger and other servers; `parse.rs` = reading the running ssh / built-in client line; `args.rs` = the new
+//! service's arguments; `render.rs` = the service file and the install / undo scripts; `tests.rs`, `procd_tests.rs` = tests.
+
+mod args;
+mod parse;
+mod render;
+mod survey;
+
+pub use args::*;
+pub use parse::*;
+pub use render::*;
+pub use survey::*;
+
+use serde::Serialize;
+
+use super::names::{self, Names};
+use crate::tunnel_service::{AccountResult, Item, Platform};
+
+/// 跑隧道的方式。/ How the tunnel is kept running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Method {
+    /// `/etc/systemd/system/*.service`
+    Systemd,
+    /// `~/.config/systemd/user/*.service`
+    SystemdUser,
+    /// `/Library/LaunchDaemons/*.plist`
+    LaunchdDaemon,
+    /// `~/Library/LaunchAgents/*.plist`
+    LaunchdAgent,
+    /// 重連迴圈 + `@reboot` crontab。/ A reconnect loop plus an @reboot crontab line.
+    Loop,
+    /// OpenWrt 的 procd：`/etc/init.d/telepy-<id>`（一鍵加入在路由器上裝的就是這種）。/ OpenWrt's procd init script.
+    Procd,
+}
+
+impl Method {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Method::Systemd => "systemd",
+            Method::SystemdUser => "systemd --user",
+            Method::LaunchdDaemon => "launchd daemon",
+            Method::LaunchdAgent => "launchd agent",
+            Method::Loop => "reconnect loop",
+            Method::Procd => "procd",
+        }
+    }
+    /// 要 root 才裝得了。/ Needs root to install.
+    pub fn system(self) -> bool {
+        matches!(self, Method::Systemd | Method::LaunchdDaemon | Method::Procd)
+    }
+    fn rank(self) -> u8 {
+        match self {
+            Method::Systemd | Method::LaunchdDaemon | Method::Procd => 3,
+            Method::SystemdUser | Method::LaunchdAgent => 2,
+            Method::Loop => 1,
+        }
+    }
+}
+
+/// 盤點看到的一樣東西。/ One thing the survey found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Part {
+    /// `service` | `process` | `cron` | `container` | `script` | `file`
+    pub kind: &'static str,
+    /// systemd / systemd-user / launchd / loop / docker / task / key / known_hosts / log / uninstall …
+    pub what: String,
+    /// 顯示用的名稱：unit、label、容器名或路徑。/ What to show: unit, label, container or path.
+    pub name: String,
+    pub account: String,
+    /// 用這條隧道的安裝代號取的名稱。/ Named after this tunnel's install id.
+    pub private: bool,
+    /// Telepy 以前的標準名稱（`telepy-tunnel-<n>`、`com.telepy.tunnel.<n>`、autossh 的 `telepy-tunnel.service`）：
+    /// 不帶人名、刪除腳本也認得，可以不改。/ Telepy's earlier standard names: no person in them and the removal
+    /// script knows them, so they may stay.
+    pub earlier: bool,
+    /// 多出來的一份：這條隧道已經由用自己代號取名的服務在跑（盤點看到的 ssh 都是它的），這個卻也用同一把金鑰連
+    /// 這台伺服器——開機時兩個會搶同一條隧道。判斷靠證據（金鑰、伺服器、哪個在跑），不靠名字長什麼樣。
+    /// An extra copy: the tunnel already runs from its own install-id service (every ssh the survey saw is that one's),
+    /// yet this also dials this server with the same key, so on boot the two fight over the tunnel. Decided from
+    /// evidence (key, server, what runs), not from what the name looks like.
+    pub extra: bool,
+    /// 名稱裡的代號是一條已經刪掉的隧道的（帳本對得上）。/ The id in the name belongs to a deleted tunnel (per the ledger).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retired: Option<RetiredRef>,
+}
+
+/// 帳本裡那條刪掉的隧道（名稱只給同一個擁有者看）。/ The deleted tunnel the ledger names (its name only for the same owner).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RetiredRef {
+    pub install_id: String,
+    pub tunnel_id: Option<i64>,
+    pub tunnel_name: Option<String>,
+    pub retired_at: String,
+}
+
+fn base_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// 為什麼不能自動改名（前端用 `deviceInstall.block.<code>` 翻譯）。/ Why an automatic rename is not possible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Blocker {
+    /// 還沒盤點過。/ Not surveyed yet.
+    NotSurveyed,
+    /// Windows：只列出來，不自動改。/ Windows: listed only.
+    Windows,
+    /// 已經都是新名稱了。/ Already private.
+    NothingToRename,
+    /// 找不到跑這條隧道的 ssh。/ The tunnel's ssh was not found.
+    NoProcess,
+    /// ssh 指令讀不懂。/ The ssh command could not be read.
+    Unparsed,
+    /// 系統層的服務，但沒有能用 root 的登入帳號。/ A system service and no login account has root.
+    NeedsRoot,
+    /// 不知道是哪個帳號在跑它（或它不是登入帳號）。/ Unknown owner, or the owner is not a login account.
+    UnknownOwner,
+    /// 路徑或參數有空白 / 特殊字元。/ A path or argument with spaces or special characters.
+    OddCommand,
+    /// 只有 Telepy 不會自動換的種類（OpenWrt 的 init.d 腳本）。/ Only kinds Telepy does not replace (OpenWrt init scripts).
+    Unsupported,
+    /// 已經由用代號取名的服務在跑，剩下的是多出來的一份：拿掉它，不必改名。/ Already running under its own name; what
+    /// is left is an extra copy to remove, not to rename.
+    Extra,
+    /// 沒有多出來的。/ No extra copy.
+    NothingExtra,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Plan {
+    pub method: Method,
+    /// 用哪個登入帳號跑安裝腳本。/ The login account that runs the install script.
+    pub account: String,
+    /// 那個帳號不是 root，要 `sudo -n`。/ That account is not root: use `sudo -n`.
+    pub sudo: bool,
+    /// 隧道跑在哪個帳號下、它的家目錄。/ The account the tunnel runs as, and its home.
+    pub run_user: String,
+    pub home: String,
+    pub spec: SshSpec,
+    /// 要換掉的舊服務。/ The older services to replace.
+    pub old: Vec<String>,
+    /// 換連線方式時新服務改連哪裡、怎麼連；None = 跟舊的一樣（單純改名）。
+    /// When switching how it connects: where and how the new service dials; None = as before (a plain rename).
+    #[serde(skip)]
+    pub route: Option<Route>,
+}
+
+/// 新服務的連線：gateway 的 `user@host`、port，經小程式的話它的參數與程式本身。
+/// The new service's connection: the gateway's `user@host` and port, and the carrier when there is one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Route {
+    pub dest: String,
+    pub port: u16,
+    pub carrier: Option<RouteCarrier>,
+}
+
+/// 載體的參數（`[--tcp host:port] <ws url>`）、預編 telepy-carrier 的下載位址（`…/api/join/carrier`，裝置自己接上
+/// `/<target>`）與 python3 備胎的程式內容。/ The carrier's arguments, where the prebuilt binary is downloaded from
+/// (`…/api/join/carrier`, the device appends `/<target>`) and the python3 fallback's program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteCarrier {
+    pub args: String,
+    pub carrier_url: String,
+    pub program: String,
+    /// 網站設定的 User-Agent（`carriers::device_user_agent` 編過的）；包裝腳本 export 成 `TELEPY_USER_AGENT`（舊的載體
+    /// 不認得就忽略，不會壞）。/ The site's User-Agent (encoded by `carriers::device_user_agent`); the wrapper exports it
+    /// as `TELEPY_USER_AGENT` (an older carrier ignores it rather than failing).
+    pub user_agent: Option<String>,
+}
+
+impl Plan {
+    fn route_carrier(&self) -> Option<&RouteCarrier> {
+        self.route.as_ref().and_then(|r| r.carrier.as_ref())
+    }
+    /// 會裝小程式：換成經小程式的連線，或沿用舊的一鍵加入載具。/ Whether carrier files get installed.
+    fn has_carrier(&self) -> bool {
+        self.spec.builtin.is_some() || self.route_carrier().is_some() || (self.route.is_none() && carrier(self).is_some())
+    }
+}
+
+fn safe_word(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._/~@:+-[]*=,".contains(&b))
+}
+
+fn platform_of(a: &AccountResult) -> (bool, bool) {
+    let root = a.items.iter().any(|i| i.kind == "platform" && i.detail.ends_with("root=1"));
+    let is_root_account = a.account == "root";
+    (root, is_root_account)
+}
+
+/// 從盤點結果排出改名計畫。/ Plan the rename from a survey.
+pub fn plan(accounts: &[AccountResult], names: &Names) -> Result<Plan, Blocker> {
+    if accounts.is_empty() || accounts.iter().all(|a| a.platform.is_none()) {
+        return Err(Blocker::NotSurveyed);
+    }
+    if accounts.iter().any(|a| a.platform == Some(Platform::Windows)) {
+        return Err(Blocker::Windows);
+    }
+    if !extra_services(&parts(accounts, names)).is_empty() {
+        return Err(Blocker::Extra);
+    }
+    // 舊的、有名字的服務（每個找到它的帳號都算一次）。/ Older named services, with the account that found them.
+    let mut services: Vec<(Method, &AccountResult, &Item)> = Vec::new();
+    for a in accounts {
+        for i in a.items.iter().filter(|i| i.kind == "found" && !names.owns(&i.detail)) {
+            let m = match i.what.as_str() {
+                "systemd" => Method::Systemd,
+                "systemd-user" => Method::SystemdUser,
+                "launchd" if i.detail.starts_with("/Library/") => Method::LaunchdDaemon,
+                "launchd" => Method::LaunchdAgent,
+                "loop" => Method::Loop,
+                // procd：`/etc/init.d/<name>`（rc.local 那種一行的不算服務，換不了）。/ procd: `/etc/init.d/<name>` only.
+                "initd" if i.detail.starts_with("/etc/init.d/") => Method::Procd,
+                _ => continue,
+            };
+            services.push((m, a, i));
+        }
+    }
+    if services.is_empty() {
+        // 有舊名稱、但只在 Telepy 不會自動換的地方（rc.local 裡的一行）。/ Older names only where Telepy does not replace them.
+        let older = accounts.iter().flat_map(|a| a.items.iter()).any(|i| i.kind == "found" && i.what == "rc.local" && !names.owns(&i.detail));
+        return Err(if older { Blocker::Unsupported } else { Blocker::NothingToRename });
+    }
+    let mut old: Vec<String> = services
+        .iter()
+        .map(|(m, _, i)| match m {
+            Method::LaunchdDaemon | Method::LaunchdAgent => base_name(&i.detail).trim_end_matches(".plist").to_string(),
+            _ => base_name(&i.detail).to_string(),
+        })
+        .collect();
+    old.sort();
+    old.dedup();
+    // 正在跑的 ssh（不是我們新名稱的）與它的擁有者。/ The running ssh (not ours) and who runs it.
+    let mut procs: Vec<(&AccountResult, &Item)> = Vec::new();
+    for a in accounts {
+        for i in a.items.iter().filter(|i| i.kind == "found" && i.what == "process" && !names.owns(&i.detail)) {
+            procs.push((a, i));
+        }
+    }
+    if procs.is_empty() {
+        return Err(Blocker::NoProcess);
+    }
+    let Some((pa, pi, spec)) = procs.iter().find_map(|(a, i)| parse_ssh(&i.detail).map(|s| (*a, *i, s))) else {
+        return Err(Blocker::Unparsed);
+    };
+    let pid = pi.detail.split_whitespace().next().unwrap_or("");
+    let owner = pa
+        .items
+        .iter()
+        .filter(|i| i.kind == "found" && i.what == "owner")
+        .find_map(|i| {
+            let mut w = i.detail.splitn(3, ' ');
+            (w.next() == Some(pid)).then(|| (w.next().unwrap_or("").to_string(), w.next().unwrap_or("").to_string()))
+        });
+    let Some((run_user, home)) = owner.filter(|(u, h)| !u.is_empty() && h.starts_with('/')) else {
+        return Err(Blocker::UnknownOwner);
+    };
+    let words = [spec.key.as_deref().unwrap_or("x"), &spec.target, &spec.dest, &home, &run_user, &spec.program];
+    if !words.iter().all(|w| safe_word(w)) || spec.key.as_deref().is_some_and(|k| !k.starts_with('/') && !k.starts_with("~/")) {
+        return Err(Blocker::OddCommand);
+    }
+    // 帶過去的設定要能原樣寫進服務檔；寫不進去就不換（絕不默默丟掉一個設定）。/ Kept settings must go into the service
+    // file as they are; if one cannot, nothing is replaced (a setting is never dropped silently).
+    if !spec.keep.iter().chain(&spec.proxy_jump).all(|w| safe_word(w)) {
+        return Err(Blocker::OddCommand);
+    }
+    if spec.proxy_command.as_deref().is_some_and(|p| p.contains(['\'', '"', '\\', '`', '$', '\n', '<', '>', '&', ';', '|'])) {
+        return Err(Blocker::OddCommand);
+    }
+    if let Some(b) = &spec.builtin {
+        let words = [&b.server, &b.ws, &b.proxy, &b.known_hosts, &b.keepalive];
+        if words.iter().any(|w| w.as_deref().is_some_and(|w| !safe_word(w))) || !spec.program.starts_with('/') {
+            return Err(Blocker::OddCommand);
+        }
+    }
+    let method = services.iter().map(|(m, _, _)| *m).max_by_key(|m| m.rank()).unwrap_or(Method::Loop);
+    let (account, sudo) = if method.system() {
+        let roots: Vec<&AccountResult> = accounts.iter().filter(|a| platform_of(a).0).collect();
+        let Some(a) = roots.iter().find(|a| platform_of(a).1).or(roots.first()) else { return Err(Blocker::NeedsRoot) };
+        (a.account.clone(), !platform_of(a).1)
+    } else {
+        // 使用者層級：只能用跑它的那個帳號裝（systemd --user / LaunchAgent / 迴圈都屬於它）。
+        // User level: only the account that runs it can install (the user unit / agent / loop belong to it).
+        let Some(a) = accounts.iter().find(|a| a.account == run_user) else { return Err(Blocker::UnknownOwner) };
+        (a.account.clone(), false)
+    };
+    Ok(Plan { method, account, sudo, run_user, home, spec, old, route: None })
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod procd_tests;
