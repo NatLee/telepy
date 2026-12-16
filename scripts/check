@@ -1,0 +1,375 @@
+#!/usr/bin/env bash
+# scripts/check — the quick checks a change has to pass before it is merged, as one command.
+# 合併前要過的檢查，一個指令跑完。
+#
+# It looks at what the branch changed (against origin/main, plus the working tree), runs the
+# checks of the areas those files belong to, prints ONE line per check, and shows the end of
+# the log only for a check that failed. The full logs stay outside the repository.
+#
+#   scripts/check                 the areas the change touched
+#   scripts/check --list          say what would run, run nothing
+#   scripts/check --all           every area
+#   scripts/check cli frontend    these areas, whatever changed
+#   scripts/check --test rest_api --test cli:e2e     also these integration tests
+#   scripts/check --full          every test of an area, not just the quick ones
+#
+# Areas: backend, cli, carrier, frontend, notes.
+# Per Rust crate: clippy (no warning at all; the CLI and the carrier for Windows too), every
+# test compiles, the unit tests, and the integration tests whose own file changed.
+# Frontend: types, lint of the changed files, tests, the production build.
+# Exit status: 0 = every check passed (skipped ones are listed), 1 = a check failed, 2 = usage.
+
+set -u
+
+usage() {
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+    cat <<'EOF'
+
+Options:
+  --base <ref>    compare with this ref instead of origin/main
+  --test <name>   also run an integration test: <name> is the backend's, cli:<name> and
+                  carrier:<name> are the other crates' (repeatable; selects that crate)
+  --full          run all tests of each area (the backend's need tens of GB of free disk)
+  --build         build the frontend even when only its tests changed;  --no-build  never
+  --all           every area
+  --list          print the plan and stop (it does not look for node_modules or free disk)
+  -h, --help      this text
+
+Environment:
+  CARGO_TARGET_DIR             respected; unset in a linked worktree, each crate builds into
+                               the main checkout's target directory for that crate, if it has one
+  TELEPY_CHECK_DIR             where logs go (default ~/.cache/local-ci/telepy)
+  TELEPY_CHECK_MIN_FREE_GB     refuse to start cargo tests below this (default 10)
+EOF
+}
+
+die() { echo "scripts/check: $*" >&2; exit 2; }
+
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || die "not inside a git checkout"
+cd "$ROOT" || exit 2
+
+BASE=origin/main
+ALL=0 FULL=0 LIST=0 BUILD=auto
+AREAS=""
+EXTRA_BACKEND="" EXTRA_CLI="" EXTRA_CARRIER=""
+
+has_area() { case " $AREAS " in *" $1 "*) return 0 ;; esac; return 1; }
+pick() { for a in "$@"; do has_area "$a" || AREAS="$AREAS $a"; done; }
+
+EXPLICIT=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --base) [ $# -ge 2 ] || die "--base needs a ref"; BASE=$2; shift ;;
+        --test)
+            [ $# -ge 2 ] || die "--test needs a name"
+            t=$2; shift
+            case "${t#*:}" in '') die "--test needs a test's name, got '$t'" ;; esac
+            case "$t" in
+                cli:*) EXTRA_CLI="$EXTRA_CLI ${t#cli:}"; pick cli ;;
+                carrier:*) EXTRA_CARRIER="$EXTRA_CARRIER ${t#carrier:}"; pick carrier ;;
+                backend:*) EXTRA_BACKEND="$EXTRA_BACKEND ${t#backend:}"; pick backend ;;
+                *) EXTRA_BACKEND="$EXTRA_BACKEND $t"; pick backend ;;
+            esac ;;
+        --full) FULL=1 ;;
+        --all) ALL=1 ;;
+        --list) LIST=1 ;;
+        --build) BUILD=yes; pick frontend ;;
+        --no-build) BUILD=no ;;
+        -h|--help) usage; exit 0 ;;
+        backend|cli|carrier|frontend|notes) pick "$1"; EXPLICIT=1 ;;
+        *) die "unknown argument '$1' (try --help)" ;;
+    esac
+    shift
+done
+
+# ── where things go ─────────────────────────────────────────────────────────────────────────
+command -v cargo >/dev/null 2>&1 || PATH="$HOME/.cargo/bin:$PATH"
+export PATH
+export CARGO_INCREMENTAL=${CARGO_INCREMENTAL:-0}
+export CARGO_TERM_COLOR=never NO_COLOR=1 FORCE_COLOR=0
+
+CACHE=${TELEPY_CHECK_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/local-ci/telepy}
+SUM=$(printf '%s' "$ROOT" | cksum | cut -d' ' -f1)
+case "$SUM" in '' | *[!0-9]*) die "cannot name a log directory for this checkout" ;; esac
+LOGDIR="$CACHE/$SUM"
+MIN_FREE_GB=${TELEPY_CHECK_MIN_FREE_GB:-10}
+if [ "$LIST" = 0 ]; then
+    rm -rf "$LOGDIR" && mkdir -p "$LOGDIR" || die "cannot write $LOGDIR"
+fi
+
+# ── what changed ────────────────────────────────────────────────────────────────────────────
+# Committed on the branch, staged, unstaged and untracked: all of it is "the change". A rename
+# counts as both names (the old one's area lost a file), and names are never quoted by git.
+CHANGED=""
+if [ "$ALL" = 0 ] || git rev-parse -q --verify "$BASE^{commit}" >/dev/null 2>&1; then
+    MERGE_BASE=$(git merge-base "$BASE" HEAD 2>/dev/null) ||
+        die "cannot compare with '$BASE': fetch it, pass --base <ref>, or use --all"
+    committed=$(git -c core.quotePath=false diff --name-only --no-renames "$MERGE_BASE") || die "git diff failed"
+    untracked=$(git -c core.quotePath=false ls-files --others --exclude-standard) || die "git ls-files failed"
+    CHANGED=$(printf '%s\n%s\n' "$committed" "$untracked" | grep -v '^$' | sort -u)
+else
+    echo "note: '$BASE' is not here, so integration tests whose file changed are not picked (--full or --test runs them)"
+fi
+
+changed() { [ -n "$CHANGED" ] && printf '%s\n' "$CHANGED" | grep -Eq "$1"; }
+
+# Files of another crate that a crate compiles or reads (`#[path = "../../backend-api/src/…"]`,
+# a test that compares two copies): a change to one of them is a change to that crate too.
+borrows() { # <crate dir>: repository paths its sources name in a sibling crate
+    grep -rhoE '(\.\./)+(backend-api|carrier|cli)/[A-Za-z0-9_./-]+' "$ROOT/$1/src" "$ROOT/$1/tests" 2>/dev/null |
+        sed -E 's#^(\.\./)+#src/#' | sort -u
+}
+changed_borrow() { # <crate dir>
+    [ -n "$CHANGED" ] || return 1
+    local theirs
+    theirs=$(borrows "$1")
+    [ -n "$theirs" ] || return 1
+    printf '%s\n' "$CHANGED" | grep -Fxq -e "$theirs"
+}
+
+if [ "$ALL" = 1 ]; then
+    pick backend cli carrier frontend notes
+elif [ "$EXPLICIT" = 0 ]; then
+    # The backend's tests read the browser container's session manager and the release workflow.
+    changed '^(src/backend-api|docker|\.github/workflows)/' && pick backend
+    # The CLI is built on the carrier's library, so a carrier change is a CLI change too.
+    changed '^src/(cli|carrier)/' && pick cli
+    changed '^src/carrier/' && pick carrier
+    changed '^src/clippy\.toml$' && pick backend cli carrier
+    changed_borrow src/cli && pick cli
+    changed_borrow src/carrier && pick carrier
+    changed '^src/frontend/' && pick frontend
+    # Any file at all: a deleted or moved file can leave a notes glob that matches nothing, and
+    # the frontend's tests read the other crates' sources, the workflows and the docs.
+    [ -n "$CHANGED" ] && pick notes
+fi
+FRONTEND_TESTS=0
+if has_area frontend || [ "$ALL" = 1 ] || { [ "$EXPLICIT" = 0 ] && [ -n "$CHANGED" ]; }; then FRONTEND_TESTS=1; fi
+
+# Integration tests whose own file changed (and still exists) run without being asked for.
+changed_tests() { # <crate dir>
+    [ -n "$CHANGED" ] || return 0
+    printf '%s\n' "$CHANGED" | sed -En "s#^$1/tests/([A-Za-z0-9_-]+)(\.rs|/main\.rs)\$#\1#p" | sort -u |
+        while IFS= read -r name; do
+            if [ -f "$ROOT/$1/tests/$name.rs" ] || [ -f "$ROOT/$1/tests/$name/main.rs" ]; then printf '%s ' "$name"; fi
+        done
+}
+
+# ── running a check ─────────────────────────────────────────────────────────────────────────
+# A linked worktree would compile every crate from nothing into a target directory of its own
+# (gigabytes each). Unless CARGO_TARGET_DIR says otherwise, a crate builds into the main
+# checkout's target directory for that crate, where the dependencies are already compiled.
+MAIN_CHECKOUT=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+shared_target() { # <dir> → the directory to build into, or nothing for cargo's default
+    [ -z "${CARGO_TARGET_DIR:-}" ] && [ "$MAIN_CHECKOUT" != "$ROOT" ] && [ -f "$ROOT/$1/Cargo.toml" ] || return 0
+    if [ -d "$MAIN_CHECKOUT/$1/target" ]; then
+        printf '%s' "$MAIN_CHECKOUT/$1/target"
+    elif [ "$1" = src/carrier ] && [ -d "$MAIN_CHECKOUT/src/cli/target" ]; then
+        # The CLI is built on the carrier, so its target already holds the carrier's dependencies.
+        printf '%s' "$MAIN_CHECKOUT/src/cli/target"
+    fi
+}
+
+PASSED=0 FAILED=0 SKIPPED=0 STEPS=0
+PLAN=""
+
+note_plan() { PLAN="$PLAN$1"$'\n'; }
+fail() { # <label> <why>
+    FAILED=$((FAILED + 1))
+    printf 'FAIL  %s — %s\n' "$1" "$2"
+}
+
+# quiet <log>: the compiler said nothing. Only grep's "no match" counts; a log it cannot read does not.
+quiet() { grep -Eq '^(warning|error)' "$1"; [ $? -eq 1 ]; }
+
+free_gb() { df -Pk "$1" 2>/dev/null | awk 'NR==2 { print int($4 / 1048576) }'; }
+
+# step <kind> <label> <dir> <command…>
+#   kind: run     = passes when the command exits 0
+#         clippy  = and prints no warning at all
+#         disk    = like run, but refuses to start when the disk it builds on is nearly full
+step() {
+    local kind=$1 label=$2 dir=$3; shift 3
+    if [ "$LIST" = 1 ]; then note_plan "  $label: (in $dir) $*"; return 0; fi
+    local log target
+    STEPS=$((STEPS + 1))
+    log="$LOGDIR/$(printf '%02d_%s' "$STEPS" "$(printf '%s' "$label" | tr -c 'A-Za-z0-9\n' '_' | cut -c1-80)").log"
+    target=$(shared_target "$dir")
+    if [ "$kind" = disk ]; then
+        local on=${target:-${CARGO_TARGET_DIR:-$ROOT/$dir}} free
+        case "$on" in /*) ;; *) on="$ROOT/$dir/$on" ;; esac
+        [ -d "$on" ] || on=$ROOT
+        free=$(free_gb "$on")
+        if [ "${free:-0}" -lt "$MIN_FREE_GB" ]; then
+            fail "$label" "not started: ${free:-?} GB free, needs $MIN_FREE_GB (TELEPY_CHECK_MIN_FREE_GB)"
+            return 1
+        fi
+    fi
+    local t0=$SECONDS rc=0
+    ( cd "$ROOT/$dir" && { [ -z "$target" ] || export CARGO_TARGET_DIR="$target"; } && "$@" ) >"$log" 2>&1 || rc=$?
+    local took=$((SECONDS - t0)) why=""
+    if [ ! -f "$log" ]; then
+        why="its log is gone (another run in this checkout?)"
+    elif [ $rc -ne 0 ]; then
+        why="exit $rc"
+    elif [ "$kind" = clippy ] && ! quiet "$log"; then
+        why="it printed warnings"
+    fi
+    if [ -z "$why" ]; then
+        PASSED=$((PASSED + 1))
+        printf 'ok    %s (%ss)\n' "$label" "$took"
+        return 0
+    fi
+    fail "$label" "${took}s, $why — $log"
+    [ -f "$log" ] || return 1
+    if [ "$kind" = clippy ] && ! quiet "$log"; then
+        # A compiler message starts at its first line; the end of the log is only the summary.
+        sed -En '/^(warning|error)/,$p' "$log" | head -60 | sed 's/^/      /'
+    else
+        tail -40 "$log" | sed 's/^/      /'
+    fi
+    return 1
+}
+
+skip() { # <label> <why>
+    if [ "$LIST" = 1 ]; then note_plan "  $1: skipped — $2"; return 0; fi
+    SKIPPED=$((SKIPPED + 1))
+    printf 'skip  %s — %s\n' "$1" "$2"
+}
+
+has_windows_target() { rustup target list --installed 2>/dev/null | grep -qx 'x86_64-pc-windows-gnu'; }
+
+# crate <name> <dir> <windows clippy: yes|no> <extra integration tests>
+crate() {
+    local name=$1 dir=$2 windows=$3 extra=$4
+    step clippy "$name clippy" "$dir" cargo clippy
+    if [ "$windows" = yes ]; then
+        if has_windows_target; then
+            step clippy "$name clippy (Windows)" "$dir" cargo clippy --target x86_64-pc-windows-gnu
+        else
+            skip "$name clippy (Windows)" "rustup target add x86_64-pc-windows-gnu"
+        fi
+    fi
+    if [ "$FULL" = 1 ]; then
+        step disk "$name tests (all)" "$dir" cargo test
+        return
+    fi
+    # Clippy does not look at tests; this finds an integration test a change no longer compiles
+    # with, without building any of them.
+    step run "$name tests compile" "$dir" cargo check --tests
+    local tests
+    tests=$(printf '%s %s' "$(changed_tests "$dir")" "$extra" | tr ' ' '\n' | grep -v '^$' | sort -u | tr '\n' ' ' | sed 's/ $//')
+    set -- cargo test --lib --bins
+    for t in $tests; do set -- "$@" --test "$t"; done
+    step disk "$name tests (unit${tests:+ + $tests})" "$dir" "$@"
+}
+
+# ── the frontend's node_modules ─────────────────────────────────────────────────────────────
+# A linked worktree has none. When the main checkout has one, installed from the same
+# package.json and lockfile, it is borrowed for this run as a copy-on-write copy (seconds, no
+# disk space) and removed again; nothing is installed here. A symlink would do for the tests
+# but not for the build: Turbopack refuses a node_modules that points outside the project.
+FRONTEND=src/frontend
+MODULES="$ROOT/$FRONTEND/node_modules"
+MARK=".borrowed-by-scripts-check"
+TOKEN="$$-$RANDOM-$(date +%s)"
+STAGING=""
+frontend_ready() {
+    [ -d "$MODULES" ] && [ ! -L "$MODULES" ] && return 0
+    # Something that is not a directory is in the way: not ours to replace.
+    if [ -e "$MODULES" ] || [ -L "$MODULES" ]; then return 1; fi
+    local from="$MAIN_CHECKOUT/$FRONTEND" staging="$MODULES.borrowing.$$"
+    [ "$MAIN_CHECKOUT" != "$ROOT" ] && [ -d "$from/node_modules" ] && [ ! -L "$from/node_modules" ] &&
+        [ ! -e "$staging" ] && [ ! -L "$staging" ] &&
+        cmp -s "$from/package.json" "$ROOT/$FRONTEND/package.json" &&
+        cmp -s "$from/package-lock.json" "$ROOT/$FRONTEND/package-lock.json" || return 1
+    STAGING=$staging
+    if { cp -cR "$from/node_modules" "$staging" 2>/dev/null || cp -R --reflink=auto "$from/node_modules" "$staging" 2>/dev/null; } &&
+        rm -f "$staging/$MARK" && printf '%s\n' "$TOKEN" >"$staging/$MARK" && [ ! -e "$MODULES" ] && mv "$staging" "$MODULES"; then
+        return 0
+    fi
+    return 1
+}
+cleanup() {
+    # Only the copy this run made: it still carries this run's mark.
+    if [ -f "$MODULES/$MARK" ] && [ "$(cat "$MODULES/$MARK" 2>/dev/null)" = "$TOKEN" ]; then rm -rf "$MODULES"; fi
+    if [ -n "$STAGING" ]; then rm -rf "$STAGING"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# ── the plan ────────────────────────────────────────────────────────────────────────────────
+if has_area notes; then
+    step run "notes" . node scripts/check-notes.mjs
+    step run "scripts/check parses" . bash -n scripts/check
+fi
+
+# A dependency of the backend is locked in three lockfiles: the CLI and the carrier build the
+# backend for their end-to-end tests.
+if [ "$ALL" = 1 ] || changed '(^|/)Cargo\.(toml|lock)$'; then
+    for d in src/backend-api src/cli src/carrier; do
+        step run "lockfile ${d#src/}" "$d" cargo metadata --locked --format-version 1
+    done
+fi
+
+# tests/common is compiled into the other two crates' end-to-end tests as well.
+if has_area backend && [ "$EXPLICIT" = 0 ] && changed '^src/backend-api/tests/common/'; then pick cli carrier; fi
+
+has_area backend && crate backend src/backend-api no "$EXTRA_BACKEND"
+has_area cli && crate cli src/cli yes "$EXTRA_CLI"
+has_area carrier && crate carrier src/carrier yes "$EXTRA_CARRIER"
+# The other two crates' tests call into the backend (`telepy_server::…`), so a backend change
+# can stop them compiling even when none of their files changed.
+if has_area backend && [ "$EXPLICIT" = 0 ]; then
+    has_area cli || step run "cli tests compile (they use the backend)" src/cli cargo check --tests
+    has_area carrier || step run "carrier tests compile (they use the backend)" src/carrier cargo check --tests
+fi
+
+if has_area frontend || [ "$FRONTEND_TESTS" = 1 ]; then
+    if [ "$LIST" = 1 ] || frontend_ready; then
+        if has_area frontend; then
+            step run "frontend types" "$FRONTEND" npx tsc --noEmit
+            if [ "$FULL" = 1 ] || [ "$ALL" = 1 ]; then
+                step run "frontend lint (all)" "$FRONTEND" npx eslint
+            else
+                set -- npx eslint
+                while IFS= read -r f; do
+                    [ -n "$f" ] && [ -f "$ROOT/$FRONTEND/$f" ] && set -- "$@" "$f"
+                done < <(printf '%s\n' "$CHANGED" | sed -En "s#^$FRONTEND/(.*\.([cm]?[jt]s|[jt]sx))\$#\1#p")
+                [ $# -gt 2 ] && step run "frontend lint (changed files)" "$FRONTEND" "$@"
+            fi
+        fi
+        step run "frontend tests" "$FRONTEND" npm test --silent
+        if has_area frontend; then
+            build=$BUILD why_not="--no-build"
+            if [ "$build" = auto ]; then
+                build=no why_not="only tests changed (--build to run it)"
+                # A test cannot change what is served; anything else can.
+                if [ "$ALL" = 1 ] || [ "$EXPLICIT" = 1 ] ||
+                    { [ -n "$CHANGED" ] && printf '%s\n' "$CHANGED" | grep -E "^$FRONTEND/" | grep -Evq '\.test\.ts$'; }; then build=yes; fi
+            fi
+            if [ "$build" = yes ]; then
+                step run "frontend build" "$FRONTEND" npm run build
+            else
+                skip "frontend build" "$why_not"
+            fi
+        fi
+    else
+        # Not a skip: these tests are what ties the other crates to what the pages show.
+        fail "frontend checks" "not started: no node_modules for this package.json (run 'npm ci' in $FRONTEND)"
+    fi
+fi
+
+# ── the result ──────────────────────────────────────────────────────────────────────────────
+if [ "$LIST" = 1 ]; then
+    if [ -z "$PLAN" ]; then echo "Nothing to check: nothing changed against $BASE."; else printf 'Would run:\n%s' "$PLAN"; fi
+    exit 0
+fi
+
+if [ $((PASSED + FAILED + SKIPPED)) -eq 0 ]; then
+    echo "Nothing to check: nothing changed against $BASE (--all runs everything)."
+    exit 0
+fi
+
+printf '\n%s passed, %s failed, %s skipped — logs: %s\n' "$PASSED" "$FAILED" "$SKIPPED" "$LOGDIR"
+[ "$FAILED" -eq 0 ]

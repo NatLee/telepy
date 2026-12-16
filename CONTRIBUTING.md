@@ -6,6 +6,11 @@ too.
 ## Pull requests
 
 - Keep a PR to one change, and describe what it does and how you tested it.
+- `scripts/check` runs the quick form of the checks below for the areas your branch changed and prints one line
+  per check: clippy, every test compiles, the unit tests and the integration tests whose file you changed; for
+  the frontend the type check, lint, tests and build (`--list` shows what it would run, `--full` runs every
+  test, `--all` every area, `--help` the rest). It needs `bash`, the Rust toolchain, Node and an installed
+  `src/frontend/node_modules`; the full logs go to `~/.cache/local-ci/telepy/`.
 - Backend: `cd src/backend-api && cargo test` (needs `ssh` / `ssh-keygen`, and a local `sftp-server` for the SFTP
   tests; tests that need them skip without them). Anything on an SSH path (gateway, device login, terminal, SFTP,
   permissions) needs an end-to-end test on the SSH lab in `src/backend-api/tests/common/lab.rs`;

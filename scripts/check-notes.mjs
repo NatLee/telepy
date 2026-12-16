@@ -1,0 +1,228 @@
+#!/usr/bin/env node
+// scripts/check-notes.mjs — the project notes under .claude/ stay small, reachable and true
+// to the tree. 專案筆記（.claude/）維持精簡、找得到、而且跟原始碼對得上。
+//
+//   node scripts/check-notes.mjs               the checks; exit 1 with one line per problem
+//   node scripts/check-notes.mjs --report      also how much is loaded with a file, and by what
+//   node scripts/check-notes.mjs --for <path>  which notes load with that file
+//
+// What is checked:
+//   - sizes: the always-loaded file and each rules file stay under their limit;
+//   - `paths:`: every rules file has one, written one quoted glob per line, and every glob
+//     still matches a tracked file (a moved or deleted file leaves a glob that loads nothing);
+//   - the table in the always-loaded file lists every rules file, and nothing that is gone;
+//   - "Where the code is": every path such a map names exists.
+
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { dirname, join, posix } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const MAIN = ".claude/CLAUDE.md";
+const RULES = ".claude/rules";
+
+/** The always-loaded file: every session pays for all of it. */
+const MAIN_LIMIT = 25_000;
+/** One rules file: loaded whole when one of its globs matches. */
+const RULES_LIMIT = 40 * 1024;
+/** A map of an area's files: a heading or a paragraph that starts with these words. */
+const MAP_START = /^(#{1,6} )?Where the code is\b(?: \(`([^`]+)`\))?/;
+/** A backticked word that is a path: it has a slash or a source file's extension. */
+const PATH_LIKE = /\/|\.(rs|tsx?|mjs|js|css|md|toml|py|sh|ya?ml|json)$/;
+
+const problems = [];
+const problem = (file, text) => problems.push(`${file}: ${text}`);
+
+function escape(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** A `paths:` glob as the source of a regular expression: `**` crosses directories, `*` and `?` do not. */
+function globSource(glob) {
+  let out = "";
+  for (let i = 0; i < glob.length; i += 1) {
+    const rest = glob.slice(i);
+    const atSegmentStart = i === 0 || glob[i - 1] === "/";
+    if (atSegmentStart && rest.startsWith("**/")) {
+      out += "(?:.*/)?";
+      i += 2;
+    } else if (rest.startsWith("**")) {
+      out += ".*";
+      i += 1;
+    } else if (glob[i] === "*") {
+      out += "[^/]*";
+    } else if (glob[i] === "?") {
+      out += "[^/]";
+    } else if (glob[i] === "{" && rest.includes("}")) {
+      const end = rest.indexOf("}");
+      out += `(?:${rest.slice(1, end).split(",").map(globSource).join("|")})`;
+      i += end;
+    } else {
+      out += escape(glob[i]);
+    }
+  }
+  return out;
+}
+
+export function globToRegExp(glob) {
+  return new RegExp(`^${globSource(glob)}$`);
+}
+
+/** The globs of a rules file's front matter; `bad` holds the lines that are not `  - "glob"`. */
+function pathsOf(text) {
+  const front = /^---\n([\s\S]*?)\n---\n/.exec(text);
+  if (!front) return null;
+  const globs = [];
+  const bad = [];
+  let inPaths = false;
+  for (const line of front[1].split("\n")) {
+    if (/^paths:\s*$/.test(line)) {
+      inPaths = true;
+    } else if (/^paths:/.test(line)) {
+      bad.push(line);
+    } else if (/^\s*(#|$)/.test(line)) {
+      // a comment or an empty line: neither an entry nor the end of the list
+    } else if (/^\S/.test(line)) {
+      inPaths = false;
+    } else if (inPaths) {
+      const entry = /^ {2}- "([^"]+)"\s*$/.exec(line);
+      if (entry) globs.push(entry[1]);
+      else bad.push(line);
+    }
+  }
+  return { globs, bad };
+}
+
+/**
+ * The paths a "Where the code is" map names, each with the directories to look in. The map is
+ * a heading's section (to the next heading of the same or a higher level) or one paragraph;
+ * `(`dir/`)` after the words is the directory its paths are relative to. A name after a
+ * directory (`cli_def/` … `mod.rs`) may also be inside that directory.
+ */
+function mapPaths(text) {
+  const found = []; // { token, tries }; a map's base directory is checked as itself
+  let level = 0; // 0 = not in a headed map
+  let base = "";
+  const scan = (line, isCode) => {
+    // A name after a directory on the same line (`cli_def/` … `mod.rs`) may be inside it.
+    let lastDir = "";
+    const tokens = isCode
+      ? [(/^\s*([\w./-]+)(\s|$)/.exec(line) ?? [])[1]].filter(Boolean)
+      : [...line.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]);
+    for (const token of tokens) {
+      if (/[<>*{}…$?]/.test(token) || !PATH_LIKE.test(token)) continue;
+      const tries = [posix.join(base, token), posix.join(base, lastDir, token), posix.join(base, "..", token), token];
+      found.push({ token, tries });
+      if (token.endsWith("/")) lastDir = token;
+    }
+  };
+  let inCode = false;
+  for (const line of text.split("\n")) {
+    if (line.startsWith("```")) {
+      inCode = !inCode;
+      continue;
+    }
+    const start = inCode ? null : MAP_START.exec(line);
+    const heading = inCode ? null : /^(#{1,6}) /.exec(line);
+    if (start) {
+      base = start[2] ?? "";
+      if (base) found.push({ token: base, tries: [base] });
+      level = start[1] ? start[1].trim().length : level;
+      scan(line.slice(start[0].length), false); // the paragraph form: the rest of this line
+    } else if (heading && level && heading[1].length <= level) {
+      level = 0;
+    } else if (level) {
+      scan(line, inCode);
+    }
+  }
+  return found;
+}
+
+function git(...args) {
+  return execFileSync("git", ["-c", "core.quotePath=false", ...args], { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 26 });
+}
+// A file deleted from disk but not yet staged is gone as far as the notes are concerned.
+const tracked = git("ls-files", "-z").split("\0").filter((path) => path && existsSync(join(ROOT, path)));
+const bytes = (file) => readFileSync(join(ROOT, file)).length;
+
+// ── the always-loaded file ──
+const mainText = readFileSync(join(ROOT, MAIN), "utf8").replace(/\r\n/g, "\n");
+if (bytes(MAIN) > MAIN_LIMIT) problem(MAIN, `${bytes(MAIN)} bytes, over the ${MAIN_LIMIT} every session loads; move a section into a rules file`);
+// The table is the one under its own heading; a row anywhere else does not count.
+const tableSection = (/^## Where the detailed notes live\n([\s\S]*?)(?=^#{1,2} |(?![\s\S]))/m.exec(mainText) ?? ["", ""])[1].replace(/^```[\s\S]*?^```/gm, "");
+if (!tableSection) problem(MAIN, 'no "## Where the detailed notes live" section with the table of rules files');
+const tableRows = new Set([...tableSection.matchAll(/^\|\s*`([\w./-]+\.md)`\s*\|/gm)].map((m) => m[1]));
+
+// ── each rules file ──
+const rules = readdirSync(join(ROOT, RULES), { recursive: true })
+  .map((name) => String(name).split("\\").join("/"))
+  .filter((name) => name.endsWith(".md"))
+  .sort();
+const loaded = []; // { name, size, patterns }
+for (const name of rules) {
+  const file = `${RULES}/${name}`;
+  const text = readFileSync(join(ROOT, file), "utf8").replace(/\r\n/g, "\n");
+  const size = bytes(file);
+  if (size > RULES_LIMIT) problem(file, `${size} bytes, over ${RULES_LIMIT}; split it by feature`);
+  if (!tableRows.has(name)) problem(MAIN, `the table under "Where the detailed notes live" has no row for ${name}`);
+
+  const paths = pathsOf(text);
+  for (const line of paths?.bad ?? []) problem(file, `\`paths:\` entry is not written as \`  - "glob"\`: ${line.trim()}`);
+  if (!paths || paths.globs.length === 0) {
+    problem(file, "no `paths:` list, so it would load for every task");
+  } else {
+    const patterns = paths.globs.map(globToRegExp);
+    paths.globs.forEach((glob, i) => {
+      if (!tracked.some((path) => patterns[i].test(path))) problem(file, `\`paths:\` glob matches no tracked file: ${glob}`);
+    });
+    loaded.push({ name, size, patterns });
+  }
+
+  for (const { token, tries } of mapPaths(text)) {
+    if (!tries.some((path) => existsSync(join(ROOT, path)))) problem(file, `"Where the code is" names a path that does not exist: ${token}`);
+  }
+}
+for (const name of tableRows) {
+  if (!rules.includes(name)) problem(MAIN, `the table lists ${name}, which is not in ${RULES}/`);
+}
+
+// ── how much is loaded with a file ──
+const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
+const notesFor = (path) => loaded.filter((rule) => rule.patterns.some((pattern) => pattern.test(path)));
+
+const forAt = process.argv.indexOf("--for");
+if (forAt !== -1) {
+  const path = posix.normalize(process.argv[forAt + 1] ?? "");
+  const notes = notesFor(path);
+  console.log(`${path}: ${notes.length} rules file(s), ${kb(notes.reduce((sum, rule) => sum + rule.size, 0))}, on top of ${kb(bytes(MAIN))} always loaded`);
+  for (const rule of notes) console.log(`  ${kb(rule.size).padStart(9)}  ${rule.name}`);
+}
+
+if (process.argv.includes("--report")) {
+  const SOURCE = /\.(rs|tsx?|mjs|js|css|py|sh|toml|ya?ml)$/;
+  const sources = tracked.filter((path) => SOURCE.test(path) && !path.includes("/vendor/"));
+  const hits = new Map(loaded.map((rule) => [rule.name, 0]));
+  const perFile = sources.map((path) => {
+    const notes = notesFor(path);
+    for (const rule of notes) hits.set(rule.name, hits.get(rule.name) + 1);
+    return { path, total: notes.reduce((sum, rule) => sum + rule.size, 0) };
+  });
+  perFile.sort((a, b) => a.total - b.total);
+  const at = (share) => perFile[Math.min(perFile.length - 1, Math.floor(perFile.length * share))]?.total ?? 0;
+  console.log(`Always loaded: ${kb(bytes(MAIN))} (${MAIN})`);
+  console.log(`Loaded with a source file (${sources.length} files): median ${kb(at(0.5))}, 90% under ${kb(at(0.9))}, most ${kb(at(1))}, none for ${perFile.filter((f) => f.total === 0).length}`);
+  console.log("Heaviest files:");
+  for (const { path, total } of perFile.slice(-5).reverse()) console.log(`  ${kb(total).padStart(9)}  ${path}`);
+  console.log("Notes by the number of source files that load them:");
+  for (const [name, count] of [...hits].sort((a, b) => b[1] - a[1]).slice(0, 10)) {
+    console.log(`  ${String(count).padStart(5)} files  ${kb(loaded.find((rule) => rule.name === name).size).padStart(9)}  ${name}`);
+  }
+}
+
+if (problems.length > 0) {
+  for (const line of problems) console.error(line);
+  console.error(`\n${problems.length} problem${problems.length === 1 ? "" : "s"} in the notes.`);
+  process.exit(1);
+}
+console.log(`notes: ${rules.length} rules files, ${tableRows.size} table rows, every glob matches a file`);
