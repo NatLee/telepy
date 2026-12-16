@@ -13,9 +13,9 @@
  *   後端還沒設定過(null)則把本機偏好推上去。
  *   On change → write cookie + POST backend. After login: apply the backend value if set;
  *   if the backend value is still null (never chosen), push the local preference up instead.
- * - 翻譯 / Translations: locales/en.ts 是 key 的唯一來源(TranslationKey 型別),zh-TW/ja 以
+ * - 翻譯 / Translations: locales/en/<namespace>.ts 是 key 的唯一來源(合成 en.ts 的 TranslationKey 型別),zh-TW/ja 以
  *   Record<TranslationKey, string> 強制補齊 — 少 key 會編譯錯誤。t() 支援 {var} 插值。
- *   en.ts is the source of truth for keys; zh-TW/ja must cover every key (compile error otherwise).
+ *   en/<namespace>.ts is the source of truth for keys (en.ts puts the namespaces together); zh-TW/ja must cover every key (compile error otherwise).
  */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { TranslationKey } from "@/locales/en";

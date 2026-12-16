@@ -1,0 +1,53 @@
+/** `nav.*` — English: the source of truth for these keys. 英文，這些 key 的唯一來源。 */
+export const nav = {
+    // ── 導覽 / Navigation & layout ─────────────────────────────────
+    "nav.tunnels": "Tunnels",
+    "nav.keys": "Keys",
+    "nav.peopleGroups": "Groups",
+    "nav.sessions": "Live sessions",
+    "nav.recordings": "Recordings",
+    "nav.logs": "Logs",
+    "nav.webhooks": "Webhooks",
+    "nav.activity": "AI activity",
+    "nav.settings": "Site settings",
+    "nav.admin": "Admin",
+    "nav.logout": "Logout",
+    "nav.roleAdministrator": "Administrator",
+    "nav.roleUser": "User",
+    "nav.dashboard": "Dashboard",
+    "nav.toggleMenu": "Toggle navigation menu",
+    "nav.navigationMenu": "Navigation Menu",
+    "nav.collapseSidebar": "Collapse sidebar",
+    "nav.expandSidebar": "Expand sidebar",
+    "nav.preferences": "Preferences",
+    "nav.cheatsheet": "Commands",
+    "nav.network": "Network",
+    "nav.desktop": "Remote desktop",
+    "nav.terminal": "Terminal",
+    "nav.sectionConnect": "Connect",
+    "nav.sectionRecords": "Sessions & logs",
+    "nav.sectionAccess": "Access",
+    "nav.sectionIntegrations": "Integrations",
+    "nav.mcp": "MCP",
+    "nav.adminLogs": "Audit log",
+    "nav.adminActivity": "All AI activity",
+    "nav.adminSessions": "All live sessions",
+    "nav.adminRecordings": "All recordings",
+    "nav.adminWebhooks": "Site webhooks",
+    "nav.adminCommands": "Site command rules",
+
+    // ── 指令規則 / Command rules ──
+    "nav.commands": "Command rules",
+
+    "nav.api": "API",
+    "nav.adminHealth": "Server health",
+    "nav.adminApiActivity": "All API activity",
+
+    "nav.adminNotifications": "Site notifications",
+    "nav.areaPeople": "Users & access",
+    "nav.areaRules": "Rules & alerts",
+    "nav.areaActivity": "Site activity",
+    "nav.areaApiActivity": "API activity",
+
+    "nav.sshTidy": "SSH config editor",
+} as const;

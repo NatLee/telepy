@@ -26,7 +26,8 @@ too.
   it that way.
 - Frontend: `cd src/frontend && npm ci`, then `npm test` (unit tests; Node 22.18+ or 23.6+ runs the `.ts` files
   directly), `npx tsc --noEmit` and `npm run build`. Every user-visible string goes through i18n: add the key to
-  `src/locales/en.ts`, then to `zh-TW.ts` and `ja.ts` (the type check fails until all three agree). After adding
+  `src/locales/en/<namespace>.ts` (the namespace is the key's first part), then to the same file under `zh-TW/` and
+  `ja/` (the type check fails until all three agree). After adding
   UI text with new Chinese or Japanese characters, re-run `python3 scripts/subset-huninn.py` from `src/frontend`
   (needs `pip install fonttools brotli`) so they land in the small UI font file.
 - New dependencies must be compatible with the AGPL-3.0 (MIT, BSD, Apache-2.0, MPL-2.0, LGPL and the like are

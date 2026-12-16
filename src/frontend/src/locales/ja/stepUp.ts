@@ -1,0 +1,26 @@
+import type { stepUp as source } from "../en/stepUp.ts";
+
+export const stepUp: Record<keyof typeof source, string> = {
+    "stepUp.reauthDescription": "このトンネルはセッションを開く前に本人確認を求めます。このタブでは 15 分間有効です。",
+    "stepUp.confirmed": "確認しました（15 分間有効）",
+    "stepUp.failed": "本人確認できませんでした",
+    "stepUp.enrollTitle": "2 段階認証を設定",
+    "stepUp.enrollDescription": "このトンネルは認証アプリまたはパスキーでの本人確認を求めます。ここで追加してから続けてください。",
+    "stepUp.enrollContinue": "続ける",
+    "stepUp.neededXterm": "[本人確認] このトンネルはまず本人確認を求めています…",
+    "stepUp.deniedCard": "このトンネルはセッションを開く前に本人確認を求めます。ページを再読み込みしてもう一度お試しください。",
+    "stepUp.sectionTitle": "セッション前に本人確認",
+    "stepUp.sectionDescription": "重要なデバイス向け：あなたを含む全員が、ここでセッションを開く前に認証コードまたはパスキーで確認します。",
+    "stepUp.off": "オフ",
+    "stepUp.on": "必須",
+    "stepUp.onReadOnly": "必須：ここでセッションを開く前に本人確認があります。",
+    "stepUp.offReadOnly": "不要。",
+    "stepUp.whatHappens": "ターミナル、ファイル、リモートブラウザーとデスクトップ、ネットワークスキャンは、タブごとに最大 15 分に一度確認を求めます。ノート PC から Telepy 経由の SSH は、Web で確認してから 15 分間使えます。AI エージェントはこのトンネルでセッションを開けません。",
+    "stepUp.turnedOn": "このトンネルのセッションは本人確認が必要になりました",
+    "stepUp.turnedOff": "このトンネルは本人確認を求めなくなりました",
+    "stepUp.enrollFirst": "まず自分のアカウントで 2 段階認証を設定してください（設定 → セキュリティ）。そうしないとあなた自身も開けなくなります。",
+    "stepUp.changeFailed": "設定を変更できませんでした",
+    "stepUp.chip": "要確認",
+    "stepUp.chipHint": "セッションを開く前に本人確認があります",
+    "stepUp.sshBlocked": "{name} への SSH には本人確認が必要です。ここで確認してから、もう一度 ssh を実行してください。",
+};

@@ -1,0 +1,31 @@
+import type { firstLogin as source } from "../en/firstLogin.ts";
+
+export const firstLogin: Record<keyof typeof source, string> = {
+    // ── 初回セットアップ / First login ─────────────────────────────
+    "firstLogin.title": "管理者アカウントを作成",
+    "firstLogin.subtitle": "このサーバーにはまだアカウントがありません。最初に作成したアカウントに管理者権限がすべて付与されます。",
+    "firstLogin.badge": "初期セットアップ",
+    "firstLogin.creating": "アカウントを作成中…",
+    "firstLogin.googleHint": "選択した Google アカウントが管理者になります。",
+    "firstLogin.panelTitle": "3 ステップでセットアップ",
+    "firstLogin.panelBody": "管理者を作成してトンネルを追加し、生成されたスクリプトをデバイスで実行するだけ。数秒でオンラインになります。",
+    "firstLogin.panelNote": "ユーザーとサイト設定は後から「設定」で管理できます。",
+    "firstLogin.step1Title": "管理者を作成",
+    "firstLogin.step1Body": "すべてのトンネル・ユーザー・サイト設定を管理できます。",
+    "firstLogin.step2Title": "トンネルを追加",
+    "firstLogin.step2Body": "名前を付けて、デバイスの公開鍵を貼り付けます。",
+    "firstLogin.step3Title": "デバイスを接続",
+    "firstLogin.step3Body": "生成された SSH / AutoSSH / systemd / PowerShell / Docker スクリプトをデバイスで実行します。",
+    "firstLogin.usernamePlaceholder": "ユーザー名を決めてください",
+    "firstLogin.passwordPlaceholder": "強力なパスワードを設定",
+    "firstLogin.confirmPassword": "パスワードの確認",
+    "firstLogin.confirmPasswordPlaceholder": "パスワードをもう一度入力",
+    "firstLogin.createAccount": "アカウントを作成してサインイン",
+    "firstLogin.alreadyHaveAccount": "すでにアカウントをお持ちですか？サインイン",
+    "firstLogin.usernamePasswordSame": "ユーザー名とパスワードを同じにすることはできません。",
+    "firstLogin.passwordsMismatchToast": "パスワードが一致しません。",
+    "firstLogin.registrationFailed": "登録に失敗しました",
+    "firstLogin.adminCreated": "管理者アカウントを作成しました。",
+    "firstLogin.autoLoginFailed": "自動ログインに失敗しました。サインインしてください。",
+    "firstLogin.operationFailed": "操作に失敗しました",
+};

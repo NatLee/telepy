@@ -1,0 +1,38 @@
+/** `tunnelActions.*` — English: the source of truth for these keys. 英文，這些 key 的唯一來源。 */
+export const tunnelActions = {
+    // ── Tunnel 動作選單 / Tunnel actions ───────────────────────────
+    "tunnelActions.aria": "Tunnel actions",
+    "tunnelActions.logs": "Connection logs",
+    "tunnelActions.targetServerUsers": "Target Server Users",
+    "tunnelActions.viewTargetUsers": "View Target Server Users",
+    "tunnelActions.shareTunnel": "Share Tunnel",
+    "tunnelActions.manageSharing": "Manage Sharing",
+    "tunnelActions.leaveTunnel": "Leave Tunnel",
+    "tunnelActions.more": "More",
+    "tunnelActions.portForwarding": "Port forwarding",
+    "tunnelActions.portForwardingHint": "Forward ports, SOCKS proxy, copy files — with diagrams",
+    "tunnelActions.sshConfig": "SSH config",
+    "tunnelActions.sshConfigHint": "Host entry for your ~/.ssh/config",
+    "tunnelActions.network": "LAN hosts",
+    "tunnelActions.networkHint": "Machines behind this device, scan and connect",
+    "tunnelActions.desktopHint": "See and control its screen (RDP / VNC) in the browser",
+    "tunnelActions.installScript": "Device install script",
+    "tunnelActions.targetServerUsersHint": "OS accounts you can log in as on the device",
+    "tunnelActions.shareHint": "Give other Telepy users access",
+    "tunnelActions.logsHint": "Logins, disconnects and refused attempts",
+    "tunnelActions.leaveHint": "Remove this shared tunnel from your list",
+    "tunnelActions.deleteTunnel": "Delete tunnel",
+    "tunnelActions.deleteHint": "Removes the tunnel and its key for everyone",
+    "tunnelActions.terminalHint": "Open a web shell on the device",
+    "tunnelActions.filesHint": "Browse, upload and download files (SFTP)",
+    "tunnelActions.browserHint": "Browse the web from the device's network",
+    "tunnelActions.offlineHint": "the device is offline right now",
+    "tunnelActions.deviceKeys": "Device keys",
+    "tunnelActions.deviceKeysHint": "Put your SSH keys on this device",
+
+    "tunnelActions.moveToGroup": "Move to group",
+    "tunnelActions.moveToGroupHint": "Your own folders for this list",
+
+    "tunnelActions.groupQuick": "Quick access",
+    "tunnelActions.groupPage": "Tunnel page",
+} as const;
