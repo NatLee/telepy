@@ -94,3 +94,15 @@ test("a tunnel's device key gets a section of its own, even when it is someone's
     // 搜尋也找得到裝置名稱。/ The search finds the device's name too.
     assert.equal(rowMatches(rs[1], ["mac-mini"]), true);
 });
+
+import { readFileSync } from "node:fs";
+import { batches, MAX_REMOVE_BATCH } from "./keyRows.ts";
+
+test("a bulk removal past the backend's limit goes in several batches", () => {
+    const rust = readFileSync(new URL("../../../backend-api/src/api/device_keys.rs", import.meta.url), "utf8");
+    assert.equal(MAX_REMOVE_BATCH, Number(/const MAX_BATCH: usize = ([\d_]+);/.exec(rust)?.[1].replaceAll("_", "")));
+    assert.deepEqual(batches([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
+    assert.deepEqual(batches([], 2), []);
+    assert.deepEqual(batches([1, 2], 10), [[1, 2]]);
+    assert.equal(batches(Array.from({ length: 12_945 }, (_, i) => i), MAX_REMOVE_BATCH).length, 2);
+});

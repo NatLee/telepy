@@ -134,6 +134,32 @@ impl DeviceKeys {
         p
     }
 
+    /// 同 [`Self::platform`]，但探測失敗（那個帳號登不進去）就換下一個帳號再試：平台決定「哪些帳號共用一個檔」，一個帳號
+    /// 登不進去不該讓整台被當成「不是 Windows」。全部失敗才回最後那次失敗的結果。
+    /// As [`Self::platform`], but a failed probe (that account cannot log in) is tried again through the next account:
+    /// the platform decides which accounts share a file, and one account that cannot log in must not make the whole
+    /// device count as "not Windows". Only when all fail is the last failed answer returned.
+    pub async fn platform_via(&self, state: &AppState, reverse_port: i64, usernames: &[String]) -> platform::Platform {
+        // 快取裡是「探測失敗」的答案時不拿來用：那是別的帳號、別的時候失敗的，現在給的第一個帳號也許登得進去。
+        // A cached "probe failed" answer is not used: it failed through some other account at some other time, and the
+        // first account given now may well get in.
+        let mut last = match self.cached_platform(reverse_port) {
+            Some(p) if p.error.is_none() => return p,
+            Some(p) => p,
+            None => platform::Platform::not_windows(),
+        };
+        for username in usernames {
+            // 只忘掉失敗的平台答案（每個帳號的檔案位置留著）。/ Forget only the failed platform answer (each account's
+            // file location stays).
+            self.platforms.locked().remove(&reverse_port);
+            last = self.platform(state, reverse_port, username).await;
+            if last.error.is_none() {
+                break;
+            }
+        }
+        last
+    }
+
     /// 不連裝置：快取裡（還新的）平台。/ The cached platform, if still fresh; never dials the device.
     pub fn cached_platform(&self, reverse_port: i64) -> Option<platform::Platform> {
         self.platforms.locked().get(&reverse_port).filter(|c| c.fresh(Instant::now())).map(|c| c.platform.clone())
@@ -281,6 +307,36 @@ pub fn diff(desired: &Desired, installed: &[Installed]) -> BTreeMap<String, Acco
         .collect()
 }
 
+/// 這一輪該同步的帳號：有差異，或檔案與紀錄還沒對過（`unsettled`）；失敗過的要等過了重試時間（`ready`）。`force` = 全部。
+/// The accounts due this round: a difference, or a file and records that are not settled (`unsettled`); one that
+/// failed waits until its retry time has passed (`ready`). `force` = all of them.
+pub fn due_accounts(diffs: &BTreeMap<String, AccountDiff>, unsettled: &BTreeSet<String>, force: bool, ready: impl Fn(&str) -> bool) -> Vec<String> {
+    diffs.iter().filter(|(acct, d)| force || ((!d.is_empty() || unsettled.contains(*acct)) && ready(acct))).map(|(acct, _)| acct.clone()).collect()
+}
+
+/// 把該同步的帳號分成檔案單位：每個帳號帶上跟它共用同一個檔的帳號（從 `names` 裡找，它們自己不一定到期），每個帳號只出現
+/// 在一個單位裡。不是 Windows 管理員的帳號自己一個單位。
+/// Group the due accounts into file units: each account with the accounts that share its file (found among `names`;
+/// they need not be due themselves), every account in one unit only. An account that is not a Windows administrator
+/// is a unit of its own.
+pub fn file_units<'a>(platform: &platform::Platform, due: &[String], names: impl IntoIterator<Item = &'a String> + Clone) -> Vec<Vec<String>> {
+    let mut units: Vec<Vec<String>> = Vec::new();
+    let mut placed: BTreeSet<String> = BTreeSet::new();
+    for acct in due {
+        if !placed.insert(acct.clone()) {
+            continue;
+        }
+        let mut unit = vec![acct.clone()];
+        for mate in platform.file_mates(acct, names.clone()) {
+            if placed.insert(mate.clone()) {
+                unit.push(mate);
+            }
+        }
+        units.push(unit);
+    }
+    units
+}
+
 /// Telepy 登入這台裝置會用的金鑰：這條隧道自己的那把。/ The key Telepy logs in with: the tunnel's own.
 pub async fn service_bares(state: &AppState, tunnel_id: i64) -> anyhow::Result<BTreeSet<String>> {
     let mut set = BTreeSet::new();
@@ -342,50 +398,84 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
             Some(_) => {}
         }
     }
-    // 不再有任何金鑰的帳號：清掉它的同步狀態。/ Forget the status of accounts with nothing to manage.
+    // 不再有任何金鑰的帳號：清掉它的同步狀態（還沒對過的留著）。還沒對過的帳號記下來（見下面「該做的」）。
+    // Forget the status of accounts with nothing to manage (an unsettled one stays); remember the unsettled ones.
+    let mut unsettled: BTreeSet<String> = BTreeSet::new();
     for s in db::device_keys::sync_for_tunnel(&state.db, tunnel.id).await? {
+        // 還在這台的帳號（有要裝的、有紀錄，或是登入帳號）才留著「還沒對過」。帳號已經不是這條通道的、名下也沒有任何紀錄：
+        // Telepy 在那裡沒有東西可管了，連標記一起清掉，不會對一個不存在的帳號一直試。
+        // "Unsettled" is kept only for an account still on this device (something wanted, something recorded, or a
+        // login account). One that is no longer the tunnel's and has no record at all leaves Telepy nothing to manage
+        // there, so its status goes with the marker instead of being tried for ever.
         if !diffs.contains_key(&s.username) {
             db::device_keys::sync_delete(&state.db, tunnel.id, &s.username).await?;
+        } else if s.unsettled {
+            unsettled.insert(s.username);
         }
     }
+    // 該做的帳號：有差異，或檔案與紀錄還沒對過——上次同步動了紀錄之後沒有做完（寫檔回報錯誤、中途被打斷）。之後清單又被
+    // 改回原樣時差異會變成空的，但裝置上的檔案與紀錄不一定對得上（檔案可能其實寫進去了），只看差異就永遠不會再去核對。
+    // 單純登不進去、讀不到（什麼都還沒動）不算：那種失敗照舊只在有差異時重試，不會對一個登不進去的帳號沒完沒了地試。
+    // The accounts that are due: a difference, or a file and records that are not settled — the last sync touched the
+    // records and did not finish (the write reported an error, or it was cut half way). The list may be changed back
+    // afterwards so that the difference is empty again while the file on the device and the records need not agree
+    // (the write may have gone through), and judging by the difference alone would never look again. A plain failure
+    // to log in or read (nothing touched yet) does not count: that is retried only while there is a difference, as
+    // before, so an account that cannot be logged in to is not tried for ever.
     let now = Instant::now();
-    let todo: Vec<&String> = diffs
-        .iter()
-        .filter(|(acct, d)| force || (!d.is_empty() && state.device_keys.retry_at.locked().get(&(tunnel.id, (*acct).clone())).is_none_or(|t| *t <= now)))
-        .map(|(acct, _)| acct)
-        .collect();
-    if todo.is_empty() {
+    let due = due_accounts(&diffs, &unsettled, force, |acct| state.device_keys.retry_at.locked().get(&(tunnel.id, acct.to_string())).is_none_or(|t| *t <= now));
+    if due.is_empty() {
         return Ok(SyncOutcome::Done { changed: false, errors: 0 });
     }
     if !online(state, tunnel.reverse_port) {
         return Ok(SyncOutcome::Offline);
     }
+    // 同步的單位是「檔案」，不是帳號：Windows 上本機 Administrators 的成員共用同一個 `administrators_authorized_keys`，
+    // 它們一次讀、一次寫、一起更新紀錄（[`sync_unit`]）。各自同步的話，一個帳號不再需要某把金鑰會把另一個帳號還要的那行刪掉，
+    // 而且兩個帳號之間只要有一個失敗，就會留下「檔案裡有、沒有任何紀錄」（Telepy 再也移不掉）或「有紀錄、檔案裡沒有」的金鑰。
+    // 平台只問一次，分組和開檔用同一份答案。
+    // The unit of a sync is the file, not the account: on Windows the members of the local Administrators group share
+    // one `administrators_authorized_keys`, so they are read once, written once and recorded together ([`sync_unit`]).
+    // Synced one by one, an account no longer needing a key removed the line another still wanted, and a failure
+    // between two of them left keys in the file with no record at all (which Telepy can never remove) or recorded but
+    // absent. The platform is asked once; grouping and opening the file use that one answer.
+    // 探測先用到期的帳號，都不行再用這台其他已知的帳號：到期的那個剛好登不進去時，另一個管理員帳號仍然能回答「誰共用這個檔」，
+    // 也能代它把檔案改好。
+    // The probe goes through the due accounts first and then the device's other known accounts: when the due one happens
+    // to be the one that cannot log in, another administrator account can still answer "who shares this file" — and fix
+    // the file in its place.
+    let candidates: Vec<String> = due.iter().chain(diffs.keys().filter(|a| !due.contains(a))).cloned().collect();
+    let platform = state.device_keys.platform_via(state, tunnel.reverse_port, &candidates).await;
+    let units = file_units(&platform, &due, diffs.keys());
     let (mut changed, mut errors) = (false, 0usize);
     // 停用帳號的金鑰被移掉了：每條隧道記一筆（哪些帳號、誰的）。/ Keys of disabled accounts removed: one event per tunnel.
     let disabled = db::users::inactive_ids(&state.db).await?;
     let mut owner_removed: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
-    for acct in todo {
-        let empty = BTreeMap::new();
-        let want = desired.get(acct).unwrap_or(&empty);
-        let mine: Vec<&Installed> = installed.iter().filter(|i| &i.username == acct).collect();
-        let protected: BTreeSet<String> = BTreeSet::from([own.bare.clone()]);
-        match sync_account(state, &tunnel, acct, want, &mine, &own, &protected).await {
+    let empty = BTreeMap::new();
+    let protected: BTreeSet<String> = BTreeSet::from([own.bare.clone()]);
+    for unit in &units {
+        let members: Vec<Member<'_>> = unit.iter().map(|acct| Member { account: acct, want: desired.get(acct).unwrap_or(&empty), installed: installed.iter().filter(|i| &i.username == acct).collect() }).collect();
+        match sync_unit(state, &tunnel, &platform, &members, &own, &protected).await {
             Ok((c, removed)) => {
                 changed |= c;
-                for i in mine.iter().filter(|i| removed.contains(&i.key_bare)) {
-                    if let Some(uid) = i.user_id.filter(|u| disabled.contains(u)) {
-                        owner_removed.entry(uid).or_default().insert(acct.clone());
+                for m in &members {
+                    for i in m.installed.iter().filter(|i| removed.contains(&i.key_bare)) {
+                        if let Some(uid) = i.user_id.filter(|u| disabled.contains(u)) {
+                            owner_removed.entry(uid).or_default().insert(m.account.to_string());
+                        }
                     }
+                    state.device_keys.retry_at.locked().remove(&(tunnel.id, m.account.to_string()));
+                    db::device_keys::sync_set(&state.db, tunnel.id, m.account, None).await?;
                 }
-                state.device_keys.retry_at.locked().remove(&(tunnel.id, acct.clone()));
-                db::device_keys::sync_set(&state.db, tunnel.id, acct, None).await?;
             }
             Err(e) => {
-                errors = errors.saturating_add(1);
                 let msg = format!("{e:#}");
-                tracing::warn!(tunnel_id = tunnel.id, account = %acct, error = %msg, "device keys: sync failed");
-                state.device_keys.retry_at.locked().insert((tunnel.id, acct.clone()), now.plus(RETRY_AFTER));
-                db::device_keys::sync_set(&state.db, tunnel.id, acct, Some(&msg)).await?;
+                for m in &members {
+                    errors = errors.saturating_add(1);
+                    tracing::warn!(tunnel_id = tunnel.id, account = %m.account, error = %msg, "device keys: sync failed");
+                    state.device_keys.retry_at.locked().insert((tunnel.id, m.account.to_string()), now.plus(RETRY_AFTER));
+                    db::device_keys::sync_set(&state.db, tunnel.id, m.account, Some(&msg)).await?;
+                }
             }
         }
     }
@@ -408,33 +498,134 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
     Ok(SyncOutcome::Done { changed, errors })
 }
 
-/// 讀檔 → 規劃 → （需要時）原子寫回 → 更新「已裝」紀錄。回傳檔案是否有變。
-/// `own` = 這條隧道自己的服務金鑰（一定要在）。/ `own` = the tunnel's own key (always wanted).
-async fn sync_account(
-    state: &AppState,
-    tunnel: &Tunnel,
-    account: &str,
-    want: &BTreeMap<String, DesiredKey>,
-    installed: &[&Installed],
-    own: &WantedKey,
-    protected: &BTreeSet<String>,
-) -> anyhow::Result<(bool, Vec<String>)> {
-    let file = remote::AuthorizedKeysFile::open(state, account, tunnel.reverse_port, true, true).await?;
-    let content = file.read().await?;
-    let mut wanted: Vec<WantedKey> = want.values().map(|d| WantedKey { bare: d.bare.clone(), comment: d.comment.clone() }).collect();
+/// 一個檔案單位裡的一個帳號。/ One account of a file unit.
+struct Member<'a> {
+    account: &'a str,
+    /// 這個帳號應該有的金鑰。/ The keys this account should have.
+    want: &'a BTreeMap<String, DesiredKey>,
+    /// Telepy 記錄裝在這個帳號的。/ What Telepy recorded as installed for this account.
+    installed: Vec<&'a Installed>,
+}
+
+/// 跟 `account` 共用同一個金鑰檔的別的帳號還要的金鑰（照給的平台判斷）。手動移除（`api::device_keys::audit_remove`）用：
+/// 從一個管理員帳號的卡片移掉一行，不能把另一個管理員帳號還要的拿掉。
+/// The keys still wanted by the other accounts sharing `account`'s key file (judged by the platform given). For the
+/// manual removal (`api::device_keys::audit_remove`): removing a line from one administrator's card must not take what
+/// another administrator still wants.
+pub fn mates_keys(platform: &platform::Platform, account: &str, desired: &Desired) -> BTreeSet<String> {
+    platform.file_mates(account, desired.keys()).iter().filter_map(|m| desired.get(m)).flat_map(|keys| keys.keys().cloned()).collect()
+}
+
+/// 同步一個檔案單位（共用同一個檔的帳號；通常只有一個）：讀檔 → 規劃 → 記下「已裝」→（需要時）寫回 → 清掉不再需要的紀錄。
+/// 回傳檔案是否有變、移掉了哪些金鑰。
+/// - 要留在檔案裡的 = 每個成員要的聯集 + 這條隧道自己的服務金鑰（`own`）；Telepy 管的 = 每個成員名下紀錄的聯集。所以一把金鑰
+///   只要還有一個成員要就留著，都不要了才移除，而且紀錄在同一次裡一起換手。
+/// - 紀錄先寫、檔案後寫：檔案裡有、紀錄卻沒有的金鑰，Telepy 會當成別人手動加的而永遠不移除，所以寧可先記。寫檔回報失敗時
+///   重讀一次：確定不在檔案裡的才把這次新記的拿掉（有些寫入其實成功了才回報錯誤）；讀不到就留著紀錄。不論哪一種，這個單位
+///   都算失敗，[`sync_tunnel`] 會再試，不看差異是不是空的。
+/// - 用哪個成員登入：照順序試到一個能開檔、讀檔的（其中一個帳號登不進去，不該卡住其他帳號的金鑰）。
+///
+/// Sync one file unit (the accounts sharing one file; usually a single account): read → plan → record "installed" →
+/// write back when needed → drop the records no longer wanted. Returns whether the file changed and which keys left.
+/// - What stays in the file = the union of what every member wants + the tunnel's own service key (`own`); what Telepy
+///   manages = the union of every member's records. So a key stays while any member wants it and leaves when none does,
+///   and the records change hands in that same pass.
+/// - Records go first and the file second: a key in the file without a record would count as added by hand and never
+///   be removed. When the write reports a failure the file is read once more: only the records added in this pass for
+///   keys that are certainly not in the file are taken back (some writes go through before they report an error); if
+///   it cannot be read the records stay. Either way the unit counts as failed and [`sync_tunnel`] tries again whatever
+///   the difference says.
+/// - Which member logs in: each in turn until one can open and read the file (one account that cannot log in must not
+///   hold up the other accounts' keys).
+async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platform, members: &[Member<'_>], own: &WantedKey, protected: &BTreeSet<String>) -> anyhow::Result<(bool, Vec<String>)> {
+    let mut opened = None;
+    let mut last_error = None;
+    for m in members {
+        let attempt = async {
+            let file = remote::AuthorizedKeysFile::open_on(state, m.account, tunnel.reverse_port, true, true, platform).await?;
+            let content = file.read().await?;
+            anyhow::Ok((file, content))
+        };
+        match attempt.await {
+            Ok((file, content)) => {
+                opened = Some((m.account, file, content));
+                break;
+            }
+            Err(e) => last_error = Some(e),
+        }
+    }
+    let Some((login, file, content)) = opened else {
+        return Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no account to sync")));
+    };
+    let mut wanted: BTreeMap<&str, WantedKey> = BTreeMap::new();
+    let mut managed: BTreeSet<String> = BTreeSet::new();
+    for m in members {
+        for d in m.want.values() {
+            wanted.entry(d.bare.as_str()).or_insert_with(|| WantedKey { bare: d.bare.clone(), comment: d.comment.clone() });
+        }
+        managed.extend(m.installed.iter().map(|i| i.key_bare.clone()));
+    }
+    let mut wanted: Vec<WantedKey> = wanted.into_values().collect();
     wanted.push(own.clone());
-    let managed: BTreeSet<String> = installed.iter().map(|i| i.key_bare.clone()).collect();
     let plan = authorized_keys::plan(&content, &wanted, &managed, protected);
+    // 從這裡開始會動紀錄與檔案：先標上「還沒對過」，整段成功才清掉。
+    // From here on records and the file are touched: mark "unsettled" first, cleared only when all of it succeeded.
+    let accounts: Vec<&str> = members.iter().map(|m| m.account).collect();
+    db::device_keys::sync_unsettled(&state.db, tunnel.id, &accounts, true).await?;
+    let mut records: Vec<db::device_keys::NewInstalled<'_>> = Vec::new();
+    let mut fresh: Vec<(&str, &DesiredKey)> = Vec::new();
+    for m in members {
+        for d in m.want.values() {
+            if !m.installed.iter().any(|i| i.key_bare == d.bare) {
+                fresh.push((m.account, d));
+            }
+            records.push(db::device_keys::NewInstalled { username: m.account, key_bare: &d.bare, fingerprint: &d.fingerprint, user_key_id: d.user_key_id, user_id: d.user_id });
+        }
+    }
+    db::device_keys::installed_insert_many(&state.db, tunnel.id, &records).await?;
     if let Some(new) = &plan.content {
-        file.write(new).await?;
+        if let Err(e) = file.write(new).await {
+            // 寫檔回報失敗，但不一定真的沒寫進去：重新開檔讀一次（同一個物件記著開檔時的狀態，不能用它）。確定不在檔案裡的，
+            // 才把這次新記的拿掉；開不了、讀不到就留著紀錄——留著的金鑰之後還移得掉，沒紀錄的就永遠移不掉了。
+            // The write reported a failure, which need not mean nothing was written: the file is opened and read afresh
+            // (the same object remembers how the file was when it was opened and cannot be asked). Only records added in
+            // this pass for keys certainly not in the file are taken back; when it cannot be opened or read the records
+            // stay — a recorded key can still be removed later, an unrecorded one never could.
+            let path = file.path().to_string();
+            drop(file);
+            let reread = async {
+                let again = remote::AuthorizedKeysFile::open_on(state, login, tunnel.reverse_port, false, true, platform).await?;
+                // 重新開到的不是同一個檔（找檔的結果變了）：它說不了剛才那個檔的事。/ Not the same file this time (locating
+                // it gave another answer): it cannot speak for the file just written.
+                anyhow::ensure!(again.path() == path, "the key file is now {} (was {path})", again.path());
+                again.read().await
+            };
+            if let Ok(now) = reread.await {
+                let present: BTreeSet<String> = authorized_keys::parse_authorized_keys(&now).into_iter().filter_map(|l| l.key.map(|k| k.bare)).collect();
+                for (account, d) in fresh.iter().filter(|(_, d)| !present.contains(&d.bare)) {
+                    if let Err(undo) = db::device_keys::installed_delete(&state.db, tunnel.id, account, &d.bare).await {
+                        tracing::warn!(tunnel_id = tunnel.id, account, error = %undo, "device keys: could not take back the record of a key whose write failed");
+                    }
+                }
+            }
+            return Err(e);
+        }
     }
-    db::tunnel_keys::mark_installed(&state.db, tunnel.id, account).await?;
-    for d in want.values() {
-        db::device_keys::installed_insert(&state.db, tunnel.id, account, &d.bare, &d.fingerprint, Some(d.user_key_id), Some(d.user_id)).await?;
+    for m in members {
+        db::tunnel_keys::mark_installed(&state.db, tunnel.id, m.account).await?;
+        for i in &m.installed {
+            if !m.want.contains_key(&i.key_bare) {
+                db::device_keys::installed_delete(&state.db, tunnel.id, m.account, &i.key_bare).await?;
+            }
+        }
     }
-    for i in installed {
-        if !want.contains_key(&i.key_bare) {
-            db::device_keys::installed_delete(&state.db, tunnel.id, account, &i.key_bare).await?;
+    db::device_keys::sync_unsettled(&state.db, tunnel.id, &accounts, false).await?;
+    // 同一個檔的其他成員看到的也是這份內容：面板不該還拿它們上次自己讀到的舊內容去對。
+    // The other members of the file see this same content: the panel must not go on comparing with what each of them
+    // last read by itself.
+    if let Some(snap) = state.device_keys.snapshot(tunnel.reverse_port, login) {
+        for m in members.iter().filter(|m| m.account != login) {
+            state.device_keys.record_snapshot_at(tunnel.reverse_port, m.account, snap.content.clone(), snap.path.clone());
         }
     }
     Ok((plan.content.is_some(), plan.removed))
@@ -535,42 +726,77 @@ pub async fn forget_tunnel(state: &AppState, tunnel: &Tunnel, opts: CleanupOptio
         return Cleanup { online, accounts: Vec::new(), keys_left };
     }
     let port = tunnel.reverse_port;
-    let results: Vec<AccountCleanup> = futures::future::join_all(work.into_iter().map(|(account, managed)| {
-        let own = &own;
+    // 清理也以檔案為單位（同 [`sync_unit`]）：共用同一個檔的帳號各自同時改寫的話，後寫的那個會把前一個剛移掉的行寫回去。
+    // 不同檔案之間照舊同時進行。
+    // Cleanup works by file too (as [`sync_unit`]): accounts sharing one file, each rewriting it at the same time, let
+    // the later write put back the lines the earlier one had just removed. Different files still run side by side.
+    let names: Vec<String> = work.keys().cloned().collect();
+    let platform = state.device_keys.platform_via(state, port, &names).await;
+    let units = file_units(&platform, &names, names.iter());
+    let results: Vec<AccountCleanup> = futures::future::join_all(units.iter().map(|unit| {
+        let (own, work, platform) = (&own, &work, &platform);
         async move {
-            let run = clean_account(state, port, &account, &managed, own.as_deref());
-            match tokio::time::timeout(CLEANUP_TIMEOUT, run).await {
-                Ok(Ok((removed, service_key_removed))) => AccountCleanup { account, removed, service_key_removed, error: None },
-                Ok(Err(e)) => {
-                    tracing::info!(account = %account, error = %format!("{e:#}"), "device keys: cleanup after tunnel delete failed");
-                    AccountCleanup { account, removed: 0, service_key_removed: false, error: Some(format!("{e:#}")) }
-                }
-                Err(_) => AccountCleanup { account, removed: 0, service_key_removed: false, error: Some("timed out".to_string()) },
-            }
+            let run = clean_unit(state, port, platform, unit, work, own.as_deref());
+            let outcome = tokio::time::timeout(CLEANUP_TIMEOUT, run).await;
+            let is_own = |b: &String| own.as_deref() == Some(b.as_str());
+            unit.iter()
+                .map(|account| {
+                    let managed = work.get(account);
+                    match &outcome {
+                        Ok(Ok(removed)) => AccountCleanup {
+                            account: account.clone(),
+                            removed: removed.iter().filter(|b| !is_own(b) && managed.is_some_and(|m| m.contains(*b))).count(),
+                            service_key_removed: removed.iter().any(is_own) && managed.is_some_and(|m| m.iter().any(is_own)),
+                            error: None,
+                        },
+                        Ok(Err(e)) => {
+                            tracing::info!(account = %account, error = %format!("{e:#}"), "device keys: cleanup after tunnel delete failed");
+                            AccountCleanup { account: account.clone(), removed: 0, service_key_removed: false, error: Some(format!("{e:#}")) }
+                        }
+                        Err(_) => AccountCleanup { account: account.clone(), removed: 0, service_key_removed: false, error: Some("timed out".to_string()) },
+                    }
+                })
+                .collect::<Vec<_>>()
         }
     }))
-    .await;
+    .await
+    .into_iter()
+    .flatten()
+    .collect();
     let failed: BTreeSet<&str> = results.iter().filter(|r| r.error.is_some()).map(|r| r.account.as_str()).collect();
     let keys_left = if opts.device_keys { distinct(&mut installed.iter().filter(|i| failed.contains(i.username.as_str()))) } else { distinct(&mut installed.iter()) };
     Cleanup { online, accounts: results, keys_left }
 }
 
-/// 一個帳號：移掉 `managed`（使用者金鑰）與這條隧道自己的服務金鑰 `own`，一次寫回。
-/// 回傳（移掉的使用者金鑰數, 有沒有移掉服務金鑰）。/ One account, one rewrite: (user keys removed, the service key removed).
-async fn clean_account(state: &AppState, port: i64, account: &str, managed: &BTreeSet<String>, own: Option<&str>) -> anyhow::Result<(usize, bool)> {
-    let file = remote::AuthorizedKeysFile::open(state, account, port, false, true).await?;
-    if !file.exists() {
-        return Ok((0, false));
+/// 一個檔案單位：移掉每個成員名下的金鑰（`work`）與這條隧道自己的服務金鑰 `own`，一次寫回。用第一個開得了檔的成員登入。
+/// 回傳實際移掉的金鑰。
+/// One file unit, one rewrite: the keys recorded for each member (`work`) and the tunnel's own service key `own` leave.
+/// The login is the first member that can open the file. Returns the keys actually removed.
+async fn clean_unit(state: &AppState, port: i64, platform: &platform::Platform, unit: &[String], work: &BTreeMap<String, BTreeSet<String>>, own: Option<&str>) -> anyhow::Result<Vec<String>> {
+    let mut opened = None;
+    let mut last_error = None;
+    for account in unit {
+        match remote::AuthorizedKeysFile::open_on(state, account, port, false, true, platform).await {
+            Ok(file) => {
+                opened = Some(file);
+                break;
+            }
+            Err(e) => last_error = Some(e),
+        }
     }
-    let mut remove = managed.clone();
+    let Some(file) = opened else {
+        return Err(last_error.unwrap_or_else(|| anyhow::anyhow!("no account to clean")));
+    };
+    if !file.exists() {
+        return Ok(Vec::new());
+    }
+    let mut remove: BTreeSet<String> = unit.iter().filter_map(|a| work.get(a)).flatten().cloned().collect();
     remove.extend(own.map(str::to_string));
     let plan = authorized_keys::plan(&file.read().await?, &[], &remove, &BTreeSet::new());
     if let Some(new) = &plan.content {
         file.write(new).await?;
     }
-    let is_own = |b: &String| own == Some(b.as_str());
-    let removed = plan.removed.iter().filter(|b| managed.contains(*b) && !is_own(b)).count();
-    Ok((removed, plan.removed.iter().any(is_own)))
+    Ok(plan.removed)
 }
 
 /// 背景同步：清單變動（kick）立刻跑；平時每 TICK 檢查一次（裝置剛上線也會在這時補上）。
@@ -619,6 +845,32 @@ mod tests {
 
     fn inst(user: &str, bare: &str) -> Installed {
         Installed { tunnel_id: 1, username: user.into(), key_bare: bare.into(), fingerprint: String::new(), user_key_id: None, user_id: None, installed_at: String::new() }
+    }
+
+    #[test]
+    fn an_account_is_due_by_its_difference_or_by_an_unsettled_file() {
+        let mut diffs: BTreeMap<String, AccountDiff> = BTreeMap::new();
+        diffs.insert("changed".into(), AccountDiff { to_add: vec!["k".into()], to_remove: vec![] });
+        diffs.insert("unsettled".into(), AccountDiff::default());
+        diffs.insert("fine".into(), AccountDiff::default());
+        diffs.insert("waiting".into(), AccountDiff { to_add: vec![], to_remove: vec!["k".into()] });
+        let unsettled = BTreeSet::from(["unsettled".to_string(), "waiting".to_string()]);
+        // 差異是空的但檔案與紀錄還沒對過：照樣到期。重試時間還沒到的先等。/ An empty difference with an unsettled file is still due; one whose retry time has not come waits.
+        assert_eq!(due_accounts(&diffs, &unsettled, false, |a| a != "waiting"), ["changed", "unsettled"]);
+        assert_eq!(due_accounts(&diffs, &BTreeSet::new(), false, |_| true), ["changed", "waiting"]);
+        assert_eq!(due_accounts(&diffs, &unsettled, true, |_| false), ["changed", "fine", "unsettled", "waiting"]);
+    }
+
+    #[test]
+    fn accounts_sharing_a_file_sync_as_one_unit() {
+        let names = ["guest".to_string(), "nat".to_string(), "ops".to_string(), "root".to_string()];
+        let win = platform::Platform { windows: true, program_data: Some("/C:/ProgramData".into()), admins: BTreeSet::from(["nat".to_string(), "ops".to_string()]), error: None };
+        // 只有 ops 到期：nat 跟它同一個檔，一起同步；guest 自己一個單位。/ Only ops is due: nat shares its file and comes along; guest is a unit of its own.
+        assert_eq!(file_units(&win, &["guest".to_string(), "ops".to_string()], &names), [vec!["guest".to_string()], vec!["ops".to_string(), "nat".to_string()]]);
+        // 兩個管理員都到期：還是一個單位、各出現一次。/ Both administrators due: still one unit, each once.
+        assert_eq!(file_units(&win, &["nat".to_string(), "ops".to_string()], &names), [vec!["nat".to_string(), "ops".to_string()]]);
+        // 不是 Windows：每個帳號自己一個。/ Not Windows: every account alone.
+        assert_eq!(file_units(&platform::Platform::not_windows(), &["nat".to_string(), "ops".to_string()], &names), [vec!["nat".to_string()], vec!["ops".to_string()]]);
     }
 
     #[test]

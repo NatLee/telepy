@@ -688,7 +688,7 @@ const TABLES: &[(&str, &str)] = &[
     ),
     // Rust 自有：金鑰群組——自己的金鑰分組（一把金鑰最多一組），整組授予通道或通道群組。
     // Key groups: a person's own keys in groups, granted as a unit to tunnels or tunnel groups. A key may be in several groups
-    // (`telepy_key_group_membership`, since 2026-12-15); `telepy_key_group_member` is the older one-group-per-key table, read
+    // (`telepy_key_group_membership`, since 2026-12-15); `telepy_key_group_member` is the older one-group-per-key table (kept in step with each key's first group by `db::groups`, so an older build still finds the groups after a rollback), read
     // once by the `KEY_GROUPS_MANY` data migration and no longer used.
     (
         "telepy_key_group",
@@ -1386,6 +1386,12 @@ const INDEXES: &[&str] = &[
 
 /// 舊 DB 可能缺的欄位（Django 後來的 migration 加的）。(table, column, ADD COLUMN 子句)
 const COLUMNS: &[(&str, &str, &str)] = &[
+    // 裝置金鑰同步：這個帳號的檔案與「已裝」紀錄還沒對過（紀錄已經動了、寫檔的結果還不確定，或同步在中途被打斷）。
+    // 在動紀錄之前設上、整個同步成功才清掉，所以不管中間怎麼失敗，下一輪都會再核對一次（`device_keys::due_accounts`）。
+    // Device key sync: this account's file and its "installed" records are not settled (records were touched and the
+    // outcome of the write is not known, or the sync was cut half way). Set before any record is touched and cleared
+    // only once the whole sync succeeded, so whatever fails in between, the next round reconciles again.
+    ("telepy_device_key_sync", "unsettled", "bool NOT NULL DEFAULT 0"),
     // 單一登入：群組 claim 的路徑、「只有這些群組能登入」（JSON 陣列）。/ SSO: the groups claim path and required groups (JSON).
     ("telepy_oidc_provider", "groups_claim", "varchar(128) NOT NULL DEFAULT 'groups'"),
     ("telepy_oidc_provider", "required_groups", "text NOT NULL DEFAULT '[]'"),
@@ -1807,6 +1813,11 @@ pub const API_CALL_HOURLY: &str = "2026-12-03-api-call-hourly";
 /// table stays as it is (no column or table is dropped).
 pub const KEY_GROUPS_MANY: &str = "2026-12-15-key-groups-many";
 
+/// 舊的一把一組表跟上新表一次（之後由 `db::groups::mirror_old_members` 保持同步），退回舊版時群組才還在。
+/// The older one-group-per-key table catches up with the new one once (kept in step afterwards), so going back to an
+/// older build keeps the groups.
+pub const KEY_GROUP_MEMBER_MIRROR: &str = "2026-12-16-key-group-member-mirror";
+
 /// 通道 token 不再能拿 `network:scan`（掃描要 owner / ADMIN，通道 token 只有 VIEW，從來沒用得上）：從已經發出去的
 /// 通道 token 的 scope 裡拿掉，清單上就不會再列出一個永遠被拒的權限。
 /// Tunnel tokens no longer carry `network:scan` (scans need owner or ADMIN, a tunnel token only has VIEW, so it never
@@ -1845,7 +1856,31 @@ pub async fn run_data_migrations(pool: &SqlitePool) -> anyhow::Result<()> {
     tunnel_token_no_scan(pool).await?;
     proxy_connections_128(pool).await?;
     registration_keeps_open(pool).await?;
-    key_groups_many(pool).await
+    key_groups_many(pool).await?;
+    key_group_member_mirror(pool).await
+}
+
+/// 舊的一把一組表重建一次，跟上多對多之後的變動（之後每次成員變動都由 `db::groups` 同步）。
+/// The older one-group-per-key table is rebuilt once to catch up with changes made since keys ↔ key groups became
+/// many-to-many (from then on `db::groups` keeps it in step on every membership write).
+async fn key_group_member_mirror(pool: &SqlitePool) -> anyhow::Result<()> {
+    if applied(pool, KEY_GROUP_MEMBER_MIRROR).await? {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM telepy_key_group_member").execute(&mut *tx).await?;
+    let rows = sqlx::query(
+        "INSERT INTO telepy_key_group_member (user_key_id, group_id, created_at) \
+         SELECT m.user_key_id, m.group_id, m.created_at FROM telepy_key_group_membership m \
+         WHERE m.group_id = (SELECT MIN(group_id) FROM telepy_key_group_membership WHERE user_key_id = m.user_key_id)",
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    sqlx::query("INSERT INTO telepy_data_migration (name, applied_at) VALUES (?, ?)").bind(KEY_GROUP_MEMBER_MIRROR).bind(crate::util::now_db()).execute(&mut *tx).await?;
+    tx.commit().await?;
+    tracing::debug!(rows, "data migration: the one-group-per-key table follows the many-to-many one");
+    Ok(())
 }
 
 async fn key_groups_many(pool: &SqlitePool) -> anyhow::Result<()> {

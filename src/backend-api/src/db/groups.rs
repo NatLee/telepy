@@ -60,6 +60,22 @@ pub struct Meta {
     pub labels: Vec<String>,
 }
 
+/// PATCH 要寫的名稱 / 說明 / 標籤：每個欄位各自 None = 不動。只寫請求給的欄位，同時進行的另一個請求改的欄位才不會被蓋回去。
+/// What a PATCH writes of name / description / labels: each field None = untouched. Only the fields the request gave are
+/// written, so a field another request changes at the same time is not put back.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MetaPatch<'a> {
+    pub name: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub labels: Option<&'a [String]>,
+}
+
+impl MetaPatch<'_> {
+    pub fn is_empty(&self) -> bool {
+        self.name.is_none() && self.description.is_none() && self.labels.is_none()
+    }
+}
+
 /// `labels` 欄位 → 標籤；壞掉的 JSON 當成沒有。/ The `labels` column → labels (bad JSON = none).
 pub fn parse_labels(json: &str) -> Vec<String> {
     serde_json::from_str(json).unwrap_or_default()
@@ -218,14 +234,14 @@ pub async fn create_tunnel_group(db: &Db, user_id: i64, name: &str, meta: &Meta)
     sqlx::query_as(&format!("SELECT {TG_COLS} FROM telepy_tunnel_group WHERE id = ?")).bind(id).fetch_one(&db.write).await
 }
 
-/// 編輯通道群組的一次寫入：名稱 / 說明 / 標籤（`meta`，三個一起寫，呼叫的人先把沒改的填成原本的值；None = 不動）與
+/// 編輯通道群組的一次寫入：名稱 / 說明 / 標籤（`meta`，每個欄位各自 None = 不動，所以只帶標籤的請求不會把同時進行的改名寫回舊的）與
 /// 成員（`tunnels`，整組換掉；None = 不動）在同一個 transaction 裡——寫到一半失敗，兩邊都不會留下。回傳成員變動涉及的
 /// 通道（前 ∪ 後；成員沒動 = 空）。
-/// One write for a tunnel group edit: name / description / labels (`meta`, written together, the caller filling
-/// unchanged ones with the current values; None = untouched) and the members (`tunnels`, replacing the set; None =
+/// One write for a tunnel group edit: name / description / labels (`meta`, each field None = untouched, so a request
+/// with labels only never writes a concurrent rename back) and the members (`tunnels`, replacing the set; None =
 /// untouched) in one transaction — a failure half way leaves neither. Returns the tunnels a member change involves
 /// (before ∪ after; empty when the members are untouched).
-pub async fn save_tunnel_group(db: &Db, user_id: i64, id: i64, meta: Option<(&str, &Meta)>, tunnels: Option<&[i64]>) -> sqlx::Result<BTreeSet<i64>> {
+pub async fn save_tunnel_group(db: &Db, user_id: i64, id: i64, meta: MetaPatch<'_>, tunnels: Option<&[i64]>) -> sqlx::Result<BTreeSet<i64>> {
     let mut tx = db.write.begin().await?;
     // 「之前的成員」在同一個 transaction 裡讀：寫入只有一條連線，讀到的就是這次換掉的那些。
     // The former members are read inside the transaction: with one write connection they are exactly what this replaces.
@@ -233,11 +249,11 @@ pub async fn save_tunnel_group(db: &Db, user_id: i64, id: i64, meta: Option<(&st
         Some(_) => sqlx::query_scalar("SELECT tunnel_id FROM telepy_tunnel_group_member WHERE group_id = ? ORDER BY tunnel_id").bind(id).fetch_all(&mut *tx).await?,
         None => Vec::new(),
     };
-    if let Some((name, meta)) = meta {
-        sqlx::query("UPDATE telepy_tunnel_group SET name = ?, description = ?, labels = ? WHERE id = ?")
-            .bind(name)
-            .bind(&meta.description)
-            .bind(labels_json(&meta.labels))
+    if !meta.is_empty() {
+        sqlx::query("UPDATE telepy_tunnel_group SET name = COALESCE(?, name), description = COALESCE(?, description), labels = COALESCE(?, labels) WHERE id = ?")
+            .bind(meta.name)
+            .bind(meta.description)
+            .bind(meta.labels.map(labels_json))
             .bind(id)
             .execute(&mut *tx)
             .await?;
@@ -317,7 +333,7 @@ pub async fn set_tunnel_group(db: &Db, user_id: i64, tunnel_id: i64, group_id: O
 /// Replace a group's members: the given tunnels move in (out of any other group), former members not given become
 /// ungrouped. Returns every tunnel involved (before ∪ after).
 pub async fn replace_tunnel_group_members(db: &Db, user_id: i64, group_id: i64, tunnel_ids: &[i64]) -> sqlx::Result<BTreeSet<i64>> {
-    save_tunnel_group(db, user_id, group_id, None, Some(tunnel_ids)).await
+    save_tunnel_group(db, user_id, group_id, MetaPatch::default(), Some(tunnel_ids)).await
 }
 
 async fn write_tunnel_group_members(tx: &mut sqlx::SqliteConnection, user_id: i64, group_id: i64, tunnel_ids: &[i64]) -> sqlx::Result<()> {
@@ -367,19 +383,21 @@ pub async fn create_key_group(db: &Db, user_id: i64, name: &str, meta: &Meta) ->
 /// 在同一個 transaction 裡。金鑰不會因此離開別的群組（多對多）。
 /// One write for a key group edit (as [`save_tunnel_group`]): name / description / labels (None = untouched) and the
 /// keys (replacing the set; None = untouched) in one transaction. Keys do not leave their other groups (many-to-many).
-pub async fn save_key_group(db: &Db, id: i64, meta: Option<(&str, &Meta)>, keys: Option<&[i64]>) -> sqlx::Result<()> {
+pub async fn save_key_group(db: &Db, id: i64, meta: MetaPatch<'_>, keys: Option<&[i64]>) -> sqlx::Result<()> {
     let mut tx = db.write.begin().await?;
-    if let Some((name, meta)) = meta {
-        sqlx::query("UPDATE telepy_key_group SET name = ?, description = ?, labels = ? WHERE id = ?")
-            .bind(name)
-            .bind(&meta.description)
-            .bind(labels_json(&meta.labels))
+    if !meta.is_empty() {
+        sqlx::query("UPDATE telepy_key_group SET name = COALESCE(?, name), description = COALESCE(?, description), labels = COALESCE(?, labels) WHERE id = ?")
+            .bind(meta.name)
+            .bind(meta.description)
+            .bind(meta.labels.map(labels_json))
             .bind(id)
             .execute(&mut *tx)
             .await?;
     }
     if let Some(keys) = keys {
         let now = now_db();
+        let mut touched: Vec<i64> = sqlx::query_scalar("SELECT user_key_id FROM telepy_key_group_membership WHERE group_id = ?").bind(id).fetch_all(&mut *tx).await?;
+        touched.extend_from_slice(keys);
         sqlx::query("DELETE FROM telepy_key_group_membership WHERE group_id = ?").bind(id).execute(&mut *tx).await?;
         for k in keys {
             sqlx::query("INSERT INTO telepy_key_group_membership (user_key_id, group_id, created_at) VALUES (?, ?, ?) ON CONFLICT (user_key_id, group_id) DO NOTHING")
@@ -389,8 +407,33 @@ pub async fn save_key_group(db: &Db, id: i64, meta: Option<(&str, &Meta)>, keys:
                 .execute(&mut *tx)
                 .await?;
         }
+        mirror_old_members(&mut tx, &touched).await?;
     }
     tx.commit().await?;
+    Ok(())
+}
+
+/// 舊的一把一組表（`telepy_key_group_member`）跟著新表走：這些金鑰各記它的第一個群組（id 最小的），不在任何群組就沒有列。
+/// 新版不讀它；保持同步是為了退回舊版時群組還在——舊版只認得一把一組，金鑰其餘的群組它看不到（它們留在新表裡）。
+/// The older one-group-per-key table (`telepy_key_group_member`) follows the new one: each of these keys gets its first
+/// group (the lowest id), and no row when it is in none. Nothing here reads it; it is kept in step so that going back to
+/// an older build keeps the groups — that build knows one group per key and does not see a key's other groups (they stay
+/// in the new table).
+async fn mirror_old_members(tx: &mut sqlx::SqliteConnection, keys: &[i64]) -> sqlx::Result<()> {
+    let mut seen = BTreeSet::new();
+    for k in keys {
+        if !seen.insert(*k) {
+            continue;
+        }
+        sqlx::query("DELETE FROM telepy_key_group_member WHERE user_key_id = ?").bind(k).execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO telepy_key_group_member (user_key_id, group_id, created_at) \
+             SELECT user_key_id, group_id, created_at FROM telepy_key_group_membership WHERE user_key_id = ? ORDER BY group_id LIMIT 1",
+        )
+        .bind(k)
+        .execute(&mut *tx)
+        .await?;
+    }
     Ok(())
 }
 
@@ -398,9 +441,11 @@ pub async fn save_key_group(db: &Db, id: i64, meta: Option<(&str, &Meta)>, keys:
 /// Delete a key group: the keys stay (in their other groups, if any), its grants go. Take [`key_group_reach`] first to know what to sync.
 pub async fn delete_key_group(db: &Db, user_id: i64, id: i64) -> sqlx::Result<()> {
     let mut tx = db.write.begin().await?;
+    let members: Vec<i64> = sqlx::query_scalar("SELECT user_key_id FROM telepy_key_group_membership WHERE group_id = ?").bind(id).fetch_all(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_key_group_membership WHERE group_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_key_group_grant WHERE key_group_id = ?").bind(id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM telepy_key_group WHERE id = ? AND user_id = ?").bind(id).bind(user_id).execute(&mut *tx).await?;
+    mirror_old_members(&mut tx, &members).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -447,6 +492,7 @@ pub async fn set_key_groups(db: &Db, user_key_id: i64, groups: &[i64]) -> sqlx::
             .execute(&mut *tx)
             .await?;
     }
+    mirror_old_members(&mut tx, &[user_key_id]).await?;
     tx.commit().await?;
     Ok(old)
 }
@@ -454,12 +500,15 @@ pub async fn set_key_groups(db: &Db, user_key_id: i64, groups: &[i64]) -> sqlx::
 /// 整組成員換掉（同 [`replace_tunnel_group_members`]）。金鑰不會因此離開別的群組（多對多）。
 /// Replace a key group's members. Keys do not leave their other groups (many-to-many).
 pub async fn replace_key_group_members(db: &Db, group_id: i64, key_ids: &[i64]) -> sqlx::Result<()> {
-    save_key_group(db, group_id, None, Some(key_ids)).await
+    save_key_group(db, group_id, MetaPatch::default(), Some(key_ids)).await
 }
 
 /// 金鑰被刪除：從每個群組拿掉。/ A deleted key leaves every group.
 pub async fn forget_key(db: &Db, user_key_id: i64) -> sqlx::Result<()> {
-    sqlx::query("DELETE FROM telepy_key_group_membership WHERE user_key_id = ?").bind(user_key_id).execute(&db.write).await?;
+    let mut tx = db.write.begin().await?;
+    sqlx::query("DELETE FROM telepy_key_group_membership WHERE user_key_id = ?").bind(user_key_id).execute(&mut *tx).await?;
+    mirror_old_members(&mut tx, &[user_key_id]).await?;
+    tx.commit().await?;
     Ok(())
 }
 

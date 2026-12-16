@@ -571,6 +571,52 @@ async fn a_group_edit_is_one_request_and_all_or_nothing() {
     assert!(!one.authorized_keys("ubuntu").contains(&alice.key.bare()));
 }
 
+/// 舊的一把一組表跟著新表走（每把金鑰記它的第一個群組），退回舊版時群組才還在；只帶標籤的寫入不碰名稱。
+/// The older one-group-per-key table follows the new one (each key's first group), so going back to an older build keeps
+/// the groups; and a write that carries labels only does not touch the name.
+#[tokio::test]
+async fn the_old_member_table_follows_and_a_patch_writes_only_its_fields() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let laptop = first_key(&lab, &alice).await;
+    let (desk, _) = add_key(&lab, &alice, "desk").await;
+    let old = || async {
+        let rows: Vec<(i64, i64)> = sqlx::query_as("SELECT user_key_id, group_id FROM telepy_key_group_member ORDER BY user_key_id").fetch_all(&lab.app.state.db.read).await.unwrap();
+        rows
+    };
+    let r = lab.app.post("/api/reverse/user/key-groups", Some(&alice.token), json!({"name": "Ops", "key_ids": [laptop, desk]})).await;
+    let ops = r.json["group"]["id"].as_i64().unwrap();
+    let r = lab.app.post("/api/reverse/user/key-groups", Some(&alice.token), json!({"name": "Oncall", "key_ids": [laptop]})).await;
+    let oncall = r.json["group"]["id"].as_i64().unwrap();
+    assert_eq!(old().await, [(laptop, ops), (desk, ops)], "each key's first group");
+    // 離開第一個群組 → 舊表換成剩下的那個；都不在了 → 沒有列。/ Leaving the first group → the old table names the one left; in none → no row.
+    lab.app.patch(&format!("/api/reverse/user/keys/{laptop}"), Some(&alice.token), json!({"group_ids": [oncall]})).await;
+    assert_eq!(old().await, [(laptop, oncall), (desk, ops)]);
+    lab.app.patch(&format!("/api/reverse/user/key-groups/{ops}"), Some(&alice.token), json!({"key_ids": []})).await;
+    assert_eq!(old().await, [(laptop, oncall)]);
+    lab.app.delete(&format!("/api/reverse/user/key-groups/{oncall}"), Some(&alice.token)).await;
+    assert_eq!(old().await, []);
+    // 一次性的重建：把舊表弄亂再跑遷移，回到跟新表一致。/ The one-time rebuild: scramble the old table, run the migration, and it matches again.
+    lab.app.patch(&format!("/api/reverse/user/key-groups/{ops}"), Some(&alice.token), json!({"key_ids": [desk]})).await;
+    let pool = &lab.app.state.db.write;
+    sqlx::query("DELETE FROM telepy_key_group_member").execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO telepy_key_group_member (user_key_id, group_id, created_at) VALUES (999, 999, '2026-01-01 00:00:00.000000')").execute(pool).await.unwrap();
+    sqlx::query("DELETE FROM telepy_data_migration WHERE name = ?").bind(db::schema::KEY_GROUP_MEMBER_MIRROR).execute(pool).await.unwrap();
+    db::schema::run_data_migrations(pool).await.unwrap();
+    assert_eq!(old().await, [(desk, ops)]);
+
+    // 只帶標籤的寫入不寫名稱：同時進行的改名不會被蓋回去（這裡直接對資料層做同一個順序）。
+    // A write with labels only does not write the name: a rename made meanwhile is not put back (the same order, straight on the data layer).
+    let labels = vec!["prod".to_string()];
+    db::groups::save_key_group(&lab.app.state.db, ops, db::groups::MetaPatch { name: Some("Renamed"), ..Default::default() }, None).await.unwrap();
+    db::groups::save_key_group(&lab.app.state.db, ops, db::groups::MetaPatch { labels: Some(&labels), ..Default::default() }, None).await.unwrap();
+    let r = lab.app.get("/api/reverse/user/key-groups", Some(&alice.token)).await;
+    assert_eq!((r.json["groups"][0]["name"].as_str(), r.json["groups"][0]["labels"].clone(), r.json["groups"][0]["key_ids"].clone()), (Some("Renamed"), json!(["prod"]), json!([desk])), "{}", r.text);
+    // 清掉說明與標籤（null）仍然有效。/ Clearing the description and labels (null) still works.
+    let r = lab.app.patch(&format!("/api/reverse/user/key-groups/{ops}"), Some(&alice.token), json!({"labels": null, "description": "x"})).await;
+    assert_eq!((r.json["group"]["labels"].clone(), r.json["group"]["description"].as_str(), r.json["group"]["name"].as_str()), (json!([]), Some("x"), Some("Renamed")), "{}", r.text);
+}
+
 #[tokio::test]
 async fn a_key_group_goes_to_several_places_at_once() {
     let Some(lab) = Lab::start().await else { return };

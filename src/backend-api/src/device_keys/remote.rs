@@ -119,6 +119,15 @@ impl AuthorizedKeysFile {
     /// and test a login (see `locate`).
     pub async fn open(state: &AppState, username: &str, reverse_port: i64, for_write: bool, locked: bool) -> anyhow::Result<Self> {
         let platform = state.device_keys.platform(state, reverse_port, username).await;
+        Self::open_on(state, username, reverse_port, for_write, locked, &platform).await
+    }
+
+    /// 同 [`Self::open`]，但平台由呼叫者給：先用平台決定「哪些帳號共用這個檔」的人（`device_keys::sync_tunnel`、手動移除）
+    /// 要讓開檔用的是同一份答案——兩次各查一次的話，快取剛好在中間過期就會一邊當共用檔、一邊當各自的檔。
+    /// As [`Self::open`], with the platform given by the caller: whoever first decides from the platform which accounts
+    /// share this file (`device_keys::sync_tunnel`, the manual removal) must have the file opened by that same answer —
+    /// two separate lookups could disagree when the cache expires in between.
+    pub async fn open_on(state: &AppState, username: &str, reverse_port: i64, for_write: bool, locked: bool, platform: &super::platform::Platform) -> anyhow::Result<Self> {
         let (admin_file, _, _) = platform.file_for(username);
         // POSIX 裝置：伺服器讀哪個檔由 `locate` 依證據決定（SFTP 與 exec 一樣）；Windows 照平台的規則。
         // POSIX devices: `locate` decides from evidence which file the server reads (SFTP and exec alike); Windows
@@ -219,6 +228,11 @@ impl AuthorizedKeysFile {
             bail!("{}", r.stderr.text.trim().lines().last().unwrap_or("the command failed on the device"));
         }
         Ok(r.stdout.text)
+    }
+
+    /// 實際讀 / 寫的檔案路徑。/ The path actually read and written.
+    pub fn path(&self) -> &str {
+        &self.path
     }
 
     pub fn exists(&self) -> bool {

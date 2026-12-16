@@ -101,11 +101,17 @@ fn ids_from(body: &Value, field: &str) -> ApiResult<Option<Vec<i64>>> {
     Ok(Some(out))
 }
 
-/// PATCH 有沒有帶名稱 / 說明 / 標籤（`description` / `labels` 的 null 是「清掉」，算有帶；`name` 的 null = 不動）。
-/// Whether a PATCH carries name / description / labels (a null `description` / `labels` clears it, so it counts; a
-/// null `name` = unchanged).
-fn meta_given(body: &Value) -> bool {
-    !body.get("name").is_none_or(Value::is_null) || body.get("description").is_some() || body.get("labels").is_some()
+/// PATCH 要寫的欄位：請求給了哪個就寫哪個（`description` / `labels` 的 null 是「清掉」，算有給；`name` 的 null = 不動）。
+/// 沒給的欄位不寫，同時進行的另一個請求改的名稱才不會被這次寫回舊的。
+/// The fields a PATCH writes: exactly the ones the request gave (a null `description` / `labels` clears it, so it
+/// counts; a null `name` = unchanged). A field not given is not written, so a name another request changes at the same
+/// time is never put back by this one.
+fn meta_patch<'a>(body: &Value, name: &'a str, meta: &'a g::Meta) -> g::MetaPatch<'a> {
+    g::MetaPatch {
+        name: (!body.get("name").is_none_or(Value::is_null)).then_some(name),
+        description: body.get("description").is_some().then_some(meta.description.as_str()),
+        labels: body.get("labels").is_some().then_some(meta.labels.as_slice()),
+    }
 }
 
 /// PATCH 裡的成員清單：沒給或 null = 不動（照 OpenAPI 產生的客戶端會把沒填的欄位送成 null）。
@@ -215,10 +221,9 @@ async fn update_tunnel_group(State(state): State<AppState>, AuthUser(user): Auth
     if let Some(tunnels) = &tunnels {
         check_tunnels(&state, user.id, tunnels).await?;
     }
-    // 一個 transaction；只帶成員的請求不碰名稱 / 說明 / 標籤（不會把同時進行的改名寫回舊的）。
-    // One transaction; a request with members only leaves name / description / labels alone (it never writes a
-    // concurrent rename back to the old name).
-    let involved = g::save_tunnel_group(&state.db, user.id, id, meta_given(&body).then_some((name.as_str(), &meta)), tunnels.as_deref()).await?;
+    // 一個 transaction；只寫請求給的欄位（[`meta_patch`]）。/ One transaction; only the fields the request gave are
+    // written ([`meta_patch`]).
+    let involved = g::save_tunnel_group(&state.db, user.id, id, meta_patch(&body, &name, &meta), tunnels.as_deref()).await?;
     state.device_keys.kick_many(involved);
     tunnel_groups_reply(&state, user.id, Some(id)).await
 }
@@ -359,7 +364,7 @@ async fn update_key_group(State(state): State<AppState>, AuthUser(user): AuthUse
     if let Some(keys) = &keys {
         check_keys(&state, user.id, keys).await?;
     }
-    g::save_key_group(&state.db, id, meta_given(&body).then_some((name.as_str(), &meta)), keys.as_deref()).await?;
+    g::save_key_group(&state.db, id, meta_patch(&body, &name, &meta), keys.as_deref()).await?;
     if keys.is_some() {
         kick_key_groups(&state, [id]).await?;
     }

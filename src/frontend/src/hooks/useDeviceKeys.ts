@@ -18,6 +18,7 @@ import { NOTIFICATION_ACTIONS, type NotificationPayload } from "@/types/notifica
 import type { DeviceKeys, KeyRemoval } from "@/types/keys";
 import { deviceKeyError, errorCode } from "@/lib/deviceKeyErrors";
 import { planIsEmpty, type KeyPlan } from "@/lib/bulkSshConfig";
+import { batches, MAX_REMOVE_BATCH } from "@/lib/keyRows";
 
 /** 剛做完的一次批次移除（頁尾的「還原」）。/ The bulk removal just made (the footer's undo). */
 export interface LastRemoval {
@@ -505,7 +506,11 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: (confirmed?: 
             const ids: number[] = [];
             const accounts: string[] = [];
             try {
-                for (const [username, fingerprints] of groups) {
+                // 一個請求最多 `MAX_REMOVE_BATCH` 把（後端的上限）：更多就分幾次送，每次是那個帳號的檔案一次改寫。
+                // At most `MAX_REMOVE_BATCH` keys a request (the backend's limit): more go in several requests, each one
+                // rewrite of that account's file.
+                const requests = [...groups].flatMap(([username, all]) => batches(all, MAX_REMOVE_BATCH).map((fingerprints) => ({ username, fingerprints })));
+                for (const { username, fingerprints } of requests) {
                     const res = await apiFetch(`${base}/authorized-keys/remove`, { method: "POST", body: JSON.stringify({ username, fingerprints }) });
                     const body = await readJson(res);
                     if (!res.ok) {
@@ -517,7 +522,8 @@ export function useDeviceKeys(tunnelId: number | null, onChanged?: (confirmed?: 
                     skipped += r?.skipped?.length ?? 0;
                     if (typeof r?.removal_id === "number") {
                         ids.push(r.removal_id);
-                        accounts.push(username);
+                        // 一個帳號分好幾批送時只列一次。/ An account sent in several batches is named once.
+                        if (!accounts.includes(username)) accounts.push(username);
                     }
                 }
             } catch (e) {
