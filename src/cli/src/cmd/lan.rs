@@ -1,0 +1,714 @@
+//! `telepy lan`：區網主機、掃描與排程、主機的細節（`lan map` 的圖在 `lan_map.rs`）。
+//! `telepy lan`: LAN hosts, scans and their schedule, a host's details (the `lan map` picture is `lan_map.rs`).
+
+use super::*;
+
+// ---------------------------------------------------------------- lan
+
+/// `<id | 位址 | 標籤>` → 主機。/ A host by id, address or label.
+pub(crate) fn find_host<'a>(hosts: &'a [Value], raw: &str) -> Option<&'a Value> {
+    hosts
+        .iter()
+        .find(|h| h["id"].as_i64().map(|i| i.to_string()).as_deref() == Some(raw))
+        .or_else(|| hosts.iter().find(|h| s(h, "address") == raw))
+        .or_else(|| hosts.iter().find(|h| s(h, "label").eq_ignore_ascii_case(raw)))
+}
+
+/// `lan ls` / `lan scan` 的表：WHAT（認出來的產品或類型）與 NOTE（裝置自己、閘道、上次掃描的變化）。裝置自己排第一、
+/// 閘道第二、這次沒看到的排最後。
+/// The host table, with WHAT (the recognised product or type) and NOTE (the device itself, the gateway, what the last
+/// scan changed). The device itself first, the gateway second, hosts not seen last.
+fn print_hosts(hosts: &[Value]) {
+    let rank = |h: &Value| if h["own"] == true { 0 } else if h["gateway"] == true { 1 } else if h["missing"] == true { 3 } else { 2 };
+    let mut sorted: Vec<&Value> = hosts.iter().collect();
+    sorted.sort_by_key(|h| rank(h));
+    let rows: Vec<Vec<String>> = sorted
+        .iter()
+        .map(|h| {
+            let ports = h["open_ports"].as_array().map(|p| p.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")).unwrap_or_default();
+            let name = [s(h, "label"), s(h, "hostname")].into_iter().find(|x| !x.is_empty()).unwrap_or("").to_string();
+            vec![h["id"].to_string(), s(h, "address").to_string(), name, lan_what(h), s(h, "username").to_string(), ports, s(h, "source").to_string(), lan_note(h)]
+        })
+        .collect();
+    print_table_sparing(&["ID", "ADDRESS", "NAME", "WHAT", "LOGIN", "OPEN PORTS", "SOURCE", "NOTE"], &rows, &["SOURCE", "LOGIN"], |col, text| match col {
+        3 => color::DIM,
+        7 if text.contains("not seen") => color::WARN,
+        7 if text.contains("new") || text.contains('+') => color::GOOD,
+        7 => color::DIM,
+        _ => color::PLAIN,
+    });
+}
+
+/// NOTE 一格：裝置自己、閘道、上次掃描新出現 / port 開關、這次沒看到。/ The NOTE cell.
+pub(crate) fn lan_note(h: &Value) -> String {
+    let mut out: Vec<String> = Vec::new();
+    if h["own"] == true {
+        out.push("this device".into());
+    }
+    if h["gateway"] == true {
+        out.push("gateway".into());
+    }
+    let since = &h["since_last"];
+    if since["new"] == true {
+        out.push("new".into());
+    }
+    let ports = port_changes(since);
+    if !ports.is_empty() {
+        out.push(ports);
+    }
+    if h["missing"] == true {
+        out.push("not seen".into());
+    }
+    if h["watched"] == true {
+        out.push("watched".into());
+    }
+    for l in h["labels"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        out.push(format!("#{l}"));
+    }
+    out.join(", ")
+}
+
+/// `--every` 的值 → 秒（跟後端的間隔一樣）；`off` = 0。/ An `--every` value as seconds (the server's intervals); `off` = 0.
+pub(crate) fn parse_every(raw: &str) -> Result<i64> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "off" | "none" | "0" => Ok(0),
+        "1h" | "60m" | "hourly" => Ok(3600),
+        "6h" => Ok(6 * 3600),
+        "12h" => Ok(12 * 3600),
+        "1d" | "24h" | "daily" => Ok(86_400),
+        "1w" | "7d" | "weekly" => Ok(7 * 86_400),
+        other => bail!("--every takes 1h, 6h, 12h, 1d, 1w or off (not '{other}')."),
+    }
+}
+
+fn every_words(secs: i64) -> String {
+    match secs {
+        3600 => "every hour".into(),
+        86_400 => "every day".into(),
+        604_800 => "every week".into(),
+        s if s % 3600 == 0 => format!("every {} hours", s / 3600),
+        s => format!("every {s} s"),
+    }
+}
+
+/// 排程的一行（沒有 = None）。/ The schedule as one line (None when there is none).
+pub(crate) fn lan_schedule_line(sched: &Value, off: chrono::FixedOffset) -> Option<String> {
+    let every = sched["every_secs"].as_i64()?;
+    let when = |k: &str| chrono::DateTime::parse_from_rfc3339(s(sched, k)).ok().map(|t| t.with_timezone(&off).format("%Y-%m-%d %H:%M").to_string());
+    let mut line = format!("Rescans {}, next {}", every_words(every), when("next_at").unwrap_or_else(|| "-".into()));
+    if !s(sched, "by").is_empty() {
+        line.push_str(&format!(" (set by {})", s(sched, "by")));
+    }
+    line.push('.');
+    if !s(sched, "last_error").is_empty() {
+        line.push_str(&format!(" The last run failed: {}", s(sched, "last_error")));
+    }
+    Some(line)
+}
+
+/// 等掃描（或檢查）結束，一路印進度。/ Wait for a scan or check to end, printing progress.
+fn wait_lan(api: &Api, id: i64, quiet: bool) -> Result<Value> {
+    let (mut last, started) = (String::new(), std::time::Instant::now());
+    loop {
+        let st = api.get(&format!("/api/reverse/server/{id}/lan/scan"))?;
+        let phase = s(&st, "phase").to_string();
+        let line = lan_scan_line(&st);
+        if line != last && !quiet {
+            eoutln!("{line}");
+            last = line;
+        }
+        if phase == "done" || phase == "failed" {
+            return Ok(st);
+        }
+        if started.elapsed() > std::time::Duration::from_secs(600) {
+            bail!("The scan is still running after 10 minutes; check the web app's Network page.");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(800));
+    }
+}
+
+/// `{opened, closed}` → `+443 -80`。/ Opened and closed ports as `+443 -80`.
+fn port_changes(v: &Value) -> String {
+    let list = |k: &str, sign: char| v[k].as_array().into_iter().flatten().filter_map(Value::as_u64).map(|p| format!("{sign}{p}")).collect::<Vec<_>>();
+    [list("opened", '+'), list("closed", '-')].concat().join(" ")
+}
+
+/// 一串位址，最多列 8 個。/ A list of addresses, at most 8 shown.
+fn some_addresses(v: &Value) -> String {
+    let all: Vec<&str> = v.as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let shown = all.iter().take(8).copied().collect::<Vec<_>>().join(", ");
+    if all.len() > 8 {
+        format!("{shown} +{} more", all.len().saturating_sub(8))
+    } else {
+        shown
+    }
+}
+
+/// 跟前一次掃描比的一行（`changes` 是 null = 還沒比過，回 None）。/ What the last scan changed, as one line (None without data).
+pub(crate) fn lan_changes_line(c: &Value) -> Option<String> {
+    if !c.is_object() {
+        return None;
+    }
+    let count = |k: &str| c[k].as_array().map_or(0, Vec::len);
+    let mut parts = Vec::new();
+    if count("new") > 0 {
+        parts.push(format!("{} new ({})", count("new"), some_addresses(&c["new"])));
+    }
+    if count("gone") > 0 {
+        parts.push(format!("{} not seen ({})", count("gone"), some_addresses(&c["gone"])));
+    }
+    let changed: Vec<String> = c["changed"].as_array().into_iter().flatten().map(|x| format!("{} {}", s(x, "address"), port_changes(x))).collect();
+    if !changed.is_empty() {
+        let shown = changed.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
+        parts.push(format!("ports changed on {} ({shown}{})", changed.len(), if changed.len() > 8 { ", …" } else { "" }));
+    }
+    Some(if parts.is_empty() { "Nothing changed since the previous scan.".into() } else { format!("Since the previous scan: {}.", parts.join("; ")) })
+}
+
+/// `lan ls` 上面那一行：上次什麼時候、掃了哪些網段、閘道是誰。/ The line above `lan ls`: when, which networks, the gateway.
+pub(crate) fn lan_meta_line(lan: &Value, off: chrono::FixedOffset) -> Option<String> {
+    let at = chrono::DateTime::parse_from_rfc3339(s(lan, "scanned_at")).ok()?;
+    let nets = lan["networks"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    let mut line = format!("Last scan {} of {}", at.with_timezone(&off).format("%Y-%m-%d %H:%M"), if nets.is_empty() { "-" } else { &nets });
+    if !s(lan, "gateway").is_empty() {
+        line.push_str(&format!(", gateway {}", s(lan, "gateway")));
+    }
+    line.push('.');
+    Some(line)
+}
+
+/// 「這台是什麼」一格：產品（· 系統）、只有類型時是類型。/ The WHAT cell: product (· OS), else the type.
+fn lan_what(h: &Value) -> String {
+    let id = &h["identity"];
+    let (product, kind, os) = (s(id, "product"), s(id, "kind"), s(id, "os"));
+    match (product.is_empty(), os.is_empty()) {
+        (false, false) if !product.to_ascii_lowercase().contains(&os.to_ascii_lowercase()) => format!("{product} · {os}"),
+        (false, _) => product.to_string(),
+        (true, false) => format!("{kind} · {os}"),
+        (true, true) => kind.to_string(),
+    }
+}
+
+/// 掃描進度的一行（只在變了才印）。/ One progress line (printed when it changes).
+fn lan_scan_line(st: &Value) -> String {
+    let phase = s(st, "phase");
+    let (n, total, found) = (st["probed"].as_u64().unwrap_or(0), st["total"].as_u64().unwrap_or(0), st["hosts_found"].as_u64().unwrap_or(0));
+    let nets = st["networks"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    match phase {
+        "connecting" => "Connecting to the device…".into(),
+        "networks" => "Finding the device's networks…".into(),
+        "discovery" => format!("Looking for machines on {nets} ({n}/{total})"),
+        "ports" => format!("Checking ports on {found} machine(s)"),
+        "identify" => format!("Recognising web pages ({n}/{total})"),
+        "names" => "Looking up names…".into(),
+        "self" => "Listing what the device itself listens on…".into(),
+        "done" if s(st, "trigger") == "check" => "Done.".into(),
+        "done" => format!("Done: {found} machine(s)."),
+        other => other.to_string(),
+    }
+}
+
+/// `lan show` 的內容。/ The lines of `lan show`.
+/// `lan os` 的結果：猜的系統與信心、每條線索（重的在前）、矛盾、nmap 的狀況。/ The OS check, clue by clue.
+/// `lan os` 給人看的排版：結論一句（記號照把握程度），線索一項一行、照份量排（沒算進去的淡色），最後是淡色的補充。
+/// 記號只用 ✓ ! - ：給腳本那邊的「•」「·」在有些終端機是兩格寬。
+/// `lan os` laid out for people: the verdict as one sentence (its mark follows the confidence), a line per clue by
+/// weight (the ones that did not count dim), then the notes, dim. Only ✓ ! - as marks: the script format's "•" and "·"
+/// are two cells wide in some terminals.
+fn os_human(os: &Value, width: usize, colour: bool) -> String {
+    let conf = s(os, "confidence");
+    let head = match (s(os, "name"), s(os, "family")) {
+        ("", "") => "Nothing conclusive.".to_string(),
+        ("", f) => format!("Probably a {f} system ({conf} confidence)."),
+        (n, _) => format!("{n} ({conf} confidence)"),
+    };
+    let mark = match conf {
+        "high" => ui::Mark::Ok,
+        "medium" => ui::Mark::Warn,
+        _ => ui::Mark::Off,
+    };
+    let mut out = ui::said(mark, &head, width, colour);
+    let mut ev: Vec<&Value> = os["evidence"].as_array().into_iter().flatten().collect();
+    ev.sort_by_key(|e| std::cmp::Reverse(e["weight"].as_u64().unwrap_or(0)));
+    let mut clues = ui::Group::new("Clues");
+    for e in ev {
+        let row = clues.marked(ui::Mark::Off, "", s(e, "text"));
+        if e["weight"].as_u64().unwrap_or(0) == 0 {
+            row.styled(color::DIM);
+        }
+    }
+    if !clues.rows.is_empty() {
+        out.push('\n');
+        out.push_str(&ui::render_to(&[clues], colour, width));
+    }
+    let conflict: Vec<&str> = os["conflict"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !conflict.is_empty() {
+        out.push_str(&ui::hinted(&format!("Some clues point to {} instead.", conflict.join(", ")), width, colour));
+    }
+    out.push_str(&ui::hinted(
+        match s(os, "nmap") {
+            "ran" => "nmap -O ran on the device.",
+            "unprivileged" => "nmap is on the device but needs root (or passwordless sudo) for -O.",
+            "windows" => "A Windows device: only its ping was used.",
+            _ => "No nmap on the device (install it there for a stronger guess).",
+        },
+        width,
+        colour,
+    ));
+    out
+}
+
+pub(crate) fn os_lines(os: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let conf = s(os, "confidence");
+    let head = match (s(os, "name"), s(os, "family")) {
+        ("", "") => "Nothing conclusive.".to_string(),
+        ("", f) => format!("Probably a {f} system ({conf} confidence)."),
+        (n, _) => format!("{n} ({conf} confidence)"),
+    };
+    let style = match conf {
+        "high" => color::GOOD,
+        "medium" => color::WARN,
+        _ => color::DIM,
+    };
+    out.push(color::out(style, &head));
+    let mut ev: Vec<&Value> = os["evidence"].as_array().into_iter().flatten().collect();
+    ev.sort_by_key(|e| std::cmp::Reverse(e["weight"].as_u64().unwrap_or(0)));
+    for e in ev {
+        let mark = if e["weight"].as_u64().unwrap_or(0) == 0 { "·" } else { "•" };
+        out.push(format!("  {mark} {}", s(e, "text")));
+    }
+    let conflict: Vec<&str> = os["conflict"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !conflict.is_empty() {
+        out.push(format!("  some clues point to {} instead", conflict.join(", ")));
+    }
+    out.push(match s(os, "nmap") {
+        "ran" => "  nmap -O ran on the device.".to_string(),
+        "unprivileged" => "  nmap is on the device but needs root (or passwordless sudo) for -O.".to_string(),
+        "windows" => "  a Windows device: only its ping was used.".to_string(),
+        _ => "  no nmap on the device (install it there for a stronger guess).".to_string(),
+    });
+    out
+}
+
+/// `lan show` / `lan edit` 給人看的排版：位址與名稱當標題，底下是對齊的「它是什麼 / 標籤 / 備註 / 掃描看到的變化」，
+/// 每個 port 一列放在自己的一組。內容跟 [`lan_show_lines`]（給腳本的格式）一樣，只是擺法不同。
+/// `lan show` / `lan edit` laid out for people: the address and name as the heading, then aligned rows for what it is,
+/// its labels, the note and what the scans saw, and a group of its own with a row per port. The same facts as
+/// [`lan_show_lines`] (the script format), placed differently.
+fn lan_show_groups(h: &Value) -> Vec<ui::Group> {
+    let name = [s(h, "label"), s(h, "hostname")].into_iter().find(|x| !x.is_empty()).unwrap_or("");
+    let mut g = ui::Group::new(format!("{}  {name}", s(h, "address")).trim_end());
+    let what = lan_what(h);
+    if !what.is_empty() {
+        let by = h.at("identity").at("by");
+        let from = format!("{} {}", s(by, "source"), s(by, "text"));
+        let row = g.row("is", what);
+        if !from.trim().is_empty() {
+            row.hint(format!("from {}", from.trim()));
+        }
+    }
+    if h["os_check"].is_object() {
+        let os = &h["os_check"];
+        let system = [s(os, "name"), s(os, "family")].into_iter().find(|x| !x.is_empty()).unwrap_or("unknown");
+        g.row("os", system).hint(format!("{} confidence, checked {} by {}", s(os, "confidence"), s(os, "at"), s(os, "by")));
+    }
+    if !s(h, "vendor").is_empty() {
+        g.row("vendor", s(h, "vendor"));
+    }
+    let labels: Vec<&str> = h["labels"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !labels.is_empty() {
+        g.row("labels", labels.join(", "));
+    }
+    for line in s(h, "notes").lines() {
+        g.row("note", line);
+    }
+    if h["own"] == true {
+        g.row("role", "this device: what the device itself listens on (reached at localhost on it)");
+    }
+    if h["gateway"] == true {
+        g.row("role", "the device's default gateway");
+    }
+    if h.at("since_last").at("new") == true {
+        g.row("last scan", "new");
+    }
+    let ports = port_changes(&h["since_last"]);
+    if !ports.is_empty() {
+        g.row("last scan", format!("ports since the previous scan: {ports}"));
+    }
+    if h["missing"] == true {
+        g.row("last scan", format!("not seen (last seen {})", s(h, "last_seen"))).styled(color::WARN);
+    }
+    if h["watched"] == true {
+        g.row("watch", "you are told when a scan finds it gone, back or with other ports");
+    }
+    let via: Vec<&str> = h["also_via"].as_array().into_iter().flatten().map(|v| s(v, "tunnel_name")).filter(|n| !n.is_empty()).collect();
+    if !via.is_empty() {
+        g.row("also via", via.join(", "));
+    }
+    for w in h["web"].as_array().into_iter().flatten() {
+        g.row("web", s(w, "url"));
+    }
+    let mut ports = ui::Group::new("Ports");
+    for svc in h["services"].as_array().into_iter().flatten() {
+        let mut parts = Vec::new();
+        if let Some(st) = svc["status"].as_u64() {
+            parts.push(st.to_string());
+        }
+        for k in ["title", "server", "realm", "banner"] {
+            if !s(svc, k).is_empty() {
+                parts.push(format!("{k}: {}", s(svc, k)));
+            }
+        }
+        if let Some(c) = svc.get("cert").filter(|c| c.is_object()) {
+            parts.push(format!("cert: {}{}", s(c, "subject"), if c["self_signed"].as_bool() == Some(true) { " (self-signed)" } else { "" }));
+        }
+        ports.row(&format!("{}/{}", svc["port"], s(svc, "proto")), parts.join("  "));
+    }
+    vec![g, ports]
+}
+
+/// 印一台區網主機：給人看是分組的排版，給腳本是原本的那幾行。/ Print one LAN host: the grouped layout for people, the lines as they were for scripts.
+fn print_lan_host(h: &Value) {
+    if ui::human() {
+        ui::print(&lan_show_groups(h));
+    } else {
+        for line in lan_show_lines(h) {
+            outln!("{line}");
+        }
+    }
+}
+
+pub(crate) fn lan_show_lines(h: &Value) -> Vec<String> {
+    let mut out = vec![format!("{}  {}", s(h, "address"), [s(h, "label"), s(h, "hostname")].into_iter().find(|x| !x.is_empty()).unwrap_or(""))];
+    if h["own"] == true {
+        out.push("  this device: what the device itself listens on (reached at localhost on it)".into());
+    }
+    if h["gateway"] == true {
+        out.push("  the device's default gateway".into());
+    }
+    if h.at("since_last").at("new") == true {
+        out.push("  new in the last scan".into());
+    }
+    let ports = port_changes(&h["since_last"]);
+    if !ports.is_empty() {
+        out.push(format!("  ports since the previous scan: {ports}"));
+    }
+    if h["missing"] == true {
+        out.push(format!("  not seen in the last scan (last seen {})", s(h, "last_seen")));
+    }
+    if h["watched"] == true {
+        out.push("  you watch it (told when a scan finds it gone, back or with other ports)".into());
+    }
+    // 公網 IP 相同的其他裝置也列了這台機器：另一條路。/ Other devices behind the same public IP list it too: other ways in.
+    let via: Vec<&str> = h["also_via"].as_array().into_iter().flatten().map(|v| s(v, "tunnel_name")).filter(|n| !n.is_empty()).collect();
+    if !via.is_empty() {
+        out.push(format!("  also reachable through: {}", via.join(", ")));
+    }
+    let labels: Vec<&str> = h["labels"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if !labels.is_empty() {
+        out.push(format!("  labels: {}", labels.join(", ")));
+    }
+    if !s(h, "notes").is_empty() {
+        for (i, line) in s(h, "notes").lines().enumerate() {
+            out.push(format!("  {}{line}", if i == 0 { "note: " } else { "      " }));
+        }
+    }
+    if h["os_check"].is_object() {
+        let os = &h["os_check"];
+        let what = [s(os, "name"), s(os, "family")].into_iter().find(|x| !x.is_empty()).unwrap_or("unknown");
+        out.push(format!("  os: {what} ({} confidence, checked {} by {})", s(os, "confidence"), s(os, "at"), s(os, "by")));
+    }
+    let what = lan_what(h);
+    if !what.is_empty() {
+        let by = h.at("identity").at("by");
+        out.push(format!("  is: {what}  (from {} {})", s(by, "source"), s(by, "text")).trim_end().to_string());
+    }
+    if !s(h, "vendor").is_empty() {
+        out.push(format!("  vendor: {}", s(h, "vendor")));
+    }
+    for w in h["web"].as_array().into_iter().flatten() {
+        out.push(format!("  web: {}", s(w, "url")));
+    }
+    for svc in h["services"].as_array().into_iter().flatten() {
+        let mut parts = vec![format!("{}/{}", svc["port"], s(svc, "proto"))];
+        if let Some(st) = svc["status"].as_u64() {
+            parts.push(st.to_string());
+        }
+        for k in ["title", "server", "realm", "banner"] {
+            if !s(svc, k).is_empty() {
+                parts.push(format!("{k}: {}", s(svc, k)));
+            }
+        }
+        if let Some(c) = svc.get("cert").filter(|c| c.is_object()) {
+            let mut cert = format!("cert: {}", s(c, "subject"));
+            if c["self_signed"].as_bool() == Some(true) {
+                cert.push_str(" (self-signed)");
+            }
+            parts.push(cert);
+        }
+        out.push(format!("  {}", parts.join("  ")));
+    }
+    out
+}
+
+pub(crate) fn lan(api: &Api, a: LanArgs) -> Result<()> {
+    let d = dashboard(api)?;
+    let tunnel_of = |raw: &str| find_tunnel(&d.tunnels, raw).cloned().ok_or_else(|| anyhow!("No tunnel called '{raw}'."));
+    match a.action {
+        LanAction::Ls { tunnel, json: as_json } => {
+            let t = tunnel_of(&tunnel)?;
+            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
+            if as_json {
+                return print_json(&Value::Array(hosts));
+            }
+            if hosts.is_empty() {
+                ui::say(ui::Mark::Off, &format!("No LAN hosts on {} yet. Scan in the web app (Network page) or add one: telepy lan add {} <address>", name_of(&t), name_of(&t)));
+                return Ok(());
+            }
+            // 表格上面的兩行背景資訊：給人看時淡色、照寬度折行。/ The two lines of background above the table: dim and wrapped for people.
+            let quiet = if ui::human_err() { color::DIM } else { color::PLAIN };
+            if let Some(line) = lan_meta_line(v.at("lan"), local_offset()) {
+                ui::tell(quiet, &line);
+            }
+            if let Some(line) = lan_schedule_line(v.at("schedule"), local_offset()) {
+                ui::tell(quiet, &line);
+            }
+            print_hosts(&hosts);
+        }
+        LanAction::Scan { tunnel, subnets, ports, no_identify, account, json: as_json } => {
+            let t = tunnel_of(&tunnel)?;
+            let id = t.at("id").as_i64().unwrap_or_default();
+            let mut body = json!({ "identify": !no_identify });
+            if !subnets.is_empty() {
+                body.put("subnets", json!(subnets));
+            }
+            if !ports.is_empty() {
+                body.put("ports", json!(ports));
+            }
+            if let Some(a) = &account {
+                body.put("username", json!(a));
+            }
+            api.json(Method::POST, &format!("/api/reverse/server/{id}/lan/scan"), Some(&body))?;
+            let st = wait_lan(api, id, as_json)?;
+            if s(&st, "phase") == "failed" {
+                bail!("The scan failed: {}", s(&st, "error"));
+            }
+            let v = api.get(&format!("/api/reverse/server/{id}/lan/hosts"))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
+            if as_json {
+                return print_json(&json!({ "scan": st, "hosts": hosts, "lan": v.at("lan") }));
+            }
+            print_hosts(&hosts);
+            if let Some(line) = lan_changes_line(st.at("changes")) {
+                ui::tell(color::PLAIN, &line);
+            }
+        }
+        LanAction::Check { tunnel, host, ports, json: as_json } => {
+            let t = tunnel_of(&tunnel)?;
+            let id = t.at("id").as_i64().unwrap_or_default();
+            let v = api.get(&format!("/api/reverse/server/{id}/lan/hosts"))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
+            let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
+            let hid = h["id"].as_i64().unwrap_or_default();
+            let mut body = json!({});
+            if !ports.is_empty() {
+                body.put("ports", json!(ports));
+            }
+            api.json(Method::POST, &format!("/api/reverse/server/{id}/lan/hosts/{hid}/check"), Some(&body))?;
+            let st = wait_lan(api, id, as_json)?;
+            if s(&st, "phase") == "failed" {
+                bail!("The check failed: {}", s(&st, "error"));
+            }
+            let v = api.get(&format!("/api/reverse/server/{id}/lan/hosts"))?;
+            let now = v.at("hosts").as_array().and_then(|a| a.iter().find(|x| x.at("id").as_i64() == Some(hid)).cloned()).unwrap_or(Value::Null);
+            if as_json {
+                return print_json(&json!({ "scan": st, "host": now }));
+            }
+            let answered = st.at("hosts_found").as_u64().unwrap_or(0) > 0;
+            let ports = now.at("open_ports").as_array().map(|p| p.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+            if answered {
+                ui::say_out(ui::Mark::Ok, &format!("{} answered: ports {}.", s(&now, "address"), if ports.is_empty() { "-" } else { &ports }));
+            } else {
+                ui::say_out(ui::Mark::Off, &format!("{} didn't answer on any of the ports tried.", s(h, "address")));
+            }
+            if let Some(line) = lan_changes_line(st.at("changes")).filter(|_| answered) {
+                ui::tell(color::PLAIN, &line);
+            }
+        }
+        LanAction::Schedule { tunnel, every, subnets, ports, no_identify, account, json: as_json } => {
+            let t = tunnel_of(&tunnel)?;
+            let id = t.at("id").as_i64().unwrap_or_default();
+            let path = format!("/api/reverse/server/{id}/lan/schedule");
+            let shown = match every.as_deref().map(parse_every).transpose()? {
+                None => api.get(&path)?,
+                Some(0) => {
+                    api.json(Method::DELETE, &path, None)?;
+                    ui::say(ui::Mark::Ok, &format!("Stopped the rescans of {}.", name_of(&t)));
+                    Value::Null
+                }
+                Some(secs) => {
+                    let mut body = json!({ "every_secs": secs, "identify": !no_identify });
+                    if !subnets.is_empty() {
+                        body.put("subnets", json!(subnets));
+                    }
+                    if !ports.is_empty() {
+                        body.put("ports", json!(ports));
+                    }
+                    if let Some(a) = &account {
+                        body.put("username", json!(a));
+                    }
+                    api.json(Method::PUT, &path, Some(&body))?
+                }
+            };
+            if as_json {
+                return print_json(&shown);
+            }
+            match lan_schedule_line(&shown, local_offset()) {
+                Some(line) => ui::say_out(ui::Mark::Ok, &line),
+                None if every.is_none() => ui::say_out(ui::Mark::Off, &format!("No scheduled rescan for {}. Set one with: telepy lan schedule {} --every 6h", name_of(&t), name_of(&t))),
+                None => {}
+            }
+        }
+        LanAction::Map { tunnel } => {
+            let t = tunnel_of(&tunnel)?;
+            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
+            let networks: Vec<String> = v.at("lan").at("networks").as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+            let device: Vec<String> = t.at("endpoint").at("lan").as_array().into_iter().flatten().filter_map(|a| a.at("ip").as_str()).map(str::to_string).collect();
+            let paint = |c: char| {
+                let style = match c {
+                    'G' => color::BOLD,
+                    'D' => color::GOOD,
+                    'x' => color::WARN,
+                    '.' | '-' => color::DIM,
+                    _ => color::PLAIN,
+                };
+                color::out(style, &c.to_string())
+            };
+            let lines = lan_map_lines(&networks, &hosts, &device, &paint);
+            for (i, line) in lines.iter().enumerate() {
+                // 最後一行是圖例：給人看時淡色，放不下就在兩個項目之間折。/ The last line is the legend: dim for people, and broken between two items when it does not fit.
+                if ui::human() && i.saturating_add(1) == lines.len() {
+                    for l in ui::wrap_items(&line.split("  ").collect::<Vec<_>>(), "  ", ui::prose_width(color::Stream::Out)) {
+                        outln!("{}", color::out(color::DIM, &l));
+                    }
+                } else {
+                    outln!("{line}");
+                }
+            }
+        }
+        LanAction::Wake { tunnel, host, account } => {
+            let t = tunnel_of(&tunnel)?;
+            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
+            let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
+            let mut body = json!({});
+            if let Some(a) = &account {
+                body.put("username", json!(a));
+            }
+            let r = api.json(Method::POST, &format!("/api/reverse/server/{}/lan/hosts/{}/wake", t.at("id"), h.at("id")), Some(&body))?;
+            let to = if s(&r, "broadcast").is_empty() { String::new() } else { format!(" to {}", s(&r, "broadcast")) };
+            ui::say_out(ui::Mark::Ok, &format!("Sent a wake-up packet for {} ({}){to} with {}.", s(h, "address"), s(&r, "mac"), s(&r, "tool")));
+            ui::hint(&format!("It usually takes 10–60 s to start. Then: telepy lan check {} {}", name_of(&t), s(h, "address")));
+        }
+        LanAction::Os { tunnel, host, smb_port, account, json: as_json } => {
+            let t = tunnel_of(&tunnel)?;
+            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
+            let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
+            let mut body = json!({});
+            if let Some(a) = &account {
+                body.put("username", json!(a));
+            }
+            if let Some(p) = smb_port {
+                body.put("smb_port", json!(p));
+            }
+            eoutln!("{}", color::err(color::DIM, &format!("Asking {} through {}…", s(h, "address"), name_of(&t))));
+            let r = api.json_timeout(Method::POST, &format!("/api/reverse/server/{}/lan/hosts/{}/os", t.at("id"), h.at("id")), Some(&body), Some(Duration::from_secs(150)))?;
+            if as_json {
+                return print_json(r.at("os_check"));
+            }
+            if ui::human() {
+                out!("{}", os_human(r.at("os_check"), ui::prose_width(color::Stream::Out), color::enabled(color::Stream::Out)));
+            } else {
+                for line in os_lines(r.at("os_check")) {
+                    outln!("{line}");
+                }
+            }
+        }
+        LanAction::Edit { tunnel, host, label, user, port, labels, note } => {
+            let t = tunnel_of(&tunnel)?;
+            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
+            let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
+            let mut body = json!({});
+            if let Some(x) = label {
+                body.put("label", json!(x));
+            }
+            if let Some(x) = user {
+                body.put("username", json!(x));
+            }
+            if let Some(x) = port {
+                body.put("ssh_port", json!(x));
+            }
+            if let Some(x) = labels {
+                body.put("labels", json!(x.split(',').map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>()));
+            }
+            if let Some(x) = note {
+                body.put("notes", json!(x));
+            }
+            if body.as_object().is_some_and(|o| o.is_empty()) {
+                bail!("Nothing to change: give --label, --user, --port, --labels or --note.");
+            }
+            let r = api.json(Method::PATCH, &format!("/api/reverse/server/{}/lan/hosts/{}", t.at("id"), h.at("id")), Some(&body))?;
+            print_lan_host(&r);
+        }
+        LanAction::Watch { tunnel, host, off } => {
+            let t = tunnel_of(&tunnel)?;
+            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
+            let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
+            let method = if off { Method::DELETE } else { Method::PUT };
+            api.json(method, &format!("/api/reverse/server/{}/lan/hosts/{}/watch", t.at("id"), h.at("id")), None)?;
+            if off {
+                ui::say(ui::Mark::Ok, &format!("No longer watching {}.", s(h, "address")));
+            } else {
+                ui::say(ui::Mark::Ok, &format!("Watching {}: you'll be told when a scan finds it gone, back or with other ports.", s(h, "address")));
+            }
+        }
+        LanAction::Show { tunnel, host, json: as_json } => {
+            let t = tunnel_of(&tunnel)?;
+            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
+            let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
+            if as_json {
+                return print_json(h);
+            }
+            print_lan_host(h);
+        }
+        LanAction::Add { tunnel, address, label, user, port } => {
+            let t = tunnel_of(&tunnel)?;
+            let body = json!({ "address": address, "label": label, "username": user, "ssh_port": port });
+            let h = api.json(Method::POST, &format!("/api/reverse/server/{}/lan/hosts", t.at("id")), Some(&body))?;
+            // 終端機上把 id 寫進那句話；接到管線時（`ID=$(telepy lan add …)`）照舊單獨印 id。
+            // On a terminal the id is part of the sentence; into a pipe (`ID=$(telepy lan add …)`) it is printed alone, as before.
+            if ui::human() {
+                ui::say(ui::Mark::Ok, &format!("Added {} behind {} (host {}).", s(&h, "address"), name_of(&t), h.at("id")));
+            } else {
+                outln!("{}", h.at("id"));
+                ui::say(ui::Mark::Ok, &format!("Added {} behind {}.", s(&h, "address"), name_of(&t)));
+            }
+        }
+        LanAction::Rm { tunnel, host } => {
+            let t = tunnel_of(&tunnel)?;
+            let v = api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id")))?;
+            let hosts = v.at("hosts").as_array().cloned().unwrap_or_default();
+            let h = find_host(&hosts, &host).ok_or_else(|| anyhow!("No host '{host}' behind {}.", name_of(&t)))?;
+            api.json(Method::DELETE, &format!("/api/reverse/server/{}/lan/hosts/{}", t.at("id"), h.at("id")), None)?;
+            ui::say(ui::Mark::Ok, &format!("Removed {} from {}.", s(h, "address"), name_of(&t)));
+        }
+    }
+    Ok(())
+}

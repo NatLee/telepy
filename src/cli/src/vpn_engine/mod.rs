@@ -8,7 +8,7 @@
 //! 由裝置的 sshd 照裝置自己的方式解析——裝置上不跑任何東西；給了 `--dns-server` 就改問那台 DNS（走 TCP）。
 //! 問任何 DNS 伺服器的 UDP 查詢都改走 TCP 經裝置送過去；經裝置問不到的那一台，照 `vpn::dns_way` 留在這台電腦自己的
 //! 網路上，或改由裝置找名稱。ping 與其他 UDP 不轉（SSH 只帶 TCP），回 ICMP
-//! 「禁止」讓程式馬上知道。SSH 斷了由 `lib.rs` 重連；這裡在斷線期間只是連不出去，不會收工。
+//! 「禁止」讓程式馬上知道。SSH 斷了由 `cmd/vpn_socks.rs` 重連；這裡在斷線期間只是連不出去，不會收工。
 //!
 //! `telepy vpn`'s engine (needs root, an administrator on Windows: a TUN device and routes). TCP connections reaching the TUN device are terminated
 //! by a userspace TCP/IP stack (ipstack), and each one goes on through the local `ssh -D` SOCKS5 (= a direct-tcpip
@@ -23,7 +23,7 @@
 //! device; with `--dns-server` that DNS server is asked instead (over TCP). UDP DNS queries to any server are carried as
 //! TCP through the device; a server that can't be asked that way keeps this computer's own path or has the device find
 //! the names instead (`vpn::dns_way`). Ping and other UDP are not carried (SSH carries TCP only); an ICMP "prohibited" tells the
-//! program at once. When SSH drops, `lib.rs` reconnects it; meanwhile connections simply fail here, the engine goes on.
+//! program at once. When SSH drops, `cmd/vpn_socks.rs` reconnects it; meanwhile connections simply fail here, the engine goes on.
 //!
 //! 檔案 / Files:
 //! - `mod.rs`：輸出（`say!`，要定義在 `mod` 之前子模組才用得到）、`Options`、`run`。/ Output (`say!`, defined before the `mod`s so the child modules can use it), `Options`, `run`.

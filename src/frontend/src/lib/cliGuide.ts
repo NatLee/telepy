@@ -2,11 +2,11 @@
  * CLI 頁（`/tunnels/cli`）的純函式：從瀏覽器猜平台、每個平台的下載檔名與安裝指令（GitHub release 的
  * `latest/download/…`，檔名不帶版號——見 `.github/workflows/release-cli.yml`）、用這個人自己的隧道 / 帳號 / 標籤 /
  * 群組 / 片段組出來的範例、指令總表與搜尋、CLI 在 Connected apps 裡的名字。`cliGuide.test.ts` 有測試。
- * 指令與旗標照 `src/cli/src/lib.rs`（clap）；那邊改了，這裡跟著改。
+ * 指令與旗標照 `src/cli/src/cli_def/`（clap）；那邊改了，這裡跟著改。
  * Pure helpers for the CLI page: guess the platform from the browser, each platform's download and install
  * command (the GitHub release's `latest/download/…`; names carry no version — see release-cli.yml), examples built
  * from the person's own tunnels / accounts / labels / groups / snippets, the command list and its search, and the
- * name the CLI's browser sign-in has under Connected apps. Commands and flags mirror `src/cli/src/lib.rs` (clap).
+ * name the CLI's browser sign-in has under Connected apps. Commands and flags mirror `src/cli/src/cli_def/` (clap).
  */
 import type { TranslationKey } from "../locales/en.ts";
 import type { SpotState } from "./flow.ts";

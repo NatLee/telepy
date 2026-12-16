@@ -1,0 +1,376 @@
+//! `telepy vpn` 的開頭（通道、網段、走 SSH 還是裝置代理、這次的計畫）與 `telepy proxy`。
+//! The start of `telepy vpn` (tunnel, networks, SSH or the device proxy, this run's plan) and `telepy proxy`.
+
+use super::*;
+
+/// `telepy vpn <通道> [網段…]`：裝置後面整個網段像在現場一樣用（TCP，加上指定網域的名稱）。`ssh -D` 開 SOCKS
+/// （裝置的 sshd 開 direct-tcpip），再用 root 開虛擬網卡把網段導過去（`sudo telepy _vpn`）。裝置上不跑任何東西：
+/// 名稱也交給 sshd 用裝置自己的方式解析（假 IP，見 `vpn_engine/`）。SSH 斷了會自己重連。
+/// `telepy vpn <tunnel> [networks…]`: whole networks behind a device as if you were there. `ssh -D` gives SOCKS (the
+/// device's sshd opens direct-tcpip), then root brings up a TUN device routing the networks there (`sudo telepy _vpn`; on Windows the whole command
+/// runs in an administrator terminal and the device is a Wintun adapter, see `wintun.rs`).
+/// Nothing runs on the device: names are handed to sshd too, which resolves them the device's way (fake IPs, see
+/// `vpn_engine/`). A dropped SSH connection is reconnected.
+pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
+    // 之後啟動的 ssh 繼承這個上限：每條經 VPN 的連線在 `ssh -D` 裡是一個檔案代號（macOS 預設只給 256 個）。
+    // The ssh started later inherits this limit: every connection through the VPN is one file descriptor in `ssh -D` (macOS gives 256 by default).
+    vpn_engine::raise_open_files();
+    let d = dashboard(&api)?;
+    // 通道名稱可以省略：第一個字是網段而不是通道時，它是網段。/ The tunnel may be left out: a first word that is a network and not a tunnel is a network.
+    let names: Vec<String> = d.tunnels.iter().flat_map(|t| [name_of(t).to_string(), t["id"].to_string()]).collect();
+    let (target, given_nets) = vpn::split_target(a.target.as_deref(), &a.nets, &names);
+    let (t, _) = resolve(&d.tunnels, &target)?;
+    let name = name_of(&t);
+    // 之後的訊息（「開始：telepy vpn …」）要寫得出通道。/ Later messages ("Start it: telepy vpn …") name the tunnel.
+    let target = if target.is_empty() { name.to_string() } else { target };
+    // 走哪條路：人預設用自己的 SSH 金鑰；通道 token 沒有，只能經 Telepy 的裝置代理。
+    // Which path: people use their own SSH key by default; a tunnel token has none, so only the device proxy.
+    let machine = if api.uses_token() { api.get("/api/auth/user/profile").ok().and_then(|me| machine_of(&me)) } else { None };
+    let over_proxy = match (a.over.as_deref(), &machine) {
+        (Some("ssh"), Some((tunnel, _))) => bail!("A tunnel token has no SSH key: it belongs to the tunnel \"{tunnel}\", not to a person. Leave out --over ssh and the VPN goes through Telepy's device proxy instead."),
+        (Some("proxy"), _) | (None, Some(_)) => true,
+        _ => false,
+    };
+    if over_proxy && a.carrier {
+        bail!("--carrier starts the device's carrier over SSH, and the proxy path has no SSH session on the device. Leave it out{}.", if machine.is_some() { "" } else { ", or use --over ssh" });
+    }
+    let proxy_account = if over_proxy { Some(vpn_proxy_account(&api, &t, &target, machine.is_some())?) } else { None };
+    let device_nets = vpn::default_nets(t.at("endpoint").at("lan"));
+    let mut nets: Vec<vpn::Net> = given_nets.iter().map(|n| vpn::parse_net(n)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
+    let named = !nets.is_empty();
+    if a.all {
+        nets = vec![vpn::EVERYTHING];
+    } else if !named {
+        nets = device_nets.clone();
+        if nets.is_empty() {
+            bail!("Telepy doesn't know {name}'s networks yet. Name them: telepy vpn {} 192.168.1.0/24 (or send everything through it: --all)", target);
+        }
+        ui::tell(color::PLAIN, &format!("Networks behind {name}: {}", nets.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ")));
+        ui::tell(color::DIM, "  The ones its own interfaces are on. Other networks it can reach (another subnet, the internet) aren't included: name them, or use --all.");
+    }
+    // 這台電腦自己的網段。自己指定的只提醒；預設的（與 --all 時裝置的內網）整段導過去會切斷自己的網路，改成把 Telepy
+    // 知道的那幾台主機一台一台導過去。
+    // This computer's own networks. Named ones only get a note; a default one (and, with --all, the device's own LAN)
+    // would cut this computer's network if routed whole, so the hosts Telepy knows there are routed one by one instead.
+    let own = local_addrs();
+    let own_nets: Vec<vpn::Net> = own.iter().map(|(ip, prefix)| vpn::Net::new(*ip, *prefix)).collect();
+    let candidates = if named { nets.clone() } else { device_nets.clone() };
+    let (keep, mine) = vpn::split_own(&candidates, &own_nets);
+    let mut lan_hosts: Option<Vec<Value>> = None;
+    let mut hosts_of = |api: &Api| -> Vec<Value> {
+        lan_hosts.get_or_insert_with(|| api.get(&format!("/api/reverse/server/{}/lan/hosts", t.at("id"))).ok().and_then(|v| v.at("hosts").as_array().cloned()).unwrap_or_default()).clone()
+    };
+    if named {
+        if !mine.is_empty() {
+            let list = mine.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+            ui::tell(color::PLAIN, &format!("Note: this computer is on {list} too; while the VPN runs, those addresses go to the device instead."));
+        }
+    } else if !mine.is_empty() || a.all {
+        // 被這台電腦自己的網段蓋住的位址：預設模式是裝置那幾段裡重疊的；--all 是任何落在自己網段裡的已知主機。
+        // Addresses shadowed by this computer's own networks: the device's overlapping ones by default; with --all any
+        // known host that falls inside a network this computer is on.
+        let shadow: Vec<vpn::Net> = if a.all { own_nets.clone() } else { mine.clone() };
+        // 那邊已知的主機：掃描看過 / 手動加的，加上裝置自己的位址。/ The hosts known there: scanned or added by hand, plus the device's own addresses.
+        let mut known: Vec<std::net::Ipv4Addr> = t.at("endpoint").at("lan").as_array().into_iter().flatten().filter_map(|n| n.at("ip").as_str()?.parse().ok()).collect();
+        known.extend(hosts_of(&api).iter().filter_map(|h| h["address"].as_str()?.parse::<std::net::Ipv4Addr>().ok()));
+        // 這邊另有其人的位址：自己的、閘道、DNS。/ Addresses that are someone else here: this computer's, its gateway, its DNS.
+        let mut avoid: Vec<std::net::Ipv4Addr> = own.iter().map(|(ip, _)| *ip).collect();
+        avoid.extend(own_default_route().and_then(|r| r.gateway));
+        avoid.extend(own_nameservers());
+        let (routes, skipped) = vpn::host_routes(&known, &shadow, &avoid);
+        if !mine.is_empty() {
+            let list = mine.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+            ui::tell(color::PLAIN, &format!("Left out {list}: this computer is on it too, so routing all of it away would cut your own network."));
+        } else if !routes.is_empty() || !skipped.is_empty() {
+            ui::tell(color::PLAIN, &format!("Some hosts behind {name} have addresses on a network this computer is on too; that network stays local."));
+        }
+        if !routes.is_empty() {
+            ui::tell(color::PLAIN, &format!("  Routing the {} host(s) Telepy knows there one by one instead: {}", routes.len(), routes.iter().map(|n| n.addr.to_string()).collect::<Vec<_>>().join(", ")));
+        }
+        if !skipped.is_empty() {
+            ui::tell(color::PLAIN, &format!("  Not routed: {} (here that is this computer, its gateway or its DNS server).", skipped.iter().map(|ip| ip.to_string()).collect::<Vec<_>>().join(", ")));
+        }
+        if !mine.is_empty() {
+            ui::tell(color::PLAIN, &format!("  A host that isn't listed? Name it: telepy vpn {} 192.168.1.50   (telepy lan scan {} finds them)", target, target));
+        }
+        if !a.all {
+            nets = keep;
+        }
+        nets.extend(routes);
+        if nets.is_empty() {
+            bail!("Every network behind {name} is one this computer is on too, and Telepy knows no host there yet. Name the hosts you want, e.g. telepy vpn {} 192.168.1.50", target);
+        }
+    }
+    let domains: Vec<String> = a.dns_domain.iter().map(|d| vpn::check_domain(d)).collect::<std::result::Result<_, _>>().map_err(|e| anyhow!(e))?;
+    // Apple 的 sshd 收到「用名稱轉送」會整條斷線（見 docs/device-connections-identity.md），Mac 上名稱不轉。
+    // Apple's sshd drops the whole connection on a forward to a name, so names are not carried to a Mac.
+    if a.dns_server.is_some() && domains.is_empty() {
+        bail!("--dns-server answers the names under --dns-domain; add the domain too, e.g. --dns-domain corp.lan");
+    }
+    // 名稱：有 DNS 伺服器就問它；有 carrier 就請裝置查；否則交給裝置的 sshd（SOCKS 帶名稱），Mac 的 sshd 不行。
+    // Names: asked of the DNS server when given; looked up by the carrier with --carrier; else handed to the device's
+    // sshd (SOCKS with a name), which a Mac's can't take.
+    // 經代理時名稱由 Telepy 用裝置自己的方式查（Mac 也行），不交給 sshd。/ Over the proxy, Telepy looks names up the device's way (a Mac too).
+    let mac = vpn::device_is_mac(t.at("endpoint").at("facts")) && !over_proxy;
+    // carrier：預設就用（裝置上有的話）；`--no-carrier` 不用；經代理時沒有 SSH，用不了。
+    // The carrier: used by default (when the device has one); not with `--no-carrier`; not over the proxy, which has no SSH.
+    let use_carrier = !a.no_carrier && !over_proxy;
+    if !domains.is_empty() && a.dns_server.is_none() && !use_carrier && mac {
+        bail!(
+            "{name} is a Mac: Apple's sshd ends the whole connection when asked to reach a name, so it can't find names for you. Use the device's carrier (leave out --no-carrier), name the network's DNS server (--dns-server 192.168.1.1), use addresses (telepy lan ls {} lists the hosts), or put the names in this computer's /etc/hosts.",
+            target
+        );
+    }
+    let ssh = if over_proxy { None } else { Some(prepare_ssh(&api, &target, &a.opts)?) };
+    // 連 Telepy 的那條不能自己導進自己：路由範圍蓋到伺服器時，讓伺服器的位址照原本的路走（/32 例外）。
+    // The connection to Telepy must not be routed into itself: when the routed networks cover the server, its addresses
+    // keep their original path (a /32 exception each).
+    let mut servers: Vec<String> = url::Url::parse(&api.server).ok().and_then(|u| u.host_str().map(str::to_string)).into_iter().collect();
+    for h in ssh.as_ref().map(|(file, _)| vpn::config_hostnames(&std::fs::read_to_string(file).unwrap_or_default())).unwrap_or_default() {
+        if !servers.contains(&h) {
+            servers.push(h);
+        }
+    }
+    let server_ips: Vec<std::net::Ipv4Addr> = servers
+        .iter()
+        .filter_map(|h| std::net::ToSocketAddrs::to_socket_addrs(&(h.as_str(), 443)).ok())
+        .flatten()
+        .filter_map(|a| match a.ip() {
+            std::net::IpAddr::V4(ip) if !ip.is_loopback() => Some(ip),
+            _ => None,
+        })
+        .collect();
+    let bypass = if vpn::swallows(&nets, &server_ips).is_some() { servers.clone() } else { Vec::new() };
+    if !bypass.is_empty() && own_default_route().is_none() {
+        bail!("These networks include the Telepy server itself, and this computer has no default route to keep it on. Pick narrower networks.");
+    }
+    let plan = VpnPlan { nets, domains, dns_server: a.dns_server, carrier: use_carrier, sshd_names: !mac, bypass, block_v6: a.all };
+    if a.check {
+        let addrs: Vec<String> = t.at("endpoint").at("lan").as_array().into_iter().flatten().filter_map(|n| n.at("ip").as_str().map(str::to_string)).collect();
+        if !addrs.is_empty() {
+            ui::tell_out(color::PLAIN, &format!("{name} itself is {} on its network.", addrs.join(", ")));
+        }
+        let hosts = hosts_of(&api);
+        let path = vpn_path(api, ssh, &t, proxy_account, &a.opts);
+        return vpn_check(path, &plan, name, &target, &hosts, &a.probe);
+    }
+    let path = vpn_path(api, ssh, &t, proxy_account, &a.opts);
+    vpn_run(path, &plan, name)
+}
+
+/// VPN 的本機 SOCKS 從哪裡來：自己的 `ssh -D`，或 Telepy 的裝置代理（`/ws/proxy/`，用 token、不需 SSH 金鑰）。
+/// Where the VPN's local SOCKS comes from: one's own `ssh -D`, or Telepy's device proxy (`/ws/proxy/`, a token, no SSH key).
+pub(super) enum VpnPath {
+    /// `api` + `tunnel`：斷線時問 Telepy 是不是被結束的。/ `api` + `tunnel`: on a drop, ask Telepy whether it was ended.
+    Ssh { file: PathBuf, alias: String, extra: Vec<String>, api: Api, tunnel: i64 },
+    Proxy { api: Api, tunnel: String, account: Option<String> },
+}
+
+fn vpn_path(api: Api, ssh: Option<(PathBuf, String)>, t: &Value, proxy_account: Option<Option<String>>, opts: &SshOpts) -> VpnPath {
+    match ssh {
+        Some((file, alias)) => VpnPath::Ssh { file, alias, extra: extra_opts(opts), tunnel: t["id"].as_i64().unwrap_or(0), api },
+        None => VpnPath::Proxy { api, tunnel: t["id"].to_string(), account: proxy_account.flatten() },
+    }
+}
+
+/// 開著的 SOCKS 來源；丟掉 = 收掉。/ A running SOCKS source; dropping it stops it.
+pub(super) enum SocksSource {
+    Ssh(std::process::Child),
+    Proxy(proxy::Background),
+}
+
+impl SocksSource {
+    pub(super) fn end(self) {
+        match self {
+            SocksSource::Ssh(mut c) => {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            SocksSource::Proxy(mut b) => b.stop(),
+        }
+    }
+}
+
+/// 經代理走之前先問 Telepy：代理開著、這個憑證有 `proxy:use`、通道能走、用哪個帳號。回傳帳號（None = 交給 Telepy 選）。
+/// Before going over the proxy, ask Telepy: the proxy is on, this credential has `proxy:use`, the tunnel may be used,
+/// and with which account. Returns the account (None = Telepy picks).
+fn vpn_proxy_account(api: &Api, t: &Value, target: &str, machine: bool) -> Result<Option<String>> {
+    let info = match api.get("/api/proxy/tunnels") {
+        Ok(v) => v,
+        Err(e) => {
+            let code = e.downcast_ref::<api::HttpError>().and_then(|h| h.body.at("code").as_str().map(str::to_string)).unwrap_or_default();
+            if machine && code == "token_scope" {
+                bail!("This tunnel token can't carry a VPN: it lacks proxy:use (\"Use your devices as a network proxy\"). Make one with it ticked on the tunnel's page: Access → Tunnel tokens.");
+            }
+            return match proxy::advice(&code, &api.server) {
+                Some(advice) => Err(anyhow!("{e:#}\n  {advice}")),
+                None => Err(e),
+            };
+        }
+    };
+    let name = name_of(t);
+    let tunnels = info.at("tunnels").as_array().cloned().unwrap_or_default();
+    let Some(p) = tunnels.iter().find(|x| x["id"] == t["id"]) else {
+        bail!("{name} can't be used through the device proxy with this sign-in.");
+    };
+    match p["blocked"].as_str() {
+        Some("step_up") => bail!("{name} asks for verification before every session, so it can't carry a VPN over the device proxy."),
+        Some("no_account") => bail!("{name}: no device account you may use."),
+        Some("offline") => bail!("{name} is offline."),
+        _ => {}
+    }
+    let id = t["id"].to_string();
+    let asked = target::candidates(target).into_iter().find(|c| c.tunnel == name || c.tunnel == id).and_then(|c| c.account);
+    Ok(asked.or_else(|| p["default_account"].as_str().map(str::to_string)))
+}
+
+/// `telepy proxy [<tunnel>[@account]]`：沒給通道 = 列出能代理的通道；給了 = 在這台電腦開代理（見 `proxy.rs`）。
+/// `telepy proxy [<tunnel>[@account]]`: without a tunnel, the tunnels you may proxy through; with one, the proxy on this
+/// computer (see `proxy.rs`).
+pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
+    let mut first = api.get("/api/proxy/tunnels");
+    // 這次登入是在有 proxy 權限之前做的（瀏覽器登入）：在終端機上就直接重新登入一次補上，不用人自己查要加什麼。
+    // A browser sign-in from before the proxy permission existed: on a terminal, sign in again right here to add it,
+    // instead of leaving the person to work out what to ask for.
+    let scope_missing = |e: &anyhow::Error| e.downcast_ref::<api::HttpError>().is_some_and(|h| h.body.at("code") == "token_scope");
+    if first.as_ref().is_err_and(scope_missing) && api.is_stored() && !api.is_token() && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        ui::tell(color::PLAIN, "This sign-in doesn't include the proxy permission yet (it was made before it existed). Signing in again to add it…");
+        let server = api.server.clone();
+        login(LoginArgs { url: server.clone(), with_token: None, scope: DEFAULT_SCOPE.to_string(), no_browser: false }, None)?;
+        api = Api::open(Some(&server), None)?;
+        first = api.get("/api/proxy/tunnels");
+    }
+    let info = match first {
+        Ok(v) => v,
+        Err(e) => {
+            let code = e.downcast_ref::<api::HttpError>().and_then(|h| h.body.at("code").as_str().map(str::to_string)).unwrap_or_default();
+            return match proxy::advice(&code, &api.server) {
+                Some(advice) => Err(anyhow!("{e:#}\n  {advice}")),
+                None => Err(e),
+            };
+        }
+    };
+    let tunnels = info.at("tunnels").as_array().cloned().unwrap_or_default();
+    // 通道 token 沒給通道：就是它那一條（不必先列出來）。/ A tunnel token without a tunnel: its own one (no list first).
+    let own = if a.target.is_none() && api.uses_token() { api.get("/api/auth/user/profile").ok().and_then(|me| machine_of(&me)).map(|(tunnel, _)| tunnel) } else { None };
+    let a = ProxyArgs { target: a.target.clone().or(own), ..a };
+    let blocked = |t: &Value| match t["blocked"].as_str() {
+        Some("step_up") => "asks for verification before every session: not through the proxy",
+        Some("no_account") => "no device account you may use",
+        Some("offline") => "offline",
+        _ => "",
+    };
+    let Some(target) = a.target.as_deref() else {
+        if a.json {
+            outln!("{}", serde_json::to_string_pretty(&info)?);
+            return Ok(0);
+        }
+        if info.at("enabled") == false {
+            ui::say(ui::Mark::Warn, "The device proxy is turned off on this server. An administrator can turn it back on in Site settings → Features → Device proxy.");
+        }
+        if tunnels.is_empty() {
+            ui::say(ui::Mark::Off, "No tunnels to proxy through.");
+            return Ok(0);
+        }
+        let rows: Vec<Vec<String>> = tunnels
+            .iter()
+            .map(|t| {
+                let accounts: Vec<&str> = t["accounts"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+                vec![s(t, "name").to_string(), accounts.join(","), blocked(t).to_string()]
+            })
+            .collect();
+        print_table(&["TUNNEL", "ACCOUNTS", "NOTE"], &rows, plain);
+        ui::hint(&format!("Start one: telepy proxy <tunnel>   (apps connect to {} with a token that has proxy:use)", s(info.at("endpoints"), "websocket")));
+        return Ok(0);
+    };
+    let found = target::candidates(target).into_iter().find_map(|c| tunnels.iter().find(|t| s(t, "name") == c.tunnel || id_text(t) == c.tunnel).map(|t| (t.clone(), c.account)));
+    let Some((t, account)) = found else {
+        let names: Vec<&str> = tunnels.iter().map(|t| s(t, "name")).collect();
+        bail!("No tunnel called '{target}' that you may proxy through. You can use: {}", if names.is_empty() { "(none)".to_string() } else { names.join(", ") });
+    };
+    let name = s(&t, "name").to_string();
+    if !blocked(&t).is_empty() {
+        bail!("{name}: {}.", blocked(&t));
+    }
+    let account = account.or_else(|| t.at("default_account").as_str().map(str::to_string));
+    if account.is_none() {
+        let accounts: Vec<&str> = t.at("accounts").as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        bail!("{name} has several accounts and no default. Pick one: telepy proxy {name}@{}", accounts.first().copied().unwrap_or("<account>"));
+    }
+    let browser = a.browser.clone();
+    let (shown_name, shown_account) = (name.clone(), account.clone());
+    let only: Vec<String> = info.at("destinations").as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+    proxy::run(api, t.at("id").to_string(), account, a.port, move |port| {
+        if ui::human_err() {
+            eout!("{}", proxy::banner_human(&shown_name, shown_account.as_deref(), port, &only, ui::prose_width(color::Stream::Err), color::enabled(color::Stream::Err)));
+            if browser.is_some() {
+                eoutln!();
+            }
+        } else {
+            for line in proxy::banner(&shown_name, shown_account.as_deref(), port, &only) {
+                eoutln!("{line}");
+            }
+        }
+        if let Some(url) = browser {
+            let profile = creds::config_dir().join(format!("proxy-browser-{port}"));
+            let args = proxy::browser_args(port, &profile, Some(url.as_str()).filter(|u| !u.is_empty()));
+            match proxy::browser_candidates().into_iter().find(|p| p.exists()) {
+                Some(exe) => match Command::new(&exe).args(&args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+                    Ok(_) => ui::say(ui::Mark::Ok, &format!("Opened {} with the proxy (its own profile: your everyday browser is untouched).", exe.file_name().and_then(|n| n.to_str()).unwrap_or("a browser"))),
+                    Err(e) => ui::say(ui::Mark::Warn, &format!("Could not start the browser ({e}). Set your browser's proxy to http://127.0.0.1:{port} yourself.")),
+                },
+                None => ui::say(ui::Mark::Warn, &format!("No Chrome, Chromium, Edge or Brave found. Set your browser's proxy to http://127.0.0.1:{port} yourself.")),
+            }
+        }
+        // 開場說完了；之後跑著時說的每一句都帶時間。/ The opening is said; every sentence while it runs carries the time.
+        ui::stamp_lines(true);
+    })
+}
+
+/// 這台電腦原本的預設路由（不用 root 就讀得到）。/ This computer's own default route (readable without root).
+fn own_default_route() -> Option<vpn::DefaultRoute> {
+    let os = vpn::this_os();
+    let cmd = vpn::default_route_command(os);
+    let (program, args) = cmd.split_first()?;
+    let out = Command::new(program).args(args).stderr(std::process::Stdio::null()).output().ok()?;
+    vpn::parse_default_route(os, &String::from_utf8_lossy(&out.stdout))
+}
+
+/// 這台電腦用的 DNS 伺服器（IPv4）。/ The DNS servers this computer uses (IPv4).
+fn own_nameservers() -> Vec<std::net::Ipv4Addr> {
+    if cfg!(windows) {
+        let cmd = vpn::windows_nameservers_command();
+        let out = cmd.split_first().and_then(|(program, args)| Command::new(program).args(args).stderr(std::process::Stdio::null()).output().ok());
+        out.map(|o| vpn::address_lines(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+    } else {
+        vpn::resolv_nameservers(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default())
+    }
+}
+
+/// 這次 VPN 要做的事。/ What this VPN does.
+pub(super) struct VpnPlan {
+    pub(super) nets: Vec<vpn::Net>,
+    pub(super) domains: Vec<String>,
+    pub(super) dns_server: Option<std::net::Ipv4Addr>,
+    /// 用裝置上已有的 carrier（ping、UDP、查名稱）。/ Use the carrier already on the device (ping, UDP, names).
+    pub(super) carrier: bool,
+    /// 名稱能不能交給裝置的 sshd（Mac 不行）。/ Whether names may go to the device's sshd (not on a Mac).
+    pub(super) sshd_names: bool,
+    /// 要留在原本路上的主機（路由範圍蓋到 Telepy 伺服器時）。/ Hosts kept on their own path (when the routes cover the Telepy server).
+    pub(super) bypass: Vec<String>,
+    /// IPv6 收進來拒絕掉（--all）。/ Take IPv6 in and refuse it (--all).
+    pub(super) block_v6: bool,
+}
+
+/// 這台電腦自己的 IPv4 位址與 prefix（不含回送）。/ This computer's own IPv4 addresses with their prefix (no loopback).
+pub(crate) fn local_addrs() -> Vec<(std::net::Ipv4Addr, u8)> {
+    getifaddrs::getifaddrs()
+        .map(|it| {
+            it.filter_map(|i| match (i.address.ip_addr(), i.address.netmask()) {
+                (Some(std::net::IpAddr::V4(ip)), Some(std::net::IpAddr::V4(mask))) if !ip.is_loopback() => Some((ip, u32::from(mask).count_ones() as u8)),
+                _ => None,
+            })
+            .collect()
+        })
+        .unwrap_or_default()
+}

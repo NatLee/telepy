@@ -1,0 +1,177 @@
+//! `telepy browse`：遠端瀏覽器（開、看、點、打字）與裝置的網頁 port。
+//! `telepy browse`: the remote browser (open, look, click, type) and the device's web ports.
+
+use super::*;
+
+// ---------------------------------------------------------------- browse
+
+fn page_line(v: &Value) -> String {
+    let title = s(v, "title");
+    let url = s(v, "url");
+    if title.is_empty() { url.to_string() } else { format!("{title} — {url}") }
+}
+
+/// `browse ports` 的列：port、網址（不是網頁 = `-`）、它是什麼（掃描讀到的標題 / 協定，再來是「可能是網頁」這類說明）。
+/// The rows of `browse ports`: port, URL (`-` when it isn't a web page), and what it is (the scan's title / protocol,
+/// then how sure Telepy is).
+pub(crate) fn port_rows(ports: &[Value]) -> Vec<Vec<String>> {
+    ports
+        .iter()
+        .map(|p| {
+            let mut what: Vec<String> = Vec::new();
+            if let Some(t) = p["title"].as_str() {
+                what.push(t.to_string());
+            } else if let Some(proto) = p["proto"].as_str().filter(|x| !matches!(*x, "http" | "https")) {
+                what.push(proto.to_string());
+            }
+            match s(p, "web") {
+                "usual" => what.push("usually a web page".into()),
+                "maybe" => what.push("may be a web page".into()),
+                "no" if what.is_empty() => what.push("not a web page".into()),
+                _ => {}
+            }
+            if p["loopback_only"] == true {
+                what.push("localhost only".into());
+            }
+            vec![p["port"].to_string(), p["url"].as_str().unwrap_or("-").to_string(), what.join(", ")]
+        })
+        .collect()
+}
+
+pub(crate) fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
+    let as_json = a.json;
+    let action = match (a.action, a.target) {
+        (Some(action), _) => action,
+        (None, Some(target)) => BrowseAction::Open { target, url: a.url },
+        (None, None) => BrowseAction::Ls,
+    };
+    let path = |id: &str, rest: &str| format!("/api/browser/sessions/{id}{rest}");
+    let out = match action {
+        BrowseAction::Open { target, url } => {
+            let d = dashboard(api)?;
+            let (t, acct) = resolve(&d.tunnels, &target)?;
+            let body = json!({ "tunnel_id": t.at("id"), "username": acct, "url": url });
+            let v = api.json_timeout(Method::POST, "/api/browser/sessions", Some(&body), Some(Duration::from_secs(90)))?;
+            if !as_json {
+                // 終端機上把 id 寫進那句話；接到管線時（`ID=$(telepy browse …)`）照舊單獨印 id。
+                // On a terminal the id is part of the sentence; into a pipe (`ID=$(telepy browse …)`) it is printed alone, as before.
+                let id = s(&v, "id");
+                let opened = if ui::human() {
+                    format!("Opened browser {id} through {}", name_of(&t))
+                } else {
+                    outln!("{id}");
+                    format!("Opened through {}", name_of(&t))
+                };
+                if let Some(page) = v.get("page").filter(|p| p.is_object()) {
+                    ui::say(ui::Mark::Ok, &format!("{opened}: {}", page_line(page)));
+                } else {
+                    ui::say(ui::Mark::Ok, &format!("{opened}. Next: telepy browse go {id} <url>"));
+                }
+                if let Some(e) = v.get("navigate_error").and_then(Value::as_str) {
+                    ui::say(ui::Mark::Warn, &format!("The first page did not load: {e}"));
+                }
+                return Ok(());
+            }
+            v
+        }
+        BrowseAction::Ports { target } => {
+            let d = dashboard(api)?;
+            let (t, acct) = resolve(&d.tunnels, &target)?;
+            let query = acct.as_deref().map(|a| format!("?username={}", urlencoding::encode(a))).unwrap_or_default();
+            let v = api.get(&format!("/api/reverse/server/{}/remote-browser/ports{query}", t.at("id")))?;
+            if !as_json {
+                let list = v.at("ports").as_array().cloned().unwrap_or_default();
+                if list.is_empty() {
+                    if v.at("listed") == false {
+                        eoutln!("{} has no tool that lists its ports (ss, netstat, lsof or PowerShell).", name_of(&t));
+                    } else {
+                        ui::say(ui::Mark::Off, &format!("Nothing on {} listens on localhost or every address.", name_of(&t)));
+                    }
+                    return Ok(());
+                }
+                print_table(&["PORT", "URL", "WHAT"], &port_rows(&list), plain);
+                if let Some(first) = list.iter().find_map(|p| p["url"].as_str()) {
+                    ui::hint(&format!("Open one through the device: telepy browse {target} {first}"));
+                }
+                return Ok(());
+            }
+            v
+        }
+        BrowseAction::Ls => {
+            let v = api.get("/api/browser/sessions")?;
+            if !as_json {
+                let list = v.as_array().cloned().unwrap_or_default();
+                if list.is_empty() {
+                    ui::say(ui::Mark::Off, "No open browsers.");
+                    return Ok(());
+                }
+                let n = now();
+                let rows: Vec<Vec<String>> = list.iter().map(|b| vec![s(b, "id").to_string(), s(&b["tunnel"], "name").to_string(), s(b, "username").to_string(), b["actions"].to_string(), table::ago(b["last_used_at"].as_str(), n)]).collect();
+                print_table(&["ID", "TUNNEL", "ACCOUNT", "ACTIONS", "LAST USED"], &rows, plain);
+                return Ok(());
+            }
+            v
+        }
+        BrowseAction::Go { id, url } => api.json_timeout(Method::POST, &path(&id, "/navigate"), Some(&json!({ "url": url })), Some(Duration::from_secs(60)))?,
+        BrowseAction::Text { id, selector } => {
+            let q = selector.map(|sel| format!("?selector={}", url_escape(&sel))).unwrap_or_default();
+            let v = api.json_timeout(Method::GET, &path(&id, &format!("/text{q}")), None, Some(Duration::from_secs(60)))?;
+            if !as_json {
+                eoutln!("{}", page_line(&v));
+                outln!("{}", s(&v, "text"));
+                if v.at("truncated") == true {
+                    eoutln!("(cut at 100,000 characters)");
+                }
+                return Ok(());
+            }
+            v
+        }
+        BrowseAction::Shot { id, output } => {
+            let res = api.send(Method::GET, &path(&id, "/screenshot"), None, Some(Duration::from_secs(60)))?;
+            if res.status().as_u16() >= 400 {
+                return Err(api::failure(res));
+            }
+            let page = res.headers().get("x-telepy-page-url").and_then(|v| v.to_str().ok()).map(str::to_string);
+            let bytes = res.bytes().context("read the screenshot")?;
+            let file = output.unwrap_or_else(|| PathBuf::from(format!("{id}.png")));
+            std::fs::write(&file, &bytes).with_context(|| format!("write {}", file.display()))?;
+            let v = json!({ "file": file.display().to_string(), "bytes": bytes.len(), "url": page });
+            if !as_json {
+                outln!("{}", file.display());
+                return Ok(());
+            }
+            v
+        }
+        BrowseAction::Click { id, selector, text } => {
+            if selector.is_none() && text.is_none() {
+                bail!("Give a CSS selector, or --text with the visible text to click.");
+            }
+            api.json_timeout(Method::POST, &path(&id, "/click"), Some(&json!({ "selector": selector, "text": text })), Some(Duration::from_secs(60)))?
+        }
+        BrowseAction::Type { id, selector, text, enter, show } => {
+            let body = json!({ "selector": selector, "text": text, "press_enter": enter, "sensitive": !show });
+            api.json_timeout(Method::POST, &path(&id, "/type"), Some(&body), Some(Duration::from_secs(60)))?
+        }
+        BrowseAction::Close { id } => {
+            api.json(Method::DELETE, &path(&id, ""), None)?;
+            if !as_json {
+                ui::say(ui::Mark::Ok, &format!("Closed {id}."));
+                return Ok(());
+            }
+            json!({ "id": id, "closed": true })
+        }
+    };
+    if as_json {
+        return print_json(&out);
+    }
+    if let Some(c) = out.get("clicked").and_then(Value::as_str) {
+        ui::say(ui::Mark::Ok, &format!("Clicked {c}."));
+    }
+    outln!("{}", page_line(&out));
+    Ok(())
+}
+
+/// query string 用的百分比編碼（只留 unreserved）。/ Percent-encoding for a query value (unreserved kept).
+pub fn url_escape(raw: &str) -> String {
+    raw.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
+}

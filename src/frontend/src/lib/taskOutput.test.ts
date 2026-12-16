@@ -10,8 +10,8 @@ const opts = { background: false, keepAlive: false, exitOnFailure: false };
 const out = (id: RecipeId, mode: ConnectMode, params = {}, o = opts) => taskOutput(id, resolveParams(id, params), "web-01", mode, o);
 
 test("the Forwarding line is the CLI's own format string", () => {
-    const rs = readFileSync(new URL("../../../cli/src/lib.rs", import.meta.url), "utf8");
-    assert.ok(rs.includes(`eoutln!("${FORWARDING_LINE}", name_of(&t));`), "src/cli/src/lib.rs prints something else now");
+    const rs = readFileSync(new URL("../../../cli/src/cmd/ssh.rs", import.meta.url), "utf8");
+    assert.ok(rs.includes(`eoutln!("${FORWARDING_LINE}", name_of(&t));`), "src/cli/src/cmd/ssh.rs prints something else now");
     assert.ok(rs.includes('outln!("{shown}");'));
 });
 

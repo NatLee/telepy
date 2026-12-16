@@ -1,13 +1,13 @@
 /**
  * 指令速查的任務「跑起來長這樣」與指令解說的連動（純函式）。
  * - `taskOutput`：這個任務用現在填的值跑起來，終端機會印什麼。`telepy forward` 印的兩行照 CLI 的格式字串組
- *   （`src/cli/src/lib.rs`；測試讀那個檔比對），網址還是 `localhost:<port>` 照同一張網頁 port 表（`lib/lanWeb.ts`）。
+ *   （`src/cli/src/cmd/ssh.rs`；測試讀那個檔比對），網址還是 `localhost:<port>` 照同一張網頁 port 表（`lib/lanWeb.ts`）。
  *   單純的 `ssh -N`、`telepy ssh -N` 成功時什麼都不印——那就不放假的輸出，只給一句說明（`note`）。
  *   rsync 的那段是 CLI 範例真的跑出來的（`examples/catalogue.rs` 的 `output`），所以裡面是範例資料夾的檔名。
  * - `segmentFields` / `fieldSegments`：指令的某一段用到填空句的哪幾格、某一格出現在指令的哪幾段（滑到一邊，另一邊亮起來）。
  * What a task on the command sheet prints when run, and the link between a command's parts and the sentence's blanks
  * (pure). `taskOutput`: with the values filled in right now. The two lines `telepy forward` prints follow the CLI's
- * format string (`src/cli/src/lib.rs`; the test reads that file), and URL versus `localhost:<port>` follows the same
+ * format string (`src/cli/src/cmd/ssh.rs`; the test reads that file), and URL versus `localhost:<port>` follows the same
  * web-port table (`lib/lanWeb.ts`). A plain `ssh -N` / `telepy ssh -N` prints nothing when it works, so there is no
  * made-up output for it, only a note. The rsync lines are the CLI example's real output (`output` in examples/catalogue.rs),
  * hence the sample folder's file names. `segmentFields` / `fieldSegments`: which blanks a part of the command uses and
@@ -32,7 +32,7 @@ export function forwardShown(remotePort: string, localPort: string): string {
     return scheme ? `${scheme}://localhost:${localPort}/` : `localhost:${localPort}`;
 }
 
-/** CLI 的那一行（格式字串在 `src/cli/src/lib.rs`）。/ The CLI's line (the format string lives in `src/cli/src/lib.rs`). */
+/** CLI 的那一行（格式字串在 `src/cli/src/cmd/ssh.rs`）。/ The CLI's line (the format string lives in `src/cli/src/cmd/ssh.rs`). */
 export const FORWARDING_LINE = "Forwarding {shown} → {target_text} behind {}. Press Ctrl+C to stop.";
 
 function forwardLines(tunnel: string, host: string, remotePort: string, localPort: string): string[] {

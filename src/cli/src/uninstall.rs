@@ -1,12 +1,12 @@
 //! `telepy uninstall`：把 telepy 放在這台電腦上的東西列出來、問過再拿掉，最後是 telepy 自己。
 //! ssh 設定有兩種收法：留著但不再需要 telepy（預設：伺服器區塊拿掉 `telepy _carrier` 那一跳，改回直接連 SSH 的
 //! port），或整個拿掉 Telepy 的主機（`telepy.conf`、`~/.ssh/config` 最上面的 Include、以前寫進 config 的區塊、
-//! `telepy_known_hosts`）。這裡是純函式（測試用）；動手的部分在 `lib.rs` 的 `uninstall_cmd`。
+//! `telepy_known_hosts`）。這裡是純函式（測試用）；動手的部分在 `cmd/uninstall_cmd.rs` 的 `uninstall_cmd`。
 //! `telepy uninstall`: lists what telepy put on this computer, asks, removes it, and telepy itself last. The ssh
 //! config goes one of two ways: kept but no longer needing telepy (the default: the server blocks drop the
 //! `telepy _carrier` hop and reach Telepy's SSH port directly), or Telepy's hosts removed entirely (`telepy.conf`,
 //! the Include at the top of `~/.ssh/config`, blocks written into the config before, `telepy_known_hosts`). Pure
-//! functions here (tested); the doing is `uninstall_cmd` in `lib.rs`.
+//! functions here (tested); the doing is `uninstall_cmd` in `cmd/uninstall_cmd.rs`.
 
 /// 完整的標記區塊（任何名字：一個字的裝置 / 伺服器、`shared <伺服器>`、`include telepy.conf`）。沒有結尾標記的不算。
 /// Complete marked blocks of any name (one-word devices / servers, `shared <server>`, `include telepy.conf`);
