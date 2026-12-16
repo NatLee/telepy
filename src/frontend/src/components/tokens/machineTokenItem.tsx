@@ -9,10 +9,11 @@
 import React from "react";
 import { Server } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { destinationsNote, tokenState, type TokenState } from "@/lib/apiTokens";
+import { proxyUsable, tokenState, type TokenState } from "@/lib/apiTokens";
 import type { MachineToken } from "@/lib/machineTokens";
 import type { TranslationKey } from "@/locales/en";
 import type { CredentialItem } from "./CredentialList";
+import { useProxyReachNote } from "./ProxyReach";
 
 const STATE: Record<TokenState, { key: TranslationKey; tone: "success" | "warning" | "muted" }> = {
     active: { key: "tokens.state.active", tone: "success" },
@@ -27,6 +28,7 @@ export interface MachineItemOptions {
     where: string;
     onOpen?: () => void;
     openLabel?: string;
+    onInfo: () => void;
     onCalls: () => void;
     /** 還有效才會用到。/ Used only while the token is live. */
     onRevoke: () => void;
@@ -34,6 +36,7 @@ export interface MachineItemOptions {
 
 export function useMachineTokenItem() {
     const { t, locale } = useI18n();
+    const proxyNote = useProxyReachNote();
     const day = (iso: string) => {
         const d = new Date(iso);
         return Number.isNaN(d.getTime()) ? iso : new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(d);
@@ -52,8 +55,8 @@ export function useMachineTokenItem() {
             status: { text: t(STATE[state].key), tone: STATE[state].tone },
             notes: [
                 ...(tok.sessions > 0 ? [{ text: t("tokens.sessions", { count: tok.sessions }), tone: "primary" as const }] : []),
-                // 代理只准連到清單上的。/ The proxy may connect to the listed destinations only.
-                ...((n) => (n ? [{ text: "one" in n ? t("tokens.dest.noteOne", { dest: n.one }) : t("tokens.dest.noteMany", { count: n.count }), title: (tok.proxy_destinations ?? []).join(", "), tone: "muted" as const }] : []))(destinationsNote(tok.proxy_destinations)),
+                // 代理連得到哪裡：有清單就說到哪，沒清單（哪裡都行）用警示色。/ Where the proxy reaches: the list, or a warning when there is none.
+                ...proxyNote(tok, proxyUsable(tok)),
                 ...(live && tok.account_missing ? [{ text: t("machineTokens.accountMissing", { account: tok.account ?? "" }), tone: "warning" as const }] : []),
                 ...(live && tok.unused_too_long ? [{ text: t("tokens.unusedFor", { days: tok.idle_days ?? 0 }), title: t("tokens.unusedForTitle", { days: tok.idle_days ?? 0 }), tone: "warning" as const }] : []),
             ],
@@ -74,6 +77,7 @@ export function useMachineTokenItem() {
                         : { text: t("tokens.expires", { date: day(tok.expires_at) }), tone: state === "soon" ? "warning" : undefined },
             extra: tok.created_by ? t("machineTokens.by", { user: tok.created_by.username }) : undefined,
             calls: tok.calls,
+            onInfo: o.onInfo,
             onCalls: o.onCalls,
             onRemove: live ? o.onRevoke : undefined,
             removeLabel: t("tokens.revoke"),

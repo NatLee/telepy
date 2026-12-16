@@ -125,7 +125,7 @@ curl -x "https://box:$TELEPY_TOKEN@proxy.example.com:8444" https://ifconfig.me
 
 勾了 `proxy:use` 的 token，裝置到得了的地方它都到得了：裝置的區網、裝置自己的 localhost，還有網際網路。如果這台裝置只是讓程式連到某個服務（例如一個資料庫），就在它的 sshd 裡寫清楚。這樣 token 外流時，被打開的只有那個資料庫，雖然這樣也夠糟了。有兩個地方可以寫，兩個可以一起用。
 
-**寫在 token 上。** 建立 token（個人或通道 token）時勾了 `proxy:use`，「代理可以連到哪裡」就可以選「只准這些目的地」：一行一個 `host:port`，或用 `host:*` 允許任何埠。每條連線 Telepy 都會在碰到裝置之前先比對清單，不在清單上的回 `destination_not_allowed`，所以就算裝置的 sshd 什麼都轉送，清單照樣有效。比對的是程式要求的名稱：`postgres:5432` 跟 `10.0.0.5:5432` 是兩項，即使它們指的是同一台。清單建立後不能改，要換就建一把新的。它只管代理：同時勾了 `browser:use` 或 `network:scan` 的 token，還是能透過它們走到清單以外，勾的時候對話框會提醒。
+**寫在 token 上。** 建立 token（個人或通道 token）時勾了 `proxy:use`，「代理可以連到哪裡」就可以選「只准這些目的地」：一行一個 `host:port`，或用 `host:*` 允許任何埠。每條連線 Telepy 都會在碰到裝置之前先比對清單，不在清單上的回 `destination_not_allowed`，所以就算裝置的 sshd 什麼都轉送，清單照樣有效。比對的是程式要求的名稱：`postgres:5432` 跟 `10.0.0.5:5432` 是兩項，即使它們指的是同一台。清單建立後不能改，要換就建一把新的。token 清單上，每把 token 的名稱下面會寫結果：有清單的寫「代理只到 …」，有 `proxy:use` 卻沒清單的用警示色寫「代理可連到任何地方」。那一列的 ⓘ 會打開這把 token 的詳細資訊，每一個目的地都列在裡面。它只管代理：同時勾了 `browser:use` 或 `network:scan` 的 token，還是能透過它們走到清單以外，勾的時候對話框會提醒。
 
 **寫在裝置上。** 在裝置的 `sshd_config` 裡，針對 Telepy 登入用的帳號（這裡是 `deploy`）：
 
