@@ -201,6 +201,20 @@ impl FromRequestParts<AppState> for AuthUser {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+        let user = authenticate(parts, state).await?;
+        // 這個請求是誰的：記給 `api::notify::key_sources`（回應成功後它通知這個人的其他分頁），不必為了知道是誰再驗證一次。
+        // Whose request this is, noted for `api::notify::key_sources` (which tells the person's other tabs once the
+        // response succeeded), so nobody has to authenticate twice to know.
+        if let Some(who) = parts.extensions.get::<crate::api::notify::Who>() {
+            let _ = who.0.set(user.0.id);
+        }
+        Ok(user)
+    }
+}
+
+/// `AuthUser` 的驗證本身。/ The authentication behind `AuthUser`.
+async fn authenticate(parts: &mut Parts, state: &AppState) -> Result<AuthUser, ApiError> {
+    {
         let token = bearer_token(parts).ok_or_else(ApiError::unauthenticated)?;
         // 個人 API token 或 OAuth app 的 access token：照 token 的 scope / 隧道限制走。
         // A personal API token or an OAuth app's access token: limited by its scopes and tunnels.

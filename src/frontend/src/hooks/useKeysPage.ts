@@ -152,12 +152,11 @@ export function useKeysPage() {
         if (timer.current) clearTimeout(timer.current);
     }, []);
     useNotificationHandlers({
+        // 分享 / 權限 / 帳號 / 通道本身的變動會改金鑰的來源（授予被收掉、能用的帳號變了）：由版面上的 `useKeySourcesFollow`
+        // 把來源版本加一，這份矩陣跟著版本重讀，所以不列在這裡。/ Share, permission, account and tunnel changes alter key
+        // sources (grants get dropped, usable accounts change): `useKeySourcesFollow` on the layout bumps the source
+        // version and this matrix re-reads with it, so they are not listed here.
         [NOTIFICATION_ACTIONS.DEVICE_KEYS_UPDATED]: scheduleDevices,
-        [NOTIFICATION_ACTIONS.TUNNEL_SHARED]: scheduleDevices,
-        [NOTIFICATION_ACTIONS.TUNNEL_UNSHARED]: scheduleDevices,
-        [NOTIFICATION_ACTIONS.TUNNEL_PERMISSION_UPDATED]: scheduleDevices,
-        [NOTIFICATION_ACTIONS.TUNNEL_USERNAMES_UPDATED]: scheduleDevices,
-        [NOTIFICATION_ACTIONS.UPDATED_TUNNELS]: scheduleDevices,
         [NOTIFICATION_ACTIONS.UPDATE_TUNNEL_STATUS]: scheduleDevices,
     });
 

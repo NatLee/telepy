@@ -7,7 +7,7 @@
  * not in an effect.
  */
 import { useMemo, useState } from "react";
-import { pruneDraft, sameValue, withDraft } from "@/lib/draft";
+import { pruneDraft, rebasePicks, sameValue, withDraft } from "@/lib/draft";
 
 /** 一個值。`set` 給跟已存的一樣的值 = 不留草稿。/ One value. `set` with the saved value keeps no draft. */
 export function useDraft<T>(saved: T, equal: (a: T, b: T) => boolean = sameValue) {
@@ -39,5 +39,35 @@ export function useDraftFields<T extends object>(saved: T, equal: (a: unknown, b
         dirty: Object.keys(changed).length > 0,
         changed,
         reset: () => setDraft((d) => (Object.keys(d).length > 0 ? {} : d)),
+    };
+}
+
+const sameSet = (a: readonly number[], b: readonly number[]): boolean => {
+    const set = new Set(b);
+    return a.length === b.length && a.every((x) => set.has(x));
+};
+
+/**
+ * 「整組 id」的草稿（一把金鑰在哪些群組）：記著它是對齊哪一份已存的清單做的。已存的清單在別處變了，就把人勾的 / 取消的重放
+ * 在新的清單上（`rebasePicks`）——不然改過的草稿會整組蓋回去，把別處剛拿掉的加回來、剛加的拿掉。沒動過就跟著已存的；
+ * 改回跟已存的一樣，草稿就消失。
+ * A draft of "a whole set of ids" (the groups a key is in) that remembers which saved list it was made against. When
+ * the saved list changes elsewhere the person's ticks and unticks are replayed on the new one (`rebasePicks`) —
+ * otherwise a changed draft would write the whole set back, re-adding what was just removed elsewhere and removing what
+ * was just added. Untouched it follows the saved list; changed back to equal it, the draft dissolves.
+ */
+export function useSetDraft(saved: readonly number[]) {
+    const [draft, setDraft] = useState<{ picked: number[]; base: readonly number[] } | null>(null);
+    let current = draft;
+    if (current && !sameSet(current.base, saved)) current = { picked: rebasePicks(current.picked, current.base, saved), base: saved };
+    const dirty = current !== null && !sameSet(current.picked, saved);
+    const next = dirty ? current : null;
+    if (next !== draft) setDraft(next);
+    const value = useMemo(() => (next ? next.picked : [...saved]), [next, saved]);
+    return {
+        value,
+        set: (picked: number[]) => setDraft(sameSet(picked, saved) ? null : { picked, base: saved }),
+        dirty,
+        reset: () => setDraft(null),
     };
 }

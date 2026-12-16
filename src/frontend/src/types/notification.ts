@@ -32,6 +32,11 @@ export const NOTIFICATION_ACTIONS = {
     DEVICE_CLAIM_ATTEMPT: "DEVICE-CLAIM-ATTEMPT",
     // 裝置金鑰清單同步完（送給隧道擁有者與被分享者）。/ A device's key list was synced (tunnel audience).
     DEVICE_KEYS_UPDATED: "DEVICE-KEYS-UPDATED",
+    // 你自己在別處（另一個分頁、CLI、MCP）改了金鑰 / 金鑰群組 / 通道群組 / 裝置清單：{scope: keys | key-groups | tunnel-groups |
+    // device-keys, tab}（`tab` = 發出請求的分頁，自己的略過；只送給你）。開著的金鑰頁、通道頁重讀（`hooks/useKeySourcesFollow.ts`）。
+    // You changed keys, key groups, tunnel groups or a device's list somewhere else (another tab, the CLI, MCP): {scope,
+    // tab} (`tab` = the tab that sent the request, which skips its own; to you only). Open keys / tunnels pages read again.
+    KEY_SOURCES_CHANGED: "KEY-SOURCES-CHANGED",
     // 裝置的位址 / 基本狀況重新讀過了：{tunnel_id}（送給看得到隧道的人，開著的詳細資訊視窗重抓）。
     // A device's addresses / facts were read again (tunnel audience; open details dialogs refetch).
     DEVICE_FACTS_UPDATED: "DEVICE-FACTS-UPDATED",

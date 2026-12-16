@@ -28,6 +28,8 @@ import { useKeysPage } from "@/hooks/useKeysPage";
 import { useDeviceKeys } from "@/hooks/useDeviceKeys";
 import { useKeyGroups } from "@/hooks/useKeyGroups";
 import { useTunnelGroups } from "@/hooks/useTunnelGroups";
+import { useKeyListFollow } from "@/hooks/useKeySourcesFollow";
+import { useNotificationWsStatus } from "@/components/layout/AppLayout";
 import { useI18n } from "@/lib/i18n";
 import { useFeatures } from "@/hooks/useFeatures";
 import type { UserKey } from "@/types/keys";
@@ -38,6 +40,12 @@ function useKeysAreaState() {
     // Key groups (writes move keys, so the device matrix is refetched) and tunnel groups (grant targets, matrix sections).
     const keyGroups = useKeyGroups(page.fetchDevices);
     const tunnelGroups = useTunnelGroups();
+    // 別處（另一個分頁、CLI）改了金鑰或金鑰群組：金鑰清單重讀。來源版本由版面上的 `useKeySourcesFollow` 加一。
+    // Keys or key groups changed elsewhere (another tab, the CLI): the key list reads again. The source version is
+    // bumped by `useKeySourcesFollow` on the layout.
+    const fetchKeys = page.fetchKeys;
+    const { isConnected } = useNotificationWsStatus();
+    useKeyListFollow(useCallback(() => void fetchKeys(), [fetchKeys]), isConnected);
     const [addOpen, setAddOpen] = useState(false);
     // 檢視視窗：開哪一把金鑰（先到哪一頁，清單上的「放到裝置」直接開「裝置」）或哪一台裝置。
     // The inspector: which key (and its tab — the list's "Put on devices" opens Devices) or which device is open.
@@ -198,6 +206,7 @@ function KeysAreaDialogs({ area }: { area: KeysArea }) {
                 }}
                 devices={page.devices}
                 keyGroups={keyGroups.groups}
+                keyGroupsLoaded={keyGroups.loaded}
                 tunnelGroups={area.tunnelGroups.groups}
                 limits={keyLimits.limits}
                 initial={request}
@@ -228,6 +237,7 @@ function KeysAreaDialogs({ area }: { area: KeysArea }) {
                             onToggle={page.toggle}
                             onClose={() => closeIfShown("key", shown.id)}
                             keyGroups={keyGroups.groups}
+                            keyGroupsLoaded={keyGroups.loaded}
                             onSave={async (k, patch) => {
                                 const errors = await page.updateKey(k, patch);
                                 if (errors === null && patch.group_ids !== undefined) void keyGroups.load();

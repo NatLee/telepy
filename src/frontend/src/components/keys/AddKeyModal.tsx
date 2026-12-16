@@ -19,6 +19,8 @@
  * `initial` = a key and name from the URL (`telepy keys add`); with `fromCli` it first says to add only the key you
  * just asked for in your terminal and to compare the fingerprint.
  */
+import { useShownSelection } from "@/hooks/useShownSelection";
+import { SelectionGone } from "@/components/ui/selection-gone";
 import React, { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, ArrowRight, ChevronDown, HardDrive, KeyRound, Layers, Loader2, Terminal } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
@@ -62,6 +64,8 @@ interface AddKeyProps {
     devices: KeyDevice[];
     /** 我的金鑰群組（有的話可以直接放進去）。/ My key groups (the new key can go straight into one). */
     keyGroups?: KeyGroup[];
+    /** 金鑰群組讀到了沒。/ Whether the key groups were read. */
+    keyGroupsLoaded?: boolean;
     /** 我的通道群組（算金鑰群組會到哪裡）。/ My tunnel groups (to work out where a key group reaches). */
     tunnelGroups?: TunnelGroup[];
     /** 先填好的公鑰與名稱（網址的 `?add=`）。/ A key and name to start from (the URL's `?add=`). */
@@ -77,7 +81,7 @@ export function AddKeyModal({ isOpen, ...props }: AddKeyProps & { isOpen: boolea
     return isOpen ? <AddKeyForm {...props} /> : <Modal isOpen={false} onClose={props.onClose} title="" />;
 }
 
-function AddKeyForm({ onClose, devices, keyGroups = [], tunnelGroups = [], initial = null, limits = null, onSubmit }: AddKeyProps) {
+function AddKeyForm({ onClose, devices, keyGroups = [], keyGroupsLoaded = true, tunnelGroups = [], initial = null, limits = null, onSubmit }: AddKeyProps) {
     const { t } = useI18n();
     const [key, setKey] = useState(initial?.key ?? "");
     // null = 還沒改過，名稱跟著金鑰註解。/ null = untouched: the name follows the key comment.
@@ -85,6 +89,11 @@ function AddKeyForm({ onClose, devices, keyGroups = [], tunnelGroups = [], initi
     const [description, setDescription] = useState("");
     const [deviceIds, setDeviceIds] = useState<number[]>([]);
     const [groupIds, setGroupIds] = useState<number[]>([]);
+    // 勾著的群組在別處被刪了：拿掉並說一聲（清單讀到了才算，空清單也算——不然那一格不見了，id 卻留著，每次送出都被拒絕）。
+    // A ticked group deleted elsewhere leaves, with a notice (only once the list was read; an empty list counts — else
+    // its tile is gone while its id stays and every submit is refused).
+    const groupOptions = useMemo(() => (keyGroupsLoaded ? keyGroups.map((g) => ({ id: g.id, name: g.name })) : null), [keyGroups, keyGroupsLoaded]);
+    const { gone: goneGroups } = useShownSelection(groupIds, setGroupIds, groupOptions);
     const [moreOpen, setMoreOpen] = useState(false);
     // null = 還沒選：用站台的預設（沒有上限 = 不到期，有上限 = 用滿）。/ null = not chosen: the site's default (never without a limit, else the whole lifetime).
     const [picked, setPicked] = useState<KeyExpiryChoice | null>(null);
@@ -254,6 +263,7 @@ function AddKeyForm({ onClose, devices, keyGroups = [], tunnelGroups = [], initi
                             <KeyGroupsPick groups={keyGroups} picked={groupIds} onChange={setGroupIds} />
                         </Field>
                     )}
+                    <SelectionGone gone={goneGroups} />
                 </div>
             ) : (
                 <Button type="button" variant="ghost" size="sm" className="-ml-2 text-muted-foreground" onClick={() => setMoreOpen(true)}>

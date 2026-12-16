@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { apiFetch } from "@/lib/api";
 import { configPath } from "@/lib/configPath";
 import { useToast } from "@/components/ui/Toast";
@@ -8,6 +8,8 @@ import { useDeviceKeys } from "@/hooks/useDeviceKeys";
 import { parseServerStanzas } from "@/lib/sshConfig";
 import { firstAccount, toggleAccount } from "@/lib/bulkSshConfig";
 import { saveAliasPrefix } from "@/lib/aliasPrefix";
+import { useNotificationHandlers } from "@/lib/websocket";
+import { NOTIFICATION_ACTIONS } from "@/types/notification";
 import type { TunnelConfigData } from "@/hooks/useCheatsheetPage";
 
 /**
@@ -66,6 +68,38 @@ export function useConfigModal(isOpen: boolean, tunnelId: number | null) {
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [isOpen, tunnelId]);
+
+    // 視窗開著時這條通道的登入帳號被改名 / 增刪：帳號清單與產生的設定重讀（不然按鈕上還是舊名字，送出的 id 卻已經是另一個名字）。
+    // The tunnel's login accounts were renamed, added or removed while the dialog is open: the account list and the
+    // generated config are read again (else a button still shows the old name while its id now means another).
+    // 勾著的帳號裡還在的留著；一個都不剩才回到預設的那個。/ The ticked accounts that still exist stay ticked; only when
+    // none is left does it go back to the default one.
+    const selectedNow = useRef(selectedIds);
+    useEffect(() => {
+        selectedNow.current = selectedIds;
+    }, [selectedIds]);
+    const refreshAccounts = useCallback(async () => {
+        if (!tunnelId) return;
+        try {
+            const res = await apiFetch(configPath(tunnelId, {}));
+            if (!res.ok) return;
+            const body: TunnelConfigData = await res.json();
+            const users: TargetUser[] = body.usernames ?? [];
+            setTargetUsers(users);
+            const kept = selectedNow.current.filter((id) => users.some((u) => u.id === id));
+            const next = kept.length > 0 ? kept : firstAccount(users.map((u) => u.id), body.default_username_id);
+            setSelectedIds(next);
+            if (next.length > 0) await fetchConfig(next);
+            else setData(body);
+        } catch {
+            /* 下次打開會重讀。/ The next open reads again. */
+        }
+    }, [tunnelId, fetchConfig]);
+    useNotificationHandlers({
+        [NOTIFICATION_ACTIONS.TUNNEL_USERNAMES_UPDATED]: (msg) => {
+            if (isOpen && tunnelId && msg.tunnel_id === tunnelId) void refreshAccounts();
+        },
+    });
 
     const order = useMemo(() => targetUsers.map((u) => u.id), [targetUsers]);
     const choose = (ids: number[]) => {

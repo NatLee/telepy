@@ -50,3 +50,17 @@ test("a caller's own comparison decides what counts as unchanged", () => {
     assert.deepEqual(pruneDraft(saved, { label: " nas ", port: 22 }, trimmed), {});
     assert.deepEqual(pruneDraft(saved, { label: " nas " }), { label: " nas " });
 });
+
+import { rebasePicks } from "./draft.ts";
+
+test("a member draft replays the person's ticks on the list just read", () => {
+    // 沒動過：就是新的清單。/ Untouched: simply the new list.
+    assert.deepEqual(rebasePicks([1, 2], [1, 2], [2, 3]), [2, 3]);
+    // 人取消了 1、勾了 9；別處拿掉 2、加了 3。/ The person unticked 1 and ticked 9; elsewhere 2 left and 3 came.
+    assert.deepEqual(rebasePicks([2, 9], [1, 2], [1, 3]), [3, 9]);
+    // 人勾的那個別處也加了：只出現一次。/ What the person ticked was added elsewhere too: once.
+    assert.deepEqual(rebasePicks([1, 5], [1], [1, 5]), [1, 5]);
+    // 人取消的那個別處也拿掉了。/ What the person unticked was removed elsewhere too.
+    assert.deepEqual(rebasePicks([2], [1, 2], [2]), [2]);
+    assert.deepEqual(rebasePicks([], [], []), []);
+});

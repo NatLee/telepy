@@ -18,7 +18,8 @@ import { NAME_PROBLEM } from "@/components/tunnels/TunnelGroupEditor";
 import { useShownSelection } from "@/hooks/useShownSelection";
 import { useI18n } from "@/lib/i18n";
 import { shownOnly } from "@/lib/shownSelection";
-import { groupNameProblem, MAX_GROUP_NAME, normalizeGroupName } from "@/lib/groups";
+import { groupNameProblem, MAX_GROUP_NAME, normalizeGroupName, sameIds } from "@/lib/groups";
+import { rebasePicks } from "@/lib/draft";
 import type { GroupMeta, KeyGroup } from "@/types/groups";
 import type { UserKey } from "@/types/keys";
 
@@ -43,12 +44,20 @@ export function KeyGroupEditor({
         const stored = group?.key_ids ?? [];
         return keys.length > 0 ? shownOnly(stored, keys.map((k) => k.id)) : stored;
     });
-    // 打開時勾好的那些，記一次：儲存時「成員有沒有動」跟它比，而不是跟後來重讀的清單比——沒動勾選就不送成員，
-    // 只改名不會動到畫面打開時沒有的成員。
-    // What was ticked on opening, kept once: "did the members change" is judged against it on save, not against a list
-    // read again later — an untouched selection sends no members, so a rename never touches a member that was not on
-    // screen when the editor opened.
-    const [opened] = useState(ids);
+    // 勾選對齊的成員清單（`base`）：一開始是打開時勾好的那些。視窗開著時這個群組的成員在別處變了（另一個分頁、CLI），就把
+    // 人做過的勾選 / 取消重放在新的清單上（`rebasePicks`），`base` 換成新的——沒動過勾選的視窗跟著現況走，儲存時「成員有沒有
+    // 動」跟 `base` 比：沒動就不送成員；動了，送出的那一組也包含別處剛加進來的。
+    // The member list the ticks are aligned with (`base`): at first what was ticked on opening. When the group's
+    // members change elsewhere while the editor is open (another tab, the CLI), the person's ticks and unticks are
+    // replayed on the new list (`rebasePicks`) and `base` becomes it — an untouched editor follows what is there now,
+    // and on save "did the members change" is judged against `base`: untouched, no member list is sent; changed, the
+    // set sent includes what was just added elsewhere.
+    const [base, setBase] = useState(ids);
+    const live = group ? (keys.length > 0 ? shownOnly(group.key_ids, keys.map((k) => k.id)) : group.key_ids) : null;
+    if (live && !sameIds(base, live)) {
+        setIds(rebasePicks(ids, base, live));
+        setBase(live);
+    }
     // 空名稱只在按下儲存後才提示（不會一離開欄位、開始挑成員就變紅）；太長 / 重名打字時就提示。
     // An empty name is flagged only after Save (not when you leave the field to pick members); too long / taken show as you type.
     const [submitted, setSubmitted] = useState(false);
@@ -98,7 +107,7 @@ export function KeyGroupEditor({
         setSubmitted(true);
         if (problem || !meta.valid) return;
         setSaving(true);
-        const err = await onSubmit(normalizeGroupName(name), meta.value, ids, opened);
+        const err = await onSubmit(normalizeGroupName(name), meta.value, ids, base);
         setSaving(false);
         if (err !== null) setServerError(err || null);
         else onClose();
