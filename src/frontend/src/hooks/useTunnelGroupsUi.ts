@@ -56,27 +56,25 @@ export function useTunnelGroupsUi(tunnels: Tunnel[], isOnline: (t: Tunnel) => bo
     const onlineOf = useCallback((g: TunnelGroup) => tunnels.filter((tn) => g.tunnel_ids.includes(tn.id) && isOnline(tn)).length, [tunnels, isOnline]);
 
     const submitEditor = useCallback(
-        async (name: string, meta: GroupMeta, ids: number[]): Promise<string | null> => {
+        async (name: string, meta: GroupMeta, ids: number[], opened: number[]): Promise<string | null> => {
             const g = editor?.group;
             if (!g) {
                 const r = await data.create(name, ids, meta);
                 return r.ok ? null : (r.nameError ?? "");
             }
-            const patch = groupPatch(g, name, meta);
-            if (patch) {
-                const r = await data.update(g.id, patch);
-                if (!r.ok) return r.nameError ?? "";
-            }
-            const same = ids.length === g.tunnel_ids.length && ids.every((id) => g.tunnel_ids.includes(id));
-            if (!same) {
-                const r = await data.setMembers(g.id, ids);
-                if (!r.ok) {
-                    // 被拒絕多半是群組記得的通道已經不在了：重讀群組。/ A refusal mostly means the groups are out of date: re-read them.
-                    void data.load();
-                    return "";
-                }
-            }
-            return null;
+            // 名稱、說明、標籤與成員一個請求：後端全部檢查過才寫，不會只存到一半。
+            // Name, description, labels and members in one request: the backend checks it whole before writing, so an
+            // edit is never half saved.
+            // 成員有沒有動，跟編輯器打開時勾好的（`opened`）比：沒動就不送成員。/ Whether the members changed is judged
+            // against what the editor opened with ticked (`opened`): untouched, no member list is sent.
+            const patch = groupPatch(g, name, meta, { field: "tunnel_ids", saved: opened, picked: ids });
+            if (!patch) return null;
+            const r = await data.update(g.id, patch);
+            if (r.ok) return null;
+            // 名稱以外被拒絕，多半是群組記得的通道已經不在了：重讀群組。/ A refusal that is not about the name mostly means
+            // the groups are out of date: re-read them.
+            if (!r.nameError) void data.load();
+            return r.nameError ?? "";
         },
         [data, editor]
     );

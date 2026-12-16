@@ -23,7 +23,7 @@ import { PageHold } from "@/components/ui/page-hold";
 import { usePagination } from "@/hooks/usePagination";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
-import { accountChoices } from "@/lib/groups";
+import { accountChoices, MAX_KEY_GROUP_GRANTS } from "@/lib/groups";
 import { existingGrant, grantPlan, grantTree, pickFolder, previewGrants, togglePick, togglePicks, treePage, type TargetRef } from "@/lib/grantPlan";
 import type { GrantTarget } from "@/hooks/useKeyGroups";
 import type { KeyGroup, TunnelGroup } from "@/types/groups";
@@ -116,7 +116,10 @@ export function KeyGroupGrantDialog({
     const plan = grantPlan(group, picked, some, ordered);
     const choices = accountChoices(plan.devices, devices);
     const extras = previewGrants(plan, some, { group: groupName, device: deviceName });
-    const invalid = plan.send.length === 0 || (some !== null && some.length === 0);
+    // 後端的上限：超過會整批被拒（「全選 N 台」很容易超過），先在這裡說清楚。/ The backend's cap: past it the whole batch
+    // is refused ("Select all N" gets there easily), so it is said here first.
+    const over = plan.after > MAX_KEY_GROUP_GRANTS;
+    const invalid = plan.send.length === 0 || over || (some !== null && some.length === 0);
     const submitLabel =
         plan.send.length === 0
             ? t("groups.grant.submit")
@@ -419,6 +422,7 @@ export function KeyGroupGrantDialog({
                                         <li>{plan.overlap.length === 1 ? t("groups.grant.plan.overlap.one") : t("groups.grant.plan.overlap.other", { count: plan.overlap.length })}</li>
                                     )}
                                     {plan.send.length === 0 && <li className="text-foreground">{t("groups.grant.plan.nothing")}</li>}
+                                    {over && <li className="text-destructive">{t("groups.grant.plan.over", { max: MAX_KEY_GROUP_GRANTS, count: plan.after })}</li>}
                                 </ul>
                             </section>
                         )}

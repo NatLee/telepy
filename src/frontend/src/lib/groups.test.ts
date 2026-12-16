@@ -17,7 +17,6 @@ import {
     normalizeGroupDescription,
     normalizeGroupName,
     placedAccounts,
-    sameMeta,
     unionAccounts,
 } from "./groups.ts";
 import type { KeyGroup, KeyGroupGrant, TunnelGroup } from "../types/groups";
@@ -105,11 +104,8 @@ test("group search matches the name, the description and labels", () => {
     assert.ok(groupMatches({ name: "Old" }, ["old"]), "older replies without the fields still match by name");
 });
 
-test("descriptions are trimmed like the backend, and meta compares both fields", () => {
+test("descriptions are trimmed like the backend", () => {
     assert.equal(normalizeGroupDescription("  a\r\nb  "), "a\nb");
-    assert.ok(sameMeta({ description: "x", labels: ["a", "b"] }, { description: "x", labels: ["a", "b"] }));
-    assert.ok(!sameMeta({ description: "x", labels: ["a"] }, { description: "x", labels: ["a", "b"] }));
-    assert.ok(!sameMeta({ description: "x", labels: [] }, { description: "y", labels: [] }));
 });
 
 test("a key's group text is searched with it", () => {
@@ -200,4 +196,69 @@ test("a held order keeps what is still there in place and appends the new", () =
     assert.deepEqual(heldOrder(items, id, null).map(id), [3, 1, 4, 2]);
     // 9 已經不在；4 是新的。/ 9 is gone; 4 is new.
     assert.deepEqual(heldOrder(items, id, [1, 9, 2, 3]).map(id), [1, 2, 3, 4]);
+});
+
+import { readFileSync } from "node:fs";
+import { groupPatch, keyExpired, liveKeyIds, MAX_GROUP_DESCRIPTION, MAX_GROUP_NAME, MAX_KEY_GROUP_GRANTS } from "./groups.ts";
+
+test("the limits are the backend's", () => {
+    const rust = readFileSync(new URL("../../../backend-api/src/db/groups.rs", import.meta.url), "utf8");
+    const limit = (name: string) => Number(new RegExp(`pub const ${name}: usize = (\\d+);`).exec(rust)?.[1]);
+    assert.equal(MAX_GROUP_NAME, limit("MAX_NAME_CHARS"));
+    assert.equal(MAX_GROUP_DESCRIPTION, limit("MAX_DESCRIPTION_CHARS"));
+    assert.equal(MAX_KEY_GROUP_GRANTS, limit("MAX_GRANTS"));
+});
+
+test("an edit is one patch: changed fields and the member list only when it changed", () => {
+    const g = { name: "Ops", description: "on call", labels: ["prod"] };
+    const meta = { description: "on call", labels: ["prod"] };
+    assert.equal(groupPatch(g, "Ops", meta), null);
+    assert.equal(groupPatch(g, "Ops", meta, { field: "key_ids", saved: [1, 2], picked: [2, 1] }), null, "the same members in another order are no change");
+    assert.deepEqual(groupPatch(g, "Ops", meta, { field: "key_ids", saved: [1, 2], picked: [2] }), { key_ids: [2] });
+    assert.deepEqual(groupPatch(g, "On call", { description: "", labels: ["prod"] }, { field: "tunnel_ids", saved: [], picked: [7, 8] }), { name: "On call", description: "", tunnel_ids: [7, 8] });
+    assert.deepEqual(groupPatch(g, "Ops", meta, { field: "key_ids", saved: [1], picked: [] }), { key_ids: [] }, "emptying the group is a change");
+});
+
+test("expired keys don't count towards a key group's install state", () => {
+    const keys = [{ id: 1, expired: true }, { id: 2, expired: false }];
+    assert.deepEqual(liveKeyIds({ key_ids: [1, 2, 3] }, keys), [2, 3], "a key the list does not have counts as not expired");
+    assert.deepEqual(liveKeyIds({ key_ids: [1] }, keys), []);
+    // 頁面開著時到期：清單裡的 `expired` 還是 false，照到期時間算。/ Expired while the page was open: `expired` is still false, so the end decides.
+    const soon = [{ id: 5, expired: false, expires_at: "2026-12-16T10:00:00+08:00" }, { id: 6, expired: false, expires_at: null }];
+    assert.deepEqual(liveKeyIds({ key_ids: [5, 6] }, soon, Date.parse("2026-12-16T01:59:59Z")), [5, 6]);
+    assert.deepEqual(liveKeyIds({ key_ids: [5, 6] }, soon, Date.parse("2026-12-16T02:00:00Z")), [6]);
+    assert.equal(keyExpired({ expired: false, expires_at: "not a date" }), false);
+    const tg = { id: 1, name: "Prod", description: "", labels: [], position: 0, tunnel_ids: [10, 11], created_at: "" };
+    const grants = [{ id: 1, tunnel: null, tunnel_group: { id: 1, name: "Prod" }, accounts: null, created_at: "" }];
+    // 後端不替過期的金鑰產生帳號狀態：targets 是空的。/ The backend lists no account state for an expired key: no targets.
+    const devices = [
+        { tunnel_id: 10, online: true, accounts: ["root"], keys: [{ user_key_id: 1, targets: [] }, { user_key_id: 2, targets: [{ status: "installed" }] }] },
+        { tunnel_id: 11, online: false, accounts: ["root"], keys: [{ user_key_id: 1, targets: [] }] },
+    ];
+    // 只剩過期的金鑰：沒有東西要裝，不是「等待中 / 離線」。/ Only expired keys left: nothing to install, not "waiting" / "offline".
+    const gone = { id: 1, name: "K", description: "", labels: [], key_ids: [1], created_at: "", grants };
+    assert.deepEqual(reachSummary(gone, [tg], devices, liveKeyIds(gone, keys)).counts, { installed: 0, waiting: 0, offline: 0, failed: 0, none: 2 });
+    // 一把過期、一把還在：照還在的那把算。/ One expired, one live: the live one decides.
+    const mixed = { ...gone, key_ids: [1, 2] };
+    assert.deepEqual(reachSummary(mixed, [tg], devices, liveKeyIds(mixed, keys)).rows.map((r) => r.state), ["installed", "offline"]);
+});
+
+test("a key group's reach keeps first-reached order with many devices", () => {
+    const ids = Array.from({ length: 5000 }, (_, i) => 5000 - i);
+    const tg = { id: 1, name: "All", description: "", labels: [], position: 0, tunnel_ids: ids, created_at: "" };
+    const group = { id: 1, name: "K", description: "", labels: [], key_ids: [1], created_at: "", grants: [
+        { id: 1, tunnel: { id: 3, name: "c" }, tunnel_group: null, accounts: ["root"], created_at: "" },
+        { id: 2, tunnel: null, tunnel_group: { id: 1, name: "All" }, accounts: ["deploy"], created_at: "" },
+    ] };
+    const reach = keyGroupReach(group, [tg]);
+    assert.equal(reach.length, 5000);
+    assert.deepEqual(reach.slice(0, 3).map((r) => r.tunnelId), [3, 5000, 4999]);
+    assert.deepEqual(reach[0]?.accounts, ["deploy", "root"], "reached twice: the accounts add up");
+});
+
+test("a patch for one kind of group can't carry the other kind's member list", () => {
+    const forTunnels = groupPatch({ name: "a" }, "b", { description: "", labels: [] }, { field: "tunnel_ids", saved: [], picked: [1] });
+    // @ts-expect-error — `tunnel_ids` in a key group patch: the backend would ignore it and save only the name.
+    const forKeys: import("./groups.ts").GroupPatch<"key_ids"> | null = forTunnels;
+    assert.deepEqual(forKeys, { name: "b", tunnel_ids: [1] });
 });

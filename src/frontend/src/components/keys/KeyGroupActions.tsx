@@ -141,23 +141,24 @@ export function useKeyGroupActions({
         if ((await api.revoke(g.id, gr.id)).ok) showSuccess(t("groups.grant.removed", { group: g.name, target }));
     };
 
-    const save = async (name: string, meta: GroupMeta, ids: number[]): Promise<string | null> => {
+    const save = async (name: string, meta: GroupMeta, ids: number[], opened: number[]): Promise<string | null> => {
         const g = editor?.group;
         if (!g) {
             const r = await api.create(name, ids, meta);
             return r.ok ? null : (r.nameError ?? "");
         }
-        const patch = groupPatch(g, name, meta);
-        if (patch) {
-            const r = await api.update(g.id, patch);
-            if (!r.ok) return r.nameError ?? "";
-        }
-        const same = ids.length === g.key_ids.length && ids.every((id) => g.key_ids.includes(id));
-        if (!same && !(await api.setKeys(g.id, ids)).ok) return "";
-        return null;
+        // 名稱、說明、標籤與金鑰一個請求：後端全部檢查過才寫，不會名稱改了、金鑰卻沒存到。
+        // Name, description, labels and keys in one request: the backend checks it whole before writing, so the name
+        // is never changed while the keys were refused.
+        // 成員有沒有動，跟編輯器打開時勾好的（`opened`）比：沒動就不送成員。/ Whether the members changed is judged
+        // against what the editor opened with ticked (`opened`): untouched, no member list is sent.
+        const patch = groupPatch(g, name, meta, { field: "key_ids", saved: opened, picked: ids });
+        if (!patch) return null;
+        const r = await api.update(g.id, patch);
+        return r.ok ? null : (r.nameError ?? "");
     };
-    const saveOrReload = async (name: string, meta: GroupMeta, ids: number[]): Promise<string | null> => {
-        const err = await save(name, meta, ids);
+    const saveOrReload = async (name: string, meta: GroupMeta, ids: number[], opened: number[]): Promise<string | null> => {
+        const err = await save(name, meta, ids, opened);
         if (err !== null) onRefused?.();
         return err;
     };

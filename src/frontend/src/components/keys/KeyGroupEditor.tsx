@@ -33,8 +33,8 @@ export function KeyGroupEditor({
     groups: KeyGroup[];
     keys: UserKey[];
     onClose: () => void;
-    /** 回傳名稱欄位的錯誤（null = 成功）。/ Returns the name error (null = saved). */
-    onSubmit: (name: string, meta: GroupMeta, keyIds: number[]) => Promise<string | null>;
+    /** 回傳名稱欄位的錯誤（null = 成功）。`opened` = 打開時勾好的金鑰。/ Returns the name error (null = saved). `opened` = the keys ticked on opening. */
+    onSubmit: (name: string, meta: GroupMeta, keyIds: number[], opened: number[]) => Promise<string | null>;
 }) {
     const { t } = useI18n();
     const [name, setName] = useState(group?.name ?? "");
@@ -43,6 +43,12 @@ export function KeyGroupEditor({
         const stored = group?.key_ids ?? [];
         return keys.length > 0 ? shownOnly(stored, keys.map((k) => k.id)) : stored;
     });
+    // 打開時勾好的那些，記一次：儲存時「成員有沒有動」跟它比，而不是跟後來重讀的清單比——沒動勾選就不送成員，
+    // 只改名不會動到畫面打開時沒有的成員。
+    // What was ticked on opening, kept once: "did the members change" is judged against it on save, not against a list
+    // read again later — an untouched selection sends no members, so a rename never touches a member that was not on
+    // screen when the editor opened.
+    const [opened] = useState(ids);
     // 空名稱只在按下儲存後才提示（不會一離開欄位、開始挑成員就變紅）；太長 / 重名打字時就提示。
     // An empty name is flagged only after Save (not when you leave the field to pick members); too long / taken show as you type.
     const [submitted, setSubmitted] = useState(false);
@@ -92,7 +98,7 @@ export function KeyGroupEditor({
         setSubmitted(true);
         if (problem || !meta.valid) return;
         setSaving(true);
-        const err = await onSubmit(normalizeGroupName(name), meta.value, ids);
+        const err = await onSubmit(normalizeGroupName(name), meta.value, ids, opened);
         setSaving(false);
         if (err !== null) setServerError(err || null);
         else onClose();

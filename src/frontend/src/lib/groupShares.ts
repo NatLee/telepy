@@ -149,24 +149,3 @@ export function groupShareSpots(share: GroupShare | null): { group: SpotState; s
         members: share.through > 0 || share.direct > 0 ? "ok" : "waiting",
     };
 }
-
-/** 同一個人有好幾個群組時：最高的權限、全部帳號、最晚的期限（任一不到期 = 不到期）——跟後端 `group_shares::wants` 一樣。
- * Several groups for one person: the highest permission, every account, the latest end (any without an end = none),
- * as the backend's `group_shares::wants`. */
-export function mergeShares(shares: Pick<GroupShare, "permission_type" | "expires_at" | "allowed_target_usernames">[]): {
-    permission: SharePermission;
-    expiresAt: string | null;
-    accounts: number[];
-} | null {
-    if (shares.length === 0) return null;
-    let permission: SharePermission = "view";
-    let expiresAt: string | null | undefined;
-    const accounts = new Set<number>();
-    for (const s of shares) {
-        if (PERMS.indexOf(s.permission_type) > PERMS.indexOf(permission)) permission = s.permission_type;
-        if (expiresAt === undefined) expiresAt = s.expires_at;
-        else expiresAt = expiresAt === null || s.expires_at === null ? null : s.expires_at > expiresAt ? s.expires_at : expiresAt;
-        s.allowed_target_usernames.forEach((a) => accounts.add(a.id));
-    }
-    return { permission, expiresAt: expiresAt ?? null, accounts: [...accounts].sort((a, b) => a - b) };
-}

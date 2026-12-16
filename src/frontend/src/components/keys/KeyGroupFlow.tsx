@@ -14,7 +14,7 @@ import { StatusDot } from "@/components/tunnels/TunnelStatus";
 import { FlowLink, FlowNode, FlowRow } from "@/components/keys/FlowParts";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
-import { deviceProgress, keyGroupReach, placedAccounts } from "@/lib/groups";
+import { deviceProgress, keyExpired, keyGroupReach, liveKeyIds, placedAccounts } from "@/lib/groups";
 import { withPreview } from "@/lib/grantPlan";
 import type { KeyGroup, KeyGroupGrant, TunnelGroup } from "@/types/groups";
 import type { KeyDevice, UserKey } from "@/types/keys";
@@ -71,11 +71,14 @@ export function KeyGroupFlow({
     const members = keys.filter((k) => group.key_ids.includes(k.id));
     const unsaved = new Set(extras ?? []);
     const grants = extras?.length ? withPreview(group.grants, extras) : group.grants;
+    const byId = new Map(devices.map((d) => [d.tunnel_id, d]));
     const reach = keyGroupReach({ ...group, grants }, tunnelGroups).flatMap((r) => {
-        const d = devices.find((x) => x.tunnel_id === r.tunnelId);
+        const d = byId.get(r.tunnelId);
         return d ? [{ ...r, device: d }] : [];
     });
-    const lit = members.length > 0 && grants.length > 0;
+    // 過期的金鑰不會裝，不算進度（同 `KeyGroupCard`）。/ Expired keys are not installed and don't count (as `KeyGroupCard`).
+    const live = liveKeyIds(group, keys);
+    const lit = live.length > 0 && grants.length > 0;
     return (
         <div className={className}>
             <FlowRow label={t("groups.flow.aria", { group: group.name })}>
@@ -88,6 +91,7 @@ export function KeyGroupFlow({
                                 <li key={k.id} className="flex min-w-0 items-center gap-1.5">
                                     <span className="truncate text-sm text-foreground" title={k.host_friendly_name}>{k.host_friendly_name}</span>
                                     <span className="shrink-0 font-mono text-[0.75rem] text-muted-foreground">{k.key_type ?? "?"}</span>
+                                    {keyExpired(k) && <span className="shrink-0 text-[0.75rem] text-destructive">{t("keys.here.expired")}</span>}
                                 </li>
                             ))}
                         </ul>
@@ -118,7 +122,7 @@ export function KeyGroupFlow({
                         <ul className="flex flex-col gap-1">
                             {reach.map(({ device: d, via, accounts }) => {
                                 const placed = placedAccounts(d.accounts, accounts);
-                                const p = deviceProgress(d, group.key_ids);
+                                const p = deviceProgress(d, live);
                                 const viaGroup = via.find((g) => g.tunnel_group)?.tunnel_group?.name;
                                 const preview = via.every((g) => unsaved.has(g));
                                 return (
@@ -135,7 +139,7 @@ export function KeyGroupFlow({
                                                 ))
                                             )}
                                         </span>
-                                        {placed.length > 0 && !preview && members.length > 0 && (
+                                        {placed.length > 0 && !preview && live.length > 0 && (
                                             <span className="ml-auto flex flex-wrap gap-x-2 text-[0.75rem]">
                                                 {!d.online && p.installed + p.error === 0 ? (
                                                     <span className="text-muted-foreground">{t("groups.flow.offline")}</span>

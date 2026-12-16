@@ -1,7 +1,7 @@
 /**
- * 我的金鑰群組：讀取、建立、改名稱 / 說明 / 標籤、刪除、整組金鑰、授予（給通道與通道群組，一次可以好幾個，可只給某些帳號）、改 / 收回授予。
+ * 我的金鑰群組：讀取、建立、編輯（名稱 / 說明 / 標籤 / 金鑰，一個請求）、刪除、授予（給通道與通道群組，一次可以好幾個，可只給某些帳號）、改 / 收回授予。
  * 改動會讓 Telepy 把金鑰裝上 / 移除，所以每次成功後呼叫 `onChanged`（金鑰頁重抓裝置矩陣）。
- * My key groups: load, create, edit (name / description / labels), delete, replace keys, grant (to tunnels and tunnel groups, several at
+ * My key groups: load, create, edit (name / description / labels / keys, in one request), delete, grant (to tunnels and tunnel groups, several at
  * once, optionally to some accounts only), change or revoke a grant. Writes move keys on devices, so `onChanged` runs after each.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -12,6 +12,7 @@ import { apiFetch, readJson, responseError } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
 import { fieldMessage, type GroupWrite } from "@/hooks/useTunnelGroups";
+import type { GroupPatch } from "@/lib/groups";
 import type { GroupMeta, GroupsReply, KeyGroup } from "@/types/groups";
 
 /** 授予的對象。/ What to grant to. */
@@ -81,14 +82,13 @@ export function useKeyGroups(onChanged?: () => void) {
 
     const base = "/api/reverse/user/key-groups";
     const create = useCallback((name: string, keyIds: number[] = [], meta?: GroupMeta) => write(base, "POST", { name, key_ids: keyIds, ...meta }), [write]);
-    /** 只送有改的欄位。/ Sends only the fields that changed. */
-    const update = useCallback((id: number, patch: Partial<GroupMeta> & { name?: string }) => write(`${base}/${id}`, "PATCH", patch), [write]);
+    /** 只送有改的欄位；`key_ids` = 順便把金鑰整組換掉（一個請求，後端全部檢查過才寫）。/ Sends only the fields that changed; `key_ids` also replaces the keys (one request, checked whole before it is written). */
+    const update = useCallback((id: number, patch: GroupPatch<"key_ids">) => write(`${base}/${id}`, "PATCH", patch), [write]);
     const remove = useCallback((id: number) => write(`${base}/${id}`, "DELETE"), [write]);
-    const setKeys = useCallback((id: number, keyIds: number[]) => write(`${base}/${id}/keys`, "PUT", { key_ids: keyIds }), [write]);
     /** 一次授予好幾個對象（後端全部檢查過才一起寫）。/ Grant several targets at once (the backend writes all or none). */
     const grant = useCallback((id: number, targets: GrantTarget[], accounts: string[] | null) => write(`${base}/${id}/grants`, "POST", { targets, accounts }), [write]);
     const updateGrant = useCallback((id: number, grantId: number, accounts: string[] | null) => write(`${base}/${id}/grants/${grantId}`, "PATCH", { accounts }), [write]);
     const revoke = useCallback((id: number, grantId: number) => write(`${base}/${id}/grants/${grantId}`, "DELETE"), [write]);
 
-    return { groups, loaded, load, create, update, remove, setKeys, grant, updateGrant, revoke };
+    return { groups, loaded, load, create, update, remove, grant, updateGrant, revoke };
 }

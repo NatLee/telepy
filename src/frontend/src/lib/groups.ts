@@ -10,29 +10,43 @@ import type { GroupMeta, KeyGroup, KeyGroupGrant, TunnelGroup } from "../types/g
 export const MAX_GROUP_NAME = 48;
 /** 群組說明最長幾個字（與後端 `db::groups::MAX_DESCRIPTION_CHARS` 相同）。/ Same as the backend limit. */
 export const MAX_GROUP_DESCRIPTION = 500;
+/** 一個金鑰群組最多授予給幾個地方（與後端 `db::groups::MAX_GRANTS` 相同；`groups.test.ts` 對著 Rust 檢查這三個數字）。
+ *  How many places one key group can be given to (the backend's `MAX_GRANTS`; groups.test.ts checks these three
+ *  numbers against the Rust source). */
+export const MAX_KEY_GROUP_GRANTS = 200;
 
 /** 說明：去頭尾空白、CRLF 變 LF（與後端一樣）。/ Trim and turn CRLF into LF, like the backend. */
 export function normalizeGroupDescription(raw: string): string {
     return raw.trim().replace(/\r\n/g, "\n");
 }
 
-/** 說明與標籤有沒有改。/ Whether the description or the labels changed. */
-export function sameMeta(a: GroupMeta, b: GroupMeta): boolean {
-    return a.description === b.description && a.labels.length === b.labels.length && a.labels.every((l, i) => l === b.labels[i]);
-}
+/** 編輯群組時送的 PATCH：名稱、說明、標籤，加上成員清單（`key_ids` 或 `tunnel_ids`）。/ The PATCH an edit sends. */
+export type GroupPatch<M extends "key_ids" | "tunnel_ids" = never> = Partial<GroupMeta> & { name?: string } & { [K in M]?: number[] } & {
+    // 另一種群組的成員欄位不能出現：後端會忽略它，名稱存了、成員卻沒存。/ The other kind's member field may not appear:
+    // the backend would ignore it, saving the name without the members.
+    [K in Exclude<"key_ids" | "tunnel_ids", M>]?: never;
+};
 
-/** 編輯後要送的 PATCH：只放有改的欄位；什麼都沒改 = null。/ The PATCH for an edit: only changed fields; null = nothing changed. */
-export function groupPatch(
+/**
+ * 編輯後要送的 PATCH：只放有改的欄位；什麼都沒改 = null。`members` = 成員清單的欄位名稱、原本的與現在選的 id：有變才放
+ * 進去（不看順序）。名稱、說明、標籤與成員在同一個請求裡，後端全部檢查過才寫，不會只存到一半。
+ * The PATCH for an edit: only changed fields; null = nothing changed. `members` = the member list's field, its saved ids
+ * and the picked ones, included only when they differ (order ignored). Name, description, labels and members go in one
+ * request, which the backend checks whole before writing, so an edit is never half saved.
+ */
+export function groupPatch<M extends "key_ids" | "tunnel_ids" = never>(
     g: { name: string; description?: string; labels?: string[] },
     name: string,
-    meta: GroupMeta
-): (Partial<GroupMeta> & { name?: string }) | null {
-    const patch: Partial<GroupMeta> & { name?: string } = {};
+    meta: GroupMeta,
+    members?: { field: M; saved: readonly number[]; picked: readonly number[] }
+): GroupPatch<M> | null {
+    const patch: Partial<GroupMeta> & { name?: string } & Partial<Record<"key_ids" | "tunnel_ids", number[]>> = {};
     if (name !== g.name) patch.name = name;
     if (meta.description !== (g.description ?? "")) patch.description = meta.description;
     const old = g.labels ?? [];
     if (meta.labels.length !== old.length || meta.labels.some((l, i) => l !== old[i])) patch.labels = meta.labels;
-    return Object.keys(patch).length ? patch : null;
+    if (members && !sameIds(members.saved, members.picked)) patch[members.field] = [...members.picked];
+    return Object.keys(patch).length ? (patch as GroupPatch<M>) : null;
 }
 
 /** 群組搜尋：每個詞（小寫）都要出現在名稱、說明或某個標籤裡。/ Group search: every (lower-case) term must appear in the
@@ -60,7 +74,8 @@ export function groupIdsOf(k: { group_ids?: number[]; group_id?: number | null }
 
 /** 兩組 id 一樣嗎（不看順序）。/ Whether two id lists hold the same ids (order ignored). */
 export function sameIds(a: readonly number[], b: readonly number[]): boolean {
-    return a.length === b.length && a.every((x) => b.includes(x));
+    const set = new Set(b);
+    return a.length === b.length && a.every((x) => set.has(x));
 }
 
 /** 去頭尾空白、連續空白變一個（與後端一樣）。/ Trim and collapse whitespace, like the backend. */
@@ -150,16 +165,50 @@ export function unionAccounts(choices: (string[] | null)[]): string[] | null {
 
 /** 金鑰群組會到的每台裝置（照第一次碰到的順序）。/ Every device a key group reaches, in first-reached order. */
 export function keyGroupReach(group: KeyGroup, tunnelGroups: TunnelGroup[]): Reach[] {
-    const out: Reach[] = [];
+    // Map 保留第一次放進去的順序；用陣列逐一找在幾千台裝置時是平方。/ A Map keeps first-insert order; searching an array
+    // for every tunnel is quadratic with thousands of devices.
+    const out = new Map<number, Reach>();
     for (const grant of group.grants) {
         for (const id of grantReach(grant, tunnelGroups)) {
-            const r = out.find((x) => x.tunnelId === id);
+            const r = out.get(id);
             if (r) r.via.push(grant);
-            else out.push({ tunnelId: id, via: [grant], accounts: null });
+            else out.set(id, { tunnelId: id, via: [grant], accounts: null });
         }
     }
-    for (const r of out) r.accounts = unionAccounts(r.via.map((g) => g.accounts));
-    return out;
+    const list = [...out.values()];
+    for (const r of list) r.accounts = unionAccounts(r.via.map((g) => g.accounts));
+    return list;
+}
+
+/**
+ * 群組裡還沒過期的金鑰 id。過期的金鑰 Telepy 不裝（已經裝的會拿掉），所以算「裝好了沒」時不算它們：不然只剩過期金鑰的
+ * 群組會永遠顯示「等待中」。`keys` 裡找不到的 id 當作沒過期。
+ * The ids of a group's keys that have not expired. Telepy installs no expired key (and takes installed ones off), so
+ * they don't count towards "is it in yet": a group left with only expired keys otherwise reads "waiting" for ever. Ids
+ * missing from `keys` count as not expired.
+ */
+export function liveKeyIds(group: { key_ids: number[] }, keys: ExpiringKey[], now: number = Date.now()): number[] {
+    const expired = new Set(keys.filter((k) => keyExpired(k, now)).map((k) => k.id));
+    return group.key_ids.filter((id) => !expired.has(id));
+}
+
+export interface ExpiringKey {
+    id: number;
+    expired: boolean;
+    expires_at?: string | null;
+}
+
+/**
+ * 這把金鑰現在過期了嗎：後端讀取時說的 `expired`，或到期時間已經過了——頁面開著的時候金鑰到期，清單裡的 `expired` 還是舊的，
+ * 裝置狀態卻已經更新（那把的帳號狀態沒了）。
+ * Whether a key has expired by now: the `expired` the backend gave when it was read, or an end that has passed since —
+ * a key that expires while the page is open keeps its old `expired` while the device state (no account state for it
+ * any more) is already new.
+ */
+export function keyExpired(k: { expired: boolean; expires_at?: string | null }, now: number = Date.now()): boolean {
+    if (k.expired) return true;
+    const at = k.expires_at ? Date.parse(k.expires_at) : NaN;
+    return Number.isFinite(at) && at <= now;
 }
 
 /** 允許的帳號 ∩ 選的（null = 全部）。/ Allowed accounts ∩ the choice (null = all). */
@@ -213,8 +262,9 @@ export interface Progress {
 /** 一台裝置上，這些金鑰在各帳號的安裝狀態加總。/ Install states of these keys on one device, summed over accounts. */
 export function deviceProgress(device: { keys: { user_key_id: number; targets: { status: string }[] }[] } | undefined, keyIds: number[]): Progress {
     const p: Progress = { installed: 0, pending: 0, error: 0 };
+    const wanted = new Set(keyIds);
     for (const k of device?.keys ?? []) {
-        if (!keyIds.includes(k.user_key_id)) continue;
+        if (!wanted.has(k.user_key_id)) continue;
         for (const t of k.targets) {
             if (t.status === "installed") p.installed++;
             else if (t.status === "error") p.error++;
@@ -228,10 +278,11 @@ export function deviceProgress(device: { keys: { user_key_id: number; targets: {
 export type ReachState = "installed" | "waiting" | "offline" | "failed" | "none";
 
 /**
- * 一台裝置的狀態：有失敗就是失敗；全部裝上是已裝上；還沒裝完時離線 = 離線（連上時套用），在線 = 等待中；群組沒有金鑰、
- * 或這台沒有我能用（而且選了）的帳號 = none。
+ * 一台裝置的狀態：有失敗就是失敗；全部裝上是已裝上；還沒裝完時離線 = 離線（連上時套用），在線 = 等待中；沒有要裝的金鑰
+ * （`keyIds` 是空的：群組沒有金鑰，或都過期了——傳 [`liveKeyIds`] 進來）、或這台沒有我能用（而且選了）的帳號 = none。
  * One device's state: any failure → failed; everything in → installed; not done yet → offline (applied when it
- * connects) or waiting; no keys in the group, or no account I may use (and chose) there → none.
+ * connects) or waiting; no key to install (`keyIds` empty: the group has none, or all have expired — pass
+ * [`liveKeyIds`]), or no account I may use (and chose) there → none.
  */
 export function reachState(
     device: { online: boolean; accounts: string[]; keys: { user_key_id: number; targets: { status: string }[] }[] },
@@ -249,14 +300,17 @@ export function reachState(
 export function reachSummary<D extends { tunnel_id: number; online: boolean; accounts: string[]; keys: { user_key_id: number; targets: { status: string }[] }[] }>(
     group: KeyGroup,
     tunnelGroups: TunnelGroup[],
-    devices: D[]
+    devices: D[],
+    /** 要裝的金鑰（預設群組的每一把；有過期的就傳 [`liveKeyIds`]）。/ The keys to install (default: all of the group's; pass [`liveKeyIds`] when some may have expired). */
+    keyIds: number[] = group.key_ids
 ): { rows: { device: D; state: ReachState; via: Reach }[]; counts: Record<ReachState, number> } {
     const counts: Record<ReachState, number> = { installed: 0, waiting: 0, offline: 0, failed: 0, none: 0 };
     const rows: { device: D; state: ReachState; via: Reach }[] = [];
+    const byId = new Map(devices.map((d) => [d.tunnel_id, d]));
     for (const r of keyGroupReach(group, tunnelGroups)) {
-        const device = devices.find((d) => d.tunnel_id === r.tunnelId);
+        const device = byId.get(r.tunnelId);
         if (!device) continue;
-        const state = reachState(device, group.key_ids, r.accounts);
+        const state = reachState(device, keyIds, r.accounts);
         counts[state] += 1;
         rows.push({ device, state, via: r });
     }
