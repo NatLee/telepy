@@ -375,7 +375,7 @@ pub const MAX_CLI_SIGNINS: usize = 10;
 /// only sorts and labels (CLI sign-ins live on the API page, apart from MCP apps), never grants anything.
 ///
 /// 名稱本身是保留的：[`client_name_problem`] 在註冊時只讓 loopback 的 client 用它，規則之前就註冊、不符合的由 data
-/// migration 改名並撤銷（`schema.rs` `fake_cli_clients`）。所以「名稱像 CLI」=「回呼只會到本機」。有 `Client` 在手時用
+/// migration 改名並撤銷（`db/schema/migrations.rs` `fake_cli_clients`）。所以「名稱像 CLI」=「回呼只會到本機」。有 `Client` 在手時用
 /// [`crate::db::oauth::Client::cli_host`]，它把 redirect URI 也看一次。
 /// The name itself is reserved: [`client_name_problem`] lets only loopback clients register it, and clients from
 /// before that rule that break it were renamed and revoked by a data migration. So "named like the CLI" means "the

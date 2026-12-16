@@ -11,7 +11,7 @@ paths:
       main.rs         # CLI: serve (default) | migrate | create-superuser
       config.rs       # env → Config (same variable names as before: DEBUG, SECRET_KEY, REVERSE_SERVER_SSH_PORT, …)
       app.rs          # axum Router: REST (+compression) merged with /ws routes, CORS mirror, tracing
-      db/             # sqlx over the Django-named tables; schema.rs = idempotent DDL (creates missing tables/columns, never alters existing)
+      db/             # sqlx over the Django-named tables; schema/ = idempotent DDL (creates missing tables/columns, never alters existing; `tables.rs` / `columns.rs` / `indexes.rs` hold the three lists — a new column is appended to `COLUMNS` — and `migrations.rs` the data migrations with the list that runs them in order)
       auth/           # jwt.rs, password.rs (Django pbkdf2_sha256), google.rs (JWKS), extractor.rs (Bearer → AuthUser; API tokens / OAuth app tokens → `Delegated`), api_tokens.rs (personal API tokens: REST allow-list, lookup cache)
       api/            # REST handlers per former Django app: auth, tunnels, usernames, user_keys, reverse_keys, scripts, sharing, users, site_settings, logs, sftp, remote_browser, browser (scripted browsers for tokens), api_tokens (+ call log, endpoint catalogue)
       ws/             # WebSockets: auth.rs (first-message JWT), notifications, tunnel_connection, terminal (PTY), filemanager (SFTP), remote_browser (KasmVNC relay)

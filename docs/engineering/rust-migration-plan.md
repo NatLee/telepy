@@ -8,7 +8,7 @@
 >   只剩連到 LAN 主機的那一跳還用 OpenSSH。
 > - gateway 不在 loopback 綁任何埠（§3.6 表格「單跳」那列）：後端在行程內開 forwarded-tcpip 通道（`Gateway::open_stream`）。
 > - remote browser 不用 `ssh -D`：SOCKS5 在行程內，走連線池（`ssh/socks.rs`）。
-> - `/api/reverse/internal/keys` 已移除（gateway 直接查 DB）；schema 一直是 `db/schema.rs` 的冪等 DDL，沒有改用 `sqlx migrate`；
+> - `/api/reverse/internal/keys` 已移除（gateway 直接查 DB）；schema 一直是 `db/schema/` 的冪等 DDL，沒有改用 `sqlx migrate`；
 >   §3.6 提到的 `legacy-sshd` compose profile 沒有做。
 > - §11 的回滾路徑只在切換當時成立，之後沒有再維護（後來新增的資料表與功能 Django 版都不認識）。
 >

@@ -15,7 +15,7 @@ test("missing or unusable values use the backend defaults", () => {
 });
 
 test("the defaults match the backend's schema", () => {
-    const schema = readFileSync(new URL("../../../backend-api/src/db/schema.rs", import.meta.url), "utf8");
+    const schema = readFileSync(new URL("../../../backend-api/src/db/schema/columns.rs", import.meta.url), "utf8");
     const def = (col: string) => Number(schema.match(new RegExp(`"${col}", "integer NOT NULL DEFAULT (\\d+)"`))?.[1]);
     assert.equal(def("proxy_max_sessions"), DEFAULT_PROXY_SESSIONS);
     assert.equal(def("proxy_max_connections"), DEFAULT_PROXY_CONNECTIONS);
