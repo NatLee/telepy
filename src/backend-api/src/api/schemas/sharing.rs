@@ -1,0 +1,264 @@
+//! 分享通道、可用的帳號（`api::usernames`）與存取申請（`api::access_requests`）。
+//! Tunnel sharing, target accounts (`api::usernames`) and access requests (`api::access_requests`).
+
+use super::*;
+
+#[derive(ToSchema)]
+pub struct Message {
+    pub message: String,
+}
+
+#[derive(ToSchema)]
+pub struct Requester {
+    pub id: i64,
+    /// null = 帳號已刪除。/ null = the account was deleted.
+    pub username: Option<String>,
+    /// 帳號還能用嗎（false = 停用或已刪除：核准也登不進來）。/ Whether the account works (false = disabled or deleted: approving won't let them in).
+    pub is_active: bool,
+    /// 帳號已經刪除。/ The account was deleted.
+    pub deleted: bool,
+}
+
+#[derive(ToSchema)]
+pub struct Username {
+    pub id: i64,
+    pub username: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub reverse_server: i64,
+    pub user: i64,
+}
+
+#[derive(ToSchema)]
+pub struct UsernameWrite {
+    pub reverse_server: i64,
+    pub username: String,
+}
+
+#[derive(ToSchema)]
+pub struct UsernamePatch {
+    pub username: String,
+}
+
+/// 分享到什麼時候：RFC 3339 或 `YYYY-MM-DD`（那天 UTC 結束），null = 一直有效。到期後 30 秒內自動取消分享。
+/// When a share ends: RFC 3339 or `YYYY-MM-DD` (end of that day, UTC), null = never. Ended within 30 s of expiry.
+#[derive(ToSchema)]
+pub struct ShareExpiryRequest {
+    #[schema(example = "2026-12-31T18:00:00+08:00")]
+    pub expires_at: Option<String>,
+}
+
+/// 存取申請：要哪些帳號、要不要更高權限、多久（15 分鐘到 7 天）、理由。
+/// An access request: accounts, an optional higher permission, how long (15 minutes to 7 days), and why.
+#[derive(ToSchema)]
+pub struct AccessRequestCreate {
+    pub account_ids: Vec<i64>,
+    #[schema(example = "edit")]
+    pub permission: Option<String>,
+    #[schema(example = 28800)]
+    pub duration_secs: i64,
+    pub reason: Option<String>,
+}
+
+/// 核准時可以改時長（省略 = 照申請的）。/ Approve with a different duration (omit = as requested).
+#[derive(ToSchema)]
+pub struct AccessRequestDecision {
+    pub duration_secs: Option<i64>,
+}
+
+#[derive(ToSchema)]
+pub struct AccessRequestItem {
+    pub id: i64,
+    pub tunnel_id: i64,
+    pub requester: Requester,
+    pub accounts: Vec<UserRef>,
+    pub permission: Option<String>,
+    pub duration_secs: i64,
+    pub reason: String,
+    /// pending / approved / denied / cancelled
+    pub status: String,
+    pub created_at: String,
+    pub decided_by: Option<String>,
+    pub decided_at: Option<String>,
+    /// 核准後暫時授權到什麼時候。/ When an approved grant ends.
+    pub ends_at: Option<String>,
+}
+
+#[derive(ToSchema)]
+pub struct RequestableAccount {
+    pub id: i64,
+    pub username: String,
+    pub allowed: bool,
+    pub until: Option<String>,
+}
+
+/// owner / ADMIN：等待中與最近的申請；其他 sharee：自己的申請 + 可以要的帳號。
+/// Owner / ADMIN: pending and recent requests. Other sharees: their own + the accounts they could ask for.
+#[derive(ToSchema)]
+pub struct AccessRequestList {
+    pub can_decide: bool,
+    pub can_request: bool,
+    pub permission: String,
+    pub requests: Vec<AccessRequestItem>,
+    pub accounts: Option<Vec<RequestableAccount>>,
+    pub permission_until: Option<String>,
+}
+
+// ---------------------------------------------------------------- sharing
+
+#[derive(ToSchema)]
+pub struct ShareRequest {
+    pub shared_with_user_id: i64,
+    #[schema(example = "view")]
+    pub permission_type: Option<String>,
+    pub allowed_target_username_ids: Option<Vec<i64>>,
+    /// 分享到什麼時候（RFC 3339 / `YYYY-MM-DD`）；不給 = 一直有效。/ When the share ends; omitted = never.
+    pub expires_at: Option<String>,
+}
+
+#[derive(ToSchema)]
+pub struct PermissionUpdateRequest {
+    #[schema(example = "edit")]
+    pub permission_type: String,
+    /// 降到 ADMIN 以下時，他建的通道 token 裡要留下的 id（交給留下它的人；留不了自己建的）；其他的撤銷。
+    /// Below ADMIN: ids of the tunnel tokens they made to keep (whoever keeps them takes them over; never your own); the rest are revoked.
+    pub keep_machine_tokens: Option<Vec<i64>>,
+}
+
+#[derive(ToSchema)]
+pub struct PermissionUpdated {
+    pub message: String,
+    pub permission_type: String,
+    /// 這次撤銷的、他建的通道 token 數。/ Tunnel tokens they made that were revoked by this change.
+    pub machine_tokens_revoked: i64,
+}
+
+#[derive(ToSchema)]
+pub struct AllowedUsername {
+    pub id: i64,
+    pub username: String,
+    /// 存取申請給的暫時帳號：到什麼時候（UTC）；永久的是 null。/ Temporary (access request): when it ends; null = permanent.
+    pub until: Option<String>,
+}
+
+#[derive(ToSchema)]
+pub struct SharedUser {
+    pub id: i64,
+    pub username: String,
+    pub email: String,
+    /// 帳號還能用嗎（false = 被停用：分享還在，但登不進來）。/ Whether the account works (false = disabled: the share stays, they cannot sign in).
+    pub is_active: bool,
+    pub permission_type: String,
+    pub shared_at: String,
+    /// 分享到什麼時候（UTC）；null = 一直有效。/ When the share ends (UTC); null = never.
+    pub expires_at: Option<String>,
+    /// 存取申請暫時提升了權限：到什麼時候、之後回到哪個。/ A temporary raise: until when, and the permission after it.
+    pub permission_until: Option<String>,
+    pub base_permission: Option<String>,
+    pub allowed_target_usernames: Vec<AllowedUsername>,
+    /// 經由哪個群組（null = 直接分享給他）。/ The group it comes through (null = shared directly).
+    pub via_group: Option<ViaGroup>,
+    /// 他在這條通道建的、還有效的通道 token（只給 owner / ADMIN 看；擁有者自己的不列）。
+    /// Live tunnel tokens this person made on the tunnel (owner / ADMIN only; the owner's own aren't listed).
+    pub machine_tokens: Vec<SharedUserMachineToken>,
+}
+
+#[derive(ToSchema)]
+pub struct SharedUserMachineToken {
+    pub id: i64,
+    pub name: String,
+    /// 秘密的前幾個字（辨認用）。/ The secret's first characters, to recognise it.
+    pub prefix: String,
+}
+
+#[derive(ToSchema)]
+pub struct ViaGroup {
+    pub group_share_id: i64,
+    pub group_id: i64,
+    pub name: String,
+}
+
+/// 分享給使用者群組的請求（建立；修改時每個欄位都可省略）。/ Share with a user group (create; every field optional on change).
+#[derive(ToSchema)]
+pub struct GroupShareRequest {
+    pub group_id: Option<i64>,
+    #[schema(example = "view")]
+    pub permission_type: Option<String>,
+    pub allowed_target_username_ids: Option<Vec<i64>>,
+    /// 到什麼時候（RFC 3339 / `YYYY-MM-DD`）；null = 一直有效。/ When it ends; null = never.
+    pub expires_at: Option<String>,
+}
+
+#[derive(ToSchema)]
+pub struct GroupShare {
+    pub id: i64,
+    pub group_id: i64,
+    pub name: String,
+    /// org（組織群組）| personal（個人群組）/ org | personal
+    #[schema(example = "org")]
+    pub kind: String,
+    /// 個人群組的主人。/ A personal group's owner.
+    pub owner: Option<String>,
+    /// 看的人自己的個人群組。/ The viewer's own personal group.
+    pub mine: bool,
+    /// 組織群組的成員由身分提供者同步（SCIM 或單一登入規則）。/ An organization group whose members an identity provider keeps.
+    pub synced: bool,
+    /// false = 暫停：個人群組的主人已經管不到這條通道（或帳號停用），成員經由它拿不到東西。
+    /// false = paused: a personal group whose owner no longer manages the tunnel (or is disabled); members get nothing through it.
+    pub active: bool,
+    /// 群組有幾個人。/ How many people the group has.
+    pub members: i64,
+    /// 成員名稱（只給能管分享的人）。/ Members by name (only for those who manage sharing).
+    pub member_names: Option<Vec<String>>,
+    /// 其中帳號被停用的（只給能管分享的人）。/ Those whose account is disabled (only for those who manage sharing).
+    pub member_disabled: Option<Vec<String>>,
+    /// 經由這筆拿到存取的人數；另有直接分享的人照自己的。/ Members holding access through it; ones with a direct share keep theirs.
+    pub through: i64,
+    pub direct: i64,
+    /// 經由另一個群組分享拿到的成員數。/ Members holding it through another group share.
+    pub elsewhere: i64,
+    /// 通道擁有者也在這個群組裡。/ The tunnel's owner is in the group.
+    pub owner_in: bool,
+    pub permission_type: String,
+    pub expires_at: Option<String>,
+    pub shared_by: Option<String>,
+    pub created_at: String,
+    pub allowed_target_usernames: Vec<AllowedUsername>,
+}
+
+#[derive(ToSchema)]
+pub struct GroupChoice {
+    pub id: i64,
+    pub name: String,
+    pub members: i64,
+    /// org | personal
+    pub kind: String,
+    /// 成員由身分提供者同步。/ Members kept by an identity provider.
+    pub synced: bool,
+    pub shared: bool,
+}
+
+#[derive(ToSchema)]
+pub struct GroupShares {
+    pub can_manage: bool,
+    pub shares: Vec<GroupShare>,
+    /// 看的人能選的群組：自己的個人群組，再來是開放分享的組織群組（只給能管分享的人）。
+    /// The groups the viewer may pick: their personal groups, then organization groups open to sharing (managers only).
+    pub groups: Vec<GroupChoice>,
+}
+
+#[derive(ToSchema)]
+pub struct SharedUsers {
+    pub users: Vec<SharedUser>,
+}
+
+#[derive(ToSchema)]
+pub struct AvailableUsers {
+    pub users: Vec<AvailableUser>,
+}
+
+#[derive(ToSchema)]
+pub struct AllowedUsernamesRequest {
+    /// The only target users this sharee (VIEW / EDIT) may log in as; empty = none
+    pub allowed_target_username_ids: Vec<i64>,
+}
