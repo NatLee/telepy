@@ -25,7 +25,7 @@ export interface ForwardValues {
     socks: { local: string };
 }
 
-/** 跟 CLI 範例（`examples.rs` 的 forward / forwardRemote / forwardSocks）同一組數字。/ The same numbers as the CLI examples. */
+/** 跟 CLI 範例（`examples/catalogue.rs` 的 forward / forwardRemote / forwardSocks）同一組數字。/ The same numbers as the CLI examples. */
 export const EXAMPLE_FORWARD_VALUES: ForwardValues = {
     local: { local: "8080", host: "localhost", port: "80" },
     remote: { remote: "9000", local: "3000" },

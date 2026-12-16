@@ -1,10 +1,10 @@
 /**
  * 指令速查的目錄與搜尋（純函式）：速查頁的任務（`forwardRecipes.RECIPES`）加上 telepy CLI 自己的範例
- * （`cliExamples.gen.ts`，由 `src/cli/src/examples.rs` 產生）排成一張表，每一項標明哪些工具做得到（telepy / ssh）。
+ * （`cliExamples.gen.ts`，由 `src/cli/src/examples/catalogue.rs` 產生）排成一張表，每一項標明哪些工具做得到（telepy / ssh）。
  * 已經是某個任務的 telepy 寫法的範例（`TELEPY_EXAMPLE`）併進那個任務，不重複列。搜尋同時比對三種語言的標題與說明
  * （不管介面是哪種語言）、指令本身與幾個同義詞。
  * The command sheet's catalogue and search (pure): the sheet's tasks (`forwardRecipes.RECIPES`) plus the telepy CLI's
- * own examples (`cliExamples.gen.ts`, generated from `src/cli/src/examples.rs`) as one list, each saying which tools can
+ * own examples (`cliExamples.gen.ts`, generated from `src/cli/src/examples/catalogue.rs`) as one list, each saying which tools can
  * do it (telepy / ssh). An example that already is a task's telepy form (`TELEPY_EXAMPLE`) is folded into that task.
  * The search reads titles and notes in all three languages (whatever the interface language), the commands themselves
  * and a few synonyms.
@@ -33,11 +33,11 @@ export interface CatalogueEntry {
     lines: string[];
     /** 只給搜尋看的字：ssh 的旗標、同義詞。/ Search-only words: ssh flags, synonyms. */
     keywords: string[];
-    /** 範例輸出（`examples.rs` 的 `output`；任務沒有）。/ The sample output (`output` in examples.rs; tasks have none). */
+    /** 範例輸出（`examples/catalogue.rs` 的 `output`；任務沒有）。/ The sample output (`output` in examples/catalogue.rs; tasks have none). */
     output: readonly string[];
-    /** 沒有輸出時會發生什麼（`examples.rs` 的 `quiet`，`cli.quiet.<kind>`；有輸出或是任務 = 空字串）。/ What happens instead when there is no output (`quiet` in examples.rs, `cli.quiet.<kind>`; "" with output or for a task). */
+    /** 沒有輸出時會發生什麼（`examples/catalogue.rs` 的 `quiet`，`cli.quiet.<kind>`；有輸出或是任務 = 空字串）。/ What happens instead when there is no output (`quiet` in examples/catalogue.rs, `cli.quiet.<kind>`; "" with output or for a task). */
     quiet: string;
-    /** 要什麼（scope 或 `ssh-key`，`examples.rs` 的 `needs`）。/ What it needs (a scope or `ssh-key`, `needs` in examples.rs). */
+    /** 要什麼（scope 或 `ssh-key`，`examples/catalogue.rs` 的 `needs`）。/ What it needs (a scope or `ssh-key`, `needs` in examples/catalogue.rs). */
     needs: readonly CliNeed[];
 }
 
@@ -63,9 +63,9 @@ const ALSO_FOLDED: Partial<Record<RecipeId, string[]>> = { copy: [TELEPY_RSYNC_E
 const example = (id: string) => CLI_EXAMPLES.find((e) => e.id === id);
 
 /**
- * 任務放在哪個主題：它的 telepy 寫法（`TELEPY_EXAMPLE`）在 `examples.rs` 的哪個主題就是哪個，不另外寫一份對照（以前
+ * 任務放在哪個主題：它的 telepy 寫法（`TELEPY_EXAMPLE`）在 `examples/catalogue.rs` 的哪個主題就是哪個，不另外寫一份對照（以前
  * 另寫的那份把 VPN 放進「網路與瀏覽器」，CLI 頁卻在「埠轉發」）。
- * A task's topic is the topic of its telepy form in examples.rs, never a second table (the old one put VPN under
+ * A task's topic is the topic of its telepy form in examples/catalogue.rs, never a second table (the old one put VPN under
  * "Network & browser" while the CLI page had it under "Port forwarding").
  */
 export function taskTopic(id: RecipeId): CliTopicId {
@@ -74,7 +74,7 @@ export function taskTopic(id: RecipeId): CliTopicId {
     return ex.topic;
 }
 
-/** 整張目錄：任務在前（照速查頁的順序），再來是沒有併進任務的 CLI 範例（照 examples.rs 的順序）。/ The whole catalogue: tasks first, then the CLI examples not folded into a task. */
+/** 整張目錄：任務在前（照速查頁的順序），再來是沒有併進任務的 CLI 範例（照 examples/catalogue.rs 的順序）。/ The whole catalogue: tasks first, then the CLI examples not folded into a task. */
 export function catalogue(): CatalogueEntry[] {
     const folded = new Set<string>([...Object.values(TELEPY_EXAMPLE), ...Object.values(ALSO_FOLDED).flat()].filter(Boolean) as string[]);
     const tasks: CatalogueEntry[] = RECIPES.map((r) => {

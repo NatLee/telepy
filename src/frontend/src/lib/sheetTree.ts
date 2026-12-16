@@ -1,8 +1,8 @@
 /**
- * 指令頁左邊那棵樹（純函式）：功能（= CLI 範例的主題，順序照 `examples.rs`）→ 它底下能做的每一件事。一件事可以是
+ * 指令頁左邊那棵樹（純函式）：功能（= CLI 範例的主題，順序照 `examples/catalogue.rs`）→ 它底下能做的每一件事。一件事可以是
  * 填空任務（`forwardRecipes.RECIPES`，排前面）、CLI 範例，或網頁才有的 GitHub Actions 範本。以前任務和「telepy CLI 還能
  * 做的事」是兩份清單，同一個功能出現兩次（「連整個網段」與「整個網段（VPN）」）；現在每個功能只有一列，找的時候只要認名字。
- * The tree on the left of the commands page (pure): a feature (= a topic of the CLI examples, in `examples.rs` order)
+ * The tree on the left of the commands page (pure): a feature (= a topic of the CLI examples, in `examples/catalogue.rs` order)
  * → everything that can be done there. An item is a fill-in task (`forwardRecipes.RECIPES`, listed first), a CLI
  * example, or the web-only GitHub Actions template. Tasks and "More with the telepy CLI" used to be two lists, so a
  * feature showed up twice ("Reach the whole network" and "Whole network (VPN)"); now every feature is one row, found by its name.

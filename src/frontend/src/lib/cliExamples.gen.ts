@@ -1,5 +1,5 @@
-// 由 src/cli/src/examples.rs 產生（`UPDATE_CLI_EXAMPLES=1 npm test`），不要手改。
-// Generated from src/cli/src/examples.rs (`UPDATE_CLI_EXAMPLES=1 npm test`); don't edit by hand.
+// 由 src/cli/src/examples/catalogue.rs 產生（`UPDATE_CLI_EXAMPLES=1 npm test`），不要手改。
+// Generated from src/cli/src/examples/catalogue.rs (`UPDATE_CLI_EXAMPLES=1 npm test`); don't edit by hand.
 
 export type CliTopicId = "everyday" | "forward" | "vpn" | "many" | "files" | "sessions" | "toolbox" | "network" | "ci" | "setup";
 

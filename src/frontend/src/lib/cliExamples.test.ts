@@ -1,7 +1,7 @@
 /**
- * CLI 範例只有一份：`src/cli/src/examples.rs`。這個測試讀它、產生 `cliExamples.gen.ts`（`UPDATE_CLI_EXAMPLES=1 npm test`），
+ * CLI 範例只有一份：`src/cli/src/examples/catalogue.rs`。這個測試讀它、產生 `cliExamples.gen.ts`（`UPDATE_CLI_EXAMPLES=1 npm test`），
  * 檢查產生檔沒過時，並要求 `en.ts` 的範例 / 主題文字跟 Rust 一字不差（繁中、日文由型別保證存在）。
- * The CLI examples exist once, in `src/cli/src/examples.rs`. This test reads it, writes `cliExamples.gen.ts`
+ * The CLI examples exist once, in `src/cli/src/examples/catalogue.rs`. This test reads it, writes `cliExamples.gen.ts`
  * (`UPDATE_CLI_EXAMPLES=1 npm test`), checks the generated file is current, and requires `en.ts`'s example and topic
  * texts to equal the Rust ones (zh-TW and ja exist by type).
  */
@@ -11,7 +11,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { en } from "../locales/en.ts";
 import { CLI_EXAMPLES, CLI_EXAMPLE_TOPICS } from "./cliExamples.gen.ts";
 
-const RS = new URL("../../../cli/src/examples.rs", import.meta.url);
+const RS = new URL("../../../cli/src/examples/catalogue.rs", import.meta.url);
 const GEN = new URL("./cliExamples.gen.ts", import.meta.url);
 
 const STRING = /"((?:[^"\\]|\\.)*)"/g;
@@ -54,7 +54,7 @@ function quietKinds(src: string): { id: string; text: string }[] {
 
 function parse(src: string): { topics: RustTopic[]; examples: RustExample[] } {
     const topicsPart = src.slice(src.indexOf("pub const TOPICS"), src.indexOf("pub const EXAMPLES"));
-    const examplesPart = src.slice(src.indexOf("pub const EXAMPLES"), src.indexOf("// ---------------------------------------------------------------- reading the lines"));
+    const examplesPart = src.slice(src.indexOf("pub const EXAMPLES"));
     const topics = topicsPart.split("Topic {").slice(1).map((b) => ({ id: str(b, "id"), title: str(b, "title"), intro: str(b, "intro") }));
     const examples = examplesPart.split("Example {").slice(1).map((b) => ({
         id: str(b, "id"),
@@ -73,8 +73,8 @@ const q = (v: unknown) => JSON.stringify(v);
 
 function generate(topics: RustTopic[], examples: RustExample[], quiet: { id: string }[]): string {
     const out = [
-        "// 由 src/cli/src/examples.rs 產生（`UPDATE_CLI_EXAMPLES=1 npm test`），不要手改。",
-        "// Generated from src/cli/src/examples.rs (`UPDATE_CLI_EXAMPLES=1 npm test`); don't edit by hand.",
+        "// 由 src/cli/src/examples/catalogue.rs 產生（`UPDATE_CLI_EXAMPLES=1 npm test`），不要手改。",
+        "// Generated from src/cli/src/examples/catalogue.rs (`UPDATE_CLI_EXAMPLES=1 npm test`); don't edit by hand.",
         "",
         `export type CliTopicId = ${topics.map((t) => q(t.id)).join(" | ")};`,
         "",
@@ -101,7 +101,7 @@ const quiet = quietKinds(readFileSync(RS, "utf8"));
 test("the generated examples are current", () => {
     const want = generate(topics, examples, quiet);
     if (process.env.UPDATE_CLI_EXAMPLES) writeFileSync(GEN, want);
-    assert.equal(readFileSync(GEN, "utf8"), want, "run UPDATE_CLI_EXAMPLES=1 npm test after changing src/cli/src/examples.rs");
+    assert.equal(readFileSync(GEN, "utf8"), want, "run UPDATE_CLI_EXAMPLES=1 npm test after changing src/cli/src/examples/catalogue.rs");
     assert.equal(examples.length, CLI_EXAMPLES.length);
     assert.deepEqual(CLI_EXAMPLE_TOPICS.map((t) => t.id), topics.map((t) => t.id));
 });
