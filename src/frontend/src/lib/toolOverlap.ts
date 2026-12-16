@@ -2,11 +2,11 @@
  * 「這些工具差在哪」（純資料 + 純函式）：功能重疊的幾組 telepy 指令——連到埠與網路（forward / ssh / proxy / vpn）、
  * 搬檔案（cp / scp / rsync / sftp）、執行指令（ssh / exec / run）——每個工具做得到哪幾件事、各自需要什麼。
  * 誰包含誰、誰跟誰一樣、哪件事只有一個工具做得到，都是從這張表算出來的，不另外手寫（寫兩份就會不一致）。
- * 事實的出處是 docs/cli.md 與 docs/proxy.md：改這裡之前先對過那兩份。
+ * 事實的出處是 docs/cli-commands.md、docs/cli-vpn.md 與 docs/proxy.md：改這裡之前先對過那三份。
  * "How these tools differ" (pure data + functions): the telepy commands that overlap — reaching ports and networks
  * (forward / ssh / proxy / vpn), moving files (cp / scp / rsync / sftp), running commands (ssh / exec / run) — what
  * each can do and what each needs. Which tool contains which, which are equal and what only one tool does are all
- * computed from this table, never written a second time. The facts come from docs/cli.md and docs/proxy.md.
+ * computed from this table, never written a second time. The facts come from docs/cli-commands.md, docs/cli-vpn.md and docs/proxy.md.
  */
 import type { TranslationKey } from "../locales/en.ts";
 

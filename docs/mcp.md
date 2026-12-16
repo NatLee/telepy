@@ -46,7 +46,7 @@ Agents and CI jobs that can't open a browser can send a personal API token (`tpt
 - Its sessions, shells and browsers belong to that token alone. In the audit, the app is called `API token "<name>"`.
 - Each tool call also shows up under **Activity** on the API page, as `MCP <tool>` with status 200, or 400 when the tool returned an error.
 - Revoking the token closes its open sessions at once.
-- Tunnel tokens don't work here. `/mcp` answers 401 and points the client at OAuth: an MCP app is approved by a person who signs in. A tunnel token is for unattended systems using `telepy` or REST; see [Tunnel tokens](cli.md#tunnel-tokens).
+- Tunnel tokens don't work here. `/mcp` answers 401 and points the client at OAuth: an MCP app is approved by a person who signs in. A tunnel token is for unattended systems using `telepy` or REST; see [Tunnel tokens](cli-tokens.md#tunnel-tokens).
 
 ## Approve the app
 
@@ -82,7 +82,7 @@ MCP client ── POST /mcp ─────────────────�
 ```
 
 - The access token is a JWT with `token_type: "mcp_access"`. A web sign-in token can't call `/mcp`.
-- The REST API accepts an MCP access token only on the routes a token may call (see [cli.md](cli.md)). That is how the `telepy` command line's browser sign-in uses it.
+- The REST API accepts an MCP access token only on the routes a token may call (see [cli-tokens.md](cli-tokens.md)). That is how the `telepy` command line's browser sign-in uses it.
 
 </details>
 
@@ -352,7 +352,7 @@ Where to read it:
 
 ## Without MCP: REST and the CLI
 
-The same actions exist as a REST API. That's what `telepy exec` and `telepy browse` use (see [cli.md](cli.md)).
+The same actions exist as a REST API. That's what `telepy exec` and `telepy browse` use (see [cli-reference.md](cli-reference.md)).
 
 - Commands: `/api/ai/sessions*`.
 - Remote browser: `/api/browser/sessions*`, listed below.

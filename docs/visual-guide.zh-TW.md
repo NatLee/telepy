@@ -186,7 +186,7 @@ Telepy 每天會用一支唯讀腳本登入每台已連線的裝置，讀取作�
 
 位置：**SSH config 編輯器 → 怎麼運作**。
 
-選一個名稱，就能看 ssh 在簡化前後怎麼替它讀這個檔案：先出現的值優先、哪些選項會累加、萬用字元會比對到什麼。想在終端機裡做同樣的事，就用 `telepy config tidy`（見 [CLI](./cli.zh-TW.md)）。
+選一個名稱，就能看 ssh 在簡化前後怎麼替它讀這個檔案：先出現的值優先、哪些選項會累加、萬用字元會比對到什麼。想在終端機裡做同樣的事，就用 `telepy config tidy`（見 [CLI](./cli-commands.zh-TW.md)）。
 
 ![簡化後的設定，讀起來對每個名稱都一樣](images/zh-TW/tidy-info.png)
 
@@ -214,7 +214,7 @@ Telepy 每天會用一支唯讀腳本登入每台已連線的裝置，讀取作�
 
 位置：**API → 四種存取方式**。
 
-網頁登入、API token、CLI 登入、MCP app，是進入 Telepy 的四條獨立路線。切換「如果我…」就會看到：撤銷其中一條，只會切斷它自己那條。細節請看 [CLI 與 API token](./cli.zh-TW.md)。
+網頁登入、API token、CLI 登入、MCP app，是進入 Telepy 的四條獨立路線。切換「如果我…」就會看到：撤銷其中一條，只會切斷它自己那條。細節請看 [CLI 與 API token](./cli-tokens.zh-TW.md#四種存取方式四把鑰匙)。
 
 ![四種存取方式：撤銷一條，其他仍能運作](images/zh-TW/ways-in.gif)
 

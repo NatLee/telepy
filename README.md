@@ -217,7 +217,7 @@ telepy vpn office-gw 192.168.1.0/24            # the whole LAN behind a device
 telepy update                                  # get the latest release
 ```
 
-In CI, set `TELEPY_URL` and `TELEPY_TOKEN` instead of signing in. More in the [CLI guide](./docs/cli.md).
+In CI, set `TELEPY_URL` and `TELEPY_TOKEN` instead of signing in. More in the [CLI guide](./docs/cli-tokens.md#in-ci).
 
 ### REST API
 

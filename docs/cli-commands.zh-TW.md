@@ -1,0 +1,265 @@
+# `telepy` 日常指令
+
+<p align="center"><a href="./cli-commands.md">English</a> | <b>繁體中文</b> | <a href="./cli-commands.ja.md">日本語</a></p>
+
+這一頁介紹常用的 `telepy` 指令，是 [CLI 指南](cli.zh-TW.md)的一部分，安裝與登入在那一頁；VPN 與腳本化瀏覽器在[裝置的網路](cli-vpn.zh-TW.md)，各個指令需要的 scope 在[指令速查](cli-reference.zh-TW.md)。
+
+## 日常指令
+
+![CLI 怎麼連到你的裝置](images/zh-TW/cli-flow.png)
+
+目標就是一條通道，也可以加上裝置帳號：`box` 用這條通道的預設帳號，`box@pi` 用 `pi`（寫成 `pi@box` 也行）。`telepy <指令> --help` 會列出該指令的所有選項，最後附上它的範例；`telepy examples` 依主題（`telepy examples forward`）或依指令（`telepy examples lan wake`）列出範例。
+
+### 找出你的通道
+
+```sh
+telepy ls                                  # NAME  HEALTH  LATENCY  ACCOUNTS  LABELS  GROUP  SEEN
+telepy ls --label env=prod --online --json
+telepy ls --group "Lab"
+telepy status box                          # 健康狀態、對外 IP 與內網位址、上線時間、裝置資訊與警告
+```
+
+### SSH、scp 與 sftp
+
+```sh
+telepy ssh box                             # 用這條通道的預設帳號
+telepy ssh box@pi -- uname -a              # <通道>@<帳號>（寫成 pi@box 也行）
+telepy ssh box -N -L 8080:localhost:80     # 轉發一個連接埠、不開 shell（見「連接埠轉發」）
+telepy ssh box -i ~/.ssh/id_work           # 兩段連線都用指定的金鑰
+telepy ssh box --ssh-opt "-o ServerAliveInterval=30"   # 其他任何 ssh 選項（可重複；scp / sftp 也適用）
+telepy scp ./build.tar.gz box@pi:/tmp/
+telepy scp -r box@pi:/var/log/app ./logs
+telepy sftp box@pi
+telepy rsync -avz --progress ./site box@pi:~/site   # rsync 的選項照常寫；telepy 自己的（--identity、--ssh-opt、--via）放前面
+```
+
+這些指令執行的是你系統上的 OpenSSH，用**你的個人 SSH 金鑰**登入，經過 Telepy 的閘道和通道連到裝置。走的路就是網頁上 **SSH 設定**對話框幫你設好的那一條。
+
+`telepy rsync` 把同一個 ssh 當成 `-e` 交給你系統上的 rsync，所以裝置上也要裝 rsync。rsync 自己的 `-i`（`--itemize-changes`）照舊，所以這裡的金鑰選項寫成 `--identity`；你自己給的 `-e` 會被拒絕，因為那樣就繞過 Telepy 了。
+
+每次執行都會在 `~/.ssh/telepy/` 寫入兩個檔案（可以用 `TELEPY_SSH_DIR` 換資料夾）：
+
+- `<alias>.conf`：產生出來的設定檔，裡面的 ProxyCommand 指回這個檔案本身；
+- `known_hosts-<server>`：釘選好的 Telepy 閘道主機金鑰。
+
+接著用 `-F` 啟動 OpenSSH。你自己的 `~/.ssh/config` 完全不會被碰到。
+
+### 你的 SSH 金鑰
+
+`ssh`、`scp`、`sftp`、`forward` 需要一把 Telepy 認得、而且裝置那個帳號也收的個人 SSH 金鑰。啟動 OpenSSH 之前，telepy 會先問 Telepy：這台電腦送出的金鑰（預設的金鑰檔、`-i`、ssh-agent 裡的）在每一關會怎樣。被擋的話，它會說是哪一關、怎麼修，不會只丟給你一句 OpenSSH 的 `Permission denied (publickey)`，再附贈一句 `Connection closed by UNKNOWN port 65535`。在終端機裡，它還會問你要不要當場修好：
+
+- **Telepy 不認得你的金鑰**：打開網頁的金鑰頁並先填好這把金鑰，你在網頁上確認，telepy 等它出現。這台電腦還沒有金鑰的話，會先用 `ssh-keygen` 做一把。
+- **金鑰不在裝置上**：telepy 把它放上這台裝置的金鑰清單，只放到這個帳號，然後等 Telepy 裝好。
+- **這條通道要求 step-up**：打開通道頁請你確認身分，telepy 等你確認。
+
+同樣的檢查和修法也可以單獨使用：
+
+```sh
+telepy keys                                # 你在 Telepy 的金鑰，以及這台電腦有哪幾把
+telepy keys add                            # 加入這台電腦的金鑰（在瀏覽器裡確認）
+telepy keys add ~/.ssh/id_work.pub --device box@pi   # 指定一把，順便放上 box 的 pi 帳號
+telepy keys check box@pi                   # 一關一關看：ssh 會被哪裡擋下
+telepy keys check box@pi --yes             # ……並把你的金鑰放上 box 的 pi 帳號清單
+```
+
+```text
+✓ this computer    offers 1 key(s): ~/.ssh/id_ed25519
+✓ Telepy           knows your key "laptop"
+✓ box              online
+✗ pi@box           your key isn't in authorized_keys
+```
+
+**為什麼加金鑰要走瀏覽器**：金鑰在加它的那個登入結束後還是有效，所以 token 和 CLI 登入可以讀你的金鑰、把你已經加過的放上裝置，但不能新增。新增留在網頁上按一下，旁邊就是 telepy 印出來的指紋可以對照。把金鑰放上裝置需要 `ssh:exec` 這個 scope，瀏覽器登入預設就有：能以那個帳號執行指令的人，本來就能自己把金鑰加進去。
+
+沒有終端機時，telepy 只會說明。確定會被拒絕的情況，它在 OpenSSH 之前就停下；不能確定的情況（金鑰是手動加到裝置上的、讀不到的金鑰檔）照樣連線。`--no-check` 或 `TELEPY_NO_KEY_CHECK=1` 可以跳過檢查，例如 Telepy 看不到的硬體金鑰。
+
+### 網頁連接埠還是 SSH 連接埠
+
+`telepy ssh`、`scp`、`sftp`、`rsync`、`forward`、`vpn`，以及 `telepy config install` 寫的區塊，都先走 Telepy 的 **SSH 連接埠**，連不上才改走**網頁連接埠**。沒有東西要選，也沒有問題要回答：在家就是一般的 ssh，到了只放行 HTTPS 的網路，同一條 SSH 就包進 WebSocket（`/ws/gateway/`）走。那一段的 ProxyCommand 就是 `telepy` 自己，不需要 python3。
+
+不管走哪邊，裡面的 SSH 都一樣：你的金鑰、釘選的主機金鑰、裝置自己的 sshd。改走網頁連接埠時，stderr 會留一行說明原因。接下來 30 分鐘會先試網頁連接埠，不必每次都等 SSH 連接埠逾時（大約 6 秒），之後再輪回 SSH 連接埠先試。已經走在網頁連接埠上的連線，不會因為 SSH 連接埠恢復就被切斷，編輯器存檔存到一半不會斷線。
+
+`telepy doctor` 會列出裝的是哪一種，以及現在實際走哪個連接埠：
+
+```text
+✓ telepy ssh      on its SSH port, and through its web port when that
+                  doesn't answer (carried by telepy)
+✓ ssh config      on its SSH port, and through its web port when that
+                  doesn't answer (carried by telepy) (~/.ssh/telepy.conf)
+✓ right now       the SSH port telepy.example.com:24242 (the web port only
+                  when it doesn't answer)
+```
+
+走網頁連接埠時，SSH 那一段每 30 秒送一次 keepalive，所以前面的代理（CDN、負載平衡器）不會把閒置的連線切掉。
+
+走網頁連接埠時（還有對 HTTP 代理送 CONNECT 時），`telepy` 帶的是一般桌面 Chrome 的 User-Agent，只看這個標頭的代理會把它當瀏覽器放行。要換成別的字串，就設 `TELEPY_USER_AGENT`；`%20` 這類寫法會先解開。TLS 握手仍是 `telepy` 自己的，會比對指紋的服務還是看得出來。
+
+想固定只走一個連接埠（你知道哪個網路只通哪一個，或想刻意試另一個）：
+
+```sh
+telepy ssh box --via ssh                   # 只走 Telepy 的 SSH 連接埠
+telepy ssh box --via web                   # 只走網頁連接埠
+```
+
+`TELEPY_SSH_VIA` 對每個指令都有一樣的效果。指定了一個連接埠，連不上時 telepy 就說明原因並結束，不會去試另一個。走 SSH 連接埠時，Telepy 記到的可能是擋在前面那層的位址（OrbStack 或 Docker 的連接埠轉發、NAT），不是你的；想讓登入紀錄記到你真正的位址，就用 `--via web`。
+
+舊版在改走 SSH 連接埠之前會先問你（`--fallback`、`telepy config fallback`）。這個問題已經拿掉了：旗標還收，但不做任何事；舊版寫的區塊照樣能用，也不會再問。
+
+### 你的 `~/.ssh/config`
+
+想把裝置放進你自己的 ssh 設定：
+
+```sh
+telepy config install box nas              # 這兩台；放在 ~/.ssh/telepy.d/，整個檔由 telepy 產生
+telepy config install --all                # 你能用的每一條通道，之後新增的也會由 config update 補上
+telepy config update                       # 讓檔案跟上 Telepy：新增、改名、刪除的通道，變動的帳號與金鑰
+telepy config update --check               # 只回報；有東西要改時結束碼是 1（登入腳本、排程）
+telepy config remove nas                   # 拿掉一台；之後 update 也不會放回來
+telepy config install --all --file ~/.ssh/config   # 只寫進一個檔，跟以前一樣（update 不管它）
+```
+
+你登入的每台伺服器在 `~/.ssh/telepy.d/` 裡都有自己的檔，`~/.ssh/config` 最上面則加一行 `Include telepy.d/*.conf`，只加一次。ssh 採用第一個讀到的值，所以你寫在後面的 `Host *` 預設值，蓋不過 Telepy 的主機金鑰釘選和 keepalive。檔案開頭幾行記著這是誰的、裝了什麼，telepy 每次都整份重寫，所以改了名的通道就是換個名字，刪掉的就不見了。主機只在三件事都成立時才會被拿掉：這個檔是你在這台伺服器上裝的、沒人改過、你的登入沒有限定通道。有限定的話，telepy 分不出通道是被刪了還是你看不到，所以乾脆不替你管這個檔。手動改過會被發現、原樣留著（在終端機裡會問要不要換掉，你的版本會留一份備份）；自己的設定請寫在 `~/.ssh/config`。主機金鑰存在 `~/.ssh/telepy_known_hosts`，ssh 第一次連線時記下的金鑰也會留著。改動或刪掉的每個檔都會先備份到 telepy 設定資料夾裡的 `backups`（`~/.config/telepy/backups`），放在那裡是因為任何 `Include` 都讀不到它。`telepy doctor` 會告訴你這個檔是不是落後 Telepy 的通道清單。
+
+網頁的 SSH 設定對話框或舊版 telepy 裝的主機在 `~/.ssh/telepy.conf`。`install` 或 `update` 在那裡找到這台伺服器的主機時會問你：換成新檔、全部刪掉，或是留著。留著的那些名字不會再寫進新檔，因為 ssh 會把兩個同名的主機一行一行拼在一起，結果誰都不像。沒有終端機就什麼都不問、什麼都不搬；腳本裡加 `--take-over` 就會換掉。和網頁對話框一樣，它不會去動屬於另一台 Telepy 伺服器的同名裝置。想讓兩邊並存，就在 SSH 設定對話框的「這台電腦上有好幾台 Telepy？」設一個名稱前綴。
+
+`config tidy` 則是幫你簡化現有的設定檔：
+
+```sh
+telepy config tidy                         # 簡化 ~/.ssh/config：列出改了什麼與 diff，問過才寫入，並留下 config.bak
+telepy config tidy --check                 # 只回報；還能更精簡或有值得一看的行，就以 1 結束（給 dotfiles 的 CI 用）
+```
+
+它不需要登入，也絕不會把檔案傳到任何地方。規則和網頁上的 **SSH config 編輯器**一樣（同一套引擎，靠共用的測試案例確保一致）：
+
+- 好幾台主機共用的行只寫一次，放在它們後面的 `Host a b c` 區塊裡。自己設了不同值的主機會保留自己的值。
+- `Host web1` 底下的 `HostName web1.example.com` 會變成 `HostName %h.example.com`。
+- ssh 永遠讀不到的重複行會被刪掉。
+
+改完之後，檔案裡的每個名稱都會重新解析一次，結果必須和之前一模一樣。不會有東西被搬過 `Match` 或 `Include`，Telepy 自己的區塊也會保留標記。它還會列出永遠不會生效的行，以及 ssh 不認得的選項。
+
+`--wildcards` 允許在檔案裡沒有其他名稱會對到時改寫成 `Host web-*`。`--yes` 不問直接寫入（一樣會先備份）。`--file <path>` 用來簡化別的檔案。
+
+### VS Code 與 VSCodium
+
+在編輯器裡做遠端開發，底下就是一般的 ssh。VS Code 的 **Remote - SSH** 和 VSCodium 的 **Open Remote - SSH**（在 Open VSX 上）都會讀 `~/.ssh/config`、列出裡面每個 `Host`，所以跑過 `config install` 之後，裝置就已經在清單裡了。選一台，編輯器會像對待任何一台機器一樣，在裝置上裝好它的 server；中間隔著 Telepy 這件事，它完全不必知道。
+
+```sh
+telepy config install --all                # 先走 SSH 連接埠，連不上才走網頁連接埠（不需要 python3）
+telepy config install --all --via web      # 只走網頁連接埠
+telepy config install --all --via ssh      # 只走 SSH 連接埠
+```
+
+預設很適合在不同網路之間跑來跑去的筆電：在家就跟一般 ssh 一樣走 SSH 連接埠，到了只放行 HTTPS 的網路就不問、直接改走網頁連接埠，並在編輯器的 log 留一行說明原因。編輯器從來不必回答任何問題，這點很重要，因為它根本沒有終端機可以讓你回答。
+
+連 Telepy 的那個區塊執行的是 `telepy _carrier`，跟 `telepy ssh` 用同一個載體。PATH 上找得到的就是這個 telepy 時，只寫 `telepy` 這個名字，同一份設定檔就能在好幾台電腦上共用。通道有增減時，`telepy config update` 會把整個檔更新到最新，連 Telepy 的那個區塊也一起。
+
+裝置那邊要跑得動編輯器的 server：glibc 的 Linux（x64、arm64、armhf）、macOS 或 Windows。OpenWrt 這類 musl 系統的路由器通常不行，不過 `telepy ssh` 和網頁終端機在那裡照樣能用。裝置連不到外網時，可以讓電腦先下載 server 再傳過去（VS Code 的 `remote.SSH.localServerDownload`）。
+
+### 執行指令
+
+```sh
+telepy exec box -- systemctl is-active nginx
+telepy exec --label env=prod -- uptime     # 每條帶這個標籤的通道，平行執行，每行加上「名稱 | 」前綴
+telepy exec --group Lab -u root --timeout 300 -- apt-get -y upgrade   # 你的某個通道群組、指定一個帳號、逾時 ≤ 600 秒
+telepy exec box nas --json -- df -h /
+telepy exec box --wait-approval -- sudo reboot   # 指令規則把它攔下等核准時，繼續等下去
+```
+
+`exec` 會透過 Telepy 替每條通道開一個短暫的連線、執行指令、再把它關掉（`POST /api/ai/sessions`，接著 `POST /api/ai/sessions/{id}/exec`）。這些連線和 MCP agent 的待遇一樣：同樣的清理機制、指令規則與稽核。沒有指定的話，逾時是 60 秒。每個人同時能開的這種連線有上限（網站設定的 **AI Sessions per User**，預設 3），所以目標比上限多時，多出來的會排隊等：指令還是每一台都會跑，只是一次幾台。你其他程式開著的連線（MCP agent、另一個 `exec`）也算在內；名額被它們佔滿時，這些目標會失敗，訊息裡會寫出上限。
+
+這些指令會出現在 **AI 活動**頁面，顯示的是 token 的名稱；如果是瀏覽器登入，則顯示 CLI 的 app 名稱。
+
+### 複製檔案
+
+```sh
+telepy cp box@pi:/var/log/syslog ./syslog
+telepy cp ./config.yml box@pi:/etc/app/
+telepy cp box/admin@nas:/srv/backup/db.tgz .   # 裝置後面的機器
+```
+
+`cp` 透過 Telepy 的 API 走 SFTP 複製，需要 `ssh:files` scope。要碰裝置後面的機器，就在斜線後面寫它：`<tunnel>[@account]/[login@]<host>:<path>`，主機用 `lan ls` 列出的標籤、位址或 id 都可以。由裝置的 sshd 開出這一跳，Telepy 用自己的金鑰登入那台；要改用密碼就設定 `TELEPY_LAN_PASSWORD`（只用這一次，不會存起來）。兩台機器都不用裝任何東西。`scp` 則是 OpenSSH 的做法，需要你的個人 SSH 金鑰。
+
+裝置那一邊寫的是資料夾，或是指向資料夾的連結（Mac 上的 `/tmp` 就是）時，檔案會用原本的檔名放進去。
+
+下載直接寫進磁碟（裝置上的資料夾會變成一個 zip）。上傳每 8 MiB 送一段，所以就算 Telepy 前面的代理限制了請求大小（Cloudflare 是 100 MB），大檔案也傳得過去，哪一段斷了就重送那一段。
+
+### 連線、錄影與片段
+
+```sh
+telepy sessions                            # 你的通道上的即時連線
+telepy sessions end 42
+telepy recordings ls --tunnel box
+telepy recordings play 17 --speed 2        # 照錄影的節奏播放，停頓最長 2 秒（--idle-limit 0 保留每一段停頓）
+telepy snippets ls --tunnel box
+telepy run "restart service" box --var svc=nginx   # -y 跳過「先確認」的確認
+```
+
+結束一條連線不等於撤銷權限：對方還是可以重新連上。
+
+### 區網主機
+
+```sh
+telepy lan ls box                          # Telepy 知道的、在這台裝置背後的區網主機
+telepy lan map box                         # 把裝置的網段畫成位址地圖（# 主機、G 閘道、D 裝置、x 沒看到、. 空著）
+telepy lan add box 192.168.1.20 --label nas --user pi --port 22
+telepy lan rm box nas                      # 用 id、位址或標籤指定
+telepy lan scan box                        # 掃描它的網路（network:scan），等完成，列出並多 WHAT、NOTE 兩欄
+telepy lan show box 192.168.1.20           # 每個 port 看到什麼：網頁標題、伺服器、憑證、banner
+telepy lan check box 192.168.1.20          # 現在只再探那一台（network:scan）
+telepy lan schedule box --every 6h         # 裝置在線時用你的身分定時重掃（1h、6h、12h、1d、1w；off 停掉）
+telepy lan watch box 192.168.1.20          # 掃描發現它不見、回來或 port 變了就告訴你
+telepy lan wake box 192.168.1.20           # 從裝置送網路喚醒封包（ssh:exec；需要掃描讀到的 MAC）
+telepy lan os box 192.168.1.20             # 它跑什麼系統：ping 的 TTL、SSH 問候、SMB 名稱，裝置能的話再加 nmap -O（network:scan）
+telepy lan edit box nas --labels rack-2,prod --note "top shelf"   # 標籤與備註（tunnels:manage）
+```
+
+列出與 `show` 只需要 `tunnels:read`；`scan` 需要 `network:scan`。新增和移除需要 `tunnels:manage`，而這個 scope 只有 API token 拿得到。
+
+掃描預設會對每個開著的網頁 port 送一個 `GET /`（HTTPS 的還會看它的憑證），才分得出路由器、NAS 還是 Proxmox；那些機器的紀錄裡會看到一筆從裝置來的普通瀏覽器請求（桌面版 Chrome；管理員可以在網站設定 → 裝置與網路換成別的 User-Agent）。其他 port 只聽、不送。`--no-identify` 就不送那個 GET。
+
+掃描也會列出裝置本機在聽的服務（一列，位址是 `localhost`：只回應裝置自己 localhost 的服務也從那裡打得開，沒先說話的 port 一樣只送一個 `GET /`）、標出裝置的預設閘道，並跟前一次掃描比較。`lan scan` 最後一行會像 `Since the previous scan: 1 new (192.168.1.40); 1 not seen (192.168.1.33); ports changed on 1 (192.168.1.20 +443 -80).`，表格的 NOTE 欄寫 `this device`、`gateway`、`new`、`+443 -80` 或 `not seen`。只比這次掃過的網段裡的機器，port 也只比這次有探的，所以 `--ports` 給得比較少，不會算成「關了」。`lan ls` 開頭會寫上次掃描的時間、網段與閘道。
+
+**定時重掃**（`lan schedule`，或網頁掃描視窗裡的「定時重掃」）用設定的人的身分、在裝置在線時跑同一個掃描；那個人失去 owner / ADMIN 時會自己停掉。整個網段的掃描之後，清單裡沒有的位址會告訴 owner 與 ADMIN 被分享者（一個網路的第一次掃描不算）。**注意**一台主機（`lan watch`，網頁上的鈴鐺）後，掃描或 `lan check` 發現它不見、回來，或 port 開了、關了就會告訴你。兩種都有站內通知、桌面通知、推播與 webhook 事件 `lan.new_hosts` / `lan.watched_host`，照你的通知偏好。只掃一個位址時（像 `lan check`）每個 port 都會試，不只最小的那個。
+
+**喚醒機器**：網路喚醒封包只在裝置自己的網路裡傳得到，所以 `lan wake`（或網頁主機面板的「喚醒」）由裝置送出：依序試 `wakeonlan`、`etherwake` / `ether-wake`（也用 `sudo -n` 試）與 `python3`，Windows 裝置用 PowerShell，廣播到那台主機的網段，UDP 9。那台機器要開啟 Wake-on-LAN，Telepy 也要知道它的 MAC 位址（機器開著時掃描一次，會從裝置的鄰居表讀到）。看得到這條通道、而且在那裡有能用帳號的人都能喚醒它的機器；每次喚醒都記在通道的日誌裡。**標籤與備註**（`lan edit`，或主機面板的「細節」分頁）由你自己寫，掃描不會動，網頁的搜尋也找得到（`label:rack-2`，或備註裡的任何一個字）。
+
+### 連接埠轉發
+
+```sh
+telepy forward box 192.168.1.20:8080 --open   # 區網的網頁：把 port 轉到 localhost，再打開你的瀏覽器
+telepy forward box@pi nas --open              # 用 `telepy lan ls` 裡的標籤指定主機；用它第一個網頁 port
+telepy forward box localhost:3000 -l 13000    # 裝置自己的 3000 port，開在 localhost:13000
+telepy ssh box -N -L 8080:localhost:80 -L 15432:localhost:5432   # 一次轉好幾個
+telepy ssh box -N -D 1080                     # SOCKS 代理：每個網址都照裝置看到的連
+telepy ssh box -N -R 9000:localhost:3000      # 反方向：裝置的 localhost:9000 連到你的 3000
+```
+
+| 你想要 | 用 | 連線方向 |
+| --- | --- | --- |
+| 裝置或它後面那台機器的一個連接埠 | `telepy forward` | 你的電腦 → 裝置 → 主機 |
+| 好幾個連接埠，或同時要一個 shell | `telepy ssh -L`（`-N` = 不開 shell） | 你的電腦 → 裝置 → 主機 |
+| 每個網址都照裝置看到的連 | `telepy ssh -D`，再設定瀏覽器的 SOCKS 代理 | 你的電腦 → 裝置 → 任何地方 |
+| 讓裝置呼叫你電腦上的東西 | `telepy ssh -R` | 裝置 → 你的電腦 |
+
+`-L`、`-R`、`-D` 的寫法跟 ssh 一樣，Telepy 只負責經通道的那段路。用 `-L`、`-D` 和 `forward` 時，連到目標主機的是裝置，所以只有裝置需要連得到它。`-R` 預設只開在裝置的 localhost，除非它的 sshd 允許更多（`GatewayPorts`）。`telepy examples forward` 在終端機印出這些範例，網頁的「指令速查」會用你自己的連接埠組好指令。
+
+`forward` 寫好跟 `telepy ssh` 一樣的 ssh config，經裝置跑 `ssh -N -L 127.0.0.1:<本機>:<主機>:<port>`，等本機 port 接得通就印出網址，然後一直轉到按 Ctrl+C。本機 port 用同一個號碼（1024 以下加 10000），被佔用就往後找空的；`--local` 可以自己指定。它只聽 127.0.0.1，只有這台電腦能用。需要 `tunnels:read` 與你的個人 SSH 金鑰，跟 `telepy ssh` 一樣。在網頁上，網路拓撲頁則是用 Telepy 的遠端瀏覽器開同樣的網頁。
+
+### 網頁上的指令頁
+
+上面這些在網頁的**指令**頁也都有，而且已經填好你自己的通道和帳號，複製下來就能跑。全部在同一頁：左邊的清單一個功能一列（埠轉發、VPN、檔案、多台裝置…），右邊一次只顯示一件事。每一項都能用 telepy CLI 跑；系統內建的 ssh 也做得到的，右邊有個綠色的 `ssh` 標記（任務會連旗標一起標，例如 `ssh -L`）。上面的「用什麼跑」選了 ssh 的方式時，只有 telepy 做得到的那幾項會變淡，改標 `>_` 圖示。
+
+![指令頁：左邊是功能清單，右邊是一個範例——指令、每一段是什麼、跑出來長什麼樣](images/zh-TW/sheet-topic.png)
+
+- **填空任務**（埠轉發、VPN（全部流量或一個網段）、跳到另一台機器、複製檔案）排在各自功能的最前面：把空格填一填，指令就跟著變。滑鼠移到指令的任一段，就會說明那一段在做什麼，它用到的空格也會亮起來；反過來，正在改的那一格也會點亮指令裡對應的那一段。指令底下是「跑起來長這樣」，用的是你填的數字。成功時不會印任何東西的指令（`ssh -N`）會直接講明。
+
+![指令頁的一個任務：指令一段一段解說，以及跑起來的樣子](images/zh-TW/sheet-task.png)
+
+- **範例**就是 CLI 自己的那一份，一個範例一張卡片。最上面是指令，每一段有自己顏色的底線，下面一行用幾個字說每一段是什麼；接著是跑出來的樣子。輸出是實際跑出來的，裡面的名稱是示意的。沒有東西可印的指令（在裝置上開 shell、要到瀏覽器裡完成的登入、要先取得管理員權限的 VPN）會說明接下來會發生什麼。
+- **搜尋**（`/`）會找遍每個任務和範例，中文、English、日本語都可以。
+- **telepy CLI：安裝與說明**是清單最上面一組，CLI 本身的說明也在這一頁：安裝與登入（三步，附這台電腦的安裝指令）、所有指令、疑難排解。你的帳號還沒有從 telepy 登入過的時候，需要 telepy 的卡片上方會提醒你，並附一顆按鈕直接打開安裝步驟。舊的 CLI 頁連結會轉到這裡。
+- **telepy 還是 ssh？** 把功能重疊的工具放在一起比：連到埠與網路的 `forward`、`ssh`、`proxy`、`vpn`，搬檔案的 `cp`、`scp`、`rsync`、`sftp`，執行指令的 `ssh`、`exec`、`run`。看得出每個做得到什麼、需要什麼、誰包含誰。
+
+![連到埠與網路：forward、ssh、proxy、vpn 各自做得到的事](images/zh-TW/sheet-tools.png)
+
+同一份範例輸出在終端機也看得到：`telepy examples everyday --output`。

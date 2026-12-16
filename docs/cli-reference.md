@@ -1,0 +1,147 @@
+# `telepy` command reference and troubleshooting
+
+<p align="center"><b>English</b> | <a href="./cli-reference.zh-TW.md">繁體中文</a> | <a href="./cli-reference.ja.md">日本語</a></p>
+
+The `telepy` commands with the scope each needs, the exit codes, the environment variables, what to do when something fails, and how releases are built. Installing and signing in are in the [CLI guide](cli.md), and worked examples are in [Everyday commands](cli-commands.md) and [A device's network](cli-vpn.md).
+
+## Command reference
+
+Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL` and `TELEPY_TOKEN`) to choose the server and the credential for that run, and `--color auto|always|never`.
+
+<details>
+<summary>Every command, what it does and the scope it needs</summary>
+
+| Command | What it does | Scope |
+| --- | --- | --- |
+| `telepy login <url>` | Sign in through the browser; `--token` / `--with-token` signs in with a token, `--scope` and `--no-browser` as in [Sign in](cli.md#sign-in) | — |
+| `telepy logout` | Forget the sign-in; a browser sign-in is also revoked on the server | — |
+| `telepy whoami` | Who you are, with which token or app, scopes, tunnels and expiry | — |
+| `telepy password` | Change your Telepy password; every browser signed in to your account is signed out unless `--keep-sign-ins` | — |
+| `telepy mfa` | Two-step sign-in: what is set up (`--json`); `totp add` (`--no-qr`, `--save-codes`), `totp remove`, `recovery-codes` (`--save-codes`), `passkey add` (in your browser) | — |
+| `telepy admin users` | Administrators: the accounts (`--pending`: sign-ups waiting, `--json`); `create <name>` (`--email`, `--admin`, `--role`, `--group`, `--google`, `--temporary-password`, `--expires`), `reset-password <name>` (`--temporary`, `--keep-sign-ins`), `approve <name>`, `decline <name>` (`--reason`). `telepy login` only, a code for every change | — |
+| `telepy ls` | Tunnels with health, latency, accounts, labels and group; `--label`, `--group`, `--online`, `--json` | `tunnels:read` |
+| `telepy status <tunnel>` | One tunnel: health, public and LAN addresses, uptime, device facts and warnings | `tunnels:read` |
+| `telepy ssh <target>` | SSH into the device; `-N`, `-L`, `-R`, `-D`, `-i`, `--ssh-opt`, `--via`, a command after `--` | `tunnels:read` + your SSH key |
+| `telepy scp [-r] <from>… <to>` | Copy with scp; the remote side is `<tunnel>[@account]:<path>` | `tunnels:read` + your SSH key |
+| `telepy sftp <target>` | Open sftp to the device | `tunnels:read` + your SSH key |
+| `telepy rsync [rsync options…] <from>… <to>` | Sync with rsync over the same ssh; `--identity`, `--ssh-opt`, `--via` go before rsync's options | `tunnels:read` + your SSH key |
+| `telepy forward <target> <host>[:port]` | Bring a port behind the device to this computer (`ssh -L`); `--open`, `--local`, `--https` | `tunnels:read` + your SSH key |
+| `telepy vpn-service [status\|install\|remove]` | The optional service that lets `telepy vpn` start without asking for admin rights; `status` (the default) says what is installed and in use | none |
+| `telepy config vpn-admin [ask\|touchid\|password\|service]` | Show or choose how `telepy vpn` gets admin rights on this computer (`ask` = ask again at the next run; `touchid` on macOS only) | none |
+| `telepy vpn <target> [<network>…]` | Reach whole networks behind the device until Ctrl+C (TCP and DNS, names under `--dns-domain`, optionally from `--dns-server`; ping and UDP through the device's carrier when it has one); with `--no-carrier` nothing runs on the device; reconnects by itself; needs admin rights, asked the way you chose | `tunnels:read` + your SSH key |
+| `telepy config install` | Put your devices into a file of their own in `~/.ssh/telepy.d/`, included at the top of `~/.ssh/config`; tunnels (`box@root` for one account) or `--all`, `--print`, `--file`, `--via ssh` or `--via web` to keep to one port, `--take-over` | `tunnels:read` |
+| `telepy config update` | Bring that file up to date with Telepy; `--check`, `--json`, `--take-over` | `tunnels:read` |
+| `telepy config remove` | Take tunnels out of that file; `--all` deletes it | — |
+| `telepy config tidy` | Simplify an ssh config; `--check`, `--wildcards`, `--yes`, `--file`; no sign-in needed | — |
+| `telepy exec <targets> -- <command>` | Run a command on one or more devices; `--label`, `--group`, `-u`, `--timeout` (default 60, at most 600), `--wait-approval`, `--json` | `ssh:exec` |
+| `telepy cp <from> <to>` | Copy a file to or from a device (or a machine behind it: `<tunnel>/[login@]<host>:<path>`) over SFTP | `ssh:files` |
+| `telepy sessions` | Live sessions on your tunnels; for a laptop's ssh, `VIA` says which of Telepy's ports it came in on | `tunnels:read` |
+| `telepy sessions end <id>` | End one live session | `tunnels:manage` |
+| `telepy recordings ls` | List recordings, newest first; `--tunnel` | `ssh:exec` |
+| `telepy recordings play <id>` | Play one in this terminal; `--speed` (default 1), `--idle-limit` (default 2 s) | `ssh:exec` |
+| `telepy snippets ls` | Your snippets, the site's, and a tunnel's with `--tunnel` | `ssh:exec` |
+| `telepy run <snippet> <target>` | Run a toolbox snippet; `--var name=value`, `-y`, `--timeout` | `ssh:exec` |
+| `telepy lan ls <tunnel>` | The LAN hosts Telepy knows behind a device | `tunnels:read` |
+| `telepy lan map <tunnel>` | The scanned networks as a 16 × 16 map per /24: hosts, the gateway, the device itself, machines not seen this time, free addresses (the web app's IP map) | `tunnels:read` |
+| `telepy lan add <tunnel> <address>` | Add a host by hand; `--label`, `--user`, `--port` | `tunnels:manage` |
+| `telepy lan scan <tunnel>` | Scan the device's network and list what was found, with what each machine is and what changed since the scan before; `--subnet`, `--ports`, `--no-identify`, `--account`, `--json` | `network:scan` |
+| `telepy lan show <tunnel> <host>` | What one host is and what each port showed | `tunnels:read` |
+| `telepy lan check <tunnel> <host>` | Probe one host again now: the ports it had open plus the defaults, that address only; `--ports`, `--json` | `network:scan` |
+| `telepy lan schedule <tunnel>` | Show or set the scheduled rescan; `--every 1h\|6h\|12h\|1d\|1w\|off`, `--subnet`, `--ports`, `--no-identify`, `--account` | `tunnels:read` to show, `network:scan` to set |
+| `telepy lan watch <tunnel> <host>` | Be told when scans find it gone, back or with other ports; `--off` | `tunnels:manage` |
+| `telepy lan wake <tunnel> <host>` | Send a Wake-on-LAN packet from the device (wakeonlan, etherwake or python3 on it); `--account` | `ssh:exec` |
+| `telepy lan os <tunnel> <host>` | Which OS one host runs, on request only: a ping from the device, its SSH greeting, its SMB's Windows build (no login), `nmap -O` when the device has nmap and root; prints the guess and every clue; `--smb-port`, `--account`, `--json` | `network:scan` |
+| `telepy lan edit <tunnel> <host>` | Change the name, login, SSH port, labels (`--labels a,b`) or note (`--note`); an empty value clears it | `tunnels:manage` |
+| `telepy lan rm <tunnel> <host>` | Remove a host by id, address or label | `tunnels:manage` |
+| `telepy browse <target> [url]` | Open a scripted browser and print its id (same as `browse open`) | `browser:use` |
+| `telepy browse ls` / `go` / `text` / `shot` / `click` / `type` / `close` | List the browsers this sign-in has open, or act on one by its id | `browser:use` |
+| `telepy api tokens` | Your tokens with their call summary | — |
+| `telepy api activity` | Calls made with your tokens and CLI sign-ins (see [The call log](cli-tokens.md#the-call-log)) | — |
+| `telepy keys` | Your SSH keys in Telepy and which of them this computer has; `--json` | — |
+| `telepy keys add [file]` | Add this computer's key: the Keys page opens with it filled in and you confirm it there; `--name`, `--device <target>` | — |
+| `telepy keys check <target>` | Hop by hop, whether `telepy ssh` gets in; `--yes` puts your key on the device's list for that account, `--json` | `tunnels:read` (`--yes`: `ssh:exec`) |
+| `telepy doctor` | Check the server, the sign-in, scopes, expiry, the local ssh tools and the version | — |
+| `telepy update` | Update telepy; `--check`, `--to <version>` | — |
+| `telepy uninstall` | Remove telepy from this computer after listing everything it put here; `--dry-run`, `--yes`, `--purge` (ssh hosts too) | — |
+| `telepy completions [shell]` | Print the Tab completion script for bash, zsh, fish, powershell or elvish; without a shell, which line to add where | — |
+| `telepy examples [topic\|command]` | Examples by topic (`forward`, `network`…) or by command (`lan wake`); without one, the topics. `--output` adds what each example prints. No sign-in needed | — |
+
+</details>
+
+### Exit codes
+
+- `exec` and `run` on a single target exit with the remote command's code. It is 124 when the command timed out and was killed, and 255 when Telepy refused it or couldn't run it.
+- With several targets, `exec` exits 1 when any of them failed.
+- `ssh`, `scp` and `sftp` exit with OpenSSH's code, or 1 when the key check stopped them before OpenSSH started (the reason is printed).
+- Telepy refusing the sign-in (HTTP 401: the token expired, was revoked or is wrong) exits 3, so CI can tell "replace the token" apart.
+- Telepy accepting it but not allowing the request (HTTP 403: a scope, a feature or a permission is missing) exits 4.
+- `vpn` exits 0 after Ctrl+C, **5** when someone pressed End on the Live sessions page (you included), and 4 when the connection was closed because access was taken away or the feature turned off. 5 is used for nothing else, so whatever keeps a VPN running can tell "asked to stop" from a failure: a systemd unit with `Restart=on-failure` takes `RestartPreventExitStatus=4 5`, a shell loop stops on them. It only stops for an end that is its own: one that happened at the moment its connection dropped, of a session that lived exactly as long as that connection did. Anything else is a dropped network, and it reconnects.
+- Any other error from Telepy exits 1 and prints the server's message.
+
+## Environment variables
+
+| Variable | What it does |
+| --- | --- |
+| `TELEPY_URL` | The Telepy server, like `--server` |
+| `TELEPY_TOKEN` | An API token (personal or tunnel), like `--token`; for CI |
+| `TELEPY_TOKEN_FILE` | A file holding the API token, like `--token-file` |
+| `TELEPY_CONFIG_DIR` | The config directory (default `$XDG_CONFIG_HOME/telepy` or `~/.config/telepy`; Windows `%APPDATA%\telepy`) |
+| `TELEPY_NO_KEYRING=1` | Keep the sign-in in `credentials.json` instead of the system keyring |
+| `TELEPY_SSH_DIR` | Where `ssh` / `scp` / `sftp` write their config and known_hosts (default `~/.ssh/telepy`) |
+| `TELEPY_SSH_VIA` | `auto` (default: the SSH port, else the web port), `ssh` or `web`, like `--via` |
+| `TELEPY_NO_UPDATE_CHECK=1` | No daily look for a newer release |
+| `TELEPY_NO_KEY_CHECK=1` | Skip the key check before `ssh` / `scp` / `sftp` / `forward`, like `--no-check` |
+| `TELEPY_RELEASES_URL` | A mirror of the releases page, for the update check and `telepy update` |
+| `TELEPY_RELEASE_KEYS` | Release public keys to trust instead of the built-in ones (for a re-signing mirror) |
+| `TELEPY_NO_MASCOT=1` | No Tapi next to `login` and `doctor` |
+| `TELEPY_PLAIN=1` | Always the stable format scripts read, even in a terminal; same as `--plain` |
+| `NO_COLOR` | No colour, Tapi included (`--color` wins over it) |
+| `CLICOLOR=0` | No colour either |
+| `CLICOLOR_FORCE=1` | Colour even into a pipe or a file, like `--color always` |
+| `FORCE_HYPERLINK=1` / `0` | URLs as clickable links even in a terminal telepy doesn't recognise / never |
+| `CI` | When set, no update check |
+| `TELEPY_VERSION` | At build time: the version to stamp into the binary |
+
+## Troubleshooting
+
+Start with `telepy doctor`:
+
+```sh
+telepy doctor                              # server, sign-in, scopes, expiry, ssh / scp / sftp
+```
+
+It checks the server, your sign-in, its scopes and expiry, the local `ssh` / `scp` / `sftp`, the port settings, and whether a newer telepy is out.
+
+- **macOS won't open the binary.** That happens after a browser download. Run `xattr -d com.apple.quarantine telepy` once.
+- **`ssh`, `scp` or `sftp` can't start.** They need the system's OpenSSH client on your PATH.
+- **`Permission denied (publickey)`.** Run `telepy keys check <tunnel>[@account]`: it says which hop turns the key away (Telepy doesn't know it, it expired, it isn't on the device for that account, step-up…) and fixes what it can with `--yes`. `telepy ssh` runs the same check first. In the web, the tunnel's **SSH config** dialog shows the same thing ("Make sure your key gets you in").
+- **ssh warns "connection is not using a post-quantum key exchange algorithm".** OpenSSH 10.1 and newer print three lines like this when the SSH server they end up talking to has no post-quantum key exchange. With Telepy that server is the device's own, not Telepy: Telepy's SSH port has one, and the warning is about the last stretch, from your computer to the device's sshd. OpenSSH 9.0 or newer on the device ends it (also check that its `KexAlgorithms` doesn't leave those algorithms out). `telepy vpn` replaces the three lines with one that says so. It is a warning, not an error: the connection works and is encrypted as it always was.
+- **`telepy vpn` says "DNS server … can't be asked through the device".** A lookup your computer sent to that DNS server went into the VPN, and the device could not get an answer from it. The rest of the line says what happens next: the server stays on your own network (it was your own network's), the device looks names up itself, or nothing can be done and names asked of that server won't resolve. In the last case, set a DNS server the device can reach, or give the device Telepy's carrier (set its service up again the automatic way), which carries DNS as UDP from the device.
+- **Neither of Telepy's ports can be reached.** telepy says what each one answered. A network that only lets HTTPS out still reaches the web port, so when both fail the server itself is usually down or unreachable from here: `telepy doctor` checks the server. With `--via ssh` or `--via web` only that port is tried.
+- **403 `token_scope`.** The token lacks the scope this command needs (see [Scopes](cli-tokens.md#scopes)). Create a token that has it, or sign in again with `--scope`.
+- **403 `token_route`.** That endpoint isn't open to tokens at all: your account, two-step settings and the tokens themselves are managed in the web only.
+- **404 for a tunnel you can see in the web.** The token is limited to other tunnels.
+- **403 `feature_disabled`.** An admin turned that feature off for you, and your tokens get the same answer as the web.
+- **A tunnel refuses your token or `browse`.** It asks for step-up. Tokens and scripted browsers can't confirm it's you, so use the web for that tunnel.
+- **Everything is refused after your account was disabled.** Tokens and CLI sign-ins are suspended, not revoked. They work again once an admin enables the account.
+- **`exec` stops at a command rule.** A rule holds the command for approval. Add `--wait-approval` to keep waiting (up to 10 minutes).
+- **`telepy update` can't replace the binary.** It needs write access to telepy's folder (`sudo telepy update` for `/usr/local/bin`). Installed with `cargo install` or Homebrew? Update with those.
+- **"Only admins can see other people's API activity."** Leave out `--all` / `--user` to see your own.
+
+## For maintainers: release builds
+
+<details>
+<summary>How a GitHub release builds, signs and attaches the CLI</summary>
+
+Publishing a GitHub release (`gh release create v2.7.0 …`) runs `.github/workflows/release-cli.yml`:
+
+1. The five targets are built from that tag, with `TELEPY_VERSION` set to the tag without its `v`.
+2. Each build is smoke-tested: `telepy --version` must print that version.
+3. The files are attested and attached to the release with their `.sha256` files.
+4. A `SHA256SUMS` is added, signed with the `RELEASE_SIGNING_KEY` secret (an OpenSSH ed25519 private key). Without that secret the release job fails.
+
+You can also run the workflow by hand from the Actions tab. With a tag, it (re)attaches the files to that existing release. Without one, it is a trial build whose files stay as the run's artifacts.
+
+A tag from before version stamping, such as `v2.8.0`, can be given builds the same way; its CLI reports Cargo.toml's `0.1.0`. Every Telepy release from `v2.8.0` on carries the CLI built from it, and there are no separate CLI tags.
+
+</details>

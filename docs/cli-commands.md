@@ -1,0 +1,265 @@
+# Everyday `telepy` commands
+
+<p align="center"><b>English</b> | <a href="./cli-commands.zh-TW.md">繁體中文</a> | <a href="./cli-commands.ja.md">日本語</a></p>
+
+What you do with `telepy` day to day. This page is part of the [CLI guide](cli.md), which covers installing and signing in; the VPN and the scripted browser are in [A device's network](cli-vpn.md), and the commands with the scope each needs are in the [command reference](cli-reference.md).
+
+## Everyday commands
+
+![How the CLI reaches your devices](images/en/cli-flow.png)
+
+A target is a tunnel, optionally with a device account: `box` uses the tunnel's default account, `box@pi` uses `pi` (`pi@box` works too). `telepy <command> --help` lists every option of a command and ends with its examples; `telepy examples` prints them by topic (`telepy examples forward`) or by command (`telepy examples lan wake`).
+
+### Find your tunnels
+
+```sh
+telepy ls                                  # NAME  HEALTH  LATENCY  ACCOUNTS  LABELS  GROUP  SEEN
+telepy ls --label env=prod --online --json
+telepy ls --group "Lab"
+telepy status box                          # health, public and LAN addresses, uptime, device facts and warnings
+```
+
+### SSH, scp and sftp
+
+```sh
+telepy ssh box                             # the tunnel's default account
+telepy ssh box@pi -- uname -a              # <tunnel>@<account> (pi@box works too)
+telepy ssh box -N -L 8080:localhost:80     # forward a port, no shell (see Port forwarding)
+telepy ssh box -i ~/.ssh/id_work           # a specific key for both hops
+telepy ssh box --ssh-opt "-o ServerAliveInterval=30"   # any other ssh option (repeatable; scp / sftp take it too)
+telepy scp ./build.tar.gz box@pi:/tmp/
+telepy scp -r box@pi:/var/log/app ./logs
+telepy sftp box@pi
+telepy rsync -avz --progress ./site box@pi:~/site   # rsync's own options; telepy's (--identity, --ssh-opt, --via) go first
+```
+
+These run your system's OpenSSH and log in with **your personal SSH key**, through Telepy's gateway and the tunnel. It is the same path the web's **SSH config** dialog sets up.
+
+`telepy rsync` hands your system's rsync that same ssh as its `-e`, so rsync has to be installed on the device too. rsync keeps its own `-i` (`--itemize-changes`), so the key option is `--identity` there, and an `-e` of your own is refused because it would go around Telepy.
+
+Each run writes two files into `~/.ssh/telepy/` (move that folder with `TELEPY_SSH_DIR`):
+
+- `<alias>.conf`: the generated config, whose ProxyCommand points back at that file;
+- `known_hosts-<server>`: Telepy's gateway host key, pinned.
+
+Then it starts OpenSSH with `-F`. Your own `~/.ssh/config` stays untouched.
+
+### Your SSH key
+
+`ssh`, `scp`, `sftp` and `forward` need a personal SSH key that Telepy knows and that the device accepts for that account. Before OpenSSH starts, telepy asks Telepy what happens to the keys this computer offers (the default key files, `-i`, and your ssh-agent), one hop at a time. When something is in the way, it says which hop and how to fix it, instead of leaving you with OpenSSH's `Permission denied (publickey)` and a `Connection closed by UNKNOWN port 65535` for good measure. In a terminal it offers to fix it on the spot:
+
+- **Telepy doesn't know your key**: the web's Keys page opens with the key filled in, you confirm it there, and telepy waits until it shows up. No key on this computer yet? It makes one with `ssh-keygen` first.
+- **The key isn't on the device**: telepy puts it on the device's key list for that account only, and waits until Telepy has installed it.
+- **The tunnel asks for step-up**: the tunnel page opens and asks you to confirm it's you; telepy waits for that.
+
+The same check and fixes are there on their own:
+
+```sh
+telepy keys                                # your keys in Telepy, and which of them this computer has
+telepy keys add                            # add this computer's key (you confirm it in the browser)
+telepy keys add ~/.ssh/id_work.pub --device box@pi   # a particular key, then put it on box for pi
+telepy keys check box@pi                   # hop by hop: what would turn ssh away
+telepy keys check box@pi --yes             # …and put your key on box's list for pi
+```
+
+```text
+✓ this computer    offers 1 key(s): ~/.ssh/id_ed25519
+✓ Telepy           knows your key "laptop"
+✓ box              online
+✗ pi@box           your key isn't in authorized_keys
+```
+
+**Why the browser for adding a key**: a key keeps working after the sign-in that added it is gone, so a token or a CLI sign-in may read your keys and place one you already added, but never add a new one. That stays one click in the web, next to the fingerprint telepy printed. Placing a key needs the `ssh:exec` scope, which the browser sign-in has: whoever can run commands as that account could add the key there themselves anyway.
+
+Without a terminal telepy only explains. It stops before OpenSSH when ssh would certainly be refused, and connects anyway when it can't be sure (a key added to the device by hand, a key file it can't read). `--no-check` or `TELEPY_NO_KEY_CHECK=1` skips the check, for example for a hardware token Telepy can't see.
+
+### Web port or SSH port
+
+`telepy ssh`, `scp`, `sftp`, `rsync`, `forward` and `vpn`, and the blocks `telepy config install` writes, try Telepy's **SSH port** first and use its **web port** when that doesn't answer. There is nothing to choose and nothing to answer: at home it is plain ssh, and on a network that only lets HTTPS out the same SSH rides inside a WebSocket (`/ws/gateway/`). `telepy` itself is the ProxyCommand for that hop, so no python3 is needed.
+
+The SSH inside is the same either way: your key, the pinned host key, the device's own sshd. When the web port was taken, one line on stderr says so and why. The web port is then tried first for 30 minutes, so the SSH port's timeout (about 6 seconds) isn't paid on every connection, and after that the SSH port gets its turn again. A connection already on the web port stays there when the SSH port comes back, so an editor's session isn't cut halfway through a save.
+
+`telepy doctor` shows what is set up and which port is in use right now:
+
+```text
+✓ telepy ssh      on its SSH port, and through its web port when that
+                  doesn't answer (carried by telepy)
+✓ ssh config      on its SSH port, and through its web port when that
+                  doesn't answer (carried by telepy) (~/.ssh/telepy.conf)
+✓ right now       the SSH port telepy.example.com:24242 (the web port only
+                  when it doesn't answer)
+```
+
+On the web port the SSH hop sends a keepalive every 30 s, so a proxy in front of it (a CDN, a load balancer) doesn't close an idle session.
+
+On the web port (and to an HTTP proxy's CONNECT) `telepy` sends an ordinary desktop Chrome User-Agent, so a proxy that only reads that header lets it through like a browser. Set `TELEPY_USER_AGENT` to send another string; `%20` and the like are decoded. The TLS handshake stays `telepy`'s own, so a service that fingerprints it still knows.
+
+To keep to one port, for a network where you know which one works or to try the other one on purpose:
+
+```sh
+telepy ssh box --via ssh                   # only Telepy's SSH port
+telepy ssh box --via web                   # only its web port
+```
+
+`TELEPY_SSH_VIA` does the same for every command. With one port picked, telepy fails with the reason when that port can't be reached instead of trying the other. On the SSH port Telepy may record the address of whatever sits in front of it (OrbStack's or Docker's port forwarding, a NAT) rather than yours; `--via web` is the way to have your real address in the sign-in history.
+
+Older versions asked before using the SSH port (`--fallback`, `telepy config fallback`). That question is gone. The flag is still accepted and does nothing, and blocks those versions wrote keep working without asking.
+
+### Your `~/.ssh/config`
+
+To put your devices into your own ssh config:
+
+```sh
+telepy config install box nas              # these two; kept in ~/.ssh/telepy.d/, a file telepy writes whole
+telepy config install --all                # every tunnel you can use, new ones included once config update runs
+telepy config update                       # bring the file up to date: new, renamed and deleted tunnels, changed accounts and keys
+telepy config update --check               # report only; exit 1 when something would change (a login script, a cron job)
+telepy config remove nas                   # take one out; update leaves it out from then on
+telepy config install --all --file ~/.ssh/config   # into one file only, the way it worked before (update leaves it alone)
+```
+
+Each server you sign in to gets its own file in `~/.ssh/telepy.d/`, and `~/.ssh/config` gets one `Include telepy.d/*.conf` at the very top, added once. ssh keeps the first value it reads, so your own `Host *` defaults further down can't override Telepy's host-key pinning or keepalive. The file starts with a few lines saying whose it is and what it holds, and telepy rewrites it whole, so a renamed tunnel simply changes its name and a deleted one is gone. A host only goes when the file is yours on that server, nobody has edited it, and your sign-in isn't limited to some tunnels: with a limit, telepy can't tell a deleted tunnel from one it isn't allowed to see, so it won't keep a file at all. Hand edits are noticed and left alone (in a terminal it offers to replace the file and keeps yours as a backup); your own settings belong in `~/.ssh/config`. Host keys go to `~/.ssh/telepy_known_hosts`, and the keys ssh learned on first contact stay there. Every file it changes or removes is backed up first into the `backups` folder of telepy's settings (`~/.config/telepy/backups`), where no `Include` can reach it. `telepy doctor` says when the file is behind Telepy's tunnel list.
+
+Hosts from the web's SSH config dialog or an earlier telepy live in `~/.ssh/telepy.conf`. When `install` or `update` finds this server's hosts there, it asks: replace them with the new file, delete them all, or keep them. Kept hosts keep their names to themselves, because ssh merges two hosts of the same name line by line, which helps nobody. Without a terminal nothing is asked and nothing moves; `--take-over` replaces them from a script. Like the web dialog, it leaves alone same-named devices that belong to another Telepy server. To have both, set a name prefix in the SSH config dialog ("Several Telepy servers on this computer?").
+
+`config tidy` simplifies the config you already have:
+
+```sh
+telepy config tidy                         # simplify ~/.ssh/config: shows what changes + the diff, asks, keeps config.bak
+telepy config tidy --check                 # report only; exit 1 when it could be simpler or has lines worth a look (dotfiles CI)
+```
+
+It needs no sign-in and never sends the file anywhere. It follows the rules of the web's **SSH config editor** (same engine, kept identical by shared test cases):
+
+- Lines that several hosts share are written once, in a `Host a b c` block after them. A host that sets its own value keeps it.
+- `HostName web1.example.com` under `Host web1` becomes `HostName %h.example.com`.
+- Repeats that ssh never reads are dropped.
+
+Every name in the file is then resolved again and must read exactly as before. Nothing is moved across `Match` or `Include`, and Telepy's own blocks keep their markers. It also lists lines that never take effect and options ssh doesn't know.
+
+`--wildcards` allows `Host web-*` where no other name in the file would match. `--yes` writes without asking (a backup is still made). `--file <path>` simplifies another file.
+
+### VS Code and VSCodium
+
+Remote development in an editor is plain ssh underneath. VS Code's **Remote - SSH** and VSCodium's **Open Remote - SSH** (from Open VSX) read `~/.ssh/config` and list every `Host` in it, so after `config install` your devices are simply there. Pick one and the editor sets up its server on the device like on any other machine; it never needs to know Telepy is in between.
+
+```sh
+telepy config install --all                # the SSH port, and the web port when it doesn't answer (no python3)
+telepy config install --all --via web      # only the web port
+telepy config install --all --via ssh      # only the SSH port
+```
+
+The default suits a laptop that moves between networks: at home it uses the SSH port as plain ssh would, and on a network that only lets HTTPS out it takes the web port without asking, with one line in the editor's log saying why. An editor never has a question to answer, which matters because it has no terminal to answer it in.
+
+The block for Telepy runs `telepy _carrier`, the same carrier `telepy ssh` uses. It names plain `telepy` when that is the one on your PATH, so one config can serve several computers. When tunnels come and go, `telepy config update` brings the file up to date, the block for Telepy included.
+
+The device has to run the editor's server: Linux with glibc (x64, arm64, armhf), macOS or Windows. Routers on OpenWrt and other musl systems usually can't, though `telepy ssh` and the web terminal still work there. A device without internet access can take the server from your computer (VS Code's `remote.SSH.localServerDownload`).
+
+### Run commands
+
+```sh
+telepy exec box -- systemctl is-active nginx
+telepy exec --label env=prod -- uptime     # every tunnel with the label, in parallel, "name | " prefixes
+telepy exec --group Lab -u root --timeout 300 -- apt-get -y upgrade   # a tunnel group of yours, one account, timeout ≤ 600 s
+telepy exec box nas --json -- df -h /
+telepy exec box --wait-approval -- sudo reboot   # keep waiting while a command rule holds it for approval
+```
+
+`exec` opens a short-lived session per tunnel through Telepy, runs the command and closes the session (`POST /api/ai/sessions`, then `POST /api/ai/sessions/{id}/exec`). These sessions are treated like an MCP agent's: the same cleanup, command rules and audit. The timeout is 60 s unless you say otherwise. A person may hold only so many of these sessions at once (the site setting **AI Sessions per User**, 3 by default), so with more targets than that the rest wait their turn: the command still runs everywhere, a few devices at a time. Sessions that something else of yours holds (an MCP agent, another `exec`) count too; when they fill every slot, the targets fail with the limit in the message.
+
+The commands show up on the **AI activity** page under the token's name, or under the CLI's app name after a browser sign-in.
+
+### Copy files
+
+```sh
+telepy cp box@pi:/var/log/syslog ./syslog
+telepy cp ./config.yml box@pi:/etc/app/
+telepy cp box/admin@nas:/srv/backup/db.tgz .   # a machine behind the device
+```
+
+`cp` copies over SFTP through Telepy's API and needs the `ssh:files` scope. To reach a machine behind the device, write it after a slash: `<tunnel>[@account]/[login@]<host>:<path>`, the host by its label, address or id from `lan ls`. The device's sshd opens the hop and Telepy logs in there with its key; set `TELEPY_LAN_PASSWORD` to log in with a password instead (it's used once and never stored). Nothing is installed on either machine. `scp` is the OpenSSH way and needs your personal SSH key.
+
+When the device side is a folder, or a link to one (`/tmp` on a Mac), the file goes into it under its own name.
+
+A download is written straight to disk (a device folder arrives as one zip). An upload goes in 8 MiB parts, so a proxy in front of Telepy with a request size limit (Cloudflare allows 100 MB) doesn't stop a big file, and a part that drops is sent again.
+
+### Sessions, recordings and snippets
+
+```sh
+telepy sessions                            # live sessions on your tunnels
+telepy sessions end 42
+telepy recordings ls --tunnel box
+telepy recordings play 17 --speed 2        # with its timing, pauses capped at 2 s (--idle-limit 0 keeps every pause)
+telepy snippets ls --tunnel box
+telepy run "restart service" box --var svc=nginx   # -y skips the "ask first" confirmation
+```
+
+Ending a session is not a revoke: the person can reconnect.
+
+### LAN hosts
+
+```sh
+telepy lan ls box                          # the LAN hosts Telepy knows behind a device
+telepy lan map box                         # the device's networks as a map of addresses (# host, G gateway, D the device, x not seen, . free)
+telepy lan add box 192.168.1.20 --label nas --user pi --port 22
+telepy lan rm box nas                      # by id, address or label
+telepy lan scan box                        # scan its network (network:scan), wait, list with WHAT and NOTE columns
+telepy lan show box 192.168.1.20           # what each port showed: page title, server, certificate, banner
+telepy lan check box 192.168.1.20          # probe just that machine again now (network:scan)
+telepy lan schedule box --every 6h         # rescan as you while the device is online (1h, 6h, 12h, 1d, 1w; off stops)
+telepy lan watch box 192.168.1.20          # be told when a scan finds it gone, back or with other ports
+telepy lan wake box 192.168.1.20           # send a Wake-on-LAN packet from the device (ssh:exec; needs the MAC from a scan)
+telepy lan os box 192.168.1.20             # which OS it runs: ping TTL, SSH greeting, SMB name, nmap -O when the device can (network:scan)
+telepy lan edit box nas --labels rack-2,prod --note "top shelf"   # labels and a note (tunnels:manage)
+```
+
+Listing and `show` need `tunnels:read`; `scan` needs `network:scan`. Adding and removing need `tunnels:manage`, which only API tokens can carry.
+
+By default a scan sends one `GET /` to every open web port (HTTPS ones also show their certificate) so it can tell a router from a NAS or a Proxmox host; those machines log it as an ordinary browser visit from the device (desktop Chrome, unless an admin sets another user agent under Site settings → Devices & network). Every other port is only listened to. `--no-identify` turns the GET off.
+
+A scan also lists what the device itself listens on (one row, address `localhost`: services that only answer on the device's own loopback open from there too, and the silent ones get the same single `GET /`), marks the device's default gateway, and compares the result with the scan before. `lan scan` ends with a line such as `Since the previous scan: 1 new (192.168.1.40); 1 not seen (192.168.1.33); ports changed on 1 (192.168.1.20 +443 -80).`, and the table's NOTE column says `this device`, `gateway`, `new`, `+443 -80` or `not seen`. Only machines in the scanned networks are compared, and ports only where this scan probed them, so a shorter `--ports` list doesn't count as ports closing. `lan ls` starts with when the last scan ran, which networks and the gateway.
+
+A **scheduled rescan** (`lan schedule`, or Repeat in the web app's scan dialog) runs the same scan as whoever set it, while the device is online; it stops by itself when that person loses owner / ADMIN. After a scan of the whole network, addresses the list didn't have are told to the owner and ADMIN sharees (not on a network's first scan). A **watched** host (`lan watch`, the bell in the web app) tells you when a scan or `lan check` finds it gone, back, or with ports opened or closed. Both are in-app notifications, desktop notifications, pushes and the webhook events `lan.new_hosts` / `lan.watched_host`, following your notification preferences. A scan of a single address, like `lan check`, tries every port on it instead of only the lowest one.
+
+**Waking a machine**: a Wake-on-LAN packet only travels inside the device's own network, so `lan wake` (or Wake in the web app's host panel) has the device send it: it tries `wakeonlan`, `etherwake` / `ether-wake` (also with `sudo -n`) and `python3`, or PowerShell on a Windows device, and broadcasts to the host's network on UDP 9. The machine needs Wake-on-LAN turned on and its MAC address known (a scan reads it from the device's neighbour table while the machine is on). Anyone who can see the tunnel and has an account they may use there can wake its machines; each wake goes into the tunnel's Logs. **Labels and notes** (`lan edit`, or the host panel's Details tab) are yours to write; scans never change them, and the web app's search finds them (`label:rack-2`, or any word of a note).
+
+### Port forwarding
+
+```sh
+telepy forward box 192.168.1.20:8080 --open   # a LAN web page: forwards the port to localhost, then opens your browser
+telepy forward box@pi nas --open              # a host from `telepy lan ls`, by label; its first web port
+telepy forward box localhost:3000 -l 13000    # the device's own port 3000 on localhost:13000
+telepy ssh box -N -L 8080:localhost:80 -L 15432:localhost:5432   # several ports at once
+telepy ssh box -N -D 1080                     # a SOCKS proxy: every address as the device sees it
+telepy ssh box -N -R 9000:localhost:3000      # the other way: the device's localhost:9000 reaches your port 3000
+```
+
+| You want | Use | The connection goes |
+| --- | --- | --- |
+| One port of the device, or of a machine behind it | `telepy forward` | your computer → device → host |
+| Several ports, or a shell as well | `telepy ssh -L` (`-N` = no shell) | your computer → device → host |
+| Every address as the device sees it | `telepy ssh -D`, then your browser's SOCKS proxy | your computer → device → anywhere |
+| The device calling something on your computer | `telepy ssh -R` | device → your computer |
+
+`-L`, `-R` and `-D` take what ssh takes; Telepy only adds the route through the tunnel. With `-L`, `-D` and `forward` the device makes the connection to the host, so only the device has to reach it. `-R` listens on the device's localhost unless its sshd allows more (`GatewayPorts`). `telepy examples forward` prints these in the terminal, and the web's Command sheet builds them with your own ports.
+
+`forward` writes the same ssh config as `telepy ssh`, runs `ssh -N -L 127.0.0.1:<local>:<host>:<port>` through the device, waits until the local port answers, prints the address and keeps forwarding until Ctrl+C. The local port is the same number (plus 10000 below 1024) or the next free one; `--local` picks it. Only this computer can use it: it listens on 127.0.0.1. It needs `tunnels:read` and your personal SSH key, like `telepy ssh`. In the web app, the Network page opens the same pages in Telepy's remote browser instead.
+
+### The Commands page on the web
+
+Everything above is also on the **Commands** page of the web interface, filled in with your own tunnel and account, so a line can be copied as it is. It is one page. The list on the left has a row per feature (port forwarding, VPN, files, many devices…), and the right side shows one thing at a time. Everything on it runs with the telepy CLI; an item that plain ssh can do too carries a green `ssh` mark (with its flag, such as `ssh -L`). Pick an ssh way under **Run with** and the items that need telepy fade and carry the `>_` icon instead.
+
+![The Commands page: the features on the left, one example on the right with its command, what each part is and what a run prints](images/en/sheet-topic.png)
+
+- **Fill-in tasks** (port forwarding, a VPN for all traffic or for one network, hopping to another machine, copying files) come first under their feature: fill in the blanks and the command follows. Point at any part of the command to read what it does; the blanks it uses light up, and a blank you are editing lights its part of the command. Under it is what a run looks like, with your own numbers. A command that prints nothing when it works (`ssh -N`) says so.
+
+![A task on the Commands page: the command explained part by part, and what a run looks like](images/en/sheet-task.png)
+
+- **Examples** are the CLI's own, one card each. The command comes first, each part underlined in its own colour, and a line under it says in a few words what every part is. Then comes what a run prints. The output is from real runs, and the names in it are examples. A command with nothing to print (a shell on the device, a sign-in that continues in the browser, a VPN that needs admin rights first) says what happens instead.
+- **Search** (`/`) reads every task and example, in English, 中文 or 日本語.
+- **telepy CLI: install and reference** is the first group of the list. It is the guide to the CLI itself, on the same page: install and sign in (three steps, with the install command for this computer), every command, and troubleshooting. While your account has no telepy sign-in yet, a card whose command needs telepy says so, with a button that opens the install steps. Old links to the CLI page land here.
+- **telepy or ssh?** compares the tools that overlap: `forward`, `ssh`, `proxy` and `vpn` for ports and networks, `cp`, `scp`, `rsync` and `sftp` for files, `ssh`, `exec` and `run` for commands. It shows what each can do, what each needs, and which one covers another.
+
+![Ports and networks: what forward, ssh, proxy and vpn can each do](images/en/sheet-tools.png)
+
+The same samples are in the terminal: `telepy examples everyday --output`.

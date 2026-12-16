@@ -186,7 +186,7 @@ Your computer reaches Telepy either on the SSH port or through the web port. Tha
 
 Find it: **SSH config editor → How it works**.
 
-Pick a name and follow how ssh reads the file for it, before and after the simplification: the first value wins, some options add up, and you see what each wildcard matches. In a terminal, `telepy config tidy` does the same ([CLI](./cli.md)).
+Pick a name and follow how ssh reads the file for it, before and after the simplification: the first value wins, some options add up, and you see what each wildcard matches. In a terminal, `telepy config tidy` does the same ([CLI](./cli-commands.md)).
 
 ![How the simplified config reads the same for every name](images/en/tidy-info.png)
 
@@ -214,7 +214,7 @@ Pick a webhook and a tunnel to see whether that tunnel's events reach the admins
 
 Find it: **API → Four ways in**.
 
-Web sign-in, API token, CLI sign-in and MCP app are four separate lanes into Telepy. Flip "What if I…" and you'll see that revoking one cuts only its own lane. More in [CLI and API tokens](./cli.md).
+Web sign-in, API token, CLI sign-in and MCP app are four separate lanes into Telepy. Flip "What if I…" and you'll see that revoking one cuts only its own lane. More in [CLI and API tokens](./cli-tokens.md#four-ways-in-four-keys).
 
 ![Four ways in: revoking one lane leaves the others working](images/en/ways-in.gif)
 

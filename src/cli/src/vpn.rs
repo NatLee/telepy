@@ -1717,7 +1717,7 @@ mod tests {
         assert_eq!(at(&list(vec![one("ssh", 7, 1500, "bob", true, None)])).unwrap().note, "You ended this VPN's connection from Telepy's Live sessions page.");
         let lost = at(&list(vec![one("ssh", 7, 1500, "admin", false, Some("access to the tunnel was removed"))])).unwrap();
         assert_eq!((lost.note.as_str(), lost.code), ("Telepy closed this VPN's connection: access to the tunnel was removed.", EXIT_NOT_ALLOWED));
-        assert_eq!((EXIT_ENDED, EXIT_NOT_ALLOWED), (5, 4), "documented in docs/cli.md: scripts and systemd units depend on them");
+        assert_eq!((EXIT_ENDED, EXIT_NOT_ALLOWED), (5, 4), "documented in docs/cli-reference.md: scripts and systemd units depend on them");
         assert!(ended_hint(EXIT_ENDED).contains("exit code 5") && ended_hint(EXIT_NOT_ALLOWED).contains("exit code 4"));
         // 不是這條通道、不是 ssh：一般斷線。/ Another tunnel, not an ssh: an ordinary drop.
         assert_eq!(at(&list(vec![one("ssh", 8, 1500, "alice", false, None)])), None);

@@ -16,7 +16,11 @@ New here? The [project README](../README.md) covers what Telepy is and how to in
 | [Remote desktop](./remote-desktop.md) | RDP, VNC and RustDesk in the browser: quality, clipboard, sound, screens and files |
 | [Remote browser](./remote-browser.md) | A Chromium that goes online from the device, its limits, and troubleshooting |
 | [Device proxy](./proxy.md) | A tunnel as a network proxy for your own browser, tools and connected apps: turning it on, `telepy proxy`, the app API, what is checked and recorded |
-| [The command line and API tokens](./cli.md) | Installing, signing in, every command, and what a token may do |
+| [The command line and API tokens](./cli.md) | Installing and signing in, and a map of the rest of the CLI guide |
+| [Everyday commands](./cli-commands.md) | Tunnels, SSH, your SSH key and `~/.ssh/config`, running commands, copying files, LAN hosts, port forwarding |
+| [A device's network](./cli-vpn.md) | `telepy vpn` for the whole network behind a device, `telepy browse` for a scripted browser on it |
+| [Tokens, scripts and the call log](./cli-tokens.md) | What a token may do, scopes, tunnel tokens, CI and curl, and the call log |
+| [Command reference](./cli-reference.md) | The commands and the scope each needs, exit codes, environment variables, troubleshooting |
 | [MCP](./mcp.md) | Connecting MCP clients, approving them, and what agents can and can't do |
 | [Webhooks](./webhooks.md) | Personal and site-wide webhooks: events, formats, signatures and retries |
 | [Accounts and passwords](./accounts.md) | Creating accounts (a setup link, a Google invite or a temporary password), sign-ups that are closed, open or wait for approval, changing your password, setting a first one, reset links and temporary passwords for someone who can't sign in, and the server command for when no administrator can |

@@ -50,7 +50,7 @@ Chromium 本身跑在 Telepy 這邊的瀏覽器容器裡。裝置只是借出它
 - ↗ 按鈕在新分頁打開終端機頁的瀏覽器畫面，一開就在同一個網頁。
 - 拓撲樹與「所有主機」表格裡，有網頁 port 的主機會多一個地球按鈕。
 
-網頁就像從裝置那裡打開的，所以區網位址、區網裡的名稱、裝置自己的 `localhost` 都連得到。下載的檔案會留在遠端瀏覽器裡。想用自己的瀏覽器（下載、存好的密碼、擴充功能）就用 [CLI](cli.zh-TW.md) 跑 `telepy forward <通道> <主機>:<port> --open`；主機面板的「指令」分頁有現成可以複製的。「這台機器上的服務」旁邊的說明按鈕把兩種方式並排畫出來；頁面上方的「怎麼運作」則畫出到一台機器的每種方式與它現在的狀態。
+網頁就像從裝置那裡打開的，所以區網位址、區網裡的名稱、裝置自己的 `localhost` 都連得到。下載的檔案會留在遠端瀏覽器裡。想用自己的瀏覽器（下載、存好的密碼、擴充功能）就用 [CLI](cli-commands.zh-TW.md) 跑 `telepy forward <通道> <主機>:<port> --open`；主機面板的「指令」分頁有現成可以複製的。「這台機器上的服務」旁邊的說明按鈕把兩種方式並排畫出來；頁面上方的「怎麼運作」則畫出到一台機器的每種方式與它現在的狀態。
 
 稽核記錄只寫 `opened at <主機>:<port>`，不記路徑和查詢字串（那裡常帶著 token）。
 
@@ -133,7 +133,7 @@ commit 967ea75 把設定檔改成用完即丟之後，出現了「YouTube 要求
 
 - **MCP agent**：有 `browser:use` 範圍的 agent 可以用 `browser_*` 工具，見 [MCP](mcp.zh-TW.md)。
 - **腳本**：用 `/api/browser/sessions*` 底下的 REST 路由：開啟（`{tunnel_id, username?, url?}`）、`navigate`、`text?selector=`、`screenshot`（image/png）、`click`、`type`、`DELETE`，以及列出。個人 API token 需要 `browser:use` 範圍；網頁登入也可以呼叫。
-- **命令列**：`telepy browse`，見 [命令列](cli.zh-TW.md)。
+- **命令列**：`telepy browse`，見 [命令列](cli-vpn.zh-TW.md)。
 
 ```bash
 ID=$(telepy browse box http://192.168.1.1/)   # a browser on the device's network (browser:use); prints its id
