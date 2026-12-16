@@ -23,7 +23,7 @@ src/
     src/
       …               # one directory per area; the module-by-module map is in .claude/rules/backend.md
     Dockerfile        # multi-stage build → debian-slim + openssh-client
-  cli/                # `telepy` command line (crate telepy-cli, its own Cargo.lock; the server build never sees it; release builds via .github/workflows/release-cli.yml on every published GitHub release: five targets, version = the tag (`TELEPY_VERSION`), version-less asset names so `releases/latest/download/telepy-<target>.tar.gz` is stable)
+  cli/                # `telepy` command line (crate telepy-cli, its own Cargo.lock; the server build never sees it; release builds and asset names: `.claude/rules/cli.md`)
   carrier/            # `telepy-carrier` (crate telepy-carrier, lib + bin): the device-side web-port helper and built-in SSH client; the CLI's `_carrier` uses its lib (details in `.claude/rules/carriers.md`)
   frontend/           # Next.js app (unchanged by the backend rewrite)
     src/app/          # Pages: login, first-login, tunnels (create/index/terminal/settings/logs/keys/cheatsheet = Commands/network/mcp/activity); root page.tsx redirects by auth state
@@ -36,11 +36,7 @@ src/
   configs/traefik/    # Traefik static + dynamic config
 docker/kasm-browser/  # KasmVNC + Chromium image and its session-manager
 ssh/                  # ssh_host_keys (gateway host keys; generated, git-ignored) — nothing else: the backend's ssh client takes every option on its command line (`ssh/process.rs`)
-docs/                 # user docs in three languages: <name>.md (English) + <name>.zh-TW.md + <name>.ja.md, same headings in the same order — change all three
-                      # together (README.md = the index, visual-guide.md, device-join, remote-desktop, remote-browser, proxy, cli, mcp, webhooks, sso, device-connections,
-                      # latency-deep-dive, benchmarks; a long guide is several pages, `<name>-<part>.md`); images/<lang>/ = the app's info-dialog diagrams + GIFs those docs embed (same file names per language);
-                      # engineering/ = notes kept in Traditional Chinese only (rust-migration-plan.md, rustdesk-spike.md, rustdesk-id-server.md, articles/) — not user docs, one language;
-                      # screenshots/<lang>/ (the README images, one set per language; retake all three when a shown screen changes — how in screenshots/README.md)
+docs/                 # user docs in three languages (<name>.md + .zh-TW.md + .ja.md, same headings in the same order — change all three together); what is where: `.claude/rules/docs.md`
 ```
 
 ## Development Commands
@@ -53,38 +49,9 @@ docker compose up -d --build backend    # Rebuild the Rust backend only
 docker compose up -d --build frontend
 ```
 
-### Maintenance = `telepy-server` inside the container (no host-side wrapper scripts; the same on every OS)
+### Everything else
 
-```bash
-docker compose exec backend telepy-server doctor            # Read-only health check: config, keys, DB, guacd, kasm, GeoIP, audit chain (exit 1 on ✗); the admin Server health page runs the same
-docker compose exec backend telepy-server create-superuser --username admin --password 1234   # (the first account is a superuser anyway)
-docker compose exec backend telepy-server keygen            # Create missing gateway host keys (GATEWAY_HOST_KEYS_DIR); `serve` does the same at every start; existing keys are kept
-docker compose exec backend telepy-server geoip             # Download DB-IP Lite (country + ASN) into GEOIP_DIR (`datasets.rs`; same as Server health's "IP and vendor data" panel); the backend picks the files up within an hour and keeps them current after that
-docker compose exec backend telepy-server oui               # Download IEEE's OUI registry into OUI_DIR/oui.csv so LAN hosts show their NIC vendor; picked up and kept current the same way
-docker compose exec backend telepy-server migrate           # Reconcile the DB schema (runs automatically on start)
-docker compose logs -f backend                               # Follow the backend's logs
-```
-
-### Backend (local, needs rustup)
-
-```bash
-cd src/backend-api
-cargo test                    # unit + integration tests (needs ssh/ssh-keygen and, for the SFTP test, a local sftp-server; both skip otherwise)
-cargo run -- serve            # DATA_DIR / LOG_ROOT default to ./data ./logs; gateway only when GATEWAY_HOST_KEYS_DIR points at host keys
-cargo run -- openapi > openapi.json   # dump the OpenAPI document (no DB / server / login needed)
-cargo run -- doctor           # the same checks outside a container (`--json`; exit 1 on a failure)
-cargo run -- import-user-keys keys.json [--dry-run]   # add personal SSH public keys to existing accounts: [{"username", "name", "key", "expires_at"?, "description"?}]; same checks as POST /api/reverse/user/keys; exit 1 when any entry was skipped
-cargo run -- fetch-carriers   # prefetch every platform's telepy-carrier from TELEPY_RELEASES_URL into CARRIER_DIR (else each is fetched on a device's first request)
-```
-
-### Frontend
-
-```bash
-cd src/frontend
-npm install
-npm run dev    # Dev server (port 3000)
-npm run build  # Production build
-```
+Maintenance is `telepy-server <command>` inside the container (`docker compose exec backend telepy-server doctor`, `create-superuser --username <name> --password <password>`, `keygen`, `geoip`, `oui`, `migrate`; no host-side wrapper scripts, the same on every OS): the list is in `.claude/rules/deploy.md`. Running and testing the backend with cargo, and what its tests need installed: `.claude/rules/backend.md`. The frontend's dev server and build: `.claude/rules/frontend.md`.
 
 ### Checks before a merge
 
@@ -94,18 +61,7 @@ scripts/check   # every check of the areas the branch changed, one line each, a 
 
 ## Environment Setup
 
-Copy `.env.example` to `.env` and configure:
-
-- `PROJECT_NAME` — container name suffix (default: `main`)
-- `DEBUG` — debug logging (default: `false`); `LOG_LEVEL` overrides the level
-- `SECRET_KEY` — JWT signing key and the root of every sealed secret (empty = generated once into `<DATA_DIR>/secret_key`; the variable wins over the file; see `secret_key.rs`)
-- `WEB_SERVER_PORT` — Traefik exposed port (default: `8787`)
-- `REVERSE_SERVER_SSH_PORT` — port devices connect their reverse SSH to (default: `24242`, published to the gateway's 2222)
-- `SOCIAL_GOOGLE_CLIENT_ID` — Google OAuth client ID
-- `SERVER_DOMAIN` — server hostname (default: `localhost`)
-- `SSH_SERVER_DOMAIN` — optional separate name for SSH (devices' tunnels, laptops' `HostName`, the join's `GATEWAY_HOST`); empty = `SERVER_DOMAIN`. For a web name behind a proxy that only carries web ports (Cloudflare's orange cloud, another CDN, an HTTP load balancer)
-- `INTERNAL_API_TOKEN` — secret for backend → kasm-browser session-manager calls
-- More variables (`TRUSTED_PROXY_IPS` (whose forwarded headers Traefik believes), `TRUSTED_PROXY_HOPS` / `CLIENT_IP_HEADER`, `CARRIER_DIR` / `TELEPY_RELEASES_URL` / `TELEPY_RELEASE_KEYS`, `GEOIP_DIR` / `OUI_DIR`, `GATEWAY_PROXY_PROTOCOL_FROM`) and which ones are optional overrides of Site settings → Server: `.claude/rules/deploy.md`
+Copy `.env.example` to `.env` and configure it; the example file says what each variable is. The core list, the optional ones, and which are overrides of Site settings → Server: `.claude/rules/deploy.md`.
 
 ## Architecture Notes
 
@@ -118,48 +74,24 @@ Copy `.env.example` to `.env` and configure:
 
 The frontend is fully internationalized (English / 繁體中文 / 日本語, default = browser language).
 **Every user-visible string added, changed, or removed MUST go through the i18n system** — never
-hardcode display text in components, hooks, or lib error builders.
-
-### Rules when changing UI
-
-1. **Add/change a string:** add or edit the key in `en/<namespace>.ts` FIRST (the namespace is the key's first
-   part: `keys.addModalTitle` is in `en/keys.ts`), then mirror it in the same file under `zh-TW/` and `ja/`
-   (TypeScript fails the build until all three agree). Then use `t("the.key")` in code.
-2. **Wording:** in zh-TW a tunnel is always **通道** (never 隧道 — `src/locales/terms.test.ts` fails on it); 通道 also stays for a sound channel.
-3. **Remove UI:** delete its keys from all three dictionaries (unused keys rot; the extra-key
-   check only catches keys missing from zh-TW/ja, not orphans in en).
-4. **Do NOT translate:** keycap glyphs (Esc/Tab/Ctrl/F1…), format examples in placeholders
-   (`ssh-rsa AAAA…`, `22`), code/paths inside `<code>` (pass them as `tn()` vars), size units,
-   product names (SSH, PowerShell, AutoSSH, Docker), the Telepy brand, and gateway log *messages*
-   (rendered verbatim; the event badges next to them are translated via `logs.event.<kind>`).
-4. Backend-provided text (server error `detail` fields, log lines) is NOT frontend-translated —
-   it renders verbatim. Exceptions with a mapping layer: site-setting labels/descriptions use
-   the `siteSettings.<field>.*` keys (fallback = backend meta), and remote-browser start
-   errors with a machine-readable `code` (e.g. `device_offline`) map to `browser.*` keys, Google-login errors (`google_*`, `registration_closed`, `account_disabled`; `lib/loginErrors.ts`) map to `login.*` keys, and two-factor errors (`lib/mfa.ts`) map to `security.*` keys.
-5. Locale-aware formatting: use `useI18n().locale` for `Date.toLocaleString()` /
-   `Intl.DateTimeFormat` instead of hardcoding `'en-US'`.
-6. `metadata` in `app/layout.tsx` deliberately stays English (localizing it would force dynamic
-   rendering for every route).
+hardcode display text in components, hooks, or lib error builders. In zh-TW a tunnel is always **通道**
+(never 隧道), in documents and CLI text as well. The rules for changing UI text (where a key goes, what is
+not translated, backend-provided text, locale-aware formatting) load with every frontend file:
+`.claude/rules/frontend.md`.
 
 ## Code Conventions
 
 - **License:** AGPL-3.0-only (`LICENSE`), with a commercial license on the side and the pre-October-2026 MIT notice kept in `NOTICE`. New dependencies or vendored code must be AGPL-compatible (MIT / BSD / Apache-2.0 / MPL-2.0 / LGPL are fine; GPL-2.0-only, SSPL, proprietary are not); vendored code keeps its license text next to it (`src/frontend/.gitignore` ignores `*.txt` except `src/vendor/**/LICENSE.txt`). External contributions need the CLA in `CONTRIBUTING.md` (box in `.github/pull_request_template.md`)
-- Backend: one module per former Django app under `api/`; handlers return `ApiResult<Json<Value>>` and build errors with `ApiError::{error,detail,field}` so the JSON shape matches what the frontend expects
 - Business logic that is pure (permissions, debounce/throttle, template substitution, path resolution) lives in plain functions with unit tests; I/O stays in `api/`, `ws/`, `gateway/`
-- Rust, all three crates: nothing that can panic outside tests, and `cargo clippy` prints **no warning at all** in `src/backend-api`, `src/cli` and `src/carrier` (keep it that way: fix a new warning, don't leave it). `[lints.clippy]` in each `Cargo.toml` turns on `unwrap_used` / `expect_used` / `panic` / `unreachable` / `indexing_slicing` / `arithmetic_side_effects` / `string_slice` / `disallowed_methods` / `print_stdout` / `print_stderr` (tests are exempt through `src/clippy.toml`, which also lists the disallowed calls; clippy caches results, so after changing `clippy.toml` touch a crate's `src/lib.rs` before trusting a clean run; the CLI and carrier also have Windows-only code: `cargo clippy --target x86_64-pc-windows-gnu`). How to write it instead: `rust-style.md`, loaded with every Rust file.
-- Anything on an SSH path (gateway, device login, terminal, SFTP, laptop ProxyCommand/ProxyJump, sharing/username permissions) gets an end-to-end test on `tests/common/lab.rs`: `Lab::start()` runs the real gateway; `lab.machine(name, &[(os_user, &[keys])], allow_jump)` is a device/LAN sshd with per-OS-user `authorized_keys` and a login log (`logged_in(user, key)`); `lab.device(owner, name, &machine)` brings its tunnel up with a real `ssh -NR`; paths: `backend_exec` / `backend_sftp` (russh), `backend_ssh` (OpenSSH), `laptop_exec(user, &[Hop::Tunnel(..), Hop::Direct(..)], cmd)`, `generated_ssh_config`, `terminal` (WS). Users are created in the DB (no pbkdf2), so a scenario runs in seconds — see `tests/ssh_topology.rs`
-- DB access goes through `db/*` functions (sqlx, runtime-checked queries against the Django-named tables); never alter or drop an existing column in `db/schema/`
-- Frontend uses centralized `apiFetch()` with auto JWT injection and 401 handling
-- Pages run under a CSP `script-src` (hashes per static page, a nonce on `/tunnels/[id]`): no new inline scripts, no `eval`, and a new external script host or dynamic route needs the steps in **Script policy** (`.claude/rules/deploy-csp.md`)
-- **All frontend UI strings go through i18n (`useI18n().t` / `tn`) — see the i18n section above**
+- Rust, all three crates: nothing that can panic outside tests, and `cargo clippy` prints **no warning at all** in `src/backend-api`, `src/cli` and `src/carrier` (keep it that way: fix a new warning, don't leave it). Which lints are on, the clippy cache trap, the Windows-only code and how to write each case instead: `rust-style.md`, loaded with every Rust file.
+- Anything on an SSH path (gateway, device login, terminal, SFTP, laptop ProxyCommand/ProxyJump, sharing/username permissions) gets an end-to-end test on `tests/common/lab.rs` (how the lab is used: `.claude/rules/backend.md`)
 - Comments are mixed English and Traditional Chinese
-- Frontend components follow Shadcn/Radix patterns with `class-variance-authority`
 
 ## Where the detailed notes live
 
 This file is loaded in full by every session, so it holds only what every task needs. The per-feature notes are in `.claude/rules/<area>.md`; each starts with a `paths:` list and is loaded only when a file matching one of those globs is read or edited. Before working on an area whose files you have not opened yet, read its file directly. An area's file may list `<area>-<part>.md` files for its larger parts, which load with the files they are about.
 
-`node scripts/check-notes.mjs --for <path>` names the notes that load with a file; `--list` prints every notes file with what it covers. The areas: `backend`, `rust-style`, `websocket`, `relays`, `logs-audit`, `gateway`, `device-join`, `carriers`, `device-install`, `device-keys`, `tunnel-delete`, `keys-page`, `keys-sources`, `lan`, `network-page`, `cli`, `api-tokens`, `cli-config`, `cli-output`, `cli-update`, `tokens`, `cli-vpn`, `cli-vpn-traffic`, `ssh-config`, `commands`, `notifications`, `terminal`, `files`, `sessions`, `access`, `groups`, `auth`, `accounts`, `signin-look`, `client-ip`, `device-info`, `mcp`, `remote-desktop`, `rustdesk`, `remote-view`, `remote-browser`, `proxy`, `tunnels-ui`, `frontend`, `frontend-ui`, `ui-blocks`, `forms`, `preferences`, `site-settings`, `brand`, `deploy`.
+`node scripts/check-notes.mjs --for <path>` names the notes that load with a file; `--list` prints every notes file with what it covers. The areas: `backend`, `rust-style`, `websocket`, `relays`, `logs-audit`, `gateway`, `device-join`, `carriers`, `device-install`, `device-keys`, `tunnel-delete`, `keys-page`, `keys-sources`, `lan`, `network-page`, `cli`, `api-tokens`, `cli-config`, `cli-output`, `cli-update`, `tokens`, `cli-vpn`, `cli-vpn-traffic`, `ssh-config`, `commands`, `notifications`, `terminal`, `files`, `sessions`, `access`, `groups`, `auth`, `accounts`, `signin-look`, `client-ip`, `device-info`, `mcp`, `remote-desktop`, `rustdesk`, `remote-view`, `remote-browser`, `proxy`, `tunnels-ui`, `frontend`, `frontend-ui`, `ui-blocks`, `forms`, `preferences`, `site-settings`, `brand`, `deploy`, `docs`.
 
 - Notes refer to each other by their bold title (`**Terminal appearance**`, "the CLI bullet"): `grep -rn '\*\*<title>' .claude/rules/` finds the file.
 - **New or changed notes go into the matching rules file, not here.** A new area gets a new file with its own `paths:`, a title, a `Covers:` line under it, and its name in the list above. When a feature adds files, add them to that file's `paths:`.

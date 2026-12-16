@@ -1,6 +1,9 @@
 ---
 paths:
   - "src/backend-api/**"
+  - "src/cli/tests/e2e.rs"
+  - "src/cli/tests/samples.rs"
+  - "src/carrier/tests/e2e.rs"
 ---
 
 # Backend — general notes
@@ -50,7 +53,22 @@ The map lists the shared layers. The rest is shared plumbing (`state.rs`, `util.
 
 ## Notes
 
+- Backend: one module per former Django app under `api/`; handlers return `ApiResult<Json<Value>>` and build errors with `ApiError::{error,detail,field}` so the JSON shape matches what the frontend expects
+- DB access goes through `db/*` functions (sqlx, runtime-checked queries against the Django-named tables); never alter or drop an existing column in `db/schema/`
+- **The SSH lab:** anything on an SSH path (gateway, device login, terminal, SFTP, laptop ProxyCommand/ProxyJump, sharing/username permissions) gets an end-to-end test on `tests/common/lab.rs`: `Lab::start()` runs the real gateway; `lab.machine(name, &[(os_user, &[keys])], allow_jump)` is a device/LAN sshd with per-OS-user `authorized_keys` and a login log (`logged_in(user, key)`); `lab.device(owner, name, &machine)` brings its tunnel up with a real `ssh -NR`; paths: `backend_exec` / `backend_sftp` (russh), `backend_ssh` (OpenSSH), `laptop_exec(user, &[Hop::Tunnel(..), Hop::Direct(..)], cmd)`, `generated_ssh_config`, `terminal` (WS). Users are created in the DB (no pbkdf2), so a scenario runs in seconds — see `tests/ssh_topology.rs`
 - **Status / latency:** forward registration and release update `StatusState` immediately; a banner round-trip through a forwarded channel every 15 s measures RTT. `monitor/runner.rs` runs the 5 s cycle (debounce FLAP_THRESHOLD 2, latency throttle 5 ms / 6-cycle keep-alive) and emits the `UPDATE-TUNNEL-*` notifications through the in-process hub.
 - **Startup / health:** the backend creates missing SSH keys (`keygen.rs`: the gateway host keys in `GATEWAY_HOST_KEYS_DIR` — ed25519 + rsa; nothing else: devices are logged in to with per-tunnel keys from the database; `ssh-keygen` when present, else russh ed25519; existing keys are never touched, a missing `.pub` is recomputed), reconciles the schema, seeds the `web-service` key from `/root/.ssh/id_rsa.pub` (the shared fallback key; new devices never get it), stops orphaned remote-browser sessions, starts the gateway and the monitor, then listens. `GET /api/auth/setup-status` is the public health endpoint used by the compose `healthcheck` and Traefik's `healthCheck`.
 - **API docs (`api/doc.rs`, `api/schemas/` = one file per API area named after its handler module, plus `common.rs` for types several areas use; `mod.rs` re-exports all of them, so handlers keep writing `super::schemas::Name`):** every REST handler carries a `#[utoipa::path]` attribute and each `api/*::router()` is a `utoipa_axum::OpenApiRouter` (`routes!`), so the OpenAPI document is generated from the real routes; `app::openapi()` returns it without state. Swagger UI is at `/api/__hidden_swagger`, the spec at `/api/openapi.json`; **both need a login** — the spec takes a Bearer token (`AuthUser`), the page is a same-origin shell whose initializer verifies/refreshes the frontend's localStorage token and redirects to `/login` otherwise (`OPENAPI_ENABLED=false` removes them). Handlers still return `serde_json::Value`, so the `schemas/` structs are documentation only — **when you change a response/request shape, update the matching struct** (and `tests/openapi.rs` asserts the key paths/security). A PUT+PATCH pair needs two handler fns (`update` + `replace`), one per `#[utoipa::path]`.
 - **Logging:** `tracing` → stdout + daily rolling `/logs/telepy.log` and `/logs/error.log` (a bare `LOG_LEVEL=debug` silences sqlx/hyper/russh internals; pass a full EnvFilter directive to override). A new gateway event kind is also added to the frontend's `lib/gatewayLogs.ts` (`EVENT_KINDS`): without it the badge is untranslated and the category filters miss it (`logs-audit.md`).
+
+## Backend (local, needs rustup)
+
+```bash
+cd src/backend-api
+cargo test                    # unit + integration tests (needs ssh/ssh-keygen and, for the SFTP test, a local sftp-server; both skip otherwise)
+cargo run -- serve            # DATA_DIR / LOG_ROOT default to ./data ./logs; gateway only when GATEWAY_HOST_KEYS_DIR points at host keys
+cargo run -- openapi > openapi.json   # dump the OpenAPI document (no DB / server / login needed)
+cargo run -- doctor           # the same checks as `telepy-server doctor` in the container (`--json`; exit 1 on a failure)
+cargo run -- import-user-keys keys.json [--dry-run]   # add personal SSH public keys to existing accounts: [{"username", "name", "key", "expires_at"?, "description"?}]; same checks as POST /api/reverse/user/keys; exit 1 when any entry was skipped
+cargo run -- fetch-carriers   # prefetch every platform's telepy-carrier from TELEPY_RELEASES_URL into CARRIER_DIR (else each is fetched on a device's first request)
+```

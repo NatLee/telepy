@@ -16,11 +16,14 @@ paths:
   - "src/frontend/src/hooks/useCliContext.ts"
   - "src/frontend/src/components/cli/**"
   - "src/frontend/src/app/tunnels/cli/**"
+  - ".github/workflows/release-cli.yml"
 ---
 
 # The `telepy` CLI, the CLI page
 
 Covers: The telepy CLI, its guide (install, commands, help).
+
+**The crate (`src/cli/`):** `telepy` command line (crate telepy-cli, its own Cargo.lock; the server build never sees it; release builds via .github/workflows/release-cli.yml on every published GitHub release: five targets, version = the tag (`TELEPY_VERSION`), version-less asset names so `releases/latest/download/telepy-<target>.tar.gz` is stable; `.zip` for Windows)
 
 Personal API tokens, delegated REST, the call log and the API page: `api-tokens.md`.
 

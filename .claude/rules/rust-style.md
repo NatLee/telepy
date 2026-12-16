@@ -9,7 +9,9 @@ paths:
 
 Covers: What replaces `unwrap`, indexing, plain arithmetic and `print!` in the three crates.
 
-The three crates (`src/backend-api`, `src/cli`, `src/carrier`) turn on clippy lints that refuse anything able to panic outside tests, and `cargo clippy` prints no warning at all (the always-loaded notes list the lints). This is how each case is written instead.
+**The lints:** `[lints.clippy]` in each `Cargo.toml` turns on `unwrap_used` / `expect_used` / `panic` / `unreachable` / `indexing_slicing` / `arithmetic_side_effects` / `string_slice` / `disallowed_methods` / `print_stdout` / `print_stderr` (tests are exempt through `src/clippy.toml`, which also lists the disallowed calls; clippy caches results, so after changing `clippy.toml` touch a crate's `src/lib.rs` before trusting a clean run; the CLI and carrier also have Windows-only code: `cargo clippy --target x86_64-pc-windows-gnu`).
+
+The three crates (`src/backend-api`, `src/cli`, `src/carrier`) turn on clippy lints that refuse anything able to panic outside tests, and `cargo clippy` prints no warning at all (the lints are listed above). This is how each case is written instead.
 
 - **A failure:** return it (`?`, `.ok_or(sqlx::Error::RowNotFound)` when reading back a row just written, `ApiError`); a constructor that builds an HTTP client returns `anyhow::Result` (`AppState::new`, `Gateway::new`, …).
 - **Locks:** `.locked()` / `.read_locked()` / `.write_locked()` (`util::Locked` / `RwLocked` in the backend, `telepy_carrier::Locked` in the CLI and carrier); a poisoned lock is recovered, not propagated.

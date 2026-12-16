@@ -41,3 +41,7 @@ What to reach for, and the rules that are easy to break; how each block works is
 - **Type scale:** `globals.css` overrides Tailwind's `--text-*` tokens so every step is 1px larger than
   stock (xs 13 / sm 15 / base 17 / lg 19 / xl 21 / 2xl 25) — jf-openhuninn reads small. Never use
   `text-[Npx]` for UI text: px ignores the display scale; use the tokens or `text-[Nrem]`.
+
+## Screenshots
+
+When a screen shown in the README changes, retake its screenshots in all three languages (how: `docs/screenshots/README.md`).
