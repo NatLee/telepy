@@ -31,7 +31,7 @@ src/
     src/fonts/        # Local font files: huninn unicode-range subsets (src/app/huninn.css) + 0xProto (next/font/local) + terminal/ (Nerd Font Mono choices, src/app/terminal-fonts.css)
     src/hooks/        # Custom React hooks (WebSocket, notifications, etc.)
     src/lib/          # API client, auth, WebSocket, i18n, utilities
-    src/locales/      # i18n dictionaries: en.ts (key source of truth), zh-TW.ts, ja.ts
+    src/locales/      # i18n dictionaries, one file per key namespace: en/<namespace>.ts (key source of truth), zh-TW/, ja/; en.ts, zh-TW.ts, ja.ts put them together
     src/types/        # TypeScript type definitions
   configs/traefik/    # Traefik static + dynamic config
 docker/kasm-browser/  # KasmVNC + Chromium image and its session-manager
@@ -122,8 +122,9 @@ hardcode display text in components, hooks, or lib error builders.
 
 ### Rules when changing UI
 
-1. **Add/change a string:** add or edit the key in `en.ts` FIRST, then mirror it in `zh-TW.ts` and
-   `ja.ts` (TypeScript fails the build until all three agree). Then use `t("the.key")` in code.
+1. **Add/change a string:** add or edit the key in `en/<namespace>.ts` FIRST (the namespace is the key's first
+   part: `keys.addModalTitle` is in `en/keys.ts`), then mirror it in the same file under `zh-TW/` and `ja/`
+   (TypeScript fails the build until all three agree). Then use `t("the.key")` in code.
 2. **Wording:** in zh-TW a tunnel is always **通道** (never 隧道 — `src/locales/terms.test.ts` fails on it); 通道 also stays for a sound channel.
 3. **Remove UI:** delete its keys from all three dictionaries (unused keys rot; the extra-key
    check only catches keys missing from zh-TW/ja, not orphans in en).

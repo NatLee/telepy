@@ -1,0 +1,31 @@
+import type { firstLogin as source } from "../en/firstLogin.ts";
+
+export const firstLogin: Record<keyof typeof source, string> = {
+    // ── 首次設定 / First login ─────────────────────────────────────
+    "firstLogin.title": "建立管理員帳號",
+    "firstLogin.subtitle": "這台伺服器還沒有任何帳號，你建立的第一個帳號會擁有完整的管理員權限。",
+    "firstLogin.badge": "初始設定",
+    "firstLogin.creating": "正在建立帳號…",
+    "firstLogin.googleHint": "你選擇的 Google 帳號會成為管理員。",
+    "firstLogin.panelTitle": "三個步驟完成設定",
+    "firstLogin.panelBody": "建立管理員、新增通道，再到裝置上執行產生的腳本——幾秒內就會顯示為上線。",
+    "firstLogin.panelNote": "使用者與站台設定之後都能在「設定」管理。",
+    "firstLogin.step1Title": "建立管理員",
+    "firstLogin.step1Body": "可管理所有通道、使用者與站台設定。",
+    "firstLogin.step2Title": "新增通道",
+    "firstLogin.step2Body": "取個名稱，貼上裝置的公鑰。",
+    "firstLogin.step3Title": "連上裝置",
+    "firstLogin.step3Body": "在裝置上執行產生的 SSH、AutoSSH、systemd、PowerShell 或 Docker 腳本。",
+    "firstLogin.usernamePlaceholder": "取一個使用者名稱",
+    "firstLogin.passwordPlaceholder": "設定一組強度足夠的密碼",
+    "firstLogin.confirmPassword": "確認密碼",
+    "firstLogin.confirmPasswordPlaceholder": "再輸入一次密碼",
+    "firstLogin.createAccount": "建立帳號並登入",
+    "firstLogin.alreadyHaveAccount": "已經有帳號了？前往登入",
+    "firstLogin.usernamePasswordSame": "使用者名稱與密碼不能相同。",
+    "firstLogin.passwordsMismatchToast": "兩次密碼不一致。",
+    "firstLogin.registrationFailed": "註冊失敗",
+    "firstLogin.adminCreated": "管理員帳號建立成功。",
+    "firstLogin.autoLoginFailed": "自動登入失敗，請手動登入。",
+    "firstLogin.operationFailed": "操作失敗",
+};

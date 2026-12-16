@@ -24,13 +24,14 @@ Loaded with every frontend file, so it holds only what every change needs: where
 
 ## Text on the screen
 
-- **Dictionaries:** `src/frontend/src/locales/` — `en.ts` is the **source of truth** for keys
-  (`export const en = {...} as const` → `TranslationKey = keyof typeof en`). `zh-TW.ts` and `ja.ts`
-  are typed `Record<TranslationKey, string>`, so a missing or extra key is a **compile error**.
-  Keys are flat `namespace.camelCase` (e.g. `tunnels.deleteMessage`), namespaced by feature
-  (`common`, `nav`, `api`, `login`, `firstLogin`, `tunnels`, `tunnelActions`, `tunnelDetails`,
-  `wizard`, `tidy`, `platforms`, `wayIn`, `tunnelPage`, `datasets`, `discreet`, `tapiLook`, `signinLook`, `cliSignIns`, `deviceInstall`, `terminal`, `detach`, `shellHistory`, `watch`, `latency`, `kbd`, `files`, `browser`, `scripts`, `config`, `share`, `webhooks`,
-  `manageUsers`, `keys`, `groups`, `orgGroups`, `personalGroups`, `peopleGroups`, `impact`, `sso`, `logs`, `deviceFacts`, `settings`, `security`, `siteSettings`, `prefs`, `password`, `createUser`, `signUp`, `registrations`, `apps`, `deleteTunnel`, `steps`, `language`, `network`, `join`, `commands`, `toolbox`, `apiPage`, `cli`, `clientIp`, `tunnelName`, `eggs`, `notFound`, `about`, `remoteView`, `ui`).
+- **Dictionaries:** `src/frontend/src/locales/`, one file per key namespace and language. `en/<namespace>.ts`
+  is the **source of truth** for its keys (`export const keys = {...} as const`); `zh-TW/<namespace>.ts` and
+  `ja/<namespace>.ts` are typed `Record<keyof typeof source, string>`, so a missing or extra key is a
+  **compile error** in that file. `en.ts`, `zh-TW.ts` and `ja.ts` only spread the namespaces into the three
+  dictionaries (`TranslationKey = keyof typeof en`). Keys are flat `namespace.camelCase`
+  (e.g. `tunnels.deleteTitle` in `en/tunnels.ts`); the namespaces are the file names. A new namespace is a
+  file in each language plus an import and a spread line in each of the three; `locales/parts.test.ts`
+  names what is missing. To read or search one area's text, open its namespace file, not the dictionary.
 - **In components/hooks:** `const { t, tn, locale, language, setLanguage } = useI18n()` from
   `@/lib/i18n`. `t(key, vars?)` returns a string; `{var}` placeholders interpolate
   (`t("tunnels.deleted", { name })`). `tn(key, vars)` accepts ReactNode values so sentences keep
