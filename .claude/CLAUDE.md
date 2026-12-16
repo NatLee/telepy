@@ -71,9 +71,8 @@ docker compose logs -f backend                               # Follow the backen
 cd src/backend-api
 cargo test                    # unit + integration tests (needs ssh/ssh-keygen and, for the SFTP test, a local sftp-server; both skip otherwise)
 cargo run -- serve            # DATA_DIR / LOG_ROOT default to ./data ./logs; gateway only when GATEWAY_HOST_KEYS_DIR points at host keys
-cargo run -- create-superuser --username admin --password 1234
 cargo run -- openapi > openapi.json   # dump the OpenAPI document (no DB / server / login needed)
-cargo run -- doctor           # read-only checks: config, DB, tunnel keys, gateway host keys, guacd, kasm, GeoIP, audit chain (`--json`; exit 1 on a failure)
+cargo run -- doctor           # the same checks outside a container (`--json`; exit 1 on a failure)
 cargo run -- import-user-keys keys.json [--dry-run]   # add personal SSH public keys to existing accounts: [{"username", "name", "key", "expires_at"?, "description"?}]; same checks as POST /api/reverse/user/keys; exit 1 when any entry was skipped
 cargo run -- fetch-carriers   # prefetch every platform's telepy-carrier from TELEPY_RELEASES_URL into CARRIER_DIR (else each is fetched on a device's first request)
 ```
@@ -85,6 +84,12 @@ cd src/frontend
 npm install
 npm run dev    # Dev server (port 3000)
 npm run build  # Production build
+```
+
+### Checks before a merge
+
+```bash
+scripts/check   # every check of the areas the branch changed, one line each, a log's end only on failure (`--list` = the plan; `--help`)
 ```
 
 ## Environment Setup
