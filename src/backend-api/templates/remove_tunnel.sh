@@ -119,10 +119,11 @@ uses_key() {
     for uk_path in $(key_paths "$1"); do key_matches "$uk_path" && return 0; done
     return 1
 }
-# The new service of a rename (named after the install id): never touched in relabel mode.
+# The new service of a rename (named after the install id): never touched in relabel mode. Its login is
+# `<gateway user>-<id>@host` whatever the gateway user is called, which is all a plain dbclient line has of the id.
 kept_new() {
     [ -n "$KEEP_ID" ] || return 1
-    case "$1" in *"telepy-$KEEP_ID"*|*"tunnel.$KEEP_ID"*) return 0 ;; esac
+    case "$1" in *"telepy-$KEEP_ID"*|*"tunnel.$KEEP_ID"*|*"-$KEEP_ID@"*) return 0 ;; esac
     return 1
 }
 # Ports a text dials: -p N (also -pN and '-p' 'N'), Port=N, SSH_REMOTE_PORT=N, the carrier's --server / --tcp host:N.
@@ -842,6 +843,15 @@ for U in "$SSH_DIR/telepy-uninstall-$T_ID.sh" ${T_INSTALL:+"$SSH_DIR/telepy-$T_I
             rmf "$U" file
         fi
     fi
+done
+# A loop found only by its running process (no crontab line, a join with --service loop --ssh-dir): its launcher's
+# folder is one of the install's too.
+for rn in $RUNNERS; do
+    case "$rn" in
+        */"telepy-${T_INSTALL:-/}.sh"|*/"telepy-${T_OLD_INSTALL:-/}.sh")
+            rn_d=${rn%/*}
+            case " $INSTALL_DIRS " in *" $rn_d "*) ;; *) [ -d "$rn_d" ] && INSTALL_DIRS="$INSTALL_DIRS $rn_d" ;; esac ;;
+    esac
 done
 # Everything below is looked for in each folder this install keeps files in (INSTALL_DIRS).
 for IDIR in $INSTALL_DIRS; do

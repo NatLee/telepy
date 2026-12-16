@@ -110,10 +110,18 @@ pub fn install_script(plan: &Plan, names: &Names, settings: &[Setting], known_ho
         }
         // 它的代理位址（可能帶密碼）只在裝置上：從正在跑的那道指令讀，不經過伺服器。/ Its proxy address (which may
         // carry a password) is only on the device: read from the running command, never through the server.
+        // 先讀 /proc/<pid>/cmdline（完整）：BusyBox 的 `ps w` 會把一行截在 132 欄，`--proxy` 常常在那之後。
+        // /proc/<pid>/cmdline first (complete): BusyBox's `ps w` cuts a line at 132 columns, often before `--proxy`.
         s.push_str(&format!(
-            "B_LINE=$( {{ ps -A -o args= 2>/dev/null || ps w 2>/dev/null; }} | grep -F -- {needle} | head -n 1)\nW_PROXY=$(printf '%s\\n' \"$B_LINE \" | sed -n 's/.* --proxy[= ]\\([^ ]*\\) .*/\\1/p')\n",
+            "B_LINE=''\nfor B_C in /proc/[0-9]*/cmdline; do\n    [ -r \"$B_C\" ] || continue\n    B_L=$(tr '\\000' ' ' < \"$B_C\" 2>/dev/null) || continue\n    case \"$B_L\" in {needle}*) B_LINE=$B_L; break ;; esac\ndone\n[ -n \"$B_LINE\" ] || B_LINE=$( {{ ps -A -o args= 2>/dev/null || ps w 2>/dev/null; }} | grep -F -- {needle} | head -n 1)\nW_PROXY=$(printf '%s\\n' \"$B_LINE \" | sed -n 's/.* --proxy[= ]\\([^ ]*\\) .*/\\1/p')\n",
             needle = sh_quote(&format!("{from} tunnel ")),
         ));
+        // 現在的服務有代理、卻讀不回來：停在這裡，不裝一個少了代理的（它過得了交接，下次要走網頁的 port 才連不上）。
+        // The current service has a proxy and it cannot be read back: stop here instead of installing one without it
+        // (it would pass the handover and fail the next time it needs the web port).
+        if plan.spec.builtin.as_ref().is_some_and(|b| b.proxy.is_some()) && plan.route.is_none() {
+            s.push_str("[ -n \"$W_PROXY\" ] || { out failed proxy 'the proxy address of the running client could not be read on the device'; exit 0; }\n");
+        }
     }
     match (&carrier_plan, plan.route_carrier()) {
         (CarrierPlan::Fetch { .. }, Some(c)) => {

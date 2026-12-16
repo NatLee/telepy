@@ -80,7 +80,10 @@ impl Names {
     }
     /// 這個名稱（unit、label、路徑、指令列）是不是用這個代號取的。/ Was this name (unit, label, path, command) made from the id.
     pub fn owns(&self, name: &str) -> bool {
-        name.contains(&self.base()) || name.contains(&self.launchd_label())
+        // 登入名稱 `<gateway 使用者>-<代號>@`：GATEWAY_USER 不叫 telepy 時，沒有載體的 dbclient 指令列只剩這個帶著代號。
+        // The login `<gateway user>-<id>@`: with a GATEWAY_USER other than telepy, it is all a carrier-less dbclient
+        // line has of the id.
+        name.contains(&self.base()) || name.contains(&self.launchd_label()) || name.contains(&format!("-{}@", self.id))
     }
 }
 

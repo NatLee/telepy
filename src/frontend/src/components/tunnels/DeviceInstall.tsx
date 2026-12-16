@@ -19,7 +19,7 @@ import { Chip, Property, PropertyList, Section } from "@/components/ui/section";
 import { FlowLink, FlowNode, FlowPath, StateLine } from "@/components/flow/PathFlow";
 import type { DeviceInstallState } from "@/hooks/useDeviceInstall";
 import { useNow } from "@/hooks/useNow";
-import { BLOCKER_KEY, METHOD_KEY, RENAME_STEPS, TIDY_STEPS, WAY_IN_KEY, failureKey, groupParts, lanes, mapRows, needsAttention, noteOf, rootCommands, stepStates, untouched, type DeviceInstallSummary, type DeviceInstallView, type InstallPart, type MapRow, type RenameReport, type RenameStep, type ReportedStep } from "@/lib/deviceInstall";
+import { BLOCKER_KEY, METHOD_KEY, RENAME_STEPS, TIDY_STEPS, WAY_IN_KEY, canUpdateFiles, failureKey, groupParts, lanes, mapRows, needsAttention, noteOf, rootCommands, stepStates, untouched, type DeviceInstallSummary, type DeviceInstallView, type InstallPart, type MapRow, type RenameReport, type RenameStep, type ReportedStep } from "@/lib/deviceInstall";
 import { doneKeys } from "@/lib/wayIn";
 import { WayInLanes } from "@/components/tunnels/WayIn";
 import { formatRelativeTime } from "@/lib/relativeTime";
@@ -198,7 +198,7 @@ function RenameFlow({ view, steps, running, report, oldNames, newLabel }: { view
     );
 }
 
-function StepList({ steps, running, order = RENAME_STEPS, hintPrefix = "deviceInstall.step" }: { steps: ReportedStep[]; running: boolean; order?: readonly RenameStep[]; hintPrefix?: string }) {
+function StepList({ steps, running, order = RENAME_STEPS, hintPrefix = "deviceInstall.step", hints }: { steps: ReportedStep[]; running: boolean; order?: readonly RenameStep[]; hintPrefix?: string; hints?: Partial<Record<RenameStep, TranslationKey>> }) {
     const { t } = useI18n();
     const states = stepStates(steps, running, order);
     return (
@@ -213,7 +213,7 @@ function StepList({ steps, running, order = RENAME_STEPS, hintPrefix = "deviceIn
                                 <span className="text-sm">{t(`deviceInstall.step.${id}` as TranslationKey)}</span>
                                 <StateLine state={states[id]} text={states[id] === "ok" ? t("deviceInstall.stepDone") : undefined} />
                             </span>
-                            <span className="block text-xs leading-snug text-muted-foreground">{t(`${hintPrefix}.${id}Hint` as TranslationKey)}</span>
+                            <span className="block text-xs leading-snug text-muted-foreground">{t(hints?.[id] ?? (`${hintPrefix}.${id}Hint` as TranslationKey))}</span>
                             {detail && states[id] === "failed" && <span className="mt-0.5 block font-mono text-xs break-all whitespace-pre-wrap text-destructive">{detail}</span>}
                         </span>
                     </li>
@@ -223,19 +223,19 @@ function StepList({ steps, running, order = RENAME_STEPS, hintPrefix = "deviceIn
     );
 }
 
-function ReportResult({ report }: { report: RenameReport }) {
+function ReportResult({ report, update = false }: { report: RenameReport; update?: boolean }) {
     const { t } = useI18n();
     if (report.ok) {
         return (
-            <Callout tone="tip" title={t("deviceInstall.done")}>
+            <Callout tone="tip" title={t(update ? "deviceInstall.update.done" : "deviceInstall.done")}>
                 {t("deviceInstall.doneBody", { name: report.new_name ?? "", old: report.old.join(", ") })}
             </Callout>
         );
     }
     const roots = rootCommands(report);
     return (
-        <Callout tone={untouched(report) ? "warning" : "danger"} title={t(untouched(report) ? "deviceInstall.failedUntouched" : "deviceInstall.failedPartly")}>
-            <p>{t(failureKey(report.code))}</p>
+        <Callout tone={untouched(report) ? "warning" : "danger"} title={t(untouched(report) ? (update ? "deviceInstall.update.failedUntouched" : "deviceInstall.failedUntouched") : update ? "deviceInstall.update.failedPartly" : "deviceInstall.failedPartly")}>
+            <p>{t(update && report.code === "extra" ? "deviceInstall.update.blockExtra" : update && failureKey(report.code) === "deviceInstall.fail.other" ? "deviceInstall.update.failOther" : failureKey(report.code))}</p>
             {report.error && !report.code?.startsWith("old_") && !report.steps.some((s) => s.detail === report.error) && <p className="mt-1 font-mono text-xs break-all">{report.error}</p>}
             {report.log && (
                 <pre className="mt-2 max-w-full overflow-x-auto rounded-md bg-surface p-2 font-mono text-xs whitespace-pre-wrap">{report.log}</pre>
@@ -250,18 +250,27 @@ function ReportResult({ report }: { report: RenameReport }) {
     );
 }
 
-/** 改名對話框：要換掉什麼、會怎麼做、即時進度、結果。/ The rename dialog: what, how, live progress, result. */
-function RenameDialog({ isOpen, onClose, view, steps, running, report, onStart, deviceName }: { isOpen: boolean; onClose: () => void; view: DeviceInstallView; steps: ReportedStep[]; running: boolean; report: RenameReport | null; onStart: () => void; deviceName: string }) {
+/**
+ * 改名對話框：要換掉什麼、會怎麼做、即時進度、結果。`mode="update"` = 更新檔案：同一張兩條線的圖、同樣七步，只是換上的是
+ * 新安裝代號的服務、怎麼連照舊。
+ * The rename dialog: what, how, live progress, result. `mode="update"` is "Update the files": the same two lanes and
+ * seven steps, with a service under a new install id and the way it connects unchanged.
+ */
+function RenameDialog({ isOpen, onClose, view, steps, running, report, onStart, deviceName, mode = "rename", surveying = false }: { isOpen: boolean; onClose: () => void; view: DeviceInstallView; steps: ReportedStep[]; running: boolean; report: RenameReport | null; onStart: () => void; deviceName: string; mode?: "rename" | "update"; surveying?: boolean }) {
     const { t } = useI18n();
     const started = running || report !== null;
     const method = view.rename.method;
+    const update = mode === "update";
+    // 做完之後 view 已經是新格式（update.possible = false）：按鈕那時也不在了。/ Once done the view is in the new layout.
+    // 盤點還在跑、或裝置正忙：等它完（結果可能改變能不能更新）。/ A survey still running, or the device busy: wait.
+    const possible = update ? canUpdateFiles(view) && view.online && !view.busy && !surveying : view.rename.possible;
     return (
         <Modal
             isOpen={isOpen}
             onClose={running ? () => {} : onClose}
-            title={t("deviceInstall.renameTitle", { name: deviceName })}
-            description={t("deviceInstall.renameDescription")}
-            icon={<ArrowRightLeft />}
+            title={t(update ? "deviceInstall.update.title" : "deviceInstall.renameTitle", { name: deviceName })}
+            description={t(update ? "deviceInstall.update.description" : "deviceInstall.renameDescription")}
+            icon={update ? <FileText /> : <ArrowRightLeft />}
             size="4xl"
             footer={
                 <>
@@ -269,24 +278,25 @@ function RenameDialog({ isOpen, onClose, view, steps, running, report, onStart, 
                         {report ? t("common.close") : t("common.cancel")}
                     </Button>
                     {!report && (
-                        <Button type="button" onClick={onStart} disabled={running || !view.rename.possible}>
-                            {running ? <Loader2 size={15} className="animate-spin" /> : <ArrowRightLeft size={15} />}
-                            {running ? t("deviceInstall.renaming") : t("deviceInstall.renameStart")}
+                        <Button type="button" onClick={onStart} disabled={running || !possible}>
+                            {running ? <Loader2 size={15} className="animate-spin" /> : update ? <FileText size={15} /> : <ArrowRightLeft size={15} />}
+                            {running ? t(update ? "deviceInstall.update.running" : "deviceInstall.renaming") : t(update ? "deviceInstall.update.start" : "deviceInstall.renameStart")}
                         </Button>
                     )}
                 </>
             }
         >
             <div className="space-y-5">
-                {!started && view.rename.possible && method && (
+                {!started && update && possible && <p className="text-sm">{t("deviceInstall.update.plan", { old: (view.update?.old ?? []).join(", ") || "—" })}</p>}
+                {!started && !update && view.rename.possible && method && (
                     <p className="text-sm">
                         {t("deviceInstall.renamePlan", { old: view.rename.old.join(", "), name: view.rename.new_name ?? "", method: t(METHOD_KEY[method]), user: view.rename.run_user ?? "", account: view.rename.account ?? "" })}
                     </p>
                 )}
-                <RenameFlow view={view} steps={steps} running={running} report={report} />
-                <StepList steps={steps} running={running} />
+                {update ? <RenameFlow view={view} steps={steps} running={running} report={report} oldNames={view.update?.old} newLabel={t("deviceInstall.switch.newName")} /> : <RenameFlow view={view} steps={steps} running={running} report={report} />}
+                {update ? <StepList steps={steps} running={running} hintPrefix="deviceInstall.switchStep" hints={{ install: "deviceInstall.update.installHint" }} /> : <StepList steps={steps} running={running} />}
                 {!started && <Callout tone="info">{t("deviceInstall.renameNote")}</Callout>}
-                {report && <ReportResult report={report} />}
+                {report && <ReportResult report={report} update={update} />}
             </div>
         </Modal>
     );
@@ -543,6 +553,7 @@ export function DeviceInstallSection({ d, tunnelId, deviceName }: { d: DeviceIns
     const { t, locale } = useI18n();
     const now = useNow(30_000);
     const [renameOpen, setRenameOpen] = useState(false);
+    const [updateOpen, setUpdateOpen] = useState(false);
     const [tidyOpen, setTidyOpen] = useState(false);
     const [infoOpen, setInfoOpen] = useState(false);
     const v = d.view;
@@ -607,6 +618,17 @@ export function DeviceInstallSection({ d, tunnelId, deviceName }: { d: DeviceIns
                             <ArrowRightLeft size={14} /> {t("deviceInstall.renameOptional")}
                         </Button>
                     )}
+                </div>
+            )}
+
+            {/* 較早的檔案格式（值寫在好幾個檔案裡）：照樣能用，所以只提一句，更新可選。對話框開著時留著這一列（做完 view 就變了）。
+                The earlier file layout (values in several files) keeps working, so just a note and an optional update. */}
+            {canUpdateFiles(v) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-surface px-3 py-2 text-sm">
+                    <span className="min-w-0 text-muted-foreground">{t("deviceInstall.update.body")}</span>
+                    <Button type="button" size="sm" variant="outline" onClick={() => setUpdateOpen(true)} disabled={!v.online || d.renaming || d.surveying || v.busy}>
+                        <FileText size={14} /> {t("deviceInstall.update.button")}
+                    </Button>
                 </div>
             )}
 
@@ -688,6 +710,21 @@ export function DeviceInstallSection({ d, tunnelId, deviceName }: { d: DeviceIns
                 running={d.renaming}
                 report={d.report}
                 onStart={() => void d.rename()}
+                deviceName={deviceName}
+            />
+            <RenameDialog
+                mode="update"
+                surveying={d.surveying}
+                isOpen={updateOpen}
+                onClose={() => {
+                    setUpdateOpen(false);
+                    d.resetRename();
+                }}
+                view={v}
+                steps={d.steps}
+                running={d.renaming}
+                report={d.report}
+                onStart={() => void d.updateFiles()}
                 deviceName={deviceName}
             />
             <TidyDialog

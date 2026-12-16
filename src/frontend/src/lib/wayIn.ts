@@ -112,6 +112,7 @@ export const SWITCH_BLOCK_KEY: Record<string, TranslationKey> = {
     odd_command: "wayIn.block.odd_command",
     unsupported: "wayIn.block.unsupported",
     extra: "wayIn.block.extra",
+    dbclient: "wayIn.block.dbclient",
 };
 
 export function switchBlockKey(code: string | null | undefined): TranslationKey {

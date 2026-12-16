@@ -6,7 +6,8 @@
  * `DEVICE-INSTALL-UPDATED {step, state}` 即時更新，最後以回應為準）。
  * The details dialog's "On the device": read on open (an unsurveyed online device is surveyed once automatically),
  * "Check again" posts `/survey`, "Rename on the device" posts `/rename` while `DEVICE-INSTALL-UPDATED` streams steps,
- * "Remove the extra copy" posts `/tidy` (three steps, same report shape).
+ * "Remove the extra copy" posts `/tidy` (three steps, same report shape), "Update the files" posts `/update` (the
+ * rename's seven steps: an earlier-layout install moves to the settings layout, its route unchanged).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, readJson, responseError } from "@/lib/api";
@@ -107,7 +108,7 @@ export function useDeviceInstall(tunnelId: number | null, isOpen: boolean, enabl
     // 改名、拿掉多的那份、換連線方式：同一份步驟 / 回報結構，交接要等一兩分鐘，所以走 longFetch。
     // Rename, remove the extra copies, switch how it connects: one steps / report shape; a handover takes a minute or two.
     const change = useCallback(
-        async (path: "rename" | "tidy" | "switch", init: RequestInit, successKey: TranslationKey | ((report: RenameReport) => TranslationKey)) => {
+        async (path: "rename" | "tidy" | "switch" | "update", init: RequestInit, successKey: TranslationKey | ((report: RenameReport) => TranslationKey)) => {
             if (!tunnelId || renaming) return;
             setRenaming(true);
             setSteps([]);
@@ -133,6 +134,7 @@ export function useDeviceInstall(tunnelId: number | null, isOpen: boolean, enabl
         [tunnelId, renaming, onChanged, onCut, showSuccess, t]
     );
     const rename = useCallback(() => change("rename", {}, "deviceInstall.renamed"), [change]);
+    const updateFiles = useCallback(() => change("update", {}, "deviceInstall.updated"), [change]);
     const tidy = useCallback(() => change("tidy", {}, "deviceInstall.tidied"), [change]);
     const switchTransport = useCallback(
         (transport: WayInSetup) => change("switch", { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ transport }) }, (r) => doneKeys(r.transport ?? transport, !!r.no_carrier).toast),
@@ -169,7 +171,7 @@ export function useDeviceInstall(tunnelId: number | null, isOpen: boolean, enabl
         setSteps([]);
     }, []);
 
-    return { view: current, error, surveying, survey, renaming, steps, report, rename, tidy, switchTransport, resetRename, reload: load, carrierBusy, updateCarrier };
+    return { view: current, error, surveying, survey, renaming, steps, report, rename, updateFiles, tidy, switchTransport, resetRename, reload: load, carrierBusy, updateCarrier };
 }
 
 export type DeviceInstallState = ReturnType<typeof useDeviceInstall>;
