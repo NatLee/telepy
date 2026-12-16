@@ -173,7 +173,7 @@ fn a_system_unit_is_replaced_by_root_with_the_same_key_target_and_server() {
     let args = ssh_args(&p, &names, "telepy-telepy.natlee.info-56767", true);
     let line = args.join(" ");
     assert!(line.contains("-o UserKnownHostsFile=/home/pi/.ssh/telepy-k7m2q9xd.known_hosts -o HostKeyAlias=telepy-telepy.natlee.info-56767"), "{line}");
-    assert!(line.ends_with("-o IdentitiesOnly=yes -i /home/pi/.ssh/id_ed25519 -p 56767 -R 0:localhost:22 telepy@telepy.natlee.info"), "{line}");
+    assert!(line.ends_with("-o IdentitiesOnly=yes -i /home/pi/.ssh/id_ed25519 -p 56767 -R 0:localhost:22 telepy-k7m2q9xd@telepy.natlee.info"), "the login name carries the new id: {line}");
     assert!(!line.contains("natlee_known_hosts"), "the old known_hosts is not reused");
     let (path, unit) = service_file(&p, &names, &args);
     assert_eq!(path, "/etc/systemd/system/telepy-k7m2q9xd.service");

@@ -411,6 +411,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
             return Ok(run.fail("survey", &code, format!("cannot rename automatically: {code}")).await);
         }
     };
+    p.gateway_user = state.config.gateway_user.clone();
     run.report.method = Some(p.method);
     run.report.account = Some(p.account.clone());
     run.report.new_name = Some(new_name(p.method, &names));
@@ -442,7 +443,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     let Some(old_conn) = state.gateway.forward_conn(port) else {
         return Ok(run.fail("install", "device_offline", "the device went offline".into()).await);
     };
-    state.gateway.arm_handover(port, HANDOVER_WINDOW);
+    state.gateway.arm_handover(port, HANDOVER_WINDOW, &id);
     let conn = match device::connect(state, &p.account, tunnel.reverse_port).await {
         Ok(c) => c,
         Err(e) => {
@@ -497,7 +498,10 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     // 舊連線剛好自己斷了、備援已經自動接手：那也算數。/ The old one dropped and the standby already took over: fine too.
-    let auto_promoted = !state.gateway.conn_alive(old_conn) && state.gateway.forward_conn(port).is_some_and(|c| c != old_conn);
+    // 接手的必須是這次新裝的那個（登入名稱帶著新代號）：裝置上別的東西剛好重連上來的不算。
+    // Only the service just installed counts (its login name carries the new id), not something else that reconnected.
+    let is_new = |c: u64| state.gateway.install_of(c).as_deref() == Some(id.as_str());
+    let auto_promoted = !state.gateway.conn_alive(old_conn) && state.gateway.forward_conn(port).is_some_and(|c| c != old_conn && is_new(c));
     if state.gateway.standby_conn(port).is_none() && !auto_promoted {
         // 試跑的是實際裝上去的那組參數（沒有載體時裝的是 plain）。/ The trial run uses the arguments that were installed.
         let installed = plain_args.as_deref().filter(|_| run.report.no_carrier).unwrap_or(&args);
@@ -524,7 +528,26 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
         undo(&mut run, &conn, &p, &names, port).await;
         return Ok(run.fail("switch", "switch_failed", "the new connection went away before it could take over".into()).await);
     }
-    state.gateway.disarm_handover(port);
+    // 拆舊的之前確認：現在帶著這條通道的就是新裝的服務。gateway 留著退路：新的若剛接手就斷了，forward 已經回到舊連線上
+    // （通道還在線上），這時把剛裝的拆掉就好。兩者都不是（不該發生：接手後 port 是鎖住的）就什麼都不動。
+    // Before anything older is removed: the connection carrying the tunnel is the new service's. The gateway keeps a
+    // way back: had the new one dropped right after taking over, the forward is on the old connection again (the
+    // tunnel is still up) and only what was just installed is undone. Neither (which the lock on the port should
+    // rule out): nothing is touched.
+    // 這裡只看、不放掉退路：真正放掉是在停掉舊服務的前一刻（`tunnel_service::finish_relabel`），中間新連線斷了都還回得去。
+    // A look only; the way back is given up at the last moment before the older service is stopped
+    // (`tunnel_service::finish_relabel`), so a drop of the new connection anywhere before that still has somewhere to go.
+    match state.gateway.handover_state(port, &id, old_conn) {
+        crate::gateway::Handover::Confirmed => {}
+        crate::gateway::Handover::Reverted => {
+            undo(&mut run, &conn, &p, &names, port).await;
+            return Ok(run.fail("switch", "switch_failed", "the new service dropped right after taking over; the older one carries the tunnel again".into()).await);
+        }
+        crate::gateway::Handover::Neither => {
+            state.gateway.disarm_handover(port);
+            return Ok(run.fail("switch", "switch_failed", "the new service dropped right after taking over and nothing was removed; it reconnects by itself, check the device again in a moment".into()).await);
+        }
+    }
     drop(conn);
     // 新服務接手了：換連線方式時隧道從這裡起用新的代號，舊的進紀錄；記下它現在怎麼連。
     // The new service took over: a switch makes the tunnel use the new id from here on and records the way in.
@@ -542,7 +565,11 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     // 6. 經新連線移除舊服務（留下金鑰與新服務）。/ Remove the older service over the new connection.
     let ctx = tunnel_service::Context { install_id: Some(id.clone()), old_install: switch.as_ref().map(|_| current.clone()), ..tunnel_service::Context::load(state, tunnel).await };
     let prepared = tunnel_service::prepare_with(state, tunnel, &accounts, Mode::Relabel, &ctx).await;
-    let removal = tunnel_service::finish_relabel(state, tunnel, prepared, old_conn).await;
+    let removal = tunnel_service::finish_relabel(state, tunnel, prepared, old_conn, &id).await;
+    // 放開 port 的鎖。舊服務沒停掉的話，退路留著（它還連著，新連線斷了還有它）。
+    // The port's lock is released. When the older service was not stopped the way back stays (it is still connected,
+    // and takes the tunnel again should the new connection drop).
+    state.gateway.end_handover(port, removal.stopped);
     let removed_ok = removal.stopped && removal.handed_over == Some(true) && !removal.came_back;
     let needs_root: Vec<String> = removal.accounts.iter().flat_map(|a| a.items.iter().filter(|i| i.kind == "needs_root").map(|i| i.detail.clone())).collect();
     run.step("remove", if removed_ok && needs_root.is_empty() { "done" } else { "failed" }, (!needs_root.is_empty()).then(|| needs_root.join("\n"))).await;
