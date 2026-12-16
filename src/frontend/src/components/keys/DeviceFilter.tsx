@@ -46,35 +46,56 @@ export function useDeviceFilter<T>(
     const [query, setQuery] = useState("");
     const [mode, setMode] = useState<DeviceFilterMode>(opts.initial ?? "all");
 
+    // 搜尋先跑過全部，分類的數量算的是「符合搜尋的」裡面各有幾台：搜尋「db」時「需要處理 3」就是符合 db 的那 3 台，
+    // 不是全部裝置的 3 台（以前數量不看搜尋，點進去卻只剩符合的，數字對不上）。
+    // The search runs over everything first, and the bucket counts are counted among what it matches: with "db" typed,
+    // "needs attention 3" means three of the devices matching db, not three of all devices (the counts used to ignore
+    // the search while the list did not, so the numbers disagreed with what a click showed).
+    const showControls = items.length >= FILTER_FROM;
+    // 搜尋框不見時（裝置少）打過的字不再生效（不然清不掉）。/ Once the search box is gone (few devices) the typed text no longer applies.
+    const shownQuery = showControls ? query : "";
+    const text = opts.text;
+    const searched = useMemo(() => {
+        if (text) return text.active ? items.filter((it) => text.matches(it)) : items;
+        const q = shownQuery.trim().toLowerCase();
+        if (!q) return items;
+        return items.filter((it) => {
+            const d = device(it);
+            return d.host_friendly_name.toLowerCase().includes(q) || d.accounts.some((a) => a.toLowerCase().includes(q));
+        });
+    }, [items, shownQuery, device, text]);
     const counts = useMemo(
         () => ({
-            all: items.length,
-            on: isOn ? items.filter(isOn).length : 0,
-            problems: isProblem ? items.filter(isProblem).length : 0,
+            all: searched.length,
+            on: isOn ? searched.filter(isOn).length : 0,
+            problems: isProblem ? searched.filter(isProblem).length : 0,
         }),
-        [items, isOn, isProblem]
+        [searched, isOn, isProblem]
     );
     // 選的分類變空了就退回全部（例如最後一個問題解決了）；篩選列沒顯示時（裝置少）一律全部——否則預設的「有這把
     // 金鑰」會把其他裝置藏起來，又沒有地方切回來。
     // Fall back to "all" when the chosen bucket empties, and always while the controls are hidden (few devices):
     // otherwise the initial "has this key" hid every other device with no way back.
-    const showControls = items.length >= FILTER_FROM;
-    const effective: DeviceFilterMode = !showControls || (mode !== "all" && counts[mode] === 0) ? "all" : mode;
-    // 搜尋也一樣：裝置變少、搜尋框不見了，打過的字就不再生效（不然清不掉）。/ Same for the search once its box is gone.
-    const shownQuery = showControls ? query : "";
+    // 哪些分類「有東西」看的是全部裝置（不看搜尋）：選著的分類只有在它整個空了才退回全部。打字時符合的剛好都不在這個分類，
+    // 是「沒有符合的」，不是悄悄換成全部——不然刪掉一個字又跳回來，剛才看到的那些就不見了。
+    // Which buckets "have something" is judged over every device (not the search): the chosen bucket falls back to "all"
+    // only when it is empty altogether. Typing something that matches nothing in this bucket is "no match", not a quiet
+    // switch to "all" — or deleting a character would switch back and hide what was just shown.
+    const available = useMemo(
+        () => ({ all: items.length, on: isOn ? items.filter(isOn).length : 0, problems: isProblem ? items.filter(isProblem).length : 0 }),
+        [items, isOn, isProblem]
+    );
+    const effective: DeviceFilterMode = !showControls || (mode !== "all" && available[mode] === 0) ? "all" : mode;
 
-    const text = opts.text;
-    const filtered = useMemo(() => {
-        const q = shownQuery.trim().toLowerCase();
-        return items.filter((it) => {
-            if (effective === "on" && isOn && !isOn(it)) return false;
-            if (effective === "problems" && isProblem && !isProblem(it)) return false;
-            if (text) return !text.active || text.matches(it);
-            if (!q) return true;
-            const d = device(it);
-            return d.host_friendly_name.toLowerCase().includes(q) || d.accounts.some((a) => a.toLowerCase().includes(q));
-        });
-    }, [items, shownQuery, effective, isOn, isProblem, device, text]);
+    const filtered = useMemo(
+        () =>
+            searched.filter((it) => {
+                if (effective === "on" && isOn && !isOn(it)) return false;
+                if (effective === "problems" && isProblem && !isProblem(it)) return false;
+                return true;
+            }),
+        [searched, effective, isOn, isProblem]
+    );
 
     const paged = opts.collapse !== false;
     const searching = text ? text.active : shownQuery.trim() !== "";
@@ -90,6 +111,9 @@ export function useDeviceFilter<T>(
         mode: effective,
         setMode,
         counts,
+        /** 每個分類在全部裝置裡有幾台（決定分類要不要出現；顯示的數字是 `counts`，跟著搜尋）。/ How many devices each bucket
+         *  holds over all devices (decides whether a bucket is offered; the numbers shown are `counts`, which follow the search). */
+        available,
         filtered,
         visible,
         /** 分頁狀態（不分頁時 null）。/ The pager (null without pages). */
@@ -115,13 +139,13 @@ export function DeviceFilterBar({
 }) {
     const { t } = useI18n();
     if (!filter.showControls) return null;
-    if (!search && !modes.some((m) => m !== "all" && filter.counts[m] > 0)) return null;
+    if (!search && !modes.some((m) => m !== "all" && filter.available[m] > 0)) return null;
     const label: Record<DeviceFilterMode, string> = {
         on: `${onLabel ?? t("keys.filter.on")} (${filter.counts.on})`,
         problems: `${t("keys.filter.problems")} (${filter.counts.problems})`,
         all: `${t("keys.filter.all")} (${filter.counts.all})`,
     };
-    const shown = modes.filter((m) => m === "all" || filter.counts[m] > 0);
+    const shown = modes.filter((m) => m === "all" || filter.available[m] > 0);
     return (
         <div className="flex flex-wrap items-center gap-2">
             {search && (
@@ -153,7 +177,7 @@ export function DeviceFilterBar({
 /** 分頁列與「沒有符合的裝置」。/ The pager and the no-match line. */
 export function DeviceFilterFooter({ filter }: { filter: DeviceFilterState }) {
     const { t } = useI18n();
-    if (filter.filtered.length === 0 && filter.counts.all > 0) {
+    if (filter.filtered.length === 0 && filter.available.all > 0) {
         return <NoMatch className="py-3 text-center">{t("keys.filter.noMatch")}</NoMatch>;
     }
     return filter.pager ? <Pagination pager={filter.pager} /> : null;

@@ -96,6 +96,20 @@ function DownLink({ tone }: { tone: "success" | "neutral" }) {
     );
 }
 
+/**
+ * 焦點所在的控制項被拿掉了（那台裝置不見了、清單縮到不必收合所以「+N」消失），瀏覽器把焦點丟回頁面：還給最近的東西——
+ * 清單裡的「+N」，沒有就最後一台裝置，清單整個沒了就卡片上的「授予給…」。焦點還在別的元素上就不動。
+ * The focused control was removed (its device went away, or the list shrank so "+N" is no longer needed) and the
+ * browser dropped focus on the page: hand it to the nearest thing — the list's "+N", else its last device, else (the
+ * whole list gone) the card's "Give to…". Focus that is on some other element is left alone.
+ */
+function refocus(list: HTMLElement | null, cardId: string) {
+    const active = document.activeElement;
+    if (active && active !== document.body) return;
+    const inList = list?.isConnected ? (list.querySelector<HTMLElement>(`[data-focus-id="${cardId}-devices-fold"]`) ?? [...list.querySelectorAll<HTMLElement>("button")].at(-1)) : null;
+    (inList ?? document.querySelector<HTMLElement>(`[data-focus-id="${cardId}-give"]`))?.focus({ preventScroll: true });
+}
+
 /** 「+N」/「收起」。/ "+N" / "Show fewer". */
 function Fold({ hidden, open, onToggle, label, focusId }: { hidden: number; open: boolean; onToggle: () => void; label: string; focusId?: string }) {
     const { t } = useI18n();
@@ -210,16 +224,33 @@ export function KeyGroupCard({
     // 有焦點的那顆按鈕被拿掉時瀏覽器不會送 blur：看著清單的子節點，焦點已經不在裡面就解除凍結。
     // Removing the focused button fires no blur: watch the list's children and lift the freeze once focus is no
     // longer inside it.
+    const hadFocus = useRef(false);
     const frozen = held !== null;
     useEffect(() => {
         const list = deviceList.current;
         if (!frozen || !list) return;
         const watch = new MutationObserver(() => {
-            if (!list.contains(document.activeElement)) setHeld(null);
+            if (list.contains(document.activeElement)) return;
+            // 焦點所在的按鈕被拿掉了：先把焦點還給清單裡最近的東西（還在清單裡就繼續凍結），真的沒地方放才解除。
+            // The focused button was removed: give focus to the nearest thing in the list first (still inside = still
+            // frozen), and lift the freeze only when there was nowhere to put it.
+            refocus(list, id);
+            if (!list.contains(document.activeElement)) {
+                hadFocus.current = false;
+                setHeld(null);
+            }
         });
         watch.observe(list, { childList: true, subtree: true });
         return () => watch.disconnect();
-    }, [frozen]);
+    }, [frozen, id]);
+    // 一台都不剩、整個清單被拿掉（上面的觀察看不到）：焦點原本在清單裡的話，還給卡片上的「授予給…」。
+    // No device left and the whole list removed (the observer above cannot see that): when focus was inside the list
+    // it goes to the card's "Give to…".
+    useEffect(() => {
+        if (total > 0 || !hadFocus.current) return;
+        hadFocus.current = false;
+        refocus(null, id);
+    }, [total, id]);
     const shownDevices = open.devices ? ordered : ordered.slice(0, DEVICES_SHOWN);
 
     return (
@@ -238,7 +269,7 @@ export function KeyGroupCard({
                     )}
                 </div>
                 <div className="ml-auto flex shrink-0 items-center gap-1">
-                    <Button variant="outline" size="sm" onClick={() => onGive()}>
+                    <Button variant="outline" size="sm" data-focus-id={`${id}-give`} onClick={() => onGive()}>
                         <Send /> {t("groups.grant.add")}
                     </Button>
                     <GroupMenu name={g.name} onEdit={onEdit} onDelete={onDelete} />
@@ -332,9 +363,14 @@ export function KeyGroupCard({
                                 <ul
                                     ref={deviceList}
                                     className="flex flex-wrap gap-x-1 gap-y-1"
-                                    onFocus={() => setHeld((h) => h ?? ordered.map((r) => r.device.tunnel_id))}
+                                    onFocus={() => {
+                                        hadFocus.current = true;
+                                        setHeld((h) => h ?? ordered.map((r) => r.device.tunnel_id));
+                                    }}
                                     onBlur={(e) => {
-                                        if (!e.currentTarget.contains(e.relatedTarget)) setHeld(null);
+                                        if (e.currentTarget.contains(e.relatedTarget)) return;
+                                        hadFocus.current = false;
+                                        setHeld(null);
                                     }}
                                 >
                                     {shownDevices.map(({ device: d, state }) => (
@@ -345,7 +381,7 @@ export function KeyGroupCard({
                                                 // 開了那台的視窗後它可能被排到「+N」裡：關掉視窗時焦點回到同一台，不在了就回「+N」。
                                                 // Its dialog open, the device may sort behind "+N": closing returns focus to it, or to "+N" when it is folded.
                                                 data-focus-id={`${id}-device-${d.tunnel_id}`}
-                                                data-focus-home={`${id}-devices-fold`}
+                                                data-focus-home={`${id}-devices-fold ${id}-give`}
                                                 title={live.length > 0 ? stateLabel(t, state, 1) : undefined}
                                                 className="inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 text-sm text-foreground/85 ring-1 ring-inset ring-border hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
                                             >
