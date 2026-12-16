@@ -730,8 +730,10 @@ mod tests {
              if foreign {unit} \"$HOME\"; then echo line-other; else echo line-here; fi\n\
              if line_is_mine {plain_cron} \"$HOME\"; then echo keyless-cron-mine; else echo keyless-cron-kept; fi\n\
              if line_is_mine {reboot_cron} \"$HOME\"; then echo reboot-cron-mine; else echo reboot-cron-kept; fi\n\
+             printf '%s\\n' {secret} | no_secrets\n\
              l={nokey}\nif foreign \"$l\" \"$HOME\" && {{ uses_key \"$l\" || default_key_of \"$l\" \"$HOME\"; }}; then echo default-key-elsewhere; else echo default-key-missed; fi\n",
             unit = sh_quote(&format!("[Service]\nExecStart=/usr/bin/ssh -N -p 24242 -o UserKnownHostsFile=%h/there.kh -R 0:localhost:22 telepy@never-met.example\n")),
+            secret = sh_quote("77 /x/telepy-ws.bin tunnel --identity /k --user telepy-k7m2q9xd --ws wss://t.example/ws/gateway/ --proxy alice:s3cret@proxy:3128 --forward 0:localhost:22 via http://u:p@ss@px:1/ ssh://telepy@gw --proxy=http://alice@corp.example:SamplePW@px:3128 end"),
             plain_cron = sh_quote("0 * * * * ssh -p 24242 -NR 0:localhost:22 telepy@b.example"),
             reboot_cron = sh_quote("@reboot ssh -p 24242 -NR 0:localhost:22 telepy@a.example"),
             nokey = sh_quote(&format!("4250 /usr/bin/ssh -N -p 24242 -o UserKnownHostsFile={d}/there.kh -R 0:localhost:22 telepy@never-met.example")),
@@ -768,6 +770,9 @@ mod tests {
                 // tunnel's). A better guess of the account is no reason to remove a line that says nothing.
                 "keyless-cron-kept",
                 "reboot-cron-mine",
+                // 回報給 Telepy 的指令列：代理的帳密遮掉，其他的（登入名稱、網址）原樣。/ A command line reported to
+                // Telepy: a proxy's login is masked, the rest (the login name, the URLs) stays.
+                "77 /x/telepy-ws.bin tunnel --identity /k --user telepy-k7m2q9xd --ws wss://t.example/ws/gateway/ --proxy ***@proxy:3128 --forward 0:localhost:22 via http://***@px:1/ ssh://telepy@gw --proxy=***@px:3128 end",
                 // 別台的程序用的是帳號的預設金鑰（沒寫 -i）：一樣算「別台也在用這把金鑰」。
                 // Another server's process uses the account's default key (no -i): it still counts as using this key.
                 "default-key-elsewhere",

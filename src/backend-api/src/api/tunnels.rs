@@ -486,7 +486,12 @@ async fn delete_check(State(state): State<AppState>, AuthUser(user): AuthUser, P
     // 一行指令安裝留在裝置上的移除腳本（有安裝代號用代號的名字，更早的用隧道編號）。
     // The uninstall script a one-command install leaves on the device (named after the install id, or the tunnel id before that).
     let uninstall = match db::device_install::get(&state.db, t.id).await? {
-        Some(r) => format!("~/.ssh/{}", crate::device_install::names::Names::new(&r.install_id).uninstall()),
+        // 新格式沒有另外的移除腳本：啟動腳本的 uninstall。盤點看得出是哪一種。/ The settings layout has no script
+        // of its own for this: the launcher's `uninstall`. The survey says which layout it is.
+        Some(r) => match crate::device_install::settings_launcher(r.survey.as_deref(), &r.install_id) {
+            Some(launcher) => format!("sh {launcher} uninstall"),
+            None => format!("~/.ssh/{}", crate::device_install::names::Names::new(&r.install_id).uninstall()),
+        },
         None => format!("~/.ssh/telepy-uninstall-{}.sh", t.id),
     };
     Ok(Json(json!({

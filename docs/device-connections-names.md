@@ -25,10 +25,10 @@ Each tunnel draws a random 8-character id the first time it needs one, from `[a-
 |---|---|
 | systemd unit (system, `--user`, or the autossh service) | `telepy-<id>.service` |
 | launchd job | `com.telepy.tunnel.<id>` |
-| Background loop | `~/.ssh/telepy-<id>.sh` |
+| Settings | `~/.ssh/telepy-<id>.install` |
+| Launcher | `~/.ssh/telepy-<id>.sh` |
 | Host keys | `telepy-<id>.known_hosts` |
-| Uninstall script | `telepy-<id>-uninstall.sh` |
-| Web-port carrier | `telepy-<id>-ws.*` |
+| Web-port carrier | `telepy-<id>-ws.bin` or `-ws.py` |
 | Docker container | `telepy-<id>` |
 
 The unit's description says only `Telepy reverse tunnel <id>`.
@@ -36,7 +36,36 @@ The unit's description says only `Telepy reverse tunnel <id>`.
 - The id holds no user, domain or tunnel name, so renaming a tunnel doesn't touch the device. Searching for the id on the tunnels page finds the tunnel.
 - It is random rather than a hash: without a record you couldn't get back to the original name anyway, and a hash would change with `SECRET_KEY`.
 - The `telepy-` prefix stays so the device's admin can tell what it is. A service of unknown origin that keeps dialling out over SSH looks a lot like malware, which is not the first impression you want to make on someone else's admin.
-- The ssh command still names the server it connects to (`telepy@<domain>`, `HostKeyAlias`), because the connection needs it.
+- The ssh command still names the server it connects to (`telepy-<id>@<domain>`, `HostKeyAlias`), because the connection needs it.
+
+### One file holds the settings
+
+Every value of an install is in one place: `telepy-<id>.install`, a plain `KEY=VALUE` file next to the key. The server's address and port, the key, where the forward leads, the keepalive, the web address for the web port: each is written once, there.
+
+The other files hold none of them:
+
+- **The launcher** (`telepy-<id>.sh`) is the same file, byte for byte, on every machine. It reads the settings file next to it and starts the SSH client. The file is read, never executed: a value is taken as it is written, with no quoting and nothing expanded.
+- **The service file** (systemd unit, launchd plist, procd init script) only says "run the launcher" and under which account. Without a service manager the launcher is its own loop, started from an `@reboot` crontab line.
+
+So to change something by hand, edit the settings file and restart the service. The file is in two parts: the lines above `This machine's` are rewritten by Telepy on its next reinstall, the ones below are kept (an extra ssh option, your own ProxyCommand or jump host, a proxy).
+
+The launcher also answers a few questions:
+
+| Command | What it does |
+|---|---|
+| `sh telepy-<id>.sh show` | Prints the command it would run, and stops. A proxy's password is masked. |
+| `sh telepy-<id>.sh try` | Runs that command once in the foreground without the forward, to see why it fails. |
+| `sh telepy-<id>.sh uninstall` | Stops the service and removes this install's files. The key and the line in `authorized_keys` stay. |
+
+A few rules it keeps:
+
+- Whoever runs the launcher owns it. Root refuses to run a launcher or settings another account can change, so a system service drops to the tunnel's account first, and `uninstall` is run by that account (it asks for sudo itself for the system file).
+- The settings hold no key, password or token. The one exception is a proxy address that carries a password; it stays on the device, and Telepy never reads it back.
+- The file is named `.install`, not `.conf`: an `Include *.conf` in someone's `~/.ssh/config` would make ssh read it as ssh configuration and fail on the first line.
+- The tunnel's client logs in as `telepy-<id>`. That is how Telepy knows which install opened a connection.
+- When the settings file is gone, the loop stops by itself instead of retrying a tunnel that no longer exists.
+
+Installs made before this keep working as they are: their values are still in the service file, a small wrapper and an uninstall script. Telepy reads both layouts, and a rename, a switch or a re-run of the join writes the new one.
 
 ### Surveying what is installed
 
@@ -106,7 +135,7 @@ Two kinds of names don't need this:
 
 ### Cleaning up on delete
 
-- Delete recognises the new names' unit, launchd label, loop, uninstall script, carrier files and `telepy-<id>.known_hosts`.
+- Delete recognises the new names' unit, launchd label, launcher, settings file, carrier files and `telepy-<id>.known_hosts`, in whichever folder the install keeps them (a join run with `--ssh-dir` puts them outside `~/.ssh`; the folder is found from the line that starts the launcher). An earlier install's loop, wrapper and uninstall script go the same way.
 - A known_hosts file is deleted only when no unit, plist, loop, `~/.ssh/config` or CLI config still uses it. A device is often someone's laptop too, and `~/.ssh/telepy_known_hosts` may belong to that laptop's ssh config.
 - When the one-command join is re-run and finds an install of the same tunnel under an older name (`telepy-tunnel-<id>`), it stops and removes that first, then installs the new one, so the two never fight over the tunnel.
 

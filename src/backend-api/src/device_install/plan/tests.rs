@@ -1,9 +1,46 @@
-//! 盤點、讀 ssh 指令、改名計畫與產生的服務檔、腳本的測試。
-//! Tests for the survey, reading ssh lines, the rename plan and the rendered service files and scripts.
+//! 盤點、讀 ssh 指令、改名計畫、新安裝的設定與腳本的測試。
+//! Tests for the survey, reading ssh lines, the rename plan, the new install's settings and the scripts.
 
 use std::collections::HashMap;
 
 use super::*;
+
+/// 這些設定實際會跑出什麼指令：照安裝程式的寫法寫成設定檔，問真的啟動腳本（`show`）。指令不在 Rust 這邊組，所以測試
+/// 也不自己組一份來比。`extra` = 裝置上才決定的那幾行（載體）。
+/// The command these settings really run: written as a settings file the way the installer writes it, and the real
+/// launcher is asked (`show`). The command is not built on the Rust side, so a test does not build its own copy to
+/// compare with. `extra` = the lines only the device decides (the carrier).
+pub(super) fn launched(settings: &[Setting], names: &Names, extra: &[(&str, &str)]) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let launcher = dir.path().join(format!("telepy-{}.sh", names.id));
+    std::fs::write(&launcher, crate::device_install::conf::LAUNCHER).unwrap();
+    let mut conf = format!("FORMAT=1\nINSTALL_ID={}\n", names.id);
+    for (key, value) in settings.iter().map(|s| (s.key, s.value.as_str())).chain(extra.iter().copied()) {
+        let repeat = crate::device_install::conf::def(key).is_some_and(|d| d.repeat);
+        if !repeat && conf.lines().any(|l| l.starts_with(&format!("{key}="))) {
+            conf = conf.lines().filter(|l| !l.starts_with(&format!("{key}="))).map(|l| format!("{l}\n")).collect();
+        }
+        conf.push_str(&format!("{key}={value}\n"));
+    }
+    assert_eq!(crate::device_install::conf::Conf::parse(&conf).check(), Ok(()), "{conf}");
+    std::fs::write(dir.path().join(format!("telepy-{}.install", names.id)), &conf).unwrap();
+    let out = std::process::Command::new("/bin/sh").arg(&launcher).arg("show").output().unwrap();
+    assert!(out.status.success(), "{conf}\n{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).replace(&format!("{}/", dir.path().display()), "LAUNCHER_DIR/")
+}
+
+/// [`launched`] 的第一行切成字（程式本身不算），給「有沒有這個參數」的比對用。/ The first line of [`launched`] as
+/// words (without the program), for "is this argument there" checks.
+pub(super) fn launched_args(plan: &Plan, names: &Names, alias: &str, pinned: bool) -> Vec<String> {
+    let set = settings(plan, names, alias, pinned);
+    // 經載體的（換連線方式）：裝置上會補上這幾行。/ Through a carrier (a switch): the device adds these lines.
+    let extra: Vec<(&str, String)> = match carrier_plan(plan) {
+        CarrierPlan::Fetch { way, ws_url } => vec![("WAY", way.to_string()), ("WS_URL", ws_url), ("CARRIER", "/c/telepy-carrier".to_string())],
+        _ => Vec::new(),
+    };
+    let extra: Vec<(&str, &str)> = extra.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    launched(&set, names, &extra).lines().next().unwrap_or_default().split_whitespace().skip(1).map(String::from).collect()
+}
 
 fn item(kind: &str, what: &str, detail: &str) -> Item {
     Item { kind: kind.into(), what: what.into(), detail: detail.into() }
@@ -170,21 +207,23 @@ fn a_system_unit_is_replaced_by_root_with_the_same_key_target_and_server() {
     let p = plan(&survey_hdre(), &names).unwrap();
     assert_eq!((p.method, p.account.as_str(), p.sudo, p.run_user.as_str(), p.home.as_str()), (Method::Systemd, "root", false, "pi", "/home/pi"));
     assert_eq!(p.old, vec!["telepy-natlee.service".to_string()]);
-    let args = ssh_args(&p, &names, "telepy-telepy.natlee.info-56767", true);
-    let line = args.join(" ");
+    let set = settings(&p, &names, "telepy-telepy.natlee.info-56767", true);
+    let line = launched_args(&p, &names, "telepy-telepy.natlee.info-56767", true).join(" ");
     assert!(line.contains("-o UserKnownHostsFile=/home/pi/.ssh/telepy-k7m2q9xd.known_hosts -o HostKeyAlias=telepy-telepy.natlee.info-56767"), "{line}");
     assert!(line.ends_with("-o IdentitiesOnly=yes -i /home/pi/.ssh/id_ed25519 -p 56767 -R 0:localhost:22 telepy-k7m2q9xd@telepy.natlee.info"), "the login name carries the new id: {line}");
     assert!(!line.contains("natlee_known_hosts"), "the old known_hosts is not reused");
-    let (path, unit) = service_file(&p, &names, &args);
-    assert_eq!(path, "/etc/systemd/system/telepy-k7m2q9xd.service");
-    assert!(unit.contains("Description=Telepy reverse tunnel k7m2q9xd\n") && unit.contains("User=pi\nExecStart=/usr/bin/ssh -NT "), "{unit}");
-    let script = install_script(&p, &names, &args, "telepy-x ssh-ed25519 AAAA\n", None);
+    // 設定檔裡的登入名稱不帶代號（啟動腳本接上去）；服務檔由共用的安裝程式寫，這裡只交代種類、帳號、家目錄。
+    // The settings hold the login name without the id (the launcher appends it); the service file is written by the
+    // shared installer, which is only told the kind, the account and the home.
+    assert!(set.iter().any(|x| x.key == "GATEWAY_USER" && x.value == "telepy") && set.iter().any(|x| x.key == "CLIENT_BIN" && x.value == "/usr/bin/ssh"), "{set:?}");
+    let script = install_script(&p, &names, &set, "telepy-x ssh-ed25519 AAAA\n", false, None);
     assert!(script.contains("put '/home/pi/.ssh/telepy-k7m2q9xd.known_hosts' 'telepy-x ssh-ed25519 AAAA\n' 644"), "{script}");
-    assert!(script.contains("systemctl restart telepy-k7m2q9xd.service"), "{script}");
-    assert!(script.contains("chown pi:$(id -gn 'pi'"), "root writes into pi's home and hands the files over: {script}");
+    assert!(script.contains("TI_ID=k7m2q9xd\nTI_DIR='/home/pi/.ssh'\nTI_USER='pi'\nTI_HOME='/home/pi'\nTI_SERVICE=systemd\nTI_SYSTEM=1\nTI_SUDO=$S\n"), "{script}");
+    assert!(script.contains("ti_set GATEWAY_HOST 'telepy.natlee.info'\n") && script.contains("ti_set KEY '/home/pi/.ssh/id_ed25519'\n") && script.contains("\nif ti_install; then\n"), "{script}");
+    assert!(script.contains(crate::device_install::conf::LAUNCHER), "the launcher travels in the script, byte for byte");
     assert!(!script.contains("natlee.service"), "the old unit is not touched by the install script");
     let undo = undo_script(&p, &names);
-    assert!(undo.contains("systemctl disable --now telepy-k7m2q9xd.service") && undo.contains("'/etc/systemd/system/telepy-k7m2q9xd.service'"), "{undo}");
+    assert!(undo.contains("TI_SERVICE=systemd\n") && undo.contains("\nti_remove\n") && undo.ends_with("printf 'TELEPY|done|undo|ok\\n'\n"), "{undo}");
 }
 
 #[test]
@@ -199,34 +238,31 @@ fn user_level_services_are_installed_by_their_own_account() {
     let p = plan(&s, &names).unwrap();
     assert_eq!((p.method, p.account.as_str(), p.sudo), (Method::LaunchdAgent, "gil", false));
     assert_eq!(p.old, vec!["info.natlee.telepy".to_string()]);
-    let (path, plist) = service_file(&p, &names, &ssh_args(&p, &names, "a", true));
-    assert_eq!(path, "/Users/gil/Library/LaunchAgents/com.telepy.tunnel.k7m2q9xd.plist");
-    assert!(plist.contains("<key>Label</key><string>com.telepy.tunnel.k7m2q9xd</string>") && !plist.contains("UserName"), "{plist}");
-    assert!(!plist.contains("StandardErrorPath") && !plist.contains(".log"), "launchd keeps no log on the device: {plist}");
+    let script = install_script(&p, &names, &settings(&p, &names, "a", true), "", false, None);
+    assert!(script.contains("TI_USER='gil'\nTI_HOME='/Users/gil'\nTI_SERVICE=launchd\nTI_SYSTEM=0\n"), "a LaunchAgent of its own account: {script}");
+    assert!(!script.contains("<key>StandardErrorPath") && !script.contains(".log"), "launchd keeps no log on the device");
     // 迴圈：自己的帳號、crontab。/ A loop: its own account and crontab.
     let s = vec![account("pi", false, vec![item("found", "loop", "/home/pi/.ssh/telepy-natlee-loop.sh"), item("found", "process", HDRE), item("found", "owner", "4242 pi /home/pi")])];
     let p = plan(&s, &names).unwrap();
     assert_eq!((p.method, p.account.as_str()), (Method::Loop, "pi"));
-    let args = ssh_args(&p, &names, "a", true);
-    let (path, runner) = service_file(&p, &names, &args);
-    assert_eq!(path, "/home/pi/.ssh/telepy-k7m2q9xd.sh");
-    // 裝置上不留 log：迴圈的指令不往任何檔案寫，啟動它的地方把輸出丟掉。/ No log on the device: the loop's command
-    // writes to no file, and where it is started its output is thrown away.
-    let line = runner.lines().find(|l| l.contains("'/usr/bin/ssh' '-NT'")).unwrap_or_default();
-    assert!(!line.is_empty() && !line.contains('>') && !runner.contains(".log"), "{runner}");
-    assert_eq!(runner.lines().filter(|l| l.contains("/usr/bin/ssh")).count(), 1, "{runner}");
-    let script = install_script(&p, &names, &args, "", None);
-    assert!(script.contains("setsid sh \"$R\" </dev/null >/dev/null 2>&1 &") && script.contains("printf '@reboot sh %s >/dev/null 2>&1\\n'") && !script.contains(".log"), "{script}");
-    // 沒連上來時：同一道指令前景試跑一次，有時限，輸出進暫存檔、讀完就刪。/ When it does not connect: the same command
-    // once in the foreground, time-limited, its output in a temporary file that is deleted after reading.
-    // 不帶 -R：這一次不可能變成通道或備援。/ Without its -R: this run can never become the tunnel or a standby.
-    let once = try_once_script(&p, &names, &args).unwrap();
-    let tried = once.lines().find(|l| l.contains("'/usr/bin/ssh' '-NT'")).unwrap_or_default();
-    assert!(line.contains(" '-R' '0:localhost:22' ") && tried == format!("{} >> \"$F\" 2>&1 </dev/null &", line.trim().replace(" '-R' '0:localhost:22'", "")), "{once}");
-    assert!(once.starts_with("F='/home/pi/.ssh/telepy-k7m2q9xd.try'\n") && once.contains("sleep 12; kill \"$P\"") && once.ends_with("rm -f \"$F\"\n"), "{once}");
+    let set = settings(&p, &names, "a", true);
+    let script = install_script(&p, &names, &set, "", false, None);
+    assert!(script.contains("TI_SERVICE=loop\nTI_SYSTEM=0\n") && script.contains("S=''\n"), "{script}");
+    // 裝置上不留 log：迴圈把 client 的輸出丟掉，crontab 那行也是。/ No log on the device: the loop throws the client's
+    // output away, and so does its crontab line.
+    let launcher = crate::device_install::conf::LAUNCHER;
+    assert!(launcher.contains("\"$CLIENT_BIN\" \"$@\" </dev/null >/dev/null 2>&1 &") && !launcher.contains(".log"), "the loop writes nothing");
+    assert!(script.contains("printf '@reboot /bin/sh %s >/dev/null 2>&1\\n'"), "{script}");
+    let line = launched(&set, &names, &[]);
+    assert!(line.starts_with("/usr/bin/ssh -NT ") && line.contains(" -R 0:localhost:22 "), "{line}");
+    // 沒連上來時：啟動腳本把同一道指令在前景試跑一次（不帶 -R：這一次不可能變成通道或備援），有時限，輸出進暫存檔、
+    // 讀完就刪。/ When it does not connect: the launcher runs the same command once in the foreground (without its
+    // -R: this run can never become the tunnel or a standby), time-limited, its output in a temporary file that is
+    // deleted after reading.
+    let once = try_once_script(&p, &names).unwrap();
+    assert!(once.starts_with("F='/home/pi/.ssh/telepy-k7m2q9xd.try'\n") && once.contains("/bin/sh '/home/pi/.ssh/telepy-k7m2q9xd.sh' try >> \"$F\" 2>&1 </dev/null &") && once.contains("sleep 12; kill \"$P\"") && once.ends_with("rm -f \"$F\"\n"), "{once}");
+    assert!(launcher.contains("[ \"$NO_FORWARD\" = 1 ] || add -R \"0:$FORWARD\""), "a try leaves the forward out");
     assert!(undo_script(&p, &names).contains("'/home/pi/.ssh/telepy-k7m2q9xd.try'"));
-    let script = install_script(&p, &names, &args, "", None);
-    assert!(script.contains("@reboot sh %s") && !script.contains("chown"), "{script}");
 }
 
 #[test]
@@ -235,11 +271,31 @@ fn the_join_websocket_carrier_moves_to_the_new_name() {
     let line = "9 ssh -NT -o ProxyCommand=/home/pi/.ssh/telepy-ws-12.sh -i /home/pi/.ssh/telepy_tunnel_ed25519 -p 443 -R 0:localhost:22 telepy@h";
     let s = vec![account("pi", false, vec![item("found", "systemd-user", "/home/pi/.config/systemd/user/telepy-tunnel-12.service"), item("found", "process", line), item("found", "owner", "9 pi /home/pi")])];
     let p = plan(&s, &names).unwrap();
-    let args = ssh_args(&p, &names, "a", true);
-    assert!(args.contains(&"ProxyCommand=/home/pi/.ssh/telepy-k7m2q9xd-ws.sh".to_string()), "{args:?}");
-    let script = install_script(&p, &names, &args, "", None);
-    assert!(script.contains("sed 's#/home/pi/.ssh/telepy-ws-12.py#/home/pi/.ssh/telepy-k7m2q9xd-ws.py#g'"), "{script}");
-    assert!(undo_script(&p, &names).contains("telepy-k7m2q9xd-ws.py"));
+    // 一鍵加入的包裝腳本是 Telepy 自己的：不當成擁有者的 ProxyCommand 帶過去，新安裝由啟動腳本呼叫載體；網址、代理、
+    // User-Agent 在裝置上從舊包裝腳本讀（伺服器看不到它們）。
+    // The join's wrapper is Telepy's own: it is not carried over as the owner's ProxyCommand; the new install's
+    // launcher calls the carrier, and the URL, proxy and User-Agent are read from the old wrapper on the device (the
+    // server never sees them).
+    let set = settings(&p, &names, "a", true);
+    assert_eq!(carrier_plan(&p), CarrierPlan::Reuse { wrapper: "/home/pi/.ssh/telepy-ws-12.sh".into() });
+    assert!(!set.iter().any(|x| x.key == "PROXY_COMMAND"), "{set:?}");
+    let script = install_script(&p, &names, &set, "", false, None);
+    assert!(script.contains("OLD_WS='/home/pi/.ssh/telepy-ws-12.sh'\n") && script.contains("OLD_PY='/home/pi/.ssh/telepy-ws-12.py'\n") && script.contains("C_ARG='/home/pi/.ssh/telepy-k7m2q9xd-ws.py'"), "{script}");
+    assert!(script.contains("ti_set WAY \"$WAY\"\nti_set WS_URL \"$W_URL\"\nti_set CARRIER \"$C_PROG\"") && script.contains("ti_set HTTP_PROXY \"$W_PROXY\""), "{script}");
+    let line = launched(&set, &names, &[("WAY", "auto"), ("WS_URL", "wss://t/ws/gateway/"), ("CARRIER", "/usr/bin/python3"), ("CARRIER_ARG", "/home/pi/.ssh/telepy-k7m2q9xd-ws.py")]);
+    assert!(line.contains("-o ProxyCommand=/bin/sh 'LAUNCHER_DIR/telepy-k7m2q9xd.sh' carrier") && line.contains("through: /usr/bin/python3 /home/pi/.ssh/telepy-k7m2q9xd-ws.py --tcp h:443 wss://t/ws/gateway/"), "{line}");
+    // 用安裝代號取名的包裝腳本（後來的一鍵加入）也認得。/ The id-named wrapper of a later join is recognised too.
+    let line2 = "9 ssh -NT -o ProxyCommand=/home/pi/.ssh/telepy-xa6r6xpj-ws.sh -i /home/pi/.ssh/telepy_tunnel_ed25519 -p 443 -R 0:localhost:22 telepy@h";
+    let s2 = vec![account("pi", false, vec![item("found", "systemd-user", "/home/pi/.config/systemd/user/telepy-xa6r6xpj.service"), item("found", "process", line2), item("found", "owner", "9 pi /home/pi")])];
+    let p2 = plan(&s2, &names).unwrap();
+    assert_eq!(carrier_plan(&p2), CarrierPlan::Reuse { wrapper: "/home/pi/.ssh/telepy-xa6r6xpj-ws.sh".into() });
+    assert!(install_script(&p2, &names, &settings(&p2, &names, "a", true), "", false, None).contains("OLD_BIN='/home/pi/.ssh/telepy-xa6r6xpj-ws.bin'\n"));
+    // 新格式的安裝：ProxyCommand 是它自己的啟動腳本，載體與怎麼連照它的設定檔。/ A new-layout install: its
+    // ProxyCommand is its own launcher, and the carrier and the way in come from its settings.
+    assert_eq!(launcher_carrier("/bin/sh '/home/pi/.ssh/telepy-xa6r6xpj.sh' carrier").as_deref(), Some("/home/pi/.ssh/telepy-xa6r6xpj"));
+    for other in ["/bin/sh /home/pi/.ssh/telepy-xa6r6xpj.sh", "/bin/sh '/home/pi/x.sh' carrier", "ssh -W %h:%p jump", "/bin/sh 'telepy-xa6r6xpj.sh' carrier"] {
+        assert_eq!(launcher_carrier(other), None, "{other}");
+    }
 }
 
 #[test]
@@ -298,7 +354,7 @@ fn blockers_say_why() {
     let s = vec![account("pi", true, vec![item("found", "systemd", "/etc/systemd/system/telepy-natlee.service"), item("found", "process", HDRE), item("found", "owner", "4242 pi /home/pi")])];
     let p = plan(&s, &names).unwrap();
     assert_eq!((p.account.as_str(), p.sudo), ("pi", true));
-    assert!(install_script(&p, &names, &[], "", None).starts_with("# telepy-install-tunnel") && install_script(&p, &names, &[], "", None).contains("S='sudo -n '"));
+    assert!(install_script(&p, &names, &[], "", false, None).starts_with("# telepy-install-tunnel") && install_script(&p, &names, &[], "", false, None).contains("S='sudo -n'\n"));
     // 沒找到程序 / 讀不懂 / 不知道擁有者 / 怪路徑。/ No process, unreadable, unknown owner, odd path.
     let s = vec![account("root", true, vec![item("found", "systemd", "/etc/systemd/system/telepy-tunnel.service")])];
     assert_eq!(plan(&s, &names), Err(Blocker::NoProcess));

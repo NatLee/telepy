@@ -113,6 +113,12 @@ fn owner_of(a: &AccountResult, pid: &str) -> Option<String> {
 
 /// ProxyCommand 裡 Telepy 的包裝腳本（`…/telepy-<id>-ws.sh`）。/ Telepy's wrapper in a ProxyCommand.
 fn wrapper_in(proxy: &str) -> Option<String> {
+    // 新格式沒有包裝腳本：ProxyCommand 是這個安裝自己的啟動腳本，載體一樣在 `telepy-<代號>-ws.*`，所以給同一個形狀的提示。
+    // The new layout has no wrapper: the ProxyCommand is the install's own launcher, and the carrier is still
+    // `telepy-<id>-ws.*`, so the hint has the same shape.
+    if let Some(base) = super::plan::launcher_carrier(proxy) {
+        return Some(format!("{base}-ws.sh"));
+    }
     proxy.split_whitespace().find(|w| w.ends_with("-ws.sh") && w.rsplit('/').next().is_some_and(|f| f.starts_with("telepy-"))).map(str::to_string)
 }
 

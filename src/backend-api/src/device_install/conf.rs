@@ -1,0 +1,578 @@
+//! 裝置上的設定檔（`telepy-<代號>.install`）：一個安裝的所有值都在這裡，一行一個 `KEY=VALUE`。服務實際讀它
+//! （`templates/telepy_launcher.sh`），不是副本。這個模組是鍵的清單與讀寫，純函式。
+//!
+//! 值照寫的樣子讀：沒有引號、不展開任何東西、絕不當成程式執行（啟動腳本逐行 `read`，不 `source`）。所以一個值
+//! 不能有換行；要好幾個值的鍵（`ARG`、`KNOWN_HOSTS_LINE`…）就寫好幾行，順序有意義。
+//!
+//! The settings file on a device (`telepy-<id>.install`): every value of one install, one `KEY=VALUE` per line. The
+//! service reads it (`templates/telepy_launcher.sh`); it is not a copy. This module is the list of keys and the
+//! reading and writing, all pure.
+//!
+//! A value is read as written: no quoting, nothing expanded, never executed (the launcher `read`s line by line, it
+//! never sources). So a value cannot hold a newline; a key with several values (`ARG`, `KNOWN_HOSTS_LINE`…) is
+//! written on several lines, in order.
+
+/// 啟動腳本認得的格式。/ The format the launcher knows.
+pub const FORMAT: u32 = 1;
+
+/// 啟動腳本：每台機器逐位元組相同。/ The launcher: byte for byte the same on every machine.
+pub const LAUNCHER: &str = include_str!("../../templates/telepy_launcher.sh");
+const INSTALL_LIB: &str = include_str!("../../templates/telepy_install_lib.sh");
+const LAUNCHER_MARK: &str = "# @@telepy_launcher@@\n";
+/// 加入腳本裡放共用安裝程式的那一行。/ The line of the join script where the shared installer goes.
+pub const INSTALL_LIB_MARK: &str = "# @@telepy_install_lib@@\n";
+
+/// 共用的安裝程式（啟動腳本在它裡面）：唯一寫設定檔、啟動腳本與服務檔的程式。加入腳本與 Telepy 送去重裝的腳本都帶
+/// 這一份，所以兩邊留下的檔案一樣。
+/// The shared installer, with the launcher inside it: the one place that writes the settings file, the launcher and
+/// the service file. The join script and the script Telepy sends for a reinstall both carry this text, so the files
+/// they leave are the same.
+pub fn install_lib() -> String {
+    INSTALL_LIB.replace(LAUNCHER_MARK, LAUNCHER)
+}
+
+/// 一個鍵屬於誰。/ Who a key belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    /// Telepy 管的：下次重裝由 Telepy 決定，手改的會被蓋掉。/ Telepy's: decided by Telepy on the next reinstall.
+    Telepy,
+    /// 這台機器的：重裝時原樣帶到新檔。/ The machine's own: carried to the new file on a reinstall.
+    Machine,
+    /// 紀錄用：沒有東西讀它來連線。/ A record: nothing reads it to connect.
+    Record,
+    /// 這個安裝在共用檔案裡加過的東西。/ What this install added to files it shares.
+    Shared,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct KeyDef {
+    pub name: &'static str,
+    pub group: Group,
+    /// 沒有它啟動腳本就不跑。/ The launcher refuses to run without it.
+    pub required: bool,
+    /// 可以有好幾行。/ May be written on several lines.
+    pub repeat: bool,
+    /// 值可能帶帳密（代理的網址）：不回報給伺服器、顯示時遮掉、只在裝置上從舊檔搬到新檔。
+    /// The value may carry credentials (a proxy URL): never reported to the server, masked when shown, and only ever
+    /// copied from the old file to the new one on the device itself.
+    pub secret: bool,
+}
+
+const fn key(name: &'static str, group: Group) -> KeyDef {
+    KeyDef { name, group, required: false, repeat: false, secret: false }
+}
+const fn required(name: &'static str, group: Group) -> KeyDef {
+    KeyDef { name, group, required: true, repeat: false, secret: false }
+}
+const fn repeated(name: &'static str, group: Group) -> KeyDef {
+    KeyDef { name, group, required: false, repeat: true, secret: false }
+}
+
+/// 所有的鍵，照檔案裡的順序。三支 shell（啟動腳本、共用的安裝程式、加入腳本）只能用這張表上的鍵
+/// （`every_script_uses_only_listed_keys`）。
+/// Every key, in the file's order. The three shell scripts (launcher, shared installer, join) may only use keys of
+/// this list (`every_script_uses_only_listed_keys`).
+pub const KEYS: &[KeyDef] = &[
+    required("FORMAT", Group::Telepy),
+    required("INSTALL_ID", Group::Telepy),
+    key("TUNNEL_ID", Group::Telepy),
+    key("SERVER", Group::Telepy),
+    required("CLIENT", Group::Telepy),
+    required("CLIENT_BIN", Group::Telepy),
+    required("GATEWAY_USER", Group::Telepy),
+    required("GATEWAY_HOST", Group::Telepy),
+    key("GATEWAY_PORT", Group::Telepy),
+    key("HOST_KEY_ALIAS", Group::Telepy),
+    key("HOST_KEY_CHECK", Group::Telepy),
+    key("KNOWN_HOSTS", Group::Telepy),
+    key("WAY", Group::Telepy),
+    key("WS_URL", Group::Telepy),
+    key("CARRIER", Group::Telepy),
+    repeated("CARRIER_ARG", Group::Telepy),
+    key("USER_AGENT", Group::Telepy),
+    required("FORWARD", Group::Telepy),
+    key("SERVICE", Group::Telepy),
+    key("SERVICE_NAME", Group::Telepy),
+    key("SERVICE_FILE", Group::Telepy),
+    key("RUN_USER", Group::Telepy),
+    key("KEY", Group::Machine),
+    key("KEEPALIVE", Group::Machine),
+    key("KEEPALIVE_COUNT", Group::Machine),
+    key("TCP_KEEPALIVE", Group::Machine),
+    repeated("ARG", Group::Machine),
+    key("PROXY_COMMAND", Group::Machine),
+    key("PROXY_JUMP", Group::Machine),
+    KeyDef { name: "HTTP_PROXY", group: Group::Machine, required: false, repeat: false, secret: true },
+    key("INSTALLED_AT", Group::Record),
+    key("INSTALLER", Group::Record),
+    key("SYSTEM", Group::Record),
+    key("SHELL", Group::Record),
+    key("SSH_SERVER", Group::Record),
+    key("SSH_ENDPOINT", Group::Record),
+    key("HOST_KEY_SOURCE", Group::Record),
+    key("AUTHORIZED_KEYS", Group::Record),
+    key("KEY_FORMAT", Group::Record),
+    key("COMPAT", Group::Record),
+    key("DBCLIENT_KNOWN_HOSTS", Group::Shared),
+    repeated("KNOWN_HOSTS_LINE", Group::Shared),
+];
+
+pub fn def(name: &str) -> Option<&'static KeyDef> {
+    KEYS.iter().find(|k| k.name == name)
+}
+
+/// 一行能不能當一個值：沒有換行、沒有 NUL。/ Whether a string can be one value: no newline, no NUL.
+pub fn valid_value(v: &str) -> bool {
+    !v.contains(['\n', '\r', '\0'])
+}
+
+/// 網址裡的帳密換成 `***`（顯示與回報用）。/ A URL with its user:password part replaced (for anything shown).
+pub fn masked(url: &str) -> String {
+    // 有沒有 scheme 都一樣：`://` 之後（或開頭）到第一個 `/` 之前是 authority，裡面最後一個 `@` 之前的都遮掉（密碼裡
+    // 可以有沒編碼的 `@`）。/ With or without a scheme: the authority runs from after `://` (or the start) to the
+    // first `/`, and everything before its last `@` goes (a password may hold an unencoded `@`).
+    let (scheme, rest) = match url.split_once("://") {
+        Some((scheme, rest)) => (format!("{scheme}://"), rest),
+        None => (String::new(), url),
+    };
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    match rest.get(..authority_end).and_then(|a| a.rfind('@')) {
+        Some(at) => format!("{scheme}***@{}", rest.get(at.saturating_add(1)..).unwrap_or_default()),
+        None => url.to_string(),
+    }
+}
+
+/// 讀進來的設定檔：照順序的 (鍵, 值)。不認得的鍵留著（較新的格式、手加的），寫回去時放在最後。
+/// A settings file as read: (key, value) pairs in order. Unknown keys are kept (a newer format, hand-added) and
+/// written back last.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Conf {
+    pairs: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Problem {
+    /// 必要的鍵沒有。/ A required key is missing.
+    Missing(&'static str),
+    /// 不能重複的鍵寫了好幾次。/ A key that may appear once appears several times.
+    Repeated(&'static str),
+    /// 格式比這個版本認得的新。/ The format is newer than this version knows.
+    Newer(u32),
+    /// `FORMAT` 不是數字。/ `FORMAT` is not a number.
+    BadFormat,
+}
+
+impl Conf {
+    /// 讀：`#` 開頭與空行略過；沒有 `=` 的行略過；值是第一個 `=` 之後的全部（值裡可以有 `=`）。跟啟動腳本的讀法一樣。
+    /// Read: comment and empty lines are skipped, so are lines without `=`; a value is everything after the first
+    /// `=`. The same reading as the launcher's.
+    pub fn parse(text: &str) -> Self {
+        let pairs = text
+            .lines()
+            .map(|l| l.strip_suffix('\r').unwrap_or(l))
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter_map(|l| l.split_once('='))
+            .filter(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_'))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        Self { pairs }
+    }
+
+    /// 一個鍵的值（重複的取最後一個，跟啟動腳本一樣）。/ A key's value (the last one when repeated, as the launcher reads).
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.pairs.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+    }
+
+    /// 一個可重複的鍵的所有值，照順序。/ Every value of a repeatable key, in order.
+    pub fn all(&self, key: &str) -> Vec<&str> {
+        self.pairs.iter().filter(|(k, _)| k == key).map(|(_, v)| v.as_str()).collect()
+    }
+
+    /// 設成一個值（原有的都換掉）；空字串 = 拿掉。不能當值的字串回 false、什麼都不改。
+    /// Set to one value (replacing every earlier one); empty = remove. False, and nothing changes, for a string that
+    /// cannot be a value.
+    pub fn set(&mut self, key: &str, value: &str) -> bool {
+        if !valid_value(value) {
+            return false;
+        }
+        self.pairs.retain(|(k, _)| k != key);
+        if !value.is_empty() {
+            self.pairs.push((key.to_string(), value.to_string()));
+        }
+        true
+    }
+
+    /// 加一行（可重複的鍵用）。/ Add one line (for a repeatable key).
+    pub fn push(&mut self, key: &str, value: &str) -> bool {
+        if !valid_value(value) || value.is_empty() {
+            return false;
+        }
+        self.pairs.push((key.to_string(), value.to_string()));
+        true
+    }
+
+    /// 啟動腳本會不會接受這份設定。/ Whether the launcher would accept these settings.
+    pub fn check(&self) -> Result<(), Problem> {
+        match self.get("FORMAT").map(str::parse::<u32>) {
+            None => return Err(Problem::Missing("FORMAT")),
+            Some(Err(_)) => return Err(Problem::BadFormat),
+            Some(Ok(f)) if f > FORMAT => return Err(Problem::Newer(f)),
+            Some(Ok(_)) => {}
+        }
+        for k in KEYS {
+            let n = self.pairs.iter().filter(|(name, _)| name == k.name).count();
+            if k.required && n == 0 {
+                return Err(Problem::Missing(k.name));
+            }
+            if !k.repeat && n > 1 {
+                return Err(Problem::Repeated(k.name));
+            }
+        }
+        Ok(())
+    }
+
+    /// 寫成檔案內容：照 [`KEYS`] 的順序分組，每組前面一行註解；不認得的鍵放最後。
+    /// The file's text: grouped in the order of [`KEYS`], a comment line before each group; unknown keys go last.
+    pub fn render(&self) -> String {
+        let mut out = String::from("# Telepy tunnel settings. The service reads this file: edit a line, then restart the service.\n");
+        let mut group = None;
+        for k in KEYS {
+            let values = if k.repeat { self.all(k.name) } else { self.get(k.name).into_iter().collect() };
+            if values.is_empty() {
+                continue;
+            }
+            if group != Some(k.group) {
+                group = Some(k.group);
+                out.push_str(match k.group {
+                    Group::Telepy => "# Telepy's: rewritten on the next reinstall from Telepy.\n",
+                    Group::Machine => "# This machine's: kept on a reinstall.\n",
+                    Group::Record => "# A record of the install; nothing reads these to connect.\n",
+                    Group::Shared => "# What this install added to files it shares with others.\n",
+                });
+            }
+            for v in values {
+                out.push_str(&format!("{}={v}\n", k.name));
+            }
+        }
+        let unknown: Vec<&(String, String)> = self.pairs.iter().filter(|(k, _)| def(k).is_none()).collect();
+        if !unknown.is_empty() {
+            out.push_str("# Not Telepy's.\n");
+            for (k, v) in unknown {
+                out.push_str(&format!("{k}={v}\n"));
+            }
+        }
+        out
+    }
+
+    /// 可以回報給伺服器的樣子：帶帳密的鍵遮掉。/ What may be reported to the server: credential-bearing keys masked.
+    pub fn reported(&self) -> Self {
+        Self { pairs: self.pairs.iter().map(|(k, v)| (k.clone(), if def(k).is_some_and(|d| d.secret) { masked(v) } else { v.clone() })).collect() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Conf {
+        Conf::parse(
+            "# comment\nFORMAT=1\nINSTALL_ID=k7m2q9xd\nCLIENT=openssh\nCLIENT_BIN=/usr/bin/ssh\nGATEWAY_USER=telepy\nGATEWAY_HOST=ssh.example\nFORWARD=localhost:22\n\nKEY=/home/pi/.ssh/my key\nARG=-o\nARG=ProxyCommand=ssh -W %h:%p a=b@jump\nHTTP_PROXY=http://bob:s3cret@proxy:3128\nMINE=kept\r\nnot a pair\n=x\n",
+        )
+    }
+
+    #[test]
+    fn values_are_read_as_written() {
+        let c = sample();
+        assert_eq!(c.get("KEY"), Some("/home/pi/.ssh/my key"), "spaces stay");
+        assert_eq!(c.all("ARG"), vec!["-o", "ProxyCommand=ssh -W %h:%p a=b@jump"], "repeated lines in order, a value may hold =");
+        assert_eq!(c.get("MINE"), Some("kept"), "an unknown key is kept, and a CR at the end of a line is not part of it");
+        assert_eq!(c.get("WAY"), None);
+        assert_eq!(c.check(), Ok(()));
+    }
+
+    #[test]
+    fn a_file_the_launcher_would_refuse_is_refused_here_too() {
+        let mut c = sample();
+        c.set("FORWARD", "");
+        assert_eq!(c.check(), Err(Problem::Missing("FORWARD")));
+        let mut c = sample();
+        c.set("FORMAT", "2");
+        assert_eq!(c.check(), Err(Problem::Newer(2)));
+        c.set("FORMAT", "one");
+        assert_eq!(c.check(), Err(Problem::BadFormat));
+        let mut c = sample();
+        c.push("CLIENT", "dbclient");
+        assert_eq!(c.check(), Err(Problem::Repeated("CLIENT")));
+        assert!(!c.set("KEY", "a\nINSTALL_ID=other"), "a value cannot smuggle in another line");
+        assert_eq!(c.get("KEY"), Some("/home/pi/.ssh/my key"));
+    }
+
+    #[test]
+    fn rendering_groups_the_keys_and_reads_back_the_same() {
+        let c = sample();
+        let text = c.render();
+        let telepy = text.find("# Telepy's").unwrap();
+        let machine = text.find("# This machine's").unwrap();
+        let unknown = text.find("# Not Telepy's").unwrap();
+        assert!(telepy < text.find("FORMAT=1").unwrap() && text.find("FORWARD=").unwrap() < machine, "{text}");
+        assert!(machine < text.find("KEY=").unwrap() && text.find("HTTP_PROXY=").unwrap() < unknown && unknown < text.find("MINE=kept").unwrap(), "{text}");
+        let again = Conf::parse(&text);
+        for k in ["FORMAT", "INSTALL_ID", "KEY", "HTTP_PROXY", "MINE"] {
+            assert_eq!(again.get(k), c.get(k), "{k}");
+        }
+        assert_eq!(again.all("ARG"), c.all("ARG"));
+        assert_eq!(Conf::parse(&again.render()), again, "stable from the second writing on");
+    }
+
+    #[test]
+    fn credentials_never_leave_in_a_report() {
+        assert_eq!(masked("http://bob:s3cret@proxy:3128"), "http://***@proxy:3128");
+        assert_eq!(masked("http://proxy:3128/a@b"), "http://proxy:3128/a@b", "an @ in the path is not a login");
+        assert_eq!(masked("socks5://u@h"), "socks5://***@h");
+        assert_eq!(masked("proxy:3128"), "proxy:3128");
+        assert_eq!(masked("alice:pw@proxy:3128"), "***@proxy:3128", "no scheme in front");
+        assert_eq!(masked("http://u:p@ss@proxy:3128/x"), "http://***@proxy:3128/x", "an unencoded @ in the password");
+        let r = sample().reported();
+        assert_eq!(r.get("HTTP_PROXY"), Some("http://***@proxy:3128"));
+        assert!(!r.render().contains("s3cret"));
+        assert_eq!(r.get("KEY"), sample().get("KEY"));
+    }
+
+    /// 啟動腳本讀的每個鍵都在清單上，清單上必要的鍵它都會檢查。/ Every key the launcher reads is listed, and it checks
+    /// every required one.
+    #[test]
+    fn the_launcher_uses_only_listed_keys() {
+        let mut read = Vec::new();
+        for line in LAUNCHER.lines() {
+            let l = line.trim();
+            if let Some((name, rest)) = l.split_once(") ") {
+                if rest.contains("=$val ;;") && name.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
+                    read.push(name.to_string());
+                }
+            }
+            for part in l.split("values ").skip(1) {
+                let name: String = part.chars().take_while(|c| c.is_ascii_uppercase() || *c == '_').collect();
+                if !name.is_empty() {
+                    read.push(name);
+                }
+            }
+        }
+        assert!(read.len() > 20, "the launcher's reading loop was found: {read:?}");
+        for name in &read {
+            assert!(def(name).is_some(), "{name} is read by the launcher but is not in KEYS");
+        }
+        for k in KEYS.iter().filter(|k| k.required && k.name != "FORMAT") {
+            assert!(LAUNCHER.contains(&format!("need {}", k.name)), "the launcher does not refuse a file without {}", k.name);
+        }
+        assert!(LAUNCHER.contains(&format!("FORMAT_KNOWN={FORMAT}\n")), "the launcher and this module know the same format");
+        assert!(!LAUNCHER.lines().any(|l| l.trim_start().starts_with(". ") || l.contains("source ")), "the settings are read, never sourced");
+    }
+
+    /// 共用安裝程式與加入腳本只寫清單上的鍵；啟動腳本真的在安裝程式裡面，而且沒有東西會提早結束那段 heredoc。
+    /// The shared installer and the join script only write listed keys; the launcher really is inside the installer and
+    /// nothing in it ends the heredoc early.
+    #[test]
+    fn every_script_writes_only_listed_keys() {
+        let lib = install_lib();
+        assert!(lib.contains(LAUNCHER) && !lib.contains("@@telepy_launcher@@"));
+        assert_eq!(LAUNCHER.matches("TELEPY_LAUNCHER_TEXT").count(), 0, "the launcher must not hold the heredoc's own delimiter");
+        assert!(LAUNCHER.ends_with('\n') && INSTALL_LIB.contains(LAUNCHER_MARK));
+        let join = include_str!("../../templates/join_install.sh");
+        assert_eq!(join.matches(INSTALL_LIB_MARK).count(), 1, "the join script has one place for the installer");
+        let mut written = Vec::new();
+        for text in [INSTALL_LIB, join] {
+            for line in text.lines() {
+                for call in ["ti_set ", "ti_add "] {
+                    for part in line.split(call).skip(1) {
+                        let name: String = part.chars().take_while(|c| c.is_ascii_uppercase() || *c == '_').collect();
+                        if !name.is_empty() {
+                            written.push(name);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(written.len() > 25, "{written:?}");
+        for name in &written {
+            assert!(def(name).is_some(), "{name} is written by a script but is not in KEYS");
+        }
+        // 檔案開頭那兩行由 ti_begin 直接寫。/ The file's first two lines are written by ti_begin itself.
+        assert!(INSTALL_LIB.contains(&format!("printf 'FORMAT={FORMAT}\\nINSTALL_ID=%s\\n' \"$TI_ID\"")), "ti_begin starts the file with its format and id");
+        for k in KEYS.iter().filter(|k| k.required && !["FORMAT", "INSTALL_ID"].contains(&k.name)) {
+            assert!(written.iter().any(|w| w == k.name), "no script writes the required key {}", k.name);
+        }
+    }
+
+    const GOOD: &str = "FORMAT=1\nINSTALL_ID=k7m2q9xd\nCLIENT=openssh\nCLIENT_BIN=/usr/bin/ssh\nGATEWAY_USER=telepy\nGATEWAY_HOST=gw.example\nGATEWAY_PORT=24242\nFORWARD=localhost:22\nSERVICE=systemd\n";
+
+    /// 一個暫存目錄裡的啟動腳本與設定檔。/ A launcher and its settings in a temporary folder.
+    fn install(conf: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let launcher = dir.path().join("telepy-k7m2q9xd.sh");
+        std::fs::write(&launcher, LAUNCHER).unwrap();
+        std::fs::write(dir.path().join("telepy-k7m2q9xd.install"), conf).unwrap();
+        (dir, launcher)
+    }
+
+    fn shells() -> Vec<&'static str> {
+        ["/bin/sh", "/bin/dash", "/bin/bash"].into_iter().filter(|s| std::path::Path::new(s).exists()).collect()
+    }
+
+    /// 啟動腳本不猜：設定不完整、格式比它新、檔案不是它的，都說原因並結束，什麼都不執行。
+    /// The launcher does not guess: incomplete settings, a newer format, a file that is not its own all end with the
+    /// reason and nothing is run.
+    #[test]
+    fn the_launcher_refuses_settings_it_cannot_run() {
+        let builtin = GOOD.replace("CLIENT=openssh", "CLIENT=builtin");
+        let cases: Vec<(String, &str)> = vec![
+            (GOOD.replace("FORWARD=localhost:22\n", ""), "has no FORWARD line"),
+            (GOOD.replace("GATEWAY_HOST=gw.example\n", ""), "has no GATEWAY_HOST line"),
+            (GOOD.replace("FORMAT=1", "FORMAT=2"), "is format 2; this launcher knows format 1"),
+            (GOOD.replace("FORMAT=1", "FORMAT=new"), "FORMAT is not a number"),
+            (GOOD.replace("FORMAT=1\n", ""), "has no FORMAT line"),
+            (GOOD.replace("INSTALL_ID=k7m2q9xd", "INSTALL_ID=xa6r6xpj"), "belongs to install xa6r6xpj"),
+            (GOOD.replace("INSTALL_ID=k7m2q9xd", "INSTALL_ID=../x"), "INSTALL_ID is not an install id"),
+            (GOOD.replace("CLIENT=openssh", "CLIENT=telnet"), "CLIENT is telnet"),
+            (format!("{GOOD}WAY=carrier-pigeon\n"), "WAY is carrier-pigeon"),
+            (format!("{builtin}KEY=/k\nWAY=auto\n"), "has no WS_URL line"),
+            (builtin.clone(), "has no KEY line"),
+            (format!("{GOOD}WAY=websocket\nWS_URL=wss://t/ws/gateway/\n"), "has no CARRIER line"),
+        ];
+        for sh in shells() {
+            let (_dir, launcher) = install(GOOD);
+            let ok = std::process::Command::new(sh).arg(&launcher).arg("show").output().unwrap();
+            assert!(ok.status.success(), "{sh}: {}", String::from_utf8_lossy(&ok.stderr));
+            assert_eq!(String::from_utf8_lossy(&ok.stdout).trim(), "/usr/bin/ssh -NT -o ExitOnForwardFailure=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=".to_string() + &format!("{}/telepy-k7m2q9xd.known_hosts -p 24242 -R 0:localhost:22 telepy-k7m2q9xd@gw.example", launcher.parent().unwrap().display()), "{sh}");
+            for (conf, why) in &cases {
+                let (_dir, launcher) = install(conf);
+                let out = std::process::Command::new(sh).arg(&launcher).arg("show").output().unwrap();
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(!out.status.success() && err.contains(why), "{sh} / {why}: {err}{}", String::from_utf8_lossy(&out.stdout));
+                assert!(err.starts_with("telepy: ") && err.lines().count() == 1, "one line saying why: {err}");
+            }
+            let out = std::process::Command::new(sh).arg(&launcher).arg("format-disk").output().unwrap();
+            assert_eq!(out.status.code(), Some(64), "{sh}");
+            // 代理：只有走網頁 port 才用；顯示時密碼遮掉，有沒有 scheme、密碼裡有沒有 @ 都一樣。
+            // A proxy: used for the web port only; shown without its password, with or without a scheme, with or
+            // without an @ in the password.
+            for (proxy, shown) in [("alice:pw@proxy:3128", "--proxy ***@proxy:3128"), ("http://u:p@ss@proxy:3128", "--proxy http://***@proxy:3128")] {
+                let (_dir, launcher) = install(&format!("{builtin}KEY=/k\nWAY=websocket\nWS_URL=wss://t/ws/gateway/\nHTTP_PROXY={proxy}\n"));
+                let out = std::process::Command::new(sh).arg(&launcher).arg("show").output().unwrap();
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(text.contains(shown) && !text.contains("pw@") && !text.contains("p@ss"), "{sh}: {text}");
+                let (_dir, launcher) = install(&format!("{builtin}KEY=/k\nWAY=ssh\nHTTP_PROXY={proxy}\n"));
+                let text = String::from_utf8_lossy(&std::process::Command::new(sh).arg(&launcher).arg("show").output().unwrap().stdout).into_owned();
+                assert!(text.contains("--no-proxy") && !text.contains("--proxy "), "straight to the SSH port there is no proxy: {sh}: {text}");
+            }
+            // 沒有設定檔。/ No settings file at all.
+            let (dir, launcher) = install(GOOD);
+            std::fs::remove_file(dir.path().join("telepy-k7m2q9xd.install")).unwrap();
+            let out = std::process::Command::new(sh).arg(&launcher).output().unwrap();
+            assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("no settings file"), "{sh}");
+        }
+    }
+
+    /// 值照寫的樣子進指令：空白、引號、`$`、`*` 都不會被 shell 再解讀一次；設定檔裡的東西不會被執行。
+    /// Values reach the command as written: spaces, quotes, `$`, `*` are not read by the shell a second time, and
+    /// nothing in the settings file is executed.
+    #[test]
+    fn values_are_passed_as_written_and_never_executed() {
+        for sh in shells() {
+            let dir = tempfile::tempdir().unwrap();
+            let marker = dir.path().join("ran");
+            let conf = format!("{GOOD}KEY=/home/pi/my key $(touch {m}) `touch {m}`\nARG=-o\nARG=SetEnv=A='b c' * ; touch {m}\nPROXY_COMMAND=ssh -W %h:%p \"jump host\"\n", m = marker.display()).replace("CLIENT_BIN=/usr/bin/ssh", &format!("CLIENT_BIN={}/args", dir.path().display()));
+            std::fs::write(dir.path().join("args"), "#!/bin/sh\nfor a in \"$@\"; do printf '[%s]\\n' \"$a\"; done\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.path().join("args"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            let launcher = dir.path().join("telepy-k7m2q9xd.sh");
+            std::fs::write(&launcher, LAUNCHER).unwrap();
+            std::fs::write(dir.path().join("telepy-k7m2q9xd.install"), &conf).unwrap();
+            let out = std::process::Command::new(sh).arg(&launcher).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{sh}: {}", String::from_utf8_lossy(&out.stderr));
+            assert!(text.contains(&format!("[/home/pi/my key $(touch {m}) `touch {m}`]\n", m = marker.display())), "{sh}: {text}");
+            assert!(text.contains(&format!("[SetEnv=A='b c' * ; touch {}]\n", marker.display())) && text.contains("[ProxyCommand=ssh -W %h:%p \"jump host\"]\n"), "{sh}: {text}");
+            assert!(!marker.exists(), "{sh}: something in the settings was executed");
+        }
+    }
+
+    /// 迴圈（沒有服務管理器的機器）：一個安裝只有一個迴圈；收到停止就把 client 一起停掉；設定檔不見了（卸載了）就自己結束。
+    /// The loop (a machine with no service manager): one loop per install; a stop takes the client with it; and when
+    /// the settings are gone (uninstalled) it ends by itself.
+    #[test]
+    fn the_loop_supervises_one_client_and_ends_with_its_settings() {
+        use std::os::unix::fs::PermissionsExt;
+        let sh = "/bin/sh";
+        if !std::path::Path::new(sh).exists() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let client = d.join("client");
+        std::fs::write(&client, format!("#!/bin/sh\necho started >> {}/ran\nexec sleep 300\n", d.display())).unwrap();
+        std::fs::set_permissions(&client, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let conf = GOOD.replace("SERVICE=systemd", "SERVICE=loop").replace("CLIENT_BIN=/usr/bin/ssh", &format!("CLIENT_BIN={}", client.display()));
+        let launcher = d.join("telepy-k7m2q9xd.sh");
+        std::fs::write(&launcher, LAUNCHER).unwrap();
+        std::fs::write(d.join("telepy-k7m2q9xd.install"), &conf).unwrap();
+        let pid_file = d.join("telepy-k7m2q9xd.pid");
+        let wait = |what: &str, ok: &dyn Fn() -> bool| {
+            for _ in 0..100 {
+                if ok() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            panic!("{what}");
+        };
+        let lines = || std::fs::read_to_string(d.join("ran")).map(|t| t.lines().count()).unwrap_or(0);
+        let alive = |pid: &str| std::process::Command::new("kill").args(["-0", pid]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+        let start = || std::process::Command::new(sh).arg(&launcher).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+
+        // 斷電後留下的 pid 檔，號碼現在是別的行程的：不能因此就不啟動（那是開機時唯一的一次機會）。
+        // A pid file left by a power cut, whose number now belongs to some other process: that must not keep the
+        // loop from starting (at boot this is its only chance).
+        let mut stranger = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        std::fs::write(&pid_file, format!("{}\n", stranger.id())).unwrap();
+        let mut first = start();
+        wait("the loop starts although the pid file names a live stranger", &|| lines() == 1 && std::fs::read_to_string(&pid_file).is_ok_and(|t| t.trim() != stranger.id().to_string()));
+        assert!(stranger.try_wait().unwrap().is_none(), "the stranger is left alone");
+        let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_string();
+        assert!(pid.bytes().all(|b| b.is_ascii_digit()) && !pid.is_empty() && alive(&pid), "the pid file holds the loop's pid: {pid:?}");
+        // 同一個安裝再起一個：它發現已經有一個在跑就離開，client 沒有被多開。/ A second one of the same install leaves
+        // when it finds the first; no second client is started.
+        let mut second = start();
+        assert!(second.wait().unwrap().success());
+        assert_eq!(lines(), 1);
+        // 停止：client 也跟著停，pid 檔拿掉。/ A stop takes the client with it and removes the pid file.
+        assert!(std::process::Command::new("kill").arg(&pid).status().unwrap().success());
+        assert!(first.wait().unwrap().success(), "a stopped loop ends cleanly");
+        // 卸載時也一樣：pid 檔指到別人的行程，不去動它。/ An uninstall too leaves a stranger a pid file names alone.
+        std::fs::write(&pid_file, format!("{}\n", stranger.id())).unwrap();
+        let gone = std::process::Command::new(sh).arg(&launcher).arg("uninstall").output().unwrap();
+        assert!(gone.status.success(), "{}", String::from_utf8_lossy(&gone.stderr));
+        assert!(stranger.try_wait().unwrap().is_none() && !launcher.exists(), "the uninstall removed the install and did not signal the stranger");
+        let _ = stranger.kill();
+        let _ = stranger.wait();
+        std::fs::write(&launcher, LAUNCHER).unwrap();
+        std::fs::write(d.join("telepy-k7m2q9xd.install"), &conf).unwrap();
+        wait("the pid file goes", &|| !pid_file.exists());
+        let child = std::process::Command::new("pgrep").args(["-P", &pid]).output().unwrap();
+        assert!(child.stdout.is_empty(), "the client went with its loop");
+
+        // 設定檔不見了：下一輪就自己結束，不會對著一條不存在的通道一直重試。/ The settings are gone: the next turn
+        // ends it instead of retrying a tunnel that no longer exists.
+        std::fs::remove_file(d.join("ran")).unwrap();
+        std::fs::write(&client, format!("#!/bin/sh\necho started >> {}/ran\nexit 1\n", d.display())).unwrap();
+        std::fs::write(d.join("telepy-k7m2q9xd.install"), &conf).unwrap();
+        let mut third = start();
+        wait("it runs again", &|| lines() >= 1 && pid_file.exists());
+        std::fs::remove_file(d.join("telepy-k7m2q9xd.install")).unwrap();
+        let ended = (0..200).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            third.try_wait().unwrap().is_some()
+        });
+        assert!(ended, "the loop went on without its settings");
+        assert!(lines() <= 2 && !pid_file.exists(), "no more tries after the settings went: {}", lines());
+    }
+}

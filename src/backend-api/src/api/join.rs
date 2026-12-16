@@ -49,6 +49,15 @@ const INSTALL: &str = include_str!("../../templates/join_install.sh");
 /// SSH over WebSocket 的裝置端小程式（純 python3 標準函式庫）。/ The device-side WebSocket carrier (python3 stdlib only).
 pub const WS_CLIENT: &str = include_str!("../../templates/telepy_ws.py");
 
+/// 加入腳本：先填它自己的變數，**再**把共用的安裝程式原封不動放進去。順序不能反：填變數的規則會把 `$$` 變成 `$`
+/// （啟動腳本用 `$$` 記自己的 pid），裝置上的啟動腳本就不是每台機器都相同的那一份了。
+/// The join script: its own variables are filled in first and **then** the shared installer goes in untouched. Not
+/// the other way round: the substitution turns `$$` into `$` (the launcher writes its pid with `$$`), and the
+/// launcher on the device would no longer be the one file every machine has.
+fn join_script_text(m: &std::collections::HashMap<&str, String>) -> String {
+    crate::scripts::safe_substitute(INSTALL, m).replace(crate::device_install::conf::INSTALL_LIB_MARK, &crate::device_install::conf::install_lib())
+}
+
 /// `/ws/gateway/` 的完整位址（`ws://` / `wss://`，依網站的 scheme）。/ The gateway WebSocket URL for this deployment.
 pub fn ws_url(base: &str) -> String {
     let base = base.trim_end_matches('/');
@@ -244,7 +253,7 @@ async fn carrier_binary(State(state): State<AppState>, Path(target): Path<String
 async fn install_script(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let mut m = HashMap::new();
     m.insert("server_url", base_url(&state, &headers));
-    text(StatusCode::OK, join::with_checksum(&crate::scripts::safe_substitute(INSTALL, &m)))
+    text(StatusCode::OK, join::with_checksum(&join_script_text(&m)))
 }
 
 /// 預檢用的 gateway 資料（公開：位址、port、帳號、host key、WebSocket 位址都不是祕密）。腳本在**消耗 token 之前**

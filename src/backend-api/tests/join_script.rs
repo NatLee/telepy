@@ -1,11 +1,11 @@
 //! 一鍵加入的**腳本本身**端到端：真的 `/bin/sh` 跑 `join_install.sh`，對著 lab 的真 gateway、真 HTTP listener 與一台 lab 機器
 //! （假 sshd，當「這台裝置的 SSH server」）。先 `--check`（不消耗 token：偵測、嚴格握手驗 host key、gateway 可達、
 //! keepalive 探測），再 `--token` 真的加入（`--service loop`，crontab 是 `<dir>/bin` 的替身，金鑰 / known_hosts / 紀錄都寫在
-//! 暫存目錄；`--authorized-keys` 指到 lab 機器那個帳號讀的檔案，所以 Telepy 的驗證登入是真的），最後跑它寫的 uninstall。
+//! 暫存目錄；`--authorized-keys` 指到 lab 機器那個帳號讀的檔案，所以 Telepy 的驗證登入是真的），最後跑啟動腳本的 uninstall。
 //! The join script itself, end to end on the lab: a real `/bin/sh`, the real gateway, the real HTTP listener and a lab
 //! machine as "this device's SSH server". `--check` first (no token), then a real join as a background loop (stub
 //! crontab; every file under a temp dir; the service key goes where the lab sshd reads it, so the verification login is
-//! real), then the uninstall script it wrote.
+//! real), then the launcher's uninstall.
 mod common;
 
 use std::path::{Path, PathBuf};
@@ -182,13 +182,19 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
     let ak = std::fs::read_to_string(&auth_keys).unwrap();
     assert_eq!(ak.lines().filter(|l| l.starts_with("ssh-ed25519 ")).count(), 1, "{ak}");
     assert!(pi.logins().iter().any(|l| l.user == me), "Telepy's verification login reached the device");
-    // 紀錄：裝了什麼、哪裡、以誰執行；沒有 token。/ The record: what, where, as whom; no token.
-    let record = std::fs::read_dir(&ssh_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "install")).expect("install record");
+    // 設定檔：這個安裝的每個值都在這裡（服務讀的就是它），加上裝了什麼、哪裡、以誰執行；沒有 token。
+    // The settings file: every value of the install (the service reads it), plus what, where, as whom; no token.
+    let record = std::fs::read_dir(&ssh_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.extension().is_some_and(|x| x == "install")).expect("settings file");
     let rec = std::fs::read_to_string(&record).unwrap();
-    for needle in ["SERVICE=loop", "CLIENT=OpenSSH_", "KEY_FORMAT=openssh", "KEEPALIVE=ssh", &format!("AUTHORIZED_KEYS={}", auth_keys.display()), &format!("TUNNEL_ID={tunnel_id}"), "CARRIER=none", "TRANSPORT=ssh"] {
-        assert!(rec.contains(needle), "missing {needle:?} in record:\n{rec}");
+    for needle in ["FORMAT=1\n", "SERVICE=loop\n", "CLIENT=openssh\n", "WAY=ssh\n", "GATEWAY_USER=telepy\n", &format!("GATEWAY_PORT={}\n", lab.gw_port), "KEY_FORMAT=openssh\n", "KEEPALIVE=30\n", "KEEPALIVE_COUNT=3\n", &format!("AUTHORIZED_KEYS={}\n", auth_keys.display()), &format!("TUNNEL_ID={tunnel_id}\n")] {
+        assert!(rec.contains(needle), "missing {needle:?} in the settings:\n{rec}");
     }
-    assert!(!rec.contains(&token) && !r.out.contains(&token[5..]), "neither the record nor the output shows the token");
+    assert!(!rec.contains("CARRIER=") && !rec.contains("WS_URL="), "the SSH port only: no carrier in the settings\n{rec}");
+    assert!(!rec.contains(&token) && !r.out.contains(&token[5..]), "neither the settings nor the output shows the token");
+    let conf = telepy_server::device_install::conf::Conf::parse(&rec);
+    assert_eq!(conf.check(), Ok(()), "{rec}");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&record).unwrap().permissions().mode() & 0o777, 0o600);
     // Telepy 記下了腳本偵測到的環境。/ Telepy recorded what the script found.
     let view = app.get(&format!("/api/reverse/server/{tunnel_id}/device-install"), Some(&alice.token)).await;
     let summary = view.json["join"]["summary"].as_str().unwrap_or("");
@@ -200,9 +206,41 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
     let files: Vec<String> = std::fs::read_dir(&ssh_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(!files.iter().any(|f| f.ends_with(".log")), "{files:?}");
     assert!(!crontab.contains(".log") && crontab.contains(">/dev/null 2>&1") && r.out.contains("Logs: none kept on this device."), "{crontab}\n{}", r.out);
+    // 啟動腳本：每台機器逐位元組相同（加入腳本填變數時不能動到它），會變的值一個都不在裡面。
+    // The launcher: byte for byte the same on every machine (filling in the join script's variables must not touch
+    // it), with none of the values in it.
     let record_stem = record.file_stem().unwrap().to_string_lossy().into_owned();
-    let runner = std::fs::read_to_string(ssh_dir.join(format!("{record_stem}.sh"))).unwrap();
-    assert!(runner.contains("reconnects forever") && !runner.contains(".log") && !runner.contains('>'), "{runner}");
+    let launcher = ssh_dir.join(format!("{record_stem}.sh"));
+    let runner = std::fs::read_to_string(&launcher).unwrap();
+    assert!(runner == telepy_server::device_install::conf::LAUNCHER, "the launcher on the device is not the one file:\n{runner}");
+    assert!(!runner.contains(&lab.gw_port.to_string()) && !runner.contains(".log"), "{runner}");
+    // 它會跑的指令，問它就知道；登入名稱帶著安裝代號。/ What it runs, by asking it; the login name carries the install id.
+    let shown = run_script(&launcher, &bin, &["show"]);
+    let install_id = record_stem.trim_start_matches("telepy-");
+    assert!(shown.status == 0 && shown.out.contains(&format!(" -p {} -R 0:127.0.0.1:{} telepy-{install_id}@127.0.0.1", lab.gw_port, pi.port)), "{}", shown.out);
+    assert!(files.iter().all(|f| !f.ends_with("-uninstall.sh") && !f.ends_with("-ws.sh")), "no uninstall script and no wrapper any more: {files:?}");
+
+    // 在同一個安裝上再跑一次（同一把金鑰 = 同一條通道、同一個代號）：照樣裝得起來，手加在「這台機器的」那一段的設定留著，
+    // 只有一個 client 在跑。/ The join run again over the same install (the same key = the same tunnel and id): it
+    // installs as before, a line added by hand to the machine's part of the settings stays, and one client runs.
+    {
+        let mut edited = std::fs::read_to_string(&record).unwrap();
+        edited.push_str("ARG=-o\nARG=LogLevel=ERROR\n");
+        std::fs::write(&record, edited).unwrap();
+        let again = app.post("/api/reverse/join", Some(&alice.token), json!({"name": "wrt-lab-again", "key_list": "empty"})).await;
+        let token_again = again.json["token"].as_str().unwrap().to_string();
+        let r = run_script(&script, &bin, &[&["--token", &token_again, "--via-ssh"][..], &common_args[..]].concat());
+        assert_eq!(r.status, 0, "{}", r.out);
+        for needle in ["registered as wrt-lab", "kept from the earlier settings of this install: ARG=-o ARG=LogLevel=ERROR", "login verified         yes", "process running        yes"] {
+            assert!(r.out.contains(needle), "missing {needle:?} in:\n{}", r.out);
+        }
+        let rec = std::fs::read_to_string(&record).unwrap();
+        assert!(rec.contains("ARG=-o\nARG=LogLevel=ERROR\n") && rec.matches("FORMAT=1\n").count() == 1, "{rec}");
+        let shown = run_script(&launcher, &bin, &["show"]);
+        assert!(shown.out.contains(" -o LogLevel=ERROR "), "{}", shown.out);
+        let clients = Command::new("pgrep").arg("-f").arg(format!("UserKnownHostsFile={}", ssh_dir.display())).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&clients.stdout).lines().count(), 1, "one client after the re-run");
+    }
 
     // --auto 真的加入：載體與包裝腳本放在金鑰旁、事實說裝了哪種、服務的 ssh 帶 ProxyCommand。
     // A real --auto join: the carrier and its wrapper next to the key, the facts say which one, the service's ssh has the ProxyCommand.
@@ -219,7 +257,7 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
         assert_eq!(r.status, 0, "{}", r.out);
         assert!(r.out.contains("login verified         yes") && r.out.contains("the tunnel will connect through ws://"), "{}", r.out);
         let names: Vec<String> = std::fs::read_dir(&auto_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        assert!(names.iter().any(|n| n.ends_with("-ws.sh")), "the wrapper is there: {names:?}");
+        assert!(!names.iter().any(|n| n.ends_with("-ws.sh")), "no wrapper: the launcher is the ProxyCommand: {names:?}");
         let rec2 = std::fs::read_to_string(auto_dir.join(names.iter().find(|n| n.ends_with(".install")).unwrap())).unwrap();
         let st2 = app.get(&format!("/api/join/{token2}/status"), None).await;
         let tid2: i64 = st2.text.lines().find_map(|l| l.strip_prefix("TUNNEL_ID=")).unwrap().parse().unwrap();
@@ -227,24 +265,30 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
         let carrier_fact = view2.json["join"]["facts"]["carrier"].as_str().unwrap_or("").to_string();
         if let Some(target) = cached {
             assert!(names.iter().any(|n| n.ends_with("-ws.bin")) && !names.iter().any(|n| n.ends_with("-ws.py")), "the binary, not the script: {names:?}");
-            assert!(rec2.contains("CARRIER=telepy-carrier") && rec2.contains("TRANSPORT=auto"), "{rec2}");
+            assert!(rec2.contains("-ws.bin\n") && rec2.contains("WAY=auto\n") && !rec2.contains("CARRIER_ARG="), "{rec2}");
             assert_eq!(carrier_fact, format!("binary {target}"), "{}", view2.text);
         } else {
             assert!(names.iter().any(|n| n.ends_with("-ws.py")), "{names:?}");
-            assert!(rec2.contains("CARRIER=python3"), "{rec2}");
+            assert!(rec2.contains("python3\n") && rec2.contains("-ws.py\n") && rec2.contains("CARRIER_ARG="), "{rec2}");
             assert_eq!(carrier_fact, "python3", "{}", view2.text);
         }
-        let wrapper = std::fs::read_to_string(auto_dir.join(names.iter().find(|n| n.ends_with("-ws.sh")).unwrap())).unwrap();
-        assert!(wrapper.contains(&format!("--tcp 127.0.0.1:{} ws://", lab.gw_port)), "{wrapper}");
-        assert!(wrapper.contains("\nexport TELEPY_USER_AGENT=Corp-Allowed/3.1%20%28lab%3B%20x%29\nexec "), "{wrapper}");
-        let uninstall2 = auto_dir.join(names.iter().find(|n| n.ends_with("-uninstall.sh")).unwrap());
-        assert_eq!(run_script(&uninstall2, &bin, &[]).status, 0);
+        // 網址、先試的 SSH port 與 User-Agent 都在設定檔；啟動腳本照它組出載體的指令。
+        // The URL, the SSH port to try first and the User-Agent are in the settings; the launcher builds the carrier's command from them.
+        assert!(rec2.contains("WS_URL=ws://") && rec2.contains("USER_AGENT=Corp-Allowed/3.1%20%28lab%3B%20x%29\n"), "{rec2}");
+        let launcher2 = auto_dir.join(names.iter().find(|n| n.ends_with(".sh")).unwrap());
+        assert!(std::fs::read_to_string(&launcher2).unwrap() == telepy_server::device_install::conf::LAUNCHER, "the same launcher as the other install's");
+        let shown2 = run_script(&launcher2, &bin, &["show"]);
+        assert!(shown2.out.contains(" carrier ") && shown2.out.contains(&format!("--tcp 127.0.0.1:{} ws://", lab.gw_port)), "{}", shown2.out);
+        let gone = run_script(&launcher2, &bin, &["uninstall"]);
+        assert_eq!(gone.status, 0, "{}", gone.out);
+        let left: Vec<String> = std::fs::read_dir(&auto_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with("telepy_tunnel_")).collect();
+        assert!(left.is_empty(), "everything but the key is gone: {left:?}");
     }
 
-    // 腳本寫的 uninstall：隧道斷、迴圈停、crontab 行走、紀錄與 known_hosts 刪，金鑰留著。
-    // The uninstall it wrote: the tunnel drops, the loop stops, the crontab line and the record go, the key stays.
-    let uninstall = std::fs::read_dir(&ssh_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.to_string_lossy().ends_with("-uninstall.sh")).expect("uninstall script");
-    let r = run_script(&uninstall, &bin, &[]);
+    // 啟動腳本的 uninstall：隧道斷、迴圈停、crontab 行走、設定檔與 known_hosts 刪，金鑰留著。
+    // The launcher's uninstall: the tunnel drops, the loop stops, the crontab line and the settings go, the key stays.
+    let uninstall = launcher.clone();
+    let r = run_script(&uninstall, &bin, &["uninstall"]);
     assert_eq!(r.status, 0, "{}", r.out);
     let port = u16::try_from(telepy_server::db::tunnels::by_id(&app.state.db, tunnel_id).await.unwrap().unwrap().reverse_port).unwrap();
     for _ in 0..100 {
@@ -254,7 +298,9 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(!app.state.status.listen_ports().map(|p| p.contains(&port)).unwrap_or(false), "the tunnel dropped after the uninstall");
-    assert!(!record.exists() && !uninstall.exists(), "record and uninstall script removed");
+    assert!(!record.exists() && !uninstall.exists(), "the settings and the launcher are removed");
+    let left: Vec<String> = std::fs::read_dir(&ssh_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with("telepy_tunnel_")).collect();
+    assert!(left.is_empty(), "everything but the key is gone: {left:?}");
     assert!(ssh_dir.join("telepy_tunnel_ed25519").exists(), "the key is kept");
     assert!(!std::fs::read_to_string(dir.join("crontab.txt")).unwrap().contains("@reboot"), "the crontab line is gone");
 }
@@ -359,18 +405,21 @@ async fn without_any_ssh_client_the_join_uses_the_built_in_one() {
     assert!(view.json["join"]["facts"]["compat"].is_null(), "no compat mode: {}", view.text);
     let names: Vec<String> = std::fs::read_dir(&ssh_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     let rec = std::fs::read_to_string(ssh_dir.join(names.iter().find(|n| n.ends_with(".install")).unwrap())).unwrap();
-    for needle in ["CLIENT=builtin", "KEY_FORMAT=openssh", "KEEPALIVE=ssh (built-in, 30 s)", "TRANSPORT=ssh"] {
-        assert!(rec.contains(needle), "missing {needle:?} in record:\n{rec}");
+    for needle in ["CLIENT=builtin\n", "KEY_FORMAT=openssh\n", "KEEPALIVE=30\n", "WAY=ssh\n", "-ws.bin\n"] {
+        assert!(rec.contains(needle), "missing {needle:?} in the settings:\n{rec}");
     }
     assert!(names.iter().any(|n| n.ends_with("-ws.bin")) && !names.iter().any(|n| n.ends_with("-ws.sh")), "the client binary, no wrapper: {names:?}");
-    let runner = std::fs::read_to_string(ssh_dir.join(names.iter().find(|n| n.ends_with(".sh") && !n.ends_with("-uninstall.sh")).unwrap())).unwrap();
-    assert!(runner.contains("-ws.bin tunnel --identity ") && runner.contains(&format!("--server 127.0.0.1:{}", lab.gw_port)) && runner.contains(&format!("--forward 0:127.0.0.1:{}", pi.port)), "{runner}");
+    // 內建 client 的指令也由同一支啟動腳本從設定檔組出來。/ The built-in client's command comes from the same launcher and settings.
+    let launcher = ssh_dir.join(names.iter().find(|n| n.ends_with(".sh")).unwrap());
+    assert!(std::fs::read_to_string(&launcher).unwrap() == telepy_server::device_install::conf::LAUNCHER);
+    let runner = run_with_path(&launcher, &path, &["show"]).out;
+    assert!(runner.contains("-ws.bin tunnel --identity ") && runner.contains(" --user telepy-") && runner.contains(&format!("--server 127.0.0.1:{}", lab.gw_port)) && runner.contains(&format!("--forward 0:127.0.0.1:{}", pi.port)), "{runner}");
     // 金鑰是 OpenSSH 格式（之後裝了 OpenSSH 也讀得懂）。/ The key is OpenSSH format.
     assert!(std::fs::read_to_string(ssh_dir.join("telepy_tunnel_ed25519")).unwrap().starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
 
     // 腳本寫的 uninstall：隧道斷、內建 client 與紀錄都走。/ The uninstall: the tunnel drops, the client and the record go.
-    let uninstall = ssh_dir.join(names.iter().find(|n| n.ends_with("-uninstall.sh")).unwrap());
-    let r = run_with_path(&uninstall, &path, &[]);
+    let uninstall = launcher.clone();
+    let r = run_with_path(&uninstall, &path, &["uninstall"]);
     assert_eq!(r.status, 0, "{}", r.out);
     let port = u16::try_from(telepy_server::db::tunnels::by_id(&app.state.db, tunnel_id).await.unwrap().unwrap().reverse_port).unwrap();
     for _ in 0..100 {
@@ -433,6 +482,6 @@ async fn the_join_finds_the_keys_file_the_server_reads_by_logging_in() {
     let rec = std::fs::read_to_string(&record).unwrap();
     assert!(rec.contains(&format!("AUTHORIZED_KEYS={}/authorized_keys2", ssh_dir.display())), "{rec}");
 
-    let uninstall = std::fs::read_dir(&ssh_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path()).find(|p| p.to_string_lossy().ends_with("-uninstall.sh")).expect("uninstall script");
-    assert_eq!(run_script(&uninstall, &bin, &[]).status, 0);
+    let launcher = record.with_extension("sh");
+    assert_eq!(run_script(&launcher, &bin, &["uninstall"]).status, 0);
 }

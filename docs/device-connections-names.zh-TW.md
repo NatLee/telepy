@@ -25,10 +25,10 @@
 |---|---|
 | systemd unit（system、`--user`，或 autossh 服務） | `telepy-<id>.service` |
 | launchd 工作 | `com.telepy.tunnel.<id>` |
-| 背景迴圈 | `~/.ssh/telepy-<id>.sh` |
+| 設定檔 | `~/.ssh/telepy-<id>.install` |
+| 啟動腳本 | `~/.ssh/telepy-<id>.sh` |
 | 主機金鑰 | `telepy-<id>.known_hosts` |
-| 解除安裝腳本 | `telepy-<id>-uninstall.sh` |
-| 網頁埠載體 | `telepy-<id>-ws.*` |
+| 網頁埠載體 | `telepy-<id>-ws.bin` 或 `-ws.py` |
 | Docker 容器 | `telepy-<id>` |
 
 unit 的說明只寫 `Telepy reverse tunnel <id>`。
@@ -36,7 +36,36 @@ unit 的說明只寫 `Telepy reverse tunnel <id>`。
 - 代號裡沒有使用者、網域或通道名稱，所以通道改名不必動到裝置。在通道頁搜尋代號，就找得到那條通道。
 - 用隨機而不用雜湊：沒有紀錄的話本來就算不回原名，而且雜湊會跟著 `SECRET_KEY` 一起變。
 - `telepy-` 前綴留著，讓裝置的管理員看得出這是什麼。一個看不出來歷、一直往外連 SSH 的服務，看起來實在很像惡意程式，這可不是你想留給別人家管理員的第一印象。
-- ssh 指令本身仍會寫出它連的伺服器（`telepy@<網域>`、`HostKeyAlias`），因為連線本身需要。
+- ssh 指令本身仍會寫出它連的伺服器（`telepy-<id>@<網域>`、`HostKeyAlias`），因為連線本身需要。
+
+### 設定收在一個檔案
+
+一個安裝的每個值都在同一個地方：`telepy-<id>.install`，一個放在金鑰旁邊、內容是 `KEY=VALUE` 的純文字檔。伺服器的位址與連接埠、金鑰、轉發的目標、keepalive、網頁埠的網址，每一項都只在那裡寫一次。
+
+其他檔案裡一個值都沒有：
+
+- **啟動腳本**（`telepy-<id>.sh`）在每台機器上都是同一個檔，逐位元組相同。它讀旁邊的設定檔，然後啟動 SSH client。設定檔只會被讀，不會被執行：值照寫的樣子取用，不加引號，也不展開任何東西。
+- **服務檔**（systemd unit、launchd plist、procd init 腳本）只寫「執行啟動腳本」和用哪個帳號執行。沒有服務管理器的機器，啟動腳本自己就是迴圈，由 crontab 的 `@reboot` 那一行啟動。
+
+所以要手動改什麼，改設定檔再重啟服務就好。檔案分成兩部分：`This machine's` 那一行以上的，Telepy 下次重裝時會重寫；以下的會保留（多加的 ssh 選項、你自己的 ProxyCommand 或跳板機、代理）。
+
+啟動腳本還能回答幾個問題：
+
+| 指令 | 做什麼 |
+|---|---|
+| `sh telepy-<id>.sh show` | 印出它會執行的指令，然後結束。代理的密碼會遮掉。 |
+| `sh telepy-<id>.sh try` | 把那道指令在前景跑一次、不帶轉發，看它為什麼連不上。 |
+| `sh telepy-<id>.sh uninstall` | 停掉服務，移除這個安裝的檔案。金鑰和 `authorized_keys` 裡那一行會留著。 |
+
+它守的幾條規則：
+
+- 誰執行啟動腳本，誰就擁有它。root 不會執行別的帳號改得動的啟動腳本或設定檔，所以系統服務會先降到跑通道的那個帳號，`uninstall` 也由那個帳號執行（動到系統檔時它會自己要求 sudo）。
+- 設定檔裡沒有金鑰、密碼或 token。唯一的例外是帶密碼的代理位址：它只留在裝置上，Telepy 不會把它讀回去。
+- 檔名是 `.install` 而不是 `.conf`：有人的 `~/.ssh/config` 裡若有 `Include *.conf`，ssh 會把它當成 ssh 設定來讀，讀到第一行就失敗。
+- 通道的 client 用 `telepy-<id>` 登入，Telepy 就是靠這個知道一條連線是哪個安裝開的。
+- 設定檔不見了，迴圈會自己停下來，不會對著一條已經不存在的通道一直重試。
+
+在這之前裝的照原樣繼續運作：它們的值還在服務檔、一支小包裝腳本和一支解除安裝腳本裡。兩種格式 Telepy 都讀得懂；改名、切換連線方式或重新執行一行指令加入，寫出來的就是新格式。
 
 ### 盤點裝了什麼
 
@@ -106,7 +135,7 @@ Windows 的腳本只會移除，盤點還沒做，只回報平台。
 
 ### 刪除時的清理
 
-- 刪除時認得新名稱的 unit、launchd 標籤、迴圈、解除安裝腳本、載體檔案和 `telepy-<id>.known_hosts`。
+- 刪除時認得新名稱的 unit、launchd 標籤、啟動腳本、設定檔、載體檔案和 `telepy-<id>.known_hosts`，不管這個安裝把它們放在哪個資料夾（加入時用了 `--ssh-dir` 的不在 `~/.ssh`；資料夾是從啟動它的那一行找到的）。較早的安裝留下的迴圈、包裝腳本和解除安裝腳本也一樣會清掉。
 - known_hosts 檔只在沒有任何 unit、plist、迴圈、`~/.ssh/config` 或 CLI 設定還在用時才刪。裝置常常也是某人的筆電，`~/.ssh/telepy_known_hosts` 可能是那台筆電 ssh config 的。
 - 一行指令加入重跑時，如果看到同一條通道用舊名稱裝的東西（`telepy-tunnel-<id>`），會先停掉、拿掉，再裝新的，兩個不會搶同一條通道。
 
