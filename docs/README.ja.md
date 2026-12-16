@@ -33,7 +33,10 @@
 
 | ドキュメント | 内容 |
 | --- | --- |
-| [バックエンドがデバイスに接続する仕組み](./device-connections.ja.md) | 共有接続、ホスト鍵の確認、マシンの識別、2 つの接続方法（SSH と WebSocket） |
+| [バックエンドがデバイスに接続する仕組み](./device-connections.ja.md) | バックエンドからデバイスの sshd までの接続の全体像、ポートの使われ方と足りなくなるか、まだできていないこと、テスト |
+| [接続経路：デバイスからゲートウェイまで](./device-connections-gateway.ja.md) | SSH ポート、Web ポート（WebSocket）、自動、内蔵 SSH クライアント、自前のキャリア、PROXY protocol |
+| [鍵、マシンの識別、共有接続](./device-connections-identity.ja.md) | 鍵によるトンネルの識別、ホスト鍵の固定、1 台のマシンに持ち主は 1 人、トンネルごとのサービス鍵、デバイスとアカウントごとに 1 本の共有接続 |
+| [Telepy がデバイスに残すもの](./device-connections-names.ja.md) | インストール ID、インストール内容の調査、オフラインにせずに名前を変える、余分なコピー |
 | [レイテンシの数字の出どころ](./latency-deep-dive.ja.md) | 各区間をどう測り、どう表示するか |
 | [ベンチマーク：Django 対 Rust](./benchmarks.ja.md) | バックエンドを書き直したときの実測値 |
 | [README のスクリーンショットの作り方](./screenshots/README.ja.md) | すべての画像の元になっているデモサーバー |

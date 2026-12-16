@@ -178,7 +178,7 @@ Your computer ─ ssh ─ Telepy ═ tunnel ═ device. The dialog explains what
 
 Find it: **SSH config → About these ways**, next to "Reach Telepy via".
 
-Your computer reaches Telepy either on the SSH port or through the web port. That choice is separate from how the device dials in. More in [How the backend reaches devices](./device-connections.md).
+Your computer reaches Telepy either on the SSH port or through the web port. That choice is separate from how the device dials in. More in [How the backend reaches devices](./device-connections-gateway.md#laptops-on-the-web-port).
 
 ![How your computer reaches Telepy, next to how the device connects](images/en/transport-info.png)
 

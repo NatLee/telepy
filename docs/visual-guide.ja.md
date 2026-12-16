@@ -178,7 +178,7 @@ guacd 経由の RDP / VNC と、ブラウザ内でデコードする RustDesk �
 
 場所：**SSH 設定 → それぞれの方法について**。「Telepy への接続方法」の隣にあります。
 
-あなたのコンピューターは、SSH ポートか Web ポートのどちらかで Telepy に届きます。これはデバイスの接続方法とは別の話です。詳細は[バックエンドがデバイスに届くしくみ](./device-connections.ja.md)へ。
+あなたのコンピューターは、SSH ポートか Web ポートのどちらかで Telepy に届きます。これはデバイスの接続方法とは別の話です。詳細は[バックエンドがデバイスに届くしくみ](./device-connections-gateway.ja.md#ノート-pc-から-web-ポートで)へ。
 
 ![コンピューターが Telepy に届く方法を、デバイスの接続方法と並べて示す](images/ja/transport-info.png)
 

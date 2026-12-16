@@ -119,7 +119,7 @@ Online / recovered is only sent after an offline / degraded was sent. Only chang
 
 ### Device carrier updates
 
-`carriers.*` is about the **device carriers** this server hands out: the program a device's tunnel uses to come in over the web port (see [How the backend reaches devices](./device-connections.md)).
+`carriers.*` is about the **device carriers** this server hands out: the program a device's tunnel uses to come in over the web port (see [How the backend reaches devices](./device-connections-gateway.md#which-carrier-a-device-gets)).
 
 - `carriers.updated`: copies were replaced with a newer release, either by the daily automatic update or by an admin under **Server health → Companion services → Device carriers**. `data` has `tag`, `targets` and `by` (`by` is null when it was automatic).
 - `carriers.update_failed`: the daily update couldn't read or fetch the latest release (`data.error`). The same error is sent only once, and the copies already on the server keep being served.

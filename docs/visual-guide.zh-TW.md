@@ -178,7 +178,7 @@ Telepy 每天會用一支唯讀腳本登入每台已連線的裝置，讀取作�
 
 位置：**SSH 設定 → 這幾種方式是什麼？**，在「連到 Telepy 的方式」旁邊。
 
-你的電腦連到 Telepy，可以走 SSH 連接埠，也可以走網頁連接埠；這和裝置怎麼撥進來是兩回事。細節請看[後端如何連到裝置](./device-connections.zh-TW.md)。
+你的電腦連到 Telepy，可以走 SSH 連接埠，也可以走網頁連接埠；這和裝置怎麼撥進來是兩回事。細節請看[後端如何連到裝置](./device-connections-gateway.zh-TW.md#筆電走網頁埠)。
 
 ![你的電腦怎麼連到 Telepy，與裝置的連線方式並列](images/zh-TW/transport-info.png)
 
