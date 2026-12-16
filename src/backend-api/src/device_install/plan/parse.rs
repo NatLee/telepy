@@ -33,6 +33,13 @@ pub struct SshSpec {
     /// (`telepy-carrier tunnel`): its own connection settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub builtin: Option<Builtin>,
+    /// 不是 OpenSSH，是 Dropbear 的 dbclient（一鍵加入在沒有 OpenSSH、也沒有內建 client 可用的路由器上裝的）。它的選項
+    /// 不一樣（keepalive 是 `-K`，代理指令是 `-J`，沒有 `UserKnownHostsFile`），新安裝照它的寫法組指令。
+    /// Not OpenSSH but Dropbear's dbclient (what the join installs on a router with neither OpenSSH nor a usable
+    /// built-in client). Its options differ (`-K` is the keepalive, `-J` a proxy command, no `UserKnownHostsFile`),
+    /// and the new install's command is built its way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dbclient: bool,
 }
 
 /// `telepy-carrier tunnel` 指令列裡的連線設定（`program` 是那個 binary；金鑰、目標、gateway 在 [`SshSpec`] 共用的欄位）。
@@ -167,6 +174,7 @@ fn parse_builtin(program: &str, args: &[&str]) -> Option<SshSpec> {
         proxy_jump: None,
         keep: vec![],
         builtin: Some(b),
+        dbclient: false,
     })
 }
 
@@ -180,6 +188,9 @@ pub fn parse_ssh(line: &str) -> Option<SshSpec> {
     let program = (*words.first()?).to_string();
     if words.get(1) == Some(&"tunnel") {
         return parse_builtin(&program, words.get(2..).unwrap_or_default());
+    }
+    if base_name(&program) == "dbclient" {
+        return parse_dbclient(&program, words.get(1..).unwrap_or_default());
     }
     if base_name(&program) != "ssh" {
         return None;
@@ -268,5 +279,89 @@ pub fn parse_ssh(line: &str) -> Option<SshSpec> {
     if !dest.contains('@') {
         dest = format!("{}@{dest}", login?);
     }
-    Some(SshSpec { program, key, port, target: target?, dest, proxy_command: proxy, proxy_jump: jump, keep, builtin: None })
+    Some(SshSpec { program, key, port, target: target?, dest, proxy_command: proxy, proxy_jump: jump, keep, builtin: None, dbclient: false })
+}
+
+/// dbclient 帶值的短選項（`dbclient -h`）。/ dbclient's short options that take a value.
+const DBCLIENT_VALUE_FLAGS: &str = "pliLRWKIBJcmbos";
+
+/// `dbclient …`：金鑰（`-i`）、port、轉到哪裡（`-R`）、目的地、代理指令（`-J`，它的值是一道指令，/proc 裡的空白分不出
+/// 邊界，所以讀到下一個選項為止）。`-K` 留在 `keep`（新安裝的 keepalive）；`-I` 與 `-o ExitOnForwardFailure` 是啟動腳本
+/// 自己會加的，不帶；其他帶值的選項照舊。
+/// A `dbclient …` line: the key (`-i`), the port, where the forward leads (`-R`), the destination and the proxy
+/// command (`-J`: its value is a command, and /proc has lost where it ends, so it runs to the next option). `-K`
+/// stays in `keep` (the new install's keepalive); `-I` and `-o ExitOnForwardFailure` are the launcher's own and are
+/// not carried; other options with a value stay.
+fn parse_dbclient(program: &str, args: &[&str]) -> Option<SshSpec> {
+    let (mut key, mut port, mut target, mut dest, mut proxy, mut login) = (None, None, None, None, None, None);
+    let mut keep: Vec<String> = vec![];
+    let mut i: usize = 0;
+    while let Some(&w) = args.get(i) {
+        i = i.saturating_add(1);
+        let Some(flags) = w.strip_prefix('-').filter(|f| !f.is_empty()) else {
+            // 第二個不帶選項的字：分不出哪個才是目的地（多半是代理指令裡的），不猜。/ A second bare word: which one is
+            // the destination cannot be told (most likely one belongs to a proxy command), so no guess.
+            if dest.is_some() {
+                return None;
+            }
+            dest = Some(w.to_string());
+            continue;
+        };
+        // 一個字裡可以疊好幾個不帶值的選項，帶值的在最後（值黏在後面，或是下一個字）。
+        // Value-less options may be clustered in one word, with one that takes a value last (the value glued on, or
+        // the next word).
+        let Some((at, flag)) = flags.char_indices().find(|(_, c)| DBCLIENT_VALUE_FLAGS.contains(*c)) else { continue };
+        let glued = flags.get(at.saturating_add(flag.len_utf8())..).unwrap_or_default();
+        let value = if glued.is_empty() {
+            let v = args.get(i).map(|s| s.to_string());
+            i = i.saturating_add(1);
+            v?
+        } else {
+            glued.to_string()
+        };
+        match flag {
+            // 金鑰、port、代理指令各只該有一個。出現第二個 = `-J` 的值（一道指令）自己帶了選項，/proc 裡分不出它在哪裡結束：
+            // 讀錯會把代理指令的金鑰與 port 當成通道的，所以不讀。
+            // One key, one port, one proxy command. A second one means the `-J` value (a command) has options of its
+            // own, and /proc has lost where it ends: a wrong read would take the proxy command's key and port for the
+            // tunnel's, so the line is not read at all.
+            'i' | 'p' | 'J' if (flag == 'i' && key.is_some()) || (flag == 'p' && port.is_some()) || (flag == 'J' && proxy.is_some()) => return None,
+            'i' => key = Some(value),
+            'p' => port = value.parse::<u16>().ok(),
+            'l' => login = Some(value),
+            'R' => target = forward_target(&value).or(target),
+            'J' => {
+                let mut words = vec![value];
+                while let Some(next) = args.get(i).filter(|n| !n.starts_with('-')) {
+                    words.push((*next).to_string());
+                    i = i.saturating_add(1);
+                }
+                // 讀到指令列的結尾：最後一個字是目的地，不是代理指令的一部分。/ Read to the end of the line: the last
+                // word is the destination, not part of the proxy command.
+                if args.get(i).is_none() && dest.is_none() && words.len() > 1 {
+                    dest = words.pop();
+                } else if words.len() > 1 && args.get(i).is_some() {
+                    // 好幾個字的代理指令後面還有選項：分不出那些是它的還是通道的（dbclient 的選項可以寫在主機後面），不讀。
+                    // Telepy 自己寫的是一個字（包裝腳本）。
+                    // A proxy command of several words with options after it: whose they are cannot be told (dbclient
+                    // takes options after the host), so the line is not read. Telepy's own is one word (the wrapper).
+                    return None;
+                }
+                proxy = Some(words.join(" "));
+            }
+            'K' => keep.extend(["-K".to_string(), value]),
+            'I' | 'L' | 'W' => {}
+            'o' => {
+                if !value.split('=').next().is_some_and(|k| k.eq_ignore_ascii_case("ExitOnForwardFailure")) {
+                    keep.extend(["-o".to_string(), value]);
+                }
+            }
+            other => keep.extend([format!("-{other}"), value]),
+        }
+    }
+    let mut dest = dest?;
+    if !dest.contains('@') {
+        dest = format!("{}@{dest}", login?);
+    }
+    Some(SshSpec { program: program.to_string(), key, port, target: target?, dest, proxy_command: proxy, proxy_jump: None, keep, builtin: None, dbclient: true })
 }

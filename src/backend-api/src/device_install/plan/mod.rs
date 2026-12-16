@@ -129,6 +129,10 @@ pub enum Blocker {
     UnknownOwner,
     /// 路徑或參數有空白 / 特殊字元。/ A path or argument with spaces or special characters.
     OddCommand,
+    /// dbclient 跑的服務不能從這裡換連線方式（它把主機釘在帳號自己的 known_hosts 裡，換主機要在裝置上重新加入）；
+    /// 更新檔案（路線不變）可以。/ A dbclient service cannot be switched from here (it pins the host in the account's
+    /// own known_hosts, so a new host needs a re-join on the device); updating its files (the same route) can.
+    Dbclient,
     /// 只有 Telepy 不會自動換的種類（OpenWrt 的 init.d 腳本）。/ Only kinds Telepy does not replace (OpenWrt init scripts).
     Unsupported,
     /// 已經由用代號取名的服務在跑，剩下的是多出來的一份：拿掉它，不必改名。/ Already running under its own name; what

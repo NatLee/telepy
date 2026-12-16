@@ -201,3 +201,65 @@ fn a_built_in_client_service_is_renamed_and_switched() {
     assert!(parts.iter().any(|x| x.kind == "process" && x.private) && parts.iter().any(|x| x.kind == "service" && x.private));
     assert_eq!(plan(&builtin_router(), &Names::new("47xzwr2e")).unwrap_err(), Blocker::NothingToRename);
 }
+
+/// dbclient 跑的服務（沒有 OpenSSH、也沒有內建 client 可用的路由器）：讀得出它的指令，更新檔案時新安裝照 dbclient 的
+/// 寫法組指令、路線照舊；換連線方式不行（它把主機釘在帳號自己的 known_hosts 裡）。
+/// A service run by dbclient (a router with neither OpenSSH nor a usable built-in client): its command is read, an
+/// update of the files builds the new install's command dbclient's way with the route kept; a switch is not possible
+/// (it pins the host in the account's own known_hosts).
+#[test]
+fn a_dbclient_service_is_read_and_updated_with_its_route_kept() {
+    let names = Names::new("q7h3m2ka");
+    let line = "12574 /usr/bin/dbclient -N -T -K 30 -I 0 -o ExitOnForwardFailure=yes -J /root/.ssh/telepy-47xzwr2e-ws.sh -i /root/.ssh/telepy_tunnel_dropbear -p 56767 -R 0:192.168.1.1:22 telepy@telepy-ssh.natlee.info";
+    let s = parse_ssh(line).unwrap();
+    assert!(s.dbclient && s.builtin.is_none());
+    assert_eq!((s.program.as_str(), s.key.as_deref(), s.port, s.target.as_str(), s.dest.as_str()), ("/usr/bin/dbclient", Some("/root/.ssh/telepy_tunnel_dropbear"), Some(56767), "192.168.1.1:22", "telepy@telepy-ssh.natlee.info"));
+    assert_eq!((s.proxy_command.as_deref(), s.keep.clone()), (Some("/root/.ssh/telepy-47xzwr2e-ws.sh"), vec!["-K".to_string(), "30".to_string()]));
+    // 選項疊在一起、-J 在最後、值黏在選項後面、自己的代理指令（有空白）。/ Clustered flags, -J last, a glued value,
+    // an own proxy command with spaces.
+    let s2 = parse_ssh("1 dbclient -NT -K60 -c aes128-ctr -i /k -p 22 -R 0:localhost:22 -J /usr/bin/corkscrew proxy 3128 h 22 telepy@h").unwrap();
+    assert_eq!((s2.proxy_command.as_deref(), s2.dest.as_str(), s2.keep.clone()), (Some("/usr/bin/corkscrew proxy 3128 h 22"), "telepy@h", ["-K", "60", "-c", "aes128-ctr"].map(String::from).to_vec()));
+    assert!(parse_ssh("1 dbclient -N -i /k -p 22 telepy@h").is_none(), "no forward: not a tunnel");
+    // 代理指令自己帶選項：/proc 裡分不出它在哪裡結束，讀錯會把它的金鑰與 port 當成通道的，所以整行不讀。
+    // A proxy command with options of its own: /proc has lost where it ends, and a wrong read would take its key and
+    // port for the tunnel's, so the line is not read.
+    for odd in [
+        "1 dbclient -N -i /tunnel -p 24242 -R 0:127.0.0.1:22 -J dbclient -i /jump -p 2222 -B gw:24242 alice@bastion telepy@gw",
+        "1 dbclient -N -R 0:127.0.0.1:22 -J dbclient -i /jump -B gw:24242 alice@bastion -i /tunnel -p 24242 telepy@gw",
+        "1 dbclient -N -i /tunnel -p 24242 -R 0:127.0.0.1:22 telepy@gw other@word",
+        "1 dbclient -N -i /tunnel -p 24242 -R 0:localhost:22 -J dbclient alice@jump -B gw:24242 telepy@gw",
+    ] {
+        assert!(parse_ssh(odd).is_none(), "{odd}");
+    }
+
+    let mut r = router();
+    r[0].items[1] = item("found", "process", line);
+    let p = plan(&r, &names).unwrap();
+    assert_eq!((p.method, p.spec.dbclient), (Method::Procd, true));
+    let set = settings(&p, &names, "telepy-telepy.natlee.info-56767", true);
+    let get = |k: &str| set.iter().find(|x| x.key == k).map(|x| x.value.as_str());
+    assert_eq!((get("CLIENT"), get("CLIENT_BIN"), get("KEEPALIVE"), get("GATEWAY_PORT"), get("KEY")), (Some("dbclient"), Some("/usr/bin/dbclient"), Some("30"), Some("56767"), Some("/root/.ssh/telepy_tunnel_dropbear")), "{set:?}");
+    assert!(!set.iter().any(|x| ["HOST_KEY_ALIAS", "HOST_KEY_CHECK", "KNOWN_HOSTS", "ARG", "PROXY_COMMAND", "KEEPALIVE_COUNT"].contains(&x.key)), "dbclient has no known_hosts file of its own, and the join's wrapper is not the owner's proxy: {set:?}");
+    assert_eq!(carrier_plan(&p), CarrierPlan::Reuse { wrapper: "/root/.ssh/telepy-47xzwr2e-ws.sh".into() });
+    let shown = super::tests::launched(&set, &names, &[("WAY", "auto"), ("WS_URL", "wss://telepy.natlee.info/ws/gateway/"), ("CARRIER", "/root/.ssh/telepy-q7h3m2ka-ws.bin")]);
+    assert_eq!(
+        shown.lines().next().unwrap_or_default(),
+        "/usr/bin/dbclient -N -T -K 30 -I 0 -o ExitOnForwardFailure=yes -J /bin/sh 'LAUNCHER_DIR/telepy-q7h3m2ka.sh' carrier -i /root/.ssh/telepy_tunnel_dropbear -p 56767 -R 0:192.168.1.1:22 telepy-q7h3m2ka@telepy-ssh.natlee.info"
+    );
+    // 它在共用 known_hosts 裡加過的那幾行（舊紀錄裡列著）帶到新設定檔，之後才刪得掉。
+    // The lines it added to the shared known_hosts (listed in the old record) are carried into the new settings, so
+    // they can still be removed later.
+    let script = install_script(&p, &names, &set, "", false, Some("47xzwr2e"));
+    assert!(script.contains("OLD_CONF='/root/.ssh/telepy-47xzwr2e.install'") && script.contains("DBCLIENT_KNOWN_HOSTS KNOWN_HOSTS_LINE"), "{script}");
+    // 沒有載體的（只走 SSH 的 port）。/ Without a carrier (the SSH port only).
+    let mut plain = router();
+    plain[0].items[1] = item("found", "process", "12574 /usr/bin/dbclient -N -T -K 30 -I 0 -o ExitOnForwardFailure=yes -i /root/.ssh/telepy_tunnel_dropbear -p 56767 -R 0:192.168.1.1:22 telepy@telepy-ssh.natlee.info");
+    let q = plan(&plain, &names).unwrap();
+    let line = super::tests::launched(&settings(&q, &names, "x", true), &names, &[]);
+    assert_eq!(line.trim(), "/usr/bin/dbclient -N -T -K 30 -I 0 -o ExitOnForwardFailure=yes -i /root/.ssh/telepy_tunnel_dropbear -p 56767 -R 0:192.168.1.1:22 telepy-q7h3m2ka@telepy-ssh.natlee.info");
+    // 這一行只有登入名稱帶著代號；GATEWAY_USER 不叫 telepy 時也要認得出是新安裝的（不然拆舊的時候會連它一起停）。
+    // Only the login carries the id on this line; with another GATEWAY_USER it must still be known as the new
+    // install's (else removing the old one would stop it too).
+    assert!(names.owns(line.trim()) && names.owns("/usr/bin/dbclient -N -i /k -p 1 -R 0:127.0.0.1:22 relay-q7h3m2ka@gw"));
+    assert!(!names.owns("/usr/bin/dbclient -N -i /k -p 1 -R 0:127.0.0.1:22 relay@gw") && !Names::new("zzzzzzzz").owns(line.trim()));
+}

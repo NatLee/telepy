@@ -179,8 +179,35 @@ pub async fn view(state: &AppState, tunnel: &Tunnel) -> sqlx::Result<Value> {
     // 換連線方式：用一個不存在的代號排計畫，現在的服務（不論叫什麼）都算「要換掉的」。
     // Switching: plan with an id nothing uses, so the current service (whatever its name) is the one to replace.
     let switch = match plan::plan(&survey, &Names::new("switchprobe")) {
+        Ok(p) if p.spec.dbclient => json!({ "possible": false, "blocker": plan::Blocker::Dbclient, "way_in": tunnel.way_in }),
         Ok(p) => json!({ "possible": true, "blocker": null, "way_in": tunnel.way_in, "old": p.old }),
         Err(b) => json!({ "possible": false, "blocker": b, "way_in": tunnel.way_in }),
+    };
+    // 格式：盤點過才知道（設定檔有 `FORMAT=` = 新格式）。更新檔案 = 把較早格式的換成新格式、怎麼連照舊；跟換連線方式用
+    // 同一個計畫（現在的服務就是要換掉的），已經是新格式就沒有東西要做。
+    // The layout is known once surveyed (a settings file with a `FORMAT=` line = the settings layout). Updating the
+    // files moves an earlier-layout install to it with the way it connects unchanged; the plan is the switch's (the
+    // current service is what gets replaced), and there is nothing to do when it is in that layout already.
+    let surveyed = row.as_ref().is_some_and(|r| r.surveyed_at.is_some());
+    let in_settings = row.as_ref().is_some_and(|r| settings_layout(r.survey.as_deref(), &id));
+    // 「較早的格式」要有證據：上次盤點成功、看得懂至少一個帳號（Windows 只回報平台，失敗的盤點什麼都沒看到）。
+    // "The earlier layout" needs evidence: the last survey worked and read at least one account (Windows only reports
+    // the platform, a failed survey saw nothing).
+    let seen = surveyed && row.as_ref().is_some_and(|r| r.survey_error.is_none()) && survey.iter().any(|a| a.platform == Some(tunnel_service::Platform::Posix) && a.error.is_none());
+    let layout = if in_settings { json!("settings") } else if seen { json!("earlier") } else { Value::Null };
+    let update = if in_settings {
+        json!({ "possible": false, "blocker": null })
+    } else if !seen {
+        json!({ "possible": false, "blocker": plan::Blocker::NotSurveyed })
+    } else if !extra.is_empty() {
+        // 多出來的那份先拿掉：用新代號排計畫時分不出哪個才是現在的。/ An extra copy goes first: a plan under a fresh
+        // id cannot tell which one is the current service.
+        json!({ "possible": false, "blocker": plan::Blocker::Extra })
+    } else {
+        match plan::plan(&survey, &Names::new("switchprobe")) {
+            Ok(p) => json!({ "possible": true, "blocker": null, "old": p.old }),
+            Err(b) => json!({ "possible": false, "blocker": b }),
+        }
     };
     let rename = match &planned {
         Ok(p) => json!({
@@ -229,6 +256,8 @@ pub async fn view(state: &AppState, tunnel: &Tunnel) -> sqlx::Result<Value> {
         "rename": rename,
         "tidy": tidy,
         "switch": switch,
+        "layout": layout,
+        "update": update,
         "renamed_at": row.as_ref().and_then(|r| r.renamed_at.as_deref()).map(db_to_iso_utc_z),
         "renamed_from": renamed_from,
         // 裝置上的載體：最近一次檢查的結果（`carrier_check`）。/ The device's carrier: the latest check.
@@ -335,7 +364,7 @@ impl Run<'_> {
 
 /// 把裝置上跑這條隧道的服務換成用安裝代號取名的新服務（先接上再拆舊的）。/ Rename the device's service, make-before-break.
 pub async fn rename(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report, RenameError> {
-    replace(state, tunnel, by, None).await
+    replace(state, tunnel, by, None, false).await
 }
 
 /// 換連線方式（例如改成自動）：同一套先接上再拆舊的，只是新服務用**新的安裝代號**取名（才能跟現在的並存），連到現在的
@@ -344,10 +373,21 @@ pub async fn rename(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Repor
 /// after a **fresh install id** (so it can run next to the current one), dials the current SSH host and carries the
 /// carrier when needed; once it took over the tunnel adopts the new id and the old one goes to the ledger.
 pub async fn switch_transport(state: &AppState, tunnel: &Tunnel, by: &str, switch: Switch) -> Result<Report, RenameError> {
-    replace(state, tunnel, by, Some(switch)).await
+    replace(state, tunnel, by, Some(switch), false).await
 }
 
-async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Switch>) -> Result<Report, RenameError> {
+/// 把較早格式的安裝換成設定檔格式，**怎麼連完全照舊**：同一個方法與帳號、同一台伺服器與 port、同一條路線（擁有者自己
+/// 的 ProxyCommand / 跳板機、載體與它的網址、代理都留著），只是換成新的安裝代號、值都收進設定檔。跟換連線方式一樣
+/// 先接上再拆舊的；跟它不同的是不重選路線，也不動「怎麼連」的紀錄。
+/// Move an earlier-layout install to the settings layout **with the way it connects left exactly as it is**: the same
+/// method and account, the same server and port, the same route (the owner's own ProxyCommand / jump host, the carrier
+/// and its URL, the proxy all stay); only a fresh install id, with every value in the settings file. Make-before-break
+/// like a switch; unlike one, no route is chosen anew and the recorded way in is not touched.
+pub async fn update_files(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report, RenameError> {
+    replace(state, tunnel, by, None, true).await
+}
+
+async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Switch>, update: bool) -> Result<Report, RenameError> {
     // 正在刪這條通道時也不動它的服務。/ Not while the tunnel is being deleted either.
     if crate::delete_runs::running(tunnel) {
         return Err(RenameError::Busy);
@@ -375,12 +415,19 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
         Ok(id) => id,
         Err(e) => return Ok(run.fail("survey", "internal", format!("{e:#}")).await),
     };
-    let id = match &switch {
-        Some(_) => match db::device_install::fresh_id(&state.db).await {
+    // 換連線方式與更新檔案都用新的代號（現在的服務在它眼裡就是「舊的」）；改名用現在的。
+    // A switch and an update of the files use a fresh id (the current service then counts as the older one); a rename
+    // uses the current one.
+    // 已經是設定檔格式的就不必更新（換連線方式、改名照常）。/ An install already in the settings layout needs no
+    // update (a switch or a rename goes on as usual).
+    let fresh = switch.is_some() || update;
+    let id = if fresh {
+        match db::device_install::fresh_id(&state.db).await {
             Ok(id) => id,
             Err(e) => return Ok(run.fail("survey", "internal", format!("{e:#}")).await),
-        },
-        None => current.clone(),
+        }
+    } else {
+        current.clone()
     };
     run.report.transport = switch.as_ref().map(|s| s.transport.to_string());
     // 換連線方式前先確認伺服器這邊的 SSH 主機連得到（解析得到、不在 Cloudflare 的代理上），不然新服務裝了也連不上，
@@ -405,14 +452,37 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
         Ok(s) => s,
         Err(e) => return Ok(run.fail("survey", "survey_failed", e).await),
     };
+    if update {
+        // 看剛剛那次盤點（手上這份，不是資料庫裡記的）：擁有者可能已經在裝置上重新加入過（已經是設定檔格式），或多了一份。
+        // 排在計畫之前，計畫的錯誤才不會蓋過這兩個原因。
+        // Judged from the survey just made (the one in hand, not the stored row): the owner may have re-run the join
+        // on the device since (already the settings layout), or an extra copy may have appeared. Before the plan, so
+        // a planning error cannot hide either reason.
+        if in_settings_layout(&survey, &current) {
+            return Ok(run.fail("survey", "already_settings", "the install is in the settings layout already".into()).await);
+        }
+        if !plan::extra_services(&plan::parts(&survey, &Names::new(&current))).is_empty() {
+            return Ok(run.fail("survey", "extra", "an extra copy of the service is on the device: remove it first".into()).await);
+        }
+    }
     let mut p = match plan::plan(&survey, &names) {
         Ok(p) => p,
         Err(b) => {
             let code = serde_json::to_value(b).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-            return Ok(run.fail("survey", &code, format!("cannot rename automatically: {code}")).await);
+            return Ok(run.fail("survey", &code, format!("the service cannot be replaced automatically: {code}")).await);
         }
     };
     p.gateway_user = state.config.gateway_user.clone();
+    // 只走網頁 port 的內建 client 指令列沒有 SSH 的 port：這條通道是這台伺服器的，照這台的寫（不然設定檔會寫 22，之後盤點
+    // 會把它當成別台伺服器的）。
+    // A built-in client on the web port only names no SSH port: the tunnel is this server's, so this server's port
+    // is written (22 would make a later survey take the install for another server's).
+    if switch.is_none() && p.spec.builtin.is_some() && p.spec.port.is_none() {
+        p.spec.port = state.config.reverse_server_ssh_port.trim().parse::<u16>().ok();
+    }
+    if switch.is_some() && p.spec.dbclient {
+        return Ok(run.fail("survey", "dbclient", "a service run by dbclient cannot be switched from here: re-run the join on the device".into()).await);
+    }
     run.report.method = Some(p.method);
     run.report.account = Some(p.account.clone());
     run.report.new_name = Some(new_name(p.method, &names));
@@ -455,7 +525,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     // 自動但裝置上沒有任何載體：裝不經載體的（只走 SSH 的 port），不是失敗。/ Automatic with no carrier at all on the
     // device: the carrier-less service (the SSH port only) instead of a failure.
     let plain_ok = switch.as_ref().is_some_and(|s| s.transport == "auto");
-    let script = plan::install_script(&p, &names, &settings, if host_keys.is_empty() { "" } else { &known }, plain_ok, switch.as_ref().map(|_| current.as_str()));
+    let script = plan::install_script(&p, &names, &settings, if host_keys.is_empty() { "" } else { &known }, plain_ok, fresh.then_some(current.as_str()));
     let installed = exec::run_script(&conn.device, &script, INSTALL_TIMEOUT, MAX_OUTPUT).await;
     let items = match installed {
         Ok(r) => {
@@ -474,7 +544,11 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     }
     if let Some(f) = items.iter().find(|i| i.kind == "failed").or(if items.iter().any(|i| i.kind == "done") { None } else { items.last() }) {
         let detail = format!("{} {}", f.what, f.detail);
-        let code = if f.kind == "failed" && f.what == "carrier" { "no_carrier" } else { "install_failed" };
+        let code = match (f.kind.as_str(), f.what.as_str()) {
+            ("failed", "carrier") => "no_carrier",
+            ("failed", "proxy") => "proxy_unreadable",
+            _ => "install_failed",
+        };
         undo(&mut run, &conn, &p, &names, port).await;
         return Ok(run.fail("install", code, detail).await);
     }
@@ -544,10 +618,12 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     drop(conn);
     // 新服務接手了：換連線方式時隧道從這裡起用新的代號，舊的進紀錄；記下它現在怎麼連。
     // The new service took over: a switch makes the tunnel use the new id from here on and records the way in.
-    if let Some(sw) = &switch {
+    if fresh {
         if let Err(e) = db::device_install::adopt(&state.db, tunnel.id, &id, &tunnel.host_friendly_name, tunnel.user_id).await {
             tracing::warn!(tunnel = tunnel.id, error = %e, "cannot adopt the new install id");
         }
+    }
+    if let Some(sw) = &switch {
         let way = if run.report.no_carrier { "ssh" } else { sw.transport };
         if let Err(e) = db::tunnels::set_way_in(&state.db, tunnel.id, way).await {
             tracing::warn!(tunnel = tunnel.id, error = %e, "cannot record the new way in");
@@ -556,7 +632,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     run.step("switch", "done", None).await;
 
     // 6. 經新連線移除舊服務（留下金鑰與新服務）。/ Remove the older service over the new connection.
-    let ctx = tunnel_service::Context { install_id: Some(id.clone()), old_install: switch.as_ref().map(|_| current.clone()), ..tunnel_service::Context::load(state, tunnel).await };
+    let ctx = tunnel_service::Context { install_id: Some(id.clone()), old_install: fresh.then(|| current.clone()), ..tunnel_service::Context::load(state, tunnel).await };
     let prepared = tunnel_service::prepare_with(state, tunnel, &accounts, Mode::Relabel, &ctx).await;
     let removal = tunnel_service::finish_relabel(state, tunnel, prepared, old_conn, &id).await;
     // 放開 port 的鎖。舊服務沒停掉的話，退路留著（它還連著，新連線斷了還有它）。
@@ -582,6 +658,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     }
     let (kind, verb) = match &switch {
         Some(sw) => ("service_switched", format!("switched to {}, now", if run.report.no_carrier { "the SSH port only (no prebuilt telepy-carrier for the device and no python3 for the automatic way)" } else if sw.transport == "auto" { "automatic (the SSH port first, the web port when it is blocked)" } else if sw.transport == "websocket" { "the web port only" } else { "the SSH port only" })),
+        None if update => ("service_renamed", "moved to the settings layout (the way it connects unchanged), now".to_string()),
         None => ("service_renamed", "renamed to".to_string()),
     };
     state
@@ -698,6 +775,12 @@ pub async fn tidy(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report,
 /// Whether this install is in the settings layout (every value in the settings file, the service only starts the
 /// launcher): the removal script reports `note layout "settings <id>"` in a survey when the file has a `FORMAT=`
 /// line. Never surveyed = unknown, taken for the earlier layout.
+fn in_settings_layout(accounts: &[AccountResult], install_id: &str) -> bool {
+    let want = format!("settings {install_id}");
+    accounts.iter().any(|a| a.items.iter().any(|i| i.kind == "note" && i.what == "layout" && i.detail == want))
+}
+
+/// 同上，看資料庫裡記的那次盤點。/ The same, from the stored survey.
 pub fn settings_layout(survey: Option<&str>, install_id: &str) -> bool {
     settings_launcher(survey, install_id).is_some()
 }

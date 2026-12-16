@@ -67,6 +67,8 @@ A few rules it keeps:
 
 Installs made before this keep working as they are: their values are still in the service file, a small wrapper and an uninstall script. Telepy reads both layouts, and a rename, a switch or a re-run of the join writes the new one.
 
+To move one over without changing anything else, use **Update the files** under "On the device" (or `POST …/device-install/update`; the button appears when the last survey found the earlier layout). A new service under a new install id connects first, with the same account, server, port and route: your own ProxyCommand or jump host, the helper and its address, a proxy all stay. The old one is removed only after Telepy has logged in through the new one, the same handover a rename uses. An install run by Dropbear's `dbclient` is updated this way too; switching how it connects is not offered for it from the web app (run the join on the device again for that).
+
 ### Surveying what is installed
 
 The removal script that delete uses also has a survey mode. It changes nothing and only reports what it finds: unit and plist paths, loops, running ssh processes and their owners, crontab lines, containers, keys and known_hosts files.

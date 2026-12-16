@@ -13,7 +13,7 @@ import type { TranslationKey } from "@/locales/en";
 
 export type InstallMethod = "systemd" | "systemd_user" | "launchd_daemon" | "launchd_agent" | "loop" | "procd";
 
-export type RenameBlocker = "not_surveyed" | "windows" | "nothing_to_rename" | "no_process" | "unparsed" | "needs_root" | "unknown_owner" | "odd_command" | "unsupported" | "extra" | "nothing_extra";
+export type RenameBlocker = "not_surveyed" | "windows" | "nothing_to_rename" | "no_process" | "unparsed" | "needs_root" | "unknown_owner" | "odd_command" | "unsupported" | "extra" | "nothing_extra" | "dbclient";
 
 export interface InstallPart {
     kind: "service" | "process" | "cron" | "container" | "script" | "file";
@@ -67,6 +67,14 @@ export interface DeviceInstallView {
     tidy?: { possible: boolean; blocker: RenameBlocker | null; names: string[] };
     /** 換連線方式（例如改成自動）；舊後端沒有。/ Switching how it connects (e.g. to automatic); absent on older backends. */
     switch?: { possible: boolean; blocker: RenameBlocker | null; way_in: WayInSetup | null; old?: string[] };
+    /**
+     * 裝置上的檔案是哪一種格式：`settings` = 值都收在一個設定檔，`earlier` = 較早的格式（值寫在好幾個檔案裡），null = 還沒盤點；舊後端沒有。
+     * The files' layout on the device: `settings` = every value in one settings file, `earlier` = the earlier layout
+     * (values written into several files), null = not surveyed yet; absent on older backends.
+     */
+    layout?: "settings" | "earlier" | null;
+    /** 更新檔案：換成設定檔格式，怎麼連照舊。/ Updating the files: to the settings layout, the way it connects unchanged. */
+    update?: { possible: boolean; blocker: RenameBlocker | null; old?: string[] };
     renamed_at: string | null;
     renamed_from: string[];
     /** 一鍵加入腳本回報的環境（沒有一鍵加入過 = null）。/ What the join script found (null when never joined that way). */
@@ -257,6 +265,7 @@ export const BLOCKER_KEY: Record<RenameBlocker, TranslationKey> = {
     unsupported: "deviceInstall.block.unsupported",
     extra: "deviceInstall.block.extra",
     nothing_extra: "deviceInstall.block.nothing_extra",
+    dbclient: "deviceInstall.block.dbclient",
 };
 
 const FAILURE_KEY: Record<string, TranslationKey> = {
@@ -271,6 +280,8 @@ const FAILURE_KEY: Record<string, TranslationKey> = {
     device_offline: "deviceInstall.fail.device_offline",
     connection_lost: "deviceInstall.fail.connection_lost",
     no_carrier: "deviceInstall.fail.no_carrier",
+    already_settings: "deviceInstall.fail.already_settings",
+    proxy_unreadable: "deviceInstall.fail.proxy_unreadable",
 };
 
 /** 「怎麼連 Telepy」的文字。/ The label of a way in. */
@@ -290,6 +301,16 @@ export function canSwitch(view: Pick<DeviceInstallView, "switch" | "online">): b
 }
 
 /** 失敗的說明：先看是不是盤點擋下（blocker），再看失敗代碼。/ Explain a failure: a blocker first, then the code. */
+/**
+ * 要不要提「更新檔案」：盤點到的是較早的格式、Telepy 看得懂現在的服務，而且沒有該先處理的事（要改名的舊名稱、多出來的那份——
+ * 改名本身就會換成新格式）。
+ * Whether to offer "Update the files": the survey found the earlier layout, Telepy understood the current service,
+ * and nothing comes first (an older name to rename, an extra copy to remove; a rename moves to the new layout itself).
+ */
+export function canUpdateFiles(view: Pick<DeviceInstallView, "layout" | "update" | "older" | "extra">): boolean {
+    return view.layout === "earlier" && !!view.update?.possible && view.older.length === 0 && (view.extra?.length ?? 0) === 0;
+}
+
 export function failureKey(code: string | undefined): TranslationKey {
     if (code && code in BLOCKER_KEY) return BLOCKER_KEY[code as RenameBlocker];
     return (code && FAILURE_KEY[code]) || "deviceInstall.fail.other";

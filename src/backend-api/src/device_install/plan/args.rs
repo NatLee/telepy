@@ -142,7 +142,8 @@ pub fn settings(plan: &Plan, names: &Names, alias: &str, pinned: bool) -> Vec<Se
     };
     let port = plan.route.as_ref().map(|r| r.port).or(plan.spec.port).or(uri_port).unwrap_or(22);
     let builtin = plan.spec.builtin.as_ref();
-    put("CLIENT", if builtin.is_some() { "builtin" } else { "openssh" }.to_string());
+    let dbclient = plan.spec.dbclient;
+    put("CLIENT", if builtin.is_some() { "builtin" } else if dbclient { "dbclient" } else { "openssh" }.to_string());
     // 迴圈照舊指令寫的程式名稱跑（只寫 `ssh` 的就照那個帳號的 PATH 找）；服務管理器要絕對路徑。
     // A loop runs the program as the old command names it (a bare `ssh` is looked up on that account's PATH); a
     // service manager needs an absolute path.
@@ -153,6 +154,10 @@ pub fn settings(plan: &Plan, names: &Names, alias: &str, pinned: bool) -> Vec<Se
     let own_known_hosts = format!("{ssh_dir}/{}", names.known_hosts());
     match builtin {
         Some(b) => put("KNOWN_HOSTS", if pinned || b.known_hosts.is_none() { own_known_hosts } else { b.known_hosts.clone().unwrap_or_default() }),
+        // dbclient 沒有自己的 known_hosts 檔：它把主機釘在帳號的 ~/.ssh/known_hosts 裡（照主機名稱），路線不變就照舊有效。
+        // dbclient has no known_hosts file of its own: it pins the host by name in the account's ~/.ssh/known_hosts,
+        // which stays valid as long as the route does.
+        None if dbclient => {}
         None => {
             if pinned {
                 put("HOST_KEY_ALIAS", alias.to_string());
@@ -193,6 +198,25 @@ pub fn settings(plan: &Plan, names: &Names, alias: &str, pinned: bool) -> Vec<Se
             // and such a value must not be written back; the install script reads the real one on the device from
             // the running command.
             put("HTTP_PROXY", b.proxy.clone().filter(|p| !p.contains("***@")).unwrap_or_default());
+        }
+        None if dbclient => {
+            // `-K <秒>` 是它的 keepalive；其他照舊的選項一個字一行。/ `-K <seconds>` is its keepalive; the other kept
+            // options go one word per line.
+            let keep = &plan.spec.keep;
+            let at = keep.iter().position(|w| w == "-K");
+            put("KEEPALIVE", at.and_then(|i| keep.get(i.saturating_add(1))).cloned().unwrap_or_else(|| "30".into()));
+            for (i, word) in keep.iter().enumerate() {
+                if at.is_some_and(|k| i == k || i == k.saturating_add(1)) {
+                    continue;
+                }
+                put("ARG", word.clone());
+            }
+            let own_launcher = plan.spec.proxy_command.as_deref().and_then(launcher_carrier).is_some();
+            if plan.route.is_none() && carrier(plan).is_none() && !own_launcher {
+                if let Some(pc) = &plan.spec.proxy_command {
+                    put("PROXY_COMMAND", pc.clone());
+                }
+            }
         }
         None => {
             let keep = &plan.spec.keep;
@@ -248,6 +272,10 @@ pub(super) fn service_program(plan: &Plan, names: &Names) -> String {
     }
     if plan.spec.program.starts_with('/') {
         plan.spec.program.clone()
+    } else if plan.spec.dbclient {
+        // 服務要寫 dbclient 自己，不寫 `ssh` 那個連結（之後裝了 OpenSSH，連結會改指過去）。
+        // The service names dbclient itself, never the `ssh` link (installing OpenSSH later repoints it).
+        "/usr/bin/dbclient".to_string()
     } else {
         "/usr/bin/ssh".to_string()
     }

@@ -118,6 +118,12 @@ pub struct DeviceInstall {
     pub tidy: DeviceInstallTidyPlan,
     /// 換連線方式（例如改成自動）。/ Switching how it connects (e.g. to automatic).
     pub switch: DeviceInstallSwitchPlan,
+    /// 裝置上的安裝是哪種格式：`settings`（值都在設定檔、服務只跑啟動腳本）、`earlier`（更早的），沒盤點過 = null。
+    /// The install's layout on the device: `settings` (every value in the settings file, the service only starts the
+    /// launcher), `earlier`, or null when never surveyed.
+    pub layout: Option<String>,
+    /// 把較早格式的換成設定檔格式（怎麼連照舊）。/ Moving an earlier-layout install to the settings layout.
+    pub update: DeviceInstallUpdatePlan,
     pub renamed_at: Option<String>,
     pub renamed_from: Vec<String>,
     /// 裝置上載體最近一次檢查 / 更新：`{state: current|updated|failed|skipped, kind?: binary|python, file?, version?, previous?, skip?, error?, by?}`；沒檢查過 = null。
@@ -169,6 +175,18 @@ pub struct DeviceInstallSwitchPlan {
     /// 隧道的 `way_in`（`ssh` / `websocket` / `auto`；null = 不知道）。/ The tunnel's way in.
     pub way_in: Option<String>,
     /// 會被換掉的服務（現在跑這條隧道的）。/ The services a switch replaces (what runs the tunnel now).
+    pub old: Option<Vec<String>>,
+}
+
+/// `update`：把較早格式的安裝換成設定檔格式（怎麼連照舊）能不能做。/ Whether an earlier-layout install can be moved
+/// to the settings layout (the way it connects unchanged).
+#[derive(ToSchema)]
+pub struct DeviceInstallUpdatePlan {
+    pub possible: bool,
+    /// 不能做的原因（同改名的 blocker）；已經是新格式時 possible 是 false、這裡是 null。/ Why not (the rename's
+    /// blockers); null with possible false when the install is in the settings layout already.
+    pub blocker: Option<String>,
+    /// 會被換掉的服務。/ The services it replaces.
     pub old: Option<Vec<String>>,
 }
 

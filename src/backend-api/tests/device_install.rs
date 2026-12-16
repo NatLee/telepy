@@ -695,6 +695,78 @@ async fn a_duplicate_service_cannot_take_over_during_a_rename() {
     assert!(!old_runner.exists() && !dup.exists(), "both older copies are gone");
 }
 
+/// 更新檔案：較早格式的安裝（值寫在迴圈腳本裡）換成設定檔格式，怎麼連完全照舊——這台機器自己的選項留著、路線不重選、
+/// 「怎麼連」的紀錄不動，只是換了新的安裝代號；換完之後盤點認得它是新格式，就沒有東西可以再更新。
+/// Updating the files: an earlier-layout install (its values in the loop script) moves to the settings layout with the
+/// way it connects left exactly as it is: the machine's own options stay, no route is chosen anew and the recorded way
+/// in is untouched; only the install id is new. Afterwards the survey knows the layout and there is nothing to update.
+#[tokio::test(flavor = "multi_thread")]
+async fn updating_the_files_moves_an_earlier_install_to_the_settings_layout_with_its_route_kept() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let opts = MachineOpts { shell: true, ..Default::default() };
+    let boxm = lab.machine_with("old-box", &[("pi", &[&lab.service])], opts).await;
+    let home = boxm.account_home("pi");
+    let _cleanup = Cleanup(home.clone());
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    let dev = lab.device_requesting(&alice, "old-box", &boxm, 0).await;
+    lab.username(&alice, &dev, "pi").await;
+    let id = dev.tunnel_id;
+    let before = lab.app.get(&format!("/api/reverse/server/{id}/device-install"), Some(&alice.token)).await.json["install_id"].as_str().unwrap().to_string();
+    lab.disconnect_device(&dev).await;
+    // 較早格式、用代號取名的迴圈（一鍵加入以前裝的那種）。/ An earlier-layout loop named after the id (what the join used to install).
+    let (old_runner, _old) = start_id_loop(&lab, &dev, &home, &before).await;
+    std::fs::write(home.join(format!(".ssh/telepy-{before}.install")), format!("INSTALL_ID={before}\nINSTALLER=pi\nSYSTEM=Lab (Linux test)\nCLIENT=OpenSSH_9.9\nKEEPALIVE=ssh\nCARRIER=none\n")).unwrap();
+    std::fs::write(home.join(format!(".ssh/telepy-{before}-uninstall.sh")), "#!/bin/sh\n").unwrap();
+    stub_crontab(&home, &format!("0 3 * * * echo keep-me\n@reboot {} >/dev/null 2>&1\n", old_runner.display()));
+
+    let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/survey"), Some(&alice.token), serde_json::json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!((r.json["layout"].as_str(), r.json["update"]["possible"].as_bool()), (Some("earlier"), Some(true)), "{}", r.json);
+    assert_eq!(r.json["rename"]["possible"], false, "its names are right already: only the layout is older: {}", r.json);
+    let way_before = lab.app.get(&format!("/api/reverse/server/keys/{id}"), Some(&alice.token)).await.json["way_in"].clone();
+
+    let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/update"), Some(&alice.token), serde_json::json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let rep = &r.json["report"];
+    assert_eq!(rep["ok"], true, "{rep:#}");
+    assert!(rep["transport"].is_null(), "an update is no switch: {rep:#}");
+    let after = r.json["view"]["install_id"].as_str().unwrap().to_string();
+    assert_ne!(after, before);
+    assert_eq!((r.json["view"]["layout"].as_str(), r.json["view"]["update"]["possible"].as_bool()), (Some("settings"), Some(false)), "{}", r.json["view"]);
+    assert_eq!(lab.app.get(&format!("/api/reverse/server/keys/{id}"), Some(&alice.token)).await.json["way_in"], way_before, "the recorded way in is untouched");
+    // 新安裝：同一把金鑰、同一台伺服器與 port、這台機器自己的選項留著；舊紀錄裡的安裝資訊帶過來，意思不同的同名欄位不帶。
+    // The new install: the same key, server and port, the machine's own options kept; the old record's install facts
+    // come along, its same-named fields of another meaning do not.
+    let conf = settings_of(&home, &after);
+    for needle in ["WAY=ssh\n", "CLIENT=openssh\n", "GATEWAY_HOST=127.0.0.1\n", &format!("GATEWAY_PORT={}\n", lab.gw_port), &format!("KEY={}\n", dev.key.path.display()), "KEEPALIVE=5\n", "ARG=-F\nARG=/dev/null\n", "ARG=LogLevel=ERROR\n", "INSTALLER=pi\n", "SYSTEM=Lab (Linux test)\n", "SERVICE=loop\n"] {
+        assert!(conf.contains(needle), "missing {needle:?} in:\n{conf}");
+    }
+    assert!(!conf.contains("OpenSSH_9.9") && !conf.contains("KEEPALIVE=ssh") && !conf.contains("CARRIER="), "{conf}");
+    let line = shown(&home, &after);
+    assert!(line.contains(" -F /dev/null ") && line.contains(" -o ServerAliveInterval=5 ") && line.contains(&format!(" telepy-{after}@127.0.0.1")) && !line.contains("ProxyCommand"), "{line}");
+    assert_eq!(lab.backend_exec(&dev, "pi", "echo up").await.unwrap().trim(), "up");
+    // 舊的那個代號的東西都走了，舊代號記在這條通道名下。/ Everything of the old id is gone, and the id is in the
+    // ledger under this tunnel.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let left: Vec<String> = std::fs::read_dir(home.join(".ssh")).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains(&before)).collect();
+        if left.is_empty() && !alive(&format!("telepy-{before}")) {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "left of the old install: {left:?}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let ledger: Option<i64> = sqlx::query_scalar("SELECT tunnel_id FROM telepy_device_install_retired WHERE install_id = ?").bind(&before).fetch_optional(&lab.app.state.db.read).await.unwrap();
+    assert_eq!(ledger, Some(id));
+    let cron = std::fs::read_to_string(home.join("crontab.txt")).unwrap();
+    assert!(cron.contains("keep-me") && cron.contains(&format!("telepy-{after}.sh")) && !cron.contains(&before), "{cron}");
+    // 已經是新格式：再更新一次不會換代號（沒有東西要做）。/ Already in the layout: another update changes nothing.
+    let again = lab.app.post(&format!("/api/reverse/server/{id}/device-install/update"), Some(&alice.token), serde_json::json!({})).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.text);
+    assert_eq!((again.json["report"]["ok"].as_bool(), again.json["report"]["code"].as_str(), again.json["view"]["install_id"].as_str()), (Some(false), Some("already_settings"), Some(after.as_str())), "{}", again.json["report"]);
+}
+
 /// 一鍵加入時用 `--ssh-dir` 指到別處的安裝（家目錄在 tmpfs 上的機器靠它）：伺服器重裝時新檔案留在同一個目錄（照金鑰
 /// 所在的地方，不是寫回 `~/.ssh`），刪除通道時也從啟動它的那一行找到那個目錄，裡面什麼都不留。
 /// An install the join put elsewhere with `--ssh-dir` (a machine whose home is on tmpfs depends on it): a reinstall
