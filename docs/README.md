@@ -13,7 +13,10 @@ New here? The [project README](../README.md) covers what Telepy is and how to in
 | Document | What it covers |
 | --- | --- |
 | [Adding a device with one command](./device-join.md) | What the script does, which devices it supports, what it leaves behind, and what to do when it fails |
-| [Remote desktop](./remote-desktop.md) | RDP, VNC and RustDesk in the browser: quality, clipboard, sound, screens and files |
+| [Remote desktop](./remote-desktop.md) | RDP, VNC and RustDesk in the browser: which way to connect, what the computer needs, connecting to RDP or VNC, saved logins |
+| [Remote desktop: during a session](./remote-desktop-using.md) | The picture and scaling, one screen out of several, clipboard, sound, keyboard and input methods, the live path and latency |
+| [Remote desktop: RustDesk in the browser](./remote-desktop-rustdesk.md) | Getting a computer's RustDesk ready, connecting in the browser, files, or the RustDesk app through a forwarded port |
+| [Remote desktop: troubleshooting and reference](./remote-desktop-reference.md) | What to do when it fails, site settings and guacd, how it works, the API |
 | [Remote browser](./remote-browser.md) | A Chromium that goes online from the device, its limits, and troubleshooting |
 | [Device proxy](./proxy.md) | A tunnel as a network proxy for your own browser, tools and connected apps: turning it on, `telepy proxy`, the app API, what is checked and recorded |
 | [The command line and API tokens](./cli.md) | Installing and signing in, and a map of the rest of the CLI guide |
