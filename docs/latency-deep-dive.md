@@ -128,7 +128,7 @@ On the terminal page:
 - The title-bar badge draws both hops as a path, `You ●──● Telepy ●──● Device`, with dots flowing along the lines. The first hop is this tab's own ping/pong; the second is the tunnel's number from the status socket. Hover or tap it for the per-hop breakdown and the total.
 - The info dialog, "How the terminal works", writes the same two round trips on its "you ─ Telepy" and "Telepy ─ device" lines (the picture at the top of this page).
 
-The remote desktop's stream stats reuse the tunnel latency as one of their segments, too. See [Remote desktop](./remote-desktop.md).
+The remote desktop's stream stats reuse the tunnel latency as one of their segments, too. See [Latency and stream status](./remote-desktop-using.md#latency-and-stream-status).
 
 Every number that changes sits in a fixed-width cell with tabular figures, so `72ms` growing into `115ms` doesn't shift the layout.
 

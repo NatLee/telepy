@@ -13,7 +13,10 @@
 | 文件 | 內容 |
 | --- | --- |
 | [一行指令加入裝置](./device-join.zh-TW.md) | 腳本做了什麼、支援哪些裝置、會留下什麼、失敗時怎麼辦 |
-| [遠端桌面](./remote-desktop.zh-TW.md) | 瀏覽器裡的 RDP、VNC 與 RustDesk：畫質、剪貼簿、聲音、螢幕與檔案 |
+| [遠端桌面](./remote-desktop.zh-TW.md) | 瀏覽器裡的 RDP、VNC 與 RustDesk：選哪一種連法、遠端電腦要準備什麼、連到 RDP 或 VNC、已存的登入 |
+| [遠端桌面：連線中的操作](./remote-desktop-using.zh-TW.md) | 畫面與縮放、多螢幕只看其中一個、剪貼簿、聲音、鍵盤與輸入法、連線路徑與延遲 |
+| [遠端桌面：在瀏覽器裡用 RustDesk](./remote-desktop-rustdesk.zh-TW.md) | 讓電腦上的 RustDesk 準備好、在瀏覽器裡連線、檔案，或改用 RustDesk app 經轉發的埠連線 |
+| [遠端桌面：疑難排解與參考資料](./remote-desktop-reference.zh-TW.md) | 失敗時怎麼辦、網站設定與 guacd、底下怎麼運作、API |
 | [遠端瀏覽器](./remote-browser.zh-TW.md) | 從裝置那頭上網的 Chromium、它的限制與疑難排解 |
 | [裝置代理](./proxy.zh-TW.md) | 把通道當成網路代理，給自己的瀏覽器、工具與串接的 app 用：怎麼開啟、`telepy proxy`、app 的 API、檢查與記錄了什麼 |
 | [命令列與 API token](./cli.zh-TW.md) | 安裝與登入，以及 CLI 指南其他頁面的位置 |
