@@ -34,6 +34,7 @@
  * Settings-style tabbed dialogs use `nav` (a rail left of the body from `sm` up, a row above it on phones;
  * it never scrolls with the body) plus `fixedHeight`, so switching tabs never resizes the dialog.
  */
+import { focusChain } from "@/lib/focusReturn";
 import React, { createContext, useContext, useEffect, useRef, useState } from "react";
 import { ArrowLeft, ChevronDown, Loader2, X } from "lucide-react";
 import { Dialog as DialogPrimitive } from "radix-ui";
@@ -244,16 +245,18 @@ export function ModalShell({
                         e.preventDefault();
                         const active = document.activeElement;
                         opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
-                        openerId.current = opener.current ? [opener.current.getAttribute("data-focus-id"), opener.current.getAttribute("data-focus-home")].filter((x): x is string => !!x) : [];
+                        openerId.current = opener.current ? focusChain(opener.current.getAttribute("data-focus-id"), opener.current.getAttribute("data-focus-home")) : [];
                         contentRef.current?.focus({ preventScroll: true });
                     }}
                     onCloseAutoFocus={(e) => {
                         e.preventDefault();
                         // 觸發的元素還看得見就回到它；不在了或藏起來了（金鑰換了群組、搬到另一段；「放到裝置」放好後消失；
-                        // 窄版 / 寬版各一份）就找看得見的同一個 `data-focus-id`，再不行就它的 `data-focus-home`（那把金鑰的名稱）。
+                        // 窄版 / 寬版各一份）就找看得見的同一個 `data-focus-id`，再不行就它的 `data-focus-home`（那把金鑰的名稱；可以列
+                        // 好幾個，照順序找——`lib/focusReturn.ts`）。
                         // Back to the opener while it is visible; when gone or hidden (the key moved to another section, "Put
                         // on devices" vanished once placed, a narrow / wide copy) the visible element with the same
-                        // `data-focus-id`, else its `data-focus-home` (the key's name).
+                        // `data-focus-id`, else its `data-focus-home` (the key's name; it may list several, tried in order —
+                        // `lib/focusReturn.ts`).
                         const visible = (el: HTMLElement | null | undefined): el is HTMLElement => !!el?.isConnected && el.getClientRects().length > 0;
                         if (visible(opener.current)) {
                             opener.current.focus({ preventScroll: true });

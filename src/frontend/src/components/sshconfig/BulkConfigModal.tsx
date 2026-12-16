@@ -445,7 +445,7 @@ export function BulkConfigModal({ onClose, tunnels, health, groups, shownIds }: 
                                                     </Button>
                                                 )}
                                                 <div className="flex flex-wrap items-center gap-2">
-                                                    <Button size="sm" onClick={() => bulk.addMyKeys(needKeys.map(({ r, plan }) => ({ id: r.id, plan })))} disabled={bulk.adding}>
+                                                    <Button size="sm" onClick={() => bulk.addMyKeys(needKeys.map(({ r, plan }) => ({ id: r.id, plan })))} disabled={bulk.adding || bulk.keysBehind}>
                                                         {bulk.adding ? <Loader2 size={15} className="animate-spin" /> : <KeyRound size={15} />}
                                                         {t("config.bulk.addMine", { count: needKeys.length, accounts: planAccounts })}
                                                     </Button>
