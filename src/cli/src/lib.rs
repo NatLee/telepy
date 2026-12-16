@@ -2236,12 +2236,12 @@ fn rsync(api: &Api, a: &RsyncArgs) -> Result<i32> {
 
 /// `telepy vpn <通道> [網段…]`：裝置後面整個網段像在現場一樣用（TCP，加上指定網域的名稱）。`ssh -D` 開 SOCKS
 /// （裝置的 sshd 開 direct-tcpip），再用 root 開虛擬網卡把網段導過去（`sudo telepy _vpn`）。裝置上不跑任何東西：
-/// 名稱也交給 sshd 用裝置自己的方式解析（假 IP，見 `vpn_engine.rs`）。SSH 斷了會自己重連。
+/// 名稱也交給 sshd 用裝置自己的方式解析（假 IP，見 `vpn_engine/`）。SSH 斷了會自己重連。
 /// `telepy vpn <tunnel> [networks…]`: whole networks behind a device as if you were there. `ssh -D` gives SOCKS (the
 /// device's sshd opens direct-tcpip), then root brings up a TUN device routing the networks there (`sudo telepy _vpn`; on Windows the whole command
 /// runs in an administrator terminal and the device is a Wintun adapter, see `wintun.rs`).
 /// Nothing runs on the device: names are handed to sshd too, which resolves them the device's way (fake IPs, see
-/// `vpn_engine.rs`). A dropped SSH connection is reconnected.
+/// `vpn_engine/`). A dropped SSH connection is reconnected.
 fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     // 之後啟動的 ssh 繼承這個上限：每條經 VPN 的連線在 `ssh -D` 裡是一個檔案代號（macOS 預設只給 256 個）。
     // The ssh started later inherits this limit: every connection through the VPN is one file descriptor in `ssh -D` (macOS gives 256 by default).
