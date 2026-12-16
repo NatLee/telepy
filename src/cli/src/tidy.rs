@@ -221,9 +221,9 @@ fn parse_line(n: usize, raw: &str) -> Line {
 }
 
 /// 給別的模組用的同一套讀法：一行 → (小寫的關鍵字, 參數)；空行、註解是 `Some(None)`，讀不懂（引號沒關、沒有關鍵字）是
-/// `None`。`managed.rs` 只透過它讀 ssh_config，跟這裡、跟 OpenSSH 一致（`Key=value`、引號、反斜線、`#` 之後是註解）。
+/// `None`。`managed/` 只透過它讀 ssh_config，跟這裡、跟 OpenSSH 一致（`Key=value`、引號、反斜線、`#` 之後是註解）。
 /// The same tokeniser for other modules: a line → (the keyword lowercased, its arguments); a blank or comment line is
-/// `Some(None)`, an unreadable one (an open quote, no keyword) `None`. `managed.rs` reads ssh_config only through
+/// `Some(None)`, an unreadable one (an open quote, no keyword) `None`. `managed/` reads ssh_config only through
 /// this, so it agrees with tidy and OpenSSH (`Key=value`, quotes, backslashes, a `#` starting a comment).
 pub fn lex_line(raw: &str) -> Option<Option<(String, Vec<String>)>> {
     let l = parse_line(0, raw.trim_end_matches(['\n', '\r']));
