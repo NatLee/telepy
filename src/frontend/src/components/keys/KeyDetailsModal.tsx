@@ -36,7 +36,9 @@ import { DeviceFilterBar, DeviceFilterFooter, needsAttention, useDeviceFilter } 
 import { KeyExpiryField } from "@/components/keys/KeyExpiryField";
 import { KeyExpiryText } from "@/components/keys/KeyList";
 import { expiryState, keyExpiryValue, localDate, type KeyExpiryChoice, type KeyLimits } from "@/lib/keyExpiry";
-import { useDraft, useDraftFields } from "@/hooks/useDraft";
+import { useDraftFields, useSetDraft } from "@/hooks/useDraft";
+import { useShownSelection } from "@/hooks/useShownSelection";
+import { SelectionGone } from "@/components/ui/selection-gone";
 import { PageHold } from "@/components/ui/page-hold";
 import { KeyGroupsPick } from "@/components/keys/KeyGroupsPick";
 import { sameIds } from "@/lib/groups";
@@ -62,6 +64,9 @@ interface DevicesProps {
     sourceLocked?: boolean;
     /** 我的金鑰群組（選這把金鑰在哪一組）。/ My key groups (to pick this key's group). */
     keyGroups?: KeyGroup[];
+    /** 金鑰群組讀到了沒（讀到之前不把「清單裡沒有」當成「被刪了」）。/ Whether the key groups were read (before that,
+     *  "not in the list" is not taken for "deleted"). */
+    keyGroupsLoaded?: boolean;
     /** 站台對金鑰效期的規則（null = 還沒讀到）。/ The site's rule for key lifetimes (null = not read yet). */
     limits?: KeyLimits | null;
 }
@@ -242,6 +247,7 @@ function KeyDetailsBody({
     onClose,
     onSave,
     keyGroups = [],
+    keyGroupsLoaded = true,
     limits = null,
     ...devices
 }: {
@@ -265,7 +271,14 @@ function KeyDetailsBody({
     // 沒改過就跟著金鑰現在所在的群組（群組清單晚到也一樣），不會把「還沒載入」當成「移出群組」送出去。
     // Follows the key's current group until changed here (also when the groups arrive late), so "not loaded yet" is
     // never sent as "no group".
-    const { value: groupIds, set: setGroupIds } = useDraft<number[]>(currentGroups, sameIds);
+    // 別處把這把金鑰移出 / 放進某個群組時，人在這裡勾的重放在新的那一組上（`useSetDraft`），不會整組蓋回去。
+    // When the key is taken out of or put into a group elsewhere, what was ticked here is replayed on the new set
+    // (`useSetDraft`) instead of writing the whole old set back.
+    const { value: groupIds, set: setGroupIds } = useSetDraft(currentGroups);
+    // 勾著的群組在別處被刪了：拿掉並說一聲（清單讀到了才算，空清單也算）。/ A ticked group deleted elsewhere leaves, with
+    // a notice (only once the list was read; an empty list counts).
+    const groupOptions = useMemo(() => (keyGroupsLoaded ? keyGroups.map((g) => ({ id: g.id, name: g.name })) : null), [keyGroups, keyGroupsLoaded]);
+    const { gone: goneGroups } = useShownSelection(groupIds, setGroupIds, groupOptions);
     // 效期：null = 沒動。/ Expiry: null = untouched.
     const [expiryChoice, setExpiryChoice] = useState<KeyExpiryChoice | null>(null);
     const [expiryDate, setExpiryDate] = useState("");
@@ -518,6 +531,7 @@ function KeyDetailsBody({
                                 <KeyGroupsPick groups={keyGroups} picked={groupIds} onChange={setGroupIds} />
                             </Field>
                         )}
+                        <SelectionGone gone={goneGroups} />
                         <Field
                             id="key-details-key"
                             label={t("keys.publicKey")}

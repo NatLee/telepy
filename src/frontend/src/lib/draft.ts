@@ -33,3 +33,22 @@ export function pruneDraft<T extends object>(saved: T, draft: Partial<T>, equal:
     }
     return out ?? draft;
 }
+
+/**
+ * 「整組成員」的草稿跟上別處的變更：`picked` 是畫面上勾的，`before` 是它上次對齊的成員清單，`now` 是剛讀到的。人做的事只有
+ * 兩種——勾了原本沒有的、取消了原本有的——把這兩種套在 `now` 上：別處加進來的會出現、別處拿掉的會消失，人自己的勾選照舊。
+ * 沒動過的草稿就等於 `now`。順序：`now` 的順序，人新勾的接在後面。
+ * A draft of "the whole member set" following a change made elsewhere: `picked` is what is ticked, `before` the member
+ * list it was last aligned with, `now` the one just read. A person does two things only — ticks what was not there,
+ * unticks what was — and those are replayed on `now`: what was added elsewhere appears, what was removed elsewhere
+ * goes, the person's own ticks stay as they were. An untouched draft simply equals `now`. Order: `now`'s, with the
+ * person's new ticks after it.
+ */
+export function rebasePicks<Id>(picked: readonly Id[], before: readonly Id[], now: readonly Id[]): Id[] {
+    const was = new Set(before);
+    const have = new Set(picked);
+    const is = new Set(now);
+    const unticked = new Set(before.filter((id) => !have.has(id)));
+    const ticked = picked.filter((id) => !was.has(id) && !is.has(id));
+    return [...now.filter((id) => !unticked.has(id)), ...ticked];
+}

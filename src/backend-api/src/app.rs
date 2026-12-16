@@ -109,7 +109,14 @@ pub fn build(state: AppState) -> Router {
     let compress = CompressionLayer::new().compress_when(
         DefaultPredicate::new().and(NotForContentType::const_new("application/octet-stream")).and(NotForContentType::const_new("application/zip")),
     );
-    let rest = rest.layer(compress).layer(axum::middleware::from_fn_with_state(state.clone(), token_calls)).layer(axum::middleware::from_fn_with_state(state.clone(), ssh_host_guard));
+    // `key_sources`：金鑰 / 群組 / 裝置清單的寫入成功後，通知同一個人的其他分頁重讀（`api::notify`）。
+    // `key_sources`: after a successful write to keys, groups or a device's list, the person's other tabs are told to
+    // read again (`api::notify`).
+    let rest = rest
+        .layer(compress)
+        .layer(axum::middleware::from_fn_with_state(state.clone(), api::notify::key_sources))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), token_calls))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), ssh_host_guard));
 
     // WebSocket 與 MCP 路由不掛壓縮層（升級回應沒有 body；MCP 可能回 SSE 串流）。
     // No compression on WebSockets (no body) or MCP (may stream SSE).

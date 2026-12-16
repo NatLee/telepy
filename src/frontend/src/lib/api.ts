@@ -5,6 +5,7 @@
 import { formatApiError } from "./formatApiError";
 import { accessTokenExpiring, canRetryAfterRefresh } from "./session";
 import { requestStepUp, STEP_UP_HEADER, stepUpToken } from "./stepUp";
+import { tabId } from "./tabId";
 import { translate } from "./translate";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_BASE || "";
@@ -246,6 +247,9 @@ export async function apiFetch(
     // 敏感隧道的 step-up token（有才帶）。/ The step-up token for sensitive tunnels, when there is one.
     const stepUp = stepUpToken();
     if (stepUp) headers.set(STEP_UP_HEADER, stepUp);
+    // 這個分頁的代號：後端放回 `KEY-SOURCES-CHANGED`，這個分頁就認得出是自己的變更（`lib/tabId.ts`）。
+    // This tab's id: echoed in `KEY-SOURCES-CHANGED`, so the tab knows its own change (`lib/tabId.ts`).
+    if (typeof window !== "undefined") headers.set("X-Telepy-Tab", tabId());
 
     const response = await fetch(url, { ...options, headers });
 

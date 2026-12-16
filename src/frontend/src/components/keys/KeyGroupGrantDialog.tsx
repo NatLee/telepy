@@ -24,7 +24,7 @@ import { usePagination } from "@/hooks/usePagination";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
 import { accountChoices, MAX_KEY_GROUP_GRANTS } from "@/lib/groups";
-import { existingGrant, grantPlan, grantTree, pickFolder, previewGrants, togglePick, togglePicks, treePage, type TargetRef } from "@/lib/grantPlan";
+import { existingGrant, grantPlan, grantTree, pickFolder, previewGrants, sameAccounts, sameRef, togglePick, togglePicks, treePage, type TargetRef } from "@/lib/grantPlan";
 import type { GrantTarget } from "@/hooks/useKeyGroups";
 import type { KeyGroup, TunnelGroup } from "@/types/groups";
 import type { KeyDevice, UserKey } from "@/types/keys";
@@ -60,13 +60,13 @@ export function KeyGroupGrantDialog({
     const ordered = [...tunnelGroups].sort((a, b) => a.position - b.position || a.id - b.id);
     const [pickedRaw, setPicked] = useState<TargetRef[]>(initial);
     // 人自己選過的帳號（null = 還沒動過）。/ The accounts the person chose (null = not touched yet).
-    // 從「改帳號…」來的那一筆：一開始就把它的帳號當成人選的，之後多勾別的地方也不會悄悄放寬它。
-    // From "Change accounts…": its accounts start as the chosen ones, so ticking more places never quietly widens it.
-    const [chosen, setChosen] = useState<{ accounts: string[] | null } | null>(() => {
-        const [only] = initial;
-        const given = initial.length === 1 && only ? existingGrant(group, only) : undefined;
-        return given ? { accounts: given.accounts } : null;
-    });
+    const [chosen, setChosen] = useState<{ accounts: string[] | null } | null>(null);
+    // 從「改帳號…」帶進來的那一筆：人還沒動帳號之前，帳號就是它「現在」的授予——之後多勾別的地方不會悄悄放寬它，別處
+    // （另一個分頁）把它改窄了也跟著走，不會拿視窗打開時的舊帳號寫回去。
+    // The grant "Change accounts…" brought in: until the person touches the accounts they are that grant's accounts as
+    // they are now — ticking more places never quietly widens it, and when it is narrowed elsewhere (another tab) the
+    // dialog follows instead of writing back the accounts it opened with.
+    const [preset, setPreset] = useState<TargetRef | null>(() => (initial.length === 1 ? (initial[0] ?? null) : null));
     const [showAll, setShowAll] = useState(false);
     const [saving, setSaving] = useState(false);
     const [query, setQuery] = useState("");
@@ -105,10 +105,28 @@ export function KeyGroupGrantDialog({
     // its accounts (as when only one could be picked, so "Update" never silently widens it); once the person chooses,
     // their choice stays. Clearing every pick starts over.
     const only = picked.length === 1 ? picked[0] : undefined;
-    const some: string[] | null = chosen ? chosen.accounts : only ? (existingGrant(group, only)?.accounts ?? null) : null;
+    // 帳號跟著哪一筆授予：「改帳號…」帶進來的那筆（只要它還勾著），不然就是唯一勾著的那個。人還沒動帳號之前，帳號就是那筆
+    // 授予現在的範圍。帳號範圍不會自己變寬：那筆授予在別處被收回、被取消勾選，或又多勾了別的地方，都留著最後跟到的範圍；
+    // 要放寬得由人自己選。跟到另一筆已經授予的對象就換成它的；勾選清空才重來。
+    // Which grant the accounts follow: the one "Change accounts…" brought in (while it stays ticked), else the single
+    // pick. Until the person touches the accounts they are that grant's accounts as they are now. The accounts never
+    // widen by themselves: when that grant is taken back elsewhere, unticked, or more places are ticked, the last
+    // accounts followed stay, and widening takes the person's own choice. Following another target that is already
+    // given switches to its accounts; clearing every pick starts over.
+    const target: TargetRef | undefined = preset && picked.some((p) => sameRef(p, preset)) ? preset : only;
+    const targetGrant = target ? existingGrant(group, target) : undefined;
+    const [followed, setFollowed] = useState<{ target: TargetRef; accounts: string[] | null } | null>(null);
+    const same = followed && target && targetGrant && sameRef(followed.target, target) && sameAccounts(followed.accounts, targetGrant.accounts);
+    const nextFollowed = target && targetGrant && !same ? { target, accounts: targetGrant.accounts } : followed;
+    if (nextFollowed !== followed) setFollowed(nextFollowed);
+    const some: string[] | null = chosen ? chosen.accounts : nextFollowed ? nextFollowed.accounts : null;
     const setSome = (accounts: string[] | null) => setChosen({ accounts });
     const pick = (next: TargetRef[]) => {
-        if (next.length === 0) setChosen(null);
+        if (next.length === 0) {
+            setChosen(null);
+            setPreset(null);
+            setFollowed(null);
+        }
         if (next.length <= CHIPS) setShowAll(false);
         setPicked(next);
     };

@@ -126,6 +126,9 @@ async fn update(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id
         .map_err(|e| if is_unique_violation(&e) { duplicate(username.as_deref().unwrap_or_default()) } else { ApiError::from(e) })?;
     state.device_keys.kick(tunnel.id);
     crate::access_recheck::kick(&state, Some(tunnel.id), None);
+    // 改名也是帳號清單的變動（新增 / 刪除本來就會通知）：開著的畫面要重讀能用的帳號。/ A rename changes the account list too
+    // (adding and deleting already notify): open screens must read the usable accounts again.
+    notify::tunnel_users(&state, &tunnel, "TUNNEL-USERNAMES-UPDATED", &format!("Usernames updated for tunnel '{}'", tunnel.host_friendly_name)).await?;
     Ok(Json(username_json(&updated, state.config.tz_offset_minutes)))
 }
 

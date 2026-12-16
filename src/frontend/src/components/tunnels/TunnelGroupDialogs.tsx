@@ -30,7 +30,8 @@ export function TunnelGroupDialogs({ ui, tunnels, health }: { ui: TunnelGroupsUi
             {ui.editor && (
                 <TunnelGroupEditor
                     key={ui.editor.group?.id ?? "new"}
-                    group={ui.editor.group}
+                    // 成員用現在的群組（別處改了會跟上）。/ Members come from the group as it is now (a change elsewhere is followed).
+                    group={ui.editor.group ? (ui.groups.find((g) => g.id === ui.editor?.group?.id) ?? ui.editor.group) : null}
                     groups={ui.groups}
                     tunnels={tunnels}
                     health={health}

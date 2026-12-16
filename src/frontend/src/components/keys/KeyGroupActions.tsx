@@ -167,7 +167,8 @@ export function useKeyGroupActions({
 
     const dialogs = (
         <>
-                {editor && <KeyGroupEditor group={editor.group} groups={api.groups} keys={keys} onClose={() => setEditor(null)} onSubmit={saveOrReload} />}
+                {/* 成員用現在的群組（別處改了會跟上）；名稱 / 說明 / 標籤有沒有改，仍跟打開時的那份比。/ Members come from the group as it is now (a change elsewhere is followed); whether name / description / labels changed is still judged against the one it opened with. */}
+                {editor && <KeyGroupEditor group={editor.group ? (api.groups.find((g) => g.id === editor.group?.id) ?? editor.group) : null} groups={api.groups} keys={keys} onClose={() => setEditor(null)} onSubmit={saveOrReload} />}
             {granting && (
                 <KeyGroupGrantDialog
                     group={api.groups.find((g) => g.id === granting.group.id) ?? granting.group}

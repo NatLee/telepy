@@ -39,7 +39,16 @@ export function MoveToGroupDialog({
 }) {
     const { t } = useI18n();
     const ordered = [...groups].sort((a, b) => a.position - b.position || a.id - b.id);
-    const [choice, setChoice] = useState<Choice>(current === null ? (groups.length ? { kind: "none" } : { kind: "new" }) : { kind: "group", id: current });
+    // 人還沒選之前，選取就是這條通道「現在」在的群組：視窗開著時別處把它移到另一組，這裡跟著走——不然沒動就按儲存，
+    // 會把它搬回視窗打開時的那一組。
+    // Until the person chooses, the choice is the group the tunnel is in now: when it is moved elsewhere while the
+    // dialog is open the dialog follows — otherwise pressing Save untouched would move it back to where it was when the
+    // dialog opened.
+    const [chosen, setChoice] = useState<Choice | null>(null);
+    // 選的群組在別處被刪了：當成還沒選（跟著現況），不會把已經不存在的群組送出去。/ The chosen group was deleted
+    // elsewhere: it counts as not chosen (following what is there now) instead of sending a group that no longer exists.
+    const stillThere = chosen && (chosen.kind !== "group" || groups.some((g) => g.id === chosen.id)) ? chosen : null;
+    const choice: Choice = stillThere ?? (current === null ? (groups.length ? { kind: "none" } : { kind: "new" }) : { kind: "group", id: current });
     const [name, setName] = useState("");
     const [error, setError] = useState<string | null>(null);
     const [saving, setSaving] = useState(false);
@@ -120,6 +129,8 @@ export function MoveToGroupDialog({
                                 maxLength={MAX_GROUP_NAME * 2}
                                 onChange={(e) => {
                                     setName(e.target.value);
+                                    // 打了名稱 = 選了「新群組」（別處剛好建了群組時，這個欄位不會自己消失）。/ Typing a name = choosing "new group" (the field does not vanish when a group is created elsewhere meanwhile).
+                                    setChoice({ kind: "new" });
                                     setError(null);
                                 }}
                                 placeholder={t("groups.namePlaceholder")}

@@ -5,6 +5,7 @@ import { useAuth } from "@/lib/auth";
 import { useRouter, usePathname } from "next/navigation";
 import { Sidebar } from "./Sidebar";
 import { Header } from "./Header";
+import { useKeySourcesFollow } from "@/hooks/useKeySourcesFollow";
 import { useNotificationWebSocket, type SocketPhase } from "@/lib/websocket";
 import { useDesktopNotifications } from "@/hooks/useDesktopNotifications";
 import { EnrollmentGate } from "@/components/auth/EnrollmentGate";
@@ -52,6 +53,10 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
     const { isConnected, phase, messageCount, reconnect } = useNotificationWebSocket();
     // 背景分頁的桌面通知（偏好設定裡每台瀏覽器自己開）。/ Desktop notifications for background tabs (opt-in per browser).
     useDesktopNotifications();
+    // 金鑰的來源在別處變了（另一個分頁、CLI、分享）：共用的來源版本加一，每一頁照它判斷的畫面都重讀。
+    // Key sources changed elsewhere (another tab, the CLI, a share): bump the shared source version, and whatever
+    // judges by it on any page reads again.
+    useKeySourcesFollow(isConnected);
     const wsStatus = useMemo(
         () => ({ isConnected, phase, messageCount, reconnect }),
         [isConnected, phase, messageCount, reconnect],

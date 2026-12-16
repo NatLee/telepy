@@ -571,6 +571,69 @@ async fn a_group_edit_is_one_request_and_all_or_nothing() {
     assert!(!one.authorized_keys("ubuntu").contains(&alice.key.bare()));
 }
 
+/// 同一個人的其他分頁會聽到金鑰來源的變更：成功的寫入才通知、只通知本人、帶著發出請求的分頁代號（那個分頁略過自己的）。
+/// The person's other tabs hear about key-source changes: only successful writes notify, only the person themselves,
+/// with the id of the tab that sent the request (which skips its own).
+#[tokio::test]
+async fn the_persons_other_tabs_hear_about_key_source_changes() {
+    use axum::body::Body;
+    use axum::http::{Method, Request};
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let bob = lab.user("bob").await;
+    let laptop = first_key(&lab, &alice).await;
+    let mut mine = lab.app.state.hub.subscribe_user(alice.id);
+    let mut theirs = lab.app.state.hub.subscribe_user(bob.id);
+    // 收到的 KEY-SOURCES-CHANGED（別的通知不看）。/ The KEY-SOURCES-CHANGED messages received (others ignored).
+    fn heard(rx: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<str>>) -> Vec<(String, Value)> {
+        let mut out = Vec::new();
+        while let Ok(text) = rx.try_recv() {
+            let v: Value = serde_json::from_str(&text).unwrap();
+            let m = &v["message"];
+            if m["action"] == "KEY-SOURCES-CHANGED" {
+                out.push((m["scope"].as_str().unwrap_or_default().to_string(), m["tab"].clone()));
+            }
+        }
+        out
+    }
+    let send = |method: Method, path: &str, tab: Option<&str>, body: Value| {
+        let mut req = Request::builder().method(method).uri(path).header("authorization", format!("Bearer {}", alice.token)).header("content-type", "application/json");
+        if let Some(tab) = tab {
+            req = req.header("x-telepy-tab", tab);
+        }
+        lab.app.send(req.body(Body::from(body.to_string())).unwrap())
+    };
+
+    // 建立金鑰群組：通知帶著分頁代號。/ Creating a key group: the notification carries the tab id.
+    let r = send(Method::POST, "/api/reverse/user/key-groups", Some("tab-1"), json!({"name": "Ops"})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let ops = r.json["group"]["id"].as_i64().unwrap();
+    assert_eq!(heard(&mut mine), [("key-groups".to_string(), json!("tab-1"))]);
+    // 被拒絕的寫入、讀取：不通知。/ A refused write and a read: nothing.
+    let r = send(Method::POST, "/api/reverse/user/key-groups", Some("tab-1"), json!({"name": "ops"})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text);
+    lab.app.get("/api/reverse/user/key-groups", Some(&alice.token)).await;
+    lab.app.get("/api/reverse/user/keys/devices", Some(&alice.token)).await;
+    assert_eq!(heard(&mut mine), []);
+    // 金鑰換群組、通道群組、授予：各自的範圍；沒有分頁代號（CLI、MCP）或代號不像話 = null。
+    // A key's groups, a tunnel group, a grant: each its scope; no tab id (the CLI, MCP) or an odd one = null.
+    let r = send(Method::PATCH, &format!("/api/reverse/user/keys/{laptop}"), None, json!({"group_ids": [ops]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = send(Method::POST, "/api/reverse/tunnel-groups", Some("not a tab id!"), json!({"name": "Prod"})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let prod = r.json["group"]["id"].as_i64().unwrap();
+    let r = send(Method::POST, &format!("/api/reverse/user/key-groups/{ops}/grants"), Some("tab-2"), json!({"tunnel_group_id": prod})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = send(Method::DELETE, &format!("/api/reverse/user/key-groups/{ops}"), Some("tab-2"), Value::Null).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(
+        heard(&mut mine),
+        [("keys".to_string(), Value::Null), ("tunnel-groups".to_string(), Value::Null), ("key-groups".to_string(), json!("tab-2")), ("key-groups".to_string(), json!("tab-2"))]
+    );
+    // 別人什麼都沒聽到。/ Nobody else heard anything.
+    assert_eq!(heard(&mut theirs), []);
+}
+
 /// 舊的一把一組表跟著新表走（每把金鑰記它的第一個群組），退回舊版時群組才還在；只帶標籤的寫入不碰名稱。
 /// The older one-group-per-key table follows the new one (each key's first group), so going back to an older build keeps
 /// the groups; and a write that carries labels only does not touch the name.
