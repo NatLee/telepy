@@ -188,3 +188,16 @@ export function rowSections(rows: ViewRow[], people: DevicePerson[]): { sections
     if (unmanaged.length) sections.push({ key: "unmanaged", kind: "unmanaged", owner: null, person: null, rows: unmanaged });
     return { sections, sectioned: sections.length > 1 };
 }
+
+/** 一次請求最多移除幾把金鑰（與後端 `api/device_keys.rs` 的 `MAX_BATCH` 相同，`keyRows.test.ts` 對著 Rust 檢查）。
+ *  How many keys one removal request may carry (the backend's `MAX_BATCH`; keyRows.test.ts checks it against the Rust). */
+export const MAX_REMOVE_BATCH = 10_000;
+
+/** 把清單切成每批最多 `size` 個（照原順序）；超過上限的批次移除就分幾次送。/ Split a list into batches of at most
+ *  `size`, in order; a bulk removal past the limit is sent in several requests. */
+export function batches<T>(items: readonly T[], size: number): T[][] {
+    const out: T[][] = [];
+    const step = Math.max(1, Math.floor(size));
+    for (let i = 0; i < items.length; i += step) out.push(items.slice(i, i + step));
+    return out;
+}

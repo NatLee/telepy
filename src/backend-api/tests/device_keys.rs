@@ -465,6 +465,169 @@ async fn windows_administrators_use_the_shared_admin_file() {
     assert!(!lab.laptop_exec(&alice, &to_nat, "whoami").await.ok);
 }
 
+/// 兩個 Windows 管理員共用同一個檔：一個帳號不再需要某把金鑰時，另一個帳號還要的那一行不能被刪掉。
+/// Two Windows administrators share one file: when one account stops needing a key, the line the other account still
+/// wants must stay.
+#[tokio::test]
+async fn windows_administrators_sharing_the_file_keep_each_others_keys() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let opts = common::lab::MachineOpts { pretend_windows: true, windows_admins: &["nat", "ops"], ..Default::default() };
+    let boxm = lab.machine_with("winpair", &[("nat", &[&lab.service]), ("ops", &[&lab.service])], opts).await;
+    boxm.account_home("nat");
+    boxm.account_home("ops");
+    std::fs::write(boxm.admin_authorized_keys_path(), "# admins only\n").unwrap();
+    let dev = lab.device(&alice, "winpair", &boxm).await;
+    let nat = lab.username(&alice, &dev, "nat").await;
+    let ops = lab.username(&alice, &dev, "ops").await;
+    let alice_key = key_id(&lab, &alice).await;
+    let to_nat = [(Hop::Tunnel(&dev), "nat")];
+    let to_ops = [(Hop::Tunnel(&dev), "ops")];
+    let recorded = || async {
+        let v: Vec<String> = sqlx::query_scalar("SELECT username FROM telepy_device_key_installed WHERE tunnel_id = ? ORDER BY username").bind(dev.tunnel_id).fetch_all(&lab.app.state.db.read).await.unwrap();
+        v
+    };
+
+    // 兩個帳號都要：共用檔裡一行。/ Both accounts want it: one line in the shared file.
+    lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key]})).await;
+    let r = lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    assert_eq!(targets(&r.json["entries"][0]), pairs(&[("nat", "installed"), ("ops", "installed")]), "{}", r.text);
+    assert_eq!(boxm.admin_authorized_keys().matches(&alice.key.bare()).count(), 1, "{}", boxm.admin_authorized_keys());
+    assert_eq!(lab.laptop_exec(&alice, &to_ops, "whereami").await.stdout, "ops@winpair");
+
+    // 只留 nat：ops 那邊的紀錄拿掉，但共用檔裡那一行還在（nat 還要），nat 仍然登得進去。
+    // Only nat now: ops' record goes, but the line stays in the shared file (nat still wants it) and nat still gets in.
+    let r = lab.app.patch(&path(dev.tunnel_id, &format!("device-keys/{alice_key}")), Some(&alice.token), json!({"accounts": [nat]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    assert_eq!(targets(&r.json["entries"][0]), pairs(&[("nat", "installed")]), "{}", r.text);
+    assert!(boxm.admin_authorized_keys().contains(&alice.key.bare()), "{}", boxm.admin_authorized_keys());
+    assert_eq!(lab.laptop_exec(&alice, &to_nat, "whereami").await.stdout, "nat@winpair");
+    assert_eq!(recorded().await, ["nat"]);
+    // ops 的卡片上也看得到那一行（同一個檔）；從那裡手動移除會被擋下來——它還在 nat 的清單上。
+    // ops' card shows that line too (the same file); removing it by hand from there is refused — it is still on nat's list.
+    let fp = lab.app.get("/api/reverse/user/keys", Some(&alice.token)).await.json[0]["fingerprint"].as_str().unwrap().to_string();
+    let r = lab.app.post(&path(dev.tunnel_id, "authorized-keys/remove"), Some(&alice.token), json!({"username": "ops", "fingerprints": [fp]})).await;
+    assert_eq!((r.status, r.json["keys"].as_i64(), r.json["skipped"][0]["code"].as_str()), (StatusCode::OK, Some(0), Some("in_key_list")), "{}", r.text);
+    assert!(boxm.admin_authorized_keys().contains(&alice.key.bare()));
+
+    // 從 nat 換到 ops：那一行不動，紀錄在同一次同步裡換手（中間沒有「檔案裡有、誰都沒記」的時候）。
+    // Handed from nat to ops: the line stays put and the record changes hands in that same sync (never "in the file,
+    // recorded for nobody").
+    let r = lab.app.patch(&path(dev.tunnel_id, &format!("device-keys/{alice_key}")), Some(&alice.token), json!({"accounts": [ops]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    assert_eq!(targets(&r.json["entries"][0]), pairs(&[("ops", "installed")]), "{}", r.text);
+    assert_eq!(boxm.admin_authorized_keys().matches(&alice.key.bare()).count(), 1, "{}", boxm.admin_authorized_keys());
+    assert_eq!(recorded().await, ["ops"]);
+
+    // 兩邊都不要了：這時才從共用檔移除。/ Neither wants it any more: only now does it leave the shared file.
+    lab.app.delete(&path(dev.tunnel_id, &format!("device-keys/{alice_key}")), Some(&alice.token)).await;
+    lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    let admin = boxm.admin_authorized_keys();
+    assert!(!admin.contains(&alice.key.bare()) && admin.starts_with("# admins only\n"), "{admin}");
+    assert!(!lab.laptop_exec(&alice, &to_nat, "whoami").await.ok);
+    assert_eq!(recorded().await, Vec::<String>::new());
+
+    // 刪通道時的清理也是一個檔案一次：兩個管理員名下各有金鑰，共用檔只改寫一次，兩把與服務金鑰都離開。
+    // The cleanup on deleting a tunnel is once per file too: both administrators have a key recorded, the shared file is
+    // rewritten once, and both keys and the service key leave.
+    let (desk, desk_key) = {
+        let key = lab.keygen("desk");
+        let r = lab.app.post("/api/reverse/user/keys", Some(&alice.token), json!({"host_friendly_name": "desk", "key": key.public})).await;
+        (r.json["id"].as_i64().unwrap(), key)
+    };
+    lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [nat]})).await;
+    lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [desk], "accounts": [ops]})).await;
+    tokio::time::sleep(std::time::Duration::from_millis(5200)).await;
+    lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    let admin = boxm.admin_authorized_keys();
+    assert!(admin.contains(&alice.key.bare()) && admin.contains(&desk_key.bare()), "{admin}");
+    assert_eq!(recorded().await, ["nat", "ops"]);
+    let tunnel = telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap();
+    let opts = telepy_server::device_keys::CleanupOptions { device_keys: true, device: true };
+    let cleanup = telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[]).await;
+    let report: Vec<(String, usize, bool, bool)> = cleanup.accounts.iter().map(|a| (a.account.clone(), a.removed, a.service_key_removed, a.error.is_some())).collect();
+    assert_eq!(report, [("nat".to_string(), 1, true, false), ("ops".to_string(), 1, true, false)], "{report:?}");
+    assert_eq!(cleanup.keys_left, 0);
+    let admin = boxm.admin_authorized_keys();
+    assert!(!admin.contains(&alice.key.bare()) && !admin.contains(&desk_key.bare()) && admin.starts_with("# admins only\n"), "{admin}");
+    assert_eq!(admin.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).count(), 0, "{admin}");
+}
+
+/// 寫檔失敗：這次才記下的「已裝」要退回去——金鑰不在檔案裡，就不能說裝好了，下一輪照常重試。
+/// A failed write: the "installed" records added in that pass are taken back — the key is not in the file, so it must
+/// not read as installed, and the next round retries as usual.
+#[tokio::test]
+async fn a_key_whose_write_failed_is_not_recorded_as_installed() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("stuck", &[("ubuntu", &[&lab.service])], false).await;
+    let ssh_dir = boxm.account_home("ubuntu").join(".ssh");
+    std::fs::create_dir_all(&ssh_dir).unwrap();
+    std::fs::write(ssh_dir.join("authorized_keys"), "").unwrap();
+    let dev = lab.device(&alice, "stuck", &boxm).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let alice_key = key_id(&lab, &alice).await;
+    let recorded = || async {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_device_key_installed WHERE tunnel_id = ?").bind(dev.tunnel_id).fetch_one(&lab.app.state.db.read).await.unwrap();
+        n
+    };
+
+    // 資料夾唯讀：暫存檔寫不進去。/ A read-only directory: the temporary file cannot be written.
+    std::fs::set_permissions(&ssh_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key]})).await;
+    let r = lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    std::fs::set_permissions(&ssh_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(targets(&r.json["entries"][0]), pairs(&[("ubuntu", "error")]), "{}", r.text);
+    assert!(!boxm.authorized_keys("ubuntu").contains(&alice.key.bare()));
+    assert_eq!(recorded().await, 0, "a key that is not in the file must not be recorded as installed");
+    // 動過紀錄、沒做完：標著「還沒對過」，之後不管差異是不是空的都會再核對。/ Records were touched and it did not finish:
+    // marked unsettled, so it is reconciled again whatever the difference says.
+    let unsettled = || async {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_device_key_sync WHERE tunnel_id = ? AND unsettled = 1").bind(dev.tunnel_id).fetch_one(&lab.app.state.db.read).await.unwrap();
+        n
+    };
+    assert_eq!(unsettled().await, 1);
+
+    // 修好之後下一次同步裝上。/ Once fixed, the next sync installs it.
+    tokio::time::sleep(std::time::Duration::from_millis(5200)).await;
+    let r = lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    assert_eq!(targets(&r.json["entries"][0]), pairs(&[("ubuntu", "installed")]), "{}", r.text);
+    assert!(boxm.authorized_keys("ubuntu").contains(&alice.key.bare()));
+    assert_eq!(recorded().await, 1);
+    assert_eq!(unsettled().await, 0);
+}
+
+/// 分享到期了、清理還沒跑到（每 30 秒一次）：那個人不再列在「誰有這條通道」裡。
+/// A share past its end that the cleanup (every 30 s) has not reached yet: the person is no longer listed among those who
+/// have the tunnel.
+#[tokio::test]
+async fn an_ended_share_is_not_listed_among_the_people() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let bob = lab.user("bob").await;
+    let boxm = lab.machine("ending", &[("ubuntu", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "ending", &boxm).await;
+    let ubuntu = lab.username(&alice, &dev, "ubuntu").await;
+    lab.share(&alice, &dev, &bob, "view", &[ubuntu]).await;
+    let names = |v: &Value| v["people"].as_array().unwrap().iter().map(|p| p["username"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>();
+    let r = lab.app.get(&path(dev.tunnel_id, "device-keys"), Some(&alice.token)).await;
+    assert_eq!(names(&r.json), ["alice", "bob"], "{}", r.text);
+    sqlx::query("UPDATE tunnels_tunnelsharing SET expires_at = '2020-01-01 00:00:00.000000' WHERE tunnel_id = ? AND shared_with_id = ?").bind(dev.tunnel_id).bind(bob.id).execute(&lab.app.state.db.write).await.unwrap();
+    let r = lab.app.get(&path(dev.tunnel_id, "device-keys"), Some(&alice.token)).await;
+    assert_eq!(names(&r.json), ["alice"], "{}", r.text);
+}
+
 /// 手動（批次）移除可以還原：移掉的行記 7 天，還原接回檔尾、已經在檔案裡的跳過；還原兩次 = 什麼都不做。
 /// A manual removal can be undone: the lines are kept, restore appends them back, restoring twice is a no-op.
 #[tokio::test]

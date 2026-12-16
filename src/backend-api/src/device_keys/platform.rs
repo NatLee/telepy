@@ -61,6 +61,18 @@ impl Platform {
         self.windows && self.admins.contains(&short_name(account))
     }
 
+    /// 跟 `account` 共用同一個金鑰檔的別的帳號（從 `names` 裡挑）：Windows 上本機 Administrators 的成員都讀同一個
+    /// `administrators_authorized_keys`；其他情況每個帳號有自己的檔，沒有同伴。動這個檔時，同伴還要的金鑰得留著（`device_keys::mates_keys`）。
+    /// The other accounts (among `names`) that share `account`'s key file: on Windows every member of the local
+    /// Administrators group reads the one `administrators_authorized_keys`; anywhere else each account has its own
+    /// file and no mates. Whatever touches the file must leave what its mates still want (`device_keys::mates_keys`).
+    pub fn file_mates<'a>(&self, account: &str, names: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
+        if !self.is_admin(account) {
+            return BTreeSet::new();
+        }
+        names.into_iter().filter(|n| n.as_str() != account && self.is_admin(n)).cloned().collect()
+    }
+
     /// 這個帳號的 authorized_keys 在哪：(SFTP 路徑；None = 帳號自己的 `~/.ssh`, 顯示用檔名, 是不是管理員檔)。
     /// Where the account's keys live: (SFTP path; None = its own `~/.ssh`, display label, admin file?).
     pub fn file_for(&self, account: &str) -> (Option<String>, &'static str, bool) {
@@ -159,6 +171,20 @@ impl Cached {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn administrators_share_one_file_and_everyone_else_is_alone() {
+        let names = ["Nat".to_string(), "ops".to_string(), "guest".to_string(), "DESKTOP\\nat".to_string()];
+        let win = Platform { windows: true, program_data: Some("/C:/ProgramData".into()), admins: BTreeSet::from(["nat".to_string(), "ops".to_string()]), error: None };
+        // 管理員之間互為同伴；同一個帳號的另一種寫法（大小寫、網域）是另一個登入名稱，一樣讀那個檔，也算。
+        // Administrators are each other's mates; another spelling of the same account (case, domain) is another login
+        // name reading that same file, so it counts too.
+        assert_eq!(win.file_mates("nat", names.iter()), BTreeSet::from(["Nat".to_string(), "ops".to_string(), "DESKTOP\\nat".to_string()]));
+        assert_eq!(win.file_mates("ops", &names), BTreeSet::from(["Nat".to_string(), "DESKTOP\\nat".to_string()]));
+        // 不是管理員、或不是 Windows：自己一個檔。/ Not an administrator, or not Windows: a file of its own.
+        assert!(win.file_mates("guest", &names).is_empty());
+        assert!(Platform::not_windows().file_mates("nat", &names).is_empty());
+    }
     use std::sync::Mutex;
 
     #[test]

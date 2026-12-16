@@ -451,7 +451,16 @@ async fn people_here(state: &AppState, t: &Tunnel) -> ApiResult<Vec<Value>> {
     if let Some(owner) = db::users::by_id(&state.db, t.user_id).await? {
         out.push(json!({ "id": owner.id, "username": owner.username, "access": "owner", "is_active": owner.is_active }));
     }
+    let now = crate::util::now_db();
     for s in db::sharing::for_tunnel(&state.db, t.id).await? {
+        // 分享已經到期、只是還沒被收掉（清理每 30 秒跑一次）：他已經進不來，金鑰也正在被拿掉，不列——面板就會說
+        // 「已經沒有存取權」，而不是「分享到 <過去的時間>」。
+        // A share past its end that the 30 s cleanup has not taken yet: the person is already out and their keys are
+        // being removed, so it is not listed — the panel then says "no access any more" instead of "shared until
+        // <a time in the past>".
+        if s.expires_at.as_deref().is_some_and(|e| e <= now.as_str()) {
+            continue;
+        }
         out.push(json!({
             "id": s.shared_with_id,
             "username": s.username,
@@ -463,8 +472,8 @@ async fn people_here(state: &AppState, t: &Tunnel) -> ApiResult<Vec<Value>> {
             // 他拿到這條通道的每一條路：直接分享（`direct`）與每個群組分享（`groups`）。要讓他進不來，每一條都要結束。
             // Every way they have the tunnel: a direct share (`direct`) and each group share (`groups`). Keeping them out
             // means ending every one.
-            // 到期但還沒被收掉的直接分享不算一條路。/ A direct share past its end (not reaped yet) is no path.
-            "direct": s.group_share_id.is_none() && s.expires_at.as_deref().is_none_or(|e| e > crate::util::now_db().as_str()),
+            // （到期但還沒被收掉的分享在上面就跳過了。）/ (A share past its end, not reaped yet, was skipped above.)
+            "direct": s.group_share_id.is_none(),
             "groups": paths.remove(&s.shared_with_id).unwrap_or_default(),
         }));
     }
@@ -577,7 +586,13 @@ async fn remove(State(state): State<AppState>, AuthUser(me): AuthUser, delegated
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-keys/sync", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, body = super::schemas::DeviceKeys), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "Device offline (code device_offline)", body = super::schemas::ErrorBody)))]
 async fn sync_now(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let (t, eff) = access(&state, me.id, id).await?;
-    match dk::sync_tunnel(&state, t.id, true).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))? {
+    // 同步在自己的 task 裡跑完：請求被切斷（關分頁、前面的代理逾時）時 handler 的 future 會被丟掉，同步不能停在「紀錄寫了、
+    // 檔案還沒寫」的中間。
+    // The sync finishes in a task of its own: when the request is cut (a closed tab, a proxy timing out) the handler's
+    // future is dropped, and the sync must not stop half way between the record and the file.
+    let (st, tunnel_id) = (state.clone(), t.id);
+    let outcome = tokio::spawn(async move { dk::sync_tunnel(&st, tunnel_id, true).await }).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")))?;
+    match outcome.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))? {
         dk::SyncOutcome::Offline => Err(coded(StatusCode::CONFLICT, "device_offline", "The device is offline; changes will be applied when it reconnects.")),
         dk::SyncOutcome::Done { .. } => {
             // 同步只碰有金鑰要處理的帳號；面板上的其他帳號也要重讀，「裝置上實際有什麼」才是現在的。
@@ -698,12 +713,19 @@ async fn audit_remove(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     }
     let lock = state.device_keys.lock_for(t.id);
     let _guard = lock.lock().await;
-    let file = AuthorizedKeysFile::open(&state, &acct, t.reverse_port, false, true).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
+    // 平台只問一次：開檔與「哪些帳號共用這個檔」用同一份答案。/ The platform is asked once: opening the file and
+    // "which accounts share it" use the same answer.
+    let platform = state.device_keys.platform(&state, t.reverse_port, &acct).await;
+    let file = AuthorizedKeysFile::open_on(&state, &acct, t.reverse_port, false, true, &platform).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
     let content = file.read().await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
     // 隧道自己的服務金鑰永遠保護。/ The tunnel's own service key is always protected.
     let service: BTreeSet<String> = dk::service_bares(&state, t.id).await?;
     let desired: BTreeMap<String, _> = dk::desired(&state.db, &t).await?;
-    let listed: BTreeSet<String> = desired.get(&acct).map(|d| d.keys().cloned().collect()).unwrap_or_default();
+    let mut listed: BTreeSet<String> = desired.get(&acct).map(|d| d.keys().cloned().collect()).unwrap_or_default();
+    // 共用同一個檔的別的帳號（Windows 管理員）還要的金鑰也算「在清單上」：從這個帳號的卡片移掉它，等於把那個帳號的拿掉。
+    // Keys the accounts sharing this file (Windows administrators) still want count as listed too: removing one from
+    // this account's card would take it from that account.
+    listed.extend(dk::mates_keys(&platform, &acct, &desired));
     let plan = plan_removal(&content, &fps, &service, &listed);
     if !batch {
         match plan.skipped.first().map(|(_, code)| *code) {

@@ -107,6 +107,8 @@ pub struct SyncStatus {
     pub ok: bool,
     pub error: Option<String>,
     pub synced_at: String,
+    /// 檔案與紀錄還沒對過（見 `schema.rs` 的欄位說明）。/ The file and the records are not settled (see the column's note in `schema.rs`).
+    pub unsettled: bool,
 }
 
 const ENTRY_SELECT: &str = "SELECT e.tunnel_id, e.user_key_id, e.user_id, a.username AS owner_username, k.host_friendly_name AS name, k.key, \
@@ -235,7 +237,12 @@ pub async fn tunnels_with_key(db: &Db, user_key_id: i64) -> sqlx::Result<Vec<i64
 
 /// 有清單、有群組授予或有已裝金鑰的隧道（同步迴圈要看的範圍）。/ Tunnels the sync loop looks at.
 pub async fn tunnels_with_state(db: &Db) -> sqlx::Result<Vec<i64>> {
-    sqlx::query_scalar(&format!("SELECT tunnel_id FROM telepy_device_key UNION SELECT tunnel_id FROM telepy_device_key_installed UNION {GRANTED_TUNNELS}"))
+    // 也包含還有帳號「沒對過」的通道（清單、紀錄、授予都空了，但上次同步停在中途）。/ Also tunnels with an unsettled
+    // account (no list, record or grant left, but the last sync stopped half way).
+    sqlx::query_scalar(&format!(
+        "SELECT tunnel_id FROM telepy_device_key UNION SELECT tunnel_id FROM telepy_device_key_installed \
+         UNION SELECT tunnel_id FROM telepy_device_key_sync WHERE unsettled = 1 UNION {GRANTED_TUNNELS}"
+    ))
         .fetch_all(&db.read)
         .await
 }
@@ -254,6 +261,9 @@ pub async fn installed_accounts_of_user(db: &Db, user_id: i64) -> sqlx::Result<V
     sqlx::query_as("SELECT DISTINCT tunnel_id, username FROM telepy_device_key_installed WHERE user_id = ? ORDER BY tunnel_id, username").bind(user_id).fetch_all(&db.read).await
 }
 
+/// 記下一筆「已裝」（已經有就略過）。同步用整批的 [`installed_insert_many`]；這個留給測試與單筆的補記。
+/// Record one "installed" row (skipped when it exists). The sync uses [`installed_insert_many`]; this one is for tests
+/// and single rows.
 pub async fn installed_insert(db: &Db, tunnel_id: i64, username: &str, key_bare: &str, fingerprint: &str, user_key_id: Option<i64>, user_id: Option<i64>) -> sqlx::Result<()> {
     sqlx::query(
         "INSERT OR IGNORE INTO telepy_device_key_installed (tunnel_id, username, key_bare, fingerprint, user_key_id, user_id, installed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -268,6 +278,38 @@ pub async fn installed_insert(db: &Db, tunnel_id: i64, username: &str, key_bare:
     .execute(&db.write)
     .await?;
     Ok(())
+}
+
+/// 一筆要記下的「已裝」。/ One "installed" record to write.
+pub struct NewInstalled<'a> {
+    pub username: &'a str,
+    pub key_bare: &'a str,
+    pub fingerprint: &'a str,
+    pub user_key_id: i64,
+    pub user_id: i64,
+}
+
+/// 一次記下好幾筆「已裝」，全有或全無（已經有的略過）：只記了一半的話，沒寫進檔案的金鑰會被當成已裝上。
+/// Record several "installed" rows, all or none (existing ones are skipped): half of them would let a key that never
+/// reached the file read as installed.
+pub async fn installed_insert_many(db: &Db, tunnel_id: i64, rows: &[NewInstalled<'_>]) -> sqlx::Result<()> {
+    let now = now_db();
+    let mut tx = db.write.begin().await?;
+    for r in rows {
+        sqlx::query(
+            "INSERT OR IGNORE INTO telepy_device_key_installed (tunnel_id, username, key_bare, fingerprint, user_key_id, user_id, installed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(tunnel_id)
+        .bind(r.username)
+        .bind(r.key_bare)
+        .bind(r.fingerprint)
+        .bind(r.user_key_id)
+        .bind(r.user_id)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
 }
 
 pub async fn installed_delete(db: &Db, tunnel_id: i64, username: &str, key_bare: &str) -> sqlx::Result<()> {
@@ -295,8 +337,29 @@ pub async fn sync_set(db: &Db, tunnel_id: i64, username: &str, error: Option<&st
     Ok(())
 }
 
+/// 標上 / 清掉「還沒對過」（一個檔案單位的每個帳號一起，同一個 transaction）。還沒有狀態列的帳號先建一列。
+/// Set or clear "unsettled" for every account of a file unit, in one transaction. An account without a status row yet
+/// gets one.
+pub async fn sync_unsettled(db: &Db, tunnel_id: i64, usernames: &[&str], unsettled: bool) -> sqlx::Result<()> {
+    let now = now_db();
+    let mut tx = db.write.begin().await?;
+    for u in usernames {
+        sqlx::query(
+            "INSERT INTO telepy_device_key_sync (tunnel_id, username, ok, error, synced_at, unsettled) VALUES (?, ?, 1, NULL, ?, ?) \
+             ON CONFLICT (tunnel_id, username) DO UPDATE SET unsettled = excluded.unsettled",
+        )
+        .bind(tunnel_id)
+        .bind(u)
+        .bind(&now)
+        .bind(unsettled)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await
+}
+
 pub async fn sync_for_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<SyncStatus>> {
-    sqlx::query_as("SELECT username, ok, error, synced_at FROM telepy_device_key_sync WHERE tunnel_id = ? ORDER BY username")
+    sqlx::query_as("SELECT username, ok, error, synced_at, unsettled FROM telepy_device_key_sync WHERE tunnel_id = ? ORDER BY username")
         .bind(tunnel_id)
         .fetch_all(&db.read)
         .await
