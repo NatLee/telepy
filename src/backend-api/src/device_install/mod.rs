@@ -14,6 +14,7 @@
 //! is the old one removed, over the new connection. Any failure before the switch undoes the new service only.
 
 pub mod carrier;
+pub mod conf;
 pub mod names;
 pub mod plan;
 
@@ -439,7 +440,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     };
     let host_keys = state.gateway.host_public_keys();
     let known = crate::scripts::known_hosts_lines(&alias, &host_keys);
-    let args = plan::ssh_args(&p, &names, &alias, !host_keys.is_empty());
+    let settings = plan::settings(&p, &names, &alias, !host_keys.is_empty());
     let Some(old_conn) = state.gateway.forward_conn(port) else {
         return Ok(run.fail("install", "device_offline", "the device went offline".into()).await);
     };
@@ -451,16 +452,10 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
             return Ok(run.fail("install", "login_failed", format!("{e:#}")).await);
         }
     };
-    // 自動但沒有 python3：裝沒有小程式的版本（只走 SSH 的 port），不是失敗。/ Automatic without python3: the carrier-less
-    // service (the SSH port only) instead of a failure.
-    let plain_args = switch.as_ref().filter(|s| s.transport == "auto").map(|_| {
-        let mut q = p.clone();
-        if let Some(r) = q.route.as_mut() {
-            r.carrier = None;
-        }
-        plan::ssh_args(&q, &names, &alias, !host_keys.is_empty())
-    });
-    let script = plan::install_script(&p, &names, &args, if host_keys.is_empty() { "" } else { &known }, plain_args.as_deref());
+    // 自動但裝置上沒有任何載體：裝不經載體的（只走 SSH 的 port），不是失敗。/ Automatic with no carrier at all on the
+    // device: the carrier-less service (the SSH port only) instead of a failure.
+    let plain_ok = switch.as_ref().is_some_and(|s| s.transport == "auto");
+    let script = plan::install_script(&p, &names, &settings, if host_keys.is_empty() { "" } else { &known }, plain_ok, switch.as_ref().map(|_| current.as_str()));
     let installed = exec::run_script(&conn.device, &script, INSTALL_TIMEOUT, MAX_OUTPUT).await;
     let items = match installed {
         Ok(r) => {
@@ -503,9 +498,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     let is_new = |c: u64| state.gateway.install_of(c).as_deref() == Some(id.as_str());
     let auto_promoted = !state.gateway.conn_alive(old_conn) && state.gateway.forward_conn(port).is_some_and(|c| c != old_conn && is_new(c));
     if state.gateway.standby_conn(port).is_none() && !auto_promoted {
-        // 試跑的是實際裝上去的那組參數（沒有載體時裝的是 plain）。/ The trial run uses the arguments that were installed.
-        let installed = plain_args.as_deref().filter(|_| run.report.no_carrier).unwrap_or(&args);
-        run.report.log = service_log(&conn, &p, &names, installed).await;
+        run.report.log = service_log(&conn, &p, &names).await;
         undo(&mut run, &conn, &p, &names, port).await;
         return Ok(run.fail("standby", "standby_timeout", "the new service did not connect to Telepy".into()).await);
     }
@@ -700,6 +693,28 @@ pub async fn tidy(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report,
     Ok(run.report)
 }
 
+/// 這個安裝是不是新格式（值都在設定檔、服務只跑啟動腳本）：移除腳本在盤點時看到設定檔有 `FORMAT=` 就回報
+/// `note layout "settings <代號>"`。沒盤點過 = 不知道，當成較早的格式。
+/// Whether this install is in the settings layout (every value in the settings file, the service only starts the
+/// launcher): the removal script reports `note layout "settings <id>"` in a survey when the file has a `FORMAT=`
+/// line. Never surveyed = unknown, taken for the earlier layout.
+pub fn settings_layout(survey: Option<&str>, install_id: &str) -> bool {
+    settings_launcher(survey, install_id).is_some()
+}
+
+/// 新格式安裝的啟動腳本在裝置上的路徑（盤點回報的設定檔旁邊那支；加入時用 `--ssh-dir` 的不在 `~/.ssh`）。不是新格式、
+/// 或沒盤點過 = None。/ The path of a settings-layout install's launcher on the device (next to the settings file the
+/// survey reported; not in `~/.ssh` after a join with `--ssh-dir`). None when it is not that layout, or never surveyed.
+pub fn settings_launcher(survey: Option<&str>, install_id: &str) -> Option<String> {
+    let accounts = survey.and_then(|s| serde_json::from_str::<Vec<AccountResult>>(s).ok())?;
+    let want = format!("settings {install_id}");
+    let file = format!("/telepy-{install_id}.install");
+    accounts.iter().find_map(|a| {
+        a.items.iter().any(|i| i.kind == "note" && i.what == "layout" && i.detail == want).then_some(())?;
+        a.items.iter().find(|i| i.kind == "found" && i.what == "record" && i.detail.ends_with(&file)).and_then(|i| i.detail.strip_suffix(".install")).map(|base| format!("{base}.sh"))
+    })
+}
+
 /// 新服務沒成：經舊連線把剛裝的拆掉（舊服務沒動過），關掉交接。/ Undo the new service over the old connection.
 async fn undo(run: &mut Run<'_>, conn: &device::DeviceConn, p: &plan::Plan, names: &Names, port: u16) {
     let script = plan::undo_script(p, names);
@@ -716,14 +731,14 @@ async fn undo(run: &mut Run<'_>, conn: &device::DeviceConn, p: &plan::Plan, name
 /// Why the new service did not connect: the system's own log for systemd / procd; a loop and launchd keep no log on
 /// the device, so a loop's command is run once in the foreground (`plan::try_once_script`) and launchd reports the
 /// job's state and last exit code.
-async fn service_log(conn: &device::DeviceConn, p: &plan::Plan, names: &Names, args: &[String]) -> Option<String> {
+async fn service_log(conn: &device::DeviceConn, p: &plan::Plan, names: &Names) -> Option<String> {
     let sudo = if p.sudo { "sudo -n " } else { "" };
     let cmd = match p.method {
         plan::Method::Systemd => format!("{sudo}journalctl -u {} -n 15 --no-pager 2>&1", names.unit()),
         plan::Method::SystemdUser => format!("journalctl --user -u {} -n 15 --no-pager 2>&1", names.unit()),
         plan::Method::LaunchdDaemon => format!("{sudo}launchctl print system/{} 2>&1 | grep -E '^[[:space:]]*(state|runs|last exit code) = '", names.launchd_label()),
         plan::Method::LaunchdAgent => format!("{{ launchctl print gui/$(id -u)/{l} 2>/dev/null || launchctl print user/$(id -u)/{l} 2>&1; }} | grep -E '^[[:space:]]*(state|runs|last exit code) = '", l = names.launchd_label()),
-        plan::Method::Loop => plan::try_once_script(p, names, args)?,
+        plan::Method::Loop => plan::try_once_script(p, names)?,
         plan::Method::Procd => format!("{sudo}logread -e {} 2>&1 | tail -n 15", names.base()),
     };
     let r = exec::run(&conn.device, &cmd, Duration::from_secs(25), 16 * 1024).await.ok()?;

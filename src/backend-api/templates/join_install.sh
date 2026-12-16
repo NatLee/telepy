@@ -19,7 +19,8 @@
 #
 # Everything it installs is named after a random install id that Telepy records on the tunnel (telepy-<id>,
 # com.telepy.tunnel.<id>, ~/.ssh/telepy-<id>.*): no user, server or tunnel name, and Telepy knows what to clean up.
-# A small record of what was installed goes to ~/.ssh/telepy-<id>.install (no secrets), the uninstall script next to it.
+# Every value of the install is in one file, ~/.ssh/telepy-<id>.install, which the tunnel's launcher next to it
+# (telepy-<id>.sh) reads; the service only starts the launcher. `sh telepy-<id>.sh uninstall` removes it all again.
 #
 # The built-in client: without a real OpenSSH client (stock OpenWrt only has Dropbear's dbclient, which cannot talk to
 # Telepy's gateway; some boxes have no SSH client at all) the tunnel is run by telepy-carrier itself
@@ -46,7 +47,7 @@
 #                            decided on every connection; without a carrier the tunnel uses the SSH port only
 #   --via-ssh                the SSH port only
 #   --via-web                the web port only: the tunnel inside a WebSocket (networks that only let 443 out)
-#   --ssh-dir DIR            where the tunnel key, known_hosts, record and uninstall script go (default: ~/.ssh)
+#   --ssh-dir DIR            where the tunnel key, known_hosts, settings and launcher go (default: ~/.ssh)
 #
 # Without sudo the tunnel runs as a user service (systemd --user / LaunchAgent), which may stop when you log out.
 # Runs on POSIX sh, BusyBox ash included (no bash, GNU tools, python or curl assumed; wget / uclient-fetch work).
@@ -162,7 +163,7 @@ Join this machine to Telepy as a device.
   --via-web               the web port only: the tunnel inside a WebSocket (needs a carrier, see --carrier)
   --carrier auto|binary|python      the web-port carrier: auto (default) = the prebuilt telepy-carrier for this machine,
                           downloaded from Telepy and checked against its sha256, else python3 with telepy-ws.py
-  --ssh-dir DIR           where the key, known_hosts, record and uninstall script go (default: ~/.ssh)
+  --ssh-dir DIR           where the key, known_hosts, settings and launcher go (default: ~/.ssh)
 USAGE
 }
 
@@ -285,6 +286,8 @@ http_hint() {
     [ -z "$HTTP_ERR" ] || note "$(printf '%s' "$HTTP_ERR" | tail -n 1 | cut -c1-200)"
 }
 value() { printf '%s\n' "$HTTP_BODY" | sed -n "s/^$1=//p" | head -n 1; }
+# The proxy of this run's environment for a message: without the password it may carry.
+proxy_shown() { printf '%s' "${HTTPS_PROXY:-${https_proxy:-}}" | sed -E 's#^([A-Za-z][A-Za-z0-9+.-]*://)?[^/]*@#\1***@#'; }
 
 # --- the web-port carrier -------------------------------------------------------------------------------------
 # Telepy builds a static telepy-carrier for these platforms (the same table as the server's; MIPS routers and other
@@ -478,224 +481,60 @@ gw_last() {
     if [ -n "$GW_PROBE_OUT" ]; then printf '%s' "$GW_PROBE_OUT" | tail -n 1 | cut -c1-120; else printf 'the connection ended without a message'; fi
 }
 
-# --- the install record (no secrets) --------------------------------------------------------------------------
-record() { printf '%s=%s\n' "$1" "$2" >> "$RECORD"; }
+# --- the files of the install -----------------------------------------------------------------------------------
+# @@telepy_install_lib@@
 
-write_uninstall() {
-    {
-        printf '#!/bin/sh\n# Stops and removes the Telepy tunnel %s (#%s) installed by the join script.\n' "$INSTALL_ID" "$TUNNEL_ID"
-        printf '%s\n' "$1"
-        if [ -n "$DB_KH_LINES" ]; then
-            # Only the exact known_hosts lines this install added (dbclient has no separate known_hosts file).
-            printf 'if [ -f %s ]; then grep -vxF' "$DB_KH" ; printf '%s\n' "$DB_KH_LINES" | while IFS= read -r l; do if [ -n "$l" ]; then printf " -e '%s'" "$l"; fi; done
-            printf ' %s > %s.telepy-tmp; cat %s.telepy-tmp > %s; rm -f %s.telepy-tmp; fi\n' "$DB_KH" "$DB_KH" "$DB_KH" "$DB_KH" "$DB_KH"
-        fi
-        # The web-port carrier / built-in client and its wrapper go too (named after the install id, this tunnel's only).
-        printf 'rm -f %s %s %s%s%s\n' "$KNOWN_HOSTS" "$RECORD" "$UNINSTALL" "${WS_FILES:+ $WS_FILES}" "${WS_SH_FINAL:+ $WS_SH_FINAL}"
-        printf 'echo "Stopped the tunnel. The key %s and the Telepy line in %s were kept; delete them if you no longer need them."\n' "$KEY" "$AUTH_KEYS"
-    } > "$UNINSTALL"
-    chmod 700 "$UNINSTALL"
-    [ "$IS_ROOT" -eq 1 ] && chown "$TARGET_USER:$TARGET_GROUP" "$UNINSTALL" 2>/dev/null
-    return 0
-}
-
-# Why the tunnel did not come up, for the services that keep no log (the loop, launchd): the same command, once, in
-# the foreground and with a time limit, but without its -R, so this run can never become the tunnel itself (Telepy
-# would count it as connected, and it ends in 20 s). Its output goes to a file in this script's temporary directory,
-# not a pipe, so a helper it leaves behind cannot keep this script waiting.
+# Why the tunnel did not come up, for the services that keep no log (the loop, launchd): the launcher runs the same
+# command once in the foreground, with a time limit and without its -R, so this run can never become the tunnel
+# itself (Telepy would count it as connected, and it ends in 20 s). Its output goes to a file in this script's
+# temporary directory, not a pipe, so a helper it leaves behind cannot keep this script waiting.
 try_once() {
-    try_args=$(printf '%s\n' "$SSH_ARGS" | sed 's# -R 0:[^ ]* # #')
-    ( HOME=$TARGET_HOME; export HOME; with_timeout 20 $SSH_BIN $try_args ) > "$TMP/said" 2>&1 </dev/null || true
+    ( HOME=$TARGET_HOME; export HOME; with_timeout 20 /bin/sh "$LAUNCHER" try ) > "$TMP/said" 2>&1 </dev/null || true
     if [ -s "$TMP/said" ]; then tail -n 15 "$TMP/said"
     else printf '%s\n' "(it printed nothing in 20 s)"; fi
 }
 
-# --- service installers; each sets SERVICE_KIND, SERVICE_NAME, SERVICE_FILE, BOOT (yes/no), RUNNING (yes/no/unknown), LOGS ---
-start_background() {
-    RUNNER="$SSH_DIR/$UNIT.sh"
-    # No log is kept on the device: a device that cannot reach Telepy retries every 10 s, and a line per try with no
-    # end to it fills a small machine's storage. What ssh prints is thrown away; when the tunnel does not come up,
-    # this script runs the command once itself to show why (try_once). An earlier install wrote this file; it goes.
-    LOG_FILE="$SSH_DIR/$UNIT.log"
-    {
-        printf '#!/bin/sh\n# Telepy reverse tunnel %s: reconnects forever.\nexport HOME=%s\n' "$INSTALL_ID" "$TARGET_HOME"
-        printf 'while :; do\n    %s %s\n    sleep 10\ndone\n' "$SSH_BIN" "$SSH_ARGS"
-    } > "$RUNNER"
-    chmod 700 "$RUNNER"
-    # Stop a previous loop and its ssh child (re-runs). The old ssh child is found by this tunnel's own known_hosts
-    # file (OpenSSH) or key file (dbclient): -R asks for 0, so the number cannot identify it.
-    PATTERN="UserKnownHostsFile=$KNOWN_HOSTS "
-    [ "$CLIENT" = dbclient ] && PATTERN="-i $KEY "
-    [ "$CLIENT" = builtin ] && PATTERN="tunnel --identity $KEY "
-    pkill -f "$RUNNER" 2>/dev/null || true
-    pkill -f "$PATTERN" 2>/dev/null || true
-    # An earlier join of this tunnel may have used another client, and that ssh still holds the old log open: both
-    # kinds that name this tunnel's own known_hosts file go (never by the key alone: another server may share it).
+# A join of this tunnel made before the settings file existed left a loop that names no pid file, a wrapper and an
+# uninstall script under the same install id. Whether this run meets one is noted before anything is written (the
+# new launcher takes the old loop's file name).
+EARLIER_LAYOUT=0
+EARLIER_LOOP=0
+note_earlier_layout() {
+    grep -q '^FORMAT=' "$RECORD" 2>/dev/null && return 0
+    if [ -f "$RECORD" ] || [ -f "$SSH_DIR/$UNIT.sh" ] || [ -f "$SSH_DIR/$UNIT-ws.sh" ]; then EARLIER_LAYOUT=1; fi
+    if [ -f "$SSH_DIR/$UNIT.sh" ]; then EARLIER_LOOP=1; fi
+    return 0
+}
+# The earlier loop is stopped at the last moment, when the new files are written and checked (the installer calls
+# this right before it starts the service): were it stopped first and the install then failed, nothing would be
+# left running. Stopped the way that join did: by its runner's path, its ssh by this tunnel's own known_hosts or
+# key, never by the key alone (another server may share it).
+stop_earlier_loop() {
+    [ "$EARLIER_LOOP" -eq 1 ] || return 0
+    pkill -f "$SSH_DIR/$UNIT.sh" 2>/dev/null || true
     pkill -f "UserKnownHostsFile=$KNOWN_HOSTS " 2>/dev/null || true
     pkill -f "tunnel --identity $KEY --known-hosts $KNOWN_HOSTS " 2>/dev/null || true
-    rm -f "$LOG_FILE"
-    nohup "$RUNNER" > /dev/null 2>&1 &
-    FILES="$FILES $RUNNER"
-    NO_LOGS="none kept on this device. To see what the tunnel's command prints, stop the loop and run it by hand: sh $RUNNER"
-    SERVICE_KIND=loop; SERVICE_NAME=$RUNNER; SERVICE_FILE=$RUNNER
-    sleep 1
-    if pgrep -f "$RUNNER" >/dev/null 2>&1; then RUNNING=yes; else RUNNING=no; fi
-    BOOT_CMD="pkill -f $RUNNER; pkill -f '$PATTERN'"
-    BOOT=no
-    if have crontab; then
-        if { crontab -l 2>/dev/null | grep -vF "$RUNNER"; printf '@reboot %s >/dev/null 2>&1\n' "$RUNNER"; } | crontab - 2>/dev/null; then
-            if crontab -l 2>/dev/null | grep -qF "$RUNNER"; then BOOT=yes; fi
-            BOOT_CMD="$BOOT_CMD; crontab -l 2>/dev/null | grep -vF $RUNNER | crontab -"
-        fi
+    [ "$CLIENT" != dbclient ] || pkill -f "dbclient .*-i $KEY " 2>/dev/null || true
+    # Still there = it runs as another account (installed with sudo, re-run now without): a second loop next to it
+    # would fight it for the tunnel. The old one goes on carrying the tunnel; say how to replace it.
+    sel_n=0
+    while have pgrep && pgrep -f "$SSH_DIR/$UNIT.sh" >/dev/null 2>&1 && [ "$sel_n" -lt 5 ]; do sleep 1; sel_n=$((sel_n + 1)); done
+    if have pgrep && pgrep -f "$SSH_DIR/$UNIT.sh" >/dev/null 2>&1; then
+        TI_ERROR="an earlier loop of this tunnel is still running and this account may not stop it (it was installed with sudo). Run this again with sudo."
+        return 1
     fi
-    if [ "$BOOT" = yes ]; then say "started in the background; a crontab @reboot entry starts it after a reboot"
-    else warn "started in the background, but it will NOT come back after a reboot (no service manager, or crontab failed)"; fi
-    write_uninstall "$BOOT_CMD; rm -f $RUNNER $LOG_FILE"
+    return 0
 }
-
-install_procd() {
-    INIT_FILE="/etc/init.d/$UNIT"
-    {
-        printf '#!/bin/sh /etc/rc.common\n# Telepy reverse tunnel %s (installed by the Telepy join script; record: %s)\n' "$INSTALL_ID" "$RECORD"
-        printf 'USE_PROCD=1\nSTART=99\nSTOP=10\n\nstart_service() {\n    procd_open_instance\n'
-        printf '    procd_set_param command %s' "$SSH_BIN"
-        for arg in $SSH_ARGS; do printf ' %s' "$arg"; done
-        printf '\n'
-        # respawn <threshold> <timeout> <retry>: restart 10 s after every exit, forever (0). Before the network is up
-        # ssh simply fails and is started again; nothing else is needed for boot ordering.
-        printf '    procd_set_param respawn 3600 10 0\n    procd_set_param stdout 1\n    procd_set_param stderr 1\n'
-        printf '    procd_set_param env HOME=%s\n' "$TARGET_HOME"
-        [ "$TARGET_USER" = root ] || printf '    procd_set_param user %s\n' "$TARGET_USER"
-        printf '    procd_close_instance\n}\n'
-    } > "$INIT_FILE"
-    chmod 755 "$INIT_FILE"
-    "$INIT_FILE" enable >/dev/null 2>&1 || die "$INIT_FILE enable failed"
-    # A fresh service is started; only an already running one is restarted (procd's restart on an unknown service
-    # prints a misleading "Not found" from its stop phase).
-    if "$INIT_FILE" running >/dev/null 2>&1; then
-        "$INIT_FILE" restart || die "$INIT_FILE restart failed"
-    else
-        "$INIT_FILE" start || die "$INIT_FILE start failed"
+# The earlier install's own files go only once the new service is installed: its wrapper is what the old service
+# still runs through until then. Its @reboot line goes too when the new service is not a loop (the launcher has the
+# old runner's name, and cron would start a second client next to the service manager's).
+remove_earlier_layout() {
+    [ "$EARLIER_LAYOUT" -eq 1 ] || return 0
+    rm -f "$SSH_DIR/$UNIT-ws.sh" "$SSH_DIR/$UNIT-uninstall.sh" "$SSH_DIR/$UNIT.log" "$TARGET_HOME/Library/Logs/$UNIT.log"
+    if [ "$TI_SERVICE" != loop ] && have crontab && crontab -l 2>/dev/null | grep -qF "$SSH_DIR/$UNIT.sh"; then
+        crontab -l 2>/dev/null | grep -vF "$SSH_DIR/$UNIT.sh" | crontab - 2>/dev/null || true
     fi
-    sleep 1
-    if "$INIT_FILE" running >/dev/null 2>&1; then RUNNING=yes; else RUNNING=no; fi
-    if "$INIT_FILE" enabled >/dev/null 2>&1; then BOOT=yes; else BOOT=no; fi
-    FILES="$FILES $INIT_FILE"
-    LOGS="logread -e $UNIT   # or: logread | grep $(basename "$SSH_BIN")"
-    SERVICE_KIND=procd; SERVICE_NAME=$UNIT; SERVICE_FILE=$INIT_FILE
-    say "installed the procd service $UNIT (/etc/init.d/$UNIT)"
-    write_uninstall "$INIT_FILE stop 2>/dev/null; $INIT_FILE disable 2>/dev/null; rm -f $INIT_FILE"
-}
-
-install_systemd_system() {
-    UNIT_FILE="/etc/systemd/system/$UNIT.service"
-    cat > "$UNIT_FILE" <<EOF
-[Unit]
-Description=Telepy reverse tunnel $INSTALL_ID
-After=network-online.target
-Wants=network-online.target
-StartLimitIntervalSec=0
-
-[Service]
-User=$TARGET_USER
-Environment=HOME=$TARGET_HOME
-ExecStart=$SSH_BIN $SSH_ARGS
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-EOF
-    systemctl daemon-reload
-    systemctl enable "$UNIT.service" >/dev/null 2>&1 || die "systemctl enable $UNIT failed"
-    systemctl restart "$UNIT.service" || die "systemctl restart $UNIT failed (journalctl -u $UNIT)"
-    sleep 1
-    if systemctl is-active --quiet "$UNIT.service"; then RUNNING=yes; else RUNNING=no; fi
-    if systemctl is-enabled --quiet "$UNIT.service" 2>/dev/null; then BOOT=yes; else BOOT=no; fi
-    FILES="$FILES $UNIT_FILE"
-    LOGS="journalctl -u $UNIT -f"
-    SERVICE_KIND=systemd; SERVICE_NAME="$UNIT.service"; SERVICE_FILE=$UNIT_FILE
-    say "installed the systemd service $UNIT"
-    write_uninstall "systemctl disable --now $UNIT.service; rm -f $UNIT_FILE; systemctl daemon-reload"
-}
-
-install_systemd_user() {
-    UNIT_DIR="$TARGET_HOME/.config/systemd/user"
-    UNIT_FILE="$UNIT_DIR/$UNIT.service"
-    mkdir -p "$UNIT_DIR"
-    cat > "$UNIT_FILE" <<EOF
-[Unit]
-Description=Telepy reverse tunnel $INSTALL_ID
-StartLimitIntervalSec=0
-
-[Service]
-ExecStart=$SSH_BIN $SSH_ARGS
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=default.target
-EOF
-    systemctl --user daemon-reload
-    systemctl --user enable "$UNIT.service" >/dev/null 2>&1 || die "systemctl --user enable $UNIT failed"
-    systemctl --user restart "$UNIT.service" || die "systemctl --user restart $UNIT failed (journalctl --user -u $UNIT)"
-    sleep 1
-    if systemctl --user is-active --quiet "$UNIT.service"; then RUNNING=yes; else RUNNING=no; fi
-    if systemctl --user is-enabled --quiet "$UNIT.service" 2>/dev/null; then BOOT=yes; else BOOT=no; fi
-    FILES="$FILES $UNIT_FILE"
-    LOGS="journalctl --user -u $UNIT -f"
-    SERVICE_KIND=systemd-user; SERVICE_NAME="$UNIT.service"; SERVICE_FILE=$UNIT_FILE
-    say "installed the user service $UNIT"
-    if ! loginctl show-user "$CURRENT_USER" -p Linger 2>/dev/null | grep -q '=yes' && ! loginctl enable-linger "$CURRENT_USER" >/dev/null 2>&1; then
-        warn "the tunnel stops when $CURRENT_USER logs out. To keep it running, run: sudo loginctl enable-linger $CURRENT_USER (or re-run this script with sudo)"
-        BOOT=login
-    fi
-    write_uninstall "systemctl --user disable --now $UNIT.service; rm -f $UNIT_FILE; systemctl --user daemon-reload"
-}
-
-install_launchd() {
-    LABEL="com.telepy.tunnel.$INSTALL_ID"
-    if [ "$IS_ROOT" -eq 1 ]; then
-        PLIST="/Library/LaunchDaemons/$LABEL.plist"
-        DOMAIN=system
-        USER_KEY="    <key>UserName</key><string>$TARGET_USER</string>"
-    else
-        mkdir -p "$TARGET_HOME/Library/LaunchAgents"
-        PLIST="$TARGET_HOME/Library/LaunchAgents/$LABEL.plist"
-        DOMAIN="gui/$(id -u)"
-        USER_KEY=""
-    fi
-    # No StandardErrorPath: launchd then throws away what ssh prints, and no log grows on the device (see
-    # start_background). An earlier install of this tunnel wrote one; it goes.
-    LOG_FILE="$TARGET_HOME/Library/Logs/$UNIT.log"
-    {
-        printf '<?xml version="1.0" encoding="UTF-8"?>\n'
-        printf '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
-        printf '<plist version="1.0">\n<dict>\n    <key>Label</key><string>%s</string>\n' "$LABEL"
-        [ -n "$USER_KEY" ] && printf '%s\n' "$USER_KEY"
-        printf '    <key>ProgramArguments</key>\n    <array>\n'
-        for arg in $SSH_BIN $SSH_ARGS; do printf '        <string>%s</string>\n' "$arg"; done
-        printf '    </array>\n    <key>RunAtLoad</key><true/>\n    <key>KeepAlive</key><true/>\n    <key>ThrottleInterval</key><integer>10</integer>\n'
-        printf '</dict>\n</plist>\n'
-    } > "$PLIST"
-    launchctl bootout "$DOMAIN/$LABEL" >/dev/null 2>&1 || true
-    if ! launchctl bootstrap "$DOMAIN" "$PLIST" >/dev/null 2>&1; then
-        if [ "$IS_ROOT" -eq 0 ] && launchctl bootstrap "user/$(id -u)" "$PLIST" >/dev/null 2>&1; then
-            DOMAIN="user/$(id -u)"
-        else
-            launchctl load -w "$PLIST" >/dev/null 2>&1 || die "launchctl could not load $PLIST"
-        fi
-    fi
-    sleep 1
-    if launchctl print "$DOMAIN/$LABEL" 2>/dev/null | grep -q 'state = running'; then RUNNING=yes; else RUNNING=unknown; fi
-    BOOT=yes
-    rm -f "$LOG_FILE"
-    FILES="$FILES $PLIST"
-    NO_LOGS="none kept on this device. The job's state and last exit code: launchctl print $DOMAIN/$LABEL"
-    SERVICE_KIND=launchd; SERVICE_NAME=$LABEL; SERVICE_FILE=$PLIST
-    say "installed the launchd job $LABEL"
-    [ "$IS_ROOT" -eq 0 ] && { warn "as a LaunchAgent the tunnel runs while $CURRENT_USER is logged in; re-run with sudo to keep it running all the time"; BOOT=login; }
-    write_uninstall "launchctl bootout $DOMAIN/$LABEL 2>/dev/null || launchctl unload -w $PLIST 2>/dev/null; rm -f $PLIST $LOG_FILE"
+    return 0
 }
 
 # An earlier one-command install of this tunnel under the older names (telepy-tunnel-<number>): stop and remove it,
@@ -1259,12 +1098,14 @@ main() {
                 BI_PROXY="$BI_PROXY --user-agent $CARRIER_UA"
             else
                 note "this built-in client predates the site's User-Agent setting: it sends its own"
+                # Not written to the settings either: the launcher would hand the binary an option it does not know.
+                CARRIER_UA=""
             fi
         fi
         if [ "$VIA_WEB" -eq 2 ]; then
-            note "transport: automatic, the SSH port $GATEWAY_HOST:$GATEWAY_PORT first, else the web port ($WS_URL), chosen by the built-in client${WS_PROXY:+; via the proxy ${HTTPS_PROXY:-$https_proxy}}"
+            note "transport: automatic, the SSH port $GATEWAY_HOST:$GATEWAY_PORT first, else the web port ($WS_URL), chosen by the built-in client${WS_PROXY:+; via the proxy $(proxy_shown)}"
         else
-            note "transport: WebSocket on the web port ($WS_URL), spoken by the built-in client${WS_PROXY:+; via the proxy ${HTTPS_PROXY:-$https_proxy}}"
+            note "transport: WebSocket on the web port ($WS_URL), spoken by the built-in client${WS_PROXY:+; via the proxy $(proxy_shown)}"
         fi
     elif [ "$VIA_WEB" -ne 0 ]; then
         WS_SH="$TMP/telepy-ws.sh"
@@ -1273,9 +1114,9 @@ main() {
         PROXY_OPT="-o ProxyCommand=$WS_SH "
         PROXY_J="-J $WS_SH"
         if [ "$VIA_WEB" -eq 2 ]; then
-            note "transport: automatic, the SSH port $GATEWAY_HOST:$GATEWAY_PORT first, else the web port ($WS_URL); carrier: $CARRIER_DESC${WS_PROXY:+; via the proxy ${HTTPS_PROXY:-$https_proxy}}"
+            note "transport: automatic, the SSH port $GATEWAY_HOST:$GATEWAY_PORT first, else the web port ($WS_URL); carrier: $CARRIER_DESC${WS_PROXY:+; via the proxy $(proxy_shown)}"
         else
-            note "transport: WebSocket on the web port ($WS_URL); carrier: $CARRIER_DESC${WS_PROXY:+; via the proxy ${HTTPS_PROXY:-$https_proxy}}"
+            note "transport: WebSocket on the web port ($WS_URL); carrier: $CARRIER_DESC${WS_PROXY:+; via the proxy $(proxy_shown)}"
         fi
     fi
 
@@ -1487,8 +1328,8 @@ main() {
     fi
 
     UNIT="telepy-$INSTALL_ID"
-    UNINSTALL="$SSH_DIR/telepy-$INSTALL_ID-uninstall.sh"
     RECORD="$SSH_DIR/telepy-$INSTALL_ID.install"
+    LAUNCHER="$SSH_DIR/telepy-$INSTALL_ID.sh"
     KNOWN_HOSTS="$SSH_DIR/telepy-$INSTALL_ID.known_hosts"
     cp "$KNOWN_HOSTS_TMP" "$KNOWN_HOSTS"
     chmod 600 "$KNOWN_HOSTS"
@@ -1545,8 +1386,8 @@ main() {
         [ -z "$DB_KH" ] || chown "$TARGET_USER:$TARGET_GROUP" "$DB_KH" "$TARGET_HOME/.ssh" 2>/dev/null || true
     fi
 
-    # --- SSH over WebSocket: move the carrier next to the key ---------------------------------------------------
-    WS_FILES=""
+    # --- the carrier (or the built-in client) next to the key ---------------------------------------------------
+    WS_FILES=""; CARRIER_PROGRAM=""; CARRIER_FIRST=""
     if [ "$CLIENT" = builtin ]; then
         # The built-in client runs from next to the key, named after the install id like everything else.
         BI_FINAL="$SSH_DIR/telepy-$INSTALL_ID-ws.bin"
@@ -1555,89 +1396,128 @@ main() {
         SSH_BIN=$BI_FINAL; WS_FILES=$BI_FINAL
         say "the built-in client runs from $BI_FINAL"
     elif [ "$VIA_WEB" -ne 0 ]; then
-        WS_SH_FINAL="$SSH_DIR/telepy-$INSTALL_ID-ws.sh"
         case "$CARRIER" in
             binary)
                 WS_BIN_FINAL="$SSH_DIR/telepy-$INSTALL_ID-ws.bin"
-                cp "$WS_BIN" "$WS_BIN_FINAL" && chmod 700 "$WS_BIN_FINAL"
-                WS_CMD=$WS_BIN_FINAL; WS_FILES=$WS_BIN_FINAL ;;
+                cp "$WS_BIN" "$WS_BIN_FINAL.telepy-new" && chmod 700 "$WS_BIN_FINAL.telepy-new" && mv -f "$WS_BIN_FINAL.telepy-new" "$WS_BIN_FINAL" || die "cannot write $WS_BIN_FINAL"
+                CARRIER_PROGRAM=$WS_BIN_FINAL; WS_FILES=$WS_BIN_FINAL ;;
             *)
                 WS_PY_FINAL="$SSH_DIR/telepy-$INSTALL_ID-ws.py"
-                cp "$WS_PY" "$WS_PY_FINAL" && chmod 700 "$WS_PY_FINAL"
-                WS_CMD="$PYTHON $WS_PY_FINAL"; WS_FILES=$WS_PY_FINAL ;;
+                cp "$WS_PY" "$WS_PY_FINAL.telepy-new" && chmod 700 "$WS_PY_FINAL.telepy-new" && mv -f "$WS_PY_FINAL.telepy-new" "$WS_PY_FINAL" || die "cannot write $WS_PY_FINAL"
+                CARRIER_PROGRAM=$PYTHON; CARRIER_FIRST=$WS_PY_FINAL; WS_FILES=$WS_PY_FINAL ;;
         esac
-        if [ "$VIA_WEB" -eq 2 ]; then WS_COMMENT="the SSH port first, a WebSocket on the web port when that is blocked"; else WS_COMMENT="carry ssh inside a WebSocket to the web port"; fi
-        printf '#!/bin/sh\n# Telepy tunnel %s: %s (%s).\n%sexec %s %s%s\n' "$INSTALL_ID" "$WS_COMMENT" "$CARRIER_DESC" "$WS_ENV" "$WS_CMD" "$WS_PROXY" "$WS_ARGS" > "$WS_SH_FINAL"
-        chmod 700 "$WS_SH_FINAL"
-        [ "$IS_ROOT" -eq 1 ] && chown "$TARGET_USER:$TARGET_GROUP" "$WS_FILES" "$WS_SH_FINAL"
-        WS_SH=$WS_SH_FINAL
-        PROXY_OPT="-o ProxyCommand=$WS_SH "
-        PROXY_J="-J $WS_SH "
+        [ "$IS_ROOT" -eq 1 ] && chown "$TARGET_USER:$TARGET_GROUP" "$WS_FILES"
         say "the tunnel will connect through $WS_URL (carrier: $CARRIER_DESC)"
     fi
 
-    case "$CLIENT" in
-        openssh)
-            if [ -n "$COMPAT" ]; then KEEP_OPTS="-o ServerAliveInterval=0 -o TCPKeepAlive=yes"; else KEEP_OPTS="-o ServerAliveInterval=30 -o ServerAliveCountMax=3"; fi
-            SSH_ARGS="-NT -o ExitOnForwardFailure=yes $KEEP_OPTS -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=$STRICT -o UserKnownHostsFile=$KNOWN_HOSTS -o HostKeyAlias=$ALIAS ${PROXY_OPT}-i $KEY -p $GATEWAY_PORT -R 0:$SSH_HOST:$SSH_PORT $GATEWAY_USER@$GATEWAY_HOST" ;;
-        dbclient)
-            # -K: a keepalive every 30 s, the session ends after three unanswered. -I 0: no idle timeout. Host key: ~/.ssh/known_hosts (pinned above).
-            SSH_ARGS="-N -T -K 30 -I 0 -o ExitOnForwardFailure=yes ${PROXY_J}-i $KEY -p $GATEWAY_PORT -R 0:$SSH_HOST:$SSH_PORT $GATEWAY_USER@$GATEWAY_HOST" ;;
-        builtin)
-            # The same forward as ssh's -R 0:<addr>:<port>: Telepy assigns the tunnel's own number from the key.
-            SSH_ARGS="tunnel --identity $KEY --known-hosts $KNOWN_HOSTS --user $GATEWAY_USER $BI_NET $BI_PROXY --forward 0:$SSH_HOST:$SSH_PORT --keepalive 30" ;;
-    esac
-
-    # --- run the tunnel -----------------------------------------------------------------------------
-    FILES="$KEY $KEY.pub $KNOWN_HOSTS $RECORD $UNINSTALL"
-    if [ "$CLIENT" = builtin ]; then FILES="$FILES $WS_FILES"
-    elif [ "$VIA_WEB" -ne 0 ]; then FILES="$FILES $WS_FILES $WS_SH"; fi
+    # --- the settings, the launcher and the service -------------------------------------------------
+    # Every value of this install goes into one file ($RECORD); the launcher next to it reads it and the service only
+    # starts the launcher. The shared installer above writes all three, the same way a reinstall from Telepy does.
     LOGS=""; NO_LOGS=""
     RUNNING=unknown; BOOT=unknown; SERVICE_KIND=""; SERVICE_NAME=""; SERVICE_FILE=""
     step "Starting the tunnel ($SERVICE_DESC)"
-    remove_older_join
+    TI_ID=$INSTALL_ID; TI_DIR=$SSH_DIR; TI_USER=$TARGET_USER; TI_HOME=$TARGET_HOME; TI_SUDO=""; TI_SYSTEM=$IS_ROOT
     case "$SERVICE" in
-        procd) install_procd ;;
-        systemd) if [ "$IS_ROOT" -eq 1 ]; then install_systemd_system; else install_systemd_user; fi ;;
-        launchd) install_launchd ;;
-        *) start_background ;;
+        systemd) if [ "$IS_ROOT" -eq 1 ]; then TI_SERVICE=systemd; else TI_SERVICE=systemd-user; fi ;;
+        procd|launchd) TI_SERVICE=$SERVICE ;;
+        *) TI_SERVICE=loop ;;
     esac
-
-    # --- the install record (no secrets) --------------------------------------------------------------------
-    : > "$RECORD"
-    record INSTALL_ID "$INSTALL_ID"
-    record TUNNEL_ID "$TUNNEL_ID"
-    record SERVER "$TELEPY_URL"
-    record GATEWAY "$GATEWAY_USER@$GATEWAY_HOST:$GATEWAY_PORT"
-    record INSTALLED_AT "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)"
-    record INSTALLER "$CURRENT_USER"
-    record LOGIN_USER "$TARGET_USER"
-    record RUN_USER "$TARGET_USER"
-    record SHELL "$SHELL_KIND"
-    record SYSTEM "$DISTRO ($OS $ARCH)"
-    record HTTP "$HTTP_TOOL"
-    record CLIENT "$CLIENT_DESC"
-    record CLIENT_BIN "$SSH_BIN"
-    record SSH_SERVER "${SERVER_DESC:-unknown}"
-    record SSH_ENDPOINT "$SSH_HOST:$SSH_PORT"
-    record HOST_KEY_SOURCE "$HOST_KEY_SOURCE"
-    record AUTHORIZED_KEYS "$AUTH_KEYS"
-    record KEY "$KEY"
-    record KEY_FORMAT "$KEY_FORMAT"
-    record KNOWN_HOSTS "$KNOWN_HOSTS"
-    [ -z "$DB_KH" ] || record DBCLIENT_KNOWN_HOSTS "$DB_KH"
-    [ -z "$DB_KH_LINES" ] || printf '%s\n' "$DB_KH_LINES" | while IFS= read -r l; do if [ -n "$l" ]; then record KNOWN_HOSTS_LINE "$l"; fi; done
-    record SERVICE "$SERVICE_KIND"
-    record SERVICE_NAME "$SERVICE_NAME"
-    record SERVICE_FILE "$SERVICE_FILE"
-    record KEEPALIVE "$KEEPALIVE"
-    [ -z "$COMPAT" ] || record COMPAT "$COMPAT"
-    record TRANSPORT "$TRANSPORT_NAME"
-    record CARRIER "${CARRIER_DESC:-none}"
-    record UNINSTALL "$UNINSTALL"
-    record FILES "$FILES"
-    chmod 600 "$RECORD"
-    [ "$IS_ROOT" -eq 1 ] && chown "$TARGET_USER:$TARGET_GROUP" "$RECORD" 2>/dev/null || true
+    # Whether the service can be started as this account at all is asked before anything older is touched.
+    if [ "$TI_SERVICE" = loop ]; then ti_loop_as || die "$TI_ERROR"; fi
+    remove_older_join
+    note_earlier_layout
+    TI_BEFORE_START=stop_earlier_loop
+    case "$VIA_WEB" in 1) WAY=websocket ;; 2) WAY=auto ;; *) WAY=ssh ;; esac
+    ti_begin || die "$TI_ERROR"
+    ti_note "Telepy tunnel settings. The service reads this file: edit a line, then restart the service."
+    ti_note "Telepy's: rewritten on the next reinstall from Telepy."
+    ti_set TUNNEL_ID "$TUNNEL_ID"
+    ti_set SERVER "$TELEPY_URL"
+    ti_set CLIENT "$CLIENT"
+    ti_set CLIENT_BIN "$SSH_BIN"
+    ti_set GATEWAY_USER "$GATEWAY_USER"
+    ti_set GATEWAY_HOST "$GATEWAY_HOST"
+    ti_set GATEWAY_PORT "$GATEWAY_PORT"
+    ti_set HOST_KEY_ALIAS "$ALIAS"
+    ti_set HOST_KEY_CHECK "$STRICT"
+    ti_set KNOWN_HOSTS "$KNOWN_HOSTS"
+    ti_set WAY "$WAY"
+    if [ "$WAY" != ssh ]; then
+        ti_set WS_URL "$WS_URL"
+        ti_set CARRIER "$CARRIER_PROGRAM"
+        ti_add CARRIER_ARG "$CARRIER_FIRST"
+        ti_set USER_AGENT "$CARRIER_UA"
+    fi
+    ti_set FORWARD "$SSH_HOST:$SSH_PORT"
+    ti_note "This machine's: kept on a reinstall."
+    ti_set KEY "$KEY"
+    ti_set KEEPALIVE 30
+    if [ "$CLIENT" = openssh ]; then
+        # The compat mode found by the probe above: no SSH keepalives (they stall this machine's key exchange), TCP's instead.
+        if [ -n "$COMPAT" ]; then ti_set KEEPALIVE 0; ti_set TCP_KEEPALIVE yes; else ti_set KEEPALIVE_COUNT 3; fi
+    fi
+    [ "$WAY" = ssh ] || ti_set HTTP_PROXY "${HTTPS_PROXY:-${https_proxy:-}}"
+    # Lines added by hand to this install's earlier settings stay, as far as they still apply: extra arguments and a
+    # jump host belong to the client they were written for, and a proxy only matters for the web port (one found in
+    # this run's environment wins).
+    if grep -q '^FORMAT=' "$RECORD" 2>/dev/null; then
+        [ "$WAY" = ssh ] || ti_carry "$RECORD" HTTP_PROXY
+        if [ "$(sed -n 's/^CLIENT=//p' "$RECORD" | tail -n 1)" = "$CLIENT" ]; then
+            ti_carry "$RECORD" ARG PROXY_COMMAND PROXY_JUMP
+            CARRIED=$(grep -E '^(ARG|PROXY_COMMAND|PROXY_JUMP)=' "$RECORD" 2>/dev/null | cut -c1-200 | tr '\n' ' ')
+            [ -z "$CARRIED" ] || say "kept from the earlier settings of this install: $CARRIED"
+        fi
+    fi
+    ti_note "A record of the install; nothing reads these to connect."
+    ti_set INSTALLED_AT "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)"
+    ti_set INSTALLER "$CURRENT_USER"
+    ti_set SYSTEM "$DISTRO ($OS $ARCH)"
+    ti_set SHELL "$SHELL_KIND"
+    ti_set SSH_SERVER "${SERVER_DESC:-unknown}"
+    ti_set SSH_ENDPOINT "$SSH_HOST:$SSH_PORT"
+    ti_set HOST_KEY_SOURCE "$HOST_KEY_SOURCE"
+    ti_set AUTHORIZED_KEYS "$AUTH_KEYS"
+    ti_set KEY_FORMAT "$KEY_FORMAT"
+    ti_set COMPAT "$COMPAT"
+    if [ -n "$DB_KH" ]; then
+        ti_note "What this install added to files it shares with others."
+        ti_set DBCLIENT_KNOWN_HOSTS "$DB_KH"
+        printf '%s\n' "$DB_KH_LINES" > "$TMP/db_kh_lines"
+        while IFS= read -r l; do ti_add KNOWN_HOSTS_LINE "$l"; done < "$TMP/db_kh_lines"
+    fi
+    ti_install || die "$TI_ERROR"
+    remove_earlier_layout
+    RUNNING=$TI_RUNNING; BOOT=$TI_BOOT; SERVICE_KIND=$TI_SERVICE; SERVICE_NAME=$TI_NAME; SERVICE_FILE=$TI_FILE
+    FILES="$KEY $KEY.pub $KNOWN_HOSTS $RECORD $LAUNCHER${WS_FILES:+ $WS_FILES}"
+    case "$TI_SERVICE" in
+        procd)
+            FILES="$FILES $TI_FILE"
+            LOGS="logread -e $UNIT   # or: logread | grep $(basename "$SSH_BIN")"
+            say "installed the procd service $UNIT ($TI_FILE)" ;;
+        systemd)
+            FILES="$FILES $TI_FILE"
+            LOGS="journalctl -u $UNIT -f"
+            say "installed the systemd service $UNIT" ;;
+        systemd-user)
+            FILES="$FILES $TI_FILE"
+            LOGS="journalctl --user -u $UNIT -f"
+            say "installed the user service $UNIT"
+            if ! loginctl show-user "$CURRENT_USER" -p Linger 2>/dev/null | grep -q '=yes' && ! loginctl enable-linger "$CURRENT_USER" >/dev/null 2>&1; then
+                warn "the tunnel stops when $CURRENT_USER logs out. To keep it running, run: sudo loginctl enable-linger $CURRENT_USER (or re-run this script with sudo)"
+                BOOT=login
+            fi ;;
+        launchd)
+            FILES="$FILES $TI_FILE"
+            NO_LOGS="none kept on this device. The job's state and last exit code: launchctl print ${TI_DOMAIN:-system}/$TI_NAME"
+            say "installed the launchd job $TI_NAME"
+            [ "$IS_ROOT" -eq 0 ] && { warn "as a LaunchAgent the tunnel runs while $CURRENT_USER is logged in; re-run with sudo to keep it running all the time"; BOOT=login; } ;;
+        loop)
+            NO_LOGS="none kept on this device. To see what the tunnel's command prints: sh $LAUNCHER try"
+            if [ "$BOOT" = yes ]; then say "started in the background as $TI_AS; a crontab @reboot entry starts it after a reboot"
+            else warn "started in the background as $TI_AS, but it will NOT come back after a reboot (no service manager, or crontab failed)"; fi ;;
+    esac
+    # The launcher is run by the account it belongs to; it asks for sudo itself where a system file has to go.
+    if [ "$IS_ROOT" -eq 1 ] && [ "$TI_AS" != root ]; then UNINSTALL_HOW="as $TI_AS: sh $LAUNCHER uninstall"; else UNINSTALL_HOW="sh $LAUNCHER uninstall"; fi
 
     # --- self-test ----------------------------------------------------------------------------------
     # Counted in loop turns (2 s each), not in wall-clock time: a router that sets its clock from NTP meanwhile
@@ -1670,8 +1550,8 @@ main() {
 
     say ""
     say "Files: $FILES"
-    say "Record: $RECORD"
-    say "Uninstall: sh $UNINSTALL"
+    say "Settings: $RECORD"
+    say "Uninstall: $UNINSTALL_HOW"
     [ -n "$LOGS" ] && say "Logs: $LOGS"
     [ -n "$NO_LOGS" ] && say "Logs: $NO_LOGS"
     say ""

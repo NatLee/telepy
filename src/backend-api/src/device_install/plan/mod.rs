@@ -185,12 +185,27 @@ pub struct RouteCarrier {
 }
 
 impl Plan {
+    /// 新安裝的檔案放哪。舊的是一鍵加入裝的（金鑰叫 `telepy_tunnel_*`）就放它金鑰所在的目錄：加入時可以用 `--ssh-dir`
+    /// 指到別處（家目錄在 tmpfs 上的機器靠這個，放回 `~/.ssh` 重開機就沒了）。其他的放跑通道那個帳號的 `~/.ssh`。
+    /// Where the new install's files go. When the old one came from the join (its key is named `telepy_tunnel_*`),
+    /// the folder its key is in: a join may have been pointed elsewhere with `--ssh-dir` (a machine whose home is on
+    /// tmpfs depends on it; back in `~/.ssh` the files would be gone after a reboot). Otherwise `~/.ssh` of the
+    /// account the tunnel runs as.
+    pub fn dir(&self) -> String {
+        let default = format!("{}/.ssh", self.home);
+        let Some(key) = self.spec.key.as_deref() else { return default };
+        let key = match key.strip_prefix("~/") {
+            Some(rest) => format!("{}/{rest}", self.home),
+            None => key.to_string(),
+        };
+        match key.rsplit_once('/') {
+            Some((folder, file)) if file.starts_with("telepy_tunnel_") && folder.starts_with('/') && safe_word(folder) => folder.to_string(),
+            _ => default,
+        }
+    }
+
     fn route_carrier(&self) -> Option<&RouteCarrier> {
         self.route.as_ref().and_then(|r| r.carrier.as_ref())
-    }
-    /// 會裝小程式：換成經小程式的連線，或沿用舊的一鍵加入載具。/ Whether carrier files get installed.
-    fn has_carrier(&self) -> bool {
-        self.spec.builtin.is_some() || self.route_carrier().is_some() || (self.route.is_none() && carrier(self).is_some())
     }
 }
 
@@ -280,7 +295,9 @@ pub fn plan(accounts: &[AccountResult], names: &Names) -> Result<Plan, Blocker> 
     if !spec.keep.iter().chain(&spec.proxy_jump).all(|w| safe_word(w)) {
         return Err(Blocker::OddCommand);
     }
-    if spec.proxy_command.as_deref().is_some_and(|p| p.contains(['\'', '"', '\\', '`', '$', '\n', '<', '>', '&', ';', '|'])) {
+    // 新格式安裝自己的啟動腳本（`/bin/sh '<路徑>/telepy-<代號>.sh' carrier`）是 Telepy 寫的，帶引號是正常的。
+    // A new-layout install's own launcher (`/bin/sh '<path>/telepy-<id>.sh' carrier`) is written by Telepy: its quotes are expected.
+    if spec.proxy_command.as_deref().is_some_and(|p| launcher_carrier(p).is_none() && p.contains(['\'', '"', '\\', '`', '$', '\n', '<', '>', '&', ';', '|'])) {
         return Err(Blocker::OddCommand);
     }
     if let Some(b) = &spec.builtin {

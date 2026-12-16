@@ -1,0 +1,345 @@
+# --- telepy-install-lib ---------------------------------------------------------------------------------------
+# The one place that writes a tunnel's settings file (telepy-<id>.install), its launcher (telepy-<id>.sh) and its
+# service file, and that starts and removes the service. The join script and the script Telepy sends for a rename,
+# a switch or an update both carry this text and call it, so the files they leave are the same.
+#
+# The caller sets:
+#   TI_ID       the install id                         TI_DIR   where the files go (absolute)
+#   TI_USER     the account the tunnel runs as         TI_HOME  its home
+#   TI_SERVICE  procd | systemd | systemd-user | launchd | loop
+#   TI_SUDO     "" or "sudo -n": how a system file is written when this account is not root
+# then: ti_begin; ti_set KEY VALUE ...; ti_install. Results: TI_FILE, TI_NAME, TI_RUNNING, TI_BOOT, TI_AS; on a
+# failure ti_install returns 1 and TI_ERROR says what failed (nothing is half-written: files are moved into place).
+# Names used here start with ti_ / TI_ (sh has no locals).
+
+ti_q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+ti_base() { printf '%s/telepy-%s' "$TI_DIR" "$TI_ID"; }
+ti_conf() { printf '%s.install' "$(ti_base)"; }
+ti_launcher() { printf '%s.sh' "$(ti_base)"; }
+ti_root() { [ "$(id -u 2>/dev/null)" = 0 ]; }
+# Run as root when needed: directly as root, else through TI_SUDO.
+ti_sys() { if ti_root; then "$@"; else $TI_SUDO "$@"; fi; }
+
+# Start the settings afresh, in a private temporary file (the folder they go to may need sudo to write: ti_install
+# puts them into place).
+ti_begin() {
+    TI_ERROR=""
+    TI_NEW=$( umask 077; mktemp "${TMPDIR:-/tmp}/telepy-settings.XXXXXX" 2>/dev/null ) || TI_NEW=""
+    if [ -z "$TI_NEW" ]; then
+        TI_NEW="${HOME:-/tmp}/.telepy-settings.$TI_ID"
+        ( umask 077; : > "$TI_NEW" ) || { TI_ERROR="cannot write a temporary file for the settings"; return 1; }
+    fi
+    # What the file is comes first: the launcher refuses a file without these two.
+    printf 'FORMAT=1\nINSTALL_ID=%s\n' "$TI_ID" > "$TI_NEW"
+}
+# One line. An empty value writes nothing; a value that holds a newline is refused (it would become another line).
+ti_add() {
+    [ -n "$2" ] || return 0
+    case "$2" in *"
+"*) TI_ERROR="the value of $1 holds a line break"; return 1 ;; esac
+    printf '%s=%s\n' "$1" "$2" >> "$TI_NEW"
+}
+# One value for a key: an earlier line of it goes.
+ti_set() {
+    if grep -q "^$1=" "$TI_NEW" 2>/dev/null; then
+        grep -v "^$1=" "$TI_NEW" > "$TI_NEW.tmp"
+        cat "$TI_NEW.tmp" > "$TI_NEW"
+        rm -f "$TI_NEW.tmp"
+    fi
+    ti_add "$1" "$2"
+}
+# A comment line (the groups of the file).
+ti_note() { printf '# %s\n' "$1" >> "$TI_NEW"; }
+# Copy the lines of these keys from an older settings file as they are (this never leaves the device, so a proxy
+# address with a password in it is carried without Telepy seeing it). Keys already set are left alone.
+ti_carry() {
+    ti_from=$1
+    shift
+    [ -f "$ti_from" ] || return 0
+    for ti_key in "$@"; do
+        grep -q "^$ti_key=" "$TI_NEW" 2>/dev/null && continue
+        grep "^$ti_key=" "$ti_from" >> "$TI_NEW" 2>/dev/null || true
+    done
+    return 0
+}
+# A value of the settings being written.
+ti_get() { sed -n "s/^$1=//p" "$TI_NEW" 2>/dev/null | tail -n 1; }
+
+# Write a file beside its place, then move it there: a service never reads half a file. $1 path, $2 mode, text on
+# stdin. Written as this account where it may (its own home), else as root (a system file, or the home of the
+# account the tunnel runs as when this login is another one with sudo).
+ti_put() {
+    ti_tmp="$1.telepy-new"
+    ti_dir=$(dirname "$1")
+    mkdir -p "$ti_dir" 2>/dev/null
+    if [ -d "$ti_dir" ] && [ -w "$ti_dir" ]; then
+        cat > "$ti_tmp" && chmod "$2" "$ti_tmp" && mv -f "$ti_tmp" "$1"
+    else
+        ti_sys mkdir -p "$ti_dir" 2>/dev/null
+        ti_sys tee "$ti_tmp" >/dev/null && ti_sys chmod "$2" "$ti_tmp" && ti_sys mv -f "$ti_tmp" "$1"
+    fi || { TI_ERROR="cannot write $1"; return 1; }
+}
+
+ti_write_launcher() {
+    ti_put "$(ti_launcher)" 700 <<'TELEPY_LAUNCHER_TEXT'
+# @@telepy_launcher@@
+TELEPY_LAUNCHER_TEXT
+}
+
+# Who runs the launcher owns it and its settings (root never runs what another account can change). Needed whenever
+# something may have been written as somebody else: by root, or through sudo (also by the very account that owns
+# them: a carrier copied with sudo is root's).
+ti_own() {
+    [ "$TI_AS" = root ] && ti_owner=root || ti_owner=$TI_USER
+    ti_root || [ -n "$TI_SUDO" ] || return 0
+    ti_group=$(id -gn "$ti_owner" 2>/dev/null)
+    for ti_f in "$(ti_conf)" "$(ti_launcher)" "$(ti_base).known_hosts" "$(ti_base)-ws.bin" "$(ti_base)-ws.py"; do
+        ti_sys test -e "$ti_f" 2>/dev/null && ti_sys chown "$ti_owner${ti_group:+:$ti_group}" "$ti_f" 2>/dev/null
+    done
+    return 0
+}
+
+# systemd reads ExecStart with its own quoting: % doubled, a word with a space in double quotes.
+ti_unit_word() {
+    ti_w=$(printf '%s' "$1" | sed 's/%/%%/g')
+    case "$ti_w" in *" "*) printf '"%s"' "$ti_w" ;; *) printf '%s' "$ti_w" ;; esac
+}
+ti_xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+
+# The service file: fixed text, only the id, the account and the launcher's path in it.
+ti_service_text() {
+    ti_l=$(ti_launcher)
+    case "$TI_SERVICE" in
+        systemd)
+            printf '[Unit]\nDescription=Telepy reverse tunnel %s\nAfter=network-online.target\nWants=network-online.target\nStartLimitIntervalSec=0\n\n' "$TI_ID"
+            printf '[Service]\nUser=%s\nEnvironment=HOME=%s\nExecStart=/bin/sh %s\nRestart=always\nRestartSec=10\n\n' "$TI_USER" "$TI_HOME" "$(ti_unit_word "$ti_l")"
+            printf '[Install]\nWantedBy=multi-user.target\n' ;;
+        systemd-user)
+            printf '[Unit]\nDescription=Telepy reverse tunnel %s\nStartLimitIntervalSec=0\n\n' "$TI_ID"
+            printf '[Service]\nExecStart=/bin/sh %s\nRestart=always\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n' "$(ti_unit_word "$ti_l")" ;;
+        launchd)
+            printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n'
+            printf '    <key>Label</key><string>com.telepy.tunnel.%s</string>\n' "$TI_ID"
+            case "$TI_FILE" in /Library/*) printf '    <key>UserName</key><string>%s</string>\n' "$(ti_xml "$TI_USER")" ;; esac
+            printf '    <key>ProgramArguments</key>\n    <array>\n        <string>/bin/sh</string>\n        <string>%s</string>\n    </array>\n' "$(ti_xml "$ti_l")"
+            # No StandardErrorPath: nothing Telepy installs writes a file that grows on the device.
+            printf '    <key>RunAtLoad</key><true/>\n    <key>KeepAlive</key><true/>\n    <key>ThrottleInterval</key><integer>10</integer>\n</dict>\n</plist>\n' ;;
+        procd)
+            printf '#!/bin/sh /etc/rc.common\n# Telepy reverse tunnel %s (settings: %s)\nUSE_PROCD=1\nSTART=99\nSTOP=10\n\nstart_service() {\n    procd_open_instance\n' "$TI_ID" "$(ti_conf)"
+            printf '    procd_set_param command /bin/sh %s\n' "$(ti_q "$ti_l")"
+            # respawn <threshold> <timeout> <retry>: restart 10 s after every exit, forever (0).
+            printf '    procd_set_param respawn 3600 10 0\n    procd_set_param stdout 1\n    procd_set_param stderr 1\n'
+            printf '    procd_set_param env HOME=%s\n' "$(ti_q "$TI_HOME")"
+            [ "$TI_USER" = root ] || printf '    procd_set_param user %s\n' "$(ti_q "$TI_USER")"
+            printf '    procd_close_instance\n}\n' ;;
+    esac
+}
+
+# Where the service file goes and what the service is called.
+ti_place() {
+    case "$TI_SERVICE" in
+        systemd) TI_NAME="telepy-$TI_ID.service"; TI_FILE="/etc/systemd/system/$TI_NAME" ;;
+        systemd-user) TI_NAME="telepy-$TI_ID.service"; TI_FILE="$TI_HOME/.config/systemd/user/$TI_NAME" ;;
+        launchd)
+            TI_NAME="com.telepy.tunnel.$TI_ID"
+            if [ "${TI_SYSTEM:-0}" = 1 ]; then TI_FILE="/Library/LaunchDaemons/$TI_NAME.plist"; else TI_FILE="$TI_HOME/Library/LaunchAgents/$TI_NAME.plist"; fi ;;
+        procd) TI_NAME="telepy-$TI_ID"; TI_FILE="/etc/init.d/$TI_NAME" ;;
+        loop) TI_NAME=$(ti_launcher); TI_FILE=$TI_NAME ;;
+        *) TI_ERROR="unknown service kind: $TI_SERVICE"; return 1 ;;
+    esac
+}
+
+# The account a loop runs as: the tunnel's own. As root for another account that means going through su; without a
+# usable su the loop runs as root, and then root owns its files (ti_own).
+ti_loop_as() {
+    TI_AS=$TI_USER
+    if ti_root && [ "$TI_USER" != root ]; then
+        if command -v su >/dev/null 2>&1 && su "$TI_USER" -s /bin/sh -c true >/dev/null 2>&1; then TI_SU="su $TI_USER -s /bin/sh -c"
+        elif command -v su >/dev/null 2>&1 && su "$TI_USER" -c true >/dev/null 2>&1; then TI_SU="su $TI_USER -c"
+        else
+            # No way to become that account: the loop would have to run as root from a folder that account owns,
+            # which the launcher refuses. Said now, before anything is stopped or written.
+            TI_ERROR="cannot start a loop as $TI_USER from root on this machine (no usable su). Run the join as $TI_USER itself, or let the tunnel run as root."
+            return 1
+        fi
+    else
+        TI_SU=""
+    fi
+}
+ti_crontab() { if [ -n "$TI_SU" ]; then crontab -u "$TI_USER" "$@"; else crontab "$@"; fi; }
+ti_loop_start() {
+    ti_l=$(ti_launcher)
+    # HOME is set in front of setsid / nohup (after them it would be taken for the program to run).
+    ti_env="HOME=$(ti_q "$TI_HOME")"
+    ti_cmd="/bin/sh $(ti_q "$ti_l")"
+    if command -v setsid >/dev/null 2>&1; then ti_bg="$ti_env setsid $ti_cmd </dev/null >/dev/null 2>&1 &"
+    elif command -v nohup >/dev/null 2>&1; then ti_bg="$ti_env nohup $ti_cmd </dev/null >/dev/null 2>&1 &"
+    else ti_bg="( $ti_env $ti_cmd </dev/null >/dev/null 2>&1 & )"; fi
+    if [ -n "$TI_SU" ]; then $TI_SU "$ti_bg"; else eval "$ti_bg"; fi
+    TI_BOOT=no
+    if command -v crontab >/dev/null 2>&1; then
+        if { ti_crontab -l 2>/dev/null | grep -vF -- "$ti_l"; printf '@reboot /bin/sh %s >/dev/null 2>&1\n' "$(ti_q "$ti_l")"; } | ti_crontab - 2>/dev/null; then
+            ti_crontab -l 2>/dev/null | grep -qF -- "$ti_l" && TI_BOOT=yes
+        fi
+    fi
+    # The loop writes its pid first thing; a slow machine gets a few seconds for that.
+    TI_RUNNING=no
+    for ti_try in 1 2 3 4 5; do
+        sleep 1
+        ti_pid=$(cat "$(ti_base).pid" 2>/dev/null)
+        if ti_is_loop "$ti_pid"; then TI_RUNNING=yes; break; fi
+    done
+}
+
+# Is this pid a loop of this install (a process that runs its launcher)? A pid file outlives a power cut, and the
+# number may then be anybody's.
+ti_is_loop() {
+    case "$1" in ""|*[!0-9]*) return 1 ;; esac
+    if [ -r "/proc/$1/cmdline" ]; then ti_args=$(tr '\000' ' ' < "/proc/$1/cmdline" 2>/dev/null)
+    else ti_args=$(ps -o args= -p "$1" 2>/dev/null); fi
+    case "$ti_args" in *"telepy-$TI_ID.sh"*) return 0 ;; esac
+    return 1
+}
+# Stop this install's service and take its service file away (the settings, launcher and carrier stay: ti_remove).
+ti_stop() {
+    ti_place || return 1
+    case "$TI_SERVICE" in
+        systemd) ti_sys systemctl disable --now "$TI_NAME" >/dev/null 2>&1; ti_sys rm -f "$TI_FILE"; ti_sys systemctl daemon-reload >/dev/null 2>&1 ;;
+        systemd-user) systemctl --user disable --now "$TI_NAME" >/dev/null 2>&1; rm -f "$TI_FILE"; systemctl --user daemon-reload >/dev/null 2>&1 ;;
+        launchd)
+            case "$TI_FILE" in
+                /Library/*) ti_sys launchctl bootout "system/$TI_NAME" >/dev/null 2>&1; ti_sys rm -f "$TI_FILE" ;;
+                *) launchctl bootout "gui/$(id -u)/$TI_NAME" >/dev/null 2>&1 || launchctl bootout "user/$(id -u)/$TI_NAME" >/dev/null 2>&1; rm -f "$TI_FILE" ;;
+            esac ;;
+        procd) ti_sys "$TI_FILE" stop >/dev/null 2>&1; ti_sys "$TI_FILE" disable >/dev/null 2>&1; ti_sys rm -f "$TI_FILE" ;;
+        loop)
+            ti_loop_as
+            ti_l=$(ti_launcher)
+            if command -v crontab >/dev/null 2>&1 && ti_crontab -l 2>/dev/null | grep -qF -- "$ti_l"; then
+                ti_crontab -l 2>/dev/null | grep -vF -- "$ti_l" | ti_crontab - 2>/dev/null
+            fi
+            ti_pid=$(cat "$(ti_base).pid" 2>/dev/null)
+            if ti_is_loop "$ti_pid"; then kill "$ti_pid" 2>/dev/null || ti_sys kill "$ti_pid" 2>/dev/null; fi ;;
+    esac
+    return 0
+}
+# Everything this install wrote, the key excepted (it is the account's, and another server may use it).
+ti_remove() {
+    ti_stop
+    rm -f "${TI_NEW:-}" 2>/dev/null
+    for ti_f in "$(ti_conf)" "$(ti_conf).telepy-new" "$(ti_launcher)" "$(ti_base).known_hosts" "$(ti_base)-ws.bin" "$(ti_base)-ws.py" "$(ti_base).pid"; do
+        rm -f "$ti_f" 2>/dev/null || ti_sys rm -f "$ti_f" 2>/dev/null
+    done
+    return 0
+}
+
+# What the service would run, asked of the launcher before anything is started: a settings mistake stops here.
+# Asked as the account that will run it (root does not run another account's launcher; without su it cannot ask).
+ti_check() {
+    if ti_root && [ "$TI_AS" != root ]; then
+        command -v su >/dev/null 2>&1 || return 0
+        su "$TI_USER" -s /bin/sh -c true >/dev/null 2>&1 || return 0
+        ti_shown=$(su "$TI_USER" -s /bin/sh -c "HOME=$(ti_q "$TI_HOME") /bin/sh $(ti_q "$(ti_launcher)") show" 2>&1) && return 0
+    elif [ "$(id -un 2>/dev/null)" != "$TI_AS" ]; then
+        # Another account's files (written through sudo): asked as that account, or not at all.
+        [ -n "$TI_SUDO" ] && $TI_SUDO -u "$TI_AS" true >/dev/null 2>&1 || return 0
+        ti_shown=$($TI_SUDO -u "$TI_AS" env HOME="$TI_HOME" /bin/sh "$(ti_launcher)" show 2>&1) && return 0
+    else
+        ti_shown=$(HOME=$TI_HOME /bin/sh "$(ti_launcher)" show 2>&1) && return 0
+    fi
+    TI_ERROR="the launcher refused the settings: $ti_shown"
+    return 1
+}
+
+# What the caller must do at the very last moment before the service starts (stop an earlier install of the same
+# id, so that two never run): called once every file, the service file included, is written and checked. Stopping
+# the old one any earlier would leave nothing running when a write fails (a read-only /etc, a full flash).
+ti_last_moment() {
+    if [ -n "${TI_BEFORE_START:-}" ]; then "$TI_BEFORE_START" || return 1; fi
+    return 0
+}
+
+# Settings into place, launcher, service file, start. The settings must be complete before the service starts.
+# A caller may run under `set -e` (the join script does). Much in here is allowed to fail (a job that is not loaded
+# yet, a file that is not there) and every real failure is reported through TI_ERROR, so errexit is put aside for
+# the duration: with it on, the script once ended without a word at the first grep that found nothing.
+ti_install() {
+    case $- in *e*) ti_errexit=1; set +e ;; *) ti_errexit=0 ;; esac
+    ti_install_steps
+    ti_result=$?
+    [ "$ti_errexit" != 1 ] || set -e
+    return "$ti_result"
+}
+ti_install_steps() {
+    TI_RUNNING=unknown; TI_BOOT=unknown; TI_AS=$TI_USER; TI_SU=""
+    ti_place || return 1
+    if [ "$TI_SERVICE" = loop ]; then ti_loop_as || return 1; fi
+    ti_note "How it is started."
+    ti_set SERVICE "$TI_SERVICE" && ti_set SERVICE_NAME "$TI_NAME" && ti_set SERVICE_FILE "$TI_FILE" && ti_set RUN_USER "$TI_AS" || return 1
+    grep -q '^FORMAT=' "$TI_NEW" && grep -q "^INSTALL_ID=$TI_ID\$" "$TI_NEW" || { TI_ERROR="the settings were not started with ti_begin"; return 1; }
+    for ti_key in CLIENT CLIENT_BIN GATEWAY_USER GATEWAY_HOST FORWARD; do
+        [ -n "$(ti_get "$ti_key")" ] || { TI_ERROR="the settings have no $ti_key"; return 1; }
+    done
+    ti_write_launcher || { rm -f "$TI_NEW"; return 1; }
+    ti_put "$(ti_conf)" 600 < "$TI_NEW" || { rm -f "$TI_NEW"; return 1; }
+    rm -f "$TI_NEW"
+    ti_own
+    ti_check || return 1
+    case "$TI_SERVICE" in
+        systemd)
+            ti_service_text | ti_put "$TI_FILE" 644 || { TI_ERROR="cannot write $TI_FILE"; return 1; }
+            ti_last_moment || return 1
+            ti_sys systemctl daemon-reload
+            ti_sys systemctl enable "$TI_NAME" >/dev/null 2>&1 || { TI_ERROR="systemctl enable $TI_NAME failed"; return 1; }
+            ti_sys systemctl restart "$TI_NAME" || { TI_ERROR="systemctl restart $TI_NAME failed (journalctl -u $TI_NAME)"; return 1; }
+            sleep 1
+            if ti_sys systemctl is-active --quiet "$TI_NAME"; then TI_RUNNING=yes; else TI_RUNNING=no; fi
+            if ti_sys systemctl is-enabled --quiet "$TI_NAME" 2>/dev/null; then TI_BOOT=yes; else TI_BOOT=no; fi ;;
+        systemd-user)
+            ti_service_text | ti_put "$TI_FILE" 644 || { TI_ERROR="cannot write $TI_FILE"; return 1; }
+            ti_last_moment || return 1
+            systemctl --user daemon-reload
+            systemctl --user enable "$TI_NAME" >/dev/null 2>&1 || { TI_ERROR="systemctl --user enable $TI_NAME failed"; return 1; }
+            systemctl --user restart "$TI_NAME" || { TI_ERROR="systemctl --user restart $TI_NAME failed (journalctl --user -u $TI_NAME)"; return 1; }
+            sleep 1
+            if systemctl --user is-active --quiet "$TI_NAME"; then TI_RUNNING=yes; else TI_RUNNING=no; fi
+            if systemctl --user is-enabled --quiet "$TI_NAME" 2>/dev/null; then TI_BOOT=yes; else TI_BOOT=no; fi ;;
+        launchd)
+            ti_service_text | ti_put "$TI_FILE" 644 || { TI_ERROR="cannot write $TI_FILE"; return 1; }
+            ti_last_moment || return 1
+            case "$TI_FILE" in
+                /Library/*)
+                    TI_DOMAIN=system
+                    ti_sys chown root:wheel "$TI_FILE" 2>/dev/null
+                    ti_sys launchctl bootout "system/$TI_NAME" >/dev/null 2>&1
+                    ti_sys launchctl bootstrap system "$TI_FILE" >/dev/null 2>&1 || { TI_ERROR="launchctl could not load $TI_FILE"; return 1; } ;;
+                *)
+                    TI_DOMAIN="gui/$(id -u)"
+                    launchctl print "$TI_DOMAIN" >/dev/null 2>&1 || TI_DOMAIN="user/$(id -u)"
+                    launchctl bootout "$TI_DOMAIN/$TI_NAME" >/dev/null 2>&1
+                    launchctl bootstrap "$TI_DOMAIN" "$TI_FILE" >/dev/null 2>&1 || launchctl load -w "$TI_FILE" >/dev/null 2>&1 || { TI_ERROR="launchctl could not load $TI_FILE"; return 1; } ;;
+            esac
+            sleep 1
+            if ti_sys launchctl print "$TI_DOMAIN/$TI_NAME" 2>/dev/null | grep -q 'state = running'; then TI_RUNNING=yes; else TI_RUNNING=unknown; fi
+            TI_BOOT=yes ;;
+        procd)
+            ti_service_text | ti_put "$TI_FILE" 755 || { TI_ERROR="cannot write $TI_FILE"; return 1; }
+            ti_last_moment || return 1
+            ti_sys "$TI_FILE" enable >/dev/null 2>&1 || { TI_ERROR="$TI_FILE enable failed"; return 1; }
+            # A fresh service is started; only a running one is restarted (procd's restart on an unknown service
+            # prints a misleading "Not found" from its stop phase).
+            if ti_sys "$TI_FILE" running >/dev/null 2>&1; then ti_sys "$TI_FILE" restart; else ti_sys "$TI_FILE" start; fi || { TI_ERROR="$TI_FILE start failed"; return 1; }
+            sleep 1
+            if ti_sys "$TI_FILE" running >/dev/null 2>&1; then TI_RUNNING=yes; else TI_RUNNING=no; fi
+            if ti_sys "$TI_FILE" enabled >/dev/null 2>&1; then TI_BOOT=yes; else TI_BOOT=no; fi ;;
+        loop)
+            ti_last_moment || return 1
+            # A loop of this install that is already running goes first (a re-run): the new one reads the new settings.
+            ti_pid=$(cat "$(ti_base).pid" 2>/dev/null)
+            if ti_is_loop "$ti_pid"; then kill "$ti_pid" 2>/dev/null || ti_sys kill "$ti_pid" 2>/dev/null; sleep 1; fi
+            rm -f "$(ti_base).pid" 2>/dev/null
+            ti_loop_start ;;
+    esac
+    return 0
+}
+# --- end of telepy-install-lib ----------------------------------------------------------------------------------

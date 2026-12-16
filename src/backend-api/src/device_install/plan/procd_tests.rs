@@ -1,6 +1,7 @@
 //! OpenWrt procd 服務、照舊的 ssh 設定與內建 client 的測試（正式環境的 GL-AR750S 盤點）。
 //! Tests for OpenWrt procd services, the kept ssh settings and the built-in client (the real GL-AR750S survey).
 
+use super::tests::launched_args;
 use super::*;
 
 fn item(kind: &str, what: &str, detail: &str) -> Item {
@@ -33,7 +34,7 @@ fn the_new_ssh_keeps_the_machines_own_settings() {
     let with = |cmd: &str| {
         let mut r = router();
         r[0].items[1] = item("found", "process", cmd);
-        ssh_args(&plan(&r, &names).unwrap(), &names, "telepy-telepy.natlee.info-56767", true)
+        launched_args(&plan(&r, &names).unwrap(), &names, "telepy-telepy.natlee.info-56767", true)
     };
     let has = |a: &[String], w: &str| a.iter().any(|x| x == w);
     let count = |a: &[String], p: &str| a.iter().filter(|x| x.starts_with(p)).count();
@@ -50,11 +51,19 @@ fn the_new_ssh_keeps_the_machines_own_settings() {
     let mut r = router();
     r[0].items[1] = item("found", "process", "12574 /usr/bin/ssh -NT -J admin@bastion.lan:2222 -i /root/.ssh/telepy_tunnel_ed25519 -p 56767 -R 0:127.0.0.1:22 telepy@telepy.natlee.info");
     let mut p = plan(&r, &names).unwrap();
-    let a = ssh_args(&p, &names, "x", true);
+    let a = launched_args(&p, &names, "x", true);
     assert!(a.windows(2).any(|w| w[0] == "-J" && w[1] == "admin@bastion.lan:2222"), "{a:?}");
     p.route = Some(Route { dest: "telepy@telepy-ssh.natlee.info".into(), port: 56767, carrier: None });
-    assert!(!ssh_args(&p, &names, "x", true).contains(&"-J".to_string()));
+    assert!(!launched_args(&p, &names, "x", true).contains(&"-J".to_string()));
     assert_eq!(parse_ssh("1 ssh -o ProxyJump=j@b -o Compression -R 0:localhost:22 telepy@h").map(|s| (s.proxy_jump, s.keep)), Some((Some("j@b".into()), vec![])));
+    // `ssh://user@host:port`：port 在網址裡，新設定把主機與 port 分開記。/ `ssh://user@host:port`: the port is in the
+    // URI, and the new settings hold host and port apart.
+    let mut r = router();
+    r[0].items[1] = item("found", "process", "12574 /usr/bin/ssh -NT -i /root/.ssh/telepy_tunnel_ed25519 -R 0:127.0.0.1:22 ssh://telepy@gw.example:24242");
+    let p = plan(&r, &names).unwrap();
+    let set = settings(&p, &names, "x", true);
+    let get = |k: &str| set.iter().find(|x| x.key == k).map(|x| x.value.as_str());
+    assert_eq!((get("GATEWAY_USER"), get("GATEWAY_HOST"), get("GATEWAY_PORT")), (Some("telepy"), Some("gw.example"), Some("24242")), "{set:?}");
 }
 
 /// 換連線方式：新代號看現在的 procd 服務是「舊的」，計畫出 procd 方法；init 腳本、安裝與復原腳本都照 OpenWrt 的做法。
@@ -66,44 +75,51 @@ fn an_openwrt_router_gets_a_procd_service() {
     assert_eq!((p.method, p.account.as_str(), p.sudo, p.run_user.as_str()), (Method::Procd, "root", false, "root"));
     assert_eq!(p.old, vec!["telepy-47xzwr2e".to_string()]);
     p.route = Some(Route { dest: "telepy@telepy-ssh.natlee.info".into(), port: 56767, carrier: Some(RouteCarrier { args: "--tcp telepy-ssh.natlee.info:56767 wss://telepy.natlee.info/ws/gateway/".into(), carrier_url: "https://telepy.natlee.info/api/join/carrier".into(), program: "#!/usr/bin/env python3\n".into(), user_agent: Some("Acme%2F1%20%28x%29".into()) }) });
-    let args = ssh_args(&p, &names, "telepy-telepy.natlee.info-56767", true);
-    assert!(args.contains(&"telepy-q7h3m2ka@telepy-ssh.natlee.info".to_string()) && args.contains(&"ProxyCommand=/root/.ssh/telepy-q7h3m2ka-ws.sh".to_string()), "{args:?}");
+    let alias = "telepy-telepy.natlee.info-56767";
+    let args = launched_args(&p, &names, alias, true);
+    // 經載體：ProxyCommand 是這個安裝自己的啟動腳本（沒有另外的包裝腳本）。/ Through the carrier: the ProxyCommand is
+    // the install's own launcher (no wrapper file of its own).
+    assert!(args.contains(&"telepy-q7h3m2ka@telepy-ssh.natlee.info".to_string()) && args.contains(&"ProxyCommand=/bin/sh".to_string()) && args.contains(&"carrier".to_string()), "{args:?}");
     // 這台在相容模式（ppoll 壞掉，30 秒會讓 ssh 在交換金鑰時逾時）：新服務照舊，不能換回 30。
     // This router runs in compat mode (broken ppoll: 30 s times ssh out during the key exchange); the new service keeps it.
     let compat = |a: &[String]| a.contains(&"ServerAliveInterval=0".to_string()) && a.contains(&"TCPKeepAlive=yes".to_string()) && a.iter().filter(|x| x.starts_with("ServerAlive")).count() == 2;
     assert!(compat(&args), "{args:?}");
-    let (path, init) = service_file(&p, &names, &args);
-    assert_eq!(path, "/etc/init.d/telepy-q7h3m2ka");
-    assert!(init.starts_with("#!/bin/sh /etc/rc.common\n") && init.contains("USE_PROCD=1\nSTART=99") && init.contains("procd_set_param respawn 3600 10 0") && init.contains("procd_set_param env HOME='/root'") && !init.contains("procd_set_param user"), "{init}");
-    assert!(init.contains("procd_set_param command '/usr/bin/ssh' '-NT'") && init.contains("'-R' '0:127.0.0.1:22' 'telepy-q7h3m2ka@telepy-ssh.natlee.info'"), "{init}");
-    // 載體：先下載這台機器的預編 telepy-carrier（核對 sha256），沒有再 python3；兩者都沒有（路由器常見）就裝沒有載體的
-    // 版本、回報 no_carrier。/ The prebuilt carrier first (sha256 checked), python3 second; neither = the carrier-less
+    let set = settings(&p, &names, alias, true);
+    assert!(set.iter().any(|x| x.key == "KEEPALIVE" && x.value == "0") && set.iter().any(|x| x.key == "TCP_KEEPALIVE" && x.value == "yes") && !set.iter().any(|x| x.key == "ARG" && x.value.contains("Alive")), "keepalive has keys of its own: {set:?}");
+    // 載體：先下載這台機器的預編 telepy-carrier（核對 sha256），沒有再 python3；兩者都沒有（路由器常見）就裝不經載體的、
+    // 回報 no_carrier。/ The prebuilt carrier first (sha256 checked), python3 second; neither = the carrier-less
     // service, reported as no_carrier.
     let mut q = p.clone();
     q.route.as_mut().unwrap().carrier = None;
-    let plain = ssh_args(&q, &names, "telepy-telepy.natlee.info-56767", true);
+    let plain = launched_args(&q, &names, alias, true);
     assert!(!plain.iter().any(|a| a.contains("ProxyCommand")), "{plain:?}");
     assert!(compat(&plain), "{plain:?}");
     // 改名也一樣。/ A rename too.
     let mut r = plan(&router(), &names).unwrap();
     r.route = None;
-    assert!(compat(&ssh_args(&r, &names, "telepy-telepy.natlee.info-56767", true)));
-    let script = install_script(&p, &names, &args, "telepy-telepy.natlee.info-56767 ssh-ed25519 AAAA\n", Some(&plain));
-    assert!(script.contains("WS_URL='https://telepy.natlee.info/api/join/carrier'") && script.contains("fetch \"$WS_URL/$WS_TARGET/sha256?soft=1\"") && script.contains("Linux/armv7l|Linux/armv7|Linux/armv8l) WS_TARGET=armv7-unknown-linux-musleabihf ;;"), "{script}");
+    assert!(compat(&launched_args(&r, &names, alias, true)));
+    let script = install_script(&p, &names, &set, "telepy-telepy.natlee.info-56767 ssh-ed25519 AAAA\n", true, Some("47xzwr2e"));
+    assert!(script.contains("WS_FROM='https://telepy.natlee.info/api/join/carrier'") && script.contains("fetch \"$WS_FROM/$WS_TARGET/sha256?soft=1\"") && script.contains("Linux/armv7l|Linux/armv7|Linux/armv8l) WS_TARGET=armv7-unknown-linux-musleabihf ;;"), "{script}");
     assert!(script.contains("$S mv -f \"$WS_TMP/bin\" '/root/.ssh/telepy-q7h3m2ka-ws.bin'") && script.contains("elif PY=$(command -v python3 2>/dev/null); then") && script.contains("put '/root/.ssh/telepy-q7h3m2ka-ws.py'"), "{script}");
-    assert!(script.contains("if [ -n \"$WS_CMD\" ]; then") && script.contains("out note no_carrier") && script.contains("put '/etc/init.d/telepy-q7h3m2ka'"), "{script}");
-    assert!(!script.contains("out failed carrier"), "with a plain version there is nothing to fail: {script}");
-    // 網站設定的 User-Agent 進包裝腳本（環境變數：舊的載體忽略它，不會壞）。/ The site's User-Agent goes into the
-    // wrapper as a variable (an older carrier ignores it rather than failing).
-    assert!(script.contains("%sexec %s %s\\n' 'Telepy reverse tunnel q7h3m2ka' 'export TELEPY_USER_AGENT=Acme%2F1%20%28x%29\n' \"$WS_CMD\""), "{script}");
-    assert!(script.contains("'/etc/init.d/telepy-q7h3m2ka' enable") && script.contains("running >/dev/null 2>&1; then $S '/etc/init.d/telepy-q7h3m2ka' restart; else $S '/etc/init.d/telepy-q7h3m2ka' start; fi"), "{script}");
+    assert!(script.contains("if [ -n \"$C_PROG\" ]; then\n    ti_set WAY auto\n    ti_set WS_URL 'wss://telepy.natlee.info/ws/gateway/'\n    ti_set CARRIER \"$C_PROG\"") && script.contains("out note no_carrier"), "{script}");
+    assert!(!script.contains("out failed carrier"), "with the SSH port to fall back on there is nothing to fail: {script}");
+    // 網站設定的 User-Agent 進設定檔（啟動腳本把它交給載體；舊的載體忽略它，不會壞）。/ The site's User-Agent goes
+    // into the settings (the launcher hands it to the carrier; an older carrier ignores it rather than failing).
+    assert!(script.contains("    ti_set USER_AGENT 'Acme%2F1%20%28x%29'\n"), "{script}");
+    // 服務檔由共用的安裝程式照 OpenWrt 的做法寫。/ The service file is written by the shared installer, the OpenWrt way.
+    assert!(script.contains("TI_USER='root'\nTI_HOME='/root'\nTI_SERVICE=procd\nTI_SYSTEM=1\n"), "{script}");
+    let lib = crate::device_install::conf::install_lib();
+    assert!(lib.contains("#!/bin/sh /etc/rc.common") && lib.contains("USE_PROCD=1\\nSTART=99") && lib.contains("procd_set_param respawn 3600 10 0") && lib.contains("procd_set_param command /bin/sh %s"), "the installer writes a procd init script");
+    assert!(lib.contains("if ti_sys \"$TI_FILE\" running >/dev/null 2>&1; then ti_sys \"$TI_FILE\" restart; else ti_sys \"$TI_FILE\" start; fi"), "a fresh service is started, a running one restarted");
     assert!(script.contains("put '/root/.ssh/telepy-q7h3m2ka.known_hosts'"), "{script}");
+    // 被換掉的那個安裝的設定：這台機器的代理與紀錄帶到新檔。/ The replaced install's settings: the machine's proxy and
+    // the record are carried into the new file.
+    assert!(script.contains("OLD_CONF='/root/.ssh/telepy-47xzwr2e.install'\nti_carry \"$OLD_CONF\" HTTP_PROXY "), "{script}");
     let undo = undo_script(&p, &names);
-    assert!(undo.contains("'/etc/init.d/telepy-q7h3m2ka' stop") && undo.contains("disable") && undo.contains("rm -f '/etc/init.d/telepy-q7h3m2ka'"), "{undo}");
-    // 沒給純版本：沒有載體就停。/ Without a plain version it stops.
-    let strict = install_script(&p, &names, &args, "", None);
-    assert!(strict.contains("out failed carrier"), "{strict}");
-    assert!(undo.contains("telepy-q7h3m2ka-ws.bin"), "the undo removes the binary too: {undo}");
+    assert!(undo.contains("TI_SERVICE=procd\n") && undo.contains("\nti_remove\n") && lib.contains("\"$(ti_base)-ws.bin\""), "the undo removes the service and the carrier too: {undo}");
+    // 不能退回只走 SSH 的 port：沒有載體就停。/ With no falling back to the SSH port, it stops without a carrier.
+    let strict = install_script(&p, &names, &set, "", false, None);
+    assert!(strict.contains("out failed carrier 'no prebuilt"), "{strict}");
     // 盤點的呈現：init 腳本是一個服務。/ In the view the init script is a service.
     assert!(parts(&router(), &names).iter().any(|x| x.kind == "service" && x.name == "telepy-47xzwr2e" && !x.private));
 }
@@ -150,36 +166,35 @@ fn a_built_in_client_service_is_renamed_and_switched() {
     let names = Names::new("q7h3m2ka");
     let p = plan(&builtin_router(), &names).unwrap();
     assert_eq!((p.method, p.account.as_str(), p.old.clone()), (Method::Procd, "root", vec!["telepy-47xzwr2e".to_string()]));
-    let args = ssh_args(&p, &names, "telepy-telepy.natlee.info-56767", true);
+    let args = launched_args(&p, &names, "telepy-telepy.natlee.info-56767", true);
     assert_eq!(
         args.join(" "),
         "tunnel --identity /root/.ssh/telepy_tunnel_ed25519 --known-hosts /root/.ssh/telepy-q7h3m2ka.known_hosts --user telepy-q7h3m2ka --server telepy-ssh.natlee.info:56767 --no-proxy --forward 0:192.168.1.1:22 --keepalive 30"
     );
-    let (path, init) = service_file(&p, &names, &args);
-    assert_eq!(path, "/etc/init.d/telepy-q7h3m2ka");
-    assert!(init.contains("procd_set_param command '/root/.ssh/telepy-q7h3m2ka-ws.bin' 'tunnel' '--identity'"), "{init}");
-    let script = install_script(&p, &names, &args, "telepy-telepy.natlee.info-56767 ssh-ed25519 AAAA\n", None);
+    let set = settings(&p, &names, "telepy-telepy.natlee.info-56767", true);
+    let script = install_script(&p, &names, &set, "telepy-telepy.natlee.info-56767 ssh-ed25519 AAAA\n", false, None);
+    assert!(script.contains("TI_SERVICE=procd\n") && script.contains("ti_set CLIENT 'builtin'\n") && script.contains("ti_set CLIENT_BIN '/root/.ssh/telepy-q7h3m2ka-ws.bin'\n"), "{script}");
     assert!(script.contains("$S cp -f '/root/.ssh/telepy-47xzwr2e-ws.bin' '/root/.ssh/telepy-q7h3m2ka-ws.bin'.telepy-new"), "{script}");
-    assert!(!script.contains("WS_URL=") && !script.contains("out failed carrier 'no prebuilt"), "nothing to download: {script}");
-    assert!(undo_script(&p, &names).contains("telepy-q7h3m2ka-ws.bin"), "the undo removes the copy");
+    assert!(!script.contains("WS_FROM=") && !script.contains("out failed carrier 'no prebuilt"), "nothing to download: {script}");
+    assert!(undo_script(&p, &names).contains("\nti_remove\n"), "the undo removes the copy with the rest");
     // 換成自動 / 只走網頁 port / 只走 SSH 的 port。/ Switching to automatic, the web port only, the SSH port only.
     let carrier = |args: &str| Some(RouteCarrier { args: args.into(), carrier_url: "https://t/api/join/carrier".into(), program: String::new(), user_agent: None });
     let mut q = p.clone();
     q.route = Some(Route { dest: "telepy@ssh.example".into(), port: 2222, carrier: carrier("--tcp ssh.example:2222 wss://t.example/ws/gateway/") });
-    let a = ssh_args(&q, &names, "x", true).join(" ");
+    let a = launched_args(&q, &names, "x", true).join(" ");
     assert!(a.contains("--ws wss://t.example/ws/gateway/") && a.contains("--server ssh.example:2222"), "{a}");
     q.route.as_mut().unwrap().carrier = carrier("wss://t.example/ws/gateway/");
-    let a = ssh_args(&q, &names, "x", true).join(" ");
+    let a = launched_args(&q, &names, "x", true).join(" ");
     assert!(a.contains("--ws wss://t.example/ws/gateway/") && !a.contains("--server"), "{a}");
     q.route.as_mut().unwrap().carrier = None;
-    let a = ssh_args(&q, &names, "x", true).join(" ");
+    let a = launched_args(&q, &names, "x", true).join(" ");
     assert!(a.contains("--server ssh.example:2222") && !a.contains("--ws"), "{a}");
     // 舊指令帶的 --user-agent 照舊（跑著的 binary 認得它）。/ A --user-agent on the old line is kept.
     q.spec.builtin.as_mut().unwrap().user_agent = Some("Acme%2F1".into());
-    let a = ssh_args(&q, &names, "x", true).join(" ");
+    let a = launched_args(&q, &names, "x", true).join(" ");
     assert!(a.contains("--no-proxy --user-agent Acme%2F1 --forward"), "{a}");
     q.spec.builtin.as_mut().unwrap().user_agent = None;
-    let auto_script = install_script(&q, &names, &args, "", Some(&args));
+    let auto_script = install_script(&q, &names, &settings(&q, &names, "x", true), "", true, None);
     assert!(!auto_script.contains("no_carrier"), "the built-in client always has its carrier: {auto_script}");
     // 盤點：它是這條隧道正在跑的程序，init 腳本是服務。/ In the view: the running process and the init script.
     let parts = parts(&builtin_router(), &Names::new("47xzwr2e"));

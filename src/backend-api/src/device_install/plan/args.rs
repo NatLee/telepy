@@ -1,13 +1,10 @@
-//! 新服務的參數：ssh 的（照舊的設定、Telepy 自己管的部分、路線）或內建 client 的，以及要跑的程式與載體。
-//! The new service's arguments: ssh's (kept settings, what Telepy owns, the route) or the built-in client's, plus the
-//! program it runs and the carrier.
+//! 新安裝的設定（設定檔裡的每一行）：這台機器照舊的設定、Telepy 自己管的部分、路線，以及要跑的程式與載體。指令本身
+//! 由裝置上的啟動腳本從設定檔組出來（`templates/telepy_launcher.sh`），這裡不組。
+//! The new install's settings (every line of its settings file): what the machine keeps, what Telepy owns, the route,
+//! the program it runs and the carrier. The command itself is built on the device by the launcher from that file
+//! (`templates/telepy_launcher.sh`), not here.
 
 use super::*;
-
-/// `keep` 裡有沒有設這個 `-o` 選項（不分大小寫）。/ Whether `keep` sets this `-o` option (case-insensitive).
-fn sets_option(keep: &[String], option: &str) -> bool {
-    keep.windows(2).any(|w| matches!(w, [flag, value] if flag == "-o" && value.split('=').next().is_some_and(|k| k.eq_ignore_ascii_case(option))))
-}
 
 /// 登入 gateway 的名稱帶上安裝代號（`telepy-<代號>`；舊指令已經帶別的代號的換掉）：gateway 靠它認出一條連線是這個安裝
 /// 開的，交接時只收新裝的那個（`Gateway::arm_handover`）。分隔用 `-`：已經裝在裝置上的內建 client 只收英數與 `._-`
@@ -29,114 +26,217 @@ pub fn tagged_user(user: &str, gateway_user: &str, names: &Names) -> String {
     }
 }
 
-/// 新服務的 ssh 參數（不含程式本身）。/ The new service's ssh arguments (without the program).
-pub fn ssh_args(plan: &Plan, names: &Names, alias: &str, pinned: bool) -> Vec<String> {
-    if let Some(b) = &plan.spec.builtin {
-        return builtin_args(plan, b, names, pinned);
-    }
-    let ssh_dir = format!("{}/.ssh", plan.home);
-    // 這台機器自己的設定照舊（[`SshSpec::keep`]）；keepalive 只有舊指令沒寫時才用預設。/ The machine's own settings
-    // stay ([`SshSpec::keep`]); keepalive defaults only apply when the old command did not set them.
-    let mut a: Vec<String> = vec!["-NT".into(), "-o".into(), "ExitOnForwardFailure=yes".into()];
-    for (option, default) in [("ServerAliveInterval", "30"), ("ServerAliveCountMax", "3")] {
-        if !sets_option(&plan.spec.keep, option) {
-            a.extend(["-o".into(), format!("{option}={default}")]);
-        }
-    }
-    a.extend(plan.spec.keep.iter().cloned());
-    a.extend(["-o".into(), "BatchMode=yes".into()]);
-    if pinned {
-        a.extend(["-o".into(), "StrictHostKeyChecking=yes".into(), "-o".into(), format!("UserKnownHostsFile={ssh_dir}/{}", names.known_hosts()), "-o".into(), format!("HostKeyAlias={alias}")]);
-    } else {
-        a.extend(["-o".into(), "StrictHostKeyChecking=no".into(), "-o".into(), "UserKnownHostsFile=/dev/null".into()]);
-    }
-    match &plan.route {
-        // 換連線方式：只用新的小程式（舊的 ProxyCommand 屬於舊的安裝代號，會被拆掉）。
-        // Switching: only the new carrier (the old ProxyCommand belongs to the old install id and goes away).
-        Some(r) => {
-            if r.carrier.is_some() {
-                a.extend(["-o".into(), format!("ProxyCommand={ssh_dir}/{}", names.ws_sh())]);
-            }
-        }
-        None => {
-            if let Some(pc) = proxy_for(plan, names) {
-                a.extend(["-o".into(), format!("ProxyCommand={pc}")]);
-            } else if let Some(j) = &plan.spec.proxy_jump {
-                a.extend(["-J".into(), j.clone()]);
-            }
-        }
-    }
-    if let Some(k) = &plan.spec.key {
-        let k = match k.strip_prefix("~/") {
-            Some(rest) => format!("{}/{rest}", plan.home),
-            None => k.clone(),
-        };
-        a.extend(["-o".into(), "IdentitiesOnly=yes".into(), "-i".into(), k]);
-    }
-    if let Some(p) = plan.route.as_ref().map(|r| r.port).or(plan.spec.port) {
-        a.extend(["-p".into(), p.to_string()]);
-    }
-    let dest = plan.route.as_ref().map_or_else(|| plan.spec.dest.clone(), |r| r.dest.clone());
-    // `ssh://user@host` 也是 ssh 收的寫法：代號加在使用者名稱上，不是加在 scheme 上。/ `ssh://user@host` is a destination
-    // ssh takes too: the id goes on the user name, not on the scheme.
-    let (scheme, rest) = match dest.strip_prefix("ssh://") {
-        Some(rest) => ("ssh://", rest),
-        None => ("", dest.as_str()),
-    };
-    let dest = match rest.split_once('@') {
-        Some((user, host)) => format!("{scheme}{}@{host}", tagged_user(user, &plan.gateway_user, names)),
-        None => dest.clone(),
-    };
-    a.extend(["-R".into(), format!("0:{}", plan.spec.target), dest]);
-    a
+/// 新安裝的設定檔裡的一行。/ One line of the new install's settings file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setting {
+    pub key: &'static str,
+    pub value: String,
 }
 
-/// 內建 client 的新參數（`tunnel …`，程式本身是新名稱的那個 binary）：同一把金鑰、同一個目標；換連線方式時照新的
-/// 路線（只有 SSH 的 port / 只有網頁 port / 兩者都給 = 自動），否則照舊。
-/// The built-in client's new arguments (`tunnel …`; the program is the binary under the new name): the same key and
-/// target; when switching, the new route (the SSH port / the web port / both = automatic), else as before.
-fn builtin_args(plan: &Plan, b: &Builtin, names: &Names, pinned: bool) -> Vec<String> {
-    let ssh_dir = format!("{}/.ssh", plan.home);
-    let key = plan.spec.key.as_deref().unwrap_or_default();
-    let key = match key.strip_prefix("~/") {
-        Some(rest) => format!("{}/{rest}", plan.home),
-        None => key.to_string(),
-    };
-    let known = if pinned || b.known_hosts.is_none() { format!("{ssh_dir}/{}", names.known_hosts()) } else { b.known_hosts.clone().unwrap_or_default() };
-    let dest = plan.route.as_ref().map_or(plan.spec.dest.as_str(), |r| r.dest.as_str());
-    let (user, host) = dest.split_once('@').unwrap_or(("telepy", dest));
-    let mut a: Vec<String> = ["tunnel", "--identity", &key, "--known-hosts", &known, "--user", &tagged_user(user, &plan.gateway_user, names)].map(String::from).to_vec();
-    match &plan.route {
-        Some(r) => {
-            let server = format!("{host}:{}", r.port);
-            match &r.carrier {
-                None => a.extend(["--server".into(), server]),
-                Some(c) => {
-                    if c.args.contains("--tcp") {
-                        a.extend(["--server".into(), server]);
-                    }
-                    a.extend(["--ws".into(), c.args.split_whitespace().last().unwrap_or_default().to_string()]);
+/// 新安裝怎麼經網頁的 port 連（OpenSSH 才有：內建 client 自己會）。載體程式本身是裝置上才決定的。
+/// How the new install reaches the web port (OpenSSH only: the built-in client does it itself). The carrier
+/// program itself is decided on the device.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CarrierPlan {
+    /// 不經載體。/ No carrier.
+    None,
+    /// 換連線方式：下載這台機器的 telepy-carrier（沒有就 python3）。/ A switch: the device fetches telepy-carrier (else python3).
+    Fetch { way: &'static str, ws_url: String },
+    /// 改名：沿用舊服務的載體與它的包裝腳本裡寫的網址、代理、User-Agent（那些值只在裝置上）。
+    /// A rename: the old service's carrier, and the URL, proxy and User-Agent its wrapper holds (those values are only
+    /// on the device).
+    Reuse { wrapper: String },
+    /// 舊服務已經是新格式（它的 ProxyCommand 是它自己的啟動腳本）：載體與怎麼連都照它的設定檔。`base` =
+    /// `<目錄>/telepy-<舊代號>`。
+    /// The old service is already in the new layout (its ProxyCommand is its own launcher): the carrier and how it
+    /// connects come from its settings file. `base` = `<folder>/telepy-<old id>`.
+    Carry { base: String },
+}
+
+/// ProxyCommand 是不是一個新格式安裝的啟動腳本（`/bin/sh '<目錄>/telepy-<代號>.sh' carrier`）：是 = `<目錄>/telepy-<代號>`。
+/// 那是 Telepy 自己的，不是擁有者的 ProxyCommand。
+/// Whether a ProxyCommand is a new-layout install's launcher (`/bin/sh '<folder>/telepy-<id>.sh' carrier`): its
+/// `<folder>/telepy-<id>`. That one is Telepy's own, not the owner's ProxyCommand.
+pub fn launcher_carrier(proxy: &str) -> Option<String> {
+    let mut words = proxy.split_whitespace();
+    let launcher = words.find(|w| w.trim_matches('\'').ends_with(".sh"))?.trim_matches('\'');
+    if words.next() != Some("carrier") {
+        return None;
+    }
+    let base = launcher.strip_suffix(".sh")?;
+    let id = base_name(base).strip_prefix("telepy-")?;
+    (launcher.starts_with('/') && crate::device_install::names::is_id(id)).then(|| base.to_string())
+}
+
+/// `keep` 裡某個 `-o Key=Value` 的值（不分大小寫）。/ The value of an `-o Key=Value` in `keep` (case-insensitive).
+fn option_value<'a>(keep: &'a [String], option: &str) -> Option<&'a str> {
+    keep.windows(2).find_map(|w| match w {
+        [flag, value] if flag == "-o" => value.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case(option)).map(|(_, v)| v),
+        _ => None,
+    })
+}
+
+/// `keep` 拿掉幾個 `-o` 選項（它們在設定檔裡有自己的鍵）。/ `keep` without a few `-o` options (they have keys of their own).
+fn keep_without(keep: &[String], options: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut it = keep.iter().peekable();
+    while let Some(word) = it.next() {
+        if word == "-o" {
+            if let Some(value) = it.peek() {
+                if options.iter().any(|o| value.split('=').next().is_some_and(|k| k.eq_ignore_ascii_case(o))) {
+                    it.next();
+                    continue;
                 }
             }
         }
+        out.push(word.clone());
+    }
+    out
+}
+
+/// gateway 的登入名稱去掉代號（啟動腳本自己會接上這個安裝的代號）。/ The gateway login name without an install id
+/// (the launcher appends this install's own).
+fn base_user(user: &str, gateway_user: &str) -> String {
+    match user.strip_prefix(gateway_user).and_then(|rest| rest.strip_prefix('-')) {
+        Some(id) if crate::device_install::names::is_id(id) => gateway_user.to_string(),
+        _ => user.to_string(),
+    }
+}
+
+/// `~/x` 換成家目錄底下的絕對路徑（服務檔與設定檔都不展開 `~`）。/ `~/x` as an absolute path under the home.
+fn absolute(path: &str, home: &str) -> String {
+    match path.strip_prefix("~/") {
+        Some(rest) => format!("{home}/{rest}"),
+        None => path.to_string(),
+    }
+}
+
+/// 新安裝的設定（伺服器決定的那些；載體見 [`carrier_plan`]）。順序就是檔案裡的順序。
+/// - 這台機器自己的設定照舊（[`SshSpec::keep`]，一個參數一行 `ARG`）；keepalive 有自己的鍵，舊指令沒寫時才用預設。
+/// - 路線：換連線方式用新的（`plan.route`），不然跟舊的一樣；舊的 ProxyCommand / `-J` 只在路線不變時留著。
+/// - 登入名稱不帶代號：啟動腳本用 `GATEWAY_USER-INSTALL_ID` 登入（[`tagged_user`]）。
+///
+/// The new install's settings (the ones the server decides; the carrier is [`carrier_plan`]), in the file's order.
+/// - The machine's own settings stay ([`SshSpec::keep`], one argument per `ARG` line); keepalive has keys of its own
+///   and defaults only fill what the old command did not set.
+/// - The route: a switch's new one (`plan.route`), else the old one; an old ProxyCommand / `-J` stays only when the
+///   route does.
+/// - The login name carries no id: the launcher logs in as `GATEWAY_USER-INSTALL_ID` ([`tagged_user`]).
+pub fn settings(plan: &Plan, names: &Names, alias: &str, pinned: bool) -> Vec<Setting> {
+    let ssh_dir = plan.dir();
+    let mut out: Vec<Setting> = Vec::new();
+    let mut put = |key: &'static str, value: String| {
+        if !value.is_empty() {
+            out.push(Setting { key, value });
+        }
+    };
+    let dest = plan.route.as_ref().map_or(plan.spec.dest.as_str(), |r| r.dest.as_str());
+    // `ssh://user@host[:port]` 也是 ssh 收的寫法：port 在網址裡。/ `ssh://user@host[:port]` is a destination ssh takes
+    // too, with the port inside it.
+    let uri = dest.strip_prefix("ssh://");
+    let dest = uri.unwrap_or(dest);
+    let (user, host) = dest.split_once('@').unwrap_or((plan.gateway_user.as_str(), dest));
+    let (host, uri_port) = match uri.and(host.rsplit_once(':')) {
+        Some((h, p)) if !h.is_empty() && !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => (h, p.parse::<u16>().ok()),
+        _ => (host, None),
+    };
+    let port = plan.route.as_ref().map(|r| r.port).or(plan.spec.port).or(uri_port).unwrap_or(22);
+    let builtin = plan.spec.builtin.as_ref();
+    put("CLIENT", if builtin.is_some() { "builtin" } else { "openssh" }.to_string());
+    // 迴圈照舊指令寫的程式名稱跑（只寫 `ssh` 的就照那個帳號的 PATH 找）；服務管理器要絕對路徑。
+    // A loop runs the program as the old command names it (a bare `ssh` is looked up on that account's PATH); a
+    // service manager needs an absolute path.
+    put("CLIENT_BIN", if plan.method == Method::Loop && builtin.is_none() { plan.spec.program.clone() } else { service_program(plan, names) });
+    put("GATEWAY_USER", base_user(user, &plan.gateway_user));
+    put("GATEWAY_HOST", host.to_string());
+    put("GATEWAY_PORT", port.to_string());
+    let own_known_hosts = format!("{ssh_dir}/{}", names.known_hosts());
+    match builtin {
+        Some(b) => put("KNOWN_HOSTS", if pinned || b.known_hosts.is_none() { own_known_hosts } else { b.known_hosts.clone().unwrap_or_default() }),
         None => {
-            if let Some(s) = &b.server {
-                a.extend(["--server".into(), s.clone()]);
+            if pinned {
+                put("HOST_KEY_ALIAS", alias.to_string());
             }
-            if let Some(w) = &b.ws {
-                a.extend(["--ws".into(), w.clone()]);
+            put("HOST_KEY_CHECK", if pinned { "yes" } else { "no" }.to_string());
+            // 不檢查主機金鑰時也用這個安裝自己的檔（不是 /dev/null）：指令列裡因此一定有這個安裝的名字。
+            // Its own file also when host keys are not checked (never /dev/null): the command line then always names the install.
+            put("KNOWN_HOSTS", own_known_hosts);
+        }
+    }
+    // 內建 client 自己走兩個 port；OpenSSH 的在 [`carrier_plan`]（這裡先寫 ssh，安裝腳本有載體時再改）。
+    // The built-in client handles both ports itself; OpenSSH's is in [`carrier_plan`] (`ssh` here, which the install
+    // script replaces when it has a carrier).
+    let (way, ws_url) = match (builtin, &plan.route) {
+        (Some(_), Some(r)) => match &r.carrier {
+            None => ("ssh", String::new()),
+            Some(c) => (if c.args.contains("--tcp") { "auto" } else { "websocket" }, c.args.split_whitespace().last().unwrap_or_default().to_string()),
+        },
+        (Some(b), None) => match (&b.server, &b.ws) {
+            (Some(_), Some(w)) => ("auto", w.clone()),
+            (None, Some(w)) => ("websocket", w.clone()),
+            _ => ("ssh", String::new()),
+        },
+        (None, _) => ("ssh", String::new()),
+    };
+    put("WAY", way.to_string());
+    put("WS_URL", ws_url);
+    if let Some(b) = builtin {
+        put("USER_AGENT", b.user_agent.clone().unwrap_or_default());
+    }
+    put("FORWARD", plan.spec.target.clone());
+    put("KEY", plan.spec.key.as_deref().map(|k| absolute(k, &plan.home)).unwrap_or_default());
+    match builtin {
+        Some(b) => {
+            put("KEEPALIVE", b.keepalive.clone().unwrap_or_else(|| "30".into()));
+            // 代理的位址可能帶密碼：盤點回報時已經遮掉了（`***@`），那種值不能寫回去；真的值由安裝腳本在裝置上從正在跑的
+            // 指令讀（`install_script`）。/ A proxy address may carry a password: a survey reports it masked (`***@`),
+            // and such a value must not be written back; the install script reads the real one on the device from
+            // the running command.
+            put("HTTP_PROXY", b.proxy.clone().filter(|p| !p.contains("***@")).unwrap_or_default());
+        }
+        None => {
+            let keep = &plan.spec.keep;
+            put("KEEPALIVE", option_value(keep, "ServerAliveInterval").unwrap_or("30").to_string());
+            put("KEEPALIVE_COUNT", option_value(keep, "ServerAliveCountMax").unwrap_or("3").to_string());
+            let tcp = option_value(keep, "TCPKeepAlive").is_some_and(|v| v.eq_ignore_ascii_case("yes"));
+            if tcp {
+                put("TCP_KEEPALIVE", "yes".to_string());
+            }
+            let own: &[&str] = if tcp { &["ServerAliveInterval", "ServerAliveCountMax", "TCPKeepAlive"] } else { &["ServerAliveInterval", "ServerAliveCountMax"] };
+            for word in keep_without(keep, own) {
+                put("ARG", word);
+            }
+            // 路線不變（改名）：擁有者自己的 ProxyCommand / 跳板機照舊。/ The same route (a rename): the owner's own
+            // ProxyCommand / jump host stays.
+            let own_launcher = plan.spec.proxy_command.as_deref().and_then(launcher_carrier).is_some();
+            if plan.route.is_none() && carrier(plan).is_none() && !own_launcher {
+                match (&plan.spec.proxy_command, &plan.spec.proxy_jump) {
+                    (Some(pc), _) => put("PROXY_COMMAND", pc.clone()),
+                    (None, Some(j)) => put("PROXY_JUMP", j.clone()),
+                    _ => {}
+                }
             }
         }
     }
-    match &b.proxy {
-        Some(p) => a.extend(["--proxy".into(), p.clone()]),
-        None => a.push("--no-proxy".into()),
+    out
+}
+
+/// OpenSSH 的新安裝經不經載體、載體哪裡來。/ Whether an OpenSSH install goes through a carrier, and where that comes from.
+pub fn carrier_plan(plan: &Plan) -> CarrierPlan {
+    if plan.spec.builtin.is_some() {
+        return CarrierPlan::None;
     }
-    if let Some(ua) = &b.user_agent {
-        a.extend(["--user-agent".into(), ua.clone()]);
+    match &plan.route {
+        Some(r) => match &r.carrier {
+            Some(c) => CarrierPlan::Fetch { way: if c.args.contains("--tcp") { "auto" } else { "websocket" }, ws_url: c.args.split_whitespace().last().unwrap_or_default().to_string() },
+            None => CarrierPlan::None,
+        },
+        None => match (carrier(plan), plan.spec.proxy_command.as_deref().and_then(launcher_carrier)) {
+            (Some((wrapper, _)), _) => CarrierPlan::Reuse { wrapper },
+            (None, Some(base)) => CarrierPlan::Carry { base },
+            (None, None) => CarrierPlan::None,
+        },
     }
-    a.extend(["--forward".into(), format!("0:{}", plan.spec.target), "--keepalive".into(), b.keepalive.clone().unwrap_or_else(|| "30".into())]);
-    a
 }
 
 /// 新服務跑的程式：ssh（絕對路徑；`ps` 只顯示 `ssh` 時用系統的），或內建 client 新名稱的 binary。
@@ -144,7 +244,7 @@ fn builtin_args(plan: &Plan, b: &Builtin, names: &Names, pinned: bool) -> Vec<St
 /// client's binary under the new name.
 pub(super) fn service_program(plan: &Plan, names: &Names) -> String {
     if plan.spec.builtin.is_some() {
-        return format!("{}/.ssh/{}", plan.home, names.ws_bin());
+        return format!("{}/{}", plan.dir(), names.ws_bin());
     }
     if plan.spec.program.starts_with('/') {
         plan.spec.program.clone()
@@ -153,20 +253,23 @@ pub(super) fn service_program(plan: &Plan, names: &Names) -> String {
     }
 }
 
-/// 一鍵加入的 WebSocket 載具（`telepy-ws-<id>.sh`）換成新名稱；其他 ProxyCommand 原樣保留。
-/// The join's WebSocket carrier gets the new name; any other ProxyCommand stays as it is.
+/// 舊服務的 ProxyCommand 是不是一鍵加入裝的載體包裝腳本（最早的 `telepy-ws-<號碼>.sh`，或用安裝代號取名的
+/// `telepy-<代號>-ws.sh`）：是 = (包裝腳本, 它旁邊的 python 載體)。它是 Telepy 自己的，新安裝改由啟動腳本呼叫載體；
+/// 其他 ProxyCommand 是擁有者的，原樣保留。
+/// Whether the old service's ProxyCommand is the join's carrier wrapper (the earliest `telepy-ws-<number>.sh`, or the
+/// id-named `telepy-<id>-ws.sh`): (the wrapper, the python carrier beside it). That one is Telepy's own, and the new
+/// install calls the carrier from its launcher; any other ProxyCommand is the owner's and stays as it is.
 pub(super) fn carrier(plan: &Plan) -> Option<(String, String)> {
     let pc = plan.spec.proxy_command.as_deref()?;
-    let file = base_name(pc);
-    let n = file.strip_prefix("telepy-ws-")?.strip_suffix(".sh")?;
-    (!pc.contains(' ') && n.bytes().all(|b| b.is_ascii_digit())).then(|| (pc.to_string(), pc.replace(&format!("telepy-ws-{n}.sh"), &format!("telepy-ws-{n}.py"))))
-}
-
-fn proxy_for(plan: &Plan, names: &Names) -> Option<String> {
-    match carrier(plan) {
-        Some(_) => Some(format!("{}/.ssh/{}", plan.home, names.ws_sh())),
-        None => plan.spec.proxy_command.clone(),
+    if pc.contains(' ') {
+        return None;
     }
+    let file = base_name(pc);
+    if let Some(n) = file.strip_prefix("telepy-ws-").and_then(|r| r.strip_suffix(".sh")) {
+        return n.bytes().all(|b| b.is_ascii_digit()).then(|| (pc.to_string(), pc.replace(&format!("telepy-ws-{n}.sh"), &format!("telepy-ws-{n}.py"))));
+    }
+    let id = file.strip_prefix("telepy-")?.strip_suffix("-ws.sh")?;
+    crate::device_install::names::is_id(id).then(|| (pc.to_string(), pc.replace(&format!("telepy-{id}-ws.sh"), &format!("telepy-{id}-ws.py"))))
 }
 
 #[cfg(test)]

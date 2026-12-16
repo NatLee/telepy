@@ -27,6 +27,10 @@ KEEP_ID=""
 KEY_ELSEWHERE=""
 
 out() { printf 'TELEPY|%s|%s|%s\n' "$1" "$2" "$3"; }
+# A command line for a report: a proxy address may carry a password (the built-in client's --proxy user:pass@host,
+# and a login may itself hold an @), and a report goes to Telepy and is stored there. Everything up to the last @ of
+# such a word goes, before the line is cut to length.
+no_secrets() { sed -E -e 's#(--proxy[= ])[^ ]*@#\1***@#g' -e 's#://[^ /]*:[^ /]*@#://***@#g'; }
 # Nothing here reads input: a program that asks something (a prompt, `cat -`) gets end-of-file at once instead of
 # waiting until Telepy gives up on the whole script.
 exec </dev/null
@@ -310,11 +314,42 @@ file_home() {
     if [ -n "$fh_user" ]; then home_of "$fh_user"; else printf '%s' "$HOME"; fi
 }
 # A file's text as a command line: a launchd plist puts every argument in its own <string>, so join them with spaces.
+# An install in the settings layout keeps none of its values in its service file: the file only starts the launcher
+# (telepy-<id>.sh), which reads telepy-<id>.install next to it. So the text of such a file is completed with what
+# those settings say, written as the command line they stand for; everything below (whose key, which server, which
+# known_hosts) then reads it like any other. The chain is file -> launcher -> settings: never the name alone.
+#
+# The settings next to a launcher ($1), as one command line. Fails when there are none.
+conf_line() {
+    cl_conf=${1%.sh}.install
+    exists "$cl_conf" || return 1
+    cl_text=$(rd "$cl_conf" </dev/null) || return 1
+    printf '%s\n' "$cl_text" | grep -q '^FORMAT=' || return 1
+    cl_get() { printf '%s\n' "$cl_text" | sed -n "s/^$1=//p" | tail -n 1; }
+    cl_id=$(cl_get INSTALL_ID); cl_key=$(cl_get KEY); cl_port=$(cl_get GATEWAY_PORT); cl_kh=$(cl_get KNOWN_HOSTS)
+    cl_alias=$(cl_get HOST_KEY_ALIAS); cl_ws=$(cl_get WS_URL)
+    [ -n "$cl_kh" ] || cl_kh="$(dirname "$cl_conf")/telepy-$cl_id.known_hosts"
+    printf 'telepy-settings %s' "$cl_conf"
+    [ -z "$cl_key" ] || printf ' -i %s' "$cl_key"
+    # The gateway's port is named whatever the way in: it is part of which server this is, also on the web port only.
+    printf ' -p %s' "${cl_port:-22}"
+    printf ' -o UserKnownHostsFile=%s' "$cl_kh"
+    [ -z "$cl_alias" ] || printf ' -o HostKeyAlias=%s' "$cl_alias"
+    [ -z "$cl_ws" ] || printf ' --ws %s' "$cl_ws"
+    printf ' -R 0:%s %s-%s@%s\n' "$(cl_get FORWARD)" "$(cl_get GATEWAY_USER)" "$cl_id" "$(cl_get GATEWAY_HOST)"
+}
 text_of() {
+    # A launcher itself: its settings are its text (the launcher is the same file on every machine).
+    case "$1" in */telepy-*.sh) conf_line "$1" && return 0 ;; esac
     case "$1" in
-        *.plist) rd "$1" | tr '\n' ' ' | sed -e 's:</string>[[:space:]]*<string>: :g' -e 's:<[^>]*>: :g' ;;
-        *) rd "$1" ;;
+        *.plist) to_text=$(rd "$1" | tr '\n' ' ' | sed -e 's:</string>[[:space:]]*<string>: :g' -e 's:<[^>]*>: :g') ;;
+        *) to_text=$(rd "$1") ;;
     esac
+    printf '%s\n' "$to_text"
+    for to_launcher in $(printf '%s\n' "$to_text" | grep -oE "/[^ '\"<>]*/telepy-[a-z0-9]+\.sh" | sort -u); do
+        conf_line "$to_launcher"
+    done
+    return 0
 }
 # A file of this tunnel: it carries its number (older scripts) or refers to its key, and dials this server.
 has_port() {
@@ -411,6 +446,18 @@ rmf() {
     if [ -e "$1" ] || [ -L "$1" ]; then out needs_root "$2" "sudo rm -f $1"; else out removed "$2" "$1"; fi
 }
 
+# Where this tunnel's install keeps its files: ~/.ssh, and any folder a service file, plist, init script or crontab
+# line names this install's launcher in (a join run with --ssh-dir puts everything elsewhere: a machine whose home is
+# on tmpfs). Found from what starts the launcher, never guessed.
+INSTALL_DIRS="$HOME/.ssh"
+if [ -n "$T_INSTALL$T_OLD_INSTALL" ]; then
+    id_re="${T_INSTALL:-$T_OLD_INSTALL}"
+    [ -z "$T_INSTALL" ] || [ -z "$T_OLD_INSTALL" ] || id_re="$T_INSTALL|$T_OLD_INSTALL"
+    for d in $( { for f in /etc/systemd/system/*.service "$HOME"/.config/systemd/user/*.service /Library/LaunchDaemons/*.plist "$HOME"/Library/LaunchAgents/*.plist /etc/init.d/telepy*; do [ -f "$f" ] && rd "$f"; done; command -v crontab >/dev/null 2>&1 && lim 10 crontab -l 2>/dev/null; } | grep -oE "/[^ '\"<>]*/telepy-($id_re)\.sh" | sed 's#/[^/]*$##' | sort -u ); do
+        case " $INSTALL_DIRS " in *" $d "*) ;; *) [ -d "$d" ] && INSTALL_DIRS="$INSTALL_DIRS $d" ;; esac
+    done
+fi
+
 # --- systemd (system units: join as root, the autossh service script, units written by hand) ---------
 step "systemd units"
 if command -v systemctl >/dev/null 2>&1; then
@@ -494,11 +541,14 @@ fi
 # (Background loops, ssh / autossh template scripts run by hand.)
 step "background loops"
 RUNNERS=""
-for r in "$HOME/.ssh/telepy-tunnel-$T_ID.sh" ${T_INSTALL:+"$HOME/.ssh/telepy-$T_INSTALL.sh"}; do
-    if has_port "$r"; then
-        RUNNERS="$RUNNERS $r"
-        FOUND_JOIN=1
-    fi
+for d in $INSTALL_DIRS; do
+    for r in "$d/telepy-tunnel-$T_ID.sh" ${T_INSTALL:+"$d/telepy-$T_INSTALL.sh"} ${T_OLD_INSTALL:+"$d/telepy-$T_OLD_INSTALL.sh"}; do
+        case "$RUNNERS " in *" $r "*) continue ;; esac
+        if has_port "$r"; then
+            RUNNERS="$RUNNERS $r"
+            FOUND_JOIN=1
+        fi
+    done
 done
 # Other loops in ~/.ssh that run this tunnel with its key, running or not: told apart by what they do, not by name
 # (a deleted tunnel's loop is left behind when a rejoin writes a new key to the same file).
@@ -561,13 +611,13 @@ ELSEWHERE=$(printf '%s\n' "$ALL" | grep -E -- "$ANY_R_RE" | grep -E 'ssh|telepy'
 if [ -n "$ELSEWHERE" ]; then
     KEY_ELSEWHERE="$KEY_ELSEWHERE (a running ssh)"
     printf '%s\n' "$ELSEWHERE" | while IFS= read -r l; do
-        [ -n "$l" ] && out kept other-server "$(printf '%s' "$l" | cut -c1-400)$(port_note "$l")"
+        [ -n "$l" ] && out kept other-server "$(printf '%s' "$l" | no_secrets | cut -c1-400)$(port_note "$l")"
     done
 fi
 while IFS= read -r line; do
     pid=$(printf '%s' "$line" | awk '{print $1}')
     case "$pid" in ""|*[!0-9]*) continue ;; esac
-    out found process "$line"
+    out found process "$(printf '%s' "$line" | no_secrets)"
     owner_of "$pid"
     note_kh "$line"
     [ "$SURVEY" = 1 ] || check_owner "$pid"
@@ -682,8 +732,13 @@ if [ -f /etc/rc.local ]; then
 fi
 
 for r in $RUNNERS; do
-    out found loop "$r"
-    note_kh "$(rd "$r")"
+    # A launcher of the settings layout is a loop only when its settings say so; under a service manager it is a
+    # file of that service (the unit / plist / init script is what was found as the service).
+    r_kind=loop
+    r_service=$(sed -n 's/^SERVICE=//p' "${r%.sh}.install" 2>/dev/null | tail -n 1)
+    if [ -n "$r_service" ] && [ "$r_service" != loop ]; then r_kind=launcher; fi
+    out found "$r_kind" "$r"
+    note_kh "$(text_of "$r")"
     # Its log: next to it, or wherever it appends (`>> /path/x.log`).
     logs="${r%.sh}.log $(rd "$r" | sed -n 's/.*>> *\([^ ]*telepy[^ ]*\.log\).*/\1/p' | tr -d "'\"")"
     [ "$SURVEY" = 1 ] || rmf "$r" file
@@ -788,46 +843,51 @@ for U in "$SSH_DIR/telepy-uninstall-$T_ID.sh" ${T_INSTALL:+"$SSH_DIR/telepy-$T_I
         fi
     fi
 done
-# The SSH-over-WebSocket carrier (used by this tunnel only; a rename copied it to the new name first).
-for f in "$SSH_DIR/telepy-ws-$T_ID.py" "$SSH_DIR/telepy-ws-$T_ID.sh" ${T_INSTALL:+"$SSH_DIR/telepy-$T_INSTALL-ws.py" "$SSH_DIR/telepy-$T_INSTALL-ws.bin" "$SSH_DIR/telepy-$T_INSTALL-ws.sh"}; do
-    kept_new "$f" && continue
-    [ -f "$f" ] && rmf "$f" file
-done
-# A switch replaced an earlier install id: the files that id left behind (record, uninstall script, known_hosts,
-# carrier). Its service is matched by the key like any other; these are only the bookkeeping files.
-if [ "$T_MODE" = relabel ] && [ -n "$T_OLD_INSTALL" ] && [ "$T_OLD_INSTALL" != "$T_INSTALL" ]; then
-    for f in "$SSH_DIR/telepy-$T_OLD_INSTALL.install" "$SSH_DIR/telepy-$T_OLD_INSTALL-uninstall.sh" "$SSH_DIR/telepy-$T_OLD_INSTALL.known_hosts" "$SSH_DIR/telepy-$T_OLD_INSTALL-ws.py" "$SSH_DIR/telepy-$T_OLD_INSTALL-ws.bin" "$SSH_DIR/telepy-$T_OLD_INSTALL-ws.sh"; do
+# Everything below is looked for in each folder this install keeps files in (INSTALL_DIRS).
+for IDIR in $INSTALL_DIRS; do
+    # The SSH-over-WebSocket carrier (used by this tunnel only; a rename copied it to the new name first).
+    for f in "$IDIR/telepy-ws-$T_ID.py" "$IDIR/telepy-ws-$T_ID.sh" ${T_INSTALL:+"$IDIR/telepy-$T_INSTALL-ws.py" "$IDIR/telepy-$T_INSTALL-ws.bin" "$IDIR/telepy-$T_INSTALL-ws.sh"}; do
+        kept_new "$f" && continue
         [ -f "$f" ] && rmf "$f" file
     done
-fi
-# The install record the join script wrote (what it installed, where, as whom; no secrets). A survey reports it.
-# dbclient has no UserKnownHostsFile: the join pinned the gateway in the account's ~/.ssh/known_hosts and listed the
-# exact lines it added in the record (KNOWN_HOSTS_LINE=…). Only those lines go; the account's other known hosts stay.
-REC="$SSH_DIR/telepy-$T_INSTALL.install"
-if [ -n "$T_INSTALL" ] && [ -f "$REC" ]; then
-    out found record "$REC"
-    DBKH=$(sed -n 's/^DBCLIENT_KNOWN_HOSTS=//p' "$REC" 2>/dev/null | head -n 1)
-    if [ -n "$DBKH" ] && [ -f "$DBKH" ] && grep -q '^KNOWN_HOSTS_LINE=' "$REC" 2>/dev/null; then
-        if [ "$SURVEY" = 1 ] || [ "$T_MODE" = relabel ]; then
-            out found known_hosts "$DBKH (lines listed in $REC)"
-        else
-            sed -n 's/^KNOWN_HOSTS_LINE=//p' "$REC" > "$DBKH.telepy-lines"
-            if grep -vxF -f "$DBKH.telepy-lines" "$DBKH" > "$DBKH.telepy-tmp" 2>/dev/null || [ ! -s "$DBKH.telepy-tmp" ]; then
-                cat "$DBKH.telepy-tmp" > "$DBKH" && out removed known_hosts "$DBKH (the lines the join added)"
-            else
-                out failed known_hosts "$DBKH"
-            fi
-            rm -f "$DBKH.telepy-tmp" "$DBKH.telepy-lines"
-        fi
+    # A switch replaced an earlier install id: the files that id left behind (record, uninstall script, known_hosts,
+    # carrier). Its service is matched by the key like any other; these are only the bookkeeping files.
+    if [ "$T_MODE" = relabel ] && [ -n "$T_OLD_INSTALL" ] && [ "$T_OLD_INSTALL" != "$T_INSTALL" ]; then
+        for f in "$IDIR/telepy-$T_OLD_INSTALL.install" "$IDIR/telepy-$T_OLD_INSTALL-uninstall.sh" "$IDIR/telepy-$T_OLD_INSTALL.known_hosts" "$IDIR/telepy-$T_OLD_INSTALL-ws.py" "$IDIR/telepy-$T_OLD_INSTALL.sh" "$IDIR/telepy-$T_OLD_INSTALL.pid" "$IDIR/telepy-$T_OLD_INSTALL-ws.bin" "$IDIR/telepy-$T_OLD_INSTALL-ws.sh"; do
+            [ -f "$f" ] && rmf "$f" file
+        done
     fi
-    [ "$SURVEY" = 1 ] || [ "$T_MODE" = relabel ] || rmf "$REC" record
-fi
+    # The install record the join script wrote (what it installed, where, as whom; no secrets). A survey reports it.
+    # dbclient has no UserKnownHostsFile: the join pinned the gateway in the account's ~/.ssh/known_hosts and listed the
+    # exact lines it added in the record (KNOWN_HOSTS_LINE=…). Only those lines go; the account's other known hosts stay.
+    REC="$IDIR/telepy-$T_INSTALL.install"
+    if [ -n "$T_INSTALL" ] && [ -f "$REC" ]; then
+        out found record "$REC"
+        # The settings layout: this file is what the service reads (the launcher next to it), not only a record.
+        if grep -q '^FORMAT=' "$REC" 2>/dev/null; then out note layout "settings $T_INSTALL"; fi
+        DBKH=$(sed -n 's/^DBCLIENT_KNOWN_HOSTS=//p' "$REC" 2>/dev/null | head -n 1)
+        if [ -n "$DBKH" ] && [ -f "$DBKH" ] && grep -q '^KNOWN_HOSTS_LINE=' "$REC" 2>/dev/null; then
+            if [ "$SURVEY" = 1 ] || [ "$T_MODE" = relabel ]; then
+                out found known_hosts "$DBKH (lines listed in $REC)"
+            else
+                sed -n 's/^KNOWN_HOSTS_LINE=//p' "$REC" > "$DBKH.telepy-lines"
+                if grep -vxF -f "$DBKH.telepy-lines" "$DBKH" > "$DBKH.telepy-tmp" 2>/dev/null || [ ! -s "$DBKH.telepy-tmp" ]; then
+                    cat "$DBKH.telepy-tmp" > "$DBKH" && out removed known_hosts "$DBKH (the lines the join added)"
+                else
+                    out failed known_hosts "$DBKH"
+                fi
+                rm -f "$DBKH.telepy-tmp" "$DBKH.telepy-lines"
+            fi
+        fi
+        [ "$SURVEY" = 1 ] || [ "$T_MODE" = relabel ] || { rmf "$REC" record; rm -f "$IDIR/telepy-$T_INSTALL.pid" 2>/dev/null; }
+    fi
+done
 # known_hosts: the ones the removed parts used, plus (delete) the join's. Kept while anything else still uses one:
 # a unit, a plist, a loop, or this computer's own ssh config (a device is often someone's laptop too).
 step "known_hosts files"
 KHS="$OLD_KH"
 if [ "$T_MODE" = delete ]; then
-    for k in "$SSH_DIR/telepy_known_hosts" ${T_INSTALL:+"$SSH_DIR/telepy-$T_INSTALL.known_hosts"}; do
+    for k in "$SSH_DIR/telepy_known_hosts" $(for IDIR in $INSTALL_DIRS; do printf '%s ' ${T_INSTALL:+"$IDIR/telepy-$T_INSTALL.known_hosts"}; done); do
         case " $KHS " in *" $k "*) ;; *) KHS="$KHS $k" ;; esac
     done
 fi

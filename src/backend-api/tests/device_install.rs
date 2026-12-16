@@ -155,10 +155,14 @@ async fn survey_rename_and_delete_follow_the_install_id() {
     assert!(new_runner.exists() && new_kh.exists(), "the new loop and its known_hosts were written");
     let kh = std::fs::read_to_string(&new_kh).unwrap();
     assert!(kh.starts_with(&format!("telepy-127.0.0.1-{} ", lab.gw_port)), "the gateway's host keys are pinned: {kh}");
-    let runner = std::fs::read_to_string(&new_runner).unwrap();
-    assert!(runner.contains("Telepy reverse tunnel ") && !runner.contains("natlee") && runner.contains("'StrictHostKeyChecking=yes'"), "{runner}");
+    // 值都在設定檔，啟動腳本是每台都一樣的那一份；舊名稱哪裡都沒留下。/ The values are in the settings file, the
+    // launcher is the one file every machine has, and the older name is nowhere in them.
+    let conf = settings_of(&home, &install);
+    let runner = shown(&home, &install);
+    assert!(conf.contains("HOST_KEY_CHECK=yes\n") && conf.contains("SERVICE=loop\n") && conf.contains("WAY=ssh\n") && !conf.contains("natlee-loop"), "{conf}");
+    assert!(runner.contains("-o StrictHostKeyChecking=yes") && runner.contains(&format!(" telepy-{install}@127.0.0.1")) && !runner.contains("natlee-loop"), "{runner}");
     // 裝置上不留 log。/ No log is kept on the device.
-    assert!(!runner.contains(".log") && !home.join(format!(".ssh/telepy-{install}.log")).exists(), "{runner}");
+    assert!(!runner.contains(".log") && !conf.contains(".log") && !home.join(format!(".ssh/telepy-{install}.log")).exists(), "{runner}");
     // 舊的走了：迴圈腳本、它的 log、crontab 那一行、程序；無關的 crontab 行與別台伺服器的腳本還在。
     // The old one is gone (script, its log, crontab line, process); unrelated crontab lines and the other server's script stay.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -167,7 +171,7 @@ async fn survey_rename_and_delete_follow_the_install_id() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let cron = std::fs::read_to_string(home.join("crontab.txt")).unwrap();
-    assert!(cron.contains("keep-me") && cron.contains(&format!("@reboot sh {} >/dev/null 2>&1", new_runner.display())) && !cron.contains("natlee"), "{cron}");
+    assert!(cron.contains("keep-me") && cron.contains(&format!("@reboot /bin/sh '{}' >/dev/null 2>&1", new_runner.display())) && !cron.contains("natlee"), "{cron}");
     assert!(other.exists(), "another server's script stays");
     assert!(alive(&new_runner.to_string_lossy()), "the new loop runs");
     wait_online(&lab, &dev, true).await;
@@ -441,6 +445,22 @@ async fn a_launch_agent_plist_is_read_as_a_command_line() {
     assert!(parts.iter().any(|p| p["what"] == "known_hosts" && p["name"].as_str().unwrap_or("").ends_with("telepy_natlee_known_hosts")), "the plist's known_hosts is read too: {}", r.json);
 }
 
+/// 新格式的安裝會跑的指令：問它的啟動腳本（`show`）。/ The command a new-layout install runs, by asking its launcher.
+fn shown(home: &Path, install: &str) -> String {
+    let launcher = home.join(format!(".ssh/telepy-{install}.sh"));
+    assert!(std::fs::read_to_string(&launcher).unwrap() == telepy_server::device_install::conf::LAUNCHER, "the launcher of {install} is the one file every install has");
+    let o = std::process::Command::new("/bin/sh").arg(&launcher).arg("show").env("HOME", home).output().unwrap();
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+/// 新格式的安裝的設定檔。/ A new-layout install's settings file.
+fn settings_of(home: &Path, install: &str) -> String {
+    let text = std::fs::read_to_string(home.join(format!(".ssh/telepy-{install}.install"))).unwrap();
+    assert_eq!(telepy_server::device_install::conf::Conf::parse(&text).check(), Ok(()), "{text}");
+    text
+}
+
 /// 一條跑一次的通道 ssh，登入名稱由呼叫的人給（`telepy` 或 `telepy-<代號>`）。/ One tunnel ssh under a given login name.
 fn tunnel_ssh(lab: &Lab, dev: &Device, user: &str) -> Child {
     Command::new("ssh")
@@ -675,6 +695,91 @@ async fn a_duplicate_service_cannot_take_over_during_a_rename() {
     assert!(!old_runner.exists() && !dup.exists(), "both older copies are gone");
 }
 
+/// 一鍵加入時用 `--ssh-dir` 指到別處的安裝（家目錄在 tmpfs 上的機器靠它）：伺服器重裝時新檔案留在同一個目錄（照金鑰
+/// 所在的地方，不是寫回 `~/.ssh`），刪除通道時也從啟動它的那一行找到那個目錄，裡面什麼都不留。
+/// An install the join put elsewhere with `--ssh-dir` (a machine whose home is on tmpfs depends on it): a reinstall
+/// from the server keeps the new files in that same folder (where the key is, not back in `~/.ssh`), and deleting the
+/// tunnel finds the folder from the line that starts the launcher and leaves nothing in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_install_outside_the_ssh_folder_stays_there_and_is_removed_from_there() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let opts = MachineOpts { shell: true, ..Default::default() };
+    let boxm = lab.machine_with("tmpfs-box", &[("pi", &[&lab.service])], opts).await;
+    let home = boxm.account_home("pi");
+    let _cleanup = Cleanup(home.clone());
+    let persist = home.join("persist/telepy");
+    std::fs::create_dir_all(&persist).unwrap();
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    let dev = lab.device_requesting(&alice, "tmpfs-box", &boxm, 0).await;
+    lab.username(&alice, &dev, "pi").await;
+    let id = dev.tunnel_id;
+    lab.disconnect_device(&dev).await;
+    // 一鍵加入留下的樣子：金鑰叫 telepy_tunnel_ed25519，在 --ssh-dir 的目錄裡；一個手寫名稱的舊迴圈用它。
+    // What a join leaves: the key is named telepy_tunnel_ed25519 and sits in the --ssh-dir folder; an older,
+    // hand-named loop runs with it.
+    let key = persist.join("telepy_tunnel_ed25519");
+    std::fs::copy(&dev.key.path, &key).unwrap();
+    std::fs::write(persist.join("telepy_tunnel_ed25519.pub"), format!("{}\n", dev.key.public)).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let old_runner = persist.join("telepy-natlee-loop.sh");
+    write_exec(
+        &old_runner,
+        &format!(
+            "#!/bin/sh\nwhile :; do\n    ssh -F /dev/null -N -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=5 -o LogLevel=ERROR -i {} -p {} -R '*:0:127.0.0.1:{}' telepy@127.0.0.1 >/dev/null 2>&1\n    sleep 1\ndone\n",
+            key.display(),
+            lab.gw_port,
+            dev.target.port
+        ),
+    );
+    let _old = Command::new("/bin/sh").arg(&old_runner).env("HOME", &home).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true).spawn().unwrap();
+    wait_online(&lab, &dev, true).await;
+    stub_crontab(&home, &format!("0 3 * * * echo keep-me\n@reboot sh {} >/dev/null 2>&1\n", old_runner.display()));
+
+    let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/rename"), Some(&alice.token), serde_json::json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.json["report"]["ok"], true, "{:#}", r.json["report"]);
+    let install = r.json["view"]["install_id"].as_str().unwrap().to_string();
+    // 新檔案在原來那個目錄；~/.ssh 裡一個都沒有。/ The new files are in that same folder; none of them in ~/.ssh.
+    for name in [format!("telepy-{install}.sh"), format!("telepy-{install}.install"), format!("telepy-{install}.known_hosts")] {
+        assert!(persist.join(&name).is_file(), "{name} is next to the key");
+        assert!(!home.join(".ssh").join(&name).exists(), "{name} was not written back to ~/.ssh");
+    }
+    let conf = std::fs::read_to_string(persist.join(format!("telepy-{install}.install"))).unwrap();
+    assert!(conf.contains(&format!("KEY={}\n", key.display())) && conf.contains(&format!("KNOWN_HOSTS={}/telepy-{install}.known_hosts\n", persist.display())) && conf.contains("SERVICE=loop\n"), "{conf}");
+    let cron = std::fs::read_to_string(home.join("crontab.txt")).unwrap();
+    assert!(cron.contains(&format!("@reboot /bin/sh '{}/telepy-{install}.sh'", persist.display())) && cron.contains("keep-me") && !cron.contains("natlee-loop"), "{cron}");
+    assert_eq!(lab.backend_exec(&dev, "pi", "echo up").await.unwrap().trim(), "up");
+    // 盤點認得它是新格式（設定檔在非預設的目錄也找得到）。/ The survey knows it is the settings layout, also in a
+    // folder that is not the default one.
+    let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/survey"), Some(&alice.token), serde_json::json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(names(&r.json, "older").is_empty() && names(&r.json, "extra").is_empty(), "{}", r.json);
+    // 手動移除的提示指到真正的那支啟動腳本（不是 ~/.ssh 裡不存在的移除腳本）。/ The hint for removing it by hand
+    // names the real launcher (not an uninstall script in ~/.ssh that does not exist).
+    let check = lab.app.get(&format!("/api/reverse/server/{id}/delete-check"), Some(&alice.token)).await;
+    assert_eq!(check.status, StatusCode::OK, "{}", check.text);
+    assert_eq!(check.json["uninstall_script"].as_str(), Some(format!("sh {}/telepy-{install}.sh uninstall", persist.display()).as_str()), "{}", check.text);
+
+    // 刪除通道：那個目錄裡只剩金鑰。/ Deleting the tunnel leaves only the key in that folder.
+    let r = lab.app.delete(&format!("/api/reverse/server/keys/{id}?remove_device_keys=true&remove_service=true"), Some(&alice.token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let left: Vec<String> = std::fs::read_dir(&persist).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with("telepy_tunnel_")).collect();
+        if left.is_empty() && !alive(&format!("telepy-{install}")) {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "left in the folder: {left:?}; report: {:#}", r.json["service"]);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let cron = std::fs::read_to_string(home.join("crontab.txt")).unwrap();
+    assert!(cron.contains("keep-me") && !cron.contains("@reboot"), "{cron}");
+}
+
 /// 用安裝代號取名、正在跑的重連迴圈（一鍵加入裝的那種）。/ A running reconnect loop named after the install id.
 async fn start_id_loop(lab: &Lab, dev: &Device, home: &Path, install: &str) -> (PathBuf, Child) {
     let runner = home.join(format!(".ssh/telepy-{install}.sh"));
@@ -856,10 +961,11 @@ async fn switching_moves_the_service_to_a_fresh_install_id_and_back() {
     let ledger: Option<i64> = sqlx::query_scalar("SELECT tunnel_id FROM telepy_device_install_retired WHERE install_id = ?").bind(&before).fetch_optional(&lab.app.state.db.read).await.unwrap();
     assert_eq!(ledger, Some(id));
     // 新服務經小程式連：包裝腳本帶 --tcp <gateway> 與網頁的 /ws/gateway/。/ The new service rides the carrier.
-    let runner = std::fs::read_to_string(home.join(format!(".ssh/telepy-{after}.sh"))).unwrap();
-    assert!(runner.contains(&format!("ProxyCommand={}/.ssh/telepy-{after}-ws.sh", home.display())), "{runner}");
-    let wrapper = std::fs::read_to_string(home.join(format!(".ssh/telepy-{after}-ws.sh"))).unwrap();
-    assert!(wrapper.contains(&format!("--tcp 127.0.0.1:{} ", lab.gw_port)) && wrapper.contains("/ws/gateway/"), "{wrapper}");
+    let runner = shown(&home, &after);
+    assert!(runner.contains(&format!("ProxyCommand=/bin/sh '{}/.ssh/telepy-{after}.sh' carrier", home.display())), "the launcher itself is the ProxyCommand: {runner}");
+    let wrapper = runner.lines().find(|l| l.starts_with("through: ")).unwrap_or_default().to_string();
+    assert!(wrapper.contains(&format!("--tcp 127.0.0.1:{} ", lab.gw_port)) && wrapper.contains("/ws/gateway/"), "{runner}");
+    assert!(settings_of(&home, &after).contains("WAY=auto\n") && !home.join(format!(".ssh/telepy-{after}-ws.sh")).exists(), "no wrapper file any more");
     if cached {
         assert!(home.join(format!(".ssh/telepy-{after}-ws.bin")).is_file() && wrapper.contains(&format!("telepy-{after}-ws.bin")), "the prebuilt carrier was downloaded and checked: {wrapper}");
         assert!(!home.join(format!(".ssh/telepy-{after}-ws.py")).exists(), "python3 was not needed");
@@ -889,10 +995,10 @@ async fn switching_moves_the_service_to_a_fresh_install_id_and_back() {
     assert_eq!((rep["ok"].as_bool(), rep["transport"].as_str()), (Some(true), Some("ssh")), "{rep:#}");
     let plain = r.json["view"]["install_id"].as_str().unwrap().to_string();
     assert_ne!(plain, after);
-    let body = std::fs::read_to_string(home.join(format!(".ssh/telepy-{plain}.sh"))).unwrap();
-    assert!(!body.contains("ProxyCommand") && body.contains(&format!("'-p' '{}'", lab.gw_port)), "straight to the SSH port: {body}");
+    let body = shown(&home, &plain);
+    assert!(!body.contains("ProxyCommand") && body.contains(&format!(" -p {} ", lab.gw_port)) && settings_of(&home, &plain).contains("WAY=ssh\n"), "straight to the SSH port: {body}");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    while home.join(format!(".ssh/telepy-{after}.sh")).exists() || home.join(format!(".ssh/telepy-{after}-ws.sh")).exists() || alive(&format!("telepy-{after}.sh")) {
+    while home.join(format!(".ssh/telepy-{after}.sh")).exists() || home.join(format!(".ssh/telepy-{after}.install")).exists() || alive(&format!("telepy-{after}.sh")) {
         assert!(tokio::time::Instant::now() < deadline, "the automatic service was left behind: {rep:#}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -907,9 +1013,9 @@ async fn switching_moves_the_service_to_a_fresh_install_id_and_back() {
     let rep = &r.json["report"];
     assert_eq!((rep["ok"].as_bool(), rep["transport"].as_str()), (Some(true), Some("websocket")), "{rep:#}");
     let web = r.json["view"]["install_id"].as_str().unwrap().to_string();
-    let wrapper = std::fs::read_to_string(home.join(format!(".ssh/telepy-{web}-ws.sh"))).unwrap();
-    let exec = wrapper.lines().find(|l| l.starts_with("exec ")).unwrap_or_default();
-    assert!(!exec.contains("--tcp") && exec.contains("/ws/gateway/"), "{wrapper}");
+    let wrapper = shown(&home, &web);
+    let exec = wrapper.lines().find(|l| l.starts_with("through: ")).unwrap_or_default();
+    assert!(!exec.contains("--tcp") && exec.contains("/ws/gateway/") && settings_of(&home, &web).contains("WAY=websocket\n"), "{wrapper}");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while home.join(format!(".ssh/telepy-{plain}.sh")).exists() || alive(&format!("telepy-{plain}.sh")) {
         assert!(tokio::time::Instant::now() < deadline, "the SSH-port service was left behind: {rep:#}");
@@ -991,8 +1097,8 @@ async fn a_built_in_client_service_is_surveyed_renamed_switched_and_deleted() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!(r.json["report"]["ok"], true, "{:#}", r.json["report"]);
     let runner = home.join(format!(".ssh/telepy-{install}.sh"));
-    let body = std::fs::read_to_string(&runner).unwrap();
-    assert!(body.contains(&format!("'{}/.ssh/telepy-{install}-ws.bin' 'tunnel' '--identity'", home.display())) && body.contains(&format!("'--server' '127.0.0.1:{}'", lab.gw_port)), "{body}");
+    let body = shown(&home, &install);
+    assert!(body.contains(&format!("{}/.ssh/telepy-{install}-ws.bin tunnel --identity ", home.display())) && body.contains(&format!("--user telepy-{install} --server 127.0.0.1:{}", lab.gw_port)), "{body}");
     assert!(home.join(format!(".ssh/telepy-{install}-ws.bin")).is_file(), "the binary was copied to the new name");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while old_runner.exists() || alive(&old_runner.to_string_lossy()) {
@@ -1014,8 +1120,9 @@ async fn a_built_in_client_service_is_surveyed_renamed_switched_and_deleted() {
     let after = r.json["view"]["install_id"].as_str().unwrap().to_string();
     assert_ne!(after, install);
     let new_runner = home.join(format!(".ssh/telepy-{after}.sh"));
-    let body = std::fs::read_to_string(&new_runner).unwrap();
-    assert!(body.contains(&format!("telepy-{after}-ws.bin' 'tunnel'")) && body.contains(&format!("'--server' '127.0.0.1:{}'", lab.gw_port)) && body.contains("'--ws' 'ws://") && body.contains("/ws/gateway/'"), "{body}");
+    let body = shown(&home, &after);
+    assert!(body.contains(&format!("telepy-{after}-ws.bin tunnel ")) && body.contains(&format!("--server 127.0.0.1:{}", lab.gw_port)) && body.contains("--ws ws://") && body.contains("/ws/gateway/"), "{body}");
+    assert!(new_runner.exists() && settings_of(&home, &after).contains("WAY=auto\n"));
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while runner.exists() || home.join(format!(".ssh/telepy-{install}-ws.bin")).exists() || alive(&runner.to_string_lossy()) {
         assert!(tokio::time::Instant::now() < deadline, "the previous install was left behind: {rep:#}");
