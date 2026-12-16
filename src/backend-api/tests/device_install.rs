@@ -441,6 +441,240 @@ async fn a_launch_agent_plist_is_read_as_a_command_line() {
     assert!(parts.iter().any(|p| p["what"] == "known_hosts" && p["name"].as_str().unwrap_or("").ends_with("telepy_natlee_known_hosts")), "the plist's known_hosts is read too: {}", r.json);
 }
 
+/// 一條跑一次的通道 ssh，登入名稱由呼叫的人給（`telepy` 或 `telepy-<代號>`）。/ One tunnel ssh under a given login name.
+fn tunnel_ssh(lab: &Lab, dev: &Device, user: &str) -> Child {
+    Command::new("ssh")
+        .args(["-F", "/dev/null", "-N", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "ExitOnForwardFailure=yes", "-o", "LogLevel=ERROR"])
+        .arg("-i")
+        .arg(&dev.key.path)
+        .args(["-p", &lab.gw_port.to_string(), "-R", &format!("0:127.0.0.1:{}", dev.target.port), &format!("{user}@127.0.0.1")])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
+/// 交接只收這次新裝的服務：登入名稱帶著新代號的那條連線才當備援。裝置上別的東西（同一把金鑰的舊重複安裝、帶別的代號
+/// 的）剛好在這時重連，照平常被拒；以前它會被當成接手的那個，接著新舊服務一起被拆掉。
+/// A handover only accepts the service just installed: the connection whose login name carries the new id becomes the
+/// standby. Anything else on the device reconnecting meanwhile (an older duplicate with the same key, one carrying
+/// another id) is refused as usual; it used to be taken for the one taking over, and then both services were removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handover_only_accepts_the_new_installs_connection() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("pi", &[&lab.service])], false).await;
+    let dev = lab.device_requesting(&alice, "box", &boxm, 0).await;
+    let gw = lab.app.state.gateway.clone();
+    let port = dev.reverse_port;
+    let old = gw.forward_conn(port).expect("the device is connected");
+    assert_eq!(gw.install_of(old), None, "a service installed before carries no id");
+    let new_id = "k7m2q9xd";
+    gw.arm_handover(port, Duration::from_secs(60), new_id);
+    // 被拒的那幾種：ssh 因為 ExitOnForwardFailure（或登入失敗）自己結束，備援一直是空的。
+    // The refused ones: ssh exits (ExitOnForwardFailure, or a failed login) and no standby ever appears.
+    for user in ["telepy", "telepy-zzzzzzzz", "telepy-BAD_ID", "telepy-", "telepyk7m2q9xd", "telepy+k7m2q9xd"] {
+        let mut ssh = tunnel_ssh(&lab, &dev, user);
+        let status = tokio::time::timeout(Duration::from_secs(20), ssh.wait()).await.unwrap_or_else(|_| panic!("{user}: ssh kept running, so it was taken for the standby")).unwrap();
+        assert!(!status.success(), "{user}");
+        assert_eq!(gw.standby_conn(port), None, "{user} is not the new install");
+        assert_eq!(gw.forward_conn(port), Some(old), "{user}");
+    }
+    let _new = tunnel_ssh(&lab, &dev, &format!("telepy-{new_id}"));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let standby = loop {
+        if let Some(c) = gw.standby_conn(port) {
+            break c;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "the new install's connection never became the standby");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert_eq!(gw.install_of(standby).as_deref(), Some(new_id));
+    assert!(gw.promote(port).await);
+    assert_eq!(gw.forward_conn(port), Some(standby));
+    // 交接關了之後，帶著代號的連線也跟平常一樣：port 有人在用就被拒。/ With no handover open a tagged login is refused like any other.
+    let mut late = tunnel_ssh(&lab, &dev, &format!("telepy-{new_id}"));
+    let status = tokio::time::timeout(Duration::from_secs(20), late.wait()).await.expect("no handover is open").unwrap();
+    assert!(!status.success());
+}
+
+/// 等到這個 port 的 forward 變成（或不再是）某條連線。/ Wait until the port's forward is what the caller expects.
+async fn wait_forward(gw: &telepy_server::gateway::Gateway, port: u16, what: &str, want: impl Fn(Option<u64>) -> bool) -> Option<u64> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let now = gw.forward_conn(port);
+        if want(now) {
+            return now;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{what}: the forward is {now:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// 交接有退路、有鎖：新連線接手後在確認前斷了，forward 回到舊連線（通道不會沒人帶）；確認之後不再回頭，而且在整個更換
+/// 結束前，這個 port 只收帶著新代號的連線——新服務重連的空檔裡，裝置上別的東西插不進來。
+/// A handover has a way back and a lock: when the new connection drops before the handover is confirmed, the forward
+/// returns to the old one (the tunnel is never left with no connection); once confirmed there is no return, and until
+/// the replacement is over the port only takes connections carrying the new id, so nothing else on the device can
+/// slip in while the new service reconnects.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handover_can_go_back_until_it_is_confirmed_and_then_the_port_is_locked() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine_with("box", &[("pi", &[&lab.service])], MachineOpts { shell: true, ..Default::default() }).await;
+    let dev = lab.device_requesting(&alice, "box", &boxm, 0).await;
+    lab.username(&alice, &dev, "pi").await;
+    let gw = lab.app.state.gateway.clone();
+    let port = dev.reverse_port;
+    let old = gw.forward_conn(port).expect("the device is connected");
+    let new_id = "k7m2q9xd";
+    let tagged = format!("telepy-{new_id}");
+    let refused = |user: &'static str| {
+        let (lab, dev) = (&lab, &dev);
+        async move {
+            let mut ssh = tunnel_ssh(lab, dev, user);
+            let status = tokio::time::timeout(Duration::from_secs(20), ssh.wait()).await.unwrap_or_else(|_| panic!("{user} was let in")).unwrap();
+            assert!(!status.success(), "{user}");
+        }
+    };
+
+    // 1. 接手後、確認前斷線：回到舊連線。/ Dropped after the takeover, before the confirmation: back to the old connection.
+    gw.arm_handover(port, Duration::from_secs(60), new_id);
+    let mut first = tunnel_ssh(&lab, &dev, &tagged);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while gw.standby_conn(port).is_none() {
+        assert!(tokio::time::Instant::now() < deadline, "no standby");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(gw.promote(port).await);
+    let taken = gw.forward_conn(port);
+    assert!(taken.is_some() && taken != Some(old));
+    refused("telepy").await;
+    first.kill().await.unwrap();
+    assert_eq!(wait_forward(&gw, port, "the way back", |c| c == Some(old)).await, Some(old));
+    // 舊連線真的還帶得動：經它登入裝置。/ The old connection really carries the tunnel: a login goes through it.
+    assert_eq!(lab.backend_exec(&dev, "pi", "echo back").await.unwrap().trim(), "back");
+    gw.disarm_handover(port);
+
+    // 2. 確認之後斷線：不回頭，port 鎖著。/ Dropped after the confirmation: no return, and the port is locked.
+    gw.arm_handover(port, Duration::from_secs(60), new_id);
+    let mut second = tunnel_ssh(&lab, &dev, &tagged);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while gw.standby_conn(port).is_none() {
+        assert!(tokio::time::Instant::now() < deadline, "no standby");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(gw.promote(port).await);
+    assert_eq!(gw.confirm_handover(port, new_id, old), telepy_server::gateway::Handover::Confirmed);
+    second.kill().await.unwrap();
+    wait_forward(&gw, port, "released", |c| c.is_none()).await;
+    assert!(gw.conn_alive(old), "the old connection is still there, and it is not given the forward back");
+    // port 空著，但沒帶新代號的進不來。/ The port is free, yet a connection without the new id cannot have it.
+    refused("telepy").await;
+    refused("telepy-zzzzzzzz").await;
+    assert_eq!(gw.forward_conn(port), None);
+    let _third = tunnel_ssh(&lab, &dev, &tagged);
+    let third = wait_forward(&gw, port, "the new service reconnects", |c| c.is_some()).await;
+    assert_eq!(third.and_then(|c| gw.install_of(c)).as_deref(), Some(new_id));
+    // 3. 更換結束：鎖放開，跟平常一樣。/ The replacement is over: the lock is released and all is as usual.
+    gw.disarm_handover(port);
+    drop(_third);
+    wait_forward(&gw, port, "released again", |c| c.is_none()).await;
+    let mut plain_ssh = tunnel_ssh(&lab, &dev, "telepy");
+    let plain = wait_forward(&gw, port, "a plain login", |c| c.is_some()).await;
+    assert_eq!(plain.and_then(|c| gw.install_of(c)), None);
+
+    // 4. 交接開著時舊連線先斷了，新服務直接拿到空的 port：一樣鎖住（沒有備援那一步，也沒有退路）。
+    // The old connection drops while a handover is open and the new service finds the port free: locked all the same
+    // (no standby step, and no way back).
+    gw.arm_handover(port, Duration::from_secs(60), new_id);
+    plain_ssh.kill().await.unwrap();
+    wait_forward(&gw, port, "the old one is gone", |c| c.is_none()).await;
+    let mut direct = tunnel_ssh(&lab, &dev, &tagged);
+    let got = wait_forward(&gw, port, "the new service takes the free port", |c| c.is_some()).await;
+    assert_eq!(gw.confirm_handover(port, new_id, old), telepy_server::gateway::Handover::Confirmed);
+    assert_eq!(got.and_then(|c| gw.install_of(c)).as_deref(), Some(new_id));
+    direct.kill().await.unwrap();
+    wait_forward(&gw, port, "released once more", |c| c.is_none()).await;
+    refused("telepy").await;
+    assert_eq!(gw.confirm_handover(port, new_id, old), telepy_server::gateway::Handover::Neither);
+    gw.disarm_handover(port);
+
+    // 5. 確認了、但舊服務其實沒被停掉（清理沒成）：更換結束時退路還回去，之後新連線斷了，通道回到舊連線上。
+    // Confirmed, but the older service was not stopped after all (the cleanup failed): the way back is put back when
+    // the replacement ends, and when the new connection drops later the tunnel returns to the older one.
+    let _base = tunnel_ssh(&lab, &dev, "telepy");
+    let base = wait_forward(&gw, port, "a plain service again", |c| c.is_some()).await.unwrap();
+    gw.arm_handover(port, Duration::from_secs(60), new_id);
+    let mut fresh = tunnel_ssh(&lab, &dev, &tagged);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while gw.standby_conn(port).is_none() {
+        assert!(tokio::time::Instant::now() < deadline, "no standby");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(gw.promote(port).await);
+    assert_eq!(gw.confirm_handover(port, new_id, base), telepy_server::gateway::Handover::Confirmed);
+    gw.end_handover(port, false);
+    fresh.kill().await.unwrap();
+    assert_eq!(wait_forward(&gw, port, "back on the service that was never stopped", |c| c == Some(base)).await, Some(base));
+    assert_eq!(lab.backend_exec(&dev, "pi", "echo still").await.unwrap().trim(), "still");
+
+    // 6. 交接取消時還連著的備援會被掛斷（不然它的 client 以為自己帶著通道，永遠不重連）。
+    // A standby still connected when its handover is cancelled is hung up (else its client believes it carries the
+    // tunnel and never reconnects).
+    gw.arm_handover(port, Duration::from_secs(60), new_id);
+    let mut waiting = tunnel_ssh(&lab, &dev, &tagged);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while gw.standby_conn(port).is_none() {
+        assert!(tokio::time::Instant::now() < deadline, "no standby");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    gw.disarm_handover(port);
+    let status = tokio::time::timeout(Duration::from_secs(20), waiting.wait()).await.expect("the dropped standby is disconnected").unwrap();
+    assert!(!status.success());
+    assert_eq!(gw.forward_conn(port), Some(base), "the service that carries the tunnel is untouched");
+}
+
+/// 真的改名一次，同時裝置上有一份沒帶代號的重複服務每秒重連：它在交接期間一直被拒，接手的是新裝的服務，改完之後
+/// 帶著通道的連線登入名稱裡是這條通道的安裝代號，通道一直在線上。
+/// A real rename while an untagged duplicate of the service on the device reconnects every second: it is refused all
+/// through the handover, the service just installed takes over, and afterwards the connection carrying the tunnel
+/// logged in with this tunnel's install id; the tunnel stays up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_duplicate_service_cannot_take_over_during_a_rename() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let opts = MachineOpts { shell: true, ..Default::default() };
+    let boxm = lab.machine_with("dup-box", &[("pi", &[&lab.service])], opts).await;
+    let home = boxm.account_home("pi");
+    let _cleanup = Cleanup(home.clone());
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    let dev = lab.device_requesting(&alice, "dup-box", &boxm, 0).await;
+    lab.username(&alice, &dev, "pi").await;
+    let id = dev.tunnel_id;
+    lab.disconnect_device(&dev).await;
+    let (old_runner, _old) = start_old_loop(&lab, &dev, &home).await;
+    // 重複的那一份：同一把金鑰、另一個手寫的名稱，被拒了就每秒再試。/ The duplicate: the same key under another
+    // hand-written name, retrying every second while refused.
+    let dup = home.join(".ssh/telepy-copy-loop.sh");
+    write_exec(&dup, &loop_body(&lab, &dev, &home, "copy").replace("telepy-copy.known_hosts", "copy_known_hosts"));
+    let _dup = Command::new("/bin/sh").arg(&dup).env("HOME", &home).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true).spawn().unwrap();
+    stub_crontab(&home, &format!("@reboot sh {} >/dev/null 2>&1\n@reboot sh {} >/dev/null 2>&1\n", old_runner.display(), dup.display()));
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let r = lab.app.post(&format!("/api/reverse/server/{id}/device-install/rename"), Some(&alice.token), serde_json::json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.json["report"]["ok"], true, "{:#}", r.json["report"]);
+    let install = lab.app.get(&format!("/api/reverse/server/{id}/device-install"), Some(&alice.token)).await.json["install_id"].as_str().unwrap().to_string();
+    let gw = lab.app.state.gateway.clone();
+    let holder = gw.forward_conn(dev.reverse_port).expect("the tunnel is up after the rename");
+    assert_eq!(gw.install_of(holder).as_deref(), Some(install.as_str()), "the connection carrying the tunnel is the new service's");
+    assert_eq!(lab.backend_exec(&dev, "pi", "echo up").await.unwrap().trim(), "up");
+    assert!(!old_runner.exists() && !dup.exists(), "both older copies are gone");
+}
+
 /// 用安裝代號取名、正在跑的重連迴圈（一鍵加入裝的那種）。/ A running reconnect loop named after the install id.
 async fn start_id_loop(lab: &Lab, dev: &Device, home: &Path, install: &str) -> (PathBuf, Child) {
     let runner = home.join(format!(".ssh/telepy-{install}.sh"));

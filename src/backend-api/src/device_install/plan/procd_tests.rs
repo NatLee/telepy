@@ -67,7 +67,7 @@ fn an_openwrt_router_gets_a_procd_service() {
     assert_eq!(p.old, vec!["telepy-47xzwr2e".to_string()]);
     p.route = Some(Route { dest: "telepy@telepy-ssh.natlee.info".into(), port: 56767, carrier: Some(RouteCarrier { args: "--tcp telepy-ssh.natlee.info:56767 wss://telepy.natlee.info/ws/gateway/".into(), carrier_url: "https://telepy.natlee.info/api/join/carrier".into(), program: "#!/usr/bin/env python3\n".into(), user_agent: Some("Acme%2F1%20%28x%29".into()) }) });
     let args = ssh_args(&p, &names, "telepy-telepy.natlee.info-56767", true);
-    assert!(args.contains(&"telepy@telepy-ssh.natlee.info".to_string()) && args.contains(&"ProxyCommand=/root/.ssh/telepy-q7h3m2ka-ws.sh".to_string()), "{args:?}");
+    assert!(args.contains(&"telepy-q7h3m2ka@telepy-ssh.natlee.info".to_string()) && args.contains(&"ProxyCommand=/root/.ssh/telepy-q7h3m2ka-ws.sh".to_string()), "{args:?}");
     // 這台在相容模式（ppoll 壞掉，30 秒會讓 ssh 在交換金鑰時逾時）：新服務照舊，不能換回 30。
     // This router runs in compat mode (broken ppoll: 30 s times ssh out during the key exchange); the new service keeps it.
     let compat = |a: &[String]| a.contains(&"ServerAliveInterval=0".to_string()) && a.contains(&"TCPKeepAlive=yes".to_string()) && a.iter().filter(|x| x.starts_with("ServerAlive")).count() == 2;
@@ -75,7 +75,7 @@ fn an_openwrt_router_gets_a_procd_service() {
     let (path, init) = service_file(&p, &names, &args);
     assert_eq!(path, "/etc/init.d/telepy-q7h3m2ka");
     assert!(init.starts_with("#!/bin/sh /etc/rc.common\n") && init.contains("USE_PROCD=1\nSTART=99") && init.contains("procd_set_param respawn 3600 10 0") && init.contains("procd_set_param env HOME='/root'") && !init.contains("procd_set_param user"), "{init}");
-    assert!(init.contains("procd_set_param command '/usr/bin/ssh' '-NT'") && init.contains("'-R' '0:127.0.0.1:22' 'telepy@telepy-ssh.natlee.info'"), "{init}");
+    assert!(init.contains("procd_set_param command '/usr/bin/ssh' '-NT'") && init.contains("'-R' '0:127.0.0.1:22' 'telepy-q7h3m2ka@telepy-ssh.natlee.info'"), "{init}");
     // 載體：先下載這台機器的預編 telepy-carrier（核對 sha256），沒有再 python3；兩者都沒有（路由器常見）就裝沒有載體的
     // 版本、回報 no_carrier。/ The prebuilt carrier first (sha256 checked), python3 second; neither = the carrier-less
     // service, reported as no_carrier.
@@ -153,7 +153,7 @@ fn a_built_in_client_service_is_renamed_and_switched() {
     let args = ssh_args(&p, &names, "telepy-telepy.natlee.info-56767", true);
     assert_eq!(
         args.join(" "),
-        "tunnel --identity /root/.ssh/telepy_tunnel_ed25519 --known-hosts /root/.ssh/telepy-q7h3m2ka.known_hosts --user telepy --server telepy-ssh.natlee.info:56767 --no-proxy --forward 0:192.168.1.1:22 --keepalive 30"
+        "tunnel --identity /root/.ssh/telepy_tunnel_ed25519 --known-hosts /root/.ssh/telepy-q7h3m2ka.known_hosts --user telepy-q7h3m2ka --server telepy-ssh.natlee.info:56767 --no-proxy --forward 0:192.168.1.1:22 --keepalive 30"
     );
     let (path, init) = service_file(&p, &names, &args);
     assert_eq!(path, "/etc/init.d/telepy-q7h3m2ka");

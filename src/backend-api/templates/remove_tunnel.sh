@@ -593,6 +593,32 @@ while IFS= read -r line; do
 done <<EOF
 $MATCHED
 EOF
+# A loop between two tries has no ssh child to be found by: its shell is found by the runner it runs. Left alone it
+# would go on retrying from a script that is already deleted, until the next reboot. Only a shell that RUNS the
+# runner counts (`sh <runner>`, `/bin/bash <runner>`, `busybox ash <runner>`): an editor or a pager that has the file
+# open is somebody's work, not the loop.
+if [ "$SURVEY" = 0 ]; then
+    for r in $RUNNERS; do
+        printf '%s\n' "$ALL" | awk -v r="$r" '
+            {
+                prog = $2; sub(/^.*\//, "", prog)
+                at = 3
+                if (prog == "busybox") { prog = $3; at = 4 }
+                if (prog !~ /^(sh|bash|dash|ash|ksh|zsh)$/) next
+                while (at <= NF && $at ~ /^-/) at++
+                if ($at == r) print
+            }' > "${STOP}.loops" 2>/dev/null
+        while IFS= read -r line; do
+            pid=$(printf '%s' "$line" | awk '{print $1}')
+            case "$pid" in ""|*[!0-9]*) continue ;; esac
+            kept_new "$line" && continue
+            case " $PIDS " in *" $pid "*) continue ;; esac
+            check_owner "$pid"
+            PIDS=" $pid$PIDS"
+        done < "${STOP}.loops"
+        rm -f "${STOP}.loops"
+    done
+fi
 
 # Crontab lines pointing at the runners or carrying the forward.
 # Lines of a crontab / rc.local ($1, of the account whose home is $3) that start another server's tunnel with this

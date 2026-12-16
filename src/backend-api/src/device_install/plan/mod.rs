@@ -155,6 +155,10 @@ pub struct Plan {
     /// When switching how it connects: where and how the new service dials; None = as before (a plain rename).
     #[serde(skip)]
     pub route: Option<Route>,
+    /// gateway 的登入名稱（`GATEWAY_USER`）：新服務用 `<它>-<安裝代號>` 登入（[`tagged_user`]）。
+    /// The gateway's login name: the new service logs in as `<it>-<install id>` ([`tagged_user`]).
+    #[serde(skip)]
+    pub gateway_user: String,
 }
 
 /// 新服務的連線：gateway 的 `user@host`、port，經小程式的話它的參數與程式本身。
@@ -296,7 +300,7 @@ pub fn plan(accounts: &[AccountResult], names: &Names) -> Result<Plan, Blocker> 
         let Some(a) = accounts.iter().find(|a| a.account == run_user) else { return Err(Blocker::UnknownOwner) };
         (a.account.clone(), false)
     };
-    Ok(Plan { method, account, sudo, run_user, home, spec, old, route: None })
+    Ok(Plan { method, account, sudo, run_user, home, spec, old, route: None, gateway_user: "telepy".to_string() })
 }
 
 #[cfg(test)]

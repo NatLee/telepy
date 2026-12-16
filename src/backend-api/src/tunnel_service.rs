@@ -417,7 +417,21 @@ pub async fn finish_observed(state: &AppState, tunnel: &Tunnel, mut prepared: Pr
 /// 新的那條上，而且沒有別的連線又冒出來（還有東西在重啟舊的）。
 /// Relabel phase 2: the stop scripts run over the new connection. Confirm the old connection dropped, the forward
 /// stayed on the new one, and nothing else came back (something still restarting the old service).
-pub async fn finish_relabel(state: &AppState, tunnel: &Tunnel, mut prepared: Prepared, old_conn: u64) -> Removal {
+pub async fn finish_relabel(state: &AppState, tunnel: &Tunnel, mut prepared: Prepared, old_conn: u64, new_install: &str) -> Removal {
+    // 停掉舊服務的前一刻才放掉退路，而且只在帶著通道的確實是新裝的服務時才停：不是的話舊服務還要（或可能要）帶著通道，
+    // 什麼都不停（它的檔案已經拿掉了，但程序還在跑；新服務裝著，之後會自己接手）。
+    // The way back is given up only at the moment the older service is stopped, and it is stopped only when the
+    // connection carrying the tunnel really is the new service's. Otherwise the older service still carries (or may
+    // have to carry) the tunnel and nothing is stopped: its files are gone but its process runs on, and the new
+    // service is installed and takes over by itself later.
+    let port_now = u16::try_from(tunnel.reverse_port).unwrap_or(0);
+    // 沒有停止腳本可跑（清理的準備沒成）= 舊服務不會被停，退路當然不放。/ No stop script to run (the cleanup could not
+    // be prepared) = the older service will not be stopped, so the way back is of course kept.
+    if prepared.pending.is_empty() || state.gateway.confirm_handover(port_now, new_install, old_conn) != crate::gateway::Handover::Confirmed {
+        let found = prepared.accounts.iter().any(|a| a.items.iter().any(|i| i.kind == "found"));
+        tracing::warn!(tunnel = tunnel.id, "the new service no longer carries the tunnel: the older one is not stopped");
+        return Removal { accounts: prepared.accounts, found, launched: false, stopped: false, came_back: false, handed_over: Some(false), kept: None };
+    }
     let mut launched = false;
     for (idx, conn, platform, path) in std::mem::take(&mut prepared.pending) {
         let items = match exec::run(&conn.device, &launch_command(platform, &path), LAUNCH_TIMEOUT, 4096).await {
