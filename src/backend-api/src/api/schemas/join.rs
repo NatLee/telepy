@@ -1,0 +1,77 @@
+//! 裝置加入（`api::join`）：加入票與註冊。
+//! Device join (`api::join`): join tickets and registration.
+
+use super::*;
+
+#[derive(ToSchema)]
+pub struct JoinRequest {
+    /// Tunnel name to use (default: the device's hostname)
+    pub name: Option<String>,
+    /// `auto` (default: the SSH port first, the web port when it is blocked; the command gets `--auto`), `ssh` (`--via-ssh`, the SSH port only) or `websocket` (`--via-web`, the web port only)
+    pub transport: Option<String>,
+    /// "mine" seeds the new device's key list with your keys; "empty" (default) leaves it empty
+    #[schema(example = "mine")]
+    pub key_list: Option<String>,
+}
+
+#[derive(ToSchema)]
+#[schema(description = "A join ticket as the owner sees it; the token itself is only returned once, on creation")]
+pub struct JoinTicket {
+    pub id: String,
+    pub name: Option<String>,
+    pub key_list_mine: bool,
+    /// ssh | websocket
+    pub transport: String,
+    /// waiting | registered | connected | verified | failed
+    pub phase: String,
+    pub detail: Option<String>,
+    pub tunnel_id: Option<i64>,
+    pub tunnel_name: Option<String>,
+    pub reverse_port: Option<i64>,
+    pub username: Option<String>,
+    pub ssh_port: Option<i64>,
+    pub hostname: Option<String>,
+    pub os: Option<String>,
+    /// Your other tunnel on this very machine (same SSH host key), when there is one
+    pub same_machine_as: Option<SameMachineTunnel>,
+    pub created_at: String,
+    pub expires_at: String,
+}
+
+#[derive(ToSchema)]
+pub struct JoinTicketCreated {
+    #[schema(inline)]
+    pub ticket: JoinTicket,
+    /// Single-use secret for the device (`tpj_…`)
+    pub token: String,
+    pub install_url: String,
+    /// `curl -fsSL '<install_url>' | sudo sh -s -- --token <token>`
+    pub command: String,
+    /// The same without sudo (user-level service)
+    pub command_no_sudo: String,
+}
+
+#[derive(ToSchema)]
+#[schema(description = "Sent by the install script")]
+pub struct JoinRegistration {
+    pub public_key: String,
+    pub hostname: Option<String>,
+    /// Account on the device that Telepy logs in to
+    pub username: String,
+    #[schema(example = 22)]
+    pub ssh_port: Option<i64>,
+    pub os: Option<String>,
+    pub name: Option<String>,
+    /// This machine's SSH host keys (`type base64`, verified by the script with a strict handshake). Pinned at once; a machine another account's tunnel already pins is refused (409)
+    pub host_keys: Option<Vec<String>>,
+    /// What the script found on the device: `shell`, `os`, `arch`, `http`, `client`, `server`, `init`, `keepalive` (ssh | tcp), `key_format`, `authorized_keys`, `ssh_host`, `transport` (ssh | websocket | auto), `carrier` (`binary <target>` | `python3` | `none`: which web-port carrier was installed), `compat` (list, e.g. `no_server_alive`). Allow-listed, ≤ 120 chars each
+    #[schema(value_type = Object)]
+    pub facts: Option<serde_json::Value>,
+}
+
+#[derive(ToSchema)]
+pub struct JoinError {
+    pub error: String,
+    /// too_many_join_tokens
+    pub code: String,
+}
