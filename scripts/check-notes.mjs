@@ -11,6 +11,8 @@
 //   - `paths:`: every rules file has one, written one quoted glob per line, and every glob
 //     still matches a tracked file (a moved or deleted file leaves a glob that loads nothing);
 //   - the table in the always-loaded file lists every rules file, and nothing that is gone;
+//   - a rules file that loads with many source files is small: what almost every task pays
+//     for is kept to what almost every task needs;
 //   - "Where the code is": every path such a map names exists.
 
 import { execFileSync } from "node:child_process";
@@ -26,6 +28,12 @@ const RULES = ".claude/rules";
 const MAIN_LIMIT = 25_000;
 /** One rules file: loaded whole when one of its globs matches. */
 const RULES_LIMIT = 40 * 1024;
+/** A rules file whose globs match more source files than this … */
+const WIDE_FILES = 200;
+/** … is at most this big: the details belong in a file with narrower globs. */
+const WIDE_LIMIT = 12 * 1024;
+/** What counts as a source file for that, and for the report. */
+const SOURCE = /\.(rs|tsx?|mjs|js|css|py|sh|toml|ya?ml)$/;
 /** A map of an area's files: a heading or a paragraph that starts with these words. */
 const MAP_START = /^(#{1,6} )?Where the code is\b(?: \(`([^`]+)`\))?/;
 /** A backticked word that is a path: it has a slash or a source file's extension. */
@@ -112,7 +120,9 @@ function mapPaths(text) {
       : [...line.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]);
     for (const token of tokens) {
       if (/[<>*{}…$?]/.test(token) || !PATH_LIKE.test(token)) continue;
-      const tries = [posix.join(base, token), posix.join(base, lastDir, token), posix.join(base, "..", token), token];
+      // Relative to the map's directory, to the directory named just before, to its parent, to the
+      // repository; a notes file may be named by its bare name.
+      const tries = [posix.join(base, token), posix.join(base, lastDir, token), posix.join(base, "..", token), token, posix.join(RULES, token)];
       found.push({ token, tries });
       if (token.endsWith("/")) lastDir = token;
     }
@@ -144,6 +154,7 @@ function git(...args) {
 }
 // A file deleted from disk but not yet staged is gone as far as the notes are concerned.
 const tracked = git("ls-files", "-z").split("\0").filter((path) => path && existsSync(join(ROOT, path)));
+const sources = tracked.filter((path) => SOURCE.test(path) && !path.includes("/vendor/"));
 const bytes = (file) => readFileSync(join(ROOT, file)).length;
 
 // ── the always-loaded file ──
@@ -177,6 +188,10 @@ for (const name of rules) {
       if (!tracked.some((path) => patterns[i].test(path))) problem(file, `\`paths:\` glob matches no tracked file: ${glob}`);
     });
     loaded.push({ name, size, patterns });
+    const wide = sources.filter((path) => patterns.some((pattern) => pattern.test(path))).length;
+    if (wide > WIDE_FILES && size > WIDE_LIMIT) {
+      problem(file, `${size} bytes and loaded with ${wide} source files; over ${WIDE_FILES} files it may be ${WIDE_LIMIT} at most — keep what every one of them needs, move the rest to a file with narrower globs`);
+    }
   }
 
   for (const { token, tries } of mapPaths(text)) {
@@ -200,8 +215,6 @@ if (forAt !== -1) {
 }
 
 if (process.argv.includes("--report")) {
-  const SOURCE = /\.(rs|tsx?|mjs|js|css|py|sh|toml|ya?ml)$/;
-  const sources = tracked.filter((path) => SOURCE.test(path) && !path.includes("/vendor/"));
   const hits = new Map(loaded.map((rule) => [rule.name, 0]));
   const perFile = sources.map((path) => {
     const notes = notesFor(path);
