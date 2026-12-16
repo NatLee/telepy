@@ -1,0 +1,16 @@
+---
+paths:
+  - "src/frontend/src/components/tunnels/tunnelOption.tsx"
+  - "src/frontend/src/lib/selectOptions*.ts"
+  - "src/frontend/src/components/ui/field.tsx"
+  - "src/frontend/src/components/ui/input.tsx"
+  - "src/frontend/src/components/ui/select-box.tsx"
+  - "src/frontend/src/components/ui/select.tsx"
+  - "src/frontend/src/components/ui/textarea.tsx"
+---
+
+# Form fields and dropdowns
+
+A part of `ui-blocks.md`, which loads with every file of its area and lists the other parts.
+
+- **Form fields and dropdowns:** form fields are `components/ui/field.tsx` `Field` (label + control + hint / error, wires `aria-invalid`) around `Input` / `Textarea` / `SelectBox` (`components/ui/select-box.tsx`: **every dropdown on the site** — a box that matches `Input` and opens a menu we draw (Radix Select, never the browser's); options are written as `<option>` / `<optgroup>` children, read by the pure + tested `lib/selectOptions.ts` (arrays, fragments, conditionals; `value=""` works through `EMPTY_VALUE`; a value that is not listed shows `placeholder`), `onValueChange(value: string)`; `className` sizes the wrapper and the button follows its height and font size — `h-8 text-xs` = the small one; with no width the box is as wide as its widest option, so a row does not move when the choice changes; `menuClassName` for the menu, which is in a portal and does not inherit the box's font (`font-mono`); the menu opens under the box, at least as wide, at most 24rem tall, long labels wrap; no options at all = Tapi + `ui.selectEmpty` in the menu, see `brand.md`. **An option can carry what tells it apart**: `data-online` = a status dot before the name, `data-hint` = small grey text after it (in a menu the hints sit in a right-hand column, so ports can be scanned); every tunnel menu builds its options with `components/tunnels/tunnelOption.tsx` `tunnelOption({id, name, port?, owner?, online?, note?, suffix?})` (hint = `:port`, or `#id` when the port is not known, then owner and note), so add a field there, not per page. **More than `LONG_LIST` (8) options = a long list** (`searchable` forces it): a search row on top (no box, no fill — a boxed field under the box read as two inputs stacked; it looks at names and hints, every word must match — `filterEntries`; the total is in its placeholder, `ui.select.search`, and while searching the right side says matching / all), the list fading out at the bottom under one line that says how many are left (`ui.select.more`; no bar, no second footer row, thin scrollbar — the first version had a strip plus a count row plus the native scrollbar and looked heavy), the chosen option scrolled to the middle on open; a popover under the box on desktop (Radix Popover + our own listbox: arrows / Home / End / Enter / Esc, `nextEnabled`), **a sheet from the bottom edge below `sm`** (no autofocus there — the keyboard would cover the list; the search input is 16px+ so iOS does not zoom). Rows are at least 2.75rem tall on touch screens (`pointer-coarse:`), in short menus too, and a short menu's scroll strips say "More above / below". Options that hold more than text (an icon, a second line) compose the parts in `components/ui/select.tsx`, which share the look (`selectTriggerLook`, `SelectChevron`). No raw `<select>` anywhere)

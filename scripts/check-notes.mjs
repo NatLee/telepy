@@ -5,12 +5,14 @@
 //   node scripts/check-notes.mjs               the checks; exit 1 with one line per problem
 //   node scripts/check-notes.mjs --report      also how much is loaded with a file, and by what
 //   node scripts/check-notes.mjs --for <path>  which notes load with that file
+//   node scripts/check-notes.mjs --list        every notes file with what it covers (parts indented)
 //
 // What is checked:
 //   - sizes: the always-loaded file and each rules file stay under their limit;
 //   - `paths:`: every rules file has one, written one quoted glob per line, and every glob
 //     still matches a tracked file (a moved or deleted file leaves a glob that loads nothing);
-//   - the table in the always-loaded file lists every rules file, and nothing that is gone;
+//   - the always-loaded file names every area (a part is named by its area's file instead),
+//     and nothing that is gone; every file has a title;
 //   - a rules file that loads with many source files is small: what almost every task pays
 //     for is kept to what almost every task needs;
 //   - "Where the code is": every path such a map names exists.
@@ -160,23 +162,50 @@ const bytes = (file) => readFileSync(join(ROOT, file)).length;
 // ── the always-loaded file ──
 const mainText = readFileSync(join(ROOT, MAIN), "utf8").replace(/\r\n/g, "\n");
 if (bytes(MAIN) > MAIN_LIMIT) problem(MAIN, `${bytes(MAIN)} bytes, over the ${MAIN_LIMIT} every session loads; move a section into a rules file`);
-// The table is the one under its own heading; a row anywhere else does not count.
-const tableSection = (/^## Where the detailed notes live\n([\s\S]*?)(?=^#{1,2} |(?![\s\S]))/m.exec(mainText) ?? ["", ""])[1].replace(/^```[\s\S]*?^```/gm, "");
-if (!tableSection) problem(MAIN, 'no "## Where the detailed notes live" section with the table of rules files');
-const tableRows = new Set([...tableSection.matchAll(/^\|\s*`([\w./-]+\.md)`\s*\|/gm)].map((m) => m[1]));
+// The areas are named in one sentence of the section about the notes ("The areas: `a`, `b`, …").
+const notesSection = (/^## Where the detailed notes live\n([\s\S]*?)(?=^#{1,2} |(?![\s\S]))/m.exec(mainText) ?? ["", ""])[1];
+const areasLine = /The areas: ([^.\n]*)\./.exec(notesSection.replace(/^```[\s\S]*?^```/gm, ""));
+if (!areasLine) problem(MAIN, 'no "The areas: `…`, `…`." sentence under "## Where the detailed notes live"');
+const tableRows = new Set([...(areasLine?.[1] ?? "").matchAll(/`([\w.-]+)`/g)].map((m) => `${m[1]}.md`));
 
 // ── each rules file ──
 const rules = readdirSync(join(ROOT, RULES), { recursive: true })
   .map((name) => String(name).split("\\").join("/"))
   .filter((name) => name.endsWith(".md"))
   .sort();
+// A part of an area (`terminal-keyboard.md`) needs no row of its own when the area's file
+// (`terminal.md`, which has one) names it: the table stays short, and the area file is the way in.
+const unfenced = (text) => text.replace(/\r\n/g, "\n").replace(/^```[\s\S]*?^```/gm, "");
+function partsOf(area) {
+  const text = unfenced(readFileSync(join(ROOT, RULES, area), "utf8"));
+  const table = /^\|\s*Notes\s*\|\s*Part\s*\|\n\|[-| :]+\|\n((?:\|.*\|\n?)+)/m.exec(text);
+  return table ? [...table[1].matchAll(/^\|\s*`([\w.-]+\.md)`\s*\|/gm)].map((m) => m[1]) : [];
+}
+function listedByArea(name) {
+  for (let cut = name.lastIndexOf("-"); cut > 0; cut = name.lastIndexOf("-", cut - 1)) {
+    const area = `${name.slice(0, cut)}.md`;
+    if (rules.includes(area) && tableRows.has(area) && partsOf(area).includes(name)) return true;
+  }
+  return false;
+}
+for (const area of rules) {
+  for (const part of partsOf(area)) {
+    if (!rules.includes(part)) problem(`${RULES}/${area}`, `its parts table names ${part}, which is not in ${RULES}/`);
+  }
+}
 const loaded = []; // { name, size, patterns }
+const titles = new Map(); // what each file says it covers
 for (const name of rules) {
   const file = `${RULES}/${name}`;
   const text = readFileSync(join(ROOT, file), "utf8").replace(/\r\n/g, "\n");
   const size = bytes(file);
   if (size > RULES_LIMIT) problem(file, `${size} bytes, over ${RULES_LIMIT}; split it by feature`);
-  if (!tableRows.has(name)) problem(MAIN, `the table under "Where the detailed notes live" has no row for ${name}`);
+  if (!tableRows.has(name) && !listedByArea(name)) {
+    problem(MAIN, `"The areas:" under "Where the detailed notes live" does not name ${name.replace(/\.md$/, "")}, and no area file lists it as one of its parts`);
+  }
+  const title = /^# (.+)$/m.exec(text.replace(/^---\n[\s\S]*?\n---\n/, ""));
+  if (!title) problem(file, "no `# Title` line: `--list` shows it as what the file is about");
+  titles.set(name, (/^Covers: (.+)$/m.exec(text) ?? title ?? ["", "?"])[1]);
 
   const paths = pathsOf(text);
   for (const line of paths?.bad ?? []) problem(file, `\`paths:\` entry is not written as \`  - "glob"\`: ${line.trim()}`);
@@ -199,12 +228,19 @@ for (const name of rules) {
   }
 }
 for (const name of tableRows) {
-  if (!rules.includes(name)) problem(MAIN, `the table lists ${name}, which is not in ${RULES}/`);
+  if (!rules.includes(name)) problem(MAIN, `"The areas:" names ${name.replace(/\.md$/, "")}, which is not in ${RULES}/`);
 }
 
 // ── how much is loaded with a file ──
 const kb = (n) => `${(n / 1024).toFixed(1)} KB`;
 const notesFor = (path) => loaded.filter((rule) => rule.patterns.some((pattern) => pattern.test(path)));
+
+if (process.argv.includes("--list")) {
+  for (const area of rules.filter((name) => tableRows.has(name))) {
+    console.log(`${area.padEnd(30)} ${titles.get(area) ?? ""}`);
+    for (const part of partsOf(area)) console.log(`  ${part.padEnd(28)} ${titles.get(part) ?? ""}`);
+  }
+}
 
 const forAt = process.argv.indexOf("--for");
 if (forAt !== -1) {
@@ -238,4 +274,4 @@ if (problems.length > 0) {
   console.error(`\n${problems.length} problem${problems.length === 1 ? "" : "s"} in the notes.`);
   process.exit(1);
 }
-console.log(`notes: ${rules.length} rules files, ${tableRows.size} table rows, every glob matches a file`);
+console.log(`notes: ${rules.length} rules files in ${tableRows.size} areas, every glob matches a file`);

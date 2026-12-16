@@ -5,6 +5,8 @@ paths:
 
 # Backend — general notes
 
+Covers: Backend module map, startup, API docs, status / latency, log files.
+
 Loaded with every backend file: the module map and what every handler needs. Narrower notes load with their own files:
 
 | Notes | Read it for |
@@ -44,7 +46,7 @@ Loaded with every backend file: the module map and what every handler needs. Nar
     tests/            # integration tests (router in-process, real listener for WS, real OpenSSH client for the gateway); common/lab.rs = reusable SSH topology
 ```
 
-The map lists the shared layers. The rest is shared plumbing (`state.rs`, `util.rs`, `error.rs`) or belongs to one feature: `node scripts/check-notes.mjs --for <path>` lists the notes that load with a file, and the table in the always-loaded notes says which file covers which feature.
+The map lists the shared layers. The rest is shared plumbing (`state.rs`, `util.rs`, `error.rs`) or belongs to one feature: `node scripts/check-notes.mjs --for <path>` lists the notes that load with a file, and `--list` prints what every notes file covers.
 
 ## Notes
 

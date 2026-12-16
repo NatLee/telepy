@@ -7,6 +7,8 @@ paths:
 
 # Rust — what to write instead of something that can panic
 
+Covers: What replaces `unwrap`, indexing, plain arithmetic and `print!` in the three crates.
+
 The three crates (`src/backend-api`, `src/cli`, `src/carrier`) turn on clippy lints that refuse anything able to panic outside tests, and `cargo clippy` prints no warning at all (the always-loaded notes list the lints). This is how each case is written instead.
 
 - **A failure:** return it (`?`, `.ok_or(sqlx::Error::RowNotFound)` when reading back a row just written, `ApiError`); a constructor that builds an HTTP client returns `anyhow::Result` (`AppState::new`, `Gateway::new`, …).
