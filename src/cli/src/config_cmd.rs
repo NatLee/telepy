@@ -1,5 +1,5 @@
 //! `telepy config install / update / remove`：這台電腦的 ssh 主機放在 `~/.ssh/telepy.d/<主機>-<標記>.conf`
-//! （每個伺服器 + 登入的人一個，整份由這裡產生；格式與純函式在 `managed.rs`）。`install` 加進範圍再整份重寫，
+//! （每個伺服器 + 登入的人一個，整份由這裡產生；格式與純函式在 `managed/`）。`install` 加進範圍再整份重寫，
 //! `update` 照檔頭記的範圍整份重寫，`remove` 從範圍拿掉。
 //!
 //! 會刪東西的規則：只在這三件事都成立時，通道的主機才會從檔案裡消失——這份檔是這個人在這台伺服器上裝的、
@@ -8,7 +8,7 @@
 //! （`--take-over` 給腳本用）。
 //!
 //! `telepy config install / update / remove`: this computer's ssh hosts live in `~/.ssh/telepy.d/<host>-<tag>.conf`
-//! (one per server + signed-in person, generated whole here; format and pure functions in `managed.rs`). `install`
+//! (one per server + signed-in person, generated whole here; format and pure functions in `managed/`). `install`
 //! adds to the scope and rewrites the file, `update` rewrites it for the scope its header records, `remove` takes
 //! tunnels out of the scope.
 //!
