@@ -185,6 +185,12 @@ SSH サーバーはあっても、Telepy と組める SSH クライアントが�
 - **launchd**：`com.telepy.tunnel.<id>`。sudo ありなら LaunchDaemon、なしなら LaunchAgent です。
 - **どれもない場合**：`~/.ssh/telepy-<id>.sh` のループと、`@reboot` の crontab エントリです。
 
+デバイスにログファイルは残しません。Telepy に届かないデバイスは 10 秒ごとに再試行し、そのたびに 1 行ずつ際限なく書けば、ルーターのストレージはそうやって埋まります。そのためループと launchd のジョブは ssh の出力を捨て、procd と systemd は `logread` とジャーナルに渡します。どちらも自分で容量を抑えます。トンネルに何が起きたか（接続、切断、拒否された接続）は Telepy の接続ログのページにあります。
+
+- **ループのデバイスで ssh 自身のメッセージを見たいとき**：`~/.ssh/telepy-<id>.sh` にある ssh の 1 行を自分で実行して、出力を見てください。参加時にトンネルがつながらなければ、スクリプトが同じことを 1 回行い、結果を表示します。
+- **Mac の場合**：`launchctl print system/com.telepy.tunnel.<id>`（LaunchAgent は `gui/<uid>/…`）でジョブの状態と最後の終了コードが分かります。
+- **古いスクリプトで参加したデバイス**は、新しいサービスに入れ替わるまで `~/.ssh/telepy-<id>.log`（Mac では `~/Library/Logs/telepy-<id>.log`）に書き続けます。デバイスで新しい参加コマンドを実行するか、トンネルのページの「デバイスから Telepy へ」タブで接続方法を切り替えるか入れ直してください。後者ならトンネルは切れません。
+
 さらに、そのアカウントの authorized_keys に 1 行加わります。Telepy のサービス鍵で、追記は 1 回だけです。
 
 ## 3. 再実行と削除
@@ -355,7 +361,7 @@ Telepy の調査・削除スクリプトは約 25 KB あるので、長いスク
 
 ### 登録後
 
-- `the tunnel did not come up within 120 seconds`：サービスは 10 秒ごとに再試行を続け、デバイスが接続すれば Telepy に表示されます。スクリプトが表示した `Logs:` の行（`logread -e telepy-<id>`、`journalctl -u telepy-<id> -f`、またはループのログファイルへの `tail -f`）でログを確認し、ゲートウェイのポートへの外向き TCP が許可されているか確かめてください。
+- `the tunnel did not come up within 120 seconds`：サービスは 10 秒ごとに再試行を続け、デバイスが接続すれば Telepy に表示されます。ループまたは launchd の場合、スクリプトはトンネルのコマンドを自分でもう一度実行し、その出力を表示します。それ以外はスクリプトが表示した `Logs:` の行（`logread -e telepy-<id>` または `journalctl -u telepy-<id> -f`）でログを確認してください。あわせて、ゲートウェイのポートへの外向き TCP が許可されているか確かめてください。
 - `login verified` が `NO: …`（ページでは、トンネルは接続したがテストログインに失敗）：表示された原因を直し、同じデバイスで新しいコマンドを実行してください。同じトンネルを使います。
 - `the tunnel is up, but Telepy has not finished checking the login`：スクリプトが表示したリンクから、Telepy でそのデバイスを確認してください。
 - `the tunnel stops when <ユーザー> logs out`：sudo なしで入れたユーザーサービスです。`sudo loginctl enable-linger <ユーザー>` を実行するか、sudo を付けて再実行してください。Mac で sudo なしの場合も、LaunchAgent はログイン中しか動きません。

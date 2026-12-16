@@ -27,9 +27,8 @@ After=network-online.target
 [Service]
 User=${username}
 
-LogsDirectory=${install_base}
-Environment="AUTOSSH_DEBUG=1"
-Environment="AUTOSSH_LOGFILE=/var/log/${install_base}/autossh.log"
+# No log file of its own: without AUTOSSH_LOGFILE autossh and ssh report to the journal (journalctl -u ${install_base}),
+# which the system keeps within its own size limit.
 Environment="AUTOSSH_GATETIME=0"
 
 ExecStart=/usr/bin/autossh -M 0 -vv -o "ServerAliveInterval 30" -o "ServerAliveCountMax 3" ${host_key_options}${proxy_option}${key_option}-p ${reverse_server_ssh_port} -NR '*:0:localhost:${ssh_port}' telepy@${server_domain}
@@ -59,6 +58,8 @@ ${unit_fixup}echo "[+] Service file created at $SERVICE_PATH"
 $SUDO systemctl daemon-reload
 $SUDO systemctl enable ${install_base}.service
 $SUDO systemctl restart ${install_base}.service
+# An earlier version of this script kept a log file of its own there; it goes.
+$SUDO rm -rf "/var/log/${install_base}"
 
 echo "[+] AutoSSH Service enabled and started."
 $SUDO systemctl status ${install_base}.service --no-pager

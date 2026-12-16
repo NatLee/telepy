@@ -202,7 +202,7 @@ fn user_level_services_are_installed_by_their_own_account() {
     let (path, plist) = service_file(&p, &names, &ssh_args(&p, &names, "a", true));
     assert_eq!(path, "/Users/gil/Library/LaunchAgents/com.telepy.tunnel.k7m2q9xd.plist");
     assert!(plist.contains("<key>Label</key><string>com.telepy.tunnel.k7m2q9xd</string>") && !plist.contains("UserName"), "{plist}");
-    assert!(plist.contains("<string>/Users/gil/Library/Logs/telepy-k7m2q9xd.log</string>"), "{plist}");
+    assert!(!plist.contains("StandardErrorPath") && !plist.contains(".log"), "launchd keeps no log on the device: {plist}");
     // 迴圈：自己的帳號、crontab。/ A loop: its own account and crontab.
     let s = vec![account("pi", false, vec![item("found", "loop", "/home/pi/.ssh/telepy-natlee-loop.sh"), item("found", "process", HDRE), item("found", "owner", "4242 pi /home/pi")])];
     let p = plan(&s, &names).unwrap();
@@ -210,7 +210,21 @@ fn user_level_services_are_installed_by_their_own_account() {
     let args = ssh_args(&p, &names, "a", true);
     let (path, runner) = service_file(&p, &names, &args);
     assert_eq!(path, "/home/pi/.ssh/telepy-k7m2q9xd.sh");
-    assert!(runner.contains("'/usr/bin/ssh' '-NT'") && runner.contains(">> '/home/pi/.ssh/telepy-k7m2q9xd.log' 2>&1"), "{runner}");
+    // 裝置上不留 log：迴圈的指令不往任何檔案寫，啟動它的地方把輸出丟掉。/ No log on the device: the loop's command
+    // writes to no file, and where it is started its output is thrown away.
+    let line = runner.lines().find(|l| l.contains("'/usr/bin/ssh' '-NT'")).unwrap_or_default();
+    assert!(!line.is_empty() && !line.contains('>') && !runner.contains(".log"), "{runner}");
+    assert_eq!(runner.lines().filter(|l| l.contains("/usr/bin/ssh")).count(), 1, "{runner}");
+    let script = install_script(&p, &names, &args, "", None);
+    assert!(script.contains("setsid sh \"$R\" </dev/null >/dev/null 2>&1 &") && script.contains("printf '@reboot sh %s >/dev/null 2>&1\\n'") && !script.contains(".log"), "{script}");
+    // 沒連上來時：同一道指令前景試跑一次，有時限，輸出進暫存檔、讀完就刪。/ When it does not connect: the same command
+    // once in the foreground, time-limited, its output in a temporary file that is deleted after reading.
+    // 不帶 -R：這一次不可能變成通道或備援。/ Without its -R: this run can never become the tunnel or a standby.
+    let once = try_once_script(&p, &names, &args).unwrap();
+    let tried = once.lines().find(|l| l.contains("'/usr/bin/ssh' '-NT'")).unwrap_or_default();
+    assert!(line.contains(" '-R' '0:localhost:22' ") && tried == format!("{} >> \"$F\" 2>&1 </dev/null &", line.trim().replace(" '-R' '0:localhost:22'", "")), "{once}");
+    assert!(once.starts_with("F='/home/pi/.ssh/telepy-k7m2q9xd.try'\n") && once.contains("sleep 12; kill \"$P\"") && once.ends_with("rm -f \"$F\"\n"), "{once}");
+    assert!(undo_script(&p, &names).contains("'/home/pi/.ssh/telepy-k7m2q9xd.try'"));
     let script = install_script(&p, &names, &args, "", None);
     assert!(script.contains("@reboot sh %s") && !script.contains("chown"), "{script}");
 }

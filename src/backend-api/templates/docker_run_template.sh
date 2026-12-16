@@ -19,10 +19,12 @@ KEY_FILE=${key_path}
 [ -f "$KEY_FILE" ] || { echo "Private key not found: $KEY_FILE"; exit 1; }
 ${known_hosts_setup}
 # The container reaches this machine's sshd through host.docker.internal (Docker 20.10+ / Docker Desktop).
+# Its log (docker logs ${install_base}) is kept to 1 MB; Docker's default has no limit.
 docker rm -f ${install_base} >/dev/null 2>&1 || true
 docker run -d \
   --name ${install_base} \
   --restart unless-stopped \
+  --log-driver json-file --log-opt max-size=1m --log-opt max-file=1 \
   --add-host host.docker.internal:host-gateway \
   -v "$KEY_FILE":/id_rsa:ro \
 ${known_hosts_mount}  -e SSH_REMOTE_USER=telepy \

@@ -53,8 +53,9 @@ pub fn service_file(plan: &Plan, names: &Names, args: &[String]) -> (String, Str
             for a in std::iter::once(&program).chain(args.iter()) {
                 s.push_str(&format!("        <string>{}</string>\n", xml(a)));
             }
-            s.push_str("    </array>\n    <key>RunAtLoad</key><true/>\n    <key>KeepAlive</key><true/>\n    <key>ThrottleInterval</key><integer>10</integer>\n");
-            s.push_str(&format!("    <key>StandardErrorPath</key><string>{}/Library/Logs/{}</string>\n</dict>\n</plist>\n", xml(&plan.home), names.log()));
+            // 沒有 StandardErrorPath：launchd 就把 ssh 印的東西丟掉，裝置上不會有一個越長越大的 log（見 `try_once_script`）。
+            // No StandardErrorPath: launchd then throws away what ssh prints, so no log grows on the device.
+            s.push_str("    </array>\n    <key>RunAtLoad</key><true/>\n    <key>KeepAlive</key><true/>\n    <key>ThrottleInterval</key><integer>10</integer>\n</dict>\n</plist>\n");
             (path, s)
         }
         // 跟一鍵加入裝的一樣：procd 管重啟（每次結束 10 秒後再起，永不放棄），stdout / stderr 進 logread。
@@ -71,14 +72,41 @@ pub fn service_file(plan: &Plan, names: &Names, args: &[String]) -> (String, Str
                 ),
             )
         }
-        Method::Loop => {
-            let line = std::iter::once(if plan.spec.builtin.is_some() { program.clone() } else { plan.spec.program.clone() }).chain(args.iter().cloned()).map(|a| sh_quote(&a)).collect::<Vec<_>>().join(" ");
-            (
-                format!("{}/.ssh/{}", plan.home, names.runner()),
-                format!("#!/bin/sh\n# {}: reconnects forever.\nwhile :; do\n    {line} >> {} 2>&1\n    sleep 10\ndone\n", names.description(), sh_quote(&format!("{}/.ssh/{}", plan.home, names.log()))),
-            )
-        }
+        // 迴圈不寫 log：啟動它的地方（`finish_install`、crontab）把輸出導到 /dev/null。/ The loop writes no log: where it
+        // is started (`finish_install`, crontab) its output goes to /dev/null.
+        Method::Loop => (format!("{}/.ssh/{}", plan.home, names.runner()), format!("#!/bin/sh\n# {}: reconnects forever.\nwhile :; do\n    {}\n    sleep 10\ndone\n", names.description(), loop_line(plan, &program, args))),
     }
+}
+
+/// 迴圈裡那一行 ssh 指令。/ The loop's ssh line.
+fn loop_line(plan: &Plan, program: &str, args: &[String]) -> String {
+    std::iter::once(if plan.spec.builtin.is_some() { program.to_string() } else { plan.spec.program.clone() }).chain(args.iter().cloned()).map(|a| sh_quote(&a)).collect::<Vec<_>>().join(" ")
+}
+
+/// 迴圈沒連上來時看為什麼。**裝置上不留 log**（裝置離線時每 10 秒一行、沒有上限，小機器的儲存空間會被吃光；通道發生
+/// 過什麼事記在 Telepy 自己的 Logs），所以把同一道指令在前景跑一次、最多 12 秒，印出它最後幾行。**不帶 `-R`**：這一次
+/// 不可能變成通道或交接的備援，只看連線與驗證哪裡失敗（內建 client 沒有不帶轉發的跑法：None）。輸出先進金鑰旁的
+/// 暫存檔（`Names::try_log`，復原也會刪）而不是管線：指令留下的小幫手不會讓這次 exec 等下去；讀完就刪。
+/// Why a loop did not connect. **No log is kept on the device** (an offline device would add a line every 10 s with no
+/// limit, which fills a small machine's storage; what happened to a tunnel is in Telepy's own Logs), so the same
+/// command runs once in the foreground, 12 s at most, and its last lines are printed. **Without its `-R`**: this run
+/// can never become the tunnel or a handover's standby; it only shows where connecting or logging in fails (the
+/// built-in client has no way to run without a forward: None). The output goes to a temporary file next to the key
+/// (`Names::try_log`, which an undo deletes too), not a pipe, so a helper the command leaves behind cannot keep this
+/// exec waiting; the file is deleted after reading.
+pub fn try_once_script(plan: &Plan, names: &Names, args: &[String]) -> Option<String> {
+    if plan.spec.builtin.is_some() {
+        return None;
+    }
+    // `-R` 和它後面的那個值都拿掉。/ `-R` and the value after it both go.
+    let at = args.iter().position(|a| a == "-R")?;
+    let plain: Vec<String> = args.iter().enumerate().filter(|(i, _)| *i != at && i.checked_sub(1) != Some(at)).map(|(_, a)| a.clone()).collect();
+    let program = service_program(plan, names);
+    let file = sh_quote(&format!("{}/.ssh/{}", plan.home, names.try_log()));
+    Some(format!(
+        "F={file}\n( umask 077; : > \"$F\" )\n{} >> \"$F\" 2>&1 </dev/null &\nP=$!\n( sleep 12; kill \"$P\" 2>/dev/null ) >/dev/null 2>&1 &\nW=$!\nwait \"$P\" 2>/dev/null\nkill \"$W\" 2>/dev/null\ntail -n 15 \"$F\" 2>/dev/null\nrm -f \"$F\"\n",
+        loop_line(plan, &program, &plain)
+    ))
 }
 
 /// 安裝腳本：寫 known_hosts（與 WebSocket 載具）、寫服務檔、啟動。每個結果一行 `TELEPY|…`。
@@ -246,7 +274,7 @@ pub fn undo_script(plan: &Plan, names: &Names) -> String {
             id = names.id
         ),
     });
-    let mut files = vec![path, format!("{ssh_dir}/{}", names.known_hosts()), format!("{ssh_dir}/{}", names.log())];
+    let mut files = vec![path, format!("{ssh_dir}/{}", names.known_hosts()), format!("{ssh_dir}/{}", names.log()), format!("{ssh_dir}/{}", names.try_log())];
     if plan.has_carrier() {
         files.push(format!("{ssh_dir}/{}", names.ws_sh()));
         files.push(format!("{ssh_dir}/{}", names.ws_py()));

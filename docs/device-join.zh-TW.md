@@ -185,6 +185,12 @@ curl -fsSL '<telepy>/api/join/install.sh' -o /tmp/telepy-join.sh && sh /tmp/tele
 - **launchd**：`com.telepy.tunnel.<代號>`，有 sudo 是 LaunchDaemon，沒有就是 LaunchAgent。
 - **都沒有**：`~/.ssh/telepy-<代號>.sh` 的背景迴圈，加上一筆 `@reboot` crontab。
 
+裝置上不留 log 檔。連不到 Telepy 的裝置每 10 秒重試一次，每次一行、沒有盡頭，路由器的儲存空間就是這樣被吃光的。所以背景迴圈和 launchd 的工作會把 ssh 印的東西丟掉；procd 和 systemd 則交給 `logread` 與 journal，它們自己有容量上限。通道發生過什麼事（連上、斷線、被拒絕的連線）都在 Telepy 的連線日誌頁。
+
+- **想在背景迴圈的裝置上看 ssh 自己的訊息**：把 `~/.ssh/telepy-<代號>.sh` 裡那一行 ssh 指令拿出來自己跑，看它印什麼。加入時通道沒連上來，腳本就是這樣自己跑一次，把結果印給你看。
+- **在 Mac 上**：`launchctl print system/com.telepy.tunnel.<代號>`（LaunchAgent 是 `gui/<uid>/…`）會顯示工作的狀態與上次的結束碼。
+- **用舊版腳本加入的裝置**還是會寫 `~/.ssh/telepy-<代號>.log`（Mac 上是 `~/Library/Logs/telepy-<代號>.log`），直到換上新的服務為止：在裝置上跑一次新的加入指令，或到通道頁的「裝置連到 Telepy」分頁切換或重新安裝連線方式，後者不會讓通道斷線。
+
 另外，帳號的 authorized_keys 裡會多一行：Telepy 的服務金鑰，只追加一次。
 
 ## 三、重跑與移除
@@ -355,7 +361,7 @@ Telepy 的盤點與刪除腳本大約 25 KB，所以長腳本會分段寫進裝�
 
 ### 註冊之後
 
-- `the tunnel did not come up within 120 seconds`：服務會每 10 秒重試一次，裝置一連上，Telepy 就會顯示它。看腳本印出的 `Logs:` 那一行（`logread -e telepy-<代號>`、`journalctl -u telepy-<代號> -f`，或對背景迴圈的 log 檔 `tail -f`），並確認往 gateway 連接埠的對外 TCP 有放行。
+- `the tunnel did not come up within 120 seconds`：服務會每 10 秒重試一次，裝置一連上，Telepy 就會顯示它。背景迴圈或 launchd 的話，腳本會自己再跑一次通道的指令，把它說了什麼印出來；其他情況看腳本印出的 `Logs:` 那一行（`logread -e telepy-<代號>` 或 `journalctl -u telepy-<代號> -f`）。另外確認往 gateway 連接埠的對外 TCP 有放行。
 - `login verified` 顯示 `NO: …`（頁面上：通道已連上，但測試登入失敗）：照顯示的原因修好，在同一台裝置上執行一行新的指令，會沿用同一條通道。
 - `the tunnel is up, but Telepy has not finished checking the login`：從腳本印出的連結到 Telepy 看這台裝置。
 - `the tunnel stops when <使用者> logs out`：沒用 sudo 裝成的使用者服務。執行 `sudo loginctl enable-linger <使用者>`，或用 sudo 重跑。Mac 上沒用 sudo 時，LaunchAgent 同樣只在你登入時執行。

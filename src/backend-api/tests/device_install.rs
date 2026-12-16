@@ -157,6 +157,8 @@ async fn survey_rename_and_delete_follow_the_install_id() {
     assert!(kh.starts_with(&format!("telepy-127.0.0.1-{} ", lab.gw_port)), "the gateway's host keys are pinned: {kh}");
     let runner = std::fs::read_to_string(&new_runner).unwrap();
     assert!(runner.contains("Telepy reverse tunnel ") && !runner.contains("natlee") && runner.contains("'StrictHostKeyChecking=yes'"), "{runner}");
+    // 裝置上不留 log。/ No log is kept on the device.
+    assert!(!runner.contains(".log") && !home.join(format!(".ssh/telepy-{install}.log")).exists(), "{runner}");
     // 舊的走了：迴圈腳本、它的 log、crontab 那一行、程序；無關的 crontab 行與別台伺服器的腳本還在。
     // The old one is gone (script, its log, crontab line, process); unrelated crontab lines and the other server's script stay.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -221,7 +223,13 @@ async fn a_rename_that_cannot_connect_is_undone() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let rep = &r.json["report"];
     assert_eq!((rep["ok"].as_bool(), rep["code"].as_str()), (Some(false), Some("standby_timeout")), "{rep:#}");
-    assert!(rep["log"].as_str().unwrap_or("").contains("Connection refused"), "the new service's own log explains it: {rep:#}");
+    // 裝置上沒有 log 可讀：Telepy 把同一道指令試跑一次，回報裡就有原因，試跑的暫存檔也沒留下。
+    // There is no log on the device to read: Telepy runs the same command once, the report carries the reason, and
+    // nothing of that run is left behind.
+    assert!(rep["log"].as_str().unwrap_or("").contains("Connection refused"), "running the new service's command once explains it: {rep:#}");
+    for ext in ["log", "try"] {
+        assert!(!home.join(format!(".ssh/telepy-{}.{ext}", r.json["view"]["install_id"].as_str().unwrap())).exists(), "nothing of it stays on the device (.{ext})");
+    }
     assert!(rep["undo"].as_array().unwrap().iter().any(|i| i["kind"] == "done"), "{rep:#}");
     let install = r.json["view"]["install_id"].as_str().unwrap().to_string();
     assert!(!home.join(format!(".ssh/telepy-{install}.sh")).exists() && !home.join(format!(".ssh/telepy-{install}.known_hosts")).exists(), "the new files are gone");
