@@ -15,6 +15,7 @@ import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
 import type { MachineToken } from "@/lib/machineTokens";
 import { CredentialList } from "./CredentialList";
+import { TokenDetailsDialog } from "./TokenDetails";
 import { useMachineTokenItem } from "./machineTokenItem";
 
 export function ManagedMachineTokens({
@@ -35,6 +36,7 @@ export function ManagedMachineTokens({
     const { showError, showSuccess } = useToast();
     const item = useMachineTokenItem();
     const [pending, setPending] = useState<MachineToken | null>(null);
+    const [detailId, setDetailId] = useState<number | null>(null);
 
     const doRevoke = async (tok: MachineToken) => {
         setPending(null);
@@ -49,6 +51,7 @@ export function ManagedMachineTokens({
             where: tok.account ? `${tunnel} · ${t("machineTokens.as", { account: tok.account })}` : tunnel,
             onOpen: tok.tunnel ? () => router.push(`/tunnels/${tok.tunnel!.id}?tab=access`) : undefined,
             openLabel: t("apiPage.machines.open", { tunnel }),
+            onInfo: () => setDetailId(tok.id),
             onCalls: () => onShowCalls(tok),
             onRevoke: () => setPending(tok),
         });
@@ -64,6 +67,7 @@ export function ManagedMachineTokens({
             ) : (
                 <CredentialList items={items} view="list" nameHeader={t("machineTokens.colToken")} tunnelsHeader={t("apiPage.machines.colWhere")} />
             )}
+            <TokenDetailsDialog item={items.find((i) => i.id === detailId) ?? null} token={(tokens ?? []).find((x) => x.id === detailId) ?? null} tunnelsLabel={t("apiPage.machines.colWhere")} onClose={() => setDetailId(null)} />
             <ConfirmDialog
                 isOpen={pending !== null}
                 onClose={() => setPending(null)}

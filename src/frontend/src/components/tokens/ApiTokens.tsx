@@ -22,10 +22,12 @@ import { usePagination } from "@/hooks/usePagination";
 import { useViewMode } from "@/hooks/useViewMode";
 import { CARD_PAGE_SIZES } from "@/lib/pagination";
 import { useI18n } from "@/lib/i18n";
-import { TOKEN_SCOPES, destinationsNote, tokenState, type ApiToken, type TokenState } from "@/lib/apiTokens";
+import { TOKEN_SCOPES, proxyUsable, tokenState, type ApiToken, type TokenState } from "@/lib/apiTokens";
 import type { TranslationKey } from "@/locales/en";
 import { ApiTokenCreateDialog } from "./ApiTokenCreateDialog";
 import { ApiTokenInfoDialog } from "./ApiTokenFlow";
+import { TokenDetailsDialog } from "./TokenDetails";
+import { useProxyReachNote } from "./ProxyReach";
 import { CredentialList, type CredentialItem } from "./CredentialList";
 
 const STATE: Record<TokenState, { key: TranslationKey; tone: "success" | "warning" | "muted" }> = {
@@ -51,6 +53,7 @@ export function ApiTokens({
     hideHeading?: boolean;
 }) {
     const { t, locale } = useI18n();
+    const proxyNote = useProxyReachNote();
     const { showError, showSuccess } = useToast();
     const { tokens, failed, create, revoke, reauthDialog } = useApiTokens(userId);
     React.useEffect(() => {
@@ -60,6 +63,7 @@ export function ApiTokens({
     // 每次打開建立視窗都換一個 key：表單從空白開始。/ A new key per open: the form starts blank.
     const [createKey, setCreateKey] = useState(0);
     const [info, setInfo] = useState<{ token: ApiToken | null } | null>(null);
+    const [detailId, setDetailId] = useState<number | null>(null);
     const [pending, setPending] = useState<ApiToken | null>(null);
     const admin = userId !== undefined;
     // 清單 / 卡片跟著帳號（偏好設定 → 外觀也能改）；管理員的「管理使用者」視窗一律清單。
@@ -88,7 +92,7 @@ export function ApiTokens({
         else showError(t("tokens.revokeFailed"));
     };
 
-    const items: CredentialItem[] = (tokens ?? []).slice(pager.from - 1, pager.to).map((tok) => {
+    const toItem = (tok: ApiToken): CredentialItem => {
         const state = tokenState(tok);
         const live = state === "active" || state === "soon";
         return {
@@ -102,8 +106,8 @@ export function ApiTokens({
             status: { text: t(STATE[state].key), tone: STATE[state].tone },
             notes: [
                 ...(tok.sessions > 0 ? [{ text: t("tokens.sessions", { count: tok.sessions }), tone: "primary" as const }] : []),
-                // 代理只准連到清單上的。/ The proxy may connect to the listed destinations only.
-                ...((n) => (n ? [{ text: "one" in n ? t("tokens.dest.noteOne", { dest: n.one }) : t("tokens.dest.noteMany", { count: n.count }), title: (tok.proxy_destinations ?? []).join(", "), tone: "muted" as const }] : []))(destinationsNote(tok.proxy_destinations)),
+                // 代理連得到哪裡：有清單就說到哪，沒清單（哪裡都行）用警示色。/ Where the proxy reaches: the list, or a warning when there is none.
+                ...proxyNote(tok, proxyUsable(tok)),
                 // 不會到期又太久沒用：該撤銷了。/ Never expires and long unused: worth revoking.
                 ...(live && tok.unused_too_long ? [{ text: t("tokens.unusedFor", { days: tok.idle_days ?? 0 }), title: t("tokens.unusedForTitle", { days: tok.idle_days ?? 0 }), tone: "warning" as const }] : []),
             ],
@@ -124,11 +128,16 @@ export function ApiTokens({
                         ? { text: t("tokens.expired", { date: day(tok.expires_at) }), tone: "muted" }
                         : { text: t("tokens.expires", { date: day(tok.expires_at) }), title: when(tok.expires_at), tone: state === "soon" ? "warning" : undefined },
             calls: tok.calls,
+            onInfo: () => setDetailId(tok.id),
             onCalls: onShowCalls ? () => onShowCalls(tok) : undefined,
             onRemove: live ? () => setPending(tok) : undefined,
             removeLabel: t("tokens.revoke"),
         };
-    });
+    };
+    const items = (tokens ?? []).slice(pager.from - 1, pager.to).map(toItem);
+    // 詳細資訊從整份清單找，不只這一頁：撤銷後重新排序把它換到別頁，對話框也還是它。
+    // The details dialog looks in the whole list, not this page: a revoke re-sorts, and the dialog stays on its token.
+    const detail = detailId === null ? null : ((tokens ?? []).find((x) => x.id === detailId) ?? null);
 
     const headingActions = (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -177,6 +186,7 @@ export function ApiTokens({
                 </>
             )}
             {!admin && <ApiTokenCreateDialog key={createKey} isOpen={creating} onClose={() => setCreating(false)} onCreate={create} />}
+            <TokenDetailsDialog item={detail && toItem(detail)} token={detail} tunnelsLabel={t("tokens.list.colTunnels")} onClose={() => setDetailId(null)} />
             <ApiTokenInfoDialog isOpen={info !== null} onClose={() => setInfo(null)} token={info?.token} />
             <ConfirmDialog
                 isOpen={pending !== null}

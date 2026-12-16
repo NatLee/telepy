@@ -17,7 +17,7 @@
  * "next to be signed out" are coloured text. Colour only for what needs to be seen at a glance.
  */
 import React from "react";
-import { Activity, CalendarClock, Clock3, ListTree, Network, ShieldCheck, Trash2 } from "lucide-react";
+import { Activity, CalendarClock, Clock3, Info, ListTree, Network, ShieldCheck, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SCOPE_META, ScopeCode } from "@/components/oauth/ConnectFlow";
 import { useI18n } from "@/lib/i18n";
@@ -37,7 +37,9 @@ export interface CredentialItem {
     prefix?: string;
     prefixTitle?: string;
     status?: { text: string; tone: "success" | "warning" | "muted" };
-    notes?: { text: string; title?: string; tone: "primary" | "warning" | "muted" }[];
+    /** `ownLine`：不是警示也自成一行（一句話長的提醒）。/ `ownLine`: a line of its own even when not a warning (a sentence-long note). */
+    /** `row`：只給清單那一列（詳細資訊另有完整的一段，不重複）。/ `row`: for the list row only (the details dialog has the full version). */
+    notes?: { text: string; title?: string; tone: "primary" | "warning" | "muted"; ownLine?: boolean; row?: boolean }[];
     /** 已撤銷 / 到期：整列變淡。/ Revoked / expired: the row is dimmed. */
     dim?: boolean;
     scopes: string[];
@@ -53,12 +55,28 @@ export interface CredentialItem {
     /** 額外一行（例如「登入於 …」）。/ An extra line (e.g. "signed in …"). */
     extra?: string;
     calls: ApiToken["calls"] | null | undefined;
+    /** ⓘ：這把的詳細資訊（清單放不下的都在那裡）。/ The ⓘ: this one's details (what the row has no room for). */
+    onInfo?: () => void;
     onCalls?: () => void;
     onRemove?: () => void;
     removeLabel: string;
 }
 
-const COLS = "minmax(0,1.7fr) minmax(0,1.2fr) minmax(0,1fr) minmax(0,1.1fr) minmax(0,1fr) auto";
+// 權限欄至少放得下整排圖示（`--cred-scopes`），不然窄的表格裡最後一個會壓到隔壁欄。
+// The scopes column is at least the icon strip wide (`--cred-scopes`), or the last icon runs into the next column.
+const COLS = "minmax(0,1.7fr) minmax(var(--cred-scopes),1.2fr) minmax(0,1fr) minmax(0,1.1fr) minmax(0,1fr) auto";
+
+/** 動作欄的固定寬度：這份清單最多幾顆圖示鈕（2rem 一顆，間隔 0.125rem）。/ The actions column's fixed width: the most icon buttons a row of this list has (2rem each, 0.125rem apart). */
+function actionsWidth(items: CredentialItem[]): string {
+    const n = Math.max(1, ...items.map((i) => [i.onInfo, i.onCalls, i.onRemove].filter(Boolean).length));
+    return `${n * 2 + (n - 1) * 0.125}rem`;
+}
+
+/** 圖示排的寬度：格子 1.375rem、間隔 0.125rem（`ScopeStrip`）。/ The icon strip's width: 1.375rem cells, 0.125rem apart. */
+function stripWidth(items: CredentialItem[]): string {
+    const n = Math.max(1, ...items.map((i) => i.slots.length));
+    return `${n * 1.375 + (n - 1) * 0.125}rem`;
+}
 
 const TONE = { warning: "text-warning", danger: "text-destructive", muted: "text-muted-foreground" } as const;
 
@@ -149,8 +167,9 @@ function SubLine({ item, className }: { item: CredentialItem; className?: string
         );
     // 警示的提醒自成一行：跟在後面的話，窄欄會把它折到下一行，上一行尾端留下一個孤立的「·」。
     // Warning notes get a line of their own: inline they wrap in a narrow column and leave a stray "·" behind.
-    const warnings = (item.notes ?? []).filter((n) => n.tone === "warning");
-    for (const [i, n] of (item.notes ?? []).filter((n) => n.tone !== "warning").entries())
+    const alone = (n: NonNullable<CredentialItem["notes"]>[number]) => n.tone === "warning" || n.ownLine === true;
+    const warnings = (item.notes ?? []).filter(alone);
+    for (const [i, n] of (item.notes ?? []).filter((n) => !alone(n)).entries())
         parts.push(
             <span key={`n${i}`} className={NOTE[n.tone]} title={n.title}>
                 {n.text}
@@ -158,22 +177,25 @@ function SubLine({ item, className }: { item: CredentialItem; className?: string
         );
     if (!parts.length && !warnings.length) return null;
     return (
-        <p className={cn("flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[0.75rem] text-muted-foreground", className)}>
-            {parts.map((p, i) => (
-                <React.Fragment key={i}>
-                    {i > 0 && (
-                        <span aria-hidden className="text-muted-foreground/50">
+        // 每一段前面都帶一格分隔點，整排往左縮一格、外層裁掉：折到行首的那一格看不見，行尾也就不會留下孤立的「·」。
+        // Every part carries a separator cell in front; the row is pulled left by one cell and clipped, so the cell
+        // that lands at the start of a line is not seen and no line ends in a stray "·".
+        <p className={cn("min-w-0 overflow-hidden text-[0.75rem] text-muted-foreground [overflow-wrap:anywhere]", className)} data-subline>
+            <span className="-ml-4 flex min-w-0 flex-wrap items-center gap-y-0.5">
+                {parts.map((p, i) => (
+                    <span key={i} className="inline-flex max-w-full min-w-0 items-center">
+                        <span aria-hidden data-sep className="w-4 shrink-0 text-center text-muted-foreground/50">
                             ·
                         </span>
-                    )}
-                    {p}
-                </React.Fragment>
-            ))}
-            {warnings.map((n, i) => (
-                <span key={`w${i}`} className={cn("basis-full", NOTE[n.tone])} title={n.title}>
-                    {n.text}
-                </span>
-            ))}
+                        <span className="min-w-0">{p}</span>
+                    </span>
+                ))}
+                {warnings.map((n, i) => (
+                    <span key={`w${i}`} className={cn("min-w-0 basis-full pl-4", NOTE[n.tone])} title={n.title}>
+                        {n.text}
+                    </span>
+                ))}
+            </span>
         </p>
     );
 }
@@ -240,6 +262,21 @@ function Actions({ item, labelled = false, className }: { item: CredentialItem; 
     const { t } = useI18n();
     return (
         <div className={cn("flex shrink-0 items-center gap-0.5", className)}>
+            {/* ⓘ 一律是圖示鈕（卡片上放在右上角那一組）。/ The ⓘ is always an icon button (on a card it is in the top-right group). */}
+            {item.onInfo && (
+                <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={item.onInfo}
+                    className="text-muted-foreground hover:text-primary"
+                    aria-label={t("tokens.details.aria", { name: item.name })}
+                    title={t("tokens.details.button")}
+                    data-testid="token-info"
+                >
+                    <Info />
+                </Button>
+            )}
             {item.onCalls &&
                 (labelled ? (
                     <Button type="button" variant="outline" size="sm" className="h-7 gap-1" onClick={item.onCalls}>
@@ -345,7 +382,7 @@ function Row({ item }: { item: CredentialItem }) {
             </div>
             {/* 固定寬度：每列按鈕數不同（撤銷過的沒有垃圾桶），auto 欄會各自變寬，欄位就對不齊。
                 Fixed width: rows have different buttons (a revoked one has no bin), and an auto column would drift. */}
-            <Actions item={item} className="justify-end @3xl:w-[4.125rem]" />
+            <Actions item={item} className="justify-end @3xl:w-(--cred-actions)" />
         </li>
     );
 }
@@ -397,7 +434,7 @@ function Card({ item, nameHeader, tunnelsHeader }: { item: CredentialItem; nameH
                 <Field icon={<Activity />} label={t("tokens.list.colCalls")} className="col-span-2">
                     <span className="flex flex-wrap items-end justify-between gap-2">
                         <Calls item={item} />
-                        {item.onCalls && <Actions item={{ ...item, onRemove: undefined }} labelled />}
+                        {item.onCalls && <Actions item={{ ...item, onInfo: undefined, onRemove: undefined }} labelled />}
                     </span>
                 </Field>
             </dl>
@@ -420,7 +457,7 @@ export function CredentialList({ items, view, nameHeader, tunnelsHeader }: { ite
         );
     }
     return (
-        <div className="@container overflow-hidden rounded-xl border border-border bg-card shadow-card" style={{ "--cred-cols": COLS } as React.CSSProperties}>
+        <div className="@container overflow-hidden rounded-xl border border-border bg-card shadow-card" style={{ "--cred-cols": COLS, "--cred-actions": actionsWidth(items), "--cred-scopes": stripWidth(items) } as React.CSSProperties}>
             {/* 欄位標題只在表格排版時出現。/ Column titles only in the table layout. */}
             <div className="hidden grid-cols-(--cred-cols) gap-x-3 border-b border-border bg-surface px-4 py-2 text-xs text-muted-foreground @3xl:grid" aria-hidden>
                 <span className="pl-11">{nameHeader}</span>
@@ -428,7 +465,7 @@ export function CredentialList({ items, view, nameHeader, tunnelsHeader }: { ite
                 <span>{tunnelsHeader ?? t("tokens.list.colTunnels")}</span>
                 <span>{t("tokens.list.colUseEnds")}</span>
                 <span>{t("tokens.list.colCalls")}</span>
-                <span className="w-[4.125rem]" />
+                <span className="w-(--cred-actions)" />
             </div>
             <ul data-refresh-list className="divide-y divide-border/70">
                 {items.map((item) => (

@@ -21,8 +21,10 @@ import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { machineLanes, type MachineLane, type MachineToken, type MachineView } from "@/lib/machineTokens";
+import { proxyUsable } from "@/lib/apiTokens";
 import type { TranslationKey } from "@/locales/en";
 import { TokenLifeFlow } from "./ApiTokenFlow";
+import { ProxyReachBlock } from "./ProxyReach";
 
 const LANE: Record<MachineLane["id"], { title: TranslationKey; from: TranslationKey; fromSub: TranslationKey; link: TranslationKey; target: TranslationKey; targetSub: TranslationKey; icon: typeof Laptop; targetIcon: typeof Laptop }> = {
     personal: { title: "machineTokens.lane.personal", from: "machineTokens.lane.personalFrom", fromSub: "machineTokens.lane.personalFromSub", link: "machineTokens.lane.personalLink", target: "machineTokens.lane.personalTarget", targetSub: "machineTokens.lane.personalTargetSub", icon: Laptop, targetIcon: Waypoints },
@@ -78,6 +80,8 @@ export function MachineTokenFlow({ token, tunnelName, maxDays = 0, unusedDays }:
                                 state={lane.target}
                             />
                         </FlowPath>
+                        {/* 這把 token 的代理連得到哪裡（有 proxy:use 才有）。/ Where this token's proxy reaches (only with proxy:use). */}
+                        {mine && token && <ProxyReachBlock token={token} live={!lane.cut && proxyUsable(token)} className="pt-1" />}
                     </section>
                 );
             })}

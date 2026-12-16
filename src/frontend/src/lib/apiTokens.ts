@@ -43,10 +43,25 @@ export function tokenExpiryPresets(maxDays: number, allowNever = true): TokenExp
     return TOKEN_EXPIRY_PRESETS.filter((p) => p === "custom" || (p !== "never" && Number(p) <= maxDays));
 }
 
-/** 清單上那一列的附註：代理只准連到哪裡（沒有清單 = null）。/ The list row's note: where the proxy may connect (no list = null). */
-export function destinationsNote(list: readonly string[] | null | undefined): { one: string } | { count: number } | null {
-    if (!list || list.length === 0) return null;
-    return list.length === 1 ? { one: list[0] } : { count: list.length };
+/**
+ * 這把 token 的裝置代理連得到哪裡。沒有 `proxy:use` = null（沒有代理可言）；有、而清單是 null = `any`（裝置到得了的都行，
+ * 要標出來：沒寫的話看起來跟有限制的一樣）；清單是空的 = `none`（存的清單讀不出來，後端一律拒絕）；其餘 = 那份清單。
+ * Where this token's device proxy reaches. No `proxy:use` = null (there is no proxy to speak of); with it and a null
+ * list = `any` (anywhere the device reaches — said out loud, or it reads like a limited one); an empty list = `none`
+ * (the stored list was unreadable, and the backend refuses everything); otherwise the list.
+ */
+export type ProxyReach = { kind: "any" } | { kind: "none" } | { kind: "only"; list: readonly string[] };
+export function proxyReach(scopes: readonly string[], list: readonly string[] | null | undefined): ProxyReach | null {
+    if (!scopes.includes("proxy:use")) return null;
+    if (list === null || list === undefined) return { kind: "any" };
+    return list.length === 0 ? { kind: "none" } : { kind: "only", list };
+}
+
+/** 目的地清單管不到的 scope：瀏覽器在 Telepy 伺服器上跑、掃描只看裝置的網路（後端 `proxy/destinations.rs` 只擋代理）。
+ *  The scopes a destination list does not limit: the browser runs on the Telepy server and scans look at the device's
+ *  network (the backend's list only gates the proxy). */
+export function unlistedScopes(scopes: readonly string[]): string[] {
+    return scopes.filter((s) => s === "browser:use" || s === "network:scan");
 }
 
 export interface ApiToken {
@@ -103,6 +118,23 @@ export function tokenState(t: Pick<ApiToken, "revoked_at" | "expires_at" | "neve
     const at = Date.parse(t.expires_at);
     if (Number.isNaN(at) || at <= now) return "expired";
     return at - now <= 7 * 86_400_000 ? "soon" : "active";
+}
+
+/** 還能用：沒撤銷也沒到期。/ Still works: neither revoked nor expired. */
+export function tokenWorks(t: Pick<ApiToken, "revoked_at" | "expires_at" | "never_expires">, now: number = Date.now()): boolean {
+    const s = tokenState(t, now);
+    return s === "active" || s === "soon";
+}
+
+/**
+ * 這把 token 的代理現在真的走得通嗎：token 還能用、限定的通道沒有被刪光（`tunnels: []` = 一條都不剩）、通道 token 綁的帳號
+ * 還在通道上。走不通就不必警告「可連到任何地方」——後端一律拒絕，也沒有東西要撤銷。
+ * Whether this token's proxy can be used at all right now: the token works, its tunnels are not all gone
+ * (`tunnels: []` = none left), and a tunnel token's account is still on the tunnel. When it cannot, "reaches anywhere"
+ * is not a warning to give: the backend refuses everything.
+ */
+export function proxyUsable(t: Pick<ApiToken, "revoked_at" | "expires_at" | "never_expires" | "tunnels"> & { account_missing?: boolean }, now: number = Date.now()): boolean {
+    return tokenWorks(t, now) && (t.tunnels === null || t.tunnels === undefined || t.tunnels.length > 0) && t.account_missing !== true;
 }
 
 /** 可以撤銷的（還沒撤銷、還沒到期）在前，新的在前。/ Live ones first, newest first. */

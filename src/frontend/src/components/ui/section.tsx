@@ -258,8 +258,12 @@ const noopSubscribe = () => () => {};
 const pick = (r: DOMRect) => ({ top: r.top, bottom: r.bottom });
 
 /** 屬性清單外框:凹槽底 + 細線分隔。/ Property list frame: well surface, hairline dividers. */
-export function PropertyList({ children, className }: { children: React.ReactNode; className?: string }) {
-    return <dl className={cn("@container divide-y divide-border rounded-lg border border-border bg-surface px-4", className)}>{children}</dl>;
+export function PropertyList({ children, className, ...props }: React.ComponentProps<"dl">) {
+    return (
+        <dl className={cn("@container divide-y divide-border rounded-lg border border-border bg-surface px-4", className)} {...props}>
+            {children}
+        </dl>
+    );
 }
 
 /** 清單夠寬是「標籤 值」兩欄,很窄(手機放大字)時標籤在上、值在下,值才不會被擠出去。

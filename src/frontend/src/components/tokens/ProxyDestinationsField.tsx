@@ -15,6 +15,7 @@ import { Section } from "@/components/ui/section";
 import { Segmented } from "@/components/ui/segmented";
 import { Textarea } from "@/components/ui/textarea";
 import { useI18n } from "@/lib/i18n";
+import { unlistedScopes } from "@/lib/apiTokens";
 import { MAX_DESTINATIONS, parseDestinations } from "@/lib/proxyDestinations";
 
 export function ProxyDestinationsField({
@@ -34,7 +35,7 @@ export function ProxyDestinationsField({
 }) {
     const { t, tn } = useI18n();
     const parsed = parseDestinations(text);
-    const unlimited = scopes.filter((s) => s === "browser:use" || s === "network:scan");
+    const unlimited = unlistedScopes(scopes);
     const code = (s: string) => (
         <code key={s} className="font-mono text-[0.75rem]">
             {s}

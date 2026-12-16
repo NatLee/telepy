@@ -23,6 +23,7 @@ import type { MachineToken } from "@/lib/machineTokens";
 import { CredentialList, type CredentialItem } from "./CredentialList";
 import { MachineTokenCreateDialog } from "./MachineTokenCreateDialog";
 import { MachineTokenInfoDialog } from "./MachineTokenFlow";
+import { TokenDetailsDialog } from "./TokenDetails";
 import { useMachineTokenItem } from "./machineTokenItem";
 
 export function MachineTokens({ tunnelId, tunnelName }: { tunnelId: number; tunnelName: string }) {
@@ -33,6 +34,7 @@ export function MachineTokens({ tunnelId, tunnelName }: { tunnelId: number; tunn
     const [creating, setCreating] = useState(false);
     const [createKey, setCreateKey] = useState(0);
     const [info, setInfo] = useState<{ token: MachineToken | null } | null>(null);
+    const [detailId, setDetailId] = useState<number | null>(null);
     const [pending, setPending] = useState<MachineToken | null>(null);
     const [shown, setShown] = useState<{ token: MachineToken; calls: MachineCall[] | null; more: boolean } | null>(null);
 
@@ -60,6 +62,7 @@ export function MachineTokens({ tunnelId, tunnelName }: { tunnelId: number; tunn
             where: tok.account ? t("machineTokens.as", { account: tok.account }) : "—",
             onOpen: () => setInfo({ token: tok }),
             openLabel: t("tokens.showPath", { name: tok.name }),
+            onInfo: () => setDetailId(tok.id),
             onCalls: () => void showCalls(tok),
             onRevoke: () => setPending(tok),
         })
@@ -106,6 +109,7 @@ export function MachineTokens({ tunnelId, tunnelName }: { tunnelId: number; tunn
                 <CredentialList items={items} view="list" nameHeader={t("machineTokens.colToken")} tunnelsHeader={t("machineTokens.colAccount")} />
             )}
             {rules !== null && <MachineTokenCreateDialog key={createKey} isOpen={creating} onClose={() => setCreating(false)} onCreate={create} rules={rules} tunnelName={tunnelName} />}
+            <TokenDetailsDialog item={items.find((i) => i.id === detailId) ?? null} token={tokens.find((x) => x.id === detailId) ?? null} tunnelsLabel={t("machineTokens.colAccount")} onClose={() => setDetailId(null)} />
             <MachineTokenInfoDialog isOpen={info !== null} onClose={() => setInfo(null)} token={info?.token} tunnelName={tunnelName} maxDays={rules?.limits.max_days} unusedDays={rules?.limits.unused_days} />
             <ConfirmDialog
                 isOpen={pending !== null}

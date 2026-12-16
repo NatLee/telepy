@@ -29,8 +29,9 @@ import { FlowLink, FlowNode, FlowPath } from "@/components/flow/PathFlow";
 import { SCOPE_META, ScopeCode } from "@/components/oauth/ConnectFlow";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { UNUSED_DAYS, lifeKindFor, scopeAbilities, tokenLanes, tokenLife, type ApiToken, type Lane, type LifeSpot, type TokenLifeKind } from "@/lib/apiTokens";
+import { UNUSED_DAYS, lifeKindFor, scopeAbilities, tokenLanes, proxyUsable, tokenLife, type ApiToken, type Lane, type LifeSpot, type TokenLifeKind } from "@/lib/apiTokens";
 import type { TranslationKey } from "@/locales/en";
+import { ProxyReachBlock } from "./ProxyReach";
 
 const LANE_TEXT: Record<Lane["id"], { title: TranslationKey; from: TranslationKey; fromSub: TranslationKey; link: TranslationKey; icon: typeof Laptop }> = {
     token: { title: "tokens.lane.token", from: "tokens.lane.tokenFrom", fromSub: "tokens.lane.tokenFromSub", link: "tokens.lane.tokenLink", icon: Laptop },
@@ -140,6 +141,8 @@ export function ApiTokenFlow({ token }: { token?: ApiToken | null }) {
                                 ))}
                             </div>
                         )}
+                        {/* 它的代理連得到哪裡（有 proxy:use 才有）。/ Where its proxy reaches (only with proxy:use). */}
+                        {mine && token && <ProxyReachBlock token={token} live={!lane.cut && proxyUsable(token)} className="pt-1" />}
                     </section>
                 );
             })}

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { OAUTH_SCOPES, TOKEN_SCOPES, scopeAbilities, scopeSummary, sortTokens, tokenExamples, tokenExpiryPresets, tokenExpiryValue, tokenLanes, tokenLife, lifeKindFor, tokenState, type ApiToken } from "./apiTokens.ts";
+import { OAUTH_SCOPES, TOKEN_SCOPES, scopeAbilities, scopeSummary, sortTokens, tokenExamples, tokenExpiryPresets, tokenExpiryValue, tokenLanes, tokenLife, lifeKindFor, proxyReach, proxyUsable, tokenState, tokenWorks, unlistedScopes, type ApiToken } from "./apiTokens.ts";
 
 const NOW = new Date(2026, 9, 27, 10, 0, 0); // local 2026-10-27 10:00
 
@@ -31,6 +31,14 @@ test("a token that never expires is never soon or expired; the diagram shows it 
     const never = { revoked_at: null, expires_at: null, never_expires: true };
     assert.equal(tokenState(never, NOW.getTime()), "active");
     assert.equal(tokenState({ ...never, revoked_at: "x" }, NOW.getTime()), "revoked");
+    assert.equal(tokenWorks(never, NOW.getTime()), true);
+    assert.equal(tokenWorks({ ...never, revoked_at: "x" }, NOW.getTime()), false);
+    // 代理走得通：token 有效、通道沒被刪光、通道 token 的帳號還在。/ The proxy is usable: live, tunnels not all gone, the account still there.
+    assert.equal(proxyUsable({ ...never, tunnels: null }, NOW.getTime()), true);
+    assert.equal(proxyUsable({ ...never, tunnels: [{ id: 1, name: "a" }] }, NOW.getTime()), true);
+    assert.equal(proxyUsable({ ...never, tunnels: [] }, NOW.getTime()), false, "its only tunnel was deleted");
+    assert.equal(proxyUsable({ ...never, tunnels: null, revoked_at: "x" }, NOW.getTime()), false);
+    assert.equal(proxyUsable({ ...never, tunnels: [{ id: 1, name: "a" }], account_missing: true }, NOW.getTime()), false);
     const dated = tokenLife("dated");
     assert.deepEqual(dated.spots.map((s) => s.id), ["made", "used", "expires"]);
     assert.equal(dated.spots.at(-1)?.state, "failed", "the date is where it stops");
@@ -83,4 +91,18 @@ test("scope summary: everything, read only, n of total", () => {
     // CLI 登入沒有 tunnels:manage：六項都有就是全部。/ A CLI sign-in can't hold tunnels:manage: all six = everything.
     assert.deepEqual(scopeSummary(["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use"], OAUTH_SCOPES), { kind: "all" });
     assert.deepEqual(scopeSummary(["mystery"], OAUTH_SCOPES), { kind: "some", count: 0, total: 6 });
+});
+
+test("where a token's proxy reaches: nothing to say without proxy:use, anywhere without a list, the list, or nothing", () => {
+    assert.equal(proxyReach(["tunnels:read", "ssh:exec"], null), null, "no proxy at all");
+    assert.equal(proxyReach(["tunnels:read"], ["db:5432"]), null, "a list means nothing without the scope");
+    // 沒清單 = 哪裡都行：清單上要標出來，不能跟有限制的看起來一樣。/ No list = anywhere, and the row has to say so.
+    assert.deepEqual(proxyReach(["tunnels:read", "proxy:use"], null), { kind: "any" });
+    assert.deepEqual(proxyReach(["proxy:use"], undefined), { kind: "any" }, "an older answer without the field");
+    assert.deepEqual(proxyReach(["proxy:use"], ["db:5432", "cache:*"]), { kind: "only", list: ["db:5432", "cache:*"] });
+    // 空清單不是「不限」：後端把讀不出來的清單當成空的，一律拒絕。/ An empty list is not "anywhere": the backend refuses everything.
+    assert.deepEqual(proxyReach(["proxy:use"], []), { kind: "none" });
+    // 清單只管代理。/ The list is the proxy's only.
+    assert.deepEqual(unlistedScopes(["tunnels:read", "proxy:use", "browser:use", "network:scan"]), ["browser:use", "network:scan"]);
+    assert.deepEqual(unlistedScopes(["tunnels:read", "proxy:use", "ssh:exec"]), []);
 });
