@@ -195,6 +195,14 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
     assert!(summary.contains("OpenSSH_") && summary.contains("loop") && summary.contains("keepalive ssh"), "{}", view.text);
     let crontab = std::fs::read_to_string(dir.join("crontab.txt")).unwrap();
     assert!(crontab.contains("@reboot") && crontab.contains(".sh"), "{crontab}");
+    // 裝置上不留 log：沒有 log 檔，迴圈與 crontab 都不往檔案寫，輸出有講怎麼看訊息。
+    // No log is kept on the device: no log file, neither the loop nor crontab writes to one, and the output says how to see the messages.
+    let files: Vec<String> = std::fs::read_dir(&ssh_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    assert!(!files.iter().any(|f| f.ends_with(".log")), "{files:?}");
+    assert!(!crontab.contains(".log") && crontab.contains(">/dev/null 2>&1") && r.out.contains("Logs: none kept on this device."), "{crontab}\n{}", r.out);
+    let record_stem = record.file_stem().unwrap().to_string_lossy().into_owned();
+    let runner = std::fs::read_to_string(ssh_dir.join(format!("{record_stem}.sh"))).unwrap();
+    assert!(runner.contains("reconnects forever") && !runner.contains(".log") && !runner.contains('>'), "{runner}");
 
     // --auto 真的加入：載體與包裝腳本放在金鑰旁、事實說裝了哪種、服務的 ssh 帶 ProxyCommand。
     // A real --auto join: the carrier and its wrapper next to the key, the facts say which one, the service's ssh has the ProxyCommand.

@@ -30,7 +30,7 @@ use serde_json::{json, Value};
 use crate::db::{self, tunnels::Tunnel};
 use crate::ssh::{device, exec};
 use crate::state::AppState;
-use crate::tunnel_service::{self, sh_quote, AccountResult, Item, Mode, Removal};
+use crate::tunnel_service::{self, AccountResult, Item, Mode, Removal};
 use crate::util::db_to_iso_utc_z;
 use names::Names;
 
@@ -499,7 +499,9 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     // 舊連線剛好自己斷了、備援已經自動接手：那也算數。/ The old one dropped and the standby already took over: fine too.
     let auto_promoted = !state.gateway.conn_alive(old_conn) && state.gateway.forward_conn(port).is_some_and(|c| c != old_conn);
     if state.gateway.standby_conn(port).is_none() && !auto_promoted {
-        run.report.log = service_log(&conn, &p, &names).await;
+        // 試跑的是實際裝上去的那組參數（沒有載體時裝的是 plain）。/ The trial run uses the arguments that were installed.
+        let installed = plain_args.as_deref().filter(|_| run.report.no_carrier).unwrap_or(&args);
+        run.report.log = service_log(&conn, &p, &names, installed).await;
         undo(&mut run, &conn, &p, &names, port).await;
         return Ok(run.fail("standby", "standby_timeout", "the new service did not connect to Telepy".into()).await);
     }
@@ -682,17 +684,22 @@ async fn undo(run: &mut Run<'_>, conn: &device::DeviceConn, p: &plan::Plan, name
     run.report.undo = Some(items);
 }
 
-/// 新服務自己的 log 最後幾行（它沒連上來時給人看為什麼）。/ The new service's last log lines.
-async fn service_log(conn: &device::DeviceConn, p: &plan::Plan, names: &Names) -> Option<String> {
+/// 新服務沒連上來時給人看為什麼：systemd / procd 讀系統自己的 log；迴圈與 launchd 在裝置上不留 log，所以迴圈把同一道
+/// 指令在前景試跑一次（`plan::try_once_script`），launchd 讀工作的狀態與上次結束碼。
+/// Why the new service did not connect: the system's own log for systemd / procd; a loop and launchd keep no log on
+/// the device, so a loop's command is run once in the foreground (`plan::try_once_script`) and launchd reports the
+/// job's state and last exit code.
+async fn service_log(conn: &device::DeviceConn, p: &plan::Plan, names: &Names, args: &[String]) -> Option<String> {
     let sudo = if p.sudo { "sudo -n " } else { "" };
     let cmd = match p.method {
         plan::Method::Systemd => format!("{sudo}journalctl -u {} -n 15 --no-pager 2>&1", names.unit()),
         plan::Method::SystemdUser => format!("journalctl --user -u {} -n 15 --no-pager 2>&1", names.unit()),
-        plan::Method::LaunchdDaemon | plan::Method::LaunchdAgent => format!("tail -n 15 {} 2>&1", sh_quote(&format!("{}/Library/Logs/{}", p.home, names.log()))),
-        plan::Method::Loop => format!("tail -n 15 {} 2>&1", sh_quote(&format!("{}/.ssh/{}", p.home, names.log()))),
+        plan::Method::LaunchdDaemon => format!("{sudo}launchctl print system/{} 2>&1 | grep -E '^[[:space:]]*(state|runs|last exit code) = '", names.launchd_label()),
+        plan::Method::LaunchdAgent => format!("{{ launchctl print gui/$(id -u)/{l} 2>/dev/null || launchctl print user/$(id -u)/{l} 2>&1; }} | grep -E '^[[:space:]]*(state|runs|last exit code) = '", l = names.launchd_label()),
+        plan::Method::Loop => plan::try_once_script(p, names, args)?,
         plan::Method::Procd => format!("{sudo}logread -e {} 2>&1 | tail -n 15", names.base()),
     };
-    let r = exec::run(&conn.device, &cmd, Duration::from_secs(15), 16 * 1024).await.ok()?;
+    let r = exec::run(&conn.device, &cmd, Duration::from_secs(25), 16 * 1024).await.ok()?;
     let text = r.stdout.text.trim().to_string();
     (!text.is_empty()).then_some(text)
 }

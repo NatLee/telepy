@@ -824,6 +824,8 @@ mod tests {
         assert!(s.contains("SSH_REMOTE_HOST: \"telepy.test\"") && s.contains("SSH_REMOTE_USER: telepy"));
         assert!(s.contains("grep -qxF 'ssh-ed25519 AAAAtest web-service' ~/.ssh/authorized_keys"), "append, never overwrite: {s}");
         assert!(s.contains("docker compose -f telepy-docker-compose.yml up -d"));
+        // 容器的 log 有上限（Docker 預設沒有）。/ The container's log is capped (Docker's default is not).
+        assert!(s.contains("    logging:\n      driver: json-file\n      options:\n        max-size: \"1m\"\n        max-file: \"1\"\n"), "{s}");
         assert!(!s.contains("ports:"), "the reverse port is bound on the Telepy server, not on the device");
         assert!(!s.contains("${"), "every placeholder must be substituted (compose would try to expand it): {s}");
         // 裝置上的名稱用安裝代號，不用隧道名稱。/ Named after the install id, not the tunnel.
@@ -834,6 +836,7 @@ mod tests {
         assert!(s.contains("KEY_FILE=/keys/dev.pem\n"), "{s}");
         assert!(s.contains("-v \"$KEY_FILE\":/id_rsa:ro"));
         assert!(s.contains("--add-host host.docker.internal:host-gateway"));
+        assert!(s.contains("  --log-driver json-file --log-opt max-size=1m --log-opt max-file=1 \\\n"), "{s}");
         assert!(s.contains("-e SSH_TUNNEL_PORT=0") && s.contains("-e SSH_TARGET_PORT=22") && s.contains("-e SSH_REMOTE_HOST=telepy.test"));
         assert!(s.contains("TELEPY_KEY='ssh-ed25519 AAAAtest web-service'"));
         assert!(s.contains(">> ~/.ssh/authorized_keys") && !s.contains(" > ~/.ssh/authorized_keys"), "append only: {s}");
@@ -876,7 +879,9 @@ mod tests {
         assert!(s.contains("| $SUDO tee \"$KNOWN_HOSTS\""), "{s}");
         assert!(s.contains("-o \"UserKnownHostsFile=/etc/ssh/telepy-k7m2q9xd.known_hosts\" -o \"HostKeyAlias=telepy-telepy.test-24242\" -i ~/.ssh/id_rsa -p 24242"), "{s}");
         assert!(s.contains("SERVICE_PATH=\"/etc/systemd/system/telepy-k7m2q9xd.service\"") && s.contains("Description=Telepy reverse tunnel k7m2q9xd\n"), "{s}");
-        assert!(s.contains("LogsDirectory=telepy-k7m2q9xd\n") && s.contains("systemctl restart telepy-k7m2q9xd.service"), "{s}");
+        assert!(s.contains("systemctl restart telepy-k7m2q9xd.service"), "{s}");
+        // 裝置上不留自己的 log 檔：訊息進 journal。/ No log file of its own on the device: the journal has it.
+        assert!(!s.contains("LogsDirectory") && !s.contains("AUTOSSH_LOGFILE=") && s.contains("journalctl -u telepy-k7m2q9xd") && s.contains("$SUDO rm -rf \"/var/log/telepy-k7m2q9xd\"\n"), "{s}");
         let (s, _) = render_script("powershell", &ctx).unwrap();
         assert!(s.contains("$knownHosts = \"$env:USERPROFILE\\.ssh\\telepy-k7m2q9xd.known_hosts\""), "{s}");
         assert!(s.contains("[IO.File]::WriteAllText($knownHosts, @'\ntelepy-telepy.test-24242 ssh-ed25519 AAAAgateway\ntelepy-telepy.test-24242 ssh-rsa AAAArsa\n'@"), "{s}");

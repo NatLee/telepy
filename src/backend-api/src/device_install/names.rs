@@ -51,6 +51,13 @@ impl Names {
     pub fn runner(&self) -> String {
         format!("{}.sh", self.base())
     }
+    /// 新迴圈沒連上來時，試跑一次的輸出暫放的地方（`plan::try_once_script`；讀完就刪）。
+    /// Where the output of one trial run rests when a new loop does not connect (deleted after reading).
+    pub fn try_log(&self) -> String {
+        format!("{}.try", self.base())
+    }
+    /// 以前的迴圈寫的 log。現在裝置上不留 log，這個名字只用來清掉舊的。/ The log older loops wrote. No log is kept
+    /// on the device now; the name is only used to clean an old one up.
     pub fn log(&self) -> String {
         format!("{}.log", self.base())
     }

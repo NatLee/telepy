@@ -185,6 +185,12 @@ The service, depending on what the device has:
 - **launchd**: `com.telepy.tunnel.<id>`, a LaunchDaemon with sudo or a LaunchAgent without.
 - **Neither**: a loop in `~/.ssh/telepy-<id>.sh` plus an `@reboot` crontab entry.
 
+No log file is kept on the device. A device that can't reach Telepy tries again every 10 seconds, and one line per try with no end to it is how a router's storage fills up. So the loop and the launchd job throw away what ssh prints, while procd and systemd hand it to `logread` and the journal, which keep themselves within a limit. What happened to the tunnel (connects, disconnects, refused attempts) is on Telepy's Logs page.
+
+- **To read ssh's own messages on a loop device**: run the ssh line from `~/.ssh/telepy-<id>.sh` by hand and watch what it prints. When a join's tunnel doesn't come up, the script does exactly that once and shows you the result.
+- **On a Mac**: `launchctl print system/com.telepy.tunnel.<id>` (`gui/<uid>/…` for a LaunchAgent) shows the job's state and last exit code.
+- **A device joined with an older script** still writes `~/.ssh/telepy-<id>.log` (`~/Library/Logs/telepy-<id>.log` on a Mac) until it gets a fresh service: run a new join command on it, or switch or reinstall how it connects on the tunnel page's Device to Telepy tab, which replaces the service without dropping the tunnel.
+
 And one line in the account's authorized_keys: Telepy's service key, appended once.
 
 ## 3. Running it again, and removing it
@@ -355,7 +361,7 @@ Nothing has been registered yet, so fix the cause and run the same command again
 
 ### After registration
 
-- `the tunnel did not come up within 120 seconds`: the service keeps retrying every 10 seconds, and Telepy shows the device once it connects. Check the logs from the `Logs:` line the script printed (`logread -e telepy-<id>`, `journalctl -u telepy-<id> -f`, or `tail -f` on the loop's log file), and make sure outbound TCP to the gateway's port is allowed.
+- `the tunnel did not come up within 120 seconds`: the service keeps retrying every 10 seconds, and Telepy shows the device once it connects. With a loop or launchd the script runs the tunnel's command once more itself and prints what it said; otherwise check the logs from the `Logs:` line it printed (`logread -e telepy-<id>` or `journalctl -u telepy-<id> -f`). Make sure outbound TCP to the gateway's port is allowed.
 - `login verified` says `NO: …` (the page: the tunnel is up, but the test login failed): fix the cause shown, then run a new command on the same device. It reuses the same tunnel.
 - `the tunnel is up, but Telepy has not finished checking the login`: open the device in Telepy from the link the script printed.
 - `the tunnel stops when <user> logs out`: a user service without sudo. Run `sudo loginctl enable-linger <user>`, or re-run with sudo. On a Mac without sudo, the LaunchAgent likewise only runs while you are logged in.

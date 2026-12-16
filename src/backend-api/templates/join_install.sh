@@ -499,9 +499,23 @@ write_uninstall() {
     return 0
 }
 
+# Why the tunnel did not come up, for the services that keep no log (the loop, launchd): the same command, once, in
+# the foreground and with a time limit, but without its -R, so this run can never become the tunnel itself (Telepy
+# would count it as connected, and it ends in 20 s). Its output goes to a file in this script's temporary directory,
+# not a pipe, so a helper it leaves behind cannot keep this script waiting.
+try_once() {
+    try_args=$(printf '%s\n' "$SSH_ARGS" | sed 's# -R 0:[^ ]* # #')
+    ( HOME=$TARGET_HOME; export HOME; with_timeout 20 $SSH_BIN $try_args ) > "$TMP/said" 2>&1 </dev/null || true
+    if [ -s "$TMP/said" ]; then tail -n 15 "$TMP/said"
+    else printf '%s\n' "(it printed nothing in 20 s)"; fi
+}
+
 # --- service installers; each sets SERVICE_KIND, SERVICE_NAME, SERVICE_FILE, BOOT (yes/no), RUNNING (yes/no/unknown), LOGS ---
 start_background() {
     RUNNER="$SSH_DIR/$UNIT.sh"
+    # No log is kept on the device: a device that cannot reach Telepy retries every 10 s, and a line per try with no
+    # end to it fills a small machine's storage. What ssh prints is thrown away; when the tunnel does not come up,
+    # this script runs the command once itself to show why (try_once). An earlier install wrote this file; it goes.
     LOG_FILE="$SSH_DIR/$UNIT.log"
     {
         printf '#!/bin/sh\n# Telepy reverse tunnel %s: reconnects forever.\nexport HOME=%s\n' "$INSTALL_ID" "$TARGET_HOME"
@@ -515,16 +529,21 @@ start_background() {
     [ "$CLIENT" = builtin ] && PATTERN="tunnel --identity $KEY "
     pkill -f "$RUNNER" 2>/dev/null || true
     pkill -f "$PATTERN" 2>/dev/null || true
-    nohup "$RUNNER" > "$LOG_FILE" 2>&1 &
-    FILES="$FILES $RUNNER $LOG_FILE"
-    LOGS="tail -f $LOG_FILE"
+    # An earlier join of this tunnel may have used another client, and that ssh still holds the old log open: both
+    # kinds that name this tunnel's own known_hosts file go (never by the key alone: another server may share it).
+    pkill -f "UserKnownHostsFile=$KNOWN_HOSTS " 2>/dev/null || true
+    pkill -f "tunnel --identity $KEY --known-hosts $KNOWN_HOSTS " 2>/dev/null || true
+    rm -f "$LOG_FILE"
+    nohup "$RUNNER" > /dev/null 2>&1 &
+    FILES="$FILES $RUNNER"
+    NO_LOGS="none kept on this device. To see what the tunnel's command prints, stop the loop and run it by hand: sh $RUNNER"
     SERVICE_KIND=loop; SERVICE_NAME=$RUNNER; SERVICE_FILE=$RUNNER
     sleep 1
     if pgrep -f "$RUNNER" >/dev/null 2>&1; then RUNNING=yes; else RUNNING=no; fi
     BOOT_CMD="pkill -f $RUNNER; pkill -f '$PATTERN'"
     BOOT=no
     if have crontab; then
-        if { crontab -l 2>/dev/null | grep -vF "$RUNNER"; printf '@reboot %s >%s 2>&1\n' "$RUNNER" "$LOG_FILE"; } | crontab - 2>/dev/null; then
+        if { crontab -l 2>/dev/null | grep -vF "$RUNNER"; printf '@reboot %s >/dev/null 2>&1\n' "$RUNNER"; } | crontab - 2>/dev/null; then
             if crontab -l 2>/dev/null | grep -qF "$RUNNER"; then BOOT=yes; fi
             BOOT_CMD="$BOOT_CMD; crontab -l 2>/dev/null | grep -vF $RUNNER | crontab -"
         fi
@@ -646,7 +665,8 @@ install_launchd() {
         DOMAIN="gui/$(id -u)"
         USER_KEY=""
     fi
-    mkdir -p "$TARGET_HOME/Library/Logs"
+    # No StandardErrorPath: launchd then throws away what ssh prints, and no log grows on the device (see
+    # start_background). An earlier install of this tunnel wrote one; it goes.
     LOG_FILE="$TARGET_HOME/Library/Logs/$UNIT.log"
     {
         printf '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -656,9 +676,8 @@ install_launchd() {
         printf '    <key>ProgramArguments</key>\n    <array>\n'
         for arg in $SSH_BIN $SSH_ARGS; do printf '        <string>%s</string>\n' "$arg"; done
         printf '    </array>\n    <key>RunAtLoad</key><true/>\n    <key>KeepAlive</key><true/>\n    <key>ThrottleInterval</key><integer>10</integer>\n'
-        printf '    <key>StandardErrorPath</key><string>%s</string>\n</dict>\n</plist>\n' "$LOG_FILE"
+        printf '</dict>\n</plist>\n'
     } > "$PLIST"
-    if [ "$IS_ROOT" -eq 1 ]; then chown "$TARGET_USER:$TARGET_GROUP" "$LOG_FILE" 2>/dev/null || true; fi
     launchctl bootout "$DOMAIN/$LABEL" >/dev/null 2>&1 || true
     if ! launchctl bootstrap "$DOMAIN" "$PLIST" >/dev/null 2>&1; then
         if [ "$IS_ROOT" -eq 0 ] && launchctl bootstrap "user/$(id -u)" "$PLIST" >/dev/null 2>&1; then
@@ -670,8 +689,9 @@ install_launchd() {
     sleep 1
     if launchctl print "$DOMAIN/$LABEL" 2>/dev/null | grep -q 'state = running'; then RUNNING=yes; else RUNNING=unknown; fi
     BOOT=yes
-    FILES="$FILES $PLIST $LOG_FILE"
-    LOGS="tail -f $LOG_FILE"
+    rm -f "$LOG_FILE"
+    FILES="$FILES $PLIST"
+    NO_LOGS="none kept on this device. The job's state and last exit code: launchctl print $DOMAIN/$LABEL"
     SERVICE_KIND=launchd; SERVICE_NAME=$LABEL; SERVICE_FILE=$PLIST
     say "installed the launchd job $LABEL"
     [ "$IS_ROOT" -eq 0 ] && { warn "as a LaunchAgent the tunnel runs while $CURRENT_USER is logged in; re-run with sudo to keep it running all the time"; BOOT=login; }
@@ -1572,7 +1592,7 @@ main() {
     FILES="$KEY $KEY.pub $KNOWN_HOSTS $RECORD $UNINSTALL"
     if [ "$CLIENT" = builtin ]; then FILES="$FILES $WS_FILES"
     elif [ "$VIA_WEB" -ne 0 ]; then FILES="$FILES $WS_FILES $WS_SH"; fi
-    LOGS=""
+    LOGS=""; NO_LOGS=""
     RUNNING=unknown; BOOT=unknown; SERVICE_KIND=""; SERVICE_NAME=""; SERVICE_FILE=""
     step "Starting the tunnel ($SERVICE_DESC)"
     remove_older_join
@@ -1653,6 +1673,7 @@ main() {
     say "Record: $RECORD"
     say "Uninstall: sh $UNINSTALL"
     [ -n "$LOGS" ] && say "Logs: $LOGS"
+    [ -n "$NO_LOGS" ] && say "Logs: $NO_LOGS"
     say ""
     say "State:"
     say "  files installed        yes"
@@ -1693,7 +1714,12 @@ main() {
             ;;
         *)
             say ""
-            die "the tunnel did not come up within 120 seconds. Check the logs above ($LOGS); outbound TCP to $GATEWAY_HOST:$GATEWAY_PORT must be allowed. The service keeps retrying every 10 s, and Telepy will show the device once it connects."
+            if [ -n "$NO_LOGS" ] && [ "$CLIENT" != builtin ]; then
+                say "The service keeps no log on this device, so its command is run once here, without the forward (20 s at most):"
+                try_once | sed 's/^/  /'
+                say ""
+            fi
+            die "the tunnel did not come up within 120 seconds. ${LOGS:+Check the logs ($LOGS); }outbound TCP to $GATEWAY_HOST:$GATEWAY_PORT must be allowed. The service keeps retrying every 10 s, and Telepy will show the device once it connects."
             ;;
     esac
 }
