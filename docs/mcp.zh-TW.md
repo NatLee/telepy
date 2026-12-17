@@ -171,7 +171,7 @@ shell 的行為細節請看 [互動 shell](#互動-shell)。
 
 | 工具 | 做什麼 |
 | --- | --- |
-| `browser_ports(tunnel_id, username?)` | 裝置現在正在聽的 port，網頁排前面，各附上要開的 `localhost` 網址。不做任何探測 |
+| `browser_ports(tunnel_id, username?, check?)` | 裝置現在正在聽的 port，網頁排前面，各附上要開的 `localhost` 網址。http / https 只是照 port 號猜的，會先從裝置連過去確認，給的就是真的網址（`check: false` 就不確認）；`check: silent` 表示沒有回應、網址仍是猜的 |
 | `browser_open(tunnel_id, username?, url?, idle_timeout_s?, max_lifetime_s?)` | 經裝置開一個遠端瀏覽器（Chromium），回傳 `browser_id`。可以順便打開 `url` |
 | `browser_navigate(browser_id, url)` | 前往網址（只收 http / https，沒寫就補 `https://`），等頁面載入，回傳最後的網址與標題 |
 | `browser_read(browser_id, selector?)` | 頁面文字：標題、網址、看得到的文字（最多 10 萬字）、連結。給 `selector` 就只讀一部分 |

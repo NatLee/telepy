@@ -255,6 +255,212 @@ async fn a_scan_lists_the_devices_own_services_its_gateway_and_what_changed() {
     assert!(last["message"].as_str().unwrap().contains("1 gone"), "{last}");
 }
 
+/// 一個 HTTPS 網頁（測試憑證）：每條連線回同一頁。/ An HTTPS page (the test certificate): the same page on every connection.
+async fn tls_web(title: &'static str) -> u16 {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let certs = vec![CertificateDer::from_pem_slice(include_bytes!("../src/desktop/testdata/vnc-cert.pem")).unwrap()];
+    let key = PrivateKeyDer::from_pem_slice(include_bytes!("../src/desktop/testdata/vnc-key.pem")).unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider())).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(certs, key).unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = l.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let Ok(mut s) = acceptor.accept(s).await else { return };
+                let mut buf = vec![0u8; 2048];
+                if s.read(&mut buf).await.unwrap_or(0) > 0 {
+                    let body = format!("<html><head><title>{title}</title></head></html>");
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes()).await;
+                    let _ = s.shutdown().await;
+                }
+            });
+        }
+    });
+    port
+}
+
+/// 像 Go 的 HTTPS 伺服器：TLS 就回網頁；收到明文請求只回一行純文字的 400（沒有標題）。/ Like a Go HTTPS server: a
+/// page over TLS; a plain request gets a bare text 400 with no title.
+async fn go_tls_web(title: &'static str) -> u16 {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let certs = vec![CertificateDer::from_pem_slice(include_bytes!("../src/desktop/testdata/vnc-cert.pem")).unwrap()];
+    let key = PrivateKeyDer::from_pem_slice(include_bytes!("../src/desktop/testdata/vnc-key.pem")).unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider())).with_safe_default_protocol_versions().unwrap().with_no_client_auth().with_single_cert(certs, key).unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(config));
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            let acceptor = acceptor.clone();
+            tokio::spawn(async move {
+                let mut first = [0u8; 1];
+                if s.peek(&mut first).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                if first[0] != 0x16 {
+                    let mut buf = vec![0u8; 2048];
+                    let _ = s.read(&mut buf).await;
+                    let _ = s.write_all(b"HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n").await;
+                    return;
+                }
+                let Ok(mut s) = acceptor.accept(s).await else { return };
+                let mut buf = vec![0u8; 2048];
+                if s.read(&mut buf).await.unwrap_or(0) > 0 {
+                    let body = format!("<html><head><title>{title}</title></head></html>");
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes()).await;
+                    let _ = s.shutdown().await;
+                }
+            });
+        }
+    });
+    port
+}
+
+/// SSH 那種先打招呼的服務，記下收到幾個位元組（確認不該送任何東西給它）。/ A service that greets first, counting what it receives.
+async fn greeter_counting() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    let got = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = got.clone();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            let count = count.clone();
+            tokio::spawn(async move {
+                let _ = s.write_all(b"SSH-2.0-OpenSSH_9.6\r\n").await;
+                let mut buf = vec![0u8; 2048];
+                while let Ok(n) = tokio::time::timeout(Duration::from_secs(5), s.read(&mut buf)).await.unwrap_or(Ok(0)) {
+                    if n == 0 {
+                        break;
+                    }
+                    count.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    (port, got)
+}
+
+/// 只聽 IPv6 loopback 的網頁（像 Node 的開發伺服器把 localhost 解析成 ::1）；這台機器沒有 ::1 就 None。
+/// A page on the IPv6 loopback only (like a Node dev server that resolved localhost to ::1); None without ::1 here.
+async fn v6_web(title: &'static str) -> Option<u16> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = TcpListener::bind("[::1]:0").await.ok()?;
+    let port = l.local_addr().ok()?.port();
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = l.accept().await {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 2048];
+                if s.read(&mut buf).await.unwrap_or(0) > 0 {
+                    let body = format!("<html><head><title>{title}</title></head></html>");
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes()).await;
+                }
+            });
+        }
+    });
+    Some(port)
+}
+
+/// 遠端瀏覽器面板的「猜測」：不在表裡的 port 照舊是猜的（`guess`）；確認時用這個人的裝置帳號從裝置連 localhost——
+/// 明文網頁是 http（帶標題）、TLS 網頁是 https、只聽 ::1 的也找得到、沒東西的回 null；`?check=true`（CLI）與 MCP 把
+/// 猜的一起確認，掃描看過的不再送請求；看不到這條通道的人、port 0 都被擋。
+/// The browser panel's guesses: ports outside the table stay guesses (`guess`); a check connects to localhost from the
+/// device as the person's account — a plain page is http (with its title), a TLS page https, one on ::1 only is found,
+/// nothing answers null; `?check=true` (the CLI) and MCP check the guesses together; someone who can't see the tunnel
+/// and port 0 are refused.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_browser_panel_checks_a_guessed_scheme_from_the_device() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine_with("box", &[("ubuntu", &[&lab.service])], MachineOpts { allow_jump: true, shell: true, ..Default::default() }).await;
+    let (novnc, novnc_requests, _novnc) = web_server("noVNC").await;
+    let pve = tls_web("Proxmox").await;
+    let dev_server = v6_web("Vite").await;
+    let dead = free_port();
+    let bin = boxm.account_home("ubuntu").join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let mut ss = format!("#!/bin/sh\necho 'LISTEN 0 128 0.0.0.0:{novnc} 0.0.0.0:*'\necho 'LISTEN 0 128 0.0.0.0:{pve} 0.0.0.0:*'\necho 'LISTEN 0 128 127.0.0.1:{dead} 0.0.0.0:*'\n");
+    if let Some(p) = dev_server {
+        ss.push_str(&format!("echo 'LISTEN 0 128 [::1]:{p} [::]:*'\n"));
+    }
+    write_exec(&bin.join("ss"), &ss);
+    let dev = lab.device(&alice, "box", &boxm).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let id = dev.tunnel_id;
+    let ports_url = format!("/api/reverse/server/{id}/remote-browser/ports");
+
+    // 列出來：都是猜的，什麼都沒連。/ Listed: all guesses, nothing connected to.
+    let r = app.get(&ports_url, Some(&alice.token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(r.json["ports"].as_array().unwrap().iter().all(|p| p["guess"] == true && p["check"].is_null()), "{}", r.json);
+    assert!(novnc_requests.lock().unwrap().is_empty(), "listing sends nothing");
+
+    // 一個一個確認。/ One by one.
+    let check = |port: u16| {
+        let token = alice.token.clone();
+        async move { app.get(&format!("/api/reverse/server/{id}/remote-browser/ports/{port}/check"), Some(&token)).await }
+    };
+    let r = check(novnc).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.json, json!({"port": novnc, "scheme": "http", "url": format!("http://localhost:{novnc}/"), "title": "noVNC"}));
+    assert_eq!(novnc_requests.lock().unwrap().len(), 1, "one GET");
+    assert!(novnc_requests.lock().unwrap()[0].starts_with("GET / HTTP/1.1\r\n"));
+    let r = check(pve).await;
+    assert_eq!((r.json["scheme"].as_str(), r.json["title"].as_str(), r.json["url"].as_str()), (Some("https"), Some("Proxmox"), Some(format!("https://localhost:{pve}/").as_str())), "{}", r.json);
+    let r = check(dead).await;
+    assert_eq!(r.json, json!({"port": dead, "scheme": null, "url": null, "title": null}));
+    if let Some(p) = dev_server {
+        let r = check(p).await;
+        assert_eq!((r.json["scheme"].as_str(), r.json["title"].as_str()), (Some("http"), Some("Vite")), "a page on ::1 only: {}", r.json);
+    }
+    assert_eq!(check(0).await.json["code"], "port");
+    // Go 的 HTTPS（明文只回一行 400）在表外的 port：是 https，不是那個 400。/ A Go HTTPS server off the table: https, not the 400.
+    let syncthing = go_tls_web("Syncthing").await;
+    let r = check(syncthing).await;
+    assert_eq!((r.json["scheme"].as_str(), r.json["title"].as_str()), (Some("https"), Some("Syncthing")), "{}", r.json);
+    // 先打招呼的（SSH 在 2222 之類）：不是網頁，什麼都不送給它。/ A service that greets first: not a page, nothing sent to it.
+    let (sshish, received) = greeter_counting().await;
+    assert_eq!(check(sshish).await.json["scheme"], Value::Null);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(received.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing is sent to a service that speaks first");
+    // 印表機的 9100、Chromium 擋的 6000：直接說不是，連都不連。/ A 9100 printer and Chromium's 6000: no, without connecting.
+    assert_eq!(check(9100).await.json["scheme"], Value::Null);
+    assert_eq!(check(6000).await.json["scheme"], Value::Null);
+    let mallory = lab.user("mallory").await;
+    assert_eq!(app.get(&format!("{ports_url}/{novnc}/check"), Some(&mallory.token)).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(app.get(&format!("{ports_url}/{novnc}/check?username=root"), Some(&alice.token)).await.json["code"], "username");
+
+    // `?check=true`：一次全部確認，網頁排前面、沒回應的照舊是猜的。/ All at once: pages first, the silent one stays a guess.
+    let r = app.get(&format!("{ports_url}?check=true"), Some(&alice.token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let brief = |v: &Value| -> Vec<(u64, String, bool, String)> {
+        v["ports"].as_array().unwrap().iter().map(|p| (p["port"].as_u64().unwrap(), p["web"].as_str().unwrap().to_string(), p["guess"].as_bool().unwrap(), p["url"].as_str().unwrap_or("-").to_string())).collect()
+    };
+    let got = brief(&r.json);
+    let dead_row = (dead as u64, "maybe".to_string(), true, format!("http://localhost:{dead}/"));
+    assert_eq!(got.last(), Some(&dead_row), "{}", r.json);
+    assert!(got.contains(&(pve as u64, "seen".into(), false, format!("https://localhost:{pve}/"))), "{}", r.json);
+    assert!(got.contains(&(novnc as u64, "seen".into(), false, format!("http://localhost:{novnc}/"))), "{}", r.json);
+    assert_eq!(r.json["ports"].as_array().unwrap().last().unwrap()["check"], "silent");
+
+    // MCP 預設就確認。/ MCP checks by default.
+    let token = mcp_token(app, &alice.token, "browser:use").await;
+    let (err, m) = call(app, &token, "browser_ports", json!({"tunnel_id": id})).await;
+    assert!(!err, "{m}");
+    assert_eq!(brief(&m).last(), Some(&dead_row), "{m}");
+    assert!(brief(&m).contains(&(pve as u64, "seen".into(), false, format!("https://localhost:{pve}/"))), "{m}");
+    let (_, m) = call(app, &token, "browser_ports", json!({"tunnel_id": id, "check": false})).await;
+    assert!(m["ports"].as_array().unwrap().iter().all(|p| p["guess"] == true), "check: false probes nothing: {m}");
+}
+
 /// 從 hub 收到的通知裡找某個 action（最多等 `secs` 秒）。/ Wait for a notification with that action.
 async fn hub_wait(rx: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<str>>, action: &str, secs: u64) -> Option<Value> {
     let until = tokio::time::Instant::now() + Duration::from_secs(secs);

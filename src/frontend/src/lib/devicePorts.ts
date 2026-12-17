@@ -18,6 +18,23 @@ export interface DevicePort {
     title: string | null;
     proto: string | null;
     loopback_only: boolean;
+    /** `scheme` 是照 port 號猜的（還沒有人連過）。舊後端沒有這欄。/ `scheme` is guessed from the port number (older backends omit it). */
+    guess?: boolean;
+    /** 確認的結果：`page` = 有網頁回應、`silent` = 沒有。/ A check's outcome: `page` = a page answered, `silent` = none did. */
+    check?: "page" | "silent" | null;
+}
+
+/**
+ * 確認一個 port 的答案（`GET …/remote-browser/ports/{port}/check`）：Telepy 用這個人的帳號從裝置連 localhost，
+ * 看回的是 http 還是 https。`scheme` = null：沒有網頁回應。
+ * One port's check (`GET …/remote-browser/ports/{port}/check`): Telepy connects to localhost from the device as this
+ * person's account and sees whether http or https answers. `scheme` null = no page answered.
+ */
+export interface PortCheckResult {
+    port: number;
+    scheme: "http" | "https" | null;
+    url: string | null;
+    title: string | null;
 }
 
 export interface DevicePortsData {
@@ -28,6 +45,46 @@ export interface DevicePortsData {
     /** 有沒有掃描看過裝置自己（名稱從那裡來）。/ Whether a scan has looked at the device itself (names come from it). */
     scanned: boolean;
     ports: DevicePort[];
+}
+
+/** 確認結果留多久（同一頁裡再打開面板不再連一次；「重新整理」會重新確認）。/ How long a check is reused (refresh re-checks). */
+export const CHECK_TTL_MS = 10 * 60_000;
+
+/**
+ * 套上確認結果（跟後端 `BrowsePort::apply` 一樣）：有網頁 → 不再是猜的、換成它的 scheme / 網址 / 標題、算「網頁」；
+ * 沒有 → 照舊是猜的，記下沒回應。
+ * Apply a check (as the backend's `BrowsePort::apply`): a page → no longer a guess, its scheme / URL / title, counted as
+ * a web page; none → still the guess, marked silent.
+ */
+export function applyCheck(p: DevicePort, c: PortCheckResult): DevicePort {
+    if (c.scheme && c.url) return { ...p, web: "seen", scheme: c.scheme, url: c.url, title: c.title ?? p.title, guess: false, check: "page" };
+    return { ...p, check: "silent" };
+}
+
+const RANK: Record<PortWeb, number> = { seen: 0, usual: 1, maybe: 2, no: 3 };
+
+/** 後端的順序：網頁（看過的、通常是、可能是），不是網頁的最後；同類照 port。/ The backend's order. */
+export function sortPorts(ports: DevicePort[]): DevicePort[] {
+    return [...ports].sort((a, b) => RANK[a.web] - RANK[b.web] || a.port - b.port);
+}
+
+/** 把已知的確認結果套上去再排好（打開面板時用快取的，分類一開始就對）。/ Apply known checks and re-sort (cached ones on open). */
+export function withChecks(ports: DevicePort[], checks: ReadonlyMap<number, PortCheckResult>): DevicePort[] {
+    return sortPorts(ports.map((p) => (checks.has(p.port) ? applyCheck(p, checks.get(p.port)!) : p)));
+}
+
+/** 還要確認的：猜的、而且還沒有答案。/ What still needs a check: guesses without an answer. */
+export function portsToCheck(ports: DevicePort[], known: ReadonlyMap<number, PortCheckResult>): number[] {
+    return ports.filter((p) => p.guess && p.url !== null && !known.has(p.port)).map((p) => p.port);
+}
+
+/** 格子上的 scheme 狀態：確定、猜的、確認中、確認過但沒回應。/ A tile's scheme state: sure, guessed, being checked, checked with no answer. */
+export type SchemeState = "sure" | "guess" | "checking" | "silent";
+
+export function schemeState(p: DevicePort, checking: boolean): SchemeState {
+    if (!p.guess) return "sure";
+    if (checking) return "checking";
+    return p.check === "silent" ? "silent" : "guess";
 }
 
 /** 瀏覽器打得開的（有網址）與不是網頁的；各自維持後端的順序。/ What the browser can open vs the rest, in the backend's order. */
@@ -84,11 +141,14 @@ const GENERIC = new Set(["HTTP", "HTTPS"]);
  * 這個 port 叫什麼：掃描讀到的標題 → 掃描認出的協定（不是網頁的）→ 常見服務名稱。網頁 port 的「HTTP / HTTPS」
  * 不算名字（鎖頭和說明已經講了）。
  * A port's name: the scan's title → the protocol the scan recognised (non-web) → the well-known service name. "HTTP" /
- * "HTTPS" isn't a name for a web port (the lock and the hint already say so).
+ * "HTTPS" isn't a name for a web port (the lock and the hint already say so). A port whose scheme is still a guess gets
+ * no name from the table either (8006 says Proxmox, and on a Raspberry Pi it is someone's noVNC): its address shows
+ * until the check brings the page's real title. / 還在猜的 port 也不用常見名稱（8006 不一定是 Proxmox），確認後才有真的標題。
  */
 export function portName(p: DevicePort, known: (port: number) => string | null): string | null {
     if (p.title) return p.title;
     if (p.proto && p.proto !== "http" && p.proto !== "https") return p.proto.toUpperCase();
+    if (p.guess) return null;
     const name = known(p.port);
     if (!name || (p.url !== null && GENERIC.has(name))) return null;
     return name;

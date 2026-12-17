@@ -168,6 +168,8 @@ impl Feature {
 /// open: stopping / pinging a running session, unsharing, deleting your own keys, listing connected apps — taking
 /// access away always works.
 pub fn for_route(method: &str, path: &str) -> Option<Feature> {
+    // axum 把 HEAD 交給 GET 的 handler（只是不回內文）：擋 GET 的也要擋 HEAD。/ axum runs the GET handler for HEAD: gate it the same.
+    let method = if method == "HEAD" { "GET" } else { method };
     let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
     use Feature::*;
     let f = match (method, segs.as_slice()) {
@@ -197,6 +199,7 @@ pub fn for_route(method: &str, path: &str) -> Option<Feature> {
 
         ("POST", ["api", "reverse", "server", _, "remote-browser", "start"]) => RemoteBrowser,
         ("GET", ["api", "reverse", "server", _, "remote-browser", "ports"]) => RemoteBrowser,
+        ("GET", ["api", "reverse", "server", _, "remote-browser", "ports", _, "check"]) => RemoteBrowser,
         // 腳本開的瀏覽器（MCP browser_* 的 REST 版）；列出與關閉不擋。/ Scripted browsers; listing and closing stay open.
         ("POST", ["api", "browser", "sessions", ..]) => RemoteBrowser,
         ("GET", ["api", "browser", "sessions", _, _]) => RemoteBrowser,
@@ -571,6 +574,8 @@ mod tests {
             ("GET", "/api/sftp/shell/4/root", None),
             ("POST", "/api/reverse/server/4/remote-browser/start", Some(RemoteBrowser)),
             ("GET", "/api/reverse/server/4/remote-browser/ports", Some(RemoteBrowser)),
+            ("GET", "/api/reverse/server/4/remote-browser/ports/8006/check", Some(RemoteBrowser)),
+            ("HEAD", "/api/reverse/server/4/remote-browser/ports/8006/check", Some(RemoteBrowser)),
             ("POST", "/api/browser/sessions", Some(RemoteBrowser)),
             ("POST", "/api/browser/sessions/aib_1/click", Some(RemoteBrowser)),
             ("GET", "/api/browser/sessions/aib_1/screenshot", Some(RemoteBrowser)),

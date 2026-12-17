@@ -11,10 +11,16 @@
  * one port per line that opens on a click (a stopped browser starts on it, a running one opens a new tab). Search runs
  * over everything, then the list pages, so the height stays put however many ports there are. A small path on top shows
  * why the address is localhost: this browser ─SSH─ localhost on the device.
+ *
+ * 照 port 號猜 http / https 的格子標「猜測」，Telepy 在背景從裝置確認時換成「確認中」，答案回來就原地換上（確定的
+ * 樣子、真的網址和標題）；沒回應的標「沒回應」。點一個還在猜的格子會先等它的確認，不會先開錯的網址。
+ * Tiles whose http / https is guessed from the port number say "guessed"; while Telepy checks them from the device they
+ * say "checking", and the answer is swapped in place (sure, with the real URL and title); silence says "no answer". A
+ * click on a guess waits for its check first, so the wrong address is never opened.
  */
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Cpu, Info, Lock, MonitorPlay, Search } from "lucide-react";
+import { Cpu, Info, Loader2, Lock, MonitorPlay, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -23,7 +29,8 @@ import { Pagination } from "@/components/ui/pagination";
 import { RefreshButton } from "@/components/ui/refresh-button";
 import { useFeatures } from "@/hooks/useFeatures";
 import { usePagination } from "@/hooks/usePagination";
-import { emptyKey, groupKey, groupPorts, matchPort, portName, PORT_GROUPS, shownGroup, type DevicePortsData, type PortGroup } from "@/lib/devicePorts";
+import type { PortChecks } from "@/hooks/useDevicePorts";
+import { applyCheck, emptyKey, groupKey, groupPorts, matchPort, portName, PORT_GROUPS, schemeState, shownGroup, type DevicePort, type DevicePortsData, type PortGroup, type SchemeState } from "@/lib/devicePorts";
 import { serviceName } from "@/lib/lanConnect";
 import { useI18n } from "@/lib/i18n";
 import { pageSlice } from "@/lib/pagination";
@@ -69,6 +76,8 @@ export interface DevicePortsProps {
     error: string | null;
     onRefresh: () => Promise<boolean>;
     onOpen: (url: string) => void;
+    /** 背景確認（猜的 scheme）。沒給 = 不確認，照舊。/ Background checks of guessed schemes; absent = none, as before. */
+    checks?: PortChecks;
     /** 瀏覽器已經開著：點了是開新分頁。/ The browser is running: a click opens a new tab. */
     running?: boolean;
     /** 外框已經有標題（手機的底部面板）：不畫自己的標題列，重新整理放到說明那一行。/ The container already has a title (the phone sheet): no header row of its own, refresh moves to the intro line. */
@@ -76,7 +85,7 @@ export interface DevicePortsProps {
     className?: string;
 }
 
-export function DevicePorts({ serverId, username, data, loading, error, onRefresh, onOpen, running = false, headless = false, className }: DevicePortsProps) {
+export function DevicePorts({ serverId, username, data, loading, error, onRefresh, onOpen, checks, running = false, headless = false, className }: DevicePortsProps) {
     const { t } = useI18n();
     const { has } = useFeatures();
     const [query, setQuery] = useState("");
@@ -85,9 +94,45 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
     const sectionRef = useRef<HTMLElement>(null);
     const wide = useWide(sectionRef);
     const perPage = wide ? ROWS * 2 : ROWS;
+    const [opening, setOpening] = useState<number | null>(null);
+    // 最後一次點擊才算：連點兩下只開一次，等確認時又點了別格就開後來那格（同步的 ref，state 要下一次 render 才看得到）。
+    // Only the latest click counts: a double click opens once, and another tile clicked while one waits wins (a ref:
+    // state only shows on the next render).
+    const clickRef = useRef(0);
+    // 點下去時瀏覽器開著沒有：等確認的時候它停了 / 斷了（或剛開好），這次點擊就作廢，免得又開一個瀏覽器。
+    // Whether the browser ran at the click: if that changed while waiting (stopped, lost, just started), the click is void.
+    const runningRef = useRef(running);
+    useEffect(() => {
+        runningRef.current = running;
+    }, [running]);
     const all = data?.ports ?? [];
-    const named = all.map((p) => ({ p, name: portName(p, serviceName) }));
+    // 分類照打開時的樣子（`all`），格子顯示確認後的樣子（`view`）：答案回來只換格子的內容，不在眼前搬家。
+    // Kinds follow the list as it was opened (`all`); tiles show the checked state (`view`): an answer changes the tile, never its place.
+    const view = (p: DevicePort): DevicePort => {
+        const r = checks?.results.get(p.port);
+        return r ? applyCheck(p, r) : p;
+    };
+    const stateOf = (p: DevicePort): SchemeState => schemeState(view(p), opening === p.port || !!checks?.pending.has(p.port));
+    const named = all.map((p) => ({ p, name: portName(view(p), serviceName) }));
     const nameOf = new Map(named.map(({ p, name }) => [p.port, name]));
+    // 點一個還在猜的：先等確認，再開確認到的網址（等不到或沒回應 = 照猜的開）。/ A guess: wait for its check, then open what answered.
+    const open = async (p: DevicePort) => {
+        const v = view(p);
+        if (!v.url) return;
+        // 同一格還在等：第二下不再開一次（第一下照常開）。/ The same tile already waiting: the second click adds nothing.
+        if (opening === p.port && v.guess) return;
+        const mine = ++clickRef.current;
+        if (!v.guess || !checks || v.check === "silent") {
+            setOpening(null);
+            return onOpen(v.url);
+        }
+        const wasRunning = runningRef.current;
+        setOpening(p.port);
+        const r = await checks.ensure(p.port);
+        if (mine !== clickRef.current) return;
+        setOpening(null);
+        if (r !== undefined && runningRef.current === wasRunning) onOpen(r?.url ?? v.url);
+    };
     const totals = groupPorts(all);
     const found = groupPorts(named.filter(({ p, name }) => matchPort(p, query, name)).map(({ p }) => p));
     const group = shownGroup(found, chosen);
@@ -95,12 +140,14 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
     const groups = PORT_GROUPS.filter((g) => totals[g].length > 0);
     const pager = usePagination(rows.length, { storageKey: "telepy.browserPortsPageSize", resetKey: `${group}|${query}|${perPage}`, sizes: [perPage] });
     const unnamed = !!data && !data.scanned && totals.maybe.length > 0;
+    const guessing = rows.some((p) => view(p).guess);
     // 這一類的一句說明：不是網頁 = 瀏覽器打不開；可能是網頁 + 沒掃過 = 名稱要靠網路掃描。
     // The kind's one-line hint: not web pages = the browser can't open them; maybe + never scanned = names need a scan.
     const hint: React.ReactNode =
         group === "no" ? t("browser.ports.otherHint")
         : unnamed && group === "maybe" ? (
             <>
+                {guessing && <>{t("browser.ports.guessHint")}{" "}</>}
                 {t("browser.ports.scanHint")}{" "}
                 {has("network") && (
                     <Link href={`/tunnels/network?tunnel=${serverId}`} className="underline underline-offset-2 hover:text-foreground">
@@ -108,7 +155,8 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
                     </Link>
                 )}
             </>
-        ) : null;
+        ) : guessing ? t("browser.ports.guessHint")
+        : null;
 
     return (
         <section ref={sectionRef} className={cn("@container rounded-lg border border-border bg-background/60", className)} aria-label={t(running ? "browser.ports.title" : "browser.ports.titleStart")}>
@@ -211,20 +259,28 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
                                 <p className="grid place-items-center px-1 text-sm text-muted-foreground" style={{ height: GRID_HEIGHT }}>{t("browser.ports.noMatch", { query: query.trim() })}</p>
                             ) : (
                                 <ul data-refresh-list className="grid grid-cols-1 gap-1.5 @lg:grid-cols-2" style={{ gridTemplateRows: `repeat(${ROWS}, ${CELL})`, height: GRID_HEIGHT }}>
-                                    {pageSlice(rows, pager.page, pager.size).map((p) => {
+                                    {pageSlice(rows, pager.page, pager.size).map((base) => {
+                                        const p = view(base);
+                                        const state = stateOf(base);
                                         const name = nameOf.get(p.port) ?? null;
                                         const second = name ?? (p.url ? p.url.replace(/^https?:\/\//, "") : null);
                                         const cell = (
                                             <>
-                                                <span className="flex w-full items-center gap-1.5">
+                                                <span className="flex w-full min-w-0 items-center gap-1.5">
                                                     <span className="font-mono text-sm text-foreground">:{p.port}</span>
-                                                    {p.scheme === "https" && <Lock size={12} className="shrink-0 text-muted-foreground" aria-label="HTTPS" />}
+                                                    {state === "sure" && p.scheme === "https" && <Lock size={12} className="shrink-0 text-muted-foreground" aria-label="HTTPS" />}
                                                     {p.loopback_only && (
                                                         <span className="ml-auto shrink-0 text-xs text-muted-foreground" title={t("browser.ports.loopback")}>{t("browser.ports.loopbackShort")}</span>
                                                     )}
                                                 </span>
                                                 {/* 名稱只佔一行（格子高度固定），完整的在滑過提示。/ One line for the name (fixed cell height); the full name is in the tooltip. */}
-                                                {second && <span className={cn("block w-full truncate", name ? "text-sm text-foreground" : "font-mono text-xs text-muted-foreground")}>{second}</span>}
+                                                {/* 還在猜的格子沒有名稱，第二行原本只是 localhost:<port>/：換成猜測 / 確認中 / 沒回應，整行的寬度都給它。
+                                                    A guessed tile has no name and its second line only repeated localhost:<port>/: the guess / checking / no-answer label takes the whole line. */}
+                                                {p.url && state !== "sure" ? (
+                                                    <SchemeLabel state={state} scheme={p.scheme} />
+                                                ) : (
+                                                    second && <span className={cn("block w-full truncate", name ? "text-sm text-foreground" : "font-mono text-xs text-muted-foreground")}>{second}</span>
+                                                )}
                                             </>
                                         );
                                         const box = "flex h-full w-full min-w-0 flex-col justify-center rounded-md border border-border bg-card px-2.5 text-left";
@@ -233,8 +289,9 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
                                                 {p.url ? (
                                                     <button
                                                         type="button"
-                                                        onClick={() => p.url && onOpen(p.url)}
-                                                        title={[name, t("browser.ports.open", { url: p.url }), p.loopback_only ? t("browser.ports.loopback") : null].filter(Boolean).join("\n")}
+                                                        onClick={() => void open(base)}
+                                                        aria-busy={state === "checking" || undefined}
+                                                        title={[name, t("browser.ports.open", { url: p.url }), state === "sure" ? null : t(SCHEME_TITLE[state]), p.loopback_only ? t("browser.ports.loopback") : null].filter(Boolean).join("\n")}
                                                         className={cn(box, "transition-colors hover:border-primary/60 hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring")}
                                                     >
                                                         {cell}
@@ -258,5 +315,31 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
                 )}
             </div>
         </section>
+    );
+}
+
+const SCHEME_TITLE = { guess: "browser.ports.guessTitle", checking: "browser.ports.checkingTitle", silent: "browser.ports.silentTitle" } as const;
+
+/**
+ * 還在猜的格子的第二行：「猜測 https」（確認中前面多一個小圈圈）、沒回應寫出來；確定的格子不用它（https 有鎖頭）。
+ * A guessed tile's second line: "guessed https" (with a small spinner while it is checked), or "no answer"; sure tiles
+ * don't use it (https has the lock).
+ */
+function SchemeLabel({ state, scheme }: { state: SchemeState; scheme: DevicePort["scheme"] }) {
+    const { t } = useI18n();
+    if (state === "sure" || !scheme) return null;
+    if (state === "checking") {
+        return (
+            <span className="flex w-full min-w-0 items-center gap-1 text-xs text-muted-foreground" role="status">
+                <Loader2 size={12} className="shrink-0 animate-spin" aria-hidden />
+                <span className="truncate underline decoration-dotted underline-offset-2">{t("browser.ports.guessScheme", { scheme })}</span>
+                <span className="sr-only">{t("browser.ports.checking")}</span>
+            </span>
+        );
+    }
+    return (
+        <span className="block w-full min-w-0 truncate text-xs text-muted-foreground">
+            <span className="underline decoration-dotted underline-offset-2">{t(state === "silent" ? "browser.ports.silent" : "browser.ports.guessScheme", { scheme })}</span>
+        </span>
     );
 }

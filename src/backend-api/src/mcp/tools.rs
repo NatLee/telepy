@@ -770,7 +770,7 @@ impl TelepyMcp {
         Ok(CallToolResult::structured(body))
     }
 
-    #[tool(description = "The ports a tunnel's device listens on right now (asked of the device with ss / netstat / lsof; nothing is probed), web pages first. Each port says whether it is a web page (`web`: seen by the last scan / a usual web port / maybe / no) and the `url` to give browser_open or browser_navigate — always localhost, because the browser connects from the device. Use it instead of running a command to find what a device serves.", annotations(title = "Device ports", read_only_hint = true, destructive_hint = false, open_world_hint = false))]
+    #[tool(description = "The ports a tunnel's device listens on right now (asked of the device with ss / netstat / lsof), web pages first. Each port says whether it is a web page (`web`: seen / a usual web port / maybe / no) and the `url` to give browser_open or browser_navigate — always localhost, because the browser connects from the device. A port whose http / https is only guessed from its number (`guess: true`) is first connected to from the device (`check`, default true: a GET or two per port, up to 10 s in all; false = nothing is sent). Afterwards `check: page` = a page answered and `url` is the real one; `check: silent` = nothing answered and `url` is still the guess; `guess: true` with no `check` = not checked (turned off, or out of time). Use it instead of running a command to find what a device serves.", annotations(title = "Device ports", read_only_hint = true, destructive_hint = false, open_world_hint = true))]
     async fn browser_ports(&self, Extension(parts): Extension<axum::http::request::Parts>, Parameters(args): Parameters<BrowserPortsArgs>) -> Result<CallToolResult, ErrorData> {
         let p = principal(&parts)?;
         let started = Instant::now();
@@ -792,7 +792,7 @@ impl TelepyMcp {
         if tunnel.require_step_up {
             return Ok(fail(STEP_UP_REFUSAL.to_string()));
         }
-        let out = crate::api::remote_browser::device_ports(&self.state, &p.user, &tunnel, args.username.as_deref().filter(|u| !u.is_empty())).await;
+        let out = crate::api::remote_browser::device_ports(&self.state, &p.user, &tunnel, args.username.as_deref().filter(|u| !u.is_empty()), args.check.unwrap_or(true)).await;
         let (detail, error) = match &out {
             Ok(v) => (Some(format!("{} ports as {}", v["ports"].as_array().map(Vec::len).unwrap_or(0), v["username"].as_str().unwrap_or("?"))), None),
             Err(e) => (None, e.body.get("error").and_then(Value::as_str).map(str::to_string)),
@@ -800,7 +800,7 @@ impl TelepyMcp {
         self.audit(&p, "browser_ports", started, Audit { tunnel_id: Some(tunnel.id), detail, error: error.clone(), ..Default::default() }).await;
         match out {
             Ok(mut v) => {
-                v.put("hint", json!("Open a port's url with browser_open (tunnel_id + url) or browser_navigate. `web: no` ports are not web pages."));
+                v.put("hint", json!("Open a port's url with browser_open (tunnel_id + url) or browser_navigate. `web: no` ports are not web pages; `guess: true` = its http / https is only guessed from the port number (`check: silent` = nothing answered)."));
                 Ok(CallToolResult::structured(v))
             }
             Err(_) => Ok(fail(error.unwrap_or_else(|| "The device's ports could not be listed.".to_string()))),

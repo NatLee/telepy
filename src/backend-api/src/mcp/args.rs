@@ -220,6 +220,8 @@ pub struct BrowserPortsArgs {
     pub tunnel_id: i64,
     /// Device account to ask as; omit for the tunnel's default
     pub username: Option<String>,
+    /// Connect to each port whose http / https is only guessed from its number and report what answered (default true; false = nothing is probed)
+    pub check: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

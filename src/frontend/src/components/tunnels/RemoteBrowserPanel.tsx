@@ -23,7 +23,7 @@ import { TOUCH_MODE_KEY, type TouchMode } from "@/lib/touchpad";
 import { isZoomed } from "@/lib/pageZoom";
 import { ZoomOverlay } from "@/components/tunnels/ZoomOverlay";
 import { afterStart, browserLine, browserSteps, BROWSER_STEPS, startTarget, type BrowserStepEvent } from "@/lib/browserStart";
-import { portName } from "@/lib/devicePorts";
+import { applyCheck, portName } from "@/lib/devicePorts";
 import { serviceName } from "@/lib/lanConnect";
 import type { RunPhase } from "@/lib/progressSteps";
 import { useNotificationHandlers } from "@/lib/websocket";
@@ -718,6 +718,13 @@ export function RemoteBrowserPanel({
             void startSession();
         }
     }, [openTab, startSession]);
+    // 執行中的「Port」選單：只開分頁（或排隊），絕不啟動新的瀏覽器——點了以後在等確認時瀏覽器斷了，晚到的答案不該又開一個。
+    // The running "Ports" menu only opens a tab (or queues one), never starts a browser: if the browser was lost while a
+    // click waited for its check, the late answer must not start another.
+    const openPortAsTab = useCallback((url: string) => {
+        if (phaseRef.current === "connected" || phaseRef.current === "connecting") openPort(url);
+        else setPortsOpen(false);
+    }, [openPort]);
     // 固定大小的選項：比網站上限大的不列（第一個一定在，超過時會被等比縮小）。/ The fixed sizes on offer: none above the site's limit (the first always stays, scaled down if it must be).
     const maxNow = active ? maxResolutionRef.current : null;
     const fixedChoices = FIXED_SIZES.filter((id, i) => i === 0 || !maxNow || fixedSizeOf(id).width <= maxNow);
@@ -738,7 +745,9 @@ export function RemoteBrowserPanel({
     // card, with this start's page on the left. After a failure it stays on the start screen, stopped on that step.
     const nameOfPort = (port: number) => {
         const p = ports.data?.ports.find((x) => x.port === port);
-        return p ? portName(p, serviceName) : serviceName(port);
+        // 背景確認拿到的標題優先（8006 的 noVNC 不該叫 Proxmox）。/ A check's title first (8006's noVNC isn't "Proxmox").
+        const checked = ports.checks.results.get(port);
+        return p ? portName(checked ? applyCheck(p, checked) : p, serviceName) : serviceName(port);
     };
     const path = (
         <BrowserStartPath
@@ -796,7 +805,7 @@ export function RemoteBrowserPanel({
                                 <Network size={14} />
                             </Button>
                             <Modal isOpen={portsOpen} onClose={() => setPortsOpen(false)} title={t("browser.ports.title")} icon={<Network />} size="2xl" bodyClassName="p-0">
-                                <DevicePorts serverId={serverId} username={username} data={ports.data} loading={ports.loading} error={ports.error} onRefresh={ports.refresh} onOpen={openPort} running headless className="border-0 bg-transparent" />
+                                <DevicePorts serverId={serverId} username={username} data={ports.data} loading={ports.loading} error={ports.error} onRefresh={ports.refresh} onOpen={openPortAsTab} checks={ports.checks} running headless className="border-0 bg-transparent" />
                             </Modal>
                         </>
                     ) : (
@@ -807,7 +816,7 @@ export function RemoteBrowserPanel({
                                 </Button>
                             </PopoverTrigger>
                             <PopoverContent align="end" className="w-[min(40rem,calc(100vw-2rem))] max-h-[70vh] overflow-auto p-0">
-                                <DevicePorts serverId={serverId} username={username} data={ports.data} loading={ports.loading} error={ports.error} onRefresh={ports.refresh} onOpen={openPort} running className="border-0 bg-transparent" />
+                                <DevicePorts serverId={serverId} username={username} data={ports.data} loading={ports.loading} error={ports.error} onRefresh={ports.refresh} onOpen={openPortAsTab} checks={ports.checks} running className="border-0 bg-transparent" />
                             </PopoverContent>
                         </Popover>
                     )
@@ -1011,7 +1020,7 @@ export function RemoteBrowserPanel({
                                     {t("browser.start.or")}
                                     <span className="h-px flex-1 bg-border" />
                                 </div>
-                                <DevicePorts serverId={serverId} username={username} data={ports.data} loading={ports.loading} error={ports.error} onRefresh={ports.refresh} onOpen={openPort} />
+                                <DevicePorts serverId={serverId} username={username} data={ports.data} loading={ports.loading} error={ports.error} onRefresh={ports.refresh} onOpen={openPort} checks={ports.checks} />
                             </>
                         )}
                     </div>
