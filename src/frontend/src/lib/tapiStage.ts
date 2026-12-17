@@ -530,3 +530,32 @@ export function stampAt(slot: number, t: number, seed = 3): { x: number; y: numb
     const alpha = age < 0.18 ? settle : age > life - 1.2 ? Math.max(0, (life - age) / 1.2) : 1;
     return { x, y, kind, alpha, scale, tilt };
 }
+
+/* ── 寬版（授權頁）的 Tapi 位置 / Where Tapi sits on the wide (approval) page ── */
+
+/**
+ * Tapi 這組（對話框、Tapi、字標）黏著時的 `top`（相對畫面，px）：放在「這一列在畫面上看得到的那段」正中間——卡片比畫面高時
+ * 捲到中段就是畫面正中，剛開始捲（上面還看得到頁首）和捲到底時跟著看得到的那段走；整張卡片都在畫面裡就對齊卡片中線。
+ * 這組比看得到的那段高時貼齊那段的頂端（對話框先看得到）。不會跑到這一列外面（列的底由 sticky 自己擋）。`view` = 畫面上看得到的
+ * 範圍（相對視窗；螢幕鍵盤打開時比視窗矮）。
+ * The sticky `top` (px, viewport) of the Tapi group (bubble, Tapi, wordmark): the middle of the part of the row that is
+ * on screen — the screen's middle while a tall card scrolls, following the visible part near the top (header still
+ * showing) and at the end, the card's middle when the whole card is in view. A group taller than that part sits at its
+ * top (the bubble first). Never above the row (sticky itself keeps it above the row's bottom). `view` = what is on
+ * screen (viewport coordinates; shorter than the window while an on-screen keyboard is open).
+ */
+export function tapiStickyTop(row: { top: number; bottom: number }, view: { top: number; bottom: number }, group: number): number {
+    const from = Math.max(row.top, view.top);
+    const to = Math.min(row.bottom, view.bottom);
+    const room = to - from;
+    return Math.round(room > group ? from + (room - group) / 2 : from);
+}
+
+/**
+ * 左欄可以往下伸進格子底部留白多少（px）：卡片至少比這組加上留白還高時才伸（這時這一列由卡片撐高，伸了不會讓卡片跟 Tapi
+ * 對不齊）；否則 0。/ How far (px) the column may reach into the grid's bottom padding: only when the card is at least
+ * the group plus the padding tall (the card sets the row's height then, so reaching changes no alignment); else 0.
+ */
+export function tapiSpareBelow(card: number, group: number, pad: number): number {
+    return pad > 0 && card >= group + pad ? pad : 0;
+}

@@ -49,6 +49,8 @@ import {
     moodLine,
     pixelWord,
     sceneSprite,
+    tapiSpareBelow,
+    tapiStickyTop,
     type TapiFlash,
     type TapiFocus,
     type TapiMood,
@@ -496,6 +498,86 @@ function Wordmark() {
     );
 }
 
+/**
+ * 寬版（授權頁）Tapi 這組的 sticky `top`：捲動、改視窗大小、卡片或這組變高變矮時重算（lib/tapiStage `tapiStickyTop`）。
+ * 數值沒變就不寫，所以捲到中段時它就是普通的 sticky，跟著畫面不會抖；只在頭尾（看得到的那段在變）才跟著更新。
+ * 窄版面（單欄）不黏，`top` 清掉。在預覽的 iframe 裡量的是那個 iframe 的視窗。
+ * The wide (approval) page's sticky `top` for the Tapi group, recomputed on scroll, resize and when the card or the
+ * group changes size (lib/tapiStage `tapiStickyTop`). Unchanged values are not written, so mid-card it is a plain
+ * sticky and does not jitter; it only moves near the top and the end, where the visible part changes. In the single
+ * column layout nothing sticks and `top` is cleared. Inside the preview iframe it measures that iframe's window.
+ */
+function useCentredGroup(on: boolean, card: React.RefObject<HTMLDivElement | null>) {
+    const column = useRef<HTMLDivElement>(null);
+    const group = useRef<HTMLElement>(null);
+    useEffect(() => {
+        const col = column.current;
+        const el = group.current;
+        const win = el?.ownerDocument.defaultView;
+        if (!on || !col || !el || !win) return;
+        // 與 Tailwind 的 lg 斷點相同。/ The same as Tailwind's lg breakpoint.
+        const wideLayout = win.matchMedia("(min-width: 64rem)");
+        const vv = win.visualViewport;
+        let last = "";
+        let lastSpare = "";
+        const update = () => {
+            if (!wideLayout.matches) {
+                if (last) el.style.top = last = "";
+                if (lastSpare) col.style.marginBottom = lastSpare = "";
+                return;
+            }
+            // 卡片夠高時左欄往下伸進格子的底部留白（負的 margin-bottom）：捲到底時太高的這組能用那段，不會被推出畫面上緣；
+            // 置中仍只算到卡片那一列。卡片矮時不伸，這一列照樣至少跟這組一樣高。
+            // With a tall enough card the column reaches into the grid's bottom padding (negative margin-bottom), so at the
+            // very end a tall group uses it instead of being pushed off the top; centring still stops at the card's row.
+            // With a short card it does not, so the row stays at least as tall as the group.
+            const pad = col.parentElement ? parseFloat(win.getComputedStyle(col.parentElement).paddingBottom) || 0 : 0;
+            const spare = tapiSpareBelow(card.current?.offsetHeight ?? 0, el.offsetHeight, pad);
+            const margin = spare ? `${-spare}px` : "";
+            if (margin !== lastSpare) col.style.marginBottom = lastSpare = margin;
+            const r = col.getBoundingClientRect();
+            // 看得到的範圍：螢幕鍵盤蓋住的不算（visualViewport）；雙指放大時照整個視窗，免得拖曳畫面時 Tapi 跟著跑。
+            // What is on screen: not what an on-screen keyboard covers (visualViewport); while pinch-zoomed, the whole
+            // window, so panning does not drag Tapi around.
+            const view = vv && Math.abs(vv.scale - 1) < 0.01 ? { top: vv.offsetTop, bottom: vv.offsetTop + vv.height } : { top: 0, bottom: win.innerHeight };
+            const next = `${tapiStickyTop({ top: r.top, bottom: r.bottom - spare }, view, el.offsetHeight)}px`;
+            if (next !== last) el.style.top = last = next;
+        };
+        // 尺寸變了：下一格畫面再算（在 ResizeObserver 自己的回呼裡改左欄的 margin 會觸發「沒送達的通知」錯誤）。
+        // Sizes changed: recompute on the next frame (changing the column's margin inside the observer's own callback
+        // raises its "undelivered notifications" error).
+        let frame = 0;
+        const later = () => {
+            if (!frame) frame = win.requestAnimationFrame(() => {
+                frame = 0;
+                update();
+            });
+        };
+        const sizes = new win.ResizeObserver(later);
+        sizes.observe(col);
+        sizes.observe(el);
+        if (card.current) sizes.observe(card.current);
+        win.addEventListener("scroll", update, { passive: true });
+        win.addEventListener("resize", update);
+        wideLayout.addEventListener("change", update);
+        vv?.addEventListener("resize", update);
+        vv?.addEventListener("scroll", update);
+        update();
+        return () => {
+            sizes.disconnect();
+            win.cancelAnimationFrame(frame);
+            win.removeEventListener("scroll", update);
+            win.removeEventListener("resize", update);
+            wideLayout.removeEventListener("change", update);
+            vv?.removeEventListener("resize", update);
+            vv?.removeEventListener("scroll", update);
+            el.style.top = "";
+            col.style.marginBottom = "";
+        };
+    }, [on, card]);
+    return { column, group };
+}
+
 export function TapiShell({
     scene,
     message,
@@ -509,7 +591,7 @@ export function TapiShell({
     message: string;
     /** 預覽正在看哪一句。/ The line the preview shows. */
     pin?: number | null;
-    /** 內容多的頁面（授權頁）用寬一點的卡片，Tapi 黏著、在畫面裡上下置中。/ A wider card for content-heavy pages (approval); Tapi stays in view, centred. */
+    /** 內容多的頁面（授權頁）用寬一點的卡片，Tapi 黏著、在看得到的範圍裡上下置中。/ A wider card for content-heavy pages (approval); Tapi stays in view, centred. */
     wide?: boolean;
     /** 固定的心情（CLI 登入完成頁）。/ A fixed mood (the CLI done page). */
     fixedMood?: TapiMood | null;
@@ -518,6 +600,7 @@ export function TapiShell({
     const root = useRef<HTMLDivElement>(null);
     const card = useRef<HTMLDivElement>(null);
     const { mood, hops, setHovering, react, touch } = useTapiMood(card, root, fixedMood);
+    const { column, group } = useCentredGroup(wide, card);
 
     const poke = (el: HTMLElement) => {
         touch();
@@ -551,17 +634,11 @@ export function TapiShell({
                     wide ? "lg:grid-cols-[minmax(0,1fr)_32rem]" : "lg:grid-cols-[minmax(0,1fr)_24rem]",
                 )}
             >
-                {/* 寬卡片（授權頁）常比畫面高：左欄撐滿整列，Tapi 這組黏著、在看得到的範圍（上下各留 3rem）裡上下置中（不會比自己矮）；
-                    卡片比畫面矮時就跟卡片置中。/ A wide card (approval) is often taller than the screen: the column
-                    fills the row and the Tapi group sticks, centred in the visible height (3rem off each edge, never shorter than itself); with a
-                    shorter card it is centred on the card. */}
-                <div className={cn(wide && "lg:self-stretch")}>
-                    <section
-                        className={cn(
-                            "flex flex-col items-center gap-5 text-center lg:gap-6",
-                            wide && "lg:sticky lg:top-12 lg:h-[min(100%,calc(100svh-6rem))] lg:min-h-fit lg:justify-center",
-                        )}
-                    >
+                {/* 寬卡片（授權頁）常比畫面高：左欄撐滿整列，Tapi 這組黏著，`top` 由 useCentredGroup 放在這一列看得到的那段正中間。
+                    / A wide card (approval) is often taller than the screen: the column fills the row and the Tapi group
+                    sticks, with `top` from useCentredGroup (the middle of the row's visible part). */}
+                <div ref={column} className={cn(wide && "lg:self-stretch")}>
+                    <section ref={group} className={cn("flex flex-col items-center gap-5 text-center lg:gap-6", wide && "lg:sticky")}>
                         <Speech mood={mood} scene={scene} message={message} pin={pin} />
                         <TapiActor mood={mood} scene={scene} hops={hops} onHover={setHovering} onPoke={poke} />
                         <Wordmark />
