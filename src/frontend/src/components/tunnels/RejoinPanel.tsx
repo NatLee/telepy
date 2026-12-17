@@ -142,10 +142,13 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
     const linkLabel = p.carrying === "old" ? t("deviceInstall.flow.viaOld") : p.carrying === "new" ? t("deviceInstall.flow.viaNew") : t("join.rejoin.flow.waiting");
     const deviceUp = p.carrying !== "none";
 
-    const stepHint = (id: RejoinStep): string => {
-        if (id === "match") return t("join.rejoin.step.matchHint", { name });
-        if (id === "verify") return ticket.username ? t("join.rejoin.step.verifyHint", { user: ticket.username }) : t("join.rejoin.step.verifyHintAny");
-        return t(`join.rejoin.step.${id}Hint` as TranslationKey);
+    // 說明只給進行中那步：第 2 步不會停在進行中，第 4 步進行中時一定已經知道帳號。/ Only the step in progress has a hint:
+    // step 2 is never in progress, and by step 4 the account is known.
+    const stepHint = (id: RejoinStep): string | undefined => {
+        if (id === "run") return t("join.rejoin.step.runHint");
+        if (id === "swap") return t("join.rejoin.step.swapHint");
+        if (id === "verify" && ticket.username) return t("join.rejoin.step.verifyHint", { user: ticket.username });
+        return undefined;
     };
     const stepDetail = (id: RejoinStep): string | null => {
         if (id === "match" && p.refused) return isKeyMismatch(p.refused) ? t("join.rejoin.mismatch", { name }) : p.refused;
@@ -192,7 +195,7 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
 
             {/* 主角：舊服務交棒給新服務。/ The centrepiece: the old service handing over to the new one. */}
             <FlowPath>
-                <FlowNode brand compact title="Telepy" sub={t("join.rejoin.flow.telepy")} state="ok" />
+                <FlowNode brand compact title="Telepy" state="ok" />
                 <FlowLink compact label={linkLabel} state={ticket.phase === "registered" && !expired ? "active" : deviceUp ? "ok" : "waiting"} />
                 <FlowNode
                     icon={Server}
@@ -214,6 +217,8 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
                                     <span className="text-xs text-muted-foreground">{t("deviceInstall.flow.new")}</span>
                                     <StateLine state={p.fresh} text={newText} />
                                 </span>
+                                {/* 新服務的名稱看裝置選哪種服務（Linux `telepy-<id>.service`、Mac `com.telepy.tunnel.<id>`），網頁不猜。
+                                    The new service's name depends on the kind the device picks; the page doesn't guess. */}
                                 <span className="block text-xs text-muted-foreground">{t("join.rejoin.lane.newName")}</span>
                             </li>
                         </ul>
@@ -222,12 +227,14 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
             </FlowPath>
 
             <StepRail
+                across
                 aria-label={t("join.rejoin.stepsLabel")}
                 steps={REJOIN_STEPS.map((id) => ({
                     id,
                     state: p.steps[id],
-                    title: id === "match" ? t("join.rejoin.step.match", { name }) : t(`join.rejoin.step.${id}` as TranslationKey),
-                    hint: stepHint(id),
+                    title: t(`join.rejoin.step.${id}` as TranslationKey),
+                    // 說明只給進行中那步；做完的不必再看，失敗的看原因。/ Only the step in progress gets its hint.
+                    hint: p.steps[id] === "active" ? stepHint(id) : undefined,
                     problem: stepDetail(id),
                     next: id === "match" && p.refused ? t("join.rejoin.refusedHint") : undefined,
                 }))}
