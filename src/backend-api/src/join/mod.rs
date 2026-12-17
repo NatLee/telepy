@@ -205,11 +205,26 @@ impl JoinTickets {
         }
     }
 
+    /// 登記被拒（金鑰不是綁定的那條通道、機器是別人的…）：票還能用，原因記在 `detail`，網頁看得到裝置那邊發生什麼。
+    /// A refused registration (not the bound tunnel's key, another account's machine…): the ticket stays usable and
+    /// the reason is kept in `detail`, so the page can show what happened on the device.
+    pub fn refused(&self, token_hash: &str, reason: &str) -> Option<Ticket> {
+        let mut map = self.inner.locked();
+        let t = map.get_mut(token_hash)?;
+        if t.phase != Phase::Waiting {
+            return None;
+        }
+        t.detail = Some(reason.to_string());
+        Some(t.clone())
+    }
+
     /// 註冊成功：記下隧道，期限改成 [`STATUS_TTL`]。/ Registered: remember the tunnel and extend the deadline.
     pub fn registered(&self, token_hash: &str, r: Registration) -> Option<Ticket> {
         let mut map = self.inner.locked();
         let t = map.get_mut(token_hash)?;
         t.phase = Phase::Registered;
+        // 先前被拒的原因不再算數。/ An earlier refusal no longer applies.
+        t.detail = None;
         t.tunnel_id = Some(r.tunnel_id);
         t.tunnel_name = Some(r.tunnel_name);
         t.reverse_port = Some(r.reverse_port);
