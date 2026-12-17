@@ -10,7 +10,7 @@
  * tunnel's key) is shown under the second step; the command still works.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Clock, Loader2, RotateCcw, Server, ShieldCheck, Terminal } from "lucide-react";
+import { ArrowRight, Clock, Loader2, RotateCcw, Server, ShieldCheck, Terminal, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { FlowLink, FlowNode, FlowPath, StateLine } from "@/components/flow/PathFlow";
@@ -172,8 +172,14 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
                                 { value: "user", label: t("join.withoutSudo") },
                             ]}
                         />
-                        <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-                            <Clock size={13} aria-hidden /> {t("join.expiresIn", { time: formatLeft(msLeft) })}
+                        {/* 取消就放在它取消的那行指令旁邊。/ Cancel sits beside the command it cancels. */}
+                        <span className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                            <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+                                <Clock size={13} className="shrink-0" aria-hidden /> {t("join.expiresIn", { time: formatLeft(msLeft) })}
+                            </span>
+                            <Button type="button" variant="outline" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal" onClick={() => void actions.cancel()}>
+                                <X /> {t("join.cancel")}
+                            </Button>
                         </span>
                     </div>
                     <div className="space-y-2 p-3">
@@ -244,18 +250,13 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
             {ticket.phase === "failed" && <Callout tone="danger">{t("join.failedHint")}</Callout>}
             {expired && ticket.phase !== "verified" && ticket.phase !== "failed" && <Callout tone="warning">{t("join.expired")}</Callout>}
 
-            <div className="flex flex-wrap gap-2">
-                {waiting && (
-                    <Button type="button" variant="ghost" onClick={() => void actions.cancel()}>
-                        {t("join.cancel")}
-                    </Button>
-                )}
-                {finished && (
+            {finished && (
+                <div className="flex flex-wrap gap-2">
                     <Button type="button" variant="outline" onClick={() => { actions.reset(); setSudo(null); }}>
                         <RotateCcw /> {t("join.newCommand")}
                     </Button>
-                )}
-            </div>
+                </div>
+            )}
         </div>
     );
 }

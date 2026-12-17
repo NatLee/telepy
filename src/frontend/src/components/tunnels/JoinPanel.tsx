@@ -7,7 +7,7 @@
  */
 import React, { useState } from "react";
 import Link from "next/link";
-import { CheckCircle2, Circle, Clock, ExternalLink, KeyRound, Lightbulb, Loader2, Lock, MonitorSmartphone, RotateCcw, ScrollText, ShieldCheck, Terminal, XCircle, type LucideIcon } from "lucide-react";
+import { CheckCircle2, Circle, Clock, ExternalLink, KeyRound, Lightbulb, Loader2, Lock, MonitorSmartphone, RotateCcw, ScrollText, ShieldCheck, Terminal, X, XCircle, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Chip } from "@/components/ui/section";
@@ -227,7 +227,7 @@ export function JoinPanel({ join }: { join: DeviceJoin }) {
 
             <StepFooter>
                 {ticket.phase === "waiting" && !expired && (
-                    <Button variant="ghost" onClick={() => void actions.cancel()}>{t("join.cancel")}</Button>
+                    <Button variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal" onClick={() => void actions.cancel()}><X /> {t("join.cancel")}</Button>
                 )}
                 {(expired || failed || ticket.phase === "verified") && (
                     <Button variant="outline" onClick={actions.reset}>
