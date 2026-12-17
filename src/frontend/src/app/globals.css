@@ -116,6 +116,9 @@
   --animate-tapi-bob: tapi-bob 2.4s ease-in-out infinite;
   --animate-tapi-hop: tapi-hop 0.42s cubic-bezier(0.34, 1.56, 0.64, 1);
   --animate-glyph-draw: glyph-draw 0.9s ease-out both;
+  /* 遠端瀏覽器面板：Telepy 正在確認的 port，虛線框往前走（components/tunnels/PortArt）。虛線一段 5.8，走兩段一圈。
+     The remote browser panel: a port Telepy is checking gets marching dashes (components/tunnels/PortArt); one turn = two dashes. */
+  --animate-dash-march: dash-march 0.8s linear infinite;
   --animate-pearl-fall: pearl-fall var(--pearl-dur, 1.6s) cubic-bezier(0.45, 0, 0.9, 0.6) forwards;
   /* 手機放大蓋板：兩根手指往內捏（--pinch-from 是起點的位移）。/ The zoom overlay: two fingers pinching in (--pinch-from is where each starts). */
   --animate-pinch-in: pinch-in 1.8s ease-in-out infinite;
@@ -326,6 +329,11 @@
   @keyframes glyph-draw {
     from { stroke-dashoffset: 1; }
     to { stroke-dashoffset: 0; }
+  }
+
+  @keyframes dash-march {
+    from { stroke-dashoffset: 0; }
+    to { stroke-dashoffset: -11.6; }
   }
 
   @keyframes pearl-fall {

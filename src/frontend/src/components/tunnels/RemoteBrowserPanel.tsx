@@ -815,7 +815,7 @@ export function RemoteBrowserPanel({
                                     <Network size={14} /> <span className="max-sm:sr-only @max-2xl:sr-only">{t("browser.ports.button")}</span>
                                 </Button>
                             </PopoverTrigger>
-                            <PopoverContent align="end" className="w-[min(40rem,calc(100vw-2rem))] max-h-[70vh] overflow-auto p-0">
+                            <PopoverContent align="end" className="w-[min(46rem,calc(100vw-2rem))] max-h-[70vh] overflow-auto p-0">
                                 <DevicePorts serverId={serverId} username={username} data={ports.data} loading={ports.loading} error={ports.error} onRefresh={ports.refresh} onOpen={openPortAsTab} checks={ports.checks} running className="border-0 bg-transparent" />
                             </PopoverContent>
                         </Popover>
@@ -967,7 +967,8 @@ export function RemoteBrowserPanel({
                 Idle or failed: the three steps (where it stopped, after a failure) and start / try again. */}
             {phase === "idle" && (
                 <div className="flex-1 overflow-auto p-4">
-                    <div className="mx-auto max-w-2xl space-y-4">
+                    {/* 48rem：「這台裝置上」的格子要放得下服務小圖和「:10443 🔒 僅限裝置」兩欄並排。/ 48rem: room for two columns of port tiles with their drawings. */}
+                    <div className="mx-auto max-w-3xl space-y-4">
                         {!error && (
                             <div className="mx-auto max-w-md space-y-1 text-center">
                                 <h3 className="text-lg text-foreground">{t("browser.idleTitle")}</h3>
