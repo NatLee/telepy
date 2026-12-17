@@ -229,8 +229,15 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
         std::fs::write(&record, edited).unwrap();
         let again = app.post("/api/reverse/join", Some(&alice.token), json!({"name": "wrt-lab-again", "key_list": "empty"})).await;
         let token_again = again.json["token"].as_str().unwrap().to_string();
-        let r = run_script(&script, &bin, &[&["--token", &token_again, "--via-ssh"][..], &common_args[..]].concat());
+        // 這次用相對的 --ssh-dir（從 dir 執行）：服務從 / 啟動，所以腳本要把它變成絕對路徑。
+        // This time a relative --ssh-dir (run from dir): services start from /, so the script makes it absolute.
+        let relative: Vec<&str> = common_args.iter().map(|a| if *a == ssh_dir.to_str().unwrap() { "ssh" } else { *a }).collect();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let o = Command::new("/bin/sh").arg(&script).args([&["--token", &token_again, "--via-ssh"][..], &relative[..]].concat()).current_dir(&dir).env("PWD", &dir).env("PATH", path).env_remove("SUDO_USER").stdin(Stdio::null()).output().unwrap();
+        let r = Run { status: o.status.code().unwrap_or(-1), out: format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)) };
         assert_eq!(r.status, 0, "{}", r.out);
+        let cron = std::fs::read_to_string(dir.join("crontab.txt")).unwrap();
+        assert!(cron.lines().filter(|l| l.contains("@reboot")).all(|l| l.contains(&format!("@reboot /bin/sh '{}/", ssh_dir.display()))) && cron.matches("@reboot").count() == 1, "one @reboot line, naming the folder absolutely: {cron}");
         for needle in ["registered as wrt-lab", "kept from the earlier settings of this install: ARG=-o ARG=LogLevel=ERROR", "login verified         yes", "process running        yes"] {
             assert!(r.out.contains(needle), "missing {needle:?} in:\n{}", r.out);
         }

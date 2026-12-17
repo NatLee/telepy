@@ -804,6 +804,8 @@ main() {
     TARGET_UID=$(id -u "$TARGET_USER")
     SSH_DIR=${SSH_DIR_OPT:-"$TARGET_HOME/.ssh"}
     case "$SSH_DIR" in *[!A-Za-z0-9._/-]*) die "unsupported --ssh-dir path: $SSH_DIR" ;; esac
+    # Services start from / (systemd, launchd, procd, cron): a relative folder is taken from where this runs.
+    case "$SSH_DIR" in /*) ;; *) SSH_DIR="$(pwd)/$SSH_DIR" ;; esac
     fs=$(fs_type "$SSH_DIR")
     case "$fs" in tmpfs|ramfs) warn "$SSH_DIR is on $fs: everything written there is lost at reboot (pass --ssh-dir)" ;; esac
     note "login account: $TARGET_USER (uid $TARGET_UID, home $TARGET_HOME); installer: $CURRENT_USER$([ "$IS_ROOT" -eq 1 ] && printf ' (root)')"
@@ -1416,7 +1418,7 @@ main() {
     LOGS=""; NO_LOGS=""
     RUNNING=unknown; BOOT=unknown; SERVICE_KIND=""; SERVICE_NAME=""; SERVICE_FILE=""
     step "Starting the tunnel ($SERVICE_DESC)"
-    TI_ID=$INSTALL_ID; TI_DIR=$SSH_DIR; TI_USER=$TARGET_USER; TI_HOME=$TARGET_HOME; TI_SUDO=""; TI_SYSTEM=$IS_ROOT
+    TI_RETIRE_OTHERS=1; TI_ID=$INSTALL_ID; TI_DIR=$SSH_DIR; TI_USER=$TARGET_USER; TI_HOME=$TARGET_HOME; TI_SUDO=""; TI_SYSTEM=$IS_ROOT
     case "$SERVICE" in
         systemd) if [ "$IS_ROOT" -eq 1 ]; then TI_SERVICE=systemd; else TI_SERVICE=systemd-user; fi ;;
         procd|launchd) TI_SERVICE=$SERVICE ;;
@@ -1487,6 +1489,8 @@ main() {
     fi
     ti_install || die "$TI_ERROR"
     remove_earlier_layout
+    [ -z "$TI_REPLACED" ] || say "this install ran as another service before ($TI_REPLACED): it was stopped and removed"
+    [ -z "$TI_LEFT" ] || warn "an earlier service of this install is still on this device and this account may not remove it: $TI_LEFT. It would compete with the new one for the tunnel; run this again with sudo."
     RUNNING=$TI_RUNNING; BOOT=$TI_BOOT; SERVICE_KIND=$TI_SERVICE; SERVICE_NAME=$TI_NAME; SERVICE_FILE=$TI_FILE
     FILES="$KEY $KEY.pub $KNOWN_HOSTS $RECORD $LAUNCHER${WS_FILES:+ $WS_FILES}"
     case "$TI_SERVICE" in

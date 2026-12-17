@@ -198,6 +198,7 @@ And one line in the account's authorized_keys: Telepy's service key, appended on
 ### Running it again
 
 - **Same key, same tunnel**: Telepy identifies the device by its tunnel key, so running a new command on the same device reuses the tunnel. An install left under Telepy's earlier naming (`telepy-tunnel-<n>`) is cleaned up on the way.
+- **A different service this time**: run it with sudo where the first run had none (or the other way round, or as a loop where there was a unit) and the device gets a service of another kind. Every service is named after the install id, so once the new one has started, any other service of that id on the device is the earlier run's: it is stopped and removed the way its own kind is, and two never compete for the tunnel. The new one starts first, so a failed start leaves the old one untouched. If this account may not remove the old one (a system service, no sudo), the script says so; run it again with sudo and it goes.
 - **After a failed login**: fix the cause the page shows, create a new command and run it on the same device. It picks up the same tunnel.
 
 ### When the download or the answer got lost
