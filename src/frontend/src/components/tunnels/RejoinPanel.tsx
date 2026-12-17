@@ -162,7 +162,7 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
 
             {waiting && (
                 <div className="rounded-lg border border-border">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+                    <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
                         <Segmented
                             value={sudo}
                             onChange={setSudo}
@@ -172,15 +172,6 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
                                 { value: "user", label: t("join.withoutSudo") },
                             ]}
                         />
-                        {/* 取消就放在它取消的那行指令旁邊。/ Cancel sits beside the command it cancels. */}
-                        <span className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                            <span className="inline-flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-                                <Clock size={13} className="shrink-0" aria-hidden /> {t("join.expiresIn", { time: formatLeft(msLeft) })}
-                            </span>
-                            <Button type="button" variant="outline" size="sm" className="h-auto min-h-8 max-w-full whitespace-normal" onClick={() => void actions.cancel()}>
-                                <X /> {t("join.cancel")}
-                            </Button>
-                        </span>
                     </div>
                     <div className="space-y-2 p-3">
                         <CopyLine value={command} />
@@ -250,8 +241,20 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
             {ticket.phase === "failed" && <Callout tone="danger">{t("join.failedHint")}</Callout>}
             {expired && ticket.phase !== "verified" && ticket.phase !== "failed" && <Callout tone="warning">{t("join.expired")}</Callout>}
 
+            {/* 指令的去留在面板最下面、動作該在的地方：左邊還剩多久，右邊取消。/ The command's lifetime sits at the
+                bottom, where actions go: time left on the left, Cancel on the right. */}
+            {waiting && (
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-border pt-4">
+                    <span className="inline-flex min-w-0 items-center gap-2 text-sm text-muted-foreground tabular-nums" role="timer">
+                        <Clock size={15} className="shrink-0" aria-hidden /> {t("join.expiresIn", { time: formatLeft(msLeft) })}
+                    </span>
+                    <Button type="button" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal" onClick={() => void actions.cancel()}>
+                        <X /> {t("join.cancel")}
+                    </Button>
+                </div>
+            )}
             {finished && (
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-2 border-t border-border pt-4">
                     <Button type="button" variant="outline" onClick={() => { actions.reset(); setSudo(null); }}>
                         <RotateCcw /> {t("join.newCommand")}
                     </Button>
