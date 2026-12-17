@@ -9,7 +9,7 @@
 import React from "react";
 import { Server } from "lucide-react";
 import { useI18n } from "@/lib/i18n";
-import { proxyUsable, tokenState, type TokenState } from "@/lib/apiTokens";
+import { proxyUsable, tokenRefusal, tokenState, type TokenState } from "@/lib/apiTokens";
 import type { MachineToken } from "@/lib/machineTokens";
 import type { TranslationKey } from "@/locales/en";
 import type { CredentialItem } from "./CredentialList";
@@ -44,6 +44,7 @@ export function useMachineTokenItem() {
     return (tok: MachineToken, o: MachineItemOptions): CredentialItem => {
         const state = tokenState(tok);
         const live = state === "active" || state === "soon";
+        const refusal = tokenRefusal(tok);
         return {
             id: tok.id,
             icon: <Server />,
@@ -57,7 +58,9 @@ export function useMachineTokenItem() {
                 ...(tok.sessions > 0 ? [{ text: t("tokens.sessions", { count: tok.sessions }), tone: "primary" as const }] : []),
                 // 代理連得到哪裡：有清單就說到哪，沒清單（哪裡都行）用警示色。/ Where the proxy reaches: the list, or a warning when there is none.
                 ...proxyNote(tok, proxyUsable(tok)),
-                ...(live && tok.account_missing ? [{ text: t("machineTokens.accountMissing", { account: tok.account ?? "" }), tone: "warning" as const }] : []),
+                // 還有效卻被拒絕：通道要求先確認身分，或綁的帳號被拿掉了。/ Live but refused: the tunnel asks to confirm first, or its account is gone.
+                ...(live && refusal === "step_up" ? [{ text: t("machineTokens.stepUpRefused"), title: t("machineTokens.stepUpRefusedTitle"), tone: "warning" as const }] : []),
+                ...(live && refusal === "account_missing" ? [{ text: t("machineTokens.accountMissing", { account: tok.account ?? "" }), tone: "warning" as const }] : []),
                 ...(live && tok.unused_too_long ? [{ text: t("tokens.unusedFor", { days: tok.idle_days ?? 0 }), title: t("tokens.unusedForTitle", { days: tok.idle_days ?? 0 }), tone: "warning" as const }] : []),
             ],
             dim: !live,

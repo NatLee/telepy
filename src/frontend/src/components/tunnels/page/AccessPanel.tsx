@@ -127,7 +127,7 @@ export function AccessPanel({ tunnel, role, manager, onShare, onUsers, onRequest
 
             <Section icon={<Users />} title={t("tunnelPage.access.accounts")} description={t("tunnelActions.targetServerUsersHint")}>
                 <div>
-                    <Button type="button" variant="outline" onClick={() => onUsers(!manager)}>
+                    <Button type="button" variant="outline" className="h-auto min-h-9 max-w-full py-1.5 text-left whitespace-normal" onClick={() => onUsers(!manager)}>
                         <Users size={15} /> {manager ? t("tunnelActions.targetServerUsers") : t("tunnelActions.viewTargetUsers")}
                     </Button>
                 </div>
@@ -139,7 +139,7 @@ export function AccessPanel({ tunnel, role, manager, onShare, onUsers, onRequest
 
             <Section icon={<KeyRound />} title={t("tunnelActions.deviceKeys")} description={t("tunnelPage.access.keysHint")}>
                 <div>
-                    <Button asChild variant="outline">
+                    <Button asChild variant="outline" className="h-auto min-h-9 max-w-full py-1.5 text-left whitespace-normal">
                         <Link href={deviceKeysHref(tunnel.id)} prefetch={false} onClick={markOnPlainClick(deviceKeysHref(tunnel.id))}>
                             <KeyRound size={15} /> {t("tunnelPage.access.keysOpen")} <ArrowRight size={14} />
                         </Link>

@@ -16,6 +16,8 @@ export const machineTokens = {
     "machineTokens.accountSearch": "Search {count} accounts",
     "machineTokens.accountNoMatch": "No account matches \"{query}\".",
     "machineTokens.accountMissing": "Account {account} was removed",
+    "machineTokens.stepUpRefused": "No new sessions: the tunnel asks to confirm first",
+    "machineTokens.stepUpRefusedTitle": "This tunnel now asks people to confirm it's them before a session. A system nobody sits at has no second factor, so this token cannot open a shell, files, a browser or the proxy here until that is turned off; it can still see the tunnel. Revoke it if it is no longer needed.",
     "machineTokens.as": "as {account}",
     "machineTokens.by": "Made by {user}",
     "machineTokens.createTitle": "New tunnel token",

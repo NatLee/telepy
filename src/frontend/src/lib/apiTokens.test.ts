@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { OAUTH_SCOPES, TOKEN_SCOPES, scopeAbilities, scopeSummary, sortTokens, tokenExamples, tokenExpiryPresets, tokenExpiryValue, tokenLanes, tokenLife, lifeKindFor, proxyReach, proxyUsable, tokenState, tokenWorks, unlistedScopes, type ApiToken } from "./apiTokens.ts";
+import { OAUTH_SCOPES, TOKEN_SCOPES, scopeAbilities, scopeSummary, sortTokens, tokenExamples, tokenExpiryPresets, tokenExpiryValue, tokenLanes, tokenLife, lifeKindFor, proxyReach, proxyUsable, tokenRefusal, tokenState, tokenWorks, unlistedScopes, type ApiToken } from "./apiTokens.ts";
 
 const NOW = new Date(2026, 9, 27, 10, 0, 0); // local 2026-10-27 10:00
 
@@ -39,6 +39,15 @@ test("a token that never expires is never soon or expired; the diagram shows it 
     assert.equal(proxyUsable({ ...never, tunnels: [] }, NOW.getTime()), false, "its only tunnel was deleted");
     assert.equal(proxyUsable({ ...never, tunnels: null, revoked_at: "x" }, NOW.getTime()), false);
     assert.equal(proxyUsable({ ...never, tunnels: [{ id: 1, name: "a" }], account_missing: true }, NOW.getTime()), false);
+    assert.equal(proxyUsable({ ...never, tunnels: [{ id: 1, name: "a" }], step_up: true }, NOW.getTime()), false, "the tunnel asks to confirm first");
+    assert.equal(proxyUsable({ ...never, tunnels: null, owner_disabled: true }, NOW.getTime()), false, "its owner is disabled");
+    // 為什麼被拒絕：一次一個，越上面越是整把都不行。/ Why it is refused: one reason, the broadest first.
+    assert.equal(tokenRefusal({ tunnels: null }), null);
+    assert.equal(tokenRefusal({ tunnels: null, owner_disabled: false, step_up: false, account_missing: false }), null);
+    assert.equal(tokenRefusal({ tunnels: [] }), "no_tunnels");
+    assert.equal(tokenRefusal({ tunnels: [{ id: 1, name: "a" }], account_missing: true }), "account_missing");
+    assert.equal(tokenRefusal({ tunnels: [{ id: 1, name: "a" }], account_missing: true, step_up: true }), "step_up");
+    assert.equal(tokenRefusal({ tunnels: [], owner_disabled: true, step_up: true }), "owner_disabled");
     const dated = tokenLife("dated");
     assert.deepEqual(dated.spots.map((s) => s.id), ["made", "used", "expires"]);
     assert.equal(dated.spots.at(-1)?.state, "failed", "the date is where it stops");

@@ -80,9 +80,12 @@ pub async fn managed(state: &AppState, me: &User) -> ApiResult<Vec<(Tunnel, Vec<
     Ok(out)
 }
 
-/// 一把通道 token 的 JSON：個人 token 的欄位 + 釘住的帳號、建立者、帳號還在不在。
-/// A tunnel token's JSON: the personal token's fields plus its pinned account, its creator and whether the account still exists.
-async fn machine_json(state: &AppState, t: &ApiToken, accounts: &[String]) -> ApiResult<Value> {
+/// 一把通道 token 的 JSON：個人 token 的欄位 + 釘住的帳號、建立者、帳號還在不在、通道現在收不收 token
+/// （`step_up`：建好之後通道才開「先確認身分」，token 還在但每次使用都被拒絕，清單要說得出來）。
+/// A tunnel token's JSON: the personal token's fields plus its pinned account, its creator, whether the account still
+/// exists, and whether the tunnel takes tokens now (`step_up`: the tunnel turned "confirm first" on after the token was
+/// made — the token is still there and refused at every use, and a list has to be able to say so).
+async fn machine_json(state: &AppState, t: &ApiToken, tunnel: &Tunnel, accounts: &[String]) -> ApiResult<Value> {
     let mut v = token_json(state, t).await;
     let m = db::machines::by_user(&state.db, t.user_id).await?;
     let account = m.as_ref().map(|m| m.account.clone());
@@ -92,6 +95,7 @@ async fn machine_json(state: &AppState, t: &ApiToken, accounts: &[String]) -> Ap
     };
     v.put("machine", json!(true));
     v.put("account_missing", json!(account.as_ref().is_some_and(|a| !accounts.contains(a))));
+    v.put("step_up", json!(tunnel.require_step_up));
     v.put("account", json!(account));
     v.put("created_by", json!(by));
     Ok(v)
@@ -212,7 +216,7 @@ async fn list(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegate
     let default_account = db::tunnels::usernames_for_tunnel(&state.db, t.id).await?.into_iter().find(|u| Some(u.id) == t.default_username_id).map(|u| u.username);
     let mut tokens = Vec::new();
     for tok in db::api_tokens::for_machine_tunnel(&state.db, t.id).await? {
-        tokens.push(machine_json(&state, &tok, &accounts).await?);
+        tokens.push(machine_json(&state, &tok, &t, &accounts).await?);
     }
     let site = db::settings::get_solo(&state.db).await?;
     let on = state.features.policy().await?.allowed(&me, crate::features::Feature::MachineTokens);
@@ -244,7 +248,7 @@ async fn mine(State(state): State<AppState>, AuthUser(me): AuthUser, d: Delegate
     for (t, toks) in managed(&state, &me).await? {
         let accounts: Vec<String> = db::tunnels::usernames_for_tunnel(&state.db, t.id).await?.into_iter().map(|u| u.username).collect();
         for tok in &toks {
-            let mut v = machine_json(&state, tok, &accounts).await?;
+            let mut v = machine_json(&state, tok, &t, &accounts).await?;
             v.put("tunnel", json!({ "id": t.id, "name": t.host_friendly_name }));
             tokens.push(v);
         }
@@ -303,7 +307,7 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     state.api_tokens.invalidate();
     let life = row.expires_iso().map(|at| format!("expires {at}")).unwrap_or_else(|| "never expires".into());
     state.gateway.event("machine_token", None, None, Some(t.id), format!("{} created the tunnel token \"{name}\" ({prefix}…; {scope}{}; account {account}; {life})", me.username, super::api_tokens::destinations_note(destinations.as_deref()))).await;
-    Ok((StatusCode::CREATED, Json(json!({ "token": machine_json(&state, &row, &accounts).await?, "secret": secret }))))
+    Ok((StatusCode::CREATED, Json(json!({ "token": machine_json(&state, &row, &t, &accounts).await?, "secret": secret }))))
 }
 
 #[utoipa::path(delete, path = "/api/reverse/server/{id}/machine-tokens/{tid}", tag = "Tunnel Tokens", security(("bearer" = [])), params(("id" = i64, Path), ("tid" = i64, Path)), responses(
