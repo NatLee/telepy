@@ -7,19 +7,29 @@ $ProgressPreference = 'SilentlyContinue'
 $TunnelId = ${t_id}
 $TunnelPort = ${t_port}
 $TunnelKey = ${t_key}
+$GatewayPort = '${t_gw_port}'
+$GatewayKeys = @(${t_gw_keys})
 
 function Out-Telepy([string]$Kind, [string]$What, [string]$Detail) {
     Write-Output ('TELEPY|{0}|{1}|{2}' -f $Kind, $What, ($Detail -replace '[\r\n]+', ' '))
 }
 $Hosts = '(localhost|127\.0\.0\.1|\[::1\]|::1):[0-9]+'
-# The forward in files; a -R forward on a command line (never a -L with the same number).
-$PortRe = '(^|[^0-9])' + $TunnelPort + ':' + $Hosts
+# A -R forward of this tunnel's number on a command line (never a -L with the same number).
 $ProcRe = '-[A-Za-z]*R ?[''"]?([^ :''"]*:)?' + $TunnelPort + ':' + $Hosts
+# The same in a file: also an ssh_config RemoteForward or an older Telepy PowerShell script's $sshRemoteForward.
+$FilePortRe = '(-[A-Za-z]*R ?[''"]?([^ :''"]*:)?|RemoteForward\s+([^ :]*:)?|sshRemoteForward = "([^":]*:)?)' + $TunnelPort + ':' + $Hosts
 # Any -R forward at all (new scripts ask for 0, so the key tells).
 $AnyRRe = '-[A-Za-z]*R ?[''"]?([^ :''"]*:)?[0-9]+:'
+# A file runs a reverse tunnel at all: nothing else is ever this tunnel's (a script with -L and the same number, or
+# one using the same key for scp, is the person's).
+$FileRRe = '(^|\s)-[A-Za-z]*R(\s|[0-9:''"*\[$])|RemoteForward'
+# ssh's options are case-sensitive (-r is scp's "recursive", not -R): every option pattern is matched with -cmatch.
 $EnvRe = 'SSH_TUNNEL_PORT[=:][" ]*' + $TunnelPort + '([^0-9]|$)'
 $ScriptRe = '[A-Za-z]:\\[^"*?<>|]*?\.(ps1|bat|cmd|vbs)'
-$KeyRe = '(?:-i ?|IdentityFile[ =]|KEY_FILE=)[''"]?([^ ''"]+)'
+# A named key: -i only as an option of its own (a file name like telepy-i2345678.known_hosts is not one).
+# The path quoted (it may hold spaces: C:\My Keys\telepy) or bare.
+$KeyRe = '(?:(?<![^\s''"])-i ?|IdentityFile[ =]|KEY_FILE=)(?:"([^"]+)"|''([^'']+)''|([^ ''"]+))'
+function Get-KeyPath($Match) { foreach ($g in 1, 2, 3) { if ($Match.Groups[$g].Success) { return $Match.Groups[$g].Value } }; return '' }
 
 # Expand ~ and %USERPROFILE%-style prefixes.
 function Expand-KeyPath([string]$Path) {
@@ -43,20 +53,70 @@ function Test-KeyFile([string]$Path) {
 }
 # Does this text refer to the tunnel's key?
 function Test-UsesKey([string]$Text) {
-    foreach ($m in [regex]::Matches([string]$Text, $KeyRe)) { if (Test-KeyFile $m.Groups[1].Value) { return $true } }
+    foreach ($m in [regex]::Matches([string]$Text, $KeyRe)) { if (Test-KeyFile (Get-KeyPath $m)) { return $true } }
     return $false
 }
-# A file of this tunnel: it carries its number (older scripts) or refers to its key.
+# The same for another account's process: only a full path counts (~ or a relative path is that account's, not ours).
+function Test-UsesKeyFullPath([string]$Text) {
+    foreach ($m in [regex]::Matches([string]$Text, $KeyRe)) {
+        $k = Get-KeyPath $m
+        if ($k -match '^[A-Za-z]:[\\/]' -and (Test-KeyFile $k)) { return $true }
+    }
+    return $false
+}
+# No key named: ssh offers this account's default keys.
+function Test-DefaultKeys {
+    foreach ($n in 'id_rsa', 'id_ecdsa', 'id_ecdsa_sk', 'id_ed25519', 'id_ed25519_sk', 'id_xmss', 'id_dsa') {
+        if (Test-KeyFile (Join-Path $HOME ".ssh\$n")) { return $true }
+    }
+    return $false
+}
+# Is this ssh (a command line, or the wizard's script) going to this Telepy's gateway: the telepy@ login, the
+# gateway's port as ssh's own -p, and the gateway's pinned host key in the known_hosts file it names. An older,
+# unpinned Telepy script says StrictHostKeyChecking=no instead. Without the gateway's port nothing matches.
+function Test-Gateway([string]$Text) {
+    if (-not $GatewayPort) { return $false }
+    if ($Text -notmatch '(^|[\s"''])telepy@') { return $false }
+    $port = ($Text -cmatch ('(^|\s)-p ?[''"]?' + $GatewayPort + '([''"\s]|$)')) -or ($Text -cmatch ('\$reverseServerSSHPort = "' + $GatewayPort + '"'))
+    if (-not $port) { return $false }
+    # The wizard's script names the file in $knownHosts (its UserKnownHostsFile option then says `"$knownHosts`");
+    # a running ssh has the expanded path on its command line.
+    $kh = [regex]::Match($Text, '\$knownHosts = "([^"]+)"')
+    # On a command line the path may hold spaces (C:\Users\John Smith): the whole argument or the value is quoted then.
+    foreach ($re in @('UserKnownHostsFile=\\"([^"\\]+)\\"', '"UserKnownHostsFile=([^"]+)"', 'UserKnownHostsFile=\\?["'']([^"'']+)\\?["'']', 'UserKnownHostsFile=([^''"`\s$][^''"`\s]*)')) {
+        if (-not $kh.Success) { $kh = [regex]::Match($Text, $re) }
+    }
+    if (-not $kh.Success -or $GatewayKeys.Count -eq 0) { return ($Text -match 'StrictHostKeyChecking=no') -or ($GatewayKeys.Count -eq 0) }
+    $file = Expand-KeyPath $kh.Groups[1].Value
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $false }
+    $known = [string](Get-Content -LiteralPath $file -Raw)
+    foreach ($k in $GatewayKeys) { if ($k -and $known.Contains($k)) { return $true } }
+    return $false
+}
+# Does this text use the tunnel's key: a named key that is it; or, with no key named, this account's default key —
+# only for this account's own processes and files, and only for an ssh to this Telepy's gateway (the web wizard's
+# PowerShell script names no key: found by the Windows lab).
+function Test-UsesKeyOrDefault([string]$Text, [bool]$Mine) {
+    if ([regex]::IsMatch([string]$Text, $KeyRe)) { return Test-UsesKey $Text }
+    if (-not $Mine -or -not (Test-Gateway $Text)) { return $false }
+    return Test-DefaultKeys
+}
+# The web wizard's PowerShell tunnel script (powershell_template.ps1): -R 0, its key not named.
+$TemplateRe = '\$sshRemoteForward = "\*:0:'
+# A file of this tunnel: it runs a reverse tunnel, and that forward carries its number (older scripts) or it uses its
+# key; the wizard's own script by the account's default key.
 function Test-Port([string]$Path) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
     $text = [string](Get-Content -LiteralPath $Path -Raw)
-    return ($text -match $PortRe) -or ($text -match $EnvRe) -or (Test-UsesKey $text)
+    if ($text -match $EnvRe) { return $true }
+    if ($text -cnotmatch $FileRRe) { return $false }
+    return ($text -cmatch $FilePortRe) -or (Test-UsesKey $text) -or (($text -cmatch $TemplateRe) -and (Test-UsesKeyOrDefault $text $true))
 }
 # A command line of this tunnel: -R with its number, any -R plus its key, or pointing at its script (never -L only).
 function Test-Command([string]$Text) {
     if (-not $Text) { return $false }
-    if ($Text -match $ProcRe) { return $true }
-    if (($Text -match $AnyRRe) -and (Test-UsesKey $Text)) { return $true }
+    if ($Text -cmatch $ProcRe) { return $true }
+    if (($Text -cmatch $AnyRRe) -and (Test-UsesKey $Text)) { return $true }
     foreach ($m in [regex]::Matches($Text, $ScriptRe)) { if (Test-Port $m.Value) { return $true } }
     return $false
 }
@@ -68,7 +128,7 @@ Out-Telepy 'platform' 'Windows' ('{0} root={1}' -f $Me, [int]$IsAdmin)
 
 $Stop = New-Object System.Collections.Generic.List[string]
 $Late = New-Object System.Collections.Generic.List[string]
-$Pids = New-Object System.Collections.Generic.List[int]
+$Pids = New-Object System.Collections.Generic.List[string]
 $Scripts = New-Object System.Collections.Generic.List[string]
 function Add-Stop([string]$Line, [string]$What, [string]$Detail) { $Stop.Add($Line); Out-Telepy 'scheduled' $What $Detail }
 function Remove-TelepyFile([string]$Path, [string]$What) {
@@ -84,25 +144,118 @@ function Add-Script([string]$Text) {
 }
 
 # --- processes: ssh.exe running this tunnel, and the PowerShell loop of the Telepy script around it ----
-$Procs = @(Get-CimInstance Win32_Process)
+Out-Telepy 'step' 'processes' ''
+# Read with NtQueryInformationProcess (command line, parent) and the process token (whose it is): it needs only
+# PROCESS_QUERY_LIMITED_INFORMATION, so it works for a plain account, whom WMI refuses over SSH (the Windows lab),
+# and for administrators alike. CIM only when that cannot be compiled; then no process counts as this account's.
+$ProcSource = @'
+using System;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+public static class TelepyProcInfo {
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int cls, IntPtr buf, int len, out int ret);
+    [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr p, uint access, out IntPtr token);
+    [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr token, int cls, IntPtr buf, int len, out int ret);
+    static IntPtr Query(int pid, int cls, int size, out int len) {
+        len = 0;
+        IntPtr h = OpenProcess(0x1000, false, pid);
+        if (h == IntPtr.Zero) return IntPtr.Zero;
+        try {
+            if (size == 0) { NtQueryInformationProcess(h, cls, IntPtr.Zero, 0, out size); if (size <= 0) return IntPtr.Zero; }
+            IntPtr buf = Marshal.AllocHGlobal(size);
+            if (NtQueryInformationProcess(h, cls, buf, size, out len) != 0) { Marshal.FreeHGlobal(buf); return IntPtr.Zero; }
+            return buf;
+        } finally { CloseHandle(h); }
+    }
+    public static string CommandLine(int pid) {
+        int len; IntPtr buf = Query(pid, 60, 0, out len);
+        if (buf == IntPtr.Zero) return null;
+        try { int n = Marshal.ReadInt16(buf) & 0xFFFF; IntPtr text = Marshal.ReadIntPtr(buf, IntPtr.Size); return text == IntPtr.Zero ? null : Marshal.PtrToStringUni(text, n / 2); }
+        finally { Marshal.FreeHGlobal(buf); }
+    }
+    public static int Parent(int pid) {
+        int len; IntPtr buf = Query(pid, 0, IntPtr.Size * 6, out len);
+        if (buf == IntPtr.Zero) return 0;
+        try { return (int)(long)Marshal.ReadIntPtr(buf, IntPtr.Size * 5); }
+        finally { Marshal.FreeHGlobal(buf); }
+    }
+    public static bool IsMine(int pid) {
+        IntPtr h = OpenProcess(0x1000, false, pid);
+        if (h == IntPtr.Zero) return false;
+        try {
+            IntPtr token;
+            if (!OpenProcessToken(h, 8, out token)) return false;
+            try {
+                int len; GetTokenInformation(token, 1, IntPtr.Zero, 0, out len);
+                if (len <= 0) return false;
+                IntPtr buf = Marshal.AllocHGlobal(len);
+                try {
+                    if (!GetTokenInformation(token, 1, buf, len, out len)) return false;
+                    return new SecurityIdentifier(Marshal.ReadIntPtr(buf)).Equals(WindowsIdentity.GetCurrent().User);
+                } finally { Marshal.FreeHGlobal(buf); }
+            } finally { CloseHandle(token); }
+        } finally { CloseHandle(h); }
+    }
+}
+'@
+$ProcNotes = New-Object System.Collections.Generic.List[string]
+function Get-TelepyProcesses {
+    try {
+        Add-Type -TypeDefinition $ProcSource -ErrorAction Stop
+        return @(Get-Process | ForEach-Object {
+            $t = 0; try { $t = $_.StartTime.Ticks } catch { $t = 0 }
+            [pscustomobject]@{ ProcessId = [int]$_.Id; ParentProcessId = [TelepyProcInfo]::Parent($_.Id); Name = $_.ProcessName + '.exe'; CommandLine = [string][TelepyProcInfo]::CommandLine($_.Id); Mine = [TelepyProcInfo]::IsMine($_.Id); Start = $t }
+        })
+    } catch { $ProcNotes.Add('could not compile the process reader: ' + $_) }
+    try {
+        return @(Get-CimInstance Win32_Process -ErrorAction Stop | ForEach-Object {
+            $t = 0; try { $t = (Get-Process -Id $_.ProcessId -ErrorAction Stop).StartTime.Ticks } catch { $t = 0 }
+            [pscustomobject]@{ ProcessId = [int]$_.ProcessId; ParentProcessId = [int]$_.ParentProcessId; Name = [string]$_.Name; CommandLine = [string]$_.CommandLine; Mine = $false; Start = $t }
+        })
+    } catch { $ProcNotes.Add('WMI: ' + $_) }
+    return @()
+}
+$NearDirs = @($HOME, (Join-Path $HOME 'Desktop'), (Join-Path $HOME 'Downloads'), (Join-Path $HOME 'Documents'))
+$Procs = @(Get-TelepyProcesses)
+if ($ProcNotes.Count) { Out-Telepy 'note' 'processes' ('as {0}: {1}' -f $Me, ($ProcNotes -join '; ')) }
 $ById = @{}
 foreach ($p in $Procs) { $ById[[int]$p.ProcessId] = $p }
 foreach ($p in $Procs) {
     $cl = [string]$p.CommandLine
     if (-not $cl -or $cl -notmatch 'ssh' -or $cl -match 'telepy-remove-tunnel|telepy-stop-') { continue }
-    if (-not (($cl -match $ProcRe) -or (($cl -match $AnyRRe) -and (Test-UsesKey $cl)))) { continue }
+    # This account's own process; another account's only by the tunnel's key named on its command line (an
+    # administrator sees everyone's).
+    if ($p.Mine) { $hit = ($cl -cmatch $ProcRe) -or (($cl -cmatch $AnyRRe) -and (Test-UsesKeyOrDefault $cl $true)) }
+    else { $hit = ($cl -cmatch $AnyRRe) -and (Test-UsesKeyFullPath $cl) }
+    if (-not $hit) { continue }
     Out-Telepy 'found' 'process' ('{0} {1}' -f $p.ProcessId, $cl)
-    $Pids.Add([int]$p.ProcessId)
+    # Stopped only if it is still the same process then (a PID can be reused): its start time must be readable.
+    if (-not $p.Start) { Out-Telepy 'needs_root' 'process' ('Stop-Process -Id {0} -Force  (its start time could not be read, so Telepy did not stop it)' -f $p.ProcessId); continue }
+    $Pids.Add(('{0}:{1}' -f $p.ProcessId, $p.Start))
     $parent = $ById[[int]$p.ParentProcessId]
-    # The template loop restarts ssh after 5 s: stop it first.
-    if ($parent -and $parent.Name -match '^(powershell|pwsh)\.exe$') {
-        Out-Telepy 'found' 'loop' ('{0} {1}' -f $parent.ProcessId, [string]$parent.CommandLine)
-        $Pids.Insert(0, [int]$parent.ProcessId)
-        Add-Script $parent.CommandLine
+    if (-not $parent -or $parent.Name -notmatch '^(powershell|pwsh)\.exe$') { continue }
+    # The template loop restarts ssh after 5 s: stop it first — but only a PowerShell that runs a script of this
+    # tunnel, never a window someone typed the ssh into.
+    $loop = @([regex]::Matches([string]$parent.CommandLine, $ScriptRe) | ForEach-Object { $_.Value } | Where-Object { Test-Port $_ })
+    # The wizard's one-time command runs '.\telepy-tunnel.ps1' from the folder it was pasted in: the home folder for a
+    # new window or an SSH login, else one of the folders the clean-up looks in below.
+    if ($parent.Mine -and [string]$parent.CommandLine -match 'telepy-tunnel\.ps1') {
+        foreach ($dir in $NearDirs) { $f = Join-Path $dir 'telepy-tunnel.ps1'; if (Test-Port $f) { $loop += $f } }
     }
+    if ($loop.Count -eq 0) {
+        Out-Telepy 'kept' 'process' ('{0} (the PowerShell around it runs no script of this tunnel)' -f $parent.ProcessId)
+        continue
+    }
+    Out-Telepy 'found' 'loop' ('{0} {1}' -f $parent.ProcessId, [string]$parent.CommandLine)
+    if (-not $parent.Start) { Out-Telepy 'needs_root' 'loop' ('Stop-Process -Id {0} -Force  (its start time could not be read)' -f $parent.ProcessId) }
+    else { $Pids.Insert(0, ('{0}:{1}' -f $parent.ProcessId, $parent.Start)) }
+    foreach ($f in $loop) { if (-not $Scripts.Contains($f)) { $Scripts.Add($f) } }
 }
 
 # --- scheduled tasks -------------------------------------------------------------------------------
+Out-Telepy 'step' 'scheduled tasks' ''
 foreach ($t in @(Get-ScheduledTask)) {
     $text = (@($t.Actions) | ForEach-Object { '{0} {1}' -f $_.Execute, $_.Arguments }) -join ' '
     if (-not (Test-Command $text)) { continue }
@@ -117,6 +270,7 @@ foreach ($t in @(Get-ScheduledTask)) {
 }
 
 # --- services (sc.exe / NSSM wrappers) --------------------------------------------------------------
+Out-Telepy 'step' 'services' ''
 foreach ($s in @(Get-CimInstance Win32_Service)) {
     $params = [string](Get-ItemProperty -LiteralPath ('HKLM:\SYSTEM\CurrentControlSet\Services\{0}\Parameters' -f $s.Name)).AppParameters
     $text = [string]$s.PathName + ' ' + $params
@@ -131,6 +285,7 @@ foreach ($s in @(Get-CimInstance Win32_Service)) {
 }
 
 # --- Run keys --------------------------------------------------------------------------------------
+Out-Telepy 'step' 'run keys' ''
 foreach ($rk in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run')) {
     $props = Get-ItemProperty -LiteralPath $rk
     if (-not $props) { continue }
@@ -149,6 +304,7 @@ foreach ($rk in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\
 }
 
 # --- Startup folders ---------------------------------------------------------------------------------
+Out-Telepy 'step' 'startup folders' ''
 $Shell = New-Object -ComObject WScript.Shell
 foreach ($dir in @([Environment]::GetFolderPath('Startup'), [Environment]::GetFolderPath('CommonStartup'))) {
     if (-not $dir) { continue }
@@ -169,6 +325,7 @@ foreach ($dir in @([Environment]::GetFolderPath('Startup'), [Environment]::GetFo
 }
 
 # --- Docker (docker run / docker compose templates) -------------------------------------------------
+Out-Telepy 'step' 'docker' ''
 if (Get-Command docker -ErrorAction SilentlyContinue) {
     $ids = @(docker ps -aq 2>$null)
     if ($LASTEXITCODE -ne 0) {
@@ -192,7 +349,8 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
 }
 
 # --- scripts: the ones the loop / tasks ran, and downloaded copies near the user ----------------------
-foreach ($dir in @($HOME, (Join-Path $HOME 'Desktop'), (Join-Path $HOME 'Downloads'), (Join-Path $HOME 'Documents'))) {
+Out-Telepy 'step' 'scripts' ''
+foreach ($dir in $NearDirs) {
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
     foreach ($f in @(Get-ChildItem -Path (Join-Path $dir '*') -File -Include *.ps1, *.bat, *.cmd, *.sh, *.yml)) {
         if ((Test-Port $f.FullName) -and -not $Scripts.Contains($f.FullName)) { $Scripts.Add($f.FullName) }
@@ -204,6 +362,7 @@ foreach ($s in $Scripts) {
 }
 
 # --- this tunnel's key -------------------------------------------------------------------------------
+Out-Telepy 'step' 'keys' ''
 foreach ($k in @(Get-ChildItem -LiteralPath (Join-Path $HOME '.ssh') -File -Filter 'telepy_tunnel_*')) {
     if ($k.Extension -eq '.pub') { continue }
     $pub = $k.FullName + '.pub'
@@ -218,12 +377,17 @@ foreach ($k in @(Get-ChildItem -LiteralPath (Join-Path $HOME '.ssh') -File -Filt
 }
 
 # --- the stop script: processes last, parents (the loop) first --------------------------------------
+Out-Telepy 'step' 'stop script' ''
 if ($Pids.Count -gt 0) {
-    Add-Stop ('Stop-Process -Id {0} -Force' -f ($Pids -join ',')) 'stop' ('processes ' + ($Pids -join ' '))
+    # Each PID with its start time, checked again right before: a PID freed in the meantime may be someone else's.
+    $list = ($Pids | ForEach-Object { "'" + $_ + "'" }) -join ','
+    Add-Stop ('foreach ($x in @({0})) {{ $i, $t = $x -split '':''; $q = Get-Process -Id ([int]$i) -ErrorAction SilentlyContinue; if ($q -and $q.StartTime.Ticks -eq [int64]$t) {{ Stop-Process -Id $q.Id -Force }} }}' -f $list) 'stop' ('processes ' + (($Pids | ForEach-Object { ($_ -split ':')[0] }) -join ' '))
 }
 if ($Stop.Count + $Late.Count -gt 0) {
     $path = Join-Path ([IO.Path]::GetTempPath()) ('telepy-stop-{0}-{1}.ps1' -f $TunnelId, [guid]::NewGuid().ToString('N').Substring(0, 8))
-    $body = @('# telepy-remove-tunnel stop script (deletes itself)', '$ErrorActionPreference = ''SilentlyContinue''', 'Start-Sleep -Seconds 2') + $Stop + @('Start-Sleep -Seconds 1') + $Late + @('Remove-Item -LiteralPath $PSCommandPath -Force')
+    # It deletes itself first (PowerShell has read the whole file by then): run inside the SSH session, it is ended
+    # together with the ssh it stops.
+    $body = @('# telepy-remove-tunnel stop script (deletes itself)', '$ErrorActionPreference = ''SilentlyContinue''', 'Remove-Item -LiteralPath $PSCommandPath -Force', 'Start-Sleep -Seconds 2') + $Stop + @('Start-Sleep -Seconds 1') + $Late
     Set-Content -LiteralPath $path -Value $body -Encoding UTF8
     if (Test-Path -LiteralPath $path) { Out-Telepy 'stopscript' 'ps1' $path } else { Out-Telepy 'failed' 'stopscript' $path }
 }

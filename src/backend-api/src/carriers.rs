@@ -190,8 +190,8 @@ pub const TARGETS: &[Target] = &[
 
 /// `uname -s` / `uname -m` → target；沒有預編的（MIPS 路由器…）= None。/ The target for a device; None = no prebuilt binary.
 pub fn target_for(os: &str, machine: &str) -> Option<&'static str> {
-    let os = os.trim().to_ascii_lowercase();
-    let os = if os.starts_with("windows") || os.starts_with("msys") || os.starts_with("mingw") || os.starts_with("cygwin") { "windows" } else { os.as_str() };
+    let os = if crate::util::uname_says_windows(os) { "windows".to_string() } else { os.trim().to_ascii_lowercase() };
+    let os = os.as_str();
     let m = machine.trim().to_ascii_lowercase();
     TARGETS.iter().find(|t| t.os == os && t.machines.contains(&m.as_str())).map(|t| t.name)
 }

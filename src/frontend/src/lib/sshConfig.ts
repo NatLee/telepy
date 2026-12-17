@@ -259,9 +259,13 @@ export function carrierCommand(shell: ConfigShell, carrier: LaptopCarrier): stri
             `mkdir -p ~/.ssh && [ -n "$t" ] && curl -fsSL '${carrier.url}/'"$t" -o ${p}.new && chmod 755 ${p}.new && ${p}.new --version >/dev/null && mv -f ${p}.new ${p} || { rm -f ${p}.new; echo "${note}" >&2; }`,
         ];
     }
+    // 暫存檔也要以 .exe 結尾：Windows 只把 PATHEXT 裡的副檔名當程式跑，`telepy-carrier.exe.new` 會被當成文件
+    // 「開啟」而失敗（Windows 實機測試抓到的，Linux 上的 pwsh 看不出來）。
+    // The temporary file must end in .exe too: Windows runs only PATHEXT extensions as programs and tries to "open"
+    // `telepy-carrier.exe.new` as a document, which fails (caught by the Windows lab; pwsh on Linux cannot show it).
     return [
-        `$car = "$HOME\\.ssh\\telepy-carrier.exe"; Remove-Item -Force "$car.new" -ErrorAction SilentlyContinue`,
-        `try { Invoke-WebRequest -UseBasicParsing '${carrier.url}/${WINDOWS_TARGET}' -OutFile "$car.new"; & "$car.new" --version | Out-Null; if ($LASTEXITCODE) { throw 'no' }; Move-Item -Force "$car.new" $car } catch { Remove-Item -Force "$car.new" -ErrorAction SilentlyContinue; Write-Warning "${note}" }`,
+        `$car = "$HOME\\.ssh\\telepy-carrier.exe"; $tmp = "$HOME\\.ssh\\telepy-carrier.new.exe"; Remove-Item -Force $tmp -ErrorAction SilentlyContinue`,
+        `try { Invoke-WebRequest -UseBasicParsing '${carrier.url}/${WINDOWS_TARGET}' -OutFile $tmp; & $tmp --version | Out-Null; if ($LASTEXITCODE) { throw 'no' }; Move-Item -Force $tmp $car } catch { Remove-Item -Force $tmp -ErrorAction SilentlyContinue; Write-Warning "${note}" }`,
     ];
 }
 
@@ -426,6 +430,12 @@ export function installCommand(shell: ConfigShell, stanzas: ConfigStanza[], know
         "if ($conf -and -not $conf.EndsWith(\"`n\")) { $conf += \"`n\" }",
         "$new = @'",
         blocks + "'@ + \"`n\"",
+        // Windows 的 ssh 不經 shell 執行 ProxyCommand（posix_spawn），`~` 不展開、`%d` 也不是它收的 token：換成這台電腦上的
+        // 完整路徑，有空白就加引號（Windows 實機測試抓到 `unknown key %d`）。
+        // Windows' ssh runs ProxyCommand without a shell (posix_spawn): no `~`, and `%d` is not one of its tokens. Put
+        // this computer's full path there, quoted when it has a space (the Windows lab caught `unknown key %d`).
+        // `%` 在 ProxyCommand 裡是 token 的開頭：路徑裡的 `%` 寫成 `%%`。/ `%` starts a ProxyCommand token: a path's `%` becomes `%%`.
+        ...(carrier ? [`$cp = ($car -replace '\\\\', '/').Replace('%', '%%'); if ($cp -match '\\s') { $cp = '"' + $cp + '"' }; $new = $new.Replace('${LAPTOP_CARRIER_WINDOWS} ', $cp + ' ')`] : []),
         ...(detect ? [`foreach ($a in $skip) { $e = [regex]::Escape($a); $new = [regex]::Replace($new, "(?ms)^# >>> telepy $e >>>\\r?\\n.*?^# <<< telepy $e <<<\\r?\\n?", '') }`] : []),
         ...(detect && server && opts.compact ? releaseSharedPowershell("$new", server, "$skip") : []),
         "$conf += $new",

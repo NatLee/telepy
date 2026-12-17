@@ -156,6 +156,9 @@ where
 {
     if let Ok((Some(0), out)) = run("uname -s".into(), DETECT_TIMEOUT).await {
         let os = out.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
+        // Git / MSYS2 / Cygwin 的 uname = Windows：跳過 POSIX 的清單指令，直接問 PowerShell。
+        // Git / MSYS2 / Cygwin's uname = Windows: skip the POSIX listing, ask PowerShell.
+        let os = if crate::util::uname_says_windows(os) { "" } else { os };
         if os == "Darwin" {
             let screens = match run(DARWIN_COMMAND.into(), LIST_TIMEOUT).await {
                 Ok((_, json)) => parse_system_profiler(&json),
@@ -259,6 +262,11 @@ mod tests {
         let s = detect_with(run).await;
         assert_eq!((s.os, s.source, s.screens.len()), ("windows", Some("powershell"), 1));
         assert!(calls.lock().unwrap()[1].starts_with("powershell -NoProfile"));
+
+        // Git 的 uname（MSYS_NT-…）也是 Windows。/ Git's uname (MSYS_NT-…) is Windows too.
+        let (run, _) = fake(vec![("uname -s", Some(0), "MSYS_NT-10.0-26100\n"), ("powershell", Some(0), "TELEPY|\\\\.\\DISPLAY1|0|0|1024|768|True\n")]);
+        let s = detect_with(run).await;
+        assert_eq!((s.os, s.source, s.screens.len()), ("windows", Some("powershell"), 1));
 
         // 什麼都沒有。/ Nothing answers.
         let (run, _) = fake(vec![]);

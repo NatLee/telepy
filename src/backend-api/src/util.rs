@@ -334,9 +334,33 @@ pub fn host_without_port(host: &str) -> String {
     }
 }
 
+/// `uname -s` 的回答是不是 Windows。Windows 上跑得出 `uname` 的有：Git for Windows / MSYS2（`MSYS_NT-10.0-26100`、
+/// `MINGW64_NT-…`）、Cygwin（`CYGWIN_NT-…`）、busybox-w32（`Windows_NT`）——Git 的 `usr\bin` 在 PATH 上時，連 cmd.exe
+/// 都找得到它。這種裝置的 sshd、服務、路徑都是 Windows 的，所以一律當 Windows（Windows 實機測試抓到：刪通道時把它
+/// 當 POSIX，清除腳本跑不起來）。判斷裝置是不是 Windows 的地方都用這一個。
+/// Whether a `uname -s` answer means Windows. A `uname` runs on Windows with Git for Windows / MSYS2
+/// (`MSYS_NT-10.0-26100`, `MINGW64_NT-…`), Cygwin (`CYGWIN_NT-…`) and busybox-w32 (`Windows_NT`) — even from cmd.exe
+/// when Git's `usr\bin` is on PATH. Such a device's sshd, services and paths are Windows', so it is Windows (the Windows
+/// lab caught a tunnel delete taking it for POSIX, whose clean-up script then could not run). Every place that decides
+/// whether a device is Windows uses this one.
+pub fn uname_says_windows(uname_s: &str) -> bool {
+    let os = uname_s.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_ascii_lowercase();
+    ["windows", "msys", "mingw", "cygwin"].iter().any(|p| os.starts_with(p))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uname_answers_from_windows_userlands_mean_windows() {
+        for os in ["MSYS_NT-10.0-26100", "MINGW64_NT-10.0-19045", "MINGW32_NT-6.1", "CYGWIN_NT-10.0-22631", "Windows_NT", "\r\nMSYS_NT-10.0\r\n"] {
+            assert!(uname_says_windows(os), "{os:?}");
+        }
+        for os in ["Linux", "Darwin", "FreeBSD", "", "  \n", "OpenWrt Linux"] {
+            assert!(!uname_says_windows(os), "{os:?}");
+        }
+    }
 
     /// 太遠的時間停在 9999 年，字串比較才對。/ A time too far away stops at 9999, so text comparison stays right.
     #[test]

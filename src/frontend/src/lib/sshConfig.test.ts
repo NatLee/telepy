@@ -433,8 +433,18 @@ test("the carrier is fetched only when the server block runs it, and Windows nam
     assert.equal(win[1].options[1].value, `ssh -W %h:%p ${ME}`, "device blocks are untouched");
     const ps = carrierCommand("powershell", { url: "https://t/api/join/carrier" }).join("\n");
     assert.match(ps, /https:\/\/t\/api\/join\/carrier\/x86_64-pc-windows-msvc/);
+    // Windows 只把 PATHEXT 的副檔名當程式跑：試跑的暫存檔一定要以 .exe 結尾（`.exe.new` 會被當文件開啟而失敗）。
+    // Windows runs only PATHEXT extensions as programs: the file tried with --version must end in .exe.
+    const tried = /& (\$\w+) --version/.exec(ps)?.[1];
+    assert.ok(tried, ps);
+    assert.match(ps, new RegExp(`\\${tried} = "[^"]*\\.exe"`), `${tried} must be named *.exe: ${ps}`);
     const cmd = installCommand("powershell", [carrierServer(), device("pi")], null, { url: "https://t/api/join/carrier" });
     assert.match(cmd, /\nif \(Test-Path \$car\) \{\n/, "nothing is written without the carrier");
+    // ProxyCommand 不認 %d（Windows 的 ssh 不經 shell 跑它）：寫進去之前換成這台電腦的完整路徑，之後才寫檔。
+    // ProxyCommand takes no %d (Windows' ssh runs it without a shell): the full path replaces it before anything is written.
+    const swap = cmd.indexOf("$new = $new.Replace('%d/.ssh/telepy-carrier.exe ', $cp + ' ')");
+    assert.ok(swap > 0 && swap < cmd.indexOf("$conf += $new"), cmd);
+    assert.match(cmd, /\$cp = \(\$car -replace '\\\\', '\/'\)\.Replace\('%', '%%'\); if \(\$cp -match '\\s'\) \{ \$cp = '"' \+ \$cp \+ '"' \}/, "forward slashes, % doubled, quoted when the path has a space");
     assert.ok(cmd.trimEnd().endsWith("}"), cmd);
 });
 
