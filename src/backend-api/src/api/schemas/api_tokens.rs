@@ -33,6 +33,8 @@ pub struct ApiToken {
     pub idle_days: Option<i64>,
     /// It never expires and has not been used for 90 days or more: worth revoking
     pub unused_too_long: bool,
+    /// In the token lists: its owner's account is disabled, so the token is refused until the account is enabled again
+    pub owner_disabled: Option<bool>,
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub last_used_ip: Option<String>,
@@ -85,6 +87,8 @@ pub struct MachineToken {
     pub account: Option<String>,
     /// That account was removed from the tunnel since: the token can no longer log in
     pub account_missing: bool,
+    /// The tunnel asks people to confirm it's them since: the token can still see the tunnel but opens no shell, files, browser or proxy there
+    pub step_up: bool,
     pub created_by: Option<MachineTokenCreator>,
 }
 

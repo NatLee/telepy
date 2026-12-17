@@ -150,6 +150,12 @@ async fn tokens_scopes_restriction_expiry_and_revocation() {
     assert_eq!(app.get(&format!("/api/user/users/{bob_id}/tokens"), Some(&bob_web)).await.status, StatusCode::FORBIDDEN);
     let listed = app.get(&format!("/api/user/users/{bob_id}/tokens"), Some(&web)).await;
     assert_eq!(listed.json[0]["name"], "bob laptop");
+    // 帳號停用：token 沒被撤銷，但清單標出它現在用不了；重新啟用就恢復。/ Disabled account: not revoked, but listed as refused; enabling brings it back.
+    assert_eq!(listed.json[0]["owner_disabled"], false);
+    sqlx::query("UPDATE auth_user SET is_active = 0 WHERE id = ?").bind(bob_id).execute(&app.state.db.write).await.unwrap();
+    let off = app.get(&format!("/api/user/users/{bob_id}/tokens"), Some(&web)).await;
+    assert_eq!((off.json[0]["owner_disabled"].as_bool(), off.json[0]["active"].as_bool()), (Some(true), Some(true)), "{}", off.text);
+    sqlx::query("UPDATE auth_user SET is_active = 1 WHERE id = ?").bind(bob_id).execute(&app.state.db.write).await.unwrap();
     let tid = bob_row["id"].as_i64().unwrap();
     assert_eq!(app.request(Method::DELETE, &format!("/api/user/users/{bob_id}/tokens/{tid}"), Some(&web), None).await.status, StatusCode::NO_CONTENT);
     assert_eq!(app.get("/api/auth/user/profile", Some(&bob_tok)).await.status, StatusCode::UNAUTHORIZED);

@@ -72,6 +72,8 @@ export interface ApiToken {
     tunnels: { id: number; name: string | null }[] | null;
     /** 裝置代理只准連到這些（null = 不限）。/ Where the device proxy may connect (null = anywhere). */
     proxy_destinations?: string[] | null;
+    /** 清單才有：擁有者帳號停用了，這把現在每次使用都被拒絕。/ In lists: its owner's account is disabled, so it is refused for now. */
+    owner_disabled?: boolean;
     /** null = 不會到期。/ null = it never expires. */
     expires_at: string | null;
     never_expires?: boolean;
@@ -127,14 +129,35 @@ export function tokenWorks(t: Pick<ApiToken, "revoked_at" | "expires_at" | "neve
 }
 
 /**
- * 這把 token 的代理現在真的走得通嗎：token 還能用、限定的通道沒有被刪光（`tunnels: []` = 一條都不剩）、通道 token 綁的帳號
- * 還在通道上。走不通就不必警告「可連到任何地方」——後端一律拒絕，也沒有東西要撤銷。
- * Whether this token's proxy can be used at all right now: the token works, its tunnels are not all gone
- * (`tunnels: []` = none left), and a tunnel token's account is still on the tunnel. When it cannot, "reaches anywhere"
- * is not a warning to give: the backend refuses everything.
+ * 一把還有效的 token 為什麼現在每次使用都被拒絕（沒被拒絕 = null）。後端沒有撤銷它，條件消失就恢復，所以清單不能只寫
+ * 「有效」：
+ *   `owner_disabled`  擁有者帳號停用了（管理員看別人的 token 時才看得到）
+ *   `step_up`         通道 token 建好之後，通道才開「先確認身分」（機器沒有第二因素）：開不了新連線，查看通道還行
+ *   `account_missing` 通道 token 綁的帳號已經從通道拿掉
+ *   `no_tunnels`      個人 token 限定的通道全被刪掉了（`tunnels: []`）
+ * 一次只回一個，由上而下：越上面越是「整把都不行」。
+ * Why a token that still works is refused at every use right now (null = it is not). The backend did not revoke it and
+ * it works again once the cause goes, so a list cannot just say "Active": the owner's account is disabled (seen by an
+ * admin looking at someone's tokens); the tunnel turned "confirm first" on after the tunnel token was made (a machine
+ * has no second factor); the tunnel token's account was removed from the tunnel; every tunnel a personal token was
+ * limited to is gone (`tunnels: []`). One reason at a time, the broadest first.
  */
-export function proxyUsable(t: Pick<ApiToken, "revoked_at" | "expires_at" | "never_expires" | "tunnels"> & { account_missing?: boolean }, now: number = Date.now()): boolean {
-    return tokenWorks(t, now) && (t.tunnels === null || t.tunnels === undefined || t.tunnels.length > 0) && t.account_missing !== true;
+export type TokenRefusal = "owner_disabled" | "step_up" | "account_missing" | "no_tunnels";
+export function tokenRefusal(t: Pick<ApiToken, "tunnels" | "owner_disabled"> & { step_up?: boolean; account_missing?: boolean }): TokenRefusal | null {
+    if (t.owner_disabled === true) return "owner_disabled";
+    if (t.step_up === true) return "step_up";
+    if (t.account_missing === true) return "account_missing";
+    return Array.isArray(t.tunnels) && t.tunnels.length === 0 ? "no_tunnels" : null;
+}
+
+/**
+ * 這把 token 的代理現在真的走得通嗎：token 還能用、而且沒有被拒絕（`tokenRefusal`）。走不通就不必警告「可連到任何地方」——
+ * 後端一律拒絕，也沒有東西要撤銷。
+ * Whether this token's proxy can be used at all right now: the token works and nothing refuses it (`tokenRefusal`).
+ * When it cannot, "reaches anywhere" is not a warning to give: the backend refuses everything.
+ */
+export function proxyUsable(t: Pick<ApiToken, "revoked_at" | "expires_at" | "never_expires" | "tunnels" | "owner_disabled"> & { step_up?: boolean; account_missing?: boolean }, now: number = Date.now()): boolean {
+    return tokenWorks(t, now) && tokenRefusal(t) === null;
 }
 
 /** 可以撤銷的（還沒撤銷、還沒到期）在前，新的在前。/ Live ones first, newest first. */

@@ -19,6 +19,8 @@ export const tokens: Record<keyof typeof source, string> = {
     "tokens.neverExpires": "不會到期",
     "tokens.unusedFor": "{days} 天沒用過",
     "tokens.unusedForTitle": "它不會到期，而且已經 {days} 天沒有東西用過它。如果已經不需要，請撤銷。",
+    "tokens.ownerDisabled": "被拒絕：帳號已停用",
+    "tokens.ownerDisabledTitle": "這個帳號已停用，它的 token 都會被拒絕。帳號重新啟用後就恢復；不該恢復的請撤銷。",
     "tokens.revokedAt": "已於 {date} 撤銷",
     "tokens.state.active": "有效",
     "tokens.state.soon": "即將到期",

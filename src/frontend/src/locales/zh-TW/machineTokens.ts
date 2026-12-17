@@ -17,6 +17,8 @@ export const machineTokens: Record<keyof typeof source, string> = {
     "machineTokens.accountSearch": "搜尋 {count} 個帳號",
     "machineTokens.accountNoMatch": "沒有符合「{query}」的帳號。",
     "machineTokens.accountMissing": "帳號 {account} 已被移除",
+    "machineTokens.stepUpRefused": "開不了新連線：通道要求先確認身分",
+    "machineTokens.stepUpRefusedTitle": "這條通道現在要求開 session 前先確認身分。沒有人坐在前面的系統沒有第二因素，所以在關掉這項要求之前，這把 token 在這裡開不了 shell、檔案、瀏覽器與代理；查看通道還是可以。不需要了就撤銷它。",
     "machineTokens.as": "以 {account} 登入",
     "machineTokens.by": "由 {user} 建立",
     "machineTokens.createTitle": "新增通道 token",

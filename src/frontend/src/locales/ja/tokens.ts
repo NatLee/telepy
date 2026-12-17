@@ -19,6 +19,8 @@ export const tokens: Record<keyof typeof source, string> = {
     "tokens.neverExpires": "無期限",
     "tokens.unusedFor": "{days} 日間未使用",
     "tokens.unusedForTitle": "期限がなく、{days} 日間どこからも使われていません。もう不要であれば取り消してください。",
+    "tokens.ownerDisabled": "拒否：アカウントは無効です",
+    "tokens.ownerDisabledTitle": "このアカウントは無効のため、トークンは拒否されます。アカウントを有効に戻すと再び使えます。戻したくないものは取り消してください。",
     "tokens.revokedAt": "{date} に取り消し",
     "tokens.state.active": "有効",
     "tokens.state.soon": "まもなく期限切れ",

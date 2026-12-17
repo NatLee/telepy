@@ -108,6 +108,8 @@ export function ApiTokens({
                 ...(tok.sessions > 0 ? [{ text: t("tokens.sessions", { count: tok.sessions }), tone: "primary" as const }] : []),
                 // 代理連得到哪裡：有清單就說到哪，沒清單（哪裡都行）用警示色。/ Where the proxy reaches: the list, or a warning when there is none.
                 ...proxyNote(tok, proxyUsable(tok)),
+                // 管理員看別人的：帳號停用了，token 沒被撤銷但都被拒絕。/ An admin's view: the account is disabled, its tokens are refused, not revoked.
+                ...(live && tok.owner_disabled ? [{ text: t("tokens.ownerDisabled"), title: t("tokens.ownerDisabledTitle"), tone: "warning" as const }] : []),
                 // 不會到期又太久沒用：該撤銷了。/ Never expires and long unused: worth revoking.
                 ...(live && tok.unused_too_long ? [{ text: t("tokens.unusedFor", { days: tok.idle_days ?? 0 }), title: t("tokens.unusedForTitle", { days: tok.idle_days ?? 0 }), tone: "warning" as const }] : []),
             ],

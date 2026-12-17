@@ -18,6 +18,8 @@ export const tokens = {
     "tokens.neverExpires": "Never expires",
     "tokens.unusedFor": "Unused for {days} days",
     "tokens.unusedForTitle": "It never expires and nothing has used it for {days} days. Revoke it if nothing needs it any more.",
+    "tokens.ownerDisabled": "Refused: the account is disabled",
+    "tokens.ownerDisabledTitle": "This account is disabled, so its tokens are refused. They work again when the account is enabled; revoke the ones that should not.",
     "tokens.revokedAt": "Revoked {date}",
     "tokens.state.active": "Active",
     "tokens.state.soon": "Expires soon",

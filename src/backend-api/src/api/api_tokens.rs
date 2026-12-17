@@ -151,10 +151,14 @@ async fn list_json(state: &AppState, user_id: i64) -> ApiResult<Value> {
     let tokens = db::api_tokens::for_user(&state.db, user_id).await?;
     let ids: Vec<i64> = tokens.iter().map(|t| t.id).collect();
     let sums = db::api_calls::summaries(&state.db, &ids).await?;
+    // 帳號停用時 token 沒有被撤銷，只是每次使用都被拒絕（重新啟用就恢復）：清單要說得出來。
+    // A disabled account's tokens are not revoked, only refused at every use (they work again once it is enabled): a list has to be able to say so.
+    let owner_disabled = db::users::by_id(&state.db, user_id).await?.is_some_and(|u| !u.is_active);
     let mut out = Vec::new();
     for t in &tokens {
         let mut v = token_json_bare(state, t).await;
         v.put("calls", summary_json(sums.get(&t.id)));
+        v.put("owner_disabled", json!(owner_disabled));
         out.push(v);
     }
     Ok(Value::Array(out))

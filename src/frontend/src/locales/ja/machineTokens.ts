@@ -17,6 +17,8 @@ export const machineTokens: Record<keyof typeof source, string> = {
     "machineTokens.accountSearch": "{count} 件のアカウントを検索",
     "machineTokens.accountNoMatch": "「{query}」に一致するアカウントはありません。",
     "machineTokens.accountMissing": "アカウント {account} は削除済み",
+    "machineTokens.stepUpRefused": "新しい接続は不可：トンネルが先に本人確認を求めます",
+    "machineTokens.stepUpRefusedTitle": "このトンネルは現在、セッションの前に本人確認を求めます。人が操作しないシステムには第 2 要素がないため、この設定をオフにするまで、このトークンはここでシェル・ファイル・ブラウザ・プロキシを開けません。トンネルの参照はできます。不要なら取り消してください。",
     "machineTokens.as": "{account} としてログイン",
     "machineTokens.by": "作成：{user}",
     "machineTokens.createTitle": "トンネルトークンを追加",

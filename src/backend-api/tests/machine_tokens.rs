@@ -338,6 +338,10 @@ async fn site_switches_the_feature_and_step_up() {
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::BAD_REQUEST, Some("step_up_refused")), "{}", r.text);
     let rules = app.get(&url(dev.tunnel_id), Some(&alice.token)).await;
     assert_eq!((rules.json["step_up"].as_bool(), rules.json["can_create"].as_bool()), (Some(true), Some(false)), "{}", rules.text);
+    // 已經發出去的那把還在清單上，而且每一把都標著「通道現在不收」。/ The token made before is still listed, and each one says the tunnel refuses it now.
+    assert!(!rules.json["tokens"].as_array().unwrap().is_empty() && rules.json["tokens"].as_array().unwrap().iter().all(|t| t["step_up"] == true), "{}", rules.text);
+    let hub = app.get("/api/reverse/machine-tokens", Some(&alice.token)).await;
+    assert!(!hub.json["tokens"].as_array().unwrap().is_empty() && hub.json["tokens"].as_array().unwrap().iter().all(|t| t["step_up"] == true), "{}", hub.text);
     let r = app.post("/api/ai/sessions", Some(&exec), json!({"tunnel_id": dev.tunnel_id})).await;
     assert_ne!(r.status, StatusCode::CREATED, "{}", r.text);
 }

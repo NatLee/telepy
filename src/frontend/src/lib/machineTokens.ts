@@ -15,6 +15,8 @@ export interface MachineToken extends ApiToken {
     account: string | null;
     /** 那個帳號已經從通道拿掉：token 登不進去了。/ That account was removed from the tunnel: the token can no longer log in. */
     account_missing: boolean;
+    /** 通道現在要求先確認身分：這把在這裡被拒絕（建好之後才開的）。/ The tunnel asks to confirm first now: the token is refused there. */
+    step_up?: boolean;
     created_by: { id: number; username: string } | null;
     /** 它的通道（`GET /api/reverse/machine-tokens`，跨通道的清單才有）。/ Its tunnel (only in the list across tunnels). */
     tunnel?: { id: number; name: string };
