@@ -4,7 +4,7 @@
 
 use crate::util::Locked;
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::Ipv4Addr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -235,48 +235,231 @@ async fn probe(handle: &Handle<ClientHandler>, ip: Ipv4Addr, port: u16) -> Optio
 /// One web port: the scheme the port suggests first (https = a TLS handshake that reads the certificate), then the
 /// other; one `GET /`, then the answer.
 async fn identify_web(handle: &Handle<ClientHandler>, ip: Ipv4Addr, port: u16, user_agent: &str) -> Option<Service> {
+    // 掃描：逾時（對方收了不回）就不再試另一種，多半一樣不回，只會讓掃描多等。
+    // The scan: a timeout ends it — the other way would most likely hang too and only make the scan longer.
+    let ip = IpAddr::V4(ip);
+    let host = ip.to_string();
+    let host = host.as_str();
+    either_scheme(web_scheme(port) == Some("https"), true, |tls| async move {
+        match tokio::time::timeout(IDENTIFY_TIMEOUT, fetch(handle, ip, host, port, tls, user_agent)).await {
+            Ok(t) => t,
+            Err(_) => Try::TimedOut,
+        }
+    })
+    .await
+    .0
+}
+
+/// 確認：開 channel 最多等多久（裝置的 sshd 連自己的 localhost，通常立刻有答案）。/ A check's channel-open wait.
+const CHECK_OPEN_TIMEOUT: Duration = Duration::from_secs(6);
+/// 確認：TLS 握手 + 送請求 + 讀回應最多多久（每種 scheme 各一次）。/ A check's TLS + request + answer, per scheme.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(4);
+/// 讀回應最多等多久：之後用已經讀到的（標頭和標題早就到了，有的伺服器回應一直不結束）。
+/// How long an answer is read; then what arrived is used (headers and title come first; some answers never end).
+const READ_FOR: Duration = Duration::from_secs(3);
+
+/// 遠端瀏覽器面板的「確認」：裝置自己的某個 port 是 http 還是 https 的網頁，盡量照瀏覽器會做的：連 localhost（127.0.0.1，
+/// 那裡連不上才 ::1——只聽 IPv6 loopback 的開發伺服器）、`Host` / SNI 寫 `localhost`、一個 `GET /`。跟掃描的辨識不同的地方：
+/// 逾時也換另一種 scheme 試（有的 HTTP 伺服器收到 TLS 握手會一直等）；表裡沒有的 port 先聽它會不會自己先說話（SSH 之類，
+/// 先說話的不是網頁、不送東西給它）；[`device_self::may_be_web`] 不成立的 port 什麼都不送。None = 沒有網頁回應。
+/// The remote browser panel's check: is one of the device's own ports an http or an https page, done the way the
+/// browser would: localhost (127.0.0.1, ::1 only when that refuses — dev servers on the IPv6 loopback), `Host` / SNI
+/// `localhost`, one `GET /`. Unlike the scan's identify, a timeout also tries the other scheme (some HTTP servers sit
+/// forever on a TLS handshake), a port outside the table is first listened to (SSH and the like speak first: not a
+/// page, nothing is sent), and nothing at all goes to a port [`device_self::may_be_web`] rules out. None = no page.
+pub async fn check_own_web(handle: &Handle<ClientHandler>, port: u16, user_agent: &str) -> Option<Service> {
+    if !device_self::may_be_web(port) {
+        return None;
+    }
     let https_first = web_scheme(port) == Some("https");
-    for tls in if https_first { [true, false] } else { [false, true] } {
-        // 逾時（對方收了不回）就不再試另一種：多半一樣不回，只會讓掃描多等。失敗得快（被拒、TLS 握手不成）才換。
-        // A timeout (it took the request and said nothing) ends it: the other way would most likely hang too. Only a
-        // quick failure (refused, no TLS) tries the other way.
-        let Ok(r) = tokio::time::timeout(IDENTIFY_TIMEOUT, fetch(handle, ip, port, tls, user_agent)).await else { return None };
-        // 送到 HTTPS port 的明文請求常回 400「plain HTTP request was sent to HTTPS port」：再試 TLS。
-        // A plain request to an HTTPS port often gets a 400 saying so: try TLS then.
-        if let Some(s) = r {
-            let wrong_door = !tls && s.status == Some(400) && s.title.as_deref().is_some_and(|t| t.to_ascii_lowercase().contains("https"));
-            if !wrong_door {
-                return Some(s);
+    for ip in [IpAddr::V4(Ipv4Addr::LOCALHOST), IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)] {
+        if web_scheme(port).is_none() {
+            match speaks_first(handle, ip, port).await {
+                Try::Refused => continue,
+                // 先說話了（不是網頁），或連 channel 都開不起來（裝置的 sshd 卡住）：什麼都不送。
+                // It spoke first (not a page), or not even the channel opened (a stuck device sshd): send nothing.
+                Try::Page(_) | Try::TimedOut => return None,
+                Try::Nothing => {}
             }
+        }
+        let (found, refused) = either_scheme(https_first, false, |tls| check_try(handle, ip, port, tls, user_agent)).await;
+        if found.is_some() || !refused {
+            return found;
         }
     }
     None
 }
 
-async fn fetch(handle: &Handle<ClientHandler>, ip: Ipv4Addr, port: u16, tls: bool, user_agent: &str) -> Option<Service> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let ch = handle.channel_open_direct_tcpip(ip.to_string(), u32::from(port), "127.0.0.1", 0).await.ok()?;
-    let stream = ch.into_stream();
+/// 表裡沒有的 port：連上後等一下，看它會不會先送東西（SSH、FTP、資料庫的招呼）。`Page` = 先說話了。只聽，不送。
+/// A port outside the table: connect and wait a moment for it to speak first (SSH, FTP, database greetings). `Page` =
+/// it spoke. Listens only, never sends.
+async fn speaks_first(handle: &Handle<ClientHandler>, ip: IpAddr, port: u16) -> Try {
+    use tokio::io::AsyncReadExt;
+    let ch = match tokio::time::timeout(CHECK_OPEN_TIMEOUT, handle.channel_open_direct_tcpip(ip.to_string(), u32::from(port), "127.0.0.1", 0)).await {
+        Err(_) => return Try::TimedOut,
+        Ok(Err(_)) => return Try::Refused,
+        Ok(Ok(ch)) => ch,
+    };
+    // stream：被取消（批次的期限到了）時丟掉它就會關 channel，裸的 Channel 不會。/ A stream closes the channel when dropped (a cancelled batch); a bare Channel doesn't.
+    let mut s = ch.into_stream();
+    let mut one = [0u8; 1];
+    match tokio::time::timeout(BANNER_TIMEOUT, s.read(&mut one)).await {
+        Ok(Ok(n)) if n > 0 => Try::Page(Box::default()),
+        _ => Try::Nothing,
+    }
+}
+
+/// 確認的一次嘗試：開 channel 與讀寫分開計時，讀寫逾時時 channel 已經在手上、丟掉就會關（只有開 channel 本身逾時才可能留下
+/// 一條，那要裝置的 sshd 自己卡住）。/ One try of a check: opening and I/O are timed apart, so an I/O timeout drops a
+/// channel we hold, which closes it (only an open that itself times out — a stuck device sshd — could leave one behind).
+async fn check_try(handle: &Handle<ClientHandler>, ip: IpAddr, port: u16, tls: bool, user_agent: &str) -> Try {
+    let ch = match tokio::time::timeout(CHECK_OPEN_TIMEOUT, handle.channel_open_direct_tcpip(ip.to_string(), u32::from(port), "127.0.0.1", 0)).await {
+        Err(_) => return Try::TimedOut,
+        Ok(Err(_)) => return Try::Refused,
+        Ok(Ok(ch)) => ch,
+    };
+    match tokio::time::timeout(CHECK_TIMEOUT, fetch_on(ch.into_stream(), ip, "localhost", port, tls, user_agent, Some(READ_FOR))).await {
+        Err(_) => Try::TimedOut,
+        Ok(t) => t,
+    }
+}
+
+/// 先試哪一種、什麼時候換另一種（I/O 在 `try_once(tls)`，它自己計時）：`https_first` 決定順序；失敗（被拒、TLS 握手不成、
+/// 不是 HTTP）就換；`timeout_ends` = 逾時就不換。明文拿到 400 也再試 TLS：送到 HTTPS port 的明文請求常這樣回（nginx 的頁面
+/// 標題寫著 HTTPS，Go 的只有一行純文字），TLS 答了用 TLS 的，沒答就用那個 400。回傳（找到的、兩次都是連不上）。
+/// Which scheme first and when to try the other (`try_once(tls)` does the I/O and its own timing): `https_first` sets
+/// the order; a failure (refused, no TLS, not HTTP) tries the other; `timeout_ends` = a timeout does not. A plain 400
+/// also tries TLS — that is how a plain request to an HTTPS port is often answered (nginx's page says HTTPS in its title,
+/// Go's is one line of text); TLS wins if it answers, else the 400 stands. Returns (what was found, every try refused).
+async fn either_scheme<F, Fut>(https_first: bool, timeout_ends: bool, mut try_once: F) -> (Option<Service>, bool)
+where
+    F: FnMut(bool) -> Fut,
+    Fut: std::future::Future<Output = Try>,
+{
+    let mut refused = true;
+    let mut held: Option<Service> = None;
+    for tls in if https_first { [true, false] } else { [false, true] } {
+        match try_once(tls).await {
+            // nginx 那種明說「這是 HTTPS port」的 400：不是 http 的答案，丟掉。/ nginx's explicit "this is an HTTPS port" 400 is no http answer: dropped.
+            Try::Page(s) if !tls && s.status == Some(400) && s.title.as_deref().is_some_and(|t| t.to_ascii_lowercase().contains("https")) => refused = false,
+            Try::Page(s) if !tls && s.status == Some(400) => {
+                refused = false;
+                held = Some(*s);
+            }
+            Try::Page(s) => return (Some(*s), false),
+            Try::Refused => {}
+            Try::Nothing => refused = false,
+            Try::TimedOut => {
+                refused = false;
+                if timeout_ends {
+                    return (held, false);
+                }
+            }
+        }
+    }
+    (held, refused)
+}
+
+/// 一次嘗試的結果：網頁、連上了但不是網頁（或 TLS 不成）、連不上（裝置不肯開這條 channel）、逾時。
+/// One try's outcome: a page, connected but no page (or no TLS), refused (the device would not open the channel), timed out.
+enum Try {
+    Page(Box<Service>),
+    Nothing,
+    Refused,
+    TimedOut,
+}
+
+async fn fetch(handle: &Handle<ClientHandler>, ip: IpAddr, host: &str, port: u16, tls: bool, user_agent: &str) -> Try {
+    let Ok(ch) = handle.channel_open_direct_tcpip(ip.to_string(), u32::from(port), "127.0.0.1", 0).await else { return Try::Refused };
+    fetch_on(ch.into_stream(), ip, host, port, tls, user_agent, None).await
+}
+
+/// 在一條連好的 stream 上送 `GET /`（`host` 寫進 `Host`；不是 IP 的也當 TLS 的 SNI）並讀回應。`read_for` = 讀多久就用
+/// 已經讀到的（確認用；掃描給 None，照舊讀到結束、由外面的期限管）；那段時間什麼都沒讀到 = 逾時。
+/// Send `GET /` on a connected stream (`host` goes into `Host`, and into the TLS SNI unless it is an IP) and read the
+/// answer. `read_for` = read that long, then use what arrived (the check; the scan passes None and reads to the end under
+/// its own deadline, as before); nothing at all in that time = timed out.
+async fn fetch_on<S>(stream: S, ip: IpAddr, host: &str, port: u16, tls: bool, user_agent: &str, read_for: Option<Duration>) -> Try
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    match fetch_answer(stream, ip, host, port, tls, user_agent, read_for).await {
+        Fetched::Page(s) => Try::Page(s),
+        Fetched::Silent => Try::TimedOut,
+        Fetched::Nothing => Try::Nothing,
+    }
+}
+
+enum Fetched {
+    Page(Box<Service>),
+    /// 讀的期限到了、一個位元組都沒來。/ The read budget ran out with nothing received.
+    Silent,
+    Nothing,
+}
+
+async fn fetch_answer<S>(stream: S, ip: IpAddr, host: &str, port: u16, tls: bool, user_agent: &str, read_for: Option<Duration>) -> Fetched
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    match fetch_parts(stream, ip, host, port, tls, user_agent, read_for).await {
+        None => Fetched::Nothing,
+        Some((buf, cert, timed_out)) => {
+            let parsed = fingerprint::parse_http(&buf, tls, port).or_else(|| cert.is_some().then(|| Service { port, proto: "https".into(), ..Default::default() }));
+            match parsed {
+                Some(mut svc) => {
+                    svc.cert = cert;
+                    Fetched::Page(Box::new(svc))
+                }
+                None if timed_out => Fetched::Silent,
+                None => Fetched::Nothing,
+            }
+        }
+    }
+}
+
+/// 連線、送請求、讀回應：(讀到的、憑證、讀的期限到了沒)。連不上 / TLS 不成 / 寫不出去 = None。
+/// Connect, send, read: (what arrived, the certificate, whether the read budget ran out). None = no TLS / write failed.
+async fn fetch_parts<S>(stream: S, ip: IpAddr, host: &str, port: u16, tls: bool, user_agent: &str, read_for: Option<Duration>) -> Option<(Vec<u8>, Option<fingerprint::CertInfo>, bool)>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
     let default_port = (tls && port == 443) || (!tls && port == 80);
-    let request = fingerprint::http_request(&ip.to_string(), port, default_port, user_agent);
+    let request = fingerprint::http_request(host, port, default_port, user_agent);
     let mut buf = Vec::new();
     let cert = if tls {
         let connector = tokio_rustls::TlsConnector::from(super::tls::any_cert_config().ok()?);
-        let name = rustls::pki_types::ServerName::IpAddress(std::net::IpAddr::V4(ip).into());
+        let name = match rustls::pki_types::ServerName::try_from(host.to_string()) {
+            Ok(n @ rustls::pki_types::ServerName::DnsName(_)) => n,
+            _ => rustls::pki_types::ServerName::IpAddress(ip.into()),
+        };
         let mut s = connector.connect(name, stream).await.ok()?;
         let cert = s.get_ref().1.peer_certificates().and_then(|c| c.first()).and_then(|c| fingerprint::cert_info(c.as_ref()));
         s.write_all(&request).await.ok()?;
-        let _ = (&mut s).take(IDENTIFY_MAX as u64).read_to_end(&mut buf).await;
-        cert
+        let timed_out = read_answer(&mut s, &mut buf, read_for).await;
+        (cert, timed_out)
     } else {
         let mut s = stream;
         s.write_all(&request).await.ok()?;
-        let _ = (&mut s).take(IDENTIFY_MAX as u64).read_to_end(&mut buf).await;
-        None
+        let timed_out = read_answer(&mut s, &mut buf, read_for).await;
+        (None, timed_out)
     };
-    let mut svc = fingerprint::parse_http(&buf, tls, port).or_else(|| cert.is_some().then(|| Service { port, proto: "https".into(), ..Default::default() }))?;
-    svc.cert = cert;
-    Some(svc)
+    Some((buf, cert.0, cert.1))
+}
+
+/// 讀到結束（最多 [`IDENTIFY_MAX`]）；有 `read_for` 就最多讀那麼久，回「期限到了」。/ Read to the end (≤ [`IDENTIFY_MAX`]),
+/// for at most `read_for` when given; returns whether that ran out.
+async fn read_answer<R: tokio::io::AsyncRead + Unpin>(s: &mut R, buf: &mut Vec<u8>, read_for: Option<Duration>) -> bool {
+    use tokio::io::AsyncReadExt;
+    let mut limited = s.take(IDENTIFY_MAX as u64);
+    let read = limited.read_to_end(buf);
+    match read_for {
+        Some(d) => tokio::time::timeout(d, read).await.is_err(),
+        None => {
+            let _ = read.await;
+            false
+        }
+    }
 }
 
 /// 執行一次掃描（呼叫端已做權限檢查並 `LanScans::begin` 過）。結果存進 DB、通知、寫進隧道的 Logs。
@@ -698,6 +881,46 @@ async fn run(state: &AppState, req: &ScanRequest) -> Result<ScanResult, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 假的一次嘗試：記下試了哪種，照給的結果回。/ A fake try: records the order and answers as told.
+    fn fake(tried: &std::sync::Mutex<Vec<bool>>, is_tls: bool, tls: fn() -> Try, plain: fn() -> Try) -> std::future::Ready<Try> {
+        tried.locked().push(is_tls);
+        std::future::ready(if is_tls { tls() } else { plain() })
+    }
+
+    fn page(proto: &str, status: u16, title: Option<&str>) -> Try {
+        Try::Page(Box::new(Service { port: 8006, proto: proto.into(), status: Some(status), title: title.map(str::to_string), ..Default::default() }))
+    }
+
+    fn brief(r: (Option<Service>, bool)) -> (Option<(String, Option<u16>)>, bool) {
+        (r.0.map(|s| (s.proto, s.status)), r.1)
+    }
+
+    #[tokio::test]
+    async fn either_scheme_tries_the_guess_first_and_a_check_goes_on_after_a_timeout() {
+        let run = |https_first: bool, timeout_ends: bool, tls: fn() -> Try, plain: fn() -> Try| async move {
+            let tried = std::sync::Mutex::new(Vec::new());
+            let r = brief(either_scheme(https_first, timeout_ends, |t| fake(&tried, t, tls, plain)).await);
+            (r, tried.into_inner().unwrap_or_default())
+        };
+        // 8006 照表是 https，可是那裡是 noVNC（明文）、收到 TLS 握手就一直等：確認要換明文再試，掃描照舊停下。
+        // 8006 is https by the table, but noVNC (plain) sits forever on a TLS handshake: a check goes on to plain, the scan stops.
+        let novnc = || page("http", 200, Some("noVNC"));
+        assert_eq!(run(true, false, || Try::TimedOut, novnc).await, ((Some(("http".into(), Some(200))), false), vec![true, false]));
+        assert_eq!(run(true, true, || Try::TimedOut, novnc).await, ((None, false), vec![true]), "the scan does not try again after a timeout");
+        // 不在表裡的 port 先試明文；明文答了就不再試 TLS。/ Ports outside the table try plain first; an answer ends it.
+        assert_eq!(run(false, false, || Try::Nothing, novnc).await.1, vec![false]);
+        // 明文拿到 400（nginx 的標題寫 HTTPS、Go 的連標題都沒有）→ 再試 TLS；TLS 答了用它，沒答就用那個 400。
+        // A plain 400 (nginx says HTTPS in the title, Go has no title at all) → TLS next; TLS wins if it answers, else the 400.
+        assert_eq!(run(false, false, || page("https", 200, Some("Syncthing")), || page("http", 400, None)).await, ((Some(("https".into(), Some(200))), false), vec![false, true]));
+        assert_eq!(run(false, false, || Try::Nothing, || page("http", 400, None)).await.0, (Some(("http".into(), Some(400))), false));
+        // nginx 明說「這是 HTTPS port」的 400 不是 http 的答案：TLS 沒答就什麼都沒有。/ nginx's explicit HTTPS-port 400 is no http answer.
+        assert_eq!(run(true, false, || Try::Nothing, || page("http", 400, Some("400 The plain HTTP request was sent to HTTPS port"))).await.0, (None, false));
+        // 兩次都連不上才算「被拒」（才去試 ::1）；逾時不算。/ Only two refusals count as refused (then ::1 is tried); a timeout doesn't.
+        assert_eq!(run(true, false, || Try::Refused, || Try::Refused).await.0, (None, true));
+        assert_eq!(run(true, false, || Try::TimedOut, || Try::TimedOut).await.0, (None, false));
+        assert_eq!(run(true, false, || Try::Refused, || Try::Nothing).await.0, (None, false));
+    }
 
     fn user() -> User {
         User {

@@ -397,11 +397,19 @@ fn clap_definition_is_valid() {
         json!({"port": 5173, "web": "maybe", "url": "http://localhost:5173/", "title": null, "proto": null, "loopback_only": false}),
         json!({"port": 22, "web": "no", "url": null, "title": null, "proto": "ssh", "loopback_only": false}),
         json!({"port": 5432, "web": "no", "url": null, "title": null, "proto": null, "loopback_only": true}),
+        json!({"port": 8006, "web": "seen", "url": "http://localhost:8006/", "title": "noVNC", "proto": null, "loopback_only": false, "guess": false, "check": "page"}),
+        json!({"port": 8443, "web": "usual", "url": "https://localhost:8443/", "title": null, "proto": null, "loopback_only": false, "guess": true, "check": "silent"}),
+        json!({"port": 9443, "web": "usual", "url": "https://localhost:9443/", "title": null, "proto": null, "loopback_only": false, "guess": true}),
     ]);
     assert_eq!(rows[0], ["3000", "http://localhost:3000/", "Grafana, localhost only"]);
     assert_eq!(rows[1], ["5173", "http://localhost:5173/", "may be a web page"]);
     assert_eq!(rows[2], ["22", "-", "ssh"]);
     assert_eq!(rows[3], ["5432", "-", "not a web page, localhost only"]);
+    // 確認過：8006 其實是 noVNC（http）；8443 沒回應、網址還是猜的；9443 來不及確認（10 秒用完）。
+    // Checked: 8006 is really noVNC (http); 8443 answered nothing and its URL is a guess; 9443 ran out of time.
+    assert_eq!(rows[4], ["8006", "http://localhost:8006/", "noVNC"]);
+    assert_eq!(rows[5], ["8443", "https://localhost:8443/", "usually a web page, nothing answered, URL guessed"]);
+    assert_eq!(rows[6], ["9443", "https://localhost:9443/", "usually a web page, URL guessed"]);
     let c = Cli::try_parse_from(["telepy", "browse", "box@pi", "http://192.168.1.1"]).unwrap();
     assert!(matches!(c.command, Cmd::Browse(ref b) if b.action.is_none() && b.target.as_deref() == Some("box@pi") && b.url.as_deref() == Some("http://192.168.1.1")));
     let c = Cli::try_parse_from(["telepy", "browse", "shot", "aib_1", "-o", "x.png"]).unwrap();

@@ -171,7 +171,7 @@ These also work inside a session, opened with `ssh_session_open`.
 
 | Tool | What it does |
 | --- | --- |
-| `browser_ports(tunnel_id, username?)` | The ports the device listens on right now, web pages first, each with the `localhost` URL to open. Nothing is probed |
+| `browser_ports(tunnel_id, username?, check?)` | The ports the device listens on right now, web pages first, each with the `localhost` URL to open. A port whose http / https is only guessed from its number is first asked from the device, so the URL is the real one (`check: false` skips that); `check: silent` = nothing answered and the URL is still the guess |
 | `browser_open(tunnel_id, username?, url?, idle_timeout_s?, max_lifetime_s?)` | Opens a remote browser (Chromium) through a device and returns `browser_id`. Can open `url` straight away |
 | `browser_navigate(browser_id, url)` | Goes to a URL (http / https only, `https://` is added if missing), waits for the page to load, and returns the final URL and title |
 | `browser_read(browser_id, selector?)` | Page text: title, URL, visible text (up to 100,000 characters), links. `selector` reads only part of the page |

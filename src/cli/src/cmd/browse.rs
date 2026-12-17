@@ -11,9 +11,10 @@ fn page_line(v: &Value) -> String {
     if title.is_empty() { url.to_string() } else { format!("{title} — {url}") }
 }
 
-/// `browse ports` 的列：port、網址（不是網頁 = `-`）、它是什麼（掃描讀到的標題 / 協定，再來是「可能是網頁」這類說明）。
-/// The rows of `browse ports`: port, URL (`-` when it isn't a web page), and what it is (the scan's title / protocol,
-/// then how sure Telepy is).
+/// `browse ports` 的列：port、網址（不是網頁 = `-`）、它是什麼（掃描或確認讀到的標題 / 協定，再來是「可能是網頁」、
+/// 「http / https 是猜的」這類說明）。
+/// The rows of `browse ports`: port, URL (`-` when it isn't a web page), and what it is (the title / protocol a scan or
+/// the check read, then how sure Telepy is, and whether the URL's http / https is only a guess).
 pub(crate) fn port_rows(ports: &[Value]) -> Vec<Vec<String>> {
     ports
         .iter()
@@ -29,6 +30,10 @@ pub(crate) fn port_rows(ports: &[Value]) -> Vec<Vec<String>> {
                 "maybe" => what.push("may be a web page".into()),
                 "no" if what.is_empty() => what.push("not a web page".into()),
                 _ => {}
+            }
+            // 照 port 號猜的 http / https：確認過沒回應，或來不及確認。/ A scheme guessed from the port number: silent, or not checked in time.
+            if p["guess"] == true {
+                what.push(if s(p, "check") == "silent" { "nothing answered, URL guessed".into() } else { "URL guessed".into() });
             }
             if p["loopback_only"] == true {
                 what.push("localhost only".into());
@@ -77,8 +82,10 @@ pub(crate) fn browse(api: &Api, a: BrowseArgs) -> Result<()> {
         BrowseAction::Ports { target } => {
             let d = dashboard(api)?;
             let (t, acct) = resolve(&d.tunnels, &target)?;
-            let query = acct.as_deref().map(|a| format!("?username={}", urlencoding::encode(a))).unwrap_or_default();
-            let v = api.get(&format!("/api/reverse/server/{}/remote-browser/ports{query}", t.at("id")))?;
+            // `check=true`：照 port 號猜 http / https 的先從裝置連一下確認（最多 10 秒），網址才不會是猜的。
+            // `check=true`: ports whose http / https is guessed from the number are connected to first (≤ 10 s).
+            let query = acct.as_deref().map(|a| format!("&username={}", urlencoding::encode(a))).unwrap_or_default();
+            let v = api.json_timeout(Method::GET, &format!("/api/reverse/server/{}/remote-browser/ports?check=true{query}", t.at("id")), None, Some(Duration::from_secs(45)))?;
             if !as_json {
                 let list = v.at("ports").as_array().cloned().unwrap_or_default();
                 if list.is_empty() {

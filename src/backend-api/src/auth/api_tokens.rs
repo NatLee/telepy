@@ -240,6 +240,8 @@ pub const ROUTES: &[RouteRule] = {
         rule("POST", "/api/reverse/server/{t}/lan/hosts/*/os", SCAN, Path),
         // 瀏覽器：REST 版的 MCP browser_*（session 只屬於開它的那把，隧道在開的時候檢查）。/ Scripted browsers.
         rule("GET", "/api/reverse/server/{t}/remote-browser/ports", BROWSER, Path),
+        // 確認裝置自己某個 port 是 http 還是 https（面板的「猜測」）。/ Check whether one of the device's ports is http or https.
+        rule("GET", "/api/reverse/server/{t}/remote-browser/ports/*/check", BROWSER, Path),
         rule("GET|POST", "/api/browser/sessions", BROWSER, Handler),
         // 裝置代理：能代理的通道、開著的代理 session（連線本身走 /ws/proxy/ 或代理入口，不在 REST）。
         // The device proxy: the tunnels it may use and its open sessions (connections themselves ride /ws/proxy/ or the proxy endpoint, not REST).
@@ -547,6 +549,7 @@ mod tests {
             ("DELETE", "/api/reverse/user/keys/4", Option::None),
             ("GET", "/api/reverse/user/keys/devices", Option::None),
             ("POST", "/api/reverse/server/4/ssh-check", rule("tunnels:read", Path(4))),
+            ("GET", "/api/reverse/server/4/remote-browser/ports/8006/check", rule("browser:use", Path(4))),
             ("POST", "/api/reverse/server/4/device-keys", rule("ssh:exec", Path(4))),
             ("DELETE", "/api/reverse/server/4/device-keys/2", Option::None),
             ("POST", "/api/reverse/server/4/device-keys/sync", Option::None),

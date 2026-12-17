@@ -173,7 +173,7 @@ MCP client ── POST /mcp ─────────────────�
 
 | ツール | 内容 |
 | --- | --- |
-| `browser_ports(tunnel_id, username?)` | デバイスがいま待ち受けているポートを、Web ページを先頭に、開くべき `localhost` の URL 付きで返す。プローブはしない |
+| `browser_ports(tunnel_id, username?, check?)` | デバイスがいま待ち受けているポートを、Web ページを先頭に、開くべき `localhost` の URL 付きで返す。http / https がポート番号からの推測にすぎないポートには、先にデバイスから接続して確かめるので、URL は本物になる（`check: false` で省略）。`check: silent` は応答がなく URL が推測のままという意味 |
 | `browser_open(tunnel_id, username?, url?, idle_timeout_s?, max_lifetime_s?)` | デバイス経由でリモートブラウザ（Chromium）を開き、`browser_id` を返す。同時に `url` を開ける |
 | `browser_navigate(browser_id, url)` | URL に移動する（http / https のみ。省略時は `https://` を補う）。ページの読み込みを待ち、最終的な URL とタイトルを返す |
 | `browser_read(browser_id, selector?)` | ページのテキスト：タイトル、URL、見えているテキスト（最大 10 万文字）、リンク。`selector` で一部だけ読める |

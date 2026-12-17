@@ -31,6 +31,21 @@ pub struct RemoteBrowserPort {
     pub title: Option<String>,
     pub proto: Option<String>,
     pub loopback_only: bool,
+    /// `scheme` is guessed from the port number (`usual` / `maybe`): nothing has connected to it yet
+    pub guess: bool,
+    /// Only with `?check=true`: `page` = a page answered (now `seen`, its real scheme), `silent` = none did (still a guess)
+    pub check: Option<String>,
+}
+
+#[derive(ToSchema)]
+pub struct RemoteBrowserPortCheck {
+    pub port: u16,
+    /// http | https; null = no page answered
+    pub scheme: Option<String>,
+    /// What the remote browser opens (`localhost`); null when no page answered
+    pub url: Option<String>,
+    /// The page's title, else its Server header
+    pub title: Option<String>,
 }
 
 #[derive(ToSchema)]

@@ -19,6 +19,7 @@ pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(start))
         .routes(routes!(ports))
+        .routes(routes!(check))
         .routes(routes!(stop))
         .routes(routes!(open_tab))
         .routes(routes!(ping))
@@ -79,15 +80,9 @@ fn ports_error(status: StatusCode, code: &str, msg: impl Into<String>) -> ApiErr
     ApiError::new(status, json!({ "error": msg.into(), "code": code }))
 }
 
-/// 裝置自己現在在聽哪些 port，給瀏覽器面板 / `telepy browse ports` / MCP `browser_ports` 看：用這個人的裝置帳號跑一次
-/// 掃描用的那個唯讀指令（`ss` / `netstat` / `lsof`，再來 PowerShell），不探測、不存檔；上次掃描存下來的標題拿來標名字。
-/// 呼叫的人已經看過 VIEW（與 step-up）。
-/// The ports the device itself listens on right now, for the browser panel / `telepy browse ports` / MCP
-/// `browser_ports`: one run of the scan's read-only command (`ss` / `netstat` / `lsof`, then PowerShell) as this
-/// person's device account; nothing is probed or stored, and the titles the last scan kept name the ports. The caller
-/// has checked VIEW (and step-up).
-pub async fn device_ports(state: &AppState, user: &crate::db::users::User, t: &crate::db::tunnels::Tunnel, username: Option<&str>) -> ApiResult<Value> {
-    use crate::lan::device_self;
+/// 用哪個裝置帳號問：這個人能用的（沒有 = 403 `no_account`；指定了別的 = 400 `username`），裝置離線 = 400 `device_offline`。
+/// The device account to ask as (none = 403 `no_account`; one not allowed = 400 `username`); offline = 400 `device_offline`.
+async fn ports_account(state: &AppState, user: &crate::db::users::User, t: &crate::db::tunnels::Tunnel, username: Option<&str>) -> ApiResult<String> {
     let allowed = permissions::allowed_usernames(&state.db, user.id, t).await?;
     if allowed.is_empty() {
         return Err(ports_error(StatusCode::FORBIDDEN, "no_account", "You have no account you may use on this device."));
@@ -98,6 +93,44 @@ pub async fn device_ports(state: &AppState, user: &crate::db::users::User, t: &c
             return Err(ports_error(StatusCode::BAD_REQUEST, "device_offline", format!("The device '{}' is offline.", t.host_friendly_name)));
         }
     }
+    Ok(username)
+}
+
+/// 確認時送的 User-Agent：跟區網掃描的辨識同一個（站台設定 `lan_scan_user_agent`）。/ The same User-Agent as the scan's identify.
+async fn check_user_agent(state: &AppState) -> ApiResult<String> {
+    Ok(crate::lan::fingerprint::user_agent(&db::settings::get_solo(&state.db).await?.lan_scan_user_agent))
+}
+
+/// 一次確認幾個 port、全部最多等多久（`?check=true`：CLI / MCP 一次要完整的答案）。
+/// Ports checked at once and the whole wait (`?check=true`: the CLI and MCP want the full answer in one go).
+const CHECK_CONCURRENCY: usize = 4;
+const CHECK_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+/// 一台裝置同時最多幾個確認（不管誰、從哪裡問：面板、CLI、MCP 加起來）；排不到位子等多久就放棄。
+/// At most this many checks run against one device at once, whoever asks (panel, CLI and MCP together); how long a
+/// check waits for a slot before giving up.
+const CHECKS_PER_DEVICE: usize = 4;
+const CHECK_SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+static CHECK_SLOTS: std::sync::LazyLock<dashmap::DashMap<i64, std::sync::Arc<tokio::sync::Semaphore>>> = std::sync::LazyLock::new(dashmap::DashMap::new);
+
+/// 排一個這台裝置的確認位子（等不到 = None）。/ A check slot on this device (None = none came free in time).
+async fn check_slot(reverse_port: i64) -> Option<tokio::sync::OwnedSemaphorePermit> {
+    let sem = CHECK_SLOTS.entry(reverse_port).or_insert_with(|| std::sync::Arc::new(tokio::sync::Semaphore::new(CHECKS_PER_DEVICE))).clone();
+    tokio::time::timeout(CHECK_SLOT_WAIT, sem.acquire_owned()).await.ok()?.ok()
+}
+
+/// 裝置自己現在在聽哪些 port，給瀏覽器面板 / `telepy browse ports` / MCP `browser_ports` 看：用這個人的裝置帳號跑一次
+/// 掃描用的那個唯讀指令（`ss` / `netstat` / `lsof`，再來 PowerShell），不存檔；上次掃描存下來的標題拿來標名字。
+/// 照 port 猜 scheme 的（`guess`）在 `check` 時用同一個帳號從裝置連過去確認（[`crate::lan::scan::check_own_web`]），
+/// 不 `check` 就什麼都不探測（面板自己一個一個確認，見 `check_port`）。呼叫的人已經看過 VIEW（與 step-up）。
+/// The ports the device itself listens on right now, for the browser panel / `telepy browse ports` / MCP
+/// `browser_ports`: one run of the scan's read-only command (`ss` / `netstat` / `lsof`, then PowerShell) as this
+/// person's device account; nothing is stored, and the titles the last scan kept name the ports. With `check`, the ports
+/// whose scheme is a guess are checked from the device as the same account; without it nothing is probed (the panel
+/// checks them one by one, see `check_port`). The caller has checked VIEW (and step-up).
+pub async fn device_ports(state: &AppState, user: &crate::db::users::User, t: &crate::db::tunnels::Tunnel, username: Option<&str>, check: bool) -> ApiResult<Value> {
+    use crate::lan::device_self;
+    let username = ports_account(state, user, t, username).await?;
     let run = |cmd: &'static str| {
         let state = state.clone();
         let username = username.clone();
@@ -115,7 +148,10 @@ pub async fn device_ports(state: &AppState, user: &crate::db::users::User, t: &c
     // 上次掃描看到的裝置自己的服務（標題、協定）。/ What the last scan saw on the device itself (titles, protocols).
     let own = db::lan::hosts_for_tunnel(&state.db, t.id).await?.into_iter().find(|h| h.source == "self");
     let seen = own.as_ref().map(|h| h.service_list()).unwrap_or_default();
-    let ports = device_self::browse_ports(&listening, &seen);
+    let mut ports = device_self::browse_ports(&listening, &seen);
+    if check && ports.iter().any(|p| p.guess) {
+        check_guesses(state, t.reverse_port, &username, &mut ports).await?;
+    }
     Ok(json!({
         "tunnel_id": t.id,
         "username": username,
@@ -126,19 +162,88 @@ pub async fn device_ports(state: &AppState, user: &crate::db::users::User, t: &c
     }))
 }
 
+/// 把猜的那些一起確認（同時 [`CHECK_CONCURRENCY`] 個，全部最多 [`CHECK_DEADLINE`]；來不及的照舊是猜的）。連不上裝置
+/// 就全部照舊，清單本身已經拿到了。
+/// Check the guessed ones together ([`CHECK_CONCURRENCY`] at once, [`CHECK_DEADLINE`] in all; the late ones stay
+/// guesses). If the device can't be reached they all stay guesses: the list itself is already in hand.
+async fn check_guesses(state: &AppState, reverse_port: i64, username: &str, ports: &mut [crate::lan::device_self::BrowsePort]) -> ApiResult<()> {
+    use futures::stream::{self, StreamExt};
+    let user_agent = check_user_agent(state).await?;
+    let Ok(lease) = state.pool.acquire(state, reverse_port, username).await else { return Ok(()) };
+    let handle = lease.device();
+    let user_agent = user_agent.as_str();
+    let wanted: Vec<u16> = ports.iter().filter(|p| p.guess).map(|p| p.port).collect();
+    let mut results = stream::iter(wanted)
+        .map(|port| async move {
+            let _slot = check_slot(reverse_port).await?;
+            Some(crate::lan::device_self::port_check(port, crate::lan::scan::check_own_web(handle, port, user_agent).await.as_ref()))
+        })
+        .buffer_unordered(CHECK_CONCURRENCY)
+        .filter_map(std::future::ready);
+    let _ = tokio::time::timeout(CHECK_DEADLINE, async {
+        while let Some(c) = results.next().await {
+            if let Some(p) = ports.iter_mut().find(|p| p.port == c.port) {
+                p.apply(&c);
+            }
+        }
+    })
+    .await;
+    crate::lan::device_self::sort_ports(ports);
+    Ok(())
+}
+
+/// 確認裝置自己的一個 port 是 http 還是 https 的網頁（遠端瀏覽器面板對「猜測」的 port 一個一個問，答案回來就換上）。
+/// 用這個人的裝置帳號從裝置連 localhost（跟瀏覽器會走的路一樣），送一個 `GET /`；什麼都不存。
+/// Check whether one of the device's own ports is an http or an https page (the remote browser panel asks about its
+/// guessed ports one by one and swaps each answer in). Connects to localhost from the device as this person's account
+/// (the way the browser itself would go) and sends one `GET /`; nothing is stored.
+pub async fn check_port(state: &AppState, user: &crate::db::users::User, t: &crate::db::tunnels::Tunnel, username: Option<&str>, port: u16) -> ApiResult<Value> {
+    let username = ports_account(state, user, t, username).await?;
+    // 瀏覽器打不開、或什麼都不能送的 port：不連，直接說沒有網頁。/ Ports the browser can't open or nothing may be sent to: no page, nothing sent.
+    if !crate::lan::device_self::may_be_web(port) {
+        return Ok(serde_json::to_value(crate::lan::device_self::port_check(port, None)).unwrap_or(Value::Null));
+    }
+    let user_agent = check_user_agent(state).await?;
+    let _slot = check_slot(t.reverse_port).await.ok_or_else(|| ports_error(StatusCode::SERVICE_UNAVAILABLE, "busy", "Too many checks on this device right now; try again in a moment."))?;
+    let lease = state.pool.acquire(state, t.reverse_port, &username).await.map_err(|e| ports_error(StatusCode::BAD_GATEWAY, "check_failed", format!("cannot log in to the device as {username}: {e:#}")))?;
+    let found = crate::lan::scan::check_own_web(lease.device(), port, &user_agent).await;
+    Ok(serde_json::to_value(crate::lan::device_self::port_check(port, found.as_ref())).unwrap_or(Value::Null))
+}
+
 #[derive(serde::Deserialize)]
 struct PortsQuery {
     username: Option<String>,
+    /// 一起確認猜的 scheme（CLI / MCP）。/ Check the guessed schemes too (the CLI and MCP).
+    #[serde(default)]
+    check: bool,
 }
 
-#[utoipa::path(get, path = "/api/reverse/server/{id}/remote-browser/ports", tag = "Remote Browser", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = Option<String>, Query, description = "Device account to ask as; omit for the tunnel's default")), responses((status = 200, description = "The ports the device listens on right now, web pages first; `url` is what the remote browser would open", body = super::schemas::RemoteBrowserPorts), (status = 400, description = "code = device_offline | username", body = super::schemas::ErrorBody), (status = 403, description = "code = no_account", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 502, description = "code = ports_failed", body = super::schemas::ErrorBody)))]
+#[utoipa::path(get, path = "/api/reverse/server/{id}/remote-browser/ports", tag = "Remote Browser", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = Option<String>, Query, description = "Device account to ask as; omit for the tunnel's default"), ("check" = Option<bool>, Query, description = "Also connect to each port whose scheme is a guess (`guess: true`) and say what answered (up to 10 s); default false = nothing is probed")), responses((status = 200, description = "The ports the device listens on right now, web pages first; `url` is what the remote browser would open", body = super::schemas::RemoteBrowserPorts), (status = 400, description = "code = device_offline | username", body = super::schemas::ErrorBody), (status = 403, description = "code = no_account", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 502, description = "code = ports_failed", body = super::schemas::ErrorBody)))]
 async fn ports(State(state): State<AppState>, AuthUser(user): AuthUser, headers: axum::http::HeaderMap, Path(id): Path<i64>, Query(q): Query<PortsQuery>) -> ApiResult<Json<Value>> {
     let tunnel = db::tunnels::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
     if !permissions::check_access(&state.db, user.id, &tunnel, Permission::View).await? {
         return Err(ApiError::forbidden("Permission denied"));
     }
     super::step_up::check(&state, user.id, &tunnel, &headers)?;
-    Ok(Json(device_ports(&state, &user, &tunnel, q.username.as_deref().filter(|u| !u.is_empty())).await?))
+    Ok(Json(device_ports(&state, &user, &tunnel, q.username.as_deref().filter(|u| !u.is_empty()), q.check).await?))
+}
+
+#[derive(serde::Deserialize)]
+struct CheckQuery {
+    username: Option<String>,
+}
+
+#[utoipa::path(get, path = "/api/reverse/server/{id}/remote-browser/ports/{port}/check", tag = "Remote Browser", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("port" = u16, Path, description = "A port on the device itself"), ("username" = Option<String>, Query, description = "Device account to ask as; omit for the tunnel's default")), responses((status = 200, description = "What answered on localhost:port from the device: `scheme` http | https, or null when no page did", body = super::schemas::RemoteBrowserPortCheck), (status = 400, description = "code = device_offline | username | port", body = super::schemas::ErrorBody), (status = 403, description = "code = no_account", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 502, description = "code = check_failed", body = super::schemas::ErrorBody), (status = 503, description = "code = busy: too many checks on this device at once", body = super::schemas::ErrorBody)))]
+async fn check(State(state): State<AppState>, AuthUser(user): AuthUser, headers: axum::http::HeaderMap, Path((id, port)): Path<(i64, u16)>, Query(q): Query<CheckQuery>) -> ApiResult<Json<Value>> {
+    let tunnel = db::tunnels::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
+    if !permissions::check_access(&state.db, user.id, &tunnel, Permission::View).await? {
+        return Err(ApiError::forbidden("Permission denied"));
+    }
+    super::step_up::check(&state, user.id, &tunnel, &headers)?;
+    if port == 0 {
+        return Err(ports_error(StatusCode::BAD_REQUEST, "port", "The port must be 1–65535."));
+    }
+    Ok(Json(check_port(&state, &user, &tunnel, q.username.as_deref().filter(|u| !u.is_empty()), port).await?))
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/remote-browser/{sid}/stop", tag = "Remote Browser", security(("bearer" = [])), params(("sid" = String, Path, description = "Session id")), responses((status = 200, body = super::schemas::Status), (status = 404, body = super::schemas::ErrorBody)))]

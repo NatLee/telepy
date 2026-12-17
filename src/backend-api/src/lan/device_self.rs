@@ -90,6 +90,22 @@ pub fn local_ports(listening: &[(String, u16)]) -> Vec<u16> {
 /// Well-known ports that never serve a web page (SSH, databases, file sharing…): listed under "other", not opened.
 pub const NOT_WEB_PORTS: &[u16] = &[21, 22, 23, 25, 53, 88, 110, 111, 139, 143, 389, 445, 465, 548, 587, 636, 993, 995, 1433, 1521, 1883, 2049, 3306, 3389, 5432, 5672, 5900, 5901, 6379, 11211, 21118, 27017];
 
+/// Chromium 拒絕連的 port（`net/base/port_util.cc` 的 `kRestrictedPorts`，2026-12 抄的）：遠端瀏覽器打不開，所以不算網頁、
+/// 也不去確認。/ Ports Chromium refuses (`kRestrictedPorts` in `net/base/port_util.cc`, copied 2026-12): the remote browser
+/// can't open them, so they are not web pages and are never checked.
+pub const BROWSER_BLOCKED: &[u16] = &[
+    1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697, 10080,
+];
+
+/// 這個 port 有可能是瀏覽器打得開的網頁嗎：不是常見的非網頁服務、不是送不得的（[`super::fingerprint::NEVER_SEND`]，像 9100
+/// 送什麼就印什麼的印表機）、Chromium 也不擋。確認（[`super::scan::check_own_web`]）只對這些送請求。
+/// Could this port be a page the browser opens: not a well-known non-web service, not one nothing may be sent to
+/// ([`super::fingerprint::NEVER_SEND`], e.g. a 9100 printer that prints whatever arrives), not blocked by Chromium. Checks
+/// only ever send to these.
+pub fn may_be_web(port: u16) -> bool {
+    !NOT_WEB_PORTS.contains(&port) && !super::fingerprint::NEVER_SEND.contains(&port) && !BROWSER_BLOCKED.contains(&port)
+}
+
 /// 遠端瀏覽器能不能打開裝置自己的某個 port。`web`：`seen` = 上次掃描真的看到網頁、`usual` = 這個 port 通常是網頁、
 /// `maybe` = 不知道（自己架的服務，點了才知道）、`no` = 不是網頁。
 /// Whether the remote browser can open one of the device's own ports. `web`: `seen` = the last scan saw a page there,
@@ -106,6 +122,69 @@ pub struct BrowsePort {
     pub proto: Option<String>,
     /// 只聽在 loopback：只有裝置自己（和經它的瀏覽器）連得到。/ Bound to loopback only: reachable from the device alone.
     pub loopback_only: bool,
+    /// `scheme` 是照 port 猜的（`usual` / `maybe`），還沒有人真的連過。/ `scheme` is guessed from the port; nobody has connected yet.
+    pub guess: bool,
+    /// 剛才的確認（[`super::scan::check_own_web`]）：`page` = 有網頁回應、`silent` = 沒有；沒確認過 = None。
+    /// The check just made: `page` = a page answered, `silent` = none did; None = not checked.
+    pub check: Option<&'static str>,
+}
+
+/// 確認一個 port 的結果，給遠端瀏覽器面板（`GET …/remote-browser/ports/{port}/check`）。`scheme` = None：沒有網頁回應。
+/// One port's check result for the remote browser panel. `scheme` None = no page answered.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct PortCheck {
+    pub port: u16,
+    pub scheme: Option<&'static str>,
+    pub url: Option<String>,
+    pub title: Option<String>,
+}
+
+/// 把確認到的網頁（或沒有）變成 [`PortCheck`]。網址一律 `localhost`（瀏覽器從裝置連出去）。
+/// What a check found (or didn't) as a [`PortCheck`]; the URL is always `localhost` (the browser connects from the device).
+pub fn port_check(port: u16, found: Option<&super::fingerprint::Service>) -> PortCheck {
+    // 要真的有 HTTP 回應才算網頁：只握得了 TLS（拿到憑證）的不一定是網頁。/ Only a real HTTP answer is a page; a TLS handshake alone is not.
+    let found = found.filter(|s| s.status.is_some());
+    let scheme = found.and_then(|s| match s.proto.as_str() {
+        "https" => Some("https"),
+        "http" => Some("http"),
+        _ => None,
+    });
+    PortCheck {
+        port,
+        scheme,
+        url: scheme.map(|s| super::web::web_url("localhost", port, s)),
+        title: found.and_then(|s| s.title.clone().or_else(|| s.server.clone())).filter(|t| !t.trim().is_empty()),
+    }
+}
+
+impl BrowsePort {
+    /// 套上確認結果：有網頁 → 不再是猜的（`seen`、它的 scheme、網址與標題）；沒有 → 照舊是猜的，只記下沒回應。
+    /// Apply a check: a page → no longer a guess (`seen`, its scheme, URL and title); none → still the guess, marked silent.
+    pub fn apply(&mut self, c: &PortCheck) {
+        match c.scheme {
+            Some(s) => {
+                self.web = "seen";
+                self.scheme = Some(s);
+                self.url = c.url.clone();
+                self.title = c.title.clone().or(self.title.take());
+                self.guess = false;
+                self.check = Some("page");
+            }
+            None => self.check = Some("silent"),
+        }
+    }
+}
+
+/// 面板的順序：網頁排前面（看到的、通常是的、不知道的），不是網頁的排最後；同類照 port。
+/// The panel's order: web first (seen, usual, unknown), non-web last; by port within a kind.
+pub fn sort_ports(ports: &mut [BrowsePort]) {
+    let rank = |w: &str| match w {
+        "seen" => 0,
+        "usual" => 1,
+        "maybe" => 2,
+        _ => 3,
+    };
+    ports.sort_by_key(|b| (rank(b.web), b.port));
 }
 
 /// 裝置在聽的 port 給瀏覽器面板看的樣子：網頁排前面（看到的、通常是的、不知道的），不是網頁的排最後；同類照 port。
@@ -119,15 +198,18 @@ pub fn browse_ports(listening: &[(String, u16)], seen: &[super::fingerprint::Ser
         .into_iter()
         .map(|port| {
             let svc = seen.iter().filter(|s| s.port == port).max_by_key(|s| matches!(s.proto.as_str(), "http" | "https"));
-            let seen_scheme = svc.and_then(|s| match s.proto.as_str() {
+            // 掃描看到的只有真的回了 HTTP 才算（只握得了 TLS 的不算）。/ A scan's sighting counts only with a real HTTP answer.
+            let seen_scheme = svc.filter(|s| s.status.is_some()).and_then(|s| match s.proto.as_str() {
                 "https" => Some("https"),
                 "http" => Some("http"),
                 _ => None,
             });
             let other_proto = svc.is_some_and(|s| !matches!(s.proto.as_str(), "http" | "https" | "raw"));
+            // 瀏覽器打不開 / 不能送的 port，掃描看過也一樣不是。/ Ports the browser can't open stay "no", whatever a scan saw.
             let (web, scheme) = match (seen_scheme, super::web::web_scheme(port)) {
+                _ if !may_be_web(port) => ("no", None),
                 (Some(s), _) => ("seen", Some(s)),
-                _ if other_proto || NOT_WEB_PORTS.contains(&port) => ("no", None),
+                _ if other_proto => ("no", None),
                 (None, Some(s)) => ("usual", Some(s)),
                 (None, None) => ("maybe", Some("http")),
             };
@@ -139,16 +221,12 @@ pub fn browse_ports(listening: &[(String, u16)], seen: &[super::fingerprint::Ser
                 title: svc.and_then(|s| s.title.clone().or_else(|| s.server.clone())).filter(|t| !t.trim().is_empty()),
                 proto: svc.map(|s| s.proto.clone()).filter(|p| p != "raw"),
                 loopback_only: listening.iter().filter(|(_, p)| *p == port).all(|(a, _)| loopback(a)),
+                guess: matches!(web, "usual" | "maybe"),
+                check: None,
             }
         })
         .collect();
-    let rank = |w: &str| match w {
-        "seen" => 0,
-        "usual" => 1,
-        "maybe" => 2,
-        _ => 3,
-    };
-    out.sort_by_key(|b| (rank(b.web), b.port));
+    sort_ports(&mut out);
     out
 }
 
@@ -233,7 +311,7 @@ mod tests {
     #[test]
     fn browse_ports_put_web_pages_first_and_never_offer_ssh() {
         use crate::lan::fingerprint::Service;
-        let svc = |port: u16, proto: &str, title: Option<&str>| Service { port, proto: proto.into(), title: title.map(str::to_string), ..Default::default() };
+        let svc = |port: u16, proto: &str, title: Option<&str>| Service { port, proto: proto.into(), status: matches!(proto, "http" | "https").then_some(200), title: title.map(str::to_string), ..Default::default() };
         let listening = parse_listening("LISTEN 0 4096 0.0.0.0:22 0.0.0.0:*\nLISTEN 0 511 127.0.0.1:3000 0.0.0.0:*\nLISTEN 0 4096 [::]:22 [::]:*\nLISTEN 0 128 *:8443 *:*\nLISTEN 0 128 127.0.0.1:5432 0.0.0.0:*\nLISTEN 0 128 0.0.0.0:7681 0.0.0.0:*\nLISTEN 0 128 0.0.0.0:9999 0.0.0.0:*\nLISTEN 0 128 192.168.1.5:8080 0.0.0.0:*\n");
         // 上次掃描：8443 其實是 http、7681 有標題、9999 是 ssh。/ The last scan: 8443 is really http, 7681 has a title, 9999 speaks SSH.
         let seen = [svc(8443, "http", None), svc(7681, "http", Some("ttyd")), svc(9999, "ssh", None)];
@@ -257,6 +335,44 @@ mod tests {
         // 沒掃過：不在任何表裡的 port 是「可能」，用 http 試。/ Never scanned: an unknown port is a "maybe", tried over http.
         let v = browse_ports(&[("0.0.0.0".into(), 5173), ("0.0.0.0".into(), 443)], &[]);
         assert_eq!(v.iter().map(|b| (b.port, b.web, b.url.as_deref())).collect::<Vec<_>>(), [(443, "usual", Some("https://localhost/")), (5173, "maybe", Some("http://localhost:5173/"))]);
+    }
+
+    #[test]
+    fn a_check_turns_a_guess_into_what_answered() {
+        use crate::lan::fingerprint::Service;
+        // rpi 上的 noVNC 開在 8006（照表是 Proxmox 的 https）：猜成 https，確認後是 http、有標題、排到網頁那類。
+        // noVNC on 8006 (the table says Proxmox, https): guessed https; the check says http, with its title, now a web page.
+        let mut v = browse_ports(&[("0.0.0.0".into(), 22), ("0.0.0.0".into(), 8006), ("127.0.0.1".into(), 9999)], &[]);
+        let guesses: Vec<(u16, bool, Option<&str>)> = v.iter().map(|b| (b.port, b.guess, b.scheme)).collect();
+        assert_eq!(guesses, [(8006, true, Some("https")), (9999, true, Some("http")), (22, false, None)]);
+        let novnc = Service { port: 8006, proto: "http".into(), status: Some(200), title: Some("noVNC".into()), ..Default::default() };
+        let c = port_check(8006, Some(&novnc));
+        assert_eq!(c, PortCheck { port: 8006, scheme: Some("http"), url: Some("http://localhost:8006/".into()), title: Some("noVNC".into()) });
+        v[0].apply(&c);
+        v[1].apply(&port_check(9999, None));
+        sort_ports(&mut v);
+        let after: Vec<(u16, &str, bool, Option<&str>, Option<&str>)> = v.iter().map(|b| (b.port, b.web, b.guess, b.url.as_deref(), b.check)).collect();
+        assert_eq!(
+            after,
+            [(8006, "seen", false, Some("http://localhost:8006/"), Some("page")), (9999, "maybe", true, Some("http://localhost:9999/"), Some("silent")), (22, "no", false, None, None)],
+            "nothing answering keeps the guess"
+        );
+        assert_eq!(v[0].title.as_deref(), Some("noVNC"));
+        // 只有 Server 標頭也當名字；只握得了 TLS、沒有 HTTP 回應的不算網頁。/ A Server header names it; a TLS handshake alone isn't a page.
+        let tls = Service { port: 9443, proto: "https".into(), status: Some(200), server: Some("nginx".into()), ..Default::default() };
+        assert_eq!(port_check(9443, Some(&tls)).title.as_deref(), Some("nginx"));
+        assert_eq!(port_check(9443, Some(&tls)).url.as_deref(), Some("https://localhost:9443/"));
+        let cert_only = Service { port: 9443, proto: "https".into(), ..Default::default() };
+        assert_eq!(port_check(9443, Some(&cert_only)).scheme, None);
+        // 印表機的 9100、Chromium 擋的 6000：不是網頁，也不確認。/ A 9100 printer and Chromium's blocked 6000: not web, never checked.
+        let v = browse_ports(&[("0.0.0.0".into(), 9100), ("0.0.0.0".into(), 6000), ("0.0.0.0".into(), 2222)], &[]);
+        assert_eq!(v.iter().map(|b| (b.port, b.web, b.guess)).collect::<Vec<_>>(), [(2222, "maybe", true), (6000, "no", false), (9100, "no", false)]);
+        assert!(!may_be_web(9100) && !may_be_web(6000) && !may_be_web(22) && may_be_web(8006));
+        // 掃描看過也一樣：Chromium 擋的 6000 不是網頁；只握得了 TLS（沒有 HTTP 狀態）的 9443 還是猜的。
+        // The same after a scan: Chromium's 6000 is no page; 9443 with a certificate but no HTTP status is still a guess.
+        let scanned = [Service { port: 6000, proto: "http".into(), status: Some(200), ..Default::default() }, Service { port: 9443, proto: "https".into(), ..Default::default() }];
+        let v = browse_ports(&[("0.0.0.0".into(), 6000), ("0.0.0.0".into(), 9443)], &scanned);
+        assert_eq!(v.iter().map(|b| (b.port, b.web, b.guess)).collect::<Vec<_>>(), [(9443, "usual", true), (6000, "no", false)]);
     }
 
     #[test]
