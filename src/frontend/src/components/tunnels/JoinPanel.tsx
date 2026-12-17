@@ -55,12 +55,37 @@ function ProgressRow({ state, title, detail }: { state: "done" | "active" | "tod
     );
 }
 
-export function JoinPanel({ join }: { join: DeviceJoin }) {
+/**
+ * `rejoin`：通道頁的「重新加入這條通道」。沒有名稱與金鑰清單可選（通道已經在），指令只認這條通道；服務在系統層時只給
+ * 先給 sudo 版並說明（沒有 root 拆不掉系統服務，加入腳本會停下來；本來就以 root 登入的路由器跑不帶 sudo 的那行）。
+ * `rejoin`: "Rejoin this tunnel" on its page. No name or key list to pick (the tunnel exists) and the command accepts
+ * this tunnel only; for a system-level service the sudo command comes first with a note (without root the service
+ * cannot be replaced and the join script stops; a router logged in as root runs the plain one).
+ */
+export function JoinPanel({ join, rejoin }: { join: DeviceJoin; rejoin?: { name: string } }) {
     const { t } = useI18n();
     const { form, ticket, expired, msLeft, actions } = join;
-    const [sudo, setSudo] = useState<"sudo" | "user">("sudo");
+    const [sudoChoice, setSudo] = useState<"sudo" | "user" | null>(null);
+    const systemOnly = !!rejoin && ticket?.level === "system";
+    // 沒選過：重新加入照上次盤點的層級（使用者層就不用 sudo），其他預設 sudo。/ Not chosen yet: a rejoin follows the level.
+    const sudo: "sudo" | "user" = sudoChoice ?? (rejoin && ticket?.level === "user" ? "user" : "sudo");
     // 貼進 shell（一般）或先下載、檢查語法再執行（路由器 / 序列埠主控台貼上會掉字）。/ Pipe, or download + check + run.
     const [how, setHow] = useState<"pipe" | "download">("pipe");
+
+    if (!ticket && rejoin) {
+        return (
+            <div className="space-y-3">
+                <p className="text-sm">{t("join.rejoin.onlyThis", { name: rejoin.name })}</p>
+                <Callout tone="warning">{t("join.rejoin.local")}</Callout>
+                {form.error && <Callout tone="danger">{form.error}</Callout>}
+                <div>
+                    <Button type="button" variant="outline" onClick={() => void actions.create()} disabled={form.creating}>
+                        {form.creating ? <Loader2 className="animate-spin" /> : <Terminal />} {t("join.rejoin.create")}
+                    </Button>
+                </div>
+            </div>
+        );
+    }
 
     if (!ticket) {
         return (
@@ -135,10 +160,11 @@ export function JoinPanel({ join }: { join: DeviceJoin }) {
 
     return (
         <div className="space-y-6">
-            <StepHeading title={t("join.pasteTitle")} subtitle={t("join.pasteSubtitle")} />
+            {rejoin ? <Callout tone="warning">{t("join.rejoin.local")}</Callout> : <StepHeading title={t("join.pasteTitle")} subtitle={t("join.pasteSubtitle")} />}
 
             {ticket.phase === "waiting" && !expired && (
                 <div className="space-y-3">
+                    {systemOnly && <p className="text-sm">{t("join.rejoin.system")}</p>}
                     <div className="flex flex-wrap items-center gap-2">
                         <Segmented
                             value={sudo}
@@ -167,7 +193,7 @@ export function JoinPanel({ join }: { join: DeviceJoin }) {
                             <CopyLine value={commands.wget} />
                         </>
                     )}
-                    <p className="text-xs leading-relaxed text-muted-foreground">{sudo === "sudo" ? t("join.withSudoHint") : t("join.withoutSudoHint")}</p>
+                    <p className="text-xs leading-relaxed text-muted-foreground">{sudo === "sudo" ? t(rejoin && ticket.level === "user" ? "join.rejoin.toSystem" : "join.withSudoHint") : t("join.withoutSudoHint")}</p>
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
                         <span className="inline-flex items-center gap-1.5"><Clock size={13} aria-hidden /> {t("join.expiresIn", { time: formatLeft(msLeft) })}</span>
                         <a href={ticket.install_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline">
@@ -218,7 +244,7 @@ export function JoinPanel({ join }: { join: DeviceJoin }) {
             {compat && <Callout tone="warning" title={t("join.compatTitle")}>{t("join.compatBody")}</Callout>}
 
             {ticket.phase === "verified" && ticket.tunnel_id && ticket.reverse_port && (
-                <Callout tone="tip">{t("join.done", { name: device, user: ticket.username ?? "" })}</Callout>
+                <Callout tone="tip">{t(rejoin ? "join.rejoin.done" : "join.done", { name: device, user: ticket.username ?? "" })}</Callout>
             )}
             {ticket.same_machine_as && ticket.phase !== "waiting" && (
                 <Callout tone="warning" title={t("join.sameMachineTitle", { name: ticket.same_machine_as.name })}>{t("join.sameMachine", { name: ticket.same_machine_as.name })}</Callout>
@@ -231,17 +257,17 @@ export function JoinPanel({ join }: { join: DeviceJoin }) {
                 )}
                 {(expired || failed || ticket.phase === "verified") && (
                     <Button variant="outline" onClick={actions.reset}>
-                        <RotateCcw /> {ticket.phase === "verified" ? t("join.another") : t("join.newCommand")}
+                        <RotateCcw /> {ticket.phase === "verified" && !rejoin ? t("join.another") : t("join.newCommand")}
                     </Button>
                 )}
-                {ticket.tunnel_id && ticket.reverse_port && ticket.phase === "verified" && (
+                {!rejoin && ticket.tunnel_id && ticket.reverse_port && ticket.phase === "verified" && (
                     <Button asChild className="">
                         <Link href={getTerminalPageUrl({ id: ticket.tunnel_id, reverse_port: ticket.reverse_port })} prefetch={false}>
                             <Terminal /> {t("join.openTerminal")}
                         </Link>
                     </Button>
                 )}
-                {ticket.tunnel_id && (
+                {!rejoin && ticket.tunnel_id && (
                     <Button asChild variant={ticket.phase === "verified" ? "outline" : "default"}>
                         <Link href="/tunnels" prefetch={false}>{t("join.goTunnels")}</Link>
                     </Button>

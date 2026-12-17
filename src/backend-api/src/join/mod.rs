@@ -53,6 +53,10 @@ pub struct Ticket {
     pub key_list_mine: bool,
     /// 裝置怎麼連 gateway：`ssh`（24242）或 `websocket`（只開網頁 port 的網路）。/ How the device reaches the gateway.
     pub transport: String,
+    /// 重新加入這條通道（通道頁發的）：只認這條通道的金鑰，對不上就拒絕，不另開通道、也不換金鑰。
+    /// Rejoin this tunnel (minted on the tunnel's page): only this tunnel's key is accepted; anything else is refused,
+    /// never a new tunnel and never a changed key.
+    pub rejoin: Option<i64>,
     pub phase: Phase,
     /// 失敗原因或補充說明。/ Failure reason or a note.
     pub detail: Option<String>,
@@ -77,6 +81,9 @@ pub struct Ticket {
     /// 驗證中（避免同時跑兩次）。/ A login check is running.
     #[serde(skip)]
     pub verifying: bool,
+    /// [`Registration::old_conn`]。
+    #[serde(skip)]
+    pub old_conn: Option<u64>,
 }
 
 impl Ticket {
@@ -97,6 +104,10 @@ pub struct Registration {
     pub os: String,
     pub same_machine_as: Option<SameMachine>,
     pub facts: Option<Value>,
+    /// 重新加入一條在線的通道時，登記那一刻帶著它的連線：驗證要等**另一條**（換上的新服務）才算，不然舊服務會被當成
+    /// 新的驗證過。/ Rejoining an online tunnel: the connection carrying it at registration. Verification waits for
+    /// **another** one (the replacement), else the old service would be verified as the new.
+    pub old_conn: Option<u64>,
 }
 
 /// 同一台機器上、同一個擁有者的另一條隧道。/ The same owner's other tunnel on the same machine.
@@ -127,6 +138,15 @@ impl JoinTickets {
 
     /// 發一張票；回傳 (token 原文, 票)。超過每人上限回 None。/ Mint a ticket; None when the user has too many open.
     pub fn mint(&self, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str) -> Option<(String, Ticket)> {
+        self.mint_with(user_id, name, key_list_mine, transport, None)
+    }
+
+    /// 重新加入這條通道的票（[`Ticket::rejoin`]）。/ A ticket that rejoins this tunnel only.
+    pub fn mint_rejoin(&self, user_id: i64, tunnel_id: i64, transport: &str) -> Option<(String, Ticket)> {
+        self.mint_with(user_id, None, false, transport, Some(tunnel_id))
+    }
+
+    fn mint_with(&self, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str, rejoin: Option<i64>) -> Option<(String, Ticket)> {
         let mut map = self.inner.locked();
         Self::sweep(&mut map);
         if map.values().filter(|t| t.user_id == user_id && t.open()).count() >= MAX_OPEN_PER_USER {
@@ -141,6 +161,7 @@ impl JoinTickets {
             name,
             key_list_mine,
             transport: transport.to_string(),
+            rejoin,
             phase: Phase::Waiting,
             detail: None,
             tunnel_id: None,
@@ -156,6 +177,7 @@ impl JoinTickets {
             expires_at: now.plus(chrono::Duration::from_std(TICKET_TTL).unwrap_or_default()),
             deadline: Instant::now().plus(TICKET_TTL),
             verifying: false,
+            old_conn: None,
         };
         map.insert(ticket.token_hash.clone(), ticket.clone());
         Some((token, ticket))
@@ -197,6 +219,7 @@ impl JoinTickets {
         t.os = Some(r.os);
         t.same_machine_as = r.same_machine_as;
         t.facts = r.facts;
+        t.old_conn = r.old_conn;
         t.deadline = Instant::now().plus(STATUS_TTL);
         t.expires_at = Utc::now().plus(chrono::Duration::from_std(STATUS_TTL).unwrap_or_default());
         Some(t.clone())
@@ -445,7 +468,7 @@ mod tests {
         assert_eq!(s.claim(&token).unwrap_err(), TakeError::Used, "one registration per ticket");
         s.release(&claimed.token_hash);
         assert!(s.claim(&token).is_ok(), "a failed registration can be retried");
-        s.registered(&claimed.token_hash, Registration { same_machine_as: None, facts: None, tunnel_id: 7, tunnel_name: "pi".into(), reverse_port: 40001, username: "pi".into(), ssh_port: 22, hostname: "pi".into(), os: "Linux".into() });
+        s.registered(&claimed.token_hash, Registration { same_machine_as: None, facts: None, old_conn: None, tunnel_id: 7, tunnel_name: "pi".into(), reverse_port: 40001, username: "pi".into(), ssh_port: 22, hostname: "pi".into(), os: "Linux".into() });
         assert_eq!(s.by_token(&token).unwrap().tunnel_id, Some(7));
         assert!(s.begin_verify(&claimed.token_hash));
         assert!(!s.begin_verify(&claimed.token_hash), "one check at a time");

@@ -174,9 +174,9 @@ curl -fsSL '<telepy>/api/join/install.sh' -o /tmp/telepy-join.sh && sh /tmp/tele
 
 - **通道金鑰**：`telepy_tunnel_ed25519` 和它的 `.pub`（OpenSSH 與內建 client），或是 `telepy_tunnel_dropbear` 和它的 `.pub`（dbclient）。
 - **`telepy-<代號>.known_hosts`**：釘住的 gateway 主機金鑰。dbclient 用不了這種檔案，做法不同，見[由 dbclient 跑通道時](#由-dbclient-跑通道時)。
-- **`telepy-<代號>.install`**：安裝紀錄，記著代號、通道、伺服器、誰安裝的、執行帳號與登入帳號、shell、client、SSH 伺服器、authorized_keys 路徑、服務種類與檔案、keepalive、相容模式，以及建立過的每個檔案。裡面沒有 token，也沒有私鑰。
-- **`telepy-<代號>-uninstall.sh`**：移除腳本。
-- **內建 client 或網頁連接埠小幫手**：`telepy-<代號>-ws.bin`（用 python3 時是 `telepy-<代號>-ws.py`）。小幫手另外有個包裝腳本 `telepy-<代號>-ws.sh`，內建 client 不需要。
+- **`telepy-<代號>.install`**：設定檔，服務讀的每個值都在這裡（伺服器、port、金鑰、轉到哪裡、keepalive、網頁位址），再加上這次安裝的紀錄（誰安裝的、執行帳號與登入帳號、shell、client、SSH 伺服器、authorized_keys 路徑、服務種類與檔案）。裡面沒有 token，也沒有私鑰。
+- **`telepy-<代號>.sh`**：啟動腳本，服務執行的就是它；`sh telepy-<代號>.sh uninstall` 會移除這個安裝（見[設定收在一個檔案](./device-connections-names.zh-TW.md#設定收在一個檔案)）。
+- **內建 client 或網頁連接埠小幫手**：`telepy-<代號>-ws.bin`（用 python3 時是 `telepy-<代號>-ws.py`）。由啟動腳本帶起，沒有另外的包裝腳本。
 
 服務本身，看裝置上有什麼：
 
@@ -189,7 +189,7 @@ curl -fsSL '<telepy>/api/join/install.sh' -o /tmp/telepy-join.sh && sh /tmp/tele
 
 - **想在背景迴圈的裝置上看 ssh 自己的訊息**：把 `~/.ssh/telepy-<代號>.sh` 裡那一行 ssh 指令拿出來自己跑，看它印什麼。加入時通道沒連上來，腳本就是這樣自己跑一次，把結果印給你看。
 - **在 Mac 上**：`launchctl print system/com.telepy.tunnel.<代號>`（LaunchAgent 是 `gui/<uid>/…`）會顯示工作的狀態與上次的結束碼。
-- **用舊版腳本加入的裝置**還是會寫 `~/.ssh/telepy-<代號>.log`（Mac 上是 `~/Library/Logs/telepy-<代號>.log`），直到換上新的服務為止：在裝置上跑一次新的加入指令，或到通道頁的「裝置連到 Telepy」分頁切換或重新安裝連線方式，後者不會讓通道斷線。
+- **用舊版腳本加入的裝置**還是會寫 `~/.ssh/telepy-<代號>.log`（Mac 上是 `~/Library/Logs/telepy-<代號>.log`），直到換上新的服務為止：在裝置上跑一次通道頁的重新加入指令（見下文），或到通道頁的「裝置連到 Telepy」分頁切換或重新安裝連線方式，後者不會讓通道斷線。
 
 另外，帳號的 authorized_keys 裡會多一行：Telepy 的服務金鑰，只追加一次。
 
@@ -200,6 +200,9 @@ curl -fsSL '<telepy>/api/join/install.sh' -o /tmp/telepy-join.sh && sh /tmp/tele
 - **同一把金鑰就是同一條通道**：Telepy 用通道金鑰認裝置，所以在同一台裝置上執行新的指令，會沿用原本的通道。之前用 Telepy 舊命名方式（`telepy-tunnel-<n>`）裝的東西，會順手清掉。
 - **這次裝成另一種服務**：第一次沒用 sudo、這次有（或反過來，或原本是 unit、這次是背景迴圈），裝置上會換成另一種服務。每種服務都以安裝代號命名，所以新服務啟動之後，裝置上同一個代號的其他服務就是上一次留下的：依它那一種的方式停掉並移除，不會兩個搶同一條通道。新的先啟動，所以啟動失敗時舊的完全沒被動到。如果這個帳號沒有權限移除舊的（系統服務、又沒有 sudo），腳本會講出來；用 sudo 再跑一次就會收掉。
 - **登入測試失敗之後**：照頁面上的原因修好，產生一行新的指令，在同一台裝置上執行，就會接回同一條通道。
+- **重新加入已經有的通道**：用通道頁「裝置連到 Telepy」分頁的**在裝置上重新加入這條通道**（或呼叫 `POST /api/reverse/server/{id}/rejoin`），不要用「新增裝置」。這行指令只認這條通道的金鑰：換到別台機器或別把金鑰，Telepy 會拒絕，什麼都不會變，不會多一條通道，也不會換掉金鑰（這次執行才剛建立的金鑰會再刪掉）。在對的機器上，它會就地換掉服務：同一條通道、同一個安裝代號，檔案換成目前的格式，舊 log 也會刪掉。
+- **請在裝置本機的終端機執行**，不要用 Telepy 的網頁終端機：要換掉的服務正帶著那條連線。
+- **維持服務原本的層級。** 用 sudo 執行，通道是系統服務（系統層的 unit、LaunchDaemon、init 腳本）；不用 sudo，是使用者層的服務（systemd --user、LaunchAgent、迴圈）。上次盤點看到的是系統服務時，通道頁只給 sudo 版的指令。不用 sudo 時，如果已經有系統服務用同一把金鑰連這台伺服器，它換不掉：腳本會說明原因，並在動任何東西之前停下來，不會在旁邊多裝一個使用者層的跟它搶。用 sudo 時，這條通道在使用者層的那份會被移除，最後只剩一個服務。要把系統服務降成使用者層，先以通道的帳號執行 `sh ~/.ssh/telepy-<代號>.sh uninstall` 移除（動到系統檔時它會自己要求 sudo），再不用 sudo 重新加入。系統服務時，通道頁會先給 sudo 版；本來就是 root 的機器（例如 OpenWrt 路由器）請用不帶 sudo 的那行。
 
 ### 下載或回應在半路弄丟了
 
@@ -211,7 +214,7 @@ curl -fsSL '<telepy>/api/join/install.sh' -o /tmp/telepy-join.sh && sh /tmp/tele
 
 ### 移除
 
-**在裝置上**：執行移除腳本。安裝結束時會印出確切的那一行（`Uninstall: sh ~/.ssh/telepy-<代號>-uninstall.sh`）；安裝時用了 sudo，移除時也要用 sudo。它會停止並移除服務，以及安裝時建立的檔案。
+**在裝置上**：以通道執行的帳號執行 `sh ~/.ssh/telepy-<代號>.sh uninstall`（安裝結束時會印出確切的那一行；服務是系統服務時，它會自己要求 sudo）。它會停止並移除服務，以及安裝時建立的檔案；金鑰和 authorized_keys 裡那一行會留著。
 
 通道金鑰和 authorized_keys 裡 Telepy 那一行會刻意留著，不需要的話請自己刪掉。用 dbclient 時，它只刪安裝時加進 known_hosts 的那幾行，其他一行都不碰。
 

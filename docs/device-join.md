@@ -174,9 +174,9 @@ In `~/.ssh`, or wherever `--ssh-dir` points:
 
 - **The tunnel key**: `telepy_tunnel_ed25519` and its `.pub` (OpenSSH and the built-in client), or `telepy_tunnel_dropbear` and its `.pub` (dbclient).
 - **`telepy-<id>.known_hosts`**: the gateway's pinned host keys. dbclient can't use a file like this and does it differently; see [When dbclient runs the tunnel](#when-dbclient-runs-the-tunnel).
-- **`telepy-<id>.install`**, the install record: the id, tunnel, server, who installed it, the run-as and login accounts, shell, client, SSH server, authorized_keys path, service kind and files, keepalive, compat mode, and every file created. It holds no token and no private key.
-- **`telepy-<id>-uninstall.sh`**, the uninstall script.
-- **The built-in client or the web-port helper**: `telepy-<id>-ws.bin` (or `telepy-<id>-ws.py` for python3). The helper also gets a small wrapper, `telepy-<id>-ws.sh`; the built-in client doesn't need one.
+- **`telepy-<id>.install`**, the settings file: every value the service reads (server, port, key, where the forward leads, keepalive, the web address), plus the record of the install (who installed it, the run-as and login accounts, shell, client, SSH server, authorized_keys path, service kind and files). It holds no token and no private key.
+- **`telepy-<id>.sh`**, the launcher: the service runs it, and `sh telepy-<id>.sh uninstall` removes the install (see [One file holds the settings](./device-connections-names.md#one-file-holds-the-settings)).
+- **The built-in client or the web-port helper**: `telepy-<id>-ws.bin` (or `telepy-<id>-ws.py` for python3). The launcher starts it; there is no wrapper of its own.
 
 The service, depending on what the device has:
 
@@ -189,7 +189,7 @@ No log file is kept on the device. A device that can't reach Telepy tries again 
 
 - **To read ssh's own messages on a loop device**: run the ssh line from `~/.ssh/telepy-<id>.sh` by hand and watch what it prints. When a join's tunnel doesn't come up, the script does exactly that once and shows you the result.
 - **On a Mac**: `launchctl print system/com.telepy.tunnel.<id>` (`gui/<uid>/…` for a LaunchAgent) shows the job's state and last exit code.
-- **A device joined with an older script** still writes `~/.ssh/telepy-<id>.log` (`~/Library/Logs/telepy-<id>.log` on a Mac) until it gets a fresh service: run a new join command on it, or switch or reinstall how it connects on the tunnel page's Device to Telepy tab, which replaces the service without dropping the tunnel.
+- **A device joined with an older script** still writes `~/.ssh/telepy-<id>.log` (`~/Library/Logs/telepy-<id>.log` on a Mac) until it gets a fresh service: run the rejoin command from the tunnel page on it (below), or switch or reinstall how it connects on the tunnel page's Device to Telepy tab, which replaces the service without dropping the tunnel.
 
 And one line in the account's authorized_keys: Telepy's service key, appended once.
 
@@ -200,6 +200,9 @@ And one line in the account's authorized_keys: Telepy's service key, appended on
 - **Same key, same tunnel**: Telepy identifies the device by its tunnel key, so running a new command on the same device reuses the tunnel. An install left under Telepy's earlier naming (`telepy-tunnel-<n>`) is cleaned up on the way.
 - **A different service this time**: run it with sudo where the first run had none (or the other way round, or as a loop where there was a unit) and the device gets a service of another kind. Every service is named after the install id, so once the new one has started, any other service of that id on the device is the earlier run's: it is stopped and removed the way its own kind is, and two never compete for the tunnel. The new one starts first, so a failed start leaves the old one untouched. If this account may not remove the old one (a system service, no sudo), the script says so; run it again with sudo and it goes.
 - **After a failed login**: fix the cause the page shows, create a new command and run it on the same device. It picks up the same tunnel.
+- **Rejoining a tunnel you already have**: use **Rejoin this tunnel on its device** on the tunnel page's Device to Telepy tab (or `POST /api/reverse/server/{id}/rejoin`) rather than Add device. That command accepts this tunnel's key only: on another machine, or with another key, Telepy refuses it and nothing changes, no new tunnel and no changed key (a key this run had just created is deleted again). On the right machine it replaces the service in place: the same tunnel and install id, the files in the current layout, an old log removed.
+- **Run it in a terminal on the device itself**, not in Telepy's web terminal: the service it replaces carries that connection.
+- **Keep the level the service has.** With sudo the tunnel is a system service (a system unit, a LaunchDaemon, an init script); without, a user service (systemd --user, a LaunchAgent, a loop). The tunnel page offers the sudo command only when the last survey found a system service. Without sudo, a system service already running a tunnel with the same key to this server cannot be replaced: the script says so and stops before it touches anything, so no user-level copy ends up fighting it. With sudo, a user-level copy of the tunnel is removed, so exactly one service is left. To move a system service down to the user level, remove it first with `sh ~/.ssh/telepy-<id>.sh uninstall`, run as the tunnel's account (it asks for sudo itself for the system file), then rejoin without sudo. The tunnel page's command for a system service puts the sudo one first; on a machine where you are root already (an OpenWrt router) run the one without sudo.
 
 ### When the download or the answer got lost
 
@@ -211,7 +214,7 @@ And one line in the account's authorized_keys: Telepy's service key, appended on
 
 ### Removing it
 
-**On the device**, run the uninstall script. The install prints the exact line at the end (`Uninstall: sh ~/.ssh/telepy-<id>-uninstall.sh`); use sudo if you installed with sudo. It stops and removes the service and the files the install made.
+**On the device**, run `sh ~/.ssh/telepy-<id>.sh uninstall` as the account the tunnel runs as (the install prints the exact line at the end; it asks for sudo itself when the service is a system one). It stops and removes the service and the files the install made; the key and the line in authorized_keys stay.
 
 It keeps the tunnel key and the Telepy line in authorized_keys on purpose; delete them yourself if you no longer need them. For dbclient, it removes exactly the known_hosts lines the install added, nothing else.
 

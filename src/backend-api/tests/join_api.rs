@@ -152,6 +152,15 @@ async fn one_command_join() {
     let token2 = app.post("/api/reverse/join", Some(&alice.token), json!({})).await.json["token"].as_str().unwrap().to_string();
     let m = kv(&device_post(app, &token2, json!({"public_key": device_key.public, "hostname": "raspberrypi", "username": "ubuntu"})).await.text);
     assert_eq!(one(&m, "TUNNEL_ID"), tunnel_id.to_string());
+    // 舊的連線還帶著通道：它不算，要等換上的新服務連上才驗證（不然舊服務會被當成新的驗證過）。
+    // The old connection still carries the tunnel: it does not count; verification waits for the replacement.
+    for _ in 0..6 {
+        let s = app.get(&format!("/api/join/{token2}/status"), None).await.text;
+        assert!(s.contains("PHASE=registered"), "the old connection was taken for the new service: {s}");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    lab.drop_joined(tunnel_id, reverse_port).await;
+    lab.connect_joined(tunnel_id, &device_key, reverse_port, &pi, &host_keys).await;
     wait_phase(app, &token2, "verified").await;
     // 別人的金鑰不能拿來加入。/ Another user's device key cannot be claimed.
     let token3 = app.post("/api/reverse/join", Some(&bob.token), json!({})).await.json["token"].as_str().unwrap().to_string();
@@ -387,4 +396,52 @@ async fn host_keys_sent_at_join_claim_nothing_until_a_connection_proves_them() {
     assert!(conn.is_ok(), "alice reaches her own machine: {:?}", conn.err());
     let r = app.get(&format!("/api/reverse/server/{}/host-key", dev.tunnel_id), Some(&alice.token)).await;
     assert_eq!((r.json["pinned"].as_array().unwrap().len(), r.json["refused_claim"].is_null()), (1, true), "{}", r.text);
+}
+
+/// 通道頁的「重新加入這條通道」：發出來的指令只認那條通道的金鑰。別條通道的金鑰、新的金鑰都拒絕（409，說是哪條通道），
+/// 不另開通道、也不動任何通道的金鑰，而且那張指令還能用；對的金鑰落回同一條通道。看不到的人發不出來。
+/// "Rejoin this tunnel" on the tunnel's page: the command accepts that tunnel's key only. Another tunnel's key or a
+/// new key is refused (409, naming the tunnel) without a new tunnel or a changed key, and the command stays usable;
+/// the right key lands on the same tunnel. Someone who cannot see the tunnel cannot mint one.
+#[tokio::test]
+async fn a_rejoin_command_accepts_its_own_tunnel_only() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let bob = lab.user("bob").await;
+    let mut ids = Vec::new();
+    let mut keys = Vec::new();
+    for name in ["rejoin-a", "rejoin-b"] {
+        let r = app.post("/api/reverse/join", Some(&alice.token), json!({"name": name, "key_list": "empty"})).await;
+        let token = r.json["token"].as_str().unwrap().to_string();
+        let key = lab.keygen(name);
+        let reg = device_post(app, &token, json!({"public_key": key.public, "hostname": name, "username": "ubuntu", "facts": {"transport": "ssh"}})).await;
+        assert_eq!(reg.status, StatusCode::CREATED, "{}", reg.text);
+        ids.push(one(&kv(&reg.text), "TUNNEL_ID").parse::<i64>().unwrap());
+        keys.push(key);
+    }
+    let (a, b) = (ids[0], ids[1]);
+    let count = || async { sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM authorized_keys_reverseserverauthorizedkeys").fetch_one(&app.state.db.read).await.unwrap() };
+    let before = count().await;
+
+    assert_eq!(app.post(&format!("/api/reverse/server/{a}/rejoin"), Some(&bob.token), json!({})).await.status, StatusCode::NOT_FOUND);
+    let r = app.post(&format!("/api/reverse/server/{a}/rejoin"), Some(&alice.token), json!({})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    assert_eq!((r.json["rejoin"].as_i64(), r.json["tunnel_name"].as_str(), r.json["level"].is_null()), (Some(a), Some("rejoin-a"), true), "{}", r.json);
+    assert!(r.json["command"].as_str().unwrap().ends_with(" --via-ssh"), "the tunnel's own way in: {}", r.json["command"]);
+    let token = r.json["token"].as_str().unwrap().to_string();
+
+    let key_b_before = telepy_server::db::tunnels::by_id(&app.state.db, b).await.unwrap().unwrap().key;
+    for other in [keys[1].public.clone(), lab.keygen("rejoin-new").public] {
+        let refused = device_post(app, &token, json!({"public_key": other, "hostname": "x", "username": "ubuntu"})).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+        assert!(refused.text.contains("'rejoin-a'") && refused.text.contains("nothing was changed"), "{}", refused.text);
+    }
+    assert_eq!(count().await, before, "no new tunnel");
+    assert_eq!(telepy_server::db::tunnels::by_id(&app.state.db, b).await.unwrap().unwrap().key, key_b_before, "no key changed");
+
+    let ok = device_post(app, &token, json!({"public_key": keys[0].public, "hostname": "rejoin-a", "username": "ubuntu"})).await;
+    assert_eq!(ok.status, StatusCode::CREATED, "the command was still usable: {}", ok.text);
+    assert_eq!(one(&kv(&ok.text), "TUNNEL_ID").parse::<i64>().unwrap(), a);
+    assert_eq!(count().await, before);
 }

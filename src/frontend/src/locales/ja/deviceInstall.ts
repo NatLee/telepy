@@ -215,7 +215,7 @@ export const deviceInstall: Record<keyof typeof source, string> = {
     "deviceInstall.block.nothing_to_rename": "すべてこのトンネルの非公開の名前です。",
     "deviceInstall.block.no_process": "デバイス上でこのトンネルの ssh が動いていないため、Telepy はそのコマンドを写せません。",
     "deviceInstall.block.unparsed": "実行中のコマンドを読めませんでした（-R を使う普通の ssh が必要です）。",
-    "deviceInstall.block.needs_root": "システムサービスです。root をログインアカウントに加えるか、パスワードなしの sudo を許可して、再確認してください。",
+    "deviceInstall.block.needs_root": "システムサービスです。root をログインアカウントに加えるか、パスワードなしの sudo を許可して、再確認してください。または、デバイスの前で「このトンネルをデバイスで追加し直す」のコマンドを sudo で実行してください。",
     "deviceInstall.block.unknown_owner": "トンネルを実行しているアカウントが、このトンネルのログインアカウントにありません。追加してから再確認してください。",
     "deviceInstall.block.odd_command": "コマンドが相対的な鍵パスや特殊な文字を使っています。手動で変更するか、Telepy のスクリプトで入れ直してください。",
     "deviceInstall.block.unsupported": "この起動方法（/etc/rc.local の 1 行）は Telepy が自動で置き換えません。手動で名前を変えるか、ワンコマンド追加をもう一度実行すると非公開の名前でインストールされます。",

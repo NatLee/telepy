@@ -56,7 +56,7 @@ export const wayIn = {
     "wayIn.block.windows": "Windows devices can't be switched here; their scripts use the SSH port only.",
     "wayIn.block.no_process": "No ssh running this tunnel was seen on the device, so there is nothing to build the new service from. Check again while it is online.",
     "wayIn.block.unparsed": "The command running the tunnel couldn't be read. Telepy needs a plain ssh -R or its own built-in client.",
-    "wayIn.block.needs_root": "It runs as a system service and no login account has root. Add root as a login account, or allow passwordless sudo, then check again.",
+    "wayIn.block.needs_root": "It runs as a system service and no login account has root. Add root as a login account, or allow passwordless sudo, then check again. Or, at the device, run the command from \"Rejoin this tunnel on its device\" with sudo.",
     "wayIn.block.unknown_owner": "The account running the tunnel isn't one of its login accounts. Add it, then check again.",
     "wayIn.block.odd_command": "The command uses a relative key path or unusual characters, so Telepy won't rewrite it. Add the device again with the one-command join.",
     "wayIn.block.dbclient": "The device connects with Dropbear's dbclient, and Telepy does not change how such an install connects from here. Run the one-command join on the device again to change it.",

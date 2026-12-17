@@ -22,6 +22,8 @@ pub struct JoinTicket {
     pub key_list_mine: bool,
     /// ssh | websocket
     pub transport: String,
+    /// The tunnel this command rejoins (minted on the tunnel's page): any other machine key is refused
+    pub rejoin: Option<i64>,
     /// waiting | registered | connected | verified | failed
     pub phase: String,
     pub detail: Option<String>,
@@ -49,6 +51,14 @@ pub struct JoinTicketCreated {
     pub command: String,
     /// The same without sudo (user-level service)
     pub command_no_sudo: String,
+}
+
+#[derive(ToSchema)]
+pub struct JoinCommand {
+    #[schema(inline)]
+    pub created: JoinTicketCreated,
+    /// The level of the service the last survey found: `system` (run the command with sudo), `user`, or null (unknown)
+    pub level: Option<String>,
 }
 
 #[derive(ToSchema)]

@@ -537,6 +537,53 @@ remove_earlier_layout() {
     return 0
 }
 
+# A value as a literal inside a grep -E pattern.
+re_esc() { printf '%s' "$1" | sed 's/[]\/$*.^|[(){}+?]/\\&/g'; }
+# A service of this machine's system manager (a system unit, an init script, a LaunchDaemon) that runs a Telepy tunnel
+# with this key to this server (its host and port): only root can replace or stop it, so a run without root must not
+# install a second, user-level copy next to it (the two would fight over the tunnel). Prints the file found. The
+# service file is read, and the settings file next to the launcher it starts (the settings layout keeps the values
+# there). Whole values only: another port of the same host, a longer host name or a key path with a suffix is
+# another thing. JOIN_SYS_ROOT is only ever set by tests (a folder standing in for /).
+system_service_with_key() {
+    for ss_f in "${JOIN_SYS_ROOT:-}"/etc/systemd/system/telepy*.service "${JOIN_SYS_ROOT:-}"/lib/systemd/system/telepy*.service "${JOIN_SYS_ROOT:-}"/usr/lib/systemd/system/telepy*.service "${JOIN_SYS_ROOT:-}"/etc/init.d/telepy* "${JOIN_SYS_ROOT:-}"/Library/LaunchDaemons/com.telepy*.plist; do
+        [ -f "$ss_f" ] && [ -r "$ss_f" ] || continue
+        ss_text=$(cat "$ss_f" 2>/dev/null)
+        for ss_k in "$SSH_DIR/telepy_tunnel_ed25519" "$SSH_DIR/telepy_tunnel_dropbear"; do
+            [ -f "$ss_k" ] || continue
+            if ss_mine "$ss_text" "$ss_k"; then printf '%s\n' "$ss_f"; return 0; fi
+            # The settings layout: the service file starts a launcher, whose settings hold the values.
+            for ss_l in $(printf '%s\n' "$ss_text" | grep -o '/[^ "<>]*/telepy-[a-z0-9]*\.sh' | sort -u); do
+                ss_c="${ss_l%.sh}.install"
+                [ -r "$ss_c" ] || continue
+                if grep -qxF "GATEWAY_HOST=$GATEWAY_HOST" "$ss_c" && grep -qxF "GATEWAY_PORT=$GATEWAY_PORT" "$ss_c" && grep -qxF "KEY=$ss_k" "$ss_c"; then
+                    printf '%s\n' "$ss_f"; return 0
+                fi
+            done
+        done
+    done
+    return 1
+}
+# The earlier layout: the whole ssh / dbclient / built-in client line is in the service file. This server's host
+# (`user@host`, the built-in client's `--server host:port`), its port (`-p N`, `-p 'N'`, `Port=N`, `host:N`, or a
+# plist's `<string>N</string>` after `-p`) and this key (`-i KEY`, `IdentityFile=KEY`, `--identity KEY`, a plist
+# string) as whole values.
+ss_mine() {
+    ss_h=$(re_esc "$GATEWAY_HOST"); ss_ke=$(re_esc "$2"); ss_p=$GATEWAY_PORT
+    printf '%s\n' "$1" | grep -Eq "(@|--server[ =]|<string>[^<@]*@)$ss_h([: '\"<]|\$)" || return 1
+    printf '%s\n' "$1" | grep -Eq "(-p *['\"]?|Port=|$ss_h:)$ss_p(['\" <]|\$)" || printf '%s\n' "$1" | tr -d ' \t\n' | grep -q "<string>-p</string><string>$ss_p</string>" || return 1
+    printf '%s\n' "$1" | grep -Eq "(-i *['\"]?|IdentityFile=|--identity[ =]|<string>)$ss_ke(['\" <]|\$)"
+}
+# Files this run created go again when Telepy refuses the registration outright (a rejoin for another tunnel, a key
+# in use): nothing of a refused run stays on the device. Never on a lost answer or a server error, where the
+# registration may have gone through.
+drop_new_key() {
+    [ "$KEY_NEW" -eq 1 ] && rm -f "$KEY"
+    [ "$PUB_NEW" -eq 1 ] && rm -f "$KEY.pub"
+    [ "$KEY_NEW$PUB_NEW" = 00 ] || say "removed the key this run had created ($KEY)"
+    return 0
+}
+
 # An earlier one-command install of this tunnel under the older names (telepy-tunnel-<number>): stop and remove it,
 # so the two do not fight over the tunnel. The shared ~/.ssh/telepy_known_hosts stays (other tools may use it).
 remove_older_join() {
@@ -1207,6 +1254,11 @@ main() {
     fi
 
     # --- which authorized_keys the server reads -----------------------------------------------------
+    # Without root, a system service already running a tunnel with this key to this server cannot be replaced: say so
+    # before anything (authorized_keys, the key, the registration) is touched.
+    if [ "$IS_ROOT" -eq 0 ] && SYS_SVC=$(system_service_with_key); then
+        die "this machine already runs a Telepy tunnel with this key as a system service ($SYS_SVC), and only root can replace it. Nothing was changed: run the same command again with sudo."
+    fi
     if [ "$AUTH_TEST" -eq 1 ]; then
         step "Finding where this SSH server reads $TARGET_USER's keys"
         if find_auth_keys; then
@@ -1222,14 +1274,23 @@ main() {
     step "Preparing the tunnel key"
     mkdir -p "$SSH_DIR"
     chmod 700 "$SSH_DIR"
+    # The account's own folder at once (with sudo it was just made by root): a refused run must not leave it root's.
+    if [ "$IS_ROOT" -eq 1 ]; then
+        case "$SSH_DIR" in "$TARGET_HOME"/*) chown "$TARGET_USER:$TARGET_GROUP" "$SSH_DIR" 2>/dev/null || true ;; esac
+    fi
     KEY_OPENSSH="$SSH_DIR/telepy_tunnel_ed25519"
     KEY_DROPBEAR="$SSH_DIR/telepy_tunnel_dropbear"
+    PUB_HAD_O=0; if [ -f "$KEY_OPENSSH.pub" ]; then PUB_HAD_O=1; fi
+    PUB_HAD_D=0; if [ -f "$KEY_DROPBEAR.pub" ]; then PUB_HAD_D=1; fi
     KEY_FORMAT=openssh
+    KEY_NEW=0
+    PUB_NEW=0
     case "$CLIENT" in
         openssh|builtin)
             KEY=$KEY_OPENSSH
             if [ ! -f "$KEY" ] && [ -f "$KEY_DROPBEAR" ]; then
                 if have dropbearconvert && dropbearconvert dropbear openssh "$KEY_DROPBEAR" "$KEY" >/dev/null 2>&1; then
+                    KEY_NEW=1
                     say "converted the existing Dropbear-format key to OpenSSH format (same device, same tunnel)"
                 else
                     warn "an earlier Dropbear-format key exists ($KEY_DROPBEAR) and cannot be converted (no dropbearconvert): a new key is created, which Telepy sees as a new device; delete the earlier tunnel in Telepy if it is not needed"
@@ -1240,10 +1301,12 @@ main() {
                     ssh-keygen -q -t ed25519 -N '' -C "telepy-tunnel@$HOST_NAME" -f "$KEY" </dev/null 2>/dev/null \
                         || ssh-keygen -q -t rsa -b 3072 -N '' -C "telepy-tunnel@$HOST_NAME" -f "$KEY" </dev/null \
                         || die "could not create $KEY"
+                    KEY_NEW=1
                     say "created $KEY"
                 else
                     # Only the built-in client gets here (OpenSSH needs ssh-keygen, checked above).
                     "$SSH_BIN" keygen -C "telepy-tunnel@$HOST_NAME" "$KEY" >/dev/null || die "could not create $KEY (telepy-carrier keygen)"
+                    KEY_NEW=1
                     say "created $KEY (telepy-carrier keygen)"
                 fi
             else
@@ -1259,6 +1322,7 @@ main() {
             KEY_FORMAT=dropbear
             if [ ! -f "$KEY" ] && [ -f "$KEY_OPENSSH" ]; then
                 if have dropbearconvert && dropbearconvert openssh dropbear "$KEY_OPENSSH" "$KEY" >/dev/null 2>&1; then
+                    KEY_NEW=1
                     say "converted the existing OpenSSH-format key to Dropbear format (same device, same tunnel)"
                 else
                     warn "an earlier OpenSSH-format key exists ($KEY_OPENSSH) and dbclient cannot read it (no dropbearconvert): a new key is created, which Telepy sees as a new device"
@@ -1266,6 +1330,7 @@ main() {
             fi
             if [ ! -f "$KEY" ]; then
                 dropbearkey -t ed25519 -f "$KEY" >/dev/null 2>&1 || die "could not create $KEY (dropbearkey)"
+                KEY_NEW=1
                 say "created $KEY (Dropbear format)"
             else
                 say "using $KEY"
@@ -1275,6 +1340,10 @@ main() {
             printf '%s\n' "$PUBLIC_KEY" > "$KEY.pub" ;;
     esac
     chmod 600 "$KEY"
+    case "$KEY" in
+        "$KEY_OPENSSH") if [ "$PUB_HAD_O" -eq 0 ]; then PUB_NEW=1; fi ;;
+        *) if [ "$PUB_HAD_D" -eq 0 ]; then PUB_NEW=1; fi ;;
+    esac
 
     # --- register -----------------------------------------------------------------------------------
     step "Registering this machine with Telepy"
@@ -1305,6 +1374,12 @@ main() {
     else
         case "$HTTP_STATUS" in
             2*) ;;
+            4*)
+                REFUSED="$(value ERROR || true) (HTTP $HTTP_STATUS)"
+                # Only when Telepy says outright that nothing was registered (never on "already used": a retried
+                # request may meet the ticket its first attempt did register with).
+                if [ "$(value REGISTERED || true)" = 0 ]; then drop_new_key; fi
+                die "$REFUSED" ;;
             *) die "$(value ERROR || true) (HTTP $HTTP_STATUS)" ;;
         esac
     fi
