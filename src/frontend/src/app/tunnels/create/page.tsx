@@ -68,11 +68,13 @@ export default function CreateTunnelWizard() {
             />
 
             {showModes && (
-                // 分段切換不會縮（min-w-max）：窄螢幕讓它在自己這一列裡捲動，整頁不會被撐寬。
-                // The segmented control never shrinks (min-w-max): on narrow screens it scrolls in its own row instead of widening the page.
-                <div className="max-w-full overflow-x-auto [scrollbar-width:none]">
+                // 放不下時標籤換行：以前在自己這一列裡捲動，捲軸藏著，看起來像第二個分頁被切掉（日文 1024 px、130 %）。
+                // A label wraps when the row does not fit: it used to scroll in its own row with the scrollbar hidden, which
+                // looked like the second tab was cut off (Japanese, 1024 px at 130 %).
+                <div>
                     <Segmented<Mode>
                         kind="tabs"
+                        wrap
                         value={mode}
                         onChange={setMode}
                         options={[
@@ -100,13 +102,22 @@ export default function CreateTunnelWizard() {
                             allLoginsOk={jt?.phase === "verified"}
                         />
                     </section>
-                    <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_19rem]">
+                    {/* 兩欄看的是這一欄自己的寬度，不是視窗：顯示大小 130 % 時側欄與右欄都變寬，視窗斷點把面板擠到約 190 px。
+                        44rem = 100 % 時正好是以前 lg 在 1024 px 的寬度，面板最窄跟以前一樣；放大時一起放大。右欄 sticky 在
+                        4rem 高的頁首下面（top-20，跟其他頁的側欄一樣）。/ Two columns by this column's own width, not the
+                        window's: at a 130 % display size the sidebar and side card grow, and a window breakpoint squeezed the
+                        panel to about 190 px. 44rem is, at 100 %, exactly the width `lg` gave at 1024 px, so the panel is never
+                        narrower than before, and it scales with the display size. The side card sticks below the 4rem
+                        header (top-20, like other pages' side columns). */}
+                    <div className="@container">
+                    <div className="grid grid-cols-1 items-start gap-6 @[44rem]:grid-cols-[minmax(0,1fr)_19rem]">
                         <section className={`${CARD} p-4 animate-fade-in-up sm:p-6`}>
                             <JoinPanel join={join} />
                         </section>
-                        <div className="order-first lg:order-none lg:sticky lg:top-6">
+                        <div className="order-first @[44rem]:order-none @[44rem]:sticky @[44rem]:top-20">
                             <JoinWhy />
                         </div>
+                    </div>
                     </div>
                 </>
             ) : (
@@ -127,7 +138,9 @@ export default function CreateTunnelWizard() {
                 />
             </section>
 
-            <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_19rem]">
+            {/* 同上：看這一欄的寬度。/ As above: by this column's width. */}
+            <div className="@container">
+            <div className="grid grid-cols-1 items-start gap-6 @[44rem]:grid-cols-[minmax(0,1fr)_19rem]">
                 <section key={step} className={`${CARD} p-4 animate-fade-in-up sm:p-6`} aria-live="off">
                     {step === 1 && <StepDevice wizard={wizard} />}
                     {step === 2 && <StepAccounts wizard={wizard} />}
@@ -136,9 +149,10 @@ export default function CreateTunnelWizard() {
                     {step === 5 && <StepVerify wizard={wizard} />}
                 </section>
                 {/* 手機上「為什麼」放在步驟內容上方；桌面在右側並跟著捲動。/ Above the step on phones; a sticky side card on desktop. */}
-                <div className="order-first lg:order-none lg:sticky lg:top-6">
+                <div className="order-first @[44rem]:order-none @[44rem]:sticky @[44rem]:top-20">
                     <WhyPanel step={step} />
                 </div>
+            </div>
             </div>
             </>
             )}

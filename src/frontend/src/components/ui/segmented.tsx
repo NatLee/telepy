@@ -29,6 +29,9 @@ interface SegmentedProps<T extends string> {
     kind?: "tabs" | "toggle";
     /** 平均撐滿整列(預設依內容寬度)。/ Stretch segments evenly across the row (default: hug content). */
     fullWidth?: boolean;
+    /** 依內容寬度,但放不下時標籤換行而不是捲動或被切掉;放得下時跟單行一樣。/ Hug content, but wrap a label when the row does
+     *  not fit instead of scrolling or clipping; one line, as usual, when it fits. */
+    wrap?: boolean;
     /** 小尺寸(表單內的小切換)。/ Compact size for in-form toggles. */
     size?: "sm" | "md";
     "aria-label"?: string;
@@ -41,6 +44,7 @@ export function Segmented<T extends string>({
     onChange,
     kind = "toggle",
     fullWidth = false,
+    wrap = false,
     size = "md",
     className,
     ...rest
@@ -51,7 +55,7 @@ export function Segmented<T extends string>({
             aria-label={rest["aria-label"]}
             className={cn(
                 "gap-0.5 rounded-md border border-border bg-surface p-0.5",
-                fullWidth ? "grid auto-cols-fr grid-flow-col" : "inline-flex min-w-max",
+                fullWidth ? "grid auto-cols-fr grid-flow-col" : wrap ? "inline-flex max-w-full" : "inline-flex min-w-max",
                 className,
             )}
         >
@@ -68,13 +72,13 @@ export function Segmented<T extends string>({
                         className={cn(
                             "flex min-w-0 items-center justify-center gap-1.5 rounded-sm transition-[color,background-color,box-shadow] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 [&_svg]:shrink-0",
                             size === "sm" ? "px-2.5 py-1 text-xs" : "px-3 py-1.5 text-sm",
-                            fullWidth ? "text-center leading-snug" : "whitespace-nowrap",
+                            fullWidth ? "text-center leading-snug" : wrap ? "text-center leading-snug [overflow-wrap:anywhere]" : "whitespace-nowrap",
                             active ? "bg-card text-foreground ring-1 ring-border dark:bg-secondary [&_svg]:text-primary" : "text-muted-foreground hover:text-foreground",
                             "disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:text-muted-foreground",
                         )}
                     >
                         {option.icon}
-                        <span className={cn("min-w-0", !fullWidth && "truncate")}>{option.label}</span>
+                        <span className={cn("min-w-0", !fullWidth && !wrap && "truncate")}>{option.label}</span>
                     </button>
                 );
             })}
