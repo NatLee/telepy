@@ -17,6 +17,8 @@ import {
     pearlCount,
     pixelGlyph,
     pixelWord,
+    tapiSpareBelow,
+    tapiStickyTop,
     type StageInput,
 } from "./tapiStage.ts";
 
@@ -265,4 +267,36 @@ test("terminal status bar in tmux's shape", async () => {
     const { statusLine } = await import("./tapiStage.ts");
     assert.deepEqual(statusLine(new Date(2026, 10, 3, 9, 5)), { left: "[telepy] 0:login*", title: '"tapi@telepy"', clock: "09:05 03-Nov-26" });
     assert.equal(statusLine(new Date(2027, 0, 31, 23, 59)).clock, "23:59 31-Jan-27");
+});
+
+test("the Tapi group sits in the middle of the row's visible part", () => {
+    // 卡片比畫面高、捲到中段：畫面正中。/ Tall card, scrolled into it: the screen's middle.
+    assert.equal(tapiStickyTop({ top: -600, bottom: 1700 }, { top: 0, bottom: 900 }, 424), 238);
+    // 還沒捲（頁首佔 98px）：頁首下面那段的正中。/ Not scrolled (98px header): the middle of what is below it.
+    assert.equal(tapiStickyTop({ top: 98, bottom: 1400 }, { top: 0, bottom: 900 }, 424), 287);
+    // 捲了 50px：中線跟著看得到的那段（48..900 → 474）。/ Scrolled 50px: centred on 48..900 (474).
+    assert.equal(tapiStickyTop({ top: 48, bottom: 1350 }, { top: 0, bottom: 900 }, 424) + 212, 474);
+    // 整張卡片都在畫面裡：卡片中線。/ The whole card in view: the card's middle.
+    assert.equal(tapiStickyTop({ top: 0, bottom: 438 }, { top: 0, bottom: 480 }, 380) + 190, 219);
+    // 捲到底：跟著列底往上。/ At the end: follows the row's bottom up.
+    assert.equal(tapiStickyTop({ top: -2000, bottom: 600 }, { top: 0, bottom: 900 }, 424), 88);
+    // 矮視窗、長訊息：這組比畫面高一點也剛好放得下就置中，放不下就貼頂。/ Short window: centred if it fits, else at the top.
+    assert.equal(tapiStickyTop({ top: -200, bottom: 2000 }, { top: 0, bottom: 540 }, 508), 16);
+    assert.equal(tapiStickyTop({ top: -200, bottom: 2000 }, { top: 0, bottom: 400 }, 508), 0);
+    assert.equal(tapiStickyTop({ top: 98, bottom: 2000 }, { top: 0, bottom: 400 }, 508), 98);
+    // 量高度的 iframe（高 0）：不會是負的。/ The measuring iframe (0 high): never negative.
+    assert.equal(tapiStickyTop({ top: 98, bottom: 1400 }, { top: 0, bottom: 0 }, 424), 98);
+    // 螢幕鍵盤只留 0..500：在那段裡置中。/ An on-screen keyboard leaves 0..500: centred in that.
+    assert.equal(tapiStickyTop({ top: -600, bottom: 1700 }, { top: 0, bottom: 500 }, 424) + 212, 250);
+    // 鍵盤打開、看得到的範圍被捲下去（offsetTop 300）。/ Keyboard open, the visible part scrolled down (offsetTop 300).
+    assert.equal(tapiStickyTop({ top: -600, bottom: 1700 }, { top: 300, bottom: 800 }, 424) + 212, 550);
+});
+
+test("the column reaches into the bottom padding only beside a tall card", () => {
+    assert.equal(tapiSpareBelow(1266, 508, 56), 56);
+    assert.equal(tapiSpareBelow(564, 508, 56), 56);
+    // 短的結果卡片（拒絕後）：不伸，Tapi 和卡片照樣對齊。/ A short result card (after deny): no reach, still aligned.
+    assert.equal(tapiSpareBelow(300, 424, 56), 0);
+    assert.equal(tapiSpareBelow(470, 424, 56), 0);
+    assert.equal(tapiSpareBelow(1266, 424, 0), 0);
 });
