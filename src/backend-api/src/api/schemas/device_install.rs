@@ -122,6 +122,8 @@ pub struct DeviceInstall {
     /// The install's layout on the device: `settings` (every value in the settings file, the service only starts the
     /// launcher), `earlier`, or null when never surveyed.
     pub layout: Option<String>,
+    /// The level of this tunnel's service at the last survey: `system` (rejoin with sudo), `user`, or null
+    pub level: Option<String>,
     /// 把較早格式的換成設定檔格式（怎麼連照舊）。/ Moving an earlier-layout install to the settings layout.
     pub update: DeviceInstallUpdatePlan,
     pub renamed_at: Option<String>,

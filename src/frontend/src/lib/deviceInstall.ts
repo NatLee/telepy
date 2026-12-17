@@ -73,6 +73,8 @@ export interface DeviceInstallView {
      * (values written into several files), null = not surveyed yet; absent on older backends.
      */
     layout?: "settings" | "earlier" | null;
+    /** 上次盤點看到的服務層級（重新加入要不要 sudo）。/ The service level the last survey saw. */
+    level?: "system" | "user" | null;
     /** 更新檔案：換成設定檔格式，怎麼連照舊。/ Updating the files: to the settings layout, the way it connects unchanged. */
     update?: { possible: boolean; blocker: RenameBlocker | null; old?: string[] };
     renamed_at: string | null;

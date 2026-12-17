@@ -152,7 +152,7 @@ fn notify_owner(state: &AppState, t: &Ticket) {
         Phase::Connected => format!("{} connected; checking the login", t.tunnel_name.as_deref().unwrap_or("Device")),
         Phase::Verified => format!("{} joined and Telepy can log in", t.tunnel_name.as_deref().unwrap_or("Device")),
         Phase::Failed => t.detail.clone().unwrap_or_else(|| "Join failed".into()),
-        Phase::Waiting => "Waiting for the device".into(),
+        Phase::Waiting => t.detail.clone().unwrap_or_else(|| "Waiting for the device".into()),
     };
     state.hub.notify_user(t.user_id, &json!({ "action": "JOIN-UPDATED", "join_id": t.id, "phase": t.phase, "tunnel_id": t.tunnel_id, "details": details }));
 }
@@ -355,6 +355,9 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, Path(token)
             // nothing was registered, so the script may remove the key it just made. "Already used" / "expired" are
             // not here: a retried POST may meet a ticket the first attempt did register with.
             if status.is_client_error() {
+                if let Some(u) = state.join.refused(&t.token_hash, &msg) {
+                    notify_owner(&state, &u);
+                }
                 answer(status, join::kv_lines(&[("ERROR", msg), ("REGISTERED", "0".to_string())]), soft)
             } else {
                 device_error(status, &msg, soft)

@@ -257,6 +257,8 @@ pub async fn view(state: &AppState, tunnel: &Tunnel) -> sqlx::Result<Value> {
         "tidy": tidy,
         "switch": switch,
         "layout": layout,
+        // 上次盤點看到的服務層級（重新加入的指令要不要 sudo）。/ The service level the last survey saw (sudo for a rejoin?).
+        "level": install_level(row.as_ref()),
         "update": update,
         "renamed_at": row.as_ref().and_then(|r| r.renamed_at.as_deref()).map(db_to_iso_utc_z),
         "renamed_from": renamed_from,

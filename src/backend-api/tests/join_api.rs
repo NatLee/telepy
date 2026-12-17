@@ -438,6 +438,11 @@ async fn a_rejoin_command_accepts_its_own_tunnel_only() {
         assert!(refused.text.contains("'rejoin-a'") && refused.text.contains("nothing was changed"), "{}", refused.text);
     }
     assert_eq!(count().await, before, "no new tunnel");
+    // 網頁看得到裝置那邊被拒的原因（票還在等）。/ The page sees why the device was refused (the ticket still waits).
+    let id = r.json["id"].as_str().unwrap();
+    let seen = app.get(&format!("/api/reverse/join/{id}"), Some(&alice.token)).await;
+    assert_eq!(seen.json["phase"], "waiting", "{}", seen.text);
+    assert!(seen.json["detail"].as_str().unwrap_or("").contains("'rejoin-a'"), "{}", seen.text);
     assert_eq!(telepy_server::db::tunnels::by_id(&app.state.db, b).await.unwrap().unwrap().key, key_b_before, "no key changed");
 
     let ok = device_post(app, &token, json!({"public_key": keys[0].public, "hostname": "rejoin-a", "username": "ubuntu"})).await;

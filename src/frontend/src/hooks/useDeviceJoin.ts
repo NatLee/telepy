@@ -7,7 +7,7 @@
  * `rejoinTunnelId`：通道頁的「重新加入這條通道」，指令只認那條通道（`POST …/server/<id>/rejoin`）。
  * `rejoinTunnelId`: "Rejoin this tunnel" on its page; the command accepts that tunnel only.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { tunnelNameProblem } from "@/lib/tunnelName";
 import { apiFetch, readJson } from "@/lib/api";
 import { useNotificationHandlers, useTunnelConnectionWebSocket } from "@/lib/websocket";
@@ -107,11 +107,17 @@ export function useDeviceJoin(opts: { rejoinTunnelId?: number } = {}) {
         }
     }, [name, keyList, myKeyCount, rejoinTunnelId, t]);
 
+    // 現在這張票（晚到的 404 只算它自己那張：取消後換了新票，舊票的回應不能把新的標成過期）。/ The current ticket: a
+    // late 404 counts for its own ticket only, never for the one made after a cancel.
+    const currentId = useRef<string | null>(null);
+    useEffect(() => {
+        currentId.current = ticket?.id ?? null;
+    }, [ticket?.id]);
     const refresh = useCallback(async (id: string) => {
         try {
             const res = await apiFetch(`/api/reverse/join/${id}`);
             if (res.status === 404) {
-                setExpired(true);
+                if (currentId.current === id) setExpired(true);
                 return;
             }
             const data = await readJson<JoinTicket>(res);
@@ -158,7 +164,8 @@ export function useDeviceJoin(opts: { rejoinTunnelId?: number } = {}) {
     const waitingExpired = !!ticket && ticket.phase === "waiting" && msLeft <= 0;
 
     // 連上後的即時延遲（給拓撲圖）。/ Live RTT once the tunnel exists (for the diagram).
-    const { status } = useTunnelConnectionWebSocket(ticket?.tunnel_id ? String(ticket.tunnel_id) : null);
+    // 重新加入不畫延遲，也就不開這條 websocket（通道頁自己有即時狀態）。/ A rejoin draws no RTT, so no websocket for it.
+    const { status } = useTunnelConnectionWebSocket(!rejoinTunnelId && ticket?.tunnel_id ? String(ticket.tunnel_id) : null);
     const rttMs: number | null = typeof status?.rtt_ms === "number" ? status.rtt_ms : null;
 
     return {
