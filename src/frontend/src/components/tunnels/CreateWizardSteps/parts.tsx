@@ -101,8 +101,12 @@ export function Segmented<T extends string>({ value, options, onChange, ariaLabe
     onChange: (v: T) => void;
     ariaLabel: string;
 }) {
+    // 不超過外層寬度：放不下時標籤換行，不會凸出卡片（日文 360 px 的「ダウンロードして検査してから実行」凸出過）；
+    // 放得下時跟以前一樣單行；比一個字還窄時在字中間斷，不疊到隔壁。/ Never wider than its container: a label wraps
+    // when the row does not fit, instead of sticking out of the card (Japanese at 360 px did); one line as before
+    // when it fits; narrower than a word, it breaks inside the word rather than spilling into the next segment.
     return (
-        <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5" role="group" aria-label={ariaLabel}>
+        <div className="inline-flex max-w-full rounded-lg border border-border bg-muted/40 p-0.5" role="group" aria-label={ariaLabel}>
             {options.map((o) => (
                 <button
                     key={o.value}
@@ -110,7 +114,7 @@ export function Segmented<T extends string>({ value, options, onChange, ariaLabe
                     aria-pressed={value === o.value}
                     onClick={() => onChange(o.value)}
                     className={cn(
-                        "inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs font-medium transition-colors",
+                        "inline-flex min-h-7 min-w-0 items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-center text-xs font-medium leading-snug transition-colors [overflow-wrap:anywhere]",
                         value === o.value ? "bg-background text-foreground shadow-sm ring-1 ring-border" : "text-muted-foreground hover:text-foreground"
                     )}
                 >
