@@ -7,7 +7,7 @@
  */
 import React, { useState } from "react";
 import Link from "next/link";
-import { CheckCircle2, Circle, Clock, ExternalLink, KeyRound, Lightbulb, Loader2, Lock, MonitorSmartphone, RotateCcw, ScrollText, ShieldCheck, Terminal, X, XCircle, type LucideIcon } from "lucide-react";
+import { CheckCircle2, Circle, Clock, ExternalLink, KeyRound, Lightbulb, Loader2, Lock, MonitorSmartphone, RotateCcw, ScrollText, ShieldCheck, Terminal, XCircle, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Chip } from "@/components/ui/section";
@@ -20,7 +20,7 @@ import { compatNoServerAlive, factChips, joinCommands } from "@/lib/joinScript";
 import { getTerminalPageUrl } from "@/lib/tunnelUrls";
 import type { DeviceJoin, JoinPhase } from "@/hooks/useDeviceJoin";
 import type { TranslationKey } from "@/locales/en";
-import { CopyLine, Disclosure, Segmented, StepFooter, StepHeading } from "./CreateWizardSteps/parts";
+import { CancelButton, CopyLine, Disclosure, Segmented, StepFooter, StepHeading } from "./CreateWizardSteps/parts";
 import { DialInRadar, type RadarState } from "@/components/tunnels/DialIn";
 import { TransportVisibility } from "@/components/tunnels/TransportVisibility";
 
@@ -225,10 +225,7 @@ export function JoinPanel({ join }: { join: DeviceJoin }) {
             )}
             {failed && <Callout tone="danger">{t("join.failedHint")}</Callout>}
 
-            <StepFooter>
-                {ticket.phase === "waiting" && !expired && (
-                    <Button variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal" onClick={() => void actions.cancel()}><X /> {t("join.cancel")}</Button>
-                )}
+            <StepFooter start={ticket.phase === "waiting" && !expired && <CancelButton onClick={() => void actions.cancel()}>{t("join.cancel")}</CancelButton>}>
                 {(expired || failed || ticket.phase === "verified") && (
                     <Button variant="outline" onClick={actions.reset}>
                         <RotateCcw /> {ticket.phase === "verified" ? t("join.another") : t("join.newCommand")}
