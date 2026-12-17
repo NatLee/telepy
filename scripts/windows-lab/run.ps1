@@ -1,0 +1,488 @@
+# Windows 實機測試：在 GitHub 的 Windows runner 上，把網頁給 Windows 使用者的指令照真的跑一遍。
+# 由 .github/workflows/windows-lab.yml 執行（pwsh 7，已提權）；伺服器已經在 WSL1 裡跑（scripts/windows-lab/server.sh）。
+#
+# 角色：同一台 Windows 同時是
+#   - 裝置：一般帳號 tpdev（不是管理員），Windows 內建的 OpenSSH Server，預設 shell = cmd.exe（Windows 的預設）；
+#   - 筆電：runneradmin，用 Windows 內建的 ssh.exe 和這次編出來的 telepy.exe。
+# 裝置那邊的指令一律經 sshd 以 tpdev 身分跑（實驗室自己的金鑰，放在 sshd 額外讀的 lab_authorized_keys），
+# 所以它們跑在 tpdev 的設定檔、tpdev 的權限下，跟使用者自己貼進視窗一樣。
+#
+# Windows lab: runs the commands the web page gives Windows users, for real, on a GitHub Windows runner.
+# Run by .github/workflows/windows-lab.yml (pwsh 7, elevated); the server already runs in WSL1 (server.sh).
+#
+# One Windows machine plays both parts:
+#   - the device: a plain account tpdev (not an administrator), Windows' own OpenSSH Server, default shell = cmd.exe
+#     (Windows' default);
+#   - the laptop: runneradmin, with Windows' own ssh.exe and the telepy.exe built from this commit.
+# Device-side commands always run as tpdev through sshd (the lab's own key, in the lab_authorized_keys file sshd also
+# reads), so they run in tpdev's profile with tpdev's rights, as if pasted into tpdev's own window.
+param(
+    [Parameter(Mandatory)] [string]$Telepy,      # telepy.exe（旁邊有 wintun.dll）/ telepy.exe (wintun.dll beside it)
+    [Parameter(Mandatory)] [string]$Logs,        # 留給 artifact 的目錄 / directory kept as an artifact
+    [switch]$SkipVpn
+)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$Repo = (Resolve-Path "$PSScriptRoot\..\..").Path
+$Api = 'http://127.0.0.1:18981'
+$Lab = 'C:\telepy-lab'
+$Ssh = "$env:WINDIR\System32\OpenSSH\ssh.exe"
+$Keygen = "$env:WINDIR\System32\OpenSSH\ssh-keygen.exe"
+New-Item -ItemType Directory -Force $Lab, $Logs | Out-Null
+
+# ── 結果 / Results ────────────────────────────────────────────────────────────────────────────────────────────────
+$Results = [Collections.Generic.List[object]]::new()
+$script:Stop = $null
+# 一步：失敗就記下來；-Critical 的失敗讓後面的步驟都跳過（它們都要靠它）。
+# One step: a failure is recorded; a -Critical failure skips every later step (they all depend on it).
+function Step([string]$Name, [scriptblock]$Body, [switch]$Critical) {
+    if ($script:Stop) { $Results.Add([pscustomobject]@{ Name = $Name; State = 'skip'; Note = "after: $($script:Stop)"; Secs = 0 }); return }
+    Write-Host "::group::$Name"
+    $t = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $note = (& $Body | Out-String).Trim()
+        $Results.Add([pscustomobject]@{ Name = $Name; State = 'pass'; Note = $note; Secs = [int]$t.Elapsed.TotalSeconds })
+        Write-Host "PASS  $Name`n$note"
+    } catch {
+        $msg = ($_ | Out-String).Trim()
+        $Results.Add([pscustomobject]@{ Name = $Name; State = 'FAIL'; Note = $msg; Secs = [int]$t.Elapsed.TotalSeconds })
+        Write-Host "::error title=$Name::$($msg -replace '\r?\n', ' | ')"
+        if ($Critical) { $script:Stop = $Name }
+    } finally { Write-Host '::endgroup::' }
+}
+function Must([bool]$Cond, [string]$Why) { if (-not $Cond) { throw $Why } }
+# 等到條件成立（每秒試一次）；逾時就丟出最後一次看到的東西。/ Wait until true (once a second); on timeout throw what was last seen.
+function WaitFor([string]$What, [int]$Secs, [scriptblock]$Probe) {
+    $last = $null
+    for ($i = 0; $i -lt $Secs; $i++) {
+        try { $last = & $Probe; if ($last) { return $last } } catch { $last = $_ }
+        Start-Sleep -Seconds 1
+    }
+    throw "timed out after ${Secs}s waiting for: $What (last: $($last | Out-String))"
+}
+
+# ── API ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+function Login { $script:Jwt = (Invoke-RestMethod -Method Post "$Api/api/auth/token" -ContentType 'application/json' -Body '{"username":"winadmin","password":"Windows-lab-2026"}').access_token }
+function Api([string]$Method, [string]$Path, $Body = $null) {
+    for ($try = 0; ; $try++) {
+        $p = @{ Method = $Method; Uri = "$Api$Path"; Headers = @{ Authorization = "Bearer $script:Jwt" }; ContentType = 'application/json' }
+        if ($null -ne $Body) { $p.Body = ($Body | ConvertTo-Json -Depth 8 -Compress) }
+        try { return Invoke-RestMethod @p } catch {
+            if ($try -eq 0 -and $_.Exception.Response.StatusCode -eq 401) { Login; continue }
+            throw "$Method $Path → $($_.Exception.Message) $($_.ErrorDetails.Message)"
+        }
+    }
+}
+# 網頁上給使用者貼的指令，用前端自己的函式產生。/ The commands the page shows, made by the frontend's own functions.
+function PageCommand([string[]]$ArgList) {
+    $out = & node --no-warnings "$Repo\scripts\windows-lab\commands.mts" @ArgList
+    Must ($LASTEXITCODE -eq 0) "commands.mts $($ArgList[0]) failed"
+    ($out -join "`n")
+}
+
+# ── 以 tpdev 身分跑 / Running as tpdev ──────────────────────────────────────────────────────────────────────────────
+$DevArgs = @('-i', "$Lab\driver", '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=no', '-o', "UserKnownHostsFile=$Lab\driver_known_hosts", '-o', 'LogLevel=ERROR', 'tpdev@127.0.0.1')
+# Windows PowerShell 5.1 的程式碼（-EncodedCommand，不用管引號）。/ Windows PowerShell 5.1 code (encoded: no quoting).
+function AsDev([string]$Code, [switch]$AllowFail) {
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Code))
+    $out = & $Ssh @DevArgs "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc" 2>&1
+    $text = ($out | Out-String).Trim()
+    if ($LASTEXITCODE -and -not $AllowFail) { throw "as tpdev (exit $LASTEXITCODE): $text" }
+    $text
+}
+# 一個參數照 Windows（MSVCRT）的規則加引號。/ Quotes one argument by Windows' (MSVCRT) rules.
+function QuoteArg([string]$s) {
+    if ($s -and $s -notmatch '[\s"]') { return $s }
+    $b = [Text.StringBuilder]::new('"'); $bs = 0
+    foreach ($c in $s.ToCharArray()) {
+        if ($c -eq [char]'\') { $bs++; continue }
+        if ($c -eq [char]'"') { [void]$b.Append([char]'\', 2 * $bs + 1).Append('"'); $bs = 0; continue }
+        [void]$b.Append([char]'\', $bs).Append($c); $bs = 0
+    }
+    [void]$b.Append([char]'\', 2 * $bs).Append('"'); $b.ToString()
+}
+# 一段文字原樣交給 tpdev 的預設 shell（cmd.exe），跟貼進 cmd 視窗一樣；在背景跑，輸出進 log。
+# Hands a line to tpdev's default shell (cmd.exe) as typed into a cmd window; runs in the background, output to a log.
+function StartAsDev([string]$Line, [string]$Log) {
+    $argLine = ((@('-n') + $DevArgs + @($Line)) | ForEach-Object { QuoteArg $_ }) -join ' '
+    Start-Process $Ssh -ArgumentList $argLine -NoNewWindow -PassThru -RedirectStandardOutput $Log -RedirectStandardError "$Log.err"
+}
+
+# ══ 準備 / Setup ═══════════════════════════════════════════════════════════════════════════════════════════════════
+$DevPassword = 'Tp-' + [Guid]::NewGuid().ToString('N').Substring(0, 16) + '!a1'
+
+Step 'Windows and OpenSSH versions' {
+    $os = Get-CimInstance Win32_OperatingSystem
+    "$($os.Caption) $($os.Version) ($($os.OSArchitecture))"
+    "ssh: $((& $Ssh -V 2>&1) -join ' ')"
+    "Windows PowerShell: $(& powershell -NoProfile -Command '$PSVersionTable.PSVersion.ToString()')"
+    "pwsh: $($PSVersionTable.PSVersion)"
+    "ssh on PATH: $((Get-Command ssh -All | ForEach-Object Source) -join ', ')"
+}
+
+Step 'OpenSSH Server running, tpdev created' -Critical {
+    if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
+        Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null
+    }
+    # 實驗室的鑰匙：sshd 除了每個人的 .ssh\authorized_keys，也讀這個檔（只有管理員和 SYSTEM 能動）。
+    # The lab's key: besides each person's .ssh\authorized_keys, sshd also reads this file (admins and SYSTEM only).
+    if (-not (Test-Path "$Lab\driver")) { & $Keygen -q -t ed25519 -N '' -C telepy-lab-driver -f "$Lab\driver" | Out-Null }
+    # C:\ 下的檔案繼承「Users 可讀」，Windows 的 ssh.exe 不肯用這種私鑰：只留自己和 SYSTEM。
+    # Files under C:\ inherit "Users may read", and Windows' ssh.exe refuses such a private key: keep me and SYSTEM only.
+    & icacls.exe "$Lab\driver" /inheritance:r /grant:r "$($env:USERNAME):F" /grant:r 'SYSTEM:F' | Out-Null
+    $labKeys = "$env:ProgramData\ssh\lab_authorized_keys"
+    if (-not (Test-Path "$env:ProgramData\ssh\sshd_config")) { Start-Service sshd; Stop-Service sshd }   # 第一次啟動才產生設定檔 / first start writes the config
+    [IO.File]::WriteAllText($labKeys, (Get-Content "$Lab\driver.pub" -Raw))
+    # 一般帳號的金鑰檔是以那個帳號的身分讀的：要讓 Users 能讀（不能寫，StrictModes 才肯）。
+    # A plain account's key files are read as that account: Users may read it (not write, or StrictModes refuses it).
+    & icacls.exe $labKeys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' /grant 'Users:R' | Out-Null
+    $cfg = "$env:ProgramData\ssh\sshd_config"
+    $text = [IO.File]::ReadAllText($cfg)
+    $text = [regex]::Replace($text, '(?m)^#?AuthorizedKeysFile\s.*$', 'AuthorizedKeysFile .ssh/authorized_keys __PROGRAMDATA__/ssh/lab_authorized_keys')
+    $text = [regex]::Replace($text, '(?m)^#?LogLevel\s.*$', 'LogLevel DEBUG')   # 登入被拒時事件紀錄看得到原因 / a refused login says why in the event log
+    # runner 映像自己加了 AllowGroups（只放行它的群組）；Windows 的預設沒有這些，拿掉才是使用者那台的樣子。
+    # The runner image adds AllowGroups (its own groups only); Windows' default has none of these, so drop them.
+    $text = [regex]::Replace($text, '(?m)^(\s*)((Allow|Deny)(Groups|Users)\s)', '$1# telepy lab: $2')
+    [IO.File]::WriteAllText($cfg, $text)
+    [IO.File]::WriteAllText("$Logs\sshd_config", $text)
+    if (-not (Get-LocalUser tpdev -ErrorAction SilentlyContinue)) {
+        New-LocalUser tpdev -Password (ConvertTo-SecureString $DevPassword -AsPlainText -Force) -PasswordNeverExpires -AccountNeverExpires | Out-Null
+        Add-LocalGroupMember -Group Users -Member tpdev -ErrorAction SilentlyContinue
+    }
+    # 先以 tpdev 登入一次，讓 Windows 建出它的設定檔（C:\Users\tpdev）。/ Log tpdev on once so Windows creates its profile.
+    $cred = [pscredential]::new('tpdev', (ConvertTo-SecureString $DevPassword -AsPlainText -Force))
+    Start-Process cmd.exe -ArgumentList '/c exit' -Credential $cred -LoadUserProfile -WindowStyle Hidden -Wait
+    Set-Service sshd -StartupType Automatic
+    Restart-Service sshd
+    $who = AsDev -AllowFail 'whoami; $env:USERPROFILE; (Get-ItemProperty HKLM:\SOFTWARE\OpenSSH -ErrorAction SilentlyContinue).DefaultShell'
+    if ($who -notmatch '\\tpdev') {
+        $diag = @(
+            "ssh said: $who"
+            "ssh -v: $((& $Ssh -v @DevArgs exit 2>&1 | Select-Object -Last 12) -join ' | ')"
+            "profile: $(Test-Path C:\Users\tpdev)"
+            "sshd -T: $((& "$env:WINDIR\System32\OpenSSH\sshd.exe" -T 2>&1 | Select-String 'authorizedkeys|pubkey|strictmodes') -join '; ')"
+            "acl: $((& icacls.exe $labKeys) -join '; ')"
+            "events: $((Get-WinEvent -LogName 'OpenSSH/Operational' -MaxEvents 40 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message }) -join ' || ')"
+        )
+        throw ($diag -join "`n")
+    }
+    "as tpdev: $who"
+    "default shell: cmd.exe unless set above"
+}
+
+Step 'Telepy server answers (WSL1)' -Critical {
+    $s = WaitFor 'the server' 90 { Invoke-RestMethod "$Api/api/auth/setup-status" }
+    Login
+    "setup-status: $($s | ConvertTo-Json -Compress)"
+}
+
+# ══ 筆電的金鑰、API token / The laptop's key and an API token ══════════════════════════════════════════════════════
+Step 'Laptop key added to the account, CLI token' -Critical {
+    $key = "$env:USERPROFILE\.ssh\id_ed25519"
+    New-Item -ItemType Directory -Force (Split-Path $key) | Out-Null
+    if (-not (Test-Path $key)) { & $Keygen -q -t ed25519 -N '' -C runneradmin-laptop -f $key | Out-Null }
+    $script:LaptopPub = (Get-Content "$key.pub" -Raw).Trim()
+    Api Post '/api/reverse/user/keys' @{ key = $script:LaptopPub; host_friendly_name = 'lab-laptop' } | Out-Null
+    $tok = Api Post '/api/auth/tokens' @{ name = 'windows-lab'; scopes = @('tunnels:read', 'ssh:exec', 'ssh:files', 'proxy:use', 'tunnels:manage'); tunnel_ids = $null; expires_at = (Get-Date).AddDays(7).ToString('yyyy-MM-dd') }
+    $env:TELEPY_URL = $Api; $env:TELEPY_TOKEN = $tok.secret
+    "laptop key + token $($tok.token.id)"
+}
+
+# ══ 裝置：照精靈一步一步來 / The device, step by step as the wizard says ════════════════════════════════════════════
+Step 'Device key made by tpdev (ssh-keygen)' -Critical {
+    $pub = AsDev @'
+$k = "$env:USERPROFILE\.ssh\id_ed25519"
+New-Item -ItemType Directory -Force (Split-Path $k) | Out-Null
+if (-not (Test-Path $k)) { & ssh-keygen -q -t ed25519 -N '""' -f $k | Out-Null }
+(Get-Content "$k.pub" -Raw).Trim()
+'@
+    Must ($pub -match '^ssh-ed25519 ') "no public key: $pub"
+    $script:DevicePub = $pub
+    $pub
+}
+
+Step 'Tunnel created (wizard step 1, my keys on the device)' -Critical {
+    $tok = (Api Get '/api/reverse/issue/token').token
+    $t = Api Post "/api/reverse/create/key/$tok" @{ key = $script:DevicePub; host_friendly_name = 'win-lab'; ssh_port = 22; key_list = 'mine' }
+    $script:TunnelId = $t.id; $script:ServiceKey = $t.service_key; $script:ReversePort = $t.reverse_port
+    $u = Api Post '/api/reverse/server/usernames' @{ reverse_server = $t.id; username = 'tpdev' }
+    $script:UsernameId = $u.id
+    "tunnel $($t.id), reverse port $($t.reverse_port), account tpdev ($($u.id))"
+}
+
+Step 'Wizard: authorize the service key (Windows PowerShell 5.1, as tpdev)' -Critical {
+    $cmd = PageCommand @('authorize', $script:ServiceKey)
+    $null = AsDev $cmd
+    $null = AsDev $cmd   # 重跑不會重複 / re-running adds nothing twice
+    $keys = AsDev 'Get-Content "$env:USERPROFILE\.ssh\authorized_keys"'
+    $n = ([regex]::Matches($keys, [regex]::Escape(($script:ServiceKey -split ' ')[1]))).Count
+    Must ($n -eq 1) "the service key is in authorized_keys $n times"
+    "service key in tpdev's authorized_keys once (after two runs)"
+}
+
+Step 'Wizard: the one-time PowerShell command starts the tunnel (cmd.exe, as tpdev)' -Critical {
+    $one = Api Post '/tunnels/server/script/one-time/token' @{ server_id = $script:TunnelId; ssh_port = 22; script_type = 'powershell'; transport = 'ssh' }
+    $cmd = PageCommand @('one-time', $one.url)
+    $script:DeviceLoop = StartAsDev $cmd "$Logs\device-loop.log"
+    $t = WaitFor 'the tunnel to come online' 120 {
+        $x = Api Get "/api/reverse/server/keys/$($script:TunnelId)"
+        if ($x.way_in.live) { $x }
+    }
+    "online; way in: $($t.way_in | ConvertTo-Json -Compress)"
+    "command: $cmd"
+}
+
+Step 'Telepy logs into the device as tpdev (wizard verify)' {
+    $s = Api Get "/api/sftp/shell/$($script:TunnelId)/tpdev"
+    $s | ConvertTo-Json -Compress
+}
+
+Step 'Telepy sees a Windows device (device facts)' {
+    # Git for Windows 的 usr\bin 在 runner 的 PATH 上（使用者那邊也常見），uname 會答 MSYS_NT-…：仍要認成 Windows。
+    # Git for Windows' usr\bin is on the runner's PATH (common for people too), so uname answers MSYS_NT-…: still Windows.
+    $e = Api Post "/api/reverse/server/$($script:TunnelId)/probe"
+    $e | ConvertTo-Json -Depth 6 | Set-Content "$Logs\device-probe.json"
+    Must ("$($e.facts.os)" -match 'Windows' -and "$($e.facts.kernel)" -match '^Windows ' -and $e.facts.arch -and $e.facts.mem_total_kb -gt 0 -and $e.facts.uptime_s -gt 0) "device facts: $($e.facts | ConvertTo-Json -Compress)"
+    "os: $($e.facts.os); kernel: $($e.facts.kernel); arch: $($e.facts.arch); cpu: $($e.facts.cpu_model); mem: $($e.facts.mem_total_kb) kB; uptime: $($e.facts.uptime_s) s"
+}
+
+Step 'What a plain account over SSH may ask Windows (record only)' {
+    # 一般帳號經 SSH 登入時 WMI / CIM 拒絕：Telepy 在 Windows 裝置上的指令要避開哪些，這張表就是依據（只記錄，不算失敗）。
+    # WMI / CIM refuse a plain account over SSH: which queries Telepy's device-side commands must avoid (recorded, never failing).
+    AsDev -AllowFail @'
+$checks = [ordered]@{
+    'Get-CimInstance Win32_OperatingSystem' = { Get-CimInstance Win32_OperatingSystem -ErrorAction Stop | Out-Null }
+    'Get-CimInstance Win32_Process' = { Get-CimInstance Win32_Process -ErrorAction Stop | Out-Null }
+    'Get-NetIPAddress' = { Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | Out-Null }
+    'Get-NetTCPConnection' = { Get-NetTCPConnection -State Listen -ErrorAction Stop | Out-Null }
+    'Get-NetRoute' = { Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop | Out-Null }
+    'Get-NetNeighbor' = { Get-NetNeighbor -AddressFamily IPv4 -ErrorAction Stop | Out-Null }
+    'Get-ScheduledTask' = { Get-ScheduledTask -ErrorAction Stop | Out-Null }
+    'Get-LocalGroupMember Administrators' = { Get-LocalGroupMember -SID S-1-5-32-544 -ErrorAction Stop | Out-Null }
+    'Get-Service' = { Get-Service -ErrorAction Stop | Out-Null }
+    '.NET NetworkInterface' = { [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Out-Null }
+    'netstat -ano' = { $o = netstat -ano; if ($LASTEXITCODE) { throw "exit $LASTEXITCODE" } }
+    'route print' = { $o = route print; if ($LASTEXITCODE) { throw "exit $LASTEXITCODE" } }
+    'arp -a' = { $o = arp -a; if ($LASTEXITCODE) { throw "exit $LASTEXITCODE" } }
+}
+foreach ($k in $checks.Keys) { try { & $checks[$k]; "ok      $k" } catch { "REFUSED $k : $($_.Exception.Message -replace '\s+', ' ')" } }
+'@
+}
+
+Step 'Telepy puts my laptop key on the device' {
+    $k = ($script:LaptopPub -split ' ')[1]
+    WaitFor 'the laptop key in tpdev''s authorized_keys' 90 {
+        $keys = AsDev 'Get-Content "$env:USERPROFILE\.ssh\authorized_keys"'
+        if ($keys.Contains($k)) { 'laptop key synced to tpdev' }
+    }
+}
+
+# ══ CLI ═══════════════════════════════════════════════════════════════════════════════════════════════════════════
+Step 'CLI: ls, exec, cp' {
+    $ls = & $Telepy --plain ls 2>&1 | Out-String
+    Must ($LASTEXITCODE -eq 0 -and $ls -match 'win-lab') "telepy ls: $ls"
+    $who = & $Telepy exec win-lab@tpdev -- whoami 2>&1 | Out-String
+    Must ($LASTEXITCODE -eq 0 -and $who -match 'tpdev') "telepy exec: $who"
+    $up = "$Lab\cp-up.txt"; [IO.File]::WriteAllText($up, "telepy windows lab $(Get-Date -Format o)`n")
+    & $Telepy cp $up 'win-lab@tpdev:lab-cp.txt' 2>&1 | Out-Null
+    Must ($LASTEXITCODE -eq 0) 'telepy cp up failed'
+    & $Telepy cp 'win-lab@tpdev:lab-cp.txt' "$Lab\cp-down.txt" 2>&1 | Out-Null
+    Must ($LASTEXITCODE -eq 0) 'telepy cp down failed'
+    Must ((Get-FileHash $up).Hash -eq (Get-FileHash "$Lab\cp-down.txt").Hash) 'the file came back different'
+    "ls ok; exec whoami = $($who.Trim()); cp round trip ok"
+}
+
+# ══ 筆電的 ssh config（PowerShell 指令）/ The laptop's ssh config (PowerShell commands) ══════════════════════════════
+Step 'SSH config: the PowerShell install command (Windows PowerShell 5.1), then ssh win-lab' {
+    $cfg = Api Get "/tunnels/server/config/$($script:TunnelId)?username_ids=$($script:UsernameId)&transport=auto"
+    $cfg | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 "$Lab\config.json"
+    $install = PageCommand @('ssh-install', "$Lab\config.json")
+    [IO.File]::WriteAllText("$Logs\ssh-install.ps1", $install)
+    foreach ($round in 1, 2) {   # 第二次 = 重跑不會多一份 / the second run must not add a second copy
+        $out = & powershell -NoProfile -ExecutionPolicy Bypass -File "$Logs\ssh-install.ps1" 2>&1 | Out-String
+        [IO.File]::WriteAllText("$Logs\ssh-install-run$round.log", $out)
+        Must ($LASTEXITCODE -eq 0) "install run $round failed: $out"
+        Must (Test-Path "$env:USERPROFILE\.ssh\telepy.conf") "install run $round wrote no telepy.conf; it said:`n$out"
+    }
+    $conf = Get-Content "$env:USERPROFILE\.ssh\telepy.conf" -Raw
+    $blocks = ([regex]::Matches($conf, '(?m)^# >>> telepy win-lab >>>')).Count
+    Must ($blocks -eq 1) "telepy.conf has $blocks win-lab blocks after two runs"
+    $top = (Get-Content "$env:USERPROFILE\.ssh\config" -TotalCount 3) -join ' '
+    Must ($top -match 'Include telepy.conf') "~/.ssh/config does not start with the Include: $top"
+    $who = & $Ssh -o BatchMode=yes -o ConnectTimeout=30 win-lab whoami 2>&1 | Out-String
+    Must ($LASTEXITCODE -eq 0 -and $who -match 'tpdev') "ssh win-lab: $who"
+    "installed twice → one block; ssh win-lab whoami = $($who.Trim())"
+    Must (Test-Path "$env:USERPROFILE\.ssh\telepy-carrier.exe") 'telepy-carrier.exe was not installed'
+    Must ($conf -notmatch '%d/') "a %d is left in telepy.conf:`n$conf"
+}
+
+Step 'SSH config: the PowerShell remove command' {
+    $remove = PageCommand @('ssh-remove', "$Lab\config.json")
+    [IO.File]::WriteAllText("$Logs\ssh-remove.ps1", $remove)
+    Must (Test-Path "$env:USERPROFILE\.ssh\telepy.conf") 'nothing to remove: the install step wrote no telepy.conf'
+    $out = & powershell -NoProfile -ExecutionPolicy Bypass -File "$Logs\ssh-remove.ps1" 2>&1 | Out-String
+    [IO.File]::WriteAllText("$Logs\ssh-remove-run.log", $out)
+    Must ($LASTEXITCODE -eq 0) "remove failed: $out"
+    $all = (Get-Content "$env:USERPROFILE\.ssh\telepy.conf" -Raw -ErrorAction SilentlyContinue) + (Get-Content "$env:USERPROFILE\.ssh\config" -Raw)
+    Must (-not ($all -match '(?m)^\s*Host\s+win-lab\s*$')) 'a Host win-lab block is still there'
+    $g = & $Ssh -G win-lab 2>&1 | Select-String '^hostname ' | Out-String
+    Must ($g -match 'hostname win-lab') "ssh still resolves win-lab to something: $g"
+    'win-lab block gone; ssh -G win-lab = the bare name'
+}
+
+# ══ telepy vpn（Wintun）══════════════════════════════════════════════════════════════════════════════════════════
+$VpnNet = '198.51.100.0/24'   # TEST-NET-2：沒有人用，路由一看就知道是誰加的 / unused, so its route can only be ours
+# 開一個自己的主控台跑 telepy vpn，輸出寫進檔案（Ctrl+C 要送進那個主控台）。
+# Starts telepy vpn in a console of its own, output to a file (Ctrl+C has to go to that console).
+function StartVpn([string]$Name, [string[]]$More = @()) {
+    $log = "$Logs\vpn-$Name.log"
+    $line = "`"$Telepy`" vpn win-lab@tpdev $VpnNet $($More -join ' ') > `"$log`" 2>&1"
+    # cmd /c 會剝掉整行最外面那對引號，所以整行再包一層。/ cmd /c strips the line's outer quotes: wrap it once more.
+    $p = Start-Process cmd.exe -ArgumentList "/c `"$line`"" -WindowStyle Hidden -PassThru
+    [pscustomobject]@{ Cmd = $p; Log = $log }
+}
+function VpnRoute { Get-NetRoute -DestinationPrefix $VpnNet -ErrorAction SilentlyContinue }
+function VpnLog($v) { Get-Content $v.Log -Raw -ErrorAction SilentlyContinue }
+function TelepyPid($v) { (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($v.Cmd.Id) AND Name='$(Split-Path $Telepy -Leaf)'").ProcessId }
+# Ctrl+C 送進 telepy vpn 的主控台：另開一個 Windows PowerShell 掛上那個主控台再送，自己不受影響。
+# Ctrl+C into telepy vpn's console: a separate Windows PowerShell attaches to that console and sends it.
+function SendCtrlC([int]$ProcessId) {
+    $code = @"
+Add-Type -Namespace W -Name K -MemberDefinition '[DllImport("kernel32.dll")] public static extern bool FreeConsole(); [DllImport("kernel32.dll")] public static extern bool AttachConsole(uint p); [DllImport("kernel32.dll")] public static extern bool SetConsoleCtrlHandler(System.IntPtr h, bool add); [DllImport("kernel32.dll")] public static extern bool GenerateConsoleCtrlEvent(uint e, uint g);'
+[W.K]::FreeConsole() | Out-Null
+if (-not [W.K]::AttachConsole($ProcessId)) { exit 3 }
+[W.K]::SetConsoleCtrlHandler([System.IntPtr]::Zero, `$true) | Out-Null
+if (-not [W.K]::GenerateConsoleCtrlEvent(0, 0)) { exit 4 }
+Start-Sleep -Milliseconds 500
+"@
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
+    $h = Start-Process powershell -ArgumentList '-NoProfile', '-EncodedCommand', $enc -WindowStyle Hidden -PassThru -Wait
+    Must ($h.ExitCode -eq 0) "could not send Ctrl+C (helper exit $($h.ExitCode))"
+}
+
+if (-not $SkipVpn) {
+    Step 'VPN: --check, and TCP through the Windows device''s sshd (--probe)' {
+        # --probe 不經路由，直接經裝置的 sshd（ssh -D）連：127.0.0.1:18981 只有這台自己（裝置）連得到，到了就是 Windows
+        # 裝置的 sshd 替我們開的連線。/ --probe skips the routes and goes through the device's sshd (ssh -D): only the
+        # device itself reaches 127.0.0.1:18981, so getting there means Windows' sshd opened it for us.
+        $out = & $Telepy vpn win-lab@tpdev $VpnNet --check --probe 127.0.0.1:18981 2>&1 | Out-String
+        [IO.File]::WriteAllText("$Logs\vpn-check.log", $out)
+        Must ($LASTEXITCODE -eq 0 -and $out -match '127\.0\.0\.1:18981: reached') "telepy vpn --check --probe exit $LASTEXITCODE`n$out"
+        $out
+    }
+
+    Step 'VPN: up (Wintun adapter + route + name rule), Ctrl+C, everything gone' {
+        $since = Get-Date
+        $v = StartVpn 'ctrlc' @('--dns-domain', 'lab.telepy.test')
+        try {
+            $r = WaitFor "route $VpnNet" 90 { VpnRoute }
+            $nrpt = WaitFor 'the NRPT rule' 30 { Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'telepy vpn' -and $_.Namespace -contains '.lab.telepy.test' } }
+            $ad = Get-NetAdapter -IncludeHidden | Where-Object InterfaceDescription -match 'Wintun'
+            $up = "route via if $($r.ifIndex) ($($r.InterfaceAlias)); adapter: $($ad.Name -join ',') [$($ad.InterfaceDescription -join ',')]; NRPT: $($nrpt.Namespace -join ',')"
+            # 跑著的時候裝置被登入幾次（每次 = sshd 的一個 Accepted）：一直重登代表 VPN 在反覆探測。只記錄。
+            # How often the device is logged into while it runs (one sshd "Accepted" each): repeated logins mean the VPN
+            # keeps probing. Recorded only.
+            Start-Sleep -Seconds 15
+            $logins = @(Get-WinEvent -FilterHashtable @{ LogName = 'OpenSSH/Operational'; StartTime = $since } -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'Accepted publickey for tpdev' }).Count
+            $tp = TelepyPid $v
+            Must ([bool]$tp) 'telepy.exe not found under its console'
+            SendCtrlC $tp
+            WaitFor 'telepy vpn to end after Ctrl+C' 30 { $v.Cmd.HasExited -or -not (Get-Process -Id $tp -ErrorAction SilentlyContinue) } | Out-Null
+            WaitFor 'the route to go' 15 { -not (VpnRoute) } | Out-Null
+            Must (-not (Get-DnsClientNrptRule | Where-Object Comment -eq 'telepy vpn')) 'the NRPT rule is still there'
+            $up
+            "logins into the device while up (about 20 s): $logins"
+            'after Ctrl+C: route and NRPT rule gone'
+        } catch { throw "$_`n--- telepy vpn said:`n$(VpnLog $v)" } finally { if (-not $v.Cmd.HasExited) { Stop-Process -Id $v.Cmd.Id -Force -ErrorAction SilentlyContinue } }
+    }
+
+    Step 'VPN: a killed run leaves its name rule; the next run sweeps it' {
+        # 硬殺時網卡跟著消失，/24 路由也就沒了；留得下來的是系統設定——NRPT 名稱規則。下一次啟動（不帶這個網域）要把它清掉。
+        # A hard kill takes the adapter and its /24 route with it; what survives is system state — the NRPT rule. The
+        # next start (without that domain) must remove it.
+        $v = StartVpn 'killed' @('--dns-domain', 'killed.telepy.test')
+        try {
+            WaitFor 'the killed run''s NRPT rule' 90 { Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'telepy vpn' -and $_.Namespace -contains '.killed.telepy.test' } } | Out-Null
+            # 等它說「VPN up」才殺：那時它的紀錄一定已經寫好（殺在中途是另一個問題，留給 VPN 那邊）。
+            # Killed only once it says "VPN up", when its record is surely written (a kill midway is a VPN-side matter).
+            WaitFor 'telepy vpn to say it is up' 60 { (VpnLog $v) -match 'VPN up' } | Out-Null
+            $tp = TelepyPid $v
+            Stop-Process -Id $tp -Force
+            Start-Sleep -Seconds 3
+            Must ([bool](Get-DnsClientNrptRule | Where-Object { $_.Namespace -contains '.killed.telepy.test' })) 'the rule went with the hard kill: nothing left to test'
+        } catch { throw "$_`n--- telepy vpn said:`n$(VpnLog $v)" } finally { Stop-Process -Id $v.Cmd.Id -Force -ErrorAction SilentlyContinue }
+        $w = StartVpn 'sweep'
+        try {
+            WaitFor "route $VpnNet again" 90 { VpnRoute } | Out-Null
+            $left = @(Get-DnsClientNrptRule | Where-Object { $_.Namespace -contains '.killed.telepy.test' })
+            Must ($left.Count -eq 0) "the next run left the killed run's NRPT rule:`n$(VpnLog $w)"
+            SendCtrlC (TelepyPid $w)
+            WaitFor 'the route to go' 30 { -not (VpnRoute) } | Out-Null
+            'killed run: its NRPT rule survived the kill; the next run removed it, then cleaned up on Ctrl+C'
+        } catch { throw "$_`n--- telepy vpn said:`n$(VpnLog $w)" } finally { if (-not $w.Cmd.HasExited) { Stop-Process -Id $w.Cmd.Id -Force -ErrorAction SilentlyContinue } }
+    }
+}
+
+# ══ 刪通道：Telepy 清裝置 / Deleting the tunnel: Telepy cleans the device ═════════════════════════════════════════════
+Step 'Delete the tunnel with the device clean-up (remove_tunnel.ps1)' {
+    # 誘餌：裝置上這個人自己的東西，刪通道時一個都不能動。/ Decoys: the person's own things, which a delete must not touch.
+    $decoys = AsDev (@'
+Set-Content -Encoding ASCII "$HOME\backup.cmd" "ssh -L REVPORT:localhost:5432 db"
+Set-Content -Encoding ASCII "$HOME\scp-notes.ps1" "scp -i $HOME\.ssh\id_ed25519 notes.txt db:"
+'ok'
+'@ -replace 'REVPORT', $script:ReversePort)
+    # 一個像反向通道、用預設金鑰、telepy@、但連的不是 gateway 的 port 的程序（gateway 的 port 只出現在轉送目標）。
+    # A process that looks like a reverse tunnel with the default key and telepy@, to another port (the gateway's port
+    # only as the forward's target).
+    $script:Decoy = StartAsDev "powershell -NoProfile -Command `"Start-Sleep 900; # ssh -o StrictHostKeyChecking=no -p 2222 -NR 0:localhost:24981 telepy@other.example`"" "$Logs\decoy.log"
+    WaitFor 'the decoy process' 30 { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy@other\.example' } } | Out-Null
+    $check = Api Get "/api/reverse/server/$($script:TunnelId)/delete-check"
+    $check | ConvertTo-Json -Depth 8 | Set-Content "$Logs\delete-check.json"
+    $r = Api Delete "/api/reverse/server/keys/$($script:TunnelId)?remove_device_keys=true&remove_service=true"
+    $r | ConvertTo-Json -Depth 8 | Set-Content "$Logs\delete-report.json"
+    $svc = @($r.service.accounts)[0]
+    $seen = ($svc.items | ForEach-Object { '{0} {1}: {2}' -f $_.kind, $_.what, $_.detail }) -join "`n"
+    Must ($svc.platform -eq 'windows' -and -not $svc.error) "the clean-up took the device for '$($svc.platform)' ($($svc.os)): $($svc.error)`n$seen"
+    Must ([bool]($svc.items | Where-Object { $_.kind -eq 'found' -and $_.what -eq 'process' })) "the clean-up found no tunnel process:`n$seen"
+    Must ([bool]($svc.items | Where-Object { $_.kind -eq 'found' -and $_.what -eq 'loop' })) "the clean-up did not find the PowerShell loop:`n$seen"
+    Must ($r.service.launched -and $r.service.stopped -and -not $r.service.came_back) "launched=$($r.service.launched) stopped=$($r.service.stopped) came_back=$($r.service.came_back):`n$seen"
+    # 裝置那邊的 ssh -R 跟它外面的 PowerShell 迴圈都該停了（迴圈每 5 秒會重開 ssh）。
+    # The device's ssh -R and the PowerShell loop around it should both be stopped (the loop restarts ssh every 5 s).
+    WaitFor 'the device loop to stop' 45 {
+        if (-not (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-tunnel\.ps1|-NR \*:0:' })) { 'none' }
+    } | Out-Null
+    $after = AsDev @'
+"tunnel script: " + $(if (Test-Path "$HOME\telepy-tunnel.ps1") { 'left' } else { 'gone' })
+"backup.cmd: " + $(if (Test-Path "$HOME\backup.cmd") { 'kept' } else { 'deleted' })
+"scp-notes.ps1: " + $(if (Test-Path "$HOME\scp-notes.ps1") { 'kept' } else { 'deleted' })
+"authorized_keys: " + [string](Get-Content "$HOME\.ssh\authorized_keys" -Raw -ErrorAction SilentlyContinue)
+'@
+    Must ($after -match 'tunnel script: gone') "the wizard's script is still there:`n$after`n$seen"
+    Must ($after -match 'backup\.cmd: kept' -and $after -match 'scp-notes\.ps1: kept') "a decoy file was deleted:`n$after`n$seen"
+    Must ([bool](Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy@other\.example' })) "the decoy process was stopped:`n$seen"
+    Must (-not $after.Contains(($script:ServiceKey -split ' ')[1])) 'the service key is still in authorized_keys'
+    Must (-not $after.Contains(($script:LaptopPub -split ' ')[1])) 'my laptop key is still in authorized_keys'
+    $seen
+    'decoys kept: backup.cmd (-L with the tunnel''s number), scp-notes.ps1 (the key, no -R), a telepy@ process to another port'
+}
+
+# ══ 收尾 / Wrap up ═══════════════════════════════════════════════════════════════════════════════════════════════
+foreach ($bg in @($script:DeviceLoop, $script:Decoy)) { if ($bg -and -not $bg.HasExited) { $bg.Kill($true) } }
+
+$md = [Text.StringBuilder]::new()
+[void]$md.AppendLine('## Windows lab').AppendLine().AppendLine('| | Step | s |').AppendLine('|---|---|---|')
+foreach ($r in $Results) {
+    $mark = @{ pass = '✅'; FAIL = '❌'; skip = '⏭️' }[$r.State]
+    [void]$md.AppendLine("| $mark | $($r.Name) | $($r.Secs) |")
+}
+foreach ($r in $Results | Where-Object State -ne 'pass') {
+    [void]$md.AppendLine().AppendLine("### $($r.State): $($r.Name)").AppendLine('```').AppendLine($r.Note).AppendLine('```')
+}
+[void]$md.AppendLine().AppendLine('<details><summary>Notes from passing steps</summary>').AppendLine()
+foreach ($r in $Results | Where-Object State -eq 'pass') { [void]$md.AppendLine("**$($r.Name)**").AppendLine('```').AppendLine($r.Note).AppendLine('```') }
+[void]$md.AppendLine('</details>')
+$md.ToString() | Set-Content "$Logs\summary.md"
+if ($env:GITHUB_STEP_SUMMARY) { $md.ToString() | Add-Content $env:GITHUB_STEP_SUMMARY }
+$failed = @($Results | Where-Object State -ne 'pass').Count
+Write-Host "$($Results.Count - $failed) of $($Results.Count) steps passed"
+exit ([int]($failed -gt 0))
