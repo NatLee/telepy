@@ -36,14 +36,21 @@ export function StepFooter({ onBack, start, children }: { onBack?: () => void; s
     );
 }
 
-/** 取消一行還沒用掉的指令：紅框，放左下角（取消 = 往回走的那一側）。/ Cancel a command not yet used: red outline,
+/** 取消一行還沒用掉的指令：紅底白字，放左下角（取消 = 往回走的那一側）。/ Cancel a command not yet used: solid red,
  *  bottom left (the side a step back goes). Labels may wrap at 320 px / 130 %. */
 export function CancelButton({ onClick, children }: { onClick: () => void; children: React.ReactNode }) {
     return (
         <Button
             type="button"
-            variant="outline"
-            className="h-auto min-h-9 max-w-full whitespace-normal border-destructive/50 text-destructive hover:border-destructive hover:bg-destructive/10"
+            variant="destructive"
+            className={cn(
+                "h-auto min-h-9 max-w-full whitespace-normal",
+                // 深色的 --destructive 太亮，白字只有 3:1：填色壓暗到 4.5:1 以上。/ Dark --destructive is too light for
+                // white text (3:1): a darker fill keeps it above 4.5:1.
+                "dark:bg-[color-mix(in_oklab,var(--destructive)_68%,black)] dark:hover:bg-[color-mix(in_oklab,var(--destructive)_58%,black)]",
+                // 預設的 25% 外框在卡片上看不見：實心紅框加間隔。/ The default 25 % ring is invisible on the card: a solid ring with a gap.
+                "focus-visible:ring-2 focus-visible:ring-destructive focus-visible:ring-offset-2 focus-visible:ring-offset-card",
+            )}
             onClick={onClick}
         >
             <X /> {children}

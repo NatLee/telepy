@@ -20,6 +20,7 @@ import { useDeviceJoin } from "@/hooks/useDeviceJoin";
 import { apiFetch, readJson } from "@/lib/api";
 import type { DeviceInstallView } from "@/lib/deviceInstall";
 import { useI18n } from "@/lib/i18n";
+import { cn } from "@/lib/utils";
 import { joinCommands } from "@/lib/joinScript";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS, type NotificationPayload } from "@/types/notification";
@@ -131,6 +132,7 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
     const p = rejoinProgress(ticket, online, expired);
     const waiting = ticket.phase === "waiting" && !expired;
     const finished = ticket.phase === "verified" || ticket.phase === "failed" || expired;
+    const lastMinute = msLeft < 60_000;
     const command = sudo === "sudo" ? ticket.command : ticket.command_no_sudo;
     const wget = joinCommands(ticket.install_url, ticket.token, { sudo: sudo === "sudo", transport: ticket.transport }).wget;
     const serviceName = oldName ?? service?.name ?? (installId ? `telepy-${installId}` : name);
@@ -241,19 +243,26 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
             {ticket.phase === "failed" && <Callout tone="danger">{t("join.failedHint")}</Callout>}
             {expired && ticket.phase !== "verified" && ticket.phase !== "failed" && <Callout tone="warning">{t("join.expired")}</Callout>}
 
-            {/* 指令的去留在面板最下面、動作該在的地方：取消在左下（紅框），旁邊是還剩多久。/ The command's lifetime sits
-                at the bottom, where actions go: Cancel bottom left (red outline), the time left beside it. */}
+            {/* 指令的去留是面板的最後一塊，不是另起的頁尾：警示色的一列，左邊紅底取消，旁邊還剩多久；最後一分鐘轉紅。
+                The command's lifetime is the panel's last block, not a separate footer: an amber strip, solid red Cancel
+                on the left, the time left beside it; red in the last minute. */}
             {waiting && (
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border pt-4">
+                <div
+                    className={cn(
+                        "flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg px-3 py-2.5 ring-1 ring-inset",
+                        lastMinute ? "bg-destructive/10 ring-destructive/30" : "bg-warning/10 ring-warning/30",
+                    )}
+                >
                     <CancelButton onClick={() => void actions.cancel()}>{t("join.cancel")}</CancelButton>
-                    <span className="inline-flex min-w-0 items-center gap-2 text-sm text-muted-foreground tabular-nums" role="timer">
-                        <Clock size={15} className="shrink-0" aria-hidden /> {t("join.expiresIn", { time: formatLeft(msLeft) })}
+                    <span className="inline-flex min-w-0 items-center gap-2 text-sm font-medium text-foreground tabular-nums" role="timer">
+                        <Clock size={16} className={cn("shrink-0", lastMinute ? "text-destructive" : "text-warning")} aria-hidden />
+                        {t("join.expiresIn", { time: formatLeft(msLeft) })}
                     </span>
                 </div>
             )}
             {finished && (
-                <div className="flex flex-wrap gap-2 border-t border-border pt-4">
-                    <Button type="button" variant="outline" onClick={() => { actions.reset(); setSudo(null); }}>
+                <div className="flex flex-wrap gap-2">
+                    <Button type="button" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal" onClick={() => { actions.reset(); setSudo(null); }}>
                         <RotateCcw /> {t("join.newCommand")}
                     </Button>
                 </div>
