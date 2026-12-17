@@ -10,12 +10,12 @@
  * tunnel's key) is shown under the second step; the command still works.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Clock, Loader2, RotateCcw, Server, ShieldCheck, Terminal, X } from "lucide-react";
+import { ArrowRight, Clock, Loader2, RotateCcw, Server, ShieldCheck, Terminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { FlowLink, FlowNode, FlowPath, StateLine } from "@/components/flow/PathFlow";
 import { StepRail } from "@/components/flow/StepRail";
-import { CopyLine, Disclosure, Segmented } from "@/components/tunnels/CreateWizardSteps/parts";
+import { CancelButton, CopyLine, Disclosure, Segmented } from "@/components/tunnels/CreateWizardSteps/parts";
 import { useDeviceJoin } from "@/hooks/useDeviceJoin";
 import { apiFetch, readJson } from "@/lib/api";
 import type { DeviceInstallView } from "@/lib/deviceInstall";
@@ -241,16 +241,14 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
             {ticket.phase === "failed" && <Callout tone="danger">{t("join.failedHint")}</Callout>}
             {expired && ticket.phase !== "verified" && ticket.phase !== "failed" && <Callout tone="warning">{t("join.expired")}</Callout>}
 
-            {/* 指令的去留在面板最下面、動作該在的地方：左邊還剩多久，右邊取消。/ The command's lifetime sits at the
-                bottom, where actions go: time left on the left, Cancel on the right. */}
+            {/* 指令的去留在面板最下面、動作該在的地方：取消在左下（紅框），旁邊是還剩多久。/ The command's lifetime sits
+                at the bottom, where actions go: Cancel bottom left (red outline), the time left beside it. */}
             {waiting && (
-                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-border pt-4">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border pt-4">
+                    <CancelButton onClick={() => void actions.cancel()}>{t("join.cancel")}</CancelButton>
                     <span className="inline-flex min-w-0 items-center gap-2 text-sm text-muted-foreground tabular-nums" role="timer">
                         <Clock size={15} className="shrink-0" aria-hidden /> {t("join.expiresIn", { time: formatLeft(msLeft) })}
                     </span>
-                    <Button type="button" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal" onClick={() => void actions.cancel()}>
-                        <X /> {t("join.cancel")}
-                    </Button>
                 </div>
             )}
             {finished && (

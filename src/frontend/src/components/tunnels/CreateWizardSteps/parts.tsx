@@ -6,7 +6,7 @@
 "use client";
 
 import React, { useState } from "react";
-import { Check, ChevronDown, ChevronLeft, Copy } from "lucide-react";
+import { Check, ChevronDown, ChevronLeft, Copy, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
@@ -20,7 +20,9 @@ export function StepHeading({ title, subtitle }: { title: React.ReactNode; subti
     );
 }
 
-export function StepFooter({ onBack, children }: { onBack?: () => void; children: React.ReactNode }) {
+/** `start` = 左下角，給「取消」這類往回走的動作；`onBack` 優先。/ `start` = bottom left, for a step back such as
+ *  Cancel; `onBack` wins. */
+export function StepFooter({ onBack, start, children }: { onBack?: () => void; start?: React.ReactNode; children?: React.ReactNode }) {
     const { t } = useI18n();
     return (
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-5">
@@ -28,9 +30,24 @@ export function StepFooter({ onBack, children }: { onBack?: () => void; children
                 <Button type="button" variant="ghost" onClick={onBack}>
                     <ChevronLeft /> {t("common.back")}
                 </Button>
-            ) : <span />}
-            <div className="flex flex-wrap items-center gap-2">{children}</div>
+            ) : (start || <span />)}
+            <div className="flex flex-wrap items-center gap-2 empty:hidden">{children}</div>
         </div>
+    );
+}
+
+/** 取消一行還沒用掉的指令：紅框，放左下角（取消 = 往回走的那一側）。/ Cancel a command not yet used: red outline,
+ *  bottom left (the side a step back goes). Labels may wrap at 320 px / 130 %. */
+export function CancelButton({ onClick, children }: { onClick: () => void; children: React.ReactNode }) {
+    return (
+        <Button
+            type="button"
+            variant="outline"
+            className="h-auto min-h-9 max-w-full whitespace-normal border-destructive/50 text-destructive hover:border-destructive hover:bg-destructive/10"
+            onClick={onClick}
+        >
+            <X /> {children}
+        </Button>
     );
 }
 
