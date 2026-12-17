@@ -81,7 +81,9 @@ function PlatformChip({ p, mode, onMode }: { p: Platform; mode: CreateMode; onMo
                 <button
                     type="button"
                     className={cn(
-                        "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-sm transition-colors hover:border-foreground/30",
+                        // 一個晶片自己一行還放不下時（320 px、130 %）字換行，不凸出。/ A chip alone on a line that still does not fit
+                        // (320 px at 130 %) wraps its words instead of sticking out.
+                        "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-left text-sm transition-colors hover:border-foreground/30 [&>*:first-child]:shrink-0",
                         ok ? "border-border bg-card text-foreground" : "border-dashed border-border text-muted-foreground"
                     )}
                 >
@@ -123,8 +125,10 @@ function PlatformChip({ p, mode, onMode }: { p: Platform; mode: CreateMode; onMo
 export function SupportedDevices({ mode, onMode }: { mode: CreateMode; onMode: (m: CreateMode) => void }) {
     const { t } = useI18n();
     return (
-        // 手機上一列橫向捲動，不把表單往下推；sm 以上自動換行。/ One sideways-scrolling row on phones; wraps from sm.
-        <div className="-mx-4 flex items-center gap-1.5 overflow-x-auto px-4 pb-1 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:pb-0" role="group" aria-label={t("platforms.title")}>
+        // 每個寬度都換行、全部看得到：手機上原本一列橫向捲動，半個晶片露在邊緣，看起來像被切掉（2026-12-17）。
+        // Wraps at every width, all chips in view: on phones it used to be one sideways-scrolling row whose half-shown
+        // last chip looked cut off (2026-12-17).
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t("platforms.title")}>
             <span className="mr-1 shrink-0 text-xs text-muted-foreground">{t("platforms.title")}</span>
             {PLATFORMS.map((p) => (
                 <PlatformChip key={p.id} p={p} mode={mode} onMode={onMode} />
