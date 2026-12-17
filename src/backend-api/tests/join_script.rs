@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use axum::http::StatusCode;
 use serde_json::json;
 
 use common::lab::Lab;
@@ -491,4 +492,109 @@ async fn the_join_finds_the_keys_file_the_server_reads_by_logging_in() {
 
     let launcher = record.with_extension("sh");
     assert_eq!(run_script(&launcher, &bin, &["uninstall"]).status, 0);
+}
+
+/// 通道頁的「重新加入這條通道」碰到不對的機器：(1) 金鑰不是那條通道的 → Telepy 拒絕登記，這次新建的金鑰刪掉，什麼都沒
+/// 留；(2) 沒有 root、而這台機器已經有一個系統層服務用同一把金鑰連這台伺服器 → 在動任何東西之前就停下來叫人用 sudo，指令
+/// 也還沒用掉（不會在旁邊多裝一個使用者層的、兩個搶同一條通道）。
+/// "Rejoin this tunnel" on the wrong machine: (1) a key that is not that tunnel's → Telepy refuses the registration and
+/// the key this run created goes, nothing stays; (2) no root while a system service already dials this server with
+/// the same key → it stops before touching anything and asks for sudo, the command still unused (no user-level copy
+/// next to it fighting over the tunnel).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rejoin_on_the_wrong_machine_changes_nothing() {
+    let Some(lab) = Lab::start().await else { return };
+    if !Path::new("/bin/sh").exists() || Command::new("curl").arg("--version").output().is_err() || !common::lab::have("ssh-keygen") {
+        eprintln!("skipping: needs /bin/sh, curl and ssh-keygen");
+        return;
+    }
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let me = String::from_utf8_lossy(&Command::new("id").arg("-un").output().unwrap().stdout).trim().to_string();
+    let pi = lab.machine("pi", &[(me.as_str(), &[])], false).await;
+    let auth_keys = pi.account_home(&me).join(".ssh").join("authorized_keys");
+    let base = lab.ws_base().await.replacen("ws://", "http://", 1);
+    let dir = lab.dir.path().join("rejoin-script");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("telepy-join.sh");
+    assert!(Command::new("curl").args(["-fsS", "-o", script.to_str().unwrap(), &format!("{base}/api/join/install.sh")]).status().unwrap().success());
+    let bin = stub_bin(&dir);
+
+    // 一條既有的通道（別台機器的金鑰）。/ An existing tunnel (another machine's key).
+    let ticket = app.post("/api/reverse/join", Some(&alice.token), json!({"name": "the-mac", "key_list": "empty"})).await;
+    let token = ticket.json["token"].as_str().unwrap();
+    let reg = app.post(&format!("/api/join/{token}"), None, json!({"public_key": lab.keygen("the-mac").public, "hostname": "the-mac", "username": "nobody"})).await;
+    assert_eq!(reg.status, StatusCode::CREATED, "{}", reg.text);
+    let tunnel_id: i64 = reg.text.lines().find_map(|l| l.strip_prefix("TUNNEL_ID=")).unwrap().parse().unwrap();
+    let tunnels = || async { app.get("/api/reverse/server/dashboard", Some(&alice.token)).await.json["tunnels"].as_array().unwrap().len() };
+    assert_eq!(tunnels().await, 1);
+
+    // (1) 這台沒有金鑰：腳本新建一把，Telepy 說不是 the-mac 的，金鑰刪掉。/ No key here: one is made, refused, removed.
+    let ssh_dir = dir.join("ssh-new");
+    let rejoin = app.post(&format!("/api/reverse/server/{tunnel_id}/rejoin"), Some(&alice.token), json!({})).await;
+    let rejoin_token = rejoin.json["token"].as_str().unwrap().to_string();
+    let args = |ssh_dir: &Path| -> Vec<String> {
+        ["--token", &rejoin_token, "--via-ssh", "--ssh-port", &pi.port.to_string(), "--ssh-dir", ssh_dir.to_str().unwrap(), "--authorized-keys", auth_keys.to_str().unwrap(), "--service", "loop", "--no-compat"].iter().map(|s| s.to_string()).collect()
+    };
+    let a: Vec<String> = args(&ssh_dir);
+    let r = run_script(&script, &bin, &a.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(r.status != 0 && r.out.contains("is not the key of 'the-mac'") && r.out.contains("removed the key this run had created"), "{}", r.out);
+    assert!(!ssh_dir.join("telepy_tunnel_ed25519").exists() && !ssh_dir.join("telepy_tunnel_ed25519.pub").exists(), "the new key is gone");
+    assert!(!auth_keys.exists() || std::fs::read_to_string(&auth_keys).unwrap().trim().is_empty(), "authorized_keys untouched");
+    assert_eq!(tunnels().await, 1, "no new tunnel");
+
+    // (2) 一個系統層 unit 已經用這把金鑰連這台伺服器，而這次沒有 root：登記之前就停下來。/ A system unit already dials this
+    // server with this key, and this run has no root: it stops before the registration.
+    let ssh_dir = dir.join("ssh-sys");
+    std::fs::create_dir_all(&ssh_dir).unwrap();
+    let key = ssh_dir.join("telepy_tunnel_ed25519");
+    assert!(Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f", key.to_str().unwrap()]).status().unwrap().success());
+    let sys = dir.join("sysroot");
+    std::fs::create_dir_all(sys.join("etc/systemd/system")).unwrap();
+    let unit = sys.join("etc/systemd/system/telepy-abcd1234.service");
+    std::fs::write(&unit, format!("[Service]\nExecStart=/usr/bin/ssh -NT -i {} -p {} -R 0:localhost:22 telepy@127.0.0.1\n", key.display(), lab.gw_port)).unwrap();
+    let a: Vec<String> = args(&ssh_dir);
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let o = Command::new("/bin/sh").arg(&script).args(&a).env("PATH", path).env("JOIN_SYS_ROOT", &sys).env_remove("SUDO_USER").stdin(Stdio::null()).output().unwrap();
+    let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let me_root = String::from_utf8_lossy(&Command::new("id").arg("-u").output().unwrap().stdout).trim() == "0";
+    if !me_root {
+        assert!(!o.status.success() && out.contains("only root can replace it") && out.contains(&unit.display().to_string()) && out.contains("run the same command again with sudo"), "{out}");
+        assert!(!out.contains("Registering this machine"), "stopped before the registration: {out}");
+        assert!(app.get(&format!("/api/join/{rejoin_token}/status"), None).await.text.contains("PHASE=waiting"), "the command is still unused");
+        assert!(key.exists(), "the existing key stays");
+    }
+    // 設定檔格式的系統服務：unit 只啟動啟動腳本，值在旁邊的設定檔裡。/ A settings-layout system unit: it starts the launcher,
+    // the values are in the settings file next to it.
+    std::fs::write(&unit, format!("[Service]\nExecStart=/bin/sh {}/telepy-abcd1234.sh\n", ssh_dir.display())).unwrap();
+    std::fs::write(ssh_dir.join("telepy-abcd1234.install"), format!("FORMAT=1\nGATEWAY_HOST=127.0.0.1\nGATEWAY_PORT={}\nFORWARD=127.0.0.1:22\nKEY={}\n", lab.gw_port, key.display())).unwrap();
+    if !me_root {
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let o = Command::new("/bin/sh").arg(&script).args(&a).env("PATH", path).env("JOIN_SYS_ROOT", &sys).env_remove("SUDO_USER").stdin(Stdio::null()).output().unwrap();
+        let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(!o.status.success() && out.contains("only root can replace it"), "the settings layout: {out}");
+    }
+    std::fs::remove_file(ssh_dir.join("telepy-abcd1234.install")).unwrap();
+    // 同一台主機、別的 port；名稱更長的主機；名字多一截的金鑰檔：都是別的東西，不擋。/ The same host on another port, a
+    // longer host name, a key path with a suffix: other things, not stopped.
+    for other in [
+        format!("ExecStart=/usr/bin/ssh -NT -i {} -p 2{} -R 0:localhost:22 telepy@127.0.0.1\n", key.display(), lab.gw_port),
+        format!("ExecStart=/usr/bin/ssh -NT -i {} -p {} -R 0:localhost:22 telepy@127.0.0.10\n", key.display(), lab.gw_port),
+        format!("ExecStart=/usr/bin/ssh -NT -i {}.backup -p {} -R 0:localhost:22 telepy@127.0.0.1\n", key.display(), lab.gw_port),
+    ] {
+        std::fs::write(&unit, format!("[Service]\n{other}")).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+        let o = Command::new("/bin/sh").arg(&script).args(&a).env("PATH", path).env("JOIN_SYS_ROOT", &sys).env_remove("SUDO_USER").stdin(Stdio::null()).output().unwrap();
+        let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(!out.contains("only root can replace it") && out.contains("is not the key of 'the-mac'"), "{other}\n{out}");
+    }
+    // 換成連別台伺服器的 unit：不相干，照常往下走（這裡會因為金鑰不對被 Telepy 拒絕）。/ A unit dialing another server is
+    // unrelated: the run goes on (and is refused here for the wrong key).
+    std::fs::write(&unit, format!("[Service]\nExecStart=/usr/bin/ssh -NT -i {} -p 22 -R 0:localhost:22 telepy@other.example\n", key.display())).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let o = Command::new("/bin/sh").arg(&script).args(&a).env("PATH", path).env("JOIN_SYS_ROOT", &sys).env_remove("SUDO_USER").stdin(Stdio::null()).output().unwrap();
+    let out = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(!o.status.success() && out.contains("is not the key of 'the-mac'") && !out.contains("only root can replace it"), "{out}");
+    assert!(key.exists(), "a key that was there before is never removed");
+    assert_eq!(tunnels().await, 1);
 }

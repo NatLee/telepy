@@ -4,6 +4,8 @@
  * 一行指令加入裝置（#14）：發 join 指令、顯示倒數、追進度（每 2 秒查一次 + `JOIN-UPDATED` 通知）。
  * One-command device join: mint the command, count down its expiry and follow the progress
  * (a 2 s poll plus `JOIN-UPDATED` notifications).
+ * `rejoinTunnelId`：通道頁的「重新加入這條通道」，指令只認那條通道（`POST …/server/<id>/rejoin`）。
+ * `rejoinTunnelId`: "Rejoin this tunnel" on its page; the command accepts that tunnel only.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { tunnelNameProblem } from "@/lib/tunnelName";
@@ -44,11 +46,16 @@ export interface JoinCommand extends JoinTicket {
     install_url: string;
     command: string;
     command_no_sudo: string;
+    /** 重新加入的是哪條通道（只有通道頁發的才有）。/ The tunnel a rejoin command is bound to. */
+    rejoin?: number | null;
+    /** 上次盤點看到的服務層級：system 要 sudo、user 不必、null 不知道。/ The service level the last survey saw. */
+    level?: "system" | "user" | null;
 }
 
 const DONE: JoinPhase[] = ["verified", "failed"];
 
-export function useDeviceJoin() {
+export function useDeviceJoin(opts: { rejoinTunnelId?: number } = {}) {
+    const rejoinTunnelId = opts.rejoinTunnelId;
     const { t } = useI18n();
     const [name, setName] = useState("");
     const [keyList, setKeyList] = useState<"mine" | "empty">("mine");
@@ -77,10 +84,12 @@ export function useDeviceJoin() {
         setError(null);
         setNameError(null);
         try {
-            const res = await apiFetch("/api/reverse/join", {
-                method: "POST",
-                body: JSON.stringify({ name: name.trim() || undefined, key_list: keyList === "mine" && (myKeyCount ?? 0) > 0 ? "mine" : "empty", transport: "auto" }),
-            });
+            const res = rejoinTunnelId
+                ? await apiFetch(`/api/reverse/server/${rejoinTunnelId}/rejoin`, { method: "POST", body: JSON.stringify({}) })
+                : await apiFetch("/api/reverse/join", {
+                      method: "POST",
+                      body: JSON.stringify({ name: name.trim() || undefined, key_list: keyList === "mine" && (myKeyCount ?? 0) > 0 ? "mine" : "empty", transport: "auto" }),
+                  });
             const data = await readJson<JoinCommand & { name?: string[] | string | null; error?: string; code?: string }>(res);
             if (res.ok && data?.token) {
                 setTicket(data);
@@ -96,7 +105,7 @@ export function useDeviceJoin() {
         } finally {
             setCreating(false);
         }
-    }, [name, keyList, myKeyCount, t]);
+    }, [name, keyList, myKeyCount, rejoinTunnelId, t]);
 
     const refresh = useCallback(async (id: string) => {
         try {

@@ -215,7 +215,7 @@ export const deviceInstall: Record<keyof typeof source, string> = {
     "deviceInstall.block.nothing_to_rename": "全部都已經是這條通道的私人名稱。",
     "deviceInstall.block.no_process": "裝置上沒看到這條通道的 ssh 在跑，Telepy 無從複製它的指令。",
     "deviceInstall.block.unparsed": "讀不懂正在跑的指令（Telepy 需要一般的 ssh 加 -R）。",
-    "deviceInstall.block.needs_root": "這是系統服務。把 root 加成登入帳號，或允許免密碼 sudo，再重新檢查。",
+    "deviceInstall.block.needs_root": "這是系統服務。把 root 加成登入帳號，或允許免密碼 sudo，再重新檢查。或在裝置前用 sudo 執行「在裝置上重新加入這條通道」的指令。",
     "deviceInstall.block.unknown_owner": "跑這條通道的帳號不是它的登入帳號之一。加進去之後再重新檢查。",
     "deviceInstall.block.odd_command": "指令用了相對的金鑰路徑或特殊字元；請手動改名，或用 Telepy 的腳本重新安裝。",
     "deviceInstall.block.unsupported": "這種啟動方式（/etc/rc.local 裡的一行）Telepy 不會自動換。請手動改名，或再跑一次一鍵加入，它會用私人名稱安裝。",

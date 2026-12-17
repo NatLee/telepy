@@ -32,6 +32,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 pub fn router() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(create_ticket))
+        .routes(routes!(create_rejoin))
         .routes(routes!(ticket_status, revoke_ticket))
         .routes(routes!(install_script))
         .routes(routes!(ws_client))
@@ -133,6 +134,14 @@ pub fn install_command(base: &str, token: &str, sudo: bool, transport: &str) -> 
     format!("curl -fsSL '{base}/api/join/install.sh' | {}sh -s -- --token {token}{flag}", if sudo { "sudo " } else { "" })
 }
 
+/// 重新加入的指令碰到別的金鑰：說清楚什麼都沒做、為什麼、該怎麼辦。/ A rejoin met another key: nothing was done, why,
+/// and what to do instead.
+pub fn rejoin_mismatch(tunnel: &str) -> String {
+    format!(
+        "This machine's tunnel key is not the key of '{tunnel}', so nothing was changed: this command only rejoins that tunnel. Run it on the machine '{tunnel}' runs on, as the account that holds its key (with sudo when it runs as a system service). To add another machine, use Add device."
+    )
+}
+
 fn ticket_json(t: &Ticket) -> Value {
     json!(t)
 }
@@ -177,6 +186,38 @@ async fn create_ticket(State(state): State<AppState>, AuthUser(user): AuthUser, 
         o.insert("install_url".into(), json!(format!("{base}/api/join/install.sh")));
         o.insert("command".into(), json!(install_command(&base, &token, true, &t.transport)));
         o.insert("command_no_sudo".into(), json!(install_command(&base, &token, false, &t.transport)));
+    }
+    Ok((StatusCode::CREATED, Json(v)))
+}
+
+/// 在裝置上重新加入這條通道：發一張只認這條通道的加入指令（擁有者 / ADMIN）。`level` = 上次盤點看到的服務層級
+/// （`system` 要用 sudo 跑，`user` 不必，null = 不知道），畫面照它給對的指令。
+/// Rejoin this tunnel on its device: a join command that accepts this tunnel only (owner / ADMIN). `level` = the level
+/// of the service the last survey found (`system` needs sudo, `user` does not, null = unknown), so the page shows the
+/// right command.
+#[utoipa::path(post, path = "/api/reverse/server/{id}/rejoin", tag = "Device join", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 201, body = super::schemas::JoinCommand), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 429, body = super::schemas::ErrorBody)))]
+async fn create_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<(StatusCode, Json<Value>)> {
+    let tunnel = db::tunnels::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
+    let eff = crate::permissions::effective_for(&state.db, user.id, &tunnel).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
+    if !eff.satisfies(crate::permissions::Permission::Admin) {
+        return Err(ApiError::forbidden("Only the owner or an ADMIN sharee can rejoin this tunnel."));
+    }
+    let transport = tunnel.way_in.as_deref().filter(|w| matches!(*w, "ssh" | "websocket" | "auto")).unwrap_or("auto");
+    let (token, t) = state
+        .join
+        .mint_rejoin(user.id, tunnel.id, transport)
+        .ok_or_else(|| join_error(StatusCode::TOO_MANY_REQUESTS, "too_many_join_tokens", "Too many open join commands; use or cancel one first."))?;
+    let row = db::device_install::get(&state.db, tunnel.id).await?;
+    let level = crate::device_install::install_level(row.as_ref());
+    let base = base_url(&state, &headers);
+    let mut v = ticket_json(&t);
+    if let Some(o) = v.as_object_mut() {
+        o.insert("token".into(), json!(token));
+        o.insert("install_url".into(), json!(format!("{base}/api/join/install.sh")));
+        o.insert("command".into(), json!(install_command(&base, &token, true, &t.transport)));
+        o.insert("command_no_sudo".into(), json!(install_command(&base, &token, false, &t.transport)));
+        o.insert("tunnel_name".into(), json!(tunnel.host_friendly_name));
+        o.insert("level".into(), json!(level));
     }
     Ok((StatusCode::CREATED, Json(v)))
 }
@@ -308,7 +349,16 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, Path(token)
         Ok(lines) => answer(StatusCode::CREATED, lines, soft),
         Err((status, msg)) => {
             state.join.release(&t.token_hash);
-            device_error(status, &msg, soft)
+            // 登記本身拒絕的（4xx 都在建立通道之前）：明說什麼都沒登記，腳本才能放心收掉它這次建的金鑰。「已經用過」
+            // 「過期」不在這裡：重送的 POST 可能碰到第一次已經成功的那張。
+            // Refused by the registration itself (every 4xx comes before a tunnel is written): say outright that
+            // nothing was registered, so the script may remove the key it just made. "Already used" / "expired" are
+            // not here: a retried POST may meet a ticket the first attempt did register with.
+            if status.is_client_error() {
+                answer(status, join::kv_lines(&[("ERROR", msg), ("REGISTERED", "0".to_string())]), soft)
+            } else {
+                device_error(status, &msg, soft)
+            }
         }
     }
 }
@@ -332,6 +382,14 @@ async fn device_config(State(state): State<AppState>, headers: HeaderMap, Path(t
             return device_error(s, &m, soft);
         }
     };
+    // 重新加入的指令：發指令的人現在還能管這條通道才給（ADMIN 分享可能已經收回）。/ A rejoin command: only while
+    // whoever minted it can still manage the tunnel.
+    if t.rejoin.is_some() {
+        let can = crate::permissions::effective_for(&state.db, t.user_id, &tunnel).await.ok().flatten().is_some_and(|e| e.satisfies(crate::permissions::Permission::Admin));
+        if !can {
+            return device_error(StatusCode::FORBIDDEN, "The account that created this command can no longer manage this tunnel.", soft);
+        }
+    }
     match config_lines(&state, &headers, &tunnel, &username, t.same_machine_as.as_ref()).await {
         Ok(lines) => answer(StatusCode::OK, lines, soft),
         Err((s, m)) => device_error(s, &m, soft),
@@ -390,9 +448,32 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     // 同一把裝置金鑰再跑一次 = 重新加入同一條隧道（只限同一個使用者）。/ Same key again = rejoin the same tunnel.
     let prefix = db::tunnels::key_pattern(&format!("{kind} {b64}"));
     let existing = db::tunnels::by_key_prefix(&state.db, &prefix).await.map_err(internal)?;
-    if existing.as_ref().is_some_and(|e| e.user_id != user.id) {
-        return Err((StatusCode::CONFLICT, "This machine's tunnel key is already registered by another Telepy user.".into()));
-    }
+    // 通道頁發的「重新加入」只認那條通道：金鑰對不上就拒絕（不另開通道、不換金鑰）。發票的人可能是 ADMIN 分享對象，
+    // 所以底下的「這台機器是誰的」「登入帳號記在誰名下」照通道的擁有者算。
+    // A rejoin minted on a tunnel's page accepts that tunnel only: another key is refused (never a new tunnel, never a
+    // changed key). Whoever minted it may be an ADMIN sharee, so "whose machine is this" and the login account below
+    // count for the tunnel's owner.
+    let owner_id = match t.rejoin {
+        Some(want) => {
+            let bound = db::tunnels::by_id(&state.db, want).await.map_err(internal)?.ok_or((StatusCode::NOT_FOUND, "The tunnel this command rejoins was deleted in Telepy.".to_string()))?;
+            // 發指令的人現在還能管這條通道嗎（ADMIN 分享可能已經收回）。/ Can whoever minted it still manage the tunnel
+            // (an ADMIN share may have been taken back since)?
+            let can = crate::permissions::effective_for(&state.db, user.id, &bound).await.map_err(internal)?.is_some_and(|e| e.satisfies(crate::permissions::Permission::Admin));
+            if !can {
+                return Err((StatusCode::FORBIDDEN, "The account that created this command can no longer manage this tunnel. Create a new one in Telepy.".into()));
+            }
+            if existing.as_ref().map(|e| e.id) != Some(want) {
+                return Err((StatusCode::CONFLICT, rejoin_mismatch(&bound.host_friendly_name)));
+            }
+            bound.user_id
+        }
+        None => {
+            if existing.as_ref().is_some_and(|e| e.user_id != user.id) {
+                return Err((StatusCode::CONFLICT, "This machine's tunnel key is already registered by another Telepy user.".into()));
+            }
+            user.id
+        }
+    };
     // 這台機器已經是誰的（host key 被哪些隧道釘選）？別的帳號的 → 拒絕並告訴那位擁有者；自己的 → 提醒。
     // Whose machine is this already (who pins its host key)? Another account's → refuse and tell its owner; mine → a note.
     // 沒指定名稱就用主機名稱，整理成合規的名稱（例如 `Nat's MacBook` → `Nat-s-MacBook`）。/ Else the hostname, made valid.
@@ -400,11 +481,13 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     let mut same_machine_as = None;
     for hk in &host_keys {
         let others = db::host_keys::claimants(&state.db, &hk.line, existing.as_ref().map_or(0, |e| e.id)).await.map_err(internal)?;
-        if let Some(foreign) = host_keys::foreign_claimant(&others, user.id) {
+        if let Some(foreign) = host_keys::foreign_claimant(&others, owner_id) {
             host_keys::report_claim_attempt(state, foreign, &user.username, &proposed_name, hk).await;
             return Err((StatusCode::CONFLICT, format!("This machine is already managed by another Telepy account: {}.", host_keys::CLAIMED_HINT)));
         }
-        if same_machine_as.is_none() {
+        // 重新加入時不提：發指令的人可能是 ADMIN 分享對象，同一台機器上的其他通道不一定看得到。/ Not on a rejoin: the
+        // minter may be an ADMIN sharee who cannot see the owner's other tunnels on this machine.
+        if same_machine_as.is_none() && t.rejoin.is_none() {
             same_machine_as = others.first().map(|c| join::SameMachine { id: c.tunnel_id, name: c.host_friendly_name.clone() });
         }
     }
@@ -447,7 +530,7 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     let uid = match existing.iter().find(|u| u.username == username) {
         Some(u) => u.id,
         None => {
-            let u = db::tunnels::username_create(&state.db, user.id, tunnel.id, &username).await.map_err(internal)?;
+            let u = db::tunnels::username_create(&state.db, owner_id, tunnel.id, &username).await.map_err(internal)?;
             notify::tunnel_users(state, &tunnel, "TUNNEL-USERNAMES-UPDATED", &format!("Usernames updated for tunnel '{}'", tunnel.host_friendly_name)).await.map_err(internal)?;
             u.id
         }
@@ -463,7 +546,9 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
         return Err((StatusCode::SERVICE_UNAVAILABLE, "Telepy does not know its public host name; set SERVER_DOMAIN.".into()));
     }
 
-    let reg = Registration { tunnel_id: tunnel.id, tunnel_name: tunnel.host_friendly_name.clone(), reverse_port: tunnel.reverse_port, username: username.clone(), ssh_port, hostname: hostname.clone(), os: os.clone(), same_machine_as: same_machine_as.clone(), facts: facts.clone() };
+    // 重新加入（包括同一把金鑰的一般加入）：舊連線還在就記下它。/ A rejoin: note the connection still carrying it.
+    let old_conn = if is_new { None } else { u16::try_from(tunnel.reverse_port).ok().and_then(|p| state.gateway.forward_conn(p)) };
+    let reg = Registration { tunnel_id: tunnel.id, tunnel_name: tunnel.host_friendly_name.clone(), reverse_port: tunnel.reverse_port, username: username.clone(), ssh_port, hostname: hostname.clone(), os: os.clone(), same_machine_as: same_machine_as.clone(), facts: facts.clone(), old_conn };
     if let Some(updated) = state.join.registered(&t.token_hash, reg) {
         notify_owner(state, &updated);
     }
@@ -555,7 +640,9 @@ async fn advance(state: &AppState, t: Ticket) -> Ticket {
     if !matches!(t.phase, Phase::Registered | Phase::Connected) {
         return t;
     }
-    let online = u16::try_from(port).map(|p| state.gateway.has_forward(p)).unwrap_or(false);
+    // 重新加入一條在線的通道：登記時那條舊連線不算，要等換上的新服務連上。/ A rejoin of an online tunnel: the old
+    // connection does not count; wait for the replacement's.
+    let online = u16::try_from(port).ok().and_then(|p| state.gateway.forward_conn(p)).is_some_and(|c| Some(c) != t.old_conn);
     if !online {
         return t;
     }

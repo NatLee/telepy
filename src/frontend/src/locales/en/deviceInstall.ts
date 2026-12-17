@@ -214,7 +214,7 @@ export const deviceInstall = {
     "deviceInstall.block.nothing_to_rename": "Everything already uses this tunnel's private names.",
     "deviceInstall.block.no_process": "The tunnel's ssh command was not found running on the device, so Telepy cannot copy it.",
     "deviceInstall.block.unparsed": "The running command could not be read (Telepy needs a plain ssh with -R).",
-    "deviceInstall.block.needs_root": "It is a system service. Add root as a login account, or allow sudo without a password, and check again.",
+    "deviceInstall.block.needs_root": "It is a system service. Add root as a login account, or allow sudo without a password, and check again. Or, at the device, run the command from \"Rejoin this tunnel on its device\" with sudo.",
     "deviceInstall.block.unknown_owner": "The account that runs the tunnel is not one of this tunnel's login accounts. Add it, then check again.",
     "deviceInstall.block.odd_command": "The command uses a relative key path or unusual characters; rename it by hand or reinstall with a script from Telepy.",
     "deviceInstall.block.unsupported": "Telepy does not replace this kind of start-up by itself (a line in /etc/rc.local). Rename it by hand, or run the one-command join again, which installs it under the private name.",

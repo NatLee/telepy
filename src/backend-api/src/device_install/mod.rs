@@ -780,6 +780,32 @@ fn in_settings_layout(accounts: &[AccountResult], install_id: &str) -> bool {
     accounts.iter().any(|a| a.items.iter().any(|i| i.kind == "note" && i.what == "layout" && i.detail == want))
 }
 
+/// 上次盤點看到這條通道的服務在哪一層：`system`（systemd 系統 unit、LaunchDaemon、init.d：要用 sudo 重新加入）、
+/// `user`（systemd --user、LaunchAgent、迴圈），兩種都有算 `system`（重新加入要 root 才收得乾淨），沒看到 = None。
+/// The level of this tunnel's service at the last survey: `system` (a system unit, a LaunchDaemon, an init script:
+/// rejoin with sudo), `user` (systemd --user, a LaunchAgent, a loop); both count as `system` (only root can clear them
+/// up); nothing seen = None.
+pub fn install_level(row: Option<&db::device_install::Row>) -> Option<&'static str> {
+    let row = row?;
+    let names = Names::new(&row.install_id);
+    let mut level = None;
+    for item in stored(row).iter().flat_map(|a| a.items.iter()).filter(|i| i.kind == "found" && names.owns(&i.detail)) {
+        let found = match item.what.as_str() {
+            // 盤點的 `systemd` 只來自系統的 unit 目錄（/etc、/lib、/usr/lib）；使用者的是 `systemd-user`。
+            // The survey's `systemd` comes from the system unit folders only; a user's is `systemd-user`.
+            "systemd" | "initd" => "system",
+            "launchd" if item.detail.starts_with("/Library/LaunchDaemons/") => "system",
+            "systemd-user" | "launchd" | "loop" | "cron" => "user",
+            _ => continue,
+        };
+        if found == "system" {
+            return Some("system");
+        }
+        level = Some(found);
+    }
+    level
+}
+
 /// 同上，看資料庫裡記的那次盤點。/ The same, from the stored survey.
 pub fn settings_layout(survey: Option<&str>, install_id: &str) -> bool {
     settings_launcher(survey, install_id).is_some()
@@ -980,5 +1006,47 @@ pub async fn carrier_if_due(state: &AppState, tunnel: &Tunnel) {
         if let Err(e) = carrier_check(state, tunnel, None).await {
             tracing::debug!(tunnel = tunnel.id, error = ?e, "carrier check skipped");
         }
+    }
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+
+    fn row(items: &[(&str, &str)]) -> db::device_install::Row {
+        let items: Vec<Value> = items.iter().map(|(what, detail)| json!({ "kind": "found", "what": what, "detail": detail })).collect();
+        let survey = json!([{ "account": "pi", "platform": "posix", "os": "Linux", "items": items, "error": null }]).to_string();
+        db::device_install::Row {
+            tunnel_id: 1,
+            install_id: "k7m2q9xd".into(),
+            created_at: String::new(),
+            survey: Some(survey),
+            surveyed_at: Some(String::new()),
+            survey_error: None,
+            renamed_at: None,
+            renamed_from: None,
+            join_facts: None,
+            join_facts_at: None,
+            carrier: None,
+            carrier_checked_at: None,
+        }
+    }
+
+    /// 重新加入要不要 sudo：看這個安裝自己的服務在哪一層；別人的（別的代號）不算，兩層都有算系統層。
+    /// Whether a rejoin needs sudo: the level of this install's own service; another id's does not count, both = system.
+    #[test]
+    fn the_install_level_comes_from_its_own_service() {
+        assert_eq!(install_level(None), None);
+        assert_eq!(install_level(Some(&row(&[]))), None);
+        assert_eq!(install_level(Some(&row(&[("systemd", "/etc/systemd/system/telepy-k7m2q9xd.service")]))), Some("system"));
+        assert_eq!(install_level(Some(&row(&[("launchd", "/Library/LaunchDaemons/com.telepy.tunnel.k7m2q9xd.plist")]))), Some("system"));
+        assert_eq!(install_level(Some(&row(&[("initd", "/etc/init.d/telepy-k7m2q9xd")]))), Some("system"));
+        assert_eq!(install_level(Some(&row(&[("launchd", "/Users/pi/Library/LaunchAgents/com.telepy.tunnel.k7m2q9xd.plist")]))), Some("user"));
+        assert_eq!(install_level(Some(&row(&[("systemd-user", "/home/pi/.config/systemd/user/telepy-k7m2q9xd.service")]))), Some("user"));
+        assert_eq!(install_level(Some(&row(&[("systemd", "/lib/systemd/system/telepy-k7m2q9xd.service")]))), Some("system"));
+        assert_eq!(install_level(Some(&row(&[("launcher", "/home/pi/.ssh/telepy-k7m2q9xd.sh")]))), None, "a launcher says nothing about the level");
+        assert_eq!(install_level(Some(&row(&[("cron", "@reboot /bin/sh '/home/pi/.ssh/telepy-k7m2q9xd.sh'"), ("loop", "/home/pi/.ssh/telepy-k7m2q9xd.sh")]))), Some("user"));
+        assert_eq!(install_level(Some(&row(&[("loop", "/home/pi/.ssh/telepy-k7m2q9xd.sh"), ("systemd", "/etc/systemd/system/telepy-k7m2q9xd.service")]))), Some("system"));
+        assert_eq!(install_level(Some(&row(&[("systemd", "/etc/systemd/system/telepy-otherid1.service")]))), None, "another install's");
     }
 }

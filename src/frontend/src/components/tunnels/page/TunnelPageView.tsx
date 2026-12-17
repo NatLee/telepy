@@ -12,7 +12,9 @@ import React, { useRef } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { goToDeviceKeys } from "@/hooks/useInspector";
-import { Activity, ArrowLeft, Cpu, History, KeyRound, Laptop, LayoutDashboard, Loader2, Rocket, Route, Server, Settings, Users, UserCheck } from "lucide-react";
+import { Activity, ArrowLeft, Cpu, History, KeyRound, Laptop, LayoutDashboard, Loader2, Rocket, RotateCcw, Route, Server, Settings, Users, UserCheck } from "lucide-react";
+import { JoinPanel } from "@/components/tunnels/JoinPanel";
+import { useDeviceJoin } from "@/hooks/useDeviceJoin";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -205,6 +207,13 @@ export function TunnelPageView() {
                     {active === "connection" && (
                         <div className="space-y-6">
                             <ConnectionTab tunnel={tunnel} active manager={manager} onChanged={reload} onConnect={() => setTab("connect")} />
+                            {/* 在裝置上重新加入這條通道：只認這條通道的一行指令（擁有者 / Admin）。/ Rejoin on the device: a
+                                one-line command bound to this tunnel (owner / Admin). */}
+                            {manager && (
+                                <Section icon={<RotateCcw />} title={t("join.rejoin.title")} description={t("join.rejoin.description")}>
+                                    <RejoinPanel tunnelId={tunnel.id} name={tunnel.host_friendly_name} />
+                                </Section>
+                            )}
                             {/* 重新安裝：在裝置上跑的腳本（擁有者 / Admin）。/ Reinstalling: the device-side scripts (owner / Admin). */}
                             {manager && (
                                 <Section icon={<Rocket />} title={t("tunnelActions.installScript")} description={t("tunnelPage.scriptHint")}>
@@ -277,4 +286,10 @@ export function TunnelPageView() {
             {form.state.reauthDialog}
         </div>
     );
+}
+
+/** 重新加入這條通道：通道頁那一塊（指令、倒數、進度都是一行指令加入那一套）。/ Rejoining this tunnel on its page. */
+function RejoinPanel({ tunnelId, name }: { tunnelId: number; name: string }) {
+    const join = useDeviceJoin({ rejoinTunnelId: tunnelId });
+    return <JoinPanel join={join} rejoin={{ name }} />;
 }

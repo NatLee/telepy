@@ -1240,6 +1240,20 @@ impl Lab {
         self.tunnels.lock().unwrap().insert(tunnel_id, ssh);
     }
 
+    /// `connect_joined` 的那條連線斷掉（像重新加入時舊服務被換掉），等到 forward 放掉。/ Drop the `connect_joined`
+    /// connection (as when a rejoin replaces the old service) and wait until the forward is released.
+    pub async fn drop_joined(&self, tunnel_id: i64, reverse_port: u16) {
+        let old = self.tunnels.lock().unwrap().remove(&tunnel_id);
+        if let Some(mut c) = old {
+            let _ = c.kill().await;
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while self.app.state.gateway.forward_conn(reverse_port).is_some() {
+            assert!(tokio::time::Instant::now() < deadline, "tunnel {tunnel_id}: forward never released");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     /// 裝置那端的 `ssh -NR`（與裝置腳本相同的選項），回傳時 forward 已註冊。
     async fn spawn_tunnel(&self, key: &LabKey, reverse_port: u16, target_port: u16, name: &str) -> Child {
         let no_pin = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"].map(String::from);
