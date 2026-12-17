@@ -241,11 +241,23 @@ t df -Pk / 2>/dev/null | awk 'NR==2 {print "disk_total_kb=" $2; print "disk_avai
 echo "ssh=$(t ssh -V 2>&1 | head -n 1)"
 true"#;
 
-/// PowerShell 那段（放在 `-Command "…"` 裡：不能有雙引號、`%`）。/ The PowerShell part (inside `-Command "…"`: no `"` or `%`).
-pub const WINDOWS_SCRIPT: &str = "$o = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue; \
-if ($o) { 'os=' + $o.Caption + ' ' + $o.Version; 'kernel=Windows ' + $o.Version; 'uptime=' + [int64]((Get-Date) - $o.LastBootUpTime).TotalSeconds; 'mem_total_kb=' + $o.TotalVisibleMemorySize; 'mem_avail_kb=' + $o.FreePhysicalMemory }; \
+/// PowerShell 那段（放在 `-Command "…"` 裡：不能有雙引號、`%`）。不用 CIM / WMI：一般帳號經 SSH 登入時
+/// `Get-CimInstance` 一律 Access denied（Windows 實機測試抓到，OS、開機時間、記憶體全空）。版本從登錄檔讀——Windows 11
+/// 的 ProductName 還寫著「Windows 10」，看組建號（22000 起）改正；開機時間 GetTickCount64；記憶體 GlobalMemoryStatusEx
+/// （VisualBasic 的 ComputerInfo）；CPU 名稱也從登錄檔。
+/// The PowerShell part (inside `-Command "…"`: no `"` or `%`). No CIM / WMI: a plain account logged in over SSH gets
+/// "Access denied" from `Get-CimInstance` (caught by the Windows lab: OS, uptime and memory all empty). The version
+/// comes from the registry — Windows 11 still says "Windows 10" in ProductName, corrected by the build (22000 on);
+/// uptime from GetTickCount64; memory from GlobalMemoryStatusEx (VisualBasic's ComputerInfo); the CPU name from the
+/// registry too.
+pub const WINDOWS_SCRIPT: &str = "$v = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' -ErrorAction SilentlyContinue; \
+if ($v) { $b = [int]$v.CurrentBuildNumber; $n = [string]$v.ProductName; if ($b -ge 22000) { $n = $n -replace '^Windows 10', 'Windows 11' }; \
+$ver = if ($null -ne $v.CurrentMajorVersionNumber) { '' + $v.CurrentMajorVersionNumber + '.' + $v.CurrentMinorVersionNumber + '.' + $b } else { '' + $v.CurrentVersion + '.' + $b }; \
+'os=Microsoft ' + $n + ' ' + $ver; 'kernel=Windows ' + $ver }; \
+$q = [char]34; try { Add-Type -Namespace TelepyFacts -Name Tick -MemberDefinition ('[DllImport(' + $q + 'kernel32.dll' + $q + ')] public static extern ulong GetTickCount64();') -ErrorAction Stop; 'uptime=' + [int64]([TelepyFacts.Tick]::GetTickCount64() / 1000) } catch {}; \
+try { Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction Stop; $ci = New-Object Microsoft.VisualBasic.Devices.ComputerInfo; 'mem_total_kb=' + [int64]($ci.TotalPhysicalMemory / 1024); 'mem_avail_kb=' + [int64]($ci.AvailablePhysicalMemory / 1024) } catch {}; \
 'arch=' + $env:PROCESSOR_ARCHITECTURE; \
-$c = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1; if ($c) { 'cpu_model=' + $c.Name }; \
+$c = Get-ItemProperty 'HKLM:\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0' -ErrorAction SilentlyContinue; if ($c) { 'cpu_model=' + ([string]$c.ProcessorNameString).Trim() }; \
 'cpus=' + $env:NUMBER_OF_PROCESSORS; \
 $d = Get-PSDrive C -ErrorAction SilentlyContinue; if ($d) { 'disk_total_kb=' + [int64](($d.Used + $d.Free) / 1024); 'disk_avail_kb=' + [int64]($d.Free / 1024) }; \
 try { 'ssh=' + (ssh -V 2>&1 | Select-Object -First 1) } catch {}";
@@ -350,6 +362,7 @@ ssh=OpenSSH_for_Windows_9.5p1, LibreSSL 3.8.2\r\n";
     #[test]
     fn scripts_are_safe_to_embed() {
         assert!(!WINDOWS_SCRIPT.contains('"') && !WINDOWS_SCRIPT.contains('%'), "goes inside cmd.exe's -Command \"…\"");
+        assert!(!WINDOWS_SCRIPT.contains("Cim") && !WINDOWS_SCRIPT.contains("Wmi"), "WMI refuses plain accounts over SSH");
         assert!(!POSIX_SCRIPT.contains("$$"));
     }
 }

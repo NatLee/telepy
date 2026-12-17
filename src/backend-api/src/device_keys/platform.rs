@@ -137,10 +137,12 @@ where
     F: Fn(String) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<(Option<u32>, String)>>,
 {
-    // uname 跑得起來（exit 0）就不是 Windows；跑不起來（cmd.exe 的 9009、PowerShell 的 1）才問 PowerShell。
-    // A working `uname` means not Windows; only a failing one (9009 under cmd.exe, 1 under PowerShell) asks PowerShell.
+    // uname 跑得起來（exit 0）而且不是 Windows 的 uname（Git / MSYS2 / Cygwin）就不是 Windows；其他（cmd.exe 的 9009、
+    // PowerShell 的 1、MSYS_NT-…）才問 PowerShell。
+    // A working `uname` that is not a Windows one (Git / MSYS2 / Cygwin) means not Windows; anything else (9009 under
+    // cmd.exe, 1 under PowerShell, MSYS_NT-…) asks PowerShell.
     match run("uname -s".to_string()).await {
-        Ok((Some(0), _)) => return Platform::not_windows(),
+        Ok((Some(0), out)) if !crate::util::uname_says_windows(&out) => return Platform::not_windows(),
         Ok(_) => {}
         Err(e) => return Platform { error: Some(format!("{e:#}")), ..Platform::not_windows() },
     }
@@ -236,6 +238,16 @@ mod tests {
         let p = probe_with(|c| f.run(c)).await;
         assert_eq!(p, Platform::not_windows());
         assert_eq!(f.commands.lock().unwrap().as_slice(), ["uname -s"]);
+    }
+
+    #[tokio::test]
+    async fn probe_asks_powershell_when_uname_is_gits() {
+        // Git for Windows 的 usr\bin 在 PATH 上：cmd.exe 也跑得出 uname，答 MSYS_NT-…。/ Git's uname, found from cmd.exe.
+        let out = format!("C:\\ProgramData\n{MARK}\nBOX\\Administrator\n");
+        let f = Fake { answers: Mutex::new(vec![(Some(0), "MSYS_NT-10.0-26100\n".into()), (Some(0), out)]), commands: Mutex::new(vec![]) };
+        let p = probe_with(|c| f.run(c)).await;
+        assert!(p.windows && p.is_admin("administrator"));
+        assert_eq!(f.commands.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

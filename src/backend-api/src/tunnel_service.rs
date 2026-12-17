@@ -221,6 +221,8 @@ pub fn render(platform: Platform, tunnel: &Tunnel, mode: Mode, ctx: &Context) ->
         }
         Platform::Windows => {
             m.insert("t_key", ps_quote(&key_body(&tunnel.key)));
+            m.insert("t_gw_port", ctx.gateway_port.clone());
+            m.insert("t_gw_keys", ctx.gateway_keys.iter().filter(|b| is_key_blob(b)).map(|b| ps_quote(b)).collect::<Vec<_>>().join(", "));
             safe_substitute(WINDOWS, &m)
         }
     }
@@ -234,6 +236,46 @@ pub fn powershell_command(script: &str) -> String {
         "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
         base64::engine::general_purpose::STANDARD.encode(utf16)
     )
+}
+
+/// cmd.exe 一行最多 8191 字，而 Windows 的 OpenSSH Server 經 `cmd.exe /c` 跑每個指令（預設 shell）。
+/// cmd.exe takes at most 8191 characters a line, and Windows' OpenSSH Server runs every command through `cmd.exe /c`.
+pub const CMD_LINE_MAX: usize = 8191;
+
+/// 長腳本的啟動指令：先說一聲（逾時時看得出它起來了沒），從 stdin 讀一行長度、再讀剛好那麼多字的 base64（UTF-8 的
+/// 腳本），組成 scriptblock 跑。不等 EOF：Windows 實機測試裡有一次等了 90 秒什麼都沒跑。base64 是為了不管主控台的字碼頁。
+/// The starter for a long script: says it started (so a timeout tells whether it did), reads a length line from stdin,
+/// then exactly that many characters of base64 (the script's UTF-8), and runs it as a script block. It never waits for
+/// EOF: in the Windows lab one run waited 90 s with nothing run. Base64 keeps it clear of the console's code page.
+pub fn powershell_stdin_command() -> String {
+    powershell_command(
+        "'TELEPY|step|starter|'; $n = [int][Console]::In.ReadLine(); $b = New-Object char[] $n; $o = 0; \
+         while ($o -lt $n) { $r = [Console]::In.Read($b, $o, $n - $o); if ($r -le 0) { break }; $o += $r }; \
+         $s = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String((New-Object string($b, 0, $o)))); & ([scriptblock]::Create($s))",
+    )
+}
+
+/// 在 Windows 裝置上跑一段 PowerShell：放得進 cmd.exe 一行的整段編進指令；放不下的（刪通道的 remove_tunnel.ps1 編碼後
+/// 三萬多字）改從 stdin 送。Windows 實機測試抓到：整段塞進指令，裝置直接拒絕執行。
+/// Runs PowerShell on a Windows device: a script that fits on one cmd.exe line is encoded into the command; a longer one
+/// (remove_tunnel.ps1 is over 30,000 characters encoded) goes through stdin. The Windows lab caught the device refusing
+/// the whole script as one command.
+pub async fn run_powershell(device: &russh::client::Handle<device::ClientHandler>, script: &str, timeout: Duration, max_output: usize) -> anyhow::Result<exec::ExecResult> {
+    let (cmd, input) = powershell_invocation(script);
+    match input {
+        None => exec::run(device, &cmd, timeout, max_output).await,
+        Some(input) => exec::run_with_input(device, &cmd, &input, timeout, max_output).await,
+    }
+}
+
+/// [`run_powershell`] 送出的指令與 stdin（純函式，可測）。/ The command and stdin [`run_powershell`] sends (pure, tested).
+pub fn powershell_invocation(script: &str) -> (String, Option<Vec<u8>>) {
+    let cmd = powershell_command(script);
+    if cmd.len() <= CMD_LINE_MAX {
+        return (cmd, None);
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(script.as_bytes());
+    (powershell_stdin_command(), Some(format!("{}\n{b64}\n", b64.len()).into_bytes()))
 }
 
 /// 在背景啟動停止腳本，脫離這個 SSH session（session 會跟著隧道一起斷）。
@@ -251,11 +293,19 @@ pub fn launch_command(platform: Platform, path: &str) -> String {
             )
         }
         Platform::Windows => {
+            // WMI 的 Win32_Process.Create 讓它脫離這個 SSH session（管理員）。一般帳號經 SSH 登入時 WMI 拒絕（Windows 實機測試），
+            // 就在這個 channel 裡同步跑：它最後停掉的正是承載這條連線的 ssh，連線跟著斷，"launched" 已經先送出了。
+            // WMI's Win32_Process.Create detaches it from this SSH session (administrators). WMI refuses a plain account
+            // logged in over SSH (the Windows lab), so then it runs right here: the ssh it stops last is the one carrying
+            // this connection, which drops with it, after "launched" has gone out.
             let inner = format!("powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{path}\"");
             powershell_command(&format!(
-                "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = {} }}; \
-                 if ($r.ReturnValue -eq 0) {{ 'TELEPY|launched|wmi|' + $r.ProcessId }} else {{ 'TELEPY|failed|launch|' + $r.ReturnValue }}",
-                ps_quote(&inner)
+                "$r = $null; try {{ $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{{ CommandLine = {q} }} -ErrorAction Stop }} catch {{ $r = $null }}; \
+                 if ($r -and $r.ReturnValue -eq 0) {{ 'TELEPY|launched|wmi|' + $r.ProcessId }} \
+                 elseif (-not (Test-Path -LiteralPath {p})) {{ 'TELEPY|failed|launch|the stop script is gone: ' + {p} }} \
+                 else {{ 'TELEPY|launched|inline|'; [Console]::Out.Flush(); & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File {p} | Out-Null }}",
+                q = ps_quote(&inner),
+                p = ps_quote(path)
             ))
         }
     }
@@ -272,10 +322,17 @@ pub fn order_accounts(accounts: &[String]) -> Vec<String> {
     out
 }
 
+/// `uname -s` 跑完的結果 → POSIX 裝置與它的名字；Windows（含 Git / MSYS2 / Cygwin 的 uname）或沒答 = None，改問 PowerShell。
+/// A finished `uname -s` → a POSIX device and its name; Windows (Git / MSYS2 / Cygwin's uname too) or no answer = None,
+/// and PowerShell is asked next.
+pub fn posix_from_uname(exit_code: Option<u32>, out: &str) -> Option<String> {
+    let os = out.trim();
+    (exit_code == Some(0) && !os.is_empty() && !os.contains(' ') && !crate::util::uname_says_windows(os)).then(|| os.to_string())
+}
+
 async fn detect(conn: &DeviceConn) -> Option<(Platform, String)> {
     if let Ok(r) = exec::run(&conn.device, "uname -s", DETECT_TIMEOUT, 4096).await {
-        let os = r.stdout.text.trim().to_string();
-        if r.exit_code == Some(0) && !os.is_empty() && !os.contains(' ') {
+        if let Some(os) = posix_from_uname(r.exit_code, &r.stdout.text) {
             return Some((Platform::Posix, os));
         }
     }
@@ -324,7 +381,7 @@ pub async fn prepare_with(state: &AppState, tunnel: &Tunnel, accounts: &[String]
         // POSIX：長腳本分段送（dropbear 不收超過 9000 字的指令）。/ POSIX: long scripts go in pieces (dropbear's limit).
         let ran = match platform {
             Platform::Posix => exec::run_script(&conn.device, &script, SCRIPT_TIMEOUT, MAX_OUTPUT).await,
-            Platform::Windows => exec::run(&conn.device, &powershell_command(&script), SCRIPT_TIMEOUT, MAX_OUTPUT).await,
+            Platform::Windows => run_powershell(&conn.device, &script, SCRIPT_TIMEOUT, MAX_OUTPUT).await,
         };
         match ran {
             Ok(r) => {
@@ -803,5 +860,142 @@ mod tests {
         // BusyBox（OpenWrt）沒有 setsid / nohup：start-stop-daemon，再不然背景子 shell。/ BusyBox: start-stop-daemon, else a background subshell.
         assert!(posix.contains("start-stop-daemon -b -S -x /bin/sh") && posix.contains("launched|subshell"), "{posix}");
         assert_eq!(order_accounts(&["pi".into(), "root".into(), "pi".into()]), vec!["root".to_string(), "pi".to_string()]);
+    }
+
+    /// Windows 清除的比對（`remove_tunnel.ps1`）用真的 pwsh 跑（`PWSH=<pwsh 的路徑>` 才跑）：精靈自己的腳本和它的 ssh
+    /// 是這條通道的；長得像的別的東西都不是（codex 審查的反例）。
+    /// The Windows clean-up's matching (`remove_tunnel.ps1`) in a real pwsh (only with `PWSH=<path to pwsh>`): the
+    /// wizard's own script and its ssh are this tunnel's; lookalikes are not (the counter-examples from a review).
+    #[test]
+    fn the_windows_cleanup_takes_only_this_tunnels_things() {
+        let Ok(pwsh) = std::env::var("PWSH") else { return };
+        let home = std::env::temp_dir().join(format!("telepy-win-match-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        let (blob, gw) = ("AAAAC3NzaC1lZDI1NTE5AAAAIDeviceKeyForTheLab", "AAAAC3NzaC1lZDI1NTE5AAAAIGatewayHostKeyLab");
+        // 這個帳號的預設金鑰就是通道的金鑰（精靈的 ssh-keygen 做的）。/ The account's default key is the tunnel's.
+        std::fs::write(home.join(".ssh/id_ed25519"), "private\n").unwrap();
+        std::fs::write(home.join(".ssh/id_ed25519.pub"), format!("ssh-ed25519 {blob} me@box\n")).unwrap();
+        std::fs::write(home.join(".ssh/telepy-i2345678.known_hosts"), format!("telepy-127.0.0.1-24981 ssh-ed25519 {gw}\n")).unwrap();
+        std::fs::write(home.join(".ssh/other.known_hosts"), "telepy-127.0.0.1-24981 ssh-ed25519 AAAAOtherServer\n").unwrap();
+        let keys = vec![format!("ssh-ed25519 {gw}")];
+        let wizard = crate::scripts::render_script("powershell", &crate::scripts::ScriptContext {
+            host_friendly_name: "win-lab", server_domain: "127.0.0.1", ssh_host: "127.0.0.1", reverse_port: 1024, ssh_port: 22,
+            reverse_server_ssh_port: "24981", username: "tpdev", key_path: None, telepy_public_key: None,
+            gateway_host_keys: &keys, ws: None, install_id: "i2345678",
+        }).unwrap().0;
+        std::fs::write(home.join("telepy-tunnel.ps1"), &wizard).unwrap();
+        std::fs::write(home.join("backup.cmd"), "ssh -L 1024:localhost:5432 db\n").unwrap();
+        let key = home.join(".ssh/id_ed25519");
+        std::fs::write(home.join("scp-notes.ps1"), format!("scp -i {} notes.txt db:\n", key.display())).unwrap();
+        std::fs::write(home.join("photos.cmd"), format!("scp -r -i {} photos db:\n", key.display())).unwrap();
+        std::fs::create_dir_all(home.join("John Smith")).unwrap();
+        std::fs::write(home.join("John Smith/telepy-x.known_hosts"), format!("telepy-127.0.0.1-24981 ssh-ed25519 {gw}\n")).unwrap();
+        std::fs::write(home.join("old.ps1"), "ssh -NR 1024:localhost:22 telepy@127.0.0.1\n").unwrap();
+        let mut t = tunnel();
+        t.key = format!("ssh-ed25519 {blob} telepy-tunnel");
+        t.reverse_port = 1024;
+        let ctx = Context { install_id: None, gateway_port: "24981".into(), gateway_keys: vec![gw.into()], old_install: None };
+        let rendered = render(Platform::Windows, &t, Mode::Delete, &ctx);
+        let (head, _) = rendered.split_once("function Quote([string]$Value)").expect("the matching part ends before Quote");
+        let kh = home.join(".ssh/telepy-i2345678.known_hosts");
+        let ssh = format!("\"C:\\Windows\\System32\\OpenSSH\\ssh.exe\" -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes -o UserKnownHostsFile={} -o HostKeyAlias=telepy-127.0.0.1-24981 -p 24981 -NR *:0:localhost:22 telepy@127.0.0.1", kh.display());
+        let cases = format!(r#"
+function T($name, $want, $got) {{ '{{0}} {{1}}' -f $(if ([bool]$got -eq $want) {{ 'ok' }} else {{ 'FAIL' }}), $name }}
+$ssh = '{ssh}'
+T 'the wizard ssh, mine' $true (($ssh -match $AnyRRe) -and (Test-UsesKeyOrDefault $ssh $true))
+T 'the same ssh, another account' $false (Test-UsesKeyOrDefault $ssh $false)
+T 'the gateway port only as the forward target' $false (Test-UsesKeyOrDefault 'powershell -Command "Start-Sleep 900; # ssh -o StrictHostKeyChecking=no -p 2222 -NR 0:localhost:24981 telepy@other.example"' $true)
+T 'a home folder with a space (the whole argument quoted)' $true (Test-UsesKeyOrDefault ('ssh -o "UserKnownHostsFile={spaced}" -p 24981 -NR *:0:localhost:22 telepy@127.0.0.1') $true)
+T 'scp -r with the key is no reverse tunnel' $false (Test-Port (Join-Path $HOME 'photos.cmd'))
+T 'an attached -R operand' $true ('ssh -R1024:localhost:22 x' -cmatch $FileRRe)
+T 'an attached -R: operand' $true ('ssh -R:1024:localhost:22 x' -cmatch $FileRRe)
+T 'PowerShell -Recurse is no -R' $false ('Get-ChildItem -Recurse x' -cmatch $FileRRe)
+T 'a quoted key path with a space' $true ((Get-KeyPath ([regex]::Match('ssh -i "C:\My Keys\telepy" -R 0:x', $KeyRe))) -eq 'C:\My Keys\telepy')
+T 'an escaped quoted known_hosts' $true (Test-UsesKeyOrDefault ('ssh "-o" "UserKnownHostsFile=\"{spaced}\"" -p 24981 -NR *:0:localhost:22 telepy@127.0.0.1') $true)
+T 'another account by ~ is never ours' $false (Test-UsesKeyFullPath 'ssh -i ~/.ssh/id_ed25519 -p 24981 -NR 0:localhost:22 telepy@127.0.0.1')
+T 'another login' $false (Test-UsesKeyOrDefault ('-p 24981 -NR 0:localhost:22 bob@127.0.0.1 -o UserKnownHostsFile={kh}') $true)
+T 'pinned to another server' $false (Test-UsesKeyOrDefault ('-o UserKnownHostsFile={other} -p 24981 -NR 0:localhost:22 telepy@127.0.0.1') $true)
+T 'an older unpinned Telepy ssh' $true (Test-UsesKeyOrDefault '-o StrictHostKeyChecking=no -p 24981 -NR 0:localhost:22 telepy@127.0.0.1' $true)
+T 'a file name with -i is no key option' $false ([regex]::IsMatch('-o UserKnownHostsFile=C:\x\telepy-i2345678.known_hosts', $KeyRe))
+T 'the wizard script' $true (Test-Port (Join-Path $HOME 'telepy-tunnel.ps1'))
+T 'an old script with the number on -R' $true (Test-Port (Join-Path $HOME 'old.ps1'))
+T 'a -L script with the same number' $false (Test-Port (Join-Path $HOME 'backup.cmd'))
+T 'a script using the key without -R' $false (Test-Port (Join-Path $HOME 'scp-notes.ps1'))
+"#, other = home.join(".ssh/other.known_hosts").display(), kh = kh.display(), spaced = home.join("John Smith/telepy-x.known_hosts").display());
+        let file = home.join("t.ps1");
+        std::fs::write(&file, format!("{head}\n{cases}")).unwrap();
+        let out = std::process::Command::new(&pwsh).args(["-NoProfile", "-File"]).arg(&file).env("HOME", &home).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).to_string();
+        assert_eq!(text.lines().filter(|l| l.starts_with("ok ")).count(), 19, "{text}{}", String::from_utf8_lossy(&out.stderr));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn the_windows_stop_script_runs_in_the_session_when_wmi_refuses() {
+        let cmd = launch_command(Platform::Windows, "C:\\Users\\o'b\\AppData\\Local\\Temp\\telepy-stop-7-ab.ps1");
+        let b64 = cmd.rsplit(' ').next().unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+        let units: Vec<u16> = bytes.chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let script = String::from_utf16(&units).unwrap();
+        assert!(script.contains("Win32_Process -MethodName Create") && script.contains("-ErrorAction Stop"), "{script}");
+        assert!(script.contains("'TELEPY|launched|inline|'"), "{script}");
+        assert!(script.contains("-File 'C:\\Users\\o''b\\AppData\\Local\\Temp\\telepy-stop-7-ab.ps1'"), "the path is quoted for PowerShell: {script}");
+        assert!(cmd.len() < CMD_LINE_MAX);
+    }
+
+    #[test]
+    fn long_powershell_goes_through_stdin() {
+        let (cmd, input) = powershell_invocation("Write-Output 'short'");
+        assert!(input.is_none() && cmd.len() <= CMD_LINE_MAX);
+        // 刪通道的 Windows 腳本編碼後放不進 cmd.exe 的一行：走 stdin，指令本身很短。
+        // The delete script for Windows does not fit on a cmd.exe line once encoded: stdin, and a short command.
+        let ctx = Context { install_id: None, gateway_port: String::new(), gateway_keys: Vec::new(), old_install: None };
+        let script = render(Platform::Windows, &tunnel(), Mode::Delete, &ctx);
+        assert!(powershell_command(&script).len() > CMD_LINE_MAX, "the case this exists for");
+        let (cmd, input) = powershell_invocation(&script);
+        assert_eq!(cmd, powershell_stdin_command());
+        assert!(cmd.len() < 1000, "{}", cmd.len());
+        let input = String::from_utf8(input.expect("stdin")).expect("ascii");
+        let (len, rest) = input.split_once('\n').expect("a length line");
+        let b64 = rest.trim_end();
+        assert_eq!(len.parse::<usize>().expect("a number"), b64.len(), "the starter reads exactly this many characters");
+        let sent = base64::engine::general_purpose::STANDARD.decode(b64).expect("base64");
+        assert_eq!(String::from_utf8(sent).expect("utf-8"), script);
+    }
+
+    /// 啟動指令在真的 pwsh 裡：長度那行之後的內容照跑，stdin 不關也不會卡住（`PWSH` 才跑）。
+    /// The starter in a real pwsh: what follows the length line runs, and stdin left open does not stall it (`PWSH` only).
+    #[test]
+    fn the_powershell_starter_reads_exactly_its_length() {
+        let Ok(pwsh) = std::env::var("PWSH") else { return };
+        use std::io::Write;
+        let script = format!("{}\nWrite-Output ('TELEPY|done|ok|' + 'é')", "# padding\n".repeat(2000));
+        let (cmd, input) = powershell_invocation(&script);
+        let starter = cmd.split_once("-EncodedCommand ").expect("encoded").1.to_string();
+        let mut child = std::process::Command::new(&pwsh)
+            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &starter])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("pwsh");
+        // stdin 留著不關：啟動指令不能等 EOF。/ stdin stays open: the starter must not wait for EOF.
+        let mut stdin = child.stdin.take().expect("stdin");
+        stdin.write_all(&input.expect("stdin input")).expect("write");
+        let out = child.wait_with_output().expect("output");
+        drop(stdin);
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("TELEPY|step|starter|") && text.contains("TELEPY|done|ok|é"), "{text}");
+    }
+
+    #[test]
+    fn a_windows_uname_is_not_posix() {
+        assert_eq!(posix_from_uname(Some(0), "Linux\n").as_deref(), Some("Linux"));
+        assert_eq!(posix_from_uname(Some(0), "Darwin").as_deref(), Some("Darwin"));
+        // Git for Windows 的 uname（cmd.exe 也找得到）：問 PowerShell。/ Git's uname, even from cmd.exe: ask PowerShell.
+        assert_eq!(posix_from_uname(Some(0), "MSYS_NT-10.0-26100\r\n"), None);
+        assert_eq!(posix_from_uname(Some(0), "CYGWIN_NT-10.0-22631"), None);
+        assert_eq!(posix_from_uname(Some(9009), ""), None, "cmd.exe without uname");
+        assert_eq!(posix_from_uname(Some(0), "'uname' is not recognized"), None);
     }
 }

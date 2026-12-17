@@ -104,6 +104,17 @@ impl DeviceInfo {
         self.hostname.is_none() && self.lan.is_empty() && self.public_ip.is_none() && self.whoami_saw.is_none() && self.facts.is_empty()
     }
 
+    /// POSIX 腳本的回答算數嗎：`uname` 那一行答了，而且不是 Windows 的。Git for Windows 的 `sh.exe` 在 PATH 上時，
+    /// cmd.exe 也跑得動 `sh -c`，但它在第一個換行就停（只剩 hostname），或答出 `MSYS_NT-…`——兩種都要改問 PowerShell
+    /// （Windows 實機測試抓到）。真的 POSIX 裝置一定答得出 `uname`。
+    /// Whether the POSIX script's answer counts: its `uname` line came back and is not a Windows one. With Git for
+    /// Windows' `sh.exe` on PATH, cmd.exe runs `sh -c` too, but stops at the first newline (a hostname and nothing
+    /// else) or answers `MSYS_NT-…` — PowerShell has to be asked in both cases (caught by the Windows lab). A real
+    /// POSIX device always answers `uname`.
+    fn answered_as_posix(&self) -> bool {
+        self.facts.kernel.as_deref().is_some_and(|k| !crate::util::uname_says_windows(k))
+    }
+
     /// 存進 DB 的 `facts` 欄位（什麼都沒讀到是 None）。/ The `facts` column value.
     pub fn facts_json(&self) -> Option<String> {
         (!self.facts.is_empty()).then(|| serde_json::to_string(&self.facts).unwrap_or_default())
@@ -171,12 +182,17 @@ pub fn posix_command(urls: &[String]) -> String {
     format!("sh -c {}", crate::tunnel_service::sh_quote(&script))
 }
 
+/// Windows 的網卡與 IPv4（`別名|位址/前綴`）。不用 `Get-NetIPAddress`：它走 CIM，一般帳號經 SSH 登入時被拒；.NET 的
+/// NetworkInterface 不必。/ Windows' interfaces and IPv4 (`alias|address/prefix`). Not `Get-NetIPAddress`: it goes
+/// through CIM, which refuses a plain account logged in over SSH; .NET's NetworkInterface does not.
+pub const WINDOWS_INTERFACES: &str = "[Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { $_.OperationalStatus -eq 'Up' } | ForEach-Object { $a = $_.Name; $_.GetIPProperties().UnicastAddresses | Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' } | ForEach-Object { $bits = 0; if ($_.IPv4Mask) { foreach ($x in $_.IPv4Mask.GetAddressBytes()) { $bits += ([Convert]::ToString($x, 2) -replace '0', '').Length } }; $a + '|' + $_.Address + '/' + $bits } }";
+
 /// Windows（OpenSSH 預設 shell 是 cmd.exe）：同樣四段，用 PowerShell。/ The same four sections in PowerShell.
 pub fn windows_command(urls: &[String]) -> String {
     let fetch = windows_fetch(urls);
     let facts = device_facts::WINDOWS_SCRIPT;
     format!(
-        "powershell -NoProfile -NonInteractive -Command \"hostname; '{MARK}'; Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object {{ $_.InterfaceAlias + '|' + $_.IPAddress + '/' + $_.PrefixLength }}; '{MARK}'; {fetch}; '{MARK}'; {facts}\""
+        "powershell -NoProfile -NonInteractive -Command \"hostname; '{MARK}'; {WINDOWS_INTERFACES}; '{MARK}'; {fetch}; '{MARK}'; {facts}\""
     )
 }
 
@@ -302,12 +318,12 @@ pub async fn probe_pooled(state: &AppState, tunnel: &db::tunnels::Tunnel, ask_pu
 
 async fn ask(state: &AppState, tunnel: &db::tunnels::Tunnel, via: &Via<'_>, ask_public: bool) -> Result<DeviceInfo, String> {
     let urls = if ask_public { whoami_urls(&state.config) } else { Vec::new() };
-    let mut info = parse_output(&via.run(&posix_command(&urls)).await);
-    let mut windows = false;
-    if info.is_empty() {
-        info = parse_output(&via.run(&windows_command(&urls)).await);
-        windows = true;
-    }
+    let posix = parse_output(&via.run(&posix_command(&urls)).await);
+    let (mut info, windows) = if posix.answered_as_posix() {
+        (posix, false)
+    } else {
+        choose_answer(posix, parse_output(&via.run(&windows_command(&urls)).await))
+    };
     if info.is_empty() {
         return Err("the device answered nothing usable (no sh / ip / ifconfig / PowerShell?)".into());
     }
@@ -326,6 +342,22 @@ async fn ask(state: &AppState, tunnel: &db::tunnels::Tunnel, via: &Via<'_>, ask_
         }
     }
     Ok(info)
+}
+
+/// POSIX 的回答不算數時：PowerShell 答了就用它（Windows）；也沒答，就留 POSIX 那份的主機名稱與位址，但它若來自
+/// Windows 上的 Git / MSYS（`uname` 是 Windows 的），那些「基本狀況」是 MSYS 的，丟掉，而且這台算 Windows。
+/// When the POSIX answer does not count: PowerShell's, when it answered (Windows); else the POSIX answer's hostname and
+/// addresses, minus its facts when they came from Git / MSYS on Windows (a Windows `uname`) — and the device is Windows.
+pub fn choose_answer(posix: DeviceInfo, win: DeviceInfo) -> (DeviceInfo, bool) {
+    if !win.is_empty() {
+        return (win, true);
+    }
+    let msys = posix.facts.kernel.as_deref().is_some_and(crate::util::uname_says_windows);
+    let mut info = posix;
+    if msys {
+        info.facts = device_facts::Facts::default();
+    }
+    (info, msys)
 }
 
 /// 站台設定的公網 IP 查詢網址（留空 = 不問；不安全的字元也不問）。/ The site's public-IP lookup URL, if any.
@@ -494,6 +526,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_posix_answer_from_gits_sh_on_windows_does_not_count() {
+        // Git for Windows 的 sh.exe 在 PATH 上：cmd.exe 跑得動 `sh -c`，只答得出 hostname 與 MSYS 的 uname。
+        // Git for Windows' sh.exe on PATH: cmd.exe runs `sh -c`, which answers only a hostname and MSYS's uname.
+        let msys = parse_output("WINBOX\n@@telepy@@\n@@telepy@@\n@@telepy@@\nkernel=MSYS_NT-10.0-26100 3.5.4-0bc1222b.x86_64\narch=x86_64\n");
+        assert_eq!(msys.hostname.as_deref(), Some("WINBOX"));
+        assert!(!msys.answered_as_posix(), "PowerShell has to be asked");
+        let linux = parse_output("pi\n@@telepy@@\n@@telepy@@\n@@telepy@@\nkernel=Linux 6.1.0-26-amd64\n");
+        assert!(linux.answered_as_posix());
+        assert!(!parse_output("").answered_as_posix());
+        // cmd.exe 在第一個換行停下：只有 hostname，沒有 uname。/ cmd.exe stopped at the first newline: no uname line.
+        assert!(!parse_output("WINBOX\n@@telepy@@\n@@telepy@@\n").answered_as_posix());
+        // PowerShell 也沒答：MSYS 的基本狀況不留，算 Windows；PowerShell 答了就用它。
+        // PowerShell silent too: MSYS's facts are dropped and it counts as Windows; PowerShell's answer wins when there is one.
+        let (kept, windows) = choose_answer(msys.clone(), parse_output(""));
+        assert!(windows && kept.facts.is_empty() && kept.hostname.as_deref() == Some("WINBOX"));
+        let win = parse_output("WINBOX\n@@telepy@@\nEthernet|10.0.0.5/24\n@@telepy@@\n@@telepy@@\nos=Microsoft Windows 11 Pro 10.0.26100\n");
+        let (picked, windows) = choose_answer(msys, win);
+        assert!(windows && picked.facts.os.as_deref() == Some("Microsoft Windows 11 Pro 10.0.26100"));
+        let (kept, windows) = choose_answer(parse_output("pi\n@@telepy@@\n@@telepy@@\n"), parse_output(""));
+        assert!(!windows && kept.hostname.as_deref() == Some("pi"), "a partial POSIX answer is kept as it is");
+    }
+
+    #[test]
     fn parses_a_linux_answer() {
         let out = "pi-garage\n@@telepy@@\n2: eth0    inet 192.168.1.23/24 brd 192.168.1.255 scope global dynamic eth0\\       valid_lft 85000sec\n3: docker0    inet 172.17.0.1/16 scope global docker0\n@@telepy@@\n114.34.69.11\n";
         let info = parse_output(out);
@@ -584,7 +639,8 @@ en1: flags=8863<UP> mtu 1500\n\tinet 192.168.0.205 netmask 0xffffff00 broadcast 
         assert_eq!(parse_output("pi\n@@telepy@@\n@@telepy@@\n").facts_json(), None);
         let posix = posix_command(&[]);
         assert!(posix.contains("df -Pk /") && posix.contains("/proc/meminfo"), "{posix}");
-        assert!(windows_command(&[]).contains("Win32_OperatingSystem"));
+        assert!(windows_command(&[]).contains("CurrentBuildNumber") && windows_command(&[]).contains("GetAllNetworkInterfaces"));
+        assert!(!WINDOWS_INTERFACES.contains('"') && !WINDOWS_INTERFACES.contains('%'), "goes inside cmd.exe's -Command \"…\"");
     }
 
     #[test]
