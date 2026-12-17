@@ -20,7 +20,7 @@
  */
 import React, { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Cpu, Info, Loader2, Lock, MonitorPlay, Search } from "lucide-react";
+import { Cpu, Info, Lock, MonitorPlay, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -32,6 +32,8 @@ import { usePagination } from "@/hooks/usePagination";
 import type { PortChecks } from "@/hooks/useDevicePorts";
 import { applyCheck, emptyKey, groupKey, groupPorts, matchPort, portName, PORT_GROUPS, schemeState, shownGroup, type DevicePort, type DevicePortsData, type PortGroup, type SchemeState } from "@/lib/devicePorts";
 import { serviceName } from "@/lib/lanConnect";
+import { portGlyph } from "@/lib/portGlyph";
+import { EmptyDevice, GlyphTile, GuessSwatch, KindMark, PortGlyphIcon, SureSwatch } from "@/components/tunnels/PortArt";
 import { useI18n } from "@/lib/i18n";
 import { pageSlice } from "@/lib/pagination";
 import { cn } from "@/lib/utils";
@@ -40,15 +42,17 @@ import { cn } from "@/lib/utils";
 const SEARCH_FROM = 10;
 /**
  * 清單固定 4 列高：寬的時候兩欄（一頁 8 格）、窄的時候一欄（4 格）。不足的位置留空，所以切換分類、翻到最後一頁高度都不變。
- * 「寬」= 元件至少 32rem（和 `@lg` 容器查詢同一條線）。
+ * 「寬」= 元件至少 44rem（和 `@[44rem]` 容器查詢同一條線）：每格左邊有服務小圖，窄於這條線時兩欄的格子放不下
+ * 「:10443 🔒 僅限裝置」。
  * The list is always 4 rows tall: two columns when wide (8 per page), one when narrow (4). Missing cells stay empty, so
- * switching kinds or reaching the last page never changes the height. "Wide" = the component is at least 32rem (the
- * same line as the `@lg` container query).
+ * switching kinds or reaching the last page never changes the height. "Wide" = the component is at least 44rem (the
+ * same line as the `@[44rem]` container query): with the service drawing on each tile, two columns below that can't
+ * fit ":10443 🔒 Device only".
  */
 const ROWS = 4;
 const CELL = "3rem";
 const GRID_HEIGHT = `calc(${ROWS} * ${CELL} + ${ROWS - 1} * 0.375rem)`;
-const WIDE_REM = 32;
+const WIDE_REM = 44;
 
 /** 元件夠不夠寬放兩欄（以 rem 算，跟著顯示比例）。/ Whether the component fits two columns (in rem, so it follows the display scale). */
 function useWide(ref: React.RefObject<HTMLElement | null>): boolean {
@@ -56,12 +60,18 @@ function useWide(ref: React.RefObject<HTMLElement | null>): boolean {
     useEffect(() => {
         const el = ref.current;
         if (!el) return;
-        const check = () => {
+        // 一掛上就先量一次（帶小數的內容寬度 = 外框寬減掉框線），免得窄的時候先畫成兩欄。
+        // Measure once at mount (the fractional content width = the box minus its borders), so a narrow mount never paints two columns first.
+        const cs = getComputedStyle(el);
+        const rem0 = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+        setWide(el.getBoundingClientRect().width - parseFloat(cs.borderLeftWidth) - parseFloat(cs.borderRightWidth) >= WIDE_REM * rem0);
+        // 用 ResizeObserver 的內容寬度（帶小數，和容器查詢量的是同一個）；`clientWidth` 會四捨五入，剛好在線上時兩邊會不一致。
+        // The observer's content width (fractional, what the container query measures); `clientWidth` rounds, which
+        // disagrees with the CSS right at the line.
+        const ro = new ResizeObserver(([entry]) => {
             const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-            setWide(el.clientWidth >= WIDE_REM * rem);
-        };
-        check();
-        const ro = new ResizeObserver(check);
+            if (entry) setWide(entry.contentRect.width >= WIDE_REM * rem);
+        });
         ro.observe(el);
         return () => ro.disconnect();
     }, [ref]);
@@ -95,6 +105,9 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
     const wide = useWide(sectionRef);
     const perPage = wide ? ROWS * 2 : ROWS;
     const [opening, setOpening] = useState<number | null>(null);
+    // 確認到了的格子，小圖重畫一次；畫過的記下來，翻頁回來不再畫。/ Confirmed tiles redraw their drawing once; remembered so paging back doesn't replay it.
+    const [drawn, setDrawn] = useState<ReadonlySet<number>>(() => new Set());
+    const markDrawn = (port: number) => setDrawn((d) => (d.has(port) ? d : new Set(d).add(port)));
     // 最後一次點擊才算：連點兩下只開一次，等確認時又點了別格就開後來那格（同步的 ref，state 要下一次 render 才看得到）。
     // Only the latest click counts: a double click opens once, and another tile clicked while one waits wins (a ref:
     // state only shows on the next render).
@@ -147,7 +160,6 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
         group === "no" ? t("browser.ports.otherHint")
         : unnamed && group === "maybe" ? (
             <>
-                {guessing && <>{t("browser.ports.guessHint")}{" "}</>}
                 {t("browser.ports.scanHint")}{" "}
                 {has("network") && (
                     <Link href={`/tunnels/network?tunnel=${serverId}`} className="underline underline-offset-2 hover:text-foreground">
@@ -155,13 +167,21 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
                     </Link>
                 )}
             </>
-        ) : guessing ? t("browser.ports.guessHint")
-        : null;
+        ) : null;
+    // 圖例（虛線 = 猜的、實心 = 確認過）：寬的時候在分頁那一行左邊，窄的時候跟說明一起收在 ⓘ 後面。
+    // The legend (dashed = guessed, filled = confirmed): left of the pager row when wide, behind ⓘ with the hint when narrow.
+    const legend: React.ReactNode = guessing ? (
+        <>
+            <span className="flex items-center gap-1.5 whitespace-nowrap"><GuessSwatch />{t("browser.ports.legendGuess")}</span>
+            <span className="flex items-center gap-1.5 whitespace-nowrap"><SureSwatch />{t("browser.ports.legendSure")}</span>
+        </>
+    ) : null;
 
     return (
         <section ref={sectionRef} className={cn("@container rounded-lg border border-border bg-background/60", className)} aria-label={t(running ? "browser.ports.title" : "browser.ports.titleStart")}>
             {!headless && (
                 <header className="flex items-center gap-2 border-b border-border px-3 py-2">
+                <PortGlyphIcon glyph="socket" size={16} className="text-muted-foreground" />
                 <h4 className="min-w-0 flex-1 text-sm font-medium text-foreground">{t(running ? "browser.ports.title" : "browser.ports.titleStart")}</h4>
                 <RefreshButton onRefresh={onRefresh} busy={loading} failed={!!error} variant="ghost" size="icon" className="h-7 w-7" iconSize={14} aria-label={t("browser.ports.refresh")} title={t("browser.ports.refresh")} />
                 </header>
@@ -191,14 +211,36 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
 
             <div className="p-3">
                 {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-                {!error && !data && <p role="status" className="text-sm text-muted-foreground">{t("browser.ports.loading")}</p>}
-                {!error && data && all.length === 0 && <p className="text-sm text-muted-foreground">{t(emptyKey(data))}</p>}
+                {/* 還在問：一格格虛線框在走（跟「確認中」同一個樣子），高度和清單一樣；沒在問（面板藏在終端機後面）就不動。
+                    Still asking: marching dashed tiles (the "checking" look), as tall as the list; still when not asking (hidden behind the terminal). */}
+                {!error && !data && (
+                    <div role="status" className="flex flex-col gap-2">
+                        <ul aria-hidden className="grid grid-cols-1 gap-1.5 @[44rem]:grid-cols-2" style={{ gridTemplateRows: `repeat(${ROWS}, ${CELL})`, height: GRID_HEIGHT }}>
+                            {Array.from({ length: perPage }, (_, i) => (
+                                <li key={i} className="flex items-center gap-2.5 rounded-md border border-dashed border-border px-1.5" style={{ opacity: 1 - i * (0.7 / perPage) }}>
+                                    <GlyphTile glyph="page" state={loading ? "checking" : "guess"} />
+                                    <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+                                        <span className="h-2.5 w-12 rounded-sm bg-muted" />
+                                        <span className="h-2 w-20 max-w-full rounded-sm bg-muted/70" />
+                                    </span>
+                                </li>
+                            ))}
+                        </ul>
+                        <p className="h-7 text-xs leading-7 text-muted-foreground">{t("browser.ports.loading")}</p>
+                    </div>
+                )}
+                {!error && data && all.length === 0 && (
+                    <div className="flex flex-col items-center justify-center gap-3 px-2 text-center" style={{ minHeight: GRID_HEIGHT }}>
+                        <EmptyDevice className="text-muted-foreground" />
+                        <p className="max-w-[28rem] text-sm text-muted-foreground">{t(emptyKey(data))}</p>
+                    </div>
+                )}
 
                 {!error && all.length > 0 && (
-                    <div className="flex flex-col gap-3 @lg:flex-row @lg:items-start">
+                    <div className="flex flex-col gap-3 @[44rem]:flex-row @[44rem]:items-start">
                         {/* 種類：窄的時候是一行下拉選單（四個按鈕會各佔一行），寬的時候是左邊一欄。
                             Kinds: a one-line select when narrow (four buttons would take a line each), a left column when wide. */}
-                        <div className="flex items-center gap-2 @lg:hidden">
+                        <div className="flex items-center gap-2 @[44rem]:hidden">
                         <SelectBox value={group} onValueChange={(v) => setChosen(v as PortGroup)} aria-label={t("browser.ports.groups")} className="h-8 min-w-0 flex-1 text-sm">
                             {groups.map((g) => (
                                 <option key={g} value={g}>
@@ -207,18 +249,21 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
                             ))}
                         </SelectBox>
                             {/* 窄的時候說明收在 ⓘ 後面，清單高度才不會跟著分類變。/ When narrow the hint sits behind ⓘ, so the list's height never depends on the kind. */}
-                            {hint && (
+                            {(hint || legend) && (
                                 <Popover>
                                     <PopoverTrigger asChild>
                                         <Button variant="outline" size="icon" className="h-8 w-8 shrink-0" aria-label={t("browser.ports.hintButton")} title={t("browser.ports.hintButton")}>
                                             <Info size={14} />
                                         </Button>
                                     </PopoverTrigger>
-                                    <PopoverContent align="end" className="w-[min(18rem,calc(100vw-2rem))] p-3 text-xs text-muted-foreground">{hint}</PopoverContent>
+                                    <PopoverContent align="end" className="flex w-[min(18rem,calc(100vw-2rem))] flex-col gap-2 p-3 text-xs text-muted-foreground">
+                                        {legend && <div className="flex flex-wrap gap-x-3 gap-y-1">{legend}</div>}
+                                        {hint && <div>{hint}</div>}
+                                    </PopoverContent>
                                 </Popover>
                             )}
                         </div>
-                        <div className="hidden w-44 shrink-0 flex-col gap-3 @lg:flex">
+                        <div className="hidden w-52 shrink-0 flex-col gap-3 @[44rem]:flex">
                         <div role="tablist" aria-label={t("browser.ports.groups")} aria-orientation="vertical" className="flex flex-col gap-1">
                             {groups.map((g) => {
                                 const active = g === group;
@@ -231,11 +276,12 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
                                         aria-selected={active}
                                         onClick={() => setChosen(g)}
                                         className={cn(
-                                            "flex items-baseline gap-2 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
+                                            "flex items-baseline gap-1.5 rounded-md px-2.5 py-1.5 text-left text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
                                             active ? "bg-card text-foreground ring-1 ring-border dark:bg-secondary" : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
                                             count === 0 && !active && "opacity-50",
                                         )}
                                     >
+                                        <KindMark kind={g} className={cn("self-center", active ? "text-foreground" : "text-muted-foreground")} />
                                         <span className="min-w-0 flex-1">{t(groupKey(g))}</span>
                                         <span className={cn("shrink-0 font-mono text-xs tabular-nums", active ? "text-primary" : "text-muted-foreground", g === "seen" && !active && "text-success")}>{count}</span>
                                     </button>
@@ -258,14 +304,18 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
                             {rows.length === 0 ? (
                                 <p className="grid place-items-center px-1 text-sm text-muted-foreground" style={{ height: GRID_HEIGHT }}>{t("browser.ports.noMatch", { query: query.trim() })}</p>
                             ) : (
-                                <ul data-refresh-list className="grid grid-cols-1 gap-1.5 @lg:grid-cols-2" style={{ gridTemplateRows: `repeat(${ROWS}, ${CELL})`, height: GRID_HEIGHT }}>
+                                <ul data-refresh-list className="grid grid-cols-1 gap-1.5 @[44rem]:grid-cols-2" style={{ gridTemplateRows: `repeat(${ROWS}, ${CELL})`, height: GRID_HEIGHT }}>
                                     {pageSlice(rows, pager.page, pager.size).map((base) => {
                                         const p = view(base);
                                         const state = stateOf(base);
                                         const name = nameOf.get(p.port) ?? null;
                                         const second = name ?? (p.url ? p.url.replace(/^https?:\/\//, "") : null);
+                                        // 這次打開時還是猜的、現在確認到了：小圖畫一次。/ A guess when listed, confirmed now: draw it once.
+                                        const draw = !!base.guess && state === "sure" && !drawn.has(p.port);
                                         const cell = (
                                             <>
+                                            <GlyphTile key={state} glyph={portGlyph(p, name)} state={state} draw={draw} onDrawn={() => markDrawn(p.port)} />
+                                            <span className="flex min-w-0 flex-1 flex-col justify-center">
                                                 <span className="flex w-full min-w-0 items-center gap-1.5">
                                                     <span className="font-mono text-sm text-foreground">:{p.port}</span>
                                                     {state === "sure" && p.scheme === "https" && <Lock size={12} className="shrink-0 text-muted-foreground" aria-label="HTTPS" />}
@@ -281,9 +331,10 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
                                                 ) : (
                                                     second && <span className={cn("block w-full truncate", name ? "text-sm text-foreground" : "font-mono text-xs text-muted-foreground")}>{second}</span>
                                                 )}
+                                            </span>
                                             </>
                                         );
-                                        const box = "flex h-full w-full min-w-0 flex-col justify-center rounded-md border border-border bg-card px-2.5 text-left";
+                                        const box = "group flex h-full w-full min-w-0 items-center gap-2.5 rounded-md border border-border bg-card pl-1.5 pr-2.5 text-left";
                                         return (
                                             <li key={p.port} className="min-w-0">
                                                 {p.url ? (
@@ -292,7 +343,7 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
                                                         onClick={() => void open(base)}
                                                         aria-busy={state === "checking" || undefined}
                                                         title={[name, t("browser.ports.open", { url: p.url }), state === "sure" ? null : t(SCHEME_TITLE[state]), p.loopback_only ? t("browser.ports.loopback") : null].filter(Boolean).join("\n")}
-                                                        className={cn(box, "transition-colors hover:border-primary/60 hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring")}
+                                                        className={cn(box, "transition-colors hover:border-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring")}
                                                     >
                                                         {cell}
                                                     </button>
@@ -302,11 +353,19 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
                                             </li>
                                         );
                                     })}
+                                    {/* 空位畫成淡淡的槽，像一排還沒插線的孔，不是一片空白。/ Empty cells are faint slots, like jacks with nothing plugged in. */}
+                                    {Array.from({ length: Math.max(0, pager.size - pageSlice(rows, pager.page, pager.size).length) }, (_, i) => (
+                                        <li key={`slot-${i}`} aria-hidden className="rounded-md bg-muted/25 dark:bg-muted/15" />
+                                    ))}
                                 </ul>
                             )}
 
                             {/* 分頁列永遠佔一行，沒有第二頁時也一樣。/ The pager row always takes its line, even with a single page. */}
-                            <div className="flex h-7 items-center justify-end">
+                            {/* 寬的時候左邊是圖例（這一類有猜的才出現），放不下的那項折到看不見的第二行，分頁永遠留著。
+                                When wide, the legend on the left (only while this kind shows a guess); an item that doesn't fit wraps onto a hidden line, the pager always stays. */}
+                            <div className="flex h-7 items-center gap-3">
+                                <div className="hidden max-h-[1lh] min-w-0 flex-1 flex-wrap items-center gap-x-3 overflow-hidden text-xs text-muted-foreground @[44rem]:flex">{legend}</div>
+                                <span className="flex-1 @[44rem]:hidden" />
                                 <Pagination pager={pager} anchor={listRef} compact />
                             </div>
 
@@ -321,25 +380,20 @@ export function DevicePorts({ serverId, username, data, loading, error, onRefres
 const SCHEME_TITLE = { guess: "browser.ports.guessTitle", checking: "browser.ports.checkingTitle", silent: "browser.ports.silentTitle" } as const;
 
 /**
- * 還在猜的格子的第二行：「猜測 https」（確認中前面多一個小圈圈）、沒回應寫出來；確定的格子不用它（https 有鎖頭）。
- * A guessed tile's second line: "guessed https" (with a small spinner while it is checked), or "no answer"; sure tiles
- * don't use it (https has the lock).
+ * 還在猜的格子的第二行：「猜測 https」或「沒回應」；確定的格子不用它（https 有鎖頭）。確認中由左邊小磚的虛線在走表示。
+ * A guessed tile's second line: "guessed https" or "no answer"; sure tiles don't use it (https has the lock). Checking
+ * is shown by the left square's marching dashes.
  */
 function SchemeLabel({ state, scheme }: { state: SchemeState; scheme: DevicePort["scheme"] }) {
     const { t } = useI18n();
     if (state === "sure" || !scheme) return null;
-    if (state === "checking") {
-        return (
-            <span className="flex w-full min-w-0 items-center gap-1 text-xs text-muted-foreground" role="status">
-                <Loader2 size={12} className="shrink-0 animate-spin" aria-hidden />
-                <span className="truncate underline decoration-dotted underline-offset-2">{t("browser.ports.guessScheme", { scheme })}</span>
-                <span className="sr-only">{t("browser.ports.checking")}</span>
-            </span>
-        );
-    }
+    // 確認中的樣子在左邊的小磚（虛線在走），這裡只寫字。/ "Checking" shows in the left square (marching dashes); this is text only.
+    // 「確認中…」放不下就折到看不見的第二行（只有一行高），不會把「猜測 https」截掉。
+    // "checking…" that doesn't fit wraps onto a hidden second line (the box is one line tall), so "guessed https" is never cut.
     return (
-        <span className="block w-full min-w-0 truncate text-xs text-muted-foreground">
-            <span className="underline decoration-dotted underline-offset-2">{t(state === "silent" ? "browser.ports.silent" : "browser.ports.guessScheme", { scheme })}</span>
+        <span className="flex max-h-[1lh] w-full min-w-0 flex-wrap gap-x-1.5 overflow-hidden text-xs text-muted-foreground" role={state === "checking" ? "status" : undefined}>
+            <span className="min-w-0 truncate">{t(state === "silent" ? "browser.ports.silent" : "browser.ports.guessScheme", { scheme })}</span>
+            {state === "checking" && <span>{t("browser.ports.checking")}</span>}
         </span>
     );
 }

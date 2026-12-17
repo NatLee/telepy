@@ -200,6 +200,10 @@ export function useDevicePorts(serverId: number | string, username: string, enab
             // 計數器不是 DOM ref：就是要在收掉時讓還沒回來的那次作廢。/ A counter, not a DOM ref: bumping it here is what drops the late answer.
             // eslint-disable-next-line react-hooks/exhaustive-deps
             gen.current++;
+            // 收掉的那次不會再結束它的「載入中 / 確認中」：這裡清掉，藏在終端機後面的面板才不會一直轉。
+            // The dropped run never ends its loading / checking: clear them here so a panel hidden behind the terminal stops moving.
+            setLoading(false);
+            setPending(new Set());
         };
     }, [enabled, load]);
 
