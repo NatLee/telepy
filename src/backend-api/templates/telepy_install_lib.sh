@@ -8,6 +8,7 @@
 #   TI_USER     the account the tunnel runs as         TI_HOME  its home
 #   TI_SERVICE  procd | systemd | systemd-user | launchd | loop
 #   TI_SUDO     "" or "sudo -n": how a system file is written when this account is not root
+#   TI_RETIRE_OTHERS  1 = once the new service runs, remove any other service of this id (the join's re-run)
 # then: ti_begin; ti_set KEY VALUE ...; ti_install. Results: TI_FILE, TI_NAME, TI_RUNNING, TI_BOOT, TI_AS; on a
 # failure ti_install returns 1 and TI_ERROR says what failed (nothing is half-written: files are moved into place).
 # Names used here start with ti_ / TI_ (sh has no locals).
@@ -203,13 +204,27 @@ ti_is_loop() {
 # Stop this install's service and take its service file away (the settings, launcher and carrier stay: ti_remove).
 ti_stop() {
     ti_place || return 1
+    ti_stop_service
+}
+# A command of the tunnel account's own session (its systemd --user): run as that account when this is root.
+ti_as_user() {
+    if ti_root && [ "$TI_USER" != root ]; then
+        command -v su >/dev/null 2>&1 || return 1
+        su "$TI_USER" -s /bin/sh -c "XDG_RUNTIME_DIR=/run/user/$(id -u "$TI_USER" 2>/dev/null) $*" 2>/dev/null
+    else "$@"; fi
+}
+# The same for the service that TI_SERVICE / TI_NAME / TI_FILE name: the only place that knows how each kind is
+# stopped. ti_retire_others hands it an earlier run's service of another kind.
+ti_stop_service() {
     case "$TI_SERVICE" in
         systemd) ti_sys systemctl disable --now "$TI_NAME" >/dev/null 2>&1; ti_sys rm -f "$TI_FILE"; ti_sys systemctl daemon-reload >/dev/null 2>&1 ;;
-        systemd-user) systemctl --user disable --now "$TI_NAME" >/dev/null 2>&1; rm -f "$TI_FILE"; systemctl --user daemon-reload >/dev/null 2>&1 ;;
+        systemd-user) ti_as_user systemctl --user disable --now "$TI_NAME" >/dev/null 2>&1; rm -f "$TI_FILE"; ti_as_user systemctl --user daemon-reload >/dev/null 2>&1 ;;
         launchd)
             case "$TI_FILE" in
                 /Library/*) ti_sys launchctl bootout "system/$TI_NAME" >/dev/null 2>&1; ti_sys rm -f "$TI_FILE" ;;
-                *) launchctl bootout "gui/$(id -u)/$TI_NAME" >/dev/null 2>&1 || launchctl bootout "user/$(id -u)/$TI_NAME" >/dev/null 2>&1; rm -f "$TI_FILE" ;;
+                *)
+                    ti_uid=$(id -u "$TI_USER" 2>/dev/null || id -u)
+                    launchctl bootout "gui/$ti_uid/$TI_NAME" >/dev/null 2>&1 || launchctl bootout "user/$ti_uid/$TI_NAME" >/dev/null 2>&1; rm -f "$TI_FILE" ;;
             esac ;;
         procd) ti_sys "$TI_FILE" stop >/dev/null 2>&1; ti_sys "$TI_FILE" disable >/dev/null 2>&1; ti_sys rm -f "$TI_FILE" ;;
         loop)
@@ -251,6 +266,50 @@ ti_check() {
     return 1
 }
 
+# An install id has one service. A re-run of the join on the device may pick another kind (sudo this time and none
+# before, a loop where there was a unit), and the one before must not go on next to the new one: two clients would
+# compete for the tunnel at every boot. Nothing needs to remember what was there: a service file is named after
+# the id, so once the new service is started, any other service of this id that is found on the device is an
+# earlier run's and goes, the way its own kind is stopped (ti_stop_service). New first, old after: when the new
+# one cannot be put in place (a manager refused it, a loop whose supervisor never appeared), the old one is not touched. The join asks for this
+# (TI_RETIRE_OTHERS=1); a rename / switch from Telepy does not: it has its own make-before-break (the old service goes
+# only after Telepy has logged in through the new one, `finish_relabel`), and the service carrying the tunnel then
+# may itself be named after the id. What this account may not remove is reported in TI_LEFT
+# (the new service is in place either way, and a later run with sudo finds the rest again and removes it).
+# Not known here: whether a service manager that could not be reached (another account's user session) really
+# stopped its client. Its file is gone, so it does not come back after a reboot; until then the gateway lets only
+# one of the two in.
+ti_retire_others() {
+    TI_REPLACED=""; TI_LEFT=""
+    ti_keep_service=$TI_SERVICE; ti_keep_name=$TI_NAME; ti_keep_file=$TI_FILE; ti_keep_system=${TI_SYSTEM:-0}; ti_keep_as=$TI_AS; ti_keep_su=$TI_SU; ti_keep_error=$TI_ERROR
+    for ti_other in systemd systemd-user launchd:1 launchd:0 procd loop; do
+        TI_SERVICE=${ti_other%%:*}
+        case "$ti_other" in *:*) TI_SYSTEM=${ti_other##*:} ;; esac
+        ti_place || continue
+        [ "$TI_FILE" != "$ti_keep_file" ] || continue
+        ti_found || continue
+        ti_stop_service 2>/dev/null
+        if [ "$TI_SERVICE" = loop ]; then
+            for ti_try in 1 2 3 4 5; do ti_is_loop "$(cat "$(ti_base).pid" 2>/dev/null)" || break; sleep 1; done
+            ti_is_loop "$(cat "$(ti_base).pid" 2>/dev/null)" || rm -f "$(ti_base).pid" 2>/dev/null
+        fi
+        if ti_found; then TI_LEFT="$TI_LEFT $TI_SERVICE ($TI_FILE)"; else TI_REPLACED="$TI_REPLACED $TI_SERVICE"; fi
+    done
+    TI_SERVICE=$ti_keep_service; TI_NAME=$ti_keep_name; TI_FILE=$ti_keep_file; TI_SYSTEM=$ti_keep_system; TI_AS=$ti_keep_as; TI_SU=$ti_keep_su; TI_ERROR=$ti_keep_error
+    TI_REPLACED=${TI_REPLACED# }; TI_LEFT=${TI_LEFT# }
+    return 0
+}
+# Is the service that TI_SERVICE / TI_FILE name on this device? A loop has no file of its own (the launcher is
+# every kind's): it is there when it runs, or when cron would start it.
+ti_found() {
+    if [ "$TI_SERVICE" = loop ]; then
+        ti_is_loop "$(cat "$(ti_base).pid" 2>/dev/null)" && return 0
+        ti_loop_as 2>/dev/null
+        command -v crontab >/dev/null 2>&1 && ti_crontab -l 2>/dev/null | grep -qF -- "$(ti_launcher)"
+        return
+    fi
+    [ -e "$TI_FILE" ] || ti_sys test -e "$TI_FILE" 2>/dev/null
+}
 # What the caller must do at the very last moment before the service starts (stop an earlier install of the same
 # id, so that two never run): called once every file, the service file included, is written and checked. Stopping
 # the old one any earlier would leave nothing running when a write fails (a read-only /etc, a full flash).
@@ -271,7 +330,7 @@ ti_install() {
     return "$ti_result"
 }
 ti_install_steps() {
-    TI_RUNNING=unknown; TI_BOOT=unknown; TI_AS=$TI_USER; TI_SU=""
+    TI_RUNNING=unknown; TI_BOOT=unknown; TI_AS=$TI_USER; TI_SU=""; TI_REPLACED=""; TI_LEFT=""
     ti_place || return 1
     if [ "$TI_SERVICE" = loop ]; then ti_loop_as || return 1; fi
     ti_note "How it is started."
@@ -340,6 +399,11 @@ ti_install_steps() {
             rm -f "$(ti_base).pid" 2>/dev/null
             ti_loop_start ;;
     esac
+    # Only a caller that asks for it (the join, run on the device), and only once the new service is in place: a
+    # service manager accepted it (else this returned above), or the loop's supervisor runs. Whether its client is
+    # connected yet is not the test: while the old one holds the tunnel, the gateway refuses the new one's forward
+    # and the manager is still retrying it.
+    if [ "${TI_RETIRE_OTHERS:-0}" = 1 ] && { [ "$TI_SERVICE" != loop ] || [ "$TI_RUNNING" = yes ]; }; then ti_retire_others; fi
     return 0
 }
 # --- end of telepy-install-lib ----------------------------------------------------------------------------------

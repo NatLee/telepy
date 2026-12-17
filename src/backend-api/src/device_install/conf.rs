@@ -575,4 +575,131 @@ mod tests {
         assert!(ended, "the loop went on without its settings");
         assert!(lines() <= 2 && !pid_file.exists(), "no more tries after the settings went: {}", lines());
     }
+    /// 一個安裝代號只有一個服務。同一個安裝在裝置上重跑、卻換了服務管理方式（迴圈換成 unit、unit 換回迴圈、這次有
+    /// sudo 上次沒有）：新的先啟動，裝置上同代號的其他服務再用同一份「怎麼停」收掉；不靠任何紀錄，所以上一次失敗、
+    /// 這次重跑也收得到。收不掉的不擋新服務，但會講出來。
+    /// An install id has one service. A re-run of the same install on the device that picks another service manager:
+    /// the new one is started first, then every other service of that id found on the device goes, by the one place
+    /// that knows how each kind is stopped. Nothing is remembered, so a run after a failed one still finds it. What
+    /// cannot be removed does not stop the new service, and is said.
+    #[test]
+    fn a_rerun_that_changes_the_service_manager_retires_the_one_before() {
+        use std::os::unix::fs::PermissionsExt;
+        let exec = |path: &std::path::Path, body: &str| {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        // 已經結束但還沒被回收的行程不算活著。/ A process that ended but was not reaped yet does not count as alive.
+        let alive = |pid: &str| {
+            !pid.is_empty() && std::process::Command::new("ps").args(["-o", "stat=", "-p", pid]).output().is_ok_and(|o| {
+                let st = String::from_utf8_lossy(&o.stdout);
+                !st.trim().is_empty() && !st.trim().starts_with('Z')
+            })
+        };
+        for sh in shells() {
+            let dir = tempfile::tempdir().unwrap();
+            let d = dir.path().canonicalize().unwrap();
+            let bin = d.join("bin");
+            let pid_file = d.join(".ssh/telepy-k7m2q9xd.pid");
+            // 替身：systemctl 記下被怎麼叫、當時迴圈還在不在（順序的證據），而且 is-active 永遠說沒在跑——舊的還佔著
+            // 通道時 gateway 不讓新的轉發，systemd 正在重試，就是這樣；crontab 存在一個檔裡；client 只是睡著。
+            // Stand-ins: systemctl records each call and whether the loop was alive then (the evidence of the order), and
+            // is-active always says not running — what systemd reports while the old one holds the tunnel and the
+            // gateway refuses the new forward; crontab keeps its lines in a file; the client just sleeps.
+            exec(
+                &bin.join("systemctl"),
+                &format!(
+                    "#!/bin/sh\nL=gone; P=$(cat {pid} 2>/dev/null); if [ -n \"$P\" ] && kill -0 \"$P\" 2>/dev/null; then L=alive; fi\necho \"$* loop=$L\" >> {d}/systemctl.log\ncase \"$1 $2\" in *is-active*) exit 3 ;; esac\nexit 0\n",
+                    pid = pid_file.display(),
+                    d = d.display()
+                ),
+            );
+            exec(&bin.join("crontab"), &format!("#!/bin/sh\nF={}/crontab.txt\ncase \"$1\" in -l) cat \"$F\" 2>/dev/null ;; -) cat > \"$F\" ;; esac\n", d.display()));
+            exec(&bin.join("client"), "#!/bin/sh\nexec sleep 300\n");
+            let script = d.join("run.sh");
+            std::fs::write(
+                &script,
+                format!(
+                    "PATH={bin}:$PATH\nTI_ID=k7m2q9xd; TI_DIR={d}/.ssh; TI_USER=$(id -un); TI_HOME={d}; TI_SUDO=''; TI_SERVICE=$1; TI_RETIRE_OTHERS=${{RETIRE:-1}}\nmkdir -p \"$TI_DIR\"\n{lib}\nti_begin && ti_set CLIENT openssh && ti_set CLIENT_BIN {bin}/client && ti_set GATEWAY_USER telepy && ti_set GATEWAY_HOST gw.example && ti_set GATEWAY_PORT 24242 && ti_set FORWARD localhost:22 || exit 3\nif ti_install; then echo \"ok replaced=[$TI_REPLACED] left=[$TI_LEFT]\"; else echo \"failed: $TI_ERROR\"; fi\n",
+                    bin = bin.display(),
+                    d = d.display(),
+                    lib = install_lib()
+                ),
+            )
+            .unwrap();
+            let run = |service: &str| {
+                let o = std::process::Command::new(sh).arg(&script).arg(service).stdin(std::process::Stdio::null()).output().unwrap();
+                String::from_utf8_lossy(&o.stdout).trim().to_string() + &String::from_utf8_lossy(&o.stderr)
+            };
+            let unit = d.join(".config/systemd/user/telepy-k7m2q9xd.service");
+            let pid = || std::fs::read_to_string(&pid_file).map(|t| t.trim().to_string()).unwrap_or_default();
+            let cron = || std::fs::read_to_string(d.join("crontab.txt")).unwrap_or_default();
+            let calls = || std::fs::read_to_string(d.join("systemctl.log")).unwrap_or_default();
+
+            // 1. 迴圈；同一種再跑一次不算換。/ A loop; the same kind again is no change.
+            assert_eq!(run("loop"), "ok replaced=[] left=[]", "{sh}");
+            assert_eq!(run("loop"), "ok replaced=[] left=[]", "{sh}");
+            let loop_pid = pid();
+            assert!(alive(&loop_pid) && cron().contains("telepy-k7m2q9xd.sh"), "{sh}: the loop runs and has its @reboot line: {loop_pid:?} {}", cron());
+
+            // 2. 換成 systemd --user：unit 先啟動（那時迴圈還在），迴圈、pid 檔、@reboot 那一行才走。
+            // Now systemd --user: the unit is started first (the loop still alive then), and only then do the loop, its
+            // pid file and its @reboot line go.
+            assert_eq!(run("systemd-user"), "ok replaced=[loop] left=[]", "{sh}");
+            assert!(calls().contains("--user restart telepy-k7m2q9xd.service loop=alive"), "{sh}: the new one first: {}", calls());
+            assert!(!alive(&loop_pid) && !pid_file.exists() && !cron().contains("telepy-k7m2q9xd.sh"), "{sh}: the loop was left: {}", cron());
+            assert!(unit.exists() && !calls().contains("disable"), "{sh}: {}", calls());
+
+            // 新的沒跑起來（這裡是 setsid 什麼都沒做）：舊的 unit 一點都不動。
+            // The new one did not start (here setsid does nothing): the unit before is not touched at all.
+            exec(&bin.join("setsid"), "#!/bin/sh\nexit 0\n");
+            let before = calls();
+            let out = run("loop");
+            assert!(out.starts_with("ok replaced=[] left=[]") && unit.exists() && calls() == before, "{sh}: {out} {}", calls());
+            std::fs::remove_file(bin.join("setsid")).unwrap();
+            // 不要求的呼叫者（Telepy 送來的改名 / 切換）也不動。/ Nor does a caller that does not ask (a rename / switch from Telepy).
+            let o = std::process::Command::new(sh).arg(&script).arg("loop").env("RETIRE", "0").stdin(std::process::Stdio::null()).output().unwrap();
+            assert!(String::from_utf8_lossy(&o.stdout).starts_with("ok replaced=[] left=[]") && unit.exists() && calls() == before, "{sh}: {o:?}");
+            let _ = std::process::Command::new("kill").arg(pid()).status();
+            std::thread::sleep(std::time::Duration::from_millis(500));
+
+            // 3. 換回迴圈：迴圈先起來，unit 才用它那一種的方式停掉、檔案拿走。
+            // Back to a loop: the loop starts first, then the unit is stopped the way its kind is and its file goes.
+            assert_eq!(run("loop"), "ok replaced=[systemd-user] left=[]", "{sh}");
+            assert!(calls().contains("--user disable --now telepy-k7m2q9xd.service loop=alive") && !unit.exists() && alive(&pid()), "{sh}: {}", calls());
+
+            // 4. 收不掉的（服務檔在這個帳號刪不了的地方，也沒有 sudo）：新的照樣裝好，剩下的講出來；不靠紀錄，所以
+            //    之後能刪了再跑一次就收掉。
+            // One that cannot be removed (its file is where this account cannot delete, and there is no sudo): the new
+            // one is installed all the same and what is left is said; nothing is remembered, so a later run that may
+            // delete it retires it.
+            std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+            std::fs::write(&unit, "[Service]\n").unwrap();
+            let lock = |mode: u32| std::fs::set_permissions(unit.parent().unwrap(), std::fs::Permissions::from_mode(mode)).unwrap();
+            lock(0o555);
+            let removable = std::fs::remove_file(&unit).is_ok(); // root（容器裡的 CI）什麼都刪得掉。/ root deletes anything.
+            if removable {
+                std::fs::write(&unit, "[Service]\n").unwrap_or(());
+            }
+            let out = run("loop");
+            lock(0o755);
+            if !removable {
+                assert_eq!(out, format!("ok replaced=[] left=[systemd-user ({})]", unit.display()), "{sh}");
+                assert!(unit.exists() && alive(&pid()), "{sh}");
+                assert_eq!(run("loop"), "ok replaced=[systemd-user] left=[]", "{sh}: found again and retired once it may be removed");
+            }
+            assert!(!unit.exists() || removable, "{sh}");
+
+            // 收尾：停掉迴圈。/ Clean up: stop the loop.
+            let last = pid();
+            let _ = std::process::Command::new("kill").arg(&last).status();
+            for _ in 0..50 {
+                if !alive(&last) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+    }
 }
