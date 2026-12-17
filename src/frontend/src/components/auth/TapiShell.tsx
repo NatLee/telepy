@@ -509,7 +509,7 @@ export function TapiShell({
     message: string;
     /** 預覽正在看哪一句。/ The line the preview shows. */
     pin?: number | null;
-    /** 內容多的頁面（授權頁）用寬一點的卡片，Tapi 黏在上面。/ A wider card for content-heavy pages (approval); Tapi stays in view. */
+    /** 內容多的頁面（授權頁）用寬一點的卡片，Tapi 黏著、在畫面裡上下置中。/ A wider card for content-heavy pages (approval); Tapi stays in view, centred. */
     wide?: boolean;
     /** 固定的心情（CLI 登入完成頁）。/ A fixed mood (the CLI done page). */
     fixedMood?: TapiMood | null;
@@ -548,14 +548,25 @@ export function TapiShell({
             <div
                 className={cn(
                     "relative mx-auto grid w-full max-w-6xl flex-1 grid-cols-[minmax(0,1fr)] content-center items-center gap-8 px-4 pb-12 pt-2 sm:px-8 lg:gap-16 lg:px-12 lg:pb-14",
-                    wide ? "lg:grid-cols-[minmax(0,1fr)_32rem] lg:items-start" : "lg:grid-cols-[minmax(0,1fr)_24rem]",
+                    wide ? "lg:grid-cols-[minmax(0,1fr)_32rem]" : "lg:grid-cols-[minmax(0,1fr)_24rem]",
                 )}
             >
-                <section className={cn("flex flex-col items-center gap-5 text-center lg:gap-6", wide && "lg:sticky lg:top-8")}>
-                    <Speech mood={mood} scene={scene} message={message} pin={pin} />
-                    <TapiActor mood={mood} scene={scene} hops={hops} onHover={setHovering} onPoke={poke} />
-                    <Wordmark />
-                </section>
+                {/* 寬卡片（授權頁）常比畫面高：左欄撐滿整列，Tapi 這組黏著、在看得到的範圍（上下各留 3rem）裡上下置中（不會比自己矮）；
+                    卡片比畫面矮時就跟卡片置中。/ A wide card (approval) is often taller than the screen: the column
+                    fills the row and the Tapi group sticks, centred in the visible height (3rem off each edge, never shorter than itself); with a
+                    shorter card it is centred on the card. */}
+                <div className={cn(wide && "lg:self-stretch")}>
+                    <section
+                        className={cn(
+                            "flex flex-col items-center gap-5 text-center lg:gap-6",
+                            wide && "lg:sticky lg:top-12 lg:h-[min(100%,calc(100svh-6rem))] lg:min-h-fit lg:justify-center",
+                        )}
+                    >
+                        <Speech mood={mood} scene={scene} message={message} pin={pin} />
+                        <TapiActor mood={mood} scene={scene} hops={hops} onHover={setHovering} onPoke={poke} />
+                        <Wordmark />
+                    </section>
+                </div>
 
                 <div
                     ref={card}
