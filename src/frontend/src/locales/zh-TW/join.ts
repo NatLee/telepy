@@ -58,6 +58,7 @@ export const join: Record<keyof typeof source, string> = {
     "join.rejoin.unknown": "還沒盤點過：Telepy 還沒看過那裡跑的是什麼。",
     "join.rejoin.level.system": "系統服務：指令要用 root 執行",
     "join.rejoin.level.user": "使用者層的服務",
+    "join.rejoin.stepsLabel": "重新加入的進度",
     "join.rejoin.step.run": "在裝置上執行指令",
     "join.rejoin.step.runHint": "複製上面那行，到裝置本機的終端機貼上。",
     "join.rejoin.step.match": "認出是 {name}",

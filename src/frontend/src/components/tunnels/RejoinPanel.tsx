@@ -3,17 +3,18 @@
 /**
  * 通道頁的「在裝置上重新加入這條通道」。跟新加入不同：通道與安裝代號都已經在，裝置上做的是「換掉服務」，所以這裡沒有
  * 雷達、沒有建立金鑰那套步驟，而是「現在 → 之後」、一行指令，和「舊服務 / 新服務」兩條線（跟改名、更新檔案同一套圖）
- * 加上四個即時步驟。被拒的原因（金鑰不是這條通道的）寫在第二步底下：指令還能用。
+ * 加上四個即時步驟（`StepRail`）。被拒的原因（金鑰不是這條通道的）寫在第二步底下：指令還能用。
  * "Rejoin this tunnel on its device" on the tunnel page. Unlike a new join, the tunnel and its install id exist and
  * what happens on the device is a service being replaced: no radar and no key-making steps, but "now → after", one
  * command, and the old / new service lanes (the same picture as a rename) with four live steps. A refusal (not this
  * tunnel's key) is shown under the second step; the command still works.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Clock, Loader2, RotateCcw, Server, ShieldCheck, Terminal, TriangleAlert } from "lucide-react";
+import { ArrowRight, Clock, Loader2, RotateCcw, Server, ShieldCheck, Terminal } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { FlowLink, FlowNode, FlowPath, StateLine } from "@/components/flow/PathFlow";
+import { StepRail } from "@/components/flow/StepRail";
 import { CopyLine, Disclosure, Segmented } from "@/components/tunnels/CreateWizardSteps/parts";
 import { useDeviceJoin } from "@/hooks/useDeviceJoin";
 import { apiFetch, readJson } from "@/lib/api";
@@ -220,29 +221,17 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
                 />
             </FlowPath>
 
-            <ol className="space-y-1.5" aria-live="polite">
-                {REJOIN_STEPS.map((id, i) => {
-                    const detail = stepDetail(id);
-                    return (
-                        <li key={id} className="flex min-w-0 items-start gap-2.5">
-                            <span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-sm bg-muted text-xs text-muted-foreground tabular-nums">{i + 1}</span>
-                            <span className="min-w-0 flex-1">
-                                <span className="flex flex-wrap items-center justify-between gap-x-2">
-                                    <span className="text-sm">{id === "match" ? t("join.rejoin.step.match", { name }) : t(`join.rejoin.step.${id}` as TranslationKey)}</span>
-                                    <StateLine state={p.steps[id]} text={p.steps[id] === "ok" ? t("deviceInstall.stepDone") : undefined} />
-                                </span>
-                                <span className="block text-xs leading-snug text-muted-foreground">{stepHint(id)}</span>
-                                {detail && (
-                                    <span className="mt-0.5 flex items-start gap-1 text-xs break-words text-destructive">
-                                        <TriangleAlert size={12} className="mt-0.5 shrink-0" aria-hidden /> {detail}
-                                    </span>
-                                )}
-                                {id === "match" && p.refused && <span className="block text-xs text-muted-foreground">{t("join.rejoin.refusedHint")}</span>}
-                            </span>
-                        </li>
-                    );
-                })}
-            </ol>
+            <StepRail
+                aria-label={t("join.rejoin.stepsLabel")}
+                steps={REJOIN_STEPS.map((id) => ({
+                    id,
+                    state: p.steps[id],
+                    title: id === "match" ? t("join.rejoin.step.match", { name }) : t(`join.rejoin.step.${id}` as TranslationKey),
+                    hint: stepHint(id),
+                    problem: stepDetail(id),
+                    next: id === "match" && p.refused ? t("join.rejoin.refusedHint") : undefined,
+                }))}
+            />
 
             {ticket.phase === "verified" && <Callout tone="tip">{t("join.rejoin.done", { name, user: ticket.username ?? "" })}</Callout>}
             {ticket.phase === "failed" && <Callout tone="danger">{t("join.failedHint")}</Callout>}
