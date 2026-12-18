@@ -75,6 +75,14 @@ pub fn device_is_mac(facts: &Value) -> bool {
     has("kernel", "darwin") || has("os", "macos") || has("os", "mac os")
 }
 
+/// 裝置是不是 Windows（從 Telepy 記錄的裝置資訊；WSL 是 Linux，不算）：Telepy 還沒有給 Windows 裝置用的 carrier，
+/// 不必登入去找。/ Whether the device is Windows (from the facts Telepy keeps; WSL is Linux and does not count):
+/// Telepy has no carrier for Windows devices yet, so there is nothing to log in and look for.
+pub fn device_is_windows(facts: &Value) -> bool {
+    let low = |k: &str| facts[k].as_str().map(str::to_ascii_lowercase).unwrap_or_default();
+    low("kernel").starts_with("windows") || low("os").contains("windows")
+}
+
 /// `--dns-domain` 的網域：字母、數字、`-`、`.`，不以 `.` 開頭結尾。/ A `--dns-domain`: letters, digits, `-`, `.`.
 pub fn check_domain(raw: &str) -> Result<String, String> {
     let d = raw.trim().trim_end_matches('.').to_ascii_lowercase();

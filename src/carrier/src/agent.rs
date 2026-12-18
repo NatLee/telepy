@@ -654,31 +654,139 @@ fn to_conn(device: &Device, flow: u32, what: FromPeer) {
     }
 }
 
-/// 在 agent 的開頭（`HELLO_LINE` 那一行加上緊接著的 `Hello` frame）裡把「會帶 TCP」拿掉。給在中間轉接的 `telepy vpn`
-/// 用：裝置的 sshd 限制了 TCP 轉送時，TCP 就不經 carrier 走（那些限制管不到 carrier 開的連線）。回 `Some(true)` = 找到
-/// 並拿掉了；`Some(false)` = 開頭不是那個樣子（沒有 carrier、舊的 agent），原樣放行；`None` = 還不夠，多讀一點再來。
-/// In the agent's opening (the `HELLO_LINE` and the `Hello` frame right after it), take "carries TCP" out. For
-/// `telepy vpn`, which sits in between: when the device's sshd limits TCP forwarding, TCP does not go through the
-/// carrier (those limits can't reach connections the carrier opens). `Some(true)` = found and taken out;
-/// `Some(false)` = the opening is not of that shape (no carrier, an older agent), let through as it is; `None` = not
-/// enough yet, read more and try again.
-pub fn clear_tcp_in_opening(buf: &mut [u8]) -> Option<bool> {
-    let hello = format!("{HELLO_LINE}\n");
-    let at = buf.windows(hello.len()).position(|w| w == hello.as_bytes());
-    let Some(at) = at else {
-        let none = buf.windows(NONE_LINE.len()).any(|w| w == NONE_LINE.as_bytes());
-        // 登入時的雜訊可能很長：太長還沒看到就算了。/ Login noise may be long: give up past a limit.
-        return (none || buf.len() > 64 * 1024).then_some(false);
-    };
-    let frame = at.saturating_add(hello.len());
-    // [u32 長度][種類][旗標]… / [u32 length][kind][flags]…
-    let kind = *buf.get(frame.saturating_add(4))?;
-    let flags = buf.get_mut(frame.saturating_add(5))?;
-    if kind != K_HELLO {
-        return Some(false);
+/// ssh 自己失敗（連不上、被拒、連線斷了、沒拿到結束碼）時的結束碼；Windows 的 OpenSSH 沒拿到結束碼時是 -1（Unix
+/// 截成 255），被結束的 Windows 程式是 NTSTATUS（當成 i32 是負的）。其他值才是裝置上那個指令自己的結束碼。
+/// The exit code of ssh's own failure (cannot connect, refused, connection lost, no exit status received); Windows'
+/// OpenSSH gives -1 when no exit status came (Unix truncates it to 255), and a Windows program ended by an exception or
+/// Ctrl+C gives an NTSTATUS (negative as an i32). Only other values are the device-side command's own exit code.
+pub const SSH_OWN_FAILURE: i32 = 255;
+
+/// 這個結束碼是不是裝置上那個指令自己的（不是 ssh 自己失敗）。/ Whether this exit code is the device-side command's own (not ssh's own failure).
+pub fn device_command_exit(code: i32) -> bool {
+    (0..SSH_OWN_FAILURE).contains(&code)
+}
+
+/// 一行未完的雜訊最多攔多久就放行（引擎每行最多讀 4096 個位元組，這麼長的早就不是開場了）。
+/// How long an unfinished line of noise may grow before it is let through (the engine reads at most 4096 bytes a line;
+/// one this long is not the opening anyway).
+const OPENING_LINE_MAX: usize = 64 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Watching {
+    /// 還在登入的雜訊裡找那一行。/ Still looking for the line among the login noise.
+    Noise,
+    /// 說了 `HELLO_LINE`，等後面的 `Hello` frame 好拿掉 TCP（`hold` 裡從那一行開始）。
+    /// Said `HELLO_LINE`; waiting for the `Hello` frame to take TCP out (`hold` starts at that line).
+    Hello { frame: usize },
+    /// 開場交出去了，之後原樣轉。/ The opening is handed on; everything after it goes through as it is.
+    Done,
+}
+
+/// 在中間轉接的 `telepy vpn` 看 agent 的開場：登入的雜訊一行一行馬上交出去，只認獨立而且有換行結尾的 `HELLO_LINE`
+/// / `NONE_LINE`（受限 shell 會把被擋的指令原樣印出，裡面就有那幾個字；一讀剛好停在換行前也不算）。
+///
+/// 裝置的 sshd 限制了 TCP 轉送（`no_tcp`）時，從 `HELLO_LINE` 起攔住，等到緊接著的 `Hello` frame，把「會帶 TCP」
+/// 拿掉再交出去，TCP 就留在 sshd 的轉送上（那些限制管不到 carrier 開的連線）。
+///
+/// ssh 在開場之前就結束時（[`OpeningWatch::finish`]），裝置上的指令確實跑完了（[`device_command_exit`]）卻沒有開場，
+/// 這就是裝置的答案：這裡沒有能用的 agent——找它的指令在這個 shell 跑不起來（Windows 的 cmd 沒有 `exec` / `sh`）、
+/// 受限 shell 或 `ForceCommand` 擋掉、carrier 一啟動就失敗。替它說 `NONE_LINE`，引擎就不再重試；以前引擎只認那一行，
+/// 其他情況都當成連線斷了、每 2 秒再登入一次。
+///
+/// How `telepy vpn`, sitting in between, watches the agent's opening: login noise is handed on a line at a time, at
+/// once, and only `HELLO_LINE` / `NONE_LINE` on a line of their own, ended by a newline, count (a restricted shell
+/// prints the refused command back, words included; a read that stops just before the newline does not count).
+///
+/// When the device's sshd limits TCP forwarding (`no_tcp`), from `HELLO_LINE` on it is held until the `Hello` frame
+/// right after it, "carries TCP" is taken out, then handed on, so TCP stays on sshd's forwarding (those limits can't
+/// reach connections the carrier opens).
+///
+/// When ssh ends before the opening ([`OpeningWatch::finish`]), a device-side command that did run to its end
+/// ([`device_command_exit`]) with no opening is the device's answer: there is no usable agent here — the finder cannot
+/// run in this shell (Windows' cmd has no `exec` / `sh`), a restricted shell or `ForceCommand` stops it, the carrier
+/// fails as it starts. `NONE_LINE` is said for it and the engine stops trying; the engine used to know only that line,
+/// took everything else for a dropped link and logged in again every 2 s.
+pub struct OpeningWatch {
+    no_tcp: bool,
+    hold: Vec<u8>,
+    state: Watching,
+    greeted: bool,
+}
+
+impl OpeningWatch {
+    pub fn new(no_tcp: bool) -> Self {
+        Self { no_tcp, hold: Vec::new(), state: Watching::Noise, greeted: false }
     }
-    *flags &= !2;
-    Some(true)
+
+    /// 說過 `HELLO_LINE` 了（carrier 在）。/ It said `HELLO_LINE` (the carrier is there).
+    pub fn greeted(&self) -> bool {
+        self.greeted
+    }
+
+    /// 開場交出去了：之後不必再看，直接轉。/ The opening is handed on: no more watching, just pass things through.
+    pub fn done(&self) -> bool {
+        self.state == Watching::Done
+    }
+
+    /// 又讀到這些：回傳現在可以交給引擎的。/ These bytes arrived: returns what can go to the engine now.
+    pub fn feed(&mut self, got: &[u8]) -> Vec<u8> {
+        if self.state == Watching::Done {
+            return got.to_vec();
+        }
+        self.hold.extend_from_slice(got);
+        let mut out = Vec::new();
+        while self.state == Watching::Noise {
+            let Some(nl) = self.hold.iter().position(|b| *b == b'\n') else {
+                if self.hold.len() > OPENING_LINE_MAX {
+                    out.append(&mut self.hold);
+                }
+                return out;
+            };
+            let line = self.hold.get(..nl).unwrap_or_default();
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            if line == HELLO_LINE.as_bytes() {
+                self.greeted = true;
+                self.state = Watching::Hello { frame: nl.saturating_add(1) };
+            } else if line == NONE_LINE.as_bytes() {
+                out.append(&mut self.hold);
+                self.state = Watching::Done;
+            } else {
+                out.extend(self.hold.drain(..=nl));
+            }
+        }
+        if let Watching::Hello { frame } = self.state {
+            if !self.no_tcp {
+                out.append(&mut self.hold);
+                self.state = Watching::Done;
+            } else if let (Some(&kind), Some(_)) = (self.hold.get(frame.saturating_add(4)), self.hold.get(frame.saturating_add(5))) {
+                // [u32 長度][種類][旗標]…：是 `Hello` 就拿掉 TCP；不是（舊的 agent）原樣放行。
+                // [u32 length][kind][flags]…: a `Hello` loses TCP; anything else (an older agent) goes as it is.
+                if kind == K_HELLO {
+                    if let Some(flags) = self.hold.get_mut(frame.saturating_add(5)) {
+                        *flags &= !2;
+                    }
+                }
+                out.append(&mut self.hold);
+                self.state = Watching::Done;
+            }
+        }
+        out
+    }
+
+    /// ssh 在開場交出去之前就結束了：還攔著的原樣交出，再看結束碼（`None` = 被訊號結束、等不到、或不該替它回答）
+    /// 要不要替裝置說 `NONE_LINE`。ssh 自己失敗或被結束的，引擎照舊當作斷線、再連。
+    /// ssh ended before the opening was handed on: what is still held goes as it is, then the exit code (`None` = ended
+    /// by a signal, not exited in time, or not to be answered for) decides whether `NONE_LINE` is said for the device.
+    /// ssh's own failure or an ended ssh stays a dropped link for the engine, connected again.
+    pub fn finish(&mut self, exit_code: Option<i32>) -> Vec<u8> {
+        let noise = self.state == Watching::Noise;
+        let mut out = std::mem::take(&mut self.hold);
+        self.state = Watching::Done;
+        if noise && exit_code.is_some_and(device_command_exit) {
+            out.extend_from_slice(format!("\n{NONE_LINE}\n").as_bytes());
+        }
+        out
+    }
 }
 
 /// 讀 agent 的開頭：`Ok(true)` = agent 在，`Ok(false)` = 裝置上沒有能用的 carrier。
@@ -769,15 +877,79 @@ mod tests {
         }
     }
 
+    /// 每次餵一個位元組：切在哪裡都一樣。/ Fed a byte at a time: wherever the reads split, the result is the same.
+    fn fed_bytewise(watch: &mut OpeningWatch, bytes: &[u8]) -> Vec<u8> {
+        bytes.iter().flat_map(|b| watch.feed(std::slice::from_ref(b))).collect()
+    }
+
     #[test]
-    fn the_tcp_flag_can_be_taken_out_of_the_opening() {
+    fn the_tcp_flag_is_taken_out_of_the_opening_wherever_the_reads_split() {
         let hello = encode(&Frame::Hello { version: "2.38.0".into(), ping: true, tcp: true });
-        let mut opening = [b"Welcome to the device\n".as_slice(), format!("{HELLO_LINE}\n").as_bytes(), &hello].concat();
-        assert_eq!(clear_tcp_in_opening(&mut opening[..30]), None, "not all there yet");
-        assert_eq!(clear_tcp_in_opening(&mut opening), Some(true));
-        let at = opening.len() - hello.len();
-        assert_eq!(decode(&opening[at..]).unwrap().unwrap().0, Frame::Hello { version: "2.38.0".into(), ping: true, tcp: false }, "ping stays, TCP goes");
-        assert_eq!(clear_tcp_in_opening(&mut format!("{NONE_LINE}\n").into_bytes()), Some(false), "no carrier: through as it is");
+        let opening = [b"Welcome to the device\n".as_slice(), format!("{HELLO_LINE}\n").as_bytes(), &hello, b"after"].concat();
+        let edited = |out: &[u8]| {
+            let at = out.len() - hello.len() - 5;
+            decode(&out[at..]).unwrap().unwrap().0
+        };
+        let mut whole = OpeningWatch::new(true);
+        let out = whole.feed(&opening);
+        assert!(whole.done() && whole.greeted());
+        assert_eq!(edited(&out), Frame::Hello { version: "2.38.0".into(), ping: true, tcp: false }, "ping stays, TCP goes");
+        let mut bytewise = OpeningWatch::new(true);
+        assert_eq!(fed_bytewise(&mut bytewise, &opening), out);
+        // 雜訊不等開場：那一行一完整就交出去。/ Noise does not wait for the opening: a line goes as soon as it is whole.
+        let mut early = OpeningWatch::new(true);
+        assert_eq!(early.feed(b"Welcome to the device\nLast lo"), b"Welcome to the device\n");
+        // 不限制時原樣交出。/ Without the limit it goes as it is.
+        let mut plain = OpeningWatch::new(false);
+        assert_eq!(fed_bytewise(&mut plain, &opening), opening);
+        // 64 KiB 以上的雜訊之後才打招呼、frame 又切開來：還是改得到（以前過了上限就原樣放行）。
+        // A greeting after more than 64 KiB of noise, with the frame split: still edited (it used to be let through past the limit).
+        let noise = "a login line\n".repeat(6000);
+        let mut long = OpeningWatch::new(true);
+        let mut out = long.feed(noise.as_bytes());
+        out.extend(long.feed(HELLO_LINE.as_bytes()));
+        assert!(!long.greeted(), "no newline yet: not a greeting");
+        out.extend(long.feed(b"\n"));
+        out.extend(fed_bytewise(&mut long, &[hello.as_slice(), b"after"].concat()));
+        assert_eq!(edited(&out), Frame::Hello { version: "2.38.0".into(), ping: true, tcp: false });
+        // 裝置說沒有：原樣交出。/ The device says none: through as it is.
+        let mut none = OpeningWatch::new(true);
+        assert_eq!(none.feed(format!("{NONE_LINE}\n").as_bytes()), format!("{NONE_LINE}\n").as_bytes());
+        assert!(none.done() && !none.greeted());
+    }
+
+    /// 裝置上的指令跑完卻沒有 agent 就是答案；ssh 自己失敗、被結束、已經說過的都不是。
+    /// A device-side command that ended with no agent is an answer; ssh's own failure, an ended ssh, or an opening that
+    /// already spoke are not.
+    #[test]
+    fn an_ended_command_without_an_agent_is_an_answer() {
+        let none = format!("\n{NONE_LINE}\n");
+        let ended = |fed: &[u8], code: Option<i32>| {
+            let mut w = OpeningWatch::new(false);
+            let mut out = w.feed(fed);
+            out.extend(w.finish(code));
+            String::from_utf8(out).unwrap()
+        };
+        // Windows 的 cmd 不認得 `exec`：什麼都沒寫到 stdout、結束碼 1。/ Windows' cmd knows no `exec`: nothing on stdout, exit 1.
+        assert_eq!(ended(b"", Some(1)), none);
+        assert_eq!(ended(b"Welcome to the device\r\n", Some(127)), format!("Welcome to the device\r\n{none}"), "login noise, then a missing program");
+        assert_eq!(ended(b"", Some(0)), none, "a ForceCommand that just ran and left");
+        assert_eq!(ended(b"", Some(SSH_OWN_FAILURE)), "", "ssh's own failure is a dropped link");
+        assert_eq!(ended(b"", None), "", "ended by a signal, or not exited in time");
+        assert_eq!(ended(b"", Some(-1)), "", "Windows' OpenSSH with no exit status received");
+        assert_eq!(ended(b"", Some(-1_073_741_510)), "", "a Windows ssh ended by Ctrl+C (STATUS_CONTROL_C_EXIT)");
+        assert_eq!(ended(format!("motd\n{NONE_LINE}\n").as_bytes(), Some(3)), format!("motd\n{NONE_LINE}\n"), "it said so itself");
+        assert_eq!(ended(format!("x{HELLO_LINE}\n").as_bytes(), Some(1)), format!("x{HELLO_LINE}\n{none}"), "only a line of its own counts");
+        // 受限 shell 把被擋的指令原樣印出來：裡面有那幾個字，但不是獨立一行。/ A restricted shell prints the refused
+        // command back: the words are in it, but not as a line of their own.
+        let echoed = format!("command not allowed: exec sh -c '...; echo {NONE_LINE}; exit 3'\n");
+        assert_eq!(ended(echoed.as_bytes(), Some(1)), format!("{echoed}{none}"));
+        // 打過招呼的不替它回答（frame 還沒到就斷了：原樣交出）。/ Once greeted it is not answered for (cut before the frame: as it is).
+        let mut w = OpeningWatch::new(true);
+        let mut out = w.feed(format!("{HELLO_LINE}\n").as_bytes());
+        assert!(w.greeted() && out.is_empty());
+        out.extend(w.finish(Some(1)));
+        assert_eq!(out, format!("{HELLO_LINE}\n").as_bytes());
     }
 
     #[test]

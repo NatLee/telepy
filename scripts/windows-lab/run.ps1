@@ -379,11 +379,16 @@ if (-not $SkipVpn) {
             $nrpt = WaitFor 'the NRPT rule' 30 { Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'telepy vpn' -and $_.Namespace -contains '.lab.telepy.test' } }
             $ad = Get-NetAdapter -IncludeHidden | Where-Object InterfaceDescription -match 'Wintun'
             $up = "route via if $($r.ifIndex) ($($r.InterfaceAlias)); adapter: $($ad.Name -join ',') [$($ad.InterfaceDescription -join ',')]; NRPT: $($nrpt.Namespace -join ',')"
-            # 跑著的時候裝置被登入幾次（每次 = sshd 的一個 Accepted）：一直重登代表 VPN 在反覆探測。只記錄。
-            # How often the device is logged into while it runs (one sshd "Accepted" each): repeated logins mean the VPN
-            # keeps probing. Recorded only.
+            # 跑著的時候裝置被登入幾次（每次 = sshd 的一個 Accepted）：只有 ssh -D 那一次。Telepy 知道這是 Windows 裝置，
+            # 不登入去找 carrier（還沒有 Windows 版）；以前每 2 秒登入一次。
+            # How often the device is logged into while it runs (one sshd "Accepted" each): only ssh -D's. Telepy knows
+            # it is a Windows device and does not log in to look for a carrier (none for Windows yet); it used to log in
+            # every 2 s.
             Start-Sleep -Seconds 15
             $logins = @(Get-WinEvent -FilterHashtable @{ LogName = 'OpenSSH/Operational'; StartTime = $since } -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'Accepted publickey for tpdev' }).Count
+            Must ($logins -le 2) "the device was logged into $logins times in about 20 s: the VPN keeps logging in"
+            Must ((VpnLog $v) -match 'no carrier for Windows devices') "telepy vpn never said a Windows device has no carrier:`n$(VpnLog $v)"
+            Must ((VpnLog $v) -notmatch 'is not recognized') "telepy vpn ran a POSIX command on the Windows device:`n$(VpnLog $v)"
             $tp = TelepyPid $v
             Must ([bool]$tp) 'telepy.exe not found under its console'
             SendCtrlC $tp
