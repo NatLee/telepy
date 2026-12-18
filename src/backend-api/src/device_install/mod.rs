@@ -512,7 +512,14 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     };
     let host_keys = state.gateway.host_public_keys();
     let known = crate::scripts::known_hosts_lines(&alias, &host_keys);
-    let settings = plan::settings(&p, &names, &alias, !host_keys.is_empty());
+    let mut settings = plan::settings(&p, &names, &alias, !host_keys.is_empty());
+    // 哪條通道、哪台 Telepy：伺服器自己知道，跟一鍵加入一樣寫上（不靠舊檔有沒有；沒設公開網址時才沿用舊檔的 SERVER）。
+    // Which tunnel and which Telepy: the server knows both, so it writes them as the join does (not only when an older
+    // file had them; the older file's SERVER is kept only when no public URL is set).
+    settings.push(plan::Setting { key: "TUNNEL_ID", value: tunnel.id.to_string() });
+    if let Some(base) = state.config.public_base() {
+        settings.push(plan::Setting { key: "SERVER", value: base });
+    }
     let Some(old_conn) = state.gateway.forward_conn(port) else {
         return Ok(run.fail("install", "device_offline", "the device went offline".into()).await);
     };

@@ -194,6 +194,9 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
     assert!(!rec.contains(&token) && !r.out.contains(&token[5..]), "neither the settings nor the output shows the token");
     let conf = telepy_server::device_install::conf::Conf::parse(&rec);
     assert_eq!(conf.check(), Ok(()), "{rec}");
+    // 版面跟 Telepy 從伺服器重裝寫的一樣：Conf::render 的分組與順序（服務那幾行在 Telepy 的那組）。
+    // The same layout a reinstall from Telepy leaves: Conf::render's groups and order (the service lines in Telepy's).
+    assert_eq!(conf.render(), rec, "the join's settings are laid out as Conf::render lays them out");
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(&record).unwrap().permissions().mode() & 0o777, 0o600);
     // Telepy 記下了腳本偵測到的環境。/ Telepy recorded what the script found.
@@ -416,6 +419,7 @@ async fn without_any_ssh_client_the_join_uses_the_built_in_one() {
     for needle in ["CLIENT=builtin\n", "KEY_FORMAT=openssh\n", "KEEPALIVE=30\n", "WAY=ssh\n", "-ws.bin\n"] {
         assert!(rec.contains(needle), "missing {needle:?} in the settings:\n{rec}");
     }
+    assert_eq!(telepy_server::device_install::conf::Conf::parse(&rec).render(), rec, "laid out as Conf::render lays it out");
     assert!(names.iter().any(|n| n.ends_with("-ws.bin")) && !names.iter().any(|n| n.ends_with("-ws.sh")), "the client binary, no wrapper: {names:?}");
     // 內建 client 的指令也由同一支啟動腳本從設定檔組出來。/ The built-in client's command comes from the same launcher and settings.
     let launcher = ssh_dir.join(names.iter().find(|n| n.ends_with(".sh")).unwrap());

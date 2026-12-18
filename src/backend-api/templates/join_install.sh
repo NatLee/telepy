@@ -52,6 +52,8 @@
 # Without sudo the tunnel runs as a user service (systemd --user / LaunchAgent), which may stop when you log out.
 # Runs on POSIX sh, BusyBox ash included (no bash, GNU tools, python or curl assumed; wget / uclient-fetch work).
 set -eu
+# BSD grep (macOS) honours GREP_OPTIONS from the environment (-m1 drops lines, --color=always adds escapes).
+unset GREP_OPTIONS 2>/dev/null || true
 
 TELEPY_URL='${server_url}'
 
@@ -697,7 +699,8 @@ main() {
 
     TMP=$(mktemp -d 2>/dev/null || mktemp -d -t telepy-join) || die "cannot create a temporary directory"
     chmod 700 "$TMP"
-    trap 'rm -rf "$TMP"' EXIT INT TERM
+    # The installer's temporary settings folder too, when the join ends before ti_install cleans it.
+    trap 'rm -rf "$TMP" || :; [ -z "${TI_TMP:-}" ] || rm -rf "$TI_TMP" || :' EXIT INT TERM
     SELF_CHECK=""
     self_check "$0"
 
@@ -1505,9 +1508,8 @@ main() {
     note_earlier_layout
     TI_BEFORE_START=stop_earlier_loop
     case "$VIA_WEB" in 1) WAY=websocket ;; 2) WAY=auto ;; *) WAY=ssh ;; esac
+    # Values in any order: ti_install lays the file out (ti_arrange), the same way for every writer.
     ti_begin || die "$TI_ERROR"
-    ti_note "Telepy tunnel settings. The service reads this file: edit a line, then restart the service."
-    ti_note "Telepy's: rewritten on the next reinstall from Telepy."
     ti_set TUNNEL_ID "$TUNNEL_ID"
     ti_set SERVER "$TELEPY_URL"
     ti_set CLIENT "$CLIENT"
@@ -1526,7 +1528,6 @@ main() {
         ti_set USER_AGENT "$CARRIER_UA"
     fi
     ti_set FORWARD "$SSH_HOST:$SSH_PORT"
-    ti_note "This machine's: kept on a reinstall."
     ti_set KEY "$KEY"
     ti_set KEEPALIVE 30
     if [ "$CLIENT" = openssh ]; then
@@ -1545,7 +1546,6 @@ main() {
             [ -z "$CARRIED" ] || say "kept from the earlier settings of this install: $CARRIED"
         fi
     fi
-    ti_note "A record of the install; nothing reads these to connect."
     ti_set INSTALLED_AT "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)"
     ti_set INSTALLER "$CURRENT_USER"
     ti_set SYSTEM "$DISTRO ($OS $ARCH)"
@@ -1557,7 +1557,6 @@ main() {
     ti_set KEY_FORMAT "$KEY_FORMAT"
     ti_set COMPAT "$COMPAT"
     if [ -n "$DB_KH" ]; then
-        ti_note "What this install added to files it shares with others."
         ti_set DBCLIENT_KNOWN_HOSTS "$DB_KH"
         printf '%s\n' "$DB_KH_LINES" > "$TMP/db_kh_lines"
         while IFS= read -r l; do ti_add KNOWN_HOSTS_LINE "$l"; done < "$TMP/db_kh_lines"

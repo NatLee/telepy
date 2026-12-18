@@ -28,8 +28,41 @@ pub const INSTALL_LIB_MARK: &str = "# @@telepy_install_lib@@\n";
 /// the service file. The join script and the script Telepy sends for a reinstall both carry this text, so the files
 /// they leave are the same.
 pub fn install_lib() -> String {
-    INSTALL_LIB.replace(LAUNCHER_MARK, LAUNCHER)
+    INSTALL_LIB.replace(LAUNCHER_MARK, LAUNCHER).replace(ORDER_MARK, &order_function())
 }
+
+const ORDER_MARK: &str = "# @@telepy_key_order@@\n";
+const ORDER_END: &str = "TELEPY_KEY_ORDER";
+
+/// 安裝程式排檔案用的 `ti_order`：第一行是檔頭，再來每組一行註解（`#` 開頭）接著它的鍵，照 [`KEYS`] 的順序，最後是
+/// 不認得的鍵那一組的註解。由這裡產生，
+/// 所以加入腳本、Telepy 送去的重裝腳本與 [`Conf::render`] 排出來的一樣，不必各抄一份。
+/// The installer's `ti_order`: the file's head line, then each group's comment line (starting with `#`) followed by
+/// its keys, in the order of [`KEYS`], and last the comment for keys it does not know. Made here, so the join, a reinstall from Telepy and [`Conf::render`] lay the
+/// file out the same way without a copy of the list.
+fn order_function() -> String {
+    let mut s = format!("ti_order() {{\ncat <<'{ORDER_END}'\n{HEADER}\n");
+    let mut group = None;
+    for k in KEYS {
+        if group != Some(k.group) {
+            group = Some(k.group);
+            s.push_str(k.group.note());
+            s.push('\n');
+        }
+        s.push_str(k.name);
+        s.push('\n');
+    }
+    s.push_str(UNKNOWN_NOTE);
+    s.push('\n');
+    s.push_str(ORDER_END);
+    s.push_str("\n}\n");
+    s
+}
+
+/// 檔案的第一行。/ The file's first line.
+pub const HEADER: &str = "# Telepy tunnel settings. The service reads this file: edit a line, then restart the service.";
+/// 不在 [`KEYS`] 上的鍵放在這行下面。/ Keys that are not in [`KEYS`] go under this line.
+pub const UNKNOWN_NOTE: &str = "# Not Telepy's.";
 
 /// 一個鍵屬於誰。/ Who a key belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +75,18 @@ pub enum Group {
     Record,
     /// 這個安裝在共用檔案裡加過的東西。/ What this install added to files it shares.
     Shared,
+}
+
+impl Group {
+    /// 檔案裡這一組前面那行註解。/ The comment line before this group in the file.
+    pub fn note(self) -> &'static str {
+        match self {
+            Group::Telepy => "# Telepy's: rewritten on the next reinstall from Telepy.",
+            Group::Machine => "# This machine's: kept on a reinstall.",
+            Group::Record => "# A record of the install; nothing reads these to connect.",
+            Group::Shared => "# What this install added to files it shares with others.",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -234,7 +279,7 @@ impl Conf {
     /// 寫成檔案內容：照 [`KEYS`] 的順序分組，每組前面一行註解；不認得的鍵放最後。
     /// The file's text: grouped in the order of [`KEYS`], a comment line before each group; unknown keys go last.
     pub fn render(&self) -> String {
-        let mut out = String::from("# Telepy tunnel settings. The service reads this file: edit a line, then restart the service.\n");
+        let mut out = format!("{HEADER}\n");
         let mut group = None;
         for k in KEYS {
             let values = if k.repeat { self.all(k.name) } else { self.get(k.name).into_iter().collect() };
@@ -243,12 +288,8 @@ impl Conf {
             }
             if group != Some(k.group) {
                 group = Some(k.group);
-                out.push_str(match k.group {
-                    Group::Telepy => "# Telepy's: rewritten on the next reinstall from Telepy.\n",
-                    Group::Machine => "# This machine's: kept on a reinstall.\n",
-                    Group::Record => "# A record of the install; nothing reads these to connect.\n",
-                    Group::Shared => "# What this install added to files it shares with others.\n",
-                });
+                out.push_str(k.group.note());
+                out.push('\n');
             }
             for v in values {
                 out.push_str(&format!("{}={v}\n", k.name));
@@ -256,7 +297,8 @@ impl Conf {
         }
         let unknown: Vec<&(String, String)> = self.pairs.iter().filter(|(k, _)| def(k).is_none()).collect();
         if !unknown.is_empty() {
-            out.push_str("# Not Telepy's.\n");
+            out.push_str(UNKNOWN_NOTE);
+            out.push('\n');
             for (k, v) in unknown {
                 out.push_str(&format!("{k}={v}\n"));
             }
@@ -400,6 +442,80 @@ mod tests {
         assert!(INSTALL_LIB.contains(&format!("printf 'FORMAT={FORMAT}\\nINSTALL_ID=%s\\n' \"$TI_ID\"")), "ti_begin starts the file with its format and id");
         for k in KEYS.iter().filter(|k| k.required && !["FORMAT", "INSTALL_ID"].contains(&k.name)) {
             assert!(written.iter().any(|w| w == k.name), "no script writes the required key {}", k.name);
+        }
+    }
+
+    /// 寫檔的人用什麼順序設值都可以：安裝程式寫進去之前照 [`Conf::render`] 的版面排（同一份清單產生的 `ti_order`），
+    /// 值一個字都不變，重複的鍵保持原來的先後，不認得的鍵放最後；暫存檔在只有自己進得去的資料夾。任何一行變了、少了或多了就不寫。
+    /// Writers may set values in any order: before the file is written the installer lays it out as [`Conf::render`]
+    /// does (`ti_order`, made from the same list), with every value as it was, a repeated key's lines in their order
+    /// and unknown keys last, in a private temporary folder. A changed, lost or doubled line means nothing is written.
+    #[test]
+    fn the_installer_lays_the_settings_out_as_render_does() {
+        let lib = install_lib();
+        assert!(lib.contains(&order_function()) && !lib.contains("@@telepy_key_order@@"));
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("arrange.sh");
+        // 跟一鍵加入、伺服器端重裝一樣，值的順序是亂的：ti_install 最後才補服務那幾行，載體與紀錄也是後來才補。
+        // Values out of order, as the join and a reinstall from Telepy set them: ti_install adds the service lines last,
+        // the carrier and the record come late too.
+        std::fs::write(
+            &script,
+            format!(
+                "set -eu\nTI_ID=k7m2q9xd\n{lib}\nti_begin || exit 3\n\
+                 ti_set INSTALLED_AT 2026-12-18T00:00:00Z\nti_set KEY '/home/pi/.ssh/my key'\nti_add ARG -o\n\
+                 ti_add ARG 'ProxyCommand=ssh -W %h:%p a=b@jump \\x $HOME'\nti_set CLIENT openssh\nti_set FORWARD localhost:22\n\
+                 ti_set CLIENT_BIN /usr/bin/ssh\nti_set GATEWAY_USER telepy\nti_set GATEWAY_HOST gw.example\nti_set KEEPALIVE 30\n\
+                 ti_add KNOWN_HOSTS_LINE 'gw ssh-ed25519 AAAA1'\nti_set DBCLIENT_KNOWN_HOSTS /root/.ssh/known_hosts\n\
+                 ti_add KNOWN_HOSTS_LINE 'gw ssh-rsa AAAA2'\nti_set WAY auto\nti_set TUNNEL_ID 7\nti_set KEEPALIVE 0\n\
+                 printf 'MINE=kept \\n' >> \"$TI_NEW\"\nti_set SERVICE systemd\nti_set RUN_USER pi\n\
+                 cp \"$TI_NEW\" \"$TI_NEW.before\"; cat \"$TI_NEW\"; echo @@\n\
+                 ti_arrange || {{ echo \"failed: $TI_ERROR\"; exit 4; }}\ncat \"$TI_NEW\"; echo @@\n\
+                 ls -ld \"$TI_TMP\" | cut -c1-10; case \"$TI_NEW\" in \"$TI_TMP\"/*) echo private ;; esac; echo @@\n\
+                 ti_order() {{ :; }}\ncp \"$TI_NEW.before\" \"$TI_NEW\"\n\
+                 if ti_arrange; then echo kept; else echo \"refused: $TI_ERROR\"; fi\ncat \"$TI_NEW\"; echo @@\n\
+                 ti_order() {{ printf '# h\\n# g\\nKEY\\nKEY\\n# n\\n'; }}\ncp \"$TI_NEW.before\" \"$TI_NEW\"\n\
+                 if ti_arrange; then echo kept; else echo \"refused: $TI_ERROR\"; fi\ncat \"$TI_NEW\"; echo @@\n\
+                 unset -f ti_order; ti_order() {{ printf '%s\\n' '# h' '# g' FORMAT INSTALL_ID KEY '# n'; }}\n\
+                 sort() {{ return 127; }}\ncp \"$TI_NEW.before\" \"$TI_NEW\"\n\
+                 if ti_arrange; then echo kept; else echo \"refused: $TI_ERROR\"; fi\nunset -f sort; echo @@\n\
+                 mv() {{ return 1; }}\nti_set KEY /elsewhere; r=$?\nunset -f mv\n\
+                 echo \"broken=[$TI_BROKEN] status=$r\"; grep -c '^KEY=/home/pi' \"$TI_NEW\"; echo @@\n\
+                 d=$TI_TMP; rm -f \"$TI_NEW.before\"; ti_drop_new; if [ -d \"$d\" ]; then echo left-a-folder; fi; echo \"[$TI_NEW][$TI_TMP]\"\n"
+            ),
+        )
+        .unwrap();
+        // mktemp -d in TMPDIR, or (TMPDIR unusable) mkdir under HOME; a grep option from the caller's environment
+        // (BSD grep honours it) must change nothing.
+        let home = dir.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        for (sh, tmpdir) in shells().into_iter().flat_map(|sh| [(sh, dir.path().to_path_buf()), (sh, dir.path().join("missing"))]) {
+            let o = std::process::Command::new(sh)
+                .arg(&script)
+                .env("TMPDIR", &tmpdir)
+                .env("HOME", &home)
+                .env("GREP_OPTIONS", "-m1 --color=always")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&o.stdout).into_owned();
+            let parts: Vec<&str> = out.split("@@\n").collect();
+            assert!(o.status.success() && parts.len() == 8, "{sh}: {out}{}", String::from_utf8_lossy(&o.stderr));
+            assert_eq!(parts[2], "drwx------\nprivate\n", "{sh} {tmpdir:?}: the settings are in a folder only this account can enter");
+            let (before, after) = (parts[0], parts[1]);
+            assert_eq!(after, Conf::parse(before).render(), "{sh}: laid out as render lays it out");
+            assert_eq!(Conf::parse(after).render(), after, "{sh}: already in order");
+            assert!(after.starts_with(&format!("{HEADER}\n{}\nFORMAT=1\nINSTALL_ID=k7m2q9xd\nTUNNEL_ID=7\n", Group::Telepy.note())), "{sh}:\n{after}");
+            assert!(after.contains("SERVICE=systemd\nRUN_USER=pi\n# This machine's") && after.contains("KEEPALIVE=0\n"), "{sh}: the service lines are Telepy's, the last value of a key wins:\n{after}");
+            assert!(after.contains("ARG=-o\nARG=ProxyCommand=ssh -W %h:%p a=b@jump \\x $HOME\n"), "{sh}: values as written, repeated lines in order:\n{after}");
+            assert!(after.contains("KNOWN_HOSTS_LINE=gw ssh-ed25519 AAAA1\nKNOWN_HOSTS_LINE=gw ssh-rsa AAAA2\n"), "{sh}:\n{after}");
+            assert!(after.ends_with(&format!("{UNKNOWN_NOTE}\nMINE=kept \n")), "{sh}: an unknown key last, its trailing space kept:\n{after}");
+            assert!(parts[3].starts_with("refused: the settings could not be put in order") && parts[3].contains("MINE=kept"), "{sh}: no list (an installer without its order) refuses and leaves the file as it was: {}", parts[3]);
+            assert!(parts[4].starts_with("refused: the settings could not be put in order\n") && parts[4].contains("MINE=kept"), "{sh}: a value line twice refuses: {}", parts[4]);
+            assert_eq!(parts[5], "refused: the settings could not be put in order\n", "{sh}: a sort that fails cannot make both sides empty and equal");
+            assert_eq!(parts[6], "broken=[cannot rewrite KEY in the settings] status=0\n1\n", "{sh}: a failed rewrite marks the settings broken and leaves the file whole");
+            assert_eq!(out.rsplit("@@\n").next(), Some("[][]\n"), "{sh}: the temporary folder goes, and with it the names: {out}");
+            assert!(std::fs::read_dir(&home).unwrap().next().is_none(), "{sh}: nothing left in HOME");
         }
     }
 

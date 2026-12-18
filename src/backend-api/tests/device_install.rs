@@ -457,7 +457,12 @@ fn shown(home: &Path, install: &str) -> String {
 /// 新格式的安裝的設定檔。/ A new-layout install's settings file.
 fn settings_of(home: &Path, install: &str) -> String {
     let text = std::fs::read_to_string(home.join(format!(".ssh/telepy-{install}.install"))).unwrap();
-    assert_eq!(telepy_server::device_install::conf::Conf::parse(&text).check(), Ok(()), "{text}");
+    let conf = telepy_server::device_install::conf::Conf::parse(&text);
+    assert_eq!(conf.check(), Ok(()), "{text}");
+    // 跟一鍵加入寫的同一個版面（Conf::render 的分組與順序），也帶著哪條通道。/ The join's layout (Conf::render's groups
+    // and order), and which tunnel it is.
+    assert_eq!(conf.render(), text, "a reinstall from Telepy lays the settings out as Conf::render does");
+    assert!(conf.get("TUNNEL_ID").is_some_and(|t| t.parse::<i64>().is_ok()), "{text}");
     text
 }
 
@@ -716,7 +721,7 @@ async fn updating_the_files_moves_an_earlier_install_to_the_settings_layout_with
     lab.disconnect_device(&dev).await;
     // 較早格式、用代號取名的迴圈（一鍵加入以前裝的那種）。/ An earlier-layout loop named after the id (what the join used to install).
     let (old_runner, _old) = start_id_loop(&lab, &dev, &home, &before).await;
-    std::fs::write(home.join(format!(".ssh/telepy-{before}.install")), format!("INSTALL_ID={before}\nINSTALLER=pi\nSYSTEM=Lab (Linux test)\nCLIENT=OpenSSH_9.9\nKEEPALIVE=ssh\nCARRIER=none\n")).unwrap();
+    std::fs::write(home.join(format!(".ssh/telepy-{before}.install")), format!("INSTALL_ID={before}\nTUNNEL_ID=999\nSERVER=https://old.example\nINSTALLER=pi\nSYSTEM=Lab (Linux test)\nCLIENT=OpenSSH_9.9\nKEEPALIVE=ssh\nCARRIER=none\n")).unwrap();
     std::fs::write(home.join(format!(".ssh/telepy-{before}-uninstall.sh")), "#!/bin/sh\n").unwrap();
     stub_crontab(&home, &format!("0 3 * * * echo keep-me\n@reboot {} >/dev/null 2>&1\n", old_runner.display()));
 
@@ -736,10 +741,12 @@ async fn updating_the_files_moves_an_earlier_install_to_the_settings_layout_with
     assert_eq!((r.json["view"]["layout"].as_str(), r.json["view"]["update"]["possible"].as_bool()), (Some("settings"), Some(false)), "{}", r.json["view"]);
     assert_eq!(lab.app.get(&format!("/api/reverse/server/keys/{id}"), Some(&alice.token)).await.json["way_in"], way_before, "the recorded way in is untouched");
     // 新安裝：同一把金鑰、同一台伺服器與 port、這台機器自己的選項留著；舊紀錄裡的安裝資訊帶過來，意思不同的同名欄位不帶。
+    // 哪條通道由伺服器寫（舊檔寫錯的也蓋掉）；沒設公開網址，SERVER 照舊檔。
     // The new install: the same key, server and port, the machine's own options kept; the old record's install facts
-    // come along, its same-named fields of another meaning do not.
+    // come along, its same-named fields of another meaning do not. The server writes which tunnel it is (over a wrong
+    // one in the old file); with no public URL set, SERVER is the old file's.
     let conf = settings_of(&home, &after);
-    for needle in ["WAY=ssh\n", "CLIENT=openssh\n", "GATEWAY_HOST=127.0.0.1\n", &format!("GATEWAY_PORT={}\n", lab.gw_port), &format!("KEY={}\n", dev.key.path.display()), "KEEPALIVE=5\n", "ARG=-F\nARG=/dev/null\n", "ARG=LogLevel=ERROR\n", "INSTALLER=pi\n", "SYSTEM=Lab (Linux test)\n", "SERVICE=loop\n"] {
+    for needle in ["WAY=ssh\n", "CLIENT=openssh\n", "GATEWAY_HOST=127.0.0.1\n", &format!("GATEWAY_PORT={}\n", lab.gw_port), &format!("KEY={}\n", dev.key.path.display()), "KEEPALIVE=5\n", "ARG=-F\nARG=/dev/null\n", "ARG=LogLevel=ERROR\n", "INSTALLER=pi\n", "SYSTEM=Lab (Linux test)\n", "SERVICE=loop\n", &format!("TUNNEL_ID={id}\n"), "SERVER=https://old.example\n"] {
         assert!(conf.contains(needle), "missing {needle:?} in:\n{conf}");
     }
     assert!(!conf.contains("OpenSSH_9.9") && !conf.contains("KEEPALIVE=ssh") && !conf.contains("CARRIER="), "{conf}");
@@ -1037,7 +1044,9 @@ async fn switching_moves_the_service_to_a_fresh_install_id_and_back() {
     assert!(runner.contains(&format!("ProxyCommand=/bin/sh '{}/.ssh/telepy-{after}.sh' carrier", home.display())), "the launcher itself is the ProxyCommand: {runner}");
     let wrapper = runner.lines().find(|l| l.starts_with("through: ")).unwrap_or_default().to_string();
     assert!(wrapper.contains(&format!("--tcp 127.0.0.1:{} ", lab.gw_port)) && wrapper.contains("/ws/gateway/"), "{runner}");
-    assert!(settings_of(&home, &after).contains("WAY=auto\n") && !home.join(format!(".ssh/telepy-{after}-ws.sh")).exists(), "no wrapper file any more");
+    let conf = settings_of(&home, &after);
+    assert!(conf.contains("WAY=auto\n") && !home.join(format!(".ssh/telepy-{after}-ws.sh")).exists(), "no wrapper file any more");
+    assert!(conf.contains(&format!("TUNNEL_ID={id}\n")) && conf.contains(&format!("SERVER={}\n", public.trim_end_matches('/'))), "which tunnel, and this server's public address: {conf}");
     if cached {
         assert!(home.join(format!(".ssh/telepy-{after}-ws.bin")).is_file() && wrapper.contains(&format!("telepy-{after}-ws.bin")), "the prebuilt carrier was downloaded and checked: {wrapper}");
         assert!(!home.join(format!(".ssh/telepy-{after}-ws.py")).exists(), "python3 was not needed");
