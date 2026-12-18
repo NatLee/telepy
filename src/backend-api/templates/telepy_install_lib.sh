@@ -13,6 +13,12 @@
 # failure ti_install returns 1 and TI_ERROR says what failed (nothing is half-written: files are moved into place).
 # Names used here start with ti_ / TI_ (sh has no locals).
 
+# BSD grep (macOS) still honours GREP_OPTIONS from the caller's environment: -m1 would drop lines, --color=always
+# would put escapes into keys. Nothing here wants one.
+unset GREP_OPTIONS 2>/dev/null || true
+# Nothing inherited: an undo (which never runs ti_begin) must not clean a folder some environment named.
+TI_NEW=""; TI_TMP=""; TI_BROKEN=""
+
 ti_q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 ti_base() { printf '%s/telepy-%s' "$TI_DIR" "$TI_ID"; }
 ti_conf() { printf '%s.install' "$(ti_base)"; }
@@ -23,34 +29,97 @@ ti_sys() { if ti_root; then "$@"; else $TI_SUDO "$@"; fi; }
 
 # Start the settings afresh, in a private temporary file (the folder they go to may need sudo to write: ti_install
 # puts them into place).
+# Every temporary file of the settings is in a folder of their own, made exclusively (mktemp -d, else mkdir, which
+# fails when the name exists): in a shared /tmp nobody can have put a file or a link under a name the installer
+# then writes the settings into.
 ti_begin() {
     TI_ERROR=""
-    TI_NEW=$( umask 077; mktemp "${TMPDIR:-/tmp}/telepy-settings.XXXXXX" 2>/dev/null ) || TI_NEW=""
-    if [ -z "$TI_NEW" ]; then
-        TI_NEW="${HOME:-/tmp}/.telepy-settings.$TI_ID"
-        ( umask 077; : > "$TI_NEW" ) || { TI_ERROR="cannot write a temporary file for the settings"; return 1; }
+    # TI_TMP names the folder only once this run has made it: the join's exit trap removes whatever it names.
+    TI_TMP=$( umask 077; mktemp -d "${TMPDIR:-/tmp}/telepy-settings.XXXXXX" 2>/dev/null ) || TI_TMP=""
+    if [ -z "$TI_TMP" ]; then
+        ti_try="${HOME:-/tmp}/.telepy-settings.$TI_ID.$$"
+        ( umask 077; mkdir "$ti_try" ) 2>/dev/null || { TI_ERROR="cannot make a private temporary folder for the settings"; return 1; }
+        TI_TMP=$ti_try
     fi
+    TI_NEW="$TI_TMP/settings"
+    TI_BROKEN=""
     # What the file is comes first: the launcher refuses a file without these two.
-    printf 'FORMAT=1\nINSTALL_ID=%s\n' "$TI_ID" > "$TI_NEW"
+    printf 'FORMAT=1\nINSTALL_ID=%s\n' "$TI_ID" > "$TI_NEW" || { ti_drop_new; TI_ERROR="cannot write a temporary file for the settings"; return 1; }
 }
+# A write to the settings being made failed (a full disk): the install refuses them. ti_set / ti_add still return 0
+# for it, because the join calls them under set -e and would end there without a word; ti_install says what failed.
+ti_broken() { [ -n "$TI_BROKEN" ] || TI_BROKEN=$1; }
 # One line. An empty value writes nothing; a value that holds a newline is refused (it would become another line).
 ti_add() {
     [ -n "$2" ] || return 0
     case "$2" in *"
 "*) TI_ERROR="the value of $1 holds a line break"; return 1 ;; esac
-    printf '%s=%s\n' "$1" "$2" >> "$TI_NEW"
+    printf '%s=%s\n' "$1" "$2" >> "$TI_NEW" || ti_broken "cannot write $1 into the settings"
+    return 0
 }
 # One value for a key: an earlier line of it goes.
 ti_set() {
-    if grep -q "^$1=" "$TI_NEW" 2>/dev/null; then
-        grep -v "^$1=" "$TI_NEW" > "$TI_NEW.tmp"
-        cat "$TI_NEW.tmp" > "$TI_NEW"
-        rm -f "$TI_NEW.tmp"
-    fi
+    # grep's 1 = no such line yet; 2 = the file could not be read, which is not "absent".
+    # (Written so that set -e, under which the join calls this, does not end the script on a 1.)
+    ti_st=0
+    grep -q "^$1=" "$TI_NEW" 2>/dev/null || ti_st=$?
+    case $ti_st in
+        0)  # grep -v finds at least FORMAT: its status is a real failure.
+            if grep -v "^$1=" "$TI_NEW" > "$TI_NEW.tmp" && mv -f "$TI_NEW.tmp" "$TI_NEW"; then :; else
+                rm -f "$TI_NEW.tmp"
+                ti_broken "cannot rewrite $1 in the settings"
+            fi ;;
+        1) ;;
+        *) ti_broken "cannot read the settings to set $1" ;;
+    esac
     ti_add "$1" "$2"
 }
-# A comment line (the groups of the file).
-ti_note() { printf '# %s\n' "$1" >> "$TI_NEW"; }
+# The file's layout: its head line, then each group's comment line followed by the group's keys, and last the comment
+# for keys it does not list. Filled in by the server from conf::KEYS (the list Conf::render uses too).
+# @@telepy_key_order@@
+# Put the settings in that layout, once, right before the file is written. Callers set values in whatever order
+# suits them (a later ti_set moves its key to the end): the join and a rename / switch / update from Telepy then
+# leave the same file. A repeated key keeps the order of its lines; the value lines before and after must be the
+# same, else nothing is written.
+ti_arrange() {
+    ti_known=$(ti_order | sed -n '/^[A-Z_][A-Z_]*$/p' | tr '\n' '|')
+    ti_known=${ti_known%|}
+    rm -f "$TI_NEW.arranged"
+    ti_order | {
+        IFS= read -r ti_line && printf '%s\n' "$ti_line"
+        ti_pending=""
+        while IFS= read -r ti_line; do
+            case "$ti_line" in "#"*) ti_pending=$ti_line; continue ;; esac
+            ti_lines=$(grep "^$ti_line=" "$TI_NEW") || continue
+            [ -z "$ti_pending" ] || printf '%s\n' "$ti_pending"
+            ti_pending=""
+            printf '%s\n' "$ti_lines"
+        done
+        # What is left is not on the list (ti_pending is now its comment, the list's last line).
+        ti_lines=$(grep -v -E "^(#|\$|($ti_known)=)" "$TI_NEW") || ti_lines=""
+        [ -z "$ti_lines" ] || printf '%s\n%s\n' "$ti_pending" "$ti_lines"
+    } > "$TI_NEW.arranged"
+    # The same value lines, byte for byte, only in another order (sed and sort, not grep: nothing a grep option
+    # could change); a write that stopped half-way (a full disk) shows here too.
+    # Both sides must have been read (a missing sort would make both empty, hence equal).
+    ti_was=$(ti_values_of "$TI_NEW") || ti_was=""
+    ti_is=$(ti_values_of "$TI_NEW.arranged") || ti_is=""
+    if [ -z "$ti_known" ] || [ -z "$ti_was" ] || [ "$ti_was" != "$ti_is" ]; then
+        rm -f "$TI_NEW.arranged"
+        TI_ERROR="the settings could not be put in order"
+        return 1
+    fi
+    mv -f "$TI_NEW.arranged" "$TI_NEW" || { rm -f "$TI_NEW.arranged"; TI_ERROR="the settings could not be put in order"; return 1; }
+}
+# Value lines sorted; fails when sed or sort does (byte-wise: a value in another encoding than the locale's is
+# still just bytes).
+ti_values_of() {
+    LC_ALL=C sed '/^#/d; /^$/d' "$1" > "$1.values" || { rm -f "$1.values"; return 1; }
+    LC_ALL=C sort "$1.values"
+    ti_sorted=$?
+    rm -f "$1.values"
+    return "$ti_sorted"
+}
 # Copy the lines of these keys from an older settings file as they are (this never leaves the device, so a proxy
 # address with a password in it is carried without Telepy seeing it). Keys already set are left alone.
 ti_carry() {
@@ -65,6 +134,13 @@ ti_carry() {
 }
 # A value of the settings being written.
 ti_get() { sed -n "s/^$1=//p" "$TI_NEW" 2>/dev/null | tail -n 1; }
+# The temporary settings and their folder, once they are in place or given up.
+ti_drop_new() {
+    [ -z "${TI_NEW:-}" ] || rm -f "$TI_NEW" "$TI_NEW.tmp" "$TI_NEW.arranged" "$TI_NEW.values" "$TI_NEW.arranged.values" 2>/dev/null
+    [ -z "${TI_TMP:-}" ] || rmdir "$TI_TMP" 2>/dev/null
+    TI_NEW=""; TI_TMP=""
+    return 0
+}
 
 # Write a file beside its place, then move it there: a service never reads half a file. $1 path, $2 mode, text on
 # stdin. Written as this account where it may (its own home), else as root (a system file, or the home of the
@@ -241,7 +317,7 @@ ti_stop_service() {
 # Everything this install wrote, the key excepted (it is the account's, and another server may use it).
 ti_remove() {
     ti_stop
-    rm -f "${TI_NEW:-}" 2>/dev/null
+    ti_drop_new
     for ti_f in "$(ti_conf)" "$(ti_conf).telepy-new" "$(ti_launcher)" "$(ti_base).known_hosts" "$(ti_base)-ws.bin" "$(ti_base)-ws.py" "$(ti_base).pid"; do
         rm -f "$ti_f" 2>/dev/null || ti_sys rm -f "$ti_f" 2>/dev/null
     done
@@ -326,6 +402,8 @@ ti_install() {
     case $- in *e*) ti_errexit=1; set +e ;; *) ti_errexit=0 ;; esac
     ti_install_steps
     ti_result=$?
+    # Whatever happened, the temporary settings go (a check that failed early returned before its own cleanup).
+    ti_drop_new
     [ "$ti_errexit" != 1 ] || set -e
     return "$ti_result"
 }
@@ -333,15 +411,16 @@ ti_install_steps() {
     TI_RUNNING=unknown; TI_BOOT=unknown; TI_AS=$TI_USER; TI_SU=""; TI_REPLACED=""; TI_LEFT=""
     ti_place || return 1
     if [ "$TI_SERVICE" = loop ]; then ti_loop_as || return 1; fi
-    ti_note "How it is started."
     ti_set SERVICE "$TI_SERVICE" && ti_set SERVICE_NAME "$TI_NAME" && ti_set SERVICE_FILE "$TI_FILE" && ti_set RUN_USER "$TI_AS" || return 1
+    [ -z "$TI_BROKEN" ] || { TI_ERROR=$TI_BROKEN; return 1; }
     grep -q '^FORMAT=' "$TI_NEW" && grep -q "^INSTALL_ID=$TI_ID\$" "$TI_NEW" || { TI_ERROR="the settings were not started with ti_begin"; return 1; }
     for ti_key in CLIENT CLIENT_BIN GATEWAY_USER GATEWAY_HOST FORWARD; do
         [ -n "$(ti_get "$ti_key")" ] || { TI_ERROR="the settings have no $ti_key"; return 1; }
     done
-    ti_write_launcher || { rm -f "$TI_NEW"; return 1; }
-    ti_put "$(ti_conf)" 600 < "$TI_NEW" || { rm -f "$TI_NEW"; return 1; }
-    rm -f "$TI_NEW"
+    ti_arrange || return 1
+    ti_write_launcher || return 1
+    ti_put "$(ti_conf)" 600 < "$TI_NEW" || return 1
+    ti_drop_new
     ti_own
     ti_check || return 1
     case "$TI_SERVICE" in

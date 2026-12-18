@@ -36,7 +36,7 @@ fn installer_vars(plan: &Plan, names: &Names) -> String {
 /// sudo is written, what `systemctl --user` needs.
 fn head(plan: &Plan, title: &str) -> String {
     let sudo = if plan.sudo { "sudo -n" } else { "" };
-    format!("# {title}\nout() {{ printf 'TELEPY|%s|%s|%s\\n' \"$1\" \"$2\" \"$3\"; }}\nS='{sudo}'\nexport XDG_RUNTIME_DIR=\"${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}\"\n")
+    format!("# {title}\nunset GREP_OPTIONS 2>/dev/null || true\nout() {{ printf 'TELEPY|%s|%s|%s\\n' \"$1\" \"$2\" \"$3\"; }}\nS='{sudo}'\nexport XDG_RUNTIME_DIR=\"${{XDG_RUNTIME_DIR:-/run/user/$(id -u)}}\"\n")
 }
 
 /// 為什麼沒連上，給不留 log 的迴圈看的：請啟動腳本在前景跑一次同一道指令，限時，而且**不帶 `-R`**（這樣它不可能被算成
@@ -219,7 +219,9 @@ pub fn install_script(plan: &Plan, names: &Names, settings: &[Setting], known_ho
     // then the values.
     s.push_str(&crate::device_install::conf::install_lib());
     s.push_str(&installer_vars(plan, names));
-    s.push_str("ti_begin || { out failed file \"$TI_ERROR\"; exit 0; }\nti_note 'Telepy tunnel settings. The service reads this file: edit a line, then restart the service.'\n");
+    // 順序不必管：ti_install 照設定檔的版面排（ti_arrange），跟一鍵加入寫的一樣。/ Any order: ti_install lays the
+    // file out (ti_arrange), the same as the join's.
+    s.push_str("ti_begin || { out failed file \"$TI_ERROR\"; exit 0; }\n");
     for line in settings {
         let call = if crate::device_install::conf::def(line.key).is_some_and(|d| d.repeat) { "ti_add" } else { "ti_set" };
         s.push_str(&format!("{call} {} {}\n", line.key, sh_quote(&line.value)));
