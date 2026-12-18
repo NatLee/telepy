@@ -939,37 +939,24 @@ mod tests {
         assert_eq!(rep.tables[2].checked, 0);
     }
 
+    /// 一次竄改一種：改內容、刪中間一筆、刪開頭幾筆，各自在第幾筆、以什麼理由被抓到。
+    /// One tampering at a time: an edited message, a deleted middle row, deleted first rows; where each is caught and why.
     #[tokio::test]
-    async fn edited_message_is_caught() {
-        let (_d, db) = db().await;
-        for i in 0..10 {
-            gw(&db, &format!("m{i}")).await;
+    async fn tampering_is_caught_where_it_happened() {
+        let cases = [
+            ("edited message", 10, "UPDATE telepy_gateway_event SET message = 'nothing to see' WHERE id = 5", 5, "hash_mismatch"),
+            ("deleted middle row", 10, "DELETE FROM telepy_gateway_event WHERE id = 5", 6, "link_mismatch"),
+            ("deleted first rows", 5, "DELETE FROM telepy_gateway_event WHERE id <= 2", 3, "link_mismatch"),
+        ];
+        for (what, rows, sql, broken_at, reason) in cases {
+            let (_d, db) = db().await;
+            for i in 0..rows {
+                gw(&db, &format!("m{i}")).await;
+            }
+            exec(&db, sql).await;
+            let r = report(&db, Table::Gateway).await;
+            assert_eq!((r.ok, r.broken_at, r.reason.as_deref()), (false, Some(broken_at), Some(reason)), "{what}: {r:?}");
         }
-        exec(&db, "UPDATE telepy_gateway_event SET message = 'nothing to see' WHERE id = 5").await;
-        let r = report(&db, Table::Gateway).await;
-        assert_eq!((r.ok, r.broken_at, r.reason.as_deref()), (false, Some(5), Some("hash_mismatch")), "{r:?}");
-    }
-
-    #[tokio::test]
-    async fn deleted_middle_row_is_caught() {
-        let (_d, db) = db().await;
-        for i in 0..10 {
-            gw(&db, &format!("m{i}")).await;
-        }
-        exec(&db, "DELETE FROM telepy_gateway_event WHERE id = 5").await;
-        let r = report(&db, Table::Gateway).await;
-        assert_eq!((r.ok, r.broken_at, r.reason.as_deref()), (false, Some(6), Some("link_mismatch")), "{r:?}");
-    }
-
-    #[tokio::test]
-    async fn deleted_first_rows_are_caught() {
-        let (_d, db) = db().await;
-        for i in 0..5 {
-            gw(&db, &format!("m{i}")).await;
-        }
-        exec(&db, "DELETE FROM telepy_gateway_event WHERE id <= 2").await;
-        let r = report(&db, Table::Gateway).await;
-        assert_eq!((r.ok, r.broken_at, r.reason.as_deref()), (false, Some(3), Some("link_mismatch")), "{r:?}");
     }
 
     #[tokio::test]

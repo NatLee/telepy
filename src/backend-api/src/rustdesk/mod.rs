@@ -241,7 +241,7 @@ impl RustDesk {
         {
             let slot = session.ticket.locked();
             match slot.as_ref() {
-                Some((t, exp)) if *exp > Instant::now() && constant_eq(t, ticket) => {}
+                Some((t, exp)) if *exp > Instant::now() && crate::util::secrets_equal(t, ticket) => {}
                 _ => return None,
             }
         }
@@ -316,22 +316,5 @@ impl RustDesk {
                 }
             }
         }
-    }
-}
-
-fn constant_eq(a: &str, b: &str) -> bool {
-    use subtle::ConstantTimeEq;
-    a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn constant_time_compare() {
-        assert!(constant_eq("abc", "abc"));
-        assert!(!constant_eq("abc", "abd"));
-        assert!(!constant_eq("abc", "ab"));
     }
 }

@@ -17,6 +17,7 @@
 # Per Rust crate: clippy (no warning at all; the CLI and the carrier for Windows too), every
 # test compiles, the unit tests, and the integration tests whose own file changed.
 # Frontend: types, lint of the changed files, tests, the production build.
+# Any code area: no two tests are the same code with other values (scripts/check-test-shapes.mjs).
 # Exit status: 0 = every check passed (skipped ones are listed), 1 = a check failed, 2 = usage.
 
 set -u
@@ -414,6 +415,12 @@ if has_area frontend || [ "$FRONTEND_TESTS" = 1 ]; then
             fi
         fi
         step run "frontend tests" "$FRONTEND" npm test --silent
+        # Two tests that are the same code with other values should be one test over a table
+        # (it reads the frontend's tests with the TypeScript compiler from these node_modules).
+        if has_area backend || has_area cli || has_area carrier || has_area frontend; then
+            step run "test shapes" . node scripts/check-test-shapes.mjs
+            SHAPES=done
+        fi
         if has_area frontend; then
             build=$BUILD why_not="--no-build"
             if [ "$build" = auto ]; then
@@ -431,6 +438,15 @@ if has_area frontend || [ "$FRONTEND_TESTS" = 1 ]; then
     else
         # Not a skip: these tests are what ties the other crates to what the pages show.
         fail "frontend checks" "not started: no node_modules for this package.json (run 'npm ci' in $FRONTEND)"
+    fi
+fi
+# `scripts/check backend` (no frontend run): the shapes check still runs, on the frontend's
+# node_modules when there are any.
+if [ "${SHAPES:-}" != done ] && { has_area backend || has_area cli || has_area carrier; }; then
+    if [ "$LIST" = 1 ] || frontend_ready; then
+        step run "test shapes" . node scripts/check-test-shapes.mjs
+    else
+        skip "test shapes" "no node_modules in $FRONTEND to read its tests with (npm ci there)"
     fi
 fi
 

@@ -463,7 +463,7 @@ impl Desktop {
         let session = self.get(id)?;
         let mut slot = session.ticket.locked();
         match slot.as_ref() {
-            Some((t, exp)) if *exp > Instant::now() && constant_eq(t, ticket) => {
+            Some((t, exp)) if *exp > Instant::now() && crate::util::secrets_equal(t, ticket) => {
                 *slot = None;
                 drop(slot);
                 Some(session)
@@ -539,11 +539,6 @@ pub async fn allowed_for(db: &Db, user_id: i64, tunnel_id: i64, hop_username: &s
         return false;
     }
     permissions::allowed_usernames(db, user_id, &tunnel).await.map(|list| list.iter().any(|u| u.username == hop_username)).unwrap_or(false)
-}
-
-fn constant_eq(a: &str, b: &str) -> bool {
-    use subtle::ConstantTimeEq;
-    a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
 
 /// VNC 的編碼偏好（guacd 的 `encodings`）：Tight，再來是 guacd 自己的預設順序。
@@ -768,12 +763,5 @@ mod tests {
         assert_eq!(fmt_duration(Duration::from_secs(12)), "12s");
         assert_eq!(fmt_duration(Duration::from_secs(92)), "1m32s");
         assert_eq!(fmt_duration(Duration::from_secs(7500)), "2h05m");
-    }
-
-    #[test]
-    fn constant_time_compare() {
-        assert!(constant_eq("abc", "abc"));
-        assert!(!constant_eq("abc", "abd"));
-        assert!(!constant_eq("abc", "ab"));
     }
 }

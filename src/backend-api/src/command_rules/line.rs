@@ -348,23 +348,22 @@ mod tests {
         assert!(!c.iter().any(|l| l.starts_with("reboot")), "{c:?}");
     }
 
+    /// 指令不是一個字一個字打在提示字元後面的情況：bash 的 Ctrl+R 找到的那行；指令還在跑時先打字（起點落在輸出中間）。
+    /// A command not typed key by key after the prompt: the line bash's Ctrl+R found; typing ahead while a command runs
+    /// (the start lands in the middle of its output).
     #[test]
-    fn bash_reverse_search_reads_the_found_line() {
-        let mut t = tracker();
-        t.output(b"$ ");
-        t.typing();
-        t.output(b"\r\x1b[K(reverse-i-search)`reb': sudo reboot");
-        assert!(t.candidates().iter().any(|c| c == "sudo reboot"), "{:?}", t.candidates());
-    }
-
-    #[test]
-    fn typing_before_the_prompt_arrives_still_finds_the_command() {
-        let mut t = tracker();
-        t.output(b"$ sleep 1\r\n");
-        // 指令還在跑就先打字：起點落在輸出中間。/ Typed ahead while a command runs.
-        t.typing();
-        t.output(b"done\r\n$ reboot");
-        assert!(t.candidates().iter().any(|c| c == "reboot"), "{:?}", t.candidates());
+    fn a_command_not_typed_after_the_prompt_is_still_found() {
+        let cases: [(&str, &[u8], &[u8], &str); 2] = [
+            ("bash reverse search", b"$ ", b"\r\x1b[K(reverse-i-search)`reb': sudo reboot", "sudo reboot"),
+            ("typed before the prompt", b"$ sleep 1\r\n", b"done\r\n$ reboot", "reboot"),
+        ];
+        for (what, before, after, want) in cases {
+            let mut t = tracker();
+            t.output(before);
+            t.typing();
+            t.output(after);
+            assert!(t.candidates().iter().any(|c| c == want), "{what}: {:?}", t.candidates());
+        }
     }
 
     #[test]
