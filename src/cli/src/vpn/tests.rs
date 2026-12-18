@@ -130,6 +130,16 @@ fn macs_are_recognised_from_the_facts() {
 }
 
 #[test]
+fn windows_devices_are_recognised_from_the_facts() {
+    // Windows 測試機上 Telepy 記下的樣子。/ What Telepy recorded on the Windows lab.
+    assert!(device_is_windows(&json!({"kernel": "Windows 10.0.26100", "os": "Microsoft Windows Server 2025 Datacenter 10.0.26100"})));
+    assert!(device_is_windows(&json!({"os": "Windows 11 Pro"})));
+    assert!(!device_is_windows(&json!({"kernel": "Linux 5.15.167.4-microsoft-standard-WSL2", "os": "Ubuntu 24.04.1 LTS"})), "WSL is Linux");
+    assert!(!device_is_windows(&json!({"kernel": "Darwin 24.1.0", "os": "macOS 15.1"})));
+    assert!(!device_is_windows(&json!(null)));
+}
+
+#[test]
 fn domains_and_socks_requests() {
     assert_eq!(check_domain("Corp.LAN.").unwrap(), "corp.lan");
     assert!(check_domain(".lan").is_err() && check_domain("a b").is_err() && check_domain("../etc").is_err());

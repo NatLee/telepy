@@ -114,7 +114,14 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     let mac = vpn::device_is_mac(t.at("endpoint").at("facts")) && !over_proxy;
     // carrier：預設就用（裝置上有的話）；`--no-carrier` 不用；經代理時沒有 SSH，用不了。
     // The carrier: used by default (when the device has one); not with `--no-carrier`; not over the proxy, which has no SSH.
-    let use_carrier = !a.no_carrier && !over_proxy;
+    // Windows 裝置：Telepy 還沒有給它的 carrier，直接說，不登入去找（找的指令是 POSIX 的，cmd 跑不了）。
+    // A Windows device: Telepy has no carrier for it yet; say so instead of logging in to look (the finder is POSIX,
+    // which cmd cannot run).
+    let windows = vpn::device_is_windows(t.at("endpoint").at("facts"));
+    let use_carrier = !a.no_carrier && !over_proxy && !windows;
+    if windows && !a.no_carrier && !over_proxy {
+        ui::tell(color::DIM, &format!("{name} is a Windows device: Telepy has no carrier for Windows devices yet, so ping and UDP other than DNS don't go through."));
+    }
     if !domains.is_empty() && a.dns_server.is_none() && !use_carrier && mac {
         bail!(
             "{name} is a Mac: Apple's sshd ends the whole connection when asked to reach a name, so it can't find names for you. Use the device's carrier (leave out --no-carrier), name the network's DNS server (--dns-server 192.168.1.1), use addresses (telepy lan ls {} lists the hosts), or put the names in this computer's /etc/hosts.",

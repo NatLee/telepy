@@ -458,12 +458,18 @@ fn hosts_by_id_address_or_label_and_escaping() {
 /// returns the address, the token and how many commands were started.
 #[cfg(unix)]
 fn test_bridge(make: impl Fn(usize) -> Command + Send + Sync + 'static) -> (std::net::SocketAddr, Vec<u8>, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    test_bridge_with(false, make)
+}
+
+/// 同上，可以指定 `no_tcp`（裝置的 sshd 限制了轉送）。/ The same, with `no_tcp` (the device's sshd limits forwarding) chosen.
+#[cfg(unix)]
+fn test_bridge_with(no_tcp: bool, make: impl Fn(usize) -> Command + Send + Sync + 'static) -> (std::net::SocketAddr, Vec<u8>, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let addr = listener.local_addr().unwrap();
     let token = vec![7u8; 32];
     let started = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let (expected, count) = (token.clone(), started.clone());
-    std::thread::spawn(move || serve_agent_bridge(listener, expected, move || make(count.fetch_add(1, std::sync::atomic::Ordering::SeqCst)), false));
+    std::thread::spawn(move || serve_agent_bridge(listener, expected, move || make(count.fetch_add(1, std::sync::atomic::Ordering::SeqCst)), no_tcp));
     (addr, token, started)
 }
 
@@ -545,7 +551,7 @@ fn a_stuck_ssh_is_ended_and_the_next_connection_is_served() {
     let mut second = bridge_conn(addr, &token);
     let mut got = String::new();
     second.read_to_string(&mut got).unwrap();
-    assert_eq!(got, "second\n");
+    assert_eq!(got, format!("second\n\n{}\n", telepy_carrier::agent::NONE_LINE), "the second one ran (and, ending with no agent, was answered for)");
 }
 
 /// 引擎一次只用一條：新的一條起來，上一條就被關掉、它的 ssh 結束並回收。
@@ -566,7 +572,7 @@ fn a_new_connection_replaces_the_previous_one() {
     assert!(gone_within(pid, Duration::from_secs(5)), "and its ssh is ended and reaped");
     let mut got = String::new();
     second.read_to_string(&mut got).unwrap();
-    assert_eq!(got, "second\n");
+    assert_eq!(got, format!("second\n\n{}\n", telepy_carrier::agent::NONE_LINE), "the second one ran (and, ending with no agent, was answered for)");
 }
 
 /// 「ssh」不讀 stdin、管子也塞滿了：往它寫的那一邊卡在寫入，看不到引擎已經走了。下一條連線照樣把它整個收掉。
@@ -611,9 +617,71 @@ fn an_ssh_with_a_full_stdin_is_still_replaced() {
     assert!(gone_within(pid, Duration::from_secs(5)), "the ssh with a full stdin is ended and reaped");
     let mut got = String::new();
     second.read_to_string(&mut got).unwrap();
-    assert_eq!(got, "second\n");
+    assert_eq!(got, format!("second\n\n{}\n", telepy_carrier::agent::NONE_LINE), "the second one ran (and, ending with no agent, was answered for)");
     drop(first);
     filler.join().unwrap();
+}
+
+/// 裝置上的指令跑完了卻沒有 agent（Windows 的 cmd 跑不了找 carrier 的 `sh`）：轉接替它說 `NONE_LINE`，引擎就不再
+/// 每 2 秒登入一次；ssh 自己失敗（255）還是當作斷線，照舊再連。登入時的雜訊照樣邊讀邊交出去。
+/// A device-side command that ran to its end with no agent (Windows' cmd cannot run the `sh` that looks for the
+/// carrier): the bridge says `NONE_LINE` for it, and the engine stops logging in every 2 s; ssh's own failure (255) is
+/// still a dropped link, connected again as before. Login noise is still handed on as it comes.
+#[cfg(unix)]
+#[test]
+fn a_device_command_that_ends_without_an_agent_is_answered_for() {
+    use std::io::{BufRead, Read};
+    use telepy_carrier::agent::NONE_LINE;
+    let (addr, token, started) = test_bridge(|i| match i {
+        0 => sh("echo \"'exec' is not recognized as an internal or external command\" >&2; echo motd; exit 1"),
+        _ => sh("echo motd; exit 255"),
+    });
+    let mut windows = String::new();
+    bridge_conn(addr, &token).read_to_string(&mut windows).unwrap();
+    assert_eq!(windows, format!("motd\n\n{NONE_LINE}\n"));
+    let mut dropped = String::new();
+    bridge_conn(addr, &token).read_to_string(&mut dropped).unwrap();
+    assert_eq!(dropped, "motd\n", "ssh's own failure: no answer, the engine connects again");
+    assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 2);
+    // 雜訊不被攔到結束：開場前的那行馬上就到。/ Noise is not held to the end: the line before the opening arrives at once.
+    let (addr, token, _) = test_bridge(|_| sh("echo motd; exec sleep 600"));
+    let mut first = String::new();
+    std::io::BufReader::new(bridge_conn(addr, &token)).read_line(&mut first).unwrap();
+    assert_eq!(first, "motd\n");
+}
+
+/// carrier 這次已經打過招呼：之後開場前就結束的（暫時起不來）當作斷線、照舊再試，不替裝置說「沒有」。
+/// The carrier already greeted during this VPN: a later one ending before its opening (failing to start for a while) is
+/// a dropped link, tried again, never answered for as "none".
+#[cfg(unix)]
+#[test]
+fn after_a_greeting_an_early_end_is_only_a_dropped_link() {
+    use std::io::Read;
+    use telepy_carrier::agent::HELLO_LINE;
+    let (addr, token, _) = test_bridge(move |i| if i == 0 { sh(&format!("echo '{HELLO_LINE}'; exit 0")) } else { sh("echo busy >&2; exit 1") });
+    let mut first = String::new();
+    bridge_conn(addr, &token).read_to_string(&mut first).unwrap();
+    assert_eq!(first, format!("{HELLO_LINE}\n"));
+    let mut later = String::new();
+    bridge_conn(addr, &token).read_to_string(&mut later).unwrap();
+    assert_eq!(later, "", "no answer: the engine connects again");
+}
+
+/// sshd 限制了轉送（`no_tcp`）時也一樣：受限 shell 把被擋的指令原樣印出（裡面有 `TELEPY-AGENT-NONE` 那幾個字，但不是
+/// 獨立一行），結束碼 1 → 轉接替它說 `NONE_LINE`。
+/// The same with sshd limiting forwarding (`no_tcp`): a restricted shell prints the refused command back (with the
+/// words `TELEPY-AGENT-NONE` in it, but not as a line of its own) and exits 1 → the bridge says `NONE_LINE` for it.
+#[cfg(unix)]
+#[test]
+fn a_restricted_shell_echoing_the_finder_is_answered_for() {
+    use std::io::Read;
+    use telepy_carrier::agent::NONE_LINE;
+    let echoed = format!("rbash: exec: restricted: echo {NONE_LINE}");
+    let line = echoed.clone();
+    let (addr, token, _) = test_bridge_with(true, move |_| sh(&format!("echo '{line}'; exit 1")));
+    let mut got = String::new();
+    bridge_conn(addr, &token).read_to_string(&mut got).unwrap();
+    assert_eq!(got, format!("{echoed}\n\n{NONE_LINE}\n"));
 }
 
 /// ssh 起不來：這條連線馬上被關掉（引擎會再連），而不是一直開著等一個不會來的開場。
@@ -647,7 +715,7 @@ fn a_wrong_token_changes_nothing() {
     (&first).write_all(b"go\n").unwrap();
     let mut rest = String::new();
     lines.read_to_string(&mut rest).unwrap();
-    assert_eq!(rest, "first:go\n");
+    assert_eq!(rest, format!("first:go\n\n{}\n", telepy_carrier::agent::NONE_LINE));
     assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 1, "only the right token started a command");
 }
 
@@ -691,15 +759,14 @@ fn an_older_connection_never_replaces_a_newer_one() {
     let newer_child = sh_with_pid(&newer_pid, "exec sleep 600").spawn().unwrap();
     let (newer_done, newer_rang) = std::sync::mpsc::channel();
     let newer_child = std::sync::Arc::new(std::sync::Mutex::new(newer_child));
-    let current = std::sync::Mutex::new(Some(BridgeLink { seq: 5, sock: newer_sock, child: newer_child.clone(), done: newer_done }));
+    let shared = std::sync::Arc::new(BridgeShared { current: std::sync::Mutex::new(Some(BridgeLink { seq: 5, sock: newer_sock, child: newer_child.clone(), done: newer_done })), pending: std::sync::atomic::AtomicUsize::new(1), ..Default::default() });
     // 較舊的第 3 條這時才來。/ The older 3rd arrives only now.
     let mut older_client = std::net::TcpStream::connect(addr).unwrap();
     let (older_sock, _) = listener.accept().unwrap();
     older_client.write_all(&[7u8; 32]).unwrap();
     older_client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    let pending = std::sync::atomic::AtomicUsize::new(1);
     let op = older_pid.clone();
-    agent_bridge_conn(3, older_sock, &[7u8; 32], &current, &move || sh_with_pid(&op, "exec sleep 600"), false, &pending);
+    agent_bridge_conn(3, older_sock, &[7u8; 32], &shared, &move || sh_with_pid(&op, "exec sleep 600"), false);
     let mut rest = Vec::new();
     assert!(older_client.read_to_end(&mut rest).is_ok(), "the older connection is closed");
     // 它的 ssh 在函式返回前就被收掉並回收了（可能快到連 pid 都還沒寫）。/ Its ssh was ended and reaped before the
@@ -710,7 +777,7 @@ fn an_older_connection_never_replaces_a_newer_one() {
     let newer = read_pid(&newer_pid);
     assert!(alive(newer), "the newer one's ssh keeps running");
     assert!(newer_rang.try_recv().is_err(), "the newer one was not told to end");
-    assert_eq!(current.locked().as_ref().map(|l| l.seq), Some(5));
+    assert_eq!(shared.current.locked().as_ref().map(|l| l.seq), Some(5));
     let _ = newer_child.locked().kill();
     let _ = newer_child.locked().wait();
 }

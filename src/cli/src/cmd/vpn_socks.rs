@@ -122,31 +122,42 @@ impl BridgeLink {
     }
 }
 
+/// 轉接的各條連線共用的：正在用的那條、還在驗通行碼的條數、carrier 這次打過招呼沒有（打過的話，之後開場前就結束
+/// 的都當作斷線——暫時的失敗，再試——不再替裝置說「沒有」）。
+/// What the bridge's connections share: the one in use, how many are still checking their token, and whether the
+/// carrier has greeted during this VPN (once it has, an ssh ending before the opening is a dropped link — a passing
+/// failure, tried again — never answered for as "none").
+#[derive(Default)]
+pub(crate) struct BridgeShared {
+    pub(crate) current: std::sync::Mutex<Option<BridgeLink>>,
+    pub(crate) pending: std::sync::atomic::AtomicUsize,
+    pub(crate) greeted: std::sync::atomic::AtomicBool,
+}
+
 /// 轉接的接聽迴圈：每條連線一個 thread。/ The bridge's accept loop: a thread per connection.
 pub(crate) fn serve_agent_bridge(listener: std::net::TcpListener, expected: Vec<u8>, make: impl Fn() -> Command + Send + Sync + 'static, no_tcp: bool) {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
     let expected = std::sync::Arc::new(expected);
     let make = std::sync::Arc::new(make);
-    let current: std::sync::Arc<std::sync::Mutex<Option<BridgeLink>>> = std::sync::Arc::default();
-    let pending = std::sync::Arc::new(AtomicUsize::new(0));
+    let shared: std::sync::Arc<BridgeShared> = std::sync::Arc::default();
     let mut seq: u64 = 0;
     for conn in listener.incoming() {
         if vpn_stopping() {
             break;
         }
         let Ok(conn) = conn else { continue };
-        if pending.load(Ordering::SeqCst) >= BRIDGE_PENDING_MAX {
+        if shared.pending.load(Ordering::SeqCst) >= BRIDGE_PENDING_MAX {
             continue;
         }
-        pending.fetch_add(1, Ordering::SeqCst);
+        shared.pending.fetch_add(1, Ordering::SeqCst);
         seq = seq.saturating_add(1);
         let order = seq;
-        let (expected, make, current, waiting) = (expected.clone(), make.clone(), current.clone(), pending.clone());
+        let (expected, make, mine) = (expected.clone(), make.clone(), shared.clone());
         // 開不出 thread（資源用完）就放掉這條，迴圈照常：不能讓整個轉接倒下。
         // A thread that cannot be started (out of resources) drops this connection and the loop goes on: the bridge must not fall over.
-        let started = std::thread::Builder::new().name("carrier-bridge-conn".into()).spawn(move || agent_bridge_conn(order, conn, &expected, &current, &*make, no_tcp, &waiting));
+        let started = std::thread::Builder::new().name("carrier-bridge-conn".into()).spawn(move || agent_bridge_conn(order, conn, &expected, &mine, &*make, no_tcp));
         if started.is_err() {
-            pending.fetch_sub(1, Ordering::SeqCst);
+            shared.pending.fetch_sub(1, Ordering::SeqCst);
         }
     }
 }
@@ -168,12 +179,13 @@ pub(crate) fn serve_agent_bridge(listener: std::net::TcpListener, expected: Vec<
 ///   connection, and the engine connects again.
 /// - A killed ssh is reaped at once, not after the pumps: a shared master connection (ControlMaster) may still hold its
 ///   stdout. The pumps' threads end when their own pipes close.
-pub(crate) fn agent_bridge_conn(seq: u64, mut conn: std::net::TcpStream, expected: &[u8], current: &std::sync::Mutex<Option<BridgeLink>>, make: &dyn Fn() -> Command, no_tcp: bool, pending: &std::sync::atomic::AtomicUsize) {
+pub(crate) fn agent_bridge_conn(seq: u64, mut conn: std::net::TcpStream, expected: &[u8], shared: &std::sync::Arc<BridgeShared>, make: &dyn Fn() -> Command, no_tcp: bool) {
+    let current = &shared.current;
     use std::io::{Read, Write};
     use std::net::Shutdown;
     let mut got = [0u8; 32];
     let passed = read_within(&mut conn, &mut got, std::time::Duration::from_secs(5)) && got[..] == *expected;
-    pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    shared.pending.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     if !passed {
         return;
     }
@@ -234,28 +246,46 @@ pub(crate) fn agent_bridge_conn(seq: u64, mut conn: std::net::TcpStream, expecte
         }),
     );
     let down_done = done;
-    // 裝置的 sshd 限制了轉送：把 agent 開頭說的「會帶 TCP」拿掉再交給引擎，TCP 就留在 sshd 的轉送上。
-    // The device's sshd limits forwarding: take "carries TCP" out of the agent's opening before the engine sees it, so TCP stays on sshd's forwarding.
+    let watched = child.clone();
+    let mine = shared.clone();
+    // 開場經 `agent::OpeningWatch` 交給引擎：雜訊一行一行馬上交出；sshd 限制了轉送時拿掉「會帶 TCP」；ssh 在開場前
+    // 就結束時看結束碼替裝置回答（裝置上的指令跑完了卻沒有 agent 就說 `NONE_LINE`，引擎不再每 2 秒登入一次）。這次
+    // VPN 裡 carrier 打過招呼的話，不替它回答：之後開場前就結束的是暫時的失敗，再試。
+    // The opening goes to the engine through `agent::OpeningWatch`: noise a line at a time, at once; "carries TCP" taken
+    // out when sshd limits forwarding; when ssh ends before the opening its exit code answers for the device (a
+    // device-side command that ran to its end with no agent says `NONE_LINE`, and the engine stops logging in every
+    // 2 s). Once the carrier greeted during this VPN it is not answered for: a later early end is a passing failure,
+    // tried again.
     let down = up
         && spawn(
             "carrier-bridge-down",
             Box::new(move || {
-                let opened = !no_tcp || {
-                    let mut opening: Vec<u8> = Vec::new();
-                    let mut chunk = vec![0u8; 4096];
-                    loop {
-                        match cout.read(&mut chunk) {
-                            Ok(0) | Err(_) => break,
-                            Ok(n) => opening.extend_from_slice(chunk.get(..n).unwrap_or_default()),
-                        }
-                        if telepy_carrier::agent::clear_tcp_in_opening(&mut opening).is_some() {
-                            break;
-                        }
+                let mut watch = telepy_carrier::agent::OpeningWatch::new(no_tcp);
+                let mut chunk = vec![0u8; 4096];
+                let send = |back: &mut std::net::TcpStream, bytes: &[u8]| bytes.is_empty() || back.write_all(bytes).and_then(|_| back.flush()).is_ok();
+                let ended = loop {
+                    let n = match cout.read(&mut chunk) {
+                        Ok(0) | Err(_) => break Some(true),
+                        Ok(n) => n,
+                    };
+                    let out = watch.feed(chunk.get(..n).unwrap_or_default());
+                    if watch.greeted() {
+                        mine.greeted.store(true, std::sync::atomic::Ordering::SeqCst);
                     }
-                    back.write_all(&opening).and_then(|_| back.flush()).is_ok()
+                    if !send(&mut back, &out) {
+                        break None;
+                    }
+                    if watch.done() {
+                        break Some(false);
+                    }
                 };
-                if opened {
-                    pump(&mut cout, &mut back);
+                match ended {
+                    Some(true) => {
+                        let code = if mine.greeted.load(std::sync::atomic::Ordering::SeqCst) { None } else { exit_code_within(&watched, SSH_EXIT_WAIT) };
+                        send(&mut back, &watch.finish(code));
+                    }
+                    Some(false) => pump(&mut cout, &mut back),
+                    None => {}
                 }
                 let _ = down_done.send(());
             }),
@@ -291,6 +321,28 @@ pub(crate) fn read_within(conn: &mut std::net::TcpStream, buf: &mut [u8], limit:
     }
     // 最後一個位元組也要在期限內到。/ The last byte must also arrive in time.
     std::time::Instant::now() <= until
+}
+
+/// ssh 的 stdout 關了之後，等它結束、拿結束碼最多多久。/ After ssh's stdout closed, how long to wait for it to exit with its code.
+const SSH_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// 等這個 ssh 結束（最多 `wait`），回它的結束碼；被訊號結束、等不到、或被別人回收了都是 `None`。不一直握著鎖：
+/// 下一條連線的 [`BridgeLink::end`] 也要拿它。
+/// Wait (at most `wait`) for this ssh to exit and give its exit code; ended by a signal, not exited in time or reaped by
+/// someone else is `None`. The lock is not held throughout: the next connection's [`BridgeLink::end`] takes it too.
+fn exit_code_within(child: &std::sync::Mutex<std::process::Child>, wait: std::time::Duration) -> Option<i32> {
+    let until = std::time::Instant::now().checked_add(wait)?;
+    loop {
+        match child.locked().try_wait() {
+            Ok(Some(status)) => return status.code(),
+            Ok(None) => {}
+            Err(_) => return None,
+        }
+        if std::time::Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 
 /// 讀到多少就馬上寫多少。不用 `std::io::copy`：它在 Linux 用 splice，socket 到 pipe 會把資料留著等下一筆才送出，
