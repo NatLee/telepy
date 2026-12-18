@@ -334,6 +334,14 @@ pub fn host_without_port(host: &str) -> String {
     }
 }
 
+/// 比對祕密（ticket、token 的雜湊、PKCE challenge）不洩漏時間差：長度不同直接 false（長度不是祕密），
+/// 同長度時逐 byte 比完才回答。/ Compares secrets (tickets, token hashes, PKCE challenges) in constant time: a length
+/// mismatch is false at once (lengths are not secret), equal lengths are compared to the last byte.
+pub fn secrets_equal(a: &str, b: &str) -> bool {
+    use subtle::ConstantTimeEq;
+    a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
+}
+
 /// `uname -s` 的回答是不是 Windows。Windows 上跑得出 `uname` 的有：Git for Windows / MSYS2（`MSYS_NT-10.0-26100`、
 /// `MINGW64_NT-…`）、Cygwin（`CYGWIN_NT-…`）、busybox-w32（`Windows_NT`）——Git 的 `usr\bin` 在 PATH 上時，連 cmd.exe
 /// 都找得到它。這種裝置的 sshd、服務、路徑都是 Windows 的，所以一律當 Windows（Windows 實機測試抓到：刪通道時把它
@@ -351,6 +359,14 @@ pub fn uname_says_windows(uname_s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secrets_compare_whole() {
+        assert!(secrets_equal("abc", "abc"));
+        assert!(!secrets_equal("abc", "abd"));
+        assert!(!secrets_equal("abc", "ab"));
+        assert!(!secrets_equal("", "a"));
+    }
 
     #[test]
     fn uname_answers_from_windows_userlands_mean_windows() {

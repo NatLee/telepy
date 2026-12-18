@@ -82,7 +82,7 @@ not translated, backend-provided text, locale-aware formatting) load with every 
 ## Code Conventions
 
 - **License:** AGPL-3.0-only (`LICENSE`), with a commercial license on the side and the pre-October-2026 MIT notice kept in `NOTICE`. New dependencies or vendored code must be AGPL-compatible (MIT / BSD / Apache-2.0 / MPL-2.0 / LGPL are fine; GPL-2.0-only, SSPL, proprietary are not); vendored code keeps its license text next to it (`src/frontend/.gitignore` ignores `*.txt` except `src/vendor/**/LICENSE.txt`). External contributions need the CLA in `CONTRIBUTING.md` (box in `.github/pull_request_template.md`)
-- Business logic that is pure (permissions, debounce/throttle, template substitution, path resolution) lives in plain functions with unit tests; I/O stays in `api/`, `ws/`, `gateway/`
+- Business logic that is pure (permissions, debounce/throttle, template substitution, path resolution) lives in plain functions with unit tests; I/O stays in `api/`, `ws/`, `gateway/`; tests that would be the same code with other values are one test over a table of cases (`scripts/check-test-shapes.mjs`, part of `scripts/check`)
 - Rust, all three crates: nothing that can panic outside tests, and `cargo clippy` prints **no warning at all** in `src/backend-api`, `src/cli` and `src/carrier` (keep it that way: fix a new warning, don't leave it). Which lints are on, the clippy cache trap, the Windows-only code and how to write each case instead: `rust-style.md`, loaded with every Rust file.
 - Anything on an SSH path (gateway, device login, terminal, SFTP, laptop ProxyCommand/ProxyJump, sharing/username permissions) gets an end-to-end test on `tests/common/lab.rs` (how the lab is used: `.claude/rules/backend.md`)
 - Comments are mixed English and Traditional Chinese

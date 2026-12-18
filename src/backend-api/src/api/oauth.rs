@@ -538,7 +538,7 @@ async fn authenticate_client(state: &AppState, headers: &HeaderMap, params: &Has
     };
     if let Some(expected) = client.client_secret_hash.as_deref() {
         match secret.as_deref() {
-            Some(s) if oauth::hashes_equal(&oauth::hash_token(s), expected) => {}
+            Some(s) if crate::util::secrets_equal(&oauth::hash_token(s), expected) => {}
             _ => return Err(invalid()),
         }
     }

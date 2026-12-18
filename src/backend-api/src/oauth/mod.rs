@@ -187,9 +187,8 @@ pub fn valid_code_verifier(v: &str) -> bool {
 
 /// `BASE64URL(SHA256(verifier)) == challenge`
 pub fn pkce_s256_matches(verifier: &str, challenge: &str) -> bool {
-    use subtle::ConstantTimeEq;
     let computed = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-    computed.len() == challenge.len() && bool::from(computed.as_bytes().ct_eq(challenge.as_bytes()))
+    crate::util::secrets_equal(&computed, challenge)
 }
 
 /// 32 bytes 亂數的 base64url（43 字元），可加前綴方便祕密掃描辨識。/ 256-bit random token, optional prefix.
@@ -202,11 +201,6 @@ pub fn random_token(prefix: &str) -> String {
 /// 存進 DB 的是 SHA-256 hex（refresh token、client secret 都不存原文）。/ Tokens are stored hashed.
 pub fn hash_token(token: &str) -> String {
     Sha256::digest(token.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-pub fn hashes_equal(a: &str, b: &str) -> bool {
-    use subtle::ConstantTimeEq;
-    a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
 
 fn first_header(headers: &HeaderMap, name: impl header::AsHeaderName) -> Option<String> {
@@ -488,8 +482,8 @@ mod tests {
         assert!(a.starts_with("tpr_") && a.len() == 4 + 43);
         assert_ne!(a, random_token("tpr_"));
         assert_eq!(hash_token("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-        assert!(hashes_equal(&hash_token("x"), &hash_token("x")));
-        assert!(!hashes_equal(&hash_token("x"), &hash_token("y")));
+        assert!(crate::util::secrets_equal(&hash_token("x"), &hash_token("x")));
+        assert!(!crate::util::secrets_equal(&hash_token("x"), &hash_token("y")));
     }
 
     #[test]
