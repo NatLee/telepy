@@ -6,7 +6,7 @@
 //! changing the group share, its end and deleting the group all take access back. An organization group must be open
 //! to sharing to be picked; anyone may make personal groups, seen only by them, whose shares count only while their
 //! owner still manages the tunnel.
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 

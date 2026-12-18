@@ -4,7 +4,7 @@
 //! Machine identity on the SSH lab: another account's tunnel pointed at your machine is refused (events on both
 //! tunnels, a notification to the owner, no bypass through "accept the new key"); your own second tunnel works and
 //! lists its sibling; deleting the owning tunnels frees the machine.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::Value;

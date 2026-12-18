@@ -2,7 +2,7 @@
 //! 試跑什麼都不寫；最後用真的 binary 跑一次看輸出與結束碼。
 //! `import-user-keys`: the API's checks, "already there" is not an error, a dry run writes nothing; then the real
 //! binary once for its output and exit code.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::json;

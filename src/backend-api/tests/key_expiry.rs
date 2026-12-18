@@ -2,7 +2,7 @@
 //! 裝置金鑰清單把到期的金鑰從 authorized_keys 移除。用真的筆電 OpenSSH 經 gateway 驗證。
 //! Personal key expiry: API rules, the gateway refusing an expired key (with an `expired_key` event), and device
 //! key lists removing it from authorized_keys, checked with a real laptop OpenSSH through the gateway.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::lab::{sftp_server_bin, Hop, Lab};

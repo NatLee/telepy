@@ -2,7 +2,7 @@
 //! 帳號交還 owner、他的金鑰離開裝置清單）；手動取消分享仍走同一條路。
 //! Timed sharing: expires_at on create, changing it (ADMIN / owner only), and `expire_once` ending the share
 //! (tunnel hidden, accounts handed back, keys off the device list); manual unsharing still uses the same path.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::lab::{free_port, Device, Lab};

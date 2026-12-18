@@ -1,7 +1,7 @@
 //! 兩步驟驗證端到端：TOTP（啟用、登入第二步、防重放、復原碼、鎖定、停用）、passkey（用官方 soft authenticator 模擬瀏覽器：
 //! 註冊、登入第二步、免帳號登入、再驗證、改名、刪除）、管理員重設、OAuth 同意頁的再驗證。
 //! Two-factor end to end: TOTP, passkeys (software authenticator), admin reset and the OAuth consent step-up.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

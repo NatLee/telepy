@@ -2,7 +2,7 @@
 //! 仍以 `allowed_usernames` 為上限，取消分享時一併清掉。每一步都用真的筆電 OpenSSH（經 gateway）確認。
 //! Tunnel groups and key groups end to end on the SSH lab: a key group granted as a unit really lands on the
 //! devices, follows membership changes, stays under `allowed_usernames`, and goes away on unshare.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::lab::{sftp_server_bin, Device, Hop, Lab, LabUser};

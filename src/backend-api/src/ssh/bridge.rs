@@ -43,7 +43,7 @@ pub async fn one_shot(state: AppState, lease: Lease, host: String, port: u16) ->
                 return;
             }
         };
-        crate::relay::both(tcp, channel.into_stream(), crate::relay::half_closed()).await;
+        crate::relay::both(tcp, channel.into_stream(), state.config.relay_half_closed).await;
         drop(lease);
     });
     Ok(local)

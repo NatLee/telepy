@@ -4,7 +4,7 @@
 //! Command rules end to end: who edits which rules (personal / site-wide, picked tunnels, "only me"), and the web
 //! terminal's block / hold / deny / withdraw / expiry.
 //! The device is an echoing fake shell; `Machine::commands` lists the lines that really reached it.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::lab::{Device, Lab, LabUser, Machine, MachineOpts};

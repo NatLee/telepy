@@ -5,7 +5,7 @@
 //! own (per source and overall), never count against authenticated ones, are shown out quickly when they stay
 //! silent, and cause only a few recorded events. On the SSH lab this floods the real gateway with 200 silent
 //! connections (in-memory streams with the source address the test picks) while real devices connect with a real ssh.
-mod common;
+use crate::common;
 
 use std::net::SocketAddr;
 use std::time::Duration;

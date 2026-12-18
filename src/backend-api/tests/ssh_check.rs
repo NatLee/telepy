@@ -3,7 +3,7 @@
 //! so "ready" means it really gets in and every problem means it really doesn't. Also: the token allow-list (a read
 //! with `tunnels:read`, placing your own key with `ssh:exec`, your key list without a scope, registering a key never).
 //! 「這台電腦的 ssh 進得去嗎」端到端：每個回答都用筆電的 OpenSSH 經 gateway 進裝置驗證過。
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::lab::{sftp_server_bin, Hop, Lab};

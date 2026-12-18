@@ -281,7 +281,7 @@ impl ProxySession {
         };
         self.total.fetch_add(1, Ordering::Relaxed);
         self.note_target(&format!("{host}:{port}"));
-        Ok(ProxyConn { stream: Box::new(channel.into_stream()), guard })
+        Ok(ProxyConn { stream: Box::new(channel.into_stream()), guard, quiet: state.config.relay_half_closed })
     }
 }
 
@@ -304,6 +304,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Duplex for T {}
 pub struct ProxyConn {
     stream: Box<dyn Duplex>,
     guard: ConnGuard,
+    /// `Config::relay_half_closed`，開的時候記下。/ `Config::relay_half_closed`, noted when opened.
+    quiet: Duration,
 }
 
 impl ProxyConn {
@@ -319,7 +321,7 @@ impl ProxyConn {
         // `relay::both`: once one side has ended, too long a silence from the other ends it, or the connection would keep
         // its slot for good (`copy_bidirectional` needs both sides to end).
         let moved = tokio::select! {
-            moved = crate::relay::both(&mut client, &mut self.stream, crate::relay::half_closed()) => Some(moved),
+            moved = crate::relay::both(&mut client, &mut self.stream, self.quiet) => Some(moved),
             _ = stop.wait_for(Option::is_some) => None,
         };
         // 兩頭都講完了（或被停掉）：把客戶端那一頭真的關掉。對「只關一半」的 WebSocket，這才是那個 Close。

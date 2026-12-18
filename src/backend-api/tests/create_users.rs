@@ -3,7 +3,7 @@
 //! Administrators create accounts: the three first sign-ins (setup link, Google, temporary password), roles and
 //! groups, the name and email checks, the user list's "waiting for the first sign-in", and Google invites matching
 //! only the whole verified email.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};

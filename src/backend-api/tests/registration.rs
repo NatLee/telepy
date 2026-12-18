@@ -3,7 +3,7 @@
 //! Self-registration's three modes (closed / approval / open), the name and password rules, the rate and waiting
 //! caps, approving (roles and groups) and declining (deleted after 7 days), Google sign-ups waiting for approval, the
 //! sign-in page's hint, and sites that were open staying open on upgrade.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};

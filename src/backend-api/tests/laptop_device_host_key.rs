@@ -5,7 +5,7 @@
 //! remember it on the first connection (accept-new); once pinned, the config carries that line and only that key
 //! passes. Someone holding the tunnel key who points the tunnel at their own sshd stops the laptop; the old
 //! `StrictHostKeyChecking no` stanza walks straight into the impostor.
-mod common;
+use crate::common;
 
 use common::lab::Lab;
 use telepy_server::db;

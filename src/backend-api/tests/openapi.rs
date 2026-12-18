@@ -1,7 +1,7 @@
 //! OpenAPI 文件與 Swagger UI：spec 覆蓋所有 REST 路由、安全方案正確、兩者都要登入、可用 OPENAPI_ENABLED 關掉。
 //! OpenAPI document + Swagger UI: every REST route is in the spec, security schemes are right, both need a login,
 //! and OPENAPI_ENABLED=false hides both.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::Value;

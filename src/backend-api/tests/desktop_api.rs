@@ -3,7 +3,7 @@
 //! 驗證：REST 開通道 → WS 票證（單次、`guacamole` 子協定）→ 後端做握手（帳密不經瀏覽器）→ guacd 回連 →
 //! 經裝置 sshd 到目標 → 雙向中繼、opcode 白名單、presence、gateway 事件（含秒數），以及各種拒絕情況。
 //! Remote desktop end to end with a fake guacd and an echo "desktop" behind the device.
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

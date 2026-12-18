@@ -3,7 +3,7 @@
 //! Access requests: a VIEW sharee asks for root + EDIT for a while; once approved the web terminal really logs in as
 //! root on the device; at the end (already in force before the reaper runs) it is reverted. Deny, cancel, and
 //! ending the share cancel pending requests.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::lab::Lab;

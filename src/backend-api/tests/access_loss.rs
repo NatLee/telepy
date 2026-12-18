@@ -9,7 +9,7 @@
 //! terminals / file managers (4009) and MCP agent sessions, and suspends its API tokens and OAuth apps (back on
 //! re-enable; web sign-ins are not), and laptop SSH is refused. Remote browser / desktop / RustDesk live next to their
 //! fake services in their own test files.
-mod common;
+use crate::common;
 
 use std::time::{Duration, Instant};
 

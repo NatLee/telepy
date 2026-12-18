@@ -4,7 +4,7 @@
 //! Step-up on a sensitive tunnel: turning it on needs a factor of your own; then the web terminal / file manager
 //! (WebSocket 4008) and SFTP REST (403 `step_up_required`) need this browser's token, laptop SSH through the gateway
 //! needs a recent web confirmation, tokens are per user, and turning it off needs a re-authentication.
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};

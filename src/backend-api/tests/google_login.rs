@@ -1,6 +1,6 @@
 //! Google 登入在 id_token 驗證之後的每一種結果（#23）：建立帳號、網域不允許、註冊關閉、同名的帳密帳號、停用、沒有 email。
 //! Every outcome of the Google sign-in after the id_token is verified, each with its own code (#23).
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::json;

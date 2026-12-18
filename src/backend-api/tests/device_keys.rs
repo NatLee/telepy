@@ -2,7 +2,7 @@
 //! 依擁有者允許的帳號安裝、撤銷分享 / 縮小允許清單 / 移出清單 / 刪金鑰時移除，稽核與移除清單外的金鑰。
 //! 每一步都用真的筆電 OpenSSH（經 gateway）確認裝置是否真的接受那把金鑰。
 //! End-to-end device key lists on the SSH lab, verified with real laptop logins through the gateway.
-mod common;
+use crate::common;
 
 use std::os::unix::fs::PermissionsExt;
 

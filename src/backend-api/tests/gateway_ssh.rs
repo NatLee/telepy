@@ -1,6 +1,6 @@
 //! 內建 SSH gateway 的端到端測試：用真正的 OpenSSH 客戶端建立 `-R` 反向隧道到本機 echo server，
 //! 再從行程內通道（`open_stream`）與 russh direct-tcpip 兩條路穿過去。沒有 ssh/ssh-keygen 就跳過。
-mod common;
+use crate::common;
 
 use std::process::Stdio;
 use std::sync::Arc;

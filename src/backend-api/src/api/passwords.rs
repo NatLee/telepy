@@ -560,6 +560,32 @@ pub fn parse_link_lifetime(s: &str) -> Option<i64> {
 /// `telepy-server reset-password`：印出連結，或 `--temporary` 設臨時密碼。回傳結束碼。
 /// `telepy-server reset-password`: print a link, or set a temporary password with `--temporary`. Returns the exit code.
 pub async fn reset_command(state: &AppState, username: &str, expires: &str, sign_out: bool, temporary: bool) -> anyhow::Result<i32> {
+    reset_command_with(state, username, expires, sign_out, temporary, temporary_password_from_shell).await
+}
+
+/// 臨時密碼：`TELEPY_TEMPORARY_PASSWORD`，沒有就從 stdin 讀一行。/ The temporary password: TELEPY_TEMPORARY_PASSWORD, else a
+/// line from stdin.
+fn temporary_password_from_shell() -> std::io::Result<String> {
+    if let Ok(p) = std::env::var("TELEPY_TEMPORARY_PASSWORD") {
+        if !p.is_empty() {
+            return Ok(p);
+        }
+    }
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
+}
+
+/// 同 `reset_command`，臨時密碼由呼叫端給（測試不必改行程的環境變數）。/ `reset_command` with the temporary password
+/// supplied by the caller, so a test need not change the process environment.
+pub async fn reset_command_with(
+    state: &AppState,
+    username: &str,
+    expires: &str,
+    sign_out: bool,
+    temporary: bool,
+    read_password: impl FnOnce() -> std::io::Result<String>,
+) -> anyhow::Result<i32> {
     // 只認人的帳號：通道 token 背後那個看不見的身分不是拿來登入的。/ People only: the hidden identity behind a tunnel
     // token is not an account anyone signs in to.
     let user = match db::users::by_username(&state.db, username).await? {
@@ -576,14 +602,7 @@ pub async fn reset_command(state: &AppState, username: &str, expires: &str, sign
         return Ok(1);
     }
     if temporary {
-        let password = match std::env::var("TELEPY_TEMPORARY_PASSWORD") {
-            Ok(p) if !p.is_empty() => p,
-            _ => {
-                let mut line = String::new();
-                std::io::stdin().read_line(&mut line)?;
-                line.trim_end_matches(['\r', '\n']).to_string()
-            }
-        };
+        let password = read_password()?;
         if let Some(p) = password_rules::problem(&password, &user.username, None) {
             eoutln!("{}", p.message());
             return Ok(1);

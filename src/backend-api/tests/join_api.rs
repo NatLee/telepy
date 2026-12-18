@@ -2,7 +2,7 @@
 //! 把隧道連上 → 伺服器真的透過隧道登入一次 → verified。也測 token 單次使用、撤銷、重新加入與失敗的登入。
 //! One-command device join end to end on the SSH lab: mint, register, connect with the pinned host keys,
 //! and the server's test login; plus single use, revocation, rejoin and a failed login.
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::time::Duration;

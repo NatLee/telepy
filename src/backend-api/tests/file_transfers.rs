@@ -4,7 +4,7 @@
 //! - 分段上傳（建上層資料夾、續傳、重送、同名不覆蓋 / 覆蓋時沿用權限、取消、完成才改名）。
 //! 沒有 sftp-server 的環境跳過。
 //! Downloads and uploads end to end on the SSH lab with a real sftp-server; skipped without one.
-mod common;
+use crate::common;
 
 use std::io::{Cursor, Read};
 use std::os::unix::fs::PermissionsExt;

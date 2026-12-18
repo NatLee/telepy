@@ -3,7 +3,7 @@
 //! Managing and auto-updating the device carriers against a fake signed release page: the admin panel's API, the
 //! daily automatic update (older copies replaced, hand-placed ones left, nothing when switched off), the notices
 //! (other admins' in-app notice + audit events), and a failure announced once when the release page can't be reached.
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::sync::Arc;

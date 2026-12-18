@@ -2,7 +2,7 @@
 //! token 的隧道限制照樣算。拓樸與單一隧道的主機清單都帶 `also_via` / `same_public_ip`。
 //! Other paths to a LAN host: only devices with the same public IP are compared, only among devices whose address
 //! the viewer may see. Both the topology and a tunnel's host list carry `also_via` / `same_public_ip`.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};

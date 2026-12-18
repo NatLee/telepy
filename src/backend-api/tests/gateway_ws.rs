@@ -4,7 +4,7 @@
 //! SSH over WebSocket on the lab: the device dials /ws/gateway/ through a TCP→WebSocket bridge; the SSH inside is the
 //! same (keys, forward, backend login, laptop direct-tcpip) and the connection is recorded as websocket. With python3
 //! present the real device-side carrier is exercised as a ProxyCommand too.
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

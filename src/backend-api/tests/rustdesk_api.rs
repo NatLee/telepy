@@ -3,7 +3,7 @@
 //! The in-browser RustDesk relay end to end: a fake RustDesk device behind the lab device, two WebSockets
 //! playing the core's hbbs-then-relay flow, frames re-framed both ways.
 
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

@@ -7,7 +7,7 @@
 //! roles: forwards follow the tunnel's rule (`-R 0` still lands on its own number), the greeting and direct-tcpip
 //! the person's; the key's JSON names the tunnel in `device_of`. The other way round (a personal key as a new
 //! tunnel's key) is limited to your own keys as well.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::lab::{Hop, Lab, LabUser};

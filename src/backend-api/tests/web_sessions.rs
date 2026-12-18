@@ -2,7 +2,7 @@
 //! 停用的帳號不能續期、升級前的 token 補開 session、效期由網站設定決定。
 //! Web sign-in sessions: refresh-token rotation (sliding expiry), reuse within / outside the grace, logout,
 //! inactive accounts, pre-upgrade tokens and the lifetimes from the site settings.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::json;
