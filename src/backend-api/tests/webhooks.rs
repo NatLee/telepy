@@ -3,7 +3,7 @@
 //! Webhooks: personal policy and CRUD, events reaching only their audience, the site-wide curated events,
 //! signatures, pausing after repeated failures, and offline / online on a real tunnel drop with per-webhook
 //! timers. The monitor loop is stepped by hand.
-mod common;
+use crate::common;
 
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU16, Ordering};

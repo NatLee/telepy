@@ -2,7 +2,7 @@
 //! 只給能登入裝置的人看（owner / ADMIN / 有允許帳號的 sharee），只看狀態的 sharee 拿到 null。
 //! The tunnel list's `endpoint`: the gateway's view of the device's source address while connected, the
 //! last recorded one afterwards; hidden (null) from status-only sharees.
-mod common;
+use crate::common;
 
 use std::process::Stdio;
 use std::time::Duration;

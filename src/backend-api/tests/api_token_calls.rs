@@ -5,7 +5,7 @@
 //! - 區網主機的新增 / 修改 / 刪除：`tunnels:manage`、隧道限制、EDIT 權限、「區網探索」功能
 //!
 //! The token call log, the endpoint catalogue and LAN host management with tokens.
-mod common;
+use crate::common;
 
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};

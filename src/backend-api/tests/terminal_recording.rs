@@ -2,7 +2,7 @@
 //! 誰能刪；保留天數到了會清掉；關掉之後不再錄。全部走真的裝置 sshd。
 //! Terminal recording: only owner / ADMIN switch it; once on, the web terminal says so and output + resizes are
 //! recorded as asciicast v2; who may see and delete; retention purges old ones; off stops recording.
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

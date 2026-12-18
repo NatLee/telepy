@@ -189,7 +189,7 @@ async fn serve(state: &AppState, lease: Arc<Lease>, resolver: Arc<Resolver>, mut
         }
     };
     reply(&mut client, 0).await?;
-    crate::relay::both(client, channel.into_stream(), crate::relay::half_closed()).await;
+    crate::relay::both(client, channel.into_stream(), state.config.relay_half_closed).await;
     Ok(())
 }
 

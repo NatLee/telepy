@@ -2,7 +2,7 @@
 //! 登出就刪，全部對一個本機的假推播服務跑。
 //! Push notifications against a local fake push service: subscribing, encryption (decrypted with the device's key), the
 //! VAPID signature, filtering by notification preferences, hiding the command, removal on 410 and on sign-out.
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

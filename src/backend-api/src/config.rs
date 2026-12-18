@@ -134,6 +134,14 @@ pub struct Config {
     /// Ping 送出後這麼久什麼都沒收到、或一個 frame 這麼久送不出去 = 對方已經不在（睡眠、換網路、代理斷線），
     /// 結束連線並移出「使用中」。/ No answer to a ping (or a send stuck) this long = the client is gone.
     pub ws_peer_timeout: Duration,
+    /// 轉送的一頭結束後，另一頭最多能安靜多久（`relay::HALF_CLOSED`）。不讀環境變數；測試把它縮短，只影響自己那個 app。
+    /// How long the other side of a relay may stay silent once one side has ended (`relay::HALF_CLOSED`). Not read
+    /// from the environment; a test shortens it for its own app only.
+    pub relay_half_closed: Duration,
+    /// 改名／重裝時，新服務連上來當備援最多等多久（`device_install::STANDBY_WAIT`）。不讀環境變數，同上。
+    /// How long a rename / reinstall waits for the new service to connect as the standby (`device_install::STANDBY_WAIT`).
+    /// Not read from the environment, as above.
+    pub standby_wait: Duration,
     /// 網站設定裡存的伺服器設定（記憶體快照，所有 clone 共用）。/ The saved server settings, shared by every clone.
     pub live: crate::server_settings::Live,
 }
@@ -247,6 +255,8 @@ impl Config {
             releases_url: env("TELEPY_RELEASES_URL").map(|s| s.trim().trim_end_matches('/').to_string()).unwrap_or_else(|| crate::carriers::RELEASES.to_string()),
             ws_ping_interval: Duration::from_secs(env("WS_PING_INTERVAL_SECS").and_then(|v| v.parse().ok()).filter(|v| *v > 0).unwrap_or(20)),
             ws_peer_timeout: Duration::from_secs(env("WS_PEER_TIMEOUT_SECS").and_then(|v| v.parse().ok()).filter(|v| *v > 0).unwrap_or(40)),
+            relay_half_closed: crate::relay::HALF_CLOSED,
+            standby_wait: crate::device_install::STANDBY_WAIT,
             live: Default::default(),
         }
     }

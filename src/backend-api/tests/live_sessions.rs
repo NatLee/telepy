@@ -2,7 +2,7 @@
 //! 與一條筆電經 gateway 的 ssh（真的被切斷，不用等它跑完），記一筆事件。
 //! Live sessions: who sees what (your own, everything on tunnels you own / ADMIN, nothing for strangers), ending
 //! a web terminal (WebSocket 4009) and a laptop's ssh through the gateway (really cut, not run to completion).
-mod common;
+use crate::common;
 
 use std::time::{Duration, Instant};
 

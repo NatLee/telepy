@@ -5,7 +5,7 @@
 //! approve sign-ups) are open to `telepy login` browser sign-ins only — personal API tokens and other OAuth apps get
 //! `cli_sign_in_required`; every write from the CLI needs a fresh authenticator or recovery code, and an administrator
 //! without a second factor gets `second_factor_required`; roles and groups may be named. Web sign-ins are unchanged.
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};

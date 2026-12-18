@@ -3,7 +3,7 @@
 //! The MCP endpoint end to end against a fake device sshd (russh server running `sh -c` and the local sftp-server).
 //! 互動 shell 用假 sshd 的 PTY echo shell；agent 瀏覽器用一個假的 kasm session-manager（HTTP，回答 CDP 動作），不需要 Docker。
 //! Interactive shells run against the fake sshd's PTY echo shell; agent browsers against a fake session-manager.
-mod common;
+use crate::common;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};

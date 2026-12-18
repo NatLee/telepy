@@ -3,7 +3,7 @@
 //! Per-tunnel service keys on the SSH lab: fresh devices trust only the tunnel's key; a device that trusts some other
 //! key is refused with an "authorize it again" error; the key cannot be registered as a device or personal key, and
 //! deleting the tunnel removes it.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};

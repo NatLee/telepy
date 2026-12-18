@@ -4,7 +4,7 @@
 //!
 //! OIDC sign-in against a fake provider listening on 127.0.0.1 (discovery, JWKS, token endpoint; the test "approves"
 //! the authorization itself): start → provider → callback → redeem, and every refusal along the way.
-mod common;
+use crate::common;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

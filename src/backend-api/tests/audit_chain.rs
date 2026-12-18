@@ -1,7 +1,7 @@
 //! `/api/log/audit/verify`：管理員才能驗；完整的鏈 ok，改過一列就指出哪一列；外部錨點檔一起檢查。
 //! The audit verify endpoint: superusers only; an intact chain is ok, an edited row is reported, and the
 //! anchors file outside the database is checked too.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 

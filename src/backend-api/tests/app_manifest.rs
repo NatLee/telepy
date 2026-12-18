@@ -1,6 +1,6 @@
 //! 裝成 app（PWA）：公開的 manifest 與它的名稱設定（Telepy / 網域 / 管理員取的名字）。
 //! Installing Telepy as an app (PWA): the public manifest and its name setting (Telepy / the domain / the admin's name).
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

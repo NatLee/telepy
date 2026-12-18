@@ -1,5 +1,5 @@
 //! REST parity tests：對照 Django 版的回應形狀、狀態碼與錯誤字串。
-mod common;
+use crate::common;
 
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};

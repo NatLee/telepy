@@ -2,7 +2,7 @@
 //! degraded（並寫 degraded / recovered 事件）；斷線後 = offline，附最後連線時間。所有看得到隧道的人都拿得到。
 //! Tunnel health on the list: never → online → degraded (forward up, nothing answers behind it) → recovered →
 //! offline with last_seen_at; visible to every viewer, including status-only sharees.
-mod common;
+use crate::common;
 
 use std::process::Stdio;
 use std::time::Duration;

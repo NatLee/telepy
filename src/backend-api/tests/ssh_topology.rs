@@ -1,7 +1,7 @@
 //! 端到端 SSH 拓撲（common::lab）：同一台裝置上的多個 Telepy 使用者 / 多個 OS 帳號，以及兩跳、三跳的路徑。
 //! 每一層都是真的 SSH：裝置隧道與筆電用 OpenSSH 客戶端，裝置 sshd 記錄每次登入是「哪個帳號、哪把金鑰」。
 //! End-to-end SSH topologies: many users on one device, and multi-hop paths through the gateway.
-mod common;
+use crate::common;
 
 use common::lab::{Hop, Lab};
 

@@ -4,7 +4,7 @@
 //! scripts, and only they may change the device key or the number — with a re-authentication when they have a
 //! factor, an event on the tunnel and the live connection dropped. EDIT still edits name / description; sending
 //! the current value back is not a change.
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

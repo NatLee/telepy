@@ -2,6 +2,8 @@
 name = "telepy-server"
 version = "0.1.0"
 edition = "2021"
+# 整合測試只有一支執行檔：tests/integration.rs（裡面列出每個檔）。/ One integration-test executable: tests/integration.rs lists every file.
+autotests = false
 rust-version = "1.88"
 description = "Telepy backend: REST + WebSocket server for reverse SSH tunnel management"
 license = "AGPL-3.0-only"
@@ -30,6 +32,10 @@ print_stderr = "warn"
 [[bin]]
 name = "telepy-server"
 path = "src/main.rs"
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
 
 [dependencies]
 # web

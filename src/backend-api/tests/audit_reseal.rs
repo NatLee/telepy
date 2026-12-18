@@ -3,7 +3,7 @@
 //! Re-sealing the audit chain from the Server health page: superusers only, a note is required, only while the
 //! audit log fails and with the fingerprint the page showed; afterwards it passes, the re-seal is recorded in the
 //! database, the anchors file and the Logs, and any later edit fails it again.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};

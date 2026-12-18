@@ -1,7 +1,7 @@
 //! 區網探索（#20）端到端：真的 gateway + 真的 OpenSSH 反向隧道 + 裝置 sshd（lab 的 Machine，可當跳板），
 //! 裝置「區網」裡有一台 sshd（nas）、一個普通 TCP 服務、一個沒開的 port。
 //! LAN discovery end to end through a real gateway, a real reverse tunnel and a jump-capable device sshd.
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

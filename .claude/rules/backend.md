@@ -66,9 +66,12 @@ The map lists the shared layers. The rest is shared plumbing (`state.rs`, `util.
 ```bash
 cd src/backend-api
 cargo test                    # unit + integration tests (needs ssh/ssh-keygen and, for the SFTP test, a local sftp-server; both skip otherwise)
+cargo test --test integration rest_api::   # one file of tests/ (each is a module of the one integration executable)
 cargo run -- serve            # DATA_DIR / LOG_ROOT default to ./data ./logs; gateway only when GATEWAY_HOST_KEYS_DIR points at host keys
 cargo run -- openapi > openapi.json   # dump the OpenAPI document (no DB / server / login needed)
 cargo run -- doctor           # the same checks as `telepy-server doctor` in the container (`--json`; exit 1 on a failure)
 cargo run -- import-user-keys keys.json [--dry-run]   # add personal SSH public keys to existing accounts: [{"username", "name", "key", "expires_at"?, "description"?}]; same checks as POST /api/reverse/user/keys; exit 1 when any entry was skipped
 cargo run -- fetch-carriers   # prefetch every platform's telepy-carrier from TELEPY_RELEASES_URL into CARRIER_DIR (else each is fetched on a device's first request)
 ```
+
+**One integration-test executable (`tests/integration.rs`, `autotests = false`):** every `tests/<name>.rs` is a module of it; a new file needs its `mod <name>;` line there and `use crate::common;` instead of `mod common;`. One executable per file linked all of telepy_server each time (150–190 MB apiece, tens of GB for the set: the cause of most full-disk incidents). The price: every file's tests share one process and run at the same time, so a test must not change process-wide state (environment variables, the working directory) nor assert on totals that other tests change. A name filter matches anywhere in a test's path (`auth_api::` also runs `oauth_api::…`: `cargo test --test integration -- auth_api:: --skip oauth_api::`). `scripts/check --test <name>` runs that module (it adds those skips) and fails when a test file has no `mod` line; `--test integration` runs them all.

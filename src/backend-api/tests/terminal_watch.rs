@@ -3,7 +3,7 @@
 //! Watching a web terminal end to end: the watcher gets the current screen and then live output, cannot type; the
 //! watched user is told; ask → allow → the watcher's keys reach the same shell (command rules attribute the line to
 //! them) → revoke; the owner forces control; who may not watch; the live sessions page.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::lab::{Lab, MachineOpts};

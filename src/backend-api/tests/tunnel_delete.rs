@@ -2,7 +2,7 @@
 //! 刪除依選項從裝置移除金鑰（與服務金鑰）、撤銷只限這條隧道的授權、把隧道從其他授權拿掉，並踢掉裝置的連線。
 //! The delete check and the cleanup on delete, on the SSH lab: keys removed from the real device files,
 //! grants revoked / detached, the device's gateway connection dropped.
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

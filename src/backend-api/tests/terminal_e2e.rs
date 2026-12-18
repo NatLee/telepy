@@ -1,7 +1,7 @@
 //! 網頁終端機端到端（common::lab）：PTY、視窗大小、多分頁、關分頁不影響別的分頁、裝置斷線、區網主機。
 //! 這些是把終端機從 OpenSSH 子程序搬到 russh（連線池）之前先寫好的驗收測試：搬之前就要全綠，搬之後也要。
 //! Web terminal end to end: PTY, resize, tabs, close isolation, device drop, LAN hop. The gate for the russh port.
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

@@ -21,7 +21,6 @@ pub mod plan;
 use crate::util::TimeMath;
 use crate::util::Locked;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
@@ -38,13 +37,10 @@ use names::Names;
 /// 交接開多久（裝新服務 + 等它連上 + 確認）。/ How long the handover stays open.
 const HANDOVER_WINDOW: Duration = Duration::from_secs(150);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(60);
-/// 新服務連上來當備援最多等多久（systemd / launchd 10 秒後重試一次）。/ How long the new service gets to connect.
-static STANDBY_WAIT_MS: AtomicU64 = AtomicU64::new(45_000);
-
-/// 測試用：縮短等新服務連上的時間。/ For tests: a shorter wait for the new service.
-pub fn set_standby_wait(wait: Duration) {
-    STANDBY_WAIT_MS.store(wait.as_millis() as u64, Ordering::Relaxed);
-}
+/// 新服務連上來當備援最多等多久（systemd / launchd 10 秒後重試一次）；用的值在 `Config::standby_wait`，測試只對自己的
+/// app 縮短。/ How long the new service gets to connect; the value in force is `Config::standby_wait`, which a test
+/// shortens for its own app only.
+pub const STANDBY_WAIT: Duration = Duration::from_secs(45);
 const MAX_OUTPUT: usize = 128 * 1024;
 /// 背景盤點的間隔。/ How old a survey may get before the daily probe redoes it.
 pub const SURVEY_EVERY_DAYS: i64 = 7;
@@ -568,7 +564,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     run.step("install", "done", run.report.new_name.clone()).await;
 
     // 3. 新服務連上來當備援。/ The new service connects as the standby.
-    let deadline = tokio::time::Instant::now().plus(Duration::from_millis(STANDBY_WAIT_MS.load(Ordering::Relaxed)));
+    let deadline = tokio::time::Instant::now().plus(state.config.standby_wait);
     while state.gateway.standby_conn(port).is_none() && tokio::time::Instant::now() < deadline {
         if !state.gateway.conn_alive(old_conn) {
             break;

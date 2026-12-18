@@ -2,7 +2,7 @@
 //! 刪隧道一起刪。
 //! Connection history and uptime: a row per forward, closed on release; IPs only for people who can log in;
 //! rows left open are closed at startup; deleting the tunnel removes them.
-mod common;
+use crate::common;
 
 use std::process::Stdio;
 use std::time::Duration;

@@ -2,7 +2,7 @@
 //! SFTP 共用一條 channel。用 common::lab 的裝置 sshd 數「握手了幾次」「開過幾條 sftp」「現在開著幾個 session」。
 //! Device connection pool: one SSH handshake per (tunnel, OS account), only session channels count, one shared
 //! SFTP channel — counted on the device's login log, sftp starts and open sessions.
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

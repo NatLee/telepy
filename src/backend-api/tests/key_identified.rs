@@ -4,7 +4,7 @@
 //! Tunnels identified by key: the device may ask for 0 or any number and still lands on its own; a laptop reaches a
 //! tunnel by name through direct-tcpip (the old `localhost:<number>` form keeps working); invisible names are refused;
 //! a user key still only forwards the number of a tunnel it owns.
-mod common;
+use crate::common;
 
 use common::lab::{Hop, Lab};
 

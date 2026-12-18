@@ -1,7 +1,7 @@
 //! 「伺服器狀態」的確認：只對同一個指紋有效、只能確認 ⚠ / ✗、要說明、只有管理員；寫入 / 移除都記 `health_ack` 事件。
 //! Server health acknowledgements: tied to one fingerprint, only for warnings / failures, a note is required,
 //! superusers only; adding and removing both write a `health_ack` gateway event.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};

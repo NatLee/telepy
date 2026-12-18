@@ -172,12 +172,13 @@ pub async fn handle(state: AppState, mut socket: WebSocket, session_id: String, 
     // "bridge started" and "handle stored" left the bridge (and its lease) behind.
     let accept = {
         let sid = session_id.clone();
+        let quiet = state.config.relay_half_closed;
         let ending = vnc_ending.clone();
         tokio::spawn(async move {
             match rendezvous.accept(&expected, desktop::RENDEZVOUS_TIMEOUT).await {
                 Ok(tcp) => match vnc_login {
                     Some((login, password)) => bridge::run_vnc_bridge(tcp, prepared.channel, prepared.lease, login, password, vnc_tx, ending).await,
-                    None => bridge::run_bridge(tcp, prepared.channel, prepared.lease).await,
+                    None => bridge::run_bridge(tcp, prepared.channel, prepared.lease, quiet).await,
                 },
                 Err(e) => tracing::warn!(session = %sid, error = %e, "desktop: guacd never connected back"),
             }
