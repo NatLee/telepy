@@ -1,6 +1,6 @@
 //! 釘選（每個人自己的）與標籤（大家共用、EDIT 以上可改）：權限、整理、隧道刪除與取消分享時一起清掉。
 //! Pins (per user) and labels (shared, EDIT and up): permissions, normalisation and cleanup on delete / unshare.
-mod common;
+use crate::common;
 
 use common::lab::{free_port, Device, Lab};
 use axum::http::StatusCode;

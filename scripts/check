@@ -27,9 +27,11 @@ usage() {
 
 Options:
   --base <ref>    compare with this ref instead of origin/main
-  --test <name>   also run an integration test: <name> is the backend's, cli:<name> and
+  --test <name>   also run an integration test: <name> is the backend's (a file of its tests/,
+                  run as a module of the one executable; 'integration' = all of them), cli:<name> and
                   carrier:<name> are the other crates' (repeatable; selects that crate)
-  --full          run all tests of each area (the backend's need tens of GB of free disk)
+  --full          run all tests of each area (from a cold target the backend's build needs
+                  ~15 GB; a run refuses to start below TELEPY_CHECK_MIN_FREE_GB)
   --build         build the frontend even when only its tests changed;  --no-build  never
   --all           every area
   --list          print the plan and stop (it does not look for node_modules or free disk)
@@ -56,6 +58,10 @@ EXTRA_BACKEND="" EXTRA_CLI="" EXTRA_CARRIER=""
 has_area() { case " $AREAS " in *" $1 "*) return 0 ;; esac; return 1; }
 pick() { for a in "$@"; do has_area "$a" || AREAS="$AREAS $a"; done; }
 
+# The backend's integration tests are modules of one executable; this file lists them.
+BACKEND_IT=src/backend-api/tests/integration.rs
+it_modules() { sed -En 's/^mod ([A-Za-z0-9_]+);$/\1/p' "$ROOT/$BACKEND_IT" | grep -vx common; }
+
 EXPLICIT=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -69,6 +75,13 @@ while [ $# -gt 0 ]; do
                 carrier:*) EXTRA_CARRIER="$EXTRA_CARRIER ${t#carrier:}"; pick carrier ;;
                 backend:*) EXTRA_BACKEND="$EXTRA_BACKEND ${t#backend:}"; pick backend ;;
                 *) EXTRA_BACKEND="$EXTRA_BACKEND $t"; pick backend ;;
+            esac
+            # A backend name is a module of tests/integration.rs: a wrong one would match no test and pass.
+            case "$t" in cli:*|carrier:*) ;; *)
+                b=${t#backend:}
+                case "$b" in *[!A-Za-z0-9_]*) die "no backend integration test '$b' (a module name: letters, digits, _)" ;; esac
+                [ "$b" = integration ] || it_modules | grep -qxF -- "$b" ||
+                    die "no backend integration test '$b' (the names are the mod lines of $BACKEND_IT)" ;;
             esac ;;
         --full) FULL=1 ;;
         --all) ALL=1 ;;
@@ -151,6 +164,12 @@ changed_tests() { # <crate dir>
     [ -n "$CHANGED" ] || return 0
     printf '%s\n' "$CHANGED" | sed -En "s#^$1/tests/([A-Za-z0-9_-]+)(\.rs|/main\.rs)\$#\1#p" | sort -u |
         while IFS= read -r name; do
+            # The backend's tests/integration.rs only lists the modules: the file added next to it is what
+            # runs. A file it does not list is not picked here; the "listed" check fails on it instead.
+            if [ "$1" = src/backend-api ]; then
+                if [ "$name" != integration ] && it_modules | grep -qxF -- "$name"; then printf '%s ' "$name"; fi
+                continue
+            fi
             if [ -f "$ROOT/$1/tests/$name.rs" ] || [ -f "$ROOT/$1/tests/$name/main.rs" ]; then printf '%s ' "$name"; fi
         done
 }
@@ -239,6 +258,30 @@ skip() { # <label> <why>
 
 has_windows_target() { rustup target list --installed 2>/dev/null | grep -qx 'x86_64-pc-windows-gnu'; }
 
+# Every backend tests/<name>.rs is a `mod <name>;` of tests/integration.rs (autotests is off, so
+# a file left out would never even compile), and every mod line names a file that is there.
+it_listed() {
+    local files mods
+    files=$(cd "$ROOT/src/backend-api/tests" && ls -- *.rs | sed 's/\.rs$//' | grep -vx integration | sort)
+    mods=$(it_modules | sort)
+    [ "$files" = "$mods" ] && return 0
+    comm -23 <(printf '%s\n' "$files") <(printf '%s\n' "$mods") | sed "s|.*|tests/&.rs is not a module of $BACKEND_IT: add 'mod &;' there|"
+    comm -13 <(printf '%s\n' "$files") <(printf '%s\n' "$mods") | sed "s|.*|'mod &;' in $BACKEND_IT names no file|"
+    return 1
+}
+# Cargo's other layout, tests/<name>/main.rs, is not built either while autotests is off.
+it_no_dirs() {
+    local d bad=0
+    for d in "$ROOT"/src/backend-api/tests/*/main.rs; do
+        [ -e "$d" ] || continue
+        d=${d%/main.rs}; d=${d##*/}
+        echo "tests/$d/main.rs is never built: make it tests/$d.rs and add 'mod $d;' to $BACKEND_IT"
+        bad=1
+    done
+    return $bad
+}
+it_checked() { local rc=0; it_listed || rc=1; it_no_dirs || rc=1; return $rc; }
+
 # crate <name> <dir> <windows clippy: yes|no> <extra integration tests>
 crate() {
     local name=$1 dir=$2 windows=$3 extra=$4
@@ -250,6 +293,8 @@ crate() {
             skip "$name clippy (Windows)" "rustup target add x86_64-pc-windows-gnu"
         fi
     fi
+    # autotests is off for the backend: a test file it does not list would never be built at all.
+    [ "$dir" = src/backend-api ] && step run "$name test files are all listed" . it_checked
     if [ "$FULL" = 1 ]; then
         step disk "$name tests (all)" "$dir" cargo test
         return
@@ -259,6 +304,35 @@ crate() {
     step run "$name tests compile" "$dir" cargo check --tests
     local tests
     tests=$(printf '%s %s' "$(changed_tests "$dir")" "$extra" | tr ' ' '\n' | grep -v '^$' | sort -u | tr '\n' ' ' | sed 's/ $//')
+    # The backend's integration tests are modules of one executable: the chosen files run as name
+    # filters of it, in a second cargo run (filters given to the first would thin out the unit
+    # tests too). A filter matches anywhere in a test's path, so `auth_api::` also matches
+    # `oauth_api::…`: a module whose name ends with a chosen one is skipped unless chosen as well.
+    if [ "$dir" = src/backend-api ]; then
+        local t m s filters="" skips="" whole=0
+        for t in $tests; do
+            case "$t" in integration) whole=1 ;; *) filters="$filters $t::" ;; esac
+        done
+        # Not when the skip itself would hit a chosen module (`api` + `oauth_api` chosen: skipping
+        # `auth_api::` would drop oauth_api's tests): then a few extra tests run, none are lost.
+        for m in $(it_modules); do
+            case " $tests " in *" $m "*) continue ;; esac
+            for t in $tests; do
+                case "$m" in *"$t")
+                    for s in $tests; do case "$s" in *"$m") continue 3 ;; esac; done
+                    skips="$skips --skip $m::"; break ;;
+                esac
+            done
+        done
+        step disk "$name tests (unit)" "$dir" cargo test --lib --bins
+        if [ "$whole" = 1 ]; then
+            step disk "$name tests (integration, all)" "$dir" cargo test --test integration
+        elif [ -n "$filters" ]; then
+            # shellcheck disable=SC2086 # one filter per word
+            step disk "$name tests (integration:$filters)" "$dir" cargo test --test integration -- $filters $skips
+        fi
+        return
+    fi
     set -- cargo test --lib --bins
     for t in $tests; do set -- "$@" --test "$t"; done
     step disk "$name tests (unit${tests:+ + $tests})" "$dir" "$@"

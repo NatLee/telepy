@@ -1,7 +1,7 @@
 //! 檔案管理的檔案操作（mkdir / 改名 / 搬移 / 複製 / 權限 / 刪除 / 編輯 + 衝突偵測），在 SSH lab 上用真的 sftp-server。
 //! 沒有 sftp-server 的環境跳過。
 //! File-manager operations end to end on the SSH lab with a real sftp-server; skipped without one.
-mod common;
+use crate::common;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;

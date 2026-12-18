@@ -3,7 +3,7 @@
 //! A device account name can't carry commands to someone's laptop or device: the name is written into the generated
 //! ssh config (`User <name>`) and the autossh service script (`User=<name>`, run under sudo). Refused when added or
 //! renamed (`account_name`); a bad name already in the database produces no text at all.
-mod common;
+use crate::common;
 
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};

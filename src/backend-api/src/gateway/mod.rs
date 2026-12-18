@@ -1071,7 +1071,7 @@ impl Gateway {
 }
 
 /// direct-tcpip channel ↔ forwarded-tcpip channel（使用者金鑰的 `ssh -W`）。
-async fn bridge_channels(fwd: Arc<Forward>, client: Channel<Msg>, originator: String, originator_port: u32) -> anyhow::Result<()> {
+async fn bridge_channels(fwd: Arc<Forward>, client: Channel<Msg>, originator: String, originator_port: u32, quiet: Duration) -> anyhow::Result<()> {
     let device = fwd
         .handle
         .channel_open_forwarded_tcpip(fwd.address.clone(), fwd.client_port, originator, originator_port)
@@ -1079,7 +1079,7 @@ async fn bridge_channels(fwd: Arc<Forward>, client: Channel<Msg>, originator: St
         .map_err(|e| anyhow::anyhow!("open forwarded-tcpip: {e}"))?;
     // 不是 `copy_bidirectional`：一頭不在了、另一個方向卡在寫入時它永遠不回傳（見 `crate::relay`）。
     // Not `copy_bidirectional`: with one side gone and the other direction stuck in a write it never returns (see `crate::relay`).
-    crate::relay::both(client.into_stream(), device.into_stream(), crate::relay::half_closed()).await;
+    crate::relay::both(client.into_stream(), device.into_stream(), quiet).await;
     Ok(())
 }
 
@@ -1384,8 +1384,9 @@ impl Handler for GatewayHandler {
         let gw = self.gw.clone();
         let peer = self.peer;
         let fwd_port = fwd.port;
+        let quiet = self.gw.config.relay_half_closed;
         tokio::spawn(async move {
-            let bridge = bridge_channels(fwd, channel, originator, originator_port);
+            let bridge = bridge_channels(fwd, channel, originator, originator_port, quiet);
             let result = match guard {
                 // 有人從即時 session 頁結束它：丟掉兩端的 stream，筆電的 ssh 跟著斷。
                 // Ended from the live sessions page: dropping both streams ends the laptop's ssh.

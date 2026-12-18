@@ -3,7 +3,7 @@
 //! The gateway behind an L4 proxy: a listed proxy's header sets the device's source IP; a direct
 //! connection without a header still works; a malformed header is refused (`refused_proxy`); a bare
 //! connect-and-close (health check) is not logged.
-mod common;
+use crate::common;
 
 use std::process::Stdio;
 use std::time::Duration;

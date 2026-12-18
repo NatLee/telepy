@@ -68,9 +68,9 @@ pub async fn resolve(addr: &str) -> Vec<IpAddr> {
 
 /// 把 guacd 那條 TCP 跟裝置通道對接到任一端關閉為止。lease 跟著活（= 池裡那條連線的一個額度）。
 /// Pipe guacd's TCP connection and the device channel until either side closes; the lease lives as long.
-pub async fn run_bridge(tcp: TcpStream, channel: ChannelStream<Msg>, lease: Lease) {
+pub async fn run_bridge(tcp: TcpStream, channel: ChannelStream<Msg>, lease: Lease, quiet: std::time::Duration) {
     let _lease = lease;
-    let moved = crate::relay::both(tcp, channel, crate::relay::half_closed()).await;
+    let moved = crate::relay::both(tcp, channel, quiet).await;
     tracing::debug!(to_device = moved.a_to_b, to_guacd = moved.b_to_a, "desktop: bridge closed");
 }
 

@@ -1,7 +1,7 @@
 //! 站內通知偏好：全站預設被繼承、我的覆寫贏、強制的不能關、隧道靜音、全站預設只有管理員能改、刪隧道清掉靜音。
 //! In-app notification preferences: site defaults are inherited, my override wins, enforced events can't be turned
 //! off, tunnel mutes, admin-only defaults, and mutes go with the tunnel.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::lab::{free_port, Device, Lab};

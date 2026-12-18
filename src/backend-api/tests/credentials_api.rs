@@ -1,6 +1,6 @@
 //! 憑證庫（遠端桌面的登入）REST：存了就看不到密碼、只動得到自己的、綁定的隧道 / 主機要看得到、隧道刪除時一併刪。
 //! Credential vault REST: passwords never come back, only your own rows, targets must be visible, deleted with the tunnel.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};

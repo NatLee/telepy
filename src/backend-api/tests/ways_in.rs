@@ -3,7 +3,7 @@
 //! An account always keeps a way in: deleting its last passkey, an admin's two-step reset, unlinking single sign-on,
 //! deleting or switching off a provider are all refused when nothing would be left; a switched-off provider and an
 //! unconfigured Google don't count as a way in.
-mod common;
+use crate::common;
 
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};

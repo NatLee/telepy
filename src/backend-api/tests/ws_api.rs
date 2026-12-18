@@ -1,5 +1,5 @@
 //! WebSocket 協定測試：以真正的 TCP 監聽 + tungstenite client 打 /ws/*。
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

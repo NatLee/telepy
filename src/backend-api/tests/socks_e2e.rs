@@ -1,7 +1,7 @@
 //! 遠端瀏覽器的 SOCKS 代理端到端（common::lab）：經 REST 開 session，對代理埠做真正的 SOCKS5 CONNECT，
 //! 穿過裝置連到它區網裡的機器（裝置 sshd 的 direct-tcpip）。這是把 `ssh -D` 子程序換成行程內 SOCKS 之前的驗收測試。
 //! Remote-browser SOCKS end to end: a real SOCKS5 CONNECT through the proxy to a machine behind the device.
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

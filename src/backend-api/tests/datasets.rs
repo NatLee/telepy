@@ -5,7 +5,7 @@
 //! no network while nothing is installed, data loaded without a restart, the current month never fetched again, an
 //! older month replaced automatically, waiting while this month is not out, a failure announced once, nothing when
 //! switched off, and files replaced on disk picked up.
-mod common;
+use crate::common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;

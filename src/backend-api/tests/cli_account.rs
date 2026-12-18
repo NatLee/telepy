@@ -3,7 +3,7 @@
 //! The API behind `telepy password` / `telepy mfa`: a token may change its account's password, set up and remove an
 //! authenticator app and replace recovery codes, each write proving it's you in the request; the first factor needs
 //! the account password; passkeys and admin actions stay web-only.
-mod common;
+use crate::common;
 
 use axum::http::{Method, StatusCode};
 use serde_json::json;

@@ -6,7 +6,7 @@
 //! make-before-break, and deleting the tunnel cleans up by the install id. The old service is a real reconnect loop
 //! with a stub crontab in `<home>/bin`, so the developer's crontab and launchd are never touched.
 
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -207,8 +207,8 @@ async fn survey_rename_and_delete_follow_the_install_id() {
 /// 新服務連不上：剛裝的拆掉、舊的沒動、隧道一直在線。/ The new service cannot connect: it is undone, the old one untouched.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rename_that_cannot_connect_is_undone() {
-    let Some(lab) = Lab::start().await else { return };
-    telepy_server::device_install::set_standby_wait(Duration::from_secs(8));
+    // 只縮短這個 lab 的等待。/ Shortened for this lab only.
+    let Some(lab) = Lab::start_with(|c| c.standby_wait = Duration::from_secs(8)).await else { return };
     let alice = lab.user("alice").await;
     let opts = MachineOpts { shell: true, ..Default::default() };
     let boxm = lab.machine_with("box", &[("pi", &[&lab.service])], opts).await;

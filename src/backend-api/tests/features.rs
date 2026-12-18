@@ -4,7 +4,7 @@
 //! Feature permissions end to end: a group deny closes its member's terminal with 4012, the user's own allow
 //! overrides it, admins are unaffected, file REST answers 403, MCP tools are refused, MCP apps off = token refused,
 //! personal keys off = laptop SSH refused, a live terminal is ended (4009), and every change is an admin event.
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};

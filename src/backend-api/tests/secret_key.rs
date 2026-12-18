@@ -4,7 +4,7 @@
 //! Without `SECRET_KEY` the public default from the source used to sign and seal. After the switch to a new key: data
 //! the old key sealed (tunnel service keys, webhook secrets, TOTP) still opens, `reseal_all` re-seals it under the new
 //! key so the public default opens none of it, and tokens signed with the old key are refused.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::json;

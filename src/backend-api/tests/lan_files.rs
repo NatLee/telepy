@@ -2,7 +2,7 @@
 //! 開 SFTP；之後檔案管理的 REST 與 WebSocket 把 `~<代號>` 放在帳號的位置，每個操作都落在那台主機上。
 //! 在 SSH lab 上用真的 sftp-server；沒有就跳過。
 //! LAN host file management end to end on the SSH lab with a real sftp-server; skipped without one.
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

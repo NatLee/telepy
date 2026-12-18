@@ -1,6 +1,6 @@
 //! 網頁主控台 session 的開始 / 結束事件（含持續時間）：終端機與檔案管理，在 SSH lab 上。
 //! Open / close events with durations for the web terminal and the file manager, on the SSH lab.
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

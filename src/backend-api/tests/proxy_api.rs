@@ -2,7 +2,7 @@
 //! 的一個 TCP 服務。/ The device proxy end to end on the SSH lab: the real gateway, a real device sshd, and a TCP service
 //! on this machine reached through the device.
 
-mod common;
+use crate::common;
 
 use std::time::Duration;
 

@@ -2,7 +2,7 @@
 //! 只放我能登入的裝置；產生的檔案原樣存起來，`ssh <別名>` 每一台都連得到（真的 OpenSSH 經 gateway）。
 //! The bulk ~/.ssh/config: one server stanza plus every device's, unique aliases, only devices I can log in to; the
 //! generated file works as is for every device (real OpenSSH through the gateway).
-mod common;
+use crate::common;
 
 use common::lab::Lab;
 use serde_json::{json, Value};

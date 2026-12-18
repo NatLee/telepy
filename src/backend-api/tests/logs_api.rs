@@ -3,7 +3,7 @@
 //! Visibility of gateway events: by default (`mine`) everyone — admins too — sees their own / shared tunnels;
 //! `scope=all` is admins only (tunnel-less events included, `tunnel_id=none` = only those); a foreign tunnel → 404
 //! (admins may name any tunnel).
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::json;

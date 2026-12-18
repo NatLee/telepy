@@ -32,25 +32,10 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Notify;
 
-/// 一頭結束之後，另一頭最多能安靜多久。/ How long the other side may stay silent once one side has ended.
+/// 一頭結束之後，另一頭最多能安靜多久；用的值在 `Config::relay_half_closed`，測試只對自己的 app 縮短。
+/// How long the other side may stay silent once one side has ended; the value in force is
+/// `Config::relay_half_closed`, which a test shortens for its own app only.
 pub const HALF_CLOSED: Duration = Duration::from_secs(120);
-
-/// 測試用的覆蓋值（毫秒；0 = 用 `HALF_CLOSED`）。/ An override for tests (milliseconds; 0 = `HALF_CLOSED`).
-static QUIET_MS: AtomicU64 = AtomicU64::new(0);
-
-/// 現在用的期限。/ The limit in force.
-pub fn half_closed() -> Duration {
-    match QUIET_MS.load(Ordering::Relaxed) {
-        0 => HALF_CLOSED,
-        ms => Duration::from_millis(ms),
-    }
-}
-
-/// 測試把期限縮短（整個程序都受影響）。/ Tests shorten the limit (for the whole process).
-#[doc(hidden)]
-pub fn set_half_closed_for_tests(quiet: Duration) {
-    QUIET_MS.store(u64::try_from(quiet.as_millis()).unwrap_or(u64::MAX).max(1), Ordering::Relaxed);
-}
 
 /// 各方向搬了多少位元組。/ How many bytes went each way.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]

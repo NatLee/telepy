@@ -7,7 +7,7 @@
 //! a direction stuck in a write can't keep it) is in `relay.rs`'s unit tests; this runs a real laptop ssh through
 //! the real gateway. **It also passed before the change**: the laptop's inner SSH drains the path with its own flow
 //! control first, the gateway's channel never rests on a window of 0, and so the russh stall is not reproduced here.
-mod common;
+use crate::common;
 
 use std::process::Stdio;
 use std::time::Duration;
@@ -24,8 +24,8 @@ async fn ssh_sessions(lab: &Lab, user: &LabUser) -> usize {
 
 #[tokio::test]
 async fn a_laptop_that_vanishes_in_the_middle_of_a_download_leaves_no_session_behind() {
-    let Some(lab) = Lab::start().await else { return };
-    telepy_server::relay::set_half_closed_for_tests(Duration::from_secs(2));
+    // 只縮短這個 lab 的期限：其他測試同時在同一個行程裡跑。/ Shortened for this lab only: other tests run in the same process.
+    let Some(lab) = Lab::start_with(|c| c.relay_half_closed = Duration::from_secs(2)).await else { return };
     let alice = lab.user("alice").await;
     let boxm = lab.machine_with("box", &[("ubuntu", &[&alice.key])], MachineOpts { shell: true, stream_exec: true, ..Default::default() }).await;
     let dev = lab.device(&alice, "box", &boxm).await;

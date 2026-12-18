@@ -5,7 +5,7 @@
 //! The browser's path must stay **one argument** of `ls`: this route needs only the files feature — not the terminal
 //! feature, no command rules, no recording — so a path run as shell syntax would be a shell around all three. The
 //! lab's machine runs the backend's commands with a real `sh -c`, so this measures what really executes.
-mod common;
+use crate::common;
 
 use common::lab::{Lab, MachineOpts};
 use serde_json::{json, Value};

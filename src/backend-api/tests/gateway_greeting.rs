@@ -2,7 +2,7 @@
 //! sftp subsystem 失敗；隧道金鑰仍然開不了 session；一條連線最多同時 2 個招呼 channel。
 //! Ssh-ing straight into the gateway: a personal key gets a greeting (Tapi with a pty, plain text for exec), exit 1,
 //! nothing run; the sftp subsystem fails; a tunnel key still gets no session; at most 2 greeting channels per connection.
-mod common;
+use crate::common;
 
 use std::path::Path;
 use std::sync::Arc;

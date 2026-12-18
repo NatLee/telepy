@@ -2,7 +2,7 @@
 //! User-Agent、管理員看別人的紀錄。
 //! Sign-in history: outcomes, the 2FA step, client IP read from the right of X-Forwarded-For, the
 //! user agent, and the admin view.
-mod common;
+use crate::common;
 
 use std::net::SocketAddr;
 

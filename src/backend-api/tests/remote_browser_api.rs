@@ -1,6 +1,6 @@
 //! Remote browser 端到端：SSH lab 上真的裝置（行程內 SOCKS 經池子連線）+ 假的 kasm session-manager（axum）+
 //! 假的 KasmVNC websocket（echo），走 REST start/ping/stop 與 /ws/remote-browser 中繼。
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

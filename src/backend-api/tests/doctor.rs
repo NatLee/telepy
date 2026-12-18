@@ -1,6 +1,6 @@
 //! `telepy-server doctor` 的檢查：缺服務金鑰是 ✗、補上後 ✓、gateway 沒開與 guacd 連不到是 !、審計鏈被改過是 ✗。
 //! Doctor checks: missing service key fails, a seeded one passes, gateway off / guacd down warn, a tampered audit log fails.
-mod common;
+use crate::common;
 
 
 use telepy_server::doctor::{self, Status};

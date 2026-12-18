@@ -4,7 +4,7 @@
 //! Personal API tokens end to end: create (reauth with a factor), the secret shown once, the REST allow-list + scopes +
 //! tunnel restriction, expiry, immediate revocation, admin revocation, the feature switch, `/mcp` accepting tokens, REST
 //! exec sessions on a real device (audited), step-up tunnels refusing tokens, and revocation closing the sessions.
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};

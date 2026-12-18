@@ -6,7 +6,7 @@
 //! machine as "this device's SSH server". `--check` first (no token), then a real join as a background loop (stub
 //! crontab; every file under a temp dir; the service key goes where the lab sshd reads it, so the verification login is
 //! real), then the launcher's uninstall.
-mod common;
+use crate::common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

@@ -3,7 +3,7 @@
 //! Tunnel names are ssh host names: creating (wizard, API) and renaming follow the rule and are unique ignoring case;
 //! an older non-conforming name still edits its other fields, and its generated ssh config uses `localhost:<number>`
 //! so a laptop still gets through.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::lab::Lab;

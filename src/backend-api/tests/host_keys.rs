@@ -1,7 +1,7 @@
 //! 裝置 SSH host key 釘選端到端（SSH lab）：第一次連線記下 → 隧道被指到另一台 sshd（冒充）時拒絕 →
 //! VIEW 分享者不能改、擁有者確認後改信任 → 忘掉後重新記。
 //! Device host-key pinning end to end: pin on first use, refuse an impostor sshd, owner review, forget.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};

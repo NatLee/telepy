@@ -1,6 +1,6 @@
 //! `GET /api/site/health/stats`：只給管理員；24 小時分桶、帳號 / 隧道 / 儲存空間的計數對得上剛寫進去的東西。
 //! The server stats endpoint: superusers only; the hourly buckets and the counts match what the test wrote.
-mod common;
+use crate::common;
 
 use axum::http::{header, StatusCode};
 use serde_json::json;

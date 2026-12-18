@@ -2,7 +2,7 @@
 //! 存的值，再沒有就是預設；存檔立即生效，不必重啟。
 //! Server settings that used to live only in .env are editable under Site settings → Server: a set variable wins
 //! (the field is locked), otherwise the saved value, otherwise the default; a save applies without a restart.
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};

@@ -1,7 +1,7 @@
 //! 低調登入頁：管理員在網站設定切換一般登入頁 / OAuth 登入頁 / CLI 登入頁 / 授權頁的樣子與那句話，公開端點不用登入就讀得到。
 //! The discreet sign-in page: admins pick the look of the sign-in, OAuth, CLI sign-in and approval pages plus the line;
 //! the public endpoint answers without a sign-in.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::json;

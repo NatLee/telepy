@@ -1,6 +1,6 @@
 //! OAuth 2.1 授權伺服器（MCP 連接器）：discovery → 動態註冊 → 同意 → PKCE 換 token → refresh 輪替 → 撤銷。
 //! The OAuth 2.1 authorization server end to end: discovery, registration, consent, PKCE, rotation, revocation.
-mod common;
+use crate::common;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};

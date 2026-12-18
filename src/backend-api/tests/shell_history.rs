@@ -3,7 +3,7 @@
 //! readonly 的 HISTFILE（管理員要留歷史）不繞過，以及 MCP agent 的 shell。
 //! "Keep this connection's commands out of the shell history" end to end: the account's login shell is a real
 //! bash / zsh in a PTY with HOME in a scratch dir, so the test reads the history file itself.
-mod common;
+use crate::common;
 
 use std::path::Path;
 

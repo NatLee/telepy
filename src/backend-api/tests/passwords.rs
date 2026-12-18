@@ -3,7 +3,7 @@
 //! Passwords end to end: the shared rule cases, changing your own, a first password on an account without one, an
 //! admin's reset link and temporary password (the gate, second factors, sign-outs), accounts whose password Telepy
 //! must not set, and the server command.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use serde_json::{json, Value};
@@ -464,9 +464,10 @@ async fn the_server_command_prints_a_link_or_sets_a_temporary_password() {
     assert_eq!(app.get("/api/auth/user/profile", Some(&bob_web)).await.status, StatusCode::OK);
     assert!(events(&app, "password_link").await.last().unwrap().starts_with("telepy-server sent bob a password reset link, valid for 1 day"));
 
-    std::env::set_var("TELEPY_TEMPORARY_PASSWORD", "Temp-from-shell");
-    assert_eq!(reset_command(&app.state, "bob", "3d", true, true).await.unwrap(), 0);
-    std::env::remove_var("TELEPY_TEMPORARY_PASSWORD");
+    // 密碼直接給，不經環境變數：所有整合測試在同一個行程裡同時跑。/ The password is passed in, not through the
+    // environment: every integration test runs in one process at the same time.
+    let typed = || Ok("Temp-from-shell".to_string());
+    assert_eq!(telepy_server::api::passwords::reset_command_with(&app.state, "bob", "3d", true, true, typed).await.unwrap(), 0);
     assert_eq!(app.get("/api/auth/user/profile", Some(&bob_web)).await.status, StatusCode::UNAUTHORIZED);
     assert!(db::passwords::live_link(&app.state.db, bob).await.unwrap().is_none());
     let web = token_for(&app, "bob", "Temp-from-shell").await;

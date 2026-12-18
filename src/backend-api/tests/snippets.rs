@@ -2,7 +2,7 @@
 //! 終端機輸入路徑，所以被規則擋下的照樣擋下（裝置是會回顯的假 shell，`Machine::commands` = 真的跑到 shell 的行）。
 //! Toolbox snippets: who sees and edits each scope, the limit, cleanup with the tunnel; and a snippet sent from the
 //! toolbox takes the same terminal input path, so a blocked command stays blocked.
-mod common;
+use crate::common;
 
 use axum::http::StatusCode;
 use common::lab::{Device, Lab, LabUser, Machine, MachineOpts};
