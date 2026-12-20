@@ -532,7 +532,7 @@ async fn chosen_accounts(state: &AppState, t: &Tunnel, body: &Value) -> ApiResul
 }
 
 #[utoipa::path(post, path = "/api/reverse/server/{id}/device-keys", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::DeviceKeysAdd, responses((status = 200, body = super::schemas::DeviceKeys), (status = 400, description = "Missing ids, a key that is not yours, or bad account ids (code bad_accounts)", body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn add(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn add(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<(super::notify::Unchanged, Json<Value>)> {
     let (t, _) = access(&state, me.id, id).await?;
     let ids: Vec<i64> = match body.get("user_key_ids") {
         Some(Value::Array(a)) if !a.is_empty() => a.iter().filter_map(Value::as_i64).collect(),
@@ -545,19 +545,24 @@ async fn add(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: D
         }
     }
     let accounts = chosen_accounts(&state, &t, &body).await?;
+    // 有沒有改到，看寫入本身（加進了一列、改了帳號），不是前後比：別人同時的寫入不會讓這次看起來「沒改」。
+    // Whether it changed anything is what the writes themselves report (a row added, accounts changed), not a
+    // before / after comparison: someone else's write in between cannot make this one look like a no-op.
+    let mut same = true;
     for kid in ids {
         let added = db::device_keys::add_entry(&state.db, t.id, kid, me.id, me.id, accounts.as_deref()).await?;
         // 已在清單上又帶了 accounts：改成這次的選擇。/ Already listed and `accounts` given: take the new choice.
-        if !added && body.get("accounts").is_some() {
-            db::device_keys::set_entry_accounts(&state.db, t.id, kid, accounts.as_deref()).await?;
-        }
+        let changed = added || (body.get("accounts").is_some() && db::device_keys::set_entry_accounts(&state.db, t.id, kid, accounts.as_deref()).await?);
+        same &= !changed;
     }
-    state.device_keys.kick(t.id);
-    Ok(Json(device_json(&state, me.id, &t, &delegated).await?))
+    if !same {
+        state.device_keys.kick(t.id);
+    }
+    Ok((super::notify::unchanged_if(same), Json(device_json(&state, me.id, &t, &delegated).await?)))
 }
 
 #[utoipa::path(patch, path = "/api/reverse/server/{id}/device-keys/{key_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("key_id" = i64, Path, description = "User key id")), request_body = super::schemas::DeviceKeyAccounts, responses((status = 200, body = super::schemas::DeviceKeys), (status = 400, description = "Bad account ids (code bad_accounts)", body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]
-async fn set_accounts(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path((id, key_id)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
+async fn set_accounts(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path((id, key_id)): Path<(i64, i64)>, AppJson(body): AppJson<Value>) -> ApiResult<(super::notify::Unchanged, Json<Value>)> {
     let (t, eff) = access(&state, me.id, id).await?;
     let entry = db::device_keys::entries_for_tunnel(&state.db, t.id).await?.into_iter().find(|e| e.user_key_id == key_id);
     let Some(entry) = entry else { return Err(ApiError::not_found("This key is not in the device's key list")) };
@@ -565,9 +570,11 @@ async fn set_accounts(State(state): State<AppState>, AuthUser(me): AuthUser, del
         require_manager(eff)?;
     }
     let accounts = chosen_accounts(&state, &t, &body).await?;
-    db::device_keys::set_entry_accounts(&state.db, t.id, key_id, accounts.as_deref()).await?;
-    state.device_keys.kick(t.id);
-    Ok(Json(device_json(&state, me.id, &t, &delegated).await?))
+    let same = !db::device_keys::set_entry_accounts(&state.db, t.id, key_id, accounts.as_deref()).await?;
+    if !same {
+        state.device_keys.kick(t.id);
+    }
+    Ok((super::notify::unchanged_if(same), Json(device_json(&state, me.id, &t, &delegated).await?)))
 }
 
 #[utoipa::path(delete, path = "/api/reverse/server/{id}/device-keys/{key_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("key_id" = i64, Path, description = "User key id")), responses((status = 200, body = super::schemas::DeviceKeys), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody)))]

@@ -451,21 +451,33 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
     // 停用帳號的金鑰被移掉了：每條隧道記一筆（哪些帳號、誰的）。/ Keys of disabled accounts removed: one event per tunnel.
     let disabled = db::users::inactive_ids(&state.db).await?;
     let mut owner_removed: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
+    // 寫同步狀態失敗：先把已經發生的事記完（事件、通知），最後才回報。/ Writing a sync status failed: what already
+    // happened is logged first (events, notifications), the error after.
+    let mut status_error: Option<sqlx::Error> = None;
     let empty = BTreeMap::new();
     let protected: BTreeSet<String> = BTreeSet::from([own.bare.clone()]);
     for unit in &units {
         let members: Vec<Member<'_>> = unit.iter().map(|acct| Member { account: acct, want: desired.get(acct).unwrap_or(&empty), installed: installed.iter().filter(|i| &i.username == acct).collect() }).collect();
-        match sync_unit(state, &tunnel, &platform, &members, &own, &protected).await {
-            Ok((c, removed)) => {
+        // 已經離開檔案的金鑰：就算後面整理紀錄失敗，也照樣算（事件要記，檔案也真的變了）。/ Keys that left the file:
+        // they count even when tidying the records afterwards fails (the event is due, the file did change).
+        let mut left: Vec<String> = Vec::new();
+        let result = sync_unit(state, &tunnel, &platform, &members, &own, &protected, &mut left).await;
+        changed |= !left.is_empty();
+        for m in &members {
+            for i in m.installed.iter().filter(|i| left.contains(&i.key_bare)) {
+                if let Some(uid) = i.user_id.filter(|u| disabled.contains(u)) {
+                    owner_removed.entry(uid).or_default().insert(m.account.to_string());
+                }
+            }
+        }
+        match result {
+            Ok(c) => {
                 changed |= c;
                 for m in &members {
-                    for i in m.installed.iter().filter(|i| removed.contains(&i.key_bare)) {
-                        if let Some(uid) = i.user_id.filter(|u| disabled.contains(u)) {
-                            owner_removed.entry(uid).or_default().insert(m.account.to_string());
-                        }
-                    }
                     state.device_keys.retry_at.locked().remove(&(tunnel.id, m.account.to_string()));
-                    db::device_keys::sync_set(&state.db, tunnel.id, m.account, None).await?;
+                    if let Err(e) = db::device_keys::sync_set(&state.db, tunnel.id, m.account, None).await {
+                        status_error.get_or_insert(e);
+                    }
                 }
             }
             Err(e) => {
@@ -474,7 +486,9 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
                     errors = errors.saturating_add(1);
                     tracing::warn!(tunnel_id = tunnel.id, account = %m.account, error = %msg, "device keys: sync failed");
                     state.device_keys.retry_at.locked().insert((tunnel.id, m.account.to_string()), now.plus(RETRY_AFTER));
-                    db::device_keys::sync_set(&state.db, tunnel.id, m.account, Some(&msg)).await?;
+                    if let Err(e) = db::device_keys::sync_set(&state.db, tunnel.id, m.account, Some(&msg)).await {
+                        status_error.get_or_insert(e);
+                    }
                 }
             }
         }
@@ -495,6 +509,9 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
     }
     let audience = crate::api::notify::tunnel_audience(state, &tunnel).await?;
     state.hub.notify_users(audience, &json!({ "action": "DEVICE-KEYS-UPDATED", "tunnel_id": tunnel.id }));
+    if let Some(e) = status_error {
+        return Err(e.into());
+    }
     Ok(SyncOutcome::Done { changed, errors })
 }
 
@@ -517,7 +534,7 @@ pub fn mates_keys(platform: &platform::Platform, account: &str, desired: &Desire
 }
 
 /// 同步一個檔案單位（共用同一個檔的帳號；通常只有一個）：讀檔 → 規劃 → 記下「已裝」→（需要時）寫回 → 清掉不再需要的紀錄。
-/// 回傳檔案是否有變、移掉了哪些金鑰。
+/// 回傳檔案是否有變；離開檔案的金鑰寫進 `left`（檔案寫好那一刻就寫，之後整理紀錄失敗也看得到）。
 /// - 要留在檔案裡的 = 每個成員要的聯集 + 這條隧道自己的服務金鑰（`own`）；Telepy 管的 = 每個成員名下紀錄的聯集。所以一把金鑰
 ///   只要還有一個成員要就留著，都不要了才移除，而且紀錄在同一次裡一起換手。
 /// - 紀錄先寫、檔案後寫：檔案裡有、紀錄卻沒有的金鑰，Telepy 會當成別人手動加的而永遠不移除，所以寧可先記。寫檔回報失敗時
@@ -526,7 +543,8 @@ pub fn mates_keys(platform: &platform::Platform, account: &str, desired: &Desire
 /// - 用哪個成員登入：照順序試到一個能開檔、讀檔的（其中一個帳號登不進去，不該卡住其他帳號的金鑰）。
 ///
 /// Sync one file unit (the accounts sharing one file; usually a single account): read → plan → record "installed" →
-/// write back when needed → drop the records no longer wanted. Returns whether the file changed and which keys left.
+/// write back when needed → drop the records no longer wanted. Returns whether the file changed; the keys that left
+/// it go into `left` as soon as the file is written, so a failure tidying the records afterwards still shows them.
 /// - What stays in the file = the union of what every member wants + the tunnel's own service key (`own`); what Telepy
 ///   manages = the union of every member's records. So a key stays while any member wants it and leaves when none does,
 ///   and the records change hands in that same pass.
@@ -537,7 +555,7 @@ pub fn mates_keys(platform: &platform::Platform, account: &str, desired: &Desire
 ///   the difference says.
 /// - Which member logs in: each in turn until one can open and read the file (one account that cannot log in must not
 ///   hold up the other accounts' keys).
-async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platform, members: &[Member<'_>], own: &WantedKey, protected: &BTreeSet<String>) -> anyhow::Result<(bool, Vec<String>)> {
+async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platform, members: &[Member<'_>], own: &WantedKey, protected: &BTreeSet<String>, left: &mut Vec<String>) -> anyhow::Result<bool> {
     let mut opened = None;
     let mut last_error = None;
     for m in members {
@@ -611,6 +629,8 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
             return Err(e);
         }
     }
+    // The file is written: what left it is reported now, so a failure below cannot hide it.
+    left.clone_from(&plan.removed);
     for m in members {
         db::tunnel_keys::mark_installed(&state.db, tunnel.id, m.account).await?;
         for i in &m.installed {
@@ -628,7 +648,7 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
             state.device_keys.record_snapshot_at(tunnel.reverse_port, m.account, snap.content.clone(), snap.path.clone());
         }
     }
-    Ok((plan.content.is_some(), plan.removed))
+    Ok(plan.content.is_some())
 }
 
 /// 刪隧道時要不要動裝置上的金鑰。/ What to remove from the device when its tunnel is deleted.

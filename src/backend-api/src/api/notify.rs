@@ -22,6 +22,21 @@ pub const TAB_HEADER: &str = "x-telepy-tab";
 #[derive(Clone, Default)]
 pub struct Who(pub Arc<OnceLock<i64>>);
 
+/// 回應上的標記：這次寫入其實什麼都沒改（例如再加一次已在清單上的金鑰、把群組成員寫回原樣），[`key_sources`] 就不通知。
+/// 判斷的規則只有一條：這個人在那一塊看到的內容，寫入前後一樣（[`unchanged_if`]）。
+/// The response's marker: this write changed nothing after all (a key re-added to a list it is on, a group's members
+/// written back as they were), so [`key_sources`] sends nothing. One rule decides it: what the person sees of that
+/// part is the same before and after the write ([`unchanged_if`]).
+#[derive(Clone, Copy, Debug)]
+pub struct SourcesUnchanged;
+
+/// handler 回傳的第一個部分：一樣就帶上標記。/ The first part of a handler's answer: the marker when nothing changed.
+pub type Unchanged = Option<axum::Extension<SourcesUnchanged>>;
+
+pub fn unchanged_if(same: bool) -> Unchanged {
+    same.then_some(axum::Extension(SourcesUnchanged))
+}
+
 /// 這條路徑的成功寫入會改變「一把金鑰怎麼到一台裝置」的哪一塊；None = 不會。
 /// - `keys`：個人金鑰（新增、改、刪、換群組）
 /// - `key-groups`：金鑰群組（成員、授予）
@@ -72,7 +87,7 @@ pub async fn key_sources(State(state): State<AppState>, mut req: Request, next: 
     let who = Who::default();
     req.extensions_mut().insert(who.clone());
     let res = next.run(req).await;
-    if res.status().is_success() {
+    if res.status().is_success() && res.extensions().get::<SourcesUnchanged>().is_none() {
         if let Some(user_id) = who.0.get() {
             state.hub.notify_user(*user_id, &json!({ "action": "KEY-SOURCES-CHANGED", "scope": scope, "tab": tab }));
         }
