@@ -102,7 +102,7 @@ The tab shows the way it was set up with, how it is connected right now and the 
 
 ### The built-in client
 
-Some devices have an SSH client that can't talk to the gateway (stock OpenWrt's dbclient), or no SSH client at all. There, the same `telepy-carrier` binary runs the whole tunnel itself. The one-command join picks it (`--client builtin`) when the device has no OpenSSH client:
+Some devices have no OpenSSH client (stock OpenWrt only has Dropbear's dbclient), or no SSH client at all. There, the same `telepy-carrier` binary runs the whole tunnel itself, and dbclient does on a CPU Telepy builds no carrier for. The one-command join picks it (`--client builtin`) when the device has no OpenSSH client:
 
 ```
 telepy-carrier tunnel --identity <key> --known-hosts <file> --server <SSH host>:<port> [--ws <url>] --forward 0:<sshd>

@@ -330,12 +330,12 @@ impl SshdHandler {
 impl server::Handler for SshdHandler {
     type Error = anyhow::Error;
 
-    async fn auth_publickey_offered(&mut self, user: &str, key: &PublicKey) -> Result<Auth, Self::Error> {
-        Ok(if self.key_for(user, key).is_some() { Auth::Accept } else { Auth::reject() })
+    async fn auth_publickey_offered(&mut self, user: &str, offer: server::PublicKeyOffer<'_>) -> Result<Auth, Self::Error> {
+        Ok(if self.key_for(user, offer.public_key).is_some() { Auth::Accept } else { Auth::reject() })
     }
 
-    async fn auth_publickey(&mut self, user: &str, key: &PublicKey) -> Result<Auth, Self::Error> {
-        let Some((name, bare)) = self.key_for(user, key) else { return Ok(Auth::reject()) };
+    async fn auth_publickey(&mut self, user: &str, verified: server::VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
+        let Some((name, bare)) = self.key_for(user, verified.public_key) else { return Ok(Auth::reject()) };
         self.m.logins.lock().unwrap().push(Login { user: user.to_string(), key: name, bare });
         self.user = Some(user.to_string());
         Ok(Auth::Accept)

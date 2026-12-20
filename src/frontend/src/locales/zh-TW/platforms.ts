@@ -42,7 +42,7 @@ export const platforms: Record<keyof typeof source, string> = {
     "platforms.needs.linux": "需要 sh、curl 或 wget，以及 SSH 伺服器（OpenSSH 或 Dropbear）：沒有的話一行指令會先問你再安裝（--yes 就不問）。SSH client 可有可無：沒有 OpenSSH 時改由 Telepy 內建的 client（telepy-carrier，x86 與 ARM）跑通道。有 systemd 時一行指令會裝成服務；沒有的（Alpine 等 BusyBox 系統）改用背景迴圈加 @reboot crontab 維持通道。",
     "platforms.needs.macos": "先打開「遠端登入」（系統設定 → 一般 → 共享）。一行指令會裝成 launchd 工作。",
     "platforms.needs.raspberrypi": "Raspberry Pi OS，並打開 SSH（raspi-config → Interface Options → SSH）。其他跟 Linux 一樣。",
-    "platforms.needs.openwrt": "以 root 執行。需要 curl、wget 或 uclient-fetch（https 另需 ca-bundle）。SSH client 不必另外安裝：有 OpenSSH 就用它，沒有就用 Telepy 內建的 client（telepy-carrier，ARM 與 x86 路由器）。MIPS 路由器沒有內建 client，需要 openssh-client。會裝成 procd 服務。",
+    "platforms.needs.openwrt": "以 root 執行。需要 curl、wget 或 uclient-fetch（https 另需 ca-bundle）。SSH client 不必另外安裝：有 OpenSSH 就用它，沒有就用 Telepy 內建的 client（telepy-carrier，ARM 與 x86 路由器）。MIPS 路由器沒有內建 client，就用 Dropbear 自己的 dbclient（它的 dropbearkey 要能做 ed25519 金鑰，不行就裝 openssh-client）。會裝成 procd 服務。",
     "platforms.needs.windows": "Windows 10 1809 以上或 Server 2019 以上。一行指令在 PowerShell 或命令提示字元執行，缺 Windows 的 OpenSSH Server 時會先問你再安裝。用系統管理員身分開的視窗，通道開機就啟動；一般視窗則在登入時啟動。目前只走 SSH 的 port。",
     "platforms.needs.docker": "Docker 20.10 以上或 Docker Desktop。容器經 host.docker.internal 連到主機的 sshd。",
     "platforms.needs.unix": "FreeBSD、NAS 與其他 POSIX 系統：一行指令照理能以背景迴圈運作，但還沒在這些系統上測試過。",

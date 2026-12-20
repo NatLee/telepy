@@ -42,7 +42,7 @@ path = "src/lib.rs"
 
 [features]
 default = ["client"]
-# 內建的 SSH client（`telepy-carrier tunnel` / `keygen`）：裝置沒有可用的 ssh（例如 OpenWrt 的 dbclient 連不上 gateway）
+# 內建的 SSH client（`telepy-carrier tunnel` / `keygen`）：裝置沒有可用的 ssh（例如原廠 OpenWrt 只有 dbclient）
 # 時由它自己跑反向隧道。`telepy` CLI 只用轉接的部分，關掉這個 feature（它的 binary 不必多帶一份 SSH）。
 # The built-in SSH client (`telepy-carrier tunnel` / `keygen`): runs the reverse tunnel itself on devices without a usable
 # ssh. The `telepy` CLI only uses the relay and turns this off.
@@ -50,9 +50,14 @@ client = ["dep:russh", "dep:ring", "tokio/signal"]
 
 [dependencies]
 anyhow = "1"
-# 只用 ring（跟 rustls 同一份）；不要 aws-lc-rs（交叉編譯到路由器很麻煩、binary 也大）。
-# ring only (the one rustls already uses); no aws-lc-rs (hard to cross-compile for routers, and bigger).
-russh = { version = "0.64", default-features = false, features = ["ring"], optional = true }
+# 只用 ring（跟 rustls 同一份）；不要 aws-lc-rs（交叉編譯到路由器很麻煩、binary 也大）。russh 0.66 起演算法各有
+# feature：這裡開回 0.64.1 用 ring 時預設會協商的那組（ML-KEM / DH 金鑰交換、AES-GCM / CTR、ECDSA 主機金鑰），少了它們
+# 只有 ECDSA 主機金鑰、或不給 ChaCha20 的 SSH server 就連不上（dev-dependency 會帶進預設 features，測試看不出來）。
+# ring only (the one rustls already uses); no aws-lc-rs (hard to cross-compile for routers, and bigger). Since russh
+# 0.66 each algorithm has a feature: these are the ones 0.64.1 negotiated by default with ring (ML-KEM / DH kex, AES-GCM / CTR, ECDSA host
+# keys); without them an ECDSA-only or ChaCha20-less SSH server is out of reach (the dev-dependency brings the default
+# features into tests, which therefore cannot tell).
+russh = { version = "0.66", default-features = false, features = ["ring", "kex-mlkem", "kex-dh", "cipher-aes-gcm", "cipher-aes-ctr", "key-ecdsa"], optional = true }
 ring = { version = "0.17", optional = true }
 base64 = "0.22"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
@@ -79,7 +84,7 @@ telepy-server = { path = "../backend-api" }
 axum = { version = "0.8", features = ["ws", "multipart", "macros"] }
 futures = "0.3"
 http-body-util = "0.1"
-russh = "0.64"
+russh = "0.66"
 # 後端的 tests/common（這裡的 e2e 用 #[path] 編進來）產生測試用金鑰要它；跟後端同一個版本與別名。
 # The backend's tests/common (compiled into the e2e here through #[path]) needs it for test keys; same version and alias as the backend.
 rand10 = { package = "rand", version = "0.10" }

@@ -108,7 +108,7 @@ The script assumes nothing: no bash, no GNU tools, no python, no curl, no full O
 
 - **Shell**: the first line of `sh --help` mentioning BusyBox means ash; otherwise bash, dash or sh. The script never branches on the shell.
 - **HTTP tool**: stock OpenWrt has no curl, and its `wget` is really uclient-fetch: no `--header`, no visible status code, and no body kept on an error. So the device endpoints accept `?soft=1` (always 200, with the real status on the first line as `STATUS=<code>`), and the registration ignores the Content-Type.
-- **SSH client**: `-V` runs on both `ssh` and `dbclient`. `OpenSSH_` means OpenSSH, `Dropbear` means dbclient; `command -v ssh` succeeding proves nothing. Stock dbclient can't finish a key exchange with Telepy's gateway (see [OpenWrt and Dropbear](#4-openwrt-and-dropbear)), so it comes last.
+- **SSH client**: `-V` runs on both `ssh` and `dbclient`. `OpenSSH_` means OpenSSH, `Dropbear` means dbclient; `command -v ssh` succeeding proves nothing. dbclient comes last: it has its own key format and pins the gateway in the account's shared `~/.ssh/known_hosts` (see [OpenWrt and Dropbear](#4-openwrt-and-dropbear)).
 - **OpenSSH options**: every option the tunnel will use is parsed once with `ssh -G`, so an unknown option fails now instead of after the connection is up.
 - **dbclient options**: for an unknown `-o`, dbclient prints one `Ignoring unknown configuration option` line and then runs normally with exit 0 (measured on 2022.82), so its exit code can't be trusted. Instead `dbclient -o help` must list `ExitOnForwardFailure` (Dropbear 2016.73 or newer), and `-h` must show `-K` and `-R`.
 - **Key tool**: OpenSSH uses `ssh-keygen`; the built-in client uses `ssh-keygen` when there is one, else `telepy-carrier keygen` (ed25519, OpenSSH format, mode 0600, `.pub` next to it); dbclient uses `dropbearkey`.
@@ -154,14 +154,14 @@ The script assumes nothing: no bash, no GNU tools, no python, no curl, no full O
 
 Some devices have an SSH server but no SSH client that can work with Telepy, and used to need `opkg install openssh-client`:
 
-- Stock OpenWrt only has Dropbear's dbclient, which can't finish a key exchange with Telepy's gateway ([why](#dropbears-client-and-telepys-gateway)).
+- Stock OpenWrt only has Dropbear's dbclient, whose stock build couldn't finish a key exchange with Telepy's gateway until December 2026 ([why](#dropbears-client-and-telepys-gateway)).
 - Some ssh builds time out as soon as ServerAliveInterval is set ([compat mode](#6-compat-mode)).
 - dbclient can't read OpenSSH-format keys either.
 
 Now the prebuilt `telepy-carrier` can run the reverse tunnel itself. It's the same small binary that carries SSH over the web port.
 
 - **When it's used**: when there is no real OpenSSH client and Telepy has a `telepy-carrier` for the device's CPU. The script downloads it from Telepy and checks it against its sha256. `--client builtin` asks for it explicitly.
-- **Where it exists**: Linux on x86-64, aarch64, armv7 and armv6, and macOS. MIPS routers (the GL-AR750S, for example) have none and still need the OpenSSH client.
+- **Where it exists**: Linux on x86-64, aarch64, armv7 and armv6, and macOS. MIPS routers (the GL-AR750S, for example) have none: there dbclient runs the tunnel (its key is ed25519, which its `dropbearkey` must be able to make), or the OpenSSH client when it is installed.
 
 The service runs a line like this:
 
@@ -281,7 +281,7 @@ It keeps the tunnel key and the Telepy line in authorized_keys on purpose; delet
 Stock OpenWrt is the hardest case and the one that shaped the script most: BusyBox ash, no curl, Dropbear as both SSH server and client, procd, and a `/tmp` that is gone after a reboot. What the script does about each:
 
 - **No curl**: `wget` on OpenWrt is uclient-fetch, and the script copes with it. **Download, check, run** has a `wget` variant.
-- **The SSH client**: on stock OpenWrt, `ssh` is Dropbear wearing an OpenSSH name tag. On x86-64 and ARM routers the built-in client runs the tunnel, so no extra package is needed. On MIPS routers, install the OpenSSH client (`opkg install openssh-client openssh-keygen`) and the script uses it.
+- **The SSH client**: on stock OpenWrt, `ssh` is Dropbear wearing an OpenSSH name tag. On x86-64 and ARM routers the built-in client runs the tunnel, so no extra package is needed. On MIPS routers, which have no built-in client, dbclient runs it, as long as its `dropbearkey` can make an ed25519 key; when the OpenSSH client is installed (`opkg install openssh-client openssh-keygen`), the script uses that instead.
 - **The SSH server**: the host keys are read as root with `dropbearkey -y`. A Dropbear that only listens on the LAN address is reached on that address.
 - **Telepy's key**: root's keys live in `/etc/dropbear/authorized_keys`, and that's where the service key goes.
 - **The service**: a procd init script, `/etc/init.d/telepy-<id>`, that restarts the tunnel 10 seconds after every exit. Its logs are in `logread`.
@@ -289,20 +289,20 @@ Stock OpenWrt is the hardest case and the one that shaped the script most: BusyB
 
 ### Dropbear's client and Telepy's gateway
 
-On a router with only dbclient and no built-in client (in practice, MIPS), the tunnel can't come up yet. Every Dropbear client sends a guessed first packet during the key exchange, and Telepy's gateway miscounts it when strict key exchange is on, then drops the connection.
+Dropbear's client sends a guessed first packet during the key exchange (the default; a build can turn it off). Builds that guess and also negotiate strict key exchange (stock OpenWrt 23.05's Dropbear 2022.82 has it backported) used to be dropped by Telepy's gateway, which miscounted that packet, so a router with only dbclient and no built-in client (in practice, MIPS) couldn't bring a tunnel up.
 
-It's a bug in russh, the SSH library behind the gateway. A fix of about 20 lines is proposed upstream as [Eugeny/russh PR #805](https://github.com/Eugeny/russh/pull/805) (issue [#804](https://github.com/Eugeny/russh/issues/804)).
+It was a bug in russh, the SSH library behind the gateway. The fix of about 20 lines went upstream as [Eugeny/russh PR #805](https://github.com/Eugeny/russh/pull/805) (issue [#804](https://github.com/Eugeny/russh/issues/804)) and shipped in russh 0.65.1. Telepy's gateway uses russh 0.66 since December 2026, and dbclient works with no change to the script.
 
-Telepy doesn't carry a patched copy and waits for the upstream release; once Telepy upgrades, dbclient works without any change to the script.
+Measured on 2026-12-21: stock OpenWrt 23.05.5's dbclient was dropped by a gateway on russh 0.64.1 and joined through to verified on 0.66.2. The GL-AR750S's own build of Dropbear 2022.82 has no strict key exchange and got through either way.
 
-Until then, the script's gateway check catches it before the token is used and stops with `the gateway closed the connection during the key exchange`, suggesting to update Telepy or install the OpenSSH client and re-run with `--client openssh`. OpenWrt routers with the OpenSSH client (both GL.iNet routers that were tested) aren't affected.
+Against an older Telepy server the script's gateway check still catches it before the token is used and stops with `the gateway closed the connection during the key exchange`, suggesting to update Telepy or install the OpenSSH client and re-run with `--client openssh`.
 
 <details>
 <summary>The details of the strict key exchange bug</summary>
 
-OpenWrt 23.05 backported the Terrapin fix (`kex-strict-c-v00@openssh.com`) to Dropbear 2022.82. Dropbear's key exchange list starts with `kexguess2@matt.ucc.asn.au`, and it always sends a `first_kex_packet_follows` guess.
+OpenWrt 23.05 backported the Terrapin fix (`kex-strict-c-v00@openssh.com`) to Dropbear 2022.82. Dropbear's key exchange list starts with `kexguess2@matt.ucc.asn.au`, and with the default build options it sends a `first_kex_packet_follows` guess.
 
-After ignoring a wrong guess, russh 0.64.1 sees the real `KEX_ECDH_INIT` at sequence number 2, treats it as a strict key exchange violation (`strict kex violated at sequence no. 2, message type: 30`) and disconnects. Any Dropbear client is affected; the newer 2024.86 also guesses and also supports strict key exchange. OpenSSH clients never guess, which is why this never came up before.
+After ignoring a wrong guess, russh 0.64.1 sees the real `KEX_ECDH_INIT` at sequence number 2, treats it as a strict key exchange violation (`strict kex violated at sequence no. 2, message type: 30`) and disconnects. Any Dropbear build that guesses (the default; `DROPBEAR_KEX_FIRST_FOLLOWS` turns it off) and negotiates strict key exchange was affected, the newer 2024.86 included. OpenSSH clients never guess, which is why this never came up before.
 
 RFC 4253 §7.1 allows guessing, and OpenSSH servers have always accepted Dropbear. The fix shifts the sequence check by one after an ignored guess. A gateway with that fix was tested with dbclient 2022.82 on stock OpenWrt in Docker: connected, then verified.
 
@@ -310,13 +310,14 @@ RFC 4253 §7.1 allows guessing, and OpenSSH servers have always accepted Dropbea
 
 ### When dbclient runs the tunnel
 
-These details matter once the gateway accepts Dropbear's client, or when you force it with `--client dbclient`:
+These details matter when dbclient runs the tunnel, because nothing better is there or because you asked for it with `--client dbclient`:
 
 - **Version**: dbclient needs `ExitOnForwardFailure` (Dropbear 2016.73 or newer) and the `-K` and `-R` options.
 - **Keepalive**: dbclient uses its own `-K 30`, which disconnects after three unanswered probes. It isn't affected by the ppoll bug and never gets compat mode.
 - **Its own key format**: dbclient 2022.82 can't read an OpenSSH-format private key (`Exited: String too long`, measured), so the two clients keep separate key files. With `dropbearconvert` the key is converted and the device keeps its tunnel; without it, a new key means a new device in Telepy's eyes, and the script says so. Stock OpenWrt has no `dropbearconvert`.
 - **known_hosts**: dbclient has no `UserKnownHostsFile` or `HostKeyAlias`, so the gateway's host key goes into the run-as account's `~/.ssh/known_hosts` as `<gateway host> <type> <key>`. No comment is allowed after the key: dbclient decodes the rest of the line as the key, and a comment makes it mismatch (measured).
 - **Only those lines**: the lines added are listed in the install record as `KNOWN_HOSTS_LINE=`, and both the uninstall script and tunnel deletion remove only those.
+- **Ed25519**: the script makes the tunnel key with `dropbearkey -t ed25519`. A Dropbear built without ed25519 (an option some small-flash images turn off) can't, and the script stops at the key step, before the token is used.
 - **Name clashes**: dbclient compares host names, not ports. If the same host name already has a different key of the same type, the script stops and explains.
 - **A fixed path**: the service names `/usr/bin/dbclient` itself. On stock OpenWrt `ssh` points to dropbear, but a later `opkg install openssh-client` replaces it with OpenSSH; a service calling `ssh` would then run OpenSSH with dbclient's arguments (`-K 30 -I 0` read as other options, ending in a connection to `0.0.0.30`).
 - **The web port**: dbclient goes through the same helper wrapper with `-J`.
@@ -411,7 +412,7 @@ Nothing has been registered yet, so fix the cause and run the same command again
 - `cannot connect to <gateway>` or `cannot complete an SSH handshake with <gateway>`: outbound TCP to the gateway's port is blocked. Allow it, or use `--auto` / `--via-web` ([Networks that block the SSH port](#5-networks-that-block-the-ssh-port)).
 - `the gateway's host key does not match what Telepy announced`: whatever answered on the gateway's address isn't the gateway Telepy described, so the script stops.
 - `the handshake times out as soon as ServerAliveInterval is set`: you ran with `--no-compat` on a build with the ppoll bug. Re-run without it, or with `--compat-no-server-alive` ([Compat mode](#6-compat-mode)).
-- `the gateway closed the connection during the key exchange`: Dropbear's client and the gateway don't get along yet. Install the OpenSSH client and re-run with `--client openssh` ([Dropbear's client and Telepy's gateway](#dropbears-client-and-telepys-gateway)).
+- `the gateway closed the connection during the key exchange`: most likely the Telepy server is older than the fix that lets Dropbear's client in. Update Telepy, or install the OpenSSH client and re-run with `--client openssh` ([Dropbear's client and Telepy's gateway](#dropbears-client-and-telepys-gateway)).
 - `… has Windows line endings (CRLF)`, `… starts with a UTF-8 byte-order mark` or `… is damaged or incomplete (checksum mismatch)`: download the script again with `curl -o` or `wget -O` instead of saving it through an editor.
 - `<known_hosts file> already has a different … key for <gateway host>` (dbclient only): remove that line if it is stale, or install OpenSSH and re-run with `--client openssh`.
 
@@ -433,7 +434,6 @@ Nothing has been registered yet, so fix the cause and run the same command again
 ## 9. Known limits
 
 - **Windows**: local accounts only for now; a domain or Entra account stops with a message (use Step by step). The SSH port only, with no web-port helper on Windows devices yet. A join run over SSH in a normal window keeps the tunnel only until that SSH login ends; it starts again when you sign in on the PC. The boot task has been tested starting and carrying the tunnel, not yet across a real reboot. Renaming the service and the device install view aren't available for Windows devices yet.
-- **dbclient-only routers without a built-in client (MIPS)**: they can't reach the gateway until the russh fix ships ([details](#dropbears-client-and-telepys-gateway)). The script says so before using the token; installing the OpenSSH client is enough.
 - **dbclient's known_hosts**: it compares host names only, so one host name can't hold two keys of the same type, and there is no `UserKnownHostsFile` or `HostKeyAlias`. Without `dropbearconvert` (stock OpenWrt has none), keys can't be converted when you switch clients.
 - **Compat mode**: a workaround, not a fix. The SSH heartbeat is off and drops are noticed slowly.
 - **OpenWrt without root**: when `/etc/dropbear/*_host_key` isn't readable and there is no `/etc/ssh/*.pub` and no ssh-keyscan, the host key has no source. The script stops and explains.
@@ -451,6 +451,7 @@ On real platforms, as of 2026-10-30 (the built-in client on 2026-11-01):
 - **Alpine 3.20** (ash, Dropbear server, OpenSSH client, no procd): joined as a background loop with a crond `@reboot` entry and verified; the uninstall removed the process and the crontab line.
 - **Windows Server 2025** (GitHub's windows-2025 runner, Windows PowerShell 5.1, OpenSSH for Windows 9.5), 2026-12-21: a standard account joined over SSH (a Run value; another startup item next to it kept). With OpenSSH Server stopped and disabled, an administrator's join stopped with no terminal, stopped on `n`, and on `y` started the server and joined as a boot task with `administrators_authorized_keys`; the command stayed unused after the first two. Deleting the tunnel removed the task, the launcher and its ssh.
 - **Debian 13 without an SSH server** (in Docker), 2026-12-21: the served script stopped with no terminal and on `n`, installing nothing and leaving the command unused; on `y` it installed and started OpenSSH and the join was verified.
+- **Stock OpenWrt 23.05.5 with only dbclient** (in Docker), 2026-12-21: a join with `--client dbclient` reached verified against a gateway on russh 0.66.2, the SSH port first and the web-port helper as the second way; a gateway on russh 0.64.1 dropped the same dbclient during the key exchange.
 
 Telepy's automated tests also run the served script with a real `/bin/sh` against a real gateway on every CI run.
 

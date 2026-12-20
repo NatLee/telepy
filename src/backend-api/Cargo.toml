@@ -73,7 +73,7 @@ x509-parser = "0.16"
 # upstream websocket (KasmVNC relay)
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 # native SSH client + SFTP (file manager, device connections)
-russh = "0.64"
+russh = "0.66"
 russh-sftp = "3"
 # OpenAPI document + Swagger UI (vendored assets: no download at build time)
 utoipa = { version = "6", features = ["axum_extras", "chrono"] }

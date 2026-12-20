@@ -1136,7 +1136,8 @@ impl GatewayHandler {
 impl Handler for GatewayHandler {
     type Error = anyhow::Error;
 
-    async fn auth_publickey_offered(&mut self, user: &str, key: &russh::keys::PublicKey) -> Result<Auth, Self::Error> {
+    async fn auth_publickey_offered(&mut self, user: &str, offer: russh::server::PublicKeyOffer<'_>) -> Result<Auth, Self::Error> {
+        let key = offer.public_key;
         let Ok(install) = self.gw.login_install(user) else {
             self.gw.preauth_event("invalid_user", self.peer, format!("Invalid user {user} from {} port {}", self.peer.ip(), self.peer.port())).await;
             return Ok(Auth::reject());
@@ -1162,7 +1163,8 @@ impl Handler for GatewayHandler {
         }
     }
 
-    async fn auth_publickey(&mut self, user: &str, key: &russh::keys::PublicKey) -> Result<Auth, Self::Error> {
+    async fn auth_publickey(&mut self, user: &str, verified: russh::server::VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
+        let key = verified.public_key;
         // 簽章階段的名稱要跟問金鑰時的一樣（代號不能中途換）。/ The name must be the one the key was offered under.
         if self.gw.login_install(user) != Ok(self.install.clone()) || self.identity.is_none() {
             return Ok(Auth::reject());

@@ -49,6 +49,6 @@
 - RustDesk の調査：[最初の試作](./engineering/rustdesk-spike.md)と [Telepy を ID／リレーサーバーにする案](./engineering/rustdesk-id-server.md)
 - [記事](./engineering/articles/)
 
-上流の対応を待っている修正が 1 つあります。Dropbear クライアントを russh の厳格な鍵交換に通すためのものです（[issue #804](https://github.com/Eugeny/russh/issues/804)、[PR #805](https://github.com/Eugeny/russh/pull/805)）。
+Dropbear クライアントを russh の厳格な鍵交換に通す修正（[issue #804](https://github.com/Eugeny/russh/issues/804)、[PR #805](https://github.com/Eugeny/russh/pull/805)）は上流の russh 0.65.1 でリリースされ、Telepy でも使っています。
 
 リリースノートは [GitHub Releases](https://github.com/NatLee/telepy/releases) にあります。

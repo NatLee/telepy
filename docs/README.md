@@ -49,6 +49,6 @@ Some notes are kept the way they were written, in Traditional Chinese only, incl
 - RustDesk research: [the first spike](./engineering/rustdesk-spike.md) and [Telepy as an ID / relay server](./engineering/rustdesk-id-server.md)
 - [Articles](./engineering/articles/)
 
-One fix is still waiting upstream: letting Dropbear clients through russh's strict key exchange ([issue #804](https://github.com/Eugeny/russh/issues/804), [PR #805](https://github.com/Eugeny/russh/pull/805)).
+Letting Dropbear clients through russh's strict key exchange ([issue #804](https://github.com/Eugeny/russh/issues/804), [PR #805](https://github.com/Eugeny/russh/pull/805)) shipped upstream in russh 0.65.1, and Telepy uses it.
 
 Release notes are on [GitHub Releases](https://github.com/NatLee/telepy/releases).

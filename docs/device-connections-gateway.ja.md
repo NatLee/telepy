@@ -102,7 +102,7 @@ SSH 用の名前で Web 画面が開けてはいけません。`PUBLIC_URL` が�
 
 ### 内蔵 SSH クライアント
 
-デバイスによっては、SSH クライアントがゲートウェイと話せなかったり（標準の OpenWrt の dbclient）、そもそも SSH クライアントがなかったりします。その場合は同じ `telepy-carrier` がトンネル全体を自分で張ります。デバイスに OpenSSH クライアントがなければ、1 行のコマンドでの追加がこれを選びます（`--client builtin`）。
+デバイスによっては、OpenSSH クライアントがなかったり（標準の OpenWrt には Dropbear の dbclient しかありません）、そもそも SSH クライアントがなかったりします。その場合は同じ `telepy-carrier` がトンネル全体を自分で張ります。Telepy がその CPU 向けの carrier をビルドしていなければ、dbclient が張ります。デバイスに OpenSSH クライアントがなければ、1 行のコマンドでの追加がこれを選びます（`--client builtin`）。
 
 ```
 telepy-carrier tunnel --identity <key> --known-hosts <file> --server <SSH host>:<port> [--ws <url>] --forward 0:<sshd>
