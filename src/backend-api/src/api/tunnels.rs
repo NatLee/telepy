@@ -636,7 +636,9 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
         let removed: usize = cleanup.accounts.iter().map(|a| a.removed).sum();
         let failed = cleanup.accounts.iter().filter(|a| a.error.is_some()).count();
         let service_key = cleanup.accounts.iter().any(|a| a.service_key_removed);
-        let outcome = if failed > 0 && failed == cleanup.accounts.len() { "failed" } else if failed > 0 { "warn" } else { "done" };
+        // 金鑰還留在裝置上（例如沒有任何帳號開得了 Windows 的共用管理員檔）也不是「全部清好」。/ Keys still on the device
+        // (say no account could open Windows' shared administrators file) is not "all cleaned" either.
+        let outcome = if failed > 0 && failed == cleanup.accounts.len() { "failed" } else if failed > 0 || (cleanup_opts.device_keys && cleanup.keys_left > 0) { "warn" } else { "done" };
         steps.end("keys", outcome, json!({ "removed": removed, "failed": failed, "service_key": service_key, "keys_left": cleanup.keys_left }));
     } else {
         steps.end("keys", "skipped", json!({ "reason": "offline", "keys_left": cleanup.keys_left }));

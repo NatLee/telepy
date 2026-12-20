@@ -126,6 +126,29 @@ pub struct Login {
     pub bare: String,
 }
 
+/// [`Machine::set_windows_admins`] 寫的檔（在 home 底下）。/ The file [`Machine::set_windows_admins`] writes (under home).
+const WINDOWS_ADMINS_FILE: &str = ".lab-windows-admins";
+
+/// [`Machine::set_slow_login`] 寫的檔：`<帳號> <秒>` 一行一個。/ The file [`Machine::set_slow_login`] writes.
+const SLOW_LOGINS_FILE: &str = ".lab-slow-logins";
+
+/// 這個帳號的金鑰登入要拖多久才拒絕（沒設 = 不拖）。/ How long this account's key login stalls before it is refused.
+fn slow_login(home: &std::path::Path, user: &str) -> Option<Duration> {
+    let text = std::fs::read_to_string(home.join(SLOW_LOGINS_FILE)).ok()?;
+    text.lines().find_map(|l| {
+        let (u, secs) = l.trim().split_once(' ')?;
+        (u == user).then(|| secs.trim().parse().ok().map(Duration::from_secs)).flatten()
+    })
+}
+
+/// 現在的 Windows 管理員：改過就照檔案，否則照 `windows_admins`。/ The current Windows administrators.
+fn windows_admins_now(home: &std::path::Path, configured: &[&str]) -> Vec<String> {
+    match std::fs::read_to_string(home.join(WINDOWS_ADMINS_FILE)) {
+        Ok(text) => text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect(),
+        Err(_) => configured.iter().map(|a| a.to_string()).collect(),
+    }
+}
+
 /// 一台有 sshd 的機器（裝置本身，或只有裝置連得到的內網機器）。
 #[derive(Clone)]
 pub struct Machine {
@@ -190,6 +213,16 @@ impl Machine {
     }
     pub fn admin_authorized_keys(&self) -> String {
         std::fs::read_to_string(self.admin_authorized_keys_path()).unwrap_or_default()
+    }
+    /// pretend_windows：改本機 Administrators 的成員（之後的探測與登入照這份；沒改過 = `windows_admins`）。
+    /// pretend_windows: change the local Administrators members (later probes and logins follow it).
+    /// 這個帳號的金鑰登入拖 `secs` 秒才拒絕（一台登入很慢、最後還是不讓進的機器）。/ This account's key login
+    /// stalls for `secs` and is then refused.
+    pub fn set_slow_login(&self, user: &str, secs: u64) {
+        std::fs::write(self.home.join(SLOW_LOGINS_FILE), format!("{user} {secs}\n")).unwrap();
+    }
+    pub fn set_windows_admins(&self, names: &[&str]) {
+        std::fs::write(self.home.join(WINDOWS_ADMINS_FILE), names.join("\n")).unwrap();
     }
     /// 收到過的 pty-req（term + 初始大小）。/ PTY requests seen so far.
     pub fn ptys(&self) -> Vec<PtyState> {
@@ -338,7 +371,7 @@ impl SshdHandler {
             return Some((SERVICE.to_string(), offered));
         }
         // Windows 管理員：只有共用的管理員檔算數。/ A Windows administrator: only the shared admin file counts.
-        let file = if self.m.opts.pretend_windows && self.m.opts.windows_admins.contains(&user) {
+        let file = if self.m.opts.pretend_windows && windows_admins_now(&self.m.home, self.m.opts.windows_admins).iter().any(|a| a == user) {
             self.m.home.join("ProgramData/ssh/administrators_authorized_keys")
         } else {
             self.m.home.join(user).join(self.m.opts.keys_file.unwrap_or(".ssh/authorized_keys"))
@@ -351,6 +384,10 @@ impl server::Handler for SshdHandler {
     type Error = anyhow::Error;
 
     async fn auth_publickey_offered(&mut self, user: &str, offer: server::PublicKeyOffer<'_>) -> Result<Auth, Self::Error> {
+        if let Some(stall) = slow_login(&self.m.home, user) {
+            tokio::time::sleep(stall).await;
+            return Ok(Auth::reject());
+        }
         Ok(if self.key_for(user, offer.public_key).is_some() { Auth::Accept } else { Auth::reject() })
     }
 
@@ -638,7 +675,7 @@ impl server::Handler for SshdHandler {
             "uname -s" if self.m.opts.pretend_darwin => ("Darwin\n".to_string(), String::new(), 0),
             "uname -s" if self.m.opts.pretend_windows => (String::new(), "'uname' is not recognized as an internal or external command\r\n".to_string(), 9009),
             c if self.m.opts.pretend_windows && c.contains("Get-LocalGroupMember") => {
-                let members: String = self.m.opts.windows_admins.iter().map(|a| format!("{}\\{a}\r\n", self.m.name.to_uppercase())).collect();
+                let members: String = windows_admins_now(&self.m.home, self.m.opts.windows_admins).iter().map(|a| format!("{}\\{a}\r\n", self.m.name.to_uppercase())).collect();
                 (format!("{}\r\n---telepy---\r\n{members}", self.m.home.join("ProgramData").display()), String::new(), 0)
             }
             c if self.m.opts.pretend_darwin && c.contains("dscacheutil -q host -a name ") => {

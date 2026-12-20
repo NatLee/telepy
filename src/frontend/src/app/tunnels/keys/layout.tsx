@@ -48,8 +48,9 @@ function KeysShell({ children }: { children: React.ReactNode }) {
     // 一顆鈕重抓這一頁用到的全部：金鑰、裝置矩陣、金鑰群組，以及通道群組（授予對象、新增視窗算群組會到哪裡）。
     // One button re-reads everything the page uses: keys, the matrix, key groups, and tunnel groups (grant targets, where the add dialog says a group reaches).
     const refreshAll = async () => {
-        const [ok] = await Promise.all([page.refresh(), keyGroups.load(), tunnelGroups.load()]);
-        return ok;
+        const [ok, , groupsOk] = await Promise.all([page.refresh(), keyGroups.load(), tunnelGroups.load()]);
+        // 通道群組讀不到也算沒重新整理好（它會自己再試）。/ Tunnel groups that could not be read count too (they retry by themselves).
+        return ok && groupsOk;
     };
 
     return (

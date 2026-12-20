@@ -21,7 +21,8 @@
  * panel read again by themselves and lock while behind. Notifications come in bursts and are coalesced into one. The
  * key list does not follow the version: `useKeyListFollow`.
  */
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { reconnectStart, reconnectStep } from "@/lib/reconnect";
 import { sourceStore } from "@/lib/sourceVersion";
 import { fromElsewhere, tabId } from "@/lib/tabId";
 import { useNotificationHandlers } from "@/lib/websocket";
@@ -52,29 +53,23 @@ function useCoalesced(run: () => void, ms: number) {
 const touch = () => sourceStore.touch();
 
 /**
- * 通知的連線斷過又接上時呼叫 `onReturn`：中間漏掉了什麼通知不知道，靠通知保持最新的資料要重讀一次。第一次接上不算
- * （資料才剛讀）。
- * Call `onReturn` when the notification connection comes back after a drop: which notifications were missed is
- * unknown, so data kept current by notifications is read again. The first connection does not count (the data was just
- * read).
+ * 收不到通知的一段之後連上時呼叫 `onReturn`（`lib/reconnect.ts`）：斷線又接上，或頁面打開時還沒連上、後來才第一次連上——
+ * 那段時間漏掉了什麼通知不知道，靠通知保持最新的資料要重讀一次。頁面打開時已經連著就不算（資料才剛讀）。
+ * Call `onReturn` when the notification connection is up after a stretch without it (`lib/reconnect.ts`): back after a
+ * drop, or connected for the first time after the page opened while it was down — which notifications were missed is
+ * unknown, so data kept current by notifications is read again. Opened while connected does not count (just read).
  */
 export function useReconnect(connected: boolean, onReturn: () => void) {
     const latest = useRef(onReturn);
     useEffect(() => {
         latest.current = onReturn;
     }, [onReturn]);
-    const wasUp = useRef(false);
-    const dropped = useRef(false);
+    const [start] = useState(() => reconnectStart(connected));
+    const state = useRef(start);
     useEffect(() => {
-        if (!connected) {
-            if (wasUp.current) dropped.current = true;
-            return;
-        }
-        wasUp.current = true;
-        if (dropped.current) {
-            dropped.current = false;
-            latest.current();
-        }
+        const step = reconnectStep(state.current, connected);
+        state.current = step.state;
+        if (step.reread) latest.current();
     }, [connected]);
 }
 

@@ -10,6 +10,11 @@ pub(super) const COLUMNS: &[(&str, &str, &str)] = &[
     // outcome of the write is not known, or the sync was cut half way). Set before any record is touched and cleared
     // only once the whole sync succeeded, so whatever fails in between, the next round reconciles again.
     ("telepy_device_key_sync", "unsettled", "bool NOT NULL DEFAULT 0"),
+    // 裝置金鑰紀錄：寫在哪個檔（SFTP / exec 開到的路徑；NULL = 這一欄之前寫的）。帳號不再是 Windows 管理員時，寫在共用
+    // 管理員檔的那幾行就靠它找出來（`device_keys::strand`）。/ Device key records: the file they were written to (the path
+    // the sync opened; NULL = written before this column). When an account stops being a Windows administrator, the
+    // lines it had in the shared administrators file are found by it.
+    ("telepy_device_key_installed", "file", "text NULL"),
     // 單一登入：群組 claim 的路徑、「只有這些群組能登入」（JSON 陣列）。/ SSO: the groups claim path and required groups (JSON).
     ("telepy_oidc_provider", "groups_claim", "varchar(128) NOT NULL DEFAULT 'groups'"),
     ("telepy_oidc_provider", "required_groups", "text NOT NULL DEFAULT '[]'"),

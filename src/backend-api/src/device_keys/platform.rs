@@ -83,6 +83,12 @@ impl Platform {
     }
 }
 
+/// 這個路徑是 Windows 的共用管理員金鑰檔（`<ProgramData>/ssh/administrators_authorized_keys`，不分大小寫）。
+/// Whether a path is Windows' shared administrators key file (case-insensitive).
+pub fn is_admin_file(path: &str) -> bool {
+    path.to_ascii_lowercase().ends_with(&ADMIN_FILE.to_ascii_lowercase())
+}
+
 /// 帳號名的最後一段、小寫（`DESKTOP\\Nat` → `nat`）。/ The last segment, lower-cased.
 pub fn short_name(name: &str) -> String {
     name.rsplit(['\\', '/']).next().unwrap_or(name).trim().to_ascii_lowercase()

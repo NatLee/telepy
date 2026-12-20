@@ -47,3 +47,14 @@ test("a failure only matters while nothing newer was applied", () => {
     assert.equal(f.accept(newer), true);
     assert.equal(f.wanted(old), false);
 });
+
+test("reset says whether it voided a read still on its way, so the change that read was for is read again", () => {
+    const f = freshness();
+    assert.equal(f.reset(), false, "nothing on its way");
+    const reread = f.take(); // a re-read for a change in another tab
+    assert.equal(f.reset(), true, "a local save voided it: read again after the save (#661)");
+    assert.equal(f.accept(reread), false);
+    const again = f.take();
+    assert.equal(f.accept(again), true);
+    assert.equal(f.reset(), false, "the read after the save was applied");
+});

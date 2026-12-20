@@ -30,7 +30,7 @@ export default function KeyGroupsPage() {
     const { t } = useI18n();
     const { page, keyGroups, tunnelGroups, openDetails, openDevice } = useKeysArea();
     const top = useRef<HTMLElement>(null);
-    const actions = useKeyGroupActions({ api: keyGroups, keys: page.keys, tunnelGroups: tunnelGroups.groups, devices: page.devices, onRefused: () => void page.refresh() });
+    const actions = useKeyGroupActions({ api: keyGroups, keys: page.keys, tunnelGroups: tunnelGroups.groups, devices: page.devices, onRefused: () => void Promise.all([page.refresh(), keyGroups.load()]) });
     const [query, setQuery] = useState("");
     const searchShown = keyGroups.groups.length >= SEARCH_FROM;
     // 搜尋框不見了就清掉打過的字（之後再出現時不會帶著舊字把新群組藏起來）。/ The box gone: its text is cleared (it never returns hiding new groups).

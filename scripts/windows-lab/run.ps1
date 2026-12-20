@@ -736,6 +736,47 @@ Step 'Join (Windows): missing sshd, answered y = sshd installed, an administrato
     ($r.Text -split "`n" | Select-String 'Missing|Run them|Running|authorized keys|starts at boot|Done') -join "`n"
 }
 
+Step 'Device keys: the shared administrators file on real Windows (a second administrator, then not one)' {
+    # Telepy 的金鑰清單寫進 Windows 共用的 administrators_authorized_keys；帳號被移出 Administrators 之後，那行由還是管理員
+    # 的 runneradmin 清掉，金鑰改裝到帳號自己的檔。/ Telepy's key list written into Windows' shared
+    # administrators_authorized_keys; once the account leaves Administrators, runneradmin (still one) cleans that line
+    # and the key goes into the account's own file.
+    Must ([bool]$script:JoinAdminId) 'no tunnel from the administrator''s join'
+    $t = $script:JoinAdminId
+    $pw = 'Tp-' + [Guid]::NewGuid().ToString('N').Substring(0, 16) + '!a1'
+    if (-not (Get-LocalUser tpadm2 -ErrorAction SilentlyContinue)) {
+        New-LocalUser tpadm2 -Password (ConvertTo-SecureString $pw -AsPlainText -Force) -PasswordNeverExpires -AccountNeverExpires | Out-Null
+    } else { Set-LocalUser tpadm2 -Password (ConvertTo-SecureString $pw -AsPlainText -Force) }
+    Add-LocalGroupMember -Group Administrators -Member tpadm2 -ErrorAction SilentlyContinue
+    $cred = [pscredential]::new('tpadm2', (ConvertTo-SecureString $pw -AsPlainText -Force))
+    Start-Process cmd.exe -ArgumentList '/c exit' -Credential $cred -LoadUserProfile -WindowStyle Hidden -Wait
+    $u = Api Post '/api/reverse/server/usernames' @{ reverse_server = $t; username = 'tpadm2' }
+    $kid = @(Api Get '/api/reverse/user/keys')[0].id
+    $bare = (($script:LaptopPub -split ' ')[0..1]) -join ' '
+    $admin = "$env:ProgramData\ssh\administrators_authorized_keys"
+    $own = 'C:\Users\tpadm2\.ssh\authorized_keys'
+    Api Post "/api/reverse/server/$t/device-keys" @{ user_key_ids = @($kid); accounts = @($u.id) } | Out-Null
+    $sync = { try { Api Post "/api/reverse/server/$t/device-keys/sync" @{} | Out-Null } catch { } }
+    WaitFor 'the key in the shared administrators file' 60 { & $sync; if ((Get-Content $admin -Raw) -match [regex]::Escape(($bare -split ' ')[1])) { 'in' } else { Start-Sleep 5; $null } } | Out-Null
+    $who = & $Telepy ssh 'win-join-admin@tpadm2' -- whoami 2>&1 | Out-String
+    Must ($LASTEXITCODE -eq 0 -and $who -match 'tpadm2') "telepy ssh as tpadm2 (an administrator, key in the shared file): $who"
+
+    # 管理員自己的檔也放了服務金鑰（sshd 現在不讀它）：降級之後 Telepy 重新登入就靠它。/ The administrator's own file holds
+    # the service key too (sshd ignores it for now): after the demotion Telepy's fresh logins rely on it.
+    WaitFor 'the service key in tpadm2''s own file' 60 { & $sync; if ((Test-Path $own) -and ((Get-Content $own -Raw) -match "telepy-tunnel-$t\b")) { 'there' } else { Start-Sleep 5; $null } } | Out-Null
+    Remove-LocalGroupMember -Group Administrators -Member tpadm2
+    $moved = WaitFor 'the key to move to tpadm2''s own file' 120 {
+        & $sync
+        $inAdmin = (Get-Content $admin -Raw) -match [regex]::Escape(($bare -split ' ')[1])
+        $inOwn = (Test-Path $own) -and ((Get-Content $own -Raw) -match [regex]::Escape(($bare -split ' ')[1]))
+        if ($inOwn -and -not $inAdmin) { 'moved' } else { Start-Sleep 6; $null }
+    }
+    $who = & $Telepy ssh 'win-join-admin@tpadm2' -- whoami 2>&1 | Out-String
+    Must ($LASTEXITCODE -eq 0 -and $who -match 'tpadm2') "telepy ssh as tpadm2 (no longer an administrator, key in its own file): $who"
+    "admin file: $((& icacls.exe $admin) -join '; ')"
+    "after the demotion: $moved; tpadm2 logs in with the key from $own"
+}
+
 Step 'Join (Windows): deleting the administrator''s tunnel removes its task and launcher' {
     Must ([bool]$script:JoinAdminId) 'no tunnel from the administrator''s join'
     $r = Api Delete "/api/reverse/server/keys/$($script:JoinAdminId)?remove_device_keys=true&remove_service=true"

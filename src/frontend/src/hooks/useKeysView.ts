@@ -7,8 +7,9 @@
  * (`?view=matrix`); switching uses the browser's own replaceState (no extra history entry) and keeps the inspector's
  * stamp (`useInspector`). The one search box shared by both views lives there too (`?q=`, `useKeysQuery`).
  */
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
+import { urlQueryPopped, urlQuerySeen, urlQueryStart, urlQueryTyped } from "@/lib/urlQuery";
 
 export type KeysView = "keys" | "matrix";
 
@@ -53,22 +54,19 @@ export function useKeysView(): [KeysView, (v: KeysView) => void] {
  */
 export function useKeysQuery(): [string, (q: string) => void] {
     const fromUrl = useSearchParams().get("q") ?? "";
-    const [s, setS] = useState<{ q: string; seen: string; pending: string[] }>({ q: fromUrl, seen: fromUrl, pending: [] });
-    let q = s.q;
-    if (fromUrl !== s.seen) {
-        const at = s.pending.indexOf(fromUrl);
-        if (at >= 0) {
-            // 自己寫的值到了：之前的也都過去了。/ One of ours arrived: the earlier ones are past too.
-            setS({ q: s.q, seen: fromUrl, pending: s.pending.slice(at + 1) });
-        } else {
-            q = fromUrl;
-            setS({ q: fromUrl, seen: fromUrl, pending: [] });
-        }
-    }
-    const setQ = useCallback((next: string) => {
-        const written = next.trim() === "" ? "" : next;
-        setS((prev) => ({ ...prev, q: next, pending: [...prev.pending, written].slice(-20) }));
+    const [s, setS] = useState(() => urlQueryStart(fromUrl));
+    const next = urlQuerySeen(s, fromUrl);
+    if (next !== s) setS(next);
+    // 上一頁 / 下一頁：之前寫的都不等了，只跟那一頁（`lib/urlQuery.ts`）。/ Back / Forward: follow that entry only.
+    useEffect(() => {
+        const onPop = () => setS((prev) => urlQueryPopped(prev, new URLSearchParams(window.location.search).get("q") ?? ""));
+        window.addEventListener("popstate", onPop);
+        return () => window.removeEventListener("popstate", onPop);
+    }, []);
+    const setQ = useCallback((typed: string) => {
+        const written = typed.trim() === "" ? "" : typed;
+        setS((prev) => urlQueryTyped(prev, typed, written));
         replaceKeepingStamp(withParam(window.location.pathname, window.location.search, "q", written || null));
     }, [setS]);
-    return [q, setQ];
+    return [next.q, setQ];
 }

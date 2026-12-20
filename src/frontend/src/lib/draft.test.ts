@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { pruneDraft, sameValue, withDraft } from "./draft.ts";
+import { keepUnseen, pruneDraft, sameValue, withDraft } from "./draft.ts";
 
 type Host = { label: string; port: number; notes: string | null; labels: string[] };
 const saved: Host = { label: "nas", port: 22, notes: null, labels: ["home", "prod"] };
@@ -63,4 +63,16 @@ test("a member draft replays the person's ticks on the list just read", () => {
     // 人取消的那個別處也拿掉了。/ What the person unticked was removed elsewhere too.
     assert.deepEqual(rebasePicks([2], [1, 2], [2]), [2]);
     assert.deepEqual(rebasePicks([], [], []), []);
+});
+
+test("keepUnseen: a member the options list has not shown yet stays in what is saved (#661)", () => {
+    // 另一個分頁新增金鑰 9 並放進群組：群組回覆有它，金鑰清單還沒有。/ Key 9 added elsewhere: the group has it, the list not yet.
+    const members = [1, 2, 9];
+    const shown = [1, 2, 3];
+    // 人取消了 2、勾了 3：9 照樣送出。/ The person unticked 2 and ticked 3: 9 is still sent.
+    assert.deepEqual(keepUnseen([1, 3], members, shown), [1, 3, 9]);
+    // 沒動過：兩邊都帶上 9，比起來還是一樣（不送成員）。/ Untouched: both sides carry 9, still equal (no member list sent).
+    assert.deepEqual(keepUnseen([1, 2], members, shown), keepUnseen([1, 2], members, shown));
+    // 看得到的就照人的選擇。/ Shown members follow the person's choice.
+    assert.deepEqual(keepUnseen([1], [1, 2], shown), [1]);
 });

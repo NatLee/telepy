@@ -42,17 +42,59 @@ export function useTunnelGroups() {
     // Reads apply in the order they started, and a successful write voids the reads sent before it (a late old list
     // never puts back a group just changed) — changes elsewhere trigger reads now, so the order matters. As `useKeyGroups`.
     const answers = useRef(freshness());
-    const load = useCallback(async () => {
+    // 讀不到的時候過一下再試（2 秒起、每次加倍、最多 30 秒）：不然畫面一直停在舊的分組，直到下一則通知——例如別的分頁剛把
+    // 一台裝置換了組，那一次重讀卻失敗（#661）。讀到了、或已經有更新的讀取，就停。
+    // When a read fails it is tried again a little later (from 2 s, doubling, at most 30 s): otherwise the screen keeps
+    // the old grouping until the next notification — say another tab just moved a device and that re-read failed (#661).
+    // It stops once a read gets through or a newer one is under way.
+    const retry = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const retryIn = useRef(2000);
+    const loadRef = useRef<() => Promise<boolean>>(async () => true);
+    const mounted = useRef(true);
+    /** 讀取；回答有沒有讀到（被更新的讀取取代也算）。/ Read; answers whether it got through (superseded counts). */
+    const load = useCallback(async (): Promise<boolean> => {
+        if (retry.current) {
+            clearTimeout(retry.current);
+            retry.current = null;
+        }
         const n = answers.current.take();
+        let ok = false;
         try {
             const res = await apiFetch("/api/reverse/tunnel-groups");
             const body = await readJson<GroupsReply<TunnelGroup>>(res);
-            if (res.ok && body && answers.current.accept(n)) setGroups(body.groups);
+            if (res.ok && body) {
+                ok = true;
+                if (answers.current.accept(n)) setGroups(body.groups);
+            }
         } catch {
-            /* 沒有群組就是一個平的列表。/ Without groups the list is simply flat. */
+            /* 沒有群組就是一個平的列表；下面再試。/ Without groups the list is simply flat; tried again below. */
         } finally {
             setLoaded(true);
         }
+        if (ok || !answers.current.wanted(n)) {
+            retryIn.current = 2000;
+            return true;
+        }
+        // 已經離開這一頁（元件卸載）就不再試；同時只有一個計時器。/ Not after the page is gone (unmounted); one timer at a time.
+        if (!mounted.current) return false;
+        if (retry.current) clearTimeout(retry.current);
+        const wait = retryIn.current;
+        retryIn.current = Math.min(wait * 2, 30000);
+        retry.current = setTimeout(() => {
+            retry.current = null;
+            void loadRef.current();
+        }, wait);
+        return false;
+    }, []);
+    useEffect(() => {
+        loadRef.current = load;
+    }, [load]);
+    useEffect(() => {
+        mounted.current = true;
+        return () => {
+            mounted.current = false;
+            if (retry.current) clearTimeout(retry.current);
+        };
     }, []);
 
     useEffect(() => {
