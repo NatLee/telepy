@@ -18,6 +18,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
 use common::lab::{free_port, Lab};
+use common::wait::{self, LIMIT};
 use telepy_server::rustdesk::codec::{decode_frame, encode_frame, file_action_message, file_op, file_reply, file_reply_message, login_request, peer_message, rendezvous_with_id, top_field, FileOp, FileReply, MSG_AUDIO_FRAME, MSG_FILE_ACTION, MSG_FILE_RESPONSE, PUNCH_HOLE_REQUEST, RELAY_RESPONSE, REQUEST_RELAY};
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -81,21 +82,25 @@ fn device_reply(payload: &[u8]) -> Vec<u8> {
 async fn open_ws(lab: &Lab, start: &Value) -> Ws {
     let url = format!("{}{}?ticket={}", lab.ws_base().await, start["ws_path"].as_str().unwrap(), start["ticket"].as_str().unwrap());
     let req = url.into_client_request().unwrap();
-    let (ws, _) = connect_async(req).await.expect("rustdesk socket");
+    let (ws, _) = wait::within("the rustdesk socket", LIMIT, connect_async(req)).await.expect("rustdesk socket");
     ws
 }
 
 /// 下一則 binary，或關閉碼。/ The next binary message, or the close code.
+/// 整個等待一個上限（不是每則訊息重算，一直來別的框也不會無限等）。/ One limit for the whole wait, not per frame.
 async fn recv(ws: &mut Ws) -> Result<Vec<u8>, u16> {
-    loop {
-        match tokio::time::timeout(Duration::from_secs(15), ws.next()).await.expect("no frame from the rustdesk socket") {
-            Some(Ok(Message::Binary(b))) => return Ok(b.to_vec()),
-            Some(Ok(Message::Close(Some(f)))) => return Err(u16::from(f.code)),
-            Some(Ok(Message::Close(None))) | None => return Err(1000),
-            Some(Ok(_)) => continue,
-            Some(Err(e)) => panic!("rustdesk socket error: {e}"),
+    wait::within("a binary frame or the close from the rustdesk socket", LIMIT, async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Binary(b))) => return Ok(b.to_vec()),
+                Some(Ok(Message::Close(Some(f)))) => return Err(u16::from(f.code)),
+                Some(Ok(Message::Close(None))) | None => return Err(1000),
+                Some(Ok(_)) => continue,
+                Some(Err(e)) => panic!("rustdesk socket error: {e}"),
+            }
         }
-    }
+    })
+    .await
 }
 
 async fn events(lab: &Lab, token: &str, tunnel_id: i64) -> Vec<Value> {
@@ -103,15 +108,9 @@ async fn events(lab: &Lab, token: &str, tunnel_id: i64) -> Vec<Value> {
     r.json.as_array().cloned().unwrap_or_default()
 }
 
-async fn wait_for<F: Fn() -> bool>(what: &str, f: F) {
-    for _ in 0..100 {
-        if f() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("timed out waiting for {what}");
-}
+/// 中繼的 session 與 presence 是非同步登記、清掉的：最多等 10 秒（原本的上限）。
+/// A relay's session and presence are registered and cleared asynchronously: at most 10 s (the limit this file always had).
+const RELAY_LIMIT: Duration = Duration::from_secs(10);
 
 #[tokio::test]
 async fn rustdesk_session_is_bridged_through_the_device() {
@@ -178,12 +177,12 @@ async fn rustdesk_session_is_bridged_through_the_device() {
     assert_eq!(app.post(&format!("/api/reverse/server/rustdesk/{sid}/stop"), Some(&bob.token), json!({})).await.status, StatusCode::FORBIDDEN);
     assert_eq!(app.post(&format!("/api/reverse/server/rustdesk/{sid}/stop"), Some(&alice.token), json!({})).await.status, StatusCode::OK);
     assert_eq!(recv(&mut relay).await.err(), Some(4014));
-    wait_for("session removed", || app.state.rustdesk.get(&sid).is_none()).await;
+    wait::until("session removed", RELAY_LIMIT, || app.state.rustdesk.get(&sid).is_none()).await;
     let ev = events(&lab, &alice.token, id).await;
     let close = ev.iter().find(|e| e["event"] == "rustdesk_close" && e["message"].as_str().unwrap_or("").contains(&sid[..8])).expect("close event");
     let msg = close["message"].as_str().unwrap();
     assert!(msg.contains("closed after") && msg.contains("(stopped,") && msg.contains("to the browser") && msg.contains("to the device"), "{msg}");
-    wait_for("presence cleared", || app.state.presence.for_tunnel(id).iter().all(|e| e.kind.as_str() != "rustdesk")).await;
+    wait::until("presence cleared", RELAY_LIMIT, || app.state.presence.for_tunnel(id).iter().all(|e| e.kind.as_str() != "rustdesk")).await;
 }
 
 #[tokio::test]
@@ -343,14 +342,14 @@ async fn rustdesk_files_session_and_login_guard() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!(recv(&mut frelay).await.err(), Some(4014));
     assert!(app.state.rustdesk.get(&unused).is_some(), "the newer unclaimed one stays");
-    wait_for("old files session removed", || app.state.rustdesk.get(&fid).is_none()).await;
+    wait::until("old files session removed", RELAY_LIMIT, || app.state.rustdesk.get(&fid).is_none()).await;
     // 新的那條登入成遙控 → 4403，結束事件寫原因。/ The new one logging in as remote control is refused.
     let files2 = r.json.clone();
     let fid2 = files2["session_id"].as_str().unwrap().to_string();
     let mut frelay2 = connect_core(&lab, &files2).await;
     frelay2.send(Message::Binary(login_request(None).into())).await.unwrap();
     assert_eq!(recv(&mut frelay2).await.err(), Some(4403));
-    wait_for("refused files session removed", || app.state.rustdesk.get(&fid2).is_none()).await;
+    wait::until("refused files session removed", RELAY_LIMIT, || app.state.rustdesk.get(&fid2).is_none()).await;
     let ev = events(&lab, &alice.token, id).await;
     assert!(ev.iter().any(|e| e["event"] == "rustdesk_close" && e["message"].as_str().unwrap_or("").contains("refused: a remote control login on a file transfer session")), "{ev:?}");
 
@@ -450,7 +449,7 @@ async fn rustdesk_file_operations_are_relayed_and_audited() {
     // 畫面 session 上送檔案動作 → 4403。/ A file action on the screen session is refused.
     relay.send(Message::Binary(file_action_message(&FileOp::RemoveFile { id: 1, path: "/etc/hosts".into() }).into())).await.unwrap();
     assert_eq!(recv(&mut relay).await.err(), Some(4403));
-    wait_for("screen session removed", || app.state.rustdesk.get(&sid).is_none()).await;
+    wait::until("screen session removed", RELAY_LIMIT, || app.state.rustdesk.get(&sid).is_none()).await;
     let ev = events(&lab, &alice.token, id).await;
     assert!(ev.iter().any(|e| e["event"] == "rustdesk_close" && e["message"].as_str().unwrap_or("").contains("refused: a file transfer message on a remote control session")), "{ev:?}");
     assert!(!received.lock().unwrap().iter().any(|m| file_op(m) == Some(FileOp::RemoveFile { id: 1, path: "/etc/hosts".into() })), "the refused action never reached the device");
@@ -476,26 +475,22 @@ async fn rustdesk_ends_when_access_is_lost() {
     let mut relay = open_ws(&lab, &r.json).await;
     relay.send(Message::Binary(rendezvous_with_id(REQUEST_RELAY, "telepy").into())).await.unwrap();
     assert!(recv(&mut relay).await.is_ok(), "the device's greeting");
-    wait_for("rustdesk presence", || app.state.presence.for_tunnel(id).iter().any(|e| e.kind.as_str() == "rustdesk")).await;
+    wait::until("rustdesk presence", RELAY_LIMIT, || app.state.presence.for_tunnel(id).iter().any(|e| e.kind.as_str() == "rustdesk")).await;
     let r = app.delete(&format!("/tunnels/unshare/{id}/{}", bob.id), Some(&alice.token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    let reason = loop {
-        match tokio::time::timeout(Duration::from_secs(5), relay.next()).await.expect("the relay stayed open") {
-            Some(Ok(Message::Close(Some(f)))) => break (u16::from(f.code), f.reason.to_string()),
-            Some(Ok(_)) => continue,
-            other => panic!("unexpected {other:?}"),
+    let reason = wait::within("the relay to close", Duration::from_secs(5), async {
+        loop {
+            match relay.next().await {
+                Some(Ok(Message::Close(Some(f)))) => break (u16::from(f.code), f.reason.to_string()),
+                Some(Ok(_)) => continue,
+                other => panic!("unexpected {other:?}"),
+            }
         }
-    };
+    })
+    .await;
     assert_eq!(reason, (4009, telepy_server::access_recheck::ENDED_BY.to_string()));
-    wait_for("presence cleared", || app.state.presence.for_tunnel(id).iter().all(|e| e.kind.as_str() != "rustdesk")).await;
-    let mut found = None;
-    for _ in 0..50 {
-        found = events(&lab, &alice.token, id).await.into_iter().find(|e| e["event"] == "rustdesk_close");
-        if found.is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let msg = found.expect("rustdesk_close")["message"].as_str().unwrap().to_string();
+    wait::until("presence cleared", RELAY_LIMIT, || app.state.presence.for_tunnel(id).iter().all(|e| e.kind.as_str() != "rustdesk")).await;
+    let found = wait::some("the rustdesk_close event", Duration::from_secs(5), async || events(&lab, &alice.token, id).await.into_iter().find(|e| e["event"] == "rustdesk_close")).await;
+    let msg = found["message"].as_str().unwrap().to_string();
     assert!(msg.contains("(ended,") && msg.contains("access to the tunnel was removed"), "{msg}");
 }

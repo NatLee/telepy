@@ -6,6 +6,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use common::wait::{self, LIMIT};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -53,23 +54,12 @@ fn free_port() -> u16 {
 
 async fn gw_client(port: u16) -> russh::client::Handle<telepy_server::ssh::device::ClientHandler> {
     let cfg = Arc::new(russh::client::Config::default());
-    russh::client::connect(cfg, ("127.0.0.1", port), telepy_server::ssh::device::ClientHandler::unchecked()).await.unwrap()
+    wait::within("a connection to the gateway", LIMIT, russh::client::connect(cfg, ("127.0.0.1", port), telepy_server::ssh::device::ClientHandler::unchecked())).await.unwrap()
 }
 
 async fn gw_auth(h: &mut russh::client::Handle<telepy_server::ssh::device::ClientHandler>, key_path: &std::path::Path) -> bool {
     let key = Arc::new(russh::keys::load_secret_key(key_path, None).unwrap());
-    h.authenticate_publickey("telepy", russh::keys::PrivateKeyWithHashAlg::new(key, None)).await.unwrap().success()
-}
-
-async fn wait_until(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
-    let deadline = tokio::time::Instant::now() + timeout;
-    while tokio::time::Instant::now() < deadline {
-        if f() {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    f()
+    wait::within("the gateway's answer to a key", LIMIT, h.authenticate_publickey("telepy", russh::keys::PrivateKeyWithHashAlg::new(key, None))).await.unwrap().success()
 }
 
 #[tokio::test]
@@ -120,7 +110,10 @@ async fn reverse_tunnel_through_real_openssh_client() {
     let _accept = gateway::start(gw.clone(), listener).unwrap();
     assert!(app.state.status.listen_ports().is_some(), "gateway publishes an (empty) live port set immediately");
     // Logs 頁從第一天就有東西：還沒有任何裝置連線時，/api/log/ssh 也要 200 並含 listening 事件。
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    // listening 是 accept loop 的 task 寫的：等它寫進 log 檔。/ The accept loop's task writes it: wait for the log file.
+    let log_path = dir.path().join("ssh-gateway.log");
+    let log_has = |pred: &dyn Fn(&str) -> bool| std::fs::read_to_string(&log_path).is_ok_and(|log| log.lines().any(pred));
+    wait::until("the listening line in the gateway log", LIMIT, || log_has(&|l| l.contains("Server listening on"))).await;
     let r = app.get("/api/log/ssh?scope=all", Some(&token)).await;
     assert_eq!(r.status, axum::http::StatusCode::OK, "{}", r.text);
     assert!(r.json.as_str().unwrap().contains("Server listening on"), "{}", r.text);
@@ -142,20 +135,27 @@ async fn reverse_tunnel_through_real_openssh_client() {
         .spawn()
         .unwrap();
 
-    let registered = wait_until(Duration::from_secs(15), || app.state.status.listen_ports().map(|p| p.contains(&(reverse_port as u16))).unwrap_or(false)).await;
-    if !registered {
+    // ssh 先結束了就不必等到上限：帶著它的 stderr 失敗。/ If ssh exits first, fail at once with its stderr.
+    let mut exited = None;
+    wait::until("the forward to be registered", LIMIT, || {
+        exited = ssh.try_wait().ok().flatten();
+        exited.is_some() || app.state.status.listen_ports().is_some_and(|p| p.contains(&(reverse_port as u16)))
+    })
+    .await;
+    if let Some(status) = exited {
         let mut err = String::new();
         if let Some(mut e) = ssh.stderr.take() {
             let _ = tokio::time::timeout(Duration::from_secs(1), e.read_to_string(&mut err)).await;
         }
-        panic!("forward never registered; ssh stderr: {err}");
+        panic!("forward never registered; ssh exited ({status}); stderr: {err}");
     }
     assert_eq!(gw.active_ports(), vec![reverse_port as u16]);
 
     // 1) 行程內 forwarded-tcpip → ssh client → echo server；gateway 不在本機綁 reverse port。
     //    In-process forwarded-tcpip; the gateway binds nothing on 127.0.0.1:<reverse_port>.
     assert!(std::net::TcpListener::bind(("127.0.0.1", reverse_port as u16)).is_ok(), "the reverse port must stay free on the host");
-    let mut tcp = gw.open_stream(reverse_port as u16).await.unwrap();
+    // open_stream 自己沒有期限：每個開通道、等確認的地方都加上限。/ open_stream has no deadline of its own: bound every channel open.
+    let mut tcp = wait::within("a forwarded channel to the device", LIMIT, gw.open_stream(reverse_port as u16)).await.unwrap();
     let mut banner = [0u8; 14];
     tokio::time::timeout(Duration::from_secs(5), tcp.read_exact(&mut banner)).await.unwrap().unwrap();
     assert_eq!(&banner, b"SSH-2.0-echo\r\n");
@@ -181,11 +181,10 @@ async fn reverse_tunnel_through_real_openssh_client() {
     // 4) direct-tcpip with the user's key (what the generated ssh config's ProxyCommand does)
     {
         let key = Arc::new(russh::keys::load_secret_key(&user_key, None).unwrap());
-        let cfg = Arc::new(russh::client::Config::default());
-        let mut h = russh::client::connect(cfg.clone(), ("127.0.0.1", gw_port), telepy_server::ssh::device::ClientHandler::unchecked()).await.unwrap();
-        let ok = h.authenticate_publickey("telepy", russh::keys::PrivateKeyWithHashAlg::new(key, None)).await.unwrap();
+        let mut h = gw_client(gw_port).await;
+        let ok = wait::within("the gateway's answer to the user key", LIMIT, h.authenticate_publickey("telepy", russh::keys::PrivateKeyWithHashAlg::new(key, None))).await.unwrap();
         assert!(ok.success(), "user key must authenticate");
-        let ch = h.channel_open_direct_tcpip("localhost", reverse_port as u32, "127.0.0.1", 0).await.unwrap();
+        let ch = wait::within("a direct-tcpip channel", LIMIT, h.channel_open_direct_tcpip("localhost", reverse_port as u32, "127.0.0.1", 0)).await.unwrap();
         let mut s = ch.into_stream();
         let mut banner = [0u8; 14];
         tokio::time::timeout(Duration::from_secs(5), s.read_exact(&mut banner)).await.unwrap().unwrap();
@@ -195,9 +194,9 @@ async fn reverse_tunnel_through_real_openssh_client() {
         tokio::time::timeout(Duration::from_secs(5), s.read_exact(&mut back)).await.unwrap().unwrap();
         assert_eq!(&back, b"direct");
         // a port nobody forwards is refused
-        assert!(h.channel_open_direct_tcpip("localhost", 1, "127.0.0.1", 0).await.is_err());
+        assert!(wait::within("the refusal of an unforwarded port", LIMIT, h.channel_open_direct_tcpip("localhost", 1, "127.0.0.1", 0)).await.is_err());
         // session channels only print a greeting (tests/gateway_greeting.rs); a user key may open one
-        assert!(h.channel_open_session().await.is_ok());
+        assert!(wait::within("a session channel", LIMIT, h.channel_open_session()).await.is_ok());
     }
 
     // 5) unknown key is rejected; so is the backend's service key (it only belongs on devices)
@@ -208,25 +207,27 @@ async fn reverse_tunnel_through_real_openssh_client() {
 
     // 6) killing the client releases the forward and the port goes offline
     ssh.kill().await.unwrap();
-    let released = wait_until(Duration::from_secs(15), || app.state.status.listen_ports().map(|p| !p.contains(&(reverse_port as u16))).unwrap_or(false)).await;
-    assert!(released, "forward must be released when the client disconnects");
+    wait::until("the forward to be released when the client disconnects", LIMIT, || app.state.status.listen_ports().is_some_and(|p| !p.contains(&(reverse_port as u16)))).await;
     assert!(!gw.has_forward(reverse_port as u16));
-    assert!(gw.open_stream(reverse_port as u16).await.is_err(), "no channel to an offline device");
+    assert!(wait::within("open_stream to an offline device", LIMIT, gw.open_stream(reverse_port as u16)).await.is_err(), "no channel to an offline device");
 
     // 6b) with the device offline, a shared user's key cannot take over its port (no impersonating the
     //     device); the owner's own user key can.
     {
         let mut h = gw_client(gw_port).await;
         assert!(gw_auth(&mut h, &guest_key).await, "a shared user's key authenticates (for direct-tcpip)");
-        assert!(h.tcpip_forward("*", reverse_port as u32).await.is_err(), "shared user must not forward the tunnel port");
+        assert!(wait::within("the guest's forward request", LIMIT, h.tcpip_forward("*", reverse_port as u32)).await.is_err(), "shared user must not forward the tunnel port");
         let mut h = gw_client(gw_port).await;
         assert!(gw_auth(&mut h, &user_key).await);
-        assert!(h.tcpip_forward("*", reverse_port as u32).await.is_ok(), "owner's user key may forward its own tunnel port");
+        assert!(wait::within("the owner's forward request", LIMIT, h.tcpip_forward("*", reverse_port as u32)).await.is_ok(), "owner's user key may forward its own tunnel port");
     }
 
     // 7) sshd-style log lines for the Logs page
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let log = std::fs::read_to_string(dir.path().join("ssh-gateway.log")).unwrap();
+    // 裝置的 disconnect 是 handler drop 時另起 task 寫的（先寫事件表、再寫 log 檔）：等 log 檔有這台的那一行。
+    // The device's disconnect is written by a task spawned on drop (event table first, then the log file): wait for its line.
+    let gone = format!("(tunnel {}", tunnel.id);
+    wait::until("the device's disconnect in the gateway log", LIMIT, || log_has(&|l| l.contains("Disconnected from user telepy") && l.contains(&gone))).await;
+    let log = std::fs::read_to_string(&log_path).unwrap();
     assert!(log.contains("Accepted publickey for telepy from 127.0.0.1"), "{log}");
     assert!(log.contains(&format!("Remote forward registered on port {reverse_port}")), "{log}");
     assert!(log.contains("Disconnected from user telepy"), "{log}");

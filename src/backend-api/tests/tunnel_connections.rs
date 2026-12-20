@@ -8,6 +8,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use common::lab::{free_port, Device, Lab, LabKey};
+use common::wait::{self, LIMIT};
 use serde_json::Value;
 use telepy_server::db;
 use tokio::process::{Child, Command};
@@ -24,14 +25,6 @@ fn tunnel_ssh(lab: &Lab, key: &LabKey, reverse_port: u16, target_port: u16) -> C
         .kill_on_drop(true)
         .spawn()
         .unwrap()
-}
-
-async fn wait_for(what: &str, mut cond: impl AsyncFnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    while !cond().await {
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
 }
 
 async fn history(lab: &Lab, token: &str, id: i64) -> Value {
@@ -68,9 +61,9 @@ async fn connection_history_and_uptime() {
     // 連上：一列、還開著；IP 只給 owner。/ Connected: one open row; the IP only for the owner.
     let status = lab.app.state.status.clone();
     let mut ssh = tunnel_ssh(&lab, &dev.key, port, sshd.port);
-    wait_for("forward", async || status.listen_ports().is_some_and(|p| p.contains(&port))).await;
+    wait::until_async("forward", LIMIT, async || status.listen_ports().is_some_and(|p| p.contains(&port))).await;
     let mut h = Value::Null;
-    wait_for("session recorded", async || {
+    wait::until_async("session recorded", LIMIT, async || {
         h = history(&lab, &alice.token, t.id).await;
         h["sessions"].as_array().unwrap().len() == 1
     })
@@ -88,9 +81,9 @@ async fn connection_history_and_uptime() {
 
     // 斷線：關掉；再連：第二列。/ Disconnect closes it; reconnecting opens a second row.
     ssh.kill().await.unwrap();
-    wait_for("closed", async || history(&lab, &alice.token, t.id).await["sessions"][0]["disconnected_at"].is_string()).await;
+    wait::until_async("closed", LIMIT, async || history(&lab, &alice.token, t.id).await["sessions"][0]["disconnected_at"].is_string()).await;
     let _ssh = tunnel_ssh(&lab, &dev.key, port, sshd.port);
-    wait_for("second session", async || history(&lab, &alice.token, t.id).await["sessions"].as_array().unwrap().len() == 2).await;
+    wait::until_async("second session", LIMIT, async || history(&lab, &alice.token, t.id).await["sessions"].as_array().unwrap().len() == 2).await;
     let h = history(&lab, &alice.token, t.id).await;
     assert!(h["sessions"][0]["disconnected_at"].is_null(), "newest first, and it is open: {h}");
     assert!(h["sessions"][1]["seconds"].as_i64().unwrap() >= 0);
