@@ -45,6 +45,21 @@ pub fn have(bin: &str) -> bool {
     std::process::Command::new("which").arg(bin).output().map(|o| o.status.success()).unwrap_or(false)
 }
 
+/// lab 的暫存目錄放在哪：macOS 上是 /tmp，其他系統照 `TMPDIR`。macOS 預設的 /var/folders/… 太長，裝置的家目錄印出來
+/// 會在 78 格裡折行，CLI 的範例輸出（`src/cli/tests/samples.rs`）就比對不了。其他系統不硬改：/tmp 可能掛成 noexec，
+/// lab 的假指令（`crontab`…）就跑不起來。不靠改 `TMPDIR`：那是整個測試行程共用的。
+/// Where the lab's temporary directory goes: /tmp on macOS, `TMPDIR` elsewhere. macOS's default /var/folders/… is long
+/// enough that a device home wraps inside 78 columns and the CLI's sample output (`src/cli/tests/samples.rs`) can't be
+/// compared. Other systems keep their own: /tmp may be mounted noexec, and the lab's stub commands (`crontab`…) would
+/// not run. Not done through `TMPDIR`, which the whole test process shares.
+pub fn short_tmp() -> std::path::PathBuf {
+    if cfg!(target_os = "macos") {
+        std::path::PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    }
+}
+
 pub fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
@@ -211,6 +226,10 @@ fn file_trusts(path: &Path, offered: &str) -> bool {
 pub struct MachineOpts {
     /// 可以當 ProxyJump 的跳板（接受 direct-tcpip）。
     pub allow_jump: bool,
+    /// direct-tcpip 到第一個 port 時改連第二個：裝置上一個 lab 綁不到的服務（例如 80 上的 nginx）由測試自己的伺服器回應。
+    /// A direct-tcpip to the first port goes to the second: a device service on a port the lab can't bind (nginx on
+    /// 80, say) answered by the test's own server.
+    pub port_alias: Option<(u16, u16)>,
     /// 每條連線同時最多幾個 session channel（= sshd 的 MaxSessions）；None = 不限。
     pub max_sessions: Option<usize>,
     /// exec 用真的 `/bin/sh -c` 跑（HOME / TMPDIR / 工作目錄 = 帳號的 `<home>/<user>`，不會碰到開發者的家目錄）。
@@ -707,7 +726,11 @@ impl server::Handler for SshdHandler {
             reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
             return Ok(());
         }
-        let Ok(mut tcp) = TcpStream::connect((host_to_connect.to_string(), port_to_connect as u16)).await else {
+        let port = match self.m.opts.port_alias {
+            Some((from, to)) if u32::from(from) == port_to_connect => to,
+            _ => port_to_connect as u16,
+        };
+        let Ok(mut tcp) = TcpStream::connect((host_to_connect.to_string(), port)).await else {
             reply.reject(ChannelOpenFailure::ConnectFailed).await;
             return Ok(());
         };
@@ -1018,7 +1041,7 @@ impl Lab {
             eprintln!("skipping: ssh / ssh-keygen not available");
             return None;
         }
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(short_tmp()).unwrap();
         keygen(dir.path(), "ssh_host_ed25519_key");
         let service = keygen(dir.path(), SERVICE);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

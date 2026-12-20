@@ -688,7 +688,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "Lists the ports the device listens on, web pages first, with the URL to open. No need to run ss on it yourself.",
         lines: &["telepy browse ports <tunnel>"],
         needs: &["browser:use"],
-        output: &["\u{1b}[2mPORT\u{1b}[0m  \u{1b}[2mURL\u{1b}[0m                \u{1b}[2mWHAT\u{1b}[0m", "80    http://localhost/  usually a web page", "  \u{1b}[2mOpen one through the device: telepy browse office-pi http://localhost/\u{1b}[0m"],
+        output: &["\u{1b}[2mPORT\u{1b}[0m  \u{1b}[2mURL\u{1b}[0m                \u{1b}[2mWHAT\u{1b}[0m", "80    http://localhost/  Welcome to nginx!", "  \u{1b}[2mOpen one through the device: telepy browse office-pi http://localhost/\u{1b}[0m"],
         quiet: "",
     },
     Example {

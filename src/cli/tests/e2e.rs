@@ -1078,10 +1078,13 @@ async fn a_machine_token_needs_no_tunnel_name_reads_from_files_and_says_when_it_
     if sftp_server_bin().is_some() {
         std::fs::write(h.join("up.txt"), "machine upload").unwrap();
         let up = h.join("up.txt");
-        let o = telepy(h, &["cp", up.to_str().unwrap(), ":/tmp/telepy-machine-up.txt"]).await;
+        // 裝置就是這台電腦：放進這個測試自己的目錄，不用 /tmp 裡固定的名字（兩份 checkout 同時跑會互蓋）。
+        // The device is this computer: into this test's own directory, not a fixed /tmp name two checkouts would share.
+        let remote = format!(":{}", h.join("on-device.txt").display());
+        let o = telepy(h, &["cp", up.to_str().unwrap(), &remote]).await;
         assert_eq!(o.code, 0, "{}\n{}", o.stdout, o.stderr);
         let back = h.join("back.txt");
-        let o = telepy(h, &["cp", ":/tmp/telepy-machine-up.txt", back.to_str().unwrap()]).await;
+        let o = telepy(h, &["cp", &remote, back.to_str().unwrap()]).await;
         assert!(o.code == 0 && std::fs::read_to_string(&back).unwrap() == "machine upload", "{}\n{}", o.stdout, o.stderr);
     }
     let probe = format!("127.0.0.1:{svc_port}");
