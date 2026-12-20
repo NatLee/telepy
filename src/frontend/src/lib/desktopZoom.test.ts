@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { edgePan, FIT, fitScale, initialZoom, modeScale, panBy, percentLabel, PHONE_ZOOM, pinchZoom, remoteAt, revealPan, scaleRange, stepScale, zoomAround, zoomLayout, type Bounds } from "./desktopZoom.ts";
+import { edgePan, FIT, fitScale, initialZoom, modeScale, panBy, percentOf, PHONE_ZOOM, pinchZoom, remoteAt, revealPan, scaleRange, stepScale, zoomAround, zoomLayout, type Bounds } from "./desktopZoom.ts";
 
 // 手機上的 VNC：1280×800 塞進 368×230 的框。/ A phone frame showing a 1280×800 VNC desktop.
 const frame = { width: 368, height: 230 };
@@ -119,10 +119,12 @@ test("initialZoom follows the preference and enlarges shrunk pictures on phones"
     near(custom.scale, 0.75);
 });
 
-test("percentLabel is relative to 1:1", () => {
-    assert.equal(percentLabel(1, 1), "100%");
-    assert.equal(percentLabel(0.5, 0.5), "100%");
-    assert.equal(percentLabel(0.6667, 1), "67%");
+test("the percentage is relative to 1:1", () => {
+    assert.equal(percentOf(1, 1), 100);
+    assert.equal(percentOf(0.5, 0.5), 100);
+    assert.equal(percentOf(0.6667, 1), 67);
+    // 防呆：unit 不是正數時算 100%（hook 先把它換成 1，正常走不到）。/ A guard: a unit that is not positive reads 100% (the hook makes it 1 first).
+    assert.equal(percentOf(0.5, 0), 100);
 });
 
 test("edgePan scrolls near the clip box edges only", () => {
