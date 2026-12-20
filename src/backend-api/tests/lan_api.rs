@@ -14,17 +14,45 @@ use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
 
 use common::lab::{free_port, Lab, MachineOpts};
+use common::wait::{self, LIMIT};
 use common::TestApp;
 
+/// 等掃描結束（最多 30 秒，原本的上限）。狀態先變 done，Logs 事件與通知在那之後才寫 / 發：要看那些的用 [`announced`]。
+/// Wait for the scan to finish (at most 30 s, the limit this file always had). The status turns done before the
+/// Logs event and the notifications go out: whatever looks at those uses [`announced`].
 async fn wait_scan(app: &TestApp, token: &str, tunnel_id: i64) -> Value {
-    for _ in 0..150 {
-        let r = app.get(&format!("/api/reverse/server/{tunnel_id}/lan/scan"), Some(token)).await;
-        if r.json["phase"] == "done" || r.json["phase"] == "failed" {
-            return r.json;
+    let url = format!("/api/reverse/server/{tunnel_id}/lan/scan");
+    wait::some("the scan to finish", Duration::from_secs(30), async || {
+        let r = app.get(&url, Some(token)).await;
+        (r.json["phase"] == "done" || r.json["phase"] == "failed").then_some(r.json)
+    })
+    .await
+}
+
+/// 掃描收尾的順序（`lan::scan` 結尾）：狀態 done → `lan_scan` 事件 → LAN-SCAN-DONE → UPDATED-LAN-HOSTS。收通知直到
+/// `last` 這一則，回傳一路收到的 action：收到了，它前面的事件與通知也都已經寫好、發出。
+/// How a scan ends (`lan::scan`): status done, then the `lan_scan` event, LAN-SCAN-DONE, UPDATED-LAN-HOSTS. Receive
+/// until the `last` action and return every action seen: once it is here, everything before it is stored and sent.
+async fn announced(rx: &mut tokio::sync::broadcast::Receiver<std::sync::Arc<str>>, last: &str) -> Vec<String> {
+    let mut actions = Vec::new();
+    wait::within(&format!("the scan's {last} notification"), LIMIT, async {
+        loop {
+            match rx.recv().await {
+                Ok(m) => {
+                    let action = serde_json::from_str::<Value>(&m).unwrap()["message"]["action"].as_str().unwrap().to_string();
+                    let done = action == last;
+                    actions.push(action);
+                    if done {
+                        return;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(e) => panic!("hub closed: {e}"),
+            }
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    panic!("the scan did not finish");
+    })
+    .await;
+    actions
 }
 
 /// 一個不送任何東西的 TCP 服務（像 HTTP）。/ A TCP service that sends nothing first (like HTTP).
@@ -50,7 +78,7 @@ async fn tiny_web(title: &'static str) -> (u16, std::sync::Arc<std::sync::Mutex<
 }
 
 /// 同上，再加一個停掉它的把手（停了 port 就關了）。/ The same, plus a handle that stops it (closing the port).
-async fn web_server(title: &'static str) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>, tokio::task::AbortHandle) {
+async fn web_server(title: &'static str) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>, tokio::task::JoinHandle<()>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = l.local_addr().unwrap().port();
@@ -70,7 +98,14 @@ async fn web_server(title: &'static str) -> (u16, std::sync::Arc<std::sync::Mute
             });
         }
     });
-    (port, seen, task.abort_handle())
+    (port, seen, task)
+}
+
+/// 停掉 [`web_server`]，等它的 task 真的結束（listener 跟著關，port 就關了）。
+/// Stop a [`web_server`] and wait until its task has ended (the listener is dropped with it, so the port is closed).
+async fn stop(server: tokio::task::JoinHandle<()>) {
+    server.abort();
+    let _ = wait::within("the stopped web server to close its port", LIMIT, server).await;
 }
 
 fn write_exec(path: &std::path::Path, body: &str) {
@@ -170,11 +205,13 @@ async fn a_scan_lists_the_devices_own_services_its_gateway_and_what_changed() {
     let id = dev.tunnel_id;
     let scan = |ports: serde_json::Value| {
         let token = alice.token.clone();
+        let mut rx = app.state.hub.subscribe_user(alice.id);
         async move {
             let r = app.post(&format!("/api/reverse/server/{id}/lan/scan"), Some(&token), json!({"subnets": ["127.0.0.1/32"], "ports": ports})).await;
             assert_eq!(r.status, StatusCode::ACCEPTED, "{}", r.text);
             let done = wait_scan(app, &token, id).await;
             assert_eq!(done["phase"], "done", "{done}");
+            announced(&mut rx, "LAN-SCAN-DONE").await; // 這次的 `lan_scan` 事件已經寫好。/ This scan's `lan_scan` event is stored.
             let v = app.get(&format!("/api/reverse/server/{id}/lan/hosts"), Some(&token)).await.json;
             (done, v)
         }
@@ -223,8 +260,7 @@ async fn a_scan_lists_the_devices_own_services_its_gateway_and_what_changed() {
     assert!(own["since_last"].is_null());
 
     // 2) 停掉一個 port：「關了」，不是新的。/ A port stopped: "closed", not new.
-    stop_extra.abort();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    stop(stop_extra).await;
     let (done, v) = scan(json!([nas.port, extra])).await;
     assert_eq!(done["changes"], json!({"new": [], "gone": [], "changed": [{"address": "127.0.0.1", "opened": [], "closed": [extra]}]}), "{done}");
     let lanh = host(&v, "127.0.0.1");
@@ -519,7 +555,13 @@ async fn schedules_checks_and_watched_hosts() {
     telepy_server::lan::schedule::run_once(&app.state).await;
     let done = wait_scan(app, &alice.token, id).await;
     assert_eq!((done["phase"].as_str(), done["trigger"].as_str(), done["started_by"].as_str()), (Some("done"), Some("schedule"), Some("alice")), "{done}");
-    let r = app.get(&sched, Some(&alice.token)).await;
+    // 排程的 `last_at` 在掃描整個收尾（事件、通知）之後才寫（`lan::schedule`）：等它出現。
+    // The schedule's `last_at` is written only after the scan has fully wound up (`lan::schedule`): wait for it.
+    let r = wait::some("the schedule's last_at", LIMIT, async || {
+        let r = app.get(&sched, Some(&alice.token)).await;
+        r.json["last_at"].is_string().then_some(r)
+    })
+    .await;
     assert!(r.json["last_at"].is_string() && r.json["last_error"].is_null(), "{}", r.text);
     assert!(r.json["next_at"].as_str().unwrap() > r.json["last_at"].as_str().unwrap(), "the next run is an hour later: {}", r.text);
     assert!(hub_wait(&mut alice_hub, "LAN-NEW-HOSTS", 1).await.is_none(), "no 'new machines' on the first scan");
@@ -542,8 +584,7 @@ async fn schedules_checks_and_watched_hosts() {
 
     // 4) 檢查這台：網頁 port 停了 → port 關了，注意的人收到；網段的整體結果不動。
     // A check after the web port stopped: "ports" to the watcher; the network summary stays.
-    stop_web.abort();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    stop(stop_web).await;
     let check = format!("/api/reverse/server/{id}/lan/hosts/{hid}/check");
     let r = app.post(&check, Some(&bob.token), json!({"ports": [nas.port]})).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN, "checking is a scan: managers only: {}", r.text);
@@ -731,10 +772,7 @@ async fn lan_discovery_through_the_device() {
     assert_eq!(st["networks"], json!(["127.0.0.1/32"]));
     assert_eq!(st["hosts_found"], 1);
     assert_eq!(st["started_by"], "alice");
-    let mut actions = Vec::new();
-    while let Ok(m) = alice_rx.try_recv() {
-        actions.push(serde_json::from_str::<Value>(&m).unwrap()["message"]["action"].as_str().unwrap().to_string());
-    }
+    let actions = announced(&mut alice_rx, "UPDATED-LAN-HOSTS").await;
     assert!(actions.contains(&"LAN-SCAN-PROGRESS".to_string()) && actions.contains(&"LAN-SCAN-DONE".to_string()) && actions.contains(&"UPDATED-LAN-HOSTS".to_string()), "{actions:?}");
 
     let r = app.get(&format!("/api/reverse/server/{id}/lan/hosts"), Some(&alice.token)).await;
@@ -755,6 +793,7 @@ async fn lan_discovery_through_the_device() {
     assert_eq!((r.json["label"].as_str(), r.json["username"].as_str()), (Some("storage"), Some("admin")), "{}", r.text);
     app.post(&format!("/api/reverse/server/{id}/lan/scan"), Some(&alice.token), json!({"subnets": ["127.0.0.1/32"], "ports": ports})).await;
     wait_scan(app, &alice.token, id).await;
+    announced(&mut alice_rx, "LAN-SCAN-DONE").await; // 它的 `lan_scan` 事件已經寫好。/ Its `lan_scan` event is stored.
     let r = app.get(&format!("/api/reverse/server/{id}/lan/hosts"), Some(&alice.token)).await;
     assert_eq!(r.json["hosts"].as_array().unwrap().len(), 1);
     assert_eq!(r.json["hosts"][0]["label"], "storage");

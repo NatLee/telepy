@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use common::lab::{Device, Lab, LabUser, MachineOpts};
+use common::wait::{self, LIMIT};
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use telepy_server::ssh::pool::MAX_SESSIONS;
@@ -19,16 +20,9 @@ async fn list(lab: &Lab, user: &LabUser, dev: &Device, os_user: &str) -> StatusC
     r.status
 }
 
-/// 等到條件成立（裝置那端關 channel 是非同步的）。/ Wait for a condition (the device closes channels asynchronously).
-async fn eventually(what: &str, done: impl Fn() -> bool) {
-    for _ in 0..100 {
-        if done() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("timed out waiting for {what}");
-}
+/// 裝置那端關 channel 是非同步的：等它，最多 5 秒（原本的上限）。
+/// The device closes channels asynchronously: wait for it, at most 5 s (the limit this file always had).
+const CLOSE_LIMIT: Duration = Duration::from_secs(5);
 
 #[tokio::test]
 async fn sftp_requests_share_one_connection_and_one_channel_per_account() {
@@ -70,7 +64,7 @@ async fn sftp_requests_share_one_connection_and_one_channel_per_account() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!(r.text, "hi");
     assert_eq!((boxm.logins().len(), boxm.sftp_starts()), (logins, starts + 1));
-    eventually("the download's own channel to close", || pool.sessions(port, "ubuntu") == 1).await;
+    wait::until("the download's own channel to close", CLOSE_LIMIT, || pool.sessions(port, "ubuntu") == 1).await;
 }
 
 /// 裝置的 MaxSessions 比池子預設的小：開不了 channel 時改開第二條連線，之後那條不再超量借出。
@@ -82,13 +76,13 @@ async fn a_device_session_limit_opens_another_connection() {
     let dev = lab.device(&alice, "tight", &tight).await;
     let (state, port) = (&lab.app.state, dev.reverse_port as i64);
 
-    let a = state.pool.session_channel(state, port, "ubuntu").await.unwrap();
-    let b = state.pool.session_channel(state, port, "ubuntu").await.unwrap();
-    let c = state.pool.session_channel(state, port, "ubuntu").await.unwrap();
+    let a = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap();
+    let b = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap();
+    let c = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap();
     assert_eq!(tight.login_count("ubuntu", &lab.service), 2, "the third channel needed a second connection");
     assert_eq!(state.pool.connections(port, "ubuntu"), 2);
     // 第一條已學到上限 2：第四個走第二條（它還有空位），不再撞牆
-    let d = state.pool.session_channel(state, port, "ubuntu").await.unwrap();
+    let d = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap();
     assert_eq!(tight.login_count("ubuntu", &lab.service), 2);
     assert_eq!(tight.open_sessions(), 4);
     let r = telepy_server::ssh::exec::run_on(d.1, "whoami", Duration::from_secs(5), 1024).await.unwrap();
@@ -112,7 +106,7 @@ async fn direct_tcpip_leases_take_no_session_slot() {
     }
     let mut sessions = Vec::new();
     for _ in 0..MAX_SESSIONS {
-        sessions.push(state.pool.session_channel(state, port, "ubuntu").await.unwrap());
+        sessions.push(wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap());
     }
     assert_eq!(boxm.login_count("ubuntu", &lab.service), 1, "{:?}", boxm.logins());
     assert_eq!(state.pool.connections(port, "ubuntu"), 1);
@@ -120,7 +114,7 @@ async fn direct_tcpip_leases_take_no_session_slot() {
     assert_eq!(boxm.open_sessions(), MAX_SESSIONS);
 
     // 第九條 session 才需要第二條連線；傳輸 lease 照用現成的
-    sessions.push(state.pool.session_channel(state, port, "ubuntu").await.unwrap());
+    sessions.push(wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap());
     assert_eq!(boxm.login_count("ubuntu", &lab.service), 2);
     transports.push(state.pool.acquire(state, port, "ubuntu").await.unwrap());
     assert_eq!(boxm.login_count("ubuntu", &lab.service), 2);
@@ -143,7 +137,7 @@ async fn a_broken_shared_sftp_channel_is_replaced_and_an_idle_one_closed() {
     assert_eq!(second.read("marker.txt").await.unwrap(), b"hi");
 
     first.close().await.unwrap();
-    eventually("the closed channel to look broken", || !second.healthy()).await;
+    wait::until("the closed channel to look broken", CLOSE_LIMIT, || !second.healthy()).await;
     let third = lab.backend_sftp(&dev, "ubuntu").await.unwrap();
     assert!(third.healthy());
     assert_eq!(third.read("marker.txt").await.unwrap(), b"hi");
@@ -157,7 +151,7 @@ async fn a_broken_shared_sftp_channel_is_replaced_and_an_idle_one_closed() {
     drop(third);
     assert_eq!(state.pool.reap(Duration::ZERO), 0);
     assert_eq!(state.pool.sessions(port, "ubuntu"), 0);
-    eventually("the device to close every session", || boxm.open_sessions() == 0).await;
+    wait::until("the device to close every session", CLOSE_LIMIT, || boxm.open_sessions() == 0).await;
     drop(hold);
 }
 
@@ -172,30 +166,34 @@ async fn the_file_manager_renews_a_broken_shared_channel() {
     let dev = lab.device(&alice, "box", &boxm).await;
     lab.username(&alice, &dev, "ubuntu").await;
 
-    let (mut fm, _) = connect_async(format!("{}/ws/filemanager/", lab.ws_base().await)).await.unwrap();
+    let (mut fm, _) = wait::within("the file manager socket", LIMIT, connect_async(format!("{}/ws/filemanager/", lab.ws_base().await))).await.unwrap();
     let auth = json!({"type": "auth", "token": alice.token, "server_id": dev.tunnel_id.to_string(), "username": "ubuntu"});
     fm.send(Message::Text(auth.to_string().into())).await.unwrap();
     let mut listing = async || -> Value {
         fm.send(Message::Text(json!({"action": "list_files", "payload": {}}).to_string().into())).await.unwrap();
-        loop {
-            match tokio::time::timeout(Duration::from_secs(15), fm.next()).await.expect("no file manager frame") {
-                Some(Ok(Message::Text(t))) => {
-                    let v: Value = serde_json::from_str(&t).unwrap();
-                    if v.get("type").is_none() {
-                        return v;
+        // 整個回覆一個上限（中間的狀態框不會讓它重算）。/ One limit for the whole reply; status frames don't restart it.
+        wait::within("the file manager's listing", LIMIT, async {
+            loop {
+                match fm.next().await {
+                    Some(Ok(Message::Text(t))) => {
+                        let v: Value = serde_json::from_str(&t).unwrap();
+                        if v.get("type").is_none() {
+                            return v;
+                        }
                     }
+                    Some(Ok(_)) => {}
+                    other => panic!("file manager socket ended: {other:?}"),
                 }
-                Some(Ok(_)) => {}
-                other => panic!("file manager socket ended: {other:?}"),
             }
-        }
+        })
+        .await
     };
     let r = listing().await;
     assert_eq!(r["data"]["status"], "success", "{r}");
 
     let shared = lab.backend_sftp(&dev, "ubuntu").await.unwrap();
     shared.close().await.unwrap();
-    eventually("the closed channel to look broken", || !shared.healthy()).await;
+    wait::until("the closed channel to look broken", CLOSE_LIMIT, || !shared.healthy()).await;
     let r = listing().await;
     assert_eq!(r["data"]["status"], "success", "{r}");
     assert!(r.to_string().contains("marker.txt"), "{r}");
@@ -216,7 +214,7 @@ async fn a_failed_sftp_start_leaves_no_session_on_the_device() {
         assert!(lab.backend_sftp(&dev, "ubuntu").await.is_err());
     }
     assert_eq!(state.pool.sessions(port, "ubuntu"), 0);
-    eventually("the device to close the refused channels", || m.open_sessions() == 0).await;
+    wait::until("the device to close the refused channels", CLOSE_LIMIT, || m.open_sessions() == 0).await;
 }
 
 /// 裝置斷線重連後池子自動換新連線；閒置的連線會被收掉。

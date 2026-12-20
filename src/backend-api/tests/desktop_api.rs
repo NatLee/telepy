@@ -5,6 +5,8 @@
 //! Remote desktop end to end with a fake guacd and an echo "desktop" behind the device.
 use crate::common;
 
+use std::collections::VecDeque;
+use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,6 +20,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
 use common::lab::{free_port, Device, Lab};
+use common::wait::{self, LIMIT};
 use telepy_server::desktop::guac::{encode, Instruction, Parser, Unit};
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -119,9 +122,9 @@ async fn fake_guacd() -> (String, Arc<Mutex<Seen>>) {
                     c.s.write_all(encode(&["ready", "$fake-1"], Unit::CodePoints).as_bytes()).await.unwrap();
                 }
                 c.s.write_all(encode(&["sync", std::str::from_utf8(&echo).unwrap()], Unit::CodePoints).as_bytes()).await.unwrap();
-                // 一個真的幀結尾（數字時間戳、合併了 2 個邏輯幀），另一個封包，給串流統計量。
-                // A real frame end (numeric timestamp, two logical frames merged) in its own packet, for the stats.
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                // 一個真的幀結尾（數字時間戳、合併了 2 個邏輯幀），給串流統計量。可能和上一個指令併在同一次讀取裡：
+                // 測試照指令讀，不靠封包邊界。/ A real frame end (numeric timestamp, two logical frames merged) for the
+                // stats. It may share a TCP read with the one before: the test reads instructions, not packets.
                 c.s.write_all(encode(&["sync", "1000", "2"], Unit::CodePoints).as_bytes()).await.unwrap();
                 // 有要聲音：開一個 L16 音訊串流、送一塊、結束（RDP 的 rdpsnd 經 guacd 就是這樣到瀏覽器）。
                 // Sound asked for: one L16 audio stream, one blob, end (how rdpsnd reaches the browser through guacd).
@@ -287,23 +290,47 @@ async fn not_rdp_service(kind: &'static str) -> u16 {
     port
 }
 
-async fn open_ws(lab: &Lab, start: &Value) -> Result<Ws, String> {
+async fn open_ws(lab: &Lab, start: &Value) -> Result<Desk, String> {
     open_ws_sized(lab, start, 1024, 768).await
 }
 
-async fn open_ws_sized(lab: &Lab, start: &Value, width: u32, height: u32) -> Result<Ws, String> {
+async fn open_ws_sized(lab: &Lab, start: &Value, width: u32, height: u32) -> Result<Desk, String> {
     let url = format!("{}{}?ticket={}&width={width}&height={height}", lab.ws_base().await, start["ws_path"].as_str().unwrap(), start["ticket"].as_str().unwrap());
     let mut req = url.into_client_request().unwrap();
     req.headers_mut().insert("Sec-WebSocket-Protocol", "guacamole".parse().unwrap());
-    let (ws, resp) = connect_async(req).await.map_err(|e| e.to_string())?;
+    let (ws, resp) = wait::within("the desktop socket", LIMIT, connect_async(req)).await.map_err(|e| e.to_string())?;
     assert_eq!(resp.headers().get("sec-websocket-protocol").and_then(|v| v.to_str().ok()), Some("guacamole"));
-    Ok(ws)
+    Ok(Desk { ws, queue: VecDeque::new() })
 }
 
-/// 下一個文字 frame（任何一種），或關閉碼。/ The next text frame of any kind, or the close code.
+/// 桌面 WebSocket + 已收到、還沒讀的 guacd 指令。中繼一次讀取送一個 frame，guacd 連著寫的兩個指令可能在同一個
+/// frame 裡（TCP 會合併），所以照指令讀、不照 frame 讀。
+/// The desktop socket plus guacd instructions received but not read yet. The relay sends one frame per read from
+/// guacd, so two instructions written back to back may share a frame (TCP merges them): read instructions, not frames.
+struct Desk {
+    ws: Ws,
+    queue: VecDeque<String>,
+}
+
+impl Deref for Desk {
+    type Target = Ws;
+    fn deref(&self) -> &Ws {
+        &self.ws
+    }
+}
+
+impl DerefMut for Desk {
+    fn deref_mut(&mut self) -> &mut Ws {
+        &mut self.ws
+    }
+}
+
+/// 下一個文字 frame（任何一種），或關閉碼。沒有上限：呼叫的人給整段等待一個上限（每秒的統計 frame 會讓每次讀取的逾時一直重來）。
+/// The next text frame of any kind, or the close code. Unbounded: callers bound their whole wait, since the
+/// once-a-second stats frames would keep restarting a per-read timeout.
 async fn recv_any(ws: &mut Ws) -> Result<String, u16> {
     loop {
-        match tokio::time::timeout(Duration::from_secs(15), ws.next()).await.expect("no frame from the desktop socket") {
+        match ws.next().await {
             Some(Ok(Message::Text(t))) => return Ok(t.to_string()),
             Some(Ok(Message::Close(Some(f)))) => return Err(u16::from(f.code)),
             Some(Ok(Message::Close(None))) | None => return Err(1000),
@@ -318,46 +345,55 @@ fn is_stats_frame(t: &str) -> bool {
     t.starts_with("11.telepy-ping,")
 }
 
-/// 下一個來自 guacd 的 frame（跳過中繼自己的統計）。/ The next frame from guacd, skipping the relay's stats.
-async fn recv(ws: &mut Ws) -> Result<String, u16> {
-    loop {
-        let t = recv_any(ws).await?;
-        if !is_stats_frame(&t) {
-            return Ok(t);
-        }
-    }
+/// 一個 frame 拆成指令（瀏覽器端的長度單位）。/ One frame split into instructions (the browser's length unit).
+fn instructions(frame: &str) -> Vec<Instruction> {
+    let mut p = Parser::new(Unit::Utf16);
+    p.push(frame.as_bytes());
+    let (list, err) = p.drain();
+    assert!(err.is_none() && p.buffered() == 0, "a frame holds whole instructions: {frame:?} ({err:?})");
+    list
 }
 
-/// 下一個統計 frame → (ping 編號, stats JSON)。/ The next stats frame as (ping number, stats JSON).
-async fn recv_stats(ws: &mut Ws) -> (u64, Value) {
-    loop {
-        let t = recv_any(ws).await.expect("socket closed before a stats frame");
-        if !is_stats_frame(&t) {
-            continue;
+/// 下一個來自 guacd 的指令（原文；跳過中繼自己的統計），或關閉碼。整段等待有一個上限。
+/// The next instruction from guacd (as sent; the relay's stats skipped), or the close code. The whole wait is bounded.
+async fn recv(ws: &mut Desk) -> Result<String, u16> {
+    wait::within("an instruction from guacd", LIMIT, async {
+        loop {
+            if let Some(i) = ws.queue.pop_front() {
+                return Ok(i);
+            }
+            let t = recv_any(&mut ws.ws).await?;
+            if !is_stats_frame(&t) {
+                ws.queue.extend(instructions(&t).iter().map(|i| i.raw().to_string()));
+            }
         }
-        let mut p = Parser::new(Unit::Utf16);
-        p.push(t.as_bytes());
-        let (list, err) = p.drain();
-        assert!(err.is_none(), "{err:?}");
-        let ping = list.iter().find(|i| i.opcode() == "telepy-ping").and_then(|i| i.element(1)).and_then(|n| n.parse::<u64>().ok()).expect("ping number");
-        let stats = list.iter().find(|i| i.opcode() == "telepy-stats").and_then(|i| i.element(1)).expect("stats element");
-        return (ping, serde_json::from_str(stats).expect("stats JSON"));
-    }
+    })
+    .await
+}
+
+/// 下一個統計 frame → (ping 編號, stats JSON)。途中來自 guacd 的指令留在佇列裡給 `recv`（和併在前一個 frame 裡的一樣）。
+/// The next stats frame as (ping number, stats JSON). guacd instructions met on the way stay queued for `recv`, the
+/// same as ones that arrived merged into an earlier frame.
+async fn recv_stats(ws: &mut Desk) -> (u64, Value) {
+    wait::within("a stats frame", LIMIT, async {
+        loop {
+            let t = recv_any(&mut ws.ws).await.expect("socket closed before a stats frame");
+            if !is_stats_frame(&t) {
+                ws.queue.extend(instructions(&t).iter().map(|i| i.raw().to_string()));
+                continue;
+            }
+            let list = instructions(&t);
+            let ping = list.iter().find(|i| i.opcode() == "telepy-ping").and_then(|i| i.element(1)).and_then(|n| n.parse::<u64>().ok()).expect("ping number");
+            let stats = list.iter().find(|i| i.opcode() == "telepy-stats").and_then(|i| i.element(1)).expect("stats element");
+            return (ping, serde_json::from_str(stats).expect("stats JSON"));
+        }
+    })
+    .await
 }
 
 async fn events(lab: &Lab, token: &str, tunnel_id: i64) -> Vec<Value> {
     let r = lab.app.get(&format!("/api/log/ssh/events?tunnel_id={tunnel_id}"), Some(token)).await;
     r.json.as_array().cloned().unwrap_or_default()
-}
-
-async fn wait_for<F: Fn() -> bool>(what: &str, f: F) {
-    for _ in 0..100 {
-        if f() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("timed out waiting for {what}");
 }
 
 #[tokio::test]
@@ -409,7 +445,7 @@ async fn desktop_session_through_the_device() {
     let s = measured.expect("a stats frame with both round trips");
     assert!(s["frame_ms"].as_u64().unwrap() < 10_000 && s["net_ms"].as_u64().unwrap() < 10_000, "{s}");
     assert_eq!(s["behind"], 0, "{s}");
-    wait_for("the sync echo at guacd", || seen.lock().unwrap().after_ready.contains(&"sync".to_string())).await;
+    wait::until("the sync echo at guacd", LIMIT, || seen.lock().unwrap().after_ready.contains(&"sync".to_string())).await;
     assert!(!seen.lock().unwrap().after_ready.iter().any(|o| o == "telepy-pong"), "{:?}", seen.lock().unwrap().after_ready);
 
     // 握手由後端做：guacd 連回 rendezvous，帳密在 connect 裡、不經瀏覽器。
@@ -428,7 +464,7 @@ async fn desktop_session_through_the_device() {
     // disable-display-resize）。/ Allowlist: put/argv dropped, key forwarded; a VNC session keeps the server's size
     // by default, so size stops at the relay too (and guacd got disable-display-resize).
     ws.send(Message::Text("3.put,1.0,10.text/plain;4.argv,1.1,10.text/plain,8.password;4.size,4.1024,3.768;3.key,5.65307,1.1;".into())).await.unwrap();
-    wait_for("key at guacd", || seen.lock().unwrap().after_ready.contains(&"key".to_string())).await;
+    wait::until("key at guacd", LIMIT, || seen.lock().unwrap().after_ready.contains(&"key".to_string())).await;
     assert!(!seen.lock().unwrap().after_ready.iter().any(|o| o == "put" || o == "argv" || o == "size"), "{:?}", seen.lock().unwrap().after_ready);
     assert_eq!(start["resize"], false);
     assert!(seen.lock().unwrap().connect.iter().any(|(k, v)| k == "disable-display-resize" && v == "true"));
@@ -469,7 +505,7 @@ async fn desktop_session_through_the_device() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let mut ws2 = open_ws(&lab, &r.json).await.unwrap();
     assert!(recv(&mut ws2).await.is_ok());
-    wait_for("the vault password at guacd", || seen.lock().unwrap().connect.iter().any(|(k, v)| k == "password" && v == "from-the-vault")).await;
+    wait::until("the vault password at guacd", LIMIT, || seen.lock().unwrap().connect.iter().any(|(k, v)| k == "password" && v == "from-the-vault")).await;
     let mut found = false;
     for _ in 0..50 {
         let ev = events(&lab, &alice.token, id).await;
@@ -487,22 +523,26 @@ async fn desktop_session_through_the_device() {
     let bob = lab.user("bob").await;
     assert_eq!(app.post(&format!("/api/reverse/server/desktop/{sid}/stop"), Some(&bob.token), json!({})).await.status, StatusCode::FORBIDDEN);
     assert_eq!(app.post(&format!("/api/reverse/server/desktop/{sid}/stop"), Some(&alice.token), json!({})).await.status, StatusCode::OK);
-    loop {
-        match recv(&mut ws).await {
-            Ok(t) if t == "10.disconnect;" => continue,
-            Ok(other) => panic!("unexpected frame {other}"),
-            Err(code) => {
-                assert_eq!(code, 4014);
-                break;
+    // 整段一個上限（每個 `recv` 各自的上限會被一直來的指令重來）。/ One limit for the whole close, not one per instruction.
+    wait::within("the stopped session to close", LIMIT, async {
+        loop {
+            match recv(&mut ws).await {
+                Ok(t) if t == "10.disconnect;" => continue,
+                Ok(other) => panic!("unexpected frame {other}"),
+                Err(code) => {
+                    assert_eq!(code, 4014);
+                    break;
+                }
             }
         }
-    }
-    wait_for("desktop_close event", || app.state.desktop.get(&sid).is_none()).await;
+    })
+    .await;
+    wait::until("desktop_close event", LIMIT, || app.state.desktop.get(&sid).is_none()).await;
     let ev = events(&lab, &alice.token, id).await;
     let close = ev.iter().find(|e| e["event"] == "desktop_close" && e["message"].as_str().unwrap_or("").contains(&sid[..8])).expect("close event");
     let msg = close["message"].as_str().unwrap();
     assert!(msg.contains("closed after") && msg.contains("(stopped,") && msg.contains("to the browser") && msg.contains("frame latency avg"), "{msg}");
-    wait_for("presence cleared", || app.state.presence.for_tunnel(id).iter().all(|e| e.kind.as_str() != "desktop")).await;
+    wait::until("presence cleared", LIMIT, || app.state.presence.for_tunnel(id).iter().all(|e| e.kind.as_str() != "desktop")).await;
 }
 
 /// 剪貼簿：每個人自己選方向（個人設定，或這次連線帶的值），站台設定是上限；guacd 拿到對應的 disable-copy / disable-paste。
@@ -534,7 +574,7 @@ async fn desktop_clipboard_is_the_users_choice_within_the_site_limit() {
             seen.lock().unwrap().connect.clear();
             let mut ws = open_ws(lab, &start).await.unwrap();
             assert!(recv(&mut ws).await.is_ok());
-            wait_for("connect at guacd", || !seen.lock().unwrap().connect.is_empty()).await;
+            wait::until("connect at guacd", LIMIT, || !seen.lock().unwrap().connect.is_empty()).await;
             let s = seen.lock().unwrap();
             let get = |n: &str| s.connect.iter().find(|(k, _)| k == n).map(|(_, v)| v.clone()).unwrap_or_default();
             (get("disable-copy"), get("disable-paste"))
@@ -815,9 +855,12 @@ async fn desktop_rdp_sound_is_offered_and_relayed() {
     assert_eq!(r.json["audio"], true);
     let mut ws = open_ws(&lab, &r.json).await.unwrap();
     let mut got = String::new();
-    while !got.contains("3.end,1.1;") {
-        got.push_str(&recv(&mut ws).await.expect("the audio stream"));
-    }
+    wait::within("the end of the audio stream", LIMIT, async {
+        while !got.contains("3.end,1.1;") {
+            got.push_str(&recv(&mut ws).await.expect("the audio stream"));
+        }
+    })
+    .await;
     assert!(got.contains("5.audio,1.1,31.audio/L16;rate=44100,channels=2;") && got.contains("4.blob,1.1,8.AAAAAA==;"), "{got}");
     {
         let s = seen.lock().unwrap();
@@ -826,7 +869,7 @@ async fn desktop_rdp_sound_is_offered_and_relayed() {
     }
     // 瀏覽器回 ack（接受串流）→ 到 guacd；瀏覽器送 audio（麥克風）→ 擋下。/ The ack passes, a microphone stream does not.
     ws.send(Message::Text("3.ack,1.1,2.OK,1.0;5.audio,1.2,9.audio/L16;4.blob,1.2,4.AAAA;3.key,5.65307,1.1;".into())).await.unwrap();
-    wait_for("ack and key at guacd", || {
+    wait::until("ack and key at guacd", LIMIT, || {
         let s = seen.lock().unwrap();
         s.after_ready.contains(&"ack".to_string()) && s.after_ready.contains(&"key".to_string())
     })
@@ -858,7 +901,7 @@ async fn desktop_rdp_sound_is_offered_and_relayed() {
     assert_eq!(r.json["audio"], true);
     let mut ws = open_ws(&lab, &r.json).await.unwrap();
     assert!(recv(&mut ws).await.is_ok());
-    wait_for("the silent server's handshake", || seen.lock().unwrap().connect.iter().any(|(k, v)| k == "username" && v == "silent")).await;
+    wait::until("the silent server's handshake", LIMIT, || seen.lock().unwrap().connect.iter().any(|(k, v)| k == "username" && v == "silent")).await;
     drop(ws);
     closed("no sound channel from the RDP server").await;
 
@@ -867,7 +910,7 @@ async fn desktop_rdp_sound_is_offered_and_relayed() {
     assert_eq!(r.json["audio"], false);
     let mut ws = open_ws(&lab, &r.json).await.unwrap();
     assert!(recv(&mut ws).await.is_ok());
-    wait_for("the second handshake", || seen.lock().unwrap().connect.iter().any(|(k, v)| k == "disable-audio" && v == "true")).await;
+    wait::until("the second handshake", LIMIT, || seen.lock().unwrap().connect.iter().any(|(k, v)| k == "disable-audio" && v == "true")).await;
     assert!(seen.lock().unwrap().audio.is_empty());
     drop(ws);
 
@@ -903,20 +946,24 @@ async fn desktop_ends_when_access_is_lost() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let mut ws = open_ws(&lab, &r.json).await.unwrap();
     assert!(recv(&mut ws).await.is_ok(), "the tunnel UUID");
-    wait_for("desktop presence", || app.state.presence.for_tunnel(id).iter().any(|e| e.kind.as_str() == "desktop")).await;
+    wait::until("desktop presence", LIMIT, || app.state.presence.for_tunnel(id).iter().any(|e| e.kind.as_str() == "desktop")).await;
     let started = std::time::Instant::now();
     let r = app.patch(&format!("/tunnels/share/{id}/{}/allowed-usernames", bob.id), Some(&alice.token), json!({"allowed_target_username_ids": []})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    let reason = loop {
-        match tokio::time::timeout(Duration::from_secs(15), ws.next()).await.expect("the desktop socket stayed open") {
-            Some(Ok(Message::Close(Some(f)))) => break (u16::from(f.code), f.reason.to_string()),
-            Some(Ok(_)) => continue,
-            other => panic!("unexpected {other:?}"),
+    // 整段等待一個上限：每秒的統計 frame 會讓每次讀取的逾時一直重來。/ One limit for the whole wait: stats frames arrive every second.
+    let reason = wait::within("the desktop socket to close", LIMIT, async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Close(Some(f)))) => break (u16::from(f.code), f.reason.to_string()),
+                Some(Ok(_)) => continue,
+                other => panic!("unexpected {other:?}"),
+            }
         }
-    };
+    })
+    .await;
     assert_eq!(reason, (4009, telepy_server::access_recheck::ENDED_BY.to_string()));
     assert!(started.elapsed() < Duration::from_secs(5), "ended right after the change, not by a later sweep");
-    wait_for("presence cleared", || app.state.presence.for_tunnel(id).iter().all(|e| e.kind.as_str() != "desktop")).await;
+    wait::until("presence cleared", LIMIT, || app.state.presence.for_tunnel(id).iter().all(|e| e.kind.as_str() != "desktop")).await;
     let mut found = None;
     for _ in 0..50 {
         found = events(&lab, &alice.token, id).await.into_iter().find(|e| e["event"] == "desktop_close");
@@ -965,17 +1012,17 @@ async fn desktop_resolution_follows_the_window_within_the_site_limit() {
     assert_eq!(r.json["max_resolution"], 1600);
     let mut ws = open_ws_sized(&lab, &r.json, 2880, 1800).await.unwrap();
     recv(&mut ws).await.unwrap();
-    wait_for("the RDP handshake", || get("resize-method").is_some()).await;
+    wait::until("the RDP handshake", LIMIT, || get("resize-method").is_some()).await;
     assert_eq!(get("resize-method").as_deref(), Some("display-update"));
     assert_eq!((get("width").as_deref(), get("height").as_deref()), (Some("1600"), Some("1000")));
     assert_eq!(seen.lock().unwrap().handshake_size[..2], ["1600".to_string(), "1000".to_string()]);
     // 視窗變大：瀏覽器送 3840×2160，guacd 拿到 1600×900；變小的 1280×720 原樣過。
     // The window grows: 3840×2160 reaches guacd as 1600×900; a smaller 1280×720 passes unchanged.
     ws.send(Message::Text("4.size,4.3840,4.2160;4.size,4.1280,3.720;".into())).await.unwrap();
-    wait_for("both sizes at guacd", || seen.lock().unwrap().sizes.len() >= 2).await;
+    wait::until("both sizes at guacd", LIMIT, || seen.lock().unwrap().sizes.len() >= 2).await;
     assert_eq!(seen.lock().unwrap().sizes[..2], [vec!["1600".to_string(), "900".to_string()], vec!["1280".to_string(), "720".to_string()]]);
     drop(ws);
-    wait_for("the session to end", || app.state.desktop.count() == 0).await;
+    wait::until("the session to end", LIMIT, || app.state.desktop.count() == 0).await;
     seen.lock().unwrap().sizes.clear();
     seen.lock().unwrap().connect.clear();
 
@@ -987,16 +1034,16 @@ async fn desktop_resolution_follows_the_window_within_the_site_limit() {
     recv(&mut ws).await.unwrap();
     // 第一幀之後鍵盤才會轉給 guacd。/ Keys reach guacd only after its first frame.
     assert_eq!(recv(&mut ws).await.unwrap(), "4.sync,4.PING;");
-    wait_for("the fixed handshake", || get("width").is_some()).await;
+    wait::until("the fixed handshake", LIMIT, || get("width").is_some()).await;
     assert_eq!(get("resize-method").as_deref(), Some(""), "guacd sees no resize method");
     assert_eq!((get("width").as_deref(), get("height").as_deref()), (Some("1280"), Some("720")));
     ws.send(Message::Text("4.size,4.1920,4.1080;3.key,5.65307,1.1;".into())).await.unwrap();
-    wait_for("key at guacd", || seen.lock().unwrap().after_ready.iter().filter(|o| *o == "key").count() >= 1).await;
+    wait::until("key at guacd", LIMIT, || seen.lock().unwrap().after_ready.iter().filter(|o| *o == "key").count() >= 1).await;
     assert!(seen.lock().unwrap().sizes.is_empty(), "{:?}", seen.lock().unwrap().sizes);
     let ev = events(&lab, &alice.token, id).await;
     assert!(ev.iter().any(|e| e["event"] == "desktop_open" && e["message"].as_str().unwrap().contains("(RDP, NLA, fixed size)")), "{ev:?}");
     drop(ws);
-    wait_for("the session to end", || app.state.desktop.count() == 0).await;
+    wait::until("the session to end", LIMIT, || app.state.desktop.count() == 0).await;
     seen.lock().unwrap().connect.clear();
 
     // VNC、要求跟著視窗：guacd 不帶 disable-display-resize，`size` 夾過後轉送。/ VNC asked to follow the window.
@@ -1005,10 +1052,10 @@ async fn desktop_resolution_follows_the_window_within_the_site_limit() {
     assert_eq!(r.json["resize"], true);
     let mut ws = open_ws_sized(&lab, &r.json, 1024, 768).await.unwrap();
     recv(&mut ws).await.unwrap();
-    wait_for("the VNC handshake", || get("disable-display-resize").is_some()).await;
+    wait::until("the VNC handshake", LIMIT, || get("disable-display-resize").is_some()).await;
     assert_eq!(get("disable-display-resize").as_deref(), Some(""));
     ws.send(Message::Text("4.size,4.2400,4.1200;".into())).await.unwrap();
-    wait_for("the VNC size at guacd", || !seen.lock().unwrap().sizes.is_empty()).await;
+    wait::until("the VNC size at guacd", LIMIT, || !seen.lock().unwrap().sizes.is_empty()).await;
     assert_eq!(seen.lock().unwrap().sizes[0], ["1600".to_string(), "800".to_string()]);
 
     // 壞的值：400。/ A bad value is a field error.
@@ -1063,14 +1110,17 @@ async fn desktop_vnc_vencrypt_is_handled_for_guacd() {
         let r = app.post(&format!("/api/reverse/server/{id}/desktop/start"), Some(&alice.token), json!({"protocol": "vnc", "username": "ubuntu", "port": wayvnc, "login": login, "password": password})).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.text);
         let mut ws = open_ws(&lab, &r.json).await.unwrap();
-        let closed = loop {
-            match tokio::time::timeout(Duration::from_secs(10), ws.next()).await.expect("the desktop socket stayed open") {
-                Some(Ok(Message::Close(Some(f)))) => break (u16::from(f.code), f.reason.to_string()),
-                Some(Ok(Message::Text(t))) => assert!(!t.contains("5.error"), "the reason arrives before guacd's generic error: {t}"),
-                Some(Ok(_)) => continue,
-                other => panic!("unexpected {other:?}"),
+        let closed = wait::within("the desktop socket to close", LIMIT, async {
+            loop {
+                match ws.next().await {
+                    Some(Ok(Message::Close(Some(f)))) => break (u16::from(f.code), f.reason.to_string()),
+                    Some(Ok(Message::Text(t))) => assert!(!t.contains("5.error"), "the reason arrives before guacd's generic error: {t}"),
+                    Some(Ok(_)) => continue,
+                    other => panic!("unexpected {other:?}"),
+                }
             }
-        };
+        })
+        .await;
         assert_eq!(closed, (code, code.to_string()), "{why}");
         let msg = close_message(why).await;
         assert!(msg.contains("(vnc security,"), "{msg}");

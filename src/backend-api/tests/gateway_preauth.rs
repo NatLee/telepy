@@ -11,17 +11,8 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use common::lab::Lab;
+use common::wait;
 use telepy_server::gateway::{self, preauth, Transport};
-
-async fn eventually(what: &str, secs: u64, mut done: impl FnMut() -> bool) {
-    for _ in 0..secs * 20 {
-        if done() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    panic!("timed out waiting for {what}");
-}
 
 async fn events_from(lab: &Lab, source: &str) -> Vec<String> {
     sqlx::query_scalar::<_, String>("SELECT message FROM telepy_gateway_event WHERE peer LIKE ? ORDER BY id").bind(format!("{source}:%")).fetch_all(&lab.app.state.db.read).await.unwrap()
@@ -42,7 +33,7 @@ async fn silent_connections_cannot_keep_devices_out_or_flood_the_audit_log() {
     let alice = lab.user("alice").await;
     let pc = lab.machine("pc", &[("ubuntu", &[&lab.service])], false).await;
     let before = lab.device(&alice, "before", &pc).await;
-    eventually("the first device's slot to come back", 5, || gw.preauth_counts() == (0, 0)).await;
+    wait::until("the first device's slot to come back", Duration::from_secs(5), || gw.preauth_counts() == (0, 0)).await;
 
     // 200 條不說話的連線，全部來自同一個位址。/ 200 silent connections, all from one address.
     let attacker = "203.0.113.9";
@@ -55,7 +46,7 @@ async fn silent_connections_cannot_keep_devices_out_or_flood_the_audit_log() {
         tasks.push(tokio::spawn(gateway::serve(gw.clone(), server, peer, Transport::Tcp)));
     }
     // 只有 4 條佔到位置，其餘 196 條當場被拒（那些 task 立刻結束）。/ Four hold a slot; the other 196 are refused at once.
-    eventually("the refused connections to return", 5, || tasks.iter().filter(|t| t.is_finished()).count() == 196).await;
+    wait::until("the refused connections to return", Duration::from_secs(5), || tasks.iter().filter(|t| t.is_finished()).count() == 196).await;
     assert_eq!(gw.preauth_counts(), (4, 1));
 
     // 同時，別的來源的裝置照常連得上、認證得過；原本連著的那台照常能用。
@@ -79,10 +70,14 @@ async fn silent_connections_cannot_keep_devices_out_or_flood_the_audit_log() {
 
     // 不說話的那 4 條在版本那一行的時限（這裡 2 秒）過後被請走，位置歸還。
     // The four silent ones are shown out once the wait for the version line (2 s here) is over, and their slots return.
-    eventually("the silent connections to be dropped", 10, || gw.preauth_counts() == (0, 0)).await;
-    eventually("every flood task to end", 5, || tasks.iter().all(|t| t.is_finished())).await;
+    wait::until("the silent connections to be dropped", Duration::from_secs(10), || gw.preauth_counts() == (0, 0)).await;
+    wait::until("every flood task to end", Duration::from_secs(5), || tasks.iter().all(|t| t.is_finished())).await;
 
-    // 200 次嘗試只留下幾筆事件，不是 200 筆。/ Two hundred attempts left a handful of events, not two hundred.
+    // 200 次嘗試只留下幾筆事件，不是 200 筆。被拒的那些在 task 結束前就寫好了；不說話的 4 條在 handler drop 時另起
+    // task 寫（多半被額度略過，看不到「寫完了」），所以這段 sleep 是「之後也沒有更多」的觀察時間，不是等它準備好。
+    // Two hundred attempts left a handful of events, not two hundred. The refused ones are written before their task
+    // ends; the four silent ones write from a task spawned on drop (mostly skipped by the allowance, so there is no
+    // "done" to see): this sleep is the "and nothing more after that" window, not a readiness wait.
     tokio::time::sleep(Duration::from_millis(300)).await;
     let events = events_from(&lab, attacker).await;
     assert!(!events.is_empty() && events.len() <= preauth::EVENTS_PER_SOURCE as usize, "{} events: {events:?}", events.len());
@@ -92,8 +87,8 @@ async fn silent_connections_cannot_keep_devices_out_or_flood_the_audit_log() {
     // 位置還回去之後，同一個來源又可以連（然後照樣因為不說話被請走）。/ With the slots back, the same source may connect again.
     let (client, server) = tokio::io::duplex(4096);
     let again = tokio::spawn(gateway::serve(gw.clone(), server, format!("{attacker}:50000").parse().unwrap(), Transport::Tcp));
-    eventually("the new connection to take a slot", 5, || gw.preauth_counts() == (1, 1)).await;
+    wait::until("the new connection to take a slot", Duration::from_secs(5), || gw.preauth_counts() == (1, 1)).await;
     drop(client);
-    eventually("it to end when the peer goes away", 5, || again.is_finished()).await;
+    wait::until("it to end when the peer goes away", Duration::from_secs(5), || again.is_finished()).await;
     assert_eq!(gw.preauth_counts(), (0, 0));
 }

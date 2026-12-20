@@ -11,6 +11,7 @@ use crate::common;
 
 use axum::http::StatusCode;
 use common::lab::{Hop, Lab, LabUser};
+use common::wait::{self, LIMIT};
 use serde_json::json;
 
 fn host_key_opts() -> Vec<String> {
@@ -70,26 +71,34 @@ async fn your_own_device_key_can_also_be_your_personal_key() {
 
     // 6) 重新連上（現在兩個身分）：`-R 0` 還是落在 mac 自己的號碼。/ Reconnected with both roles: `-R 0` still lands on mac's number.
     drop(tunnel);
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
-    while app.state.status.listen_ports().unwrap_or_default().contains(&mac_port) {
-        assert!(tokio::time::Instant::now() < deadline, "mac's forward was never released");
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
+    wait::until("mac's forward to be released", LIMIT, || !app.state.status.listen_ports().unwrap_or_default().contains(&mac_port)).await;
     let _tunnel = lab.spawn_tunnel_requesting(&laptop_key, 0, mac_port, laptop_sshd.port, "mac", lab.gw_port, &host_key_opts()).await;
-    let r = app.get(&format!("/api/log/ssh/events?tunnel_id={mac_id}"), Some(&alice.token)).await;
-    let forwards = r.json.as_array().unwrap().iter().filter(|e| e["event"] == "forward" && e["port"].as_u64() == Some(u64::from(mac_port))).count();
+    // 事件比狀態晚：新的 forward 先公布、`forward` 事件才寫；舊連線的 `disconnect` 與其後的 `forward_released` 由 drop 時
+    // 另起的 task 寫。等這兩樣都進了事件表再看。/ Events trail the status: a forward is published before its `forward`
+    // event, and the old connection's `disconnect`, then `forward_released`, come from a task spawned on drop.
+    // 帶兩個身分的 disconnect 一樣是 drop 時才寫。/ The both-roles disconnect is written on drop as well.
+    let both = format!("(tunnel {mac_id}, user {})", alice.id);
+    let url = format!("/api/log/ssh/events?tunnel_id={mac_id}");
+    let of_port = |r: &common::Resp, kind: &str| r.json.as_array().unwrap().iter().filter(|e| e["event"] == kind && e["port"].as_u64() == Some(u64::from(mac_port))).count();
+    let r = wait::some("mac's second forward and the first one's release in its events", LIMIT, async || {
+        let r = app.get(&url, Some(&alice.token)).await;
+        let stored = of_port(&r, "forward") >= 2 && of_port(&r, "forward_released") >= 1 && r.text.contains(&both);
+        stored.then_some(r)
+    })
+    .await;
+    let forwards = of_port(&r, "forward");
     assert_eq!(forwards, 2, "{}", r.text);
-    assert!(r.text.contains(&format!("(tunnel {mac_id}, user {})", alice.id)), "the disconnect names both roles: {}", r.text);
+    assert!(r.text.contains(&both), "the disconnect names both roles: {}", r.text);
 
     // 7) 直接 ssh 進 gateway：拿到招呼（人的身分），看得到 work。/ Straight into the gateway: the person's greeting, listing work.
-    let out = tokio::process::Command::new("ssh")
+    let mut hello = tokio::process::Command::new("ssh");
+    hello
         .args(["-F", "/dev/null", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes", "-o", "LogLevel=ERROR", "-i"])
         .arg(&laptop_key.path)
         .args(["-p", &lab.gw_port.to_string(), "telepy@127.0.0.1", "hello"])
         .stdin(std::process::Stdio::null())
-        .output()
-        .await
-        .unwrap();
+        .kill_on_drop(true);
+    let out = wait::within("ssh into the gateway to finish", LIMIT, hello.output()).await.unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(1), "{text}");
     assert!(text.contains("work") && text.contains("alice"), "{text}");

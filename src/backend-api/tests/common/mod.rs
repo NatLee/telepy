@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod lab;
+pub mod wait;
 
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};

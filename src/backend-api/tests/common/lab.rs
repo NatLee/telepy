@@ -35,6 +35,7 @@ use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
 
 use telepy_server::db;
 
+use super::wait;
 use super::TestApp;
 
 const RUN_TIMEOUT: Duration = Duration::from_secs(30);
@@ -43,6 +44,21 @@ const SERVICE: &str = "service";
 
 pub fn have(bin: &str) -> bool {
     std::process::Command::new("which").arg(bin).output().map(|o| o.status.success()).unwrap_or(false)
+}
+
+/// lab 的暫存目錄放在哪：macOS 上是 /tmp，其他系統照 `TMPDIR`。macOS 預設的 /var/folders/… 太長，裝置的家目錄印出來
+/// 會在 78 格裡折行，CLI 的範例輸出（`src/cli/tests/samples.rs`）就比對不了。其他系統不硬改：/tmp 可能掛成 noexec，
+/// lab 的假指令（`crontab`…）就跑不起來。不靠改 `TMPDIR`：那是整個測試行程共用的。
+/// Where the lab's temporary directory goes: /tmp on macOS, `TMPDIR` elsewhere. macOS's default /var/folders/… is long
+/// enough that a device home wraps inside 78 columns and the CLI's sample output (`src/cli/tests/samples.rs`) can't be
+/// compared. Other systems keep their own: /tmp may be mounted noexec, and the lab's stub commands (`crontab`…) would
+/// not run. Not done through `TMPDIR`, which the whole test process shares.
+pub fn short_tmp() -> std::path::PathBuf {
+    if cfg!(target_os = "macos") {
+        std::path::PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    }
 }
 
 pub fn free_port() -> u16 {
@@ -211,6 +227,10 @@ fn file_trusts(path: &Path, offered: &str) -> bool {
 pub struct MachineOpts {
     /// 可以當 ProxyJump 的跳板（接受 direct-tcpip）。
     pub allow_jump: bool,
+    /// direct-tcpip 到第一個 port 時改連第二個：裝置上一個 lab 綁不到的服務（例如 80 上的 nginx）由測試自己的伺服器回應。
+    /// A direct-tcpip to the first port goes to the second: a device service on a port the lab can't bind (nginx on
+    /// 80, say) answered by the test's own server.
+    pub port_alias: Option<(u16, u16)>,
     /// 每條連線同時最多幾個 session channel（= sshd 的 MaxSessions）；None = 不限。
     pub max_sessions: Option<usize>,
     /// exec 用真的 `/bin/sh -c` 跑（HOME / TMPDIR / 工作目錄 = 帳號的 `<home>/<user>`，不會碰到開發者的家目錄）。
@@ -707,7 +727,11 @@ impl server::Handler for SshdHandler {
             reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
             return Ok(());
         }
-        let Ok(mut tcp) = TcpStream::connect((host_to_connect.to_string(), port_to_connect as u16)).await else {
+        let port = match self.m.opts.port_alias {
+            Some((from, to)) if u32::from(from) == port_to_connect => to,
+            _ => port_to_connect as u16,
+        };
+        let Ok(mut tcp) = TcpStream::connect((host_to_connect.to_string(), port)).await else {
             reply.reject(ChannelOpenFailure::ConnectFailed).await;
             return Ok(());
         };
@@ -1018,7 +1042,7 @@ impl Lab {
             eprintln!("skipping: ssh / ssh-keygen not available");
             return None;
         }
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(short_tmp()).unwrap();
         keygen(dir.path(), "ssh_host_ed25519_key");
         let service = keygen(dir.path(), SERVICE);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1290,12 +1314,16 @@ impl Lab {
             .unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
         while !self.app.state.status.listen_ports().map(|p| p.contains(&reverse_port)).unwrap_or(false) {
-            if tokio::time::Instant::now() > deadline {
+            // ssh 已經結束（連不上、forward 被拒）就不用等到期限：馬上失敗並附上它的 stderr。
+            // An ssh that already exited (refused, forward denied) fails at once with its stderr, not at the deadline.
+            let exited = ssh.try_wait().ok().flatten();
+            if exited.is_some() || tokio::time::Instant::now() > deadline {
                 let mut err = String::new();
                 if let Some(mut e) = ssh.stderr.take() {
                     let _ = tokio::time::timeout(Duration::from_secs(1), e.read_to_string(&mut err)).await;
                 }
-                panic!("device {name}: forward never registered; ssh stderr: {err}");
+                let why = exited.map_or_else(|| "timed out".to_string(), |s| format!("ssh exited: {s}"));
+                panic!("device {name}: forward never registered ({why}); ssh stderr: {err}");
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
@@ -1327,18 +1355,29 @@ impl Lab {
 
     /// 後端 russh 新連線（AI session 的路；行程內經 gateway 的通道）：服務金鑰登入裝置，exec `cmd` 回 stdout。
     pub async fn backend_exec(&self, device: &Device, os_user: &str, cmd: &str) -> anyhow::Result<String> {
-        let conn = telepy_server::ssh::device::connect(&self.app.state, os_user, device.reverse_port as i64).await?;
-        let mut ch = conn.device.channel_open_session().await?;
-        ch.exec(true, cmd).await?;
+        // 連線、開 channel、送指令也算在上限裡（russh 等 channel 確認沒有期限）。/ Connecting, opening the channel and
+        // sending the command are bounded too (russh waits for a channel confirmation with no deadline).
+        let (_conn, mut ch) = wait::within(&format!("a session for `{cmd}` on the device"), RUN_TIMEOUT, async {
+            let conn = telepy_server::ssh::device::connect(&self.app.state, os_user, device.reverse_port as i64).await?;
+            let ch = conn.device.channel_open_session().await?;
+            ch.exec(true, cmd).await?;
+            anyhow::Ok((conn, ch))
+        })
+        .await?;
         let (mut out, mut status) = (Vec::new(), None);
-        while let Some(msg) = tokio::time::timeout(RUN_TIMEOUT, ch.wait()).await? {
-            match msg {
-                ChannelMsg::Data { data } => out.extend_from_slice(&data),
-                ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
-                ChannelMsg::Close => break,
-                _ => {}
+        // 整個指令一個上限：一直有輸出時，每則訊息各自的逾時會一直重來。/ One limit for the whole command: a per-message
+        // timeout would restart on every chunk of a steady output.
+        wait::within(&format!("`{cmd}` on the device"), RUN_TIMEOUT, async {
+            while let Some(msg) = ch.wait().await {
+                match msg {
+                    ChannelMsg::Data { data } => out.extend_from_slice(&data),
+                    ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+                    ChannelMsg::Close => break,
+                    _ => {}
+                }
             }
-        }
+        })
+        .await;
         let out = String::from_utf8_lossy(&out).trim().to_string();
         anyhow::ensure!(status == Some(0), "exit status {status:?}: {out}");
         Ok(out)
@@ -1438,26 +1477,30 @@ impl Lab {
     /// 同上，auth 訊息多帶 `extra` 的欄位（例如 `step_up`）。/ Same, with extra auth-message fields.
     pub async fn filemanager_with(&self, user: &LabUser, device: &Device, os_user: &str, extra: Value, action: Value) -> Result<Value, u16> {
         let base = self.ws_base().await;
-        let (mut ws, _) = connect_async(format!("{base}/ws/filemanager/")).await.unwrap();
+        let (mut ws, _) = wait::within("the file manager socket", wait::LIMIT, connect_async(format!("{base}/ws/filemanager/"))).await.unwrap();
         let mut auth = json!({"type": "auth", "token": user.token, "server_id": device.tunnel_id.to_string(), "username": os_user});
         if let (Some(a), Some(e)) = (auth.as_object_mut(), extra.as_object()) {
             a.extend(e.clone());
         }
         ws.send(Message::Text(auth.to_string().into())).await.unwrap();
         ws.send(Message::Text(action.to_string().into())).await.unwrap();
-        loop {
-            match tokio::time::timeout(Duration::from_secs(15), ws.next()).await.expect("no file manager frame") {
-                Some(Ok(Message::Close(Some(f)))) => return Err(u16::from(f.code)),
-                Some(Ok(Message::Text(t))) => {
-                    let v: Value = serde_json::from_str(&t).unwrap();
-                    if v.get("type").is_none() {
-                        return Ok(v);
+        // 整段一個上限（狀態訊息會一直來，每則各自的逾時會一直重來）。/ One limit for the whole reply (status frames keep coming).
+        wait::within("the file manager's reply", wait::LIMIT, async {
+            loop {
+                match ws.next().await {
+                    Some(Ok(Message::Close(Some(f)))) => return Err(u16::from(f.code)),
+                    Some(Ok(Message::Text(t))) => {
+                        let v: Value = serde_json::from_str(&t).unwrap();
+                        if v.get("type").is_none() {
+                            return Ok(v);
+                        }
                     }
+                    Some(Ok(_)) => {}
+                    other => panic!("file manager socket ended: {other:?}"),
                 }
-                Some(Ok(_)) => {}
-                other => panic!("file manager socket ended: {other:?}"),
             }
-        }
+        })
+        .await
     }
 
     /// 網頁終端機：Telepy 拒絕（權限 / 帳號不允許）時回關閉碼；否則回已開始的終端機。
@@ -1468,7 +1511,7 @@ impl Lab {
     /// 同上，auth 訊息多帶 `extra` 的欄位（例如 `lan_host_id`）。/ Same, with extra auth-message fields.
     pub async fn terminal_with(&self, user: &LabUser, device: &Device, os_user: &str, extra: Value) -> Result<Terminal, u16> {
         let base = self.ws_base().await;
-        let (mut ws, _) = connect_async(format!("{base}/ws/terminal/")).await.unwrap();
+        let (mut ws, _) = wait::within("the terminal socket", wait::LIMIT, connect_async(format!("{base}/ws/terminal/"))).await.unwrap();
         let mut auth = json!({"type": "auth", "token": user.token, "server_id": device.tunnel_id.to_string(), "username": os_user});
         if let (Some(a), Some(e)) = (auth.as_object_mut(), extra.as_object()) {
             a.extend(e.clone());
@@ -1497,21 +1540,24 @@ impl Lab {
     /// Watch someone's web terminal; the first frame (`{type:"watch"}`) lands in `notices`.
     pub async fn watch(&self, user: &LabUser, shell_id: &str) -> Result<Terminal, u16> {
         let base = self.ws_base().await;
-        let (mut ws, _) = connect_async(format!("{base}/ws/terminal-watch/{shell_id}/")).await.unwrap();
+        let (mut ws, _) = wait::within("the terminal-watch socket", wait::LIMIT, connect_async(format!("{base}/ws/terminal-watch/{shell_id}/"))).await.unwrap();
         ws.send(Message::Text(json!({"type": "auth", "token": user.token}).to_string().into())).await.unwrap();
         let mut term = Terminal { ws, seen: String::new(), notices: Vec::new(), shell: None, offset: 0 };
-        loop {
-            match tokio::time::timeout(Duration::from_secs(10), term.ws.next()).await.expect("no watch frame") {
-                Some(Ok(Message::Close(Some(f)))) => return Err(u16::from(f.code)),
-                Some(Ok(Message::Binary(b))) => {
-                    term.binary(&b);
-                    return Ok(term);
+        // 整段一個上限，不是每個 frame 各一個。/ One limit for the whole wait, not one per frame.
+        let first = wait::within("the watched terminal's first output", Duration::from_secs(10), async {
+            loop {
+                match term.ws.next().await {
+                    Some(Ok(Message::Close(Some(f)))) => return Err(u16::from(f.code)),
+                    Some(Ok(Message::Binary(b))) => return Ok(b),
+                    Some(Ok(Message::Text(t))) => term.text(&t),
+                    Some(Ok(_)) => {}
+                    other => panic!("watch socket ended: {other:?}"),
                 }
-                Some(Ok(Message::Text(t))) => term.text(&t),
-                Some(Ok(_)) => {}
-                other => panic!("watch socket ended: {other:?}"),
             }
-        }
+        })
+        .await?;
+        term.binary(&first);
+        Ok(term)
     }
 }
 

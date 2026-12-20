@@ -355,15 +355,25 @@ RFC 4253 §7.1 允許猜測，OpenSSH 伺服器也一直接受 Dropbear。修法
 | 第一次 | 第二次 | 腳本怎麼做 |
 |---|---|---|
 | ok | — | 照常使用 SSH keepalive（`keepalive=ssh`） |
-| 逾時 | ok | 切換到相容模式 |
+| 逾時 | ok | 有能接手、keepalive 自己計時的 client 就交給它，沒有才切換到相容模式 |
 | 逾時或連不上 | 逾時或連不上 | 停下來：往 gateway 的對外 TCP 被擋。改用 `--auto` 或 `--via-web`。不套用相容模式 |
 | 主機金鑰不符 | — | 停下來：gateway 的主機金鑰不是 Telepy 宣告的那把 |
 
 第二列是真實存在的 bug：OpenWrt #12574。某些版本的 fortify-headers 裡，`ppoll` 把 64 位元的 `time_t` 當 32 位元讀，在 big-endian 的 ath79 路由器上（例如 GL-AR750S），30 秒就變成 30 奈秒。連眨眼都不夠，更別說做完金鑰交換了：只要設了任何逾時，ssh 立刻逾時。
 
+所以腳本會先找一個 keepalive 自己計時、根本碰不到這個 bug 的 client：Telepy 有這台 CPU 的內建 client 就用它，沒有就用 dbclient。它得通過同樣的 gateway 檢查，而且這台裝置還得是同一台：
+
+- dbclient 讀不了 OpenSSH 格式的金鑰。已經有這種金鑰的裝置，只能靠 `dropbearconvert`（`opkg install dropbearconvert`）留住它；沒有的話腳本就留在相容模式，並說出要裝哪個套件，而不是另做一把新金鑰、讓 Telepy 當成另一台裝置。
+- dbclient 把 gateway 釘在帳號自己的 `~/.ssh/known_hosts`。那裡同一個名稱已經有另一把金鑰時，也留在相容模式。
+- 內建 client 用的是裝置那把 OpenSSH 格式的 ed25519 金鑰。裝置本來就是用 Dropbear 格式的金鑰時，直接交給 dbclient，不轉格式。
+- 兩個金鑰檔是兩把不同的金鑰、或金鑰讀不出來時，維持 OpenSSH 的相容模式：說不清 Telepy 認的是哪一把。
+- 只有沒給 `--client` 時才會這樣換。`--client openssh` 就維持 OpenSSH，用相容模式。
+
+在裝了 OpenSSH client、並用替身重現這個 bug 的原廠 OpenWrt 23.05.5 上實測：連線無聲無息不通之後，dbclient 93 秒就發現，連線恢復後 21 秒重新接上。
+
 相容模式會關掉 SSH keepalive：`ServerAliveInterval=0 -o TCPKeepAlive=yes`。加入時回報的事實會記成 `facts.compat = ["no_server_alive"]`，頁面和通道的事件也都會標出來（「相容模式：這台裝置關閉了 SSH keepalive」）。
 
-- `--no-compat`：禁止自動切換，腳本會停下來說明。
+- `--no-compat`：禁止自動切換到相容模式；沒有別的 client 能接手時，腳本會停下來說明。
 - `--compat-no-server-alive`：強制使用相容模式。
 
 代價如下，會印在裝置上，也記在事實與安裝紀錄裡：

@@ -12,6 +12,7 @@ use axum::http::{header, Method, Request, StatusCode};
 use serde_json::{json, Value};
 
 use common::lab::Lab;
+use common::wait::{self, LIMIT};
 use common::{Resp, TestApp};
 
 async fn device_post(app: &TestApp, token: &str, body: Value) -> Resp {
@@ -40,18 +41,18 @@ fn one(m: &HashMap<String, Vec<String>>, k: &str) -> String {
     m.get(k).and_then(|v| v.first()).cloned().unwrap_or_default()
 }
 
+/// 等票走到 `want`（或停在 failed / verified），最多 20 秒（原本的上限）。/ Wait for the ticket to reach `want` (or settle), at most 20 s.
 async fn wait_phase(app: &TestApp, token: &str, want: &str) -> HashMap<String, Vec<String>> {
-    for _ in 0..200 {
-        let r = app.get(&format!("/api/join/{token}/status"), None).await;
+    let url = format!("/api/join/{token}/status");
+    let (text, m) = wait::some(&format!("the join to reach {want}"), Duration::from_secs(20), async || {
+        let r = app.get(&url, None).await;
         let m = kv(&r.text);
         let phase = one(&m, "PHASE");
-        if phase == want || phase == "failed" || phase == "verified" {
-            assert_eq!(phase, want, "status: {}", r.text);
-            return m;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("join never reached {want}");
+        (phase == want || phase == "failed" || phase == "verified").then_some((r.text, m))
+    })
+    .await;
+    assert_eq!(one(&m, "PHASE"), want, "status: {text}");
+    m
 }
 
 #[tokio::test]
@@ -152,13 +153,23 @@ async fn one_command_join() {
     assert_eq!(r.json["pinned"][0]["public_key"], pi.host_key);
     let r = app.get(&format!("/api/reverse/join/{id}"), Some(&alice.token)).await;
     assert_eq!((r.json["phase"].as_str(), r.json["tunnel_id"].as_i64(), r.json["hostname"].as_str(), r.json["ssh_port"].as_i64()), (Some("verified"), Some(tunnel_id), Some("raspberrypi"), Some(22)), "{}", r.text);
+    // 票先變 verified，背景驗證之後才寫 `join` 事件、通知擁有者（`api::join::advance`）：收到 verified 的通知 = 兩樣都好了。
+    // The ticket turns verified before the background check logs `join` and tells the owner: the verified notice means both are done.
     let mut phases = Vec::new();
-    while let Ok(msg) = rx.try_recv() {
-        let v: Value = serde_json::from_str(&msg).unwrap();
-        if v["message"]["action"] == "JOIN-UPDATED" {
-            phases.push(v["message"]["phase"].as_str().unwrap().to_string());
+    wait::within("the verified JOIN-UPDATED notification", LIMIT, async {
+        while !phases.iter().any(|p| p == "verified") {
+            let msg = match rx.recv().await {
+                Ok(msg) => msg,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(e) => panic!("hub closed: {e}"),
+            };
+            let v: Value = serde_json::from_str(&msg).unwrap();
+            if v["message"]["action"] == "JOIN-UPDATED" {
+                phases.push(v["message"]["phase"].as_str().unwrap().to_string());
+            }
         }
-    }
+    })
+    .await;
     assert!(phases.contains(&"connected".to_string()) && phases.contains(&"verified".to_string()), "{phases:?}");
     let r = app.get(&format!("/api/log/ssh/events?tunnel_id={tunnel_id}"), Some(&alice.token)).await;
     let joins: Vec<&Value> = r.json.as_array().unwrap().iter().filter(|e| e["event"] == "join").collect();

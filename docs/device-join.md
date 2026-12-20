@@ -355,15 +355,25 @@ Same gateway, same options; only ServerAlive differs. Neither connection sends a
 | First | Second | What the script does |
 |---|---|---|
 | ok | — | Normal SSH keepalives (`keepalive=ssh`), as before |
-| timeout | ok | Switches to compat mode |
+| timeout | ok | Hands the tunnel to a client with its own keepalive when one can take it, else switches to compat mode |
 | timeout or unreachable | timeout or unreachable | Stops: outbound TCP to the gateway is blocked. Use `--auto` or `--via-web`. Compat mode is not applied |
 | host key mismatch | — | Stops: the gateway's host key isn't the one Telepy announced |
 
 The second row is a real bug, OpenWrt #12574. On some builds, fortify-headers' `ppoll` reads a 64-bit `time_t` as 32-bit, so on big-endian ath79 routers such as the GL-AR750S, 30 seconds becomes 30 nanoseconds. That's not long enough to wait for anything, let alone a key exchange: ssh times out the moment any timeout is set.
 
+So the script first looks for a client whose keepalive is its own timer and never meets the bug: the built-in client when Telepy has one for the CPU, else dbclient. It has to pass the same gateway check and keep the device the same device:
+
+- dbclient can't read an OpenSSH-format key. A device that already has one keeps it only through `dropbearconvert` (`opkg install dropbearconvert`); without it the script stays on compat mode and names the package, rather than make a new key that Telepy would see as a new device.
+- dbclient pins the gateway in the account's own `~/.ssh/known_hosts`. Another key for the same name there also leaves it on compat mode.
+- The built-in client takes the device's ed25519 key in OpenSSH format. A device already known by a Dropbear-format key goes to dbclient as it is.
+- Two key files holding two different keys, or a key that can't be read, leave OpenSSH in compat mode: which key Telepy knows the device by isn't clear.
+- It happens only when `--client` wasn't given. `--client openssh` keeps OpenSSH, in compat mode.
+
+Measured on stock OpenWrt 23.05.5 with the OpenSSH client and a stand-in for the bug: dbclient noticed a link that had silently stopped passing packets after 93 seconds, and was back 21 seconds after the link was.
+
 Compat mode turns SSH keepalives off: `ServerAliveInterval=0 -o TCPKeepAlive=yes`. The join facts record it as `facts.compat = ["no_server_alive"]`, and the page and the tunnel's events show it (**Compat mode: SSH keepalives are off on this device**).
 
-- `--no-compat` forbids the automatic switch: the script stops and explains instead.
+- `--no-compat` forbids the automatic switch to compat mode: when no other client can take over, the script stops and explains instead.
 - `--compat-no-server-alive` forces compat mode.
 
 What it costs, printed on the device and kept in the facts and the install record:

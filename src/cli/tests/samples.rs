@@ -61,6 +61,7 @@ fn command_of(bin: &str, home: &Path, args: &[&str], envs: &[(&str, &str)]) -> t
         .env_remove("TELEPY_SSH_VIA")
         .env_remove("TELEPY_SSH_FALLBACK")
         .env("HOME", home)
+        .env("TMPDIR", "/tmp")
         .env("USERPROFILE", home)
         .env("TELEPY_CONFIG_DIR", home.join("config"))
         .env("TELEPY_SSH_DIR", home.join("ssh"))
@@ -208,11 +209,24 @@ const DEBIAN_DF_PK: &str = "Filesystem     1024-blocks     Used Available Capaci
 const DEBIAN_FREE_1: &str = "               total        used        free      shared  buff/cache   available\nMem:            11Gi       5.6Gi       5.5Gi       7.0Mi       885Mi       6.2Gi\nSwap:           12Gi       307Mi        12Gi";
 const DEBIAN_FREE_2: &str = "               total        used        free      shared  buff/cache   available\nMem:            11Gi       5.6Gi       5.5Gi       7.0Mi       886Mi       6.2Gi\nSwap:           12Gi       307Mi        12Gi";
 
-/// 暫存目錄放在 /tmp：macOS 預設的 /var/folders/… 太長，路徑在 78 格裡會被折成兩行，換成 `~` 之後就對不起來。
+/// 暫存目錄放在 /tmp：macOS 預設的 /var/folders/… 太長，路徑在 78 格裡會被折成兩行，換成 `~` 之後就對不起來（lab 自己的
+/// 目錄也在 /tmp，見 `common::lab::short_tmp`；跑 telepy 時給它 `TMPDIR=/tmp`）。名字每次不同：兩份 checkout 同時跑也不會
+/// 刪到對方的檔，也不改整個行程的 `TMPDIR`。
 /// Temporary directories under /tmp: macOS's default /var/folders/… is so long that paths wrap inside 78 columns,
-/// and a wrapped path can't be swapped for `~`.
-fn short_temp_dir() {
-    std::env::set_var("TMPDIR", "/tmp");
+/// and a wrapped path can't be swapped for `~` (the lab's own directory is under /tmp too, see `common::lab::short_tmp`;
+/// telepy runs with `TMPDIR=/tmp`). Each name is new, so two checkouts running at once never delete each other's
+/// files, and the process-wide `TMPDIR` is left alone.
+fn short_dir() -> tempfile::TempDir {
+    tempfile::tempdir_in("/tmp").unwrap()
+}
+
+/// 「裝置上的檔案」放在哪：lab 的裝置就是這台電腦，所以是這次執行自己的 /tmp 目錄（`srv`、`syslog`、`hosts`、上傳用的 `up`）。
+/// Where "files on the device" go: the lab's device is this computer, so it is this run's own /tmp directory
+/// (`srv`, `syslog`, `hosts`, and `up` for uploads).
+fn device_files() -> tempfile::TempDir {
+    let d = short_dir();
+    std::fs::create_dir_all(d.path().join("up")).unwrap();
+    d
 }
 
 /// 把一次執行裡每次都不一樣、或只屬於這台電腦的字換成範例用的（唯一一份規則，以前是貼回去之前手改）。
@@ -221,7 +235,7 @@ fn short_temp_dir() {
 struct Names(Vec<(String, String)>);
 
 impl Names {
-    fn new(base: &str, home: &Path, gw_port: u16, user_id: i64, devices: &[(&common::lab::Machine, &str)]) -> Names {
+    fn new(base: &str, home: &Path, files: &Path, gw_port: u16, user_id: i64, devices: &[(&common::lab::Machine, &str)]) -> Names {
         // `config install` 的檔名與伺服器區塊別名裡的標記（伺服器網址 + user id 的雜湊，每次都不同）。
         // The tag in `config install`'s file name and server alias (a hash of the server URL and user id, different every run).
         let sample = "https://telepy.example.com";
@@ -236,9 +250,6 @@ impl Names {
             (format!("127.0.0.1-{gw_port}"), "telepy.example.com-24242".to_string()),
             // lab 的區網是 127.0.0.x，範例的是 192.168.1.x。/ The lab's LAN is 127.0.0.x, the examples' 192.168.1.x.
             ("127.0.0.".to_string(), "192.168.1.".to_string()),
-            // 裝置上的檔案：lab 的裝置就是這台電腦，檔案放在 /tmp。/ Files on the device: the lab's device is this computer, its files sit in /tmp.
-            ("/tmp/telepy-sample-srv".to_string(), "/srv".to_string()),
-            ("/tmp/telepy-sample-syslog".to_string(), "/var/log/syslog".to_string()),
             ("./telepy-sample-syslog".to_string(), "./syslog".to_string()),
             // telepy 自己把家目錄寫成 `~`。/ telepy writes the home directory as `~` itself.
             ("~/config".to_string(), "~/.config/telepy".to_string()),
@@ -246,6 +257,12 @@ impl Names {
             // 本機編的 telepy 沒有版本號；發行版會印版本與「最新版」。/ A local build has no version; a release prints its version and "latest".
             ("0.1.0 (a local build, not checked for updates)".to_string(), "2.36.0 (latest)".to_string()),
         ];
+        // 裝置上的檔案（`device_files`）。/ Files on the device (`device_files`).
+        for (name, shown) in [("srv", "/srv"), ("syslog", "/var/log/syslog"), ("up", "/tmp"), ("hosts", "/etc/hosts")] {
+            for d in variants(&files.join(name)) {
+                v.push((d, shown.to_string()));
+            }
+        }
         for (m, account) in devices {
             let dir = m.account_home(account);
             for d in variants(&dir) {
@@ -550,12 +567,14 @@ async fn mfa_set_up(lab: &Lab, user: &common::lab::LabUser) {
 /// 只聽一邊的話 `forward` 認不出那是網頁。
 /// A "LAN host" that answers HTTP (really on this computer), on both 127.0.0.1 and ::1: the device may try ::1 first
 /// for `localhost`, and with only one of them `forward` can't tell it is a web page.
-async fn serve_web() -> u16 {
+async fn serve_web(title: &'static str, usual_port: bool) -> u16 {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    // 先試幾個「通常是網頁」的 port（`lan::web::WEB_HTTP_PORTS`）：`forward` 照 port 決定印不印成 http:// 網址。
-    // A few ports that "usually serve web pages" first (`lan::web::WEB_HTTP_PORTS`): `forward` prints an http:// URL by the port.
+    // 先試幾個「通常是網頁」的 port（`lan::web::WEB_HTTP_PORTS`）：`forward` 照 port 決定印不印成 http:// 網址。用不到
+    // 這點的（`usual_port` = false）不去佔，留給同時在跑的另一份 checkout。
+    // A few ports that "usually serve web pages" first (`lan::web::WEB_HTTP_PORTS`): `forward` prints an http:// URL by
+    // the port. A server that doesn't need that (`usual_port` false) leaves them to another checkout running at once.
     let mut v4 = None;
-    for p in [8008u16, 8081, 8888, 9090, 8000, 3000] {
+    for p in [8008u16, 8081, 8888, 9090, 8000, 3000].into_iter().filter(|_| usual_port) {
         if let Ok(l) = tokio::net::TcpListener::bind(("127.0.0.1", p)).await {
             v4 = Some(l);
             break;
@@ -576,7 +595,7 @@ async fn serve_web() -> u16 {
                 tokio::spawn(async move {
                     let mut buf = [0u8; 1024];
                     if s.read(&mut buf).await.unwrap_or(0) > 0 {
-                        let body = "<title>NAS</title>";
+                        let body = format!("<title>{title}</title>");
                         let _ = s.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes()).await;
                     }
                 });
@@ -588,7 +607,6 @@ async fn serve_web() -> u16 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sample_outputs() {
-    short_temp_dir();
     let target = std::env::var("TELEPY_SAMPLES_OUT").ok();
     let Some(lab) = Lab::start().await else { return };
     // 正式環境的同步迴圈：放上清單的金鑰會裝到裝置上（`forward` 前面的金鑰檢查才不會多一段警告）。
@@ -596,7 +614,12 @@ async fn sample_outputs() {
     tokio::spawn(telepy_server::device_keys::run(lab.app.state.clone()));
     let alice = lab.user("alice").await;
     let opts = || MachineOpts { shell: true, stream_exec: true, allow_jump: true, ..Default::default() };
-    let pi = lab.machine_with("office-pi", &[("pi", &[&lab.service, &alice.key])], opts()).await;
+    let web_port = serve_web("NAS", true).await;
+    // office-pi 的 80 上是 nginx（`ss` 的樣本這麼說）：`browse ports` 從裝置確認時由這台回應，不看這台電腦的 80 有沒有東西。
+    // office-pi runs nginx on 80 (as its `ss` sample says): `browse ports` checks it from the device and this answers,
+    // whatever this computer has on its own port 80.
+    let nginx = serve_web("Welcome to nginx!", false).await;
+    let pi = lab.machine_with("office-pi", &[("pi", &[&lab.service, &alice.key])], MachineOpts { port_alias: Some((80, nginx)), ..opts() }).await;
     let nas = lab.machine_with("nas-box", &[("admin", &[&lab.service, &alice.key])], opts()).await;
     // 裝置的 `hostname` 是它自己的名字（lab 的裝置其實是這台 Mac）。/ A device's `hostname` is its own name (the lab's devices are really this Mac).
     for (m, account, name) in [(&pi, "pi", "office-pi"), (&nas, "admin", "nas-box")] {
@@ -625,22 +648,23 @@ async fn sample_outputs() {
     let r = lab.app.post("/api/snippets", Some(&alice.token), json!({"scope": "user", "name": "disk", "command": "df -h /", "description": ""})).await;
     assert!(r.status.is_success(), "{}", r.text);
     // 一個會回網頁的「區網主機」（其實在這台電腦上）。/ A "LAN host" that answers HTTP (really on this computer).
-    let web_port = serve_web().await;
     let scopes = ["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use", "tunnels:manage"];
     // 30 天後才到期：不會每個指令前面都多一段「快到期」。/ Ends in 30 days, so no "expires soon" notice before every command.
     let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "laptop", "scopes": scopes, "expires_at": day(30 * 86_400)})).await;
     assert_eq!(r.status.as_u16(), 201, "{}", r.text);
     let secret = r.json["secret"].as_str().unwrap().to_string();
     let base = lab.ws_base().await.replace("ws://", "http://");
-    let home = tempfile::tempdir().unwrap();
+    let home = short_dir();
     let h = home.path();
+    let files = device_files();
+    let f = files.path();
     // 這台電腦的金鑰就是 Telepy 裡的那一把（`doctor` 才看得到「金鑰在 Telepy 裡」）。/ This computer's key is the one in Telepy (so `doctor` finds it there).
     let dot = h.join(".ssh");
     std::fs::create_dir_all(&dot).unwrap();
     std::fs::copy(&alice.key.path, dot.join("id_ed25519")).unwrap();
     std::fs::write(dot.join("id_ed25519.pub"), format!("{}\n", alice.key.public)).unwrap();
     let key = dot.join("id_ed25519").to_str().unwrap().to_string();
-    let names = Names::new(&base, h, lab.gw_port, alice.id, &[(&pi, "pi"), (&nas, "admin")]);
+    let names = Names::new(&base, h, f, lab.gw_port, alice.id, &[(&pi, "pi"), (&nas, "admin")]);
     let mut out = BTreeMap::new();
     let mut aside = BTreeMap::new();
 
@@ -687,11 +711,10 @@ async fn sample_outputs() {
     run(&mut out, "execTwo", h, &["exec", "office-pi", "nas-box", "--", "df", "-h", "/"], &[]).await;
     run(&mut out, "execJson", h, &["exec", "--label", "env=prod", "--json", "--", "hostname"], &[]).await;
     std::fs::write(h.join("backup.tar.gz"), b"backup").unwrap();
-    run_in(&mut out, "cpUp", h, h, &["cp", "./backup.tar.gz", "office-pi:/tmp/"], &[]).await;
-    let _ = std::fs::remove_file("/tmp/backup.tar.gz");
-    std::fs::write("/tmp/telepy-sample-syslog", vec![b'l'; 47 * 1024]).unwrap();
-    run_in(&mut out, "cpDown", h, h, &["cp", "office-pi:/tmp/telepy-sample-syslog", "./telepy-sample-syslog"], &[]).await;
-    let _ = std::fs::remove_file("/tmp/telepy-sample-syslog");
+    let (up, syslog) = (format!("office-pi:{}/", f.join("up").display()), format!("office-pi:{}", f.join("syslog").display()));
+    run_in(&mut out, "cpUp", h, h, &["cp", "./backup.tar.gz", &up], &[]).await;
+    std::fs::write(f.join("syslog"), vec![b'l'; 47 * 1024]).unwrap();
+    run_in(&mut out, "cpDown", h, h, &["cp", &syslog, "./telepy-sample-syslog"], &[]).await;
     run(&mut out, "snippets", h, &["snippets", "ls", "--tunnel", "office-pi"], &[]).await;
     run(&mut out, "run", h, &["run", "disk", "office-pi"], &[]).await;
     // 區網兩台：nas（.20）與路由器（.1），只記下來、不連。/ Two LAN hosts, nas (.20) and the router (.1): recorded, never reached.
@@ -797,6 +820,7 @@ async fn run_tty(out: &mut BTreeMap<String, Value>, id: &str, home: &Path, cwd: 
         .env_remove("TELEPY_TOKEN")
         .env_remove("SSH_AUTH_SOCK")
         .env("HOME", home)
+        .env("TMPDIR", "/tmp")
         .env("TELEPY_CONFIG_DIR", home.join("config"))
         .env("TELEPY_SSH_DIR", home.join("ssh"))
         .env("TELEPY_NO_KEYRING", "1")
@@ -832,7 +856,6 @@ fn stub(home: &Path, name: &str, body: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sample_outputs_of_the_rest() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    short_temp_dir();
     let target = std::env::var("TELEPY_SAMPLES_OUT").ok();
     let Some(lab) = Lab::start().await else { return };
     if sftp_server_bin().is_none() {
@@ -843,7 +866,10 @@ async fn sample_outputs_of_the_rest() {
     tokio::spawn(telepy_server::device_keys::run(lab.app.state.clone()));
     let alice = lab.user("alice").await;
     let opts = || MachineOpts { shell: true, stream_exec: true, allow_jump: true, ..Default::default() };
-    let pi = lab.machine_with("office-pi", &[("pi", &[&lab.service, &alice.key])], opts()).await;
+    // `ss` 的樣本說 80 上有 nginx，但這個測試的範例是「80 沒人回應」：連 80 一律連不上（port 0），不看這台電腦的 80。
+    // The `ss` sample lists nginx on 80, but this test's examples show nothing answering there: 80 always goes to
+    // port 0, which nothing can listen on, whatever this computer has on its own port 80.
+    let pi = lab.machine_with("office-pi", &[("pi", &[&lab.service, &alice.key])], MachineOpts { port_alias: Some((80, 0)), ..opts() }).await;
     let nas = lab.machine_with("nas-box", &[("admin", &[&lab.service, &alice.key])], opts()).await;
     // 「區網裡的另一台」：收密碼的 sshd。/ "Another machine on the LAN": an sshd that takes a password.
     let lan = lab.machine_with("lan-nas", &[("admin", &[]), ("backup", &[])], MachineOpts { password: Some("pw-123"), ..Default::default() }).await;
@@ -891,9 +917,11 @@ async fn sample_outputs_of_the_rest() {
     assert_eq!(r.status.as_u16(), 201, "{}", r.text);
     let secret = r.json["secret"].as_str().unwrap().to_string();
     let base = lab.ws_base().await.replace("ws://", "http://");
-    let home = tempfile::tempdir().unwrap();
+    let home = short_dir();
     let h = home.path();
-    let names = Names::new(&base, h, lab.gw_port, alice.id, &[(&pi, "pi"), (&nas, "admin")]);
+    let files = device_files();
+    let f = files.path();
+    let names = Names::new(&base, h, f, lab.gw_port, alice.id, &[(&pi, "pi"), (&nas, "admin")]);
     let mut out = BTreeMap::new();
     out.insert("zMeta".to_string(), json!({"base": base, "home": h, "web_port": web_port, "lan_port": lan.port, "gw_port": lab.gw_port}));
     run(&mut out, "zLogin", h, &["login", &base, "--with-token", &secret], &[]).await;
@@ -939,7 +967,7 @@ async fn sample_outputs_of_the_rest() {
     // ---- 依標籤 / 群組執行，CI 的兩種。/ exec by label / group, and the two CI forms.
     run(&mut out, "execLabel", h, &["exec", "--label", "env=prod", "--", "systemctl", "is-active", "nginx"], &[]).await;
     run(&mut out, "execGroup", h, &["exec", "--group", "lab", "--", "free", "-h"], &[]).await;
-    let ci = tempfile::tempdir().unwrap();
+    let ci = short_dir();
     run_in(&mut out, "ciEnv", ci.path(), ci.path(), &["exec", "--label", "env=prod", "--", "uptime"], &[("TELEPY_URL", &base), ("TELEPY_TOKEN", &secret)]).await;
     let r = lab.app.post(&format!("/api/reverse/server/{}/machine-tokens", d1.tunnel_id), Some(&alice.token), json!({"name": "ci", "scopes": ["ssh:exec", "ssh:files", "proxy:use"], "account": "pi", "expires_at": day(30 * 86_400)})).await;
     assert_eq!(r.status.as_u16(), 201, "{}", r.text);
@@ -948,8 +976,8 @@ async fn sample_outputs_of_the_rest() {
     let ci_env = [("TELEPY_URL", base.as_str()), ("TELEPY_TOKEN_FILE", token_file.to_str().unwrap())];
     run_in(&mut out, "ciTunnelToken1", ci.path(), ci.path(), &["exec", "--", "uptime"], &ci_env).await;
     std::fs::write(ci.path().join("release.tar.gz"), vec![7u8; 48 * 1024]).unwrap();
-    run_in(&mut out, "ciTunnelToken2", ci.path(), ci.path(), &["cp", "./release.tar.gz", ":/tmp/"], &ci_env).await;
-    let _ = std::fs::remove_file("/tmp/release.tar.gz");
+    let up = format!(":{}/", f.join("up").display());
+    run_in(&mut out, "ciTunnelToken2", ci.path(), ci.path(), &["cp", "./release.tar.gz", &up], &ci_env).await;
 
     // ---- 等核准：一條「sudo 要核准」的規則；telepy 等著的時候由 API 核准。
     // ---- Waiting for approval: a rule that holds sudo; the API approves while telepy waits.
@@ -1032,18 +1060,19 @@ async fn sample_outputs_of_the_rest() {
     let admin_home = lan.account_home("admin");
     std::fs::create_dir_all(admin_home.join(".ssh")).unwrap();
     std::fs::write(admin_home.join(".ssh/authorized_keys"), format!("{tunnel_key}\n")).unwrap();
-    std::fs::write(admin_home.join("hosts"), "127.0.0.1 localhost\n192.168.1.20 nas\n").unwrap();
-    let srv = Path::new("/tmp/telepy-sample-srv");
-    let _ = std::fs::remove_dir_all(srv);
-    std::fs::create_dir_all(srv.join("backup")).unwrap();
+    // 拿回來的是這份，不是這台電腦真的 /etc/hosts（大小不定，超過 1 KiB 單位就變了）。/ The file fetched is this one,
+    // not this computer's real /etc/hosts (whose size varies; past 1 KiB the unit changes).
+    std::fs::write(f.join("hosts"), "127.0.0.1 localhost\n192.168.1.20 nas\n").unwrap();
+    std::fs::create_dir_all(f.join("srv/backup")).unwrap();
     if let Some(id) = host_id {
         let r = lab.app.request(axum::http::Method::PATCH, &format!("{hosts}/{id}"), Some(&alice.token), Some(json!({"ssh_port": lan.port, "label": "nas", "username": "backup"}))).await;
         out.insert("zHostPatch2".to_string(), json!({"status": r.status.as_u16(), "text": r.text}));
     }
-    run_in(&mut out, "lanCp1", h, h, &["cp", "office-pi/admin@127.0.0.1:/etc/hosts", "./hosts"], &[]).await;
+    let hosts = format!("office-pi/admin@127.0.0.1:{}", f.join("hosts").display());
+    run_in(&mut out, "lanCp1", h, h, &["cp", &hosts, "./hosts"], &[]).await;
     std::fs::write(h.join("backup.tgz"), vec![3u8; 300 * 1024]).unwrap();
-    run_in(&mut out, "lanCp2", h, h, &["cp", "./backup.tgz", "office-pi/nas:/tmp/telepy-sample-srv/backup/"], &[("TELEPY_LAN_PASSWORD", "pw-123")]).await;
-    let _ = std::fs::remove_dir_all(srv);
+    let backup = format!("office-pi/nas:{}/", f.join("srv/backup").display());
+    run_in(&mut out, "lanCp2", h, h, &["cp", "./backup.tgz", &backup], &[("TELEPY_LAN_PASSWORD", "pw-123")]).await;
     run(&mut out, "lanRm", h, &["lan", "rm", "office-pi", "nas"], &[]).await;
 
     // ---- 即時連線與錄影：開著一個網頁終端機。/ Live sessions and recordings: a web terminal held open.
@@ -1102,7 +1131,7 @@ async fn sample_outputs_of_the_rest() {
     // The browser sign-in: telepy prints the URL and waits; the test approves it as the browser would (as the
     // administrator) and then calls the loopback address the browser would be sent to.
     for (id, extra, web) in [("login", None, &alice.token), ("loginOptions", Some("--no-browser"), &alice.token), ("zAdminLogin", None, &lab.admin_token)] {
-        let fresh = tempfile::tempdir().unwrap();
+        let fresh = short_dir();
         let mut args = vec!["login", base.as_str()];
         args.extend(extra);
         let mut child = spawn(fresh.path(), &args, &[("TELEPY_NO_BROWSER", "1"), ("COMPUTERNAME", "laptop")]);
@@ -1193,7 +1222,7 @@ fn pct(v: &str) -> String {
 async fn sample_outputs_of_update() {
     use telepy_cli::update::{archive_name, sha256_hex, target};
     let Some(target) = target() else { return };
-    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let tmp = short_dir();
     let dir = tmp.path();
     let key = dir.join("release-key");
     let made = std::process::Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-C", "release", "-f"]).arg(&key).status();

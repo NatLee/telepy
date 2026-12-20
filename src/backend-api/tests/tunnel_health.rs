@@ -5,9 +5,9 @@
 use crate::common;
 
 use std::process::Stdio;
-use std::time::Duration;
 
 use common::lab::{free_port, Lab, LabKey};
+use common::wait::{self, LIMIT};
 use serde_json::Value;
 use telepy_server::db;
 use tokio::io::AsyncWriteExt;
@@ -27,14 +27,6 @@ fn tunnel_ssh(lab: &Lab, key: &LabKey, reverse_port: u16, target_port: u16) -> C
         .kill_on_drop(true)
         .spawn()
         .unwrap()
-}
-
-async fn wait_for(what: &str, mut cond: impl AsyncFnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    while !cond().await {
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
 }
 
 async fn item(lab: &Lab, token: &str, tunnel_id: i64) -> Value {
@@ -72,7 +64,7 @@ async fn health_on_the_tunnel_list() {
     let target = free_port();
     let mut ssh = tunnel_ssh(&lab, &dev.key, port, target);
     let status = lab.app.state.status.clone();
-    wait_for("forward", async || status.listen_ports().is_some_and(|p| p.contains(&port))).await;
+    wait::until_async("forward", LIMIT, async || status.listen_ports().is_some_and(|p| p.contains(&port))).await;
     assert_eq!(item(&lab, &alice.token, t.id).await["health"], "online", "no failed probe yet");
     lab.app.state.gateway.probe_latency().await;
     assert_eq!(item(&lab, &alice.token, t.id).await["health"], "online", "one failed probe is not enough");
@@ -96,9 +88,9 @@ async fn health_on_the_tunnel_list() {
 
     // 斷線：offline + 最後連線時間（只看狀態的 sharee 也有，但沒有 IP）。/ Offline with last_seen_at.
     ssh.kill().await.unwrap();
-    wait_for("forward released", async || !status.listen_ports().is_some_and(|p| p.contains(&port))).await;
+    wait::until_async("forward released", LIMIT, async || !status.listen_ports().is_some_and(|p| p.contains(&port))).await;
     let mut it = Value::Null;
-    wait_for("last seen recorded", async || {
+    wait::until_async("last seen recorded", LIMIT, async || {
         it = item(&lab, &carol.token, t.id).await;
         it["health"] == "offline" && it["last_seen_at"].is_string()
     })

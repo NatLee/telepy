@@ -5,9 +5,11 @@
 use crate::common;
 
 use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use common::lab::{sftp_server_bin, Hop, Lab, LabUser};
+use common::wait::{self, LIMIT};
 use serde_json::{json, Value};
 
 async fn key_id(lab: &Lab, user: &LabUser) -> i64 {
@@ -737,22 +739,12 @@ async fn a_disabled_owners_removal_is_logged_when_tidying_the_record_fails() {
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_device_key_installed WHERE tunnel_id = ? AND key_bare = ?").bind(d.tunnel_id).bind(&bare).fetch_one(&lab.app.state.db.read).await.unwrap();
         n
     };
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
-    while records().await > 0 {
-        assert!(tokio::time::Instant::now() < deadline, "the record was never tidied");
+    wait::until_async("the record of the removed key to be tidied", LIMIT, async || {
         sync().await;
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
+        records().await == 0
+    })
+    .await;
     assert_eq!(logged().await, 1, "logged once");
-}
-
-/// 等到條件成立（最多 `secs` 秒）。/ Wait until a condition holds (at most `secs` seconds).
-async fn eventually(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);
-    while !ok() {
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for: {what}");
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    }
 }
 
 /// 停用一個帳號：Telepy 替他裝的金鑰離開每台裝置（在線的馬上、離線的等它回來），手動加的那行留著，清單也留著；
@@ -812,7 +804,23 @@ async fn a_disabled_accounts_keys_leave_the_devices() {
     let r = lab.app.post(&format!("/api/user/users/{}", bob.id), Some(&lab.admin_token), json!({"is_active": false})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert_eq!(r.json["disabled"]["device_keys"], json!({"devices": 2, "accounts": 2, "offline_devices": 1}));
-    eventually("one loses the key Telepy installed", 10, || !one.authorized_keys("pi").contains(&bare)).await;
+    wait::until("one loses the key Telepy installed", Duration::from_secs(10), || !one.authorized_keys("pi").contains(&bare)).await;
+    // 檔案先改，之後才刪「已裝」紀錄、最後寫事件（`device_keys::sync`）：等到事件，面板與紀錄也就是最後的樣子了。
+    // The file changes first, then the installed records go, the event last (`device_keys::sync`): once the event is
+    // there, the panel and the records are final.
+    let owner_disabled = |tunnel_id: i64| {
+        let url = format!("/api/log/ssh/events?tunnel_id={tunnel_id}");
+        let token = alice.token.clone();
+        let app = &lab.app;
+        async move {
+            wait::some("the device_key_owner_disabled event", LIMIT, async || {
+                let events = app.get(&url, Some(&token)).await.json;
+                events.as_array().and_then(|a| a.iter().find(|e| e["event"] == "device_key_owner_disabled").cloned())
+            })
+            .await
+        }
+    };
+    let ev = owner_disabled(d1.tunnel_id).await;
     assert!(one.authorized_keys("pi").contains(&bob2.bare()), "a line added by hand stays: {}", one.authorized_keys("pi"));
     assert!(two.authorized_keys("pi").contains(&bare), "an offline device keeps it for now");
     // 面板：清單還在（擁有者停用）、手動的那行標出來；記一筆事件。/ The panel and the event.
@@ -823,8 +831,6 @@ async fn a_disabled_accounts_keys_leave_the_devices() {
     let manual = rows.iter().find(|r| r["state"] == "manual").unwrap_or_else(|| panic!("{rows:?}"));
     assert_eq!((manual["owner"].as_str(), manual["owner_disabled"].as_bool()), (Some("bob"), Some(true)));
     assert!(rows.iter().all(|r| r["state"] != "removing" && r["state"] != "installed"), "{rows:?}");
-    let events = lab.app.get(&format!("/api/log/ssh/events?tunnel_id={}", d1.tunnel_id), Some(&alice.token)).await.json;
-    let ev = events.as_array().unwrap().iter().find(|e| e["event"] == "device_key_owner_disabled").unwrap_or_else(|| panic!("{events}")).clone();
     assert!(ev["message"].as_str().unwrap().contains("bob's account is disabled"), "{ev}");
     // 管理者用既有的移除鈕拿掉手動那行。/ A manager removes the hand-added line with the existing remove action.
     let fp = manual["fingerprint"].as_str().unwrap().to_string();
@@ -834,16 +840,15 @@ async fn a_disabled_accounts_keys_leave_the_devices() {
 
     // two 回來：下一輪（≤ 15 秒）拿掉。/ two comes back: the next tick removes it.
     lab.reconnect_device(&d2).await;
-    eventually("two loses the key once it is back", 30, || !two.authorized_keys("pi").contains(&bare)).await;
-    let events = lab.app.get(&format!("/api/log/ssh/events?tunnel_id={}", d2.tunnel_id), Some(&alice.token)).await.json;
-    assert!(events.as_array().unwrap().iter().any(|e| e["event"] == "device_key_owner_disabled"), "{events}");
+    wait::until("two loses the key once it is back", Duration::from_secs(30), || !two.authorized_keys("pi").contains(&bare)).await;
+    owner_disabled(d2.tunnel_id).await;
     assert_eq!(lab.app.get(&format!("/api/user/users/{}/disable-preview", bob.id), Some(&lab.admin_token)).await.json["device_keys"]["devices"], 0);
 
     // 重新啟用：兩台都裝回去（直接的與群組的）。/ Re-enable: both devices get the key back.
     let r = lab.app.post(&format!("/api/user/users/{}", bob.id), Some(&lab.admin_token), json!({"is_active": true})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    eventually("one gets the key back", 10, || one.authorized_keys("pi").contains(&bare)).await;
-    eventually("two gets the key back", 10, || two.authorized_keys("pi").contains(&bare)).await;
+    wait::until("one gets the key back", Duration::from_secs(10), || one.authorized_keys("pi").contains(&bare)).await;
+    wait::until("two gets the key back", Duration::from_secs(10), || two.authorized_keys("pi").contains(&bare)).await;
     let v = lab.app.get(&path(d1.tunnel_id, "device-keys"), Some(&alice.token)).await.json;
     let entry = v["entries"].as_array().unwrap().iter().find(|e| e["user_key_id"] == bob_key).unwrap().clone();
     assert_eq!(entry["owner_disabled"], false);
