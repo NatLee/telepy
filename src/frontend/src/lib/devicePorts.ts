@@ -87,11 +87,6 @@ export function schemeState(p: DevicePort, checking: boolean): SchemeState {
     return p.check === "silent" ? "silent" : "guess";
 }
 
-/** 瀏覽器打得開的（有網址）與不是網頁的；各自維持後端的順序。/ What the browser can open vs the rest, in the backend's order. */
-export function splitPorts(ports: DevicePort[]): { web: DevicePort[]; other: DevicePort[] } {
-    return { web: ports.filter((p) => p.url !== null), other: ports.filter((p) => p.url === null) };
-}
-
 /**
  * 左側分類：掃描看過是網頁 / 通常是網頁 / 可能是網頁 / 不是網頁（瀏覽器打不開，沒有網址）。
  * The left-hand groups: seen as a web page / usually one / maybe one / not a web page (no URL, the browser can't open it).

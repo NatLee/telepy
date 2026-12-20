@@ -1,17 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyCheck, emptyKey, groupPorts, matchPort, portGroup, portName, portsErrorKey, portsToCheck, schemeState, shownGroup, sortPorts, splitPorts, withChecks, type DevicePort } from "./devicePorts.ts";
+import { applyCheck, emptyKey, groupPorts, matchPort, portGroup, portName, portsErrorKey, portsToCheck, schemeState, shownGroup, sortPorts, withChecks, type DevicePort } from "./devicePorts.ts";
 
 const port = (p: Partial<DevicePort> & { port: number }): DevicePort => ({ web: "maybe", scheme: "http", url: `http://localhost:${p.port}/`, title: null, proto: null, loopback_only: false, ...p });
 const names: Record<number, string> = { 22: "SSH", 3000: "HTTP", 5432: "PostgreSQL", 8123: "Home Assistant" };
 const known = (n: number) => names[n] ?? null;
-
-test("web pages and the rest are told apart by having a URL", () => {
-    const list = [port({ port: 3000, web: "seen", title: "Grafana" }), port({ port: 5173 }), port({ port: 22, web: "no", url: null, scheme: null, proto: "ssh" })];
-    const { web, other } = splitPorts(list);
-    assert.deepEqual(web.map((p) => p.port), [3000, 5173]);
-    assert.deepEqual(other.map((p) => p.port), [22]);
-});
 
 test("a port is named by the scan first, then by what usually runs there", () => {
     assert.equal(portName(port({ port: 3000, title: "Grafana" }), known), "Grafana");

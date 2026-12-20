@@ -156,11 +156,6 @@ export function percentOf(scale: number, unit: number): number {
     return unit > 0 ? Math.round((scale / unit) * 100) : 100;
 }
 
-/** 「125%」這種標籤。/ A label such as "125%". */
-export function percentLabel(scale: number, unit: number): string {
-    return `${percentOf(scale, unit)}%`;
-}
-
 /**
  * 新連線（或換螢幕）時的狀態：照偏好的模式；自訂百分比 = scale 模式。手機上被縮小的畫面（fit / shrink 而且比 1:1 小）
  * 放大一級，遠端的字才看得清楚。
