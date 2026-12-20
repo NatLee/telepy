@@ -690,6 +690,62 @@ async fn bulk_removal_can_be_undone() {
     assert_eq!(r.status, StatusCode::NOT_FOUND, "{}", r.text);
 }
 
+/// 停用帳號的金鑰已經離開檔案，接著刪紀錄卻失敗：事件照樣記一筆（檔案真的變了），下一輪把紀錄收掉、不重記。
+/// A disabled account's key left the file but deleting its record failed: the event is still logged (the file did
+/// change), and the next pass tidies the record without logging it twice.
+#[tokio::test]
+async fn a_disabled_owners_removal_is_logged_when_tidying_the_record_fails() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let bob = lab.user("bob").await;
+    let bob_key = key_id(&lab, &bob).await;
+    let one = lab.machine("one", &[("pi", &[&lab.service])], false).await;
+    one.account_home("pi");
+    let d = lab.device(&alice, "one", &one).await;
+    let pi = lab.username(&alice, &d, "pi").await;
+    lab.share(&alice, &d, &bob, "view", &[pi]).await;
+    let r = lab.app.post(&path(d.tunnel_id, "device-keys"), Some(&bob.token), json!({"user_key_ids": [bob_key]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let sync = || async { lab.app.post(&path(d.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await };
+    assert_eq!(sync().await.status, StatusCode::OK);
+    let bare = bob.key.bare();
+    assert!(one.authorized_keys("pi").contains(&bare));
+
+    // 紀錄刪不掉（資料庫拒絕），檔案照寫。/ The record cannot be deleted (the database refuses); the file is written.
+    sqlx::query("CREATE TRIGGER test_keep_installed BEFORE DELETE ON telepy_device_key_installed BEGIN SELECT RAISE(ABORT, 'test: kept'); END")
+        .execute(&lab.app.state.db.write)
+        .await
+        .unwrap();
+    let r = lab.app.post(&format!("/api/user/users/{}", bob.id), Some(&lab.admin_token), json!({"is_active": false})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    sync().await;
+    assert!(!one.authorized_keys("pi").contains(&bare), "the key left the file");
+    let logged = || async {
+        let events = lab.app.get(&format!("/api/log/ssh/events?tunnel_id={}", d.tunnel_id), Some(&alice.token)).await.json;
+        events.as_array().unwrap().iter().filter(|e| e["event"] == "device_key_owner_disabled").count()
+    };
+    assert_eq!(logged().await, 1, "the removal is logged although the record could not be deleted");
+
+    // 資料庫恢復：紀錄收掉，不再記一次。/ The database recovers: the record goes, nothing is logged twice.
+    sqlx::query("DROP TRIGGER test_keep_installed").execute(&lab.app.state.db.write).await.unwrap();
+    // 「立即同步」每台最多 5 秒一次：等到下一次真的跑了。/ "Sync now" runs at most every 5 s per device: wait for one.
+    let records = || async {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_device_key_installed WHERE tunnel_id = ? AND key_bare = ?").bind(d.tunnel_id).bind(&bare).fetch_one(&lab.app.state.db.read).await.unwrap();
+        n
+    };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    while records().await > 0 {
+        assert!(tokio::time::Instant::now() < deadline, "the record was never tidied");
+        sync().await;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    assert_eq!(logged().await, 1, "logged once");
+}
+
 /// 等到條件成立（最多 `secs` 秒）。/ Wait until a condition holds (at most `secs` seconds).
 async fn eventually(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(secs);

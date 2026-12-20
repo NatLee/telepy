@@ -183,12 +183,15 @@ pub async fn add_entry(db: &Db, tunnel_id: i64, user_key_id: i64, user_id: i64, 
     Ok(r.rows_affected() > 0)
 }
 
-/// 改這把金鑰只裝到哪些帳號（None = 全部）。回傳有沒有這一列。/ Change the chosen accounts (None = all); false when not listed.
+/// 改這把金鑰只裝到哪些帳號（None = 全部）。回傳真的改了沒（沒這一列、或本來就是這樣 = false）。
+/// Change the chosen accounts (None = all); whether anything changed (not listed, or already so = false).
 pub async fn set_entry_accounts(db: &Db, tunnel_id: i64, user_key_id: i64, accounts: Option<&[i64]>) -> sqlx::Result<bool> {
-    let r = sqlx::query("UPDATE telepy_device_key SET accounts = ? WHERE tunnel_id = ? AND user_key_id = ?")
-        .bind(accounts.map(|a| serde_json::to_string(a).unwrap_or_default()))
+    let value = accounts.map(|a| serde_json::to_string(a).unwrap_or_default());
+    let r = sqlx::query("UPDATE telepy_device_key SET accounts = ? WHERE tunnel_id = ? AND user_key_id = ? AND accounts IS NOT ?")
+        .bind(&value)
         .bind(tunnel_id)
         .bind(user_key_id)
+        .bind(&value)
         .execute(&db.write)
         .await?;
     Ok(r.rows_affected() > 0)

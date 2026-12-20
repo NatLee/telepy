@@ -630,6 +630,46 @@ async fn the_persons_other_tabs_hear_about_key_source_changes() {
         heard(&mut mine),
         [("keys".to_string(), Value::Null), ("tunnel-groups".to_string(), Value::Null), ("key-groups".to_string(), json!("tab-2")), ("key-groups".to_string(), json!("tab-2"))]
     );
+    // 沒改到任何東西的寫入：不通知（再加一次已在清單上的金鑰、授予寫回原樣、成員寫回原樣、通道放回原本的組）。
+    // A write that changes nothing notifies nobody: a key re-added to a list it is on, a grant, members or a tunnel's
+    // group written back as they were.
+    let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], false).await;
+    boxm.account_home("ubuntu");
+    let dev = lab.device(&alice, "box", &boxm).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let list = format!("/api/reverse/server/{}/device-keys", dev.tunnel_id);
+    let r = send(Method::POST, &list, Some("tab-1"), json!({"user_key_ids": [laptop]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(heard(&mut mine), [("device-keys".to_string(), json!("tab-1"))], "the first add notifies");
+    let r = send(Method::POST, &list, Some("tab-1"), json!({"user_key_ids": [laptop]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = send(Method::PATCH, &format!("{list}/{laptop}"), Some("tab-1"), json!({"accounts": null})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let kg = send(Method::POST, "/api/reverse/user/key-groups", Some("tab-1"), json!({"name": "Again", "key_ids": [laptop]})).await;
+    let again = kg.json["group"]["id"].as_i64().unwrap();
+    let r = send(Method::POST, &format!("/api/reverse/user/key-groups/{again}/grants"), Some("tab-1"), json!({"tunnel_group_id": prod})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = send(Method::PUT, &format!("/api/reverse/server/{}/group", dev.tunnel_id), Some("tab-1"), json!({"group_id": prod})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(heard(&mut mine).len(), 3, "the new group, its grant and the move each notify once");
+    for (method, path, body) in [
+        (Method::POST, list.clone(), json!({"user_key_ids": [laptop]})),
+        (Method::PATCH, format!("{list}/{laptop}"), json!({"accounts": null})),
+        (Method::POST, format!("/api/reverse/user/key-groups/{again}/grants"), json!({"tunnel_group_id": prod})),
+        (Method::PUT, format!("/api/reverse/user/key-groups/{again}/keys"), json!({"key_ids": [laptop]})),
+        (Method::PATCH, format!("/api/reverse/user/key-groups/{again}"), json!({"name": "Again"})),
+        (Method::PUT, format!("/api/reverse/server/{}/group", dev.tunnel_id), json!({"group_id": prod})),
+        (Method::PUT, format!("/api/reverse/tunnel-groups/{prod}/tunnels"), json!({"tunnel_ids": [dev.tunnel_id]})),
+        (Method::PATCH, format!("/api/reverse/tunnel-groups/{prod}"), json!({"name": "Prod"})),
+    ] {
+        let r = send(method.clone(), &path, Some("tab-1"), body).await;
+        assert_eq!(r.status, StatusCode::OK, "{method} {path}: {}", r.text);
+        assert_eq!(heard(&mut mine), [], "{method} {path} changed nothing and notified");
+    }
+    // 真的改了：照樣通知。/ A real change still notifies.
+    let r = send(Method::PATCH, &format!("/api/reverse/tunnel-groups/{prod}"), Some("tab-1"), json!({"name": "Production"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(heard(&mut mine), [("tunnel-groups".to_string(), json!("tab-1"))]);
     // 別人什麼都沒聽到。/ Nobody else heard anything.
     assert_eq!(heard(&mut theirs), []);
 }
