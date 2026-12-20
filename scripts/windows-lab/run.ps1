@@ -183,7 +183,7 @@ Step 'Laptop key added to the account, CLI token' -Critical {
     if (-not (Test-Path $key)) { & $Keygen -q -t ed25519 -N '' -C runneradmin-laptop -f $key | Out-Null }
     $script:LaptopPub = (Get-Content "$key.pub" -Raw).Trim()
     Api Post '/api/reverse/user/keys' @{ key = $script:LaptopPub; host_friendly_name = 'lab-laptop' } | Out-Null
-    $tok = Api Post '/api/auth/tokens' @{ name = 'windows-lab'; scopes = @('tunnels:read', 'ssh:exec', 'ssh:files', 'proxy:use', 'tunnels:manage'); tunnel_ids = $null; expires_at = (Get-Date).AddDays(7).ToString('yyyy-MM-dd') }
+    $tok = Api Post '/api/auth/tokens' @{ name = 'windows-lab'; scopes = @('tunnels:read', 'ssh:exec', 'ssh:files', 'network:scan', 'browser:use', 'proxy:use', 'tunnels:manage'); tunnel_ids = $null; expires_at = (Get-Date).AddDays(7).ToString('yyyy-MM-dd') }
     $env:TELEPY_URL = $Api; $env:TELEPY_TOKEN = $tok.secret
     "laptop key + token $($tok.token.id)"
 }
@@ -290,6 +290,136 @@ Step 'CLI: ls, exec, cp' {
     Must ($LASTEXITCODE -eq 0) 'telepy cp down failed'
     Must ((Get-FileHash $up).Hash -eq (Get-FileHash "$Lab\cp-down.txt").Hash) 'the file came back different'
     "ls ok; exec whoami = $($who.Trim()); cp round trip ok"
+}
+
+# ══ CLI：每個指令 / Every CLI command ════════════════════════════════════════════════════════════════════════════
+# 每個指令照使用者會打的樣子跑（runneradmin 的 PowerShell，Windows 內建的 ssh.exe 之外 PATH 上還有 Git 的）：該能用的
+# 用 Must 擋；其他的只記下結果（token 的權限、伺服器沒有的功能，不算 Windows 的問題）。
+# Every command as a person would type it (runneradmin's PowerShell; Git's ssh is on PATH next to Windows' own): what
+# must work is asserted; the rest is recorded (a token's scopes or a feature the lab server lacks is no Windows bug).
+# 跑一個 telepy 指令：stdin 是 $In（預設空的），最多 $Secs 秒；$NoEnv = 不帶 TELEPY_URL / TELEPY_TOKEN（存下的登入）。
+# Runs one telepy command: stdin = $In (empty by default), at most $Secs; $NoEnv = without TELEPY_URL / TELEPY_TOKEN.
+function TelepyRun([string[]]$ArgList, [int]$Secs = 90, [string]$In = '', [switch]$NoEnv) {
+    $psi = [Diagnostics.ProcessStartInfo]::new($Telepy, ((@($ArgList) | ForEach-Object { QuoteArg $_ }) -join ' '))
+    $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.Environment['NO_COLOR'] = '1'; $psi.Environment['TELEPY_NO_MASCOT'] = '1'
+    if ($NoEnv) { [void]$psi.Environment.Remove('TELEPY_URL'); [void]$psi.Environment.Remove('TELEPY_TOKEN') }
+    $p = [Diagnostics.Process]::Start($psi)
+    $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
+    if ($In) { $p.StandardInput.Write($In) }
+    $p.StandardInput.Close()
+    $timedOut = -not $p.WaitForExit($Secs * 1000)
+    if ($timedOut) { $p.Kill($true); $p.WaitForExit() }
+    [void]$o.Wait(5000); [void]$e.Wait(5000)
+    $text = ([string]$o.Result + [string]$e.Result).Trim()
+    if ($timedOut) { $text += "`n(timed out after ${Secs}s)" }
+    [pscustomobject]@{ Code = $(if ($timedOut) { -999 } else { $p.ExitCode }); Out = $text }
+}
+# 背景跑一個會一直開著的 telepy 指令（forward / proxy）。/ A telepy command that keeps running, in the background.
+function CliBg([string[]]$ArgList, [string]$Log) {
+    Start-Process $Telepy -ArgumentList (((@($ArgList) | ForEach-Object { QuoteArg $_ }) -join ' ')) -NoNewWindow -PassThru -RedirectStandardOutput $Log -RedirectStandardError "$Log.err"
+}
+$script:CliTable = [Collections.Generic.List[string]]::new()
+# 一列結果；$Ok = $null 表示只記錄。/ One row of results; $Ok = $null = recorded only.
+function CliRow([string]$Cmd, $R, $Ok) {
+    $first = (($R.Out -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -First 3) -join ' | '
+    $mark = if ($null -eq $Ok) { 'rec ' } elseif ($Ok) { 'ok  ' } else { 'FAIL' }
+    $script:CliTable.Add(('{0} {1,-46} exit {2,-4} {3}' -f $mark, $Cmd, $R.Code, ($first -replace '\s+', ' ').Substring(0, [Math]::Min(220, ($first -replace '\s+', ' ').Length))))
+    [IO.File]::AppendAllText("$Logs\cli-every.log", "=== $Cmd (exit $($R.Code))`n$($R.Out)`n`n")
+}
+function Has2([string]$Text, [string]$Needle) { $Text.IndexOf($Needle, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
+
+Step 'CLI: every command on Windows' {
+    $fails = [Collections.Generic.List[string]]::new()
+    function MustCli([string]$Cmd, $R, [bool]$Ok) { CliRow $Cmd $R $Ok; if (-not $Ok) { $fails.Add("$Cmd (exit $($R.Code)): $(($R.Out -split "`n" | Select-Object -Last 4) -join ' | ')") } }
+    $t = 'win-lab@tpdev'
+
+    $r = TelepyRun @('whoami'); MustCli 'whoami' $r ($r.Code -eq 0 -and (Has2 $r.Out 'winadmin'))
+    $r = TelepyRun @('whoami', '--json'); MustCli 'whoami --json' $r ($r.Code -eq 0 -and ($r.Out | ConvertFrom-Json).user.username -eq 'winadmin')
+    $r = TelepyRun @('status', 'win-lab'); MustCli 'status win-lab' $r ($r.Code -eq 0 -and (Has2 $r.Out 'win-lab'))
+    $r = TelepyRun @('ls', '--json'); MustCli 'ls --json' $r ($r.Code -eq 0 -and [bool](@($r.Out | ConvertFrom-Json) | Where-Object { "$($_.name)$($_.host_friendly_name)" -match 'win-lab' }))
+    $r = TelepyRun @('examples'); MustCli 'examples' $r ($r.Code -eq 0 -and $r.Out.Length -gt 200)
+    $r = TelepyRun @('examples', 'ssh'); MustCli 'examples ssh' $r ($r.Code -eq 0)
+
+    # ssh：三種方式，一行遠端指令。/ ssh: the three ways, one remote command.
+    foreach ($via in @('', 'auto', 'ssh', 'web')) {
+        $a = @('ssh', $t); if ($via) { $a += @('--via', $via) }; $a += @('--', 'whoami')
+        $r = TelepyRun $a 120; MustCli ("ssh " + $(if ($via) { "--via $via " } else { '' }) + "$t -- whoami") $r ($r.Code -eq 0 -and (Has2 $r.Out 'tpdev'))
+    }
+    # scp：上去再下來。/ scp: up and back down.
+    $up = "$Lab\scp-up.txt"; [IO.File]::WriteAllText($up, "scp from windows $(Get-Date -Format o)`n")
+    $r = TelepyRun @('scp', $up, "${t}:scp-lab.txt") 120; MustCli 'scp up' $r ($r.Code -eq 0)
+    Remove-Item "$Lab\scp-down.txt" -ErrorAction SilentlyContinue
+    $r = TelepyRun @('scp', "${t}:scp-lab.txt", "$Lab\scp-down.txt") 120
+    MustCli 'scp down' $r ($r.Code -eq 0 -and (Test-Path "$Lab\scp-down.txt") -and ((Get-Content "$Lab\scp-down.txt" -Raw) -eq (Get-Content $up -Raw)))
+    # sftp：指令從 stdin 來。/ sftp: commands on stdin.
+    $r = TelepyRun @('sftp', $t) 120 "ls`nbye`n"; MustCli 'sftp (ls, bye on stdin)' $r ($r.Code -eq 0 -and (Has2 $r.Out 'scp-lab.txt'))
+    # rsync：Windows 通常沒有 rsync，要說清楚。/ rsync: Windows usually has none; it must say so.
+    $r = TelepyRun @('rsync', $up, "${t}:rsync-lab.txt") 60; CliRow 'rsync (no rsync on Windows)' $r $null
+    if ($r.Code -eq 0 -or -not (Has2 $r.Out 'rsync')) { $fails.Add("rsync without rsync installed should fail and name rsync: $($r.Out)") }
+
+    # forward：裝置的 sshd 轉到本機的 port。/ forward: the device's sshd onto a local port.
+    $fw = CliBg @('forward', $t, 'localhost:22', '-l', '23022') "$Logs\cli-forward.log"
+    try {
+        $banner = WaitFor 'the forwarded port' 60 {
+            $c = [Net.Sockets.TcpClient]::new(); try { $c.Connect('127.0.0.1', 23022); $s = $c.GetStream(); $s.ReadTimeout = 5000; $b = [byte[]]::new(64); $n = $s.Read($b, 0, 64); $x = [Text.Encoding]::ASCII.GetString($b, 0, $n); if ($x -like 'SSH-*') { $x.Trim() } } catch { $null } finally { $c.Close() }
+        }
+        CliRow 'forward win-lab@tpdev localhost:22 -l 23022' ([pscustomobject]@{ Code = 0; Out = "banner: $banner" }) $true
+    } catch { MustCli 'forward win-lab@tpdev localhost:22 -l 23022' ([pscustomobject]@{ Code = -1; Out = "$_ $(Get-Content "$Logs\cli-forward.log*" -Raw)" }) $false }
+    finally { if (-not $fw.HasExited) { $fw.Kill($true) } }
+
+    # proxy：經裝置出去的網頁 proxy。/ proxy: the web proxy leaving through the device.
+    $r = TelepyRun @('proxy', '--json'); CliRow 'proxy --json (the list)' $r $null
+    $px = CliBg @('proxy', 'win-lab', '-p', '28118') "$Logs\cli-proxy.log"
+    try {
+        $got = WaitFor 'an answer through the proxy' 60 { $o = & curl.exe -s -m 10 --noproxy '' -x http://127.0.0.1:28118 http://127.0.0.1:18981/api/auth/setup-status 2>&1; if ("$o" -match 'first_time_setup') { "$o" } }
+        CliRow 'proxy win-lab -p 28118 + curl -x' ([pscustomobject]@{ Code = 0; Out = $got }) $true
+    } catch { MustCli 'proxy win-lab -p 28118 + curl -x' ([pscustomobject]@{ Code = -1; Out = "$_ $(Get-Content "$Logs\cli-proxy.log*" -Raw)" }) $false }
+    finally { if (-not $px.HasExited) { $px.Kill($true) } }
+
+    # config install / update / remove，中間用 Windows 自己的 ssh.exe 連一次。/ config install / update / remove, with
+    # Windows' own ssh.exe in between.
+    $r = TelepyRun @('config', 'install', 'win-lab') 120; MustCli 'config install win-lab' $r ($r.Code -eq 0)
+    # One file per (server, account) under ~/.ssh/telepy.d, Included from ~/.ssh/config.
+    $conf = "$env:USERPROFILE\.ssh\telepy.d"
+    $alias = @(Get-ChildItem "$conf\*.conf" -ErrorAction SilentlyContinue | Get-Content | Where-Object { $_ -match '^Host\s+(\S*win-lab\S*)' } | ForEach-Object { $Matches[1] }) | Select-Object -First 1
+    if ($alias) {
+        # No account given: the installed file's own User (the tunnel's default account, tpdev) must be right.
+        $o = & $Ssh -o BatchMode=yes $alias whoami 2>&1 | Out-String
+        MustCli "ssh.exe $alias whoami (after config install)" ([pscustomobject]@{ Code = $LASTEXITCODE; Out = $o }) ($LASTEXITCODE -eq 0 -and (Has2 $o 'tpdev'))
+    } else { $fails.Add("config install wrote no win-lab host into $conf") }
+    $r = TelepyRun @('config', 'update') 120; MustCli 'config update' $r ($r.Code -eq 0)
+    $r = TelepyRun @('config', 'remove', '--all') 120
+    $left = @(Get-ChildItem "$conf\*.conf" -ErrorAction SilentlyContinue | Get-Content | Where-Object { $_ -match '^Host\s+\S*win-lab' })
+    MustCli 'config remove --all' $r ($r.Code -eq 0 -and $left.Count -eq 0)
+    # The page's PowerShell install below must write the gateway's keys itself: nothing of this one stays behind.
+    Remove-Item "$env:USERPROFILE\.ssh\telepy_known_hosts" -ErrorAction SilentlyContinue
+
+    # 其他：只記錄。/ The rest: recorded.
+    foreach ($a in @(@('sessions'), @('recordings', 'ls'), @('snippets', 'ls'), @('keys'), @('keys', 'check', 'win-lab'), @('lan', 'ls', 'win-lab'),
+                     @('api', 'tokens'), @('api', 'activity', '--limit', '5'), @('admin', 'users'), @('browse', 'ls'), @('update', '--check'),
+                     @('uninstall', '--dry-run'), @('doctor'))) {
+        $r = TelepyRun $a 120; CliRow ($a -join ' ') $r $null
+    }
+    # run：先存一個 snippet。/ run: a snippet saved first.
+    try { Api Post '/api/snippets' @{ name = 'lab-whoami'; command = 'whoami'; scope = 'user' } | Out-Null } catch { CliRow 'POST /api/snippets' ([pscustomobject]@{ Code = -1; Out = "$_" }) $null }
+    $r = TelepyRun @('run', 'lab-whoami', $t, '-y') 120; CliRow "run lab-whoami $t -y" $r $null
+
+    # completions：PowerShell 的補完真的能載入、能補。/ completions: PowerShell's actually loads and completes.
+    $r = TelepyRun @('completions', 'powershell'); MustCli 'completions powershell' $r ($r.Code -eq 0 -and $r.Out.Length -gt 100)
+    $comp = "$Lab\telepy-completion.ps1"; [IO.File]::WriteAllText($comp, $r.Out)
+    $check = & pwsh -NoProfile -Command "`$env:Path = '$(Split-Path $Telepy);' + `$env:Path; . '$comp'; (TabExpansion2 -inputScript 'telepy ss' -cursorColumn 9).CompletionMatches.CompletionText -join ','" 2>&1 | Out-String
+    MustCli 'completions powershell: TabExpansion2 "telepy ss"' ([pscustomobject]@{ Code = 0; Out = $check }) ($check -match '\bssh\b')
+
+    # login --token：存進 Windows 的認證管理員，之後不靠環境變數也能用；logout 再拿掉。/ login --token: kept in Windows'
+    # Credential Manager, used without the environment variables; logout removes it.
+    $r = TelepyRun @('login', $Api, '--with-token', $env:TELEPY_TOKEN) 60 -NoEnv; MustCli 'login <url> --with-token (Credential Manager)' $r ($r.Code -eq 0 -and (Has2 $r.Out 'system keyring'))
+    $r = TelepyRun @('whoami') 60 -NoEnv; MustCli 'whoami (signed in, no env)' $r ($r.Code -eq 0 -and (Has2 $r.Out 'winadmin'))
+    $r = TelepyRun @('logout') 60 -NoEnv; MustCli 'logout' $r ($r.Code -eq 0)
+    $r = TelepyRun @('whoami') 60 -NoEnv; MustCli 'whoami after logout (not signed in)' $r ($r.Code -ne 0 -and $r.Code -ne -999 -and (Has2 $r.Out 'Not signed in'))
+
+    $script:CliTable -join "`n"
+    if ($fails.Count) { throw ("{0} command(s) failed:`n{1}`n`n{2}" -f $fails.Count, ($fails -join "`n"), ($script:CliTable -join "`n")) }
 }
 
 # ══ 筆電的 ssh config（PowerShell 指令）/ The laptop's ssh config (PowerShell commands) ══════════════════════════════
