@@ -5,7 +5,6 @@
 //! timers. The monitor loop is stepped by hand.
 use crate::common;
 
-use std::process::Stdio;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -14,10 +13,10 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use axum::{routing::post, Router};
 use common::lab::{free_port, Lab, LabKey};
+use common::wait::{self, LIMIT};
 use serde_json::{json, Value};
 use telepy_server::webhooks::{sign, Event, Kind};
 use telepy_server::{db, monitor::runner};
-use tokio::process::{Child, Command};
 
 /// 收到的一則：headers + 原始內容。/ One received request.
 #[derive(Clone, Debug)]
@@ -68,14 +67,7 @@ impl Receiver {
     }
 
     async fn wait(&self, event: &str) -> Got {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Some(g) = self.of(event).into_iter().next() {
-                return g;
-            }
-            assert!(tokio::time::Instant::now() < deadline, "no {event}; got {:?}", self.got.lock().unwrap().iter().map(Got::event).collect::<Vec<_>>());
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        wait::some(&format!("a {event} delivery"), LIMIT, async || self.of(event).into_iter().next()).await
     }
 
     /// 等一下，確定什麼都沒來。/ Wait a moment and make sure nothing arrived.
@@ -281,15 +273,11 @@ async fn failing_webhooks_are_paused_and_can_be_turned_back_on() {
     for _ in 0..telepy_server::webhooks::PAUSE_AFTER {
         hooks.emit(Event::new(Kind::AccountSignIn).to([alice.id], None).data(json!({"user": "alice"})));
     }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    let row = loop {
+    let row = wait::some("the failing webhook to be paused", LIMIT, async || {
         let r = lab.app.get(&format!("/api/webhooks/{id}"), Some(&alice.token)).await;
-        if r.json["enabled"] == false {
-            break r.json;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "not paused: {}", r.text);
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
+        (r.json["enabled"] == false).then_some(r.json)
+    })
+    .await;
     assert_eq!(row["paused_reason"], "failing", "{row}");
     assert_eq!(row["last"]["http_status"], 500);
     assert_eq!(hook.of("account.sign_in").len() as i64, telepy_server::webhooks::PAUSE_AFTER * 2, "every delivery was retried once");
@@ -302,20 +290,6 @@ async fn failing_webhooks_are_paused_and_can_be_turned_back_on() {
     assert_eq!(hook.of("account.sign_in").len() as i64, telepy_server::webhooks::PAUSE_AFTER * 2);
     let r = lab.app.patch(&format!("/api/webhooks/{id}"), Some(&alice.token), json!({"enabled": true})).await;
     assert_eq!((r.json["enabled"].as_bool(), r.json["paused_reason"].is_null(), r.json["failures"].as_i64()), (Some(true), true, Some(0)), "{}", r.text);
-}
-
-fn tunnel_ssh(lab: &Lab, key: &LabKey, reverse_port: u16, target_port: u16) -> Child {
-    Command::new("ssh")
-        .args(["-F", "/dev/null", "-N", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes"])
-        .args(["-o", "ExitOnForwardFailure=yes", "-o", "LogLevel=ERROR", "-i"])
-        .arg(&key.path)
-        .args(["-p", &lab.gw_port.to_string(), "-R", &format!("*:{reverse_port}:127.0.0.1:{target_port}"), "telepy@127.0.0.1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap()
 }
 
 /// 推監控迴圈 n 輪（去彈跳要連兩輪）。/ Step the monitor n cycles (debounce needs two in a row).
@@ -354,18 +328,15 @@ async fn status_alerts_follow_each_webhooks_delay_and_audience() {
     let sshd = lab.machine("dev", &[], false).await;
     let mut r = runner::Runner::default();
     step(&lab, &mut r, 2).await; // commit "offline" for the new tunnel
-    let status = lab.app.state.status.clone();
-    let mut ssh = tunnel_ssh(&lab, &key, port, sshd.port);
-    while !status.listen_ports().is_some_and(|p| p.contains(&port)) {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    // 裝置那端的 ssh -NR：回傳時 forward 已註冊。/ The device's ssh -NR returns once the forward is registered.
+    let no_pin = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"].map(String::from);
+    let connect = || lab.spawn_tunnel_to(&key, port, sshd.port, "dev", lab.gw_port, &no_pin);
+    let mut ssh = connect().await;
     step(&lab, &mut r, 3).await;
     mine.quiet("tunnel.online").await; // coming up for the first time is not an alert
 
     ssh.kill().await.unwrap();
-    while status.listen_ports().is_some_and(|p| p.contains(&port)) {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    wait::until("dev's forward to be released", LIMIT, || !lab.app.state.status.listen_ports().is_some_and(|p| p.contains(&port))).await;
     step(&lab, &mut r, 3).await;
     let off = mine.wait("tunnel.offline").await.json();
     assert_eq!((off["tunnel"]["id"].clone(), off["tunnel"]["name"].clone()), (json!(t.id), json!("dev")), "{off}");
@@ -375,10 +346,7 @@ async fn status_alerts_follow_each_webhooks_delay_and_audience() {
     opted.quiet("tunnel.offline").await; // alice opted dev out of it
     theirs.quiet("tunnel.offline").await; // bob cannot see alice's tunnel
 
-    let _ssh = tunnel_ssh(&lab, &key, port, sshd.port);
-    while !status.listen_ports().is_some_and(|p| p.contains(&port)) {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    let _ssh = connect().await;
     step(&lab, &mut r, 3).await;
     mine.wait("tunnel.online").await;
     site.wait("tunnel.online").await;
@@ -432,14 +400,11 @@ async fn failed_deliveries_can_be_sent_again() {
     lab.app.state.webhooks.set_retry_delays(vec![]);
     lab.app.state.webhooks.emit(Event::new(Kind::AccountSignIn).to([alice.id], None).data(json!({"user": "alice", "method": "password", "ip": "203.0.113.9"})));
     let first = hook.wait("account.sign_in").await;
-    let mut list = deliveries(&lab, &alice.token, id).await;
-    for _ in 0..50 {
-        if list.as_array().is_some_and(|a| !a.is_empty()) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        list = deliveries(&lab, &alice.token, id).await;
-    }
+    // 紀錄先以 sending 寫入、送完才改成結果，最後才算進失敗次數：等到失敗次數記下，整筆就定了。
+    // The record is written as `sending` and finished after delivery; the failure count comes last, so once it is
+    // recorded the whole outcome is committed.
+    wait::until_async("the failed delivery to be recorded", LIMIT, async || lab.app.get(&format!("/api/webhooks/{id}"), Some(&alice.token)).await.json["failures"] == 1).await;
+    let list = deliveries(&lab, &alice.token, id).await;
     assert_eq!((list[0]["status"].as_str(), list[0]["can_redeliver"].as_bool()), (Some("failed"), Some(true)), "{list}");
     let did = list[0]["id"].as_i64().unwrap();
 
@@ -543,11 +508,7 @@ async fn ssh_key_expiry_is_announced_once_per_stage() {
     let r = lab.app.patch(&format!("/api/reverse/user/keys/{key_id}"), Some(&alice.token), json!({"expires_at": later})).await;
     assert!(r.status.is_success(), "{}", r.text);
     assert_eq!(run_once(state, chrono::Utc::now()).await.unwrap(), 1);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while hook.of("key.expiring").len() < 2 {
-        assert!(tokio::time::Instant::now() < deadline, "no second key.expiring");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    wait::until("a second key.expiring", LIMIT, || hook.of("key.expiring").len() >= 2).await;
 }
 
 #[tokio::test]
@@ -681,10 +642,16 @@ async fn tunnel_managers_can_opt_their_tunnels_out_of_default_site_webhooks() {
         v.sort();
         v
     };
+    // 每個 webhook 各在自己的背景工作裡送：先等所有該到的都到了。被退出的那則沒有可以等的「完成」訊號（略過時什麼都
+    // 不記），所以「沒到」只能在一段時間內看：先等到該到的，再看一段時間確定沒有多的。
+    // Each webhook is sent from its own background task: wait for every expected delivery first. A delivery skipped
+    // for an opt-out leaves no trace to wait for, so its absence is checked over a window, after the positives.
+    let quiet = || tokio::time::sleep(Duration::from_millis(600));
     hooks.emit(ip(&a));
     hooks.emit(ip(&b));
-    hard.wait("tunnel.ip_changed").await;
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    wait::until("both tunnels at Audit", LIMIT, || names(&hard).len() >= 2).await;
+    wait::until("lab at Ops", LIMIT, || !names(&soft).is_empty()).await;
+    quiet().await;
     assert_eq!(names(&hard), vec!["box", "lab"], "enforced ignores opt-outs");
     assert_eq!(names(&soft), vec!["lab"], "box is opted out of Ops");
 
@@ -692,13 +659,17 @@ async fn tunnel_managers_can_opt_their_tunnels_out_of_default_site_webhooks() {
     let r = lab.app.put(&format!("/api/webhooks/{soft_id}/optout"), Some(&bob.token), json!({"tunnel_ids": [b.id]})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     soft.got.lock().unwrap().clear();
+    hard.got.lock().unwrap().clear();
     hooks.emit(ip(&b));
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    // 同一件事送到強制的 Audit = 這件事已經分派出去了。/ The same event at the enforced Audit = it has been dispatched.
+    wait::until("lab at Audit", LIMIT, || !names(&hard).is_empty()).await;
+    quiet().await;
     assert!(names(&soft).is_empty(), "bob opted lab out");
     db::sharing::set_permission(&lab.app.state.db, bob_share.id, "view").await.unwrap();
     soft.got.lock().unwrap().clear();
     hooks.emit(ip(&b));
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    wait::until("lab at Ops", LIMIT, || !names(&soft).is_empty()).await;
+    quiet().await; // 多送一份也要抓到。/ A duplicate must still be caught.
     assert_eq!(names(&soft), vec!["lab"], "bob is no longer ADMIN: his opt-out stopped counting");
 
     // 那筆不算數的退出不擋 bob 之後的儲存：舊畫面把它送回來不被拒絕，沒送也不會被刪；新的退出還是要他管得到。
@@ -726,7 +697,8 @@ async fn tunnel_managers_can_opt_their_tunnels_out_of_default_site_webhooks() {
     assert_eq!(r.json["mode"], "enforced", "{}", r.text);
     soft.got.lock().unwrap().clear();
     hooks.emit(ip(&a));
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    wait::until("box at Ops", LIMIT, || !names(&soft).is_empty()).await;
+    quiet().await; // 多送一份也要抓到。/ A duplicate must still be caught.
     assert_eq!(names(&soft), vec!["box"], "enforced now");
     let r = lab.app.delete(&format!("/api/webhooks/{soft_id}/optout"), Some(&alice.token)).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text);

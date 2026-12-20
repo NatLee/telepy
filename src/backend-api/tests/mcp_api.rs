@@ -23,6 +23,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::process::Command;
 
+use common::wait::{self, LIMIT};
 use common::{Resp, TestApp};
 use telepy_server::db;
 
@@ -692,17 +693,8 @@ async fn command_rules_block_and_hold_agent_commands() {
 
     // 要核准：tool call 等著，owner 核准後才跑。/ Held: the call waits until the owner approves.
     let mut owner_rx = app.state.hub.subscribe_user(s.admin_id);
-    let first_pending = || async {
-        loop {
-            let r = app.get("/api/command-requests?status=pending", Some(&s.web)).await;
-            if let Some(q) = r.json["requests"].as_array().and_then(|a| a.first()) {
-                return q.clone();
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-    };
     let approve_soon = async {
-        let q = first_pending().await;
+        let q = first_pending(app, &s.web).await;
         assert_eq!(q["source"], "agent");
         assert_eq!(q["client"], "Test Agent");
         assert_eq!(q["command"], "touch approved.txt");
@@ -724,7 +716,7 @@ async fn command_rules_block_and_hold_agent_commands() {
 
     // 拒絕：回錯誤、沒跑。/ Denied: an error, nothing ran.
     let deny_soon = async {
-        let q = first_pending().await;
+        let q = first_pending(app, &s.web).await;
         let r = app.post(&format!("/api/command-requests/{}/deny", q["id"]), Some(&s.web), json!({"reason": "use the staging box"})).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     };
@@ -742,13 +734,11 @@ async fn command_rules_block_and_hold_agent_commands() {
 
 /// 等到第一筆待核准的指令申請。/ Wait for the first pending command request.
 async fn first_pending(app: &TestApp, web: &str) -> Value {
-    loop {
+    wait::some("a pending command request", LIMIT, async || {
         let r = app.get("/api/command-requests?status=pending", Some(web)).await;
-        if let Some(q) = r.json["requests"].as_array().and_then(|a| a.first()) {
-            return q.clone();
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+        r.json["requests"].as_array().and_then(|a| a.first()).cloned()
+    })
+    .await
 }
 
 /// 讀到輸出裡出現 `needle` 為止（最多幾次）。/ Read until `needle` shows up in the output.

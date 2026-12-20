@@ -5,9 +5,9 @@
 use crate::common;
 
 use std::process::Stdio;
-use std::time::Duration;
 
 use common::lab::{free_port, Device, Lab, LabKey, Machine};
+use common::wait::{self, LIMIT};
 use serde_json::Value;
 use telepy_server::db;
 use tokio::process::{Child, Command};
@@ -27,20 +27,21 @@ fn tunnel_ssh(lab: &Lab, key: &LabKey, reverse_port: u16, target: &Machine) -> C
         .unwrap()
 }
 
-async fn wait_for(what: &str, mut cond: impl AsyncFnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    while !cond().await {
-        assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-}
-
 async fn endpoint(lab: &Lab, token: &str, tunnel_id: i64) -> Value {
     let r = lab.app.get("/api/reverse/server/dashboard", Some(token)).await;
     assert!(r.status.is_success(), "dashboard: {}", r.text);
     let tunnels = r.json["tunnels"].as_array().unwrap();
     let t = tunnels.iter().find(|t| t["id"] == tunnel_id).unwrap_or_else(|| panic!("tunnel {tunnel_id} not listed: {}", r.text));
     t["endpoint"].clone()
+}
+
+/// gateway 先公布 forward（`listen_ports`）、之後才把這次連線寫進資料庫（`remember_endpoint`：endpoint 列、way_in，
+/// 最後是連線紀錄）。等到第 `n` 筆連線紀錄 = 這次連線該寫的都寫好了。
+/// The gateway publishes a forward before it stores the connection (`remember_endpoint`: the endpoint row, way_in,
+/// the session row last). The `n`th session row means everything about this connect is stored.
+async fn recorded(lab: &Lab, tunnel_id: i64, n: usize) {
+    let db = &lab.app.state.db;
+    wait::until_async("the connection to be recorded", LIMIT, async || db::tunnel_sessions::recent(db, tunnel_id, 10).await.unwrap().len() >= n).await;
 }
 
 /// 列表裡某條隧道的 `way_in`。/ One tunnel's `way_in` from the list.
@@ -125,7 +126,8 @@ async fn device_ip_on_the_tunnel_list() {
 
     let mut ssh = tunnel_ssh(&lab, &dev.key, port, &boxm);
     let status = lab.app.state.status.clone();
-    wait_for("forward", async || status.listen_ports().is_some_and(|p| p.contains(&port))).await;
+    wait::until_async("forward", LIMIT, async || status.listen_ports().is_some_and(|p| p.contains(&port))).await;
+    recorded(&lab, t.id, 1).await;
 
     let e = endpoint(&lab, &alice.token, t.id).await;
     assert_eq!(e["ip"], "127.0.0.1", "{e}");
@@ -149,9 +151,9 @@ async fn device_ip_on_the_tunnel_list() {
 
     // 斷線：最後已知 IP + 最後看到的時間。/ Offline: last known IP and when it was last seen.
     ssh.kill().await.unwrap();
-    wait_for("forward released", async || !status.listen_ports().is_some_and(|p| p.contains(&port))).await;
+    wait::until_async("forward released", LIMIT, async || !status.listen_ports().is_some_and(|p| p.contains(&port))).await;
     let mut last = Value::Null;
-    wait_for("release recorded", async || {
+    wait::until_async("release recorded", LIMIT, async || {
         last = endpoint(&lab, &alice.token, t.id).await;
         last["live"] == false && last["last_seen_at"].is_string()
     })
@@ -168,8 +170,10 @@ async fn device_ip_on_the_tunnel_list() {
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM telepy_gateway_event WHERE event = 'ip_changed' AND tunnel_id = ?").bind(t.id).fetch_one(&lab.app.state.db.read).await.unwrap()
     };
     let mut ssh = tunnel_ssh(&lab, &dev.key, port, &boxm);
-    wait_for("forward again", async || status.listen_ports().is_some_and(|p| p.contains(&port))).await;
-    wait_for("endpoint live", async || endpoint(&lab, &alice.token, t.id).await["live"] == true).await;
+    wait::until_async("forward again", LIMIT, async || status.listen_ports().is_some_and(|p| p.contains(&port))).await;
+    wait::until_async("endpoint live", LIMIT, async || endpoint(&lab, &alice.token, t.id).await["live"] == true).await;
+    // 「沒有 ip_changed」要等這次連線寫完才算數。/ "No ip_changed" only counts once this connect is stored.
+    recorded(&lab, t.id, 2).await;
     let now = endpoint(&lab, &alice.token, t.id).await;
     assert!(now["public_ip"].is_null(), "{now}");
     assert_eq!(changes().await, 0);
@@ -289,7 +293,8 @@ async fn device_asks_the_lookup_when_whoami_sees_an_internal_address() {
     lab.username(&alice, &dev, "pi").await;
     let state = &lab.app.state;
     let tunnel = db::tunnels::by_id(&state.db, dev.tunnel_id).await.unwrap().unwrap();
-    wait_for("endpoint row", async || endpoint(&lab, &alice.token, dev.tunnel_id).await.is_object()).await;
+    wait::until_async("endpoint row", LIMIT, async || endpoint(&lab, &alice.token, dev.tunnel_id).await.is_object()).await;
+    recorded(&lab, dev.tunnel_id, 1).await;
 
     // 預設是 ipify；測試裡改成本機的假服務，不連外。/ Defaults to ipify; the test points it at the local fake.
     let settings = "/api/site/settings";
@@ -359,7 +364,8 @@ async fn device_facts_and_refresh_now() {
     lab.share(&alice, &dev, &bob, "view", &[pi]).await;
     lab.share(&alice, &dev, &carol, "edit", &[]).await;
     let state = &lab.app.state;
-    wait_for("endpoint row", async || endpoint(&lab, &alice.token, dev.tunnel_id).await.is_object()).await;
+    wait::until_async("endpoint row", LIMIT, async || endpoint(&lab, &alice.token, dev.tunnel_id).await.is_object()).await;
+    recorded(&lab, dev.tunnel_id, 1).await;
     let path = format!("/api/reverse/server/{}/probe", dev.tunnel_id);
 
     // VIEW / EDIT 不能叫裝置跑腳本。/ VIEW and EDIT sharees cannot make the device run the script.
@@ -436,7 +442,7 @@ async fn device_facts_and_refresh_now() {
     // 離線：409。/ Offline: 409.
     lab.disconnect_device(&dev).await;
     let status = state.status.clone();
-    wait_for("forward released", async || !status.listen_ports().is_some_and(|p| p.contains(&dev.reverse_port))).await;
+    wait::until_async("forward released", LIMIT, async || !status.listen_ports().is_some_and(|p| p.contains(&dev.reverse_port))).await;
     let r = lab.app.post(&path, Some(&alice.token), serde_json::json!({})).await;
     assert_eq!(r.status, 409, "{}", r.text);
     assert_eq!(r.json["code"], "device_offline");

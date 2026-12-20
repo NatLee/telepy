@@ -21,10 +21,9 @@ use p256::{PublicKey, SecretKey};
 use serde_json::{json, Value};
 use sha2::Sha256;
 use telepy_server::webhooks::{Event, Kind, TunnelRef};
-use common::lab::{free_port, Lab, LabKey};
-use std::process::Stdio;
+use common::lab::{free_port, Lab};
+use common::wait::{self, LIMIT};
 use telepy_server::{db, monitor::runner};
-use tokio::process::{Child, Command};
 
 #[derive(Clone, Debug)]
 struct Got {
@@ -91,14 +90,10 @@ async fn login(app: &common::TestApp, username: &str) -> (String, String) {
     (r.json["access_token"].as_str().unwrap().to_string(), r.json["refresh_token"].as_str().unwrap().to_string())
 }
 
-/// 等收件匣有 `n` 則（推播是背景送的）。/ Wait until the inbox holds `n` (pushes go out in the background).
-async fn wait_for(inbox: &Inbox, n: usize) -> Vec<Got> {
-    for _ in 0..100 {
-        if inbox.lock().unwrap().len() >= n {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+/// 等收件匣有 `n` 則（推播是背景送的），回傳那時收件匣的內容。
+/// Wait until the inbox holds `n` (pushes go out in the background) and return what it holds then.
+async fn received(inbox: &Inbox, n: usize) -> Vec<Got> {
+    wait::until(&format!("{n} pushes at the push service"), LIMIT, || inbox.lock().unwrap().len() >= n).await;
     inbox.lock().unwrap().clone()
 }
 
@@ -146,7 +141,7 @@ async fn pushes_are_encrypted_signed_filtered_and_end_with_the_sign_in() {
     // 新裝置登入 → 推到手機：解得開、VAPID 驗得過、標題是 App 名稱、內文是那台裝置的語言。
     // A new-device sign-in reaches the phone: it decrypts, VAPID verifies, the title is the app name, the body in the device's language.
     app.state.webhooks.emit(Event::new(Kind::AccountSignInNewDevice).to([bob_id], None).data(json!({"ip": "203.0.113.9", "device": "Firefox on Linux", "method": "password"})));
-    let got = wait_for(&inbox, 1).await;
+    let got = received(&inbox, 1).await;
     assert_eq!((got.len(), got[0].path.as_str()), (1, "ok/phone"));
     let h = &got[0].headers;
     assert_eq!((h["content-encoding"].to_str().unwrap(), h["ttl"].to_str().unwrap(), h["urgency"].to_str().unwrap(), h["topic"].to_str().unwrap()), ("aes128gcm", "86400", "high", "sign-in"));
@@ -162,13 +157,13 @@ async fn pushes_are_encrypted_signed_filtered_and_end_with_the_sign_in() {
     let msg = phone.open(&got[0].body);
     assert_eq!((msg["title"].as_str(), msg["tag"].as_str()), (Some("Telepy"), Some("sign-in")));
     assert!(msg["body"].as_str().unwrap().contains("203.0.113.9"), "{msg}");
-    let r = app.get("/api/push", Some(&bob)).await;
-    assert!(r.json["subscriptions"][0]["last_success_at"].is_string(), "the success is recorded");
+    // 成功是送達之後才記的（背景）：等記下來的結果。/ The success is recorded after delivery, in the background: wait for it.
+    wait::until_async("the push success to be recorded", LIMIT, async || app.get("/api/push", Some(&bob)).await.json["subscriptions"][0]["last_success_at"].is_string()).await;
 
     // 等核准的指令：預設不寫內容；這台裝置打開「顯示指令」才寫。/ An approval request hides the command unless this device shows it.
     let approval = |id: i64| Event::new(Kind::CommandApprovalRequested).tunnel_ref(lab()).to([bob_id], None).data(json!({"request_id": id, "by": "alice", "account": "root", "command": "rm -rf /tmp/x"})).link("/tunnels/commands?tunnel=7");
     app.state.webhooks.emit(approval(41));
-    let got = wait_for(&inbox, 2).await;
+    let got = received(&inbox, 2).await;
     let msg = phone.open(&got[1].body);
     assert_eq!((msg["tag"].as_str(), msg["path"].as_str()), (Some("command-41"), Some("/tunnels/commands?tunnel=7")));
     assert!(!msg["body"].as_str().unwrap().contains("rm -rf"), "{msg}");
@@ -176,7 +171,7 @@ async fn pushes_are_encrypted_signed_filtered_and_end_with_the_sign_in() {
     let r = app.patch(&format!("/api/push/subscriptions/{sub_id}"), Some(&bob), json!({"details": true})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     app.state.webhooks.emit(approval(42));
-    let got = wait_for(&inbox, 3).await;
+    let got = received(&inbox, 3).await;
     assert!(phone.open(&got[2].body)["body"].as_str().unwrap().contains("rm -rf /tmp/x"));
 
     // 狀態事件這一步不推；關掉那個事件的桌面通知就不推；站台關掉就全部不推。
@@ -198,7 +193,7 @@ async fn pushes_are_encrypted_signed_filtered_and_end_with_the_sign_in() {
     // 測試推播；別人的裝置是 404。/ A test push; someone else's device is a 404.
     let r = app.post(&format!("/api/push/subscriptions/{sub_id}/test"), Some(&bob), json!({})).await;
     assert_eq!((r.status, r.json["outcome"].as_str()), (StatusCode::OK, Some("sent")), "{}", r.text);
-    let got = wait_for(&inbox, 4).await;
+    let got = received(&inbox, 4).await;
     assert_eq!(phone.open(&got[3].body)["tag"], "push-test");
     assert_eq!(app.post(&format!("/api/push/subscriptions/{sub_id}/test"), Some(&admin), json!({})).await.status, StatusCode::NOT_FOUND);
     assert_eq!(app.patch(&format!("/api/push/subscriptions/{sub_id}"), Some(&admin), json!({"details": false})).await.status, StatusCode::NOT_FOUND);
@@ -220,49 +215,31 @@ async fn pushes_are_encrypted_signed_filtered_and_end_with_the_sign_in() {
     let r = app.post("/api/push/subscriptions", Some(&bob_laptop), json!({"endpoint": format!("{base}gone/old"), "keys": old.keys()})).await;
     assert_eq!(r.json["subscriptions"].as_array().unwrap().len(), 2);
     app.state.webhooks.emit(approval(44));
-    wait_for(&inbox, 6).await;
-    settle().await;
-    let r = app.get("/api/push", Some(&bob)).await;
-    assert_eq!(r.json["subscriptions"].as_array().unwrap().iter().map(|s| s["id"].as_i64().unwrap()).collect::<Vec<_>>(), vec![sub_id]);
+    received(&inbox, 6).await;
+    // 410 之後才刪（背景）：等到清單只剩手機那一筆。/ The row goes after the 410, in the background: wait until only the phone is left.
+    let ids = async || app.get("/api/push", Some(&bob)).await.json["subscriptions"].as_array().unwrap().iter().map(|s| s["id"].as_i64().unwrap()).collect::<Vec<_>>();
+    wait::until_async("the gone subscription to be removed", LIMIT, async || ids().await == vec![sub_id]).await;
 
     // 登出 → 這台裝置的訂閱跟著刪。/ Signing out removes this device's subscription.
     let r = app.post("/api/auth/logout", None, json!({"refresh": bob_refresh})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
-    let mut left = 1;
-    for _ in 0..50 {
-        left = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM telepy_push_subscription WHERE user_id = ?").bind(bob_id).fetch_one(&app.state.db.read).await.unwrap();
-        if left == 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(left, 0, "a signed-out device gets no more pushes");
+    wait::until_async("a signed-out device's subscription to be removed", LIMIT, async || {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM telepy_push_subscription WHERE user_id = ?").bind(bob_id).fetch_one(&app.state.db.read).await.unwrap() == 0
+    })
+    .await;
     let before = inbox.lock().unwrap().len();
     app.state.webhooks.emit(approval(45));
     settle().await;
     assert_eq!(inbox.lock().unwrap().len(), before);
 }
 
-fn tunnel_ssh(lab: &Lab, key: &LabKey, reverse_port: u16, target_port: u16) -> Child {
-    Command::new("ssh")
-        .args(["-F", "/dev/null", "-N", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes"])
-        .args(["-o", "ExitOnForwardFailure=yes", "-o", "LogLevel=ERROR", "-i"])
-        .arg(&key.path)
-        .args(["-p", &lab.gw_port.to_string(), "-R", &format!("*:{reverse_port}:127.0.0.1:{target_port}"), "telepy@127.0.0.1"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap()
-}
-
-/// 監控迴圈推 n 輪（去彈跳要連兩輪），再等背景的推播送完。/ Step the monitor n cycles, then let the pushes go out.
+/// 監控迴圈推 n 輪（去彈跳要連兩輪）。推播在背景送：該到的用 `received` 等，不該到的用 `settle` 看一段時間。
+/// Step the monitor n cycles (debounce needs two in a row). Pushes go out in the background: wait for the expected
+/// ones with `received`, watch for unexpected ones over `settle`.
 async fn step(lab: &Lab, r: &mut runner::Runner, n: usize) {
     for _ in 0..n {
         runner::cycle(&lab.app.state, r).await.unwrap();
     }
-    tokio::time::sleep(Duration::from_millis(400)).await;
 }
 
 /// 實驗室使用者的網頁登入（推播訂閱要綁在一個登入上）。/ A web sign-in for a lab user (subscriptions belong to one).
@@ -304,37 +281,36 @@ async fn status_pushes_wait_follow_the_audience_and_stop_at_the_hourly_cap() {
     .await
     .unwrap();
     let sshd = lab.machine("dev", &[], false).await;
-    let status = lab.app.state.status.clone();
-    let wait_listen = |up: bool| {
-        let status = status.clone();
-        async move {
-            while status.listen_ports().is_some_and(|p| p.contains(&port)) != up {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-            }
-        }
-    };
+    // 裝置那端的 ssh -NR：回傳時 forward 已註冊；斷掉後等 forward 放掉。
+    // The device's ssh -NR returns once the forward is registered; after a kill, wait until the forward is released.
+    let no_pin = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"].map(String::from);
+    let connect = || lab.spawn_tunnel_to(&key, port, sshd.port, "dev", lab.gw_port, &no_pin);
+    let released = || wait::until("dev's forward to be released", LIMIT, || !lab.app.state.status.listen_ports().is_some_and(|p| p.contains(&port)));
     let mut mon = runner::Runner::default();
     step(&lab, &mut mon, 2).await;
-    let mut ssh = tunnel_ssh(&lab, &key, port, sshd.port);
-    wait_listen(true).await;
+    let mut ssh = connect().await;
     step(&lab, &mut mon, 3).await;
+    // 沒有推播就沒有「送完了」可以等：看一段時間。/ No push means no "done" to wait for: watch for a while.
+    settle().await;
     assert_eq!(inbox.lock().unwrap().len(), 0, "coming up for the first time is not news");
 
     // 斷線 → 離線推播（只給看得到這條隧道的 alice）；回來 → 上線推播。/ Down → offline (alice only); back → online.
     ssh.kill().await.unwrap();
-    wait_listen(false).await;
+    released().await;
     step(&lab, &mut mon, 3).await;
-    let got = wait_for(&inbox, 1).await;
+    received(&inbox, 1).await;
+    // alice 的到了；bob 的（若有）在另一個背景工作裡：再看一段時間。/ alice's arrived; bob's, if any, has its own task: watch a while.
+    settle().await;
+    let got = inbox.lock().unwrap().clone();
     assert_eq!(got.len(), 1, "bob cannot see alice's tunnel");
     assert_eq!(got[0].path, "ok/alice");
     let off = phone.open(&got[0].body);
     assert_eq!((off["tag"].clone(), off["path"].clone()), (json!(format!("tunnel-{}", t.id)), json!(format!("/tunnels/{}", t.id))));
     assert_eq!(off["body"], format!("dev is offline (port {port})"));
 
-    let mut ssh = tunnel_ssh(&lab, &key, port, sshd.port);
-    wait_listen(true).await;
+    let mut ssh = connect().await;
     step(&lab, &mut mon, 3).await;
-    let got = wait_for(&inbox, 2).await;
+    let got = received(&inbox, 2).await;
     assert_eq!(phone.open(&got[1].body)["body"], format!("dev is back online (port {port})"));
 
     // 每小時上限：已經送了 2 則，上限 2 → 下一次變化只送一則「還有更多」，之後都不送。
@@ -342,13 +318,12 @@ async fn status_pushes_wait_follow_the_audience_and_stop_at_the_hourly_cap() {
     let r = lab.app.post("/api/site/settings", Some(&lab.admin_token), json!({"notify_push_per_hour": 2})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     ssh.kill().await.unwrap();
-    wait_listen(false).await;
+    released().await;
     step(&lab, &mut mon, 3).await;
-    let got = wait_for(&inbox, 3).await;
+    let got = received(&inbox, 3).await;
     let held = phone.open(&got[2].body);
     assert_eq!(held["tag"], "status-held", "{held}");
-    let _ssh = tunnel_ssh(&lab, &key, port, sshd.port);
-    wait_listen(true).await;
+    let _ssh = connect().await;
     step(&lab, &mut mon, 3).await;
     settle().await;
     assert_eq!(inbox.lock().unwrap().len(), 3, "nothing more this hour");
