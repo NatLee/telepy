@@ -12,16 +12,16 @@ import { Cpu, Fingerprint, KeyRound, Network, PlugZap, ShieldCheck, UserCheck, t
 import { FlowNow, FlowSteps } from "@/components/flow/PathFlow";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { SCRIPT_STEPS, scriptProgress, type JoinPhase } from "@/lib/joinScript";
+import { SCRIPT_STEPS, SCRIPT_STEPS_WINDOWS, scriptProgress, type JoinPhase } from "@/lib/joinScript";
 
 const ICONS: LucideIcon[] = [Cpu, Fingerprint, Network, PlugZap, KeyRound, ShieldCheck, UserCheck];
 
-export function JoinScriptFlow({ phase, hasTunnel, expired = false, account, deviceName, className }: { phase: JoinPhase; hasTunnel: boolean; expired?: boolean; account?: string | null; deviceName?: string | null; className?: string }) {
+export function JoinScriptFlow({ phase, hasTunnel, expired = false, account, deviceName, windows = false, className }: { phase: JoinPhase; hasTunnel: boolean; expired?: boolean; account?: string | null; deviceName?: string | null; windows?: boolean; className?: string }) {
     const { t } = useI18n();
     const p = scriptProgress(phase, hasTunnel, expired);
     // 句子中間用小寫的「this device」（英文）。/ Mid-sentence, so the lower-case "this device" (English).
     const vars = { account: account || "…", device: deviceName || t("join.thisDeviceInline") };
-    const steps = SCRIPT_STEPS.map((key, i) => {
+    const steps = (windows ? SCRIPT_STEPS_WINDOWS : SCRIPT_STEPS).map((key, i) => {
         const Icon = ICONS[i];
         return (
             <span key={key} className="flex items-start gap-2">

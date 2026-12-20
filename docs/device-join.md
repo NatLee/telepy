@@ -2,7 +2,7 @@
 
 <p align="center"><b>English</b> | <a href="./device-join.zh-TW.md">繁體中文</a> | <a href="./device-join.ja.md">日本語</a></p>
 
-Adding a Linux machine, a Mac or an OpenWrt router to Telepy takes one line. You paste it on the device, and a small script looks at what the device has, sets up a key and a reverse tunnel that runs as a service, and only calls it done once Telepy has really logged in through that tunnel.
+Adding a Linux machine, a Mac, an OpenWrt router or a Windows PC to Telepy takes one line. You paste it on the device, and a small script looks at what the device has, sets up a key and a reverse tunnel that runs as a service, and only calls it done once Telepy has really logged in through that tunnel.
 
 The device only ever dials out to Telepy, so nothing is opened on its router. The command works once, expires after 30 minutes, and can only add a device to your own account.
 
@@ -10,13 +10,13 @@ The device only ever dials out to Telepy, so nothing is opened on its router. Th
 
 This page walks through running it, what it leaves on the device and how to remove it, then the special cases: OpenWrt and Dropbear, devices without a usable SSH client, networks that block the SSH port, and compat mode. If it has already failed on you, jump to [When it fails](#8-when-it-fails).
 
-Windows isn't covered here: the script doesn't run there, so use **Step by step** instead.
+Windows has a command of its own, a PowerShell script that does the same steps with Windows' own OpenSSH: see [Windows](#1c-windows).
 
 ## 1. Run it
 
 ### Get the command
 
-1. Go to **Tunnels → Create Tunnel** and keep **One command (Linux / macOS / OpenWrt)** selected. It's the default.
+1. Go to **Tunnels → Create Tunnel** and keep **One command (Linux / macOS / OpenWrt / Windows)** selected. It's the default.
 2. Optionally give the device a name. Under **Your SSH keys on this device**, **Install my keys** puts your personal keys on the device as soon as it connects, so you can ssh in from your own computer.
 3. There is nothing to choose for how the device reaches Telepy: it is always **automatic**, the SSH port first and the web port when that is blocked. See [Networks that block the SSH port](#5-networks-that-block-the-ssh-port).
 4. Click **Create the command**.
@@ -45,6 +45,27 @@ The page has it under **Test first without using the command**:
 ```sh
 curl -fsSL '<telepy>/api/join/install.sh' -o /tmp/telepy-join.sh && sh /tmp/telepy-join.sh --check
 ```
+
+### When the SSH server is missing
+
+Telepy logs in through the device's own SSH server, so the script needs one. When nothing at all answers on the SSH port (the connection is refused, or nothing listens there), it says what is missing, why, and the exact commands, then asks:
+
+```text
+Missing: an SSH server (nothing answers on port 22 and none is installed): OpenSSH's server, from apt
+  Why: Telepy logs in to this machine through its own SSH server; it is one more service that listens for logins.
+  The commands: sudo apt-get update && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server && sudo systemctl enable --now …
+  This runs with sudo, which may ask for your password. By default it listens on port 22 on every network interface, …
+Run them now? [Y/n]
+```
+
+- Enter or `y` runs them; the script then looks at the SSH server again and carries on.
+- `n` stops, and nothing is installed. The commands stay on the screen for you to run.
+- With no terminal to ask on (automation, or `ssh host 'curl … | sh'` without `-t`), it doesn't ask and never assumes yes: it stops with the commands. Add `--yes` to the join command to install without asking.
+- A server that is installed but not running is only started. When Dropbear is what the device has, that's the one; OpenSSH is never offered next to it. A server running on another port is left alone: pass `--ssh-port`.
+- It installs only through package managers it knows (apt, dnf / yum, zypper, pacman, apk, opkg; on OpenWrt, Dropbear). Elsewhere, and on a Mac (Remote Login), it only says what to do.
+- `--check` only reports what it would offer.
+
+Telepy needs no open port for that server: the tunnel brings its logins in from 127.0.0.1, so a firewall may keep port 22 closed.
 
 ### What happens on the device
 
@@ -165,6 +186,41 @@ How you'll recognise it:
 - On the device it's `~/.ssh/telepy-<id>-ws.bin`, run directly by the service, with no wrapper.
 - The install record says `CLIENT=builtin (…)`. The join facts say `client: builtin (…)`, which the page shows as **Built-in client**.
 - Telepy reads its command line the way it reads `ssh -R` when it surveys the device, renames the service, switches the way in or deletes the tunnel: the key from `--identity`, the forward from `--forward`, the server from `--server` (another server's port is never touched) and the known_hosts from `--known-hosts`.
+
+## 1c. Windows
+
+Windows 10 1809 or later and Windows Server 2019 or later get their own command. In **One command**, pick **Windows** above the command, and paste it into PowerShell or a Command Prompt on the PC:
+
+```bat
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm -UseBasicParsing '<telepy>/api/join/install.ps1'))) -Token tpj_…"
+```
+
+It goes through the same steps as the Linux script, with Windows' own OpenSSH (`C:\Windows\System32\OpenSSH`), and only says Done once Telepy has logged in through the tunnel. For now the tunnel uses the SSH port only.
+
+### Administrator or not
+
+Like sudo on Linux, the window decides:
+
+- A window opened with **Run as administrator**: the tunnel becomes a scheduled task (`\Telepy\telepy-<id>`) that starts at boot and runs as you, without storing your password.
+- A normal window: the tunnel starts when you sign in (a value under your `HKCU\…\Run` key) and runs while you are signed in.
+
+An administrator's keys are special on Windows: Windows' sshd reads the keys of every administrator from one file, `C:\ProgramData\ssh\administrators_authorized_keys`, which only an elevated window may change. So for an administrator's account in a normal window, the script asks Windows for permission (UAC) before it uses the command, and the join goes on in the elevated window. Saying no changes nothing, and the command stays unused.
+
+### When OpenSSH Server is missing
+
+Windows doesn't turn its OpenSSH Server on by default. As on Linux, the script says what is missing, why and the exact commands, and asks before it runs them:
+
+- not installed: `Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0`, then the next two;
+- installed but not running: `Set-Service -Name sshd -StartupType Automatic; Start-Service -Name sshd`.
+
+They need an administrator, so a normal window shows Windows' permission prompt. With no terminal to ask on it stops; `-Yes` skips the question. Installing it adds a firewall rule that opens port 22 to your network. Telepy doesn't need that rule: `Disable-NetFirewallRule -Name OpenSSH-Server-In-TCP` turns it off.
+
+### Testing first, what stays, removing it
+
+- `-Check` in place of `-Token …` runs the checks without using the command. The page has it under **Test first without using the command**.
+- On the PC: the key `~\.ssh\telepy_tunnel_ed25519`, the gateway's pinned keys in `~\.ssh\telepy_known_hosts`, the launcher `~\.ssh\telepy-<id>.ps1` (a loop around ssh.exe; `telepy-<id>.log` holds the last run's errors), and the task or the Run value. Telepy's service key is appended to the keys file sshd reads.
+- Deleting the tunnel in Telepy with the device clean-up removes the task or the Run value, stops the launcher and its ssh, and removes the files. By hand: `powershell -NoProfile -ExecutionPolicy Bypass -File ~\.ssh\telepy-<id>.ps1 -Uninstall` (the key and its line in the keys file stay, as on Linux).
+- Running a new command on the same account rejoins the same tunnel, because the key is the same.
 
 ## 2. What stays on the device
 
@@ -329,7 +385,7 @@ Most of Telepy works the same on small Dropbear / BusyBox devices:
 | Device facts, LAN scan | The scripts are POSIX / BusyBox-compatible. `ifconfig` stands in when `ip` has no `-o`; without `getent`, names aren't resolved |
 | Renaming the service, switching the way in | Work with procd (`/etc/init.d/telepy-<id>`, the same shape the join installs). Surveying and deleting work too |
 | Remote desktop / browser | Go through the device sshd's direct-tcpip, which Dropbear allows by default |
-| Native Windows | No one-command join; use Step by step |
+| Native Windows | One command (PowerShell, the SSH port only) or Step by step |
 
 One Dropbear limit Telepy works around for you: it refuses exec commands over 9000 bytes.
 
@@ -345,6 +401,8 @@ The script stops with a message that says what to do next. It would rather stop 
 
 Nothing has been registered yet, so fix the cause and run the same command again.
 
+- `nothing was installed: there is no terminal here to ask on` or `nothing was installed (you answered no)`: the SSH server is missing ([When the SSH server is missing](#when-the-ssh-server-is-missing)). Run the commands it printed yourself, or run the join command again on a terminal, or with `--yes` (`-Yes` on Windows).
+- Windows: `the permission prompt was declined` or `Windows cannot ask for permission in this session`: run the command in PowerShell opened with **Run as administrator** ([Administrator or not](#administrator-or-not)).
 - `cannot reach <Telepy address>`: the device can't reach Telepy's web address. With wget or uclient-fetch, https also needs CA certificates (the message names the package for this machine), and a wrong clock breaks TLS too.
 - `no SSH server answers on <address>:<port>`: nothing listens there. Start an SSH server (the message gives this machine's install command), or point the script at the right one with `--ssh-port` / `--ssh-host`. On a Mac, turn on Remote Login under System Settings > General > Sharing.
 - `the SSH server on … answers, but its host key could not be read`: run as root, or install openssh-client (for ssh-keyscan). Typical on OpenWrt without root.
@@ -374,7 +432,7 @@ Nothing has been registered yet, so fix the cause and run the same command again
 
 ## 9. Known limits
 
-- **Windows**: native Windows (PowerShell, scheduled tasks, ACLs) still uses Step by step; the one-command script doesn't run there. Telepy doesn't claim support for anything it hasn't implemented or verified.
+- **Windows**: local accounts only for now; a domain or Entra account stops with a message (use Step by step). The SSH port only, with no web-port helper on Windows devices yet. A join run over SSH in a normal window keeps the tunnel only until that SSH login ends; it starts again when you sign in on the PC. The boot task has been tested starting and carrying the tunnel, not yet across a real reboot. Renaming the service and the device install view aren't available for Windows devices yet.
 - **dbclient-only routers without a built-in client (MIPS)**: they can't reach the gateway until the russh fix ships ([details](#dropbears-client-and-telepys-gateway)). The script says so before using the token; installing the OpenSSH client is enough.
 - **dbclient's known_hosts**: it compares host names only, so one host name can't hold two keys of the same type, and there is no `UserKnownHostsFile` or `HostKeyAlias`. Without `dropbearconvert` (stock OpenWrt has none), keys can't be converted when you switch clients.
 - **Compat mode**: a workaround, not a fix. The SSH heartbeat is off and drops are noticed slowly.
@@ -391,6 +449,8 @@ On real platforms, as of 2026-10-30 (the built-in client on 2026-11-01):
 - **GL.iNet GL-AR750S** (OpenWrt 22.03.4, MIPS, OpenSSH client, Dropbear server): `--check` passed, the ppoll bug was reproduced on real hardware, and a full join in compat mode reached verified, then uninstalled cleanly.
 - **GL.iNet GL-MT3000** (aarch64, OpenSSH client, Dropbear 2024.86): `--check` passed with normal keepalives. Preflight only, no join.
 - **Alpine 3.20** (ash, Dropbear server, OpenSSH client, no procd): joined as a background loop with a crond `@reboot` entry and verified; the uninstall removed the process and the crontab line.
+- **Windows Server 2025** (GitHub's windows-2025 runner, Windows PowerShell 5.1, OpenSSH for Windows 9.5), 2026-12-21: a standard account joined over SSH (a Run value; another startup item next to it kept). With OpenSSH Server stopped and disabled, an administrator's join stopped with no terminal, stopped on `n`, and on `y` started the server and joined as a boot task with `administrators_authorized_keys`; the command stayed unused after the first two. Deleting the tunnel removed the task, the launcher and its ssh.
+- **Debian 13 without an SSH server** (in Docker), 2026-12-21: the served script stopped with no terminal and on `n`, installing nothing and leaving the command unused; on `y` it installed and started OpenSSH and the join was verified.
 
 Telepy's automated tests also run the served script with a real `/bin/sh` against a real gateway on every CI run.
 

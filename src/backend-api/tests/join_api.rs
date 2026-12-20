@@ -80,6 +80,23 @@ async fn one_command_join() {
     let r = app.get("/api/join/install.sh", None).await;
     assert_eq!(r.status, StatusCode::OK);
     assert!(r.text.starts_with("#!/bin/sh") && r.text.contains("TELEPY_URL='http://") && !r.text.contains("${server_url}"), "{}", &r.text[..200]);
+    // Windows：PowerShell 腳本與它的一行指令（PowerShell 與 cmd 都能貼）。只有 ASCII（Windows PowerShell 5.1 把沒標字元集的
+    // 下載當 Latin-1 讀），填值只動 server_url。/ Windows: the PowerShell script and its command (for PowerShell or cmd).
+    // ASCII only (Windows PowerShell 5.1 reads a download without a charset as Latin-1); only server_url is filled in.
+    let created = app.post("/api/reverse/join", Some(&alice.token), json!({})).await;
+    let win = created.json["command_windows"].as_str().unwrap();
+    let win_token = created.json["token"].as_str().unwrap();
+    assert!(win.starts_with("powershell -NoProfile -ExecutionPolicy Bypass -Command \"") && win.ends_with(&format!("/api/join/install.ps1'))) -Token {win_token}\"")), "{win}");
+    assert!(!win.contains('$'), "nothing for an outer PowerShell to expand inside the double quotes: {win}");
+    assert!(created.json["install_url_windows"].as_str().unwrap().ends_with("/api/join/install.ps1"));
+    assert_eq!(app.delete(&format!("/api/reverse/join/{}", created.json["id"].as_str().unwrap()), Some(&alice.token)).await.status, StatusCode::NO_CONTENT);
+    let r = app.get("/api/join/install.ps1", None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(r.text.is_ascii(), "the PowerShell script must stay ASCII");
+    assert!(r.text.contains("$TelepyUrl = 'http://") && !r.text.contains("${server_url}"), "{}", &r.text[..400]);
+    let template = include_str!("../templates/join_install.ps1");
+    assert!(!template.contains("$$"), "safe_substitute turns $$ into $");
+    assert_eq!(r.text.lines().filter(|l| !l.starts_with("# telepy-sha256: ")).count(), template.lines().count(), "the template only gains its checksum line");
 
     // 裝置註冊。/ The device registers.
     let device_key = lab.keygen("pi-device");

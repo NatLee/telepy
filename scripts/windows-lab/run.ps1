@@ -471,8 +471,158 @@ Set-Content -Encoding ASCII "$HOME\scp-notes.ps1" "scp -i $HOME\.ssh\id_ed25519 
     'decoys kept: backup.cmd (-L with the tunnel''s number), scp-notes.ps1 (the key, no -R), a telepy@ process to another port'
 }
 
+# ══ Windows 一行加入 / The Windows one-command join ═══════════════════════════════════════════════════════════════
+# 網頁給的那一行（command_windows）照原樣跑：一般帳號 tpdev 經 SSH（cmd.exe）；管理員 runneradmin 在 OpenSSH Server
+# 停掉時：沒有終端機 → 停、答 n → 停、答 y → 裝好並加入（開機啟動的工作排程、administrators_authorized_keys）。
+# 「答 n / y」要一個真的終端機：第二個 sshd（服務 sshd_lab2，只聽 127.0.0.1:2222）讓 ssh -tt 拿到 ConPTY。
+# The line the page gives (command_windows), run as is: the plain account tpdev over SSH (cmd.exe); the administrator
+# runneradmin with OpenSSH Server stopped: no terminal → stops, "n" → stops, "y" → installs and joins (a boot task,
+# administrators_authorized_keys). Answering needs a real terminal: a second sshd (service sshd_lab2, 127.0.0.1:2222
+# only) gives ssh -tt a ConPTY.
+function NewJoin([string]$Name) {
+    $j = Api Post '/api/reverse/join' @{ name = $Name }
+    Must ($j.command_windows -match '-Token tpj_') "no Windows command: $($j | ConvertTo-Json -Compress)"
+    $j
+}
+function JoinPhase($J) { (Api Get "/api/reverse/join/$($J.id)").phase }
+# 一行文字交給 tpdev 的 cmd.exe（stdin 是空的 = 沒有終端機），等它跑完。/ A line for tpdev's cmd.exe (empty stdin = no
+# terminal), waited for.
+function RunLineAsDev([string]$Line, [string]$Log) {
+    $argLine = ((@('-n') + $DevArgs + @($Line)) | ForEach-Object { QuoteArg $_ }) -join ' '
+    $p = Start-Process $Ssh -ArgumentList $argLine -NoNewWindow -PassThru -Wait -RedirectStandardOutput $Log -RedirectStandardError "$Log.err"
+    [pscustomobject]@{ Code = $p.ExitCode; Text = ((Get-Content $Log -Raw) + (Get-Content "$Log.err" -Raw)) }
+}
+$AdminArgs = @('-i', "$Lab\driver", '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=no', '-o', "UserKnownHostsFile=$Lab\driver_known_hosts", '-o', 'LogLevel=ERROR', '-p', '2222', 'runneradmin@127.0.0.1')
+# runneradmin 經第二個 sshd、帶終端機（-tt）；看到 [Y/n] 才把 $Answer 打進去，stdin 一直開著到結束（stdin 一結束，
+# ssh -tt 就把它當成 Ctrl+C 送過去）。/ runneradmin through the second sshd with a terminal (-tt); $Answer is typed once
+# [Y/n] shows, and stdin stays open to the end (when stdin ends, ssh -tt hands the other side a Ctrl+C).
+function RunLineAsAdminTty([string]$Line, [string]$Answer, [string]$Log) {
+    $psi = [Diagnostics.ProcessStartInfo]::new($Ssh, (((@('-tt') + $AdminArgs + @($Line)) | ForEach-Object { QuoteArg $_ }) -join ' '))
+    $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $p = [Diagnostics.Process]::Start($psi)
+    $errTask = $p.StandardError.ReadToEndAsync()
+    $out = [Text.StringBuilder]::new()
+    $buf = [char[]]::new(4096)
+    $sent = $false
+    $deadline = (Get-Date).AddMinutes(5)
+    $read = $p.StandardOutput.ReadAsync($buf, 0, $buf.Length)
+    while ((Get-Date) -lt $deadline) {
+        if ($read.Wait(500)) {
+            if ($read.Result -eq 0) { break }
+            [void]$out.Append($buf, 0, $read.Result)
+            $read = $p.StandardOutput.ReadAsync($buf, 0, $buf.Length)
+        }
+        if (-not $sent -and (Has (Clean $out.ToString()) '[Y/n]')) { Start-Sleep -Milliseconds 300; $p.StandardInput.Write($Answer); $p.StandardInput.Flush(); $sent = $true }
+    }
+    # Output ended: the command should end too, within what is left of the five minutes.
+    $left = [int][Math]::Max(1000, ($deadline - (Get-Date)).TotalMilliseconds)
+    if (-not $p.WaitForExit($left)) { $p.Kill($true); [void]$out.Append("`n(killed after 5 minutes)") }
+    $p.WaitForExit()
+    $text = Clean ($out.ToString() + $errTask.Result)
+    [IO.File]::WriteAllText($Log, $text)
+    [pscustomobject]@{ Code = $p.ExitCode; Text = $text; Asked = $sent }
+}
+# 終端機的控制序列拿掉。/ Terminal control sequences removed.
+function Clean([string]$Text) { $Text -replace '\x1b\][^\x07]*\x07', '' -replace '\x1b\[[0-9;?]*[A-Za-z]', '' }
+# 終端機會把長行折開：比對時拿掉所有空白。/ A terminal wraps long lines: compare with every space removed.
+function Has([string]$Text, [string]$Needle) { ($Text -replace '\s', '').Contains(($Needle -replace '\s', '')) }
+
+Step 'Join (Windows): a plain account over SSH, the whole join (Run key)' {
+    # Someone's own startup item next to Telepy's: the join must keep it.
+    $null = AsDev '$k = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"; if (-not (Test-Path $k)) { New-Item $k | Out-Null }; Set-ItemProperty -LiteralPath $k -Name LabSentinel -Value "notepad.exe"'
+    $j = NewJoin 'win-join-dev'
+    $r = RunLineAsDev $j.command_windows "$Logs\join-dev.log"
+    Must ($r.Code -eq 0 -and $r.Text -match "Done: 'win-join-dev' is connected and Telepy can log in as tpdev") "exit $($r.Code):`n$($r.Text)"
+    Must ($r.Text -match 'warning: started from an SSH login') "no word about the SSH login:`n$($r.Text)"
+    Must ((JoinPhase $j) -eq 'verified') 'the ticket is not verified'
+    $run = AsDev '(Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run").PSObject.Properties | Where-Object Name -like "Telepy tunnel *" | ForEach-Object { "$($_.Name) = $($_.Value)" }'
+    Must ($run -match 'Telepy tunnel \w+ = .*-File ".*\\telepy-\w+\.ps1"') "no Run value: $run"
+    $sentinel = AsDev '(Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run").LabSentinel'
+    Must ($sentinel -eq 'notepad.exe') "another startup item was lost: '$sentinel'"
+    $script:JoinDevId = (Api Get "/api/reverse/join/$($j.id)").tunnel_id
+    "tunnel $($script:JoinDevId); Run key: $run"
+    ($r.Text -split "`n" | Select-Object -Last 12) -join "`n"
+}
+
+Step 'Join (Windows): second sshd for answering on a terminal, OpenSSH Server stopped' -Critical {
+    $alt = "$env:ProgramData\ssh\sshd_lab2_config"
+    $text = [IO.File]::ReadAllText("$env:ProgramData\ssh\sshd_config")
+    $text = [regex]::Replace($text, '(?ms)^Match .*', '')   # 管理員也讀實驗室的金鑰檔 / administrators read the lab's key file too
+    $text = "Port 2222`nListenAddress 127.0.0.1`n" + [regex]::Replace($text, '(?m)^#?(Port|ListenAddress)\s.*$', '')
+    [IO.File]::WriteAllText($alt, $text)
+    if (-not (Get-Service sshd_lab2 -ErrorAction SilentlyContinue)) {
+        New-Service -Name sshd_lab2 -BinaryPathName "`"$env:WINDIR\System32\OpenSSH\sshd.exe`" -f `"$alt`"" -StartupType Manual | Out-Null
+    }
+    Start-Service sshd_lab2
+    $who = WaitFor 'runneradmin over port 2222' 30 { $o = & $Ssh @AdminArgs whoami 2>&1; if ($LASTEXITCODE -eq 0 -and "$o".Trim() -match '\\runneradmin$') { $o } }
+    Stop-Service sshd -Force
+    Set-Service sshd -StartupType Disabled
+    WaitFor 'port 22 to close' 20 { try { $c = [Net.Sockets.TcpClient]::new('127.0.0.1', 22); $c.Close(); $null } catch { 'closed' } } | Out-Null
+    "driver: $who; sshd stopped and disabled"
+}
+
+Step 'Join (Windows): missing sshd, no terminal = stops, nothing installed or used' {
+    $j = NewJoin 'win-join-admin'
+    $script:AdminJoin = $j
+    $empty = "$Lab\empty.txt"; [IO.File]::WriteAllText($empty, '')
+    $p = Start-Process cmd.exe -ArgumentList "/c $($j.command_windows)" -NoNewWindow -PassThru -Wait -RedirectStandardInput $empty -RedirectStandardOutput "$Logs\join-notty.log" -RedirectStandardError "$Logs\join-notty.err"
+    $out = (Get-Content "$Logs\join-notty.log" -Raw) + (Get-Content "$Logs\join-notty.err" -Raw)
+    Must ($p.ExitCode -ne 0) "exit 0:`n$out"
+    Must ($out -match "Missing: a running SSH server" -and $out -match 'Set-Service -Name sshd -StartupType Automatic; Start-Service -Name sshd' -and $out -match 'no terminal here to ask') "no explanation / commands / reason:`n$out"
+    Must ((Get-Service sshd).Status -ne 'Running') 'sshd was started without asking'
+    Must ((JoinPhase $j) -eq 'waiting') 'the command was used'
+    ($out -split "`n" | Select-String 'Missing|Why|commands|error') -join "`n"
+}
+
+Step 'Join (Windows): missing sshd, answered n = stops, nothing installed or used' {
+    $j = $script:AdminJoin
+    $r = RunLineAsAdminTty $j.command_windows "n`r" "$Logs\join-n.log"
+    # Windows' sshd with a terminal reports exit 0 whatever the command ended with (seen here): the exit code is
+    # checked on the run without a terminal only.
+    Must ($r.Asked -and -not (Has $r.Text 'killed after 5 minutes') -and (Has $r.Text 'you answered no')) "exit $($r.Code), asked: $($r.Asked):`n$($r.Text)"
+    Must ((Get-Service sshd).Status -ne 'Running') 'sshd was started after a no'
+    Must ((JoinPhase $j) -eq 'waiting') 'the command was used'
+    ($r.Text -split "`n" | Select-String 'Missing|Run them|error') -join "`n"
+}
+
+Step 'Join (Windows): missing sshd, answered y = sshd installed, an administrator joins (boot task)' {
+    $j = $script:AdminJoin
+    $r = RunLineAsAdminTty $j.command_windows "y`r" "$Logs\join-y.log"
+    Must ($r.Asked -and -not (Has $r.Text 'killed after 5 minutes') -and (Has $r.Text "Done: 'win-join-admin' is connected and Telepy can log in as runneradmin")) "exit $($r.Code), asked: $($r.Asked):`n$($r.Text)"
+    $svc = Get-Service sshd
+    Must ($svc.Status -eq 'Running' -and $svc.StartType -eq 'Automatic') "sshd: $($svc.Status) $($svc.StartType)"
+    $admin = "$env:ProgramData\ssh\administrators_authorized_keys"
+    $acl = (& icacls.exe $admin) -join '; '
+    Must ((Get-Content $admin -Raw) -match 'telepy-tunnel-') "no service key in $admin"
+    $task = Get-ScheduledTask -TaskPath '\Telepy\' -ErrorAction Stop
+    Must ($task.Triggers[0].CimClass.CimClassName -eq 'MSFT_TaskBootTrigger' -and $task.Principal.LogonType -eq 'S4U') "task: $($task | Format-List | Out-String)"
+    $script:JoinAdminId = (Api Get "/api/reverse/join/$($j.id)").tunnel_id
+    # 工作排程跑的服務不靠那個 SSH 登入：登入結束後通道還在。/ The task's service does not depend on that SSH login:
+    # the tunnel stays up after it ended.
+    Start-Sleep -Seconds 5
+    $t = Api Get "/api/reverse/server/keys/$($script:JoinAdminId)"
+    Must ([bool]$t.way_in.live) 'the tunnel went down with the SSH login'
+    "task $($task.TaskPath)$($task.TaskName) ($($task.State)); acl: $acl"
+    ($r.Text -split "`n" | Select-String 'Missing|Run them|Running|authorized keys|starts at boot|Done') -join "`n"
+}
+
+Step 'Join (Windows): deleting the administrator''s tunnel removes its task and launcher' {
+    Must ([bool]$script:JoinAdminId) 'no tunnel from the administrator''s join'
+    $r = Api Delete "/api/reverse/server/keys/$($script:JoinAdminId)?remove_device_keys=true&remove_service=true"
+    $r | ConvertTo-Json -Depth 8 | Set-Content "$Logs\join-delete-report.json"
+    $svc = @($r.service.accounts)[0]
+    $seen = ($svc.items | ForEach-Object { '{0} {1}: {2}' -f $_.kind, $_.what, $_.detail }) -join "`n"
+    Must ([bool]($svc.items | Where-Object { $_.kind -eq 'removed' -and $_.what -eq 'task' })) "the task was not removed:`n$seen"
+    WaitFor 'the launcher and its ssh to stop' 45 {
+        if (-not (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-\w+\.ps1|-NR 0:127\.0\.0\.1:' })) { 'none' }
+    } | Out-Null
+    Must (-not (Get-ScheduledTask -TaskPath '\Telepy\' -ErrorAction SilentlyContinue)) 'a Telepy task is left'
+    $seen
+}
+
 # ══ 收尾 / Wrap up ═══════════════════════════════════════════════════════════════════════════════════════════════
 foreach ($bg in @($script:DeviceLoop, $script:Decoy)) { if ($bg -and -not $bg.HasExited) { $bg.Kill($true) } }
+Stop-Service sshd_lab2 -ErrorAction SilentlyContinue
 
 $md = [Text.StringBuilder]::new()
 [void]$md.AppendLine('## Windows lab').AppendLine().AppendLine('| | Step | s |').AppendLine('|---|---|---|')

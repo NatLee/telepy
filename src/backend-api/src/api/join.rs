@@ -35,6 +35,7 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(create_rejoin))
         .routes(routes!(ticket_status, revoke_ticket))
         .routes(routes!(install_script))
+        .routes(routes!(install_script_windows))
         .routes(routes!(ws_client))
         .routes(routes!(carrier_binary))
         .routes(routes!(carrier_sha))
@@ -47,6 +48,8 @@ pub fn router() -> OpenApiRouter<AppState> {
 type SoftQuery = Query<HashMap<String, String>>;
 
 const INSTALL: &str = include_str!("../../templates/join_install.sh");
+/// Windows 的一行加入（PowerShell；只有 ASCII，見檔頭）。/ The Windows one-command join (PowerShell; ASCII only, see its header).
+const INSTALL_PS: &str = include_str!("../../templates/join_install.ps1");
 /// SSH over WebSocket 的裝置端小程式（純 python3 標準函式庫）。/ The device-side WebSocket carrier (python3 stdlib only).
 pub const WS_CLIENT: &str = include_str!("../../templates/telepy_ws.py");
 
@@ -134,6 +137,26 @@ pub fn install_command(base: &str, token: &str, sudo: bool, transport: &str) -> 
     format!("curl -fsSL '{base}/api/join/install.sh' | {}sh -s -- --token {token}{flag}", if sudo { "sudo " } else { "" })
 }
 
+/// Windows 的一行指令：在 PowerShell 或 cmd 貼上都能跑（開一個自己的 PowerShell，所以腳本可以用結束碼結束）。視窗是否
+/// 「以系統管理員身分執行」決定層級，就像 sudo：開機就啟動的工作排程，或登入時啟動。Windows 裝置目前只走 SSH 的 port。
+/// The Windows command: works pasted into PowerShell or cmd (it starts a PowerShell of its own, so the script may end
+/// with an exit code). Whether the window runs as administrator decides the level, like sudo: a task at boot, or at
+/// sign-in. Windows devices use the SSH port only for now.
+pub fn install_command_windows(base: &str, token: &str) -> String {
+    format!(
+        "powershell -NoProfile -ExecutionPolicy Bypass -Command \"[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm -UseBasicParsing '{base}/api/join/install.ps1'))) -Token {token}\""
+    )
+}
+
+/// 加入指令的欄位（新加入與重新加入共用）。/ The command fields of a join answer (new join and rejoin alike).
+fn insert_commands(o: &mut serde_json::Map<String, Value>, base: &str, token: &str, transport: &str) {
+    o.insert("install_url".into(), json!(format!("{base}/api/join/install.sh")));
+    o.insert("command".into(), json!(install_command(base, token, true, transport)));
+    o.insert("command_no_sudo".into(), json!(install_command(base, token, false, transport)));
+    o.insert("install_url_windows".into(), json!(format!("{base}/api/join/install.ps1")));
+    o.insert("command_windows".into(), json!(install_command_windows(base, token)));
+}
+
 /// 重新加入的指令碰到別的金鑰：說清楚什麼都沒做、為什麼、該怎麼辦。/ A rejoin met another key: nothing was done, why,
 /// and what to do instead.
 pub fn rejoin_mismatch(tunnel: &str) -> String {
@@ -183,9 +206,7 @@ async fn create_ticket(State(state): State<AppState>, AuthUser(user): AuthUser, 
     let mut v = ticket_json(&t);
     if let Some(o) = v.as_object_mut() {
         o.insert("token".into(), json!(token));
-        o.insert("install_url".into(), json!(format!("{base}/api/join/install.sh")));
-        o.insert("command".into(), json!(install_command(&base, &token, true, &t.transport)));
-        o.insert("command_no_sudo".into(), json!(install_command(&base, &token, false, &t.transport)));
+        insert_commands(o, &base, &token, &t.transport);
     }
     Ok((StatusCode::CREATED, Json(v)))
 }
@@ -213,9 +234,7 @@ async fn create_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, 
     let mut v = ticket_json(&t);
     if let Some(o) = v.as_object_mut() {
         o.insert("token".into(), json!(token));
-        o.insert("install_url".into(), json!(format!("{base}/api/join/install.sh")));
-        o.insert("command".into(), json!(install_command(&base, &token, true, &t.transport)));
-        o.insert("command_no_sudo".into(), json!(install_command(&base, &token, false, &t.transport)));
+        insert_commands(o, &base, &token, &t.transport);
         o.insert("tunnel_name".into(), json!(tunnel.host_friendly_name));
         o.insert("level".into(), json!(level));
     }
@@ -295,6 +314,15 @@ async fn install_script(State(state): State<AppState>, headers: HeaderMap) -> Re
     let mut m = HashMap::new();
     m.insert("server_url", base_url(&state, &headers));
     text(StatusCode::OK, join::with_checksum(&join_script_text(&m)))
+}
+
+/// Windows 版：同樣的伺服器網址、同樣的校驗行（PowerShell 的註解）。/ The Windows one: the same server URL and checksum line
+/// (a PowerShell comment).
+#[utoipa::path(get, path = "/api/join/install.ps1", tag = "Device join", responses((status = 200, description = "The Windows PowerShell install script (run with -Token, or -Check for a preflight without a token). ASCII only; its last line is `# telepy-sha256: <hex>` over everything before it", content_type = "text/plain", body = String)))]
+async fn install_script_windows(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let mut m = HashMap::new();
+    m.insert("server_url", base_url(&state, &headers));
+    text(StatusCode::OK, join::with_checksum(&crate::scripts::safe_substitute(INSTALL_PS, &m)))
 }
 
 /// 預檢用的 gateway 資料（公開：位址、port、帳號、host key、WebSocket 位址都不是祕密）。腳本在**消耗 token 之前**
@@ -690,7 +718,7 @@ async fn advance(state: &AppState, t: Ticket) -> Ticket {
     current
 }
 
-#[utoipa::path(get, path = "/api/join/{token}/status", tag = "Device join", params(("token" = String, Path, description = "Join token"), ("soft" = Option<String>, Query, description = "1 = always 200 with STATUS=<code> first")), responses((status = 200, description = "KEY=value lines: PHASE (waiting | registered | connected | verified | failed), DETAIL, TUNNEL_ID", content_type = "text/plain", body = String), (status = 404, description = "ERROR=…", content_type = "text/plain", body = String)))]
+#[utoipa::path(get, path = "/api/join/{token}/status", tag = "Device join", params(("token" = String, Path, description = "Join token"), ("soft" = Option<String>, Query, description = "1 = always 200 with STATUS=<code> first")), responses((status = 200, description = "KEY=value lines: PHASE (waiting | registered | connected | verified | failed), DETAIL, TUNNEL_ID, TRANSPORT (the way the command asks for: ssh | websocket | auto)", content_type = "text/plain", body = String), (status = 404, description = "ERROR=…", content_type = "text/plain", body = String)))]
 async fn device_status(State(state): State<AppState>, Path(token): Path<String>, Query(q): SoftQuery) -> Response {
     let soft = join::wants_soft(&q);
     let Some(t) = state.join.by_token(&token) else {
@@ -700,7 +728,9 @@ async fn device_status(State(state): State<AppState>, Path(token): Path<String>,
     let phase = serde_json::to_value(t.phase).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
     answer(
         StatusCode::OK,
-        join::kv_lines(&[("PHASE", phase), ("DETAIL", t.detail.clone().unwrap_or_default()), ("TUNNEL_ID", t.tunnel_id.map(|i| i.to_string()).unwrap_or_default())]),
+        // TRANSPORT：這張指令要的方式（ssh / websocket / auto），Windows 的腳本在用掉 token 前先看（它只走 SSH 的 port）。
+        // TRANSPORT: the way this command asks for; the Windows script reads it before it uses the token (SSH port only).
+        join::kv_lines(&[("PHASE", phase), ("DETAIL", t.detail.clone().unwrap_or_default()), ("TUNNEL_ID", t.tunnel_id.map(|i| i.to_string()).unwrap_or_default()), ("TRANSPORT", t.transport.clone())]),
         soft,
     )
 }

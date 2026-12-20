@@ -8,6 +8,7 @@
  * wide enough, a row on top otherwise. The header's "More" is the list's quick-access menu (its page items switch tabs
  * here). Sharing, login accounts, scripts, SSH config and delete stay the existing dialogs.
  */
+import { platformOf } from "@/lib/devicePlatforms";
 import React, { useRef } from "react";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -210,7 +211,7 @@ export function TunnelPageView() {
                                 one-line command bound to this tunnel (owner / Admin). */}
                             {manager && (
                                 <Section icon={<RotateCcw />} title={t("join.rejoin.title")} description={t("join.rejoin.description")}>
-                                    <RejoinPanel tunnelId={tunnel.id} name={tunnel.host_friendly_name} online={page.online} />
+                                    <RejoinPanel tunnelId={tunnel.id} name={tunnel.host_friendly_name} online={page.online} windows={platformOf(tunnel.endpoint?.facts) === "windows"} />
                                 </Section>
                             )}
                             {/* 重新安裝：在裝置上跑的腳本（擁有者 / Admin）。/ Reinstalling: the device-side scripts (owner / Admin). */}

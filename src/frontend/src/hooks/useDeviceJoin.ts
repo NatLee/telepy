@@ -46,6 +46,9 @@ export interface JoinCommand extends JoinTicket {
     install_url: string;
     command: string;
     command_no_sudo: string;
+    /** Windows 的腳本與一行指令（PowerShell 或 cmd 都能貼；舊的後端沒有）。/ The Windows script and command (an older backend has none). */
+    install_url_windows?: string;
+    command_windows?: string;
     /** 重新加入的是哪條通道（只有通道頁發的才有）。/ The tunnel a rejoin command is bound to. */
     rejoin?: number | null;
     /** 上次盤點看到的服務層級：system 要 sudo、user 不必、null 不知道。/ The service level the last survey saw. */

@@ -41,7 +41,7 @@ export const PLATFORMS: Platform[] = [
     { id: "macos", join: "service", scripts: ["autossh", "ssh", "docker", "compose"], web: true },
     { id: "raspberrypi", join: "service", scripts: ["service", "autossh", "ssh", "docker", "compose"], web: true },
     { id: "openwrt", join: "service", scripts: [], web: true },
-    { id: "windows", join: "no", scripts: ["windows"], web: false },
+    { id: "windows", join: "service", scripts: ["windows"], web: false },
     { id: "docker", join: "no", scripts: ["docker", "compose"], web: false },
     { id: "unix", join: "untested", scripts: ["ssh", "autossh"], web: true },
 ];

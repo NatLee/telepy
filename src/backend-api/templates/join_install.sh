@@ -31,6 +31,9 @@
 # Options:
 #   --token TOKEN            join token from Telepy (required unless --check; single use, expires after 30 minutes)
 #   --check                  preflight only: detect, check the SSH server and the gateway, print a report; uses no token
+#   --yes                    install what is missing without asking (today: an SSH server when none answers); without it
+#                            the script says what is missing, why and the exact commands, and asks on the terminal —
+#                            with no terminal to ask it stops with those commands and installs nothing
 #   --user NAME              account Telepy logs in to (default: the user who ran sudo, else the current user)
 #   --ssh-port PORT          port of this machine's SSH server (default: detected, else 22)
 #   --ssh-host ADDR          address the SSH server listens on (default: detected; 127.0.0.1 when it listens everywhere)
@@ -149,6 +152,8 @@ Join this machine to Telepy as a device.
 
   --token TOKEN           join token from Telepy (required unless --check; single use)
   --check                 preflight only (no token used): what this machine has, SSH server, gateway, keepalive
+  --yes                   when something is missing that Telepy can install (an SSH server), install it without
+                          asking; without --yes the script asks on the terminal, and stops when there is none
   --user NAME             account Telepy logs in to (default: the user who ran sudo, else the current user)
   --ssh-port PORT         port of this machine's SSH server (default: detected, else 22)
   --ssh-host ADDR         address the SSH server listens on (default: detected)
@@ -187,8 +192,8 @@ with_timeout() {
     return "$wt_rc"
 }
 
-# The command that installs a component on THIS system (package names differ per manager). Only ever printed in a hint:
-# this script installs nothing itself. Like tailscale's install.sh the manager comes from what is on the PATH, not from
+# The command that installs a component on THIS system (package names differ per manager), printed in a hint. (What
+# the script may install itself after asking is in sshd_fix.) Like tailscale's install.sh the manager comes from what is on the PATH, not from
 # the distro name, so an unknown distro still gets a usable hint.
 pkg_hint() {
     case "$PKG" in
@@ -201,6 +206,200 @@ pkg_hint() {
         brew) case "$1" in curl) p=curl ;; openssh) p=openssh ;; dropbear) p=dropbear ;; ca) p=ca-certificates ;; sshd) p="(turn on Remote Login in System Settings)" ;; esac; printf 'brew install %s' "$p" ;;
         pkg) case "$1" in curl) p=curl ;; openssh) p=openssh-portable ;; dropbear) p=dropbear ;; ca) p=ca_root_nss ;; sshd) p="(enable sshd in /etc/rc.conf)" ;; esac; printf 'pkg install %s' "$p" ;;
         *) printf 'install %s with this system'"'"'s package manager' "$1" ;;
+    esac
+}
+
+# --- something missing that Telepy can install: say, ask, and only then do it ----------------------------------------
+# Asked on the terminal (/dev/tty: `curl | sh` reads the script from stdin). 0 = yes. Enter is yes ([Y/n]); end of input
+# is no. --yes answers yes without asking. No terminal to ask (automation, `ssh host 'curl … | sh'` without -t, a
+# container without -t) = no, with ASK_NO_TTY=1: nothing is ever installed on an unanswered question.
+ask_yes() {
+    ASK_NO_TTY=0
+    [ "$YES" -eq 0 ] || return 0
+    if ! (exec </dev/tty >/dev/tty) 2>/dev/null; then ASK_NO_TTY=1; return 1; fi
+    printf '%s [Y/n] ' "$1" >/dev/tty
+    ay_answer=n
+    IFS= read -r ay_answer </dev/tty || ay_answer=n
+    case "$ay_answer" in ""|[Yy]|[Yy][Ee][Ss]) return 0 ;; esac
+    return 1
+}
+
+# offer_fix WHAT WHY COMMANDS [NOTE]: something this machine lacks. Says what is missing, why Telepy needs it and the
+# exact commands, then runs them only when the answer is yes (or --yes). No, or no terminal to ask: stops here with the
+# commands to run by hand. --check only reports. Returns 0 once the commands ran without an error.
+offer_fix() {
+    say ""
+    say "Missing: $1"
+    say "  Why: $2"
+    say "  The commands: $3"
+    [ -z "${4:-}" ] || say "  $4"
+    if [ "$CHECK_ONLY" -eq 1 ]; then
+        note "(--check installs nothing; the join command offers this and asks first)"
+        return 1
+    fi
+    if ask_yes "Run them now?"; then
+        step "Running: $3"
+        # stdin = nothing: with `curl | sh` it is the rest of this script, which a package manager must not read.
+        if sh -c "$3" </dev/null; then return 0; fi
+        die "that did not work (see above). Fix it or run the commands yourself, then run the join command again."
+    fi
+    if [ "$ASK_NO_TTY" -eq 1 ]; then
+        die "nothing was installed: there is no terminal here to ask on. Run the commands above yourself and then the join command again, or add --yes to the join command to let it install them."
+    fi
+    die "nothing was installed (you answered no). To do it yourself, run the commands above, then the join command again."
+}
+
+# Nothing answers on the SSH port (and the port was not chosen with --ssh-port): Telepy reaches this machine through
+# its SSH server, so offer to start the one that is installed, else to install one — only through a package manager
+# this script knows; Dropbear when Dropbear is what is here (never OpenSSH next to it). Sets SSHD_FIX (empty = nothing
+# Telepy can do here: the caller stops with the hint, as before) and SSHD_WHAT.
+sshd_fix() {
+    SSHD_FIX=""; SSHD_WHAT=""; SSHD_NOTE=""
+    # A server that runs (on another port, or started by systemd's ssh.socket on demand) is not "missing": nothing to fix
+    # here, the caller stops with the hint to pass --ssh-port.
+    if pidof sshd >/dev/null 2>&1 || pidof dropbear >/dev/null 2>&1; then return 0; fi
+    if have systemctl && [ -d /run/systemd/system ] && systemctl is-active --quiet ssh.socket 2>/dev/null; then return 0; fi
+    sf_sudo=""
+    if [ "$IS_ROOT" -eq 0 ]; then
+        have sudo || return 0
+        sf_sudo="sudo "
+    fi
+    # The server that is here. Both programs present (Debian's dropbear-bin next to a stopped OpenSSH): the one that has
+    # a service to start wins, OpenSSH when Dropbear has none.
+    sf_kind=""; sf_db=0; sf_os=0
+    if have dropbear || [ -x /usr/sbin/dropbear ]; then sf_db=1; fi
+    if have sshd || [ -x /usr/sbin/sshd ]; then sf_os=1; fi
+    if [ "$sf_db" -eq 1 ] && { [ "$sf_os" -eq 0 ] || [ -x /etc/init.d/dropbear ] || systemctl cat dropbear.service >/dev/null 2>&1; }; then sf_kind=dropbear
+    elif [ "$sf_os" -eq 1 ]; then sf_kind=openssh
+    fi
+    sf_install=""
+    # OpenWrt (procd) uses Dropbear, whichever package manager it has (opkg, or apk since 25.x).
+    sf_openwrt=0
+    if [ -f /etc/rc.common ] && [ -x /sbin/procd ]; then sf_openwrt=1; fi
+    if [ -z "$sf_kind" ] && [ "$sf_openwrt" -eq 1 ]; then
+        case "$PKG" in
+            opkg) sf_kind=dropbear; sf_install="${sf_sudo}opkg update && ${sf_sudo}opkg install dropbear" ;;
+            apk) sf_kind=dropbear; sf_install="${sf_sudo}apk update && ${sf_sudo}apk add dropbear" ;;
+            *) return 0 ;;
+        esac
+    fi
+    if [ -z "$sf_kind" ]; then
+        case "$PKG" in
+            apt) sf_kind=openssh; sf_install="${sf_sudo}apt-get update && ${sf_sudo}env DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server" ;;
+            dnf|yum) sf_kind=openssh; sf_install="${sf_sudo}$PKG install -y openssh-server" ;;
+            zypper) sf_kind=openssh; sf_install="${sf_sudo}zypper --non-interactive install openssh-server" ;;
+            pacman) sf_kind=openssh; sf_install="${sf_sudo}pacman -S --noconfirm --needed openssh" ;;
+            apk) sf_kind=openssh; sf_install="${sf_sudo}apk add openssh-server" ;;
+            opkg) sf_kind=dropbear; sf_install="${sf_sudo}opkg update && ${sf_sudo}opkg install dropbear" ;;
+            *) return 0 ;;
+        esac
+    fi
+    # Dropbear's programs without its service (Debian's dropbear-bin, e.g. for dropbear-initramfs): the service comes
+    # with the dropbear package.
+    if [ "$sf_kind" = dropbear ] && [ -z "$sf_install" ] && have systemctl && [ -d /run/systemd/system ] \
+        && ! systemctl cat dropbear.service >/dev/null 2>&1; then
+        [ "$PKG" = apt ] || return 0
+        sf_install="${sf_sudo}apt-get update && ${sf_sudo}env DEBIAN_FRONTEND=noninteractive apt-get install -y dropbear"
+    fi
+    # How to start it, now and at every boot, with what runs this machine.
+    sf_start=""
+    if [ "$sf_kind" = dropbear ]; then
+        if have systemctl && [ -d /run/systemd/system ]; then sf_start="${sf_sudo}systemctl enable --now dropbear"
+        elif have rc-service; then sf_start="${sf_sudo}rc-update add dropbear default && ${sf_sudo}rc-service dropbear start"
+        elif [ -f /etc/rc.common ] || [ -n "$sf_install" ] || [ -x /etc/init.d/dropbear ]; then sf_start="${sf_sudo}/etc/init.d/dropbear enable && ${sf_sudo}/etc/init.d/dropbear start"
+        fi
+    else
+        if have systemctl && [ -d /run/systemd/system ]; then
+            # Debian / Ubuntu call the unit ssh, the others sshd. Not installed yet: the package's unit is not known
+            # either, so the command picks whichever exists once it is.
+            sf_start="${sf_sudo}systemctl enable --now \$(systemctl cat ssh.service >/dev/null 2>&1 && echo ssh || echo sshd)"
+        elif have rc-service; then sf_start="${sf_sudo}rc-update add sshd default && ${sf_sudo}rc-service sshd start"
+        elif have service; then sf_start="${sf_sudo}service \$([ -x /etc/init.d/ssh ] && echo ssh || echo sshd) start"
+        else
+            # No service manager (a container): start the daemon itself; it needs host keys and its privilege-separation folder.
+            sf_start="${sf_sudo}ssh-keygen -A && ${sf_sudo}mkdir -p /run/sshd && ${sf_sudo}\$(command -v sshd || echo /usr/sbin/sshd)"
+            SSHD_NOTE="No service manager was found (a container?): sshd is started now but not again at boot."
+        fi
+    fi
+    [ -n "$sf_start" ] || return 0
+    if [ -n "$sf_install" ]; then
+        if [ "$sf_kind" = dropbear ]; then SSHD_WHAT="an SSH server (nothing answers on port $SSH_PORT and none is installed): Dropbear, from $PKG"
+        else SSHD_WHAT="an SSH server (nothing answers on port $SSH_PORT and none is installed): OpenSSH's server, from $PKG"; fi
+        SSHD_FIX="$sf_install && $sf_start"
+    else
+        if [ "$sf_kind" = dropbear ]; then SSHD_WHAT="a running SSH server: Dropbear is installed, but nothing answers on port $SSH_PORT"
+        else SSHD_WHAT="a running SSH server: OpenSSH's sshd is installed, but nothing answers on port $SSH_PORT"; fi
+        SSHD_FIX=$sf_start
+    fi
+    return 0
+}
+
+# What answers on $SSH_PORT: who listens and on which address (/proc/net/tcp), the banner (nc, else ssh -v), and
+# so which kind of server it is. Sets LISTEN_ADDRS, SSH_HOST (unless --ssh-host), BANNER, PROBE_REFUSED, SERVER_KIND,
+# SERVER_DESC. Run again after an SSH server was installed or started (offer_sshd).
+detect_ssh_server() {
+    SERVER_KIND=unknown
+    SERVER_DESC=""
+    # Who listens on that port, and on which address? (Dropbear bound to the LAN interface only does not answer on
+    # 127.0.0.1; the host-key check and the tunnel's target must then use that LAN address.)
+    LISTEN_ADDRS=""
+    if [ -r /proc/net/tcp ]; then
+        hexport=$(printf '%04X' "$SSH_PORT")
+        LISTEN_ADDRS=$(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v p="$hexport" '$4 == "0A" { split($2, a, ":"); if (a[2] == p) print a[1] }' | sort -u)
+    fi
+    SSH_HOST=$SSH_HOST_OPT
+    if [ -z "$SSH_HOST" ]; then
+        SSH_HOST=127.0.0.1
+        if [ -n "$LISTEN_ADDRS" ]; then
+            if printf '%s\n' "$LISTEN_ADDRS" | grep -qE '^(00000000|0100007F|00000000000000000000000000000000|0000000000000000FFFF00000100007F)$'; then
+                SSH_HOST=127.0.0.1
+            else
+                # Little-endian hex IPv4 (e.g. 0101A8C0 = 192.168.1.1): use the first bound address.
+                first=$(printf '%s\n' "$LISTEN_ADDRS" | grep -E '^[0-9A-F]{8}$' | head -n 1)
+                if [ -n "$first" ]; then
+                    SSH_HOST=$(printf '%d.%d.%d.%d' "0x$(printf '%s' "$first" | cut -c7-8)" "0x$(printf '%s' "$first" | cut -c5-6)" "0x$(printf '%s' "$first" | cut -c3-4)" "0x$(printf '%s' "$first" | cut -c1-2)")
+                    note "the SSH server listens only on $SSH_HOST (not on 127.0.0.1): the tunnel will target that address"
+                fi
+            fi
+        fi
+    elif [ -n "$LISTEN_ADDRS" ]; then
+        note "listening sockets on port $SSH_PORT: $(printf '%s' "$LISTEN_ADDRS" | tr '\n' ' ')"
+    fi
+    [ -r /proc/net/tcp ] && [ -z "$LISTEN_ADDRS" ] && warn "nothing seems to listen on TCP port $SSH_PORT (checked /proc/net/tcp)"
+    # The server's banner says what it is (ssh-keyscan is not needed for that).
+    BANNER=""
+    PROBE_REFUSED=0
+    PROBE_NOLISTEN=0
+    if have nc; then
+        # -w: give up after 3 s (macOS and most BusyBox builds); the GL.iNet BusyBox nc has no -w and prints its usage
+        # instead, so a second try runs nc under the watchdog. The server sends its banner first.
+        BANNER=$(printf '' | nc -w 3 "$SSH_HOST" "$SSH_PORT" 2>/dev/null | head -n 1 | tr -d '\r' || true)
+        case "$BANNER" in SSH-*) ;; *) BANNER=$(with_timeout 3 nc "$SSH_HOST" "$SSH_PORT" 2>/dev/null </dev/null | head -n 1 | tr -d '\r' || true) ;; esac
+        case "$BANNER" in SSH-*) ;; *) BANNER="" ;; esac
+    fi
+    if [ -z "$BANNER" ] && [ "$CLIENT" = openssh ]; then
+        vout=$(with_timeout 10 "$SSH_BIN" -F /dev/null -v -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no \
+            -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -p "$SSH_PORT" "telepy-probe@$SSH_HOST" true 2>&1 </dev/null || true)
+        BANNER=$(printf '%s\n' "$vout" | sed -n 's/.*remote software version /SSH-2.0-/p' | head -n 1)
+        case "$vout" in *"Connection refused"*|*"timed out"*|*"No route"*|*"Network is unreachable"*) PROBE_REFUSED=1 ;; esac
+        # Refused is proof that nothing listens; a timeout or an unreachable address is not.
+        case "$vout" in *"Connection refused"*) PROBE_NOLISTEN=1 ;; esac
+    fi
+    case "$BANNER" in
+        SSH-*dropbear*)
+            # OpenWrt's Dropbear hides its version in the banner ("SSH-2.0-dropbear"); the local binary knows it.
+            SERVER_KIND=dropbear
+            dbver=$(printf '%s' "$BANNER" | sed 's/.*dropbear_\{0,1\}//; s/[^0-9.].*//')
+            [ -n "$dbver" ] || { have dropbear && dbver=$(dropbear -V 2>&1 | sed -n 's/.*v\([0-9.]*\).*/\1/p' | head -n 1); } || true
+            SERVER_DESC="Dropbear${dbver:+ $dbver}" ;;
+        SSH-*OpenSSH*) SERVER_KIND=openssh; SERVER_DESC=$(printf '%s' "$BANNER" | sed 's/^SSH-[0-9.]* //; s/ .*//') ;;
+        SSH-*) SERVER_KIND=other; SERVER_DESC=$(printf '%s' "$BANNER" | sed 's/^SSH-[0-9.]* //') ;;
+        "")
+            # No banner and nothing refused the connection: decide by what is installed (the handshake below still has to succeed).
+            if [ "$PROBE_REFUSED" -eq 1 ]; then :
+            elif pidof dropbear >/dev/null 2>&1; then SERVER_KIND=dropbear; SERVER_DESC="Dropbear $(dropbear -V 2>&1 | sed -n 's/.*v\([0-9.]*\).*/\1/p' | head -n 1)"
+            elif pidof sshd >/dev/null 2>&1 || [ -d /etc/ssh ]; then SERVER_KIND=openssh; SERVER_DESC="OpenSSH (banner not read)"
+            fi ;;
     esac
 }
 
@@ -635,6 +834,7 @@ remove_older_join() {
 main() {
     TOKEN=""
     CHECK_ONLY=0
+    YES=0
     TARGET_USER=""
     SSH_PORT=""
     SSH_HOST=""
@@ -675,6 +875,7 @@ main() {
             --ssh-dir=*) SSH_DIR_OPT=${1#*=}; shift ;;
             --carrier=*) CARRIER_OPT=${1#*=}; shift ;;
             --check) CHECK_ONLY=1; shift ;;
+            --yes|-y) YES=1; shift ;;
             --no-service) SERVICE_OPT=loop; shift ;;
             --compat-no-server-alive) COMPAT_OPT=force; shift ;;
             --no-compat) COMPAT_OPT=never; shift ;;
@@ -730,13 +931,13 @@ main() {
 
     TIMEOUT_BIN=""
     if have timeout; then TIMEOUT_BIN=timeout; elif have gtimeout; then TIMEOUT_BIN=gtimeout; fi
-    # Package manager, for the "install X" hints only (never used to install anything here).
+    # Package manager: the "install X" hints, and an SSH server when none answers (offer_fix asks first).
     PKG=""
     for p in opkg apk apt-get dnf yum zypper pacman brew pkg; do
         if have "$p"; then PKG=$p; break; fi
     done
     [ "$PKG" = apt-get ] && PKG=apt
-    [ -z "$PKG" ] || note "packages: $PKG (hints only; this script installs nothing)"
+    [ -z "$PKG" ] || note "packages: $PKG (used only for what is missing, and only after asking)"
     HTTP_TOOL=""
     if have curl; then HTTP_TOOL=curl
     elif have wget && wget --help 2>&1 | grep -q -- '--post-data'; then HTTP_TOOL=wget
@@ -890,8 +1091,7 @@ main() {
     note "service manager: $SERVICE_DESC"
 
     # --- this machine's SSH server ------------------------------------------------------------------
-    SERVER_KIND=unknown
-    SERVER_DESC=""
+    SSH_PORT_GIVEN=$SSH_PORT
     if [ -z "$SSH_PORT" ]; then
         # A UCI-configured Dropbear says its port there.
         if have uci; then
@@ -901,63 +1101,31 @@ main() {
         [ -n "$SSH_PORT" ] || SSH_PORT=22
     fi
     step "Checking the SSH server on port $SSH_PORT"
-    # Who listens on that port, and on which address? (Dropbear bound to the LAN interface only does not answer on
-    # 127.0.0.1; the host-key check and the tunnel's target must then use that LAN address.)
-    LISTEN_ADDRS=""
-    if [ -r /proc/net/tcp ]; then
-        hexport=$(printf '%04X' "$SSH_PORT")
-        LISTEN_ADDRS=$(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v p="$hexport" '$4 == "0A" { split($2, a, ":"); if (a[2] == p) print a[1] }' | sort -u)
-    fi
-    if [ -z "$SSH_HOST" ]; then
-        SSH_HOST=127.0.0.1
-        if [ -n "$LISTEN_ADDRS" ]; then
-            if printf '%s\n' "$LISTEN_ADDRS" | grep -qE '^(00000000|0100007F|00000000000000000000000000000000|0000000000000000FFFF00000100007F)$'; then
-                SSH_HOST=127.0.0.1
-            else
-                # Little-endian hex IPv4 (e.g. 0101A8C0 = 192.168.1.1): use the first bound address.
-                first=$(printf '%s\n' "$LISTEN_ADDRS" | grep -E '^[0-9A-F]{8}$' | head -n 1)
-                if [ -n "$first" ]; then
-                    SSH_HOST=$(printf '%d.%d.%d.%d' "0x$(printf '%s' "$first" | cut -c7-8)" "0x$(printf '%s' "$first" | cut -c5-6)" "0x$(printf '%s' "$first" | cut -c3-4)" "0x$(printf '%s' "$first" | cut -c1-2)")
-                    note "the SSH server listens only on $SSH_HOST (not on 127.0.0.1): the tunnel will target that address"
-                fi
+    SSH_HOST_OPT=$SSH_HOST
+    detect_ssh_server
+    # Nothing at all answers on the port (refused, or no listener): offer to start the SSH server that is installed, or
+    # to install one, and ask first (offer_fix). A port or address chosen with --ssh-port / --ssh-host is never "fixed"
+    # this way, and macOS has its own switch (Remote Login, below).
+    if [ -z "$BANNER" ] && [ -z "$SSH_PORT_GIVEN" ] && [ -z "$SSH_HOST_OPT" ] && [ "$OS" != Darwin ] \
+        && { [ "$PROBE_NOLISTEN" -eq 1 ] || { [ -r /proc/net/tcp ] && [ -z "$LISTEN_ADDRS" ]; }; }; then
+        sshd_fix
+        if [ -n "$SSHD_FIX" ]; then
+            sf_note="By default it listens on port $SSH_PORT on every network interface, so others on your network can reach it unless a firewall blocks the port. Telepy needs no open port for it: the tunnel brings Telepy's logins to it from 127.0.0.1."
+            [ "$IS_ROOT" -eq 1 ] || sf_note="This runs with sudo, which may ask for your password. $sf_note"
+            [ -z "$SSHD_NOTE" ] || sf_note="$sf_note $SSHD_NOTE"
+            if offer_fix "$SSHD_WHAT" "Telepy logs in to this machine through its own SSH server; it is one more service that listens for logins." "$SSHD_FIX" "$sf_note"; then
+                # A server just installed or started may take a moment to listen.
+                sf_try=0
+                while [ "$sf_try" -lt 10 ]; do
+                    detect_ssh_server
+                    if [ -n "$BANNER" ] || [ -n "$LISTEN_ADDRS" ]; then break; fi
+                    sf_try=$((sf_try + 1))
+                    sleep 2
+                done
+                if [ -n "$BANNER" ] || [ -n "$LISTEN_ADDRS" ]; then note "the SSH server answers on port $SSH_PORT now"; fi
             fi
         fi
-    elif [ -n "$LISTEN_ADDRS" ]; then
-        note "listening sockets on port $SSH_PORT: $(printf '%s' "$LISTEN_ADDRS" | tr '\n' ' ')"
     fi
-    [ -r /proc/net/tcp ] && [ -z "$LISTEN_ADDRS" ] && warn "nothing seems to listen on TCP port $SSH_PORT (checked /proc/net/tcp)"
-    # The server's banner says what it is (ssh-keyscan is not needed for that).
-    BANNER=""
-    PROBE_REFUSED=0
-    if have nc; then
-        # -w: give up after 3 s (macOS and most BusyBox builds); the GL.iNet BusyBox nc has no -w and prints its usage
-        # instead, so a second try runs nc under the watchdog. The server sends its banner first.
-        BANNER=$(printf '' | nc -w 3 "$SSH_HOST" "$SSH_PORT" 2>/dev/null | head -n 1 | tr -d '\r' || true)
-        case "$BANNER" in SSH-*) ;; *) BANNER=$(with_timeout 3 nc "$SSH_HOST" "$SSH_PORT" 2>/dev/null </dev/null | head -n 1 | tr -d '\r' || true) ;; esac
-        case "$BANNER" in SSH-*) ;; *) BANNER="" ;; esac
-    fi
-    if [ -z "$BANNER" ] && [ "$CLIENT" = openssh ]; then
-        vout=$(with_timeout 10 "$SSH_BIN" -F /dev/null -v -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o PubkeyAuthentication=no \
-            -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -p "$SSH_PORT" "telepy-probe@$SSH_HOST" true 2>&1 </dev/null || true)
-        BANNER=$(printf '%s\n' "$vout" | sed -n 's/.*remote software version /SSH-2.0-/p' | head -n 1)
-        case "$vout" in *"Connection refused"*|*"timed out"*|*"No route"*|*"Network is unreachable"*) PROBE_REFUSED=1 ;; esac
-    fi
-    case "$BANNER" in
-        SSH-*dropbear*)
-            # OpenWrt's Dropbear hides its version in the banner ("SSH-2.0-dropbear"); the local binary knows it.
-            SERVER_KIND=dropbear
-            dbver=$(printf '%s' "$BANNER" | sed 's/.*dropbear_\{0,1\}//; s/[^0-9.].*//')
-            [ -n "$dbver" ] || { have dropbear && dbver=$(dropbear -V 2>&1 | sed -n 's/.*v\([0-9.]*\).*/\1/p' | head -n 1); } || true
-            SERVER_DESC="Dropbear${dbver:+ $dbver}" ;;
-        SSH-*OpenSSH*) SERVER_KIND=openssh; SERVER_DESC=$(printf '%s' "$BANNER" | sed 's/^SSH-[0-9.]* //; s/ .*//') ;;
-        SSH-*) SERVER_KIND=other; SERVER_DESC=$(printf '%s' "$BANNER" | sed 's/^SSH-[0-9.]* //') ;;
-        "")
-            # No banner and nothing refused the connection: decide by what is installed (the handshake below still has to succeed).
-            if [ "$PROBE_REFUSED" -eq 1 ]; then :
-            elif pidof dropbear >/dev/null 2>&1; then SERVER_KIND=dropbear; SERVER_DESC="Dropbear $(dropbear -V 2>&1 | sed -n 's/.*v\([0-9.]*\).*/\1/p' | head -n 1)"
-            elif pidof sshd >/dev/null 2>&1 || [ -d /etc/ssh ]; then SERVER_KIND=openssh; SERVER_DESC="OpenSSH (banner not read)"
-            fi ;;
-    esac
     [ -z "$SERVER_DESC" ] || note "ssh server: $SERVER_DESC on $SSH_HOST:$SSH_PORT"
 
     # This machine's SSH host keys: Telepy pins them (no trust-on-first-use later) and uses them to tell machines apart,
