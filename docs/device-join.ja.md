@@ -108,7 +108,7 @@ Run them now? [Y/n]
 
 - **シェル**：`sh --help` の 1 行目に BusyBox とあれば ash、なければ bash、dash、sh のどれかです。スクリプトはシェルの種類で分岐しません。
 - **HTTP ツール**：標準の OpenWrt には curl がなく、`wget` の実体は uclient-fetch です。`--header` がなく、ステータスコードが見えず、エラー時には本文も残りません。そのためデバイス向けのエンドポイントは `?soft=1` を受け付け（常に 200 を返し、本当のステータスは 1 行目の `STATUS=<コード>`）、登録は Content-Type を見ません。
-- **SSH クライアント**：`ssh` と `dbclient` のそれぞれで `-V` を実行します。`OpenSSH_` なら OpenSSH、`Dropbear` なら dbclient です。`command -v ssh` が成功しても何の証明にもなりません。標準の dbclient は Telepy のゲートウェイと鍵交換を完了できないため（[OpenWrt と Dropbear](#4-openwrt-と-dropbear) を参照）、最後の選択肢です。
+- **SSH クライアント**：`ssh` と `dbclient` のそれぞれで `-V` を実行します。`OpenSSH_` なら OpenSSH、`Dropbear` なら dbclient です。`command -v ssh` が成功しても何の証明にもなりません。dbclient は最後の選択肢です。独自の鍵形式を使い、ゲートウェイをアカウント共有の `~/.ssh/known_hosts` に固定するためです（[OpenWrt と Dropbear](#4-openwrt-と-dropbear) を参照）。
 - **OpenSSH のオプション**：トンネルで使うオプションをすべて付けて、`ssh -G` で一度解析します。未知のオプションは、接続したあとではなくその場でエラーになります。
 - **dbclient のオプション**：未知の `-o` を渡されても、dbclient は `Ignoring unknown configuration option` を 1 行出すだけで、そのまま実行して exit 0 になります（2022.82 で確認）。終了コードは当てにできません。そこで `dbclient -o help` に `ExitOnForwardFailure`（Dropbear 2016.73 以降）があること、`-h` に `-K` と `-R` があることを確認します。
 - **鍵ツール**：OpenSSH は `ssh-keygen`、内蔵クライアントは `ssh-keygen` があればそれ、なければ `telepy-carrier keygen`（ed25519、OpenSSH 形式、パーミッション 0600、隣に `.pub`）、dbclient は `dropbearkey` です。
@@ -154,14 +154,14 @@ Run them now? [Y/n]
 
 SSH サーバーはあっても、Telepy と組める SSH クライアントがないデバイスがあります。こうしたデバイスでは、以前は `opkg install openssh-client` が必要でした。
 
-- 標準の OpenWrt には Dropbear の dbclient しかなく、Telepy のゲートウェイと鍵交換を完了できません（[理由](#dropbear-のクライアントと-telepy-のゲートウェイ)）。
+- 標準の OpenWrt には Dropbear の dbclient しかなく、標準のビルドは 2026 年 12 月まで Telepy のゲートウェイと鍵交換を完了できませんでした（[理由](#dropbear-のクライアントと-telepy-のゲートウェイ)）。
 - ServerAliveInterval を設定した途端にタイムアウトする ssh のビルドもあります（[互換モード](#6-互換モード)）。
 - dbclient は OpenSSH 形式の鍵も読めません。
 
 今はビルド済みの `telepy-carrier` が、リバーストンネルを自分で張れます。Web ポート経由で SSH を運ぶときに使う、あの小さなバイナリです。
 
 - **使われる条件**：本物の OpenSSH クライアントがなく、Telepy にそのデバイスの CPU 向けの `telepy-carrier` があるときです。スクリプトが Telepy からダウンロードし、sha256 を検証します。`--client builtin` で明示的に指定することもできます。
-- **対応プラットフォーム**：x86-64、aarch64、armv7、armv6 の Linux と macOS です。MIPS のルーター（GL-AR750S など）向けはなく、引き続き OpenSSH クライアントが必要です。
+- **対応プラットフォーム**：x86-64、aarch64、armv7、armv6 の Linux と macOS です。MIPS のルーター（GL-AR750S など）向けはなく、そこでは dbclient がトンネルを張ります（鍵は ed25519 なので、その `dropbearkey` が作れる必要があります）。OpenSSH クライアントが入っていればそちらを使います。
 
 サービスが実行するコマンドは、たとえば次のようになります。
 
@@ -281,7 +281,7 @@ Windows は既定では OpenSSH Server を有効にしていません。Linux �
 標準の OpenWrt はいちばん手ごわい相手で、このスクリプトの形もほとんどはここで決まりました。BusyBox の ash、curl なし、SSH のサーバーもクライアントも Dropbear、procd、再起動で消える `/tmp`。それぞれへの対処は次のとおりです。
 
 - **curl がない**：OpenWrt の `wget` は uclient-fetch ですが、スクリプトはこれで動きます。「ダウンロードして検査してから実行」にも `wget` 版があります。
-- **SSH クライアント**：標準の OpenWrt の `ssh` は、OpenSSH の名札を付けた Dropbear です。x86-64 と ARM のルーターでは内蔵クライアントがトンネルを張るので、追加パッケージは要りません。MIPS のルーターでは OpenSSH クライアント（`opkg install openssh-client openssh-keygen`）を入れれば、スクリプトがそれを使います。
+- **SSH クライアント**：標準の OpenWrt の `ssh` は、OpenSSH の名札を付けた Dropbear です。x86-64 と ARM のルーターでは内蔵クライアントがトンネルを張るので、追加パッケージは要りません。内蔵クライアントのない MIPS のルーターでは、`dropbearkey` が ed25519 の鍵を作れる限り dbclient が張ります。OpenSSH クライアント（`opkg install openssh-client openssh-keygen`）が入っていれば、スクリプトはそちらを使います。
 - **SSH サーバー**：ホスト鍵は root で `dropbearkey -y` を使って読みます。Dropbear が LAN アドレスだけで待ち受けていれば、そのアドレスに接続します。
 - **Telepy の鍵**：root の鍵は `/etc/dropbear/authorized_keys` にあり、サービス鍵もそこに追加します。
 - **サービス**：procd の init スクリプト `/etc/init.d/telepy-<id>` で、終了するたびに 10 秒後に再起動します。ログは `logread` にあります。
@@ -289,20 +289,20 @@ Windows は既定では OpenSSH Server を有効にしていません。Linux �
 
 ### Dropbear のクライアントと Telepy のゲートウェイ
 
-dbclient しかなく、内蔵クライアントもないルーター（実際には MIPS）では、今のところトンネルを張れません。Dropbear のクライアントはどれも、鍵交換のときに「推測」の最初のパケットを送ります。厳密な鍵交換（strict kex）が有効だと、Telepy のゲートウェイがこれを数え間違えて接続を切ってしまいます。
+Dropbear のクライアントは、鍵交換のときに「推測」の最初のパケットを送ります（既定の動作で、ビルド時に無効にできます）。推測し、厳密な鍵交換（strict kex）にも対応したビルド（標準の OpenWrt 23.05 の Dropbear 2022.82 にはバックポートされています）は、Telepy のゲートウェイがこのパケットを数え間違えて切断していました。そのため、dbclient しかなく内蔵クライアントもないルーター（実際には MIPS）ではトンネルを張れませんでした。
 
-これはゲートウェイが使っている SSH ライブラリ、russh のバグです。約 20 行の修正を上流に [Eugeny/russh PR #805](https://github.com/Eugeny/russh/pull/805)（issue [#804](https://github.com/Eugeny/russh/issues/804)）として提出しています。
+これはゲートウェイが使っている SSH ライブラリ、russh のバグでした。約 20 行の修正は上流の [Eugeny/russh PR #805](https://github.com/Eugeny/russh/pull/805)（issue [#804](https://github.com/Eugeny/russh/issues/804)）として取り込まれ、russh 0.65.1 でリリースされました。Telepy のゲートウェイは 2026 年 12 月から russh 0.66 を使っており、スクリプトを変えずに dbclient が使えます。
 
-Telepy は修正版を自前で抱えず、上流のリリースを待ちます。Telepy が更新されれば、スクリプトを変えずに dbclient が使えるようになります。
+2026-12-21 の実測では、標準の OpenWrt 23.05.5 の dbclient は russh 0.64.1 のゲートウェイでは切断され、0.66.2 では検証済みまで参加できました。GL-AR750S 独自の Dropbear 2022.82 ビルドは厳密な鍵交換を持たないので、どちらでも通りました。
 
-それまでは、トークンを使う前のゲートウェイ確認でスクリプトがこれを検出し、`the gateway closed the connection during the key exchange` で止まって、Telepy を更新するか、OpenSSH クライアントを入れて `--client openssh` で再実行するよう案内します。OpenSSH クライアントのある OpenWrt ルーター（テストした GL.iNet の 2 台とも）は影響を受けません。
+古い Telepy サーバーに対しては、トークンを使う前のゲートウェイ確認で今もスクリプトがこれを検出し、`the gateway closed the connection during the key exchange` で止まって、Telepy を更新するか、OpenSSH クライアントを入れて `--client openssh` で再実行するよう案内します。
 
 <details>
 <summary>厳密な鍵交換のバグの詳細</summary>
 
-OpenWrt 23.05 は Terrapin 対策（`kex-strict-c-v00@openssh.com`）を Dropbear 2022.82 にバックポートしました。Dropbear の鍵交換リストは `kexguess2@matt.ucc.asn.au` で始まり、常に `first_kex_packet_follows` の推測パケットを送ります。
+OpenWrt 23.05 は Terrapin 対策（`kex-strict-c-v00@openssh.com`）を Dropbear 2022.82 にバックポートしました。Dropbear の鍵交換リストは `kexguess2@matt.ucc.asn.au` で始まり、既定のビルドオプションでは `first_kex_packet_follows` の推測パケットを送ります。
 
-russh 0.64.1 は外れた推測パケットを無視したあと、本物の `KEX_ECDH_INIT` をシーケンス番号 2 で受け取り、厳密な鍵交換の違反（`strict kex violated at sequence no. 2, message type: 30`）と判断して切断します。影響はすべての Dropbear クライアントに及び、新しい 2024.86 も推測し、厳密な鍵交換にも対応しています。OpenSSH クライアントは推測しないので、これまで表に出ませんでした。
+russh 0.64.1 は外れた推測パケットを無視したあと、本物の `KEX_ECDH_INIT` をシーケンス番号 2 で受け取り、厳密な鍵交換の違反（`strict kex violated at sequence no. 2, message type: 30`）と判断して切断します。推測パケットを送り（既定の動作で、`DROPBEAR_KEX_FIRST_FOLLOWS` で無効にできます）、厳密な鍵交換も行う Dropbear のビルドはすべて影響を受けていました。新しい 2024.86 も同じです。OpenSSH クライアントは推測しないので、これまで表に出ませんでした。
 
 RFC 4253 §7.1 は推測を認めており、OpenSSH サーバーはずっと Dropbear を受け入れてきました。修正は、推測パケットを無視したあとでシーケンス番号の検査を 1 つずらすものです。この修正を当てたゲートウェイで、Docker 上の標準 OpenWrt の dbclient 2022.82 を試し、接続、検証の順に成功しました。
 
@@ -310,13 +310,14 @@ RFC 4253 §7.1 は推測を認めており、OpenSSH サーバーはずっと Dr
 
 ### dbclient がトンネルを張る場合
 
-次の点は、ゲートウェイが Dropbear のクライアントを受け入れるようになってから、または `--client dbclient` で強制したときに関係します。
+次の点は、dbclient がトンネルを張るとき（ほかに良い選択肢がないとき、または `--client dbclient` で指定したとき）に関係します。
 
 - **バージョン**：dbclient には `ExitOnForwardFailure`（Dropbear 2016.73 以降）と、`-K` および `-R` オプションが必要です。
 - **キープアライブ**：dbclient は自前の `-K 30` を使い、3 回応答がなければ切断します。ppoll の問題の影響は受けず、互換モードになることもありません。
 - **独自の鍵形式**：dbclient 2022.82 は OpenSSH 形式の秘密鍵を読めない（`Exited: String too long`、実測）ため、2 つのクライアントの鍵ファイルは別々です。`dropbearconvert` があれば鍵を変換し、同じトンネルを使い続けます。なければ新しい鍵は Telepy から見て新しいデバイスになり、スクリプトがそう伝えます。標準の OpenWrt には `dropbearconvert` がありません。
 - **known_hosts**：dbclient には `UserKnownHostsFile` も `HostKeyAlias` もないので、ゲートウェイのホスト鍵は実行アカウントの `~/.ssh/known_hosts` に `<gateway host> <type> <key>` の形で書き込みます。鍵の後ろにコメントは付けられません。dbclient は行の残りを鍵としてデコードするため、コメントがあると一致しなくなります（実測）。
 - **その行だけ**：追加した行はインストール記録の `KNOWN_HOSTS_LINE=` に残り、アンインストールスクリプトもトンネルの削除も、その行だけを消します。
+- **Ed25519**：スクリプトは `dropbearkey -t ed25519` でトンネルの鍵を作ります。ed25519 なしでビルドされた Dropbear（容量の小さいフラッシュ向けイメージで無効にされることがあります）では作れず、スクリプトは鍵の段階で、トークンを使う前に止まります。
 - **ホスト名の衝突**：dbclient はポートではなくホスト名だけで比較します。同じホスト名に同じ種類の別の鍵がすでにある場合、スクリプトは止まって説明します。
 - **パスを固定**：サービスには `/usr/bin/dbclient` そのものを書きます。標準の OpenWrt では `ssh` は dropbear を指していますが、あとから `opkg install openssh-client` すると OpenSSH に置き換わります。サービスが `ssh` を呼んでいたら、dbclient 用の引数で OpenSSH を動かすことになります（`-K 30 -I 0` が別のオプションと解釈され、`0.0.0.30` に接続しようとします）。
 - **Web ポート**：dbclient は同じヘルパーのラッパーを `-J` で経由します。
@@ -411,7 +412,7 @@ Telepy の調査・削除スクリプトは約 25 KB あるので、長いスク
 - `cannot connect to <ゲートウェイ>` または `cannot complete an SSH handshake with <ゲートウェイ>`：ゲートウェイのポートへの外向き TCP がふさがれています。許可するか、`--auto` / `--via-web` を使ってください（[SSH ポートがふさがれたネットワーク](#5-ssh-ポートがふさがれたネットワーク)）。
 - `the gateway's host key does not match what Telepy announced`：ゲートウェイのアドレスで応答したのが、Telepy の説明したゲートウェイではないため、スクリプトは止まります。
 - `the handshake times out as soon as ServerAliveInterval is set`：ppoll の問題があるビルドで `--no-compat` を付けて実行しました。外して再実行するか、`--compat-no-server-alive` を付けてください（[互換モード](#6-互換モード)）。
-- `the gateway closed the connection during the key exchange`：Dropbear のクライアントとゲートウェイの相性が、今はまだ悪い状態です。OpenSSH クライアントを入れ、`--client openssh` で再実行してください（[Dropbear のクライアントと Telepy のゲートウェイ](#dropbear-のクライアントと-telepy-のゲートウェイ)）。
+- `the gateway closed the connection during the key exchange`：おそらく Telepy サーバーが、Dropbear のクライアントを通す修正より古いバージョンです。Telepy を更新するか、OpenSSH クライアントを入れて `--client openssh` で再実行してください（[Dropbear のクライアントと Telepy のゲートウェイ](#dropbear-のクライアントと-telepy-のゲートウェイ)）。
 - `… has Windows line endings (CRLF)`、`… starts with a UTF-8 byte-order mark`、`… is damaged or incomplete (checksum mismatch)`：エディターで保存し直すのではなく、`curl -o` か `wget -O` でスクリプトをダウンロードし直してください。
 - `<known_hosts ファイル> already has a different … key for <gateway host>`（dbclient のみ）：その行が古ければ削除するか、OpenSSH を入れて `--client openssh` で再実行してください。
 
@@ -433,7 +434,6 @@ Telepy の調査・削除スクリプトは約 25 KB あるので、長いスク
 ## 9. 既知の制限
 
 - **Windows**：今のところローカル アカウントのみです。ドメインや Entra のアカウントは説明を出して止まります（「ステップごとに設定」を使ってください）。SSH のポートのみで、Windows デバイスにはまだ Web ポート用のヘルパーがありません。通常のウィンドウで SSH 経由で実行した追加では、トンネルはその SSH ログインが終わるまでしか続かず、PC にサインインしたときに再び始まります。起動時のタスクは、起動してトンネルを張るところまで検証済みで、実際の再起動後はまだです。サービス名の変更とデバイス上のインストール表示は、Windows デバイスではまだ使えません。
-- **dbclient しかなく内蔵クライアントもないルーター（MIPS）**：russh の修正がリリースされるまで、ゲートウェイに接続できません（[詳細](#dropbear-のクライアントと-telepy-のゲートウェイ)）。スクリプトはトークンを使う前にそう伝えます。OpenSSH クライアントを入れれば解決します。
 - **dbclient の known_hosts**：ホスト名だけで比較するため、1 つのホスト名に同じ種類の鍵を 2 つ持てません。`UserKnownHostsFile` も `HostKeyAlias` もありません。`dropbearconvert` がない場合（標準の OpenWrt にはありません）、クライアントを切り替えるときに鍵を変換できません。
 - **互換モード**：回避策であって修正ではありません。SSH のハートビートが無効なので、切断の検知が遅れます。
 - **root でない OpenWrt**：`/etc/dropbear/*_host_key` を読めず、`/etc/ssh/*.pub` も ssh-keyscan もなければ、ホスト鍵の取得元がありません。スクリプトは止まって説明します。
@@ -451,6 +451,7 @@ Telepy の調査・削除スクリプトは約 25 KB あるので、長いスク
 - **Alpine 3.20**（ash、Dropbear サーバー、OpenSSH クライアント、procd なし）：バックグラウンドのループと crond の `@reboot` として追加し、検証に成功しました。アンインストールでプロセスと crontab の行が消えました。
 - **Windows Server 2025**（GitHub の windows-2025 ランナー、Windows PowerShell 5.1、OpenSSH for Windows 9.5）、2026-12-21：標準アカウントが SSH 経由で追加（Run の値。隣の別のスタートアップ項目は残る）。OpenSSH Server を停止・無効にした状態で、管理者の追加は端末なしで止まり、`n` で止まり、`y` でサーバーを起動して起動時のタスクと `administrators_authorized_keys` で追加。最初の 2 回のあともコマンドは未使用のまま。トンネルを削除するとタスク、起動スクリプト、その ssh が消えました。
 - **SSH サーバーのない Debian 13**（Docker）、2026-12-21：配信されたスクリプトは端末なしでも `n` でも止まり、何もインストールせずコマンドも未使用のまま。`y` では OpenSSH をインストールして起動し、追加は検証まで通りました。
+- **dbclient だけの標準 OpenWrt 23.05.5**（Docker）、2026-12-21：`--client dbclient` での参加が、russh 0.66.2 のゲートウェイで検証済みまで進みました（SSH ポートが先で、Web ポートのヘルパーが二つ目の道）。同じ dbclient は、russh 0.64.1 のゲートウェイでは鍵交換の途中で切断されました。
 
 さらに Telepy の自動テストでは、CI のたびに、サーバーが配信するスクリプトを本物の `/bin/sh` で本物のゲートウェイに対して実行しています。
 

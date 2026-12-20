@@ -1,6 +1,6 @@
 //! 內建的 SSH client：`telepy-carrier tunnel` 自己跟 Telepy 的 gateway 講 SSH、要反向 forward，再把 gateway 開過來的
-//! 每條 forwarded-tcpip 通道接到裝置的 sshd。給沒有可用 ssh 的裝置用：原廠 OpenWrt 的 dbclient 連不上 gateway（Dropbear
-//! 的 kex 猜測 vs russh 的 strict kex）、有些 build 一設 ServerAliveInterval 就逾時、dbclient 讀不了 OpenSSH 格式的金鑰、
+//! 每條 forwarded-tcpip 通道接到裝置的 sshd。給沒有可用 ssh 的裝置用：原廠 OpenWrt 只有 dbclient（原廠編的版本 2026-12 之前連不上
+//! gateway：Dropbear 的 kex 猜測 vs russh 0.64 的 strict kex）、有些 build 一設 ServerAliveInterval 就逾時、dbclient 讀不了 OpenSSH 格式的金鑰、
 //! 有的機器只有 sshd。連線方式跟 ProxyCommand 模式一模一樣（SSH 的 port 先，不通走網頁 port 的 WebSocket，HTTP CONNECT
 //! 代理），只是 SSH 由這裡自己講。
 //!
@@ -10,7 +10,8 @@
 //!
 //! The built-in SSH client: `telepy-carrier tunnel` speaks SSH to Telepy's gateway itself, asks for the reverse
 //! forward and pipes every forwarded-tcpip channel the gateway opens to the device's sshd. For devices without a usable
-//! ssh: stock OpenWrt's dbclient cannot connect to the gateway (Dropbear's kex guess vs russh's strict kex), some builds
+//! ssh: stock OpenWrt only has dbclient (whose stock build could not connect before 2026-12: Dropbear's kex guess vs russh 0.64's
+//! strict kex), some builds
 //! time out as soon as ServerAliveInterval is set, dbclient cannot read OpenSSH keys, and some boxes only ship an sshd.
 //! The connection is the same as in ProxyCommand mode (the SSH port first, the web port's WebSocket when that is
 //! blocked, HTTP CONNECT proxies); only the SSH is spoken here.

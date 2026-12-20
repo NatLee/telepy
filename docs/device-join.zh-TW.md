@@ -108,7 +108,7 @@ Telepy 不需要為這個伺服器開任何 port：通道把它的登入從 127.
 
 - **Shell**：`sh --help` 第一行有 BusyBox 就是 ash，否則是 bash、dash 或 sh。腳本從不依 shell 分支。
 - **HTTP 工具**：原廠 OpenWrt 沒有 curl，它的 `wget` 其實是 uclient-fetch：沒有 `--header`、看不到狀態碼，出錯時連回應內容都不留。所以給裝置用的端點都接受 `?soft=1`（一律回 200，真正的狀態碼放在第一行 `STATUS=<狀態碼>`），註冊也不看 Content-Type。
-- **SSH client**：對 `ssh` 和 `dbclient` 各跑一次 `-V`，印出 `OpenSSH_` 才是 OpenSSH，印出 `Dropbear` 就是 dbclient；`command -v ssh` 成功什麼也證明不了。原廠的 dbclient 跟 Telepy 的 gateway 完成不了金鑰交換（見 [OpenWrt 與 Dropbear](#四openwrt-與-dropbear)），所以排最後。
+- **SSH client**：對 `ssh` 和 `dbclient` 各跑一次 `-V`，印出 `OpenSSH_` 才是 OpenSSH，印出 `Dropbear` 就是 dbclient；`command -v ssh` 成功什麼也證明不了。dbclient 排最後：它有自己的金鑰格式，而且把 gateway 釘在帳號共用的 `~/.ssh/known_hosts`（見 [OpenWrt 與 Dropbear](#四openwrt-與-dropbear)）。
 - **OpenSSH 的選項**：通道會用到的所有選項，先用 `ssh -G` 解析一次。不認得的選項當場報錯，不會等連上之後才出事。
 - **dbclient 的選項**：遇到不認得的 `-o`，dbclient 只印一行 `Ignoring unknown configuration option`，然後照常執行、exit 0（2022.82 實測），退出碼完全不能信。所以改看 `dbclient -o help` 有沒有列出 `ExitOnForwardFailure`（Dropbear 2016.73 以上），以及 `-h` 有沒有 `-K` 和 `-R`。
 - **金鑰工具**：OpenSSH 用 `ssh-keygen`；內建 client 有 `ssh-keygen` 就用它，沒有就用 `telepy-carrier keygen`（ed25519、OpenSSH 格式、權限 0600、旁邊放 `.pub`）；dbclient 用 `dropbearkey`。
@@ -154,14 +154,14 @@ Telepy 不需要為這個伺服器開任何 port：通道把它的登入從 127.
 
 有些裝置有 SSH 伺服器，卻沒有能跟 Telepy 合作的 SSH client，以前都得先 `opkg install openssh-client`：
 
-- 原廠 OpenWrt 只有 Dropbear 的 dbclient，跟 Telepy 的 gateway 完成不了金鑰交換（[原因](#dropbear-的-client-與-telepy-的-gateway)）。
+- 原廠 OpenWrt 只有 Dropbear 的 dbclient，原廠編的版本在 2026 年 12 月之前跟 Telepy 的 gateway 完成不了金鑰交換（[原因](#dropbear-的-client-與-telepy-的-gateway)）。
 - 有些版本的 ssh 一設 ServerAliveInterval 就逾時（[相容模式](#六相容模式compat)）。
 - dbclient 也讀不了 OpenSSH 格式的金鑰。
 
 現在預編的 `telepy-carrier` 可以自己跑反向通道。它就是走網頁連接埠時用的那個小程式。
 
 - **什麼時候用它**：沒有真正的 OpenSSH client，而且 Telepy 有這台 CPU 的 `telepy-carrier` 時。腳本會從 Telepy 下載，並核對 sha256。`--client builtin` 可以直接指定它。
-- **哪些平台有**：x86-64、aarch64、armv7、armv6 的 Linux，以及 macOS。MIPS 路由器（例如 GL-AR750S）沒有，仍然需要 OpenSSH client。
+- **哪些平台有**：x86-64、aarch64、armv7、armv6 的 Linux，以及 macOS。MIPS 路由器（例如 GL-AR750S）沒有，就由 dbclient 跑通道（它的金鑰是 ed25519，`dropbearkey` 得做得出來）；有裝 OpenSSH client 時用 OpenSSH。
 
 服務執行的指令長得像這樣：
 
@@ -281,7 +281,7 @@ Windows 預設沒有開 OpenSSH Server。跟 Linux 一樣，腳本會說明缺�
 原廠 OpenWrt 是最難搞的情況，這支腳本大部分的樣子也是被它磨出來的：BusyBox ash、沒有 curl、SSH 伺服器和 client 都是 Dropbear、用 procd，`/tmp` 重開機就不見。腳本對每一項的處理：
 
 - **沒有 curl**：OpenWrt 的 `wget` 是 uclient-fetch，腳本應付得來。「先下載、檢查、再執行」也有 `wget` 版本。
-- **SSH client**：原廠 OpenWrt 的 `ssh` 其實是 Dropbear 掛名的。x86-64 與 ARM 路由器上由內建 client 跑通道，不用另外裝套件；MIPS 路由器請裝 OpenSSH client（`opkg install openssh-client openssh-keygen`），腳本就會用它。
+- **SSH client**：原廠 OpenWrt 的 `ssh` 其實是 Dropbear 掛名的。x86-64 與 ARM 路由器上由內建 client 跑通道，不用另外裝套件；MIPS 路由器沒有內建 client，只要它的 `dropbearkey` 做得出 ed25519 金鑰，就由 dbclient 跑；有裝 OpenSSH client（`opkg install openssh-client openssh-keygen`）時，腳本改用它。
 - **SSH 伺服器**：以 root 用 `dropbearkey -y` 讀主機金鑰。Dropbear 只聽 LAN 位址時，就從那個位址連。
 - **Telepy 的金鑰**：root 的金鑰在 `/etc/dropbear/authorized_keys`，服務金鑰就加在那裡。
 - **服務**：procd 的 init 腳本 `/etc/init.d/telepy-<代號>`，每次結束 10 秒後重新啟動，log 在 `logread`。
@@ -289,20 +289,20 @@ Windows 預設沒有開 OpenSSH Server。跟 Linux 一樣，腳本會說明缺�
 
 ### Dropbear 的 client 與 Telepy 的 gateway
 
-只有 dbclient、又沒有內建 client 的路由器（實際上就是 MIPS），目前還接不起通道。每個 Dropbear client 在金鑰交換時都會先送一個「猜測」的封包，而 Telepy 的 gateway 在嚴格金鑰交換（strict kex）開啟時會把它算錯，接著斷線。
+Dropbear 的 client 在金鑰交換時會先送一個「猜測」的封包（預設如此，編譯時可以關掉）。會猜、又同時支援嚴格金鑰交換（strict kex）的版本（原廠 OpenWrt 23.05 的 Dropbear 2022.82 就回移了這項）以前會被 Telepy 的 gateway 算錯而斷線，所以只有 dbclient、又沒有內建 client 的路由器（實際上就是 MIPS）接不起通道。
 
-這是 russh 的 bug，也就是 gateway 底下的 SSH 函式庫。大約 20 行的修正已經送到上游：[Eugeny/russh PR #805](https://github.com/Eugeny/russh/pull/805)（issue [#804](https://github.com/Eugeny/russh/issues/804)）。
+這是 russh 的 bug，也就是 gateway 底下的 SSH 函式庫。大約 20 行的修正送到上游成為 [Eugeny/russh PR #805](https://github.com/Eugeny/russh/pull/805)（issue [#804](https://github.com/Eugeny/russh/issues/804)），在 russh 0.65.1 釋出。Telepy 的 gateway 從 2026 年 12 月起用 russh 0.66，腳本不用改就能用 dbclient。
 
-Telepy 不自己揹一份修補版，等上游釋出；Telepy 升級之後，腳本不用改就能用 dbclient。
+2026-12-21 實測：原廠 OpenWrt 23.05.5 的 dbclient 遇到 russh 0.64.1 的 gateway 會被斷線，換成 0.66.2 則一路加入到驗證成功。GL-AR750S 自己編的 Dropbear 2022.82 沒有嚴格金鑰交換，兩邊都過得去。
 
-在那之前，腳本在用掉 token 之前的 gateway 檢查就會抓到，停在 `the gateway closed the connection during the key exchange`，並建議更新 Telepy，或裝 OpenSSH client 後加 `--client openssh` 重跑。有 OpenSSH client 的 OpenWrt 路由器（測過的兩台 GL.iNet 都是）不受影響。
+連到較舊的 Telepy 伺服器時，腳本在用掉 token 之前的 gateway 檢查仍會抓到，停在 `the gateway closed the connection during the key exchange`，並建議更新 Telepy，或裝 OpenSSH client 後加 `--client openssh` 重跑。
 
 <details>
 <summary>嚴格金鑰交換 bug 的細節</summary>
 
-OpenWrt 23.05 把 Terrapin 修補（`kex-strict-c-v00@openssh.com`）回移到 Dropbear 2022.82。Dropbear 的金鑰交換清單以 `kexguess2@matt.ucc.asn.au` 開頭，而且永遠會送出 `first_kex_packet_follows` 的猜測封包。
+OpenWrt 23.05 把 Terrapin 修補（`kex-strict-c-v00@openssh.com`）回移到 Dropbear 2022.82。Dropbear 的金鑰交換清單以 `kexguess2@matt.ucc.asn.au` 開頭，照預設的編譯選項，會送出 `first_kex_packet_follows` 的猜測封包。
 
-russh 0.64.1 忽略猜錯的封包之後，真正的 `KEX_ECDH_INIT` 落在序號 2，被當成違反嚴格金鑰交換（`strict kex violated at sequence no. 2, message type: 30`）而斷線。所有 Dropbear client 都會中，新版的 2024.86 一樣會猜、也一樣支援嚴格金鑰交換。OpenSSH client 從來不猜，所以以前從沒遇過。
+russh 0.64.1 忽略猜錯的封包之後，真正的 `KEX_ECDH_INIT` 落在序號 2，被當成違反嚴格金鑰交換（`strict kex violated at sequence no. 2, message type: 30`）而斷線。會先猜（預設如此，`DROPBEAR_KEX_FIRST_FOLLOWS` 可以關掉）又協商嚴格金鑰交換的 Dropbear 版本都會中，新版的 2024.86 也一樣。OpenSSH client 從來不猜，所以以前從沒遇過。
 
 RFC 4253 §7.1 允許猜測，OpenSSH 伺服器也一直接受 Dropbear。修法是忽略過猜測封包後，把序號檢查往後挪一格。套用這個修正的 gateway，在 Docker 裡的原廠 OpenWrt 上用 dbclient 2022.82 實測過：先連上，再驗證成功。
 
@@ -310,13 +310,14 @@ RFC 4253 §7.1 允許猜測，OpenSSH 伺服器也一直接受 Dropbear。修法
 
 ### 由 dbclient 跑通道時
 
-等 gateway 接受 Dropbear 的 client 之後，或你用 `--client dbclient` 強制指定時，下面這些細節才派得上用場：
+由 dbclient 跑通道時（沒有更好的選擇，或你用 `--client dbclient` 指定），下面這些細節就派得上用場：
 
 - **版本**：dbclient 需要 `ExitOnForwardFailure`（Dropbear 2016.73 以上），以及 `-K` 和 `-R` 兩個選項。
 - **Keepalive**：dbclient 用自己的 `-K 30`，三次沒回應就斷線。它不受 ppoll 問題影響，也永遠不會進相容模式。
 - **自己的金鑰格式**：dbclient 2022.82 讀不了 OpenSSH 格式的私鑰（`Exited: String too long`，實測），所以兩種 client 的金鑰檔分開放。有 `dropbearconvert` 時會轉換金鑰、沿用同一條通道；沒有的話，新金鑰在 Telepy 眼中就是一台新裝置，腳本會講清楚。原廠 OpenWrt 沒有 `dropbearconvert`。
 - **known_hosts**：dbclient 沒有 `UserKnownHostsFile` 也沒有 `HostKeyAlias`，所以 gateway 的主機金鑰寫進執行帳號的 `~/.ssh/known_hosts`，格式是 `<gateway host> <type> <key>`。金鑰後面不能加註解：dbclient 會把整行剩下的部分當成金鑰解碼，加了註解就對不上（實測）。
 - **只動那幾行**：加了哪幾行，會記在安裝紀錄的 `KNOWN_HOSTS_LINE=`，移除腳本和刪除通道都只刪這幾行。
+- **Ed25519**：腳本用 `dropbearkey -t ed25519` 做通道金鑰。編譯時沒開 ed25519 的 Dropbear（有些小容量快閃記憶體的映像會關掉這個選項）做不出來，腳本會停在金鑰那一步，還沒用掉 token。
 - **主機名稱衝突**：dbclient 只比主機名稱、不比連接埠。同一個主機名稱已經有另一把同類型的金鑰時，腳本會停下來說明。
 - **寫死路徑**：服務會直接寫 `/usr/bin/dbclient` 本尊。原廠 OpenWrt 的 `ssh` 指向 dropbear，但之後 `opkg install openssh-client` 會把它換成 OpenSSH；服務如果呼叫的是 `ssh`，就會拿 dbclient 的參數去跑 OpenSSH（`-K 30 -I 0` 被當成別的選項，最後連到 `0.0.0.30`）。
 - **網頁連接埠**：dbclient 透過同一個小幫手包裝腳本，用 `-J` 連出去。
@@ -411,7 +412,7 @@ Telepy 的盤點與刪除腳本大約 25 KB，所以長腳本會分段寫進裝�
 - `cannot connect to <gateway>` 或 `cannot complete an SSH handshake with <gateway>`：往 gateway 連接埠的對外 TCP 被擋了。請放行，或改用 `--auto` / `--via-web`（見[擋掉 SSH 連接埠的網路](#五擋掉-ssh-連接埠的網路)）。
 - `the gateway's host key does not match what Telepy announced`：在 gateway 位址上回應的，不是 Telepy 描述的那台 gateway，所以腳本停下來。
 - `the handshake times out as soon as ServerAliveInterval is set`：你在有 ppoll 問題的版本上加了 `--no-compat`。拿掉它重跑，或改加 `--compat-no-server-alive`（見[相容模式](#六相容模式compat)）。
-- `the gateway closed the connection during the key exchange`：Dropbear 的 client 跟 gateway 目前還處不來。裝 OpenSSH client，加 `--client openssh` 重跑（見 [Dropbear 的 client 與 Telepy 的 gateway](#dropbear-的-client-與-telepy-的-gateway)）。
+- `the gateway closed the connection during the key exchange`：多半是這台 Telepy 伺服器比讓 Dropbear client 進得來的那個修正還舊。更新 Telepy，或裝 OpenSSH client 後加 `--client openssh` 重跑（見 [Dropbear 的 client 與 Telepy 的 gateway](#dropbear-的-client-與-telepy-的-gateway)）。
 - `… has Windows line endings (CRLF)`、`… starts with a UTF-8 byte-order mark` 或 `… is damaged or incomplete (checksum mismatch)`：用 `curl -o` 或 `wget -O` 重新下載腳本，不要經過編輯器存檔。
 - `<known_hosts 檔> already has a different … key for <gateway host>`（只有 dbclient）：那一行過時了就刪掉，或裝 OpenSSH 後加 `--client openssh` 重跑。
 
@@ -433,7 +434,6 @@ Telepy 的盤點與刪除腳本大約 25 KB，所以長腳本會分段寫進裝�
 ## 九、已知限制
 
 - **Windows**：目前只支援本機帳號，網域或 Entra 帳號會停下來說明（請用「逐步設定」）。只走 SSH 的 port，Windows 裝置還沒有網頁 port 的小幫手。在一般視窗經 SSH 執行的加入，通道只撐到那個 SSH 登入結束；之後你在電腦上登入時會再啟動。開機啟動的工作排程測過能啟動並帶起通道，還沒在真的重開機之後驗證。改服務名稱和裝置上的安裝檢視，Windows 裝置還沒有。
-- **只有 dbclient、又沒有內建 client 的路由器（MIPS）**：在 russh 的修正釋出前連不上 gateway（[細節](#dropbear-的-client-與-telepy-的-gateway)）。腳本會在用掉 token 之前說明；裝 OpenSSH client 就能解決。
 - **dbclient 的 known_hosts**：只比主機名稱，所以同一個主機名稱不能有兩把同類型的金鑰，也沒有 `UserKnownHostsFile` 或 `HostKeyAlias`。沒有 `dropbearconvert` 時（原廠 OpenWrt 就沒有），換 client 時金鑰無法互轉。
 - **相容模式**：是繞道，不是修好。SSH 心跳關閉，斷線發現得慢。
 - **非 root 的 OpenWrt**：讀不到 `/etc/dropbear/*_host_key`，又沒有 `/etc/ssh/*.pub` 和 ssh-keyscan 時，主機金鑰沒有來源，腳本會停下來說明。
@@ -451,6 +451,7 @@ Telepy 的盤點與刪除腳本大約 25 KB，所以長腳本會分段寫進裝�
 - **Alpine 3.20**（ash、Dropbear 伺服器、OpenSSH client、沒有 procd）：以背景迴圈加 crond 的 `@reboot` 加入並驗證成功；移除後程序與 crontab 那一行都不見了。
 - **Windows Server 2025**（GitHub 的 windows-2025 runner，Windows PowerShell 5.1，OpenSSH for Windows 9.5），2026-12-21：一般帳號經 SSH 加入（Run 值；旁邊別的啟動項目保留）。OpenSSH Server 停用時，管理員的加入在沒有終端機時停下、答 `n` 停下，答 `y` 則啟動伺服器，裝成開機工作排程並用 `administrators_authorized_keys` 加入；前兩次之後指令都還沒用掉。刪通道會移除工作排程、啟動器和它的 ssh。
 - **沒有 SSH 伺服器的 Debian 13**（Docker），2026-12-21：伺服器提供的腳本在沒有終端機時、答 `n` 時都停下，什麼都沒裝、指令也沒用掉；答 `y` 就裝好並啟動 OpenSSH，加入通過驗證。
+- **只有 dbclient 的原廠 OpenWrt 23.05.5**（Docker），2026-12-21：加 `--client dbclient` 的加入在 russh 0.66.2 的 gateway 上一路走到驗證成功，先走 SSH 連接埠，網頁連接埠的小幫手當第二條路；同一個 dbclient 遇到 russh 0.64.1 的 gateway，則在金鑰交換時被斷線。
 
 此外，Telepy 每次 CI 都會用真的 `/bin/sh` 執行伺服器送出的腳本，對著真的 gateway 跑自動化測試。
 

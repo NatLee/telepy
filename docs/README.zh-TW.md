@@ -49,6 +49,6 @@
 - RustDesk 研究：[第一次試做](./engineering/rustdesk-spike.md)，以及[讓 Telepy 當 ID／中繼伺服器](./engineering/rustdesk-id-server.md)
 - [文章](./engineering/articles/)
 
-有一個修正還在等上游：讓 Dropbear 客戶端通過 russh 的嚴格金鑰交換（[issue #804](https://github.com/Eugeny/russh/issues/804)、[PR #805](https://github.com/Eugeny/russh/pull/805)）。
+讓 Dropbear 客戶端通過 russh 嚴格金鑰交換的修正（[issue #804](https://github.com/Eugeny/russh/issues/804)、[PR #805](https://github.com/Eugeny/russh/pull/805)）已在上游 russh 0.65.1 釋出，Telepy 也用上了。
 
 版本說明在 [GitHub Releases](https://github.com/NatLee/telepy/releases)。

@@ -22,8 +22,8 @@
 # Every value of the install is in one file, ~/.ssh/telepy-<id>.install, which the tunnel's launcher next to it
 # (telepy-<id>.sh) reads; the service only starts the launcher. `sh telepy-<id>.sh uninstall` removes it all again.
 #
-# The built-in client: without a real OpenSSH client (stock OpenWrt only has Dropbear's dbclient, which cannot talk to
-# Telepy's gateway; some boxes have no SSH client at all) the tunnel is run by telepy-carrier itself
+# The built-in client: without a real OpenSSH client (stock OpenWrt only has Dropbear's dbclient, with its own key
+# format and a shared known_hosts; some boxes have no SSH client at all) the tunnel is run by telepy-carrier itself
 # (`telepy-carrier tunnel`), downloaded from Telepy for this CPU and checked against its sha256. It speaks SSH to the
 # gateway, pins the gateway's host keys like ssh would, keeps the link alive itself, and forwards Telepy's connections
 # to this machine's SSH server. Its key is made by ssh-keygen when there is one, else by `telepy-carrier keygen`.
@@ -1001,7 +1001,7 @@ main() {
             have ssh-keygen || die "ssh-keygen is missing ($(pkg_hint openssh)), or run with --client builtin" ;;
         builtin)
             why="no OpenSSH client here"
-            [ -z "$DB_BIN" ] || why="$why; $DB_DESC is not used (stock dbclient cannot finish a key exchange with Telepy's gateway)"
+            [ -z "$DB_BIN" ] || why="$why; it comes before $DB_DESC"
             [ "$CLIENT_OPT" != builtin ] || why="--client builtin"
             note "ssh client: built-in, $CARRIER_DESC ($why): it speaks SSH to Telepy itself, pins the gateway's host keys and forwards Telepy's connections to this machine's SSH server"
             if have ssh-keygen; then note "key tool: ssh-keygen"; else note "key tool: telepy-carrier keygen (no ssh-keygen here)"; fi ;;

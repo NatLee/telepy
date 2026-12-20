@@ -102,7 +102,7 @@ SSH 的名稱不該開得到網頁。`PUBLIC_URL` 有設、而且 SSH 主機是�
 
 ### 內建的 SSH client
 
-有些裝置的 SSH client 跟閘道談不來（原廠 OpenWrt 的 dbclient），或根本沒有 SSH client。這時由同一支 `telepy-carrier` 自己跑整條通道。裝置沒有 OpenSSH client 時，一行指令加入會選它（`--client builtin`）：
+有些裝置沒有 OpenSSH client（原廠 OpenWrt 只有 Dropbear 的 dbclient），或根本沒有 SSH client。這時由同一支 `telepy-carrier` 自己跑整條通道；Telepy 沒有替這顆 CPU 編 carrier 時，就由 dbclient 跑。裝置沒有 OpenSSH client 時，一行指令加入會選它（`--client builtin`）：
 
 ```
 telepy-carrier tunnel --identity <key> --known-hosts <file> --server <SSH host>:<port> [--ws <url>] --forward 0:<sshd>
