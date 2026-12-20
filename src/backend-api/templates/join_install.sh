@@ -196,10 +196,11 @@ with_timeout() {
 # the script may install itself after asking is in sshd_fix.) Like tailscale's install.sh the manager comes from what is on the PATH, not from
 # the distro name, so an unknown distro still gets a usable hint.
 pkg_hint() {
+    p=$1
     case "$PKG" in
-        opkg) case "$1" in curl) p=curl ;; openssh) p="openssh-client openssh-keygen" ;; dropbear) p=dropbear ;; ca) p=ca-bundle ;; sshd) p="dropbear && /etc/init.d/dropbear start" ;; esac; printf 'opkg install %s' "$p" ;;
-        apk) case "$1" in curl) p=curl ;; openssh) p="openssh-client openssh-keygen" ;; dropbear) p=dropbear ;; ca) p=ca-certificates ;; sshd) p="openssh-server && rc-service sshd start" ;; esac; printf 'apk add %s' "$p" ;;
-        apt) case "$1" in curl) p=curl ;; openssh) p=openssh-client ;; dropbear) p=dropbear-bin ;; ca) p=ca-certificates ;; sshd) p=openssh-server ;; esac; printf 'sudo apt install %s' "$p" ;;
+        opkg) case "$1" in curl) p=curl ;; openssh) p="openssh-client openssh-keygen" ;; dropbear) p=dropbear ;; dropbearconvert) p=dropbearconvert ;; ca) p=ca-bundle ;; sshd) p="dropbear && /etc/init.d/dropbear start" ;; esac; printf 'opkg install %s' "$p" ;;
+        apk) case "$1" in curl) p=curl ;; openssh) p="openssh-client openssh-keygen" ;; dropbear) p=dropbear ;; dropbearconvert) if [ -f /etc/openwrt_release ]; then p=dropbearconvert; else p=dropbear-convert; fi ;; ca) p=ca-certificates ;; sshd) p="openssh-server && rc-service sshd start" ;; esac; printf 'apk add %s' "$p" ;;
+        apt) case "$1" in curl) p=curl ;; openssh) p=openssh-client ;; dropbear|dropbearconvert) p=dropbear-bin ;; ca) p=ca-certificates ;; sshd) p=openssh-server ;; esac; printf 'sudo apt install %s' "$p" ;;
         dnf|yum) case "$1" in curl) p=curl ;; openssh) p=openssh-clients ;; dropbear) p=dropbear ;; ca) p=ca-certificates ;; sshd) p="openssh-server && sudo systemctl enable --now sshd" ;; esac; printf 'sudo %s install %s' "$PKG" "$p" ;;
         zypper) case "$1" in curl) p=curl ;; openssh) p=openssh-clients ;; dropbear) p=dropbear ;; ca) p=ca-certificates ;; sshd) p=openssh-server ;; esac; printf 'sudo zypper install %s' "$p" ;;
         pacman) case "$1" in curl) p=curl ;; openssh) p=openssh ;; dropbear) p=dropbear ;; ca) p=ca-certificates ;; sshd) p="openssh && sudo systemctl enable --now sshd" ;; esac; printf 'sudo pacman -S %s' "$p" ;;
@@ -570,6 +571,28 @@ builtin_client() {
     CLIENT_DESC="builtin ($CARRIER_DESC)"
     return 0
 }
+# The built-in client's way to Telepy: the SSH port, the web port, or both (the SSH port first, like the carrier), in
+# BI_NET / BI_PROXY. A proxy only matters for the web port; without one the variables of a service-less environment are
+# ignored. Set once the gateway is known, and again when the built-in client takes over from OpenSSH (keepalive_client).
+builtin_net() {
+    BI_NET="--server $GATEWAY_HOST:$GATEWAY_PORT"
+    BI_PROXY="--no-proxy"
+    [ "$CLIENT" = builtin ] && [ "$VIA_WEB" -ne 0 ] || return 0
+    [ "$VIA_WEB" -eq 1 ] && BI_NET="--ws $WS_URL"
+    [ "$VIA_WEB" -eq 2 ] && BI_NET="--server $GATEWAY_HOST:$GATEWAY_PORT --ws $WS_URL"
+    [ -z "${HTTPS_PROXY:-${https_proxy:-}}" ] || BI_PROXY="--proxy ${HTTPS_PROXY:-$https_proxy}"
+    # The site's User-Agent rides with the proxy choice (the probe and the service get both), only when this binary
+    # knows the option: an unknown one would stop the tunnel.
+    if [ -n "$CARRIER_UA" ]; then
+        if "$SSH_BIN" tunnel --help 2>&1 | grep -q -- '--user-agent'; then
+            BI_PROXY="$BI_PROXY --user-agent $CARRIER_UA"
+        else
+            note "this built-in client predates the site's User-Agent setting: it sends its own"
+            # Not written to the settings either: the launcher would hand the binary an option it does not know.
+            CARRIER_UA=""
+        fi
+    fi
+}
 # The built-in client's view of an SSH server: `tunnel --probe` does a full key exchange without offering a key. Prints
 # the probe's lines (PROBE= / HOST_KEY= / FINGERPRINT= / WAY=, its messages start with "telepy-carrier:"); returns its
 # exit code (0 = handshake done, 3 = another host key, 4 = nothing reachable).
@@ -610,7 +633,8 @@ verify_host_key() {
             case "$vh_out" in
                 *"host key mismatch"*|*"Didn't validate host key"*|*"not in the trusted hosts"*) return 1 ;;
                 *"Connect failed"*|*"Connection refused"*|*"timed out"*|*"Remote closed the connection"*) return 2 ;;
-                *"exited: "*) return 0 ;;
+                # Only an exchange that got as far as authentication: "No matching algo …" also ends in "exited: ".
+                *"exited: No auth methods could be used"*|*"exited: Interrupted"*) return 0 ;;
                 *) return 3 ;;
             esac ;;
         builtin)
@@ -664,7 +688,8 @@ probe_gateway() {
                 *"Connect failed"*|*"Connection refused"*|*"No route"*|*"Network is unreachable"*) GW_PROBE=unreachable ;;
                 *"Remote closed the connection"*) GW_PROBE=closed ;;
                 *"timed out"*|*"Timeout"*) GW_PROBE=timeout ;;
-                *"exited: "*) GW_PROBE=ok ;;
+                # Only an exchange that got as far as authentication: "No matching algo …" also ends in "exited: ".
+                *"exited: No auth methods could be used"*|*"exited: Interrupted"*) GW_PROBE=ok ;;
                 "") GW_PROBE=timeout ;;
                 *) GW_PROBE=other ;;
             esac ;;
@@ -680,6 +705,137 @@ probe_gateway() {
 }
 gw_last() {
     if [ -n "$GW_PROBE_OUT" ]; then printf '%s' "$GW_PROBE_OUT" | tail -n 1 | cut -c1-120; else printf 'the connection ended without a message'; fi
+}
+
+# --- when OpenSSH's own keepalive misfires --------------------------------------------------------------------
+# The keepalive probe found that this OpenSSH cannot keep a ServerAliveInterval (the handshake "times out" at once
+# with it and completes without it: openwrt/openwrt #12574). Before falling back to compat mode (no SSH keepalive at
+# all), a client whose keepalive is its own timer takes OpenSSH's place when one is here and passes the same gateway
+# probe: the built-in client (its own 30 s timer), then dbclient (-K 30). Called only when --client named no client.
+#
+# The rule they all answer to: the device stays the same device. Telepy knows a device by its tunnel key, so a client
+# is taken only when it runs with that very key (ID_PUB, read from the private key itself, never from a .pub next to
+# it): the built-in client reads the OpenSSH-format ed25519 key; dbclient reads a Dropbear-format key, its own or one
+# dropbearconvert makes from the OpenSSH one (tried here first). A device with no key yet is new either way. Two key
+# files with different keys, or a key that cannot be read, leave OpenSSH in compat mode as before; so does another key
+# for the gateway's name in the account's known_hosts (dbclient's, shared and matched by name).
+# 0 = CLIENT, SSH_BIN, CLIENT_DESC, KEEPALIVE and KEEPALIVE_WHY are set for the new client and KEY_SWITCHED=1 (the key
+# step then checks the key it ends up with against ID_PUB); 1 = OpenSSH is back, ALT_WHY says why each was passed over.
+KEY_SWITCHED=0
+ID_PUB=""
+use_openssh() { CLIENT=openssh; SSH_BIN=$OSSH_BIN; CLIENT_DESC=$OSSH_DESC; }
+# "TYPE BASE64" of a private key's own public half; empty when it cannot be read.
+id_pub_openssh() { ssh-keygen -y -P '' -f "$1" </dev/null 2>/dev/null | grep -E '^(ssh-|ecdsa-|sk-)' | head -n 1 | cut -d' ' -f1,2 || true; }
+id_pub_dropbear() { dropbearkey -y -f "$1" 2>/dev/null | grep -E '^(ssh-|ecdsa-)' | head -n 1 | cut -d' ' -f1,2 || true; }
+# The line of a known_hosts FILE dbclient would take for HOST with key TYPE. Dropbear (cli-kex.c checkhostkey) wants
+# the line to start with "HOST TYPE ", compared as text: "g.test" never matches "gxtest", and a "g.test,10.0.0.1"
+# list, a leading blank or a tab is a line dbclient skips.
+kh_line_for() {
+    [ -r "$1" ] || return 0
+    awk -v p="$2 $3 " 'index($0, p) == 1 { print; exit }' "$1" 2>/dev/null || true
+}
+keepalive_client() {
+    kc_first=$1
+    ALT_WHY=""
+    [ -n "$GW_HOST_KEYS" ] || { ALT_WHY="Telepy sent no gateway host keys to pin for another client"; return 1; }
+    # Who this device is.
+    kc_o="$SSH_DIR/telepy_tunnel_ed25519"; kc_d="$SSH_DIR/telepy_tunnel_dropbear"; kc_kind=none; ID_PUB=""
+    if [ -f "$kc_o" ]; then
+        ID_PUB=$(id_pub_openssh "$kc_o"); kc_kind=openssh
+        [ -n "$ID_PUB" ] || { ALT_WHY="the device's key $kc_o cannot be read"; return 1; }
+    fi
+    if [ -f "$kc_d" ]; then
+        have dropbearkey || { ALT_WHY="$kc_d cannot be read without dropbearkey"; return 1; }
+        kc_dpub=$(id_pub_dropbear "$kc_d")
+        [ -n "$kc_dpub" ] || { ALT_WHY="the device's key $kc_d cannot be read"; return 1; }
+        if [ -n "$ID_PUB" ]; then
+            [ "$kc_dpub" = "$ID_PUB" ] || { ALT_WHY="$kc_o and $kc_d hold two different keys, so which one Telepy knows this device by is not clear"; return 1; }
+            kc_kind=both
+        else
+            ID_PUB=$kc_dpub; kc_kind=dropbear
+        fi
+    fi
+    # The built-in client: an ed25519 key in OpenSSH format, or none yet. Fetching it may change the carrier choice
+    # and the User-Agent: kept aside and put back when it is not used.
+    kc_saved="$CARRIER|$CARRIER_DESC|$CARRIER_FACT|$WS_BIN|$WS_PY|$WS_CMD|$CARRIER_UA"
+    if [ "$kc_kind" = dropbear ]; then
+        ALT_WHY="the built-in client is not tried (this device's key is in Dropbear format, which dbclient keeps as it is)"
+    elif [ -n "$ID_PUB" ] && [ "${ID_PUB%% *}" != ssh-ed25519 ]; then
+        ALT_WHY="no built-in client for a ${ID_PUB%% *} key"
+    elif builtin_client && { [ -z "$ID_PUB" ] || [ "$("$SSH_BIN" keygen -y "$kc_o" 2>/dev/null | cut -d' ' -f1,2)" = "$ID_PUB" ] || { ALT_WHY="the built-in client cannot read $kc_o"; false; }; }; then
+        builtin_net
+        probe_gateway
+        if [ "$GW_PROBE" = ok ]; then
+            KEEPALIVE="ssh (built-in, 30 s)"
+            KEEPALIVE_WHY="OpenSSH's ServerAliveInterval misfires on this machine ($kc_first), so the built-in client runs the tunnel: it keeps its own 30 s keepalive (handshake completed over the ${GW_WAY:-ssh} port)"
+            KEY_SWITCHED=1
+            return 0
+        fi
+        ALT_WHY="the built-in client did not complete a handshake ($GW_PROBE: $(gw_last))"
+    elif [ -z "$ALT_WHY" ]; then
+        ALT_WHY="no built-in client ($CARRIER_WHY)"
+    fi
+    use_openssh
+    IFS='|' read -r CARRIER CARRIER_DESC CARRIER_FACT WS_BIN WS_PY WS_CMD CARRIER_UA <<KC_SAVED
+$kc_saved
+KC_SAVED
+    builtin_net
+    # dbclient.
+    if [ -z "$DB_BIN" ]; then ALT_WHY="$ALT_WHY; no dbclient"; return 1; fi
+    if ! dbclient_usable "$kc_kind" "$kc_o"; then ALT_WHY="$ALT_WHY; $DB_WHY"; return 1; fi
+    CLIENT=dbclient; SSH_BIN=$DB_BIN; CLIENT_DESC=$DB_DESC
+    probe_gateway ""
+    if [ "$GW_PROBE" = ok ]; then
+        KEEPALIVE="ssh (-K 30)"
+        KEEPALIVE_WHY="OpenSSH's ServerAliveInterval misfires on this machine ($kc_first), so dbclient runs the tunnel: it keeps the link alive with its own -K 30"
+        KEY_SWITCHED=1
+        return 0
+    fi
+    ALT_WHY="$ALT_WHY; $DB_DESC did not complete a handshake ($GW_PROBE: $(gw_last))"
+    use_openssh
+    return 1
+}
+# Whether dbclient could run this device's tunnel as the same device ($1 = none | openssh | dropbear | both, $2 = the
+# OpenSSH-format key): its options, its key tool, the key, and the account's known_hosts (read only).
+# 1 = not usable, DB_WHY says why.
+dbclient_usable() {
+    DB_WHY=""
+    "$DB_BIN" -o help 2>&1 | grep -q 'ExitOnForwardFailure' || { DB_WHY="$DB_DESC has no ExitOnForwardFailure option"; return 1; }
+    "$DB_BIN" -h 2>&1 | grep -q -- '-K <keepalive>' || { DB_WHY="$DB_DESC has no -K keepalive option"; return 1; }
+    "$DB_BIN" -h 2>&1 | grep -q -- '-R <' || { DB_WHY="$DB_DESC was built without remote port forwarding"; return 1; }
+    have dropbearkey || { DB_WHY="dropbearkey is missing"; return 1; }
+    du_t="$TMP/key-check"
+    rm -f "$du_t"
+    case "$1" in
+        none)
+            # A new device: dbclient's key will be ed25519, which some small Dropbear builds leave out.
+            dropbearkey -t ed25519 -f "$du_t" >/dev/null 2>&1 || { rm -f "$du_t"; DB_WHY="this dropbearkey cannot make an ed25519 key"; return 1; }
+            rm -f "$du_t" ;;
+        openssh)
+            # Known by its OpenSSH-format key, which dbclient cannot read: dropbearconvert has to give the same key.
+            have dropbearconvert || { DB_WHY="this device's key is in OpenSSH format, which dbclient cannot read, and dropbearconvert is not here to convert it (install it: $(pkg_hint dropbearconvert), then run this again to keep the device and use dbclient's keepalive)"; return 1; }
+            dropbearconvert openssh dropbear "$2" "$du_t" >/dev/null 2>&1 || { rm -f "$du_t"; DB_WHY="dropbearconvert could not convert $2"; return 1; }
+            [ "$(id_pub_dropbear "$du_t")" = "$ID_PUB" ] || { rm -f "$du_t"; DB_WHY="dropbearconvert gave another key for $2"; return 1; }
+            rm -f "$du_t" ;;
+    esac
+    # dbclient pins the gateway in the account's own ~/.ssh/known_hosts, by host name only: it must be readable, it must
+    # take the lines, and another key of the same kind for that name there would stop the join after the token is used.
+    du_kh="$TARGET_HOME/.ssh/known_hosts"
+    if [ -L "$du_kh" ] && [ ! -e "$du_kh" ]; then
+        DB_WHY="$du_kh is a link to nothing"; return 1
+    elif [ ! -e "$du_kh" ]; then
+        if [ -d "$TARGET_HOME/.ssh" ]; then [ -w "$TARGET_HOME/.ssh" ] || { DB_WHY="$TARGET_HOME/.ssh does not take a known_hosts file"; return 1; }
+        else [ -w "$TARGET_HOME" ] || { DB_WHY="$TARGET_HOME does not take a .ssh folder"; return 1; }; fi
+    else
+        [ -f "$du_kh" ] && [ -r "$du_kh" ] && [ -w "$du_kh" ] || { DB_WHY="$du_kh is not a file that can be read and written"; return 1; }
+        du_clash=$(printf '%s\n' "$GW_HOST_KEYS" | while IFS= read -r hk; do
+            [ -n "$hk" ] || continue
+            have_line=$(kh_line_for "$du_kh" "$GATEWAY_HOST" "${hk%% *}")
+            [ -z "$have_line" ] || [ "$have_line" = "$GATEWAY_HOST $hk" ] || printf '%s ' "${hk%% *}"
+        done)
+        [ -z "$du_clash" ] || { DB_WHY="$du_kh already has a different ${du_clash% } key for $GATEWAY_HOST"; return 1; }
+    fi
+    return 0
 }
 
 # --- the files of the install -----------------------------------------------------------------------------------
@@ -1303,25 +1459,8 @@ main() {
         note "cannot get a web-port carrier ($CARRIER_WHY): the tunnel uses the SSH port only"
         VIA_WEB=0
     fi
-    # The built-in client's way to Telepy: the SSH port, the web port, or both (the SSH port first, like the carrier).
-    # A proxy only matters for the web port; without one the variables of a service-less environment are ignored.
-    BI_NET="--server $GATEWAY_HOST:$GATEWAY_PORT"
-    BI_PROXY="--no-proxy"
+    builtin_net
     if [ "$CLIENT" = builtin ] && [ "$VIA_WEB" -ne 0 ]; then
-        [ "$VIA_WEB" -eq 1 ] && BI_NET="--ws $WS_URL"
-        [ "$VIA_WEB" -eq 2 ] && BI_NET="--server $GATEWAY_HOST:$GATEWAY_PORT --ws $WS_URL"
-        [ -z "${HTTPS_PROXY:-${https_proxy:-}}" ] || BI_PROXY="--proxy ${HTTPS_PROXY:-$https_proxy}"
-        # The site's User-Agent rides with the proxy choice (the probe and the service get both), only when this
-        # binary knows the option: an unknown one would stop the tunnel.
-        if [ -n "$CARRIER_UA" ]; then
-            if "$SSH_BIN" tunnel --help 2>&1 | grep -q -- '--user-agent'; then
-                BI_PROXY="$BI_PROXY --user-agent $CARRIER_UA"
-            else
-                note "this built-in client predates the site's User-Agent setting: it sends its own"
-                # Not written to the settings either: the launcher would hand the binary an option it does not know.
-                CARRIER_UA=""
-            fi
-        fi
         if [ "$VIA_WEB" -eq 2 ]; then
             note "transport: automatic, the SSH port $GATEWAY_HOST:$GATEWAY_PORT first, else the web port ($WS_URL), chosen by the built-in client${WS_PROXY:+; via the proxy $(proxy_shown)}"
         else
@@ -1370,11 +1509,17 @@ main() {
                         probe_gateway ""
                         case "$GW_PROBE" in
                             ok)
-                                if [ "$COMPAT_OPT" = never ]; then
-                                    die "the handshake times out as soon as ServerAliveInterval is set ($first_out), but works without it: this build's ssh timeouts misfire (OpenWrt #12574). Re-run with --compat-no-server-alive to use TCP keepalive instead."
-                                fi
-                                COMPAT=no_server_alive; KEEPALIVE=tcp
-                                KEEPALIVE_WHY="with ServerAliveInterval=30 the key exchange timed out at once ($first_out); without it the handshake completed" ;;
+                                ALT_WHY=""
+                                if [ "$r1" = timeout ] && [ -z "$CLIENT_OPT" ] && keepalive_client "$first_out"; then
+                                    note "OpenSSH's ServerAliveInterval misfires here ($first_out): $CLIENT_DESC runs the tunnel instead, with its own keepalive"
+                                else
+                                    [ -z "$ALT_WHY" ] || note "no other client can take over the keepalive: $ALT_WHY"
+                                    if [ "$COMPAT_OPT" = never ]; then
+                                        die "the handshake times out as soon as ServerAliveInterval is set ($first_out), but works without it: this build's ssh timeouts misfire (OpenWrt #12574). Re-run with --compat-no-server-alive to use TCP keepalive instead."
+                                    fi
+                                    COMPAT=no_server_alive; KEEPALIVE=tcp
+                                    KEEPALIVE_WHY="with ServerAliveInterval=30 the key exchange timed out at once ($first_out); without it the handshake completed"
+                                fi ;;
                             hostkey) die "the gateway's host key does not match what Telepy announced: $(gw_last)" ;;
                             *) die "cannot complete an SSH handshake with $GATEWAY_HOST:$GATEWAY_PORT ($r1 / $GW_PROBE): $(gw_last). Outbound TCP to that port must be allowed (or use --via-web)." ;;
                         esac ;;
@@ -1468,7 +1613,11 @@ main() {
                 fi
             fi
             if [ ! -f "$KEY" ]; then
-                if have ssh-keygen; then
+                if have ssh-keygen && [ "$CLIENT" = builtin ] && ssh-keygen -q -t ed25519 -N '' -C "telepy-tunnel@$HOST_NAME" -f "$KEY" </dev/null 2>/dev/null; then
+                    # The built-in client reads ed25519 only: never the RSA fallback below.
+                    KEY_NEW=1
+                    say "created $KEY"
+                elif have ssh-keygen && [ "$CLIENT" = openssh ]; then
                     ssh-keygen -q -t ed25519 -N '' -C "telepy-tunnel@$HOST_NAME" -f "$KEY" </dev/null 2>/dev/null \
                         || ssh-keygen -q -t rsa -b 3072 -N '' -C "telepy-tunnel@$HOST_NAME" -f "$KEY" </dev/null \
                         || die "could not create $KEY"
@@ -1492,10 +1641,16 @@ main() {
             KEY=$KEY_DROPBEAR
             KEY_FORMAT=dropbear
             if [ ! -f "$KEY" ] && [ -f "$KEY_OPENSSH" ]; then
-                if have dropbearconvert && dropbearconvert openssh dropbear "$KEY_OPENSSH" "$KEY" >/dev/null 2>&1; then
+                rm -f "$KEY.convert"
+                if have dropbearconvert && dropbearconvert openssh dropbear "$KEY_OPENSSH" "$KEY.convert" >/dev/null 2>&1 \
+                    && { [ "$KEY_SWITCHED" -eq 0 ] || [ "$(id_pub_dropbear "$KEY.convert")" = "$ID_PUB" ]; } && mv -f "$KEY.convert" "$KEY"; then
                     KEY_NEW=1
                     say "converted the existing OpenSSH-format key to Dropbear format (same device, same tunnel)"
+                elif [ "$KEY_SWITCHED" -eq 1 ]; then
+                    rm -f "$KEY.convert"
+                    die "could not convert $KEY_OPENSSH for dbclient this time (it worked in the check before): nothing was registered; run again, or with --client openssh"
                 else
+                    rm -f "$KEY.convert"
                     warn "an earlier OpenSSH-format key exists ($KEY_OPENSSH) and dbclient cannot read it (no dropbearconvert): a new key is created, which Telepy sees as a new device"
                 fi
             fi
@@ -1506,10 +1661,14 @@ main() {
             else
                 say "using $KEY"
             fi
-            PUBLIC_KEY=$(dropbearkey -y -f "$KEY" 2>/dev/null | grep '^ssh-' | head -n 1 | tr -d '"\\\r\n')
+            PUBLIC_KEY=$(dropbearkey -y -f "$KEY" 2>/dev/null | grep -E '^(ssh-|ecdsa-)' | head -n 1 | tr -d '"\\\r\n')
             [ -n "$PUBLIC_KEY" ] || die "dropbearkey -y could not read $KEY"
             printf '%s\n' "$PUBLIC_KEY" > "$KEY.pub" ;;
     esac
+    # A client that took over from OpenSSH runs with the device's own key, or not at all (nothing is registered yet).
+    if [ "$KEY_SWITCHED" -eq 1 ] && [ -n "$ID_PUB" ] && [ "$(printf '%s' "$PUBLIC_KEY" | cut -d' ' -f1,2)" != "$ID_PUB" ]; then
+        die "the key $CLIENT_DESC would use ($KEY) is not the key Telepy knows this device by: nothing was registered; run again with --client openssh"
+    fi
     chmod 600 "$KEY"
     case "$KEY" in
         "$KEY_OPENSSH") if [ "$PUB_HAD_O" -eq 0 ]; then PUB_NEW=1; fi ;;
@@ -1604,10 +1763,11 @@ main() {
         DB_KH="$TARGET_HOME/.ssh/known_hosts"
         mkdir -p "$TARGET_HOME/.ssh"; chmod 700 "$TARGET_HOME/.ssh"
         touch "$DB_KH"
+        if [ -s "$DB_KH" ] && [ -n "$(tail -c 1 "$DB_KH")" ]; then printf '\n' >> "$DB_KH"; fi
         printf '%s\n' "$GW_HOST_KEYS" | while IFS= read -r hk; do
             [ -n "$hk" ] || continue
             ty=${hk%% *}
-            have_line=$(grep -E "^$GATEWAY_HOST[ ,]" "$DB_KH" 2>/dev/null | awk -v t="$ty" '$2 == t' | head -n 1 || true)
+            have_line=$(kh_line_for "$DB_KH" "$GATEWAY_HOST" "$ty")
             if [ -z "$have_line" ]; then
                 printf '%s %s\n' "$GATEWAY_HOST" "$hk" >> "$DB_KH"
                 printf '%s %s\n' "$GATEWAY_HOST" "$hk" >> "$TMP/db_kh_added"
@@ -1728,6 +1888,21 @@ main() {
         ti_set DBCLIENT_KNOWN_HOSTS "$DB_KH"
         printf '%s\n' "$DB_KH_LINES" > "$TMP/db_kh_lines"
         while IFS= read -r l; do ti_add KNOWN_HOSTS_LINE "$l"; done < "$TMP/db_kh_lines"
+    elif [ -f "$RECORD" ] && grep -q '^KNOWN_HOSTS_LINE=' "$RECORD" 2>/dev/null; then
+        # This install ran dbclient before and no longer does: the lines it added stay listed (those still there), so
+        # the uninstall still removes exactly them.
+        old_kh=$(sed -n 's/^DBCLIENT_KNOWN_HOSTS=//p' "$RECORD" | head -n 1)
+        if [ -n "$old_kh" ] && [ -f "$old_kh" ]; then
+            sed -n 's/^KNOWN_HOSTS_LINE=//p' "$RECORD" > "$TMP/db_kh_old"
+            : > "$TMP/db_kh_kept"
+            while IFS= read -r l; do
+                if [ -n "$l" ] && grep -qxF -- "$l" "$old_kh" 2>/dev/null; then printf '%s\n' "$l" >> "$TMP/db_kh_kept"; fi
+            done < "$TMP/db_kh_old"
+            if [ -s "$TMP/db_kh_kept" ]; then
+                ti_set DBCLIENT_KNOWN_HOSTS "$old_kh"
+                while IFS= read -r l; do ti_add KNOWN_HOSTS_LINE "$l"; done < "$TMP/db_kh_kept"
+            fi
+        fi
     fi
     ti_install || die "$TI_ERROR"
     remove_earlier_layout

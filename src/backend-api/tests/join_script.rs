@@ -325,7 +325,7 @@ fn path_without_ssh(dir: &Path) -> PathBuf {
         let Ok(entries) = std::fs::read_dir(sys) else { continue };
         for e in entries.filter_map(|e| e.ok()) {
             let name = e.file_name().to_string_lossy().into_owned();
-            if name.starts_with("ssh") || name.starts_with("dbclient") || name == "dropbearkey" || tools.join(&name).exists() {
+            if name.starts_with("ssh") || name.starts_with("dbclient") || name.starts_with("dropbear") || tools.join(&name).exists() {
                 continue;
             }
             #[cfg(unix)]
@@ -443,6 +443,167 @@ async fn without_any_ssh_client_the_join_uses_the_built_in_one() {
     assert!(!app.state.status.listen_ports().map(|p| p.contains(&port)).unwrap_or(false), "the tunnel dropped after the uninstall");
     let left: Vec<String> = std::fs::read_dir(&ssh_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     assert!(!left.iter().any(|n| n.ends_with("-ws.bin") || n.ends_with(".install")), "{left:?}");
+}
+
+/// OpenSSH 一設 `ServerAliveInterval` 就逾時、不設就握手成功（openwrt/openwrt #12574 的樣子；這裡用一個包住真的 ssh 的
+/// 替身重現）：沒用 `--client` 指定時，腳本改用自己有 keepalive 計時器的 client，條件是裝置還是同一台（同一把金鑰）。
+/// dbclient / dropbearkey / dropbearconvert 用替身（只走 `--check`，不真的連）：OpenSSH 格式的金鑰沒有 dropbearconvert
+/// 就留在相容模式並說要裝什麼；轉得出同一把才換 dbclient，轉出別把、或兩個金鑰檔是兩把不同的就不換；裝置原本就是
+/// Dropbear 金鑰時先給 dbclient，不去轉格式給內建 client。有內建 client 時新裝置換它，真的加入也走它。
+/// `--client openssh` 照舊進相容模式；`--no-compat` 在沒有別的 client 時照舊停下。
+/// OpenSSH times out as soon as `ServerAliveInterval` is set and completes without it (the shape of openwrt/openwrt
+/// #12574, reproduced by a stand-in wrapping the real ssh): without `--client`, the script hands the tunnel to a client
+/// with its own keepalive timer, as long as the device stays the same device (the same key). dbclient, dropbearkey and
+/// dropbearconvert are stand-ins (`--check` only, nothing connects): an OpenSSH-format key without dropbearconvert stays
+/// on compat mode and names the package; dbclient only when the conversion gives the same key, never when it gives
+/// another or when the two key files hold two different keys; a device already known by a Dropbear key goes to dbclient
+/// first instead of being converted for the built-in client. With a built-in client a new device takes it, and the real
+/// join runs it. `--client openssh` still gets compat mode; `--no-compat` still stops when nothing can take over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_openssh_whose_keepalive_misfires_hands_the_tunnel_to_a_client_with_its_own() {
+    let Some(lab) = Lab::start().await else { return };
+    if !Path::new("/bin/sh").exists() || Command::new("curl").arg("--version").output().is_err() {
+        eprintln!("skipping: needs /bin/sh and curl");
+        return;
+    }
+    let which = |tool: &str| String::from_utf8_lossy(&Command::new("/bin/sh").args(["-c", &format!("command -v {tool}")]).output().unwrap().stdout).trim().to_string();
+    let real_ssh = which("ssh");
+    if real_ssh.is_empty() || !String::from_utf8_lossy(&Command::new(&real_ssh).arg("-V").output().unwrap().stderr).starts_with("OpenSSH_") {
+        eprintln!("skipping: needs OpenSSH");
+        return;
+    }
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let me = String::from_utf8_lossy(&Command::new("id").arg("-un").output().unwrap().stdout).trim().to_string();
+    let pi = lab.machine("mips", &[(me.as_str(), &[])], false).await;
+    let auth_keys = pi.account_home(&me).join(".ssh").join("authorized_keys");
+    let base = lab.ws_base().await.replacen("ws://", "http://", 1);
+    let dir = lab.dir.path().join("join-misfire");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("telepy-join.sh");
+    assert!(Command::new("curl").args(["-fsS", "-o", script.to_str().unwrap(), &format!("{base}/api/join/install.sh")]).status().unwrap().success());
+    // 替身 ssh：帶 ServerAliveInterval=30 就像 ppoll 壞掉那樣立刻「逾時」，其他照真的 ssh 跑；ssh-keygen / ssh-keyscan 是真的。
+    // The stand-in ssh "times out" at once with ServerAliveInterval=30, like the broken ppoll; anything else is the real ssh.
+    let stubs = stub_bin(&dir);
+    write_exec(
+        &stubs.join("ssh"),
+        &format!("#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in ServerAliveInterval=30) echo \"Connection to 127.0.0.1 port 22 timed out\" >&2; exit 255 ;; esac; done\nexec '{real_ssh}' \"$@\"\n"),
+    );
+    for tool in ["ssh-keygen", "ssh-keyscan"] {
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink(which(tool), stubs.join(tool));
+    }
+    let tools = path_without_ssh(&dir);
+    let path = format!("{}:{}", stubs.display(), tools.display());
+    assert!(Command::new("/bin/sh").args(["-c", "command -v dbclient"]).env("PATH", &path).output().unwrap().stdout.is_empty(), "no dbclient on that PATH");
+    let ssh_dir = dir.join("ssh");
+    let pi_port = pi.port.to_string();
+    let common_args = ["--ssh-port", &pi_port, "--ssh-dir", ssh_dir.to_str().unwrap(), "--authorized-keys", auth_keys.to_str().unwrap(), "--service", "loop"];
+
+    // 內建 client 用不了（--carrier python）、又沒有 dbclient：相容模式，並說兩個都為什麼不行。
+    // No built-in client (--carrier python) and no dbclient: compat mode, saying why for both.
+    let r = run_with_path(&script, &path, &[&["--check", "--carrier", "python"][..], &common_args[..]].concat());
+    assert_eq!(r.status, 0, "{}", r.out);
+    assert!(r.out.contains("no other client can take over the keepalive: no built-in client (--carrier python leaves no telepy-carrier to run the tunnel); no dbclient"), "{}", r.out);
+    assert!(r.out.contains("compat mode: SSH keepalives are OFF") && r.out.contains("ssh client       OpenSSH"), "{}", r.out);
+    // --no-compat 而沒有別的 client：照舊停下。/ --no-compat with no other client: still stops.
+    let r = run_with_path(&script, &path, &[&["--check", "--carrier", "python", "--no-compat"][..], &common_args[..]].concat());
+    assert!(r.status != 0 && r.out.contains("this build's ssh timeouts misfire"), "{}", r.out);
+    // --client openssh：照指定，不換 client。/ --client openssh: as asked, compat mode.
+    let r = run_with_path(&script, &path, &[&["--check", "--client", "openssh"][..], &common_args[..]].concat());
+    assert_eq!(r.status, 0, "{}", r.out);
+    assert!(r.out.contains("compat mode: SSH keepalives are OFF") && !r.out.contains("no other client can take over"), "{}", r.out);
+    assert!(!ssh_dir.exists(), "--check writes nothing");
+
+    // dbclient 與 Dropbear 工具的替身：假的 Dropbear 金鑰檔第二行就是公鑰；dropbearconvert 照實轉（或在 WRONG 時轉出別把）。
+    // Stand-ins for dbclient and the Dropbear tools: a fake Dropbear key file holds its public line on line two;
+    // dropbearconvert converts faithfully (or, with WRONG set, gives another key).
+    let db_stubs = dir.join("db-bin");
+    std::fs::create_dir_all(&db_stubs).unwrap();
+    write_exec(&db_stubs.join("dbclient"), "#!/bin/sh\ncase \"$1\" in\n-V) echo 'Dropbear v2022.82' >&2; exit 0 ;;\n-h) printf '%s\\n' '-K <keepalive>  (0 is never, default 0)' '-R <[listenaddr:]listenport:desthost:destport>' >&2; exit 0 ;;\n-o) echo 'ExitOnForwardFailure' >&2; exit 0 ;;\nesac\necho 'dbclient: Connection to telepy@127.0.0.1 exited: No auth methods could be used.' >&2\nexit 1\n");
+    write_exec(&db_stubs.join("dropbearkey"), "#!/bin/sh\nif [ \"$1\" = -y ]; then echo 'Public key portion is:'; sed -n 2p \"$3\"; exit 0; fi\nif [ \"$1\" = -t ]; then printf 'FAKE\\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINEWNEWNEWNEWNEWNEWNEWNEWNEWNEWNEWNEWNEWNEW\\n' > \"$4\"; exit 0; fi\nexit 1\n");
+    let conv_dir = dir.join("conv-bin");
+    std::fs::create_dir_all(&conv_dir).unwrap();
+    write_exec(&conv_dir.join("dropbearconvert"), &format!("#!/bin/sh\n[ \"$1 $2\" = 'openssh dropbear' ] || exit 1\nif [ -n \"${{WRONG:-}}\" ]; then printf 'FAKE\\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOTHEROTHEROTHEROTHEROTHEROTHEROTHEROTHER\\n' > \"$4\"; exit 0; fi\nprintf 'FAKE\\n%s\\n' \"$('{kg}' -y -f \"$3\" | cut -d' ' -f1,2)\" > \"$4\"\n", kg = which("ssh-keygen")));
+    let db_path = format!("{}:{}", db_stubs.display(), path);
+    let conv_path = format!("{}:{}", conv_dir.display(), db_path);
+    // dbclient 會讀這個帳號真的 ~/.ssh/known_hosts（只讀）：裡面已經有 127.0.0.1 的行，就沒辦法斷定換不換，跳過這段。
+    // dbclient reads this account's real ~/.ssh/known_hosts (read only): with a 127.0.0.1 line in it the outcome is not
+    // ours to assert, so that part is skipped.
+    let home_kh = std::env::var("HOME").map(|h| std::fs::read_to_string(Path::new(&h).join(".ssh/known_hosts")).unwrap_or_default()).unwrap_or_default();
+    if home_kh.lines().any(|l| l.starts_with("127.0.0.1 ") || l.starts_with("127.0.0.1,")) {
+        eprintln!("skipping the dbclient part: ~/.ssh/known_hosts already names 127.0.0.1");
+    } else {
+        std::fs::create_dir_all(&ssh_dir).unwrap();
+        let okey = ssh_dir.join("telepy_tunnel_ed25519");
+        assert!(Command::new(which("ssh-keygen")).args(["-q", "-t", "ed25519", "-N", "", "-f", okey.to_str().unwrap()]).status().unwrap().success());
+        let dkey = ssh_dir.join("telepy_tunnel_dropbear");
+        let check = |p: &str, extra: &[&str], env: Option<(&str, &str)>| {
+            let mut c = Command::new("/bin/sh");
+            c.arg(&script).args([&["--check", "--carrier", "python"][..], extra, &common_args[..]].concat()).env("PATH", p).env_remove("SUDO_USER").env_remove("HTTPS_PROXY").env_remove("https_proxy").stdin(Stdio::null());
+            if let Some((k, v)) = env {
+                c.env(k, v);
+            }
+            let o = c.output().unwrap();
+            Run { status: o.status.code().unwrap_or(-1), out: format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)) }
+        };
+        // OpenSSH 格式的金鑰、沒有 dropbearconvert：相容模式，說要裝什麼。/ An OpenSSH key without dropbearconvert: compat, names the package.
+        let r = check(&db_path, &[], None);
+        assert_eq!(r.status, 0, "{}", r.out);
+        assert!(r.out.contains("dropbearconvert is not here to convert it (install it: ") && r.out.contains("compat mode: SSH keepalives are OFF"), "{}", r.out);
+        // 轉得出同一把：換 dbclient。/ The conversion gives the same key: dbclient.
+        let r = check(&conv_path, &[], None);
+        assert_eq!(r.status, 0, "{}", r.out);
+        assert!(r.out.contains("dbclient 2022.82 runs the tunnel instead") && r.out.contains("ssh client       dbclient 2022.82") && !r.out.contains("compat mode"), "{}", r.out);
+        // 轉出別把：不換。/ It gives another key: no.
+        let r = check(&conv_path, &[], Some(("WRONG", "1")));
+        assert!(r.out.contains("dropbearconvert gave another key") && r.out.contains("compat mode: SSH keepalives are OFF"), "{}", r.out);
+        // 兩個金鑰檔是兩把不同的：不換。/ The two key files hold two different keys: no.
+        std::fs::write(&dkey, "FAKE\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOTHEROTHEROTHEROTHEROTHEROTHEROTHEROTHER\n").unwrap();
+        let r = check(&conv_path, &[], None);
+        assert!(r.out.contains("hold two different keys") && r.out.contains("compat mode: SSH keepalives are OFF"), "{}", r.out);
+        // 裝置原本就是 Dropbear 金鑰：dbclient 直接用它（沒有 dropbearconvert 也行）。/ A Dropbear key already: dbclient as is.
+        std::fs::remove_file(&okey).unwrap();
+        let _ = std::fs::remove_file(ssh_dir.join("telepy_tunnel_ed25519.pub"));
+        let r = check(&db_path, &[], None);
+        assert!(r.out.contains("ssh client       dbclient 2022.82") && !r.out.contains("compat mode"), "{}", r.out);
+        std::fs::remove_dir_all(&ssh_dir).unwrap();
+    }
+
+    let Some(target) = cache_carrier(&lab.app) else {
+        eprintln!("skipping the built-in client part: no built telepy-carrier (cargo build in src/carrier) or no carrier for this platform");
+        return;
+    };
+    // 沒指定 client、新裝置：OpenSSH 的 keepalive 壞了，換內建 client，不進相容模式。/ No --client, a new device: the built-in client.
+    let r = run_with_path(&script, &path, &[&["--check"][..], &common_args[..]].concat());
+    assert_eq!(r.status, 0, "{}", r.out);
+    assert!(r.out.contains("OpenSSH's ServerAliveInterval misfires here (Connection to 127.0.0.1 port 22 timed out)") && r.out.contains("runs the tunnel instead"), "{}", r.out);
+    assert!(r.out.contains("ssh client       builtin (telepy-carrier") && r.out.contains(target), "{}", r.out);
+    assert!(!r.out.contains("compat mode"), "{}", r.out);
+
+    // 真的加入：內建 client 跑通道，事實與設定都沒有相容模式，金鑰是 OpenSSH 格式。
+    // The real join: the built-in client runs the tunnel, no compat mode in the facts or the settings, an OpenSSH-format key.
+    let ticket = app.post("/api/reverse/join", Some(&alice.token), json!({"name": "mips-misfire", "key_list": "empty"})).await;
+    let token = ticket.json["token"].as_str().unwrap().to_string();
+    let r = run_with_path(&script, &path, &[&["--token", &token, "--via-ssh"][..], &common_args[..]].concat());
+    assert_eq!(r.status, 0, "{}", r.out);
+    assert!(r.out.contains("login verified         yes") && r.out.contains("the built-in client runs from"), "{}", r.out);
+    let st = app.get(&format!("/api/join/{token}/status"), None).await;
+    let tunnel_id: i64 = st.text.lines().find_map(|l| l.strip_prefix("TUNNEL_ID=")).unwrap().parse().unwrap();
+    let view = app.get(&format!("/api/reverse/server/{tunnel_id}/device-install"), Some(&alice.token)).await;
+    assert!(view.json["join"]["facts"]["client"].as_str().unwrap_or("").starts_with("builtin"), "{}", view.text);
+    assert!(view.json["join"]["facts"]["compat"].is_null(), "no compat mode: {}", view.text);
+    assert!(view.json["join"]["facts"]["keepalive"].as_str().unwrap_or("").starts_with("ssh (built-in"), "{}", view.text);
+    let names: Vec<String> = std::fs::read_dir(&ssh_dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    let rec = std::fs::read_to_string(ssh_dir.join(names.iter().find(|n| n.ends_with(".install")).unwrap())).unwrap();
+    for needle in ["CLIENT=builtin\n", "KEY_FORMAT=openssh\n", "KEEPALIVE=30\n"] {
+        assert!(rec.contains(needle), "missing {needle:?} in the settings:\n{rec}");
+    }
+    assert!(!rec.contains("COMPAT=no_server_alive"), "{rec}");
+    assert!(std::fs::read_to_string(ssh_dir.join("telepy_tunnel_ed25519")).unwrap().starts_with("-----BEGIN OPENSSH PRIVATE KEY-----"));
+    let launcher = ssh_dir.join(names.iter().find(|n| n.ends_with(".sh")).unwrap());
+    let r = run_with_path(&launcher, &path, &["uninstall"]);
+    assert_eq!(r.status, 0, "{}", r.out);
 }
 
 /// 這台的 SSH server 沒說它讀哪個 authorized_keys（不是 OpenSSH，或 `sshd -T` 問不到）：腳本在安裝時把一把臨時金鑰依序
