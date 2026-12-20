@@ -16,7 +16,7 @@ import { TunnelNameHelp } from "@/components/tunnels/TunnelNameHelp";
 import { JoinScriptFlow } from "@/components/tunnels/JoinScriptFlow";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { compatNoServerAlive, factChips, joinCommands } from "@/lib/joinScript";
+import { compatNoServerAlive, factChips, joinCommands, windowsCommand } from "@/lib/joinScript";
 import { getTerminalPageUrl } from "@/lib/tunnelUrls";
 import type { DeviceJoin, JoinPhase } from "@/hooks/useDeviceJoin";
 import type { TranslationKey } from "@/locales/en";
@@ -61,6 +61,9 @@ export function JoinPanel({ join }: { join: DeviceJoin }) {
     const [sudo, setSudo] = useState<"sudo" | "user">("sudo");
     // 貼進 shell（一般）或先下載、檢查語法再執行（路由器 / 序列埠主控台貼上會掉字）。/ Pipe, or download + check + run.
     const [how, setHow] = useState<"pipe" | "download">("pipe");
+    // 裝置是哪一種：POSIX（Linux / macOS / OpenWrt，sh 腳本）或 Windows（PowerShell 腳本）。/ Which kind of device: POSIX
+    // (the sh script) or Windows (the PowerShell script).
+    const [os, setOs] = useState<"posix" | "windows">("posix");
 
     if (!ticket) {
         return (
@@ -125,7 +128,9 @@ export function JoinPanel({ join }: { join: DeviceJoin }) {
         return "todo";
     };
     const commands = joinCommands(ticket.install_url, ticket.token, { sudo: sudo === "sudo", transport: ticket.transport });
-    const command = how === "pipe" ? (sudo === "sudo" ? ticket.command : ticket.command_no_sudo) : commands.download;
+    const windows = os === "windows";
+    const command = windows ? (ticket.command_windows ?? "") : how === "pipe" ? (sudo === "sudo" ? ticket.command : ticket.command_no_sudo) : commands.download;
+    const scriptUrl = windows ? (ticket.install_url_windows ?? ticket.install_url) : ticket.install_url;
     const device = ticket.tunnel_name ?? ticket.name ?? t("join.thisDevice");
     const hostInfo = [ticket.hostname, ticket.os].filter(Boolean).join(" · ");
     const chips = factChips(ticket.facts);
@@ -141,44 +146,70 @@ export function JoinPanel({ join }: { join: DeviceJoin }) {
                 <div className="space-y-3">
                     <div className="flex flex-wrap items-center gap-2">
                         <Segmented
-                            value={sudo}
-                            onChange={setSudo}
-                            ariaLabel={t("join.sudoLabel")}
+                            value={os}
+                            onChange={setOs}
+                            ariaLabel={t("join.osLabel")}
                             options={[
-                                { value: "sudo", label: t("join.withSudo") },
-                                { value: "user", label: t("join.withoutSudo") },
+                                { value: "posix", label: t("join.osPosix") },
+                                { value: "windows", label: t("join.osWindows") },
                             ]}
                         />
-                        <Segmented
-                            value={how}
-                            onChange={setHow}
-                            ariaLabel={t("join.howLabel")}
-                            options={[
-                                { value: "pipe", label: t("join.howPipe") },
-                                { value: "download", label: t("join.howDownload") },
-                            ]}
-                        />
+                        {!windows && (
+                            <>
+                                <Segmented
+                                    value={sudo}
+                                    onChange={setSudo}
+                                    ariaLabel={t("join.sudoLabel")}
+                                    options={[
+                                        { value: "sudo", label: t("join.withSudo") },
+                                        { value: "user", label: t("join.withoutSudo") },
+                                    ]}
+                                />
+                                <Segmented
+                                    value={how}
+                                    onChange={setHow}
+                                    ariaLabel={t("join.howLabel")}
+                                    options={[
+                                        { value: "pipe", label: t("join.howPipe") },
+                                        { value: "download", label: t("join.howDownload") },
+                                    ]}
+                                />
+                            </>
+                        )}
                     </div>
-                    <CopyLine value={command} />
-                    {how === "download" && (
+                    {windows && !ticket.command_windows ? <Callout tone="warning">{t("join.windowsOlderServer")}</Callout> : <CopyLine value={command} />}
+                    {!windows && how === "download" && (
                         <>
                             <p className="text-xs leading-relaxed text-muted-foreground">{t("join.howDownloadHint")}</p>
                             <p className="text-xs text-muted-foreground">{t("join.wgetLabel")}</p>
                             <CopyLine value={commands.wget} />
                         </>
                     )}
-                    <p className="text-xs leading-relaxed text-muted-foreground">{sudo === "sudo" ? t("join.withSudoHint") : t("join.withoutSudoHint")}</p>
+                    {windows ? (
+                        <div className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">
+                            <p>{t("join.windowsHint")}</p>
+                            <p>{t("join.windowsMissing")}</p>
+                        </div>
+                    ) : (
+                        <p className="text-xs leading-relaxed text-muted-foreground">{sudo === "sudo" ? t("join.withSudoHint") : t("join.withoutSudoHint")}</p>
+                    )}
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
                         <span className="inline-flex items-center gap-1.5"><Clock size={13} aria-hidden /> {t("join.expiresIn", { time: formatLeft(msLeft) })}</span>
-                        <a href={ticket.install_url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline">
+                        <a href={scriptUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-primary underline-offset-2 hover:underline">
                             <ScrollText size={13} aria-hidden /> {t("join.viewScript")} <ExternalLink size={11} aria-hidden />
                         </a>
                     </div>
                     <Disclosure title={t("join.checkTitle")} icon={<ShieldCheck size={15} />}>
                         <div className="space-y-2">
-                            <p className="text-xs leading-relaxed text-muted-foreground">{t("join.checkBody")}</p>
-                            <CopyLine value={commands.check} />
-                            <CopyLine value={commands.checkWget} />
+                            <p className="text-xs leading-relaxed text-muted-foreground">{t(windows ? "join.checkBodyWindows" : "join.checkBody")}</p>
+                            {windows ? (
+                                ticket.install_url_windows && <CopyLine value={windowsCommand(ticket.install_url_windows, "-Check")} />
+                            ) : (
+                                <>
+                                    <CopyLine value={commands.check} />
+                                    <CopyLine value={commands.checkWget} />
+                                </>
+                            )}
                         </div>
                     </Disclosure>
                 </div>
@@ -188,8 +219,8 @@ export function JoinPanel({ join }: { join: DeviceJoin }) {
 
             {/* 指令在裝置上做什麼：七步流程圖，照階段亮起。/ What the command does on the device: seven steps, lit by the phase. */}
             <Disclosure title={t("join.whatItDoes")} icon={<ShieldCheck size={15} />} defaultOpen>
-                <JoinScriptFlow phase={ticket.phase} hasTunnel={!!ticket.tunnel_id} expired={expired} account={ticket.username} deviceName={ticket.tunnel_name ?? ticket.name} />
-                {ticket.transport !== "ssh" && <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{t(ticket.transport === "auto" ? "join.doesAuto" : "join.doesWeb")}</p>}
+                <JoinScriptFlow phase={ticket.phase} hasTunnel={!!ticket.tunnel_id} expired={expired} account={ticket.username} deviceName={ticket.tunnel_name ?? ticket.name} windows={windows} />
+                {!windows && ticket.transport !== "ssh" && <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{t(ticket.transport === "auto" ? "join.doesAuto" : "join.doesWeb")}</p>}
             </Disclosure>
 
             <div className="flex flex-col items-center gap-5 rounded-xl border border-border bg-surface p-4 sm:flex-row sm:items-center">

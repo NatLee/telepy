@@ -60,8 +60,19 @@ export function joinCommands(installUrl: string, token: string, opts: { sudo: bo
     };
 }
 
+/** Windows 指令的開頭：先開 TLS 1.2（舊的 Windows PowerShell 5.1 預設沒有），再下載腳本並帶參數執行。和後端
+ * `api::join::install_command_windows` 同一個寫法（那邊給 -Token 的那一行）。
+ * The start of a Windows command: TLS 1.2 first (an old Windows PowerShell 5.1 lacks it by default), then the script is
+ * downloaded and run with its parameters; the same form as the backend's `install_command_windows`. */
+export function windowsCommand(installUrlWindows: string, params: string): string {
+    return `powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm -UseBasicParsing '${installUrlWindows}'))) ${params}"`;
+}
+
 /** 腳本在裝置上的七步（圖上的順序）。/ The seven steps the script does on the device, in diagram order. */
 export const SCRIPT_STEPS: TranslationKey[] = ["join.flow.s1", "join.flow.s2", "join.flow.s3", "join.flow.s4", "join.flow.s5", "join.flow.s6", "join.flow.s7"];
+/** Windows 腳本的七步：同樣的順序，第 1、5、6 步的說法不同。/ The Windows script's seven steps: the same order, steps 1, 5
+ * and 6 worded for Windows. */
+export const SCRIPT_STEPS_WINDOWS: TranslationKey[] = ["join.flow.win.s1", "join.flow.s2", "join.flow.s3", "join.flow.s4", "join.flow.win.s5", "join.flow.win.s6", "join.flow.s7"];
 
 export interface ScriptProgress {
     /** 1-based；超過步數 = 全部做完。/ 1-based; past the last step = all done. */

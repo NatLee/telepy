@@ -2,7 +2,7 @@
 
 <p align="center"><a href="./device-join.md">English</a> | <a href="./device-join.zh-TW.md">繁體中文</a> | <b>日本語</b></p>
 
-Linux マシン、Mac、OpenWrt ルーターを Telepy に追加するのは、コマンド 1 行で済みます。デバイスに貼り付けて実行すると、小さなスクリプトがデバイスにあるものを調べ、鍵とリバーストンネルを用意してサービスとして登録します。完了と見なすのは、Telepy がそのトンネル経由で実際にログインできたときだけです。
+Linux マシン、Mac、OpenWrt ルーター、Windows PC を Telepy に追加するのは、コマンド 1 行で済みます。デバイスに貼り付けて実行すると、小さなスクリプトがデバイスにあるものを調べ、鍵とリバーストンネルを用意してサービスとして登録します。完了と見なすのは、Telepy がそのトンネル経由で実際にログインできたときだけです。
 
 デバイスは Telepy へ外向きに接続するだけなので、ルーターで何かを開ける必要はありません。コマンドは 1 回限りで 30 分後に失効し、あなた自身のアカウントにデバイスを追加することしかできません。
 
@@ -10,13 +10,13 @@ Linux マシン、Mac、OpenWrt ルーターを Telepy に追加するのは、�
 
 このページでは、実行のしかた、デバイスに残るものと削除方法を説明し、そのあと特殊なケースを扱います。OpenWrt と Dropbear、使える SSH クライアントがないデバイス、SSH ポートがふさがれたネットワーク、互換モードです。すでに失敗している場合は[うまくいかないとき](#8-うまくいかないとき)へどうぞ。
 
-Windows はここでは扱いません。スクリプトが Windows では動かないため、「ステップごとに設定」を使ってください。
+Windows には専用のコマンドがあります。Windows 標準の OpenSSH で同じ手順を行う PowerShell スクリプトです。[Windows](#1c-windows) を参照してください。
 
 ## 1. 実行する
 
 ### コマンドを用意する
 
-1. 「トンネル → トンネルを作成」を開き、既定の「1 行のコマンド（Linux / macOS / OpenWrt）」のままにします。
+1. 「トンネル → トンネルを作成」を開き、既定の「1 行のコマンド（Linux / macOS / OpenWrt / Windows）」のままにします。
 2. デバイス名は省略できます。「このデバイス上の自分の SSH キー」で「自分のキーをインストール」を選ぶと、デバイスが接続した時点で Telepy があなたの個人鍵を入れるので、自分のコンピューターから ssh できます。
 3. デバイスから Telepy への接続方法は選ぶ必要がありません。常に**自動**で、まず SSH ポート、ふさがれていれば Web ポートを使います。詳しくは [SSH ポートがふさがれたネットワーク](#5-ssh-ポートがふさがれたネットワーク)を参照してください。
 4. 「コマンドを作成」を押します。
@@ -45,6 +45,27 @@ curl -fsSL '<telepy>/api/join/install.sh' | sudo sh -s -- --token tpj_… --auto
 ```sh
 curl -fsSL '<telepy>/api/join/install.sh' -o /tmp/telepy-join.sh && sh /tmp/telepy-join.sh --check
 ```
+
+### SSH サーバーがないとき
+
+Telepy はデバイス自身の SSH サーバー経由でログインするので、スクリプトには SSH サーバーが必要です。SSH のポートでまったく応答がないとき（接続が拒否される、または何も待ち受けていない）、スクリプトは何が足りないか、なぜ必要か、実行するコマンドを示してから尋ねます。
+
+```text
+Missing: an SSH server (nothing answers on port 22 and none is installed): OpenSSH's server, from apt
+  Why: Telepy logs in to this machine through its own SSH server; it is one more service that listens for logins.
+  The commands: sudo apt-get update && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server && sudo systemctl enable --now …
+  This runs with sudo, which may ask for your password. By default it listens on port 22 on every network interface, …
+Run them now? [Y/n]
+```
+
+- Enter か `y` で実行します。そのあと SSH サーバーを調べ直して先へ進みます。
+- `n` なら止まり、何もインストールしません。コマンドは画面に残るので自分で実行できます。
+- 尋ねる端末がないとき（自動化、または `-t` なしの `ssh host 'curl … | sh'`）は尋ねず、yes とみなすこともありません。コマンドを表示して止まります。確認なしでインストールさせるには、追加コマンドに `--yes` を付けてください。
+- インストール済みで動いていないサーバーは起動するだけです。デバイスにあるのが Dropbear ならそれを使い、横に OpenSSH を勧めることはしません。別のポートで動いているサーバーには触れません。`--ssh-port` を指定してください。
+- インストールは知っているパッケージ マネージャー（apt、dnf / yum、zypper、pacman、apk、opkg。OpenWrt では Dropbear）だけで行います。それ以外と Mac（リモートログイン）では、どうすればよいかを示すだけです。
+- `--check` は何を提案するかを報告するだけです。
+
+そのサーバーのために Telepy がポートを開ける必要はありません。トンネルがログインを 127.0.0.1 から届けるので、ファイアウォールでポート 22 を閉じたままにできます。
 
 ### デバイスで起きること
 
@@ -165,6 +186,41 @@ SSH サーバーはあっても、Telepy と組める SSH クライアントが�
 - デバイス上では `~/.ssh/telepy-<id>-ws.bin` で、ラッパーなしでサービスが直接実行します。
 - インストール記録には `CLIENT=builtin (…)`、追加時に報告される情報には `client: builtin (…)` とあり、ページでは「内蔵クライアント」と表示されます。
 - デバイスの調査、サービス名の変更、接続方法の切り替え、トンネルの削除のとき、Telepy はこのコマンドラインを `ssh -R` と同じように読み取ります。鍵は `--identity`、forward は `--forward`、サーバーは `--server`（別のサーバーのポートには一切触れません）、known_hosts は `--known-hosts` から読みます。
+
+## 1c. Windows
+
+Windows 10 1809 以降と Windows Server 2019 以降には専用のコマンドがあります。「1 行のコマンド」でコマンドの上の **Windows** を選び、その PC の PowerShell かコマンド プロンプトに貼り付けます。
+
+```bat
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm -UseBasicParsing '<telepy>/api/join/install.ps1'))) -Token tpj_…"
+```
+
+手順は Linux のスクリプトと同じで、Windows 標準の OpenSSH（`C:\Windows\System32\OpenSSH`）を使います。Telepy がトンネル経由で実際にログインできてから完了と言います。今のところトンネルは SSH のポートだけを使います。
+
+### 管理者かどうか
+
+Linux の sudo と同じく、ウィンドウで決まります。
+
+- 「管理者として実行」で開いたウィンドウ：トンネルはタスク（`\Telepy\telepy-<id>`）になり、起動時に始まってあなたとして動きます。パスワードは保存しません。
+- 通常のウィンドウ：トンネルはサインイン時に始まり（`HKCU\…\Run` キーの値）、サインインしている間動きます。
+
+Windows では管理者の鍵が特別です。Windows の sshd は全管理者の鍵を 1 つのファイル `C:\ProgramData\ssh\administrators_authorized_keys` から読み、このファイルは昇格したウィンドウでしか変更できません。そのため管理者アカウントで通常のウィンドウから実行すると、スクリプトはコマンドを使う前に Windows に許可（UAC）を求め、昇格したウィンドウで続きを行います。拒否すれば何も変わらず、コマンドも未使用のままです。
+
+### OpenSSH Server がないとき
+
+Windows は既定では OpenSSH Server を有効にしていません。Linux と同じく、スクリプトは何が足りないか・なぜか・実行するコマンドを示し、尋ねてから実行します。
+
+- 未インストール：`Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0` と、続く 2 つ。
+- インストール済みで動いていない：`Set-Service -Name sshd -StartupType Automatic; Start-Service -Name sshd`。
+
+どちらも管理者が必要なので、通常のウィンドウでは Windows の許可ダイアログが出ます。尋ねる端末がなければ止まり、`-Yes` で確認を省きます。インストールするとポート 22 をネットワークに開くファイアウォール規則が追加されます。Telepy はこの規則を必要としません。`Disable-NetFirewallRule -Name OpenSSH-Server-In-TCP` で無効にできます。
+
+### 先に試す、残るもの、削除
+
+- `-Token …` の代わりに `-Check` を付けると、コマンドを使わずにチェックだけ行います。画面の「コマンドを使わずに先に試す」にあります。
+- PC に残るもの：鍵 `~\.ssh\telepy_tunnel_ed25519`、ピン留めしたゲートウェイの鍵 `~\.ssh\telepy_known_hosts`、起動スクリプト `~\.ssh\telepy-<id>.ps1`（ssh.exe を回すループ。`telepy-<id>.log` に直前の実行のエラー）、タスクか Run の値。Telepy のサービス鍵は sshd が読む鍵ファイルに追記されます。
+- Telepy でデバイスの後片付け付きでトンネルを削除すると、タスクか Run の値を消し、起動スクリプトとその ssh を止め、ファイルを消します。手動では `powershell -NoProfile -ExecutionPolicy Bypass -File ~\.ssh\telepy-<id>.ps1 -Uninstall`（Linux と同じく、鍵と鍵ファイルの行は残ります）。
+- 同じアカウントで新しいコマンドを実行すると、鍵が同じなので同じトンネルに再追加されます。
 
 ## 2. デバイスに残るもの
 
@@ -329,7 +385,7 @@ dbclient（自前の `-K 30`）と内蔵クライアント（プローブ 1 回�
 | デバイス情報、LAN スキャン | スクリプトは POSIX / BusyBox 互換です。`ip` に `-o` がなければ `ifconfig` を使い、`getent` がなければ名前解決はしません |
 | サービス名の変更、接続方法の切り替え | procd で使えます（`/etc/init.d/telepy-<id>`、ワンコマンド追加と同じ形）。調査と削除にも対応しています |
 | リモートデスクトップ / ブラウザー | デバイスの sshd の direct-tcpip を通ります。Dropbear は既定で許可しています |
-| Windows ネイティブ | ワンコマンド追加には対応していません。「ステップごとに設定」を使ってください |
+| Windows ネイティブ | 1 行のコマンド（PowerShell、SSH のポートのみ）か「ステップごとに設定」 |
 
 Telepy が代わりに回避している Dropbear の制限がもう 1 つあります。9000 バイトを超える exec コマンドを受け付けないことです。
 
@@ -345,6 +401,8 @@ Telepy の調査・削除スクリプトは約 25 KB あるので、長いスク
 
 まだ何も登録されていないので、原因を直して同じコマンドをもう一度実行してください。
 
+- `nothing was installed: there is no terminal here to ask on` または `nothing was installed (you answered no)`：SSH サーバーがありません（[SSH サーバーがないとき](#ssh-サーバーがないとき)）。表示されたコマンドを自分で実行するか、端末で追加コマンドをもう一度実行するか、`--yes`（Windows では `-Yes`）を付けてください。
+- Windows：`the permission prompt was declined` または `Windows cannot ask for permission in this session`：「管理者として実行」で開いた PowerShell でコマンドを実行してください（[管理者かどうか](#管理者かどうか)）。
 - `cannot reach <Telepy のアドレス>`：デバイスから Telepy の Web アドレスに届きません。wget や uclient-fetch で https を使うには CA 証明書も必要です（このマシンで入れるべきパッケージがメッセージに出ます）。時計がずれていても TLS は失敗します。
 - `no SSH server answers on <アドレス>:<ポート>`：そこでは何も待ち受けていません。SSH サーバーを起動するか（このマシン用のインストールコマンドがメッセージに出ます）、`--ssh-port` / `--ssh-host` で正しいサーバーを指定してください。Mac では「システム設定 > 一般 > 共有」で「リモートログイン」をオンにします。
 - `the SSH server on … answers, but its host key could not be read`：root で実行するか、openssh-client を入れてください（ssh-keyscan のため）。root でない OpenWrt でよく起きます。
@@ -374,7 +432,7 @@ Telepy の調査・削除スクリプトは約 25 KB あるので、長いスク
 
 ## 9. 既知の制限
 
-- **Windows**：Windows ネイティブ（PowerShell、タスクスケジューラ、ACL）は引き続き「ステップごとに設定」です。ワンコマンドのスクリプトは Windows では動きません。実装も検証もしていない機能を、対応しているとは言いません。
+- **Windows**：今のところローカル アカウントのみです。ドメインや Entra のアカウントは説明を出して止まります（「ステップごとに設定」を使ってください）。SSH のポートのみで、Windows デバイスにはまだ Web ポート用のヘルパーがありません。通常のウィンドウで SSH 経由で実行した追加では、トンネルはその SSH ログインが終わるまでしか続かず、PC にサインインしたときに再び始まります。起動時のタスクは、起動してトンネルを張るところまで検証済みで、実際の再起動後はまだです。サービス名の変更とデバイス上のインストール表示は、Windows デバイスではまだ使えません。
 - **dbclient しかなく内蔵クライアントもないルーター（MIPS）**：russh の修正がリリースされるまで、ゲートウェイに接続できません（[詳細](#dropbear-のクライアントと-telepy-のゲートウェイ)）。スクリプトはトークンを使う前にそう伝えます。OpenSSH クライアントを入れれば解決します。
 - **dbclient の known_hosts**：ホスト名だけで比較するため、1 つのホスト名に同じ種類の鍵を 2 つ持てません。`UserKnownHostsFile` も `HostKeyAlias` もありません。`dropbearconvert` がない場合（標準の OpenWrt にはありません）、クライアントを切り替えるときに鍵を変換できません。
 - **互換モード**：回避策であって修正ではありません。SSH のハートビートが無効なので、切断の検知が遅れます。
@@ -391,6 +449,8 @@ Telepy の調査・削除スクリプトは約 25 KB あるので、長いスク
 - **GL.iNet GL-AR750S**（OpenWrt 22.03.4、MIPS、OpenSSH クライアント、Dropbear サーバー）：`--check` が通り、ppoll の問題を実機で再現しました。互換モードで最後まで追加して検証に成功し、その後きれいにアンインストールできました。
 - **GL.iNet GL-MT3000**（aarch64、OpenSSH クライアント、Dropbear 2024.86）：`--check` が通り、キープアライブは通常どおりでした。事前チェックのみで、追加はしていません。
 - **Alpine 3.20**（ash、Dropbear サーバー、OpenSSH クライアント、procd なし）：バックグラウンドのループと crond の `@reboot` として追加し、検証に成功しました。アンインストールでプロセスと crontab の行が消えました。
+- **Windows Server 2025**（GitHub の windows-2025 ランナー、Windows PowerShell 5.1、OpenSSH for Windows 9.5）、2026-12-21：標準アカウントが SSH 経由で追加（Run の値。隣の別のスタートアップ項目は残る）。OpenSSH Server を停止・無効にした状態で、管理者の追加は端末なしで止まり、`n` で止まり、`y` でサーバーを起動して起動時のタスクと `administrators_authorized_keys` で追加。最初の 2 回のあともコマンドは未使用のまま。トンネルを削除するとタスク、起動スクリプト、その ssh が消えました。
+- **SSH サーバーのない Debian 13**（Docker）、2026-12-21：配信されたスクリプトは端末なしでも `n` でも止まり、何もインストールせずコマンドも未使用のまま。`y` では OpenSSH をインストールして起動し、追加は検証まで通りました。
 
 さらに Telepy の自動テストでは、CI のたびに、サーバーが配信するスクリプトを本物の `/bin/sh` で本物のゲートウェイに対して実行しています。
 

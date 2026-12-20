@@ -2,7 +2,7 @@
 
 <p align="center"><a href="./device-join.md">English</a> | <b>繁體中文</b> | <a href="./device-join.ja.md">日本語</a></p>
 
-要把一台 Linux、Mac 或 OpenWrt 路由器加進 Telepy，只要一行指令。把它貼到裝置上執行，一支小腳本會先看看裝置上有什麼，再設定金鑰、把反向通道裝成服務，最後一定要等 Telepy 真的透過通道登入成功，才算完成。
+要把一台 Linux、Mac、OpenWrt 路由器或 Windows 電腦加進 Telepy，只要一行指令。把它貼到裝置上執行，一支小腳本會先看看裝置上有什麼，再設定金鑰、把反向通道裝成服務，最後一定要等 Telepy 真的透過通道登入成功，才算完成。
 
 裝置只會主動往外連到 Telepy，路由器上不用開任何連接埠。這行指令只能用一次、30 分鐘後失效，而且只能把裝置加到你自己的帳號。
 
@@ -10,13 +10,13 @@
 
 這一頁依序說明怎麼執行、裝置上會留下什麼、怎麼移除，接著是幾種特殊情況：OpenWrt 與 Dropbear、沒有可用 SSH client 的裝置、擋掉 SSH 連接埠的網路，以及相容模式。如果已經失敗了，直接跳到[失敗時怎麼辦](#八失敗時怎麼辦)。
 
-這裡不談 Windows：腳本不在 Windows 上執行，請改用「逐步設定」。
+Windows 有自己的指令：一支 PowerShell 腳本，用 Windows 內建的 OpenSSH 做同樣的步驟，見 [Windows](#一之三windows)。
 
 ## 一、執行
 
 ### 取得指令
 
-1. 到「通道 → 建立通道」，保留預設的「一行指令（Linux / macOS / OpenWrt）」。
+1. 到「通道 → 建立通道」，保留預設的「一行指令（Linux / macOS / OpenWrt / Windows）」。
 2. 裝置名稱可以不填。在「這台裝置上你的 SSH 金鑰」選「裝上我的金鑰」，裝置一連上，Telepy 就把你的個人金鑰放上去，你就能從自己的電腦 ssh 進去。
 3. 裝置怎麼連到 Telepy 沒有東西要選：一律**自動**，先走 SSH 連接埠，被擋時改走網頁連接埠。詳見[擋掉 SSH 連接埠的網路](#五擋掉-ssh-連接埠的網路)。
 4. 按「產生指令」。
@@ -45,6 +45,27 @@ curl -fsSL '<telepy>/api/join/install.sh' | sudo sh -s -- --token tpj_… --auto
 ```sh
 curl -fsSL '<telepy>/api/join/install.sh' -o /tmp/telepy-join.sh && sh /tmp/telepy-join.sh --check
 ```
+
+### 缺 SSH 伺服器時
+
+Telepy 透過裝置自己的 SSH 伺服器登入，所以腳本需要有一個。SSH 的 port 上完全沒有人回應時（連線被拒，或根本沒有程式在聽），腳本會說明缺什麼、為什麼需要、要執行哪些指令，然後問你：
+
+```text
+Missing: an SSH server (nothing answers on port 22 and none is installed): OpenSSH's server, from apt
+  Why: Telepy logs in to this machine through its own SSH server; it is one more service that listens for logins.
+  The commands: sudo apt-get update && sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y openssh-server && sudo systemctl enable --now …
+  This runs with sudo, which may ask for your password. By default it listens on port 22 on every network interface, …
+Run them now? [Y/n]
+```
+
+- 按 Enter 或 `y` 就執行；裝好之後腳本重新檢查 SSH 伺服器，繼續往下做。
+- 答 `n` 就停下來，什麼都不裝。指令留在畫面上，可以自己執行。
+- 沒有終端機可以問的時候（自動化，或 `ssh host 'curl … | sh'` 沒加 `-t`），它不問，也絕不當成你答應了：直接停下來，印出指令。想全自動就在加入指令後面加上 `--yes`。
+- 已經裝了、只是沒在跑的伺服器，就只幫你啟動。裝置上有的是 Dropbear 就用 Dropbear，不會在旁邊再推一個 OpenSSH。在別的 port 上跑的伺服器不去動它：請用 `--ssh-port` 指定。
+- 只透過它認得的套件管理器安裝（apt、dnf / yum、zypper、pacman、apk、opkg；OpenWrt 上裝 Dropbear）。其他系統，以及 Mac（遠端登入），只告訴你該怎麼做。
+- `--check` 只報告它會提議什麼。
+
+Telepy 不需要為這個伺服器開任何 port：通道把它的登入從 127.0.0.1 帶進來，所以防火牆可以讓 port 22 繼續關著。
 
 ### 裝置上會發生什麼事
 
@@ -165,6 +186,41 @@ curl -fsSL '<telepy>/api/join/install.sh' -o /tmp/telepy-join.sh && sh /tmp/tele
 - 在裝置上它是 `~/.ssh/telepy-<代號>-ws.bin`，由服務直接執行，沒有包裝腳本。
 - 安裝紀錄寫 `CLIENT=builtin (…)`；加入時回報的事實是 `client: builtin (…)`，頁面上顯示為「內建 client」。
 - Telepy 盤點裝置、替服務改名、切換連線方式或刪除通道時，會像讀 `ssh -R` 一樣讀懂它的指令列：金鑰看 `--identity`、forward 看 `--forward`、伺服器看 `--server`（別台伺服器的連接埠一律不碰）、known_hosts 看 `--known-hosts`。
+
+## 一之三、Windows
+
+Windows 10 1809 以上、Windows Server 2019 以上有自己的指令。在「一行指令」裡、指令上方選 **Windows**，再貼到那台電腦的 PowerShell 或命令提示字元：
+
+```bat
+powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm -UseBasicParsing '<telepy>/api/join/install.ps1'))) -Token tpj_…"
+```
+
+它走的步驟跟 Linux 的腳本一樣，用的是 Windows 內建的 OpenSSH（`C:\Windows\System32\OpenSSH`），Telepy 真的透過通道登入之後才說完成。通道目前只走 SSH 的 port。
+
+### 管理員或一般帳號
+
+就像 Linux 的 sudo，由視窗決定：
+
+- 用「以系統管理員身分執行」開的視窗：通道裝成工作排程（`\Telepy\telepy-<id>`），開機就啟動，以你的身分執行，不存你的密碼。
+- 一般視窗：通道在你登入時啟動（你的 `HKCU\…\Run` 機碼下的一個值），登入期間一直在。
+
+管理員的金鑰在 Windows 上比較特別：Windows 的 sshd 從同一個檔案 `C:\ProgramData\ssh\administrators_authorized_keys` 讀所有管理員的金鑰，而這個檔案只有提權的視窗能改。所以管理員帳號在一般視窗執行時，腳本會在用掉指令之前先請 Windows 問你同不同意（UAC），接下來在提權的視窗裡繼續。不同意就什麼都不改，指令也還沒用掉。
+
+### 缺 OpenSSH Server 時
+
+Windows 預設沒有開 OpenSSH Server。跟 Linux 一樣，腳本會說明缺什麼、為什麼、要執行哪些指令，問過你才執行：
+
+- 沒裝：`Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0`，再加上後面兩個；
+- 裝了但沒在跑：`Set-Service -Name sshd -StartupType Automatic; Start-Service -Name sshd`。
+
+這些需要系統管理員，所以在一般視窗會跳出 Windows 的權限提示。沒有終端機可以問就停下來；加上 `-Yes` 就不問。安裝會加一條防火牆規則，讓你的網路連得到 port 22。Telepy 用不到這條規則，`Disable-NetFirewallRule -Name OpenSSH-Server-In-TCP` 可以關掉它。
+
+### 先測、留下什麼、移除
+
+- 把 `-Token …` 換成 `-Check`，只做檢查、不用掉指令。頁面上的「先測試，不消耗指令」就是它。
+- 電腦上會留下：金鑰 `~\.ssh\telepy_tunnel_ed25519`、釘住的 gateway 金鑰 `~\.ssh\telepy_known_hosts`、啟動器 `~\.ssh\telepy-<id>.ps1`（包著 ssh.exe 的迴圈；`telepy-<id>.log` 是上一次執行的錯誤），以及工作排程或 Run 值。Telepy 的服務金鑰追加在 sshd 讀的金鑰檔裡。
+- 在 Telepy 刪通道並清理裝置，會移除工作排程或 Run 值、停掉啟動器和它的 ssh、刪掉檔案。手動移除：`powershell -NoProfile -ExecutionPolicy Bypass -File ~\.ssh\telepy-<id>.ps1 -Uninstall`（金鑰和金鑰檔裡那一行留著，跟 Linux 一樣）。
+- 在同一個帳號跑新的指令，會重新加入同一條通道，因為金鑰是同一把。
 
 ## 二、裝置上會留下什麼
 
@@ -329,7 +385,7 @@ dbclient（有自己的 `-K 30`）和內建 client（只探一次、計時器是
 | 裝置狀況、區網掃描 | 腳本相容 POSIX / BusyBox。`ip` 沒有 `-o` 時改用 `ifconfig`；沒有 `getent` 就不解析名稱 |
 | 替服務改名、切換連線方式 | procd 可以（`/etc/init.d/telepy-<代號>`，跟一行指令裝的一樣）。盤點和刪除也都可以 |
 | 遠端桌面 / 瀏覽器 | 走裝置 sshd 的 direct-tcpip，Dropbear 預設允許 |
-| Windows 原生 | 不支援一行指令加入，請用「逐步設定」 |
+| Windows 原生 | 一行指令（PowerShell，只走 SSH 的 port）或「逐步設定」 |
 
 還有一個 Dropbear 的限制，Telepy 已經替你繞過去了：它不接受超過 9000 bytes 的 exec 指令。
 
@@ -345,6 +401,8 @@ Telepy 的盤點與刪除腳本大約 25 KB，所以長腳本會分段寫進裝�
 
 這時還沒有註冊任何東西，修好原因後重跑同一行指令即可。
 
+- `nothing was installed: there is no terminal here to ask on` 或 `nothing was installed (you answered no)`：缺 SSH 伺服器（[缺 SSH 伺服器時](#缺-ssh-伺服器時)）。自己執行它印出的指令，或在終端機上再跑一次加入指令，或加上 `--yes`（Windows 是 `-Yes`）。
+- Windows：`the permission prompt was declined` 或 `Windows cannot ask for permission in this session`：在用「以系統管理員身分執行」開的 PowerShell 裡執行指令（[管理員或一般帳號](#管理員或一般帳號)）。
 - `cannot reach <Telepy 位址>`：裝置連不到 Telepy 的網址。用 wget 或 uclient-fetch 時，https 還需要 CA 憑證（訊息會寫出這台機器該裝的套件），時鐘不對也會讓 TLS 失敗。
 - `no SSH server answers on <位址>:<port>`：那裡沒有東西在聽。啟動一個 SSH 伺服器（訊息會附上這台機器的安裝指令），或用 `--ssh-port` / `--ssh-host` 指到正確的那個。Mac 請到「系統設定 > 一般 > 共享」打開「遠端登入」。
 - `the SSH server on … answers, but its host key could not be read`：用 root 執行，或裝 openssh-client（為了 ssh-keyscan）。非 root 的 OpenWrt 常見。
@@ -374,7 +432,7 @@ Telepy 的盤點與刪除腳本大約 25 KB，所以長腳本會分段寫進裝�
 
 ## 九、已知限制
 
-- **Windows**：Windows 原生（PowerShell、排程工作、ACL）仍然用「逐步設定」，一行指令的腳本不在 Windows 上執行。沒有實作或沒有驗證過的能力，Telepy 不宣稱支援。
+- **Windows**：目前只支援本機帳號，網域或 Entra 帳號會停下來說明（請用「逐步設定」）。只走 SSH 的 port，Windows 裝置還沒有網頁 port 的小幫手。在一般視窗經 SSH 執行的加入，通道只撐到那個 SSH 登入結束；之後你在電腦上登入時會再啟動。開機啟動的工作排程測過能啟動並帶起通道，還沒在真的重開機之後驗證。改服務名稱和裝置上的安裝檢視，Windows 裝置還沒有。
 - **只有 dbclient、又沒有內建 client 的路由器（MIPS）**：在 russh 的修正釋出前連不上 gateway（[細節](#dropbear-的-client-與-telepy-的-gateway)）。腳本會在用掉 token 之前說明；裝 OpenSSH client 就能解決。
 - **dbclient 的 known_hosts**：只比主機名稱，所以同一個主機名稱不能有兩把同類型的金鑰，也沒有 `UserKnownHostsFile` 或 `HostKeyAlias`。沒有 `dropbearconvert` 時（原廠 OpenWrt 就沒有），換 client 時金鑰無法互轉。
 - **相容模式**：是繞道，不是修好。SSH 心跳關閉，斷線發現得慢。
@@ -391,6 +449,8 @@ Telepy 的盤點與刪除腳本大約 25 KB，所以長腳本會分段寫進裝�
 - **GL.iNet GL-AR750S**（OpenWrt 22.03.4、MIPS、OpenSSH client、Dropbear 伺服器）：`--check` 通過，在真機上重現了 ppoll 問題；以相容模式完整加入並驗證成功，之後也乾淨的移除。
 - **GL.iNet GL-MT3000**（aarch64、OpenSSH client、Dropbear 2024.86）：`--check` 通過，keepalive 正常。只做預檢，沒有加入。
 - **Alpine 3.20**（ash、Dropbear 伺服器、OpenSSH client、沒有 procd）：以背景迴圈加 crond 的 `@reboot` 加入並驗證成功；移除後程序與 crontab 那一行都不見了。
+- **Windows Server 2025**（GitHub 的 windows-2025 runner，Windows PowerShell 5.1，OpenSSH for Windows 9.5），2026-12-21：一般帳號經 SSH 加入（Run 值；旁邊別的啟動項目保留）。OpenSSH Server 停用時，管理員的加入在沒有終端機時停下、答 `n` 停下，答 `y` 則啟動伺服器，裝成開機工作排程並用 `administrators_authorized_keys` 加入；前兩次之後指令都還沒用掉。刪通道會移除工作排程、啟動器和它的 ssh。
+- **沒有 SSH 伺服器的 Debian 13**（Docker），2026-12-21：伺服器提供的腳本在沒有終端機時、答 `n` 時都停下，什麼都沒裝、指令也沒用掉；答 `y` 就裝好並啟動 OpenSSH，加入通過驗證。
 
 此外，Telepy 每次 CI 都會用真的 `/bin/sh` 執行伺服器送出的腳本，對著真的 gateway 跑自動化測試。
 

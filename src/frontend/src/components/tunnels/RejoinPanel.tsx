@@ -42,12 +42,18 @@ function Side({ title, children }: { title: string; children: React.ReactNode })
     );
 }
 
-export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name: string; online: boolean }) {
+/** `windows`：裝置資訊說它是 Windows，預設給 PowerShell 的指令（視窗是否以系統管理員執行決定層級，不必選 sudo）；還沒讀到
+ * 裝置資訊時也能自己切換。/ `windows`: the device facts say Windows, so the PowerShell command comes first (the window's
+ * elevation decides the level); switchable, for a device whose facts were not read yet. */
+export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = false }: { tunnelId: number; name: string; online: boolean; windows?: boolean }) {
     const { t } = useI18n();
     const join = useDeviceJoin({ rejoinTunnelId: tunnelId });
     const { ticket, expired, msLeft, form, actions } = join;
     const [view, setView] = useState<DeviceInstallView | null>(null);
     const [sudoChoice, setSudo] = useState<"sudo" | "user" | null>(null);
+    const [osChoice, setOs] = useState<"posix" | "windows" | null>(null);
+    const os = osChoice ?? (windowsFacts ? "windows" : "posix");
+    const windows = os === "windows";
     // 產生指令那一刻裝置上的服務：圖上的「舊服務」一直是它（盤點之後可能已經換了名字）。/ The service on the device when
     // the command was made: the "old service" lane keeps showing it (a later survey may already show the new name).
     const [oldName, setOldName] = useState<string | null>(null);
@@ -133,7 +139,7 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
     const waiting = ticket.phase === "waiting" && !expired;
     const finished = ticket.phase === "verified" || ticket.phase === "failed" || expired;
     const lastMinute = msLeft < 60_000;
-    const command = sudo === "sudo" ? ticket.command : ticket.command_no_sudo;
+    const command = windows ? (ticket.command_windows ?? "") : sudo === "sudo" ? ticket.command : ticket.command_no_sudo;
     const wget = joinCommands(ticket.install_url, ticket.token, { sudo: sudo === "sudo", transport: ticket.transport }).wget;
     const serviceName = oldName ?? service?.name ?? (installId ? `telepy-${installId}` : name);
 
@@ -166,27 +172,40 @@ export function RejoinPanel({ tunnelId, name, online }: { tunnelId: number; name
                 <div className="rounded-lg border border-border">
                     <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
                         <Segmented
-                            value={sudo}
-                            onChange={setSudo}
-                            ariaLabel={t("join.sudoLabel")}
+                            value={os}
+                            onChange={setOs}
+                            ariaLabel={t("join.osLabel")}
                             options={[
-                                { value: "sudo", label: t("join.withSudo") },
-                                { value: "user", label: t("join.withoutSudo") },
+                                { value: "posix", label: t("join.osPosix") },
+                                { value: "windows", label: t("join.osWindows") },
                             ]}
                         />
+                        {!windows && (
+                            <Segmented
+                                value={sudo}
+                                onChange={setSudo}
+                                ariaLabel={t("join.sudoLabel")}
+                                options={[
+                                    { value: "sudo", label: t("join.withSudo") },
+                                    { value: "user", label: t("join.withoutSudo") },
+                                ]}
+                            />
+                        )}
                     </div>
                     <div className="space-y-2 p-3">
-                        <CopyLine value={command} />
+                        {windows && !ticket.command_windows ? <Callout tone="warning">{t("join.windowsOlderServer")}</Callout> : <CopyLine value={command} />}
                         {/* 沒有 curl 的機器（OpenWrt 預設只有 wget / uclient-fetch）。/ For machines without curl (stock OpenWrt). */}
-                        <Disclosure title={t("join.rejoin.noCurl")}>
-                            <CopyLine value={wget} />
-                        </Disclosure>
+                        {!windows && (
+                            <Disclosure title={t("join.rejoin.noCurl")}>
+                                <CopyLine value={wget} />
+                            </Disclosure>
+                        )}
                         <p className="flex items-start gap-1.5 text-xs leading-relaxed text-warning">
                             <Terminal size={13} className="mt-0.5 shrink-0" aria-hidden />
                             <span>{t("join.rejoin.local")}</span>
                         </p>
                         <p className="text-xs leading-relaxed text-muted-foreground">
-                            {level === "system" ? t("join.rejoin.system") : sudo === "sudo" && level === "user" ? t("join.rejoin.toSystem") : sudo === "sudo" ? t("join.withSudoHint") : t("join.withoutSudoHint")}
+                            {windows ? t("join.rejoin.windows") : level === "system" ? t("join.rejoin.system") : sudo === "sudo" && level === "user" ? t("join.rejoin.toSystem") : sudo === "sudo" ? t("join.withSudoHint") : t("join.withoutSudoHint")}
                         </p>
                     </div>
                 </div>
