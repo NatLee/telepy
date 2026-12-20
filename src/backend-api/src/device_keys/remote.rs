@@ -55,6 +55,10 @@ pub struct AuthorizedKeysFile {
     mode: Option<u32>,
     /// Windows 管理員檔：就地改寫，不用暫存檔 + rename。/ The Windows admin file: rewritten in place.
     in_place: bool,
+    /// 不記快照：面板顯示的是這個帳號平常讀的那個檔，順手開的別的檔（管理員自己的 `authorized_keys`）不能蓋掉它。
+    /// No snapshot: the panel shows the file the account normally reads, and another file opened on the side (an
+    /// administrator's own `authorized_keys`) must not replace it.
+    quiet: bool,
 }
 
 fn is_status(e: &SftpError, code: StatusCode) -> bool {
@@ -110,6 +114,24 @@ pub fn write_commands(path: &str, tmp: &str, content: &str) -> anyhow::Result<Ve
 }
 
 impl AuthorizedKeysFile {
+    /// 這次讀寫不記快照（見 `quiet`）。/ Keep this file's reads and writes out of the panel's snapshots.
+    pub fn quiet(mut self) -> Self {
+        self.quiet = true;
+        self
+    }
+
+    fn note(&self, content: Option<String>, path: Option<String>) {
+        if !self.quiet {
+            self.state.device_keys.record_snapshot_at(self.reverse_port, &self.account, content, path);
+        }
+    }
+
+    fn note_plain(&self, content: Option<String>) {
+        if !self.quiet {
+            self.state.device_keys.record_snapshot(self.reverse_port, &self.account, content);
+        }
+    }
+
     /// 以服務金鑰登入 `username`，找出 `~/.ssh`（`for_write` 時不存在就建立，0700），記下 `authorized_keys` 的實際路徑與權限。
     /// Windows 管理員帳號改用 `%ProgramData%\ssh\administrators_authorized_keys`（平台探測一次，快取）。
     /// 稽核只讀，不建目錄。/ Read-only callers (the audit) never create `~/.ssh`.
@@ -185,7 +207,7 @@ impl AuthorizedKeysFile {
             Err(e) if is_status(&e, StatusCode::NoSuchFile) => {
                 let path = format!("{ssh_dir}/{file_name}");
                 let backend = Backend::Sftp { sftp, _lease: lease, posix_rename };
-                return Ok(Self { backend, state: state.clone(), reverse_port, account: username.to_string(), dir: ssh_dir, path, mode: None, in_place });
+                return Ok(Self { backend, state: state.clone(), reverse_port, account: username.to_string(), dir: ssh_dir, path, mode: None, in_place, quiet: false });
             }
             Err(e) => return Err(e).with_context(|| format!("stat {ssh_dir}")),
         }
@@ -204,7 +226,7 @@ impl AuthorizedKeysFile {
         };
         let dir = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or(ssh_dir);
         let backend = Backend::Sftp { sftp, _lease: lease, posix_rename };
-        Ok(Self { backend, state: state.clone(), reverse_port, account: username.to_string(), dir, path, mode, in_place })
+        Ok(Self { backend, state: state.clone(), reverse_port, account: username.to_string(), dir, path, mode, in_place, quiet: false })
     }
 
     /// 沒有 SFTP：`locate` 決定的檔案（決定不了 = [`LOCATE_SCRIPT`] 的預設）。/ No SFTP: the file `locate` chose
@@ -214,7 +236,7 @@ impl AuthorizedKeysFile {
         let out = Self::exec_in(state, reverse_port, username, &format!("sh -c {}", crate::tunnel_service::sh_quote(&script))).await.context("locate authorized_keys over exec (no sftp subsystem)")?;
         let (path, exists) = parse_locate(&out).context("locate authorized_keys over exec: unexpected answer")?;
         let dir = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_else(|| "/".into());
-        Ok(Self { backend: Backend::Exec, state: state.clone(), reverse_port, account: username.to_string(), dir, path, mode: exists.then_some(0o600), in_place: false })
+        Ok(Self { backend: Backend::Exec, state: state.clone(), reverse_port, account: username.to_string(), dir, path, mode: exists.then_some(0o600), in_place: false, quiet: false })
     }
 
     /// 開一個 exec channel 跑指令；非 0 結束就報錯（帶 stderr）。/ Run one command on a fresh exec channel.
@@ -246,7 +268,7 @@ impl AuthorizedKeysFile {
 
     pub async fn read(&self) -> anyhow::Result<String> {
         if self.mode.is_none() {
-            self.state.device_keys.record_snapshot_at(self.reverse_port, &self.account, None, self.reported_path());
+            self.note(None, self.reported_path());
             return Ok(String::new());
         }
         let text = match &self.backend {
@@ -280,7 +302,7 @@ impl AuthorizedKeysFile {
                 String::from_utf8_lossy(&buf).into_owned()
             }
         };
-        self.state.device_keys.record_snapshot_at(self.reverse_port, &self.account, Some(text.clone()), self.reported_path());
+        self.note(Some(text.clone()), self.reported_path());
         Ok(text)
     }
 
@@ -305,7 +327,7 @@ impl AuthorizedKeysFile {
                         return Err(e.context("write authorized_keys over exec"));
                     }
                 }
-                self.state.device_keys.record_snapshot_at(self.reverse_port, &self.account, Some(content.to_string()), Some(self.path.clone()));
+                self.note(Some(content.to_string()), Some(self.path.clone()));
                 return Ok(());
             }
             Backend::Sftp { sftp, posix_rename, .. } => (sftp, *posix_rename),
@@ -330,7 +352,7 @@ impl AuthorizedKeysFile {
             _ => self.replace(sftp, posix_rename, &tmp).await,
         };
         match &renamed {
-            Ok(()) => self.state.device_keys.record_snapshot_at(self.reverse_port, &self.account, Some(content.to_string()), self.reported_path()),
+            Ok(()) => self.note(Some(content.to_string()), self.reported_path()),
             Err(_) => {
                 let _ = sftp.remove(tmp.as_str()).await;
             }
@@ -355,7 +377,7 @@ impl AuthorizedKeysFile {
         let closed = sftp.close(handle.as_str()).await;
         written?;
         closed.context("close administrators_authorized_keys")?;
-        self.state.device_keys.record_snapshot(self.reverse_port, &self.account, Some(content.to_string()));
+        self.note_plain(Some(content.to_string()));
         Ok(())
     }
 

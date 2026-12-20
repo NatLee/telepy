@@ -18,7 +18,7 @@ import { useShownSelection } from "@/hooks/useShownSelection";
 import { useI18n } from "@/lib/i18n";
 import { shownOnly } from "@/lib/shownSelection";
 import { groupNameProblem, groupOf, MAX_GROUP_NAME, normalizeGroupName, sameIds, type GroupNameProblem } from "@/lib/groups";
-import { rebasePicks } from "@/lib/draft";
+import { keepUnseen, rebasePicks } from "@/lib/draft";
 import type { TranslationKey } from "@/locales/en";
 import type { GroupMeta, TunnelGroup } from "@/types/groups";
 import type { Tunnel, TunnelHealth } from "@/types/tunnel";
@@ -112,7 +112,10 @@ export function TunnelGroupEditor({
         setSubmitted(true);
         if (problem || !meta.valid) return;
         setSaving(true);
-        const err = await onSubmit(normalizeGroupName(name), meta.value, ids, base);
+        // 群組裡、清單還沒讀到的成員照樣送回去（`keepUnseen`，#661）。/ Members the list has not shown yet go back as they are.
+        const members = group?.tunnel_ids ?? [];
+        const shownIds = tunnels.map((tn) => tn.id);
+        const err = await onSubmit(normalizeGroupName(name), meta.value, keepUnseen(ids, members, shownIds), keepUnseen(base, members, shownIds));
         setSaving(false);
         // "" = 存不進去、已經用提示說了：視窗留著，打的東西不會不見。/ "" = refused and already said in a toast: the editor stays, nothing typed is lost.
         if (err !== null) setServerError(err || null);

@@ -19,7 +19,7 @@ import { useShownSelection } from "@/hooks/useShownSelection";
 import { useI18n } from "@/lib/i18n";
 import { shownOnly } from "@/lib/shownSelection";
 import { groupNameProblem, MAX_GROUP_NAME, normalizeGroupName, sameIds } from "@/lib/groups";
-import { rebasePicks } from "@/lib/draft";
+import { keepUnseen, rebasePicks } from "@/lib/draft";
 import type { GroupMeta, KeyGroup } from "@/types/groups";
 import type { UserKey } from "@/types/keys";
 
@@ -107,7 +107,10 @@ export function KeyGroupEditor({
         setSubmitted(true);
         if (problem || !meta.valid) return;
         setSaving(true);
-        const err = await onSubmit(normalizeGroupName(name), meta.value, ids, base);
+        // 群組裡、清單還沒讀到的成員照樣送回去（`keepUnseen`，#661）。/ Members the list has not shown yet go back as they are.
+        const members = group?.key_ids ?? [];
+        const shownIds = keys.map((k) => k.id);
+        const err = await onSubmit(normalizeGroupName(name), meta.value, keepUnseen(ids, members, shownIds), keepUnseen(base, members, shownIds));
         setSaving(false);
         if (err !== null) setServerError(err || null);
         else onClose();

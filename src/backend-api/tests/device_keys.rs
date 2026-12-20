@@ -747,6 +747,143 @@ async fn a_disabled_owners_removal_is_logged_when_tidying_the_record_fails() {
     assert_eq!(logged().await, 1, "logged once");
 }
 
+/// 不再是 Windows 管理員的帳號：它寫在共用管理員檔裡的那行，由還是管理員的帳號清掉，金鑰改裝到它自己的檔。一個管理員都
+/// 不剩時那行記成「留在檔裡」，等有管理員帳號時再清。
+/// An account that stops being a Windows administrator: its line in the shared administrators file is cleaned through
+/// an account that still is one, and the key goes into its own file. With no administrator left the line is recorded
+/// as stranded and cleaned once an administrator account is there again.
+#[tokio::test]
+async fn an_account_that_stops_being_an_administrator_leaves_the_shared_file() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let opts = common::lab::MachineOpts { pretend_windows: true, windows_admins: &["nat", "ops"], ..Default::default() };
+    let boxm = lab.machine_with("windemote", &[("nat", &[&lab.service]), ("ops", &[&lab.service])], opts).await;
+    boxm.account_home("nat");
+    boxm.account_home("ops");
+    std::fs::write(boxm.admin_authorized_keys_path(), "# admins only\n").unwrap();
+    let dev = lab.device(&alice, "windemote", &boxm).await;
+    let nat = lab.username(&alice, &dev, "nat").await;
+    lab.username(&alice, &dev, "ops").await;
+    let alice_key = key_id(&lab, &alice).await;
+    let bare = alice.key.bare();
+    let r = lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [nat]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let sync = || async { lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await };
+    sync().await;
+    assert!(boxm.admin_authorized_keys().contains(&bare), "nat is an administrator: {}", boxm.admin_authorized_keys());
+    let file_of = || async {
+        let v: Option<Option<String>> = sqlx::query_scalar("SELECT file FROM telepy_device_key_installed WHERE tunnel_id = ? AND username = 'nat'").bind(dev.tunnel_id).fetch_optional(&lab.app.state.db.read).await.unwrap();
+        v.flatten().unwrap_or_default()
+    };
+    assert!(file_of().await.ends_with("ssh/administrators_authorized_keys"), "the record names the shared file: {}", file_of().await);
+    // 管理員自己的檔也有這條隧道的服務金鑰：降級之後 Telepy 靠它登入。/ The administrator's own file holds the tunnel's
+    // service key too: after a demotion Telepy logs in with it.
+    let service = telepy_server::ssh::tunnel_keys::public_line(&lab.app.state, dev.tunnel_id).await.unwrap().unwrap();
+    let service_bare = telepy_server::ssh::tunnel_keys::bare(&service);
+    assert!(boxm.authorized_keys("nat").contains(&service_bare), "nat's own file: {}", boxm.authorized_keys("nat"));
+    let stranded = || async {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_device_key_stranded WHERE tunnel_id = ?").bind(dev.tunnel_id).fetch_one(&lab.app.state.db.read).await.unwrap();
+        n
+    };
+
+    // nat 不再是管理員：ops 把共用檔裡那行清掉，nat 自己的檔裝上，nat 照樣登得進去。
+    // nat stops being an administrator: ops cleans the line from the shared file, nat's own file gets the key, nat still
+    // gets in.
+    boxm.set_windows_admins(&["ops"]);
+    wait::until_async("nat's key to move to its own file", LIMIT, async || {
+        sync().await;
+        boxm.authorized_keys("nat").contains(&bare) && !boxm.admin_authorized_keys().contains(&bare)
+    })
+    .await;
+    assert!(boxm.admin_authorized_keys().starts_with("# admins only\n"), "{}", boxm.admin_authorized_keys());
+    assert!(!file_of().await.ends_with("ssh/administrators_authorized_keys"), "the record follows the key: {}", file_of().await);
+    assert_eq!(stranded().await, 0);
+    assert_eq!(lab.laptop_exec(&alice, &[(Hop::Tunnel(&dev), "nat")], "whereami").await.stdout, "nat@windemote");
+
+    // 再當回管理員，然後兩個都不是：沒有人能改共用檔，那行記成「留在檔裡」；ops 回來當管理員就清掉。
+    // Back to administrator, then neither is: nobody can change the shared file, so the line is recorded as stranded;
+    // once ops is an administrator again it is cleaned.
+    boxm.set_windows_admins(&["nat", "ops"]);
+    wait::until_async("nat's key back in the shared file", LIMIT, async || {
+        sync().await;
+        boxm.admin_authorized_keys().contains(&bare) && file_of().await.ends_with("ssh/administrators_authorized_keys")
+    })
+    .await;
+    boxm.set_windows_admins(&[]);
+    wait::until_async("the line to be recorded as stranded", LIMIT, async || {
+        sync().await;
+        stranded().await == 1
+    })
+    .await;
+    assert!(boxm.admin_authorized_keys().contains(&bare), "nobody could clean it yet");
+    boxm.set_windows_admins(&["ops"]);
+    wait::until_async("ops to clean the stranded line", LIMIT, async || {
+        sync().await;
+        stranded().await == 0 && !boxm.admin_authorized_keys().contains(&bare)
+    })
+    .await;
+    assert!(boxm.authorized_keys("nat").contains(&bare), "nat keeps its key in its own file");
+
+    // nat 再當回管理員（金鑰回到共用檔），接著沒有任何管理員時就刪通道：沒有單位開得了共用檔，刪除不能說全清了。
+    // nat an administrator again (the key back in the shared file), then the tunnel deleted while nobody is one: no
+    // unit can open the shared file, and the delete must not say everything was cleaned.
+    boxm.set_windows_admins(&["nat"]);
+    wait::until_async("nat's key back in the shared file", LIMIT, async || {
+        sync().await;
+        boxm.admin_authorized_keys().contains(&bare) && file_of().await.ends_with("ssh/administrators_authorized_keys")
+    })
+    .await;
+    boxm.set_windows_admins(&[]);
+    lab.app.state.device_keys.forget_platform(dev.reverse_port.into());
+    let tunnel = telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap();
+    let opts = telepy_server::device_keys::CleanupOptions { device_keys: true, device: true };
+    let cleanup = wait::within("the cleanup", Duration::from_secs(60), telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[])).await;
+    assert!(boxm.admin_authorized_keys().contains(&bare), "nobody could reach the shared file");
+    assert_eq!(cleanup.keys_left, 1, "the key left in the shared file is reported: {:?}", cleanup.accounts);
+}
+
+/// 刪通道時清共用管理員檔：第一個成員拖很久才拒絕登入，用掉的只是它自己那一步，下一個成員照樣把檔清乾淨。
+/// Cleaning the shared administrators file on a tunnel delete: a first member slow to refuse a login uses up only its
+/// own step, and the next member still cleans the file.
+#[tokio::test]
+async fn a_slow_first_member_does_not_use_up_the_cleanup_of_its_file() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let opts = common::lab::MachineOpts { pretend_windows: true, windows_admins: &["nat", "ops"], ..Default::default() };
+    let boxm = lab.machine_with("winslow", &[("nat", &[&lab.service]), ("ops", &[&lab.service])], opts).await;
+    boxm.account_home("nat");
+    boxm.account_home("ops");
+    std::fs::write(boxm.admin_authorized_keys_path(), "# admins only\n").unwrap();
+    let dev = lab.device(&alice, "winslow", &boxm).await;
+    lab.username(&alice, &dev, "nat").await;
+    lab.username(&alice, &dev, "ops").await;
+    let alice_key = key_id(&lab, &alice).await;
+    lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key]})).await;
+    lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    let bare = alice.key.bare();
+    assert!(boxm.admin_authorized_keys().contains(&bare), "{}", boxm.admin_authorized_keys());
+
+    // nat 拖 25 秒才拒絕（比一步的 20 秒久）；先把連線池裡現成的登入收掉，清理才會重新登入。
+    // nat stalls 25 s before refusing (longer than a 20 s step); the pooled logins go first so the cleanup logs in anew.
+    boxm.set_slow_login("nat", 25);
+    lab.app.state.pool.reap(Duration::ZERO);
+    let tunnel = telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap();
+    let opts = telepy_server::device_keys::CleanupOptions { device_keys: true, device: true };
+    let cleanup = wait::within("the cleanup", Duration::from_secs(60), telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[])).await;
+    let report: Vec<(String, bool)> = cleanup.accounts.iter().map(|a| (a.account.clone(), a.error.is_some())).collect();
+    assert_eq!(report, [("nat".to_string(), false), ("ops".to_string(), false)], "{:?}", cleanup.accounts);
+    let admin = boxm.admin_authorized_keys();
+    assert!(!admin.contains(&bare) && admin.starts_with("# admins only\n"), "ops cleaned the shared file: {admin}");
+}
+
 /// 停用一個帳號：Telepy 替他裝的金鑰離開每台裝置（在線的馬上、離線的等它回來），手動加的那行留著，清單也留著；
 /// 重新啟用就裝回去。直接在清單上的與金鑰群組授予的一樣；停用前的預估數得出來。
 /// Disabling an account takes the keys Telepy installed for them off every device (online ones at once, offline

@@ -99,6 +99,16 @@ pub struct Installed {
     pub user_key_id: Option<i64>,
     pub user_id: Option<i64>,
     pub installed_at: String,
+    /// 寫在哪個檔（NULL = 記這一欄之前寫的）。/ The file it was written to (NULL = before this was recorded).
+    pub file: Option<String>,
+}
+
+/// 留在共用金鑰檔裡、名下帳號已經不讀那個檔的金鑰。/ A key left in a shared key file its account no longer reads.
+#[derive(Debug, Clone, FromRow)]
+pub struct Stranded {
+    pub file: String,
+    pub key_bare: String,
+    pub username: String,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -244,7 +254,8 @@ pub async fn tunnels_with_state(db: &Db) -> sqlx::Result<Vec<i64>> {
     // account (no list, record or grant left, but the last sync stopped half way).
     sqlx::query_scalar(&format!(
         "SELECT tunnel_id FROM telepy_device_key UNION SELECT tunnel_id FROM telepy_device_key_installed \
-         UNION SELECT tunnel_id FROM telepy_device_key_sync WHERE unsettled = 1 UNION {GRANTED_TUNNELS}"
+         UNION SELECT tunnel_id FROM telepy_device_key_sync WHERE unsettled = 1 UNION SELECT tunnel_id FROM telepy_device_key_stranded \
+         UNION {GRANTED_TUNNELS}"
     ))
         .fetch_all(&db.read)
         .await
@@ -252,7 +263,7 @@ pub async fn tunnels_with_state(db: &Db) -> sqlx::Result<Vec<i64>> {
 
 pub async fn installed_for_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<Installed>> {
     sqlx::query_as(
-        "SELECT tunnel_id, username, key_bare, fingerprint, user_key_id, user_id, installed_at FROM telepy_device_key_installed WHERE tunnel_id = ? ORDER BY id",
+        "SELECT tunnel_id, username, key_bare, fingerprint, user_key_id, user_id, installed_at, file FROM telepy_device_key_installed WHERE tunnel_id = ? ORDER BY id",
     )
     .bind(tunnel_id)
     .fetch_all(&db.read)
@@ -295,12 +306,14 @@ pub struct NewInstalled<'a> {
 /// 一次記下好幾筆「已裝」，全有或全無（已經有的略過）：只記了一半的話，沒寫進檔案的金鑰會被當成已裝上。
 /// Record several "installed" rows, all or none (existing ones are skipped): half of them would let a key that never
 /// reached the file read as installed.
-pub async fn installed_insert_many(db: &Db, tunnel_id: i64, rows: &[NewInstalled<'_>]) -> sqlx::Result<()> {
+/// `file` = 這次開到的檔（已有的紀錄也改記這個檔）。/ `file` = the file this sync opened (existing records now name it too).
+pub async fn installed_insert_many(db: &Db, tunnel_id: i64, rows: &[NewInstalled<'_>], file: &str) -> sqlx::Result<()> {
     let now = now_db();
     let mut tx = db.write.begin().await?;
     for r in rows {
         sqlx::query(
-            "INSERT OR IGNORE INTO telepy_device_key_installed (tunnel_id, username, key_bare, fingerprint, user_key_id, user_id, installed_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO telepy_device_key_installed (tunnel_id, username, key_bare, fingerprint, user_key_id, user_id, installed_at, file) VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT (tunnel_id, username, key_bare) DO UPDATE SET file = excluded.file",
         )
         .bind(tunnel_id)
         .bind(r.username)
@@ -309,10 +322,45 @@ pub async fn installed_insert_many(db: &Db, tunnel_id: i64, rows: &[NewInstalled
         .bind(r.user_key_id)
         .bind(r.user_id)
         .bind(&now)
+        .bind(file)
         .execute(&mut *tx)
         .await?;
     }
     tx.commit().await
+}
+
+/// 這些紀錄的帳號不再讀它們寫進去的檔：紀錄搬成「留在檔裡」（一個 transaction）。/ These records' account no longer
+/// reads the file they were written to: they become stranded lines (one transaction).
+pub async fn strand(db: &Db, tunnel_id: i64, records: &[&Installed]) -> sqlx::Result<()> {
+    let mut tx = db.write.begin().await?;
+    for r in records {
+        let Some(file) = &r.file else { continue };
+        sqlx::query("INSERT OR IGNORE INTO telepy_device_key_stranded (tunnel_id, file, key_bare, fingerprint, username, user_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+            .bind(tunnel_id)
+            .bind(file)
+            .bind(&r.key_bare)
+            .bind(&r.fingerprint)
+            .bind(&r.username)
+            .bind(r.user_id)
+            .bind(now_db())
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM telepy_device_key_installed WHERE tunnel_id = ? AND username = ? AND key_bare = ?").bind(tunnel_id).bind(&r.username).bind(&r.key_bare).execute(&mut *tx).await?;
+    }
+    tx.commit().await
+}
+
+pub async fn stranded_for_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<Stranded>> {
+    sqlx::query_as("SELECT file, key_bare, username FROM telepy_device_key_stranded WHERE tunnel_id = ? ORDER BY file, key_bare").bind(tunnel_id).fetch_all(&db.read).await
+}
+
+/// 這個檔處理過了：留在裡面的這幾把，沒人要的已經拿掉、有人要的歸到那個人名下。/ This file was dealt with: of these keys,
+/// the unwanted ones left it and the wanted ones are recorded for whoever wants them.
+pub async fn stranded_settled(db: &Db, tunnel_id: i64, file: &str, keys: &[String]) -> sqlx::Result<()> {
+    for k in keys {
+        sqlx::query("DELETE FROM telepy_device_key_stranded WHERE tunnel_id = ? AND file = ? AND key_bare = ?").bind(tunnel_id).bind(file).bind(k).execute(&db.write).await?;
+    }
+    Ok(())
 }
 
 pub async fn installed_delete(db: &Db, tunnel_id: i64, username: &str, key_bare: &str) -> sqlx::Result<()> {
@@ -417,7 +465,7 @@ pub async fn removals_purge(db: &Db) -> sqlx::Result<u64> {
 /// 隧道被刪除：四張表都清掉。/ Tunnel deleted: drop its rows from all four tables.
 pub async fn delete_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<()> {
     let mut tx = db.write.begin().await?;
-    for table in ["telepy_device_key", "telepy_device_key_installed", "telepy_device_key_sync", "telepy_device_key_removal"] {
+    for table in ["telepy_device_key", "telepy_device_key_installed", "telepy_device_key_sync", "telepy_device_key_removal", "telepy_device_key_stranded"] {
         sqlx::query(&format!("DELETE FROM {table} WHERE tunnel_id = ?")).bind(tunnel_id).execute(&mut *tx).await?;
     }
     tx.commit().await?;

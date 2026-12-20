@@ -772,6 +772,23 @@ pub(super) const TABLES: &[(&str, &str)] = &[
             PRIMARY KEY ("tunnel_id", "username")
         )"#,
     ),
+    // Rust 自有：留在共用金鑰檔裡、名下帳號已經不讀那個檔的金鑰（帳號不再是 Windows 管理員）。下一次有管理員帳號同步那個檔
+    // 就把沒人要的拿掉（`device_keys::sync_unit`）。/ Keys left in a shared key file by an account that no longer reads it
+    // (it stopped being a Windows administrator). The next sync of that file by an administrator account takes out the
+    // ones nobody wants.
+    (
+        "telepy_device_key_stranded",
+        r#"CREATE TABLE "telepy_device_key_stranded" (
+            "tunnel_id" integer NOT NULL,
+            "file" text NOT NULL,
+            "key_bare" text NOT NULL,
+            "fingerprint" varchar(128) NOT NULL,
+            "username" varchar(128) NOT NULL,
+            "user_id" integer NULL,
+            "created_at" datetime NOT NULL,
+            PRIMARY KEY ("tunnel_id", "file", "key_bare")
+        )"#,
+    ),
     // Rust 自有：從裝置帳號的 authorized_keys 批次移除的行（7 天內可還原）。/ Lines removed from a device account's
     // authorized_keys by hand, kept 7 days so the removal can be undone.
     (

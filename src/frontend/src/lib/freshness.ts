@@ -12,7 +12,9 @@ export interface Freshness {
     take(): number;
     accept(n: number): boolean;
     wanted(n: number): boolean;
-    reset(): void;
+    /** 回答有沒有作廢掉還在路上的讀取（有的話它要讀的別處變更還沒讀到，該再讀一次）。/ Whether a read still on its way
+     *  was voided (if so, what it was going to bring from elsewhere is still unread: read again). */
+    reset(): boolean;
 }
 
 export function freshness(): Freshness {
@@ -27,7 +29,9 @@ export function freshness(): Freshness {
         },
         wanted: (n) => n > applied,
         reset: () => {
+            const voided = issued > applied;
             applied = issued;
+            return voided;
         },
     };
 }

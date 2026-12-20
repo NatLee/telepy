@@ -52,3 +52,18 @@ export function rebasePicks<Id>(picked: readonly Id[], before: readonly Id[], no
     const ticked = picked.filter((id) => !was.has(id) && !is.has(id));
     return [...now.filter((id) => !unticked.has(id)), ...ticked];
 }
+
+/**
+ * 群組（照最後讀到的）裡、選項清單還沒顯示的成員：選項清單是另外讀的，可能晚一步（例如另一個分頁剛新增一把金鑰並放進群組，
+ * 群組的回覆先到）。送出的成員保留它們，那一刻按下儲存也不會把它們拿掉；人只能取消看得到的，所以它們不會是人取消的。
+ * 伺服器的群組回覆只列你現在還能用的成員，送回去它收。
+ * Members of the group (as last read) that the options list does not show yet: that list is read separately and can
+ * lag a moment (another tab adds a key and puts it in the group, and the group's answer arrives first). What is sent
+ * keeps them, so a save at that moment does not drop them; a person can only untick what is shown, so none of them was
+ * unticked. The server's group answer lists only members you can still use, so it accepts them back.
+ */
+export function keepUnseen<Id>(list: readonly Id[], members: readonly Id[], shown: Iterable<Id>): Id[] {
+    const seen = new Set(shown);
+    const have = new Set(list);
+    return [...list, ...members.filter((id) => !seen.has(id) && !have.has(id))];
+}

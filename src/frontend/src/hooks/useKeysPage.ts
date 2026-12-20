@@ -272,8 +272,12 @@ export function useKeysPage() {
                 const body = await readJson<Record<string, unknown>>(res);
                 end(res.ok && !!body);
                 if (res.ok && body) {
-                    keyAnswers.current.reset();
+                    // 存檔之前發出的讀取作廢（晚到的舊清單不能把舊名稱蓋回去）；其中若有別處變更引起的重讀，它要帶的變更還沒讀到，
+                    // 存好之後再讀一次（#661）。/ Reads sent before the save are voided (a late old list must not put the old name
+                    // back); if one of them was a re-read for a change elsewhere, that change is still unread, so read again now.
+                    const voided = keyAnswers.current.reset();
                     setKeys((prev) => prev.map((k) => (k.id === key.id ? (body as unknown as UserKey) : k)));
+                    if (voided) void fetchKeys();
                     showSuccess(t("keys.updated"));
                     return null;
                 }
@@ -296,7 +300,7 @@ export function useKeysPage() {
                 return {};
             }
         },
-        [showError, showSuccess, t]
+        [fetchKeys, showError, showSuccess, t]
     );
 
     /** 勾選 / 取消：把我的金鑰放進或移出某台裝置的清單。/ Put a key on, or take it off, a device's list. */
