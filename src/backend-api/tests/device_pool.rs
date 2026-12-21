@@ -484,3 +484,37 @@ async fn a_slow_connect_failure_is_marked_and_a_later_caller_tries_again() {
     assert!(r.is_ok(), "a later caller handshakes again and gets in: {:?}", r.err());
     assert_eq!(state.pool.connect_attempts() - before, 2);
 }
+
+/// port 換了主人：舊主人留下的轉發（就算是擁有者用個人金鑰開的）與池裡的連線都不能留著（#734）。不然下一條拿到這個 port 的
+/// 通道，它的連線會接到舊的機器上。/ A port that changes hands keeps no forward of its old owner (even one opened with the
+/// owner's personal key) and no pooled connection (#734): otherwise the next tunnel given that port would have its
+/// sessions connected to the old machine.
+#[tokio::test]
+async fn a_port_that_changes_hands_keeps_no_forward_or_connection_of_its_old_owner() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("old-owner", &[("root", &[&lab.service])], false).await;
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let key = lab.keygen("old-owner-tunnel");
+    let r = lab.app.post("/api/reverse/server/keys", Some(&alice.token), json!({"host_friendly_name": "old-owner", "key": key.public, "reverse_port": port})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let id = r.json["id"].as_i64().unwrap();
+    boxm.trust_telepy(&telepy_server::ssh::tunnel_keys::ensure(&lab.app.state, id).await.unwrap());
+    let r = lab.app.post("/api/reverse/server/usernames", Some(&alice.token), json!({"reverse_server": id, "username": "root"})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    // 擁有者用自己的個人金鑰開這個 port 的轉發（不是通道金鑰）。/ The owner opens this port's forward with a personal key
+    // (not the tunnel key).
+    let no_pin = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"].map(String::from);
+    let _forward = lab.spawn_tunnel_to(&alice.key, port, boxm.port, "old-owner", lab.gw_port, &no_pin).await;
+    let dev = Device { tunnel_id: id, name: "old-owner".into(), reverse_port: port, target: boxm.clone(), key };
+    assert_eq!(lab.backend_exec(&dev, "root", "whoami").await.unwrap(), "root");
+    let state = &lab.app.state;
+    // 池裡借一條（像 SFTP、金鑰同步那樣）。/ A pooled connection, as SFTP and the key sync use.
+    drop(state.pool.session_channel(state, i64::from(port), "root").await.unwrap());
+    assert_eq!(state.pool.connections(i64::from(port), "root"), 1);
+    assert!(state.gateway.forward_conn(port).is_some());
+
+    let r = lab.app.delete(&format!("/api/reverse/server/keys/{id}?remove_device_keys=false&remove_service=false"), Some(&alice.token)).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    wait::until("the port to keep nothing of its old owner", LIMIT, || state.gateway.forward_conn(port).is_none() && state.pool.connections(i64::from(port), "root") == 0).await;
+}
