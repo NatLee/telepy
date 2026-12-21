@@ -65,8 +65,8 @@ pub async fn set_way_in(db: &Db, id: i64, way: &str) -> sqlx::Result<()> {
 
 /// 還不知道怎麼加進來的（手動貼腳本、舊的隧道）：第一次連上時用那次的方式補上。
 /// Not known yet (a script pasted by hand, an older tunnel): the first connection fills it in.
-pub async fn fill_way_in(db: &Db, port: u16, way: &str) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {T} SET way_in = ? WHERE reverse_port = ? AND way_in IS NULL")).bind(way).bind(port as i64).execute(&db.write).await?;
+pub async fn fill_way_in(db: &Db, tunnel_id: i64, way: &str) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE {T} SET way_in = ? WHERE id = ? AND way_in IS NULL")).bind(way).bind(tunnel_id).execute(&db.write).await?;
     Ok(())
 }
 

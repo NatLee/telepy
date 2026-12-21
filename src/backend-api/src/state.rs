@@ -122,6 +122,7 @@ impl AppState {
         let status = Arc::new(StatusState::new(None));
         let presence = Arc::new(Presence::default());
         let gateway = Arc::new(Gateway::new(config.clone(), db.clone(), status.clone(), presence.clone(), Arc::new(Hub::new()))?);
+        gateway.start_records();
         Self::with_gateway(config, db, gateway, status, presence)
     }
 
