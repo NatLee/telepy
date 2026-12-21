@@ -308,14 +308,14 @@ async fn login_account(state: &AppState, tunnel: &db::tunnels::Tunnel) -> Result
 /// Log in once and ask; `ask_public` only when the gateway's peer is not a public address.
 pub async fn probe(state: &AppState, tunnel: &db::tunnels::Tunnel, ask_public: bool) -> Result<DeviceInfo, String> {
     let username = login_account(state, tunnel).await?;
-    let conn = device::connect(state, &username, tunnel.reverse_port).await.map_err(|e| format!("cannot log in as {username}: {e:#}"))?;
+    let conn = device::connect(state, &username, crate::ports::Device::of(tunnel)).await.map_err(|e| format!("cannot log in as {username}: {e:#}"))?;
     ask(state, tunnel, &Via::Own(&conn), ask_public).await
 }
 
 /// 同一個腳本，走連線池（終端機 / 檔案管理共用的那條登入）。/ The same script over the pooled connection.
 pub async fn probe_pooled(state: &AppState, tunnel: &db::tunnels::Tunnel, ask_public: bool) -> Result<DeviceInfo, String> {
     let username = login_account(state, tunnel).await?;
-    let lease = state.pool.acquire(state, tunnel.reverse_port, &username).await.map_err(|e| format!("cannot log in as {username}: {e:#}"))?;
+    let lease = state.pool.acquire(state, crate::ports::Device::of(tunnel), &username).await.map_err(|e| format!("cannot log in as {username}: {e:#}"))?;
     let out = ask(state, tunnel, &Via::Pool { state, lease: &lease }, ask_public).await;
     drop(lease);
     out

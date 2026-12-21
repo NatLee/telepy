@@ -75,14 +75,15 @@ async fn a_device_session_limit_opens_another_connection() {
     let tight = lab.machine_with("tight", &[("ubuntu", &[&lab.service])], MachineOpts { max_sessions: Some(2), ..Default::default() }).await;
     let dev = lab.device(&alice, "tight", &tight).await;
     let (state, port) = (&lab.app.state, dev.reverse_port as i64);
+    let at = dev.at();
 
-    let a = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap();
-    let b = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap();
-    let c = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap();
+    let a = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, at, "ubuntu")).await.unwrap();
+    let b = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, at, "ubuntu")).await.unwrap();
+    let c = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, at, "ubuntu")).await.unwrap();
     assert_eq!(tight.login_count("ubuntu", &lab.service), 2, "the third channel needed a second connection");
     assert_eq!(state.pool.connections(port, "ubuntu"), 2);
     // 第一條已學到上限 2：第四個走第二條（它還有空位），不再撞牆
-    let d = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap();
+    let d = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, at, "ubuntu")).await.unwrap();
     assert_eq!(tight.login_count("ubuntu", &lab.service), 2);
     assert_eq!(tight.open_sessions(), 4);
     let r = telepy_server::ssh::exec::run_on(d.1, "whoami", Duration::from_secs(5), 1024).await.unwrap();
@@ -99,14 +100,15 @@ async fn direct_tcpip_leases_take_no_session_slot() {
     let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
     let (state, port) = (&lab.app.state, dev.reverse_port as i64);
+    let at = dev.at();
 
     let mut transports = Vec::new();
     for _ in 0..10 {
-        transports.push(state.pool.acquire(state, port, "ubuntu").await.unwrap());
+        transports.push(state.pool.acquire(state, at, "ubuntu").await.unwrap());
     }
     let mut sessions = Vec::new();
     for _ in 0..MAX_SESSIONS {
-        sessions.push(wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap());
+        sessions.push(wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, at, "ubuntu")).await.unwrap());
     }
     assert_eq!(boxm.login_count("ubuntu", &lab.service), 1, "{:?}", boxm.logins());
     assert_eq!(state.pool.connections(port, "ubuntu"), 1);
@@ -114,9 +116,9 @@ async fn direct_tcpip_leases_take_no_session_slot() {
     assert_eq!(boxm.open_sessions(), MAX_SESSIONS);
 
     // 第九條 session 才需要第二條連線；傳輸 lease 照用現成的
-    sessions.push(wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap());
+    sessions.push(wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, at, "ubuntu")).await.unwrap());
     assert_eq!(boxm.login_count("ubuntu", &lab.service), 2);
-    transports.push(state.pool.acquire(state, port, "ubuntu").await.unwrap());
+    transports.push(state.pool.acquire(state, at, "ubuntu").await.unwrap());
     assert_eq!(boxm.login_count("ubuntu", &lab.service), 2);
 }
 
@@ -130,6 +132,7 @@ async fn a_broken_shared_sftp_channel_is_replaced_and_an_idle_one_closed() {
     std::fs::write(boxm.home.join("marker.txt"), b"hi").unwrap();
     let dev = lab.device(&alice, "box", &boxm).await;
     let (state, port) = (&lab.app.state, dev.reverse_port as i64);
+    let at = dev.at();
 
     let first = lab.backend_sftp(&dev, "ubuntu").await.unwrap();
     let second = lab.backend_sftp(&dev, "ubuntu").await.unwrap();
@@ -147,7 +150,7 @@ async fn a_broken_shared_sftp_channel_is_replaced_and_an_idle_one_closed() {
     drop((first, second));
 
     // 連線還有人用（一個傳輸 lease），共用 sftp 卻沒人用了：reaper 只關 sftp，不關連線
-    let hold = state.pool.acquire(state, port, "ubuntu").await.unwrap();
+    let hold = state.pool.acquire(state, at, "ubuntu").await.unwrap();
     drop(third);
     assert_eq!(state.pool.reap(Duration::ZERO), 0);
     assert_eq!(state.pool.sessions(port, "ubuntu"), 0);
@@ -270,11 +273,12 @@ async fn an_unanswered_session_open_fails_in_time_and_retires_the_connection() {
     let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
     let (state, port) = (&lab.app.state, dev.reverse_port as i64);
+    let at = dev.at();
 
-    let holder = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap();
+    let holder = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, at, "ubuntu")).await.unwrap();
     boxm.hold_session_opens(1);
     let started = std::time::Instant::now();
-    let err = wait::within("the unanswered open to fail", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.err().expect("an unanswered open fails");
+    let err = wait::within("the unanswered open to fail", LIMIT, state.pool.session_channel(state, at, "ubuntu")).await.err().expect("an unanswered open fails");
     assert!(telepy_server::ssh::open::unanswered(&err), "{err:#}");
     assert!(started.elapsed() >= OPEN, "it waited for the deadline, {:?}", started.elapsed());
     assert_eq!(boxm.held_opens(), 1, "the request reached the device");
@@ -283,12 +287,12 @@ async fn an_unanswered_session_open_fails_in_time_and_retires_the_connection() {
     assert_eq!(boxm.login_count("ubuntu", &lab.service), 1);
 
     // 下一個請求：新的連線（第二次登入），能用。/ The next request: a new connection (a second login) that works.
-    let next = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap();
+    let next = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, at, "ubuntu")).await.unwrap();
     assert_eq!(boxm.login_count("ubuntu", &lab.service), 2, "a retired connection lends nothing");
     let r = telepy_server::ssh::exec::run_on(next.1, "whoami", Duration::from_secs(5), 1024).await.unwrap();
     assert_eq!(r.stdout.text.trim(), "ubuntu");
     // 傳輸 lease 也不借退休的那條。/ No transport lease on the retired one either.
-    let _transport = state.pool.acquire(state, port, "ubuntu").await.unwrap();
+    let _transport = state.pool.acquire(state, at, "ubuntu").await.unwrap();
     assert_eq!(boxm.login_count("ubuntu", &lab.service), 2);
 
     // 退休的連線上原本的 session 照用。/ The holder on the retired connection still works.
@@ -312,10 +316,11 @@ async fn a_late_confirmation_breaks_no_sibling_and_is_cleaned_up() {
     let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
     let (state, port) = (&lab.app.state, dev.reverse_port as i64);
+    let at = dev.at();
 
-    let (sibling, channel) = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.unwrap();
+    let (sibling, channel) = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(state, at, "ubuntu")).await.unwrap();
     boxm.hold_session_opens(1);
-    let err = wait::within("the unanswered open to fail", LIMIT, state.pool.session_channel(state, port, "ubuntu")).await.err().expect("an unanswered open fails");
+    let err = wait::within("the unanswered open to fail", LIMIT, state.pool.session_channel(state, at, "ubuntu")).await.err().expect("an unanswered open fails");
     assert!(telepy_server::ssh::open::unanswered(&err), "{err:#}");
 
     boxm.release_held();
@@ -361,8 +366,9 @@ async fn an_unanswered_direct_tcpip_open_fails_in_time() {
     let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], true).await;
     let dev = lab.device(&alice, "box", &boxm).await;
     let (state, port) = (&lab.app.state, dev.reverse_port as i64);
+    let at = dev.at();
 
-    let lease = state.pool.acquire(state, port, "ubuntu").await.unwrap();
+    let lease = state.pool.acquire(state, at, "ubuntu").await.unwrap();
     boxm.hold_direct_opens(1);
     let err = wait::within("the unanswered direct-tcpip open to fail", LIMIT, lease.direct_tcpip("127.0.0.1", 9, "127.0.0.1", 0)).await.err().expect("an unanswered open fails");
     assert!(matches!(err, telepy_server::ssh::open::OpenError::Unanswered(u) if u.kind == telepy_server::ssh::open::Kind::DirectTcpip && u.after == OPEN), "{err}");
@@ -414,16 +420,17 @@ async fn callers_queued_behind_a_failing_handshake_share_its_failure() {
     let alice = lab.user("alice").await;
     let boxm = lab.machine("box", &[("ubuntu", &[&lab.service]), ("ops", &[&lab.service])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
-    let (state, port) = (&lab.app.state, dev.reverse_port as i64);
+    let state = &lab.app.state;
+    let at = dev.at();
     boxm.set_slow_login("ops", 2);
 
     let before = state.pool.connect_attempts();
-    let calls = (0..3).map(|_| state.pool.session_channel(state, port, "ops"));
+    let calls = (0..3).map(|_| state.pool.session_channel(state, at, "ops"));
     let results = wait::within("three queued callers", LIMIT, futures::future::join_all(calls)).await;
     assert!(results.iter().all(|r| r.is_err()), "the device rejects ops after a stall");
     assert_eq!(state.pool.connect_attempts() - before, 1, "one handshake for all three");
 
-    let again = wait::within("a later caller", LIMIT, state.pool.session_channel(state, port, "ops")).await;
+    let again = wait::within("a later caller", LIMIT, state.pool.session_channel(state, at, "ops")).await;
     assert!(again.is_err());
     assert_eq!(state.pool.connect_attempts() - before, 2, "a later caller tries again");
 }
@@ -440,12 +447,13 @@ async fn a_session_open_dropped_midway_retires_the_connection() {
     let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
     let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+    let at = dev.at();
 
-    let holder = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(&state, port, "ubuntu")).await.unwrap();
+    let holder = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(&state, at, "ubuntu")).await.unwrap();
     boxm.hold_session_opens(1);
     let pending = tokio::spawn({
         let state = state.clone();
-        async move { state.pool.session_channel(&state, port, "ubuntu").await.map(|_| ()) }
+        async move { state.pool.session_channel(&state, at, "ubuntu").await.map(|_| ()) }
     });
     wait::until("the open to reach the device", LIMIT, || boxm.held_opens() == 1).await;
     pending.abort();
@@ -470,17 +478,18 @@ async fn a_slow_connect_failure_is_marked_and_a_later_caller_tries_again() {
     let alice = lab.user("alice").await;
     let boxm = lab.machine("box", &[("ubuntu", &[&lab.service]), ("ops", &[&lab.service])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
-    let (state, port) = (&lab.app.state, dev.reverse_port as i64);
+    let state = &lab.app.state;
+    let at = dev.at();
     boxm.set_slow_login("ops", 11);
     let slow = Duration::from_secs(40);
 
     let before = state.pool.connect_attempts();
-    let probe = wait::within("a slow failing login-shell probe", slow, state.pool.probe_login_shell(state, port, "ops")).await.err().unwrap();
+    let probe = wait::within("a slow failing login-shell probe", slow, state.pool.probe_login_shell(state, at, "ops")).await.err().unwrap();
     assert!(telepy_server::ssh::pool::slow_connect_failure(&probe), "{probe:#}");
     assert_eq!(state.pool.connect_attempts() - before, 1);
     // 裝置回來了：慢登入只套用到一個不存在的帳號。/ The device is back: the slow login now names a nonexistent account.
     boxm.set_slow_login("nobody", 0);
-    let r = wait::within("a later caller", LIMIT, state.pool.session_channel(state, port, "ops")).await;
+    let r = wait::within("a later caller", LIMIT, state.pool.session_channel(state, at, "ops")).await;
     assert!(r.is_ok(), "a later caller handshakes again and gets in: {:?}", r.err());
     assert_eq!(state.pool.connect_attempts() - before, 2);
 }
@@ -510,7 +519,7 @@ async fn a_port_that_changes_hands_keeps_no_forward_or_connection_of_its_old_own
     assert_eq!(lab.backend_exec(&dev, "root", "whoami").await.unwrap(), "root");
     let state = &lab.app.state;
     // 池裡借一條（像 SFTP、金鑰同步那樣）。/ A pooled connection, as SFTP and the key sync use.
-    drop(state.pool.session_channel(state, i64::from(port), "root").await.unwrap());
+    drop(state.pool.session_channel(state, telepy_server::ports::Device { tunnel_id: id, port: i64::from(port) }, "root").await.unwrap());
     assert_eq!(state.pool.connections(i64::from(port), "root"), 1);
     assert!(state.gateway.forward_conn(port).is_some());
 
@@ -531,10 +540,11 @@ async fn a_handshake_finishing_after_its_port_changed_hands_is_not_pooled() {
     lab.username(&alice, &dev, "pi").await;
     let state = lab.app.state.clone();
     let port = i64::from(dev.reverse_port);
+    let at = dev.at();
     boxm.set_slow_accept("pi", 2);
     let handshake = {
         let state = state.clone();
-        tokio::spawn(async move { state.pool.session_channel(&state, port, "pi").await.map(|_| ()) })
+        tokio::spawn(async move { state.pool.session_channel(&state, at, "pi").await.map(|_| ()) })
     };
     tokio::time::sleep(Duration::from_millis(700)).await;
     // port 換主人（`api::tunnels::port_changed_hands` 做的前兩步）。/ The port changes hands (what
@@ -547,7 +557,7 @@ async fn a_handshake_finishing_after_its_port_changed_hands_is_not_pooled() {
     assert_eq!(state.pool.connections(port, "pi"), 0, "nothing pooled");
     // 之後的請求重新握手，照常。/ A later request shakes hands afresh, as usual.
     std::fs::remove_file(boxm.home.join(".lab-slow-accepts")).unwrap();
-    assert!(state.pool.session_channel(&state, port, "pi").await.is_ok());
+    assert!(state.pool.session_channel(&state, at, "pi").await.is_ok());
 }
 
 /// 帶頭握手的人被自己的期限取消（區網檔案的 25 秒那種），而且已經握了超過 10 秒（以前「放棄 = 失敗」的界線）：握手是
@@ -562,21 +572,22 @@ async fn a_cancelled_leader_leaves_its_handshake_to_the_callers_queued_behind_it
     let boxm = lab.machine("box", &[("ops", &[&lab.service])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
     let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+    let at = dev.at();
     let before = state.pool.connect_attempts();
     boxm.hold_next_login("ops");
 
     let leader = tokio::spawn({
         let state = state.clone();
-        async move { state.pool.acquire(&state, port, "ops").await.map(drop) }
+        async move { state.pool.acquire(&state, at, "ops").await.map(drop) }
     });
     wait::until("the leader's login to reach the device", LIMIT, || boxm.held_logins() == 1).await;
     // 從看到登入停住那一刻算（握手至少已經跑了這麼久）。/ Counted from the login seen held (the handshake ran at least this long).
     let held_at = tokio::time::Instant::now();
     // 一個 session（終端機）與兩個共用 SFTP（檔案管理）排進隊伍（各 poll 一次 = 已經在等）。
     // A session caller (terminal) and two shared-SFTP callers (file managers) join the queue (one poll each = waiting).
-    let session = state.pool.session_channel(&state, port, "ops");
-    let sftp_a = state.pool.sftp(&state, port, "ops");
-    let sftp_b = state.pool.sftp(&state, port, "ops");
+    let session = state.pool.session_channel(&state, at, "ops");
+    let sftp_a = state.pool.sftp(&state, at, "ops");
+    let sftp_b = state.pool.sftp(&state, at, "ops");
     tokio::pin!(session, sftp_a, sftp_b);
     assert!(futures::poll!(&mut session).is_pending());
     assert!(futures::poll!(&mut sftp_a).is_pending());
@@ -609,17 +620,18 @@ async fn an_actual_failure_after_the_leader_left_is_shared_and_a_later_caller_st
     let alice = lab.user("alice").await;
     let boxm = lab.machine("box", &[("ops", &[&lab.service])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
-    let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+    let state = lab.app.state.clone();
+    let at = dev.at();
     boxm.set_slow_login("ops", 3);
     let before = state.pool.connect_attempts();
 
     let leader = tokio::spawn({
         let state = state.clone();
-        async move { state.pool.acquire(&state, port, "ops").await.map(drop) }
+        async move { state.pool.acquire(&state, at, "ops").await.map(drop) }
     });
     wait::until("the leader's handshake to start", LIMIT, || state.pool.connect_attempts() - before == 1).await;
-    let first = state.pool.session_channel(&state, port, "ops");
-    let second = state.pool.session_channel(&state, port, "ops");
+    let first = state.pool.session_channel(&state, at, "ops");
+    let second = state.pool.session_channel(&state, at, "ops");
     tokio::pin!(first, second);
     assert!(futures::poll!(&mut first).is_pending());
     assert!(futures::poll!(&mut second).is_pending());
@@ -634,7 +646,7 @@ async fn an_actual_failure_after_the_leader_left_is_shared_and_a_later_caller_st
 
     // 裝置回來了：慢登入只套用到一個不存在的帳號。/ The device is back: the slow login now names a nonexistent account.
     boxm.set_slow_login("nobody", 0);
-    let r = wait::within("a later caller", LIMIT, state.pool.session_channel(&state, port, "ops")).await;
+    let r = wait::within("a later caller", LIMIT, state.pool.session_channel(&state, at, "ops")).await;
     assert!(r.is_ok(), "a later caller handshakes afresh: {:?}", r.err());
     assert_eq!(state.pool.connect_attempts() - before, 2);
 }
@@ -649,15 +661,16 @@ async fn a_handshake_nobody_waits_for_lands_in_the_pool_unleased_and_is_reaped()
     let boxm = lab.machine("box", &[("ops", &[&lab.service])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
     let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+    let at = dev.at();
     let before = state.pool.connect_attempts();
     boxm.hold_next_login("ops");
 
     let leader = tokio::spawn({
         let state = state.clone();
-        async move { state.pool.acquire(&state, port, "ops").await.map(drop) }
+        async move { state.pool.acquire(&state, at, "ops").await.map(drop) }
     });
     wait::until("the leader's login to reach the device", LIMIT, || boxm.held_logins() == 1).await;
-    let follower = state.pool.session_channel(&state, port, "ops");
+    let follower = state.pool.session_channel(&state, at, "ops");
     {
         tokio::pin!(follower);
         assert!(futures::poll!(&mut follower).is_pending());
@@ -689,15 +702,16 @@ async fn a_port_that_changes_hands_during_a_handshake_voids_it() {
     let boxm = lab.machine("box", &[("ops", &[&lab.service])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
     let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+    let at = dev.at();
     let before = state.pool.connect_attempts();
     boxm.hold_next_login("ops");
 
     let leader = tokio::spawn({
         let state = state.clone();
-        async move { state.pool.acquire(&state, port, "ops").await.map(drop) }
+        async move { state.pool.acquire(&state, at, "ops").await.map(drop) }
     });
     wait::until("the leader's login to reach the device", LIMIT, || boxm.held_logins() == 1).await;
-    let follower = state.pool.session_channel(&state, port, "ops");
+    let follower = state.pool.session_channel(&state, at, "ops");
     tokio::pin!(follower);
     assert!(futures::poll!(&mut follower).is_pending());
 
@@ -712,7 +726,7 @@ async fn a_port_that_changes_hands_during_a_handshake_voids_it() {
     wait::until("the void connection to be disconnected", LIMIT, || boxm.dropped_connections() == 1).await;
     assert_eq!(state.pool.connections(port, "ops"), 0, "never pooled");
 
-    let (_lease, channel) = wait::within("a later caller", LIMIT, state.pool.session_channel(&state, port, "ops")).await.expect("a later caller handshakes afresh");
+    let (_lease, channel) = wait::within("a later caller", LIMIT, state.pool.session_channel(&state, at, "ops")).await.expect("a later caller handshakes afresh");
     let r = telepy_server::ssh::exec::run_on(channel, "whoami", Duration::from_secs(5), 1024).await.unwrap();
     assert_eq!(r.stdout.text.trim(), "ops");
     assert_eq!(state.pool.connect_attempts() - before, 2);
@@ -732,18 +746,19 @@ async fn callers_queued_when_a_port_changes_hands_get_superseded_and_no_connecti
     let boxm = lab.machine("box", &[("ops", &[&lab.service])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
     let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+    let at = dev.at();
     let before = state.pool.connect_attempts();
     boxm.hold_next_login("ops");
 
     // 第一個 SFTP 拿著 `opening_sftp`、帶頭握手；第二個排在 `opening_sftp` 後面；大量傳輸排在握手後面。
     // The first SFTP caller holds `opening_sftp` and leads the handshake; the second queues on `opening_sftp`; the bulk
     // transfer queues on the handshake.
-    let first = state.pool.sftp(&state, port, "ops");
+    let first = state.pool.sftp(&state, at, "ops");
     tokio::pin!(first);
     assert!(futures::poll!(&mut first).is_pending());
     wait::until("the first caller's login to reach the device", LIMIT, || boxm.held_logins() == 1).await;
-    let second = state.pool.sftp(&state, port, "ops");
-    let bulk = state.pool.bulk_sftp(&state, port, "ops");
+    let second = state.pool.sftp(&state, at, "ops");
+    let bulk = state.pool.bulk_sftp(&state, at, "ops");
     tokio::pin!(second, bulk);
     assert!(futures::poll!(&mut second).is_pending());
     assert!(futures::poll!(&mut bulk).is_pending());
@@ -772,10 +787,11 @@ async fn a_superseded_terminal_probe_does_not_handshake_again() {
     let boxm = lab.machine("box", &[("ops", &[&lab.service])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
     let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+    let at = dev.at();
     let before = state.pool.connect_attempts();
     boxm.hold_next_login("ops");
 
-    let probe = state.pool.probe_login_shell(&state, port, "ops");
+    let probe = state.pool.probe_login_shell(&state, at, "ops");
     tokio::pin!(probe);
     assert!(futures::poll!(&mut probe).is_pending());
     wait::until("the probe's login to reach the device", LIMIT, || boxm.held_logins() == 1).await;
@@ -797,9 +813,10 @@ async fn a_lease_never_collected_goes_back_and_the_connection_is_reaped() {
     let boxm = lab.machine("box", &[("ops", &[&lab.service])], false).await;
     let dev = lab.device(&alice, "box", &boxm).await;
     let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+    let at = dev.at();
     boxm.hold_next_login("ops");
 
-    let leader = state.pool.session_channel(&state, port, "ops");
+    let leader = state.pool.session_channel(&state, at, "ops");
     {
         let mut leader = Box::pin(leader);
         assert!(futures::poll!(&mut leader).is_pending());
@@ -812,3 +829,54 @@ async fn a_lease_never_collected_goes_back_and_the_connection_is_reaped() {
     wait::until("the unleased connection to be reaped", LIMIT, || state.pool.reap(Duration::ZERO) == 1).await;
     wait::until("the reaped connection to be disconnected", LIMIT, || boxm.dropped_connections() == 1).await;
 }
+
+/// 一個 port 換了主人之後，拿著舊通道（id + 舊的 port）的請求，不管從哪條路進來，都到不了新主人的機器：連線池、直接握手、
+/// gateway 的通道一律是 `Superseded`；同一個帳號名稱在新主人那邊照常（#734）。這是用通道身分當 key 的意義：舊通道的工作
+/// 重試、退回別的路，也只會找舊通道。
+/// Once a port changes hands, a request holding the old tunnel (its id and the old port) cannot reach the new owner's
+/// machine by any way in: the pool, a direct handshake and the gateway's channel are all `Superseded`, while the same
+/// account name works on the new owner's side (#734). That is what keying by the tunnel buys: a retry or a fallback of
+/// the old tunnel's work only ever looks for the old tunnel.
+#[tokio::test]
+async fn a_request_holding_the_old_tunnel_never_reaches_the_ports_next_owner() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let shell = || MachineOpts { shell: true, ..Default::default() };
+    let old_box = lab.machine_with("old-box", &[("pi", &[&lab.service])], shell()).await;
+    let new_box = lab.machine_with("new-box", &[("pi", &[&lab.service])], shell()).await;
+    let a = lab.device(&alice, "old-box", &old_box).await;
+    lab.username(&alice, &a, "pi").await;
+    let state = &lab.app.state;
+    let stale = a.at();
+    let home = |dev: telepy_server::ports::Device| async move {
+        let (_lease, ch) = state.pool.session_channel(state, dev, "pi").await?;
+        let r = telepy_server::ssh::exec::run_on(ch, "echo $HOME", Duration::from_secs(10), 4096).await?;
+        anyhow::Ok(r.stdout.text.trim().to_string())
+    };
+    let old_home = home(stale).await.unwrap();
+    let held = state.pool.acquire(state, stale, "pi").await.unwrap();
+
+    // A 換到別的號碼，B 拿到 A 原本的 port，同一個帳號名稱。/ A moves to another number; B takes A's old port, same account name.
+    let elsewhere = std::iter::repeat_with(common::lab::free_port).find(|p| *p != a.reverse_port).unwrap();
+    let r = lab.app.patch(&format!("/api/reverse/server/keys/{}", a.tunnel_id), Some(&alice.token), json!({"reverse_port": elsewhere})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let b = lab.device_at(&alice, "new-box", &new_box, a.reverse_port).await;
+    lab.username(&alice, &b, "pi").await;
+    let new_home = wait::within("the new owner to answer", LIMIT, home(b.at())).await.unwrap();
+    assert_ne!(new_home, old_home, "B is another machine");
+
+    let superseded = |r: anyhow::Result<()>, what: &str| {
+        let e = r.expect_err(what);
+        assert!(telepy_server::ssh::pool::superseded(&e), "{what}: {e:#}");
+    };
+    superseded(state.pool.session_channel(state, stale, "pi").await.map(drop), "a pooled session for the old tunnel");
+    superseded(state.pool.acquire(state, stale, "pi").await.map(drop), "a pooled transport for the old tunnel");
+    superseded(state.pool.sftp(state, stale, "pi").await.map(drop), "the shared SFTP for the old tunnel");
+    superseded(telepy_server::ssh::device::connect(state, "pi", stale).await.map(drop), "a direct login to the old tunnel");
+    superseded(state.gateway.open_stream(stale).await.map(drop), "a gateway channel for the old tunnel");
+    // 換手之前借到的那條：它的連線已經退休、斷了，再借也不會借到新主人。/ The lease taken before: its connection retired and
+    // went down, and asking again from it cannot lend the new owner's either.
+    assert!(state.pool.session_channel_as(state, &held).await.is_err(), "the old lease opens nothing more");
+    assert_eq!(home(b.at()).await.unwrap(), new_home, "the new owner works as usual");
+}
+

@@ -635,8 +635,13 @@ impl Gateway {
     }
 
     /// 在備援連線上開 forwarded-tcpip（接手前先確認它真的到得了裝置的 sshd）。/ A channel through the standby, to check it first.
-    pub async fn open_standby_stream(&self, port: u16) -> anyhow::Result<ChannelStream<Msg>> {
+    /// 備援也要是 `dev` 這條通道的（見 [`Self::open_stream`]）。/ The standby must be `dev`'s tunnel's too (see [`Self::open_stream`]).
+    pub async fn open_standby_stream(&self, dev: crate::ports::Device) -> anyhow::Result<ChannelStream<Msg>> {
+        let port = u16::try_from(dev.port)?;
         let fwd = self.standby.get(&port).map(|f| f.clone()).ok_or_else(|| anyhow::anyhow!("no standby connection on port {port}"))?;
+        if fwd.tunnel_id != dev.tunnel_id {
+            return Err(crate::ports::Superseded::error());
+        }
         let channel = fwd
             .handle
             .channel_open_forwarded_tcpip(fwd.address.clone(), fwd.client_port, "127.0.0.1", 0)
@@ -746,8 +751,16 @@ impl Gateway {
 
     /// 後端自己用：直接在裝置的隧道上開一條 forwarded-tcpip 通道（不經 loopback TCP、不占本機 port）。
     /// Open a forwarded-tcpip channel to the device in-process (no loopback TCP, no local port).
-    pub async fn open_stream(&self, port: u16) -> anyhow::Result<ChannelStream<Msg>> {
+    ///
+    /// 轉發要是 `dev` 這條通道的（[`Forward::tunnel_id`]）：port 已經給了別條通道，這是 `Superseded`，不會接到別人的機器。
+    /// The forward must be `dev`'s tunnel's ([`Forward::tunnel_id`]): when the port belongs to another tunnel now, this is
+    /// `Superseded`, never a channel to another machine.
+    pub async fn open_stream(&self, dev: crate::ports::Device) -> anyhow::Result<ChannelStream<Msg>> {
+        let port = u16::try_from(dev.port)?;
         let fwd = self.forwards.get(&port).map(|f| f.clone()).ok_or_else(|| anyhow::anyhow!("device offline (no tunnel on port {port})"))?;
+        if fwd.tunnel_id != dev.tunnel_id {
+            return Err(crate::ports::Superseded::error());
+        }
         let channel = fwd
             .handle
             .channel_open_forwarded_tcpip(fwd.address.clone(), fwd.client_port, "127.0.0.1", 0)

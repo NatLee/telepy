@@ -273,8 +273,8 @@ impl PrepareError {
 }
 
 /// 借池裡的連線並對目標開 direct-tcpip 通道。/ Lease a pooled device connection and open the channel to the target.
-pub async fn prepare(state: &AppState, reverse_port: i64, hop_username: &str, target: &Target) -> Result<Prepared, PrepareError> {
-    let lease = state.pool.acquire(state, reverse_port, hop_username).await.map_err(|e| {
+pub async fn prepare(state: &AppState, dev: crate::ports::Device, hop_username: &str, target: &Target) -> Result<Prepared, PrepareError> {
+    let lease = state.pool.acquire(state, dev, hop_username).await.map_err(|e| {
         let m = format!("{e:#}");
         if m.contains(crate::ssh::host_keys::CHANGED) {
             PrepareError::HostKeyChanged(m)

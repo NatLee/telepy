@@ -558,7 +558,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
             return Ok(run.fail("install", "device_offline", "the device went offline".into()).await);
         };
         state.gateway.arm_handover(port, HANDOVER_WINDOW, &id);
-        let conn = match device::connect(state, &p.account, tunnel.reverse_port).await {
+        let conn = match device::connect(state, &p.account, crate::ports::Device::of(tunnel)).await {
             Ok(c) => c,
             Err(e) => {
                 state.gateway.disarm_handover(port);
@@ -626,7 +626,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
 
     // 4. 經備援登入一次。/ Log in once through the standby.
     if !auto_promoted {
-        match device::connect_standby(state, target.account(), tunnel.reverse_port).await {
+        match device::connect_standby(state, target.account(), crate::ports::Device::of(tunnel)).await {
             Ok(c) => drop(c),
             Err(e) => {
                 target.undo(&mut run, &conn, port).await;
@@ -1002,7 +1002,7 @@ async fn install_windows(run: &mut Run<'_>, sw: &Switch, w: &windows::WinPlan, i
     };
     // 交接的窗口要蓋得住安裝（可能先下載 carrier）。/ The handover window covers the install (a carrier download first, maybe).
     state.gateway.arm_handover(port, HANDOVER_WINDOW.saturating_add(WINDOWS_INSTALL_TIMEOUT), id);
-    let conn = match device::connect(state, &w.account, tunnel.reverse_port).await {
+    let conn = match device::connect(state, &w.account, crate::ports::Device::of(tunnel)).await {
         Ok(c) => c,
         Err(e) => {
             state.gateway.disarm_handover(port);
@@ -1161,7 +1161,7 @@ async fn carrier_run(state: &AppState, tunnel: &Tunnel) -> CarrierResult {
         Ok(l) => l,
         Err(s) => return skipped(s),
     };
-    let conn = match device::connect(state, &loc.account, tunnel.reverse_port).await {
+    let conn = match device::connect(state, &loc.account, crate::ports::Device::of(tunnel)).await {
         Ok(c) => c,
         Err(e) => return failed(format!("login as {}: {e:#}", loc.account)),
     };

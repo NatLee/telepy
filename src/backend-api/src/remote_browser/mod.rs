@@ -221,8 +221,8 @@ impl RemoteBrowser {
 
     /// `start_remote_browser`：借一條裝置連線、開行程內 SOCKS（含重試）→ kasm session → 記錄。
     /// 回 `{"session_id","ws_path"}`。
-    pub async fn start(&self, state: &AppState, user_id: i64, username: &str, reverse_port: i64, server_id: i64, clipboard: crate::desktop::Clipboard) -> Result<Value, StartError> {
-        self.start_observed(state, user_id, username, reverse_port, server_id, None, clipboard, |_, _, _| {}).await
+    pub async fn start(&self, state: &AppState, user_id: i64, username: &str, dev: crate::ports::Device, clipboard: crate::desktop::Clipboard) -> Result<Value, StartError> {
+        self.start_observed(state, user_id, username, dev, None, clipboard, |_, _, _| {}).await
     }
 
     /// [`start`]，每一步開始 / 結束時呼叫 `on(step, state, extra)`：`proxy`（經裝置 SSH 開 SOCKS；`attempt` / `attempts` /
@@ -236,8 +236,9 @@ impl RemoteBrowser {
     /// never enters the session-manager's shell command line (the homepage goes through `sh -c`). Navigating happens in
     /// the background, so the start isn't slowed down.
     #[allow(clippy::too_many_arguments)]
-    pub async fn start_observed(&self, state: &AppState, user_id: i64, username: &str, reverse_port: i64, server_id: i64, url: Option<String>, clipboard: crate::desktop::Clipboard, on: impl Fn(&'static str, &'static str, Value)) -> Result<Value, StartError> {
+    pub async fn start_observed(&self, state: &AppState, user_id: i64, username: &str, dev: crate::ports::Device, url: Option<String>, clipboard: crate::desktop::Clipboard, on: impl Fn(&'static str, &'static str, Value)) -> Result<Value, StartError> {
         let (config, db) = (&state.config, &state.db);
+        let (reverse_port, server_id) = (dev.port, dev.tunnel_id);
         let settings = db::settings::get_solo(db).await.map_err(|e| StartError::Other(e.to_string()))?;
         let max = settings.remote_browser_max_sessions;
         if max > 0 && self.count() as i64 >= max {
@@ -267,7 +268,7 @@ impl RemoteBrowser {
             on("proxy", "active", json!({ "attempt": attempt, "attempts": attempts, "secs": ssh_timeout.as_secs() }));
             tracing::info!(server_id, attempt, attempts, "Starting SSH proxy for target");
             let opened = tokio::time::timeout(ssh_timeout, async {
-                let lease = state.pool.acquire(state, reverse_port, username).await?;
+                let lease = state.pool.acquire(state, dev, username).await?;
                 Ok::<_, anyhow::Error>((SocksProxy::start(state.clone(), lease, &listen).await?, listen.bind))
             })
             .await;

@@ -436,7 +436,7 @@ async fn host_keys_sent_at_join_claim_nothing_until_a_connection_proves_them() {
     let dev = lab.device(&alice, "pi", &pi).await;
     lab.username(&alice, &dev, "ubuntu").await;
     // 後端登入裝置（握手 + 認領檢查）。/ The backend logs in to the device (handshake + claim check).
-    let conn = telepy_server::ssh::device::connect(&app.state, "ubuntu", dev.reverse_port as i64).await;
+    let conn = telepy_server::ssh::device::connect(&app.state, "ubuntu", dev.at()).await;
     assert!(conn.is_ok(), "alice reaches her own machine: {:?}", conn.err());
     let r = app.get(&format!("/api/reverse/server/{}/host-key", dev.tunnel_id), Some(&alice.token)).await;
     assert_eq!((r.json["pinned"].as_array().unwrap().len(), r.json["refused_claim"].is_null()), (1, true), "{}", r.text);

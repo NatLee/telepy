@@ -708,7 +708,7 @@ pub async fn wake(state: &AppState, user: &User, t: &Tunnel, h: &LanHost, userna
         let state = state.clone();
         let username = username.clone();
         async move {
-            match state.pool.session_channel(&state, t.reverse_port, &username).await {
+            match state.pool.session_channel(&state, crate::ports::Device::of(t), &username).await {
                 Ok((_lease, ch)) => crate::ssh::exec::run_on(ch, &cmd, std::time::Duration::from_secs(20), 16 * 1024).await.map(|r| r.stdout.text).map_err(|e| format!("{e:#}")),
                 Err(e) => Err(format!("cannot log in to the device as {username}: {e:#}")),
             }

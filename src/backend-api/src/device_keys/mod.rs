@@ -72,20 +72,7 @@ pub struct DeviceKeys {
     files: Mutex<HashMap<(i64, String), (String, Instant)>>,
 }
 
-/// 一台裝置在 Telepy 裡是誰：它的通道（id），加上通道現在的 reverse port（只有連線時用）。快取、快照、平台都記在 id 底下。
-/// Who a device is to Telepy: its tunnel (id), plus the tunnel's current reverse port (used only to connect). Caches,
-/// snapshots and the platform are kept under the id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Device {
-    pub tunnel_id: i64,
-    pub port: i64,
-}
-
-impl Device {
-    pub fn of(t: &Tunnel) -> Self {
-        Self { tunnel_id: t.id, port: t.reverse_port }
-    }
-}
+pub use crate::ports::Device;
 
 /// 拿著一台機器與一條通道的鎖（[`DeviceKeys::lock_device`]）。/ Holding a machine's and a tunnel's lock.
 pub struct DeviceLock {
@@ -211,7 +198,7 @@ impl DeviceKeys {
         if let Some(p) = self.cached_platform(dev) {
             return p;
         }
-        let p = platform::probe(state, dev.port, username).await;
+        let p = platform::probe(state, dev, username).await;
         if let Some(e) = &p.error {
             tracing::info!(tunnel_id = dev.tunnel_id, error = %e, "device keys: platform probe failed; assuming ~/.ssh/authorized_keys");
         } else {
@@ -336,7 +323,7 @@ impl DeviceKeys {
                 return Some(path.clone());
             }
         }
-        let cands = match locate::candidates(state, tunnel_id, reverse_port, username).await {
+        let cands = match locate::candidates(state, dev, username).await {
             Ok(c) => c,
             Err(e) => {
                 tracing::debug!(reverse_port, account = username, error = %e, "device keys: could not locate authorized_keys; using the default");
@@ -345,7 +332,7 @@ impl DeviceKeys {
         };
         let (path, remember) = match locate::choose(&cands)? {
             locate::Choice::Held(p) | locate::Choice::Fallback(p) => (p, true),
-            locate::Choice::Ambiguous(holders) if may_probe => match locate::probe(state, reverse_port, username, &holders).await {
+            locate::Choice::Ambiguous(holders) if may_probe => match locate::probe(state, dev, username, &holders).await {
                 Ok(Some(p)) => {
                     tracing::info!(reverse_port, account = username, file = %p, candidates = ?holders, "device keys: several files hold Telepy's key; a login showed which one the server reads");
                     (p, true)
@@ -539,7 +526,7 @@ async fn identify(state: &AppState, tunnel_id: i64) {
     // 一個帳號登不進去就換下一個：哪一個登得進去都會釘選。/ One account that cannot log in → the next: whichever gets in
     // pins.
     for account in db::tunnels::usernames_for_tunnel(&state.db, tunnel_id).await.unwrap_or_default() {
-        match tokio::time::timeout(CLEANUP_STEP, state.pool.session_channel(state, t.reverse_port, &account.username)).await {
+        match tokio::time::timeout(CLEANUP_STEP, state.pool.session_channel(state, crate::ports::Device::of(&t), &account.username)).await {
             Ok(Ok(_)) => return,
             // 這個 port 換了主人：別的帳號也一樣，不再試。/ The port changed hands: no other account either.
             Ok(Err(e)) if crate::ssh::pool::superseded(&e) => return,

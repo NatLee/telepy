@@ -1065,6 +1065,14 @@ pub struct Device {
     pub key: LabKey,
 }
 
+impl Device {
+    /// 後端認得的那個身分（通道 id + port）：連線池、握手都用它。/ The identity the backend knows (tunnel id + port), as
+    /// the pool and the handshake take it.
+    pub fn at(&self) -> telepy_server::ports::Device {
+        telepy_server::ports::Device { tunnel_id: self.tunnel_id, port: i64::from(self.reverse_port) }
+    }
+}
+
 /// 筆電的一跳：第一跳必須是 [`Hop::Tunnel`]（經 gateway），之後是 [`Hop::Direct`]（ProxyJump 穿過前一跳）。
 pub enum Hop<'a> {
     Tunnel(&'a Device),
@@ -1370,8 +1378,13 @@ impl Lab {
 
     /// 建隧道（owner 的）並讓「裝置」用真的 `ssh -NR` 連上 gateway，等到 forward 註冊好才回來。
     pub async fn device(&self, owner: &LabUser, name: &str, target: &Machine) -> Device {
+        self.device_at(owner, name, target, free_port()).await
+    }
+
+    /// 同 [`Lab::device`]，號碼由呼叫的人給（例如一個剛被別條通道放掉的 port）。/ As [`Lab::device`], on a number the caller
+    /// gives (a port another tunnel just let go of, say).
+    pub async fn device_at(&self, owner: &LabUser, name: &str, target: &Machine, reverse_port: u16) -> Device {
         let key = self.keygen(&format!("{name}-tunnel-{}", next_id())); // 流水號：macOS 不分大小寫（MyBox / mybox）。/ Counter: macOS ignores case.
-        let reverse_port = free_port();
         let t = db::tunnels::create(
             &self.app.state.db,
             db::tunnels::NewTunnel { user_id: owner.id, host_friendly_name: name, key: &key.public, reverse_port: reverse_port as i64, description: None, default_username_id: None },
@@ -1617,7 +1630,7 @@ impl Lab {
         // 連線、開 channel、送指令也算在上限裡（russh 等 channel 確認沒有期限）。/ Connecting, opening the channel and
         // sending the command are bounded too (russh waits for a channel confirmation with no deadline).
         let (_conn, mut ch) = wait::within(&format!("a session for `{cmd}` on the device"), RUN_TIMEOUT, async {
-            let conn = telepy_server::ssh::device::connect(&self.app.state, os_user, device.reverse_port as i64).await?;
+            let conn = telepy_server::ssh::device::connect(&self.app.state, os_user, device.at()).await?;
             let ch = conn.device.channel_open_session().await?;
             ch.exec(true, cmd).await?;
             anyhow::Ok((conn, ch))
@@ -1644,7 +1657,7 @@ impl Lab {
 
     /// 後端連線池借一條 SFTP channel（檔案管理 / SFTP REST 的路）。
     pub async fn backend_sftp(&self, device: &Device, os_user: &str) -> anyhow::Result<telepy_server::ssh::pool::PooledSftp> {
-        self.app.state.pool.sftp(&self.app.state, device.reverse_port as i64, os_user).await
+        self.app.state.pool.sftp(&self.app.state, device.at(), os_user).await
     }
 
     /// 筆電的 ssh config：`telepy-ssh-server`（gateway）+ 每一跳一個 `hopN`，最後一跳是目的地。

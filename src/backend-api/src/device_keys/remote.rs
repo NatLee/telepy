@@ -24,6 +24,7 @@ use russh_sftp::client::RawSftpSession;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, Packet, StatusCode};
 
 use crate::ssh::exec;
+use crate::ports::Device;
 use crate::ssh::pool::Lease;
 use crate::state::AppState;
 
@@ -159,7 +160,7 @@ impl AuthorizedKeysFile {
         // POSIX devices: `locate` decides from evidence which file the server reads (SFTP and exec alike); Windows
         // follows its platform rule.
         let located = if admin_file.is_none() && !platform.windows { state.device_keys.keys_file(state, dev, username, locked).await } else { None };
-        let (lease, channel) = state.pool.session_channel(state, reverse_port, username).await?;
+        let (lease, channel) = state.pool.session_channel(state, dev, username).await?;
         let channel = match crate::ssh::device::open_sftp(channel).await {
             Ok(c) => c,
             Err(e) if e.to_string().contains("no sftp subsystem") => {
@@ -236,17 +237,16 @@ impl AuthorizedKeysFile {
     /// 沒有 SFTP：`locate` 決定的檔案（決定不了 = [`LOCATE_SCRIPT`] 的預設）。/ No SFTP: the file `locate` chose
     /// (or [`LOCATE_SCRIPT`]'s default).
     async fn open_exec(state: &AppState, username: &str, dev: super::Device, located: Option<String>) -> anyhow::Result<Self> {
-        let reverse_port = dev.port;
         let script = located.as_deref().map_or_else(|| LOCATE_SCRIPT.to_string(), exists_script);
-        let out = Self::exec_in(state, reverse_port, username, &format!("sh -c {}", crate::tunnel_service::sh_quote(&script))).await.context("locate authorized_keys over exec (no sftp subsystem)")?;
+        let out = Self::exec_in(state, dev, username, &format!("sh -c {}", crate::tunnel_service::sh_quote(&script))).await.context("locate authorized_keys over exec (no sftp subsystem)")?;
         let (path, exists) = parse_locate(&out).context("locate authorized_keys over exec: unexpected answer")?;
         let dir = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_else(|| "/".into());
         Ok(Self { backend: Backend::Exec, state: state.clone(), dev, account: username.to_string(), dir, path, mode: exists.then_some(0o600), in_place: false, quiet: false, tidy: Default::default() })
     }
 
     /// 開一個 exec channel 跑指令；非 0 結束就報錯（帶 stderr）。/ Run one command on a fresh exec channel.
-    async fn exec_in(state: &AppState, reverse_port: i64, username: &str, command: &str) -> anyhow::Result<String> {
-        let (_lease, channel) = state.pool.session_channel(state, reverse_port, username).await?;
+    async fn exec_in(state: &AppState, dev: Device, username: &str, command: &str) -> anyhow::Result<String> {
+        let (_lease, channel) = state.pool.session_channel(state, dev, username).await?;
         let r = exec::run_on(channel, command, EXEC_TIMEOUT, (MAX_SIZE as usize).saturating_add(4096)).await?;
         if r.timed_out {
             bail!("the device did not answer in time");
@@ -283,7 +283,7 @@ impl AuthorizedKeysFile {
         }
         let text = match &self.backend {
             Backend::Exec => {
-                let out = Self::exec_in(&self.state, self.dev.port, &self.account, &format!("cat {}", crate::tunnel_service::sh_quote(&self.path))).await.context("read authorized_keys")?;
+                let out = Self::exec_in(&self.state, self.dev, &self.account, &format!("cat {}", crate::tunnel_service::sh_quote(&self.path))).await.context("read authorized_keys")?;
                 if out.len() as u64 > MAX_SIZE {
                     bail!("authorized_keys is larger than {MAX_SIZE} bytes");
                 }
@@ -348,8 +348,8 @@ impl AuthorizedKeysFile {
         let (sftp, posix_rename) = match &self.backend {
             Backend::Exec => {
                 for cmd in write_commands(&self.path, &tmp, content)? {
-                    if let Err(e) = Self::exec_in(&self.state, self.dev.port, &self.account, &format!("sh -c {}", crate::tunnel_service::sh_quote(&cmd))).await {
-                        let _ = Self::exec_in(&self.state, self.dev.port, &self.account, &format!("rm -f {}", crate::tunnel_service::sh_quote(&tmp))).await;
+                    if let Err(e) = Self::exec_in(&self.state, self.dev, &self.account, &format!("sh -c {}", crate::tunnel_service::sh_quote(&cmd))).await {
+                        let _ = Self::exec_in(&self.state, self.dev, &self.account, &format!("rm -f {}", crate::tunnel_service::sh_quote(&tmp))).await;
                         return Err(e.context("write authorized_keys over exec"));
                     }
                 }

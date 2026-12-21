@@ -175,6 +175,13 @@ impl ProxySession {
         self.closed.load(Ordering::Relaxed)
     }
 
+    /// 還能拿來給這條通道（`dev`）用：沒關、連線還在、而且連的就是這條通道現在的身分（換了號碼之後，舊的 session 帶著的是
+    /// 舊號碼那條、已經斷掉的連線）。/ Still usable for this tunnel (`dev`): not closed, its connection still up, and it is
+    /// for the tunnel as it is now (after a renumbering, an older session carries the old number's connection, gone).
+    fn usable_for(&self, dev: crate::ports::Device) -> bool {
+        !self.is_closed() && self.lease.tunnel() == dev && !self.lease.device().is_closed()
+    }
+
     fn idle_for(&self) -> Duration {
         self.last_used.lock().map(|t| t.elapsed()).unwrap_or_default()
     }
@@ -358,8 +365,14 @@ impl ProxyHub {
         self.sessions.lock().ok()?.values().find(|s| s.id == id).cloned()
     }
 
-    fn find(&self, key: &Key) -> Option<Arc<ProxySession>> {
-        self.sessions.lock().ok()?.get(key).filter(|s| !s.is_closed()).cloned()
+    fn find(&self, key: &Key, dev: crate::ports::Device) -> Option<Arc<ProxySession>> {
+        self.sessions.lock().ok()?.get(key).filter(|s| s.usable_for(dev)).cloned()
+    }
+
+    /// 這個 key 上不能再用的那個（換了號碼、連線斷了，reaper 還沒輪到它）。/ The session under this key that can no longer be
+    /// used (renumbered, its connection gone, the reaper not there yet).
+    fn stale(&self, key: &Key, dev: crate::ports::Device) -> Option<Arc<ProxySession>> {
+        self.sessions.lock().ok()?.get(key).filter(|s| !s.usable_for(dev)).cloned()
     }
 
     fn count_for(&self, credential: Credential) -> usize {
@@ -427,8 +440,15 @@ pub async fn authorize(state: &AppState, p: &McpPrincipal, tunnel: &str, account
         }
     }
     let key: Key = (p.credential, t.id, account.clone());
-    if let Some(s) = state.proxy.find(&key) {
+    let dev = crate::ports::Device::of(&t);
+    if let Some(s) = state.proxy.find(&key, dev) {
         return Ok((s, max));
+    }
+    // 舊的那個先正式關掉（記事件、通知、停掉還在跑的轉送），也就不再占名額：不然它會讓自己的接替被當成太多。
+    // The old one is closed properly first (event, notification, its relays stopped), so it no longer takes a place:
+    // otherwise it would make its own replacement count as one too many.
+    if let Some(old) = state.proxy.stale(&key, dev) {
+        close(state, &old, "the tunnel changed or its device connection ended").await;
     }
     // 同時經幾條通道是網站設定（`proxy_max_sessions`）。/ How many tunnels at once is a site setting.
     let max_sessions = usize::try_from(settings.proxy_max_sessions).unwrap_or(8).max(1);
@@ -437,7 +457,7 @@ pub async fn authorize(state: &AppState, p: &McpPrincipal, tunnel: &str, account
     }
     let lease = state
         .pool
-        .acquire(state, t.reverse_port, &account)
+        .acquire(state, dev, &account)
         .await
         .map_err(|e| ProxyError::new(StatusCode::BAD_GATEWAY, "device_login_failed", format!("Telepy could not log in to the device as {account}: {e:#}")))?;
     let (stop, _) = watch::channel(None);
@@ -469,7 +489,7 @@ pub async fn authorize(state: &AppState, p: &McpPrincipal, tunnel: &str, account
     // 兩條連線同時進來：只留先放進去的那個。/ Two connections at once: the first one in wins.
     let session = {
         let mut map = state.proxy.sessions.lock().map_err(|_| ProxyError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Internal error."))?;
-        match map.get(&key).filter(|s| !s.is_closed()) {
+        match map.get(&key).filter(|s| s.usable_for(dev)) {
             Some(existing) => return Ok((existing.clone(), max)),
             None => {
                 map.insert(key, session.clone());

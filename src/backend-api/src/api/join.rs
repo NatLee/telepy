@@ -886,13 +886,13 @@ pub(super) async fn advance(state: &AppState, t: Ticket) -> Ticket {
     // there on the same port (once deleted, its port may belong to someone else's tunnel)?
     let same = match t.tunnel_id {
         Some(id) => match db::tunnels::by_id(&state.db, id).await {
-            Ok(row) => row.is_some_and(|tn| tn.reverse_port == port),
+            Ok(row) => row.filter(|tn| tn.reverse_port == port).map(|tn| crate::ports::Device::of(&tn)),
             // 查不到（資料庫忙）不算不見：下次再看。/ A failed read is not "gone": look again next time.
             Err(_) => return t,
         },
-        None => false,
+        None => None,
     };
-    if !same {
+    let Some(dev) = same else {
         return match state.join.set_phase(&t.token_hash, Phase::Failed, Some(TUNNEL_GONE.to_string())) {
             Some(u) => {
                 notify_owner(state, &u);
@@ -900,7 +900,7 @@ pub(super) async fn advance(state: &AppState, t: Ticket) -> Ticket {
             }
             None => t,
         };
-    }
+    };
     // 重新加入一條在線的通道：登記時那條舊連線不算，要等換上的新服務連上。/ A rejoin of an online tunnel: the old
     // connection does not count; wait for the replacement's.
     // 有加入標記的（已經有的通道）：只認登入名稱帶著它的連線。/ With a join tag (an existing tunnel): only a connection
@@ -926,9 +926,12 @@ pub(super) async fn advance(state: &AppState, t: Ticket) -> Ticket {
         let hash = t.token_hash.clone();
         let tunnel_id = t.tunnel_id;
         tokio::spawn(async move {
-            let result = tokio::time::timeout(VERIFY_TIMEOUT, crate::ssh::device::connect(&state, &username, port)).await;
+            let result = tokio::time::timeout(VERIFY_TIMEOUT, crate::ssh::device::connect(&state, &username, dev)).await;
             let (mut phase, mut detail) = match result {
                 Ok(Ok(_conn)) => (Phase::Verified, resumed),
+                // 驗證途中通道刪了或換了號碼：跟上面同一句，不是登入失敗。/ The tunnel was deleted or renumbered during the
+                // check: the same note as above, not a failed login.
+                Ok(Err(e)) if crate::ports::superseded(&e) => (Phase::Failed, Some(TUNNEL_GONE.to_string())),
                 Ok(Err(e)) => (Phase::Failed, Some(join::explain_login_error(&format!("{e:#}"), &username))),
                 Err(_) => (Phase::Failed, Some(join::explain_login_error("timed out", &username))),
             };

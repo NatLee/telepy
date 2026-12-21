@@ -301,7 +301,7 @@ async fn authenticate(state: &AppState, handle: &mut Handle<Seen>, tunnel_id: i6
 pub async fn open(state: &AppState, user: &crate::db::users::User, t: &Tunnel, account: &str, host: &LanHost, login: &str, how: HostLogin, auth_note: String, opener: &str) -> anyhow::Result<Arc<LanFiles>> {
     let run = async {
         let port = u16::try_from(host.ssh_port).context("invalid SSH port")?;
-        let lease = state.pool.acquire(state, t.reverse_port, account).await.with_context(|| format!("cannot log in to the device as {account}"))?;
+        let lease = state.pool.acquire(state, crate::ports::Device::of(t), account).await.with_context(|| format!("cannot log in to the device as {account}"))?;
         // 名稱先在裝置上解析（macOS 的 sshd 不能收名稱）。/ Names resolve on the device first (macOS sshd can't take a name).
         let target = crate::ssh::resolve::Resolver::default().target(state, &lease, &host.address).await.context("cannot resolve the LAN host on the device")?;
         let channel = lease.direct_tcpip(target.as_str(), u32::from(port), "127.0.0.1", 0).await.with_context(|| format!("the device could not reach {}:{port}", host.address))?;

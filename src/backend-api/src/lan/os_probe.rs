@@ -24,7 +24,7 @@ const DEVICE_LIMIT: Duration = Duration::from_secs(70);
 const PROBE_LIMIT: Duration = Duration::from_secs(6);
 
 async fn exec(state: &AppState, t: &Tunnel, account: &str, cmd: &str) -> anyhow::Result<String> {
-    let (_lease, ch) = state.pool.session_channel(state, t.reverse_port, account).await?;
+    let (_lease, ch) = state.pool.session_channel(state, crate::ports::Device::of(t), account).await?;
     let r = crate::ssh::exec::run_on(ch, cmd, DEVICE_LIMIT, 64 * 1024).await?;
     Ok(r.stdout.text)
 }
@@ -133,7 +133,7 @@ pub async fn run(state: &AppState, t: &Tunnel, h: &LanHost, account: &str, smb_p
         evidence.extend(os::vendor_evidence(v));
     }
 
-    let lease = state.pool.acquire(state, t.reverse_port, account).await.with_context(|| format!("cannot log in to the device as {account}"))?;
+    let lease = state.pool.acquire(state, crate::ports::Device::of(t), account).await.with_context(|| format!("cannot log in to the device as {account}"))?;
     if let Ok(port) = u16::try_from(h.ssh_port) {
         if let Some(greeting) = ssh_greeting(&lease, ip, port).await {
             evidence.extend(os::ssh_evidence(&greeting));
