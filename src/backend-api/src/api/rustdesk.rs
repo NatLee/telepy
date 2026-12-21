@@ -139,7 +139,7 @@ async fn files(State(state): State<AppState>, AuthUser(user): AuthUser, CurrentS
         return Err(super::desktop::coded(StatusCode::CONFLICT, "not_connected", "The remote desktop is not connected yet."));
     }
     let tunnel = db::tunnels::by_id(&state.db, parent.tunnel_id).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
-    if !desktop::allowed_for(&state.db, user.id, tunnel.id, &parent.hop_username).await {
+    if !desktop::allowed_on(&state.db, user.id, &tunnel, &parent.hop_username).await {
         return Err(ApiError::forbidden("Permission denied"));
     }
     super::step_up::check(&state, user.id, &tunnel, &headers)?;

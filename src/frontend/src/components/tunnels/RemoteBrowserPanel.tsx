@@ -354,6 +354,9 @@ export function RemoteBrowserPanel({
                 if (code === "device_offline") {
                     throw new Error(t("browser.deviceOffline"));
                 }
+                if (code === "device_changed") {
+                    throw new Error(t("browser.deviceChanged"));
+                }
                 if (code === "bad_url") {
                     throw new Error(t("browser.badUrl"));
                 }

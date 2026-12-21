@@ -69,7 +69,7 @@ export interface DesktopForm {
 }
 
 export interface ScreensState {
-    state: "idle" | "loading" | "done" | "failed";
+    state: "idle" | "loading" | "done" | "failed" | "changed";
     os: string | null;
     list: DetectedScreen[];
 }
@@ -491,8 +491,14 @@ export function useDesktopPage() {
         setScreens((prev) => ({ ...prev, state: "loading" }));
         try {
             const res = await apiFetch(`/api/reverse/server/${tunnel.id}/desktop/screens?username=${encodeURIComponent(s.username)}`);
-            const data = res.ok ? await readJson<{ os?: string; screens?: DetectedScreen[] }>(res) : null;
+            const data = await readJson<{ os?: string; screens?: DetectedScreen[]; code?: string }>(res);
             if (sessionRef.current?.session_id !== s.session_id) return;
+            // 通道這段時間換了 port 或裝置：說它換了，不說讀不到（#764）。/ The tunnel's port or device changed meanwhile:
+            // say so, not that the screens could not be read (#764).
+            if (res.status === 409 && data?.code === "device_changed") {
+                setScreens({ state: "changed", os: null, list: [] });
+                return;
+            }
             if (!res.ok || !data) {
                 setScreens({ state: "failed", os: null, list: [] });
                 return;
