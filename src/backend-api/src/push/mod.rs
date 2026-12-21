@@ -32,6 +32,7 @@ use crate::notify_prefs::{layers_for, resolve, Channel};
 use crate::webhooks::text::Lang;
 use crate::webhooks::Event;
 use notice::Notice;
+use tokio_util::task::TaskTracker;
 use vapid::VapidKey;
 
 /// 每台裝置每分鐘最多幾則。/ Pushes per device per minute.
@@ -106,10 +107,12 @@ pub struct Push {
     status_caps: Mutex<HashMap<i64, StatusCap>>,
     /// 測試用：這個前綴的網址也算推播服務，而且直接連（不經公網解析器）。/ For tests: URLs with this prefix count as a push service, connected directly.
     test_service: Mutex<Option<String>>,
+    /// 背景派送，跟 webhook 共用（`Webhooks::idle`）。/ Background dispatch, shared with webhooks (`Webhooks::idle`).
+    tasks: TaskTracker,
 }
 
 impl Push {
-    pub fn new(config: &Config, db: Db) -> anyhow::Result<Self> {
+    pub fn new(config: &Config, db: Db, tasks: TaskTracker) -> anyhow::Result<Self> {
         let client = reqwest::Client::builder()
             .timeout(TIMEOUT)
             .connect_timeout(Duration::from_secs(5))
@@ -128,6 +131,7 @@ impl Push {
             flood: Mutex::new(HashMap::new()),
             status_caps: Mutex::new(HashMap::new()),
             test_service: Mutex::new(None),
+            tasks,
         })
     }
 
@@ -165,7 +169,7 @@ impl Push {
             return;
         }
         let (me, event) = (self.clone(), event.clone());
-        tokio::spawn(async move {
+        self.tasks.spawn(async move {
             if let Err(e) = me.dispatch(&event).await {
                 tracing::warn!(error = %e, event = event.kind.name(), "push: cannot dispatch");
             }
@@ -220,7 +224,7 @@ impl Push {
     /// hourly cap.
     pub fn status(self: &Arc<Self>, user: i64, tunnel: crate::webhooks::TunnelRef, kind: crate::webhooks::Kind) {
         let me = self.clone();
-        tokio::spawn(async move {
+        self.tasks.spawn(async move {
             if let Err(e) = me.send_status(user, &tunnel, kind).await {
                 tracing::warn!(error = %e, user, tunnel = tunnel.id, "push: cannot send a status change");
             }
