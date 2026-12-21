@@ -131,6 +131,7 @@ The script assumes nothing: no bash, no GNU tools, no python, no curl, no full O
 | Option | What it does |
 |---|---|
 | `--token TOKEN` | The join token from Telepy. Required unless `--check`; works once |
+| `--token-file FILE` | Read the token from a file instead; the file is removed once read, and the token never appears on a command line |
 | `--check` | Preflight only; uses no token |
 | `--user NAME` | The account Telepy logs in to. Default: the user who ran sudo, else the current user |
 | `--ssh-port PORT` | Port of this machine's SSH server. Default: detected, else 22 |
@@ -265,7 +266,7 @@ And one line in the account's authorized_keys: Telepy's service key, appended on
 - **A damaged download**: Telepy appends `# telepy-sha256: <hex>` to the script. Run from a file, the script checks it and says the download is damaged if anything is missing.
 - **A broken first line**: a truncated start (once, line 2 arrived as `in this machine as a device…`), Windows line endings or a byte-order mark make sh fail on the first line, before the script can say anything. That's why **Download, check, run** runs `sh -n` first. `curl | sh` can't check itself, so it blocks nothing.
 - **A lost registration answer**: the script never sends the registration twice. It asks `POST /api/join/status`; if the device is already registered or further, it fetches the same settings again with `POST /api/join/config` (same ticket, same tunnel). Otherwise it asks you to run the command again, since the ticket is still waiting.
-- **The token stays out of URLs**: the script sends it in the body of a `POST` (`/api/join/register`, `/api/join/status`, `/api/join/config`), so no proxy, access log or debug log in between keeps it. The older `/api/join/<token>` addresses still answer.
+- **The token stays out of URLs**: the script sends it in the body of a `POST` (`/api/join/register`, `/api/join/status`, `/api/join/config`), so no proxy, access log or debug log in between keeps it. The older `/api/join/<token>` addresses still answer. That body goes to curl through its standard input (written by the shell's own `printf`), and to wget or uclient-fetch through a file in the script's private folder when they support `--post-file`, so it is not on a command line either; only an older wget without `--post-file` still gets it there.
 - **A restart of Telepy keeps the command**: join commands are stored in Telepy's database, so a command being pasted or a join waiting for its check goes on after an update. A rejoin that was waiting for its new service when Telepy restarted is checked through whichever connection the tunnel has then, which may still be the earlier service; the command's details say so.
 - **An existing tunnel changes only after the check**: registering a key Telepy already knows reuses that tunnel. Its login account, way in and what the script found are written once Telepy has logged in through the tunnel, because that login is what shows the machine holds the private key. A public key alone is not enough. A new tunnel takes them at registration. When another command registers the same tunnel, earlier commands that haven't been checked yet end there, so they can't apply older settings later.
 
