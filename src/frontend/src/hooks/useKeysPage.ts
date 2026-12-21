@@ -75,9 +75,10 @@ export function useKeysPage() {
                 setKeys(body);
                 return true;
             }
-            showError(t("keys.fetchFailed"));
+            // 已經有更新的資料套用了，這次失敗就不必說。/ Something newer is already applied: no need to report this failure.
+            if (keyAnswers.current.wanted(n)) showError(t("keys.fetchFailed"));
         } catch (e) {
-            showError(e instanceof Error ? e.message : t("keys.fetchFailed"));
+            if (keyAnswers.current.wanted(n)) showError(e instanceof Error ? e.message : t("keys.fetchFailed"));
         }
         return false;
     }, [showError, t]);
@@ -267,17 +268,26 @@ export function useKeysPage() {
     const updateKey = useCallback(
         async (key: UserKey, patch: KeyPatch): Promise<KeyPatchErrors | null> => {
             const end = sourceStore.begin();
+            // 存檔的回答也照出發順序排：送出之前發出的讀取被它作廢（晚到的舊清單不能把舊名稱蓋回去）；送出之後才發、已經
+            // 套用的讀取比它新（可能帶著別的分頁更晚的修改），晚到的存檔回答就不能蓋過去（#661 後續）。
+            // The save's answer is ordered by when it was sent too: reads sent before it are voided by it (a late old list
+            // must not put the old name back), and a read sent after it and already applied is newer (it may carry a later
+            // edit from another tab), so a late save answer must not replace it (#661 follow-up).
+            const n = keyAnswers.current.take();
             try {
                 const res = await apiFetch(`/api/reverse/user/keys/${key.id}`, { method: "PATCH", body: JSON.stringify(patch) });
                 const body = await readJson<Record<string, unknown>>(res);
                 end(res.ok && !!body);
                 if (res.ok && body) {
-                    // 存檔之前發出的讀取作廢（晚到的舊清單不能把舊名稱蓋回去）；其中若有別處變更引起的重讀，它要帶的變更還沒讀到，
-                    // 存好之後再讀一次（#661）。/ Reads sent before the save are voided (a late old list must not put the old name
-                    // back); if one of them was a re-read for a change elsewhere, that change is still unread, so read again now.
-                    const voided = keyAnswers.current.reset();
-                    setKeys((prev) => prev.map((k) => (k.id === key.id ? (body as unknown as UserKey) : k)));
-                    if (voided) void fetchKeys();
+                    if (keyAnswers.current.accept(n)) setKeys((prev) => prev.map((k) => (k.id === key.id ? (body as unknown as UserKey) : k)));
+                    // 還在路上的讀取全部作廢：存檔途中發出的讀取可能讀到存檔之前的資料，晚到就會把新名稱蓋回去。之後一律重讀：
+                    // 被作廢的可能是別處變更引起的重讀，它要帶的變更還沒讀到；存檔回答沒套用時，畫面要的也是伺服器現在的樣子。
+                    // Void every read still on its way: one sent while the save was in flight may have read the data from
+                    // before it, and arriving late it would put the old name back. Then always read again: a voided read may
+                    // have been a re-read for a change elsewhere, still unread; and when the save's answer was not applied,
+                    // the page wants the server as it is now.
+                    keyAnswers.current.reset();
+                    void fetchKeys();
                     showSuccess(t("keys.updated"));
                     return null;
                 }
