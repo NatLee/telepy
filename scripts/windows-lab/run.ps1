@@ -242,7 +242,7 @@ Copy-Item "$env:USERPROFILE\.ssh\id_ed25519", "$env:USERPROFILE\.ssh\id_ed25519.
 & icacls "$d\id_ed25519" /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null
 '@
     $one = Api Post '/tunnels/server/script/one-time/token' @{ server_id = $script:TunnelId; ssh_port = 22; script_type = 'powershell'; transport = 'ssh'; key_path = $key }
-    $cmd = PageCommand @('one-time', $one.url, $script:TunnelId)
+    $cmd = PageCommand @('one-time', $one.url, $one.install_id)
     $loop = StartAsDev $cmd "$Logs\device-quoted-key.log"
     $null = WaitFor 'the tunnel to come online with the quoted key' 120 {
         $x = Api Get "/api/reverse/server/keys/$($script:TunnelId)"
@@ -253,7 +253,7 @@ Copy-Item "$env:USERPROFILE\.ssh\id_ed25519", "$env:USERPROFILE\.ssh\id_ed25519.
     Must ($line.Contains($key)) "ssh did not get the key path as written:`n$line"
     # 停掉這一輪：迴圈的 PowerShell 與它的 ssh（lab 是管理員，看得到 tpdev 的程序）。/ End this round: the loop's
     # PowerShell and its ssh (the lab is an administrator and sees tpdev's processes).
-    Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-tunnel-[0-9]+\.ps1|-NR \*:0:' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-tunnel-[0-9a-z]+\.ps1|-NR \*:0:' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     if (-not $loop.HasExited) { Stop-Process -Id $loop.Id -Force -ErrorAction SilentlyContinue }
     $null = WaitFor 'the tunnel to go offline' 60 {
         $x = Api Get "/api/reverse/server/keys/$($script:TunnelId)"
@@ -264,7 +264,7 @@ Copy-Item "$env:USERPROFILE\.ssh\id_ed25519", "$env:USERPROFILE\.ssh\id_ed25519.
 
 Step 'Wizard: the one-time PowerShell command starts the tunnel (cmd.exe, as tpdev)' -Critical {
     $one = Api Post '/tunnels/server/script/one-time/token' @{ server_id = $script:TunnelId; ssh_port = 22; script_type = 'powershell'; transport = 'ssh' }
-    $cmd = PageCommand @('one-time', $one.url, $script:TunnelId)
+    $cmd = PageCommand @('one-time', $one.url, $one.install_id)
     $script:DeviceLoop = StartAsDev $cmd "$Logs\device-loop.log"
     $t = WaitFor 'the tunnel to come online' 120 {
         $x = Api Get "/api/reverse/server/keys/$($script:TunnelId)"
@@ -774,7 +774,7 @@ Set-Content -Encoding ASCII "$HOME\scp-notes.ps1" "scp -i $HOME\.ssh\id_ed25519 
     # 裝置那邊的 ssh -R 跟它外面的 PowerShell 迴圈都該停了（迴圈每 5 秒會重開 ssh）。
     # The device's ssh -R and the PowerShell loop around it should both be stopped (the loop restarts ssh every 5 s).
     WaitFor 'the device loop to stop' 45 {
-        if (-not (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-tunnel(-[0-9]+)?\.ps1|-NR \*:0:' })) { 'none' }
+        if (-not (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-tunnel(-[0-9a-z]+)?\.ps1|-NR \*:0:' })) { 'none' }
     } | Out-Null
     $after = AsDev @'
 "tunnel script: " + $(if (Get-ChildItem "$HOME\telepy-tunnel*.ps1" -ErrorAction SilentlyContinue) { 'left' } else { 'gone' })

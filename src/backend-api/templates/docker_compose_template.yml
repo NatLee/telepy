@@ -9,10 +9,11 @@
 #
 # 2) Check that the private key mounted below is the one whose public key you registered in Telepy.
 ${known_hosts_step}#
-# Then:
+# Then save this file as telepy-docker-compose-${install_id}.yml and start it as a project of its own (another
+# tunnel's compose file in the same folder, or another Telepy server's, is left alone):
 #
-#      docker compose -f telepy-docker-compose.yml up -d
-#      docker compose -f telepy-docker-compose.yml logs -f
+#      docker compose -p ${install_base} -f telepy-docker-compose-${install_id}.yml up -d
+#      docker compose -p ${install_base} -f telepy-docker-compose-${install_id}.yml logs -f
 #
 # The container reaches this machine's sshd through host.docker.internal (Docker 20.10+ on Linux,
 # Docker Desktop on macOS/Windows); SSH_TARGET_PORT is the sshd port of this machine.

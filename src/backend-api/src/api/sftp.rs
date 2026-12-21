@@ -473,7 +473,10 @@ async fn upload_start(State(state): State<AppState>, AuthUser(user): AuthUser, h
     let lease = crate::util::random_alnum(24);
     let now = chrono::Utc::now();
     if let (true, Some(name), Some(modified)) = (resume, local_name, local_modified) {
-        for row in upload_parts::resumable(&state.db, op.t.id, &op.username, user.id, &target, upload_parts::LocalFile { name, size: total, modified }).await? {
+        // 同一個檔案不管怎麼寫（Windows 不分大小寫、結尾的點不算）。/ The same file however it is spelt (on Windows case and
+        // trailing dots don't count).
+        let rows = upload_parts::resumable(&state.db, op.t.id, &op.username, user.id, upload_parts::LocalFile { name, size: total, modified }).await?;
+        for row in rows.into_iter().filter(|r| ops::same_entry(&r.target, &target, &op.home)) {
             let size = ops::size_of(&op.sftp, &row.part_path).await.map_err(|e| sftp_error(&e, "stat"))?;
             let same_window = previous.is_some() && row.lease.as_deref() == previous;
             match uploads::decide(uploads::idle_for(&row.updated_at, now), same_window, size, total) {
@@ -514,7 +517,8 @@ async fn unfinished_uploads(State(state): State<AppState>, AuthUser(user): AuthU
     let tz = state.config.tz_offset_minutes;
     let mut items: Vec<Value> = Vec::new();
     for (row, by) in upload_parts::for_account(&state.db, op.t.id, &op.username).await? {
-        if ops::parent(&row.target).trim_end_matches('/') != dir {
+        // 同一個資料夾不管怎麼寫（Windows 不分大小寫）。/ The same folder however it is spelt (Windows ignores case).
+        if !ops::in_folder(&row.target, dir, &op.home) {
             continue;
         }
         let idle = uploads::idle_for(&row.updated_at, now);
@@ -570,6 +574,7 @@ async fn upload_part(
     let target = op.path(q.get("path").map(String::as_str))?;
     check_name(&target)?;
     let upload = q.get("upload").map(String::as_str).filter(|u| ops::valid_upload_id(u)).ok_or_else(|| coded(StatusCode::BAD_REQUEST, "bad_upload", "upload must be 8–64 letters or digits"))?;
+    let target = ledger_target(&state, &op, target, upload).await?;
     let offset = number(&q, "offset")?.unwrap_or(0);
     let total = number(&q, "total")?.ok_or_else(|| coded(StatusCode::BAD_REQUEST, "bad_offset", "total is required"))?;
     if offset > total {
@@ -701,11 +706,23 @@ async fn upload_part(
     }
 }
 
+/// 續傳或取消時路徑可能換了寫法（Windows 上 `/C:/docs` 跟 `/C:/Docs` 是同一個資料夾）：照帳本那一筆原本的寫法，
+/// 才找得到同一個暫存檔、同一筆帳。/ A resumed or cancelled upload may spell the path differently (`/C:/docs` and
+/// `/C:/Docs` are one folder on Windows): the ledger entry's own spelling is used, so the same part file and entry are
+/// found.
+async fn ledger_target(state: &AppState, op: &Op, target: String, upload: &str) -> ApiResult<String> {
+    Ok(match upload_parts::by_upload(&state.db, op.t.id, &op.username, upload).await? {
+        Some(r) if r.target != target && ops::same_entry(&r.target, &target, &op.home) => r.target,
+        _ => target,
+    })
+}
+
 #[utoipa::path(delete, path = "/api/sftp/upload-part/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username"), ("path" = String, Query, description = "Full target path"), ("upload" = String, Query, description = "Upload id")), responses((status = 200, description = "{removed}: the unfinished part file is gone (yours; the owner and Admins may discard anyone's)", body = super::schemas::SftpUploadCancel), (status = 400, body = super::schemas::SftpError), (status = 403, description = "code = not_yours", body = super::schemas::SftpError)))]
 async fn upload_part_cancel(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Path((id, username)): Path<(i64, String)>, Query(q): Query<HashMap<String, String>>) -> ApiResult<Json<Value>> {
     let op = Op::open(&state, &user, id, &username, &headers).await?;
     let target = op.path(q.get("path").map(String::as_str))?;
     let upload = q.get("upload").map(String::as_str).filter(|u| ops::valid_upload_id(u)).ok_or_else(|| coded(StatusCode::BAD_REQUEST, "bad_upload", "upload must be 8–64 letters or digits"))?;
+    let target = ledger_target(&state, &op, target, upload).await?;
     let part = ops::part_path(&target, upload);
     if let Some(row) = upload_parts::by_part(&state.db, op.t.id, &op.username, &part).await? {
         if row.user_id != user.id && !permissions::check_access(&state.db, user.id, &op.t, Permission::Admin).await? {

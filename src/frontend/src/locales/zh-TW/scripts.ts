@@ -28,7 +28,7 @@ export const scripts: Record<keyof typeof source, string> = {
     "scripts.curlAutossh": "下載並執行 AutoSSH 腳本。（需要已安裝 autossh）",
     "scripts.curlAutosshService": "安裝 systemd 服務並啟動。（非 root 時會要求 sudo）",
     "scripts.curlDockerRun": "下載並執行 Docker run 腳本。（需要已安裝 docker）",
-    "scripts.curlDockerCompose": "下載 compose 檔到 telepy-docker-compose.yml 並在背景啟動服務。",
+    "scripts.curlDockerCompose": "執行一段腳本：在這裡寫出 compose 檔（telepy-docker-compose-<安裝代號>.yml）和它釘住的主機金鑰，再以它自己的專案在背景啟動；同一個資料夾裡別條通道的檔不受影響。",
     "scripts.noUsernameForTunnel": "這條通道沒有可用的使用者名稱。請先建立一個目標主機使用者名稱。",
     "scripts.loadFailed": "載入腳本失敗",
     "scripts.generateUrlFailed": "產生一次性網址失敗",
