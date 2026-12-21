@@ -401,6 +401,10 @@ fi
 # tests/common is compiled into the other two crates' end-to-end tests as well.
 if has_area backend && [ "$EXPLICIT" = 0 ] && changed '^src/backend-api/tests/common/'; then pick cli carrier; fi
 
+# The examples' output (tests/samples.rs) is what the CLI prints: a change anywhere in the CLI's
+# code can make one drift, and only that test notices (a keys check message once went unseen).
+if has_area cli && changed '^src/cli/src/'; then EXTRA_CLI="$EXTRA_CLI samples"; fi
+
 has_area backend && crate backend src/backend-api no "$EXTRA_BACKEND"
 has_area cli && crate cli src/cli yes "$EXTRA_CLI"
 has_area carrier && crate carrier src/carrier yes "$EXTRA_CARRIER"

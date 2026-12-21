@@ -199,6 +199,15 @@ const NOT_RUN: &[(&str, &str)] = &[];
 /// 好幾台裝置一起跑、誰先做完誰先印的範例。/ Examples where several devices run at once and print as each finishes.
 const ANY_ORDER: &[&str] = &["execTwo", "execLabel", "execGroup", "ciEnv"];
 
+/// 裝置的 `uptime`：固定一行（這台 Mac 開機不到一天時，`up 5:12` / `up 23 mins` 的詞數就跟範例不一樣）。
+/// The devices' `uptime`: one fixed line (with this Mac up for less than a day, `up 5:12` / `up 23 mins` has other words than the examples).
+const UPTIME: &str = "13:13  up 21 days, 17:24, 1 user, load averages: 2.67 2.07 2.18";
+
+/// 輸出從這一行起是跑測試這台電腦自己的狀態（裝了 VPN 服務沒、有沒有登錄指紋、Touch ID 開了沒、是不是 macOS），不比。
+/// Output that is, from this line on, the state of the computer running the test (the VPN service installed, a
+/// fingerprint enrolled, Touch ID on, macOS at all): not compared.
+const HOST_TAIL: &[(&str, &str)] = &[("vpnAdmin", "VPN service")];
+
 /// 這台 Mac 的 `df -h /`（裝置的 df 換成它，每次跑才會一樣）。/ This Mac's `df -h /` (the devices' df prints it, so every run is the same).
 const MAC_DF: &str = "Filesystem        Size    Used   Avail Capacity iused ifree %iused  Mounted on\n/dev/disk3s1s1   460Gi    13Gi   143Gi     9%    484k  1.5G    0%   /";
 
@@ -435,6 +444,12 @@ fn check(test: u8, out: &BTreeMap<String, Value>, names: &Names) {
         let want = sections(ex.output);
         let same = want.len() == got.len()
             && want.iter().zip(&got).all(|((_, w), g)| {
+                let tail = HOST_TAIL.iter().find(|(i, _)| i == id).map(|(_, at)| *at);
+                let cut = |lines: &[String]| -> Vec<String> {
+                    let end = tail.and_then(|at| lines.iter().position(|l| l.contains(at))).unwrap_or(lines.len());
+                    lines[..end].to_vec()
+                };
+                let (w, g) = (&cut(w), &cut(g));
                 if ANY_ORDER.contains(id) {
                     // 每台裝置做完就印：順序每次不同，比的是有哪些行。/ Each device prints when it is done: the order varies, so compare which lines there are.
                     let mut a: Vec<Vec<String>> = w.iter().map(|l| shape(l)).collect();
@@ -628,6 +643,7 @@ async fn sample_outputs() {
     for (m, account, name) in [(&pi, "pi", "office-pi"), (&nas, "admin", "nas-box")] {
         let home = m.account_home(account);
         stub(&home, "hostname", &format!("echo {name}"));
+        stub(&home, "uptime", &format!("echo '{UPTIME}'"));
         // `df -h /` 印這台 Mac 的（exec / run 的範例），裝置的探測腳本問的 `df -Pk /` 印一台 Debian 的。
         // `df -h /` prints this Mac's (the exec / run examples); the probe's `df -Pk /` prints a Debian's.
         stub(&home, "df", &format!("case \"$1\" in -Pk) cat <<'TELEPY_EOF'\n{DEBIAN_DF_PK}\nTELEPY_EOF\n;; *) cat <<'TELEPY_EOF'\n{MAC_DF}\nTELEPY_EOF\n;; esac"));
@@ -898,6 +914,7 @@ async fn sample_outputs_of_the_rest() {
         stub(home, "uname", &format!("cat <<'TELEPY_EOF'\n{DEBIAN_UNAME}\nTELEPY_EOF"));
         stub(home, "free", &format!("cat <<'TELEPY_EOF'\n{free}\nTELEPY_EOF"));
         stub(home, "systemctl", "case \"$1\" in is-active) echo active ;; esac");
+        stub(home, "uptime", &format!("echo '{UPTIME}'"));
         stub(home, "sudo", "exec \"$@\"");
     }
     let d1 = lab.device(&alice, "office-pi", &pi).await;
