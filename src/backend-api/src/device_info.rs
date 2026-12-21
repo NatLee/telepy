@@ -187,13 +187,16 @@ pub fn posix_command(urls: &[String]) -> String {
 /// through CIM, which refuses a plain account logged in over SSH; .NET's NetworkInterface does not.
 pub const WINDOWS_INTERFACES: &str = "[Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { $_.OperationalStatus -eq 'Up' } | ForEach-Object { $a = $_.Name; $_.GetIPProperties().UnicastAddresses | Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' } | ForEach-Object { $bits = 0; if ($_.IPv4Mask) { foreach ($x in $_.IPv4Mask.GetAddressBytes()) { $bits += ([Convert]::ToString($x, 2) -replace '0', '').Length } }; $a + '|' + $_.Address + '/' + $bits } }";
 
-/// Windows（OpenSSH 預設 shell 是 cmd.exe）：同樣四段，用 PowerShell。/ The same four sections in PowerShell.
+/// Windows：同樣四段，用 PowerShell。編碼送出：OpenSSH 的 DefaultShell 改成 PowerShell 時，外層會先展開雙引號裡的 `$`。
+/// The same four sections in PowerShell. Sent encoded: with OpenSSH's DefaultShell set to PowerShell, the outer shell would expand `$` inside double quotes first.
 pub fn windows_command(urls: &[String]) -> String {
+    crate::tunnel_service::powershell_command(&windows_script(urls))
+}
+
+pub(crate) fn windows_script(urls: &[String]) -> String {
     let fetch = windows_fetch(urls);
     let facts = device_facts::WINDOWS_SCRIPT;
-    format!(
-        "powershell -NoProfile -NonInteractive -Command \"hostname; '{MARK}'; {WINDOWS_INTERFACES}; '{MARK}'; {fetch}; '{MARK}'; {facts}\""
-    )
+    format!("hostname; '{MARK}'; {WINDOWS_INTERFACES}; '{MARK}'; {fetch}; '{MARK}'; {facts}")
 }
 
 /// 只問查詢服務（`/api/whoami` 給不出公網位址時的第二次 exec）。/ Ask only the lookup service (the second exec).
@@ -202,7 +205,7 @@ pub fn posix_lookup_command(url: &str) -> String {
 }
 
 pub fn windows_lookup_command(url: &str) -> String {
-    format!("powershell -NoProfile -NonInteractive -Command \"{}\"", windows_fetch(&[url.to_string()]))
+    crate::tunnel_service::powershell_command(&windows_fetch(&[url.to_string()]))
 }
 
 /// 回答的第一個字是 IP 就收（查詢服務回純文字；`<html>…` 之類的錯誤頁不算）。/ The first word, when it is an IP.
@@ -613,7 +616,12 @@ en1: flags=8863<UP> mtu 1500\n\tinet 192.168.0.205 netmask 0xffffff00 broadcast 
         assert!(posix.contains("curl -fsS -m 5"), "{posix}");
         assert!(posix.contains("https://telepy.example.com/api/whoami"));
         assert!(!posix_command(&[]).contains("curl"), "no whoami when the gateway already sees a public peer");
-        assert!(windows_command(&urls).contains("Invoke-RestMethod"));
+        assert!(windows_script(&urls).contains("Invoke-RestMethod"));
+        // 編碼送出，最多兩個很長的網址也放得進 cmd 的一行。/ Sent encoded; even two long URLs fit cmd's line.
+        let long: Vec<String> = (0..2).map(|i| format!("https://{}{i}.example.com/api/whoami", "t".repeat(60))).collect();
+        let win = windows_command(&long);
+        assert!(win.starts_with("powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand "), "{win}");
+        assert!(win.len() < crate::tunnel_service::CMD_LINE_MAX, "{}", win.len());
         assert!(!safe_url("https://evil.example/'; rm -rf / #"));
         assert!(!safe_url("https://x.example/$(id)"), "no command substitution");
         assert!(!safe_url("https://x.example/%PATH%"), "no cmd.exe variables");
@@ -621,9 +629,10 @@ en1: flags=8863<UP> mtu 1500\n\tinet 192.168.0.205 netmask 0xffffff00 broadcast 
         assert!(safe_url("http://127.0.0.1:8787/api/whoami"));
         assert!(safe_url("https://api.ipify.org/?format=text&x=1"));
         assert_eq!(posix_lookup_command("https://api.ipify.org"), "sh -c 'for u in '\\''https://api.ipify.org'\\''; do curl -fsS -m 5 \"$u\" 2>/dev/null && break || wget -qO- -T 5 \"$u\" 2>/dev/null && break; done'");
-        let win = windows_lookup_command("https://api.ipify.org");
-        assert!(win.starts_with("powershell -NoProfile -NonInteractive -Command \"foreach ($i in 1) { try { (Invoke-RestMethod"), "{win}");
+        let win = windows_fetch(&["https://api.ipify.org".to_string()]);
+        assert!(win.starts_with("foreach ($i in 1) { try { (Invoke-RestMethod"), "{win}");
         assert!(win.contains("-Uri 'https://api.ipify.org'"), "{win}");
+        assert!(windows_lookup_command("https://api.ipify.org").contains(" -EncodedCommand "));
     }
 
     #[test]
@@ -639,7 +648,7 @@ en1: flags=8863<UP> mtu 1500\n\tinet 192.168.0.205 netmask 0xffffff00 broadcast 
         assert_eq!(parse_output("pi\n@@telepy@@\n@@telepy@@\n").facts_json(), None);
         let posix = posix_command(&[]);
         assert!(posix.contains("df -Pk /") && posix.contains("/proc/meminfo"), "{posix}");
-        assert!(windows_command(&[]).contains("CurrentBuildNumber") && windows_command(&[]).contains("GetAllNetworkInterfaces"));
+        assert!(windows_script(&[]).contains("CurrentBuildNumber") && windows_script(&[]).contains("GetAllNetworkInterfaces"));
         assert!(!WINDOWS_INTERFACES.contains('"') && !WINDOWS_INTERFACES.contains('%'), "goes inside cmd.exe's -Command \"…\"");
     }
 

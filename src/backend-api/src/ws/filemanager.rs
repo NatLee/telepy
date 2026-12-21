@@ -136,6 +136,7 @@ struct ExecSession {
     state: AppState,
     reverse_port: i64,
     username: String,
+    windows: tokio::sync::OnceCell<bool>,
 }
 
 /// 一次列目錄最多收多少輸出。/ Output budget per listing.
@@ -158,9 +159,25 @@ impl ExecSession {
         }
     }
 
+    /// Windows 嗎：`uname -s` 答得出 POSIX 的名字就不是（Git / MSYS2 / Cygwin 的 uname 在 Windows 上也答，認得出來）。
+    /// 以前問 `Get-Host`：cmd（Windows sshd 的預設 shell）不認得它，Windows 被當成 Unix、拿去跑 `ls`。只問一次。
+    /// Windows or not: a POSIX name from `uname -s` says no (Git / MSYS2 / Cygwin's uname answers on Windows too, and is
+    /// recognised). It used to ask `Get-Host`, which cmd (Windows sshd's default shell) does not know, so Windows was
+    /// taken for Unix and handed `ls`. Asked once.
     async fn is_powershell(&self) -> bool {
-        let (out, _, code) = self.exec("Get-Host").await;
-        code == 0 && out.contains("Name")
+        *self
+            .windows
+            .get_or_init(|| async {
+                let (out, _, code) = self.exec("uname -s").await;
+                if crate::tunnel_service::posix_from_uname(u32::try_from(code).ok(), &out).is_some() {
+                    return false;
+                }
+                // uname 沒答或答得怪（受限的 shell、逾時）：PowerShell 真的答了才算 Windows。/ No or an odd answer (a
+                // restricted shell, a timeout): Windows only when PowerShell really answers.
+                let (out, _, _) = self.exec(&crate::tunnel_service::powershell_command("Write-Output 'telepy-windows'")).await;
+                out.contains("telepy-windows")
+            })
+            .await
     }
 }
 
@@ -205,6 +222,9 @@ impl Backend {
                 let is_ps = s.is_powershell().await;
                 let path = requested.unwrap_or_else(|| if is_ps { "C:\\".into() } else { "~/".into() });
                 let command = exec_list_command(is_ps, &path)?;
+                // PowerShell 一律編碼送出（cmd 與 PowerShell 當預設 shell 都一樣）。/ PowerShell always goes encoded (cmd or
+                // PowerShell as the default shell alike).
+                let command = if is_ps { crate::tunnel_service::powershell_command(&command) } else { command };
                 let (stdout, stderr, code) = s.exec(&command).await;
                 if code != 0 {
                     return Err(format!("Failed to list files: {stderr}"));
@@ -247,7 +267,7 @@ async fn open_backend(state: &AppState, target: &Target) -> Option<Backend> {
         Err(e) => tracing::warn!(error = format!("{e:#}"), "FileManager: native SFTP unavailable, falling back to exec"),
     }
     tracing::info!(%username, reverse_port, "FileManager: using the exec fallback");
-    Some(Backend::Exec(ExecSession { state: state.clone(), reverse_port, username: username.to_string() }))
+    Some(Backend::Exec(ExecSession { state: state.clone(), reverse_port, username: username.to_string(), windows: tokio::sync::OnceCell::new() }))
 }
 
 pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
