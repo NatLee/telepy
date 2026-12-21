@@ -48,7 +48,7 @@ where
 {
     let request = request_id(headers);
     let hub = state.hub.clone();
-    let task = tokio::spawn(async move {
+    let task = to_the_end(async move {
         let result = work.await;
         if let Some(id) = request {
             hub.notify_users([user_id], &finished_message(&id, what, tunnel_id, &result));
@@ -62,6 +62,14 @@ where
             Err(ApiError::internal(format!("The work stopped unexpectedly: {e}")))
         }
     }
+}
+
+/// 在自己的 task 裡跑到完，呼叫的人（請求）走了也一樣；錯誤只有 task 本身停了（panic、runtime 關了）。[`run`] 與通道身分
+/// 的變更（提交了就一定換手）都用它。/ Run in a task of its own to the end, even if the caller (a request) goes away; the
+/// only error is the task itself stopping (a panic, the runtime shutting down). [`run`] and a tunnel's identity change
+/// (once committed, hands always change) use it.
+pub async fn to_the_end<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> Result<T, tokio::task::JoinError> {
+    tokio::spawn(work).await
 }
 
 #[cfg(test)]
