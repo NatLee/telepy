@@ -15,6 +15,12 @@ pub(super) const COLUMNS: &[(&str, &str, &str)] = &[
     // the sync opened; NULL = written before this column). When an account stops being a Windows administrator, the
     // lines it had in the shared administrators file are found by it.
     ("telepy_device_key_installed", "file", "text NULL"),
+    // 手動移除時開的是哪個檔：還原只寫回那個檔（#734）。NULL = 記這一欄之前移除的。/ The file a manual removal opened: a
+    // restore writes back to that file only (#734). NULL = removed before this column.
+    ("telepy_device_key_removal", "file", "text NULL"),
+    // 手動移除時是哪台機器（`device_keys::machine_key`）：換了機器就不還原（#734）。/ The machine a manual removal was
+    // made on (`device_keys::machine_key`): no restore once the machine changed (#734).
+    ("telepy_device_key_removal", "machine", "text NULL"),
     // 單一登入：群組 claim 的路徑、「只有這些群組能登入」（JSON 陣列）。/ SSO: the groups claim path and required groups (JSON).
     ("telepy_oidc_provider", "groups_claim", "varchar(128) NOT NULL DEFAULT 'groups'"),
     ("telepy_oidc_provider", "required_groups", "text NOT NULL DEFAULT '[]'"),

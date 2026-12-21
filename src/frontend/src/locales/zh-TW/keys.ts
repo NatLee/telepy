@@ -238,6 +238,8 @@ export const keys: Record<keyof typeof source, string> = {
     "keys.err.timeout": "裝置回應太慢。",
     "keys.err.deleting": "這條通道正在刪除。",
     "keys.err.platformUnknown": "Telepy 還分不出這台 Windows 裝置上哪些帳號是管理員，所以不知道該改哪個金鑰檔。等裝置回應後再試一次。",
+    "keys.err.fileMoved": "這些行是從這個帳號現在已經不用的檔案移除的（帳號升成了管理員，或家目錄搬了），所以沒有還原。",
+    "keys.err.machineChanged": "這些行是在這條通道換 host key 之前連到的那台機器上移除的，所以沒有還原。",
     "keys.err.deviceError": "裝置拒絕：{detail}",
     "keys.details.devicesHint": "「直接加入」會立刻把這把金鑰放進裝置的清單，不用按儲存。金鑰群組的授予是另一回事：取消直接加入不會影響它。",
     "keys.details.devicesSummary": "在 {total} 台裝置中的 {on} 台上",

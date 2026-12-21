@@ -721,6 +721,17 @@ impl DevicePool {
         closed
     }
 
+    /// 這個 port 的每條連線都退休（不再借出，沒人拿著就斷）：後面的機器可能換了，下次要重新握手、重新核對 host key。
+    /// Retire every connection to this port (lent no more, closed once nobody holds it): the machine behind it may have
+    /// changed, so the next use shakes hands and checks the host key afresh.
+    pub fn retire_port(&self, reverse_port: i64) {
+        for slot in self.slots.iter().filter(|s| s.key().0 == reverse_port) {
+            for c in slot.conns.locked().iter() {
+                c.retire();
+            }
+        }
+    }
+
     pub async fn run_reaper(self: Arc<Self>) {
         loop {
             tokio::time::sleep(REAP_INTERVAL).await;

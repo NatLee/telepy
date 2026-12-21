@@ -238,6 +238,8 @@ export const keys: Record<keyof typeof source, string> = {
     "keys.err.timeout": "デバイスの応答に時間がかかりすぎました。",
     "keys.err.deleting": "このトンネルは削除中です。",
     "keys.err.platformUnknown": "この Windows デバイスでどのアカウントが管理者かをまだ判別できないため、どの鍵ファイルを変更すべきか分かりません。デバイスが応答してから再試行してください。",
+    "keys.err.fileMoved": "これらの行は、このアカウントがもう使っていないファイルから削除されたものです（管理者になった、またはホームが移動した）。そのため復元していません。",
+    "keys.err.machineChanged": "これらの行は、このトンネルのホストキーが変わる前につながっていたマシンで削除されたものです。そのため復元していません。",
     "keys.err.deviceError": "デバイスが拒否しました: {detail}",
     "keys.details.devicesHint": "「直接追加」でこのキーがすぐにデバイスのリストに入ります。保存は不要です。キーグループからの付与は別で、直接追加を取り消しても残ります。",
     "keys.details.devicesSummary": "{total} 台中 {on} 台にあり",

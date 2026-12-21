@@ -86,8 +86,7 @@ async fn accept(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id
     }
     // 換釘選之前就拿著這台的金鑰鎖：跑到一半的同步不能跨過這一刻（#734）。/ The device's key lock is taken before the pin
     // changes: no sync straddles this moment (#734).
-    let lock = state.device_keys.lock_for(tunnel.id);
-    let _guard = lock.lock().await;
+    let _held = state.device_keys.lock_device(&state, tunnel.id).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
     let row = db::host_keys::accept(&state.db, tunnel.id, &fingerprint).await?.ok_or_else(|| ApiError::not_found("No refused host key with that fingerprint."))?;
     state.host_keys.invalidate(tunnel.id);
     // 新的 host key = 可能是另一台機器：探到的平台、檔案、快照都不算了，下一次同步全部核對（#734）。/ A new host key = maybe
@@ -108,8 +107,7 @@ async fn forget(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id
     if !can_manage {
         return Err(ApiError::forbidden("Only the owner or an ADMIN sharee can change the device's host key."));
     }
-    let lock = state.device_keys.lock_for(tunnel.id);
-    let _guard = lock.lock().await;
+    let _held = state.device_keys.lock_device(&state, tunnel.id).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
     db::host_keys::forget(&state.db, tunnel.id).await?;
     state.host_keys.invalidate(tunnel.id);
     state.device_keys.machine_changed(&state, crate::device_keys::Device::of(&tunnel)).await;

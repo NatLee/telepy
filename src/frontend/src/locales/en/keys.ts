@@ -237,6 +237,8 @@ export const keys = {
     "keys.err.timeout": "The device took too long to answer.",
     "keys.err.deleting": "This tunnel is being deleted.",
     "keys.err.platformUnknown": "Telepy cannot tell yet which accounts on this Windows device are administrators, so it does not know which key file to change. Try again once the device answers.",
+    "keys.err.fileMoved": "These lines were removed from a file this account no longer uses (it became an administrator, or its home moved), so nothing was restored.",
+    "keys.err.machineChanged": "These lines were removed on the machine this tunnel led to before its host key changed, so nothing was restored.",
     "keys.err.deviceError": "The device refused: {detail}",
     "keys.details.devicesHint": "“Add directly” puts this key on a device's list right away; no need to save. A key group's grant is separate: undoing a direct add leaves it.",
     "keys.details.devicesSummary": "On {on} of {total} devices",

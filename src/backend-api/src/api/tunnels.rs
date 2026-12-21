@@ -647,7 +647,8 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
     if keys_forced && keys_online {
         steps.end("keys", "skipped", json!({ "reason": "forced", "keys_left": cleanup.keys_left }));
     } else if cleanup.online {
-        let removed: usize = cleanup.accounts.iter().map(|a| a.removed).sum();
+        // 不重複地算（共用檔裡一把就算一把）。/ Counted once each (one line in a shared file counts once).
+        let removed = cleanup.keys_removed;
         let failed = cleanup.accounts.iter().filter(|a| a.error.is_some()).count();
         let service_key = cleanup.accounts.iter().any(|a| a.service_key_removed);
         // 金鑰還留在裝置上（例如沒有任何帳號開得了 Windows 的共用管理員檔）也不是「全部清好」。/ Keys still on the device
