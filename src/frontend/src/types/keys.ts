@@ -128,7 +128,9 @@ export interface DevicePerson {
 export interface DeviceKeys {
     tunnel: { id: number; host_friendly_name: string; online: boolean; role: TunnelRole };
     /** 裝置的平台（連過裝置才知道）：Windows 的管理員金鑰在共用的 administrators_authorized_keys。/ Known once dialed. */
-    platform: { windows: boolean; error: string | null } | null;
+    /** `held`：探測失敗、但這台有 Windows 的跡象，金鑰的變更等探測恢復。/ `held`: the probe failed on a device with signs of
+     *  Windows; key changes wait until it works. */
+    platform: { windows: boolean; error: string | null; held?: boolean } | null;
     can_manage: boolean;
     accounts: string[];
     /** `accounts` 加上 id（金鑰的帳號選擇用）。/ The same accounts with ids. */

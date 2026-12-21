@@ -155,7 +155,11 @@ where
     match run(probe_command()).await {
         Ok((Some(0), out)) => match parse_probe(&out) {
             Some((pd, admins)) => Platform { windows: true, program_data: Some(sftp_path(&pd)), admins, error: None },
-            None => Platform::not_windows(),
+            // 跑成功卻讀不出答案：說不了是不是 Windows、誰是管理員，當成探測失敗（當成「不是 Windows」會把管理員的金鑰寫進
+            // sshd 不讀的檔）。/ It ran but gave no readable answer: that says neither "Windows" nor who the administrators
+            // are, so it is a failed probe (taking it for "not Windows" would write administrators' keys where sshd never
+            // reads them).
+            None => Platform { error: Some("the PowerShell probe gave no readable answer".to_string()), ..Platform::not_windows() },
         },
         Ok((code, _)) => Platform { error: Some(format!("the device has neither uname nor PowerShell's local-accounts module (exit {code:?})")), ..Platform::not_windows() },
         Err(e) => Platform { error: Some(format!("{e:#}")), ..Platform::not_windows() },
@@ -274,5 +278,14 @@ mod tests {
         assert!(p.error.is_some());
         let c = Cached { platform: p, at: Instant::now() - RETRY };
         assert!(!c.fresh(Instant::now()));
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_powershell_answer_is_a_failed_probe() {
+        // PowerShell 跑成功卻沒有分隔行（被別的輸出蓋掉、模組回了別的東西）：不能當成「不是 Windows」。/ PowerShell ran
+        // but printed no marker: that must not count as "not Windows".
+        let f = Fake { answers: Mutex::new(vec![(Some(9009), String::new()), (Some(0), "C:\\ProgramData\n".into())]), commands: Mutex::new(vec![]) };
+        let p = probe_with(|c| f.run(c)).await;
+        assert!(!p.windows && p.error.is_some(), "{p:?}");
     }
 }

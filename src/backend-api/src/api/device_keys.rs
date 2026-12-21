@@ -394,7 +394,13 @@ async fn device_json(state: &AppState, user_id: i64, t: &Tunnel, delegated: &Del
     let my_key_groups = my_key_groups_here(state, user_id, t.id, &my_groups_of).await?;
     let view_accounts = visible_accounts(state, t, user_id, manager, &snap.desired).await?;
     let view = build_view(state, t, &snap, &view_accounts, user_id, manager, delegated).await?;
-    let platform = state.device_keys.cached_platform(t.reverse_port).map(|p| json!({ "windows": p.windows, "error": p.error }));
+    let platform = match state.device_keys.cached_platform(t.reverse_port) {
+        Some(p) => {
+            let held = p.error.is_some() && dk::windows_signs(state, t).await?;
+            Some(json!({ "windows": p.windows, "error": p.error, "held": held }))
+        }
+        None => None,
+    };
     let reply = json!({
         "tunnel": { "id": t.id, "host_friendly_name": t.host_friendly_name, "online": dk::online(state, t.reverse_port), "role": eff.label() },
         "view": { "accounts": view },
@@ -613,6 +619,16 @@ async fn sync_now(State(state): State<AppState>, AuthUser(me): AuthUser, delegat
     }
 }
 
+/// 平台分不出來、這台又有 Windows 的跡象：不知道帳號讀哪個檔，手動移除與還原都不寫（同步這時也不寫，見
+/// `device_keys::sync_tunnel`）。/ The platform cannot be told on a device with signs of Windows: which file the account
+/// reads is unknown, so a manual removal or restore writes nothing (nor does the sync, see `device_keys::sync_tunnel`).
+async fn refuse_unknown_platform(state: &AppState, t: &db::tunnels::Tunnel, platform: &dk::platform::Platform) -> ApiResult<()> {
+    if platform.error.is_some() && dk::windows_signs(state, t).await? {
+        return Err(coded(StatusCode::CONFLICT, "platform_unknown", "Telepy cannot tell yet which accounts on this Windows device are administrators, so it cannot tell which key file to change. Try again once the device answers."));
+    }
+    Ok(())
+}
+
 /// 通道正在刪除時的回答（與刪除本身的 409 同一個 code）。/ The answer while the tunnel is being deleted (the same code
 /// as the delete's own 409).
 fn deleting() -> ApiError {
@@ -708,7 +724,7 @@ async fn audit(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): 
     Ok(Json(json!({ "tunnel_id": t.id, "accounts": out })))
 }
 
-#[utoipa::path(post, path = "/api/reverse/server/{id}/authorized-keys/remove", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::AuthorizedKeyRemove, responses((status = 200, body = super::schemas::AuthorizedKeyRemoved), (status = 400, description = "Service key (code service_key) or bad request", body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "In the device key list (code in_key_list) or device offline (code device_offline); or the tunnel is being deleted (code deleting)", body = super::schemas::ErrorBody)))]
+#[utoipa::path(post, path = "/api/reverse/server/{id}/authorized-keys/remove", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::AuthorizedKeyRemove, responses((status = 200, body = super::schemas::AuthorizedKeyRemoved), (status = 400, description = "Service key (code service_key) or bad request", body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "In the device key list (code in_key_list) or device offline (code device_offline); or the tunnel is being deleted (code deleting); or which accounts are Windows administrators cannot be told yet (code platform_unknown)", body = super::schemas::ErrorBody)))]
 async fn audit_remove(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let (t, eff) = access(&state, me.id, id).await?;
     require_manager(eff)?;
@@ -735,6 +751,7 @@ async fn audit_remove(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     // 平台只問一次：開檔與「哪些帳號共用這個檔」用同一份答案。/ The platform is asked once: opening the file and
     // "which accounts share it" use the same answer.
     let platform = state.device_keys.platform(&state, t.reverse_port, &acct).await;
+    refuse_unknown_platform(&state, &t, &platform).await?;
     let file = AuthorizedKeysFile::open_on(&state, &acct, t.reverse_port, false, true, &platform).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
     let content = file.read().await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
     // 隧道自己的服務金鑰永遠保護。/ The tunnel's own service key is always protected.
@@ -759,8 +776,14 @@ async fn audit_remove(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     if !plan.remove.is_empty() {
         let (new, lines) = remove_key_lines(&content, &plan.remove);
         file.write(&new).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
+        // 只有記在這個檔（或沒記檔案）的紀錄跟著走：記在別的檔的那份還在那個檔裡，紀錄拿掉就再也沒人移得掉。/ Only records
+        // of this very file (or with no file) go: a record of another file still has its line there, and without the
+        // record nothing could ever remove it.
+        let records = db::device_keys::installed_for_tunnel(&state.db, t.id).await?;
         for bare in &plan.remove {
-            db::device_keys::installed_delete(&state.db, t.id, &acct, bare).await?;
+            if records.iter().any(|r| r.username == acct && &r.key_bare == bare && r.file.as_deref().is_none_or(|f| f == file.path())) {
+                db::device_keys::installed_delete(&state.db, t.id, &acct, bare).await?;
+            }
         }
         removed = lines.len();
         // 記下移掉的行，7 天內可還原。/ Keep the removed lines so the removal can be undone for 7 days.
@@ -797,7 +820,7 @@ async fn audit_removals(State(state): State<AppState>, AuthUser(me): AuthUser, P
     Ok(Json(json!({ "tunnel_id": t.id, "retention_days": db::device_keys::REMOVAL_RETENTION_DAYS, "removals": rows.iter().map(|r| removal_json(r, tz)).collect::<Vec<_>>() })))
 }
 
-#[utoipa::path(post, path = "/api/reverse/server/{id}/authorized-keys/restore/{removal_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("removal_id" = i64, Path, description = "Removal record id (from the remove response or the removals list)")), responses((status = 200, body = super::schemas::AuthorizedKeyRestored), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "Device offline (code device_offline); or the tunnel is being deleted (code deleting)", body = super::schemas::ErrorBody)))]
+#[utoipa::path(post, path = "/api/reverse/server/{id}/authorized-keys/restore/{removal_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("removal_id" = i64, Path, description = "Removal record id (from the remove response or the removals list)")), responses((status = 200, body = super::schemas::AuthorizedKeyRestored), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "Device offline (code device_offline); or the tunnel is being deleted (code deleting); or which accounts are Windows administrators cannot be told yet (code platform_unknown)", body = super::schemas::ErrorBody)))]
 async fn audit_restore(State(state): State<AppState>, AuthUser(me): AuthUser, Path((id, removal_id)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
     let (t, eff) = access(&state, me.id, id).await?;
     require_manager(eff)?;
@@ -814,7 +837,9 @@ async fn audit_restore(State(state): State<AppState>, AuthUser(me): AuthUser, Pa
     if crate::delete_runs::running(&t) {
         return Err(deleting());
     }
-    let file = AuthorizedKeysFile::open(&state, &record.username, t.reverse_port, true, true).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
+    let platform = state.device_keys.platform(&state, t.reverse_port, &record.username).await;
+    refuse_unknown_platform(&state, &t, &platform).await?;
+    let file = AuthorizedKeysFile::open_on(&state, &record.username, t.reverse_port, true, true, &platform).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
     let content = file.read().await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
     let r = restore_lines(&content, &record.raw_lines());
     if let Some(new) = &r.content {

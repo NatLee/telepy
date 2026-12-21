@@ -239,7 +239,7 @@ export function DeviceKeysModal({
 
                         {/* 每個帳號：清單 × 裝置上實際內容 / Each account: the list × what is on the device */}
                         <div role="tabpanel" hidden={active !== "accounts"} className="space-y-6">
-                            {d.platform?.error && d.can_manage && !filter.filtering && <Callout tone="warning">{t("keys.device.platformError", { error: d.platform.error })}</Callout>}
+                            {d.platform?.error && d.can_manage && !filter.filtering && <Callout tone="warning">{t(d.platform.held ? "keys.device.platformErrorHeld" : "keys.device.platformError", { error: d.platform.error })}</Callout>}
                             <section className="space-y-3">
                                 <SectionHeading title={t("keys.device.accounts")} description={d.can_manage ? t("keys.device.accountsHintManager") : t("keys.device.accountsHintSharee")} />
                                 {d.view.accounts.length === 0 ? (
