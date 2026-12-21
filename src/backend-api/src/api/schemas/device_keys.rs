@@ -186,6 +186,8 @@ pub struct DevicePlatform {
     pub windows: bool,
     /// Why the probe failed (the device is then treated as not Windows)
     pub error: Option<String>,
+    /// The probe failed on a device with signs of Windows (it was Windows before, or keys sit in the shared administrators file): key changes wait until the probe works
+    pub held: bool,
 }
 
 /// A device's key list. Owners and ADMIN sharees see every entry and pending removals; other sharees see their own.

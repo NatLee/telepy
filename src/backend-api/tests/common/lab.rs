@@ -129,6 +129,10 @@ pub struct Login {
 /// [`Machine::set_windows_admins`] 寫的檔（在 home 底下）。/ The file [`Machine::set_windows_admins`] writes (under home).
 const WINDOWS_ADMINS_FILE: &str = ".lab-windows-admins";
 
+/// [`Machine::set_probe_fails`] 寫的檔：有這個檔，Windows 的平台探測就失敗（SFTP 照常）。/ The file
+/// [`Machine::set_probe_fails`] writes: while it exists the Windows platform probe fails (SFTP still works).
+const PROBE_FAILS_FILE: &str = ".lab-probe-fails";
+
 /// [`Machine::set_slow_login`] 寫的檔：`<帳號> <秒>` 一行一個。/ The file [`Machine::set_slow_login`] writes.
 const SLOW_LOGINS_FILE: &str = ".lab-slow-logins";
 
@@ -220,6 +224,17 @@ impl Machine {
     /// stalls for `secs` and is then refused.
     pub fn set_slow_login(&self, user: &str, secs: u64) {
         std::fs::write(self.home.join(SLOW_LOGINS_FILE), format!("{user} {secs}\n")).unwrap();
+    }
+    /// pretend_windows：平台探測（PowerShell 的 Get-LocalGroupMember）失敗或恢復，SFTP 不受影響（像 LocalAccounts 模組
+    /// 不能用的機器）。/ pretend_windows: the platform probe fails (or works again) while SFTP keeps working (like a
+    /// machine whose LocalAccounts module is unavailable).
+    pub fn set_probe_fails(&self, fails: bool) {
+        let path = self.home.join(PROBE_FAILS_FILE);
+        if fails {
+            std::fs::write(path, "").unwrap();
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
     }
     pub fn set_windows_admins(&self, names: &[&str]) {
         std::fs::write(self.home.join(WINDOWS_ADMINS_FILE), names.join("\n")).unwrap();
@@ -674,6 +689,9 @@ impl server::Handler for SshdHandler {
             c if c.strip_prefix("sleep ").and_then(|n| n.parse::<u64>().ok()).is_some() => (String::new(), String::new(), 0),
             "uname -s" if self.m.opts.pretend_darwin => ("Darwin\n".to_string(), String::new(), 0),
             "uname -s" if self.m.opts.pretend_windows => (String::new(), "'uname' is not recognized as an internal or external command\r\n".to_string(), 9009),
+            c if self.m.opts.pretend_windows && c.contains("Get-LocalGroupMember") && self.m.home.join(PROBE_FAILS_FILE).exists() => {
+                (String::new(), "Get-LocalGroupMember : The term 'Get-LocalGroupMember' is not recognized\r\n".to_string(), 1)
+            }
             c if self.m.opts.pretend_windows && c.contains("Get-LocalGroupMember") => {
                 let members: String = windows_admins_now(&self.m.home, self.m.opts.windows_admins).iter().map(|a| format!("{}\\{a}\r\n", self.m.name.to_uppercase())).collect();
                 (format!("{}\r\n---telepy---\r\n{members}", self.m.home.join("ProgramData").display()), String::new(), 0)

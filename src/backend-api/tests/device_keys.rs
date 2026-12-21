@@ -870,6 +870,7 @@ async fn a_slow_first_member_does_not_use_up_the_cleanup_of_its_file() {
     lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
     let bare = alice.key.bare();
     assert!(boxm.admin_authorized_keys().contains(&bare), "{}", boxm.admin_authorized_keys());
+    let service = telepy_server::ssh::tunnel_keys::public_line(&lab.app.state, dev.tunnel_id).await.unwrap().unwrap();
 
     // nat 拖 25 秒才拒絕（比一步的 20 秒久）；先把連線池裡現成的登入收掉，清理才會重新登入。
     // nat stalls 25 s before refusing (longer than a 20 s step); the pooled logins go first so the cleanup logs in anew.
@@ -879,7 +880,10 @@ async fn a_slow_first_member_does_not_use_up_the_cleanup_of_its_file() {
     let opts = telepy_server::device_keys::CleanupOptions { device_keys: true, device: true };
     let cleanup = wait::within("the cleanup", Duration::from_secs(60), telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[], &Default::default())).await;
     let report: Vec<(String, bool)> = cleanup.accounts.iter().map(|a| (a.account.clone(), a.error.is_some())).collect();
-    assert_eq!(report, [("nat".to_string(), false), ("ops".to_string(), false)], "{:?}", cleanup.accounts);
+    // nat 登不進去，它自己檔裡那份服務金鑰清不到：照實說（共用檔照樣由 ops 清好）。/ nat cannot log in, so the service
+    // key in its own file cannot be cleaned: that is said (ops still cleans the shared file).
+    assert_eq!(report, [("nat".to_string(), true), ("ops".to_string(), false)], "{:?}", cleanup.accounts);
+    assert!(boxm.authorized_keys("nat").contains(&telepy_server::ssh::tunnel_keys::bare(&service)), "nat's own file was out of reach");
     let admin = boxm.admin_authorized_keys();
     assert!(!admin.contains(&bare) && admin.starts_with("# admins only\n"), "ops cleaned the shared file: {admin}");
 }
@@ -1224,4 +1228,268 @@ async fn a_tunnel_key_in_another_devices_file_is_named() {
     let rows = r.json["view"]["accounts"][0]["rows"].as_array().unwrap().clone();
     let row = rows.iter().find(|r| !r["device_of"].as_array().unwrap().is_empty()).unwrap_or_else(|| panic!("no tunnel key row: {}", r.text));
     assert_eq!((row["device_of"][0]["id"].is_null(), row["device_of"][0]["name"].is_null()), (true, true), "{}", r.text);
+}
+
+/// 一般帳號升成 Windows 管理員：它的金鑰搬到共用檔，自己檔裡那份拿掉（手動加的那行與服務金鑰留著）；之後撤銷、再降級，
+/// 撤銷的金鑰不會因為 sshd 又讀起自己的檔而重新讓人登入（#661 後續）。
+/// A plain account becomes a Windows administrator: its key moves to the shared file and leaves its own file (a
+/// hand-added line and the service key stay); revoked and then demoted, the revoked key does not let anyone in again
+/// once sshd reads the own file again (#661 follow-up).
+#[tokio::test]
+async fn a_promoted_administrators_revoked_key_does_not_come_back_on_demotion() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let opts = common::lab::MachineOpts { pretend_windows: true, windows_admins: &["ops"], ..Default::default() };
+    let boxm = lab.machine_with("winpromo", &[("nat", &[&lab.service]), ("ops", &[&lab.service])], opts).await;
+    boxm.account_home("nat");
+    boxm.account_home("ops");
+    std::fs::write(boxm.admin_authorized_keys_path(), "# admins only\n").unwrap();
+    let dev = lab.device(&alice, "winpromo", &boxm).await;
+    let nat = lab.username(&alice, &dev, "nat").await;
+    lab.username(&alice, &dev, "ops").await;
+    let alice_key = key_id(&lab, &alice).await;
+    let r = lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [nat]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let sync = || async {
+        lab.app.state.device_keys.forget_platform(dev.reverse_port.into());
+        lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await
+    };
+    sync().await;
+    let bare = alice.key.bare();
+    assert!(boxm.authorized_keys("nat").contains(&bare), "nat is a plain account: {}", boxm.authorized_keys("nat"));
+    let hand = fake_ed25519(310, "by-hand");
+    let own_path = boxm.home.join("nat/.ssh/authorized_keys");
+    std::fs::write(&own_path, format!("{}{hand}\n", boxm.authorized_keys("nat"))).unwrap();
+    let file_of = || async {
+        let v: Option<Option<String>> = sqlx::query_scalar("SELECT file FROM telepy_device_key_installed WHERE tunnel_id = ? AND username = 'nat'").bind(dev.tunnel_id).fetch_optional(&lab.app.state.db.read).await.unwrap();
+        v.flatten().unwrap_or_default()
+    };
+    let stranded = || async {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_device_key_stranded WHERE tunnel_id = ?").bind(dev.tunnel_id).fetch_one(&lab.app.state.db.read).await.unwrap();
+        n
+    };
+
+    // 升級：金鑰到共用檔，自己檔裡那份走了，手動那行留著；留在檔裡的紀錄交代完。/ Promoted: the key is in the shared
+    // file, the own file's copy is gone, the hand-added line stays; the stranded record is settled.
+    boxm.set_windows_admins(&["nat", "ops"]);
+    wait::until_async("nat's key to move to the shared file", LIMIT, async || {
+        sync().await;
+        boxm.admin_authorized_keys().contains(&bare) && !boxm.authorized_keys("nat").contains(&bare) && stranded().await == 0
+    })
+    .await;
+    assert!(file_of().await.ends_with("ssh/administrators_authorized_keys"), "{}", file_of().await);
+    assert!(boxm.authorized_keys("nat").contains(&hand), "a hand-added line stays: {}", boxm.authorized_keys("nat"));
+    assert_eq!(lab.laptop_exec(&alice, &[(Hop::Tunnel(&dev), "nat")], "whereami").await.stdout, "nat@winpromo");
+
+    // 撤銷，然後降級：自己的檔又被讀了，撤銷的金鑰不在裡面、登不進去。/ Revoked, then demoted: the own file is read again,
+    // the revoked key is not in it and cannot log in.
+    let r = lab.app.delete(&path(dev.tunnel_id, &format!("device-keys/{alice_key}")), Some(&alice.token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    wait::until_async("the revoked key to leave the shared file", LIMIT, async || {
+        sync().await;
+        !boxm.admin_authorized_keys().contains(&bare)
+    })
+    .await;
+    boxm.set_windows_admins(&["ops"]);
+    sync().await;
+    assert!(!boxm.authorized_keys("nat").contains(&bare), "{}", boxm.authorized_keys("nat"));
+    assert!(!lab.laptop_exec(&alice, &[(Hop::Tunnel(&dev), "nat")], "whereami").await.ok, "the revoked key must not log in after the demotion");
+}
+
+/// 刪通道時，每把金鑰從 Telepy 記著寫進去的那個檔清：升級還沒被同步看到時，帳號自己檔裡那份也清掉；降級還沒被看到時，
+/// 帳號自己檔裡手動加的同一把金鑰留著（以前照帳號現在讀的檔清，兩種都錯）。
+/// On a tunnel delete each key is cleaned from the file Telepy recorded writing it to: with a promotion no sync has
+/// seen, the own file's copy goes too; with a demotion no sync has seen, a hand-added copy of the key in the own file
+/// stays (cleaning by the file the account reads now got both wrong).
+#[tokio::test]
+async fn a_delete_cleans_each_key_from_the_file_it_was_written_to() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let alice_key = key_id(&lab, &alice).await;
+    let bare = alice.key.bare();
+    let cleanup = async |dev: &common::lab::Device| {
+        lab.app.state.device_keys.forget_platform(dev.reverse_port.into());
+        let tunnel = telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap();
+        let opts = telepy_server::device_keys::CleanupOptions { device_keys: true, device: true };
+        wait::within("the cleanup", Duration::from_secs(60), telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[], &Default::default())).await
+    };
+
+    // 升級沒被看到：nat 原本是一般帳號，金鑰在它自己的檔。/ An unseen promotion: nat was plain, the key in its own file.
+    let opts = common::lab::MachineOpts { pretend_windows: true, windows_admins: &["ops"], ..Default::default() };
+    let up = lab.machine_with("winup", &[("nat", &[&lab.service]), ("ops", &[&lab.service])], opts).await;
+    up.account_home("nat");
+    up.account_home("ops");
+    std::fs::write(up.admin_authorized_keys_path(), "# admins only\n").unwrap();
+    let dev = lab.device(&alice, "winup", &up).await;
+    let nat = lab.username(&alice, &dev, "nat").await;
+    lab.username(&alice, &dev, "ops").await;
+    lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [nat]})).await;
+    lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    assert!(up.authorized_keys("nat").contains(&bare), "{}", up.authorized_keys("nat"));
+    up.set_windows_admins(&["nat", "ops"]);
+    let c = cleanup(&dev).await;
+    assert!(!up.authorized_keys("nat").contains(&bare), "the own file's copy is cleaned: {}", up.authorized_keys("nat"));
+    assert_eq!(c.keys_left, 0, "{:?}", c.accounts);
+
+    // 降級沒被看到：nat 原本是管理員，金鑰在共用檔；nat 自己的檔裡有人手動放了同一把。/ An unseen demotion: nat was an
+    // administrator, the key in the shared file; someone put the same key in nat's own file by hand.
+    let opts = common::lab::MachineOpts { pretend_windows: true, windows_admins: &["nat", "ops"], ..Default::default() };
+    let down = lab.machine_with("windown", &[("nat", &[&lab.service]), ("ops", &[&lab.service])], opts).await;
+    down.account_home("nat");
+    down.account_home("ops");
+    std::fs::write(down.admin_authorized_keys_path(), "# admins only\n").unwrap();
+    let dev = lab.device(&alice, "windown", &down).await;
+    let nat = lab.username(&alice, &dev, "nat").await;
+    lab.username(&alice, &dev, "ops").await;
+    lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [nat]})).await;
+    lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    assert!(down.admin_authorized_keys().contains(&bare), "{}", down.admin_authorized_keys());
+    let own_path = down.home.join("nat/.ssh/authorized_keys");
+    std::fs::write(&own_path, format!("{}{}\n", down.authorized_keys("nat"), alice.key.public)).unwrap();
+    down.set_windows_admins(&["ops"]);
+    let c = cleanup(&dev).await;
+    assert!(!down.admin_authorized_keys().contains(&bare), "ops cleaned the shared file: {}", down.admin_authorized_keys());
+    assert!(down.authorized_keys("nat").contains(&bare), "the hand-added copy stays: {}", down.authorized_keys("nat"));
+    assert_eq!(c.keys_left, 0, "{:?}", c.accounts);
+}
+
+/// 已知是 Windows 的裝置上平台探測失敗（SFTP 照常）：分不出誰是管理員，新的金鑰不往任何檔寫，面板說為什麼；探測恢復後
+/// 裝到共用檔。以前會寫進帳號自己的檔（管理員的 sshd 不讀它）。
+/// The platform probe fails on a device known to be Windows (SFTP still works): who is an administrator cannot be
+/// told, so a new key is written nowhere and the panel says why; once the probe works it goes to the shared file. It
+/// used to land in the account's own file, which an administrator's sshd never reads.
+#[tokio::test]
+async fn a_failed_probe_on_a_windows_device_writes_no_key_to_a_guessed_file() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let opts = common::lab::MachineOpts { pretend_windows: true, windows_admins: &["nat", "ops"], ..Default::default() };
+    let boxm = lab.machine_with("winprobe", &[("nat", &[&lab.service]), ("ops", &[&lab.service])], opts).await;
+    boxm.account_home("nat");
+    boxm.account_home("ops");
+    std::fs::write(boxm.admin_authorized_keys_path(), "# admins only\n").unwrap();
+    let dev = lab.device(&alice, "winprobe", &boxm).await;
+    let nat = lab.username(&alice, &dev, "nat").await;
+    let ops = lab.username(&alice, &dev, "ops").await;
+    let alice_key = key_id(&lab, &alice).await;
+    lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [nat]})).await;
+    let sync = || async {
+        lab.app.state.device_keys.forget_platform(dev.reverse_port.into());
+        lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await
+    };
+    sync().await;
+    assert!(boxm.admin_authorized_keys().contains(&alice.key.bare()), "{}", boxm.admin_authorized_keys());
+
+    boxm.set_probe_fails(true);
+    let second = lab.keygen("alice-2");
+    let r = lab.app.post("/api/reverse/user/keys", Some(&alice.token), json!({"host_friendly_name": "alice-2", "key": second.public})).await;
+    assert!(r.status.is_success(), "{}", r.text);
+    let second_id = r.json["id"].as_i64().unwrap();
+    // 第二把只給 ops：ops 在共用檔還沒有任何紀錄，只能靠「這台是 Windows」的跡象認出來。/ The second key is for ops
+    // only, which has no record in the shared file yet: only the device's signs of Windows tell.
+    let r = lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [second_id], "accounts": [ops]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = sync().await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(!boxm.authorized_keys("ops").contains(&second.bare()), "not in a guessed own file: {}", boxm.authorized_keys("ops"));
+    assert!(!boxm.admin_authorized_keys().contains(&second.bare()), "{}", boxm.admin_authorized_keys());
+    let status = r.json["sync"].as_array().unwrap_or_else(|| panic!("{}", r.text)).iter().find(|s| s["username"] == "ops").cloned().unwrap_or_else(|| panic!("{}", r.text));
+    assert!(status["error"].as_str().unwrap_or_default().contains("Windows administrator"), "the panel says why: {status}");
+    assert_eq!(r.json["platform"]["held"], true, "the panel says changes wait: {}", r.json["platform"]);
+
+    boxm.set_probe_fails(false);
+    wait::until_async("the key to reach the shared file once the probe works", LIMIT, async || {
+        sync().await;
+        boxm.admin_authorized_keys().contains(&second.bare())
+    })
+    .await;
+    assert!(!boxm.authorized_keys("ops").contains(&second.bare()), "{}", boxm.authorized_keys("ops"));
+}
+
+/// 升級之後自己檔裡那份沒清掉（那一步失敗），接著帳號被移出這條通道、金鑰也撤銷了：留在自己檔裡的那份照樣會再試，檔案能讀
+/// 了就清掉。以前帳號一離開就再也不試，之後降級時那份又生效。
+/// After a promotion the own file's copy could not be cleaned (that step failed), then the account left the tunnel and
+/// the key was revoked: the copy left in the own file is still retried and goes once the file can be read. It used to
+/// be dropped with the account, and would count again after a later demotion.
+#[tokio::test]
+async fn an_own_file_cleanup_that_failed_is_retried_after_the_account_left() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let opts = common::lab::MachineOpts { pretend_windows: true, windows_admins: &["ops"], ..Default::default() };
+    let boxm = lab.machine_with("winretry", &[("nat", &[&lab.service]), ("ops", &[&lab.service])], opts).await;
+    boxm.account_home("nat");
+    boxm.account_home("ops");
+    std::fs::write(boxm.admin_authorized_keys_path(), "# admins only\n").unwrap();
+    let dev = lab.device(&alice, "winretry", &boxm).await;
+    let nat = lab.username(&alice, &dev, "nat").await;
+    lab.username(&alice, &dev, "ops").await;
+    let alice_key = key_id(&lab, &alice).await;
+    lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [nat]})).await;
+    let sync = || async {
+        lab.app.state.device_keys.forget_platform(dev.reverse_port.into());
+        lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await
+    };
+    sync().await;
+    let bare = alice.key.bare();
+    let own_path = boxm.home.join("nat/.ssh/authorized_keys");
+    let own_text = boxm.authorized_keys("nat");
+    assert!(own_text.contains(&bare), "{own_text}");
+    let stranded = || async {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_device_key_stranded WHERE tunnel_id = ?").bind(dev.tunnel_id).fetch_one(&lab.app.state.db.read).await.unwrap();
+        n
+    };
+
+    // nat 的檔讀不到（變成目錄），升成管理員：金鑰到共用檔，自己檔裡那份記成留著。/ nat's file cannot be read (a
+    // directory now) and nat is promoted: the key reaches the shared file, the own file's copy is recorded as left.
+    std::fs::remove_file(&own_path).unwrap();
+    std::fs::create_dir(&own_path).unwrap();
+    boxm.set_windows_admins(&["nat", "ops"]);
+    wait::until_async("the key to reach the shared file", LIMIT, async || {
+        sync().await;
+        boxm.admin_authorized_keys().contains(&bare)
+    })
+    .await;
+    assert_eq!(stranded().await, 1, "the own file's copy waits to be cleaned");
+
+    // 撤銷、nat 離開這條通道；檔案又能讀了：那份照樣被清掉。/ Revoked, nat leaves the tunnel; the file is readable again:
+    // the copy is still cleaned.
+    let r = lab.app.delete(&path(dev.tunnel_id, &format!("device-keys/{alice_key}")), Some(&alice.token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = lab.app.delete(&format!("/api/reverse/server/usernames/{nat}"), Some(&alice.token)).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text);
+    // 共用檔先清好（nat 的紀錄跟著走），自己的檔還是讀不到：之後 nat 名下只剩留在自己檔裡的那筆。/ The shared file is
+    // cleaned first (nat's record goes with it) while the own file still cannot be read: all nat has left is the
+    // stranded copy.
+    wait::until_async("the revoked key to leave the shared file", LIMIT, async || {
+        sync().await;
+        !boxm.admin_authorized_keys().contains(&bare)
+    })
+    .await;
+    let installed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_device_key_installed WHERE tunnel_id = ?").bind(dev.tunnel_id).fetch_one(&lab.app.state.db.read).await.unwrap();
+    assert_eq!((installed, stranded().await), (0, 1), "only the stranded copy is left");
+    sync().await;
+    std::fs::remove_dir(&own_path).unwrap();
+    std::fs::write(&own_path, &own_text).unwrap();
+    wait::until_async("the own file's copy to be cleaned after nat left", LIMIT, async || {
+        sync().await;
+        stranded().await == 0
+    })
+    .await;
+    assert!(!boxm.authorized_keys("nat").contains(&bare), "{}", boxm.authorized_keys("nat"));
+    assert!(!boxm.admin_authorized_keys().contains(&bare), "{}", boxm.admin_authorized_keys());
 }
