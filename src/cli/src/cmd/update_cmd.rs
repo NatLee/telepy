@@ -79,7 +79,7 @@ pub(crate) fn update_cmd(a: UpdateArgs) -> Result<i32> {
     // uses comes in the release archive and lives beside telepy.exe.
     if let Some(dll) = update::extract_named(archive, name, wintun::DLL) {
         if let Err(e) = wintun::install(&exe, &dll) {
-            ui::say(ui::Mark::Warn, &format!("telepy was updated, but {} beside it was not ({e:#}); telepy vpn gets it again when it needs it.", wintun::DLL));
+            ui::say(ui::Mark::Warn, &format!("telepy was updated, but {} beside it was not ({e:#}). If another program's {} sits there, keep telepy.exe in a folder of its own.", wintun::DLL, wintun::DLL));
         }
     }
     ui::say_out(ui::Mark::Ok, &format!("Updated {} from {VERSION} to {version} ({reported}).", exe.display()));

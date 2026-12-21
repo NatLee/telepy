@@ -1094,7 +1094,7 @@ Step 'Join (Windows): deleting the administrator''s tunnel removes its task and 
     $seen
 }
 
-Step 'CLI: uninstall on Windows (telepy.exe goes; the folder and its PATH entry stay while telepy-carrier.exe is there)' {
+Step 'CLI: uninstall on Windows (telepy.exe goes; the folder and its PATH entry stay while telepy-carrier.exe is there; another program''s wintun.dll stays)' {
     # 隔離：假的 LOCALAPPDATA / 家目錄 / 設定目錄，系統服務不碰；只有使用者 PATH 是真的（測完還原）。
     # Isolated: a fake LOCALAPPDATA / home / config dir, the system service untouched; only the user PATH is real
     # (restored afterwards).
@@ -1105,8 +1105,10 @@ Step 'CLI: uninstall on Windows (telepy.exe goes; the folder and its PATH entry 
     $orig = [string]$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
     $onPath = { @(([string]$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')) -split ';') -contains $dir }
     $run = {
+        param([byte[]]$ForeignDll)
         Copy-Item $Telepy "$dir\telepy.exe" -Force
-        Copy-Item (Join-Path (Split-Path $Telepy) 'wintun.dll') $dir -Force -ErrorAction SilentlyContinue
+        if ($ForeignDll) { [IO.File]::WriteAllBytes("$dir\wintun.dll", $ForeignDll) }
+        else { Copy-Item (Join-Path (Split-Path $Telepy) 'wintun.dll') $dir -Force -ErrorAction SilentlyContinue }
         $psi = [Diagnostics.ProcessStartInfo]::new("$dir\telepy.exe", 'uninstall --yes')
         $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
         foreach ($n in 'HOME', 'USERPROFILE') { $psi.Environment[$n] = "$fake\home" }
@@ -1122,9 +1124,13 @@ Step 'CLI: uninstall on Windows (telepy.exe goes; the folder and its PATH entry 
         # 1. 網頁裝的 carrier 還在：telepy.exe 走，資料夾與 PATH 留著。/ The web's carrier is there: telepy.exe goes,
         #    the folder and the PATH entry stay.
         [IO.File]::WriteAllText("$dir\telepy-carrier.exe", 'stand-in')
-        $out1 = & $run
+        # 旁邊的 wintun.dll 是別的程式的：留著。/ The wintun.dll beside it is another program's: it stays.
+        $foreign = [Text.Encoding]::ASCII.GetBytes('MZ another program''s driver')
+        $out1 = & $run $foreign
         WaitFor 'telepy.exe to be removed (carrier kept)' 30 { if (-not (Test-Path "$dir\telepy.exe")) { 'gone' } } | Out-Null
         Must (Test-Path "$dir\telepy-carrier.exe") "the carrier went too:`n$out1"
+        Must ((Test-Path "$dir\wintun.dll") -and ([Convert]::ToBase64String([IO.File]::ReadAllBytes("$dir\wintun.dll")) -eq [Convert]::ToBase64String($foreign))) "another program's wintun.dll was deleted or changed:`n$out1"
+        Remove-Item -LiteralPath "$dir\wintun.dll" -Force
         Must (& $onPath) "the PATH entry went while the carrier is there:`n$out1"
         # 2. 沒有 carrier：資料夾與 PATH 都走（一般 PATH 字串，`\\?\` 前綴不能讓比對失敗）。/ No carrier: the folder and
         #    the PATH entry go (plain paths: a `\\?\` prefix must not break the comparison).

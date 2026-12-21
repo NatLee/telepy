@@ -397,8 +397,10 @@ pub fn replace(exe: &Path, bytes: &[u8]) -> Result<String> {
             return Err(writable_hint(exe, e));
         }
         if let Err(e) = std::fs::rename(&new, exe) {
-            let _ = std::fs::rename(&old, exe);
             let _ = std::fs::remove_file(&new);
+            if std::fs::rename(&old, exe).is_err() || !exe.exists() {
+                bail!("putting the new telepy at {} failed ({e}), and the one you had could not be put back: it is {}", exe.display(), old.display());
+            }
             return Err(writable_hint(exe, e));
         }
     }
@@ -431,11 +433,16 @@ pub fn replace(exe: &Path, bytes: &[u8]) -> Result<String> {
             if cfg!(windows) {
                 let _ = std::fs::remove_file(exe);
             }
-            let _ = std::fs::rename(&old, exe);
+            let back = std::fs::rename(&old, exe);
             let why = match other {
                 Ok(out) => format!("it exited with {} ({})", out.status, String::from_utf8_lossy(&out.stderr).trim()),
                 Err(e) => e.to_string(),
             };
+            // 換回去也失敗：照實說舊的那份在哪，不說「留著原本那份」。/ Putting it back failed too: say where the old one
+            // is instead of claiming it was kept.
+            if back.is_err() || !exe.exists() {
+                bail!("the new binary didn't start ({why}), and the one you had could not be put back at {}: it is {}", exe.display(), old.display());
+            }
             bail!("the new binary didn't start ({why}); kept the one you had")
         }
     }

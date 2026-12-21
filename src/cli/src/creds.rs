@@ -72,8 +72,14 @@ pub fn config_dir() -> PathBuf {
     home_dir().join(".config").join("telepy")
 }
 
+/// 家目錄（`~/.ssh` 就在這裡）。Windows 上先看 `USERPROFILE`：Windows 的 OpenSSH 讀的是 `%USERPROFILE%\.ssh`，不管 `HOME`
+/// 是什麼（Git Bash 會設 `HOME`，有時還是 `/c/Users/…` 這種 MSYS 的寫法）。其他系統照舊看 `HOME`。
+/// The home folder (where `~/.ssh` is). On Windows `USERPROFILE` comes first: Windows' OpenSSH reads
+/// `%USERPROFILE%\.ssh` whatever `HOME` says (Git Bash sets `HOME`, sometimes as an MSYS path like `/c/Users/…`).
+/// Elsewhere `HOME`, as before.
 pub fn home_dir() -> PathBuf {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+    let order: [&str; 2] = if cfg!(windows) { ["USERPROFILE", "HOME"] } else { ["HOME", "USERPROFILE"] };
+    order.iter().find_map(|k| std::env::var_os(k).filter(|v| !v.is_empty())).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
 pub(crate) fn write_private(path: &std::path::Path, data: &str) -> Result<()> {
