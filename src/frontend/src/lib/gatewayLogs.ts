@@ -32,6 +32,10 @@ export const EVENT_KINDS: Record<string, EventKind> = {
     carrier_updated: { key: "logs.event.carrier_updated", tone: "outline", category: "change" },
     carrier_update_failed: { key: "logs.event.carrier_update_failed", tone: "warning", category: "problem" },
     service_extra_removed: { key: "logs.event.service_extra_removed", tone: "outline", category: "change" },
+    // Telepy 在裝置上代跑重新加入（`telepy rejoin --now`）。/ Telepy running a rejoin on the device (`telepy rejoin --now`).
+    rejoin_started: { key: "logs.event.rejoin_started", tone: "outline", category: "change" },
+    rejoin_finished: { key: "logs.event.rejoin_finished", tone: "success", category: "change" },
+    rejoin_failed: { key: "logs.event.rejoin_failed", tone: "warning", category: "problem" },
     disconnect: { key: "logs.event.disconnect", tone: "secondary", category: "connection" },
     preauth_close: { key: "logs.event.preauth_close", tone: "outline", category: "connection" },
     recovered: { key: "logs.event.recovered", tone: "success", category: "connection" },

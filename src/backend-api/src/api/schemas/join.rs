@@ -38,6 +38,38 @@ pub struct JoinTicket {
     pub same_machine_as: Option<SameMachineTunnel>,
     pub created_at: String,
     pub expires_at: String,
+    /// Telepy running this command on the device for the owner (`POST /api/reverse/server/{id}/rejoin/run`); null when the owner pastes it
+    pub run: Option<RejoinRun>,
+}
+
+#[derive(ToSchema)]
+#[schema(description = "Telepy running a rejoin on the device. Never the token, never the folder on the device")]
+pub struct RejoinRun {
+    /// starting | running | finished | failed | unknown (never tried again by itself)
+    pub state: String,
+    /// The login account Telepy ran it as
+    pub account: String,
+    /// system | user
+    pub level: String,
+    /// Why it did not succeed: launch_unknown (its start was not seen; still followed) | launch_failed | device_changed | install_failed | secure_http_unavailable (no HTTP tool that keeps the token off a command line; nothing installed) | not_verified | timeout | restarted
+    pub code: Option<String>,
+    /// The end of the script's output (at most 4 KiB; join tokens and the values of ARG= / PROXY_COMMAND= / PROXY_JUMP= / HTTP_PROXY= masked)
+    pub log_tail: Option<String>,
+    /// done | left | pending: whether the temporary folder on the device was removed (the token and the script are removed by the device itself)
+    pub cleanup: String,
+}
+
+#[derive(ToSchema)]
+#[schema(description = "Telepy started the rejoin on the device; follow it with GET /api/reverse/join/{id}")]
+pub struct RejoinRunStarted {
+    pub id: String,
+    /// waiting at first
+    pub phase: String,
+    pub expires_at: String,
+    /// The tunnel being rejoined
+    pub rejoin: i64,
+    pub tunnel_name: String,
+    pub run: RejoinRun,
 }
 
 #[derive(ToSchema)]

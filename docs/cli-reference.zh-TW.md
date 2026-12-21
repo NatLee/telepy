@@ -62,6 +62,7 @@
 | `telepy keys check <target>` | 一關一關檢查 `telepy ssh` 進不進得去；`--yes` 把你的金鑰放上裝置那個帳號的清單，`--json` | `tunnels:read`（`--yes`：`ssh:exec`） |
 | `telepy join --print` | 發一個加入裝置的一次性指令，單獨印在標準輸出；`--name`、`--via auto\|ssh\|web`、`--no-sudo` 或 `--windows`、`--wait`、`--json` | `tunnels:join` |
 | `telepy join status <id>` / `wait <id>` / `cancel <id>` | 加入指令到哪一步了；等到裝置加入；取消還沒人用過的；`status --json` | `tunnels:join` |
+| `telepy rejoin <tunnel> --now` | 由 Telepy 透過通道在裝置上執行那次重新加入（只限擁有者；Linux 與 OpenWrt）；不會重試 | `tunnels:join`、`ssh:exec` |
 | `telepy rejoin <tunnel> --print` | 在那條通道的裝置上用它自己的金鑰重新裝好通道的指令（只限擁有者）；`--no-sudo` 或 `--windows`、`--wait`、`--json` | `tunnels:join` |
 | `telepy doctor` | 檢查伺服器、登入、scope、到期日、本機的 ssh 工具與版本 | — |
 | `telepy update` | 更新 telepy；`--check`、`--to <version>` | — |
@@ -79,7 +80,7 @@
 - Telepy 不接受這個登入（HTTP 401：token 過期、被撤銷或打錯）時以 3 結束，讓 CI 分得出「該換 token」。
 - Telepy 接受了但不准這個請求（HTTP 403：少了 scope、功能或權限）時以 4 結束。
 - `vpn` 按 Ctrl+C 結束是 0；有人在即時連線頁按了結束（你自己按的也算）是 **5**；連線因為權限被拿掉或功能被關掉而收掉是 4。5 不拿來表示別的事，所以顧著 VPN 的程式分得出「被要求停下來」和「故障」：systemd 單元用 `Restart=on-failure` 時加上 `RestartPreventExitStatus=4 5`，shell 迴圈遇到它們就停。只有確定是它自己那一條才算數：「結束」跟它的連線斷掉發生在同一刻，而且被結束的那條連線活的時間跟它的一樣長。其他情況都當成網路斷線，照舊重連。
-- `join --wait` 和 `join wait` 在 Telepy 經通道登入成功時以 0 結束；加入失敗、過期或 Telepy 已經不認得這個指令時以 1 結束；按 Ctrl+C 以 130 結束，指令照樣能用。沒給 `--print` 的 `join` 和 `rejoin` 以 2 結束。
+- `join --wait` 和 `join wait` 在 Telepy 經通道登入成功時以 0 結束；加入失敗、過期或 Telepy 已經不認得這個指令時以 1 結束；按 Ctrl+C 以 130 結束，指令照樣能用。沒給 `--print` 的 `join`，以及 `--print`、`--now` 都沒給的 `rejoin`，以 2 結束。`rejoin --now` 驗證成功時以 0 結束；失敗、被拒（離線、平台、登入規則）或看不出結果時以 1 結束。
 - Telepy 的其他錯誤一律以 1 結束，並印出伺服器的訊息。
 
 ## 環境變數

@@ -29,6 +29,7 @@ telepy join status <id>                    # waiting, registered, connected, ver
 telepy join wait <id>                      # follow it again, e.g. after Ctrl+C
 telepy join cancel <id>                    # only while nobody has used it
 telepy rejoin box --print                  # set box's tunnel up again on its device, with its own key
+telepy rejoin box --now                    # have Telepy run it on box, through box's own tunnel
 ```
 
 The command is the one **Tunnels → Create Tunnel → One command** gives you on the web, so [One-command device join](device-join.md) explains what it does on the device. It works once and expires after 30 minutes. Only the command goes to standard output, so `telepy join --print | pbcopy` copies just that line; the id, when it expires and whether it needs sudo go to standard error. `--json` prints `id`, `expires_at`, `level`, `transport`, `tunnel` and `command`, nothing else. The command holds a one-time secret, so keep it out of logs until it has been used. `--via ssh` or `--via web` keeps the device to one of Telepy's ports; the default is `auto`.
@@ -36,6 +37,8 @@ The command is the one **Tunnels → Create Tunnel → One command** gives you o
 `--wait` and `telepy join wait` exit 0 once Telepy has logged in through the tunnel, and 1 when the join failed or expired. Ctrl+C stops waiting and leaves the command working. A join command survives a restart of the Telepy server. If Telepy stops knowing one before it expires (it was cancelled, or an older server that kept join commands in memory restarted), the wait says it can't tell how it went rather than calling it a failure, and for a rejoin it shows how the tunnel is doing now.
 
 `telepy rejoin <tunnel>` is for a device whose tunnel broke. Its command only accepts that tunnel's key: it never adds a tunnel and never changes the key. When Telepy last saw the tunnel running as a user service, the command comes without sudo, and it says so. Only the tunnel's owner can rejoin it.
+
+`telepy rejoin <tunnel> --now` has Telepy run that rejoin on the device itself, through the tunnel it is about to replace. It works for Linux and OpenWrt devices. Telepy logs in as root for a system service, or as the account that runs a user service, and that account must be one of the tunnel's login accounts. The token goes to the device in a private file, never on a command line. The tunnel restarts while it runs, and the new service is only counted once it logs in with this rejoin's tag. It runs once and is never retried. When it fails, the CLI prints the last lines from the device and `telepy rejoin <tunnel> --print` as the way back. It needs `ssh:exec` as well as `tunnels:join`.
 
 Join commands need the `tunnels:join` scope. The browser sign-in asks for it, but the approval page leaves it unticked: tick it when you run `telepy login`, or use an API token with `tunnels:join` (or `tunnels:manage`). Without it, `telepy join` says which command gets it.
 

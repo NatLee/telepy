@@ -12,6 +12,9 @@ use super::*;
 
 /// 等的時候多久問一次（跟網頁的加入面板一樣）。/ How often a wait asks (as the web's join panel does).
 const POLL: Duration = Duration::from_secs(2);
+/// 驗證之後最多等 Telepy 從裝置收回紀錄多久（總時間，不是次數）。/ How long, all together, to wait after the check for
+/// Telepy to collect the device's log.
+const SETTLE_WAIT: Duration = Duration::from_secs(120);
 /// 一次查詢最多等多久。/ How long one look may take.
 const LOOK_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -22,6 +25,91 @@ pub(crate) fn api_transport(via: &str) -> &'static str {
         "ssh" => "ssh",
         _ => "auto",
     }
+}
+
+/// Telepy 在裝置上代跑的那一份（`run`）結束了沒有成功：失敗，或看不出結果。純函式。/ Whether the run Telepy does on
+/// the device (`run`) is over without success: failed, or its outcome unknown. Pure.
+pub(crate) fn run_over(t: &Value) -> bool {
+    // 「啟動有沒有成功看不出來」不算結束：Telepy 還在跟，可能晚點看到它開始。/ "Whether the launch worked can't be
+    // told" is not the end: Telepy goes on following and may still see it start.
+    match t.at("run").at("state").as_str() {
+        Some("failed") => true,
+        Some("unknown") => t.at("run").at("code").as_str() != Some("launch_unknown"),
+        _ => false,
+    }
+}
+
+/// 代跑的票還沒驗證時，那一步怎麼說（沒有代跑 = None）。純函式。/ What a run ticket's step says before it is
+/// verified (None when Telepy isn't running it). Pure.
+pub(crate) fn run_step(t: &Value) -> Option<(ui::Mark, String)> {
+    let run = t.at("run");
+    let state = run.at("state").as_str()?;
+    if s(t, "phase") == "verified" {
+        return None;
+    }
+    let who = match (run.at("account").as_str(), run.at("level").as_str()) {
+        (Some(a), Some(l)) => format!(" as {a} ({l} service)"),
+        (Some(a), None) => format!(" as {a}"),
+        _ => String::new(),
+    };
+    let code = run.at("code").as_str().map(|c| format!(" ({c})")).unwrap_or_default();
+    Some(match (state, s(t, "phase")) {
+        ("failed", _) => (ui::Mark::Bad, format!("The join failed on the device{code}.")),
+        ("unknown", _) => (ui::Mark::Bad, format!("Telepy can't tell how the join on the device went{code}.")),
+        (_, "waiting") => (ui::Mark::Off, format!("Running the join on the device{who}.")),
+        _ => return None,
+    })
+}
+
+/// 代跑被拒（409 等）時說的話，附回頭路：在裝置上自己跑的那一行。純函式。/ What a refused run says (409 and such), with
+/// the way back: the line to run on the device yourself. Pure.
+pub(crate) fn now_refusal(body: &Value, tunnel: &str) -> String {
+    let said = body.at("error").as_str().or_else(|| body.at("detail").as_str()).unwrap_or("Telepy can't run the rejoin on this device.");
+    let why = match s(body, "code") {
+        "device_offline" => "The device is offline, so Telepy can't reach it through its tunnel.",
+        "platform" => "Telepy runs the rejoin itself on Linux and OpenWrt devices only.",
+        "needs_root" => "The tunnel runs as a system service, and Telepy can't log in to the device as root.",
+        "unknown_owner" => "Telepy can't log in as the account that runs the tunnel's service.",
+        "unknown_level" => "Telepy can't tell which service runs the tunnel on the device.",
+        "busy" => "Something else is changing this tunnel's service on the device right now; try again in a minute.",
+        "no_public_url" => "Telepy has no public address set, so it can't point the device back at itself.",
+        _ => "",
+    };
+    let mut text = said.to_string();
+    if !why.is_empty() && !said.contains(why) {
+        text = format!("{why}\n{said}");
+    }
+    format!("{text}\nRun it on the device yourself instead: telepy rejoin {tunnel} --print")
+}
+
+/// 代跑收尾了沒有（成功、失敗或看不出結果）；沒有代跑也算。純函式。/ Whether a run settled (finished, failed or
+/// unknown); a ticket without a run counts as settled. Pure.
+pub(crate) fn run_settled(t: &Value) -> bool {
+    !matches!(t.at("run").at("state").as_str(), Some("starting" | "running")) && t.at("run").at("code").as_str() != Some("launch_unknown")
+}
+
+/// 代跑的最後結果決定結束碼：驗證過就成功，就算前面等的時候查詢失敗過。純函式。/ A run's final state decides the
+/// exit: verified is success even when a look failed earlier while waiting. Pure.
+pub(crate) fn now_succeeded(last: Option<&Value>, waited: bool) -> bool {
+    match last {
+        Some(t) => s(t, "phase") == "verified" && !matches!(t.at("run").at("state").as_str(), Some("failed")),
+        None => waited,
+    }
+}
+
+/// `--now` 會重啟一條通道，所以名稱與 id 不能有兩種讀法：一條通道叫 `42`、另一條的 id 是 42 時拒絕。純函式。
+/// `--now` restarts a tunnel, so its name can't read two ways: refused when one tunnel is called `42` and another's id
+/// is 42. Pure.
+pub(crate) fn ambiguous_number(tunnels: &[Value], raw: &str) -> Option<String> {
+    let id = raw.trim().parse::<i64>().ok()?;
+    let by_name = tunnels.iter().find(|t| name_of(t) == raw.trim())?;
+    let by_id = tunnels.iter().find(|t| t.at("id").as_i64() == Some(id))?;
+    (by_name.at("id") != by_id.at("id")).then(|| format!("'{raw}' is the name of tunnel #{} and the id of '{}': name the tunnel the other way to be sure which one restarts.", by_name.at("id"), name_of(by_id)))
+}
+
+/// 代跑的開頭警告（stderr）。純函式。/ The warning before a run (standard error). Pure.
+pub(crate) fn now_warning(tunnel: &str) -> String {
+    format!("Rejoining {tunnel} on its device now. Its tunnel restarts; if the new service can't connect, the device stays offline until someone runs the command on it. This runs once and is never retried.")
 }
 
 /// 檢查使用者給的票 id：伺服器發的是英數字（現在 12 個）。其他字元一律拒絕——id 會接在網址路徑後面，`../` 會讓
@@ -104,6 +192,9 @@ pub(crate) fn step(t: &Value) -> (ui::Mark, String) {
     let name = t.at("tunnel_name").as_str().filter(|n| !n.is_empty());
     let named = |fallback: &str| name.map(|n| format!("'{n}'")).unwrap_or_else(|| fallback.to_string());
     let detail = t.at("detail").as_str().filter(|d| !d.is_empty());
+    if let Some(text) = run_step(t) {
+        return text;
+    }
     match s(t, "phase") {
         "waiting" => (ui::Mark::Off, detail.map(str::to_string).unwrap_or_else(|| "Waiting for the device to run the command.".to_string())),
         "registered" => (ui::Mark::Off, format!("The device registered{}; waiting for its tunnel to connect.", name.map(|n| format!(" as '{n}'")).unwrap_or_default())),
@@ -218,11 +309,16 @@ pub(crate) fn follow(start: Option<Value>, mut look: impl FnMut() -> Result<Look
             Look::Gone => return Ok(WaitEnd::Gone(last)),
             Look::Ticket(t) => t,
         };
-        let key = (s(&t, "phase").to_string(), s(&t, "detail").to_string());
+        let key = (s(&t, "phase").to_string(), format!("{}|{}", s(&t, "detail"), t.at("run").at("state").as_str().unwrap_or("")));
         match key.0.as_str() {
             "verified" => return Ok(WaitEnd::Verified(t)),
             "failed" => return Ok(WaitEnd::Failed(t)),
             _ => {}
+        }
+        // Telepy 代跑的：裝置上的腳本失敗了、或看不出結果了，就不再等（票可能永遠等不到裝置）。/ Run by Telepy: once
+        // the script on the device failed or its outcome can't be told, stop (the ticket may never hear from the device).
+        if run_over(&t) {
+            return Ok(WaitEnd::Failed(t));
         }
         if said.as_ref() != Some(&key) {
             report(&t);
@@ -236,7 +332,12 @@ pub(crate) fn follow(start: Option<Value>, mut look: impl FnMut() -> Result<Look
 /// Ctrl+C 時說的兩句：停了、票沒取消（到什麼時候還能用），以及怎麼再看 / 取消。純函式。
 /// The two sentences for Ctrl+C: stopped, the ticket was not cancelled (and until when it works), and how to follow
 /// or cancel it. Pure.
-pub(crate) fn stopped_text(id: &str, expires: Option<&str>, phase: Option<&str>, now: i64) -> (String, String) {
+pub(crate) fn stopped_text(id: &str, expires: Option<&str>, phase: Option<&str>, run: bool, now: i64) -> (String, String) {
+    // Telepy 在裝置上代跑的：腳本已經在跑，取消不了，只能再看。/ Run by Telepy: the script is already running on the
+    // device; it can't be cancelled, only followed.
+    if run {
+        return (format!("Stopped waiting. Telepy goes on running the rejoin on the device ({id})."), format!("Follow it again: telepy join wait {id}"));
+    }
     // 裝置已經用了這行指令：取消不了，只能再看。/ The device used the command already: it can't be cancelled, only followed.
     if phase.is_some_and(|p| p != "waiting") {
         return (format!("Stopped waiting. The device already used join command {id}; Telepy goes on checking it."), format!("Follow it again: telepy join wait {id}"));
@@ -247,12 +348,16 @@ pub(crate) fn stopped_text(id: &str, expires: Option<&str>, phase: Option<&str>,
 
 /// Ctrl+C：停下來、說票還在，結束碼 130（不取消票）。/ Ctrl+C: stop, say the ticket is still there, exit 130 (it is
 /// not cancelled).
-fn stop_on_ctrl_c(id: String, seen: std::sync::Arc<std::sync::Mutex<(Option<String>, Option<String>)>>) {
+/// 等的時候最後看到的期限、階段，以及是不是 Telepy 代跑的（Ctrl+C 時說的話看它們）。/ What the wait last saw: the expiry,
+/// the phase, and whether Telepy runs it (what Ctrl+C says depends on them).
+type Seen = std::sync::Arc<std::sync::Mutex<(Option<String>, Option<String>, bool)>>;
+
+fn stop_on_ctrl_c(id: String, seen: Seen) {
     std::thread::spawn(move || {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
         if rt.block_on(tokio::signal::ctrl_c()).is_ok() {
-            let (expires, phase) = seen.locked().clone();
-            let (what, todo) = stopped_text(&id, expires.as_deref(), phase.as_deref(), now());
+            let (expires, phase, run) = seen.locked().clone();
+            let (what, todo) = stopped_text(&id, expires.as_deref(), phase.as_deref(), run, now());
             ui::over_spinner(|| {
                 ui::say(ui::Mark::Off, &what);
                 ui::hint(&todo);
@@ -276,7 +381,8 @@ fn look_up(api: &Api, id: &str) -> Result<Look> {
 fn wait_for(api: &Api, id: &str, start: Option<Value>) -> Result<i32> {
     // 最後看到的期限與階段（Ctrl+C 時說的話看它們）。/ The expiry and phase last seen (what Ctrl+C says depends on them).
     let field = |t: Option<&Value>, k: &str| t.and_then(|t| t.at(k).as_str().map(str::to_string));
-    let seen = std::sync::Arc::new(std::sync::Mutex::new((field(start.as_ref(), "expires_at"), field(start.as_ref(), "phase"))));
+    let is_run = |t: Option<&Value>| t.is_some_and(|t| !t.at("run").is_null());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new((field(start.as_ref(), "expires_at"), field(start.as_ref(), "phase"), is_run(start.as_ref()))));
     stop_on_ctrl_c(id.to_string(), seen.clone());
     let end = ui::wait("Waiting for the device", || {
         follow(
@@ -288,6 +394,7 @@ fn wait_for(api: &Api, id: &str, start: Option<Value>) -> Result<i32> {
                     now_seen.0 = Some(e.to_string());
                 }
                 now_seen.1 = t.at("phase").as_str().map(str::to_string);
+                now_seen.2 = !t.at("run").is_null();
                 drop(now_seen);
                 std::thread::sleep(POLL);
             },
@@ -461,8 +568,9 @@ pub(crate) fn join_cmd(a: JoinArgs, open: impl Fn() -> Result<Api>) -> Result<i3
 
 /// `telepy rejoin <tunnel>`。
 pub(crate) fn rejoin_cmd(a: RejoinArgs, open: impl Fn() -> Result<Api>) -> Result<i32> {
-    if !a.out.print {
-        return needs_print("telepy rejoin");
+    if !a.out.print && !a.now {
+        print_error(&anyhow!("add --print to get the command to run on the device, or --now to have Telepy run it there through the tunnel."));
+        return Ok(2);
     }
     if a.tunnel.contains('@') {
         print_error(&anyhow!("telepy rejoin takes a tunnel, not an account: the device decides which account runs the tunnel. Use telepy rejoin {} --print", a.tunnel.split('@').find(|p| !p.is_empty()).unwrap_or("<tunnel>")));
@@ -472,10 +580,19 @@ pub(crate) fn rejoin_cmd(a: RejoinArgs, open: impl Fn() -> Result<Api>) -> Resul
     // 名稱要用清單（`tunnels:read`）換成 id；只有 `tunnels:join` 的登入看不到清單，那就讓它直接給通道的數字 id。
     // A name is turned into an id through the list (`tunnels:read`); a sign-in with `tunnels:join` alone can't read the
     // list, so it may give the tunnel's numeric id instead.
+    let mut label = format!("tunnel #{}", a.tunnel.trim());
     let id = match dashboard(&api) {
         Ok(d) => {
+            if a.now {
+                if let Some(why) = ambiguous_number(&d.tunnels, &a.tunnel) {
+                    print_error(&anyhow!("{why}"));
+                    return Ok(2);
+                }
+            }
             let (t, _) = resolve(&d.tunnels, &a.tunnel)?;
-            t.at("id").as_i64().ok_or_else(|| anyhow!("Telepy's answer has no id for '{}'; try again.", a.tunnel))?
+            let id = t.at("id").as_i64().ok_or_else(|| anyhow!("Telepy's answer has no id for '{}'; try again.", a.tunnel))?;
+            label = format!("'{}' (#{id})", name_of(&t));
+            id
         }
         Err(e) if e.downcast_ref::<api::HttpError>().is_some_and(|h| h.status == 403 && s(&h.body, "code") == "token_scope") => match a.tunnel.parse::<i64>() {
             Ok(n) => n,
@@ -484,13 +601,123 @@ pub(crate) fn rejoin_cmd(a: RejoinArgs, open: impl Fn() -> Result<Api>) -> Resul
         },
         Err(e) => return Err(e),
     };
+    if a.now {
+        return rejoin_now(&api, id, &a.tunnel, &label, a.out.json);
+    }
     let r = ui::wait("Making the rejoin command", || api.json(Method::POST, &format!("/api/reverse/server/{id}/rejoin"), None)).map_err(|e| explained(e, &api))?;
     hand_out(&api, &r, &a.out)
+}
+
+/// `telepy rejoin <tunnel> --now`：先警告，請 Telepy 在裝置上跑一次（不重試），等它結束；失敗就印裝置上的紀錄尾巴與
+/// 回頭路。/ `telepy rejoin <tunnel> --now`: warn, have Telepy run it once on the device (never retried), wait for
+/// the end; on failure print the tail of the device's log and the way back.
+fn rejoin_now(api: &Api, id: i64, tunnel: &str, label: &str, as_json: bool) -> Result<i32> {
+    ui::say(ui::Mark::Off, &now_warning(label));
+    let started = ui::wait("Starting the rejoin on the device", || api.json(Method::POST, &format!("/api/reverse/server/{id}/rejoin/run"), None));
+    let t = match started {
+        Ok(t) => t,
+        Err(e) => {
+            if let Some(h) = e.downcast_ref::<api::HttpError>() {
+                if h.status == 409 {
+                    return Err(anyhow!("{}", now_refusal(&h.body, tunnel)));
+                }
+            }
+            return Err(explained(e, api));
+        }
+    };
+    let ticket = ticket_id(s(&t, "id"))?.to_string();
+    if let Some((mark, text)) = run_step(&t) {
+        ui::say(mark, &text);
+    }
+    let result = wait_for(api, &ticket, Some(t.clone()));
+    // 驗證（或失敗）之後，Telepy 還要從裝置收回紀錄、清掉資料夾：等它收尾（最多兩分鐘），失敗時才印得出裝置上的紀錄。
+    // After the check (or a failure) Telepy still collects the log from the device and removes the folder: wait for
+    // that (two minutes at most), so a failure can show the device's log.
+    let mut last = None;
+    let began = std::time::Instant::now();
+    let _ = ui::wait("Collecting the log from the device", || {
+        while began.elapsed() < SETTLE_WAIT {
+            if let Ok(Look::Ticket(t)) = look_up(api, &ticket) {
+                let done = run_settled(&t);
+                last = Some(t);
+                if done {
+                    break;
+                }
+            }
+            std::thread::sleep(POLL);
+        }
+        Ok::<(), anyhow::Error>(())
+    });
+    if as_json {
+        // 收尾時一直查不到也給一份：至少有 id 與等到的結果。/ Something even when no look after the wait worked: at
+        // least the id and what the wait saw.
+        let out = match &last {
+            Some(t) => json!({ "id": t.at("id"), "phase": t.at("phase"), "run": t.at("run") }),
+            None => json!({ "id": ticket, "phase": if result.is_ok() { json!("verified") } else { Value::Null }, "run": Value::Null }),
+        };
+        print_json(&out)?;
+    }
+    // 結束碼看收尾後的最終狀態：等的時候查詢失敗過，最後驗證過了照樣算成功；反過來也是。
+    // The exit follows the final state after collection: a look that failed while waiting doesn't turn a verified run
+    // into a failure, nor the other way round.
+    let ok = now_succeeded(last.as_ref(), result.is_ok());
+    if !ok {
+        if let Some(tail) = last.as_ref().and_then(|t| t.at("run").at("log_tail").as_str()).filter(|l| !l.trim().is_empty()) {
+            ui::hint("The last lines of the join on the device:");
+            // 原樣（不折行）：那是裝置上印的。/ As it is (never wrapped): it is what the device printed.
+            for line in tail.lines() {
+                eoutln!("    {line}");
+            }
+        }
+        ui::hint(&format!("Nothing is retried. To run it yourself on the device: telepy rejoin {tunnel} --print"));
+    }
+    match (ok, result) {
+        (true, _) => Ok(0),
+        (false, Err(e)) => Err(e),
+        (false, Ok(_)) => Err(anyhow!("The rejoin on the device did not finish: {}", last.as_ref().map(|t| step(t).1).unwrap_or_default())),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_by_telepy_is_described_and_stops_the_wait_when_it_failed() {
+        let waiting = json!({"phase": "waiting", "run": {"state": "running", "account": "root", "level": "system"}});
+        assert_eq!(run_step(&waiting).unwrap().1, "Running the join on the device as root (system service).");
+        assert!(!run_over(&waiting));
+        let failed = json!({"phase": "waiting", "run": {"state": "failed", "code": "install_failed"}});
+        assert!(run_over(&failed) && run_step(&failed).unwrap().1.contains("failed on the device (install_failed)"));
+        assert!(run_over(&json!({"phase": "registered", "run": {"state": "unknown", "code": "timeout"}})));
+        assert!(run_step(&json!({"phase": "verified", "run": {"state": "finished"}})).is_none(), "verified says it the usual way");
+        assert!(run_step(&json!({"phase": "waiting"})).is_none(), "not a run: the usual text");
+        // 等的迴圈：代跑失敗就停，不等票過期。/ The wait stops on a failed run instead of waiting for the expiry.
+        let mut looks = vec![json!({"phase": "waiting", "run": {"state": "running"}}), json!({"phase": "waiting", "run": {"state": "failed"}})].into_iter();
+        let end = follow(None, || Ok(Look::Ticket(looks.next().unwrap())), |_| {}, |_| {}).unwrap();
+        assert!(matches!(end, WaitEnd::Failed(_)));
+    }
+
+    #[test]
+    fn a_refused_run_says_why_and_the_way_back() {
+        let text = now_refusal(&json!({"error": "The device is offline.", "code": "device_offline"}), "box");
+        assert!(text.contains("offline") && text.ends_with("telepy rejoin box --print"), "{text}");
+        let text = now_refusal(&json!({"detail": "Only the tunnel's owner can rejoin it."}), "box");
+        assert!(text.starts_with("Only the tunnel's owner") && text.contains("--print"), "{text}");
+        assert!(now_warning("'box' (#7)").contains("never retried"));
+        let tunnels = vec![json!({"id": 42, "host_friendly_name": "router"}), json!({"id": 7, "host_friendly_name": "42"})];
+        assert!(ambiguous_number(&tunnels, "42").unwrap().contains("#7"), "a name that is another tunnel's id is refused");
+        assert_eq!(ambiguous_number(&tunnels, "router"), None);
+        assert_eq!(ambiguous_number(&[json!({"id": 42, "host_friendly_name": "42"})], "42"), None, "the same tunnel both ways is fine");
+        assert!(run_settled(&json!({"run": {"state": "failed"}})) && !run_settled(&json!({"run": {"state": "running"}})) && run_settled(&json!({})));
+        let unsure = json!({"phase": "waiting", "run": {"state": "unknown", "code": "launch_unknown"}});
+        assert!(!run_over(&unsure) && !run_settled(&unsure), "an unseen launch is still followed");
+        assert!(now_succeeded(Some(&json!({"phase": "verified", "run": {"state": "finished"}})), false), "verified wins over an earlier failed look");
+        assert!(!now_succeeded(Some(&json!({"phase": "failed", "run": {"state": "failed"}})), true));
+        assert!(now_succeeded(None, true) && !now_succeeded(None, false));
+        let (what, todo) = stopped_text("abc", None, Some("waiting"), true, 0);
+        assert!(what.contains("goes on running") && !todo.contains("cancel"), "a run can't be cancelled: {todo}");
+    }
 
     #[test]
     fn a_ticket_id_is_letters_and_digits_and_never_the_token() {
@@ -620,11 +847,11 @@ mod tests {
     #[test]
     fn ctrl_c_says_the_ticket_is_still_there() {
         let now = table::parse_iso("2026-12-21T10:00:00Z").unwrap();
-        let (what, todo) = stopped_text("abc", Some("2026-12-21T10:30:00Z"), Some("waiting"), now);
+        let (what, todo) = stopped_text("abc", Some("2026-12-21T10:30:00Z"), Some("waiting"), false, now);
         assert!(what.contains("was not cancelled") && what.contains("in 30 minutes"), "{what}");
         assert!(todo.contains("telepy join wait abc") && todo.contains("telepy join cancel abc"));
         // 裝置已經用了：不能再取消，就不提取消。/ Already used by the device: cancelling is not offered.
-        let (what, todo) = stopped_text("abc", Some("2026-12-21T10:30:00Z"), Some("registered"), now);
+        let (what, todo) = stopped_text("abc", Some("2026-12-21T10:30:00Z"), Some("registered"), false, now);
         assert!(what.contains("already used") && !todo.contains("cancel"), "{what} / {todo}");
     }
 

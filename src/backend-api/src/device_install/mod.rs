@@ -48,22 +48,35 @@ const MAX_OUTPUT: usize = 128 * 1024;
 /// 背景盤點的間隔。/ How old a survey may get before the daily probe redoes it.
 pub const SURVEY_EVERY_DAYS: i64 = 7;
 
-/// 正在改名的通道（以 reverse port 加建立時間記：一個 port 一條通道；測試裡每個 app 各有自己的 DB，port 會重複，
+/// 正在改裝置服務的通道（以隧道 id 加建立時間記：換了 port 也是同一把鎖；測試裡每個 app 各有自己的 DB，id 會重複，
 /// 建立時間不會；同一條同時只跑一個）。
-/// Tunnels being renamed right now, keyed by reverse port plus creation time (in tests every app has its own DB, so ports
-/// repeat but creation times do not); one rename at a time each.
+/// Tunnels whose device service is being changed right now, keyed by tunnel id plus creation time (a port change keeps
+/// the same lock; in tests every app has its own DB, so ids repeat but creation times do not); one at a time each.
 type BusyKey = (i64, String);
 static BUSY: LazyLock<Mutex<HashSet<BusyKey>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 
 fn busy_key(tunnel: &Tunnel) -> BusyKey {
-    (tunnel.reverse_port, tunnel.created_at.clone())
+    // 以隧道 id 記，不是 port：通道換了 port 也還是同一把鎖。/ By tunnel id, not port: a port change keeps the same lock.
+    (tunnel.id, tunnel.created_at.clone())
 }
 
 pub fn busy(tunnel: &Tunnel) -> bool {
     BUSY.locked().contains(&busy_key(tunnel))
 }
 
-struct BusyGuard(BusyKey);
+/// 這條通道的裝置服務正被某件事改著（改名、換連線方式、拿掉多的、更新載體、Telepy 代跑的重新加入）；drop 時放掉。
+/// Something is changing this tunnel's device service (a rename, a switch, a tidy, a carrier update, a rejoin Telepy
+/// runs); released on drop.
+pub struct BusyGuard(BusyKey);
+
+/// 拿這條通道的忙碌鎖；已經有別的在做 → None。/ Take the tunnel's busy lock; None when something else holds it.
+pub fn try_busy(tunnel: &Tunnel) -> Option<BusyGuard> {
+    let key = busy_key(tunnel);
+    // `then`, not `then_some`: a guard built for nothing would release the other holder's lock when dropped.
+    let taken = BUSY.locked().insert(key.clone());
+    taken.then(|| BusyGuard(key))
+}
+
 impl Drop for BusyGuard {
     fn drop(&mut self) {
         BUSY.locked().remove(&self.0);
@@ -402,13 +415,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     if crate::delete_runs::running(tunnel) {
         return Err(RenameError::Busy);
     }
-    {
-        let mut b = BUSY.locked();
-        if !b.insert(busy_key(tunnel)) {
-            return Err(RenameError::Busy);
-        }
-    }
-    let _guard = BusyGuard(busy_key(tunnel));
+    let Some(_guard) = try_busy(tunnel) else { return Err(RenameError::Busy) };
     if !online(state, tunnel) {
         return Err(RenameError::Offline);
     }
@@ -730,13 +737,7 @@ pub async fn tidy(state: &AppState, tunnel: &Tunnel, by: &str) -> Result<Report,
     if crate::delete_runs::running(tunnel) {
         return Err(RenameError::Busy);
     }
-    {
-        let mut b = BUSY.locked();
-        if !b.insert(busy_key(tunnel)) {
-            return Err(RenameError::Busy);
-        }
-    }
-    let _guard = BusyGuard(busy_key(tunnel));
+    let Some(_guard) = try_busy(tunnel) else { return Err(RenameError::Busy) };
     if !online(state, tunnel) {
         return Err(RenameError::Offline);
     }
@@ -1124,13 +1125,7 @@ pub async fn carrier_check(state: &AppState, tunnel: &Tunnel, by: Option<&str>) 
     if crate::delete_runs::running(tunnel) {
         return Err(CarrierError::Busy);
     }
-    {
-        let mut b = BUSY.locked();
-        if !b.insert(busy_key(tunnel)) {
-            return Err(CarrierError::Busy);
-        }
-    }
-    let _guard = BusyGuard(busy_key(tunnel));
+    let Some(_guard) = try_busy(tunnel) else { return Err(CarrierError::Busy) };
     if !online(state, tunnel) {
         return Err(CarrierError::Offline);
     }

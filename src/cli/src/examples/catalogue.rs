@@ -824,6 +824,16 @@ pub const EXAMPLES: &[Example] = &[
         quiet: "",
     },
     Example {
+        id: "rejoinNow",
+        topic: "setup",
+        title: "Rejoin a tunnel from here, through its own tunnel",
+        note: "Telepy logs in to the device and runs the rejoin there (Linux and OpenWrt). The tunnel restarts, and nothing is retried: when it fails, the last lines from the device and telepy rejoin <tunnel> --print show the way back.",
+        lines: &["telepy rejoin <tunnel> --now"],
+        needs: &["tunnels:join", "ssh:exec"],
+        output: &[],
+        quiet: "device",
+    },
+    Example {
         id: "password",
         topic: "setup",
         title: "Change your password",

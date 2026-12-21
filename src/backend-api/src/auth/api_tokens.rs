@@ -275,6 +275,9 @@ pub const ROUTES: &[RouteRule] = {
         rule("POST", "/api/reverse/server/{t}/device-install/survey|rename|tidy|switch|update", MANAGE, Path),
         // 重新加入這條通道：發一張只認它的加入指令。/ Rejoin this tunnel: a join command bound to it.
         rule("POST", "/api/reverse/server/{t}/rejoin", JOIN, Path),
+        // Telepy 在裝置上代跑：handler 另外要 `ssh:exec`（`api::rejoin_run::EXEC_SCOPE`）。/ Telepy runs it on the device: the
+        // handler also asks for `ssh:exec` (`api::rejoin_run::EXEC_SCOPE`).
+        rule("POST", "/api/reverse/server/{t}/rejoin/run", JOIN, Path),
         rule("PUT", "/api/reverse/server/{t}/labels", MANAGE, Path),
         rule("PUT|DELETE", "/api/reverse/server/{t}/pin", MANAGE, Path),
         rule("PATCH", "/api/reverse/server/{t}/default-username", MANAGE, Path),
@@ -496,6 +499,7 @@ mod tests {
             ("POST", "/api/reverse/server/7/device-install/switch", rule("tunnels:manage", Path(7))),
             ("POST", "/api/reverse/server/7/device-install/update", rule("tunnels:manage", Path(7))),
             ("POST", "/api/reverse/server/7/rejoin", rule("tunnels:join", Path(7))),
+            ("POST", "/api/reverse/server/7/rejoin/run", rule("tunnels:join", Path(7))),
             ("POST", "/api/ai/sessions", rule("ssh:exec", Handler)),
             ("POST", "/api/ai/sessions/ais_x/exec", rule("ssh:exec", Handler)),
             ("GET", "/api/recordings/3/cast", rule("ssh:exec", Handler)),

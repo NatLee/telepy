@@ -29,6 +29,7 @@ telepy join status <id>                    # waiting、registered、connected、
 telepy join wait <id>                      # 再跟一次，例如按過 Ctrl+C 之後
 telepy join cancel <id>                    # 只在還沒人用過時
 telepy rejoin box --print                  # 在 box 的裝置上用它自己的金鑰重新裝好通道
+telepy rejoin box --now                    # 讓 Telepy 透過 box 自己的通道，在 box 上執行
 ```
 
 這就是網頁上 **通道 → 建立通道 → 一行指令** 給你的那一行，它在裝置上做什麼請看[一行指令加入裝置](device-join.zh-TW.md)。它只能用一次，30 分鐘後失效。標準輸出只有那一行指令，所以 `telepy join --print | pbcopy` 複製到的就是它；id、什麼時候失效、要不要 sudo 都印在標準錯誤。`--json` 只印 `id`、`expires_at`、`level`、`transport`、`tunnel` 和 `command`。指令裡帶著一次性的密碼，用掉之前別讓它進到紀錄裡。`--via ssh` 或 `--via web` 讓裝置只走 Telepy 的其中一個連接埠，預設是 `auto`。
@@ -36,6 +37,8 @@ telepy rejoin box --print                  # 在 box 的裝置上用它自己的
 `--wait` 和 `telepy join wait` 在 Telepy 經通道登入成功時以 0 結束，加入失敗或過期時以 1 結束。按 Ctrl+C 只是不等了，指令照樣能用。Telepy 伺服器重開不會讓加入指令失效。如果還沒到期 Telepy 就不認得它了（被取消，或是把加入指令只放在記憶體裡的舊版伺服器重開過），等待會說它看不出結果，不會說成失敗；如果是重新加入，還會說那條通道現在的狀況。
 
 `telepy rejoin <tunnel>` 給通道壞掉的裝置用。它的指令只認那條通道的金鑰：不會多出一條通道，也不會換金鑰。Telepy 上次看到這條通道是以使用者服務在跑時，指令就不帶 sudo，並且會說一聲。只有通道的擁有者能重新加入。
+
+`telepy rejoin <tunnel> --now` 讓 Telepy 自己在裝置上執行重新加入，走的就是它要換掉的那條通道。支援 Linux 與 OpenWrt 裝置。系統服務 Telepy 會用 root 登入，使用者服務則用跑那個服務的帳號登入，而這個帳號必須是通道的登入帳號之一。token 放在私用檔案裡交給裝置，絕不會出現在指令列上。執行時通道會重新啟動，新服務要用這次重新加入的標記登入才算數。只執行一次，不會重試。失敗時，CLI 會印出裝置上的最後幾行訊息，以及 `telepy rejoin <tunnel> --print` 這條回頭路。除了 `tunnels:join`，還需要 `ssh:exec`。
 
 加入指令要 `tunnels:join` 這個 scope。瀏覽器登入會要求它，但同意頁預設不勾：執行 `telepy login` 時自己勾起來，或改用有 `tunnels:join`（或 `tunnels:manage`）的 API token。沒有的話，`telepy join` 會告訴你用哪個指令拿到它。
 
