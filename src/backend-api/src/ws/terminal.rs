@@ -13,6 +13,8 @@
 //!   socket 沒送 `{action:"end"}` 就斷了 → shell 照保留時間留著（0 = 立刻結束）；auth 帶 `resume: <id>`（+ 看過的
 //!   `offset`）接回並補送輸出。4015 = shell 已經不在、4016 = 在別的視窗接回去了。
 //! - 4018 = 區網那一跳用 Telepy 的金鑰登入不允許給這個人的帳號（owner / ADMIN 以外只能用允許的帳號）。
+//! - 4019 = 裝置在期限內沒回答開 session 的請求（`ssh::open::CLOSE_CODE`；不是離線，可以再試）。
+//! - 4023 = 區網那一跳：裝置連不到那台主機（名稱解析不了、被拒、連不上；`ssh::bridge::CLOSE_UNREACHABLE`），不是離線。
 //!
 //! Web terminal: a PTY channel on the shared device connection; the LAN hop is OpenSSH over a pool bridge. A shell
 //! outlives a dropped socket for the grace time and is resumed with `resume: <id>` (see `crate::terminal_detach`).
@@ -926,6 +928,13 @@ async fn open_shell(state: &AppState, user: &User, meta: &ClientMeta, msg: &Valu
                     }
                     Pty::Channel(s)
                 }
+                // 裝置沒回答開 session 的請求：不是離線，說清楚、讓人再試（那條連線已經退休，下次換新的）。
+                // The device did not answer the session open: not offline; say so and let the person retry
+                // (that connection retired, the next try gets a new one).
+                Err(e) if crate::ssh::open::unanswered(&e) => {
+                    tracing::warn!(error = format!("{e:#}"), "Terminal: the device did not answer the session open");
+                    return Err(crate::ssh::open::CLOSE_CODE);
+                }
                 Err(e) => {
                     tracing::error!(error = format!("{e:#}"), "Error starting SSH connection");
                     return Err(4005);
@@ -995,6 +1004,15 @@ async fn open_shell(state: &AppState, user: &User, meta: &ClientMeta, msg: &Valu
             };
             let local_port = match entry.await {
                 Ok(p) => p,
+                Err(e) if crate::ssh::open::unanswered(&e) => {
+                    tracing::warn!(error = format!("{e:#}"), "Terminal: the device did not answer the LAN hop's channel open");
+                    return Err(crate::ssh::open::CLOSE_CODE);
+                }
+                // 通道好好的，是裝置到不了那台主機：不說離線。/ The tunnel is fine; the device can't reach the host: not offline.
+                Err(e) if e.downcast_ref::<crate::ssh::bridge::Unreachable>().is_some() => {
+                    tracing::info!(error = format!("{e:#}"), "Terminal: the device could not reach the LAN host");
+                    return Err(crate::ssh::bridge::CLOSE_UNREACHABLE);
+                }
                 Err(e) => {
                     tracing::error!(error = format!("{e:#}"), "Error reaching the device for the LAN hop");
                     return Err(4005);

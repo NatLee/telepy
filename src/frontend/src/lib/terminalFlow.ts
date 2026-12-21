@@ -7,6 +7,7 @@
  * (on the device itself, or on a LAN host reached through it). Drives the terminal page's info diagram.
  */
 import { statesAlong, type SpotState } from "./flow.ts";
+import { DEVICE_NOT_ANSWERING_CLOSE_CODE, LAN_UNREACHABLE_CLOSE_CODE } from "./wsCommon.ts";
 import type { TranslationKey } from "@/locales/en";
 
 export type TerminalPhase = "idle" | "connecting" | "connected" | "ended" | "failed";
@@ -56,6 +57,13 @@ export function closeFailure(code: number, lan: boolean): TerminalFailure | null
             return { key: "access.featureOffCard", at: "telepy" };
         case 4018:
             return { key: "terminal.lanKeyNotAllowedCard", at: "target" };
+        // 裝置連著，卻沒回答開 session 的請求（不是離線；再試一次會換一條新連線）。
+        // The device is connected but did not answer the session open (not offline; a retry uses a new connection).
+        case DEVICE_NOT_ANSWERING_CLOSE_CODE:
+            return { key: "terminal.flow.err.notAnswering", at: "device" };
+        // 區網那一跳：裝置連不到那台主機（通道沒事，不是離線）。/ The LAN hop: the device can't reach the host (not offline).
+        case LAN_UNREACHABLE_CLOSE_CODE:
+            return { key: "terminal.lanUnreachableCard", at: "reach" };
         case 1006:
             return { key: "terminal.flow.err.network", at: "web" };
     }

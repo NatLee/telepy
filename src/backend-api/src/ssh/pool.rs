@@ -15,6 +15,9 @@
 //!   時限放寬到 [`BULK_REQUEST_TIMEOUT`] —— russh-sftp 從**送出**就開始算，16 個 ~255 KiB 的讀取排在一起，裝置的
 //!   上傳比 ~3 Mbit/s 慢時，排在後面的會超過預設的 10 秒。開不了（裝置不讓開更多 session）就退回共用那條。
 //! - 沒有 lease 且閒置超過 [`IDLE`] 的連線由 reaper 關掉；裝置斷線時連線自己失效（`is_closed`），下次取用重連。
+//! - 開 channel 有期限（`ssh::open`）。session 開到逾時（裝置的傳輸還活著卻不回答）的連線**退休**：再也不借出任何一種
+//!   lease，手上已經有 lease 的人照用到放手；最後一個人放手時（沒人用就立刻）斷線（最多等 `open::CLEANUP`）。逾時不自動
+//!   重試（使用者看到「裝置沒回答」，自己再試，下一次會換新連線）；明白的拒絕照舊學上限、換一條重試一次。
 //! - 權限由呼叫端先檢查（`permissions::allowed_usernames`）。連線只是傳輸：不同 Telepy 使用者共用同一條時，
 //!   各自是獨立的 channel（裝置端本來就只看得到同一把服務金鑰）。
 //!
@@ -22,10 +25,12 @@
 //! per-connection limit (that is all MaxSessions limits); direct-tcpip users hold a transport lease; SFTP shares
 //! one channel per connection, while bulk transfers open their own ([`DevicePool::bulk_sftp`]) with a longer
 //! per-request limit, so listings never queue behind megabytes of reads and slow uplinks don't time reads out.
+//! A connection whose session open timed out is retired: no new leases of any kind, holders finish, and it is
+//! disconnected (bounded) when the last one lets go.
 
 use crate::util::Locked;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -36,6 +41,7 @@ use russh::{Channel, Disconnect};
 use russh_sftp::client::SftpSession;
 
 use crate::ssh::device::{self, ClientHandler, DeviceConn};
+use crate::ssh::open::{self, OpenError};
 use crate::ssh::sftp_watch::Watch;
 use crate::state::AppState;
 
@@ -60,6 +66,31 @@ pub fn session_limit(learned: Option<(usize, Instant)>, now: Instant) -> usize {
     }
 }
 
+/// 開 session channel 失敗之後怎麼辦（純函式，見 [`after_failed_open`]）。/ What a failed session open leads to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterFailedOpen {
+    /// 裝置沒回答：連線退休，直接回錯誤（不自動再試）。/ Unanswered: retire the connection, fail at once.
+    Retire,
+    /// 明白的拒絕（或連線斷了）：記下這條撐得住幾條，換一條再試。/ A refusal: learn this limit, retry elsewhere.
+    Learn { limit: usize },
+    /// 已經重試過一次：放棄。/ Already retried once: give up.
+    Fail,
+}
+
+/// 開 session channel 失敗之後：沒回答 → 退休；拒絕且還沒重試 → 學上限（其他 session 還開著 = MaxSessions 到頂，
+/// 上限就是目前用量；一條都開不了或連線斷了 → 0，暫時不再借出 session）；重試過 → 放棄。
+/// After a failed session open: unanswered → retire; a first refusal → learn the limit (the other sessions in use,
+/// or 0 when the connection is gone); a refusal after the retry → fail.
+pub fn after_failed_open(unanswered: bool, retried: bool, sessions_incl_this: usize, closed: bool) -> AfterFailedOpen {
+    if unanswered {
+        return AfterFailedOpen::Retire;
+    }
+    if retried {
+        return AfterFailedOpen::Fail;
+    }
+    AfterFailedOpen::Learn { limit: if closed { 0 } else { sessions_incl_this.saturating_sub(1) } }
+}
+
 /// 一條連線上共用的 sftp channel。/ The SFTP channel shared on one connection.
 struct SharedSftp {
     sftp: SftpSession,
@@ -80,6 +111,11 @@ struct PooledConn {
     /// 共用的 sftp channel；有的時候算一個 session。/ The shared SFTP channel; counts as one session while set.
     sftp: Mutex<Option<Arc<SharedSftp>>>,
     last_used: Mutex<Instant>,
+    /// 開 session 逾時過：永遠不再借出（見模組說明）。/ A session open timed out here: never leased again.
+    retired: AtomicBool,
+    /// 開 channel 的期限（`Config::device_session_open` / `device_direct_open`）。/ The open deadlines in force.
+    session_open: Duration,
+    direct_open: Duration,
 }
 
 impl PooledConn {
@@ -87,8 +123,37 @@ impl PooledConn {
         self.conn.device.is_closed()
     }
 
+    fn retired(&self) -> bool {
+        self.retired.load(Ordering::SeqCst)
+    }
+
+    /// 還能借出新的 lease：沒斷、沒退休。/ Can lend a new lease: not closed, not retired.
+    fn lendable(&self) -> bool {
+        !self.closed() && !self.retired()
+    }
+
     fn has_session_room(&self, now: Instant) -> bool {
-        !self.closed() && self.sessions.load(Ordering::SeqCst) < session_limit(*self.learned.locked(), now)
+        self.lendable() && self.sessions.load(Ordering::SeqCst) < session_limit(*self.learned.locked(), now)
+    }
+
+    /// 退休（見模組說明）；已經沒人拿著就馬上斷線。/ Retire; disconnect at once when nobody holds it.
+    fn retire(self: &Arc<Self>) {
+        if !self.retired.swap(true, Ordering::SeqCst) {
+            tracing::info!(reverse_port = self.reverse_port, username = %self.username, "device pool: the device did not answer a session open; retiring the connection");
+        }
+        if self.holders.load(Ordering::SeqCst) == 0 {
+            self.clone().disconnect("retired");
+        }
+    }
+
+    /// 背景斷線，最多等 `open::CLEANUP`（佇列卡住時 `disconnect` 只是排不進去）。/ Disconnect in the background, bounded.
+    fn disconnect(self: Arc<Self>, why: &'static str) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+        rt.spawn(async move {
+            if open::cleanup(self.conn.device.disconnect(Disconnect::ByApplication, why, "en")).await.is_none() {
+                tracing::info!(reverse_port = self.reverse_port, username = %self.username, why, "device pool: disconnect did not go out in time");
+            }
+        });
     }
 
     /// 拿掉共用 SFTP（關了、卡住、或閒置）並還它的 session 額度。還有人拿著的話，channel 等他們放手才真的關。
@@ -117,6 +182,23 @@ pub struct Lease {
 }
 
 impl Lease {
+    /// 在這條連線上開 direct-tcpip，期限 `Config::device_direct_open`（探測自己有更短的期限就直接用 `open::direct_tcpip`）。
+    /// Open a direct-tcpip channel within `Config::device_direct_open` (probes with a shorter limit call `open::direct_tcpip`).
+    pub async fn direct_tcpip(&self, host: impl Into<String>, port: u32, originator: impl Into<String>, originator_port: u32) -> Result<Channel<Msg>, OpenError> {
+        open::direct_tcpip(self.device(), host, port, originator, originator_port, self.conn.direct_open).await
+    }
+
+    /// 借出之後再看一次：檢查與 `holders` 加一之間連線剛好退休了，就把這個 lease 還回去（Drop 會在它是最後一個時
+    /// 斷線），當作這條借不到。/ Look again once taken: a connection that retired between the check and the `holders`
+    /// increment is given back (Drop disconnects it if this was the last holder) and counts as unavailable.
+    fn unless_retired(self) -> Option<Self> {
+        if self.conn.retired() {
+            None
+        } else {
+            Some(self)
+        }
+    }
+
     fn transport(conn: Arc<PooledConn>) -> Self {
         conn.holders.fetch_add(1, Ordering::SeqCst);
         Self { conn, session: false }
@@ -156,7 +238,29 @@ impl Drop for Lease {
         if self.session {
             self.conn.sessions.fetch_sub(1, Ordering::SeqCst);
         }
-        self.conn.holders.fetch_sub(1, Ordering::SeqCst);
+        // 退休的連線：最後一個人放手就斷線。/ A retired connection goes when its last holder lets go.
+        if self.conn.holders.fetch_sub(1, Ordering::SeqCst) == 1 && self.conn.retired() {
+            self.conn.clone().disconnect("retired");
+        }
+    }
+}
+
+/// 開 session 的期間握著：沒有正常解除就被 drop（逾時，或外面的期限把整個 future 丟掉）= 連線退休。
+/// Armed while a session open is pending: dropped without being disarmed (a timeout, or an outer deadline dropping
+/// the whole future) retires the connection.
+struct RetireUnlessDisarmed(Option<Arc<PooledConn>>);
+
+impl RetireUnlessDisarmed {
+    fn disarm(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for RetireUnlessDisarmed {
+    fn drop(&mut self) {
+        if let Some(conn) = self.0.take() {
+            conn.retire();
+        }
     }
 }
 
@@ -244,22 +348,26 @@ impl Slot {
     /// A live connection (a transport lease takes no slot), skipping one that just could not open any channel.
     fn lease_transport(&self) -> Option<Lease> {
         let now = Instant::now();
-        self.live().iter().find(|c| session_limit(*c.learned.locked(), now) > 0).map(|c| Lease::transport(c.clone()))
+        self.live().iter().filter(|c| c.lendable() && session_limit(*c.learned.locked(), now) > 0).find_map(|c| Lease::transport(c.clone()).unless_retired())
     }
 
     /// 還有 session 額度的現成連線。檢查與占用都在鎖裡，不會超借。
     /// A live connection with a free session slot; checked and taken under the lock.
     fn lease_session(&self) -> Option<Lease> {
         let now = Instant::now();
-        self.live().iter().find(|c| c.has_session_room(now)).map(|c| Lease::session(c.clone()))
+        self.live().iter().filter(|c| c.has_session_room(now)).find_map(|c| Lease::session(c.clone()).unless_retired())
     }
 
     /// 現成、還能用的共用 SFTP；順手拿掉壞掉的。/ A working shared SFTP channel; broken ones are dropped on the way.
     fn shared_sftp(&self) -> Option<PooledSftp> {
-        for c in self.live().iter() {
+        for c in self.live().iter().filter(|c| !c.retired()) {
             let mut slot = c.sftp.locked();
             match slot.as_ref() {
-                Some(s) if s.watch.healthy() => return Some(PooledSftp { shared: s.clone(), lease: Lease::transport(c.clone()) }),
+                Some(s) if s.watch.healthy() => {
+                    if let Some(lease) = Lease::transport(c.clone()).unless_retired() {
+                        return Some(PooledSftp { shared: s.clone(), lease });
+                    }
+                }
                 Some(_) => {
                     tracing::info!(reverse_port = c.reverse_port, username = %c.username, "device pool: shared SFTP channel closed or stuck; opening a new one");
                     c.forget_sftp(&mut slot);
@@ -269,6 +377,17 @@ impl Slot {
         }
         None
     }
+}
+
+/// 開共用 SFTP 整個的上限：握手（30 s）+ 開 channel + 子系統、INIT、`limits@openssh.com` 各一個請求（各 10 s），
+/// 再留排隊的餘地。/ The whole shared-SFTP opening: handshake + open + three SFTP requests, plus room for the queue.
+pub fn sftp_open_budget(session_open: Duration) -> Duration {
+    device::CONNECT_TIMEOUT.saturating_add(session_open).saturating_add(Duration::from_secs(45))
+}
+
+/// SFTP 開頭（INIT 等）逾時。/ SFTP startup timed out.
+fn sftp_timed_out(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| matches!(c.downcast_ref::<russh_sftp::client::error::Error>(), Some(russh_sftp::client::error::Error::Timeout)))
 }
 
 /// 登入 shell 的答案留多久（`crate::shell_history`）。/ How long a login shell answer is kept.
@@ -303,6 +422,9 @@ impl DevicePool {
             learned: Mutex::new(None),
             sftp: Mutex::new(None),
             last_used: Mutex::new(Instant::now()),
+            retired: AtomicBool::new(false),
+            session_open: state.config.device_session_open,
+            direct_open: state.config.device_direct_open,
         });
         let leased = lease(pooled.clone());
         let connections = {
@@ -345,7 +467,9 @@ impl DevicePool {
 
     /// 借一條連線並在上面開一條 session channel（shell / exec / subsystem 用）。
     /// 裝置拒絕再開 channel（MaxSessions）時，記下那條撐得住的數量（[`RELEARN`] 內有效）並換一條連線重試一次。
+    /// 裝置沒回答（`Config::device_session_open`）：那條連線退休，直接回 `open::Unanswered`（`open::unanswered` 認得）。
     /// Open a session channel; on a refusal, learn that connection's limit for a while and retry once elsewhere.
+    /// Unanswered: the connection retires and the `open::Unanswered` error comes back at once.
     pub async fn session_channel(&self, state: &AppState, reverse_port: i64, username: &str) -> anyhow::Result<(Lease, Channel<Msg>)> {
         let slot = self.slot(reverse_port, username);
         self.session_channel_in(state, &slot, reverse_port, username).await
@@ -355,38 +479,57 @@ impl DevicePool {
         let mut retried = false;
         loop {
             let lease = self.acquire_session(state, slot, reverse_port, username).await?;
-            let channel = match lease.device().channel_open_session().await {
-                Ok(c) => c,
-                Err(e) => {
-                    if retried {
-                        return Err(e).context("open a channel to the device");
-                    }
-                    retried = true;
-                    // 其他 session 還開著 → 裝置的 MaxSessions 到頂：這條的上限就是目前用量。
-                    // 一條都開不了（連線已失效，例如裝置剛重連）→ 這條暫時不再借出 session，等 reaper 收或過期再試。
-                    let others = lease.conn.sessions.load(Ordering::SeqCst).saturating_sub(1);
-                    let limit = if lease.conn.closed() { 0 } else { others };
-                    *lease.conn.learned.locked() = Some((limit, Instant::now()));
-                    tracing::info!(reverse_port, %username, limit, error = %e, "device pool: channel refused; retrying on another connection");
-                    continue;
+            // 宣告在 lease 之後：被丟掉時先退休、再還 lease（最後一個人放手就斷線）。
+            // Declared after the lease, so a drop retires first and then returns the lease (the last one disconnects).
+            let pending = RetireUnlessDisarmed(Some(lease.conn.clone()));
+            let failed = match open::session(lease.device(), lease.conn.session_open).await {
+                Ok(channel) => {
+                    pending.disarm();
+                    return Ok((lease, channel));
                 }
+                Err(e) => e,
             };
-            return Ok((lease, channel));
+            let what = after_failed_open(matches!(failed, OpenError::Unanswered(_)), retried, lease.conn.sessions.load(Ordering::SeqCst), lease.conn.closed());
+            match what {
+                AfterFailedOpen::Retire => {
+                    drop(pending);
+                    return Err(failed).context("open a channel to the device");
+                }
+                AfterFailedOpen::Fail => {
+                    pending.disarm();
+                    return Err(failed).context("open a channel to the device");
+                }
+                AfterFailedOpen::Learn { limit } => {
+                    pending.disarm();
+                    retried = true;
+                    *lease.conn.learned.locked() = Some((limit, Instant::now()));
+                    tracing::info!(reverse_port, %username, limit, error = %failed, "device pool: channel refused; retrying on another connection");
+                }
+            }
         }
     }
 
     /// 大量傳輸用的 SFTP（見模組說明）：自己開一條，開不了就借共用那條。`shared` 已經借到的話直接拿來當退路。
     /// SFTP for a bulk transfer (see the module notes): its own channel, else the shared one.
+    /// 自己那條開不了的原因是裝置沒回答（或 SFTP 開頭逾時）時，只拿**現成**的共用 channel，不再冷開一條（不然同一個
+    /// 期限要等兩次）；明白的拒絕（MaxSessions）照舊退回共用那條，必要時開一條。
+    /// When the own channel failed because the device did not answer (or SFTP startup timed out), only an existing shared
+    /// channel is used — no second cold open that would wait out the same deadline again; a refusal falls back as before.
     pub async fn bulk_sftp(&self, state: &AppState, reverse_port: i64, username: &str) -> anyhow::Result<TransferSftp> {
         let own = async {
             let (lease, channel) = self.session_channel(state, reverse_port, username).await?;
-            let channel = device::open_sftp(channel).await?;
-            let cfg = russh_sftp::client::Config { request_timeout_secs: BULK_REQUEST_TIMEOUT, ..Default::default() };
-            let sftp = SftpSession::new_with_config(channel.into_stream(), cfg).await.context("start SFTP")?;
+            let sftp = device::start_sftp_slow_requests(channel, BULK_REQUEST_TIMEOUT).await?;
             anyhow::Ok(TransferSftp::Own { sftp, _lease: lease })
         };
         match own.await {
             Ok(t) => Ok(t),
+            Err(e) if open::unanswered(&e) || sftp_timed_out(&e) => match self.slot(reverse_port, username).shared_sftp() {
+                Some(shared) => {
+                    tracing::info!(reverse_port, %username, error = format!("{e:#}"), "device pool: no own SFTP channel for a transfer (no answer); using the open shared one");
+                    Ok(TransferSftp::Shared(shared))
+                }
+                None => Err(e),
+            },
             Err(e) => {
                 tracing::info!(reverse_port, %username, error = format!("{e:#}"), "device pool: no own SFTP channel for a transfer; using the shared one");
                 Ok(TransferSftp::Shared(self.sftp(state, reverse_port, username).await?))
@@ -396,16 +539,28 @@ impl DevicePool {
 
     /// 借共用的 SFTP channel（沒有或壞掉就開一條新的，占一個 session 額度）。
     /// Borrow the shared SFTP channel, opening one (one session slot) when there is none or it broke.
+    ///
+    /// 開新的一條（含排隊等 `opening_sftp`、握手、開 channel、SFTP 開頭）整個有上限 [`sftp_open_budget`]：每一段各自都
+    /// 有期限，這裡再把排隊算進去，`opening_sftp` 不會被一個沒有期限的等待握住。
+    /// Opening a new one (queueing for `opening_sftp`, handshake, open, SFTP startup) is bounded as a whole by
+    /// [`sftp_open_budget`]: each stage has its own deadline, and this counts the queue too.
     pub async fn sftp(&self, state: &AppState, reverse_port: i64, username: &str) -> anyhow::Result<PooledSftp> {
         let slot = self.slot(reverse_port, username);
         if let Some(sftp) = slot.shared_sftp() {
             return Ok(sftp);
         }
+        let budget = sftp_open_budget(state.config.device_session_open);
+        tokio::time::timeout(budget, self.open_shared_sftp(state, &slot, reverse_port, username))
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("opening SFTP on the device took longer than {} s", budget.as_secs())))
+    }
+
+    async fn open_shared_sftp(&self, state: &AppState, slot: &Slot, reverse_port: i64, username: &str) -> anyhow::Result<PooledSftp> {
         let _opening = slot.opening_sftp.lock().await;
         if let Some(sftp) = slot.shared_sftp() {
             return Ok(sftp);
         }
-        let (lease, channel) = self.session_channel_in(state, &slot, reverse_port, username).await?;
+        let (lease, channel) = self.session_channel_in(state, slot, reverse_port, username).await?;
         // 失敗時 lease 跟著 drop，額度還回去。/ On failure the lease drops and the slot goes back.
         let (sftp, watch) = device::start_sftp_watched(channel).await?;
         let shared = Arc::new(SharedSftp { sftp, watch, last_used: Mutex::new(Instant::now()) });
@@ -426,15 +581,15 @@ impl DevicePool {
             let mut conns = slot.conns.locked();
             conns.retain(|c| {
                 let idle_for = c.last_used.locked().elapsed();
-                let keep = !c.closed() && !(c.holders.load(Ordering::SeqCst) == 0 && idle_for >= idle);
+                // 退休的連線沒人拿著就收（平常 Lease 放手時已經斷了；這裡是斷不掉時的第二次機會）。
+                // A retired connection nobody holds goes too (normally already disconnected by its last Lease).
+                let unused = c.holders.load(Ordering::SeqCst) == 0 && (idle_for >= idle || c.retired());
+                let keep = !c.closed() && !unused;
                 if keep {
                     c.reap_sftp(idle);
                 } else {
                     closed = closed.saturating_add(1);
-                    let c = c.clone();
-                    tokio::spawn(async move {
-                        let _ = c.conn.device.disconnect(Disconnect::ByApplication, "idle", "en").await;
-                    });
+                    c.clone().disconnect("idle");
                 }
                 keep
             });
@@ -456,11 +611,19 @@ impl DevicePool {
         }
     }
 
-    /// 目前 (port, username) 開著幾條連線。/ Live connections for a key.
+    /// 目前 (port, username) 開著幾條連線（含退休、還沒斷的）。/ Live connections for a key (retired ones included).
     pub fn connections(&self, reverse_port: i64, username: &str) -> usize {
         self.slots
             .get(&(reverse_port, username.to_string()))
             .map(|s| s.conns.locked().iter().filter(|c| !c.closed()).count())
+            .unwrap_or(0)
+    }
+
+    /// 目前 (port, username) 還沒斷的退休連線有幾條。/ Retired connections of a key that are not closed yet.
+    pub fn retired(&self, reverse_port: i64, username: &str) -> usize {
+        self.slots
+            .get(&(reverse_port, username.to_string()))
+            .map(|s| s.conns.locked().iter().filter(|c| !c.closed() && c.retired()).count())
             .unwrap_or(0)
     }
 
@@ -506,6 +669,24 @@ impl DevicePool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_open_retires_learns_or_gives_up() {
+        use AfterFailedOpen::*;
+        // (unanswered, retried, sessions incl. this one, closed) → what
+        let cases = [
+            ((true, false, 3, false), Retire),
+            ((true, true, 3, false), Retire),
+            ((true, false, 1, true), Retire),
+            ((false, false, 3, false), Learn { limit: 2 }),
+            ((false, false, 1, false), Learn { limit: 0 }),
+            ((false, false, 4, true), Learn { limit: 0 }),
+            ((false, true, 3, false), Fail),
+        ];
+        for ((unanswered, retried, sessions, closed), want) in cases {
+            assert_eq!(after_failed_open(unanswered, retried, sessions, closed), want, "{unanswered} {retried} {sessions} {closed}");
+        }
+    }
 
     #[test]
     fn a_learned_limit_holds_for_a_while_then_expires() {

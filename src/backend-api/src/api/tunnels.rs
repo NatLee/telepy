@@ -157,10 +157,11 @@ async fn single_json(state: &AppState, user_id: i64, t: &Tunnel) -> ApiResult<Va
     v.put("way_in", way_in_json(t.way_in.as_deref(), live.as_ref(), db::tunnel_endpoints::of_tunnel(&state.db, t.id).await?.as_ref()));
     // 這條隧道自己的服務金鑰（裝置要授權的那把）：裝置維運的材料，只給 owner / ADMIN。
     // The tunnel's own service key (the one the device authorizes): upkeep material, owner / ADMIN only.
-    v.put("service_key", if eff.is_some_and(|e| e.satisfies(Permission::Admin)) {
-        json!(crate::ssh::tunnel_keys::ensure(state, t.id).await?)
-    } else {
-        Value::Null
+    // 刪除中的通道不給（`tunnel_keys::for_device`）。/ None for a tunnel being deleted (`tunnel_keys::for_device`).
+    let hold = eff.is_some_and(|e| e.satisfies(Permission::Admin)).then(|| crate::delete_runs::hold(t)).flatten();
+    v.put("service_key", match &hold {
+        Some(h) => json!(crate::ssh::tunnel_keys::for_device(state, h).await?),
+        None => Value::Null,
     });
     Ok(v)
 }
@@ -543,8 +544,15 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
     let t = deletable_tunnel(&state, user.id, id).await?;
     // 同一條同時只刪一次；改名 / 換連線方式跑著時也先不刪（兩邊都在動裝置上的服務）。
     // One delete per tunnel at a time, and none while a rename / switch changes the device's service.
-    let Some(run) = crate::delete_runs::begin(&t) else {
-        return Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": "This tunnel is already being deleted.", "code": "deleting" })));
+    // 服務金鑰正在交給裝置（加入、安裝腳本）時也先不刪：交完再刪，刪除的清理才不會被它裝回去（#734）。
+    // Nor while the service key is being handed to a device (a join, an install script): once that is done, the
+    // delete's cleanup cannot be undone by it (#734).
+    let run = match crate::delete_runs::begin(&t) {
+        Ok(run) => run,
+        Err(crate::delete_runs::Refused::Deleting) => return Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": "This tunnel is already being deleted.", "code": "deleting" }))),
+        Err(crate::delete_runs::Refused::Busy) => {
+            return Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": "Telepy is handing this tunnel's key to its device right now (a join or an install script); delete it in a moment.", "code": "busy" })));
+        }
     };
     if crate::device_install::busy(&t) {
         return Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": "The device's service is being changed right now; delete the tunnel once that is done.", "code": "busy" })));

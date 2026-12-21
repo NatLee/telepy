@@ -28,7 +28,7 @@ import { FileItem } from "@/types/tunnel";
 import { useFileManager } from "@/hooks/useFileManager";
 import { useFileOps } from "@/hooks/useFileOps";
 import {
-    EMPTY_SELECTION, fileKeyAction, formatBytes, imageMime, isSelected, joinPath, KEY_HINTS, languageFor, modeFromString, moveCursor, parentPath, parseMode,
+    EMPTY_SELECTION, fileKeyAction, formatBytes, imageMime, isSelected, joinPath, KEY_HINTS, languageFor, lostText, modeFromString, moveCursor, parentPath, parseMode,
     previewKind, pruneSelection, selectAll, selectOnly, selectRange, toggleSelection, uploadListRows, uploadSummary, type Selection,
 } from "@/lib/fileManager";
 import { ChmodDialog, DeleteDialog, DestinationDialog, DetailsDialog, NameDialog, type NameKind } from "@/components/files/FileDialogs";
@@ -506,8 +506,8 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
                         <div className="p-3 rounded-full bg-destructive/10">
                             <WifiOff size={24} className="text-destructive" />
                         </div>
-                        <p className="text-sm text-foreground">{link === "offline" ? t("files.offline") : link === "stepup" ? t("files.stepUp") : link === "lanGone" ? t("files.lanGone") : t("files.connectionLost")}</p>
-                        <p className="text-xs text-muted-foreground text-center">{link === "offline" ? t("files.offlineHint") : link === "stepup" ? t("files.stepUpHint") : link === "lanGone" ? t("files.lanGoneHint") : t("files.unableToConnect")}</p>
+                        <p className="text-sm text-foreground">{t(lostText(link).title)}</p>
+                        <p className="text-xs text-muted-foreground text-center">{t(lostText(link).hint)}</p>
                         <div className="flex gap-2">
                             {link === "lanGone" && lan ? (
                                 <Button variant="outline" size="sm" onClick={lan.onReopen} className="gap-1.5 text-xs mt-1">

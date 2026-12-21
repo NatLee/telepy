@@ -63,11 +63,16 @@ pub fn posix_command(mac: &[u8; 6], broadcast: Ipv4Addr) -> String {
     )
 }
 
-/// Windows：PowerShell 的 UdpClient 送到廣播位址。/ Windows: PowerShell's UdpClient to the broadcast addresses.
+/// Windows：PowerShell 的 UdpClient 送到廣播位址。編碼送出：OpenSSH 的 DefaultShell 改成 PowerShell 時，外層會先展開雙引號裡的 `$`。
+/// Windows: PowerShell's UdpClient to the broadcast addresses. Sent encoded: with OpenSSH's DefaultShell set to PowerShell, the outer shell would expand `$` inside double quotes first.
 pub fn windows_command(mac: &[u8; 6], broadcast: Ipv4Addr) -> String {
+    crate::tunnel_service::powershell_command(&windows_script(mac, broadcast))
+}
+
+pub(crate) fn windows_script(mac: &[u8; 6], broadcast: Ipv4Addr) -> String {
     let bytes = mac.iter().map(|b| format!("0x{b:02X}")).collect::<Vec<_>>().join(",");
     format!(
-        "powershell -NoProfile -NonInteractive -Command \"$m=[byte[]]({bytes}); $p=[byte[]](((,0xFF)*6)+($m*16)); $c=New-Object System.Net.Sockets.UdpClient; $c.EnableBroadcast=$true; [void]$c.Send($p,$p.Length,'{broadcast}',9); [void]$c.Send($p,$p.Length,'255.255.255.255',9); $c.Close(); 'TELEPY_WAKE|powershell|{broadcast}'\""
+        "$m=[byte[]]({bytes}); $p=[byte[]](((,0xFF)*6)+($m*16)); $c=New-Object System.Net.Sockets.UdpClient; $c.EnableBroadcast=$true; [void]$c.Send($p,$p.Length,'{broadcast}',9); [void]$c.Send($p,$p.Length,'255.255.255.255',9); $c.Close(); 'TELEPY_WAKE|powershell|{broadcast}'"
     )
 }
 

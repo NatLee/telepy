@@ -348,8 +348,13 @@ async fn render_for(state: &AppState, user_id: i64, t: &Tunnel, ask: ScriptAsk<'
     } else {
         "root".to_string()
     };
-    // 腳本裡寫進 authorized_keys 的是這條隧道自己的服務金鑰。/ The scripts authorize the tunnel's own service key.
-    let service_key = Some(crate::ssh::tunnel_keys::ensure(state, t.id).await?);
+    // 腳本裡寫進 authorized_keys 的是這條隧道自己的服務金鑰；通道正在刪除時不產生腳本。/ The scripts authorize the
+    // tunnel's own service key; no script while the tunnel is being deleted.
+    // 拿著到腳本產生完：這段時間這條不會開始刪除。/ Held until the script is made: the tunnel's delete cannot start meanwhile.
+    let Some(hold) = crate::delete_runs::hold(t) else {
+        return Err(ApiError::new(StatusCode::CONFLICT, serde_json::json!({ "error": "This tunnel is being deleted.", "code": "deleting" })));
+    };
+    let service_key = Some(crate::ssh::tunnel_keys::for_device(state, &hold).await?);
     let gateway_keys = state.gateway.host_public_keys();
     let install_id = db::device_install::ensure(&state.db, t.id).await?;
     // 網站設定的載體 User-Agent，只有走網頁 port 的腳本用得到。/ The site's carrier User-Agent, for web-port scripts only.

@@ -888,9 +888,24 @@ pub fn remote_command() -> String {
 /// stdin / stdout to it as they are, while Windows PowerShell re-encodes a native program's output as text, which breaks
 /// the binary frames.
 pub fn remote_command_windows() -> String {
-    format!(
-        "(for %f in (\"%USERPROFILE%\\.ssh\\telepy-*-ws.exe\") do @(\"%~f\" --help 2>nul | findstr /c:vpn-agent >nul && (\"%~f\" vpn-agent & exit))) & echo {NONE_LINE}& exit 3"
-    )
+    // cmd 的那一行由編碼過的 PowerShell 用 `Start-Process -NoNewWindow` 啟動：sshd 的預設 shell 是 cmd 或 PowerShell 都
+    // 一樣能跑，而且 PowerShell 不接手輸出，cmd 拿到的是原本的 stdin / stdout（`& cmd` 會被 PowerShell 當文字重編）。
+    // The cmd line is started by encoded PowerShell with `Start-Process -NoNewWindow`: it runs whether sshd's default
+    // shell is cmd or PowerShell, and PowerShell does not take the output, so cmd gets the original stdin / stdout
+    // (`& cmd` would have PowerShell re-encode it as text).
+    let ps = format!(
+        "$p = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /s /c \"{}\"' -NoNewWindow -Wait -PassThru; exit $p.ExitCode",
+        windows_finder_line()
+    );
+    use base64::Engine;
+    let utf16: Vec<u8> = ps.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    format!("powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}", base64::engine::general_purpose::STANDARD.encode(utf16))
+}
+
+/// cmd 的尋找那一行（沒有單引號：它放在 PowerShell 的單引號字串裡）。/ The cmd finder line (no single quote: it sits in a
+/// PowerShell single-quoted string).
+pub fn windows_finder_line() -> String {
+    format!("(for %f in (\"%USERPROFILE%\\.ssh\\telepy-*-ws.exe\") do @(\"%~f\" --help 2>nul | findstr /c:vpn-agent >nul && (\"%~f\" vpn-agent & exit))) & echo {NONE_LINE}& exit 3")
 }
 
 #[cfg(test)]
@@ -1070,14 +1085,15 @@ mod tests {
     /// The Windows one: cmd syntax, reads only (two `>nul`), no PowerShell (which rewrites binary output).
     #[test]
     fn the_windows_device_command_only_reads_and_runs_in_cmd() {
-        let c = remote_command_windows();
+        let c = windows_finder_line();
         assert!(c.contains(r"%USERPROFILE%\.ssh\telepy-*-ws.exe") && c.contains("vpn-agent") && c.contains(&format!("echo {NONE_LINE}&")), "{c}");
+        assert!(remote_command_windows().starts_with("powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand "));
         assert_eq!(c.matches('>').count(), 2, "only the help's stderr and findstr's output go to nul: {c}");
         assert!(!c.to_ascii_lowercase().contains("powershell") && !c.contains('$') && !c.contains('\''), "{c}");
         assert_eq!(c.matches('(').count(), c.matches(')').count(), "{c}");
         // Windows 實機測試用的是同一行。/ The Windows lab runs this very line.
         let lab = include_str!("../../../scripts/windows-lab/run.ps1");
-        assert!(lab.contains(&format!("$AgentFinder = '{c}'")), "scripts/windows-lab/run.ps1 has another finder");
+        assert!(lab.contains(&format!("$AgentFinder = '{}'", remote_command_windows())), "scripts/windows-lab/run.ps1 has another finder");
     }
 
     #[tokio::test]

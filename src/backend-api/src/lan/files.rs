@@ -123,14 +123,16 @@ impl LanFiles {
     /// 一條新的 session channel（exec、raw sftp），開在那台主機的連線上。/ A fresh session channel on the host's connection.
     pub async fn session_channel(&self) -> anyhow::Result<Channel<client::Msg>> {
         self.touch();
-        Ok(self.handle.channel_open_session().await?)
+        Ok(crate::ssh::open::session(&self.handle, crate::ssh::open::SESSION_OPEN).await?)
     }
 
     /// 大量傳輸用的 SFTP：自己的 channel，請求時限跟裝置那邊一樣長。/ SFTP for a bulk transfer: its own channel.
     pub async fn bulk_sftp(&self) -> anyhow::Result<SftpSession> {
         let ch = open_sftp(self.session_channel().await?).await.context("the LAN host has no sftp subsystem")?;
-        let cfg = russh_sftp::client::Config { request_timeout_secs: crate::ssh::pool::BULK_REQUEST_TIMEOUT, ..Default::default() };
-        SftpSession::new_with_config(ch.into_stream(), cfg).await.context("start SFTP on the LAN host")
+        // 開頭照一般的期限，開好才放寬（見 `device::start_sftp_slow_requests`）。/ Normal limit for startup, then the bulk one.
+        let sftp = SftpSession::new(ch.into_stream()).await.context("start SFTP on the LAN host")?;
+        sftp.set_timeout(crate::ssh::pool::BULK_REQUEST_TIMEOUT);
+        Ok(sftp)
     }
 
     pub fn closed(&self) -> bool {
@@ -302,7 +304,7 @@ pub async fn open(state: &AppState, user: &crate::db::users::User, t: &Tunnel, a
         let lease = state.pool.acquire(state, t.reverse_port, account).await.with_context(|| format!("cannot log in to the device as {account}"))?;
         // 名稱先在裝置上解析（macOS 的 sshd 不能收名稱）。/ Names resolve on the device first (macOS sshd can't take a name).
         let target = crate::ssh::resolve::Resolver::default().target(state, &lease, &host.address).await.context("cannot resolve the LAN host on the device")?;
-        let channel = lease.device().channel_open_direct_tcpip(target.as_str(), u32::from(port), "127.0.0.1", 0).await.with_context(|| format!("the device could not reach {}:{port}", host.address))?;
+        let channel = lease.direct_tcpip(target.as_str(), u32::from(port), "127.0.0.1", 0).await.with_context(|| format!("the device could not reach {}:{port}", host.address))?;
         let fingerprint = Arc::new(Mutex::new(String::new()));
         let config = Arc::new(client::Config { keepalive_interval: Some(Duration::from_secs(15)), keepalive_max: 3, ..Default::default() });
         let mut handle = client::connect_stream(config, channel.into_stream(), Seen { fingerprint: fingerprint.clone() }).await.context("ssh handshake with the LAN host")?;
@@ -313,7 +315,7 @@ pub async fn open(state: &AppState, user: &crate::db::users::User, t: &Tunnel, a
             Ok(false) => return Err(anyhow::Error::new(LoginRefused(format!("{}:{port} refused the login as {login} ({auth_note})", host.address)))),
             Err(e) => return Err(anyhow::Error::new(LoginRefused(format!("{}:{port} ended the login as {login} ({auth_note}): {e}", host.address)))),
         }
-        let ch = handle.channel_open_session().await.with_context(|| format!("{}:{port} closed the connection right after the login as {login}", host.address))?;
+        let ch = crate::ssh::open::session(&handle, crate::ssh::open::SESSION_OPEN).await.with_context(|| format!("{}:{port} closed the connection right after the login as {login}", host.address))?;
         let (shared, watch) = start_sftp_watched(ch).await.map_err(|_| anyhow::Error::new(NoSftp))?;
         let fingerprint = fingerprint.locked().clone();
         anyhow::Ok(LanFiles {

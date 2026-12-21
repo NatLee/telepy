@@ -5,6 +5,7 @@
  * permission bits, the upload queue, error codes → translation keys, and the state of every spot on the FileFlow diagram.
  */
 import { statesAlong, type SpotState } from "./flow.ts";
+import { DEVICE_NOT_ANSWERING_CLOSE_CODE } from "./wsCommon.ts";
 import type { TranslationKey } from "@/locales/en";
 
 /** 編輯器 / 文字預覽的上限（和後端 `ops::TEXT_LIMIT` 一樣）。/ Same as the backend's TEXT_LIMIT. */
@@ -378,6 +379,7 @@ const ERROR_KEYS: Record<string, TranslationKey> = {
     upload_taken: "files.err.upload_taken",
     local_changed: "files.err.local_changed",
     not_yours: "files.err.not_yours",
+    device_not_answering: "files.err.device_not_answering",
 };
 
 /** 後端的 `code` → 翻譯 key；認不得回 null（顯示後端原文）。/ Backend code → key; null = show the backend text. */
@@ -393,14 +395,19 @@ export type { SpotState };
 const SPOTS: readonly FileSpot[] = ["browser", "web", "telepy", "channel", "account"];
 
 /**
- * 連線狀態：connecting / open / retrying（斷了、等一下重連）/ offline（4005 裝置離線）/ stepup（4008 要先確認是你）/
- * stopped（權限之類，不會重連）。/ The socket's state as the diagram sees it.
+ * 連線狀態：connecting / open / retrying（斷了、等一下重連）/ offline（4005 裝置離線）/ notAnswering（4019 裝置連著
+ * 卻沒回答開 session 的請求，會重連）/ stepup（4008 要先確認是你）/ stopped（權限之類，不會重連）。
+ * The socket's state as the diagram sees it (notAnswering = 4019: connected, but the session open went unanswered).
  */
-export type FileLink = "connecting" | "open" | "retrying" | "offline" | "stepup" | "stopped" | "lanGone";
+export type FileLink = "connecting" | "open" | "retrying" | "offline" | "notAnswering" | "stepup" | "stopped" | "lanGone";
+
+/** 這些狀態在重連的時候也留著說明（一次 1006 不會蓋掉）。/ States whose story stays while reconnecting. */
+export const STICKY_LINKS: readonly FileLink[] = ["offline", "notAnswering", "stepup"];
 
 /** 關閉碼 → 狀態。/ A close code → the link state. */
 export function linkFromClose(code: number): FileLink {
     if (code === 4005) return "offline";
+    if (code === DEVICE_NOT_ANSWERING_CLOSE_CODE) return "notAnswering";
     if (code === 4008) return "stepup";
     // 區網主機的檔案 session 關了（閒置、權限沒了、被新的取代）。/ The LAN host's file session ended.
     if (code === 4017) return "lanGone";
@@ -426,6 +433,7 @@ export function fileSpotStates(link: FileLink, busy: Busy | null): Record<FileSp
         case "connecting":
             return statesAlong(SPOTS, { activeFrom: "web", activeTo: "telepy" });
         case "offline":
+        case "notAnswering":
         case "lanGone":
             return statesAlong(SPOTS, { failedAt: "channel" });
         case "stepup":
@@ -453,6 +461,35 @@ const BUSY_KEYS: Record<BusyKind, TranslationKey> = {
     downloading: "files.flow.busy.downloading",
 };
 
+/**
+ * 這則回覆之後檔案管理才算「連上」（`ReconnectingSocket.ready()`：顯示已連線、可以重新整理，退避才開始算穩定）：
+ * 第一次列目錄的回覆（成功或一般的錯誤，包括偵測 shell 失敗）。`shell_detect` 還不算 —— 只有 exec 的裝置偵測得到、
+ * 列目錄卻沒回答時，退避不該每次重來；`device_not_answering` 也不算（socket 接著就用 4019 關掉）。
+ * Whether this reply makes the file manager "connected" (`ReconnectingSocket.ready()`): the first listing reply,
+ * success or an ordinary error (a failed shell detection too). Not `shell_detect` (an exec-only device may detect and
+ * then not answer the listing), nor `device_not_answering` (the socket closes with 4019 right after).
+ */
+export function readyAfter(action: unknown, data: { code?: unknown } | null | undefined): boolean {
+    if (action === "list_files") return true;
+    return action === "error" && data?.code !== "device_not_answering";
+}
+
+/** 連不上時面板上的標題與說明。/ The panel's title and hint while it cannot list. */
+export function lostText(link: FileLink): { title: TranslationKey; hint: TranslationKey } {
+    switch (link) {
+        case "offline":
+            return { title: "files.offline", hint: "files.offlineHint" };
+        case "notAnswering":
+            return { title: "files.notAnswering", hint: "files.notAnsweringHint" };
+        case "stepup":
+            return { title: "files.stepUp", hint: "files.stepUpHint" };
+        case "lanGone":
+            return { title: "files.lanGone", hint: "files.lanGoneHint" };
+        default:
+            return { title: "files.connectionLost", hint: "files.unableToConnect" };
+    }
+}
+
 /** 「現在在做什麼」那一行。/ The "happening now" line. */
 export function flowNow(link: FileLink, busy: Busy | null): { key: TranslationKey; vars?: Record<string, string | number> } {
     switch (link) {
@@ -460,6 +497,8 @@ export function flowNow(link: FileLink, busy: Busy | null): { key: TranslationKe
             return { key: "files.flow.now.connecting" };
         case "offline":
             return { key: "files.flow.now.offline" };
+        case "notAnswering":
+            return { key: "files.flow.now.notAnswering" };
         case "stepup":
             return { key: "files.flow.now.stepup" };
         case "retrying":
@@ -486,6 +525,8 @@ export function lanSpotStates(link: FileLink, busy: Busy | null): Record<LanFile
             return statesAlong(LAN_SPOTS, { activeFrom: "web", activeTo: "telepy" });
         case "offline":
             return statesAlong(LAN_SPOTS, { failedAt: "tunnel" });
+        case "notAnswering":
+            return statesAlong(LAN_SPOTS, { failedAt: "device" });
         case "stepup":
             return statesAlong(LAN_SPOTS, { failedAt: "telepy" });
         case "lanGone":

@@ -263,14 +263,21 @@ impl ProxySession {
         self.touch();
         let target = match self.resolver.target(state, &self.lease, host).await {
             Ok(t) => t,
+            // 解析要在裝置上開一條 channel：裝置沒回答就跟開連線一樣回 504 `device_not_answering`。
+            // Resolving opens a channel on the device: no answer is the same 504 `device_not_answering` as a connect.
+            Err(e) if crate::ssh::open::unanswered(&e) => return Err(ProxyError::new(StatusCode::GATEWAY_TIMEOUT, crate::ssh::open::ERROR_CODE, format!("Resolving {host}: {e:#}"))),
             Err(e) => return Err(ProxyError::new(StatusCode::BAD_GATEWAY, "resolve_failed", format!("The device could not find {host}: {e:#}"))),
         };
-        let channel = match self.lease.device().channel_open_direct_tcpip(target.as_str(), u32::from(port), "127.0.0.1", 0).await {
+        let channel = match self.lease.direct_tcpip(target.as_str(), u32::from(port), "127.0.0.1", 0).await {
             Ok(c) => c,
+            // 裝置在期限內沒回答（不是拒絕，也不是離線）。/ The device did not answer in time (not a refusal, not offline).
+            Err(e @ crate::ssh::open::OpenError::Unanswered(_)) => {
+                return Err(ProxyError::new(StatusCode::GATEWAY_TIMEOUT, crate::ssh::open::ERROR_CODE, format!("Connecting to {host}:{port}: {e}")))
+            }
             // 裝置的 sshd 不准轉到這裡（`PermitOpen`、`AllowTcpForwarding no`、`Match User`）：是裝置的規則，不是連不上。
             // The device's sshd does not allow this destination (`PermitOpen`, `AllowTcpForwarding no`, a `Match User`
             // block): the device's own rule, not a failed connection.
-            Err(russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::AdministrativelyProhibited)) => {
+            Err(crate::ssh::open::OpenError::Ssh(russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::AdministrativelyProhibited))) => {
                 return Err(ProxyError::new(
                     StatusCode::FORBIDDEN,
                     "device_refused_destination",

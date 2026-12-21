@@ -96,7 +96,7 @@ export function FileFlow({ ctx }: { ctx: FileFlowContext }) {
     if (ctx.lan) return <LanFileFlow ctx={ctx} lan={ctx.lan} />;
     const s: Record<FileSpot, SpotState> = fileSpotStates(ctx.link, ctx.busy);
     const now = flowNow(ctx.link, ctx.busy);
-    const failed = ctx.link === "offline" || ctx.link === "stepup" || ctx.link === "stopped" || ctx.link === "retrying";
+    const failed = ctx.link === "offline" || ctx.link === "notAnswering" || ctx.link === "stepup" || ctx.link === "stopped" || ctx.link === "retrying";
     return (
         <div className="space-y-5">
             <FlowNow failed={failed}>{t(now.key, now.vars)}</FlowNow>

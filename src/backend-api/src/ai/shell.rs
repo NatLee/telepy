@@ -153,7 +153,7 @@ impl AiShell {
     /// `history` = 要不寫歷史檔時的登入 shell（`crate::shell_history`）。/ `history` = the login shell when history is kept out.
     #[allow(clippy::too_many_arguments)]
     pub async fn open(device: &Handle<ClientHandler>, session_id: &str, tunnel_id: i64, cols: u32, rows: u32, slot: OwnedSemaphorePermit, recorder: Option<Recorder>, history: Option<&crate::shell_history::LoginShell>) -> anyhow::Result<Arc<Self>> {
-        let channel = device.channel_open_session().await.context("open a channel (is the device still connected?)")?;
+        let channel = crate::ssh::open::session(device, crate::ssh::open::SESSION_OPEN).await.context("open a channel (is the device still connected?)")?;
         if let Err(e) = channel.request_pty(true, "xterm-256color", cols, rows, 0, 0, &[]).await {
             let _ = channel.close().await;
             return Err(e).context("request a pty");

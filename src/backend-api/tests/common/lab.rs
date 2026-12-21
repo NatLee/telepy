@@ -170,9 +170,80 @@ pub struct Machine {
     sftp_starts: Arc<AtomicUsize>,
     open_sessions: Arc<AtomicUsize>,
     telepy_keys: Arc<Mutex<Vec<String>>>,
+    holds: Arc<Holds>,
+    dropped: Arc<AtomicUsize>,
+}
+
+/// 測試控制的「不回答開 session」（[`Machine::hold_session_opens`]）。russh 的 `ChannelOpenHandle` 一 drop 就自動拒絕，
+/// 所以把它留在一個等 [`Machine::release_held`] 的 task 裡；sshd 的迴圈照常跑（keepalive 有回、別的 channel 照用）。
+/// Test-controlled silence on session opens. Dropping russh's `ChannelOpenHandle` rejects the open, so it waits in a
+/// task for [`Machine::release_held`] while the sshd loop keeps running (keepalives answered, other channels work).
+struct Holds {
+    /// 接下來還要壓住幾個。/ How many of the next opens to hold.
+    pending: AtomicUsize,
+    /// 壓住過幾個（= 請求到了裝置）。/ How many were held (= the request reached the device).
+    held: AtomicUsize,
+    /// 放行到第幾個（壓住的第 i 個在 > i 時確認）。/ Released up to: the i-th held open is confirmed once this is > i.
+    released: tokio::sync::watch::Sender<usize>,
+    /// direct-tcpip：接下來還要壓住幾個、壓住過幾個（放行時拒絕）。/ direct-tcpip: to hold, held (refused on release).
+    direct_pending: AtomicUsize,
+    direct_held: AtomicUsize,
+}
+
+impl Holds {
+    /// 這個 open 要不要壓住；要的話回它的序號。/ Whether to hold this open; its index when held.
+    fn take(&self) -> Option<usize> {
+        self.pending.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).ok()?;
+        Some(self.held.fetch_add(1, Ordering::SeqCst))
+    }
+
+    fn take_direct(&self) -> bool {
+        let take = self.direct_pending.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+        if take {
+            self.direct_held.fetch_add(1, Ordering::SeqCst);
+        }
+        take
+    }
+}
+
+/// 一條連線上開著的 session channel；連線斷了就 `gone`（晚到的確認不再算數）。
+/// The session channels open on one connection; `gone` once it dropped (a late confirmation no longer counts).
+#[derive(Default)]
+struct ConnSessions {
+    ids: HashSet<ChannelId>,
+    gone: bool,
 }
 
 impl Machine {
+    /// 接下來 `n` 個開 session 的請求不回答（不拒絕），直到 [`Machine::release_held`]。
+    /// Leave the next `n` session opens unanswered (not refused) until [`Machine::release_held`].
+    pub fn hold_session_opens(&self, n: usize) {
+        self.holds.pending.store(n, Ordering::SeqCst);
+    }
+    /// 到目前為止壓住過幾個開 session 的請求。/ Session opens held so far.
+    pub fn held_opens(&self) -> usize {
+        self.holds.held.load(Ordering::SeqCst)
+    }
+    /// 確認所有壓住的 session 請求（晚到的確認），拒絕壓住的 direct-tcpip；之後的請求照常回答。
+    /// Confirm every held session open (late), refuse the held direct-tcpip ones; later ones are answered.
+    pub fn release_held(&self) {
+        self.holds.pending.store(0, Ordering::SeqCst);
+        self.holds.direct_pending.store(0, Ordering::SeqCst);
+        self.holds.released.send_replace(self.held_opens());
+    }
+    /// 接下來 `n` 個 direct-tcpip 請求不回答，直到 [`Machine::release_held`]（那時拒絕）。
+    /// Leave the next `n` direct-tcpip opens unanswered until [`Machine::release_held`] (refused then).
+    pub fn hold_direct_opens(&self, n: usize) {
+        self.holds.direct_pending.store(n, Ordering::SeqCst);
+    }
+    /// 壓住過幾個 direct-tcpip 請求。/ direct-tcpip opens held so far.
+    pub fn held_direct_opens(&self) -> usize {
+        self.holds.direct_held.load(Ordering::SeqCst)
+    }
+    /// 斷掉過幾條 SSH 連線（裝置這端看到的）。/ SSH connections that ended, as the device saw them.
+    pub fn dropped_connections(&self) -> usize {
+        self.dropped.load(Ordering::SeqCst)
+    }
     /// 把一條隧道的服務金鑰（`type base64`）交給這台機器：列了 [`Lab::service`] 的帳號都收它（見 [`Lab::service`]）。
     /// Hand this machine a tunnel's service key: every account that lists [`Lab::service`] accepts it.
     pub fn trust_telepy(&self, public_line: &str) {
@@ -342,6 +413,8 @@ struct MachineState {
     commands: Arc<Mutex<Vec<String>>>,
     sftp_starts: Arc<AtomicUsize>,
     open_sessions: Arc<AtomicUsize>,
+    holds: Arc<Holds>,
+    dropped: Arc<AtomicUsize>,
 }
 
 /// 一個 session channel 的 PTY 狀態（term + 視窗大小），`tty` 指令與 shell 的 `tty` 行會印出來。
@@ -356,8 +429,8 @@ struct SshdHandler {
     m: Arc<MachineState>,
     user: Option<String>,
     channels: HashMap<ChannelId, Channel<Msg>>,
-    /// 這條連線上開著的 session channel。
-    sessions: HashSet<ChannelId>,
+    /// 這條連線上開著的 session channel（晚到的確認也記在這裡）。/ Open session channels (late confirmations too).
+    sessions: Arc<Mutex<ConnSessions>>,
     /// 每個 channel 要到的 PTY；shell 啟動後共用同一份（window_change 會改它）。
     ptys: HashMap<ChannelId, Arc<Mutex<PtyState>>>,
 }
@@ -365,7 +438,10 @@ struct SshdHandler {
 /// 連線斷了：它的 session channel 也跟著沒了。/ A dropped connection takes its session channels with it.
 impl Drop for SshdHandler {
     fn drop(&mut self) {
-        self.m.open_sessions.fetch_sub(self.sessions.len(), Ordering::SeqCst);
+        let mut s = self.sessions.lock().unwrap();
+        s.gone = true;
+        self.m.open_sessions.fetch_sub(s.ids.len(), Ordering::SeqCst);
+        self.m.dropped.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -439,20 +515,39 @@ impl server::Handler for SshdHandler {
     }
 
     async fn channel_open_session(&mut self, channel: Channel<Msg>, reply: server::ChannelOpenHandle, _session: &mut Session) -> Result<(), Self::Error> {
-        if self.m.opts.max_sessions.is_some_and(|max| self.sessions.len() >= max) {
+        if self.m.opts.max_sessions.is_some_and(|max| self.sessions.lock().unwrap().ids.len() >= max) {
             reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
             return Ok(());
         }
         let id = channel.id();
+        if let Some(index) = self.m.holds.take() {
+            let (mut released, sessions, open) = (self.m.holds.released.subscribe(), self.sessions.clone(), self.m.open_sessions.clone());
+            tokio::spawn(async move {
+                if released.wait_for(|n| *n > index).await.is_err() {
+                    return;
+                }
+                {
+                    let mut s = sessions.lock().unwrap();
+                    if s.gone {
+                        return;
+                    }
+                    s.ids.insert(id);
+                    open.fetch_add(1, Ordering::SeqCst);
+                }
+                reply.accept().await;
+                drop(channel);
+            });
+            return Ok(());
+        }
         reply.accept().await;
-        self.sessions.insert(id);
+        self.sessions.lock().unwrap().ids.insert(id);
         self.m.open_sessions.fetch_add(1, Ordering::SeqCst);
         self.channels.insert(id, channel);
         Ok(())
     }
 
     async fn channel_close(&mut self, channel: ChannelId, _session: &mut Session) -> Result<(), Self::Error> {
-        if self.sessions.remove(&channel) {
+        if self.sessions.lock().unwrap().ids.remove(&channel) {
             self.m.open_sessions.fetch_sub(1, Ordering::SeqCst);
         }
         self.channels.remove(&channel);
@@ -682,8 +777,12 @@ impl server::Handler for SshdHandler {
             });
             return Ok(());
         }
+        // Telepy 的 PowerShell 一律編碼送出（`-EncodedCommand`）：假的 Windows 照它說的內容回答。/ Telepy sends every
+        // PowerShell encoded: the pretend Windows device answers by what it says.
+        let cmd = if self.m.opts.pretend_windows { decode_powershell(&cmd).unwrap_or(cmd) } else { cmd };
         let (out, err, code) = match cmd.as_str() {
             "whoami" => (format!("{user}\n"), String::new(), 0),
+            c if self.m.opts.pretend_windows && c.contains("Write-Output 'telepy-windows'") => ("telepy-windows\r\n".to_string(), String::new(), 0),
             "hostname" => (format!("{}\n", self.m.name), String::new(), 0),
             "whereami" => (format!("{user}@{}\n", self.m.name), String::new(), 0),
             c if c.strip_prefix("sleep ").and_then(|n| n.parse::<u64>().ok()).is_some() => (String::new(), String::new(), 0),
@@ -782,6 +881,14 @@ impl server::Handler for SshdHandler {
             reply.reject(ChannelOpenFailure::AdministrativelyProhibited).await;
             return Ok(());
         }
+        if self.m.holds.take_direct() {
+            let mut released = self.m.holds.released.subscribe();
+            tokio::spawn(async move {
+                let _ = released.changed().await;
+                drop((reply, channel));
+            });
+            return Ok(());
+        }
         let port = match self.m.opts.port_alias {
             Some((from, to)) if u32::from(from) == port_to_connect => to,
             _ => port_to_connect as u16,
@@ -823,6 +930,8 @@ pub async fn start_machine(dir: &Path, name: &str, accounts: &[(&str, &[&LabKey]
     let commands = Arc::new(Mutex::new(Vec::new()));
     let (sftp_starts, open_sessions) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let telepy_keys = Arc::new(Mutex::new(Vec::new()));
+    let holds = Arc::new(Holds { pending: AtomicUsize::new(0), held: AtomicUsize::new(0), released: tokio::sync::watch::channel(0).0, direct_pending: AtomicUsize::new(0), direct_held: AtomicUsize::new(0) });
+    let dropped = Arc::new(AtomicUsize::new(0));
     let state = Arc::new(MachineState {
         name: name.to_string(),
         accounts: accounts.iter().map(|(u, keys)| (u.to_string(), keys.iter().map(|k| (*k).clone()).collect())).collect(),
@@ -836,6 +945,8 @@ pub async fn start_machine(dir: &Path, name: &str, accounts: &[(&str, &[&LabKey]
         commands: commands.clone(),
         sftp_starts: sftp_starts.clone(),
         open_sessions: open_sessions.clone(),
+        holds: holds.clone(),
+        dropped: dropped.clone(),
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -843,14 +954,14 @@ pub async fn start_machine(dir: &Path, name: &str, accounts: &[(&str, &[&LabKey]
         while let Ok((stream, _)) = listener.accept().await {
             let (config, m) = (config.clone(), state.clone());
             tokio::spawn(async move {
-                let handler = SshdHandler { m, user: None, channels: HashMap::new(), sessions: HashSet::new(), ptys: HashMap::new() };
+                let handler = SshdHandler { m, user: None, channels: HashMap::new(), sessions: Default::default(), ptys: HashMap::new() };
                 if let Ok(session) = server::run_stream(config, stream, handler).await {
                     let _ = session.await;
                 }
             });
         }
     });
-    Machine { name: name.to_string(), port, home, host_key: host_key.bare(), logins, ptys, resizes, resolves, commands, sftp_starts, open_sessions, telepy_keys }
+    Machine { name: name.to_string(), port, home, host_key: host_key.bare(), logins, ptys, resizes, resolves, commands, sftp_starts, open_sessions, telepy_keys, holds, dropped }
 }
 
 // ------------------------------------------------------------------ lab
@@ -1670,4 +1781,13 @@ async fn stream_exec(sh: &mut Command, ch: Channel<Msg>) {
     let _ = wr.exit_status(code).await;
     let _ = wr.eof().await;
     let _ = wr.close().await;
+}
+
+/// `powershell … -EncodedCommand <base64 的 UTF-16LE>` 的內容。/ What `powershell … -EncodedCommand <base64 UTF-16LE>` says.
+fn decode_powershell(cmd: &str) -> Option<String> {
+    use base64::Engine;
+    let b64 = cmd.split_once("-EncodedCommand ")?.1.trim();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    let units: Vec<u16> = bytes.chunks(2).map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect();
+    String::from_utf16(&units).ok()
 }
