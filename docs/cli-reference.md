@@ -142,7 +142,8 @@ Publishing a GitHub release (`gh release create v2.7.0 …`) runs `.github/workf
 1. The five targets are built from that tag, with `TELEPY_VERSION` set to the tag without its `v`.
 2. Each build is smoke-tested: `telepy --version` must print that version.
 3. The files are attested and attached to the release with their `.sha256` files.
-4. A `SHA256SUMS` is added, signed with the `RELEASE_SIGNING_KEY` secret (an OpenSSH ed25519 private key). Without that secret the release job fails.
+4. The server's three images are built for amd64 and arm64 and pushed to `ghcr.io/natlee/telepy-server`, `-frontend` and `-kasm-browser` as the version without its `v` ([Installing a server](./install.md) uses them). The installer `install.sh` and the bundle it downloads, `telepy-server.tar.gz`, are attached too.
+5. A `SHA256SUMS` covering all of it is added, signed with the `RELEASE_SIGNING_KEY` secret (an OpenSSH ed25519 private key). Without that secret the release job fails.
 
 You can also run the workflow by hand from the Actions tab. With a tag, it (re)attaches the files to that existing release. Without one, it is a trial build whose files stay as the run's artifacts.
 

@@ -13,10 +13,11 @@
 #   scripts/check --test rest_api --test cli:e2e     also these integration tests
 #   scripts/check --full          every test of an area, not just the quick ones
 #
-# Areas: backend, cli, carrier, frontend, notes.
+# Areas: backend, cli, carrier, frontend, deploy, notes.
 # Per Rust crate: clippy (no warning at all; the CLI and the carrier for Windows too), every
 # test compiles, the unit tests, and the integration tests whose own file changed.
 # Frontend: types, lint of the changed files, tests, the production build.
+# Deploy: the server installer (deploy/install.sh) parsed by every POSIX shell here, and its tests.
 # Any code area: no two tests are the same code with other values (scripts/check-test-shapes.mjs).
 # Exit status: 0 = every check passed (skipped ones are listed), 1 = a check failed, 2 = usage.
 
@@ -90,7 +91,7 @@ while [ $# -gt 0 ]; do
         --build) BUILD=yes; pick frontend ;;
         --no-build) BUILD=no ;;
         -h|--help) usage; exit 0 ;;
-        backend|cli|carrier|frontend|notes) pick "$1"; EXPLICIT=1 ;;
+        backend|cli|carrier|frontend|deploy|notes) pick "$1"; EXPLICIT=1 ;;
         *) die "unknown argument '$1' (try --help)" ;;
     esac
     shift
@@ -142,7 +143,7 @@ changed_borrow() { # <crate dir>
 }
 
 if [ "$ALL" = 1 ]; then
-    pick backend cli carrier frontend notes
+    pick backend cli carrier frontend deploy notes
 elif [ "$EXPLICIT" = 0 ]; then
     # The backend's tests read the browser container's session manager and the release workflow.
     changed '^(src/backend-api|docker|\.github/workflows)/' && pick backend
@@ -153,6 +154,8 @@ elif [ "$EXPLICIT" = 0 ]; then
     changed_borrow src/cli && pick cli
     changed_borrow src/carrier && pick carrier
     changed '^src/frontend/' && pick frontend
+    # The installer ships the compose file, .env.example and Traefik's config, and the release job packs them.
+    changed '^(deploy/|docker-compose\.yml$|\.env\.example$|src/configs/|\.github/workflows/release-cli\.yml$|src/backend-api/src/release_key\.rs$)' && pick deploy
     # Any file at all: a deleted or moved file can leave a notes glob that matches nothing, and
     # the frontend's tests read the other crates' sources, the workflows and the docs.
     [ -n "$CHANGED" ] && pick notes
@@ -377,6 +380,14 @@ trap 'exit 130' INT TERM
 if has_area notes; then
     step run "notes" . node scripts/check-notes.mjs
     step run "scripts/check parses" . bash -n scripts/check
+fi
+
+if has_area deploy; then
+    for sh in sh dash bash ash; do
+        command -v "$sh" >/dev/null 2>&1 && step run "installer parses ($sh)" . "$sh" -n deploy/install.sh
+    done
+    step run "installer tests" . node --test deploy/install.test.mjs
+    step run "compose file resolves" . docker compose --env-file .env.example config --quiet
 fi
 
 # A dependency of the backend is locked in three lockfiles: the CLI and the carrier build the

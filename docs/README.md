@@ -12,6 +12,7 @@ New here? The [project README](../README.md) covers what Telepy is and how to in
 
 | Document | What it covers |
 | --- | --- |
+| [Installing a server](./install.md) | The one-command install with Docker Compose: what it asks and does, the first sign-in, HTTPS in front, upgrades and backups |
 | [Adding a device with one command](./device-join.md) | What the script does, which devices it supports, what it leaves behind, and what to do when it fails |
 | [Remote desktop](./remote-desktop.md) | RDP, VNC and RustDesk in the browser: which way to connect, what the computer needs, connecting to RDP or VNC, saved logins |
 | [Remote desktop: during a session](./remote-desktop-using.md) | The picture and scaling, one screen out of several, clipboard, sound, keyboard and input methods, the live path and latency |

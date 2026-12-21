@@ -35,6 +35,7 @@ src/
     src/types/        # TypeScript type definitions
   configs/traefik/    # Traefik static + dynamic config
 docker/kasm-browser/  # KasmVNC + Chromium image and its session-manager
+deploy/              # install.sh — the one-command server install (release images on GHCR); notes: `.claude/rules/deploy-install.md`
 ssh/                  # ssh_host_keys (gateway host keys; generated, git-ignored) — nothing else: the backend's ssh client takes every option on its command line (`ssh/process.rs`)
 docs/                 # user docs in three languages (<name>.md + .zh-TW.md + .ja.md, same headings in the same order — change all three together); what is where: `.claude/rules/docs.md`
 ```
@@ -42,6 +43,8 @@ docs/                 # user docs in three languages (<name>.md + .zh-TW.md + .j
 ## Development Commands
 
 ### Docker (primary workflow)
+
+A server installed with `deploy/install.sh` runs the release images (`TELEPY_IMAGE_PREFIX` / `TELEPY_VERSION` in its `.env`); a checkout builds them:
 
 ```bash
 docker compose up -d --build            # Start all services

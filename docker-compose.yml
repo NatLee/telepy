@@ -37,14 +37,28 @@ services:
       - "--entryPoints.web.transport.respondingTimeouts.readTimeout=0s"
       - "--entryPoints.web.transport.respondingTimeouts.writeTimeout=0s"
       - "--providers.file.filename=/etc/traefik/dynamic.yml"
+    # 掛整個資料夾而不是單一檔案：單一檔案的掛載綁的是當下那個檔（inode），換成新檔（git pull、install.sh 升級都是
+    # 寫新檔再改名）後 Traefik 就讀不到，所有路由變 404。/ The folder, not the file: a single-file mount is bound to that
+    # file's inode, and a replaced file (git pull and install.sh upgrades both write a new one and rename it) leaves
+    # Traefik reading nothing — every route answers 404.
     volumes:
-      - ./src/configs/traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+      - ./src/configs/traefik:/etc/traefik:ro
     ports:
-      - "${WEB_SERVER_PORT}:80"
+      # WEB_BIND_IP 空 = 所有介面（跟以前一樣）；127.0.0.1 = 只給這台機器（例如同一台主機上的 HTTPS 代理）。
+      # WEB_BIND_IP empty = every interface (as before); 127.0.0.1 = this machine only (an HTTPS proxy on the same host).
+      - "${WEB_BIND_IP:+${WEB_BIND_IP}:}${WEB_SERVER_PORT}:80"
 
   frontend:
     <<: [ *common-networks, *common-restart ]
     container_name: telepy-nextjs-${PROJECT_NAME:-main}
+    # 映像：一行安裝（deploy/install.sh）的 .env 設 TELEPY_IMAGE_PREFIX=ghcr.io/natlee/telepy- 與 TELEPY_VERSION，三個自建
+    # 的服務就改拉發行版映像（`docker compose pull`，不必有原始碼）。前綴沒設時前端沒有 image:，跟以前一樣由 Compose
+    # 取名 `<專案>-frontend` 在本機建（`docker compose pull` 也照舊跳過它）。
+    # Image: an install made by deploy/install.sh sets TELEPY_IMAGE_PREFIX=ghcr.io/natlee/telepy- and TELEPY_VERSION in
+    # .env, and the three built services pull the release images instead (`docker compose pull`, no source needed).
+    # Without the prefix the frontend has no image, as before: Compose names it `<project>-frontend` and builds it
+    # here (and `docker compose pull` still skips it).
+    image: "${TELEPY_IMAGE_PREFIX:+${TELEPY_IMAGE_PREFIX}frontend:${TELEPY_VERSION:-latest}}"
     build:
       context: ./src/frontend
       dockerfile: Dockerfile
@@ -64,7 +78,9 @@ services:
     build:
       context: ./src/backend-api
       dockerfile: Dockerfile
-    image: telepy-server
+    # 從原始碼建 = telepy-server:latest（跟以前一樣）；一行安裝 = ghcr.io/natlee/telepy-server:<版本>。
+    # From source = telepy-server:latest (as before); an install = ghcr.io/natlee/telepy-server:<version>.
+    image: ${TELEPY_IMAGE_PREFIX:-telepy-}server:${TELEPY_VERSION:-latest}
     hostname: telepy-web-${PROJECT_NAME:-main}
     container_name: telepy-web-${PROJECT_NAME:-main}
     environment:
@@ -77,8 +93,8 @@ services:
       - LOG_LEVEL=${LOG_LEVEL:-}
       # [Server] Swagger UI (/api/__hidden_swagger) + OpenAPI spec (/api/openapi.json), logged-in users only.
       - OPENAPI_ENABLED=${OPENAPI_ENABLED:-}
-      # JWT 簽章金鑰；留空沿用舊版 Django 的預設（啟動時會警告）。正式環境請設定。
-      # JWT signing key; empty keeps the legacy default (warned at startup). Set it in production.
+      # JWT 簽章金鑰與加密存放的根；留空 = 第一次啟動時隨機產生到 /data/secret_key（跟資料庫一起備份）。
+      # Signs sign-ins and seals stored secrets; empty = generated once into /data/secret_key (back it up with the DB).
       - SECRET_KEY=${SECRET_KEY:-}
       - REVERSE_SERVER_SSH_PORT=${REVERSE_SERVER_SSH_PORT}
       - WEB_SERVER_PORT=${WEB_SERVER_PORT}
@@ -180,7 +196,9 @@ services:
         # The build-time file is only a starting point: at start it is replaced by KASM_WS_PASSWORD or the one derived from INTERNAL_API_TOKEN.
         KASMVNC_PASSWORD: telepyvnc
         # KasmVNC 版本可覆寫:KASMVNC_VERSION: "1.4.0"
-    image: telepy-kasm-browser:latest
+    # 從原始碼建 = telepy-kasm-browser:latest；一行安裝 = ghcr.io/natlee/telepy-kasm-browser:<版本>。
+    # From source = telepy-kasm-browser:latest; an install = ghcr.io/natlee/telepy-kasm-browser:<version>.
+    image: ${TELEPY_IMAGE_PREFIX:-telepy-}kasm-browser:${TELEPY_VERSION:-latest}
     container_name: telepy-kasm-browser-${PROJECT_NAME:-main}
     hostname: telepy-kasm-browser-${PROJECT_NAME:-main}
     shm_size: "2gb"                 # chromium 需要較大的 /dev/shm

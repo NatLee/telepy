@@ -30,6 +30,8 @@ permissions:
   contents: write
   id-token: write
   attestations: write
+  # 伺服器映像推到 GHCR（ghcr.io/natlee/telepy-server / -frontend / -kasm-browser）。/ Server images go to GHCR.
+  packages: write
 
 concurrency:
   group: release-cli-${{ github.event.release.tag_name || inputs.tag || github.run_id }}
@@ -175,7 +177,7 @@ jobs:
             telepy-carrier-*.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.target }}
+          name: cli-${{ matrix.target }}
           path: |
             telepy-*.tar.gz
             telepy-*.zip
@@ -184,14 +186,241 @@ jobs:
             telepy-carrier-*.zip
             telepy-carrier-*.sha256
 
+  # 伺服器的三個映像（一行安裝 deploy/install.sh 拉的就是這些）：每個架構在自己的 runner 上原生編（Rust 後端在 QEMU
+  # 裡編要好幾倍時間），先各自以 digest 推上去，再由 images 合成一個多架構的標籤。試編（沒有 tag）只編不推。
+  # The server's three images (what deploy/install.sh pulls): each architecture builds natively on its own runner
+  # (the Rust backend under QEMU takes several times as long), is pushed by digest, and `images` joins them into
+  # one multi-arch tag. A trial build (no tag) builds without pushing.
+  image:
+    name: image ${{ matrix.service }} ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [server, frontend, kasm-browser]
+        arch: [amd64, arm64]
+        include:
+          - { arch: amd64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+          - { service: server, context: src/backend-api }
+          - { service: frontend, context: src/frontend }
+          - { service: kasm-browser, context: docker/kasm-browser }
+    env:
+      # build-push-action 預設會把建置紀錄存成 artifact，下面的 release job 不該拿到它。
+      # build-push-action stores a build record as an artifact by default; the release job must not pick it up.
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
+      DOCKER_BUILD_SUMMARY: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG || github.ref }}
+      - name: Version
+        shell: bash
+        run: |
+          if [ -n "$TAG" ]; then v="${TAG#cli-}"; v="${v#v}"; else v=""; fi
+          echo "TELEPY_VERSION=$v" >> "$GITHUB_ENV"
+          # 這個 tag 編的是哪個 commit（手動補掛舊 tag 時 github.sha 是觸發的分支，不是它）。
+          # The commit this tag builds (on a manual backfill github.sha is the dispatching branch, not this).
+          echo "REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          # 一行安裝之前的 tag 沒有伺服器映像可發：補掛它們只發 CLI。/ Tags from before the install ship no server images.
+          if [ -f deploy/install.sh ]; then echo "SERVER=1" >> "$GITHUB_ENV"; else echo "::notice::$TAG predates the server images"; fi
+      - uses: docker/setup-buildx-action@v3
+        if: ${{ env.SERVER == '1' }}
+      - uses: docker/login-action@v3
+        if: ${{ env.TAG != '' && env.SERVER == '1' }}
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build${{ env.TAG && ' and push' || '' }}
+        id: build
+        if: ${{ env.SERVER == '1' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/${{ matrix.arch }}
+          # 後端蓋上版本號（Server health 顯示、抓同版的載體）；前端不帶 Google client id（後端在執行時給），
+          # CSP 用預設的強制模式。/ The backend is stamped with the version; the frontend gets no Google client id (the
+          # backend serves it at run time) and the default enforced CSP.
+          build-args: |
+            TELEPY_VERSION=${{ env.TELEPY_VERSION }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.REVISION }}
+            org.opencontainers.image.version=${{ env.TELEPY_VERSION }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            org.opencontainers.image.title=telepy-${{ matrix.service }}
+          outputs: type=image,name=ghcr.io/natlee/telepy-${{ matrix.service }},push-by-digest=true,name-canonical=true,push=${{ env.TAG != '' }}
+          cache-from: type=gha,scope=${{ matrix.service }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}-${{ matrix.arch }}
+      - name: Record the digest
+        if: ${{ env.TAG != '' && env.SERVER == '1' }}
+        shell: bash
+        run: |
+          mkdir -p digests
+          d='${{ steps.build.outputs.digest }}'
+          case "$d" in sha256:*) ;; *) echo "::error::no digest from the build"; exit 1 ;; esac
+          touch "digests/${d#sha256:}"
+      - uses: actions/upload-artifact@v4
+        if: ${{ env.TAG != '' && env.SERVER == '1' }}
+        with:
+          name: digests-${{ matrix.service }}-${{ matrix.arch }}
+          path: digests/*
+          retention-days: 1
+
+  images:
+    needs: image
+    if: ${{ github.event.release.tag_name || inputs.tag }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Server images in this tag?
+        shell: bash
+        run: if [ -f deploy/install.sh ]; then echo "SERVER=1" >> "$GITHUB_ENV"; fi
+      - uses: actions/download-artifact@v4
+        if: ${{ env.SERVER == '1' }}
+        with:
+          pattern: digests-*
+          path: digests
+      # arm64 的映像在這台 amd64 上跑一下 --version。/ To run the arm64 image's --version on this amd64 runner.
+      - uses: docker/setup-qemu-action@v3
+        if: ${{ env.SERVER == '1' }}
+      - uses: docker/setup-buildx-action@v3
+        if: ${{ env.SERVER == '1' }}
+      - uses: docker/login-action@v3
+        if: ${{ env.SERVER == '1' }}
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: One multi-arch tag per image
+        id: merge
+        if: ${{ env.SERVER == '1' }}
+        shell: bash
+        run: |
+          v="${TAG#v}"
+          for svc in server frontend kasm-browser; do
+            name="ghcr.io/natlee/telepy-$svc"
+            # 已發布的版本標籤不換內容（重跑 workflow 編出的映像不會一模一樣）：要改就發修補版。
+            # A published version tag never changes content (a rebuild is never byte-identical): fix forward instead.
+            if out=$(docker buildx imagetools inspect "$name:$v" 2>&1); then
+              echo "::notice::$name:$v already exists; keeping it"
+            elif ! printf '%s' "$out" | grep -qiE "manifest unknown|$name:$v: not found"; then
+              # 查不到 ≠ 不存在：registry 出錯時不能當成沒有而蓋過去。/ An error is not "missing": never overwrite on one.
+              echo "::error::cannot tell whether $name:$v exists: $out"; exit 1
+            else
+              refs=""
+              for arch in amd64 arm64; do
+                f=$(ls "digests/digests-$svc-$arch")
+                [ -n "$f" ] || { echo "::error::no $arch digest for $svc"; exit 1; }
+                refs="$refs $name@sha256:$f"
+              done
+              docker buildx imagetools create -t "$name:$v" $refs
+            fi
+            docker buildx imagetools inspect "$name:$v"
+            digest=$(docker buildx imagetools inspect "$name:$v" --format '{{json .Manifest}}' | jq -r .digest)
+            echo "$svc=$digest" >> "$GITHUB_OUTPUT"
+          done
+      - name: The server image says its version
+        if: ${{ env.SERVER == '1' }}
+        shell: bash
+        run: |
+          v="${TAG#v}"
+          for arch in amd64 arm64; do
+            out=$(docker run --rm --platform "linux/$arch" "ghcr.io/natlee/telepy-server:$v" --version)
+            echo "$arch: $out"
+            [ "$out" = "telepy-server $v" ] || { echo "::error::expected telepy-server $v"; exit 1; }
+          done
+      - name: Attest the server image
+        if: ${{ env.SERVER == '1' }}
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ghcr.io/natlee/telepy-server
+          subject-digest: ${{ steps.merge.outputs.server }}
+          push-to-registry: true
+      - name: Attest the frontend image
+        if: ${{ env.SERVER == '1' }}
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ghcr.io/natlee/telepy-frontend
+          subject-digest: ${{ steps.merge.outputs.frontend }}
+          push-to-registry: true
+      - name: Attest the kasm-browser image
+        if: ${{ env.SERVER == '1' }}
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-name: ghcr.io/natlee/telepy-kasm-browser
+          subject-digest: ${{ steps.merge.outputs.kasm-browser }}
+          push-to-registry: true
+      - name: Anyone can pull them
+        if: ${{ env.SERVER == '1' }}
+        shell: bash
+        run: |
+          # GHCR 新建的套件預設是私有的；沒公開的話一行安裝在別人的機器上會拉不到。
+          # New GHCR packages start private; unless they are public the install fails on everyone else's machine.
+          docker logout ghcr.io
+          v="${TAG#v}"
+          for svc in server frontend kasm-browser; do
+            docker buildx imagetools inspect "ghcr.io/natlee/telepy-$svc:$v" >/dev/null \
+              || { echo "::error::ghcr.io/natlee/telepy-$svc is not public: Package settings → Change visibility → Public"; exit 1; }
+          done
+
+  # 一行安裝要下載的東西：install.sh（蓋上版本號）+ telepy-server.tar.gz（這個 tag 的 docker-compose.yml、
+  # .env.example、Traefik 的 dynamic.yml、授權）。兩個都進下面簽名的 SHA256SUMS。
+  # What the one-command install downloads: install.sh (stamped with the version) + telepy-server.tar.gz (this tag's
+  # docker-compose.yml, .env.example, Traefik's dynamic.yml and the licence). Both go into the signed SHA256SUMS.
+  bundle:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG || github.ref }}
+      - name: Pack
+        shell: bash
+        run: |
+          if [ -n "$TAG" ]; then v="${TAG#cli-}"; v="${v#v}"; else v="0.0.0-dev"; fi
+          mkdir -p dist stage
+          if [ ! -f deploy/install.sh ]; then echo "::notice::$TAG predates the install bundle"; exit 0; fi
+          git archive --format=tar HEAD docker-compose.yml .env.example src/configs/traefik/dynamic.yml LICENSE NOTICE | tar -x -C stage
+          # VERSION：install.sh 核對下載到的確實是它要的那一版（簽名只保證內容，不保證檔名）。
+          # VERSION: install.sh checks it got the release it asked for (the signature covers bytes, not names).
+          printf '%s\n' "$v" > stage/VERSION
+          tar -C stage --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git log -1 --format=%ct)" \
+            -cf - VERSION docker-compose.yml .env.example src/configs/traefik/dynamic.yml LICENSE NOTICE | gzip -n > dist/telepy-server.tar.gz
+          sed "s/^STAMPED_VERSION=\"@TELEPY_VERSION@\"$/STAMPED_VERSION=\"$v\"/" deploy/install.sh > dist/install.sh
+          grep -qx "STAMPED_VERSION=\"$v\"" dist/install.sh || { echo "::error::install.sh was not stamped"; exit 1; }
+          sh -n dist/install.sh
+          (cd dist && for f in telepy-server.tar.gz install.sh; do sha256sum "$f" > "$f.sha256"; cat "$f.sha256"; done)
+      - name: Attest
+        if: ${{ env.TAG != '' && hashFiles('dist/install.sh') != '' }}
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dist/telepy-server.tar.gz
+            dist/install.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-bundle
+          path: dist/*
+          if-no-files-found: ignore
+
   release:
-    needs: build
+    needs: [build, bundle, images]
     # 試編（沒有 tag）到上一步為止：檔案留在 artifacts。/ A trial build stops above: the files stay as artifacts.
     if: ${{ github.event.release.tag_name || inputs.tag }}
     runs-on: ubuntu-24.04
     steps:
+      # 只拿要掛到 release 的檔（不拿映像的 digest）。/ Only the files that go on the release (not the image digests).
       - uses: actions/download-artifact@v4
         with:
+          pattern: cli-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: server-bundle
           path: dist
           merge-multiple: true
       - name: Attach to the release
@@ -200,7 +429,7 @@ jobs:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           # 一個檔列出全部的雜湊：`sha256sum -c --ignore-missing SHA256SUMS`。/ One file with every hash.
-          (cd dist && cat telepy-*.sha256 telepy-carrier-*.sha256 | sort -u -k2 > SHA256SUMS)
+          (cd dist && cat ./*.sha256 | sort -u -k2 > SHA256SUMS)
           # 用 Telepy 的發行金鑰（OpenSSH ed25519，secret RELEASE_SIGNING_KEY）簽 SHA256SUMS：後端抓載體、`telepy update`
           # 都只認簽過的 release（公鑰在 src/backend-api/src/release_key.rs）；沒有 secret 就不發（寧可失敗，不發沒簽的）。
           # Sign SHA256SUMS with the release key (OpenSSH ed25519 in the RELEASE_SIGNING_KEY secret): the backend's carrier
@@ -216,3 +445,29 @@ jobs:
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null \
             || { echo "::error::release $TAG does not exist; publish it first (gh release create $TAG …)"; exit 1; }
           gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+      - uses: docker/setup-buildx-action@v3
+        if: ${{ hashFiles('dist/install.sh') != '' }}
+      - uses: docker/login-action@v3
+        if: ${{ hashFiles('dist/install.sh') != '' }}
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # 映像的 `latest` 最後才動：全部檔案簽好、掛上去之後，而且只給已發佈、非預先發行的最新正式版（補掛舊版、
+      # 預先發行都不會動它）。/ The images' `latest` moves last: after everything is signed and attached, and only for
+      # the newest published release that is not a prerelease (a backfill or a prerelease never moves it).
+      - name: Move the images' latest
+        if: ${{ hashFiles('dist/install.sh') != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          v="${TAG#v}"
+          state=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isPrerelease,isDraft -q '"\(.isDraft) \(.isPrerelease)"')
+          [ "$state" = "false false" ] || { echo "$TAG is a draft or a prerelease: latest stays"; exit 0; }
+          newest=$( { echo "$TAG"; gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 200 --json tagName -q '.[].tagName'; } \
+            | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -t. -k1.2,1n -k2,2n -k3,3n | tail -n 1)
+          [ "$TAG" = "$newest" ] || { echo "$TAG is not the newest release ($newest): latest stays"; exit 0; }
+          for svc in server frontend kasm-browser; do
+            docker buildx imagetools create -t "ghcr.io/natlee/telepy-$svc:latest" "ghcr.io/natlee/telepy-$svc:$v"
+          done
