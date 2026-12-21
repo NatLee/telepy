@@ -15,6 +15,7 @@ pub mod features;
 pub mod group_shares;
 pub mod groups;
 pub mod health_acks;
+pub mod join_tickets;
 pub mod host_keys;
 pub mod keys;
 pub mod lan;

@@ -1252,6 +1252,18 @@ pub(super) const TABLES: &[(&str, &str)] = &[
             "retired_at" datetime NOT NULL
         )"#,
     ),
+    // Rust 自有：一行指令加入的票（token 只存 SHA-256；`data` = 票的 JSON）；見 db/join_tickets.rs、join/mod.rs。
+    // Join tickets (the token as its SHA-256 only; `data` = the ticket as JSON); see db/join_tickets.rs, join/mod.rs.
+    (
+        "telepy_join_ticket",
+        r#"CREATE TABLE "telepy_join_ticket" (
+            "token_hash" varchar(64) NOT NULL PRIMARY KEY,
+            "id" varchar(32) NOT NULL,
+            "user_id" integer NOT NULL,
+            "expires_at" datetime NOT NULL,
+            "data" text NOT NULL
+        )"#,
+    ),
     // Rust 自有：密碼重設連結（只存祕密的 SHA-256；一個帳號同時最多一條有效）；見 db/passwords.rs。
     // Password reset links (only the secret's SHA-256; at most one live per account); see db/passwords.rs.
     (

@@ -42,7 +42,8 @@ pub struct JoinTicket {
 
 #[derive(ToSchema)]
 pub struct JoinTicketCreated {
-    #[schema(inline)]
+    /// The ticket's fields sit at the top level of the answer, next to the command fields
+    #[serde(flatten)]
     pub ticket: JoinTicket,
     /// Single-use secret for the device (`tpj_…`)
     pub token: String,
@@ -59,7 +60,7 @@ pub struct JoinTicketCreated {
 
 #[derive(ToSchema)]
 pub struct JoinCommand {
-    #[schema(inline)]
+    #[serde(flatten)]
     pub created: JoinTicketCreated,
     /// The level of the service the last survey found: `system` (run the command with sudo), `user`, or null (unknown)
     pub level: Option<String>,
@@ -88,4 +89,20 @@ pub struct JoinError {
     pub error: String,
     /// too_many_join_tokens
     pub code: String,
+}
+
+#[derive(ToSchema)]
+#[schema(description = "The join token in the body, so it is never part of a URL")]
+pub struct JoinTokenBody {
+    /// The join command's one-time token (`tpj_…`)
+    pub token: String,
+}
+
+#[derive(ToSchema)]
+#[schema(description = "Sent by the install script to `POST /api/join/register`: the registration with the join token in the body")]
+pub struct JoinRegisterBody {
+    /// The join command's one-time token (`tpj_…`)
+    pub token: String,
+    #[serde(flatten)]
+    pub registration: JoinRegistration,
 }

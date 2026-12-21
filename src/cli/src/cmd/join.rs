@@ -1,10 +1,12 @@
 //! `telepy join` / `telepy rejoin`：發一張一行指令的加入票（新裝置，或把一條通道在它的裝置上重新裝好），把要在裝置上
 //! 跑的那一行印出來，必要時等它跑完；`join status` / `wait` / `cancel` 照票的 id 看進度、等、取消。現在只印（`--print`），
-//! 不在裝置上跑任何東西（之後的 `--now`）。票只在伺服器的記憶體裡：重開機就不認得了，所以 404 不一定是失敗。
+//! 不在裝置上跑任何東西（之後的 `--now`）。現在的伺服器把票寫進資料庫；比較舊的只放記憶體，重開機就不認得了，
+//! 所以到期前的 404 不算失敗。
 //! `telepy join` / `telepy rejoin`: mint a one-command join ticket (a new device, or a tunnel set up again on its
 //! device), print the line to run on the device and optionally wait for it; `join status` / `wait` / `cancel` follow a
 //! ticket by its id. Printing only for now (`--print`): nothing runs on the device (that is the later `--now`).
-//! Tickets live in the server's memory, so a restart forgets them and a 404 is not proof of failure.
+//! Current servers keep tickets in their database; older ones kept them in memory, which a restart forgets, so a 404
+//! before the expiry is not proof of failure.
 
 use super::*;
 
@@ -119,11 +121,11 @@ pub(crate) fn step(t: &Value) -> (ui::Mark, String) {
 /// Telepy 不認得這張票了（404）時說的話。`last` = 最後一次看到的票（沒看到過 = None）。過了期限 = 過期；還沒到 =
 /// 不知道（多半是伺服器重開過：票只放在記憶體），不說它失敗。純函式。
 /// What to say when Telepy no longer knows the ticket (404). `last` = the ticket as last seen (None = never seen).
-/// Past its time = expired; before it = unknown (most likely a restart: tickets live in memory only), never called a
+/// Past its time = expired; before it = unknown (cancelled, or an older server that kept tickets in memory restarted), never called a
 /// failure. Pure.
 pub(crate) fn gone_text(id: &str, last: Option<&Value>, now: i64) -> String {
     let Some(t) = last else {
-        return format!("Telepy knows no join command '{id}': it was cancelled or has expired, or Telepy restarted (join commands are kept in memory only).");
+        return format!("Telepy knows no join command '{id}': it was cancelled or has expired (or an older Telepy server restarted: those kept join commands in memory only).");
     };
     let expires = t.at("expires_at").as_str().and_then(table::parse_iso);
     match expires {
@@ -135,7 +137,7 @@ pub(crate) fn gone_text(id: &str, last: Option<&Value>, now: i64) -> String {
                 format!("Telepy stopped following join command '{id}' ({when}) before it was done; the last step it saw: {}.", s(t, "phase"))
             }
         }
-        _ => format!("Telepy no longer knows join command '{id}' (it may have restarted: join commands are kept in memory only), so whether the device {} can't be told from here.", if rejoin_of(t).is_some() { "rejoined" } else { "joined" }),
+        _ => format!("Telepy no longer knows join command '{id}' (it was cancelled, or an older Telepy server restarted: those kept join commands in memory only), so whether the device {} can't be told from here.", if rejoin_of(t).is_some() { "rejoined" } else { "joined" }),
     }
 }
 
@@ -190,7 +192,8 @@ fn explained(e: anyhow::Error, api: &Api) -> anyhow::Error {
 /// 一次查詢的結果。/ One look at a ticket.
 pub(crate) enum Look {
     Ticket(Value),
-    /// 404：Telepy 不認得（過期、取消、重開機）。/ 404: Telepy doesn't know it (expired, cancelled, restarted).
+    /// 404：Telepy 不認得（過期、取消，或比較舊的伺服器重開過）。/ 404: Telepy doesn't know it (expired, cancelled, or
+    /// an older server restarted).
     Gone,
 }
 
@@ -431,7 +434,7 @@ fn join_cancel(api: &Api, id: &str) -> Result<i32> {
             Ok(0)
         }
         Err(e) if e.downcast_ref::<api::HttpError>().is_some_and(|h| h.status == 404) => {
-            bail!("Nothing to cancel: Telepy knows no unused join command '{id}' (it was used, cancelled or has expired, or Telepy restarted).")
+            bail!("Nothing to cancel: Telepy knows no unused join command '{id}' (it was used, cancelled or has expired).")
         }
         Err(e) => Err(explained(e, api)),
     }
@@ -551,7 +554,7 @@ mod tests {
         assert!(gone_text("abc", Some(&past), now).starts_with("The join command expired"), "{}", gone_text("abc", Some(&past), now));
         let later = json!({"phase": "connected", "expires_at": "2026-12-21T10:20:00Z", "rejoin": 3});
         let text = gone_text("abc", Some(&later), now);
-        assert!(text.contains("may have restarted") && text.contains("rejoined") && !text.contains("fail"), "not called a failure: {text}");
+        assert!(text.contains("restarted") && text.contains("rejoined") && !text.contains("fail"), "not called a failure: {text}");
         let registered = json!({"phase": "registered", "expires_at": "2026-12-21T09:00:00Z"});
         assert!(gone_text("abc", Some(&registered), now).contains("last step it saw: registered"));
     }

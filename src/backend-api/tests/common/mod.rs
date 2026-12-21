@@ -60,6 +60,8 @@ pub async fn spawn_with(customize: impl FnOnce(&mut Config)) -> TestApp {
     let db = Db::open(&config.db_path).await.unwrap();
     db::schema::ensure_schema(&db.write).await.unwrap();
     let state = AppState::new(config, db).unwrap();
+    // 跟正式執行一樣，加入的票寫進資料庫。/ As in a real run, join tickets are written to the database.
+    state.join.attach(state.db.clone()).await.unwrap();
     let router = telepy_server::app::build(state.clone());
     TestApp { router, state, _dir: dir }
 }

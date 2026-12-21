@@ -1126,6 +1126,7 @@ impl Lab {
         config.ssh_logs_path = dir.path().join("ssh-gateway.log");
         customize(&mut config);
         app.state = telepy_server::state::AppState::new(config, app.state.db.clone()).unwrap();
+        app.state.join.attach(app.state.db.clone()).await.unwrap();
         app.router = telepy_server::app::build(app.state.clone());
         telepy_server::gateway::start(app.state.gateway.clone(), listener).unwrap();
 

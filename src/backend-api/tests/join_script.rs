@@ -231,6 +231,10 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
         let mut edited = std::fs::read_to_string(&record).unwrap();
         edited.push_str("ARG=-o\nARG=LogLevel=ERROR\n");
         std::fs::write(&record, edited).unwrap();
+        // 已經有的通道：設定等驗證通過才改。先把連線方式改成別的，驗證通過後應該回到這次裝的 ssh。
+        // An existing tunnel takes its settings once verified: the way in is set to something else first, and the
+        // verified re-run puts back the ssh it installed.
+        telepy_server::db::tunnels::set_way_in(&app.state.db, tunnel_id, "websocket").await.unwrap();
         let again = app.post("/api/reverse/join", Some(&alice.token), json!({"name": "wrt-lab-again", "key_list": "empty"})).await;
         let token_again = again.json["token"].as_str().unwrap().to_string();
         // 這次用相對的 --ssh-dir（從 dir 執行）：服務從 / 啟動，所以腳本要把它變成絕對路徑。
@@ -245,6 +249,8 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
         for needle in ["registered as wrt-lab", "kept from the earlier settings of this install: ARG=-o ARG=LogLevel=ERROR", "login verified         yes", "process running        yes"] {
             assert!(r.out.contains(needle), "missing {needle:?} in:\n{}", r.out);
         }
+        let way_in = telepy_server::db::tunnels::by_id(&app.state.db, tunnel_id).await.unwrap().unwrap().way_in;
+        assert_eq!(way_in.as_deref(), Some("ssh"), "the verified re-run applied its settings");
         let rec = std::fs::read_to_string(&record).unwrap();
         assert!(rec.contains("ARG=-o\nARG=LogLevel=ERROR\n") && rec.matches("FORMAT=1\n").count() == 1, "{rec}");
         let shown = run_script(&launcher, &bin, &["show"]);

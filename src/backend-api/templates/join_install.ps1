@@ -375,6 +375,8 @@ function Invoke-TelepyJoin {
     }
     if (-not $Token -and -not $Check) { Die 'missing -Token (copy the whole command from Telepy, or run with -Check first)' }
     if ($Token -and $Token -notmatch '^[A-Za-z0-9_-]+$') { Die 'the token looks wrong; copy the whole command from Telepy again' }
+    # Asking about this command: the token in a POST body, never in a URL (no proxy or log keeps it).
+    $tokenBody = '{"token":"' + $Token + '"}'
     if ($Name -and $Name -notmatch '^[A-Za-z0-9._-]+$') { Die "-Name may only use letters, digits, '.', '_' and '-'" }
     if ($SshPort -lt 0 -or $SshPort -gt 65535) { Die '-SshPort must be a port number' }
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch { }
@@ -383,7 +385,7 @@ function Invoke-TelepyJoin {
     # How it connects: auto (the SSH port first, else the web port through telepy-carrier), ssh, or websocket only.
     $script:Transport = 'auto'
     if (-not $Check) {
-        $st = Http 'GET' "/api/join/$Token/status"
+        $st = Http 'POST' '/api/join/status' $tokenBody
         if ($st -ne 200) {
             $err = Value 'ERROR'
             if (-not $err) { $err = "Telepy answered $st for this command" }
@@ -709,12 +711,13 @@ function Invoke-TelepyJoin {
             hostname = [string]$env:COMPUTERNAME; os = $osName; facts = $facts
         }
         if ($Name) { $reg.name = $Name }
+        $reg.token = $Token
         $body = $reg | ConvertTo-Json -Compress -Depth 5
         try {
-            $st = Http 'POST' "/api/join/$Token" $body
+            $st = Http 'POST' '/api/join/register' $body
         } catch {
             # The answer was lost on the way (the registration may have happened): ask for it again, never register twice.
-            $st = Http 'GET' "/api/join/$Token/config"
+            $st = Http 'POST' '/api/join/config' $tokenBody
             if ($st -eq 200) { $st = 201 }
         }
         if ($st -ne 201) {
@@ -954,7 +957,7 @@ while (`$true) {
         $phase = ''; $detail = ''
         while ((Get-Date) -lt $deadline) {
             Start-Sleep -Seconds 3
-            try { $st = Http 'GET' "/api/join/$Token/status" } catch { continue }
+            try { $st = Http 'POST' '/api/join/status' $tokenBody } catch { continue }
             if ($st -ne 200) { continue }
             $phase = Value 'PHASE'; $detail = Value 'DETAIL'
             if ($phase -eq 'verified' -or $phase -eq 'failed') { break }

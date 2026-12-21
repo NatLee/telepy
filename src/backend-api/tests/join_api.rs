@@ -507,3 +507,89 @@ async fn a_rejoin_command_accepts_its_own_tunnel_only() {
     assert_eq!(one(&kv(&ok.text), "TUNNEL_ID").parse::<i64>().unwrap(), a);
     assert_eq!(count().await, before);
 }
+
+/// 裝置端用 body 帶 token 的那三個端點（網址裡沒有 token）。/ The device endpoints that take the token in the body.
+async fn device_call(app: &TestApp, path: &str, body: Value) -> Resp {
+    let req = Request::builder().method(Method::POST).uri(path).header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())).unwrap();
+    app.send(req).await
+}
+
+/// 「重開機」：一份新的記憶體，從同一個資料庫載回來。/ A "restart": fresh memory loaded from the same database.
+async fn reloaded(app: &TestApp) -> telepy_server::join::JoinTickets {
+    app.state.join.flushed().await;
+    let fresh = telepy_server::join::JoinTickets::default();
+    fresh.attach(app.state.db.clone()).await.unwrap();
+    fresh
+}
+
+#[tokio::test]
+async fn join_commands_survive_a_restart_and_keep_the_token_out_of_urls() {
+    let app = common::spawn().await;
+    let web = app.login("admin", "pw").await;
+    let r = app.post("/api/reverse/join", Some(&web), json!({"name": "kept"})).await;
+    let token = r.json["token"].as_str().unwrap().to_string();
+    let id = r.json["id"].as_str().unwrap().to_string();
+    // OpenAPI 說的形狀：票的欄位就在最上層。/ The documented shape: the ticket's fields at the top level.
+    assert_eq!((r.json["id"].is_string(), r.json["phase"].as_str()), (true, Some("waiting")), "{}", r.text);
+
+    // 重開機後票還在、還能用。/ After a restart the command is still there and still works.
+    let after = reloaded(&app).await;
+    let t = after.by_token(&token).expect("the ticket survives a restart");
+    assert_eq!((t.id.as_str(), t.phase), (id.as_str(), telepy_server::join::Phase::Waiting));
+
+    // token 在 body：沒帶就 400，帶了跟舊的網址版一樣。/ The token in the body: 400 without, otherwise as the URL form.
+    let none = device_call(&app, "/api/join/status", json!({})).await;
+    assert_eq!(none.status, StatusCode::BAD_REQUEST, "{}", none.text);
+    let st = device_call(&app, "/api/join/status", json!({"token": token})).await;
+    assert_eq!((st.status, one(&kv(&st.text), "PHASE")), (StatusCode::OK, "waiting".to_string()), "{}", st.text);
+    let key = common::device_key("kept-device");
+    let reg = device_call(&app, "/api/join/register", json!({"token": token, "public_key": key, "hostname": "kept", "username": "pi", "facts": {"transport": "ssh"}})).await;
+    assert_eq!(reg.status, StatusCode::CREATED, "{}", reg.text);
+    let tunnel = one(&kv(&reg.text), "TUNNEL_ID");
+    let cfg = device_call(&app, "/api/join/config", json!({"token": token})).await;
+    assert_eq!((cfg.status, one(&kv(&cfg.text), "TUNNEL_ID")), (StatusCode::OK, tunnel.clone()), "{}", cfg.text);
+    assert_eq!(device_call(&app, "/api/join/register", json!({"token": token, "public_key": key, "username": "pi"})).await.status, StatusCode::CONFLICT, "still single use");
+
+    // 註冊過的也記得（重開後照樣查得到、通道照樣對得上）。/ A registered one is remembered too.
+    let after = reloaded(&app).await;
+    let t = after.by_token(&token).unwrap();
+    assert_eq!((t.phase, t.tunnel_id.map(|i| i.to_string())), (telepy_server::join::Phase::Registered, Some(tunnel)));
+    // 撤銷 / 過期的會從資料庫消失。/ Revoked ones leave the database.
+    let other = app.post("/api/reverse/join", Some(&web), json!({})).await;
+    let other_token = other.json["token"].as_str().unwrap().to_string();
+    assert_eq!(app.delete(&format!("/api/reverse/join/{}", other.json["id"].as_str().unwrap()), Some(&web)).await.status, StatusCode::NO_CONTENT);
+    assert!(reloaded(&app).await.by_token(&other_token).is_none(), "a cancelled command stays cancelled after a restart");
+}
+
+#[tokio::test]
+async fn a_known_public_key_changes_an_existing_tunnel_only_once_verified() {
+    let app = common::spawn().await;
+    let web = app.login("admin", "pw").await;
+    let key = common::device_key("known-key");
+    let first = app.post("/api/reverse/join", Some(&web), json!({"name": "known"})).await.json["token"].as_str().unwrap().to_string();
+    let reg = device_post(&app, &first, json!({"public_key": key, "hostname": "known", "username": "pi", "facts": {"transport": "ssh"}})).await;
+    assert_eq!(reg.status, StatusCode::CREATED, "{}", reg.text);
+    let tunnel_id: i64 = one(&kv(&reg.text), "TUNNEL_ID").parse().unwrap();
+    let accounts = || async { telepy_server::db::tunnels::usernames_for_tunnel(&app.state.db, tunnel_id).await.unwrap().into_iter().map(|u| u.username).collect::<Vec<_>>() };
+    let way_in = || async { telepy_server::db::tunnels::by_id(&app.state.db, tunnel_id).await.unwrap().unwrap().way_in };
+    assert_eq!((accounts().await, way_in().await.as_deref().map(str::to_string)), (vec!["pi".to_string()], Some("ssh".to_string())), "a new tunnel takes its settings at once");
+
+    // 另一張票、同一把公鑰（公鑰誰都可能知道）：通道還是那條，但設定等驗證通過才改。
+    // Another command with the same public key (anyone may know it): the same tunnel, settings only once verified.
+    let second = app.post("/api/reverse/join", Some(&web), json!({})).await.json["token"].as_str().unwrap().to_string();
+    let reg = device_post(&app, &second, json!({"public_key": key, "hostname": "elsewhere", "username": "intruder", "facts": {"transport": "websocket"}})).await;
+    assert_eq!(reg.status, StatusCode::CREATED, "{}", reg.text);
+    assert_eq!(one(&kv(&reg.text), "TUNNEL_ID"), tunnel_id.to_string());
+    assert_eq!(accounts().await, vec!["pi".to_string()], "no account added before a verified login");
+    assert_eq!(way_in().await.as_deref(), Some("ssh"), "the way in is not changed yet");
+    assert!(app.state.join.by_token(&second).unwrap().pending.is_some(), "kept until the check");
+
+    // 通道被刪了（port 可能給了別人）：這張票不再驗證，設定也作廢。/ The tunnel deleted (its port may go to
+    // someone else): the command is not checked any more and its settings are dropped.
+    telepy_server::db::tunnels::delete(&app.state.db, tunnel_id).await.unwrap();
+    let st = app.get(&format!("/api/join/{second}/status"), None).await;
+    let m = kv(&st.text);
+    assert_eq!(one(&m, "PHASE"), "failed", "{}", st.text);
+    assert!(one(&m, "DETAIL").contains("deleted"), "{}", st.text);
+    assert!(app.state.join.by_token(&second).unwrap().pending.is_none());
+}
