@@ -541,6 +541,8 @@ async fn identify(state: &AppState, tunnel_id: i64) {
     for account in db::tunnels::usernames_for_tunnel(&state.db, tunnel_id).await.unwrap_or_default() {
         match tokio::time::timeout(CLEANUP_STEP, state.pool.session_channel(state, t.reverse_port, &account.username)).await {
             Ok(Ok(_)) => return,
+            // 這個 port 換了主人：別的帳號也一樣，不再試。/ The port changed hands: no other account either.
+            Ok(Err(e)) if crate::ssh::pool::superseded(&e) => return,
             Ok(Err(e)) => tracing::debug!(tunnel_id, account = %account.username, error = %format!("{e:#}"), "device keys: could not log in to recognise the machine before locking"),
             Err(_) => tracing::debug!(tunnel_id, account = %account.username, "device keys: no answer while logging in to recognise the machine"),
         }

@@ -11,7 +11,7 @@ use common::lab::{Device, Lab, LabUser, MachineOpts};
 use common::wait::{self, LIMIT};
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use telepy_server::ssh::pool::MAX_SESSIONS;
+use telepy_server::ssh::pool::{superseded, MAX_SESSIONS};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 async fn list(lab: &Lab, user: &LabUser, dev: &Device, os_user: &str) -> StatusCode {
@@ -542,10 +542,273 @@ async fn a_handshake_finishing_after_its_port_changed_hands_is_not_pooled() {
     state.gateway.ports.changed_hands(port);
     state.pool.port_changed_hands(port);
     let r = handshake.await.unwrap();
-    let err = format!("{:#}", r.expect_err("the old owner's connection must not be lent"));
-    assert!(err.contains("changed hands"), "{err}");
+    let err = r.expect_err("the old owner's connection must not be lent");
+    assert!(superseded(&err), "{err:#}");
     assert_eq!(state.pool.connections(port, "pi"), 0, "nothing pooled");
     // 之後的請求重新握手，照常。/ A later request shakes hands afresh, as usual.
     std::fs::remove_file(boxm.home.join(".lab-slow-accepts")).unwrap();
     assert!(state.pool.session_channel(&state, port, "pi").await.is_ok());
+}
+
+/// 帶頭握手的人被自己的期限取消（區網檔案的 25 秒那種），而且已經握了超過 10 秒（以前「放棄 = 失敗」的界線）：握手是
+/// 連線池自己的 task 在跑，照樣做完，排在後面的終端機與檔案管理拿到這條連線，不會被告知「失敗」，也不會再握一次。
+/// The caller that started a handshake is cancelled by its own deadline (like LAN files' 25 s), after more than 10 s
+/// (the old "given up = failed" boundary): the handshake runs in a pool task and finishes anyway, and the terminal and
+/// file managers queued behind it get that connection — no false failure, no second handshake.
+#[tokio::test]
+async fn a_cancelled_leader_leaves_its_handshake_to_the_callers_queued_behind_it() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ops", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+    let before = state.pool.connect_attempts();
+    boxm.hold_next_login("ops");
+
+    let leader = tokio::spawn({
+        let state = state.clone();
+        async move { state.pool.acquire(&state, port, "ops").await.map(drop) }
+    });
+    wait::until("the leader's login to reach the device", LIMIT, || boxm.held_logins() == 1).await;
+    // 從看到登入停住那一刻算（握手至少已經跑了這麼久）。/ Counted from the login seen held (the handshake ran at least this long).
+    let held_at = tokio::time::Instant::now();
+    // 一個 session（終端機）與兩個共用 SFTP（檔案管理）排進隊伍（各 poll 一次 = 已經在等）。
+    // A session caller (terminal) and two shared-SFTP callers (file managers) join the queue (one poll each = waiting).
+    let session = state.pool.session_channel(&state, port, "ops");
+    let sftp_a = state.pool.sftp(&state, port, "ops");
+    let sftp_b = state.pool.sftp(&state, port, "ops");
+    tokio::pin!(session, sftp_a, sftp_b);
+    assert!(futures::poll!(&mut session).is_pending());
+    assert!(futures::poll!(&mut sftp_a).is_pending());
+    assert!(futures::poll!(&mut sftp_b).is_pending());
+
+    // 等的是時間本身：過了舊的 10 秒界線才取消。/ Time itself is the subject: cancel past the old 10 s boundary.
+    tokio::time::sleep_until(held_at + Duration::from_secs(11)).await;
+    leader.abort();
+    assert!(leader.await.unwrap_err().is_cancelled());
+    boxm.release_login();
+
+    let (lease, channel) = wait::within("the queued session caller", LIMIT, session).await.expect("the follower gets the handshake its leader left");
+    let r = telepy_server::ssh::exec::run_on(channel, "whoami", Duration::from_secs(5), 1024).await.unwrap();
+    assert_eq!(r.stdout.text.trim(), "ops");
+    let (a, b) = wait::within("the queued SFTP callers", LIMIT, futures::future::join(sftp_a, sftp_b)).await;
+    let (_a, _b) = (a.unwrap(), b.unwrap());
+    assert_eq!(state.pool.connect_attempts() - before, 1, "one handshake, not one per caller");
+    assert_eq!(boxm.login_count("ops", &lab.service), 1);
+    assert_eq!(state.pool.connections(port, "ops"), 1);
+    assert_eq!(boxm.sftp_starts(), 1, "one shared SFTP channel");
+    drop(lease);
+}
+
+/// 帶頭的人走了，握手真的失敗：排在後面的人拿同一個（有型別的）失敗；之後才來的人重新握手，成功。
+/// The leader left and the handshake actually fails: the callers queued behind it share that typed failure; a later
+/// caller handshakes afresh and gets in.
+#[tokio::test]
+async fn an_actual_failure_after_the_leader_left_is_shared_and_a_later_caller_starts_afresh() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ops", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+    boxm.set_slow_login("ops", 3);
+    let before = state.pool.connect_attempts();
+
+    let leader = tokio::spawn({
+        let state = state.clone();
+        async move { state.pool.acquire(&state, port, "ops").await.map(drop) }
+    });
+    wait::until("the leader's handshake to start", LIMIT, || state.pool.connect_attempts() - before == 1).await;
+    let first = state.pool.session_channel(&state, port, "ops");
+    let second = state.pool.session_channel(&state, port, "ops");
+    tokio::pin!(first, second);
+    assert!(futures::poll!(&mut first).is_pending());
+    assert!(futures::poll!(&mut second).is_pending());
+    leader.abort();
+    assert!(leader.await.unwrap_err().is_cancelled());
+
+    let (a, b) = wait::within("the queued callers", LIMIT, futures::future::join(first, second)).await;
+    let (a, b) = (a.err().expect("the device refuses ops"), b.err().expect("the device refuses ops"));
+    assert!(telepy_server::ssh::pool::connect_failed(&a) && telepy_server::ssh::pool::connect_failed(&b), "{a:#} / {b:#}");
+    assert_eq!(format!("{a:#}"), format!("{b:#}"), "the same failure");
+    assert_eq!(state.pool.connect_attempts() - before, 1, "the queued callers took the leader's failure");
+
+    // 裝置回來了：慢登入只套用到一個不存在的帳號。/ The device is back: the slow login now names a nonexistent account.
+    boxm.set_slow_login("nobody", 0);
+    let r = wait::within("a later caller", LIMIT, state.pool.session_channel(&state, port, "ops")).await;
+    assert!(r.is_ok(), "a later caller handshakes afresh: {:?}", r.err());
+    assert_eq!(state.pool.connect_attempts() - before, 2);
+}
+
+/// 每個呼叫端都走了，握手還在跑：做完的連線沒人借地放進池裡（握手期間 reaper 不會把 slot 收掉），閒置照常被收。
+/// Every caller left while the handshake ran: the connection lands in the pool unleased (the reaper does not remove the
+/// slot meanwhile) and is reaped as an idle one.
+#[tokio::test]
+async fn a_handshake_nobody_waits_for_lands_in_the_pool_unleased_and_is_reaped() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ops", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+    let before = state.pool.connect_attempts();
+    boxm.hold_next_login("ops");
+
+    let leader = tokio::spawn({
+        let state = state.clone();
+        async move { state.pool.acquire(&state, port, "ops").await.map(drop) }
+    });
+    wait::until("the leader's login to reach the device", LIMIT, || boxm.held_logins() == 1).await;
+    let follower = state.pool.session_channel(&state, port, "ops");
+    {
+        tokio::pin!(follower);
+        assert!(futures::poll!(&mut follower).is_pending());
+    }
+    leader.abort();
+    assert!(leader.await.unwrap_err().is_cancelled());
+    assert_eq!(state.pool.reap(Duration::ZERO), 0, "nothing to reap during the handshake");
+
+    boxm.release_login();
+    wait::until("the handshake to land in the pool", LIMIT, || state.pool.connections(port, "ops") == 1).await;
+    assert_eq!(state.pool.sessions(port, "ops"), 0);
+    assert_eq!(state.pool.connect_attempts() - before, 1);
+    assert_eq!(boxm.login_count("ops", &lab.service), 1);
+    // 發布到把（送不出去的）lease 還回去之間很短；之後沒人拿著，閒置 0 秒就收。
+    // Between publishing and returning the undelivered lease is brief; then nobody holds it and an idle limit of 0 reaps it.
+    wait::until("the unleased connection to be reaped", LIMIT, || state.pool.reap(Duration::ZERO) == 1).await;
+    assert_eq!(state.pool.connections(port, "ops"), 0);
+    wait::until("the reaped connection to be disconnected", LIMIT, || boxm.dropped_connections() == 1).await;
+}
+
+/// 握手期間這個 port 換了主人（`crate::ports`）：握手的結果作廢，連好的那條斷掉、不放進池裡，帶頭的與排隊的人都拿錯誤
+/// （不會拿到新主人的連線）；之後才來的人重新握手。/ The port changes hands during a handshake: its outcome is void,
+/// the new connection is disconnected and never pooled, the leader and the queued caller get an error (never the new
+/// owner's connection); a later caller handshakes afresh.
+#[tokio::test]
+async fn a_port_that_changes_hands_during_a_handshake_voids_it() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ops", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+    let before = state.pool.connect_attempts();
+    boxm.hold_next_login("ops");
+
+    let leader = tokio::spawn({
+        let state = state.clone();
+        async move { state.pool.acquire(&state, port, "ops").await.map(drop) }
+    });
+    wait::until("the leader's login to reach the device", LIMIT, || boxm.held_logins() == 1).await;
+    let follower = state.pool.session_channel(&state, port, "ops");
+    tokio::pin!(follower);
+    assert!(futures::poll!(&mut follower).is_pending());
+
+    // port 換主人（`api::tunnels::port_changed_hands` 做的前兩步）。/ The port changes hands (its first two steps).
+    state.gateway.ports.changed_hands(port);
+    state.pool.port_changed_hands(port);
+    boxm.release_login();
+    let leader = wait::within("the leader", LIMIT, leader).await.unwrap().err().expect("a void handshake is not handed out");
+    assert!(superseded(&leader), "{leader:#}");
+    let follower = wait::within("the queued caller", LIMIT, follower).await.err().expect("a caller queued before the change is not given a connection after it");
+    assert!(superseded(&follower), "{follower:#}");
+    wait::until("the void connection to be disconnected", LIMIT, || boxm.dropped_connections() == 1).await;
+    assert_eq!(state.pool.connections(port, "ops"), 0, "never pooled");
+
+    let (_lease, channel) = wait::within("a later caller", LIMIT, state.pool.session_channel(&state, port, "ops")).await.expect("a later caller handshakes afresh");
+    let r = telepy_server::ssh::exec::run_on(channel, "whoami", Duration::from_secs(5), 1024).await.unwrap();
+    assert_eq!(r.stdout.text.trim(), "ops");
+    assert_eq!(state.pool.connect_attempts() - before, 2);
+    assert_eq!(boxm.login_count("ops", &lab.service), 2);
+}
+
+/// 換主人的時候排在 `opening_sftp` 後面的 SFTP 呼叫端、排在握手後面的大量傳輸：世代是進入連線池時拿的，帶著它排隊，所以
+/// 都拿到 Superseded，不會轉頭連到新主人（以前第二個人在第一個人的握手作廢之後，自己再握一次、連上新機器）；大量傳輸也不
+/// 退回共用那條。/ An SFTP caller queued on `opening_sftp` and a bulk transfer queued on the handshake when the port
+/// changes hands: the generation taken at entry travels with them, so both get Superseded, never a connection to the
+/// new owner (the second caller used to handshake again once the first one's was void, onto the new machine); the bulk
+/// transfer does not fall back to the shared channel either.
+#[tokio::test]
+async fn callers_queued_when_a_port_changes_hands_get_superseded_and_no_connection() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ops", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+    let before = state.pool.connect_attempts();
+    boxm.hold_next_login("ops");
+
+    // 第一個 SFTP 拿著 `opening_sftp`、帶頭握手；第二個排在 `opening_sftp` 後面；大量傳輸排在握手後面。
+    // The first SFTP caller holds `opening_sftp` and leads the handshake; the second queues on `opening_sftp`; the bulk
+    // transfer queues on the handshake.
+    let first = state.pool.sftp(&state, port, "ops");
+    tokio::pin!(first);
+    assert!(futures::poll!(&mut first).is_pending());
+    wait::until("the first caller's login to reach the device", LIMIT, || boxm.held_logins() == 1).await;
+    let second = state.pool.sftp(&state, port, "ops");
+    let bulk = state.pool.bulk_sftp(&state, port, "ops");
+    tokio::pin!(second, bulk);
+    assert!(futures::poll!(&mut second).is_pending());
+    assert!(futures::poll!(&mut bulk).is_pending());
+
+    // port 換主人（`api::tunnels::port_changed_hands` 做的前兩步）。/ The port changes hands (its first two steps).
+    state.gateway.ports.changed_hands(port);
+    state.pool.port_changed_hands(port);
+    boxm.release_login();
+    let (first, second, bulk) = wait::within("the queued callers", LIMIT, futures::future::join3(first, second, bulk)).await;
+    for (who, r) in [("first", first.map(drop)), ("second", second.map(drop)), ("bulk", bulk.map(drop))] {
+        let e = r.err().unwrap_or_else(|| panic!("{who}: no connection across the change"));
+        assert!(superseded(&e), "{who}: {e:#}");
+    }
+    assert_eq!(state.pool.connect_attempts() - before, 1, "nobody handshook again for the new owner");
+    assert_eq!(boxm.login_count("ops", &lab.service), 1, "only the voided login");
+    assert_eq!((state.pool.connections(port, "ops"), state.pool.sessions(port, "ops")), (0, 0), "no lease taken");
+}
+
+/// 終端機的登入 shell 探測遇上換主人：回 Superseded（終端機據此關 4005），不會再握一次手。
+/// The terminal's login-shell probe meeting a change of owner: Superseded (the terminal closes 4005 on it), no second
+/// handshake.
+#[tokio::test]
+async fn a_superseded_terminal_probe_does_not_handshake_again() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ops", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+    let before = state.pool.connect_attempts();
+    boxm.hold_next_login("ops");
+
+    let probe = state.pool.probe_login_shell(&state, port, "ops");
+    tokio::pin!(probe);
+    assert!(futures::poll!(&mut probe).is_pending());
+    wait::until("the probe's login to reach the device", LIMIT, || boxm.held_logins() == 1).await;
+    state.gateway.ports.changed_hands(port);
+    state.pool.port_changed_hands(port);
+    boxm.release_login();
+    let e = wait::within("the probe", LIMIT, probe).await.err().expect("Superseded reaches the terminal");
+    assert!(superseded(&e), "{e:#}");
+    assert_eq!(state.pool.connect_attempts() - before, 1, "no second handshake");
+}
+
+/// 帶頭的人在 lease 交付前後被丟掉（session lease 已經算進去、future 沒再被 poll）：額度還回去，連線沒人借、照常被收。
+/// The leader dropped around delivery (its session lease already counted, its future never polled again): the slot
+/// goes back, and the connection, unleased, is reaped.
+#[tokio::test]
+async fn a_lease_never_collected_goes_back_and_the_connection_is_reaped() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ops", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+    boxm.hold_next_login("ops");
+
+    let leader = state.pool.session_channel(&state, port, "ops");
+    {
+        let mut leader = Box::pin(leader);
+        assert!(futures::poll!(&mut leader).is_pending());
+        wait::until("the leader's login to reach the device", LIMIT, || boxm.held_logins() == 1).await;
+        boxm.release_login();
+        wait::until("the session lease to be counted", LIMIT, || state.pool.sessions(port, "ops") == 1).await;
+    }
+    wait::until("the undelivered lease to go back", LIMIT, || state.pool.sessions(port, "ops") == 0).await;
+    assert_eq!(state.pool.connections(port, "ops"), 1);
+    wait::until("the unleased connection to be reaped", LIMIT, || state.pool.reap(Duration::ZERO) == 1).await;
+    wait::until("the reaped connection to be disconnected", LIMIT, || boxm.dropped_connections() == 1).await;
 }
