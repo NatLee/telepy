@@ -14,11 +14,13 @@
 
 mod args;
 mod parse;
+mod rejoin;
 mod render;
 mod survey;
 
 pub use args::*;
 pub use parse::*;
+pub use rejoin::*;
 pub use render::*;
 pub use survey::*;
 
@@ -196,20 +198,27 @@ impl Plan {
     /// tmpfs depends on it; back in `~/.ssh` the files would be gone after a reboot). Otherwise `~/.ssh` of the
     /// account the tunnel runs as.
     pub fn dir(&self) -> String {
-        let default = format!("{}/.ssh", self.home);
-        let Some(key) = self.spec.key.as_deref() else { return default };
-        let key = match key.strip_prefix("~/") {
-            Some(rest) => format!("{}/{rest}", self.home),
-            None => key.to_string(),
-        };
-        match key.rsplit_once('/') {
-            Some((folder, file)) if file.starts_with("telepy_tunnel_") && folder.starts_with('/') && safe_word(folder) => folder.to_string(),
-            _ => default,
-        }
+        install_dir(self.spec.key.as_deref(), &self.home)
     }
 
     fn route_carrier(&self) -> Option<&RouteCarrier> {
         self.route.as_ref().and_then(|r| r.carrier.as_ref())
+    }
+}
+
+/// [`Plan::dir`] 的規則，給手上只有金鑰路徑與家目錄的人（重新加入）：一鍵加入的金鑰（`telepy_tunnel_*`）所在的目錄，
+/// 否則 `<家目錄>/.ssh`。/ [`Plan::dir`]'s rule for a caller holding only the key path and the home (a rejoin): the
+/// folder of a join's key (`telepy_tunnel_*`), else `<home>/.ssh`.
+pub fn install_dir(key: Option<&str>, home: &str) -> String {
+    let default = format!("{home}/.ssh");
+    let Some(key) = key else { return default };
+    let key = match key.strip_prefix("~/") {
+        Some(rest) => format!("{home}/{rest}"),
+        None => key.to_string(),
+    };
+    match key.rsplit_once('/') {
+        Some((folder, file)) if file.starts_with("telepy_tunnel_") && folder.starts_with('/') && safe_word(folder) => folder.to_string(),
+        _ => default,
     }
 }
 

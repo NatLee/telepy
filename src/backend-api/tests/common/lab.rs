@@ -179,6 +179,7 @@ pub struct Machine {
     resizes: Arc<Mutex<Vec<(u32, u32)>>>,
     resolves: Arc<Mutex<Vec<String>>>,
     commands: Arc<Mutex<Vec<String>>>,
+    execs: Arc<Mutex<Vec<String>>>,
     sftp_starts: Arc<AtomicUsize>,
     open_sessions: Arc<AtomicUsize>,
     telepy_keys: Arc<Mutex<Vec<String>>>,
@@ -309,6 +310,10 @@ impl Machine {
     /// echo_shell：真的跑了的指令（按 Enter 送到 shell 的行）。/ echo_shell: lines that reached the shell with Enter.
     pub fn commands(&self) -> Vec<String> {
         self.commands.lock().unwrap().clone()
+    }
+    /// 收到過的每個 exec 請求的指令（原樣）。/ Every exec request's command received so far, as sent.
+    pub fn execs(&self) -> Vec<String> {
+        self.execs.lock().unwrap().clone()
     }
     pub fn logins(&self) -> Vec<Login> {
         self.logins.lock().unwrap().clone()
@@ -472,6 +477,8 @@ struct MachineState {
     resolves: Arc<Mutex<Vec<String>>>,
     /// echo_shell 真的「執行」了的指令。/ Lines the echo shell actually ran.
     commands: Arc<Mutex<Vec<String>>>,
+    /// 每個 exec 請求的指令（原樣）。/ Every exec request's command, as sent.
+    execs: Arc<Mutex<Vec<String>>>,
     sftp_starts: Arc<AtomicUsize>,
     open_sessions: Arc<AtomicUsize>,
     holds: Arc<Holds>,
@@ -798,6 +805,7 @@ impl server::Handler for SshdHandler {
     async fn exec_request(&mut self, channel: ChannelId, data: &[u8], session: &mut Session) -> Result<(), Self::Error> {
         session.channel_success(channel)?;
         let cmd = String::from_utf8_lossy(data).trim().to_string();
+        self.m.execs.lock().unwrap().push(cmd.clone());
         let user = self.user.clone().unwrap_or_default();
         if self.m.opts.shell {
             let login_shell = self.m.opts.login_shell;
@@ -998,6 +1006,7 @@ pub async fn start_machine(dir: &Path, name: &str, accounts: &[(&str, &[&LabKey]
     let resizes = Arc::new(Mutex::new(Vec::new()));
     let resolves = Arc::new(Mutex::new(Vec::new()));
     let commands = Arc::new(Mutex::new(Vec::new()));
+    let execs = Arc::new(Mutex::new(Vec::new()));
     let (sftp_starts, open_sessions) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let telepy_keys = Arc::new(Mutex::new(Vec::new()));
     let holds = Arc::new(Holds { pending: AtomicUsize::new(0), held: AtomicUsize::new(0), released: tokio::sync::watch::channel(0).0, direct_pending: AtomicUsize::new(0), direct_held: AtomicUsize::new(0), login_pending: Mutex::new(Vec::new()), login_held: AtomicUsize::new(0), login_released: tokio::sync::watch::channel(0).0 });
@@ -1013,6 +1022,7 @@ pub async fn start_machine(dir: &Path, name: &str, accounts: &[(&str, &[&LabKey]
         resizes: resizes.clone(),
         resolves: resolves.clone(),
         commands: commands.clone(),
+        execs: execs.clone(),
         sftp_starts: sftp_starts.clone(),
         open_sessions: open_sessions.clone(),
         holds: holds.clone(),
@@ -1031,7 +1041,7 @@ pub async fn start_machine(dir: &Path, name: &str, accounts: &[(&str, &[&LabKey]
             });
         }
     });
-    Machine { name: name.to_string(), port, home, host_key: host_key.bare(), logins, ptys, resizes, resolves, commands, sftp_starts, open_sessions, telepy_keys, holds, dropped }
+    Machine { name: name.to_string(), port, home, host_key: host_key.bare(), logins, ptys, resizes, resolves, commands, execs, sftp_starts, open_sessions, telepy_keys, holds, dropped }
 }
 
 // ------------------------------------------------------------------ lab

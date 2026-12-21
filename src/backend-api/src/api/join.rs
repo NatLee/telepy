@@ -66,6 +66,15 @@ fn join_script_text(m: &std::collections::HashMap<&str, String>) -> String {
     crate::scripts::safe_substitute(INSTALL, m).replace(crate::device_install::conf::INSTALL_LIB_MARK, &crate::device_install::conf::install_lib())
 }
 
+/// `GET /api/join/install.sh` 送出的那份（含校驗行），伺服器位址 = `base`。Telepy 自己在裝置上代跑時用公開位址呼叫它，
+/// 不從請求的 header 推。/ The script `GET /api/join/install.sh` serves (checksum line included) for the server URL
+/// `base`. A run Telepy starts on a device passes the public base URL, never one derived from request headers.
+pub fn install_script_text(base: &str) -> String {
+    let mut m = HashMap::new();
+    m.insert("server_url", base.to_string());
+    join::with_checksum(&join_script_text(&m))
+}
+
 /// `/ws/gateway/` 的完整位址（`ws://` / `wss://`，依網站的 scheme）。/ The gateway WebSocket URL for this deployment.
 pub fn ws_url(base: &str) -> String {
     let base = base.trim_end_matches('/');
@@ -119,7 +128,7 @@ fn device_error(status: StatusCode, msg: &str, soft: bool) -> Response {
     answer(status, join::kv_lines(&[("ERROR", msg.to_string())]), soft)
 }
 
-fn join_error(status: StatusCode, code: &str, msg: &str) -> ApiError {
+pub(super) fn join_error(status: StatusCode, code: &str, msg: &str) -> ApiError {
     ApiError::new(status, json!({ "error": msg, "code": code }))
 }
 
@@ -169,11 +178,11 @@ pub fn rejoin_mismatch(tunnel: &str) -> String {
     )
 }
 
-fn ticket_json(t: &Ticket) -> Value {
+pub(super) fn ticket_json(t: &Ticket) -> Value {
     json!(t)
 }
 
-fn notify_owner(state: &AppState, t: &Ticket) {
+pub(super) fn notify_owner(state: &AppState, t: &Ticket) {
     let details = match t.phase {
         Phase::Registered => format!("{} registered; waiting for its tunnel", t.tunnel_name.as_deref().unwrap_or("Device")),
         Phase::Connected => format!("{} connected; checking the login", t.tunnel_name.as_deref().unwrap_or("Device")),
@@ -281,10 +290,15 @@ fn token_may_follow(d: &Delegated, t: &crate::join::Ticket) -> ApiResult<()> {
     Ok(())
 }
 
-#[utoipa::path(delete, path = "/api/reverse/join/{id}", tag = "Device join", security(("bearer" = [])), params(("id" = String, Path, description = "Join ticket id")), responses((status = 204, description = "Cancelled (only unused commands can be cancelled)"), (status = 404, body = super::schemas::ErrorBody)))]
+#[utoipa::path(delete, path = "/api/reverse/join/{id}", tag = "Device join", security(("bearer" = [])), params(("id" = String, Path, description = "Join ticket id")), responses((status = 204, description = "Cancelled (only unused commands can be cancelled)"), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = run_in_progress: Telepy runs this command on the device (`POST …/rejoin/run`)", body = super::schemas::ErrorBody)))]
 async fn revoke_ticket(State(state): State<AppState>, AuthUser(user): AuthUser, d: Delegated, Path(id): Path<String>) -> ApiResult<StatusCode> {
     if let Some(t) = state.join.by_id(user.id, &id) {
         token_may_follow(&d, &t)?;
+        // Telepy 代跑的那張：腳本已經在裝置上了，取消只會讓跟著它的工作提早放手。/ A ticket Telepy runs: the script is on
+        // the device already, and cancelling would only make the task following it let go early.
+        if t.run.is_some() {
+            return Err(join_error(StatusCode::CONFLICT, "run_in_progress", "Telepy is running this command on the device, so it cannot be cancelled; follow it to the end."));
+        }
     }
     if state.join.revoke(user.id, &id) {
         // 撤銷寫進資料庫之後才回答：重開機不會讓它復活。/ Answer once the revocation is stored: a restart can't bring it back.
@@ -350,9 +364,7 @@ async fn carrier_binary(State(state): State<AppState>, Path(target): Path<String
 
 #[utoipa::path(get, path = "/api/join/install.sh", tag = "Device join", responses((status = 200, description = "The POSIX install script (run with --token, or --check for a preflight without a token). Its last line is `# telepy-sha256: <hex>` over everything before it, which the script verifies when run from a file", content_type = "text/plain", body = String)))]
 async fn install_script(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    let mut m = HashMap::new();
-    m.insert("server_url", base_url(&state, &headers));
-    text(StatusCode::OK, join::with_checksum(&join_script_text(&m)))
+    text(StatusCode::OK, install_script_text(&base_url(&state, &headers)))
 }
 
 /// Windows 版：同樣的伺服器網址、同樣的校驗行（PowerShell 的註解）。/ The Windows one: the same server URL and checksum line
@@ -532,6 +544,9 @@ async fn config_with(state: &AppState, headers: &HeaderMap, token: &str, soft: b
 
 type DeviceResult<T> = Result<T, (StatusCode, String)>;
 
+/// 別的指令要註冊 Telepy 正在代跑重新加入的通道。/ Another command registers a tunnel Telepy is rejoining right now.
+pub const RUN_ACTIVE: &str = "Telepy is rejoining this tunnel on its device right now; wait for it to finish, then run this command again if it is still needed.";
+
 /// 通道正在刪除。/ The tunnel is being deleted.
 fn deleting() -> (StatusCode, String) {
     (StatusCode::CONFLICT, "This tunnel is being deleted in Telepy.".into())
@@ -616,6 +631,14 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     // A rejoin holds the tunnel from here until the configuration is answered ([`crate::delete_runs::Hold`]): refused
     // while it is being deleted, before anything changed; and while held its delete cannot start, so no step below
     // (host keys, the way in, the service key) lands after the delete's cleanup (#734).
+    // Telepy 正在裝置上代跑這條通道的重新加入：別的指令這時註冊，兩支腳本會同時改它的服務。拒絕，指令照樣能用。
+    // Telepy is running a rejoin of this tunnel on its device: another command registering now would have two scripts
+    // change its service at once. Refused; the command stays usable.
+    if let Some(e) = &existing {
+        if state.join.run_active_on(e.id, &t.token_hash) {
+            return Err((StatusCode::CONFLICT, RUN_ACTIVE.to_string()));
+        }
+    }
     let held = match &existing {
         Some(e) => Some(crate::delete_runs::hold(e).ok_or_else(deleting)?),
         None => None,
@@ -841,7 +864,7 @@ const TUNNEL_GONE: &str = "The tunnel this command registered was deleted in Tel
 
 /// 推進進度：隧道連上 → 已連線，並在背景試登入一次（每張票同時只跑一個）。
 /// Move the ticket forward: tunnel up → connected, then one background test login at a time.
-async fn advance(state: &AppState, t: Ticket) -> Ticket {
+pub(super) async fn advance(state: &AppState, t: Ticket) -> Ticket {
     let (Some(port), Some(username)) = (t.reverse_port, t.username.clone()) else { return t };
     if !matches!(t.phase, Phase::Registered | Phase::Connected) {
         return t;

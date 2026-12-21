@@ -20,6 +20,8 @@ use tokio::sync::{watch, Notify};
 
 use crate::oauth::{hash_token, random_token};
 
+pub mod run;
+
 /// `expires_at` 對應的單調時鐘時間點（已過 = 現在）。/ The monotonic instant of `expires_at` (now, when past).
 fn deadline_for(expires_at: DateTime<Utc>) -> Instant {
     Instant::now().plus(expires_at.signed_duration_since(Utc::now()).to_std().unwrap_or_default())
@@ -118,6 +120,18 @@ pub struct Ticket {
     /// [`Registration::login_tag`]。
     #[serde(skip)]
     pub login_tag: Option<String>,
+    /// Telepy 在裝置上替擁有者跑這張票（`POST …/rejoin/run`）的進度；擁有者自己貼指令的票沒有。
+    /// The progress of Telepy running this ticket on the device for its owner (`POST …/rejoin/run`); none when the
+    /// owner pastes the command.
+    pub run: Option<run::RunInfo>,
+    /// 那次代跑在裝置上的暫存目錄（收結果、清掉用）：不進 API 的 JSON。/ That run's temporary folder on the device (to
+    /// collect and remove): never in the API's JSON.
+    #[serde(skip)]
+    pub run_dir: Option<String>,
+    /// 還有工作跟著那次代跑（拿著通道的鎖）：這段時間別的指令不能註冊這條通道。重開機後沒有。/ A task still follows that
+    /// run (holding the tunnel's locks): meanwhile no other command may register this tunnel. None after a restart.
+    #[serde(skip)]
+    pub run_active: bool,
 }
 
 /// 加入一條**已經有的**通道時，要等驗證通過才改的設定：註冊只拿得出公鑰（誰都可能知道），真的用私鑰連上來、Telepy 也
@@ -169,6 +183,10 @@ struct Stored {
     /// numbers start over; only the fact that there was one is kept.
     #[serde(default)]
     had_old_conn: bool,
+    #[serde(default)]
+    run: Option<run::RunInfo>,
+    #[serde(default)]
+    run_dir: Option<String>,
 }
 
 impl Stored {
@@ -197,6 +215,8 @@ impl Stored {
             pending: t.pending.clone(),
             login_tag: t.login_tag.clone(),
             had_old_conn: t.old_conn.is_some(),
+            run: t.run.clone(),
+            run_dir: t.run_dir.clone(),
         }
     }
 
@@ -240,6 +260,10 @@ impl Stored {
             old_conn: None,
             pending: self.pending,
             login_tag: self.login_tag,
+            // 跟著代跑的工作沒有跨過重開。/ The task following a run did not survive the restart.
+            run: self.run.map(run::RunInfo::after_restart),
+            run_dir: self.run_dir,
+            run_active: false,
         })
     }
 }
@@ -311,6 +335,15 @@ pub struct JoinTickets {
     /// 寫入任務（[`Self::attach`] 之後才有；沒有就只放記憶體）。/ The writer task (after [`Self::attach`]; without
     /// it tickets live in memory only).
     store: Mutex<Option<Arc<Store>>>,
+}
+
+/// 代跑的票發不出來的原因。/ Why a run's ticket can't be minted.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RunMint {
+    /// 這條通道有別的未完成的票或代跑。/ The tunnel has another unfinished ticket or run.
+    Busy,
+    /// 這個人開著的票太多。/ Too many open tickets for this person.
+    TooMany,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -427,6 +460,30 @@ impl JoinTickets {
     fn mint_with(&self, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str, rejoin: Option<i64>) -> Option<(String, Ticket)> {
         let mut map = self.inner.locked();
         self.sweep(&mut map);
+        self.mint_locked(&mut map, user_id, name, key_list_mine, transport, rejoin)
+    }
+
+    /// 代跑的票：在同一把鎖裡確認這條通道沒有別的未完成的票、發票、標成代跑中，中間沒有空隙讓別的註冊插進來。
+    /// A run's ticket: under one lock, check the tunnel has no other unfinished ticket, mint, and mark the run active,
+    /// leaving no gap for another registration.
+    pub fn mint_run(&self, user_id: i64, tunnel_id: i64, transport: &str, info: run::RunInfo, dir: &str) -> Result<(String, Ticket), RunMint> {
+        let mut map = self.inner.locked();
+        self.sweep(&mut map);
+        if Self::unfinished_in(&map, tunnel_id) {
+            return Err(RunMint::Busy);
+        }
+        let (token, mut ticket) = self.mint_locked(&mut map, user_id, None, false, transport, Some(tunnel_id)).ok_or(RunMint::TooMany)?;
+        if let Some(t) = map.get_mut(&ticket.token_hash) {
+            t.run = Some(info);
+            t.run_dir = Some(dir.to_string());
+            t.run_active = true;
+            ticket = t.clone();
+            self.save(&ticket);
+        }
+        Ok((token, ticket))
+    }
+
+    fn mint_locked(&self, map: &mut HashMap<String, Ticket>, user_id: i64, name: Option<String>, key_list_mine: bool, transport: &str, rejoin: Option<i64>) -> Option<(String, Ticket)> {
         if map.values().filter(|t| t.user_id == user_id && t.open()).count() >= MAX_OPEN_PER_USER {
             return None;
         }
@@ -458,6 +515,9 @@ impl JoinTickets {
             old_conn: None,
             pending: None,
             login_tag: None,
+            run: None,
+            run_dir: None,
+            run_active: false,
         };
         map.insert(ticket.token_hash.clone(), ticket.clone());
         self.save(&ticket);
@@ -609,6 +669,60 @@ impl JoinTickets {
         if let Some(t) = self.inner.locked().get_mut(token_hash) {
             t.verifying = false;
         }
+    }
+
+    /// 用 token 的雜湊找票（Telepy 代跑時手上只有它）。/ A ticket by its token hash (all a run Telepy follows holds).
+    pub fn by_hash(&self, token_hash: &str) -> Option<Ticket> {
+        let mut map = self.inner.locked();
+        self.sweep(&mut map);
+        map.get(token_hash).cloned()
+    }
+
+    /// 記下 Telepy 代跑這張票的開始（與裝置上的暫存目錄）。/ Record that Telepy runs this ticket (and the folder on the device).
+    pub fn start_run(&self, token_hash: &str, info: run::RunInfo, dir: &str) -> Option<Ticket> {
+        let mut map = self.inner.locked();
+        let t = map.get_mut(token_hash)?;
+        t.run = Some(info);
+        t.run_dir = Some(dir.to_string());
+        t.run_active = true;
+        let t = t.clone();
+        self.save(&t);
+        Some(t)
+    }
+
+    /// 跟著代跑的工作結束了（鎖放掉了）。/ The task following the run ended (its locks are released).
+    pub fn end_run(&self, token_hash: &str) {
+        if let Some(t) = self.inner.locked().get_mut(token_hash) {
+            t.run_active = false;
+        }
+    }
+
+    /// 這條通道有沒有註冊了、還沒驗證完的票（手貼的或代跑的）。呼叫的人拿著鎖、也清過過期的。/ Whether a ticket
+    /// registered this tunnel and is not verified yet (pasted or run by Telepy). The caller holds the lock and swept.
+    fn unfinished_in(map: &HashMap<String, Ticket>, tunnel_id: i64) -> bool {
+        map.values().any(|t| (t.tunnel_id == Some(tunnel_id) && matches!(t.phase, Phase::Registered | Phase::Connected)) || (t.run_active && t.rejoin == Some(tunnel_id)))
+    }
+
+    /// 這條通道有 Telepy 正在代跑、而且不是 `except` 這張的重新加入嗎。/ Is Telepy running a rejoin of this tunnel with
+    /// a ticket other than `except`?
+    pub fn run_active_on(&self, tunnel_id: i64, except: &str) -> bool {
+        self.inner.locked().values().any(|t| t.run_active && t.rejoin == Some(tunnel_id) && t.token_hash != except)
+    }
+
+    /// 改代跑的進度；沒變就 None（不重複通知）。/ Change the run's progress; None when nothing changed (no repeated notice).
+    pub fn update_run(&self, token_hash: &str, f: impl FnOnce(&mut run::RunInfo)) -> Option<Ticket> {
+        let mut map = self.inner.locked();
+        let t = map.get_mut(token_hash)?;
+        let before = t.run.clone();
+        if let Some(r) = t.run.as_mut() {
+            f(r);
+        }
+        if t.run == before {
+            return None;
+        }
+        let t = t.clone();
+        self.save(&t);
+        Some(t)
     }
 
     /// 撤銷還沒用的票。/ Revoke an unused ticket.

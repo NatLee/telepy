@@ -311,7 +311,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     { usage: "api tokens | activity [--follow]", key: "api", needs: [] },
     { usage: "keys [ls] | add [<file>] [--device <tunnel>] | check <tunnel>[@account] [--yes]", key: "keys", needs: [] },
     { usage: "join --print [--name <name>] [--via auto|ssh|web] [--no-sudo|--windows] [--wait] [--json] | status | wait | cancel <id>", key: "join", needs: ["tunnels:join"] },
-    { usage: "rejoin <tunnel> --print [--no-sudo|--windows] [--wait] [--json]", key: "rejoin", needs: ["tunnels:join"] },
+    { usage: "rejoin <tunnel> --print [--no-sudo|--windows] [--wait] [--json] | --now", key: "rejoin", needs: ["tunnels:join"] },
     { usage: "doctor", key: "doctor", needs: [] },
     { usage: "update [--check] [--to <version>]", key: "update", needs: [] },
     { usage: "uninstall [--dry-run] [--yes] [--purge]", key: "uninstall", needs: [] },

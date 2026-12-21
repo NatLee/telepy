@@ -237,6 +237,8 @@ pub fn for_route(method: &str, path: &str) -> Option<Feature> {
         // REST 版的 agent session：跑指令 = 終端機。/ REST exec sessions: running commands = the terminal.
         ("POST", ["api", "ai", "sessions"]) => Terminal,
         ("POST", ["api", "ai", "sessions", _, "exec"]) => Terminal,
+        // Telepy 在裝置上代跑重新加入：在裝置上跑指令 = 終端機。/ A rejoin Telepy runs on the device runs commands there = the terminal.
+        ("POST", ["api", "reverse", "server", _, "rejoin", "run"]) => Terminal,
 
         ("GET", ["api", "openapi.json"]) => ApiDocs,
         _ => return None,
@@ -630,6 +632,8 @@ mod tests {
             ("POST", "/api/ai/sessions", Some(Terminal)),
             ("POST", "/api/ai/sessions/ais_1/exec", Some(Terminal)),
             ("DELETE", "/api/ai/sessions/ais_1", None),
+            ("POST", "/api/reverse/server/4/rejoin/run", Some(Terminal)),
+            ("POST", "/api/reverse/server/4/rejoin", None),
             ("GET", "/api/openapi.json", Some(ApiDocs)),
             ("GET", "/api/auth/user/profile", None),
             ("GET", "/api/reverse/server/dashboard", None),
