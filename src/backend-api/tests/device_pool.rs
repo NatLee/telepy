@@ -880,3 +880,34 @@ async fn a_request_holding_the_old_tunnel_never_reaches_the_ports_next_owner() {
     assert_eq!(home(b.at()).await.unwrap(), new_home, "the new owner works as usual");
 }
 
+
+/// 一段由好幾次取用組成的工作（檔案管理的 exec 模式、桌面的螢幕偵測）從一個 `Entry` 起算：裝置只是重連了照常；port 換過
+/// 主人（例如只換了裝置金鑰，通道與 port 都沒變）之後就是 `Superseded`，新的取用則照常。換主人時借著的連線也馬上斷，不等
+/// 借用的人放手（#764）。/ Work made of several acquisitions (the file manager's exec mode, the desktop's screen
+/// detection) counts from one `Entry`: a device that merely reconnected is fine; once the port changed hands (a
+/// key-only change, say: same tunnel, same port) it is `Superseded`, while a fresh acquisition works. A connection held
+/// at the change of hands goes at once, not when its holder lets go (#764).
+#[tokio::test]
+async fn work_from_one_entry_stops_at_a_change_of_hands_but_not_at_a_reconnect() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine_with("box", &[("pi", &[&lab.service])], MachineOpts { shell: true, ..Default::default() }).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    lab.username(&alice, &dev, "pi").await;
+    let state = &lab.app.state;
+    let port = dev.at().port;
+    let entry = state.pool.entry(state, dev.at());
+    assert!(state.pool.session_channel_from(state, entry, "pi").await.is_ok());
+    lab.reconnect_device(&dev).await;
+    assert!(wait::within("the same entry after a reconnect", LIMIT, state.pool.session_channel_from(state, entry, "pi")).await.is_ok(), "a reconnect is not a change of hands");
+
+    let held = state.pool.acquire(state, dev.at(), "pi").await.unwrap();
+    // 換主人（`api::tunnels::port_changed_hands` 對 gateway 與連線池做的）。/ A change of hands (what
+    // `api::tunnels::port_changed_hands` does to the gateway and the pool).
+    state.gateway.ports.changed_hands(port);
+    state.pool.port_changed_hands(port);
+    let e = state.pool.session_channel_from(state, entry, "pi").await.map(drop).expect_err("the old entry is done");
+    assert!(superseded(&e), "{e:#}");
+    wait::until("the held connection to go", LIMIT, || held.device().is_closed()).await;
+    assert!(state.pool.session_channel(state, dev.at(), "pi").await.is_ok(), "a fresh acquisition works");
+}

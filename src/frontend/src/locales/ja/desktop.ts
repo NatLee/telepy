@@ -603,6 +603,7 @@ export const desktop: Record<keyof typeof source, string> = {
     "desktop.flow.rdb.noteClipboard": "クリップボード：このタブにフォーカスがある間、コンピューターでコピーしたテキストが送られます（ブラウザーが許可を求めることがあります）。リモートデスクトップでコピーしたテキストはツールバーの下に表示されます。",
     "desktop.flow.rdb.noteClipboardToRemote": "クリップボード：このタブにフォーカスがある間、コンピューターでコピーしたテキストが送られます（ブラウザーが許可を求めることがあります）。リモートデスクトップでコピーしたテキストはそこに残ります。",
     "desktop.screen.failed": "デバイスの画面構成を読めませんでした。",
+    "desktop.screen.changed": "その間にトンネルのポートまたはデバイスが変わりました。画面を確認するにはページを再読み込みしてください。",
     "desktop.screen.preset.left": "左半分",
     "desktop.screen.preset.right": "右半分",
     "desktop.screen.preset.top": "上半分",

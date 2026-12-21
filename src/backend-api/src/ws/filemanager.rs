@@ -135,7 +135,10 @@ pub fn exec_list_command(powershell: bool, path: &str) -> Result<String, String>
 /// Fallback without an SFTP subsystem: one exec channel per command on the shared device connection.
 struct ExecSession {
     state: AppState,
-    dev: crate::ports::Device,
+    /// 這個檔案管理開啟時進入連線池的那一點：每個指令都從這裡起算，port 換過主人之後就不再連（#764）。/ Where this file
+    /// manager entered the pool when it opened: every command counts from it, and none connects once the port changed
+    /// hands (#764).
+    entry: crate::ssh::pool::Entry,
     username: String,
     /// 偵測到的 shell（PowerShell？）；偵測成功一次就記住，不必每次列目錄都多開一條 channel。
     /// The detected shell (PowerShell?), kept after one successful detection so a listing opens one channel, not two.
@@ -151,7 +154,7 @@ impl ExecSession {
     /// keeping the typed "did not answer", so the caller opens no other channel.
     async fn exec(&self, command: &str) -> anyhow::Result<(String, String, i32)> {
         let ran = async {
-            let (_lease, channel) = self.state.pool.session_channel(&self.state, self.dev, &self.username).await?;
+            let (_lease, channel) = self.state.pool.session_channel_from(&self.state, self.entry, &self.username).await?;
             crate::ssh::exec::run_on(channel, command, COMMAND_TIMEOUT, EXEC_MAX_OUTPUT).await
         };
         let r = ran.await?;
@@ -301,6 +304,9 @@ async fn open_backend(state: &AppState, target: &Target) -> Result<Backend, u16>
     let Target::Device { dev, username } = target else { return Err(4005) };
     let (dev, username) = (*dev, username.as_str());
     let reverse_port = dev.port;
+    // 開啟這一刻：exec 後備的每個指令都從這裡起算（裝置重連照常，換了主人就停）。/ This opening moment: every command of the
+    // exec fallback counts from here (a reconnect is fine, a change of hands stops it).
+    let entry = state.pool.entry(state, dev);
     // 共用連線池：同一台、同一個 OS 帳號的檔案管理 / SFTP REST 共用一條 SSH 連線，各自一條 channel。
     match target.sftp(state).await {
         Ok(sftp) => {
@@ -331,7 +337,7 @@ async fn open_backend(state: &AppState, target: &Target) -> Result<Backend, u16>
         Err(e) => tracing::warn!(error = format!("{e:#}"), "FileManager: native SFTP unavailable, falling back to exec"),
     }
     tracing::info!(%username, reverse_port, "FileManager: using the exec fallback");
-    Ok(Backend::Exec(ExecSession { state: state.clone(), dev, username: username.to_string(), powershell: std::sync::Mutex::new(None) }))
+    Ok(Backend::Exec(ExecSession { state: state.clone(), entry, username: username.to_string(), powershell: std::sync::Mutex::new(None) }))
 }
 
 pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {

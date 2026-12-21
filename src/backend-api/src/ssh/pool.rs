@@ -369,6 +369,23 @@ struct Slot {
     opening_sftp: tokio::sync::Mutex<()>,
 }
 
+/// 一段工作進入連線池的那一點：哪條通道、那一刻的 epoch（[`DevicePool::entry`]）。/ The point a piece of work entered the
+/// pool: the tunnel and the epoch at that moment ([`DevicePool::entry`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Entry {
+    dev: Device,
+    since: u64,
+}
+
+impl Entry {
+    /// 這個 port 在進入之後沒換過主人。取用之後才發生的換手（例如指令跑到一半連線被切斷）靠這個在最後再看一次。/ The port
+    /// has not changed hands since the entry. A change that came after the last acquisition (a command cut off half way)
+    /// is caught by looking once more at the end.
+    pub fn still_current(&self, state: &AppState) -> bool {
+        !state.gateway.ports.changed_since(self.dev.port, self.since)
+    }
+}
+
 /// 一個呼叫端：它的 key、slot，與它**進入連線池那一刻**的 epoch（`crate::ports`，port 換主人的唯一紀錄）。epoch 只在公開的
 /// 入口拿一次（[`DevicePool::enter`]，或照手上的 lease，[`DevicePool::enter_as`]），之後排隊、重試、退回別的路都帶著它，
 /// 不再重拿：等待期間 port 換了主人，這個呼叫端拿到 [`Superseded`]，不會拿到新主人的連線（權限是對舊的那條通道查的）。
@@ -684,10 +701,27 @@ impl DevicePool {
 
     /// 公開入口拿 epoch 的唯一地方（見 [`Caller`]）。/ The one place a public entry takes the epoch (see [`Caller`]).
     fn enter<'a>(&self, state: &AppState, dev: Device, username: &'a str) -> Caller<'a> {
-        // epoch 先讀，再找 slot（DashMap 的分片鎖可能要等）。/ The epoch first, then the slot (its shard lock may wait).
-        let ports = state.gateway.ports.clone();
-        let since = ports.epoch();
-        Caller { slot: self.slot(dev, username), since, ports, dev, username }
+        self.enter_at(state, self.entry(state, dev), username)
+    }
+
+    /// 一個由好幾次取用組成的工作（檔案管理的 exec 模式）從這裡進來：記下通道與這一刻的 epoch，之後每次取用都從這個點起算
+    /// （[`Self::session_channel_from`]）。裝置只是重連了照常；port 在那之後換過主人就是 [`Superseded`]。
+    /// Where a piece of work made of several acquisitions (the file manager's exec mode) comes in: the tunnel and the
+    /// epoch at this moment; every later acquisition counts from this point ([`Self::session_channel_from`]). A device
+    /// that merely reconnected is fine; a port that changed hands since is [`Superseded`].
+    pub fn entry(&self, state: &AppState, dev: Device) -> Entry {
+        Entry { dev, since: state.gateway.ports.epoch() }
+    }
+
+    fn enter_at<'a>(&self, state: &AppState, entry: Entry, username: &'a str) -> Caller<'a> {
+        // epoch 已經在 `entry` 讀過，再找 slot（DashMap 的分片鎖可能要等）。/ The epoch was read by `entry`; then the slot
+        // (its shard lock may wait).
+        Caller { slot: self.slot(entry.dev, username), since: entry.since, ports: state.gateway.ports.clone(), dev: entry.dev, username }
+    }
+
+    /// 從一個 [`Entry`] 開 session channel。/ A session channel from an [`Entry`].
+    pub async fn session_channel_from(&self, state: &AppState, entry: Entry, username: &str) -> anyhow::Result<(Lease, Channel<Msg>)> {
+        self.session_channel_in(state, &self.enter_at(state, entry, username)).await
     }
 
     /// 手上已經有一個 lease 的人再要一樣東西（另一條 session、換新的共用 SFTP）：從那個 lease 的連線的 epoch 起算，不重拿。
@@ -743,19 +777,27 @@ impl DevicePool {
     /// 要開 session channel（shell / exec / subsystem）請用 [`DevicePool::session_channel`]。
     /// Borrow a connection for direct-tcpip channels (no session slot). For session channels use `session_channel`.
     pub async fn acquire(&self, state: &AppState, dev: Device, username: &str) -> anyhow::Result<Lease> {
-        let caller = self.enter(state, dev, username);
-        if let Some(lease) = caller.slot.lease_transport(&caller)? {
+        self.acquire_in(state, &self.enter(state, dev, username)).await
+    }
+
+    /// 同 [`Self::acquire`]，從一個 [`Entry`] 起算。/ As [`Self::acquire`], counting from an [`Entry`].
+    pub async fn acquire_from(&self, state: &AppState, entry: Entry, username: &str) -> anyhow::Result<Lease> {
+        self.acquire_in(state, &self.enter_at(state, entry, username)).await
+    }
+
+    async fn acquire_in(&self, state: &AppState, caller: &Caller<'_>) -> anyhow::Result<Lease> {
+        if let Some(lease) = caller.slot.lease_transport(caller)? {
             return Ok(lease);
         }
         let queued_at = Instant::now();
         let connecting = caller.slot.connecting.clone().lock_owned().await;
-        if let Some(lease) = caller.slot.lease_transport(&caller)? {
+        if let Some(lease) = caller.slot.lease_transport(caller)? {
             return Ok(lease);
         }
         if let Some(e) = caller.slot.failed_since(queued_at) {
             return Err(e);
         }
-        self.connect(state, &caller, Turn { connecting }, Lease::transport).await
+        self.connect(state, caller, Turn { connecting }, Lease::transport).await
     }
 
     /// 借一個 session 額度：有空位的現成連線優先，否則新連一條。/ A session slot: an existing connection first.
@@ -961,8 +1003,20 @@ impl DevicePool {
     /// connections belong to the tunnel that owned the port when they shook hands, so all of them retire once the owner
     /// changes (#734). Otherwise an authenticated connection would serve the next tunnel against another machine
     /// (reading and writing key files, opening terminals).
+    ///
+    /// 不只是退休：借著的人也不等，連線馬上斷（借用者手上的 channel 跟著結束）。gateway 開著時，換手本來就會斷掉裝置的轉發；
+    /// 直連（gateway 關著）時沒有轉發可斷，只能在這裡斷（#764）。/ Not just retired: holders are not waited for, the
+    /// connection goes now (the channels they hold end with it). With the gateway on, the change of hands cuts the
+    /// device's forward anyway; with direct TCP (gateway off) there is no forward to cut, so it happens here (#764).
     pub fn port_changed_hands(&self, reverse_port: i64) {
-        self.retire_port(reverse_port);
+        for slot in self.slots.iter().filter(|s| s.key().0.port == reverse_port) {
+            let conns = slot.conns.locked();
+            *slot.last_failure.locked() = None;
+            for c in conns.iter() {
+                c.retired.store(true, Ordering::SeqCst);
+                c.clone().disconnect("the port changed hands");
+            }
+        }
         // 記著的登入 shell 也是舊機器的。/ The login shells remembered are the old machine's too.
         self.login_shells.retain(|(dev, _), _| dev.port != reverse_port);
     }

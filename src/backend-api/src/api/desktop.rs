@@ -258,9 +258,10 @@ async fn probe(State(state): State<AppState>, AuthUser(user): AuthUser, headers:
 }
 
 /// 裝置的螢幕配置：經連線池的那條裝置連線跑 `uname` / `xrandr` / `system_profiler` / PowerShell（見
-/// `desktop/screens.rs`）。和 start 同一道門（VIEW + 允許的裝置帳號 + step-up）。問不到不是錯誤：`screens: []`。
-/// The device's monitor layout over the pooled connection; same gate as start. Nothing found = an empty list.
-#[utoipa::path(get, path = "/api/reverse/server/{id}/desktop/screens", tag = "Remote Desktop", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = Option<String>, Query, description = "Device account for the SSH hop; omitted = the default allowed one")), responses((status = 200, body = super::schemas::DesktopScreens), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 502, description = "code = device_offline | device_auth | host_key_changed | device_unreachable", body = super::schemas::DesktopError)))]
+/// `desktop/screens.rs`）。和 start 同一道門（VIEW + 允許的裝置帳號 + step-up）。問不到不是錯誤：`screens: []`。這段期間
+/// 通道換了 port 或裝置：409 `device_changed`（#764）。/ The device's monitor layout over the pooled connection; same gate
+/// as start. Nothing found = an empty list. The tunnel's port or device changed meanwhile: 409 `device_changed` (#764).
+#[utoipa::path(get, path = "/api/reverse/server/{id}/desktop/screens", tag = "Remote Desktop", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = Option<String>, Query, description = "Device account for the SSH hop; omitted = the default allowed one")), responses((status = 200, body = super::schemas::DesktopScreens), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "code = device_changed: the tunnel's port or device changed meanwhile", body = super::schemas::DesktopError), (status = 502, description = "code = device_offline | device_auth | host_key_changed | device_unreachable", body = super::schemas::DesktopError)))]
 async fn list_screens(State(state): State<AppState>, AuthUser(user): AuthUser, headers: axum::http::HeaderMap, Path(id): Path<i64>, Query(query): Query<HashMap<String, String>>) -> ApiResult<Json<Value>> {
     let tunnel = db::tunnels::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
     if !permissions::check_access(&state.db, user.id, &tunnel, Permission::View).await? {
@@ -272,22 +273,34 @@ async fn list_screens(State(state): State<AppState>, AuthUser(user): AuthUser, h
     let hop_username = permissions::choose_username(&allowed, tunnel.default_username_id, requested.as_deref(), &tunnel.host_friendly_name).map_err(ApiError::forbidden)?;
     // 先確定連得上（離線 / 金鑰被拒在這裡回 502），之後每個指令各開一個 session channel。
     // Make sure the device answers first (offline / refused key = 502); each command then gets its own channel.
-    let probe = state.pool.acquire(&state, crate::ports::Device::of(&tunnel), &hop_username).await.map_err(|e| {
+    // 這個請求從這裡進入連線池：探測與之後的每個指令都從同一點起算（#764）。/ The request enters the pool here: the probe
+    // and every later command count from this one point (#764).
+    let entry = state.pool.entry(&state, crate::ports::Device::of(&tunnel));
+    let changed = || coded(StatusCode::CONFLICT, "device_changed", "This tunnel's port or device changed meanwhile; reload the page.".to_string());
+    let probe = state.pool.acquire_from(&state, entry, &hop_username).await.map_err(|e| {
+        if crate::ports::superseded(&e) {
+            return changed();
+        }
         let m = format!("{e:#}");
         let code = if m.contains(crate::ssh::host_keys::CHANGED) { "host_key_changed" } else if m.contains(crate::ssh::host_keys::CLAIMED) { "device_claimed" } else if m.contains("device offline") { "device_offline" } else if m.contains("device auth") || m.contains("authentication failed") { "device_auth" } else { "device_unreachable" };
         coded(StatusCode::BAD_GATEWAY, code, m)
     })?;
     drop(probe);
-    let dev = crate::ports::Device::of(&tunnel);
     let state_ref: &AppState = &state;
     let username: &str = hop_username.as_str();
     let found = screens::detect_with(move |cmd: String, timeout| async move {
-        let (lease, ch) = state_ref.pool.session_channel(state_ref, dev, username).await?;
+        let (lease, ch) = state_ref.pool.session_channel_from(state_ref, entry, username).await?;
         let r = exec::run_on(ch, &cmd, timeout, screens::OUTPUT_LIMIT).await?;
         drop(lease);
         Ok((r.exit_code, r.stdout.text))
     })
-    .await;
+    .await
+    .map_err(|_| changed())?;
+    // 最後一個指令跑到一半連線被切斷（換手會切斷），它的輸出可能不完整：再看一次，換過就不用這份結果。/ A command cut off half
+    // way (a change of hands cuts connections) may have left partial output: look once more and drop the result if so.
+    if !entry.still_current(&state) {
+        return Err(changed());
+    }
     tracing::debug!(tunnel = tunnel.id, os = found.os, source = ?found.source, screens = found.screens.len(), "desktop: screens detected");
     Ok(Json(json!({ "os": found.os, "source": found.source, "screens": found.screens, "username": hop_username })))
 }

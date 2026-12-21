@@ -602,6 +602,7 @@ export const desktop = {
     "desktop.flow.rdb.noteClipboard": "Clipboard: text you copy on your computer is sent while this tab is focused (the browser may ask for permission); text copied on the remote desktop appears under the toolbar.",
     "desktop.flow.rdb.noteClipboardToRemote": "Clipboard: text you copy on your computer is sent while this tab is focused (the browser may ask for permission); text copied on the remote desktop stays there.",
     "desktop.screen.failed": "Could not read the device's screens.",
+    "desktop.screen.changed": "This tunnel's port or device changed meanwhile. Reload the page to see the screens.",
     "desktop.screen.preset.left": "Left half",
     "desktop.screen.preset.right": "Right half",
     "desktop.screen.preset.top": "Top half",

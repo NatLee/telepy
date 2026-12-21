@@ -603,6 +603,7 @@ export const desktop: Record<keyof typeof source, string> = {
     "desktop.flow.rdb.noteClipboard": "剪貼簿：這個分頁有焦點時，你在電腦上複製的文字會送過去（瀏覽器可能會問你是否允許）；在遠端桌面複製的文字會出現在工具列下方。",
     "desktop.flow.rdb.noteClipboardToRemote": "剪貼簿：這個分頁有焦點時，你在電腦上複製的文字會送過去（瀏覽器可能會問你是否允許）；在遠端桌面複製的文字留在那裡。",
     "desktop.screen.failed": "讀不到裝置的螢幕配置。",
+    "desktop.screen.changed": "這段時間通道的 port 或裝置換了。請重新整理頁面再看螢幕。",
     "desktop.screen.preset.left": "左半邊",
     "desktop.screen.preset.right": "右半邊",
     "desktop.screen.preset.top": "上半邊",

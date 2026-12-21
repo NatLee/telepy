@@ -259,6 +259,9 @@ impl RemoteBrowser {
         };
         let mut proxy: Option<(SocksProxy, std::net::IpAddr)> = None;
         let mut offline = false;
+        // 這條通道已經不擁有這個 port（換了號碼、被刪了）：說它換了，不說離線（#764）。/ The tunnel no longer owns the port
+        // (renumbered, deleted): say it changed, not that it is offline (#764).
+        let mut changed = false;
         for attempt in 1..=attempts {
             if config.gateway_enabled && !state.gateway.has_forward(u16::try_from(reverse_port).unwrap_or(0)) {
                 tracing::warn!(server_id, attempt, attempts, "SSH proxy: device offline (no tunnel)");
@@ -281,7 +284,7 @@ impl RemoteBrowser {
                 // attempt would reach the new owner's machine).
                 Ok(Err(e)) if crate::ssh::pool::superseded(&e) => {
                     tracing::warn!(server_id, attempt, attempts, error = format!("{e:#}"), "SSH proxy: the tunnel's device changed");
-                    offline = true;
+                    changed = true;
                     break;
                 }
                 Ok(Err(e)) => tracing::warn!(server_id, attempt, attempts, error = format!("{e:#}"), "SSH proxy attempt failed"),
@@ -289,6 +292,10 @@ impl RemoteBrowser {
             }
         }
         let Some((proxy, proxy_at)) = proxy else {
+            if changed {
+                on("proxy", "failed", json!({ "reason": "changed" }));
+                return Err(StartError::Coded { message: "The tunnel's port or device changed while the browser was starting; open it again.".into(), code: "device_changed" });
+            }
             on("proxy", "failed", json!({ "reason": if offline { "offline" } else { "timeout" }, "attempts": attempts }));
             return Err(StartError::Coded {
                 message: format!("Failed to start SSH proxy for target {server_id} after {attempts} attempts (no SOCKS listener within {}s each — is the device online?).", ssh_timeout.as_secs()),
