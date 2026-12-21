@@ -176,12 +176,20 @@ export function rustTrim(s: string): string {
 }
 
 export function windowsNameKey(name: string): string {
-    return [...name.replace(/[. ]+$/, "")]
-        .map((c) => {
-            const up = c.toUpperCase();
-            return [...up].length === 1 ? up : c;
-        })
-        .join("");
+    return [...name.replace(/[. ]+$/, "")].map(ntfsUpper).join("");
+}
+
+/**
+ * NTFS 的大寫（後端 `ntfs_upper` 的同一套）：一對一的大寫；變成兩個字的保持原樣，帶下標 iota 的希臘字母除外
+ * （`ᾀ` → `ᾈ`）。/ NTFS upper case (the backend's `ntfs_upper`): one character for one; one that would become two stays,
+ * except Greek letters with ypogegrammeni (`ᾀ` → `ᾈ`).
+ */
+function ntfsUpper(c: string): string {
+    const up = c.toUpperCase();
+    if ([...up].length === 1) return up;
+    const n = c.codePointAt(0) ?? 0;
+    const step = (n >= 0x1f80 && n <= 0x1f87) || (n >= 0x1f90 && n <= 0x1f97) || (n >= 0x1fa0 && n <= 0x1fa7) ? 8 : n === 0x1fb3 || n === 0x1fc3 || n === 0x1ff3 ? 9 : 0;
+    return step ? String.fromCodePoint(n + step) : c;
 }
 
 export function uploadClashes(rels: string[], existing: { name: string; dir: boolean }[], ignoreCase = false): { files: string[]; folders: string[] } {

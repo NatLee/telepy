@@ -138,7 +138,8 @@ fn the_wizard_script_by_either_name() {
         (r"77 powershell.exe .\telepy-tunnel.ps1", true),
         (r#"77 powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -UseBasicParsing 'https://h/x' -OutFile 'telepy-tunnel-12.ps1' -ErrorAction Stop; & '.\Telepy-Tunnel-12.ps1'""#, true),
         (r"C:\Users\u\telepy-tunnel-.ps1", false),
-        (r"C:\Users\u\telepy-tunnel-7x.ps1", false),
+        (r"C:\Users\u\telepy-tunnel-k7m2q9xd.ps1", true),
+        (r"C:\Users\u\telepy-tunnel-a_b.ps1", false),
         ("telepy-tunnel.service", false),
         ("telepy-tunnel-7.sh", false),
     ] {

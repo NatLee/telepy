@@ -26,6 +26,30 @@ pub fn beside(exe: &Path) -> PathBuf {
     exe.with_file_name(DLL)
 }
 
+/// telepy 自己寫下 `wintun.dll` 時留在旁邊的標記：一模一樣的檔也可能是別的程式放的，這個檔說是 telepy 寫的。發行的
+/// zip 不附它——解壓縮時選了「略過」，旁邊那份就是別人的，標記卻會在。
+/// The marker telepy leaves when it writes `wintun.dll` itself: identical bytes may still be another program's file;
+/// this says telepy wrote it. The release zip doesn't carry it: when an extraction skips an existing DLL, that DLL is
+/// someone else's while the marker would still be written.
+pub const MARKER: &str = "wintun.dll.telepy";
+
+/// 標記檔的位置。/ The marker's place.
+pub fn marker_beside(exe: &Path) -> PathBuf {
+    exe.with_file_name(MARKER)
+}
+
+/// 標記檔的內容。/ What the marker says.
+const MARKER_TEXT: &str = "Telepy put wintun.dll here; `telepy uninstall` deletes it together with this file.\r\n";
+
+/// 這份 `wintun.dll` 算不算 Telepy 的（移除時只刪這種）：要是我們附的那份，而且旁邊有標記，或在 Telepy 自己的資料夾
+/// （安裝指令的 `%LOCALAPPDATA%\telepy`：標記出現以前裝的就靠這個）。
+/// Whether this `wintun.dll` counts as Telepy's (the only kind an uninstall deletes): the shipped bytes, and either the
+/// marker beside it or Telepy's own folder (the install command's `%LOCALAPPDATA%\telepy`, for installs from before the
+/// marker).
+pub fn owned(genuine_bytes: bool, marker: bool, own_folder: bool) -> bool {
+    genuine_bytes && (marker || own_folder)
+}
+
 /// 是不是我們附的那個檔（一個位元組都不差）。/ Whether these are exactly the bytes that are shipped.
 pub fn genuine(bytes: &[u8]) -> bool {
     crate::update::sha256_hex(bytes) == SHA256
@@ -50,13 +74,17 @@ pub fn install(exe: &Path, bytes: &[u8]) -> Result<PathBuf> {
     }
     use std::io::Write;
     std::fs::OpenOptions::new().write(true).create_new(true).open(&path).and_then(|mut f| f.write_all(bytes)).with_context(|| format!("writing {}", path.display()))?;
+    // 標記寫不了不算失敗：檔案本身能用，只是移除時要在 Telepy 自己的資料夾才會被刪。/ A marker that can't be written
+    // is no failure: the file works; an uninstall then deletes it only in Telepy's own folder.
+    let _ = std::fs::write(marker_beside(exe), MARKER_TEXT);
     Ok(path)
 }
 
-/// `telepy.exe` 旁邊的 `wintun.dll` 是不是 Telepy 附的那份（移除時只刪這種）。/ Whether the `wintun.dll` beside
-/// `telepy.exe` is the one Telepy ships (the only kind an uninstall deletes).
-pub fn ours_beside(exe: &Path) -> bool {
-    std::fs::read(beside(exe)).is_ok_and(|have| genuine(&have))
+/// `telepy.exe` 旁邊的 `wintun.dll` 算不算 Telepy 的（[`owned`]）。`own_folder` = telepy 在安裝指令的資料夾裡。
+/// Whether the `wintun.dll` beside `telepy.exe` counts as Telepy's ([`owned`]). `own_folder` = telepy is in the install
+/// command's folder.
+pub fn ours_beside(exe: &Path, own_folder: bool) -> bool {
+    owned(std::fs::read(beside(exe)).is_ok_and(|have| genuine(&have)), marker_beside(exe).exists(), own_folder)
 }
 
 /// 這個程序有沒有系統管理員權限（UAC 提升過）。/ Whether this process runs with administrator rights (elevated).
@@ -107,7 +135,19 @@ mod tests {
         // 別的程式放的 wintun.dll 不是我們的（移除時不刪）。/ Another program's wintun.dll is not ours (an uninstall
         // leaves it).
         std::fs::write(beside(&exe), b"MZ another program's driver").unwrap();
-        assert!(!ours_beside(&exe));
+        assert!(!ours_beside(&exe, true));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_marked_or_own_folder_copies_are_ours() {
+        for (genuine_bytes, marker, own_folder, want) in [
+            (true, true, false, true),
+            (true, false, true, true),
+            (true, false, false, false),
+            (false, true, true, false),
+        ] {
+            assert_eq!(owned(genuine_bytes, marker, own_folder), want, "{genuine_bytes} {marker} {own_folder}");
+        }
     }
 }

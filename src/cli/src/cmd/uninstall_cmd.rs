@@ -34,6 +34,9 @@ struct Footprint {
     /// `config install` 寫的檔（`~/.ssh/telepy.d/*.conf`）與它們有沒有被手改過。/ The files `config install` wrote,
     /// and whether each is untouched.
     files: Vec<(PathBuf, String, bool)>,
+    /// 舊版寫在另一個 HOME 底下的檔（Windows，[`creds::old_home`]）：列出來，不刪。/ Files an older version wrote under
+    /// another HOME (Windows): listed, not deleted.
+    old_home_files: Vec<String>,
 }
 
 fn completion_known() -> Vec<&'static str> {
@@ -98,6 +101,7 @@ fn footprint() -> Result<Footprint> {
         managed: update::managed_by(&exe),
         exe,
         files,
+        old_home_files: creds::old_home().map(|h| creds::old_home_files(&h)).unwrap_or_default(),
     })
 }
 
@@ -108,6 +112,9 @@ const HOST_ROWS: usize = 40;
 fn uninstall_plan(f: &Footprint, way: SshWay) -> Vec<ui::Group> {
     use ui::Mark::{Off, Ok as Stay, Warn};
     let mut ssh = ui::Group::new("SSH config");
+    if !f.old_home_files.is_empty() {
+        ssh.marked(Warn, "under HOME", format!("kept: {} (an older telepy's, in a folder Windows' ssh doesn't read; remove them by hand unless Git Bash's ssh uses them)", f.old_home_files.join("; ")));
+    }
     let has_ssh = f.conf_exists || !f.files.is_empty() || !f.carrier.is_empty() || !f.devices.is_empty() || sshcfg::has_include(&f.config) || managed::has_dir_include(&f.config, &creds::home_dir().display().to_string());
     if has_ssh {
         match way {
@@ -354,8 +361,8 @@ fn remove_self(exe: &std::path::Path) -> Result<()> {
         let mut script = format!("ping -n 3 127.0.0.1 >nul & del /f /q \"{}\"", exe.display());
         // wintun.dll 只刪 Telepy 附的那份：旁邊放的是別的程式的就留著。/ Only the wintun.dll Telepy ships is deleted: one
         // another program put there stays.
-        if wintun::ours_beside(exe) {
-            script.push_str(&format!(" & del /f /q \"{}\"", dir.join(wintun::DLL).display()));
+        if wintun::ours_beside(exe, ours) {
+            script.push_str(&format!(" & del /f /q \"{}\" \"{}\"", dir.join(wintun::DLL).display(), dir.join(wintun::MARKER).display()));
         }
         // 網頁的 SSH 設定也把 telepy-carrier.exe 放在這裡（手動貼上的區塊靠 PATH 找它）：它還在就留著資料夾和 PATH。
         // The web's SSH config keeps telepy-carrier.exe here too (hand-pasted blocks find it through PATH): while it is

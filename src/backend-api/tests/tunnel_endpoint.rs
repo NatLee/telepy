@@ -77,12 +77,12 @@ async fn older_tunnels_learn_how_they_were_added() {
     event(web, "Accepted publickey for telepy from 1.2.3.4 port 0 ssh2: ED25519 SHA256:x (over websocket)").await;
     event(web, "Accepted publickey for telepy from 1.2.3.4 port 51000 ssh2: ED25519 SHA256:x").await;
     let tcp = mk("tcp", 41002).await;
-    db::tunnel_endpoints::record_connected(db, 41002, "127.0.0.1", &telepy_server::util::now_db(), "tcp", None).await.unwrap();
+    db::tunnel_endpoints::record_connected(db, tcp, "127.0.0.1", &telepy_server::util::now_db(), "tcp", None).await.unwrap();
     let old = mk("old", 41003).await;
     sqlx::query("UPDATE authorized_keys_reverseserverauthorizedkeys SET created_at = '2026-10-01 08:00:00.000000' WHERE id = ?").bind(old).execute(&db.write).await.unwrap();
     let unknown = mk("unknown", 41004).await;
     let known = mk("known", 41005).await;
-    db::tunnel_endpoints::record_connected(db, 41005, "127.0.0.1", &telepy_server::util::now_db(), "tcp", None).await.unwrap();
+    db::tunnel_endpoints::record_connected(db, known, "127.0.0.1", &telepy_server::util::now_db(), "tcp", None).await.unwrap();
 
     sqlx::query("UPDATE authorized_keys_reverseserverauthorizedkeys SET way_in = NULL").execute(&db.write).await.unwrap();
     db::tunnels::set_way_in(db, known, "websocket").await.unwrap();

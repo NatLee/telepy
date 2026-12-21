@@ -127,13 +127,13 @@ impl Resolver {
 
     /// direct-tcpip 該連的目標：IP 字面值原樣回（不 exec）、非 Darwin 回原主機名、Darwin 回裝置解析出的位址
     /// （IPv4 優先）。Darwin 上解析不了、或還不知道是什麼系統時回錯誤 —— 絕不把主機名交給 Apple 的 sshd。
-    /// 指令跑在向連線池借的 session channel 上（同一台、同一個帳號，`lease` 只用來認 key），所以算在額度裡。
+    /// 指令跑在向連線池借的 session channel 上（同一台、同一個帳號、同一個世代，照 `lease`，見 `DevicePool::session_channel_as`），
+    /// 所以算在額度裡。
     /// The address to open a direct-tcpip channel to. Errors rather than ever sending a hostname to Apple's sshd.
     /// Commands run on session channels borrowed from the pool for the lease's key, so they count against the limit.
     pub async fn target(&self, state: &AppState, lease: &Lease, host: &str) -> anyhow::Result<String> {
-        let (reverse_port, username) = (lease.reverse_port(), lease.username());
         self.target_with(host, |cmd| async move {
-            let (_session, channel) = state.pool.session_channel(state, reverse_port, username).await?;
+            let (_session, channel) = state.pool.session_channel_as(state, lease).await?;
             let r = exec::run_on(channel, &cmd, EXEC_TIMEOUT, OUTPUT_LIMIT).await?;
             Ok((r.exit_code, r.stdout.text))
         })

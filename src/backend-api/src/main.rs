@@ -264,7 +264,17 @@ async fn serve(mut config: Config) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&config.bind).await?;
     tracing::info!(addr = %config.bind, "listening");
     // ConnectInfo：沒有 X-Forwarded-For 時（直接連後端）用 socket 對端當來源 IP。/ Peer address for `ClientMeta`.
-    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(shutdown_signal()).await?;
+    // 收到關機訊號就停掉裝置握手（不再開新的、取消跑著的）：卡住的取用不會把 HTTP 收尾拖到 30 秒。
+    // On the shutdown signal, stop device handshakes at once (no new ones, running ones cancelled), so a stalled
+    // acquisition does not hold the HTTP drain for 30 s.
+    let pool = state.pool.clone();
+    let signalled = async move {
+        shutdown_signal().await;
+        pool.stop();
+    };
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(signalled).await?;
+    // 握手的 task 有上限地收尾。/ Handshake tasks drained within a bound.
+    state.pool.shut_down(telepy_server::ssh::pool::SHUTDOWN_DRAIN).await;
     // 關機前把還沒寫完的加入指令寫進資料庫（部署重啟不會讓撤銷或用掉的指令復活）。/ Before exiting, write the join
     // commands still queued (a deploy's restart can't revive a revoked or used command).
     state.join.flushed().await;

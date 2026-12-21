@@ -20,7 +20,7 @@ async fn device(app: &TestApp, user_id: i64, name: &'static str, port: u16, publ
     let key = format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{port:0>40} {name}");
     let t = db::tunnels::create(db_, db::tunnels::NewTunnel { user_id, host_friendly_name: name, key: &key, reverse_port: port as i64, description: None, default_username_id: None }).await.unwrap();
     let at = telepy_server::util::now_db();
-    db::tunnel_endpoints::record_connected(db_, port, "192.168.167.1", &at, "tcp", None).await.unwrap();
+    db::tunnel_endpoints::record_connected(db_, t.id, "192.168.167.1", &at, "tcp", None).await.unwrap();
     db::tunnel_endpoints::update_public_ip(db_, t.id, public_ip, "device", &at).await.unwrap();
     t.id
 }

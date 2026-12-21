@@ -181,7 +181,7 @@ export function useServerScriptModal(tunnelId: number | null, defaultSshPort: nu
             if (res.ok) {
                 const data = await res.json();
 
-                setCurlCommand(oneTimeCommand(activeTab as ConnectMethod, data.url, tunnelId));
+                setCurlCommand(oneTimeCommand(activeTab as ConnectMethod, data.url, data.install_id ?? String(tunnelId)));
             } else {
                 const errData = await res.json().catch(() => null);
                 showError(errData?.error || t("scripts.generateUrlFailed"));

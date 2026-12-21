@@ -144,6 +144,15 @@ pub(crate) fn doctor(server: Option<&str>, token: Option<&str>) -> Result<i32> {
     let dir = ssh_dir();
     let writable = std::fs::create_dir_all(&dir).is_ok();
     add(HERE, passed(writable), "ssh config dir", dir.display().to_string());
+    // 舊版寫在另一個 HOME 底下的檔：Windows 的 ssh 不讀，說出來（Git Bash 的 ssh 也許還在用，所以不替人刪）。登出了
+    // 也說。/ Files an older version wrote under another HOME: Windows' ssh doesn't read them; said here (Git Bash's ssh
+    // may still use them, so they are not deleted for you), signed in or not.
+    if let Some(old) = creds::old_home() {
+        let left = creds::old_home_files(&old);
+        if !left.is_empty() {
+            add(HERE, Warn, "older ssh files", format!("{}: an older telepy wrote these under HOME ({}), which Windows' ssh doesn't read; telepy keeps them under {} now. Remove them unless another ssh (Git Bash's) uses them.", left.join("; "), old.display(), creds::home_dir().display()));
+        }
+    }
     if server_url.is_some() {
         // `telepy ssh` 與裝好的 ~/.ssh/telepy.conf 怎麼連 Telepy，以及現在實際走哪個 port。
         // How `telepy ssh` and the installed ~/.ssh/telepy.conf reach Telepy, and which port is in use right now.

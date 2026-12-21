@@ -19,6 +19,7 @@ pub mod logfile;
 pub mod peers;
 pub mod preauth;
 pub mod proxy_protocol;
+mod records;
 
 use crate::util::Locked;
 use crate::util::TimeMath;
@@ -100,6 +101,28 @@ pub struct Forward {
     pub client_port: u32,
     pub conn_id: u64,
     pub handle: Handle,
+    /// 登記時這個 port 屬於的通道（之後 port 換了主人，這個轉發就被 [`Gateway::change_hands`] 拿走，所以它在的時候一直對）。
+    /// 連線紀錄寫在它名下，不用 port 再查一次。/ The tunnel that owned the port when the forward was registered (once the
+    /// port changes hands [`Gateway::change_hands`] takes the forward away, so this holds while it is there). The
+    /// connection records are written under it, never looked up again by port (`records`).
+    pub tunnel_id: i64,
+}
+
+/// 一條連線斷了之後（[`Gateway::on_disconnect`]）：它放掉的主轉發（port、通道）、接手的（port、連線）、它的資訊。
+/// After a connection dropped ([`Gateway::on_disconnect`]): the primary forwards it let go (port, tunnel), the ones taken
+/// over (port, connection), and what was known about it.
+struct Disconnected {
+    released: Vec<(u16, i64)>,
+    promoted: Vec<(u16, u64)>,
+    info: Option<ConnInfo>,
+}
+
+/// 一次查詢的結果：轉發登記在哪條通道名下，以及查詢前記下的 epoch（`crate::ports`）。/ What a lookup found: the tunnel the
+/// forward is registered under, and the epoch noted before the lookup (`crate::ports`).
+#[derive(Debug, Clone, Copy)]
+struct Owner {
+    tunnel_id: i64,
+    since: u64,
 }
 
 /// 連線怎麼到 gateway 的：直接連 24242，或包在 `/ws/gateway/` 的 WebSocket 裡（只放行網頁 port 的網路）。
@@ -173,7 +196,18 @@ pub struct Gateway {
     step_ups: Arc<crate::step_up::StepUps>,
     /// 功能權限（網頁與 gateway 共用；筆電的 SSH 要有「個人 SSH 金鑰」）。/ Feature permissions, shared with the web side.
     features: Arc<crate::features::Features>,
+    /// 主轉發，一個 port 一條。只經 [`Gateway::enter_primary`] / [`Gateway::leave_primary`] 改（拿著 `transitions`），連線
+    /// 紀錄的每一段才跟著開、關。/ The primary forwards, one per port. Changed only through `enter_primary` /
+    /// `leave_primary` (holding `transitions`), so each period of the connection records opens and closes with them.
     forwards: DashMap<u16, Arc<Forward>>,
+    /// 每個主轉發現在這一段（`records::Stint`）。/ Each primary forward's current period (`records::Stint`).
+    stints: DashMap<u16, records::Stint>,
+    /// 連線紀錄的佇列（`records`）：在 `transitions` 裡排、由一個寫入者照順序寫。/ The connection records' queue
+    /// (`records`): queued under `transitions`, written in order by one writer.
+    records: tokio::sync::mpsc::UnboundedSender<records::Record>,
+    /// 寫入者還沒開始時，佇列的另一端（[`Gateway::start_records`] 拿走）。/ The queue's other end until the writer starts
+    /// ([`Gateway::start_records`] takes it).
+    records_queue: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<records::Record>>>,
     /// 每個 reverse port 換主人的紀錄（`crate::ports`）：認證後才登記的轉發、握手後才入池的連線，用它確認 port 在那之後沒換
     /// 主人。/ When each reverse port changed hands (`crate::ports`): a forward registered after authentication and a
     /// connection pooled after its handshake check with it that the port did not change hands meanwhile.
@@ -288,6 +322,7 @@ impl Gateway {
         let host_keys_loaded = keys.len();
         let webhooks = Arc::new(crate::webhooks::Webhooks::new(&config, db.clone(), hub.clone())?);
         let features = Arc::new(crate::features::Features::new(db.clone()));
+        let (records, records_queue) = tokio::sync::mpsc::unbounded_channel();
         Ok(Self {
             server_config: server_config(keys),
             geoip: Arc::new(crate::geoip::GeoIp::load(&config.geoip_dir)),
@@ -303,6 +338,9 @@ impl Gateway {
             step_ups: Arc::new(crate::step_up::StepUps::default()),
             features,
             forwards: DashMap::new(),
+            stints: DashMap::new(),
+            records,
+            records_queue: std::sync::Mutex::new(Some(records_queue)),
             ports: Arc::new(crate::ports::Ports::default()),
             handovers: DashMap::new(),
             standby: DashMap::new(),
@@ -619,8 +657,51 @@ impl Gateway {
         let tunnel_id = self.tunnel_of(s.conn_id);
         self.publish_status();
         self.event("handover", Some(peer), Some(port), tunnel_id, format!("Remote forward on port {port} moved to the new connection from {} port {} (the device's service was renamed)", peer.ip(), peer.port())).await;
-        self.remember_endpoint(s.conn_id, port).await;
         true
+    }
+
+    /// 連線紀錄的寫入者開始寫（`records`）；只有第一次有作用。/ Start the connection records' writer (`records`); only the
+    /// first call does anything.
+    pub fn start_records(self: &Arc<Self>) {
+        let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+        if let Some(queue) = self.records_queue.locked().take() {
+            rt.spawn(records::write(Arc::downgrade(self), queue));
+        }
+    }
+
+    /// `port` 的主轉發換成 `f`（呼叫的人拿著 `transitions`）：原本那一段收掉、這一段開始。回傳原本的主轉發。
+    /// `f` becomes `port`'s primary forward (the caller holds `transitions`): the previous period closes and this one
+    /// opens. Returns the previous primary forward.
+    ///
+    /// 換的那一下是一次 `insert`：不拿 `transitions` 的讀者（`open_stream` 等）不會看到中間沒有轉發的空檔。
+    /// The swap is one `insert`: readers that do not take `transitions` (`open_stream` and others) never see a gap
+    /// with no forward.
+    fn enter_primary(&self, port: u16, f: Arc<Forward>) -> Option<Arc<Forward>> {
+        let at = crate::util::now_db();
+        self.close_stint(port, &at);
+        if let Some(c) = self.conns.get(&f.conn_id) {
+            let stint = records::Stint { tunnel_id: f.tunnel_id, started: at };
+            let ep = c.endpoint();
+            self.stints.insert(port, stint.clone());
+            let _ = self.records.send(records::Record::Open { port, stint, peer: c.peer, ip: ep.ip, transport: ep.transport, tls: ep.tls });
+        }
+        self.forwards.insert(port, f)
+    }
+
+    /// 這個 port 現在這一段收掉（呼叫的人拿著 `transitions`）。/ Close this port's current period (the caller holds
+    /// `transitions`).
+    fn close_stint(&self, port: u16, at: &str) {
+        if let Some((_, stint)) = self.stints.remove(&port) {
+            let _ = self.records.send(records::Record::Close { port, stint, at: at.to_string() });
+        }
+    }
+
+    /// `port` 不再有主轉發（呼叫的人拿著 `transitions`）：這一段收掉。回傳拿掉的那條。/ `port` has no primary forward any
+    /// more (the caller holds `transitions`): its period closes. Returns the forward taken.
+    fn leave_primary(&self, port: u16) -> Option<Arc<Forward>> {
+        let (_, f) = self.forwards.remove(&port)?;
+        self.close_stint(port, &crate::util::now_db());
+        Some(f)
     }
 
     /// 新服務的連線接下這個 port（呼叫的人拿著 `transitions`）：原本帶著的那條還活著就留作退路；從這裡起鎖住，只收帶著
@@ -629,7 +710,7 @@ impl Gateway {
     /// connections carrying this handover's id.
     fn take_over(&self, port: u16, new: Arc<Forward>) {
         let new_conn = new.conn_id;
-        if let Some(previous) = self.forwards.insert(port, new) {
+        if let Some(previous) = self.enter_primary(port, new) {
             if previous.conn_id != new_conn && self.conns.contains_key(&previous.conn_id) {
                 self.demoted.insert(port, previous);
             }
@@ -655,7 +736,7 @@ impl Gateway {
         if let Some((_, previous)) = self.demoted.remove(&port) {
             if self.conns.contains_key(&previous.conn_id) {
                 let conn = previous.conn_id;
-                self.forwards.insert(port, previous);
+                self.enter_primary(port, previous);
                 self.locked.remove(&port);
                 return Some(conn);
             }
@@ -691,43 +772,24 @@ impl Gateway {
     /// everything on the port is taken away: the primary forward, the standby, a handover's way back and its lock,
     /// whether opened with the tunnel key or the owner's personal key. Registering a forward and restoring a handover
     /// take the same lock, so a forward is either registered before and taken here, or comes after and is stopped by
-    /// the epoch; nothing taken can be restored. Returns those connections for the caller to disconnect, and whether
-    /// the port had a primary forward — its disconnect will not release it any more, so the caller does
-    /// ([`Self::released_from`]) with the time of the change, taken here under the lock: every forward taken here was
-    /// registered by then.
-    pub fn change_hands(&self, port: u16) -> (Vec<Handle>, bool, String) {
+    /// the epoch; nothing taken can be restored. The primary forward's period of the connection records closes here
+    /// (`records`). Returns those connections for the caller to disconnect, and the tunnel whose primary forward was
+    /// taken (its disconnect will not log the release any more).
+    pub fn change_hands(&self, port: u16) -> (Vec<Handle>, Option<i64>) {
         let guard = self.transitions.locked();
-        let at = crate::util::now_db();
         self.ports.changed_hands(i64::from(port));
-        let primary = self.forwards.contains_key(&port);
         let mut handles: HashMap<u64, Handle> = HashMap::new();
-        for map in [&self.forwards, &self.standby, &self.demoted, &self.given_up] {
-            if let Some((_, f)) = map.remove(&port) {
-                handles.entry(f.conn_id).or_insert_with(|| f.handle.clone());
-            }
+        let primary = self.leave_primary(port);
+        for f in primary.iter().cloned().chain([&self.standby, &self.demoted, &self.given_up].into_iter().filter_map(|m| m.remove(&port).map(|(_, f)| f))) {
+            handles.entry(f.conn_id).or_insert_with(|| f.handle.clone());
         }
         self.handovers.remove(&port);
         self.locked.remove(&port);
         drop(guard);
-        if primary {
+        if primary.is_some() {
             self.publish_status();
         }
-        (handles.into_values().collect(), primary, at)
-    }
-
-    /// [`Self::change_hands`] 拿走了這條通道在 `port` 上的主轉發：補上斷線本來會做的收尾（事件、最後看到的時間、連線紀錄），
-    /// 用通道 id 而不是 port —— port 這時可能已經是別人的。/ [`Self::change_hands`] took this tunnel's primary forward on
-    /// `port`: the bookkeeping its disconnect would have done (event, last seen, connection history), by tunnel id rather
-    /// than port, since the port may be someone else's by now. `at` is when the hands changed (from
-    /// [`Self::change_hands`]): only what was connected by then is closed, so a reconnect made meanwhile keeps its row.
-    pub async fn released_from(&self, port: u16, tunnel_id: i64, at: &str) {
-        self.event("forward_released", None, Some(port), Some(tunnel_id), format!("Remote forward on port {port} released (the port changed hands)")).await;
-        if let Err(e) = db::tunnel_endpoints::record_released_tunnel(&self.db, tunnel_id, at).await {
-            tracing::warn!(port, tunnel_id, error = %e, "gateway: cannot record tunnel release");
-        }
-        if let Err(e) = db::tunnel_sessions::close_tunnel(&self.db, tunnel_id, at).await {
-            tracing::warn!(port, tunnel_id, error = %e, "gateway: cannot close tunnel session");
-        }
+        (handles.into_values().collect(), primary.map(|f| f.tunnel_id))
     }
 
     /// 斷開 [`Self::change_hands`] 交出來的連線；回傳斷了幾條。/ Disconnect the connections [`Self::change_hands`] gave;
@@ -753,41 +815,30 @@ impl Gateway {
         handles.len()
     }
 
+    /// 即時的「連上時間」是這一段的開始（跟連線歷史那一列同一個值），不是 SSH 連線認證的時間 —— 交接退回的那條連線早就
+    /// 認證了，但從退回才開始帶著這個 port。/ The live "connected since" is the period's start (the same value as its history
+    /// row), not when the SSH connection authenticated: a connection a handover returns to authenticated long before,
+    /// but carries the port only from the return.
+    ///
+    /// 拿著 `transitions` 讀：轉發和它這一段一起換，所以一筆端點不會一半是舊的、一半是新的。呼叫的人不能拿著它。
+    /// Read under `transitions`: a forward and its period change together, so an endpoint is never half old, half new.
+    /// Callers must not hold it.
     fn publish_status(&self) {
+        let _guard = self.transitions.locked();
         self.status.set_listen_ports(self.forwards.iter().map(|e| *e.key()).collect());
-        let endpoints = self.forwards.iter().filter_map(|f| self.conns.get(&f.conn_id).map(|c| (*f.key(), c.endpoint()))).collect();
+        let endpoints = self
+            .forwards
+            .iter()
+            .filter_map(|f| {
+                let port = *f.key();
+                let mut ep = self.conns.get(&f.conn_id)?.endpoint();
+                if let Some(stint) = self.stints.get(&port) {
+                    ep.since = stint.started.clone();
+                }
+                Some((port, ep))
+            })
+            .collect();
         self.status.set_endpoints(endpoints);
-    }
-
-    /// forward 註冊好之後：記下這條隧道最後一次從哪裡連上來（離線時 tunnel list 顯示「最後 IP」）；
-    /// 來源是公網位址時它就是裝置的公網 IP（換了就警示）。
-    /// Record where the tunnel connected from; a public peer is also the device's public IP (alerting on change).
-    async fn remember_endpoint(&self, conn_id: u64, port: u16) {
-        let Some((ep, peer)) = self.conns.get(&conn_id).map(|c| (c.endpoint(), c.peer)) else { return };
-        if let Err(e) = db::tunnel_endpoints::record_connected(&self.db, port, &ep.ip, &ep.since, ep.transport, ep.tls).await {
-            tracing::warn!(port, error = %e, "gateway: cannot record tunnel endpoint");
-        }
-        // 還不知道這條隧道怎麼加進來的（手動貼的腳本）：第一次連上的方式就是。/ Unknown so far: the first connection's way is it.
-        let way = if ep.transport == "websocket" { "websocket" } else { "ssh" };
-        if let Err(e) = db::tunnels::fill_way_in(&self.db, port, way).await {
-            tracing::warn!(port, error = %e, "gateway: cannot record how the tunnel was added");
-        }
-        // 連線歷史每次都記（不管 IP 有沒有換）。/ The connection history records every connect.
-        if let Err(e) = db::tunnel_sessions::open(&self.db, port, &ep.ip, &ep.since).await {
-            tracing::warn!(port, error = %e, "gateway: cannot record tunnel session");
-        }
-        // 只有公網來源才算裝置的公網 IP；代理 / Docker 的內部位址交給 `device_info` 向裝置問。
-        // Only a public peer is the device's public IP; behind a proxy / Docker forward `device_info` asks the device.
-        let Ok(addr) = ep.ip.parse::<std::net::IpAddr>() else { return };
-        if crate::geoip::scope(addr) != crate::geoip::Scope::Public {
-            return;
-        }
-        let Some(tunnel) = db::tunnels::by_port(&self.db, port as i64).await.ok().and_then(|v| v.into_iter().next()) else { return };
-        match db::tunnel_endpoints::update_public_ip(&self.db, tunnel.id, &ep.ip, "gateway", &ep.since).await {
-            Ok(Some(ch)) => self.announce_ip_change(port, &ch, &ep.ip, Some(peer)).await,
-            Ok(None) => {}
-            Err(e) => tracing::warn!(port, error = %e, "gateway: cannot record public ip"),
-        }
     }
 
     /// 裝置的公網 IP 換了。先用離線 GeoIP 看新舊位址差在哪（[`crate::geoip::compare`]）：
@@ -852,16 +903,6 @@ impl Gateway {
         Some(self.presence.join(presence::Entry::new(tunnel.id, user_id, &user.username, presence::Kind::Ssh, ip).via(transport.via())))
     }
 
-    async fn remember_release(&self, port: u16) {
-        let now = crate::util::now_db();
-        if let Err(e) = db::tunnel_endpoints::record_released(&self.db, port, &now).await {
-            tracing::warn!(port, error = %e, "gateway: cannot record tunnel release");
-        }
-        if let Err(e) = db::tunnel_sessions::close(&self.db, port, &now).await {
-            tracing::warn!(port, error = %e, "gateway: cannot close tunnel session");
-        }
-    }
-
     /// 金鑰 → 身分（InternalKeysView 的規則，但不含服務金鑰）。
     async fn identify(&self, bare: &str) -> anyhow::Result<Option<Identity>> {
         let since = self.ports.epoch();
@@ -908,10 +949,12 @@ impl Gateway {
 
     /// 誰可以要求在 port 上做 reverse forward：隧道金鑰只能開自己的 port；使用者金鑰只能開自己擁有的隧道。
     /// 被分享的人不行，否則裝置離線時可以佔住該 port 冒充裝置（後端連裝置不驗 host key）。
-    async fn may_forward(&self, id: &Identity, port: u16) -> anyhow::Result<bool> {
+    /// 可以的話回傳這個 port 屬於的通道（轉發記在它名下）。/ When allowed, the tunnel the port belongs to (the forward is
+    /// recorded under it).
+    async fn may_forward(&self, id: &Identity, port: u16) -> anyhow::Result<Option<i64>> {
         Ok(match id {
-            Identity::Tunnel { reverse_port, .. } => *reverse_port == port as i64,
-            Identity::User { user_id } => db::tunnels::by_port(&self.db, port as i64).await?.iter().any(|t| t.user_id == *user_id),
+            Identity::Tunnel { tunnel_id, reverse_port, .. } => (*reverse_port == port as i64).then_some(*tunnel_id),
+            Identity::User { user_id } => db::tunnels::by_port(&self.db, port as i64).await?.iter().find(|t| t.user_id == *user_id).map(|t| t.id),
         })
     }
 
@@ -987,7 +1030,8 @@ impl Gateway {
     /// 記住 port → 這條連線（不綁本機 port）。交接開著、而且是同一條隧道的第二條連線時，先當備援。
     /// Remember port → connection; nothing is bound locally. During a handover a second connection of the same tunnel
     /// becomes the standby instead of being refused.
-    fn register_forward(&self, conn_id: u64, address: &str, port: u16, client_port: u32, handle: Handle, since: u64) -> anyhow::Result<Registered> {
+    fn register_forward(&self, conn_id: u64, address: &str, port: u16, client_port: u32, handle: Handle, owner: Owner) -> anyhow::Result<Registered> {
+        let Owner { tunnel_id, since } = owner;
         let guard = self.transitions.locked();
         // 認出身分之後 port 換了主人（[`Self::change_hands`] 也拿這把鎖）：這個轉發屬於舊主人（#734）。/ The port changed
         // hands after the identity was looked up ([`Self::change_hands`] takes this lock too): the forward is the old
@@ -995,7 +1039,7 @@ impl Gateway {
         if self.ports.changed_since(i64::from(port), since) {
             bail!("the port changed hands after this connection logged in");
         }
-        let fwd = || Arc::new(Forward { port, address: address.to_string(), client_port, conn_id, handle: handle.clone() });
+        let fwd = || Arc::new(Forward { port, address: address.to_string(), client_port, conn_id, handle: handle.clone(), tunnel_id });
         let owner = self.forwards.get(&port).is_some_and(|f| f.conn_id == conn_id);
         if let Some(install) = self.locked.get(&port).map(|l| l.clone()) {
             if !owner && self.install_of(conn_id).as_deref() != Some(install.as_str()) {
@@ -1021,14 +1065,14 @@ impl Gateway {
                 bail!("port {port} is already forwarded by another live connection");
             }
             // 擁有者已斷線但尚未清理：接手。/ Stale owner: take over.
-            self.forwards.remove(&port);
+            self.leave_primary(port);
         }
         if is_new {
             // 舊連線先斷了、新服務直接拿到空的 port：一樣算接手，從這裡起鎖住。/ The old connection dropped first and
             // the new service found the port free: a takeover all the same, locked from here on.
             self.take_over(port, fwd());
         } else {
-            self.forwards.insert(port, fwd());
+            self.enter_primary(port, fwd());
         }
         drop(guard);
         self.publish_status();
@@ -1046,9 +1090,9 @@ impl Gateway {
             self.standby.remove_if(&port, |_, f| f.conn_id == conn_id);
             self.demoted.remove_if(&port, |_, f| f.conn_id == conn_id);
             self.given_up.remove_if(&port, |_, f| f.conn_id == conn_id);
-            let owned = self.forwards.get(&port).map(|f| f.conn_id == conn_id).unwrap_or(false);
+            let owned = self.forwards.get(&port).is_some_and(|f| f.conn_id == conn_id);
             if owned {
-                self.forwards.remove(&port);
+                self.leave_primary(port);
                 self.pass_on(port);
             }
             owned
@@ -1062,23 +1106,21 @@ impl Gateway {
     /// 斷線：放掉它的 forward；有活著的備援就由備援接手，不然退回交接前那條還活著的連線（回傳接手的 port 與連線）。
     /// Disconnect: release its forwards; a live standby takes over, else the forward returns to the connection a
     /// handover took it from when that one is still alive (returned: the ports and who has them now).
-    fn on_disconnect(&self, conn_id: u64) -> (Vec<u16>, Vec<(u16, u64)>, Option<ConnInfo>) {
+    fn on_disconnect(&self, conn_id: u64) -> Disconnected {
         let guard = self.transitions.locked();
         let info = self.conns.remove(&conn_id).map(|(_, v)| v);
         self.standby.retain(|_, f| f.conn_id != conn_id);
         self.demoted.retain(|_, f| f.conn_id != conn_id);
         self.given_up.retain(|_, f| f.conn_id != conn_id);
+        let carried: Vec<u16> = self.forwards.iter().filter(|f| f.conn_id == conn_id).map(|f| *f.key()).collect();
         let mut dropped = Vec::new();
-        self.forwards.retain(|port, f| {
-            if f.conn_id == conn_id {
-                dropped.push(*port);
-                false
-            } else {
-                true
+        for port in carried {
+            if let Some(f) = self.leave_primary(port) {
+                dropped.push((port, f.tunnel_id));
             }
-        });
+        }
         let mut promoted = Vec::new();
-        dropped.retain(|port| match self.pass_on(*port) {
+        dropped.retain(|(port, _)| match self.pass_on(*port) {
             Some(conn) => {
                 promoted.push((*port, conn));
                 false
@@ -1087,7 +1129,7 @@ impl Gateway {
         });
         drop(guard);
         self.publish_status();
-        (dropped, promoted, info)
+        Disconnected { released: dropped, promoted, info }
     }
 
     /// 每條 forward 開一條 forwarded-tcpip 通道、讀裝置 sshd banner 的第一個 byte，當作 RTT。
@@ -1338,34 +1380,35 @@ impl Handler for GatewayHandler {
         // A tunnel key identifies the tunnel: whatever number the device asks for (0 included), the forward is
         // registered under the tunnel's own number, which is also what the device is told. A user key cannot
         // identify a tunnel, so it still has to ask for the number of a tunnel the user owns.
-        let (p, tunnel_id, since) = match &id {
+        let (p, owner) = match &id {
             Identity::Tunnel { tunnel_id, reverse_port, since, .. } => match u16::try_from(*reverse_port) {
-                Ok(p) => (p, Some(*tunnel_id), *since),
+                Ok(p) => (p, Owner { tunnel_id: *tunnel_id, since: *since }),
                 Err(_) => return Ok(false),
             },
             Identity::User { .. } => {
                 let Ok(p) = u16::try_from(requested) else { return Ok(false) };
                 let since = self.gw.ports.epoch();
-                if p == 0 || !self.gw.may_forward(&id, p).await? {
+                let found = if p == 0 { None } else { self.gw.may_forward(&id, p).await? };
+                let Some(tunnel_id) = found else {
                     self.gw.event("refused_forward", Some(self.peer), Some(p), None, format!("Refused remote forward for port {p} from {} port {} (not authorized)", self.peer.ip(), self.peer.port())).await;
                     return Ok(false);
-                }
-                (p, None, since)
+                };
+                (p, Owner { tunnel_id, since })
             }
         };
+        let tunnel_id = Some(owner.tunnel_id);
         *port = u32::from(p);
         // 裝置要求了一個號碼（不是 0）時，它的 OpenSSH 只記得那個號碼：之後開 forwarded-tcpip 要用它。
         // A device that asked for a number (not 0) only remembers that one: forwarded-tcpip channels must use it.
         let client_port = if requested == 0 { u32::from(p) } else { requested };
         let asked = if requested != u32::from(p) { format!(" (the device asked for {requested})") } else { String::new() };
-        match self.gw.register_forward(self.conn_id, address, p, client_port, session.handle(), since) {
+        match self.gw.register_forward(self.conn_id, address, p, client_port, session.handle(), owner) {
             Ok(Registered::Standby) => {
                 self.gw.event("standby_forward", Some(self.peer), Some(p), tunnel_id, format!("Standby forward on port {p} from {} port {} (waiting to take over from the running connection)", self.peer.ip(), self.peer.port())).await;
                 Ok(true)
             }
             Ok(Registered::Primary) => {
                 self.gw.event("forward", Some(self.peer), Some(p), tunnel_id, format!("Remote forward registered on port {p} for {} port {}{asked}", self.peer.ip(), self.peer.port())).await;
-                self.gw.remember_endpoint(self.conn_id, p).await;
                 Ok(true)
             }
             Err(e) => {
@@ -1387,11 +1430,7 @@ impl Handler for GatewayHandler {
                 Err(_) => return Ok(false),
             },
         };
-        let released = self.gw.unregister_forward(self.conn_id, p);
-        if released {
-            self.gw.remember_release(p).await;
-        }
-        Ok(released)
+        Ok(self.gw.unregister_forward(self.conn_id, p))
     }
 
     async fn channel_open_session(&mut self, channel: Channel<Msg>, reply: server::ChannelOpenHandle, _session: &mut Session) -> Result<(), Self::Error> {
@@ -1543,7 +1582,7 @@ impl Handler for GatewayHandler {
 impl Drop for GatewayHandler {
     fn drop(&mut self) {
         self.gw.live.fetch_sub(1, Ordering::SeqCst);
-        let (dropped, promoted, info) = self.gw.on_disconnect(self.conn_id);
+        let Disconnected { released: dropped, promoted, info } = self.gw.on_disconnect(self.conn_id);
         let gw = self.gw.clone();
         let peer = info.as_ref().map(|i| i.peer).unwrap_or(self.peer);
         let identity = info.map(|i| i.identity);
@@ -1563,13 +1602,11 @@ impl Drop for GatewayHandler {
             rt.spawn(async move {
                 if authed {
                     gw.event("disconnect", Some(peer), None, tunnel_id, format!("Disconnected from user {user}{who} {} port {}", peer.ip(), peer.port())).await;
-                    for p in dropped {
-                        gw.event("forward_released", Some(peer), Some(p), tunnel_id, format!("Remote forward on port {p} released ({} port {})", peer.ip(), peer.port())).await;
-                        gw.remember_release(p).await;
+                    for (p, tunnel) in dropped {
+                        gw.event("forward_released", Some(peer), Some(p), Some(tunnel), format!("Remote forward on port {p} released ({} port {})", peer.ip(), peer.port())).await;
                     }
-                    for (p, new_conn) in promoted {
+                    for (p, _) in promoted {
                         gw.event("handover", Some(peer), Some(p), tunnel_id, format!("Remote forward on port {p} moved to the standby connection ({} port {} disconnected)", peer.ip(), peer.port())).await;
-                        gw.remember_endpoint(new_conn, p).await;
                     }
                 } else {
                     gw.preauth_event("preauth_close", peer, format!("Connection closed by authenticating user {user} {} port {} [preauth]", peer.ip(), peer.port())).await;

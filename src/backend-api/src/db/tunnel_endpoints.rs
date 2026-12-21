@@ -53,13 +53,14 @@ const E: &str = "telepy_tunnel_endpoint";
 const T: &str = "authorized_keys_reverseserverauthorizedkeys";
 const COLUMNS: &str = "tunnel_id, ip, connected_at, last_seen_at, previous_ip, changed_at, public_ip, public_source, lan, hostname, probed_at, probe_error, facts, facts_at, transport, transport_tls";
 
-/// forward 註冊好時：這個 port 的隧道現在從 `ip`（gateway 看到的 TCP 來源）連進來，`at` = 連上的時間。
+/// forward 註冊好時：這條隧道（轉發登記在它名下，見 `gateway::Forward::tunnel_id`）現在從 `ip`（gateway 看到的 TCP 來源）
+/// 連進來，`at` = 連上的時間。
 /// 公網 IP 與換 IP 的判斷在 [`update_public_ip`]（gateway 看到的可能是代理 / Docker 的內部位址）。
 /// Record the connection (the gateway's TCP peer). Public-IP tracking and change detection live in
 /// [`update_public_ip`], since the peer may be a proxy's or Docker's internal address.
-pub async fn record_connected(db: &Db, port: u16, ip: &str, at: &str, transport: &str, tls: Option<bool>) -> sqlx::Result<()> {
+pub async fn record_connected(db: &Db, tunnel_id: i64, ip: &str, at: &str, transport: &str, tls: Option<bool>) -> sqlx::Result<()> {
     sqlx::query(&format!(
-        "INSERT INTO {E} (tunnel_id, ip, connected_at, last_seen_at, transport, transport_tls) SELECT id, ?, ?, ?, ?, ? FROM {T} WHERE reverse_port = ? \
+        "INSERT INTO {E} (tunnel_id, ip, connected_at, last_seen_at, transport, transport_tls) SELECT id, ?, ?, ?, ?, ? FROM {T} WHERE id = ? \
          ON CONFLICT(tunnel_id) DO UPDATE SET ip = excluded.ip, connected_at = excluded.connected_at, last_seen_at = excluded.last_seen_at, \
          transport = excluded.transport, transport_tls = excluded.transport_tls"
     ))
@@ -68,7 +69,7 @@ pub async fn record_connected(db: &Db, port: u16, ip: &str, at: &str, transport:
     .bind(at)
     .bind(transport)
     .bind(tls)
-    .bind(port as i64)
+    .bind(tunnel_id)
     .execute(&db.write)
     .await?;
     Ok(())
@@ -136,19 +137,14 @@ pub async fn probe_due(db: &Db, stale_before: &str) -> sqlx::Result<Vec<(i64, i6
     .await
 }
 
-/// 同 [`record_released`]，用通道 id（port 換了主人時，見 `Gateway::change_hands`）；`at` 之後才連上的（換手後的重連）不動。
-/// As [`record_released`], by tunnel id (when the port changed hands, see `Gateway::change_hands`); a connection made
-/// after `at` (the reconnect after the change) is left alone.
-pub async fn record_released_tunnel(db: &Db, tunnel_id: i64, at: &str) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {E} SET last_seen_at = ? WHERE tunnel_id = ? AND connected_at <= ?")).bind(at).bind(tunnel_id).bind(at).execute(&db.write).await?;
-    Ok(())
-}
-
-/// forward 釋放時：最後一次看到它的時間。/ When the forward went away.
-pub async fn record_released(db: &Db, port: u16, at: &str) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {E} SET last_seen_at = ? WHERE tunnel_id IN (SELECT id FROM {T} WHERE reverse_port = ?)"))
+/// forward 釋放時：最後一次看到它的時間。只在這一列還是那條連線（`connected_at`）的時候：之後的重連已經換上自己的。
+/// When the forward went away. Only while the row is still that connection's (`connected_at`): a later reconnect has
+/// put its own there.
+pub async fn record_released(db: &Db, tunnel_id: i64, connected_at: &str, at: &str) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE {E} SET last_seen_at = ? WHERE tunnel_id = ? AND connected_at = ?"))
         .bind(at)
-        .bind(port as i64)
+        .bind(tunnel_id)
+        .bind(connected_at)
         .execute(&db.write)
         .await?;
     Ok(())

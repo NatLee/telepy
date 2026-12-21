@@ -133,4 +133,8 @@ pub struct OneTimeTokenRequest {
 pub struct OneTimeToken {
     pub token: String,
     pub url: String,
+    /// 通道在裝置上的安裝代號（下載的檔案與 compose 專案用它取名）。/ The tunnel's install id on the device (the
+    /// downloaded file and the compose project are named after it).
+    #[schema(example = "k7m2q9xd")]
+    pub install_id: String,
 }

@@ -90,7 +90,13 @@ impl Names {
         // line has of the id.
         // 一次加入裝上的服務在代號後面還帶著那次的標記：`<gateway 使用者>-<代號>.<標記>@`。/ A service a join installed
         // carries that join's tag after the id: `<gateway user>-<id>.<tag>@`.
-        name.contains(&self.base()) || name.contains(&self.launchd_label()) || name.contains(&format!("-{}@", self.id)) || self.tagged_login_in(name) || name.ends_with(&format!("\\{}", self.run_value()))
+        name.contains(&self.base())
+            || name.contains(&self.launchd_label())
+            || name.contains(&format!("-{}@", self.id))
+            || self.tagged_login_in(name)
+            || name.ends_with(&format!("\\{}", self.run_value()))
+            // 網頁一次性指令下載的 PowerShell 腳本。/ The PowerShell script the web's one-time command downloads.
+            || name.to_ascii_lowercase().contains(&format!("telepy-tunnel-{}.ps1", self.id))
     }
 
     /// `-<代號>.<加入標記>@` 在不在裡面（標記照 `join::is_login_tag`）。/ Whether `-<id>.<join tag>@` is in it.

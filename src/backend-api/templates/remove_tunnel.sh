@@ -793,7 +793,7 @@ if [ -n "$DOCKER" ]; then
         fi
         cname=$(lim 10 $DOCKER inspect -f '{{.Name}}' "$c" 2>/dev/null | sed 's:^/::')
         # The server it dials: its environment names the port, and the known_hosts it mounts pins the host keys.
-        dk_text=$(lim 10 $DOCKER inspect -f '{{range .Config.Env}}{{println .}}{{end}}{{range .Mounts}}{{if eq .Destination "/known_hosts"}}UserKnownHostsFile={{.Source}}{{end}}{{end}}' "$c" 2>/dev/null)
+        dk_text=$(lim 10 $DOCKER inspect -f '{{range .Config.Env}}{{println .}}{{end}}{{range .Mounts}}{{if eq .Destination "/known_hosts"}}UserKnownHostsFile="{{.Source}}"{{end}}{{end}}' "$c" 2>/dev/null)
         if foreign "$dk_text" "$HOME"; then
             out kept other-server "docker $cname$(port_note "$dk_text")"
             KEY_ELSEWHERE="$KEY_ELSEWHERE (the container $cname)"
@@ -801,10 +801,19 @@ if [ -n "$DOCKER" ]; then
         fi
         out found docker "$cname"
         later "$DOCKER rm -f $c >/dev/null 2>&1" stop "docker $cname"
+        # A compose project of this install's own (`-p telepy-<id>`) leaves its network behind; a folder's project may be
+        # shared, so only ours.
+        project=$(lim 10 $DOCKER inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$c" 2>/dev/null)
+        case "$project" in
+            telepy-*) printf '%s' "$project" | grep -Eqx 'telepy-[a-z0-9]{8}' && latelog "$DOCKER network rm ${project}_default >/dev/null 2>&1 || true" "network ${project}_default" ;;
+        esac
         compose=$(lim 10 $DOCKER inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$c" 2>/dev/null)
         for cf in $(printf '%s' "$compose" | tr ',' ' '); do
             if has_port "$cf"; then rmf "$cf" file; fi
         done
+        # The host keys file a one-time compose install wrote next to its file (named after the install).
+        dk_kh=$(lim 10 $DOCKER inspect -f '{{range .Mounts}}{{if eq .Destination "/known_hosts"}}{{.Source}}{{end}}{{end}}' "$c" 2>/dev/null)
+        case "${dk_kh##*/}" in telepy-????????.known_hosts) [ -f "$dk_kh" ] && rmf "$dk_kh" file ;; esac
         latelog "$DOCKER image rm jnovack/autossh:latest >/dev/null 2>&1 || true" "image jnovack/autossh (only if no other container uses it)"
     done
 fi

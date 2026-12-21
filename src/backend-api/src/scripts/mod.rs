@@ -269,6 +269,86 @@ fn env_to_percent(s: &str) -> String {
     out
 }
 
+/// 一次性網址的 docker-compose 安裝：在目前的資料夾寫出 `telepy-docker-compose-<代號>.yml` 與它釘住的主機金鑰
+/// （`telepy-<代號>.known_hosts`，只下載 YAML 時這個檔從來沒被建立過，容器就不驗證伺服器），再用這個安裝自己的 compose
+/// 專案（`-p telepy-<代號>`）啟動：同一個資料夾的另一條通道、另一台 Telepy 的都不受影響。同一條通道以前用別的專案
+/// （資料夾名稱）或 docker run 起的容器同名，先拿掉，否則新的專案撞到那個名字。純函式。
+/// The one-time URL's docker-compose install: writes `telepy-docker-compose-<id>.yml` and the host keys it pins
+/// (`telepy-<id>.known_hosts`; downloading only the YAML never created that file, and the container then checked no
+/// server) in the current folder, and starts it as this install's own compose project (`-p telepy-<id>`): another
+/// tunnel's in the same folder, or another Telepy server's, is left alone. The same tunnel's container from an earlier
+/// run under another project (the folder's name) or `docker run` has the same name and is removed first, or the new
+/// project would clash with it. Pure.
+pub fn compose_one_time(yaml: &str, names: &crate::device_install::names::Names, host_lines: &str) -> String {
+    let base = names.base();
+    let file = format!("telepy-docker-compose-{}.yml", names.id);
+    let kh = format!("{base}.known_hosts");
+    let pinned = !host_lines.is_empty();
+    // 這次換的檔案（主機金鑰只在這次有寫時才換）。/ The files this run replaces (the host keys only when it writes them).
+    let mine = if pinned { format!("{file} {kh}") } else { file.clone() };
+    let mut s = format!(
+        "#!/bin/sh\n# Telepy reverse tunnel {id}: writes {file} (and the host keys it pins) in this folder and starts it as the\n\
+         # compose project {base}, so another tunnel's compose file here, or another Telepy server's, is left alone.\nset -e\n\
+         # Compose first, before anything is written or removed.\n\
+         docker compose version >/dev/null 2>&1 || {{ echo 'docker compose is not available here (the Compose plugin): install it, or use the docker run script'; exit 1; }}\n\
+         # New files beside the old ones (an interrupted run's leftovers cleared first): a run that fails leaves the working\n\
+         # ones as they were.\n\
+         rm -f {file}.new {kh}.new\n\
+         cat > {file}.new <<'TELEPY_COMPOSE_FILE'\n{yaml}{nl}TELEPY_COMPOSE_FILE\n",
+        id = names.id,
+        nl = if yaml.ends_with('\n') { "" } else { "\n" },
+    );
+    if pinned {
+        s.push_str(&format!("cat > {kh}.new <<'TELEPY_HOST_KEYS'\n{host_lines}TELEPY_HOST_KEYS\nchmod 644 {kh}.new\n"));
+    }
+    s.push_str(&format!(
+        "if ! docker compose -p {base} -f {file}.new config -q; then\n\
+         \x20   rm -f {file}.new {kh}.new\n\
+         \x20   echo 'Compose refused the new file (above); nothing was changed.'\n\
+         \x20   exit 1\n\
+         fi\n\
+         # Docker makes an empty folder for a mounted file that is missing (an earlier run without host keys): it goes.\n\
+         if [ -d {kh} ]; then rmdir {kh}; fi\n\
+         # The swap runs as one script apart from this shell: run through the tunnel itself (its web terminal), this shell\n\
+         # ends with the old container, and the rest (start, then clean up or put the files back) must happen anyway.\n\
+         # The working files are kept as .old until the new container runs; the same tunnel's container from an earlier\n\
+         # run under another compose project (or docker run) has this name too and goes first; always a new container,\n\
+         # since a running one keeps the host keys file it was started with.\n\
+         run=$(mktemp)\n\
+         cat > \"$run\" <<'TELEPY_SWAP'\n\
+         rm -f \"$0\"\n\
+         moved=''\n\
+         back() {{ for g in $moved; do if [ -f \"$g.old\" ]; then mv -f \"$g.old\" \"$g\"; else rm -f \"$g\"; fi; done; for g in {mine}; do rm -f \"$g.new\"; done; }}\n\
+         for f in {mine}; do\n\
+         \x20   if [ -f \"$f\" ] && ! cp -p \"$f\" \"$f.old\"; then\n\
+         \x20       for g in {mine}; do rm -f \"$g.old\" \"$g.new\"; done\n\
+         \x20       echo \"could not keep a copy of $f; nothing was changed\"; exit 1\n\
+         \x20   fi\n\
+         done\n\
+         for f in {mine}; do mv -f \"$f.new\" \"$f\" || {{ back; echo \"could not put $f in place; the files before this run are back\"; exit 1; }}; moved=\"$moved $f\"; done\n\
+         project=$(docker inspect -f '{{{{index .Config.Labels \"com.docker.compose.project\"}}}}' {base} 2>/dev/null || true)\n\
+         if docker inspect {base} >/dev/null 2>&1 && [ \"$project\" != {base} ]; then docker rm -f {base} >/dev/null 2>&1; fi\n\
+         if docker compose -p {base} -f {file} up -d --force-recreate; then\n\
+         \x20   for f in {mine}; do rm -f \"$f.old\"; done\n\
+         \x20   echo TELEPY-STARTED\n\
+         else\n\
+         \x20   back\n\
+         \x20   echo 'docker compose could not start it (above); the files before this run are back.'\n\
+         fi\n\
+         TELEPY_SWAP\n\
+         out=$(mktemp)\n\
+         nohup sh \"$run\" </dev/null >\"$out\" 2>&1 || true\n\
+         started=0\n\
+         if grep -qx TELEPY-STARTED \"$out\"; then started=1; fi\n\
+         grep -vx TELEPY-STARTED \"$out\" || true\n\
+         rm -f \"$out\" \"$run\"\n\
+         [ \"$started\" = 1 ] || exit 1\n\
+         docker compose -p {base} -f {file} ps\n\
+         echo \"Its log: docker compose -p {base} -f {file} logs -f\"\n"
+    ));
+    s
+}
+
 /// known_hosts 裡的別名（與一鍵加入相同）。/ The known_hosts alias (the same one the join script uses).
 pub fn gateway_alias(server_domain: &str, reverse_server_ssh_port: &str) -> String {
     format!("telepy-{server_domain}-{reverse_server_ssh_port}")
@@ -482,9 +562,9 @@ pub fn render_script(tunnel_type: &str, ctx: &ScriptContext) -> Result<(String, 
                 let args: Vec<String> = host_lines.lines().map(|l| format!("'{l}'")).collect();
                 m.insert(
                     "known_hosts_step",
-                    format!("#\n# 3) Pin Telepy's SSH host key, so the container only ever talks to the real server (save next to this file):\n#\n#      printf '%s\\n' {} > telepy_known_hosts\n", args.join(" ")),
+                    format!("#\n# 3) Pin Telepy's SSH host key, so the container only ever talks to the real server (save next to this file):\n#\n#      printf '%s\\n' {} > {}.known_hosts\n", args.join(" "), names.base()),
                 );
-                m.insert("known_hosts_volume", "      - \"./telepy_known_hosts:/known_hosts:ro\"\n".into());
+                m.insert("known_hosts_volume", format!("      - \"./{}.known_hosts:/known_hosts:ro\"\n", names.base()));
                 m.insert("known_hosts_env", "      SSH_STRICT_HOST_IP_CHECK: \"false\"\n".into());
             } else {
                 for k in ["known_hosts_setup", "known_hosts_mount", "known_hosts_step", "known_hosts_volume", "known_hosts_env"] {
@@ -501,6 +581,14 @@ pub fn render_script(tunnel_type: &str, ctx: &ScriptContext) -> Result<(String, 
             );
             let tpl = if compose { DOCKER_COMPOSE } else { DOCKER_RUN };
             Ok((safe_substitute(tpl, &m), if compose { "yaml" } else { "bash" }))
+        }
+        // 一次性網址的 compose：裝置上跑的 sh（[`compose_one_time`]）。照 docker-compose 的規矩算（拒絕的條件一樣）。
+        // The one-time URL's compose: a sh run on the device ([`compose_one_time`]), made by docker-compose's rules
+        // (refused when that one is).
+        "docker-compose-once" => {
+            let (yaml, _) = render_script("docker-compose", ctx)?;
+            let host_lines = if pinned { known_hosts_lines_for_host(ctx.ssh_host, ctx.reverse_server_ssh_port, ctx.gateway_host_keys) } else { String::new() };
+            Ok((compose_one_time(&yaml, &names, &host_lines), "bash"))
         }
         other => Err(format!("Invalid tunnel type {other}.")),
     }
@@ -823,6 +911,107 @@ mod tests {
     }
 
     #[test]
+    fn the_one_time_compose_writes_its_files_and_starts_its_own_project() {
+        let keys = vec!["ssh-ed25519 AAAAgateway".to_string()];
+        let ctx = ScriptContext {
+            host_friendly_name: "box",
+            server_domain: "telepy.test",
+            ssh_host: "telepy.test",
+            reverse_port: 1024,
+            ssh_port: 22,
+            reverse_server_ssh_port: "24242",
+            username: "root",
+            key_path: None,
+            telepy_public_key: Some("ssh-ed25519 AAAAtest web-service"),
+            gateway_host_keys: &keys,
+            ws: None,
+            install_id: "k7m2q9xd",
+        };
+        let (s, lang) = render_script("docker-compose-once", &ctx).unwrap();
+        assert_eq!(lang, "bash");
+        assert!(s.contains("cat > telepy-docker-compose-k7m2q9xd.yml.new <<'TELEPY_COMPOSE_FILE'\n# Telepy reverse tunnel k7m2q9xd"), "{s}");
+        assert!(s.contains("cat > telepy-k7m2q9xd.known_hosts.new <<'TELEPY_HOST_KEYS'\n[telepy.test]:24242 ssh-ed25519 AAAAgateway\nTELEPY_HOST_KEYS\n"), "the host keys are written: {s}");
+        assert!(s.contains("for f in telepy-docker-compose-k7m2q9xd.yml telepy-k7m2q9xd.known_hosts; do"), "both replaced once checked: {s}");
+        assert!(s.contains("- \"./telepy-k7m2q9xd.known_hosts:/known_hosts:ro\""), "and mounted: {s}");
+        assert!(s.contains("docker compose -p telepy-k7m2q9xd -f telepy-docker-compose-k7m2q9xd.yml up -d"), "{s}");
+        assert!(s.contains("nohup sh \"$run\""), "the swap does not end with this shell: {s}");
+        let at = |n: &str| s.find(n).unwrap_or(usize::MAX);
+        assert!(at("docker compose version") < at("cat > telepy-docker-compose"), "compose is checked before anything is written: {s}");
+        assert!(at("config -q") < at("mv -f") && at("config -q") < at("docker rm -f"), "the file is checked before anything is replaced or removed: {s}");
+        let bare = ScriptContext { gateway_host_keys: &[], ..ctx.clone() };
+        let unpinned = render_script("docker-compose-once", &bare).unwrap().0;
+        assert!(!unpinned.contains(".known_hosts.new <<") && unpinned.contains("for f in telepy-docker-compose-k7m2q9xd.yml; do"), "nothing pinned: no host keys written or replaced: {unpinned}");
+        // 真的 sh 讀得懂（語法）。/ A real sh parses it.
+        if let Ok(out) = std::process::Command::new("sh").arg("-n").arg("-c").arg(&s).output() {
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+    }
+
+    /// 一次性 compose 安裝在真的 sh 裡跑（假的 docker）：Compose 不收新檔就什麼都不動；收了才換檔、拿掉別的專案的同名
+    /// 容器再啟動。/ The one-time compose install in a real sh (a stand-in docker): when Compose refuses the new file
+    /// nothing changes; when it accepts, the files are replaced and another project's same-named container goes first.
+    #[test]
+    fn the_one_time_compose_changes_nothing_until_compose_accepts_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let keys = vec!["ssh-ed25519 AAAAgateway".to_string()];
+        let ctx = ScriptContext {
+            host_friendly_name: "box", server_domain: "telepy.test", ssh_host: "telepy.test", reverse_port: 1024, ssh_port: 22,
+            reverse_server_ssh_port: "24242", username: "root", key_path: None, telepy_public_key: Some("ssh-ed25519 AAAAtest web-service"),
+            gateway_host_keys: &keys, ws: None, install_id: "k7m2q9xd",
+        };
+        let script = render_script("docker-compose-once", &ctx).unwrap().0;
+        let dir = std::env::temp_dir().join(format!("telepy-compose-once-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let calls = dir.join("calls");
+        std::fs::write(dir.join("bin/docker"), format!("#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$*\" in *'config -q'*) [ -z \"$REFUSE\" ] || {{ echo refused >&2; exit 15; }} ;; *'up -d'*) [ -z \"$FAILUP\" ] || exit 1 ;; 'inspect -f'*) echo oldfolder ;; esac\nexit 0\n", calls.display())).unwrap();
+        std::fs::set_permissions(dir.join("bin/docker"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (yml, kh) = (dir.join("telepy-docker-compose-k7m2q9xd.yml"), dir.join("telepy-k7m2q9xd.known_hosts"));
+        let path = format!("{}:{}", dir.join("bin").display(), std::env::var("PATH").unwrap_or_default());
+        // (Compose refuses the file, the start fails, files from before)
+        for (refuse, fail_up, before) in [(true, false, true), (false, true, true), (false, true, false), (false, false, true)] {
+            let _ = std::fs::remove_file(&yml);
+            let _ = std::fs::remove_file(&kh);
+            if before {
+                std::fs::write(&yml, "old file\n").unwrap();
+                std::fs::write(&kh, "old keys\n").unwrap();
+            }
+            let _ = std::fs::remove_file(&calls);
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg("-c").arg(&script).current_dir(&dir).env("PATH", &path);
+            if refuse {
+                cmd.env("REFUSE", "1");
+            }
+            if fail_up {
+                cmd.env("FAILUP", "1");
+            }
+            let out = cmd.output().unwrap();
+            let log = std::fs::read_to_string(&calls).unwrap_or_default();
+            if refuse {
+                assert!(!out.status.success(), "{log}");
+                assert_eq!(std::fs::read_to_string(&yml).unwrap(), "old file\n", "{log}");
+                assert_eq!(std::fs::read_to_string(&kh).unwrap(), "old keys\n", "{log}");
+                assert!(!dir.join("telepy-docker-compose-k7m2q9xd.yml.new").exists() && !log.contains("rm -f") && !log.contains("up -d"), "{log}");
+            } else if fail_up && before {
+                assert!(!out.status.success(), "{log}");
+                assert_eq!(std::fs::read_to_string(&yml).unwrap(), "old file\n", "the files before the run are back: {log}");
+                assert_eq!(std::fs::read_to_string(&kh).unwrap(), "old keys\n", "{log}");
+            } else if fail_up {
+                assert!(!out.status.success(), "{log}");
+                assert!(!yml.exists() && !kh.exists(), "a first install that could not start leaves nothing: {log}");
+            } else {
+                assert!(out.status.success(), "{log}{}", String::from_utf8_lossy(&out.stderr));
+                assert!(!dir.join("telepy-docker-compose-k7m2q9xd.yml.old").exists(), "no backup left: {log}");
+                assert!(std::fs::read_to_string(&yml).unwrap().starts_with("# Telepy reverse tunnel k7m2q9xd"), "{log}");
+                assert_eq!(std::fs::read_to_string(&kh).unwrap(), "[telepy.test]:24242 ssh-ed25519 AAAAgateway\n");
+                let (rm, up) = (log.find("rm -f telepy-k7m2q9xd"), log.find("compose -p telepy-k7m2q9xd -f telepy-docker-compose-k7m2q9xd.yml up -d"));
+                assert!(rm.is_some() && up.is_some() && rm < up, "another project's container goes first: {log}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn substitute_semantics() {
         let mut m = HashMap::new();
         m.insert("a", "1".to_string());
@@ -887,7 +1076,7 @@ mod tests {
         assert!(s.contains("SSH_TUNNEL_PORT: \"0\"") && s.contains("SSH_TARGET_PORT: \"22\"") && s.contains("SSH_REMOTE_PORT: \"24242\""));
         assert!(s.contains("SSH_REMOTE_HOST: \"telepy.test\"") && s.contains("SSH_REMOTE_USER: telepy"));
         assert!(s.contains("grep -qxF 'ssh-ed25519 AAAAtest web-service' ~/.ssh/authorized_keys"), "append, never overwrite: {s}");
-        assert!(s.contains("docker compose -f telepy-docker-compose.yml up -d"));
+        assert!(s.contains("docker compose -p telepy-k7m2q9xd -f telepy-docker-compose-k7m2q9xd.yml up -d"), "a file and a project of its own per install: {s}");
         // 容器的 log 有上限（Docker 預設沒有）。/ The container's log is capped (Docker's default is not).
         assert!(s.contains("    logging:\n      driver: json-file\n      options:\n        max-size: \"1m\"\n        max-file: \"1\"\n"), "{s}");
         assert!(!s.contains("ports:"), "the reverse port is bound on the Telepy server, not on the device");
@@ -956,8 +1145,8 @@ mod tests {
         assert!(s.contains("[telepy.test]:24242 ssh-ed25519 AAAAgateway\n[telepy.test]:24242 ssh-rsa AAAArsa\nTELEPY_HOST_KEYS"), "{s}");
         assert!(s.contains("-v \"$KNOWN_HOSTS\":/known_hosts:ro \\\n  -e SSH_STRICT_HOST_IP_CHECK=false \\\n  -e SSH_REMOTE_USER=telepy"), "{s}");
         let (s, _) = render_script("docker-compose", &ctx).unwrap();
-        assert!(s.contains("printf '%s\\n' '[telepy.test]:24242 ssh-ed25519 AAAAgateway' '[telepy.test]:24242 ssh-rsa AAAArsa' > telepy_known_hosts"), "{s}");
-        assert!(s.contains("- \"./telepy_known_hosts:/known_hosts:ro\"\n    environment:\n      SSH_STRICT_HOST_IP_CHECK: \"false\"\n"), "{s}");
+        assert!(s.contains("printf '%s\\n' '[telepy.test]:24242 ssh-ed25519 AAAAgateway' '[telepy.test]:24242 ssh-rsa AAAArsa' > telepy-k7m2q9xd.known_hosts"), "{s}");
+        assert!(s.contains("- \"./telepy-k7m2q9xd.known_hosts:/known_hosts:ro\"\n    environment:\n      SSH_STRICT_HOST_IP_CHECK: \"false\"\n"), "{s}");
         assert!(!s.contains("${"), "{s}");
         let port22 = ScriptContext { reverse_server_ssh_port: "22", ..ctx.clone() };
         let (s, _) = render_script("docker-run", &port22).unwrap();

@@ -242,7 +242,7 @@ Copy-Item "$env:USERPROFILE\.ssh\id_ed25519", "$env:USERPROFILE\.ssh\id_ed25519.
 & icacls "$d\id_ed25519" /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null
 '@
     $one = Api Post '/tunnels/server/script/one-time/token' @{ server_id = $script:TunnelId; ssh_port = 22; script_type = 'powershell'; transport = 'ssh'; key_path = $key }
-    $cmd = PageCommand @('one-time', $one.url, $script:TunnelId)
+    $cmd = PageCommand @('one-time', $one.url, $one.install_id)
     $loop = StartAsDev $cmd "$Logs\device-quoted-key.log"
     $null = WaitFor 'the tunnel to come online with the quoted key' 120 {
         $x = Api Get "/api/reverse/server/keys/$($script:TunnelId)"
@@ -253,7 +253,7 @@ Copy-Item "$env:USERPROFILE\.ssh\id_ed25519", "$env:USERPROFILE\.ssh\id_ed25519.
     Must ($line.Contains($key)) "ssh did not get the key path as written:`n$line"
     # 停掉這一輪：迴圈的 PowerShell 與它的 ssh（lab 是管理員，看得到 tpdev 的程序）。/ End this round: the loop's
     # PowerShell and its ssh (the lab is an administrator and sees tpdev's processes).
-    Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-tunnel-[0-9]+\.ps1|-NR \*:0:' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-tunnel-[0-9a-z]+\.ps1|-NR \*:0:' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     if (-not $loop.HasExited) { Stop-Process -Id $loop.Id -Force -ErrorAction SilentlyContinue }
     $null = WaitFor 'the tunnel to go offline' 60 {
         $x = Api Get "/api/reverse/server/keys/$($script:TunnelId)"
@@ -264,7 +264,7 @@ Copy-Item "$env:USERPROFILE\.ssh\id_ed25519", "$env:USERPROFILE\.ssh\id_ed25519.
 
 Step 'Wizard: the one-time PowerShell command starts the tunnel (cmd.exe, as tpdev)' -Critical {
     $one = Api Post '/tunnels/server/script/one-time/token' @{ server_id = $script:TunnelId; ssh_port = 22; script_type = 'powershell'; transport = 'ssh' }
-    $cmd = PageCommand @('one-time', $one.url, $script:TunnelId)
+    $cmd = PageCommand @('one-time', $one.url, $one.install_id)
     $script:DeviceLoop = StartAsDev $cmd "$Logs\device-loop.log"
     $t = WaitFor 'the tunnel to come online' 120 {
         $x = Api Get "/api/reverse/server/keys/$($script:TunnelId)"
@@ -650,9 +650,9 @@ Step 'SSH config: the PowerShell remove command' {
 $VpnNet = '198.51.100.0/24'   # TEST-NET-2：沒有人用，路由一看就知道是誰加的 / unused, so its route can only be ours
 # 開一個自己的主控台跑 telepy vpn，輸出寫進檔案（Ctrl+C 要送進那個主控台）。
 # Starts telepy vpn in a console of its own, output to a file (Ctrl+C has to go to that console).
-function StartVpn([string]$Name, [string[]]$More = @()) {
+function StartVpn([string]$Name, [string[]]$More = @(), [string]$Target = 'win-lab@tpdev') {
     $log = "$Logs\vpn-$Name.log"
-    $line = "`"$Telepy`" vpn win-lab@tpdev $VpnNet $($More -join ' ') > `"$log`" 2>&1"
+    $line = "`"$Telepy`" vpn $Target $VpnNet $($More -join ' ') > `"$log`" 2>&1"
     # cmd /c 會剝掉整行最外面那對引號，所以整行再包一層。/ cmd /c strips the line's outer quotes: wrap it once more.
     $p = Start-Process cmd.exe -ArgumentList "/c `"$line`"" -WindowStyle Hidden -PassThru
     [pscustomobject]@{ Cmd = $p; Log = $log }
@@ -774,7 +774,7 @@ Set-Content -Encoding ASCII "$HOME\scp-notes.ps1" "scp -i $HOME\.ssh\id_ed25519 
     # 裝置那邊的 ssh -R 跟它外面的 PowerShell 迴圈都該停了（迴圈每 5 秒會重開 ssh）。
     # The device's ssh -R and the PowerShell loop around it should both be stopped (the loop restarts ssh every 5 s).
     WaitFor 'the device loop to stop' 45 {
-        if (-not (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-tunnel(-[0-9]+)?\.ps1|-NR \*:0:' })) { 'none' }
+        if (-not (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-tunnel(-[0-9a-z]+)?\.ps1|-NR \*:0:' })) { 'none' }
     } | Out-Null
     $after = AsDev @'
 "tunnel script: " + $(if (Get-ChildItem "$HOME\telepy-tunnel*.ps1" -ErrorAction SilentlyContinue) { 'left' } else { 'gone' })
@@ -919,6 +919,42 @@ Step 'VPN agent (Windows): ping through IcmpSendEcho, here and over SSH through 
     PingThroughAgent (Join-Path (Split-Path $Telepy) 'telepy-carrier.exe') @('vpn-agent')
     PingThroughAgent $Ssh (@($DevArgs) + @($AgentFinder))
     'ping 127.0.0.1 through the agent: answered, here and over SSH through the finder'
+}
+
+# 裝置資訊沒寫是什麼系統（DEVICE_PROBE=false，加入不讀裝置資訊）：telepy vpn 先問裝置一次 uname，認出 Windows，
+# 用 cmd 的寫法找到加入裝的 carrier。以前用 POSIX 的寫法找，Windows 上只會說沒有。
+# The device facts name no system (DEVICE_PROBE=false; a join reads no device facts): telepy vpn asks the device
+# `uname` once, sees Windows, and finds the join's carrier the cmd way. It used to look the POSIX way and find none.
+if (-not $SkipVpn) {
+    Step 'VPN (Windows): no device facts, telepy vpn asks the device and finds the join''s carrier' {
+        $t = Api Get "/api/reverse/server/keys/$($script:JoinDevId)"
+        Must (-not "$($t.endpoint.facts.os)" -and -not "$($t.endpoint.facts.kernel)") "the join's tunnel has device facts already, nothing to prove: $($t.endpoint.facts | ConvertTo-Json -Compress)"
+        # Run 值的 launcher 只在登入時啟動：在一個開著的 SSH 工作階段裡以 tpdev 跑它。/ The Run value's launcher only
+        # starts at sign-in: run it as tpdev inside an SSH session held open.
+        # 筆電的金鑰（telepy vpn 登入用）：前面刪通道時從 tpdev 拿掉了，加入的金鑰清單又是空的。/ The laptop's key (telepy
+        # vpn logs in with it): deleting a tunnel earlier took it off tpdev, and the join's key list is empty.
+        $null = AsDev (PageCommand @('authorize', $script:LaptopPub))
+        $runLine = AsDev '(Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run").PSObject.Properties | Where-Object Name -like "Telepy tunnel *" | Select-Object -First 1 -ExpandProperty Value'
+        Must ([bool]$runLine) 'no Telepy Run value for tpdev'
+        $driver = StartAsDev $runLine "$Logs\vpn-join-launcher.log"
+        $v = $null
+        try {
+            WaitFor 'the join''s tunnel to come online' 90 { if ((Api Get "/api/reverse/server/keys/$($script:JoinDevId)").way_in.live) { 'online' } } | Out-Null
+            $v = StartVpn 'nofacts' @() "$($t.name)@tpdev"
+            WaitFor "route $VpnNet" 90 { VpnRoute } | Out-Null
+            $agent = WaitFor 'the carrier''s vpn-agent on the device' 60 { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-\w+-ws\.exe"?\s+vpn-agent' } }
+            Must ((VpnLog $v) -notmatch 'No Telepy carrier') "telepy vpn said there is no carrier:`n$(VpnLog $v)"
+            Must ((VpnLog $v) -notmatch 'is not recognized') "telepy vpn ran a POSIX command on the Windows device:`n$(VpnLog $v)"
+            "agent: $(@($agent)[0].CommandLine)"
+        } catch { throw "$_`n--- telepy vpn said:`n$(if ($v) { VpnLog $v })" } finally {
+            if ($v -and -not $v.Cmd.HasExited) { $tp = TelepyPid $v; if ($tp) { try { SendCtrlC $tp } catch { } }; try { WaitFor 'telepy vpn to end' 30 { $v.Cmd.HasExited } | Out-Null } catch { }; if (-not $v.Cmd.HasExited) { Stop-Process -Id $v.Cmd.Id -Force -ErrorAction SilentlyContinue } }
+            Stop-Process -Id $driver.Id -Force -ErrorAction SilentlyContinue
+            # 遠端的 launcher、它的 ssh 和 carrier 不會跟著 SSH 工作階段一起結束：一起停掉，後面的步驟才看不到它們。
+            # The launcher, its ssh and its carrier on the far side don't end with the SSH session: stopped here, so the
+            # later steps never see them.
+            Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '(?i)users[\\/]tpdev[\\/]\.ssh[\\/]telepy-' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        }
+    }
 }
 
 Step 'Join (Windows): second sshd for answering on a terminal, OpenSSH Server stopped' -Critical {
@@ -1112,6 +1148,12 @@ Step 'Device carrier (Windows): the device''s older carrier is replaced by the s
 
 Step 'Join (Windows): deleting the administrator''s tunnel removes its task and launcher' {
     Must ([bool]$script:JoinAdminId) 'no tunnel from the administrator''s join'
+    # 同一把金鑰撥另一台 Telepy 伺服器（別的 port）的程序：不是這條通道的，刪的時候不碰，金鑰也留著。
+    # A process dialling another Telepy server (another port) with the same key: not this tunnel's, left alone by
+    # the delete, and the key stays.
+    $adminKey = @(Get-ChildItem "$env:USERPROFILE\.ssh" -Filter 'telepy_tunnel_*' -File | Where-Object Extension -ne '.pub' | Select-Object -First 1).FullName
+    Must ([bool]$adminKey) 'no tunnel key in the administrator''s .ssh'
+    $other = Start-Process powershell -ArgumentList '-NoProfile', '-Command', "Start-Sleep 900; # ssh -i $adminKey -p 2222 -NR *:0:localhost:22 telepy-other@other.example" -WindowStyle Hidden -PassThru
     $r = Api Delete "/api/reverse/server/keys/$($script:JoinAdminId)?remove_device_keys=true&remove_service=true"
     $r | ConvertTo-Json -Depth 8 | Set-Content "$Logs\join-delete-report.json"
     $svc = @($r.service.accounts)[0]
@@ -1121,6 +1163,10 @@ Step 'Join (Windows): deleting the administrator''s tunnel removes its task and 
         if (-not (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-\w+\.ps1|-NR 0:127\.0\.0\.1:' })) { 'none' }
     } | Out-Null
     Must (-not (Get-ScheduledTask -TaskPath '\Telepy\' -ErrorAction SilentlyContinue)) 'a Telepy task is left'
+    Must (-not $other.HasExited) "the other server's process was stopped:`n$seen"
+    Must ([bool]($svc.items | Where-Object { $_.kind -eq 'kept' -and $_.what -eq 'other-server' })) "no word about the other server:`n$seen"
+    Must (Test-Path -LiteralPath $adminKey) "the key the other server's tunnel uses was deleted:`n$seen"
+    Stop-Process -Id $other.Id -Force -ErrorAction SilentlyContinue
     if ($script:AdminCarrier) {
         WaitFor 'the carrier to be removed' 30 { if (-not (Test-Path -LiteralPath $script:AdminCarrier)) { 'gone' } } | Out-Null
         $stem = [IO.Path]::GetFileNameWithoutExtension($script:AdminCarrier)
@@ -1133,7 +1179,7 @@ Step 'Join (Windows): deleting the administrator''s tunnel removes its task and 
     $seen
 }
 
-Step 'CLI: uninstall on Windows (telepy.exe goes; the folder and its PATH entry stay while telepy-carrier.exe is there; another program''s wintun.dll stays)' {
+Step 'CLI: uninstall on Windows (telepy.exe goes; the folder and its PATH entry stay while telepy-carrier.exe is there; another program''s wintun.dll stays, an identical one too unless it is marked as Telepy''s)' {
     # 隔離：假的 LOCALAPPDATA / 家目錄 / 設定目錄，系統服務不碰；只有使用者 PATH 是真的（測完還原）。
     # Isolated: a fake LOCALAPPDATA / home / config dir, the system service untouched; only the user PATH is real
     # (restored afterwards).
@@ -1144,11 +1190,11 @@ Step 'CLI: uninstall on Windows (telepy.exe goes; the folder and its PATH entry 
     $orig = [string]$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
     $onPath = { @(([string]$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')) -split ';') -contains $dir }
     $run = {
-        param([byte[]]$ForeignDll)
-        Copy-Item $Telepy "$dir\telepy.exe" -Force
-        if ($ForeignDll) { [IO.File]::WriteAllBytes("$dir\wintun.dll", $ForeignDll) }
-        else { Copy-Item (Join-Path (Split-Path $Telepy) 'wintun.dll') $dir -Force -ErrorAction SilentlyContinue }
-        $psi = [Diagnostics.ProcessStartInfo]::new("$dir\telepy.exe", 'uninstall --yes')
+        param([byte[]]$ForeignDll, [string]$In = $dir)
+        Copy-Item $Telepy "$In\telepy.exe" -Force
+        if ($ForeignDll) { [IO.File]::WriteAllBytes("$In\wintun.dll", $ForeignDll) }
+        else { Copy-Item (Join-Path (Split-Path $Telepy) 'wintun.dll') $In -Force -ErrorAction SilentlyContinue }
+        $psi = [Diagnostics.ProcessStartInfo]::new("$In\telepy.exe", 'uninstall --yes')
         $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
         foreach ($n in 'HOME', 'USERPROFILE') { $psi.Environment[$n] = "$fake\home" }
         $psi.Environment['LOCALAPPDATA'] = $la; $psi.Environment['TELEPY_CONFIG_DIR'] = "$fake\cfg"
@@ -1178,7 +1224,20 @@ Step 'CLI: uninstall on Windows (telepy.exe goes; the folder and its PATH entry 
         WaitFor 'the telepy folder to be removed' 30 { if (-not (Test-Path $dir)) { 'gone' } } | Out-Null
         Must (-not (& $onPath)) "the PATH entry stayed:`n$out2"
         Must ($k.GetValueKind('Path') -eq 'ExpandString') "PATH is $($k.GetValueKind('Path')) now"
-        "$out1`n---`n$out2"
+        # 3. 可攜的資料夾（不是安裝指令的）：一模一樣的 wintun.dll 沒有標記 = 可能是別的程式的，留著；有 Telepy 的標記
+        #    = 刪掉（連標記）。/ A portable folder (not the install command's): an identical wintun.dll without the marker
+        #    may be another program's and stays; with Telepy's marker it goes (the marker too).
+        $pd = "$fake\portable"; $out3 = @()
+        foreach ($marked in $false, $true) {
+            New-Item -ItemType Directory -Force $pd | Out-Null
+            if ($marked) { [IO.File]::WriteAllText("$pd\wintun.dll.telepy", 'Telepy put wintun.dll here') }
+            $o = & $run $null $pd; $out3 += $o
+            WaitFor "the portable telepy.exe to be removed (marked: $marked)" 30 { if (-not (Test-Path "$pd\telepy.exe")) { 'gone' } } | Out-Null
+            Start-Sleep -Seconds 1
+            Must ((Test-Path "$pd\wintun.dll") -ne $marked) "marked: $marked, wintun.dll left: $(Test-Path "$pd\wintun.dll"):`n$o"
+            Must (-not $marked -or -not (Test-Path "$pd\wintun.dll.telepy")) "the marker stayed:`n$o"
+        }
+        "$out1`n---`n$out2`n---`n$($out3 -join "`n---`n")"
     } finally {
         $k.SetValue('Path', $orig, 'ExpandString')
     }

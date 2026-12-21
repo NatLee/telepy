@@ -37,7 +37,12 @@ impl Ports {
     /// 在 `since`（之前記下的 epoch）之後，這個 port 換過主人嗎。/ Has this port changed hands after `since` (an epoch
     /// noted earlier)?
     pub fn changed_since(&self, port: i64, since: u64) -> bool {
-        self.changed.locked().get(&port).is_some_and(|e| *e > since)
+        self.changed_at(port).is_some_and(|e| e > since)
+    }
+
+    /// 這個 port 上次換主人的 epoch（沒換過 = None）。/ The epoch of this port's last change of hands (None: never).
+    pub fn changed_at(&self, port: i64) -> Option<u64> {
+        self.changed.locked().get(&port).copied()
     }
 }
 
@@ -57,5 +62,7 @@ mod tests {
         assert!(!p.changed_since(40001, after), "a lookup made after the change stands");
         p.changed_hands(40002);
         assert!(!p.changed_since(40001, after), "a change of another port does not void it");
+        assert_eq!(p.changed_at(40001), Some(1));
+        assert_eq!(p.changed_at(40003), None, "never changed hands");
     }
 }

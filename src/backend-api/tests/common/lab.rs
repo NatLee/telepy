@@ -201,6 +201,12 @@ struct Holds {
     /// direct-tcpip：接下來還要壓住幾個、壓住過幾個（放行時拒絕）。/ direct-tcpip: to hold, held (refused on release).
     direct_pending: AtomicUsize,
     direct_held: AtomicUsize,
+    /// 金鑰登入：接下來要壓住哪些帳號的登入（一個名字一次）、壓住過幾次、放行到第幾次（放行 = 登入成功）。
+    /// Key logins: the accounts whose next login to hold (one per entry), how many were held, released up to which
+    /// (a release lets the login succeed).
+    login_pending: Mutex<Vec<String>>,
+    login_held: AtomicUsize,
+    login_released: tokio::sync::watch::Sender<usize>,
 }
 
 /// 大於 0 就減一，回有沒有減到（`fetch_update` 在新版 Rust 改名 `try_update`，manifest 的最低版本 1.88 還沒有）。
@@ -223,6 +229,14 @@ impl Holds {
             return None;
         }
         Some(self.held.fetch_add(1, Ordering::SeqCst))
+    }
+
+    /// 這個帳號的登入要不要壓住；要的話回它的序號。/ Whether to hold this account's login; its index when held.
+    fn take_login(&self, user: &str) -> Option<usize> {
+        let mut pending = self.login_pending.lock().unwrap();
+        let at = pending.iter().position(|u| u == user)?;
+        pending.remove(at);
+        Some(self.login_held.fetch_add(1, Ordering::SeqCst))
     }
 
     fn take_direct(&self) -> bool {
@@ -258,6 +272,21 @@ impl Machine {
         self.holds.pending.store(0, Ordering::SeqCst);
         self.holds.direct_pending.store(0, Ordering::SeqCst);
         self.holds.released.send_replace(self.held_opens());
+    }
+    /// `user` 的下一次金鑰登入在金鑰驗過之後停住（不回答），直到 [`Machine::release_login`] 才成功（登入在那時才記下）。
+    /// 要「拖很久再拒絕」用 [`Machine::set_slow_login`]。/ Stall `user`'s next key login after its key is verified,
+    /// until [`Machine::release_login`] lets it succeed (the login is recorded then). For "stall, then refuse" use
+    /// [`Machine::set_slow_login`].
+    pub fn hold_next_login(&self, user: &str) {
+        self.holds.login_pending.lock().unwrap().push(user.to_string());
+    }
+    /// 壓住過幾次登入（= 握手走到了認證那一步）。/ Logins held so far (= handshakes that reached authentication).
+    pub fn held_logins(&self) -> usize {
+        self.holds.login_held.load(Ordering::SeqCst)
+    }
+    /// 放行所有壓住的登入（都成功）。/ Let every held login through (they succeed).
+    pub fn release_login(&self) {
+        self.holds.login_released.send_replace(self.held_logins());
     }
     /// 接下來 `n` 個 direct-tcpip 請求不回答，直到 [`Machine::release_held`]（那時拒絕）。
     /// Leave the next `n` direct-tcpip opens unanswered until [`Machine::release_held`] (refused then).
@@ -525,6 +554,12 @@ impl server::Handler for SshdHandler {
         let Some((name, bare)) = self.key_for(user, verified.public_key) else { return Ok(Auth::reject()) };
         if let Some(stall) = slow_accept(&self.m.home, user) {
             tokio::time::sleep(stall).await;
+        }
+        if let Some(index) = self.m.holds.take_login(user) {
+            let mut released = self.m.holds.login_released.subscribe();
+            if released.wait_for(|n| *n > index).await.is_err() {
+                return Ok(Auth::reject());
+            }
         }
         self.m.logins.lock().unwrap().push(Login { user: user.to_string(), key: name, bare });
         self.user = Some(user.to_string());
@@ -974,7 +1009,7 @@ pub async fn start_machine(dir: &Path, name: &str, accounts: &[(&str, &[&LabKey]
     let execs = Arc::new(Mutex::new(Vec::new()));
     let (sftp_starts, open_sessions) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let telepy_keys = Arc::new(Mutex::new(Vec::new()));
-    let holds = Arc::new(Holds { pending: AtomicUsize::new(0), held: AtomicUsize::new(0), released: tokio::sync::watch::channel(0).0, direct_pending: AtomicUsize::new(0), direct_held: AtomicUsize::new(0) });
+    let holds = Arc::new(Holds { pending: AtomicUsize::new(0), held: AtomicUsize::new(0), released: tokio::sync::watch::channel(0).0, direct_pending: AtomicUsize::new(0), direct_held: AtomicUsize::new(0), login_pending: Mutex::new(Vec::new()), login_held: AtomicUsize::new(0), login_released: tokio::sync::watch::channel(0).0 });
     let dropped = Arc::new(AtomicUsize::new(0));
     let state = Arc::new(MachineState {
         name: name.to_string(),
