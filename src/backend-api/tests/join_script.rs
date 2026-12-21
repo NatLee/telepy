@@ -35,7 +35,23 @@ fn stub_bin(dir: &Path) -> PathBuf {
         &bin.join("crontab"),
         &format!("#!/bin/sh\nif [ \"$1\" = -l ]; then cat '{t}' 2>/dev/null; exit 0; fi\nif [ \"$1\" = - ]; then cat > '{t}.new' && mv '{t}.new' '{t}'; exit 0; fi\nexit 1\n", t = table.display()),
     );
+    // curl 照常做事，但把每次的參數記到 curl-argv.log：加入的 token 不能出現在任何程序的參數裡（同一台機器的人都看得到）。
+    // curl works as usual but logs its arguments to curl-argv.log: a join token must never be on a process's command
+    // line (anyone on the machine can read it there).
+    let real = String::from_utf8_lossy(&Command::new("sh").args(["-c", "command -v curl"]).output().map(|o| o.stdout).unwrap_or_default()).trim().to_string();
+    if !real.is_empty() {
+        write_exec(&bin.join("curl"), &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\nexec '{real}' \"$@\"\n", log = dir.join("curl-argv.log").display()));
+    }
     bin
+}
+
+/// curl 被叫過的參數裡有沒有加入 token（先確定紀錄裡真的有註冊那一次，不然空紀錄會讓檢查假通過）。
+/// Whether any curl call carried a join token in its arguments (the log must hold the registration call, or an empty
+/// log would pass the check by itself).
+fn token_in_curl_args(dir: &Path) -> Option<String> {
+    let log = std::fs::read_to_string(dir.join("curl-argv.log")).unwrap_or_default();
+    assert!(log.contains("/api/join/register"), "the curl stub logged no registration call:\n{log}");
+    log.lines().find(|l| l.contains("tpj_")).map(str::to_string)
 }
 
 struct Run {
@@ -171,8 +187,23 @@ async fn the_join_script_checks_joins_and_uninstalls_for_real() {
     // 真的加入，只走 SSH 的 port（--via-ssh；預設是自動）。/ The real join, the SSH port only (--via-ssh; the default is automatic).
     let ticket = app.post("/api/reverse/join", Some(&alice.token), json!({"name": "wrt-lab", "key_list": "empty"})).await;
     let token = ticket.json["token"].as_str().unwrap().to_string();
-    let r = run_script(&script, &bin, &[&["--token", &token, "--via-ssh"][..], &common_args[..]].concat());
+    // 這次從檔案讀 token（Telepy 代跑時就這樣交給它）：讀完就刪。/ This time the token comes from a file (how Telepy
+    // hands it over when it runs the join itself): removed once read.
+    let token_file = dir.join("join-token");
+    std::fs::write(&token_file, format!("{token}\n")).unwrap();
+    let r = run_script(&script, &bin, &["--token", &token, "--token-file", token_file.to_str().unwrap()]);
+    assert!(r.status != 0 && r.out.contains("can't be used together"), "{}", r.out);
+    let link = dir.join("join-token-link");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&token_file, &link).unwrap();
+    let r = run_script(&script, &bin, &["--token-file", link.to_str().unwrap()]);
+    assert!(r.status != 0 && r.out.contains("is a symbolic link") && token_file.exists(), "{}", r.out);
+    let r = run_script(&script, &bin, &[&["--check", "--token-file", token_file.to_str().unwrap()][..], &common_args[..]].concat());
+    assert!(token_file.exists(), "--check leaves the token file alone: {}", r.out);
+    let r = run_script(&script, &bin, &[&["--token-file", token_file.to_str().unwrap(), "--via-ssh"][..], &common_args[..]].concat());
     assert_eq!(r.status, 0, "{}", r.out);
+    assert!(!token_file.exists(), "the token file is removed once read");
+    assert_eq!(token_in_curl_args(&dir), None, "the token never went on curl's command line");
     for needle in ["registered as wrt-lab", "added the service key to", "login verified         yes", "starts at boot         yes (loop", "process running        yes", "tunnel connected       yes"] {
         assert!(r.out.contains(needle), "missing {needle:?} in:\n{}", r.out);
     }

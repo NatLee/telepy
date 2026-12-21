@@ -30,6 +30,7 @@
 #
 # Options:
 #   --token TOKEN            join token from Telepy (required unless --check; single use, expires after 30 minutes)
+#   --token-file FILE        read the token from FILE instead, which is removed once read
 #   --check                  preflight only: detect, check the SSH server and the gateway, print a report; uses no token
 #   --yes                    install what is missing without asking (today: an SSH server when none answers); without it
 #                            the script says what is missing, why and the exact commands, and asks on the terminal —
@@ -151,6 +152,7 @@ Join this machine to Telepy as a device.
   curl -fsSL <telepy>/api/join/install.sh -o telepy-join.sh && sh telepy-join.sh --check
 
   --token TOKEN           join token from Telepy (required unless --check; single use)
+  --token-file FILE       read the token from FILE instead (removed once read)
   --check                 preflight only (no token used): what this machine has, SSH server, gateway, keepalive
   --yes                   when something is missing that Telepy can install (an SSH server), install it without
                           asking; without --yes the script asks on the terminal, and stops when there is none
@@ -458,12 +460,22 @@ http() {
     case "$HTTP_TOOL" in
         curl)
             if [ "$#" -ge 3 ]; then
-                HTTP_OUT=$(curl -sS --connect-timeout 10 --max-time "$HTTP_TIMEOUT" -X "$1" -H 'Content-Type: application/json' --data "$3" "$h_url" 2>"$TMP/http.err") || { HTTP_ERR=$(cat "$TMP/http.err"); return 1; }
+                # The body (it carries the token) goes through stdin, never on curl's command line, where any account
+                # on this machine could read it in the process list. printf is the shell's own, not a process.
+                HTTP_OUT=$(printf '%s' "$3" | curl -sS --connect-timeout 10 --max-time "$HTTP_TIMEOUT" -X "$1" -H 'Content-Type: application/json' --data-binary @- "$h_url" 2>"$TMP/http.err") || { HTTP_ERR=$(cat "$TMP/http.err"); return 1; }
             else
                 HTTP_OUT=$(curl -sS --connect-timeout 10 --max-time "$HTTP_TIMEOUT" "$h_url" 2>"$TMP/http.err") || { HTTP_ERR=$(cat "$TMP/http.err"); return 1; }
             fi ;;
         *)
-            if [ "$#" -ge 3 ]; then
+            if [ "$#" -ge 3 ] && [ "$HTTP_POST_FILE" -eq 1 ]; then
+                # The body from a file in this run's private folder (0700), not on the command line.
+                ( umask 077; printf '%s' "$3" > "$TMP/http.body" ) || { HTTP_ERR="cannot write $TMP/http.body"; return 1; }
+                h_rc=0
+                HTTP_OUT=$("$HTTP_TOOL" -q -T "$HTTP_TIMEOUT" -O - --post-file="$TMP/http.body" "$h_url" 2>"$TMP/http.err") || h_rc=$?
+                rm -f "$TMP/http.body"
+                [ "$h_rc" -eq 0 ] || { HTTP_ERR=$(cat "$TMP/http.err"); return 1; }
+            elif [ "$#" -ge 3 ]; then
+                # A wget without --post-file: the body has to go on its command line.
                 HTTP_OUT=$("$HTTP_TOOL" -q -T "$HTTP_TIMEOUT" -O - --post-data="$3" "$h_url" 2>"$TMP/http.err") || { HTTP_ERR=$(cat "$TMP/http.err"); return 1; }
             else
                 HTTP_OUT=$("$HTTP_TOOL" -q -T "$HTTP_TIMEOUT" -O - "$h_url" 2>"$TMP/http.err") || { HTTP_ERR=$(cat "$TMP/http.err"); return 1; }
@@ -989,6 +1001,7 @@ remove_older_join() {
 # ==================================================================================================================
 main() {
     TOKEN=""
+    TOKEN_FILE=""
     CHECK_ONLY=0
     YES=0
     TARGET_USER=""
@@ -1005,10 +1018,11 @@ main() {
     SSH_DIR_OPT=""
     while [ "$#" -gt 0 ]; do
         case "$1" in
-            --token|--user|--ssh-port|--ssh-host|--authorized-keys|--client|--service|--name|--ssh-dir|--carrier)
+            --token|--token-file|--user|--ssh-port|--ssh-host|--authorized-keys|--client|--service|--name|--ssh-dir|--carrier)
                 [ "$#" -ge 2 ] || die "$1 needs a value"
                 case "$1" in
                     --token) TOKEN=$2 ;;
+                    --token-file) TOKEN_FILE=$2 ;;
                     --carrier) CARRIER_OPT=$2 ;;
                     --user) TARGET_USER=$2 ;;
                     --ssh-port) SSH_PORT=$2 ;;
@@ -1021,6 +1035,7 @@ main() {
                 esac
                 shift 2 ;;
             --token=*) TOKEN=${1#*=}; shift ;;
+            --token-file=*) TOKEN_FILE=${1#*=}; shift ;;
             --user=*) TARGET_USER=${1#*=}; shift ;;
             --ssh-port=*) SSH_PORT=${1#*=}; shift ;;
             --ssh-host=*) SSH_HOST=${1#*=}; shift ;;
@@ -1043,6 +1058,18 @@ main() {
         esac
     done
 
+    # --token-file: the token from a file (Telepy running the join for you puts it there), read once and removed, so it
+    # is never on a command line.
+    # --check changes nothing, the token file included: it is neither read nor removed then.
+    if [ -n "$TOKEN_FILE" ] && [ "$CHECK_ONLY" -eq 0 ]; then
+        [ -z "$TOKEN" ] || die "--token and --token-file can't be used together"
+        # A link is refused: run with sudo, root would read its target but remove only the link.
+        [ ! -L "$TOKEN_FILE" ] || die "the token file $TOKEN_FILE is a symbolic link; give the file itself"
+        [ -f "$TOKEN_FILE" ] && [ -r "$TOKEN_FILE" ] || die "cannot read the token file $TOKEN_FILE"
+        TOKEN=$(head -n 1 "$TOKEN_FILE") || die "cannot read the token file $TOKEN_FILE"
+        TOKEN=$(printf '%s' "$TOKEN" | tr -d '\r')
+        rm -f "$TOKEN_FILE" || warn "could not remove the token file $TOKEN_FILE; remove it yourself"
+    fi
     case "$TOKEN" in
         "") [ "$CHECK_ONLY" -eq 1 ] || die "missing --token (copy the whole command from Telepy, or run with --check first)" ;;
         *[!A-Za-z0-9_-]*) die "the token looks wrong; copy the whole command from Telepy again" ;;
@@ -1097,11 +1124,16 @@ main() {
     [ "$PKG" = apt-get ] && PKG=apt
     [ -z "$PKG" ] || note "packages: $PKG (used only for what is missing, and only after asking)"
     HTTP_TOOL=""
+    HTTP_POST_FILE=0
     if have curl; then HTTP_TOOL=curl
     elif have wget && wget --help 2>&1 | grep -q -- '--post-data'; then HTTP_TOOL=wget
     elif have uclient-fetch; then HTTP_TOOL=uclient-fetch
     elif have wget; then HTTP_TOOL=wget
     fi
+    # wget / uclient-fetch that can send a POST body from a file: the token stays off the command line.
+    case "$HTTP_TOOL" in
+        wget|uclient-fetch) if "$HTTP_TOOL" --help 2>&1 | grep -q -- '--post-file'; then HTTP_POST_FILE=1; fi ;;
+    esac
     [ -n "$HTTP_TOOL" ] || die "no HTTP tool found (curl, wget or uclient-fetch): $(pkg_hint curl)"
     if [ -n "$TIMEOUT_BIN" ]; then note "http: $HTTP_TOOL; timeout: $TIMEOUT_BIN"; else note "http: $HTTP_TOOL; timeout: built-in watchdog"; fi
 
