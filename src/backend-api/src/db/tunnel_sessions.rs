@@ -55,11 +55,15 @@ pub async fn open(db: &Db, tunnel_id: i64, ip: &str, at: &str) -> sqlx::Result<(
 
 /// 裝置回報了公網 IP（gateway 看到的不是公網位址時）：記在這條隧道還開著的那一列。
 /// The device reported its public IP (the gateway's peer was not public): store it on the tunnel's open row.
-pub async fn set_public_ip(db: &Db, tunnel_id: i64, ip: &str, source: &str) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {S} SET public_ip = ?, public_source = ? WHERE tunnel_id = ? AND disconnected_at IS NULL"))
+/// `period` = 這個位址是哪一段期間問到的（那一列的 `connected_at`）：給了就只寫那一列（#764）。/ `period` = the period the
+/// address was learned in (that row's `connected_at`): when given, only that row (#764).
+pub async fn set_public_ip(db: &Db, tunnel_id: i64, ip: &str, source: &str, period: Option<&str>) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE {S} SET public_ip = ?, public_source = ? WHERE tunnel_id = ? AND disconnected_at IS NULL AND (? IS NULL OR connected_at = ?)"))
         .bind(ip)
         .bind(source)
         .bind(tunnel_id)
+        .bind(period)
+        .bind(period)
         .execute(&db.write)
         .await?;
     Ok(())

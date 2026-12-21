@@ -78,18 +78,25 @@ pub async fn record_connected(db: &Db, tunnel_id: i64, ip: &str, at: &str, trans
 /// 記下裝置的公網 IP（`source` = gateway / device / lookup）。跟上次不同時保留舊的（`previous_ip` / `changed_at`）並回傳，
 /// 給 gateway 發警示；第一次不算換。SET 右邊讀到的都是更新前的值（SQLite 語意）。
 /// Store the device's public IP; when it differs from the stored one, keep the old one and return the change.
-pub async fn update_public_ip(db: &Db, tunnel_id: i64, ip: &str, source: &str, at: &str) -> sqlx::Result<Option<IpChange>> {
+///
+/// `period` = 這個位址是哪一段連線期間問到的（那段的 `connected_at`）：給了就只寫在端點列還是那一段的時候，之後的一段不會
+/// 拿到前一段的位址（#764）。None = 不限。/ `period` = the connection period the address was learned in (its
+/// `connected_at`): when given, it is written only while the endpoint row is still that period's, so a later period
+/// never takes an earlier one's address (#764). None = no condition.
+pub async fn update_public_ip(db: &Db, tunnel_id: i64, ip: &str, source: &str, at: &str, period: Option<&str>) -> sqlx::Result<Option<IpChange>> {
     let before: Option<(Option<String>, String, i64)> = sqlx::query_as(&format!(
-        "SELECT e.public_ip, t.host_friendly_name, t.user_id FROM {E} e JOIN {T} t ON t.id = e.tunnel_id WHERE e.tunnel_id = ?"
+        "SELECT e.public_ip, t.host_friendly_name, t.user_id FROM {E} e JOIN {T} t ON t.id = e.tunnel_id WHERE e.tunnel_id = ? AND (? IS NULL OR e.connected_at = ?)"
     ))
     .bind(tunnel_id)
+    .bind(period)
+    .bind(period)
     .fetch_optional(&db.read)
     .await?;
-    sqlx::query(&format!(
+    let written = sqlx::query(&format!(
         "UPDATE {E} SET \
            previous_ip = CASE WHEN public_ip IS NOT NULL AND public_ip <> ? THEN public_ip ELSE previous_ip END, \
            changed_at = CASE WHEN public_ip IS NOT NULL AND public_ip <> ? THEN ? ELSE changed_at END, \
-           public_ip = ?, public_source = ? WHERE tunnel_id = ?"
+           public_ip = ?, public_source = ? WHERE tunnel_id = ? AND (? IS NULL OR connected_at = ?)"
     ))
     .bind(ip)
     .bind(ip)
@@ -97,20 +104,40 @@ pub async fn update_public_ip(db: &Db, tunnel_id: i64, ip: &str, source: &str, a
     .bind(ip)
     .bind(source)
     .bind(tunnel_id)
+    .bind(period)
+    .bind(period)
     .execute(&db.write)
-    .await?;
+    .await?
+    .rows_affected();
+    if written == 0 {
+        return Ok(None);
+    }
     Ok(before.and_then(|(previous, tunnel_name, owner_id)| {
         previous.filter(|p| p != ip).map(|previous| IpChange { tunnel_id, tunnel_name, owner_id, previous })
     }))
 }
 
+/// 一次探測拿到的（[`record_probe`]）。/ What one probe got ([`record_probe`]).
+#[derive(Default)]
+pub struct Probed<'a> {
+    pub hostname: Option<&'a str>,
+    pub lan: Option<&'a str>,
+    pub facts: Option<&'a str>,
+    pub error: Option<&'a str>,
+}
+
 /// 登入裝置查到的位址（hostname、內網網卡 JSON）、基本狀況（facts JSON）與錯誤；沒拿到的欄位保留舊值。
 /// What the device reported (hostname, LAN JSON, facts JSON), or why asking failed; missing values keep the old ones.
-pub async fn record_probe(db: &Db, tunnel_id: i64, hostname: Option<&str>, lan: Option<&str>, facts: Option<&str>, error: Option<&str>, at: &str) -> sqlx::Result<()> {
-    sqlx::query(&format!(
+/// `period` 同 [`update_public_ip`]：探測是在哪一段期間做的，只寫在那一段（之後的一段照樣自己再探測）。/ `period` as in
+/// [`update_public_ip`]: the period the probe ran in; written only on that one (a later period probes for itself).
+/// 回傳有沒有寫到（期間對不上 = false，什麼都沒寫）。/ Returns whether anything was written (false = the period did not
+/// match, nothing written).
+pub async fn record_probe(db: &Db, tunnel_id: i64, probed: Probed<'_>, at: &str, period: Option<&str>) -> sqlx::Result<bool> {
+    let Probed { hostname, lan, facts, error } = probed;
+    let written = sqlx::query(&format!(
         "UPDATE {E} SET hostname = COALESCE(?, hostname), lan = COALESCE(?, lan), \
          facts_at = CASE WHEN ? IS NOT NULL THEN ? ELSE facts_at END, facts = COALESCE(?, facts), \
-         probe_error = ?, probed_at = ? WHERE tunnel_id = ?"
+         probe_error = ?, probed_at = ? WHERE tunnel_id = ? AND (? IS NULL OR connected_at = ?)"
     ))
         .bind(hostname)
         .bind(lan)
@@ -120,9 +147,12 @@ pub async fn record_probe(db: &Db, tunnel_id: i64, hostname: Option<&str>, lan: 
         .bind(error)
         .bind(at)
         .bind(tunnel_id)
+        .bind(period)
+        .bind(period)
         .execute(&db.write)
-        .await?;
-    Ok(())
+        .await?
+        .rows_affected();
+    Ok(written > 0)
 }
 
 /// 該再問一次位址的隧道（還沒在這次連線問過，或上次問是 `stale_before` 之前）：(tunnel_id, reverse_port)。
