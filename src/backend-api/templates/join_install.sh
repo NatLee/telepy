@@ -1047,6 +1047,8 @@ main() {
         "") [ "$CHECK_ONLY" -eq 1 ] || die "missing --token (copy the whole command from Telepy, or run with --check first)" ;;
         *[!A-Za-z0-9_-]*) die "the token looks wrong; copy the whole command from Telepy again" ;;
     esac
+    # Asking about this command: the token in a POST body, never in the URL.
+    TOKEN_BODY=$(printf '{"token":"%s"}' "$TOKEN")
     case "$NAME" in *[!A-Za-z0-9._-]*) die "--name may only use letters, digits, '.', '_' and '-'" ;; esac
     case "$SSH_PORT" in ""|*[!0-9]*) [ -z "$SSH_PORT" ] || die "--ssh-port must be a number" ;; esac
     case "$SSH_HOST" in *[!A-Za-z0-9.:_-]*) die "--ssh-host must be an address" ;; esac
@@ -1687,16 +1689,18 @@ main() {
     FACTS=$(printf '{"shell":"%s","os":"%s","arch":"%s","http":"%s","client":"%s","server":"%s","init":"%s","keepalive":"%s","key_format":"%s","authorized_keys":"%s","ssh_host":"%s","transport":"%s","carrier":"%s","compat":[%s]}' \
         "$(jstr "$SHELL_KIND")" "$(jstr "$DISTRO")" "$(jstr "$ARCH")" "$(jstr "$HTTP_TOOL")" "$(jstr "$CLIENT_DESC")" "$(jstr "${SERVER_DESC:-unknown}")" \
         "$(jstr "$SERVICE")" "$(jstr "$KEEPALIVE")" "$KEY_FORMAT" "$(jstr "$AUTH_KEYS")" "$(jstr "$SSH_HOST:$SSH_PORT")" "$TRANSPORT_NAME" "$(jstr "$CARRIER_FACT")" "$COMPAT_JSON")
-    BODY=$(printf '{"public_key":"%s","hostname":"%s","username":"%s","ssh_port":%s,"os":"%s","name":"%s","host_keys":[%s],"facts":%s}' \
-        "$PUBLIC_KEY" "$HOST_NAME" "$TARGET_USER" "$SSH_PORT" "$OS_INFO" "$NAME" "$HOST_KEYS_JSON" "$FACTS")
-    if ! http POST "$TELEPY_URL/api/join/$TOKEN" "$BODY"; then
+    # The token goes in the body, never in a URL: no proxy, access log or debug log keeps it (it was checked to be
+    # [A-Za-z0-9_-] above, so it needs no quoting in JSON).
+    BODY=$(printf '{"token":"%s","public_key":"%s","hostname":"%s","username":"%s","ssh_port":%s,"os":"%s","name":"%s","host_keys":[%s],"facts":%s}' \
+        "$TOKEN" "$PUBLIC_KEY" "$HOST_NAME" "$TARGET_USER" "$SSH_PORT" "$OS_INFO" "$NAME" "$HOST_KEYS_JSON" "$FACTS")
+    if ! http POST "$TELEPY_URL/api/join/register" "$BODY"; then
         # The request may have arrived and only the answer got lost: never register twice, ask what happened instead.
         http_hint
         say "the registration answer did not arrive; asking Telepy whether it got through"
-        http GET "$TELEPY_URL/api/join/$TOKEN/status" || die "cannot reach $TELEPY_URL after the registration; run the same command again (the token is still valid if nothing was registered)"
+        http POST "$TELEPY_URL/api/join/status" "$TOKEN_BODY" || die "cannot reach $TELEPY_URL after the registration; run the same command again (the token is still valid if nothing was registered)"
         case "$(value PHASE)" in
             registered|connected|verified)
-                http GET "$TELEPY_URL/api/join/$TOKEN/config" || die "the registration went through, but the configuration could not be fetched; run the same command again"
+                http POST "$TELEPY_URL/api/join/config" "$TOKEN_BODY" || die "the registration went through, but the configuration could not be fetched; run the same command again"
                 [ "$HTTP_STATUS" = 200 ] || die "$(value ERROR || true) (HTTP $HTTP_STATUS)"
                 say "recovered the registration (it had gone through)" ;;
             *) die "the registration did not go through (${HTTP_BODY:-no answer}); run the same command again" ;;
@@ -1950,7 +1954,7 @@ main() {
     i=0
     bad=0
     while [ "$i" -lt 60 ]; do
-        if http GET "$TELEPY_URL/api/join/$TOKEN/status" && [ "$HTTP_STATUS" = 200 ]; then
+        if http POST "$TELEPY_URL/api/join/status" "$TOKEN_BODY" && [ "$HTTP_STATUS" = 200 ]; then
             PHASE=$(value PHASE)
             DETAIL=$(value DETAIL)
             case "$PHASE" in

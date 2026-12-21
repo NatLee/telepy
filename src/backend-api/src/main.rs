@@ -182,6 +182,14 @@ async fn serve(mut config: Config) -> anyhow::Result<()> {
     // The saved server settings (set variables still win); the log level switches to the one in effect here.
     config.reload_saved(&db).await?;
     let state = AppState::new(config.clone(), db)?;
+    // 一行指令加入的票：上次執行還沒用完的載回來（重開機不讓貼到一半的指令失效），之後的改動照順序寫進資料庫。
+    // Join tickets: load the previous run's live ones (a restart doesn't void a command being pasted), then write
+    // every change to the database in order.
+    match state.join.attach(state.db.clone()).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(tickets = n, "join commands from the previous run are still valid"),
+        Err(e) => tracing::warn!(error = %e, "join commands are kept in memory only this run"),
+    }
     tokio::spawn(telepy_server::monitor::runner::run(state.clone(), std::time::Duration::from_secs(5)));
     state.remote_browser.cleanup_orphans(&state.db).await;
     // 限時分享：到期的每 30 秒收掉。/ Timed shares end within 30 s of their expiry.
@@ -245,11 +253,14 @@ async fn serve(mut config: Config) -> anyhow::Result<()> {
     if config.remote_browser_gc {
         tokio::spawn(state.remote_browser.clone().run_reaper(state.db.clone()));
     }
-    let app = telepy_server::app::build(state);
+    let app = telepy_server::app::build(state.clone());
     let listener = tokio::net::TcpListener::bind(&config.bind).await?;
     tracing::info!(addr = %config.bind, "listening");
     // ConnectInfo：沒有 X-Forwarded-For 時（直接連後端）用 socket 對端當來源 IP。/ Peer address for `ClientMeta`.
     axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(shutdown_signal()).await?;
+    // 關機前把還沒寫完的加入指令寫進資料庫（部署重啟不會讓撤銷或用掉的指令復活）。/ Before exiting, write the join
+    // commands still queued (a deploy's restart can't revive a revoked or used command).
+    state.join.flushed().await;
     Ok(())
 }
 

@@ -122,7 +122,7 @@ async fn spec_is_served_and_covers_the_rest_api() {
         "/api/auth/oidc/{slug}/start", "/api/auth/oidc/{slug}/callback", "/api/auth/oidc/redeem",
         // 密碼重設連結頁：祕密就是授權（打開連結的人還沒登入）。/ The reset link page: the secret is the authorisation.
         "/api/auth/password-link/check", "/api/auth/password-link/redeem",
-        "/api/join/install.sh", "/api/join/install.ps1", "/api/join/telepy-ws.py", "/api/join/carrier/{target}", "/api/join/carrier/{target}/sha256", "/api/join/gateway", "/api/join/{token}", "/api/join/{token}/status", "/api/join/{token}/config", "/api/whoami",
+        "/api/join/install.sh", "/api/join/install.ps1", "/api/join/telepy-ws.py", "/api/join/carrier/{target}", "/api/join/carrier/{target}/sha256", "/api/join/gateway", "/api/join/{token}", "/api/join/{token}/status", "/api/join/{token}/config", "/api/join/register", "/api/join/status", "/api/join/config", "/api/whoami",
         // 一次性下載連結：權杖本身就是授權（瀏覽器自己下載，帶不了 Authorization）。/ The one-time token is the authorisation.
         "/api/sftp/fetch/{token}",
         // 裝成 app 的 manifest：瀏覽器抓它不帶登入。/ The app manifest: browsers fetch it without credentials.

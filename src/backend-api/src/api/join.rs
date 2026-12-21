@@ -44,6 +44,9 @@ pub fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(register))
         .routes(routes!(device_config))
         .routes(routes!(device_status))
+        .routes(routes!(register_by_body))
+        .routes(routes!(config_by_body))
+        .routes(routes!(status_by_body))
 }
 
 type SoftQuery = Query<HashMap<String, String>>;
@@ -209,6 +212,9 @@ async fn create_ticket(State(state): State<AppState>, AuthUser(user): AuthUser, 
         o.insert("token".into(), json!(token));
         insert_commands(o, &base, &token, &t.transport);
     }
+    // 票寫進資料庫之後才交出指令：剛發的指令不會因為馬上重開而失效。/ Hand out the command once the ticket is stored,
+    // so a restart right away doesn't void it.
+    state.join.flushed().await;
     Ok((StatusCode::CREATED, Json(v)))
 }
 
@@ -247,6 +253,9 @@ async fn create_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, 
         o.insert("tunnel_name".into(), json!(tunnel.host_friendly_name));
         o.insert("level".into(), json!(level));
     }
+    // 票寫進資料庫之後才交出指令：剛發的指令不會因為馬上重開而失效。/ Hand out the command once the ticket is stored,
+    // so a restart right away doesn't void it.
+    state.join.flushed().await;
     Ok((StatusCode::CREATED, Json(v)))
 }
 
@@ -278,6 +287,8 @@ async fn revoke_ticket(State(state): State<AppState>, AuthUser(user): AuthUser, 
         token_may_follow(&d, &t)?;
     }
     if state.join.revoke(user.id, &id) {
+        // 撤銷寫進資料庫之後才回答：重開機不會讓它復活。/ Answer once the revocation is stored: a restart can't bring it back.
+        state.join.flushed().await;
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::drf_not_found())
@@ -386,22 +397,70 @@ fn gateway_port(state: &AppState) -> String {
 #[utoipa::path(post, path = "/api/join/{token}", tag = "Device join", params(("token" = String, Path, description = "Join token"), ("soft" = Option<String>, Query, description = "1 = always answer 200 with a first line STATUS=<code> (for HTTP clients that hide the status code)")), request_body = super::schemas::JoinRegistration, responses((status = 201, description = "KEY=value lines: TUNNEL_ID, INSTALL_ID, TUNNEL_NAME, REVERSE_PORT, GATEWAY_HOST, GATEWAY_ALIAS, GATEWAY_PORT, GATEWAY_USER, SERVICE_KEY, HOST_KEY (one per gateway host key), WEB_URL, WS_URL", content_type = "text/plain", body = String), (status = 400, description = "ERROR=… (invalid input)", content_type = "text/plain", body = String), (status = 404, description = "ERROR=… (unknown or expired token)", content_type = "text/plain", body = String), (status = 409, description = "ERROR=… (token used, or key owned by someone else)", content_type = "text/plain", body = String)))]
 async fn register(State(state): State<AppState>, headers: HeaderMap, Path(token): Path<String>, Query(q): SoftQuery, raw: Bytes) -> Response {
     let soft = join::wants_soft(&q);
-    // 不看 Content-Type：uclient-fetch / BusyBox wget 送不了 header（`--post-data` 是 x-www-form-urlencoded）。
-    // The body is parsed as JSON whatever the Content-Type says: uclient-fetch / BusyBox wget cannot set headers.
-    let body: Value = if raw.iter().all(u8::is_ascii_whitespace) {
-        json!({})
-    } else {
-        match serde_json::from_slice(&raw) {
-            Ok(v) => v,
-            Err(_) => return device_error(StatusCode::BAD_REQUEST, "The registration body is not JSON.", soft),
+    match device_body(&raw) {
+        Some(body) => register_with(&state, &headers, &token, soft, &body).await,
+        None => device_error(StatusCode::BAD_REQUEST, "The registration body is not JSON.", soft),
+    }
+}
+
+/// 裝置送來的 body：不看 Content-Type（uclient-fetch / BusyBox wget 送不了 header，`--post-data` 是
+/// x-www-form-urlencoded），空的算 `{}`，不是 JSON 回 None。
+/// The body a device sent, parsed as JSON whatever the Content-Type says (uclient-fetch / BusyBox wget cannot set
+/// headers); empty = `{}`, None when it is not JSON.
+fn device_body(raw: &[u8]) -> Option<Value> {
+    if raw.iter().all(u8::is_ascii_whitespace) {
+        return Some(json!({}));
+    }
+    serde_json::from_slice(raw).ok()
+}
+
+/// token 在 body 裡的那三個端點（`/api/join/register|config|status`）：網址裡沒有 token，就不會留在反向代理、
+/// 存取紀錄或 debug log 裡；送不了 header 的 wget 也能 POST。缺 token 回 None。
+/// The three endpoints that take the token in the body (`/api/join/register|config|status`): no token in the URL, so
+/// none in reverse-proxy, access or debug logs, and a wget that can't send headers can still POST. None without one.
+fn body_token(body: &Value) -> Option<String> {
+    json_str(body, "token").map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+}
+
+const NO_TOKEN: &str = "The request has no join token (\"token\" in the JSON body).";
+
+#[utoipa::path(post, path = "/api/join/register", tag = "Device join", params(("soft" = Option<String>, Query, description = "1 = always answer 200 with a first line STATUS=<code>")), request_body = super::schemas::JoinRegisterBody, responses((status = 201, description = "The same KEY=value lines as `POST /api/join/{token}`; the token is `token` in the body, never in the URL", content_type = "text/plain", body = String), (status = 400, description = "ERROR=… (invalid input, or no token)", content_type = "text/plain", body = String), (status = 404, description = "ERROR=… (unknown or expired token)", content_type = "text/plain", body = String), (status = 409, description = "ERROR=… (token used, or key owned by someone else)", content_type = "text/plain", body = String)))]
+async fn register_by_body(State(state): State<AppState>, headers: HeaderMap, Query(q): SoftQuery, raw: Bytes) -> Response {
+    let soft = join::wants_soft(&q);
+    let Some(body) = device_body(&raw) else { return device_error(StatusCode::BAD_REQUEST, "The registration body is not JSON.", soft) };
+    let Some(token) = body_token(&body) else { return device_error(StatusCode::BAD_REQUEST, NO_TOKEN, soft) };
+    register_with(&state, &headers, &token, soft, &body).await
+}
+
+/// 註冊的請求中途被取消（裝置斷線、curl 被殺）：還沒登記到通道的票放回等待，同一行指令可以再跑（不然要等到過期）。
+/// A registration request cancelled midway (the device dropped, curl was killed): a ticket not yet registered to a
+/// tunnel goes back to waiting, so the same command can run again (instead of waiting for it to expire).
+struct ReleaseOnDrop<'a> {
+    tickets: &'a join::JoinTickets,
+    token_hash: String,
+    /// 註冊跑完（成功或自己放回去了）就關掉：之後那張票可能已經是別的請求認領的，不能替它放掉。/ Off once the
+    /// registration finished (registered, or released by itself): by then another request may hold the claim.
+    armed: bool,
+}
+
+impl Drop for ReleaseOnDrop<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.tickets.release(&self.token_hash);
         }
-    };
-    let t = match state.join.claim(&token) {
+    }
+}
+
+async fn register_with(state: &AppState, headers: &HeaderMap, token: &str, soft: bool, body: &Value) -> Response {
+    let t = match state.join.claim(token) {
         Ok(t) => t,
         Err(TakeError::Invalid) => return device_error(StatusCode::NOT_FOUND, "This join command is invalid or has expired. Create a new one in Telepy.", soft),
         Err(TakeError::Used) => return device_error(StatusCode::CONFLICT, "This join command was already used. Create a new one in Telepy.", soft),
     };
-    match do_register(&state, &headers, &t, &body).await {
+    let mut guard = ReleaseOnDrop { tickets: &state.join, token_hash: t.token_hash.clone(), armed: true };
+    let result = do_register(state, headers, &t, body).await;
+    guard.armed = false;
+    match result {
         Ok(lines) => answer(StatusCode::CREATED, lines, soft),
         Err((status, msg)) => {
             state.join.release(&t.token_hash);
@@ -412,7 +471,7 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, Path(token)
             // not here: a retried POST may meet a ticket the first attempt did register with.
             if status.is_client_error() {
                 if let Some(u) = state.join.refused(&t.token_hash, &msg) {
-                    notify_owner(&state, &u);
+                    notify_owner(state, &u);
                 }
                 answer(status, join::kv_lines(&[("ERROR", msg), ("REGISTERED", "0".to_string())]), soft)
             } else {
@@ -426,10 +485,25 @@ async fn register(State(state): State<AppState>, headers: HeaderMap, Path(token)
 /// The registration answer was lost: fetch the same configuration again with the same token.
 #[utoipa::path(get, path = "/api/join/{token}/config", tag = "Device join", params(("token" = String, Path, description = "Join token"), ("soft" = Option<String>, Query, description = "1 = always 200 with STATUS=<code> first")), responses((status = 200, description = "The same KEY=value lines the registration answered", content_type = "text/plain", body = String), (status = 404, description = "ERROR=… (unknown or expired token, or the tunnel was deleted)", content_type = "text/plain", body = String), (status = 409, description = "ERROR=… (not registered yet)", content_type = "text/plain", body = String)))]
 async fn device_config(State(state): State<AppState>, headers: HeaderMap, Path(token): Path<String>, Query(q): SoftQuery) -> Response {
+    config_with(&state, &headers, &token, join::wants_soft(&q)).await
+}
+
+#[utoipa::path(post, path = "/api/join/config", tag = "Device join", params(("soft" = Option<String>, Query, description = "1 = always 200 with STATUS=<code> first")), request_body = super::schemas::JoinTokenBody, responses((status = 200, description = "The same KEY=value lines the registration answered", content_type = "text/plain", body = String), (status = 400, description = "ERROR=… (no token)", content_type = "text/plain", body = String), (status = 404, description = "ERROR=… (unknown or expired token, or the tunnel was deleted)", content_type = "text/plain", body = String), (status = 409, description = "ERROR=… (not registered yet)", content_type = "text/plain", body = String)))]
+async fn config_by_body(State(state): State<AppState>, headers: HeaderMap, Query(q): SoftQuery, raw: Bytes) -> Response {
     let soft = join::wants_soft(&q);
-    let Some(t) = state.join.by_token(&token) else {
+    match device_body(&raw).as_ref().and_then(body_token) {
+        Some(token) => config_with(&state, &headers, &token, soft).await,
+        None => device_error(StatusCode::BAD_REQUEST, NO_TOKEN, soft),
+    }
+}
+
+async fn config_with(state: &AppState, headers: &HeaderMap, token: &str, soft: bool) -> Response {
+    let Some(t) = state.join.by_token(token) else {
         return device_error(StatusCode::NOT_FOUND, "This join command is invalid or has expired.", soft);
     };
+    // 註冊的回答可能沒送到（那個請求被中斷了）：讀到的這個狀態先確定寫進資料庫，再把設定交出去。/ The registration's own
+    // answer may never have gone out (its request was cut off): the state just read is stored before the settings go out.
+    state.join.flushed().await;
     let (Some(tunnel_id), Some(username)) = (t.tunnel_id, t.username.clone()) else {
         return device_error(StatusCode::CONFLICT, "This join command has not registered a device yet.", soft);
     };
@@ -450,7 +524,7 @@ async fn device_config(State(state): State<AppState>, headers: HeaderMap, Path(t
         let (s, m) = deleting();
         return device_error(s, &m, soft);
     };
-    match config_lines(&state, &headers, &tunnel, &hold, &username, t.same_machine_as.as_ref()).await {
+    match config_lines(state, headers, &tunnel, &hold, &username, t.same_machine_as.as_ref()).await {
         Ok(lines) => answer(StatusCode::OK, lines, soft),
         Err((s, m)) => device_error(s, &m, soft),
     }
@@ -601,21 +675,21 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
         super::device_keys::seed_key_list(state, tunnel.id, user.id).await.map_err(|_| internal("could not seed the device key list"))?;
     }
 
-    // Telepy 登入裝置用的帳號，第一個就設成預設。/ The login account; the first one becomes the default.
-    let existing = db::tunnels::usernames_for_tunnel(&state.db, tunnel.id).await.map_err(internal)?;
-    let uid = match existing.iter().find(|u| u.username == username) {
-        Some(u) => u.id,
-        None => {
-            let u = db::tunnels::username_create(&state.db, owner_id, tunnel.id, &username).await.map_err(internal)?;
-            notify::tunnel_users(state, &tunnel, "TUNNEL-USERNAMES-UPDATED", &format!("Usernames updated for tunnel '{}'", tunnel.host_friendly_name)).await.map_err(internal)?;
-            u.id
-        }
+    // 怎麼加進來的：腳本實際裝的方式（自動但沒有 python3 = 只走 SSH 的 port），舊腳本沒說就用這張票選的。
+    // How it was added: what the script actually installed (automatic without python3 = the SSH port only), else
+    // this ticket's way.
+    let installed = facts.as_ref().and_then(|f| f.get("transport")).and_then(Value::as_str).filter(|w| matches!(*w, "ssh" | "websocket" | "auto"));
+    let settings = join::Pending { username: username.clone(), way_in: installed.unwrap_or(&t.transport).to_string(), facts: facts.clone() };
+    // 新的通道：這次註冊建的，馬上記。已經有的通道：註冊只拿得出公鑰，等驗證通過（拿著私鑰連上來、Telepy 也登入
+    // 成功）才改它的設定（[`join::Pending`]）。
+    // A new tunnel: created by this registration, recorded now. An existing one: a registration only shows a public
+    // key, so its settings change once the join is verified (connected with the private key, Telepy logged in).
+    let pending = if is_new {
+        apply_settings(state, &tunnel, owner_id, &settings).await?;
+        None
+    } else {
+        Some(settings)
     };
-    if tunnel.default_username_id.is_none() {
-        db::tunnels::set_default_username(&state.db, tunnel.id, Some(uid)).await.map_err(internal)?;
-    }
-    state.device_keys.kick(tunnel.id);
-    notify::tunnel_updated(state, &tunnel).await.map_err(internal)?;
 
     // 先確認 gateway 位址（沒有就別註冊）。/ The gateway host must be known before anything is recorded.
     if crate::api::scripts::ssh_host(headers, state).is_empty() {
@@ -624,10 +698,13 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
 
     // 重新加入（包括同一把金鑰的一般加入）：舊連線還在就記下它。/ A rejoin: note the connection still carrying it.
     let old_conn = if is_new { None } else { u16::try_from(tunnel.reverse_port).ok().and_then(|p| state.gateway.forward_conn(p)) };
-    let reg = Registration { tunnel_id: tunnel.id, tunnel_name: tunnel.host_friendly_name.clone(), reverse_port: tunnel.reverse_port, username: username.clone(), ssh_port, hostname: hostname.clone(), os: os.clone(), same_machine_as: same_machine_as.clone(), facts: facts.clone(), old_conn };
+    let reg = Registration { tunnel_id: tunnel.id, tunnel_name: tunnel.host_friendly_name.clone(), reverse_port: tunnel.reverse_port, username: username.clone(), ssh_port, hostname: hostname.clone(), os: os.clone(), same_machine_as: same_machine_as.clone(), facts: facts.clone(), old_conn, pending };
     if let Some(updated) = state.join.registered(&t.token_hash, reg) {
         notify_owner(state, &updated);
     }
+    // 用掉了這件事寫進資料庫之後才把設定交給裝置：重開機不會讓同一行指令再註冊一次。/ The used ticket is stored before
+    // the device gets its configuration: a restart can't let the same command register again.
+    state.join.flushed().await;
     let found = facts.as_ref().map(join::facts_summary).filter(|s| !s.is_empty()).map(|s| format!("; found: {s}")).unwrap_or_default();
     state
         .gateway
@@ -639,15 +716,33 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
             format!("Device {} joined as '{}' with a one-command install by {} (login {username}{found})", if hostname.is_empty() { "?" } else { &hostname }, tunnel.host_friendly_name, user.username),
         )
         .await;
-    if let Some(f) = &facts {
+    config_lines(state, headers, &tunnel, &hold, &username, same_machine_as.as_ref()).await
+}
+
+/// 加入帶來的設定寫進通道：登入帳號（沒有就加，通道沒有預設帳號就設成它）、連線方式、腳本偵測到的環境。新的通道
+/// 註冊時就寫，已經有的通道等驗證通過（[`join::Pending`]）。
+/// The settings a join brings, written to the tunnel: the login account (added when missing; the default when there is
+/// none), the way in, what the script found. A new tunnel gets them at registration, an existing one once verified.
+async fn apply_settings(state: &AppState, tunnel: &db::tunnels::Tunnel, owner_id: i64, p: &join::Pending) -> DeviceResult<()> {
+    let existing = db::tunnels::usernames_for_tunnel(&state.db, tunnel.id).await.map_err(internal)?;
+    let uid = match existing.iter().find(|u| u.username == p.username) {
+        Some(u) => u.id,
+        None => {
+            let u = db::tunnels::username_create(&state.db, owner_id, tunnel.id, &p.username).await.map_err(internal)?;
+            notify::tunnel_users(state, tunnel, "TUNNEL-USERNAMES-UPDATED", &format!("Usernames updated for tunnel '{}'", tunnel.host_friendly_name)).await.map_err(internal)?;
+            u.id
+        }
+    };
+    if tunnel.default_username_id.is_none() {
+        db::tunnels::set_default_username(&state.db, tunnel.id, Some(uid)).await.map_err(internal)?;
+    }
+    if let Some(f) = &p.facts {
         let _ = db::device_install::record_join_facts(&state.db, tunnel.id, &f.to_string()).await;
     }
-    // 怎麼加進來的：腳本實際裝的方式（自動但沒有 python3 = 只走 SSH 的 port），舊腳本沒說就用這張票選的（重新加入就覆蓋）。
-    // How it was added: what the script actually installed (automatic without python3 = the SSH port only), else
-    // this ticket's way (a rejoin overwrites it).
-    let installed = facts.as_ref().and_then(|f| f.get("transport")).and_then(Value::as_str).filter(|w| matches!(*w, "ssh" | "websocket" | "auto"));
-    db::tunnels::set_way_in(&state.db, tunnel.id, installed.unwrap_or(&t.transport)).await.map_err(internal)?;
-    config_lines(state, headers, &tunnel, &hold, &username, same_machine_as.as_ref()).await
+    db::tunnels::set_way_in(&state.db, tunnel.id, &p.way_in).await.map_err(internal)?;
+    state.device_keys.kick(tunnel.id);
+    notify::tunnel_updated(state, tunnel).await.map_err(internal)?;
+    Ok(())
 }
 
 /// 註冊的回答（`GET …/config` 再拿一次也是這些）：隧道、安裝代號、gateway、服務金鑰、host key、網址。
@@ -710,12 +805,49 @@ async fn create_tunnel(state: &AppState, user_id: i64, base: &str, key: &str, de
     Err((StatusCode::CONFLICT, "Could not reserve a tunnel; run the command again.".into()))
 }
 
+/// 裝置資訊重新問一次（在線才問）。/ Ask the device facts again (when online).
+async fn refresh_facts(state: &AppState, tunnel_id: i64) {
+    if !state.config.device_probe_on() {
+        return;
+    }
+    let Ok(Some(t)) = db::tunnels::by_id(&state.db, tunnel_id).await else { return };
+    let Ok(port) = u16::try_from(t.reverse_port) else { return };
+    let Some(live) = state.status.endpoints().get(&port).cloned() else { return };
+    let peer_public = live.ip.parse::<std::net::IpAddr>().is_ok_and(|ip| crate::geoip::scope(ip) == crate::geoip::Scope::Public);
+    let state = state.clone();
+    tokio::spawn(async move {
+        crate::device_info::refresh(&state, &t, port, peer_public).await;
+    });
+}
+
+/// 票登記的通道不見了（或換了 port）。/ The ticket's tunnel is gone (or its port changed).
+const TUNNEL_GONE: &str = "The tunnel this command registered was deleted in Telepy (or its port changed), so it was not checked.";
+
 /// 推進進度：隧道連上 → 已連線，並在背景試登入一次（每張票同時只跑一個）。
 /// Move the ticket forward: tunnel up → connected, then one background test login at a time.
 async fn advance(state: &AppState, t: Ticket) -> Ticket {
     let (Some(port), Some(username)) = (t.reverse_port, t.username.clone()) else { return t };
     if !matches!(t.phase, Phase::Registered | Phase::Connected) {
         return t;
+    }
+    // 票登記的那條通道還在、port 也還是那個嗎（刪掉之後 port 可能給了別人的通道）。/ Is the ticket's tunnel still
+    // there on the same port (once deleted, its port may belong to someone else's tunnel)?
+    let same = match t.tunnel_id {
+        Some(id) => match db::tunnels::by_id(&state.db, id).await {
+            Ok(row) => row.is_some_and(|tn| tn.reverse_port == port),
+            // 查不到（資料庫忙）不算不見：下次再看。/ A failed read is not "gone": look again next time.
+            Err(_) => return t,
+        },
+        None => false,
+    };
+    if !same {
+        return match state.join.set_phase(&t.token_hash, Phase::Failed, Some(TUNNEL_GONE.to_string())) {
+            Some(u) => {
+                notify_owner(state, &u);
+                u
+            }
+            None => t,
+        };
     }
     // 重新加入一條在線的通道：登記時那條舊連線不算，要等換上的新服務連上。/ A rejoin of an online tunnel: the old
     // connection does not count; wait for the replacement's.
@@ -724,8 +856,10 @@ async fn advance(state: &AppState, t: Ticket) -> Ticket {
         return t;
     }
     let mut current = t.clone();
+    // 重開機後才驗證的重新加入：那句說明留著。/ A rejoin checked after a restart keeps its note.
+    let resumed = t.detail.clone().filter(|d| d == join::RESUMED_NOTE);
     if t.phase == Phase::Registered {
-        if let Some(u) = state.join.set_phase(&t.token_hash, Phase::Connected, None) {
+        if let Some(u) = state.join.set_phase(&t.token_hash, Phase::Connected, resumed.clone()) {
             notify_owner(state, &u);
             current = u;
         }
@@ -736,16 +870,35 @@ async fn advance(state: &AppState, t: Ticket) -> Ticket {
         let tunnel_id = t.tunnel_id;
         tokio::spawn(async move {
             let result = tokio::time::timeout(VERIFY_TIMEOUT, crate::ssh::device::connect(&state, &username, port)).await;
-            let (phase, detail) = match result {
-                Ok(Ok(_conn)) => (Phase::Verified, None),
+            let (mut phase, mut detail) = match result {
+                Ok(Ok(_conn)) => (Phase::Verified, resumed),
                 Ok(Err(e)) => (Phase::Failed, Some(join::explain_login_error(&format!("{e:#}"), &username))),
                 Err(_) => (Phase::Failed, Some(join::explain_login_error("timed out", &username))),
             };
+            // 通過了：已經有的通道這時才改設定。/ Verified: only now does an existing tunnel take the new settings.
+            if phase == Phase::Verified {
+                if let (Some(p), Some(id)) = (state.join.take_pending(&hash), tunnel_id) {
+                    let applied = match db::tunnels::by_id(&state.db, id).await {
+                        Ok(Some(tn)) => apply_settings(&state, &tn, tn.user_id, &p).await.map_err(|(_, m)| m),
+                        Ok(None) => Err(TUNNEL_GONE.to_string()),
+                        Err(e) => Err(e.to_string()),
+                    };
+                    match applied {
+                        // 帳號可能是這時才有的：裝置資訊重新問一次，不等明天的例行檢查。/ The login account may exist
+                        // only now: ask for the device facts again instead of waiting for tomorrow's pass.
+                        Ok(()) => refresh_facts(&state, id).await,
+                        Err(m) => (phase, detail) = (Phase::Failed, Some(m)),
+                    }
+                }
+            }
+            // 先記結果再解鎖：同時來的查詢不會再登入一次。/ Record the result before unlocking, so a lookup at the same
+            // moment doesn't log in again.
+            let updated = state.join.set_phase(&hash, phase, detail.clone());
             state.join.end_verify(&hash);
-            if let Some(u) = state.join.set_phase(&hash, phase, detail.clone()) {
-                let msg = match &detail {
-                    None => format!("One-command join of '{}' verified: Telepy logged in as {username}", u.tunnel_name.as_deref().unwrap_or("?")),
-                    Some(d) => format!("One-command join of '{}' failed: {d}", u.tunnel_name.as_deref().unwrap_or("?")),
+            if let Some(u) = updated {
+                let msg = match (phase, &detail) {
+                    (Phase::Verified, _) => format!("One-command join of '{}' verified: Telepy logged in as {username}", u.tunnel_name.as_deref().unwrap_or("?")),
+                    (_, d) => format!("One-command join of '{}' failed: {}", u.tunnel_name.as_deref().unwrap_or("?"), d.as_deref().unwrap_or("?")),
                 };
                 state.gateway.event("join", None, u16::try_from(port).ok(), tunnel_id, msg).await;
                 notify_owner(&state, &u);
@@ -766,11 +919,23 @@ async fn advance(state: &AppState, t: Ticket) -> Ticket {
 
 #[utoipa::path(get, path = "/api/join/{token}/status", tag = "Device join", params(("token" = String, Path, description = "Join token"), ("soft" = Option<String>, Query, description = "1 = always 200 with STATUS=<code> first")), responses((status = 200, description = "KEY=value lines: PHASE (waiting | registered | connected | verified | failed), DETAIL, TUNNEL_ID, TRANSPORT (the way the command asks for: ssh | websocket | auto)", content_type = "text/plain", body = String), (status = 404, description = "ERROR=…", content_type = "text/plain", body = String)))]
 async fn device_status(State(state): State<AppState>, Path(token): Path<String>, Query(q): SoftQuery) -> Response {
+    status_with(&state, &token, join::wants_soft(&q)).await
+}
+
+#[utoipa::path(post, path = "/api/join/status", tag = "Device join", params(("soft" = Option<String>, Query, description = "1 = always 200 with STATUS=<code> first")), request_body = super::schemas::JoinTokenBody, responses((status = 200, description = "The same KEY=value lines as `GET /api/join/{token}/status`", content_type = "text/plain", body = String), (status = 400, description = "ERROR=… (no token)", content_type = "text/plain", body = String), (status = 404, description = "ERROR=…", content_type = "text/plain", body = String)))]
+async fn status_by_body(State(state): State<AppState>, Query(q): SoftQuery, raw: Bytes) -> Response {
     let soft = join::wants_soft(&q);
-    let Some(t) = state.join.by_token(&token) else {
+    match device_body(&raw).as_ref().and_then(body_token) {
+        Some(token) => status_with(&state, &token, soft).await,
+        None => device_error(StatusCode::BAD_REQUEST, NO_TOKEN, soft),
+    }
+}
+
+async fn status_with(state: &AppState, token: &str, soft: bool) -> Response {
+    let Some(t) = state.join.by_token(token) else {
         return device_error(StatusCode::NOT_FOUND, "This join command is invalid or has expired.", soft);
     };
-    let t = advance(&state, t).await;
+    let t = advance(state, t).await;
     let phase = serde_json::to_value(t.phase).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
     answer(
         StatusCode::OK,

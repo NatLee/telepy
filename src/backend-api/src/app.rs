@@ -133,7 +133,12 @@ pub fn build(state: AppState) -> Router {
         // no framing at all (the backend's only page is Swagger UI). A header a handler set itself is kept.
         .layer(SetResponseHeaderLayer::if_not_present(header::X_CONTENT_TYPE_OPTIONS, header::HeaderValue::from_static("nosniff")))
         .layer(SetResponseHeaderLayer::if_not_present(header::X_FRAME_OPTIONS, header::HeaderValue::from_static("DENY")))
-        .layer(TraceLayer::new_for_http())
+        // 請求的 span 只記方法與路徑，路徑裡的加入 token 遮掉（舊腳本把它放在網址裡；debug 等級會寫進 log）。
+        // The request span carries the method and the path only, with join tokens masked (older scripts put them in
+        // the URL, and the debug level writes spans to the log).
+        .layer(TraceLayer::new_for_http().make_span_with(|req: &axum::http::Request<axum::body::Body>| {
+            tracing::debug_span!("request", method = %req.method(), path = %crate::join::redact_tokens(req.uri().path()))
+        }))
         .with_state(state)
 }
 
