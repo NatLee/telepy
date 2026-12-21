@@ -288,6 +288,7 @@ async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson
     )
     .await
     .map_err(unique_error)?;
+    port_changed_hands(&state, t.reverse_port, "a new tunnel took this reverse port").await;
     if seed {
         super::device_keys::seed_key_list(&state, t.id, user.id).await?;
     }
@@ -403,6 +404,25 @@ async fn identity_changed(state: &AppState, user: &User, old: &Tunnel, new: &Tun
         state.gateway.event("reverse_port_changed", None, port, Some(new.id), msg).await;
     }
     state.gateway.disconnect_tunnel_because(new.id, if key_changed { "device key changed" } else { "reverse port changed" }).await;
+    if port_changed {
+        port_changed_hands(state, old.reverse_port, "the tunnel moved to another reverse port").await;
+        port_changed_hands(state, new.reverse_port, "the tunnel moved to this reverse port").await;
+    } else {
+        // 只換了裝置金鑰：port 還是這條通道的，但後面可能是另一台機器，池裡的連線重新握手。/ Only the device key changed:
+        // the port is still this tunnel's, but another machine may be behind it, so pooled connections shake hands again.
+        state.pool.port_changed_hands(new.reverse_port);
+    }
+}
+
+/// 這個 port 換了主人（通道刪了、通道換了號碼、新通道拿到它）：上面的轉發全部斷開（不管誰開的），池裡的連線全部退休（#734）。
+/// 一個地方做完，三種情況都叫它。/ This port changed hands (its tunnel deleted, the tunnel's number changed, a new tunnel
+/// took it): every forward on it is disconnected (whoever opened it) and every pooled connection retires (#734). One
+/// place for all three cases.
+pub(crate) async fn port_changed_hands(state: &AppState, port: i64, reason: &str) {
+    if let Ok(p) = u16::try_from(port) {
+        state.gateway.close_port(p, reason).await;
+    }
+    state.pool.port_changed_hands(port);
 }
 
 #[utoipa::path(put, path = "/api/reverse/server/keys/{id}", tag = "Reverse Server Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::TunnelWrite, responses((status = 200, body = super::schemas::Tunnel), (status = 403, description = "Needs EDIT permission; a new device key or reverse port needs owner / ADMIN and, with a second factor, `reauth` (reauth_required)", body = super::schemas::MfaError), (status = 404, body = super::schemas::ErrorBody)))]
@@ -719,6 +739,9 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
     steps.end("telepy", "done", json!({ "ai_sessions": ai_closed, "revoked": revoked, "detached": detached }));
     steps.start("disconnect", json!({}));
     let disconnected = state.gateway.disconnect_tunnel(t.id).await;
+    // 通道金鑰的連線斷了之後，這個 port 上別人開的轉發（擁有者的個人金鑰）與池裡的連線也不留。/ After the tunnel key's
+    // connection is gone, forwards others opened on this port (the owner's personal key) and pooled connections go too.
+    port_changed_hands(&state, t.reverse_port, "the tunnel was deleted").await;
     steps.end("disconnect", "done", json!({ "was_connected": disconnected > 0 }));
     tracing::info!(tunnel = t.id, name = %t.host_friendly_name, keys_left = cleanup.keys_left, revoked, detached, ai_closed, disconnected, "tunnel deleted");
     state.hub.notify_users(

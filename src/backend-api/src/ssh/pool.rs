@@ -732,6 +732,18 @@ impl DevicePool {
         }
     }
 
+    /// 這個 port 換了主人（通道刪了、通道換了 port 或裝置金鑰、新通道拿到它）：池裡的連線屬於握手當時擁有這個 port 的通道，
+    /// 主人一換就全部退休（#734）。不然一條已經認證過的連線，會被下一條通道拿去對另一台機器做事（讀寫金鑰檔、開終端機）。
+    /// This port changed hands (its tunnel deleted, the tunnel's port or device key changed, a new tunnel took it): pooled
+    /// connections belong to the tunnel that owned the port when they shook hands, so all of them retire once the owner
+    /// changes (#734). Otherwise an authenticated connection would serve the next tunnel against another machine
+    /// (reading and writing key files, opening terminals).
+    pub fn port_changed_hands(&self, reverse_port: i64) {
+        self.retire_port(reverse_port);
+        // 記著的登入 shell 也是舊機器的。/ The login shells remembered are the old machine's too.
+        self.login_shells.retain(|(port, _), _| *port != reverse_port);
+    }
+
     pub async fn run_reaper(self: Arc<Self>) {
         loop {
             tokio::time::sleep(REAP_INTERVAL).await;

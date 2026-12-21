@@ -671,6 +671,21 @@ impl Gateway {
 
     /// 同 [`Self::disconnect_tunnel`]，自己給斷線原因（例：裝置金鑰換了，舊金鑰的連線不留）。
     /// As [`Self::disconnect_tunnel`] with its own reason (e.g. the device key changed; the old key's connection goes).
+    /// 斷開這個 port 上每一條轉發（含備援），不管是用通道金鑰還是擁有者的個人金鑰開的：port 換了主人（通道刪了、換了號碼），
+    /// 留著的轉發會讓下一個主人的連線接到舊的機器上（#734）。/ Disconnect every forward on this port (standbys included),
+    /// whether opened with the tunnel key or the owner's personal key: once the port changes hands (its tunnel deleted,
+    /// its number changed), a forward left behind would connect the next owner's sessions to the old machine (#734).
+    pub async fn close_port(&self, port: u16, reason: &str) -> usize {
+        let mut handles: HashMap<u64, Handle> = HashMap::new();
+        for f in self.forwards.iter().chain(self.standby.iter()).filter(|f| *f.key() == port) {
+            handles.entry(f.conn_id).or_insert_with(|| f.handle.clone());
+        }
+        for h in handles.values() {
+            let _ = h.disconnect(Disconnect::ByApplication, reason.into(), String::new()).await;
+        }
+        handles.len()
+    }
+
     pub async fn disconnect_tunnel_because(&self, tunnel_id: i64, reason: &str) -> usize {
         let mut handles: HashMap<u64, Handle> = HashMap::new();
         for f in self.forwards.iter().chain(self.standby.iter()) {

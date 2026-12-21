@@ -128,6 +128,7 @@ async fn create_key(State(state): State<AppState>, _user: AuthUser, Path(token):
     .await
     .map_err(|e| if is_unique_violation(&e) { ApiError::bad_request(crate::error::db_error_message(&e)) } else { ApiError::from(e) })?;
     state.tokens.remove_issue_token(&token);
+    crate::api::tunnels::port_changed_hands(&state, t.reverse_port, "a new tunnel took this reverse port").await;
     if seed {
         super::device_keys::seed_key_list(&state, t.id, user.id).await?;
     }
