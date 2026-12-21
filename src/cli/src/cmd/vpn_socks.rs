@@ -48,6 +48,48 @@ pub(super) fn dies_with_us(c: &mut Command) {
     let _ = c;
 }
 
+/// Windows：子程序放進一個「這個 telepy 結束就全部結束」的 job（kill-on-close）。Windows 沒有 Linux 的父程序死亡訊號，
+/// 被硬殺（工作管理員、`Stop-Process -Force`）的 telepy 收不了尾，它的 `ssh -D` 以前會一直開著 SOCKS port；job 的
+/// handle 是這個程序開的，程序一結束系統就關掉它，裡面的程序跟著結束。其他系統什麼都不做（Linux 見
+/// [`dies_with_us`]）。/ Windows: the child goes into a job that ends everything in it when this telepy ends
+/// (kill-on-close). Windows has no parent-death signal like Linux, and a hard-killed telepy (Task Manager,
+/// `Stop-Process -Force`) cannot clean up, so its `ssh -D` used to keep the SOCKS port open; the job's handle belongs
+/// to this process, the system closes it when the process ends, and what is in the job ends with it. A no-op
+/// elsewhere (Linux: [`dies_with_us`]).
+pub(super) fn tie_to_us(child: &std::process::Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE};
+        static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        let job = *JOB.get_or_init(|| {
+            // SAFETY: a new unnamed job with default security; the limit struct is zeroed, its flag set, and passed with
+            // its exact size. The handle is kept for the life of the process on purpose (closing it is what ends the job).
+            unsafe {
+                let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if h.is_null() {
+                    return 0;
+                }
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let size = u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>()).unwrap_or(0);
+                if SetInformationJobObject(h, JobObjectExtendedLimitInformation, std::ptr::from_ref(&info).cast(), size) == 0 {
+                    return 0;
+                }
+                h as usize
+            }
+        });
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        // SAFETY: both handles are live: the job's for the whole process, the child's while `child` is borrowed.
+        let tied = job != 0 && unsafe { AssignProcessToJobObject(job as windows_sys::Win32::Foundation::HANDLE, child.as_raw_handle() as windows_sys::Win32::Foundation::HANDLE) } != 0;
+        if !tied && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eoutln!("{}", ui::stamped("  Could not tie ssh to telepy (Windows job object): if telepy is killed, end the ssh it started yourself."));
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = child;
+}
+
 /// `--carrier` 的本機轉接：特權那一半連到 127.0.0.1 的這個 port、先送 32 位元組的通行碼（存在只有這個帳號讀得到的
 /// 檔案），這裡再開一條 SSH 在裝置上找並啟動 carrier 的 agent，兩邊對接。引擎一次只用一條、斷了會再連；每條連線
 /// 各有自己的 thread（[`agent_bridge_conn`]），所以一條卡住的 ssh 擋不住下一條。
@@ -194,6 +236,7 @@ pub(crate) fn agent_bridge_conn(seq: u64, mut conn: std::net::TcpStream, expecte
     let mut cmd = make();
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let Ok(mut child) = cmd.spawn() else { return };
+    tie_to_us(&child);
     let (Some(mut cin), Some(mut cout), Some(err), Ok(mut back), Ok(mine), Ok(ctl)) = (child.stdin.take(), child.stdout.take(), child.stderr.take(), conn.try_clone(), conn.try_clone(), conn.try_clone()) else {
         let _ = child.kill();
         let _ = child.wait();
@@ -424,6 +467,7 @@ static SSH_FULL: std::sync::Mutex<vpn::FullSpell> = std::sync::Mutex::new(vpn::F
 /// 開一條 `ssh -D`，等它的 SOCKS port 能連（最多 30 秒）。/ Start one `ssh -D` and wait until its SOCKS port answers.
 pub(super) fn start_socks(mut cmd: Command, port: u16) -> std::result::Result<std::process::Child, String> {
     let mut ssh = cmd.stderr(std::process::Stdio::piped()).spawn().map_err(|e| format!("cannot run ssh (is OpenSSH installed?): {e}"))?;
+    tie_to_us(&ssh);
     // ssh 每條連不上的轉送都印一行（程式已經收到「連線被拒」，VPN 也說了）；裝置不准轉送要說清楚。
     // ssh prints a line per refused forward (the program got "connection refused" and the VPN said so); a device that
     // forbids forwarding is spelled out.
