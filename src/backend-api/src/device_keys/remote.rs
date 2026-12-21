@@ -59,6 +59,9 @@ pub struct AuthorizedKeysFile {
     /// No snapshot: the panel shows the file the account normally reads, and another file opened on the side (an
     /// administrator's own `authorized_keys`) must not replace it.
     quiet: bool,
+    /// 讀到的檔是 UTF-16 或帶 BOM：內容不變也要寫回成不帶 BOM 的 UTF-8（sshd 才讀得懂）。/ The file read was UTF-16 or
+    /// had a BOM: written back as UTF-8 without a BOM even when the keys are right (so sshd can read it).
+    tidy: std::sync::atomic::AtomicBool,
 }
 
 fn is_status(e: &SftpError, code: StatusCode) -> bool {
@@ -208,7 +211,7 @@ impl AuthorizedKeysFile {
             Err(e) if is_status(&e, StatusCode::NoSuchFile) => {
                 let path = format!("{ssh_dir}/{file_name}");
                 let backend = Backend::Sftp { sftp, _lease: lease, posix_rename };
-                return Ok(Self { backend, state: state.clone(), dev, account: username.to_string(), dir: ssh_dir, path, mode: None, in_place, quiet: false });
+                return Ok(Self { backend, state: state.clone(), dev, account: username.to_string(), dir: ssh_dir, path, mode: None, in_place, quiet: false, tidy: Default::default() });
             }
             Err(e) => return Err(e).with_context(|| format!("stat {ssh_dir}")),
         }
@@ -227,7 +230,7 @@ impl AuthorizedKeysFile {
         };
         let dir = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or(ssh_dir);
         let backend = Backend::Sftp { sftp, _lease: lease, posix_rename };
-        Ok(Self { backend, state: state.clone(), dev, account: username.to_string(), dir, path, mode, in_place, quiet: false })
+        Ok(Self { backend, state: state.clone(), dev, account: username.to_string(), dir, path, mode, in_place, quiet: false, tidy: Default::default() })
     }
 
     /// 沒有 SFTP：`locate` 決定的檔案（決定不了 = [`LOCATE_SCRIPT`] 的預設）。/ No SFTP: the file `locate` chose
@@ -238,7 +241,7 @@ impl AuthorizedKeysFile {
         let out = Self::exec_in(state, reverse_port, username, &format!("sh -c {}", crate::tunnel_service::sh_quote(&script))).await.context("locate authorized_keys over exec (no sftp subsystem)")?;
         let (path, exists) = parse_locate(&out).context("locate authorized_keys over exec: unexpected answer")?;
         let dir = path.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_else(|| "/".into());
-        Ok(Self { backend: Backend::Exec, state: state.clone(), dev, account: username.to_string(), dir, path, mode: exists.then_some(0o600), in_place: false, quiet: false })
+        Ok(Self { backend: Backend::Exec, state: state.clone(), dev, account: username.to_string(), dir, path, mode: exists.then_some(0o600), in_place: false, quiet: false, tidy: Default::default() })
     }
 
     /// 開一個 exec channel 跑指令；非 0 結束就報錯（帶 stderr）。/ Run one command on a fresh exec channel.
@@ -252,6 +255,11 @@ impl AuthorizedKeysFile {
             bail!("{}", r.stderr.text.trim().lines().last().unwrap_or("the command failed on the device"));
         }
         Ok(r.stdout.text)
+    }
+
+    /// 讀到的檔要整理成不帶 BOM 的 UTF-8 嗎（見 `tidy`）。/ Whether the file read needs writing back as plain UTF-8.
+    pub fn needs_tidy(&self) -> bool {
+        self.tidy.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// 實際讀 / 寫的檔案路徑。/ The path actually read and written.
@@ -279,7 +287,21 @@ impl AuthorizedKeysFile {
                 if out.len() as u64 > MAX_SIZE {
                     bail!("authorized_keys is larger than {MAX_SIZE} bytes");
                 }
-                out
+                // exec 只用在 POSIX 裝置（Windows 一律 SFTP）：只拿掉可能有的 UTF-8 BOM。/ Exec serves POSIX devices only
+                // (Windows always has SFTP): only a UTF-8 BOM is dropped.
+                // NUL 不會出現在 UTF-8 的金鑰檔裡：有就是混了編碼（UTF-16 接在後面），不讀也不寫。/ A UTF-8 key file has no
+                // NUL: one means mixed encodings (UTF-16 appended), so it is neither read nor written.
+                if out.contains('\0') {
+                    bail!("{} cannot be read: it is in mixed encodings; save it as UTF-8 and try again", self.path);
+                }
+                if let Some(rest) = out.strip_prefix('\u{feff}') {
+                    // exec 的輸出是 lossy 解碼的：有替代字元就不單為了整理寫回。/ Exec output is decoded lossily: with a
+                    // replacement character it is not rewritten just to tidy.
+                    self.tidy.store(!rest.contains('\u{fffd}'), std::sync::atomic::Ordering::Relaxed);
+                    rest.to_string()
+                } else {
+                    out
+                }
             }
             Backend::Sftp { sftp, .. } => {
                 let handle = sftp.open(self.path.as_str(), OpenFlags::READ, FileAttributes::empty()).await.with_context(|| format!("open {}", self.path))?.handle;
@@ -301,7 +323,9 @@ impl AuthorizedKeysFile {
                 .await;
                 let _ = sftp.close(handle.as_str()).await;
                 result?;
-                String::from_utf8_lossy(&buf).into_owned()
+                let (text, tidy) = super::authorized_keys::decode_file(&buf).map_err(|why| anyhow::anyhow!("{} cannot be read: {why}; save it as UTF-8 and try again", self.path))?;
+                self.tidy.store(tidy, std::sync::atomic::Ordering::Relaxed);
+                text
             }
         };
         self.note(Some(text.clone()), self.reported_path());

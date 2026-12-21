@@ -107,6 +107,47 @@ fn looks_like_key_type(t: &str) -> bool {
     t.starts_with("ssh-") || t.starts_with("ecdsa-") || t.starts_with("sk-") || t.starts_with("rsa-")
 }
 
+/// 讀進來的 authorized_keys 位元組 → 文字，以及要不要整理成不帶 BOM 的 UTF-8 寫回。Windows 上常見 PowerShell 寫的檔：
+/// `Out-File` / `>` 在 Windows PowerShell 5.1 寫 UTF-16LE（帶 BOM），`-Encoding utf8` 寫帶 BOM 的 UTF-8。
+/// 規則只有一條：只接受乾淨的編碼。沒有 BOM 也沒有 NUL = UTF-8（照舊，不必整理）；帶 BOM 的 UTF-8 要是合法 UTF-8；UTF-16
+/// （有 BOM，或沒有 BOM 但有 NUL——金鑰檔的 UTF-8 不會有 NUL——依 NUL 在奇偶位置分 LE / BE）要嚴格解得開。要整理的檔解出來
+/// 不能有 NUL；UTF-16 的還必須整份都是 ASCII（PowerShell 寫的金鑰檔就是；接在後面的 UTF-8 解成 UTF-16 一定不是，連換行
+/// 都會變成 U+0A0D，所以沒有任何一行豁免）。不符合 = 混了編碼，Err，絕不寫回。純函式。
+/// authorized_keys bytes → text, and whether to write it back as UTF-8 without a BOM. PowerShell-written files are
+/// common on Windows: `Out-File` / `>` in Windows PowerShell 5.1 write UTF-16LE (with a BOM), `-Encoding utf8` UTF-8
+/// with a BOM. One rule: only clean encodings. No BOM and no NUL = UTF-8 (as before, nothing to tidy); UTF-8 with a BOM
+/// must be valid UTF-8; UTF-16 (a BOM, or none but NULs, which a UTF-8 key file never has; LE or BE by where they sit)
+/// must decode strictly. A file to tidy may hold no NUL, and a UTF-16 one must be ASCII throughout (a PowerShell-written
+/// key file is; UTF-8 appended to it never decodes so, even its line ends become U+0A0D, so no line is exempt). Anything
+/// else = mixed encodings, Err, never written back. Pure.
+pub fn decode_file(bytes: &[u8]) -> Result<(String, bool), String> {
+    let utf16 = |body: &[u8], le: bool| -> Result<String, String> {
+        if !body.len().is_multiple_of(2) {
+            return Err("it reads as UTF-16 but has an odd number of bytes".into());
+        }
+        let units: Vec<u16> = body.chunks(2).map(|c| {
+            let pair = [c.first().copied().unwrap_or(0), c.get(1).copied().unwrap_or(0)];
+            if le { u16::from_le_bytes(pair) } else { u16::from_be_bytes(pair) }
+        }).collect();
+        String::from_utf16(&units).map_err(|_| "it is not clean UTF-16".to_string())
+    };
+    let (text, wide) = match bytes {
+        [0xEF, 0xBB, 0xBF, rest @ ..] => (std::str::from_utf8(rest).map(str::to_string).map_err(|_| "it has a UTF-8 byte-order mark but is not UTF-8".to_string())?, false),
+        [0xFF, 0xFE, rest @ ..] => (utf16(rest, true)?, true),
+        [0xFE, 0xFF, rest @ ..] => (utf16(rest, false)?, true),
+        _ if bytes.contains(&0) => {
+            let odd = bytes.iter().skip(1).step_by(2).filter(|b| **b == 0).count();
+            let even = bytes.iter().step_by(2).filter(|b| **b == 0).count();
+            (utf16(bytes, odd >= even)?, true)
+        }
+        _ => return Ok((String::from_utf8_lossy(bytes).into_owned(), false)),
+    };
+    if text.contains('\0') || (wide && !text.is_ascii()) {
+        return Err("it is in mixed encodings (UTF-8 added to a UTF-16 file, or the other way round)".into());
+    }
+    Ok((text, true))
+}
+
 pub fn parse_authorized_keys(content: &str) -> Vec<AuthorizedLine> {
     content
         .lines()
@@ -276,6 +317,53 @@ pub fn managed_comment(username: &str, key_name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// PowerShell 寫的各種編碼都讀得出同一份內容（要整理），第一把金鑰也認得；混了編碼的拒絕。/ Every encoding PowerShell
+    /// writes reads back as the same text (to be tidied), the first key included; mixed encodings are refused.
+    #[test]
+    fn powershell_encodings_are_read() {
+        let text = "# keys\r\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl a@b\r\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJm c@d\r\n";
+        let le: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let be: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        assert_eq!(super::decode_file(text.as_bytes()), Ok((text.to_string(), false)), "plain UTF-8 stays as it is");
+        let cases: Vec<Vec<u8>> = vec![
+            [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat(),
+            [&[0xFF, 0xFE][..], &le].concat(),
+            [&[0xFE, 0xFF][..], &be].concat(),
+            le.clone(),
+            be.clone(),
+        ];
+        for bytes in cases {
+            let (got, tidy) = super::decode_file(&bytes).unwrap();
+            assert_eq!(got, text, "{:?}", bytes.get(..6));
+            assert!(tidy);
+            let keys = super::parse_authorized_keys(&got).into_iter().filter(|l| l.key.is_some()).count();
+            assert_eq!(keys, 2);
+        }
+        // 混了編碼的都拒絕，不會寫壞：UTF-16 後面接 UTF-8（長度單、雙都試）、帶 BOM 的 UTF-8 後面接 UTF-16。/ Mixed
+        // encodings are all refused, never written over: UTF-8 after UTF-16 (odd and even lengths), UTF-16 after a
+        // UTF-8 file with a BOM.
+        let k = |c: char| format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJ{c} e@f\r\n");
+        let five: Vec<u8> = (0..5).flat_map(|i| k(char::from(b'a' + i)).encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>()).collect();
+        for tail in [k('x'), k('x').trim_end().to_string() + "\n"] {
+            let bom = [&[0xFF, 0xFE][..], &five, tail.as_bytes()].concat();
+            assert!(super::decode_file(&bom).is_err(), "even and odd tails, with a BOM");
+            let bare = [&five[..], tail.as_bytes()].concat();
+            assert!(super::decode_file(&bare).is_err(), "even and odd tails, no BOM");
+        }
+        let utf8_then_16 = [&[0xEF, 0xBB, 0xBF][..], k('a').as_bytes(), &k('b').encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>()].concat();
+        assert!(super::decode_file(&utf8_then_16).is_err());
+        // 最後一行沒有換行的 UTF-16 註解，後面接 UTF-8 的 "\r\n" + 金鑰：CRLF 解成 U+0A0D，金鑰會藏進註解。/ A UTF-16
+        // comment without a last line end, then UTF-8 "\r\n" + a key: CRLF decodes as U+0A0D, hiding the key in the comment.
+        let hidden = [&[0xFF, 0xFE][..], &"# last".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>(), b"\r\n", k('z').as_bytes()].concat();
+        assert!(super::decode_file(&hidden).is_err());
+        assert_eq!(super::decode_file(b""), Ok((String::new(), false)));
+        // UTF-8（有 BOM 也一樣）本來就能有非 ASCII 的註解。/ UTF-8 (with a BOM too) may carry non-ASCII comments.
+        let cjk = "# 鑰匙\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl 小明\n";
+        assert_eq!(super::decode_file(&[&[0xEF, 0xBB, 0xBF][..], cjk.as_bytes()].concat()), Ok((cjk.to_string(), true)));
+        let wide: Vec<u8> = [&[0xFF, 0xFE][..], &cjk.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>()].concat();
+        assert!(super::decode_file(&wide).is_err(), "UTF-16 must be ASCII throughout");
+    }
+
     use super::*;
 
     const ED: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHAgjb8hhCbQ4/2TIVTp6pRlUi97oIezKoHrwtI5hIDU alice@laptop";

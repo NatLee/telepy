@@ -71,14 +71,39 @@ export type DeviceOs = "unix" | "windows";
 export function authorizeKeysCommand(keys: string[], os: DeviceOs): string {
     if (keys.length === 0) return "";
     if (os === "windows") {
+        // 整份讀進來（ReadAllText 照 BOM 解碼：Windows PowerShell 的 Out-File / `>` 寫 UTF-16，`-Encoding utf8` 帶 BOM），
+        // 寫回不帶 BOM 的 UTF-8（sshd 讀得懂）。Add-Content 會把 ASCII 接在 UTF-16 後面，BOM 也會遮住第一把金鑰。
+        // Read whole (ReadAllText follows a BOM: Windows PowerShell's Out-File / `>` write UTF-16, `-Encoding utf8` a
+        // BOM), written back as UTF-8 without a BOM (what sshd reads). Add-Content would append ASCII to UTF-16, and a BOM
+        // hides the first key.
+        // 整段包成一個 scriptblock、遇錯就停：讀不到檔時絕不寫回一份空的（$ErrorActionPreference 也不會留在使用者的視窗）。
+        // 沒有 BOM 但有 NUL 的是 UTF-16。/ One script block that stops on any error: a file that could not be read is never
+        // written back empty (and $ErrorActionPreference does not stay in the person's window). NULs without a BOM = UTF-16.
         return [
+            `& {`,
+            `$ErrorActionPreference = 'Stop'`,
             `$f = "$env:USERPROFILE\\.ssh\\authorized_keys"`,
-            `New-Item -ItemType Directory -Force -Path (Split-Path $f) | Out-Null`,
-            `if (-not (Test-Path $f)) { New-Item -ItemType File -Path $f | Out-Null }`,
-            `$raw = [IO.File]::ReadAllText($f); if ($raw.Length -gt 0 -and -not $raw.EndsWith("\`n")) { Add-Content -Path $f -Value '' }`,
+            `New-Item -ItemType Directory -Force -Path (Split-Path -LiteralPath $f) | Out-Null`,
+            `$raw = ''`,
+            `if (Test-Path -LiteralPath $f) {`,
+            `    $b = [IO.File]::ReadAllBytes($f); $enc = $null; $skip = 0`,
+            `    if ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) { $enc = New-Object Text.UTF8Encoding($false, $true); $skip = 3 }`,
+            `    elseif ($b.Length -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) { $enc = New-Object Text.UnicodeEncoding($false, $false, $true); $skip = 2 }`,
+            `    elseif ($b.Length -ge 2 -and $b[0] -eq 0xFE -and $b[1] -eq 0xFF) { $enc = New-Object Text.UnicodeEncoding($true, $false, $true); $skip = 2 }`,
+            `    elseif ($b -contains 0) { $odd = 0; $even = 0; for ($i = 0; $i -lt $b.Length; $i++) { if ($b[$i] -eq 0) { if ($i % 2) { $odd++ } else { $even++ } } }; $enc = New-Object Text.UnicodeEncoding(($odd -lt $even), $false, $true) }`,
+            `    if (-not $enc) { $raw = [Text.Encoding]::UTF8.GetString($b) } else {`,
+            `        $mixed = "$f is in mixed encodings: save it as UTF-8 first"`,
+            `        if (($enc -is [Text.UnicodeEncoding]) -and (($b.Length - $skip) % 2)) { throw $mixed }`,
+            `        $raw = $enc.GetString($b, $skip, $b.Length - $skip)`,
+            `        if ($raw.Contains([string][char]0) -or (($enc -is [Text.UnicodeEncoding]) -and $raw -cmatch '[^\\x00-\\x7F]')) { throw $mixed }`,
+            `    }`,
+            `}`,
+            `$lines = @(if ($raw) { $raw.TrimEnd("\`r", "\`n") -split "\`r?\`n" })`,
             `foreach ($k in @(`,
             keys.map((k) => `    ${psQuote(k)}`).join(",\n"),
-            `)) { if (-not (Select-String -Path $f -SimpleMatch -Quiet -Pattern $k)) { Add-Content -Path $f -Value $k } }`,
+            `)) { if (-not ($lines | Where-Object { $_.Contains($k) })) { $lines += $k } }`,
+            `[IO.File]::WriteAllText($f, (($lines -join "\`n") + "\`n"), (New-Object Text.UTF8Encoding $false))`,
+            `}`,
         ].join("\n");
     }
     return [

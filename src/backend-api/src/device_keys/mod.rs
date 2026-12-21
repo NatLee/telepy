@@ -1025,7 +1025,10 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
         }
     }
     db::device_keys::installed_insert_many(&state.db, tunnel.id, &records, &path).await?;
-    if let Some(new) = &plan.content {
+    // 金鑰沒變但檔案是 UTF-16 或帶 BOM：照樣寫回成不帶 BOM 的 UTF-8，sshd 才讀得懂。/ The keys are right but the file is
+    // UTF-16 or has a BOM: written back as UTF-8 without a BOM all the same, so sshd can read it.
+    let new = plan.content.clone().or_else(|| file.needs_tidy().then(|| content.clone()));
+    if let Some(new) = &new {
         if let Err(e) = file.write(new).await {
             // 寫檔回報失敗，但不一定真的沒寫進去：重新開檔讀一次（同一個物件記著開檔時的狀態，不能用它）。確定不在檔案裡的，
             // 才把這次新記的拿掉；開不了、讀不到就留著紀錄——留著的金鑰之後還移得掉，沒紀錄的就永遠移不掉了。
@@ -1118,7 +1121,7 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
             state.device_keys.record_snapshot_at(Device::of(tunnel), m.account, snap.content.clone(), snap.path.clone());
         }
     }
-    Ok(plan.content.is_some())
+    Ok(new.is_some())
 }
 
 /// Windows 管理員帳號自己的 `~/.ssh/authorized_keys`：放（`add`）或拿掉這條隧道的服務金鑰，並拿掉 `remove`（Telepy 記著寫在
@@ -1151,8 +1154,10 @@ async fn own_file_tidy(state: &AppState, dev: Device, platform: &platform::Platf
             (_, None) => Vec::new(),
         };
         let plan = authorized_keys::plan(&content, &wanted, &managed, &BTreeSet::new());
-        if let Some(new) = &plan.content {
-            file.write(new).await?;
+        // UTF-16 或帶 BOM：金鑰沒變也整理（降級之後 sshd 要讀它）。/ UTF-16 or a BOM: tidied even with the keys unchanged
+        // (sshd reads it after a demotion).
+        if let Some(new) = plan.content.clone().or_else(|| file.needs_tidy().then(|| content.clone())) {
+            file.write(&new).await?;
         }
         anyhow::Ok((path, plan.removed))
     };

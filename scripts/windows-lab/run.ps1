@@ -966,6 +966,51 @@ Step 'Device keys: the shared administrators file on real Windows (a second admi
     "after the demotion: $moved; tpadm2 logs in with the key from $own"
 }
 
+Step 'Device keys (Windows): an authorized_keys file PowerShell wrote (UTF-8 BOM, UTF-16) is read, and written back as plain UTF-8' {
+    # Windows PowerShell 5.1 的 Out-File / `>` 寫 UTF-16LE，`-Encoding utf8` 寫帶 BOM 的 UTF-8。Telepy 照 BOM 讀；寫回
+    # 一律是不帶 BOM 的 UTF-8。/ Windows PowerShell 5.1's Out-File / `>` write UTF-16LE, `-Encoding utf8` UTF-8 with a
+    # BOM. Telepy reads by the BOM and always writes UTF-8 without one.
+    Must ([bool]$script:JoinAdminId) 'no tunnel from the administrator''s join'
+    $t = $script:JoinAdminId
+    $own = 'C:\Users\tpadm2\.ssh\authorized_keys'
+    $plain = [IO.File]::ReadAllText($own)
+    $bare = (($script:LaptopPub -split ' ')[0..1]) -join ' '
+    $audit = { @((Api Get "/api/reverse/server/$t/authorized-keys").accounts) | Where-Object username -eq 'tpadm2' }
+    $sync = { try { Api Post "/api/reverse/server/$t/device-keys/sync" @{} | Out-Null } catch { } }
+    & $audit | Out-Null   # 連線池的連線先在檔案還正常時開好 / the pooled connection opened while the file is plain
+    $seen = @()
+    try {
+        foreach ($c in @(@('UTF-8 with a BOM', (New-Object Text.UTF8Encoding $true)), @('UTF-16LE', [Text.Encoding]::Unicode))) {
+            [IO.File]::WriteAllText($own, $plain, $c[1])
+            # stdin 是空的、有時限：sshd 讀不懂這個檔時 ssh 會改問密碼，不能卡在那裡。/ Empty stdin and a time limit:
+            # when sshd cannot read the file ssh asks for a password instead, which must not hang the step.
+            $login = (TelepyRun @('ssh', 'win-join-admin@tpadm2', '--', 'whoami') 60).Out
+            $acct = & $audit
+            $kinds = @($acct.lines | ForEach-Object { $_.kind })
+            Must ($acct.ok -and $kinds.Count -ge 2 -and $kinds -notcontains 'invalid') "$($c[0]): Telepy read $($acct | ConvertTo-Json -Depth 5 -Compress)"
+            $seen += "$($c[0]): Telepy reads $($kinds -join ', '); Windows' sshd logs tpadm2 in: $([bool]($login -match 'tpadm2'))"
+        }
+        # 這時檔案是 UTF-16、金鑰都對：同步照樣把它整理成不帶 BOM 的 UTF-8。/ Now the file is UTF-16 with the right keys:
+        # the sync tidies it into UTF-8 without a BOM all the same.
+        $clean = { $b = [IO.File]::ReadAllBytes($own); -not ($b.Length -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) -and -not ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB) -and $b -notcontains 0 }
+        WaitFor 'the UTF-16 file tidied' 20 { & $sync; if (& $clean) { 'tidied' } else { Start-Sleep 5; $null } } | Out-Null
+        $seen += 'UTF-16 with the right keys: the sync wrote it back as plain UTF-8'
+        # 受管的那行拿掉、存成 UTF-16：同步把它加回來，整份寫成不帶 BOM 的 UTF-8。/ The managed line taken out and the
+        # file saved as UTF-16: the sync adds it back and writes the whole file as UTF-8 without a BOM.
+        $without = (($plain -split "`r?`n") | Where-Object { $_ -and -not $_.Contains(($bare -split ' ')[1]) }) -join "`n"
+        [IO.File]::WriteAllText($own, $without + "`n", [Text.Encoding]::Unicode)
+        WaitFor 'the key written back' 20 { & $sync; $b = [IO.File]::ReadAllBytes($own); if ([Text.Encoding]::UTF8.GetString($b).Contains(($bare -split ' ')[1])) { 'back' } else { Start-Sleep 5; $null } } | Out-Null
+        $b = [IO.File]::ReadAllBytes($own)
+        Must (-not ($b.Length -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) -and -not ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB) -and $b -notcontains 0) "written back with a BOM or as UTF-16: $(($b[0..7] | ForEach-Object { '{0:X2}' -f $_ }) -join ' ')"
+        $who = TelepyRun @('ssh', 'win-join-admin@tpadm2', '--', 'whoami') 60
+        Must ($who.Code -eq 0 -and $who.Out -match 'tpadm2') "telepy ssh as tpadm2 after the rewrite: $($who.Out)"
+        $seen += 'rewritten from UTF-16 as plain UTF-8 (no BOM), and tpadm2 logs in'
+    } finally {
+        if ([IO.File]::ReadAllBytes($own) -contains 0) { [IO.File]::WriteAllText($own, $plain, (New-Object Text.UTF8Encoding $false)) }
+    }
+    $seen -join "`n"
+}
+
 Step 'Device install (Windows): the survey lists an administrator''s join (boot task) as its own, nothing to rename or tidy' {
     Must ([bool]$script:JoinAdminId) 'no tunnel from the administrator''s join'
     $v = $null
