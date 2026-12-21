@@ -264,14 +264,16 @@ fn physical_first(lan: Vec<Network>) -> Vec<Network> {
 /// 用哪條連線跑：自己登入一次（每天那次）或連線池（立即重新整理）。/ Own login (the daily probe) or the pool (refresh now).
 enum Via<'a> {
     Own(&'a device::DeviceConn),
-    Pool { state: &'a AppState, port: i64, username: &'a str },
+    /// 拿著的 lease：每個指令的 session 都跟它同一個世代（`DevicePool::session_channel_as`），port 中途換了主人就停。
+    /// The lease held: every command's session is in its generation, so a port changing hands midway stops it.
+    Pool { state: &'a AppState, lease: &'a crate::ssh::pool::Lease },
 }
 
 impl Via<'_> {
     async fn run(&self, cmd: &str) -> String {
         match self {
             Via::Own(conn) => run_cmd(conn, cmd).await,
-            Via::Pool { state, port, username } => match state.pool.session_channel(state, *port, username).await {
+            Via::Pool { state, lease } => match state.pool.session_channel_as(state, lease).await {
                 Ok((lease, ch)) => {
                     let out = crate::ssh::exec::run_on(ch, cmd, EXEC_TIMEOUT, EXEC_OUTPUT).await.map(|r| r.stdout.text).unwrap_or_default();
                     drop(lease);
@@ -314,7 +316,7 @@ pub async fn probe(state: &AppState, tunnel: &db::tunnels::Tunnel, ask_public: b
 pub async fn probe_pooled(state: &AppState, tunnel: &db::tunnels::Tunnel, ask_public: bool) -> Result<DeviceInfo, String> {
     let username = login_account(state, tunnel).await?;
     let lease = state.pool.acquire(state, tunnel.reverse_port, &username).await.map_err(|e| format!("cannot log in as {username}: {e:#}"))?;
-    let out = ask(state, tunnel, &Via::Pool { state, port: tunnel.reverse_port, username: &username }, ask_public).await;
+    let out = ask(state, tunnel, &Via::Pool { state, lease: &lease }, ask_public).await;
     drop(lease);
     out
 }

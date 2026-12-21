@@ -247,6 +247,10 @@ impl Backend {
 struct Failure {
     message: String,
     code: Option<&'static str>,
+    /// 這個 port 換了主人（`pool::Superseded`）：socket 用 4005 關掉，跟一開始就遇到一樣（不留著讓每次重新整理再試）。
+    /// The port changed hands (`pool::Superseded`): the socket closes with 4005, as when it happens at the start (not
+    /// left open for every refresh to try again).
+    superseded: bool,
 }
 
 impl Failure {
@@ -258,18 +262,18 @@ impl Failure {
 
     /// 裝置沒回答開 channel 的請求 → `device_not_answering`。/ An unanswered open gets `device_not_answering`.
     fn of(e: &anyhow::Error, what: &str) -> Self {
-        Self { message: format!("{what}: {e:#}"), code: crate::ssh::open::unanswered(e).then_some(crate::ssh::open::ERROR_CODE) }
+        Self { message: format!("{what}: {e:#}"), code: crate::ssh::open::unanswered(e).then_some(crate::ssh::open::ERROR_CODE), superseded: crate::ssh::pool::superseded(e) }
     }
 }
 
 impl From<String> for Failure {
     fn from(message: String) -> Self {
-        Self { message, code: None }
+        Self { message, code: None, superseded: false }
     }
 }
 
 async fn send_error(socket: &mut WebSocket, failure: Failure) -> bool {
-    let Failure { message, code } = failure;
+    let Failure { message, code, .. } = failure;
     let mut data = json!({ "status": "error", "message": message });
     if let Some(code) = code {
         data.put("code", Value::from(code));
@@ -312,6 +316,13 @@ async fn open_backend(state: &AppState, target: &Target) -> Result<Backend, u16>
         // 後備，它的錯誤訊息會把原因顯示出來。/ A slow connect failure (the device most likely dropped): the exec fallback
         // would only wait again, so offline. A quick refusal (authentication, host key) still goes to the exec fallback,
         // whose error shows the reason.
+        // 這個 port 換了主人（通道刪了、換了 port 或裝置金鑰）：後面的機器不是這條通道的了，不走 exec 後備（它會再連一次，
+        // 連到新主人那裡）。/ The port changed hands (tunnel deleted, port or device key changed): the machine behind it is
+        // not this tunnel's any more; no exec fallback (it would connect again, to the new owner).
+        Err(e) if crate::ssh::pool::superseded(&e) => {
+            tracing::warn!(error = format!("{e:#}"), "FileManager: the tunnel's device changed");
+            return Err(4005);
+        }
         Err(e) if crate::ssh::pool::slow_connect_failure(&e) => {
             tracing::warn!(error = format!("{e:#}"), "FileManager: cannot connect to the device");
             return Err(4005);
@@ -477,6 +488,13 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
             Err(f) if f.unanswered() => {
                 send_error(&mut socket, f).await;
                 close_with(&mut socket, crate::ssh::open::CLOSE_CODE, crate::ssh::open::ERROR_CODE).await;
+                false
+            }
+            // 這個 port 換了主人（換共用 SFTP、exec 後備都算）：說一聲，再用 4005 關掉，跟一開始就遇到一樣。
+            // The port changed hands (a renewal or the exec fallback): say so, then close with 4005, as at the start.
+            Err(f) if f.superseded => {
+                send_error(&mut socket, f).await;
+                close(&mut socket, 4005).await;
                 false
             }
             Err(f) => send_error(&mut socket, f).await,

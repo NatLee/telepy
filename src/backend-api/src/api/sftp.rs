@@ -994,6 +994,9 @@ async fn device_copy(state: &AppState, op: &Op, from: &str, to: &str) -> Option<
     match ran.await {
         // 裝置沒回答：不改用串流（那只會再開一次、再等一次），直接說。/ No answer: no streaming fallback; say so.
         Err(e) if crate::ssh::open::unanswered(&e) => unreached(&e).map(Err),
+        // 這個 port 換了主人：不改用串流（那會再連一次，連到新主人那裡）。/ The port changed hands: no streaming fallback
+        // (it would connect again, to the new owner).
+        Err(e) if crate::ssh::pool::superseded(&e) => Some(Err(ApiError::bad_request(format!("{e:#}")))),
         Err(e) => {
             tracing::info!(error = format!("{e:#}"), "file copy: exec unavailable, streaming instead");
             None

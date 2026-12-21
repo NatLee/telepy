@@ -276,6 +276,13 @@ impl RemoteBrowser {
                     proxy = Some((p, at));
                     break;
                 }
+                // 這個 port 換了主人：不重試（下一次會連到新主人的機器）。/ The port changed hands: no retry (the next
+                // attempt would reach the new owner's machine).
+                Ok(Err(e)) if crate::ssh::pool::superseded(&e) => {
+                    tracing::warn!(server_id, attempt, attempts, error = format!("{e:#}"), "SSH proxy: the tunnel's device changed");
+                    offline = true;
+                    break;
+                }
                 Ok(Err(e)) => tracing::warn!(server_id, attempt, attempts, error = format!("{e:#}"), "SSH proxy attempt failed"),
                 Err(_) => tracing::warn!(server_id, attempt, attempts, timeout = ?ssh_timeout, "SSH proxy attempt timed out"),
             }
