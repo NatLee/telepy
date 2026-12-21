@@ -222,14 +222,31 @@ pub fn apply_update(keys: &[crate::ssh_key::PublicKey], r: &crate::update::Relea
         bail!("the service runs telepy {current} and only moves to a newer release, not to {version}; to put that one in, run: telepy vpn-service install");
     }
     let exe = dir.join(EXE);
-    // Windows 不能蓋掉正在跑的 exe，但可以把它改名。/ Windows can't overwrite a running exe, but it can rename it.
+    // Windows 不能蓋掉正在跑的 exe，但可以把它改名：先移開（不成就停，新的刪掉），新的放不上去就把舊的放回來；放不回來
+    // 就照實說舊的在哪。/ Windows can't overwrite a running exe, but it can rename it: moved aside first (if that fails,
+    // stop and delete the new one), the old one put back when the new one can't go in; if even that fails, say where
+    // the old one is.
     #[cfg(windows)]
     {
-        let _ = std::fs::rename(&exe, dir.join(format!("old-{}-{EXE}", std::process::id())));
-        if let Some(dll) = update::extract_named(&r.archive, &r.name, crate::wintun::DLL).filter(|d| crate::wintun::genuine(d)) {
-            let _ = std::fs::write(dir.join(crate::wintun::DLL), dll);
+        let old = dir.join(format!("old-{}-{EXE}", std::process::id()));
+        if exe.exists() {
+            if let Err(e) = std::fs::rename(&exe, &old) {
+                let _ = std::fs::remove_file(&new);
+                return Err(e).with_context(|| format!("moving the running telepy aside ({})", exe.display()));
+            }
+        }
+        if let Err(e) = std::fs::rename(&new, &exe) {
+            let _ = std::fs::remove_file(&new);
+            if old.exists() && (std::fs::rename(&old, &exe).is_err() || !exe.exists()) {
+                bail!("putting the new telepy at {} failed ({e}), and the old one could not be put back: it is {}", exe.display(), old.display());
+            }
+            return Err(e).with_context(|| format!("putting the new telepy at {}", exe.display()));
+        }
+        if let Some(dll) = update::extract_named(&r.archive, &r.name, crate::wintun::DLL) {
+            let _ = crate::wintun::install(&exe, &dll);
         }
     }
+    #[cfg(not(windows))]
     std::fs::rename(&new, &exe).with_context(|| format!("putting the new telepy at {}", exe.display()))?;
     Ok(version)
 }

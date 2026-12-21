@@ -31,17 +31,32 @@ pub fn genuine(bytes: &[u8]) -> bool {
     crate::update::sha256_hex(bytes) == SHA256
 }
 
-/// 核對過再寫到 `telepy.exe` 旁邊。/ Check, then write it beside `telepy.exe`.
+/// 核對過再寫到 `telepy.exe` 旁邊。那裡已經有一份不是 Telepy 附的（別的程式放的，也許是另一版 Wintun）：不蓋掉它，
+/// 說出來——一個可攜的 `telepy.exe` 不能拿別人的檔當自己的。/ Check, then write it beside `telepy.exe`. When a
+/// `wintun.dll` that is not the one Telepy ships is already there (another program's, maybe another Wintun version),
+/// it is not overwritten but reported: a portable `telepy.exe` must not take another program's file for its own.
 pub fn install(exe: &Path, bytes: &[u8]) -> Result<PathBuf> {
     if !genuine(bytes) {
         bail!("that {DLL} is not Wintun {VERSION}'s (its SHA-256 is {}, expected {SHA256})", crate::update::sha256_hex(bytes));
     }
     let path = beside(exe);
-    if std::fs::read(&path).is_ok_and(|have| genuine(&have)) {
-        return Ok(path);
+    match std::fs::read(&path) {
+        Ok(have) if genuine(&have) => return Ok(path),
+        Ok(_) => bail!("{} is another program's {DLL} (not the one Telepy ships), so it was left as it is", path.display()),
+        // 只有「不在」才寫，而且只建新檔：讀不了的檔（也許是別人的）不會被蓋掉。/ Written only when it is not there, and
+        // only as a new file: a file that can't be read (another program's, maybe) is never overwritten.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     }
-    std::fs::write(&path, bytes).with_context(|| format!("writing {}", path.display()))?;
+    use std::io::Write;
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&path).and_then(|mut f| f.write_all(bytes)).with_context(|| format!("writing {}", path.display()))?;
     Ok(path)
+}
+
+/// `telepy.exe` 旁邊的 `wintun.dll` 是不是 Telepy 附的那份（移除時只刪這種）。/ Whether the `wintun.dll` beside
+/// `telepy.exe` is the one Telepy ships (the only kind an uninstall deletes).
+pub fn ours_beside(exe: &Path) -> bool {
+    std::fs::read(beside(exe)).is_ok_and(|have| genuine(&have))
 }
 
 /// 這個程序有沒有系統管理員權限（UAC 提升過）。/ Whether this process runs with administrator rights (elevated).
@@ -89,6 +104,10 @@ mod tests {
         // 不是那個檔就不寫。/ Anything else is not written.
         assert!(install(&exe, b"MZ something else").is_err());
         assert!(!beside(&exe).exists());
+        // 別的程式放的 wintun.dll 不是我們的（移除時不刪）。/ Another program's wintun.dll is not ours (an uninstall
+        // leaves it).
+        std::fs::write(beside(&exe), b"MZ another program's driver").unwrap();
+        assert!(!ours_beside(&exe));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -351,7 +351,12 @@ fn remove_self(exe: &std::path::Path) -> Result<()> {
         let plain = |p: &std::path::Path| p.to_string_lossy().trim_start_matches(r"\\?\").trim_end_matches('\\').to_ascii_lowercase();
         let ours = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("telepy")).is_some_and(|d| plain(&d) == plain(dir));
         let dir_plain = dir.to_string_lossy().trim_start_matches(r"\\?\").to_string();
-        let mut script = format!("ping -n 3 127.0.0.1 >nul & del /f /q \"{}\" & del /f /q \"{}\"", exe.display(), dir.join(wintun::DLL).display());
+        let mut script = format!("ping -n 3 127.0.0.1 >nul & del /f /q \"{}\"", exe.display());
+        // wintun.dll 只刪 Telepy 附的那份：旁邊放的是別的程式的就留著。/ Only the wintun.dll Telepy ships is deleted: one
+        // another program put there stays.
+        if wintun::ours_beside(exe) {
+            script.push_str(&format!(" & del /f /q \"{}\"", dir.join(wintun::DLL).display()));
+        }
         // 網頁的 SSH 設定也把 telepy-carrier.exe 放在這裡（手動貼上的區塊靠 PATH 找它）：它還在就留著資料夾和 PATH。
         // The web's SSH config keeps telepy-carrier.exe here too (hand-pasted blocks find it through PATH): while it is
         // there, the folder and the PATH entry stay.
