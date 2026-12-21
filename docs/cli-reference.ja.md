@@ -142,7 +142,8 @@ GitHub リリースを公開すると（`gh release create v2.7.0 …`）、`.gi
 1. そのタグから 5 つのターゲットをビルドします。`TELEPY_VERSION` には、先頭の `v` を除いたタグが入ります。
 2. 各ビルドにスモークテストを行います。`telepy --version` がそのバージョンを表示しなければなりません。
 3. ファイルの来歴を証明し、それぞれの `.sha256` と一緒にリリースへ添付します。
-4. `RELEASE_SIGNING_KEY` secret（OpenSSH の ed25519 秘密鍵）で署名した `SHA256SUMS` を加えます。この secret がなければ、release ジョブは失敗します。
+4. サーバーの 3 つのイメージを amd64 と arm64 でビルドし、先頭の `v` を除いたバージョンで `ghcr.io/natlee/telepy-server`、`-frontend`、`-kasm-browser` に push します（[サーバーのインストール](./install.ja.md) が使うのはこれです）。インストーラー `install.sh` と、それがダウンロードする `telepy-server.tar.gz` も添付します。
+5. これらすべてを含み、`RELEASE_SIGNING_KEY` secret（OpenSSH の ed25519 秘密鍵）で署名した `SHA256SUMS` を加えます。この secret がなければ、release ジョブは失敗します。
 
 Actions タブから workflow を手動で実行することもできます。タグを指定すると、既存のそのリリースにファイルを（再）添付します。指定しなければ試験ビルドとなり、ファイルはその実行の artifacts に残るだけです。
 

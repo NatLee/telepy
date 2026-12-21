@@ -40,6 +40,7 @@ The larger parts of this area are in files of their own, each loaded with the fi
 |---|---|
 | `deploy-ssh-host.md` | SSH host vs web host |
 | `deploy-csp.md` | Script policy (CSP) |
+| `deploy-install.md` | One-command install: release images, `deploy/install.sh`, upgrades |
 
 ## Environment variables: the core list
 

@@ -119,9 +119,23 @@ Want to see what happens inside? [**Telepy in pictures**](./docs/visual-guide.md
 
 ## Quick start
 
-You need Docker with the Compose plugin.
+You need Docker with the Compose plugin (2.20 or newer), on Linux (amd64 or arm64) or a Mac.
 
-1. Copy the example settings and fill in at least `SECRET_KEY`, `INTERNAL_API_TOKEN` and `SERVER_DOMAIN`:
+```bash
+curl -fsSL https://github.com/NatLee/telepy/releases/latest/download/install.sh | sh -s -- --domain telepy.example.com
+```
+
+Put the name your devices will use to reach this server in place of `telepy.example.com`. The installer pulls the prebuilt images, creates the administrator before any port is open, starts everything and shows a one-time link where you choose the administrator's password. [Installing a server](docs/install.md) covers the options, HTTPS in front, upgrades (`--upgrade`) and backups.
+
+Then check the setup. In the admin section, **Server health** runs every check. The same checks work from the command line:
+
+```bash
+cd ~/telepy && docker compose exec backend telepy-server doctor
+```
+
+### Building from source instead
+
+1. Clone the repository, copy the example settings and fill in at least `INTERNAL_API_TOKEN` and `SERVER_DOMAIN` (`SECRET_KEY` is generated on the first start when left empty):
 
    ```bash
    cp .env.example .env
@@ -135,14 +149,8 @@ You need Docker with the Compose plugin.
 
 3. Open `http://localhost:8787` (or the `WEB_SERVER_PORT` you chose) and sign in.
 
-4. Check the setup. In the admin section, **Server health** runs every check. The same checks work from the command line:
-
-   ```bash
-   docker compose exec backend telepy-server doctor
-   ```
-
 > [!IMPORTANT]
-> The first account to sign in becomes the administrator. Sign in before your coworker does.
+> Built this way, the first account to sign in becomes the administrator. Sign in before your coworker does.
 
 ### Add your first device
 
@@ -168,7 +176,7 @@ A few values have to live in `.env` because the stack needs them before it start
 
 | Variable                  | Default     | What it is for                                                  |
 | ------------------------- | ----------- | --------------------------------------------------------------- |
-| `SECRET_KEY`              | set it      | Signs sign-ins and encrypts stored secrets. Use a long random value |
+| `SECRET_KEY`              | generated   | Signs sign-ins and encrypts stored secrets. Empty = generated into the data folder on the first start; back it up with the database |
 | `INTERNAL_API_TOKEN`      | set it      | A shared secret between the backend and the browser container   |
 | `SERVER_DOMAIN`           | `localhost` | This server's host name, written into scripts and SSH configs   |
 | `WEB_SERVER_PORT`         | `8787`      | Port for the web interface, the API and WebSockets              |

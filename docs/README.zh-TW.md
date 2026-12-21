@@ -12,6 +12,7 @@
 
 | 文件 | 內容 |
 | --- | --- |
+| [安裝伺服器](./install.zh-TW.md) | 用 Docker Compose 一行指令安裝：會問什麼、做了什麼、第一次登入、在前面加 HTTPS、升級與備份 |
 | [一行指令加入裝置](./device-join.zh-TW.md) | 腳本做了什麼、支援哪些裝置、會留下什麼、失敗時怎麼辦 |
 | [遠端桌面](./remote-desktop.zh-TW.md) | 瀏覽器裡的 RDP、VNC 與 RustDesk：選哪一種連法、遠端電腦要準備什麼、連到 RDP 或 VNC、已存的登入 |
 | [遠端桌面：連線中的操作](./remote-desktop-using.zh-TW.md) | 畫面與縮放、多螢幕只看其中一個、剪貼簿、聲音、鍵盤與輸入法、連線路徑與延遲 |

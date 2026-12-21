@@ -14,8 +14,15 @@ use telepy_server::config::Config;
 use telepy_server::db::{self, Db};
 use telepy_server::state::AppState;
 
+/// 發行版映像的版本（建置時的 `TELEPY_VERSION`，跟 CLI 同一個號碼）；本機建的就是 Cargo.toml 的 0.1.0。
+/// The release image's version (`TELEPY_VERSION` at build time, the CLI's number); a local build reports 0.1.0.
+const VERSION: &str = match option_env!("TELEPY_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 #[derive(Parser)]
-#[command(name = "telepy-server", version, about = "Telepy backend (REST + WebSocket)")]
+#[command(name = "telepy-server", version = VERSION, about = "Telepy backend (REST + WebSocket)")]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,

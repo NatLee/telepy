@@ -19,6 +19,12 @@ COPY Cargo.toml Cargo.lock ./
 COPY src ./src
 COPY templates ./templates
 
+# 發行版映像蓋上版本號（`TELEPY_VERSION=2.41.0`，跟 CLI 一樣）：Server health 顯示它、抓載體先拿同版的。
+# 本機建置不給 → 不蓋（空字串也算沒給，免得 option_env! 拿到 ""）。
+# Release images are stamped with their version (`TELEPY_VERSION=2.41.0`, as the CLI is): Server health shows it
+# and carriers are fetched from the same release first. Local builds pass none, and an empty value counts as none.
+ARG TELEPY_VERSION=
+
 # cargo 的 registry 與 target/ 放在 BuildKit cache mount（#54）：跨 build 保留（改程式或升一個依賴只重編有變的
 # 部分），而且永遠不會進 image layer。cache mount 不屬於 layer，所以 binary 要在同一步複製出來。
 # Cargo's registry and target/ live in BuildKit cache mounts (#54): they survive between builds, so a source
@@ -27,7 +33,8 @@ COPY templates ./templates
 RUN --mount=type=cache,id=telepy-cargo-registry,target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=telepy-cargo-git,target=/usr/local/cargo/git,sharing=locked \
     --mount=type=cache,id=telepy-backend-target,target=/build/target,sharing=locked \
-    cargo build --release --locked \
+    if [ -z "$TELEPY_VERSION" ]; then unset TELEPY_VERSION; fi \
+ && cargo build --release --locked \
  && cp target/release/telepy-server /usr/local/bin/telepy-server
 
 FROM debian:bookworm-slim

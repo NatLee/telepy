@@ -119,9 +119,23 @@ Telepy は鍵を見てどのトンネルかを判別し、メモリ上で管理�
 
 ## クイックスタート
 
-Docker と Compose プラグインが必要です。
+Docker と Compose プラグイン（2.20 以降）が必要です。Linux（amd64 か arm64）でも Mac でも動きます。
 
-1. 設定ファイルの見本をコピーして、少なくとも `SECRET_KEY`、`INTERNAL_API_TOKEN`、`SERVER_DOMAIN` を埋めます。
+```bash
+curl -fsSL https://github.com/NatLee/telepy/releases/latest/download/install.sh | sh -s -- --domain telepy.example.com
+```
+
+`telepy.example.com` は、デバイスがこのサーバーにたどり着くための名前に置き換えてください。インストーラーはビルド済みのイメージを取得し、どのポートも開く前に管理者を作り、すべてを起動して、管理者のパスワードを決めるための 1 回限りのリンクを表示します。オプション、前に HTTPS を置く方法、アップグレード（`--upgrade`）とバックアップは [サーバーのインストール](docs/install.ja.md) にあります。
+
+次に設定を確認します。管理セクションの **サーバーの状態** がすべてのチェックを実行します。同じチェックはコマンドラインからも動かせます。
+
+```bash
+cd ~/telepy && docker compose exec backend telepy-server doctor
+```
+
+### ソースからビルドする場合
+
+1. リポジトリを clone し、設定ファイルの見本をコピーして、少なくとも `INTERNAL_API_TOKEN` と `SERVER_DOMAIN` を埋めます（`SECRET_KEY` は空なら初回起動時に生成されます）。
 
    ```bash
    cp .env.example .env
@@ -135,14 +149,8 @@ Docker と Compose プラグインが必要です。
 
 3. `http://localhost:8787`（または設定した `WEB_SERVER_PORT`）を開いてサインインします。
 
-4. 設定を確認します。管理セクションの **サーバーの状態** がすべてのチェックを実行します。同じチェックはコマンドラインからも動かせます。
-
-   ```bash
-   docker compose exec backend telepy-server doctor
-   ```
-
 > [!IMPORTANT]
-> 最初にサインインしたアカウントが管理者になります。同僚より先にサインインしましょう。
+> この方法でビルドした場合は、最初にサインインしたアカウントが管理者になります。同僚より先にサインインしましょう。
 
 ### 最初のデバイスを追加する
 
@@ -168,7 +176,7 @@ Docker と Compose プラグインが必要です。
 
 | 変数                      | 既定        | 用途                                                 |
 | ------------------------- | ----------- | ---------------------------------------------------- |
-| `SECRET_KEY`              | 要設定      | サインインの署名と、保存する秘密情報の暗号化。長いランダム値に |
+| `SECRET_KEY`              | 自動生成    | サインインの署名と、保存する秘密情報の暗号化。空なら初回起動時にデータフォルダーへ生成。データベースと一緒にバックアップを |
 | `INTERNAL_API_TOKEN`      | 要設定      | バックエンドとブラウザ用コンテナの間で共有する秘密値 |
 | `SERVER_DOMAIN`           | `localhost` | このサーバーのホスト名。スクリプトや SSH の設定に書き込まれます |
 | `WEB_SERVER_PORT`         | `8787`      | Web の画面、API、WebSocket のポート                  |

@@ -119,9 +119,23 @@ Telepy 用金鑰認出是哪一條通道，並把它記在記憶體裡，伺服�
 
 ## 快速開始
 
-需要 Docker 與 Compose 外掛。
+需要 Docker 與 Compose 外掛（2.20 以上），Linux（amd64 或 arm64）或 Mac 都可以。
 
-1. 複製範例設定檔，至少填好 `SECRET_KEY`、`INTERNAL_API_TOKEN` 和 `SERVER_DOMAIN`：
+```bash
+curl -fsSL https://github.com/NatLee/telepy/releases/latest/download/install.sh | sh -s -- --domain telepy.example.com
+```
+
+把 `telepy.example.com` 換成裝置連到這台伺服器要用的名稱。安裝程式會拉預建的映像、在任何連接埠打開之前先建立管理員、啟動全部服務，最後給你一個一次性的連結，讓你設定管理員的密碼。選項、在前面加 HTTPS、升級（`--upgrade`）與備份，請看[安裝伺服器](docs/install.zh-TW.md)。
+
+接著檢查設定。管理區的**伺服器狀態**會跑完所有檢查，命令列也能跑同一組：
+
+```bash
+cd ~/telepy && docker compose exec backend telepy-server doctor
+```
+
+### 改從原始碼建置
+
+1. clone 這個 repo，複製範例設定檔，至少填好 `INTERNAL_API_TOKEN` 和 `SERVER_DOMAIN`（`SECRET_KEY` 留空的話，第一次啟動時會自動產生）：
 
    ```bash
    cp .env.example .env
@@ -135,14 +149,8 @@ Telepy 用金鑰認出是哪一條通道，並把它記在記憶體裡，伺服�
 
 3. 打開 `http://localhost:8787`（或你設定的 `WEB_SERVER_PORT`）登入。
 
-4. 檢查設定。管理區的**伺服器狀態**會跑完所有檢查，命令列也能跑同一組：
-
-   ```bash
-   docker compose exec backend telepy-server doctor
-   ```
-
 > [!IMPORTANT]
-> 第一個登入的帳號會成為管理員。請趕在同事之前登入。
+> 用這種方式建置時，第一個登入的帳號會成為管理員。請趕在同事之前登入。
 
 ### 加入第一台裝置
 
@@ -168,7 +176,7 @@ Telepy 用金鑰認出是哪一條通道，並把它記在記憶體裡，伺服�
 
 | 變數                      | 預設        | 用途                                             |
 | ------------------------- | ----------- | ------------------------------------------------ |
-| `SECRET_KEY`              | 必填        | 簽署登入、加密保存的機密。請設一長串亂數         |
+| `SECRET_KEY`              | 自動產生    | 簽署登入、加密保存的機密。留空 = 第一次啟動時產生在資料資料夾，請跟資料庫一起備份 |
 | `INTERNAL_API_TOKEN`      | 必填        | 後端與瀏覽器容器之間共用的密鑰                   |
 | `SERVER_DOMAIN`           | `localhost` | 這台伺服器的主機名稱，會寫進腳本與 SSH 設定      |
 | `WEB_SERVER_PORT`         | `8787`      | 網頁介面、API 與 WebSocket 的連接埠              |

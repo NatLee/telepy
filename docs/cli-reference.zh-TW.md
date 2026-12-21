@@ -142,7 +142,8 @@ telepy doctor                              # 伺服器、登入、scope、到期
 1. 從那個 tag 建置五個目標平台，`TELEPY_VERSION` 設為去掉 `v` 的 tag。
 2. 每個建置都做冒煙測試：`telepy --version` 必須印出那個版本。
 3. 檔案出具來源證明後，連同各自的 `.sha256` 附到 release 上。
-4. 再加上一份用 `RELEASE_SIGNING_KEY` secret（一把 OpenSSH ed25519 私鑰）簽名的 `SHA256SUMS`。沒有這個 secret，release 這一步就會失敗。
+4. 伺服器的三個映像以 amd64 與 arm64 建置，以去掉 `v` 的版本號推到 `ghcr.io/natlee/telepy-server`、`-frontend` 與 `-kasm-browser`（[安裝伺服器](./install.zh-TW.md)用的就是它們）。安裝程式 `install.sh` 和它下載的 `telepy-server.tar.gz` 也一起附上。
+5. 再加上一份涵蓋以上所有檔案、用 `RELEASE_SIGNING_KEY` secret（一把 OpenSSH ed25519 私鑰）簽名的 `SHA256SUMS`。沒有這個 secret，release 這一步就會失敗。
 
 也可以在 Actions 分頁手動執行這個 workflow。帶 tag 就是把檔案（重新）附到那個既有的 release；不帶 tag 則是試建置，檔案只會留在那次執行的 artifacts 裡。
 
