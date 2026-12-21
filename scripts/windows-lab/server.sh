@@ -28,6 +28,11 @@ T=$D/bin/telepy-server
 # 這次編出來的 Windows carrier 取代 release 的那份（手放的檔照原樣給，沒有 sha256 檔 = 現算）。/ This commit's Windows
 # carrier replaces the release's (a file placed by hand is served as it is; no sha256 file = computed).
 if [ -n "$WIN_CARRIER" ] && [ -f "$WIN_CARRIER" ]; then
+    # release 的那份（含版本）留著：實驗用它把裝置上的舊 carrier 換新。/ The release's copy (with its version) is kept:
+    # the lab uses it to update the device's older carrier.
+    if [ -f "$D/carriers/x86_64-pc-windows-msvc/sha256" ]; then
+        mkdir -p "$D/carriers-release" && cp "$D/carriers/x86_64-pc-windows-msvc/"* "$D/carriers-release/"
+    fi
     mkdir -p "$D/carriers/x86_64-pc-windows-msvc"
     cp "$WIN_CARRIER" "$D/carriers/x86_64-pc-windows-msvc/telepy-carrier.exe"
     rm -f "$D/carriers/x86_64-pc-windows-msvc/sha256"

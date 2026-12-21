@@ -936,6 +936,25 @@ Step 'Device install (Windows): the survey lists an administrator''s join (boot 
     "install id $($v.install_id); rename $($v.rename.blocker); tidy $($v.tidy.blocker); switch $($v.switch.blocker)`n$seen"
 }
 
+Step 'Device carrier (Windows): the device''s older carrier is replaced by the server''s newer one' {
+    Must ([bool]$script:AdminCarrier) 'no carrier from the administrator''s join'
+    # 加入時拿到的是這次編的（0.1.0）；伺服器改給 release 那份（有版本，較新）。/ The join got this commit's build
+    # (0.1.0); the server now hands out the release's copy (with a version, newer).
+    $before = [string](& $script:AdminCarrier --version 2>&1 | Select-Object -First 1)
+    $sums = & wsl.exe -u root -- sh -c 'test -f /root/winlab/carriers-release/sha256 && cp /root/winlab/carriers-release/* /root/winlab/carriers/x86_64-pc-windows-msvc/ && cat /root/winlab/carriers-release/sha256' 2>&1
+    Must ($LASTEXITCODE -eq 0 -and "$sums" -match ' v\d') "no release carrier to serve: $sums"
+    $want = 'telepy-carrier ' + ((("$sums".Trim()) -split '\s+')[1] -replace '^v', '')
+    $v = Api Post "/api/reverse/server/$($script:JoinAdminId)/device-install/carrier"
+    $c = $v.carrier
+    Must ($c.state -eq 'updated') "the check: $($c | ConvertTo-Json -Compress)"
+    $after = [string](& $script:AdminCarrier --version 2>&1 | Select-Object -First 1)
+    Must ($after -eq $want) "the device's carrier says '$after', expected '$want'"
+    # 跑著的舊版改名留在旁邊，等它的 ssh 結束後由啟動腳本刪（刪通道那一步檢查都清掉了）。/ The running old one was
+    # renamed aside; the launcher deletes it once its ssh ends (the delete step checks everything is gone).
+    $aside = @(Get-ChildItem -LiteralPath (Split-Path -Parent $script:AdminCarrier) -Filter "$([IO.Path]::GetFileNameWithoutExtension($script:AdminCarrier)).old-*.exe" -ErrorAction SilentlyContinue).Count
+    "before: $before; after: $after; renamed copies still running: $aside"
+}
+
 Step 'Join (Windows): deleting the administrator''s tunnel removes its task and launcher' {
     Must ([bool]$script:JoinAdminId) 'no tunnel from the administrator''s join'
     $r = Api Delete "/api/reverse/server/keys/$($script:JoinAdminId)?remove_device_keys=true&remove_service=true"

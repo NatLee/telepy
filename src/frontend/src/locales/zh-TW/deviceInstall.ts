@@ -15,7 +15,7 @@ export const deviceInstall: Record<keyof typeof source, string> = {
     "deviceInstall.carrier.toastCurrent": "裝置上的載體已經是最新。",
     "deviceInstall.carrier.skip.notSurveyed": "Telepy 還沒看過這台裝置。",
     "deviceInstall.carrier.skip.noCarrier": "這台裝置只走 SSH port，沒有載體要更新。",
-    "deviceInstall.carrier.skip.windows": "Windows 裝置沒有載體。",
+    "deviceInstall.carrier.skip.windows": "這是 Windows 裝置還沒有載體時的檢查結果，請再檢查一次。",
     "deviceInstall.carrier.skip.needsRoot": "它屬於只有 root 能改的服務，但沒有能用 root 的登入帳號。",
     "deviceInstall.carrier.skip.unknown": "看不出它的版本（可能是手動放的），所以 Telepy 不動它。",
     "deviceInstall.carrier.skip.noBuild": "這台機器沒有預編的載體。",
