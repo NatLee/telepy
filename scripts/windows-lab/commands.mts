@@ -4,7 +4,7 @@
 // made by the very functions the frontend uses, so the lab runs what the page shows rather than a copy of it.
 //
 //   node commands.mts authorize <key>...         精靈「授權」步驟的 PowerShell / the wizard's authorize step
-//   node commands.mts one-time <url>             精靈「連線」步驟的 PowerShell 一次性指令 / the wizard's one-time command
+//   node commands.mts one-time <url> <id>        精靈「連線」步驟的 PowerShell 一次性指令 / the wizard's one-time command
 //   node commands.mts ssh-install <config.json>  SSH config 對話框的 PowerShell 安裝指令 / the SSH config dialog's install
 //   node commands.mts ssh-remove <config.json>   同一個對話框的移除指令 / its remove command
 //   node commands.mts ssh-manual <config.json>   同一個對話框「手動貼上」的區塊（Windows）/ its hand-pasted blocks (Windows)
@@ -39,7 +39,7 @@ switch (what) {
         out = authorizeKeysCommand(args, "windows");
         break;
     case "one-time":
-        out = oneTimeCommand("powershell", args[0]);
+        out = oneTimeCommand("powershell", args[0], Number(args[1]));
         break;
     case "ssh-install": {
         const { data, serverStanza, deviceStanzas } = stanzasOf(args[0]);

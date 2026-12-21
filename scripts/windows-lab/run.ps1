@@ -228,9 +228,43 @@ Step 'Wizard: authorize the service key (Windows PowerShell 5.1, as tpdev)' -Cri
     "service key in tpdev's authorized_keys once (after two runs)"
 }
 
+# 腳本對話框可以指定金鑰路徑：資料夾有空白和 '（C:\Lab Keys\O'Brien）時，ssh 拿到的還是這個路徑（範本不再用
+# Invoke-Expression 重新解析一次）。之後停掉，下一步照常從頭開始。/ The script dialog takes a key path: with a space and
+# a ' in the folder (C:\Lab Keys\O'Brien), ssh still gets that path (the template no longer parses it a second time
+# with Invoke-Expression). Stopped afterwards; the next step starts from scratch as before.
+Step 'Wizard: a key path with a space and a quote (C:\Lab Keys\O''Brien, as tpdev)' -Critical {
+    $key = "C:\Lab Keys\O'Brien\id_ed25519"
+    $null = AsDev @'
+$d = "C:\Lab Keys\O'Brien"
+New-Item -ItemType Directory -Force $d | Out-Null
+Copy-Item "$env:USERPROFILE\.ssh\id_ed25519", "$env:USERPROFILE\.ssh\id_ed25519.pub" $d -Force
+# Windows OpenSSH refuses a private key others can read (C:\ hands Users read access down).
+& icacls "$d\id_ed25519" /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null
+'@
+    $one = Api Post '/tunnels/server/script/one-time/token' @{ server_id = $script:TunnelId; ssh_port = 22; script_type = 'powershell'; transport = 'ssh'; key_path = $key }
+    $cmd = PageCommand @('one-time', $one.url, $script:TunnelId)
+    $loop = StartAsDev $cmd "$Logs\device-quoted-key.log"
+    $null = WaitFor 'the tunnel to come online with the quoted key' 120 {
+        $x = Api Get "/api/reverse/server/keys/$($script:TunnelId)"
+        if ($x.way_in.live) { $x }
+    }
+    $ssh = @(Get-CimInstance Win32_Process -Filter "Name = 'ssh.exe'" | Where-Object { $_.CommandLine -match '-NR \*:0:' })
+    $line = ($ssh | ForEach-Object CommandLine) -join "`n"
+    Must ($line.Contains($key)) "ssh did not get the key path as written:`n$line"
+    # 停掉這一輪：迴圈的 PowerShell 與它的 ssh（lab 是管理員，看得到 tpdev 的程序）。/ End this round: the loop's
+    # PowerShell and its ssh (the lab is an administrator and sees tpdev's processes).
+    Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-tunnel-[0-9]+\.ps1|-NR \*:0:' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    if (-not $loop.HasExited) { Stop-Process -Id $loop.Id -Force -ErrorAction SilentlyContinue }
+    $null = WaitFor 'the tunnel to go offline' 60 {
+        $x = Api Get "/api/reverse/server/keys/$($script:TunnelId)"
+        if (-not $x.way_in.live) { 'offline' }
+    }
+    "online with $key, then stopped; ssh: $line"
+}
+
 Step 'Wizard: the one-time PowerShell command starts the tunnel (cmd.exe, as tpdev)' -Critical {
     $one = Api Post '/tunnels/server/script/one-time/token' @{ server_id = $script:TunnelId; ssh_port = 22; script_type = 'powershell'; transport = 'ssh' }
-    $cmd = PageCommand @('one-time', $one.url)
+    $cmd = PageCommand @('one-time', $one.url, $script:TunnelId)
     $script:DeviceLoop = StartAsDev $cmd "$Logs\device-loop.log"
     $t = WaitFor 'the tunnel to come online' 120 {
         $x = Api Get "/api/reverse/server/keys/$($script:TunnelId)"
@@ -740,10 +774,10 @@ Set-Content -Encoding ASCII "$HOME\scp-notes.ps1" "scp -i $HOME\.ssh\id_ed25519 
     # 裝置那邊的 ssh -R 跟它外面的 PowerShell 迴圈都該停了（迴圈每 5 秒會重開 ssh）。
     # The device's ssh -R and the PowerShell loop around it should both be stopped (the loop restarts ssh every 5 s).
     WaitFor 'the device loop to stop' 45 {
-        if (-not (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-tunnel\.ps1|-NR \*:0:' })) { 'none' }
+        if (-not (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-tunnel(-[0-9]+)?\.ps1|-NR \*:0:' })) { 'none' }
     } | Out-Null
     $after = AsDev @'
-"tunnel script: " + $(if (Test-Path "$HOME\telepy-tunnel.ps1") { 'left' } else { 'gone' })
+"tunnel script: " + $(if (Get-ChildItem "$HOME\telepy-tunnel*.ps1" -ErrorAction SilentlyContinue) { 'left' } else { 'gone' })
 "backup.cmd: " + $(if (Test-Path "$HOME\backup.cmd") { 'kept' } else { 'deleted' })
 "scp-notes.ps1: " + $(if (Test-Path "$HOME\scp-notes.ps1") { 'kept' } else { 'deleted' })
 "authorized_keys: " + [string](Get-Content "$HOME\.ssh\authorized_keys" -Raw -ErrorAction SilentlyContinue)

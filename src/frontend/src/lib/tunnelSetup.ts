@@ -118,13 +118,27 @@ export function authorizeKeysCommand(keys: string[], os: DeviceOs): string {
 
 export type ConnectMethod = "ssh" | "autossh" | "autossh-service" | "docker-run" | "docker-compose" | "powershell";
 
-/** 一次性網址 → 在裝置上貼上就能跑的指令（與 ServerScriptModal 相同）。/ One-time URL → paste-ready command (same as ServerScriptModal). */
-export function oneTimeCommand(method: ConnectMethod, url: string): string {
+/**
+ * 一次性網址 → 在裝置上貼上就能跑的指令（精靈與 ServerScriptModal 共用這一份）。PowerShell 版：檔名帶通道 id（同一個
+ * 資料夾裝兩條通道不會互蓋）；下載失敗就停（不會跑到上次留下的舊檔）。Bypass 只影響這個 powershell 行程，否則預設的
+ * Restricted 政策會擋下載下來的腳本。
+ * One-time URL → the paste-ready command (the wizard and ServerScriptModal share this one). PowerShell: the file name
+ * carries the tunnel id (two tunnels set up from one folder never overwrite each other), and a failed download stops
+ * there (never running a file an earlier one left). Bypass is for this powershell process only; the default Restricted
+ * policy would refuse the downloaded script.
+ */
+export function oneTimeCommand(method: ConnectMethod, url: string, tunnelId: number): string {
     if (method === "docker-compose") {
+        // compose 只認 compose.yaml / docker-compose.yml，自訂檔名要 -f。/ Custom file name needs -f.
         return `curl -fsSL '${url}' -o telepy-docker-compose.yml && docker compose -f telepy-docker-compose.yml up -d`;
     }
     if (method === "powershell") {
-        return `powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -UseBasicParsing '${url}' -OutFile 'telepy-tunnel.ps1'; & '.\\telepy-tunnel.ps1'"`;
+        const file = `telepy-tunnel-${tunnelId}.ps1`;
+        // 連不到伺服器是只結束那一句的錯誤（-ErrorAction Stop 不管用）：catch 再丟出去，整段才會停。指令裡沒有 $，貼進
+        // PowerShell 時外層不會先展開它。/ An unreachable server is an error that ends only its own statement
+        // (-ErrorAction Stop does not change that): rethrown from catch, it ends the whole command. No $ in it, so a
+        // PowerShell it is pasted into does not expand anything first.
+        return `powershell -ExecutionPolicy Bypass -Command "try { Invoke-WebRequest -UseBasicParsing '${url}' -OutFile '${file}' -ErrorAction Stop } catch { throw }; & '.\\${file}'"`;
     }
     return `curl -fsSL '${url}' | bash`;
 }

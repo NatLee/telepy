@@ -131,6 +131,21 @@ fn parts_are_listed_once_and_marked_private_or_not() {
     }
 }
 
+/// 精靈一次性指令下載的腳本：現在帶通道 id，以前沒有。/ The wizard's one-time script: with the tunnel id now, without before.
+#[test]
+fn the_wizard_script_by_either_name() {
+    for (text, want) in [
+        (r"77 powershell.exe .\telepy-tunnel.ps1", true),
+        (r#"77 powershell -ExecutionPolicy Bypass -Command "Invoke-WebRequest -UseBasicParsing 'https://h/x' -OutFile 'telepy-tunnel-12.ps1' -ErrorAction Stop; & '.\Telepy-Tunnel-12.ps1'""#, true),
+        (r"C:\Users\u\telepy-tunnel-.ps1", false),
+        (r"C:\Users\u\telepy-tunnel-7x.ps1", false),
+        ("telepy-tunnel.service", false),
+        ("telepy-tunnel-7.sh", false),
+    ] {
+        assert_eq!(names_wizard_script(text), want, "{text}");
+    }
+}
+
 /// 真實的 GL-AR750S 路由器：重新加入後跑的是 `telepy-47xzwr2e`，刪掉的隧道留下的 `telepy-6m35fshq` 用同一把金鑰。
 /// A real GL-AR750S router: after a rejoin `telepy-47xzwr2e` runs, and a deleted tunnel's `telepy-6m35fshq` uses the same key.
 fn survey_router() -> Vec<AccountResult> {
@@ -361,7 +376,7 @@ fn blockers_say_why() {
     // 精靈在前景跑的迴圈（沒帶代號）與它的 ssh（帶著）不算兩份。/ The wizard's foreground loop (no id) and its ssh
     // (with it) are not two copies.
     let wizard = windows(vec![
-        item("found", "loop", r"77 powershell.exe .\telepy-tunnel.ps1"),
+        item("found", "loop", r"77 powershell.exe -Command Invoke-WebRequest -UseBasicParsing 'https://h/x' -OutFile 'telepy-tunnel-12.ps1' -ErrorAction Stop; & '.\telepy-tunnel-12.ps1'"),
         item("found", "process", r"78 ssh.exe -o UserKnownHostsFile=C:\Users\u\.ssh\telepy-k7m2q9xd.known_hosts -NR 0:localhost:22 telepy@h"),
     ]);
     assert!(extra_services(&parts(&wizard, &names)).is_empty());

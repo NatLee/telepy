@@ -25,6 +25,25 @@ pub fn earlier_name(name: &str) -> bool {
         || numbered(name, "com.telepy.tunnel.", "")
 }
 
+/// 文字裡有 Windows 精靈一次性指令下載的腳本嗎：`telepy-tunnel-<通道 id>.ps1`（以前是 `telepy-tunnel.ps1`）。
+/// Does the text name the script the Windows wizard's one-time command downloads: `telepy-tunnel-<tunnel id>.ps1`
+/// (`telepy-tunnel.ps1` before).
+pub fn names_wizard_script(text: &str) -> bool {
+    text.to_ascii_lowercase().split("telepy-tunnel").skip(1).any(|rest| {
+        let rest = match rest.strip_prefix('-') {
+            Some(r) => {
+                let after = r.trim_start_matches(|c: char| c.is_ascii_digit());
+                if after.len() == r.len() {
+                    return false;
+                }
+                after
+            }
+            None => rest,
+        };
+        rest.starts_with(".ps1")
+    })
+}
+
 /// 舊的 Windows 項目沒有路徑 / unit 的概念，名稱就是 detail。/ Windows items: the detail is the name.
 pub fn parts(accounts: &[AccountResult], names: &Names) -> Vec<Part> {
     let mut out: Vec<Part> = Vec::new();
@@ -43,9 +62,10 @@ pub fn parts(accounts: &[AccountResult], names: &Names) -> Vec<Part> {
                 _ => ("file", i.detail.clone()),
             };
             let private = names.owns(&i.detail);
-            // Windows 精靈的 `telepy-tunnel.ps1`（迴圈、工作、Run 值裡）也是 Telepy 以前的標準名稱。/ The Windows wizard's
-            // `telepy-tunnel.ps1` (in a loop, task or Run value) is one of Telepy's earlier standard names too.
-            let wizard_ps1 = a.platform == Some(Platform::Windows) && i.detail.to_ascii_lowercase().contains("telepy-tunnel.ps1");
+            // Windows 精靈的 `telepy-tunnel-<id>.ps1`（以前是 `telepy-tunnel.ps1`；迴圈、工作、Run 值裡）也是 Telepy 以前的
+            // 標準名稱。/ The Windows wizard's `telepy-tunnel-<id>.ps1` (`telepy-tunnel.ps1` before; in a loop, task or Run
+            // value) is one of Telepy's earlier standard names too.
+            let wizard_ps1 = a.platform == Some(Platform::Windows) && names_wizard_script(&i.detail);
             let earlier = !private && (kind == "service" || kind == "container") && (earlier_name(&name) || wizard_ps1);
             let part = Part { kind, what: i.what.clone(), name, account: a.account.clone(), private, earlier, extra: false, retired: None };
             // 每個帳號都看得到系統層的 unit：同一個只列一次。/ System units show up in every account: list once.
