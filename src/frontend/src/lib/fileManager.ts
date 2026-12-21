@@ -380,6 +380,7 @@ const ERROR_KEYS: Record<string, TranslationKey> = {
     local_changed: "files.err.local_changed",
     not_yours: "files.err.not_yours",
     device_not_answering: "files.err.device_not_answering",
+    stranded: "files.err.stranded",
 };
 
 /** 後端的 `code` → 翻譯 key；認不得回 null（顯示後端原文）。/ Backend code → key; null = show the backend text. */

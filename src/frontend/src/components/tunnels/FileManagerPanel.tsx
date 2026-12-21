@@ -163,12 +163,13 @@ export function FileManagerPanel({ serverId, username, accessToken, initialPath,
             const { files, folders } = uploadClashes(
                 [...items.map((i) => i.rel || i.file.name), ...emptyDirs],
                 sorted.map((i) => ({ name: i.name, dir: isDir(i) })),
+                shellType === "powershell",
             );
             setShowUploads(true);
             if (files.length || folders.length) setReplace({ items, emptyDirs, files, folders });
             else void ops.enqueue(items, { emptyDirs });
         },
-        [sorted, ops],
+        [sorted, ops, shellType],
     );
 
     // 拖進來的可以是資料夾：整個傳上去（裡面的資料夾照建）。/ Dropped folders upload whole.

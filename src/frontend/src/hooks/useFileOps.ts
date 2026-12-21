@@ -99,9 +99,9 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
     const pathOf = useCallback((name: string) => joinPath(currentPath, name), [currentPath]);
 
     const errorText = useCallback(
-        (res: Response, data: { code?: string; error?: string } | null) => {
+        (res: Response, data: { code?: string; error?: string; path?: string } | null) => {
             const key = fileErrorKey(data?.code);
-            return key ? t(key) : responseError(res, data, t("files.genericError"));
+            return key ? t(key, { path: data?.path ?? "" }) : responseError(res, data, t("files.genericError"));
         },
         [t],
     );

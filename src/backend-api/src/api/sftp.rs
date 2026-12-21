@@ -771,10 +771,15 @@ impl Op {
         list.iter().map(|p| self.path(p.as_str())).collect()
     }
 
-    /// 根目錄、磁碟機根目錄、家目錄不能刪 / 搬。/ The root, a drive root and the home folder are protected.
+    /// 根目錄、磁碟機根目錄、家目錄不能刪 / 搬；比的是 [`ops::path_key`]（Windows 上 `/c:/users/u` 就是 `/C:/Users/u`）。
+    /// The root, a drive root and the home folder are protected, compared by [`ops::path_key`] (on Windows
+    /// `/c:/users/u` is `/C:/Users/u`).
     fn protected(&self, path: &str) -> bool {
-        let p = path.trim_end_matches('/');
-        p.is_empty() || p == self.home.trim_end_matches('/') || (sftp::is_windows_home(p) && p.len() <= 3)
+        let k = ops::path_key(path, &self.home);
+        // 磁碟機根目錄不管家目錄是什麼都擋（找不到家目錄時它是 `/`）。/ A drive root is protected whatever the home is
+        // (it is `/` when the home could not be found).
+        let drive_root = k.trim_matches('/').len() == 2 && sftp::is_windows_home(&k);
+        k == "/" || drive_root || k == ops::path_key(&self.home, &self.home) || (sftp::is_windows_home(&self.home) && k.len() <= 3)
     }
 
     async fn event(&self, state: &AppState, kind: &str, message: String) {
@@ -850,14 +855,32 @@ async fn move_one(op: &Op, from: &str, to: &str) -> ApiResult<()> {
     if from.trim_end_matches('/') == to.trim_end_matches('/') {
         return Ok(());
     }
-    if ops::is_within(to, from) {
+    // Windows 上只改大小寫：是同一個東西，直接改名（找它「在不在」會找到自己）。/ Only the case changes on Windows:
+    // the same entry, renamed as it is (asking whether the target exists would find the entry itself).
+    // Windows 的 SFTP 伺服器自己會檢查目標在不在（不分大小寫，會找到自己）：先換成一個暫時的名字，再換成新的大小寫，
+    // 第二步不成就換回來。/ Windows' SFTP server checks the target itself (case-insensitively, finding the entry
+    // itself): through a temporary name first, then the new case, put back when the second step fails.
+    if ops::only_case_differs(from, to, &op.home) {
+        // 短的暫時名字，放在同一個資料夾（名字本身就接近 255 字也放得下）。/ A short temporary name in the same folder
+        // (fits even when the name itself is near 255 characters).
+        let tmp = ops::join(&ops::parent(&from.replace('\\', "/")), &format!(".telepy-{:08x}", rand::random::<u32>()));
+        op.sftp.rename(from, &tmp).await.map_err(|e| sftp_error(&e, "rename"))?;
+        if let Err(e) = op.sftp.rename(&tmp, to).await {
+            if op.sftp.rename(&tmp, from).await.is_err() {
+                return Err(ApiError::new(StatusCode::BAD_GATEWAY, json!({ "code": "stranded", "path": tmp, "error": format!("Renaming {from} failed ({e}), and it could not be put back: it is now {tmp}") })));
+            }
+            return Err(sftp_error(&e, "rename"));
+        }
+        return Ok(());
+    }
+    if ops::is_within(to, from, &op.home) {
         return Err(coded(StatusCode::BAD_REQUEST, "into_itself", "A folder can't go inside itself"));
     }
     must_not_exist(op, to).await?;
     op.sftp.rename(from, to).await.map_err(|e| sftp_error(&e, "rename"))
 }
 
-#[utoipa::path(post, path = "/api/sftp/rename/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username")), request_body = super::schemas::SftpRenameRequest, responses((status = 200, description = "{path} for a rename, {moved, failed} for a move", body = super::schemas::SftpBatchResult), (status = 400, description = "code = invalid_name | into_itself | protected", body = super::schemas::SftpError), (status = 403, body = super::schemas::SftpError), (status = 404, body = super::schemas::SftpError), (status = 409, description = "code = exists (nothing is overwritten)", body = super::schemas::SftpError)))]
+#[utoipa::path(post, path = "/api/sftp/rename/{id}/{username}", tag = "SFTP", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("username" = String, Path, description = "Target username")), request_body = super::schemas::SftpRenameRequest, responses((status = 200, description = "{path} for a rename, {moved, failed} for a move", body = super::schemas::SftpBatchResult), (status = 400, description = "code = invalid_name | into_itself | protected", body = super::schemas::SftpError), (status = 502, description = "code = stranded: a Windows case rename failed and could not be put back; `path` = its name now", body = super::schemas::SftpError), (status = 403, body = super::schemas::SftpError), (status = 404, body = super::schemas::SftpError), (status = 409, description = "code = exists (nothing is overwritten)", body = super::schemas::SftpError)))]
 async fn rename(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Path((id, username)): Path<(i64, String)>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let op = Op::open(&state, &user, id, &username, &headers).await?;
     if body.get("paths").is_some() {
@@ -970,7 +993,7 @@ const COPY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 async fn copy_one(state: &AppState, op: &Op, from: &str, dest: &str, method: &mut &'static str) -> ApiResult<()> {
     let to = ops::join(dest, &sftp::basename(from));
-    if ops::is_within(&to, from) {
+    if ops::is_within(&to, from, &op.home) {
         return Err(coded(StatusCode::BAD_REQUEST, "into_itself", "A folder can't be copied inside itself"));
     }
     must_not_exist(op, &to).await?;

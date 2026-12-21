@@ -169,6 +169,7 @@ export const files = {
     "files.err.dir_not_writable": "Saving writes a temporary file next to it, and this folder isn't writable for the account.",
     "files.err.protected": "The root and home folders can't be moved or deleted here.",
     "files.err.into_itself": "A folder can't go inside itself.",
+    "files.err.stranded": "The rename failed and the item couldn't be put back: it is now named {path}.",
     "files.err.invalid_mode": "Use an octal mode such as 644 or 0755.",
     "files.err.is_directory": "That is a folder.",
     "files.err.too_large": "Too large: text opens up to 1 MiB, copies through Telepy up to 256 MB.",
