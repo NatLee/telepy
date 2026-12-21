@@ -103,7 +103,7 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
                 {service ? (
                     <>
                         <p className="font-mono text-sm break-all">{service.name}</p>
-                        {viewLevel && <p className="text-xs text-muted-foreground">{t(viewLevel === "system" ? "join.rejoin.level.system" : "join.rejoin.level.user")}</p>}
+                        {viewLevel && <p className="text-xs text-muted-foreground">{t(windowsFacts || view?.accounts.some((a) => a.platform === "windows") ? (viewLevel === "system" ? "join.rejoin.level.systemWindows" : "join.rejoin.level.userWindows") : viewLevel === "system" ? "join.rejoin.level.system" : "join.rejoin.level.user")}</p>}
                     </>
                 ) : (
                     <p className="text-sm text-muted-foreground">{t("join.rejoin.unknown")}</p>

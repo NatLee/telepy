@@ -193,6 +193,9 @@ pub async fn view(state: &AppState, tunnel: &Tunnel) -> sqlx::Result<Value> {
     let layout = if in_settings { json!("settings") } else if seen { json!("earlier") } else { Value::Null };
     let update = if in_settings {
         json!({ "possible": false, "blocker": null })
+    } else if survey.iter().any(|a| a.platform == Some(tunnel_service::Platform::Windows)) {
+        // Windows 的加入沒有「較早的格式」可換（沒有設定檔格式）。/ A Windows join has no earlier layout to move from.
+        json!({ "possible": false, "blocker": plan::Blocker::Windows })
     } else if !seen {
         json!({ "possible": false, "blocker": plan::Blocker::NotSurveyed })
     } else if !extra.is_empty() {
@@ -801,6 +804,12 @@ pub fn install_level(row: Option<&db::device_install::Row>) -> Option<&'static s
             "systemd" | "initd" => "system",
             "launchd" if item.detail.starts_with("/Library/LaunchDaemons/") => "system",
             "systemd-user" | "launchd" | "loop" | "cron" => "user",
+            // Windows：排程工作（加入時是管理員才建）、服務、HKLM 的 Run 值 = 系統層；HKCU 的 Run 值、啟動資料夾 = 使用者。
+            // Windows: a scheduled task (a join makes one only when elevated), a service, an HKLM Run value = system;
+            // an HKCU Run value or a Startup item = user.
+            "task" | "service" => "system",
+            "run-key" if item.detail.starts_with("HKLM:") => "system",
+            "run-key" | "startup" => "user",
             _ => continue,
         };
         if found == "system" {
@@ -1053,5 +1062,9 @@ mod level_tests {
         assert_eq!(install_level(Some(&row(&[("cron", "@reboot /bin/sh '/home/pi/.ssh/telepy-k7m2q9xd.sh'"), ("loop", "/home/pi/.ssh/telepy-k7m2q9xd.sh")]))), Some("user"));
         assert_eq!(install_level(Some(&row(&[("loop", "/home/pi/.ssh/telepy-k7m2q9xd.sh"), ("systemd", "/etc/systemd/system/telepy-k7m2q9xd.service")]))), Some("system"));
         assert_eq!(install_level(Some(&row(&[("systemd", "/etc/systemd/system/telepy-otherid1.service")]))), None, "another install's");
+        // Windows：管理員加入的開機工作 = 系統層；HKCU 的 Run 值 = 使用者。/ Windows: an elevated join's boot task =
+        // system; an HKCU Run value = user.
+        assert_eq!(install_level(Some(&row(&[("task", r"\Telepy\telepy-k7m2q9xd"), ("loop", r"123 powershell.exe -File C:\Users\a\.ssh\telepy-k7m2q9xd.ps1")]))), Some("system"));
+        assert_eq!(install_level(Some(&row(&[("run-key", r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Run\Telepy tunnel k7m2q9xd")]))), Some("user"));
     }
 }

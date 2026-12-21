@@ -341,9 +341,35 @@ fn launchd_plists_and_openwrt_init_scripts_are_read() {
 fn blockers_say_why() {
     let names = Names::new("k7m2q9xd");
     assert_eq!(plan(&[], &names), Err(Blocker::NotSurveyed));
-    let mut win = account("u", false, vec![]);
-    win.platform = Some(Platform::Windows);
-    assert_eq!(plan(&[win], &names), Err(Blocker::Windows));
+    // Windows：加入用代號取名的（工作、Run 值、啟動腳本）= 沒有要改的；別人取名的工作 = 只列出來，也不整理。
+    // Windows: a join's id-named task, Run value and launcher = nothing to rename; a task named by someone else =
+    // listed only, and not tidied either.
+    let windows = |items: Vec<Item>| {
+        let mut a = account("u", false, items);
+        a.platform = Some(Platform::Windows);
+        vec![a]
+    };
+    let joined = windows(vec![
+        item("found", "task", r"\Telepy\telepy-k7m2q9xd"),
+        item("found", "run-key", r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Run\Telepy tunnel k7m2q9xd"),
+        item("found", "script", r"C:\Users\u\.ssh\telepy-k7m2q9xd.ps1"),
+    ]);
+    assert_eq!(plan(&joined, &names), Err(Blocker::NothingToRename));
+    assert_eq!(tidy_check(&joined, &names), Err(Blocker::NothingExtra));
+    let hand = windows(vec![item("found", "task", r"\My tunnel")]);
+    assert_eq!(plan(&windows(vec![]), &names), Err(Blocker::Windows), "nothing found is not nothing to rename");
+    // 精靈在前景跑的迴圈（沒帶代號）與它的 ssh（帶著）不算兩份。/ The wizard's foreground loop (no id) and its ssh
+    // (with it) are not two copies.
+    let wizard = windows(vec![
+        item("found", "loop", r"77 powershell.exe .\telepy-tunnel.ps1"),
+        item("found", "process", r"78 ssh.exe -o UserKnownHostsFile=C:\Users\u\.ssh\telepy-k7m2q9xd.known_hosts -NR 0:localhost:22 telepy@h"),
+    ]);
+    assert!(extra_services(&parts(&wizard, &names)).is_empty());
+    assert!(older_services(&parts(&wizard, &names)).is_empty(), "the wizard's script is an earlier standard name, not one to change");
+    assert_eq!(plan(&wizard, &names), Err(Blocker::Windows));
+    assert_eq!(plan(&hand, &names), Err(Blocker::Windows));
+    // 換連線方式（用沒人用的代號排）在 Windows 一律不行。/ Switching (planned under an unused id) never on Windows.
+    assert_eq!(plan(&joined, &Names::new("switchprobe")), Err(Blocker::Windows));
     // 已經是新名稱。/ Already private.
     let ours = vec![account("pi", false, vec![item("found", "systemd-user", "/home/pi/.config/systemd/user/telepy-k7m2q9xd.service")])];
     assert_eq!(plan(&ours, &names), Err(Blocker::NothingToRename));

@@ -43,7 +43,10 @@ pub fn parts(accounts: &[AccountResult], names: &Names) -> Vec<Part> {
                 _ => ("file", i.detail.clone()),
             };
             let private = names.owns(&i.detail);
-            let earlier = !private && (kind == "service" || kind == "container") && earlier_name(&name);
+            // Windows 精靈的 `telepy-tunnel.ps1`（迴圈、工作、Run 值裡）也是 Telepy 以前的標準名稱。/ The Windows wizard's
+            // `telepy-tunnel.ps1` (in a loop, task or Run value) is one of Telepy's earlier standard names too.
+            let wizard_ps1 = a.platform == Some(Platform::Windows) && i.detail.to_ascii_lowercase().contains("telepy-tunnel.ps1");
+            let earlier = !private && (kind == "service" || kind == "container") && (earlier_name(&name) || wizard_ps1);
             let part = Part { kind, what: i.what.clone(), name, account: a.account.clone(), private, earlier, extra: false, retired: None };
             // 每個帳號都看得到系統層的 unit：同一個只列一次。/ System units show up in every account: list once.
             if !out.iter().any(|p| p.kind == part.kind && p.what == part.what && p.name == part.name && (part.kind != "file" || p.account == part.account)) {
@@ -56,7 +59,10 @@ pub fn parts(accounts: &[AccountResult], names: &Names) -> Vec<Part> {
     // With something that dials another server on the device, nothing is called an extra copy: where that server's
     // service is written in a way this cannot read for sure, its file may be taken for this tunnel's while its running
     // process (rightly) is not, and it would then be removed as an extra. Better not to offer the cleanup.
-    if others(accounts).is_empty() {
+    // Windows 不整理，也就不判「多出來的一份」：精靈在前景跑的迴圈沒帶代號，它的 ssh 卻帶著，會被誤判。
+    // Windows is never tidied, so nothing is called an extra there: the wizard's foreground loop carries no id while
+    // its ssh does, which would read as a second copy.
+    if others(accounts).is_empty() && !accounts.iter().any(|a| a.platform == Some(Platform::Windows)) {
         mark_extras(&mut out);
     }
     out
@@ -105,11 +111,13 @@ pub fn tidy_check(accounts: &[AccountResult], names: &Names) -> Result<Vec<Strin
     if accounts.is_empty() || accounts.iter().all(|a| a.platform.is_none()) {
         return Err(Blocker::NotSurveyed);
     }
-    if accounts.iter().any(|a| a.platform == Some(Platform::Windows)) {
-        return Err(Blocker::Windows);
-    }
     let parts = parts(accounts, names);
     let extra = extra_services(&parts);
+    // Windows：沒有多出來的就照實說；有的話只列出來，不自動拿掉。/ Windows: nothing extra is said as such; extra
+    // copies are listed only, never removed automatically.
+    if accounts.iter().any(|a| a.platform == Some(Platform::Windows)) {
+        return Err(if extra.is_empty() { Blocker::NothingExtra } else { Blocker::Windows });
+    }
     if extra.is_empty() {
         return Err(Blocker::NothingExtra);
     }

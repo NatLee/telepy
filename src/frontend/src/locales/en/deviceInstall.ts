@@ -31,7 +31,7 @@ export const deviceInstall = {
     "deviceInstall.renameButton": "Rename on the device",
     "deviceInstall.renamedLabel": "Renamed",
     "deviceInstall.renamedValue": "from {old}, {time}",
-    "deviceInstall.windows": "On Windows Telepy cannot list what runs the tunnel yet. Nothing a Telepy script installs there is named after a person.",
+    "deviceInstall.windows": "On Windows Telepy lists what runs the tunnel but never renames or tidies it. What a Telepy join puts there is named after the install id.",
     "deviceInstall.nothingFound": "Nothing that runs this tunnel was found on the device's login accounts.",
     "deviceInstall.surveying": "Looking at the device…",
     "deviceInstall.notYet": "Not checked yet.",

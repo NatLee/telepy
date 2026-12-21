@@ -59,6 +59,8 @@ export const join: Record<keyof typeof source, string> = {
     "join.rejoin.unknown": "まだ確認していません。Telepy はそこで何が動いているかを見ていません。",
     "join.rejoin.level.system": "システムサービス：コマンドは root で実行します",
     "join.rejoin.level.user": "ユーザーレベルのサービス",
+    "join.rejoin.level.systemWindows": "コンピューター全体に設定：コマンドは管理者として実行します",
+    "join.rejoin.level.userWindows": "このアカウントだけに設定",
     "join.rejoin.stepsLabel": "再参加の進み具合",
     "join.rejoin.step.run": "デバイスでコマンドを実行",
     "join.rejoin.step.runHint": "上の行をコピーし、デバイス自身のターミナルに貼り付けます。",

@@ -223,6 +223,7 @@ pub fn render(platform: Platform, tunnel: &Tunnel, mode: Mode, ctx: &Context) ->
             m.insert("t_key", ps_quote(&key_body(&tunnel.key)));
             m.insert("t_gw_port", ctx.gateway_port.clone());
             m.insert("t_gw_keys", ctx.gateway_keys.iter().filter(|b| is_key_blob(b)).map(|b| ps_quote(b)).collect::<Vec<_>>().join(", "));
+            m.insert("t_survey", if mode == Mode::Survey { "$true" } else { "$false" }.to_string());
             safe_substitute(WINDOWS, &m)
         }
     }
@@ -371,9 +372,10 @@ pub async fn prepare_with(state: &AppState, tunnel: &Tunnel, accounts: &[String]
         };
         result.platform = Some(platform);
         result.os = Some(os);
-        if platform == Platform::Windows && mode != Mode::Delete {
-            // Windows 的腳本只會移除：盤點 / 改名不跑它。/ The Windows script only removes: no survey or relabel there.
-            result.items.push(Item { kind: "note".into(), what: "windows".into(), detail: "listing what runs the tunnel is not available on Windows yet".into() });
+        if platform == Platform::Windows && mode == Mode::Relabel {
+            // Windows 不自動改名（盤點會列出來，`$Survey` 時腳本只輸出 found）。/ Windows is never relabelled (the survey
+            // lists it: with `$Survey` the script only prints found lines).
+            result.items.push(Item { kind: "note".into(), what: "windows".into(), detail: "renaming is not done on Windows".into() });
             prepared.accounts.push(result);
             continue;
         }
@@ -929,6 +931,14 @@ T 'a script using the key without -R' $false (Test-Port (Join-Path $HOME 'scp-no
         let text = String::from_utf8_lossy(&out.stdout).to_string();
         assert_eq!(text.lines().filter(|l| l.starts_with("ok ")).count(), 19, "{text}{}", String::from_utf8_lossy(&out.stderr));
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Windows 的盤點只列出來：`$Survey` 只在盤點時是真的。/ A Windows survey only lists: `$Survey` is true only then.
+    #[test]
+    fn the_windows_script_only_lists_in_a_survey() {
+        let ctx = Context::default();
+        assert!(render(Platform::Windows, &tunnel(), Mode::Survey, &ctx).contains("$Survey = $true"));
+        assert!(render(Platform::Windows, &tunnel(), Mode::Delete, &ctx).contains("$Survey = $false"));
     }
 
     #[test]
