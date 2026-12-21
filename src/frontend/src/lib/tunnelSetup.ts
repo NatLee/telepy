@@ -119,21 +119,21 @@ export function authorizeKeysCommand(keys: string[], os: DeviceOs): string {
 export type ConnectMethod = "ssh" | "autossh" | "autossh-service" | "docker-run" | "docker-compose" | "powershell";
 
 /**
- * 一次性網址 → 在裝置上貼上就能跑的指令（精靈與 ServerScriptModal 共用這一份）。PowerShell 版：檔名帶通道 id（同一個
- * 資料夾裝兩條通道不會互蓋）；下載失敗就停（不會跑到上次留下的舊檔）。Bypass 只影響這個 powershell 行程，否則預設的
+ * 一次性網址 → 在裝置上貼上就能跑的指令（精靈與 ServerScriptModal 共用這一份）。docker-compose 跟其他一樣是 sh（寫出
+ * compose 檔與主機金鑰，再用自己的專案啟動）。PowerShell 版：檔名帶安裝代號（同一個
+ * 資料夾裝兩條通道、兩台 Telepy 的也不會互蓋）；下載失敗就停（不會跑到上次留下的舊檔）。Bypass 只影響這個 powershell 行程，否則預設的
  * Restricted 政策會擋下載下來的腳本。
- * One-time URL → the paste-ready command (the wizard and ServerScriptModal share this one). PowerShell: the file name
- * carries the tunnel id (two tunnels set up from one folder never overwrite each other), and a failed download stops
+ * One-time URL → the paste-ready command (the wizard and ServerScriptModal share this one). docker-compose is a sh like
+ * the others (it writes the compose file and the host keys, then starts its own project). PowerShell: the file name
+ * carries the install id (two tunnels set up from one folder, even from two Telepy servers, never overwrite each other), and a failed download stops
  * there (never running a file an earlier one left). Bypass is for this powershell process only; the default Restricted
  * policy would refuse the downloaded script.
  */
-export function oneTimeCommand(method: ConnectMethod, url: string, tunnelId: number): string {
-    if (method === "docker-compose") {
-        // compose 只認 compose.yaml / docker-compose.yml，自訂檔名要 -f。/ Custom file name needs -f.
-        return `curl -fsSL '${url}' -o telepy-docker-compose.yml && docker compose -f telepy-docker-compose.yml up -d`;
-    }
+export function oneTimeCommand(method: ConnectMethod, url: string, name: string): string {
+    // 檔名只放小寫字母和數字（安裝代號或通道 id）。/ Only lower-case letters and digits go into the file name.
+    const id = /^[a-z0-9]{1,32}$/.test(name) ? name : "tunnel";
     if (method === "powershell") {
-        const file = `telepy-tunnel-${tunnelId}.ps1`;
+        const file = `telepy-tunnel-${id}.ps1`;
         // 連不到伺服器是只結束那一句的錯誤（-ErrorAction Stop 不管用）：catch 再丟出去，整段才會停。指令裡沒有 $，貼進
         // PowerShell 時外層不會先展開它。/ An unreachable server is an error that ends only its own statement
         // (-ErrorAction Stop does not change that): rethrown from catch, it ends the whole command. No $ in it, so a

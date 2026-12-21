@@ -25,14 +25,14 @@ pub fn earlier_name(name: &str) -> bool {
         || numbered(name, "com.telepy.tunnel.", "")
 }
 
-/// 文字裡有 Windows 精靈一次性指令下載的腳本嗎：`telepy-tunnel-<通道 id>.ps1`（以前是 `telepy-tunnel.ps1`）。
-/// Does the text name the script the Windows wizard's one-time command downloads: `telepy-tunnel-<tunnel id>.ps1`
-/// (`telepy-tunnel.ps1` before).
+/// 文字裡有 Windows 精靈一次性指令下載的腳本嗎：`telepy-tunnel-<安裝代號>.ps1`（以前是通道 id，更早是 `telepy-tunnel.ps1`）。
+/// Does the text name the script the Windows wizard's one-time command downloads: `telepy-tunnel-<install id>.ps1`
+/// (the tunnel id before, `telepy-tunnel.ps1` earlier).
 pub fn names_wizard_script(text: &str) -> bool {
     text.to_ascii_lowercase().split("telepy-tunnel").skip(1).any(|rest| {
         let rest = match rest.strip_prefix('-') {
             Some(r) => {
-                let after = r.trim_start_matches(|c: char| c.is_ascii_digit());
+                let after = r.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
                 if after.len() == r.len() {
                     return false;
                 }

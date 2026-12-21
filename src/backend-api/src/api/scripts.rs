@@ -464,7 +464,11 @@ async fn one_time_token(
         .and_then(|v| v.to_str().ok())
         .map(|v| v.split(',').next().unwrap_or("").trim().to_string())
         .unwrap_or_default();
-    Ok(Json(json!({ "token": token, "url": format!("{scheme}://{host}/tunnels/server/script/one-time/{token}") })))
+    // 安裝代號：網頁的一次性指令用它替下載的檔案和 compose 專案取名（每台 Telepy 各自亂數，兩台的同號通道也不撞）。
+    // The install id: the web's one-time commands name the downloaded file and the compose project after it (random per
+    // Telepy server, so two servers' tunnels with the same number never collide).
+    let install_id = db::device_install::ensure(&state.db, server_id).await?;
+    Ok(Json(json!({ "token": token, "url": format!("{scheme}://{host}/tunnels/server/script/one-time/{token}"), "install_id": install_id })))
 }
 
 fn plain(status: StatusCode, body: String) -> Response {
@@ -504,7 +508,10 @@ async fn one_time_script(State(state): State<AppState>, Path(token): Path<String
         Some(_) => "websocket",
         None => "ssh",
     };
-    match render_for(&state, user.id, &t, ScriptAsk { kind: &payload.script_type, ssh_port: payload.ssh_port, key_path: key_path.as_deref(), username_id: payload.username_id, domain: &domain, ssh_host: &ssh_host(&headers, &state), ws }).await {
+    // compose 走網址時給的是一段 sh：寫出檔案與主機金鑰、用自己的專案啟動（`scripts::compose_one_time`）。
+    // compose over the one-time URL is a sh that writes the files and the host keys and starts its own project.
+    let kind = if payload.script_type == "docker-compose" { "docker-compose-once" } else { payload.script_type.as_str() };
+    match render_for(&state, user.id, &t, ScriptAsk { kind, ssh_port: payload.ssh_port, key_path: key_path.as_deref(), username_id: payload.username_id, domain: &domain, ssh_host: &ssh_host(&headers, &state), ws }).await {
         Ok((script, _)) => {
             // 裝置拿走了腳本：它就是這樣加進來的（重新安裝就覆蓋）。/ The device took the script: this is how it is added.
             if let Err(e) = db::tunnels::set_way_in(&state.db, t.id, way).await {

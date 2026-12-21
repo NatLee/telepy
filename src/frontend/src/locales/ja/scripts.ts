@@ -28,7 +28,7 @@ export const scripts: Record<keyof typeof source, string> = {
     "scripts.curlAutossh": "AutoSSH スクリプトをダウンロードして実行します。（autossh のインストールが必要）",
     "scripts.curlAutosshService": "systemd サービスをインストールして起動します。（root 以外の場合は sudo を要求）",
     "scripts.curlDockerRun": "Docker run スクリプトをダウンロードして実行します。（docker のインストールが必要）",
-    "scripts.curlDockerCompose": "compose ファイルを telepy-docker-compose.yml にダウンロードし、バックグラウンドでサービスを起動します。",
+    "scripts.curlDockerCompose": "スクリプトを実行し、compose ファイル（telepy-docker-compose-<インストール ID>.yml）と固定するホスト鍵をここに書き出してから、専用のプロジェクトとしてバックグラウンドで起動します。同じフォルダーにある別のトンネルのファイルには影響しません。",
     "scripts.noUsernameForTunnel": "このトンネルには利用可能なユーザー名がありません。まずターゲットサーバーのユーザー名を作成してください。",
     "scripts.loadFailed": "スクリプトの読み込みに失敗しました",
     "scripts.generateUrlFailed": "ワンタイム URL の生成に失敗しました",

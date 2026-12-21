@@ -346,10 +346,10 @@ foreach ($p in $Procs) {
     # The template loop restarts ssh after 5 s: stop it first — but only a PowerShell that runs a script of this
     # tunnel, never a window someone typed the ssh into.
     $loop = @([regex]::Matches([string]$parent.CommandLine, $ScriptRe) | ForEach-Object { $_.Value } | Where-Object { Test-Port $_ })
-    # The wizard's one-time command runs '.\telepy-tunnel-<tunnel id>.ps1' ('.\telepy-tunnel.ps1' before) from the
+    # The wizard's one-time command runs '.\telepy-tunnel-<install id>.ps1' ('-<tunnel id>' or none before) from the
     # folder it was pasted in: the home folder for a new window or an SSH login, else one of the folders the clean-up
     # looks in below.
-    if ($parent.Mine -and [string]$parent.CommandLine -match 'telepy-tunnel(-[0-9]+)?\.ps1') {
+    if ($parent.Mine -and [string]$parent.CommandLine -match 'telepy-tunnel(-[0-9a-z]+)?\.ps1') {
         $name = $Matches[0]
         foreach ($dir in $NearDirs) { $f = Join-Path $dir $name; if (Test-Port $f) { $loop += $f } }
     }
@@ -462,6 +462,16 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
         Add-Stop ('docker rm -f {0} | Out-Null' -f $c) 'stop' ('docker ' + $cname)
         # Labels as JSON too (the same quoting).
         $labels = [string](docker inspect -f '{{json .Config.Labels}}' $c 2>$null) | ConvertFrom-Json
+        # A compose project of this install's own (-p telepy-<id>) leaves its network behind; a folder's may be shared.
+        $project = ([string]$labels.'com.docker.compose.project').Trim()
+        if ($project -cmatch '^telepy-[a-z0-9]{8}$' -and -not $Survey) {
+            $Late.Add(('docker network rm {0}_default 2>$null | Out-Null' -f $project))
+            Out-Telepy 'scheduled' 'log' ('network {0}_default' -f $project)
+        }
+        # The host keys file a one-time compose install wrote next to its file (named after the install).
+        if ($dkKh -and ([IO.Path]::GetFileName($dkKh) -cmatch '^telepy-[a-z0-9]{8}\.known_hosts$') -and (Test-Path -LiteralPath $dkKh -PathType Leaf)) {
+            if ($Survey) { Out-Telepy 'found' 'file' $dkKh } else { Remove-TelepyFile $dkKh 'file' }
+        }
         $compose = [string]$labels.'com.docker.compose.project.config_files'
         foreach ($cf in ($compose -split ',')) { if (Test-Port $cf.Trim()) { if ($Survey) { Out-Telepy 'found' 'file' $cf.Trim() } else { Remove-TelepyFile $cf.Trim() 'file' } } }
         if ($Survey) { continue }
