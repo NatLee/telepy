@@ -334,11 +334,74 @@ fn icmp_socket() -> std::io::Result<UdpSocket> {
     UdpSocket::from_std(std_sock)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn icmp_socket() -> std::io::Result<UdpSocket> {
     Err(std::io::Error::other("ping isn't available here"))
 }
 
+/// 這台能不能 ping。/ Whether this machine can ping.
+#[cfg(not(windows))]
+fn can_ping() -> bool {
+    icmp_socket().is_ok()
+}
+
+/// Windows：IP Helper 的 ICMP（`IcmpSendEcho`）不用系統管理員。/ Windows: IP Helper's ICMP (`IcmpSendEcho`) needs no administrator.
+#[cfg(windows)]
+fn can_ping() -> bool {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{IcmpCloseHandle, IcmpCreateFile};
+    // SAFETY: IcmpCreateFile takes nothing and returns a handle (INVALID_HANDLE_VALUE on failure) closed right here.
+    unsafe {
+        let h = IcmpCreateFile();
+        if h.is_null() || h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            return false;
+        }
+        IcmpCloseHandle(h);
+    }
+    true
+}
+
+/// Windows：一次 echo，在 blocking 的執行緒裡（`IcmpSendEcho` 會等到回覆或逾時）。/ Windows: one echo on a blocking
+/// thread (`IcmpSendEcho` waits for the reply or the timeout).
+#[cfg(windows)]
+async fn ping_once(to: Ipv4Addr, _seq: u16, data: &[u8]) -> u8 {
+    let data = data.to_vec();
+    tokio::task::spawn_blocking(move || icmp_echo(to, &data)).await.unwrap_or(PONG_FAILED)
+}
+
+#[cfg(windows)]
+fn icmp_echo(to: Ipv4Addr, data: &[u8]) -> u8 {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, ICMP_ECHO_REPLY};
+    // IP_REQ_TIMED_OUT：沒有回覆。/ No reply in time.
+    const TIMED_OUT: u32 = 11010;
+    let Ok(len) = u16::try_from(data.len()) else { return PONG_FAILED };
+    // 回覆區：一個 ICMP_ECHO_REPLY、回來的資料、8 位元組的 ICMP 錯誤，再留一點。/ The reply buffer: one ICMP_ECHO_REPLY,
+    // the data that comes back, 8 bytes of an ICMP error, and some room.
+    let mut reply = vec![0u8; std::mem::size_of::<ICMP_ECHO_REPLY>().saturating_add(data.len()).saturating_add(8).saturating_add(64)];
+    let Ok(reply_len) = u32::try_from(reply.len()) else { return PONG_FAILED };
+    let wait = u32::try_from(PING_WAIT.as_millis()).unwrap_or(u32::MAX);
+    // SAFETY: the handle is checked and closed here; the data and reply pointers come with their exact lengths and
+    // live until the call returns; the reply is read unaligned only when the call says it wrote one.
+    unsafe {
+        let h = IcmpCreateFile();
+        if h.is_null() || h == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            return PONG_NOT_ALLOWED;
+        }
+        let n = IcmpSendEcho(h, u32::from_ne_bytes(to.octets()), data.as_ptr().cast(), len, std::ptr::null(), reply.as_mut_ptr().cast(), reply_len, wait);
+        let err = windows_sys::Win32::Foundation::GetLastError();
+        IcmpCloseHandle(h);
+        if n == 0 {
+            return if err == TIMED_OUT { PONG_TIMEOUT } else { PONG_FAILED };
+        }
+        let r: ICMP_ECHO_REPLY = std::ptr::read_unaligned(reply.as_ptr().cast());
+        match r.Status {
+            0 => PONG_OK,
+            TIMED_OUT => PONG_TIMEOUT,
+            _ => PONG_FAILED,
+        }
+    }
+}
+
+#[cfg(not(windows))]
 async fn ping_once(to: Ipv4Addr, seq: u16, data: &[u8]) -> u8 {
     let sock = match icmp_socket() {
         Ok(s) => s,
@@ -369,11 +432,11 @@ fn libc_eacces() -> i32 {
 fn libc_eperm() -> i32 {
     libc::EPERM
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn libc_eacces() -> i32 {
     -1
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn libc_eperm() -> i32 {
     -1
 }
@@ -462,7 +525,7 @@ where
 {
     let (tx, mut rx) = mpsc::channel::<Frame>(256);
     output.write_all(format!("{HELLO_LINE}\n").as_bytes()).await?;
-    let can_ping = icmp_socket().is_ok();
+    let can_ping = can_ping();
     output.write_all(&encode(&Frame::Hello { version: version.to_string(), ping: can_ping, tcp: true })).await?;
     output.flush().await?;
     let writer = tokio::spawn(async move {
@@ -817,6 +880,19 @@ pub fn remote_command() -> String {
     )
 }
 
+/// Windows 裝置上的同一件事，cmd 的寫法（Windows 的 sshd 預設用 `cmd.exe /c` 跑指令）：`%USERPROFILE%\.ssh\telepy-*-ws.exe`
+/// 中 `--help` 提到 vpn-agent 的那個（加入時裝的）。用 cmd 不用 PowerShell：cmd 把 stdin / stdout 原封不動交給它，
+/// Windows PowerShell 會把原生程式的輸出當文字重新編碼，二進位的 frame 就壞了。
+/// The same on a Windows device, in cmd (Windows' sshd runs commands with `cmd.exe /c` by default): the
+/// `%USERPROFILE%\.ssh\telepy-*-ws.exe` (the join's) whose `--help` mentions vpn-agent. cmd, not PowerShell: cmd hands
+/// stdin / stdout to it as they are, while Windows PowerShell re-encodes a native program's output as text, which breaks
+/// the binary frames.
+pub fn remote_command_windows() -> String {
+    format!(
+        "(for %f in (\"%USERPROFILE%\\.ssh\\telepy-*-ws.exe\") do @(\"%~f\" --help 2>nul | findstr /c:vpn-agent >nul && (\"%~f\" vpn-agent & exit))) & echo {NONE_LINE}& exit 3"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -988,6 +1064,20 @@ mod tests {
         let c = remote_command();
         assert!(c.starts_with("exec sh -c '") && c.contains("vpn-agent") && c.contains(NONE_LINE));
         assert_eq!(c.matches('>').count(), 1, "the only redirection is the help's stderr to /dev/null");
+    }
+
+    /// Windows 版：cmd 的寫法、只讀不寫（兩個 `>nul`），沒有 PowerShell（它會改寫二進位輸出）。
+    /// The Windows one: cmd syntax, reads only (two `>nul`), no PowerShell (which rewrites binary output).
+    #[test]
+    fn the_windows_device_command_only_reads_and_runs_in_cmd() {
+        let c = remote_command_windows();
+        assert!(c.contains(r"%USERPROFILE%\.ssh\telepy-*-ws.exe") && c.contains("vpn-agent") && c.contains(&format!("echo {NONE_LINE}&")), "{c}");
+        assert_eq!(c.matches('>').count(), 2, "only the help's stderr and findstr's output go to nul: {c}");
+        assert!(!c.to_ascii_lowercase().contains("powershell") && !c.contains('$') && !c.contains('\''), "{c}");
+        assert_eq!(c.matches('(').count(), c.matches(')').count(), "{c}");
+        // Windows 實機測試用的是同一行。/ The Windows lab runs this very line.
+        let lab = include_str!("../../../scripts/windows-lab/run.ps1");
+        assert!(lab.contains(&format!("$AgentFinder = '{c}'")), "scripts/windows-lab/run.ps1 has another finder");
     }
 
     #[tokio::test]

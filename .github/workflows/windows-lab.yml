@@ -57,15 +57,21 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src/cli
+          workspaces: |
+            src/cli
+            src/carrier
       - name: Build
         shell: bash
-        run: cargo build --locked --manifest-path src/cli/Cargo.toml --bin telepy
+        run: |
+          cargo build --locked --manifest-path src/cli/Cargo.toml --bin telepy
+          # 這次的 carrier：伺服器拿它給 Windows 裝置與筆電（取代從 release 抓的那份）。/ This commit's carrier: the
+          # server hands it to Windows devices and laptops (in place of the release's).
+          cargo build --locked --manifest-path src/carrier/Cargo.toml --bin telepy-carrier
       - name: Wintun (the same zip and checks as release-cli.yml)
         shell: bash
         run: |
           mkdir -p dist wintun-dl
-          cp src/cli/target/debug/telepy.exe dist/
+          cp src/cli/target/debug/telepy.exe src/carrier/target/debug/telepy-carrier.exe dist/
           curl -fsSL --retry 3 -o wintun-dl/wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
           got=$(sha256sum < wintun-dl/wintun.zip | cut -d' ' -f1)
           [ "$got" = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51" ] || { echo "::error::wintun-0.14.1.zip is $got"; exit 1; }
@@ -108,9 +114,10 @@ jobs:
           $sh = & $to "$env:GITHUB_WORKSPACE\scripts\windows-lab\server.sh"
           $bin = & $to "$env:GITHUB_WORKSPACE\lab-bin\server\telepy-server"
           $logs = & $to "$env:GITHUB_WORKSPACE\lab-logs"
+          $car = & $to "$env:GITHUB_WORKSPACE\lab-bin\windows\telepy-carrier.exe"
           # 留在背景：這個 wsl.exe 活著，WSL1 裡的伺服器就活著（job 結束時 runner 會收掉它）。
           # Left running: while this wsl.exe lives, so does the server in WSL1 (the runner ends it with the job).
-          Start-Process wsl.exe -ArgumentList "-u root -- bash $sh $bin $logs" -WindowStyle Hidden
+          Start-Process wsl.exe -ArgumentList "-u root -- bash $sh $bin $logs $car" -WindowStyle Hidden
       - name: Run the lab
         shell: pwsh
         run: |

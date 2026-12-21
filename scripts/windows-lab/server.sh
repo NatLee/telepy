@@ -4,7 +4,7 @@
 # The Windows lab's Telepy server, run inside the runner's WSL1 (which shares Windows' network, so Windows reaches it
 # at 127.0.0.1). Usage: server.sh <telepy-server binary> <log dir (a path Windows can read)>
 set -euo pipefail
-BIN_IN=$1 LOGS=$2
+BIN_IN=$1 LOGS=$2 WIN_CARRIER=${3:-}
 D=/root/winlab
 mkdir -p "$D/bin" "$D/hk" "$D/keys" "$D/data" "$LOGS"
 exec >"$LOGS/server-setup.log" 2>&1
@@ -25,4 +25,11 @@ T=$D/bin/telepy-server
 # The laptop's ssh config (automatic way in) downloads telepy-carrier.exe from the server; without it the install
 # command only warns, so a failure here does not stop the lab.
 "$T" fetch-carriers || echo "fetch-carriers failed (the ssh config will warn about the carrier)"
+# 這次編出來的 Windows carrier 取代 release 的那份（手放的檔照原樣給，沒有 sha256 檔 = 現算）。/ This commit's Windows
+# carrier replaces the release's (a file placed by hand is served as it is; no sha256 file = computed).
+if [ -n "$WIN_CARRIER" ] && [ -f "$WIN_CARRIER" ]; then
+    mkdir -p "$D/carriers/x86_64-pc-windows-msvc"
+    cp "$WIN_CARRIER" "$D/carriers/x86_64-pc-windows-msvc/telepy-carrier.exe"
+    rm -f "$D/carriers/x86_64-pc-windows-msvc/sha256"
+fi
 exec "$T" serve > "$LOGS/server.log" 2>&1

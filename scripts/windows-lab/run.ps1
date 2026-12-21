@@ -83,6 +83,13 @@ function PageCommand([string[]]$ArgList) {
 # ── 以 tpdev 身分跑 / Running as tpdev ──────────────────────────────────────────────────────────────────────────────
 $DevArgs = @('-i', "$Lab\driver", '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=no', '-o', "UserKnownHostsFile=$Lab\driver_known_hosts", '-o', 'LogLevel=ERROR', 'tpdev@127.0.0.1')
 # Windows PowerShell 5.1 的程式碼（-EncodedCommand，不用管引號）。/ Windows PowerShell 5.1 code (encoded: no quoting).
+# telepy vpn 在 Windows 裝置上找 carrier 的指令：跟 `telepy_carrier::agent::remote_command_windows` 一字不差（carrier 的
+# 單元測試比對這一行）。/ The command telepy vpn finds the carrier with on a Windows device: exactly
+# `telepy_carrier::agent::remote_command_windows` (a carrier unit test compares this line).
+$AgentFinder = '(for %f in ("%USERPROFILE%\.ssh\telepy-*-ws.exe") do @("%~f" --help 2>nul | findstr /c:vpn-agent >nul && ("%~f" vpn-agent & exit))) & echo TELEPY-AGENT-NONE& exit 3'
+# 以 tpdev 跑找 carrier 的指令，stdin 是空的（agent 讀到結尾就結束）。/ The finder as tpdev, with empty stdin (the agent
+# ends at its end).
+function AgentAsDev { ('' | & $Ssh @DevArgs $AgentFinder 2>&1 | Out-String) }
 function AsDev([string]$Code, [switch]$AllowFail) {
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Code))
     $out = & $Ssh @DevArgs "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $enc" 2>&1
@@ -278,6 +285,12 @@ Step 'Telepy puts my laptop key on the device' {
 }
 
 # ══ CLI ═══════════════════════════════════════════════════════════════════════════════════════════════════════════
+Step 'VPN agent (Windows): the finder says none when tpdev has no carrier yet' {
+    $out = AgentAsDev
+    Must ($out -match 'TELEPY-AGENT-NONE' -and $out -notmatch 'TELEPY-AGENT 1') "expected none:`n$out"
+    'none found, said so'
+}
+
 Step 'CLI: ls, exec, cp' {
     $ls = & $Telepy --plain ls 2>&1 | Out-String
     Must ($LASTEXITCODE -eq 0 -and $ls -match 'win-lab') "telepy ls: $ls"
@@ -427,6 +440,10 @@ Step 'LAN: a scan through a plain Windows account (no CIM: .NET interfaces, arp 
     # tpdev 是一般帳號：Get-NetIPAddress / Get-NetNeighbor（CIM）經 SSH 會被拒，以前這裡就是「找不到私有網路」。
     # tpdev is a plain account: Get-NetIPAddress / Get-NetNeighbor (CIM) are refused over SSH, which used to end here
     # as "could not find the device's private networks".
+    # 掃描之前的鄰居表（之後才出現的不算：掃描讀表時它們還不在）。類型那個字依語系而不同：不看它，只略過廣播與群播。
+    # The neighbour table before the scan (entries that appear later do not count: they were not there when the scan
+    # read it). The type word is in the system's language: ignored, only broadcast and multicast are skipped.
+    $mine = @(arp -a | ForEach-Object { if ($_ -match '^\s*(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f]{2}(-[0-9a-f]{2}){5})\s+\S+') { [pscustomobject]@{ Ip = $Matches[1]; Mac = $Matches[2] } } } | Where-Object { $_.Mac -notmatch '^(ff-ff-ff-ff-ff-ff|01-00-5e-)' })
     $r = TelepyRun @('lan', 'scan', 'win-lab', '--json', '--no-identify') 300
     $at = $r.Out.IndexOf('{')
     Must ($r.Code -eq 0 -and $at -ge 0) "lan scan failed:`n$($r.Out)"
@@ -434,9 +451,6 @@ Step 'LAN: a scan through a plain Windows account (no CIM: .NET interfaces, arp 
     Must ($j.scan.phase -eq 'done' -and @($j.scan.networks).Count -gt 0) "no networks / not done:`n$($r.Out)"
     # 同一台機器的鄰居表：裡面有掃描範圍內的動態項目，掃描結果就要有它和它的 MAC。/ The same machine's neighbour table:
     # a dynamic entry inside the scanned networks must come back from the scan with its MAC.
-    # 類型那個字依語系而不同：不看它，只略過廣播與群播。/ The type word is in the system's language: ignored, only
-    # broadcast and multicast are skipped.
-    $mine = @(arp -a | ForEach-Object { if ($_ -match '^\s*(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f]{2}(-[0-9a-f]{2}){5})\s+\S+') { [pscustomobject]@{ Ip = $Matches[1]; Mac = $Matches[2] } } } | Where-Object { $_.Mac -notmatch '^(ff-ff-ff-ff-ff-ff|01-00-5e-)' })
     $inScan = @($mine | Where-Object { $ip = $_.Ip; @($j.scan.networks) | Where-Object { $n, $bits = $_ -split '/'; $m = [uint32]0; if ([int]$bits) { $m = [uint32]([math]::Pow(2, 32) - [math]::Pow(2, 32 - [int]$bits)) }; $a = [BitConverter]::ToUInt32(([Net.IPAddress]::Parse($ip).GetAddressBytes()[3..0]), 0); $b = [BitConverter]::ToUInt32(([Net.IPAddress]::Parse($n).GetAddressBytes()[3..0]), 0); ($a -band $m) -eq ($b -band $m) } })
     # 失敗時附上 tpdev 經 SSH 看到的 `arp -a` 與閘道（掃描讀的就是這些）。/ On failure, what tpdev sees over SSH (what
     # the scan reads) comes with it.
@@ -585,15 +599,14 @@ if (-not $SkipVpn) {
             $nrpt = WaitFor 'the NRPT rule' 30 { Get-DnsClientNrptRule | Where-Object { $_.Comment -eq 'telepy vpn' -and $_.Namespace -contains '.lab.telepy.test' } }
             $ad = Get-NetAdapter -IncludeHidden | Where-Object InterfaceDescription -match 'Wintun'
             $up = "route via if $($r.ifIndex) ($($r.InterfaceAlias)); adapter: $($ad.Name -join ',') [$($ad.InterfaceDescription -join ',')]; NRPT: $($nrpt.Namespace -join ',')"
-            # 跑著的時候裝置被登入幾次（每次 = sshd 的一個 Accepted）：只有 ssh -D 那一次。Telepy 知道這是 Windows 裝置，
-            # 不登入去找 carrier（還沒有 Windows 版）；以前每 2 秒登入一次。
-            # How often the device is logged into while it runs (one sshd "Accepted" each): only ssh -D's. Telepy knows
-            # it is a Windows device and does not log in to look for a carrier (none for Windows yet); it used to log in
-            # every 2 s.
+            # 跑著的時候裝置被登入幾次（每次 = sshd 的一個 Accepted）：ssh -D 一次，找 carrier 一次（tpdev 還沒有，
+            # 指令說沒有就不再找）；以前每 2 秒登入一次。
+            # How often the device is logged into while it runs (one sshd "Accepted" each): ssh -D's, and one to look
+            # for the carrier (tpdev has none yet, the finder says so and nobody looks again); it used to log in every 2 s.
             Start-Sleep -Seconds 15
             $logins = @(Get-WinEvent -FilterHashtable @{ LogName = 'OpenSSH/Operational'; StartTime = $since } -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'Accepted publickey for tpdev' }).Count
-            Must ($logins -le 2) "the device was logged into $logins times in about 20 s: the VPN keeps logging in"
-            Must ((VpnLog $v) -match 'no carrier for Windows devices') "telepy vpn never said a Windows device has no carrier:`n$(VpnLog $v)"
+            Must ($logins -le 3) "the device was logged into $logins times in about 20 s: the VPN keeps logging in"
+            Must ((VpnLog $v) -match 'No Telepy carrier that can help was found on the device') "telepy vpn never said the device has no carrier:`n$(VpnLog $v)"
             Must ((VpnLog $v) -notmatch 'is not recognized') "telepy vpn ran a POSIX command on the Windows device:`n$(VpnLog $v)"
             $tp = TelepyPid $v
             Must ([bool]$tp) 'telepy.exe not found under its console'
@@ -765,6 +778,37 @@ Step 'Join (Windows): the web port only (websocket) through telepy-carrier, a pl
     Must ($l -match 'ProxyCommand=' -and $l -notmatch '--tcp') "the launcher does not go through the carrier (web port only):`n$l"
     "carrier: $car"
     ($r.Text -split "`n" | Select-Object -Last 14) -join "`n"
+}
+
+Step 'VPN agent (Windows): the finder starts the join''s carrier as tpdev' {
+    $out = AgentAsDev
+    Must ($out -match 'TELEPY-AGENT 1' -and $out -notmatch 'TELEPY-AGENT-NONE') "no agent:`n$out"
+    'the agent said hello'
+}
+
+Step 'VPN agent (Windows): ping through IcmpSendEcho, no administrator needed' {
+    # 這次編的 carrier 在本機跑 vpn-agent，送一個 Ping frame 給 127.0.0.1，等 Pong。/ This commit's carrier runs vpn-agent
+    # here; one Ping frame to 127.0.0.1, then its Pong.
+    $car = Join-Path (Split-Path $Telepy) 'telepy-carrier.exe'
+    $psi = [Diagnostics.ProcessStartInfo]::new($car, 'vpn-agent')
+    $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $p = [Diagnostics.Process]::Start($psi)
+    try {
+        $in = $p.StandardInput.BaseStream; $o = $p.StandardOutput.BaseStream
+        $read = { param([int]$n) $b = [byte[]]::new($n); $got = 0; while ($got -lt $n) { $t = $o.ReadAsync($b, $got, $n - $got); if (-not $t.Wait(10000) -or $t.Result -le 0) { throw "the agent stopped after $got of $n bytes" }; $got += $t.Result }; ,$b }
+        $line = ''
+        while (-not $line.EndsWith("`n")) { $line += [char](& $read 1)[0] }
+        Must ($line.Trim() -eq 'TELEPY-AGENT 1') "opening: $line"
+        $frame = { $h = & $read 4; $len = [int]$h[0] * 16777216 + [int]$h[1] * 65536 + [int]$h[2] * 256 + [int]$h[3]; ,(& $read $len) }
+        $hello = & $frame
+        Must ($hello[0] -eq 1 -and ($hello[1] -band 1)) "the agent says it cannot ping (hello flags $($hello[1]))"
+        # Ping：種類 5、id 7、127.0.0.1、seq 1、"abc"。/ Ping: kind 5, id 7, 127.0.0.1, seq 1, "abc".
+        $body = [byte[]](5, 0, 0, 0, 7, 127, 0, 0, 1, 0, 1, 97, 98, 99)
+        $in.Write([byte[]](0, 0, 0, $body.Length), 0, 4); $in.Write($body, 0, $body.Length); $in.Flush()
+        do { $f = & $frame } until ($f[0] -eq 6)
+        Must ($f[4] -eq 7 -and $f[5] -eq 0) "pong id $($f[4]) status $($f[5]) (0 = answered)"
+        'ping 127.0.0.1 through the agent: answered'
+    } finally { try { $p.StandardInput.Close() } catch { }; if (-not $p.WaitForExit(5000)) { $p.Kill() } }
 }
 
 Step 'Join (Windows): second sshd for answering on a terminal, OpenSSH Server stopped' -Critical {

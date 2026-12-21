@@ -60,7 +60,7 @@ TCP 會轉送，DNS 也會：問裝置後面任何一台 DNS 伺服器的查詢�
 
 **裝置的 carrier：ping、UDP，以及走在同一條連線裡的 TCP。** 用「自動」或「網頁 port」方式加進來的裝置（以及用內建 SSH client 的裝置），登入帳號的 `~/.ssh` 裡本來就有 Telepy 的 carrier。裝置有 carrier 時，`telepy vpn` 會在 VPN 開著的期間啟動它的 `vpn-agent`，用同一條 SSH 連線裡的另一個工作階段（Windows 的 OpenSSH 不能共用連線，那裡會多開一條）；它只透過這條連線的輸入輸出工作，不寫任何檔案、不需要 root，連線一結束（按 Ctrl+C、連線斷了、`telepy` 被強制結束）它就跟著結束。加 `--no-carrier` 就不用它。多出來的能力：
 
-- **ping**：只要那個帳號不用 root 就能 ping（Linux 看 `net.ipv4.ping_group_range`，macOS 一律可以）；
+- **ping**：只要那個帳號不用 root 就能 ping（Linux 看 `net.ipv4.ping_group_range`，macOS 與 Windows 一律可以）；
 - **各種 UDP**（NTP、SNMP、syslog、走 UDP 的區網 DNS…），從裝置的位址送出；
 - **`--dns-domain` 的名稱由裝置查**，裝置是 Mac 也行。
 - **TCP 連線也走在同一條連線裡**（裝置上的 carrier 要是 v2.38.0 或更新的）。每條連線不再各佔你電腦上 `ssh` 的一個位置，也不佔裝置 SSH 伺服器的，所以兩邊的上限都不算（Windows 上 ssh 的 256 個檔案也是）。VPN 一放掉某條連線，裝置那頭就馬上關，就算遠端一直不關也一樣。連不上的連線會說原因：被拒絕、裝置到不了那裡，或沒有回應。用上這個功能時，`telepy vpn` 會說「TCP connections … go through it」；carrier 比較舊的話，TCP 照舊走 ssh 的轉送。裝置的 sshd 限制了轉送（關掉 `AllowTcpForwarding`，或設了 `PermitOpen`）時，TCP 會留在 sshd 的轉送上，讓那些規則照樣算數，並說明一句；`telepy vpn` 啟動時會請裝置連一個沒人用的 port 來判斷。

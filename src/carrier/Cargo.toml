@@ -77,6 +77,11 @@ webpki-roots = "1"
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# vpn-agent 在 Windows 上 ping：IP Helper 的 IcmpSendEcho（不用系統管理員）。版本跟 CLI 一樣。
+# vpn-agent's ping on Windows: IP Helper's IcmpSendEcho (no administrator). The same version as the CLI's.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper"] }
+
 [dev-dependencies]
 # 端到端：在測試裡起真的伺服器（同一個 SSH lab），再把編好的 `telepy-carrier` 當 ProxyCommand 跑。
 # End to end: the real server (the same SSH lab) in-process, the built `telepy-carrier` as a ProxyCommand.

@@ -114,14 +114,10 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     let mac = vpn::device_is_mac(t.at("endpoint").at("facts")) && !over_proxy;
     // carrier：預設就用（裝置上有的話）；`--no-carrier` 不用；經代理時沒有 SSH，用不了。
     // The carrier: used by default (when the device has one); not with `--no-carrier`; not over the proxy, which has no SSH.
-    // Windows 裝置：Telepy 還沒有給它的 carrier，直接說，不登入去找（找的指令是 POSIX 的，cmd 跑不了）。
-    // A Windows device: Telepy has no carrier for it yet; say so instead of logging in to look (the finder is POSIX,
-    // which cmd cannot run).
+    // Windows 裝置：找 carrier 的指令是 cmd 的寫法（`agent::remote_command_windows`）。/ A Windows device: the carrier
+    // is looked for in cmd (`agent::remote_command_windows`).
     let windows = vpn::device_is_windows(t.at("endpoint").at("facts"));
-    let use_carrier = !a.no_carrier && !over_proxy && !windows;
-    if windows && !a.no_carrier && !over_proxy {
-        ui::tell(color::DIM, &format!("{name} is a Windows device: Telepy has no carrier for Windows devices yet, so ping and UDP other than DNS don't go through."));
-    }
+    let use_carrier = !a.no_carrier && !over_proxy;
     if !domains.is_empty() && a.dns_server.is_none() && !use_carrier && mac {
         bail!(
             "{name} is a Mac: Apple's sshd ends the whole connection when asked to reach a name, so it can't find names for you. Use the device's carrier (leave out --no-carrier), name the network's DNS server (--dns-server 192.168.1.1), use addresses (telepy lan ls {} lists the hosts), or put the names in this computer's /etc/hosts.",
@@ -151,7 +147,7 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     if !bypass.is_empty() && own_default_route().is_none() {
         bail!("These networks include the Telepy server itself, and this computer has no default route to keep it on. Pick narrower networks.");
     }
-    let plan = VpnPlan { nets, domains, dns_server: a.dns_server, carrier: use_carrier, sshd_names: !mac, bypass, block_v6: a.all };
+    let plan = VpnPlan { nets, domains, dns_server: a.dns_server, carrier: use_carrier, windows_device: windows, sshd_names: !mac, bypass, block_v6: a.all };
     if a.check {
         let addrs: Vec<String> = t.at("endpoint").at("lan").as_array().into_iter().flatten().filter_map(|n| n.at("ip").as_str().map(str::to_string)).collect();
         if !addrs.is_empty() {
@@ -361,6 +357,8 @@ pub(super) struct VpnPlan {
     pub(super) dns_server: Option<std::net::Ipv4Addr>,
     /// 用裝置上已有的 carrier（ping、UDP、查名稱）。/ Use the carrier already on the device (ping, UDP, names).
     pub(super) carrier: bool,
+    /// 裝置是 Windows：找 carrier 用 cmd 的指令。/ The device is Windows: the carrier is looked for with a cmd command.
+    pub(super) windows_device: bool,
     /// 名稱能不能交給裝置的 sshd（Mac 不行）。/ Whether names may go to the device's sshd (not on a Mac).
     pub(super) sshd_names: bool,
     /// 要留在原本路上的主機（路由範圍蓋到 Telepy 伺服器時）。/ Hosts kept on their own path (when the routes cover the Telepy server).

@@ -216,6 +216,7 @@ pub(super) fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32
     // SSH). Only on the SSH path (vpn_cmd refuses it otherwise).
     let bridge = if let (true, Some((file, alias, extra))) = (plan.carrier, ssh_parts.as_ref()) {
         let (file, alias, extra, control) = (file.clone(), alias.clone(), extra.clone(), control.clone());
+        let finder = if plan.windows_device { telepy_carrier::agent::remote_command_windows() } else { telepy_carrier::agent::remote_command() };
         let limited = forwarding_limited(port);
         if limited {
             ui::tell(color::DIM, "The device's sshd limits TCP forwarding (AllowTcpForwarding / PermitOpen), so TCP stays on its forwarding; the carrier helps with ping, UDP and names only.");
@@ -228,7 +229,7 @@ pub(super) fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32
                 if let Some(path) = &control {
                     c.arg("-o").arg("ControlMaster=no").arg("-o").arg(format!("ControlPath={}", path.display()));
                 }
-                c.args(&extra).arg(&alias).arg(telepy_carrier::agent::remote_command());
+                c.args(&extra).arg(&alias).arg(&finder);
                 dies_with_us(&mut c);
                 c
             },
