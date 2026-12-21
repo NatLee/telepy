@@ -288,12 +288,12 @@ pub async fn prepare(state: &AppState, reverse_port: i64, hop_username: &str, ta
             PrepareError::Other(m)
         }
     })?;
-    let open = lease.device().channel_open_direct_tcpip(target.host.clone(), target.port as u32, "127.0.0.1", 0);
-    let channel = match tokio::time::timeout(OPEN_TIMEOUT, open).await {
-        Ok(Ok(c)) => c,
-        Ok(Err(russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::AdministrativelyProhibited))) => return Err(PrepareError::ForwardingDisabled),
-        Ok(Err(e)) => return Err(PrepareError::Unreachable(format!("{}:{} ({e})", target.host, target.port))),
-        Err(_) => return Err(PrepareError::Unreachable(format!("{}:{} (timed out)", target.host, target.port))),
+    use crate::ssh::open::{self, OpenError};
+    let channel = match open::direct_tcpip(lease.device(), target.host.clone(), target.port as u32, "127.0.0.1", 0, OPEN_TIMEOUT).await {
+        Ok(c) => c,
+        Err(OpenError::Ssh(russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::AdministrativelyProhibited))) => return Err(PrepareError::ForwardingDisabled),
+        Err(OpenError::Ssh(e)) => return Err(PrepareError::Unreachable(format!("{}:{} ({e})", target.host, target.port))),
+        Err(OpenError::Unanswered(_)) => return Err(PrepareError::Unreachable(format!("{}:{} (timed out)", target.host, target.port))),
     };
     Ok(Prepared { lease, channel: channel.into_stream() })
 }

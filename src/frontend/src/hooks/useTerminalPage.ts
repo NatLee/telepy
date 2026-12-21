@@ -23,6 +23,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, refreshAccessToken } from "@/lib/api";
 import { requestStepUp, STEP_UP_CLOSE_CODE, stepUpToken } from "@/lib/stepUp";
 import { getWsOrigin } from "@/lib/websocket";
+import { DEVICE_NOT_ANSWERING_CLOSE_CODE, LAN_UNREACHABLE_CLOSE_CODE } from "@/lib/wsCommon";
 import { TerminalMainView } from "@/lib/tunnelUrls";
 import type { KeyboardMode } from "@/hooks/useKeyboardController";
 import { useI18n } from "@/lib/i18n";
@@ -494,6 +495,13 @@ export function useTerminalPage(serverId: string | null, accessToken: string | n
             } else if (code === 4009) {
                 // 有人從即時 session 頁結束了它（原因 = 是誰）。/ Ended from the live sessions page (reason = who).
                 s.term.write(`\r\n\x1b[33m${t("sessions.endedXterm", { by: event.reason || "?" })}\x1b[0m\r\n`);
+            } else if (code === LAN_UNREACHABLE_CLOSE_CODE) {
+                // 裝置連不到那台區網主機（通道沒事）。/ The device could not reach the LAN host (the tunnel is fine).
+                s.term.write(`\r\n\x1b[31m${t("terminal.lanUnreachableXterm")}\x1b[0m\r\n`);
+            } else if (code === DEVICE_NOT_ANSWERING_CLOSE_CODE) {
+                // 裝置連著，卻沒回答開 session 的請求：不是離線；重新連線（分頁上的按鈕）會換一條新連線。
+                // The device did not answer the session open: not offline; reconnecting uses a new connection.
+                s.term.write(`\r\n\x1b[33m${t("terminal.notAnsweringXterm")}\x1b[0m\r\n`);
             } else if (code === 4006) {
                 setNoUsers(true);
                 s.term.write(`\r\n\x1b[31m${t("terminal.noUsersXterm")}\x1b[0m\r\n`);

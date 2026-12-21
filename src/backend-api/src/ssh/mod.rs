@@ -1,5 +1,5 @@
 //! 後端 → 裝置的 SSH 連線層：
-//! - `device`：russh 連線（行程內經 gateway 的通道）；`pool`：依「隧道 + OS 帳號」共用連線；
+//! - `device`：russh 連線（行程內經 gateway 的通道）；`pool`：依「隧道 + OS 帳號」共用連線；`open`：開 channel 的期限；
 //!   `sftp_watch`：共用 sftp channel 的健康狀態
 //! - `terminal`：網頁終端機的 PTY channel；`socks`：遠端瀏覽器的行程內 SOCKS5；`exec`：跑一個指令；
 //!   `bridge`：給 OpenSSH 客戶端的一次性入口（區網主機那一跳）
@@ -10,6 +10,7 @@
 pub mod bridge;
 pub mod device;
 pub mod host_keys;
+pub mod open;
 pub mod exec;
 pub mod pool;
 pub mod process;

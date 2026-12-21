@@ -147,9 +147,11 @@ pub(crate) fn cp(api: &Api, a: &CpArgs) -> Result<()> {
 /// 分段上傳的一段多大（後端最多收 32 MiB；前面的代理常常一個請求只放 100 MB）。/ Bytes per upload part.
 const UPLOAD_PART: u64 = 8 * 1024 * 1024;
 
-/// 這個狀態值得等一下重送嗎（連線斷了、前面的代理放棄了、太忙）。/ Worth resending after a wait?
-fn transient(status: u16) -> bool {
-    matches!(status, 408 | 429 | 502 | 503 | 504 | 520..=524)
+/// 這個回答值得等一下重送嗎（前面的代理放棄了、太忙）。裝置在期限內沒回答（`device_not_answering`，504）不重送：
+/// 那會把一次 10 秒的等待變成好幾次，直接把訊息給人看。/ Worth resending after a wait? Not when the device did not
+/// answer in time (`device_not_answering`): resending multiplies the wait; the message is shown instead.
+fn resend(status: u16, code: Option<&str>) -> bool {
+    code != Some("device_not_answering") && matches!(status, 408 | 429 | 502 | 503 | 504 | 520..=524)
 }
 
 /// 分段上傳（`PUT /api/sftp/upload-part/…`，每段一個請求，斷了重送那一段，完成才改名成目標）。
@@ -200,17 +202,24 @@ fn upload_in_parts(api: &Api, id: i64, user: &str, src: &Path, path: &str, name:
             .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
             .body(buf)
             .send();
-        let status = sent.as_ref().map(|r| r.status().as_u16()).unwrap_or(0);
-        if (status == 0 || transient(status)) && attempt < 5 {
+        // 連線斷了（沒有回答）：等一下重送。/ The connection dropped (no answer): resend after a wait.
+        let (status, mut body) = match sent {
+            Ok(res) => (res.status().as_u16(), res.json::<Value>().unwrap_or(Value::Null)),
+            Err(_) if attempt < 5 => {
+                attempt = attempt.saturating_add(1);
+                std::thread::sleep(Duration::from_secs(1 << attempt.min(4)));
+                continue;
+            }
+            Err(e) => return Err(e).with_context(|| format!("upload {}", src.display())),
+        };
+        if resend(status, body.at("code").as_str()) && attempt < 5 {
             attempt = attempt.saturating_add(1);
             std::thread::sleep(Duration::from_secs(1 << attempt.min(4)));
             continue;
         }
-        let res = sent.with_context(|| format!("upload {}", src.display()))?;
         if offset == 0 && attempt == 0 && matches!(status, 404 | 405) {
             return Ok(None);
         }
-        let mut body: Value = res.json().unwrap_or(Value::Null);
         // 這裡沒經過 `api::read`：錯誤的那種照樣把字洗過（成功的 `path` 是裝置上的路徑，原樣）。
         // This one bypasses `api::read`: an error body is cleaned all the same (a successful `path` is a device path, kept as it is).
         if status >= 400 {
@@ -223,6 +232,28 @@ fn upload_in_parts(api: &Api, id: i64, user: &str, src: &Path, path: &str, name:
                 attempt = 0;
             }
             _ => return Err(api::HttpError { status, body }.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_proxy_giving_up_is_resent_never_a_device_that_did_not_answer() {
+        let cases: [(u16, Option<&str>, bool); 8] = [
+            (502, None, true),
+            (504, None, true),
+            (504, Some("timeout"), true),
+            (504, Some("device_not_answering"), false),
+            (429, None, true),
+            (522, None, true),
+            (400, None, false),
+            (409, Some("upload_offset"), false),
+        ];
+        for (status, code, want) in cases {
+            assert_eq!(resend(status, code), want, "{status} {code:?}");
         }
     }
 }

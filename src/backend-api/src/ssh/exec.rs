@@ -100,8 +100,14 @@ pub fn upload_commands(path: &str, content: &str) -> Vec<String> {
 
 /// 開一個 exec channel 跑指令。/ Open an exec channel and run the command.
 pub async fn run(handle: &Handle<ClientHandler>, command: &str, timeout: Duration, max_output: usize) -> anyhow::Result<ExecResult> {
-    let ch = handle.channel_open_session().await.context("open a channel (is the device still connected?)")?;
+    let ch = open_channel(handle).await?;
     run_on(ch, command, timeout, max_output).await
+}
+
+/// 這條連線（不是連線池的；擁有者自己管它的生死）上開一條 session channel，有期限（`ssh::open`）。
+/// A session channel on a connection outside the pool (its owner decides its fate), with a deadline (`ssh::open`).
+async fn open_channel(handle: &Handle<ClientHandler>) -> anyhow::Result<Channel<Msg>> {
+    super::open::session(handle, super::open::SESSION_OPEN).await.context("open a channel (is the device still connected?)")
 }
 
 /// 一個 exec 指令最多送這麼長（dropbear 的 `MAX_CMD_LEN` 是 9000，OpenWrt 路由器常用它；留餘量給引號）。
@@ -160,7 +166,7 @@ pub async fn run_script(handle: &Handle<ClientHandler>, script: &str, timeout: D
 /// without SFTP (OpenWrt's dropbear often has no sftp-server) and without putting it in the command (dropbear takes
 /// commands up to 9000 bytes).
 pub async fn run_with_input(handle: &Handle<ClientHandler>, command: &str, input: &[u8], timeout: Duration, max_output: usize) -> anyhow::Result<ExecResult> {
-    let ch = handle.channel_open_session().await.context("open a channel (is the device still connected?)")?;
+    let ch = open_channel(handle).await?;
     run_on_with(ch, command, Some(input), timeout, max_output).await
 }
 
@@ -170,21 +176,38 @@ pub async fn run_on(ch: Channel<Msg>, command: &str, timeout: Duration, max_outp
 }
 
 async fn run_on_with(mut ch: Channel<Msg>, command: &str, input: Option<&[u8]>, timeout: Duration, max_output: usize) -> anyhow::Result<ExecResult> {
+    use super::open::cleanup;
     let started = Instant::now();
-    if let Err(e) = ch.exec(true, command.as_bytes()).await {
-        let _ = ch.close().await;
+    // 送出也算在期限裡：卡住的佇列裡，送出本身就可能不回來（指令的計時要等送出之後才開始）。
+    // Sending is bounded too: with a stuck queue the send itself may never return (the command's timer starts after it).
+    let sent = match tokio::time::timeout(timeout, ch.exec(true, command.as_bytes())).await {
+        Ok(r) => r.map_err(anyhow::Error::from),
+        Err(_) => Err(anyhow::anyhow!("timed out sending the command")),
+    };
+    if let Err(e) = sent {
+        let _ = cleanup(ch.close()).await;
         return Err(e).context("send the command");
     }
     if let Some(data) = input {
         if let Err(e) = tokio::time::timeout(timeout, ch.data(data)).await.map_err(|_| anyhow::anyhow!("timed out sending the input")).and_then(|r| r.map_err(anyhow::Error::from)) {
-            let _ = ch.close().await;
+            let _ = cleanup(ch.close()).await;
             return Err(e).context("send the input");
         }
     }
     // 其餘的情況 Telepy 不寫 stdin：馬上送 EOF。不送的話，裝置上任何讀 stdin 的程式（某個 CLI 問問題、`cat -`、PowerShell
     // 結束前等輸入）會一直等到逾時。/ Telepy never writes to stdin: send EOF at once. Without it, anything on the device
     // that reads stdin (a CLI asking a question, `cat -`, PowerShell waiting for input before it exits) waited until the timeout.
-    let _ = ch.eof().await;
+    // EOF 是輸入的一部分（`cat` 這類指令要它才結束）：跟指令、輸入一樣用呼叫端的期限（安裝 carrier 給 180 秒），
+    // 送不出去就是失敗，不是安靜放棄。/ EOF is part of the input (`cat` and the like end on it): the caller's limit, like
+    // the command and the input (the carrier install allows 180 s); failing to send it fails the command.
+    let eof = match tokio::time::timeout(timeout, ch.eof()).await {
+        Ok(r) => r.map_err(anyhow::Error::from),
+        Err(_) => Err(anyhow::anyhow!("timed out sending the end of the input")),
+    };
+    if let Err(e) = eof {
+        let _ = cleanup(ch.close()).await;
+        return Err(e).context("send the end of the input");
+    }
     let mut out = HeadTail::new(max_output);
     let mut err = HeadTail::new(max_output);
     let (mut exit_code, mut signal, mut timed_out) = (None, None, false);
@@ -212,7 +235,7 @@ async fn run_on_with(mut ch: Channel<Msg>, command: &str, input: Option<&[u8]>, 
                 Some(ChannelMsg::Failure) => {
                     // 裝置拒絕 exec：把 channel 關掉，別留到 session 結束（會占掉裝置的 MaxSessions）。
                     // The device refused the exec request: close the channel instead of leaking it until the session ends.
-                    let _ = ch.close().await;
+                    let _ = cleanup(ch.close()).await;
                     bail!("the device refused to run the command");
                 }
                 Some(ChannelMsg::Close) | None => break,
@@ -221,9 +244,9 @@ async fn run_on_with(mut ch: Channel<Msg>, command: &str, input: Option<&[u8]>, 
             _ = &mut deadline => {
                 if exit_code.is_none() && signal.is_none() {
                     timed_out = true;
-                    let _ = ch.signal(Sig::KILL).await;
+                    let _ = cleanup(ch.signal(Sig::KILL)).await;
                 }
-                let _ = ch.close().await;
+                let _ = cleanup(ch.close()).await;
                 break;
             }
         }

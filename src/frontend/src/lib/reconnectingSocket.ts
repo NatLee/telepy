@@ -18,7 +18,7 @@
  */
 import { refreshAccessToken, signedOut } from "@/lib/api";
 import { requestStepUp, STEP_UP_CLOSE_CODE, stepUpToken } from "@/lib/stepUp";
-import { getWsOrigin, backoffDelay, STABLE_CONNECTION_MS, NON_RETRYABLE_CLOSE_CODES, SIGNED_OUT_CLOSE_CODE } from "@/lib/wsCommon";
+import { getWsOrigin, backoffDelay, attemptAfterClose, NON_RETRYABLE_CLOSE_CODES, SIGNED_OUT_CLOSE_CODE } from "@/lib/wsCommon";
 
 const HEARTBEAT_INTERVAL_MS = 25000;
 const HEARTBEAT_TIMEOUT_MS = 10000;
@@ -50,6 +50,11 @@ export type ReconnectingSocketOptions = {
     authFields?: () => Record<string, unknown> | Promise<Record<string, unknown>>;
     /** 啟用應用層 ping/pong 心跳。/ enable app-level ping/pong heartbeat. */
     heartbeat?: boolean;
+    /**
+     * 連上還不算數，要等呼叫端 `ready()`（後端說它初始化好了）才報「連上」、才開始算穩定（退避歸零）。
+     * Opening is not enough: "connected" and the stability clock (backoff reset) wait for the caller's `ready()`.
+     */
+    waitForReady?: boolean;
     onOpen?: (socket: ReconnectingSocket) => void;
     onMessage?: (data: string) => void;
     onStatus?: (connected: boolean) => void;
@@ -64,7 +69,8 @@ export class ReconnectingSocket {
     private connecting = false;
     private reconnectAttempt = 0;
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    private stableTimer: ReturnType<typeof setTimeout> | null = null;
+    /** 這條連線就緒的時間（還沒就緒 = null）。/ When this connection became ready (null = not yet). */
+    private readyAt: number | null = null;
     private heartbeatInterval: ReturnType<typeof setInterval> | null = null;
     private heartbeatTimeout: ReturnType<typeof setTimeout> | null = null;
     private awaitingPong = false;
@@ -102,6 +108,14 @@ export class ReconnectingSocket {
         return !!this.ws && this.ws.readyState === WebSocket.OPEN;
     }
 
+    /** 後端說它準備好了（`waitForReady`）：現在才算連上。/ The backend is ready (`waitForReady`): connected from now on. */
+    ready() {
+        if (!this.isOpen || this.readyAt !== null) return;
+        this.readyAt = Date.now();
+        this.opts.onStatus?.(true);
+        this.opts.onPhase?.({ state: "open" });
+    }
+
     private async connect() {
         if (this.closedByUser || this.connecting || this.ws) return;
         this.connecting = true;
@@ -119,13 +133,8 @@ export class ReconnectingSocket {
                 // First frame authenticates: {type:'auth', token, ...authFields}.
                 // step_up：敏感隧道要的（其他端點會忽略）。/ step_up: for sensitive tunnels (ignored elsewhere).
                 ws.send(JSON.stringify({ type: "auth", token: getAccessToken(), step_up: stepUpToken() ?? undefined, ...extra }));
-                this.opts.onStatus?.(true);
-                this.opts.onPhase?.({ state: "open" });
-                if (this.stableTimer) clearTimeout(this.stableTimer);
-                this.stableTimer = setTimeout(() => {
-                    this.reconnectAttempt = 0;
-                    this.authRefreshTried = false; // 連線穩定 → 允許下次 4001 再 refresh 一次
-                }, STABLE_CONNECTION_MS);
+                this.readyAt = null;
+                if (!this.opts.waitForReady) this.ready();
                 if (this.opts.heartbeat) this.startHeartbeat();
                 this.opts.onOpen?.(this);
             };
@@ -145,7 +154,10 @@ export class ReconnectingSocket {
                 if (this.ws === ws) this.ws = null;
                 this.connecting = false;
                 this.stopHeartbeat();
-                if (this.stableTimer) { clearTimeout(this.stableTimer); this.stableTimer = null; }
+                // 就緒且撐過一陣子才歸零退避（連線穩定 → 允許下次 4001 再 refresh 一次）。/ Reset only after a stable ready.
+                this.reconnectAttempt = attemptAfterClose(this.reconnectAttempt, this.readyAt, Date.now());
+                if (this.reconnectAttempt === 0) this.authRefreshTried = false;
+                this.readyAt = null;
                 this.opts.onStatus?.(false);
                 if (this.closedByUser) return;
                 this.opts.onClose?.(event.code);
@@ -174,6 +186,7 @@ export class ReconnectingSocket {
         } catch (e) {
             console.error(`ReconnectingSocket(${this.opts.path}) connect error`, e);
             this.connecting = false;
+            this.reconnectAttempt = attemptAfterClose(this.reconnectAttempt, null, Date.now());
             if (!this.closedByUser) this.scheduleReconnect();
         }
     }
@@ -195,8 +208,8 @@ export class ReconnectingSocket {
 
     private scheduleReconnect() {
         if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-        const delay = backoffDelay(this.reconnectAttempt);
-        this.reconnectAttempt += 1;
+        // 關閉（或連不上）時已經用 `attemptAfterClose` 算好這是第幾次。/ The close (or failed connect) counted this attempt.
+        const delay = backoffDelay(Math.max(0, this.reconnectAttempt - 1));
         this.opts.onPhase?.({ state: "retrying", retryAt: Date.now() + delay });
         this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
@@ -206,7 +219,7 @@ export class ReconnectingSocket {
 
     private forceClose() {
         if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
-        if (this.stableTimer) { clearTimeout(this.stableTimer); this.stableTimer = null; }
+        this.readyAt = null;
         this.stopHeartbeat();
         this.connecting = false;
         if (this.ws) {

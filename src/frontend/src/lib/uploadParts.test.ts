@@ -83,3 +83,16 @@ test("part files the ledger knows are hidden, others stay visible", () => {
     assert.equal(hoursLeft(0), 1);
     assert.equal(hoursLeft(23 * 3600 + 1), 24);
 });
+
+test("a device that did not answer is not resent; a proxy giving up still is", () => {
+    const cases: [number, string | null | undefined, boolean][] = [
+        [504, "device_not_answering", false],
+        [504, null, true],
+        [504, "timeout", true],
+        [502, undefined, true],
+        [0, undefined, true],
+    ];
+    for (const [status, code, resent] of cases) {
+        assert.equal(retryDelay(status, 0, code) !== null, resent, `${status} ${code}`);
+    }
+});

@@ -36,7 +36,25 @@ export const FEATURE_DISABLED_CLOSE_CODE = 4012;
 export const LAN_FILES_GONE_CLOSE_CODE = 4017;
 // 4018 = 區網跳板用 Telepy 的金鑰登入一個不允許給這個人的帳號。/ 4018 = Telepy's key for a LAN login not allowed to this person.
 export const LAN_KEY_NOT_ALLOWED_CLOSE_CODE = 4018;
+// 4019 = 裝置連著，卻沒在期限內回答開 session 的請求（不是離線）；可以重試，下一次會換新連線。
+// 4019 = the device is connected but did not answer the session open in time (not offline); a retry uses a new connection.
+export const DEVICE_NOT_ANSWERING_CLOSE_CODE = 4019;
+// 4023 = 區網終端機：裝置連不到那台主機（名稱解析不了、被拒、連不上），通道本身沒事。
+// 4023 = LAN terminal: the device could not reach the host (name, refusal, connect); the tunnel itself is fine.
+export const LAN_UNREACHABLE_CLOSE_CODE = 4023;
 export const NON_RETRYABLE_CLOSE_CODES = new Set([4000, 4001, 4002, 4003, 4004, 4006, 4009, SIGNED_OUT_CLOSE_CODE, FEATURE_DISABLED_CLOSE_CODE, LAN_FILES_GONE_CLOSE_CODE, LAN_KEY_NOT_ALLOWED_CLOSE_CODE]);
+
+/**
+ * 一次關閉之後下一次用第幾次的退避：只有「就緒」（後端說它準備好了；沒有就緒訊號的 socket = 連上）之後撐過
+ * STABLE_CONNECTION_MS 才從頭算，否則加一。檔案管理要等裝置開好 SFTP 才算就緒：裝置連著卻不回答時（4019），socket
+ * 每次都連得上，卻不該每次都從第一次的退避重來。
+ * The backoff attempt after a close: start over only after being ready (the backend said so; for sockets without a
+ * ready signal, open) for STABLE_CONNECTION_MS, else one more. The file manager is ready once the device opened
+ * SFTP: a device that never answers (4019) lets every socket open, which must not reset the backoff each time.
+ */
+export function attemptAfterClose(attempt: number, readyAt: number | null, closedAt: number): number {
+    return readyAt !== null && closedAt - readyAt >= STABLE_CONNECTION_MS ? 0 : attempt + 1;
+}
 
 /** full-jitter 指數退避：delay ∈ [0, min(ceiling, base * 2^attempt)] */
 export function backoffDelay(attempt: number): number {

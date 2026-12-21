@@ -10,7 +10,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { ReconnectingSocket } from "@/lib/reconnectingSocket";
 import { FileItem } from "@/types/tunnel";
 import { useI18n } from "@/lib/i18n";
-import { linkFromClose, parentPath, type FileLink } from "@/lib/fileManager";
+import { fileErrorKey, linkFromClose, parentPath, readyAfter, STICKY_LINKS, type FileLink } from "@/lib/fileManager";
 
 /**
  * 每個（隧道, 帳號）上次看的目錄：面板收起來就卸載、斷線，再打開回到同一個目錄。
@@ -59,6 +59,11 @@ export function useFileManager(serverId: string, username: string, accessToken: 
             path: "/ws/filemanager/",
             authFields: () => ({ server_id: serverId, username }),
             heartbeat: true,
+            // 第一次列目錄有回覆（成功或一般錯誤）才算連上（`readyAfter`）：裝置不回答時（4019）照退避等，說明一直留著；
+            // 偵測失敗也離開「連線中」，看得到錯誤、可以重新整理。/ Connected after the first listing reply (`readyAfter`):
+            // a device that does not answer (4019) backs off with its explanation kept; a failed detection leaves
+            // "connecting" too, showing the error with refresh available.
+            waitForReady: true,
             onStatus: (c) => {
                 setConnected(c);
                 setConnecting(false);
@@ -67,16 +72,16 @@ export function useFileManager(serverId: string, username: string, accessToken: 
             onPhase: (p) => {
                 setLink((prev) => {
                     if (p.state === "open") return "open";
-                    if (p.state === "connecting") return prev === "offline" || prev === "stepup" ? prev : "connecting";
-                    // 離線 / 要 step-up / 區網 session 關了的時候，重試或停止都維持那個說明。/ Keep that story while retrying or stopped.
-                    if (prev === "offline" || prev === "stepup" || prev === "lanGone") return prev;
+                    if (p.state === "connecting") return STICKY_LINKS.includes(prev) ? prev : "connecting";
+                    // 離線 / 沒回答 / 要 step-up / 區網 session 關了的時候，重試或停止都維持那個說明。/ Keep that story while retrying or stopped.
+                    if (STICKY_LINKS.includes(prev) || prev === "lanGone") return prev;
                     return p.state === "retrying" ? "retrying" : "stopped";
                 });
             },
-            // 一次不正常的斷線（1006）不蓋掉「裝置離線 / 要 step-up」的說明。/ A stray 1006 keeps the offline / step-up story.
+            // 一次不正常的斷線（1006）不蓋掉「裝置離線 / 沒回答 / 要 step-up」的說明。/ A stray 1006 keeps that story.
             onClose: (code) => setLink((prev) => {
                 const next = linkFromClose(code);
-                return next === "retrying" && (prev === "offline" || prev === "stepup") ? prev : next;
+                return next === "retrying" && STICKY_LINKS.includes(prev) ? prev : next;
             }),
             onOpen: (s) => {
                 s.send(JSON.stringify({ action: "shell_detect" }));
@@ -86,9 +91,10 @@ export function useFileManager(serverId: string, username: string, accessToken: 
                     const parsed = JSON.parse(data);
                     const action = parsed.action;
                     const d = parsed.data || {};
+                    // 先標「連上」（它會清掉錯誤），下面再放這則的錯誤。/ Ready first (it clears the error), then this reply's error.
+                    if (readyAfter(action, d)) socketRef.current?.ready();
 
                     if (action === "shell_detect" && d.status === "success") {
-                        setLink("open");
                         setShellType(d.shell);
                         const startPath = lastPaths.get(pathKey) ?? (d.shell === "powershell" ? "C:\\" : "~/");
                         setCurrentPath(startPath);
@@ -105,7 +111,9 @@ export function useFileManager(serverId: string, username: string, accessToken: 
                         }
                         setLoading(false);
                     } else if (action === "error") {
-                        setError(d.message || tRef.current("files.genericError"));
+                        // 有代碼就用翻譯（例如 `device_not_answering`），否則後端的原文。/ A code gets its translation, else the backend text.
+                        const key = fileErrorKey(d.code);
+                        setError(key ? tRef.current(key) : d.message || tRef.current("files.genericError"));
                         setLoading(false);
                     }
                 } catch (e) {

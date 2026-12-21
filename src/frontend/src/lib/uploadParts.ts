@@ -26,11 +26,14 @@ export function newUploadId(random: (n: number) => Uint8Array = (n) => crypto.ge
 
 /**
  * 這次失敗要不要重送、等多久（毫秒）；null = 不重送。`status` 0 = 連線斷了 / 沒有回應。
- * 502 / 504 / 520–524 是前面的代理放棄了，429 / 503 是太忙，都值得再試一次。
- * Whether (and after how long) to resend after a failure; null = don't. 0 = the connection dropped.
+ * 502 / 504 / 520–524 是前面的代理放棄了，429 / 503 是太忙，都值得再試一次。但 `code` = `device_not_answering`（504：
+ * 裝置在期限內沒回答開 session 的請求）不重送：重送只會把一次等待變成好幾次，直接把訊息給人看。
+ * Whether (and after how long) to resend after a failure; null = don't. 0 = the connection dropped. A
+ * `device_not_answering` 504 (the device did not answer the session open in time) is never resent: that only
+ * multiplies the wait; the message is shown instead.
  */
-export function retryDelay(status: number, attempt: number): number | null {
-    if (attempt >= MAX_RETRIES) return null;
+export function retryDelay(status: number, attempt: number, code?: string | null): number | null {
+    if (attempt >= MAX_RETRIES || code === "device_not_answering") return null;
     const transient = status === 0 || status === 408 || status === 429 || status === 502 || status === 503 || status === 504 || (status >= 520 && status <= 524);
     return transient ? DELAYS[Math.min(attempt, DELAYS.length - 1)] : null;
 }

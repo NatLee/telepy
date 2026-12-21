@@ -4,6 +4,7 @@ import {
     baseName, bitsToMode, EMPTY_SELECTION, extensionOf, fileErrorKey, fileKeyAction, fileSpotStates, flowNow, formatBytes, imageMime,
     joinPath, languageFor, linkFromClose, modeBits, modeFromString, modeOctal, moveCursor, nextUploads, parentPath, parseMode,
     previewKind, pruneSelection, selectAll, selectOnly, selectRange, toggleSelection, uploadSummary, validName, isActiveUpload, uploadListRows, type UploadJob,
+    lostText, readyAfter, STICKY_LINKS, type FileLink,
 } from "./fileManager.ts";
 
 test("paths join and climb on unix, SFTP-style Windows and backslash Windows paths", () => {
@@ -147,4 +148,40 @@ test("error codes and sizes", () => {
     assert.equal(formatBytes(512), "512 B");
     assert.equal(formatBytes(1536), "1.5 KB");
     assert.equal(formatBytes(50 * 1024 * 1024), "50 MB");
+});
+
+test("an unanswered session open has its own story, code and text", () => {
+    // 4019 → notAnswering：停在 channel，重連時說明留著，面板與流程圖各有自己的字。
+    // 4019 → notAnswering: stops at the channel, the story stays while reconnecting, its own panel and diagram text.
+    const cases: [number, FileLink, string, string, string][] = [
+        [4019, "notAnswering", "files.notAnswering", "files.notAnsweringHint", "files.flow.now.notAnswering"],
+        [4005, "offline", "files.offline", "files.offlineHint", "files.flow.now.offline"],
+        [1006, "retrying", "files.connectionLost", "files.unableToConnect", "files.flow.now.retrying"],
+    ];
+    for (const [code, link, title, hint, now] of cases) {
+        assert.equal(linkFromClose(code), link, `${code}`);
+        assert.deepEqual(lostText(link), { title, hint }, link);
+        assert.equal(flowNow(link, null).key, now, link);
+    }
+    assert.ok(STICKY_LINKS.includes("notAnswering"));
+    assert.equal(fileSpotStates("notAnswering", null).channel, "failed");
+    assert.equal(fileErrorKey("device_not_answering"), "files.err.device_not_answering");
+});
+
+test("the file manager is connected after its first listing reply, not after shell detection", () => {
+    // 偵測失敗的一般錯誤也離開「連線中」（看得到錯誤、可以重新整理）；沒回答的不算（接著就 4019）。
+    // A failed detection (an ordinary error) leaves "connecting" too; an unanswered one does not (4019 follows).
+    const cases: [string, { code?: string; status?: string } | null, boolean][] = [
+        ["shell_detect", { status: "success" }, false],
+        ["list_files", { status: "success" }, true],
+        ["list_files", { status: "error" }, true],
+        ["error", { code: undefined }, true],
+        ["error", { code: "failed" }, true],
+        ["error", { code: "device_not_answering" }, false],
+        ["error", null, true],
+        ["pong", {}, false],
+    ];
+    for (const [action, data, want] of cases) {
+        assert.equal(readyAfter(action, data), want, `${action} ${JSON.stringify(data)}`);
+    }
 });
