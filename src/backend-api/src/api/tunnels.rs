@@ -616,20 +616,26 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
     } else if keys_online {
         steps.start("keys", json!({}));
     }
+    // 清理拿到裝置的鎖之後讀到幾把：鎖前面還在跑的同步可能又裝了幾把，比上面先讀的數多。/ How many keys the cleanup read
+    // once it held the device's lock: a sync still running ahead of it may have installed more than counted above.
+    let seen = std::sync::atomic::AtomicUsize::new(0);
     let cleanup = tokio::select! {
-        c = crate::device_keys::forget_tunnel(&state, &t, cleanup_opts, &accounts) => Some(c),
+        c = crate::device_keys::forget_tunnel(&state, &t, cleanup_opts, &accounts, &seen) => Some(c),
         _ = run.skip_requested(), if !keys_forced => None,
     };
-    let cleanup = match cleanup {
+    let mut cleanup = match cleanup {
         Some(c) => c,
         None => {
             // 跳過：只把 Telepy 這邊的紀錄清掉（重跑一次不連裝置）。/ Skipped: only Telepy's rows (run again without the device).
             keys_forced = true;
-            let mut c = crate::device_keys::forget_tunnel(&state, &t, crate::device_keys::CleanupOptions { device: false, ..cleanup_opts }, &accounts).await;
-            c.keys_left = c.keys_left.max(keys_before);
-            c
+            crate::device_keys::forget_tunnel(&state, &t, crate::device_keys::CleanupOptions { device: false, ..cleanup_opts }, &accounts, &seen).await
         }
     };
+    // 跳過裝置（在這一步之前或之中）：Telepy 裝過的可能都還在。/ The device skipped (before or during this step): what
+    // Telepy installed may all still be there.
+    if keys_forced {
+        cleanup.keys_left = cleanup.keys_left.max(keys_before).max(seen.load(std::sync::atomic::Ordering::Relaxed));
+    }
     if keys_forced && keys_online {
         steps.end("keys", "skipped", json!({ "reason": "forced", "keys_left": cleanup.keys_left }));
     } else if cleanup.online {

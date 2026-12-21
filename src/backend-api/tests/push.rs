@@ -5,7 +5,6 @@
 use crate::common;
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes128Gcm, Nonce};
@@ -97,9 +96,11 @@ async fn received(inbox: &Inbox, n: usize) -> Vec<Got> {
     inbox.lock().unwrap().clone()
 }
 
-/// 給背景一點時間，確定「沒有送」。/ Give the background a moment, to be sure nothing was sent.
-async fn settle() {
-    tokio::time::sleep(Duration::from_millis(600)).await;
+/// 等背景派送（推播與 webhook）全部跑完：之後收件匣就是最後結果，「沒有送」可以直接斷言。
+/// Wait until every background dispatch (push and webhooks) has finished: the inbox is then final, so a "not sent"
+/// can be asserted directly.
+async fn settled(state: &telepy_server::state::AppState) {
+    wait::within("the background notification dispatch to finish", LIMIT, state.webhooks.idle()).await;
 }
 
 fn lab() -> TunnelRef {
@@ -176,15 +177,22 @@ async fn pushes_are_encrypted_signed_filtered_and_end_with_the_sign_in() {
 
     // 狀態事件這一步不推；關掉那個事件的桌面通知就不推；站台關掉就全部不推。
     // Status events are not pushed yet; turning the event's desktop notification off stops it; the site switch stops all.
+    // 每一步各自等派送跑完再看，免得後一步（例如站台關掉）蓋過前一步沒擋住的問題。
+    // Each step is checked after its own dispatch has finished, so a later step (the site switch) can't hide an
+    // earlier one that failed to stop the push.
     app.state.webhooks.emit(Event::new(Kind::TunnelOffline).tunnel_ref(lab()).to([bob_id], None));
+    settled(&app.state).await;
+    assert_eq!(inbox.lock().unwrap().len(), 3, "status events are not pushed from emit");
     let r = app.put("/api/notifications/preferences", Some(&bob), json!({"prefs": [{"event": Kind::AccountSignInNewDevice.name(), "channel": "desktop", "value": "off"}]})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     app.state.webhooks.emit(Event::new(Kind::AccountSignInNewDevice).to([bob_id], None).data(json!({"ip": "203.0.113.10"})));
+    settled(&app.state).await;
+    assert_eq!(inbox.lock().unwrap().len(), 3, "the event's desktop notification is off");
     let r = app.post("/api/site/settings", Some(&admin), json!({"notify_push": false})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     app.state.webhooks.emit(approval(43));
-    settle().await;
-    assert_eq!(inbox.lock().unwrap().len(), 3, "nothing more went out");
+    settled(&app.state).await;
+    assert_eq!(inbox.lock().unwrap().len(), 3, "push is off for the site");
     let r = app.post("/api/push/subscriptions", Some(&bob), json!({"endpoint": format!("{base}ok/laptop"), "keys": Device::new(5).keys()})).await;
     assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("push_off")));
     assert_eq!(app.get("/api/push", Some(&bob)).await.json["available"], false);
@@ -229,13 +237,13 @@ async fn pushes_are_encrypted_signed_filtered_and_end_with_the_sign_in() {
     .await;
     let before = inbox.lock().unwrap().len();
     app.state.webhooks.emit(approval(45));
-    settle().await;
+    settled(&app.state).await;
     assert_eq!(inbox.lock().unwrap().len(), before);
 }
 
-/// 監控迴圈推 n 輪（去彈跳要連兩輪）。推播在背景送：該到的用 `received` 等，不該到的用 `settle` 看一段時間。
-/// Step the monitor n cycles (debounce needs two in a row). Pushes go out in the background: wait for the expected
-/// ones with `received`, watch for unexpected ones over `settle`.
+/// 監控迴圈推 n 輪（去彈跳要連兩輪）。一輪結束時要送的推播都已經排進背景派送：`settled` 之後收件匣就是結果。
+/// Step the monitor n cycles (debounce needs two in a row). A cycle has queued its pushes on the background dispatch
+/// by the time it returns: after `settled` the inbox is the result.
 async fn step(lab: &Lab, r: &mut runner::Runner, n: usize) {
     for _ in 0..n {
         runner::cycle(&lab.app.state, r).await.unwrap();
@@ -286,21 +294,21 @@ async fn status_pushes_wait_follow_the_audience_and_stop_at_the_hourly_cap() {
     let no_pin = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null"].map(String::from);
     let connect = || lab.spawn_tunnel_to(&key, port, sshd.port, "dev", lab.gw_port, &no_pin);
     let released = || wait::until("dev's forward to be released", LIMIT, || !lab.app.state.status.listen_ports().is_some_and(|p| p.contains(&port)));
+    // 「沒送」之前先確定監控真的記下了狀態變化，不是這一輪什麼都沒看到。/ Before a "not sent", make sure the monitor did commit the change.
+    let up = || lab.app.state.status.committed_ports().get(&(port as i64)).copied();
     let mut mon = runner::Runner::default();
     step(&lab, &mut mon, 2).await;
     let mut ssh = connect().await;
     step(&lab, &mut mon, 3).await;
-    // 沒有推播就沒有「送完了」可以等：看一段時間。/ No push means no "done" to wait for: watch for a while.
-    settle().await;
+    assert_eq!(up(), Some(true), "the monitor committed dev as up");
+    settled(&lab.app.state).await;
     assert_eq!(inbox.lock().unwrap().len(), 0, "coming up for the first time is not news");
 
     // 斷線 → 離線推播（只給看得到這條隧道的 alice）；回來 → 上線推播。/ Down → offline (alice only); back → online.
     ssh.kill().await.unwrap();
     released().await;
     step(&lab, &mut mon, 3).await;
-    received(&inbox, 1).await;
-    // alice 的到了；bob 的（若有）在另一個背景工作裡：再看一段時間。/ alice's arrived; bob's, if any, has its own task: watch a while.
-    settle().await;
+    settled(&lab.app.state).await;
     let got = inbox.lock().unwrap().clone();
     assert_eq!(got.len(), 1, "bob cannot see alice's tunnel");
     assert_eq!(got[0].path, "ok/alice");
@@ -325,6 +333,7 @@ async fn status_pushes_wait_follow_the_audience_and_stop_at_the_hourly_cap() {
     assert_eq!(held["tag"], "status-held", "{held}");
     let _ssh = connect().await;
     step(&lab, &mut mon, 3).await;
-    settle().await;
+    assert_eq!(up(), Some(true), "the monitor committed dev as back up");
+    settled(&lab.app.state).await;
     assert_eq!(inbox.lock().unwrap().len(), 3, "nothing more this hour");
 }

@@ -24,7 +24,11 @@ export interface DeleteCheckKey {
     /** null = 已經離開清單、等著被移除。/ null = already left the list, pending removal. */
     name: string | null;
     in_list: boolean;
+    /** 現在讀著它的登入帳號。/ Login accounts that read it now. */
     accounts: string[];
+    /** 留在這些共用檔裡、原本的帳號已經不讀（Windows 管理員被降級）。/ Shared files it was left in by an account that no
+     *  longer reads them (a demoted Windows administrator). */
+    stranded_files?: string[];
 }
 
 export interface DeleteCheckGrant {

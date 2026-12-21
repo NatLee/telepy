@@ -235,6 +235,7 @@ export const keys = {
     "keys.err.serviceKey": "That is Telepy's own service key. Removing it would cut Telepy off from this account.",
     "keys.err.notYourKey": "You can only add your own keys.",
     "keys.err.timeout": "The device took too long to answer.",
+    "keys.err.deleting": "This tunnel is being deleted.",
     "keys.err.deviceError": "The device refused: {detail}",
     "keys.details.devicesHint": "“Add directly” puts this key on a device's list right away; no need to save. A key group's grant is separate: undoing a direct add leaves it.",
     "keys.details.devicesSummary": "On {on} of {total} devices",

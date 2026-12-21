@@ -109,6 +109,9 @@ pub struct Stranded {
     pub file: String,
     pub key_bare: String,
     pub username: String,
+    pub fingerprint: String,
+    /// 金鑰擁有者（刪除前的預覽要列名字）。/ The key's owner (the delete preview names it).
+    pub user_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, FromRow)]
@@ -350,8 +353,19 @@ pub async fn strand(db: &Db, tunnel_id: i64, records: &[&Installed]) -> sqlx::Re
     tx.commit().await
 }
 
+/// 裝過的與留在檔裡的，從同一個讀取交易（一份快照）：一把金鑰在兩張表之間搬（[`strand`]、[`stranded_settled`]）時，分兩次
+/// 讀可能兩邊都讀不到它。/ Installed and stranded rows from one read transaction (one snapshot): read separately, a key
+/// moving between the two tables ([`strand`], [`stranded_settled`]) could be missed by both reads.
+pub async fn installed_and_stranded(db: &Db, tunnel_id: i64) -> sqlx::Result<(Vec<Installed>, Vec<Stranded>)> {
+    let mut tx = db.read.begin().await?;
+    let installed = sqlx::query_as("SELECT tunnel_id, username, key_bare, fingerprint, user_key_id, user_id, installed_at, file FROM telepy_device_key_installed WHERE tunnel_id = ? ORDER BY id").bind(tunnel_id).fetch_all(&mut *tx).await?;
+    let stranded = sqlx::query_as("SELECT file, key_bare, username, fingerprint, user_id FROM telepy_device_key_stranded WHERE tunnel_id = ? ORDER BY file, key_bare").bind(tunnel_id).fetch_all(&mut *tx).await?;
+    tx.commit().await?;
+    Ok((installed, stranded))
+}
+
 pub async fn stranded_for_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<Vec<Stranded>> {
-    sqlx::query_as("SELECT file, key_bare, username FROM telepy_device_key_stranded WHERE tunnel_id = ? ORDER BY file, key_bare").bind(tunnel_id).fetch_all(&db.read).await
+    sqlx::query_as("SELECT file, key_bare, username, fingerprint, user_id FROM telepy_device_key_stranded WHERE tunnel_id = ? ORDER BY file, key_bare").bind(tunnel_id).fetch_all(&db.read).await
 }
 
 /// 這個檔處理過了：留在裡面的這幾把，沒人要的已經拿掉、有人要的歸到那個人名下。/ This file was dealt with: of these keys,

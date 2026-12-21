@@ -32,6 +32,7 @@ use crate::config::Config;
 use crate::db::{self, webhooks::WebhookRow, Db};
 use crate::hub::Hub;
 use crate::vault::Vault;
+use tokio_util::task::TaskTracker;
 
 /// 連續失敗幾次就暫停。/ Consecutive failed deliveries before a webhook is paused.
 pub const PAUSE_AFTER: i64 = 20;
@@ -306,6 +307,8 @@ pub struct Webhooks {
     retries: Mutex<Vec<Duration>>,
     /// 推播通知：每件 `emit` 的事也推給收件人的裝置。/ Push notifications: every emitted event also goes to recipients' devices.
     push: Arc<crate::push::Push>,
+    /// 背景派送（webhook 與推播共用）。/ Background dispatch, shared with push.
+    tasks: TaskTracker,
 }
 
 fn client(strict: bool) -> anyhow::Result<reqwest::Client> {
@@ -344,7 +347,11 @@ fn clip_body(body: &[u8]) -> String {
 
 impl Webhooks {
     pub fn new(config: &Config, db: Db, hub: Arc<Hub>) -> anyhow::Result<Self> {
-        let push = Arc::new(crate::push::Push::new(config, db.clone())?);
+        // 一開始就 close：關著的 tracker 照樣收新工作，`wait()` 在每次清空時結束（不必 reopen）。
+        // Closed from the start: a closed tracker still takes tasks, and `wait()` ends whenever it is empty.
+        let tasks = TaskTracker::new();
+        tasks.close();
+        let push = Arc::new(crate::push::Push::new(config, db.clone(), tasks.clone())?);
         Ok(Self {
             db,
             hub,
@@ -357,7 +364,17 @@ impl Webhooks {
             flood: Mutex::new(HashMap::new()),
             retries: Mutex::new(vec![Duration::from_secs(10), Duration::from_secs(60)]),
             push,
+            tasks,
         })
+    }
+
+    /// 等到背景派送全部跑完（webhook、推播，含重試）。測試用來證明「決定不送」：先讓事件發生，等這裡，再看收件端。
+    /// 派送的子工作在父工作結束前就登記了，所以不會在「讀完 webhook、還沒送」之間誤判為閒置。
+    /// Wait until every background dispatch (webhooks and push, retries included) has finished. Tests use it to prove
+    /// a "not sent": make the event happen, wait here, then look at the receiver. Child tasks are registered before
+    /// their parent ends, so there is no false idle between loading the hooks and sending.
+    pub async fn idle(&self) {
+        self.tasks.wait().await;
     }
 
     /// 推播通知（跟 webhook 共用同一份事件與收件人）。/ Push notifications (the same events and recipients as webhooks).
@@ -428,7 +445,7 @@ impl Webhooks {
         // 推播：同一件事、同一份收件人。/ Push: the same event and recipients.
         self.push.event(&event);
         let me = self.clone();
-        tokio::spawn(async move {
+        self.tasks.spawn(async move {
             let settings = match db::settings::get_solo(&me.db).await {
                 Ok(s) => s,
                 Err(e) => {
@@ -449,7 +466,7 @@ impl Webhooks {
     /// opted the tunnel out (both emit and status alerts come through here; tests and re-sends don't, and go out).
     pub fn send_to(self: &Arc<Self>, hook: Hook, event: Event) {
         let me = self.clone();
-        tokio::spawn(async move {
+        self.tasks.spawn(async move {
             if let Some(t) = event.tunnel.as_ref().filter(|t| event.kind.about_tunnel() && hook.may_be_opted_out(t.id)) {
                 let managers = db::webhooks::tunnel_managers(&me.db, t.id).await.unwrap_or_default();
                 if let Some(by) = opted_out(&hook, t.id, &managers) {

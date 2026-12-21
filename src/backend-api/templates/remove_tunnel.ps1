@@ -401,6 +401,9 @@ if ($Install -match '^[a-z0-9]+$') {
             Rename-Item -LiteralPath $car -NewName (Split-Path -Leaf $aside) -ErrorAction SilentlyContinue
             if (Test-Path -LiteralPath $car) { $aside = $car }
             $copies += $aside
+            # Its launcher may still run until the stop script ends it, and puts a missing carrier back from its
+            # newest copy: the stop script removes the original name too.
+            if ($aside -ne $car) { $copies += $car }
             Out-Telepy 'scheduled' 'carrier' $car
         }
     }

@@ -5,7 +5,7 @@
 //! timers. The monitor loop is stepped by hand.
 use crate::common;
 
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -39,18 +39,25 @@ struct Receiver {
     got: Arc<Mutex<Vec<Got>>>,
     /// 回什麼狀態碼（預設 204）。/ The status to answer with.
     status: Arc<AtomicU16>,
+    /// 進來過幾個請求（記下之前就算）；拿著 `gate` 的寫鎖時請求停在記下之前。
+    /// Requests that came in (counted before recording); while `gate` is write-locked they wait before recording.
+    arrived: Arc<AtomicUsize>,
+    gate: Arc<tokio::sync::RwLock<()>>,
 }
 
 impl Receiver {
     async fn start() -> Self {
         let got: Arc<Mutex<Vec<Got>>> = Arc::default();
         let status = Arc::new(AtomicU16::new(204));
-        let (sink, code) = (got.clone(), status.clone());
+        let (arrived, gate) = (Arc::new(AtomicUsize::new(0)), Arc::new(tokio::sync::RwLock::new(())));
+        let (sink, code, count, held) = (got.clone(), status.clone(), arrived.clone(), gate.clone());
         let app = Router::new().route(
             "/hook",
             post(move |headers: HeaderMap, body: Bytes| {
-                let (sink, code) = (sink.clone(), code.clone());
+                let (sink, code, count, held) = (sink.clone(), code.clone(), count.clone(), held.clone());
                 async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let _pass = held.read().await;
                     sink.lock().unwrap().push(Got { headers, body });
                     StatusCode::from_u16(code.load(Ordering::SeqCst)).unwrap()
                 }
@@ -59,7 +66,7 @@ impl Receiver {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/hook", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self { url, got, status }
+        Self { url, got, status, arrived, gate }
     }
 
     fn of(&self, event: &str) -> Vec<Got> {
@@ -70,11 +77,18 @@ impl Receiver {
         wait::some(&format!("a {event} delivery"), LIMIT, async || self.of(event).into_iter().next()).await
     }
 
-    /// 等一下，確定什麼都沒來。/ Wait a moment and make sure nothing arrived.
-    async fn quiet(&self, event: &str) {
-        tokio::time::sleep(Duration::from_millis(600)).await;
+    /// 背景派送全部跑完之後，確定這件事沒送來。/ Once every background dispatch has finished, nothing of this event arrived.
+    async fn quiet(&self, lab: &Lab, event: &str) {
+        settled(lab).await;
         assert!(self.of(event).is_empty(), "unexpected {event}");
     }
+}
+
+/// 等背景派送（webhook 與推播，含重試）全部跑完：之後收件端的內容就是最後結果，「沒送」與「重複」都能直接斷言。
+/// Wait until every background dispatch (webhooks and push, retries included) has finished: what the receivers hold
+/// then is final, so a "not sent" or a duplicate can be asserted directly.
+async fn settled(lab: &Lab) {
+    wait::within("the background notification dispatch to finish", LIMIT, lab.app.state.webhooks.idle()).await;
 }
 
 async fn settings(lab: &Lab, body: Value) {
@@ -202,16 +216,16 @@ async fn events_reach_only_their_audience() {
     let got = a_all.wait("share.received").await.json();
     let text = got["text"].as_str().unwrap();
     assert!(text.starts_with("[Telepy] bob 把 bob-nas 分享給你（VIEW） <") && text.ends_with("/tunnels|在 Telepy 開啟>"), "{got}");
-    a_only_own.quiet("share.received").await;
-    b_hook.quiet("share.received").await;
-    c_hook.quiet("share.received").await;
+    a_only_own.quiet(&lab, "share.received").await;
+    b_hook.quiet(&lab, "share.received").await;
+    c_hook.quiet(&lab, "share.received").await;
 
     // bob 撤銷：alice 收到；bob 自己動手的不送給他。/ bob revokes: alice hears about it; bob, who did it, doesn't.
     let r = lab.app.delete(&format!("/tunnels/unshare/{}/{}", shared.id, alice.id), Some(&bob.token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     a_all.wait("share.ended").await;
-    b_hook.quiet("share.ended").await;
-    c_hook.quiet("share.ended").await;
+    b_hook.quiet(&lab, "share.ended").await;
+    c_hook.quiet(&lab, "share.ended").await;
 
     // 限定的隧道刪掉後從清單拿掉。/ A deleted tunnel leaves the webhook's list.
     let id = lab.app.get("/api/webhooks", Some(&alice.token)).await.json["mine"][1]["id"].as_i64().unwrap();
@@ -286,10 +300,42 @@ async fn failing_webhooks_are_paused_and_can_be_turned_back_on() {
 
     // 暫停後不再送；重新打開清掉暫停。/ Nothing while paused; turning it back on clears the pause.
     hooks.emit(Event::new(Kind::AccountSignIn).to([alice.id], None));
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    settled(&lab).await;
     assert_eq!(hook.of("account.sign_in").len() as i64, telepy_server::webhooks::PAUSE_AFTER * 2);
     let r = lab.app.patch(&format!("/api/webhooks/{id}"), Some(&alice.token), json!({"enabled": true})).await;
     assert_eq!((r.json["enabled"].as_bool(), r.json["paused_reason"].is_null(), r.json["failures"].as_i64()), (Some(true), true, Some(0)), "{}", r.text);
+}
+
+#[tokio::test]
+async fn idle_waits_for_every_delivery_and_its_retries() {
+    use futures::FutureExt;
+    let Some(lab) = Lab::start().await else { return };
+    settings(&lab, json!({"notify_private_targets": true})).await;
+    let (fast, held, flaky) = (Receiver::start().await, Receiver::start().await, Receiver::start().await);
+    flaky.status.store(500, Ordering::SeqCst);
+    let alice = lab.user("alice").await;
+    for r in [&fast, &held, &flaky] {
+        create(&lab, &alice.token, json!({"url": r.url, "events": ["account.sign_in"]})).await;
+    }
+    let hooks = lab.app.state.webhooks.clone();
+    // 重試隔一秒：沒被追蹤的重試會在 idle 結束之後才到。/ A retry a second later: an untracked one would land after idle ended.
+    hooks.set_retry_delays(vec![Duration::from_secs(1)]);
+    // 只輪詢一次，不等：這一刻 idle 結束了沒有。/ Polled once, never awaited: has idle ended at this moment.
+    let ended = || hooks.idle().now_or_never().is_some();
+
+    // held 卡住期間它的派送一定還在跑，所以以下兩個「還沒結束」都不靠時間。
+    // While held is stuck its delivery is surely in flight, so neither "not ended yet" below depends on timing.
+    let stuck = held.gate.write().await;
+    hooks.emit(Event::new(Kind::AccountSignIn).to([alice.id], None));
+    assert!(!ended(), "idle ended before the event was even dispatched");
+    wait::until("the held delivery to arrive", LIMIT, || held.arrived.load(Ordering::SeqCst) == 1).await;
+    assert!(!ended(), "idle ended with a delivery in flight");
+    drop(stuck);
+
+    // 放行之後：每個都送到一次，失敗的那個連一秒後的重試共兩次。/ Released: one each, the failing one twice with its retry.
+    settled(&lab).await;
+    let counts = [&fast, &held, &flaky].map(|r| r.of("account.sign_in").len());
+    assert_eq!(counts, [1, 1, 2], "fast, held, flaky (+1 retry)");
 }
 
 /// 推監控迴圈 n 輪（去彈跳要連兩輪）。/ Step the monitor n cycles (debounce needs two in a row).
@@ -333,7 +379,8 @@ async fn status_alerts_follow_each_webhooks_delay_and_audience() {
     let connect = || lab.spawn_tunnel_to(&key, port, sshd.port, "dev", lab.gw_port, &no_pin);
     let mut ssh = connect().await;
     step(&lab, &mut r, 3).await;
-    mine.quiet("tunnel.online").await; // coming up for the first time is not an alert
+    assert_eq!(lab.app.state.status.committed_ports().get(&(port as i64)), Some(&true), "the monitor committed dev as up");
+    mine.quiet(&lab, "tunnel.online").await; // coming up for the first time is not an alert
 
     ssh.kill().await.unwrap();
     wait::until("dev's forward to be released", LIMIT, || !lab.app.state.status.listen_ports().is_some_and(|p| p.contains(&port))).await;
@@ -342,15 +389,15 @@ async fn status_alerts_follow_each_webhooks_delay_and_audience() {
     assert_eq!((off["tunnel"]["id"].clone(), off["tunnel"]["name"].clone()), (json!(t.id), json!("dev")), "{off}");
     assert_eq!(off["text"], format!("[Telepy] dev is offline (port {port})"));
     site.wait("tunnel.offline").await;
-    slow.quiet("tunnel.offline").await; // its delay has not passed
-    opted.quiet("tunnel.offline").await; // alice opted dev out of it
-    theirs.quiet("tunnel.offline").await; // bob cannot see alice's tunnel
+    slow.quiet(&lab, "tunnel.offline").await; // its delay has not passed
+    opted.quiet(&lab, "tunnel.offline").await; // alice opted dev out of it
+    theirs.quiet(&lab, "tunnel.offline").await; // bob cannot see alice's tunnel
 
     let _ssh = connect().await;
     step(&lab, &mut r, 3).await;
     mine.wait("tunnel.online").await;
     site.wait("tunnel.online").await;
-    slow.quiet("tunnel.online").await; // never announced offline, so no online either
+    slow.quiet(&lab, "tunnel.online").await; // never announced offline, so no online either
     assert_eq!(mine.of("tunnel.offline").len(), 1, "offline is sent once");
 }
 
@@ -530,9 +577,9 @@ async fn site_webhooks_can_be_limited_to_any_tunnel() {
     for t in [&b, &a] {
         hooks.emit(Event::new(Kind::TunnelIpChanged).tunnel(t).data(json!({"ip": "203.0.113.9", "previous_ip": "198.51.100.1"})));
     }
+    settled(&lab).await;
     let got = site.wait("tunnel.ip_changed").await.json();
     assert_eq!(got["tunnel"]["name"], "alice-a", "{got}");
-    tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(site.of("tunnel.ip_changed").len(), 1, "alice-b is not on the list");
 }
 
@@ -642,16 +689,13 @@ async fn tunnel_managers_can_opt_their_tunnels_out_of_default_site_webhooks() {
         v.sort();
         v
     };
-    // 每個 webhook 各在自己的背景工作裡送：先等所有該到的都到了。被退出的那則沒有可以等的「完成」訊號（略過時什麼都
-    // 不記），所以「沒到」只能在一段時間內看：先等到該到的，再看一段時間確定沒有多的。
-    // Each webhook is sent from its own background task: wait for every expected delivery first. A delivery skipped
-    // for an opt-out leaves no trace to wait for, so its absence is checked over a window, after the positives.
-    let quiet = || tokio::time::sleep(Duration::from_millis(600));
+    // 每個 webhook 各在自己的背景工作裡送（被退出的那則什麼都不記）：等派送全部跑完，再看每個收件端的完整內容，
+    // 少送、多送、重複都在這裡抓到。
+    // Each webhook is sent from its own background task (a delivery skipped for an opt-out leaves no trace): wait
+    // until all dispatch has finished, then check each receiver's full contents — missing, extra and duplicate alike.
     hooks.emit(ip(&a));
     hooks.emit(ip(&b));
-    wait::until("both tunnels at Audit", LIMIT, || names(&hard).len() >= 2).await;
-    wait::until("lab at Ops", LIMIT, || !names(&soft).is_empty()).await;
-    quiet().await;
+    settled(&lab).await;
     assert_eq!(names(&hard), vec!["box", "lab"], "enforced ignores opt-outs");
     assert_eq!(names(&soft), vec!["lab"], "box is opted out of Ops");
 
@@ -661,15 +705,13 @@ async fn tunnel_managers_can_opt_their_tunnels_out_of_default_site_webhooks() {
     soft.got.lock().unwrap().clear();
     hard.got.lock().unwrap().clear();
     hooks.emit(ip(&b));
-    // 同一件事送到強制的 Audit = 這件事已經分派出去了。/ The same event at the enforced Audit = it has been dispatched.
-    wait::until("lab at Audit", LIMIT, || !names(&hard).is_empty()).await;
-    quiet().await;
+    settled(&lab).await;
+    assert_eq!(names(&hard), vec!["lab"], "the enforced Audit got it");
     assert!(names(&soft).is_empty(), "bob opted lab out");
     db::sharing::set_permission(&lab.app.state.db, bob_share.id, "view").await.unwrap();
     soft.got.lock().unwrap().clear();
     hooks.emit(ip(&b));
-    wait::until("lab at Ops", LIMIT, || !names(&soft).is_empty()).await;
-    quiet().await; // 多送一份也要抓到。/ A duplicate must still be caught.
+    settled(&lab).await;
     assert_eq!(names(&soft), vec!["lab"], "bob is no longer ADMIN: his opt-out stopped counting");
 
     // 那筆不算數的退出不擋 bob 之後的儲存：舊畫面把它送回來不被拒絕，沒送也不會被刪；新的退出還是要他管得到。
@@ -697,8 +739,7 @@ async fn tunnel_managers_can_opt_their_tunnels_out_of_default_site_webhooks() {
     assert_eq!(r.json["mode"], "enforced", "{}", r.text);
     soft.got.lock().unwrap().clear();
     hooks.emit(ip(&a));
-    wait::until("box at Ops", LIMIT, || !names(&soft).is_empty()).await;
-    quiet().await; // 多送一份也要抓到。/ A duplicate must still be caught.
+    settled(&lab).await;
     assert_eq!(names(&soft), vec!["box"], "enforced now");
     let r = lab.app.delete(&format!("/api/webhooks/{soft_id}/optout"), Some(&alice.token)).await;
     assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text);
