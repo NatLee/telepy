@@ -1008,10 +1008,15 @@ pub struct Cli {
 /// Whether this executable is the copy the web's install command puts on a laptop: `telepy-carrier` (`.exe` on Windows)
 /// inside a `.ssh` folder. A device's is called `telepy-<id>-ws.bin`, so it doesn't count; the server's config needs no
 /// extra flag, and older carriers still understand it.
+///
+/// Windows 上它也可能在 `%LOCALAPPDATA%\telepy`（網頁的安裝指令從那裡起改放在那，加進 PATH，手動貼的區塊照 PATH 找它）。
+/// On Windows it may also live in `%LOCALAPPDATA%\telepy` (where the web's install puts it from then on, on PATH, so
+/// hand-pasted blocks find it by name).
 pub fn laptop_install(exe: &std::path::Path) -> bool {
     let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let dir = exe.parent().and_then(|d| d.file_name()).and_then(|n| n.to_str()).unwrap_or("");
-    (name == "telepy-carrier" || name.eq_ignore_ascii_case("telepy-carrier.exe")) && dir == ".ssh"
+    let windows = name.eq_ignore_ascii_case("telepy-carrier.exe");
+    ((name == "telepy-carrier" || windows) && dir == ".ssh") || (windows && dir.eq_ignore_ascii_case("telepy"))
 }
 
 pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Cli, String> {
@@ -1096,6 +1101,8 @@ mod tests {
         assert!(!laptop_install(Path::new("/home/a/.ssh/telepy-ab12cd34-ws.bin")), "a device's carrier");
         assert!(!laptop_install(Path::new("/etc/ssh/telepy-ab12cd34-ws.bin")));
         assert!(!laptop_install(Path::new("/repo/target/debug/telepy-carrier")), "a test build");
+        assert!(laptop_install(Path::new("/c/Users/a/AppData/Local/telepy/telepy-carrier.exe")), "the Windows install's own folder");
+        assert!(!laptop_install(Path::new("/home/a/src/telepy/telepy-carrier")), "a checkout named telepy is not it");
         assert!(!laptop_install(Path::new("/usr/local/bin/telepy-carrier")));
         let cli = parse_args(["--tcp", "h:1", "--stay", "wss://t/ws/gateway/"].map(String::from)).unwrap();
         assert!(cli.stay && cli.tcp.as_deref() == Some("h:1"));

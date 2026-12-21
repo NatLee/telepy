@@ -442,8 +442,58 @@ Step 'SSH config: the PowerShell install command (Windows PowerShell 5.1), then 
     $who = & $Ssh -o BatchMode=yes -o ConnectTimeout=30 win-lab whoami 2>&1 | Out-String
     Must ($LASTEXITCODE -eq 0 -and $who -match 'tpdev') "ssh win-lab: $who"
     "installed twice → one block; ssh win-lab whoami = $($who.Trim())"
-    Must (Test-Path "$env:USERPROFILE\.ssh\telepy-carrier.exe") 'telepy-carrier.exe was not installed'
+    $carDir = "$env:LOCALAPPDATA\telepy"
+    Must (Test-Path "$carDir\telepy-carrier.exe") "telepy-carrier.exe was not installed in $carDir"
+    Must (([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $carDir) "$carDir is not on the user PATH"
     Must ($conf -notmatch '%d/') "a %d is left in telepy.conf:`n$conf"
+}
+
+Step 'SSH config: the hand-pasted block names telepy-carrier only, and Windows'' ssh finds it through PATH' {
+    # 照「手動貼上」做：區塊貼進 ~/.ssh/telepy.conf、~/.ssh/config 只有 Include（原本的兩個檔先備份、最後放回）。裝置區塊的
+    # `ssh -W` 子程序讀的也是這兩個檔，所以裡面只剩只寫程式名的那一份。用像新開的終端機那樣的 PATH（登錄裡的使用者 + 系統）
+    # 跑 Windows 的 ssh.exe；拿掉 %LOCALAPPDATA%\telepy 就該是「找不到程式」（證明是 PATH 找到的）。放進 WindowsApps 的結果
+    # 只記錄（不採用，見筆記）。
+    # Done as "Paste by hand" says: the blocks in ~/.ssh/telepy.conf, ~/.ssh/config only the Include (both files backed
+    # up first and put back at the end). The device block's `ssh -W` child reads these files too, so only the
+    # name-only copy is there. Windows' ssh.exe runs with a PATH like a new terminal's (the registry's user + machine
+    # PATH); without %LOCALAPPDATA%\telepy it must be "program not found" (so PATH found it). The WindowsApps result
+    # is recorded only (not used, see the notes).
+    $manual = PageCommand @('ssh-manual', "$Lab\config.json")
+    Must ($manual -match '(?m)^\s*ProxyCommand telepy-carrier --stay ' -and $manual -notmatch '%d') "the hand-pasted block:`n$manual"
+    [IO.File]::WriteAllText("$Logs\ssh-manual.conf", $manual)
+    $sshd = "$env:USERPROFILE\.ssh"
+    $carDir = "$env:LOCALAPPDATA\telepy"
+    $fresh = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+    $without = (($fresh -split ';') | Where-Object { $_ -and $_.TrimEnd('\') -ne $carDir }) -join ';'
+    $saved = $env:Path
+    Copy-Item "$sshd\config" "$Lab\config.saved" -Force
+    Copy-Item "$sshd\telepy.conf" "$Lab\telepy.conf.saved" -Force
+    try {
+        [IO.File]::WriteAllText("$sshd\config", "Include telepy.conf`n")
+        [IO.File]::WriteAllText("$sshd\telepy.conf", $manual)
+        $env:Path = $fresh
+        $who = & $Ssh -o BatchMode=yes -o ConnectTimeout=30 win-lab whoami 2>&1 | Out-String
+        Must ($LASTEXITCODE -eq 0 -and $who -match 'tpdev') "ssh win-lab with the hand-pasted block and the user PATH: $who"
+        $env:Path = $without
+        $miss = & $Ssh -o BatchMode=yes -o ConnectTimeout=15 win-lab whoami 2>&1 | Out-String
+        Must ($LASTEXITCODE -ne 0 -and $miss -match 'error:2|No such file|cannot find|not found|not recognized') "without $carDir on PATH it should not find telepy-carrier: exit $LASTEXITCODE, $miss"
+        $apps = "$env:LOCALAPPDATA\Microsoft\WindowsApps"
+        $note = 'WindowsApps: not tried (the folder is missing)'
+        if (Test-Path $apps) {
+            Copy-Item "$carDir\telepy-carrier.exe" "$apps\telepy-carrier.exe" -Force
+            $env:Path = (@($without, $apps) | Where-Object { $_ }) -join ';'
+            $viaApps = & $Ssh -o BatchMode=yes -o ConnectTimeout=30 win-lab whoami 2>&1 | Out-String
+            $note = "WindowsApps (record only): exit $LASTEXITCODE, $($viaApps.Trim())"
+            Remove-Item "$apps\telepy-carrier.exe" -Force -ErrorAction SilentlyContinue
+        }
+    } finally {
+        $env:Path = $saved
+        Copy-Item "$Lab\config.saved" "$sshd\config" -Force
+        Copy-Item "$Lab\telepy.conf.saved" "$sshd\telepy.conf" -Force
+    }
+    "with %LOCALAPPDATA%\telepy on PATH: ssh win-lab whoami = $($who.Trim())"
+    "without it: $((($miss -split "`n") | Where-Object { $_.Trim() } | Select-Object -Last 1))"
+    $note
 }
 
 Step 'SSH config: the PowerShell remove command' {
@@ -789,6 +839,51 @@ Step 'Join (Windows): deleting the administrator''s tunnel removes its task and 
     } | Out-Null
     Must (-not (Get-ScheduledTask -TaskPath '\Telepy\' -ErrorAction SilentlyContinue)) 'a Telepy task is left'
     $seen
+}
+
+Step 'CLI: uninstall on Windows (telepy.exe goes; the folder and its PATH entry stay while telepy-carrier.exe is there)' {
+    # 隔離：假的 LOCALAPPDATA / 家目錄 / 設定目錄，系統服務不碰；只有使用者 PATH 是真的（測完還原）。
+    # Isolated: a fake LOCALAPPDATA / home / config dir, the system service untouched; only the user PATH is real
+    # (restored afterwards).
+    $fake = "$Lab\uninstall"; $la = "$fake\la"; $dir = "$la\telepy"
+    Remove-Item -Recurse -Force $fake -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force $dir, "$fake\home", "$fake\cfg" | Out-Null
+    $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    $orig = [string]$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
+    $onPath = { @(([string]$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')) -split ';') -contains $dir }
+    $run = {
+        Copy-Item $Telepy "$dir\telepy.exe" -Force
+        Copy-Item (Join-Path (Split-Path $Telepy) 'wintun.dll') $dir -Force -ErrorAction SilentlyContinue
+        $psi = [Diagnostics.ProcessStartInfo]::new("$dir\telepy.exe", 'uninstall --yes')
+        $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+        foreach ($n in 'HOME', 'USERPROFILE') { $psi.Environment[$n] = "$fake\home" }
+        $psi.Environment['LOCALAPPDATA'] = $la; $psi.Environment['TELEPY_CONFIG_DIR'] = "$fake\cfg"
+        $psi.Environment['TELEPY_UNINSTALL_SKIP_SERVICE'] = '1'; $psi.Environment['NO_COLOR'] = '1'
+        [void]$psi.Environment.Remove('TELEPY_URL'); [void]$psi.Environment.Remove('TELEPY_TOKEN')
+        $p = [Diagnostics.Process]::Start($psi); $o = $p.StandardOutput.ReadToEndAsync(); $e = $p.StandardError.ReadToEndAsync()
+        if (-not $p.WaitForExit(60000)) { $p.Kill($true) }
+        "exit $($p.ExitCode): $(([string]$o.Result + [string]$e.Result).Trim())"
+    }
+    try {
+        $k.SetValue('Path', ((@($orig.TrimEnd(';'), $dir) | Where-Object { $_ }) -join ';'), 'ExpandString')
+        # 1. 網頁裝的 carrier 還在：telepy.exe 走，資料夾與 PATH 留著。/ The web's carrier is there: telepy.exe goes,
+        #    the folder and the PATH entry stay.
+        [IO.File]::WriteAllText("$dir\telepy-carrier.exe", 'stand-in')
+        $out1 = & $run
+        WaitFor 'telepy.exe to be removed (carrier kept)' 30 { if (-not (Test-Path "$dir\telepy.exe")) { 'gone' } } | Out-Null
+        Must (Test-Path "$dir\telepy-carrier.exe") "the carrier went too:`n$out1"
+        Must (& $onPath) "the PATH entry went while the carrier is there:`n$out1"
+        # 2. 沒有 carrier：資料夾與 PATH 都走（一般 PATH 字串，`\\?\` 前綴不能讓比對失敗）。/ No carrier: the folder and
+        #    the PATH entry go (plain paths: a `\\?\` prefix must not break the comparison).
+        Remove-Item -Force "$dir\telepy-carrier.exe"
+        $out2 = & $run
+        WaitFor 'the telepy folder to be removed' 30 { if (-not (Test-Path $dir)) { 'gone' } } | Out-Null
+        Must (-not (& $onPath)) "the PATH entry stayed:`n$out2"
+        Must ($k.GetValueKind('Path') -eq 'ExpandString') "PATH is $($k.GetValueKind('Path')) now"
+        "$out1`n---`n$out2"
+    } finally {
+        $k.SetValue('Path', $orig, 'ExpandString')
+    }
 }
 
 # ══ 收尾 / Wrap up ═══════════════════════════════════════════════════════════════════════════════════════════════

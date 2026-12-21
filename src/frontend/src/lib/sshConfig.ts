@@ -206,8 +206,23 @@ const KNOWN_HOSTS_HEREDOC = "TELEPY_HOST_KEYS";
 
 /** 筆電放 telepy-carrier 的地方（後端 `scripts::LAPTOP_CARRIER_PATH`）。/ Where a laptop keeps telepy-carrier. */
 export const LAPTOP_CARRIER = "~/.ssh/telepy-carrier";
-/** Windows 上的同一個檔（ProxyCommand 不經過 shell，`~` 不會展開，用 OpenSSH 的 `%d`）。/ The same on Windows (`%d`: no shell expands `~`). */
-const LAPTOP_CARRIER_WINDOWS = "%d/.ssh/telepy-carrier.exe";
+/**
+ * Windows 上 ProxyCommand 只寫程式名：Windows 的 ssh 不經 shell 執行它（`~` 不展開、`%d` 不是它收的 token），但會照 PATH
+ * 找程式（Windows 實機測試證實）。檔案放在 Telepy 自己的 `%LOCALAPPDATA%\telepy`（CLI 也在那裡），安裝時加進使用者的
+ * PATH——不放 `%LOCALAPPDATA%\Microsoft\WindowsApps`：那是 AppX 安裝程式放「應用程式執行別名」的地方，連 winget 都另用
+ * 自己的 `WinGet\Links`（根據見 `.claude/rules/ssh-config-dialog.md`）。一行指令寫入時仍換成完整路徑（PATH 還沒生效也能用）。
+ * On Windows the ProxyCommand names the program only: Windows' ssh runs it without a shell (no `~`, and `%d` is not one
+ * of its tokens) but finds it through PATH (proven on the Windows lab). The file lives in Telepy's own
+ * `%LOCALAPPDATA%\telepy` (the CLI's folder), added to the user PATH by the install — not in
+ * `%LOCALAPPDATA%\Microsoft\WindowsApps`, the AppX installer's folder for app execution aliases (even winget keeps its
+ * own `WinGet\Links`). The one command still writes the full path (it works before the new PATH reaches anything).
+ */
+export const LAPTOP_CARRIER_WINDOWS = "telepy-carrier";
+/** `--stay`：筆電的 carrier 走了網頁 port 就不切回（v2.40 起都認得；新位置的舊版 carrier 也靠它）。/ `--stay`: a laptop's
+ *  carrier stays on the web port once there (every carrier since v2.40 knows it; old ones in the new place rely on it). */
+const WINDOWS_PROXY = `${LAPTOP_CARRIER_WINDOWS} --stay`;
+/** 那個資料夾，給人看的寫法。/ That folder, as shown to people. */
+export const LAPTOP_CARRIER_WINDOWS_DIR = "%LOCALAPPDATA%\\telepy";
 
 /**
  * 筆電能下載的預編 telepy-carrier：`uname -s`/`uname -m` → target。跟後端的 `carriers::TARGETS` 是同一張表
@@ -252,20 +267,26 @@ function carrierCaseSh(): string {
 /** 下載載體的指令（sh / PowerShell）：下載成 `.new`、跑得動才換上。/ Fetch the carrier: to `.new`, swapped in once it runs. */
 export function carrierCommand(shell: ConfigShell, carrier: LaptopCarrier): string[] {
     const note = "Telepy: couldn't get telepy-carrier for this computer, so ~/.ssh/config was left as it was. Use the telepy CLI instead: telepy config install";
+    // 新的拿不到、但上次裝的還在：照常寫設定，用原本那一個。/ No new one but the last one is there: it is used.
+    const kept = "Telepy: couldn't download a new telepy-carrier; the one already on this computer is used.";
     if (shell === "posix") {
         const p = LAPTOP_CARRIER;
         return [
             carrierCaseSh(),
-            `mkdir -p ~/.ssh && [ -n "$t" ] && curl -fsSL '${carrier.url}/'"$t" -o ${p}.new && chmod 755 ${p}.new && ${p}.new --version >/dev/null && mv -f ${p}.new ${p} || { rm -f ${p}.new; echo "${note}" >&2; }`,
+            `mkdir -p ~/.ssh && [ -n "$t" ] && curl -fsSL '${carrier.url}/'"$t" -o ${p}.new && chmod 755 ${p}.new && ${p}.new --version >/dev/null && mv -f ${p}.new ${p} || { rm -f ${p}.new; if [ -x ${p} ]; then echo "${kept}" >&2; else echo "${note}" >&2; fi; }`,
         ];
     }
     // 暫存檔也要以 .exe 結尾：Windows 只把 PATHEXT 裡的副檔名當程式跑，`telepy-carrier.exe.new` 會被當成文件
     // 「開啟」而失敗（Windows 實機測試抓到的，Linux 上的 pwsh 看不出來）。
     // The temporary file must end in .exe too: Windows runs only PATHEXT extensions as programs and tries to "open"
     // `telepy-carrier.exe.new` as a document, which fails (caught by the Windows lab; pwsh on Linux cannot show it).
+    // 放進 `%LOCALAPPDATA%\telepy` 並把它加進使用者的 PATH（已經有就不加；跟 CLI 的安裝同一個資料夾、同一個寫法），這次的
+    // 視窗也馬上看得到。/ Into `%LOCALAPPDATA%\telepy`, which joins the user PATH (once; the CLI's folder and way), and this
+    // window's PATH too.
     return [
-        `$car = "$HOME\\.ssh\\telepy-carrier.exe"; $tmp = "$HOME\\.ssh\\telepy-carrier.new.exe"; Remove-Item -Force $tmp -ErrorAction SilentlyContinue`,
-        `try { Invoke-WebRequest -UseBasicParsing '${carrier.url}/${WINDOWS_TARGET}' -OutFile $tmp; & $tmp --version | Out-Null; if ($LASTEXITCODE) { throw 'no' }; Move-Item -Force $tmp $car } catch { Remove-Item -Force $tmp -ErrorAction SilentlyContinue; Write-Warning "${note}" }`,
+        `$dir = "$env:LOCALAPPDATA\\telepy"; New-Item -ItemType Directory -Force $dir | Out-Null; $car = "$dir\\telepy-carrier.exe"; $tmp = "$dir\\telepy-carrier.new.exe"; Remove-Item -Force $tmp -ErrorAction SilentlyContinue`,
+        `try { Invoke-WebRequest -UseBasicParsing '${carrier.url}/${WINDOWS_TARGET}' -OutFile $tmp; & $tmp --stay --version | Out-Null; if ($LASTEXITCODE) { throw 'no' }; Move-Item -Force $tmp $car } catch { Remove-Item -Force $tmp -ErrorAction SilentlyContinue; if (Test-Path $car) { Write-Warning "${kept}" } else { Write-Warning "${note}" } }`,
+        `if (Test-Path $car) { try { $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment"); $raw = [string]$k.GetValue("Path", "", "DoNotExpandEnvironmentNames"); $have = @($raw -split ";" | Where-Object { $_ } | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd("\\") }); if ($have -notcontains $dir.TrimEnd("\\")) { $k.SetValue("Path", ((@($raw.TrimEnd(";"), $dir) | Where-Object { $_ }) -join ";"), "ExpandString"); [Environment]::SetEnvironmentVariable("TelepyPathRefresh", "1", "User"); [Environment]::SetEnvironmentVariable("TelepyPathRefresh", $null, "User") } } catch { Write-Warning "Telepy: could not add $dir to your PATH ($_). The blocks this command writes name telepy-carrier's full path and work anyway; blocks pasted by hand need that folder on your PATH." }; if (($env:Path -split ";") -notcontains $dir) { $env:Path += ";$dir" } }`,
     ];
 }
 
@@ -277,7 +298,7 @@ export function adaptForShell(stanzas: ConfigStanza[], shell: ConfigShell): Conf
     if (shell !== "powershell") return stanzas;
     return stanzas.map((s) => ({
         ...s,
-        options: s.options.map((o) => (o.key.toLowerCase() === "proxycommand" && o.value.startsWith(`${LAPTOP_CARRIER} `) ? { ...o, value: LAPTOP_CARRIER_WINDOWS + o.value.slice(LAPTOP_CARRIER.length) } : o)),
+        options: s.options.map((o) => (o.key.toLowerCase() === "proxycommand" && o.value.startsWith(`${LAPTOP_CARRIER} `) ? { ...o, value: WINDOWS_PROXY + o.value.slice(LAPTOP_CARRIER.length) } : o)),
     }));
 }
 
@@ -435,7 +456,7 @@ export function installCommand(shell: ConfigShell, stanzas: ConfigStanza[], know
         // Windows' ssh runs ProxyCommand without a shell (posix_spawn): no `~`, and `%d` is not one of its tokens. Put
         // this computer's full path there, quoted when it has a space (the Windows lab caught `unknown key %d`).
         // `%` 在 ProxyCommand 裡是 token 的開頭：路徑裡的 `%` 寫成 `%%`。/ `%` starts a ProxyCommand token: a path's `%` becomes `%%`.
-        ...(carrier ? [`$cp = ($car -replace '\\\\', '/').Replace('%', '%%'); if ($cp -match '\\s') { $cp = '"' + $cp + '"' }; $new = $new.Replace('${LAPTOP_CARRIER_WINDOWS} ', $cp + ' ')`] : []),
+        ...(carrier ? [`$cp = ($car -replace '\\\\', '/').Replace('%', '%%'); if ($cp -match '\\s') { $cp = '"' + $cp + '"' }; $new = [regex]::Replace($new, '(?m)^(\\s*ProxyCommand\\s+)${LAPTOP_CARRIER_WINDOWS} ', { param($m) $m.Groups[1].Value + $cp + ' ' })`] : []),
         ...(detect ? [`foreach ($a in $skip) { $e = [regex]::Escape($a); $new = [regex]::Replace($new, "(?ms)^# >>> telepy $e >>>\\r?\\n.*?^# <<< telepy $e <<<\\r?\\n?", '') }`] : []),
         ...(detect && server && opts.compact ? releaseSharedPowershell("$new", server, "$skip") : []),
         "$conf += $new",

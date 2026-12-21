@@ -78,7 +78,7 @@ export function TransportInfoDialog({ isOpen, onClose, server, wsUrl, devices, d
                             </li>
                         ))}
                     </ol>
-                    <p className="text-muted-foreground">{tn("config.ti.carrierNeeds", { path: code("~/.ssh/telepy-carrier") })}</p>
+                    <p className="text-muted-foreground">{tn("config.ti.carrierNeeds", { path: <>{code("~/.ssh/telepy-carrier")} · Windows {code("%LOCALAPPDATA%\\telepy\\telepy-carrier.exe")}</> })}</p>
                     {!https && <Callout tone="warning">{t("wizard.seen.http")}</Callout>}
                 </section>
 

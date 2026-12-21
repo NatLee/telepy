@@ -18,7 +18,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { MiniCommand } from "@/components/cheatsheet/CommandView";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/lib/i18n";
-import { adaptForShell, compactMarked, guessShell, installCommand, markedBlocks, openEditorCommand, parseStanzas, removeCommand, INCLUDED_FILE, INCLUDED_PATH, KNOWN_HOSTS_PATH, type ConfigShell, type ConfigStanza, carrierCommand, carrierFor, LAPTOP_CARRIER } from "@/lib/sshConfig";
+import { adaptForShell, compactMarked, guessShell, installCommand, markedBlocks, openEditorCommand, parseStanzas, removeCommand, INCLUDED_FILE, INCLUDED_PATH, KNOWN_HOSTS_PATH, type ConfigShell, type ConfigStanza, carrierCommand, carrierFor, LAPTOP_CARRIER, LAPTOP_CARRIER_WINDOWS_DIR } from "@/lib/sshConfig";
 import { useStoredChoice } from "@/hooks/useStoredChoice";
 import { TidyInfoDialog } from "./TidyInfoDialog";
 import { ConfigStanzaCard } from "./ConfigStanzaCard";
@@ -258,7 +258,7 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, carr
                     )}
                     <ul className="space-y-1 text-xs text-muted-foreground">
                         {[
-                            ...(carrier ? [tn("config.cmd.carrier", { path: code(shell === "posix" ? LAPTOP_CARRIER : "%USERPROFILE%\\.ssh\\telepy-carrier.exe") })] : []),
+                            ...(carrier ? [tn("config.cmd.carrier", { path: code(shell === "posix" ? LAPTOP_CARRIER : `${LAPTOP_CARRIER_WINDOWS_DIR}\\telepy-carrier.exe`) })] : []),
                             ...(knownHosts?.trim() ? [tn("config.cmd.knownHosts", { path: code(KNOWN_HOSTS_PATH) })] : []),
                             tn("config.cmd.include", { conf: code(shell === "posix" ? INCLUDED_PATH : INCLUDED_FILE), line: code(`Include ${INCLUDED_FILE}`), config: code(shell === "posix" ? "~/.ssh/config" : "config") }),
                             tn("config.cmd.backup", { path: code(shell === "posix" ? "~/.ssh/config.bak" : "config.bak"), conf: code(shell === "posix" ? `${INCLUDED_PATH}.bak` : `${INCLUDED_FILE}.bak`) }),
@@ -290,6 +290,9 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, carr
                 </>
             ) : (
                 <>
+                    {/* Windows：一行指令替你算好路徑；手動貼上的區塊靠 PATH 找 telepy-carrier。/ Windows: the one command works
+                        the paths out; a hand-pasted block finds telepy-carrier through PATH. */}
+                    {shell === "powershell" && carrier && <p className="text-muted-foreground">{tn("config.manual.windowsPath", { dir: code(LAPTOP_CARRIER_WINDOWS_DIR) })}</p>}
                     <ol className="list-none space-y-3 text-muted-foreground">
                         <li className="space-y-1.5">
                             <p><span className="text-foreground">1.</span> {t("config.manual.open")}</p>
@@ -311,7 +314,7 @@ export function SshConfigInstall({ serverStanza, deviceStanzas, knownHosts, carr
                     )}
                     {carrier && (
                         <div className="space-y-1.5 text-muted-foreground">
-                            <p><span className="text-foreground">{knownHosts?.trim() ? "5." : "4."}</span> {tn("config.manual.carrier", { path: code(shell === "posix" ? LAPTOP_CARRIER : "%USERPROFILE%\\.ssh\\telepy-carrier.exe") })}</p>
+                            <p><span className="text-foreground">{knownHosts?.trim() ? "5." : "4."}</span> {shell === "posix" ? tn("config.manual.carrier", { path: code(LAPTOP_CARRIER) }) : tn("config.manual.carrierWindows", { dir: code(LAPTOP_CARRIER_WINDOWS_DIR) })}</p>
                             <CodeBlock language={shell === "posix" ? "bash" : "powershell"} value={carrierCommand(shell, carrier).join("\n") + "\n"} />
                         </div>
                     )}
