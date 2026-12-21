@@ -83,6 +83,38 @@ pub fn device_is_windows(facts: &Value) -> bool {
     low("kernel").starts_with("windows") || low("os").contains("windows")
 }
 
+/// 裝置資訊說得出它是不是 Windows：說得出 = `Some`；什麼作業系統都沒記（伺服器沒讀過裝置資訊，例如
+/// `DEVICE_PROBE=false`，或剛加入）= `None`，要問裝置（[`uname_says_windows`]）。
+/// Whether the device facts tell if it is Windows: `Some` when they do; `None` when they name no system at all (the
+/// server never read the device, `DEVICE_PROBE=false` or a fresh join): then the device is asked ([`uname_says_windows`]).
+pub fn device_windows_known(facts: &Value) -> Option<bool> {
+    if device_is_windows(facts) {
+        return Some(true);
+    }
+    let named = |k: &str| facts.get(k).and_then(Value::as_str).is_some_and(|s| !s.trim().is_empty());
+    (named("kernel") || named("os")).then_some(false)
+}
+
+/// 裝置對 `uname` 的回答說它是 Windows 嗎（唯讀的一個指令，跟檔案管理員分辨系統的方式一樣）。cmd 與 PowerShell 沒有
+/// `uname`：什麼都沒印；Git for Windows / MSYS2 / Cygwin 的 uname 答 `MSYS_NT-…` / `MINGW64_NT-…` / `CYGWIN_NT-…`，
+/// 也是 Windows。ssh 自己失敗（255）或沒結束 = 不知道，下次再問。
+/// Whether the device's answer to `uname` says Windows (one read-only command, the way the file manager tells systems
+/// apart). cmd and PowerShell have no `uname`: nothing printed; Git for Windows / MSYS2 / Cygwin's uname answers
+/// `MSYS_NT-…` / `MINGW64_NT-…` / `CYGWIN_NT-…`, Windows too. ssh failing itself (255) or not ending = unknown, asked
+/// again next time.
+pub fn uname_says_windows(exit: Option<i32>, stdout: &str) -> Option<bool> {
+    match exit {
+        // 255 = ssh 自己失敗；負數 = Windows 的 ssh 斷線時沒拿到結束碼（-1）。/ 255 = ssh failed itself; negative =
+        // Windows' ssh lost the connection without an exit status (-1).
+        None | Some(255) => None,
+        Some(c) if c < 0 => None,
+        Some(_) => {
+            let s = stdout.trim().to_ascii_uppercase();
+            Some(s.is_empty() || ["MSYS", "MINGW", "CYGWIN", "WINDOWS"].iter().any(|w| s.starts_with(w)))
+        }
+    }
+}
+
 /// `--dns-domain` 的網域：字母、數字、`-`、`.`，不以 `.` 開頭結尾。/ A `--dns-domain`: letters, digits, `-`, `.`.
 pub fn check_domain(raw: &str) -> Result<String, String> {
     let d = raw.trim().trim_end_matches('.').to_ascii_lowercase();

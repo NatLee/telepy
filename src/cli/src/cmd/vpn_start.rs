@@ -116,7 +116,7 @@ pub(crate) fn vpn_cmd(api: Api, a: &VpnArgs) -> Result<i32> {
     // The carrier: used by default (when the device has one); not with `--no-carrier`; not over the proxy, which has no SSH.
     // Windows 裝置：找 carrier 的指令是 cmd 的寫法（`agent::remote_command_windows`）。/ A Windows device: the carrier
     // is looked for in cmd (`agent::remote_command_windows`).
-    let windows = vpn::device_is_windows(t.at("endpoint").at("facts"));
+    let windows = vpn::device_windows_known(t.at("endpoint").at("facts"));
     let use_carrier = !a.no_carrier && !over_proxy;
     if !domains.is_empty() && a.dns_server.is_none() && !use_carrier && mac {
         bail!(
@@ -357,8 +357,9 @@ pub(super) struct VpnPlan {
     pub(super) dns_server: Option<std::net::Ipv4Addr>,
     /// 用裝置上已有的 carrier（ping、UDP、查名稱）。/ Use the carrier already on the device (ping, UDP, names).
     pub(super) carrier: bool,
-    /// 裝置是 Windows：找 carrier 用 cmd 的指令。/ The device is Windows: the carrier is looked for with a cmd command.
-    pub(super) windows_device: bool,
+    /// 裝置是 Windows：找 carrier 用 cmd 的指令；`None` = 裝置資訊沒說，第一次找 carrier 前問裝置。/ The device is
+    /// Windows: the carrier is looked for with a cmd command; `None` = the facts don't say, the device is asked first.
+    pub(super) windows_device: Option<bool>,
     /// 名稱能不能交給裝置的 sshd（Mac 不行）。/ Whether names may go to the device's sshd (not on a Mac).
     pub(super) sshd_names: bool,
     /// 要留在原本路上的主機（路由範圍蓋到 Telepy 伺服器時）。/ Hosts kept on their own path (when the routes cover the Telepy server).

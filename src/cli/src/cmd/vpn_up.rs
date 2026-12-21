@@ -216,7 +216,11 @@ pub(super) fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32
     // SSH). Only on the SSH path (vpn_cmd refuses it otherwise).
     let bridge = if let (true, Some((file, alias, extra))) = (plan.carrier, ssh_parts.as_ref()) {
         let (file, alias, extra, control) = (file.clone(), alias.clone(), extra.clone(), control.clone());
-        let finder = if plan.windows_device { telepy_carrier::agent::remote_command_windows() } else { telepy_carrier::agent::remote_command() };
+        // 裝置資訊沒說是什麼系統：第一次找 carrier 前用同一個設定檔問裝置一次（`uname`），答得出來就記住。
+        // The facts name no system: before the first look for the carrier the device is asked once with the same config
+        // (`uname`), and a clear answer is kept.
+        let windows = std::sync::Arc::new(std::sync::Mutex::new(plan.windows_device));
+        let ask = (file.clone(), alias.clone(), extra.clone(), control.clone());
         let limited = forwarding_limited(port);
         if limited {
             ui::tell(color::DIM, "The device's sshd limits TCP forwarding (AllowTcpForwarding / PermitOpen), so TCP stays on its forwarding; the carrier helps with ping, UDP and names only.");
@@ -229,6 +233,24 @@ pub(super) fn vpn_run(path: VpnPath, plan: &VpnPlan, tunnel: &str) -> Result<i32
                 if let Some(path) = &control {
                     c.arg("-o").arg("ControlMaster=no").arg("-o").arg(format!("ControlPath={}", path.display()));
                 }
+                let known = *windows.locked();
+                let is_windows = known.or_else(|| {
+                    let found = device_says_windows(&ask.0, &ask.1, &ask.2, ask.3.as_deref());
+                    if found.is_some() {
+                        *windows.locked() = found;
+                    }
+                    found
+                });
+                // 還問不出來（連不上、斷了）：這次就當斷線（`exit 255` 在 sh、cmd、PowerShell 都一樣，結束碼也跟 ssh 自己
+                // 失敗一樣），引擎 2 秒後再接、再問。猜錯系統會被當成「裝置上沒有」，這次 VPN 就不再找了。
+                // Still no answer (unreachable, dropped): this connection counts as dropped (`exit 255` reads the same in
+                // sh, cmd and PowerShell, and its code is the one of ssh failing itself), and the engine connects and
+                // asks again 2 s later. A wrong guess would read as "none on the device" for the rest of this VPN.
+                let finder = match is_windows {
+                    Some(true) => telepy_carrier::agent::remote_command_windows(),
+                    Some(false) => telepy_carrier::agent::remote_command(),
+                    None => "exit 255".to_string(),
+                };
                 c.args(&extra).arg(&alias).arg(&finder);
                 dies_with_us(&mut c);
                 c
@@ -480,4 +502,43 @@ pub(crate) fn vpn_helper(a: &VpnHelperArgs) -> Result<i32> {
     {
         bail!("telepy _vpn is started by telepy vpn")
     }
+}
+
+/// 裝置資訊沒說是什麼系統時，經同一個設定檔問裝置一次 `uname`（唯讀；最多等 20 秒）。`None` = 這次問不出來。
+/// When the facts name no system, asks the device `uname` once through the same config (read-only; 20 s at most).
+/// `None` = no answer this time.
+fn device_says_windows(file: &std::path::Path, alias: &str, extra: &[String], control: Option<&std::path::Path>) -> Option<bool> {
+    let mut c = Command::new("ssh");
+    c.arg("-F").arg(file).args(["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]);
+    if let Some(path) = control {
+        c.arg("-o").arg("ControlMaster=no").arg("-o").arg(format!("ControlPath={}", path.display()));
+    }
+    c.args(extra).arg(alias).arg("uname");
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    dies_with_us(&mut c);
+    let mut child = c.spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    // 讀的那邊另開 thread、結果等有限的時間：搭主連線時，主連線也拿著這個 stdout，ssh 結束了它也不一定關。
+    // The reading is on a thread of its own and its result is waited for a bounded time: riding a master connection,
+    // the master holds this stdout too, and it may stay open after ssh ends.
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = std::io::Read::read_to_string(&mut out, &mut s);
+        let _ = tx.send(s);
+    });
+    let deadline = std::time::Instant::now().checked_add(std::time::Duration::from_secs(20))?;
+    let code = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.code(),
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let text = rx.recv_timeout(std::time::Duration::from_secs(2)).ok()?;
+    vpn::uname_says_windows(code, &text)
 }
