@@ -19,6 +19,9 @@ pub struct Client {
     pub client_uri: Option<String>,
     pub logo_uri: Option<String>,
     pub created_at: String,
+    /// 只做 device flow（RFC 8628）的 client：`telepy login` 用代碼登入時註冊，沒有 redirect URI。
+    /// A device-flow-only client (RFC 8628): registered by `telepy login` signing in with a code; no redirect URIs.
+    pub device: bool,
 }
 
 impl Client {
@@ -29,7 +32,7 @@ impl Client {
     /// The `telepy` CLI's computer, or None: the name must be the CLI's and every redirect URI loopback.
     pub fn cli_host(&self) -> Option<String> {
         let uris = self.redirect_uri_list();
-        crate::oauth::cli_host(&self.client_name).filter(|_| crate::oauth::client_name_problem(&self.client_name, &uris).is_none())
+        crate::oauth::cli_host(&self.client_name).filter(|_| crate::oauth::client_name_problem(&self.client_name, &uris, self.device).is_none())
     }
     pub fn is_public(&self) -> bool {
         self.token_endpoint_auth_method == "none"
@@ -75,10 +78,13 @@ pub struct GrantWithClient {
     pub last_used_at: Option<String>,
     pub client_name: String,
     pub client_uri: Option<String>,
+    /// 用代碼登入的（device flow）：電腦名稱沒驗證過，不跟「同一台電腦」比對。/ A code sign-in: its computer name is
+    /// unverified, so it never matches "the same computer".
+    pub device: bool,
 }
 
 const C: &str = "telepy_oauth_client";
-const C_COLS: &str = "client_id, client_secret_hash, client_name, redirect_uris, token_endpoint_auth_method, client_uri, logo_uri, created_at";
+const C_COLS: &str = "client_id, client_secret_hash, client_name, redirect_uris, token_endpoint_auth_method, client_uri, logo_uri, created_at, device";
 const G: &str = "telepy_oauth_grant";
 const G_COLS: &str = "id, user_id, client_id, scope, tunnel_ids, resource, refresh_token_hash, refresh_expires_at, created_at, last_used_at, revoked_at";
 
@@ -90,6 +96,7 @@ pub struct NewClient<'a> {
     pub token_endpoint_auth_method: &'a str,
     pub client_uri: Option<&'a str>,
     pub logo_uri: Option<&'a str>,
+    pub device: bool,
 }
 
 pub async fn client_count(db: &Db) -> sqlx::Result<i64> {
@@ -112,7 +119,7 @@ pub async fn evict_unused_clients(db: &Db, n: i64) -> sqlx::Result<u64> {
 pub async fn client_create(db: &Db, new: NewClient<'_>) -> sqlx::Result<Client> {
     let uris = serde_json::to_string(new.redirect_uris).unwrap_or_else(|_| "[]".to_string());
     sqlx::query(&format!(
-        "INSERT INTO {C} (client_id, client_secret_hash, client_name, redirect_uris, token_endpoint_auth_method, client_uri, logo_uri, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO {C} (client_id, client_secret_hash, client_name, redirect_uris, token_endpoint_auth_method, client_uri, logo_uri, created_at, device) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ))
     .bind(new.client_id)
     .bind(new.client_secret_hash)
@@ -122,6 +129,7 @@ pub async fn client_create(db: &Db, new: NewClient<'_>) -> sqlx::Result<Client> 
     .bind(new.client_uri)
     .bind(new.logo_uri)
     .bind(now_db())
+    .bind(new.device)
     .execute(&db.write)
     .await?;
     client_by_id(db, new.client_id).await?.ok_or(sqlx::Error::RowNotFound)
@@ -217,7 +225,7 @@ pub async fn grant_revoke(db: &Db, id: i64) -> sqlx::Result<()> {
 pub async fn active_grants_for_user(db: &Db, user_id: i64) -> sqlx::Result<Vec<GrantWithClient>> {
     sqlx::query_as(&format!(
         "SELECT g.id, g.user_id, g.client_id, g.scope, g.tunnel_ids, g.refresh_expires_at, g.created_at, g.last_used_at, \
-                c.client_name, c.client_uri \
+                c.client_name, c.client_uri, c.device \
          FROM {G} g JOIN {C} c ON c.client_id = g.client_id \
          WHERE g.user_id = ? AND g.revoked_at IS NULL AND g.refresh_expires_at > ? ORDER BY g.id DESC"
     ))

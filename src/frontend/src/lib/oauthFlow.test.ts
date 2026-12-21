@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { authorizeQuery, isAuthorizePath, isSafePath, loginPathFor, matchesTunnel, parseCliDone } from "./oauthFlow.ts";
+import { authorizeQuery, choicesReady, decisionChoices, isAuthorizePath, isSafePath, keptChoices, loginPathFor, matchesTunnel, parseCliDone, returnAfterSignIn, startingScopes, type ConsentChoiceState } from "./oauthFlow.ts";
 
 const consent = "/oauth/authorize?response_type=code&client_id=abc&state=x%26y";
 
@@ -28,6 +28,38 @@ test("loginPathFor sends the consent page to the OAuth sign-in", () => {
     assert.equal(loginPathFor(undefined), "/login");
     assert.equal(loginPathFor("//evil.example"), "/login");
     assert.equal(loginPathFor("/\\evil.example"), "/login");
+});
+
+test("returnAfterSignIn keeps the consent request and the code page, nothing else", () => {
+    const cases: [string, string | null | undefined, string | undefined][] = [
+        ["consent request", consent, consent],
+        ["code page", "/oauth/device", "/oauth/device"],
+        ["code page with a slash", "/oauth/device/", "/oauth/device"],
+        // 代碼一定要自己打：網址上帶的代碼不跟著回來。/ The code is always typed: one in the URL is dropped.
+        ["code page with a code in the URL", "/oauth/device?user_code=BCDF-GHJK", "/oauth/device"],
+        ["another page", "/tunnels/keys", undefined],
+        ["a look-alike path", "/oauth/devices", undefined],
+        ["another site", "//evil.example/oauth/device", undefined],
+        ["nothing", null, undefined],
+    ];
+    for (const [what, here, want] of cases) assert.equal(returnAfterSignIn(here), want, what);
+    assert.equal(loginPathFor(returnAfterSignIn("/oauth/device")), "/login?next=%2Foauth%2Fdevice", "the code page signs in on /login");
+});
+
+test("the consent choices: opt-in scopes start unticked and are named again; every tunnel is null", () => {
+    const offered = [{ name: "tunnels:read" }, { name: "ssh:exec", opt_in: false }, { name: "tunnels:join", opt_in: true }];
+    assert.deepEqual(startingScopes(offered), ["tunnels:read", "ssh:exec"]);
+    const cases: [string, ConsentChoiceState, ReturnType<typeof decisionChoices>, boolean][] = [
+        ["defaults", { selectedScopes: ["tunnels:read", "ssh:exec"], tunnelMode: "all", tunnelIds: [] }, { scopes: ["tunnels:read", "ssh:exec"], opt_in: [], tunnel_ids: null }, true],
+        ["join ticked", { selectedScopes: ["tunnels:read", "tunnels:join"], tunnelMode: "all", tunnelIds: [3] }, { scopes: ["tunnels:read", "tunnels:join"], opt_in: ["tunnels:join"], tunnel_ids: null }, true],
+        ["some tunnels", { selectedScopes: ["ssh:exec"], tunnelMode: "some", tunnelIds: [1, 2] }, { scopes: ["ssh:exec"], opt_in: [], tunnel_ids: [1, 2] }, true],
+        ["some, none ticked", { selectedScopes: ["ssh:exec"], tunnelMode: "some", tunnelIds: [] }, { scopes: ["ssh:exec"], opt_in: [], tunnel_ids: [] }, false],
+        ["no scope", { selectedScopes: [], tunnelMode: "all", tunnelIds: [] }, { scopes: [], opt_in: [], tunnel_ids: null }, false],
+    ];
+    for (const [what, c, body, ready] of cases) {
+        assert.deepEqual(decisionChoices(offered, c), body, what);
+        assert.equal(choicesReady(c), ready, what);
+    }
 });
 
 test("matchesTunnel needs every word", () => {
@@ -61,4 +93,15 @@ test("isSafePath refuses paths a browser would read as another site", () => {
     for (const ok of ["/tunnels", "/tunnels/terminal?id=3&tab=files#x", "/oauth/authorize?client_id=a&redirect_uri=https%3A%2F%2Fapp.example%2Fcb", "/a%09b", "/search?q=a b"]) {
         assert.equal(isSafePath(ok), true, ok);
     }
+});
+
+test("reloading the same request keeps what is still valid and never widens", () => {
+    const offered = [{ name: "tunnels:read" }, { name: "ssh:exec" }];
+    const cases: [string, ConsentChoiceState, number[], ConsentChoiceState][] = [
+        ["a picked tunnel vanished", { selectedScopes: ["tunnels:read"], tunnelMode: "some", tunnelIds: [1, 2] }, [2, 3], { selectedScopes: ["tunnels:read"], tunnelMode: "some", tunnelIds: [2] }],
+        ["the only picked tunnel vanished: pick again", { selectedScopes: ["tunnels:read"], tunnelMode: "some", tunnelIds: [1] }, [2], { selectedScopes: ["tunnels:read"], tunnelMode: "some", tunnelIds: [] }],
+        ["an unticked permission stays unticked", { selectedScopes: ["tunnels:read"], tunnelMode: "all", tunnelIds: [] }, [1], { selectedScopes: ["tunnels:read"], tunnelMode: "all", tunnelIds: [] }],
+        ["a scope no longer offered goes", { selectedScopes: ["tunnels:read", "tunnels:join"], tunnelMode: "all", tunnelIds: [] }, [], { selectedScopes: ["tunnels:read"], tunnelMode: "all", tunnelIds: [] }],
+    ];
+    for (const [what, picked, available, want] of cases) assert.deepEqual(keptChoices(picked, offered, available), want, what);
 });

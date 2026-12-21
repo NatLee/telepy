@@ -8,6 +8,8 @@
 //! Pure logic of the OAuth 2.1 authorization server used by MCP connectors (scopes, redirect URIs, PKCE,
 //! token hashing, issuer derivation, discovery metadata).
 
+pub mod device;
+
 use std::time::Duration;
 
 use axum::http::{header, HeaderMap};
@@ -144,7 +146,19 @@ pub fn reserved_cli_name(name: &str) -> bool {
 /// The name check at registration: a name reserved for the CLI is only for a client whose every redirect URI is
 /// loopback http — what the real CLI registers (`http://127.0.0.1/callback`), so the grant can only return to the
 /// computer running it. Something calling itself the CLI with an https callback is someone else's website.
-pub fn client_name_problem(name: &str, redirect_uris: &[String]) -> Option<&'static str> {
+///
+/// 只做 device flow 的 client（`device`）反過來：這一版只給 CLI 用，所以名稱一定要是 CLI 的，而且不能有任何 redirect URI。
+/// 它的電腦名稱沒人驗證過（token 給的是輸入代碼那一端），所以這樣的登入不算「CLI 登入」（`admin_cli`）。
+/// A device-flow-only client (`device`) is the other way round: in this version only the CLI may use it, so the name
+/// must be the CLI's and it may have no redirect URI. Its computer name is unverified (the token goes to whoever
+/// polls), so such a sign-in is not a "CLI sign-in" for `admin_cli`.
+pub fn client_name_problem(name: &str, redirect_uris: &[String], device: bool) -> Option<&'static str> {
+    if device {
+        // 名稱要讀得出電腦（`cli_host`）：不然核可頁與登入清單會把它當成 MCP app。/ The computer must be readable from
+        // the name (`cli_host`), or the approval page and the sign-in list would take it for an MCP app.
+        return (cli_host(name).is_none() || !redirect_uris.is_empty())
+            .then_some("signing in with a code is only for the telepy command line (a client named \"telepy CLI (<computer>)\" without redirect URIs)");
+    }
     (reserved_cli_name(name) && !(!redirect_uris.is_empty() && redirect_uris.iter().all(|u| is_loopback_redirect(u))))
         .then_some("client names starting with \"telepy CLI\" are reserved for the telepy command line, which returns to this computer (a loopback redirect URI)")
 }
@@ -255,9 +269,9 @@ pub fn resource_is_ours(resource: &str) -> bool {
 }
 
 /// RFC 8414 authorization server metadata。/ Authorization server metadata.
-pub fn authorization_server_metadata(issuer: &str) -> Value {
+pub fn authorization_server_metadata(issuer: &str, device: bool) -> Value {
     let auth_methods = ["none", "client_secret_post", "client_secret_basic"];
-    json!({
+    let mut meta = json!({
         "issuer": issuer,
         "authorization_endpoint": format!("{issuer}{AUTHORIZE_PAGE}"),
         "token_endpoint": format!("{issuer}/api/oauth/token"),
@@ -272,7 +286,15 @@ pub fn authorization_server_metadata(issuer: &str) -> Value {
         "code_challenge_methods_supported": ["S256"],
         "authorization_response_iss_parameter_supported": true,
         "telepy_cli_done_page": format!("{issuer}{CLI_DONE_PAGE}"),
-    })
+    });
+    // 用代碼登入（RFC 8628）開著才公告：CLI 看這個決定能不能用。/ Advertised only while code sign-in is on.
+    if device {
+        if let Some(m) = meta.as_object_mut() {
+            m.insert("device_authorization_endpoint".into(), json!(format!("{issuer}/api/oauth/device_authorization")));
+            m.insert("grant_types_supported".into(), json!(["authorization_code", "refresh_token", device::GRANT_TYPE]));
+        }
+    }
+    meta
 }
 
 /// RFC 9728 protected resource metadata（MCP 端點）。/ Protected resource metadata for the MCP endpoint.
@@ -524,11 +546,16 @@ mod tests {
 
     #[test]
     fn metadata_documents() {
-        let m = authorization_server_metadata("https://t.example");
+        let m = authorization_server_metadata("https://t.example", false);
         assert_eq!(m["authorization_endpoint"], "https://t.example/oauth/authorize");
         assert_eq!(m["token_endpoint"], "https://t.example/api/oauth/token");
         assert_eq!(m["code_challenge_methods_supported"], json!(["S256"]));
         assert_eq!(m["telepy_cli_done_page"], "https://t.example/oauth/done");
+        assert!(m.get("device_authorization_endpoint").is_none(), "code sign-in off: not advertised");
+        assert_eq!(m["grant_types_supported"], json!(["authorization_code", "refresh_token"]));
+        let on = authorization_server_metadata("https://t.example", true);
+        assert_eq!(on["device_authorization_endpoint"], "https://t.example/api/oauth/device_authorization");
+        assert_eq!(on["grant_types_supported"], json!(["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code"]));
         let p = protected_resource_metadata("https://t.example");
         assert_eq!(p["resource"], "https://t.example/mcp");
         assert_eq!(p["authorization_servers"], json!(["https://t.example"]));
@@ -557,8 +584,8 @@ mod tests {
         let uris = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let lo = uris(&["http://127.0.0.1/callback"]);
         // 真的 CLI 註冊的樣子。/ What the real CLI registers.
-        assert_eq!(client_name_problem("telepy CLI (mac-studio.local)", &lo), None);
-        assert_eq!(client_name_problem("telepy CLI", &uris(&["http://localhost:33418/callback", "http://[::1]/cb"])), None);
+        assert_eq!(client_name_problem("telepy CLI (mac-studio.local)", &lo, false), None);
+        assert_eq!(client_name_problem("telepy CLI", &uris(&["http://localhost:33418/callback", "http://[::1]/cb"]), false), None);
         // 名稱像 CLI、回呼卻不在本機：拒絕；看起來像 loopback 的主機名稱也一樣。
         // Named like the CLI with a callback elsewhere: refused, a host that merely looks like loopback included.
         for bad in [
@@ -570,17 +597,29 @@ mod tests {
             uris(&["https://127.0.0.1/cb"]),
             uris(&[]),
         ] {
-            assert!(client_name_problem("telepy CLI (macbook-pro)", &bad).is_some(), "{bad:?}");
+            assert!(client_name_problem("telepy CLI (macbook-pro)", &bad, false).is_some(), "{bad:?}");
         }
         // 大小寫、空白的變化一樣算保留。/ Case and whitespace variants are reserved too.
         for name in ["Telepy CLI", "TELEPY CLI (x)", "  telepy   cli (x)", "telepy\tCLI", "telepy CLI helper", "telepy CLI(x)"] {
             assert!(reserved_cli_name(name), "{name}");
-            assert!(client_name_problem(name, &uris(&["https://a.example/cb"])).is_some(), "{name}");
+            assert!(client_name_problem(name, &uris(&["https://a.example/cb"]), false).is_some(), "{name}");
         }
         // 其他名稱不受影響。/ Other names are unaffected.
         for name in ["Claude Code", "my telepy CLI", "telepy", "Cursor", "telepy-cli", "telepy clients", "Telepy Client for iOS"] {
             assert!(!reserved_cli_name(name), "{name}");
-            assert_eq!(client_name_problem(name, &uris(&["https://a.example/cb"])), None, "{name}");
+            assert_eq!(client_name_problem(name, &uris(&["https://a.example/cb"]), false), None, "{name}");
+        }
+        // 只做 device flow 的：一定要是 CLI 的名稱、不能有 redirect URI。/ Device-only clients: the CLI's name, no redirect URI.
+        for (name, list, ok) in [
+            ("telepy CLI (build-box)", uris(&[]), true),
+            ("telepy CLI", uris(&[]), true),
+            ("telepy CLI (build-box)", lo.clone(), false),
+            ("Claude Code", uris(&[]), false),
+            ("my telepy CLI (x)", uris(&[]), false),
+            ("Telepy CLI (build-box)", uris(&[]), false),
+            ("telepy CLI (build-box", uris(&[]), false),
+        ] {
+            assert_eq!(client_name_problem(name, &list, true).is_none(), ok, "{name} {list:?}");
         }
         assert!(is_loopback_redirect("http://127.0.0.1:5000/cb") && is_loopback_redirect("http://localhost/cb") && is_loopback_redirect("http://[::1]:1/"));
         assert!(!is_loopback_redirect("https://127.0.0.1/cb") && !is_loopback_redirect("http://127.0.0.1.evil.example/") && !is_loopback_redirect("not a url"));

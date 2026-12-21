@@ -156,4 +156,6 @@ export const siteSettings: Record<keyof typeof source, string> = {
     "siteSettings.notify_push_max_delay.description": "トンネルがどれだけオフラインになったらデバイスに通知するかは各自が選びます（環境設定 → 通知）。ここで選べる最長の時間を決めます。それより短い切断ではプッシュしません。",
     "siteSettings.notify_push_per_hour.label": "1 人あたり 1 時間のオンライン / オフラインのプッシュ",
     "siteSettings.notify_push_per_hour.description": "1 人が 1 時間に受け取るオンライン / オフライン / SSH 応答なしのプッシュの上限です。超えると「ほかにも変化があります」と 1 件だけ届き、残りは Telepy でのみ表示します。1〜500。",
+    "siteSettings.signin_device_code.label": "コードで CLI にサインイン",
+    "siteSettings.signin_device_code.description": "ブラウザーのないコンピューター（SSH で接続するサーバーなど）の telepy login がコードを表示し、どのデバイスからでも /oauth/device で承認できるようにします。既定ではオフです。他人から送られたコードはアカウントのフィッシングに使えるため、承認ページでは毎回そのことを警告します。",
 };

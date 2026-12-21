@@ -298,7 +298,8 @@ export function TunnelChoice({
                                     <li key={tun.id}>
                                         <label className="flex cursor-pointer items-center gap-3 px-3 py-2 text-sm hover:bg-muted/40">
                                             <input type="checkbox" className="accent-primary" checked={selected.includes(tun.id)} onChange={() => onToggle(tun.id)} />
-                                            <span className="min-w-0 flex-1 truncate">{tun.name}</span>
+                                            {/* 名稱換行、不截斷：要選哪條就得看得到全名。/ Names wrap, never cut: you choose by the full name. */}
+                                            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{tun.name}</span>
                                             {tun.permission && <Chip>{perm ? t(perm) : tun.permission}</Chip>}
                                         </label>
                                     </li>

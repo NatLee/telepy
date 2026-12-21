@@ -7,28 +7,18 @@
  * after approve / deny and stay on a result view (custom-scheme apps do not navigate away). Signed out →
  * /oauth/login; "Not you?" signs out and returns to the same request; required two-step setup comes first.
  */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { apiFetch, readJson } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { useI18n } from "@/lib/i18n";
+import { sendDecision, useConsentChoices, type ConsentScope, type ConsentTunnel } from "@/hooks/useConsentChoices";
 import { useReauth } from "@/hooks/useReauth";
-import { mfaErrorMessage, needsReauth, type MfaMethod, type MfaProof } from "@/lib/mfa";
-import { loginPathFor, matchesTunnel } from "@/lib/oauthFlow";
+import { mfaErrorMessage, type MfaMethod } from "@/lib/mfa";
+import { loginPathFor } from "@/lib/oauthFlow";
 import type { RequiredFactor } from "@/types/auth";
 
-export interface ConsentScope {
-    name: string;
-    description: string;
-    /** 要明說才給、不預先勾（`tunnels:join`；舊伺服器沒有這個欄位）。/ Given only when named, not pre-ticked (older servers omit it). */
-    opt_in?: boolean;
-}
-
-export interface ConsentTunnel {
-    id: number;
-    name: string;
-    permission: string | null;
-}
+export type { ConsentScope, ConsentTunnel };
 
 export interface ConsentInfo {
     client: { client_id: string; client_name: string; client_uri?: string | null; logo_uri?: string | null };
@@ -58,6 +48,9 @@ export interface ConsentError {
     redirect_to?: string;
 }
 
+/** 還沒載入時的空清單（同一個陣列，選擇的 memo 不會每次重算）。/ The empty list before loading (one array, so memos hold). */
+const NONE: never[] = [];
+
 /** 授權請求的參數（原樣轉給後端）。/ The authorization request parameters, forwarded verbatim. */
 const REQUEST_PARAMS = ["response_type", "client_id", "redirect_uri", "code_challenge", "code_challenge_method", "scope", "state", "resource"] as const;
 
@@ -67,6 +60,11 @@ export function useOAuthConsent() {
     const searchParams = useSearchParams();
     const { isAuthenticated, isLoading: authLoading, user, logout, fetchUserProfile } = useAuth();
     const { t } = useI18n();
+    // 換語言不能重抓同意頁資料（重抓會把選擇重設，「只限勾選的」變回全部通道）：載入時的錯誤字串從 ref 讀。
+    // A language change must not refetch (that reset the choices: "only selected" became every tunnel), so the
+    // loading effect reads its error texts through a ref.
+    const tRef = useRef(t);
+    tRef.current = t;
     const reauth = useReauth();
 
     const [info, setInfo] = useState<ConsentInfo | null>(null);
@@ -75,11 +73,10 @@ export function useOAuthConsent() {
     const [error, setError] = useState<ConsentError | null>(null);
     const [loading, setLoading] = useState(true);
     const [submitting, setSubmitting] = useState(false);
-    const [selectedScopes, setSelectedScopes] = useState<string[]>([]);
-    /** all = 全部隧道（含之後才有的）；some = 只限勾選的。/ all = every tunnel, later ones too; some = only the ticked ones. */
-    const [tunnelMode, setTunnelMode] = useState<"all" | "some">("all");
-    const [tunnelIds, setTunnelIds] = useState<number[]>([]);
-    const [tunnelQuery, setTunnelQuery] = useState("");
+    const choices = useConsentChoices(info?.scopes ?? NONE, info?.tunnels ?? NONE);
+    const { start } = choices;
+    /** 目前的選擇是哪個請求的（查詢字串 + 帳號）；同一個請求重抓時保留選擇。/ Which request the choices belong to; a refetch keeps them. */
+    const startedFor = useRef<string | null>(null);
     /** 重新連接同一個 app 時取代舊連線（預設勾）。/ Replace the earlier connection when reconnecting (on by default). */
     const [replace, setReplace] = useState(true);
     const [decision, setDecision] = useState<ConsentDecision | null>(null);
@@ -117,17 +114,23 @@ export function useOAuthConsent() {
                 if (cancelled) return;
                 if (res.ok && data && "client" in data) {
                     setInfo(data);
-                    // 要明說的（加入指令）不預先勾：讓人自己決定。/ Opt-in ones (join commands) start unticked: the person decides.
-                    setSelectedScopes(data.scopes.filter((s) => !s.opt_in).map((s) => s.name));
+                    // 新的請求（或換了帳號）才從預設開始；要明說的（加入指令）不預先勾，讓人自己決定。
+                    // Only a new request (or another account) starts from the defaults; opt-in ones (join commands)
+                    // start unticked: the person decides.
+                    const key = `${query}#${data.user.id}`;
+                    if (startedFor.current !== key) {
+                        startedFor.current = key;
+                        start(data.scopes);
+                    }
                     setEnrollMissing(null);
                     setError(null);
                 } else if (res.status === 403 && data?.code === "mfa_enrollment_required") {
                     setEnrollMissing(data.missing ?? []);
                 } else {
-                    setError({ error: data?.error ?? "invalid_request", error_description: data?.error_description ?? t("oauth.loadFailed"), redirect_to: data?.redirect_to });
+                    setError({ error: data?.error ?? "invalid_request", error_description: data?.error_description ?? tRef.current("oauth.loadFailed"), redirect_to: data?.redirect_to });
                 }
             } catch {
-                if (!cancelled) setError({ error: "network", error_description: t("oauth.loadFailed") });
+                if (!cancelled) setError({ error: "network", error_description: tRef.current("oauth.loadFailed") });
             } finally {
                 if (!cancelled) setLoading(false);
             }
@@ -135,27 +138,7 @@ export function useOAuthConsent() {
         return () => {
             cancelled = true;
         };
-    }, [authLoading, isAuthenticated, query, t, reloadKey]);
-
-    const toggleScope = useCallback((name: string) => {
-        setSelectedScopes((prev) => (prev.includes(name) ? prev.filter((s) => s !== name) : [...prev, name]));
-    }, []);
-
-    const toggleTunnel = useCallback((id: number) => {
-        setTunnelIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
-    }, []);
-
-    const allTunnels = useMemo(() => info?.tunnels ?? [], [info]);
-    const shownTunnels = useMemo(() => allTunnels.filter((x) => matchesTunnel(x.name, tunnelQuery)), [allTunnels, tunnelQuery]);
-
-    /** 勾 / 取消目前搜尋結果裡的全部。/ Tick or untick every tunnel the search shows. */
-    const setShownTunnels = useCallback(
-        (on: boolean) => {
-            const ids = shownTunnels.map((x) => x.id);
-            setTunnelIds((prev) => (on ? [...new Set([...prev, ...ids])] : prev.filter((id) => !ids.includes(id))));
-        },
-        [shownTunnels]
-    );
+    }, [authLoading, isAuthenticated, query, reloadKey, start]);
 
     const leave = useCallback((d: ConsentDecision) => {
         setDecision(d);
@@ -179,30 +162,12 @@ export function useOAuthConsent() {
             try {
                 const body: Record<string, unknown> = { ...request, approve };
                 if (approve) {
-                    body.scopes = selectedScopes;
-                    // 要明說的 scope 再點名一次：伺服器只給這裡也有的（舊頁面不送，就不會被順手勾走）。
-                    // Opt-in scopes named once more: the server gives only those listed here too (an older page sends none).
-                    body.opt_in = selectedScopes.filter((s) => info?.scopes.some((x) => x.name === s && x.opt_in));
-                    body.tunnel_ids = tunnelMode === "all" ? null : tunnelIds;
+                    Object.assign(body, choices.body());
                     if (info?.existing?.length) body.replace = replace;
-                    // 核可 = 讓 AI 拿到 SSH 權限：有兩步驟驗證的帳號先再驗證。/ Step up before granting SSH access.
-                    if (info?.reauth?.required) {
-                        const proof: MfaProof | null = await reauth.request(info.reauth.methods);
-                        if (!proof) return;
-                        body.reauth = proof;
-                    }
                 }
-                let res = await apiFetch("/api/oauth/authorize", { method: "POST", body: JSON.stringify(body) });
-                let data = await readJson<{ redirect_to?: string; code?: string } & ConsentError>(res);
-                // 頁面載入後才啟用 2FA：後端要求再驗證就問一次。/ 2FA turned on after the page loaded.
-                const methods = approve && !body.reauth ? needsReauth(res.status, data) : null;
-                if (methods) {
-                    const proof = await reauth.request(methods);
-                    if (!proof) return;
-                    body.reauth = proof;
-                    res = await apiFetch("/api/oauth/authorize", { method: "POST", body: JSON.stringify(body) });
-                    data = await readJson<{ redirect_to?: string; code?: string } & ConsentError>(res);
-                }
+                const sent = await sendDecision<{ redirect_to?: string; code?: string } & ConsentError>("/api/oauth/authorize", body, approve, info?.reauth, reauth.request);
+                if (!sent) return;
+                const { res, data } = sent;
                 if (res.ok && data?.redirect_to) {
                     leave({ approved: approve, to: data.redirect_to });
                     return;
@@ -218,10 +183,10 @@ export function useOAuthConsent() {
                 setSubmitting(false);
             }
         },
-        [request, selectedScopes, tunnelMode, tunnelIds, replace, t, info, reauth, leave]
+        [request, choices, replace, t, info, reauth, leave]
     );
 
-    const canApprove = !!info && selectedScopes.length > 0 && (tunnelMode === "all" || tunnelIds.length > 0) && !submitting && !decision;
+    const canApprove = !!info && choices.ready && !submitting && !decision;
     // profile 比同意頁資料先知道還缺什麼（設定途中會更新）。/ The profile tracks what is still missing during setup.
     const missing = enrollMissing === null ? null : (user?.mfa_missing ?? enrollMissing);
 
@@ -231,12 +196,7 @@ export function useOAuthConsent() {
             error,
             loading: loading || authLoading,
             submitting,
-            selectedScopes,
-            tunnelMode,
-            tunnelIds,
-            tunnelQuery,
-            allTunnels,
-            shownTunnels,
+            ...choices.state,
             replace,
             decision,
             enrollMissing: missing,
@@ -246,11 +206,7 @@ export function useOAuthConsent() {
         },
         reauthDialog: reauth.dialog,
         actions: {
-            toggleScope,
-            toggleTunnel,
-            setTunnelMode,
-            setTunnelQuery,
-            setShownTunnels,
+            ...choices.actions,
             setReplace,
             switchAccount,
             enrollmentDone,

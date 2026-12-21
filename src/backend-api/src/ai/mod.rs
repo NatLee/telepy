@@ -809,6 +809,7 @@ mod tests {
             signin_page_message: String::new(),
             signin_cli_style: "standard".into(),
             signin_consent_style: "standard".into(),
+            signin_device_code: false,
             client_ip_hops: "auto".into(),
             client_ip_header: String::new(),
             client_ip_cloudflare: "auto".into(),

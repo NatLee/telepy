@@ -439,7 +439,7 @@ async fn fake_cli_clients(pool: &SqlitePool) -> anyhow::Result<()> {
     let (mut renamed, mut revoked) = (0u64, 0u64);
     for (id, name, uris) in clients {
         let uris: Vec<String> = serde_json::from_str(&uris).unwrap_or_default();
-        if crate::oauth::client_name_problem(&name, &uris).is_none() {
+        if crate::oauth::client_name_problem(&name, &uris, false).is_none() {
             continue;
         }
         let new_name: String = format!("Unverified app ({})", name.trim()).chars().take(crate::oauth::MAX_CLIENT_NAME_LEN).collect();

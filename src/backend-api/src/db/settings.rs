@@ -101,6 +101,9 @@ pub struct SiteSettings {
     pub signin_cli_style: String,
     /// 授權（同意）頁與 `telepy login` 的完成頁：standard | discreet。/ The approval page and the CLI's done page.
     pub signin_consent_style: String,
+    /// `telepy login` 可以用一組代碼在別的裝置核可（RFC 8628 device flow；預設關，代碼可以被拿去騙人）。
+    /// `telepy login` may be approved on another device with a code (RFC 8628; off by default: a code can be phished).
+    pub signin_device_code: bool,
     // --- 伺服器設定（環境變數有設時以環境變數為準，見 `server_settings`）/ Server settings (a set env var wins) ---
     /// `auto` 或 0–10（TRUSTED_PROXY_HOPS）。/ `auto` or 0–10.
     pub client_ip_hops: String,
@@ -187,6 +190,7 @@ pub const FIELDS: &[&str] = &[
     "signin_cli_style",
     "signin_consent_style",
     "signin_page_message",
+    "signin_device_code",
     "client_ip_hops",
     "client_ip_header",
     "client_ip_cloudflare",
@@ -210,7 +214,7 @@ const COLS: &str = "id, allow_registration, registration_approval, valid_registe
     remote_browser_kasm_create_timeout, remote_browser_homepage, remote_browser_language, remote_browser_max_resolution, ai_session_idle_timeout, \
     ai_session_max_lifetime, ai_max_sessions_per_user, lan_scan_enabled, device_ip_lookup_url, lan_scan_user_agent, carrier_auto_update, carrier_device_update, carrier_user_agent, proxy_enabled, proxy_max_connections, proxy_max_sessions, datasets_auto_update, notify_user_webhooks, notify_private_targets, notify_max_webhooks, user_key_max_days, api_token_max_days, api_token_allow_never, machine_token_allow_never, api_call_rows_per_credential, api_call_rows_total, api_call_hourly_days, \
     desktop_enabled, desktop_max_sessions, desktop_session_idle_timeout, desktop_clipboard, desktop_max_resolution, desktop_file_transfer, mfa_require_totp, mfa_require_passkey, recording_retention_days, command_approval_timeout, signin_lifetime, signin_access_lifetime, signin_max_failures, signin_lockout_minutes, terminal_detach_max_secs, \
-    signin_page_style, signin_oauth_style, signin_page_message, signin_cli_style, signin_consent_style, \
+    signin_page_style, signin_oauth_style, signin_page_message, signin_cli_style, signin_consent_style, signin_device_code, \
     client_ip_hops, client_ip_header, client_ip_cloudflare, server_device_probe, \
     server_gateway_proxy_protocol_from, server_log_level, server_openapi_enabled, server_google_client_id, server_public_url, server_ssh_host, server_proxy_url, \
     app_name_mode, app_name, notify_push, notify_push_max_delay, notify_push_per_hour";

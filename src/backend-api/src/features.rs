@@ -230,6 +230,8 @@ pub fn for_route(method: &str, path: &str) -> Option<Feature> {
         (_, ["api", "webhooks", ..]) => WebhooksPersonal,
 
         (_, ["api", "oauth", "authorize"]) => McpConnect,
+        // 用代碼登入 CLI 的核可頁：跟同意頁同一個功能。/ The code sign-in approval page: the consent page's feature.
+        ("POST", ["api", "oauth", "device", "lookup" | "decide"]) => McpConnect,
         // 建立個人 API token（列出、撤銷不擋：收回權限永遠可以做）。/ Creating API tokens (listing / revoking stay open).
         ("POST", ["api", "auth", "tokens"]) => ApiTokens,
         // 替隧道建立通道 token（列出、撤銷不擋）。/ Creating its tunnel tokens (listing / revoking stay open).
@@ -620,6 +622,9 @@ mod tests {
             ("DELETE", "/api/webhooks/3/optout", None),
             ("GET", "/api/oauth/authorize", Some(McpConnect)),
             ("POST", "/api/oauth/authorize", Some(McpConnect)),
+            ("POST", "/api/oauth/device/lookup", Some(McpConnect)),
+            ("POST", "/api/oauth/device/decide", Some(McpConnect)),
+            ("POST", "/api/oauth/device_authorization", None),
             ("GET", "/api/oauth/grants", None),
             ("POST", "/api/auth/tokens", Some(ApiTokens)),
             ("GET", "/api/auth/tokens", None),

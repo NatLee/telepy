@@ -239,7 +239,7 @@ pub(crate) fn proxy_cmd(mut api: Api, a: ProxyArgs) -> Result<i32> {
     if first.as_ref().is_err_and(scope_missing) && api.is_stored() && !api.is_token() && std::io::IsTerminal::is_terminal(&std::io::stderr()) {
         ui::tell(color::PLAIN, "This sign-in doesn't include the proxy permission yet (it was made before it existed). Signing in again to add it…");
         let server = api.server.clone();
-        login(LoginArgs { url: server.clone(), with_token: None, scope: DEFAULT_SCOPE.to_string(), no_browser: false }, None)?;
+        login(LoginArgs { url: server.clone(), with_token: None, scope: DEFAULT_SCOPE.to_string(), no_browser: false, device: false, no_device: false }, None, None)?;
         api = Api::open(Some(&server), None)?;
         first = api.get("/api/proxy/tunnels");
     }

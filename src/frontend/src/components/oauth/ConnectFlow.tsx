@@ -87,8 +87,13 @@ export function ScopeImpact({ scope }: { scope: string }) {
     return meta.changes ? <Chip tone="warning">{t("oauth.scope.canChange")}</Chip> : <Chip>{t("oauth.scope.readOnly")}</Chip>;
 }
 
-/** 左側面板（lg 以上）：連接一個 app 的示意圖與三個步驟。/ Side panel (lg+): the diagram and the three steps. */
-export function ConnectAppAside({ step, appName }: { step: ConnectStep; appName?: string | null }) {
+/**
+ * 左側面板（lg 以上）：連接一個 app 的示意圖與三個步驟。`body` = 換掉說明那段（代碼核可頁：要求的那台電腦沒辦法確認，
+ * 不能說「你的電腦」）。
+ * Side panel (lg+): the diagram and the three steps. `body` replaces the paragraph (the code page: the requesting
+ * computer can't be checked, so it must not say "your computer").
+ */
+export function ConnectAppAside({ step, appName, body }: { step: ConnectStep; appName?: string | null; body?: string }) {
     const { t } = useI18n();
     const host = cliHost(appName);
     const cli = host !== null;
@@ -97,7 +102,7 @@ export function ConnectAppAside({ step, appName }: { step: ConnectStep; appName?
         <div>
             <h2 className="text-3xl font-semibold leading-tight tracking-tight xl:text-4xl">{t(cli ? "oauth.cli.panelTitle" : "oauth.panelTitle")}</h2>
             <p className="mt-4 text-base leading-relaxed text-muted-foreground">
-                {cli ? t("oauth.cli.panelBody", { host: host || t("oauth.cli.thisComputer") }) : t("oauth.panelBody")}
+                {body ?? (cli ? t("oauth.cli.panelBody", { host: host || t("oauth.cli.thisComputer") }) : t("oauth.panelBody"))}
             </p>
 
             {/* app ─MCP→ Telepy ─SSH→ 裝置（CLI：終端機 ─HTTPS→ …）：永遠只透過 Telepy 碰到裝置。/ Devices are reached only through Telepy. */}

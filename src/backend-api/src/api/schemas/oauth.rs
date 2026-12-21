@@ -31,6 +31,9 @@ pub struct OAuthServerMetadata {
     /// Telepy extension: where `telepy login` sends the browser once it has its token (`?client_id=&result=ok|denied|failed[&reason=]`)
     #[schema(example = "https://telepy.example.com/oauth/done")]
     pub telepy_cli_done_page: String,
+    /// RFC 8628, only while Site settings → Sign-in → "Sign in to the CLI with a code" is on
+    #[schema(example = "https://telepy.example.com/api/oauth/device_authorization")]
+    pub device_authorization_endpoint: Option<String>,
 }
 
 #[derive(ToSchema)]
@@ -45,12 +48,16 @@ pub struct ProtectedResourceMetadata {
 
 #[derive(ToSchema)]
 pub struct ClientRegistrationRequest {
+    /// Required unless `grant_types` is the device grant (then there are none)
     #[schema(example = json!(["http://localhost:33418/callback"]))]
-    pub redirect_uris: Vec<String>,
+    pub redirect_uris: Option<Vec<String>>,
     pub client_name: Option<String>,
     /// `none` (public client, PKCE only), `client_secret_post` or `client_secret_basic` (default)
     #[schema(example = "none")]
     pub token_endpoint_auth_method: Option<String>,
+    /// `authorization_code` + `refresh_token` (default), or `urn:ietf:params:oauth:grant-type:device_code` +
+    /// `refresh_token` for a device-only client — only the `telepy` CLI (a `telepy CLI (<computer>)` name, `none`, no
+    /// redirect URIs)
     pub grant_types: Option<Vec<String>>,
     pub response_types: Option<Vec<String>>,
     pub scope: Option<String>,
@@ -172,9 +179,12 @@ pub struct AuthorizeRedirect {
 
 #[derive(ToSchema)]
 pub struct TokenRequest {
+    /// `authorization_code`, `refresh_token` or `urn:ietf:params:oauth:grant-type:device_code`
     #[schema(example = "authorization_code")]
     pub grant_type: String,
     pub code: Option<String>,
+    /// The device grant: the `device_code` from the device authorization endpoint
+    pub device_code: Option<String>,
     pub redirect_uri: Option<String>,
     pub code_verifier: Option<String>,
     pub refresh_token: Option<String>,
@@ -275,4 +285,97 @@ pub struct OAuthGrantDetail {
     pub stats: OAuthGrantStats,
     /// The latest tool calls, newest first
     pub activity: Vec<AiActivity>,
+}
+
+// ---------------------------------------------------------------- sign in to the CLI with a code (RFC 8628)
+
+#[derive(ToSchema)]
+pub struct DeviceAuthorizationRequest {
+    /// A device-only client (see the registration's `grant_types`)
+    pub client_id: String,
+    /// Space-delimited; empty = every scope except the opt-in ones
+    pub scope: Option<String>,
+    pub resource: Option<String>,
+}
+
+#[derive(ToSchema)]
+pub struct DeviceAuthorizationResponse {
+    /// Secret: the client polls the token endpoint with it
+    pub device_code: String,
+    /// What the person types on the web page
+    #[schema(example = "BCDF-GHJK")]
+    pub user_code: String,
+    #[schema(example = "https://telepy.example.com/oauth/device")]
+    pub verification_uri: String,
+    #[schema(example = 600)]
+    pub expires_in: u64,
+    /// Seconds between polls
+    #[schema(example = 5)]
+    pub interval: u64,
+}
+
+#[derive(ToSchema)]
+pub struct DeviceLookupRequest {
+    /// Any case; spaces and dashes are ignored
+    #[schema(example = "bcdf-ghjk")]
+    pub user_code: String,
+}
+
+#[derive(ToSchema)]
+#[schema(description = "Where an address is: `place` is the network and country when known")]
+pub struct DeviceOrigin {
+    pub ip: Option<String>,
+    #[schema(example = "AS3462 Example Net, TW")]
+    pub place: Option<String>,
+}
+
+#[derive(ToSchema)]
+pub struct DeviceRequestInfo {
+    pub requested_at: String,
+    pub expires_at: String,
+    /// Where the CLI asked from
+    pub from: DeviceOrigin,
+    /// Where this browser is
+    pub you: DeviceOrigin,
+    /// The CLI and this browser have the very same address; null when either is unknown
+    pub same_address: Option<bool>,
+}
+
+#[derive(ToSchema)]
+pub struct DeviceLookup {
+    /// Send it back with the decision; a later lookup of the same code (by anyone) replaces it
+    pub request_id: String,
+    #[schema(example = "BCDF-GHJK")]
+    pub user_code: String,
+    pub client: OAuthClientInfo,
+    /// `{host, signed_in, limit}`; the host is what the CLI calls its computer — unverified
+    #[schema(value_type = Option<Object>)]
+    pub cli: Option<serde_json::Value>,
+    pub scopes: Vec<OAuthScope>,
+    pub tunnels: Vec<OAuthTunnelChoice>,
+    #[schema(value_type = Object)]
+    pub user: serde_json::Value,
+    #[schema(value_type = Object)]
+    pub reauth: serde_json::Value,
+    pub device: DeviceRequestInfo,
+}
+
+#[derive(ToSchema)]
+pub struct DeviceDecision {
+    pub request_id: String,
+    pub user_code: String,
+    pub approve: bool,
+    /// Scopes the user kept; omitted = every requested scope except the opt-in ones
+    pub scopes: Option<Vec<String>>,
+    /// The opt-in scopes the user ticked (`tunnels:join`), named again
+    pub opt_in: Option<Vec<String>>,
+    /// null = every tunnel the user can see
+    pub tunnel_ids: Option<Vec<i64>>,
+    pub reauth: Option<MfaProof>,
+}
+
+#[derive(ToSchema)]
+pub struct DeviceDecisionResult {
+    #[schema(example = "approved")]
+    pub status: String,
 }

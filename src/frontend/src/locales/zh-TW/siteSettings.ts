@@ -156,4 +156,6 @@ export const siteSettings: Record<keyof typeof source, string> = {
     "siteSettings.notify_push_max_delay.description": "每個人自己選通道要離線多久才通知他的裝置（偏好設定 → 通知），這裡是他們能選的最長時間。比這更短的斷線不會推播。",
     "siteSettings.notify_push_per_hour.label": "每人每小時的上線 / 離線推播",
     "siteSettings.notify_push_per_hour.description": "一個人一小時最多收到幾則上線 / 離線 / SSH 沒回應的推播。超過後只送一則說還有更多變化，其餘只在 Telepy 裡看得到。1 到 500。",
+    "siteSettings.signin_device_code.label": "用代碼登入 CLI",
+    "siteSettings.signin_device_code.description": "讓沒有瀏覽器的電腦（例如透過 SSH 連上的伺服器）上的 telepy login 顯示一組代碼，在任何裝置上打開 /oauth/device 核可。預設關閉：別人傳給你的代碼可以被拿來釣你的帳號，所以核可頁每次都會提醒這一點。",
 };

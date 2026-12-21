@@ -12,12 +12,18 @@ pub struct LoginArgs {
     /// Sign in with an API token (personal: the API page; machine: the tunnel's page) instead of the browser; - reads it from standard input
     #[arg(long = "with-token", alias = "api-token")]
     pub with_token: Option<String>,
-    /// Scopes for the browser sign-in (space-separated)
+    /// Scopes to ask for (space-separated)
     #[arg(long, default_value = DEFAULT_SCOPE)]
     pub scope: String,
-    /// Print the sign-in URL instead of opening a browser
+    /// Print the sign-in URL instead of opening a browser; you still approve on this computer
     #[arg(long)]
     pub no_browser: bool,
+    /// Sign in with a code you approve on any device (picked by itself over SSH when the server offers it)
+    #[arg(long, conflicts_with = "no_device")]
+    pub device: bool,
+    /// Never sign in with a code, even over SSH: approve in a browser on this computer
+    #[arg(long)]
+    pub no_device: bool,
 }
 
 #[derive(Args, Debug)]

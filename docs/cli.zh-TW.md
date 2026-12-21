@@ -172,7 +172,9 @@ eval "$(telepy completions zsh)"     # 加在 ~/.zshrc
 ```sh
 telepy login https://telepy.example.com                 # 瀏覽器登入：OAuth + PKCE，回呼到本機
 telepy login https://telepy.example.com --scope "tunnels:read"            # 只要求比全部少的權限
-telepy login https://telepy.example.com --no-browser    # 只印出登入網址，不自動開瀏覽器
+telepy login https://telepy.example.com --no-browser    # 只印出登入網址，不自動開瀏覽器（還是要在這台電腦上核准）
+telepy login https://telepy.example.com --device        # 用代碼登入：在任何裝置上核准，例如透過 SSH 時
+telepy login https://telepy.example.com --no-device     # 不用代碼，透過 SSH 也一樣
 telepy login https://telepy.example.com --token tpt_…   # 用個人 API token（API 頁面 → 你的 token）；--with-token 也可以
 telepy whoami                                           # 你是誰、用哪個 token / app、scope、通道與到期日
 telepy logout
@@ -182,13 +184,36 @@ telepy logout
 
 核准之後，瀏覽器會停在 Telepy 的「已登入」頁面，列出 CLI 現在能做什麼，再附上幾個可以試試的指令。它的外觀跟著**網站設定 → 登入**裡核准頁面的設定走。較舊的 Telepy 伺服器沒有這個頁面，就改由 CLI 自己畫一個小頁面。
 
+### 用代碼登入
+
+一般的登入要回到這台電腦：核准頁把結果交給 telepy 在這裡開的一個 port。透過 SSH 連進來、或是電腦根本沒有桌面時，這裡就沒有瀏覽器能做這件事。用代碼登入就是為此而生（也就是 OAuth 的 device authorization grant，RFC 8628）：
+
+```text
+$ telepy login https://telepy.example.com --device
+To approve the CLI, open this address on any device and enter the code:
+
+  https://telepy.example.com/oauth/device
+
+  Code: BCDF-GHJK
+
+Waiting for approval… (Ctrl+C to stop)
+✓ Signed in to https://telepy.example.com as alice (credentials in the config file).
+```
+
+在手機或筆電上打開那個網址，還沒登入 Telepy 就先登入，輸入代碼，再像平常的同意頁一樣選 CLI 能做什麼。按下核准之後幾秒，終端機那邊就會完成登入。一組代碼只能用一次，10 分鐘後失效。
+
+- **會自己判斷**：沒加 `--device` 時，看起來是 SSH 連線（有 `SSH_CONNECTION` 或 `SSH_TTY`），或在 Linux 與 BSD 上沒有桌面（`DISPLAY` 和 `WAYLAND_DISPLAY` 都沒有），`telepy login` 就改用代碼，並用一行字說明原因。有設 `BROWSER` 就算有瀏覽器：VS Code Remote 靠它把網址送回你自己的電腦，在那裡一般的登入就行得通。`--device` 在哪裡都用代碼，`--no-device` 從不用代碼，`--no-browser` 的意思不變（一般的登入、在這台電腦上核准、不自動開瀏覽器）。
+- **管理員打開之前是關著的**，位置在**網站設定 → 登入**。伺服器沒開時，照舊用一般的登入，並說明要在這台電腦上核准；加了 `--device` 則會直接停下來告訴你。
+- **只輸入你自己終端機上剛出現的代碼**：如果有人傳代碼或連結給你、要你核准，那是有人想進你的帳號。核准頁也會這樣提醒，並把請求來自哪裡和你人在哪裡並排列出來。
+- **信任少一點**：CLI 報上來的電腦名稱沒辦法查證，所以用代碼的登入不會取代「同一台電腦」之前的登入（下面每人 10 筆的上限照樣算），也不能執行 `telepy admin users`。
+
 ### CLI 登入不是 MCP app
 
 瀏覽器登入和 MCP app 用的是同一套 OAuth 核准流程，所以核准頁面看起來似曾相識。不過 CLI 並不是 MCP app：
 
-- 它列在 **API** 頁面的 **CLI 登入**分頁，每台電腦一筆，它的呼叫也算在 API 活動裡。它不會出現在 MCP app 之中。
+- 它列在 **API** 頁面的 **CLI 登入**分頁，每台電腦一筆（用代碼的登入則是每次一筆），它的呼叫也算在 API 活動裡。它不會出現在 MCP app 之中。
 - 要登出，就到那裡登出，或執行 `telepy logout`。
-- 在同一台電腦上再執行一次 `telepy login`，會問你要不要取代之前的登入。
+- 在同一台電腦上再執行一次 `telepy login`，會問你要不要取代之前的登入（用代碼的不會，見上一節）。
 - 每個人最多保留 10 筆 CLI 登入，第 11 筆會把最久沒用的那筆登出。
 - 瀏覽器登入受 **MCP app** 功能控制，管理員可以把它關掉（**管理 → 使用者與權限 → 功能權限**）。token 不受影響，照樣能用。
 
@@ -238,7 +263,7 @@ telepy admin users approve erin --role ops
 telepy admin users decline frank --reason "Not on the team"
 ```
 
-這就是網頁**使用者**頁上給管理員的帳號操作，搬到終端機裡。它們要你自己電腦上 `telepy login` 的瀏覽器登入：API token（`TELEPY_TOKEN`、`--token`）、通道 token 或 MCP app 一律被拒絕，連列清單也一樣。而且每個變更都要一組驗證器 App 的代碼或一組復原碼，每一次都要，就算一分鐘前才輸入過。道理很簡單：從你筆電上被複製走的登入只是一個登入，不是你的手機。有這兩條規則，它就沒辦法自己建立帳號，也發不出重設連結。所以還沒有兩步驟登入的管理員要先打開它（`telepy mfa totp add`）。驗證器的代碼只能用一次，同一個半分鐘裡做兩個變更就要兩組代碼：等下一組。代碼是在提示後輸入的，從不放在指令列上，所以這些指令需要終端機。
+這就是網頁**使用者**頁上給管理員的帳號操作，搬到終端機裡。它們要你自己電腦上 `telepy login` 的瀏覽器登入：用代碼的登入、API token（`TELEPY_TOKEN`、`--token`）、通道 token 或 MCP app 一律被拒絕，連列清單也一樣（所以請在自己的電腦上、用瀏覽器登入的 `telepy login` 來執行）。而且每個變更都要一組驗證器 App 的代碼或一組復原碼，每一次都要，就算一分鐘前才輸入過。道理很簡單：從你筆電上被複製走的登入只是一個登入，不是你的手機。有這兩條規則，它就沒辦法自己建立帳號，也發不出重設連結。所以還沒有兩步驟登入的管理員要先打開它（`telepy mfa totp add`）。驗證器的代碼只能用一次，同一個半分鐘裡做兩個變更就要兩組代碼：等下一組。代碼是在提示後輸入的，從不放在指令列上，所以這些指令需要終端機。
 
 - **角色和群組直接打名稱**：`--role` 和 `--group` 收的是**使用者與權限**裡看到的名稱（整個名稱、不分大小寫；要多個就重複這個旗標）。對不到任何一個、或同時對到好幾個的名稱，會在建立任何東西之前就被拒絕，你輸入的代碼也不會被用掉。
 - **連結還是臨時密碼**：新帳號預設拿到一條一次性的設定連結（`--expires 1h|24h|3d|7d`，沒指定就是 3 天）。`reset-password` 發的是同一種連結：密碼由對方自己選，兩步驟登入保留，對方所有瀏覽器的登入都會登出（加 `--keep-sign-ins` 就保留）。連結會印出來，也畫成 QR code。Telepy 不寄信，郵差就是你：請私下傳給對方，因為打開連結的人就能決定密碼。

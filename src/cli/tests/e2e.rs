@@ -802,6 +802,132 @@ async fn browser_sign_in_with_pkce_and_loopback() {
     assert!(!child.wait().await.unwrap().success(), "a denied sign-in fails");
 }
 
+/// `telepy login` 在背景跑，stderr 一行一行讀。SSH 與 `BROWSER` 環境變數先拿掉，要的話由 `envs` 給。
+/// `telepy login` in the background, its stderr read line by line. The SSH and `BROWSER` variables are removed first;
+/// `envs` adds them back.
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // 測試的幫手：失敗就是測試失敗。/ A test helper: a failure is the test failing.
+fn login_child(h: &Path, args: &[&str], envs: &[(&str, &str)]) -> (tokio::process::Child, tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStderr>>) {
+    use tokio::io::AsyncBufReadExt;
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_telepy"))
+        .args(args)
+        .env_remove("SSH_CONNECTION")
+        .env_remove("SSH_TTY")
+        // VS Code / VSCodium Remote 的終端機有 `BROWSER`：那等於有瀏覽器，SSH 的情境就測不到。/ A VS Code Remote terminal has `BROWSER`, which counts as a browser and would hide the SSH cases.
+        .env_remove("BROWSER")
+        .envs(envs.iter().copied())
+        .env("HOME", h)
+        .env("TELEPY_CONFIG_DIR", h.join("config"))
+        .env("TELEPY_NO_KEYRING", "1")
+        .env("TELEPY_NO_BROWSER", "1")
+        .env_remove("TELEPY_URL")
+        .env_remove("TELEPY_TOKEN")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let lines = tokio::io::BufReader::new(child.stderr.take().unwrap()).lines();
+    (child, lines)
+}
+
+/// stderr 讀到 `until` 那一行為止（含），20 秒內。/ stderr up to and including the line `until` accepts, within 20 s.
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // 測試的幫手：失敗就是測試失敗。/ A test helper: a failure is the test failing.
+async fn read_until(lines: &mut tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStderr>>, until: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut seen = Vec::new();
+    loop {
+        let line = tokio::time::timeout(std::time::Duration::from_secs(20), lines.next_line()).await.expect("telepy login printed in time").unwrap();
+        let Some(line) = line else { panic!("telepy login ended early: {seen:?}") };
+        let done = until(&line);
+        seen.push(line);
+        if done {
+            return seen;
+        }
+    }
+}
+
+/// 用代碼登入（RFC 8628）：站台設定關著時，`--device` 說清楚就停，SSH 連線裡照舊用瀏覽器登入並說管理員能打開；打開之後
+/// CLI 印出代碼，測試照 /oauth/device 那一頁的做法查代碼、核可，CLI 拿到 token、`ls` 能用；拒絕 = CLI 失敗；SSH 連線裡
+/// 不加旗標也會自己改用代碼。
+/// Signing in with a code (RFC 8628): with the site setting off, `--device` stops and says why, and an SSH session
+/// keeps the browser sign-in and says an admin can turn it on; once on, the CLI prints a code, the test looks it up
+/// and approves it as the /oauth/device page does, the CLI gets its tokens and `ls` works; a denial fails the CLI;
+/// an SSH session picks the code without a flag.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sign_in_with_a_code() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let m = lab.machine_with("box", &[("pi", &[&lab.service])], MachineOpts { shell: true, ..Default::default() }).await;
+    let dev = lab.device(&alice, "box", &m).await;
+    lab.username(&alice, &dev, "pi").await;
+    let base = lab.ws_base().await.replace("ws://", "http://");
+    let home = tempfile::tempdir().unwrap();
+    let h = home.path().to_path_buf();
+    let ssh = [("SSH_CONNECTION", "203.0.113.9 50022 10.0.0.2 22")];
+
+    // `--device` 加上 token：不會悄悄變成 token 登入。/ `--device` with a token never quietly becomes a token sign-in.
+    let o = telepy(&h, &["login", &base, "--device", "--token", "tpt_whatever"]).await;
+    assert!(o.code != 0 && o.stderr.contains("(--token)") && o.stderr.contains("Drop --token"), "{}", o.stderr);
+    assert!(!h.join("config").join("config.json").exists(), "nothing was signed in");
+
+    // 關著。/ Off.
+    let o = telepy(&h, &["login", &base, "--device"]).await;
+    assert_ne!(o.code, 0);
+    assert!(o.stderr.contains("does not offer signing in with a code") && o.stderr.contains("Site settings → Sign-in"), "{}", o.stderr);
+    let (mut child, mut lines) = login_child(&h, &["login", &base], &ssh);
+    let seen = read_until(&mut lines, |l| l.contains("An admin can turn on")).await.join("\n");
+    assert!(seen.contains("Open this address on this computer") && seen.contains("/oauth/authorize?"), "the loopback, no browser started: {seen}");
+    let _ = child.kill().await;
+
+    sqlx::query("UPDATE site_settings_sitesettings SET signin_device_code = 1 WHERE id = 1").execute(&lab.app.state.db.write).await.unwrap();
+
+    // 核可。/ Approved.
+    let (mut child, mut lines) = login_child(&h, &["login", &base, "--device", "--scope", "tunnels:read"], &[]);
+    let seen = read_until(&mut lines, |l| l.starts_with("Waiting for approval")).await;
+    assert!(seen.iter().any(|l| l.trim() == format!("{base}/oauth/device")), "{seen:?}");
+    let code = seen.iter().find_map(|l| l.trim().strip_prefix("Code: ")).expect("a code").to_string();
+    let r = lab.app.post("/api/oauth/device/lookup", Some(&alice.token), json!({"user_code": code})).await;
+    assert_eq!(r.status.as_u16(), 200, "{}", r.text);
+    assert!(r.json["client"]["client_name"].as_str().is_some_and(|n| n.starts_with("telepy CLI (")), "{}", r.text);
+    let scopes: Vec<&str> = r.json["scopes"].as_array().unwrap().iter().filter_map(|s| s["name"].as_str()).collect();
+    assert!(scopes.contains(&"tunnels:read") && !scopes.contains(&"ssh:exec"), "only what --scope asked for: {scopes:?}");
+    let d = lab.app.post("/api/oauth/device/decide", Some(&alice.token), json!({"request_id": r.json["request_id"], "user_code": code, "approve": true, "scopes": scopes, "opt_in": [], "tunnel_ids": null})).await;
+    assert_eq!(d.status.as_u16(), 200, "{}", d.text);
+    let status = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait()).await.expect("the CLI finishes after the approval").unwrap();
+    let mut rest = String::new();
+    while let Ok(Some(l)) = lines.next_line().await {
+        rest.push_str(&l);
+        rest.push('\n');
+    }
+    assert!(status.success(), "login failed: {rest}");
+    assert!(rest.contains("as alice"), "{rest}");
+    let o = telepy(&h, &["ls", "--json"]).await;
+    assert_eq!(o.code, 0, "{}", o.stderr);
+    assert!(o.stdout.contains("\"box\""), "{}", o.stdout);
+    let o = telepy(&h, &["exec", "box", "--", "id"]).await;
+    assert!(o.code != 0 && o.stderr.contains("ssh:exec"), "only tunnels:read was granted: {}", o.stderr);
+
+    // 拒絕。/ Denied.
+    let (mut child, mut lines) = login_child(&h, &["login", &base, "--device"], &[]);
+    let seen = read_until(&mut lines, |l| l.starts_with("Waiting for approval")).await;
+    let code = seen.iter().find_map(|l| l.trim().strip_prefix("Code: ")).expect("a code").to_string();
+    let r = lab.app.post("/api/oauth/device/lookup", Some(&alice.token), json!({"user_code": code})).await;
+    let d = lab.app.post("/api/oauth/device/decide", Some(&alice.token), json!({"request_id": r.json["request_id"], "user_code": code, "approve": false, "scopes": [], "opt_in": [], "tunnel_ids": null})).await;
+    assert_eq!(d.status.as_u16(), 200, "{}", d.text);
+    let status = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait()).await.expect("the CLI stops after the denial").unwrap();
+    let mut rest = String::new();
+    while let Ok(Some(l)) = lines.next_line().await {
+        rest.push_str(&l);
+    }
+    assert!(!status.success() && rest.contains("denied"), "{rest}");
+
+    // SSH 連線、不加旗標：自己改用代碼，說一行為什麼。/ An SSH session, no flag: a code by itself, saying why in one line.
+    let (mut child, mut lines) = login_child(&h, &["login", &base], &ssh);
+    let seen = read_until(&mut lines, |l| l.starts_with("Waiting for approval")).await;
+    assert_eq!(seen.first().map(String::as_str), Some("Signing in with a code, because this looks like an SSH session."), "{seen:?}");
+    assert!(seen.iter().any(|l| l.trim().starts_with("Code: ")), "{seen:?}");
+    let _ = child.kill().await;
+}
+
 /// 最小的 HTTP GET（測試不想為了一個請求多拉 reqwest 的 async 版）。/ A minimal HTTP GET.
 async fn reqwest_get(url: &str) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

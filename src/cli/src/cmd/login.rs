@@ -24,7 +24,34 @@ pub fn token_from_text(text: &str) -> std::result::Result<String, String> {
     Ok(t.to_string())
 }
 
-pub(crate) fn login(a: LoginArgs, global_token: Option<&str>) -> Result<()> {
+/// 全域的 token 是從哪來的（純函式；`env` 讀環境變數）：`--token` 與 `TELEPY_TOKEN` 是同一個參數，值跟環境變數一樣
+/// 就當作來自環境變數；`--token-file` 與 `TELEPY_TOKEN_FILE` 同理（只看有沒有設）。
+/// Where the global token came from (pure; `env` reads a variable): `--token` and `TELEPY_TOKEN` are one argument,
+/// and a value equal to the variable counts as coming from it; likewise `--token-file` and `TELEPY_TOKEN_FILE` (set or not).
+pub fn token_source(token: Option<&str>, token_file: bool, env: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
+    let from_env = |k: &str| env(k).is_some_and(|v| !v.is_empty());
+    match (token, token_file) {
+        (Some(t), _) if env("TELEPY_TOKEN").as_deref() == Some(t) => Some("TELEPY_TOKEN"),
+        (Some(_), _) => Some("--token"),
+        (None, true) if from_env("TELEPY_TOKEN_FILE") => Some("TELEPY_TOKEN_FILE"),
+        (None, true) => Some("--token-file"),
+        (None, false) => None,
+    }
+}
+
+/// `--device` / `--no-device` 和 token 一起給：token 登入用不到它們，別悄悄改成 token 登入（純函式）。
+/// `--device` / `--no-device` with a token: a token sign-in has no use for them, so it doesn't quietly become one (pure).
+pub fn device_flag_refusal(device_flag: bool, with_token: bool, global: Option<&str>) -> Option<String> {
+    let source = if with_token { Some("--with-token") } else { global }?;
+    device_flag.then(|| {
+        format!("--device and --no-device choose how a browser sign-in is approved, but a token was given ({source}), which would sign in with that token instead. Drop {source} to sign in through the browser or with a code, or drop --device / --no-device to sign in with the token.")
+    })
+}
+
+pub(crate) fn login(a: LoginArgs, global_token: Option<&str>, token_from: Option<&str>) -> Result<()> {
+    if let Some(refusal) = device_flag_refusal(a.device || a.no_device, a.with_token.is_some(), global_token.filter(|t| !t.is_empty()).and(token_from)) {
+        bail!("{refusal}");
+    }
     let server = creds::normalize_server(&a.url);
     // `--with-token -`：從標準輸入讀（不會留在 shell 的歷史裡）。/ `--with-token -`: read from standard input (stays out of the shell history).
     let with_token = match a.with_token.as_deref() {
@@ -48,7 +75,10 @@ pub(crate) fn login(a: LoginArgs, global_token: Option<&str>) -> Result<()> {
             // 只有沒加 --scope 的預設才會被調整；自己指定的原樣送出（伺服器不認得就會說）。
             // Only the default (no --scope) is fitted; an explicit list goes as is, and the server says so if it doesn't know one.
             let optional: &[&str] = if a.scope == DEFAULT_SCOPE { OPTIONAL_DEFAULT_SCOPES } else { &[] };
-            let l = oauth::login(&server, &a.scope, optional, a.no_browser)?;
+            // `--device` / `--no-device`；兩個都沒給 = oauth 自己判斷（SSH 連線裡、伺服器有開就用代碼）。
+            // `--device` / `--no-device`; neither = oauth decides (a code in an SSH session when the server offers it).
+            let device = if a.device { Some(true) } else if a.no_device { Some(false) } else { None };
+            let l = oauth::login(&server, &a.scope, optional, oauth::Ask { device, no_browser: a.no_browser })?;
             (Kind::Oauth, l.secret, Some(l.client_id))
         }
     };

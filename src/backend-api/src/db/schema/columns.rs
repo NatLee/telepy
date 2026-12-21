@@ -311,4 +311,8 @@ pub(super) const COLUMNS: &[(&str, &str, &str)] = &[
     ("user_management_usersettings", "push_status_delay", "integer NOT NULL DEFAULT 60"),
     // 這筆分享是群組分享替成員建的（NULL = 直接分享給這個人）。/ This share comes from a group share (NULL = shared with the person).
     ("tunnels_tunnelsharing", "group_share_id", "integer NULL"),
+    // `telepy login` 用代碼登入（RFC 8628）：整站開關，預設關。/ Signing in to the CLI with a code (RFC 8628), site-wide; off by default.
+    ("site_settings_sitesettings", "signin_device_code", "bool NOT NULL DEFAULT 0"),
+    // 只做 device flow 的 client（`telepy login` 用代碼登入時註冊的；沒有 redirect URI）。/ A device-flow-only client (no redirect URIs).
+    ("telepy_oauth_client", "device", "bool NOT NULL DEFAULT 0"),
 ];

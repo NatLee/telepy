@@ -48,7 +48,9 @@ pub fn command() -> clap::Command {
 
 #[derive(Subcommand, Debug)]
 pub enum Cmd {
-    /// Sign in: the browser (OAuth) or a personal API token
+    /// Sign in: in a browser, with a code, or with an API token
+    ///
+    /// Without --with-token it opens Telepy's approval page in your browser. Over SSH, or on a computer without a desktop, it shows a code to approve on any device instead, when the server offers that (an admin turns it on in Site settings → Sign-in).
     Login(LoginArgs),
     /// Forget the sign-in stored on this computer
     ///
@@ -66,7 +68,7 @@ pub enum Cmd {
     Mfa(account::MfaArgs),
     /// Administrators: accounts, password resets, sign-ups
     ///
-    /// telepy admin users lists accounts, creates them, resets passwords and approves sign-ups. It needs the browser sign-in of telepy login (not an API token), and every change asks for a code from your authenticator app or a recovery code.
+    /// telepy admin users lists accounts, creates them, resets passwords and approves sign-ups. It needs the browser sign-in of telepy login (not a sign-in with a code or an API token), and every change asks for a code from your authenticator app or a recovery code.
     Admin(admin_users::AdminArgs),
     /// List tunnels with health, latency, accounts and labels
     Ls(LsArgs),

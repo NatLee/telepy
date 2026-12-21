@@ -103,6 +103,8 @@ export const CLI_PARTS: Readonly<Record<string, CommandSpec>> = {
         flags: {
             "--with-token": { label: "cli.part.withToken", value: "required" },
             "--no-browser": { label: "cli.part.noBrowser" },
+            "--device": { label: "cli.part.device" },
+            "--no-device": { label: "cli.part.noDevice" },
             "--scope": { label: "cli.part.scope", value: "required" },
         },
     },

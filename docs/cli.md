@@ -172,7 +172,9 @@ No colour when:
 ```sh
 telepy login https://telepy.example.com                 # browser: OAuth + PKCE, loopback callback
 telepy login https://telepy.example.com --scope "tunnels:read"            # ask for less than everything
-telepy login https://telepy.example.com --no-browser    # print the sign-in URL instead of opening a browser
+telepy login https://telepy.example.com --no-browser    # print the sign-in URL instead of opening a browser (you still approve on this computer)
+telepy login https://telepy.example.com --device        # sign in with a code you approve on any device, e.g. over SSH
+telepy login https://telepy.example.com --no-device     # never with a code, even over SSH
 telepy login https://telepy.example.com --token tpt_…   # a personal API token (the API page → Your tokens); --with-token works too
 telepy whoami                                           # who, and with which token / app, scopes, tunnels and expiry
 telepy logout
@@ -182,13 +184,36 @@ The browser sign-in asks for everything the CLI can do (`tunnels:read ssh:exec s
 
 After you approve, the browser lands on Telepy's "signed in" page. It shows what the CLI may do now and a few commands to try, and it follows the approval page's look from **Site settings → Sign-in**. An older Telepy server without that page gets a small page drawn by the CLI itself.
 
+### Sign in with a code
+
+The usual sign-in comes back to this computer: the approval page hands its answer to a port that telepy opened here. Over SSH, or on a computer without a desktop, there is no browser here to do that. Signing in with a code fixes it (it is OAuth's device authorization grant, RFC 8628):
+
+```text
+$ telepy login https://telepy.example.com --device
+To approve the CLI, open this address on any device and enter the code:
+
+  https://telepy.example.com/oauth/device
+
+  Code: BCDF-GHJK
+
+Waiting for approval… (Ctrl+C to stop)
+✓ Signed in to https://telepy.example.com as alice (credentials in the config file).
+```
+
+Open the address on your phone or laptop, sign in to Telepy there if you aren't already, type the code, and choose what the CLI may do, as on the usual approval page. The terminal finishes a few seconds after you approve. A code works once and lasts 10 minutes.
+
+- **Picked by itself.** Without `--device`, `telepy login` uses a code when this looks like an SSH session (`SSH_CONNECTION` or `SSH_TTY` is set), or on Linux and BSD when there is no desktop (neither `DISPLAY` nor `WAYLAND_DISPLAY`), and says so in one line. A `BROWSER` variable counts as having a browser: VS Code Remote sets it to send addresses back to your own computer, and the usual sign-in works there. `--device` asks for a code anywhere, `--no-device` never uses one, and `--no-browser` keeps its old meaning (the usual sign-in, approved on this computer, no browser started).
+- **Off until an admin turns it on**, in **Site settings → Sign-in**. A server without it keeps the usual sign-in and says the approval has to happen on this computer; with `--device` telepy stops and says so.
+- **Only type a code you just got from your own terminal.** If someone sends you a code or a link to approve, they are trying to get into your account. The approval page says the same, and shows where the request came from next to where you are.
+- **A little less trust.** The computer name the CLI sends can't be checked, so a sign-in with a code never replaces an earlier sign-in "from the same computer" (the 10-sign-in limit below still applies), and it can't run `telepy admin users`.
+
 ### CLI sign-ins are not MCP apps
 
 The browser sign-in uses the same OAuth approval as MCP apps, which is why the approval page looks alike. The CLI is still not an MCP app:
 
-- It is listed on the **API** page under **CLI sign-ins**, one per computer, and its calls show up in the API activity. It never appears among MCP apps.
+- It is listed on the **API** page under **CLI sign-ins**, one per computer (a sign-in with a code is one per sign-in), and its calls show up in the API activity. It never appears among MCP apps.
 - You sign it out there, or with `telepy logout`.
-- Running `telepy login` again on the same computer offers to replace its earlier sign-in.
+- Running `telepy login` again on the same computer offers to replace its earlier sign-in (not with a code: see above).
 - Each person keeps at most 10 CLI sign-ins. An 11th signs out the one used least recently.
 - Browser sign-in follows the **MCP apps** feature, which an admin can turn off (**Admin → Users & access → Feature permissions**). A token keeps working without it.
 
@@ -238,7 +263,7 @@ telepy admin users approve erin --role ops
 telepy admin users decline frank --reason "Not on the team"
 ```
 
-These are the account actions of the web app's **Users** page, for administrators, in the terminal. They need the browser sign-in of `telepy login` on your own computer: an API token (`TELEPY_TOKEN`, `--token`), a tunnel token or an MCP app is refused, even for the list. And every change asks for a code from your authenticator app or one of your recovery codes, every time, even if you typed one a minute ago. The reason is simple: a sign-in copied off your laptop is a sign-in, not your phone. With both rules it can't create an account or mint a reset link on its own. So an administrator without two-step sign-in turns it on first (`telepy mfa totp add`). An authenticator code works once, so two changes inside the same half minute need two codes: wait for the next one. Codes are typed at a prompt, never on the command line, so these commands need a terminal.
+These are the account actions of the web app's **Users** page, for administrators, in the terminal. They need the browser sign-in of `telepy login` on your own computer: a sign-in with a code, an API token (`TELEPY_TOKEN`, `--token`), a tunnel token or an MCP app is refused, even for the list (so run them on your own computer, where `telepy login` signs in through the browser). And every change asks for a code from your authenticator app or one of your recovery codes, every time, even if you typed one a minute ago. The reason is simple: a sign-in copied off your laptop is a sign-in, not your phone. With both rules it can't create an account or mint a reset link on its own. So an administrator without two-step sign-in turns it on first (`telepy mfa totp add`). An authenticator code works once, so two changes inside the same half minute need two codes: wait for the next one. Codes are typed at a prompt, never on the command line, so these commands need a terminal.
 
 - **Roles and groups by name.** `--role` and `--group` take the names shown under **Users & access** (the whole name, in any case; repeat the flag for more). A name that matches nothing, or more than one, is refused before anything is created, and the code you typed isn't used up.
 - **A link or a temporary password.** A new account gets a one-time setup link by default (`--expires 1h|24h|3d|7d`, 3 days unless you say otherwise). `reset-password` sends the same kind of link: they choose the password themselves, their two-step sign-in stays, and every browser signed in as them is signed out (`--keep-sign-ins` leaves them). The link is printed and drawn as a QR code. Telepy sends no email, so you are the postman: send it privately, since whoever opens it picks the password.

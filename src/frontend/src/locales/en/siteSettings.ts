@@ -159,4 +159,6 @@ export const siteSettings = {
     "siteSettings.notify_push_max_delay.description": "Everyone picks how long a tunnel must stay offline before their devices are told (Preferences → Notifications); this is the longest they may pick. Shorter drops never send anything.",
     "siteSettings.notify_push_per_hour.label": "Online / offline pushes per person per hour",
     "siteSettings.notify_push_per_hour.description": "At most this many online / offline / SSH-not-answering pushes reach one person in an hour. After that one push says more changes are waiting, and the rest show in Telepy only. 1 to 500.",
+    "siteSettings.signin_device_code.label": "Sign in to the CLI with a code",
+    "siteSettings.signin_device_code.description": "Lets telepy login on a computer without a browser (a server you reach over SSH, say) show a code that is approved at /oauth/device on any device. Off by default: a code someone sends you can be used to phish your account, so the approval page warns about that every time.",
 } as const;
