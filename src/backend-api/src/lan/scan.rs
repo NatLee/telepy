@@ -40,9 +40,37 @@ const EXEC_TIMEOUT: Duration = Duration::from_secs(15);
 const EXEC_OUTPUT: usize = 256 * 1024;
 
 const NETWORKS_POSIX: &str = "ip -o -4 addr show scope global 2>/dev/null || ifconfig 2>/dev/null || /sbin/ifconfig 2>/dev/null";
-const NETWORKS_WINDOWS: &str = "powershell -NoProfile -NonInteractive -Command \"Get-NetIPAddress -AddressFamily IPv4 | ForEach-Object { $_.InterfaceAlias + '|' + $_.IPAddress + '/' + $_.PrefixLength }\"";
 const NEIGHBOURS_POSIX: &str = "ip neigh show 2>/dev/null || arp -an 2>/dev/null";
-const NEIGHBOURS_WINDOWS: &str = "powershell -NoProfile -NonInteractive -Command \"Get-NetNeighbor -AddressFamily IPv4 | Where-Object { $_.State -ne 'Unreachable' -and $_.State -ne 'Incomplete' } | ForEach-Object { $_.IPAddress + ' ' + $_.LinkLayerAddress }\"";
+/// Windows 的 `arp -a`（cmd 與 PowerShell 都有）。不用 `Get-NetNeighbor` / `Get-NetIPAddress`：它們走 CIM，一般帳號經 SSH
+/// 登入時被拒（Windows 實機測試）。/ Windows' `arp -a` (there in cmd and PowerShell alike). Not `Get-NetNeighbor` /
+/// `Get-NetIPAddress`: they go through CIM, which refuses a plain account logged in over SSH (the Windows lab).
+const NEIGHBOURS_WINDOWS: &str = "arp -a";
+
+/// Windows 的網卡：跟裝置資訊同一段 .NET（不經 CIM）。Windows 的 PowerShell 一律用 `-EncodedCommand` 送：OpenSSH 的
+/// DefaultShell 改成 PowerShell 時，雙引號裡的 `$` 會先被外層展開。/ Windows' interfaces: the same .NET lines as the
+/// device's info (no CIM). Windows PowerShell always goes as `-EncodedCommand`: with OpenSSH's DefaultShell set to
+/// PowerShell, the outer shell would expand `$` inside double quotes first.
+fn networks_windows() -> String {
+    crate::tunnel_service::powershell_command(crate::device_info::WINDOWS_INTERFACES)
+}
+
+/// Windows 的名稱：.NET 一次反查全部（DNS，再由 Windows 自己試 LLMNR / NetBIOS / mDNS），最多等 `NAMES_WAIT_MS`；查不到時
+/// Windows 會把位址本身當名字回來，那種不算。/ Windows names: .NET reverse lookups all at once (DNS, then whatever
+/// Windows tries itself: LLMNR / NetBIOS / mDNS), waiting `NAMES_WAIT_MS` at most; an answer that is just the address
+/// does not count.
+pub(crate) fn names_windows_script(ips: &[Ipv4Addr]) -> String {
+    let list = ips.iter().map(|ip| format!("'{ip}'")).collect::<Vec<_>>().join(",");
+    format!(
+        "$t = @{{}}; foreach ($ip in @({list})) {{ $t[$ip] = [Net.Dns]::GetHostEntryAsync($ip) }}; \
+         try {{ [void][Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($t.Values), {NAMES_WAIT_MS}) }} catch {{ }}; \
+         foreach ($ip in $t.Keys) {{ $x = $t[$ip]; if ($x.Status -eq 'RanToCompletion' -and $x.Result.HostName -and $x.Result.HostName -ne $ip) {{ $ip + ' ' + $x.Result.HostName }} }}"
+    )
+}
+/// 一次問幾個名字（`-EncodedCommand` 讓指令變長；cmd 一行最多 8191 字）。/ Names asked per command (the encoded
+/// command is long; cmd takes 8191 characters a line).
+const NAMES_WINDOWS_CHUNK: usize = 32;
+const NAMES_WAIT_MS: u32 = 6000;
+const WINDOWS_PROBES_PER_CONNECTION: usize = 128;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ScanStatus {
@@ -178,24 +206,37 @@ pub struct ScanSummary {
 
 async fn device_exec(handle: &Handle<ClientHandler>, command: &str) -> String {
     match crate::ssh::exec::run(handle, command, EXEC_TIMEOUT, EXEC_OUTPUT).await {
-        Ok(r) => r.stdout.text,
-        Err(_) => String::new(),
+        Ok(r) => {
+            tracing::debug!(command = %command.chars().take(60).collect::<String>(), exit = ?r.exit_code, timed_out = r.timed_out, stdout = r.stdout.text.len(), stderr = %r.stderr.text.chars().take(200).collect::<String>(), "LAN scan: device command");
+            r.stdout.text
+        }
+        Err(e) => {
+            tracing::info!(command = %command.chars().take(60).collect::<String>(), "LAN scan: a device command failed: {e:#}");
+            String::new()
+        }
     }
 }
 
-/// 先試 POSIX，沒結果再試 Windows PowerShell。/ POSIX first, then Windows PowerShell.
-async fn detect_networks(handle: &Handle<ClientHandler>) -> Vec<Network> {
+/// 先試 POSIX，沒結果再試 Windows（第二個值 = 是 Windows 那段給的）。/ POSIX first, then Windows (the second value
+/// = the Windows lines answered).
+async fn detect_networks(handle: &Handle<ClientHandler>) -> (Vec<Network>, bool) {
     let n = parse_networks(&device_exec(handle, NETWORKS_POSIX).await);
     if !n.is_empty() {
-        return n;
+        return (n, false);
     }
-    parse_networks(&device_exec(handle, NETWORKS_WINDOWS).await)
+    // 有沒有回話就認定是 Windows（網卡全被濾掉，例如只有 vEthernet，也還是 Windows：`--subnet` 掃描靠這個選指令）。
+    // Any answer means Windows (even when every interface is filtered out, such as vEthernet only: a `--subnet` scan
+    // picks its commands by this).
+    let raw = device_exec(handle, &networks_windows()).await;
+    (parse_networks(&raw), !raw.trim().is_empty())
 }
 
-async fn read_neighbours(handle: &Handle<ClientHandler>) -> Vec<super::Neighbour> {
-    let n = parse_neighbours(&device_exec(handle, NEIGHBOURS_POSIX).await);
-    if !n.is_empty() {
-        return n;
+async fn read_neighbours(handle: &Handle<ClientHandler>, windows: bool) -> Vec<super::Neighbour> {
+    if !windows {
+        let n = parse_neighbours(&device_exec(handle, NEIGHBOURS_POSIX).await);
+        if !n.is_empty() {
+            return n;
+        }
     }
     parse_neighbours(&device_exec(handle, NEIGHBOURS_WINDOWS).await)
 }
@@ -655,7 +696,7 @@ struct ScanResult {
 async fn own_services(handle: &Handle<ClientHandler>, identify: Option<&str>) -> Option<Found> {
     let mut listening = device_self::parse_listening(&device_exec(handle, device_self::LISTEN_POSIX).await);
     if listening.is_empty() {
-        listening = device_self::parse_listening(&device_exec(handle, device_self::LISTEN_WINDOWS).await);
+        listening = device_self::parse_listening(&device_exec(handle, &device_self::listen_windows()).await);
     }
     let ports = device_self::local_ports(&listening);
     if ports.is_empty() {
@@ -688,17 +729,20 @@ async fn own_services(handle: &Handle<ClientHandler>, identify: Option<&str>) ->
 
 /// 預設閘道：先 POSIX，再 PowerShell。/ The default gateway: POSIX first, then PowerShell.
 async fn read_gateway(handle: &Handle<ClientHandler>) -> Option<Ipv4Addr> {
-    device_self::parse_gateway(&device_exec(handle, device_self::GATEWAY_POSIX).await).or(device_self::parse_gateway(&device_exec(handle, device_self::GATEWAY_WINDOWS).await))
+    device_self::parse_gateway(&device_exec(handle, device_self::GATEWAY_POSIX).await).or(device_self::parse_gateway(&device_exec(handle, &device_self::gateway_windows()).await))
 }
 
 async fn run(state: &AppState, req: &ScanRequest) -> Result<ScanResult, String> {
-    let conn = device::connect(state, &req.username, req.tunnel.reverse_port)
-        .await
-        .map_err(|e| format!("cannot connect to the device as {}: {e:#}", req.username))?;
+    let connect = || async {
+        device::connect(state, &req.username, req.tunnel.reverse_port)
+            .await
+            .map_err(|e| format!("cannot connect to the device as {}: {e:#}", req.username))
+    };
+    let mut conn = connect().await?;
     let handle = &conn.device;
 
     progress(state, req, |s| s.phase = "networks".into());
-    let detected = detect_networks(handle).await;
+    let (detected, windows) = detect_networks(handle).await;
     let gateway = read_gateway(handle).await;
     let own: Vec<Ipv4Addr> = detected.iter().map(|n| n.addr).collect();
     let networks: Vec<Network> = match &req.subnets {
@@ -721,30 +765,46 @@ async fn run(state: &AppState, req: &ScanRequest) -> Result<ScanResult, String> 
     let probed = AtomicUsize::new(0);
     let last_note = std::sync::Mutex::new(Instant::now());
     let mut open: BTreeMap<Ipv4Addr, (BTreeSet<u16>, Vec<Service>)> = BTreeMap::new();
-    let results: Vec<(Ipv4Addr, Option<Option<Service>>)> = stream::iter(addresses.iter().copied())
-        .map(|ip| {
-            let probed = &probed;
-            let last_note = &last_note;
-            async move {
-                let r = probe(handle, ip, first).await;
-                let n = probed.fetch_add(1, Ordering::Relaxed).saturating_add(1);
-                let due = {
-                    let mut t = last_note.locked();
-                    let due = t.elapsed() >= Duration::from_millis(800);
+    // Windows：每條連線最多這麼多個探測（Win32-OpenSSH 每個連線行程 256 個描述子，對不到的位址 ~21 s 才放掉）。
+    // Windows: at most this many probes per connection (Win32-OpenSSH has 256 descriptors per connection process and
+    // holds a dead address's socket ~21 s).
+    let batch = if windows { WINDOWS_PROBES_PER_CONNECTION } else { usize::MAX };
+    let mut results: Vec<(Ipv4Addr, Option<Option<Service>>)> = Vec::new();
+    for (i, chunk) in addresses.chunks(batch).enumerate() {
+        if i > 0 {
+            conn = connect().await?;
+        }
+        let handle = &conn.device;
+        let part: Vec<(Ipv4Addr, Option<Option<Service>>)> = stream::iter(chunk.iter().copied())
+            .map(|ip| {
+                let probed = &probed;
+                let last_note = &last_note;
+                async move {
+                    let r = probe(handle, ip, first).await;
+                    let n = probed.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+                    let due = {
+                        let mut t = last_note.locked();
+                        let due = t.elapsed() >= Duration::from_millis(800);
+                        if due {
+                            *t = Instant::now();
+                        }
+                        due
+                    };
                     if due {
-                        *t = Instant::now();
+                        progress(state, req, |s| s.probed = n);
                     }
-                    due
-                };
-                if due {
-                    progress(state, req, |s| s.probed = n);
+                    (ip, r)
                 }
-                (ip, r)
-            }
-        })
-        .buffer_unordered(CONCURRENCY)
-        .collect()
-        .await;
+            })
+            .buffer_unordered(CONCURRENCY)
+            .collect()
+            .await;
+        results.extend(part);
+        // 每一批之後報一次進度（剩下的 port 那段本來就沒有中途的進度）。/ Progress after every batch (the
+        // remaining-ports phase had none along the way).
+        let n = probed.load(Ordering::Relaxed);
+        progress(state, req, |s| s.probed = n);
+    }
     for (ip, r) in results {
         if let Some(service) = r {
             let e = open.entry(ip).or_default();
@@ -755,7 +815,16 @@ async fn run(state: &AppState, req: &ScanRequest) -> Result<ScanResult, String> 
 
     // 2) 鄰居表：找出沒開 port 的活主機與 MAC。/ The neighbour table: live hosts without open ports, MACs.
     let target_set: BTreeSet<Ipv4Addr> = addresses.iter().copied().collect();
-    let neighbours = read_neighbours(handle).await;
+    // Windows 的 sshd 在一條連線上做過大量探測後，拒絕再跑指令（還沒放棄的 TCP 連線要 ~21 s 才結束；Windows 實機測試：
+    // `the device refused to run the command`）。Windows 裝置每段探測之後換一條新連線。
+    // Windows' sshd refuses to run commands on a connection that just carried many probes (connects it has not given
+    // up on take ~21 s; the Windows lab: "the device refused to run the command"). On Windows each probing phase is
+    // followed by a fresh connection.
+    if windows {
+        conn = connect().await?;
+    }
+    let handle = &conn.device;
+    let neighbours = read_neighbours(handle, windows).await;
     let macs: BTreeMap<Ipv4Addr, Option<String>> = neighbours.into_iter().filter(|n| target_set.contains(&n.ip)).map(|n| (n.ip, n.mac)).collect();
     let live: Vec<Ipv4Addr> = open.keys().chain(macs.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect();
 
@@ -770,18 +839,31 @@ async fn run(state: &AppState, req: &ScanRequest) -> Result<ScanResult, String> 
         s.hosts_found = live.len();
     });
     let probed = AtomicUsize::new(0);
-    let results: Vec<(Ipv4Addr, u16, Option<Option<Service>>)> = stream::iter(rest)
-        .map(|(ip, port)| {
-            let probed = &probed;
-            async move {
-                let r = probe(handle, ip, port).await;
-                probed.fetch_add(1, Ordering::Relaxed);
-                (ip, port, r)
-            }
-        })
-        .buffer_unordered(CONCURRENCY)
-        .collect()
-        .await;
+    let mut results: Vec<(Ipv4Addr, u16, Option<Option<Service>>)> = Vec::new();
+    for (i, chunk) in rest.chunks(batch).enumerate() {
+        if i > 0 {
+            conn = connect().await?;
+        }
+        let handle = &conn.device;
+        let part: Vec<(Ipv4Addr, u16, Option<Option<Service>>)> = stream::iter(chunk.iter().copied())
+            .map(|(ip, port)| {
+                let probed = &probed;
+                async move {
+                    let r = probe(handle, ip, port).await;
+                    probed.fetch_add(1, Ordering::Relaxed);
+                    (ip, port, r)
+                }
+            })
+            .buffer_unordered(CONCURRENCY)
+            .collect()
+            .await;
+        results.extend(part);
+        // 每一批之後報一次進度（剩下的 port 那段本來就沒有中途的進度）。/ Progress after every batch (the
+        // remaining-ports phase had none along the way).
+        let n = probed.load(Ordering::Relaxed);
+        progress(state, req, |s| s.probed = n);
+    }
+    let handle = &conn.device;
     for (ip, port, r) in results {
         if let Some(service) = r {
             let e = open.entry(ip).or_default();
@@ -823,6 +905,10 @@ async fn run(state: &AppState, req: &ScanRequest) -> Result<ScanResult, String> 
         }
     }
 
+    if windows {
+        conn = connect().await?;
+    }
+    let handle = &conn.device;
     // 4) 名稱（POSIX 的 getent；盡力而為）。/ Names via getent (best effort).
     progress(state, req, |s| {
         s.phase = "names".into();
@@ -830,20 +916,26 @@ async fn run(state: &AppState, req: &ScanRequest) -> Result<ScanResult, String> 
     });
     let live: Vec<Ipv4Addr> = open.keys().chain(macs.keys()).copied().collect::<BTreeSet<_>>().into_iter().collect();
     let mut names: BTreeMap<Ipv4Addr, String> = BTreeMap::new();
-    for chunk in live.chunks(64) {
+    if windows {
+        for chunk in live.chunks(NAMES_WINDOWS_CHUNK) {
+            let cmd = crate::tunnel_service::powershell_command(&names_windows_script(chunk));
+            names.extend(parse_getent(&device_exec(handle, &cmd).await));
+        }
+    }
+    for chunk in live.chunks(64).filter(|_| !windows) {
         let cmd = format!("getent hosts {} 2>/dev/null", chunk.iter().map(Ipv4Addr::to_string).collect::<Vec<_>>().join(" "));
         names.extend(parse_getent(&device_exec(handle, &cmd).await));
     }
     // getent 叫不出名字的：mDNS（avahi-resolve），有開 SMB 的再試 NetBIOS（nmblookup）。裝置上沒有這些工具就略過。
     // Hosts getent could not name: mDNS via avahi-resolve, then NetBIOS for hosts with SMB open. Skipped when absent.
     let unnamed = |names: &BTreeMap<Ipv4Addr, String>| live.iter().filter(|ip| !names.contains_key(ip)).copied().collect::<Vec<_>>();
-    for chunk in unnamed(&names).chunks(32) {
+    for chunk in unnamed(&names).chunks(32).filter(|_| !windows) {
         let ips = chunk.iter().map(Ipv4Addr::to_string).collect::<Vec<_>>().join(" ");
         let cmd = format!("command -v avahi-resolve >/dev/null 2>&1 && timeout 8 avahi-resolve -a {ips} 2>/dev/null");
         names.extend(parse_avahi(&device_exec(handle, &cmd).await));
     }
     let smb: Vec<Ipv4Addr> = unnamed(&names).into_iter().filter(|ip| open.get(ip).is_some_and(|(ports, _)| ports.contains(&445) || ports.contains(&139))).collect();
-    for chunk in smb.chunks(16) {
+    for chunk in smb.chunks(16).filter(|_| !windows) {
         let ips = chunk.iter().map(Ipv4Addr::to_string).collect::<Vec<_>>().join(" ");
         let cmd = format!("command -v nmblookup >/dev/null 2>&1 && for ip in {ips}; do echo \"@@ $ip\"; timeout 3 nmblookup -A $ip 2>/dev/null; done");
         names.extend(parse_nmblookup(&device_exec(handle, &cmd).await));
@@ -880,6 +972,29 @@ async fn run(state: &AppState, req: &ScanRequest) -> Result<ScanResult, String> 
 
 #[cfg(test)]
 mod tests {
+    /// Windows 的指令一個 CIM 都不用（一般帳號經 SSH 會被拒），PowerShell 那段不含雙引號（整段包在 cmd 的雙引號裡），
+    /// 名稱查詢的輸出 `ip name` 用 getent 那個解析器讀。/ Windows commands use no CIM (refused to a plain account over
+    /// SSH), the PowerShell part holds no double quote (cmd wraps it in one), and the names' `ip name` lines are read
+    /// by the getent parser.
+    #[test]
+    fn windows_commands_avoid_cim() {
+        let ips: Vec<Ipv4Addr> = vec!["192.168.1.1".parse().unwrap(), "192.168.1.20".parse().unwrap()];
+        let scripts = [crate::device_info::WINDOWS_INTERFACES.to_string(), names_windows_script(&ips), device_self::LISTEN_WINDOWS_SCRIPT.into(), device_self::GATEWAY_WINDOWS_SCRIPT.into(), NEIGHBOURS_WINDOWS.into()];
+        for s in &scripts {
+            assert!(!s.contains("Cim") && !s.contains("Wmi") && !s.contains("Get-Net"), "{s}");
+        }
+        assert!(names_windows_script(&ips).contains("@('192.168.1.1','192.168.1.20')"));
+        // 最長的位址塞滿一批，編碼後仍放得進 cmd 的一行。/ A full chunk of the longest addresses still fits cmd's line.
+        let long: Vec<Ipv4Addr> = (0..NAMES_WINDOWS_CHUNK).map(|i| Ipv4Addr::new(192, 168, 100, 100u8.saturating_add(u8::try_from(i).unwrap_or(0)))).collect();
+        let cmd = crate::tunnel_service::powershell_command(&names_windows_script(&long));
+        assert!(cmd.len() < crate::tunnel_service::CMD_LINE_MAX, "{}", cmd.len());
+        for c in [networks_windows(), device_self::listen_windows(), device_self::gateway_windows()] {
+            assert!(c.starts_with("powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand "), "{c}");
+        }
+        let out = "192.168.1.1 router.lan\r\n192.168.1.20 DESKTOP-ABC\r\n";
+        assert_eq!(parse_getent(out).len(), 2);
+    }
+
     use super::*;
 
     /// 假的一次嘗試：記下試了哪種，照給的結果回。/ A fake try: records the order and answers as told.

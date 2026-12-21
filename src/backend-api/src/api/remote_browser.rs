@@ -131,19 +131,19 @@ async fn check_slot(reverse_port: i64) -> Option<tokio::sync::OwnedSemaphorePerm
 pub async fn device_ports(state: &AppState, user: &crate::db::users::User, t: &crate::db::tunnels::Tunnel, username: Option<&str>, check: bool) -> ApiResult<Value> {
     use crate::lan::device_self;
     let username = ports_account(state, user, t, username).await?;
-    let run = |cmd: &'static str| {
+    let run = |cmd: String| {
         let state = state.clone();
         let username = username.clone();
         async move {
             match state.pool.session_channel(&state, t.reverse_port, &username).await {
-                Ok((_lease, ch)) => crate::ssh::exec::run_on(ch, cmd, std::time::Duration::from_secs(10), 256 * 1024).await.map(|r| r.stdout.text).map_err(|e| format!("{e:#}")),
+                Ok((_lease, ch)) => crate::ssh::exec::run_on(ch, &cmd, std::time::Duration::from_secs(10), 256 * 1024).await.map(|r| r.stdout.text).map_err(|e| format!("{e:#}")),
                 Err(e) => Err(format!("cannot log in to the device as {username}: {e:#}")),
             }
         }
     };
-    let mut listening = device_self::parse_listening(&run(device_self::LISTEN_POSIX).await.map_err(|e| ports_error(StatusCode::BAD_GATEWAY, "ports_failed", e))?);
+    let mut listening = device_self::parse_listening(&run(device_self::LISTEN_POSIX.into()).await.map_err(|e| ports_error(StatusCode::BAD_GATEWAY, "ports_failed", e))?);
     if listening.is_empty() {
-        listening = device_self::parse_listening(&run(device_self::LISTEN_WINDOWS).await.unwrap_or_default());
+        listening = device_self::parse_listening(&run(device_self::listen_windows()).await.unwrap_or_default());
     }
     // 上次掃描看到的裝置自己的服務（標題、協定）。/ What the last scan saw on the device itself (titles, protocols).
     let own = db::lan::hosts_for_tunnel(&state.db, t.id).await?.into_iter().find(|h| h.source == "self");

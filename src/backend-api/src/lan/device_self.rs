@@ -17,11 +17,22 @@ use serde::Serialize;
 /// `lsof` in turn and keeps the first that really lists LISTEN. Not a `||` chain: macOS' `netstat -ltn` exits 0 with
 /// connections only. Wrapped in `sh -c` so a fish login shell runs it too.
 pub const LISTEN_POSIX: &str = "sh -c 'for c in \"ss -ltnH\" \"netstat -ltn\" \"netstat -an -p tcp\" \"lsof -nP -iTCP -sTCP:LISTEN\"; do o=$($c 2>/dev/null) || continue; case \"$o\" in *LISTEN*) printf \"%s\\n\" \"$o\"; exit 0;; esac; done'";
-pub const LISTEN_WINDOWS: &str = "powershell -NoProfile -NonInteractive -Command \"Get-NetTCPConnection -State Listen | ForEach-Object { 'LISTEN|' + $_.LocalAddress + '|' + $_.LocalPort }\"";
+/// Windows：.NET 的 `GetActiveTcpListeners`。不用 `Get-NetTCPConnection`：它走 CIM，一般帳號經 SSH 登入時被拒。
+/// Windows: .NET's `GetActiveTcpListeners`. Not `Get-NetTCPConnection`: it goes through CIM, which refuses a plain
+/// account logged in over SSH.
+pub const LISTEN_WINDOWS_SCRIPT: &str = "[Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | ForEach-Object { 'LISTEN|' + $_.Address + '|' + $_.Port }";
+pub fn listen_windows() -> String {
+    crate::tunnel_service::powershell_command(LISTEN_WINDOWS_SCRIPT)
+}
 /// 預設閘道：三個工具都問（沒有的就沒輸出），解析取第一個。`ip route` 沒有預設路由時是空的，不擋後面的。
 /// The default gateway: all three tools are asked (missing ones print nothing) and the first answer parsed wins.
 pub const GATEWAY_POSIX: &str = "ip -4 route show default 2>/dev/null; route -n get default 2>/dev/null; netstat -rn 2>/dev/null";
-pub const GATEWAY_WINDOWS: &str = "powershell -NoProfile -NonInteractive -Command \"Get-NetRoute -DestinationPrefix 0.0.0.0/0 | ForEach-Object { 'GATEWAY|' + $_.NextHop }\"";
+/// Windows：各張啟用中網卡的 IPv4 閘道（.NET，不經 CIM 的 `Get-NetRoute`）。/ Windows: the IPv4 gateways of the
+/// interfaces that are up (.NET, not `Get-NetRoute`, which goes through CIM).
+pub const GATEWAY_WINDOWS_SCRIPT: &str = "[Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() | Where-Object { $_.OperationalStatus -eq 'Up' } | ForEach-Object { $_.GetIPProperties().GatewayAddresses } | Where-Object { $_.Address.AddressFamily -eq 'InterNetwork' } | ForEach-Object { 'GATEWAY|' + $_.Address }";
+pub fn gateway_windows() -> String {
+    crate::tunnel_service::powershell_command(GATEWAY_WINDOWS_SCRIPT)
+}
 /// 裝置自己的服務最多記幾個 port。/ At most this many of the device's own ports are kept.
 pub const MAX_OWN_PORTS: usize = 64;
 

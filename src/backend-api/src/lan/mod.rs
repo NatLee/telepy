@@ -189,6 +189,9 @@ pub struct Neighbour {
 }
 
 static NEIGH_ARP: Lazy<Regex> = Lazy::new(|| crate::util::static_regex(r"\((\d+\.\d+\.\d+\.\d+)\) at ([0-9a-fA-F:]{11,17}|\(incomplete\)|<incomplete>)"));
+/// Windows 的 `arp -a`：`  192.168.1.1           00-11-22-33-44-55     dynamic`（類型那個字依語系而不同）。
+/// Windows' `arp -a`: `  192.168.1.1  00-11-22-33-44-55  dynamic` (the type word is in the system's language).
+static NEIGH_WIN: Lazy<Regex> = Lazy::new(|| crate::util::static_regex(r"^(\d+\.\d+\.\d+\.\d+)\s+([0-9A-Fa-f]{2}(?:-[0-9A-Fa-f]{2}){5})\s+\S+\s*$"));
 static NEIGH_PS: Lazy<Regex> = Lazy::new(|| crate::util::static_regex(r"^(\d+\.\d+\.\d+\.\d+)\s+([0-9A-Fa-f]{2}(?:[-:][0-9A-Fa-f]{2}){5})\s*$"));
 
 fn normalise_mac(mac: &str) -> Option<String> {
@@ -208,7 +211,7 @@ pub fn parse_neighbours(output: &str) -> Vec<Neighbour> {
         let line = line.trim();
         let entry = if let Some(c) = NEIGH_ARP.captures(line) {
             c[1].parse().ok().map(|ip| (ip, normalise_mac(&c[2]), !c[2].contains("incomplete")))
-        } else if let Some(c) = NEIGH_PS.captures(line) {
+        } else if let Some(c) = NEIGH_PS.captures(line).or_else(|| NEIGH_WIN.captures(line)) {
             c[1].parse().ok().map(|ip| (ip, normalise_mac(&c[2]), true))
         } else if let Some(ip) = line.split_whitespace().next().and_then(|t| t.parse::<Ipv4Addr>().ok()) {
             // `ip neigh`：`IP dev IFACE [lladdr MAC] [router] STATE`
@@ -306,7 +309,7 @@ mod tests {
     /// 常數樣式都編得過（`util::static_regex` 的前提）。/ Every constant pattern compiles, which `util::static_regex` relies on.
     #[test]
     fn patterns_compile() {
-        for re in [&*IP_ADDR, &*IFCONFIG_HEAD, &*IFCONFIG_INET, &*PS_ADDR, &*NEIGH_ARP, &*NEIGH_PS] {
+        for re in [&*IP_ADDR, &*IFCONFIG_HEAD, &*IFCONFIG_INET, &*PS_ADDR, &*NEIGH_ARP, &*NEIGH_PS, &*NEIGH_WIN] {
             assert!(!re.as_str().is_empty());
         }
     }
@@ -354,6 +357,12 @@ mod tests {
         assert_eq!(n[0].mac.as_deref(), Some("00:11:22:33:44:05"));
         let ps = "192.168.0.1 AA-BB-CC-00-11-22\r\n192.168.0.255 FF-FF-FF-FF-FF-FF\r\n192.168.0.7 00-00-00-00-00-00\r\n";
         assert_eq!(parse_neighbours(ps).iter().map(|n| n.ip.to_string()).collect::<Vec<_>>(), vec!["192.168.0.1"]);
+        // Windows 的 `arp -a`（英文與中文介面；廣播、群播、介面標題列不算）。/ Windows' `arp -a` (English and Chinese;
+        // broadcast, multicast and the interface heading are not hosts).
+        let win = "\r\nInterface: 192.168.1.5 --- 0xb\r\n  Internet Address      Physical Address      Type\r\n  192.168.1.1           00-11-22-33-44-55     dynamic\r\n  192.168.1.255         ff-ff-ff-ff-ff-ff     static\r\n  224.0.0.22            01-00-5e-00-00-16     static\r\n\r\n介面: 10.0.0.4 --- 0x5\r\n  網際網路網址          實體位址              類型\r\n  10.0.0.9              aa-bb-cc-dd-ee-ff     動態\r\n";
+        let n = parse_neighbours(win);
+        assert_eq!(n.iter().map(|n| n.ip.to_string()).collect::<Vec<_>>(), vec!["192.168.1.1", "10.0.0.9"], "{n:?}");
+        assert_eq!(n[0].mac.as_deref(), Some("00:11:22:33:44:55"));
     }
 
     #[test]

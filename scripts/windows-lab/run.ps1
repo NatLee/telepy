@@ -423,6 +423,32 @@ Step 'CLI: every command on Windows' {
 }
 
 # ══ 筆電的 ssh config（PowerShell 指令）/ The laptop's ssh config (PowerShell commands) ══════════════════════════════
+Step 'LAN: a scan through a plain Windows account (no CIM: .NET interfaces, arp -a, .NET names)' {
+    # tpdev 是一般帳號：Get-NetIPAddress / Get-NetNeighbor（CIM）經 SSH 會被拒，以前這裡就是「找不到私有網路」。
+    # tpdev is a plain account: Get-NetIPAddress / Get-NetNeighbor (CIM) are refused over SSH, which used to end here
+    # as "could not find the device's private networks".
+    $r = TelepyRun @('lan', 'scan', 'win-lab', '--json', '--no-identify') 300
+    $at = $r.Out.IndexOf('{')
+    Must ($r.Code -eq 0 -and $at -ge 0) "lan scan failed:`n$($r.Out)"
+    $j = $r.Out.Substring($at) | ConvertFrom-Json
+    Must ($j.scan.phase -eq 'done' -and @($j.scan.networks).Count -gt 0) "no networks / not done:`n$($r.Out)"
+    # 同一台機器的鄰居表：裡面有掃描範圍內的動態項目，掃描結果就要有它和它的 MAC。/ The same machine's neighbour table:
+    # a dynamic entry inside the scanned networks must come back from the scan with its MAC.
+    # 類型那個字依語系而不同：不看它，只略過廣播與群播。/ The type word is in the system's language: ignored, only
+    # broadcast and multicast are skipped.
+    $mine = @(arp -a | ForEach-Object { if ($_ -match '^\s*(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f]{2}(-[0-9a-f]{2}){5})\s+\S+') { [pscustomobject]@{ Ip = $Matches[1]; Mac = $Matches[2] } } } | Where-Object { $_.Mac -notmatch '^(ff-ff-ff-ff-ff-ff|01-00-5e-)' })
+    $inScan = @($mine | Where-Object { $ip = $_.Ip; @($j.scan.networks) | Where-Object { $n, $bits = $_ -split '/'; $m = [uint32]0; if ([int]$bits) { $m = [uint32]([math]::Pow(2, 32) - [math]::Pow(2, 32 - [int]$bits)) }; $a = [BitConverter]::ToUInt32(([Net.IPAddress]::Parse($ip).GetAddressBytes()[3..0]), 0); $b = [BitConverter]::ToUInt32(([Net.IPAddress]::Parse($n).GetAddressBytes()[3..0]), 0); ($a -band $m) -eq ($b -band $m) } })
+    # 失敗時附上 tpdev 經 SSH 看到的 `arp -a` 與閘道（掃描讀的就是這些）。/ On failure, what tpdev sees over SSH (what
+    # the scan reads) comes with it.
+    $seen = { "--- arp -a as tpdev:`n$(& $Telepy exec win-lab@tpdev -- arp -a 2>&1 | Out-String)`n--- the server's LAN lines:`n$((Get-Content "$Logs\server.log" -ErrorAction SilentlyContinue | Select-String 'LAN scan' | Select-Object -Last 40) -join "`n")" }
+    foreach ($e in $inScan) {
+        $h = @($j.hosts) | Where-Object { $_.address -eq $e.Ip }
+        if (-not ([bool]$h -and "$($h.mac)" -eq ($e.Mac -replace '-', ':'))) { throw "the scan lost $($e.Ip) ($($e.Mac)) from the neighbour table:`n$($r.Out)`n$(& $seen)" }
+    }
+    if (-not $j.lan.gateway) { throw "no gateway:`n$($r.Out)`n$(& $seen)" }
+    "networks: $(@($j.scan.networks) -join ', '); hosts: $(@($j.hosts).Count); neighbours checked: $($inScan.Count)`n" + ((@($j.hosts) | ForEach-Object { "$($_.address) $($_.mac) $($_.hostname)" }) -join "`n")
+}
+
 Step 'SSH config: the PowerShell install command (Windows PowerShell 5.1), then ssh win-lab' {
     $cfg = Api Get "/tunnels/server/config/$($script:TunnelId)?username_ids=$($script:UsernameId)&transport=auto"
     $cfg | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 "$Lab\config.json"

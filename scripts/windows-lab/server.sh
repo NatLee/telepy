@@ -16,7 +16,7 @@ cp "$BIN_IN" "$D/bin/telepy-server" && chmod +x "$D/bin/telepy-server"
 export BIND_ADDR=127.0.0.1:18981 GATEWAY_ENABLED=true GATEWAY_BIND=127.0.0.1:24981 REVERSE_SERVER_SSH_PORT=24981
 export GATEWAY_HOST_KEYS_DIR=$D/hk SSH_IDENTITY=$D/keys/svc WEB_SERVICE_SSH_PUBKEY=$D/keys/svc.pub
 export DATA_DIR=$D/data LOG_ROOT=$LOGS/server SECRET_KEY=windows-lab SERVER_DOMAIN=127.0.0.1 PUBLIC_URL=http://127.0.0.1:18981
-export CARRIER_DIR=$D/carriers DEVICE_PROBE=false REMOTE_BROWSER_GC=0 LOG_LEVEL=info
+export CARRIER_DIR=$D/carriers DEVICE_PROBE=false REMOTE_BROWSER_GC=0 LOG_LEVEL=info,telepy_server::lan=debug
 
 T=$D/bin/telepy-server
 "$T" migrate
