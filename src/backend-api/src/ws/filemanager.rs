@@ -308,6 +308,14 @@ async fn open_backend(state: &AppState, target: &Target) -> Result<Backend, u16>
             tracing::warn!(error = format!("{e:#}"), "FileManager: the device did not answer the session open");
             return Err(crate::ssh::open::CLOSE_CODE);
         }
+        // 握了很久才失敗（裝置多半斷了）：exec 後備只會再等一次，照離線處理。馬上被拒的（認證、host key）照舊走 exec
+        // 後備，它的錯誤訊息會把原因顯示出來。/ A slow connect failure (the device most likely dropped): the exec fallback
+        // would only wait again, so offline. A quick refusal (authentication, host key) still goes to the exec fallback,
+        // whose error shows the reason.
+        Err(e) if crate::ssh::pool::slow_connect_failure(&e) => {
+            tracing::warn!(error = format!("{e:#}"), "FileManager: cannot connect to the device");
+            return Err(4005);
+        }
         Err(e) => tracing::warn!(error = format!("{e:#}"), "FileManager: native SFTP unavailable, falling back to exec"),
     }
     tracing::info!(%username, reverse_port, "FileManager: using the exec fallback");
