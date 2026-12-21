@@ -18,6 +18,8 @@ import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS } from "@/types/notification";
 import type { KeyDevice, UserKey } from "@/types/keys";
 import { deviceKeyError } from "@/lib/deviceKeyErrors";
+import { useOrderedList, type ListRead } from "@/hooks/useOrderedList";
+import { patchById, removeById, upsertById } from "@/lib/listItems";
 
 /** 金鑰可改的欄位(PATCH 只送有改的)。/ Editable key fields (PATCH sends only what changed). */
 export type KeyPatch = Partial<{ host_friendly_name: string; key: string; description: string; expires_at: string | null; group_ids: number[] }>;
@@ -51,7 +53,6 @@ export function useKeysPage() {
     const pathname = usePathname();
     const searchParams = useSearchParams();
 
-    const [keys, setKeys] = useState<UserKey[]>([]);
     const [devices, setDevices] = useState<KeyDevice[]>([]);
     const [loading, setLoading] = useState(true);
     /** 第一次載完了（金鑰與裝置都讀過一輪）。之前不知道有沒有金鑰、有沒有裝置。/ The first load finished (keys and devices were read once); before it nothing is known about either. */
@@ -60,28 +61,30 @@ export function useKeysPage() {
     const [pending, setPending] = useState<Set<string>>(new Set());
     const [syncing, setSyncing] = useState<Set<number>>(new Set());
 
-    // 金鑰清單的讀取照出發順序；存好一把金鑰時，之前發出的讀取都不算了（晚到的舊清單不會把新名稱蓋回去）。
-    // The key list's reads apply in the order they started; saving a key voids reads sent before (a late old list never
-    // puts the old name back).
-    const keyAnswers = useRef(freshness());
-    const fetchKeys = useCallback(async (): Promise<boolean> => {
-        const n = keyAnswers.current.take();
-        try {
+    // 金鑰清單照伺服器答案的順序（`useOrderedList`，#734）：新增 / 改 / 刪除是寫入，答案是「怎麼改那一把」，跟讀取一起排
+    // 順序——晚到的存檔回答曾把舊名稱蓋回去；新增的金鑰要在換版本之前就在清單上（群組清單會跟著重讀，它先看到新金鑰、金鑰
+    // 清單卻還沒有，群組編輯器曾以為它不存在而把它拿掉）。讀不到只有在之後沒有更新的答案時才說。
+    // The key list follows the order of the server's answers (`useOrderedList`, #734): adding / editing / deleting is a
+    // write whose answer is a change to that key, ordered with the reads — a late save answer once put the old name
+    // back; a new key must be in the list before the version changes (the group list re-reads with it, and seeing the
+    // new key before the key list did, the group editor took it for gone and removed it). A failed read is reported
+    // only while nothing newer was applied.
+    const keyList = useOrderedList<UserKey[]>({
+        initial: [],
+        auto: false,
+        read: async (): Promise<ListRead<UserKey[]>> => {
             const res = await apiFetch("/api/reverse/user/keys");
-            if (res.ok) {
-                const body = await res.json();
-                // 只有真的套用了才算讀到（被較新的取代 = 這次的內容沒用上）。/ Only an applied answer counts as read.
-                if (!keyAnswers.current.accept(n)) return false;
-                setKeys(body);
-                return true;
-            }
-            // 已經有更新的資料套用了，這次失敗就不必說。/ Something newer is already applied: no need to report this failure.
-            if (keyAnswers.current.wanted(n)) showError(t("keys.fetchFailed"));
-        } catch (e) {
-            if (keyAnswers.current.wanted(n)) showError(e instanceof Error ? e.message : t("keys.fetchFailed"));
-        }
-        return false;
-    }, [showError, t]);
+            if (!res.ok) return { ok: false };
+            // 200 但內容壞了：讀不到，不是「沒有金鑰」。/ A 200 with a broken body is a failure, not "no keys".
+            const body = await readJson<UserKey[]>(res);
+            return Array.isArray(body) ? { ok: true, list: body } : { ok: false };
+        },
+        onReadError: (error) => showError(error ?? t("keys.fetchFailed")),
+    });
+    const keys = keyList.data;
+    /** 讀金鑰清單；回答這次的答案有沒有真的放上畫面。/ Read the key list; answers whether this very answer was applied. */
+    const fetchKeys = keyList.loadApplied;
+    const { write: keysWrite } = keyList;
 
     // 矩陣的讀取也照出發順序：晚到的舊回應（例如變更前就發出的）不能把變更後的資料蓋回去。
     // The matrix's reads apply in the order they started: a late older answer (one sent before a change) cannot
@@ -190,43 +193,46 @@ export function useKeysPage() {
         async (k: NewKey): Promise<boolean> => {
             const end = sourceStore.begin();
             try {
-                const res = await apiFetch("/api/reverse/user/keys", {
-                    method: "POST",
-                    body: JSON.stringify({
-                        key: k.key.trim(),
-                        host_friendly_name: k.name.trim(),
-                        description: k.description,
-                        ...(k.expiresAt !== undefined ? { expires_at: k.expiresAt } : {}),
-                        ...(k.groupIds && k.groupIds.length > 0 ? { group_ids: k.groupIds } : {}),
-                    }),
-                });
-                const body = await readJson<UserKey>(res);
-                if (!res.ok || !body) {
-                    end(false);
-                    showError(responseError(res, body, t("keys.addFailed")));
-                    return false;
-                }
-                const failed: string[] = [];
-                for (const id of k.deviceIds) {
-                    try {
-                        await addToDevice(id, [body.id], false);
-                    } catch {
-                        failed.push(devices.find((d) => d.tunnel_id === id)?.host_friendly_name ?? String(id));
+                const added = await keysWrite<{ body: UserKey; failed: string[] } | null>(async () => {
+                    const res = await apiFetch("/api/reverse/user/keys", {
+                        method: "POST",
+                        body: JSON.stringify({
+                            key: k.key.trim(),
+                            host_friendly_name: k.name.trim(),
+                            description: k.description,
+                            ...(k.expiresAt !== undefined ? { expires_at: k.expiresAt } : {}),
+                            ...(k.groupIds && k.groupIds.length > 0 ? { group_ids: k.groupIds } : {}),
+                        }),
+                    });
+                    const body = await readJson<UserKey>(res);
+                    if (!res.ok || !body) {
+                        end(false);
+                        showError(responseError(res, body, t("keys.addFailed")));
+                        return { ok: false, value: null };
                     }
-                }
-                // 新的金鑰馬上放進清單（群組清單會先讀到它；清單還沒到，群組編輯器會以為它不存在而把它拿掉）。
-                // The new key goes into the list at once (the group list sees it first; without it the group editor took it
-                // for gone and removed it).
-                keyAnswers.current.reset();
-                setKeys((prev) => [...prev.filter((k) => k.id !== body.id), body]);
-                // 新增與放到各台算一筆寫入：全部做完才換一次版本（不然放五台就重讀五次）。
-                // Adding and placing count as one write: the version changes once at the end (not once per device).
+                    const failed: string[] = [];
+                    for (const id of k.deviceIds) {
+                        try {
+                            await addToDevice(id, [body.id], false);
+                        } catch {
+                            failed.push(devices.find((d) => d.tunnel_id === id)?.host_friendly_name ?? String(id));
+                        }
+                    }
+                    return { ok: true, change: (prev) => upsertById(prev, body), value: { body, failed } };
+                    // `fresh`：要重讀時等它讀完，版本才在新金鑰真的在清單上之後才換。/ `fresh`: when a re-read is due it is
+                    // awaited, so the version changes only once the new key really is listed.
+                }, { fresh: true });
+                if (!added) return false;
+                const { body, failed } = added;
+                // 新增與放到各台算一筆寫入：寫入完成時新金鑰已經在清單上（有更新的答案先到時，等重讀帶來），才換一次版本
+                // （不然放五台就重讀五次）。/ Adding and placing count as one write: when the write is done the new key is
+                // listed (or, when something newer came first, the re-read brings it), and only then does the version
+                // change once (not once per device).
                 end(true);
                 if (failed.length) showError(t("keys.addedButNotOn", { devices: failed.join(", ") }));
                 else if (body.device_of?.length) showSuccess(t("keys.addedAlsoDevice", { name: body.device_of.map((d) => d.name).join(", ") }));
                 else if (k.fromCli) showSuccess(t("keys.addedFromCli", { name: body.host_friendly_name }));
                 else showSuccess(k.deviceIds.length ? t("keys.addedAndQueued", { count: k.deviceIds.length }) : t("keys.added"));
-                await fetchKeys();
                 return true;
             } catch (e) {
                 end(false);
@@ -234,29 +240,30 @@ export function useKeysPage() {
                 return false;
             }
         },
-        [addToDevice, devices, fetchKeys, showError, showSuccess, t]
+        [addToDevice, devices, keysWrite, showError, showSuccess, t]
     );
 
     const deleteKey = useCallback(
         async (key: UserKey): Promise<boolean> => {
             const end = sourceStore.begin();
             try {
-                const res = await apiFetch(`/api/reverse/user/keys/${key.id}`, { method: "DELETE" });
-                end(res.ok);
-                if (!res.ok) {
-                    showError(t("keys.deleteFailed"));
-                    return false;
-                }
-                showSuccess(t("keys.deleted", { name: key.host_friendly_name }));
-                await fetchKeys();
-                return true;
+                return await keysWrite<boolean>(async () => {
+                    const res = await apiFetch(`/api/reverse/user/keys/${key.id}`, { method: "DELETE" });
+                    end(res.ok);
+                    if (!res.ok) {
+                        showError(t("keys.deleteFailed"));
+                        return { ok: false, value: false };
+                    }
+                    showSuccess(t("keys.deleted", { name: key.host_friendly_name }));
+                    return { ok: true, change: (prev) => removeById(prev, key.id), value: true };
+                });
             } catch (e) {
                 end(false);
                 showError(e instanceof Error ? e.message : t("keys.deleteFailed"));
                 return false;
             }
         },
-        [fetchKeys, showError, showSuccess, t]
+        [keysWrite, showError, showSuccess, t]
     );
 
     /**
@@ -268,49 +275,37 @@ export function useKeysPage() {
     const updateKey = useCallback(
         async (key: UserKey, patch: KeyPatch): Promise<KeyPatchErrors | null> => {
             const end = sourceStore.begin();
-            // 存檔的回答也照出發順序排：送出之前發出的讀取被它作廢（晚到的舊清單不能把舊名稱蓋回去）；送出之後才發、已經
-            // 套用的讀取比它新（可能帶著別的分頁更晚的修改），晚到的存檔回答就不能蓋過去（#661 後續）。
-            // The save's answer is ordered by when it was sent too: reads sent before it are voided by it (a late old list
-            // must not put the old name back), and a read sent after it and already applied is newer (it may carry a later
-            // edit from another tab), so a late save answer must not replace it (#661 follow-up).
-            const n = keyAnswers.current.take();
             try {
-                const res = await apiFetch(`/api/reverse/user/keys/${key.id}`, { method: "PATCH", body: JSON.stringify(patch) });
-                const body = await readJson<Record<string, unknown>>(res);
-                end(res.ok && !!body);
-                if (res.ok && body) {
-                    if (keyAnswers.current.accept(n)) setKeys((prev) => prev.map((k) => (k.id === key.id ? (body as unknown as UserKey) : k)));
-                    // 還在路上的讀取全部作廢：存檔途中發出的讀取可能讀到存檔之前的資料，晚到就會把新名稱蓋回去。之後一律重讀：
-                    // 被作廢的可能是別處變更引起的重讀，它要帶的變更還沒讀到；存檔回答沒套用時，畫面要的也是伺服器現在的樣子。
-                    // Void every read still on its way: one sent while the save was in flight may have read the data from
-                    // before it, and arriving late it would put the old name back. Then always read again: a voided read may
-                    // have been a re-read for a change elsewhere, still unread; and when the save's answer was not applied,
-                    // the page wants the server as it is now.
-                    keyAnswers.current.reset();
-                    void fetchKeys();
-                    showSuccess(t("keys.updated"));
-                    return null;
-                }
-                const errors: KeyPatchErrors = {};
-                for (const field of ["host_friendly_name", "key", "description", "expires_at"] as const) {
-                    const v = body?.[field];
-                    const msg = Array.isArray(v) ? String(v[0] ?? "") : typeof v === "string" ? v : "";
-                    if (!msg) continue;
-                    errors[field] =
-                        field === "key" && msg.includes("already exists") ? t("keys.keyTaken")
-                            : field === "key" && msg.includes("already used by a tunnel") ? t("keys.keyUsedElsewhere")
-                                : msg;
-                }
-                if (Object.keys(errors).length) return errors;
-                showError(responseError(res, body, t("keys.updateFailed")));
-                return {};
+                return await keysWrite<KeyPatchErrors | null>(async () => {
+                    const res = await apiFetch(`/api/reverse/user/keys/${key.id}`, { method: "PATCH", body: JSON.stringify(patch) });
+                    const body = await readJson<Record<string, unknown>>(res);
+                    end(res.ok && !!body);
+                    if (res.ok && body) {
+                        showSuccess(t("keys.updated"));
+                        const saved = body as unknown as UserKey;
+                        return { ok: true, change: (prev) => patchById(prev, key.id, saved), value: null };
+                    }
+                    const errors: KeyPatchErrors = {};
+                    for (const field of ["host_friendly_name", "key", "description", "expires_at"] as const) {
+                        const v = body?.[field];
+                        const msg = Array.isArray(v) ? String(v[0] ?? "") : typeof v === "string" ? v : "";
+                        if (!msg) continue;
+                        errors[field] =
+                            field === "key" && msg.includes("already exists") ? t("keys.keyTaken")
+                                : field === "key" && msg.includes("already used by a tunnel") ? t("keys.keyUsedElsewhere")
+                                    : msg;
+                    }
+                    if (Object.keys(errors).length) return { ok: false, value: errors };
+                    showError(responseError(res, body, t("keys.updateFailed")));
+                    return { ok: false, value: {} };
+                });
             } catch (e) {
                 end(false);
                 showError(e instanceof Error ? e.message : t("keys.updateFailed"));
                 return {};
             }
         },
-        [fetchKeys, showError, showSuccess, t]
+        [keysWrite, showError, showSuccess, t]
     );
 
     /** 勾選 / 取消：把我的金鑰放進或移出某台裝置的清單。/ Put a key on, or take it off, a device's list. */

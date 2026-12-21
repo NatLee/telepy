@@ -2,10 +2,13 @@
  * 網站設定 → 登入 → 單一登入：身分提供者清單、新增 / 修改 / 刪除、discovery 檢查與試登入（`/api/site/oidc*`）。
  * Site settings → Sign-in → single sign-on: the providers, create / change / delete, the discovery check and the
  * test sign-in (`/api/site/oidc*`).
+ * 每個寫入都回整份清單，照答案的順序套用（`useOrderedList`，#734）。/ Every write answers the whole list, applied in the
+ * order of the answers (`useOrderedList`, #734).
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback } from "react";
+import { useOrderedList } from "@/hooks/useOrderedList";
 import { apiFetch, readJson, responseError } from "@/lib/api";
-import { rememberSsoButtons } from "@/hooks/useSignInLook";
+import { refreshSignInLook } from "@/hooks/useSignInLook";
 import { useI18n } from "@/lib/i18n";
 import type { GroupRule, ScimGroupsAs } from "@/lib/sso";
 import { useToast } from "@/components/ui/Toast";
@@ -111,50 +114,54 @@ function fieldErrors(data: unknown): FieldErrors | null {
     return Object.keys(out).length ? out : null;
 }
 
+/** 看得懂的清單，否則 null（200 但內容壞了不能變成空清單）。/ A list that makes sense, else null (a 200 with a broken
+ *  body must never become an empty list). */
+function asList(data: OidcList | null): OidcList | null {
+    return data && Array.isArray(data.providers) ? data : null;
+}
+
+/**
+ * 提供者變了：登入頁的按鈕跟著重問（不管這個設定頁還在不在；這個瀏覽器登出後馬上看得到）。
+ * The providers changed: the sign-in page's buttons are asked again (whether or not this settings page is still
+ * there; seen right after signing out in this browser).
+ */
+function providersChanged() {
+    refreshSignInLook();
+}
+
 export function useOidcProviders() {
     const { t } = useI18n();
     const { showSuccess, showError } = useToast();
-    const [list, setList] = useState<OidcList | null>(null);
-    const [failed, setFailed] = useState(false);
-
-    const apply = useCallback((data: OidcList) => {
-        setList(data);
-        // 登入頁的按鈕跟著換（這個瀏覽器登出後馬上看得到）。/ Keep this browser's sign-in buttons in step.
-        rememberSsoButtons(data.providers.filter((p) => p.enabled).map((p) => ({ slug: p.slug, name: p.name })));
-    }, []);
-
-    // 打開時讀一次（promise 串起來，不在 effect 裡直接 setState）。/ Read once on mount (a promise chain).
-    useEffect(() => {
-        let alive = true;
-        apiFetch("/api/site/oidc")
-            .then(async (res) => (res.ok ? await readJson<OidcList>(res) : null))
-            .then((data) => {
-                if (!alive) return;
-                if (data) setList(data);
-                setFailed(!data);
-            })
-            .catch(() => alive && setFailed(true));
-        return () => {
-            alive = false;
-        };
-    }, []);
+    // 讀不到時 `failed`，直到有答案放上畫面（讀到的，或寫入的）。/ A failed read sets `failed` until an answer is put
+    // on screen (a read's or a write's).
+    const providers = useOrderedList<OidcList | null>({
+        initial: null,
+        read: async () => {
+            const res = await apiFetch("/api/site/oidc");
+            const data = res.ok ? asList(await readJson<OidcList>(res)) : null;
+            return data ? { ok: true, list: data } : { ok: false };
+        },
+    });
+    const { load, write, failed } = providers;
+    const list = providers.data;
 
     /** 存檔：成功回 null，欄位錯誤回那些錯誤。/ Save: null on success, else the field errors. */
     const save = useCallback(
-        async (id: number | null, draft: ProviderDraft): Promise<FieldErrors | null> => {
-            const res = await apiFetch(id ? `/api/site/oidc/${id}` : "/api/site/oidc", { method: id ? "PATCH" : "POST", body: JSON.stringify(draft) });
-            const data = await readJson<OidcList>(res);
-            if (res.ok && data) {
-                apply(data);
-                showSuccess(t(id ? "sso.admin.saved" : "sso.admin.added", { name: draft.name }));
-                return null;
-            }
-            const errors = fieldErrors(data);
-            if (errors) return errors;
-            showError(responseError(res, data, t("sso.admin.saveFailed")));
-            return {};
-        },
-        [apply, showError, showSuccess, t]
+        (id: number | null, draft: ProviderDraft): Promise<FieldErrors | null> =>
+            write<FieldErrors | null>(async () => {
+                const res = await apiFetch(id ? `/api/site/oidc/${id}` : "/api/site/oidc", { method: id ? "PATCH" : "POST", body: JSON.stringify(draft) });
+                const data = await readJson<OidcList>(res);
+                if (res.ok) {
+                    providersChanged();
+                    showSuccess(t(id ? "sso.admin.saved" : "sso.admin.added", { name: draft.name }));
+                    return { ok: true, list: asList(data), value: null };
+                }
+                const errors = fieldErrors(data);
+                if (errors) return { ok: false, value: errors };
+                showError(responseError(res, data, t("sso.admin.saveFailed")));
+                return { ok: false, value: {} };
+            }),
+        [write, showError, showSuccess, t]
     );
 
     /**
@@ -164,30 +171,37 @@ export function useOidcProviders() {
      * backend answers 409 `would_lock_out`: the accounts come back so the page can ask, then it sends `confirm_lock_out`.
      */
     const toggle = useCallback(
-        async (p: OidcProvider, enabled: boolean, confirmLockOut = false): Promise<LockOut | null> => {
-            const res = await apiFetch(`/api/site/oidc/${p.id}`, { method: "PATCH", body: JSON.stringify(confirmLockOut ? { enabled, confirm_lock_out: true } : { enabled }) });
-            const data = await readJson<OidcList & LockOutBody>(res);
-            if (res.ok && data) apply(data);
-            else if (res.status === 409 && data?.code === "would_lock_out") return lockOutOf(data);
-            else showError(responseError(res, data, t("sso.admin.saveFailed")));
-            return null;
-        },
-        [apply, showError, t]
+        (p: OidcProvider, enabled: boolean, confirmLockOut = false): Promise<LockOut | null> =>
+            write<LockOut | null>(async () => {
+                const res = await apiFetch(`/api/site/oidc/${p.id}`, { method: "PATCH", body: JSON.stringify(confirmLockOut ? { enabled, confirm_lock_out: true } : { enabled }) });
+                const data = await readJson<OidcList & LockOutBody>(res);
+                if (res.ok) {
+                    providersChanged();
+                    return { ok: true, list: asList(data), value: null };
+                }
+                if (res.status === 409 && data?.code === "would_lock_out") return { ok: false, value: lockOutOf(data) };
+                showError(responseError(res, data, t("sso.admin.saveFailed")));
+                return { ok: false, value: null };
+            }),
+        [write, showError, t]
     );
 
     /** 刪除提供者；只靠它登入的人還在 → 409，回傳那些帳號（不能硬刪）。/ Delete; 409 names who would be locked out. */
     const remove = useCallback(
-        async (p: OidcProvider): Promise<LockOut | null> => {
-            const res = await apiFetch(`/api/site/oidc/${p.id}`, { method: "DELETE" });
-            const data = await readJson<OidcList & LockOutBody>(res);
-            if (res.ok && data) {
-                apply(data);
-                showSuccess(t("sso.admin.removed", { name: p.name }));
-            } else if (res.status === 409 && data?.code === "would_lock_out") return lockOutOf(data);
-            else showError(responseError(res, data, t("sso.admin.saveFailed")));
-            return null;
-        },
-        [apply, showError, showSuccess, t]
+        (p: OidcProvider): Promise<LockOut | null> =>
+            write<LockOut | null>(async () => {
+                const res = await apiFetch(`/api/site/oidc/${p.id}`, { method: "DELETE" });
+                const data = await readJson<OidcList & LockOutBody>(res);
+                if (res.ok) {
+                    providersChanged();
+                    showSuccess(t("sso.admin.removed", { name: p.name }));
+                    return { ok: true, list: asList(data), value: null };
+                }
+                if (res.status === 409 && data?.code === "would_lock_out") return { ok: false, value: lockOutOf(data) };
+                showError(responseError(res, data, t("sso.admin.saveFailed")));
+                return { ok: false, value: null };
+            }),
+        [write, showError, showSuccess, t]
     );
 
     const discover = useCallback(async (issuer: string): Promise<Discovery | { fieldError: string }> => {
@@ -211,27 +225,35 @@ export function useOidcProviders() {
 
     /** 重抓清單（SCIM 權杖換了之後）。/ Reload the list (after a SCIM token change). */
     const refresh = useCallback(async () => {
-        const res = await apiFetch("/api/site/oidc");
-        const data = await readJson<OidcList>(res);
-        if (res.ok && data) apply(data);
-    }, [apply]);
+        await load();
+    }, [load]);
 
     /** 建立 / 換掉 SCIM 權杖（回原始回應，讓呼叫的人處理「確認是你」）。/ Make a SCIM token (raw response: the caller handles reauth). */
     const createScimToken = useCallback(
-        (p: OidcProvider, reauth: unknown) => apiFetch(`/api/site/oidc/${p.id}/scim-token`, { method: "POST", body: JSON.stringify({ reauth: reauth ?? null }) }),
-        []
+        // 一次寫入（清單上的 SCIM 狀態會變）；回答只有新權杖，所以清單照規則重讀。回應的內容留給呼叫的人讀。
+        // A write (the list's SCIM state changes); its answer is only the new token, so the rule reads the list again.
+        // The response body is left for the caller to read.
+        (p: OidcProvider, reauth: unknown): Promise<Response> =>
+            write<Response>(async () => {
+                const res = await apiFetch(`/api/site/oidc/${p.id}/scim-token`, { method: "POST", body: JSON.stringify({ reauth: reauth ?? null }) });
+                return { ok: res.ok, value: res };
+            }),
+        [write]
     );
 
     const removeScimToken = useCallback(
-        async (p: OidcProvider) => {
-            const res = await apiFetch(`/api/site/oidc/${p.id}/scim-token`, { method: "DELETE" });
-            const data = await readJson<OidcList>(res);
-            if (res.ok && data) {
-                apply(data);
-                showSuccess(t("scim.removed"));
-            } else showError(responseError(res, data, t("sso.admin.saveFailed")));
-        },
-        [apply, showError, showSuccess, t]
+        (p: OidcProvider): Promise<void> =>
+            write<void>(async () => {
+                const res = await apiFetch(`/api/site/oidc/${p.id}/scim-token`, { method: "DELETE" });
+                const data = await readJson<OidcList>(res);
+                if (res.ok) {
+                    showSuccess(t("scim.removed"));
+                    return { ok: true, list: asList(data), value: undefined };
+                }
+                showError(responseError(res, data, t("sso.admin.saveFailed")));
+                return { ok: false, value: undefined };
+            }),
+        [write, showError, showSuccess, t]
     );
 
     return { list, failed, save, toggle, remove, discover, test, refresh, createScimToken, removeScimToken };

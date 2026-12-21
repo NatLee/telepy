@@ -10,6 +10,7 @@ import { useSyncExternalStore } from "react";
 import { DEFAULT_LOOK, effectiveGoogleClientId, parseSignInLook, type SignInLook } from "@/lib/signinLook";
 import type { RegistrationMode } from "@/lib/registration";
 import type { SsoButton } from "@/lib/sso";
+import { freshness } from "@/lib/freshness";
 
 const STORAGE_KEY = "telepy.signinLook";
 const listeners = new Set<() => void>();
@@ -24,6 +25,12 @@ let asked = false;
 let answered = false;
 /** 伺服器最後一次回答的時間（毫秒）。/ When the server last answered, in ms. */
 let answeredAt = 0;
+/**
+ * 每次問都取號，只放最新的回答：連按兩次開關會問兩次，舊的回答晚到曾把剛關掉的提供者按鈕放回快取。
+ * Each ask takes a number and only the newest answer is published: two quick toggles ask twice, and the older answer
+ * arriving late once put a provider just switched off back into the cache.
+ */
+const answers = freshness();
 
 function readCache(): SignInLook | null {
     try {
@@ -65,11 +72,17 @@ function publish(next: SignInLook, fromServer = false) {
  */
 async function ask() {
     const base = process.env.NEXT_PUBLIC_API_BASE || "";
+    const n = answers.take();
     try {
         const res = await fetch(`${base}/api/auth/sign-in-page`, { cache: "no-store" });
         const look = res.ok ? parseSignInLook(await res.json().catch(() => null)) : null;
+        // 之後問的已經先回答了：這個舊的不放。/ A later ask already answered: this older one is dropped.
+        if (!answers.accept(n)) return;
         publish(look ?? DEFAULT_LOOK, true);
     } catch {
+        // 失敗的這次也佔住它的位置：比它早問的答案晚到，也不能把更舊的樣子放回去。/ A failed ask still takes its place:
+        // an answer to an earlier ask, arriving later, must not put an older look back.
+        if (!answers.accept(n)) return;
         publish(current ?? DEFAULT_LOOK, true);
     }
 }

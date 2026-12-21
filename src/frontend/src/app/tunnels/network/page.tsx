@@ -94,12 +94,17 @@ function NetworkInner() {
     // `n` 每次要求都 +1，讓同一台主機的面板也會切到要求的分頁。/ `n` bumps per request so an open panel switches tabs too.
     const [openHost, setOpenHost] = useState<{ tunnelId: number; hostId: number; tab: HostPanelTab; n: number } | null>(null);
     const searchRef = useRef<HTMLInputElement>(null);
-    const [scanFor, setScanFor] = useState<number | null>(null);
+    // 掃描 / 排程對話框開在哪台裝置（`n` = 第幾次打開，晚到的成功只關自己那一次）。/ Where the scan / schedule dialog is
+    // open (`n` = which opening, so a late success closes only its own).
+    const [scanning, setScanning] = useState<{ tunnelId: number; n: number } | null>(null);
     // 「怎麼運作」：一開就是面板裡那台主機。/ "How it works", opening on the panel's host.
     const [infoOpen, setInfoOpen] = useState(false);
-    const [addFor, setAddFor] = useState<number | null>(null);
-    // 從 IP 地圖點空位：預先填好的位址。/ The address pre-filled from a free cell on the IP map.
-    const [addAddress, setAddAddress] = useState<string | undefined>(undefined);
+    // 「新增主機」開在哪台裝置（`address` = 從 IP 地圖點空位預先填好的位址；`n` = 第幾次打開，晚到的成功只關自己那一次）。
+    // Where "Add host" is open (`address` = pre-filled from a free cell on the IP map; `n` = which opening, so a late
+    // success closes only its own).
+    const [adding, setAdding] = useState<{ tunnelId: number; address?: string; n: number } | null>(null);
+    // 打開的次數一直往上數（關掉再開也不會重用號碼）。/ Openings are counted up for good (a number is never reused after closing).
+    const opened = useRef(0);
     // 「上次掃描變了什麼」開在哪台裝置。/ The device whose "what changed" dialog is open.
     const [changesFor, setChangesFor] = useState<number | null>(null);
     const panelRef = useRef<HTMLElement>(null);
@@ -109,14 +114,23 @@ function NetworkInner() {
     // 面板拿最新的資料（掃描 / 編輯後會更新）。/ The panel reads the latest data.
     const hostTunnel = useMemo(() => (openHost ? allTunnels.find((x) => x.id === openHost.tunnelId) ?? null : null), [allTunnels, openHost]);
     const host = useMemo(() => hostTunnel?.hosts.find((h) => h.id === openHost?.hostId) ?? null, [hostTunnel, openHost]);
-    const scanTunnel = allTunnels.find((x) => x.id === scanFor) ?? null;
-    const addTunnel = allTunnels.find((x) => x.id === addFor) ?? null;
+    const scanTunnel = allTunnels.find((x) => x.id === scanning?.tunnelId) ?? null;
+    const addTunnel = allTunnels.find((x) => x.id === adding?.tunnelId) ?? null;
+    // 只關「這一次」打開的：存好或刪掉的回答晚到時，使用者可能已經開了別的。/ Close only this opening: a save or delete
+    // answering late may find something else opened since.
+    const addN = adding?.n;
+    const scanN = scanning?.n;
+    const closeScan = useCallback(() => setScanning((prev) => (prev && prev.n === scanN ? null : prev)), [scanN]);
+    const closeAdd = useCallback(() => setAdding((prev) => (prev && prev.n === addN ? null : prev)), [addN]);
+    const hostN = openHost?.n;
+    const closeHost = useCallback(() => setOpenHost((prev) => (prev && prev.n === hostN ? null : prev)), [hostN]);
     const changesTunnel = allTunnels.find((x) => x.id === changesFor) ?? null;
 
     // 主機被刪掉（或沒權限了）時 `host` 是 null，面板自然不顯示。/ A vanished host simply renders no panel.
     const { remember } = recent;
     const onOpenHost = useCallback((h: LanHost, tab: HostPanelTab = "terminal") => {
-        setOpenHost((prev) => ({ tunnelId: h.tunnel_id, hostId: h.id, tab, n: (prev?.n ?? 0) + 1 }));
+        opened.current += 1;
+        setOpenHost({ tunnelId: h.tunnel_id, hostId: h.id, tab, n: opened.current });
         remember(h.tunnel_id, h.id);
         // 窄螢幕面板在樹上方：捲過去。/ On narrow screens the panel sits above the tree: bring it into view.
         requestAnimationFrame(() => panelRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }));
@@ -207,11 +221,12 @@ function NetworkInner() {
     ];
     const onScan = (tn: TopologyTunnel, schedule = false) => {
         setScanSchedule(schedule);
-        setScanFor(tn.id);
+        opened.current += 1;
+        setScanning({ tunnelId: tn.id, n: opened.current });
     };
     const onAdd = (tn: TopologyTunnel, address?: string) => {
-        setAddAddress(address);
-        setAddFor(tn.id);
+        opened.current += 1;
+        setAdding({ tunnelId: tn.id, address, n: opened.current });
     };
     // 搜尋時地圖上符合的主機（沒在搜尋 = null，全部照常）。/ Hosts the search matches, for the map (null = no search).
     const mapMatches = useMemo(() => (query.trim() ? new Set(tunnels.flatMap((x) => x.hosts.map((h) => h.id))) : null), [query, tunnels]);
@@ -278,7 +293,7 @@ function NetworkInner() {
                             sessions={terms.sessions}
                             initialTab={openHost?.tab}
                             tabRequest={openHost?.n}
-                            onClose={() => setOpenHost(null)}
+                            onClose={closeHost}
                             onNavigate={() => remember(hostTunnel.id, host.id)}
                             onOpenTerminal={onOpenTerminal}
                             onOpenWeb={(req) => openWeb(req.tunnel, req.host, req.url, req.deviceUser)}
@@ -453,9 +468,9 @@ function NetworkInner() {
                 confirmText={t("network.web.replaceConfirm")}
             />
             <NetworkInfoDialog isOpen={infoOpen} onClose={() => setInfoOpen(false)} tunnels={allTunnels} startTunnel={hostTunnel ?? (focusTunnel !== null ? allTunnels.find((x) => String(x.id) === focusTunnel) ?? null : null)} startHost={host} isOnline={actions.isOnline} />
-            <ScanDialog tunnel={scanTunnel} onClose={() => setScanFor(null)} startScan={actions.startScan} saveSchedule={actions.saveSchedule} focusSchedule={scanSchedule} />
+            <ScanDialog tunnel={scanTunnel} onClose={closeScan} startScan={actions.startScan} saveSchedule={actions.saveSchedule} focusSchedule={scanSchedule} />
             <ScanChangesDialog tn={changesTunnel} onClose={() => setChangesFor(null)} onPickHost={(h) => onOpenHost(h)} />
-            <AddHostDialog tunnel={addTunnel} address={addAddress} onClose={() => setAddFor(null)} addHost={actions.addHost} />
+            <AddHostDialog tunnel={addTunnel} address={adding?.address} onClose={closeAdd} addHost={actions.addHost} />
         </div>
     );
 }
