@@ -32,7 +32,7 @@ export const deviceInstall: Record<keyof typeof source, string> = {
     "deviceInstall.renameButton": "在裝置上改名",
     "deviceInstall.renamedLabel": "改名",
     "deviceInstall.renamedValue": "原本是 {old}，{time}",
-    "deviceInstall.windows": "Windows 上 Telepy 還無法列出是什麼在跑這條通道。Telepy 腳本在那裡裝的東西沒有用任何人的名字命名。",
+    "deviceInstall.windows": "Windows 上 Telepy 會列出是什麼在跑這條通道，但不會改名或整理。Telepy 加入時在那裡裝的東西都以安裝代號命名。",
     "deviceInstall.nothingFound": "在裝置的登入帳號上沒找到跑這條通道的東西。",
     "deviceInstall.surveying": "正在查看裝置…",
     "deviceInstall.notYet": "還沒檢查過。",

@@ -58,6 +58,8 @@ export const join = {
     "join.rejoin.unknown": "Not surveyed yet: Telepy has not looked at what runs there.",
     "join.rejoin.level.system": "A system service: run the command as root",
     "join.rejoin.level.user": "A user service",
+    "join.rejoin.level.systemWindows": "Set up for the whole computer: run the command as administrator",
+    "join.rejoin.level.userWindows": "Set up for your account only",
     "join.rejoin.stepsLabel": "Rejoin progress",
     "join.rejoin.step.run": "Run the command on the device",
     "join.rejoin.step.runHint": "Copy the line above and paste it into a terminal on the device itself.",

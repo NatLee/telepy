@@ -78,12 +78,17 @@ impl Names {
     pub fn description(&self) -> String {
         format!("Telepy reverse tunnel {}", self.id)
     }
+    /// Windows 加入時的「登入時啟動」值名稱（`HKCU\…\Run`；`join_install.ps1` 的 `$runName`，測試比對兩邊）。
+    /// The Run value a Windows join writes (`$runName` in `join_install.ps1`; a test compares the two).
+    pub fn run_value(&self) -> String {
+        format!("Telepy tunnel {}", self.id)
+    }
     /// 這個名稱（unit、label、路徑、指令列）是不是用這個代號取的。/ Was this name (unit, label, path, command) made from the id.
     pub fn owns(&self, name: &str) -> bool {
         // 登入名稱 `<gateway 使用者>-<代號>@`：GATEWAY_USER 不叫 telepy 時，沒有載體的 dbclient 指令列只剩這個帶著代號。
         // The login `<gateway user>-<id>@`: with a GATEWAY_USER other than telepy, it is all a carrier-less dbclient
         // line has of the id.
-        name.contains(&self.base()) || name.contains(&self.launchd_label()) || name.contains(&format!("-{}@", self.id))
+        name.contains(&self.base()) || name.contains(&self.launchd_label()) || name.contains(&format!("-{}@", self.id)) || name.ends_with(&format!("\\{}", self.run_value()))
     }
 }
 
@@ -103,6 +108,18 @@ mod tests {
         for bad in ["", "abc", "ABCDEFGH", "abcd efg", "abc-defg", "abcdefgh/", "a".repeat(17).as_str()] {
             assert!(!is_id(bad), "{bad}");
         }
+    }
+
+    /// Windows 加入的 Run 值是這條隧道的（名稱與 `join_install.ps1` 同一個寫法）。/ A Windows join's Run value is the
+    /// tunnel's own (the name written the same way as in `join_install.ps1`).
+    #[test]
+    fn a_windows_joins_run_value_is_its_own() {
+        let n = Names::new("k7m2q9xd");
+        assert!(n.owns(r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Run\Telepy tunnel k7m2q9xd"));
+        assert!(!n.owns(r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Run\Telepy tunnel k7m2q9xd2"));
+        assert!(!n.owns(r"HKCU:\Software\Microsoft\Windows\CurrentVersion\Run\Telepy tunnel abcdefgh"));
+        let join = include_str!("../../templates/join_install.ps1");
+        assert!(join.contains(r#"$runName = "Telepy tunnel $installId""#), "join_install.ps1 names its Run value another way");
     }
 
     #[test]

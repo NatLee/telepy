@@ -853,6 +853,24 @@ Step 'Device keys: the shared administrators file on real Windows (a second admi
     "after the demotion: $moved; tpadm2 logs in with the key from $own"
 }
 
+Step 'Device install (Windows): the survey lists an administrator''s join (boot task) as its own, nothing to rename or tidy' {
+    Must ([bool]$script:JoinAdminId) 'no tunnel from the administrator''s join'
+    $v = $null
+    $script:SurveyErr = ''
+    try {
+        WaitFor 'the survey' 90 { try { $script:Survey = Api Post "/api/reverse/server/$($script:JoinAdminId)/device-install/survey"; 'done' } catch { $script:SurveyErr = "$_"; $null } } | Out-Null
+    } catch { throw "$_`nlast answer: $script:SurveyErr" }
+    $v = $script:Survey
+    $v | ConvertTo-Json -Depth 8 | Set-Content "$Logs\device-install-survey.json"
+    $seen = (@($v.parts) | ForEach-Object { '{0} {1} {2} private={3}' -f $_.kind, $_.what, $_.name, $_.private }) -join "`n"
+    Must (-not $v.survey_error) "survey error: $($v.survey_error)"
+    Must ([bool](@($v.parts) | Where-Object { $_.what -eq 'task' -and $_.private })) "the boot task is not listed as the tunnel's own:`n$seen"
+    Must (-not (@($v.parts) | Where-Object { $_.kind -eq 'service' -and -not $_.private })) "a service not named after the install id:`n$seen"
+    Must ($v.rename.blocker -eq 'nothing_to_rename') "rename: $($v.rename.blocker)`n$seen"
+    Must ($v.tidy.blocker -eq 'nothing_extra') "tidy: $($v.tidy.blocker)`n$seen"
+    "install id $($v.install_id); rename $($v.rename.blocker); tidy $($v.tidy.blocker); switch $($v.switch.blocker)`n$seen"
+}
+
 Step 'Join (Windows): deleting the administrator''s tunnel removes its task and launcher' {
     Must ([bool]$script:JoinAdminId) 'no tunnel from the administrator''s join'
     $r = Api Delete "/api/reverse/server/keys/$($script:JoinAdminId)?remove_device_keys=true&remove_service=true"

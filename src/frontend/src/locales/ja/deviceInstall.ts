@@ -32,7 +32,7 @@ export const deviceInstall: Record<keyof typeof source, string> = {
     "deviceInstall.renameButton": "デバイス上で名前を変更",
     "deviceInstall.renamedLabel": "名前の変更",
     "deviceInstall.renamedValue": "{old} から、{time}",
-    "deviceInstall.windows": "Windows では、トンネルを動かしているものをまだ一覧できません。Telepy のスクリプトがそこに入れるものに人の名前は付きません。",
+    "deviceInstall.windows": "Windows では、トンネルを動かしているものを一覧しますが、名前の変更や整理はしません。Telepy の参加で入れるものはインストール ID で名前が付きます。",
     "deviceInstall.nothingFound": "デバイスのログインアカウントに、このトンネルを動かしているものは見つかりませんでした。",
     "deviceInstall.surveying": "デバイスを確認しています…",
     "deviceInstall.notYet": "まだ確認していません。",

@@ -223,13 +223,29 @@ fn platform_of(a: &AccountResult) -> (bool, bool) {
     (root, is_root_account)
 }
 
+/// Windows 不自動改名；但 Windows 的加入本來就用代號取名（排程工作、Run 值、啟動腳本），找到的全是這條通道自己的就是
+/// 「沒有要改的」，不是「只列出來」。/ Windows is never renamed automatically; but a Windows join names everything
+/// after the install id (task, Run value, launcher), so when everything found is this tunnel's own there is nothing to
+/// rename rather than "listed only".
+fn windows_rename(accounts: &[AccountResult], names: &Names) -> Blocker {
+    let parts = parts(accounts, names);
+    let services: Vec<&Part> = parts.iter().filter(|p| p.kind == "service").collect();
+    // 一個都沒找到不算「都是自己的」（例如換連線方式用的探測代號）。/ Nothing found is not "all its own" (e.g. the
+    // probe id switching plans with).
+    if !services.is_empty() && services.iter().all(|p| p.private) {
+        Blocker::NothingToRename
+    } else {
+        Blocker::Windows
+    }
+}
+
 /// 從盤點結果排出改名計畫。/ Plan the rename from a survey.
 pub fn plan(accounts: &[AccountResult], names: &Names) -> Result<Plan, Blocker> {
     if accounts.is_empty() || accounts.iter().all(|a| a.platform.is_none()) {
         return Err(Blocker::NotSurveyed);
     }
     if accounts.iter().any(|a| a.platform == Some(Platform::Windows)) {
-        return Err(Blocker::Windows);
+        return Err(windows_rename(accounts, names));
     }
     if !extra_services(&parts(accounts, names)).is_empty() {
         return Err(Blocker::Extra);

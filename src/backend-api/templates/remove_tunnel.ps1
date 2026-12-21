@@ -9,6 +9,8 @@ $TunnelPort = ${t_port}
 $TunnelKey = ${t_key}
 $GatewayPort = '${t_gw_port}'
 $GatewayKeys = @(${t_gw_keys})
+# survey = only list what runs this tunnel ('found' lines); nothing is removed, stopped or scheduled.
+$Survey = ${t_survey}
 
 function Out-Telepy([string]$Kind, [string]$What, [string]$Detail) {
     Write-Output ('TELEPY|{0}|{1}|{2}' -f $Kind, $What, ($Detail -replace '[\r\n]+', ' '))
@@ -130,9 +132,9 @@ $Stop = New-Object System.Collections.Generic.List[string]
 $Late = New-Object System.Collections.Generic.List[string]
 $Pids = New-Object System.Collections.Generic.List[string]
 $Scripts = New-Object System.Collections.Generic.List[string]
-function Add-Stop([string]$Line, [string]$What, [string]$Detail) { $Stop.Add($Line); Out-Telepy 'scheduled' $What $Detail }
+function Add-Stop([string]$Line, [string]$What, [string]$Detail) { if ($Survey) { return }; $Stop.Add($Line); Out-Telepy 'scheduled' $What $Detail }
 function Remove-TelepyFile([string]$Path, [string]$What) {
-    if (-not (Test-Path -LiteralPath $Path)) { return }
+    if ($Survey -or -not (Test-Path -LiteralPath $Path)) { return }
     Remove-Item -LiteralPath $Path -Force
     if (Test-Path -LiteralPath $Path) { Out-Telepy 'needs_root' $What ('Remove-Item -Force {0}  (as Administrator)' -f (Quote $Path)) }
     else { Out-Telepy 'removed' $What $Path }
@@ -232,7 +234,7 @@ foreach ($p in $Procs) {
     if (-not $hit) { continue }
     Out-Telepy 'found' 'process' ('{0} {1}' -f $p.ProcessId, $cl)
     # Stopped only if it is still the same process then (a PID can be reused): its start time must be readable.
-    if (-not $p.Start) { Out-Telepy 'needs_root' 'process' ('Stop-Process -Id {0} -Force  (its start time could not be read, so Telepy did not stop it)' -f $p.ProcessId); continue }
+    if (-not $p.Start) { if (-not $Survey) { Out-Telepy 'needs_root' 'process' ('Stop-Process -Id {0} -Force  (its start time could not be read, so Telepy did not stop it)' -f $p.ProcessId) }; continue }
     $Pids.Add(('{0}:{1}' -f $p.ProcessId, $p.Start))
     $parent = $ById[[int]$p.ParentProcessId]
     if (-not $parent -or $parent.Name -notmatch '^(powershell|pwsh)\.exe$') { continue }
@@ -249,7 +251,7 @@ foreach ($p in $Procs) {
         continue
     }
     Out-Telepy 'found' 'loop' ('{0} {1}' -f $parent.ProcessId, [string]$parent.CommandLine)
-    if (-not $parent.Start) { Out-Telepy 'needs_root' 'loop' ('Stop-Process -Id {0} -Force  (its start time could not be read)' -f $parent.ProcessId) }
+    if (-not $parent.Start) { if (-not $Survey) { Out-Telepy 'needs_root' 'loop' ('Stop-Process -Id {0} -Force  (its start time could not be read)' -f $parent.ProcessId) } }
     else { $Pids.Insert(0, ('{0}:{1}' -f $parent.ProcessId, $parent.Start)) }
     foreach ($f in $loop) { if (-not $Scripts.Contains($f)) { $Scripts.Add($f) } }
 }
@@ -261,6 +263,7 @@ foreach ($t in @(Get-ScheduledTask)) {
     if (-not (Test-Command $text)) { continue }
     Out-Telepy 'found' 'task' ($t.TaskPath + $t.TaskName)
     Add-Script $text
+    if ($Survey) { continue }
     Unregister-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath -Confirm:$false
     if (Get-ScheduledTask -TaskName $t.TaskName -TaskPath $t.TaskPath) {
         Out-Telepy 'needs_root' 'task' ('Unregister-ScheduledTask -TaskName {0} -Confirm:$false  (as Administrator)' -f (Quote $t.TaskName))
@@ -277,6 +280,7 @@ foreach ($s in @(Get-CimInstance Win32_Service)) {
     if (-not (Test-Command $text)) { continue }
     Out-Telepy 'found' 'service' $s.Name
     Add-Script $text
+    if ($Survey) { continue }
     if ($IsAdmin) {
         Add-Stop ('Stop-Service -Name {0} -Force; sc.exe delete {0} | Out-Null' -f (Quote $s.Name)) 'stop' ('service ' + $s.Name)
     } else {
@@ -294,6 +298,7 @@ foreach ($rk in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Run', 'HKLM:\
         if (-not (Test-Command ([string]$prop.Value))) { continue }
         Out-Telepy 'found' 'run-key' ($rk + '\' + $prop.Name)
         Add-Script $prop.Value
+        if ($Survey) { continue }
         Remove-ItemProperty -LiteralPath $rk -Name $prop.Name
         if ($null -ne (Get-ItemProperty -LiteralPath $rk -Name $prop.Name)) {
             Out-Telepy 'needs_root' 'run-key' ('Remove-ItemProperty -LiteralPath {0} -Name {1}  (as Administrator)' -f (Quote $rk), (Quote $prop.Name))
@@ -342,7 +347,8 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
         Out-Telepy 'found' 'docker' $cname
         Add-Stop ('docker rm -f {0} | Out-Null' -f $c) 'stop' ('docker ' + $cname)
         $compose = [string](docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' $c 2>$null)
-        foreach ($cf in ($compose -split ',')) { if (Test-Port $cf.Trim()) { Remove-TelepyFile $cf.Trim() 'file' } }
+        foreach ($cf in ($compose -split ',')) { if (Test-Port $cf.Trim()) { if ($Survey) { Out-Telepy 'found' 'file' $cf.Trim() } else { Remove-TelepyFile $cf.Trim() 'file' } } }
+        if ($Survey) { continue }
         $Late.Add('docker image rm jnovack/autossh:latest 2>$null | Out-Null')
         Out-Telepy 'scheduled' 'log' 'image jnovack/autossh (only if no other container uses it)'
     }
@@ -369,6 +375,7 @@ foreach ($k in @(Get-ChildItem -LiteralPath (Join-Path $HOME '.ssh') -File -Filt
     if (-not (Test-Path -LiteralPath $pub)) { continue }
     $words = ([string](Get-Content -LiteralPath $pub -Raw)).Trim() -split '\s+'
     if ($words.Count -ge 2 -and $words[1] -eq $TunnelKey) {
+        if ($Survey) { Out-Telepy 'found' 'key' $k.FullName; continue }
         Remove-TelepyFile $k.FullName 'key'
         Remove-TelepyFile $pub 'key'
     } else {
@@ -378,7 +385,7 @@ foreach ($k in @(Get-ChildItem -LiteralPath (Join-Path $HOME '.ssh') -File -Filt
 
 # --- the stop script: processes last, parents (the loop) first --------------------------------------
 Out-Telepy 'step' 'stop script' ''
-if ($Pids.Count -gt 0) {
+if (-not $Survey -and $Pids.Count -gt 0) {
     # Each PID with its start time, checked again right before: a PID freed in the meantime may be someone else's.
     $list = ($Pids | ForEach-Object { "'" + $_ + "'" }) -join ','
     Add-Stop ('foreach ($x in @({0})) {{ $i, $t = $x -split '':''; $q = Get-Process -Id ([int]$i) -ErrorAction SilentlyContinue; if ($q -and $q.StartTime.Ticks -eq [int64]$t) {{ Stop-Process -Id $q.Id -Force }} }}' -f $list) 'stop' ('processes ' + (($Pids | ForEach-Object { ($_ -split ':')[0] }) -join ' '))
