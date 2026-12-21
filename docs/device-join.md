@@ -195,7 +195,7 @@ Windows 10 1809 or later and Windows Server 2019 or later get their own command.
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm -UseBasicParsing '<telepy>/api/join/install.ps1'))) -Token tpj_…"
 ```
 
-It goes through the same steps as the Linux script, with Windows' own OpenSSH (`C:\Windows\System32\OpenSSH`), and only says Done once Telepy has logged in through the tunnel. For now the tunnel uses the SSH port only.
+It goes through the same steps as the Linux script, with Windows' own OpenSSH (`C:\Windows\System32\OpenSSH`), and only says Done once Telepy has logged in through the tunnel. Like the Linux script it reaches Telepy the automatic way by default: the prebuilt `telepy-carrier` for Windows (checksum checked, next to the launcher as `telepy-<id>-ws.exe`) tries the SSH port first and takes the web port when that is blocked. A command for the web port only uses only the web port; one for the SSH port only fetches no helper.
 
 ### Administrator or not
 
@@ -396,7 +396,7 @@ Most of Telepy works the same on small Dropbear / BusyBox devices:
 | Device facts, LAN scan | The scripts are POSIX / BusyBox-compatible. `ifconfig` stands in when `ip` has no `-o`; without `getent`, names aren't resolved |
 | Renaming the service, switching the way in | Work with procd (`/etc/init.d/telepy-<id>`, the same shape the join installs). Surveying and deleting work too |
 | Remote desktop / browser | Go through the device sshd's direct-tcpip, which Dropbear allows by default |
-| Native Windows | One command (PowerShell, the SSH port only) or Step by step |
+| Native Windows | One command (PowerShell; automatic, the web port or the SSH port) or Step by step |
 
 One Dropbear limit Telepy works around for you: it refuses exec commands over 9000 bytes.
 
@@ -443,7 +443,7 @@ Nothing has been registered yet, so fix the cause and run the same command again
 
 ## 9. Known limits
 
-- **Windows**: local accounts only for now; a domain or Entra account stops with a message (use Step by step). The SSH port only, with no web-port helper on Windows devices yet. A join run over SSH in a normal window keeps the tunnel only until that SSH login ends; it starts again when you sign in on the PC. The boot task has been tested starting and carrying the tunnel, not yet across a real reboot. Renaming the service and the device install view aren't available for Windows devices yet.
+- **Windows**: local accounts only for now; a domain or Entra account stops with a message (use Step by step). A join run over SSH in a normal window keeps the tunnel only until that SSH login ends; it starts again when you sign in on the PC. The boot task has been tested starting and carrying the tunnel, not yet across a real reboot. The device install view lists what runs the tunnel on Windows too; it never renames or tidies it there, and switching the way in or updating the helper on the device isn't available for Windows devices yet.
 - **dbclient's known_hosts**: it compares host names only, so one host name can't hold two keys of the same type, and there is no `UserKnownHostsFile` or `HostKeyAlias`. Without `dropbearconvert` (stock OpenWrt has none), keys can't be converted when you switch clients.
 - **Compat mode**: a workaround, not a fix. The SSH heartbeat is off and drops are noticed slowly.
 - **OpenWrt without root**: when `/etc/dropbear/*_host_key` isn't readable and there is no `/etc/ssh/*.pub` and no ssh-keyscan, the host key has no source. The script stops and explains.
@@ -459,7 +459,7 @@ On real platforms, as of 2026-10-30 (the built-in client on 2026-11-01):
 - **GL.iNet GL-AR750S** (OpenWrt 22.03.4, MIPS, OpenSSH client, Dropbear server): `--check` passed, the ppoll bug was reproduced on real hardware, and a full join in compat mode reached verified, then uninstalled cleanly.
 - **GL.iNet GL-MT3000** (aarch64, OpenSSH client, Dropbear 2024.86): `--check` passed with normal keepalives. Preflight only, no join.
 - **Alpine 3.20** (ash, Dropbear server, OpenSSH client, no procd): joined as a background loop with a crond `@reboot` entry and verified; the uninstall removed the process and the crontab line.
-- **Windows Server 2025** (GitHub's windows-2025 runner, Windows PowerShell 5.1, OpenSSH for Windows 9.5), 2026-12-21: a standard account joined over SSH (a Run value; another startup item next to it kept). With OpenSSH Server stopped and disabled, an administrator's join stopped with no terminal, stopped on `n`, and on `y` started the server and joined as a boot task with `administrators_authorized_keys`; the command stayed unused after the first two. Deleting the tunnel removed the task, the launcher and its ssh.
+- **Windows Server 2025** (GitHub's windows-2025 runner, Windows PowerShell 5.1, OpenSSH for Windows 9.5), 2026-12-21: a standard account joined over SSH (a Run value; another startup item next to it kept). With OpenSSH Server stopped and disabled, an administrator's join stopped with no terminal, stopped on `n`, and on `y` started the server and joined as a boot task with `administrators_authorized_keys`; the command stayed unused after the first two. Deleting the tunnel removed the task, the launcher, its ssh and its `telepy-carrier`. A join for the web port only connected through `telepy-carrier` without touching the SSH port.
 - **Debian 13 without an SSH server** (in Docker), 2026-12-21: the served script stopped with no terminal and on `n`, installing nothing and leaving the command unused; on `y` it installed and started OpenSSH and the join was verified.
 - **Stock OpenWrt 23.05.5 with only dbclient** (in Docker), 2026-12-21: a join with `--client dbclient` reached verified against a gateway on russh 0.66.2, the SSH port first and the web-port helper as the second way; a gateway on russh 0.64.1 dropped the same dbclient during the key exchange.
 

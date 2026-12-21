@@ -11,6 +11,8 @@ $GatewayPort = '${t_gw_port}'
 $GatewayKeys = @(${t_gw_keys})
 # survey = only list what runs this tunnel ('found' lines); nothing is removed, stopped or scheduled.
 $Survey = ${t_survey}
+# The install id (empty when none): a Windows join's carrier is ~\.ssh\telepy-<id>-ws.exe.
+$Install = '${t_install}'
 
 function Out-Telepy([string]$Kind, [string]$What, [string]$Detail) {
     Write-Output ('TELEPY|{0}|{1}|{2}' -f $Kind, $What, ($Detail -replace '[\r\n]+', ' '))
@@ -380,6 +382,42 @@ foreach ($k in @(Get-ChildItem -LiteralPath (Join-Path $HOME '.ssh') -File -Filt
         Remove-TelepyFile $pub 'key'
     } else {
         Out-Telepy 'kept' 'key' ($k.FullName + " (another tunnel's key)")
+    }
+}
+
+# --- the join's carrier: removed by the stop script, once the ssh using it has been stopped ------------------
+Out-Telepy 'step' 'carrier' ''
+if ($Install -match '^[a-z0-9]+$') {
+    # The carrier and old copies a rejoin left (telepy-<id>-ws.old-*.exe). Windows renames a running program but will
+    # not delete it, and a plain account's stop script may end with the connection before its last line: renamed now
+    # (same folder), deleted by the stop script once the ssh using it has stopped; a later delete takes what is left.
+    $dir = Join-Path $HOME '.ssh'
+    $car = Join-Path $dir "telepy-$Install-ws.exe"
+    $copies = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "telepy-$Install-ws.old-*.exe" -or $_.Name -eq "telepy-$Install-ws.new.exe" } | ForEach-Object { $_.FullName })
+    if (Test-Path -LiteralPath $car) {
+        if ($Survey) { Out-Telepy 'found' 'carrier' $car }
+        else {
+            $aside = Join-Path $dir ("telepy-$Install-ws.old-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.exe')
+            Rename-Item -LiteralPath $car -NewName (Split-Path -Leaf $aside) -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $car) { $aside = $car }
+            $copies += $aside
+            Out-Telepy 'scheduled' 'carrier' $car
+        }
+    }
+    foreach ($c in $copies) {
+        if ($Survey) { Out-Telepy 'found' 'carrier' $c } else { $Late.Add(('Remove-Item -LiteralPath {0} -Force' -f (Quote $c))) }
+    }
+    if (-not $Survey -and $copies.Count -gt 0) {
+        # In case the stop script ends before its last line: Windows deletes them at the next sign-in (RunOnce runs a
+        # command once and removes its own value; a deleted file is no error to del).
+        # One wildcard for the carrier and its copies (a RunOnce command may be 260 characters at most).
+        $del = 'cmd.exe /c del /f /q "' + (Join-Path $dir "telepy-$Install-ws*.exe") + '"'
+        $ro = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+        if (-not (Test-Path -LiteralPath $ro)) { New-Item -Path $ro -Force | Out-Null }
+        Set-ItemProperty -LiteralPath $ro -Name "Telepy cleanup $Install" -Value $del
+        # The stop script got to its end: the copies are gone, so the value goes too.
+        $list = ($copies | ForEach-Object { Quote $_ }) -join ', '
+        $Late.Add(('if (-not (@({0}) | Where-Object {{ Test-Path -LiteralPath $_ }})) {{ Remove-ItemProperty -LiteralPath {1} -Name {2} }}' -f $list, (Quote $ro), (Quote "Telepy cleanup $Install")))
     }
 }
 

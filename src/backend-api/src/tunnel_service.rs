@@ -224,6 +224,8 @@ pub fn render(platform: Platform, tunnel: &Tunnel, mode: Mode, ctx: &Context) ->
             m.insert("t_gw_port", ctx.gateway_port.clone());
             m.insert("t_gw_keys", ctx.gateway_keys.iter().filter(|b| is_key_blob(b)).map(|b| ps_quote(b)).collect::<Vec<_>>().join(", "));
             m.insert("t_survey", if mode == Mode::Survey { "$true" } else { "$false" }.to_string());
+            let id = ctx.install_id.as_deref().filter(|i| crate::device_install::names::is_id(i)).unwrap_or("");
+            m.insert("t_install", id.to_string());
             safe_substitute(WINDOWS, &m)
         }
     }
