@@ -84,8 +84,15 @@ async fn accept(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id
             json!({ "error": format!("This host key belongs to a device managed by another Telepy account; {}.", host_keys::CLAIMED_HINT), "code": "device_claimed" }),
         ));
     }
+    // 換釘選之前就拿著這台的金鑰鎖：跑到一半的同步不能跨過這一刻（#734）。/ The device's key lock is taken before the pin
+    // changes: no sync straddles this moment (#734).
+    let lock = state.device_keys.lock_for(tunnel.id);
+    let _guard = lock.lock().await;
     let row = db::host_keys::accept(&state.db, tunnel.id, &fingerprint).await?.ok_or_else(|| ApiError::not_found("No refused host key with that fingerprint."))?;
     state.host_keys.invalidate(tunnel.id);
+    // 新的 host key = 可能是另一台機器：探到的平台、檔案、快照都不算了，下一次同步全部核對（#734）。/ A new host key = maybe
+    // another machine: what was probed no longer holds, and the next sync checks everything (#734).
+    state.device_keys.machine_changed(&state, crate::device_keys::Device::of(&tunnel)).await;
     let same = host_keys::same_machine_note(&others);
     state
         .gateway
@@ -101,8 +108,11 @@ async fn forget(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id
     if !can_manage {
         return Err(ApiError::forbidden("Only the owner or an ADMIN sharee can change the device's host key."));
     }
+    let lock = state.device_keys.lock_for(tunnel.id);
+    let _guard = lock.lock().await;
     db::host_keys::forget(&state.db, tunnel.id).await?;
     state.host_keys.invalidate(tunnel.id);
+    state.device_keys.machine_changed(&state, crate::device_keys::Device::of(&tunnel)).await;
     state
         .gateway
         .event("host_key_forgotten", None, u16::try_from(tunnel.reverse_port).ok(), Some(tunnel.id), format!("{} cleared the pinned device host key of '{}'; the next connection pins again", user.username, tunnel.host_friendly_name))

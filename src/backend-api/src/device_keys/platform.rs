@@ -100,15 +100,19 @@ pub fn short_name(name: &str) -> String {
 pub fn parse_probe(out: &str) -> Option<(String, BTreeSet<String>)> {
     let mut lines = out.lines().map(str::trim);
     let mut program_data = None;
+    // 一定要真的讀到分隔行（只是含有那串字不算）：不然成員名單可能是空的或半截。/ The marker must be a line of its own
+    // (merely containing the text does not count): otherwise the member list may be empty or cut.
+    let mut marked = false;
     for l in lines.by_ref() {
         if l == MARK {
+            marked = true;
             break;
         }
         if !l.is_empty() && program_data.is_none() {
             program_data = Some(l.to_string());
         }
     }
-    if !out.contains(MARK) {
+    if !marked {
         return None;
     }
     let admins = lines.filter(|l| !l.is_empty()).map(short_name).collect();
@@ -133,6 +137,9 @@ pub async fn probe(state: &AppState, reverse_port: i64, username: &str) -> Platf
     let run = |cmd: String| async move {
         let (_lease, ch) = state.pool.session_channel(state, reverse_port, username).await?;
         let r = exec::run_on(ch, &cmd, EXEC_TIMEOUT, OUTPUT_LIMIT).await?;
+        // 被截斷的答案說不了完整的管理員名單（少一個就會被當成降級）：當成探測失敗。/ A truncated answer cannot give the
+        // whole administrator list (one missing would read as a demotion): a failed probe.
+        anyhow::ensure!(!r.stdout.truncated, "the probe's answer was longer than {OUTPUT_LIMIT} bytes and was cut");
         anyhow::Ok((r.exit_code, r.stdout.text))
     };
     probe_with(run).await
@@ -149,7 +156,9 @@ where
     // A working `uname` that is not a Windows one (Git / MSYS2 / Cygwin) means not Windows; anything else (9009 under
     // cmd.exe, 1 under PowerShell, MSYS_NT-…) asks PowerShell.
     match run("uname -s".to_string()).await {
-        Ok((Some(0), out)) if !crate::util::uname_says_windows(&out) => return Platform::not_windows(),
+        // 空白的回答說不了什麼：照樣問 PowerShell，不能當成「確定不是 Windows」。/ An empty answer says nothing: PowerShell
+        // is asked anyway; it must not count as "certainly not Windows".
+        Ok((Some(0), out)) if !out.trim().is_empty() && !crate::util::uname_says_windows(&out) => return Platform::not_windows(),
         Ok(_) => {}
         Err(e) => return Platform { error: Some(format!("{e:#}")), ..Platform::not_windows() },
     }
@@ -288,5 +297,18 @@ mod tests {
         let f = Fake { answers: Mutex::new(vec![(Some(9009), String::new()), (Some(0), "C:\\ProgramData\n".into())]), commands: Mutex::new(vec![]) };
         let p = probe_with(|c| f.run(c)).await;
         assert!(!p.windows && p.error.is_some(), "{p:?}");
+        // 沒有獨立的分隔行（只是夾在別的字裡）也一樣。/ The same without the marker on a line of its own.
+        let f = Fake { answers: Mutex::new(vec![(Some(9009), String::new()), (Some(0), format!("C:\\ProgramData\nnoise{MARK}noise\n"))]), commands: Mutex::new(vec![]) };
+        assert!(probe_with(|c| f.run(c)).await.error.is_some());
+    }
+
+    #[tokio::test]
+    async fn an_empty_uname_answer_asks_powershell() {
+        // uname 成功卻什麼都沒印：說不了是什麼平台，要問 PowerShell（這裡它答得出 Windows）。/ uname printed nothing:
+        // that says no platform, so PowerShell is asked (and here says Windows).
+        let out = format!("C:\\ProgramData\n{MARK}\nBOX\\nat\n");
+        let f = Fake { answers: Mutex::new(vec![(Some(0), "\n".into()), (Some(0), out)]), commands: Mutex::new(vec![]) };
+        let p = probe_with(|c| f.run(c)).await;
+        assert!(p.windows && p.is_admin("nat"), "{p:?}");
     }
 }

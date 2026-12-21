@@ -838,7 +838,7 @@ async fn an_account_that_stops_being_an_administrator_leaves_the_shared_file() {
     })
     .await;
     boxm.set_windows_admins(&[]);
-    lab.app.state.device_keys.forget_platform(dev.reverse_port.into());
+    lab.app.state.device_keys.forget_platform(telepy_server::device_keys::Device { tunnel_id: dev.tunnel_id, port: dev.reverse_port.into() });
     let tunnel = telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap();
     let opts = telepy_server::device_keys::CleanupOptions { device_keys: true, device: true };
     let cleanup = wait::within("the cleanup", Duration::from_secs(60), telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[], &Default::default())).await;
@@ -1255,7 +1255,7 @@ async fn a_promoted_administrators_revoked_key_does_not_come_back_on_demotion() 
     let r = lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [nat]})).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     let sync = || async {
-        lab.app.state.device_keys.forget_platform(dev.reverse_port.into());
+        lab.app.state.device_keys.forget_platform(telepy_server::device_keys::Device { tunnel_id: dev.tunnel_id, port: dev.reverse_port.into() });
         lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await
     };
     sync().await;
@@ -1316,7 +1316,7 @@ async fn a_delete_cleans_each_key_from_the_file_it_was_written_to() {
     let alice_key = key_id(&lab, &alice).await;
     let bare = alice.key.bare();
     let cleanup = async |dev: &common::lab::Device| {
-        lab.app.state.device_keys.forget_platform(dev.reverse_port.into());
+        lab.app.state.device_keys.forget_platform(telepy_server::device_keys::Device { tunnel_id: dev.tunnel_id, port: dev.reverse_port.into() });
         let tunnel = telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap();
         let opts = telepy_server::device_keys::CleanupOptions { device_keys: true, device: true };
         wait::within("the cleanup", Duration::from_secs(60), telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[], &Default::default())).await
@@ -1385,7 +1385,7 @@ async fn a_failed_probe_on_a_windows_device_writes_no_key_to_a_guessed_file() {
     let alice_key = key_id(&lab, &alice).await;
     lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [nat]})).await;
     let sync = || async {
-        lab.app.state.device_keys.forget_platform(dev.reverse_port.into());
+        lab.app.state.device_keys.forget_platform(telepy_server::device_keys::Device { tunnel_id: dev.tunnel_id, port: dev.reverse_port.into() });
         lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await
     };
     sync().await;
@@ -1441,7 +1441,7 @@ async fn an_own_file_cleanup_that_failed_is_retried_after_the_account_left() {
     let alice_key = key_id(&lab, &alice).await;
     lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [nat]})).await;
     let sync = || async {
-        lab.app.state.device_keys.forget_platform(dev.reverse_port.into());
+        lab.app.state.device_keys.forget_platform(telepy_server::device_keys::Device { tunnel_id: dev.tunnel_id, port: dev.reverse_port.into() });
         lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await
     };
     sync().await;
@@ -1492,4 +1492,84 @@ async fn an_own_file_cleanup_that_failed_is_retried_after_the_account_left() {
     .await;
     assert!(!boxm.authorized_keys("nat").contains(&bare), "{}", boxm.authorized_keys("nat"));
     assert!(!boxm.admin_authorized_keys().contains(&bare), "{}", boxm.admin_authorized_keys());
+}
+
+/// 「這台是 Windows」是通道的持久事實（#734）：伺服器重開（記憶體清空）之後，就算這台沒有任何紀錄在共用管理員檔，探測失敗時
+/// 也不會把管理員帳號的金鑰寫進它自己的檔（管理員的 sshd 不讀那裡）。以前只記在記憶體裡，重開就忘了。
+/// "This device is Windows" is a durable fact of the tunnel (#734): after a restart (memory cleared), even with no record
+/// in the shared administrators file, a failed probe does not write an administrator's key into its own file (which an
+/// administrator's sshd never reads). It used to live in memory only and was lost on restart.
+#[tokio::test]
+async fn a_restart_does_not_forget_that_a_device_is_windows() {
+    let Some(mut lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let opts = common::lab::MachineOpts { pretend_windows: true, windows_admins: &["nat"], ..Default::default() };
+    let boxm = lab.machine_with("winrestart", &[("nat", &[&lab.service]), ("pi", &[&lab.service])], opts).await;
+    boxm.account_home("nat");
+    boxm.account_home("pi");
+    std::fs::write(boxm.admin_authorized_keys_path(), "# admins only\n").unwrap();
+    let dev = lab.device(&alice, "winrestart", &boxm).await;
+    let nat = lab.username(&alice, &dev, "nat").await;
+    let pi = lab.username(&alice, &dev, "pi").await;
+    let alice_key = key_id(&lab, &alice).await;
+    let device = telepy_server::device_keys::Device { tunnel_id: dev.tunnel_id, port: dev.reverse_port.into() };
+    // 只裝給一般帳號 pi：共用檔裡沒有任何紀錄。/ Installed for the plain account pi only: no record in the shared file.
+    lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key], "accounts": [pi]})).await;
+    let r = lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(boxm.authorized_keys("pi").contains(&alice.key.bare()), "{}", boxm.authorized_keys("pi"));
+
+    // 重開：狀態整個重建（DB 留著），探測也開始失敗；再把一把金鑰給管理員 nat。/ A restart: the state is rebuilt from
+    // scratch (the DB stays) and the probe starts failing; then a key is given to the administrator nat.
+    lab.reconfigure(|_| {});
+    boxm.set_probe_fails(true);
+    let second = lab.keygen("alice-2");
+    let r = lab.app.post("/api/reverse/user/keys", Some(&alice.token), json!({"host_friendly_name": "alice-2", "key": second.public})).await;
+    let second_id = r.json["id"].as_i64().unwrap_or_else(|| panic!("{}", r.text));
+    lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [second_id], "accounts": [nat]})).await;
+    let r = lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert!(!boxm.authorized_keys("nat").contains(&second.bare()), "not in a guessed own file: {}", boxm.authorized_keys("nat"));
+    assert_eq!(r.json["platform"]["held"], true, "{}", r.json["platform"]);
+
+    boxm.set_probe_fails(false);
+    lab.app.state.device_keys.forget_platform(device);
+    wait::until_async("the key to reach the shared file once the probe works", LIMIT, async || {
+        lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+        boxm.admin_authorized_keys().contains(&second.bare())
+    })
+    .await;
+
+    // 忘掉 host key（之後連上的可能是另一台機器）：存下的平台也不算了。/ The host key is forgotten (whatever connects
+    // next may be another machine): the stored platform goes too.
+    let platform_rows = || async {
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_device_platform WHERE tunnel_id = ?").bind(dev.tunnel_id).fetch_one(&lab.app.state.db.read).await.unwrap();
+        n
+    };
+    assert_eq!(platform_rows().await, 1);
+    let r = lab.app.delete(&format!("/api/reverse/server/{}/host-key", dev.tunnel_id), Some(&alice.token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(platform_rows().await, 0, "a replaced machine's platform is not kept");
+    // 安裝紀錄留著（可能還是同一台，撤銷要靠它們），但每個帳號都要重新核對一次，核對完就不再是「還沒對過」。/ The install
+    // records stay (it may be the same machine; revocations need them), but every account is checked again, and once
+    // checked it is settled.
+    let count = |sql: &'static str| {
+        let db = lab.app.state.db.read.clone();
+        let id = dev.tunnel_id;
+        async move {
+            let n: i64 = sqlx::query_scalar(sql).bind(id).fetch_one(&db).await.unwrap();
+            n
+        }
+    };
+    assert!(count("SELECT COUNT(*) FROM telepy_device_key_installed WHERE tunnel_id = ?").await > 0, "records kept");
+    assert!(count("SELECT COUNT(*) FROM telepy_device_key_sync WHERE tunnel_id = ? AND unsettled = 1").await > 0, "accounts to check again");
+    wait::until_async("every account to be checked again", LIMIT, async || {
+        lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+        count("SELECT COUNT(*) FROM telepy_device_key_sync WHERE tunnel_id = ? AND unsettled = 1").await == 0
+    })
+    .await;
 }

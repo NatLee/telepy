@@ -485,3 +485,35 @@ pub async fn delete_tunnel(db: &Db, tunnel_id: i64) -> sqlx::Result<()> {
     tx.commit().await?;
     Ok(())
 }
+
+/// 記下這條通道的裝置最後一次成功的探測。/ Remember the last successful probe of this tunnel's device.
+pub async fn platform_remember(db: &Db, tunnel_id: i64, windows: bool) -> sqlx::Result<()> {
+    // 只寫還在的通道：刪掉之後才完成的探測不能留下孤兒列。/ Only for a tunnel that still exists: a probe finishing after
+    // the delete must not leave an orphan row.
+    sqlx::query(
+        "INSERT INTO telepy_device_platform (tunnel_id, windows, probed_at) SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM authorized_keys_reverseserverauthorizedkeys WHERE id = ?) \
+         ON CONFLICT(tunnel_id) DO UPDATE SET windows = excluded.windows, probed_at = excluded.probed_at",
+    )
+    .bind(tunnel_id)
+    .bind(windows)
+    .bind(now_db())
+    .bind(tunnel_id)
+        .execute(&db.write)
+        .await?;
+    Ok(())
+}
+
+/// 這條通道的裝置最後一次成功的探測：是不是 Windows；None = 還沒有成功過。/ The last successful probe of this tunnel's
+/// device: Windows or not; None = none has succeeded yet.
+pub async fn platform_known(db: &Db, tunnel_id: i64) -> sqlx::Result<Option<bool>> {
+    sqlx::query_scalar("SELECT windows FROM telepy_device_platform WHERE tunnel_id = ?").bind(tunnel_id).fetch_optional(&db.read).await
+}
+
+/// 這條通道後面可能換了一台機器：探到的平台不算了（重新探測就有）。安裝紀錄留著——可能還是同一台（只是 host key 換了），
+/// 撤銷的金鑰要靠它們才移得掉。/ The tunnel may now lead to another machine: the probed platform no longer holds (a new
+/// probe brings it back). The install records stay — it may still be the same machine (only its host key changed), and
+/// revoked keys can only be removed through them.
+pub async fn platform_forget(db: &Db, tunnel_id: i64) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM telepy_device_platform WHERE tunnel_id = ?").bind(tunnel_id).execute(&db.write).await?;
+    Ok(())
+}
