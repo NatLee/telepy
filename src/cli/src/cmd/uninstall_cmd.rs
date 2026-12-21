@@ -346,16 +346,34 @@ fn remove_self(exe: &std::path::Path) -> Result<()> {
     #[cfg(windows)]
     {
         let dir = exe.parent().unwrap_or(std::path::Path::new("."));
-        let ours = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("telepy")).is_some_and(|d| d.eq(dir));
+        // `canonicalize` 給的是 `\\?\C:\…`：比較與寫進 PATH 都用一般的寫法（不分大小寫）。/ `canonicalize` gives
+        // `\\?\C:\…`: compare and edit PATH with the ordinary form (case-insensitively).
+        let plain = |p: &std::path::Path| p.to_string_lossy().trim_start_matches(r"\\?\").trim_end_matches('\\').to_ascii_lowercase();
+        let ours = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("telepy")).is_some_and(|d| plain(&d) == plain(dir));
+        let dir_plain = dir.to_string_lossy().trim_start_matches(r"\\?\").to_string();
         let mut script = format!("ping -n 3 127.0.0.1 >nul & del /f /q \"{}\" & del /f /q \"{}\"", exe.display(), dir.join(wintun::DLL).display());
-        if ours {
+        // 網頁的 SSH 設定也把 telepy-carrier.exe 放在這裡（手動貼上的區塊靠 PATH 找它）：它還在就留著資料夾和 PATH。
+        // The web's SSH config keeps telepy-carrier.exe here too (hand-pasted blocks find it through PATH): while it is
+        // there, the folder and the PATH entry stay.
+        if ours && !dir.join("telepy-carrier.exe").exists() {
             script.push_str(&format!(" & rmdir \"{}\"", dir.display()));
-            let ps = format!("$d = '{}'; $p = [Environment]::GetEnvironmentVariable('Path', 'User'); [Environment]::SetEnvironmentVariable('Path', (($p -split ';') | Where-Object {{ $_ -and $_ -ne $d }}) -join ';', 'User')", dir.display());
-            let _ = Command::new("powershell").args(["-NoProfile", "-Command", &ps]).status();
+            // PATH 照登錄原樣改（REG_EXPAND_SZ，別人的 %VAR% 不展開），再讓 Windows 廣播「環境變了」。/ PATH changed raw in
+            // the registry (REG_EXPAND_SZ, others' %VAR% kept), then Windows is made to announce the change.
+            let ps = format!(
+                "$ErrorActionPreference = 'Stop'; $d = '{}'; $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment'); $raw = [string]$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames'); \
+                 $k.SetValue('Path', ((@($raw -split ';') | Where-Object {{ $_ -and [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\\') -ne $d.TrimEnd('\\') }}) -join ';'), 'ExpandString'); \
+                 [Environment]::SetEnvironmentVariable('TelepyPathRefresh', '1', 'User'); [Environment]::SetEnvironmentVariable('TelepyPathRefresh', $null, 'User')",
+                dir_plain.replace('\'', "''")
+            );
+            if !Command::new("powershell").args(["-NoProfile", "-Command", &ps]).status().is_ok_and(|st| st.success()) {
+                ui::say(ui::Mark::Warn, &format!("Could not take {dir_plain} off your PATH; remove it in Settings > Environment variables."));
+            }
         }
         use std::os::windows::process::CommandExt;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
-        Command::new("cmd").args(["/c", &script]).creation_flags(DETACHED_PROCESS).spawn().context("schedule the removal of telepy.exe")?;
+        // `raw_arg`：`args` 會把引號轉成 `\"`，cmd 不認得。/ `raw_arg`: `args` would escape the quotes as `\"`, which cmd
+        // does not understand.
+        Command::new("cmd").arg("/c").raw_arg(&script).creation_flags(DETACHED_PROCESS).spawn().context("schedule the removal of telepy.exe")?;
         Ok(())
     }
 }

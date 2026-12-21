@@ -169,10 +169,10 @@ test("the old shared server block goes once nothing uses it, and only if it is t
 const PWSH = process.env.PWSH;
 function runShell(shell: ConfigShell, h: ReturnType<typeof fakeHome>, command: string) {
     if (shell === "posix") return h.run(command);
-    const script = command.replace(/\$HOME\\\.ssh\\/g, "$HOME/.ssh/").replace(/\$HOME\\\.ssh"/g, '$HOME/.ssh"');
+    const script = command.replace(/\$HOME\\\.ssh\\/g, "$HOME/.ssh/").replace(/\$HOME\\\.ssh"/g, '$HOME/.ssh"').replace(/\$env:LOCALAPPDATA\\/g, "$env:LOCALAPPDATA/").replace(/\$dir\\/g, "$dir/");
     const file = join(h.home, "run.ps1");
     writeFileSync(file, script);
-    execFileSync(PWSH!, ["-NoProfile", "-NonInteractive", "-File", file], { env: { ...process.env, HOME: h.home } });
+    execFileSync(PWSH!, ["-NoProfile", "-NonInteractive", "-File", file], { env: { ...process.env, HOME: h.home, LOCALAPPDATA: join(h.home, "AppData", "Local") } });
 }
 
 for (const shell of ["posix", "powershell"] as ConfigShell[]) {
@@ -200,10 +200,10 @@ function runWithStderr(shell: ConfigShell, h: ReturnType<typeof fakeHome>, comma
         assert.equal(r.status, 0, r.stderr);
         return r.stderr;
     }
-    const script = command.replace(/\$HOME\\\.ssh\\/g, "$HOME/.ssh/").replace(/\$HOME\\\.ssh"/g, '$HOME/.ssh"');
+    const script = command.replace(/\$HOME\\\.ssh\\/g, "$HOME/.ssh/").replace(/\$HOME\\\.ssh"/g, '$HOME/.ssh"').replace(/\$env:LOCALAPPDATA\\/g, "$env:LOCALAPPDATA/").replace(/\$dir\\/g, "$dir/");
     const file = join(h.home, "run.ps1");
     writeFileSync(file, script);
-    const r = spawnSync(PWSH!, ["-NoProfile", "-NonInteractive", "-File", file], { env: { ...process.env, HOME: h.home }, encoding: "utf8" });
+    const r = spawnSync(PWSH!, ["-NoProfile", "-NonInteractive", "-File", file], { env: { ...process.env, HOME: h.home, LOCALAPPDATA: join(h.home, "AppData", "Local") }, encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr + r.stdout);
     return r.stderr + r.stdout;
 }
@@ -429,23 +429,36 @@ test("the carrier is fetched only when the server block runs it, and Windows nam
     assert.equal(carrierFor(server("telepy.example"), "https://telepy.example/api/join/carrier"), null, "the SSH port only: nothing to fetch");
     assert.equal(carrierFor(carrierServer(), null), null);
     const win = adaptForShell([carrierServer(), device("pi")], "powershell");
-    assert.equal(win[0].options[2].value, "%d/.ssh/telepy-carrier.exe --tcp telepy.example:24242 wss://telepy.example/ws/gateway/");
+    // 手動貼上的區塊只寫程式名：Windows 的 ssh 照 PATH 找它（`%LOCALAPPDATA%\telepy`，安裝時加進 PATH）。
+    // The hand-pasted block names the program only: Windows' ssh finds it through PATH.
+    assert.equal(win[0].options[2].value, "telepy-carrier --stay --tcp telepy.example:24242 wss://telepy.example/ws/gateway/");
     assert.equal(win[1].options[1].value, `ssh -W %h:%p ${ME}`, "device blocks are untouched");
     const ps = carrierCommand("powershell", { url: "https://t/api/join/carrier" }).join("\n");
     assert.match(ps, /https:\/\/t\/api\/join\/carrier\/x86_64-pc-windows-msvc/);
     // Windows 只把 PATHEXT 的副檔名當程式跑：試跑的暫存檔一定要以 .exe 結尾（`.exe.new` 會被當文件開啟而失敗）。
     // Windows runs only PATHEXT extensions as programs: the file tried with --version must end in .exe.
-    const tried = /& (\$\w+) --version/.exec(ps)?.[1];
+    // 試跑時也帶 --stay：Windows 的區塊會帶它，不認得它的舊 carrier（v2.34 以前）就別換上。/ Tried with --stay too: the
+    // Windows blocks pass it, so an old carrier that rejects it (before v2.35) is never put in place.
+    const tried = /& (\$\w+) --stay --version/.exec(ps)?.[1];
     assert.ok(tried, ps);
     assert.match(ps, new RegExp(`\\${tried} = "[^"]*\\.exe"`), `${tried} must be named *.exe: ${ps}`);
     const cmd = installCommand("powershell", [carrierServer(), device("pi")], null, { url: "https://t/api/join/carrier" });
     assert.match(cmd, /\nif \(Test-Path \$car\) \{\n/, "nothing is written without the carrier");
     // ProxyCommand 不認 %d（Windows 的 ssh 不經 shell 跑它）：寫進去之前換成這台電腦的完整路徑，之後才寫檔。
     // ProxyCommand takes no %d (Windows' ssh runs it without a shell): the full path replaces it before anything is written.
-    const swap = cmd.indexOf("$new = $new.Replace('%d/.ssh/telepy-carrier.exe ', $cp + ' ')");
+    const swap = cmd.indexOf("$new = [regex]::Replace($new, '(?m)^(\\s*ProxyCommand\\s+)telepy-carrier ', { param($m) $m.Groups[1].Value + $cp + ' ' })");
     assert.ok(swap > 0 && swap < cmd.indexOf("$conf += $new"), cmd);
     assert.match(cmd, /\$cp = \(\$car -replace '\\\\', '\/'\)\.Replace\('%', '%%'\); if \(\$cp -match '\\s'\) \{ \$cp = '"' \+ \$cp \+ '"' \}/, "forward slashes, % doubled, quoted when the path has a space");
     assert.ok(cmd.trimEnd().endsWith("}"), cmd);
+    // 放在 Telepy 自己的資料夾，並且只在拿到之後才加進使用者的 PATH（一次）。/ Telepy's own folder, joining the user PATH
+    // (once) only after the fetch worked.
+    assert.match(ps, /\$dir = "\$env:LOCALAPPDATA\\telepy"/);
+    // PATH 照登錄原樣讀寫（REG_EXPAND_SZ，不展開別人的 %VAR%），寫不進去只警告。/ PATH read and written raw in the
+    // registry (REG_EXPAND_SZ, others' %VAR% kept), a refusal only warns.
+    assert.match(ps, /GetValue\("Path", "", "DoNotExpandEnvironmentNames"\)/);
+    assert.match(ps, /SetValue\("Path", .*"ExpandString"\)/);
+    assert.doesNotMatch(ps, /SetEnvironmentVariable\("Path"/);
+    assert.match(ps, /catch \{ Write-Warning "Telepy: could not add \$dir to your PATH/);
 });
 
 /** 假的「伺服器」：每個 target 一個會回 `--version` 的小腳本，用 file:// 給 curl。/ A fake server: one script per target, over file://. */

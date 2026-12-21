@@ -45,8 +45,8 @@ telepy --version
 $dir = "$env:LOCALAPPDATA\telepy"
 Invoke-WebRequest https://github.com/NatLee/telepy/releases/latest/download/telepy-x86_64-pc-windows-msvc.zip -OutFile "$env:TEMP\telepy.zip"
 Expand-Archive "$env:TEMP\telepy.zip" $dir -Force
-$p = [Environment]::GetEnvironmentVariable("Path", "User")
-if (($p -split ";") -notcontains $dir) { [Environment]::SetEnvironmentVariable("Path", "$p;$dir", "User") }
+try { $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment"); $raw = [string]$k.GetValue("Path", "", "DoNotExpandEnvironmentNames")
+if (@($raw -split ";" | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd("\") }) -notcontains $dir) { $k.SetValue("Path", ((@($raw.TrimEnd(";"), $dir) | Where-Object { $_ }) -join ";"), "ExpandString"); [Environment]::SetEnvironmentVariable("TelepyPathRefresh", "1", "User"); [Environment]::SetEnvironmentVariable("TelepyPathRefresh", $null, "User") } } catch { Write-Warning "Could not add $dir to your PATH ($_); run telepy as $dir\telepy.exe" }
 $env:Path += ";$dir"
 telepy --version
 ```

@@ -67,8 +67,11 @@ export function installCommand(p: CliPlatform): Snippet {
                 `$dir = "$env:LOCALAPPDATA\\telepy"`,
                 `Invoke-WebRequest ${url} -OutFile "$env:TEMP\\telepy.zip"`,
                 `Expand-Archive "$env:TEMP\\telepy.zip" $dir -Force`,
-                `$p = [Environment]::GetEnvironmentVariable("Path", "User")`,
-                `if (($p -split ";") -notcontains $dir) { [Environment]::SetEnvironmentVariable("Path", "$p;$dir", "User") }`,
+                // PATH 照登錄原樣改（REG_EXPAND_SZ）：SetEnvironmentVariable 會把別人的 %VAR% 永久展開。最後設一個暫時的變數再刪掉，
+                // Windows 才會廣播「環境變了」。/ PATH changed raw in the registry (REG_EXPAND_SZ): SetEnvironmentVariable would
+                // expand others' %VAR% for good. A throwaway variable set and removed makes Windows announce the change.
+                `try { $k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment"); $raw = [string]$k.GetValue("Path", "", "DoNotExpandEnvironmentNames")`,
+                `if (@($raw -split ";" | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd("\\") }) -notcontains $dir) { $k.SetValue("Path", ((@($raw.TrimEnd(";"), $dir) | Where-Object { $_ }) -join ";"), "ExpandString"); [Environment]::SetEnvironmentVariable("TelepyPathRefresh", "1", "User"); [Environment]::SetEnvironmentVariable("TelepyPathRefresh", $null, "User") } } catch { Write-Warning "Could not add $dir to your PATH ($_); run telepy as $dir\\telepy.exe" }`,
                 `$env:Path += ";$dir"`,
                 `telepy --version`,
             ].join("\n"),
