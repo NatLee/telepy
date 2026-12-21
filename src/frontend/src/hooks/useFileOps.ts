@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
-import { fileErrorKey, isActiveUpload, joinPath, nextUploads, type Busy, type BusyKind, type UploadJob } from "@/lib/fileManager";
+import { baseName, fileErrorKey, isActiveUpload, joinPath, nextUploads, type Busy, type BusyKind, type UploadJob } from "@/lib/fileManager";
 import { foldersToCreate, newUploadId, safeRel, sameLocalFile, type LocalItem, type UnfinishedUpload } from "@/lib/uploadParts";
 import { cancelUpload, uploadInParts } from "@/lib/uploadXhr";
 
@@ -132,7 +132,7 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
             if (!failed?.length) return false;
             const first = failed[0];
             const key = fileErrorKey(first.code);
-            showError(t("files.someFailed", { count: failed.length, name: first.path.split(/[/\\]/).pop() || first.path, reason: key ? t(key) : first.error || "" }));
+            showError(t("files.someFailed", { count: failed.length, name: baseName(first.path), reason: key ? t(key) : first.error || "" }));
             return true;
         },
         [showError, t],
@@ -160,11 +160,11 @@ export function useFileOps(serverId: string, username: string, currentPath: stri
         [simple, pathOf, t],
     );
     const move = useCallback(
-        (names: string[], destination: string) => simple("rename", { paths: names.map(pathOf), destination }, "moving", t("files.done.move", { count: names.length, dest: destination.split(/[/\\]/).filter(Boolean).pop() || destination }), names.length),
+        (names: string[], destination: string) => simple("rename", { paths: names.map(pathOf), destination }, "moving", t("files.done.move", { count: names.length, dest: baseName(destination) }), names.length),
         [simple, pathOf, t],
     );
     const copy = useCallback(
-        (names: string[], destination: string) => simple("copy", { paths: names.map(pathOf), destination }, "copying", t("files.done.copy", { count: names.length, dest: destination.split(/[/\\]/).filter(Boolean).pop() || destination }), names.length),
+        (names: string[], destination: string) => simple("copy", { paths: names.map(pathOf), destination }, "copying", t("files.done.copy", { count: names.length, dest: baseName(destination) }), names.length),
         [simple, pathOf, t],
     );
     const chmod = useCallback(

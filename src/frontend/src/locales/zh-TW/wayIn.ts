@@ -22,8 +22,6 @@ export const wayIn: Record<keyof typeof source, string> = {
     "wayIn.gateway": "SSH gateway",
     "wayIn.deviceSsh": "ssh",
     "wayIn.deviceHelper": "ssh + 小幫手",
-    "wayIn.via.autoWss": "SSH，被擋時 SSH over WSS",
-    "wayIn.via.autoWs": "SSH，被擋時 SSH over WS",
     "wayIn.out.sshOk": "通道直接連到 Telepy 的 SSH port。",
     "wayIn.out.sshBlocked": "SSH port 被擋：通道離線，直到它再通為止。裝置會一直重試。",
     "wayIn.out.webOk": "通道從網頁的 port 進來，SSH 包在 WebSocket 裡。",

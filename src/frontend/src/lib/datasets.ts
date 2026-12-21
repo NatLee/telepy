@@ -6,7 +6,7 @@
 import type { SpotState } from "./flow.ts";
 
 export type DatasetId = "country" | "asn" | "oui";
-export const DATASET_IDS: readonly DatasetId[] = ["country", "asn", "oui"];
+const DATASET_IDS: readonly DatasetId[] = ["country", "asn", "oui"];
 
 export interface DatasetInUse {
     file: string;
@@ -59,7 +59,7 @@ export interface DatasetsView {
 
 const str = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
-const isId = (v: unknown): v is DatasetId => v === "country" || v === "asn" || v === "oui";
+const isId = (v: unknown): v is DatasetId => (DATASET_IDS as readonly unknown[]).includes(v);
 const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 
 function parseRun(raw: unknown): DatasetRun | null {

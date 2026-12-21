@@ -5,7 +5,6 @@
  * fingerprints — order, counts, search and the one-line "why". The type list matches the backend's `KINDS` (a test
  * reads the Rust file); unrecognised hosts keep their port-based kind.
  */
-import type { HostKind } from "./lanHosts.ts";
 
 export const DEVICE_KINDS = ["router", "network", "nas", "hypervisor", "server", "computer", "printer", "camera", "media", "iot", "phone"] as const;
 export type DeviceKind = (typeof DEVICE_KINDS)[number];
@@ -65,19 +64,8 @@ export function identityText(h: HostLike & { services?: HostService[] | null; os
     return parts.filter(Boolean).join(" ").toLowerCase();
 }
 
-/** 這個 port 用 http 還是 https（指紋優先；沒有就 null，由呼叫端照 port 猜）。/ The scheme a fingerprint saw on a port. */
-export function seenScheme(services: HostService[] | null | undefined, port: number): "http" | "https" | null {
-    const s = services?.find((x) => x.port === port);
-    return s?.proto === "https" ? "https" : s?.proto === "http" ? "http" : null;
-}
-
 /** 憑證快到期或已過期（天數；null = 不知道）。/ Days until a certificate expires (null = unknown). */
 export function certDaysLeft(s: HostService, nowSec: number): number | null {
     const t = s.cert?.not_after;
     return typeof t === "number" ? Math.floor((t - nowSec) / 86400) : null;
-}
-
-/** 沒認出類型時退回 port 分類的圖示（終端機 / 桌面 / 檔案 / 網頁 / 其他）。/ The fallback when no type is known. */
-export function displayKind(h: HostLike, portKind: HostKind): DeviceKind | HostKind {
-    return deviceKind(h) ?? portKind;
 }

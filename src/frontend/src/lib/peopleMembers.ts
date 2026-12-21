@@ -195,13 +195,6 @@ export function inMembership(m: Membership | undefined, role: MemberFilter, grou
     return passes(m?.roles ?? [], role) && passes(m?.groups ?? [], group);
 }
 
-/** 篩選值 ↔ 字串（`<select>` / 網址）。/ A filter value ↔ a string. */
-export function filterValue(v: string): MemberFilter {
-    if (v === "none") return "none";
-    const n = Number(v);
-    return Number.isInteger(n) && n > 0 ? n : "any";
-}
-
 /** 篩選的那個角色 / 群組被刪了就回到「任何」。/ Back to "any" when the filtered role / group is gone. */
 export function liveFilter(f: MemberFilter, ids: readonly number[]): MemberFilter {
     return typeof f === "number" && !ids.includes(f) ? "any" : f;

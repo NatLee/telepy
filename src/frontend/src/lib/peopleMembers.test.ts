@@ -4,7 +4,6 @@ import {
     addCandidates,
     applyDelta,
     bulkTouches,
-    filterValue,
     inMembership,
     keepVisible,
     liveFilter,
@@ -91,10 +90,6 @@ test("membership index and filters", () => {
     assert.ok(!inMembership(idx.get(1), 11, "any"));
     assert.ok(inMembership(idx.get(4), "none", "none"));
     assert.ok(inMembership(idx.get(3), "none", 20));
-    assert.equal(filterValue("none"), "none");
-    assert.equal(filterValue("12"), 12);
-    assert.equal(filterValue("x"), "any");
-    assert.equal(filterValue("-3"), "any");
     assert.equal(liveFilter(12, [1, 2]), "any");
     assert.equal(liveFilter(2, [1, 2]), 2);
     assert.equal(liveFilter("none", []), "none");

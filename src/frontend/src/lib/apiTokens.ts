@@ -266,11 +266,6 @@ export function scopeAbilities(scopes: readonly string[]): TokenScope[] {
     return TOKEN_SCOPES.filter((s) => scopes.includes(s));
 }
 
-/** 不改東西的 scope。/ Scopes that change nothing. */
-export function isReadOnly(scope: string): boolean {
-    return scope === "tunnels:read" || scope === "network:scan";
-}
-
 // ---------------------------------------------------------------- examples
 
 /** CLI 登入、curl、MCP 設定三種用法。/ The CLI login, a curl call and an MCP client config. */

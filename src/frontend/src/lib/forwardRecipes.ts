@@ -101,11 +101,6 @@ export function recipeWays(def: RecipeDef): Way[] {
     return def.telepyOnly ? ["telepy"] : ["telepy", "ssh"];
 }
 
-/** 跑法屬於哪個工具。/ The tool a way of running belongs to. */
-export function wayOf(mode: ConnectMode): Way {
-    return mode === "telepy" ? "telepy" : "ssh";
-}
-
 export const RECIPES: RecipeDef[] = [
     {
         id: "local",

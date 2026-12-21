@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addSources, fitsLimit, hasSource, parseAddressSources, peerAdvice, presetAdded, removeSource, sortPeers, splitSources, type GatewayPeer } from "./proxySources.ts";
+import { addSources, fitsLimit, hasSource, parseAddressSources, peerAdvice, presetAdded, sortPeers, splitSources, type GatewayPeer } from "./proxySources.ts";
 
 const peer = (ip: string, extra: Partial<GatewayPeer> = {}): GatewayPeer => ({ ip, scope: "private", connections: 1, proxyHeaders: 0, firstAt: "", lastAt: "", lastHeaderAt: null, listed: false, ...extra });
 
@@ -25,7 +25,6 @@ test("editing the list", () => {
     assert.equal(addSources("10.0.0.5", ["10.0.0.6", "10.0.0.5"]), "10.0.0.5, 10.0.0.6");
     assert.equal(addSources("", ["127.0.0.1", "::1"]), "127.0.0.1, ::1");
     assert.equal(addSources("FD00::/8", ["fd00::/8"]), "FD00::/8", "case-insensitive duplicate");
-    assert.equal(removeSource("10.0.0.5, 10.0.0.6", "10.0.0.5"), "10.0.0.6");
     assert.equal(hasSource("10.0.0.5 10.0.0.6", "10.0.0.6"), true);
     assert.equal(hasSource("10.0.0.0/8", "10.0.0.6"), false, "CIDR coverage is the server's answer (listed), not literal");
     assert.equal(presetAdded("127.0.0.1, ::1", { id: "loopback", cidrs: ["127.0.0.1", "::1"] }), true);

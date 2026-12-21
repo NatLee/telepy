@@ -83,8 +83,3 @@ export function siteTabOf(key: string): SiteTabId {
 export function parseSiteTab(raw: string | null): SiteTabId {
     return SITE_TAB_IDS.find((id) => id === raw) ?? "general";
 }
-
-/** 這一頁在哪一組。/ The group a tab sits in. */
-export function groupOfTab(tab: SiteTabId): SiteTabGroupId {
-    return SITE_TAB_GROUPS.find((g) => g.tabs.includes(tab))!.id;
-}

@@ -123,7 +123,6 @@ export function isWslKernel(kernel: string | null | undefined): boolean {
 
 /** 聲音偏好（帳號上的遠端桌面偏好 `audio`，預設關：吃頻寬）。/ The sound preference (on the account; off by default: it costs bandwidth). */
 export type AudioPref = "on" | "off";
-export const AUDIO_PREF_VALUES: readonly AudioPref[] = ["on", "off"];
 
 /** 這種連法有沒有聲音可開：RDP、RustDesk 有；guacd 的 VNC 沒有。/ Whether this mode can carry sound (not guacd's VNC). */
 export function soundAvailable(mode: DesktopMode): boolean {

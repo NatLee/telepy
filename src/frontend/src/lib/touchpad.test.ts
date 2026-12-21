@@ -1,12 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { moveCursor, PAD_IDLE, padStep, PINCH_SLOP_PX, readTouchMode, twoFingerKind, type PadAction, type PadEvent } from "./touchpad.ts";
-
-test("pointer mode is the default", () => {
-    assert.equal(readTouchMode(null), "pointer");
-    assert.equal(readTouchMode("touch"), "touch");
-    assert.equal(readTouchMode("nonsense"), "pointer");
-});
+import { moveCursor, PAD_IDLE, padStep, PINCH_SLOP_PX, twoFingerKind, type PadAction, type PadEvent } from "./touchpad.ts";
 
 test("slow moves are 1:1, flicks speed up, and the cursor stays on the screen", () => {
     const size = { width: 400, height: 600 };

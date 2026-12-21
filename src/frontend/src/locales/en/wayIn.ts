@@ -21,8 +21,6 @@ export const wayIn = {
     "wayIn.gateway": "SSH gateway",
     "wayIn.deviceSsh": "ssh",
     "wayIn.deviceHelper": "ssh + helper",
-    "wayIn.via.autoWss": "SSH, else SSH over WSS",
-    "wayIn.via.autoWs": "SSH, else SSH over WS",
     "wayIn.out.sshOk": "The tunnel goes straight to Telepy's SSH port.",
     "wayIn.out.sshBlocked": "The SSH port is blocked: the tunnel is offline until it opens again. The device keeps retrying.",
     "wayIn.out.webOk": "The tunnel goes in through the web port, SSH inside a WebSocket.",

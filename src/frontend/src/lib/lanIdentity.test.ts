@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { certDaysLeft, DEVICE_KINDS, deviceKind, identityLine, identityText, kindTally, seenScheme, type HostIdentity } from "./lanIdentity.ts";
+import { certDaysLeft, DEVICE_KINDS, deviceKind, identityLine, identityText, kindTally, type HostIdentity } from "./lanIdentity.ts";
 import { hostMatches } from "./lanHosts.ts";
 
 test("the type list matches the backend's", () => {
@@ -37,11 +37,8 @@ test("search by type, product and page title", () => {
     assert.match(identityText(host), /proxmox virtual environment/);
 });
 
-test("schemes seen and certificates", () => {
+test("certificates", () => {
     const svc = [{ port: 8443, proto: "http" }, { port: 443, proto: "https", cert: { self_signed: true, not_after: 86400 * 10 } }];
-    assert.equal(seenScheme(svc, 8443), "http");
-    assert.equal(seenScheme(svc, 443), "https");
-    assert.equal(seenScheme(svc, 80), null);
     assert.equal(certDaysLeft(svc[1], 86400 * 3), 7);
     assert.equal(certDaysLeft(svc[0], 0), null);
 });

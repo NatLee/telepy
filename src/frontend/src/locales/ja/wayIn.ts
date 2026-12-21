@@ -22,8 +22,6 @@ export const wayIn: Record<keyof typeof source, string> = {
     "wayIn.gateway": "SSH ゲートウェイ",
     "wayIn.deviceSsh": "ssh",
     "wayIn.deviceHelper": "ssh + ヘルパー",
-    "wayIn.via.autoWss": "SSH、だめなら SSH over WSS",
-    "wayIn.via.autoWs": "SSH、だめなら SSH over WS",
     "wayIn.out.sshOk": "トンネルは Telepy の SSH ポートに直接つながります。",
     "wayIn.out.sshBlocked": "SSH ポートがふさがれている：また通るまでトンネルはオフラインです。デバイスは再試行し続けます。",
     "wayIn.out.webOk": "トンネルは Web のポートから入ります（SSH を WebSocket に包む）。",

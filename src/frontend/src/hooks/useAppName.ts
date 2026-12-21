@@ -49,11 +49,6 @@ export async function refreshAppName(): Promise<void> {
     }
 }
 
-/** React 以外（通知）用。/ For code outside React (notifications). */
-export function currentAppName(): string {
-    return typeof window === "undefined" ? DEFAULT_APP_NAME : read();
-}
-
 export function useAppName(): string {
     const name = useSyncExternalStore(
         (l) => {

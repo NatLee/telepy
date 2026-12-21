@@ -63,8 +63,3 @@ export function suggestTunnelName(raw: string): string {
     const cut = trimmed.slice(0, TUNNEL_NAME_MAX).replace(/[^A-Za-z0-9]+$/, "");
     return cut || "device";
 }
-
-/** 只差大小寫就算同一個名稱（ssh 連線時轉小寫）。/ Names that differ only in case are the same name. */
-export function sameTunnelName(a: string, b: string): boolean {
-    return a.toLowerCase() === b.toLowerCase();
-}

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_LOOK, onSshHost, publicPageUrl, PREVIEW_MIN_HEIGHT, allStandard, effectiveGoogleClientId, joinLines, lineLength, mergeUp, messageLines, messageProblem, moveRow, needsClient, pageForClient, parseSignInLook, pasteRows, pinnedLine, previewHeight, removeRow, styleOf, sunflower, tidyMessage } from "./signinLook.ts";
+import { DEFAULT_LOOK, onSshHost, publicPageUrl, PREVIEW_MIN_HEIGHT, allStandard, effectiveGoogleClientId, joinLines, lineLength, mergeUp, messageLines, messageProblem, moveRow, needsClient, pageForClient, parseSignInLook, pasteRows, pinnedLine, previewHeight, removeRow, styleOf, sunflower } from "./signinLook.ts";
 
 test("the public endpoint and the cache both parse", () => {
     assert.deepEqual(parseSignInLook({ style: "discreet", oauth_style: "standard", cli_style: "discreet", consent_style: "discreet", message: "Hi" }), {
@@ -73,7 +73,7 @@ test("the OAuth page uses the CLI look only when the telepy CLI is asking", () =
 });
 
 test("the lines are tidied and limited like the backend", () => {
-    assert.equal(tidyMessage("  Hello \r\n\n   \n  world  \n"), "Hello\nworld", "trimmed, blank lines dropped");
+    assert.equal(joinLines(["  Hello \r\n\n   \n  world  \n"]), "Hello\nworld", "trimmed, blank lines dropped");
     assert.deepEqual(messageLines("One\n\n  Two \r\n"), ["One", "Two"]);
     assert.deepEqual(messageLines("   "), [], "blank = the built-in lines");
     assert.equal(joinLines(["  a ", "", "b", "   "]), "a\nb", "editor rows → the stored text");

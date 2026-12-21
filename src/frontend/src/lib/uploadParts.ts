@@ -123,11 +123,6 @@ export function sameLocalFile(file: { name: string; size: number; lastModified: 
     return u.local_name === file.name && u.total === file.size && u.local_modified === Math.trunc(file.lastModified);
 }
 
-/** Telepy 的上傳暫存檔名（`.<name>.telepy-upload-<id>.part`）。/ A Telepy upload part file's name. */
-export function isPartFileName(name: string): boolean {
-    return /^\..+\.telepy-upload-[A-Za-z0-9]{8,64}\.part$/.test(name);
-}
-
 /** 列表裡藏起帳上有的暫存檔（顯示成「未完成的上傳」）；不在帳上的照樣列出來。
  * Hide part files the ledger knows (they show as unfinished uploads); unknown ones stay listed. */
 export function hideKnownParts<T extends { name: string }>(items: readonly T[], unfinished: readonly Pick<UnfinishedUpload, "part_name">[]): T[] {

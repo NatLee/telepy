@@ -18,7 +18,6 @@ import {
     isBoldStyle,
     isKnownFont,
     isSchemeId,
-    TERMINAL_FONT_SIZE_RANGE,
     type TerminalDefaults,
 } from "./terminalAppearance";
 
@@ -45,8 +44,6 @@ export const TERMINAL_SCHEME_KEY = "telepy.terminalScheme";
 export const TERMINAL_BOLD_KEY = "telepy.terminalBold";
 export const TERMINAL_LIGATURES_KEY = "telepy.terminalLigatures";
 export const TERMINAL_FONT_SIZE_DEFAULT = 14;
-export const TERMINAL_FONT_SIZE_MIN = TERMINAL_FONT_SIZE_RANGE.min;
-export const TERMINAL_FONT_SIZE_MAX = TERMINAL_FONT_SIZE_RANGE.max;
 export const TERMINAL_APPEARANCE_EVENT = "telepy:terminal-appearance";
 
 /**

@@ -13,10 +13,6 @@
 export type TouchMode = "pointer" | "touch";
 export const TOUCH_MODE_KEY = "telepy.browserTouchMode";
 
-export function readTouchMode(raw: string | null | undefined): TouchMode {
-    return raw === "touch" ? "touch" : "pointer";
-}
-
 export interface Point { x: number; y: number }
 
 /**
