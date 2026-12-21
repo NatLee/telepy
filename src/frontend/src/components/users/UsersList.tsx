@@ -7,7 +7,7 @@
  * over every account, then the result is paged (the table used to be one long scroll); the dialog holds the
  * account flags + personal settings and applies changes immediately.
  */
-import { NoMatch } from "@/components/ui/tapi-note";
+import { LoadFailed, NoMatch } from "@/components/ui/tapi-note";
 import React, { useCallback, useMemo, useState } from "react";
 import Link from "next/link";
 import { Activity, ArrowRight, BadgeCheck, History, Hourglass, KeySquare, Plug, Search, Shield, ShieldCheck, UserCog, UserPlus, Users, UsersRound, UserX } from "lucide-react";
@@ -54,7 +54,7 @@ const CONTROLS_FROM = 7;
 export function UsersList() {
     const { user: currentUser } = useAuth();
     const { t, locale } = useI18n();
-    const { users, loading, fetchUsers, updateUser, resetMfa } = useUserManagement(true);
+    const { users, loading, failed, fetchUsers, updateUser, resetMfa } = useUserManagement(true);
     const access = useAccessPage();
     const choices = useChoices(access);
     const write = useMembershipWrite(access);
@@ -171,6 +171,9 @@ export function UsersList() {
                         </div>
                         {t("settings.usersLoading")}
                     </div>
+                ) : failed ? (
+                    // 讀不到不是「沒有使用者」。/ A failed read is not "no users".
+                    <LoadFailed as="div" className="p-8 text-center">{t("settings.fetchUsersFailed")}</LoadFailed>
                 ) : users.length === 0 ? (
                     <div className="p-8 text-center text-muted-foreground">{t("settings.usersEmpty")}</div>
                 ) : found.length === 0 ? (

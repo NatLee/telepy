@@ -30,6 +30,7 @@ Loaded with every frontend file, so it holds only what every change needs: where
 - Frontend uses centralized `apiFetch()` with auto JWT injection and 401 handling
 - Pages run under a CSP `script-src` (hashes per static page, a nonce on `/tunnels/[id]`): no new inline scripts, no `eval`, and a new external script host or dynamic route needs the steps in **Script policy** (`.claude/rules/deploy-csp.md`)
 - Frontend components follow Shadcn/Radix patterns with `class-variance-authority`
+- **A list fetched from the server goes through `useOrderedList`** (`hooks/useOrderedList.ts`, rule and table tests in `lib/orderedList.ts`, #734): reads and list-returning writes apply in the order they were sent, a write's late answer never replaces a newer read, a write voids reads in flight and reads again when needed. A write that answers one item returns a `change` built with `lib/listItems.ts` (upsert by id — the add's own notification may already have brought it —, patch, remove); a read treats a 200 with an unreadable body as a failure, never an empty list. A page never sets the list from a write's answer by hand, and never keeps its own "write in flight" / "missed notification" flags; a notification just calls `load()`.
 
 ## Commands
 

@@ -1,8 +1,11 @@
 /**
  * 個人群組（`/api/user/groups`）：自己做、只有自己看得到、只用來分享通道。每個寫入都回整份清單。
- * Personal groups: made by you, seen only by you, used only for sharing tunnels. Every write answers the whole list.
+ * 清單照答案的順序（`useOrderedList`）：晚到的寫入回答不會蓋過更新的讀取。
+ * Personal groups: made by you, seen only by you, used only for sharing tunnels. Every write answers the whole list,
+ * applied in the order of the answers (`useOrderedList`): a late write answer never replaces a newer read.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
+import { useOrderedList } from "@/hooks/useOrderedList";
 import { apiFetch, readJson, responseError } from "@/lib/api";
 import { useToast } from "@/components/ui/Toast";
 import { useI18n } from "@/lib/i18n";
@@ -16,54 +19,60 @@ export interface PersonalGroupDraft {
 
 export type PersonalPreviewBody = { members: number[] } | { delete: true };
 
+/** 回答裡屬於清單的部分（不含 `created_id`）。/ The list part of an answer (without `created_id`). */
+function listOf(p: PersonalGroupList): PersonalGroupList {
+    return { groups: p.groups, member_of: p.member_of, users: p.users, can_share: p.can_share, limit: p.limit, max_members: p.max_members };
+}
+
+/** 回答看起來是一份群組清單。/ The answer looks like a group list. */
+function validList(data: unknown): boolean {
+    return !!data && typeof data === "object" && Array.isArray((data as { groups?: unknown }).groups);
+}
+
 /** `enabled` = 有「分享通道」功能（沒有就不抓：後端會 403）。/ Only with the share feature (the backend answers 403 otherwise). */
 export function usePersonalGroups(enabled: boolean, onChanged?: () => void) {
     const { t } = useI18n();
     const { showSuccess, showError } = useToast();
-    const [list, setList] = useState<PersonalGroupList | null>(null);
     const [busy, setBusy] = useState(false);
 
-    const load = useCallback(async () => {
-        try {
+    // 有這個功能時才讀；讀不到就留著現有的，下次打開再抓。/ Read only with the feature; a failed read keeps what is
+    // shown, fetched again next time.
+    const groups = useOrderedList<PersonalGroupList | null>({
+        initial: null,
+        auto: enabled,
+        read: async () => {
             const res = await apiFetch("/api/user/groups");
-            if (res.ok) setList(parsePersonalGroups(await readJson(res)));
-        } catch {
-            /* 下次打開再抓。/ Fetched again next time. */
-        }
-    }, []);
+            if (!res.ok) return { ok: false };
+            // 200 但內容壞了：讀不到，不是「沒有群組」。/ A 200 with a broken body is a failure, not "no groups".
+            const data = await readJson(res);
+            return validList(data) ? { ok: true, list: listOf(parsePersonalGroups(data)) } : { ok: false };
+        },
+    });
+    const { load, write: ordered } = groups;
 
-    useEffect(() => {
-        if (!enabled) return;
-        let live = true;
-        apiFetch("/api/user/groups")
-            .then((res) => (res.ok ? readJson(res) : null))
-            .then((data) => {
-                if (live && data) setList(parsePersonalGroups(data));
-            })
-            .catch(() => undefined);
-        return () => {
-            live = false;
-        };
-    }, [enabled]);
-
-    /** 寫入：成功時用回答取代清單，回傳新建的 id（或 true）；失敗 = null。/ A write; returns the created id (or true), null on failure. */
+    /** 寫入：成功時回答（整份清單）照順序放上去，回傳新建的 id（或 true）；失敗 = null。/ A write: its answer (the whole
+     *  list) is applied in order; returns the created id (or true), null on failure. */
     const write = async (url: string, method: string, body: unknown, ok: string | null, failed: string): Promise<number | true | null> => {
         setBusy(true);
         try {
-            const res = await apiFetch(url, { method, body: body === undefined ? undefined : JSON.stringify(body) });
-            const data = await readJson(res);
-            if (!res.ok) {
-                showError(responseError(res, data, failed));
-                return null;
-            }
-            const parsed = parsePersonalGroups(data);
-            setList({ groups: parsed.groups, member_of: parsed.member_of, users: parsed.users, can_share: parsed.can_share, limit: parsed.limit, max_members: parsed.max_members });
-            if (ok) showSuccess(ok);
-            onChanged?.();
-            return parsed.created_id ?? true;
-        } catch (e) {
-            showError(e instanceof Error ? e.message : failed);
-            return null;
+            return await ordered<number | true | null>(async () => {
+                try {
+                    const res = await apiFetch(url, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+                    const data = await readJson(res);
+                    if (!res.ok) {
+                        showError(responseError(res, data, failed));
+                        return { ok: false, value: null };
+                    }
+                    const parsed = parsePersonalGroups(data);
+                    if (ok) showSuccess(ok);
+                    onChanged?.();
+                    // 回答看不懂就不放，照規則重讀。/ An unreadable answer is not applied; the rule reads again.
+                    return { ok: true, list: validList(data) ? listOf(parsed) : null, value: parsed.created_id ?? true };
+                } catch (e) {
+                    showError(e instanceof Error ? e.message : failed);
+                    return { ok: false, value: null };
+                }
+            });
         } finally {
             setBusy(false);
         }
@@ -92,5 +101,5 @@ export function usePersonalGroups(enabled: boolean, onChanged?: () => void) {
         }
     };
 
-    return { list, busy, reload: load, create, update, members, remove, preview };
+    return { list: groups.data, busy, reload: load, create, update, members, remove, preview };
 }
