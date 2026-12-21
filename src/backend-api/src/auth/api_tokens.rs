@@ -309,7 +309,11 @@ pub const ROUTES: &[RouteRule] = {
 /// `api::admin_cli::guard` there: personal / tunnel tokens and other apps get `cli_sign_in_required`, and every write
 /// carries a fresh authenticator or recovery code. A table of its own so the catalogue can say "not API tokens,
 /// `telepy login` yes". Enabling / disabling, the admin flag, the two-step reset, roles and access are not here.
-pub const CLI_ROUTES: &[RouteRule] = {
+///
+/// `static`，不是 `const`：[`cli_only`] 用位址認出一列是不是這張表的，`const` 每次用到都可能是另一份，位址就對不上。
+/// `static`, not `const`: [`cli_only`] tells a row of this table by its address, and every use of a `const` may be
+/// another copy, whose address would not match.
+pub static CLI_ROUTES: &[RouteRule] = {
     use TunnelFrom::*;
     &[
         RouteRule { methods: "GET|POST", pattern: "/api/user/users", scope: Option::None, tunnel: None },
