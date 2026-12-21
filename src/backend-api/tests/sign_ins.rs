@@ -94,8 +94,8 @@ async fn sign_ins_record_ip_agent_and_outcome() {
     for t in [&home, &theirs] {
         telepy_server::db::tunnel_sessions::open(db, t.id, "192.168.167.1", &now).await.unwrap();
     }
-    telepy_server::db::tunnel_sessions::set_public_ip(db, home.id, "198.51.100.7", "device").await.unwrap();
-    telepy_server::db::tunnel_sessions::set_public_ip(db, theirs.id, "198.51.100.7", "device").await.unwrap();
+    telepy_server::db::tunnel_sessions::set_public_ip(db, home.id, "198.51.100.7", "device", None).await.unwrap();
+    telepy_server::db::tunnel_sessions::set_public_ip(db, theirs.id, "198.51.100.7", "device", None).await.unwrap();
     // old-pi 上個月從那個位址連過，早就斷了。/ old-pi was there a month ago and is long gone.
     let month_ago = telepy_server::util::db_time(chrono::Utc::now() - chrono::Duration::days(30));
     telepy_server::db::tunnel_sessions::open(db, old.id, "198.51.100.7", &month_ago).await.unwrap();

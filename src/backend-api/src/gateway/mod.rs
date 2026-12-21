@@ -225,6 +225,8 @@ pub struct Gateway {
     forwards: DashMap<u16, Arc<Forward>>,
     /// 每個主轉發現在這一段（`records::Stint`）。/ Each primary forward's current period (`records::Stint`).
     stints: DashMap<u16, records::Stint>,
+    /// 關機中：之後不再開新的一段（[`Gateway::close_periods`]）。/ Shutting down: no new period opens from now on.
+    closing: AtomicBool,
     /// 連線紀錄的佇列（`records`）：在 `transitions` 裡排、由一個寫入者照順序寫。/ The connection records' queue
     /// (`records`): queued under `transitions`, written in order by one writer.
     records: tokio::sync::mpsc::UnboundedSender<records::Record>,
@@ -362,6 +364,7 @@ impl Gateway {
             features,
             forwards: DashMap::new(),
             stints: DashMap::new(),
+            closing: AtomicBool::new(false),
             records,
             records_queue: std::sync::Mutex::new(Some(records_queue)),
             ports: Arc::new(crate::ports::Ports::default()),
@@ -757,13 +760,65 @@ impl Gateway {
     fn enter_primary(&self, port: u16, f: Arc<Forward>) -> Option<Arc<Forward>> {
         let at = crate::util::now_db();
         self.close_stint(port, &at);
-        if let Some(c) = self.conns.get(&f.conn_id) {
+        // 關機中（[`Self::close_periods`] 收過了）不再開新的一段：不然它會在行程結束時開著沒人收。/ Shutting down (after
+        // [`Self::close_periods`]): no new period opens, or it would be left open when the process ends.
+        let connection = if self.closing.load(Ordering::SeqCst) { None } else { self.conns.get(&f.conn_id) };
+        if let Some(c) = connection {
             let stint = records::Stint { tunnel_id: f.tunnel_id, started: at };
             let ep = c.endpoint();
             self.stints.insert(port, stint.clone());
             let _ = self.records.send(records::Record::Open { port, stint, peer: c.peer, ip: ep.ip, transport: ep.transport, tls: ep.tls });
         }
         self.forwards.insert(port, f)
+    }
+
+    /// `dev` 現在這一段期間是何時開始的（連線紀錄那一列的 `connected_at`）；這條通道現在沒帶著它的 port = None。裝置探測
+    /// 開始時記下，結果只寫在這一段（`device_info`，#764）。/ When `dev`'s current period began (its history row's
+    /// `connected_at`); None when the tunnel does not carry its port now. A device probe notes it when it starts, and its
+    /// results land on this period only (`device_info`, #764).
+    pub fn period(&self, dev: crate::ports::Device) -> Option<String> {
+        let port = u16::try_from(dev.port).ok()?;
+        let _guard = self.transitions.locked();
+        self.forwards.get(&port).filter(|f| f.tunnel_id == dev.tunnel_id)?;
+        self.stints.get(&port).map(|s| s.started.clone())
+    }
+
+    /// `dev` 現在還在 `period` 這一段嗎：是的話回現在的時間（在鎖裡取：之後才開始的一段，開始時間一定比它晚）。探測要寫
+    /// 結果前用它再確認一次（`device_info`，#764）。/ Whether `dev` is still in period `period`: if so, the time now (taken
+    /// under the lock, so a period that begins later always begins after it). A probe checks again with it before
+    /// writing its result (`device_info`, #764).
+    pub fn still_in(&self, dev: crate::ports::Device, period: &str) -> Option<String> {
+        let port = u16::try_from(dev.port).ok()?;
+        let _guard = self.transitions.locked();
+        self.forwards.get(&port).filter(|f| f.tunnel_id == dev.tunnel_id)?;
+        self.stints.get(&port).filter(|s| s.started == period)?;
+        Some(crate::util::now_db())
+    }
+
+    /// 排在這之前的連線紀錄都寫進去了才回來（最多等 `limit`；等到了 = true）。/ Returns once every connection record
+    /// queued before it is written (waiting at most `limit`; true = it was).
+    pub async fn flush_records(&self, limit: Duration) -> bool {
+        let (done, written) = tokio::sync::oneshot::channel();
+        if self.records.send(records::Record::Barrier(done)).is_err() {
+            return false;
+        }
+        matches!(tokio::time::timeout(limit, written).await, Ok(Ok(())))
+    }
+
+    /// 關機：每一段開著的期間都收掉（照現在的時間），再等寫入者寫完，重啟後就不必猜它們什麼時候結束（#764）。轉發本身不動，
+    /// 行程本來就要結束了。/ Shutting down: every open period is closed (at now), then the writer is waited for, so a
+    /// restart need not guess when they ended (#764). The forwards themselves stay; the process is ending anyway.
+    pub async fn close_periods(&self, limit: Duration) -> bool {
+        {
+            let _guard = self.transitions.locked();
+            self.closing.store(true, Ordering::SeqCst);
+            let at = crate::util::now_db();
+            let open: Vec<u16> = self.stints.iter().map(|s| *s.key()).collect();
+            for port in open {
+                self.close_stint(port, &at);
+            }
+        }
+        self.flush_records(limit).await
     }
 
     /// 這個 port 現在這一段收掉（呼叫的人拿著 `transitions`）。/ Close this port's current period (the caller holds

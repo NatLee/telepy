@@ -183,11 +183,11 @@ async fn device_ip_on_the_tunnel_list() {
     // Public IPs reported by the device: the first is no change; a different one keeps the old, logs and alerts.
     let at = telepy_server::util::now_db();
     let db_ = &lab.app.state.db;
-    assert_eq!(db::tunnel_endpoints::update_public_ip(db_, t.id, "198.51.100.20", "device", &at).await.unwrap(), None);
+    assert_eq!(db::tunnel_endpoints::update_public_ip(db_, t.id, "198.51.100.20", "device", &at, None).await.unwrap(), None);
     let mut alice_rx = lab.app.state.hub.subscribe_user(alice.id);
     let mut dave_rx = lab.app.state.hub.subscribe_user(dave.id);
     let mut bob_rx = lab.app.state.hub.subscribe_user(bob.id);
-    let ch = db::tunnel_endpoints::update_public_ip(db_, t.id, "203.0.113.9", "device", &at).await.unwrap().expect("a change");
+    let ch = db::tunnel_endpoints::update_public_ip(db_, t.id, "203.0.113.9", "device", &at, None).await.unwrap().expect("a change");
     assert_eq!(ch.previous, "198.51.100.20");
     lab.app.state.gateway.announce_ip_change(port, &ch, "203.0.113.9", None).await;
     for rx in [&mut alice_rx, &mut dave_rx] {
@@ -199,7 +199,7 @@ async fn device_ip_on_the_tunnel_list() {
     }
     assert!(bob_rx.try_recv().is_err(), "VIEW sharees are not alerted");
     assert_eq!(changes().await, 1);
-    assert_eq!(db::tunnel_endpoints::update_public_ip(db_, t.id, "203.0.113.9", "device", &at).await.unwrap(), None);
+    assert_eq!(db::tunnel_endpoints::update_public_ip(db_, t.id, "203.0.113.9", "device", &at, None).await.unwrap(), None);
 
     // 有 GeoIP 資料時分輕重：同一個業者、同一個國家（ISP 換發的浮動 IP）只記一筆 `ip_rotated`，不通知任何人；
     // 換了業者或國家才通知，payload 帶 `change` 與新舊位址的 geo。gateway 跟 AppState 用同一份 GeoIP。
@@ -216,7 +216,7 @@ async fn device_ip_on_the_tunnel_list() {
     let rotated = || async {
         sqlx::query_scalar::<_, String>("SELECT message FROM telepy_gateway_event WHERE event = 'ip_rotated' AND tunnel_id = ?").bind(t.id).fetch_all(&lab.app.state.db.read).await.unwrap()
     };
-    let ch = db::tunnel_endpoints::update_public_ip(db_, t.id, "203.0.113.77", "device", &at).await.unwrap().expect("a change");
+    let ch = db::tunnel_endpoints::update_public_ip(db_, t.id, "203.0.113.77", "device", &at, None).await.unwrap().expect("a change");
     lab.app.state.gateway.announce_ip_change(port, &ch, "203.0.113.77", None).await;
     assert!(alice_rx.try_recv().is_err() && dave_rx.try_recv().is_err(), "a new address on the same network alerts nobody");
     assert_eq!(changes().await, 1);
@@ -225,7 +225,7 @@ async fn device_ip_on_the_tunnel_list() {
     let now = endpoint(&lab, &alice.token, t.id).await;
     assert_eq!((now["public_ip"].as_str(), now["previous_ip"].as_str()), (Some("203.0.113.77"), Some("203.0.113.9")), "{now}");
     for (ip, change, previous) in [("198.51.100.99", "network", "203.0.113.77"), ("192.0.2.44", "country", "198.51.100.99")] {
-        let ch = db::tunnel_endpoints::update_public_ip(db_, t.id, ip, "device", &at).await.unwrap().expect("a change");
+        let ch = db::tunnel_endpoints::update_public_ip(db_, t.id, ip, "device", &at, None).await.unwrap().expect("a change");
         lab.app.state.gateway.announce_ip_change(port, &ch, ip, None).await;
         for rx in [&mut alice_rx, &mut dave_rx] {
             let msg: Value = serde_json::from_str(&rx.try_recv().expect("ip change notification")).unwrap();
@@ -240,7 +240,7 @@ async fn device_ip_on_the_tunnel_list() {
 
     // 裝置回報的 hostname / 內網網卡，以及「這次連線已經問過」。/ Reported hostname / LAN, and "already asked".
     let lan = r#"[{"iface":"eth0","ip":"192.168.1.23","prefix":24}]"#;
-    db::tunnel_endpoints::record_probe(db_, t.id, Some("box"), Some(lan), None, None, &telepy_server::util::now_db()).await.unwrap();
+    db::tunnel_endpoints::record_probe(db_, t.id, db::tunnel_endpoints::Probed { hostname: Some("box"), lan: Some(lan), ..Default::default() }, &telepy_server::util::now_db(), None).await.unwrap();
     let now = endpoint(&lab, &alice.token, t.id).await;
     assert_eq!(now["ip"], "127.0.0.1", "{now}");
     assert_eq!(now["public_ip"], "192.0.2.44");

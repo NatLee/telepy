@@ -21,7 +21,7 @@ async fn device(app: &TestApp, user_id: i64, name: &'static str, port: u16, publ
     let t = db::tunnels::create(db_, db::tunnels::NewTunnel { user_id, host_friendly_name: name, key: &key, reverse_port: port as i64, description: None, default_username_id: None }).await.unwrap();
     let at = telepy_server::util::now_db();
     db::tunnel_endpoints::record_connected(db_, t.id, "192.168.167.1", &at, "tcp", None).await.unwrap();
-    db::tunnel_endpoints::update_public_ip(db_, t.id, public_ip, "device", &at).await.unwrap();
+    db::tunnel_endpoints::update_public_ip(db_, t.id, public_ip, "device", &at, None).await.unwrap();
     t.id
 }
 
@@ -79,7 +79,7 @@ async fn hosts_name_the_other_devices_that_reach_them() {
     assert_eq!(app.get("/api/reverse/lan/topology", Some(&admin)).await.json["tunnels"], json!([]));
 
     // 公網 IP 換了就不再是夥伴。/ A device that moved is no longer a peer.
-    db::tunnel_endpoints::update_public_ip(&app.state.db, garage, "198.51.100.77", "device", &telepy_server::util::now_db()).await.unwrap();
+    db::tunnel_endpoints::update_public_ip(&app.state.db, garage, "198.51.100.77", "device", &telepy_server::util::now_db(), None).await.unwrap();
     let top = app.get("/api/reverse/lan/topology", Some(&bob)).await;
     let o = tunnel(&top.json, office);
     assert_eq!((o["same_public_ip"].clone(), host(&o, "192.168.1.20")["also_via"].clone()), (json!([]), json!([])));

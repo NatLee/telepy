@@ -278,6 +278,12 @@ async fn serve(mut config: Config) -> anyhow::Result<()> {
     // 關機前把還沒寫完的加入指令寫進資料庫（部署重啟不會讓撤銷或用掉的指令復活）。/ Before exiting, write the join
     // commands still queued (a deploy's restart can't revive a revoked or used command).
     state.join.flushed().await;
+    // 開著的連線期間在這裡收掉、寫進資料庫：重啟後的連線歷史不會把這段算成從最後一次看到就斷了（#764）。/ Open connection
+    // periods are closed and written here, so after the restart the history does not count them as ending when last seen
+    // (#764).
+    if !state.gateway.close_periods(std::time::Duration::from_secs(5)).await {
+        tracing::warn!("connection records were not all written before exit");
+    }
     Ok(())
 }
 
