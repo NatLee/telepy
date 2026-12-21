@@ -116,6 +116,11 @@ struct PooledConn {
     /// 開 channel 的期限（`Config::device_session_open` / `device_direct_open`）。/ The open deadlines in force.
     session_open: Duration,
     direct_open: Duration,
+    /// 握手前的 epoch 與 port 換手紀錄（`crate::ports`）：之後 port 換了主人，這條連線就不再借出，即使退休還沒輪到它（#734）。
+    /// The epoch before the handshake and the record of changes of hands (`crate::ports`): once the port changes hands
+    /// after it, the connection is not lent again, even before retiring reaches it (#734).
+    since: u64,
+    ports: Arc<crate::ports::Ports>,
 }
 
 impl PooledConn {
@@ -127,9 +132,10 @@ impl PooledConn {
         self.retired.load(Ordering::SeqCst)
     }
 
-    /// 還能借出新的 lease：沒斷、沒退休。/ Can lend a new lease: not closed, not retired.
+    /// 還能借出新的 lease：沒斷、沒退休、port 沒在握手之後換過主人。/ Can lend a new lease: not closed, not retired,
+    /// and its port has not changed hands since the handshake began.
     fn lendable(&self) -> bool {
-        !self.closed() && !self.retired()
+        !self.closed() && !self.retired() && !self.ports.changed_since(self.reverse_port, self.since)
     }
 
     fn has_session_room(&self, now: Instant) -> bool {
@@ -188,11 +194,12 @@ impl Lease {
         open::direct_tcpip(self.device(), host, port, originator, originator_port, self.conn.direct_open).await
     }
 
-    /// 借出之後再看一次：檢查與 `holders` 加一之間連線剛好退休了，就把這個 lease 還回去（Drop 會在它是最後一個時
-    /// 斷線），當作這條借不到。/ Look again once taken: a connection that retired between the check and the `holders`
-    /// increment is given back (Drop disconnects it if this was the last holder) and counts as unavailable.
-    fn unless_retired(self) -> Option<Self> {
-        if self.conn.retired() {
+    /// 借出之後再看一次：檢查與 `holders` 加一之間連線剛好退休了（或它的 port 換了主人），就把這個 lease 還回去（Drop 會在
+    /// 它是最後一個時斷線），當作這條借不到。/ Look again once taken: a connection that retired (or whose port changed
+    /// hands) between the check and the `holders` increment is given back (Drop disconnects it if this was the last
+    /// holder) and counts as unavailable.
+    fn if_still_lendable(self) -> Option<Self> {
+        if !self.conn.lendable() {
             None
         } else {
             Some(self)
@@ -370,23 +377,23 @@ impl Slot {
     /// A live connection (a transport lease takes no slot), skipping one that just could not open any channel.
     fn lease_transport(&self) -> Option<Lease> {
         let now = Instant::now();
-        self.live().iter().filter(|c| c.lendable() && session_limit(*c.learned.locked(), now) > 0).find_map(|c| Lease::transport(c.clone()).unless_retired())
+        self.live().iter().filter(|c| c.lendable() && session_limit(*c.learned.locked(), now) > 0).find_map(|c| Lease::transport(c.clone()).if_still_lendable())
     }
 
     /// 還有 session 額度的現成連線。檢查與占用都在鎖裡，不會超借。
     /// A live connection with a free session slot; checked and taken under the lock.
     fn lease_session(&self) -> Option<Lease> {
         let now = Instant::now();
-        self.live().iter().filter(|c| c.has_session_room(now)).find_map(|c| Lease::session(c.clone()).unless_retired())
+        self.live().iter().filter(|c| c.has_session_room(now)).find_map(|c| Lease::session(c.clone()).if_still_lendable())
     }
 
     /// 現成、還能用的共用 SFTP；順手拿掉壞掉的。/ A working shared SFTP channel; broken ones are dropped on the way.
     fn shared_sftp(&self) -> Option<PooledSftp> {
-        for c in self.live().iter().filter(|c| !c.retired()) {
+        for c in self.live().iter().filter(|c| c.lendable()) {
             let mut slot = c.sftp.locked();
             match slot.as_ref() {
                 Some(s) if s.watch.healthy() => {
-                    if let Some(lease) = Lease::transport(c.clone()).unless_retired() {
+                    if let Some(lease) = Lease::transport(c.clone()).if_still_lendable() {
                         return Some(PooledSftp { shared: s.clone(), lease });
                     }
                 }
@@ -500,6 +507,10 @@ impl DevicePool {
     async fn connect(&self, state: &AppState, slot: &Slot, reverse_port: i64, username: &str, lease: fn(Arc<PooledConn>) -> Lease) -> anyhow::Result<Lease> {
         self.connect_attempts.fetch_add(1, Ordering::SeqCst);
         let mut attempt = RecordIfAbandoned { slot, started: Instant::now(), finished: false };
+        // 握手前記下 epoch：握手時才查這個 port 是誰的；入池前 port 換了主人，這條連線屬於舊主人（#734）。/ The epoch
+        // before the handshake, which looks up who owns the port: if it changes hands before the connection is pooled,
+        // the connection belongs to the old owner (#734).
+        let since = state.gateway.ports.epoch();
         let outcome = device::connect(state, username, reverse_port).await;
         attempt.finished = true;
         let conn = match outcome {
@@ -526,12 +537,24 @@ impl DevicePool {
             retired: AtomicBool::new(false),
             session_open: state.config.device_session_open,
             direct_open: state.config.device_direct_open,
+            since,
+            ports: state.gateway.ports.clone(),
         });
-        let leased = lease(pooled.clone());
-        let connections = {
+        let (leased, connections) = {
             let mut conns = slot.conns.locked();
+            // 在 slot 的鎖裡確認：換主人時的退休（`retire_port`）也要拿這把鎖，所以不是在這之前被擋下，就是放進去之後被它
+            // 退休。/ Checked under the slot's lock, which retiring on a change of hands (`retire_port`) takes too: either
+            // stopped here, or pooled first and then retired by it.
+            if state.gateway.ports.changed_since(reverse_port, since) {
+                drop(conns);
+                pooled.clone().disconnect("port changed hands");
+                return Err(anyhow::Error::new(ConnectFailed { why: "the device's port changed hands during the handshake; try again".into(), slow: false }));
+            }
+            // 先借出再放進去（同一把鎖裡）：別人看到它時，這個 lease 已經算在裡面。/ Leased before it is added, under the
+            // same lock: whoever sees it next already counts this lease.
+            let leased = lease(pooled.clone());
             conns.push(pooled);
-            conns.len()
+            (leased, conns.len())
         };
         tracing::debug!(reverse_port, %username, connections, "device pool: new connection");
         Ok(leased)

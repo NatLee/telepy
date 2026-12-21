@@ -52,7 +52,10 @@ use crate::presence::{self, Presence, PresenceGuard};
 /// tunnel's rule and gets the person's greeting and direct-tcpip.
 #[derive(Debug, Clone)]
 pub enum Identity {
-    Tunnel { tunnel_id: i64, user_id: i64, reverse_port: i64, person: bool },
+    /// `since`：認出這條通道之前的 epoch（`crate::ports`）——之後 port 換了主人，這個身分就不能再登記轉發。/ `since`:
+    /// the epoch before the tunnel was looked up (`crate::ports`) — once the port changes hands after it, this identity
+    /// may register no forward.
+    Tunnel { tunnel_id: i64, user_id: i64, reverse_port: i64, person: bool, since: u64 },
     User { user_id: i64 },
 }
 
@@ -171,6 +174,10 @@ pub struct Gateway {
     /// 功能權限（網頁與 gateway 共用；筆電的 SSH 要有「個人 SSH 金鑰」）。/ Feature permissions, shared with the web side.
     features: Arc<crate::features::Features>,
     forwards: DashMap<u16, Arc<Forward>>,
+    /// 每個 reverse port 換主人的紀錄（`crate::ports`）：認證後才登記的轉發、握手後才入池的連線，用它確認 port 在那之後沒換
+    /// 主人。/ When each reverse port changed hands (`crate::ports`): a forward registered after authentication and a
+    /// connection pooled after its handshake check with it that the port did not change hands meanwhile.
+    pub ports: Arc<crate::ports::Ports>,
     /// 改名交接開著的 port（到期時間）：這段時間同一條隧道的第二條連線先當備援，不被拒絕。
     /// Ports with a handover open (until when): a second connection of the same tunnel waits as a standby meanwhile.
     handovers: DashMap<u16, (Instant, String)>,
@@ -296,6 +303,7 @@ impl Gateway {
             step_ups: Arc::new(crate::step_up::StepUps::default()),
             features,
             forwards: DashMap::new(),
+            ports: Arc::new(crate::ports::Ports::default()),
             handovers: DashMap::new(),
             standby: DashMap::new(),
             demoted: DashMap::new(),
@@ -670,16 +678,56 @@ impl Gateway {
 
     /// 同 [`Self::disconnect_tunnel`]，自己給斷線原因（例：裝置金鑰換了，舊金鑰的連線不留）。
     /// As [`Self::disconnect_tunnel`] with its own reason (e.g. the device key changed; the old key's connection goes).
-    /// 斷開這個 port 上每一條轉發（含備援），不管是用通道金鑰還是擁有者的個人金鑰開的：port 換了主人（通道刪了、換了號碼），
-    /// 留著的轉發會讓下一個主人的連線接到舊的機器上（#734）。/ Disconnect every forward on this port (standbys included),
-    /// whether opened with the tunnel key or the owner's personal key: once the port changes hands (its tunnel deleted,
-    /// its number changed), a forward left behind would connect the next owner's sessions to the old machine (#734).
-    pub async fn close_port(&self, port: u16, reason: &str) -> usize {
+    /// 這個 port 換了主人（#734）——一個步驟，拿著 `transitions`：記下換手（`crate::ports`），並把這個 port 上的一切拿掉：
+    /// 主轉發、備援、交接的退路、交接鎖定，不管是用通道金鑰還是擁有者的個人金鑰開的。登記轉發與交接的復原也拿這把鎖，所以
+    /// 不是在這之前登記、被這裡拿掉，就是在這之後、被 epoch 擋下；拿掉的不會再被復原。回傳那些連線，由呼叫的人斷開。
+    /// This port changed hands (#734) — one step under `transitions`: the change is recorded (`crate::ports`) and
+    /// everything on the port is taken away: the primary forward, the standby, a handover's way back and its lock,
+    /// whether opened with the tunnel key or the owner's personal key. Registering a forward and restoring a handover
+    /// take the same lock, so a forward is either registered before and taken here, or comes after and is stopped by
+    /// the epoch; nothing taken can be restored. Returns those connections for the caller to disconnect, and whether
+    /// the port had a primary forward — its disconnect will not release it any more, so the caller does
+    /// ([`Self::released_from`]) with the time of the change, taken here under the lock: every forward taken here was
+    /// registered by then.
+    pub fn change_hands(&self, port: u16) -> (Vec<Handle>, bool, String) {
+        let guard = self.transitions.locked();
+        let at = crate::util::now_db();
+        self.ports.changed_hands(i64::from(port));
+        let primary = self.forwards.contains_key(&port);
         let mut handles: HashMap<u64, Handle> = HashMap::new();
-        for f in self.forwards.iter().chain(self.standby.iter()).filter(|f| *f.key() == port) {
-            handles.entry(f.conn_id).or_insert_with(|| f.handle.clone());
+        for map in [&self.forwards, &self.standby, &self.demoted, &self.given_up] {
+            if let Some((_, f)) = map.remove(&port) {
+                handles.entry(f.conn_id).or_insert_with(|| f.handle.clone());
+            }
         }
-        for h in handles.values() {
+        self.handovers.remove(&port);
+        self.locked.remove(&port);
+        drop(guard);
+        if primary {
+            self.publish_status();
+        }
+        (handles.into_values().collect(), primary, at)
+    }
+
+    /// [`Self::change_hands`] 拿走了這條通道在 `port` 上的主轉發：補上斷線本來會做的收尾（事件、最後看到的時間、連線紀錄），
+    /// 用通道 id 而不是 port —— port 這時可能已經是別人的。/ [`Self::change_hands`] took this tunnel's primary forward on
+    /// `port`: the bookkeeping its disconnect would have done (event, last seen, connection history), by tunnel id rather
+    /// than port, since the port may be someone else's by now. `at` is when the hands changed (from
+    /// [`Self::change_hands`]): only what was connected by then is closed, so a reconnect made meanwhile keeps its row.
+    pub async fn released_from(&self, port: u16, tunnel_id: i64, at: &str) {
+        self.event("forward_released", None, Some(port), Some(tunnel_id), format!("Remote forward on port {port} released (the port changed hands)")).await;
+        if let Err(e) = db::tunnel_endpoints::record_released_tunnel(&self.db, tunnel_id, at).await {
+            tracing::warn!(port, tunnel_id, error = %e, "gateway: cannot record tunnel release");
+        }
+        if let Err(e) = db::tunnel_sessions::close_tunnel(&self.db, tunnel_id, at).await {
+            tracing::warn!(port, tunnel_id, error = %e, "gateway: cannot close tunnel session");
+        }
+    }
+
+    /// 斷開 [`Self::change_hands`] 交出來的連線；回傳斷了幾條。/ Disconnect the connections [`Self::change_hands`] gave;
+    /// returns how many.
+    pub async fn disconnect_all(&self, handles: Vec<Handle>, reason: &str) -> usize {
+        for h in &handles {
             let _ = h.disconnect(Disconnect::ByApplication, reason.into(), String::new()).await;
         }
         handles.len()
@@ -810,6 +858,7 @@ impl Gateway {
 
     /// 金鑰 → 身分（InternalKeysView 的規則，但不含服務金鑰）。
     async fn identify(&self, bare: &str) -> anyhow::Result<Option<Identity>> {
+        let since = self.ports.epoch();
         let like = key_pattern(bare);
         if let Some(t) = db::tunnels::by_key_prefix(&self.db, &like).await? {
             // 也是擁有者自己（沒到期）的個人金鑰？是的話這條連線也能當人用。只認同一個人的：別人的個人金鑰
@@ -817,7 +866,7 @@ impl Gateway {
             // Also the owner's own (unexpired) personal key? Then the connection may act as that person too. Only the
             // same person's: another user's personal key cannot become a device key, and old rows don't count either.
             let person = db::keys::user_key_owner_by_prefix(&self.db, &like).await? == Some(t.user_id) && self.person_allowed(t.user_id).await?;
-            return Ok(Some(Identity::Tunnel { tunnel_id: t.id, user_id: t.user_id, reverse_port: t.reverse_port, person }));
+            return Ok(Some(Identity::Tunnel { tunnel_id: t.id, user_id: t.user_id, reverse_port: t.reverse_port, person, since }));
         }
         if let Some(uid) = db::keys::user_key_owner_by_prefix(&self.db, &like).await? {
             if !self.person_allowed(uid).await? {
@@ -932,8 +981,14 @@ impl Gateway {
     /// 記住 port → 這條連線（不綁本機 port）。交接開著、而且是同一條隧道的第二條連線時，先當備援。
     /// Remember port → connection; nothing is bound locally. During a handover a second connection of the same tunnel
     /// becomes the standby instead of being refused.
-    fn register_forward(&self, conn_id: u64, address: &str, port: u16, client_port: u32, handle: Handle) -> anyhow::Result<Registered> {
+    fn register_forward(&self, conn_id: u64, address: &str, port: u16, client_port: u32, handle: Handle, since: u64) -> anyhow::Result<Registered> {
         let guard = self.transitions.locked();
+        // 認出身分之後 port 換了主人（[`Self::change_hands`] 也拿這把鎖）：這個轉發屬於舊主人（#734）。/ The port changed
+        // hands after the identity was looked up ([`Self::change_hands`] takes this lock too): the forward is the old
+        // owner's (#734).
+        if self.ports.changed_since(i64::from(port), since) {
+            bail!("the port changed hands after this connection logged in");
+        }
         let fwd = || Arc::new(Forward { port, address: address.to_string(), client_port, conn_id, handle: handle.clone() });
         let owner = self.forwards.get(&port).is_some_and(|f| f.conn_id == conn_id);
         if let Some(install) = self.locked.get(&port).map(|l| l.clone()) {
@@ -1277,18 +1332,19 @@ impl Handler for GatewayHandler {
         // A tunnel key identifies the tunnel: whatever number the device asks for (0 included), the forward is
         // registered under the tunnel's own number, which is also what the device is told. A user key cannot
         // identify a tunnel, so it still has to ask for the number of a tunnel the user owns.
-        let (p, tunnel_id) = match &id {
-            Identity::Tunnel { tunnel_id, reverse_port, .. } => match u16::try_from(*reverse_port) {
-                Ok(p) => (p, Some(*tunnel_id)),
+        let (p, tunnel_id, since) = match &id {
+            Identity::Tunnel { tunnel_id, reverse_port, since, .. } => match u16::try_from(*reverse_port) {
+                Ok(p) => (p, Some(*tunnel_id), *since),
                 Err(_) => return Ok(false),
             },
             Identity::User { .. } => {
                 let Ok(p) = u16::try_from(requested) else { return Ok(false) };
+                let since = self.gw.ports.epoch();
                 if p == 0 || !self.gw.may_forward(&id, p).await? {
                     self.gw.event("refused_forward", Some(self.peer), Some(p), None, format!("Refused remote forward for port {p} from {} port {} (not authorized)", self.peer.ip(), self.peer.port())).await;
                     return Ok(false);
                 }
-                (p, None)
+                (p, None, since)
             }
         };
         *port = u32::from(p);
@@ -1296,7 +1352,7 @@ impl Handler for GatewayHandler {
         // A device that asked for a number (not 0) only remembers that one: forwarded-tcpip channels must use it.
         let client_port = if requested == 0 { u32::from(p) } else { requested };
         let asked = if requested != u32::from(p) { format!(" (the device asked for {requested})") } else { String::new() };
-        match self.gw.register_forward(self.conn_id, address, p, client_port, session.handle()) {
+        match self.gw.register_forward(self.conn_id, address, p, client_port, session.handle(), since) {
             Ok(Registered::Standby) => {
                 self.gw.event("standby_forward", Some(self.peer), Some(p), tunnel_id, format!("Standby forward on port {p} from {} port {} (waiting to take over from the running connection)", self.peer.ip(), self.peer.port())).await;
                 Ok(true)

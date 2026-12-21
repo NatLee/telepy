@@ -48,6 +48,7 @@ pub mod oauth;
 pub mod password_rules;
 pub mod oidc;
 pub mod permissions;
+pub mod ports;
 pub mod presence;
 pub mod proxy;
 pub mod recording;
