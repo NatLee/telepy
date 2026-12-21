@@ -376,8 +376,10 @@ pub struct TunnelDeleteKey {
     /// Key name; null when the key already left the list (pending removal)
     pub name: Option<String>,
     pub in_list: bool,
-    /// Login accounts it is installed in
+    /// Login accounts it is installed in (that read it now)
     pub accounts: Vec<String>,
+    /// Shared key files it was left in by an account that no longer reads them (a demoted Windows administrator); the delete cleans them too
+    pub stranded_files: Vec<String>,
 }
 
 #[derive(ToSchema)]

@@ -590,7 +590,7 @@ async fn remove(State(state): State<AppState>, AuthUser(me): AuthUser, delegated
     Ok(Json(device_json(&state, me.id, &t, &delegated).await?))
 }
 
-#[utoipa::path(post, path = "/api/reverse/server/{id}/device-keys/sync", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, body = super::schemas::DeviceKeys), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "Device offline (code device_offline)", body = super::schemas::ErrorBody)))]
+#[utoipa::path(post, path = "/api/reverse/server/{id}/device-keys/sync", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 200, body = super::schemas::DeviceKeys), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "Device offline (code device_offline); or the tunnel is being deleted (code deleting)", body = super::schemas::ErrorBody)))]
 async fn sync_now(State(state): State<AppState>, AuthUser(me): AuthUser, delegated: Delegated, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
     let (t, eff) = access(&state, me.id, id).await?;
     // 同步在自己的 task 裡跑完：請求被切斷（關分頁、前面的代理逾時）時 handler 的 future 會被丟掉，同步不能停在「紀錄寫了、
@@ -601,6 +601,7 @@ async fn sync_now(State(state): State<AppState>, AuthUser(me): AuthUser, delegat
     let outcome = tokio::spawn(async move { dk::sync_tunnel(&st, tunnel_id, true).await }).await.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")))?;
     match outcome.map_err(|e| ApiError::error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))? {
         dk::SyncOutcome::Offline => Err(coded(StatusCode::CONFLICT, "device_offline", "The device is offline; changes will be applied when it reconnects.")),
+        dk::SyncOutcome::Deleting => Err(deleting()),
         dk::SyncOutcome::Done { .. } => {
             // 同步只碰有金鑰要處理的帳號；面板上的其他帳號也要重讀，「裝置上實際有什麼」才是現在的。
             // The sync only touches accounts with work to do; re-read the rest so the panel shows the device as it is now.
@@ -610,6 +611,12 @@ async fn sync_now(State(state): State<AppState>, AuthUser(me): AuthUser, delegat
             Ok(Json(device_json(&state, me.id, &t, &delegated).await?))
         }
     }
+}
+
+/// 通道正在刪除時的回答（與刪除本身的 409 同一個 code）。/ The answer while the tunnel is being deleted (the same code
+/// as the delete's own 409).
+fn deleting() -> ApiError {
+    coded(StatusCode::CONFLICT, "deleting", "This tunnel is being deleted.")
 }
 
 /// 稽核用：bare → (金鑰 id, 金鑰名, 擁有者)。
@@ -701,7 +708,7 @@ async fn audit(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): 
     Ok(Json(json!({ "tunnel_id": t.id, "accounts": out })))
 }
 
-#[utoipa::path(post, path = "/api/reverse/server/{id}/authorized-keys/remove", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::AuthorizedKeyRemove, responses((status = 200, body = super::schemas::AuthorizedKeyRemoved), (status = 400, description = "Service key (code service_key) or bad request", body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "In the device key list (code in_key_list) or device offline (code device_offline)", body = super::schemas::ErrorBody)))]
+#[utoipa::path(post, path = "/api/reverse/server/{id}/authorized-keys/remove", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), request_body = super::schemas::AuthorizedKeyRemove, responses((status = 200, body = super::schemas::AuthorizedKeyRemoved), (status = 400, description = "Service key (code service_key) or bad request", body = super::schemas::ErrorBody), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "In the device key list (code in_key_list) or device offline (code device_offline); or the tunnel is being deleted (code deleting)", body = super::schemas::ErrorBody)))]
 async fn audit_remove(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): Path<i64>, AppJson(body): AppJson<Value>) -> ApiResult<Json<Value>> {
     let (t, eff) = access(&state, me.id, id).await?;
     require_manager(eff)?;
@@ -720,6 +727,11 @@ async fn audit_remove(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     }
     let lock = state.device_keys.lock_for(t.id);
     let _guard = lock.lock().await;
+    // 刪除中的通道不再改裝置上的金鑰檔（同 `sync_tunnel`；拿到鎖之後才看）。/ No key file changes on a tunnel being
+    // deleted (as `sync_tunnel`; checked once the lock is held).
+    if crate::delete_runs::running(&t) {
+        return Err(deleting());
+    }
     // 平台只問一次：開檔與「哪些帳號共用這個檔」用同一份答案。/ The platform is asked once: opening the file and
     // "which accounts share it" use the same answer.
     let platform = state.device_keys.platform(&state, t.reverse_port, &acct).await;
@@ -785,7 +797,7 @@ async fn audit_removals(State(state): State<AppState>, AuthUser(me): AuthUser, P
     Ok(Json(json!({ "tunnel_id": t.id, "retention_days": db::device_keys::REMOVAL_RETENTION_DAYS, "removals": rows.iter().map(|r| removal_json(r, tz)).collect::<Vec<_>>() })))
 }
 
-#[utoipa::path(post, path = "/api/reverse/server/{id}/authorized-keys/restore/{removal_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("removal_id" = i64, Path, description = "Removal record id (from the remove response or the removals list)")), responses((status = 200, body = super::schemas::AuthorizedKeyRestored), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "Device offline (code device_offline)", body = super::schemas::ErrorBody)))]
+#[utoipa::path(post, path = "/api/reverse/server/{id}/authorized-keys/restore/{removal_id}", tag = "Device Keys", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id"), ("removal_id" = i64, Path, description = "Removal record id (from the remove response or the removals list)")), responses((status = 200, body = super::schemas::AuthorizedKeyRestored), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 409, description = "Device offline (code device_offline); or the tunnel is being deleted (code deleting)", body = super::schemas::ErrorBody)))]
 async fn audit_restore(State(state): State<AppState>, AuthUser(me): AuthUser, Path((id, removal_id)): Path<(i64, i64)>) -> ApiResult<Json<Value>> {
     let (t, eff) = access(&state, me.id, id).await?;
     require_manager(eff)?;
@@ -797,6 +809,11 @@ async fn audit_restore(State(state): State<AppState>, AuthUser(me): AuthUser, Pa
     }
     let lock = state.device_keys.lock_for(t.id);
     let _guard = lock.lock().await;
+    // 刪除中的通道不再改裝置上的金鑰檔（同 `sync_tunnel`；拿到鎖之後才看）。/ No key file changes on a tunnel being
+    // deleted (as `sync_tunnel`; checked once the lock is held).
+    if crate::delete_runs::running(&t) {
+        return Err(deleting());
+    }
     let file = AuthorizedKeysFile::open(&state, &record.username, t.reverse_port, true, true).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
     let content = file.read().await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
     let r = restore_lines(&content, &record.raw_lines());

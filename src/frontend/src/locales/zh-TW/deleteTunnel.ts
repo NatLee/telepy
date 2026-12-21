@@ -8,6 +8,7 @@ export const deleteTunnel: Record<keyof typeof source, string> = {
     "deleteTunnel.removeKeys": "移除 Telepy 安裝的 {count} 把金鑰",
     "deleteTunnel.keyUnnamed": "未命名的金鑰",
     "deleteTunnel.keyPendingRemoval": "已離開清單",
+    "deleteTunnel.keyStranded": "留在 Windows 管理員共用檔",
     "deleteTunnel.noKeys": "Telepy 沒有在這台裝置上安裝任何金鑰。",
     "deleteTunnel.ownKeyRemoved": "這條通道自己的金鑰無論如何都會從裝置移除。",
     "deleteTunnel.mcpTitle": "MCP 授權",

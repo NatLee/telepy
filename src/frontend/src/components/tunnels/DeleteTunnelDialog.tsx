@@ -170,7 +170,7 @@ function PlanView({
     const { t } = useI18n();
     const text = useStepText(check);
     const keyCount = check.device_keys.length;
-    const keyNames = check.device_keys.map((k) => `${k.name ?? t("deleteTunnel.keyUnnamed")}${k.owner ? ` (${k.owner})` : ""}${k.in_list ? "" : ` · ${t("deleteTunnel.keyPendingRemoval")}`}`).join(", ");
+    const keyNames = check.device_keys.map((k) => `${k.name ?? t("deleteTunnel.keyUnnamed")}${k.owner ? ` (${k.owner})` : ""}${k.in_list ? "" : ` · ${t("deleteTunnel.keyPendingRemoval")}`}${k.stranded_files?.length ? ` · ${t("deleteTunnel.keyStranded")}` : ""}`).join(", ");
 
     const steps: ProgressStep[] = views.map((v) => {
         const base = { id: v.id, state: v.state, ...text(v) };

@@ -236,6 +236,7 @@ export const keys: Record<keyof typeof source, string> = {
     "keys.err.serviceKey": "これは Telepy 自身のサービスキーです。削除すると Telepy はこのアカウントにログインできなくなります。",
     "keys.err.notYourKey": "追加できるのは自分のキーだけです。",
     "keys.err.timeout": "デバイスの応答に時間がかかりすぎました。",
+    "keys.err.deleting": "このトンネルは削除中です。",
     "keys.err.deviceError": "デバイスが拒否しました: {detail}",
     "keys.details.devicesHint": "「直接追加」でこのキーがすぐにデバイスのリストに入ります。保存は不要です。キーグループからの付与は別で、直接追加を取り消しても残ります。",
     "keys.details.devicesSummary": "{total} 台中 {on} 台にあり",
