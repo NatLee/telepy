@@ -776,6 +776,17 @@ pub(super) const TABLES: &[(&str, &str)] = &[
     // 就把沒人要的拿掉（`device_keys::sync_unit`）。/ Keys left in a shared key file by an account that no longer reads it
     // (it stopped being a Windows administrator). The next sync of that file by an administrator account takes out the
     // ones nobody wants.
+    // Rust 自有：每條通道的裝置最後一次成功的平台探測（是不是 Windows）。探測失敗不改它；通道刪除時一併刪（#734）。
+    // The last successful platform probe of each tunnel's device (Windows or not). A failed probe never changes it;
+    // deleted with the tunnel (#734).
+    (
+        "telepy_device_platform",
+        r#"CREATE TABLE "telepy_device_platform" (
+            "tunnel_id" integer NOT NULL PRIMARY KEY,
+            "windows" bool NOT NULL,
+            "probed_at" datetime NOT NULL
+        )"#,
+    ),
     (
         "telepy_device_key_stranded",
         r#"CREATE TABLE "telepy_device_key_stranded" (

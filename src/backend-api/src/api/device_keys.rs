@@ -29,7 +29,7 @@ use crate::db::{self, device_keys::Installed, device_keys::SyncStatus, tunnels::
 use crate::device_keys::authorized_keys::{parse_authorized_keys, parse_public_key, plan_removal, remove_key_lines, restore_lines};
 use crate::device_keys::ssh_check;
 use crate::device_keys::view::{self, KnownKey};
-use crate::device_keys::{self as dk, remote::AuthorizedKeysFile, Desired};
+use crate::device_keys::{self as dk, remote::AuthorizedKeysFile, Desired, Device};
 use crate::error::{ApiError, ApiResult};
 use crate::permissions::{self, Effective, Permission};
 use crate::state::AppState;
@@ -183,7 +183,7 @@ async fn build_view(state: &AppState, t: &Tunnel, snap: &Snapshot, accounts: &[S
     let mut snapshots: HashMap<String, view::Snapshot> = HashMap::new();
     let mut file_paths: HashMap<String, String> = HashMap::new();
     for a in accounts {
-        let Some(s) = state.device_keys.snapshot(t.reverse_port, a) else { continue };
+        let Some(s) = state.device_keys.snapshot(Device::of(t), a) else { continue };
         if since.is_some_and(|c| s.at < c) {
             continue;
         }
@@ -215,7 +215,7 @@ async fn build_view(state: &AppState, t: &Tunnel, snap: &Snapshot, accounts: &[S
             }
         }
     }
-    let platform = state.device_keys.cached_platform(t.reverse_port);
+    let platform = state.device_keys.cached_platform(Device::of(t));
     let entries = db::device_keys::effective_entries_for_tunnel(&state.db, t.id).await?;
     let tunnel_accounts: Vec<(i64, String)> = db::tunnels::usernames_for_tunnel(&state.db, t.id).await?.into_iter().map(|u| (u.id, u.username)).collect();
     let mut restrictions: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -280,13 +280,13 @@ async fn refresh_snapshots(state: &AppState, t: &Tunnel, accounts: &[String], fr
     let cutoff = chrono::Utc::now().minus(chrono::Duration::from_std(fresh).unwrap_or_default());
     let reads = accounts
         .iter()
-        .filter(|a| state.device_keys.snapshot(t.reverse_port, a).is_none_or(|s| s.at < cutoff))
+        .filter(|a| state.device_keys.snapshot(Device::of(t), a).is_none_or(|s| s.at < cutoff))
         .map(|acct| {
-            let (state, acct, port) = (state.clone(), acct.clone(), t.reverse_port);
+            let (state, acct, dev) = (state.clone(), acct.clone(), Device::of(t));
             async move {
-                let read = async { AuthorizedKeysFile::open(&state, &acct, port, false, false).await?.read().await }.await;
+                let read = async { AuthorizedKeysFile::open(&state, &acct, dev, false, false).await?.read().await }.await;
                 if let Err(e) = read {
-                    state.device_keys.record_failure(port, &acct, format!("{e:#}"));
+                    state.device_keys.record_failure(dev, &acct, format!("{e:#}"));
                 }
             }
         });
@@ -394,7 +394,7 @@ async fn device_json(state: &AppState, user_id: i64, t: &Tunnel, delegated: &Del
     let my_key_groups = my_key_groups_here(state, user_id, t.id, &my_groups_of).await?;
     let view_accounts = visible_accounts(state, t, user_id, manager, &snap.desired).await?;
     let view = build_view(state, t, &snap, &view_accounts, user_id, manager, delegated).await?;
-    let platform = match state.device_keys.cached_platform(t.reverse_port) {
+    let platform = match state.device_keys.cached_platform(Device::of(t)) {
         Some(p) => {
             let held = p.error.is_some() && dk::windows_signs(state, t).await?;
             Some(json!({ "windows": p.windows, "error": p.error, "held": held }))
@@ -664,12 +664,13 @@ async fn audit(State(state): State<AppState>, AuthUser(me): AuthUser, Path(id): 
     let snap = snapshot(&state, &t).await?;
     let managed: BTreeSet<(String, String)> = snap.installed.iter().map(|i| (i.username.clone(), i.key_bare.clone())).collect();
 
+    let dev = Device::of(&t);
     let reads = accounts.iter().map(|acct| {
         let state = state.clone();
         let acct = acct.clone();
         async move {
             let r = async {
-                let f: AuthorizedKeysFile = AuthorizedKeysFile::open(&state, &acct, t.reverse_port, false, false).await?;
+                let f: AuthorizedKeysFile = AuthorizedKeysFile::open(&state, &acct, dev, false, false).await?;
                 let exists = f.exists();
                 anyhow::Ok((exists, f.read().await?))
             }
@@ -750,9 +751,9 @@ async fn audit_remove(State(state): State<AppState>, AuthUser(me): AuthUser, Pat
     }
     // 平台只問一次：開檔與「哪些帳號共用這個檔」用同一份答案。/ The platform is asked once: opening the file and
     // "which accounts share it" use the same answer.
-    let platform = state.device_keys.platform(&state, t.reverse_port, &acct).await;
+    let platform = state.device_keys.platform(&state, Device::of(&t), &acct).await;
     refuse_unknown_platform(&state, &t, &platform).await?;
-    let file = AuthorizedKeysFile::open_on(&state, &acct, t.reverse_port, false, true, &platform).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
+    let file = AuthorizedKeysFile::open_on(&state, &acct, Device::of(&t), false, true, &platform).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
     let content = file.read().await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
     // 隧道自己的服務金鑰永遠保護。/ The tunnel's own service key is always protected.
     let service: BTreeSet<String> = dk::service_bares(&state, t.id).await?;
@@ -837,9 +838,9 @@ async fn audit_restore(State(state): State<AppState>, AuthUser(me): AuthUser, Pa
     if crate::delete_runs::running(&t) {
         return Err(deleting());
     }
-    let platform = state.device_keys.platform(&state, t.reverse_port, &record.username).await;
+    let platform = state.device_keys.platform(&state, Device::of(&t), &record.username).await;
     refuse_unknown_platform(&state, &t, &platform).await?;
-    let file = AuthorizedKeysFile::open_on(&state, &record.username, t.reverse_port, true, true, &platform).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
+    let file = AuthorizedKeysFile::open_on(&state, &record.username, Device::of(&t), true, true, &platform).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
     let content = file.read().await.map_err(|e| coded(StatusCode::BAD_GATEWAY, "device_error", format!("{e:#}")))?;
     let r = restore_lines(&content, &record.raw_lines());
     if let Some(new) = &r.content {
@@ -926,9 +927,9 @@ async fn ssh_check(State(state): State<AppState>, AuthUser(me): AuthUser, Path(i
     let mut file_read_at: Option<String> = None;
     if let (ssh_check::GatewayState::Ok, true, Some(acct)) = (gateway, account_allowed, account.as_deref()) {
         let snap = snapshot(&state, &t).await?;
-        // 同一個 port 以前那條隧道留下的、讀失敗的不算。/ Ignore failed reads and snapshots of an earlier tunnel on the port.
-        let since = parse_db_datetime(&t.created_at).map(|d| d.and_utc());
-        let file = state.device_keys.snapshot(t.reverse_port, acct).filter(|s| s.error.is_none() && !since.is_some_and(|c| s.at < c));
+        // 讀失敗的不算（快照記在這條通道底下，同一個 port 以前那條的撿不到）。/ Failed reads do not count (snapshots are
+        // kept per tunnel, so an earlier tunnel on the same port cannot be picked up).
+        let file = state.device_keys.snapshot(Device::of(&t), acct).filter(|s| s.error.is_none());
         file_read_at = file.as_ref().map(|s| s.at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
         let in_file: Option<BTreeSet<String>> = file.map(|s| parse_authorized_keys(s.content.as_deref().unwrap_or("")).into_iter().filter_map(|l| l.key.map(|k| k.bare)).collect());
         let candidates: Vec<_> = mine.iter().filter(|(k, _)| !k.expired()).collect();

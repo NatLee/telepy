@@ -52,20 +52,34 @@ pub struct DeviceKeys {
     locks: DashMap<i64, Arc<tokio::sync::Mutex<()>>>,
     retry_at: Mutex<HashMap<(i64, String), Instant>>,
     forced_at: Mutex<HashMap<i64, Instant>>,
-    /// 每台裝置（reverse port）每個帳號最近一次讀到 / 寫入的 authorized_keys，面板不必每次都連裝置。
-    /// The authorized_keys last read or written per (reverse port, account), so the panel needn't dial the device.
+    // 下面的狀態都記在通道（id）底下，不記 reverse port：port 會給下一條通道重用，記在 port 底下的東西就會被另一台裝置
+    // 撿到（#734）。/ Everything below is kept per tunnel (id), never per reverse port: a port goes to the next tunnel,
+    // and what was kept under it would be picked up by another device (#734).
+    /// 每條通道每個帳號最近一次讀到 / 寫入的 authorized_keys，面板不必每次都連裝置。
+    /// The authorized_keys last read or written per (tunnel, account), so the panel needn't dial the device.
     snapshots: Mutex<HashMap<(i64, String), FileSnapshot>>,
-    /// 每台裝置的平台（Windows？哪些帳號是管理員？），探測一次快取 `platform::TTL`。/ Per-device platform, cached.
+    /// 每條通道的平台（Windows？哪些帳號是管理員？），探測一次快取 `platform::TTL`；最後一次成功的結果另外存在 DB
+    /// （`telepy_device_platform`）。/ Per-tunnel platform, cached; the last successful answer is also kept in the DB.
     platforms: Mutex<HashMap<i64, platform::Cached>>,
-    /// 探測成功說過是 Windows 的通道（id；不過期，「立即同步」也不清，刪通道時清）：之後探測失敗時，這台不能被當成「不是
-    /// Windows」去寫檔。記通道不記 port：port 會被下一條通道重用。/ Tunnels (ids) a successful probe found to be Windows
-    /// (never expires, kept by "Sync now", dropped with the tunnel): when a later probe fails, such a device must not be
-    /// written to as if it were not Windows. By tunnel, not port: a port is reused by the next tunnel.
-    windows_seen: Mutex<HashSet<i64>>,
     platform_locks: DashMap<i64, Arc<tokio::sync::Mutex<()>>>,
-    /// 每台裝置每個帳號的 authorized_keys 是哪個檔（[`locate`] 的決定），快取 `platform::TTL`。
+    /// 每條通道每個帳號的 authorized_keys 是哪個檔（[`locate`] 的決定），快取 `platform::TTL`。
     /// Which file each account's authorized keys live in ([`locate`]'s decision), cached for `platform::TTL`.
     files: Mutex<HashMap<(i64, String), (String, Instant)>>,
+}
+
+/// 一台裝置在 Telepy 裡是誰：它的通道（id），加上通道現在的 reverse port（只有連線時用）。快取、快照、平台都記在 id 底下。
+/// Who a device is to Telepy: its tunnel (id), plus the tunnel's current reverse port (used only to connect). Caches,
+/// snapshots and the platform are kept under the id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Device {
+    pub tunnel_id: i64,
+    pub port: i64,
+}
+
+impl Device {
+    pub fn of(t: &Tunnel) -> Self {
+        Self { tunnel_id: t.id, port: t.reverse_port }
+    }
 }
 
 /// 最近一次看到的檔案內容。/ The file as Telepy last saw it.
@@ -101,42 +115,49 @@ impl DeviceKeys {
     }
 
     /// `remote` 每次讀 / 寫成功都記一筆。/ Recorded by `remote` after every successful read or write.
-    pub fn record_snapshot(&self, reverse_port: i64, account: &str, content: Option<String>) {
-        self.record_snapshot_at(reverse_port, account, content, None);
+    pub fn record_snapshot(&self, dev: Device, account: &str, content: Option<String>) {
+        self.record_snapshot_at(dev, account, content, None);
     }
 
     /// 同上，連實際的檔案路徑一起記。/ Same, with the file's actual path.
-    pub fn record_snapshot_at(&self, reverse_port: i64, account: &str, content: Option<String>, path: Option<String>) {
-        self.snapshots.locked().insert((reverse_port, account.to_string()), FileSnapshot { content, at: chrono::Utc::now(), error: None, path });
+    pub fn record_snapshot_at(&self, dev: Device, account: &str, content: Option<String>, path: Option<String>) {
+        self.snapshots.locked().insert((dev.tunnel_id, account.to_string()), FileSnapshot { content, at: chrono::Utc::now(), error: None, path });
     }
 
     /// 讀不到（例如服務金鑰不在這個帳號）。/ The read failed (e.g. the service key is not in that account).
-    pub fn record_failure(&self, reverse_port: i64, account: &str, error: String) {
-        self.snapshots.locked().insert((reverse_port, account.to_string()), FileSnapshot { content: None, at: chrono::Utc::now(), error: Some(error), path: None });
+    pub fn record_failure(&self, dev: Device, account: &str, error: String) {
+        self.snapshots.locked().insert((dev.tunnel_id, account.to_string()), FileSnapshot { content: None, at: chrono::Utc::now(), error: Some(error), path: None });
     }
 
-    pub fn snapshot(&self, reverse_port: i64, account: &str) -> Option<FileSnapshot> {
-        self.snapshots.locked().get(&(reverse_port, account.to_string())).cloned()
+    pub fn snapshot(&self, dev: Device, account: &str) -> Option<FileSnapshot> {
+        self.snapshots.locked().get(&(dev.tunnel_id, account.to_string())).cloned()
     }
 
-    /// 這台裝置的平台：快取還新就直接回，否則登入 `username` 探測一次（同一台同時只探測一次）。
-    /// The device's platform: from the cache while fresh, else probed once (concurrent callers share the probe).
-    pub async fn platform(&self, state: &AppState, reverse_port: i64, username: &str) -> platform::Platform {
-        if let Some(p) = self.cached_platform(reverse_port) {
+    /// 這台裝置的平台：快取還新就直接回，否則登入 `username` 探測一次（同一台同時只探測一次）。成功的答案也存進 DB（最後
+    /// 一次成功的探測，`known_windows`）；失敗的不動它。
+    /// The device's platform: from the cache while fresh, else probed once (concurrent callers share the probe). A
+    /// successful answer is also stored in the DB (the last successful probe, `known_windows`); a failure leaves it.
+    pub async fn platform(&self, state: &AppState, dev: Device, username: &str) -> platform::Platform {
+        if let Some(p) = self.cached_platform(dev) {
             return p;
         }
-        let lock = self.platform_locks.entry(reverse_port).or_default().clone();
+        let lock = self.platform_locks.entry(dev.tunnel_id).or_default().clone();
         let _guard = lock.lock().await;
-        if let Some(p) = self.cached_platform(reverse_port) {
+        if let Some(p) = self.cached_platform(dev) {
             return p;
         }
-        let p = platform::probe(state, reverse_port, username).await;
+        let p = platform::probe(state, dev.port, username).await;
         if let Some(e) = &p.error {
-            tracing::info!(reverse_port, error = %e, "device keys: platform probe failed; assuming ~/.ssh/authorized_keys");
-        } else if p.windows {
-            tracing::info!(reverse_port, admins = ?p.admins, "device keys: Windows device; administrators use the shared admin key file");
+            tracing::info!(tunnel_id = dev.tunnel_id, error = %e, "device keys: platform probe failed; assuming ~/.ssh/authorized_keys");
+        } else {
+            if p.windows {
+                tracing::info!(tunnel_id = dev.tunnel_id, admins = ?p.admins, "device keys: Windows device; administrators use the shared admin key file");
+            }
+            if let Err(e) = db::device_keys::platform_remember(&state.db, dev.tunnel_id, p.windows).await {
+                tracing::warn!(tunnel_id = dev.tunnel_id, error = %e, "device keys: could not store the platform");
+            }
         }
-        self.platforms.locked().insert(reverse_port, platform::Cached { platform: p.clone(), at: Instant::now() });
+        self.platforms.locked().insert(dev.tunnel_id, platform::Cached { platform: p.clone(), at: Instant::now() });
         p
     }
 
@@ -145,11 +166,11 @@ impl DeviceKeys {
     /// As [`Self::platform`], but a failed probe (that account cannot log in) is tried again through the next account:
     /// the platform decides which accounts share a file, and one account that cannot log in must not make the whole
     /// device count as "not Windows". Only when all fail is the last failed answer returned.
-    pub async fn platform_via(&self, state: &AppState, reverse_port: i64, usernames: &[String]) -> platform::Platform {
+    pub async fn platform_via(&self, state: &AppState, dev: Device, usernames: &[String]) -> platform::Platform {
         // 快取裡是「探測失敗」的答案時不拿來用：那是別的帳號、別的時候失敗的，現在給的第一個帳號也許登得進去。
         // A cached "probe failed" answer is not used: it failed through some other account at some other time, and the
         // first account given now may well get in.
-        let mut last = match self.cached_platform(reverse_port) {
+        let mut last = match self.cached_platform(dev) {
             Some(p) if p.error.is_none() => return p,
             Some(p) => p,
             None => platform::Platform::not_windows(),
@@ -157,8 +178,8 @@ impl DeviceKeys {
         for username in usernames {
             // 只忘掉失敗的平台答案（每個帳號的檔案位置留著）。/ Forget only the failed platform answer (each account's
             // file location stays).
-            self.platforms.locked().remove(&reverse_port);
-            last = self.platform(state, reverse_port, username).await;
+            self.platforms.locked().remove(&dev.tunnel_id);
+            last = self.platform(state, dev, username).await;
             if last.error.is_none() {
                 break;
             }
@@ -166,32 +187,71 @@ impl DeviceKeys {
         last
     }
 
-    /// 這條通道的探測曾經成功說過是 Windows（這個程序啟動以來）。/ A probe of this tunnel's device once succeeded and
-    /// said Windows (since this process started).
-    pub fn seen_windows(&self, tunnel_id: i64) -> bool {
-        self.windows_seen.locked().contains(&tunnel_id)
+    /// 這條通道的裝置最後一次成功的探測說它是 Windows（存在 DB，重開也記得；探測失敗不改它）。
+    /// The last successful probe of this tunnel's device said Windows (kept in the DB across restarts; a failed probe
+    /// never changes it).
+    pub async fn known_windows(&self, state: &AppState, dev: Device) -> bool {
+        // 讀不到就當成是：它只用來在探測失敗時擋住寫入，擋錯了只是晚一點寫，放錯了會寫進 sshd 不讀的檔。/ A failed read
+        // counts as yes: it only holds writes back while the probe fails, and holding back wrongly only delays a write,
+        // while letting through wrongly writes where sshd never reads.
+        db::device_keys::platform_known(&state.db, dev.tunnel_id).await.map(|k| k.unwrap_or(false)).unwrap_or(true)
     }
 
-    /// 記下 / 忘掉「這條通道是 Windows」。/ Remember / forget that this tunnel's device is Windows.
-    fn note_windows(&self, tunnel_id: i64, platform: &platform::Platform) {
-        if platform.windows && platform.error.is_none() {
-            self.windows_seen.locked().insert(tunnel_id);
+    /// 這條通道的裝置從來沒有成功探測過（例如升級前就在的裝置）。/ This tunnel's device was never probed successfully
+    /// (say a device from before the upgrade).
+    pub async fn never_probed(&self, state: &AppState, dev: Device) -> bool {
+        matches!(db::device_keys::platform_known(&state.db, dev.tunnel_id).await, Ok(None))
+    }
+
+    /// 這條通道後面可能換了一台機器（接受了新的 host key、忘掉了釘選）。呼叫的人要拿著這台的鎖（[`Self::lock_for`]），而且
+    /// 在改釘選之前就拿：跑到一半的同步不能跨過這一刻。探到的平台、檔案位置、快照都不算了；安裝紀錄留著（可能還是同一台，
+    /// 撤銷的金鑰要靠它們移除），但每個帳號都標成「還沒對過」，下一次同步逐一核對：新機器缺的裝上、舊的撤銷的照樣拿掉。
+    /// The tunnel may now lead to another machine (a new host key accepted, the pin forgotten). The caller holds the
+    /// device's lock ([`Self::lock_for`]), taken before the pin changes, so no sync straddles this moment. The probed
+    /// platform, file locations and snapshots no longer hold; the install records stay (it may be the same machine, and
+    /// revoked keys are removed through them), but every account is marked unsettled so the next sync checks each file
+    /// against them: what a new machine lacks is installed, what was revoked is still removed.
+    pub async fn machine_changed(&self, state: &AppState, dev: Device) {
+        self.forget_tunnel(dev);
+        let settle = async {
+            db::device_keys::platform_forget(&state.db, dev.tunnel_id).await?;
+            let (installed, stranded) = db::device_keys::installed_and_stranded(&state.db, dev.tunnel_id).await?;
+            let logins = db::tunnels::usernames_for_tunnel(&state.db, dev.tunnel_id).await?;
+            let accounts: BTreeSet<String> = installed.into_iter().map(|i| i.username).chain(stranded.into_iter().map(|s| s.username)).chain(logins.into_iter().map(|u| u.username)).collect();
+            let names: Vec<&str> = accounts.iter().map(String::as_str).collect();
+            db::device_keys::sync_unsettled(&state.db, dev.tunnel_id, &names, true).await
+        };
+        if let Err(e) = settle.await {
+            tracing::warn!(tunnel_id = dev.tunnel_id, error = %e, "device keys: could not mark a possibly replaced machine for a full check");
         }
+        self.kick(dev.tunnel_id);
     }
 
-    fn forget_windows(&self, tunnel_id: i64) {
-        self.windows_seen.locked().remove(&tunnel_id);
+    /// 這個程序看過這台的平台嗎（成功或失敗、新或舊）。/ Has this process looked at this device's platform at all
+    /// (success or failure, fresh or not)?
+    pub fn looked_at(&self, dev: Device) -> bool {
+        self.platforms.locked().contains_key(&dev.tunnel_id)
     }
 
     /// 不連裝置：快取裡（還新的）平台。/ The cached platform, if still fresh; never dials the device.
-    pub fn cached_platform(&self, reverse_port: i64) -> Option<platform::Platform> {
-        self.platforms.locked().get(&reverse_port).filter(|c| c.fresh(Instant::now())).map(|c| c.platform.clone())
+    pub fn cached_platform(&self, dev: Device) -> Option<platform::Platform> {
+        self.platforms.locked().get(&dev.tunnel_id).filter(|c| c.fresh(Instant::now())).map(|c| c.platform.clone())
     }
 
-    /// 「立即同步」：下次重新探測（平台與每個帳號的檔案）。/ Forget the platform and the files so the next open re-probes.
-    pub fn forget_platform(&self, reverse_port: i64) {
-        self.platforms.locked().remove(&reverse_port);
-        self.files.locked().retain(|(p, _), _| *p != reverse_port);
+    /// 「立即同步」、通道刪掉：下次重新探測（平台與每個帳號的檔案）。/ "Sync now", or the tunnel is gone: forget the
+    /// platform and the files so the next open re-probes.
+    pub fn forget_platform(&self, dev: Device) {
+        self.platforms.locked().remove(&dev.tunnel_id);
+        self.files.locked().retain(|(t, _), _| *t != dev.tunnel_id);
+    }
+
+    /// 通道刪掉了：它在記憶體裡的一切都不要了（快照、平台、檔案位置、重試）。/ The tunnel is gone: drop everything kept in
+    /// memory for it (snapshots, platform, file locations, retries).
+    pub fn forget_tunnel(&self, dev: Device) {
+        self.forget_platform(dev);
+        self.snapshots.locked().retain(|(t, _), _| *t != dev.tunnel_id);
+        self.retry_at.locked().retain(|(t, _), _| *t != dev.tunnel_id);
+        self.forced_at.locked().remove(&dev.tunnel_id);
     }
 
     /// 這個帳號的 authorized_keys 是哪個檔（見 [`locate`]）。`may_probe` = 呼叫者拿著這台裝置的鎖（寫入路徑），好幾個
@@ -199,14 +259,14 @@ impl DeviceKeys {
     /// Which file holds this account's authorized keys (see [`locate`]). `may_probe` = the caller holds the device's
     /// lock (the write path), so an ambiguous case may be settled by a login; otherwise the first holder is used and not
     /// remembered. None when it cannot be found out (no shell…): the caller uses the default.
-    pub async fn keys_file(&self, state: &AppState, reverse_port: i64, username: &str, may_probe: bool) -> Option<String> {
-        let key = (reverse_port, username.to_string());
+    pub async fn keys_file(&self, state: &AppState, dev: Device, username: &str, may_probe: bool) -> Option<String> {
+        let (tunnel_id, reverse_port) = (dev.tunnel_id, dev.port);
+        let key = (tunnel_id, username.to_string());
         if let Some((path, at)) = self.files.locked().get(&key) {
             if at.elapsed() < platform::TTL {
                 return Some(path.clone());
             }
         }
-        let tunnel_id = db::tunnels::by_port(&state.db, reverse_port).await.ok()?.first()?.id;
         let cands = match locate::candidates(state, tunnel_id, reverse_port, username).await {
             Ok(c) => c,
             Err(e) => {
@@ -420,7 +480,7 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
     };
     if force {
         // 重新探測平台（管理員群組可能變了）。/ Re-probe the platform (the admin group may have changed).
-        state.device_keys.forget_platform(tunnel.reverse_port);
+        state.device_keys.forget_platform(Device::of(&tunnel));
     }
     let desired = desired(&state.db, &tunnel).await?;
     let mut installed = db::device_keys::installed_for_tunnel(&state.db, tunnel.id).await?;
@@ -489,8 +549,16 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
     // 降級時又會生效）。/ So are records in an account's own file on a device known to be Windows: the account may have
     // become an administrator (sshd then reads only the shared file, and the own file's copy would count again after a
     // later demotion).
-    let windows_seen = state.device_keys.seen_windows(tunnel.id);
-    let in_admin_file = installed.iter().any(|i| i.file.as_deref().is_some_and(platform::is_admin_file) || (windows_seen && i.file.is_some())) && state.device_keys.cached_platform(tunnel.reverse_port).is_none();
+    // 從來沒有成功探測過的（升級前就在的裝置）也一樣看一下：不然沒有差異時永遠不會有第一筆，之後的升級也看不出來。
+    // So is a device never probed successfully (one from before the upgrade): otherwise, with no difference, it never
+    // gets a first answer and a later promotion could not be told.
+    // 一個程序只試一次（探測一直失敗的只能用 SFTP 的裝置不會每幾分鐘就被登入一次）。/ Once per process (an SFTP-only
+    // device whose probe always fails is not logged into every few minutes).
+    let first_look = !state.device_keys.looked_at(Device::of(&tunnel)) && state.device_keys.never_probed(state, Device::of(&tunnel)).await;
+    // 「這台是 Windows」只看最後一次成功的探測；「從沒探測成功過」只是要去看一下，不是跡象。/ "This device is Windows"
+    // comes from the last successful probe only; "never probed" is a reason to look, not a sign.
+    let windows_seen = state.device_keys.known_windows(state, Device::of(&tunnel)).await;
+    let in_admin_file = installed.iter().any(|i| i.file.as_deref().is_some_and(platform::is_admin_file) || ((windows_seen || first_look) && i.file.is_some())) && state.device_keys.cached_platform(Device::of(&tunnel)).is_none();
     // 記這一欄之前寫的紀錄（file 是 NULL）：照樣同步一次，把檔案記下來（之後降級才認得出來）。/ Records written before the
     // file was recorded: synced once anyway so the file gets recorded (a later demotion can then be told).
     for i in installed.iter().filter(|i| i.file.is_none()) {
@@ -498,7 +566,7 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
             due.push(i.username.clone());
         }
     }
-    let probe_failed = state.device_keys.cached_platform(tunnel.reverse_port).is_some_and(|p| p.error.is_some());
+    let probe_failed = state.device_keys.cached_platform(Device::of(&tunnel)).is_some_and(|p| p.error.is_some());
     if due.is_empty() && ((!in_admin_file && stranded.is_empty() && held_before.is_empty()) || probe_failed) {
         return Ok(SyncOutcome::Done { changed: false, errors: 0 });
     }
@@ -520,8 +588,7 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
     // to be the one that cannot log in, another administrator account can still answer "who shares this file" — and fix
     // the file in its place.
     let candidates: Vec<String> = due.iter().chain(diffs.keys().filter(|a| !due.contains(a))).cloned().collect();
-    let platform = state.device_keys.platform_via(state, tunnel.reverse_port, &candidates).await;
-    state.device_keys.note_windows(tunnel.id, &platform);
+    let platform = state.device_keys.platform_via(state, Device::of(&tunnel), &candidates).await;
     // 不再是管理員的帳號：寫在共用管理員檔的紀錄搬成「留在檔裡」，帳號自己的檔重新裝；那個檔交給還是管理員的帳號清。只在確定
     // 是 Windows（探測成功）時判斷：探測失敗被當成「不是 Windows」，不能拿來說誰不是管理員。
     // An account that is no longer an administrator: its records in the shared administrators file become stranded, its
@@ -762,7 +829,7 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
     let mut last_error = None;
     for m in members {
         let attempt = async {
-            let file = remote::AuthorizedKeysFile::open_on(state, m.account, tunnel.reverse_port, true, true, platform).await?;
+            let file = remote::AuthorizedKeysFile::open_on(state, m.account, Device::of(tunnel), true, true, platform).await?;
             let content = file.read().await?;
             anyhow::Ok((file, content))
         };
@@ -820,7 +887,7 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
             // stay — a recorded key can still be removed later, an unrecorded one never could.
             drop(file);
             let reread = async {
-                let again = remote::AuthorizedKeysFile::open_on(state, login, tunnel.reverse_port, false, true, platform).await?;
+                let again = remote::AuthorizedKeysFile::open_on(state, login, Device::of(tunnel), false, true, platform).await?;
                 // 重新開到的不是同一個檔（找檔的結果變了）：它說不了剛才那個檔的事。/ Not the same file this time (locating
                 // it gave another answer): it cannot speak for the file just written.
                 anyhow::ensure!(again.path() == path, "the key file is now {} (was {path})", again.path());
@@ -861,7 +928,7 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
         if service.is_none() && mine.is_empty() {
             continue;
         }
-        match own_file_tidy(state, tunnel.reverse_port, platform, m.account, service, true, &mine).await {
+        match own_file_tidy(state, Device::of(tunnel), platform, m.account, service, true, &mine).await {
             Some((path, _)) => {
                 let settled: Vec<String> = keys.stranded.iter().filter(|s| s.username == m.account && s.file == path).map(|s| s.key_bare.clone()).collect();
                 if !settled.is_empty() {
@@ -879,9 +946,9 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
     // 同一個檔的其他成員看到的也是這份內容：面板不該還拿它們上次自己讀到的舊內容去對。
     // The other members of the file see this same content: the panel must not go on comparing with what each of them
     // last read by itself.
-    if let Some(snap) = state.device_keys.snapshot(tunnel.reverse_port, login) {
+    if let Some(snap) = state.device_keys.snapshot(Device::of(tunnel), login) {
         for m in members.iter().filter(|m| m.account != login) {
-            state.device_keys.record_snapshot_at(tunnel.reverse_port, m.account, snap.content.clone(), snap.path.clone());
+            state.device_keys.record_snapshot_at(Device::of(tunnel), m.account, snap.content.clone(), snap.path.clone());
         }
     }
     Ok(plan.content.is_some())
@@ -895,11 +962,11 @@ async fn sync_unit(state: &AppState, tunnel: &Tunnel, platform: &platform::Platf
 /// administrator). sshd ignores the file while the account is an administrator, but after a demotion it is the only
 /// place Telepy's login can be found (the shared file's line leaves with the demotion), and old keys left in it would
 /// count again. Returns the file's path when it worked; a failure is only logged (None).
-async fn own_file_tidy(state: &AppState, port: i64, platform: &platform::Platform, account: &str, own: Option<&WantedKey>, add: bool, remove: &[(String, String)]) -> Option<(String, Vec<String>)> {
+async fn own_file_tidy(state: &AppState, dev: Device, platform: &platform::Platform, account: &str, own: Option<&WantedKey>, add: bool, remove: &[(String, String)]) -> Option<(String, Vec<String>)> {
     let mut mine = platform.clone();
     mine.admins.remove(&platform::short_name(account));
     let work = async {
-        let file = remote::AuthorizedKeysFile::open_on(state, account, port, true, true, &mine).await?.quiet();
+        let file = remote::AuthorizedKeysFile::open_on(state, account, dev, true, true, &mine).await?.quiet();
         let path = file.path().to_string();
         if !add && !file.exists() {
             return anyhow::Ok((path, Vec::new()));
@@ -925,11 +992,11 @@ async fn own_file_tidy(state: &AppState, port: i64, platform: &platform::Platfor
     match tokio::time::timeout(CLEANUP_STEP, work).await {
         Ok(Ok(done)) => Some(done),
         Ok(Err(e)) => {
-            tracing::info!(port, account, error = %format!("{e:#}"), "device keys: an administrator's own key file");
+            tracing::info!(tunnel_id = dev.tunnel_id, account, error = %format!("{e:#}"), "device keys: an administrator's own key file");
             None
         }
         Err(_) => {
-            tracing::info!(port, account, "device keys: an administrator's own key file timed out");
+            tracing::info!(tunnel_id = dev.tunnel_id, account, "device keys: an administrator's own key file timed out");
             None
         }
     }
@@ -978,7 +1045,7 @@ const HELD_FOR_PLATFORM: &str = "waiting to tell whether this account is a Windo
 /// sit in the shared administrators file, keys are stranded)? If so a failed probe holds every write back (see
 /// [`sync_tunnel`]), and the panel says so.
 pub async fn windows_signs(state: &AppState, tunnel: &Tunnel) -> sqlx::Result<bool> {
-    if state.device_keys.seen_windows(tunnel.id) {
+    if state.device_keys.known_windows(state, Device::of(tunnel)).await {
         return Ok(true);
     }
     let (installed, stranded) = db::device_keys::installed_and_stranded(&state.db, tunnel.id).await?;
@@ -1052,8 +1119,7 @@ pub async fn forget_tunnel(state: &AppState, tunnel: &Tunnel, opts: CleanupOptio
     let distinct = |stranded: &[db::device_keys::Stranded]| installed.iter().map(|i| i.key_bare.as_str()).chain(stranded.iter().map(|s| s.key_bare.as_str())).collect::<BTreeSet<_>>().len();
     seen.fetch_max(distinct(&stranded), Ordering::Relaxed);
     // Windows 的跡象要在紀錄刪掉之前看。/ Signs of Windows are read before the records go.
-    let signs = state.device_keys.seen_windows(tunnel.id) || !stranded.is_empty() || installed.iter().any(|i| i.file.as_deref().is_some_and(platform::is_admin_file));
-    state.device_keys.forget_windows(tunnel.id);
+    let signs = state.device_keys.known_windows(state, Device::of(tunnel)).await || !stranded.is_empty() || installed.iter().any(|i| i.file.as_deref().is_some_and(platform::is_admin_file));
     // 紀錄寫在共用管理員檔的金鑰：不管帳號現在還是不是管理員（降級可能還沒被同步看到），都由開到那個檔的單位清。
     // Keys recorded in the shared administrators file go with that file, whether or not the account is still an
     // administrator (a sync may not have seen a demotion yet).
@@ -1111,10 +1177,10 @@ pub async fn forget_tunnel(state: &AppState, tunnel: &Tunnel, opts: CleanupOptio
         // No unit opens a file, so none of Telepy's keys on the device were cleaned. With keys to clean and `work` empty
         // the install records are necessarily empty; what is left are stranded keys no account could reach (this used
         // to report 0).
-        state.device_keys.forget_platform(tunnel.reverse_port);
+        state.device_keys.forget_tunnel(Device::of(tunnel));
         return Cleanup { online, accounts: Vec::new(), keys_left: distinct(&stranded) };
     }
-    let port = tunnel.reverse_port;
+    let dev = Device::of(tunnel);
     // 清理也以檔案為單位（同 [`sync_unit`]）：共用同一個檔的帳號各自同時改寫的話，後寫的那個會把前一個剛移掉的行寫回去。
     // 不同檔案之間照舊同時進行。平台用快取（刪除不多等一輪探測；快取若在升降級之前，清不到的會照實算成留著）。
     // Cleanup works by file too (as [`sync_unit`]): accounts sharing one file, each rewriting it at the same time, let
@@ -1122,7 +1188,7 @@ pub async fn forget_tunnel(state: &AppState, tunnel: &Tunnel, opts: CleanupOptio
     // cached platform is used (a delete does not wait for another probe; a cache from before a promotion or demotion
     // leaves what it cannot reach counted as left).
     let names: Vec<String> = work.keys().cloned().collect();
-    let platform = state.device_keys.platform_via(state, port, &names).await;
+    let platform = state.device_keys.platform_via(state, dev, &names).await;
     // 平台分不出來、這台又有 Windows 的跡象：沒記檔案的舊紀錄在哪個檔說不準，不從猜的那個檔拿（那裡可能是手動加的同一把），
     // 下面照實算成留著。/ The platform cannot be told on a device with signs of Windows: where a record with no file sits is
     // unknown, so it is not taken from a guessed file (which may hold a hand-added copy) and is counted as left below.
@@ -1155,13 +1221,13 @@ pub async fn forget_tunnel(state: &AppState, tunnel: &Tunnel, opts: CleanupOptio
                 if own_key.is_none() && entries.is_empty() {
                     continue;
                 }
-                let result = own_file_tidy(state, port, platform, account, own_key.as_ref(), false, entries).await;
+                let result = own_file_tidy(state, dev, platform, account, own_key.as_ref(), false, entries).await;
                 if let Some((path, _)) = &result {
                     cleaned.insert(path.clone());
                 }
                 own_step.insert(account, result.map(|(_, removed)| removed));
             }
-            let outcome = clean_unit(state, port, platform, unit, (work, own_file), own.as_deref(), stranded).await;
+            let outcome = clean_unit(state, dev, platform, unit, (work, own_file), own.as_deref(), stranded).await;
             if let Ok((_, path)) = &outcome {
                 cleaned.insert(path.clone());
             }
@@ -1213,8 +1279,8 @@ pub async fn forget_tunnel(state: &AppState, tunnel: &Tunnel, opts: CleanupOptio
     // 只清服務金鑰時，共用檔雖然開過，使用者的金鑰是刻意留下的。/ With only the service key cleaned, the shared file was
     // opened but its users' keys were left on purpose.
     left.extend(stranded.iter().filter(|s| !opts.device_keys || !cleaned.contains(&s.file)).map(|s| s.key_bare.as_str()));
-    // 這個 port 之後會給下一條通道：平台快取不能留給它。/ This port goes to the next tunnel: its platform cache must not.
-    state.device_keys.forget_platform(port);
+    // 通道要刪了：記憶體裡它的東西都不要了。/ The tunnel is about to go: drop what memory keeps for it.
+    state.device_keys.forget_tunnel(Device::of(tunnel));
     Cleanup { online, accounts: results, keys_left: left.len() }
 }
 
@@ -1228,11 +1294,11 @@ type KeyFiles = BTreeMap<String, Vec<(String, String)>>;
 /// One file unit, one rewrite: each member's records with no file (`work`), a plain account's records in this very
 /// file (`own_file`), those stranded in it (`stranded`) and the tunnel's own service key `own` leave. The login is the
 /// first member that can open the file. Returns the keys actually removed and the file cleaned.
-async fn clean_unit(state: &AppState, port: i64, platform: &platform::Platform, unit: &[String], (work, own_file): (&KeysByAccount, &KeyFiles), own: Option<&str>, stranded: &[db::device_keys::Stranded]) -> anyhow::Result<(Vec<String>, String)> {
+async fn clean_unit(state: &AppState, dev: Device, platform: &platform::Platform, unit: &[String], (work, own_file): (&KeysByAccount, &KeyFiles), own: Option<&str>, stranded: &[db::device_keys::Stranded]) -> anyhow::Result<(Vec<String>, String)> {
     let mut opened = None;
     let mut last_error = None;
     for account in unit {
-        match tokio::time::timeout(CLEANUP_STEP, remote::AuthorizedKeysFile::open_on(state, account, port, false, true, platform)).await {
+        match tokio::time::timeout(CLEANUP_STEP, remote::AuthorizedKeysFile::open_on(state, account, dev, false, true, platform)).await {
             Ok(Ok(file)) => {
                 opened = Some(file);
                 break;
