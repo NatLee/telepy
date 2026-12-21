@@ -140,6 +140,34 @@ fn windows_devices_are_recognised_from_the_facts() {
 }
 
 #[test]
+fn an_unknown_system_is_asked_and_unames_are_read() {
+    for (facts, want) in [
+        (json!({"kernel": "Windows 10.0.26100", "os": "Microsoft Windows Server 2025"}), Some(true)),
+        (json!({"kernel": "Linux 6.1", "os": "Debian GNU/Linux 12"}), Some(false)),
+        (json!({"os": "OpenWrt 23.05"}), Some(false)),
+        (json!({"transport": "auto", "os": ""}), None),
+        (json!({}), None),
+        (json!(null), None),
+    ] {
+        assert_eq!(device_windows_known(&facts), want, "{facts}");
+    }
+    for (exit, out, want) in [
+        (Some(0), "Linux\n", Some(false)),
+        (Some(0), "Darwin\n", Some(false)),
+        (Some(0), "MSYS_NT-10.0-26100\n", Some(true)),
+        (Some(0), "MINGW64_NT-10.0-19045\n", Some(true)),
+        (Some(0), "CYGWIN_NT-10.0\n", Some(true)),
+        (Some(1), "", Some(true)),
+        (Some(9009), "", Some(true)),
+        (Some(255), "", None),
+        (Some(-1), "", None),
+        (None, "", None),
+    ] {
+        assert_eq!(uname_says_windows(exit, out), want, "{exit:?} {out:?}");
+    }
+}
+
+#[test]
 fn domains_and_socks_requests() {
     assert_eq!(check_domain("Corp.LAN.").unwrap(), "corp.lan");
     assert!(check_domain(".lan").is_err() && check_domain("a b").is_err() && check_domain("../etc").is_err());

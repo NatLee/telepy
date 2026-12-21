@@ -82,6 +82,41 @@ pub fn home_dir() -> PathBuf {
     order.iter().find_map(|k| std::env::var_os(k).filter(|v| !v.is_empty())).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Windows 上 `HOME` 指到 `USERPROFILE` 以外的資料夾（Git Bash / MSYS2 有時這樣設）：舊版 telepy 把 ssh 的檔寫在
+/// 那裡，Windows 的 ssh 卻只讀 `USERPROFILE`。其他系統、或兩個一樣 = `None`。
+/// On Windows, `HOME` naming a folder other than `USERPROFILE` (Git Bash / MSYS2 sometimes set it so): older telepy
+/// versions wrote their ssh files there, while Windows' ssh reads only `USERPROFILE`. Other systems, or the same
+/// folder = `None`.
+pub fn old_home() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    other_home(std::env::var_os("USERPROFILE"), std::env::var_os("HOME"))
+}
+
+/// `HOME` 跟 `USERPROFILE` 是不同的資料夾時給 `HOME`（不分大小寫、`/` 與 `\` 一樣、結尾的斜線不算）。
+/// `HOME` when it is another folder than `USERPROFILE` (case, `/` vs `\` and trailing slashes don't count).
+pub fn other_home(profile: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let norm = |v: &std::ffi::OsString| v.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    let (profile, home) = (profile.filter(|v| !v.is_empty())?, home.filter(|v| !v.is_empty())?);
+    (norm(&profile) != norm(&home)).then(|| PathBuf::from(home))
+}
+
+/// 舊版留在 `<HOME>\.ssh` 的 Telepy 東西（[`old_home`]），一句一個：整個檔（Telepy 的）或 `config` 裡 Telepy 的
+/// Include 那一行（檔裡別的主機不是 Telepy 的，不能叫人整個刪）。
+/// What older versions left in `<HOME>\.ssh` ([`old_home`]), one phrase each: a whole file (Telepy's) or Telepy's
+/// Include line in `config` (the other hosts in that file are not Telepy's, so it must not be deleted whole).
+pub fn old_home_files(old: &std::path::Path) -> Vec<String> {
+    let ssh = old.join(".ssh");
+    let mut out: Vec<String> = [crate::sshcfg::INCLUDED_FILE, crate::managed::DIR, "telepy", "telepy_known_hosts"].iter().map(|n| ssh.join(n)).filter(|p| p.exists()).map(|p| p.display().to_string()).collect();
+    let config = ssh.join("config");
+    let text = std::fs::read_to_string(&config).unwrap_or_default();
+    if crate::sshcfg::has_include(&text) || crate::managed::has_dir_include(&text, &old.display().to_string()) {
+        out.push(format!("Telepy's entry (telepy.conf / telepy.d) in the Include line of {} (the whole line when nothing else is on it)", config.display()));
+    }
+    out
+}
+
 pub(crate) fn write_private(path: &std::path::Path, data: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
@@ -292,6 +327,22 @@ pub fn normalize_server(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn another_home_only_when_it_is_another_folder() {
+        let s = |v: &str| Some(std::ffi::OsString::from(v));
+        for (profile, home, want) in [
+            (s(r"C:\Users\Ann"), s(r"C:\Users\Ann"), None),
+            (s(r"C:\Users\Ann"), s("c:/users/ann/"), None),
+            (s(r"C:\Users\Ann"), s(r"C:\msys64\home\ann"), Some(r"C:\msys64\home\ann")),
+            (s(r"C:\Users\Ann"), s(r"D:\home"), Some(r"D:\home")),
+            (s(r"C:\Users\Ann"), None, None),
+            (None, s(r"D:\home"), None),
+            (s(r"C:\Users\Ann"), s(""), None),
+        ] {
+            assert_eq!(super::other_home(profile.clone(), home.clone()), want.map(std::path::PathBuf::from), "{profile:?} {home:?}");
+        }
+    }
+
     use super::*;
 
     #[test]

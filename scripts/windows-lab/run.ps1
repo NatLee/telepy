@@ -650,9 +650,9 @@ Step 'SSH config: the PowerShell remove command' {
 $VpnNet = '198.51.100.0/24'   # TEST-NET-2：沒有人用，路由一看就知道是誰加的 / unused, so its route can only be ours
 # 開一個自己的主控台跑 telepy vpn，輸出寫進檔案（Ctrl+C 要送進那個主控台）。
 # Starts telepy vpn in a console of its own, output to a file (Ctrl+C has to go to that console).
-function StartVpn([string]$Name, [string[]]$More = @()) {
+function StartVpn([string]$Name, [string[]]$More = @(), [string]$Target = 'win-lab@tpdev') {
     $log = "$Logs\vpn-$Name.log"
-    $line = "`"$Telepy`" vpn win-lab@tpdev $VpnNet $($More -join ' ') > `"$log`" 2>&1"
+    $line = "`"$Telepy`" vpn $Target $VpnNet $($More -join ' ') > `"$log`" 2>&1"
     # cmd /c 會剝掉整行最外面那對引號，所以整行再包一層。/ cmd /c strips the line's outer quotes: wrap it once more.
     $p = Start-Process cmd.exe -ArgumentList "/c `"$line`"" -WindowStyle Hidden -PassThru
     [pscustomobject]@{ Cmd = $p; Log = $log }
@@ -921,6 +921,42 @@ Step 'VPN agent (Windows): ping through IcmpSendEcho, here and over SSH through 
     'ping 127.0.0.1 through the agent: answered, here and over SSH through the finder'
 }
 
+# 裝置資訊沒寫是什麼系統（DEVICE_PROBE=false，加入不讀裝置資訊）：telepy vpn 先問裝置一次 uname，認出 Windows，
+# 用 cmd 的寫法找到加入裝的 carrier。以前用 POSIX 的寫法找，Windows 上只會說沒有。
+# The device facts name no system (DEVICE_PROBE=false; a join reads no device facts): telepy vpn asks the device
+# `uname` once, sees Windows, and finds the join's carrier the cmd way. It used to look the POSIX way and find none.
+if (-not $SkipVpn) {
+    Step 'VPN (Windows): no device facts, telepy vpn asks the device and finds the join''s carrier' {
+        $t = Api Get "/api/reverse/server/keys/$($script:JoinDevId)"
+        Must (-not "$($t.endpoint.facts.os)" -and -not "$($t.endpoint.facts.kernel)") "the join's tunnel has device facts already, nothing to prove: $($t.endpoint.facts | ConvertTo-Json -Compress)"
+        # Run 值的 launcher 只在登入時啟動：在一個開著的 SSH 工作階段裡以 tpdev 跑它。/ The Run value's launcher only
+        # starts at sign-in: run it as tpdev inside an SSH session held open.
+        # 筆電的金鑰（telepy vpn 登入用）：前面刪通道時從 tpdev 拿掉了，加入的金鑰清單又是空的。/ The laptop's key (telepy
+        # vpn logs in with it): deleting a tunnel earlier took it off tpdev, and the join's key list is empty.
+        $null = AsDev (PageCommand @('authorize', $script:LaptopPub))
+        $runLine = AsDev '(Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run").PSObject.Properties | Where-Object Name -like "Telepy tunnel *" | Select-Object -First 1 -ExpandProperty Value'
+        Must ([bool]$runLine) 'no Telepy Run value for tpdev'
+        $driver = StartAsDev $runLine "$Logs\vpn-join-launcher.log"
+        $v = $null
+        try {
+            WaitFor 'the join''s tunnel to come online' 90 { if ((Api Get "/api/reverse/server/keys/$($script:JoinDevId)").way_in.live) { 'online' } } | Out-Null
+            $v = StartVpn 'nofacts' @() "$($t.name)@tpdev"
+            WaitFor "route $VpnNet" 90 { VpnRoute } | Out-Null
+            $agent = WaitFor 'the carrier''s vpn-agent on the device' 60 { Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-\w+-ws\.exe"?\s+vpn-agent' } }
+            Must ((VpnLog $v) -notmatch 'No Telepy carrier') "telepy vpn said there is no carrier:`n$(VpnLog $v)"
+            Must ((VpnLog $v) -notmatch 'is not recognized') "telepy vpn ran a POSIX command on the Windows device:`n$(VpnLog $v)"
+            "agent: $(@($agent)[0].CommandLine)"
+        } catch { throw "$_`n--- telepy vpn said:`n$(if ($v) { VpnLog $v })" } finally {
+            if ($v -and -not $v.Cmd.HasExited) { $tp = TelepyPid $v; if ($tp) { try { SendCtrlC $tp } catch { } }; try { WaitFor 'telepy vpn to end' 30 { $v.Cmd.HasExited } | Out-Null } catch { }; if (-not $v.Cmd.HasExited) { Stop-Process -Id $v.Cmd.Id -Force -ErrorAction SilentlyContinue } }
+            Stop-Process -Id $driver.Id -Force -ErrorAction SilentlyContinue
+            # 遠端的 launcher、它的 ssh 和 carrier 不會跟著 SSH 工作階段一起結束：一起停掉，後面的步驟才看不到它們。
+            # The launcher, its ssh and its carrier on the far side don't end with the SSH session: stopped here, so the
+            # later steps never see them.
+            Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match '(?i)users[\\/]tpdev[\\/]\.ssh[\\/]telepy-' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        }
+    }
+}
+
 Step 'Join (Windows): second sshd for answering on a terminal, OpenSSH Server stopped' -Critical {
     $alt = "$env:ProgramData\ssh\sshd_lab2_config"
     $text = [IO.File]::ReadAllText("$env:ProgramData\ssh\sshd_config")
@@ -1143,7 +1179,7 @@ Step 'Join (Windows): deleting the administrator''s tunnel removes its task and 
     $seen
 }
 
-Step 'CLI: uninstall on Windows (telepy.exe goes; the folder and its PATH entry stay while telepy-carrier.exe is there; another program''s wintun.dll stays)' {
+Step 'CLI: uninstall on Windows (telepy.exe goes; the folder and its PATH entry stay while telepy-carrier.exe is there; another program''s wintun.dll stays, an identical one too unless it is marked as Telepy''s)' {
     # 隔離：假的 LOCALAPPDATA / 家目錄 / 設定目錄，系統服務不碰；只有使用者 PATH 是真的（測完還原）。
     # Isolated: a fake LOCALAPPDATA / home / config dir, the system service untouched; only the user PATH is real
     # (restored afterwards).
@@ -1154,11 +1190,11 @@ Step 'CLI: uninstall on Windows (telepy.exe goes; the folder and its PATH entry 
     $orig = [string]$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
     $onPath = { @(([string]$k.GetValue('Path', '', 'DoNotExpandEnvironmentNames')) -split ';') -contains $dir }
     $run = {
-        param([byte[]]$ForeignDll)
-        Copy-Item $Telepy "$dir\telepy.exe" -Force
-        if ($ForeignDll) { [IO.File]::WriteAllBytes("$dir\wintun.dll", $ForeignDll) }
-        else { Copy-Item (Join-Path (Split-Path $Telepy) 'wintun.dll') $dir -Force -ErrorAction SilentlyContinue }
-        $psi = [Diagnostics.ProcessStartInfo]::new("$dir\telepy.exe", 'uninstall --yes')
+        param([byte[]]$ForeignDll, [string]$In = $dir)
+        Copy-Item $Telepy "$In\telepy.exe" -Force
+        if ($ForeignDll) { [IO.File]::WriteAllBytes("$In\wintun.dll", $ForeignDll) }
+        else { Copy-Item (Join-Path (Split-Path $Telepy) 'wintun.dll') $In -Force -ErrorAction SilentlyContinue }
+        $psi = [Diagnostics.ProcessStartInfo]::new("$In\telepy.exe", 'uninstall --yes')
         $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
         foreach ($n in 'HOME', 'USERPROFILE') { $psi.Environment[$n] = "$fake\home" }
         $psi.Environment['LOCALAPPDATA'] = $la; $psi.Environment['TELEPY_CONFIG_DIR'] = "$fake\cfg"
@@ -1188,7 +1224,20 @@ Step 'CLI: uninstall on Windows (telepy.exe goes; the folder and its PATH entry 
         WaitFor 'the telepy folder to be removed' 30 { if (-not (Test-Path $dir)) { 'gone' } } | Out-Null
         Must (-not (& $onPath)) "the PATH entry stayed:`n$out2"
         Must ($k.GetValueKind('Path') -eq 'ExpandString') "PATH is $($k.GetValueKind('Path')) now"
-        "$out1`n---`n$out2"
+        # 3. 可攜的資料夾（不是安裝指令的）：一模一樣的 wintun.dll 沒有標記 = 可能是別的程式的，留著；有 Telepy 的標記
+        #    = 刪掉（連標記）。/ A portable folder (not the install command's): an identical wintun.dll without the marker
+        #    may be another program's and stays; with Telepy's marker it goes (the marker too).
+        $pd = "$fake\portable"; $out3 = @()
+        foreach ($marked in $false, $true) {
+            New-Item -ItemType Directory -Force $pd | Out-Null
+            if ($marked) { [IO.File]::WriteAllText("$pd\wintun.dll.telepy", 'Telepy put wintun.dll here') }
+            $o = & $run $null $pd; $out3 += $o
+            WaitFor "the portable telepy.exe to be removed (marked: $marked)" 30 { if (-not (Test-Path "$pd\telepy.exe")) { 'gone' } } | Out-Null
+            Start-Sleep -Seconds 1
+            Must ((Test-Path "$pd\wintun.dll") -ne $marked) "marked: $marked, wintun.dll left: $(Test-Path "$pd\wintun.dll"):`n$o"
+            Must (-not $marked -or -not (Test-Path "$pd\wintun.dll.telepy")) "the marker stayed:`n$o"
+        }
+        "$out1`n---`n$out2`n---`n$($out3 -join "`n---`n")"
     } finally {
         $k.SetValue('Path', $orig, 'ExpandString')
     }
