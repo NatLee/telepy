@@ -183,6 +183,29 @@ impl ConnInfo {
     }
 }
 
+/// 一次改名交接是誰的：哪條通道、等哪個新裝的安裝（[`Gateway::arm_handover`] 開的）。交接的每一步都拿它，只動屬於它的
+/// 那幾項（等待中的交接、備援、退路、鎖）：同一個 port 之後換了主人、另一條通道開了自己的交接，晚到的撤銷碰不到它（#764）。
+/// Whose rename handover this is: the tunnel and the install it waits for (opened by [`Gateway::arm_handover`]). Every
+/// step of the handover takes it and touches only what is its own (the open handover, the standby, the way back, the
+/// lock): if the port changed hands and another tunnel opened its own handover there, a late undo cannot touch it
+/// (#764).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoverKey {
+    pub dev: crate::ports::Device,
+    pub install: String,
+}
+
+impl HandoverKey {
+    fn port(&self) -> Option<u16> {
+        u16::try_from(self.dev.port).ok()
+    }
+
+    /// 這個轉發是這次交接那條通道的。/ Whether this forward is this handover's tunnel's.
+    fn owns(&self, f: &Forward) -> bool {
+        f.tunnel_id == self.dev.tunnel_id
+    }
+}
+
 pub struct Gateway {
     config: Config,
     db: Db,
@@ -214,7 +237,7 @@ pub struct Gateway {
     pub ports: Arc<crate::ports::Ports>,
     /// 改名交接開著的 port（到期時間）：這段時間同一條隧道的第二條連線先當備援，不被拒絕。
     /// Ports with a handover open (until when): a second connection of the same tunnel waits as a standby meanwhile.
-    handovers: DashMap<u16, (Instant, String)>,
+    handovers: DashMap<u16, (Instant, HandoverKey)>,
     /// 備援連線的 forward（還沒接手；確認能登入後 `promote`，或舊的斷線時自動接手）。
     /// Standby forwards: promoted once checked, or automatically when the old connection drops.
     standby: DashMap<u16, Arc<Forward>>,
@@ -496,46 +519,80 @@ impl Gateway {
     /// 重連，照平常被拒，不會被當成接手的那個。/ Only a connection whose login name carried `install` qualifies (the
     /// service just installed): anything else on the device reconnecting meanwhile (an older duplicate) is refused as
     /// usual and never taken for the one taking over.
-    pub fn arm_handover(&self, port: u16, for_: Duration, install: &str) {
+    ///
+    /// 在鎖裡確認再開：這個 port 現在的主轉發是這條通道的、上面沒有別人的交接；回傳那條主轉發的連線（交接的「舊連線」）。
+    /// 不是 = None，什麼都沒開（#764）。/ Checked under the lock before opening: the port's primary forward is this
+    /// tunnel's and no other handover is open on it; returns that forward's connection (the handover's "old connection").
+    /// Otherwise None and nothing is opened (#764).
+    pub fn arm_handover(&self, key: &HandoverKey, for_: Duration) -> Option<u64> {
+        let port = key.port()?;
         let _guard = self.transitions.locked();
-        self.handovers.insert(port, (Instant::now().plus(for_), install.to_string()));
+        let old = self.forwards.get(&port).filter(|f| key.owns(f)).map(|f| f.conn_id)?;
+        if self.another_handover(port, key) {
+            return None;
+        }
+        self.handovers.insert(port, (Instant::now().plus(for_), key.clone()));
+        Some(old)
     }
 
-    /// 結束交接（沒接手的備援也丟掉；它的連線若還在，之後的要求照舊被拒）：退路與鎖也一起放掉。
-    /// Close the handover and drop an unpromoted standby; the way back and the lock go too.
-    pub fn disarm_handover(&self, port: u16) {
+    /// 結束交接（沒接手的備援也丟掉；它的連線若還在，之後的要求照舊被拒）：退路與鎖也一起放掉 —— 都只放這次交接自己的
+    /// （[`HandoverKey`]）。/ Close the handover and drop an unpromoted standby; the way back and the lock go too — only
+    /// this handover's own ([`HandoverKey`]).
+    pub fn disarm_handover(&self, key: &HandoverKey) {
+        let Some(port) = key.port() else { return };
         let dropped = {
             let _guard = self.transitions.locked();
-            self.handovers.remove(&port);
-            self.demoted.remove(&port);
-            self.given_up.remove(&port);
-            self.locked.remove(&port);
-            self.standby.remove(&port).map(|(_, s)| s).filter(|s| self.conns.contains_key(&s.conn_id))
+            if self.another_handover(port, key) {
+                return;
+            }
+            self.handovers.remove_if(&port, |_, h| h.1 == *key);
+            self.demoted.remove_if(&port, |_, f| key.owns(f));
+            self.given_up.remove_if(&port, |_, f| key.owns(f));
+            self.locked.remove_if(&port, |_, install| *install == key.install);
+            self.standby.remove_if(&port, |_, f| self.standby_of(key, f)).map(|(_, s)| s).filter(|s| self.conns.contains_key(&s.conn_id))
         };
         self.hang_up(dropped);
     }
 
+    /// 這個 port 上開著的（等待中，或接手後鎖著的）是另一次交接：那就什麼都不是我們的。呼叫的人拿著 `transitions`。
+    /// The handover open on this port (waiting, or locked after its takeover) is another one: then nothing here is ours.
+    /// The caller holds `transitions`.
+    fn another_handover(&self, port: u16, key: &HandoverKey) -> bool {
+        self.handovers.get(&port).is_some_and(|h| h.1 != *key && h.0 > Instant::now()) || self.locked.get(&port).is_some_and(|install| *install != key.install)
+    }
+
+    /// 這個備援是這次交接的新服務：這條通道、登入帶著這次的安裝代號。/ Whether this standby is this handover's new
+    /// service: this tunnel, its login carrying this install id.
+    fn standby_of(&self, key: &HandoverKey, f: &Forward) -> bool {
+        key.owns(f) && self.conns.get(&f.conn_id).is_some_and(|c| c.install.as_deref() == Some(key.install.as_str()))
+    }
+
     /// 更換結束。舊服務確實停了 = 跟 [`Self::disarm_handover`] 一樣全部放掉。沒停（清理沒成）= 鎖放掉，但退路留著
-    /// （確認時放掉的也還回去）：舊服務的連線還在，新連線哪天斷了，通道還有人帶。它自己斷線時退路自然消失。
-    /// The end of a replacement. The older service really stopped = everything is released, as in
+    /// （確認時放掉的也還回去）：舊服務的連線還在，新連線哪天斷了，通道還有人帶。它自己斷線時退路自然消失。只動這次交接
+    /// 自己的。/ The end of a replacement. The older service really stopped = everything is released, as in
     /// [`Self::disarm_handover`]. It did not (the cleanup failed) = the lock goes but the way back stays, and the one
     /// given up at the confirmation is put back: the older service is still connected, so if the new connection drops
-    /// some day the tunnel still has a carrier. The way back ends by itself when that connection drops.
-    pub fn end_handover(&self, port: u16, old_stopped: bool) {
+    /// some day the tunnel still has a carrier. The way back ends by itself when that connection drops. Only this
+    /// handover's own are touched.
+    pub fn end_handover(&self, key: &HandoverKey, old_stopped: bool) {
         if old_stopped {
-            return self.disarm_handover(port);
+            return self.disarm_handover(key);
         }
+        let Some(port) = key.port() else { return };
         let dropped = {
             let _guard = self.transitions.locked();
-            self.handovers.remove(&port);
-            self.locked.remove(&port);
-            if let Some((_, previous)) = self.given_up.remove(&port) {
-                let carried_by_other = self.forwards.get(&port).is_some_and(|f| f.conn_id != previous.conn_id);
+            if self.another_handover(port, key) {
+                return;
+            }
+            self.handovers.remove_if(&port, |_, h| h.1 == *key);
+            self.locked.remove_if(&port, |_, install| *install == key.install);
+            if let Some((_, previous)) = self.given_up.remove_if(&port, |_, f| key.owns(f)) {
+                let carried_by_other = self.forwards.get(&port).is_some_and(|f| key.owns(&f) && f.conn_id != previous.conn_id);
                 if carried_by_other && self.conns.contains_key(&previous.conn_id) && !self.demoted.contains_key(&port) {
                     self.demoted.insert(port, previous);
                 }
             }
-            self.standby.remove(&port).map(|(_, s)| s).filter(|s| self.conns.contains_key(&s.conn_id))
+            self.standby.remove_if(&port, |_, f| self.standby_of(key, f)).map(|(_, s)| s).filter(|s| self.conns.contains_key(&s.conn_id))
         };
         self.hang_up(dropped);
     }
@@ -558,15 +615,29 @@ impl Gateway {
     /// Yes = no way back from now on (the forward must not return to a service that is about to be removed); the lock
     /// stays until [`Self::disarm_handover`]. The check and the giving up happen under one lock: no disconnect can
     /// come between them.
-    pub fn confirm_handover(&self, port: u16, install: &str, old_conn: u64) -> Handover {
+    pub fn confirm_handover(&self, key: &HandoverKey, old_conn: u64) -> Handover {
+        let Some(port) = key.port() else { return Handover::Neither };
         let _guard = self.transitions.locked();
-        match self.forwards.get(&port).map(|f| f.conn_id) {
-            Some(c) if self.conns.get(&c).is_some_and(|i| i.install.as_deref() == Some(install)) => {
-                if let Some((_, previous)) = self.demoted.remove(&port) {
+        if self.another_handover(port, key) {
+            return Handover::Neither;
+        }
+        match self.carrier(port, key, old_conn) {
+            Handover::Confirmed => {
+                if let Some((_, previous)) = self.demoted.remove_if(&port, |_, f| key.owns(f)) {
                     self.given_up.insert(port, previous);
                 }
                 Handover::Confirmed
             }
+            other => other,
+        }
+    }
+
+    /// 帶著 `port` 的是這次交接的新服務、舊連線，還是都不是（換了主人的 port 上別條通道的連線也算都不是）。呼叫的人拿著
+    /// `transitions`。/ Whether `port` is carried by this handover's new service, the old connection, or neither (another
+    /// tunnel's connection on a port that changed hands is neither). The caller holds `transitions`.
+    fn carrier(&self, port: u16, key: &HandoverKey, old_conn: u64) -> Handover {
+        match self.forwards.get(&port).filter(|f| key.owns(f)).map(|f| f.conn_id) {
+            Some(c) if self.conns.get(&c).is_some_and(|i| i.install.as_deref() == Some(key.install.as_str())) => Handover::Confirmed,
             Some(c) if c == old_conn => Handover::Reverted,
             _ => Handover::Neither,
         }
@@ -574,18 +645,15 @@ impl Gateway {
 
     /// 現在帶著這個 port 的是誰（只看，不改；[`Self::confirm_handover`] 才放掉退路）。
     /// Who carries this port now (a look only; [`Self::confirm_handover`] is what gives up the way back).
-    pub fn handover_state(&self, port: u16, install: &str, old_conn: u64) -> Handover {
+    pub fn handover_state(&self, key: &HandoverKey, old_conn: u64) -> Handover {
+        let Some(port) = key.port() else { return Handover::Neither };
         let _guard = self.transitions.locked();
-        match self.forwards.get(&port).map(|f| f.conn_id) {
-            Some(c) if self.conns.get(&c).is_some_and(|i| i.install.as_deref() == Some(install)) => Handover::Confirmed,
-            Some(c) if c == old_conn => Handover::Reverted,
-            _ => Handover::Neither,
-        }
+        self.carrier(port, key, old_conn)
     }
 
     /// 交接開著時，它等的安裝代號。/ The install id an open handover waits for.
     fn handover_expects(&self, port: u16) -> Option<String> {
-        self.handovers.get(&port).filter(|h| h.0 > Instant::now()).map(|h| h.1.clone())
+        self.handovers.get(&port).filter(|h| h.0 > Instant::now()).map(|h| h.1.install.clone())
     }
 
     /// 這條連線登入時帶的安裝代號。/ The install id this connection's login name carried.
@@ -651,10 +719,15 @@ impl Gateway {
     }
 
     /// 備援接手：forward 移到新的連線（舊連線還在，但之後的新通道都走新的）。/ Promote the standby to hold the forward.
-    pub async fn promote(&self, port: u16) -> bool {
+    /// 只接這次交接那條通道的備援（[`HandoverKey`]）。/ Only this handover's tunnel's standby ([`HandoverKey`]).
+    pub async fn promote(&self, key: &HandoverKey) -> bool {
+        let Some(port) = key.port() else { return false };
         let (s, peer) = {
             let _guard = self.transitions.locked();
-            let Some((_, s)) = self.standby.remove(&port) else { return false };
+            if self.another_handover(port, key) {
+                return false;
+            }
+            let Some((_, s)) = self.standby.remove_if(&port, |_, f| self.standby_of(key, f)) else { return false };
             let Some(peer) = self.conns.get(&s.conn_id).map(|c| c.peer) else { return false };
             self.take_over(port, s.clone());
             (s, peer)
@@ -720,8 +793,8 @@ impl Gateway {
                 self.demoted.insert(port, previous);
             }
         }
-        if let Some((_, (_, install))) = self.handovers.remove(&port) {
-            self.locked.insert(port, install);
+        if let Some((_, (_, key))) = self.handovers.remove(&port) {
+            self.locked.insert(port, key.install);
         }
     }
 
