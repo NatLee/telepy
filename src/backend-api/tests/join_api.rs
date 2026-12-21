@@ -96,8 +96,10 @@ async fn one_command_join() {
     assert!(r.text.is_ascii(), "the PowerShell script must stay ASCII");
     assert!(r.text.contains("$TelepyUrl = 'http://") && !r.text.contains("${server_url}"), "{}", &r.text[..400]);
     let template = include_str!("../templates/join_install.ps1");
-    assert!(!template.contains("$$"), "safe_substitute turns $$ into $");
-    assert_eq!(r.text.lines().filter(|l| !l.starts_with("# telepy-sha256: ")).count(), template.lines().count(), "the template only gains its checksum line");
+    let lib = include_str!("../templates/telepy_install_lib.ps1");
+    assert!(!template.contains("$$") && !lib.contains("$$"), "safe_substitute turns $$ into $");
+    assert!(r.text.contains(lib.trim_end()) && !r.text.contains("# @TELEPY_INSTALL_LIB_PS@"), "the shared installer goes in whole, in place of its mark");
+    assert_eq!(r.text.lines().filter(|l| !l.starts_with("# telepy-sha256: ")).count(), template.lines().count() - 1 + lib.lines().count(), "the template only gains the shared installer and its checksum line");
 
     // 裝置註冊。/ The device registers.
     let device_key = lab.keygen("pi-device");

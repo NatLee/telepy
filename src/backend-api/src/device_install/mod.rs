@@ -17,6 +17,7 @@ pub mod carrier;
 pub mod conf;
 pub mod names;
 pub mod plan;
+pub mod windows;
 
 use crate::util::TimeMath;
 use crate::util::Locked;
@@ -37,6 +38,8 @@ use names::Names;
 /// 交接開多久（裝新服務 + 等它連上 + 確認）。/ How long the handover stays open.
 const HANDOVER_WINDOW: Duration = Duration::from_secs(150);
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Windows 換連線方式的安裝：可能要先下載 carrier（最多 120 秒）。/ The Windows switch's install may download the carrier first (120 s at most).
+const WINDOWS_INSTALL_TIMEOUT: Duration = Duration::from_secs(240);
 /// 新服務連上來當備援最多等多久（systemd / launchd 10 秒後重試一次）；用的值在 `Config::standby_wait`，測試只對自己的
 /// app 縮短。/ How long the new service gets to connect; the value in force is `Config::standby_wait`, which a test
 /// shortens for its own app only.
@@ -187,10 +190,16 @@ pub async fn view(state: &AppState, tunnel: &Tunnel) -> sqlx::Result<Value> {
     };
     // 換連線方式：用一個不存在的代號排計畫，現在的服務（不論叫什麼）都算「要換掉的」。
     // Switching: plan with an id nothing uses, so the current service (whatever its name) is the one to replace.
-    let switch = match plan::plan(&survey, &Names::new("switchprobe")) {
+    // Windows：一鍵加入裝的開機工作排程才能換（`windows::plan_switch`）。/ Windows: a one-command join's boot task only.
+    let windows_switch = survey.iter().any(|a| a.platform == Some(tunnel_service::Platform::Windows)).then(|| windows::plan_switch(&survey, &id));
+    let switch = match windows_switch {
+        Some(Ok(w)) => json!({ "possible": true, "blocker": null, "way_in": tunnel.way_in, "old": [windows::task_name(&w.old_id)] }),
+        Some(Err(b)) => json!({ "possible": false, "blocker": b, "way_in": tunnel.way_in }),
+        None => match plan::plan(&survey, &Names::new("switchprobe")) {
         Ok(p) if p.spec.dbclient => json!({ "possible": false, "blocker": plan::Blocker::Dbclient, "way_in": tunnel.way_in }),
         Ok(p) => json!({ "possible": true, "blocker": null, "way_in": tunnel.way_in, "old": p.old }),
         Err(b) => json!({ "possible": false, "blocker": b, "way_in": tunnel.way_in }),
+        },
     };
     // 格式：盤點過才知道（設定檔有 `FORMAT=` = 新格式）。更新檔案 = 把較早格式的換成新格式、怎麼連照舊；跟換連線方式用
     // 同一個計畫（現在的服務就是要換掉的），已經是新格式就沒有東西要做。
@@ -473,105 +482,127 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
             return Ok(run.fail("survey", "extra", "an extra copy of the service is on the device: remove it first".into()).await);
         }
     }
-    let mut p = match plan::plan(&survey, &names) {
-        Ok(p) => p,
-        Err(b) => {
-            let code = serde_json::to_value(b).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
-            return Ok(run.fail("survey", &code, format!("the service cannot be replaced automatically: {code}")).await);
-        }
-    };
-    p.gateway_user = state.config.gateway_user.clone();
-    // 只走網頁 port 的內建 client 指令列沒有 SSH 的 port：這條通道是這台伺服器的，照這台的寫（不然設定檔會寫 22，之後盤點
-    // 會把它當成別台伺服器的）。
-    // A built-in client on the web port only names no SSH port: the tunnel is this server's, so this server's port
-    // is written (22 would make a later survey take the install for another server's).
-    if switch.is_none() && p.spec.builtin.is_some() && p.spec.port.is_none() {
-        p.spec.port = state.config.reverse_server_ssh_port.trim().parse::<u16>().ok();
-    }
-    if switch.is_some() && p.spec.dbclient {
-        return Ok(run.fail("survey", "dbclient", "a service run by dbclient cannot be switched from here: re-run the join on the device".into()).await);
-    }
-    run.report.method = Some(p.method);
-    run.report.account = Some(p.account.clone());
-    run.report.new_name = Some(new_name(p.method, &names));
-    run.report.old = p.old.clone();
-    run.step("survey", "done", Some(p.old.join(", "))).await;
-
-    // 2. 經舊連線裝好新服務。/ Install the new service over the current connection.
-    let alias = match &switch {
-        Some(sw) => {
-            let (dest, port, alias) = gateway_route(state, &p.spec.dest, p.spec.port);
-            // 網站設定的載體 User-Agent，寫進新的包裝腳本。/ The site's carrier User-Agent, for the new wrapper.
-            let user_agent = crate::db::settings::get_solo(&state.db).await.ok().and_then(|s| crate::carriers::device_user_agent(&s.carrier_user_agent));
-            let carrier = match sw.transport {
-                "auto" => Some(plan::RouteCarrier { args: format!("--tcp {}:{port} {}", dest.rsplit('@').next().unwrap_or(""), sw.ws_url), carrier_url: sw.carrier_url.clone(), program: crate::api::join::WS_CLIENT.to_string(), user_agent }),
-                "websocket" => Some(plan::RouteCarrier { args: sw.ws_url.clone(), carrier_url: sw.carrier_url.clone(), program: crate::api::join::WS_CLIENT.to_string(), user_agent }),
-                _ => None,
-            };
-            p.route = Some(plan::Route { dest, port, carrier });
-            alias
-        }
-        None => {
-            let host = p.spec.dest.rsplit('@').next().unwrap_or("").to_string();
-            crate::scripts::gateway_alias(&host, &p.spec.port.unwrap_or(22).to_string())
-        }
-    };
-    let host_keys = state.gateway.host_public_keys();
-    let known = crate::scripts::known_hosts_lines(&alias, &host_keys);
-    let mut settings = plan::settings(&p, &names, &alias, !host_keys.is_empty());
-    // 哪條通道、哪台 Telepy：伺服器自己知道，跟一鍵加入一樣寫上（不靠舊檔有沒有；沒設公開網址時才沿用舊檔的 SERVER）。
-    // Which tunnel and which Telepy: the server knows both, so it writes them as the join does (not only when an older
-    // file had them; the older file's SERVER is kept only when no public URL is set).
-    settings.push(plan::Setting { key: "TUNNEL_ID", value: tunnel.id.to_string() });
-    if let Some(base) = state.config.public_base() {
-        settings.push(plan::Setting { key: "SERVER", value: base });
-    }
-    let Some(old_conn) = state.gateway.forward_conn(port) else {
-        return Ok(run.fail("install", "device_offline", "the device went offline".into()).await);
-    };
-    state.gateway.arm_handover(port, HANDOVER_WINDOW, &id);
-    let conn = match device::connect(state, &p.account, tunnel.reverse_port).await {
-        Ok(c) => c,
-        Err(e) => {
-            state.gateway.disarm_handover(port);
-            return Ok(run.fail("install", "login_failed", format!("{e:#}")).await);
-        }
-    };
-    // 自動但裝置上沒有任何載體：裝不經載體的（只走 SSH 的 port），不是失敗。/ Automatic with no carrier at all on the
-    // device: the carrier-less service (the SSH port only) instead of a failure.
-    let plain_ok = switch.as_ref().is_some_and(|s| s.transport == "auto");
-    let script = plan::install_script(&p, &names, &settings, if host_keys.is_empty() { "" } else { &known }, plain_ok, fresh.then_some(current.as_str()));
-    let installed = exec::run_script(&conn.device, &script, INSTALL_TIMEOUT, MAX_OUTPUT).await;
-    let items = match installed {
-        Ok(r) => {
-            let items = tunnel_service::parse_items(&r.stdout.text);
-            if !items.iter().any(|i| i.kind == "done") && !r.stderr.text.trim().is_empty() {
-                run.report.log = Some(r.stderr.text.chars().take(2000).collect());
+    // Windows 只換連線方式（一鍵加入裝的開機工作排程，`windows::plan_switch`）；其他照 POSIX 的計畫。之後的交接兩邊一樣。
+    // Windows only switches (a one-command join's boot task, `windows::plan_switch`); everything else follows the POSIX
+    // plan. The handover after it is the same for both.
+    let is_windows = survey.iter().any(|a| a.platform == Some(tunnel_service::Platform::Windows));
+    let posix_plan: plan::Plan;
+    let win_plan: windows::WinPlan;
+    let (target, conn, old_conn) = if let (true, Some(sw)) = (is_windows, switch.as_ref()) {
+        win_plan = match windows::plan_switch(&survey, &current) {
+            Ok(w) => w,
+            Err(b) => {
+                let code = serde_json::to_value(b).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+                return Ok(run.fail("survey", &code, format!("the service cannot be replaced automatically: {code}")).await);
             }
-            items
-        }
-        Err(e) => vec![Item { kind: "failed".into(), what: "exec".into(), detail: format!("{e:#}") }],
-    };
-    run.report.install = items.clone();
-    if items.iter().any(|i| i.kind == "note" && i.what == "no_carrier") {
-        run.report.no_carrier = true;
-        run.report.transport = Some("ssh".into());
-    }
-    if let Some(f) = items.iter().find(|i| i.kind == "failed").or(if items.iter().any(|i| i.kind == "done") { None } else { items.last() }) {
-        let detail = format!("{} {}", f.what, f.detail);
-        let code = match (f.kind.as_str(), f.what.as_str()) {
-            ("failed", "carrier") => "no_carrier",
-            ("failed", "proxy") => "proxy_unreadable",
-            _ => "install_failed",
         };
-        undo(&mut run, &conn, &p, &names, port).await;
-        return Ok(run.fail("install", code, detail).await);
-    }
-    if !items.iter().any(|i| i.kind == "done") {
-        undo(&mut run, &conn, &p, &names, port).await;
-        return Ok(run.fail("install", "install_failed", "the install script stopped early".into()).await);
-    }
-    run.step("install", "done", run.report.new_name.clone()).await;
+        match install_windows(&mut run, sw, &win_plan, &id, port).await {
+            Ok((conn, old_conn)) => (Target::Windows { plan: &win_plan, new_id: &id }, conn, old_conn),
+            Err((step, code, detail)) => return Ok(run.fail(step, &code, detail).await),
+        }
+    } else {
+        let mut p = match plan::plan(&survey, &names) {
+            Ok(p) => p,
+            Err(b) => {
+                let code = serde_json::to_value(b).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+                return Ok(run.fail("survey", &code, format!("the service cannot be replaced automatically: {code}")).await);
+            }
+        };
+        p.gateway_user = state.config.gateway_user.clone();
+        // 只走網頁 port 的內建 client 指令列沒有 SSH 的 port：這條通道是這台伺服器的，照這台的寫（不然設定檔會寫 22，之後盤點
+        // 會把它當成別台伺服器的）。
+        // A built-in client on the web port only names no SSH port: the tunnel is this server's, so this server's port
+        // is written (22 would make a later survey take the install for another server's).
+        if switch.is_none() && p.spec.builtin.is_some() && p.spec.port.is_none() {
+            p.spec.port = state.config.reverse_server_ssh_port.trim().parse::<u16>().ok();
+        }
+        if switch.is_some() && p.spec.dbclient {
+            return Ok(run.fail("survey", "dbclient", "a service run by dbclient cannot be switched from here: re-run the join on the device".into()).await);
+        }
+        run.report.method = Some(p.method);
+        run.report.account = Some(p.account.clone());
+        run.report.new_name = Some(new_name(p.method, &names));
+        run.report.old = p.old.clone();
+        run.step("survey", "done", Some(p.old.join(", "))).await;
+
+        // 2. 經舊連線裝好新服務。/ Install the new service over the current connection.
+        let alias = match &switch {
+            Some(sw) => {
+                let (dest, port, alias) = gateway_route(state, &p.spec.dest, p.spec.port);
+                // 網站設定的載體 User-Agent，寫進新的包裝腳本。/ The site's carrier User-Agent, for the new wrapper.
+                let user_agent = crate::db::settings::get_solo(&state.db).await.ok().and_then(|s| crate::carriers::device_user_agent(&s.carrier_user_agent));
+                let carrier = match sw.transport {
+                    "auto" => Some(plan::RouteCarrier { args: format!("--tcp {}:{port} {}", dest.rsplit('@').next().unwrap_or(""), sw.ws_url), carrier_url: sw.carrier_url.clone(), program: crate::api::join::WS_CLIENT.to_string(), user_agent }),
+                    "websocket" => Some(plan::RouteCarrier { args: sw.ws_url.clone(), carrier_url: sw.carrier_url.clone(), program: crate::api::join::WS_CLIENT.to_string(), user_agent }),
+                    _ => None,
+                };
+                p.route = Some(plan::Route { dest, port, carrier });
+                alias
+            }
+            None => {
+                let host = p.spec.dest.rsplit('@').next().unwrap_or("").to_string();
+                crate::scripts::gateway_alias(&host, &p.spec.port.unwrap_or(22).to_string())
+            }
+        };
+        let host_keys = state.gateway.host_public_keys();
+        let known = crate::scripts::known_hosts_lines(&alias, &host_keys);
+        let mut settings = plan::settings(&p, &names, &alias, !host_keys.is_empty());
+        // 哪條通道、哪台 Telepy：伺服器自己知道，跟一鍵加入一樣寫上（不靠舊檔有沒有；沒設公開網址時才沿用舊檔的 SERVER）。
+        // Which tunnel and which Telepy: the server knows both, so it writes them as the join does (not only when an older
+        // file had them; the older file's SERVER is kept only when no public URL is set).
+        settings.push(plan::Setting { key: "TUNNEL_ID", value: tunnel.id.to_string() });
+        if let Some(base) = state.config.public_base() {
+            settings.push(plan::Setting { key: "SERVER", value: base });
+        }
+        let Some(old_conn) = state.gateway.forward_conn(port) else {
+            return Ok(run.fail("install", "device_offline", "the device went offline".into()).await);
+        };
+        state.gateway.arm_handover(port, HANDOVER_WINDOW, &id);
+        let conn = match device::connect(state, &p.account, tunnel.reverse_port).await {
+            Ok(c) => c,
+            Err(e) => {
+                state.gateway.disarm_handover(port);
+                return Ok(run.fail("install", "login_failed", format!("{e:#}")).await);
+            }
+        };
+        // 自動但裝置上沒有任何載體：裝不經載體的（只走 SSH 的 port），不是失敗。/ Automatic with no carrier at all on the
+        // device: the carrier-less service (the SSH port only) instead of a failure.
+        let plain_ok = switch.as_ref().is_some_and(|s| s.transport == "auto");
+        let script = plan::install_script(&p, &names, &settings, if host_keys.is_empty() { "" } else { &known }, plain_ok, fresh.then_some(current.as_str()));
+        let installed = exec::run_script(&conn.device, &script, INSTALL_TIMEOUT, MAX_OUTPUT).await;
+        let items = match installed {
+            Ok(r) => {
+                let items = tunnel_service::parse_items(&r.stdout.text);
+                if !items.iter().any(|i| i.kind == "done") && !r.stderr.text.trim().is_empty() {
+                    run.report.log = Some(r.stderr.text.chars().take(2000).collect());
+                }
+                items
+            }
+            Err(e) => vec![Item { kind: "failed".into(), what: "exec".into(), detail: format!("{e:#}") }],
+        };
+        run.report.install = items.clone();
+        if items.iter().any(|i| i.kind == "note" && i.what == "no_carrier") {
+            run.report.no_carrier = true;
+            run.report.transport = Some("ssh".into());
+        }
+        if let Some(f) = items.iter().find(|i| i.kind == "failed").or(if items.iter().any(|i| i.kind == "done") { None } else { items.last() }) {
+            let detail = format!("{} {}", f.what, f.detail);
+            let code = match (f.kind.as_str(), f.what.as_str()) {
+                ("failed", "carrier") => "no_carrier",
+                ("failed", "proxy") => "proxy_unreadable",
+                _ => "install_failed",
+            };
+            undo(&mut run, &conn, &p, &names, port).await;
+            return Ok(run.fail("install", code, detail).await);
+        }
+        if !items.iter().any(|i| i.kind == "done") {
+            undo(&mut run, &conn, &p, &names, port).await;
+            return Ok(run.fail("install", "install_failed", "the install script stopped early".into()).await);
+        }
+        run.step("install", "done", run.report.new_name.clone()).await;
+        posix_plan = p;
+        (Target::Posix { p: &posix_plan, names: &names }, conn, old_conn)
+    };
 
     // 3. 新服務連上來當備援。/ The new service connects as the standby.
     let deadline = tokio::time::Instant::now().plus(state.config.standby_wait);
@@ -587,18 +618,18 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     let is_new = |c: u64| state.gateway.install_of(c).as_deref() == Some(id.as_str());
     let auto_promoted = !state.gateway.conn_alive(old_conn) && state.gateway.forward_conn(port).is_some_and(|c| c != old_conn && is_new(c));
     if state.gateway.standby_conn(port).is_none() && !auto_promoted {
-        run.report.log = service_log(&conn, &p, &names).await;
-        undo(&mut run, &conn, &p, &names, port).await;
+        run.report.log = target.log(&conn).await;
+        target.undo(&mut run, &conn, port).await;
         return Ok(run.fail("standby", "standby_timeout", "the new service did not connect to Telepy".into()).await);
     }
     run.step("standby", "done", None).await;
 
     // 4. 經備援登入一次。/ Log in once through the standby.
     if !auto_promoted {
-        match device::connect_standby(state, &p.account, tunnel.reverse_port).await {
+        match device::connect_standby(state, target.account(), tunnel.reverse_port).await {
             Ok(c) => drop(c),
             Err(e) => {
-                undo(&mut run, &conn, &p, &names, port).await;
+                target.undo(&mut run, &conn, port).await;
                 return Ok(run.fail("check", "check_failed", format!("{e:#}")).await);
             }
         }
@@ -607,7 +638,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
 
     // 5. 備援接手。/ Promote the standby.
     if !auto_promoted && !state.gateway.promote(port).await {
-        undo(&mut run, &conn, &p, &names, port).await;
+        target.undo(&mut run, &conn, port).await;
         return Ok(run.fail("switch", "switch_failed", "the new connection went away before it could take over".into()).await);
     }
     // 拆舊的之前確認：現在帶著這條通道的就是新裝的服務。gateway 留著退路：新的若剛接手就斷了，forward 已經回到舊連線上
@@ -622,7 +653,7 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
     match state.gateway.handover_state(port, &id, old_conn) {
         crate::gateway::Handover::Confirmed => {}
         crate::gateway::Handover::Reverted => {
-            undo(&mut run, &conn, &p, &names, port).await;
+            target.undo(&mut run, &conn, port).await;
             return Ok(run.fail("switch", "switch_failed", "the new service dropped right after taking over; the older one carries the tunnel again".into()).await);
         }
         crate::gateway::Handover::Neither => {
@@ -661,10 +692,8 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
 
     // 7. 再盤點一次記下現在的樣子。/ Survey once more to record the result.
     let after = survey_and_record(state, tunnel).await.unwrap_or_default();
-    let after_parts = plan::parts(&after, &names);
-    let mut still_old = plan::older_services(&after_parts);
-    still_old.extend(plan::earlier_services(&after_parts));
-    let _ = db::device_install::record_rename(&state.db, tunnel.id, &p.old).await;
+    let still_old = target.still_old(&after);
+    let _ = db::device_install::record_rename(&state.db, tunnel.id, &target.old()).await;
     let confirmed = removed_ok && still_old.is_empty();
     run.step("confirm", if confirmed { "done" } else { "failed" }, (!still_old.is_empty()).then(|| still_old.join(", "))).await;
     run.report.ok = confirmed;
@@ -687,9 +716,9 @@ async fn replace(state: &AppState, tunnel: &Tunnel, by: &str, switch: Option<Swi
                 "Device service of '{}' {verb} {} ({}, as {}) by {by}; was {}{}",
                 tunnel.host_friendly_name,
                 run.report.new_name.as_deref().unwrap_or("?"),
-                p.method.as_str(),
-                p.run_user,
-                p.old.join(", "),
+                target.method(),
+                target.run_user(),
+                target.old().join(", "),
                 if confirmed { String::new() } else { format!("; still on the device: {}", if still_old.is_empty() { "the old connection".to_string() } else { still_old.join(", ") }) }
             ),
         )
@@ -837,6 +866,177 @@ pub fn settings_launcher(survey: Option<&str>, install_id: &str) -> Option<Strin
         a.items.iter().any(|i| i.kind == "note" && i.what == "layout" && i.detail == want).then_some(())?;
         a.items.iter().find(|i| i.kind == "found" && i.what == "record" && i.detail.ends_with(&file)).and_then(|i| i.detail.strip_suffix(".install")).map(|base| format!("{base}.sh"))
     })
+}
+
+/// 換上的新服務是哪一種：POSIX 的計畫，或 Windows 的開機工作排程。交接之後的步驟（復原、看為什麼沒連上、舊的還在不在、
+/// 事件的說法）照它分。
+/// What the new service is: a POSIX plan, or a Windows boot task. The steps after the install (undo, why it did not
+/// connect, whether the old one is still there, the event's words) go by it.
+enum Target<'a> {
+    Posix { p: &'a plan::Plan, names: &'a Names },
+    Windows { plan: &'a windows::WinPlan, new_id: &'a str },
+}
+
+impl Target<'_> {
+    async fn undo(&self, run: &mut Run<'_>, conn: &device::DeviceConn, port: u16) {
+        match self {
+            Target::Posix { p, names } => undo(run, conn, p, names, port).await,
+            Target::Windows { new_id, .. } => {
+                let items = match tunnel_service::run_powershell(&conn.device, &windows::undo_script(new_id), INSTALL_TIMEOUT, MAX_OUTPUT).await {
+                    Ok(r) => tunnel_service::parse_items(&r.stdout.text),
+                    Err(e) => vec![Item { kind: "failed".into(), what: "undo".into(), detail: format!("{e:#}") }],
+                };
+                run.state.gateway.disarm_handover(port);
+                run.report.undo = Some(items);
+            }
+        }
+    }
+
+    /// 新服務沒連上來時的線索。Windows：ssh 自己的 log（`-E`，每次啟動前清掉，所以只有這一次的）。
+    /// Why the new service did not connect. Windows: ssh's own log (`-E`, emptied before each start: this run's only).
+    async fn log(&self, conn: &device::DeviceConn) -> Option<String> {
+        match self {
+            Target::Posix { p, names } => service_log(conn, p, names).await,
+            Target::Windows { new_id, .. } => {
+                let script = format!("Get-Content -LiteralPath (Join-Path $env:USERPROFILE '.ssh\\telepy-{new_id}.log') -Tail 15 -ErrorAction SilentlyContinue");
+                let r = tunnel_service::run_powershell(&conn.device, &script, Duration::from_secs(25), 16 * 1024).await.ok()?;
+                let text = r.stdout.text.trim().to_string();
+                (!text.is_empty()).then_some(text)
+            }
+        }
+    }
+
+    fn old(&self) -> Vec<String> {
+        match self {
+            Target::Posix { p, .. } => p.old.clone(),
+            Target::Windows { plan, .. } => vec![windows::task_name(&plan.old_id)],
+        }
+    }
+
+    fn method(&self) -> &'static str {
+        match self {
+            Target::Posix { p, .. } => p.method.as_str(),
+            Target::Windows { .. } => "scheduled task",
+        }
+    }
+
+    fn account(&self) -> &str {
+        match self {
+            Target::Posix { p, .. } => &p.account,
+            Target::Windows { plan, .. } => &plan.account,
+        }
+    }
+
+    fn run_user(&self) -> &str {
+        match self {
+            Target::Posix { p, .. } => &p.run_user,
+            Target::Windows { plan, .. } => &plan.account,
+        }
+    }
+
+    /// 新的盤點裡還有舊服務的哪些東西。Windows：還提到舊代號的工作排程、啟動腳本、程序或 carrier。
+    /// What of the older service the new survey still shows. Windows: a task, launcher, process or carrier naming the
+    /// old id.
+    fn still_old(&self, after: &[tunnel_service::AccountResult]) -> Vec<String> {
+        match self {
+            Target::Posix { names, .. } => {
+                let parts = plan::parts(after, names);
+                let mut still = plan::older_services(&parts);
+                still.extend(plan::earlier_services(&parts));
+                still
+            }
+            Target::Windows { plan, .. } => {
+                let needle = format!("telepy-{}", plan.old_id);
+                let mut still: Vec<String> = after
+                    .iter()
+                    .flat_map(|a| a.items.iter())
+                    .filter(|i| i.kind == "found" && i.detail.to_ascii_lowercase().contains(&needle))
+                    .map(|i| format!("{} {}", i.what, i.detail))
+                    .collect();
+                still.sort();
+                still.dedup();
+                still
+            }
+        }
+    }
+}
+
+/// Windows 換連線方式的安裝：經舊連線以跑通道的那個帳號登入，裝好新的開機工作排程並啟動（`windows::install_script`），
+/// 失敗就把剛裝的拆掉。回傳（這次的連線、舊的 forward 連線）；失敗 = （步驟、代碼、說明）。
+/// The Windows switch's install: log in over the old connection as the account running the tunnel, install and start
+/// the new boot task (`windows::install_script`), and undo it on a failure. Returns (this connection, the old
+/// forward's connection); a failure = (step, code, detail).
+async fn install_windows(run: &mut Run<'_>, sw: &Switch, w: &windows::WinPlan, id: &str, port: u16) -> Result<(device::DeviceConn, u64), (&'static str, String, String)> {
+    let (state, tunnel) = (run.state, run.tunnel);
+    run.report.account = Some(w.account.clone());
+    run.report.new_name = Some(windows::task_name(id));
+    run.report.old = vec![windows::task_name(&w.old_id)];
+    run.step("survey", "done", Some(run.report.old.join(", "))).await;
+    let (dest, gw_port, alias) = gateway_route(state, "", None);
+    let gw_host = dest.rsplit('@').next().unwrap_or("").to_string();
+    if gw_host.is_empty() {
+        return Err(("install", "install_failed".into(), "Telepy does not know its SSH host name: set SERVER_DOMAIN (or the SSH host in the site settings) first".into()));
+    }
+    let host_keys = state.gateway.host_public_keys();
+    if host_keys.is_empty() {
+        return Err(("install", "install_failed".into(), "Telepy publishes no host key for its gateway, so the new service could not tell it from anything else".into()));
+    }
+    let carrier_ua = crate::db::settings::get_solo(&state.db).await.ok().and_then(|s| crate::carriers::device_user_agent(&s.carrier_user_agent)).unwrap_or_default();
+    let values = windows::SwitchValues {
+        old: w.old_id.clone(),
+        new: id.to_string(),
+        transport: sw.transport.to_string(),
+        ws_url: sw.ws_url.clone(),
+        tcp: format!("{gw_host}:{gw_port}"),
+        gw_host,
+        gw_port,
+        gw_user: state.config.gateway_user.clone(),
+        known_hosts: crate::scripts::known_hosts_lines(&alias, &host_keys),
+        alias,
+        carrier_ua,
+        tunnel_name: tunnel.host_friendly_name.clone(),
+        telepy_url: sw.carrier_url.trim_end_matches("/api/join/carrier").to_string(),
+    };
+    let Some(old_conn) = state.gateway.forward_conn(port) else {
+        return Err(("install", "device_offline".into(), "the device went offline".into()));
+    };
+    // 交接的窗口要蓋得住安裝（可能先下載 carrier）。/ The handover window covers the install (a carrier download first, maybe).
+    state.gateway.arm_handover(port, HANDOVER_WINDOW.saturating_add(WINDOWS_INSTALL_TIMEOUT), id);
+    let conn = match device::connect(state, &w.account, tunnel.reverse_port).await {
+        Ok(c) => c,
+        Err(e) => {
+            state.gateway.disarm_handover(port);
+            return Err(("install", "login_failed".into(), format!("{e:#}")));
+        }
+    };
+    let items = match tunnel_service::run_powershell(&conn.device, &windows::install_script(&values), WINDOWS_INSTALL_TIMEOUT, MAX_OUTPUT).await {
+        Ok(r) => {
+            let items = tunnel_service::parse_items(&r.stdout.text);
+            if !items.iter().any(|i| i.kind == "done") && !r.stderr.text.trim().is_empty() {
+                run.report.log = Some(r.stderr.text.chars().take(2000).collect());
+            }
+            items
+        }
+        Err(e) => vec![Item { kind: "failed".into(), what: "exec".into(), detail: format!("{e:#}") }],
+    };
+    run.report.install = items.clone();
+    if items.iter().any(|i| i.kind == "note" && i.what == "no_carrier") {
+        run.report.no_carrier = true;
+        run.report.transport = Some("ssh".into());
+    }
+    let target = Target::Windows { plan: w, new_id: id };
+    if let Some(f) = items.iter().find(|i| i.kind == "failed").or(if items.iter().any(|i| i.kind == "done") { None } else { items.last() }) {
+        let detail = format!("{} {}", f.what, f.detail);
+        let code = if f.kind == "failed" && f.what == "carrier" { "no_carrier" } else { "install_failed" };
+        target.undo(run, &conn, port).await;
+        return Err(("install", code.into(), detail));
+    }
+    if !items.iter().any(|i| i.kind == "done") {
+        target.undo(run, &conn, port).await;
+        return Err(("install", "install_failed".into(), "the install script stopped early".into()));
+    }
+    run.step("install", "done", run.report.new_name.clone()).await;
+    Ok((conn, old_conn))
 }
 
 /// 新服務沒成：經舊連線把剛裝的拆掉（舊服務沒動過），關掉交接。/ Undo the new service over the old connection.

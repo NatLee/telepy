@@ -81,7 +81,7 @@ The result is stored and refreshed:
 - in the daily device check, when the device was never surveyed or the last survey is older than 7 days;
 - when you click "Check again" under "On the device" on the tunnel page's Device to Telepy tab.
 
-On Windows the survey lists what runs the tunnel too: services, scheduled tasks, Run values, startup items, the PowerShell loop and its ssh, the carrier, containers and the tunnel's key. A rename, a tidy or a switch isn't planned there (see below). The Windows join uses one key per account, so another Telepy server's tunnel may use the same key: it is told apart the same way as below, by its port and the host keys it pins, and left alone with its key.
+On Windows the survey lists what runs the tunnel too: services, scheduled tasks, Run values, startup items, the PowerShell loop and its ssh, the carrier, containers and the tunnel's key. A rename or a tidy isn't planned there; switching the way in is, for the one-command join's task that starts at boot (see the gateway page). The Windows join uses one key per account, so another Telepy server's tunnel may use the same key: it is told apart the same way as below, by its port and the host keys it pins, and left alone with its key.
 
 What the survey copes with:
 

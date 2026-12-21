@@ -11,8 +11,13 @@ $GatewayPort = '${t_gw_port}'
 $GatewayKeys = @(${t_gw_keys})
 # survey = only list what runs this tunnel ('found' lines); nothing is removed, stopped or scheduled.
 $Survey = ${t_survey}
-# The install id (empty when none): a Windows join's carrier is ~\.ssh\telepy-<id>-ws.exe.
+# The install id (empty when none): a Windows join's carrier is ~\.ssh\telepy-<id>-ws.exe. In a relabel (a switch of the
+# way in) it is the install being replaced.
 $Install = '${t_install}'
+# relabel = remove what runs this tunnel except the install that replaces it ($Keep, which just took the tunnel over):
+# everything naming telepy-<Keep> is left alone, and the key stays.
+$Relabel = ${t_relabel}
+$Keep = '${t_keep}'
 
 function Out-Telepy([string]$Kind, [string]$What, [string]$Detail) {
     Write-Output ('TELEPY|{0}|{1}|{2}' -f $Kind, $What, ($Detail -replace '[\r\n]+', ' '))
@@ -213,6 +218,7 @@ $TemplateRe = '\$sshRemoteForward = "\*:0:'
 function Test-Port([string]$Path) {
     if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
     $text = [string](Get-Content -LiteralPath $Path -Raw)
+    if ((Test-Kept $Path) -or (Test-Kept $text)) { return $false }
     if ($text -match $EnvRe) { return -not (Test-Foreign $text $true $Path) }
     if ($text -cnotmatch $FileRRe) { return $false }
     $ours = ($text -cmatch $FilePortRe) -or (Test-UsesKey $text) -or (($text -cmatch $TemplateRe) -and (Test-UsesKeyOrDefault $text $true))
@@ -221,12 +227,16 @@ function Test-Port([string]$Path) {
 }
 # A command line of this tunnel: -R with its number, any -R plus its key, or pointing at its script (never -L only).
 function Test-Command([string]$Text) {
-    if (-not $Text) { return $false }
+    if (-not $Text -or (Test-Kept $Text)) { return $false }
     if (($Text -cmatch $ProcRe) -or (($Text -cmatch $AnyRRe) -and (Test-UsesKey $Text))) { return -not (Test-Foreign $Text $true $Text) }
     foreach ($m in [regex]::Matches($Text, $ScriptRe)) { if (Test-Port $m.Value) { return $true } }
     return $false
 }
 function Quote([string]$Value) { "'" + ($Value -replace "'", "''") + "'" }
+# In a relabel: does this text (a command line, a script path, a task's action) belong to the new install?
+function Test-Kept([string]$Text) {
+    $Keep -match '^[a-z0-9]+$' -and $Text -match ('telepy-' + $Keep + '(?![a-z0-9])')
+}
 
 $Me = [Environment]::UserName
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -330,7 +340,7 @@ $ById = @{}
 foreach ($p in $Procs) { $ById[[int]$p.ProcessId] = $p }
 foreach ($p in $Procs) {
     $cl = [string]$p.CommandLine
-    if (-not $cl -or $cl -notmatch 'ssh' -or $cl -match 'telepy-remove-tunnel|telepy-stop-') { continue }
+    if (-not $cl -or $cl -notmatch 'ssh' -or $cl -match 'telepy-remove-tunnel|telepy-stop-' -or (Test-Kept $cl)) { continue }
     # This account's own process; another account's only by the tunnel's key named on its command line (an
     # administrator sees everyone's).
     if ($p.Mine) { $hit = ($cl -cmatch $ProcRe) -or (($cl -cmatch $AnyRRe) -and (Test-UsesKeyOrDefault $cl $true)) }
@@ -502,6 +512,8 @@ foreach ($k in @(Get-ChildItem -LiteralPath (Join-Path $HOME '.ssh') -File -Filt
     if (-not (Test-Path -LiteralPath $pub)) { continue }
     $words = ([string](Get-Content -LiteralPath $pub -Raw)).Trim() -split '\s+'
     if ($words.Count -ge 2 -and $words[1] -eq $TunnelKey) {
+        # The install that replaces this one uses it.
+        if ($Relabel) { Out-Telepy 'kept' 'key' ($k.FullName + ' (the new install uses it)'); continue }
         # A tunnel to another server uses it too: it stays (that tunnel would stop without it).
         if ($KeyElsewhere.Yes) {
             Out-Telepy 'note' 'key-shared' $k.FullName
@@ -540,6 +552,12 @@ if ($Install -match '^[a-z0-9]+$') {
     }
     foreach ($c in $copies) {
         if ($Survey) { Out-Telepy 'found' 'carrier' $c } else { $Late.Add(('Remove-Item -LiteralPath {0} -Force' -f (Quote $c))) }
+    }
+    # Its pid file, its ssh log and the host keys file of its own (a switch writes one): after its processes stopped.
+    foreach ($n in @("telepy-$Install.pid", "telepy-$Install.log", "telepy-$Install.known_hosts")) {
+        $f = Join-Path $dir $n
+        if (-not (Test-Path -LiteralPath $f -PathType Leaf)) { continue }
+        if ($Survey) { Out-Telepy 'found' 'file' $f } else { $Late.Add(('Remove-Item -LiteralPath {0} -Force' -f (Quote $f))); Out-Telepy 'scheduled' 'file' $f }
     }
     if (-not $Survey -and $copies.Count -gt 0) {
         # In case the stop script ends before its last line: Windows deletes them at the next sign-in (RunOnce runs a

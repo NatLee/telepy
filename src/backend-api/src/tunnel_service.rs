@@ -236,7 +236,13 @@ pub fn render(platform: Platform, tunnel: &Tunnel, mode: Mode, ctx: &Context) ->
             m.insert("t_gw_keys", ctx.gateway_keys.iter().filter(|b| is_key_blob(b)).map(|b| ps_quote(b)).collect::<Vec<_>>().join(", "));
             m.insert("t_survey", if mode == Mode::Survey { "$true" } else { "$false" }.to_string());
             let id = ctx.install_id.as_deref().filter(|i| crate::device_install::names::is_id(i)).unwrap_or("");
-            m.insert("t_install", id.to_string());
+            // 換連線方式（relabel）：留下新的安裝（`install_id`），拿掉被換掉的那個（`old_install`）。
+            // A switch (relabel): the new install (`install_id`) stays, the replaced one (`old_install`) goes.
+            let old = ctx.old_install.as_deref().filter(|i| crate::device_install::names::is_id(i)).unwrap_or("");
+            let relabel = mode == Mode::Relabel;
+            m.insert("t_install", if relabel { old } else { id }.to_string());
+            m.insert("t_keep", if relabel { id } else { "" }.to_string());
+            m.insert("t_relabel", if relabel { "$true" } else { "$false" }.to_string());
             safe_substitute(WINDOWS, &m)
         }
     }
@@ -385,9 +391,10 @@ pub async fn prepare_with(state: &AppState, tunnel: &Tunnel, accounts: &[String]
         };
         result.platform = Some(platform);
         result.os = Some(os);
-        if platform == Platform::Windows && mode == Mode::Relabel {
-            // Windows 不自動改名（盤點會列出來，`$Survey` 時腳本只輸出 found）。/ Windows is never relabelled (the survey
-            // lists it: with `$Survey` the script only prints found lines).
+        // Windows 只有換連線方式會 relabel（有新的安裝代號才行，改名不做）。沒有新代號就不動，免得變成刪除。
+        // On Windows only a switch relabels (it needs the new install id; renaming is not done). Without one nothing is
+        // run, or it would be a delete.
+        if platform == Platform::Windows && mode == Mode::Relabel && (ctx.install_id.is_none() || ctx.old_install.is_none()) {
             result.items.push(Item { kind: "note".into(), what: "windows".into(), detail: "renaming is not done on Windows".into() });
             prepared.accounts.push(result);
             continue;
@@ -1030,6 +1037,13 @@ T 'the key is kept for the other server' $true $KeyElsewhere.Yes
         let ctx = Context::default();
         assert!(render(Platform::Windows, &tunnel(), Mode::Survey, &ctx).contains("$Survey = $true"));
         assert!(render(Platform::Windows, &tunnel(), Mode::Delete, &ctx).contains("$Survey = $false"));
+        // 換連線方式：留下新的，拿掉舊的；刪除時兩者都不設。/ A switch keeps the new install and removes the old one;
+        // a delete sets neither.
+        let sw = Context { install_id: Some("qwerty23".into()), old_install: Some("asdfgh23".into()), ..ctx.clone() };
+        let relabel = render(Platform::Windows, &tunnel(), Mode::Relabel, &sw);
+        assert!(relabel.contains("$Relabel = $true") && relabel.contains("$Keep = 'qwerty23'") && relabel.contains("$Install = 'asdfgh23'"), "{relabel}");
+        let delete = render(Platform::Windows, &tunnel(), Mode::Delete, &sw);
+        assert!(delete.contains("$Relabel = $false") && delete.contains("$Keep = ''") && delete.contains("$Install = 'qwerty23'"));
     }
 
     #[test]

@@ -13,7 +13,7 @@ import type { TranslationKey } from "@/locales/en";
 
 export type InstallMethod = "systemd" | "systemd_user" | "launchd_daemon" | "launchd_agent" | "loop" | "procd";
 
-export type RenameBlocker = "not_surveyed" | "windows" | "nothing_to_rename" | "no_process" | "unparsed" | "needs_root" | "unknown_owner" | "odd_command" | "unsupported" | "extra" | "nothing_extra" | "dbclient";
+export type RenameBlocker = "not_surveyed" | "windows" | "nothing_to_rename" | "no_process" | "unparsed" | "needs_root" | "unknown_owner" | "odd_command" | "unsupported" | "extra" | "nothing_extra" | "dbclient" | "windows_sign_in";
 
 export interface InstallPart {
     kind: "service" | "process" | "cron" | "container" | "script" | "file";
@@ -268,6 +268,7 @@ export const BLOCKER_KEY: Record<RenameBlocker, TranslationKey> = {
     extra: "deviceInstall.block.extra",
     nothing_extra: "deviceInstall.block.nothing_extra",
     dbclient: "deviceInstall.block.dbclient",
+    windows_sign_in: "deviceInstall.block.windows",
 };
 
 const FAILURE_KEY: Record<string, TranslationKey> = {
