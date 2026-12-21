@@ -178,8 +178,12 @@ async fn one_command_join() {
 
     // 同一台再跑一次（新票、同一把金鑰）→ 同一條隧道。/ Re-running on the same machine rejoins the same tunnel.
     let token2 = app.post("/api/reverse/join", Some(&alice.token), json!({})).await.json["token"].as_str().unwrap().to_string();
-    let m = kv(&device_post(app, &token2, json!({"public_key": device_key.public, "hostname": "raspberrypi", "username": "ubuntu"})).await.text);
+    let m = kv(&device_post(app, &token2, json!({"public_key": device_key.public, "hostname": "raspberrypi", "username": "ubuntu", "login_tags": true})).await.text);
     assert_eq!(one(&m, "TUNNEL_ID"), tunnel_id.to_string());
+    // 已經有的通道：會用標記的腳本拿到這次加入的標記。/ An existing tunnel: a script that uses tags gets this join's tag.
+    let tag = one(&m, "LOGIN_TAG");
+    assert!(telepy_server::join::is_login_tag(&tag), "{m:?}");
+    let tagged_login = format!("telepy-{}.{tag}", one(&m, "INSTALL_ID"));
     // 舊的連線還帶著通道：它不算，要等換上的新服務連上才驗證（不然舊服務會被當成新的驗證過）。
     // The old connection still carries the tunnel: it does not count; verification waits for the replacement.
     for _ in 0..6 {
@@ -187,8 +191,18 @@ async fn one_command_join() {
         assert!(s.contains("PHASE=registered"), "the old connection was taken for the new service: {s}");
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
+    // 舊服務斷了又自己連回來（沒有這次的標記）：一樣不算。/ The old service dropping and reconnecting on its own
+    // (without this join's tag): it does not count either.
     lab.drop_joined(tunnel_id, reverse_port).await;
     lab.connect_joined(tunnel_id, &device_key, reverse_port, &pi, &host_keys).await;
+    for _ in 0..6 {
+        let s = app.get(&format!("/api/join/{token2}/status"), None).await.text;
+        assert!(s.contains("PHASE=registered"), "the reconnected old service was taken for the new one: {s}");
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    // 帶著標記的新服務：驗證通過。/ The new service, with the tag: verified.
+    lab.drop_joined(tunnel_id, reverse_port).await;
+    lab.connect_joined_as(tunnel_id, &device_key, reverse_port, &pi, &host_keys, &tagged_login).await;
     wait_phase(app, &token2, "verified").await;
     // 別人的金鑰不能拿來加入。/ Another user's device key cannot be claimed.
     let token3 = app.post("/api/reverse/join", Some(&bob.token), json!({})).await.json["token"].as_str().unwrap().to_string();
@@ -580,6 +594,7 @@ async fn a_known_public_key_changes_an_existing_tunnel_only_once_verified() {
     let reg = device_post(&app, &second, json!({"public_key": key, "hostname": "elsewhere", "username": "intruder", "facts": {"transport": "websocket"}})).await;
     assert_eq!(reg.status, StatusCode::CREATED, "{}", reg.text);
     assert_eq!(one(&kv(&reg.text), "TUNNEL_ID"), tunnel_id.to_string());
+    assert!(!kv(&reg.text).contains_key("LOGIN_TAG"), "a script that doesn't say it uses tags gets none (and its check isn't bound to one)");
     assert_eq!(accounts().await, vec!["pi".to_string()], "no account added before a verified login");
     assert_eq!(way_in().await.as_deref(), Some("ssh"), "the way in is not changed yet");
     assert!(app.state.join.by_token(&second).unwrap().pending.is_some(), "kept until the check");

@@ -752,6 +752,8 @@ function Invoke-TelepyJoin {
         }
         if ($Name) { $reg.name = $Name }
         $reg.token = $Token
+        # This script writes the LOGIN_TAG it is answered into the new service's login.
+        $reg.login_tags = $true
         $body = $reg | ConvertTo-Json -Compress -Depth 5
         try {
             $st = Http 'POST' '/api/join/register' $body
@@ -769,6 +771,11 @@ function Invoke-TelepyJoin {
         $tunnelId = Value 'TUNNEL_ID'; $installId = Value 'INSTALL_ID'; $tunnelName = Value 'TUNNEL_NAME'; $serviceKey = Value 'SERVICE_KEY'
         $gwHost = Value 'GATEWAY_HOST'; $gwPort = Value 'GATEWAY_PORT'; $gwUser = Value 'GATEWAY_USER'; $gwAlias = Value 'GATEWAY_ALIAS'; $webUrl = Value 'WEB_URL'
         if ($installId -notmatch '^[A-Za-z0-9]+$') { Die 'Telepy sent no install id' }
+        # An existing tunnel: the new service logs in with this join's tag, which is how Telepy tells it from the old one.
+        $loginTag = Value 'LOGIN_TAG'
+        if ($loginTag -and $loginTag -cnotmatch '^[a-z0-9]+$') { Die 'unexpected answer from Telepy (login tag)' }
+        $gwLogin = "$gwUser-$installId"
+        if ($loginTag) { $gwLogin = "$gwLogin.$loginTag" }
         if ($serviceKey -notmatch '^(ssh-|ecdsa-)') { Die 'Telepy sent no service key' }
         if (-not $gwAlias) { $gwAlias = "telepy-$gwHost-$gwPort" }
         Note "registered as '$tunnelName' (tunnel $tunnelId, install $installId)"
@@ -831,7 +838,7 @@ function Invoke-TelepyJoin {
         if ($script:Elevated) { $kind = 'task' }
         $sshArgs = Join-Args (@('-F', 'none') + $viaProxy + @('-i', $key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30',
             '-o', 'ServerAliveCountMax=3', '-o', 'StrictHostKeyChecking=yes', '-o', "UserKnownHostsFile=$(Ssh-Path $knownHosts)", '-o', "HostKeyAlias=$gwAlias",
-            '-E', (Join-Path $userSsh "telepy-$installId.log"), '-p', $gwPort, '-NR', "0:127.0.0.1:$port", "$gwUser-$installId@$gwHost"))
+            '-E', (Join-Path $userSsh "telepy-$installId.log"), '-p', $gwPort, '-NR', "0:127.0.0.1:$port", "$gwLogin@$gwHost"))
         $taskName = "\Telepy\telepy-$installId"
         $runName = "Telepy tunnel $installId"
         $launch = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$launcher`""

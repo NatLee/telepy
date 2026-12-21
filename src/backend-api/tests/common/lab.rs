@@ -1437,12 +1437,18 @@ impl Lab {
     /// before connecting, so the machine is handed that key here.
     /// 加入腳本在連線前也把註冊回應的 `SERVICE_KEY`（這條隧道自己的金鑰）寫進登入帳號的 authorized_keys，所以這裡把它交給機器。
     pub async fn connect_joined(&self, tunnel_id: i64, key: &LabKey, reverse_port: u16, target: &Machine, host_keys: &[String]) {
+        self.connect_joined_as(tunnel_id, key, reverse_port, target, host_keys, "telepy").await;
+    }
+
+    /// 同 `connect_joined`，用指定的登入名稱（例如帶加入標記的 `telepy-<代號>.<標記>`）。/ As `connect_joined`, logging in
+    /// with the given name (e.g. a join's tagged `telepy-<id>.<tag>`).
+    pub async fn connect_joined_as(&self, tunnel_id: i64, key: &LabKey, reverse_port: u16, target: &Machine, host_keys: &[String], login: &str) {
         target.trust_telepy(&telepy_server::ssh::tunnel_keys::ensure(&self.app.state, tunnel_id).await.unwrap());
         let alias = format!("telepy-127.0.0.1-{}", self.gw_port);
         let known = self.dir.path().join(format!("known-{tunnel_id}"));
         std::fs::write(&known, host_keys.iter().map(|k| format!("{alias} {k}\n")).collect::<String>()).unwrap();
         let pin = ["-o".to_string(), "StrictHostKeyChecking=yes".into(), "-o".into(), format!("UserKnownHostsFile={}", known.display()), "-o".into(), format!("HostKeyAlias={alias}")];
-        let ssh = self.spawn_tunnel_with(key, reverse_port, target.port, &format!("joined-{tunnel_id}"), &pin).await;
+        let ssh = self.spawn_tunnel_login(key, reverse_port, reverse_port, target.port, &format!("joined-{tunnel_id}"), self.gw_port, &pin, login).await;
         self.tunnels.lock().unwrap().insert(tunnel_id, ssh);
     }
 
@@ -1480,6 +1486,12 @@ impl Lab {
     /// and registers the forward under `expected`.
     #[allow(clippy::too_many_arguments)]
     pub async fn spawn_tunnel_requesting(&self, key: &LabKey, requested: u16, expected: u16, target_port: u16, name: &str, gw_port: u16, host_key_opts: &[String]) -> Child {
+        self.spawn_tunnel_login(key, requested, expected, target_port, name, gw_port, host_key_opts, "telepy").await
+    }
+
+    /// 同上，登入名稱自己給。/ The same with a given login name.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn spawn_tunnel_login(&self, key: &LabKey, requested: u16, expected: u16, target_port: u16, name: &str, gw_port: u16, host_key_opts: &[String], login: &str) -> Child {
         let reverse_port = expected;
         let mut ssh = Command::new("ssh")
             .args(["-F", "/dev/null", "-N"])
@@ -1487,7 +1499,7 @@ impl Lab {
             .args(["-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes"])
             .args(["-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=5", "-o", "LogLevel=ERROR", "-i"])
             .arg(&key.path)
-            .args(["-p", &gw_port.to_string(), "-R", &format!("*:{requested}:127.0.0.1:{target_port}"), "telepy@127.0.0.1"])
+            .args(["-p", &gw_port.to_string(), "-R", &format!("*:{requested}:127.0.0.1:{target_port}"), &format!("{login}@127.0.0.1")])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

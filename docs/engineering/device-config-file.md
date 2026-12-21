@@ -90,7 +90,8 @@ systemd `Restart=always`、launchd `KeepAlive`、procd `respawn` 的行為都跟
 ### 設定檔的鍵
 
 1. **Telepy 管的**（下次重裝由 Telepy 決定，手改會被蓋掉）：`FORMAT`、`INSTALL_ID`、`TUNNEL_ID`、`SERVER`
-   （網頁網址）、`GATEWAY_USER`、`GATEWAY_HOST`、`GATEWAY_PORT`、`HOST_KEY_ALIAS`、`HOST_KEY_CHECK`
+   （網頁網址）、`GATEWAY_USER`、`LOGIN_TAG`（一次加入給新服務的標記，登入名稱是 `GATEWAY_USER-INSTALL_ID.LOGIN_TAG`；
+   重新加入既有通道時才有，Telepy 驗證只認帶著它的連線）、`GATEWAY_HOST`、`GATEWAY_PORT`、`HOST_KEY_ALIAS`、`HOST_KEY_CHECK`
    （`yes` / `accept-new` / `no`，不是布林值）、`WAY`（`auto` / `ssh` / `websocket`）、`WS_URL`、`CLIENT`
    （`openssh` / `builtin` / `dbclient`）、`CLIENT_BIN`、`CARRIER`、`USER_AGENT`、`KNOWN_HOSTS`、`FORWARD`、
    `SERVICE`、`SERVICE_NAME`、`SERVICE_FILE`、`RUN_USER`。

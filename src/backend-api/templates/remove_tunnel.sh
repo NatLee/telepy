@@ -123,7 +123,7 @@ uses_key() {
 # `<gateway user>-<id>@host` whatever the gateway user is called, which is all a plain dbclient line has of the id.
 kept_new() {
     [ -n "$KEEP_ID" ] || return 1
-    case "$1" in *"telepy-$KEEP_ID"*|*"tunnel.$KEEP_ID"*|*"-$KEEP_ID@"*) return 0 ;; esac
+    case "$1" in *"telepy-$KEEP_ID"*|*"tunnel.$KEEP_ID"*|*"-$KEEP_ID@"*|*"-$KEEP_ID."*@*) return 0 ;; esac
     return 1
 }
 # Ports a text dials: -p N (also -pN and '-p' 'N'), Port=N, SSH_REMOTE_PORT=N, the carrier's --server / --tcp host:N.

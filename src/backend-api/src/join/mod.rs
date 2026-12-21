@@ -25,6 +25,18 @@ fn deadline_for(expires_at: DateTime<Utc>) -> Instant {
     Instant::now().plus(expires_at.signed_duration_since(Utc::now()).to_std().unwrap_or_default())
 }
 
+/// 加入標記：一次加入給新服務登入名稱的一段（`telepy-<代號>.<標記>`，`gateway::parse_login`）。小寫英數 8 個字。
+/// A join tag: the part a join gives the new service's login name (`telepy-<id>.<tag>`, `gateway::parse_login`).
+/// Eight lowercase letters and digits.
+pub fn is_login_tag(s: &str) -> bool {
+    s.len() == 8 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+/// 新的加入標記。/ A new join tag.
+pub fn new_login_tag() -> String {
+    crate::util::random_alnum(8).to_ascii_lowercase()
+}
+
 /// 等寫進資料庫最多多久。/ How long a request waits for the database write at most.
 const FLUSH_WAIT: Duration = Duration::from_secs(5);
 /// 認領之後至少還留多久（註冊要寫資料庫、建通道）：快到期才來的註冊不會做到一半被清掉。/ How long a claimed ticket
@@ -103,6 +115,9 @@ pub struct Ticket {
     /// [`Registration::pending`]。
     #[serde(skip)]
     pub pending: Option<Pending>,
+    /// [`Registration::login_tag`]。
+    #[serde(skip)]
+    pub login_tag: Option<String>,
 }
 
 /// 加入一條**已經有的**通道時，要等驗證通過才改的設定：註冊只拿得出公鑰（誰都可能知道），真的用私鑰連上來、Telepy 也
@@ -147,6 +162,8 @@ struct Stored {
     created_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
     pending: Option<Pending>,
+    #[serde(default)]
+    login_tag: Option<String>,
     /// 登記時舊服務還連著（重新加入一條在線的通道）。重開機後連線編號重來，只剩「有過」這件事。
     /// The old service was connected at registration (a rejoin of an online tunnel). After a restart connection
     /// numbers start over; only the fact that there was one is kept.
@@ -178,6 +195,7 @@ impl Stored {
             created_at: t.created_at,
             expires_at: t.expires_at,
             pending: t.pending.clone(),
+            login_tag: t.login_tag.clone(),
             had_old_conn: t.old_conn.is_some(),
         }
     }
@@ -187,7 +205,8 @@ impl Stored {
     /// `expires_at`: the time loading took is not given back.
     fn into_ticket(self) -> Option<Ticket> {
         let left = self.expires_at.signed_duration_since(Utc::now()).to_std().ok().filter(|d| !d.is_zero())?;
-        let resumed = (self.had_old_conn && matches!(self.phase, Phase::Registered | Phase::Connected)).then(|| RESUMED_NOTE.to_string());
+        // 有加入標記就分得出新舊服務，不用說明。/ With a join tag old and new services are told apart: no note needed.
+        let resumed = (self.had_old_conn && self.login_tag.is_none() && matches!(self.phase, Phase::Registered | Phase::Connected)).then(|| RESUMED_NOTE.to_string());
         Some(Ticket {
             id: self.id,
             token_hash: self.token_hash,
@@ -220,6 +239,7 @@ impl Stored {
             verifying: false,
             old_conn: None,
             pending: self.pending,
+            login_tag: self.login_tag,
         })
     }
 }
@@ -272,6 +292,10 @@ pub struct Registration {
     /// 已經有的通道：等驗證通過才改的設定（[`Pending`]）；新的通道 None。/ An existing tunnel: the settings changed
     /// once the join is verified; None for a new tunnel.
     pub pending: Option<Pending>,
+    /// 已經有的通道：新服務登入名稱要帶的標記（[`is_login_tag`]），驗證只認帶著它的連線；新的通道 None。
+    /// An existing tunnel: the tag the new service's login name carries; the check only counts a connection with it.
+    /// None for a new tunnel.
+    pub login_tag: Option<String>,
 }
 
 /// 同一台機器上、同一個擁有者的另一條隧道。/ The same owner's other tunnel on the same machine.
@@ -433,6 +457,7 @@ impl JoinTickets {
             verifying: false,
             old_conn: None,
             pending: None,
+            login_tag: None,
         };
         map.insert(ticket.token_hash.clone(), ticket.clone());
         self.save(&ticket);
@@ -500,6 +525,7 @@ impl JoinTickets {
         t.facts = r.facts;
         t.old_conn = r.old_conn;
         t.pending = r.pending;
+        t.login_tag = r.login_tag;
         t.deadline = Instant::now().plus(STATUS_TTL);
         t.expires_at = Utc::now().plus(chrono::Duration::from_std(STATUS_TTL).unwrap_or_default());
         let t = t.clone();
@@ -799,7 +825,7 @@ mod tests {
         assert_eq!(s.claim(&token).unwrap_err(), TakeError::Used, "one registration per ticket");
         s.release(&claimed.token_hash);
         assert!(s.claim(&token).is_ok(), "a failed registration can be retried");
-        s.registered(&claimed.token_hash, Registration { same_machine_as: None, facts: None, old_conn: None, pending: None, tunnel_id: 7, tunnel_name: "pi".into(), reverse_port: 40001, username: "pi".into(), ssh_port: 22, hostname: "pi".into(), os: "Linux".into() });
+        s.registered(&claimed.token_hash, Registration { same_machine_as: None, facts: None, old_conn: None, pending: None, login_tag: None, tunnel_id: 7, tunnel_name: "pi".into(), reverse_port: 40001, username: "pi".into(), ssh_port: 22, hostname: "pi".into(), os: "Linux".into() });
         assert_eq!(s.by_token(&token).unwrap().tunnel_id, Some(7));
         assert!(s.begin_verify(&claimed.token_hash));
         assert!(!s.begin_verify(&claimed.token_hash), "one check at a time");
@@ -817,7 +843,7 @@ mod tests {
     }
 
     fn reg(tunnel_id: i64) -> Registration {
-        Registration { same_machine_as: None, facts: None, old_conn: None, pending: Some(Pending { username: "pi".into(), way_in: "ssh".into(), facts: None }), tunnel_id, tunnel_name: "pi".into(), reverse_port: 40001, username: "pi".into(), ssh_port: 22, hostname: "pi".into(), os: "Linux".into() }
+        Registration { login_tag: None, same_machine_as: None, facts: None, old_conn: None, pending: Some(Pending { username: "pi".into(), way_in: "ssh".into(), facts: None }), tunnel_id, tunnel_name: "pi".into(), reverse_port: 40001, username: "pi".into(), ssh_port: 22, hostname: "pi".into(), os: "Linux".into() }
     }
 
     #[test]
