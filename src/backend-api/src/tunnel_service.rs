@@ -925,6 +925,41 @@ mod tests {
         std::fs::create_dir_all(home.join("John Smith")).unwrap();
         std::fs::write(home.join("John Smith/telepy-x.known_hosts"), format!("telepy-127.0.0.1-24981 ssh-ed25519 {gw}\n")).unwrap();
         std::fs::write(home.join("old.ps1"), "ssh -NR 1024:localhost:22 telepy@127.0.0.1\n").unwrap();
+        // 同一把金鑰的另一台伺服器：別的 port，或同一個 port 但釘的是別人的主機金鑰。/ The same key to another server:
+        // another port, or this port with another server's host key pinned.
+        let other_kh = home.join(".ssh/other.known_hosts");
+        let gw_kh = home.join(".ssh/telepy-i2345678.known_hosts");
+        let k = key.display();
+        std::fs::write(home.join("other-port.ps1"), format!("ssh -i {k} -p 2222 -NR *:0:localhost:22 telepy-abc@other.example\n")).unwrap();
+        std::fs::write(home.join("other-pin.ps1"), format!("ssh -i {k} -p 24981 -o UserKnownHostsFile={} -o HostKeyAlias=telepy-127.0.0.1-24981 -NR *:0:localhost:22 telepy-abc@127.0.0.1\n", other_kh.display())).unwrap();
+        std::fs::write(home.join("this-pin.ps1"), format!("ssh -i {k} -p 24981 -o UserKnownHostsFile={} -o HostKeyAlias=telepy-127.0.0.1-24981 -NR *:0:localhost:22 telepy-abc@127.0.0.1\n", gw_kh.display())).unwrap();
+        // 這台改過 SSH port：舊的 -p，但釘的是這台的主機金鑰 = 這台的。/ This server after an SSH port change: the old -p,
+        // this gateway's host key pinned = this server's.
+        std::fs::write(home.join("port-changed.ps1"), format!("ssh -i {k} -p 2222 -o UserKnownHostsFile={} -o HostKeyAlias=telepy-127.0.0.1-24981 -NR *:0:localhost:22 telepy-abc@127.0.0.1\n", gw_kh.display())).unwrap();
+        // 加入寫的引號形式（Quote-Arg）：`"UserKnownHostsFile=\"…\""`。/ The join's quoted form.
+        // alias 沒寫：共用的 known_hosts 裡有這台的金鑰不算數，port 決定。/ No alias: this gateway's key in a shared
+        // known_hosts proves nothing, the port decides.
+        let shared_kh = home.join(".ssh/shared.known_hosts");
+        std::fs::write(&shared_kh, format!("telepy-127.0.0.1-24981 ssh-ed25519 {gw}\nother-alias ssh-ed25519 AAAAOtherServer\n")).unwrap();
+        std::fs::write(home.join("shared-no-alias.ps1"), format!("ssh -i {k} -p 2222 -o UserKnownHostsFile={} -NR *:0:localhost:22 telepy-abc@other.example\n", shared_kh.display())).unwrap();
+        // 值加引號的寫法。/ The value quoted.
+        std::fs::write(home.join("value-quoted.ps1"), format!("ssh -i {k} -p 24981 -o UserKnownHostsFile=\"{}\" -o HostKeyAlias=telepy-127.0.0.1-24981 -NR *:0:localhost:22 telepy-abc@127.0.0.1\n", other_kh.display())).unwrap();
+        // 精靈的腳本（不指定金鑰）在這台改過 SSH port 之後：舊的 port 與別名，釘的還是這台的金鑰。/ The wizard's script
+        // (no key named) after this server's SSH port changed: the old port and alias, this gateway's key pinned.
+        std::fs::write(home.join(".ssh/telepy-p2222xyz.known_hosts"), format!("telepy-127.0.0.1-2222 ssh-ed25519 {gw}\n")).unwrap();
+        let old_port = crate::scripts::render_script("powershell", &crate::scripts::ScriptContext {
+            host_friendly_name: "win-lab", server_domain: "127.0.0.1", ssh_host: "127.0.0.1", reverse_port: 1024, ssh_port: 22,
+            reverse_server_ssh_port: "2222", username: "tpdev", key_path: None, telepy_public_key: None,
+            gateway_host_keys: &keys, ws: None, install_id: "p2222xyz",
+        }).unwrap().0;
+        std::fs::write(home.join("wizard-old-port.ps1"), &old_port).unwrap();
+        // 整個選項加引號、路徑有空白。/ The whole option quoted, a space in the path.
+        std::fs::write(home.join("John Smith/other.known_hosts"), "telepy-127.0.0.1-24981 ssh-ed25519 AAAAOtherServer\n").unwrap();
+        std::fs::write(home.join("spaced-other.ps1"), format!("ssh -i {k} \"UserKnownHostsFile={}\" -o HostKeyAlias=telepy-127.0.0.1-24981 -p 24981 -NR *:0:localhost:22 telepy-abc@127.0.0.1\n", home.join("John Smith/other.known_hosts").display())).unwrap();
+        // 舊的 docker 寫法（號碼在環境變數裡）但撥的是另一台的 port。/ The old docker form (the number in the environment)
+        // dialling another server's port.
+        std::fs::write(home.join("compose-other.yml"), "services:\n  t:\n    environment:\n      SSH_TUNNEL_PORT: 1024\n      SSH_REMOTE_PORT: 2222\n      SSH_MODE: -R\n").unwrap();
+        std::fs::write(home.join("join-other.ps1"), format!("ssh -i {k} \"UserKnownHostsFile=\\\"{}\\\"\" -o HostKeyAlias=telepy-127.0.0.1-24981 -p 24981 -NR *:0:localhost:22 telepy-abc@127.0.0.1\n", other_kh.display())).unwrap();
         let mut t = tunnel();
         t.key = format!("ssh-ed25519 {blob} telepy-tunnel");
         t.reverse_port = 1024;
@@ -961,12 +996,31 @@ T 'the ssh the wizard script starts, its key quoted' $true (Test-UsesKey ('"C:\W
 T 'an old script with the number on -R' $true (Test-Port (Join-Path $HOME 'old.ps1'))
 T 'a -L script with the same number' $false (Test-Port (Join-Path $HOME 'backup.cmd'))
 T 'a script using the key without -R' $false (Test-Port (Join-Path $HOME 'scp-notes.ps1'))
+T 'no other server seen yet' $false $KeyElsewhere.Yes
+T 'the same key to another server: its port' $false (Test-Port (Join-Path $HOME 'other-port.ps1'))
+T 'the same key to another server: its pinned host key' $false (Test-Port (Join-Path $HOME 'other-pin.ps1'))
+T 'the same key pinned to this gateway' $true (Test-Port (Join-Path $HOME 'this-pin.ps1'))
+T 'this server after an SSH port change (its host key pinned)' $true (Test-Port (Join-Path $HOME 'port-changed.ps1'))
+T 'the join''s quoted known_hosts of another server' $false (Test-Port (Join-Path $HOME 'join-other.ps1'))
+T 'no alias, a shared known_hosts: the port decides' $false (Test-Port (Join-Path $HOME 'shared-no-alias.ps1'))
+T 'UserKnownHostsFile="…" of another server' $false (Test-Port (Join-Path $HOME 'value-quoted.ps1'))
+T 'the wizard script after an SSH port change (its pin)' $true (Test-Port (Join-Path $HOME 'wizard-old-port.ps1'))
+T 'a quoted option with a space, another server''s pin' $false (Test-Port (Join-Path $HOME 'spaced-other.ps1'))
+T 'a quoted option with a Windows path' $true ((@(Get-KnownHostsFiles '"UserKnownHostsFile=C:\Users\John\.ssh\other.known_hosts"') -join '|') -eq 'C:\Users\John\.ssh\other.known_hosts')
+T 'the join''s escaped quotes give the path alone' $true ((@(Get-KnownHostsFiles '"UserKnownHostsFile=\"C:/Users/John/.ssh/telepy_known_hosts\""') -join '|') -eq 'C:/Users/John/.ssh/telepy_known_hosts')
+T 'the old docker form to another server''s port' $false (Test-Port (Join-Path $HOME 'compose-other.yml'))
+T 'the other server is noted with its file' $true ($OtherSaid -contains (Join-Path $HOME 'other-port.ps1') + ' (port 2222)')
+T 'the key is kept for the other server' $true $KeyElsewhere.Yes
 "#, other = home.join(".ssh/other.known_hosts").display(), kh = kh.display(), spaced = home.join("John Smith/telepy-x.known_hosts").display(), quoted_key = quoted_key.replace('\'', "''"));
         let file = home.join("t.ps1");
         std::fs::write(&file, format!("{head}\n{cases}")).unwrap();
-        let out = std::process::Command::new(&pwsh).args(["-NoProfile", "-File"]).arg(&file).env("HOME", &home).env("USERPROFILE", &home).output().unwrap();
+        // 跟 Telepy 一樣當 scriptblock 跑（`run_powershell`）：`$script:` 在那裡是另一個範圍。/ Run as a scriptblock, the way
+        // Telepy runs it (`run_powershell`): `$script:` is another scope there.
+        let run = home.join("run.ps1");
+        std::fs::write(&run, format!("& ([scriptblock]::Create([IO.File]::ReadAllText('{}')))\n", file.display())).unwrap();
+        let out = std::process::Command::new(&pwsh).args(["-NoProfile", "-File"]).arg(&run).env("HOME", &home).env("USERPROFILE", &home).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
-        assert_eq!(text.lines().filter(|l| l.starts_with("ok ")).count(), 25, "{text}{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(text.lines().filter(|l| l.starts_with("ok ")).count(), 40, "{text}{}", String::from_utf8_lossy(&out.stderr));
         let _ = std::fs::remove_dir_all(&home);
     }
 

@@ -1112,6 +1112,12 @@ Step 'Device carrier (Windows): the device''s older carrier is replaced by the s
 
 Step 'Join (Windows): deleting the administrator''s tunnel removes its task and launcher' {
     Must ([bool]$script:JoinAdminId) 'no tunnel from the administrator''s join'
+    # 同一把金鑰撥另一台 Telepy 伺服器（別的 port）的程序：不是這條通道的，刪的時候不碰，金鑰也留著。
+    # A process dialling another Telepy server (another port) with the same key: not this tunnel's, left alone by
+    # the delete, and the key stays.
+    $adminKey = @(Get-ChildItem "$env:USERPROFILE\.ssh" -Filter 'telepy_tunnel_*' -File | Where-Object Extension -ne '.pub' | Select-Object -First 1).FullName
+    Must ([bool]$adminKey) 'no tunnel key in the administrator''s .ssh'
+    $other = Start-Process powershell -ArgumentList '-NoProfile', '-Command', "Start-Sleep 900; # ssh -i $adminKey -p 2222 -NR *:0:localhost:22 telepy-other@other.example" -WindowStyle Hidden -PassThru
     $r = Api Delete "/api/reverse/server/keys/$($script:JoinAdminId)?remove_device_keys=true&remove_service=true"
     $r | ConvertTo-Json -Depth 8 | Set-Content "$Logs\join-delete-report.json"
     $svc = @($r.service.accounts)[0]
@@ -1121,6 +1127,10 @@ Step 'Join (Windows): deleting the administrator''s tunnel removes its task and 
         if (-not (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-\w+\.ps1|-NR 0:127\.0\.0\.1:' })) { 'none' }
     } | Out-Null
     Must (-not (Get-ScheduledTask -TaskPath '\Telepy\' -ErrorAction SilentlyContinue)) 'a Telepy task is left'
+    Must (-not $other.HasExited) "the other server's process was stopped:`n$seen"
+    Must ([bool]($svc.items | Where-Object { $_.kind -eq 'kept' -and $_.what -eq 'other-server' })) "no word about the other server:`n$seen"
+    Must (Test-Path -LiteralPath $adminKey) "the key the other server's tunnel uses was deleted:`n$seen"
+    Stop-Process -Id $other.Id -Force -ErrorAction SilentlyContinue
     if ($script:AdminCarrier) {
         WaitFor 'the carrier to be removed' 30 { if (-not (Test-Path -LiteralPath $script:AdminCarrier)) { 'gone' } } | Out-Null
         $stem = [IO.Path]::GetFileNameWithoutExtension($script:AdminCarrier)
