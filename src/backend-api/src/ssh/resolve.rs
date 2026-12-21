@@ -18,7 +18,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::bail;
 use tokio::sync::{OnceCell, Semaphore};
 
 use super::pool::Lease;
@@ -93,6 +92,20 @@ impl Entry {
     }
 }
 
+/// 裝置上查不到這個名稱（不是合法名稱、查詢失敗、沒有位址）：確定是名稱的問題，不是連線的。區網終端機據此回 4023。
+/// The name does not resolve on the device (not a hostname, the lookup failed, no address): the name's problem, not
+/// the connection's. The LAN terminal answers 4023 for it.
+#[derive(Debug)]
+pub struct NotFound(pub String);
+
+impl std::fmt::Display for NotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotFound {}
+
 /// 一個 SOCKS 代理（或一次區網跳板）一個：系統偵測一次、Darwin 的答案快取、同名併發只 exec 一次。
 /// One per SOCKS proxy (or LAN hop): detects the OS once, caches Darwin answers, shares a lookup between callers.
 pub struct Resolver {
@@ -142,7 +155,11 @@ impl Resolver {
             .os
             .get_or_try_init(|| async {
                 let (code, out) = run("uname -s".to_string()).await?;
-                anyhow::Ok(if code == Some(0) { parse_os(&out) } else { DeviceOs::Other })
+                // 沒有 exit code（逾時、被關掉）不是答案：不記住，下次再問（記成 Other 的話，Mac 會收到原始名稱而斷線）。
+                // No exit code (timed out, closed) is no answer: not remembered, asked again next time (cached as Other, a
+                // Mac would get the raw name and drop the connection).
+                let Some(code) = code else { anyhow::bail!("uname -s did not finish on the device") };
+                anyhow::Ok(if code == 0 { parse_os(&out) } else { DeviceOs::Other })
             })
             .await
             .map_err(|e| e.context("detect the device OS"))?;
@@ -150,7 +167,7 @@ impl Resolver {
             return Ok(host.to_string());
         }
         if !valid_hostname(host) {
-            bail!("not a hostname: {host:?}");
+            return Err(NotFound(format!("not a hostname: {host:?}")).into());
         }
         let name = host.trim_end_matches('.').to_ascii_lowercase();
         let answer = self.entry(&name);
@@ -158,8 +175,10 @@ impl Resolver {
             .get_or_try_init(|| async {
                 let _slot = self.lookups.acquire().await?;
                 let (code, out) = run(format!("/usr/bin/dscacheutil -q host -a name '{name}'")).await?;
-                if code != Some(0) {
-                    bail!("dscacheutil exited with {code:?}");
+                // 沒有 exit code（逾時、被關掉）不是查詢結果，不算 NotFound。/ No exit code (timed out, closed) is no lookup result.
+                let Some(code) = code else { anyhow::bail!("dscacheutil did not finish on the device") };
+                if code != 0 {
+                    return Err(anyhow::Error::new(NotFound(format!("{name}: dscacheutil exited with {code}"))));
                 }
                 let ip = parse_dscacheutil(&out).into_iter().next();
                 tracing::debug!(name, ?ip, "resolve: resolved on the device");
@@ -168,7 +187,7 @@ impl Resolver {
             .await?;
         match ip {
             Some(ip) => Ok(ip.to_string()),
-            None => bail!("{name} does not resolve on the device"),
+            None => Err(NotFound(format!("{name} does not resolve on the device")).into()),
         }
     }
 
@@ -216,7 +235,7 @@ mod tests {
             self.commands.lock().unwrap().push(cmd.clone());
             if cmd == "uname -s" {
                 if self.fail_uname {
-                    bail!("open a channel");
+                    anyhow::bail!("open a channel");
                 }
                 return Ok((Some(0), self.uname.to_string()));
             }

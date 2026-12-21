@@ -912,7 +912,19 @@ async fn open_shell(state: &AppState, user: &User, meta: &ClientMeta, msg: &Valu
             // 不寫歷史檔：先用 exec 問登入 shell（PTY 開了之後就不能讓探測跟 shell 搶輸出）。
             // Keeping history out: ask for the login shell first, with an exec (before the PTY exists).
             let login_shell = match crate::shell_history::effective_for(state, user.id, tunnel_id).await.0 {
-                crate::shell_history::Mode::Skip => Some(state.pool.login_shell(state, reverse_port, username).await),
+                // 探測握了很久才連不上（裝置多半斷了）：直接說離線，不再馬上等一次握手。
+                // The probe's handshake failed slowly (the device most likely dropped): offline now, no second wait.
+                crate::shell_history::Mode::Skip => match state.pool.probe_login_shell(state, reverse_port, username).await {
+                    Ok(shell) => Some(shell),
+                    Err(e) if crate::ssh::open::unanswered(&e) => {
+                        tracing::warn!(error = format!("{e:#}"), "Terminal: the device did not answer the login-shell probe");
+                        return Err(crate::ssh::open::CLOSE_CODE);
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = format!("{e:#}"), "Terminal: cannot connect to the device");
+                        return Err(4005);
+                    }
+                },
                 crate::shell_history::Mode::Keep => None,
             };
             let opened = async {

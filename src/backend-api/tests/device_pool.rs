@@ -402,3 +402,85 @@ async fn the_terminal_and_file_manager_say_the_device_did_not_answer() {
     .await;
     assert_eq!(closed, Some(code));
 }
+
+/// 裝置剛斷（通道還沒被發現斷掉）時每次握手都要等很久才失敗：排在同一次握手後面的人拿同一個結果，不必各等一次；
+/// 之後才來的人照常再握一次（失敗不會一直黏著）。帳號 `ops` 沒登記在 Telepy，背景的探測不會來湊熱鬧。
+/// While a device has just dropped (before its tunnel is noticed) every handshake takes long to fail: callers queued
+/// behind one handshake share its result instead of each waiting out another; a later caller tries again (the failure
+/// is not sticky). The account `ops` is not registered in Telepy, so no background probe joins in.
+#[tokio::test]
+async fn callers_queued_behind_a_failing_handshake_share_its_failure() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ubuntu", &[&lab.service]), ("ops", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let (state, port) = (&lab.app.state, dev.reverse_port as i64);
+    boxm.set_slow_login("ops", 2);
+
+    let before = state.pool.connect_attempts();
+    let calls = (0..3).map(|_| state.pool.session_channel(state, port, "ops"));
+    let results = wait::within("three queued callers", LIMIT, futures::future::join_all(calls)).await;
+    assert!(results.iter().all(|r| r.is_err()), "the device rejects ops after a stall");
+    assert_eq!(state.pool.connect_attempts() - before, 1, "one handshake for all three");
+
+    let again = wait::within("a later caller", LIMIT, state.pool.session_channel(state, port, "ops")).await;
+    assert!(again.is_err());
+    assert_eq!(state.pool.connect_attempts() - before, 2, "a later caller tries again");
+}
+
+/// 開 session 開到一半，外面把整個請求丟掉（例如它自己的期限到了）：那條連線一樣退休，因為裝置晚到的確認沒人收。
+/// 手上已有的 session 照用，最後一個人放手才斷。
+/// A session open dropped midway (an outer deadline, say) retires its connection just the same, since nobody takes
+/// the device's late confirmation; the holder already on it keeps working until it lets go.
+#[tokio::test]
+async fn a_session_open_dropped_midway_retires_the_connection() {
+    // 正常的 10 秒期限：取消一定比逾時先到，測到的是取消那條路。/ The normal 10 s deadline: the cancel surely comes first.
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let (state, port) = (lab.app.state.clone(), dev.reverse_port as i64);
+
+    let holder = wait::within("a pooled session channel", LIMIT, state.pool.session_channel(&state, port, "ubuntu")).await.unwrap();
+    boxm.hold_session_opens(1);
+    let pending = tokio::spawn({
+        let state = state.clone();
+        async move { state.pool.session_channel(&state, port, "ubuntu").await.map(|_| ()) }
+    });
+    wait::until("the open to reach the device", LIMIT, || boxm.held_opens() == 1).await;
+    pending.abort();
+    assert!(pending.await.unwrap_err().is_cancelled());
+    assert_eq!(state.pool.retired(port, "ubuntu"), 1, "dropped midway = retired");
+    assert_eq!(state.pool.sessions(port, "ubuntu"), 1, "only the holder's slot is taken");
+
+    let r = telepy_server::ssh::exec::run_on(holder.1, "whoami", Duration::from_secs(5), 1024).await.unwrap();
+    assert_eq!(r.stdout.text.trim(), "ubuntu", "the holder still works");
+    drop(holder.0);
+    wait::until("the retired connection to be disconnected", LIMIT, || boxm.dropped_connections() == 1).await;
+}
+
+/// 握手很慢才失敗（裝置多半斷了）：錯誤標成「很慢」（檔案管理、終端機的登入 shell 探測據此直接說離線，不必再等一次
+/// 握手）；之後才來的人照常再握一次，裝置可能剛回來。
+/// A handshake that failed slowly (the device most likely dropped) is marked slow (the file manager and the
+/// terminal's login-shell probe then report offline without waiting out another handshake); a later caller still
+/// tries again, since the device may just have come back.
+#[tokio::test]
+async fn a_slow_connect_failure_is_marked_and_a_later_caller_tries_again() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ubuntu", &[&lab.service]), ("ops", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let (state, port) = (&lab.app.state, dev.reverse_port as i64);
+    boxm.set_slow_login("ops", 11);
+    let slow = Duration::from_secs(40);
+
+    let before = state.pool.connect_attempts();
+    let probe = wait::within("a slow failing login-shell probe", slow, state.pool.probe_login_shell(state, port, "ops")).await.err().unwrap();
+    assert!(telepy_server::ssh::pool::slow_connect_failure(&probe), "{probe:#}");
+    assert_eq!(state.pool.connect_attempts() - before, 1);
+    // 裝置回來了：慢登入只套用到一個不存在的帳號。/ The device is back: the slow login now names a nonexistent account.
+    boxm.set_slow_login("nobody", 0);
+    let r = wait::within("a later caller", LIMIT, state.pool.session_channel(state, port, "ops")).await;
+    assert!(r.is_ok(), "a later caller handshakes again and gets in: {:?}", r.err());
+    assert_eq!(state.pool.connect_attempts() - before, 2);
+}

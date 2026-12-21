@@ -10,8 +10,9 @@ use std::time::Duration;
 use anyhow::Context;
 use tokio::net::TcpListener;
 
+use super::open::OpenError;
 use super::pool::Lease;
-use super::resolve::Resolver;
+use super::resolve::{NotFound, Resolver};
 use crate::state::AppState;
 
 /// 裝置連不到那台區網主機（在裝置上解析不了名稱、裝置拒絕或連不上）：通道本身好好的，不是離線。終端機回 4023。
@@ -24,6 +25,15 @@ impl std::fmt::Display for Unreachable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// 開往區網主機的 channel 失敗時，算不算「裝置連不到那台主機」（4023）：只有裝置**明白拒絕**（`ChannelOpenFailure`：
+/// 連不上、被拒、名稱不對）而且裝置連線還在才算。連線斷了（傳輸錯誤、裝置剛斷）是通道的問題，照「離線」走；
+/// 沒回答另有 4019。/ Whether a failed open toward a LAN host means "the device could not reach it" (4023): only an
+/// explicit refusal from the device while its connection is still up. A dropped connection is the tunnel's problem
+/// (offline), and no answer has its own 4019.
+pub fn lan_unreachable(err: &OpenError, device_gone: bool) -> bool {
+    !device_gone && matches!(err, OpenError::Ssh(russh::Error::ChannelOpenFailure(_)))
 }
 
 /// 終端機的關閉碼：裝置連不到區網主機。/ The terminal's close code: the device could not reach the LAN host.
@@ -39,8 +49,19 @@ const ACCEPT_TIMEOUT: Duration = Duration::from_secs(30);
 /// into 4019 / 4005) instead of an unexplained "connection closed" in OpenSSH.
 pub async fn one_shot(state: AppState, lease: Lease, host: String, port: u16) -> anyhow::Result<u16> {
     // 名稱（例如 nas.local）先經 resolve：macOS 裝置上不能把名稱交給 sshd-session。
-    let target = Resolver::default().target(&state, &lease, &host).await.map_err(|e| e.context(Unreachable(format!("cannot resolve {host} on the device"))))?;
-    let channel = lease.direct_tcpip(target.as_str(), u32::from(port), "127.0.0.1", 0).await.map_err(|e| anyhow::Error::new(e).context(Unreachable(format!("the device could not reach {host}:{port}"))))?;
+    // 只有確定「裝置上查不到這個名稱」（`resolve::NotFound`）才算連不到；解析自己借的 session 開不了、握手失敗、
+    // 沒回答，都是裝置連線的問題。/ Only a confirmed "the name does not resolve on the device" counts as unreachable;
+    // the lookup's own session failing to open, a failed handshake or no answer is the device connection's problem.
+    let target = match Resolver::default().target(&state, &lease, &host).await {
+        Ok(target) => target,
+        Err(e) if e.chain().any(|c| c.is::<NotFound>()) && !lease.device().is_closed() => return Err(e.context(Unreachable(format!("cannot resolve {host} on the device")))),
+        Err(e) => return Err(e),
+    };
+    let channel = match lease.direct_tcpip(target.as_str(), u32::from(port), "127.0.0.1", 0).await {
+        Ok(channel) => channel,
+        Err(e) if lan_unreachable(&e, lease.device().is_closed()) => return Err(anyhow::Error::new(e).context(Unreachable(format!("the device could not reach {host}:{port}")))),
+        Err(e) => return Err(anyhow::Error::new(e).context(format!("open a channel to {host}:{port} through the device"))),
+    };
     let listener = match TcpListener::bind(("127.0.0.1", 0)).await {
         Ok(l) => l,
         Err(e) => {
@@ -62,4 +83,27 @@ pub async fn one_shot(state: AppState, lease: Lease, host: String, port: u16) ->
         drop(lease);
     });
     Ok(local)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh::open::{Kind, Unanswered};
+    use std::time::Duration;
+
+    #[test]
+    fn only_an_explicit_refusal_on_a_live_connection_is_unreachable() {
+        let refused = || OpenError::Ssh(russh::Error::ChannelOpenFailure(russh::ChannelOpenFailure::ConnectFailed));
+        let unanswered = || OpenError::Unanswered(Unanswered { kind: Kind::DirectTcpip, after: Duration::from_secs(15) });
+        let cases = [
+            (refused(), false, true, "the device refused: the host is unreachable"),
+            (refused(), true, false, "the device connection is gone: offline, not unreachable"),
+            (OpenError::Ssh(russh::Error::Disconnect), false, false, "a transport error is the tunnel's problem"),
+            (OpenError::Ssh(russh::Error::SendError), false, false, "so is a send error"),
+            (unanswered(), false, false, "no answer has its own code"),
+        ];
+        for (err, gone, want, why) in cases {
+            assert_eq!(lan_unreachable(&err, gone), want, "{why}");
+        }
+    }
 }

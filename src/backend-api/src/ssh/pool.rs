@@ -333,11 +333,33 @@ struct Slot {
     /// 同一個 key 一次只握手一條：要新連線的人在這裡排隊，能重用現成連線的人不必等。
     /// One handshake at a time per key; callers that can reuse a connection never wait for it.
     connecting: tokio::sync::Mutex<()>,
+    /// 最近一次握手失敗的時間與原因。排在那次握手後面的人直接拿這個結果，不必各自再等一次（裝置剛斷、通道還沒被發現
+    /// 斷掉時，每次握手都要等到 30 秒期限）；握手成功就清掉。
+    /// When the last handshake failed, and why. Callers queued behind that handshake take this result instead of each
+    /// waiting out another one (a device that just dropped, before its tunnel is noticed, makes every handshake run
+    /// to the 30 s limit); cleared by a handshake that works.
+    last_failure: Mutex<Option<Failure>>,
     /// 同一個 key 一次只開一條共用 SFTP。/ One shared SFTP channel being opened at a time per key.
     opening_sftp: tokio::sync::Mutex<()>,
 }
 
 impl Slot {
+    /// 排隊時（`queued_at` 之後）前一個人的握手失敗了：回那個錯誤。/ A handshake that failed while we queued: its error.
+    /// 只給排在那次握手後面的人：之後才來的人（使用者按重試、自動重試、背景工作）一律自己再握一次，裝置可能剛回來。
+    /// Only for callers queued behind that handshake: anyone who comes later (a retry, an automatic one, background
+    /// work) handshakes again, since the device may just have come back.
+    fn failed_since(&self, queued_at: Instant) -> Option<anyhow::Error> {
+        let failure = self.last_failure.locked();
+        let f = failure.as_ref().filter(|f| f.at >= queued_at)?;
+        Some(anyhow::Error::new(ConnectFailed { why: f.why.clone(), slow: f.slow }))
+    }
+
+    /// 有沒有現成、還有 session 空位的連線。/ Whether a live connection has a free session slot.
+    fn has_session_room(&self) -> bool {
+        let now = Instant::now();
+        self.live().iter().any(|c| c.has_session_room(now))
+    }
+
     fn live(&self) -> std::sync::MutexGuard<'_, Vec<Arc<PooledConn>>> {
         let mut conns = self.conns.locked();
         conns.retain(|c| !c.closed());
@@ -390,6 +412,69 @@ fn sftp_timed_out(e: &anyhow::Error) -> bool {
     e.chain().any(|c| matches!(c.downcast_ref::<russh_sftp::client::error::Error>(), Some(russh_sftp::client::error::Error::Timeout)))
 }
 
+/// 連不上裝置（握手或登入失敗、逾時，或排在剛失敗的那次握手後面）。帶著原本的完整訊息；呼叫端據此不再走會再握手一次
+/// 的退路（bulk SFTP 退回共用、檔案管理退回 exec），區網終端機也不把它當成「連不到區網主機」。
+/// Could not connect to the device (handshake or login failed or timed out, or queued behind one that just failed).
+/// Carries the full original message; callers skip fallbacks that would handshake again, and the LAN terminal does
+/// not count it as "the LAN host is unreachable".
+/// `slow`：握了至少 [`ABANDONED_IS_FAILED`] 才失敗（多半是裝置剛斷、逾時），不是馬上被拒（認證、host key）。
+/// `slow`: it took at least [`ABANDONED_IS_FAILED`] to fail (most likely a device that just dropped, a timeout), not
+/// an immediate refusal (authentication, host key).
+#[derive(Debug)]
+pub struct ConnectFailed {
+    pub why: String,
+    pub slow: bool,
+}
+
+impl std::fmt::Display for ConnectFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.why)
+    }
+}
+
+/// 一次握手失敗的紀錄。/ A failed handshake, as recorded on its slot.
+struct Failure {
+    at: Instant,
+    why: String,
+    slow: bool,
+}
+
+
+impl std::error::Error for ConnectFailed {}
+
+/// 錯誤鏈裡有沒有 [`ConnectFailed`]。/ Whether an error chain holds a [`ConnectFailed`].
+pub fn connect_failed(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<ConnectFailed>())
+}
+
+/// 錯誤鏈裡有沒有**很慢**的 [`ConnectFailed`]（裝置多半斷了；馬上被拒的認證 / host key 不算）。
+/// Whether an error chain holds a slow [`ConnectFailed`] (the device most likely dropped; a quick refusal doesn't count).
+pub fn slow_connect_failure(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.downcast_ref::<ConnectFailed>().is_some_and(|f| f.slow))
+}
+
+/// 帶頭的握手被取消（外面的期限到了）時，已經握了這麼久就也算失敗，排在後面的人不必再等一次；更短的是呼叫端自己的
+/// 短期限（探測），裝置可能只是慢。/ A handshake leader cancelled after this long counts as a failure for those queued
+/// behind it; a shorter one is the caller's own short deadline (a probe), and the device may just be slow.
+const ABANDONED_IS_FAILED: Duration = Duration::from_secs(10);
+
+/// 握手期間握著：沒有正常結束就被 drop（被取消）時，照 [`ABANDONED_IS_FAILED`] 記成失敗。
+/// Held during a handshake: dropped before it finished (cancelled), it records a failure per [`ABANDONED_IS_FAILED`].
+struct RecordIfAbandoned<'a> {
+    slot: &'a Slot,
+    started: Instant,
+    finished: bool,
+}
+
+impl Drop for RecordIfAbandoned<'_> {
+    fn drop(&mut self) {
+        let took = self.started.elapsed();
+        if !self.finished && took >= ABANDONED_IS_FAILED {
+            *self.slot.last_failure.locked() = Some(Failure { at: Instant::now(), why: format!("the previous attempt to connect to the device was given up after {} s", took.as_secs()), slow: true });
+        }
+    }
+}
+
 /// 登入 shell 的答案留多久（`crate::shell_history`）。/ How long a login shell answer is kept.
 const LOGIN_SHELL_TTL: Duration = Duration::from_secs(600);
 
@@ -397,6 +482,8 @@ const LOGIN_SHELL_TTL: Duration = Duration::from_secs(600);
 pub struct DevicePool {
     slots: DashMap<(i64, String), Arc<Slot>>,
     handshakes: AtomicU64,
+    /// 試過幾次握手（含失敗的）。/ Handshakes attempted, failed ones included.
+    connect_attempts: AtomicU64,
     /// (port, 帳號) 的登入 shell：開終端機前不必每次都 exec 問一次。/ Each account's login shell, cached.
     login_shells: DashMap<(i64, String), (crate::shell_history::LoginShell, Instant)>,
 }
@@ -411,7 +498,21 @@ impl DevicePool {
     /// 握手一條新連線，先借出（`lease` 決定哪一種）再放進 slot，別人不會搶在前面把它借滿。
     /// Handshake a new connection and lease it before adding it to the slot, so nobody fills it first.
     async fn connect(&self, state: &AppState, slot: &Slot, reverse_port: i64, username: &str, lease: fn(Arc<PooledConn>) -> Lease) -> anyhow::Result<Lease> {
-        let conn = device::connect(state, username, reverse_port).await?;
+        self.connect_attempts.fetch_add(1, Ordering::SeqCst);
+        let mut attempt = RecordIfAbandoned { slot, started: Instant::now(), finished: false };
+        let outcome = device::connect(state, username, reverse_port).await;
+        attempt.finished = true;
+        let conn = match outcome {
+            Ok(conn) => {
+                *slot.last_failure.locked() = None;
+                conn
+            }
+            Err(e) => {
+                let (why, slow) = (format!("{e:#}"), attempt.started.elapsed() >= ABANDONED_IS_FAILED);
+                *slot.last_failure.locked() = Some(Failure { at: Instant::now(), why: why.clone(), slow });
+                return Err(anyhow::Error::new(ConnectFailed { why, slow }));
+            }
+        };
         self.handshakes.fetch_add(1, Ordering::SeqCst);
         let pooled = Arc::new(PooledConn {
             conn,
@@ -444,9 +545,13 @@ impl DevicePool {
         if let Some(lease) = slot.lease_transport() {
             return Ok(lease);
         }
+        let queued_at = Instant::now();
         let _connecting = slot.connecting.lock().await;
         if let Some(lease) = slot.lease_transport() {
             return Ok(lease);
+        }
+        if let Some(e) = slot.failed_since(queued_at) {
+            return Err(e);
         }
         self.connect(state, &slot, reverse_port, username, Lease::transport).await
     }
@@ -456,11 +561,16 @@ impl DevicePool {
         if let Some(lease) = slot.lease_session() {
             return Ok(lease);
         }
-        // 沒空位：排隊握手。輪到時再看一次，前一個人剛連好的那條可能就有位子。
-        // No room: queue for a handshake, and re-check first since the previous one may have just added a connection.
+        // 沒空位：排隊握手。輪到時再看一次，前一個人剛連好的那條可能就有位子；前一個人剛失敗的話就拿他的結果。
+        // No room: queue for a handshake, and re-check first since the previous one may have just added a connection;
+        // if it just failed, take its result.
+        let queued_at = Instant::now();
         let _connecting = slot.connecting.lock().await;
         if let Some(lease) = slot.lease_session() {
             return Ok(lease);
+        }
+        if let Some(e) = slot.failed_since(queued_at) {
+            return Err(e);
         }
         self.connect(state, slot, reverse_port, username, Lease::session).await
     }
@@ -523,7 +633,9 @@ impl DevicePool {
         };
         match own.await {
             Ok(t) => Ok(t),
-            Err(e) if open::unanswered(&e) || sftp_timed_out(&e) => match self.slot(reverse_port, username).shared_sftp() {
+            // 沒回答、SFTP 開頭逾時、連不上（再開一條也是一樣）：只拿現成的共用那條。
+            // No answer, SFTP startup timed out, or can't connect (a fresh open would fare the same): only an open shared one.
+            Err(e) if open::unanswered(&e) || sftp_timed_out(&e) || connect_failed(&e) => match self.slot(reverse_port, username).shared_sftp() {
                 Some(shared) => {
                     tracing::info!(reverse_port, %username, error = format!("{e:#}"), "device pool: no own SFTP channel for a transfer (no answer); using the open shared one");
                     Ok(TransferSftp::Shared(shared))
@@ -556,9 +668,17 @@ impl DevicePool {
     }
 
     async fn open_shared_sftp(&self, state: &AppState, slot: &Slot, reverse_port: i64, username: &str) -> anyhow::Result<PooledSftp> {
+        let queued_at = Instant::now();
         let _opening = slot.opening_sftp.lock().await;
         if let Some(sftp) = slot.shared_sftp() {
             return Ok(sftp);
+        }
+        // 排隊時前一個人的握手失敗了、現成連線也沒空位：同一個結果，不再握一次。
+        // The handshake failed while we queued and no live connection has room: same result, no second one.
+        if !slot.has_session_room() {
+            if let Some(e) = slot.failed_since(queued_at) {
+                return Err(e);
+            }
         }
         let (lease, channel) = self.session_channel_in(state, slot, reverse_port, username).await?;
         // 失敗時 lease 跟著 drop，額度還回去。/ On failure the lease drops and the slot goes back.
@@ -640,13 +760,26 @@ impl DevicePool {
         self.handshakes.load(Ordering::SeqCst)
     }
 
+    /// 試過幾次握手（含失敗的；測試用）。/ Handshakes attempted, failed ones included (for tests).
+    pub fn connect_attempts(&self) -> u64 {
+        self.connect_attempts.load(Ordering::SeqCst)
+    }
+
     /// 這個帳號的登入 shell（一個 exec 問 `echo $SHELL $PSHOME`，看得懂的答案快取 10 分鐘；問不到 = Unknown、下次再問）。
     /// The account's login shell: one exec, a recognised answer cached for 10 minutes; a failure is retried next time.
     pub async fn login_shell(&self, state: &AppState, reverse_port: i64, username: &str) -> crate::shell_history::LoginShell {
+        self.probe_login_shell(state, reverse_port, username).await.unwrap_or(crate::shell_history::LoginShell::Unknown)
+    }
+
+    /// [`DevicePool::login_shell`]，但握手很慢才失敗（裝置多半斷了）或裝置沒回答開 session 時回那個錯誤：終端機據此直接
+    /// 說離線（4005）或沒回答（4019），不必馬上再等一次。其他失敗照舊是 Unknown。/ [`DevicePool::login_shell`], but a slow
+    /// connect failure (the device most likely dropped) or an unanswered session open comes back as that error, so the
+    /// terminal reports offline (4005) or no answer (4019) instead of waiting again. Other failures are Unknown.
+    pub async fn probe_login_shell(&self, state: &AppState, reverse_port: i64, username: &str) -> anyhow::Result<crate::shell_history::LoginShell> {
         use crate::shell_history::{parse_probe, LoginShell, PROBE};
         let key = (reverse_port, username.to_string());
         if let Some(hit) = self.login_shells.get(&key).filter(|e| e.1.elapsed() < LOGIN_SHELL_TTL) {
-            return hit.0.clone();
+            return Ok(hit.0.clone());
         }
         let probe = async {
             let (_lease, channel) = self.session_channel(state, reverse_port, username).await?;
@@ -654,6 +787,9 @@ impl DevicePool {
         };
         let shell = match probe.await {
             Ok(r) => parse_probe(&r.stdout.text),
+            // 連不上（很慢才失敗）或沒回答：交給終端機說清楚（4005 / 4019），不吞成 Unknown 再讓它等一次。
+            // A slow connect failure or no answer: the terminal says so (4005 / 4019) instead of waiting again.
+            Err(e) if slow_connect_failure(&e) || open::unanswered(&e) => return Err(e),
             Err(e) => {
                 tracing::debug!(reverse_port, %username, error = format!("{e:#}"), "login shell probe failed");
                 LoginShell::Unknown
@@ -662,7 +798,7 @@ impl DevicePool {
         if shell != LoginShell::Unknown {
             self.login_shells.insert(key, (shell.clone(), Instant::now()));
         }
-        shell
+        Ok(shell)
     }
 }
 

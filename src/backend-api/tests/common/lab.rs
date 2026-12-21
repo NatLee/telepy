@@ -190,15 +190,30 @@ struct Holds {
     direct_held: AtomicUsize,
 }
 
+/// 大於 0 就減一，回有沒有減到（`fetch_update` 在新版 Rust 改名 `try_update`，manifest 的最低版本 1.88 還沒有）。
+/// Take one if above zero (`fetch_update` is renamed `try_update` in newer Rust; the manifests' minimum 1.88 lacks it).
+fn take_one(n: &AtomicUsize) -> bool {
+    let mut current = n.load(Ordering::SeqCst);
+    while current > 0 {
+        match n.compare_exchange(current, current.saturating_sub(1), Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
+    false
+}
+
 impl Holds {
     /// 這個 open 要不要壓住；要的話回它的序號。/ Whether to hold this open; its index when held.
     fn take(&self) -> Option<usize> {
-        self.pending.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).ok()?;
+        if !take_one(&self.pending) {
+            return None;
+        }
         Some(self.held.fetch_add(1, Ordering::SeqCst))
     }
 
     fn take_direct(&self) -> bool {
-        let take = self.direct_pending.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok();
+        let take = take_one(&self.direct_pending);
         if take {
             self.direct_held.fetch_add(1, Ordering::SeqCst);
         }
