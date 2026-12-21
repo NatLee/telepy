@@ -60,6 +60,9 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 | `telepy keys` | Your SSH keys in Telepy and which of them this computer has; `--json` | — |
 | `telepy keys add [file]` | Add this computer's key: the Keys page opens with it filled in and you confirm it there; `--name`, `--device <target>` | — |
 | `telepy keys check <target>` | Hop by hop, whether `telepy ssh` gets in; `--yes` puts your key on the device's list for that account, `--json` | `tunnels:read` (`--yes`: `ssh:exec`) |
+| `telepy join --print` | Make a one-time command that adds a device and print it alone on standard output; `--name`, `--via auto\|ssh\|web`, `--no-sudo` or `--windows`, `--wait`, `--json` | `tunnels:join` |
+| `telepy join status <id>` / `wait <id>` / `cancel <id>` | Where a join command is; wait until its device is in; cancel one nobody has used; `status --json` | `tunnels:join` |
+| `telepy rejoin <tunnel> --print` | A command that sets that tunnel up again on its device with its own key (owner only); `--no-sudo` or `--windows`, `--wait`, `--json` | `tunnels:join` |
 | `telepy doctor` | Check the server, the sign-in, scopes, expiry, the local ssh tools and the version | — |
 | `telepy update` | Update telepy; `--check`, `--to <version>` | — |
 | `telepy uninstall` | Remove telepy from this computer after listing everything it put here; `--dry-run`, `--yes`, `--purge` (ssh hosts too) | — |
@@ -76,6 +79,7 @@ Every command also takes `--server <url>` and `--token tpt_…` (or `TELEPY_URL`
 - Telepy refusing the sign-in (HTTP 401: the token expired, was revoked or is wrong) exits 3, so CI can tell "replace the token" apart.
 - Telepy accepting it but not allowing the request (HTTP 403: a scope, a feature or a permission is missing) exits 4.
 - `vpn` exits 0 after Ctrl+C, **5** when someone pressed End on the Live sessions page (you included), and 4 when the connection was closed because access was taken away or the feature turned off. 5 is used for nothing else, so whatever keeps a VPN running can tell "asked to stop" from a failure: a systemd unit with `Restart=on-failure` takes `RestartPreventExitStatus=4 5`, a shell loop stops on them. It only stops for an end that is its own: one that happened at the moment its connection dropped, of a session that lived exactly as long as that connection did. Anything else is a dropped network, and it reconnects.
+- `join --wait` and `join wait` exit 0 once Telepy has logged in through the tunnel, and 1 when the join failed, expired or Telepy no longer knows the command; Ctrl+C exits 130 and leaves the command working. `join` and `rejoin` without `--print` exit 2.
 - Any other error from Telepy exits 1 and prints the server's message.
 
 ## Environment variables

@@ -39,8 +39,10 @@ pub struct Example {
     pub note: &'static str,
     /// 一行一條指令（shell 語法）。/ One shell line each.
     pub lines: &'static [&'static str],
-    /// 要什麼：scope、`ssh-key`（系統的 OpenSSH 用你的金鑰）或 `tunnels:manage`（只有 API token 有）。
-    /// What it needs: a scope, `ssh-key` (the system's OpenSSH logs in with your key) or `tunnels:manage` (tokens only).
+    /// 要什麼：scope、`ssh-key`（系統的 OpenSSH 用你的金鑰）、`tunnels:manage`（只有 API token 有）或 `tunnels:join`
+    /// （瀏覽器登入要自己勾）。
+    /// What it needs: a scope, `ssh-key` (the system's OpenSSH logs in with your key), `tunnels:manage` (tokens only)
+    /// or `tunnels:join` (ticked by hand on the browser sign-in's approval page).
     pub needs: &'static [&'static str],
     /// 終端機印出來的樣子（一行一個字串；空 = 沒有可看的輸出，例如互動式的指令）。真的跑出來的：SSH lab 上的
     /// `office-pi` / `nas-box`、帳號 `pi`、使用者 `alice`，路徑與伺服器位址換成示意的，太長的用 `…` 省略。

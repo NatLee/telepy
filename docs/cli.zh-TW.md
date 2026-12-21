@@ -178,7 +178,7 @@ telepy whoami                                           # 你是誰、用哪個 
 telepy logout
 ```
 
-瀏覽器登入會要求 CLI 用得到的全部權限（`tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use`），要給哪些由你在同意頁上決定。比較舊的伺服器還不認得的會自動省略。每個 scope 能做什麼，請看 [Scope](cli-tokens.zh-TW.md#scope)。
+瀏覽器登入會要求 CLI 用得到的全部權限（`tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:join`），要給哪些由你在同意頁上決定。讓 `telepy join` 把機器加進你帳號的 `tunnels:join`，在那裡預設不勾。比較舊的伺服器還不認得的會自動省略。每個 scope 能做什麼，請看 [Scope](cli-tokens.zh-TW.md#scope)。
 
 核准之後，瀏覽器會停在 Telepy 的「已登入」頁面，列出 CLI 現在能做什麼，再附上幾個可以試試的指令。它的外觀跟著**網站設定 → 登入**裡核准頁面的設定走。較舊的 Telepy 伺服器沒有這個頁面，就改由 CLI 自己畫一個小頁面。
 

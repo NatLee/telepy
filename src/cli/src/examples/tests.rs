@@ -44,7 +44,7 @@ fn ids_topics_and_texts_are_well_formed() {
         assert!(!ex.title.contains(['{', '}']) && ex.lines.iter().all(|l| !l.contains(['{', '}'])), "{}: no braces in a title or a command", ex.id);
         assert!(ex.note.ends_with('.') || ex.note.ends_with('?'), "{}: the note is a sentence", ex.id);
         for need in ex.needs {
-            assert!(["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use", "tunnels:manage", "ssh-key"].contains(need), "{}: unknown need {need}", ex.id);
+            assert!(["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use", "tunnels:manage", "tunnels:join", "ssh-key"].contains(need), "{}: unknown need {need}", ex.id);
         }
     }
     for t in TOPICS {

@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use super::reverse_keys::KeyProblem;
 use super::{notify, AppJson};
 use crate::auth::AuthUser;
+use crate::auth::extractor::Delegated;
 use crate::db::{self, tunnels::NewTunnel};
 use crate::error::{is_unique_violation, ApiError, ApiResult};
 use crate::join::{self, Phase, Registration, TakeError, Ticket};
@@ -211,17 +212,25 @@ async fn create_ticket(State(state): State<AppState>, AuthUser(user): AuthUser, 
     Ok((StatusCode::CREATED, Json(v)))
 }
 
-/// 在裝置上重新加入這條通道：發一張只認這條通道的加入指令（擁有者 / ADMIN）。`level` = 上次盤點看到的服務層級
+/// 只有擁有者能重新加入：重新加入會在裝置上換掉服務、用通道的金鑰登入，是擁有者的機器上的事；ADMIN 分享對象能管通道在
+/// Telepy 裡的設定，但不碰裝置的安裝（擁有者 2026-12-21 定的）。/ Only the owner may rejoin: a rejoin replaces the
+/// service on the device and logs in with the tunnel's key, which is the owner's machine's business; an ADMIN sharee
+/// manages the tunnel in Telepy but not the device's install (the owner's call, 2026-12-21).
+pub fn may_rejoin(user_id: i64, tunnel: &db::tunnels::Tunnel) -> bool {
+    tunnel.user_id == user_id
+}
+
+/// 在裝置上重新加入這條通道：發一張只認這條通道的加入指令（只有擁有者，[`may_rejoin`]）。`level` = 上次盤點看到的服務層級
 /// （`system` 要用 sudo 跑，`user` 不必，null = 不知道），畫面照它給對的指令。
-/// Rejoin this tunnel on its device: a join command that accepts this tunnel only (owner / ADMIN). `level` = the level
-/// of the service the last survey found (`system` needs sudo, `user` does not, null = unknown), so the page shows the
-/// right command.
+/// Rejoin this tunnel on its device: a join command that accepts this tunnel only (the owner only, [`may_rejoin`]).
+/// `level` = the level of the service the last survey found (`system` needs sudo, `user` does not, null = unknown), so
+/// the page shows the right command.
 #[utoipa::path(post, path = "/api/reverse/server/{id}/rejoin", tag = "Device join", security(("bearer" = [])), params(("id" = i64, Path, description = "Tunnel id")), responses((status = 201, body = super::schemas::JoinCommand), (status = 403, body = super::schemas::ErrorBody), (status = 404, body = super::schemas::ErrorBody), (status = 429, body = super::schemas::ErrorBody)))]
 async fn create_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, headers: HeaderMap, Path(id): Path<i64>) -> ApiResult<(StatusCode, Json<Value>)> {
     let tunnel = db::tunnels::by_id(&state.db, id).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
-    let eff = crate::permissions::effective_for(&state.db, user.id, &tunnel).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
-    if !eff.satisfies(crate::permissions::Permission::Admin) {
-        return Err(ApiError::forbidden("Only the owner or an ADMIN sharee can rejoin this tunnel."));
+    crate::permissions::effective_for(&state.db, user.id, &tunnel).await?.ok_or_else(|| ApiError::not_found("Tunnel not found"))?;
+    if !may_rejoin(user.id, &tunnel) {
+        return Err(ApiError::forbidden("Only the tunnel's owner can rejoin it."));
     }
     let transport = tunnel.way_in.as_deref().filter(|w| matches!(*w, "ssh" | "websocket" | "auto")).unwrap_or("auto");
     let (token, t) = state
@@ -242,13 +251,32 @@ async fn create_rejoin(State(state): State<AppState>, AuthUser(user): AuthUser, 
 }
 
 #[utoipa::path(get, path = "/api/reverse/join/{id}", tag = "Device join", security(("bearer" = [])), params(("id" = String, Path, description = "Join ticket id (not the token)")), responses((status = 200, body = super::schemas::JoinTicket), (status = 404, body = super::schemas::ErrorBody)))]
-async fn ticket_status(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+async fn ticket_status(State(state): State<AppState>, AuthUser(user): AuthUser, d: Delegated, Path(id): Path<String>) -> ApiResult<Json<Value>> {
     let t = state.join.by_id(user.id, &id).ok_or_else(ApiError::drf_not_found)?;
+    token_may_follow(&d, &t)?;
     Ok(Json(ticket_json(&advance(&state, t).await)))
 }
 
+/// 有隧道限制的 token 只能看 / 取消「重新加入它限制內的通道」的票：它發得出那種票（路徑上的通道在限制內），就要能跟到
+/// 底；新加入的票不屬於任何通道，它本來就發不出來，也不給看。/ A token limited to some tunnels may follow or cancel only
+/// tickets that rejoin one of its tunnels: it can mint those (the tunnel in the path is within its limit), so it must
+/// be able to see them through; a new join belongs to no tunnel, it could not mint one, and may not look at one.
+fn token_may_follow(d: &Delegated, t: &crate::join::Ticket) -> ApiResult<()> {
+    let limited = d.0.as_ref().is_some_and(|p| p.tunnel_ids.is_some());
+    if limited && !t.rejoin.is_some_and(|tunnel| d.allows(tunnel)) {
+        return Err(ApiError::new(
+            StatusCode::FORBIDDEN,
+            json!({ "error": "This token is limited to some tunnels, so it can only follow rejoin commands of those tunnels. Use a token without a tunnel limit.", "code": "token_tunnels" }),
+        ));
+    }
+    Ok(())
+}
+
 #[utoipa::path(delete, path = "/api/reverse/join/{id}", tag = "Device join", security(("bearer" = [])), params(("id" = String, Path, description = "Join ticket id")), responses((status = 204, description = "Cancelled (only unused commands can be cancelled)"), (status = 404, body = super::schemas::ErrorBody)))]
-async fn revoke_ticket(State(state): State<AppState>, AuthUser(user): AuthUser, Path(id): Path<String>) -> ApiResult<StatusCode> {
+async fn revoke_ticket(State(state): State<AppState>, AuthUser(user): AuthUser, d: Delegated, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    if let Some(t) = state.join.by_id(user.id, &id) {
+        token_may_follow(&d, &t)?;
+    }
     if state.join.revoke(user.id, &id) {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -413,13 +441,10 @@ async fn device_config(State(state): State<AppState>, headers: HeaderMap, Path(t
             return device_error(s, &m, soft);
         }
     };
-    // 重新加入的指令：發指令的人現在還能管這條通道才給（ADMIN 分享可能已經收回）。/ A rejoin command: only while
-    // whoever minted it can still manage the tunnel.
-    if t.rejoin.is_some() {
-        let can = crate::permissions::effective_for(&state.db, t.user_id, &tunnel).await.ok().flatten().is_some_and(|e| e.satisfies(crate::permissions::Permission::Admin));
-        if !can {
-            return device_error(StatusCode::FORBIDDEN, "The account that created this command can no longer manage this tunnel.", soft);
-        }
+    // 重新加入的指令：發指令的人現在還是擁有者才給（通道可能已經轉給別人）。/ A rejoin command: only while whoever
+    // minted it still owns the tunnel (it may have been handed over since).
+    if t.rejoin.is_some() && !may_rejoin(t.user_id, &tunnel) {
+        return device_error(StatusCode::FORBIDDEN, "The account that created this command no longer owns this tunnel.", soft);
     }
     match config_lines(&state, &headers, &tunnel, &username, t.same_machine_as.as_ref()).await {
         Ok(lines) => answer(StatusCode::OK, lines, soft),
@@ -479,19 +504,17 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
     // 同一把裝置金鑰再跑一次 = 重新加入同一條隧道（只限同一個使用者）。/ Same key again = rejoin the same tunnel.
     let prefix = db::tunnels::key_pattern(&format!("{kind} {b64}"));
     let existing = db::tunnels::by_key_prefix(&state.db, &prefix).await.map_err(internal)?;
-    // 通道頁發的「重新加入」只認那條通道：金鑰對不上就拒絕（不另開通道、不換金鑰）。發票的人可能是 ADMIN 分享對象，
-    // 所以底下的「這台機器是誰的」「登入帳號記在誰名下」照通道的擁有者算。
+    // 通道頁發的「重新加入」只認那條通道：金鑰對不上就拒絕（不另開通道、不換金鑰）。底下的「這台機器是誰的」「登入帳號
+    // 記在誰名下」照通道的擁有者算（發票的人就是擁有者，[`may_rejoin`]）。
     // A rejoin minted on a tunnel's page accepts that tunnel only: another key is refused (never a new tunnel, never a
-    // changed key). Whoever minted it may be an ADMIN sharee, so "whose machine is this" and the login account below
-    // count for the tunnel's owner.
+    // changed key). "Whose machine is this" and the login account below count for the tunnel's owner (who minted it,
+    // [`may_rejoin`]).
     let owner_id = match t.rejoin {
         Some(want) => {
             let bound = db::tunnels::by_id(&state.db, want).await.map_err(internal)?.ok_or((StatusCode::NOT_FOUND, "The tunnel this command rejoins was deleted in Telepy.".to_string()))?;
-            // 發指令的人現在還能管這條通道嗎（ADMIN 分享可能已經收回）。/ Can whoever minted it still manage the tunnel
-            // (an ADMIN share may have been taken back since)?
-            let can = crate::permissions::effective_for(&state.db, user.id, &bound).await.map_err(internal)?.is_some_and(|e| e.satisfies(crate::permissions::Permission::Admin));
-            if !can {
-                return Err((StatusCode::FORBIDDEN, "The account that created this command can no longer manage this tunnel. Create a new one in Telepy.".into()));
+            // 發指令的人現在還是擁有者嗎（通道可能已經轉給別人）。/ Does whoever minted it still own the tunnel?
+            if !may_rejoin(user.id, &bound) {
+                return Err((StatusCode::FORBIDDEN, "The account that created this command no longer owns this tunnel. Create a new one in Telepy.".into()));
             }
             if existing.as_ref().map(|e| e.id) != Some(want) {
                 return Err((StatusCode::CONFLICT, rejoin_mismatch(&bound.host_friendly_name)));
@@ -516,8 +539,8 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
             host_keys::report_claim_attempt(state, foreign, &user.username, &proposed_name, hk).await;
             return Err((StatusCode::CONFLICT, format!("This machine is already managed by another Telepy account: {}.", host_keys::CLAIMED_HINT)));
         }
-        // 重新加入時不提：發指令的人可能是 ADMIN 分享對象，同一台機器上的其他通道不一定看得到。/ Not on a rejoin: the
-        // minter may be an ADMIN sharee who cannot see the owner's other tunnels on this machine.
+        // 重新加入時不提：它只認那一條通道，同一台機器上的其他通道跟這次無關。/ Not on a rejoin: it is about that one
+        // tunnel; the owner's other tunnels on this machine have nothing to do with it.
         if same_machine_as.is_none() && t.rejoin.is_none() {
             same_machine_as = others.first().map(|c| join::SameMachine { id: c.tunnel_id, name: c.host_friendly_name.clone() });
         }

@@ -39,13 +39,14 @@ pub const MAX_PER_TUNNEL: i64 = 20;
 /// `network:scan` (scans need owner or ADMIN and a tunnel token only has VIEW, so it could never be used; with
 /// `ssh:exec` it can run a scanner on the device itself).
 pub fn machine_scopes() -> Vec<&'static str> {
-    all_scopes().into_iter().filter(|s| *s != MANAGE && *s != SCAN).collect()
+    all_scopes().into_iter().filter(|s| *s != MANAGE && *s != SCAN && *s != JOIN).collect()
 }
 
 /// 通道 token 不能拿的 scope 為什麼不行（建立時的欄位錯誤）。/ Why a tunnel token may not carry a scope (the create field error).
 pub fn machine_scope_refusal(scope: &str) -> Option<&'static str> {
     match scope {
         MANAGE => Some("A tunnel token can't manage the tunnel (tunnels:manage)."),
+        JOIN => Some("A tunnel token can't make join commands (tunnels:join): a join puts a machine on a person's account."),
         SCAN => Some("A tunnel token can't scan networks (network:scan): scans need the tunnel's owner or an ADMIN. With ssh:exec it can run a scanner on the device."),
         _ => None,
     }
@@ -59,6 +60,17 @@ pub const TOUCH_EVERY: Duration = Duration::from_secs(60);
 /// token 能拿的 scope：MCP 的全部 + `tunnels:manage`（REST 的寫入：建立 / 刪除 / 分享 / 標籤 / 結束 session）。
 /// Scopes a token may carry: every MCP scope plus `tunnels:manage` (REST writes).
 pub const MANAGE: &str = "tunnels:manage";
+/// 發 / 查 / 取消加入指令（新加入與重新加入）。`tunnels:manage` 包含它，所以舊的 token 照樣能用；OAuth 登入也能拿，
+/// 但要明說（`oauth::OPT_IN_SCOPES`）。
+/// Make, check and cancel join commands (new joins and rejoins). `tunnels:manage` includes it, so older tokens keep
+/// working; an OAuth sign-in may hold it too, when asked for by name (`oauth::OPT_IN_SCOPES`).
+pub const JOIN: &str = "tunnels:join";
+
+/// 一組 scope 有沒有給 `needed`：`tunnels:manage` 也算有 `tunnels:join`。/ Whether scopes grant `needed`:
+/// `tunnels:manage` counts as `tunnels:join` too.
+pub fn grants(scopes: &[String], needed: &str) -> bool {
+    scopes.iter().any(|s| s == needed || (needed == JOIN && s == MANAGE))
+}
 
 pub fn all_scopes() -> Vec<&'static str> {
     crate::oauth::SCOPES.iter().map(|(n, _)| *n).chain(std::iter::once(MANAGE)).collect()
@@ -73,7 +85,10 @@ pub fn parse_scopes(requested: &[String]) -> Result<Vec<String>, String> {
     if let Some(bad) = requested.iter().find(|s| !all.contains(&s.as_str())) {
         return Err(format!("Unknown scope: {bad}"));
     }
-    Ok(all.into_iter().filter(|s| requested.iter().any(|r| r == s)).map(str::to_string).collect())
+    // `tunnels:manage` 包含 `tunnels:join`：一起記下，清單才照實說它能做什麼。/ `tunnels:manage` includes `tunnels:join`:
+    // stored together, so the list says what the token can really do.
+    let manage = requested.iter().any(|r| r == MANAGE);
+    Ok(all.into_iter().filter(|s| requested.iter().any(|r| r == s) || (manage && *s == JOIN)).map(str::to_string).collect())
 }
 
 pub fn validate_name(name: &str) -> Result<String, String> {
@@ -259,7 +274,7 @@ pub const ROUTES: &[RouteRule] = {
         // 裝置上的服務：盤點、改名（刪隧道本來就能移除它，所以同一個 scope）。/ The device's service: survey, rename.
         rule("POST", "/api/reverse/server/{t}/device-install/survey|rename|tidy|switch|update", MANAGE, Path),
         // 重新加入這條通道：發一張只認它的加入指令。/ Rejoin this tunnel: a join command bound to it.
-        rule("POST", "/api/reverse/server/{t}/rejoin", MANAGE, Path),
+        rule("POST", "/api/reverse/server/{t}/rejoin", JOIN, Path),
         rule("PUT", "/api/reverse/server/{t}/labels", MANAGE, Path),
         rule("PUT|DELETE", "/api/reverse/server/{t}/pin", MANAGE, Path),
         rule("PATCH", "/api/reverse/server/{t}/default-username", MANAGE, Path),
@@ -274,8 +289,10 @@ pub const ROUTES: &[RouteRule] = {
         rule("GET", "/tunnels/shared-users|available-users/{t}", MANAGE, Path),
         rule("GET|POST", "/api/reverse/server/usernames", MANAGE, Unrestricted),
         rule("PATCH|PUT|DELETE", "/api/reverse/server/usernames/*", MANAGE, Unrestricted),
-        rule("POST", "/api/reverse/join", MANAGE, Unrestricted),
-        rule("GET|DELETE", "/api/reverse/join/*", MANAGE, Unrestricted),
+        rule("POST", "/api/reverse/join", JOIN, Unrestricted),
+        // 隧道限制由 handler 看：限制內通道的重新加入票可以跟（`api::join::token_may_follow`）。/ The handler checks
+        // the tunnel limit: rejoin tickets of the token's own tunnels may be followed.
+        rule("GET|DELETE", "/api/reverse/join/*", JOIN, Handler),
         rule("DELETE", "/api/sessions/*", MANAGE, Unrestricted),
     ]
 };
@@ -443,7 +460,7 @@ mod tests {
     #[test]
     fn scopes_are_checked_and_ordered() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(parse_scopes(&s(&["tunnels:manage", "tunnels:read"])).unwrap(), s(&["tunnels:read", "tunnels:manage"]));
+        assert_eq!(parse_scopes(&s(&["tunnels:manage", "tunnels:read"])).unwrap(), s(&["tunnels:read", "tunnels:join", "tunnels:manage"]), "manage brings the join it includes");
         assert_eq!(parse_scopes(&s(&["ssh:exec", "ssh:exec"])).unwrap(), s(&["ssh:exec"]));
         assert!(parse_scopes(&[]).is_err());
         assert!(parse_scopes(&s(&["admin"])).is_err());
@@ -478,7 +495,7 @@ mod tests {
             ("POST", "/api/reverse/server/7/device-install/tidy", rule("tunnels:manage", Path(7))),
             ("POST", "/api/reverse/server/7/device-install/switch", rule("tunnels:manage", Path(7))),
             ("POST", "/api/reverse/server/7/device-install/update", rule("tunnels:manage", Path(7))),
-            ("POST", "/api/reverse/server/7/rejoin", rule("tunnels:manage", Path(7))),
+            ("POST", "/api/reverse/server/7/rejoin", rule("tunnels:join", Path(7))),
             ("POST", "/api/ai/sessions", rule("ssh:exec", Handler)),
             ("POST", "/api/ai/sessions/ais_x/exec", rule("ssh:exec", Handler)),
             ("GET", "/api/recordings/3/cast", rule("ssh:exec", Handler)),

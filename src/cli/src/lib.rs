@@ -98,12 +98,16 @@ use creds::Kind;
 
 /// OAuth 登入預設要的 scope：CLI 的指令用得到的全部（`tunnels:manage` 只有 API token 有）。要哪些由人在同意頁上決定，
 /// 所以指令與說明都不必叫人自己加 `--scope`；伺服器還不認得的（比較舊的伺服器）會自動拿掉，見 `oauth::fit_scope`。
+/// `tunnels:join`（`telepy join` / `rejoin` 發加入指令）也在裡面，但同意頁預設不勾：發加入指令等於能把一台機器放進
+/// 這個帳號，要人自己選。
 /// Scopes the browser sign-in asks for by default: everything the CLI's commands use (`tunnels:manage` is for API
 /// tokens only). The person decides on the approval page, so no command or hint has to tell them to add `--scope`;
-/// the ones a server doesn't know yet (an older server) are dropped, see `oauth::fit_scope`.
-pub const DEFAULT_SCOPE: &str = "tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use";
+/// the ones a server doesn't know yet (an older server) are dropped, see `oauth::fit_scope`. `tunnels:join` (join
+/// commands for `telepy join` / `rejoin`) is asked for too, but the approval page leaves it unticked: making join
+/// commands puts machines on the account, so the person opts in.
+pub const DEFAULT_SCOPE: &str = "tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:join";
 /// 預設裡伺服器不認得就拿掉的 scope。/ Default scopes dropped when the server doesn't know them.
-pub const OPTIONAL_DEFAULT_SCOPES: &[&str] = &["network:scan", "browser:use", "proxy:use"];
+pub const OPTIONAL_DEFAULT_SCOPES: &[&str] = &["network:scan", "browser:use", "proxy:use", "tunnels:join"];
 
 /// 版本：發行版由 CI 帶 `TELEPY_VERSION`（Telepy 發行的 tag，去掉開頭的 `v`）編進來，跟伺服器同一個版號；
 /// 自己編的就是 Cargo.toml 的版本（一直是 0.1.0）。
@@ -279,6 +283,9 @@ fn run_command_inner(cli: Cli) -> Result<i32> {
         Cmd::Lan(a) => lan(&open()?, a).map(|_| 0),
         Cmd::Api(a) => api_cmd(&open()?, a).map(|_| 0),
         Cmd::Keys(a) => keys_cmd(&open()?, a),
+        // `--print` 還沒給就不必登入：先說要加什麼。/ Without `--print` no sign-in is needed: say what to add first.
+        Cmd::Join(a) => join_cmd(a, open),
+        Cmd::Rejoin(a) => rejoin_cmd(a, open),
         Cmd::Password(a) => account::password(&open()?, &a),
         Cmd::Mfa(a) => account::mfa(&open()?, a),
         Cmd::Admin(a) => admin_users::run(&open()?, a),

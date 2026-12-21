@@ -20,6 +20,8 @@ import type { RequiredFactor } from "@/types/auth";
 export interface ConsentScope {
     name: string;
     description: string;
+    /** 要明說才給、不預先勾（`tunnels:join`；舊伺服器沒有這個欄位）。/ Given only when named, not pre-ticked (older servers omit it). */
+    opt_in?: boolean;
 }
 
 export interface ConsentTunnel {
@@ -115,7 +117,8 @@ export function useOAuthConsent() {
                 if (cancelled) return;
                 if (res.ok && data && "client" in data) {
                     setInfo(data);
-                    setSelectedScopes(data.scopes.map((s) => s.name));
+                    // 要明說的（加入指令）不預先勾：讓人自己決定。/ Opt-in ones (join commands) start unticked: the person decides.
+                    setSelectedScopes(data.scopes.filter((s) => !s.opt_in).map((s) => s.name));
                     setEnrollMissing(null);
                     setError(null);
                 } else if (res.status === 403 && data?.code === "mfa_enrollment_required") {
@@ -177,6 +180,9 @@ export function useOAuthConsent() {
                 const body: Record<string, unknown> = { ...request, approve };
                 if (approve) {
                     body.scopes = selectedScopes;
+                    // 要明說的 scope 再點名一次：伺服器只給這裡也有的（舊頁面不送，就不會被順手勾走）。
+                    // Opt-in scopes named once more: the server gives only those listed here too (an older page sends none).
+                    body.opt_in = selectedScopes.filter((s) => info?.scopes.some((x) => x.name === s && x.opt_in));
                     body.tunnel_ids = tunnelMode === "all" ? null : tunnelIds;
                     if (info?.existing?.length) body.replace = replace;
                     // 核可 = 讓 AI 拿到 SSH 權限：有兩步驟驗證的帳號先再驗證。/ Step up before granting SSH access.

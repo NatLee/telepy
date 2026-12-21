@@ -7,7 +7,7 @@
  * terminal prints (art on the left: the real CLI draws Tapi beside `login` / `doctor`).
  */
 import React, { useState } from "react";
-import { KeyRound, Ticket } from "lucide-react";
+import { KeyRound, LogIn, Ticket } from "lucide-react";
 import { CopyButton } from "@/components/ui/CopyButton";
 import { Chip } from "@/components/ui/section";
 import { useI18n } from "@/lib/i18n";
@@ -48,6 +48,13 @@ export function NeedChips({ needs }: { needs: CliNeed[] }) {
                         <Chip key={need} tone="primary" title={t("cli.need.sshKeyHint")}>
                             <KeyRound aria-hidden />
                             {t("cli.need.sshKey")}
+                        </Chip>
+                    );
+                if (need === "tunnels:join")
+                    return (
+                        <Chip key={need} tone="warning" title={t("cli.need.joinHint")} className="max-w-full flex-wrap whitespace-normal">
+                            <LogIn aria-hidden />
+                            <span className="font-mono">{need}</span> · {t("cli.need.join")}
                         </Chip>
                     );
                 if (need === "tunnels:manage")

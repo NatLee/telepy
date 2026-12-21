@@ -44,6 +44,7 @@ export const join = {
     "join.rejoin.title": "Rejoin this tunnel on its device",
     "join.rejoin.description": "For this tunnel only: run it on the device to replace its service in place.",
     "join.rejoin.onlyThis": "Accepts {name}'s key only: another machine or another key is refused and nothing changes.",
+    "join.rejoin.ownerOnly": "Only the tunnel's owner can rejoin it: a rejoin replaces the service on their device. Ask the owner to rejoin it from this page or with telepy rejoin.",
     "join.rejoin.local": "Run it in a terminal on the device itself (or over your own ssh), not in Telepy's web terminal: that connection goes through the service being replaced.",
     "join.rejoin.create": "Create the rejoin command",
     "join.rejoin.system": "Already root (an OpenWrt router)? Use the one without sudo. Without root the script stops before it changes anything.",

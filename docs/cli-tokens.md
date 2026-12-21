@@ -47,9 +47,10 @@ The live version of this picture is behind the **Four ways in** button on the AP
 | `network:scan` | from the device to its network | LAN scans (MCP `lan_scan`, the scan REST route) | — |
 | `browser:use` | a browser in Telepy, online through the device | scripted browsers through a device: the MCP browser tools and `/api/browser/sessions*` | `browse` |
 | `proxy:use` | from the device onwards, no shell | connections that leave from the device to any `host:port` it can reach (`/ws/proxy/`, the proxy address) | `proxy`, `vpn` |
-| `tunnels:manage` | in Telepy only | create / change / delete / share tunnels, labels, LAN hosts, end sessions (tokens only) | `sessions end`, `lan add` / `rm` |
+| `tunnels:join` | in Telepy only | make, check and cancel one-time join and rejoin commands (a machine that runs one joins your account). A browser sign-in gets it only when you tick it on the approval page | `join`, `rejoin` |
+| `tunnels:manage` | in Telepy only | create / change / delete / share tunnels, labels, LAN hosts, end sessions, and everything `tunnels:join` does (tokens only) | `sessions end`, `lan add` / `rm` |
 
-Everything except `tunnels:read` and `tunnels:manage` logs in to the device as one of the tunnel's accounts, and only `ssh:exec` opens a shell there. The web shows each scope's code next to its name wherever you grant one.
+Everything except `tunnels:read`, `tunnels:join` and `tunnels:manage` logs in to the device as one of the tunnel's accounts, and only `ssh:exec` opens a shell there. The web shows each scope's code next to its name wherever you grant one.
 
 `tunnels:read` covers the LAN hosts behind a device too (`telepy lan ls`, `GET /api/reverse/lan/topology`).
 
@@ -64,7 +65,7 @@ Create one on the tunnel's page: **Access → Tunnel tokens → New tunnel token
 - **One tunnel.** It sees and reaches that tunnel only. Sharing, groups and roles don't apply to it.
 - **One account.** You pick the account on the device when you create it; it can't log in as any other. If that account is later removed from the tunnel, the token can't log in at all.
 - **It always sees its tunnel.** `tunnels:read` is part of every tunnel token: without it nothing else works.
-- **No managing.** It can't carry `tunnels:manage`: no key changes, sharing, deleting, or new tokens. `browser:use` and `proxy:use` are available but reach past the device, so the dialog says so when you tick them. With `proxy:use` you can also hold it to a list of destinations: see [Keeping a device to one destination](proxy.md#keeping-a-device-to-one-destination).
+- **No managing.** It can't carry `tunnels:manage` or `tunnels:join`: no key changes, sharing, deleting, new tokens, or join commands. `browser:use` and `proxy:use` are available but reach past the device, so the dialog says so when you tick them. With `proxy:use` you can also hold it to a list of destinations: see [Keeping a device to one destination](proxy.md#keeping-a-device-to-one-destination).
 - **No network scans.** Scans need the tunnel's owner or an Admin, which a token never is, so it can't carry `network:scan`. With `ssh:exec` it can still run a scanner on the device itself, and the command rules apply as usual.
 - **No MCP.** `/mcp` refuses tunnel tokens. An MCP app is approved by a person who signs in, through OAuth (see [mcp.md](mcp.md)); unattended systems use `telepy` or the REST API.
 - **Nobody's account.** It keeps working when the person who made it leaves or is disabled. It's revoked when the tunnel is deleted, and whoever manages the tunnel can revoke it at any time.

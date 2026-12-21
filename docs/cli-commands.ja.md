@@ -19,6 +19,26 @@ telepy ls --group "Lab"
 telepy status box                          # ヘルス、グローバル IP と LAN のアドレス、稼働時間、デバイス情報と警告
 ```
 
+### デバイスを追加する
+
+```sh
+telepy join --print                        # デバイスに貼り付ける 1 回限りのコマンド。標準出力にはこれだけ
+telepy join --print --no-sudo              # システムサービスではなくユーザーサービスに。Windows PC には --windows
+telepy join --print --name lab-pi --wait   # 続けて、Telepy が新しいトンネル経由でログインできるまで待つ
+telepy join status <id>                    # waiting、registered、connected、verified、failed のどれか
+telepy join wait <id>                      # もう一度追う（Ctrl+C のあとなど）
+telepy join cancel <id>                    # まだ誰も使っていないあいだだけ
+telepy rejoin box --print                  # box のデバイスで、そのトンネル自身の鍵でトンネルを設定し直す
+```
+
+Web の **トンネル → トンネルを作成 → 1 行のコマンド** で出てくるのと同じコマンドです。デバイスで何をするかは[1 行のコマンドでデバイスを追加](device-join.ja.md)を見てください。使えるのは 1 回だけで、30 分で期限が切れます。標準出力に出るのはコマンドだけなので、`telepy join --print | pbcopy` でその行だけをコピーできます。ID、期限、sudo が要るかどうかは標準エラーに出ます。`--json` が出すのは `id`、`expires_at`、`level`、`transport`、`tunnel`、`command` だけです。コマンドには 1 回限りの秘密が入っているので、使い終わるまではログに残さないでください。`--via ssh` か `--via web` で、デバイスが使う Telepy のポートを 1 つに絞れます。既定は `auto` です。
+
+`--wait` と `telepy join wait` は、Telepy がトンネル経由でログインできたら 0、追加が失敗したか期限が切れたら 1 で終了します。Ctrl+C は待つのをやめるだけで、コマンドはそのまま使えます。追加用のコマンドは Telepy サーバーのメモリーにだけあるので、サーバーが再起動すると、待っている側は失敗とは言わずに結果が分からないと伝えます。再追加なら、そのトンネルのいまの状態も表示します。
+
+`telepy rejoin <tunnel>` はトンネルが壊れたデバイス用です。そのコマンドはそのトンネルの鍵しか受け付けません。トンネルが増えることも、鍵が変わることもありません。Telepy が最後に見たときトンネルがユーザーサービスとして動いていたなら、コマンドは sudo なしになり、そのことも表示されます。再追加できるのはトンネルの所有者だけです。
+
+追加用のコマンドには `tunnels:join` スコープが要ります。ブラウザーでのサインインはこれも求めますが、承認ページでは最初はチェックが外れています。`telepy login` のときにチェックするか、`tunnels:join`（または `tunnels:manage`）付きの API トークンを使ってください。足りないときは、`telepy join` が取り直すためのコマンドを表示します。
+
 ### SSH、scp、sftp
 
 ```sh

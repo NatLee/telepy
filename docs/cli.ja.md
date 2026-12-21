@@ -178,7 +178,7 @@ telepy whoami                                           # 誰として、どの�
 telepy logout
 ```
 
-ブラウザーでのサインインは、CLI が使うすべての権限（`tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use`）を求めます。どれを許可するかは承認ページで選べます。古いサーバーがまだ知らないものは自動的に省かれます。各スコープでできることは[スコープ](cli-tokens.ja.md#スコープ)を見てください。
+ブラウザーでのサインインは、CLI が使うすべての権限（`tunnels:read ssh:exec ssh:files network:scan browser:use proxy:use tunnels:join`）を求めます。どれを許可するかは承認ページで選べます。`telepy join` でマシンをアカウントに加えられる `tunnels:join` は、最初はチェックが外れています。古いサーバーがまだ知らないものは自動的に省かれます。各スコープでできることは[スコープ](cli-tokens.ja.md#スコープ)を見てください。
 
 承認すると、ブラウザーは Telepy の「サインイン完了」ページに移ります。CLI に今できることと、試せるコマンドがいくつか表示されます。見た目は**サイト設定 → サインイン**にある承認ページの設定に従います。このページがない古い Telepy サーバーでは、CLI 自身が描く小さなページが表示されます。
 

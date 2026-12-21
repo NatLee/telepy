@@ -107,8 +107,9 @@ pub struct McpPrincipal {
 }
 
 impl McpPrincipal {
+    /// `tunnels:manage` 也算有 `tunnels:join`（`api_tokens::grants`）。/ `tunnels:manage` counts as `tunnels:join`.
     pub fn has_scope(&self, scope: &str) -> bool {
-        self.scopes.iter().any(|s| s == scope)
+        crate::auth::api_tokens::grants(&self.scopes, scope)
     }
     /// 這個功能被關掉了嗎（跟 web 同一道門：`ssh:exec` ↔ 終端機、`ssh:files` ↔ 檔案…）。
     /// Whether a feature is turned off for this person (the same gate as the web).

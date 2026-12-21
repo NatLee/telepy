@@ -402,6 +402,61 @@ async fn cli_against_the_server() {
     let toks: Value = serde_json::from_str(&o.stdout).unwrap();
     assert!(toks[0]["calls"]["calls_24h"].as_i64().unwrap() > 0, "{toks}");
 
+    // 一行指令加入（tunnels:manage 包含 tunnels:join）：stdout 只有那一行指令；--json 只有那幾欄；status / cancel 照 id；
+    // 取消之後 Telepy 不認得它（404 說成「不認得」，不是失敗）。/ The one-command join (tunnels:manage includes
+    // tunnels:join): stdout holds the command alone; --json only its few fields; status / cancel by id; after a cancel
+    // Telepy doesn't know it (a 404 is "unknown", not a failure).
+    let o = telepy(h, &["join"]).await;
+    assert!(o.code == 2 && o.stderr.contains("--print") && o.stdout.is_empty(), "no --print: {} {}", o.code, o.stderr);
+    let o = telepy(h, &["join", "--print", "--via", "web"]).await;
+    assert_eq!(o.code, 0, "join --print: {}", o.stderr);
+    assert_eq!(o.stdout.lines().count(), 1, "{}", o.stdout);
+    let line = o.stdout.trim_end();
+    assert!(line.contains("/api/join/install.sh") && line.contains("--token tpj_") && line.contains("| sudo sh") && line.ends_with("--via-web") && !line.contains('\x1b'), "{line}");
+    assert!(!o.stderr.contains("tpj_"), "the token never goes to stderr: {}", o.stderr);
+    let id = o.stderr.split("Join command ").nth(1).and_then(|r| r.split(':').next()).unwrap().to_string();
+    assert!(o.stderr.contains(&format!("telepy join wait {id}")) && o.stderr.contains("expires"), "{}", o.stderr);
+    let o = telepy(h, &["join", "status", &id]).await;
+    assert!(o.code == 0 && o.stdout.contains("waiting") && o.stdout.contains("the web port only"), "join status: {} {}", o.stdout, o.stderr);
+    let o = telepy(h, &["join", "status", &id, "--json"]).await;
+    let v: Value = serde_json::from_str(&o.stdout).unwrap_or_else(|_| panic!("join status --json: {} {}", o.stdout, o.stderr));
+    assert_eq!((v["id"].as_str(), v["phase"].as_str(), v["transport"].as_str()), (Some(id.as_str()), Some("waiting"), Some("websocket")), "{v}");
+    let o = telepy(h, &["join", "cancel", &id]).await;
+    assert!(o.code == 0 && o.stderr.contains("Cancelled join command"), "join cancel: {}", o.stderr);
+    let o = telepy(h, &["join", "status", &id]).await;
+    assert!(o.code == 1 && o.stderr.contains(&format!("Telepy knows no join command '{id}'")), "after a cancel: {} {}", o.code, o.stderr);
+    let o = telepy(h, &["join", "cancel", &id]).await;
+    assert!(o.code == 1 && o.stderr.contains("Nothing to cancel"), "{}", o.stderr);
+    let o = telepy(h, &["join", "--print", "--no-sudo", "--json", "--name", "new-box"]).await;
+    assert_eq!(o.code, 0, "join --json: {}", o.stderr);
+    let v: Value = serde_json::from_str(&o.stdout).unwrap_or_else(|_| panic!("join --json: {} {}", o.stdout, o.stderr));
+    let keys: std::collections::BTreeSet<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(keys, ["command", "expires_at", "id", "level", "transport", "tunnel"].into_iter().collect(), "{v}");
+    assert!(v["command"].as_str().unwrap().contains("| sh -s -- --token tpj_") && v["transport"] == "auto" && v["tunnel"] == "new-box" && v["level"].is_null(), "{v}");
+    assert_eq!(telepy(h, &["join", "cancel", v["id"].as_str().unwrap()]).await.code, 0);
+    let o = telepy(h, &["join", "--print", "--windows"]).await;
+    assert!(o.code == 0 && o.stdout.starts_with("powershell ") && o.stdout.contains("install.ps1"), "{}", o.stdout);
+    let wid = o.stderr.split("Join command ").nth(1).and_then(|r| r.split(':').next()).unwrap().to_string();
+    assert_eq!(telepy(h, &["join", "cancel", &wid]).await.code, 0);
+    // rejoin：自己的通道；只認那一條通道的金鑰。/ rejoin: an own tunnel; only that tunnel's key is accepted.
+    let o = telepy(h, &["rejoin", "box", "--print"]).await;
+    assert_eq!(o.code, 0, "rejoin: {}", o.stderr);
+    assert_eq!(o.stdout.lines().count(), 1, "{}", o.stdout);
+    assert!(o.stdout.contains("--token tpj_") && o.stderr.contains("Rejoin command ") && o.stderr.contains("'box'"), "{} {}", o.stdout, o.stderr);
+    let rid = o.stderr.split("Rejoin command ").nth(1).and_then(|r| r.split([' ', ':']).next()).unwrap().to_string();
+    let o = telepy(h, &["join", "status", &rid]).await;
+    assert!(o.code == 0 && o.stdout.contains("rejoin of a tunnel"), "{}", o.stdout);
+    assert_eq!(telepy(h, &["join", "cancel", &rid]).await.code, 0);
+    let o = telepy(h, &["rejoin", "box@pi", "--print"]).await;
+    assert_eq!(o.code, 2, "a tunnel, not an account: {}", o.stderr);
+    // tunnels:join 沒給：說要它、怎麼拿到；結束碼 4（403）。/ No tunnels:join: say so and how to get it; exit 4 (403).
+    let r = lab.app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "read only", "scopes": ["tunnels:read"], "expires_at": expires})).await;
+    assert_eq!(r.status.as_u16(), 201, "{}", r.text);
+    let read_only = r.json["secret"].as_str().unwrap().to_string();
+    let o = telepy(h, &["--token", &read_only, "join", "--print"]).await;
+    assert_eq!(o.code, 4, "{}", o.stderr);
+    assert!(o.stderr.contains("API token was not given tunnels:join") && o.stderr.contains(&format!("telepy login {base}")) && o.stdout.is_empty(), "{}", o.stderr);
+
     // doctor 通過；撤銷 token 之後一切都失效。/ doctor passes; after a revoke everything fails.
     let o = telepy(h, &["doctor"]).await;
     assert!(o.stdout.contains("✓ sign-in: alice"), "{}", o.stdout);

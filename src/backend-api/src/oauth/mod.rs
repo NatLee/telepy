@@ -26,7 +26,19 @@ pub const SCOPES: &[(&str, &str)] = &[
     ("network:scan", "Discover the machines on the local networks behind your devices"),
     ("browser:use", "Browse the web through your devices with a remote browser (navigate, read pages, click, type, screenshots)"),
     ("proxy:use", "Use your devices as a network proxy: connections leave from the device, so they reach its network and sites see its address"),
+    ("tunnels:join", "Make join and rejoin commands for your devices (a one-time install command, valid 30 minutes)"),
 ];
+
+/// 要明說才給的 scope：不在「沒指定 = 全部」裡，同意頁也不預先勾。加入指令能把一台機器掛到你的帳號上，所以 MCP app
+/// 不寫 scope 時拿不到它，`telepy login` 有要也得由人在同意頁上自己勾。
+/// Scopes given only when asked for by name: not part of "no scope = every scope", and not pre-ticked on the consent
+/// page. A join command puts a machine on your account, so an MCP app that names no scope does not get it, and when
+/// `telepy login` asks for it the person still ticks it themselves.
+pub const OPT_IN_SCOPES: &[&str] = &["tunnels:join"];
+
+pub fn is_opt_in_scope(s: &str) -> bool {
+    OPT_IN_SCOPES.contains(&s)
+}
 
 /// MCP 端點路徑（protected resource = `<issuer>/mcp`）。/ Path of the MCP endpoint.
 pub const MCP_PATH: &str = "/mcp";
@@ -80,12 +92,17 @@ pub fn all_scopes() -> Vec<String> {
     SCOPES.iter().map(|(n, _)| n.to_string()).collect()
 }
 
-/// 空白分隔的 scope 字串 → 依 `SCOPES` 順序去重；空 / 缺 → 全部。未知的 scope → `Err(那個 scope)`。
-/// Space-delimited scope string → canonical order, deduplicated; empty means every scope.
+/// 沒指定 scope 時給的：全部，要明說才給的（[`OPT_IN_SCOPES`]）除外。/ What no scope means: every scope but the opt-in ones.
+pub fn default_scopes() -> Vec<String> {
+    all_scopes().into_iter().filter(|s| !is_opt_in_scope(s)).collect()
+}
+
+/// 空白分隔的 scope 字串 → 依 `SCOPES` 順序去重；空 / 缺 → [`default_scopes`]。未知的 scope → `Err(那個 scope)`。
+/// Space-delimited scope string → canonical order, deduplicated; empty means [`default_scopes`].
 pub fn parse_scope(raw: Option<&str>) -> Result<Vec<String>, String> {
     let requested: Vec<&str> = raw.unwrap_or("").split_whitespace().collect();
     if requested.is_empty() {
-        return Ok(all_scopes());
+        return Ok(default_scopes());
     }
     if let Some(bad) = requested.iter().find(|s| !is_supported_scope(s)) {
         return Err((*bad).to_string());
@@ -434,8 +451,12 @@ mod tests {
 
     #[test]
     fn scopes_parse_in_canonical_order() {
-        assert_eq!(parse_scope(None).unwrap(), all_scopes());
-        assert_eq!(parse_scope(Some("  ")).unwrap(), all_scopes());
+        assert_eq!(parse_scope(None).unwrap(), default_scopes());
+        assert_eq!(parse_scope(Some("  ")).unwrap(), default_scopes());
+        // 加入指令要明說：不寫 scope 拿不到，寫了才有。/ Join is opt-in: not in "no scope", given when named.
+        assert!(!default_scopes().iter().any(|s| s == "tunnels:join"));
+        assert!(all_scopes().iter().any(|s| s == "tunnels:join"));
+        assert_eq!(parse_scope(Some("tunnels:join tunnels:read")).unwrap(), vec!["tunnels:read", "tunnels:join"]);
         assert_eq!(parse_scope(Some("ssh:files tunnels:read ssh:files")).unwrap(), vec!["tunnels:read", "ssh:files"]);
         assert_eq!(parse_scope(Some("tunnels:read admin")).unwrap_err(), "admin");
         assert_eq!(scope_list("a b"), vec!["a", "b"]);

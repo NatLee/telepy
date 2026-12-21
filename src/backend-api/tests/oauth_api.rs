@@ -651,3 +651,55 @@ async fn cleanup_removes_unused_clients_and_dead_grants() {
     assert_eq!(db::oauth::cleanup(&app.state.db).await.unwrap(), 1);
     assert!(db::oauth::client_by_id(&app.state.db, &client_id).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn the_join_scope_is_asked_for_by_name_and_only_makes_join_commands() {
+    let app = common::spawn().await;
+    let web = app.login("admin", "pw").await;
+    let me = app.get("/api/auth/user/profile", Some(&web)).await.json["id"].as_i64().unwrap();
+    let tunnel = db::tunnels::create(&app.state.db, db::tunnels::NewTunnel { user_id: me, host_friendly_name: "box-j", key: "ssh-ed25519 AAAA j", reverse_port: 31009, description: None, default_username_id: None }).await.unwrap();
+    let client_id = register_public(&app).await;
+    let ch = challenge(VERIFIER);
+    let names = |v: &Value| v["scopes"].as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+
+    // 不寫 scope = 預設那些，沒有 tunnels:join；點名了才出現，而且標成 opt_in（同意頁不預先勾）。
+    // No scope = the defaults, without tunnels:join; named, it appears marked opt_in (not pre-ticked on the page).
+    let r = app.get(&format!("/api/oauth/authorize?{}", query(&authorize_params(&client_id, &ch, ""))), Some(&web)).await;
+    assert!(!names(&r.json).iter().any(|s| s == "tunnels:join"), "{}", r.text);
+    let r = app.get(&format!("/api/oauth/authorize?{}", query(&authorize_params(&client_id, &ch, "tunnels:read tunnels:join"))), Some(&web)).await;
+    assert_eq!(names(&r.json), vec!["tunnels:read", "tunnels:join"], "{}", r.text);
+    assert_eq!((r.json["scopes"][0]["opt_in"].as_bool(), r.json["scopes"][1]["opt_in"].as_bool()), (Some(false), Some(true)), "{}", r.text);
+    let meta = app.get("/.well-known/oauth-authorization-server", None).await;
+    assert!(meta.json["scopes_supported"].as_array().unwrap().iter().any(|s| s == "tunnels:join"), "supported, just not by default: {}", meta.text);
+
+    // 沒送勾選清單：要明說的不給。/ No selection sent: the opt-in scope is not given.
+    let code = approve(&app, &web, &client_id, "tunnels:read tunnels:join", json!({})).await;
+    assert_eq!(exchange(&app, &client_id, &code).await.json["scope"], "tunnels:read");
+
+    // 勾了但沒再點名（舊的同意頁會把請求的全部勾起來）：不給。/ Ticked but not named again (an older consent page
+    // pre-ticks everything requested): not given.
+    let code = approve(&app, &web, &client_id, "tunnels:read tunnels:join", json!({"scopes": ["tunnels:read", "tunnels:join"]})).await;
+    assert_eq!(exchange(&app, &client_id, &code).await.json["scope"], "tunnels:read");
+
+    // 勾了也點名了：能發 / 查 / 取消加入指令、能發自己通道的重新加入；其他管理寫入仍然不行。
+    // Ticked and named: make / check / cancel join commands and rejoin its own tunnel; other management writes refused.
+    let code = approve(&app, &web, &client_id, "tunnels:read tunnels:join", json!({"scopes": ["tunnels:read", "tunnels:join"], "opt_in": ["tunnels:join"]})).await;
+    let r = exchange(&app, &client_id, &code).await;
+    assert_eq!(r.json["scope"], "tunnels:read tunnels:join", "{}", r.text);
+    let access = r.json["access_token"].as_str().unwrap().to_string();
+    let t = app.post("/api/reverse/join", Some(&access), json!({"transport": "auto"})).await;
+    assert_eq!(t.status, StatusCode::CREATED, "{}", t.text);
+    let id = t.json["id"].as_str().unwrap().to_string();
+    assert_eq!(app.get(&format!("/api/reverse/join/{id}"), Some(&access)).await.json["phase"], "waiting");
+    assert_eq!(app.delete(&format!("/api/reverse/join/{id}"), Some(&access)).await.status, StatusCode::NO_CONTENT);
+    let rj = app.post(&format!("/api/reverse/server/{}/rejoin", tunnel.id), Some(&access), json!({})).await;
+    assert_eq!(rj.status, StatusCode::CREATED, "{}", rj.text);
+    let w = app.post("/api/reverse/server/keys", Some(&access), json!({"host_friendly_name": "nope", "key": common::device_key("nope"), "reverse_port": 41009})).await;
+    assert_eq!((w.status, w.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("token_scope")), "{}", w.text);
+
+    // 沒勾：加入指令被拒，說出缺哪個 scope。/ Not ticked: join commands are refused, naming the missing scope.
+    let code = approve(&app, &web, &client_id, "tunnels:read", json!({})).await;
+    let read_only = exchange(&app, &client_id, &code).await.json["access_token"].as_str().unwrap().to_string();
+    let r = app.post("/api/reverse/join", Some(&read_only), json!({"transport": "auto"})).await;
+    assert_eq!((r.status, r.json["code"].as_str(), r.json["scope"].as_str()), (StatusCode::FORBIDDEN, Some("token_scope"), Some("tunnels:join")), "{}", r.text);
+}

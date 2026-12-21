@@ -28,7 +28,7 @@ import { useShownSelection } from "@/hooks/useShownSelection";
 import { apiFetch } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { matchesTunnel } from "@/lib/oauthFlow";
-import { DEFAULT_SCOPES, TOKEN_SCOPES, tokenExamples, type TokenLimits } from "@/lib/apiTokens";
+import { DEFAULT_SCOPES, TOKEN_SCOPES, toggleTokenScope, tokenExamples, type TokenLimits } from "@/lib/apiTokens";
 import { TokenExpiryField } from "@/components/tokens/TokenExpiryField";
 import { TokenMap } from "@/components/tokens/TokenMap";
 import { ProxyDestinationsField } from "@/components/tokens/ProxyDestinationsField";
@@ -224,7 +224,7 @@ export function ApiTokenCreateDialog({ isOpen, onClose, onCreate }: { isOpen: bo
                 <ScopeChoices
                     scopes={TOKEN_SCOPES.map((s) => ({ name: s, description: "" }))}
                     selected={scopes}
-                    onToggle={(s) => setScopes((prev) => (prev.includes(s) ? prev.filter((x) => x !== s) : TOKEN_SCOPES.filter((x) => x === s || prev.includes(x))))}
+                    onToggle={(s) => setScopes((prev) => toggleTokenScope(prev, s))}
                     hint=""
                     needOne={t("tokens.needOneScope")}
                     showWhere={false}
