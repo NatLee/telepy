@@ -1,7 +1,7 @@
 // node --test（Node 23 會直接拿掉型別）。/ Run with `npm test` (Node strips the types).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isKeyMismatch, rejoinProgress } from "./rejoin.ts";
+import { isKeyMismatch, rejoinProgress, runAvailability, runOver, runSettled, runStatus, type RejoinRun } from "./rejoin.ts";
 
 test("a rejoin walks the old service out and the new one in", () => {
     const w = rejoinProgress({ phase: "waiting", detail: null }, true, false);
@@ -41,4 +41,40 @@ test("the lanes follow the tunnel as it is now", () => {
     assert.deepEqual([v.steps.verify, v.fresh, v.carrying], ["ok", "waiting", "none"]);
     const w = rejoinProgress({ phase: "waiting", detail: null }, false, false);
     assert.deepEqual([w.old, w.carrying], ["waiting", "none"]);
+});
+
+test("a run by Telepy: settled, over and what its line says", () => {
+    const run = (state: RejoinRun["state"], code: string | null = null, level: RejoinRun["level"] = "system"): RejoinRun => ({ state, account: "root", level, code, log_tail: null, cleanup: "pending" });
+    assert.equal(runSettled(null), true);
+    assert.equal(runSettled(run("running")), false);
+    assert.equal(runSettled(run("unknown", "launch_unknown")), false, "an unseen launch is still followed");
+    assert.equal(runSettled(run("failed", "install_failed")), true);
+    assert.equal(runOver(run("unknown", "launch_unknown")), false);
+    assert.equal(runOver(run("unknown", "timeout")), true);
+    assert.equal(runOver(run("finished")), false);
+    assert.deepEqual(runStatus(run("running")), { key: "join.rejoin.run.runningSystem", vars: { account: "root" }, tone: "info" });
+    assert.equal(runStatus(run("running", null, "user")).key, "join.rejoin.run.runningUser");
+    assert.equal(runStatus(run("finished")).tone, "tip");
+    assert.equal(runStatus(run("failed", "secure_http_unavailable")).key, "join.rejoin.run.code.secure_http_unavailable");
+    assert.equal(runStatus(run("failed", "something_new")).key, "join.rejoin.run.code.other");
+    assert.equal(runStatus(run("unknown", "timeout")).tone, "warning");
+    assert.equal(runStatus(run("failed", "install_failed"), "verified").key, "join.rejoin.run.verifiedWithError", "verified never says nothing changed");
+});
+
+test("whether the page offers Telepy's run", () => {
+    assert.equal(runAvailability(false, []), "offline");
+    assert.equal(runAvailability(true, []), "ok", "nothing surveyed yet: the server decides");
+    assert.equal(runAvailability(true, [{ os: "Linux", platform: "posix" }]), "ok");
+    assert.equal(runAvailability(true, [{ os: "Darwin", platform: "posix" }]), "platform");
+    assert.equal(runAvailability(true, [{ os: null, platform: "windows" }]), "platform");
+});
+
+test("a run that failed before it registered changed nothing on the device", () => {
+    const failedEarly = { phase: "failed" as const, detail: "ended before it registered", tunnel_id: null, run: { state: "failed" as const, account: "root", level: "system" as const, code: "install_failed", log_tail: "x", cleanup: "done" as const } };
+    const p = rejoinProgress(failedEarly, true, false);
+    assert.deepEqual(p.steps, { run: "failed", match: "waiting", swap: "waiting", verify: "waiting" });
+    assert.equal(p.carrying, "old", "the old service still carries the tunnel");
+    assert.equal(p.fresh, "waiting");
+    // 登記到通道之後才失敗：照一般的失敗畫。/ Failed after it reached the tunnel: drawn as any failure.
+    assert.equal(rejoinProgress({ ...failedEarly, tunnel_id: 34 }, true, false).steps.verify, "failed");
 });
