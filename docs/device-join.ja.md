@@ -195,7 +195,7 @@ Windows 10 1809 以降と Windows Server 2019 以降には専用のコマンド�
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm -UseBasicParsing '<telepy>/api/join/install.ps1'))) -Token tpj_…"
 ```
 
-手順は Linux のスクリプトと同じで、Windows 標準の OpenSSH（`C:\Windows\System32\OpenSSH`）を使います。Telepy がトンネル経由で実際にログインできてから完了と言います。今のところトンネルは SSH のポートだけを使います。
+手順は Linux のスクリプトと同じで、Windows 標準の OpenSSH（`C:\Windows\System32\OpenSSH`）を使います。Telepy がトンネル経由で実際にログインできてから完了と言います。Linux のスクリプトと同じく既定は自動です：Windows 用のビルド済み `telepy-carrier`（チェックサム確認済み、ランチャーの隣に `telepy-<id>-ws.exe` として置きます）がまず SSH ポートを試し、ふさがれていれば Web ポートを使います。Web ポートのみのコマンドは Web ポートだけを、SSH ポートのみのコマンドはヘルパーを取得しません。
 
 ### 管理者かどうか
 
@@ -396,7 +396,7 @@ dbclient（自前の `-K 30`）と内蔵クライアント（プローブ 1 回�
 | デバイス情報、LAN スキャン | スクリプトは POSIX / BusyBox 互換です。`ip` に `-o` がなければ `ifconfig` を使い、`getent` がなければ名前解決はしません |
 | サービス名の変更、接続方法の切り替え | procd で使えます（`/etc/init.d/telepy-<id>`、ワンコマンド追加と同じ形）。調査と削除にも対応しています |
 | リモートデスクトップ / ブラウザー | デバイスの sshd の direct-tcpip を通ります。Dropbear は既定で許可しています |
-| Windows ネイティブ | 1 行のコマンド（PowerShell、SSH のポートのみ）か「ステップごとに設定」 |
+| Windows ネイティブ | 1 行のコマンド（PowerShell。自動、Web ポート、SSH ポート）か「ステップごとに設定」 |
 
 Telepy が代わりに回避している Dropbear の制限がもう 1 つあります。9000 バイトを超える exec コマンドを受け付けないことです。
 
@@ -443,7 +443,7 @@ Telepy の調査・削除スクリプトは約 25 KB あるので、長いスク
 
 ## 9. 既知の制限
 
-- **Windows**：今のところローカル アカウントのみです。ドメインや Entra のアカウントは説明を出して止まります（「ステップごとに設定」を使ってください）。SSH のポートのみで、Windows デバイスにはまだ Web ポート用のヘルパーがありません。通常のウィンドウで SSH 経由で実行した追加では、トンネルはその SSH ログインが終わるまでしか続かず、PC にサインインしたときに再び始まります。起動時のタスクは、起動してトンネルを張るところまで検証済みで、実際の再起動後はまだです。サービス名の変更とデバイス上のインストール表示は、Windows デバイスではまだ使えません。
+- **Windows**：今のところローカル アカウントのみです。ドメインや Entra のアカウントは説明を出して止まります（「ステップごとに設定」を使ってください）。通常のウィンドウで SSH 経由で実行した追加では、トンネルはその SSH ログインが終わるまでしか続かず、PC にサインインしたときに再び始まります。起動時のタスクは、起動してトンネルを張るところまで検証済みで、実際の再起動後はまだです。デバイス上のインストール表示は Windows でもトンネルを動かしているものを一覧しますが、そこで名前の変更や整理はしません。接続方法の切り替えとデバイス上のヘルパーの更新は、Windows デバイスではまだ使えません。
 - **dbclient の known_hosts**：ホスト名だけで比較するため、1 つのホスト名に同じ種類の鍵を 2 つ持てません。`UserKnownHostsFile` も `HostKeyAlias` もありません。`dropbearconvert` がない場合（標準の OpenWrt にはありません）、クライアントを切り替えるときに鍵を変換できません。
 - **互換モード**：回避策であって修正ではありません。SSH のハートビートが無効なので、切断の検知が遅れます。
 - **root でない OpenWrt**：`/etc/dropbear/*_host_key` を読めず、`/etc/ssh/*.pub` も ssh-keyscan もなければ、ホスト鍵の取得元がありません。スクリプトは止まって説明します。
@@ -459,7 +459,7 @@ Telepy の調査・削除スクリプトは約 25 KB あるので、長いスク
 - **GL.iNet GL-AR750S**（OpenWrt 22.03.4、MIPS、OpenSSH クライアント、Dropbear サーバー）：`--check` が通り、ppoll の問題を実機で再現しました。互換モードで最後まで追加して検証に成功し、その後きれいにアンインストールできました。
 - **GL.iNet GL-MT3000**（aarch64、OpenSSH クライアント、Dropbear 2024.86）：`--check` が通り、キープアライブは通常どおりでした。事前チェックのみで、追加はしていません。
 - **Alpine 3.20**（ash、Dropbear サーバー、OpenSSH クライアント、procd なし）：バックグラウンドのループと crond の `@reboot` として追加し、検証に成功しました。アンインストールでプロセスと crontab の行が消えました。
-- **Windows Server 2025**（GitHub の windows-2025 ランナー、Windows PowerShell 5.1、OpenSSH for Windows 9.5）、2026-12-21：標準アカウントが SSH 経由で追加（Run の値。隣の別のスタートアップ項目は残る）。OpenSSH Server を停止・無効にした状態で、管理者の追加は端末なしで止まり、`n` で止まり、`y` でサーバーを起動して起動時のタスクと `administrators_authorized_keys` で追加。最初の 2 回のあともコマンドは未使用のまま。トンネルを削除するとタスク、起動スクリプト、その ssh が消えました。
+- **Windows Server 2025**（GitHub の windows-2025 ランナー、Windows PowerShell 5.1、OpenSSH for Windows 9.5）、2026-12-21：標準アカウントが SSH 経由で追加（Run の値。隣の別のスタートアップ項目は残る）。OpenSSH Server を停止・無効にした状態で、管理者の追加は端末なしで止まり、`n` で止まり、`y` でサーバーを起動して起動時のタスクと `administrators_authorized_keys` で追加。最初の 2 回のあともコマンドは未使用のまま。トンネルを削除するとタスク、起動スクリプト、その ssh と `telepy-carrier` が消えました。Web ポートのみの追加は SSH ポートに触れずに `telepy-carrier` 経由で接続しました。
 - **SSH サーバーのない Debian 13**（Docker）、2026-12-21：配信されたスクリプトは端末なしでも `n` でも止まり、何もインストールせずコマンドも未使用のまま。`y` では OpenSSH をインストールして起動し、追加は検証まで通りました。
 - **dbclient だけの標準 OpenWrt 23.05.5**（Docker）、2026-12-21：`--client dbclient` での参加が、russh 0.66.2 のゲートウェイで検証済みまで進みました（SSH ポートが先で、Web ポートのヘルパーが二つ目の道）。同じ dbclient は、russh 0.64.1 のゲートウェイでは鍵交換の途中で切断されました。
 

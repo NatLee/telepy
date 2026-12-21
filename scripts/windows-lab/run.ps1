@@ -685,8 +685,10 @@ Set-Content -Encoding ASCII "$HOME\scp-notes.ps1" "scp -i $HOME\.ssh\id_ed25519 
 # runneradmin with OpenSSH Server stopped: no terminal → stops, "n" → stops, "y" → installs and joins (a boot task,
 # administrators_authorized_keys). Answering needs a real terminal: a second sshd (service sshd_lab2, 127.0.0.1:2222
 # only) gives ssh -tt a ConPTY.
-function NewJoin([string]$Name) {
-    $j = Api Post '/api/reverse/join' @{ name = $Name }
+function NewJoin([string]$Name, [string]$Transport = '') {
+    $b = @{ name = $Name }
+    if ($Transport) { $b.transport = $Transport }
+    $j = Api Post '/api/reverse/join' $b
     Must ($j.command_windows -match '-Token tpj_') "no Windows command: $($j | ConvertTo-Json -Compress)"
     $j
 }
@@ -748,6 +750,21 @@ Step 'Join (Windows): a plain account over SSH, the whole join (Run key)' {
     $script:JoinDevId = (Api Get "/api/reverse/join/$($j.id)").tunnel_id
     "tunnel $($script:JoinDevId); Run key: $run"
     ($r.Text -split "`n" | Select-Object -Last 12) -join "`n"
+}
+
+Step 'Join (Windows): the web port only (websocket) through telepy-carrier, a plain account' {
+    $j = NewJoin 'win-join-ws' 'websocket'
+    $r = RunLineAsDev $j.command_windows "$Logs\join-ws.log"
+    # tpdev 的金鑰前面已經註冊過：這是同一條通道重新加入（名稱沿用）。/ tpdev's key is registered already: this rejoins
+    # the same tunnel (its name kept).
+    Must ($r.Code -eq 0 -and $r.Text -match "Done: '[^']+' is connected") "exit $($r.Code):`n$($r.Text)"
+    Must ($r.Text -match 'transport: the web port \(ws' -and $r.Text -match 'carrier: telepy-carrier .*checksum verified') "no word about the web port and the carrier:`n$($r.Text)"
+    $car = AsDev '(Get-ChildItem "$env:USERPROFILE\.ssh" -Filter "telepy-*-ws.exe" | Select-Object -First 1).FullName'
+    Must ([bool]$car) "no carrier next to the launcher:`n$($r.Text)"
+    $l = AsDev "Get-Content (Join-Path `$env:USERPROFILE '.ssh\$([IO.Path]::GetFileName($car) -replace '-ws\.exe$', '.ps1')') -Raw"
+    Must ($l -match 'ProxyCommand=' -and $l -notmatch '--tcp') "the launcher does not go through the carrier (web port only):`n$l"
+    "carrier: $car"
+    ($r.Text -split "`n" | Select-Object -Last 14) -join "`n"
 }
 
 Step 'Join (Windows): second sshd for answering on a terminal, OpenSSH Server stopped' -Critical {
@@ -868,6 +885,10 @@ Step 'Device install (Windows): the survey lists an administrator''s join (boot 
     Must (-not (@($v.parts) | Where-Object { $_.kind -eq 'service' -and -not $_.private })) "a service not named after the install id:`n$seen"
     Must ($v.rename.blocker -eq 'nothing_to_rename') "rename: $($v.rename.blocker)`n$seen"
     Must ($v.tidy.blocker -eq 'nothing_extra') "tidy: $($v.tidy.blocker)`n$seen"
+    # 自動方式的加入也裝了 carrier（伺服器有 Windows 的版本）：盤點列成這條通道自己的。/ The automatic join installed
+    # the carrier too (the server has a Windows build): the survey lists it as the tunnel's own.
+    $script:AdminCarrier = (@($v.parts) | Where-Object { $_.what -eq 'carrier' -and $_.private } | Select-Object -First 1).name
+    Must ([bool]$script:AdminCarrier) "the join's carrier is not listed:`n$seen"
     "install id $($v.install_id); rename $($v.rename.blocker); tidy $($v.tidy.blocker); switch $($v.switch.blocker)`n$seen"
 }
 
@@ -882,6 +903,15 @@ Step 'Join (Windows): deleting the administrator''s tunnel removes its task and 
         if (-not (Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'telepy-\w+\.ps1|-NR 0:127\.0\.0\.1:' })) { 'none' }
     } | Out-Null
     Must (-not (Get-ScheduledTask -TaskPath '\Telepy\' -ErrorAction SilentlyContinue)) 'a Telepy task is left'
+    if ($script:AdminCarrier) {
+        WaitFor 'the carrier to be removed' 30 { if (-not (Test-Path -LiteralPath $script:AdminCarrier)) { 'gone' } } | Out-Null
+        $stem = [IO.Path]::GetFileNameWithoutExtension($script:AdminCarrier)
+        WaitFor 'its renamed copy and the sign-in clean-up value to go' 30 {
+            $copies = @(Get-ChildItem -LiteralPath (Split-Path -Parent $script:AdminCarrier) -Filter "$stem.old-*.exe" -ErrorAction SilentlyContinue)
+            $ro = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -ErrorAction SilentlyContinue).PSObject.Properties | Where-Object Name -like 'Telepy cleanup *'
+            if (-not $copies -and -not $ro) { 'clean' }
+        } | Out-Null
+    }
     $seen
 }
 

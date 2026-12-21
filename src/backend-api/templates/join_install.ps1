@@ -15,7 +15,9 @@
 #   2. when something is missing, says what, why and the exact commands, and asks before running them (-Yes: no
 #      question; no terminal to ask: it stops and prints them). Installing needs an administrator: Windows asks (UAC)
 #   3. reads this machine's SSH host keys and checks each with a strict handshake
-#   4. checks that Telepy's gateway answers and pins its host keys - all before the token is used
+#   4. checks that Telepy's gateway answers and pins its host keys - all before the token is used. Unless the command
+#      asks for the SSH port only, it also fetches telepy-carrier (checksum checked) for the web port: automatic = the
+#      SSH port first, else the web port, on every connection (ssh's ProxyCommand, ~\.ssh\telepy-<id>-ws.exe)
 #   5. creates the tunnel key (~\.ssh\telepy_tunnel_ed25519) if there is none, and registers it with the token
 #   6. adds Telepy's service key where Windows' sshd reads this account's keys: an administrator's go to
 #      %ProgramData%\ssh\administrators_authorized_keys (Windows asks for permission when the window is not elevated)
@@ -247,6 +249,58 @@ function Get-HostKeyAlgorithms([string]$Key) {
     return $t
 }
 # The same for a remote host (the gateway): $true when an SSH server answers within 10 s.
+# telepy-carrier for the web port: the prebuilt Windows build from this Telepy, its sha256 checked against what Telepy
+# publishes, then run once with --version. Returns the file in $tmp, or $null with $script:CarrierWhy saying why.
+function Get-Carrier {
+    $arch = [string]$env:PROCESSOR_ARCHITECTURE
+    if ($env:PROCESSOR_ARCHITEW6432) { $arch = [string]$env:PROCESSOR_ARCHITEW6432 }
+    # Windows on ARM runs x64 programs (Windows 11); --version below proves it either way.
+    if ($arch -notin 'AMD64', 'ARM64') { $script:CarrierWhy = "Telepy builds no telepy-carrier for $arch Windows"; return $null }
+    $t = 'x86_64-pc-windows-msvc'
+    $st = Http 'GET' "/api/join/carrier/$t/sha256"
+    if ($st -ne 200) { $script:CarrierWhy = "Telepy has no telepy-carrier for $t ($(Value 'ERROR'))"; return $null }
+    $want = ([string](Value 'SHA256')).ToLowerInvariant(); $ver = Value 'VERSION'
+    $exe = Join-Path $tmp 'telepy-carrier.exe'
+    try { Invoke-WebRequest -UseBasicParsing -Uri "$TelepyUrl/api/join/carrier/$t" -OutFile $exe -TimeoutSec 120 } catch {
+        $script:CarrierWhy = "cannot download telepy-carrier from Telepy ($($_.Exception.Message))"; return $null
+    }
+    $got = ''
+    try { $got = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant() } catch { }
+    if (-not $want -or $got -ne $want) { $script:CarrierWhy = 'the downloaded telepy-carrier does not match the checksum Telepy published'; return $null }
+    $r = Run-Native $exe @('--version') 30
+    if ($r.Code -ne 0) { $script:CarrierWhy = "the downloaded telepy-carrier does not run here ($(($r.Err + $r.Out).Trim()))"; return $null }
+    $script:CarrierDesc = "telepy-carrier $ver ($t, checksum verified)"
+    return $exe
+}
+# Put the carrier at $Dest. Windows renames a running program (a rejoin's tunnel still using the old one) but will not
+# delete or overwrite it: the new one is staged next to it first, the old one renamed in the same folder (a rename,
+# never a copy to another drive), the new one put in place - the old one back if that fails - and old copies deleted
+# once nothing runs them.
+function Install-Carrier([string]$From, [string]$Dest) {
+    $dir = Split-Path -Parent $Dest
+    $stem = [IO.Path]::GetFileNameWithoutExtension($Dest)
+    $new = Join-Path $dir "$stem.new.exe"
+    Copy-Item -LiteralPath $From -Destination $new -Force -ErrorAction Stop
+    $old = $null
+    if (Test-Path -LiteralPath $Dest) {
+        $old = Join-Path $dir ("$stem.old-" + [guid]::NewGuid().ToString('N').Substring(0, 8) + '.exe')
+        Rename-Item -LiteralPath $Dest -NewName (Split-Path -Leaf $old) -ErrorAction Stop
+    }
+    try { Rename-Item -LiteralPath $new -NewName (Split-Path -Leaf $Dest) -ErrorAction Stop } catch {
+        if ($old) { Rename-Item -LiteralPath $old -NewName (Split-Path -Leaf $Dest) -ErrorAction SilentlyContinue }
+        throw
+    }
+    Get-ChildItem -LiteralPath $dir -Filter "$stem.old-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+# ssh's ProxyCommand for the carrier at $Exe. Windows' ssh runs it without a shell: forward slashes, % doubled (ssh
+# expands %-tokens there), quoted when the path has a space. Automatic = --tcp: the carrier tries the SSH port first.
+function Proxy-Command([string]$Exe) {
+    $p = ($Exe -replace '\\', '/') -replace '%', '%%'
+    if ($p -match ' ') { $p = '"' + $p + '"' }
+    $a = $p
+    if ($script:Transport -ne 'websocket') { $a += " --tcp ${gwHost}:$gwPort" }
+    return "$a $($wsUrl -replace '%', '%%')"
+}
 function Test-Remote([string]$HostName, [int]$Port) {
     $c = New-Object System.Net.Sockets.TcpClient
     try {
@@ -326,6 +380,8 @@ function Invoke-TelepyJoin {
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 } catch { }
 
     # The command first, before anything is changed or asked: still valid, and a way Windows devices can use.
+    # How it connects: auto (the SSH port first, else the web port through telepy-carrier), ssh, or websocket only.
+    $script:Transport = 'auto'
     if (-not $Check) {
         $st = Http 'GET' "/api/join/$Token/status"
         if ($st -ne 200) {
@@ -334,9 +390,8 @@ function Invoke-TelepyJoin {
             Die $err
         }
         if ((Value 'PHASE') -ne 'waiting') { Die 'This join command was already used. Create a new one in Telepy.' }
-        if ((Value 'TRANSPORT') -eq 'websocket') {
-            Die 'this command asks for the web port only, and Windows devices use the SSH port for now. Create a new command in Telepy (automatic, or the SSH port).'
-        }
+        $tr = Value 'TRANSPORT'
+        if ($tr -in 'auto', 'ssh', 'websocket') { $script:Transport = $tr }
     }
 
     # ---------------------------------------------------------------------------------------------------------------
@@ -493,10 +548,37 @@ function Invoke-TelepyJoin {
         $gwKeys = Values 'HOST_KEY'
         if (-not $gwHost -or -not $gwPort -or -not $gwUser) { Die 'Telepy did not say where its gateway is' }
         if (-not $gwAlias) { $gwAlias = "telepy-$gwHost-$gwPort" }
-        if (-not (Test-Remote $gwHost ([int]$gwPort))) {
-            Die "Telepy's gateway at ${gwHost}:$gwPort does not answer from here. Outbound TCP to that port must be allowed (Windows devices cannot use the web port yet)."
+        $wsUrl = Value 'WS_URL'
+        # The site's User-Agent for the web port, %XX-encoded (safe unquoted); anything else is ignored.
+        $carrierUa = [string](Value 'CARRIER_UA')
+        if ($carrierUa -match '[^A-Za-z0-9%._~/:+,=-]') { Warn 'ignoring an unexpected User-Agent from Telepy'; $carrierUa = '' }
+        if ($carrierUa) { $env:TELEPY_USER_AGENT = $carrierUa }
+        $portOpen = $false
+        if ($script:Transport -ne 'websocket') { $portOpen = Test-Remote $gwHost ([int]$gwPort) }
+        $carrier = $null
+        $script:CarrierWhy = ''; $script:CarrierDesc = ''
+        if ($script:Transport -ne 'ssh') {
+            if ($wsUrl -notmatch '^wss?://[^\s"'']+$') { $script:CarrierWhy = 'Telepy sent no web-port address' }
+            else {
+                # A failure here is a reason, never the end of an automatic join (the SSH port may still do).
+                try { $carrier = Get-Carrier } catch { $carrier = $null; $script:CarrierWhy = ([string]$_.Exception.Message) -replace '^TELEPY-STOP ', '' }
+            }
         }
-        Note "gateway: ${gwHost}:$gwPort answers"
+        if ($script:Transport -eq 'websocket') {
+            if (-not $carrier) { Die "this command asks for the web port only, and $($script:CarrierWhy). Create a new command in Telepy (automatic, or the SSH port)." }
+            Note "transport: the web port ($wsUrl); carrier: $($script:CarrierDesc)"
+        } elseif ($carrier) {
+            Note "transport: automatic, the SSH port ${gwHost}:$gwPort first, else the web port ($wsUrl); carrier: $($script:CarrierDesc)"
+            if (-not $portOpen) { Note "the SSH port ${gwHost}:$gwPort does not answer from here: the tunnel goes through the web port" }
+        } else {
+            if ($script:Transport -eq 'auto') { Note "transport: the SSH port only ($($script:CarrierWhy))" }
+            if (-not $portOpen) {
+                Die "Telepy's gateway at ${gwHost}:$gwPort does not answer from here, and the web port cannot be used ($($script:CarrierWhy)). Outbound TCP to that port must be allowed."
+            }
+            Note "gateway: ${gwHost}:$gwPort answers"
+        }
+        $viaProxy = @()
+        if ($carrier) { $viaProxy = @('-o', "ProxyCommand=$(Proxy-Command $carrier)") }
 
         $userSsh = Join-Path $env:USERPROFILE '.ssh'
         New-Item -ItemType Directory -Force -Path $userSsh | Out-Null
@@ -505,13 +587,13 @@ function Invoke-TelepyJoin {
             # Checked against a temporary file; the real one is written after the registration.
             $probeKh = Join-Path $tmp 'gateway_known_hosts'
             [IO.File]::WriteAllText($probeKh, ((@($gwKeys | ForEach-Object { "$gwAlias $_" }) -join "`n") + "`n"), [Text.Encoding]::ASCII)
-            $r = Run-Native $ssh @('-F', 'none', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', "UserKnownHostsFile=$(Ssh-Path $probeKh)", '-o', "HostKeyAlias=$gwAlias",
+            $r = Run-Native $ssh (@('-F', 'none') + $viaProxy + @('-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', "UserKnownHostsFile=$(Ssh-Path $probeKh)", '-o', "HostKeyAlias=$gwAlias",
                 '-o', 'PubkeyAuthentication=no', '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no', '-o', 'GSSAPIAuthentication=no', '-o', 'ConnectTimeout=15',
-                '-p', $gwPort, "$gwUser@$gwHost", 'exit') 40
+                '-p', $gwPort, "$gwUser@$gwHost", 'exit')) 40
             if ($r.Err -match 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED') { Die "the server at ${gwHost}:$gwPort is not Telepy's gateway (its host key differs from the one Telepy published)" }
             # Refused only after the key exchange (no way to log in was offered) = the gateway is reachable and real.
             if ($r.Err -notmatch 'Permission denied|No more authentication methods') {
-                Die "an SSH handshake with Telepy's gateway at ${gwHost}:$gwPort did not complete: $(($r.Err -split "`r?`n" | Where-Object { $_ } | Select-Object -Last 1)). Outbound TCP to that port must be allowed (Windows devices cannot use the web port yet)."
+                Die "an SSH handshake with Telepy's gateway at ${gwHost}:$gwPort did not complete: $(($r.Err -split "`r?`n" | Where-Object { $_ } | Select-Object -Last 1)). $(if ($carrier) { "Neither the SSH port nor the web port ($wsUrl) got through" } else { 'Outbound TCP to that port must be allowed' })."
             }
             Note "gateway host key: verified by a handshake (pinned once registered)"
         } else {
@@ -619,8 +701,9 @@ function Invoke-TelepyJoin {
         $facts = [ordered]@{
             shell = $psDesc; os = $osName; arch = [string]$env:PROCESSOR_ARCHITECTURE; http = 'Invoke-WebRequest'
             client = $clientVer; server = $serverDesc; init = $serviceDesc; keepalive = 'ssh'; key_format = 'openssh'
-            authorized_keys = $authKeys; ssh_host = '127.0.0.1'; transport = 'ssh'
+            authorized_keys = $authKeys; ssh_host = '127.0.0.1'; transport = 'ssh'; carrier = 'none'
         }
+        if ($carrier) { $facts.transport = $script:Transport; $facts.carrier = 'binary x86_64-pc-windows-msvc' }
         $reg = [ordered]@{
             public_key = $pubLine; host_keys = [string[]]$hostKeys.ToArray(); username = $me; ssh_port = $port
             hostname = [string]$env:COMPUTERNAME; os = $osName; facts = $facts
@@ -692,11 +775,21 @@ function Invoke-TelepyJoin {
             Note "gateway host keys: pinned in $knownHosts"
         }
         $launcher = Join-Path $userSsh "telepy-$installId.ps1"
+        # The carrier next to the launcher, named after the install id (the delete removes it with the rest).
+        $carrierExe = Join-Path $userSsh "telepy-$installId-ws.exe"
+        $viaProxy = @()
+        if ($carrier) {
+            Install-Carrier $carrier $carrierExe
+            # An -Uninstall before this rejoin may have left Windows a sign-in clean-up of this very file: no longer.
+            Remove-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name "Telepy cleanup $installId" -ErrorAction SilentlyContinue
+            $viaProxy = @('-o', "ProxyCommand=$(Proxy-Command $carrierExe)")
+            Note "carrier: $carrierExe"
+        }
         $kind = 'runkey'
         if ($script:Elevated) { $kind = 'task' }
-        $sshArgs = Join-Args @('-F', 'none', '-i', $key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30',
+        $sshArgs = Join-Args (@('-F', 'none') + $viaProxy + @('-i', $key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=30',
             '-o', 'ServerAliveCountMax=3', '-o', 'StrictHostKeyChecking=yes', '-o', "UserKnownHostsFile=$(Ssh-Path $knownHosts)", '-o', "HostKeyAlias=$gwAlias",
-            '-E', (Join-Path $userSsh "telepy-$installId.log"), '-p', $gwPort, '-NR', "0:127.0.0.1:$port", "$gwUser-$installId@$gwHost")
+            '-E', (Join-Path $userSsh "telepy-$installId.log"), '-p', $gwPort, '-NR', "0:127.0.0.1:$port", "$gwUser-$installId@$gwHost"))
         $taskName = "\Telepy\telepy-$installId"
         $runName = "Telepy tunnel $installId"
         $launch = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$launcher`""
@@ -714,6 +807,8 @@ param([switch]`$Uninstall)
 `$Log = '$((Join-Path $userSsh "telepy-$installId.log") -replace "'", "''")'
 `$Task = '$taskName'
 `$RunName = '$runName'
+`$Carrier = '$($carrierExe -replace "'", "''")'
+$(if ($carrier -and $carrierUa) { "`$env:TELEPY_USER_AGENT = '$carrierUa'" })
 function Read-Pids { try { @(([IO.File]::ReadAllText(`$PidFile)).Trim() -split '\s+') } catch { @() } }
 function Stop-Recorded([string]`$Id, [string]`$Ticks) {
     try { `$p = Get-Process -Id ([int]`$Id) -ErrorAction Stop; if (`$p.StartTime.Ticks -eq [long]`$Ticks) { Stop-Process -Id `$p.Id -Force -ErrorAction Stop } } catch { }
@@ -730,6 +825,25 @@ if (`$Uninstall) {
         if (`$LASTEXITCODE -ne 0) { Write-Host "the task `$Task starts at boot and only an administrator can remove it: schtasks /Delete /TN `$Task /F (as administrator)" }
     }
     Remove-Item -LiteralPath `$Log -Force -ErrorAction SilentlyContinue
+    # The carrier and any old copies of it: deleted once the ssh using them has ended (up to 5 s).
+    `$stem = [IO.Path]::GetFileNameWithoutExtension(`$Carrier)
+    `$copies = { @(Get-ChildItem -LiteralPath (Split-Path -Parent `$Carrier) -ErrorAction SilentlyContinue | Where-Object { `$_.Name -eq "`$stem.exe" -or `$_.Name -like "`$stem.old-*.exe" -or `$_.Name -eq "`$stem.new.exe" }) }
+    for (`$i = 0; `$i -lt 10; `$i++) {
+        `$left = & `$copies
+        if (-not `$left) { break }
+        `$left | Remove-Item -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 500
+    }
+    `$left = & `$copies
+    if (`$left) {
+        # Still in use: Windows deletes them at the next sign-in (RunOnce runs once and removes its own value).
+        # One wildcard for the carrier and its copies (a RunOnce command may be 260 characters at most).
+        `$del = 'cmd.exe /c del /f /q "' + (Join-Path (Split-Path -Parent `$Carrier) "`$stem*.exe") + '"'
+        `$ro = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+        if (-not (Test-Path -LiteralPath `$ro)) { New-Item -Path `$ro -Force | Out-Null }
+        Set-ItemProperty -LiteralPath `$ro -Name "Telepy cleanup $installId" -Value `$del -ErrorAction SilentlyContinue
+        Write-Host "still in use; Windows deletes it at the next sign-in: `$Carrier"
+    }
     Remove-Item -LiteralPath `$MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
     Write-Host 'Telepy tunnel $installId removed.'
     return
@@ -743,6 +857,8 @@ if (`$old.Count -ge 2 -and `$old[0] -ne "`$PID") { Stop-Recorded `$old[0] `$old[
 [IO.File]::WriteAllText(`$PidFile, "`$PID `$(`$me.StartTime.Ticks) 0 0", [Text.Encoding]::ASCII)
 while (`$true) {
     Remove-Item -LiteralPath `$Log -Force -ErrorAction SilentlyContinue
+    # Old carriers a rejoin renamed while they were still running: free now that their ssh has been stopped.
+    Get-ChildItem -LiteralPath (Split-Path -Parent `$Carrier) -Filter "`$([IO.Path]::GetFileNameWithoutExtension(`$Carrier)).old-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
     `$psi = New-Object System.Diagnostics.ProcessStartInfo `$Ssh, `$SshArgs
     `$psi.UseShellExecute = `$false
     `$psi.CreateNoWindow = `$false
@@ -751,6 +867,7 @@ while (`$true) {
         [IO.File]::WriteAllText(`$PidFile, "`$PID `$(`$me.StartTime.Ticks) `$(`$p.Id) `$(`$p.StartTime.Ticks)", [Text.Encoding]::ASCII)
         while (-not `$p.HasExited) {
             Start-Sleep -Seconds 5
+            Get-ChildItem -LiteralPath (Split-Path -Parent `$Carrier) -Filter "`$([IO.Path]::GetFileNameWithoutExtension(`$Carrier)).old-*.exe" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
             `$now = Read-Pids
             if (`$now.Count -lt 1 -or `$now[0] -ne "`$PID") { try { `$p.Kill() } catch { }; return }
         }

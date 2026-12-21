@@ -195,7 +195,7 @@ Windows 10 1809 以上、Windows Server 2019 以上有自己的指令。在「�
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor 3072; & ([scriptblock]::Create((irm -UseBasicParsing '<telepy>/api/join/install.ps1'))) -Token tpj_…"
 ```
 
-它走的步驟跟 Linux 的腳本一樣，用的是 Windows 內建的 OpenSSH（`C:\Windows\System32\OpenSSH`），Telepy 真的透過通道登入之後才說完成。通道目前只走 SSH 的 port。
+它走的步驟跟 Linux 的腳本一樣，用的是 Windows 內建的 OpenSSH（`C:\Windows\System32\OpenSSH`），Telepy 真的透過通道登入之後才說完成。跟 Linux 的腳本一樣，預設是自動方式：Windows 版的預編 `telepy-carrier`（檢查過 checksum，放在啟動腳本旁邊，叫 `telepy-<id>-ws.exe`）先試 SSH 連接埠，被擋時改走網頁 port。只走網頁 port 的指令就只用網頁 port；只走 SSH 連接埠的指令不下載小幫手。
 
 ### 管理員或一般帳號
 
@@ -396,7 +396,7 @@ dbclient（有自己的 `-K 30`）和內建 client（只探一次、計時器是
 | 裝置狀況、區網掃描 | 腳本相容 POSIX / BusyBox。`ip` 沒有 `-o` 時改用 `ifconfig`；沒有 `getent` 就不解析名稱 |
 | 替服務改名、切換連線方式 | procd 可以（`/etc/init.d/telepy-<代號>`，跟一行指令裝的一樣）。盤點和刪除也都可以 |
 | 遠端桌面 / 瀏覽器 | 走裝置 sshd 的 direct-tcpip，Dropbear 預設允許 |
-| Windows 原生 | 一行指令（PowerShell，只走 SSH 的 port）或「逐步設定」 |
+| Windows 原生 | 一行指令（PowerShell；自動、網頁 port 或 SSH 連接埠）或「逐步設定」 |
 
 還有一個 Dropbear 的限制，Telepy 已經替你繞過去了：它不接受超過 9000 bytes 的 exec 指令。
 
@@ -443,7 +443,7 @@ Telepy 的盤點與刪除腳本大約 25 KB，所以長腳本會分段寫進裝�
 
 ## 九、已知限制
 
-- **Windows**：目前只支援本機帳號，網域或 Entra 帳號會停下來說明（請用「逐步設定」）。只走 SSH 的 port，Windows 裝置還沒有網頁 port 的小幫手。在一般視窗經 SSH 執行的加入，通道只撐到那個 SSH 登入結束；之後你在電腦上登入時會再啟動。開機啟動的工作排程測過能啟動並帶起通道，還沒在真的重開機之後驗證。改服務名稱和裝置上的安裝檢視，Windows 裝置還沒有。
+- **Windows**：目前只支援本機帳號，網域或 Entra 帳號會停下來說明（請用「逐步設定」）。在一般視窗經 SSH 執行的加入，通道只撐到那個 SSH 登入結束；之後你在電腦上登入時會再啟動。開機啟動的工作排程測過能啟動並帶起通道，還沒在真的重開機之後驗證。裝置上的安裝檢視在 Windows 也會列出是什麼在跑這條通道，但在那裡不會改名或整理；換連線方式、更新裝置上的小幫手，Windows 裝置還沒有。
 - **dbclient 的 known_hosts**：只比主機名稱，所以同一個主機名稱不能有兩把同類型的金鑰，也沒有 `UserKnownHostsFile` 或 `HostKeyAlias`。沒有 `dropbearconvert` 時（原廠 OpenWrt 就沒有），換 client 時金鑰無法互轉。
 - **相容模式**：是繞道，不是修好。SSH 心跳關閉，斷線發現得慢。
 - **非 root 的 OpenWrt**：讀不到 `/etc/dropbear/*_host_key`，又沒有 `/etc/ssh/*.pub` 和 ssh-keyscan 時，主機金鑰沒有來源，腳本會停下來說明。
@@ -459,7 +459,7 @@ Telepy 的盤點與刪除腳本大約 25 KB，所以長腳本會分段寫進裝�
 - **GL.iNet GL-AR750S**（OpenWrt 22.03.4、MIPS、OpenSSH client、Dropbear 伺服器）：`--check` 通過，在真機上重現了 ppoll 問題；以相容模式完整加入並驗證成功，之後也乾淨的移除。
 - **GL.iNet GL-MT3000**（aarch64、OpenSSH client、Dropbear 2024.86）：`--check` 通過，keepalive 正常。只做預檢，沒有加入。
 - **Alpine 3.20**（ash、Dropbear 伺服器、OpenSSH client、沒有 procd）：以背景迴圈加 crond 的 `@reboot` 加入並驗證成功；移除後程序與 crontab 那一行都不見了。
-- **Windows Server 2025**（GitHub 的 windows-2025 runner，Windows PowerShell 5.1，OpenSSH for Windows 9.5），2026-12-21：一般帳號經 SSH 加入（Run 值；旁邊別的啟動項目保留）。OpenSSH Server 停用時，管理員的加入在沒有終端機時停下、答 `n` 停下，答 `y` 則啟動伺服器，裝成開機工作排程並用 `administrators_authorized_keys` 加入；前兩次之後指令都還沒用掉。刪通道會移除工作排程、啟動器和它的 ssh。
+- **Windows Server 2025**（GitHub 的 windows-2025 runner，Windows PowerShell 5.1，OpenSSH for Windows 9.5），2026-12-21：一般帳號經 SSH 加入（Run 值；旁邊別的啟動項目保留）。OpenSSH Server 停用時，管理員的加入在沒有終端機時停下、答 `n` 停下，答 `y` 則啟動伺服器，裝成開機工作排程並用 `administrators_authorized_keys` 加入；前兩次之後指令都還沒用掉。刪通道會移除工作排程、啟動器、它的 ssh 和 `telepy-carrier`。只走網頁 port 的加入經由 `telepy-carrier` 連上，完全沒碰 SSH 連接埠。
 - **沒有 SSH 伺服器的 Debian 13**（Docker），2026-12-21：伺服器提供的腳本在沒有終端機時、答 `n` 時都停下，什麼都沒裝、指令也沒用掉；答 `y` 就裝好並啟動 OpenSSH，加入通過驗證。
 - **只有 dbclient 的原廠 OpenWrt 23.05.5**（Docker），2026-12-21：加 `--client dbclient` 的加入在 russh 0.66.2 的 gateway 上一路走到驗證成功，先走 SSH 連接埠，網頁連接埠的小幫手當第二條路；同一個 dbclient 遇到 russh 0.64.1 的 gateway，則在金鑰交換時被斷線。
 
