@@ -1691,7 +1691,7 @@ main() {
         "$(jstr "$SERVICE")" "$(jstr "$KEEPALIVE")" "$KEY_FORMAT" "$(jstr "$AUTH_KEYS")" "$(jstr "$SSH_HOST:$SSH_PORT")" "$TRANSPORT_NAME" "$(jstr "$CARRIER_FACT")" "$COMPAT_JSON")
     # The token goes in the body, never in a URL: no proxy, access log or debug log keeps it (it was checked to be
     # [A-Za-z0-9_-] above, so it needs no quoting in JSON).
-    BODY=$(printf '{"token":"%s","public_key":"%s","hostname":"%s","username":"%s","ssh_port":%s,"os":"%s","name":"%s","host_keys":[%s],"facts":%s}' \
+    BODY=$(printf '{"token":"%s","login_tags":true,"public_key":"%s","hostname":"%s","username":"%s","ssh_port":%s,"os":"%s","name":"%s","host_keys":[%s],"facts":%s}' \
         "$TOKEN" "$PUBLIC_KEY" "$HOST_NAME" "$TARGET_USER" "$SSH_PORT" "$OS_INFO" "$NAME" "$HOST_KEYS_JSON" "$FACTS")
     if ! http POST "$TELEPY_URL/api/join/register" "$BODY"; then
         # The request may have arrived and only the answer got lost: never register twice, ask what happened instead.
@@ -1732,6 +1732,9 @@ main() {
         "") INSTALL_ID="tunnel-$TUNNEL_ID" ;;
         *[!a-z0-9]*) die "unexpected answer from Telepy" ;;
     esac
+    # An existing tunnel: the new service logs in with this join's tag, which is how Telepy tells it from the old one.
+    LOGIN_TAG=$(value LOGIN_TAG || true)
+    case "$LOGIN_TAG" in *[!a-z0-9]*) die "unexpected answer from Telepy (login tag)" ;; esac
     say "registered as $TUNNEL_NAME (tunnel #$TUNNEL_ID, install id $INSTALL_ID)"
     SAME_MACHINE_AS=$(value SAME_MACHINE_AS || true)
     if [ -n "$SAME_MACHINE_AS" ]; then
@@ -1847,6 +1850,7 @@ main() {
     ti_set CLIENT "$CLIENT"
     ti_set CLIENT_BIN "$SSH_BIN"
     ti_set GATEWAY_USER "$GATEWAY_USER"
+    [ -z "$LOGIN_TAG" ] || ti_set LOGIN_TAG "$LOGIN_TAG"
     ti_set GATEWAY_HOST "$GATEWAY_HOST"
     ti_set GATEWAY_PORT "$GATEWAY_PORT"
     ti_set HOST_KEY_ALIAS "$ALIAS"

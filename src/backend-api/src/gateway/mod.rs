@@ -145,6 +145,9 @@ struct ConnInfo {
     /// The install id the login name carried (`telepy-<id>`): which install on the device opened this connection.
     /// None = it did not say (services installed earlier, laptops).
     install: Option<String>,
+    /// 登入名稱在代號後帶的加入標記（`telepy-<代號>.<標記>`）：這次加入裝上的服務才有（[`parse_login`]）。
+    /// The join tag after the id (`telepy-<id>.<tag>`): only the service a join just installed has it ([`parse_login`]).
+    tag: Option<String>,
 }
 
 impl ConnInfo {
@@ -544,17 +547,13 @@ impl Gateway {
         self.conns.get(&conn_id).and_then(|c| c.install.clone())
     }
 
-    /// 登入名稱：`telepy`，或 `telepy-<安裝代號>`（`device_install::plan::tagged_user` 產生的）。回傳代號（沒帶 = None）；
-    /// 不是 gateway 的使用者 = Err。/ A login name: `telepy`, or `telepy-<install id>` (made by
-    /// `device_install::plan::tagged_user`). The id (None when absent); Err when it is not the gateway's user.
-    fn login_install(&self, user: &str) -> Result<Option<String>, ()> {
-        if user == self.config.gateway_user {
-            return Ok(None);
-        }
-        match user.strip_prefix(self.config.gateway_user.as_str()).and_then(|rest| rest.strip_prefix('-')) {
-            Some(id) if crate::device_install::names::is_id(id) => Ok(Some(id.to_string())),
-            _ => Err(()),
-        }
+    /// 這條連線登入名稱帶的加入標記（[`parse_login`]）。/ The join tag this connection's login name carried.
+    pub fn tag_of(&self, conn_id: u64) -> Option<String> {
+        self.conns.get(&conn_id).and_then(|c| c.tag.clone())
+    }
+
+    fn login_install(&self, user: &str) -> Option<Login> {
+        parse_login(&self.config.gateway_user, user)
     }
 
     fn tunnel_of(&self, conn_id: u64) -> Option<i64> {
@@ -1117,6 +1116,8 @@ pub struct GatewayHandler {
     offered: Option<String>,
     /// 登入名稱帶的安裝代號。/ The install id the login name carried.
     install: Option<String>,
+    /// 登入名稱帶的加入標記。/ The join tag the login name carried.
+    tag: Option<String>,
     key_desc: String,
     authed: Arc<AtomicBool>,
     /// 開著的招呼 channel → 有沒有要過 pty。/ Open greeting channels → whether a pty was asked for.
@@ -1158,12 +1159,41 @@ impl GatewayHandler {
     }
 }
 
+/// 登入名稱裡的安裝代號與加入標記。/ The install id and join tag of a login name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Login {
+    pub install: Option<String>,
+    pub tag: Option<String>,
+}
+
+/// 登入名稱：`telepy`、`telepy-<安裝代號>`（`device_install::plan::tagged_user` 產生的），或 `telepy-<代號>.<標記>`：
+/// 一行指令加入（重新加入）裝上的服務帶著那次加入的標記，驗證只認帶著它的連線，所以斷了又自己連回來的舊服務不會被
+/// 當成換上的新服務。不是 gateway 的使用者 = None。純函式。
+/// A login name: `telepy`, `telepy-<install id>` (made by `device_install::plan::tagged_user`), or
+/// `telepy-<id>.<tag>`: the service a one-command join (or rejoin) installed carries that join's tag, and the check only
+/// counts a connection with it, so an old service that dropped and reconnected on its own is never taken for its
+/// replacement. None when it is not the gateway's user. Pure.
+pub fn parse_login(gateway_user: &str, user: &str) -> Option<Login> {
+    if user == gateway_user {
+        return Some(Login::default());
+    }
+    let rest = user.strip_prefix(gateway_user).and_then(|rest| rest.strip_prefix('-'))?;
+    let (id, tag) = match rest.split_once('.') {
+        Some((id, tag)) => (id, Some(tag)),
+        None => (rest, None),
+    };
+    if !crate::device_install::names::is_id(id) || tag.is_some_and(|t| !crate::join::is_login_tag(t)) {
+        return None;
+    }
+    Some(Login { install: Some(id.to_string()), tag: tag.map(str::to_string) })
+}
+
 impl Handler for GatewayHandler {
     type Error = anyhow::Error;
 
     async fn auth_publickey_offered(&mut self, user: &str, offer: russh::server::PublicKeyOffer<'_>) -> Result<Auth, Self::Error> {
         let key = offer.public_key;
-        let Ok(install) = self.gw.login_install(user) else {
+        let Some(login) = self.gw.login_install(user) else {
             self.gw.preauth_event("invalid_user", self.peer, format!("Invalid user {user} from {} port {}", self.peer.ip(), self.peer.port())).await;
             return Ok(Auth::reject());
         };
@@ -1171,7 +1201,8 @@ impl Handler for GatewayHandler {
         match self.gw.identify(&bare).await? {
             Some(id) => {
                 self.identity = Some(id);
-                self.install = install;
+                self.install = login.install;
+                self.tag = login.tag;
                 self.offered = Some(bare);
                 self.key_desc = format!("{} {}", alg_label(key), key.fingerprint(HashAlg::Sha256));
                 Ok(Auth::Accept)
@@ -1191,7 +1222,7 @@ impl Handler for GatewayHandler {
     async fn auth_publickey(&mut self, user: &str, verified: russh::server::VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
         let key = verified.public_key;
         // 簽章階段的名稱要跟問金鑰時的一樣（代號不能中途換）。/ The name must be the one the key was offered under.
-        if self.gw.login_install(user) != Ok(self.install.clone()) || self.identity.is_none() {
+        if self.gw.login_install(user) != Some(Login { install: self.install.clone(), tag: self.tag.clone() }) || self.identity.is_none() {
             return Ok(Auth::reject());
         }
         let bare = bare_key(key)?;
@@ -1207,7 +1238,7 @@ impl Handler for GatewayHandler {
         // 認證過了：把「還沒認證」的位置還回去。/ Authenticated: give the unauthenticated slot back.
         self.preauth_slot.take();
         if let Some(id) = &self.identity {
-            self.gw.conns.insert(self.conn_id, ConnInfo { peer: self.peer, identity: id.clone(), since: crate::util::now_db(), transport: self.transport, install: self.install.clone() });
+            self.gw.conns.insert(self.conn_id, ConnInfo { peer: self.peer, identity: id.clone(), since: crate::util::now_db(), transport: self.transport, install: self.install.clone(), tag: self.tag.clone() });
         }
         let tunnel_id = match &self.identity {
             Some(Identity::Tunnel { tunnel_id, .. }) => Some(*tunnel_id),
@@ -1580,7 +1611,7 @@ where
     let authed = Arc::new(AtomicBool::new(false));
     // `live` 在 GatewayHandler::drop 歸還，握手失敗 / 逾時時 handler 也會被 drop。/ Released in GatewayHandler::drop.
     gw.live.fetch_add(1, Ordering::SeqCst);
-    let handler = GatewayHandler { gw: gw.clone(), conn_id, peer, transport, identity: None, offered: None, install: None, key_desc: String::new(), authed: authed.clone(), greetings: HashMap::new(), preauth_slot: Some(preauth_slot) };
+    let handler = GatewayHandler { gw: gw.clone(), conn_id, peer, transport, identity: None, offered: None, install: None, tag: None, key_desc: String::new(), authed: authed.clone(), greetings: HashMap::new(), preauth_slot: Some(preauth_slot) };
     let grace = gw.config.gateway_login_grace;
     // `run_stream` 等的是對方的 SSH 版本那一行：真的 ssh 一連上就送，所以這裡給的時間短（`GATEWAY_BANNER_SECS`），
     // 連上來不講話的連線很快就讓出位置；之後的金鑰交換與認證由下面的 LoginGraceTime 管。
@@ -1653,5 +1684,21 @@ mod transport_tests {
         assert_eq!(Transport::Tcp.via(), "ssh");
         assert_eq!(Transport::WebSocket { tls: true }.via(), "wss");
         assert_eq!(Transport::WebSocket { tls: false }.via(), "ws");
+    }
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+
+    #[test]
+    fn a_login_name_carries_the_install_id_and_a_join_tag() {
+        let ok = |u: &str| parse_login("telepy", u).unwrap_or_default();
+        assert_eq!(ok("telepy"), Login::default());
+        assert_eq!(ok("telepy-k7m2q9xd"), Login { install: Some("k7m2q9xd".into()), tag: None });
+        assert_eq!(ok("telepy-k7m2q9xd.a1b2c3d4"), Login { install: Some("k7m2q9xd".into()), tag: Some("a1b2c3d4".into()) });
+        for bad in ["root", "telepy-", "telepy-K7M2Q9XD", "telepy-k7m2q9xd.", "telepy-k7m2q9xd.short", "telepy-k7m2q9xd.A1B2C3D4", "telepy-k7m2q9xd.a1b2c3d4.x"] {
+            assert!(parse_login("telepy", bad).is_none(), "{bad}");
+        }
     }
 }

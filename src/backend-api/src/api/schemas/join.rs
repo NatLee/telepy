@@ -69,6 +69,8 @@ pub struct JoinCommand {
 #[derive(ToSchema)]
 #[schema(description = "Sent by the install script")]
 pub struct JoinRegistration {
+    /// The script writes the `LOGIN_TAG` it is answered into the new service's login (`GATEWAY_USER-INSTALL_ID.LOGIN_TAG`). Only then does a registration of an existing tunnel get a tag, and only then is its check bound to it
+    pub login_tags: Option<bool>,
     pub public_key: String,
     pub hostname: Option<String>,
     /// Account on the device that Telepy logs in to

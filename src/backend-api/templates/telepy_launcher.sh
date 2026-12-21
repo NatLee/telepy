@@ -31,7 +31,7 @@ if [ "$(id -u 2>/dev/null)" = 0 ]; then
 fi
 
 # --- the settings: one pass over the file, values as they are written (no quoting, nothing expanded) --------
-FORMAT="" INSTALL_ID="" CLIENT="" CLIENT_BIN="" GATEWAY_USER="" GATEWAY_HOST="" GATEWAY_PORT=""
+FORMAT="" INSTALL_ID="" CLIENT="" CLIENT_BIN="" GATEWAY_USER="" LOGIN_TAG="" GATEWAY_HOST="" GATEWAY_PORT=""
 HOST_KEY_ALIAS="" HOST_KEY_CHECK="" KNOWN_HOSTS="" WAY="" WS_URL="" CARRIER="" USER_AGENT="" KEY="" FORWARD=""
 SERVICE="" SERVICE_NAME="" SERVICE_FILE="" KEEPALIVE="" KEEPALIVE_COUNT="" TCP_KEEPALIVE="" PROXY_COMMAND="" PROXY_JUMP=""
 HTTP_PROXY_URL="" DBCLIENT_KNOWN_HOSTS=""
@@ -45,6 +45,7 @@ while IFS= read -r line || [ -n "$line" ]; do
         CLIENT) CLIENT=$val ;;
         CLIENT_BIN) CLIENT_BIN=$val ;;
         GATEWAY_USER) GATEWAY_USER=$val ;;
+        LOGIN_TAG) LOGIN_TAG=$val ;;
         GATEWAY_HOST) GATEWAY_HOST=$val ;;
         GATEWAY_PORT) GATEWAY_PORT=$val ;;
         HOST_KEY_ALIAS) HOST_KEY_ALIAS=$val ;;
@@ -82,8 +83,10 @@ case "$INSTALL_ID" in *[!a-z0-9]*) fail "$CONF: INSTALL_ID is not an install id"
 : "${WAY:=ssh}"
 : "${HOST_KEY_CHECK:=yes}"
 : "${KNOWN_HOSTS:=$DIR/telepy-$INSTALL_ID.known_hosts}"
-# The gateway knows which install opened a connection by this name.
-LOGIN="$GATEWAY_USER-$INSTALL_ID"
+# The gateway knows which install opened a connection by this name; a join adds its tag, so Telepy can tell the
+# service that join installed from an older one still dialling.
+case "$LOGIN_TAG" in *[!a-z0-9]*) fail "$CONF: LOGIN_TAG may only use lowercase letters and digits" ;; esac
+LOGIN="$GATEWAY_USER-$INSTALL_ID${LOGIN_TAG:+.$LOGIN_TAG}"
 
 q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 # A URL without its user:password part, for anything that is shown.

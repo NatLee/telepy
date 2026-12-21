@@ -88,7 +88,18 @@ impl Names {
         // 登入名稱 `<gateway 使用者>-<代號>@`：GATEWAY_USER 不叫 telepy 時，沒有載體的 dbclient 指令列只剩這個帶著代號。
         // The login `<gateway user>-<id>@`: with a GATEWAY_USER other than telepy, it is all a carrier-less dbclient
         // line has of the id.
-        name.contains(&self.base()) || name.contains(&self.launchd_label()) || name.contains(&format!("-{}@", self.id)) || name.ends_with(&format!("\\{}", self.run_value()))
+        // 一次加入裝上的服務在代號後面還帶著那次的標記：`<gateway 使用者>-<代號>.<標記>@`。/ A service a join installed
+        // carries that join's tag after the id: `<gateway user>-<id>.<tag>@`.
+        name.contains(&self.base()) || name.contains(&self.launchd_label()) || name.contains(&format!("-{}@", self.id)) || self.tagged_login_in(name) || name.ends_with(&format!("\\{}", self.run_value()))
+    }
+
+    /// `-<代號>.<加入標記>@` 在不在裡面（標記照 `join::is_login_tag`）。/ Whether `-<id>.<join tag>@` is in it.
+    fn tagged_login_in(&self, name: &str) -> bool {
+        let needle = format!("-{}.", self.id);
+        name.match_indices(&needle).any(|(at, _)| {
+            let rest = name.get(at.saturating_add(needle.len())..).unwrap_or_default();
+            rest.split_once('@').is_some_and(|(tag, _)| crate::join::is_login_tag(tag))
+        })
     }
 }
 
@@ -134,6 +145,8 @@ mod tests {
         assert_eq!((n.ws_py(), n.ws_sh()), ("telepy-k7m2q9xd-ws.py".into(), "telepy-k7m2q9xd-ws.sh".into()));
         assert_eq!(n.description(), "Telepy reverse tunnel k7m2q9xd");
         assert!(n.owns("/etc/systemd/system/telepy-k7m2q9xd.service"));
+        assert!(n.owns("dbclient -N -i k -p 22 -R 0:127.0.0.1:22 relay-k7m2q9xd.a1b2c3d4@gw.example"), "a join's tagged login");
+        assert!(!n.owns("dbclient -R 0:127.0.0.1:22 relay-k7m2q9xd.notatag!@gw"), "only a real tag");
         assert!(n.owns("/Library/LaunchDaemons/com.telepy.tunnel.k7m2q9xd.plist"));
         assert!(n.owns("ssh -o UserKnownHostsFile=/root/.ssh/telepy-k7m2q9xd.known_hosts -R 0:localhost:22 x"));
         for other in ["telepy-natlee.service", "info.natlee.telepy", "telepy-tunnel-12.service", "com.telepy.tunnel.12", "telepy-k7m2q9xe.service"] {

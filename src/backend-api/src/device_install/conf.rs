@@ -125,6 +125,9 @@ pub const KEYS: &[KeyDef] = &[
     required("CLIENT", Group::Telepy),
     required("CLIENT_BIN", Group::Telepy),
     required("GATEWAY_USER", Group::Telepy),
+    // 一次加入給新服務的標記：登入名稱是 `GATEWAY_USER-INSTALL_ID.LOGIN_TAG`（`gateway::parse_login`）。/ The tag a join gave
+    // the new service: the login name is `GATEWAY_USER-INSTALL_ID.LOGIN_TAG` (`gateway::parse_login`).
+    key("LOGIN_TAG", Group::Telepy),
     required("GATEWAY_HOST", Group::Telepy),
     key("GATEWAY_PORT", Group::Telepy),
     key("HOST_KEY_ALIAS", Group::Telepy),

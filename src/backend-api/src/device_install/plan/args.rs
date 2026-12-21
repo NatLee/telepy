@@ -16,13 +16,12 @@ use super::*;
 /// then contains `telepy-<id>`, so whatever matches names (`Names::owns`, the removal script's `kept_new`) knows the
 /// process. A name that is not the gateway's (nor its tagged form) is left alone.
 pub fn tagged_user(user: &str, gateway_user: &str, names: &Names) -> String {
-    let tagged = || format!("{gateway_user}-{}", names.id);
-    if user == gateway_user {
-        return tagged();
-    }
-    match user.strip_prefix(gateway_user).and_then(|rest| rest.strip_prefix('-')) {
-        Some(id) if crate::device_install::names::is_id(id) => tagged(),
-        _ => user.to_string(),
+    // gateway 的名稱（帶或不帶代號、加入標記，`gateway::parse_login`）都換成新代號；加入標記不留（新的服務不是那次加入裝的）。
+    // Any form of the gateway's name (with or without an id and a join tag, `gateway::parse_login`) gets the new id; a
+    // join tag is not kept (the new service is not that join's).
+    match crate::gateway::parse_login(gateway_user, user) {
+        Some(_) => format!("{gateway_user}-{}", names.id),
+        None => user.to_string(),
     }
 }
 
@@ -97,9 +96,9 @@ fn keep_without(keep: &[String], options: &[&str]) -> Vec<String> {
 /// gateway 的登入名稱去掉代號（啟動腳本自己會接上這個安裝的代號）。/ The gateway login name without an install id
 /// (the launcher appends this install's own).
 fn base_user(user: &str, gateway_user: &str) -> String {
-    match user.strip_prefix(gateway_user).and_then(|rest| rest.strip_prefix('-')) {
-        Some(id) if crate::device_install::names::is_id(id) => gateway_user.to_string(),
-        _ => user.to_string(),
+    match crate::gateway::parse_login(gateway_user, user) {
+        Some(_) => gateway_user.to_string(),
+        None => user.to_string(),
     }
 }
 
@@ -311,7 +310,9 @@ mod tests {
         assert_eq!(tagged_user("telepy-xa6r6xpj", "telepy", &n), "telepy-k7m2q9xd", "an older id is replaced, not stacked");
         assert_eq!(tagged_user("my-gateway", "my-gateway", &n), "my-gateway-k7m2q9xd", "a gateway name with a dash keeps all of it");
         assert_eq!(tagged_user("my-gateway-xa6r6xpj", "my-gateway", &n), "my-gateway-k7m2q9xd");
-        for other in ["ops", "telepy-", "telepy-NOT_AN_ID", "telepyk7m2q9xd"] {
+        assert_eq!(tagged_user("telepy-xa6r6xpj.a1b2c3d4", "telepy", &n), "telepy-k7m2q9xd", "a join tag is not carried over");
+        assert_eq!(base_user("telepy-xa6r6xpj.a1b2c3d4", "telepy"), "telepy");
+        for other in ["ops", "telepy-", "telepy-NOT_AN_ID", "telepyk7m2q9xd", "telepy-xa6r6xpj.", "telepy-xa6r6xpj.BAD!tag1"] {
             assert_eq!(tagged_user(other, "telepy", &n), other, "not the gateway's login name: left alone");
         }
     }

@@ -524,7 +524,7 @@ async fn config_with(state: &AppState, headers: &HeaderMap, token: &str, soft: b
         let (s, m) = deleting();
         return device_error(s, &m, soft);
     };
-    match config_lines(state, headers, &tunnel, &hold, &username, t.same_machine_as.as_ref()).await {
+    match config_lines(state, headers, &tunnel, &hold, &username, t.same_machine_as.as_ref(), t.login_tag.as_deref()).await {
         Ok(lines) => answer(StatusCode::OK, lines, soft),
         Err((s, m)) => device_error(s, &m, soft),
     }
@@ -698,7 +698,15 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
 
     // 重新加入（包括同一把金鑰的一般加入）：舊連線還在就記下它。/ A rejoin: note the connection still carrying it.
     let old_conn = if is_new { None } else { u16::try_from(tunnel.reverse_port).ok().and_then(|p| state.gateway.forward_conn(p)) };
-    let reg = Registration { tunnel_id: tunnel.id, tunnel_name: tunnel.host_friendly_name.clone(), reverse_port: tunnel.reverse_port, username: username.clone(), ssh_port, hostname: hostname.clone(), os: os.clone(), same_machine_as: same_machine_as.clone(), facts: facts.clone(), old_conn, pending };
+    // 已經有的通道：舊服務可能還連著、或斷了又自己連回來，只有帶這次標記的連線才算換上的新服務。
+    // An existing tunnel: its old service may still be connected, or drop and come back on its own; only a connection
+    // with this join's tag counts as the replacement.
+    // 只給說得出「會用標記」的腳本（`login_tags: true`）：先下載、晚點才跑的舊腳本不會寫它，要求了就永遠驗證不過。
+    // Only for a script that says it uses tags (`login_tags: true`): an older script downloaded earlier and run later
+    // would never write it, and requiring it would never verify.
+    let uses_tags = body.get("login_tags").and_then(Value::as_bool) == Some(true);
+    let login_tag = (!is_new && uses_tags).then(join::new_login_tag);
+    let reg = Registration { tunnel_id: tunnel.id, tunnel_name: tunnel.host_friendly_name.clone(), reverse_port: tunnel.reverse_port, username: username.clone(), ssh_port, hostname: hostname.clone(), os: os.clone(), same_machine_as: same_machine_as.clone(), facts: facts.clone(), old_conn, pending, login_tag: login_tag.clone() };
     if let Some(updated) = state.join.registered(&t.token_hash, reg) {
         notify_owner(state, &updated);
     }
@@ -716,7 +724,7 @@ async fn do_register(state: &AppState, headers: &HeaderMap, t: &Ticket, body: &V
             format!("Device {} joined as '{}' with a one-command install by {} (login {username}{found})", if hostname.is_empty() { "?" } else { &hostname }, tunnel.host_friendly_name, user.username),
         )
         .await;
-    config_lines(state, headers, &tunnel, &hold, &username, same_machine_as.as_ref()).await
+    config_lines(state, headers, &tunnel, &hold, &username, same_machine_as.as_ref(), login_tag.as_deref()).await
 }
 
 /// 加入帶來的設定寫進通道：登入帳號（沒有就加，通道沒有預設帳號就設成它）、連線方式、腳本偵測到的環境。新的通道
@@ -747,7 +755,7 @@ async fn apply_settings(state: &AppState, tunnel: &db::tunnels::Tunnel, owner_id
 
 /// 註冊的回答（`GET …/config` 再拿一次也是這些）：隧道、安裝代號、gateway、服務金鑰、host key、網址。
 /// The registration answer, also served again by `GET …/config`.
-async fn config_lines(state: &AppState, headers: &HeaderMap, tunnel: &db::tunnels::Tunnel, hold: &crate::delete_runs::Hold, username: &str, same_machine_as: Option<&join::SameMachine>) -> DeviceResult<String> {
+async fn config_lines(state: &AppState, headers: &HeaderMap, tunnel: &db::tunnels::Tunnel, hold: &crate::delete_runs::Hold, username: &str, same_machine_as: Option<&join::SameMachine>, login_tag: Option<&str>) -> DeviceResult<String> {
     // 裝置只授權這條隧道自己的服務金鑰；通道正在刪除時不給。/ The device authorizes this tunnel's own service key only;
     // none while the tunnel is being deleted.
     let service_key = crate::ssh::tunnel_keys::for_device(state, hold).await.map_err(internal)?;
@@ -773,6 +781,11 @@ async fn config_lines(state: &AppState, headers: &HeaderMap, tunnel: &db::tunnel
     ];
     for k in state.gateway.host_public_keys() {
         lines.push(("HOST_KEY", k));
+    }
+    // 已經有的通道：新服務用這個標記登入（`telepy-<代號>.<標記>`），驗證只認它。/ An existing tunnel: the new service logs
+    // in with this tag (`telepy-<id>.<tag>`), and the check only counts that.
+    if let Some(tag) = login_tag {
+        lines.push(("LOGIN_TAG", tag.to_string()));
     }
     if let Some(same) = same_machine_as {
         lines.push(("SAME_MACHINE_AS", same.name.clone()));
@@ -854,7 +867,12 @@ async fn advance(state: &AppState, t: Ticket) -> Ticket {
     }
     // 重新加入一條在線的通道：登記時那條舊連線不算，要等換上的新服務連上。/ A rejoin of an online tunnel: the old
     // connection does not count; wait for the replacement's.
-    let online = u16::try_from(port).ok().and_then(|p| state.gateway.forward_conn(p)).is_some_and(|c| Some(c) != t.old_conn);
+    // 有加入標記的（已經有的通道）：只認登入名稱帶著它的連線。/ With a join tag (an existing tunnel): only a connection
+    // whose login name carries it.
+    let online = u16::try_from(port)
+        .ok()
+        .and_then(|p| state.gateway.forward_conn(p))
+        .is_some_and(|c| Some(c) != t.old_conn && t.login_tag.as_ref().is_none_or(|tag| state.gateway.tag_of(c).as_ref() == Some(tag)));
     if !online {
         return t;
     }
