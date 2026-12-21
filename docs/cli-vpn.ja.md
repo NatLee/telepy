@@ -60,7 +60,7 @@ TCP は通り、DNS も通ります。デバイスの向こうの DNS サーバ�
 
 **デバイスの carrier：ping、UDP、同じ接続の中の TCP。** 「自動」または「Web ポート」の方法で追加したデバイス（と内蔵 SSH クライアントを使うデバイス）には、ログインするアカウントの `~/.ssh` に Telepy の carrier がもともとあります。デバイスに carrier があれば、`telepy vpn` は VPN が動いている間だけその `vpn-agent` を、同じ SSH 接続の中の別セッションで起動します（接続を共有できない Windows の OpenSSH では、もう 1 本接続します）。その接続の入出力だけで動き、ファイルは書かず、root も不要で、接続が終わると（Ctrl+C、接続の切断、`telepy` の強制終了）一緒に終わります。`--no-carrier` を付ければ使いません。増えること：
 
-- **ping**：そのアカウントが root なしで ping できる場合（Linux は `net.ipv4.ping_group_range`、macOS は常に可）；
+- **ping**：そのアカウントが root なしで ping できる場合（Linux は `net.ipv4.ping_group_range`、macOS と Windows は常に可）；
 - **あらゆる UDP**（NTP、SNMP、syslog、UDP の LAN DNS…）をデバイスのアドレスから送ります；
 - **`--dns-domain` の名前をデバイスが引きます**。デバイスが Mac でも使えます。
 - **TCP 接続も同じ接続の中を通ります**（デバイスの carrier が v2.38.0 以降の場合）。接続ごとにこのコンピューターの `ssh` やデバイスの SSH サーバーの枠を 1 つずつ使うことがなくなるので、どちらの上限も関係なくなります（Windows の ssh の 256 ファイルも同じです）。VPN が接続を手放すと、相手がいつまでも閉じなくても、デバイス側ですぐに閉じられます。つながらなかった接続には理由が付きます（拒否された、デバイスから経路がない、応答がない）。この機能が使われているとき、`telepy vpn` は「TCP connections … go through it」と表示します。carrier が古い場合、TCP はこれまでどおり ssh の転送を通ります。デバイスの sshd が転送を制限している（`AllowTcpForwarding` がオフ、または `PermitOpen` がある）ときは、その決まりが効くよう TCP は sshd の転送のままにし、その旨を 1 行で知らせます。`telepy vpn` は起動時に、誰も使っていないポートへの接続をデバイスに頼んで判断します。

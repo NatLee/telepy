@@ -75,9 +75,9 @@ pub fn device_is_mac(facts: &Value) -> bool {
     has("kernel", "darwin") || has("os", "macos") || has("os", "mac os")
 }
 
-/// 裝置是不是 Windows（從 Telepy 記錄的裝置資訊；WSL 是 Linux，不算）：Telepy 還沒有給 Windows 裝置用的 carrier，
-/// 不必登入去找。/ Whether the device is Windows (from the facts Telepy keeps; WSL is Linux and does not count):
-/// Telepy has no carrier for Windows devices yet, so there is nothing to log in and look for.
+/// 裝置是不是 Windows（從 Telepy 記錄的裝置資訊；WSL 是 Linux，不算）：找 carrier 用 cmd 的指令。
+/// Whether the device is Windows (from the facts Telepy keeps; WSL is Linux and does not count): the carrier is then
+/// looked for with a cmd command (`agent::remote_command_windows`).
 pub fn device_is_windows(facts: &Value) -> bool {
     let low = |k: &str| facts[k].as_str().map(str::to_ascii_lowercase).unwrap_or_default();
     low("kernel").starts_with("windows") || low("os").contains("windows")
