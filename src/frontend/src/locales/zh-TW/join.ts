@@ -45,6 +45,7 @@ export const join: Record<keyof typeof source, string> = {
     "join.rejoin.title": "在裝置上重新加入這條通道",
     "join.rejoin.description": "只給這條通道用；在裝置上執行，就地換掉那裡的服務。",
     "join.rejoin.onlyThis": "只認 {name} 的金鑰：別台機器或別把金鑰會被拒絕，什麼都不會變。",
+    "join.rejoin.ownerOnly": "只有通道的擁有者能重新加入：重新加入會換掉他們裝置上的服務。請擁有者在這一頁或用 telepy rejoin 重新加入。",
     "join.rejoin.local": "請在裝置本機的終端機（或你自己的 ssh）執行，不要用 Telepy 的網頁終端機：那條連線正走在要換掉的服務上。",
     "join.rejoin.create": "產生重新加入指令",
     "join.rejoin.system": "本來就是 root（例如 OpenWrt 路由器）就用不帶 sudo 的那行。沒有 root 時，腳本會在改任何東西之前停下來。",

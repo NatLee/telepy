@@ -69,6 +69,18 @@ const remoteForward: Label = (v) => {
 /** `-- ssh user@host` 是從裝置再 ssh 出去；其他就是要跑的指令。/ `-- ssh user@host` hops on from the device; anything else is the command to run. */
 const remote: Label = (v) => ({ key: /^ssh\s/.test(v) ? "sheet.part.telepyHop" : "sheet.part.remoteCommand" });
 
+/** `join` / `rejoin` 共用的旗標（`--name`、`--via` 只有 join 有，CLI 會擋）。/ The flags `join` and `rejoin` share
+ * (`--name` and `--via` are join's only; the CLI refuses them on rejoin). */
+const JOIN_FLAGS: Record<string, FlagSpec> = {
+    "--print": { label: "cli.part.joinPrint" },
+    "--name": { label: "cli.part.joinName", value: "required" },
+    "--via": via,
+    "--no-sudo": { label: "cli.part.noSudo" },
+    "--windows": { label: "cli.part.joinWindows" },
+    "--wait": { label: "cli.part.joinWaitFlag" },
+    "--json": json,
+};
+
 /** OpenSSH 那幾個指令共用的旗標。/ The flags the OpenSSH-backed commands share. */
 const SSH_FLAGS: Record<string, FlagSpec> = {
     "--via": via,
@@ -204,6 +216,11 @@ export const CLI_PARTS: Readonly<Record<string, CommandSpec>> = {
     "browse close": { is: "cli.part.browseClose", args: [browserId] },
     sessions: { is: "cli.part.sessions" },
     "sessions end": { is: "cli.part.sessionsEnd", args: ["cli.part.sessionId"] },
+    join: { is: "cli.part.join", flags: JOIN_FLAGS },
+    "join status": { is: "cli.part.joinStatus", args: ["cli.part.joinId"], flags: { "--json": json } },
+    "join wait": { is: "cli.part.joinWait", args: ["cli.part.joinId"] },
+    "join cancel": { is: "cli.part.joinCancel", args: ["cli.part.joinId"] },
+    rejoin: { is: "cli.part.rejoin", args: [tunnel], flags: JOIN_FLAGS },
     "recordings ls": { is: "cli.part.recordingsLs", flags: { "--tunnel": onlyTunnel } },
     "recordings play": { is: "cli.part.recordingsPlay", args: ["cli.part.recordingId"], flags: { "--speed": { label: "cli.part.speed", value: "required" } } },
     "config install": { is: "cli.part.configInstall", args: [tunnel], repeat: true, flags: { "--all": { label: "cli.part.allTunnels" }, "--via": via } },

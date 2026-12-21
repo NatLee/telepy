@@ -45,6 +45,7 @@ export const join: Record<keyof typeof source, string> = {
     "join.rejoin.title": "このトンネルをデバイスで追加し直す",
     "join.rejoin.description": "このトンネル専用です。デバイスで実行すると、そこのサービスをその場で置き換えます。",
     "join.rejoin.onlyThis": "{name} の鍵だけを受け付けます。別のマシンや別の鍵では拒否され、何も変わりません。",
+    "join.rejoin.ownerOnly": "追加し直せるのはトンネルの所有者だけです。追加し直すと所有者のデバイス上のサービスが置き換わります。所有者にこのページか telepy rejoin で追加し直してもらってください。",
     "join.rejoin.local": "デバイス自身のターミナル（または自分の ssh）で実行してください。Telepy の Web ターミナルは使わないでください。その接続は置き換えるサービスを通っています。",
     "join.rejoin.create": "追加し直すコマンドを作成",
     "join.rejoin.system": "すでに root（OpenWrt ルーターなど）なら sudo なしの方を使ってください。root でないと、スクリプトは何かを変える前に止まります。",

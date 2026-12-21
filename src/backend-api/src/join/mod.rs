@@ -416,6 +416,14 @@ pub fn explain_login_error(err: &str, username: &str) -> String {
     }
 }
 
+/// 路徑裡像加入 token 的段落遮成 `tpj_…`：寫進事件 / 日誌的路徑用它。有人把 token 當票的 id 打 REST 時（打錯，或
+/// 故意），token 還有效，不能留在紀錄裡。純函式。/ Path segments that look like a join token become `tpj_…`, for paths
+/// written to events or logs: someone who calls REST with the token as a ticket id (by mistake or not) leaves a token
+/// that still works, which must not stay in a record. Pure.
+pub fn redact_tokens(path: &str) -> String {
+    path.split('/').map(|seg| if seg.starts_with(TOKEN_PREFIX) { "tpj_…" } else { seg }).collect::<Vec<_>>().join("/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -476,6 +484,8 @@ mod tests {
         let s = JoinTickets::default();
         let (token, t) = s.mint(1, None, false, "ssh").unwrap();
         assert!(token.starts_with(TOKEN_PREFIX));
+        assert_eq!(redact_tokens(&format!("/api/reverse/join/{token}")), "/api/reverse/join/tpj_…");
+        assert_eq!(redact_tokens("/api/reverse/join/abc123"), "/api/reverse/join/abc123");
         assert_eq!(s.by_id(1, &t.id).unwrap().phase, Phase::Waiting);
         assert!(s.by_id(2, &t.id).is_none(), "another user cannot see it");
         assert_eq!(s.claim("tpj_nope").unwrap_err(), TakeError::Invalid);

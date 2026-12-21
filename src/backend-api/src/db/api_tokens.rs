@@ -45,8 +45,15 @@ impl ApiToken {
     pub fn destination_list(&self) -> Option<Vec<crate::proxy::destinations::Dest>> {
         self.proxy_destinations.as_deref().map(crate::proxy::destinations::from_db)
     }
+    /// 存的 scope；`tunnels:manage` 一定帶著它包含的 `tunnels:join`（之前存的 token 只有前者）。
+    /// The stored scopes; `tunnels:manage` always comes with the `tunnels:join` it includes (older tokens stored only it).
     pub fn scopes(&self) -> Vec<String> {
-        self.scope.split_whitespace().map(str::to_string).collect()
+        use crate::auth::api_tokens::{JOIN, MANAGE};
+        let mut v: Vec<String> = self.scope.split_whitespace().map(str::to_string).collect();
+        if let Some(at) = v.iter().position(|s| s == MANAGE).filter(|_| !v.iter().any(|s| s == JOIN)) {
+            v.insert(at, JOIN.to_string());
+        }
+        v
     }
     /// 未撤銷且未過期。/ Not revoked and not expired.
     pub fn is_active(&self, now: &str) -> bool {

@@ -19,6 +19,26 @@ telepy ls --group "Lab"
 telepy status box                          # 健康狀態、對外 IP 與內網位址、上線時間、裝置資訊與警告
 ```
 
+### 加入裝置
+
+```sh
+telepy join --print                        # 要貼到裝置上的一次性指令，單獨印在標準輸出
+telepy join --print --no-sudo              # 裝成使用者服務、不是系統服務；Windows 電腦用 --windows
+telepy join --print --name lab-pi --wait   # 接著等到 Telepy 經新的通道登入成功
+telepy join status <id>                    # waiting、registered、connected、verified 或 failed
+telepy join wait <id>                      # 再跟一次，例如按過 Ctrl+C 之後
+telepy join cancel <id>                    # 只在還沒人用過時
+telepy rejoin box --print                  # 在 box 的裝置上用它自己的金鑰重新裝好通道
+```
+
+這就是網頁上 **通道 → 建立通道 → 一行指令** 給你的那一行，它在裝置上做什麼請看[一行指令加入裝置](device-join.zh-TW.md)。它只能用一次，30 分鐘後失效。標準輸出只有那一行指令，所以 `telepy join --print | pbcopy` 複製到的就是它；id、什麼時候失效、要不要 sudo 都印在標準錯誤。`--json` 只印 `id`、`expires_at`、`level`、`transport`、`tunnel` 和 `command`。指令裡帶著一次性的密碼，用掉之前別讓它進到紀錄裡。`--via ssh` 或 `--via web` 讓裝置只走 Telepy 的其中一個連接埠，預設是 `auto`。
+
+`--wait` 和 `telepy join wait` 在 Telepy 經通道登入成功時以 0 結束，加入失敗或過期時以 1 結束。按 Ctrl+C 只是不等了，指令照樣能用。加入指令只放在 Telepy 伺服器的記憶體裡，所以伺服器重開之後，等待會說它看不出結果，不會說成失敗；如果是重新加入，還會說那條通道現在的狀況。
+
+`telepy rejoin <tunnel>` 給通道壞掉的裝置用。它的指令只認那條通道的金鑰：不會多出一條通道，也不會換金鑰。Telepy 上次看到這條通道是以使用者服務在跑時，指令就不帶 sudo，並且會說一聲。只有通道的擁有者能重新加入。
+
+加入指令要 `tunnels:join` 這個 scope。瀏覽器登入會要求它，但同意頁預設不勾：執行 `telepy login` 時自己勾起來，或改用有 `tunnels:join`（或 `tunnels:manage`）的 API token。沒有的話，`telepy join` 會告訴你用哪個指令拿到它。
+
 ### SSH、scp 與 sftp
 
 ```sh

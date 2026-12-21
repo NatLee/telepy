@@ -28,8 +28,10 @@ import { cn } from "@/lib/utils";
 const CARD = "rounded-xl border border-border bg-card shadow-card";
 
 /**
- * 範例旁邊只標預設登入沒有的東西：要你的 SSH 金鑰（系統的 OpenSSH），或只有 API token 才有的 `tunnels:manage`。
- * Next to an example, only what the default sign-in lacks: your SSH key (the system's OpenSSH) or `tunnels:manage` (tokens only).
+ * 範例旁邊只標預設登入沒有的東西：要你的 SSH 金鑰（系統的 OpenSSH）、登入時要自己勾的 `tunnels:join`，或只有 API token
+ * 才有的 `tunnels:manage`。
+ * Next to an example, only what the default sign-in lacks: your SSH key (the system's OpenSSH), `tunnels:join` (ticked
+ * by hand when signing in) or `tunnels:manage` (tokens only).
  */
 const notByDefault = (needs: readonly CliNeed[]): CliNeed[] => needs.filter((n) => !LOGIN_SCOPES.includes(n));
 

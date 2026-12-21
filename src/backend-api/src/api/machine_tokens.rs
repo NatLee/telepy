@@ -274,6 +274,11 @@ async fn create(State(state): State<AppState>, headers: HeaderMap, AuthUser(me):
     // 「查看通道」一定有：看不到自己的通道，其他 scope 都用不了（不是錯誤，直接補上）。
     // "See the tunnel" is always granted: without its own tunnel in sight no other scope works (added, not an error).
     let requested: Vec<String> = requested.into_iter().chain(std::iter::once(api_tokens::READ.to_string())).collect();
+    // 照要求的說為什麼不行（`parse_scopes` 會替 manage 補上 join，拒絕要講的是 manage）。/ Refuse by what was asked
+    // (`parse_scopes` adds join to manage; the refusal is about manage).
+    if let Some(msg) = requested.iter().find_map(|s| api_tokens::machine_scope_refusal(s)) {
+        return Err(ApiError::field("scopes", msg));
+    }
     let scopes = api_tokens::parse_scopes(&requested).map_err(|e| ApiError::field("scopes", e))?;
     if let Some(msg) = scopes.iter().find_map(|s| api_tokens::machine_scope_refusal(s)) {
         return Err(ApiError::field("scopes", msg));

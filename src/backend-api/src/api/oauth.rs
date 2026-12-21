@@ -279,7 +279,7 @@ fn scope_json(scopes: &[String]) -> Vec<Value> {
     SCOPES
         .iter()
         .filter(|(n, _)| scopes.iter().any(|s| s == n))
-        .map(|(n, d)| json!({ "name": n, "description": d }))
+        .map(|(n, d)| json!({ "name": n, "description": d, "opt_in": oauth::is_opt_in_scope(n) }))
         .collect()
 }
 
@@ -404,8 +404,14 @@ struct AuthorizeDecision {
     #[serde(flatten)]
     params: AuthorizeParams,
     approve: bool,
-    /// 使用者勾選的 scope（⊆ 請求的）；缺 = 全部請求的。/ Scopes the user kept (subset of the request).
+    /// 使用者勾選的 scope（⊆ 請求的）；缺 = 全部請求的（要明說的除外）。/ Scopes the user kept (subset of the
+    /// request); missing = every requested one but the opt-in ones.
     scopes: Option<Vec<String>>,
+    /// 要明說的 scope（`tunnels:join`）在這裡再點名一次才給：知道它們的同意頁會送，舊的頁面（還開著的分頁、舊版前端）
+    /// 會把請求的全部預先勾起來，所以只看 `scopes` 不夠。/ Opt-in scopes (`tunnels:join`) are given only when named
+    /// here too: a consent page that knows them sends this, while an older page (a tab left open, an older frontend)
+    /// pre-ticks everything requested, so `scopes` alone can't tell.
+    opt_in: Option<Vec<String>>,
     /// null = 全部隧道；陣列 = 只限這些。/ null = every tunnel; an array restricts the grant.
     tunnel_ids: Option<Vec<i64>>,
     /// 有第二因素的帳號核可時要再驗證（TOTP / passkey / 復原碼）。/ Step-up proof for accounts with a second factor.
@@ -423,9 +429,11 @@ async fn authorize_decide(State(state): State<AppState>, AuthUser(user): AuthUse
         tracing::info!(user = %user.username, client = %v.client.client_name, "OAuth authorization denied");
         return Ok(Json(json!({ "redirect_to": denied_redirect(&v, &iss) })));
     }
+    let confirmed = |s: &String| !oauth::is_opt_in_scope(s) || body.opt_in.as_ref().is_some_and(|o| o.contains(s));
     let scopes: Vec<String> = match &body.scopes {
-        Some(kept) => v.scopes.iter().filter(|s| kept.contains(s)).cloned().collect(),
-        None => v.scopes.clone(),
+        Some(kept) => v.scopes.iter().filter(|s| kept.contains(s) && confirmed(s)).cloned().collect(),
+        // 沒送勾選清單：要明說的一律不給（點名也要配上勾選）。/ No selection sent: no opt-in scope, named or not.
+        None => v.scopes.iter().filter(|s| !oauth::is_opt_in_scope(s)).cloned().collect(),
     };
     if scopes.is_empty() {
         return Err(oauth_error(StatusCode::BAD_REQUEST, "invalid_scope", "Select at least one permission"));

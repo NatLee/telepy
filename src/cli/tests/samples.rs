@@ -149,6 +149,9 @@ const SAMPLED: &[(&str, u8, &[&str])] = &[
     ("activity", 1, &["activity"]),
     ("apiTokens", 1, &["apiTokens"]),
     ("doctor", 1, &["doctor"]),
+    ("join", 1, &["join"]),
+    ("joinCheck", 1, &["joinCheck1", "joinCheck2"]),
+    ("rejoin", 1, &["rejoin"]),
     ("completions", 1, &["completions"]),
     ("uninstall", 1, &["uninstall"]),
     ("logout", 1, &["logout"]),
@@ -755,6 +758,16 @@ async fn sample_outputs() {
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
     run_for(&mut out, "forwardRustdesk", h, &["forward", "office-pi@pi", &rustdesk, "--local", &free, "-i", &key], 6).await;
     run(&mut out, "doctor", h, &["doctor"], &[]).await;
+    // 一行指令加入：發一張、看一眼、取消；office-pi 的重新加入（沒有盤點過 = 不知道層級，給 sudo 的那條）。
+    // The one-command join: mint one, look at it, cancel it; a rejoin of office-pi (never surveyed = level unknown, the sudo command).
+    let joined = telepy_cli::tapi::strip_ansi(&run(&mut out, "join", h, &["join", "--print"], &[]).await);
+    let ticket = joined.split("Join command ").nth(1).and_then(|r| r.split(':').next()).unwrap_or_else(|| panic!("no id in: {joined}")).to_string();
+    run(&mut out, "joinCheck1", h, &["join", "status", &ticket], &[]).await;
+    run(&mut out, "joinCheck2", h, &["join", "cancel", &ticket], &[]).await;
+    let rejoined = telepy_cli::tapi::strip_ansi(&run(&mut out, "rejoin", h, &["rejoin", "office-pi", "--print"], &[]).await);
+    if let Some(id) = rejoined.split("Rejoin command ").nth(1).and_then(|r| r.split([' ', ':']).next()) {
+        run(&mut aside, "rejoinCancel", h, &["join", "cancel", id], &[]).await;
+    }
     run(&mut out, "completions", h, &["completions"], &[("SHELL", "/bin/zsh")]).await;
     // 兩步驟登入都設好的帳號：驗證器 App 走真的 API（七天前開的），兩把通行金鑰（一把三小時前用過），用掉兩組備用碼。
     // An account with two-step sign-in set up: the authenticator app through the real API (turned on seven days ago),

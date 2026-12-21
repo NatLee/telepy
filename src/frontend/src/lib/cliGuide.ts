@@ -166,10 +166,11 @@ export interface CliContext {
 
 export const PLACEHOLDER = { tunnel: "<tunnel>", account: "<account>", other: "<tunnel2>", label: "<label>", group: "<group>", snippet: "<snippet>" } as const;
 
-/** 範例需要什麼：一個 scope、你的 SSH 金鑰（ssh / scp / sftp 走系統的 OpenSSH）或 API token（`tunnels:manage`）。 */
-export type CliNeed = "tunnels:read" | "ssh:exec" | "ssh:files" | "network:scan" | "browser:use" | "proxy:use" | "tunnels:manage" | "ssh-key";
+/** 範例需要什麼：一個 scope、你的 SSH 金鑰（ssh / scp / sftp 走系統的 OpenSSH）、登入時要自己勾的 `tunnels:join`，或 API
+ * token（`tunnels:manage`）。 */
+export type CliNeed = "tunnels:read" | "ssh:exec" | "ssh:files" | "network:scan" | "browser:use" | "proxy:use" | "tunnels:join" | "tunnels:manage" | "ssh-key";
 
-/** 瀏覽器登入預設要的 scope（`DEFAULT_SCOPE`）：CLI 用得到的全部；`tunnels:manage` 只有 token 有。 */
+/** 瀏覽器登入預設就有的 scope：CLI 用得到的全部；`tunnels:join` 有要但同意頁不預先勾，`tunnels:manage` 只有 token 有。 */
 export const LOGIN_SCOPES: readonly CliNeed[] = ["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use"];
 
 /** 主題順序（`examples/catalogue.rs` 的 `TOPICS`）。/ The topic order (`TOPICS` in examples/catalogue.rs). */
@@ -309,6 +310,8 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     { usage: "lan ls | map | scan | check | schedule | watch | wake | os | show | add | edit | rm <tunnel> …", key: "lan", needs: ["tunnels:read"] },
     { usage: "api tokens | activity [--follow]", key: "api", needs: [] },
     { usage: "keys [ls] | add [<file>] [--device <tunnel>] | check <tunnel>[@account] [--yes]", key: "keys", needs: [] },
+    { usage: "join --print [--name <name>] [--via auto|ssh|web] [--no-sudo|--windows] [--wait] [--json] | status | wait | cancel <id>", key: "join", needs: ["tunnels:join"] },
+    { usage: "rejoin <tunnel> --print [--no-sudo|--windows] [--wait] [--json]", key: "rejoin", needs: ["tunnels:join"] },
     { usage: "doctor", key: "doctor", needs: [] },
     { usage: "update [--check] [--to <version>]", key: "update", needs: [] },
     { usage: "uninstall [--dry-run] [--yes] [--purge]", key: "uninstall", needs: [] },

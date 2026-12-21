@@ -19,6 +19,26 @@ telepy ls --group "Lab"
 telepy status box                          # health, public and LAN addresses, uptime, device facts and warnings
 ```
 
+### Add a device
+
+```sh
+telepy join --print                        # the one-time command to paste on the device, alone on standard output
+telepy join --print --no-sudo              # for a user service instead of a system one; --windows for a Windows PC
+telepy join --print --name lab-pi --wait   # then wait until Telepy has logged in through the new tunnel
+telepy join status <id>                    # waiting, registered, connected, verified or failed
+telepy join wait <id>                      # follow it again, e.g. after Ctrl+C
+telepy join cancel <id>                    # only while nobody has used it
+telepy rejoin box --print                  # set box's tunnel up again on its device, with its own key
+```
+
+The command is the one **Tunnels → Create Tunnel → One command** gives you on the web, so [One-command device join](device-join.md) explains what it does on the device. It works once and expires after 30 minutes. Only the command goes to standard output, so `telepy join --print | pbcopy` copies just that line; the id, when it expires and whether it needs sudo go to standard error. `--json` prints `id`, `expires_at`, `level`, `transport`, `tunnel` and `command`, nothing else. The command holds a one-time secret, so keep it out of logs until it has been used. `--via ssh` or `--via web` keeps the device to one of Telepy's ports; the default is `auto`.
+
+`--wait` and `telepy join wait` exit 0 once Telepy has logged in through the tunnel, and 1 when the join failed or expired. Ctrl+C stops waiting and leaves the command working. Join commands live in the Telepy server's memory, so after a server restart the wait says it can't tell how it went rather than calling it a failure, and for a rejoin it shows how the tunnel is doing now.
+
+`telepy rejoin <tunnel>` is for a device whose tunnel broke. Its command only accepts that tunnel's key: it never adds a tunnel and never changes the key. When Telepy last saw the tunnel running as a user service, the command comes without sudo, and it says so. Only the tunnel's owner can rejoin it.
+
+Join commands need the `tunnels:join` scope. The browser sign-in asks for it, but the approval page leaves it unticked: tick it when you run `telepy login`, or use an API token with `tunnels:join` (or `tunnels:manage`). Without it, `telepy join` says which command gets it.
+
 ### SSH, scp and sftp
 
 ```sh

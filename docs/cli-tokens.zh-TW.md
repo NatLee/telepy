@@ -47,9 +47,10 @@
 | `network:scan` | 從裝置連到它的區網 | 區網掃描（MCP 的 `lan_scan`、掃描用的 REST 路由） | — |
 | `browser:use` | 瀏覽器在 Telepy，經裝置上網 | 經由裝置使用腳本化瀏覽器：MCP 的瀏覽器工具與 `/api/browser/sessions*` | `browse` |
 | `proxy:use` | 從裝置往外連，不開 shell | 從裝置開出去的連線，到它到得了的任何 `host:port`（`/ws/proxy/`、代理位址） | `proxy`、`vpn` |
-| `tunnels:manage` | 只在 Telepy | 建立 / 修改 / 刪除 / 分享通道、標籤、區網主機、結束連線（僅限 token） | `sessions end`、`lan add` / `rm` |
+| `tunnels:join` | 只在 Telepy | 產生、查詢、取消一次性的加入與重新加入指令（在機器上執行它，那台機器就加入你的帳號）。瀏覽器登入只有在同意頁上自己勾了才有 | `join`、`rejoin` |
+| `tunnels:manage` | 只在 Telepy | 建立 / 修改 / 刪除 / 分享通道、標籤、區網主機、結束連線，也包含 `tunnels:join` 能做的事（僅限 token） | `sessions end`、`lan add` / `rm` |
 
-除了 `tunnels:read` 和 `tunnels:manage`，其他都會用通道的某個帳號登入裝置，而會在裝置上開 shell 的只有 `ssh:exec`。網頁上每個授權的地方，名稱旁邊都標著它的代號。
+除了 `tunnels:read`、`tunnels:join` 和 `tunnels:manage`，其他都會用通道的某個帳號登入裝置，而會在裝置上開 shell 的只有 `ssh:exec`。網頁上每個授權的地方，名稱旁邊都標著它的代號。
 
 `tunnels:read` 也涵蓋裝置背後的區網主機（`telepy lan ls`、`GET /api/reverse/lan/topology`）。
 
@@ -64,7 +65,7 @@
 - **一條通道**：它只看得到、也只連得到那一條。分享、群組、角色都跟它無關。
 - **一個帳號**：建立時選定裝置上的帳號，之後不能用別的帳號登入。那個帳號如果後來從通道移除，這把 token 就完全登不進去。
 - **一定看得到自己的通道**：每把通道 token 都有 `tunnels:read`，沒有它其他事都做不了。
-- **不能管理**：它拿不到 `tunnels:manage`，不能換金鑰、分享、刪除，也不能再發 token。`browser:use`、`proxy:use` 可以勾，但它們會走出這台裝置，勾的時候對話框會提醒。勾了 `proxy:use` 還可以只准它連到一份目的地清單，見[讓裝置只通往一個服務](proxy.zh-TW.md#讓裝置只通往一個服務)。
+- **不能管理**：它拿不到 `tunnels:manage` 和 `tunnels:join`，不能換金鑰、分享、刪除、再發 token，也不能產生加入指令。`browser:use`、`proxy:use` 可以勾，但它們會走出這台裝置，勾的時候對話框會提醒。勾了 `proxy:use` 還可以只准它連到一份目的地清單，見[讓裝置只通往一個服務](proxy.zh-TW.md#讓裝置只通往一個服務)。
 - **不能掃網路**：掃描要通道的擁有者或 Admin，token 永遠不是，所以它拿不到 `network:scan`。有 `ssh:exec` 的話，它還是能在裝置上自己跑掃描工具，指令規則照樣適用。
 - **不能接 MCP**：`/mcp` 不收通道 token。MCP app 要由一個人登入、透過 OAuth 核准（見 [mcp.zh-TW.md](mcp.zh-TW.md)）；無人值守的系統用 `telepy` 或 REST API。
 - **不是誰的帳號**：建立它的人離職或被停用，它照樣能用。通道刪除時它會被撤銷；管得了通道的人隨時可以撤銷它。

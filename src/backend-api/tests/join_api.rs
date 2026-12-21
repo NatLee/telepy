@@ -453,6 +453,35 @@ async fn a_rejoin_command_accepts_its_own_tunnel_only() {
     let before = count().await;
 
     assert_eq!(app.post(&format!("/api/reverse/server/{a}/rejoin"), Some(&bob.token), json!({})).await.status, StatusCode::NOT_FOUND);
+    // 只有擁有者：ADMIN 分享對象能管通道，但不能在裝置上重新加入（擁有者 2026-12-21 定的）。
+    // The owner only: an ADMIN sharee manages the tunnel but may not rejoin it on the device (the owner's call, 2026-12-21).
+    let shared = app.post(&format!("/tunnels/share/{a}"), Some(&alice.token), json!({"shared_with_user_id": bob.id, "permission_type": "ADMIN", "allowed_target_username_ids": []})).await;
+    assert!(shared.status.is_success(), "{}", shared.text);
+    let refused = app.post(&format!("/api/reverse/server/{a}/rejoin"), Some(&bob.token), json!({})).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.text);
+    assert!(refused.text.contains("owner"), "{}", refused.text);
+    // 舊的 tunnels:manage token 照樣能發（它包含 tunnels:join）。/ An older tunnels:manage token still may (it includes tunnels:join).
+    let tok = app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "manage", "scopes": ["tunnels:manage"], "expires_at": (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339()})).await;
+    assert_eq!(tok.status, StatusCode::CREATED, "{}", tok.text);
+    assert_eq!(tok.json["token"]["scopes"], json!(["tunnels:join", "tunnels:manage"]), "listed with what it includes: {}", tok.text);
+    let by_token = app.post(&format!("/api/reverse/server/{a}/rejoin"), Some(tok.json["secret"].as_str().unwrap()), json!({})).await;
+    assert_eq!(by_token.status, StatusCode::CREATED, "{}", by_token.text);
+    // 限定在這條通道的 token：能發它的重新加入，也能跟到底、取消；新加入的票它發不出也看不到。
+    // A token limited to this tunnel: mints its rejoin and may follow and cancel it; new joins it can neither make nor see.
+    let limited = app.post("/api/auth/tokens", Some(&alice.token), json!({"name": "only a", "scopes": ["tunnels:join"], "tunnel_ids": [a], "expires_at": (chrono::Utc::now() + chrono::Duration::days(1)).to_rfc3339()})).await;
+    assert_eq!(limited.status, StatusCode::CREATED, "{}", limited.text);
+    let lim = limited.json["secret"].as_str().unwrap().to_string();
+    let mine = app.post(&format!("/api/reverse/server/{a}/rejoin"), Some(&lim), json!({})).await;
+    assert_eq!(mine.status, StatusCode::CREATED, "{}", mine.text);
+    let mine_id = mine.json["id"].as_str().unwrap().to_string();
+    assert_eq!(app.get(&format!("/api/reverse/join/{mine_id}"), Some(&lim)).await.json["phase"], "waiting");
+    let new_join = app.post("/api/reverse/join", Some(&alice.token), json!({"name": "x"})).await;
+    let new_id = new_join.json["id"].as_str().unwrap().to_string();
+    let seen = app.get(&format!("/api/reverse/join/{new_id}"), Some(&lim)).await;
+    assert_eq!((seen.status, seen.json["code"].as_str()), (StatusCode::FORBIDDEN, Some("token_tunnels")), "{}", seen.text);
+    assert_eq!(app.delete(&format!("/api/reverse/join/{new_id}"), Some(&lim)).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(app.delete(&format!("/api/reverse/join/{mine_id}"), Some(&lim)).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(app.delete(&format!("/api/reverse/join/{new_id}"), Some(&alice.token)).await.status, StatusCode::NO_CONTENT);
     let r = app.post(&format!("/api/reverse/server/{a}/rejoin"), Some(&alice.token), json!({})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
     assert_eq!((r.json["rejoin"].as_i64(), r.json["tunnel_name"].as_str(), r.json["level"].is_null()), (Some(a), Some("rejoin-a"), true), "{}", r.json);

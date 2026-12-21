@@ -9,7 +9,7 @@ import { addDays } from "./keyExpiry.ts";
 import type { SpotState } from "./flow.ts";
 
 /** 順序 = 後端 `auth::api_tokens::all_scopes`。/ Same order as the backend. */
-export const TOKEN_SCOPES = ["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use", "tunnels:manage"] as const;
+export const TOKEN_SCOPES = ["tunnels:read", "ssh:exec", "ssh:files", "network:scan", "browser:use", "proxy:use", "tunnels:join", "tunnels:manage"] as const;
 export type TokenScope = (typeof TOKEN_SCOPES)[number];
 
 /** 新 token 預設勾的：只讀。/ Ticked by default for a new token: read-only. */
@@ -166,10 +166,30 @@ export function sortTokens(list: ApiToken[], now: number = Date.now()): ApiToken
     return [...list].sort((a, b) => live(a) - live(b) || b.id - a.id);
 }
 
-/** 會改東西的 scope（其餘只讀）；跟 `SCOPE_META.changes` 一樣。/ Scopes that change things (the rest only read); as `SCOPE_META.changes`. */
-export const CHANGING_SCOPES: readonly string[] = ["ssh:exec", "ssh:files", "browser:use", "proxy:use", "tunnels:manage"];
+/**
+ * 建立 token 時勾 / 取消一個 scope。`tunnels:manage` 包含 `tunnels:join`（後端 `api_tokens::grants`），畫面照實顯示：
+ * 勾 manage 就一起勾 join，取消 join 就連 manage 一起取消。結果照 `TOKEN_SCOPES` 的順序。
+ * Tick or untick a scope when creating a token. `tunnels:manage` includes `tunnels:join` (backend `api_tokens::grants`),
+ * and the page shows it as it is: ticking manage ticks join too, unticking join unticks manage. In `TOKEN_SCOPES` order.
+ */
+export function toggleTokenScope(prev: readonly string[], scope: string): string[] {
+    const on = !prev.includes(scope);
+    const next = new Set(prev);
+    if (on) {
+        next.add(scope);
+        if (scope === "tunnels:manage") next.add("tunnels:join");
+    } else {
+        next.delete(scope);
+        if (scope === "tunnels:join") next.delete("tunnels:manage");
+    }
+    return TOKEN_SCOPES.filter((s) => next.has(s));
+}
 
-/** CLI 登入（OAuth）能拿到的 scope：沒有 tunnels:manage。/ What a CLI sign-in (OAuth) can hold: no tunnels:manage. */
+/** 會改東西的 scope（其餘只讀）；跟 `SCOPE_META.changes` 一樣。/ Scopes that change things (the rest only read); as `SCOPE_META.changes`. */
+export const CHANGING_SCOPES: readonly string[] = ["ssh:exec", "ssh:files", "browser:use", "proxy:use", "tunnels:join", "tunnels:manage"];
+
+/** CLI 登入（OAuth）能拿到的 scope：沒有 tunnels:manage（tunnels:join 有，要明說）。/ What a CLI sign-in (OAuth) can hold: no
+ * tunnels:manage (tunnels:join yes, when asked for by name). */
 export const OAUTH_SCOPES: readonly string[] = TOKEN_SCOPES.filter((s) => s !== "tunnels:manage");
 
 export type ScopeSummary = { kind: "all" } | { kind: "readOnly" } | { kind: "some"; count: number; total: number };

@@ -77,6 +77,8 @@ pub struct OAuthScope {
     #[schema(example = "ssh:exec")]
     pub name: String,
     pub description: String,
+    /// Given only when asked for by name and not pre-ticked on the consent page (`tunnels:join`)
+    pub opt_in: bool,
 }
 
 #[derive(ToSchema)]
@@ -150,8 +152,10 @@ pub struct AuthorizeDecision {
     pub resource: Option<String>,
     /// false = deny (the client gets error=access_denied)
     pub approve: bool,
-    /// Scopes the user kept; omitted = every requested scope
+    /// Scopes the user kept; omitted = every requested scope except the opt-in ones (`tunnels:join`)
     pub scopes: Option<Vec<String>>,
+    /// The opt-in scopes the user ticked (`tunnels:join`), named again: an opt-in scope is granted only when it is in both `scopes` and this list
+    pub opt_in: Option<Vec<String>>,
     /// null = every tunnel the user can see; an array restricts the grant to those tunnels
     pub tunnel_ids: Option<Vec<i64>>,
     /// Required (when approving) for accounts with a second factor

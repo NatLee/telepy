@@ -1,6 +1,6 @@
-//! 其餘子指令的參數：`keys`、`sessions`、`recordings`、`snippets`、`run`、`browse`、`lan`、`api`（含 `api activity`）。
-//! Arguments of the other subcommands: `keys`, `sessions`, `recordings`, `snippets`, `run`, `browse`, `lan`, `api`
-//! (with `api activity`).
+//! 其餘子指令的參數：`join` / `rejoin`、`keys`、`sessions`、`recordings`、`snippets`、`run`、`browse`、`lan`、`api`（含 `api activity`）。
+//! Arguments of the other subcommands: `join` / `rejoin`, `keys`, `sessions`, `recordings`, `snippets`, `run`,
+//! `browse`, `lan`, `api` (with `api activity`).
 
 use super::*;
 
@@ -434,4 +434,77 @@ pub struct ActivityArgs {
     /// Machine-readable output (with --follow: one JSON object per line)
     #[arg(long)]
     pub json: bool,
+}
+
+/// `join` 與 `rejoin` 共用的旗標：印哪一條指令、要不要等、給腳本的格式。現在只能 `--print`（在裝置上直接跑是之後的事，
+/// 到時候加 `--now`，這些旗標不用改）。
+/// The flags `join` and `rejoin` share: which command to print, whether to wait, the format for scripts. Only
+/// `--print` for now (running it on the device comes later as `--now`; these flags stay as they are).
+#[derive(Args, Debug, Clone, Default)]
+pub struct JoinOutput {
+    /// Print the command to run on the device: alone on standard output, the details on standard error
+    #[arg(long)]
+    pub print: bool,
+    /// The command without sudo: the tunnel runs as a user service of the account that runs it
+    #[arg(long, conflicts_with = "windows")]
+    pub no_sudo: bool,
+    /// The PowerShell command for a Windows PC (as administrator: a task that starts at boot)
+    #[arg(long)]
+    pub windows: bool,
+    /// Then wait until Telepy has logged in through the tunnel (Ctrl+C stops waiting, not the command)
+    #[arg(long)]
+    pub wait: bool,
+    /// Machine-readable output: id, expires_at, level, transport, tunnel, command. The command holds a one-time secret
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+#[command(args_conflicts_with_subcommands = true)]
+pub struct JoinArgs {
+    #[command(subcommand)]
+    pub action: Option<JoinAction>,
+    /// The new tunnel's name (default: the device's hostname)
+    #[arg(long)]
+    pub name: Option<String>,
+    /// How the device reaches Telepy: auto = its SSH port, and its web port when that is blocked (default); ssh = only the SSH port; web = only the web port
+    #[arg(long, value_parser = ["auto", "ssh", "web"], default_value = "auto")]
+    pub via: String,
+    #[command(flatten)]
+    pub out: JoinOutput,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum JoinAction {
+    /// Where a join command is: waiting, registered, verified…
+    ///
+    /// One look at a join command by its id (the id telepy join printed, not its token).
+    Status {
+        /// The join command's id
+        id: String,
+        /// Machine-readable output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Wait until a join command's device is in
+    ///
+    /// Shows each step as the device takes it; exits 0 once Telepy has logged in through the tunnel, 1 when it failed or expired. Ctrl+C stops waiting, not the command.
+    Wait {
+        /// The join command's id
+        id: String,
+    },
+    /// Cancel a join command nobody has used yet
+    Cancel {
+        /// The join command's id
+        id: String,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct RejoinArgs {
+    /// Tunnel name or id (yours: only its owner can rejoin it)
+    #[arg(add = ArgValueCompleter::new(complete::tunnel))]
+    pub tunnel: String,
+    #[command(flatten)]
+    pub out: JoinOutput,
 }

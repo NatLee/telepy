@@ -60,6 +60,9 @@
 | `telepy keys` | Telepy にある自分の SSH 鍵と、このコンピューターにあるのはどれか。`--json` | — |
 | `telepy keys add [file]` | このコンピューターの鍵を追加：鍵を入力済みのキーのページが開くので、そこで確認。`--name`、`--device <target>` | — |
 | `telepy keys check <target>` | `telepy ssh` が入れるかを段階ごとに確認。`--yes` でそのアカウント向けにデバイスのリストへ鍵を載せる。`--json` | `tunnels:read`（`--yes` は `ssh:exec`） |
+| `telepy join --print` | デバイスを追加する 1 回限りのコマンドを作り、標準出力にそれだけを出力。`--name`、`--via auto\|ssh\|web`、`--no-sudo` か `--windows`、`--wait`、`--json` | `tunnels:join` |
+| `telepy join status <id>` / `wait <id>` / `cancel <id>` | 追加用のコマンドの進み具合、デバイスが入るまで待つ、まだ使われていないものを取り消す。`status --json` | `tunnels:join` |
+| `telepy rejoin <tunnel> --print` | そのトンネルを、そのトンネル自身の鍵でデバイスに設定し直すコマンド（所有者のみ）。`--no-sudo` か `--windows`、`--wait`、`--json` | `tunnels:join` |
 | `telepy doctor` | サーバー、サインイン、スコープ、有効期限、手元の ssh ツール、バージョンを確認 | — |
 | `telepy update` | telepy を更新。`--check`、`--to <version>` | — |
 | `telepy uninstall` | 置いたものを一覧にしてから telepy を削除。`--dry-run`、`--yes`、`--purge`（ssh ホストも） | — |
@@ -76,6 +79,7 @@
 - Telepy がサインインを受け付けない場合（HTTP 401：トークンの期限切れ、取り消し、誤り）は 3 で終了します。CI で「トークンを替える」を区別できます。
 - 受け付けたが許可されない場合（HTTP 403：スコープ、機能、権限が足りない）は 4 で終了します。
 - `vpn` は Ctrl+C で止めると 0、ライブセッションページで誰か（自分を含む）が終了を押したときは **5**、権限の取り消しや機能の無効化で接続が閉じられたときは 4 で終了します。5 はほかの意味では使わないので、VPN を見張っているプログラムは「止めるよう求められた」と「故障」を区別できます。systemd ユニットで `Restart=on-failure` を使うなら `RestartPreventExitStatus=4 5` を足し、シェルのループはこの 2 つで止めてください。止まるのは、終了が確かに自分の接続のものだったときだけです。つまり、自分の接続が切れたのと同じ瞬間に起き、終了されたセッションの長さが自分の接続とちょうど同じ場合です。それ以外はネットワークの切断として、これまでどおりつなぎ直します。
+- `join --wait` と `join wait` は、Telepy がトンネル経由でログインできたら 0、追加が失敗したか、期限が切れたか、Telepy がそのコマンドをもう知らないときは 1 で終了します。Ctrl+C では 130 で終了し、コマンドはそのまま使えます。`--print` なしの `join` と `rejoin` は 2 で終了します。
 - Telepy からのその他のエラーは 1 で終了し、サーバーのメッセージを表示します。
 
 ## 環境変数
