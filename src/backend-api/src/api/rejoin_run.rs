@@ -131,7 +131,11 @@ async fn start(state: &AppState, tunnel: Tunnel, by: String, base: String) -> Ap
 
     let launch_failed = |what: String| coded(StatusCode::BAD_GATEWAY, "launch_failed", format!("Nothing was started on the device: {what}. Paste the command yourself (`telepy rejoin {name} --print`)."));
     let changed = || coded(StatusCode::CONFLICT, "device_changed", format!("The tunnel '{name}' changed its port, or another device holds it now, so nothing was sent; try again, or paste the command yourself (`telepy rejoin {name} --print`)."));
-    let conn = device::connect(state, &target.account, port).await.map_err(|e| launch_failed(format!("Telepy could not log in as {}: {e:#}", target.account)))?;
+    // 通道已經不擁有這個 port（登入前就換了）：跟下面的檢查同一個答案。/ The tunnel no longer owns the port (it changed
+    // before the login): the same answer as the check below.
+    let conn = device::connect(state, &target.account, crate::ports::Device::of(&tunnel))
+        .await
+        .map_err(|e| if crate::ports::superseded(&e) { changed() } else { launch_failed(format!("Telepy could not log in as {}: {e:#}", target.account)) })?;
     // 登入是照 port 走的：確認那個 port 還是這條通道的、上面的連線也是它的。/ The login went by port: check the port is
     // still this tunnel's and the connection on it is this tunnel's too.
     if !same_device(state, &tunnel).await {
@@ -305,7 +309,7 @@ impl Follow {
         if !same_device(&self.state, &self.tunnel).await {
             return None;
         }
-        let fresh = tokio::time::timeout(SHORT, device::connect(&self.state, &self.account, self.tunnel.reverse_port)).await.ok()?.ok()?;
+        let fresh = tokio::time::timeout(SHORT, device::connect(&self.state, &self.account, crate::ports::Device::of(&self.tunnel))).await.ok()?.ok()?;
         let r = exec::run(&fresh.device, cmd, SHORT, run::LOG_READ.saturating_mul(2)).await.ok();
         self.conn = Some(fresh);
         r

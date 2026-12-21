@@ -734,7 +734,7 @@ async fn read_gateway(handle: &Handle<ClientHandler>) -> Option<Ipv4Addr> {
 
 async fn run(state: &AppState, req: &ScanRequest) -> Result<ScanResult, String> {
     let connect = || async {
-        device::connect(state, &req.username, req.tunnel.reverse_port)
+        device::connect(state, &req.username, crate::ports::Device::of(&req.tunnel))
             .await
             .map_err(|e| format!("cannot connect to the device as {}: {e:#}", req.username))
     };

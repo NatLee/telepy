@@ -146,7 +146,7 @@ async fn start(State(state): State<AppState>, AuthUser(user): AuthUser, CurrentS
     if max > 0 && state.desktop.count() as i64 >= max {
         return Err(coded(StatusCode::SERVICE_UNAVAILABLE, "desktop_busy", "All remote desktop slots are in use. Please wait for someone to disconnect and try again."));
     }
-    let prepared = desktop::prepare(&state, tunnel.reverse_port, &hop_username, &target).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, e.code(), e.to_string()))?;
+    let prepared = desktop::prepare(&state, crate::ports::Device::of(&tunnel), &hop_username, &target).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, e.code(), e.to_string()))?;
     // RDP 預檢：先確定那裡真的是 RDP 伺服器，否則 guacd 只會說「wrong security type?」。/ Make sure an RDP server answers first.
     let rdp = if protocol == Protocol::Rdp { Some(rdp_preflight(&state, &tunnel, &target, &prepared, &user.username).await?) } else { None };
     let rdp_security = rdp.as_ref().map(|a| match a {
@@ -251,7 +251,7 @@ async fn probe(State(state): State<AppState>, AuthUser(user): AuthUser, headers:
     let requested = query.get("username").map(|u| u.trim().to_string()).filter(|u| !u.is_empty());
     let hop_username = permissions::choose_username(&allowed, tunnel.default_username_id, requested.as_deref(), &tunnel.host_friendly_name).map_err(ApiError::forbidden)?;
     let target = target_for(&state, tunnel.id, lan_host_id, port).await?;
-    let prepared = desktop::prepare(&state, tunnel.reverse_port, &hop_username, &target).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, e.code(), e.to_string()))?;
+    let prepared = desktop::prepare(&state, crate::ports::Device::of(&tunnel), &hop_username, &target).await.map_err(|e| coded(StatusCode::BAD_GATEWAY, e.code(), e.to_string()))?;
     drop(prepared);
     tracing::debug!(tunnel = tunnel.id, user = %user.username, target = %format!("{}:{}", target.host, target.port), "desktop: port probe succeeded");
     Ok(Json(json!({ "reachable": true, "target": target_json(&target), "username": hop_username })))
@@ -272,17 +272,17 @@ async fn list_screens(State(state): State<AppState>, AuthUser(user): AuthUser, h
     let hop_username = permissions::choose_username(&allowed, tunnel.default_username_id, requested.as_deref(), &tunnel.host_friendly_name).map_err(ApiError::forbidden)?;
     // 先確定連得上（離線 / 金鑰被拒在這裡回 502），之後每個指令各開一個 session channel。
     // Make sure the device answers first (offline / refused key = 502); each command then gets its own channel.
-    let probe = state.pool.acquire(&state, tunnel.reverse_port, &hop_username).await.map_err(|e| {
+    let probe = state.pool.acquire(&state, crate::ports::Device::of(&tunnel), &hop_username).await.map_err(|e| {
         let m = format!("{e:#}");
         let code = if m.contains(crate::ssh::host_keys::CHANGED) { "host_key_changed" } else if m.contains(crate::ssh::host_keys::CLAIMED) { "device_claimed" } else if m.contains("device offline") { "device_offline" } else if m.contains("device auth") || m.contains("authentication failed") { "device_auth" } else { "device_unreachable" };
         coded(StatusCode::BAD_GATEWAY, code, m)
     })?;
     drop(probe);
-    let reverse_port = tunnel.reverse_port;
+    let dev = crate::ports::Device::of(&tunnel);
     let state_ref: &AppState = &state;
     let username: &str = hop_username.as_str();
     let found = screens::detect_with(move |cmd: String, timeout| async move {
-        let (lease, ch) = state_ref.pool.session_channel(state_ref, reverse_port, username).await?;
+        let (lease, ch) = state_ref.pool.session_channel(state_ref, dev, username).await?;
         let r = exec::run_on(ch, &cmd, timeout, screens::OUTPUT_LIMIT).await?;
         drop(lease);
         Ok((r.exit_code, r.stdout.text))

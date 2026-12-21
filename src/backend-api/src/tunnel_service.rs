@@ -376,7 +376,7 @@ pub async fn prepare_with(state: &AppState, tunnel: &Tunnel, accounts: &[String]
     let mut prepared = Prepared { accounts: Vec::new(), pending: Vec::new() };
     for account in order_accounts(accounts) {
         let mut result = AccountResult { account: account.clone(), platform: None, os: None, items: Vec::new(), error: None };
-        let conn = match device::connect(state, &account, tunnel.reverse_port).await {
+        let conn = match device::connect(state, &account, crate::ports::Device::of(tunnel)).await {
             Ok(c) => c,
             Err(e) => {
                 result.error = Some(format!("cannot log in: {e:#}"));

@@ -18,6 +18,7 @@ use russh::{Channel, ChannelMsg};
 use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh_sftp::client::SftpSession;
 
+use crate::ports::{Device, Superseded};
 use crate::ssh::host_keys;
 use crate::ssh::sftp_watch::{Watch, Watched};
 use crate::state::AppState;
@@ -100,8 +101,7 @@ pub const KEY_REFUSED_HINT: &str =
 /// 只用這條隧道自己的金鑰（全站共用一把的做法已經拿掉：誰能把隧道指到一台機器，就能讓後端用那把登入）。
 /// The tunnel's own key only. (There used to be one site-wide key; whoever could point a tunnel at a machine could
 /// make the backend log in there with it.)
-async fn authenticate(state: &AppState, handle: &mut Handle<ClientHandler>, user: &str, tunnel_id: Option<i64>) -> anyhow::Result<()> {
-    let Some(id) = tunnel_id else { bail!("no tunnel owns this port, so there is no key to log in with") };
+async fn authenticate(state: &AppState, handle: &mut Handle<ClientHandler>, user: &str, id: i64) -> anyhow::Result<()> {
     let Some(key) = crate::ssh::tunnel_keys::private(state, id).await else {
         bail!("this tunnel's service key cannot be read (a changed SECRET_KEY makes the stored keys unreadable; `telepy-server doctor` lists them). Put the previous SECRET_KEY back");
     };
@@ -111,22 +111,31 @@ async fn authenticate(state: &AppState, handle: &mut Handle<ClientHandler>, user
     bail!("{KEY_REFUSED} for user '{user}': {KEY_REFUSED_HINT}")
 }
 
-/// 到裝置的握手（含主機金鑰鎖定），還沒認證。/ The handshake with the device (host-key pinning included), not authenticated.
-async fn handshake(state: &AppState, reverse_port: i64, standby: bool) -> anyhow::Result<(Handle<ClientHandler>, Option<i64>, Unproven)> {
-    let port = u16::try_from(reverse_port).context("invalid reverse port")?;
+/// 到裝置的握手（含主機金鑰鎖定），還沒認證。釘選、登入用的都是 `dev` 這條通道的（不用 port 去查是誰的）。通道已經不擁有
+/// 這個 port（換了號碼、被刪了、port 給了別條）就是 [`Superseded`]；經 gateway 時，轉發本身也要是這條通道的
+/// （`Gateway::open_stream`），所以查完 DB 之後才換手的也到不了別人的機器。
+/// The handshake with the device (host-key pinning included), not authenticated. The pin and the login are `dev`'s
+/// tunnel's (nothing looks the port's owner up). A tunnel that no longer owns the port (renumbered, deleted, the port
+/// given to another) is [`Superseded`]; through the gateway the forward itself must be this tunnel's
+/// (`Gateway::open_stream`), so a change of hands after the DB check cannot reach another machine either.
+async fn handshake(state: &AppState, dev: Device, standby: bool) -> anyhow::Result<(Handle<ClientHandler>, Unproven)> {
+    let port = u16::try_from(dev.port).context("invalid reverse port")?;
+    if !still_owns(state, dev).await? {
+        return Err(Superseded::error());
+    }
     let refused = Arc::new(std::sync::Mutex::new(None));
     let unproven = Arc::new(std::sync::Mutex::new(None));
-    let tunnel_id = crate::db::tunnels::by_port(&state.db, reverse_port).await.ok().and_then(|t| t.first().map(|t| t.id));
-    let handler = || ClientHandler { pin: tunnel_id.map(|tunnel_id| PinCheck { state: state.clone(), tunnel_id, reverse_port: port, refused: refused.clone(), unproven: unproven.clone() }) };
+    let tunnel_id = dev.tunnel_id;
+    let handler = || ClientHandler { pin: Some(PinCheck { state: state.clone(), tunnel_id, reverse_port: port, refused: refused.clone(), unproven: unproven.clone() }) };
     let connected = if state.config.gateway_enabled {
-        let stream = if standby { state.gateway.open_standby_stream(port).await? } else { state.gateway.open_stream(port).await? };
+        let stream = if standby { state.gateway.open_standby_stream(dev).await? } else { state.gateway.open_stream(dev).await? };
         client::connect_stream(client_config(), stream, handler()).await.context("ssh handshake with the device")
     } else {
         let host = state.config.ssh_target_host.as_str();
         client::connect(client_config(), (host, port), handler()).await.with_context(|| format!("connect to {host}:{port}"))
     };
     match connected {
-        Ok(d) => Ok((d, tunnel_id, Unproven { tunnel_id, port, key: unproven.locked().take() })),
+        Ok(d) => Ok((d, Unproven { tunnel_id, port, key: unproven.locked().take() })),
         Err(e) => {
             match refused.locked().take() {
                 Some((why, fp)) => Err(refusal(why, &fp)),
@@ -134,6 +143,12 @@ async fn handshake(state: &AppState, reverse_port: i64, standby: bool) -> anyhow
             }
         }
     }
+}
+
+/// 這條通道現在還是這個 port 的主人。/ Whether the tunnel still owns this port.
+async fn still_owns(state: &AppState, dev: Device) -> anyhow::Result<bool> {
+    let t = crate::db::tunnels::by_id(&state.db, dev.tunnel_id).await.context("look the tunnel up")?;
+    Ok(t.is_some_and(|t| t.reverse_port == dev.port))
 }
 
 fn refusal(why: host_keys::Decision, fingerprint: &str) -> anyhow::Error {
@@ -146,7 +161,7 @@ fn refusal(why: host_keys::Decision, fingerprint: &str) -> anyhow::Error {
 /// 握手時看到、還沒釘選的主機金鑰。釘選等於認領這台機器，所以等登入成功才做。
 /// The host key a handshake saw while nothing was pinned. A pin claims the machine, so it waits for a login.
 struct Unproven {
-    tunnel_id: Option<i64>,
+    tunnel_id: i64,
     port: u16,
     key: Option<host_keys::KeyInfo>,
 }
@@ -155,7 +170,7 @@ impl Unproven {
     /// 登入成功後呼叫：釘選。期間被別的金鑰釘走或機器被別的帳號認領 → 這條連線不能用。
     /// Call after a successful login: pin. Pinned to another key or claimed by another account meanwhile → an error.
     async fn settle(self, state: &AppState) -> anyhow::Result<()> {
-        let (Some(tunnel_id), Some(key)) = (self.tunnel_id, self.key) else { return Ok(()) };
+        let (tunnel_id, Some(key)) = (self.tunnel_id, self.key) else { return Ok(()) };
         match host_keys::confirm(state, tunnel_id, self.port, &key).await {
             Ok(host_keys::Decision::Trust) => Ok(()),
             Ok(why) => Err(refusal(why, &key.fingerprint)),
@@ -167,20 +182,20 @@ impl Unproven {
     }
 }
 
-async fn connect_inner(state: &AppState, username: &str, reverse_port: i64, standby: bool) -> anyhow::Result<DeviceConn> {
-    let (mut device, tunnel_id, unproven) = handshake(state, reverse_port, standby).await?;
-    authenticate(state, &mut device, username, tunnel_id).await.context("device auth")?;
+async fn connect_inner(state: &AppState, username: &str, dev: Device, standby: bool) -> anyhow::Result<DeviceConn> {
+    let (mut device, unproven) = handshake(state, dev, standby).await?;
+    authenticate(state, &mut device, username, dev.tunnel_id).await.context("device auth")?;
     unproven.settle(state).await?;
-    if let Some(id) = tunnel_id {
-        crate::ssh::tunnel_keys::verified(state, id, username).await;
-    }
+    crate::ssh::tunnel_keys::verified(state, dev.tunnel_id, username).await;
     Ok(DeviceConn { device })
 }
 
-/// 連線 + 認證，整體 30s 逾時。每次都是新的一條；要共用請走 `ssh::pool`。
-/// Connect and authenticate (30 s overall). Always a fresh connection; use `ssh::pool` to share one.
-pub async fn connect(state: &AppState, username: &str, reverse_port: i64) -> anyhow::Result<DeviceConn> {
-    tokio::time::timeout(CONNECT_TIMEOUT, connect_inner(state, username, reverse_port, false))
+/// 連線 + 認證，整體 30s 逾時。每次都是新的一條；要共用請走 `ssh::pool`。連的是 `dev` 這條通道的裝置：通道已經不擁有
+/// 這個 port 時是 [`Superseded`]（[`handshake`]）。
+/// Connect and authenticate (30 s overall). Always a fresh connection; use `ssh::pool` to share one. It reaches `dev`'s
+/// device: [`Superseded`] when the tunnel no longer owns the port ([`handshake`]).
+pub async fn connect(state: &AppState, username: &str, dev: Device) -> anyhow::Result<DeviceConn> {
+    tokio::time::timeout(CONNECT_TIMEOUT, connect_inner(state, username, dev, false))
         .await
         .map_err(|_| anyhow::anyhow!("timed out connecting to the device"))?
 }
@@ -189,9 +204,9 @@ pub async fn connect(state: &AppState, username: &str, reverse_port: i64) -> any
 /// 臨時金鑰，能登入 = sshd 讀的是那個檔。/ Whether the device's sshd accepts this one key (only this key, never the
 /// service keys; disconnects right after). Used to find the authorized_keys file the server reads: a throwaway key placed
 /// in a candidate file logs in = the server reads that file.
-pub async fn accepts_key(state: &AppState, username: &str, reverse_port: i64, key: &Arc<PrivateKey>) -> anyhow::Result<bool> {
+pub async fn accepts_key(state: &AppState, username: &str, dev: Device, key: &Arc<PrivateKey>) -> anyhow::Result<bool> {
     let run = async {
-        let (mut device, _, unproven) = handshake(state, reverse_port, false).await?;
+        let (mut device, unproven) = handshake(state, dev, false).await?;
         let ok = try_key(&mut device, username, key).await?;
         let _ = device.disconnect(russh::Disconnect::ByApplication, "", "en").await;
         if ok {
@@ -204,8 +219,8 @@ pub async fn accepts_key(state: &AppState, username: &str, reverse_port: i64, ke
 
 /// 經**備援**連線登入（改名交接時，確認新的服務真的到得了裝置，才讓它接手）。
 /// Log in through the standby connection (a rename checks the new service reaches the device before promoting it).
-pub async fn connect_standby(state: &AppState, username: &str, reverse_port: i64) -> anyhow::Result<DeviceConn> {
-    tokio::time::timeout(CONNECT_TIMEOUT, connect_inner(state, username, reverse_port, true))
+pub async fn connect_standby(state: &AppState, username: &str, dev: Device) -> anyhow::Result<DeviceConn> {
+    tokio::time::timeout(CONNECT_TIMEOUT, connect_inner(state, username, dev, true))
         .await
         .map_err(|_| anyhow::anyhow!("timed out connecting to the device"))?
 }

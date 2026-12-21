@@ -125,8 +125,8 @@ pub fn remove_command(path: &str, mark: &str) -> String {
 }
 
 /// 在裝置上跑一道指令（向連線池借 channel）。/ Run one command on the device (a channel from the pool).
-async fn run(state: &AppState, reverse_port: i64, username: &str, command: &str) -> anyhow::Result<(Option<u32>, String)> {
-    let (_lease, channel) = state.pool.session_channel(state, reverse_port, username).await?;
+async fn run(state: &AppState, dev: super::Device, username: &str, command: &str) -> anyhow::Result<(Option<u32>, String)> {
+    let (_lease, channel) = state.pool.session_channel(state, dev, username).await?;
     let r = exec::run_on(channel, command, EXEC_TIMEOUT, OUTPUT_LIMIT).await?;
     if r.timed_out {
         anyhow::bail!("the device did not answer in time");
@@ -135,9 +135,10 @@ async fn run(state: &AppState, reverse_port: i64, username: &str, command: &str)
 }
 
 /// 找出候選檔與證據。/ The candidates and their evidence.
-pub async fn candidates(state: &AppState, tunnel_id: i64, reverse_port: i64, username: &str) -> anyhow::Result<Vec<Candidate>> {
+pub async fn candidates(state: &AppState, dev: super::Device, username: &str) -> anyhow::Result<Vec<Candidate>> {
+    let tunnel_id = dev.tunnel_id;
     let blobs: Vec<String> = super::service_bares(state, tunnel_id).await?.iter().filter_map(|b| b.split_whitespace().nth(1).map(str::to_string)).collect();
-    let (code, out) = run(state, reverse_port, username, &format!("sh -c {}", sh_quote(&script(&blobs)))).await?;
+    let (code, out) = run(state, dev, username, &format!("sh -c {}", sh_quote(&script(&blobs)))).await?;
     let cands = parse(&out);
     if cands.is_empty() {
         anyhow::bail!("could not list the authorized_keys candidates (exit {code:?})");
@@ -148,26 +149,27 @@ pub async fn candidates(state: &AppState, tunnel_id: i64, reverse_port: i64, use
 /// 好幾個檔都有 Telepy 的金鑰：依序在每個檔暫時放一把臨時金鑰登入看看，回傳伺服器讀的那個（都不行 = None）。
 /// 呼叫者必須拿著這台裝置的鎖（會短暫寫檔）。/ Several files hold Telepy's key: try a throwaway key in each, in order,
 /// and return the one the server reads (None if none works). The caller must hold the device's lock (it writes briefly).
-pub async fn probe(state: &AppState, reverse_port: i64, username: &str, holders: &[String]) -> anyhow::Result<Option<String>> {
+pub async fn probe(state: &AppState, dev: super::Device, username: &str, holders: &[String]) -> anyhow::Result<Option<String>> {
+    let reverse_port = dev.port;
     let key = Arc::new(PrivateKey::random(&mut rand10::rng(), Algorithm::Ed25519).map_err(|e| anyhow::anyhow!("generate a throwaway key: {e}"))?);
     let mark = format!("{PROBE_MARK}{}", crate::util::random_alnum(10).to_ascii_lowercase());
     let public = key.public_key().to_openssh().context("encode the throwaway key")?;
     let line = format!("{} {mark}", public.split_whitespace().take(2).collect::<Vec<_>>().join(" "));
     // 對照組：金鑰還不在任何檔案裡，登入必須失敗；成功了（不檢查金鑰的伺服器）就分不出是哪個檔。
     // The control: with the key in no file yet the login must fail; if it works, a login cannot tell the files apart.
-    if crate::ssh::device::accepts_key(state, username, reverse_port, &key).await? {
+    if crate::ssh::device::accepts_key(state, username, dev, &key).await? {
         tracing::warn!(reverse_port, account = username, "device keys: the device accepts a key that is in no file; cannot tell which authorized_keys it reads");
         return Ok(None);
     }
     for path in holders {
         // 先清掉以前沒清完的臨時行。/ Leftovers of an earlier, interrupted run first.
-        let _ = run(state, reverse_port, username, &remove_command(path, PROBE_MARK)).await;
-        let (code, _) = run(state, reverse_port, username, &append_command(path, &line)).await?;
+        let _ = run(state, dev, username, &remove_command(path, PROBE_MARK)).await;
+        let (code, _) = run(state, dev, username, &append_command(path, &line)).await?;
         if code != Some(0) {
             continue;
         }
-        let accepted = crate::ssh::device::accepts_key(state, username, reverse_port, &key).await;
-        let (removed, _) = run(state, reverse_port, username, &remove_command(path, &mark)).await?;
+        let accepted = crate::ssh::device::accepts_key(state, username, dev, &key).await;
+        let (removed, _) = run(state, dev, username, &remove_command(path, &mark)).await?;
         if removed != Some(0) {
             anyhow::bail!("could not remove the throwaway key from {path}; remove the line ending in {mark} by hand");
         }

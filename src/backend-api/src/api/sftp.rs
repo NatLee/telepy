@@ -76,7 +76,7 @@ async fn access(state: &AppState, user: &crate::db::users::User, id: i64, userna
         return Err(ApiError::not_found("Reverse server keys not found"));
     }
     super::step_up::check(state, user.id, &t, headers)?;
-    let target = Target::of(state, user.id, t.reverse_port, username).filter(|g| g.lan().is_none_or(|f| f.tunnel_id == t.id)).ok_or_else(lan_gone)?;
+    let target = Target::of(state, user.id, crate::ports::Device::of(&t), username).filter(|g| g.lan().is_none_or(|f| f.tunnel_id == t.id)).ok_or_else(lan_gone)?;
     let account = match &target {
         Target::Device { username, .. } => username.clone(),
         Target::Lan(f) => {
@@ -265,7 +265,7 @@ async fn fetch_link(state: &AppState, token: &str) -> Result<Response, (StatusCo
         return Err((StatusCode::FORBIDDEN, crate::features::disabled_message(crate::features::Feature::Files)));
     }
     let t = db::tunnels::by_id(&state.db, link.tunnel_id).await.ok().flatten().ok_or_else(gone)?;
-    let target = Target::of(state, user.id, t.reverse_port, &link.username).filter(|g| g.lan().is_none_or(|f| f.tunnel_id == t.id)).ok_or_else(gone)?;
+    let target = Target::of(state, user.id, crate::ports::Device::of(&t), &link.username).filter(|g| g.lan().is_none_or(|f| f.tunnel_id == t.id)).ok_or_else(gone)?;
     let account = match &target {
         Target::Device { username, .. } => username.clone(),
         Target::Lan(f) => {

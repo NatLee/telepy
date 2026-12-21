@@ -131,7 +131,7 @@ pub async fn reap_once(state: &AppState, now: DateTime<Utc>) -> usize {
                 let _ = upload_parts::remove(&state.db, row.id).await;
             }
             Sweep::Remove => {
-                if remove_part_file(state, t.reverse_port, &row).await {
+                if remove_part_file(state, crate::ports::Device::of(&t), &row).await {
                     removed = removed.saturating_add(1);
                     let msg = format!(
                         "Removed an unfinished upload of {} ({} of {} bytes) as {}, idle for {} h",
@@ -153,13 +153,13 @@ pub async fn reap_once(state: &AppState, now: DateTime<Utc>) -> usize {
 /// 回傳真的刪了檔案沒有。連不上裝置就保留帳本，下次再試。
 /// Remove the recorded part file — only while it is still a regular file; already gone counts as done. The entry
 /// goes once handled; returns whether a file was deleted. When the device can't be reached, the entry stays.
-pub async fn remove_part_file(state: &AppState, reverse_port: i64, row: &PartRow) -> bool {
+pub async fn remove_part_file(state: &AppState, dev: crate::ports::Device, row: &PartRow) -> bool {
     use russh_sftp::client::error::Error as E;
     use russh_sftp::protocol::StatusCode;
     if crate::lan::files::is_session_id(&row.username) {
         return false;
     }
-    let Ok(sftp) = state.pool.sftp(state, reverse_port, &row.username).await else { return false };
+    let Ok(sftp) = state.pool.sftp(state, dev, &row.username).await else { return false };
     let deleted = match sftp.symlink_metadata(row.part_path.as_str()).await {
         Ok(m) if !m.is_dir() && !m.is_symlink() => sftp.remove_file(row.part_path.as_str()).await.is_ok(),
         Ok(_) => false,

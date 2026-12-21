@@ -76,7 +76,7 @@ async fn start(State(state): State<AppState>, AuthUser(user): AuthUser, CurrentS
     if max > 0 && state.desktop.count().saturating_add(state.rustdesk.count()) as i64 >= max {
         return Err(super::desktop::coded(StatusCode::SERVICE_UNAVAILABLE, "desktop_busy", "All remote desktop slots are in use. Please wait for someone to disconnect and try again."));
     }
-    let prepared = desktop::prepare(&state, tunnel.reverse_port, &hop_username, &target).await.map_err(|e| super::desktop::coded(StatusCode::BAD_GATEWAY, e.code(), e.to_string()))?;
+    let prepared = desktop::prepare(&state, crate::ports::Device::of(&tunnel), &hop_username, &target).await.map_err(|e| super::desktop::coded(StatusCode::BAD_GATEWAY, e.code(), e.to_string()))?;
     let (session, ticket) = state.rustdesk.create(NewSession {
         kind: Kind::Screen,
         parent: None,
@@ -145,7 +145,7 @@ async fn files(State(state): State<AppState>, AuthUser(user): AuthUser, CurrentS
     super::step_up::check(&state, user.id, &tunnel, &headers)?;
     // 同一個畫面最多兩個檔案 session，再開就收掉最舊的。/ At most two per screen session; the oldest goes.
     state.rustdesk.make_room_for_files(&parent.id);
-    let prepared = desktop::prepare(&state, tunnel.reverse_port, &parent.hop_username, &parent.target).await.map_err(|e| super::desktop::coded(StatusCode::BAD_GATEWAY, e.code(), e.to_string()))?;
+    let prepared = desktop::prepare(&state, crate::ports::Device::of(&tunnel), &parent.hop_username, &parent.target).await.map_err(|e| super::desktop::coded(StatusCode::BAD_GATEWAY, e.code(), e.to_string()))?;
     let (session, ticket) = state.rustdesk.create(NewSession {
         kind: Kind::Files,
         parent: Some(parent.id.clone()),

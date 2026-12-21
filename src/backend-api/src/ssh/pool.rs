@@ -108,7 +108,8 @@ struct SharedSftp {
 
 struct PooledConn {
     conn: DeviceConn,
-    reverse_port: i64,
+    /// 這條連線握手時登入的那條通道（`crate::ports::Device`）。/ The tunnel this connection logged in to.
+    dev: Device,
     username: String,
     /// 開著的 session channel 數（含共用 SFTP 那條）。/ Open session channels, the shared SFTP one included.
     sessions: AtomicUsize,
@@ -143,7 +144,7 @@ impl PooledConn {
     /// 還能借出新的 lease：沒斷、沒退休、port 沒在握手之後換過主人。/ Can lend a new lease: not closed, not retired,
     /// and its port has not changed hands since the handshake began.
     fn lendable(&self) -> bool {
-        !self.closed() && !self.retired() && !self.ports.changed_since(self.reverse_port, self.since)
+        !self.closed() && !self.retired() && !self.ports.changed_since(self.dev.port, self.since)
     }
 
     fn has_session_room(&self, now: Instant) -> bool {
@@ -153,7 +154,7 @@ impl PooledConn {
     /// 退休（見模組說明）；已經沒人拿著就馬上斷線。/ Retire; disconnect at once when nobody holds it.
     fn retire(self: &Arc<Self>) {
         if !self.retired.swap(true, Ordering::SeqCst) {
-            tracing::info!(reverse_port = self.reverse_port, username = %self.username, "device pool: the device did not answer a session open; retiring the connection");
+            tracing::info!(reverse_port = self.dev.port, tunnel_id = self.dev.tunnel_id, username = %self.username, "device pool: the device did not answer a session open; retiring the connection");
         }
         if self.holders.load(Ordering::SeqCst) == 0 {
             self.clone().disconnect("retired");
@@ -165,7 +166,7 @@ impl PooledConn {
         let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
         rt.spawn(async move {
             if open::cleanup(self.conn.device.disconnect(Disconnect::ByApplication, why, "en")).await.is_none() {
-                tracing::info!(reverse_port = self.reverse_port, username = %self.username, why, "device pool: disconnect did not go out in time");
+                tracing::info!(reverse_port = self.dev.port, tunnel_id = self.dev.tunnel_id, username = %self.username, why, "device pool: disconnect did not go out in time");
             }
         });
     }
@@ -236,9 +237,14 @@ impl Lease {
         &self.conn.conn.device
     }
 
-    /// 這條連線屬於哪條隧道（reverse port）。/ The tunnel (reverse port) of this connection.
+    /// 這條連線屬於哪條通道（id 與 port）。/ The tunnel (id and port) of this connection.
+    pub fn tunnel(&self) -> Device {
+        self.conn.dev
+    }
+
+    /// 這條連線的 reverse port。/ This connection's reverse port.
     pub fn reverse_port(&self) -> i64 {
-        self.conn.reverse_port
+        self.conn.dev.port
     }
 
     /// 登入裝置的 OS 帳號。/ The OS account this connection is logged in as.
@@ -375,14 +381,14 @@ struct Caller<'a> {
     slot: Arc<Slot>,
     since: u64,
     ports: Arc<crate::ports::Ports>,
-    reverse_port: i64,
+    dev: Device,
     username: &'a str,
 }
 
 impl Caller<'_> {
     /// 這個 port 上次換主人的 epoch。/ The epoch of this port's last change of hands.
     fn changed_at(&self) -> Option<u64> {
-        self.ports.changed_at(self.reverse_port)
+        self.ports.changed_at(self.dev.port)
     }
 }
 
@@ -462,7 +468,7 @@ impl Slot {
             match slot.as_ref() {
                 Some(s) if s.watch.healthy() => Lease::transport(c.clone()).if_still_lendable().map(|lease| PooledSftp { shared: s.clone(), lease }),
                 Some(_) => {
-                    tracing::info!(reverse_port = c.reverse_port, username = %c.username, "device pool: shared SFTP channel closed or stuck; opening a new one");
+                    tracing::info!(reverse_port = c.dev.port, tunnel_id = c.dev.tunnel_id, username = %c.username, "device pool: shared SFTP channel closed or stuck; opening a new one");
                     c.forget_sftp(&mut slot);
                     None
                 }
@@ -530,31 +536,10 @@ pub fn slow_connect_failure(e: &anyhow::Error) -> bool {
 /// actual failures are classified: a cancelled caller is not a failure, the handshake goes on.
 const SLOW_CONNECT_FAILURE: Duration = Duration::from_secs(10);
 
-/// 呼叫端進入連線池之後這個 port 換了主人（`crate::ports`）：這個呼叫端在這條通道上的工作到此為止。
-/// 這是終點，不是一般的連不上：任何退路、重試都不能接著做（exec 退路、bulk 退回共用、遠端瀏覽器重試、換帳號再試），
-/// 因為它們會用同一個 port 和帳號，卻沒有重新檢查通道 —— 接到的是新主人的機器。
-/// The port changed hands after the caller entered the pool: this caller's work on the tunnel ends here. Terminal, not
-/// an ordinary connect failure: no fallback or retry may follow (exec fallback, bulk falling back to shared, the
-/// remote browser's retries, another account), since they would reuse the port and account without checking the
-/// tunnel again — and reach the new owner's machine.
-#[derive(Debug)]
-pub struct Superseded;
-
-impl std::fmt::Display for Superseded {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the tunnel's device changed; try again")
-    }
-}
-
-impl std::error::Error for Superseded {}
-
-/// 錯誤鏈裡有沒有 [`Superseded`]。/ Whether an error chain holds a [`Superseded`].
-pub fn superseded(e: &anyhow::Error) -> bool {
-    e.chain().any(|c| c.is::<Superseded>())
-}
+pub use crate::ports::{superseded, Device, Superseded};
 
 fn superseded_error() -> anyhow::Error {
-    anyhow::Error::new(Superseded)
+    Superseded::error()
 }
 
 /// 關機時最多等背景握手收尾多久（跑著的會被取消，剩下的只是斷掉作廢的連線，`open::CLEANUP`）。
@@ -574,7 +559,7 @@ struct Handshake {
     state: AppState,
     slot: Arc<Slot>,
     counters: Arc<Counters>,
-    reverse_port: i64,
+    dev: Device,
     username: String,
     lease: fn(Arc<PooledConn>) -> Lease,
     /// 帶頭的呼叫端進入時的 epoch（握手之前記下的，`crate::ports`）：之後 port 換了主人，結果作廢。用呼叫端的而不是
@@ -595,7 +580,7 @@ impl Handshake {
         self.counters.connect_attempts.fetch_add(1, Ordering::SeqCst);
         let started = Instant::now();
         let outcome = tokio::select! {
-            outcome = device::connect(&self.state, &self.username, self.reverse_port) => outcome,
+            outcome = device::connect(&self.state, &self.username, self.dev) => outcome,
             () = stopping.cancelled() => {
                 // 關機：不記成失敗（裝置沒有錯）。/ Shutting down: not recorded as a failure (the device did nothing wrong).
                 drop(reply.send(Err(anyhow::anyhow!("the server is shutting down"))));
@@ -608,7 +593,7 @@ impl Handshake {
         drop(connecting);
         if let Some(conn) = stale {
             if open::cleanup(conn.device.disconnect(Disconnect::ByApplication, "superseded", "en")).await.is_none() {
-                tracing::info!(reverse_port = self.reverse_port, username = %self.username, "device pool: disconnecting a superseded connection did not go out in time");
+                tracing::info!(reverse_port = self.dev.port, tunnel_id = self.dev.tunnel_id, username = %self.username, "device pool: disconnecting a superseded connection did not go out in time");
             }
         }
     }
@@ -620,7 +605,8 @@ impl Handshake {
     /// Retiring on a change of hands takes the same lock, so it is either stopped here or pooled and then retired. A
     /// change of hands since `since` voids the outcome; a new connection comes back to be disconnected.
     fn publish(&self, outcome: anyhow::Result<DeviceConn>, took: Duration) -> (anyhow::Result<Lease>, Option<DeviceConn>) {
-        let (port, username) = (self.reverse_port, self.username.as_str());
+        let (dev, username) = (self.dev, self.username.as_str());
+        let port = dev.port;
         if outcome.is_ok() {
             self.counters.handshakes.fetch_add(1, Ordering::SeqCst);
         }
@@ -635,7 +621,7 @@ impl Handshake {
                 *self.slot.last_failure.locked() = None;
                 let pooled = Arc::new(PooledConn {
                     conn,
-                    reverse_port: port,
+                    dev,
                     username: username.to_string(),
                     sessions: AtomicUsize::new(0),
                     holders: AtomicUsize::new(0),
@@ -655,6 +641,10 @@ impl Handshake {
                 tracing::debug!(reverse_port = port, %username, connections, "device pool: new connection");
                 (Ok(leased), None)
             }
+            // 握手本身發現這條通道已經不擁有這個 port（`device::connect`）：原樣交給呼叫端（它是終點，不是連不上），也不記成
+            // 這個 slot 的失敗。/ The handshake itself found the tunnel no longer owns the port (`device::connect`): handed
+            // on as it is (terminal, not a failure to connect) and not recorded as the slot's failure.
+            Err(e) if superseded(&e) => (Err(e), None),
             Err(e) => {
                 let (why, slow) = (format!("{e:#}"), took >= SLOW_CONNECT_FAILURE);
                 *self.slot.last_failure.locked() = Some(Failure { at: Instant::now(), why: why.clone(), slow });
@@ -669,7 +659,9 @@ const LOGIN_SHELL_TTL: Duration = Duration::from_secs(600);
 
 #[derive(Default)]
 pub struct DevicePool {
-    slots: DashMap<(i64, String), Arc<Slot>>,
+    /// 一條通道（`Device`）一個帳號一個 slot：舊通道的請求只會拿到舊通道握手的連線。/ One slot per tunnel (`Device`)
+    /// and account: a request of the old tunnel only gets connections that logged in to the old tunnel.
+    slots: DashMap<(Device, String), Arc<Slot>>,
     counters: Arc<Counters>,
     /// 跑著的握手（[`DevicePool::connect`]）：關機時不再收新的、取消跑著的、有上限地等它們收尾（[`DevicePool::shut_down`]）。
     /// Running handshakes: at shutdown no new ones start, running ones are cancelled and drained within a bound.
@@ -680,29 +672,29 @@ pub struct DevicePool {
     closed: Mutex<bool>,
     stopping: CancellationToken,
     /// (port, 帳號) 的登入 shell：開終端機前不必每次都 exec 問一次。/ Each account's login shell, cached.
-    login_shells: DashMap<(i64, String), (crate::shell_history::LoginShell, Instant)>,
+    login_shells: DashMap<(Device, String), (crate::shell_history::LoginShell, Instant)>,
 }
 
 impl DevicePool {
     /// 這個 Arc 一直握到操作結束：reaper 看到 strong_count > 1 就不會把 slot 從 map 移掉（見 `reap`）。
     /// Held for the whole operation, so the reaper leaves the slot in the map meanwhile (see `reap`).
-    fn slot(&self, reverse_port: i64, username: &str) -> Arc<Slot> {
-        self.slots.entry((reverse_port, username.to_string())).or_default().clone()
+    fn slot(&self, dev: Device, username: &str) -> Arc<Slot> {
+        self.slots.entry((dev, username.to_string())).or_default().clone()
     }
 
     /// 公開入口拿 epoch 的唯一地方（見 [`Caller`]）。/ The one place a public entry takes the epoch (see [`Caller`]).
-    fn enter<'a>(&self, state: &AppState, reverse_port: i64, username: &'a str) -> Caller<'a> {
+    fn enter<'a>(&self, state: &AppState, dev: Device, username: &'a str) -> Caller<'a> {
         // epoch 先讀，再找 slot（DashMap 的分片鎖可能要等）。/ The epoch first, then the slot (its shard lock may wait).
         let ports = state.gateway.ports.clone();
         let since = ports.epoch();
-        Caller { slot: self.slot(reverse_port, username), since, ports, reverse_port, username }
+        Caller { slot: self.slot(dev, username), since, ports, dev, username }
     }
 
     /// 手上已經有一個 lease 的人再要一樣東西（另一條 session、換新的共用 SFTP）：從那個 lease 的連線的 epoch 起算，不重拿。
     /// Someone holding a lease asks for more (another session, a renewed shared SFTP): from that lease's connection's
     /// epoch, not a fresh one.
     fn enter_as<'a>(&self, lease: &'a Lease) -> Caller<'a> {
-        Caller { slot: self.slot(lease.reverse_port(), lease.username()), since: lease.conn.since, ports: lease.conn.ports.clone(), reverse_port: lease.reverse_port(), username: lease.username() }
+        Caller { slot: self.slot(lease.tunnel(), lease.username()), since: lease.conn.since, ports: lease.conn.ports.clone(), dev: lease.tunnel(), username: lease.username() }
     }
 
     /// 握手一條新連線（輪到自己、`connecting` 的鎖在手上時才叫）。握手在連線池自己的 task 裡跑，鎖也交給它：這個呼叫端被
@@ -721,7 +713,7 @@ impl DevicePool {
             if *closed {
                 return Err(anyhow::anyhow!("the server is shutting down"));
             }
-            let handshake = Handshake { state: state.clone(), slot: caller.slot.clone(), counters: self.counters.clone(), reverse_port: caller.reverse_port, username: caller.username.to_string(), lease, since: caller.since };
+            let handshake = Handshake { state: state.clone(), slot: caller.slot.clone(), counters: self.counters.clone(), dev: caller.dev, username: caller.username.to_string(), lease, since: caller.since };
             self.handshake_tasks.spawn(handshake.run(turn.connecting, self.stopping.clone(), reply));
         }
         // 送出端只會在 task 沒跑完就被丟掉時消失（runtime 關了）。/ The sender only vanishes if the task was dropped unfinished.
@@ -750,8 +742,8 @@ impl DevicePool {
     /// 借一條到 (port, username) 的連線來開 direct-tcpip（不占 session 額度）：有現成的就用，否則新連一條。
     /// 要開 session channel（shell / exec / subsystem）請用 [`DevicePool::session_channel`]。
     /// Borrow a connection for direct-tcpip channels (no session slot). For session channels use `session_channel`.
-    pub async fn acquire(&self, state: &AppState, reverse_port: i64, username: &str) -> anyhow::Result<Lease> {
-        let caller = self.enter(state, reverse_port, username);
+    pub async fn acquire(&self, state: &AppState, dev: Device, username: &str) -> anyhow::Result<Lease> {
+        let caller = self.enter(state, dev, username);
         if let Some(lease) = caller.slot.lease_transport(&caller)? {
             return Ok(lease);
         }
@@ -791,8 +783,8 @@ impl DevicePool {
     /// 裝置沒回答（`Config::device_session_open`）：那條連線退休，直接回 `open::Unanswered`（`open::unanswered` 認得）。
     /// Open a session channel; on a refusal, learn that connection's limit for a while and retry once elsewhere.
     /// Unanswered: the connection retires and the `open::Unanswered` error comes back at once.
-    pub async fn session_channel(&self, state: &AppState, reverse_port: i64, username: &str) -> anyhow::Result<(Lease, Channel<Msg>)> {
-        self.session_channel_in(state, &self.enter(state, reverse_port, username)).await
+    pub async fn session_channel(&self, state: &AppState, dev: Device, username: &str) -> anyhow::Result<(Lease, Channel<Msg>)> {
+        self.session_channel_in(state, &self.enter(state, dev, username)).await
     }
 
     /// 拿著 `lease` 的人再開一條 session channel（同一個 key、同一個起點，見 [`Caller`]）：這期間 port 換了主人就是
@@ -803,7 +795,7 @@ impl DevicePool {
     }
 
     async fn session_channel_in(&self, state: &AppState, caller: &Caller<'_>) -> anyhow::Result<(Lease, Channel<Msg>)> {
-        let (reverse_port, username) = (caller.reverse_port, caller.username);
+        let (reverse_port, username) = (caller.dev.port, caller.username);
         let mut retried = false;
         loop {
             let lease = self.acquire_session(state, caller).await?;
@@ -844,8 +836,9 @@ impl DevicePool {
     /// When the own channel failed because the device did not answer (or SFTP startup timed out), only an existing shared
     /// channel is used — no second cold open that would wait out the same deadline again; a refusal falls back as before.
     /// [`Superseded`] never falls back.
-    pub async fn bulk_sftp(&self, state: &AppState, reverse_port: i64, username: &str) -> anyhow::Result<TransferSftp> {
-        let caller = self.enter(state, reverse_port, username);
+    pub async fn bulk_sftp(&self, state: &AppState, dev: Device, username: &str) -> anyhow::Result<TransferSftp> {
+        let caller = self.enter(state, dev, username);
+        let reverse_port = dev.port;
         let own = async {
             let (lease, channel) = self.session_channel_in(state, &caller).await?;
             let sftp = device::start_sftp_slow_requests(channel, BULK_REQUEST_TIMEOUT).await?;
@@ -877,8 +870,8 @@ impl DevicePool {
     /// 有期限，這裡再把排隊算進去，`opening_sftp` 不會被一個沒有期限的等待握住。
     /// Opening a new one (queueing for `opening_sftp`, handshake, open, SFTP startup) is bounded as a whole by
     /// [`sftp_open_budget`]: each stage has its own deadline, and this counts the queue too.
-    pub async fn sftp(&self, state: &AppState, reverse_port: i64, username: &str) -> anyhow::Result<PooledSftp> {
-        self.sftp_in(state, &self.enter(state, reverse_port, username)).await
+    pub async fn sftp(&self, state: &AppState, dev: Device, username: &str) -> anyhow::Result<PooledSftp> {
+        self.sftp_in(state, &self.enter(state, dev, username)).await
     }
 
     async fn sftp_in(&self, state: &AppState, caller: &Caller<'_>) -> anyhow::Result<PooledSftp> {
@@ -953,7 +946,7 @@ impl DevicePool {
     /// The old machine's failure is forgotten too. A handshake under way is voided by `crate::ports`
     /// (`Handshake::publish`), not here.
     pub fn retire_port(&self, reverse_port: i64) {
-        for slot in self.slots.iter().filter(|s| s.key().0 == reverse_port) {
+        for slot in self.slots.iter().filter(|s| s.key().0.port == reverse_port) {
             let conns = slot.conns.locked();
             *slot.last_failure.locked() = None;
             for c in conns.iter() {
@@ -971,7 +964,7 @@ impl DevicePool {
     pub fn port_changed_hands(&self, reverse_port: i64) {
         self.retire_port(reverse_port);
         // 記著的登入 shell 也是舊機器的。/ The login shells remembered are the old machine's too.
-        self.login_shells.retain(|(port, _), _| *port != reverse_port);
+        self.login_shells.retain(|(dev, _), _| dev.port != reverse_port);
     }
 
     pub async fn run_reaper(self: Arc<Self>) {
@@ -986,26 +979,23 @@ impl DevicePool {
 
     /// 目前 (port, username) 開著幾條連線（含退休、還沒斷的）。/ Live connections for a key (retired ones included).
     pub fn connections(&self, reverse_port: i64, username: &str) -> usize {
-        self.slots
-            .get(&(reverse_port, username.to_string()))
-            .map(|s| s.conns.locked().iter().filter(|c| !c.closed()).count())
-            .unwrap_or(0)
+        self.on_port(reverse_port, username, |conns| conns.iter().filter(|c| !c.closed()).count())
+    }
+
+    /// 這個 port、這個帳號的每個 slot（不管是哪條通道的）加總。/ Summed over every slot of this port and account,
+    /// whichever tunnel it is for.
+    fn on_port(&self, reverse_port: i64, username: &str, count: impl Fn(&[Arc<PooledConn>]) -> usize) -> usize {
+        self.slots.iter().filter(|s| s.key().0.port == reverse_port && s.key().1 == username).map(|s| count(&s.conns.locked())).sum()
     }
 
     /// 目前 (port, username) 還沒斷的退休連線有幾條。/ Retired connections of a key that are not closed yet.
     pub fn retired(&self, reverse_port: i64, username: &str) -> usize {
-        self.slots
-            .get(&(reverse_port, username.to_string()))
-            .map(|s| s.conns.locked().iter().filter(|c| !c.closed() && c.retired()).count())
-            .unwrap_or(0)
+        self.on_port(reverse_port, username, |conns| conns.iter().filter(|c| !c.closed() && c.retired()).count())
     }
 
     /// 目前 (port, username) 開著幾條 session channel（含共用 SFTP）。/ Open session channels for a key.
     pub fn sessions(&self, reverse_port: i64, username: &str) -> usize {
-        self.slots
-            .get(&(reverse_port, username.to_string()))
-            .map(|s| s.conns.locked().iter().filter(|c| !c.closed()).map(|c| c.sessions.load(Ordering::SeqCst)).sum())
-            .unwrap_or(0)
+        self.on_port(reverse_port, username, |conns| conns.iter().filter(|c| !c.closed()).map(|c| c.sessions.load(Ordering::SeqCst)).sum())
     }
 
     /// 開機以來總共握手幾次。/ Handshakes since start.
@@ -1020,22 +1010,23 @@ impl DevicePool {
 
     /// 這個帳號的登入 shell（一個 exec 問 `echo $SHELL $PSHOME`，看得懂的答案快取 10 分鐘；問不到 = Unknown、下次再問）。
     /// The account's login shell: one exec, a recognised answer cached for 10 minutes; a failure is retried next time.
-    pub async fn login_shell(&self, state: &AppState, reverse_port: i64, username: &str) -> crate::shell_history::LoginShell {
-        self.probe_login_shell(state, reverse_port, username).await.unwrap_or(crate::shell_history::LoginShell::Unknown)
+    pub async fn login_shell(&self, state: &AppState, dev: Device, username: &str) -> crate::shell_history::LoginShell {
+        self.probe_login_shell(state, dev, username).await.unwrap_or(crate::shell_history::LoginShell::Unknown)
     }
 
     /// [`DevicePool::login_shell`]，但握手很慢才失敗（裝置多半斷了）或裝置沒回答開 session 時回那個錯誤：終端機據此直接
     /// 說離線（4005）或沒回答（4019），不必馬上再等一次。其他失敗照舊是 Unknown。/ [`DevicePool::login_shell`], but a slow
     /// connect failure (the device most likely dropped) or an unanswered session open comes back as that error, so the
     /// terminal reports offline (4005) or no answer (4019) instead of waiting again. Other failures are Unknown.
-    pub async fn probe_login_shell(&self, state: &AppState, reverse_port: i64, username: &str) -> anyhow::Result<crate::shell_history::LoginShell> {
+    pub async fn probe_login_shell(&self, state: &AppState, dev: Device, username: &str) -> anyhow::Result<crate::shell_history::LoginShell> {
         use crate::shell_history::{parse_probe, LoginShell, PROBE};
-        let key = (reverse_port, username.to_string());
+        let key = (dev, username.to_string());
+        let reverse_port = dev.port;
         if let Some(hit) = self.login_shells.get(&key).filter(|e| e.1.elapsed() < LOGIN_SHELL_TTL) {
             return Ok(hit.0.clone());
         }
         let probe = async {
-            let (_lease, channel) = self.session_channel(state, reverse_port, username).await?;
+            let (_lease, channel) = self.session_channel(state, dev, username).await?;
             crate::ssh::exec::run_on(channel, PROBE, Duration::from_secs(8), 4096).await
         };
         let shell = match probe.await {

@@ -135,7 +135,7 @@ pub fn exec_list_command(powershell: bool, path: &str) -> Result<String, String>
 /// Fallback without an SFTP subsystem: one exec channel per command on the shared device connection.
 struct ExecSession {
     state: AppState,
-    reverse_port: i64,
+    dev: crate::ports::Device,
     username: String,
     /// 偵測到的 shell（PowerShell？）；偵測成功一次就記住，不必每次列目錄都多開一條 channel。
     /// The detected shell (PowerShell?), kept after one successful detection so a listing opens one channel, not two.
@@ -151,7 +151,7 @@ impl ExecSession {
     /// keeping the typed "did not answer", so the caller opens no other channel.
     async fn exec(&self, command: &str) -> anyhow::Result<(String, String, i32)> {
         let ran = async {
-            let (_lease, channel) = self.state.pool.session_channel(&self.state, self.reverse_port, &self.username).await?;
+            let (_lease, channel) = self.state.pool.session_channel(&self.state, self.dev, &self.username).await?;
             crate::ssh::exec::run_on(channel, command, COMMAND_TIMEOUT, EXEC_MAX_OUTPUT).await
         };
         let r = ran.await?;
@@ -298,8 +298,9 @@ async fn open_backend(state: &AppState, target: &Target) -> Result<Backend, u16>
         let shell = if sftp::is_windows_home(&home) { "powershell" } else { "unix" };
         return Ok(Backend::Sftp { sftp, home, shell });
     }
-    let Target::Device { reverse_port, username } = target else { return Err(4005) };
-    let (reverse_port, username) = (*reverse_port, username.as_str());
+    let Target::Device { dev, username } = target else { return Err(4005) };
+    let (dev, username) = (*dev, username.as_str());
+    let reverse_port = dev.port;
     // 共用連線池：同一台、同一個 OS 帳號的檔案管理 / SFTP REST 共用一條 SSH 連線，各自一條 channel。
     match target.sftp(state).await {
         Ok(sftp) => {
@@ -330,7 +331,7 @@ async fn open_backend(state: &AppState, target: &Target) -> Result<Backend, u16>
         Err(e) => tracing::warn!(error = format!("{e:#}"), "FileManager: native SFTP unavailable, falling back to exec"),
     }
     tracing::info!(%username, reverse_port, "FileManager: using the exec fallback");
-    Ok(Backend::Exec(ExecSession { state: state.clone(), reverse_port, username: username.to_string(), powershell: std::sync::Mutex::new(None) }))
+    Ok(Backend::Exec(ExecSession { state: state.clone(), dev, username: username.to_string(), powershell: std::sync::Mutex::new(None) }))
 }
 
 pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
@@ -379,7 +380,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
         return;
     }
     // `~<代號>` = 這個人開的區網檔案 session（`lan::files`）；不在了 = 4017。/ `~<id>` = a LAN file session; gone = 4017.
-    let Some(target) = Target::of(&state, user.id, tunnel.reverse_port, &username).filter(|g| g.lan().is_none_or(|f| f.tunnel_id == tunnel.id)) else {
+    let Some(target) = Target::of(&state, user.id, crate::ports::Device::of(&tunnel), &username).filter(|g| g.lan().is_none_or(|f| f.tunnel_id == tunnel.id)) else {
         close_with(&mut socket, CLOSE_LAN_FILES_GONE, "lan_files_gone").await;
         return;
     };

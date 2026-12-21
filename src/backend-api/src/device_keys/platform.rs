@@ -143,9 +143,9 @@ pub fn sftp_path(program_data: &str) -> String {
 }
 
 /// 探測一台裝置（用 `username` 登入，連線向池借）。/ Probe one device, logged in as `username`.
-pub async fn probe(state: &AppState, reverse_port: i64, username: &str) -> Platform {
+pub async fn probe(state: &AppState, dev: super::Device, username: &str) -> Platform {
     let run = |cmd: String| async move {
-        let (_lease, ch) = state.pool.session_channel(state, reverse_port, username).await?;
+        let (_lease, ch) = state.pool.session_channel(state, dev, username).await?;
         let r = exec::run_on(ch, &cmd, EXEC_TIMEOUT, OUTPUT_LIMIT).await?;
         // 被截斷的答案說不了完整的管理員名單（少一個就會被當成降級）：當成探測失敗。/ A truncated answer cannot give the
         // whole administrator list (one missing would read as a demotion): a failed probe.

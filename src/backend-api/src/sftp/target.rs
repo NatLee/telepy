@@ -16,7 +16,7 @@ use crate::state::AppState;
 
 #[derive(Clone)]
 pub enum Target {
-    Device { reverse_port: i64, username: String },
+    Device { dev: crate::ports::Device, username: String },
     Lan(Arc<LanFiles>),
 }
 
@@ -78,11 +78,11 @@ pub enum Keep {
 impl Target {
     /// 這個人的這個目標：`~<代號>` = 他開的區網檔案 session（別人的 / 關掉的 = None），其他 = 裝置帳號。
     /// The target: `~<id>` = this person's LAN file session (someone else's or a closed one = None), else the account.
-    pub fn of(state: &AppState, user_id: i64, reverse_port: i64, username: &str) -> Option<Self> {
+    pub fn of(state: &AppState, user_id: i64, dev: crate::ports::Device, username: &str) -> Option<Self> {
         if crate::lan::files::is_session_id(username) {
             return state.lan_files.get(username, user_id).map(Self::Lan);
         }
-        Some(Self::Device { reverse_port, username: username.to_string() })
+        Some(Self::Device { dev, username: username.to_string() })
     }
 
     pub fn lan(&self) -> Option<&Arc<LanFiles>> {
@@ -110,7 +110,7 @@ impl Target {
 
     pub async fn sftp(&self, state: &AppState) -> anyhow::Result<Shared> {
         match self {
-            Self::Device { reverse_port, username } => Ok(Shared::Device(state.pool.sftp(state, *reverse_port, username).await?)),
+            Self::Device { dev, username } => Ok(Shared::Device(state.pool.sftp(state, *dev, username).await?)),
             Self::Lan(f) => {
                 if !f.healthy() {
                     anyhow::bail!("the connection to the LAN host ended; open its files again");
@@ -122,15 +122,15 @@ impl Target {
 
     pub async fn bulk(&self, state: &AppState) -> anyhow::Result<Bulk> {
         match self {
-            Self::Device { reverse_port, username } => Ok(Bulk::Device(state.pool.bulk_sftp(state, *reverse_port, username).await?)),
+            Self::Device { dev, username } => Ok(Bulk::Device(state.pool.bulk_sftp(state, *dev, username).await?)),
             Self::Lan(f) => Ok(Bulk::Lan(crate::lan::files::bulk(f.clone()).await?)),
         }
     }
 
     pub async fn session_channel(&self, state: &AppState) -> anyhow::Result<(Keep, Channel<Msg>)> {
         match self {
-            Self::Device { reverse_port, username } => {
-                let (lease, ch) = state.pool.session_channel(state, *reverse_port, username).await?;
+            Self::Device { dev, username } => {
+                let (lease, ch) = state.pool.session_channel(state, *dev, username).await?;
                 Ok((Keep::Lease(lease), ch))
             }
             Self::Lan(f) => Ok((Keep::Lan(f.clone()), f.session_channel().await?)),

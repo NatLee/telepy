@@ -171,7 +171,7 @@ async fn socks_proxy_only_serves_the_browser_container() {
     let lo: std::net::IpAddr = "127.0.0.1".parse().unwrap();
 
     // 允許的來源是別的位址（瀏覽器容器在別處）：從本機連 = 不在清單上。/ The allowed source is elsewhere: this machine is not on the list.
-    let lease = state.pool.acquire(&state, dev.reverse_port as i64, "ubuntu").await.unwrap();
+    let lease = state.pool.acquire(&state, dev.at(), "ubuntu").await.unwrap();
     let closed = SocksProxy::start(state.clone(), lease, &Listen { bind: lo, allow: vec!["192.0.2.10".parse().unwrap()] }).await.unwrap();
     assert!(socks_connect(closed.port, "127.0.0.1", web).await.is_err(), "no CONNECT for a source that is not the browser container");
     let mut raw = TcpStream::connect(("127.0.0.1", closed.port)).await.unwrap();
@@ -184,7 +184,7 @@ async fn socks_proxy_only_serves_the_browser_container() {
     assert!(closed.alive(), "refusing a stranger does not stop the proxy");
 
     // 清單上的來源照常。/ A listed source works as before.
-    let lease = state.pool.acquire(&state, dev.reverse_port as i64, "ubuntu").await.unwrap();
+    let lease = state.pool.acquire(&state, dev.at(), "ubuntu").await.unwrap();
     let open = SocksProxy::start(state.clone(), lease, &Listen { bind: lo, allow: vec![lo] }).await.unwrap();
     let mut s = socks_connect(open.port, "127.0.0.1", web).await.expect("CONNECT from the listed source");
     let mut hello = [0u8; 5];

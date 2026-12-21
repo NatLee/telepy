@@ -528,3 +528,33 @@ async fn a_half_close_through_the_proxy_gets_its_answer_and_a_client_that_went_s
     assert!(ended.is_ok(), "the server kept a connection whose client had gone silent");
 }
 
+
+/// 裝置重連了、reaper 還沒輪到：同一把 token 的下一條連線拿到新的 session，不會被還沒收掉的舊 session 卡成「太多」，舊的
+/// 正式關掉、留下一筆關閉事件。/ The device reconnected before the reaper came round: the same token's next connection
+/// gets a fresh session instead of being refused as one too many because of the old one, and the old one is closed
+/// properly, with its close event.
+#[tokio::test]
+async fn a_device_that_reconnected_gets_a_fresh_proxy_session_and_the_old_one_is_closed() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let base = lab.ws_base().await;
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("ubuntu", &[&lab.service])], true).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    lab.username(&alice, &dev, "ubuntu").await;
+    let shout = shout_server().await;
+    let (tok, _) = token(app, &alice.token, json!({"name": "ci", "scopes": ["proxy:use"], "expires_at": in_days(3)})).await;
+    let r = app.post("/api/site/settings", Some(&lab.admin_token), json!({"proxy_max_sessions": 1})).await;
+    assert_eq!(r.json["values"]["proxy_max_sessions"], 1, "{}", r.text);
+    let q = format!("tunnel=box&host=127.0.0.1&port={shout}");
+
+    let mut first = dial(&base, Some(&tok), &q).await.expect("the proxy connection");
+    assert_eq!(say(&mut first, "before").await, "BEFORE");
+    lab.reconnect_device(&dev).await;
+    let mut again = dial(&base, Some(&tok), &q).await.expect("a fresh session after the device reconnected, not proxy_busy");
+    assert_eq!(say(&mut again, "after").await, "AFTER");
+    let closes = events(app, dev.tunnel_id, "proxy_close").await;
+    assert_eq!(closes.len(), 1, "the old session is closed once: {closes:?}");
+    assert_eq!(events(app, dev.tunnel_id, "proxy_open").await.len(), 2);
+    assert_eq!(app.get("/api/proxy/sessions", Some(&tok)).await.json.as_array().unwrap().len(), 1, "one session, the new one");
+}

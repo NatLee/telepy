@@ -69,7 +69,7 @@ async fn start(State(state): State<AppState>, AuthUser(user): AuthUser, headers:
     // 這個上限，雙向一律開著。/ The clipboard follows the remote desktop's rule: the site setting is the ceiling, the
     // person's setting the choice, the narrower wins. The remote browser used to ignore the ceiling: both ways, always.
     let clipboard = crate::remote_browser::clipboard_for(&state.db, user.id).await?;
-    match state.remote_browser.start_observed(&state, user.id, &username, tunnel.reverse_port, id, url, clipboard, on).await {
+    match state.remote_browser.start_observed(&state, user.id, &username, crate::ports::Device::of(&tunnel), url, clipboard, on).await {
         Ok(v) => Ok(Json(v)),
         Err(StartError::Coded { message, code }) => Err(ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": message, "code": code }))),
         Err(StartError::Other(message)) => Err(ApiError::internal(message)),
@@ -135,7 +135,7 @@ pub async fn device_ports(state: &AppState, user: &crate::db::users::User, t: &c
         let state = state.clone();
         let username = username.clone();
         async move {
-            match state.pool.session_channel(&state, t.reverse_port, &username).await {
+            match state.pool.session_channel(&state, crate::ports::Device::of(t), &username).await {
                 Ok((_lease, ch)) => crate::ssh::exec::run_on(ch, &cmd, std::time::Duration::from_secs(10), 256 * 1024).await.map(|r| r.stdout.text).map_err(|e| format!("{e:#}")),
                 Err(e) => Err(format!("cannot log in to the device as {username}: {e:#}")),
             }
@@ -150,7 +150,7 @@ pub async fn device_ports(state: &AppState, user: &crate::db::users::User, t: &c
     let seen = own.as_ref().map(|h| h.service_list()).unwrap_or_default();
     let mut ports = device_self::browse_ports(&listening, &seen);
     if check && ports.iter().any(|p| p.guess) {
-        check_guesses(state, t.reverse_port, &username, &mut ports).await?;
+        check_guesses(state, crate::ports::Device::of(t), &username, &mut ports).await?;
     }
     Ok(json!({
         "tunnel_id": t.id,
@@ -166,16 +166,16 @@ pub async fn device_ports(state: &AppState, user: &crate::db::users::User, t: &c
 /// 就全部照舊，清單本身已經拿到了。
 /// Check the guessed ones together ([`CHECK_CONCURRENCY`] at once, [`CHECK_DEADLINE`] in all; the late ones stay
 /// guesses). If the device can't be reached they all stay guesses: the list itself is already in hand.
-async fn check_guesses(state: &AppState, reverse_port: i64, username: &str, ports: &mut [crate::lan::device_self::BrowsePort]) -> ApiResult<()> {
+async fn check_guesses(state: &AppState, dev: crate::ports::Device, username: &str, ports: &mut [crate::lan::device_self::BrowsePort]) -> ApiResult<()> {
     use futures::stream::{self, StreamExt};
     let user_agent = check_user_agent(state).await?;
-    let Ok(lease) = state.pool.acquire(state, reverse_port, username).await else { return Ok(()) };
+    let Ok(lease) = state.pool.acquire(state, dev, username).await else { return Ok(()) };
     let handle = lease.device();
     let user_agent = user_agent.as_str();
     let wanted: Vec<u16> = ports.iter().filter(|p| p.guess).map(|p| p.port).collect();
     let mut results = stream::iter(wanted)
         .map(|port| async move {
-            let _slot = check_slot(reverse_port).await?;
+            let _slot = check_slot(dev.port).await?;
             Some(crate::lan::device_self::port_check(port, crate::lan::scan::check_own_web(handle, port, user_agent).await.as_ref()))
         })
         .buffer_unordered(CHECK_CONCURRENCY)
@@ -205,7 +205,7 @@ pub async fn check_port(state: &AppState, user: &crate::db::users::User, t: &cra
     }
     let user_agent = check_user_agent(state).await?;
     let _slot = check_slot(t.reverse_port).await.ok_or_else(|| ports_error(StatusCode::SERVICE_UNAVAILABLE, "busy", "Too many checks on this device right now; try again in a moment."))?;
-    let lease = state.pool.acquire(state, t.reverse_port, &username).await.map_err(|e| ports_error(StatusCode::BAD_GATEWAY, "check_failed", format!("cannot log in to the device as {username}: {e:#}")))?;
+    let lease = state.pool.acquire(state, crate::ports::Device::of(t), &username).await.map_err(|e| ports_error(StatusCode::BAD_GATEWAY, "check_failed", format!("cannot log in to the device as {username}: {e:#}")))?;
     let found = crate::lan::scan::check_own_web(lease.device(), port, &user_agent).await;
     Ok(serde_json::to_value(crate::lan::device_self::port_check(port, found.as_ref())).unwrap_or(Value::Null))
 }

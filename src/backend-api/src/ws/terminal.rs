@@ -171,8 +171,8 @@ impl Utf8Decoder {
     }
 }
 
-/// `_resolve_terminal_access`：一次完成所有前置檢查，回 reverse_port 或關閉碼。
-pub async fn resolve_access(state: &AppState, user_id: i64, server_id: &str, username: &str, step_up: Option<&str>) -> Result<i64, u16> {
+/// `_resolve_terminal_access`：一次完成所有前置檢查，回通道（id 與 reverse_port）或關閉碼。
+pub async fn resolve_access(state: &AppState, user_id: i64, server_id: &str, username: &str, step_up: Option<&str>) -> Result<crate::ports::Device, u16> {
     let Ok(id) = server_id.parse::<i64>() else { return Err(4004) };
     let tunnel = match db::tunnels::by_id(&state.db, id).await {
         Ok(Some(t)) => t,
@@ -195,7 +195,7 @@ pub async fn resolve_access(state: &AppState, user_id: i64, server_id: &str, use
     if !allowed.iter().any(|u| u.username == username) {
         return Err(4003);
     }
-    Ok(tunnel.reverse_port)
+    Ok(crate::ports::Device::of(&tunnel))
 }
 
 /// 一個網頁終端機 shell。它比 socket 活得久（斷線保留，見 `crate::terminal_detach`），所以 PTY、指令規則的狀態、
@@ -550,8 +550,8 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
             return;
         }
     }
-    let reverse_port = match resolve_access(&state, user.id, &server_id, &username, msg.get("step_up").and_then(|v| v.as_str())).await {
-        Ok(p) => p,
+    let dev = match resolve_access(&state, user.id, &server_id, &username, msg.get("step_up").and_then(|v| v.as_str())).await {
+        Ok(d) => d,
         Err(code) => {
             tracing::error!(user = %user.username, server_id, code, "Terminal access denied");
             close(&mut socket, code).await;
@@ -576,7 +576,7 @@ pub async fn handle(state: AppState, mut socket: WebSocket, meta: ClientMeta) {
                 return;
             }
         },
-        None => match open_shell(&state, &user, &meta, &msg, tunnel_id, reverse_port, &username, lan_raw.as_deref()).await {
+        None => match open_shell(&state, &user, &meta, &msg, dev, &username, lan_raw.as_deref()).await {
             Ok(s) => s,
             Err(code) => {
                 close(&mut socket, code).await;
@@ -892,7 +892,8 @@ async fn take_over(state: &AppState, id: &str, user_id: i64, tunnel_id: i64, acc
 
 /// 開一個新的 shell（裝置本身或經裝置的區網主機）並登記。/ Open a new shell (the device or a LAN host behind it) and register it.
 #[allow(clippy::too_many_arguments)]
-async fn open_shell(state: &AppState, user: &User, meta: &ClientMeta, msg: &Value, tunnel_id: i64, reverse_port: i64, username: &str, lan_raw: Option<&str>) -> Result<Box<Shell>, u16> {
+async fn open_shell(state: &AppState, user: &User, meta: &ClientMeta, msg: &Value, dev: crate::ports::Device, username: &str, lan_raw: Option<&str>) -> Result<Box<Shell>, u16> {
+    let (tunnel_id, reverse_port) = (dev.tunnel_id, dev.port);
     // 區網終端機的稽核說明（連上之後才記開始）。/ The LAN terminal's audit line, recorded once it is open.
     let mut lan_audit: Option<String> = None;
     // 錄影用的區網主機標示（`login@address`）。/ The LAN host label for the recording.
@@ -914,7 +915,7 @@ async fn open_shell(state: &AppState, user: &User, meta: &ClientMeta, msg: &Valu
             let login_shell = match crate::shell_history::effective_for(state, user.id, tunnel_id).await.0 {
                 // 探測握了很久才連不上（裝置多半斷了）：直接說離線，不再馬上等一次握手。
                 // The probe's handshake failed slowly (the device most likely dropped): offline now, no second wait.
-                crate::shell_history::Mode::Skip => match state.pool.probe_login_shell(state, reverse_port, username).await {
+                crate::shell_history::Mode::Skip => match state.pool.probe_login_shell(state, dev, username).await {
                     Ok(shell) => Some(shell),
                     Err(e) if crate::ssh::open::unanswered(&e) => {
                         tracing::warn!(error = format!("{e:#}"), "Terminal: the device did not answer the login-shell probe");
@@ -928,7 +929,7 @@ async fn open_shell(state: &AppState, user: &User, meta: &ClientMeta, msg: &Valu
                 crate::shell_history::Mode::Keep => None,
             };
             let opened = async {
-                let (lease, channel) = state.pool.session_channel(state, reverse_port, username).await?;
+                let (lease, channel) = state.pool.session_channel(state, dev, username).await?;
                 PtySession::open(lease, channel, WindowSize::default()).await
             };
             match opened.await {
@@ -1011,7 +1012,7 @@ async fn open_shell(state: &AppState, user: &User, meta: &ClientMeta, msg: &Valu
             // 第一跳：池子那條裝置連線上、由裝置 sshd 開往區網主機的 direct-tcpip；OpenSSH 連本機一次性入口。
             let lan_port = u16::try_from(host.ssh_port).unwrap_or(22);
             let entry = async {
-                let lease = state.pool.acquire(state, reverse_port, username).await?;
+                let lease = state.pool.acquire(state, dev, username).await?;
                 crate::ssh::bridge::one_shot(state.clone(), lease, host.address.clone(), lan_port).await
             };
             let local_port = match entry.await {
