@@ -301,6 +301,46 @@ function Proxy-Command([string]$Exe) {
     if ($script:Transport -ne 'websocket') { $a += " --tcp ${gwHost}:$gwPort" }
     return "$a $($wsUrl -replace '%', '%%')"
 }
+# A key file's text, and whether it must be written back as UTF-8 without a BOM (what sshd reads). Windows PowerShell's
+# Out-File and `>` write UTF-16, `-Encoding utf8` a UTF-8 BOM. One rule, the server's too (decode_file): only clean
+# encodings. No BOM and no NUL = UTF-8 as it is; UTF-8 with a BOM must be valid UTF-8; UTF-16 (a BOM, or none but NULs,
+# which a UTF-8 key file never has; LE or BE by where they sit) must decode strictly. A file to tidy may hold no NUL,
+# and a UTF-16 one must be ASCII throughout (UTF-8 appended to it never decodes so; even its line ends become U+0A0D).
+# Anything else is mixed encodings: Die, never rewrite it.
+function Read-KeyText([string]$File) {
+    $b = [IO.File]::ReadAllBytes($File)
+    $enc = $null; $skip = 0
+    if ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) { $enc = New-Object Text.UTF8Encoding($false, $true); $skip = 3 }
+    elseif ($b.Length -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) { $enc = New-Object Text.UnicodeEncoding($false, $false, $true); $skip = 2 }
+    elseif ($b.Length -ge 2 -and $b[0] -eq 0xFE -and $b[1] -eq 0xFF) { $enc = New-Object Text.UnicodeEncoding($true, $false, $true); $skip = 2 }
+    elseif ($b -contains 0) {
+        $odd = 0; $even = 0
+        for ($i = 0; $i -lt $b.Length; $i++) { if ($b[$i] -eq 0) { if ($i % 2) { $odd++ } else { $even++ } } }
+        $enc = New-Object Text.UnicodeEncoding(($odd -lt $even), $false, $true)
+    }
+    if (-not $enc) { return [pscustomobject]@{ Text = [Text.Encoding]::UTF8.GetString($b); Tidy = $false } }
+    $mixed = "$File is in mixed encodings (UTF-8 added to a UTF-16 file, or the other way round). Save it as UTF-8, then run the join command again."
+    if (($enc -is [Text.UnicodeEncoding]) -and (($b.Length - $skip) % 2)) { Die $mixed }
+    try { $t = $enc.GetString($b, $skip, $b.Length - $skip) } catch { Die $mixed }
+    if ($t.Contains([string][char]0) -or (($enc -is [Text.UnicodeEncoding]) -and $t -cmatch '[^\x00-\x7F]')) { Die $mixed }
+    [pscustomobject]@{ Text = $t; Tidy = $true }
+}
+# Read-KeyText; the administrators file from a normal window may not be readable, which is then $null (only there:
+# any other read failure stops the join before the token is used).
+function Try-KeyText([string]$File, [bool]$MayBeLocked) {
+    if ($MayBeLocked) { try { [IO.File]::OpenRead($File).Dispose() } catch { return $null } }
+    Read-KeyText $File
+}
+# Add one line to a key file (or with no line, only tidy it): the whole file is read (Read-KeyText) and written back as
+# UTF-8 without a BOM, which sshd reads: appending ASCII to a UTF-16 file would mix two encodings, and a BOM hides the
+# first key. Writing an existing file keeps its ACL.
+function Add-KeyLine([string]$File, [string]$Line) {
+    $t = ''
+    if (Test-Path -LiteralPath $File) { $t = (Read-KeyText $File).Text }
+    if ($t.Length -gt 0 -and -not $t.EndsWith("`n")) { $t += "`n" }
+    if ($Line) { $t += $Line + "`n" }
+    [IO.File]::WriteAllText($File, $t, (New-Object Text.UTF8Encoding $false))
+}
 function Test-Remote([string]$HostName, [int]$Port) {
     $c = New-Object System.Net.Sockets.TcpClient
     try {
@@ -619,12 +659,12 @@ function Invoke-TelepyJoin {
         # SYSTEM may hold it, or sshd ignores it.
         $systemKeys = -not $authKeys.StartsWith($env:USERPROFILE + '\', [StringComparison]::OrdinalIgnoreCase)
         if ($systemKeys) { Note "authorized keys: $authKeys (shared by every administrator of this PC; sshd reads $me's keys there)" } else { Note "authorized keys: $authKeys" }
-        if (Test-Path -LiteralPath $authKeys) {
-            $head = [byte[]]@()
-            try { $head = [byte[]]@([IO.File]::ReadAllBytes($authKeys) | Select-Object -First 2) } catch { }
-            if ($head.Count -ge 2 -and (($head[0] -eq 0xFF -and $head[1] -eq 0xFE) -or ($head[0] -eq 0xFE -and $head[1] -eq 0xFF))) {
-                Die "$authKeys is saved as UTF-16, which sshd cannot read: save it as UTF-8 (or ASCII) first, then run the join command again."
-            }
+        # Saved by PowerShell as UTF-16 or with a BOM: rewritten as UTF-8 when Telepy's key goes in (mixed encodings stop here,
+        # before the token is used).
+        $kt = $null
+        if (Test-Path -LiteralPath $authKeys) { $kt = Try-KeyText $authKeys ($systemKeys -and -not $script:Elevated) }
+        if ($kt -and $kt.Tidy) {
+            Note "$authKeys is saved as UTF-16 or with a byte-order mark, which sshd may not read: it is written back as UTF-8"
         }
         if ($systemKeys -and $script:Elevated -and (Test-Path -LiteralPath $authKeys)) {
             # sshd ignores this file while anyone but Administrators and SYSTEM may change it. Telepy does not fix that
@@ -740,30 +780,24 @@ function Invoke-TelepyJoin {
         $skWords = $serviceKey -split '\s+'
         $present = $false
         if (Test-Path -LiteralPath $authKeys) {
-            try { $present = [bool](@([IO.File]::ReadAllLines($authKeys)) | Where-Object { ($_.Trim() -split '\s+') -contains $skWords[1] }) } catch { $present = $false }
+            $keyFile = Try-KeyText $authKeys ($systemKeys -and -not $script:Elevated)
+            $present = $keyFile -and [bool](@($keyFile.Text -split "`r?`n") | Where-Object { ($_.Trim() -split '\s+') -contains $skWords[1] })
         }
         if ($present) {
+            if ($keyFile.Tidy) { Add-KeyLine $authKeys '' }
             Note "already in $authKeys"
         } elseif ($systemKeys) {
             # Only administrators and SYSTEM may hold this file (sshd ignores it otherwise): a new one gets that ACL.
             $new = -not (Test-Path -LiteralPath $authKeys)
-            $prefix = ''
-            if (-not $new) { $t = [IO.File]::ReadAllText($authKeys); if ($t.Length -gt 0 -and -not $t.EndsWith("`n")) { $prefix = "`n" } }
-            [IO.File]::AppendAllText($authKeys, $prefix + $serviceKey + "`n", [Text.Encoding]::ASCII)
+            Add-KeyLine $authKeys $serviceKey
             if ($new) {
                 $r = Run-Native "$env:WINDIR\System32\icacls.exe" @($authKeys, '/inheritance:r', '/grant', '*S-1-5-32-544:F', '/grant', '*S-1-5-18:F')
                 if ($r.Code -ne 0) { Warn "icacls could not restrict $authKeys ($(($r.Err + $r.Out).Trim())); sshd ignores the file until only Administrators and SYSTEM may change it" }
             }
             Note "added to $authKeys"
         } else {
-            $prefix = ''
-            if (Test-Path -LiteralPath $authKeys) {
-                $t = [IO.File]::ReadAllText($authKeys)
-                if ($t.Length -gt 0 -and -not $t.EndsWith("`n")) { $prefix = "`n" }
-            } else {
-                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $authKeys) | Out-Null
-            }
-            [IO.File]::AppendAllText($authKeys, $prefix + $serviceKey + "`n", [Text.Encoding]::ASCII)
+            if (-not (Test-Path -LiteralPath $authKeys)) { New-Item -ItemType Directory -Force -Path (Split-Path -Parent $authKeys) | Out-Null }
+            Add-KeyLine $authKeys $serviceKey
             Note "added to $authKeys"
         }
 

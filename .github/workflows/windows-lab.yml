@@ -90,7 +90,7 @@ jobs:
     name: Windows lab
     needs: [server, cli]
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: Vampire/setup-wsl@v7
