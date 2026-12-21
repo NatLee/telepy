@@ -507,3 +507,53 @@ async fn a_rejoin_command_accepts_its_own_tunnel_only() {
     assert_eq!(one(&kv(&ok.text), "TUNNEL_ID").parse::<i64>().unwrap(), a);
     assert_eq!(count().await, before);
 }
+
+/// 正在刪除的通道不把服務金鑰交給任何裝置（#734）：重新加入的註冊、加入的設定、安裝腳本都拒絕，詳細資訊不給那行。刪除的
+/// 清理已經把它從裝置拿掉，再交出去裝置就會裝回去。刪除沒做完就結束時一切照常。
+/// A tunnel being deleted hands its service key to no device (#734): a rejoin registration, the join configuration and
+/// the install scripts are refused, and the details leave the line out. The delete's cleanup has taken it off the
+/// device; handed out again, the device would put it back. Once the delete ends unfinished, all is as before.
+#[tokio::test]
+async fn a_tunnel_being_deleted_hands_its_service_key_to_nobody() {
+    let Some(lab) = Lab::start().await else { return };
+    let app = &lab.app;
+    let alice = lab.user("alice").await;
+    let r = app.post("/api/reverse/join", Some(&alice.token), json!({"name": "leaving", "key_list": "empty"})).await;
+    let token = r.json["token"].as_str().unwrap().to_string();
+    let key = lab.keygen("leaving");
+    let reg = device_post(app, &token, json!({"public_key": key.public, "hostname": "leaving", "username": "ubuntu", "facts": {"transport": "ssh"}})).await;
+    assert_eq!(reg.status, StatusCode::CREATED, "{}", reg.text);
+    let id = one(&kv(&reg.text), "TUNNEL_ID").parse::<i64>().unwrap();
+    let r = app.post(&format!("/api/reverse/server/{id}/rejoin"), Some(&alice.token), json!({})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let rejoin = r.json["token"].as_str().unwrap().to_string();
+
+    let tunnel = telepy_server::db::tunnels::by_id(&app.state.db, id).await.unwrap().unwrap();
+    // 金鑰正在交給裝置（一個加入或腳本拿著它）：刪除等它交完。/ The key is being handed to a device (a join or a
+    // script holds it): the delete waits until that is done.
+    let handing = telepy_server::delete_runs::hold(&tunnel).expect("no delete running yet");
+    let busy = app.delete(&format!("/api/reverse/server/keys/{id}?remove_device_keys=false&remove_service=false"), Some(&alice.token)).await;
+    assert_eq!((busy.status, busy.json["code"].as_str()), (StatusCode::CONFLICT, Some("busy")), "{}", busy.text);
+    drop(handing);
+    let run = telepy_server::delete_runs::begin(&tunnel).expect("no delete running yet");
+    let refused = device_post(app, &rejoin, json!({"public_key": key.public, "hostname": "leaving", "username": "ubuntu"})).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    assert!(refused.text.contains("being deleted"), "{}", refused.text);
+    let config = app.get(&format!("/api/join/{token}/config"), None).await;
+    assert_eq!(config.status, StatusCode::CONFLICT, "{}", config.text);
+    assert!(!config.text.contains("SERVICE_KEY"), "{}", config.text);
+    let script = app.get(&format!("/tunnels/server/script/docker-run/{id}/22"), Some(&alice.token)).await;
+    assert_eq!((script.status, script.json["code"].as_str()), (StatusCode::CONFLICT, Some("deleting")), "{}", script.text);
+    let details = app.get(&format!("/api/reverse/server/keys/{id}"), Some(&alice.token)).await;
+    assert_eq!(details.status, StatusCode::OK, "{}", details.text);
+    assert!(details.json["service_key"].is_null(), "{}", details.json["service_key"]);
+
+    // 刪除沒做完就結束：照常。/ The delete ends unfinished: as before.
+    drop(run);
+    let config = app.get(&format!("/api/join/{token}/config"), None).await;
+    assert_eq!(config.status, StatusCode::OK, "{}", config.text);
+    assert!(config.text.contains("SERVICE_KEY="), "{}", config.text);
+    let script = app.get(&format!("/tunnels/server/script/docker-run/{id}/22"), Some(&alice.token)).await;
+    assert_eq!(script.status, StatusCode::OK, "{}", script.text);
+    assert!(app.get(&format!("/api/reverse/server/keys/{id}"), Some(&alice.token)).await.json["service_key"].is_string());
+}
