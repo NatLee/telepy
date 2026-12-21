@@ -14,15 +14,22 @@ import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
-import { PLATFORMS, type JoinSupport, type Platform, type PlatformId, type ScriptKind } from "@/lib/devicePlatforms";
+import { PLATFORMS, type JoinSupport, type Platform, type PlatformId, type ScriptKind, type WebHelper } from "@/lib/devicePlatforms";
 import type { TranslationKey } from "@/locales/en";
 import { PLATFORM_NAME, PlatformIcon } from "./DevicePlatform";
 
 export type CreateMode = "command" | "steps";
 
+const WEB_TEXT: Record<WebHelper, TranslationKey> = {
+    "carrier-or-python": "platforms.via.httpLong",
+    carrier: "platforms.via.httpCarrier",
+    no: "platforms.via.httpNo",
+};
+
 const JOIN_TEXT: Record<JoinSupport, TranslationKey> = {
     service: "platforms.join.service",
     loop: "platforms.join.loop",
+    task: "platforms.join.task",
     untested: "platforms.join.untested",
     no: "platforms.join.no",
 };
@@ -107,7 +114,7 @@ function PlatformChip({ p, mode, onMode }: { p: Platform; mode: CreateMode; onMo
                     <Row label={t("platforms.waysIn")}>
                         <span className="flex flex-col gap-0.5">
                             <Yes ok>{t("platforms.via.sshLong")}</Yes>
-                            <Yes ok={p.web}>{t(p.web ? "platforms.via.httpLong" : "platforms.via.httpNo")}</Yes>
+                            <Yes ok={p.web !== "no"}>{t(WEB_TEXT[p.web])}</Yes>
                         </span>
                     </Row>
                 </dl>

@@ -95,7 +95,7 @@ export const join: Record<keyof typeof source, string> = {
     "join.osPosix": "Linux · macOS · OpenWrt",
     "join.osWindows": "Windows",
     "join.windowsHint": "デバイスの PowerShell かコマンド プロンプトに貼り付けて実行します。Linux の sudo と同じく、ウィンドウで動作が決まります。「管理者として実行」で開いたウィンドウならトンネルは起動時に始まり（あなたとして動くタスク）、通常のウィンドウならサインイン時に始まります。管理者アカウントの鍵は昇格したウィンドウでしか変更できないファイルにあるため、何かを変える前に Windows が許可（UAC）を求めます。",
-    "join.windowsMissing": "Windows の OpenSSH Server がないとき、スクリプトは何が足りないか・なぜ必要か・実行するコマンドを示し、尋ねてからインストールします（管理者として実行するので Windows が許可を求めます）。答える人がいなければ止まります。コマンドに -Yes を付けると確認を省きます。Windows デバイスは今のところ SSH のポートだけを使います。",
+    "join.windowsMissing": "Windows の OpenSSH Server がないとき、スクリプトは何が足りないか・なぜ必要か・実行するコマンドを示し、尋ねてからインストールします（管理者として実行するので Windows が許可を求めます）。答える人がいなければ止まります。コマンドに -Yes を付けると確認を省きます。",
     "join.windowsOlderServer": "この Telepy サーバーにはまだ Windows 用のコマンドがありません。「ステップごとに設定」→ Windows を使ってください。",
     "join.checkTitle": "コマンドを消費せずに先にテスト",
     "join.checkBody": "--check は登録の直前まで全部を行い、トークンを使いません。見つかったシェル・HTTP ツール・SSH クライアント（OpenSSH か内蔵か Dropbear）・サービス管理を報告し、このマシンの SSH サーバーとホスト鍵を厳密なハンドシェイクで検証し、Telepy のゲートウェイに届くか（そのビルドで SSH キープアライブが正常かも）確認します。",

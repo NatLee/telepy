@@ -52,7 +52,7 @@ export const wayIn: Record<keyof typeof source, string> = {
     "wayIn.now.never": "還沒連上過。",
     "wayIn.now.differs": "設定的是「{setup}」，但實際走 {via}：可能有人在裝置上手動改過，或舊的安裝還在跑。在這裡換一次，就會照你選的方式。",
     "wayIn.block.not_surveyed": "Telepy 還沒看過裝置上是什麼在跑這條通道。趁裝置在線上檢查一次，之後就能改。",
-    "wayIn.block.windows": "Windows 裝置不能在這裡換，它們的腳本只走 SSH port。",
+    "wayIn.block.windows": "Windows 裝置還不能在這裡換。",
     "wayIn.block.no_process": "裝置上沒看到跑這條通道的 ssh，沒有東西可以照著裝新服務。在線時再檢查一次。",
     "wayIn.block.unparsed": "讀不懂跑通道的指令。Telepy 需要一般的 ssh -R，或它自己的內建 client。",
     "wayIn.block.needs_root": "它是系統服務，但沒有能用 root 的登入帳號。把 root 加成登入帳號，或允許免密碼 sudo，再重新檢查。或在裝置前用 sudo 執行「在裝置上重新加入這條通道」的指令。",

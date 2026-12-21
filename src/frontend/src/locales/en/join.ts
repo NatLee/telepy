@@ -94,7 +94,7 @@ export const join = {
     "join.osPosix": "Linux · macOS · OpenWrt",
     "join.osWindows": "Windows",
     "join.windowsHint": "Paste it into PowerShell or a Command Prompt on the device. Like sudo on Linux, the window decides the level: opened with Run as administrator, the tunnel starts at boot (a scheduled task that runs as you); in a normal window it starts when you sign in. For an administrator's account, Windows asks for permission (UAC) before anything changes, because an administrator's keys live in a file only an elevated window may change.",
-    "join.windowsMissing": "Without Windows' OpenSSH Server the script says what is missing, why, and the exact commands, and asks before it installs them (as administrator, so Windows asks for permission); with no one to ask it stops. Add -Yes to the command to skip the question. Windows devices use the SSH port only for now.",
+    "join.windowsMissing": "Without Windows' OpenSSH Server the script says what is missing, why, and the exact commands, and asks before it installs them (as administrator, so Windows asks for permission); with no one to ask it stops. Add -Yes to the command to skip the question.",
     "join.windowsOlderServer": "This Telepy server has no Windows command yet. Use Step by step → Windows.",
     "join.checkTitle": "Test first without using the command",
     "join.checkBody": "--check does everything up to the registration and uses no token: it says which shell, HTTP tool, SSH client (OpenSSH, the built-in one or Dropbear) and service manager it found, checks this machine's SSH server and its host key with a strict handshake, and checks that it can reach Telepy's gateway (including whether SSH keepalives work on that build).",
