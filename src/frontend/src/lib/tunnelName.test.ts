@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { NAME_PROBLEM_KEY, TUNNEL_NAME_MAX, badChars, sameTunnelName, sshSafeName, suggestTunnelName, tunnelNameProblem } from "./tunnelName.ts";
+import { NAME_PROBLEM_KEY, TUNNEL_NAME_MAX, badChars, sshSafeName, suggestTunnelName, tunnelNameProblem } from "./tunnelName.ts";
 
 test("names follow OpenSSH host names, like the backend", () => {
     for (const ok of ["box", "MyBox", "pi-4", "nas_01", "web.prod", "3d-printer", "a", "x".repeat(63)]) {
@@ -39,10 +39,8 @@ test("suggestions are always valid", () => {
     }
 });
 
-test("the offending characters, and case", () => {
+test("the offending characters", () => {
     assert.deepEqual(badChars("my box @ home"), [" ", "@"]);
     assert.deepEqual(badChars("ok-name"), []);
     assert.deepEqual(badChars("客廳"), ["客", "廳"]);
-    assert.ok(sameTunnelName("MyBox", "mybox"));
-    assert.ok(!sameTunnelName("mybox", "mybox2"));
 });

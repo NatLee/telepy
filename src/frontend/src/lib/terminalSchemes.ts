@@ -4,7 +4,7 @@
  * Pure helpers for user-defined terminal schemes: the API shape, conversion to a TerminalScheme, and
  * importers for Windows Terminal scheme JSON and base16 YAML. No network / DOM (hooks/useTerminalSchemes.ts).
  */
-import { ANSI_KEYS, DEFAULT_TERMINAL_SCHEME, TERMINAL_SCHEMES, type TerminalPalette, type TerminalScheme } from "./terminalAppearance.ts";
+import { ANSI_KEYS, type TerminalPalette, type TerminalScheme } from "./terminalAppearance.ts";
 
 /** 後端存的顏色(與 api/terminal_schemes.rs 的 `validate_colors` 同形)。/ The stored colours (the backend's `validate_colors` shape). */
 export type SchemeColors = Omit<TerminalPalette, "cursorAccent" | "selectionForeground"> & {
@@ -27,12 +27,6 @@ export const MAX_CUSTOM_SCHEMES = 20;
 export const BASE_COLOR_KEYS = ["foreground", "background", "cursor", "selectionBackground"] as const satisfies readonly (keyof SchemeColors)[];
 export const OPTIONAL_COLOR_KEYS = ["cursorAccent", "selectionForeground"] as const satisfies readonly (keyof SchemeColors)[];
 
-export const HEX_COLOR = /^#[0-9a-f]{6}$/i;
-
-export function isHexColor(v: unknown): v is string {
-    return typeof v === "string" && HEX_COLOR.test(v);
-}
-
 /** `#RGB` / `#RRGGBB` / `RRGGBB`(任意大小寫)→ `#rrggbb`;不是顏色 → null。/ Normalise a hex colour. */
 export function normalizeHex(v: unknown): string | null {
     if (typeof v !== "string") return null;
@@ -40,10 +34,6 @@ export function normalizeHex(v: unknown): string | null {
     if (s.startsWith("#")) s = s.slice(1);
     if (/^[0-9a-f]{3}$/i.test(s)) s = s.split("").map((c) => c + c).join("");
     return /^[0-9a-f]{6}$/i.test(s) ? `#${s.toLowerCase()}` : null;
-}
-
-export function isCustomSchemeId(id: unknown): id is string {
-    return typeof id === "string" && id.startsWith("custom-");
 }
 
 /** 相對亮度(sRGB),判斷淺 / 深色配色用。/ Relative luminance, to call a scheme light or dark. */
@@ -82,10 +72,6 @@ export function colorsFromScheme(scheme: TerminalScheme): SchemeColors {
     if (t.cursorAccent && t.cursorAccent !== t.background) out.cursorAccent = t.cursorAccent;
     if (t.selectionForeground) out.selectionForeground = t.selectionForeground;
     return out;
-}
-
-export function defaultSchemeColors(): SchemeColors {
-    return colorsFromScheme(TERMINAL_SCHEMES.find((s) => s.id === DEFAULT_TERMINAL_SCHEME)!);
 }
 
 /** 後端回傳 → CustomScheme[](形狀不對的項目略過)。/ API list → CustomScheme[]; malformed entries are skipped. */
@@ -212,11 +198,4 @@ export function parseSchemeImport(text: string): ImportResult {
     if (!t) return { ok: false, format: null, reason: "empty" };
     if (t.startsWith("{")) return parseWindowsTerminalScheme(t);
     return parseBase16(t);
-}
-
-/** 匯出成 Windows Terminal 的 scheme JSON(可貼回 settings.json)。/ Export as a Windows Terminal scheme object. */
-export function toWindowsTerminalJson(name: string, c: SchemeColors): string {
-    const out: Record<string, string> = { name, foreground: c.foreground, background: c.background, cursorColor: c.cursor, selectionBackground: c.selectionBackground };
-    for (const k of ANSI_KEYS) out[k === "magenta" ? "purple" : k === "brightMagenta" ? "brightPurple" : k] = c[k];
-    return JSON.stringify(out, null, 2);
 }

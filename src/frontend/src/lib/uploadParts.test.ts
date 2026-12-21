@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { foldersToCreate, hideKnownParts, hoursLeft, isPartFileName, localIdentity, MAX_RETRIES, newUploadId, PART_SIZE, partOutcome, partQuery, partRange, resumable, retryDelay, safeRel, sameLocalFile, topName, uploadClashes } from "./uploadParts.ts";
+import { foldersToCreate, hideKnownParts, hoursLeft, localIdentity, MAX_RETRIES, newUploadId, PART_SIZE, partOutcome, partQuery, partRange, resumable, retryDelay, safeRel, sameLocalFile, topName, uploadClashes } from "./uploadParts.ts";
 
 test("upload ids are what the backend accepts", () => {
     const id = newUploadId();
@@ -78,9 +78,6 @@ test("only files above one part try to resume, and only the same local file matc
 });
 
 test("part files the ledger knows are hidden, others stay visible", () => {
-    assert.ok(isPartFileName(".a b.iso.telepy-upload-abcd1234.part"));
-    assert.ok(!isPartFileName("a.telepy-upload-abcd1234.part"), "not hidden");
-    assert.ok(!isPartFileName(".a.telepy-upload-ab.part"), "id too short");
     const items = [{ name: "a.iso" }, { name: ".a.iso.telepy-upload-abcd1234.part" }, { name: ".b.iso.telepy-upload-zzzz9999.part" }];
     assert.deepEqual(hideKnownParts(items, [{ part_name: ".a.iso.telepy-upload-abcd1234.part" }]).map((i) => i.name), ["a.iso", ".b.iso.telepy-upload-zzzz9999.part"]);
     assert.equal(hoursLeft(0), 1);

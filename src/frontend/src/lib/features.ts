@@ -85,11 +85,6 @@ export function featuresForPath(pathname: string | null | undefined): FeatureId[
     return hit ? (typeof hit[1] === "string" ? [hit[1]] : [...hit[1]]) : [];
 }
 
-/** 這一頁的主要功能（說明頁顯示它）。/ The page's main feature (named by the notice). */
-export function featureForPath(pathname: string | null | undefined): FeatureId | null {
-    return featuresForPath(pathname)[0] ?? null;
-}
-
 // ---------------------------------------------------------------- the admin policy (GET /api/access)
 
 export type Grants = Partial<Record<string, boolean>>;
@@ -205,11 +200,6 @@ export function resolveFeature(policy: AccessPolicy, subject: Subject, f: string
 /** 這個對象有幾個功能被關掉（清單上的小標）。/ How many features end up off for a subject (the list badge). */
 export function deniedCount(policy: AccessPolicy, subject: Subject): number {
     return FEATURES.filter((f) => !resolveFeature(policy, subject, f.id).allowed).length;
-}
-
-/** 這個對象自己設了幾個（不是沿用）。/ How many settings the subject has of its own. */
-export function overrideCount(policy: AccessPolicy, subject: Subject): number {
-    return FEATURES.filter((f) => cellValue(policy, subject, f.id) !== "inherit").length;
 }
 
 /** PUT /api/access/grants 的 body。/ The body of PUT /api/access/grants. */

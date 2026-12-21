@@ -67,9 +67,6 @@ export function matchesTunnel(name: string, query: string): boolean {
 /** 這麼多條以上才顯示隧道搜尋框。/ Show the tunnel search from this many tunnels. */
 export const TUNNEL_SEARCH_FROM = 7;
 
-/** `telepy login` 換完 token 後把瀏覽器送來的頁面（後端 metadata 的 `telepy_cli_done_page`）。/ Where `telepy login` sends the browser afterwards. */
-export const OAUTH_DONE_PATH = "/oauth/done";
-
 export type CliDoneOutcome = { kind: "ok" } | { kind: "denied" } | { kind: "failed"; reason: "state" | "exchange" | "error" };
 
 /**

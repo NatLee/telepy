@@ -123,10 +123,6 @@ export function effectiveFormat(format: WebhookFormat, url: string): WebhookForm
     return format === "auto" ? (detectFormat(url) ?? "json") : format;
 }
 
-export function urlLooksValid(url: string): boolean {
-    return detectFormat(url) !== null;
-}
-
 /** 依目錄順序分組。/ Group the catalogue, in catalogue order. */
 export function groupCatalog(catalog: CatalogEvent[]): { group: EventGroup; events: CatalogEvent[] }[] {
     return GROUP_ORDER.map((group) => ({ group, events: catalog.filter((e) => e.group === group) })).filter((g) => g.events.length > 0);

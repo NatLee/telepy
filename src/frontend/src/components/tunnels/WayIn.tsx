@@ -44,13 +44,6 @@ const LANE_TEXT: Record<LaneState, TranslationKey> = {
     unused: "wayIn.state.unused",
 };
 
-/** 「SSH」/「SSH over WSS」（Telepy 走 http 時 WS）：跟列表上的標籤同一套字。/ The list badge's own words. */
-export function viaLabelKey(way: WayInSetup, https: boolean): TranslationKey {
-    if (way === "ssh") return "platforms.via.ssh";
-    if (way === "websocket") return https ? "platforms.via.wss" : "platforms.via.ws";
-    return https ? "wayIn.via.autoWss" : "wayIn.via.autoWs";
-}
-
 /** 一段直線；被擋時中間一個 ✗。/ One straight line; a ✗ in the middle when blocked. */
 function LaneLine({ state, vertical }: { state: LaneState; vertical?: boolean }) {
     const motion = !useReducedMotion();

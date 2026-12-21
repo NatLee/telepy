@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FEATURES, featureForPath, featuresForPath, laneFor, cellValue, deniedCount, featureKey, filterGroups, filterUsers, grantBody, hasFeature, overrideCount, resolveFeature, type AccessPolicy } from "./features.ts";
+import { FEATURES, featuresForPath, laneFor, cellValue, deniedCount, featureKey, filterGroups, filterUsers, grantBody, hasFeature, resolveFeature, type AccessPolicy } from "./features.ts";
 
 const policy: AccessPolicy = {
     features: FEATURES.map((f) => ({ id: f.id, default: true })),
@@ -49,8 +49,8 @@ test("cells, counts and request bodies", () => {
     assert.equal(cellValue(policy, { kind: "group", id: 10 }, "terminal"), "deny");
     assert.equal(cellValue(policy, user(3), "terminal"), "allow");
     assert.equal(cellValue(policy, user(1), "terminal"), "inherit");
+    assert.equal(cellValue(policy, user(2), "files"), "deny", "a person's own deny shows as deny, not inherited");
     assert.equal(deniedCount(policy, user(2)), 2, "terminal (group 10) and files (own)");
-    assert.equal(overrideCount(policy, user(2)), 1);
     assert.deepEqual(grantBody({ kind: "everyone" }, "files", "deny"), { subject: "everyone", id: null, feature: "files", value: "deny" });
     assert.deepEqual(grantBody({ kind: "group", id: 4 }, "files", "inherit"), { subject: "group", id: 4, feature: "files", value: "inherit" });
 });
@@ -68,19 +68,16 @@ test("the profile check: admins and older backends have everything", () => {
 });
 
 test("pages that belong to a feature", () => {
-    assert.equal(featureForPath("/tunnels/terminal"), "terminal");
-    assert.equal(featureForPath("/tunnels/sessions/watch"), "terminal", "watching a terminal needs the terminal");
-    assert.equal(featureForPath("/tunnels/sessions"), null);
-    assert.equal(featureForPath("/tunnels/create"), "tunnels.create");
-    assert.equal(featureForPath("/tunnels/webhooks"), "webhooks.personal");
-    assert.equal(featureForPath("/tunnels/api"), "api.tokens");
-    assert.deepEqual(featuresForPath("/tunnels/api"), ["api.tokens", "mcp.connect"], "the API page also lists the CLI's browser sign-ins");
     assert.deepEqual(featuresForPath("/tunnels/terminal"), ["terminal"]);
+    assert.deepEqual(featuresForPath("/tunnels/sessions/watch"), ["terminal"], "watching a terminal needs the terminal");
+    assert.deepEqual(featuresForPath("/tunnels/sessions"), []);
+    assert.deepEqual(featuresForPath("/tunnels/create"), ["tunnels.create"]);
+    assert.deepEqual(featuresForPath("/tunnels/webhooks"), ["webhooks.personal"]);
+    assert.deepEqual(featuresForPath("/tunnels/api"), ["api.tokens", "mcp.connect"], "the API page also lists the CLI's browser sign-ins");
+    assert.deepEqual(featuresForPath("/tunnels/admin/api-activity"), [], "the admin page is admin-gated, not feature-gated");
     assert.deepEqual(featuresForPath("/tunnels"), []);
-    assert.equal(featureForPath("/tunnels/admin/api-activity"), null, "the admin page is admin-gated, not feature-gated");
-    assert.equal(featureForPath("/tunnels"), null);
-    assert.equal(featureForPath("/tunnels/terminals"), null, "prefix match on whole segments");
-    assert.equal(featureForPath(null), null);
+    assert.deepEqual(featuresForPath("/tunnels/terminals"), [], "prefix match on whole segments");
+    assert.deepEqual(featuresForPath(null), []);
 });
 
 test("lane A marks the deciding layer and what it overrode", () => {

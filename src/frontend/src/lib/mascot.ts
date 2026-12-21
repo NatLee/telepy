@@ -4,10 +4,8 @@
  * Tapi, Telepy's mascot (a little persimmon-coloured ghost with teal cross clips on its ears: no feet, line eyes, an ω mouth). The grids are the same as
  * `src/backend-api/src/mascot.rs` (the gateway's ssh greeting and the `telepy` CLI draw them in a terminal);
  * `mascot.test.ts` reads that file to keep them equal. 純函式、不依賴 React。/ Pure, no React.
+ * 名字：Telepy 的 Tapi，也是日文的タピオカ（珍珠奶茶的粉圓）。/ The name: from Telepy, and Japanese タピオカ (tapioca).
  */
-
-/** 名字：Telepy 的 Tapi，也是日文的タピオカ（珍珠奶茶的粉圓）。/ From Telepy, and Japanese タピオカ (tapioca). */
-export const MASCOT_NAME = "Tapi";
 
 export const MASCOT_POSES = {
     idle: [

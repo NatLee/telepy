@@ -53,8 +53,6 @@ export interface SnippetDraft {
     confirm: boolean;
 }
 
-export const SCOPE_ORDER: SnippetScope[] = ["user", "tunnel", "site"];
-
 const VAR_RE = /\$(?:(\$)|([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})/g;
 
 /** 指令裡出現的變數名稱（依出現順序、不重複；`$$` 不算）。/ Variable names in the command (in order, unique; `$$` skipped). */

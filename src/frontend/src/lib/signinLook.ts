@@ -153,9 +153,6 @@ export function messageLines(message: string): string[] {
 /** 編輯中的幾列 → 要存的文字（跟後端 `normalize_text` 一樣整理）。/ Editor rows → the text to save (tidied like the backend). */
 export const joinLines = (rows: string[]) => messageLines(rows.join("\n")).join("\n");
 
-/** 跟後端一樣整理一段文字。/ Tidy a text the way the backend does. */
-export const tidyMessage = (raw: string) => joinLines([raw]);
-
 /** 存檔前的檢查（整理過的字）。/ The check before saving (on the tidied text). */
 export function messageProblem(raw: string): "tooLong" | "tooManyLines" | null {
     const lines = messageLines(raw);

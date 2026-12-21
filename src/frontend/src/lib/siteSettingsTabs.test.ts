@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { SITE_TAB_GROUPS, SITE_TAB_IDS, declaredTab, groupOfTab, parseSiteTab, siteTabOf } from "./siteSettingsTabs.ts";
+import { SITE_TAB_GROUPS, SITE_TAB_IDS, declaredTab, parseSiteTab, siteTabOf } from "./siteSettingsTabs.ts";
 
 /** 後端 `api/site_settings.rs` 的每一個設定。/ Every setting the backend's `api/site_settings.rs` serves. */
 const backendKeys = (() => {
@@ -56,6 +56,7 @@ test("?tab= parsing and groups", () => {
     assert.equal(parseSiteTab("devices"), "devices");
     assert.equal(parseSiteTab("users"), "general", "users moved to the admin section");
     assert.equal(parseSiteTab("nonsense"), "general");
-    assert.equal(groupOfTab("signin"), "accounts");
-    assert.equal(groupOfTab("ai"), "features");
+    const groupOf = (tab: string) => SITE_TAB_GROUPS.find((g) => (g.tabs as readonly string[]).includes(tab))?.id;
+    assert.equal(groupOf("signin"), "accounts");
+    assert.equal(groupOf("ai"), "features");
 });

@@ -36,9 +36,6 @@ export function keysymOf(key: DesktopKey): number {
     return KEYSYM[key];
 }
 
-/** Windows 鍵在 X11 是 Super，不是 Meta（⌘ 在 macOS 的 VNC / RDP 則是 Meta）。/ The Windows key is Super in X11; ⌘ is Meta. */
-export const KEYSYM_SUPER = 0xffeb;
-
 export function isMod(key: DesktopKey): key is ModKey {
     return (MOD_KEYS as readonly string[]).includes(key);
 }

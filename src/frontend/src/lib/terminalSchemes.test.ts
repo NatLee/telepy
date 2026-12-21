@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ANSI_KEYS, TERMINAL_SCHEMES } from "./terminalAppearance.ts";
+import { TERMINAL_SCHEMES } from "./terminalAppearance.ts";
 import {
     colorsFromScheme,
     customToScheme,
@@ -10,14 +10,13 @@ import {
     parseSchemeImport,
     parseWindowsTerminalScheme,
     schemeKind,
-    toWindowsTerminalJson,
     validateColors,
 } from "./terminalSchemes.ts";
 
 const WT = `{
   "name": "Campbell",
-  "background": "#0C0C0C", "foreground": "#CCCCCC", "cursorColor": "#FFFFFF", "selectionBackground": "#FFFFFF",
-  "black": "#0C0C0C", "red": "#C50F1F", "green": "#13A10E", "yellow": "#C19C00", "blue": "#0037DA", "purple": "#881798", "cyan": "#3A96DD", "white": "#CCCCCC",
+  "background": "#0C0C0C", "foreground": "#CCCCCD", "cursorColor": "#FFFFFF", "selectionBackground": "#FFFFFF",
+  "black": "#0C0C0D", "red": "#C50F1F", "green": "#13A10E", "yellow": "#C19C00", "blue": "#0037DA", "purple": "#881798", "cyan": "#3A96DD", "white": "#CCCCCC",
   "brightBlack": "#767676", "brightRed": "#E74856", "brightGreen": "#16C60C", "brightYellow": "#F9F1A5", "brightBlue": "#3B78FF", "brightPurple": "#B4009E", "brightCyan": "#61D6D6", "brightWhite": "#F2F2F2"
 }`;
 
@@ -60,6 +59,17 @@ test("a Windows Terminal scheme imports with purple as magenta and the cursor fr
     assert.equal(r.colors.brightMagenta, "#b4009e");
     assert.equal(r.colors.cursor, "#ffffff");
     assert.equal(r.colors.background, "#0c0c0c");
+    // 背景 / 前景與 black / white 在 Campbell 裡同色；這裡差一位，兩組對調才抓得到。/ In Campbell they share a value;
+    // off by one here so a background ↔ black or foreground ↔ white mix-up fails.
+    assert.equal(r.colors.foreground, "#cccccd");
+    // 16 色每一個都對到自己的位置（purple → magenta 之外都同名）。/ Each of the 16 colours lands in its own slot (same names apart from purple → magenta).
+    const wt = JSON.parse(WT) as Record<string, string>;
+    const slot = (name: string) => name.replace("purple", "magenta").replace("Purple", "Magenta");
+    for (const base of ["black", "red", "green", "yellow", "blue", "purple", "cyan", "white"]) {
+        for (const name of [base, `bright${base[0].toUpperCase()}${base.slice(1)}`]) {
+            assert.equal((r.colors as Record<string, string>)[slot(name)], wt[name].toLowerCase(), name);
+        }
+    }
     // 整個 settings.json 也行(第一個 scheme)。/ A whole settings.json works too (its first scheme).
     const whole = parseSchemeImport(`{"profiles": {}, "schemes": [${WT}]}`);
     assert.ok(whole.ok && whole.name === "Campbell");
@@ -132,13 +142,10 @@ test("a custom scheme becomes a TerminalScheme with a kind and a cursor accent",
     assert.equal(schemeKind("#ffffff"), "light");
 });
 
-test("the API list is parsed defensively and exports round-trip through Windows Terminal JSON", () => {
+test("the API list is parsed defensively", () => {
     const colors = colorsFromScheme(TERMINAL_SCHEMES[1]);
     const list = parseCustomSchemes([{ id: "custom-a", name: "A", colors, created_at: "2026-10-27T00:00:00Z" }, { id: "custom-b", name: "B", colors: { red: "#ff0000" } }, "junk"]);
     assert.equal(list.length, 1);
     assert.equal(list[0].id, "custom-a");
     assert.deepEqual(parseCustomSchemes(null), []);
-    const again = parseWindowsTerminalScheme(toWindowsTerminalJson("A", colors));
-    assert.ok(again.ok);
-    if (again.ok) for (const k of ANSI_KEYS) assert.equal(again.colors[k], colors[k]);
 });

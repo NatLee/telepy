@@ -86,10 +86,6 @@ export function addSources(spec: string, items: readonly string[]): string {
     return out.join(", ");
 }
 
-export function removeSource(spec: string, item: string): string {
-    return splitSources(spec).filter((s) => norm(s) !== norm(item)).join(", ");
-}
-
 /** 預設的每一項都已經在清單裡。/ Every item of a preset is already listed. */
 export const presetAdded = (spec: string, preset: SourcesPreset) => preset.cidrs.every((c) => hasSource(spec, c));
 

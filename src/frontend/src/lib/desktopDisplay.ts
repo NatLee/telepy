@@ -193,17 +193,6 @@ export function requestedSize(p: DisplayPrefs, protocol: DesktopMode, frame: Fix
     return { width: size.width, height: size.height, dpi: Math.round(96 * pr) };
 }
 
-/** 縮放方式 → 縮放模組的模式。/ The zoom module's starting mode for a scaling choice. */
-export function zoomPref(p: DisplayPrefs): { mode: "fit" | "shrink" | "actual" | "custom"; percent: number } {
-    return { mode: p.scale, percent: p.percent };
-}
-
-/** 每種方式哪些會動態調整（說明用）。/ What follows the window per way (for the explanations). */
-export type Dynamic = "remote" | "browser";
-export function dynamicFor(protocol: DesktopMode, p: DisplayPrefs): Dynamic {
-    return followsWindow(p, protocol) ? "remote" : "browser";
-}
-
 /** 「1920×1080」。/ A size label. */
 export function sizeLabel(s: FixedSize | null | undefined): string {
     return s ? `${s.width}×${s.height}` : "";
