@@ -58,3 +58,25 @@ test("reset says whether it voided a read still on its way, so the change that r
     assert.equal(f.accept(again), true);
     assert.equal(f.reset(), false, "the read after the save was applied");
 });
+
+test("a save's late answer cannot replace a newer read that was already applied", () => {
+    const f = freshness();
+    const save = f.take(); // tab A sends a rename; its answer is slow
+    const reread = f.take(); // tab B renames the key again, tab A is told and reads the list
+    assert.equal(f.accept(reread), true, "the newer list is shown");
+    assert.equal(f.accept(save), false, "the save's late answer must not put the older name back (#661 follow-up)");
+    const before = f.take(); // a read sent before a save
+    const save2 = f.take();
+    assert.equal(f.accept(save2), true, "a save's answer with nothing newer applied is shown");
+    assert.equal(f.accept(before), false, "and voids the reads sent before it");
+});
+
+test("a read sent while a save was in flight may predate it, so the save voids it", () => {
+    const f = freshness();
+    const save = f.take();
+    const midway = f.take(); // sent while the save is in flight: the server may answer it before writing
+    assert.equal(f.accept(save), true, "the save's answer is shown");
+    f.reset(); // what the save does next, before reading again
+    assert.equal(f.accept(midway), false, "the read from before the write must not put the old name back");
+    assert.equal(f.accept(f.take()), true, "the re-read after the save is applied");
+});
