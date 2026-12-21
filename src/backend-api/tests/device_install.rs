@@ -525,6 +525,23 @@ async fn a_handover_only_accepts_the_new_installs_connection() {
     assert!(!status.success());
 }
 
+/// 連線歷史跟著主轉發走：每一段一列（照寫入的順序讀），一段結束了下一段才開始，只有最後一段開著，端點列就是它；剛好 `periods`
+/// 段。紀錄是背景照順序寫的，所以等它寫完。/ The connection history follows the primary forward: one
+/// row per period (read in insertion order), each ending before the next begins, only the last open, and the endpoint
+/// row is that one; exactly `periods` rows. The records are written in the background, in order, so this
+/// waits for them.
+async fn history_follows_the_forward(lab: &Lab, tunnel_id: i64, periods: usize) {
+    let db = &lab.app.state.db;
+    let consistent = async || {
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as("SELECT connected_at, disconnected_at FROM telepy_tunnel_session WHERE tunnel_id = ? ORDER BY id").bind(tunnel_id).fetch_all(&db.read).await.unwrap();
+        let endpoint: Option<String> = sqlx::query_scalar("SELECT connected_at FROM telepy_tunnel_endpoint WHERE tunnel_id = ?").bind(tunnel_id).fetch_optional(&db.read).await.unwrap();
+        let Some((last, earlier)) = rows.split_last() else { return false };
+        let closed_in_turn = rows.windows(2).all(|w| w[0].1.as_deref().is_some_and(|end| end >= w[0].0.as_str() && end <= w[1].0.as_str()));
+        rows.len() == periods && last.1.is_none() && earlier.iter().all(|r| r.1.is_some()) && closed_in_turn && endpoint.as_deref() == Some(last.0.as_str())
+    };
+    common::wait::until_async("the connection history to follow the forward", common::wait::LIMIT, consistent).await;
+}
+
 /// 等到這個 port 的 forward 變成（或不再是）某條連線。/ Wait until the port's forward is what the caller expects.
 async fn wait_forward(gw: &telepy_server::gateway::Gateway, port: u16, what: &str, want: impl Fn(Option<u64>) -> bool) -> Option<u64> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
@@ -581,6 +598,8 @@ async fn a_handover_can_go_back_until_it_is_confirmed_and_then_the_port_is_locke
     assert_eq!(wait_forward(&gw, port, "the way back", |c| c == Some(old)).await, Some(old));
     // 舊連線真的還帶得動：經它登入裝置。/ The old connection really carries the tunnel: a login goes through it.
     assert_eq!(lab.backend_exec(&dev, "pi", "echo back").await.unwrap().trim(), "back");
+    // 舊的一段、新服務接手的一段、退回舊連線的一段。/ The old period, the new service's takeover, the return to the old one.
+    history_follows_the_forward(&lab, dev.tunnel_id, 3).await;
     gw.disarm_handover(port);
 
     // 2. 確認之後斷線：不回頭，port 鎖著。/ Dropped after the confirmation: no return, and the port is locked.
@@ -645,6 +664,10 @@ async fn a_handover_can_go_back_until_it_is_confirmed_and_then_the_port_is_locke
     fresh.kill().await.unwrap();
     assert_eq!(wait_forward(&gw, port, "back on the service that was never stopped", |c| c == Some(base)).await, Some(base));
     assert_eq!(lab.backend_exec(&dev, "pi", "echo still").await.unwrap().trim(), "still");
+    // 1. 的三段，2.–4. 每次接手一段（新服務、重連、一般登入、直接拿到空 port），5. 一般服務、新服務、退回一般服務。
+    // Step 1's three periods, one per takeover in steps 2–4 (the new service, its reconnect, a plain login, the free
+    // port taken directly), and in step 5 the plain service, the new one, and the return to the plain one.
+    history_follows_the_forward(&lab, dev.tunnel_id, 10).await;
 
     // 6. 交接取消時還連著的備援會被掛斷（不然它的 client 以為自己帶著通道，永遠不重連）。
     // A standby still connected when its handover is cancelled is hung up (else its client believes it carries the

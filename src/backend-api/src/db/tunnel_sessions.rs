@@ -28,29 +28,28 @@ pub struct SessionRow {
 
 const COLS: &str = "ip, connected_at, disconnected_at, public_ip, public_source";
 
-/// forward 註冊好：先把這條隧道還開著的關掉（新的 forward 代表舊的已經結束），再開一列。
-/// A forward registered: close whatever is still open for the tunnel, then open a row.
-pub async fn open(db: &Db, port: u16, ip: &str, at: &str) -> sqlx::Result<()> {
+/// forward 註冊好：先把這條隧道還開著的關掉（新的 forward 代表舊的已經結束），再開一列。通道是轉發登記在名下的那條
+/// （`gateway::Forward::tunnel_id`），不用 port 查。/ A forward registered: close whatever is still open for the tunnel,
+/// then open a row. The tunnel is the one the forward is registered under (`gateway::Forward::tunnel_id`), not looked
+/// up by port.
+pub async fn open(db: &Db, tunnel_id: i64, ip: &str, at: &str) -> sqlx::Result<()> {
     let mut tx = db.write.begin().await?;
-    sqlx::query(&format!("UPDATE {S} SET disconnected_at = ? WHERE disconnected_at IS NULL AND tunnel_id IN (SELECT id FROM {T} WHERE reverse_port = ?)"))
+    sqlx::query(&format!("UPDATE {S} SET disconnected_at = ? WHERE disconnected_at IS NULL AND tunnel_id = ?"))
         .bind(at)
-        .bind(port as i64)
+        .bind(tunnel_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query(&format!("INSERT INTO {S} (tunnel_id, ip, connected_at) SELECT id, ?, ? FROM {T} WHERE reverse_port = ?"))
+    sqlx::query(&format!("INSERT INTO {S} (tunnel_id, ip, connected_at) SELECT id, ?, ? FROM {T} WHERE id = ?"))
         .bind(ip)
         .bind(at)
-        .bind(port as i64)
+        .bind(tunnel_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query(&format!(
-        "DELETE FROM {S} WHERE tunnel_id IN (SELECT id FROM {T} WHERE reverse_port = ?) \
-         AND id NOT IN (SELECT s.id FROM {S} s JOIN {T} t ON t.id = s.tunnel_id WHERE t.reverse_port = ? ORDER BY s.id DESC LIMIT {KEEP_PER_TUNNEL})"
-    ))
-    .bind(port as i64)
-    .bind(port as i64)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query(&format!("DELETE FROM {S} WHERE tunnel_id = ? AND id NOT IN (SELECT id FROM {S} WHERE tunnel_id = ? ORDER BY id DESC LIMIT {KEEP_PER_TUNNEL})"))
+        .bind(tunnel_id)
+        .bind(tunnel_id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await
 }
 
@@ -66,25 +65,14 @@ pub async fn set_public_ip(db: &Db, tunnel_id: i64, ip: &str, source: &str) -> s
     Ok(())
 }
 
-/// 這條通道的 forward 被拿走了（它的 port 換了主人，見 `Gateway::change_hands`）：用通道 id 關，因為那個 port 可能已經是
-/// 別人的；只關 `at`（換手的時間）之前連上的 —— 裝置換手後馬上重連的那一列不動。/ This tunnel's forward was taken away
-/// (its port changed hands, see `Gateway::change_hands`): closed by tunnel id, since the port may belong to another
-/// tunnel by now, and only rows connected by `at` (the change) — the row of the device's reconnect right after stays.
-pub async fn close_tunnel(db: &Db, tunnel_id: i64, at: &str) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {S} SET disconnected_at = ? WHERE disconnected_at IS NULL AND tunnel_id = ? AND connected_at <= ?"))
+/// forward 放掉了：關掉那條連線的那一列（`connected_at` = 它連上的時間）。同一條通道之後的重連開的那列不動，不管這裡晚了
+/// 多少才跑。/ The forward went away: close that connection's row (`connected_at` = when it connected). A later
+/// reconnect's row of the same tunnel stays open, however late this runs.
+pub async fn close(db: &Db, tunnel_id: i64, connected_at: &str, at: &str) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE {S} SET disconnected_at = ? WHERE disconnected_at IS NULL AND tunnel_id = ? AND connected_at = ?"))
         .bind(at)
         .bind(tunnel_id)
-        .bind(at)
-        .execute(&db.write)
-        .await?;
-    Ok(())
-}
-
-/// forward 釋放。/ The forward went away.
-pub async fn close(db: &Db, port: u16, at: &str) -> sqlx::Result<()> {
-    sqlx::query(&format!("UPDATE {S} SET disconnected_at = ? WHERE disconnected_at IS NULL AND tunnel_id IN (SELECT id FROM {T} WHERE reverse_port = ?)"))
-        .bind(at)
-        .bind(port as i64)
+        .bind(connected_at)
         .execute(&db.write)
         .await?;
     Ok(())
