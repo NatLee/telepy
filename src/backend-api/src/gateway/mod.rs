@@ -576,6 +576,12 @@ impl Gateway {
         self.forwards.get(&port).map(|f| f.conn_id)
     }
 
+    /// 現在持有這個 port 的連線是以哪條隧道的金鑰認出來的（沒有連線、或是個人登入 = None）。/ The tunnel whose key
+    /// identified the connection holding this port now (None without one, or for a person's login).
+    pub fn forward_tunnel(&self, port: u16) -> Option<i64> {
+        self.forward_conn(port).and_then(|c| self.tunnel_of(c))
+    }
+
     /// 備援連線（還活著的）。/ The live standby connection.
     pub fn standby_conn(&self, port: u16) -> Option<u64> {
         self.standby.get(&port).map(|f| f.conn_id).filter(|c| self.conns.contains_key(c))

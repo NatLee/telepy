@@ -27,6 +27,7 @@ pub mod address_sources;
 pub mod ssh_host;
 pub mod host_keys;
 pub mod join;
+pub mod rejoin_run;
 pub mod lan;
 pub mod lan_files;
 pub mod logs;

@@ -74,6 +74,7 @@ mod proxy_api;
 mod proxy_protocol;
 mod push;
 mod registration;
+mod rejoin_run;
 mod relay_end;
 mod remote_browser_api;
 mod rest_api;
