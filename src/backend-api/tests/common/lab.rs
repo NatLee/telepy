@@ -777,8 +777,12 @@ impl server::Handler for SshdHandler {
             });
             return Ok(());
         }
+        // Telepy 的 PowerShell 一律編碼送出（`-EncodedCommand`）：假的 Windows 照它說的內容回答。/ Telepy sends every
+        // PowerShell encoded: the pretend Windows device answers by what it says.
+        let cmd = if self.m.opts.pretend_windows { decode_powershell(&cmd).unwrap_or(cmd) } else { cmd };
         let (out, err, code) = match cmd.as_str() {
             "whoami" => (format!("{user}\n"), String::new(), 0),
+            c if self.m.opts.pretend_windows && c.contains("Write-Output 'telepy-windows'") => ("telepy-windows\r\n".to_string(), String::new(), 0),
             "hostname" => (format!("{}\n", self.m.name), String::new(), 0),
             "whereami" => (format!("{user}@{}\n", self.m.name), String::new(), 0),
             c if c.strip_prefix("sleep ").and_then(|n| n.parse::<u64>().ok()).is_some() => (String::new(), String::new(), 0),
@@ -1776,4 +1780,13 @@ async fn stream_exec(sh: &mut Command, ch: Channel<Msg>) {
     let _ = wr.exit_status(code).await;
     let _ = wr.eof().await;
     let _ = wr.close().await;
+}
+
+/// `powershell … -EncodedCommand <base64 的 UTF-16LE>` 的內容。/ What `powershell … -EncodedCommand <base64 UTF-16LE>` says.
+fn decode_powershell(cmd: &str) -> Option<String> {
+    use base64::Engine;
+    let b64 = cmd.split_once("-EncodedCommand ")?.1.trim();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+    let units: Vec<u16> = bytes.chunks(2).map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect();
+    String::from_utf16(&units).ok()
 }

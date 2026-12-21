@@ -35,8 +35,9 @@ const MARK: &str = "---telepy---";
 
 /// 在 Windows 上跑的探測指令：第一行 `%ProgramData%`，分隔行之後每行一個 Administrators 成員。
 /// The probe command on Windows: `%ProgramData%` first, then one Administrators member per line after the marker.
+/// 編碼送出：OpenSSH 的 DefaultShell 改成 PowerShell 時，外層會先展開雙引號裡的 `$`。 / Sent encoded: with OpenSSH's DefaultShell set to PowerShell, the outer shell would expand `$` inside double quotes first.
 pub fn probe_command() -> String {
-    format!("powershell -NoProfile -NonInteractive -Command \"$env:ProgramData; '{MARK}'; Get-LocalGroupMember -SID S-1-5-32-544 | ForEach-Object {{ $_.Name }}\"")
+    crate::tunnel_service::powershell_command(&format!("$env:ProgramData; '{MARK}'; Get-LocalGroupMember -SID S-1-5-32-544 | ForEach-Object {{ $_.Name }}"))
 }
 
 /// 一台裝置的平台資訊。/ What we know about a device's platform.
