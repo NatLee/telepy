@@ -518,3 +518,34 @@ async fn a_port_that_changes_hands_keeps_no_forward_or_connection_of_its_old_own
     assert!(r.status.is_success(), "{}", r.text);
     wait::until("the port to keep nothing of its old owner", LIMIT, || state.gateway.forward_conn(port).is_none() && state.pool.connections(i64::from(port), "root") == 0).await;
 }
+
+/// 握手進行到一半時 port 換了主人：握手完成的那條連線屬於舊主人，不進池（#734）。不然它會被下一個主人的請求借走。
+/// The port changes hands half way through a handshake: the connection it yields belongs to the old owner and is not
+/// pooled (#734); otherwise the next owner's requests would lease it.
+#[tokio::test]
+async fn a_handshake_finishing_after_its_port_changed_hands_is_not_pooled() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("midway", &[("pi", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "midway", &boxm).await;
+    lab.username(&alice, &dev, "pi").await;
+    let state = lab.app.state.clone();
+    let port = i64::from(dev.reverse_port);
+    boxm.set_slow_accept("pi", 2);
+    let handshake = {
+        let state = state.clone();
+        tokio::spawn(async move { state.pool.session_channel(&state, port, "pi").await.map(|_| ()) })
+    };
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    // port 換主人（`api::tunnels::port_changed_hands` 做的前兩步）。/ The port changes hands (what
+    // `api::tunnels::port_changed_hands` does first).
+    state.gateway.ports.changed_hands(port);
+    state.pool.port_changed_hands(port);
+    let r = handshake.await.unwrap();
+    let err = format!("{:#}", r.expect_err("the old owner's connection must not be lent"));
+    assert!(err.contains("changed hands"), "{err}");
+    assert_eq!(state.pool.connections(port, "pi"), 0, "nothing pooled");
+    // 之後的請求重新握手，照常。/ A later request shakes hands afresh, as usual.
+    std::fs::remove_file(boxm.home.join(".lab-slow-accepts")).unwrap();
+    assert!(state.pool.session_channel(&state, port, "pi").await.is_ok());
+}

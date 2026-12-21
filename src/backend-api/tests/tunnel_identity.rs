@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use common::lab::{Lab, LabUser};
+use common::wait::{self, LIMIT};
 use serde_json::{json, Value};
 use telepy_server::mfa;
 
@@ -122,6 +123,10 @@ async fn only_owner_and_admin_see_and_change_the_tunnel_identity() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(listening(&lab, dev.reverse_port), "a comment change keeps the device connected");
 
+    // 連線紀錄寫好了（gateway 先公布 forward、之後才寫）。/ The connection is recorded (written after the forward is published).
+    let db = &lab.app.state.db;
+    wait::until_async("the connection to be recorded", LIMIT, async || telepy_server::db::tunnel_sessions::recent(db, id, 10).await.unwrap().iter().any(|s| s.disconnected_at.is_none())).await;
+
     // owner 有第二因素：換金鑰要再驗證；換了寫紀錄（只有指紋）並斷開裝置。
     // The owner has a factor: a new key needs reauth; then an event (fingerprints only) and the device is dropped.
     let r = lab.app.patch(&one, Some(&alice.token), json!({"key": other.public})).await;
@@ -138,6 +143,10 @@ async fn only_owner_and_admin_see_and_change_the_tunnel_identity() {
     let msg = changed["message"].as_str().unwrap();
     assert!(msg.contains("alice changed the device key") && msg.contains("SHA256:"), "{msg}");
     assert!(!msg.contains(other.bare().split_whitespace().nth(1).unwrap()), "no key blob in the log: {msg}");
+    // 換手拿走了它的轉發：連線紀錄照樣收尾（斷線本身已經找不到那個轉發）。/ The change of hands took its forward: the
+    // connection history is closed all the same (the disconnect itself no longer finds that forward).
+    wait::until_async("the connection to be closed in the history", LIMIT, async || telepy_server::db::tunnel_sessions::recent(db, id, 10).await.unwrap().iter().all(|s| s.disconnected_at.is_some())).await;
+    assert!(events(&lab, &alice, id).await.iter().any(|e| e["event"] == "forward_released"), "the release is logged");
 
     // 號碼：ADMIN（沒有第二因素）直接可以；寫紀錄。/ The number: an ADMIN without a factor may; it is logged.
     let r = lab.app.patch(&one, Some(&adam.token), json!({"reverse_port": dev.reverse_port as i64 + 7})).await;

@@ -811,7 +811,7 @@ async fn create_tunnel(state: &AppState, user_id: i64, base: &str, key: &str, de
         let port = find_free_port(&used).map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
         match db::tunnels::create(&state.db, NewTunnel { user_id, host_friendly_name: &name, key, reverse_port: port, description: Some(description), default_username_id: None }).await {
             Ok(t) => {
-                crate::api::tunnels::port_changed_hands(state, t.reverse_port, "a new tunnel took this reverse port").await;
+                crate::api::tunnels::port_changed_hands(state, t.reverse_port, None, "a new tunnel took this reverse port").await;
                 return Ok(t);
             }
             Err(e) if is_unique_violation(&e) => continue,

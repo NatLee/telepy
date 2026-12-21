@@ -136,6 +136,18 @@ const PROBE_FAILS_FILE: &str = ".lab-probe-fails";
 /// [`Machine::set_slow_login`] 寫的檔：`<帳號> <秒>` 一行一個。/ The file [`Machine::set_slow_login`] writes.
 const SLOW_LOGINS_FILE: &str = ".lab-slow-logins";
 
+/// [`Machine::set_slow_accept`] 寫的檔：`<帳號> <秒>` 一行一個。/ The file [`Machine::set_slow_accept`] writes.
+const SLOW_ACCEPTS_FILE: &str = ".lab-slow-accepts";
+
+/// 這個帳號的金鑰登入要拖多久才接受（沒設 = 不拖）。/ How long this account's key login stalls before it is accepted.
+fn slow_accept(home: &std::path::Path, user: &str) -> Option<Duration> {
+    let text = std::fs::read_to_string(home.join(SLOW_ACCEPTS_FILE)).ok()?;
+    text.lines().find_map(|l| {
+        let (u, secs) = l.trim().split_once(' ')?;
+        (u == user).then(|| secs.trim().parse().ok().map(Duration::from_secs)).flatten()
+    })
+}
+
 /// 這個帳號的金鑰登入要拖多久才拒絕（沒設 = 不拖）。/ How long this account's key login stalls before it is refused.
 fn slow_login(home: &std::path::Path, user: &str) -> Option<Duration> {
     let text = std::fs::read_to_string(home.join(SLOW_LOGINS_FILE)).ok()?;
@@ -308,6 +320,11 @@ impl Machine {
     /// pretend_windows: change the local Administrators members (later probes and logins follow it).
     /// 這個帳號的金鑰登入拖 `secs` 秒才拒絕（一台登入很慢、最後還是不讓進的機器）。/ This account's key login
     /// stalls for `secs` and is then refused.
+    /// 這個帳號的金鑰登入拖 `secs` 秒才接受（握手進行到一半時發生別的事）。/ This account's key login stalls for `secs`
+    /// and is then accepted (something happens half way through a handshake).
+    pub fn set_slow_accept(&self, user: &str, secs: u64) {
+        std::fs::write(self.home.join(SLOW_ACCEPTS_FILE), format!("{user} {secs}\n")).unwrap();
+    }
     pub fn set_slow_login(&self, user: &str, secs: u64) {
         std::fs::write(self.home.join(SLOW_LOGINS_FILE), format!("{user} {secs}\n")).unwrap();
     }
@@ -499,6 +516,9 @@ impl server::Handler for SshdHandler {
 
     async fn auth_publickey(&mut self, user: &str, verified: server::VerifiedPublicKey<'_>) -> Result<Auth, Self::Error> {
         let Some((name, bare)) = self.key_for(user, verified.public_key) else { return Ok(Auth::reject()) };
+        if let Some(stall) = slow_accept(&self.m.home, user) {
+            tokio::time::sleep(stall).await;
+        }
         self.m.logins.lock().unwrap().push(Login { user: user.to_string(), key: name, bare });
         self.user = Some(user.to_string());
         Ok(Auth::Accept)

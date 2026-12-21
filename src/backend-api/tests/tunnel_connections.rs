@@ -110,3 +110,28 @@ async fn connection_history_and_uptime() {
     assert!(r.status.is_success(), "{}", r.text);
     assert!(db::tunnel_sessions::recent(&lab.app.state.db, t.id, 10).await.unwrap().is_empty());
 }
+
+/// port 換手時（`Gateway::released_from`）用通道 id 收尾，只關換手前連上的那列：裝置換手後馬上重連開的那列不動，不管收尾
+/// 晚了多少才跑。/ A change of hands (`Gateway::released_from`) closes by tunnel id, and only the rows connected by the
+/// change: the row of the device's reconnect right after stays open, however late the release runs.
+#[tokio::test]
+async fn a_release_on_a_change_of_hands_leaves_the_reconnect_open() {
+    let app = common::spawn().await;
+    app.login("alice", "pw").await;
+    let db = &app.state.db;
+    let alice: i64 = sqlx::query_scalar("SELECT id FROM auth_user WHERE username = 'alice'").fetch_one(&db.read).await.unwrap();
+    let key = format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{:0>40} renumbered", 2201);
+    let t = db::tunnels::create(db, db::tunnels::NewTunnel { user_id: alice, host_friendly_name: "renumbered", key: &key, reverse_port: 2201, description: None, default_username_id: None }).await.unwrap();
+    let at = |secs: i64| telepy_server::util::db_time(chrono::Utc::now() - chrono::Duration::seconds(secs));
+    let (before, change, after) = (at(60), at(30), at(10));
+    db::tunnel_sessions::open(db, 2201, "192.0.2.1", &before).await.unwrap();
+    // 換手後裝置馬上重連（`open` 先關掉舊的那列，再開一列）。/ The device reconnects right after (`open` closes the old row first).
+    db::tunnel_sessions::open(db, 2201, "192.0.2.1", &after).await.unwrap();
+    db::tunnel_sessions::close_tunnel(db, t.id, &change).await.unwrap();
+    let rows = db::tunnel_sessions::recent(db, t.id, 10).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().any(|r| r.connected_at == after && r.disconnected_at.is_none()), "the reconnect stays open: {:?}", rows.iter().map(|r| (&r.connected_at, &r.disconnected_at)).collect::<Vec<_>>());
+    // 沒有重連：換手前的那列被關掉。/ No reconnect: the row from before the change is closed.
+    db::tunnel_sessions::close_tunnel(db, t.id, &at(0)).await.unwrap();
+    assert!(db::tunnel_sessions::recent(db, t.id, 10).await.unwrap().iter().all(|r| r.disconnected_at.is_some()));
+}

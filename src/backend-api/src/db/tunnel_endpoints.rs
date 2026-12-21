@@ -136,6 +136,14 @@ pub async fn probe_due(db: &Db, stale_before: &str) -> sqlx::Result<Vec<(i64, i6
     .await
 }
 
+/// 同 [`record_released`]，用通道 id（port 換了主人時，見 `Gateway::change_hands`）；`at` 之後才連上的（換手後的重連）不動。
+/// As [`record_released`], by tunnel id (when the port changed hands, see `Gateway::change_hands`); a connection made
+/// after `at` (the reconnect after the change) is left alone.
+pub async fn record_released_tunnel(db: &Db, tunnel_id: i64, at: &str) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE {E} SET last_seen_at = ? WHERE tunnel_id = ? AND connected_at <= ?")).bind(at).bind(tunnel_id).bind(at).execute(&db.write).await?;
+    Ok(())
+}
+
 /// forward 釋放時：最後一次看到它的時間。/ When the forward went away.
 pub async fn record_released(db: &Db, port: u16, at: &str) -> sqlx::Result<()> {
     sqlx::query(&format!("UPDATE {E} SET last_seen_at = ? WHERE tunnel_id IN (SELECT id FROM {T} WHERE reverse_port = ?)"))

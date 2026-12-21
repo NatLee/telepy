@@ -66,6 +66,20 @@ pub async fn set_public_ip(db: &Db, tunnel_id: i64, ip: &str, source: &str) -> s
     Ok(())
 }
 
+/// 這條通道的 forward 被拿走了（它的 port 換了主人，見 `Gateway::change_hands`）：用通道 id 關，因為那個 port 可能已經是
+/// 別人的；只關 `at`（換手的時間）之前連上的 —— 裝置換手後馬上重連的那一列不動。/ This tunnel's forward was taken away
+/// (its port changed hands, see `Gateway::change_hands`): closed by tunnel id, since the port may belong to another
+/// tunnel by now, and only rows connected by `at` (the change) — the row of the device's reconnect right after stays.
+pub async fn close_tunnel(db: &Db, tunnel_id: i64, at: &str) -> sqlx::Result<()> {
+    sqlx::query(&format!("UPDATE {S} SET disconnected_at = ? WHERE disconnected_at IS NULL AND tunnel_id = ? AND connected_at <= ?"))
+        .bind(at)
+        .bind(tunnel_id)
+        .bind(at)
+        .execute(&db.write)
+        .await?;
+    Ok(())
+}
+
 /// forward 釋放。/ The forward went away.
 pub async fn close(db: &Db, port: u16, at: &str) -> sqlx::Result<()> {
     sqlx::query(&format!("UPDATE {S} SET disconnected_at = ? WHERE disconnected_at IS NULL AND tunnel_id IN (SELECT id FROM {T} WHERE reverse_port = ?)"))
