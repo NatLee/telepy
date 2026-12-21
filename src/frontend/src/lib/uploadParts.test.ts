@@ -54,6 +54,22 @@ test("clashes: same-name files are replaced, same-name folders are merged into",
     assert.deepEqual(uploadClashes(["a.txt", "b.txt", "photos/x.jpg", "photos/y/z.jpg", "notes/n.txt", "other/k"], existing), { files: ["a.txt"], folders: ["photos"] });
 });
 
+test("clashes on Windows ignore case and name what is on the device", () => {
+    const existing = [
+        { name: "a.txt", dir: false },
+        { name: "B.txt", dir: false },
+        { name: "Photos", dir: true },
+    ];
+    assert.deepEqual(uploadClashes(["a.txt", "b.txt", "photos/x.jpg"], existing, true), { files: ["B.txt", "a.txt"], folders: ["Photos"] });
+    assert.deepEqual(uploadClashes(["a.txt", "b.txt", "photos/x.jpg"], existing), { files: ["a.txt"], folders: [] }, "elsewhere the case counts");
+    assert.deepEqual(uploadClashes(["b.txt.", "b.txt "], existing, true).files, ["B.txt"], "trailing dots and spaces don't count");
+    assert.deepEqual(uploadClashes(["B.txt\u3000", "a.txt\u0085"], existing, true).files, ["B.txt", "a.txt"], "whitespace the backend trims");
+    const spaced = [{ name: "b.txt", dir: false }, { name: " b.txt", dir: false }];
+    assert.deepEqual(uploadClashes(["b.txt"], spaced, true).files, ["b.txt"], "names on the device are not trimmed");
+    const german = [{ name: "Strasse.txt", dir: false }, { name: "Straße.txt", dir: false }];
+    assert.deepEqual(uploadClashes(["strasse.txt"], german, true).files, ["Strasse.txt"], "ß is not SS");
+});
+
 test("empty folders are created parents first", () => {
     assert.deepEqual(foldersToCreate(["a/b/c", "a/d", "x"]), ["a", "x", "a/b", "a/d", "a/b/c"]);
 });

@@ -49,11 +49,82 @@ pub fn parent(path: &str) -> String {
     }
 }
 
-/// `to` 在 `from` 底下（或就是它）：資料夾不能搬 / 複製進自己。/ Whether `to` is `from` or inside it.
-pub fn is_within(to: &str, from: &str) -> bool {
-    let from = from.trim_end_matches('/');
-    let to = to.trim_end_matches('/');
-    to == from || to.starts_with(&format!("{from}/"))
+/// 一段名字在 Windows 上的身分：結尾的點與空白拿掉（Win32 會拿掉），每個字轉成大寫——只用一對一的對照，跟 NTFS 的大寫表
+/// 一樣（`ß` 還是 `ß`，不會變成 `SS`）。/ A name's identity on Windows: trailing dots and spaces dropped (Win32 drops
+/// them), every character upper-cased one to one, like NTFS's upper-case table (`ß` stays `ß`, never `SS`).
+pub fn windows_name_key(name: &str) -> String {
+    name.trim_end_matches(['.', ' '])
+        .chars()
+        .map(|c| {
+            let mut up = c.to_uppercase();
+            match (up.next(), up.next()) {
+                (Some(u), None) => u,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
+/// 一個路徑「是哪一個東西」，比較兩個路徑都用它。家目錄是 Windows 的（`/C:/…`）就照 Windows 的規則：`\` 也是分隔，
+/// 沒寫磁碟機的路徑在家目錄那顆磁碟上，`.` / `..` 解開但退不出磁碟機，每段用 [`windows_name_key`]。其他照字比，只解開
+/// `.` / `..`。純函式。/ Which entry a path names, the one form any two paths are compared in. With a Windows home
+/// (`/C:/…`) Windows' rules hold: `\` separates too, a path without a drive is on the home's drive, `.` / `..` are
+/// resolved but never climb out of the drive, and each part goes through [`windows_name_key`]. Elsewhere the letters
+/// count and only `.` / `..` are resolved. Pure.
+pub fn path_key(p: &str, home: &str) -> String {
+    let windows = super::is_windows_home(home);
+    let p = if windows { p.replace('\\', "/") } else { p.to_string() };
+    let home = home.replace('\\', "/");
+    let drive = |s: &str| s.len() == 2 && s.ends_with(':') && s.starts_with(|c: char| c.is_ascii_alphabetic());
+    let mut parts: Vec<String> = Vec::new();
+    for c in p.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                if !(windows && parts.len() == 1) {
+                    parts.pop();
+                }
+            }
+            c if windows => {
+                let key = windows_name_key(c);
+                if key.is_empty() {
+                    continue;
+                }
+                if parts.is_empty() && !drive(&key) {
+                    // 沒寫磁碟機：家目錄那一顆。/ No drive given: the home's.
+                    let home_drive = home.trim_start_matches('/').split('/').next().unwrap_or("C:");
+                    parts.push(windows_name_key(home_drive));
+                }
+                parts.push(key);
+            }
+            c => parts.push(c.to_string()),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+/// `to` 在 `from` 底下（或就是它）：資料夾不能搬 / 複製進自己。比的是 [`path_key`]（Windows 上 `Foo` 複製進
+/// `./foo/sub` 也是進自己）。/ Whether `to` is `from` or inside it, compared by [`path_key`] (on Windows `Foo` into
+/// `./foo/sub` is into itself too).
+pub fn is_within(to: &str, from: &str, home: &str) -> bool {
+    let (from, to) = (path_key(from, home), path_key(to, home));
+    to == from || from == "/" || to.starts_with(&format!("{from}/"))
+}
+
+/// 同一個東西、只是名字的寫法不同（Windows 上的 `Foo` → `foo`）：改的是寫法，不是搬進自己。
+/// The same entry, only its name written differently (`Foo` → `foo` on Windows): a change of spelling, not a move into
+/// itself.
+pub fn only_case_differs(a: &str, b: &str, home: &str) -> bool {
+    let (a, b) = (a.replace('\\', "/"), b.replace('\\', "/"));
+    let (a, b) = (a.trim_end_matches('/'), b.trim_end_matches('/'));
+    let name = |p: &str| p.rsplit('/').next().unwrap_or("").to_string();
+    let named = |p: &str| !matches!(name(p).as_str(), "" | "." | "..") && !windows_name_key(&name(p)).is_empty();
+    super::is_windows_home(home)
+        && named(a)
+        && named(b)
+        && path_key(&parent(a), home) == path_key(&parent(b), home)
+        && name(a) != name(b)
+        && windows_name_key(&name(a)) == windows_name_key(&name(b))
 }
 
 /// 八進位權限字串 → 數值（`644` / `0755` / `4755`；≤ 0o7777）。/ Parse an octal mode.
@@ -467,10 +538,33 @@ mod tests {
         assert_eq!(parent("/home"), "/");
         assert_eq!(parent("/"), "/");
         assert_eq!(parent("/C:/Users/x/"), "/C:/Users");
-        assert!(is_within("/a/b", "/a/b"));
-        assert!(is_within("/a/b/c", "/a/b/"));
-        assert!(!is_within("/a/bc", "/a/b"));
-        assert!(!is_within("/a", "/a/b"));
+        assert!(is_within("/a/b", "/a/b", "/home/u"));
+        assert!(is_within("/a/b/c", "/a/b/", "/home/u"));
+        assert!(!is_within("/a/bc", "/a/b", "/home/u"));
+        assert!(!is_within("/a", "/a/b", "/home/u"));
+        // Windows 不分大小寫；其他照字比。/ Windows ignores case; elsewhere the letters count.
+        let (w, h) = ("/C:/Users/u", "/home/u");
+        assert!(is_within("/C:/Users/u/foo/sub/Foo", "/C:/Users/u/Foo", w));
+        assert!(is_within("/c:/users/U/FOO", "/C:/Users/u/Foo", w));
+        assert!(is_within("/C:/Users/u/./foo/sub", "/C:/Users/u/Foo", w), "dots resolved");
+        assert!(is_within("/C:/Users/u/x/../Foo./sub", "/C:/Users/u/Foo", w), "trailing dots dropped");
+        assert!(is_within("/C:/Users/u/foo\\sub", "/C:/Users/u/Foo", w), "backslashes separate");
+        assert!(is_within("/C:/Users/u/οσ/sub", "/C:/Users/u/ΟΣ", w), "NTFS compares upper case");
+        assert!(!is_within("/C:/Users/u/Strasse/x", "/C:/Users/u/Straße", w), "ß is not SS");
+        assert!(!is_within("/C:/Users/u/Foobar", "/C:/Users/u/Foo", w));
+        assert!(!is_within("/home/u/foo/sub", "/home/u/Foo", h));
+        assert!(is_within("/home/u/./Foo/sub", "/home/u/Foo", h));
+        assert_eq!(path_key("/C:/Users/U/", w), "/C:/USERS/U");
+        assert_eq!(path_key("/C:/../Users/u", w), "/C:/USERS/U", "`..` never leaves the drive");
+        assert_eq!(path_key("/Users/u", w), "/C:/USERS/U", "no drive = the home's");
+        assert!(only_case_differs("/C:/Users/u/Foo", "/C:/Users/u/foo", w));
+        assert!(only_case_differs("/C:/Dir/Foo", "/c:/dir/foo", w), "parents compared by identity");
+        assert!(!only_case_differs("/C:/Users/u/Foo", "/C:/Users/u/Foo", w));
+        assert!(!only_case_differs("/C:/Users/u/Foo", "/C:/Users/u/Bar", w));
+        assert!(!only_case_differs("/home/u/Foo", "/home/u/foo", h), "case counts off Windows");
+        assert!(!only_case_differs("/C:/Users/u/Foo", "/C:/Users/u/Foo/...", w), "a name that normalises away");
+        assert!(only_case_differs("/C:/Users/u/dir\\Foo", "/C:/Users/u/dir/foo", w), "backslashes");
+        assert_eq!(path_key("/Users/u", "C:\\Users\\u"), "/C:/USERS/U", "a home written with backslashes");
     }
 
     #[test]

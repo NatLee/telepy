@@ -169,18 +169,40 @@ export function topName(rel: string): string {
  * 跟這個資料夾裡已有的東西撞名的：同名檔案（會被取代）與同名資料夾（傳進去，裡面同名的檔案會被取代）。
  * What clashes with the listing: same-name files (replaced) and same-name folders (uploaded into).
  */
-export function uploadClashes(rels: string[], existing: { name: string; dir: boolean }[]): { files: string[]; folders: string[] } {
+/** Rust 的 `str::trim`：Unicode 的 White_Space（JS 的 `trim` 不含 U+0085，卻含 U+FEFF）。/ Rust's `str::trim`:
+ * Unicode White_Space (JS's `trim` leaves U+0085 and takes U+FEFF). */
+export function rustTrim(s: string): string {
+    return s.replace(/^[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\t-\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/g, "");
+}
+
+export function windowsNameKey(name: string): string {
+    return [...name.replace(/[. ]+$/, "")]
+        .map((c) => {
+            const up = c.toUpperCase();
+            return [...up].length === 1 ? up : c;
+        })
+        .join("");
+}
+
+export function uploadClashes(rels: string[], existing: { name: string; dir: boolean }[], ignoreCase = false): { files: string[]; folders: string[] } {
     const files = new Set<string>();
     const folders = new Set<string>();
-    const byName = new Map(existing.map((e) => [e.name, e.dir]));
+    // Windows 的資料夾不分大小寫、名字結尾的點與空白不算：`b.txt.` 會蓋掉 `B.txt`，列出的是裝置上那個名字（後端
+    // `windows_name_key` 的同一套：一對一的大寫，`ß` 不會變成 `SS`）。/ Windows folders ignore case and trailing dots
+    // and spaces: `b.txt.` replaces `B.txt`, and the name listed is the one on the device (the backend's
+    // `windows_name_key`: one-to-one upper case, `ß` never becomes `SS`).
+    // 裝置上的名字照它本來的寫法；要上傳的名字後端存檔時會去掉頭尾的空白（Rust 的 `trim`）。/ Names on the device as
+    // they are; names to upload lose leading and trailing whitespace when the backend saves them (Rust's `trim`).
+    const key = (n: string) => (ignoreCase ? windowsNameKey(n) : n);
+    const byName = new Map(existing.map((e) => [key(e.name), e]));
     for (const rel of rels) {
         const clean = safeRel(rel);
-        const top = topName(clean);
-        if (!byName.has(top)) continue;
+        const found = byName.get(key(rustTrim(topName(clean))));
+        if (!found) continue;
         const nested = clean.includes("/");
         // 檔案 ↔ 資料夾撞名不列：上傳時會說「那是一個資料夾 / 不是資料夾」。/ File vs folder clashes fail on their own.
-        if (nested && byName.get(top)) folders.add(top);
-        else if (!nested && !byName.get(top)) files.add(top);
+        if (nested && found.dir) folders.add(found.name);
+        else if (!nested && !found.dir) files.add(found.name);
     }
     return { files: [...files].sort(), folders: [...folders].sort() };
 }

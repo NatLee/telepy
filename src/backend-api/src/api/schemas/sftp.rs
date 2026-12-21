@@ -133,13 +133,15 @@ pub struct SftpUnfinished {
 }
 
 /// `{error, code}`；code = path_required | invalid_name | exists | not_found | permission_denied | dir_not_writable |
-/// protected | into_itself | invalid_mode | is_directory | too_large | binary | not_utf8 | modified | timeout | device | failed |
+/// protected | into_itself | stranded (a Windows case rename could not be put back; `path` = where it is now) | invalid_mode | is_directory | too_large | binary | not_utf8 | modified | timeout | device | failed |
 /// bad_upload | bad_offset | upload_offset (with `received`) | upload_gone | interrupted
 #[derive(ToSchema)]
 pub struct SftpError {
     pub error: String,
     #[schema(example = "exists")]
     pub code: String,
+    /// `stranded` only: where the entry is now.
+    pub path: Option<String>,
 }
 
 #[derive(ToSchema)]

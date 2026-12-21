@@ -292,6 +292,25 @@ Step 'VPN agent (Windows): the finder says none when tpdev has no carrier yet' {
     'none found, said so'
 }
 
+Step 'Files (Windows): Windows ignores case, so Foo into foo/sub is into itself; Foo -> foo is a rename' {
+    $base = '/C:/Users/tpdev/lab-case'
+    $disk = 'C:\Users\tpdev\lab-case'
+    $sftpRoute = "/api/sftp/{0}/$($script:TunnelId)/tpdev"
+    Remove-Item -LiteralPath $disk -Recurse -Force -ErrorAction SilentlyContinue
+    try {
+        foreach ($d in @($base, "$base/Foo", "$base/Foo/sub")) { Api Post ($sftpRoute -f 'mkdir') @{ path = $d } | Out-Null }
+        $r = Api Post ($sftpRoute -f 'copy') @{ paths = @("$base/Foo"); destination = "$base/foo/sub" }
+        Must (@($r.failed).Count -eq 1 -and $r.failed[0].code -eq 'into_itself') "copying Foo into foo/sub: $($r | ConvertTo-Json -Depth 5 -Compress)"
+        $r2 = Api Post ($sftpRoute -f 'copy') @{ paths = @("$base/Foo"); destination = "$base/./foo./sub" }
+        Must (@($r2.failed).Count -eq 1 -and $r2.failed[0].code -eq 'into_itself') "copying Foo into ./foo./sub: $($r2 | ConvertTo-Json -Depth 5 -Compress)"
+        Must (-not (Test-Path -LiteralPath "$disk\Foo\sub\Foo")) 'something was created inside the folder itself'
+        Api Post ($sftpRoute -f 'rename') @{ from = "$base/Foo"; to = "$base/foo" } | Out-Null
+        $name = (Get-ChildItem -LiteralPath $disk -Directory).Name
+        Must ($name -ceq 'foo') "after renaming Foo to foo the folder is '$name'"
+        "copy Foo into foo/sub: into_itself, nothing created; Foo -> foo: renamed ($name)"
+    } finally { Remove-Item -LiteralPath $disk -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 Step 'CLI: ls, exec, cp' {
     $ls = & $Telepy --plain ls 2>&1 | Out-String
     Must ($LASTEXITCODE -eq 0 -and $ls -match 'win-lab') "telepy ls: $ls"
