@@ -21,7 +21,7 @@ use super::reverse_keys::KeyProblem;
 use super::{notify, AppJson};
 use crate::auth::AuthUser;
 use crate::auth::extractor::Delegated;
-use crate::db::{self, tunnels::NewTunnel};
+use crate::db;
 use crate::error::{is_unique_violation, ApiError, ApiResult};
 use crate::join::{self, Phase, Registration, TakeError, Ticket};
 use crate::monitor::find_free_port;
@@ -845,11 +845,9 @@ async fn create_tunnel(state: &AppState, user_id: i64, base: &str, key: &str, de
         let name = name.ok_or((StatusCode::CONFLICT, "Every variant of this tunnel name is taken; pass --name.".to_string()))?;
         let used = state.status.used_ports(&state.db).await.map_err(internal)?;
         let port = find_free_port(&used).map_err(|e| (StatusCode::SERVICE_UNAVAILABLE, e))?;
-        match db::tunnels::create(&state.db, NewTunnel { user_id, host_friendly_name: &name, key, reverse_port: port, description: Some(description), default_username_id: None }).await {
-            Ok(t) => {
-                crate::api::tunnels::port_changed_hands(state, t.reverse_port, "a new tunnel took this reverse port").await;
-                return Ok(t);
-            }
+        let creation = crate::api::tunnels::Creation { user_id, name: name.clone(), key: key.to_string(), port, description: Some(description.to_string()) };
+        match crate::api::tunnels::create_taking_port(state, creation).await {
+            Ok(t) => return Ok(t),
             Err(e) if is_unique_violation(&e) => continue,
             Err(e) => return Err(internal(e)),
         }

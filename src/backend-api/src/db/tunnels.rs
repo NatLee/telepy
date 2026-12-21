@@ -224,8 +224,10 @@ pub async fn set_require_step_up(db: &Db, id: i64, required: bool) -> sqlx::Resu
 
 pub async fn create(db: &Db, new: NewTunnel<'_>) -> sqlx::Result<Tunnel> {
     let now = now_db();
-    let id = sqlx::query(&format!(
-        "INSERT INTO {T} (user_id, host_friendly_name, key, reverse_port, description, default_username_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+    // 寫進去的那一列直接拿回來（RETURNING），不再另外讀一次：提交了就有完整的一列可以交給換手。/ The inserted row comes
+    // back at once (RETURNING), no separate read: once committed there is a whole row to hand the port over with.
+    sqlx::query_as(&format!(
+        "INSERT INTO {T} (user_id, host_friendly_name, key, reverse_port, description, default_username_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING {T_COLS}"
     ))
     .bind(new.user_id)
     .bind(new.host_friendly_name)
@@ -235,22 +237,38 @@ pub async fn create(db: &Db, new: NewTunnel<'_>) -> sqlx::Result<Tunnel> {
     .bind(new.default_username_id)
     .bind(&now)
     .bind(&now)
-    .execute(&db.write)
-    .await?
-    .last_insert_rowid();
-    by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
+    .fetch_one(&db.write)
+    .await
 }
 
 pub struct TunnelPatch<'a> {
     pub host_friendly_name: Option<&'a str>,
     pub key: Option<&'a str>,
+    /// 寫 `key` 的前提：這一列現在的金鑰還是這個（請求讀到的那份）。不是 = [`Updated::Stale`]，什麼都不寫。
+    /// The condition for writing `key`: the row's key is still this one (what the request read). Otherwise
+    /// [`Updated::Stale`] and nothing is written.
+    pub expect_key: Option<&'a str>,
     pub reverse_port: Option<i64>,
+    /// 寫 `reverse_port` 的前提，同上。/ The condition for writing `reverse_port`, as above.
+    pub expect_port: Option<i64>,
     pub description: Option<Option<&'a str>>,
     pub default_username_id: Option<Option<i64>>,
 }
 
-pub async fn update(db: &Db, id: i64, p: TunnelPatch<'_>) -> sqlx::Result<Tunnel> {
+/// 更新一條通道；回傳（更新前、更新後）這一列，兩者都在同一個交易裡讀：跟它同時的另一個更新不是在這之前、就是在這之後，
+/// 所以「改了什麼」照這兩列算，不照請求先前讀到的那份。/ Update a tunnel; returns the row (before, after), both read
+/// inside the one transaction: an update at the same time is either before or after it, so what changed is worked out
+/// from these two rows, not from what the request read earlier.
+pub async fn update(db: &Db, id: i64, p: TunnelPatch<'_>) -> sqlx::Result<Updated> {
     let mut tx = db.write.begin().await?;
+    let Some(before) = sqlx::query_as::<_, Tunnel>(&format!("SELECT {T_COLS} FROM {T} WHERE id = ?")).bind(id).fetch_optional(&mut *tx).await? else { return Ok(Updated::Gone) };
+    // 身分欄位是「比對再寫」：請求讀到之後別人改過，就不蓋過去（交易在這裡丟掉 = 什麼都沒寫）。/ Identity fields are
+    // compare-and-set: changed by someone else since the request read them = not overwritten (the transaction is
+    // dropped here, nothing written).
+    let moved = |want: bool, ok: bool| want && !ok;
+    if moved(p.key.is_some(), p.expect_key.is_none_or(|k| k == before.key)) || moved(p.reverse_port.is_some(), p.expect_port.is_none_or(|n| n == before.reverse_port)) {
+        return Ok(Updated::Stale);
+    }
     if let Some(v) = p.host_friendly_name {
         sqlx::query(&format!("UPDATE {T} SET host_friendly_name = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *tx).await?;
     }
@@ -267,8 +285,19 @@ pub async fn update(db: &Db, id: i64, p: TunnelPatch<'_>) -> sqlx::Result<Tunnel
         sqlx::query(&format!("UPDATE {T} SET default_username_id = ? WHERE id = ?")).bind(v).bind(id).execute(&mut *tx).await?;
     }
     sqlx::query(&format!("UPDATE {T} SET updated_at = ? WHERE id = ?")).bind(now_db()).bind(id).execute(&mut *tx).await?;
+    let after: Tunnel = sqlx::query_as(&format!("SELECT {T_COLS} FROM {T} WHERE id = ?")).bind(id).fetch_one(&mut *tx).await?;
     tx.commit().await?;
-    by_id(db, id).await?.ok_or(sqlx::Error::RowNotFound)
+    Ok(Updated::Done { before: Box::new(before), after: Box::new(after) })
+}
+
+/// [`update`] 的結果。/ What [`update`] did.
+pub enum Updated {
+    /// 寫了；更新前、後的列（同一個交易裡讀的）。/ Written; the row before and after (read in the one transaction).
+    Done { before: Box<Tunnel>, after: Box<Tunnel> },
+    /// 金鑰或號碼在請求讀到之後被改過：沒寫。/ The key or number changed after the request read it: nothing written.
+    Stale,
+    /// 這條已經不在了。/ The tunnel is gone.
+    Gone,
 }
 
 pub async fn set_default_username(db: &Db, id: i64, username_id: Option<i64>) -> sqlx::Result<()> {

@@ -153,3 +153,88 @@ async fn only_owner_and_admin_see_and_change_the_tunnel_identity() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text);
     assert!(events(&lab, &alice, id).await.iter().any(|e| e["event"] == "reverse_port_changed"));
 }
+
+/// 刪除進行中不換身分：刪除會清掉舊 port 上的東西，那時它可能已經是別條通道的（#764）。改描述照常；刪除停了就能換。
+/// No identity change while a delete runs: the delete cleans the old port, which by then could be another tunnel's
+/// (#764). A description edit still goes through; once the delete is over, the number changes.
+#[tokio::test]
+async fn a_tunnel_being_deleted_keeps_its_identity() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let boxm = lab.machine("box", &[("pi", &[&lab.service])], false).await;
+    let dev = lab.device(&alice, "box", &boxm).await;
+    let one = format!("/api/reverse/server/keys/{}", dev.tunnel_id);
+    let row = telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap();
+    let elsewhere = std::iter::repeat_with(common::lab::free_port).find(|p| *p != dev.reverse_port).unwrap();
+    let other = lab.keygen("another-machine");
+
+    let deleting = telepy_server::delete_runs::begin(&row).ok().expect("a delete starts");
+    let r = lab.app.patch(&one, Some(&alice.token), json!({"reverse_port": elsewhere})).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.text);
+    let r = lab.app.patch(&one, Some(&alice.token), json!({"key": other.public})).await;
+    assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.text);
+    let r = lab.app.patch(&one, Some(&alice.token), json!({"description": "going away"})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let now = telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap();
+    assert_eq!((now.reverse_port, now.key.trim()), (i64::from(dev.reverse_port), dev.key.public.trim()), "the identity is untouched");
+
+    drop(deleting);
+    let r = lab.app.patch(&one, Some(&alice.token), json!({"reverse_port": elsewhere})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    assert_eq!(r.json["reverse_port"], elsewhere);
+}
+
+/// 身分欄位是「比對再寫」：讀到之後別人換過金鑰或號碼，這次的寫入（例如只改了金鑰的註解）不會把它蓋回去，整個不寫
+/// （`Updated::Stale`）；沒被動過就照寫（#764）。/ Identity fields are compare-and-set: when someone changed the key or the
+/// number after the request read it, this write (a comment-only key edit, say) does not put the old value back, and
+/// nothing is written (`Updated::Stale`); untouched, it writes as usual (#764).
+#[tokio::test]
+async fn an_identity_write_never_undoes_a_change_made_after_it_read() {
+    use telepy_server::db::tunnels::{self, TunnelPatch, Updated};
+    let app = common::spawn().await;
+    app.login("alice", "pw").await;
+    let db = &app.state.db;
+    let alice: i64 = sqlx::query_scalar("SELECT id FROM auth_user WHERE username = 'alice'").fetch_one(&db.read).await.unwrap();
+    let key = |n: u8, c: &str| format!("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI{n:0>40} {c}");
+    let (k1, k2) = (key(1, "old"), key(2, "new"));
+    let t = tunnels::create(db, tunnels::NewTunnel { user_id: alice, host_friendly_name: "cas", key: &k1, reverse_port: 2301, description: None, default_username_id: None }).await.unwrap();
+    let patch = |key: Option<&'static str>, expect_key: Option<String>, port: Option<i64>, expect_port: Option<i64>| (key, expect_key, port, expect_port);
+    let write = |p: (Option<&'static str>, Option<String>, Option<i64>, Option<i64>), description: Option<&'static str>| async move {
+        tunnels::update(db, t.id, TunnelPatch { host_friendly_name: None, key: p.0, expect_key: p.1.as_deref(), reverse_port: p.2, expect_port: p.3, description: description.map(Some), default_username_id: None }).await.unwrap()
+    };
+    // B 換成 k2（它讀到的是 k1）。/ B moves to k2 (it read k1).
+    let k2s: &'static str = Box::leak(k2.clone().into_boxed_str());
+    assert!(matches!(write(patch(Some(k2s), Some(k1.clone()), None, None), None).await, Updated::Done { .. }));
+    // A 也讀到 k1，只改了註解：k1 帶新註解。現在的是 k2 → 不寫，描述也沒動。/ A read k1 too and only edited the comment:
+    // the row now holds k2 → nothing written, the description untouched as well.
+    let k1_commented: &'static str = Box::leak(format!("{} renamed", k1.rsplit_once(' ').unwrap().0).into_boxed_str());
+    assert!(matches!(write(patch(Some(k1_commented), Some(k1.clone()), None, None), Some("from A")).await, Updated::Stale));
+    let now = tunnels::by_id(db, t.id).await.unwrap().unwrap();
+    assert_eq!((now.key.as_str(), now.description.as_deref()), (k2.as_str(), None), "k2 stays, nothing of A's write landed");
+    // 號碼一樣。/ The number alike.
+    assert!(matches!(write(patch(None, None, Some(2302), Some(2301)), None).await, Updated::Done { .. }));
+    assert!(matches!(write(patch(None, None, Some(2303), Some(2301)), None).await, Updated::Stale));
+    assert_eq!(tunnels::by_id(db, t.id).await.unwrap().unwrap().reverse_port, 2302);
+    // 不在了。/ Gone.
+    tunnels::delete(db, t.id).await.unwrap();
+    assert!(matches!(write(patch(None, None, None, None), Some("x")).await, Updated::Gone));
+}
+
+/// 存著的裝置金鑰前面帶了空白（gateway 用前綴找金鑰，這樣找不到）：擁有者送一把乾淨的就修正它，不算換金鑰、不要再驗證
+/// （#764）。/ A stored device key with leading whitespace (the gateway finds keys by prefix, so it is never found): the
+/// owner sending it clean corrects it, which is no new key and needs no reauthentication (#764).
+#[tokio::test]
+async fn a_stored_key_with_whitespace_can_be_corrected() {
+    let Some(lab) = Lab::start().await else { return };
+    let alice = lab.user("alice").await;
+    let key = lab.keygen("spaced");
+    let db = &lab.app.state.db;
+    let port = i64::from(common::lab::free_port());
+    let spaced = format!("  {}", key.public.trim());
+    let t = telepy_server::db::tunnels::create(db, telepy_server::db::tunnels::NewTunnel { user_id: alice.id, host_friendly_name: "spaced", key: &spaced, reverse_port: port, description: None, default_username_id: None }).await.unwrap();
+    let r = lab.app.patch(&format!("/api/reverse/server/keys/{}", t.id), Some(&alice.token), json!({"key": key.public.trim()})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let now = telepy_server::db::tunnels::by_id(db, t.id).await.unwrap().unwrap();
+    assert_eq!(now.key, key.public.trim(), "stored clean now");
+    assert!(events(&lab, &alice, t.id).await.iter().all(|e| e["event"] != "device_key_changed"), "the same key, not a new one");
+}

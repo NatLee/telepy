@@ -275,20 +275,7 @@ async fn create(State(state): State<AppState>, AuthUser(user): AuthUser, AppJson
     if let Some(uid) = json_i64(&body, "default_username") {
         return Err(not_this_tunnels_account(uid));
     }
-    let t = db::tunnels::create(
-        &state.db,
-        NewTunnel {
-            user_id: user.id,
-            host_friendly_name: &name,
-            key: &key,
-            reverse_port: port,
-            description: description.as_deref(),
-            default_username_id: None,
-        },
-    )
-    .await
-    .map_err(unique_error)?;
-    port_changed_hands(&state, t.reverse_port, "a new tunnel took this reverse port").await;
+    let t = create_taking_port(&state, Creation { user_id: user.id, name, key, port, description }).await.map_err(unique_error)?;
     if seed {
         super::device_keys::seed_key_list(&state, t.id, user.id).await?;
     }
@@ -343,7 +330,10 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
     // 換裝置金鑰 = 把這條隧道指到另一台機器；換號碼也是維運的事。都只給 owner / ADMIN（沿用原值不算改）。
     // A new device key points the tunnel at another machine; the number is upkeep too. Owner / ADMIN only
     // (sending the current value is not a change).
-    let key_text_changed = key.as_deref().is_some_and(|k| k != t.key.trim());
+    // 跟存著的原文比（不是修剪過的）：存著的前後帶了空白時，送一把乾淨的就是修正它（gateway 用前綴找金鑰，帶空白的找不到）。
+    // Compared with the stored text as it is (not trimmed): when the stored one carries whitespace, sending it clean
+    // corrects it (the gateway finds keys by prefix, and one with leading whitespace is never found).
+    let key_text_changed = key.as_deref().is_some_and(|k| k != t.key);
     let port_changed = port.is_some_and(|p| p != t.reverse_port);
     if (key_text_changed || port_changed) && !eff.is_some_and(|e| e.satisfies(Permission::Admin)) {
         return Err(ApiError::detail(StatusCode::FORBIDDEN, IDENTITY_FORBIDDEN));
@@ -356,6 +346,15 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
             return Err(ApiError::field("key", problem.message()));
         }
     }
+    // 換身分的時候拿著它：刪除進行中不換（刪除會清掉舊 port 上的東西，那時它可能已經是別人的），換到一半也不會開始刪。在要求
+    // 再驗證之前拿：正在刪的時候不必先花掉一個驗證碼。/ Held while the identity changes: none during a delete (the delete
+    // cleans the old port, which by then may be someone else's), and no delete starts half way through. Taken before
+    // asking for reauthentication, so a delete in progress costs no code.
+    let hold = if key_text_changed || port_changed {
+        Some(crate::delete_runs::hold(&t).ok_or_else(|| ApiError::detail(StatusCode::CONFLICT, "This tunnel is being deleted."))?)
+    } else {
+        None
+    };
     if key_changed || port_changed {
         super::mfa::require_reauth(state, headers, user, body.get("reauth")).await?;
     }
@@ -368,22 +367,55 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
             return Err(not_this_tunnels_account(uid));
         }
     }
-    let updated = db::tunnels::update(
-        &state.db,
-        id,
-        TunnelPatch {
-            host_friendly_name: name.as_deref(),
-            key: key.as_deref(),
-            reverse_port: port,
-            description: description.as_ref().map(|d| d.as_deref()),
-            default_username_id: default_username,
-        },
-    )
-    .await
-    .map_err(unique_error)?;
-    if key_changed || port_changed {
-        identity_changed(state, user, &t, &updated, key_changed, port_changed).await;
-    }
+    // 只寫這個請求真的改了的金鑰 / 號碼（跟它讀到的那份比）：送回原值不會把同時另一個人剛換的蓋回去。改了什麼、要不要換手，
+    // 照交易裡讀的前後兩列算（`db::tunnels::update`），整段跑到完，請求中途斷了也一樣（`detached::to_the_end`）。
+    // Only a key / number this request really changed (against what it read) is written: sending the current value
+    // back cannot undo what someone else just changed. What changed, and whether hands change, comes from the two rows
+    // read inside the transaction (`db::tunnels::update`), and it all runs to the end even if the request goes away
+    // (`detached::to_the_end`).
+    let change = Change {
+        name,
+        key: key.filter(|_| key_text_changed),
+        port: port.filter(|_| port_changed),
+        description,
+        default_username,
+        read_key: t.key.clone(),
+        read_port: t.reverse_port,
+    };
+    let updated = {
+        let (state, user) = (state.clone(), user.clone());
+        super::detached::to_the_end(async move {
+            let _hold = hold;
+            let (before, after) = match db::tunnels::update(
+                &state.db,
+                id,
+                TunnelPatch {
+                    host_friendly_name: change.name.as_deref(),
+                    key: change.key.as_deref(),
+                    expect_key: Some(change.read_key.as_str()),
+                    reverse_port: change.port,
+                    expect_port: Some(change.read_port),
+                    description: change.description.as_ref().map(|d| d.as_deref()),
+                    default_username_id: change.default_username,
+                },
+            )
+            .await?
+            {
+                db::tunnels::Updated::Done { before, after } => (*before, *after),
+                db::tunnels::Updated::Stale => return Ok(Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": "This tunnel's port or device key was changed by someone else meanwhile; reload it and try again.", "code": "changed" })))),
+                db::tunnels::Updated::Gone => return Ok(Err(ApiError::drf_not_found())),
+            };
+            let key_changed = bare(&before.key) != bare(&after.key);
+            let port_changed = before.reverse_port != after.reverse_port;
+            if key_changed || port_changed {
+                identity_changed(&state, &user, &before, &after, key_changed, port_changed).await;
+            }
+            Ok(Ok(after))
+        })
+        .await
+        .unwrap_or_else(stopped)
+        .map_err(unique_error)??
+    };
     notify::tunnel_updated(state, &updated).await?;
     Ok(Json(single_json(state, user.id, &updated).await?))
 }
@@ -392,6 +424,48 @@ async fn apply_update(state: &AppState, user: &User, headers: &HeaderMap, id: i6
 /// 新號碼要等裝置重連才生效。指紋就好，不記整把金鑰。
 /// The device key or number changed: log it on the tunnel and drop the live connection — the old key's
 /// connection must not linger, and a new number takes effect when the device reconnects. Fingerprints only.
+/// 一次更新要寫的欄位（帶得進背景 task 的版本）。/ The fields an update writes (owned, so a task can carry them).
+struct Change {
+    name: Option<String>,
+    key: Option<String>,
+    port: Option<i64>,
+    description: Option<Option<String>>,
+    default_username: Option<Option<i64>>,
+    /// 請求讀到的金鑰與號碼：只在它們沒被別人改過時才寫（`TunnelPatch::expect_key` / `expect_port`）。/ The key and number
+    /// the request read: written only while nobody else changed them.
+    read_key: String,
+    read_port: i64,
+}
+
+/// 建一條通道要的欄位。/ What a new tunnel is made of.
+pub(crate) struct Creation {
+    pub user_id: i64,
+    pub name: String,
+    pub key: String,
+    pub port: i64,
+    pub description: Option<String>,
+}
+
+/// 建一條通道，它的 port 換到它手上：兩件事一起跑到完（`detached::to_the_end`），請求中途斷了也不會留下「列建好了、port 上還是
+/// 別人的轉發和連線」。/ Create a tunnel and hand its port to it: both run to the end together (`detached::to_the_end`), so a
+/// request that goes away cannot leave the row created while the port still carries someone else's forwards and
+/// connections.
+pub(crate) async fn create_taking_port(state: &AppState, c: Creation) -> sqlx::Result<Tunnel> {
+    let state = state.clone();
+    super::detached::to_the_end(async move {
+        let t = db::tunnels::create(&state.db, NewTunnel { user_id: c.user_id, host_friendly_name: &c.name, key: c.key.trim(), reverse_port: c.port, description: c.description.as_deref(), default_username_id: None }).await?;
+        port_changed_hands(&state, t.reverse_port, "a new tunnel took this reverse port").await;
+        Ok(t)
+    })
+    .await
+    .unwrap_or_else(stopped)
+}
+
+/// [`super::detached::to_the_end`] 的 task 自己停了（panic、runtime 關了）。/ The task of `to_the_end` stopped by itself.
+fn stopped<T>(e: tokio::task::JoinError) -> sqlx::Result<T> {
+    Err(sqlx::Error::Protocol(format!("the change stopped before it finished: {e}")))
+}
+
 async fn identity_changed(state: &AppState, user: &User, old: &Tunnel, new: &Tunnel, key_changed: bool, port_changed: bool) {
     // 號碼換了：舊號碼與新號碼都換了主人。只換了裝置金鑰：port 還是這條通道的，但後面可能是另一台機器——一樣算換手。
     // 換手同時拿掉舊連線帶著的轉發、再斷開它們；之後重連的裝置（新的號碼、新的金鑰）是換手之後才認的，不會被擋，也不會
@@ -603,12 +677,17 @@ async fn destroy_now(state: &AppState, user: &User, id: i64, opts: DeleteOptions
         Ok(run) => run,
         Err(crate::delete_runs::Refused::Deleting) => return Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": "This tunnel is already being deleted.", "code": "deleting" }))),
         Err(crate::delete_runs::Refused::Busy) => {
-            return Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": "Telepy is handing this tunnel's key to its device right now (a join or an install script); delete it in a moment.", "code": "busy" })));
+            return Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": "Telepy is changing this tunnel right now (handing its key to its device, or a new port or device key); delete it in a moment.", "code": "busy" })));
         }
     };
     if crate::device_install::busy(&t) {
         return Err(ApiError::new(StatusCode::CONFLICT, json!({ "error": "The device's service is being changed right now; delete the tunnel once that is done.", "code": "busy" })));
     }
+    // 拿到刪除之後再讀一次：先前那份讀完到這裡之間可能換過號碼或金鑰（那時還拿得到 hold），清理要照現在的身分做。拿著
+    // 刪除時身分不會再變（`apply_update` 拿不到 hold）。/ Read again now that the delete is held: the number or key may
+    // have changed between the earlier read and here (a hold was still available then), and the cleanup must use the
+    // identity as it is now. While the delete is held the identity cannot change (`apply_update` gets no hold).
+    let t = db::tunnels::by_id(&state.db, t.id).await?.ok_or_else(ApiError::drf_not_found)?;
     let audience = notify::tunnel_audience(&state, &t).await?;
     let accounts: Vec<String> = db::tunnels::usernames_for_tunnel(&state.db, t.id).await?.into_iter().map(|u| u.username).collect();
     // 要整個撤銷的 grant：只接受碰得到這條隧道、而且這個人可以撤銷的。/ Only grants that reach the tunnel and may be revoked.

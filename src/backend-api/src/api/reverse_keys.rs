@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use super::notify;
 use super::AppJson;
 use crate::auth::AuthUser;
-use crate::db::{self, tunnels::NewTunnel};
+use crate::db;
 use crate::device_keys::authorized_keys::{parse_public_key, weak_key_reason};
 use crate::error::{is_unique_violation, ApiError, ApiResult};
 use crate::monitor::find_free_port;
@@ -121,14 +121,11 @@ async fn create_key(State(state): State<AppState>, _user: AuthUser, Path(token):
     let seed = super::device_keys::key_list_choice(&body)?;
     let used = state.status.used_ports(&state.db).await?;
     let port = find_free_port(&used).map_err(ApiError::bad_request)?;
-    let t = db::tunnels::create(
-        &state.db,
-        NewTunnel { user_id: user.id, host_friendly_name: &name, key: &key, reverse_port: port, description: Some(&description), default_username_id: None },
-    )
-    .await
-    .map_err(|e| if is_unique_violation(&e) { ApiError::bad_request(crate::error::db_error_message(&e)) } else { ApiError::from(e) })?;
+    let creation = crate::api::tunnels::Creation { user_id: user.id, name: name.clone(), key: key.clone(), port, description: Some(description.clone()) };
+    let t = crate::api::tunnels::create_taking_port(&state, creation)
+        .await
+        .map_err(|e| if is_unique_violation(&e) { ApiError::bad_request(crate::error::db_error_message(&e)) } else { ApiError::from(e) })?;
     state.tokens.remove_issue_token(&token);
-    crate::api::tunnels::port_changed_hands(&state, t.reverse_port, "a new tunnel took this reverse port").await;
     if seed {
         super::device_keys::seed_key_list(&state, t.id, user.id).await?;
     }
