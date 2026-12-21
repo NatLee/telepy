@@ -693,7 +693,12 @@ if (-not $SkipVpn) {
             # Killed only once it says "VPN up", when its record is surely written (a kill midway is a VPN-side matter).
             WaitFor 'telepy vpn to say it is up' 60 { (VpnLog $v) -match 'VPN up' } | Out-Null
             $tp = TelepyPid $v
+            # 它的 ssh -D：telepy 被硬殺時跟著結束（job object），不留著開 SOCKS port。/ Its ssh -D ends with a hard-killed
+            # telepy (a job object) instead of keeping the SOCKS port open.
+            $ssh = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$tp AND Name='ssh.exe'" | Where-Object { $_.CommandLine -match ' -D ' })
+            Must ($ssh.Count -ge 1) 'no ssh -D under telepy vpn'
             Stop-Process -Id $tp -Force
+            WaitFor 'its ssh -D to end with it' 15 { if (-not (Get-Process -Id $ssh[0].ProcessId -ErrorAction SilentlyContinue)) { 'gone' } } | Out-Null
             Start-Sleep -Seconds 3
             Must ([bool](Get-DnsClientNrptRule | Where-Object { $_.Namespace -contains '.killed.telepy.test' })) 'the rule went with the hard kill: nothing left to test'
         } catch { throw "$_`n--- telepy vpn said:`n$(VpnLog $v)" } finally { Stop-Process -Id $v.Cmd.Id -Force -ErrorAction SilentlyContinue }

@@ -164,6 +164,13 @@ impl Dns {
                         say!("  {path} already exists and isn't Telepy's; names under {domain} keep using it.");
                         continue;
                     }
+                    // 先記下再寫：寫到一半被打斷，下次啟動也知道要清它。/ Recorded before it is written: cut short
+                    // halfway, the next start still knows to clear it.
+                    ledger_update(|l| {
+                        if !l.files.contains(&path) {
+                            l.files.push(path.clone());
+                        }
+                    });
                     std::fs::write(&path, text).with_context(|| format!("writing {path}"))?;
                     d.files.push(path);
                     d.domains.push(domain.clone());
@@ -177,6 +184,15 @@ impl Dns {
             }
             Os::Windows => {
                 d.domains = domains.to_vec();
+                // 先記下再加規則：加到一半被硬殺，下次啟動照記錄清掉。/ Recorded before the rules are added: a hard kill
+                // halfway leaves a record the next start clears by.
+                ledger_update(|l| {
+                    for dom in domains {
+                        if !l.nrpt.contains(dom) {
+                            l.nrpt.push(dom.clone());
+                        }
+                    }
+                });
                 d.undo.push(vpn::windows_nrpt_remove(domains));
                 // 第一條是清掉上次留下的（沒有也無妨），其餘才是加規則。/ The first clears leftovers (fine if there are none); the rest add the rules.
                 let cmds = vpn::windows_nrpt_add(domains);
@@ -190,9 +206,10 @@ impl Dns {
             }
         }
         ledger_update(|l| {
-            l.files = d.files.clone();
-            if os() == Os::Windows {
-                l.nrpt = d.domains.clone();
+            for f in &d.files {
+                if !l.files.contains(f) {
+                    l.files.push(f.clone());
+                }
             }
         });
         Ok(d)
@@ -202,12 +219,14 @@ impl Dns {
         for f in &self.files {
             let _ = std::fs::remove_file(f);
         }
-        for cmd in &self.undo {
-            let _ = run_cmd(cmd);
-        }
+        let removed = self.undo.iter().all(|cmd| run_cmd(cmd).is_ok());
+        // 只拿掉真的清掉的：還在的檔案、沒移除成功的規則留在記錄裡，下次啟動再清。/ Only what is really gone leaves
+        // the record: a file still there, or rules that could not be removed, stay for the next start.
         ledger_update(|l| {
-            l.files.clear();
-            l.nrpt.clear();
+            l.files.retain(|f| std::path::Path::new(f).exists());
+            if removed {
+                l.nrpt.retain(|d| !self.domains.contains(d));
+            }
         });
     }
 }

@@ -93,17 +93,19 @@ pub fn windows_nrpt_add(domains: &[String]) -> Vec<Vec<String>> {
     out
 }
 
-/// Windows：拿掉我們加的那些規則（只動註解是我們的、網域也對得上的）。/ Windows: remove those rules (only ones with our comment and one of these domains).
+/// Windows：拿掉我們加的那些規則（只動註解是我們的、網域也對得上的）；每條都試，有一條拿不掉就以非零結束。
+/// Windows: remove those rules (only ones with our comment and one of these domains); each is tried, and the exit code is
+/// non-zero when any could not be removed.
 pub fn windows_nrpt_remove(domains: &[String]) -> Vec<String> {
     let names = domains.iter().map(|d| format!("'.{d}'")).collect::<Vec<_>>().join(",");
     powershell(&format!(
-        "$n = @({names}); Get-DnsClientNrptRule | Where-Object {{ $_.Comment -eq '{NRPT_COMMENT}' -and ($_.Namespace | Where-Object {{ $n -contains $_ }}) }} | ForEach-Object {{ Remove-DnsClientNrptRule -Name $_.Name -Force }}"
+        "$ErrorActionPreference = 'Stop'; $bad = 0; $n = @({names}); Get-DnsClientNrptRule | Where-Object {{ $_.Comment -eq '{NRPT_COMMENT}' -and ($_.Namespace | Where-Object {{ $n -contains $_ }}) }} | ForEach-Object {{ try {{ Remove-DnsClientNrptRule -Name $_.Name -Force }} catch {{ $bad++; [Console]::Error.WriteLine($_) }} }}; if ($bad) {{ exit 1 }}"
     ))
 }
 
 /// Windows：拿掉所有我們加的名稱規則（服務啟動時用：上一次沒收乾淨的）。/ Windows: remove every name rule of ours (at service start: what an earlier run could not undo).
 pub fn windows_nrpt_remove_all() -> Vec<String> {
-    powershell(&format!("Get-DnsClientNrptRule | Where-Object {{ $_.Comment -eq '{NRPT_COMMENT}' }} | ForEach-Object {{ Remove-DnsClientNrptRule -Name $_.Name -Force }}"))
+    powershell(&format!("$ErrorActionPreference = 'Stop'; $bad = 0; Get-DnsClientNrptRule | Where-Object {{ $_.Comment -eq '{NRPT_COMMENT}' }} | ForEach-Object {{ try {{ Remove-DnsClientNrptRule -Name $_.Name -Force }} catch {{ $bad++; [Console]::Error.WriteLine($_) }} }}; if ($bad) {{ exit 1 }}"))
 }
 
 /// Windows：這台電腦用的 IPv4 DNS 伺服器，一行一個。/ Windows: this computer's IPv4 DNS servers, one a line.
