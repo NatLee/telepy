@@ -10,7 +10,8 @@
  * tunnel's key) is shown under the second step; the command still works.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Clock, Loader2, RotateCcw, Server, ShieldCheck, Terminal } from "lucide-react";
+import { ArrowRight, Clock, Loader2, Play, RotateCcw, Server, ShieldCheck, Terminal } from "lucide-react";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { FlowLink, FlowNode, FlowPath, StateLine } from "@/components/flow/PathFlow";
@@ -24,7 +25,7 @@ import { cn } from "@/lib/utils";
 import { joinCommands } from "@/lib/joinScript";
 import { useNotificationHandlers } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS, type NotificationPayload } from "@/types/notification";
-import { REJOIN_STEPS, isKeyMismatch, rejoinProgress, type RejoinStep } from "@/lib/rejoin";
+import { REJOIN_STEPS, isKeyMismatch, rejoinProgress, runAvailability, runOver, runSettled, runStatus, type RejoinStep } from "@/lib/rejoin";
 import type { TranslationKey } from "@/locales/en";
 
 function formatLeft(ms: number): string {
@@ -57,6 +58,8 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
     // 產生指令那一刻裝置上的服務：圖上的「舊服務」一直是它（盤點之後可能已經換了名字）。/ The service on the device when
     // the command was made: the "old service" lane keeps showing it (a later survey may already show the new name).
     const [oldName, setOldName] = useState<string | null>(null);
+    // 「直接在裝置上執行」的確認視窗。/ The "run it on the device" confirmation.
+    const [confirmRun, setConfirmRun] = useState(false);
 
     // 裝置上的安裝：打開時讀，盤點 / 改名 / 重新加入之後（`DEVICE-INSTALL-UPDATED`）再讀。/ Read on open and again after
     // a survey, a rename or a rejoin.
@@ -96,6 +99,15 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
         setSudo(null);
         void actions.create();
     };
+    const runNow = () => {
+        setConfirmRun(false);
+        setOldName(service?.name ?? (installId ? `telepy-${installId}` : name));
+        void actions.runNow();
+    };
+    // 網頁看得出來不行的先說（離線、不是 Linux）；其他的規則（登入帳號、層級）伺服器判斷，被拒時說原因。
+    // What the page can tell is said up front (offline, not Linux); the server decides the rest and says why it refused.
+    // 裝置資訊說是 Windows（還沒盤點過也算）。/ The device facts say Windows (even before a survey).
+    const runCan = windowsFacts && online ? "platform" : runAvailability(online, view?.accounts ?? []);
 
     const strip = (
         <div className="grid items-stretch gap-2 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
@@ -126,18 +138,44 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
                     <span>{t("join.rejoin.onlyThis", { name })}</span>
                 </p>
                 {form.error && <Callout tone="danger">{form.error}</Callout>}
-                <div>
-                    <Button type="button" onClick={create} disabled={form.creating}>
+                <div className="flex flex-wrap gap-2">
+                    <Button type="button" onClick={create} disabled={form.creating || form.running}>
                         {form.creating ? <Loader2 className="animate-spin" /> : <RotateCcw />} {t("join.rejoin.create")}
                     </Button>
+                    {/* 不必到裝置前：Telepy 透過這條通道自己在裝置上跑一次。/ No trip to the device: Telepy runs it there once,
+                        through this tunnel. */}
+                    <Button type="button" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal" onClick={() => setConfirmRun(true)} disabled={form.creating || form.running || runCan !== "ok"}>
+                        {form.running ? <Loader2 className="animate-spin" /> : <Play />} {t("join.rejoin.run.button")}
+                    </Button>
                 </div>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                    {runCan === "offline" ? t("join.rejoin.run.offline") : runCan === "platform" ? t("join.rejoin.run.platform") : t("join.rejoin.run.hint")}
+                </p>
+                <ConfirmDialog
+                    isOpen={confirmRun}
+                    onClose={() => setConfirmRun(false)}
+                    onConfirm={runNow}
+                    title={t("join.rejoin.run.confirmTitle", { name })}
+                    message={t("join.rejoin.run.confirmBody")}
+                    confirmText={t("join.rejoin.run.confirm")}
+                    isDestructive
+                />
             </div>
         );
     }
 
     const p = rejoinProgress(ticket, online, expired);
-    const waiting = ticket.phase === "waiting" && !expired;
-    const finished = ticket.phase === "verified" || ticket.phase === "failed" || expired;
+    // Telepy 代跑的：沒有指令可貼、不能取消，多一行代跑的狀態。/ Run by Telepy: no command to paste, no cancel, and a
+    // line with the run's state.
+    const run = ticket.run ?? null;
+    // 代跑的票不見了（電腦休眠到它過期）卻還沒收尾：結果不明，給回頭路，不讓面板一直轉。/ A run's ticket is gone (the
+    // computer slept past its expiry) before it settled: the outcome is unknown; offer the way back instead of spinning.
+    const runGone = !!run && expired && !runSettled(run);
+    const status = run ? (runGone ? { key: "join.rejoin.run.code.timeout", tone: "warning" as const } : runStatus(run, ticket.phase)) : null;
+    const waiting = ticket.phase === "waiting" && !expired && !run;
+    // 代跑的還在收尾（Telepy 正從裝置收紀錄）就還沒結束：重設會丟掉紀錄。/ A run still being collected isn't finished:
+    // a reset would lose its log.
+    const finished = (ticket.phase === "verified" || ticket.phase === "failed" || expired) && (runSettled(run) || expired);
     const lastMinute = msLeft < 60_000;
     const command = windows ? (ticket.command_windows ?? "") : sudo === "sudo" ? ticket.command : ticket.command_no_sudo;
     const wget = joinCommands(ticket.install_url, ticket.token, { sudo: sudo === "sudo", transport: ticket.transport }).wget;
@@ -145,7 +183,10 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
 
     const oldText =
         p.old === "active" ? t("join.rejoin.lane.replacing") : p.old === "ok" ? t("deviceInstall.lane.carrying") : p.carrying === "new" ? t("join.rejoin.lane.replaced") : t("join.rejoin.lane.offline");
-    const swapped = ticket.phase === "connected" || ticket.phase === "verified" || ticket.phase === "failed";
+    // 代跑在註冊之前就失敗了：沒有新服務，也就沒有「換過」。/ A run that failed before registering: no new service, so
+    // nothing was swapped.
+    const failedEarly = !!run && runOver(run) && !ticket.tunnel_id;
+    const swapped = !failedEarly && (ticket.phase === "connected" || ticket.phase === "verified" || ticket.phase === "failed");
     const newText = p.fresh === "ok" ? t("deviceInstall.lane.carrying") : p.fresh === "active" ? t("deviceInstall.lane.starting") : swapped ? t("join.rejoin.lane.offline") : t("join.rejoin.lane.notYet");
     const linkLabel = p.carrying === "old" ? t("deviceInstall.flow.viaOld") : p.carrying === "new" ? t("deviceInstall.flow.viaNew") : t("join.rejoin.flow.waiting");
     const deviceUp = p.carrying !== "none";
@@ -153,14 +194,14 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
     // 說明只給進行中那步：第 2 步不會停在進行中，第 4 步進行中時一定已經知道帳號。/ Only the step in progress has a hint:
     // step 2 is never in progress, and by step 4 the account is known.
     const stepHint = (id: RejoinStep): string | undefined => {
-        if (id === "run") return t("join.rejoin.step.runHint");
+        if (id === "run") return run ? t("join.rejoin.run.stepHint") : t("join.rejoin.step.runHint");
         if (id === "swap") return t("join.rejoin.step.swapHint");
         if (id === "verify" && ticket.username) return t("join.rejoin.step.verifyHint", { user: ticket.username });
         return undefined;
     };
     const stepDetail = (id: RejoinStep): string | null => {
         if (id === "match" && p.refused) return isKeyMismatch(p.refused) ? t("join.rejoin.mismatch", { name }) : p.refused;
-        if (id === "verify" && ticket.phase === "failed") return ticket.detail ?? null;
+        if (id === "verify" && ticket.phase === "failed" && !failedEarly) return ticket.detail ?? null;
         return null;
     };
 
@@ -254,13 +295,33 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
                     // 說明只給進行中那步；做完的不必再看，失敗的看原因。/ Only the step in progress gets its hint.
                     hint: p.steps[id] === "active" ? stepHint(id) : undefined,
                     problem: stepDetail(id),
-                    next: id === "match" && p.refused ? t("join.rejoin.refusedHint") : undefined,
+                    // 「指令照樣能用」是貼指令時的話：代跑的不會再跑一次。/ "The command still works" is for a pasted command:
+                    // a run is never run again.
+                    next: id === "match" && p.refused && !run ? t("join.rejoin.refusedHint") : undefined,
                 }))}
             />
 
+            {status && run && (
+                <div className="space-y-2">
+                    <Callout tone={status.tone}>{t(status.key as TranslationKey, status.vars)}</Callout>
+                    {runOver(run) && run.log_tail && (
+                        <div className="space-y-1">
+                            <p className="text-xs text-muted-foreground">{t("join.rejoin.run.logTitle")}</p>
+                            <pre className="max-h-64 overflow-auto rounded-lg bg-muted px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">{run.log_tail}</pre>
+                        </div>
+                    )}
+                    {(runOver(run) || runGone) && (
+                        <Button type="button" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal" onClick={() => { actions.reset(); setSudo(null); create(); }}>
+                            <Terminal /> {t("join.rejoin.run.paste")}
+                        </Button>
+                    )}
+                </div>
+            )}
             {ticket.phase === "verified" && <Callout tone="tip">{t("join.rejoin.done", { name, user: ticket.username ?? "" })}</Callout>}
-            {ticket.phase === "failed" && <Callout tone="danger">{t("join.failedHint")}</Callout>}
-            {expired && ticket.phase !== "verified" && ticket.phase !== "failed" && <Callout tone="warning">{t("join.expired")}</Callout>}
+            {/* 代跑的失敗由上面那一行說（含裝置上的紀錄），這句是貼指令時的。/ A run's failure is told by its own line
+                above (with the device's log); this one is for a pasted command. */}
+            {ticket.phase === "failed" && !run && <Callout tone="danger">{t("join.failedHint")}</Callout>}
+            {expired && !run && ticket.phase !== "verified" && ticket.phase !== "failed" && <Callout tone="warning">{t("join.expired")}</Callout>}
 
             {/* 指令的去留是面板的最後一塊，不是另起的頁尾：警示色的一列，左邊紅底取消，旁邊還剩多久；最後一分鐘轉紅。
                 The command's lifetime is the panel's last block, not a separate footer: an amber strip, solid red Cancel
@@ -279,7 +340,7 @@ export function RejoinPanel({ tunnelId, name, online, windows: windowsFacts = fa
                     </span>
                 </div>
             )}
-            {finished && (
+            {finished && !(run && (runOver(run) || runGone)) && (
                 <div className="flex flex-wrap gap-2">
                     <Button type="button" variant="outline" className="h-auto min-h-9 max-w-full whitespace-normal" onClick={() => { actions.reset(); setSudo(null); }}>
                         <RotateCcw /> {t("join.newCommand")}

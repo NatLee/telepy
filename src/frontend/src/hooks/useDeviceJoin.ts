@@ -8,8 +8,10 @@
  * `rejoinTunnelId`: "Rejoin this tunnel" on its page; the command accepts that tunnel only.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { runOver, runSettled, type RejoinRun } from "@/lib/rejoin";
 import { tunnelNameProblem } from "@/lib/tunnelName";
 import { apiFetch, readJson } from "@/lib/api";
+import { longFetch } from "@/lib/longFetch";
 import { useNotificationHandlers, useTunnelConnectionWebSocket } from "@/lib/websocket";
 import { NOTIFICATION_ACTIONS, type NotificationPayload } from "@/lib/notificationActions";
 import { useI18n } from "@/lib/i18n";
@@ -39,8 +41,12 @@ export interface JoinTicket {
     facts: JoinFacts | null;
     created_at: string;
     expires_at: string;
+    /** Telepy 在裝置上代跑的（`rejoin/run`）；貼指令的沒有。/ Run by Telepy on the device; none for a pasted command. */
+    run?: RejoinRun | null;
 }
 
+/** 指令欄位：代跑的票沒有（token 從不離開伺服器到瀏覽器）。/ The command fields: a run's ticket has none (its token never
+ * reaches the browser). */
 export interface JoinCommand extends JoinTicket {
     token: string;
     install_url: string;
@@ -67,6 +73,7 @@ export function useDeviceJoin(opts: { rejoinTunnelId?: number } = {}) {
     const [nameError, setNameError] = useState<string | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [ticket, setTicket] = useState<JoinCommand | null>(null);
+    const [running, setRunning] = useState(false);
     const [expired, setExpired] = useState(false);
     const [now, setNow] = useState(() => Date.now());
 
@@ -110,6 +117,39 @@ export function useDeviceJoin(opts: { rejoinTunnelId?: number } = {}) {
         }
     }, [name, keyList, myKeyCount, rejoinTunnelId, t]);
 
+    /** 請 Telepy 在裝置上代跑這次重新加入（只有通道頁的重新加入；確認過才呼叫）。/ Have Telepy run this rejoin on the
+     * device (the tunnel page's rejoin only; called once confirmed). */
+    // 送出中就不再送（確認視窗收起的動畫期間連點）。/ Never twice while one is on its way (a double click while the
+    // confirmation closes).
+    const inflight = useRef(false);
+    const runNow = useCallback(async () => {
+        if (!rejoinTunnelId || inflight.current) return;
+        inflight.current = true;
+        setRunning(true);
+        setError(null);
+        try {
+            // 盤點加上傳可能比前面的代理等得久：請求被切斷時，從伺服器的完成通知拿結果（後端照樣做完）。
+            // A survey plus the upload may outlast a proxy in front: when the request is cut, the result comes from the
+            // server's finish notification (the backend carries on).
+            const r = await longFetch<JoinTicket & { error?: string; detail?: string; code?: string }>(`/api/reverse/server/${rejoinTunnelId}/rejoin/run`, { method: "POST", body: JSON.stringify({}) });
+            const data = r.body;
+            if (r.ok && data?.id) {
+                // 沒有 token 與指令：這張票只能看，不能貼。/ No token or command: this ticket is followed, never pasted.
+                setTicket({ ...data, token: "", install_url: "", command: "", command_no_sudo: "" });
+                setExpired(false);
+                setNow(Date.now());
+                return;
+            }
+            if (data?.code === "too_many_join_tokens") setError(t("join.tooMany"));
+            else setError(data?.error ?? data?.detail ?? t("api.unexpectedError"));
+        } catch {
+            setError(t("api.unexpectedError"));
+        } finally {
+            inflight.current = false;
+            setRunning(false);
+        }
+    }, [rejoinTunnelId, t]);
+
     // 現在這張票（晚到的 404 只算它自己那張：取消後換了新票，舊票的回應不能把新的標成過期）。/ The current ticket: a
     // late 404 counts for its own ticket only, never for the one made after a cancel.
     const currentId = useRef<string | null>(null);
@@ -130,7 +170,13 @@ export function useDeviceJoin(opts: { rejoinTunnelId?: number } = {}) {
 
     // 進行中：每 2 秒查一次，倒數每秒更新。/ While in progress: poll every 2 s and tick the countdown.
     const ticketId = ticket?.id ?? null;
-    const finished = !ticket || expired || DONE.includes(ticket.phase);
+    // 代跑的：驗證完還要等 Telepy 從裝置收回紀錄；代跑失敗就算結束（票可能永遠等不到裝置）。/ A run: after the check,
+    // Telepy still collects the device's log; a failed run is the end (the ticket may never hear from the device).
+    // 代跑看不出結果、但票已經登記到通道（registered / connected）：照樣看，新服務晚點連上時查詢才會推它去驗證。
+    // A run whose outcome is unknown while the ticket already reached the tunnel: keep looking, since a look is what
+    // moves a late new service on to its check.
+    const halfway = !!ticket && (ticket.phase === "registered" || ticket.phase === "connected");
+    const finished = !ticket || expired || (DONE.includes(ticket.phase) && runSettled(ticket.run)) || (runOver(ticket.run) && !halfway);
     // 驗證成功：Tapi 出來恭喜一次（一個瀏覽器一次、找到 Tapi 之後才有）。/ Verified: Tapi cheers once.
     const verified = ticket?.phase === "verified";
     useEffect(() => {
@@ -172,12 +218,12 @@ export function useDeviceJoin(opts: { rejoinTunnelId?: number } = {}) {
     const rttMs: number | null = typeof status?.rtt_ms === "number" ? status.rtt_ms : null;
 
     return {
-        form: { name, setName, keyList, setKeyList, myKeyCount, creating, nameError, error },
+        form: { name, setName, keyList, setKeyList, myKeyCount, creating, running, nameError, error },
         ticket,
         expired: expired || waitingExpired,
         msLeft: Math.max(0, msLeft),
         rttMs,
-        actions: { create, cancel, reset },
+        actions: { create, cancel, reset, runNow },
     };
 }
 

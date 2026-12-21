@@ -148,7 +148,9 @@ pub fn login(server: &str, scope: &str, optional: &[&str], no_browser: bool) -> 
     if !scope.trim().is_empty() {
         url.query_pairs_mut().append_pair("scope", scope.trim());
     }
-    eoutln!("Opening Telepy in your browser to approve the CLI. If nothing opens, visit:\n\n  {}\n", crate::ui::linked_err(url.as_str()));
+    // `--no-browser` 不開瀏覽器，就別說要開。/ With `--no-browser` nothing is opened, so it doesn't say so.
+    let lead = if no_browser { "Open this address on this computer to approve the CLI:" } else { "Opening Telepy in your browser to approve the CLI. If nothing opens, visit:" };
+    eoutln!("{lead}\n\n  {}\n", crate::ui::linked_err(url.as_str()));
     if !no_browser && !open_browser(url.as_str()) {
         eoutln!("(Could not start a browser.)");
     }

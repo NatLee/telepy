@@ -626,9 +626,8 @@ fn rejoin_now(api: &Api, id: i64, tunnel: &str, label: &str, as_json: bool) -> R
         }
     };
     let ticket = ticket_id(s(&t, "id"))?.to_string();
-    if let Some((mark, text)) = run_step(&t) {
-        ui::say(mark, &text);
-    }
+    // 「正在裝置上執行」由等待的第一眼說（這裡再說一次就重複了）。/ "Running on the device" is said by the wait's first
+    // look (saying it here too printed it twice).
     let result = wait_for(api, &ticket, Some(t.clone()));
     // 驗證（或失敗）之後，Telepy 還要從裝置收回紀錄、清掉資料夾：等它收尾（最多兩分鐘），失敗時才印得出裝置上的紀錄。
     // After the check (or a failure) Telepy still collects the log from the device and removes the folder: wait for

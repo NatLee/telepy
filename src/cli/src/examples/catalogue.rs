@@ -770,7 +770,7 @@ pub const EXAMPLES: &[Example] = &[
         note: "--no-browser prints the sign-in URL instead of opening a browser; open it on this computer, because the sign-in comes back to it. --scope asks for less than everything the CLI can do.",
         lines: &["telepy login <url> --no-browser", "telepy login <url> --scope \"tunnels:read ssh:exec\""],
         needs: &[],
-        output: &["$ telepy login https://telepy.example.com --no-browser", "Opening Telepy in your browser to approve the CLI. If nothing opens, visit:", "", "  https://telepy.example.com/oauth/authorize?response_type=code&client_id=…", "", "\u{1b}[32m✓\u{1b}[0m Signed in to https://telepy.example.com as alice (credentials in the config", "  file)."],
+        output: &["$ telepy login https://telepy.example.com --no-browser", "Open this address on this computer to approve the CLI:", "", "  https://telepy.example.com/oauth/authorize?response_type=code&client_id=…", "", "\u{1b}[32m✓\u{1b}[0m Signed in to https://telepy.example.com as alice (credentials in the config", "  file)."],
         quiet: "",
     },
     Example {
