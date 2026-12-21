@@ -8,6 +8,7 @@ export const deleteTunnel: Record<keyof typeof source, string> = {
     "deleteTunnel.removeKeys": "Telepy が入れた鍵 {count} 本を削除",
     "deleteTunnel.keyUnnamed": "名前のない鍵",
     "deleteTunnel.keyPendingRemoval": "リストから外れ済み",
+    "deleteTunnel.keyStranded": "Windows の管理者共有ファイルに残存",
     "deleteTunnel.noKeys": "Telepy はこのデバイスに鍵を入れていません。",
     "deleteTunnel.ownKeyRemoved": "このトンネル固有のキーは、いずれにせよデバイスから取り除かれます。",
     "deleteTunnel.mcpTitle": "MCP の認可",

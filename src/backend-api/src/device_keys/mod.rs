@@ -23,6 +23,7 @@ pub mod view;
 use crate::util::TimeMath;
 use crate::util::Locked;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -359,6 +360,8 @@ pub fn online(state: &AppState, reverse_port: i64) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncOutcome {
     Offline,
+    /// 這條通道正在刪除：什麼都不寫（見 [`sync_tunnel`]）。/ The tunnel is being deleted: nothing is written.
+    Deleting,
     Done { changed: bool, errors: usize },
 }
 
@@ -366,6 +369,20 @@ pub enum SyncOutcome {
 pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyhow::Result<SyncOutcome> {
     let lock = state.device_keys.lock_for(tunnel_id);
     let _guard = lock.lock().await;
+    let tunnel = db::tunnels::by_id(&state.db, tunnel_id).await?;
+    // 正在刪除的通道不再寫金鑰（拿到鎖之後才看：排在鎖後面的同步也要擋到）。刪除的清理（`forget_tunnel`）放掉鎖之後，通道
+    // 那一列還要等服務停下來才刪；這段時間裡一次同步會照金鑰群組的授權（不在被清掉的表裡）把金鑰和服務金鑰裝回去，刪除卻
+    // 報「清好了」，裝回去的再也沒人管（#661 後續）。刪除沒做完就結束時（`delete_runs::Run` 被丟掉）同步照常恢復。被擋下的
+    // 強制同步不算用掉節流。
+    // A tunnel being deleted gets no key writes (checked once the lock is held, so a sync queued behind the lock is
+    // stopped too). After the delete's cleanup (`forget_tunnel`) lets go of the lock, the tunnel's row stays until the
+    // service has stopped; a sync in that window put keys and the service key back from key group grants (which are
+    // not in the cleared tables), while the delete reported them cleaned and nothing managed them afterwards. A delete
+    // that ends without finishing drops its `delete_runs::Run`, and syncs resume. A forced sync turned away here does not
+    // use up the throttle.
+    if tunnel.as_ref().is_some_and(crate::delete_runs::running) {
+        return Ok(SyncOutcome::Deleting);
+    }
     let force = force && {
         let mut forced = state.device_keys.forced_at.locked();
         let now = Instant::now();
@@ -375,7 +392,7 @@ pub async fn sync_tunnel(state: &AppState, tunnel_id: i64, force: bool) -> anyho
         }
         due
     };
-    let Some(tunnel) = db::tunnels::by_id(&state.db, tunnel_id).await? else {
+    let Some(tunnel) = tunnel else {
         db::device_keys::delete_tunnel(&state.db, tunnel_id).await?;
         return Ok(SyncOutcome::Done { changed: false, errors: 0 });
     };
@@ -794,32 +811,51 @@ pub struct Cleanup {
 /// next member still gets the full time (the whole unit used to share one 20 s).
 const CLEANUP_STEP: Duration = Duration::from_secs(20);
 
-/// 刪除前的檢查用：Telepy 裝在這台裝置上的金鑰，依金鑰分組（擁有者、名稱、帳號）。
-/// Keys Telepy installed on the device, grouped per key (for the delete check).
+/// 刪除前的檢查用：Telepy 裝在這台裝置上的金鑰，依金鑰分組（擁有者、名稱、帳號）。留在共用檔裡、名下帳號已經不讀那個檔的
+/// 金鑰（`stranded`）也算：它們還在裝置上，刪除時也要清（#661 後續）。同一把金鑰只列一次；`accounts` 只列現在讀著它的帳號，
+/// 留下的位置列在 `stranded_files`（原本的帳號已經不讀那個檔，列成它的會誤導）。
+/// Keys Telepy installed on the device, grouped per key (for the delete check). Stranded keys — left in a shared file
+/// their account no longer reads — count too: they are still on the device and the delete cleans them. One entry per
+/// key; `accounts` lists only accounts that read it now, the files it was left in are `stranded_files`.
 pub async fn installed_summary(db: &db::Db, tunnel_id: i64) -> sqlx::Result<Vec<serde_json::Value>> {
-    let installed = db::device_keys::installed_for_tunnel(db, tunnel_id).await?;
-    let entries: HashMap<i64, db::device_keys::Entry> = db::device_keys::effective_entries_for_tunnel(db, tunnel_id).await?.into_iter().map(|e| (e.user_key_id, e)).collect();
-    // 每把金鑰：(個人金鑰 id, 擁有者 id, 指紋, 裝著它的帳號)。/ Per key: (personal key id, owner id, fingerprint, the accounts holding it).
-    type Holders = (Option<i64>, Option<i64>, String, Vec<String>);
+    // 兩張表一份快照：金鑰在兩張表之間搬的時候，分開讀可能兩邊都讀不到。/ Both tables from one snapshot: read separately,
+    // a key moving between them could be missed by both reads.
+    let (installed, stranded) = db::device_keys::installed_and_stranded(db, tunnel_id).await?;
+    let entries = db::device_keys::effective_entries_for_tunnel(db, tunnel_id).await?;
+    let by_id: HashMap<i64, &db::device_keys::Entry> = entries.iter().map(|e| (e.user_key_id, e)).collect();
+    // 留在檔裡的紀錄沒有個人金鑰 id：用公鑰本身對回清單。/ Stranded rows carry no key id: matched by the key itself.
+    let by_bare: HashMap<String, &db::device_keys::Entry> = entries.iter().filter_map(|e| authorized_keys::parse_public_key(&e.key).map(|p| (p.bare, e))).collect();
+    struct Holders {
+        key_id: Option<i64>,
+        user_id: Option<i64>,
+        fingerprint: String,
+        accounts: Vec<String>,
+        files: BTreeSet<String>,
+    }
     let mut keys: BTreeMap<String, Holders> = BTreeMap::new();
     for i in installed {
-        let k = keys.entry(i.key_bare.clone()).or_insert_with(|| (i.user_key_id, i.user_id, i.fingerprint.clone(), Vec::new()));
-        k.3.push(i.username);
+        let k = keys.entry(i.key_bare.clone()).or_insert_with(|| Holders { key_id: i.user_key_id, user_id: i.user_id, fingerprint: i.fingerprint.clone(), accounts: Vec::new(), files: BTreeSet::new() });
+        k.accounts.push(i.username);
+    }
+    for s in stranded {
+        let k = keys.entry(s.key_bare.clone()).or_insert_with(|| Holders { key_id: None, user_id: s.user_id, fingerprint: s.fingerprint.clone(), accounts: Vec::new(), files: BTreeSet::new() });
+        k.files.insert(s.file);
     }
     let mut out = Vec::with_capacity(keys.len());
-    for (_, (key_id, user_id, fingerprint, accounts)) in keys {
-        let entry = key_id.and_then(|id| entries.get(&id));
-        let owner = match (entry, user_id) {
+    for (bare, h) in keys {
+        let entry = h.key_id.and_then(|id| by_id.get(&id)).or_else(|| by_bare.get(&bare)).copied();
+        let owner = match (entry, h.user_id) {
             (Some(e), _) => Some(e.owner_username.clone()),
             (None, Some(uid)) => db::users::by_id(db, uid).await?.map(|u| u.username),
             (None, None) => None,
         };
         out.push(json!({
-            "fingerprint": fingerprint,
+            "fingerprint": h.fingerprint,
             "owner": owner,
             "name": entry.map(|e| e.name.clone()),
             "in_list": entry.is_some(),
-            "accounts": accounts,
+            "accounts": h.accounts,
+            "stranded_files": h.files,
         }));
     }
     Ok(out)
@@ -829,7 +865,13 @@ pub async fn installed_summary(db: &db::Db, tunnel_id: i64) -> sqlx::Result<Vec<
 /// 這要在隧道還連著時做（之後裝置就被踢掉、也連不回來了），所以是同步的，結果回報給刪除對話框。
 /// Before a tunnel is deleted: drop its key list and install records and, while the device is still
 /// connected, remove what the options ask for from every account. Synchronous so the result can be shown.
-pub async fn forget_tunnel(state: &AppState, tunnel: &Tunnel, opts: CleanupOptions, accounts: &[String]) -> Cleanup {
+///
+/// `seen` 收到拿到鎖之後讀到的金鑰數（不重複，同 [`installed_summary`]）：鎖之前還在跑的同步可能又裝了幾把，刪除流程在
+/// 這裡被叫「跳過裝置」時，報「可能還留著」要用這個數，不能只用拿鎖之前讀的。
+/// `seen` gets the number of distinct keys read once the lock is held (as [`installed_summary`] counts them): a sync
+/// still running before the lock may have installed more, and a delete told to skip the device here must report
+/// that number as possibly left, not only the one read before the lock.
+pub async fn forget_tunnel(state: &AppState, tunnel: &Tunnel, opts: CleanupOptions, accounts: &[String], seen: &AtomicUsize) -> Cleanup {
     let lock = state.device_keys.lock_for(tunnel.id);
     let _guard = lock.lock().await;
     let installed = db::device_keys::installed_for_tunnel(&state.db, tunnel.id).await.unwrap_or_default();
@@ -837,12 +879,14 @@ pub async fn forget_tunnel(state: &AppState, tunnel: &Tunnel, opts: CleanupOptio
     // unit that opens that file.
     // 不清的時候也要算進「留在裝置上」。/ Counted as left on the device even when nothing is cleaned.
     let mut stranded = db::device_keys::stranded_for_tunnel(&state.db, tunnel.id).await.unwrap_or_default();
+    let distinct = |stranded: &[db::device_keys::Stranded]| installed.iter().map(|i| i.key_bare.as_str()).chain(stranded.iter().map(|s| s.key_bare.as_str())).collect::<BTreeSet<_>>().len();
+    seen.fetch_max(distinct(&stranded), Ordering::Relaxed);
     // 紀錄寫在共用管理員檔的金鑰：不管帳號現在還是不是管理員（降級可能還沒被同步看到），都由開到那個檔的單位清。
     // Keys recorded in the shared administrators file go with that file, whether or not the account is still an
     // administrator (a sync may not have seen a demotion yet).
     {
         for i in installed.iter().filter(|i| i.file.as_deref().is_some_and(platform::is_admin_file)) {
-            stranded.push(db::device_keys::Stranded { file: i.file.clone().unwrap_or_default(), key_bare: i.key_bare.clone(), username: i.username.clone() });
+            stranded.push(db::device_keys::Stranded { file: i.file.clone().unwrap_or_default(), key_bare: i.key_bare.clone(), username: i.username.clone(), fingerprint: i.fingerprint.clone(), user_id: i.user_id });
         }
     }
     let _ = db::device_keys::delete_tunnel(&state.db, tunnel.id).await;
@@ -865,12 +909,12 @@ pub async fn forget_tunnel(state: &AppState, tunnel: &Tunnel, opts: CleanupOptio
         }
     }
     if !online || !opts.device || work.is_empty() {
-        let keys_left = if opts.device_keys && online && opts.device {
-            0
-        } else {
-            installed.iter().map(|i| i.key_bare.as_str()).chain(stranded.iter().map(|s| s.key_bare.as_str())).collect::<BTreeSet<_>>().len()
-        };
-        return Cleanup { online, accounts: Vec::new(), keys_left };
+        // 沒有任何單位要開檔：裝置上 Telepy 的金鑰一把也沒清到。`work` 是空的又要清金鑰時，裝過的紀錄必然是空的，剩下的只會是
+        // 留在共用檔裡、沒有帳號開得了的那些——以前這裡報 0。
+        // No unit opens a file, so none of Telepy's keys on the device were cleaned. With keys to clean and `work` empty
+        // the install records are necessarily empty; what is left are stranded keys no account could reach (this used
+        // to report 0).
+        return Cleanup { online, accounts: Vec::new(), keys_left: distinct(&stranded) };
     }
     let port = tunnel.reverse_port;
     // 清理也以檔案為單位（同 [`sync_unit`]）：共用同一個檔的帳號各自同時改寫的話，後寫的那個會把前一個剛移掉的行寫回去。

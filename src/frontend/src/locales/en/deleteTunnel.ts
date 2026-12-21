@@ -7,6 +7,7 @@ export const deleteTunnel = {
     "deleteTunnel.removeKeys": "Remove the {count} key(s) Telepy installed",
     "deleteTunnel.keyUnnamed": "Unnamed key",
     "deleteTunnel.keyPendingRemoval": "already left the list",
+    "deleteTunnel.keyStranded": "left in Windows' shared administrators file",
     "deleteTunnel.noKeys": "Telepy hasn't installed any keys on this device.",
     "deleteTunnel.ownKeyRemoved": "This tunnel's own key is removed from the device in any case.",
     "deleteTunnel.mcpTitle": "MCP authorizations",

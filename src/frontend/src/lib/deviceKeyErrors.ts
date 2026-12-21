@@ -14,6 +14,7 @@ const CODES: Record<string, TranslationKey> = {
     service_key: "keys.err.serviceKey",
     not_your_key: "keys.err.notYourKey",
     timeout: "keys.err.timeout",
+    deleting: "keys.err.deleting",
 };
 
 export function deviceKeyError(res: Response, body: unknown, fallback: string): string {

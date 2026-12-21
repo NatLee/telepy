@@ -236,6 +236,7 @@ export const keys: Record<keyof typeof source, string> = {
     "keys.err.serviceKey": "這是 Telepy 自己的服務金鑰，移除後 Telepy 就登不進這個帳號了。",
     "keys.err.notYourKey": "只能加入你自己的金鑰。",
     "keys.err.timeout": "裝置回應太慢。",
+    "keys.err.deleting": "這條通道正在刪除。",
     "keys.err.deviceError": "裝置拒絕：{detail}",
     "keys.details.devicesHint": "「直接加入」會立刻把這把金鑰放進裝置的清單，不用按儲存。金鑰群組的授予是另一回事：取消直接加入不會影響它。",
     "keys.details.devicesSummary": "在 {total} 台裝置中的 {on} 台上",

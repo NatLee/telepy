@@ -11,7 +11,7 @@
  * Three columns on desktop, stacked on phones.
  */
 import React from "react";
-import { Bot, HardDrive, KeyRound, Network, RefreshCw, Scissors, ShieldCheck, UserRound, Users } from "lucide-react";
+import { Bot, FileKey, HardDrive, KeyRound, Network, RefreshCw, Scissors, ShieldCheck, UserRound, Users } from "lucide-react";
 import { Chip } from "@/components/ui/section";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -209,6 +209,23 @@ export function DeleteImpactMap({
                             );
                         })
                     )}
+                    {/* 留在共用檔裡、原本的帳號已經不讀的金鑰：不屬於任何帳號，按檔案列。/ Keys left in a shared file their account no
+                        longer reads: they belong to no account, so they are listed by file. */}
+                    {[...new Set(check.device_keys.flatMap((k) => k.stranded_files ?? []))].map((file) => (
+                        <Group key={file} icon={<FileKey />} title={<span className="min-w-0 break-all font-mono text-foreground">{file}</span>}>
+                            {check.device_keys
+                                .filter((k) => k.stranded_files?.includes(file))
+                                .map((k) => (
+                                    <Row
+                                        key={k.fingerprint}
+                                        icon={<KeyRound />}
+                                        name={k.name ?? t("deleteTunnel.keyUnnamed")}
+                                        detail={[k.owner, t("deleteTunnel.keyStranded")].filter(Boolean).join(" · ")}
+                                        outcome={<Outcome tone={userKey.tone}>{userKey.label}</Outcome>}
+                                    />
+                                ))}
+                        </Group>
+                    ))}
                     {check.lan_hosts > 0 && <Row name={t("deleteTunnel.mapLanHosts", { count: check.lan_hosts })} outcome={<Outcome tone="danger">{t("deleteTunnel.outDeleted")}</Outcome>} />}
                 </Card>
             </div>

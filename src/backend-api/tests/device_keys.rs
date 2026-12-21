@@ -552,7 +552,7 @@ async fn windows_administrators_sharing_the_file_keep_each_others_keys() {
     assert_eq!(recorded().await, ["nat", "ops"]);
     let tunnel = telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap();
     let opts = telepy_server::device_keys::CleanupOptions { device_keys: true, device: true };
-    let cleanup = telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[]).await;
+    let cleanup = telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[], &Default::default()).await;
     let report: Vec<(String, usize, bool, bool)> = cleanup.accounts.iter().map(|a| (a.account.clone(), a.removed, a.service_key_removed, a.error.is_some())).collect();
     assert_eq!(report, [("nat".to_string(), 1, true, false), ("ops".to_string(), 1, true, false)], "{report:?}");
     assert_eq!(cleanup.keys_left, 0);
@@ -841,7 +841,7 @@ async fn an_account_that_stops_being_an_administrator_leaves_the_shared_file() {
     lab.app.state.device_keys.forget_platform(dev.reverse_port.into());
     let tunnel = telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap();
     let opts = telepy_server::device_keys::CleanupOptions { device_keys: true, device: true };
-    let cleanup = wait::within("the cleanup", Duration::from_secs(60), telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[])).await;
+    let cleanup = wait::within("the cleanup", Duration::from_secs(60), telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[], &Default::default())).await;
     assert!(boxm.admin_authorized_keys().contains(&bare), "nobody could reach the shared file");
     assert_eq!(cleanup.keys_left, 1, "the key left in the shared file is reported: {:?}", cleanup.accounts);
 }
@@ -877,11 +877,159 @@ async fn a_slow_first_member_does_not_use_up_the_cleanup_of_its_file() {
     lab.app.state.pool.reap(Duration::ZERO);
     let tunnel = telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap();
     let opts = telepy_server::device_keys::CleanupOptions { device_keys: true, device: true };
-    let cleanup = wait::within("the cleanup", Duration::from_secs(60), telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[])).await;
+    let cleanup = wait::within("the cleanup", Duration::from_secs(60), telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &[], &Default::default())).await;
     let report: Vec<(String, bool)> = cleanup.accounts.iter().map(|a| (a.account.clone(), a.error.is_some())).collect();
     assert_eq!(report, [("nat".to_string(), false), ("ops".to_string(), false)], "{:?}", cleanup.accounts);
     let admin = boxm.admin_authorized_keys();
     assert!(!admin.contains(&bare) && admin.starts_with("# admins only\n"), "ops cleaned the shared file: {admin}");
+}
+
+/// 刪通道的清理放掉裝置的鎖之後、通道那一列刪掉之前（還在等服務停下來），同步不能照金鑰群組的授權把金鑰和服務金鑰裝回去：
+/// 刪除會報「清好了」，裝回去的再也沒人管。刪除跑著時「還原」也不寫。刪除沒做完就結束時，同步照常恢復。
+/// Between the delete's cleanup letting go of the device's lock and the tunnel's row going (the service is still being
+/// stopped), a sync must not put a key-group key and the service key back: the delete would report them cleaned and
+/// nothing would manage them again. A restore writes nothing while the delete runs either. A delete that ends
+/// unfinished lets syncs resume.
+#[tokio::test]
+async fn a_sync_during_a_delete_cannot_put_keys_back() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let alice_key = key_id(&lab, &alice).await;
+    let boxm = lab.machine("racing", &[("pi", &[&lab.service])], false).await;
+    let home = boxm.account_home("pi");
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    let hand = fake_ed25519(300, "by-hand");
+    std::fs::write(home.join(".ssh/authorized_keys"), format!("{}\n{hand}\n", lab.service.public)).unwrap();
+    let dev = lab.device(&alice, "racing", &boxm).await;
+    lab.username(&alice, &dev, "pi").await;
+    // 金鑰經由金鑰群組來到這台：授權不在刪除清掉的那幾張表裡。/ The key comes through a key group: the grant is not in
+    // the tables the delete clears.
+    let r = lab.app.post("/api/reverse/user/key-groups", Some(&alice.token), json!({"name": "Laptop", "key_ids": [alice_key]})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.text);
+    let group = r.json["group"]["id"].as_i64().unwrap();
+    let r = lab.app.post(&format!("/api/reverse/user/key-groups/{group}/grants"), Some(&alice.token), json!({"tunnel_id": dev.tunnel_id})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let r = lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let bare = alice.key.bare();
+    let service = telepy_server::ssh::tunnel_keys::public_line(&lab.app.state, dev.tunnel_id).await.unwrap().unwrap();
+    let service_bare = telepy_server::ssh::tunnel_keys::bare(&service);
+    assert!(boxm.authorized_keys("pi").contains(&bare) && boxm.authorized_keys("pi").contains(&service_bare), "{}", boxm.authorized_keys("pi"));
+    // 手動那行先移掉，留一筆可以還原的紀錄。/ The hand-added line is removed first, leaving a record to restore.
+    let r = lab.app.get(&path(dev.tunnel_id, "authorized-keys"), Some(&alice.token)).await;
+    let lines = r.json["accounts"][0]["lines"].as_array().unwrap_or_else(|| panic!("{}", r.text)).clone();
+    let fp = lines.iter().find(|l| l["comment"] == "by-hand").unwrap_or_else(|| panic!("{lines:?}"))["fingerprint"].as_str().unwrap().to_string();
+    let r = lab.app.post(&path(dev.tunnel_id, "authorized-keys/remove"), Some(&alice.token), json!({"username": "pi", "fingerprint": fp})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let removal_id = r.json["removal_id"].as_i64().expect("removal_id");
+
+    // 刪除開始：還原不寫。清理跑完：兩把都離開裝置。/ The delete starts: a restore writes nothing. The cleanup runs: both
+    // keys leave the device.
+    let tunnel = telepy_server::db::tunnels::by_id(&lab.app.state.db, dev.tunnel_id).await.unwrap().unwrap();
+    let run = telepy_server::delete_runs::begin(&tunnel).expect("no delete running yet");
+    let r = lab.app.post(&path(dev.tunnel_id, &format!("authorized-keys/restore/{removal_id}")), Some(&alice.token), json!({})).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("deleting")), "{}", r.text);
+    assert!(!boxm.authorized_keys("pi").contains(&hand), "{}", boxm.authorized_keys("pi"));
+    let r = lab.app.post(&path(dev.tunnel_id, "authorized-keys/remove"), Some(&alice.token), json!({"username": "pi", "fingerprint": fp})).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("deleting")), "{}", r.text);
+    let seen = std::sync::atomic::AtomicUsize::new(0);
+    let opts = telepy_server::device_keys::CleanupOptions { device_keys: true, device: true };
+    let cleanup = wait::within("the cleanup", Duration::from_secs(60), telepy_server::device_keys::forget_tunnel(&lab.app.state, &tunnel, opts, &["pi".to_string()], &seen)).await;
+    assert_eq!(cleanup.keys_left, 0, "{:?}", cleanup.accounts);
+    assert_eq!(seen.load(std::sync::atomic::Ordering::Relaxed), 1, "the cleanup counts the key it read under the lock");
+    let file = boxm.authorized_keys("pi");
+    assert!(!file.contains(&bare) && !file.contains(&service_bare), "{file}");
+
+    // 通道還在、刪除還在跑：背景同步、強制同步與「立即同步」都不寫。/ The tunnel is still there and the delete still
+    // runs: the background sync, a forced one and "Sync now" write nothing.
+    for force in [false, true] {
+        let outcome = telepy_server::device_keys::sync_tunnel(&lab.app.state, dev.tunnel_id, force).await.unwrap();
+        assert_eq!(outcome, telepy_server::device_keys::SyncOutcome::Deleting, "force = {force}");
+    }
+    let r = lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+    assert_eq!((r.status, r.json["code"].as_str()), (StatusCode::CONFLICT, Some("deleting")), "{}", r.text);
+    let file = boxm.authorized_keys("pi");
+    assert!(!file.contains(&bare) && !file.contains(&service_bare), "nothing came back: {file}");
+    let installed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM telepy_device_key_installed WHERE tunnel_id = ?").bind(dev.tunnel_id).fetch_one(&lab.app.state.db.read).await.unwrap();
+    assert_eq!(installed, 0, "no install record either");
+
+    // 刪除沒做完就結束：通道還在，同步照常把群組的金鑰裝回來（沒擋的時候，刪除中途就是這樣）。/ The delete ends
+    // unfinished: the tunnel is still there and a sync puts the group's key back as usual (what happened mid-delete before).
+    drop(run);
+    wait::until_async("the key to come back once no delete runs", LIMIT, async || {
+        lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await;
+        boxm.authorized_keys("pi").contains(&bare)
+    })
+    .await;
+}
+
+/// 降級的管理員留在共用檔裡、清單上也已經拿掉的金鑰（沒有任何帳號讀它的紀錄了）：刪除前的預覽照樣列出來，標出它留在哪個
+/// 檔；「跳過裝置」時回報的可能殘留數也算它（以前預覽說「沒有安裝任何金鑰」）。
+/// A key left in the shared file by a demoted administrator and since taken off the list (no account reads it on
+/// record any more): the delete preview still lists it, naming the file it was left in, and the "possibly left" count
+/// of a skipped delete includes it (the preview used to say no key was installed).
+#[tokio::test]
+async fn the_delete_preview_lists_keys_left_in_the_shared_file() {
+    let Some(lab) = Lab::start().await else { return };
+    if sftp_server_bin().is_none() {
+        eprintln!("skipping: no sftp-server");
+        return;
+    }
+    let alice = lab.user("alice").await;
+    let opts = common::lab::MachineOpts { pretend_windows: true, windows_admins: &["nat"], ..Default::default() };
+    let boxm = lab.machine_with("winleft", &[("nat", &[&lab.service])], opts).await;
+    boxm.account_home("nat");
+    std::fs::write(boxm.admin_authorized_keys_path(), "# admins only\n").unwrap();
+    let dev = lab.device(&alice, "winleft", &boxm).await;
+    lab.username(&alice, &dev, "nat").await;
+    let alice_key = key_id(&lab, &alice).await;
+    let r = lab.app.post(&path(dev.tunnel_id, "device-keys"), Some(&alice.token), json!({"user_key_ids": [alice_key]})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let sync = || async { lab.app.post(&path(dev.tunnel_id, "device-keys/sync"), Some(&alice.token), json!({})).await };
+    sync().await;
+    let bare = alice.key.bare();
+    assert!(boxm.admin_authorized_keys().contains(&bare), "{}", boxm.admin_authorized_keys());
+
+    // nat 降級、沒有任何管理員：那行留在共用檔；再把金鑰從清單拿掉，nat 自己檔裡那份與紀錄都走了，只剩共用檔那行。
+    // nat is demoted and nobody is an administrator: the line stays in the shared file; then the key leaves the list,
+    // so nat's own copy and its record go, and only the shared file's line is left.
+    boxm.set_windows_admins(&[]);
+    let count = |table: &'static str| {
+        let db = lab.app.state.db.read.clone();
+        let id = dev.tunnel_id;
+        async move {
+            let n: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table} WHERE tunnel_id = ?")).bind(id).fetch_one(&db).await.unwrap();
+            n
+        }
+    };
+    wait::until_async("the line to be recorded as stranded", LIMIT, async || {
+        sync().await;
+        count("telepy_device_key_stranded").await == 1
+    })
+    .await;
+    let r = lab.app.delete(&path(dev.tunnel_id, &format!("device-keys/{alice_key}")), Some(&alice.token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    wait::until_async("nat's own copy to go", LIMIT, async || {
+        sync().await;
+        count("telepy_device_key_installed").await == 0 && !boxm.authorized_keys("nat").contains(&bare)
+    })
+    .await;
+    assert!(boxm.admin_authorized_keys().contains(&bare), "the shared file's line is left");
+    assert_eq!(count("telepy_device_key_stranded").await, 1);
+
+    let r = lab.app.get(&format!("/api/reverse/server/{}/delete-check", dev.tunnel_id), Some(&alice.token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let keys = r.json["device_keys"].as_array().unwrap_or_else(|| panic!("{}", r.text)).clone();
+    assert_eq!(keys.len(), 1, "the stranded key is listed: {keys:?}");
+    assert_eq!((keys[0]["accounts"].clone(), keys[0]["owner"].as_str()), (json!([]), Some("alice")), "{keys:?}");
+    let files = keys[0]["stranded_files"].as_array().unwrap().clone();
+    assert!(files.len() == 1 && files[0].as_str().unwrap().ends_with("ssh/administrators_authorized_keys"), "{files:?}");
+    let summary = telepy_server::device_keys::installed_summary(&lab.app.state.db, dev.tunnel_id).await.unwrap();
+    assert_eq!(summary.len(), 1, "the count a skipped delete reports as possibly left");
 }
 
 /// 停用一個帳號：Telepy 替他裝的金鑰離開每台裝置（在線的馬上、離線的等它回來），手動加的那行留著，清單也留著；
